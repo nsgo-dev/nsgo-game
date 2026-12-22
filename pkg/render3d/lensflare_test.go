@@ -34,38 +34,49 @@ func TestLensflareValidationAndShapes(t *testing.T) {
 		if got := shape.String(); got != want {
 			t.Fatalf("shape %d String() = %q, want %q", shape, got, want)
 		}
-		imgA, err := render3d.LensflareTextureImage(shape, 64)
-		if err != nil {
-			t.Fatalf("LensflareTextureImage(%s): %v", shape, err)
-		}
-		imgB, err := render3d.LensflareTextureImage(shape, 64)
-		if err != nil {
-			t.Fatalf("LensflareTextureImage(%s) repeat: %v", shape, err)
-		}
-		if len(imgA.Pix) != len(imgB.Pix) {
-			t.Fatalf("procedural texture length mismatch for %s", shape)
-		}
-		var maxInterior uint8
-		for i := range imgA.Pix {
-			if imgA.Pix[i] != imgB.Pix[i] {
-				t.Fatalf("procedural texture %s not deterministic at byte %d", shape, i)
+		for _, sz := range []int{8, 16, 64} {
+			imgA, err := render3d.LensflareTextureImage(shape, sz)
+			if err != nil {
+				t.Fatalf("LensflareTextureImage(%s, %d): %v", shape, sz, err)
 			}
-		}
-		for y := 0; y < 64; y++ {
-			for x := 0; x < 64; x++ {
-				v := imgA.NRGBAAt(x, y).R
-				if v > maxInterior {
-					maxInterior = v
+			imgB, err := render3d.LensflareTextureImage(shape, sz)
+			if err != nil {
+				t.Fatalf("LensflareTextureImage(%s, %d) repeat: %v", shape, sz, err)
+			}
+			if len(imgA.Pix) != len(imgB.Pix) {
+				t.Fatalf("procedural texture length mismatch for %s (%d)", shape, sz)
+			}
+			for i := range imgA.Pix {
+				if imgA.Pix[i] != imgB.Pix[i] {
+					t.Fatalf("procedural texture %s (%d) not deterministic at byte %d", shape, sz, i)
 				}
 			}
-		}
-		if maxInterior < 150 {
-			t.Fatalf("procedural texture %s peak intensity %d too dim", shape, maxInterior)
-		}
-		// Corners must reach 0 so quads never display square seams.
-		for _, corner := range [][2]int{{0, 0}, {63, 0}, {0, 63}, {63, 63}} {
-			if got := imgA.NRGBAAt(corner[0], corner[1]).R; got != 0 {
-				t.Fatalf("procedural texture %s corner %v = %d, want 0", shape, corner, got)
+			var maxInterior uint8
+			for y := 0; y < sz; y++ {
+				for x := 0; x < sz; x++ {
+					v := imgA.NRGBAAt(x, y).R
+					if v > maxInterior {
+						maxInterior = v
+					}
+				}
+			}
+			minPeak := uint8(50)
+			if sz >= 32 {
+				minPeak = 150
+			}
+			if maxInterior < minPeak {
+				t.Fatalf("procedural texture %s (%d) peak intensity %d too dim (want >= %d)", shape, sz, maxInterior, minPeak)
+			}
+			// Corners and edge midpoints must reach exact 0 so quads never display square seams even at small sizes.
+			mid := sz / 2
+			borderPts := [][2]int{
+				{0, 0}, {sz - 1, 0}, {0, sz - 1}, {sz - 1, sz - 1},
+				{mid, 0}, {mid, sz - 1}, {0, mid}, {sz - 1, mid},
+			}
+			for _, pt := range borderPts {
+				if got := imgA.NRGBAAt(pt[0], pt[1]).R; got != 0 {
+					t.Fatalf("procedural texture %s (%d) border pixel %v = %d, want 0", shape, sz, pt, got)
+				}
 			}
 		}
 	}
@@ -96,6 +107,7 @@ func TestLensflareValidationAndShapes(t *testing.T) {
 	badFlares := []render3d.Lensflare{
 		{Position: math3d.Vec3{X: float32(math.NaN())}, Intensity: 1},
 		{Directional: true, Direction: math3d.Vec3{}, Intensity: 1},
+		{Directional: true, Direction: math3d.Vec3{X: 1e25, Y: 0, Z: 0}, Intensity: 1},
 		{Color: math3d.Vec3{X: -0.1, Y: 1, Z: 1}, Intensity: 1},
 		{Intensity: float32(math.Inf(1))},
 		{DepthBias: -0.01, Intensity: 1},
@@ -105,6 +117,24 @@ func TestLensflareValidationAndShapes(t *testing.T) {
 	for i, bf := range badFlares {
 		if err := bf.Validate(); !errors.Is(err, render3d.ErrInvalidLensflare) {
 			t.Fatalf("badFlares[%d] expected ErrInvalidLensflare, got %v", i, err)
+		}
+	}
+
+	// Reject negative or non-finite ViewportWidth/ViewportHeight in NewLensflarePass (0 remains default).
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+	defer sr.Close()
+	badOpts := []render3d.LensflarePassOptions{
+		{ViewportWidth: -1},
+		{ViewportHeight: -10},
+		{ViewportWidth: float32(math.NaN())},
+		{ViewportHeight: float32(math.Inf(1))},
+	}
+	for i, opt := range badOpts {
+		if p, err := render3d.NewLensflarePass(nil, sr.Device(), opt); !errors.Is(err, render3d.ErrInvalidLensflare) {
+			if p != nil {
+				_ = p.Close()
+			}
+			t.Fatalf("badOpts[%d] = %v, want ErrInvalidLensflare", i, err)
 		}
 	}
 }
@@ -817,4 +847,722 @@ func TestLensflareScopeDisposalAndResize(t *testing.T) {
 	if afterTexBytes != baseTexBytes || afterBufBytes != baseBufBytes {
 		t.Fatalf("GPU resource leak after scope disposal: tex %d->%d, buf %d->%d", baseTexBytes, afterTexBytes, baseBufBytes, afterBufBytes)
 	}
+}
+
+func TestLensflareRotateToCenterNonSquareAspect(t *testing.T) {
+	// Non-square 2:1 viewport: a light at NDC (+0.5, +0.5) sits at pixel (120, 20),
+	// while viewport center is (80, 40). The true pixel-space light-to-center line has
+	// slope dy/dx = -1/2 (screen delta (-40, +20) = direction (-2, +1)), NOT 45 degrees (-1, +1).
+	const w, h = 160, 80
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:       "lf.rot2to1",
+		Width:       w,
+		Height:      h,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	// Anisotropic horizontal streak texture: bright thin bar along local X (y in [29, 34]), dark elsewhere.
+	barImg := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+	for y := 29; y <= 34; y++ {
+		for x := 4; x < 60; x++ {
+			barImg.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+	barTex, err := render3d.UploadTexture(nil, dev, barImg, render3d.TextureUpload{Label: "lf.bar"})
+	if err != nil {
+		t.Fatalf("UploadTexture: %v", err)
+	}
+	defer func() { _ = barTex.Close() }()
+
+	lfPass, err := render3d.NewLensflarePass(nil, dev, render3d.LensflarePassOptions{
+		Label:          "lf.rot2to1.pass",
+		ColorFormat:    gpu.FormatRGBA8Unorm,
+		ViewportWidth:  w,
+		ViewportHeight: h,
+	})
+	if err != nil {
+		t.Fatalf("NewLensflarePass: %v", err)
+	}
+	defer func() { _ = lfPass.Close() }()
+
+	// Identity viewProj maps Position (0.5, 0.5, 0.5) directly to NDC (+0.5, +0.5).
+	flare := render3d.NewPointLensflare(
+		math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5},
+		math3d.Vec3{X: 1, Y: 1, Z: 1},
+		render3d.LensflareElement{
+			Texture:        barTex,
+			Size:           64,
+			Distance:       1.0, // centered at (80, 40)
+			RotateToCenter: true,
+		},
+	)
+
+	lfPass.BeginFrame()
+	enc := dev.BeginEncoder()
+	p := rt.BeginPass(enc, core.RGB(0x000000))
+	p.End()
+	if err := lfPass.EncodeWithViewProj(enc, rt.ColorTexture(), nil, math3d.Mat4Identity(), flare); err != nil {
+		t.Fatalf("EncodeWithViewProj: %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	img := readbackRenderTexture(t, dev, rt)
+	// True 2:1 axis points (+20, -10) and (-20, +10) from center (80, 40) must be bright.
+	onAxisA := samplePatchMeanLuma(img, 80+20, 40-10, 1)
+	onAxisB := samplePatchMeanLuma(img, 80-20, 40+10, 1)
+	// Wrong 1:1 45-degree diagonal (+16, -16) and (-16, +16) from center (80, 40) must stay dark.
+	wrongDiagA := samplePatchMeanLuma(img, 80+16, 40-16, 1)
+	wrongDiagB := samplePatchMeanLuma(img, 80-16, 40+16, 1)
+	if onAxisA < 0.5 || onAxisB < 0.5 {
+		t.Fatalf("RotateToCenter bar did not align along 2:1 pixel axis: onAxis=(%.3f, %.3f)", onAxisA, onAxisB)
+	}
+	if wrongDiagA > 0.1 || wrongDiagB > 0.1 {
+		t.Fatalf("RotateToCenter bar leaked onto 1:1 NDC diagonal: wrongDiag=(%.3f, %.3f)", wrongDiagA, wrongDiagB)
+	}
+}
+
+func TestLensflareDistantStandardZSunAndInfiniteReversedZPoint(t *testing.T) {
+	t.Run("distant_standard_z_sun_occluded", func(t *testing.T) {
+		sr := gpu.NewSoftwareRenderer(lfTestWidth, lfTestHeight, gpu.FormatDepth32Float)
+		defer sr.Close()
+		dev := sr.Device()
+
+		rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+			Label:       "lf.dist_sun",
+			Width:       lfTestWidth,
+			Height:      lfTestHeight,
+			ColorFormat: gpu.FormatRGBA8Unorm,
+			DepthFormat: gpu.FormatDepth32Float,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderTexture: %v", err)
+		}
+		defer func() { _ = rt.Close() }()
+
+		sp := newLensflareScenePipeline(t, dev, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, false)
+		defer func() {
+			_ = sp.pipe.Close()
+			_ = sp.cam.Close()
+		}()
+
+		lfPass, err := render3d.NewLensflarePass(nil, dev, render3d.LensflarePassOptions{
+			Label:       "lf.dist_sun.pass",
+			ColorFormat: gpu.FormatRGBA8Unorm,
+		})
+		if err != nil {
+			t.Fatalf("NewLensflarePass: %v", err)
+		}
+		defer func() { _ = lfPass.Close() }()
+
+		// Near=0.1, Far=1000: a solid wall at z=-550 writes standard-Z depth ~0.999918 (> 1 - 1e-4, < 1 - 1e-6).
+		aspect := float32(lfTestWidth) / float32(lfTestHeight)
+		cam := scene3d.Camera{
+			Pos:        math3d.Vec3Zero(),
+			Projection: scene3d.PerspectiveProjection(math3d.DegToRad(50), aspect, 0.1, 1000),
+		}
+		cam.LookAt(math3d.Vec3{Z: -1}, math3d.Vec3Up())
+		sp.cam.WriteCamera(&cam)
+
+		sun := render3d.NewSunLensflare(
+			math3d.Vec3{X: 0.2, Y: 0.1, Z: -1.0},
+			math3d.Vec3{X: 1, Y: 1, Z: 1},
+			render3d.LensflareElement{Shape: render3d.LensflareShapeGlow, Size: 28, Distance: 1.0},
+		)
+		sun.ApertureRadius = 6
+
+		var verts []float32
+		verts = post3dAppendQuad(verts,
+			math3d.Vec3{X: -800, Y: -800, Z: -550},
+			math3d.Vec3{X: 800, Y: -800, Z: -550},
+			math3d.Vec3{X: 800, Y: 800, Z: -550},
+			math3d.Vec3{X: -800, Y: 800, Z: -550},
+			math3d.Vec3{Z: 1}, [3]float32{0, 0, 0}, 1.0,
+		)
+		vb, err := dev.CreateBuffer(nil, gpu.BufferDesc{Label: "dist.wall", Usage: gpu.UsageVertex, Data: post3dPackFloats(verts)})
+		if err != nil {
+			t.Fatalf("CreateBuffer: %v", err)
+		}
+		defer func() { _ = vb.Close() }()
+
+		lfPass.BeginFrame()
+		enc := dev.BeginEncoder()
+		scenePass := enc.BeginRenderPass(rt.PassDesc("dist.scene", core.RGB(0x000000), render3d.ClearDepth(false)))
+		sp.draw(scenePass, vb, uint32(len(verts)/10))
+		scenePass.End()
+		if err := lfPass.Encode(enc, rt.ColorTexture(), rt.DepthTexture(), &cam, sun); err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		dev.Submit(enc.Finish())
+
+		img := readbackRenderTexture(t, dev, rt)
+		if got := samplePatchMeanLuma(img, lfTestWidth/2, lfTestHeight/2, 3); got > 0.01 {
+			t.Fatalf("distant standard-Z wall at z=-550 failed to occlude directional sun (luma=%.4f)", got)
+		}
+	})
+
+	t.Run("infinite_reversed_z_distant_point_light", func(t *testing.T) {
+		sr := gpu.NewSoftwareRenderer(lfTestWidth, lfTestHeight, gpu.FormatDepth32Float)
+		defer sr.Close()
+		dev := sr.Device()
+
+		rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+			Label:       "lf.inf_revz",
+			Width:       lfTestWidth,
+			Height:      lfTestHeight,
+			ColorFormat: gpu.FormatRGBA8Unorm,
+			DepthFormat: gpu.FormatDepth32Float,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderTexture: %v", err)
+		}
+		defer func() { _ = rt.Close() }()
+
+		sp := newLensflareScenePipeline(t, dev, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, true)
+		defer func() {
+			_ = sp.pipe.Close()
+			_ = sp.cam.Close()
+		}()
+
+		lfPass, err := render3d.NewLensflarePass(nil, dev, render3d.LensflarePassOptions{
+			Label:       "lf.inf_revz.pass",
+			ColorFormat: gpu.FormatRGBA8Unorm,
+			ReversedZ:   true,
+		})
+		if err != nil {
+			t.Fatalf("NewLensflarePass: %v", err)
+		}
+		defer func() { _ = lfPass.Close() }()
+
+		aspect := float32(lfTestWidth) / float32(lfTestHeight)
+		cam := scene3d.Camera{
+			Pos:        math3d.Vec3Zero(),
+			Projection: scene3d.PerspectiveReversedProjection(math3d.DegToRad(50), aspect, 0.5, float32(math.Inf(1))),
+		}
+		cam.LookAt(math3d.Vec3{Z: -1}, math3d.Vec3Up())
+		sp.cam.WriteCamera(&cam)
+
+		// Verify projection for both z=-500 and z=-2000 under infinite reversed-Z.
+		for _, distZ := range []float32{-500, -2000} {
+			pr := render3d.ProjectLensflare(render3d.NewPointLensflare(math3d.Vec3{X: 10, Y: 5, Z: distZ}, math3d.Vec3{X: 1, Y: 1, Z: 1}), cam.ViewProj(), lfTestWidth, lfTestHeight, true)
+			if !pr.Visible || pr.Depth <= 0 || pr.Depth >= 1 {
+				t.Fatalf("infinite reversed-Z projection at z=%v failed: %+v", distZ, pr)
+			}
+		}
+
+		// Distant point light at z = -800.
+		ptFlare := render3d.NewPointLensflare(
+			math3d.Vec3{X: 40, Y: 20, Z: -800},
+			math3d.Vec3{X: 1, Y: 1, Z: 1},
+			render3d.LensflareElement{Shape: render3d.LensflareShapeGlow, Size: 28, Distance: 1.0},
+		)
+		ptFlare.ApertureRadius = 6
+
+		renderWithWallAt := func(wallZ float32) float64 {
+			lfPass.BeginFrame()
+			enc := dev.BeginEncoder()
+			scenePass := enc.BeginRenderPass(rt.PassDesc("inf.scene", core.RGB(0x000000), render3d.ClearDepth(true)))
+			if wallZ != 0 {
+				var verts []float32
+				verts = post3dAppendQuad(verts,
+					math3d.Vec3{X: -2000, Y: -2000, Z: wallZ},
+					math3d.Vec3{X: 2000, Y: -2000, Z: wallZ},
+					math3d.Vec3{X: 2000, Y: 2000, Z: wallZ},
+					math3d.Vec3{X: -2000, Y: 2000, Z: wallZ},
+					math3d.Vec3{Z: 1}, [3]float32{0, 0, 0}, 1.0,
+				)
+				vb, berr := dev.CreateBuffer(nil, gpu.BufferDesc{Label: "inf.wall", Usage: gpu.UsageVertex, Data: post3dPackFloats(verts)})
+				if berr != nil {
+					t.Fatalf("CreateBuffer: %v", berr)
+				}
+				defer func() { _ = vb.Close() }()
+				sp.draw(scenePass, vb, uint32(len(verts)/10))
+			}
+			scenePass.End()
+			if err := lfPass.Encode(enc, rt.ColorTexture(), rt.DepthTexture(), &cam, ptFlare); err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			dev.Submit(enc.Finish())
+			return samplePatchMeanLuma(readbackRenderTexture(t, dev, rt), lfTestWidth/2, lfTestHeight/2, 3)
+		}
+
+		clearLuma := renderWithWallAt(0)
+		frontLuma := renderWithWallAt(-500)
+		backLuma := renderWithWallAt(-1800)
+		if clearLuma < 0.25 {
+			t.Fatalf("unoccluded distant reversed-Z point light too dim: %.3f", clearLuma)
+		}
+		if frontLuma > 0.01 {
+			t.Fatalf("foreground wall at z=-500 failed to occlude point light at z=-800: %.4f", frontLuma)
+		}
+		if backLuma < 0.95*clearLuma {
+			t.Fatalf("background wall at z=-1800 falsely occluded point light at z=-800: back=%.3f clear=%.3f", backLuma, clearLuma)
+		}
+	})
+}
+
+func TestLensflareCameraReversedZSelection(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(lfTestWidth, lfTestHeight, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:       "lf.revz_select",
+		Width:       lfTestWidth,
+		Height:      lfTestHeight,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	sp := newLensflareScenePipeline(t, dev, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, false)
+	defer func() {
+		_ = sp.pipe.Close()
+		_ = sp.cam.Close()
+	}()
+
+	// Configure pass with ReversedZ: true, then render with a standard-Z camera.
+	// Encode/Draw must trust cam.Projection.ReversedZ (false) rather than inverting depth tests.
+	lfPass, err := render3d.NewLensflarePass(nil, dev, render3d.LensflarePassOptions{
+		Label:       "lf.revz_select.pass",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		ReversedZ:   true,
+	})
+	if err != nil {
+		t.Fatalf("NewLensflarePass: %v", err)
+	}
+	defer func() { _ = lfPass.Close() }()
+
+	cam := scene3d.Camera{
+		Pos:        math3d.Vec3Zero(),
+		Projection: scene3d.PerspectiveProjection(math3d.DegToRad(50), float32(lfTestWidth)/float32(lfTestHeight), 0.5, 50),
+	}
+	cam.LookAt(math3d.Vec3{Z: -1}, math3d.Vec3Up())
+	sp.cam.WriteCamera(&cam)
+
+	flare := render3d.NewPointLensflare(
+		math3d.Vec3{X: 0, Y: 0, Z: -5},
+		math3d.Vec3{X: 1, Y: 1, Z: 1},
+		render3d.LensflareElement{Shape: render3d.LensflareShapeGlow, Size: 28, Distance: 0},
+	)
+	flare.ApertureRadius = 6
+
+	var verts []float32
+	verts = post3dAppendQuad(verts,
+		math3d.Vec3{X: -3, Y: -3, Z: -3},
+		math3d.Vec3{X: 3, Y: -3, Z: -3},
+		math3d.Vec3{X: 3, Y: 3, Z: -3},
+		math3d.Vec3{X: -3, Y: 3, Z: -3},
+		math3d.Vec3{Z: 1}, [3]float32{0, 0, 0}, 1.0,
+	)
+	vb, err := dev.CreateBuffer(nil, gpu.BufferDesc{Label: "stdz.occ", Usage: gpu.UsageVertex, Data: post3dPackFloats(verts)})
+	if err != nil {
+		t.Fatalf("CreateBuffer: %v", err)
+	}
+	defer func() { _ = vb.Close() }()
+
+	lfPass.BeginFrame()
+	enc := dev.BeginEncoder()
+	scenePass := enc.BeginRenderPass(rt.PassDesc("stdz.scene", core.RGB(0x000000), render3d.ClearDepth(false)))
+	sp.draw(scenePass, vb, uint32(len(verts)/10))
+	scenePass.End()
+	if err := lfPass.Encode(enc, rt.ColorTexture(), rt.DepthTexture(), &cam, flare); err != nil {
+		t.Fatalf("Encode standard-Z cam on reversed-Z pass: %v", err)
+	}
+	dev.Submit(enc.Finish())
+
+	if got := samplePatchMeanLuma(readbackRenderTexture(t, dev, rt), lfTestWidth/2, lfTestHeight/2, 3); got > 0.01 {
+		t.Fatalf("standard-Z camera on ReversedZ:true pass inverted occlusion (luma=%.4f, want ~0)", got)
+	}
+}
+
+type spyPassTarget struct {
+	began int
+}
+
+func (s *spyPassTarget) BeginRenderPass(desc gpu.RenderPassDesc) *gpu.RenderPass {
+	s.began++
+	return nil
+}
+
+func TestLensflareTextureDescriptorValidation(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	lfPass, err := render3d.NewLensflarePass(nil, dev, render3d.LensflarePassOptions{
+		Label:       "lf.validate",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("NewLensflarePass: %v", err)
+	}
+	defer func() { _ = lfPass.Close() }()
+
+	rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:       "lf.valid_rt",
+		Width:       32,
+		Height:      32,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	msaaRT, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:       "lf.msaa_rt",
+		Width:       32,
+		Height:      32,
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth32Float,
+		SampleCount: 4,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture MSAA: %v", err)
+	}
+	defer func() { _ = msaaRT.Close() }()
+
+	arrColorTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:     "lf.arr_color",
+		Dimension: gpu.Dim2DArray,
+		Width:     32,
+		Height:    32,
+		Layers:    2,
+		Format:    gpu.FormatRGBA8Unorm,
+		Usage:     gpu.TextureRenderAttachment | gpu.TextureSampled,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture arrColor: %v", err)
+	}
+	defer func() { _ = arrColorTex.Close() }()
+
+	arrDepthTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:     "lf.arr_depth",
+		Dimension: gpu.Dim2DArray,
+		Width:     32,
+		Height:    32,
+		Layers:    2,
+		Format:    gpu.FormatDepth32Float,
+		Usage:     gpu.TextureSampled,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture arrDepth: %v", err)
+	}
+	defer func() { _ = arrDepthTex.Close() }()
+
+	unsampledDepth, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:     "lf.unsampled_depth",
+		Dimension: gpu.Dim2D,
+		Width:     32,
+		Height:    32,
+		Format:    gpu.FormatDepth32Float,
+		Usage:     gpu.TextureRenderAttachment,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture unsampledDepth: %v", err)
+	}
+	defer func() { _ = unsampledDepth.Close() }()
+
+	sampledOnlyColor, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:     "lf.sampled_only_color",
+		Dimension: gpu.Dim2D,
+		Width:     32,
+		Height:    32,
+		Format:    gpu.FormatRGBA8Unorm,
+		Usage:     gpu.TextureSampled,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture sampledOnlyColor: %v", err)
+	}
+	defer func() { _ = sampledOnlyColor.Close() }()
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(50), 1, 0.5, 50)
+	cam.LookAt(math3d.Vec3{Z: -1}, math3d.Vec3Up())
+	flare := render3d.NewPointLensflare(math3d.Vec3{Z: -4}, math3d.Vec3{X: 1, Y: 1, Z: 1})
+
+	// Invalid dstColor or sceneDepth must fail BEFORE opening a render pass.
+	spy := &spyPassTarget{}
+	badCases := []struct {
+		name  string
+		dst   *gpu.Texture
+		depth *gpu.Texture
+	}{
+		{"nil_dst", nil, nil},
+		{"depth_as_dst", rt.DepthTexture(), nil},
+		{"non_render_attachment_dst", sampledOnlyColor, nil},
+		{"array_dst", arrColorTex, nil},
+		{"msaa_scene_depth", rt.ColorTexture(), msaaRT.DepthTexture()},
+		{"color_as_scene_depth", rt.ColorTexture(), rt.ColorTexture()},
+		{"array_scene_depth", rt.ColorTexture(), arrDepthTex},
+		{"unsampled_scene_depth", rt.ColorTexture(), unsampledDepth},
+	}
+	for _, tc := range badCases {
+		err := lfPass.Encode(spy, tc.dst, tc.depth, cam, flare)
+		if !errors.Is(err, render3d.ErrInvalidLensflare) {
+			t.Errorf("%s: Encode err = %v, want ErrInvalidLensflare", tc.name, err)
+		}
+		if spy.began != 0 {
+			t.Errorf("%s: Encode opened %d render passes for invalid input", tc.name, spy.began)
+		}
+	}
+
+	// Custom element texture rejections: depth texture, array texture, and closed GPUTexture.
+	depthElemTex, err := render3d.WrapGPUTexture(rt.DepthTexture())
+	if err != nil {
+		t.Fatalf("WrapGPUTexture(depth): %v", err)
+	}
+	defer func() { _ = depthElemTex.Close() }()
+
+	arrElemTex, err := render3d.WrapGPUTexture(arrColorTex)
+	if err != nil {
+		t.Fatalf("WrapGPUTexture(array): %v", err)
+	}
+	defer func() { _ = arrElemTex.Close() }()
+
+	closedElemTex, err := render3d.UploadTexture(nil, dev, image.NewNRGBA(image.Rect(0, 0, 4, 4)), render3d.TextureUpload{Label: "lf.closed_elem"})
+	if err != nil {
+		t.Fatalf("UploadTexture: %v", err)
+	}
+	_ = closedElemTex.Close()
+
+	for _, tc := range []struct {
+		name string
+		tex  *render3d.GPUTexture
+	}{
+		{"depth_elem", depthElemTex},
+		{"array_elem", arrElemTex},
+		{"closed_elem", closedElemTex},
+	} {
+		badFlare := render3d.NewPointLensflare(
+			math3d.Vec3{Z: -4},
+			math3d.Vec3{X: 1, Y: 1, Z: 1},
+			render3d.LensflareElement{Texture: tc.tex, Size: 16, Distance: 0},
+		)
+		enc := dev.BeginEncoder()
+		err := lfPass.Encode(enc, rt.ColorTexture(), nil, cam, badFlare)
+		if !errors.Is(err, render3d.ErrInvalidLensflare) {
+			t.Errorf("%s: Encode err = %v, want ErrInvalidLensflare", tc.name, err)
+		}
+		dev.Submit(enc.Finish())
+	}
+}
+
+func TestLensflareDirectDrawDepthMSAAAndLifecycleEdgeCases(t *testing.T) {
+	t.Run("direct_draw_with_depth_and_msaa4", func(t *testing.T) {
+		sr := gpu.NewSoftwareRenderer(64, 64, gpu.FormatDepth32Float)
+		defer sr.Close()
+		dev := sr.Device()
+
+		msaaRT, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+			Label:       "lf.msaa4",
+			Width:       64,
+			Height:      64,
+			ColorFormat: gpu.FormatRGBA8Unorm,
+			DepthFormat: gpu.FormatDepth32Float,
+			SampleCount: 4,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderTexture MSAA4: %v", err)
+		}
+		defer func() { _ = msaaRT.Close() }()
+
+		lfPass, err := render3d.NewLensflarePass(nil, dev, render3d.LensflarePassOptions{
+			Label:          "lf.msaa4.pass",
+			ColorFormat:    gpu.FormatRGBA8Unorm,
+			DepthFormat:    gpu.FormatDepth32Float,
+			SampleCount:    4,
+			ViewportWidth:  64,
+			ViewportHeight: 64,
+		})
+		if err != nil {
+			t.Fatalf("NewLensflarePass MSAA4: %v", err)
+		}
+		defer func() { _ = lfPass.Close() }()
+
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(50), 1, 0.5, 50)
+		cam.LookAt(math3d.Vec3{Z: -1}, math3d.Vec3Up())
+		flare := render3d.NewPointLensflare(
+			math3d.Vec3{Z: -4},
+			math3d.Vec3{X: 1, Y: 1, Z: 1},
+			render3d.LensflareElement{Shape: render3d.LensflareShapeGlow, Size: 24, Distance: 0},
+		)
+
+		lfPass.BeginFrame()
+		enc := dev.BeginEncoder()
+		pass := msaaRT.BeginPass(enc, core.RGB(0x000000))
+		if err := lfPass.Draw(pass, nil, cam, flare); err != nil {
+			t.Fatalf("Draw MSAA4: %v", err)
+		}
+		if err := lfPass.DrawWithViewProj(pass, nil, cam.ViewProj(), flare); err != nil {
+			t.Fatalf("DrawWithViewProj MSAA4: %v", err)
+		}
+		pass.End()
+		dev.Submit(enc.Finish())
+
+		img := readbackRenderTexture(t, dev, msaaRT)
+		if got := samplePatchMeanLuma(img, 32, 32, 2); got < 0.25 {
+			t.Fatalf("MSAA4 direct Draw too dim: %.3f", got)
+		}
+	})
+
+	t.Run("unframed_cache_eviction_and_resizes", func(t *testing.T) {
+		baseTexBytes, baseBufBytes := render3d.ResourceTotals()
+		sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+		defer sr.Close()
+		dev := sr.Device()
+
+		lfPass, err := render3d.NewLensflarePass(nil, dev, render3d.LensflarePassOptions{
+			Label:       "lf.unframed",
+			ColorFormat: gpu.FormatRGBA8Unorm,
+		})
+		if err != nil {
+			t.Fatalf("NewLensflarePass: %v", err)
+		}
+
+		// Create 12 distinct RenderTextures (> depthCache cap 8) and draw all in ONE encoder
+		// WITHOUT calling BeginFrame(), verifying evicted bind groups are deferred and never closed mid-encoder.
+		rts := make([]*render3d.RenderTexture, 12)
+		for i := range rts {
+			rts[i], err = render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+				Label:       "lf.unframed.rt",
+				Width:       32,
+				Height:      32,
+				ColorFormat: gpu.FormatRGBA8Unorm,
+				DepthFormat: gpu.FormatDepth32Float,
+			})
+			if err != nil {
+				t.Fatalf("NewRenderTexture[%d]: %v", i, err)
+			}
+		}
+
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(50), 1, 0.5, 50)
+		cam.LookAt(math3d.Vec3{Z: -1}, math3d.Vec3Up())
+		flare := render3d.NewPointLensflare(
+			math3d.Vec3{Z: -4},
+			math3d.Vec3{X: 1, Y: 1, Z: 1},
+			render3d.LensflareElement{Shape: render3d.LensflareShapeGlow, Size: 16, Distance: 0},
+		)
+
+		enc := dev.BeginEncoder()
+		for i, rt := range rts {
+			p := rt.BeginPass(enc, core.RGB(0x000000))
+			p.End()
+			if err := lfPass.Encode(enc, rt.ColorTexture(), rt.DepthTexture(), cam, flare); err != nil {
+				t.Fatalf("unframed Encode[%d]: %v", i, err)
+			}
+		}
+		dev.Submit(enc.Finish())
+
+		// Every target (including the earliest evicted ones) must have rendered cleanly.
+		for i, rt := range rts {
+			if got := samplePatchMeanLuma(readbackRenderTexture(t, dev, rt), 16, 16, 1); got < 0.2 {
+				t.Fatalf("unframed rt[%d] failed to render (evicted bind group closed early?): luma=%.3f", i, got)
+			}
+		}
+
+		// Close early targets to exercise invalid-entry pruning on cache miss, then encode into a resized target.
+		for i := 0; i < 6; i++ {
+			_ = rts[i].Close()
+		}
+		if _, err := rts[6].Resize(dev, 40, 40); err != nil {
+			t.Fatalf("Resize: %v", err)
+		}
+		enc2 := dev.BeginEncoder()
+		p := rts[6].BeginPass(enc2, core.RGB(0x000000))
+		p.End()
+		if err := lfPass.Encode(enc2, rts[6].ColorTexture(), rts[6].DepthTexture(), cam, flare); err != nil {
+			t.Fatalf("unframed post-resize Encode: %v", err)
+		}
+		dev.Submit(enc2.Finish())
+
+		if err := lfPass.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		for i := 6; i < len(rts); i++ {
+			_ = rts[i].Close()
+		}
+
+		afterTexBytes, afterBufBytes := render3d.ResourceTotals()
+		if afterTexBytes != baseTexBytes || afterBufBytes != baseBufBytes {
+			t.Fatalf("GPU resource leak after unframed lifecycle: tex %d->%d, buf %d->%d", baseTexBytes, afterTexBytes, baseBufBytes, afterBufBytes)
+		}
+	})
+
+	t.Run("disposed_scope_and_lost_device", func(t *testing.T) {
+		var (
+			capturedScope *core.Scope
+			capturedDev   *gpu.Device
+			lfPass        *render3d.LensflarePass
+			rt            *render3d.RenderTexture
+			show          *core.Signal[bool]
+		)
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			show = core.NewSignal(cx, true)
+			return core.Show{When: show.Get, Then: func(child *core.Scope) core.Node {
+				capturedScope = child
+				return gpu.View(child, gpu.ViewProps{
+					TestID: "lensflare-lost-view",
+					Style:  core.Style{Width: core.Pt(16), Height: core.Pt(16)},
+					OnReady: func(dev *gpu.Device) {
+						var err error
+						capturedDev = dev
+						rt, err = render3d.NewRenderTexture(child, dev, render3d.RenderTextureDesc{
+							Width:       16,
+							Height:      16,
+							ColorFormat: gpu.FormatRGBA8Unorm,
+						})
+						if err != nil {
+							t.Fatalf("NewRenderTexture: %v", err)
+						}
+						lfPass, err = render3d.NewLensflarePass(child, dev, render3d.LensflarePassOptions{
+							Label:       "lf.lost",
+							ColorFormat: gpu.FormatRGBA8Unorm,
+						})
+						if err != nil {
+							t.Fatalf("NewLensflarePass: %v", err)
+						}
+					},
+				})
+			}}
+		}, nsgotest.Size(16, 16), nsgotest.ManualFrames())
+
+		// Simulate device loss: NewLensflarePass, Encode, and Draw must return gpu.ErrDeviceLost.
+		app.TriggerGPUDeviceLost("id:lensflare-lost-view", nsgotest.GPULostContextLost, "context lost")
+		app.Settle()
+
+		app.Post(func() {
+			if _, err := render3d.NewLensflarePass(capturedScope, capturedDev, render3d.LensflarePassOptions{}); !errors.Is(err, gpu.ErrDeviceLost) {
+				t.Errorf("NewLensflarePass on lost device = %v, want gpu.ErrDeviceLost", err)
+			}
+			cam := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(50), 1, 0.5, 50)
+			flare := render3d.NewPointLensflare(math3d.Vec3{Z: -4}, math3d.Vec3{X: 1, Y: 1, Z: 1})
+			if err := lfPass.Encode(&spyPassTarget{}, rt.ColorTexture(), nil, cam, flare); !errors.Is(err, gpu.ErrDeviceLost) {
+				t.Errorf("Encode on lost device = %v, want gpu.ErrDeviceLost", err)
+			}
+			if err := lfPass.Draw(nil, nil, cam, flare); !errors.Is(err, gpu.ErrDeviceLost) {
+				t.Errorf("Draw on lost device = %v, want gpu.ErrDeviceLost", err)
+			}
+			show.Set(false)
+		})
+		app.Settle()
+
+		// Disposed scope must be rejected by NewLensflarePass on a live device.
+		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth32Float)
+		defer sr.Close()
+		if _, err := render3d.NewLensflarePass(capturedScope, sr.Device(), render3d.LensflarePassOptions{}); !errors.Is(err, render3d.ErrInvalidLensflare) {
+			t.Fatalf("NewLensflarePass on disposed scope = %v, want ErrInvalidLensflare", err)
+		}
+	})
 }
