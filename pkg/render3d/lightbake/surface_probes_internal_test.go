@@ -1,16 +1,22 @@
 package lightbake
 
 import (
+	"bytes"
 	"image"
 	"image/color"
+	"image/png"
 	"math"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // probeTracer returns a tracer over meshes that holds what the bevel and occlusion probes read.
@@ -24,7 +30,7 @@ func probeTracer(t *testing.T, meshes ...StaticMesh) *rayTracer {
 		}
 		rt.materials = append(rt.materials, m)
 		forEachWorldTriangle(meshes[i].Mesh, meshes[i].World, false, func(_ int, _ [3]uint32, tri bvhTriangle) {
-			tri.matIdx, tri.doubleSided, tri.origIdx = i, m.DoubleSided, len(rt.tris)
+			tri.matIdx, tri.doubleSided, tri.effect, tri.origIdx = i, m.DoubleSided, m.isEffect(), len(rt.tris)
 			rt.tris = append(rt.tris, tri)
 		})
 	}
@@ -122,6 +128,95 @@ func TestBevelNormalLeavesFlatSurfacesAlone(t *testing.T) {
 		if n, hit := normalAt(corner(names[0], names[1]), behind); n != hit.Normal {
 			t.Errorf("objects %q: normal = %v, want the hit's %v", names, n, hit.Normal)
 		}
+	}
+}
+
+// TestBevelRoundsBlendedSurfacesAndInstancesAlone checks which surfaces of one object name round into each other at a right-angled corner: a blended effect surface rounds with others like it but not with opaque ones, foliage instances of one terrain keep to themselves and round over their own parts, and labels never take part.
+func TestBevelRoundsBlendedSurfacesAndInstancesAlone(t *testing.T) {
+	solid := Material{BevelRadius: 0.2, BevelSamples: 64, DoubleSided: true}
+	glow := solid
+	glow.AlphaMode, glow.Blend = render3d.AlphaBlend, scenemodel.MaterialBlendAdd
+	label := Material{DoubleSided: true, Unlit: true, overlay: true}
+	for _, tc := range []struct {
+		name                        string
+		floor, wall                 Material
+		floorInstance, wallInstance int
+		rounds                      bool
+	}{
+		{"two effect surfaces", glow, glow, 0, 0, true},
+		{"an effect surface beside an opaque one", glow, solid, 0, 0, false},
+		{"an opaque surface beside an effect one", solid, glow, 0, 0, false},
+		{"an effect surface beside a label", glow, label, 0, 0, false},
+		{"two parts of one instance", solid, solid, 3, 3, true},
+		{"two instances", solid, solid, 1, 2, false},
+		{"an instance and its terrain", solid, solid, 1, 0, false},
+	} {
+		rt := probeTracer(t,
+			StaticMesh{Object: "a", Mesh: cameraQuad(1), World: math3d.Translate(math3d.Vec3{X: 1}), Material: tc.floor, instance: tc.floorInstance},
+			StaticMesh{Object: "a", Part: 1, Mesh: cameraQuad(1), World: math3d.Translate(math3d.Vec3{Z: 1}).Mul(math3d.RotateY(math.Pi / 2)), Material: tc.wall, instance: tc.wallInstance})
+		r := Ray{Origin: math3d.Vec3{X: 0.002, Y: 0.1, Z: -3}, Dir: math3d.Vec3{Z: 1}}
+		hit, ok := rt.bvh.Intersect(r, 0, 10)
+		if !ok {
+			t.Fatal("the ray misses")
+		}
+		n := rt.bevelNormal(&hit, &rt.tris[hit.TriIdx], r, hit.Normal)
+		if tc.rounds && (n.X > -0.5 || n.Z > -0.5) {
+			t.Errorf("%s: normal = %v, want between -X and -Z", tc.name, n)
+		}
+		if !tc.rounds && n != hit.Normal {
+			t.Errorf("%s: normal = %v, want the hit's %v", tc.name, n, hit.Normal)
+		}
+	}
+}
+
+// TestCameraSceneSeparatesFoliageForBevels checks that RenderCamera's scene gives every foliage instance of a terrain its own object for bevel probes, whichever layer it is in, apart from the ground they stand on.
+func TestCameraSceneSeparatesFoliageForBevels(t *testing.T) {
+	var flat bytes.Buffer
+	if err := png.Encode(&flat, image.NewGray16(image.Rect(0, 0, 9, 9))); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - {id: ground, terrain: worlds/flat.terrain.yaml}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode(""), scenemodel.NewAssets(fstest.MapFS{
+		"materials/crate.material.yaml": {Data: []byte("type: material\nversion: 1\nbevel: {radius: 0.1}\n")},
+		"worlds/height.png":             {Data: flat.Bytes()},
+		"worlds/flat.terrain.yaml": {Data: []byte(`version: 1
+name: Flat
+cellSize: 1
+heightScale: 1
+origin: [-4, 0, -4]
+heightmap: worlds/height.png
+layers:
+  - {name: grass, color: [0.2, 0.6, 0.15]}
+foliage:
+  - {name: crates, mesh: box, material: materials/crate.material.yaml, spacing: 2, baseMaxDistance: 60, seed: 1, instances: [{position: [0, 0], scale: 1}]}
+  - {name: stones, mesh: box, material: materials/crate.material.yaml, spacing: 4, baseMaxDistance: 60, seed: 2}
+`)},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scene, err := cameraScene(built, frontCamera())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scene.Meshes) < 6 {
+		t.Fatalf("the scene has %d meshes, want the terrain and several crates and stones", len(scene.Meshes))
+	}
+	seen := map[int]bool{}
+	for i, g := range bevelGroups(scene.Meshes) {
+		if scene.Meshes[i].Object != "ground" {
+			t.Fatalf("mesh %d belongs to %q", i, scene.Meshes[i].Object)
+		}
+		if seen[g] {
+			t.Fatalf("mesh %d shares bevel group %d with another instance or the terrain", i, g)
+		}
+		seen[g] = true
+	}
+	if len(seen) != len(scene.Meshes) {
+		t.Fatalf("%d bevel groups for %d meshes", len(seen), len(scene.Meshes))
 	}
 }
 
@@ -449,6 +544,27 @@ func TestCameraGPUSurfaceProbes(t *testing.T) {
 	}
 }
 
+// TestRayQuerySurfaceProbes checks that rendering through gpu.RayQuery, on a software device here, keeps bevels and occlusion inputs: occlusion rays go through the device and bevel probes stay on the host.
+func TestRayQuerySurfaceProbes(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+	o := CameraRenderOptions{Width: 24, Height: 18, Samples: 2, Bounces: 1}
+	cpu := renderProbes(t, probedCorner(), cornerCamera(), o)
+	o.GPUDevice, o.GPUWaiter = sr.Device(), sr
+	img := renderProbes(t, probedCorner(), cornerCamera(), o)
+	if img.HardwareReadbacks == 0 {
+		t.Fatal("the render did not use the device")
+	}
+	var total, delta float32
+	for i, c := range cpu.Pix {
+		total += c.Len()
+		delta += c.Sub(img.Pix[i]).Len()
+	}
+	if !(total > 0 && delta < 0.01*total) {
+		t.Fatalf("radiance difference %v over %v", delta, total)
+	}
+}
+
 // TestSurfaceProbesReachCausticPhotons checks the photons a mirror box throws on the floor beside it: the occlusion input, which sees that floor from the box's side, dims them, and a bevel spreads them without adding any energy.
 func TestSurfaceProbesReachCausticPhotons(t *testing.T) {
 	const size = 40
@@ -477,6 +593,46 @@ func TestSurfaceProbesReachCausticPhotons(t *testing.T) {
 	spread, bevelled := beside(Material{BevelRadius: 0.1})
 	if slices.Equal(spread, plain) || !(bevelled < 1.02*total) {
 		t.Errorf("bevelled mirror leaves %v on the floor of %v, want a different pattern and no added energy", bevelled, total)
+	}
+}
+
+// TestBevelRoundsRandomWalkExits checks that light leaving a random subsurface walk near an edge leaves by the bevelled normal, while an exit out of the bevel's reach keeps its smooth normal and every exit keeps the smooth one for matching caustic photons.
+func TestBevelRoundsRandomWalkExits(t *testing.T) {
+	const half, radius = 0.5, 0.1
+	mat := Material{BaseColor: math3d.Vec3One(), Roughness: 1, BevelRadius: radius, BevelSamples: 16, Subsurface: render3d.SubsurfaceFeature{Amount: 1, Color: [3]float32{1, 1, 1}, Radius: 0.05}}
+	rt := probeTracer(t, StaticMesh{Object: "wax", Mesh: closedBoxMesh(half, half, half), World: math3d.Mat4Identity(), Material: mat})
+	hit, ok := rt.bvh.Intersect(Ray{Origin: math3d.Vec3{X: half - radius, Z: 3}, Dir: math3d.Vec3{Z: -1}}, 0, 10)
+	if !ok {
+		t.Fatal("the ray misses")
+	}
+	sp := shadingPoint{n: hit.Normal, base: math3d.Vec3One(), subsurface: mat.Subsurface, thicknessScale: 1}
+	rng := newTexelRNG(1, 2, 3, 4)
+	rounded, flat := 0, 0
+	for range 2000 {
+		exit := rt.walkSubsurface(&hit, &rt.materials[0], &sp, hit.Normal, hit.Normal, hit.FaceNormal, rng.float32(), rng.float32(), &rng)
+		if !exit.ok {
+			continue
+		}
+		if exit.geomN.Dot(exit.fn) < 1-1e-5 {
+			t.Fatalf("exit at %v matches photons by %v, want its face's %v", exit.pos, exit.geomN, exit.fn)
+		}
+		// The two larger coordinates of a point on the box say how far the nearest edge is.
+		c := []float64{math.Abs(float64(exit.pos.X)), math.Abs(float64(exit.pos.Y)), math.Abs(float64(exit.pos.Z))}
+		slices.Sort(c)
+		switch edge := half - c[1]; {
+		case edge > radius+1e-4:
+			if exit.n != exit.geomN {
+				t.Fatalf("exit %v from an edge leaves by %v, want %v", edge, exit.n, exit.geomN)
+			}
+			flat++
+		case edge < radius/4:
+			if exit.n.Dot(exit.fn) < 0.98 {
+				rounded++
+			}
+		}
+	}
+	if rounded < 50 || flat < 50 {
+		t.Fatalf("%d rounded and %d flat exits, want plenty of both", rounded, flat)
 	}
 }
 
