@@ -33,4 +33,4 @@ Status: implemented
 
 - Scene YAML files can author all seven `physics3d` joint types with bit-identical simulation checksums to Go-constructed worlds.
 - Adding `FieldJointAxes` extends `FieldKind` bounds checks in `pkg/sceneformat/components.go` and `pkg/editor/plugin.go`, and adds read-only summary rendering in the editor inspector; full interactive per-axis editing in the inspector remains future work.
-- `joint2d` remains out of scope for this change and stays a separate follow-up.
+- `joint2d` was added in a follow-up (see [scene-physics-joint2d-trigger2d-area-4347](2026-12-22-scene-physics-joint2d-trigger2d-area-4347.md)).

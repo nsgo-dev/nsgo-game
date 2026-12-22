@@ -31,6 +31,8 @@ const (
 	Collider2DComponentName = "collider2d"
 	// Trigger2DComponentName is the built-in 2D non-solid trigger sensor component (box or circle).
 	Trigger2DComponentName = "trigger2d"
+	// Joint2DComponentName is the built-in 2D physics joint component (revolute, distance, rope, spring, prismatic, weld, or wheel).
+	Joint2DComponentName = "joint2d"
 	// Body3DComponentName is the built-in 3D physics body component (static, kinematic, dynamic, or trigger).
 	Body3DComponentName = "body3d"
 	// Collider3DComponentName is the built-in 3D collision shape component (box, sphere, capsule, cylinder, taperedCapsule, taperedCylinder, cone, convex, trimesh, or heightfield).
@@ -68,6 +70,7 @@ func PhysicsComponentNames() []string {
 		Body2DComponentName,
 		Collider2DComponentName,
 		Trigger2DComponentName,
+		Joint2DComponentName,
 		Body3DComponentName,
 		Collider3DComponentName,
 		Trigger3DComponentName,
@@ -81,7 +84,7 @@ func PhysicsComponentNames() []string {
 // IsPhysicsComponent reports whether name is one of the built-in 2D or 3D physics component types.
 func IsPhysicsComponent(name string) bool {
 	switch name {
-	case Body2DComponentName, Collider2DComponentName, Trigger2DComponentName,
+	case Body2DComponentName, Collider2DComponentName, Trigger2DComponentName, Joint2DComponentName,
 		Body3DComponentName, Collider3DComponentName, Trigger3DComponentName,
 		Joint3DComponentName, Cloth3DComponentName,
 		Ragdoll3DComponentName, RagdollBone3DComponentName:
@@ -118,6 +121,10 @@ func Body2DComponent() ComponentType {
 			{Name: "restitution", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(1), Step: 0.05, Doc: "Bounciness in [0, 1]."},
 			{Name: "linearDamping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.05, Doc: "Linear velocity damping per second (>= 0)."},
 			{Name: "angularDamping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.05, Doc: "Angular velocity damping per second (>= 0)."},
+			{Name: "bullet", Kind: FieldBool, Default: false, Doc: "Enables continuous collision detection against dynamic, kinematic, and static bodies and tiles."},
+			{Name: "surfaceVX", Kind: FieldFloat, Default: 0.0, Step: 1, Doc: "Constant horizontal conveyor surface velocity in points per second for static bodies."},
+			{Name: "surfaceVY", Kind: FieldFloat, Default: 0.0, Step: 1, Doc: "Constant vertical conveyor surface velocity in points per second for static bodies."},
+			{Name: "surfaceAngularVel", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Constant angular conveyor surface velocity in radians per second for static bodies."},
 			{Name: "material", Kind: FieldString, Default: "", Doc: "Optional project-relative path to a shared .physics.yaml PhysicsMaterial resource."},
 		},
 	}
@@ -143,6 +150,7 @@ func Collider2DComponent() ComponentType {
 			{Name: "layer", Kind: FieldString, Default: "", Doc: "Named collision layer declared in game.yaml physics.layers (empty matches all)."},
 			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this collider interacts with (empty matches all)."},
 			{Name: "isTrigger", Kind: FieldBool, Default: false, Doc: "When true, acts as a non-solid trigger sensor instead of blocking movement."},
+			{Name: "oneWay", Kind: FieldBool, Default: false, Doc: "Marks a static or kinematic collider as a one-way platform that blocks movement from above while allowing passage from below."},
 		},
 		Events: []Event{
 			{Name: "enter", Doc: "Emitted when a matching body starts overlapping this trigger."},
@@ -171,6 +179,25 @@ func Trigger2DComponent() ComponentType {
 			{Name: "offsetY", Kind: FieldFloat, Default: 0.0, Step: 1, Doc: "Local vertical center offset from the object position."},
 			{Name: "layer", Kind: FieldString, Default: "", Doc: "Named collision layer declared in game.yaml physics.layers (empty matches all)."},
 			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this trigger detects (empty matches all)."},
+			{Name: "areaPriority", Kind: FieldInt, Default: 0, Doc: "Priority of this area volume over overlapping trigger areas."},
+			{Name: "gravityMode", Kind: FieldString, Default: "none", Enum: physicsAreaModes, Doc: `Gravity override mode: "none", "combine", "replace", or "add".`},
+			{Name: "gravityX", Kind: FieldFloat, Default: 0.0, Doc: "Directional gravity acceleration along X."},
+			{Name: "gravityY", Kind: FieldFloat, Default: 0.0, Doc: "Directional gravity acceleration along Y."},
+			{Name: "pointGravity", Kind: FieldBool, Default: false, Doc: "Use radial gravity toward gravityPoint instead of directional gravity."},
+			{Name: "gravityPointX", Kind: FieldFloat, Default: 0.0, Doc: "Local X coordinate of the point-gravity centre."},
+			{Name: "gravityPointY", Kind: FieldFloat, Default: 0.0, Doc: "Local Y coordinate of the point-gravity centre."},
+			{Name: "gravityStrength", Kind: FieldFloat, Default: 0.0, Doc: "Point-gravity acceleration magnitude. Negative values repel."},
+			{Name: "gravityFalloff", Kind: FieldString, Default: "none", Enum: physicsGravityFalloffs, Doc: `Point-gravity falloff: "none", "linear", "inverse", or "inverseSquare".`},
+			{Name: "gravityUnitDistance", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Reference distance for inverse falloff, or linear cutoff radius (0 uses the shape radius), in the trigger's local units: it is multiplied by the largest absolute axis scale."},
+			{Name: "linearDampingMode", Kind: FieldString, Default: "none", Enum: physicsAreaModes, Doc: `Linear damping override mode: "none", "combine", "replace", or "add".`},
+			{Name: "linearDamping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Linear damping coefficient in this area."},
+			{Name: "angularDampingMode", Kind: FieldString, Default: "none", Enum: physicsAreaModes, Doc: `Angular damping override mode: "none", "combine", "replace", or "add".`},
+			{Name: "angularDamping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Angular damping coefficient in this area."},
+			{Name: "fluidDensity", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Fluid density for buoyancy in this area."},
+			{Name: "fluidLinearDrag", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Linear fluid drag coefficient in this area."},
+			{Name: "fluidAngularDrag", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Angular fluid drag coefficient in this area."},
+			{Name: "fluidVelocityX", Kind: FieldFloat, Default: 0.0, Doc: "Fluid flow velocity along X."},
+			{Name: "fluidVelocityY", Kind: FieldFloat, Default: 0.0, Doc: "Fluid flow velocity along Y."},
 		},
 		Events: []Event{
 			{Name: "enter", Doc: "Emitted when a matching body enters this trigger."},
@@ -495,12 +522,13 @@ func RagdollBone3DComponent() ComponentType {
 	}
 }
 
-// RegisterPhysicsComponents registers all built-in 2D and 3D physics component types (including joint3d, cloth3d, ragdoll3d and ragdollBone3d) on reg.
+// RegisterPhysicsComponents registers all built-in 2D and 3D physics component types (including joint2d, joint3d, cloth3d, ragdoll3d and ragdollBone3d) on reg.
 func RegisterPhysicsComponents(reg *ComponentRegistry) error {
 	for _, ct := range []ComponentType{
 		Body2DComponent(),
 		Collider2DComponent(),
 		Trigger2DComponent(),
+		Joint2DComponent(),
 		Body3DComponent(),
 		Collider3DComponent(),
 		Trigger3DComponent(),
@@ -979,6 +1007,8 @@ type PhysicsScene struct {
 	RigidBodies2D map[string]*physics.RigidBody
 	// Triggers2D maps object IDs to their 2D Trigger.
 	Triggers2D map[string]*physics.Trigger
+	// Joints2D maps joint object IDs to their active 2D physics.Joint constraints.
+	Joints2D map[string]physics.Joint
 	// Bodies3D maps object IDs to their 3D Body (including 3D triggers with IsTrigger == true).
 	Bodies3D map[string]*physics3d.Body
 	// TriMeshes3D maps object IDs to their static 3D triangle-mesh colliders.
@@ -990,13 +1020,15 @@ type PhysicsScene struct {
 
 	// OnTrigger is called deterministically for every 2D and 3D trigger enter/stay/exit transition during Step.
 	OnTrigger func(PhysicsTriggerEvent)
-	// Signals, when non-nil, receives enter/stay/exit events emitted from trigger objects and break events emitted from joint3d objects during Step.
+	// Signals, when non-nil, receives enter/stay/exit events emitted from trigger objects and break events emitted from joint2d and joint3d objects during Step.
 	Signals *Signals
 
 	bindings2D    []*physicsBinding2D
 	bindings3D    []*physicsBinding3D
+	joints2D      []*physicsJointBinding2D
 	joints3D      []*physicsJointBinding3D
 	bodyID3D      map[int]string
+	jointID2D     map[physics.Joint]string
 	jointID3D     map[physics3d.Joint3D]string
 	triggerComp3D map[int]string
 	triggerEvents []PhysicsTriggerEvent
@@ -1011,7 +1043,7 @@ func (ps *PhysicsScene) HasPhysics() bool {
 	if ps == nil {
 		return false
 	}
-	return len(ps.bindings2D) > 0 || len(ps.bindings3D) > 0 || len(ps.TriMeshes3D) > 0 || len(ps.Heightfields3D) > 0 || len(ps.Joints3D) > 0
+	return len(ps.bindings2D) > 0 || len(ps.bindings3D) > 0 || len(ps.TriMeshes3D) > 0 || len(ps.Heightfields3D) > 0 || len(ps.Joints2D) > 0 || len(ps.Joints3D) > 0
 }
 
 // TriggerEvents returns the trigger events produced by the most recent Step call.
@@ -1023,7 +1055,7 @@ func (ps *PhysicsScene) TriggerEvents() []PhysicsTriggerEvent {
 }
 
 // BuildPhysics constructs 2D and 3D physics worlds from scene's built-in physics components
-// (body2d, collider2d, trigger2d, body3d, collider3d, trigger3d, joint3d).
+// (body2d, collider2d, trigger2d, joint2d, body3d, collider3d, trigger3d, joint3d).
 // settings may be nil (using default gravity, default solver iterations, and no named layers).
 // resolver may be nil unless a body component specifies a shared .physics.yaml material path.
 func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetResolver) (*PhysicsScene, error) {
@@ -1064,11 +1096,13 @@ func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetRe
 		CharacterBodies2D: make(map[string]*physics.CharacterBody),
 		RigidBodies2D:     make(map[string]*physics.RigidBody),
 		Triggers2D:        make(map[string]*physics.Trigger),
+		Joints2D:          make(map[string]physics.Joint),
 		Bodies3D:          make(map[string]*physics3d.Body),
 		TriMeshes3D:       make(map[string]*physics3d.TriMeshCollider),
 		Heightfields3D:    make(map[string]*physics3d.HeightfieldCollider),
 		Joints3D:          make(map[string]physics3d.Joint3D),
 		bodyID3D:          make(map[int]string),
+		jointID2D:         make(map[physics.Joint]string),
 		jointID3D:         make(map[physics3d.Joint3D]string),
 		triggerComp3D:     make(map[int]string),
 		layers:            layers,
@@ -1081,6 +1115,7 @@ func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetRe
 	ps.pmCache = pmCache
 	getPhysicsMat := ps.physicsMaterialGetter(resolver)
 
+	var pendingJoints2D []*BuiltObject
 	var pendingJoints []pendingJoint3D
 	var walk func(objs []*BuiltObject, parentWorld3D math3d.Transform) error
 	walk = func(objs []*BuiltObject, parentWorld3D math3d.Transform) error {
@@ -1094,6 +1129,9 @@ func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetRe
 			}
 			if err := ps.buildObject3D(bo, world3D, layers, getPhysicsMat, assetCache); err != nil {
 				return err
+			}
+			if _, hasJoint2D := bo.Doc.Components[Joint2DComponentName]; hasJoint2D {
+				pendingJoints2D = append(pendingJoints2D, bo)
 			}
 			if _, hasJoint := bo.Doc.Components[Joint3DComponentName]; hasJoint {
 				pendingJoints = append(pendingJoints, pendingJoint3D{bo: bo, world3D: world3D})
@@ -1113,6 +1151,11 @@ func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetRe
 		}
 	}
 
+	for _, bo := range pendingJoints2D {
+		if err := ps.registerJoint2D(bo); err != nil {
+			return nil, err
+		}
+	}
 	for _, pj := range pendingJoints {
 		if err := ps.registerJoint3D(pj.bo, pj.world3D); err != nil {
 			return nil, err
@@ -1160,6 +1203,7 @@ func (ps *PhysicsScene) buildObject2D(
 		if err != nil {
 			return err
 		}
+		area := areaSettings2D(resolved, wx, wy, wrot, asx, asy)
 		if resolved["shape"].(string) == "sprite" {
 			if bo.Sprite == nil {
 				return &ComponentError{Object: o.ID, Component: Trigger2DComponentName, Field: "shape", Msg: `shape "sprite" requires a sprite on the object`}
@@ -1168,6 +1212,7 @@ func (ps *PhysicsScene) buildObject2D(
 			baseOffY := float32(resolved["offsetY"].(float64))
 			grp := newSpriteTriggerGroup(ps, o.ID, Trigger2DComponentName, layerMask, maskBits)
 			tr := grp.makePart(physics.Shape{})
+			tr.Area = area
 			ps.World2D.AddTrigger(tr)
 			ps.Rigid2D.AddTrigger(tr)
 			ps.Triggers2D[o.ID] = tr
@@ -1182,6 +1227,9 @@ func (ps *PhysicsScene) buildObject2D(
 				triggerGroup: grp,
 			}
 			ps.applySpriteShapes2D(b2)
+			for _, etr := range b2.extraTriggers {
+				etr.Area = area
+			}
 			ps.bindings2D = append(ps.bindings2D, b2)
 		} else {
 			shape, offX, offY, err := buildShape2D(o.ID, Trigger2DComponentName, resolved, wx, wy, asx, asy)
@@ -1189,8 +1237,9 @@ func (ps *PhysicsScene) buildObject2D(
 				return err
 			}
 			tr := ps.makeTrigger2D(o.ID, Trigger2DComponentName, shape, layerMask, maskBits)
+			tr.Area = area
 			ps.World2D.AddTrigger(tr)
-			ps.Rigid2D.Triggers = append(ps.Rigid2D.Triggers, tr)
+			ps.Rigid2D.AddTrigger(tr)
 			ps.Triggers2D[o.ID] = tr
 			ps.bindings2D = append(ps.bindings2D, &physicsBinding2D{
 				bo:          bo,
@@ -1227,7 +1276,9 @@ func (ps *PhysicsScene) buildObject2D(
 		if ps.CharacterBodies2D == nil {
 			ps.CharacterBodies2D = make(map[string]*physics.CharacterBody)
 		}
-		ps.CharacterBodies2D[o.ID] = physics.NewCharacterBody(b)
+		cb := physics.NewCharacterBody(b)
+		cb.World = ps.World2D
+		ps.CharacterBodies2D[o.ID] = cb
 		ps.bindings2D = append(ps.bindings2D, &physicsBinding2D{
 			bo:              bo,
 			kind:            "kinematic",
@@ -1369,6 +1420,12 @@ func (ps *PhysicsScene) buildObject2D(
 	rb.Angle = wrot
 	rb.Layer = layerMask
 	rb.Mask = maskBits
+	rb.Bullet = bodyResolved["bullet"].(bool)
+	rb.SurfaceVX = float32(bodyResolved["surfaceVX"].(float64))
+	rb.SurfaceVY = float32(bodyResolved["surfaceVY"].(float64))
+	rb.SurfaceAngularVel = float32(bodyResolved["surfaceAngularVel"].(float64))
+	oneWay := colResolved["oneWay"].(bool)
+	rb.OneWay = oneWay
 	rb.UserData = bo
 
 	if matPath, _ := bodyResolved["material"].(string); matPath != "" {
@@ -1391,6 +1448,7 @@ func (ps *PhysicsScene) buildObject2D(
 		Shape:    shape,
 		Layer:    layerMask,
 		Mask:     maskBits,
+		OneWay:   oneWay,
 		UserData: bo,
 	}
 	if kind == "kinematic" || kind == "dynamic" {
@@ -1420,7 +1478,12 @@ func (ps *PhysicsScene) buildObject2D(
 		if ps.CharacterBodies2D == nil {
 			ps.CharacterBodies2D = make(map[string]*physics.CharacterBody)
 		}
-		ps.CharacterBodies2D[o.ID] = physics.NewCharacterBody(b)
+		cb := physics.NewCharacterBody(b)
+		cb.World = ps.World2D
+		if hasBody {
+			cb.SetGravityScale(float32(bodyResolved["gravityScale"].(float64)))
+		}
+		ps.CharacterBodies2D[o.ID] = cb
 	}
 	if isSpriteShape {
 		if len(spriteShapes) > 1 {
@@ -1794,6 +1857,68 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 		col.onBody(kind, stored, isTrigger, trigComp)
 	}
 	return nil
+}
+
+// areaSettings2D resolves a trigger2d component's area fields. The point-gravity
+// centre and unit distance are local to the trigger: the centre is scaled by
+// (asx, asy), rotated by wrot, and offset by (wx, wy), and the unit distance is
+// multiplied by max(asx, asy). A trigger without point gravity keeps a zero
+// GravityPointX/Y so its AreaSettings match a trigger without area fields.
+func areaSettings2D(resolved map[string]any, wx, wy, wrot, asx, asy float32) physics.AreaSettings {
+	area := physics.AreaSettings{
+		Priority:           resolved["areaPriority"].(int),
+		GravityMode:        areaOverrideMode2D(resolved["gravityMode"].(string)),
+		GravityX:           float32(resolved["gravityX"].(float64)),
+		GravityY:           float32(resolved["gravityY"].(float64)),
+		LinearDampingMode:  areaOverrideMode2D(resolved["linearDampingMode"].(string)),
+		LinearDamping:      float32(resolved["linearDamping"].(float64)),
+		AngularDampingMode: areaOverrideMode2D(resolved["angularDampingMode"].(string)),
+		AngularDamping:     float32(resolved["angularDamping"].(float64)),
+		FluidDensity:       float32(resolved["fluidDensity"].(float64)),
+		FluidLinearDrag:    float32(resolved["fluidLinearDrag"].(float64)),
+		FluidAngularDrag:   float32(resolved["fluidAngularDrag"].(float64)),
+		FluidVelX:          float32(resolved["fluidVelocityX"].(float64)),
+		FluidVelY:          float32(resolved["fluidVelocityY"].(float64)),
+	}
+	if !resolved["pointGravity"].(bool) {
+		return area
+	}
+	area.PointGravity = true
+	area.GravityStrength = float32(resolved["gravityStrength"].(float64))
+	area.GravityFalloff = gravityFalloff2D(resolved["gravityFalloff"].(string))
+	area.GravityUnitDistance = float32(resolved["gravityUnitDistance"].(float64)) * max(asx, asy)
+	lx := resolved["gravityPointX"].(float64) * float64(asx)
+	ly := resolved["gravityPointY"].(float64) * float64(asy)
+	s, c := math.Sincos(float64(wrot))
+	area.GravityPointX = wx + float32(lx*c-ly*s)
+	area.GravityPointY = wy + float32(lx*s+ly*c)
+	return area
+}
+
+func areaOverrideMode2D(value string) physics.AreaOverrideMode {
+	switch value {
+	case "combine":
+		return physics.AreaOverrideCombine
+	case "replace":
+		return physics.AreaOverrideReplace
+	case "add":
+		return physics.AreaOverrideAdd
+	default:
+		return physics.AreaOverrideNone
+	}
+}
+
+func gravityFalloff2D(value string) physics.GravityFalloff {
+	switch value {
+	case "linear":
+		return physics.GravityFalloffLinear
+	case "inverse":
+		return physics.GravityFalloffInverse
+	case "inverseSquare":
+		return physics.GravityFalloffInverseSquare
+	default:
+		return physics.GravityFalloffNone
+	}
 }
 
 // areaSettings3D resolves a trigger3d component's area fields. shape is the transform the trigger's shape is built with: the world position and rotation, and the absolute axis scales with a zero axis counted as 1. The point-gravity centre and unit distance are local to the trigger: the centre goes through shape exactly as the shape's offset does, and the unit distance is multiplied by the largest axis scale. A trigger without point gravity keeps a zero GravityPoint so its AreaSettings, and the world checksum, match a trigger without area fields.
@@ -2260,6 +2385,7 @@ func (ps *PhysicsScene) Step(dt time.Duration) {
 				syncBuiltObject2D(b2.bo, b2.rigid.X-b2.offsetX, b2.rigid.Y-b2.offsetY, b2.rigid.Angle)
 			}
 		}
+		ps.handleJointBreakEvents2D()
 	}
 
 	// 3. Evaluate 2D triggers against updated 2D body shapes.
@@ -2382,7 +2508,7 @@ func (ps *PhysicsScene) stepKinematic2D(b2 *physicsBinding2D, dtSec float32) {
 					continue
 				}
 				for _, other := range ps.World2D.Bodies {
-					if other == nil || isSelf(other) || !physics.CanCollide(p, other) {
+					if other == nil || isSelf(other) || other.OneWay || !physics.CanCollide(p, other) {
 						continue
 					}
 					if c := physics.TestShapes(p.Shape, other.Shape); c.Hit {
@@ -2398,6 +2524,7 @@ func (ps *PhysicsScene) stepKinematic2D(b2 *physicsBinding2D, dtSec float32) {
 			}
 		}
 		if stepDY != 0 {
+			prevBottom := b.Shape.Bounds().Y + b.Shape.Bounds().H
 			translateAll(0, stepDY)
 			movedY += stepDY
 			for _, p := range parts {
@@ -2406,6 +2533,9 @@ func (ps *PhysicsScene) stepKinematic2D(b2 *physicsBinding2D, dtSec float32) {
 				}
 				for _, other := range ps.World2D.Bodies {
 					if other == nil || isSelf(other) || !physics.CanCollide(p, other) {
+						continue
+					}
+					if other.OneWay && (stepDY <= 0 || prevBottom > other.Shape.Bounds().Y+1e-3) {
 						continue
 					}
 					if c := physics.TestShapes(p.Shape, other.Shape); c.Hit {
@@ -2497,14 +2627,20 @@ func syncTriggerShape2DToCenter(tr *physics.Trigger, cx, cy float32) {
 		return
 	}
 	curX, curY := shapeCenter2D(tr.Shape)
-	tr.Shape = tr.Shape.Translated(cx-curX, cy-curY)
+	dx, dy := cx-curX, cy-curY
+	tr.Shape = tr.Shape.Translated(dx, dy)
+	if tr.Area.PointGravity {
+		tr.Area.GravityPointX += dx
+		tr.Area.GravityPointY += dy
+	}
 }
 
-// removeObject2D removes all 2D physics bodies, rigid bodies and triggers belonging to objectID.
+// removeObject2D removes all 2D physics bodies, rigid bodies, triggers, and joints belonging to or referencing objectID.
 func (ps *PhysicsScene) removeObject2D(objectID string) {
 	if ps == nil || objectID == "" {
 		return
 	}
+	ps.removeJointsForObject2D(objectID)
 	kept := ps.bindings2D[:0]
 	for _, b2 := range ps.bindings2D {
 		if b2.bo == nil || b2.bo.ID != objectID {
@@ -2682,6 +2818,7 @@ func (ps *PhysicsScene) addSubtree(root *BuiltObject, parentWorld3D math3d.Trans
 	getPhysicsMat := ps.physicsMaterialGetter(effResolver)
 
 	var added []string
+	var pendingJoints2D []*BuiltObject
 	var pendingJoints []pendingJoint3D
 	var walk func(bo *BuiltObject, pw3D math3d.Transform) error
 	walk = func(bo *BuiltObject, pw3D math3d.Transform) error {
@@ -2695,6 +2832,9 @@ func (ps *PhysicsScene) addSubtree(root *BuiltObject, parentWorld3D math3d.Trans
 		}
 		if err := ps.buildObject3D(bo, world3D, ps.layers, getPhysicsMat, assetCache); err != nil {
 			return err
+		}
+		if _, hasJoint2D := bo.Doc.Components[Joint2DComponentName]; hasJoint2D {
+			pendingJoints2D = append(pendingJoints2D, bo)
 		}
 		if _, hasJoint := bo.Doc.Components[Joint3DComponentName]; hasJoint {
 			pendingJoints = append(pendingJoints, pendingJoint3D{bo: bo, world3D: world3D})
@@ -2716,6 +2856,12 @@ func (ps *PhysicsScene) addSubtree(root *BuiltObject, parentWorld3D math3d.Trans
 		rollback()
 		return err
 	}
+	for _, bo := range pendingJoints2D {
+		if err := ps.registerJoint2D(bo); err != nil {
+			rollback()
+			return err
+		}
+	}
 	for _, pj := range pendingJoints {
 		if err := ps.registerJoint3D(pj.bo, pj.world3D); err != nil {
 			rollback()
@@ -2723,6 +2869,12 @@ func (ps *PhysicsScene) addSubtree(root *BuiltObject, parentWorld3D math3d.Trans
 		}
 	}
 	for _, id := range added {
+		if ps.RigidBodies2D[id] != nil {
+			if err := ps.rebuildDetachedJoints2D(id); err != nil {
+				rollback()
+				return err
+			}
+		}
 		if ps.Bodies3D[id] != nil {
 			if err := ps.rebuildDetachedJoints3D(id); err != nil {
 				rollback()
@@ -2757,8 +2909,22 @@ func (ps *PhysicsScene) addSingleObject(bo *BuiltObject, parentWorld3D math3d.Tr
 		ps.removeObject2D(bo.ID)
 		return err
 	}
+	if _, hasJoint2D := bo.Doc.Components[Joint2DComponentName]; hasJoint2D {
+		if err := ps.registerSingleJoint2D(bo); err != nil {
+			ps.removeObject2D(bo.ID)
+			ps.removeObject3D(bo.ID)
+			return err
+		}
+	}
 	if _, hasJoint := bo.Doc.Components[Joint3DComponentName]; hasJoint {
 		if err := ps.registerSingleJoint3D(bo, world3D); err != nil {
+			ps.removeObject2D(bo.ID)
+			ps.removeObject3D(bo.ID)
+			return err
+		}
+	}
+	if ps.RigidBodies2D[bo.ID] != nil {
+		if err := ps.rebuildDetachedJoints2D(bo.ID); err != nil {
 			ps.removeObject2D(bo.ID)
 			ps.removeObject3D(bo.ID)
 			return err

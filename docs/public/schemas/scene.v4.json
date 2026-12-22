@@ -366,6 +366,101 @@
       },
       "additionalProperties": false
     },
+    "Body2DComponent": {
+      "description": "2D physics body: static, kinematic, or dynamic rigid body settings.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "Component schema version (1).",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 1
+        },
+        "kind": {
+          "description": "Body motion type: \"static\", \"kinematic\", or \"dynamic\".",
+          "type": "string",
+          "default": "dynamic",
+          "enum": [
+            "static",
+            "kinematic",
+            "dynamic"
+          ]
+        },
+        "mass": {
+          "description": "Body mass in kilograms for dynamic bodies (0 behaves as static).",
+          "type": "number",
+          "default": 1,
+          "minimum": 0
+        },
+        "gravityScale": {
+          "description": "Multiplier applied to 2D world gravity.",
+          "type": "number",
+          "default": 1
+        },
+        "vx": {
+          "description": "Initial horizontal velocity in points per second.",
+          "type": "number",
+          "default": 0
+        },
+        "vy": {
+          "description": "Initial vertical velocity in points per second.",
+          "type": "number",
+          "default": 0
+        },
+        "friction": {
+          "description": "Coulomb friction coefficient (>= 0).",
+          "type": "number",
+          "default": 0.4,
+          "minimum": 0
+        },
+        "restitution": {
+          "description": "Bounciness in [0, 1].",
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 1
+        },
+        "linearDamping": {
+          "description": "Linear velocity damping per second (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "angularDamping": {
+          "description": "Angular velocity damping per second (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "bullet": {
+          "description": "Enables continuous collision detection against dynamic, kinematic, and static bodies and tiles.",
+          "type": "boolean",
+          "default": false
+        },
+        "surfaceVX": {
+          "description": "Constant horizontal conveyor surface velocity in points per second for static bodies.",
+          "type": "number",
+          "default": 0
+        },
+        "surfaceVY": {
+          "description": "Constant vertical conveyor surface velocity in points per second for static bodies.",
+          "type": "number",
+          "default": 0
+        },
+        "surfaceAngularVel": {
+          "description": "Constant angular conveyor surface velocity in radians per second for static bodies.",
+          "type": "number",
+          "default": 0
+        },
+        "material": {
+          "description": "Optional project-relative path to a shared .physics.yaml PhysicsMaterial resource.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
     "BoundComponent": {
       "description": "Keeps the object clamped inside the scene bounds by its edge box or origin.",
       "type": "object",
@@ -1329,6 +1424,102 @@
           "type": "number",
           "default": 60,
           "exclusiveMinimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Collider2DComponent": {
+      "description": "2D collision shape (box, circle, sprite, capsule, or segment) with named collision layer and mask.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "Component schema version (1).",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 1
+        },
+        "shape": {
+          "description": "Collider shape: \"box\", \"circle\", \"sprite\" (follows the current sprite frame's baked collision polygons), \"capsule\", or \"segment\".",
+          "type": "string",
+          "default": "box",
+          "enum": [
+            "box",
+            "circle",
+            "sprite",
+            "capsule",
+            "segment"
+          ]
+        },
+        "x1": {
+          "description": "First endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY.",
+          "type": "number",
+          "default": 0
+        },
+        "y1": {
+          "description": "First endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY.",
+          "type": "number",
+          "default": 0
+        },
+        "x2": {
+          "description": "Second endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY.",
+          "type": "number",
+          "default": 0
+        },
+        "y2": {
+          "description": "Second endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY.",
+          "type": "number",
+          "default": 0
+        },
+        "width": {
+          "description": "Box width in points.",
+          "type": "number",
+          "default": 16,
+          "minimum": 0
+        },
+        "height": {
+          "description": "Box height in points.",
+          "type": "number",
+          "default": 16,
+          "minimum": 0
+        },
+        "radius": {
+          "description": "Circle radius in points.",
+          "type": "number",
+          "default": 8,
+          "minimum": 0
+        },
+        "offsetX": {
+          "description": "Local horizontal center offset from the object position.",
+          "type": "number",
+          "default": 0
+        },
+        "offsetY": {
+          "description": "Local vertical center offset from the object position.",
+          "type": "number",
+          "default": 0
+        },
+        "layer": {
+          "description": "Named collision layer declared in game.yaml physics.layers (empty matches all).",
+          "type": "string",
+          "default": ""
+        },
+        "mask": {
+          "description": "Named collision layers this collider interacts with (empty matches all).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "isTrigger": {
+          "description": "When true, acts as a non-solid trigger sensor instead of blocking movement.",
+          "type": "boolean",
+          "default": false
+        },
+        "oneWay": {
+          "description": "Marks a static or kinematic collider as a one-way platform that blocks movement from above while allowing passage from below.",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false
@@ -2757,6 +2948,174 @@
         "d": {
           "description": "D holds an SVG 1.1 / SVG 2 path data string for \"svg_path\".",
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Joint2DComponent": {
+      "description": "2D physics joint connecting two 2D rigid bodies (revolute, distance, rope, spring, prismatic, weld, or wheel).",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "Component schema version (1).",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 1
+        },
+        "kind": {
+          "description": "Joint kind: \"revolute\", \"distance\", \"rope\", \"spring\", \"prismatic\", \"weld\", or \"wheel\".",
+          "type": "string",
+          "default": "revolute",
+          "enum": [
+            "revolute",
+            "distance",
+            "rope",
+            "spring",
+            "prismatic",
+            "weld",
+            "wheel"
+          ]
+        },
+        "bodyA": {
+          "description": "Object ID of the first 2D rigid body; empty uses this object. (Object ID in the same scene (relative ID inside an instanced scene).)",
+          "type": "string"
+        },
+        "bodyB": {
+          "description": "Object ID of the second 2D rigid body (required). (Object ID in the same scene (relative ID inside an instanced scene).)",
+          "type": "string"
+        },
+        "anchorAX": {
+          "description": "Local anchor X coordinate on bodyA (when all four anchor fields are 0 on revolute, prismatic, weld, or wheel joints, this object's world position is used as the shared anchor).",
+          "type": "number",
+          "default": 0
+        },
+        "anchorAY": {
+          "description": "Local anchor Y coordinate on bodyA.",
+          "type": "number",
+          "default": 0
+        },
+        "anchorBX": {
+          "description": "Local anchor X coordinate on bodyB.",
+          "type": "number",
+          "default": 0
+        },
+        "anchorBY": {
+          "description": "Local anchor Y coordinate on bodyB.",
+          "type": "number",
+          "default": 0
+        },
+        "axisX": {
+          "description": "Local joint axis X component for prismatic (defaults to +X) or wheel (defaults to +Y) when axisX and axisY are omitted.",
+          "type": "number",
+          "default": 0
+        },
+        "axisY": {
+          "description": "Local joint axis Y component for prismatic (defaults to +X) or wheel (defaults to +Y) when axisX and axisY are omitted.",
+          "type": "number",
+          "default": 0
+        },
+        "length": {
+          "description": "Target length for distance, rest length for spring, or max length for rope (0 initializes from the initial anchor distance).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "minLength": {
+          "description": "Minimum allowed distance for a distance joint (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "maxLength": {
+          "description": "Maximum allowed distance for a distance or rope joint (>= minLength; 0 uses length or initial anchor distance).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "enableLimit": {
+          "description": "Enable angular limits (revolute) or linear travel limits (prismatic, wheel).",
+          "type": "boolean",
+          "default": false
+        },
+        "lowerLimit": {
+          "description": "Lower limit: radians for revolute, points for prismatic or wheel.",
+          "type": "number",
+          "default": 0
+        },
+        "upperLimit": {
+          "description": "Upper limit: radians for revolute, points for prismatic or wheel.",
+          "type": "number",
+          "default": 0
+        },
+        "enableMotor": {
+          "description": "Enable angular motor (revolute, wheel) or linear motor (prismatic).",
+          "type": "boolean",
+          "default": false
+        },
+        "motorSpeed": {
+          "description": "Target motor speed: rad/s for revolute or wheel, points/s for prismatic.",
+          "type": "number",
+          "default": 0
+        },
+        "maxMotorForce": {
+          "description": "Maximum linear motor force for a prismatic joint (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "maxMotorTorque": {
+          "description": "Maximum angular motor torque for a revolute or wheel joint (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "frequencyHz": {
+          "description": "Harmonic softness or suspension natural frequency in Hz (> 0 enables soft constraint on revolute, distance, rope, weld, or wheel).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "dampingRatio": {
+          "description": "Dimensionless damping ratio paired with frequencyHz (0 = undamped, 1 = critically damped).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "stiffness": {
+          "description": "Direct spring stiffness for spring, weld, or wheel (>= 0), or constraint stiffness in (0, 1] for distance or rope.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "damping": {
+          "description": "Direct damping coefficient for distance, rope, spring, weld, or wheel (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "compliance": {
+          "description": "Optional XPBD compliance for distance or rope joints (>= 0; 0 = rigid).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "breakForce": {
+          "description": "Maximum reaction force before the joint breaks (0 disables).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "breakTorque": {
+          "description": "Maximum reaction torque before the joint breaks (0 disables).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "collideConnected": {
+          "description": "When true, the two connected bodies continue to collide with each other.",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false
@@ -6340,6 +6699,38 @@
                 }
               ]
             },
+            "body2d": {
+              "description": "2D physics body: static, kinematic, or dynamic rigid body settings.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/Body2DComponent"
+                }
+              ]
+            },
+            "collider2d": {
+              "description": "2D collision shape (box, circle, sprite, capsule, or segment) with named collision layer and mask.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/Collider2DComponent"
+                }
+              ]
+            },
+            "trigger2d": {
+              "description": "2D non-solid trigger sensor (box, circle, sprite, capsule, or segment) that fires enter, stay, and exit events.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/Trigger2DComponent"
+                }
+              ]
+            },
+            "joint2d": {
+              "description": "2D physics joint connecting two 2D rigid bodies (revolute, distance, rope, spring, prismatic, weld, or wheel).",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/Joint2DComponent"
+                }
+              ]
+            },
             "joint3d": {
               "description": "3D physics joint connecting two 3D bodies (hinge, ball, slider, fixed, distance, swingTwist, sixDof, gear, rackAndPinion, pulley, or path).",
               "allOf": [
@@ -9602,6 +9993,217 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
+    "Trigger2DComponent": {
+      "description": "2D non-solid trigger sensor (box, circle, sprite, capsule, or segment) that fires enter, stay, and exit events.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "Component schema version (1).",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 1
+        },
+        "shape": {
+          "description": "Trigger shape: \"box\", \"circle\", \"sprite\" (follows the current sprite frame's baked collision polygons), \"capsule\", or \"segment\".",
+          "type": "string",
+          "default": "box",
+          "enum": [
+            "box",
+            "circle",
+            "sprite",
+            "capsule",
+            "segment"
+          ]
+        },
+        "x1": {
+          "description": "First endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY.",
+          "type": "number",
+          "default": 0
+        },
+        "y1": {
+          "description": "First endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY.",
+          "type": "number",
+          "default": 0
+        },
+        "x2": {
+          "description": "Second endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY.",
+          "type": "number",
+          "default": 0
+        },
+        "y2": {
+          "description": "Second endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY.",
+          "type": "number",
+          "default": 0
+        },
+        "width": {
+          "description": "Box width in points.",
+          "type": "number",
+          "default": 16,
+          "minimum": 0
+        },
+        "height": {
+          "description": "Box height in points.",
+          "type": "number",
+          "default": 16,
+          "minimum": 0
+        },
+        "radius": {
+          "description": "Circle radius in points.",
+          "type": "number",
+          "default": 8,
+          "minimum": 0
+        },
+        "offsetX": {
+          "description": "Local horizontal center offset from the object position.",
+          "type": "number",
+          "default": 0
+        },
+        "offsetY": {
+          "description": "Local vertical center offset from the object position.",
+          "type": "number",
+          "default": 0
+        },
+        "layer": {
+          "description": "Named collision layer declared in game.yaml physics.layers (empty matches all).",
+          "type": "string",
+          "default": ""
+        },
+        "mask": {
+          "description": "Named collision layers this trigger detects (empty matches all).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "areaPriority": {
+          "description": "Priority of this area volume over overlapping trigger areas.",
+          "type": "integer",
+          "default": 0
+        },
+        "gravityMode": {
+          "description": "Gravity override mode: \"none\", \"combine\", \"replace\", or \"add\".",
+          "type": "string",
+          "default": "none",
+          "enum": [
+            "none",
+            "combine",
+            "replace",
+            "add"
+          ]
+        },
+        "gravityX": {
+          "description": "Directional gravity acceleration along X.",
+          "type": "number",
+          "default": 0
+        },
+        "gravityY": {
+          "description": "Directional gravity acceleration along Y.",
+          "type": "number",
+          "default": 0
+        },
+        "pointGravity": {
+          "description": "Use radial gravity toward gravityPoint instead of directional gravity.",
+          "type": "boolean",
+          "default": false
+        },
+        "gravityPointX": {
+          "description": "Local X coordinate of the point-gravity centre.",
+          "type": "number",
+          "default": 0
+        },
+        "gravityPointY": {
+          "description": "Local Y coordinate of the point-gravity centre.",
+          "type": "number",
+          "default": 0
+        },
+        "gravityStrength": {
+          "description": "Point-gravity acceleration magnitude. Negative values repel.",
+          "type": "number",
+          "default": 0
+        },
+        "gravityFalloff": {
+          "description": "Point-gravity falloff: \"none\", \"linear\", \"inverse\", or \"inverseSquare\".",
+          "type": "string",
+          "default": "none",
+          "enum": [
+            "none",
+            "linear",
+            "inverse",
+            "inverseSquare"
+          ]
+        },
+        "gravityUnitDistance": {
+          "description": "Reference distance for inverse falloff, or linear cutoff radius (0 uses the shape radius), in the trigger's local units: it is multiplied by the largest absolute axis scale.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "linearDampingMode": {
+          "description": "Linear damping override mode: \"none\", \"combine\", \"replace\", or \"add\".",
+          "type": "string",
+          "default": "none",
+          "enum": [
+            "none",
+            "combine",
+            "replace",
+            "add"
+          ]
+        },
+        "linearDamping": {
+          "description": "Linear damping coefficient in this area.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "angularDampingMode": {
+          "description": "Angular damping override mode: \"none\", \"combine\", \"replace\", or \"add\".",
+          "type": "string",
+          "default": "none",
+          "enum": [
+            "none",
+            "combine",
+            "replace",
+            "add"
+          ]
+        },
+        "angularDamping": {
+          "description": "Angular damping coefficient in this area.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "fluidDensity": {
+          "description": "Fluid density for buoyancy in this area.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "fluidLinearDrag": {
+          "description": "Linear fluid drag coefficient in this area.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "fluidAngularDrag": {
+          "description": "Angular fluid drag coefficient in this area.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "fluidVelocityX": {
+          "description": "Fluid flow velocity along X.",
+          "type": "number",
+          "default": 0
+        },
+        "fluidVelocityY": {
+          "description": "Fluid flow velocity along Y.",
+          "type": "number",
+          "default": 0
         }
       },
       "additionalProperties": false
