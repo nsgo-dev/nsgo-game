@@ -116,6 +116,20 @@ batches:
         generator: kiln texwood -seed 3
 ```
 
+`assets.plan.yaml` batches may carry `approvalState`: `pending`, `approved` or `rejected`. An omitted state means approved, as before the field existed. A tool runs a batch's generators that spend money only when the batch is approved, and the editor refuses to generate a target that an unapproved batch plans.
+
+Asset items may carry `status` (`planned`, `placeholder`, `generating`, `picked`, or `imported`), `generator`, non-negative `maxRetries`, `attempts` and `reuse` counts, and a `fallbackReason`. `attempts` counts generator runs across runs of a tool, which adds one as it starts each run. It can be at most `maxRetries + 1`; an item that has used them all and is not `picked` or `imported` has given up. `fallbackReason` only explains why the placeholder ships.
+
+`generator` is a command line whose first word names the tool that owns and runs it. The words after it split as a shell splits them, but no shell runs: quotes and backslashes group words, and unquoted `|`, `&`, `;`, `<`, `>`, `` ` ``, `$`, `(`, `)`, `*` and `?` are refused. `project.ParseAssetsPlanGenerator` parses a line, and the loader refuses any other first word.
+
+| First word | Form | Runs it |
+| --- | --- | --- |
+| `kiln` | `kiln <command> [args...]` | `kiln plan -fulfil`, for kiln commands that reach no paid or network service |
+| `editor` | `editor <server>`, naming one generator server from Settings > Tools | A person or agent in the editor, when the batch is approved |
+| `plugin` | `plugin <plugin-id> [args...]` | Only the editor plugin with that id |
+
+A tool skips items whose generator it does not own. `project.UpdateAssetsPlanItem` changes one item in place, keeping comments, key order and untouched values; picking a generated candidate in the editor uses it to mark the items that target the asset `picked`, in the same undoable step.
+
 <!-- format: tooling/templatemeta -->
 ### Template manifest
 
@@ -6275,20 +6289,6 @@ Media that is binary by nature stays binary: images (PNG), sound (WAV, AAC, MP3)
 ## Keeping this page current
 
 Each entry starts with a line `<!-- format: <package>[#<name>] -->`. Each YAML format's conformance test (`internal/formattest`) names its entry so and checks that every YAML example in it, on this page and its translation, loads and saves to the same bytes. `TestFormatsPage` in `internal/repocheck` checks the rest: that the two languages list the same entries in the same order; that every other entry is listed in the test with the declaration that reads its format, which the package must still have, and that its JSON and Yarn examples load with the format's reader; that every package that decodes JSON has an entry unless the test says why it needs none; and that every exported integer constant whose name ends in `Version` is the version of a format listed here. A format none of these finds, such as an unversioned text format in a package that already has an entry, can still be missed, so a new format adds its entry here in the same change.
-
-`assets.plan.yaml` batches may carry `approvalState`: `pending`, `approved` or `rejected`. An omitted state means approved, as before the field existed. A tool runs a batch's generators that spend money only when the batch is approved, and the editor refuses to generate a target that an unapproved batch plans.
-
-Asset items may carry `status` (`planned`, `placeholder`, `generating`, `picked`, or `imported`), `generator`, non-negative `maxRetries`, `attempts` and `reuse` counts, and a `fallbackReason`. `attempts` counts generator runs across runs of a tool, which adds one as it starts each run. It can be at most `maxRetries + 1`; an item that has used them all and is not `picked` or `imported` has given up. `fallbackReason` only explains why the placeholder ships.
-
-`generator` is a command line whose first word names the tool that owns and runs it. The words after it split as a shell splits them, but no shell runs: quotes and backslashes group words, and unquoted `|`, `&`, `;`, `<`, `>`, `` ` ``, `$`, `(`, `)`, `*` and `?` are refused. `project.ParseAssetsPlanGenerator` parses a line, and the loader refuses any other first word.
-
-| First word | Form | Runs it |
-| --- | --- | --- |
-| `kiln` | `kiln <command> [args...]` | `kiln plan -fulfil`, for kiln commands that reach no paid or network service |
-| `editor` | `editor <server>`, naming one generator server from Settings > Tools | A person or agent in the editor, when the batch is approved |
-| `plugin` | `plugin <plugin-id> [args...]` | Only the editor plugin with that id |
-
-A tool skips items whose generator it does not own. `project.UpdateAssetsPlanItem` changes one item in place, keeping comments, key order and untouched values; picking a generated candidate in the editor uses it to mark the items that target the asset `picked`, in the same undoable step.
 
 Image import settings accept the KTX2 formats supported by the tooling, including BC7, ETC2 RGBA, ASTC 4x4 and UASTC, plus optional `maxSize` and per-target format overrides.
 
