@@ -61,12 +61,12 @@ func TestEncodeLevelsMatchesEncodeWithGeneratedMipmaps(t *testing.T) {
 }
 
 func TestEncodeLevelsWritesCustomLevels(t *testing.T) {
-	// Each level is a solid colour no box filter of level 0 would produce, given as a different image type or a non-zero origin.
+	// Each level is a solid colour no box filter of level 0 would produce, given as a different image type, a non-zero origin or a 0-origin sub-image whose stride is wider than the level and whose neighbouring pixels must not leak in.
 	colors := []color.NRGBA{{R: 200, G: 30, B: 30, A: 255}, {R: 30, G: 200, B: 30, A: 255}, {R: 30, G: 30, B: 200, A: 255}, {R: 250, G: 250, B: 10, A: 255}, {R: 90, G: 90, B: 90, A: 255}}
 	levels := make([]image.Image, len(colors))
 	for i, c := range colors {
 		w, h := ktx2.MipDimensions(16, 8, i)
-		switch i % 3 {
+		switch i % 4 {
 		case 0:
 			levels[i] = solidNRGBA(w, h, c)
 		case 1:
@@ -75,9 +75,17 @@ func TestEncodeLevelsWritesCustomLevels(t *testing.T) {
 				copy(rgba.Pix[p:p+4], []uint8{c.R, c.G, c.B, c.A})
 			}
 			levels[i] = rgba
-		default:
+		case 2:
 			big := solidNRGBA(w+3, h+2, c)
 			levels[i] = big.SubImage(image.Rect(3, 2, w+3, h+2))
+		default:
+			big := solidNRGBA(w+5, h+1, color.NRGBA{R: 7, G: 7, B: 7, A: 7})
+			for y := range h {
+				for x := range w {
+					big.SetNRGBA(x, y, c)
+				}
+			}
+			levels[i] = big.SubImage(image.Rect(0, 0, w, h))
 		}
 	}
 
@@ -129,6 +137,12 @@ func TestEncodeLevelsWritesCustomLevels(t *testing.T) {
 			data, err := ktx2.EncodeLevels(levels, ktx2.Options{Format: format})
 			if err != nil {
 				t.Fatalf("%s: %v", format, err)
+			}
+			if format == ktx2.FormatUASTC {
+				// Every level is opaque; the translucent pixels beside the wide-stride level must not make the DFD RGBA.
+				if tex, err := ktx2.Decode(data); err != nil || tex.HasAlpha {
+					t.Fatalf("UASTC HasAlpha = %v, err %v; want an opaque texture", tex != nil && tex.HasAlpha, err)
+				}
 			}
 			for i, c := range colors {
 				raw, w, ht, err := ktx2.ReadLevel(data, i)
