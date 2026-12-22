@@ -11,6 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
+	"go.yaml.in/yaml/v3"
 )
 
 func testPathAgentRegistry(t *testing.T) *sceneformat.ComponentRegistry {
@@ -1265,4 +1266,558 @@ layers:
 			}
 		})
 	}
+}
+
+func TestPathAgentReviewRegressions(t *testing.T) {
+	reg := testPathAgentRegistry(t)
+	dt := time.Second / 30
+
+	t.Run("NoDuplicateArrivedOnMeshMigrationAndResetUnreachable", func(t *testing.T) {
+		doc, err := sceneformat.ParseWith([]byte(`
+version: 1
+name: MeshMigration
+layers:
+  - name: world
+    objects:
+      - id: floor
+        components:
+          navregion2d:
+            version: 1
+            points: [[0, 0], [200, 0], [200, 120], [0, 120]]
+      - id: walker
+        x: 30
+        "y": 60
+        components:
+          path_agent:
+            version: 1
+            maxSpeed: 160
+            radius: 4
+            stoppingDistance: 3
+            avoidanceEnabled: true
+`), sceneformat.ParseOptions{Components: reg})
+		if err != nil {
+			t.Fatalf("ParseWith: %v", err)
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		sig, err := sceneformat.Connect(doc, reg, built)
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		built.Signals = sig
+		arrivedCount := 0
+		unreachableCount := 0
+		if _, err := sig.Listen("walker", "path_agent.arrived", func(sceneformat.Call) { arrivedCount++ }, sceneformat.ListenOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sig.Listen("walker", "path_agent.unreachable", func(sceneformat.Call) { unreachableCount++ }, sceneformat.ListenOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		built.PathAgentMoveTo("walker", 90, 60)
+		for range 40 {
+			built.Step(dt)
+		}
+		if arrivedCount != 1 {
+			t.Fatalf("initial arrivedCount = %d, want 1", arrivedCount)
+		}
+
+		// Lazily initialize TiledNavMesh2D via a dynamic obstacle; already-arrived agent must NOT re-emit arrived.
+		obsDoc, err := sceneformat.ParseWith([]byte(`
+version: 1
+name: DynObs
+layers:
+  - name: world
+    objects:
+      - id: pillar
+        x: 160
+        "y": 60
+        components:
+          nav_obstacle2d:
+            shape: box
+            width: 16
+            height: 16
+            mode: carve
+            avoidanceEnabled: true
+`), sceneformat.ParseOptions{Components: reg})
+		if err != nil {
+			t.Fatalf("ParseWith obs: %v", err)
+		}
+		inst, err := built.Instantiate(obsDoc, nil, sceneformat.InstanceOptions{Layer: "world"})
+		if err != nil {
+			t.Fatalf("Instantiate obs: %v", err)
+		}
+		if built.TiledNavMesh2D == nil {
+			t.Fatal("expected lazy TiledNavMesh2D initialization")
+		}
+		for range 20 {
+			built.Step(dt)
+		}
+		if arrivedCount != 1 {
+			t.Fatalf("arrivedCount after NavMesh2D->TiledNavMesh2D migration = %d, want 1", arrivedCount)
+		}
+
+		// Free pillar and verify SyncNavMesh2D() while arrived on plain NavMesh2D does not re-emit arrived.
+		built.Free(inst.Root.ID)
+		built.TiledNavMesh2D = nil
+		if err := built.SyncNavMesh2D(); err != nil {
+			t.Fatalf("SyncNavMesh2D: %v", err)
+		}
+		for range 10 {
+			built.Step(dt)
+		}
+		if arrivedCount != 1 {
+			t.Fatalf("arrivedCount after SyncNavMesh2D = %d, want 1", arrivedCount)
+		}
+
+		// Verify unreachableEmitted resets when the underlying mesh pointer changes.
+		built.PathAgentMoveTo("walker", 500, 500)
+		for range 3 {
+			built.Step(dt)
+		}
+		if unreachableCount != 1 {
+			t.Fatalf("unreachableCount on mesh A = %d, want 1", unreachableCount)
+		}
+		// Swap to a brand-new NavMesh pointer (same geometry -> still unreachable) and confirm it re-evaluates.
+		built.NavMesh2D = pathfind.BuildNavMesh([][]core.Point{
+			{{X: 0, Y: 0}, {X: 200, Y: 0}, {X: 200, Y: 120}, {X: 0, Y: 120}},
+		})
+		for range 3 {
+			built.Step(dt)
+		}
+		if unreachableCount != 2 {
+			t.Fatalf("unreachableCount after mesh pointer swap = %d, want 2", unreachableCount)
+		}
+	})
+
+	t.Run("LinkEnteredReentrancyMoveToStopAndFree", func(t *testing.T) {
+		buildLinkScene := func(t *testing.T) (*sceneformat.SceneDoc, *sceneformat.BuiltScene, *sceneformat.Signals) {
+			t.Helper()
+			// Short 1-step off-mesh link whose end (105, 50) is also the initial goal so link_entered
+			// and NavAgentArrived occur on the same Crowd.Step tick.
+			doc, err := sceneformat.ParseWith([]byte(`
+version: 1
+name: ReentrantLink
+layers:
+  - name: world
+    objects:
+      - id: left_island
+        components:
+          navregion2d:
+            version: 1
+            points: [[0, 0], [100, 0], [100, 100], [0, 100]]
+      - id: right_island
+        components:
+          navregion2d:
+            version: 1
+            points: [[102, 0], [220, 0], [220, 100], [102, 100]]
+      - id: hop
+        x: 98
+        "y": 50
+        components:
+          nav_link:
+            startX: 0
+            startY: 0
+            endX: 7
+            endY: 0
+            radius: 4
+            area: 7
+      - id: runner
+        x: 95
+        "y": 50
+        components:
+          path_agent:
+            version: 1
+            maxSpeed: 4000
+            radius: 3
+            stoppingDistance: 2
+`), sceneformat.ParseOptions{Components: reg})
+			if err != nil {
+				t.Fatalf("ParseWith: %v", err)
+			}
+			built, err := sceneformat.Build(doc, nil)
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			sig, err := sceneformat.Connect(doc, reg, built)
+			if err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			built.Signals = sig
+			return doc, built, sig
+		}
+
+		// Case 1: link_entered calls PathAgentMoveTo(newTarget) -> must NOT emit arrived for old target.
+		_, s1, sig1 := buildLinkScene(t)
+		var arrived1 []sceneformat.PathAgentArrivedEvent
+		links1 := 0
+		if _, err := sig1.Listen("runner", "path_agent.link_entered", func(sceneformat.Call) {
+			links1++
+			s1.PathAgentMoveTo("runner", 200, 50)
+		}, sceneformat.ListenOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sig1.Listen("runner", "path_agent.arrived", func(c sceneformat.Call) {
+			arrived1 = append(arrived1, c.Payload.(sceneformat.PathAgentArrivedEvent))
+		}, sceneformat.ListenOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		s1.PathAgentMoveTo("runner", 105, 50)
+		for range 40 {
+			s1.Step(dt)
+		}
+		if links1 != 1 {
+			t.Fatalf("Case 1 links = %d, want 1", links1)
+		}
+		if len(arrived1) != 1 || arrived1[0].TargetX != 200 {
+			t.Fatalf("Case 1 arrived events = %+v, want single arrival at TargetX=200", arrived1)
+		}
+
+		// Case 2: link_entered calls PathAgentStop -> must NOT emit arrived and agent must be Idle.
+		_, s2, sig2 := buildLinkScene(t)
+		arrived2 := 0
+		links2 := 0
+		if _, err := sig2.Listen("runner", "path_agent.link_entered", func(sceneformat.Call) {
+			links2++
+			s2.PathAgentStop("runner")
+		}, sceneformat.ListenOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sig2.Listen("runner", "path_agent.arrived", func(sceneformat.Call) { arrived2++ }, sceneformat.ListenOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		s2.PathAgentMoveTo("runner", 105, 50)
+		for range 10 {
+			s2.Step(dt)
+		}
+		if links2 != 1 || arrived2 != 0 {
+			t.Fatalf("Case 2 links=%d arrived=%d, want links=1 arrived=0", links2, arrived2)
+		}
+		st2, ok := s2.PathAgentState("runner")
+		if !ok || st2.State != pathfind.NavAgentIdle {
+			t.Fatalf("Case 2 state = %+v (ok=%v), want idle", st2, ok)
+		}
+
+		// Case 3: link_entered calls Free -> no panic and no arrived emitted.
+		_, s3, sig3 := buildLinkScene(t)
+		arrived3 := 0
+		links3 := 0
+		if _, err := sig3.Listen("runner", "path_agent.link_entered", func(sceneformat.Call) {
+			links3++
+			s3.Free("runner")
+		}, sceneformat.ListenOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sig3.Listen("runner", "path_agent.arrived", func(sceneformat.Call) { arrived3++ }, sceneformat.ListenOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		s3.PathAgentMoveTo("runner", 105, 50)
+		for range 10 {
+			s3.Step(dt)
+		}
+		if links3 != 1 || arrived3 != 0 {
+			t.Fatalf("Case 3 links=%d arrived=%d, want links=1 arrived=0", links3, arrived3)
+		}
+	})
+
+	t.Run("ManualNavMeshMultiObstacleAfterSync", func(t *testing.T) {
+		// No navregion2d -> s.NavBake2D == nil. obsA is off to the side and Synced; obsB is a
+		// polygon obstacle with margin > 0 blocking the straight line from walker to target.
+		doc, err := sceneformat.ParseWith([]byte(`
+version: 1
+name: ManualMultiObs
+layers:
+  - name: world
+    objects:
+      - id: obsA
+        x: 20
+        "y": 15
+        components:
+          nav_obstacle2d:
+            shape: box
+            width: 10
+            height: 10
+            mode: mark
+            area: 2
+            flags: 1
+            avoidanceEnabled: true
+      - id: obsB
+        x: 100
+        "y": 48
+        components:
+          nav_obstacle2d:
+            shape: polygon
+            points: [[-12, 0], [0, -12], [12, 0], [0, 12]]
+            margin: 2
+            mode: mark
+            area: 2
+            flags: 1
+            avoidanceEnabled: true
+      - id: walker
+        x: 30
+        "y": 50
+        components:
+          path_agent:
+            version: 1
+            maxSpeed: 80
+            radius: 4
+            stoppingDistance: 3
+            avoidanceEnabled: true
+`), sceneformat.ParseOptions{Components: reg})
+		if err != nil {
+			t.Fatalf("ParseWith: %v", err)
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		if built.NavBake2D != nil {
+			t.Fatal("expected NavBake2D == nil in manual navmesh scene")
+		}
+		built.TiledNavMesh2D = pathfind.BuildTiledNavMesh([][]core.Point{
+			{{X: 0, Y: 0}, {X: 200, Y: 0}, {X: 200, Y: 100}, {X: 0, Y: 100}},
+		}, 64)
+
+		// Calling Sync on obsA alone inserts ONLY obsA into built.navObstacles2D; obsB must NOT be dropped.
+		built.Objects["obsA"].Sync()
+		built.PathAgentMoveTo("walker", 170, 50)
+		maxDeflect := 0.0
+		for range 120 {
+			built.Step(dt)
+			w := built.Objects["walker"].Doc
+			if dy := math.Abs(float64(w.Y - 50)); dy > maxDeflect {
+				maxDeflect = dy
+			}
+			if st, _ := built.PathAgentState("walker"); st.State == pathfind.NavAgentArrived {
+				break
+			}
+		}
+		if maxDeflect < 6.0 {
+			t.Fatalf("expected walker to deflect around obsB via ORCA after obsA.Sync(), maxDeflect=%.2f", maxDeflect)
+		}
+	})
+
+	t.Run("ChildPathAgentUnderRotatedParentNoSpuriousReplan", func(t *testing.T) {
+		doc, err := sceneformat.ParseWith([]byte(`
+version: 1
+name: RotatedChild
+layers:
+  - name: world
+    objects:
+      - id: floor
+        components:
+          navregion2d:
+            version: 1
+            points: [[-100, -100], [300, -100], [300, 300], [-100, 300]]
+      - id: parent
+        x: 37.3
+        "y": 19.7
+        rotation: 0.73
+        scaleX: 1.13
+        scaleY: 0.87
+        children:
+          - id: child
+            x: 10
+            "y": 5
+            components:
+              path_agent:
+                version: 1
+                maxSpeed: 140
+                radius: 4
+                stoppingDistance: 3
+                rotateObject: true
+                avoidanceEnabled: true
+`), sceneformat.ParseOptions{Components: reg})
+		if err != nil {
+			t.Fatalf("ParseWith: %v", err)
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		built.PathAgentMoveTo("child", 180, 120)
+		built.Step(dt)
+
+		agents := built.NavCrowd2D().Agents()
+		if len(agents) != 1 {
+			t.Fatalf("crowd agent count = %d, want 1", len(agents))
+		}
+		initialReplans := agents[0].ReplanCount()
+		for range 60 {
+			built.Step(dt)
+		}
+		if got := agents[0].ReplanCount(); got != initialReplans {
+			t.Fatalf("child path_agent under rotated/scaled parent triggered spurious replans: %d -> %d", initialReplans, got)
+		}
+		st, ok := built.PathAgentState("child")
+		if !ok || st.State != pathfind.NavAgentArrived {
+			t.Fatalf("expected child agent to arrive cleanly, got state=%+v ok=%v", st, ok)
+		}
+	})
+
+	t.Run("DataLayerLoadedImmediateCrowdRemovalAndMeshDetach", func(t *testing.T) {
+		doc, err := sceneformat.ParseWith([]byte(`
+version: 3
+name: DLImmediate
+dataLayers:
+  - name: squad
+    state: active
+layers:
+  - name: world
+    objects:
+      - id: floor
+        components:
+          navregion2d:
+            version: 1
+            points: [[0, 0], [200, 0], [200, 120], [0, 120]]
+      - id: unit
+        x: 40
+        "y": 60
+        dataLayers: [squad]
+        components:
+          path_agent:
+            version: 1
+            maxSpeed: 80
+            radius: 4
+            avoidanceEnabled: true
+`), sceneformat.ParseOptions{Components: reg})
+		if err != nil {
+			t.Fatalf("ParseWith: %v", err)
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		if built.NavCrowd2D() == nil || built.NavCrowd2D().Len() != 1 {
+			t.Fatalf("expected initial crowd Len=1, got %v", built.NavCrowd2D())
+		}
+
+		// SetDataLayer(DataLayerLoaded) must immediately detach from NavCrowd2D without waiting for Step.
+		if err := built.SetDataLayer("squad", sceneformat.DataLayerLoaded); err != nil {
+			t.Fatalf("SetDataLayer(loaded): %v", err)
+		}
+		if got := built.NavCrowd2D().Len(); got != 0 {
+			t.Fatalf("NavCrowd2D().Len() immediately after SetDataLayer(loaded) = %d, want 0", got)
+		}
+
+		// SetDataLayer(DataLayerActive) must immediately re-add to NavCrowd2D without waiting for Step.
+		if err := built.SetDataLayer("squad", sceneformat.DataLayerActive); err != nil {
+			t.Fatalf("SetDataLayer(active): %v", err)
+		}
+		if got := built.NavCrowd2D().Len(); got != 1 {
+			t.Fatalf("NavCrowd2D().Len() immediately after SetDataLayer(active) = %d, want 1", got)
+		}
+
+		// Clearing both meshes and stepping must detach the agent from the crowd cleanly.
+		built.NavMesh2D = nil
+		built.TiledNavMesh2D = nil
+		built.Step(dt)
+		if got := built.NavCrowd2D().Len(); got != 0 {
+			t.Fatalf("NavCrowd2D().Len() after clearing meshes = %d, want 0", got)
+		}
+	})
+
+	t.Run("SnapshotRestoreAvoidanceStationaryAndFlags", func(t *testing.T) {
+		doc, err := sceneformat.ParseWith([]byte(`
+version: 1
+name: SnapPathAgent
+layers:
+  - name: world
+    objects:
+      - id: floor
+        components:
+          navregion2d:
+            version: 1
+            points: [[0, 0], [200, 0], [200, 120], [0, 120]]
+      - id: a
+        x: 40
+        "y": 60
+        components:
+          path_agent:
+            version: 1
+            maxSpeed: 100
+            radius: 4
+            avoidanceEnabled: false
+            stationary: false
+`), sceneformat.ParseOptions{Components: reg})
+		if err != nil {
+			t.Fatalf("ParseWith: %v", err)
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		sig, err := sceneformat.Connect(doc, reg, built)
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		built.Signals = sig
+		unreachCount := 0
+		if _, err := sig.Listen("a", "path_agent.unreachable", func(sceneformat.Call) { unreachCount++ }, sceneformat.ListenOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		built.PathAgentSetAvoidance("a", true)
+		built.PathAgentSetStationary("a", true)
+		built.PathAgentMoveTo("a", 160, 60)
+
+		snap := built.Snapshot()
+		rawYAML, err := yaml.Marshal(snap)
+		if err != nil {
+			t.Fatalf("yaml.Marshal(snap): %v", err)
+		}
+		var roundTripped sceneformat.ControllerSnapshot
+		if err := yaml.Unmarshal(rawYAML, &roundTripped); err != nil {
+			t.Fatalf("yaml.Unmarshal(snap): %v", err)
+		}
+
+		// Mutate runtime state and trigger unreachable so unreachableEmitted becomes true.
+		built.PathAgentSetAvoidance("a", false)
+		built.PathAgentSetStationary("a", false)
+		built.PathAgentMoveTo("a", 500, 500)
+		built.Step(dt)
+		if unreachCount != 1 {
+			t.Fatalf("expected unreachableCount=1 before restore, got %d", unreachCount)
+		}
+
+		// Restore round-tripped snapshot: AvoidanceEnabled=true, Stationary=true, and crowd options synced.
+		if err := built.Restore(roundTripped); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		st, ok := built.PathAgentState("a")
+		if !ok || !st.AvoidanceEnabled || !st.Stationary {
+			t.Fatalf("PathAgentState after Restore = %+v (ok=%v), want AvoidanceEnabled=true Stationary=true", st, ok)
+		}
+		// Stationary restored to crowd -> agent holds at (40, 60) across steps.
+		for range 5 {
+			built.Step(dt)
+		}
+		if built.Objects["a"].Doc.X != 40 || built.Objects["a"].Doc.Y != 60 {
+			t.Fatalf("restored stationary agent moved to (%v, %v), want (40, 60)", built.Objects["a"].Doc.X, built.Objects["a"].Doc.Y)
+		}
+
+		// Legacy snapshot with nil AvoidanceEnabled/Stationary preserves current flags and resets unreachableEmitted.
+		legacySnap := roundTripped
+		legacySnap.Objects = slices.Clone(roundTripped.Objects)
+		legacyPA := *roundTripped.Objects[0].PathAgent
+		legacyPA.AvoidanceEnabled = nil
+		legacyPA.Stationary = nil
+		legacyPA.HasTarget = true
+		legacyPA.TargetX = 500
+		legacyPA.TargetY = 500
+		legacySnap.Objects[0].PathAgent = &legacyPA
+		if err := built.Restore(legacySnap); err != nil {
+			t.Fatalf("Restore legacySnap: %v", err)
+		}
+		stLegacy, _ := built.PathAgentState("a")
+		if !stLegacy.AvoidanceEnabled || !stLegacy.Stationary {
+			t.Fatalf("legacy Restore clobbered flags: %+v", stLegacy)
+		}
+		built.Step(dt)
+		if unreachCount != 2 {
+			t.Fatalf("expected unreachableCount=2 after Restore cleared unreachableEmitted, got %d", unreachCount)
+		}
+	})
 }

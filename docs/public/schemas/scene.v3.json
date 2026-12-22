@@ -5983,7 +5983,7 @@
           "maximum": 1
         },
         "maxSpeed": {
-          "description": "Maximum navigation speed in points per second (>= 0).",
+          "description": "Maximum navigation speed in points per second (>= 0; 0 defaults to 100 in pathfind.NavAgentConfig).",
           "type": "number",
           "default": 80,
           "minimum": 0

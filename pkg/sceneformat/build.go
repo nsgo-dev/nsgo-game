@@ -226,6 +226,8 @@ type BuiltScene struct {
 	navCrowd2D            *ai.NavCrowd
 	navCrowdStaticScratch []ai.ORCAObstacle
 	navCrowdObstKeys      []string
+	navCrowdPolyEdges     []navObstaclePolyEdge2D
+	navCrowdPolyPts       []core.Point
 	pathAgentStepScratch  []pathAgentStepItem
 	lights2DSpare     *lights2d.Scene
 	appliedLighting2D *Lighting2DDoc

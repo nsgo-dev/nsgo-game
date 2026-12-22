@@ -721,3 +721,116 @@ func BenchmarkNavCrowd2DStep1000(b *testing.B) {
 		}
 	}
 }
+
+func TestNavCrowd2DStationarySkipsOffMeshLinkEntryAndFinishesInProgressLink(t *testing.T) {
+	// Two disconnected islands joined by a single off-mesh link.
+	mesh := pathfind.BuildNavMesh([][]core.Point{
+		{{X: 0, Y: 0}, {X: 10, Y: 0}, {X: 10, Y: 10}, {X: 0, Y: 10}},
+		{{X: 20, Y: 0}, {X: 30, Y: 0}, {X: 30, Y: 10}, {X: 20, Y: 10}},
+	})
+	if !mesh.AddOffMeshLink(pathfind.NavOffMeshLink{
+		Start:  core.Point{X: 8, Y: 5},
+		End:    core.Point{X: 22, Y: 5},
+		Radius: 2,
+		Area:   pathfind.NavAreaJump,
+		Flags:  uint32(pathfind.NavFlagWalk),
+	}) {
+		t.Fatal("AddOffMeshLink failed")
+	}
+
+	crowd := ai.NewNavCrowd(ai.NavCrowdConfig{})
+	defer crowd.Close()
+
+	linkEntries := 0
+	inLink := false
+	cfg := pathfind.NavAgentConfig{
+		MaxSpeed:         10,
+		MaxAcceleration:  80,
+		Radius:           0.5,
+		StoppingDistance: 0.5,
+		OnLink: func(a *pathfind.NavAgent, link pathfind.NavLinkEvent, dt time.Duration) bool {
+			if !inLink {
+				inLink = true
+				linkEntries++
+			}
+			pos := a.Pos()
+			dx := float64(link.End.X - pos.X)
+			dy := float64(link.End.Y - pos.Y)
+			d := math.Hypot(dx, dy)
+			step := float64(a.Config().MaxSpeed) * dt.Seconds()
+			if d <= step || d <= 1e-6 {
+				a.SetPosition(link.End)
+				a.SetVelocity(core.Point{})
+				inLink = false
+				return true
+			}
+			a.SetPosition(core.Point{
+				X: core.Points(float64(pos.X) + dx*step/d),
+				Y: core.Points(float64(pos.Y) + dy*step/d),
+			})
+			return false
+		},
+	}
+
+	// Start right inside the link entry radius while Stationary: true.
+	start := core.Point{X: 7.5, Y: 5}
+	agent := crowd.AddWithOptions(mesh, start, cfg, ai.NavCrowdAgentOptions{Stationary: true})
+	agent.SetTarget(core.Point{X: 28, Y: 5})
+
+	dt := time.Second / 20
+	for range 10 {
+		crowd.Step(dt)
+	}
+	if linkEntries != 0 {
+		t.Fatalf("stationary agent entered off-mesh link %d time(s), want 0", linkEntries)
+	}
+	if _, trav := agent.TraversingLink(); trav {
+		t.Fatal("stationary agent should not be traversing off-mesh link")
+	}
+	if agent.Pos() != start {
+		t.Fatalf("stationary agent moved from %v to %v", start, agent.Pos())
+	}
+	if agent.Vel() != (core.Point{}) {
+		t.Fatalf("stationary agent velocity = %v, want zero", agent.Vel())
+	}
+
+	// Zero steady-state allocations even when skipMove mask is active.
+	allocs := testing.AllocsPerRun(50, func() {
+		crowd.Step(dt)
+	})
+	if allocs != 0 {
+		t.Fatalf("NavCrowd.Step with stationary agent allocated %.1f allocs/step, want 0", allocs)
+	}
+
+	// Release Stationary to begin traversing the link.
+	crowd.SetAgentOptions(agent, ai.NavCrowdAgentOptions{Stationary: false})
+	crowd.Step(dt)
+	if linkEntries != 1 {
+		t.Fatalf("expected agent to enter link once after Stationary=false, got %d", linkEntries)
+	}
+	if _, trav := agent.TraversingLink(); !trav {
+		t.Fatal("expected agent to be mid-traversal after 1 step on long link")
+	}
+
+	// Set Stationary=true mid-traversal: in-progress link must finish cleanly, then hold at exit.
+	crowd.SetAgentOptions(agent, ai.NavCrowdAgentOptions{Stationary: true})
+	for range 40 {
+		crowd.Step(dt)
+		if _, trav := agent.TraversingLink(); !trav {
+			break
+		}
+	}
+	if _, trav := agent.TraversingLink(); trav {
+		t.Fatal("in-progress off-mesh link traversal did not finish while Stationary=true")
+	}
+	exitPos := agent.Pos()
+	if math.Hypot(float64(exitPos.X-22), float64(exitPos.Y-5)) > 0.5 {
+		t.Fatalf("expected agent to finish link near (22, 5), got %v", exitPos)
+	}
+	for range 10 {
+		crowd.Step(dt)
+	}
+	if agent.Pos() != exitPos {
+		t.Fatalf("agent moved after finishing link while Stationary=true: from %v to %v", exitPos, agent.Pos())
+	}
+}
