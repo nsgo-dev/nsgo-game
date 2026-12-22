@@ -35,10 +35,12 @@ const (
 
 	pointQuadVertexStride = 16
 
-	pointsUniformSize        = 144 // mat4(64) + tint(16) + emissive(16) + params(16) + style(16) + extra(16)
-	pointsDefaultRingCap     = 64
-	pointsMaxUnframedRingCap = 256
-	pointCloudResourceOwner  = "point_cloud"
+	pointsUniformSize          = 144 // mat4(64) + tint(16) + emissive(16) + params(16) + style(16) + extra(16)
+	pointsDefaultRingCap       = 64
+	pointsMaxUnframedRingCap   = 256
+	pointsMaxUnframedRetired   = 16
+	pointCloudMaxUnframedRet   = 8
+	pointCloudResourceOwner    = "point_cloud"
 )
 
 // PointQuadVertexLayout returns the slot-0 per-vertex layout for the shared
@@ -232,10 +234,17 @@ type PointCloudUpload struct {
 	Retained bool
 }
 
+type gpuPointCloudRetiredBuf struct {
+	scope   *core.Scope
+	buf     *gpu.Buffer
+	trackID uint64
+}
+
 // GPUPointCloud holds a compact 32-byte-per-point GPU vertex/instance buffer
 // uploaded from a [PointCloud]. It supports in-place updates when the new point
 // count fits within the current buffer capacity and transparent buffer growth
-// when more points are uploaded via [GPUPointCloud.Update].
+// with deferred retirement when more points are uploaded via
+// [GPUPointCloud.Update].
 //
 // Use GPUPointCloud from the engine goroutine, like the [gpu.Device] it came from.
 type GPUPointCloud struct {
@@ -252,6 +261,8 @@ type GPUPointCloud struct {
 	maxPointSize  float32
 	bounds        math3d.AABB
 	scratch       []byte
+	retired       []gpuPointCloudRetiredBuf
+	frameStarted  bool
 	closed        bool
 }
 
@@ -328,8 +339,14 @@ func UploadPointCloud(cx *core.Scope, dev *gpu.Device, cloud PointCloud, opts Po
 // Update validates cloud and uploads its points into g. When len(cloud.Positions)
 // fits within g's current GPU buffer capacity, Update writes in place via
 // dev.WriteBuffer with zero GPU reallocation; otherwise it allocates a larger
-// buffer (preserving g's previous buffer on error) and replaces the old buffer.
-// Call Update between render passes rather than mid-encoder.
+// buffer (preserving g's previous buffer on error) and defers closing the old
+// buffer until [GPUPointCloud.BeginFrame] or [GPUPointCloud.Close].
+//
+// Call Update between submitted frames rather than between render passes in the
+// same command encoder, because in-place WriteBuffer overwrites the buffer
+// contents observed by earlier draws in the same submission. Call
+// [GPUPointCloud.BeginFrame] once per frame after submitting commands to release
+// buffers retired by growth reallocations.
 func (g *GPUPointCloud) Update(dev *gpu.Device, cloud PointCloud) error {
 	if g == nil || g.closed {
 		return fmt.Errorf("%w: GPUPointCloud is nil or closed", ErrInvalidPointCloud)
@@ -359,6 +376,9 @@ func (g *GPUPointCloud) Update(dev *gpu.Device, cloud PointCloud) error {
 	newCap := uint64(g.capacity) * 2
 	if newCap < uint64(len(cloud.Positions)) {
 		newCap = uint64(len(cloud.Positions))
+	}
+	if newCap > math.MaxUint32 {
+		newCap = math.MaxUint32
 	}
 	allocBytes := newCap * PointCloudStride
 
@@ -395,11 +415,22 @@ func (g *GPUPointCloud) Update(dev *gpu.Device, cloud PointCloud) error {
 		return err
 	}
 
-	untrackGPUResource(g.trackID)
-	if g.buf != nil {
-		_ = g.buf.Close()
+	if g.buf != nil || g.trackID != 0 || g.bufScope != nil {
+		g.retired = append(g.retired, gpuPointCloudRetiredBuf{
+			scope:   g.bufScope,
+			buf:     g.buf,
+			trackID: g.trackID,
+		})
+		if !g.frameStarted && len(g.retired) > pointCloudMaxUnframedRet {
+			excess := len(g.retired) - pointCloudMaxUnframedRet
+			for i := range excess {
+				_ = closeGPUPointCloudRetiredBuf(&g.retired[i])
+			}
+			copy(g.retired, g.retired[excess:])
+			clear(g.retired[len(g.retired)-excess:])
+			g.retired = g.retired[:len(g.retired)-excess]
+		}
 	}
-	disposeScope(g.bufScope)
 
 	g.bufScope = nextScope
 	g.buf = nextBuf
@@ -410,6 +441,48 @@ func (g *GPUPointCloud) Update(dev *gpu.Device, cloud PointCloud) error {
 	g.maxPointSize = maxSize
 	g.bounds = cloud.Bounds()
 	return nil
+}
+
+func closeGPUPointCloudRetiredBuf(r *gpuPointCloudRetiredBuf) error {
+	untrackGPUResource(r.trackID)
+	r.trackID = 0
+	var err error
+	if r.buf != nil {
+		err = errors.Join(err, r.buf.Close())
+		r.buf = nil
+	}
+	disposeScope(r.scope)
+	r.scope = nil
+	return err
+}
+
+func (g *GPUPointCloud) drainRetired() error {
+	var err error
+	for i := range g.retired {
+		err = errors.Join(err, closeGPUPointCloudRetiredBuf(&g.retired[i]))
+	}
+	g.retired = g.retired[:0]
+	return err
+}
+
+// BeginFrame releases any previous GPU point buffers retired by earlier
+// growth reallocations in [GPUPointCloud.Update]. Call once per frame after
+// submitting the previous frame's commands.
+func (g *GPUPointCloud) BeginFrame() {
+	if g == nil || g.closed {
+		return
+	}
+	g.frameStarted = true
+	_ = g.drainRetired()
+}
+
+// MaxPointSize returns the maximum per-point size multiplier in g (1.0 when no
+// per-point Sizes were supplied, or 0 for a nil receiver).
+func (g *GPUPointCloud) MaxPointSize() float32 {
+	if g == nil {
+		return 0
+	}
+	return g.maxPointSize
 }
 
 // Buffer returns the packed 32-byte-per-point GPU vertex/instance buffer.
@@ -471,6 +544,7 @@ func (g *GPUPointCloud) Close() error {
 	untrackGPUResource(g.trackID)
 	g.trackID = 0
 	var err error
+	err = errors.Join(err, g.drainRetired())
 	if g.buf != nil {
 		err = errors.Join(err, g.buf.Close())
 		g.buf = nil
@@ -600,7 +674,7 @@ struct PointsDrawUniform {
 	emissive: vec4<f32>, // additive linear rgb, w=0
 	params: vec4<f32>,   // x=res_x, y=res_y, z=size, w=size_attenuation_flag
 	style: vec4<f32>,    // x=alpha_mode (0=opaque,1=mask,2=blend), y=alpha_cutoff, z=circle_disc, w=soft_edge
-	extra: vec4<f32>,    // x=reversed_z_flag, y=0, z=0, w=0
+	extra: vec4<f32>,    // x=reversed_z_flag, y=sw_point_list_flag, z=0, w=0
 }
 
 @group(1) @binding(0) var<uniform> pts: PointsDrawUniform;
@@ -684,7 +758,11 @@ fn vs_main(in: PointsQuadVertexIn) -> PointsQuadVertexOut {
 
 	let res = max(pts.params.xy, vec2<f32>(1.0, 1.0));
 	var diam_px = eff_size;
-	if (pts.params.w > 0.5) {
+	if (pts.extra.y > 0.5) {
+		// Software GPU TopologyPointList fallback (nsgo-dev/nsgo#5324):
+		// any positive effective size rasterizes as a 1 px point regardless of sub-unit per-point sizes.
+		diam_px = 1.15;
+	} else if (pts.params.w > 0.5) {
 		// Perspective / world-space size attenuation scaled by model scale and projection focal length.
 		let c0 = length(pts.model[0].xyz);
 		let c1 = length(pts.model[1].xyz);
@@ -712,7 +790,7 @@ fn pts_quad_eval(in: PointsQuadVertexOut) -> vec4<f32> {
 	if (pts.style.z > 0.5) {
 		let r = length(in.local_pos);
 		if (pts.style.w > 0.5) {
-			let aa = clamp(1.0 / max(in.diam_px, 1.0), 0.01, 0.25);
+			let aa = clamp(1.0 / max(in.diam_px, 1.0), 0.001, 0.25);
 			let cov = 1.0 - smoothstep(0.5 - aa, 0.5, r);
 			alpha = alpha * cov;
 			if (alpha <= 0.001) {
@@ -820,17 +898,31 @@ fn fs_linear(in: PointsListVertexOut) -> @location(0) vec4<f32> {
 
 // PointsPipelineOptions configures [NewPointsPipeline].
 type PointsPipelineOptions struct {
-	Label        string
-	ColorFormat  gpu.TextureFormat
-	DepthFormat  gpu.TextureFormat
-	ReversedZ    bool
-	DepthWrite   *bool
-	NoDepthTest  bool
-	AlphaBlend   bool
-	SampleCount  int
+	// Label prefixes debug labels on GPU resources and render3d.Resources() entries.
+	Label string
+	// ColorFormat is the color target texture format; zero defaults to dev.SurfaceFormat().
+	ColorFormat gpu.TextureFormat
+	// DepthFormat is the depth attachment texture format; zero disables depth testing/writing.
+	DepthFormat gpu.TextureFormat
+	// ReversedZ selects reversed [1, 0] depth comparison and near-plane clipping.
+	ReversedZ bool
+	// DepthWrite sets the default depth-write state when [PointsMaterial.DepthWrite] is nil.
+	DepthWrite *bool
+	// NoDepthTest disables depth testing by default when [PointsMaterial.DepthTest] is nil.
+	NoDepthTest bool
+	// AlphaBlend pre-compiles the alpha-blended pipeline variants during
+	// [NewPointsPipeline] instead of lazily on first blended draw; per-draw
+	// blending is always controlled by [PointsMaterial.AlphaMode].
+	AlphaBlend bool
+	// SampleCount is the MSAA sample count (1 or 4, clamped to device support).
+	SampleCount int
+	// LinearOutput outputs linear RGB directly without sRGB encoding (automatically
+	// enabled whenever ColorFormat.IsSRGB() is true).
 	LinearOutput bool
+	// CameraLayout is the @group(0) camera bind group layout (required).
 	CameraLayout *gpu.BindGroupLayout
-	Retained     bool
+	// Retained opts allocated GPU resources into automatic restoration across GPU device loss.
+	Retained bool
 }
 
 // PointsDrawOptions configures per-draw transform, viewport resolution, and
@@ -891,11 +983,12 @@ type pointsTexBGEntry struct {
 // non-circular, and <= 1 px.
 //
 // PointsPipeline maintains a dynamic-offset uniform ring buffer aligned to
-// max(256, dev.Limits().MinUniformBufferAlignment) with pinned-slot tracking so
-// multiple draws recorded into one encoder never overwrite earlier draws'
-// uniforms and no GPU resource is ever closed mid-encoder. Call
-// [PointsPipeline.BeginFrame] once per frame after submitting the previous
-// frame's commands. Draw never calls dev.Submit.
+// max(256, dev.Limits().MinUniformBufferAlignment) with monotonic per-draw
+// dynamic-offset slots and deferred retirement so multiple draws recorded into
+// one encoder never overwrite earlier draws' uniforms and no GPU resource is
+// closed mid-encoder during framed rendering. Call [PointsPipeline.BeginFrame]
+// once per frame after submitting the previous frame's commands. Draw never
+// calls dev.Submit.
 //
 // Use PointsPipeline from the engine goroutine, like the [gpu.Device] it came from.
 type PointsPipeline struct {
@@ -910,7 +1003,6 @@ type PointsPipeline struct {
 	linearOutput bool
 	noDepthTest  bool
 	depthWrite   *bool
-	alphaBlend   bool
 	retained     bool
 
 	camLayout  *gpu.BindGroupLayout
@@ -942,7 +1034,6 @@ type PointsPipeline struct {
 	ringAlign    uint64
 	ringCap      int
 	ringCursor   int
-	pinnedSlot   int
 	frameStarted bool
 	retiredRings []pointsRetiredRing
 
@@ -1015,7 +1106,6 @@ func NewPointsPipeline(cx *core.Scope, dev *gpu.Device, opts PointsPipelineOptio
 		linearOutput: opts.LinearOutput || colorFmt.IsSRGB(),
 		noDepthTest:  opts.NoDepthTest,
 		depthWrite:   depthWriteCopy,
-		alphaBlend:   opts.AlphaBlend,
 		retained:     opts.Retained,
 		camLayout:    opts.CameraLayout,
 		quadMod:      quadMod,
@@ -1159,6 +1249,7 @@ func (p *PointsPipeline) pipelineFor(key pointsPipeKey) (*gpu.Pipeline, error) {
 		}
 		if ent.pipe != nil || ent.trackID != 0 {
 			p.retiredPipes = append(p.retiredPipes, ent)
+			p.trimUnframedRetired()
 		}
 		delete(p.pipes, key)
 	}
@@ -1257,6 +1348,10 @@ func (p *PointsPipeline) textureBindGroupFor(tex *GPUTexture, samp *GPUSampler) 
 		}
 		p.retiredTexBGs = append(p.retiredTexBGs, ent)
 		delete(p.texBGs, key)
+		p.trimUnframedRetired()
+	}
+	if !p.frameStarted && len(p.texBGs) > pointsMaxUnframedRetired {
+		p.pruneInvalidTexBGs()
 	}
 
 	bgScope := ownedChildScope(p.baseScope)
@@ -1339,6 +1434,7 @@ func (p *PointsPipeline) allocRing(capSlots int, deferRetire bool) error {
 		}
 		if deferRetire {
 			p.retiredRings = append(p.retiredRings, old)
+			p.trimUnframedRetired()
 		} else {
 			_ = closePointsRetiredRing(&old)
 		}
@@ -1350,7 +1446,6 @@ func (p *PointsPipeline) allocRing(capSlots int, deferRetire bool) error {
 	p.ringTrackID = trackID
 	p.ringCap = capSlots
 	p.ringCursor = 0
-	p.pinnedSlot = 0
 	return nil
 }
 
@@ -1400,11 +1495,68 @@ func (p *PointsPipeline) drainRetired() error {
 	return err
 }
 
+// trimUnframedRetired bounds retired resource growth strictly when BeginFrame
+// has never been called. Once BeginFrame has been called (frameStarted == true),
+// nothing is ever closed mid-encoder.
+func (p *PointsPipeline) trimUnframedRetired() {
+	if p.frameStarted {
+		return
+	}
+	if len(p.retiredRings) > pointsMaxUnframedRetired {
+		excess := len(p.retiredRings) - pointsMaxUnframedRetired
+		for i := range excess {
+			_ = closePointsRetiredRing(&p.retiredRings[i])
+		}
+		copy(p.retiredRings, p.retiredRings[excess:])
+		clear(p.retiredRings[len(p.retiredRings)-excess:])
+		p.retiredRings = p.retiredRings[:len(p.retiredRings)-excess]
+	}
+	if len(p.retiredPipes) > pointsMaxUnframedRetired {
+		excess := len(p.retiredPipes) - pointsMaxUnframedRetired
+		for i := range excess {
+			untrackGPUResource(p.retiredPipes[i].trackID)
+			p.retiredPipes[i].trackID = 0
+			if p.retiredPipes[i].pipe != nil {
+				_ = p.retiredPipes[i].pipe.Close()
+				p.retiredPipes[i].pipe = nil
+			}
+		}
+		copy(p.retiredPipes, p.retiredPipes[excess:])
+		clear(p.retiredPipes[len(p.retiredPipes)-excess:])
+		p.retiredPipes = p.retiredPipes[:len(p.retiredPipes)-excess]
+	}
+	if len(p.retiredTexBGs) > pointsMaxUnframedRetired {
+		excess := len(p.retiredTexBGs) - pointsMaxUnframedRetired
+		for i := range excess {
+			if p.retiredTexBGs[i].bg != nil {
+				_ = p.retiredTexBGs[i].bg.Close()
+				p.retiredTexBGs[i].bg = nil
+			}
+			disposeScope(p.retiredTexBGs[i].scope)
+			p.retiredTexBGs[i].scope = nil
+		}
+		copy(p.retiredTexBGs, p.retiredTexBGs[excess:])
+		clear(p.retiredTexBGs[len(p.retiredTexBGs)-excess:])
+		p.retiredTexBGs = p.retiredTexBGs[:len(p.retiredTexBGs)-excess]
+	}
+}
+
+func (p *PointsPipeline) pruneInvalidTexBGs() {
+	for k, ent := range p.texBGs {
+		if !k.tex.Valid() || !k.samp.Valid() || ent.bg == nil || !ent.bg.Valid() {
+			if ent.bg != nil {
+				_ = ent.bg.Close()
+			}
+			disposeScope(ent.scope)
+			delete(p.texBGs, k)
+		}
+	}
+}
+
 func (p *PointsPipeline) allocSlot() (*gpu.BindGroup, uint32, error) {
 	if p.ringCursor >= p.ringCap {
 		if !p.frameStarted && p.ringCap >= pointsMaxUnframedRingCap {
 			p.ringCursor = 0
-			p.pinnedSlot = 0
 		} else {
 			nextCap := p.ringCap * 2
 			if nextCap < pointsDefaultRingCap {
@@ -1417,36 +1569,20 @@ func (p *PointsPipeline) allocSlot() (*gpu.BindGroup, uint32, error) {
 	}
 	slot := p.ringCursor
 	p.ringCursor++
-	if p.ringCursor > p.pinnedSlot {
-		p.pinnedSlot = p.ringCursor
-	}
 	return p.ringBG, uint32(uint64(slot) * p.ringAlign), nil
 }
 
-// BeginFrame resets the dynamic uniform ring cursor and pinned-slot counter and
-// releases any rings, pipelines, or texture bind groups retired during earlier
-// mid-encoder updates. Call once per frame after submitting the previous
-// frame's commands.
+// BeginFrame resets the dynamic uniform ring cursor and releases any rings,
+// pipelines, or texture bind groups retired during earlier mid-encoder updates.
+// Call once per frame after submitting the previous frame's commands.
 func (p *PointsPipeline) BeginFrame() {
 	if p == nil || p.closed {
 		return
 	}
 	p.frameStarted = true
 	p.ringCursor = 0
-	p.pinnedSlot = 0
 	_ = p.drainRetired()
-
-	// Prune any cached texture bind groups whose caller-owned texture or sampler
-	// was closed since the last frame.
-	for k, ent := range p.texBGs {
-		if !k.tex.Valid() || !k.samp.Valid() || ent.bg == nil || !ent.bg.Valid() {
-			if ent.bg != nil {
-				_ = ent.bg.Close()
-			}
-			disposeScope(ent.scope)
-			delete(p.texBGs, k)
-		}
-	}
+	p.pruneInvalidTexBGs()
 }
 
 // SetDevice updates the active GPU device reference after a device-loss
@@ -1458,13 +1594,14 @@ func (p *PointsPipeline) SetDevice(dev *gpu.Device) {
 	p.dev = dev
 }
 
-// Valid reports whether p's shared buffers, fallback resources, and uniform ring
-// are open and live.
+// Valid reports whether p's layouts, shared buffers, fallback resources, and
+// uniform ring are open and live.
 func (p *PointsPipeline) Valid() bool {
 	if p == nil || p.closed {
 		return false
 	}
-	return p.drawLayout.Valid() &&
+	return p.camLayout.Valid() &&
+		p.drawLayout.Valid() &&
 		p.texLayout.Valid() &&
 		p.quadVB.Valid() &&
 		p.quadIB.Valid() &&
@@ -1580,16 +1717,8 @@ func (p *PointsPipeline) Draw(pass *gpu.RenderPass, cameraGroup *gpu.BindGroup, 
 		return err
 	}
 
-	drawMat := mat
-	if fastEligible && !usePointList {
-		// On gpu.APISoftware (workaround for nsgo-dev/nsgo#5324), expand 1 px
-		// point-list fast-path draws to a 1.15 px quad so pixel centers are
-		// reliably hit without subpixel fragment drops.
-		if drawMat.EffectiveSize() <= 1.0 {
-			drawMat.Size = 1.15
-		}
-	}
-	encodePointsUniform(p.scratch[:], opts.Model, res, drawMat, p.reversedZ)
+	swPointListFallback := fastEligible && !usePointList
+	encodePointsUniform(p.scratch[:], opts.Model, res, mat, p.reversedZ, swPointListFallback)
 	p.dev.WriteBuffer(p.ringBuf, uint64(off), p.scratch[:])
 
 	p.dynOff[0] = off
@@ -1705,7 +1834,7 @@ func normalizePointsTint(mat PointsMaterial) [4]float32 {
 	}
 }
 
-func encodePointsUniform(dst []byte, model math3d.Mat4, res math3d.Vec2, mat PointsMaterial, reversedZ bool) {
+func encodePointsUniform(dst []byte, model math3d.Mat4, res math3d.Vec2, mat PointsMaterial, reversedZ, swPointListFallback bool) {
 	m := normalizeLineModel(model)
 	tint := normalizePointsTint(mat)
 	em := [3]float32{
@@ -1714,7 +1843,7 @@ func encodePointsUniform(dst []byte, model math3d.Mat4, res math3d.Vec2, mat Poi
 		sanitizeNonNeg32(mat.Emissive[2]),
 	}
 	size := mat.EffectiveSize()
-	var attenFlag, discFlag, softFlag, revFlag float32
+	var attenFlag, discFlag, softFlag, revFlag, swPtFlag float32
 	if mat.SizeAttenuation {
 		attenFlag = 1
 	}
@@ -1730,6 +1859,9 @@ func encodePointsUniform(dst []byte, model math3d.Mat4, res math3d.Vec2, mat Poi
 	}
 	if reversedZ {
 		revFlag = 1
+	}
+	if swPointListFallback {
+		swPtFlag = 1
 	}
 
 	off := 0
@@ -1757,7 +1889,7 @@ func encodePointsUniform(dst []byte, model math3d.Mat4, res math3d.Vec2, mat Poi
 	put(discFlag)
 	put(softFlag)
 	put(revFlag)
-	put(0)
+	put(swPtFlag)
 	put(0)
 	put(0)
 }

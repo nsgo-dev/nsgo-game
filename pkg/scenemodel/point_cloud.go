@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
@@ -176,9 +177,6 @@ type pointCloudPipeKey struct {
 	depthFmt     gpu.TextureFormat
 	sampleCount  int
 	linearOutput bool
-	blend        bool
-	noDepth      bool
-	depthWrite   bool
 }
 
 type rendererPointClouds struct {
@@ -289,8 +287,23 @@ func (r *Renderer) preparePointClouds(cam *scene3d.Camera, layerMask uint32) {
 				continue
 			}
 			world := pd.Node.WorldMatrix()
-			worldBounds := pd.LocalBounds.Transform(world)
-			if !nodeEffectiveSkipFrustumCull(pd.Node) && !pd.LocalBounds.Empty() && !frustum.IntersectsAABB(worldBounds) {
+			localBounds := pd.LocalBounds
+			if pd.SizeAttenuation && !localBounds.Empty() {
+				sz := sanitizePointSize(pd.Size)
+				if sz <= 0 {
+					sz = render3d.DefaultPointSize
+				}
+				pad := 0.5 * sz * it.gpuCloud.MaxPointSize()
+				if pad > 0 {
+					v := math3d.Vec3{X: pad, Y: pad, Z: pad}
+					localBounds = math3d.AABB{
+						Min: localBounds.Min.Sub(v),
+						Max: localBounds.Max.Add(v),
+					}
+				}
+			}
+			worldBounds := localBounds.Transform(world)
+			if !nodeEffectiveSkipFrustumCull(pd.Node) && !localBounds.Empty() && !frustum.IntersectsAABB(worldBounds) {
 				continue
 			}
 			it.world = world
@@ -384,7 +397,7 @@ func (r *Renderer) beginFramePointClouds() {
 	r.pointClouds.retiredPipes = r.pointClouds.retiredPipes[:0]
 }
 
-func (r *Renderer) pointCloudPipelineFor(blend, noDepth, depthWrite bool) (*render3d.PointsPipeline, error) {
+func (r *Renderer) pointCloudPipelineFor() (*render3d.PointsPipeline, error) {
 	colorFmt := r.colorFormatFor(r.shading)
 	if colorFmt == gpu.FormatUndefined {
 		colorFmt = gpu.FormatRGBA8Unorm
@@ -401,9 +414,6 @@ func (r *Renderer) pointCloudPipelineFor(blend, noDepth, depthWrite bool) (*rend
 		depthFmt:     depthFmt,
 		sampleCount:  sampleCount,
 		linearOutput: linearOutput,
-		blend:        blend,
-		noDepth:      noDepth,
-		depthWrite:   depthWrite,
 	}
 	if r.pointClouds.pipes != nil {
 		if p, ok := r.pointClouds.pipes[key]; ok {
@@ -419,14 +429,10 @@ func (r *Renderer) pointCloudPipelineFor(blend, noDepth, depthWrite bool) (*rend
 		}
 	}
 
-	dw := depthWrite
 	p, err := render3d.NewPointsPipeline(nil, r.dev, render3d.PointsPipelineOptions{
 		Label:        fmt.Sprintf("%s.points.%s.%dx", r.label, colorFmt.String(), sampleCount),
 		ColorFormat:  colorFmt,
 		DepthFormat:  depthFmt,
-		DepthWrite:   &dw,
-		NoDepthTest:  noDepth,
-		AlphaBlend:   blend,
 		SampleCount:  sampleCount,
 		LinearOutput: linearOutput,
 		CameraLayout: r.cam.Layout(),
@@ -445,8 +451,39 @@ func (r *Renderer) pointCloudPipelineFor(blend, noDepth, depthWrite bool) (*rend
 	return p, nil
 }
 
+func sanitizePointNonNeg32(v float32) float32 {
+	if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 {
+		return 0
+	}
+	return v
+}
+
+func sanitizePointAlpha32(v float32) float32 {
+	if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+		return 1
+	}
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func sanitizePointSize(v float32) float32 {
+	if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 {
+		return 0
+	}
+	return v
+}
+
 func (r *Renderer) drawPointCloudRefs(pass *gpu.RenderPass, order []pointCloudDrawRef, blend bool) {
 	if len(order) == 0 || r.shading.auxiliary() || pass == nil || r.cam == nil {
+		return
+	}
+	pipe, err := r.pointCloudPipelineFor()
+	if err != nil {
 		return
 	}
 	res := r.lineViewportResolution()
@@ -472,17 +509,22 @@ func (r *Renderer) drawPointCloudRefs(pass *gpu.RenderPass, order []pointCloudDr
 		case DepthWriteOff:
 			depthWrite = false
 		}
-		pipe, err := r.pointCloudPipelineFor(blend, noDepth, depthWrite)
-		if err != nil {
-			continue
-		}
 		tint, emissive := lineMaterialColors(mat)
 		dt := !noDepth
 		dw := depthWrite
 		pMat := render3d.PointsMaterial{
-			Color:           [4]float32{tint.X, tint.Y, tint.Z, tint.W},
-			Emissive:        [3]float32{emissive.X, emissive.Y, emissive.Z},
-			Size:            pd.Size,
+			Color: [4]float32{
+				sanitizePointNonNeg32(tint.X),
+				sanitizePointNonNeg32(tint.Y),
+				sanitizePointNonNeg32(tint.Z),
+				sanitizePointAlpha32(tint.W),
+			},
+			Emissive: [3]float32{
+				sanitizePointNonNeg32(emissive.X),
+				sanitizePointNonNeg32(emissive.Y),
+				sanitizePointNonNeg32(emissive.Z),
+			},
+			Size:            sanitizePointSize(pd.Size),
 			SizeAttenuation: pd.SizeAttenuation,
 			AlphaMode:       mat.AlphaMode,
 			CircleDisc:      pd.CircleDisc,
