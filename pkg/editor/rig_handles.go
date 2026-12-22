@@ -3,8 +3,10 @@ package editor
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 	"github.com/nsgo-dev/nsgo/core"
@@ -25,6 +27,10 @@ const (
 	RigHandleBoneLength
 	// RigHandleAttachmentOrigin is the pivot crosshair on the selected slot's active attachment: dragging edits OriginX and OriginY.
 	RigHandleAttachmentOrigin
+	// RigHandleMeshVertex drags one or more mesh vertices in bind pose (Setup mode).
+	RigHandleMeshVertex
+	// RigHandleMeshDeform drags one or more deformed mesh vertices in Animate mode to key SlotTimeline.Deform.
+	RigHandleMeshDeform
 )
 
 // String returns a human-readable label for h.
@@ -38,44 +44,56 @@ func (h RigHandle) String() string {
 		return "Bone Length"
 	case RigHandleAttachmentOrigin:
 		return "Attachment Origin"
+	case RigHandleMeshVertex:
+		return "Move Mesh Vertex"
+	case RigHandleMeshDeform:
+		return "Deform Mesh Vertex"
 	default:
 		return "None"
 	}
 }
 
 const (
-	rigJointPickRadius  float32 = 8
-	rigTipPickRadius    float32 = 8
-	rigRingMinRadius    float32 = 26
-	rigRingGap          float32 = 12
-	rigRingPickRadius   float32 = 6
-	rigOriginPickRadius float32 = 8
-	rigMinTipCanvas     float32 = 18
-	rigBoneHitDist      float32 = 8
+	rigJointPickRadius    float32 = 8
+	rigTipPickRadius      float32 = 8
+	rigRingMinRadius      float32 = 26
+	rigRingGap            float32 = 12
+	rigRingPickRadius     float32 = 6
+	rigOriginPickRadius   float32 = 8
+	rigMeshVertPickRadius float32 = 7
+	rigMinTipCanvas       float32 = 18
+	rigBoneHitDist        float32 = 8
 )
 
 type rigDragState struct {
-	handle           RigHandle
-	boneName         string
-	slotName         string
-	skinName         string
-	startSnap        *rigState
-	startBone        skeletal.BoneData
-	startAttach      skeletal.Attachment
-	parentWorld      skeletal.BoneTransform
-	attachWorld      skeletal.BoneTransform
-	grabWorld        math2d.Vec2
-	prevAngle        float64
-	accumAngle       float64
-	animateMode      bool
-	animName         string
-	animTime         time.Duration
-	startTransKey    [2]float32
-	startTransCurve  skeletal.CurveType
-	startTransBezier [4]float32
-	startRotKey      float32
-	startRotCurve    skeletal.CurveType
-	startRotBezier   [4]float32
+	handle             RigHandle
+	boneName           string
+	slotName           string
+	skinName           string
+	startSnap          *rigState
+	startBone          skeletal.BoneData
+	startAttach        skeletal.Attachment
+	parentWorld        skeletal.BoneTransform
+	attachWorld        skeletal.BoneTransform
+	grabWorld          math2d.Vec2
+	prevAngle          float64
+	accumAngle         float64
+	animateMode        bool
+	animName           string
+	animTime           time.Duration
+	startTransKey      [2]float32
+	startTransCurve    skeletal.CurveType
+	startTransBezier   [4]float32
+	startRotKey        float32
+	startRotCurve      skeletal.CurveType
+	startRotBezier     [4]float32
+	meshVertices       []int
+	startMeshPos       [][2]float32
+	startDeformOffsets []float32
+	startDeformCurve   skeletal.CurveType
+	startDeformBezier  [4]float32
+	meshInvJac         [][4]float64
+	meshInvJacOK       []bool
 }
 
 // SetRigCanvasSize records the rig editor canvas's laid-out size in points.
@@ -254,12 +272,65 @@ func (e *Editor) RigAttachmentOriginCanvasPos(slot string) (math2d.Vec2, bool) {
 	return math2d.Vec2{X: cx, Y: cy}, true
 }
 
+// RigMeshVertexCanvasPos returns the current canvas position of vertexIndex on slot's active mesh
+// (reflecting live skinning and FFD deformation), or false if unavailable.
+func (e *Editor) RigMeshVertexCanvasPos(slot string, vertexIndex int) (math2d.Vec2, bool) {
+	if !e.RigOpen() || e.rig.skel == nil || vertexIndex < 0 {
+		return math2d.Vec2{}, false
+	}
+	if slot == "" {
+		slot = e.rig.selectedSlot
+	}
+	verts, _, ok := e.rig.skel.DeformedMesh(slot, nil)
+	if !ok || 2*vertexIndex+1 >= len(verts) {
+		return math2d.Vec2{}, false
+	}
+	cx, cy := e.RigWorldToCanvas(verts[2*vertexIndex], verts[2*vertexIndex+1])
+	return math2d.Vec2{X: cx, Y: cy}, true
+}
+
+// HitTestRigMeshVertex returns the index of the mesh vertex on the selected slot under canvas point (x, y), or -1.
+func (e *Editor) HitTestRigMeshVertex(x, y float32) int {
+	if !e.RigOpen() || e.rig.skel == nil || e.rig.selectedSlot == "" || !isFiniteFloat32(x) || !isFiniteFloat32(y) {
+		return -1
+	}
+	verts, _, ok := e.rig.skel.DeformedMesh(e.rig.selectedSlot, nil)
+	if !ok || len(verts) < 2 {
+		return -1
+	}
+	p := math2d.Vec2{X: x, Y: y}
+	bestIdx := -1
+	bestDist := rigMeshVertPickRadius
+	nVerts := len(verts) / 2
+	for i := range nVerts {
+		vx, vy := e.RigWorldToCanvas(verts[2*i], verts[2*i+1])
+		d := vecLen(p.Sub(math2d.Vec2{X: vx, Y: vy}))
+		if d <= bestDist {
+			bestDist = d
+			bestIdx = i
+		}
+	}
+	return bestIdx
+}
+
 // PickRigHandle returns the rig editor handle under canvas point (x, y).
-// Priority: attachment origin when a slot is selected and either the slot/attachment focus is active
-// or the attachment origin is offset from the selected bone's joint; otherwise bone move joint,
-// bone length tip, bone rotation ring, then attachment origin.
+// In RigToolMeshEdit mode, mesh vertices on the selected slot take priority (returning RigHandleMeshDeform
+// in animate mode and RigHandleMeshVertex in setup mode). In RigToolWeightPaint mode, bone handles are inactive.
+// In RigToolPose mode, priority matches attachment origin (when slot-focused or offset) then bone move, length, rotate, and origin.
 func (e *Editor) PickRigHandle(x, y float32) RigHandle {
 	if !e.RigOpen() || e.rig.skel == nil {
+		return RigHandleNone
+	}
+	if e.rig.tool == RigToolWeightPaint {
+		return RigHandleNone
+	}
+	if e.rig.tool == RigToolMeshEdit {
+		if e.HitTestRigMeshVertex(x, y) >= 0 {
+			if e.rig.animation != "" {
+				return RigHandleMeshDeform
+			}
+			return RigHandleMeshVertex
+		}
 		return RigHandleNone
 	}
 	p := math2d.Vec2{X: x, Y: y}
@@ -348,11 +419,14 @@ func (e *Editor) DraggingRig() RigHandle {
 // If no handle of the current selection is hit, pressing on another bone selects it and starts moving it.
 // Pass a handle directly via BeginRigHandleDrag to test or force a specific handle (such as RigHandleAttachmentOrigin when overlapping a bone joint).
 func (e *Editor) BeginRigDrag(x, y float32) RigHandle {
-	if !e.RigOpen() || e.playing || e.rig.drag.handle != RigHandleNone || !isFiniteFloat32(x) || !isFiniteFloat32(y) {
+	if !e.RigOpen() || e.playing || e.rig.drag.handle != RigHandleNone || e.rig.weightStroke.active || !isFiniteFloat32(x) || !isFiniteFloat32(y) {
 		return RigHandleNone
 	}
 	h := e.PickRigHandle(x, y)
 	if h == RigHandleNone {
+		if e.rig.tool != RigToolPose {
+			return RigHandleNone
+		}
 		if hit := e.HitTestRigBone(x, y); hit != "" {
 			e.rig.selectedBone = hit
 			h = RigHandleBoneMove
@@ -363,10 +437,26 @@ func (e *Editor) BeginRigDrag(x, y float32) RigHandle {
 	return e.beginRigDragWithHandle(h, x, y)
 }
 
+// BeginRigMeshVertexDrag begins dragging the mesh vertex (or multi-vertex selection) under canvas point (x, y),
+// entering RigHandleMeshDeform when an animation is active and RigHandleMeshVertex in bind pose.
+func (e *Editor) BeginRigMeshVertexDrag(x, y float32) RigHandle {
+	if !e.RigOpen() || e.playing || e.rig.drag.handle != RigHandleNone || e.rig.weightStroke.active || !isFiniteFloat32(x) || !isFiniteFloat32(y) {
+		return RigHandleNone
+	}
+	if e.HitTestRigMeshVertex(x, y) < 0 {
+		return RigHandleNone
+	}
+	h := RigHandleMeshVertex
+	if e.rig.animation != "" {
+		h = RigHandleMeshDeform
+	}
+	return e.beginRigDragWithHandle(h, x, y)
+}
+
 // BeginRigHandleDrag begins dragging a specific handle h at rig canvas point (x, y),
 // useful when the attachment origin handle sits on top of the selected bone's joint.
 func (e *Editor) BeginRigHandleDrag(h RigHandle, x, y float32) RigHandle {
-	if !e.RigOpen() || e.playing || e.rig.drag.handle != RigHandleNone || h == RigHandleNone || !isFiniteFloat32(x) || !isFiniteFloat32(y) {
+	if !e.RigOpen() || e.playing || e.rig.drag.handle != RigHandleNone || e.rig.weightStroke.active || h == RigHandleNone || !isFiniteFloat32(x) || !isFiniteFloat32(y) {
 		return RigHandleNone
 	}
 	return e.beginRigDragWithHandle(h, x, y)
@@ -394,6 +484,57 @@ func (e *Editor) beginRigDragWithHandle(h RigHandle, x, y float32) RigHandle {
 		st.skinName = skinName
 		st.startAttach = att
 		st.attachWorld = composeBoneLocal(wb, att.X, att.Y, att.Rotation, att.ScaleX, att.ScaleY)
+	case RigHandleMeshVertex, RigHandleMeshDeform:
+		skinName, att, _, ok := e.resolveRigSlotAttachment(e.rig.selectedSlot)
+		if !ok || att.Mesh == nil {
+			return RigHandleNone
+		}
+		if h == RigHandleMeshDeform {
+			if e.rig.animation == "" || e.rig.data.Animations[e.rig.animation] == nil {
+				return RigHandleNone
+			}
+		}
+		nVerts := len(att.Mesh.Vertices) / 2
+		hit := e.HitTestRigMeshVertex(x, y)
+		var dragged []int
+		if hit >= 0 {
+			if slices.Contains(e.rig.selectedVertices, hit) {
+				dragged = cleanVertexIndices(e.rig.selectedVertices, nVerts)
+			} else {
+				e.rig.selectedVertices = []int{hit}
+				dragged = []int{hit}
+			}
+		} else if len(e.rig.selectedVertices) > 0 {
+			dragged = cleanVertexIndices(e.rig.selectedVertices, nVerts)
+		}
+		if len(dragged) == 0 {
+			return RigHandleNone
+		}
+		st.slotName = e.rig.selectedSlot
+		st.skinName = skinName
+		st.meshVertices = dragged
+		st.meshInvJac = make([][4]float64, len(dragged))
+		st.meshInvJacOK = make([]bool, len(dragged))
+		for k, vi := range dragged {
+			st.meshInvJac[k], st.meshInvJacOK[k] = computeRigVertexInvLinear(e.rig.data, e.rig.skel, st.slotName, att, vi)
+		}
+		if h == RigHandleMeshDeform {
+			st.animateMode = true
+			st.animName = e.rig.animation
+			st.animTime = e.rig.time
+			a := e.rig.data.Animations[st.animName]
+			var tl skeletal.SlotTimeline
+			if a.Slots != nil {
+				tl = a.Slots[st.slotName]
+			}
+			st.startDeformOffsets = sampleRigDeformOffsets(tl.Deform, st.animTime, len(att.Mesh.Vertices))
+			st.startDeformCurve, st.startDeformBezier = deformKeyCurveAt(tl.Deform, st.animTime)
+		} else {
+			st.startMeshPos = make([][2]float32, len(dragged))
+			for k, vi := range dragged {
+				st.startMeshPos[k] = [2]float32{att.Mesh.Vertices[2*vi], att.Mesh.Vertices[2*vi+1]}
+			}
+		}
 	case RigHandleBoneMove, RigHandleBoneRotate, RigHandleBoneLength:
 		idx := findRigBone(e.rig.data, e.rig.selectedBone)
 		if idx < 0 {
@@ -591,6 +732,69 @@ func (e *Editor) UpdateRigDrag(x, y float32) {
 		att.OriginX = st.startAttach.OriginX + dox
 		att.OriginY = st.startAttach.OriginY + doy
 		sk[st.slotName] = att
+
+	case RigHandleMeshVertex:
+		sk := e.rig.data.Skins[st.skinName]
+		if sk == nil {
+			return
+		}
+		att, ok := sk[st.slotName]
+		if !ok || att.Mesh == nil {
+			return
+		}
+		dwx := float64(wx - st.grabWorld.X)
+		dwy := float64(wy - st.grabWorld.Y)
+		m := att.Mesh
+		for k, vi := range st.meshVertices {
+			if !st.meshInvJacOK[k] || 2*vi+1 >= len(m.Vertices) {
+				continue
+			}
+			jac := st.meshInvJac[k]
+			dlx := float32(jac[0]*dwx + jac[1]*dwy)
+			dly := float32(jac[2]*dwx + jac[3]*dwy)
+			if !isFiniteFloat32(dlx) || !isFiniteFloat32(dly) {
+				continue
+			}
+			m.Vertices[2*vi] = cleanZero32(st.startMeshPos[k][0] + dlx)
+			m.Vertices[2*vi+1] = cleanZero32(st.startMeshPos[k][1] + dly)
+		}
+		sk[st.slotName] = att
+
+	case RigHandleMeshDeform:
+		a := e.rig.data.Animations[st.animName]
+		if a == nil {
+			return
+		}
+		dwx := float64(wx - st.grabWorld.X)
+		dwy := float64(wy - st.grabWorld.Y)
+		offs := slices.Clone(st.startDeformOffsets)
+		for k, vi := range st.meshVertices {
+			if !st.meshInvJacOK[k] || 2*vi+1 >= len(offs) {
+				continue
+			}
+			jac := st.meshInvJac[k]
+			dlx := float32(jac[0]*dwx + jac[1]*dwy)
+			dly := float32(jac[2]*dwx + jac[3]*dwy)
+			if !isFiniteFloat32(dlx) || !isFiniteFloat32(dly) {
+				continue
+			}
+			offs[2*vi] = cleanZero32(offs[2*vi] + dlx)
+			offs[2*vi+1] = cleanZero32(offs[2*vi+1] + dly)
+		}
+		if a.Slots == nil {
+			a.Slots = make(map[string]skeletal.SlotTimeline)
+		}
+		tl := a.Slots[st.slotName]
+		tl.Deform = upsertDeformKey(tl.Deform, skeletal.DeformKeyframe{
+			Time:    st.animTime,
+			Offsets: offs,
+			Curve:   st.startDeformCurve,
+			Bezier:  st.startDeformBezier,
+		})
+		a.Slots[st.slotName] = tl
+		if st.animTime > a.Duration {
+			a.Duration = st.animTime
+		}
 	}
 
 	e.rig.dirty = true
@@ -693,8 +897,8 @@ func (e *Editor) DrawRigViewport(d *core.Drawing, size core.Size) {
 		e.rig.skel.Draw(d)
 		d.Restore()
 
-		// Draw deformed mesh wireframes for every visible mesh slot.
-		e.drawRigMeshWireframes(d, spec.Agent.Fg)
+		// Draw deformed mesh wireframes and optional bone-weight heatmap for every visible mesh slot.
+		e.drawRigMeshWireframes(d, spec)
 	}
 
 	// Draw parent-child dashed connectors and tapered bone shapes.
@@ -827,10 +1031,13 @@ func (e *Editor) DrawRigViewport(d *core.Drawing, size core.Size) {
 	d.Restore()
 }
 
-func (e *Editor) drawRigMeshWireframes(d *core.Drawing, agentFg core.Color) {
+func (e *Editor) drawRigMeshWireframes(d *core.Drawing, spec theme.Palette) {
 	if e.rig == nil || e.rig.skel == nil || e.rig.data == nil {
 		return
 	}
+	agentFg := spec.Agent.Fg
+	heatmap := e.RigWeightHeatmap()
+	weightBone := e.RigWeightBone()
 	var scratch []float32
 	for _, sl := range e.rig.data.Slots {
 		verts, tris, ok := e.rig.skel.DeformedMesh(sl.Name, scratch)
@@ -839,6 +1046,31 @@ func (e *Editor) drawRigMeshWireframes(d *core.Drawing, agentFg core.Color) {
 		}
 		scratch = verts[:0]
 		selected := sl.Name == e.rig.selectedSlot
+
+		var activeMesh *skeletal.MeshAttachment
+		if selected {
+			if _, att, _, hasAtt := e.resolveRigSlotAttachment(sl.Name); hasAtt {
+				activeMesh = att.Mesh
+			}
+		}
+
+		// Optional color-coded bone-weight heatmap overlay on triangles for the selected mesh slot.
+		if selected && heatmap && activeMesh != nil && weightBone != "" {
+			for i := 0; i+2 < len(tris); i += 3 {
+				i0, i1, i2 := int(tris[i]), int(tris[i+1]), int(tris[i+2])
+				w0 := meshVertexBoneWeight(activeMesh, i0, weightBone)
+				w1 := meshVertexBoneWeight(activeMesh, i1, weightBone)
+				w2 := meshVertexBoneWeight(activeMesh, i2, weightBone)
+				wAvg := (w0 + w1 + w2) / 3
+				fill := rigWeightHeatmapColor(spec, wAvg, 0.16+0.36*wAvg)
+				x0, y0 := e.RigWorldToCanvas(verts[2*i0], verts[2*i0+1])
+				x1, y1 := e.RigWorldToCanvas(verts[2*i1], verts[2*i1+1])
+				x2, y2 := e.RigWorldToCanvas(verts[2*i2], verts[2*i2+1])
+				d.SetFillColor(fill)
+				d.BeginPath().MoveTo(x0, y0).LineTo(x1, y1).LineTo(x2, y2).ClosePath().Fill()
+			}
+		}
+
 		stroke := ui.Alpha(agentFg, 0.55)
 		lineW := float32(1)
 		if selected {
@@ -870,13 +1102,73 @@ func (e *Editor) drawRigMeshWireframes(d *core.Drawing, agentFg core.Color) {
 		d.Stroke()
 
 		if selected {
-			d.SetFillColor(agentFg)
-			for vi := 0; vi+1 < len(verts); vi += 2 {
-				vx, vy := e.RigWorldToCanvas(verts[vi], verts[vi+1])
-				d.BeginPath().Ellipse(vx, vy, 2.5, 2.5).Fill()
+			nVerts := len(verts) / 2
+			for vi := range nVerts {
+				vx, vy := e.RigWorldToCanvas(verts[2*vi], verts[2*vi+1])
+				isSel := slices.Contains(e.rig.selectedVertices, vi)
+				if heatmap && activeMesh != nil && weightBone != "" {
+					w := meshVertexBoneWeight(activeMesh, vi, weightBone)
+					fill := rigWeightHeatmapColor(spec, w, 0.95)
+					r := float32(3.5)
+					if isSel {
+						r = 4.5
+					}
+					d.SetFillColor(fill).SetStrokeColor(spec.Bg).SetLineWidth(1)
+					d.BeginPath().Ellipse(vx, vy, r, r).Fill().Stroke()
+					continue
+				}
+				if isSel {
+					d.SetFillColor(spec.Warning.Fg).SetStrokeColor(spec.Bg).SetLineWidth(1.25)
+					d.BeginPath().Ellipse(vx, vy, 4.5, 4.5).Fill().Stroke()
+				} else {
+					r := float32(2.5)
+					if e.rig.tool == RigToolMeshEdit {
+						r = 3.25
+					}
+					d.SetFillColor(agentFg)
+					d.BeginPath().Ellipse(vx, vy, r, r).Fill()
+				}
 			}
 		}
 	}
+
+	// Draw brush radius ring while weight painting.
+	if e.rig.tool == RigToolWeightPaint && e.rig.weightStroke.hasCursor {
+		brushR := e.RigWeightBrush().Radius * e.rigZoom()
+		if brushR > 1 {
+			d.SetStrokeColor(ui.Alpha(spec.Warning.Fg, 0.85)).SetLineWidth(1.25)
+			d.BeginPath().Arc(e.rig.weightStroke.cursor.X, e.rig.weightStroke.cursor.Y, brushR, 0, 2*math.Pi, false).Stroke()
+		}
+	}
+}
+
+// rigWeightHeatmapColor maps weight w in [0, 1] to a theme-aware heatmap color using Spec palette tokens
+// (AxisZ -> AxisY -> Warning.Fg -> AxisX) with no hardcoded color literals.
+func rigWeightHeatmapColor(spec theme.Palette, w, alpha float32) core.Color {
+	w = min(max(w, 0), 1)
+	alpha = min(max(alpha, 0), 1)
+	var c0, c1 core.Color
+	var t float32
+	switch {
+	case w < 1.0/3.0:
+		c0, c1, t = spec.AxisZ, spec.AxisY, w*3
+	case w < 2.0/3.0:
+		c0, c1, t = spec.AxisY, spec.Warning.Fg, (w-1.0/3.0)*3
+	default:
+		c0, c1, t = spec.Warning.Fg, spec.AxisX, (w-2.0/3.0)*3
+	}
+	return lerpRigPaletteColor(c0, c1, t, alpha)
+}
+
+func lerpRigPaletteColor(c0, c1 core.Color, t, alpha float32) core.Color {
+	t = min(max(t, 0), 1)
+	r0, g0, b0 := float32((c0>>24)&0xff), float32((c0>>16)&0xff), float32((c0>>8)&0xff)
+	r1, g1, b1 := float32((c1>>24)&0xff), float32((c1>>16)&0xff), float32((c1>>8)&0xff)
+	r := uint8(math.Round(float64(r0 + (r1-r0)*t)))
+	g := uint8(math.Round(float64(g0 + (g1-g0)*t)))
+	b := uint8(math.Round(float64(b0 + (b1-b0)*t)))
+	a := uint8(math.Round(float64(min(max(alpha, 0), 1) * 255)))
+	return colorFromRGBA8(r, g, b, a)
 }
 
 // RigBoneSummary returns a formatted readout for the rig status bar.

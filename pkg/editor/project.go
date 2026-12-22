@@ -150,6 +150,7 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 	e.inspectLayer = false
 	e.connPick = nil
 	e.stopClipLoop()
+	e.cancelRigInteractions()
 	e.stopRigLoop()
 	e.stopStatesLoop()
 	e.resetCutsceneState()

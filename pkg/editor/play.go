@@ -366,6 +366,7 @@ func (e *Editor) startPlaySession(cx *core.Scope, playback *replay.Recording, st
 	e.stopSceneEmitterLoop()
 	e.stopRigLoop()
 	e.CancelRigDrag()
+	e.CancelRigWeightStroke()
 	e.CancelFCurveDrag()
 	e.stopModelPreviewLoop()
 	e.stopAudioAudition()

@@ -42,6 +42,8 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	keyScaleX := core.NewSignal(cx, 1.0)
 	keyScaleY := core.NewSignal(cx, 1.0)
 	keyAttachFrame := core.NewSignal(cx, "")
+	meshSubdivX := core.NewSignal(cx, 2.0)
+	meshSubdivY := core.NewSignal(cx, 2.0)
 	activeTab := core.NewSignal(cx, "bones")
 
 	disabled := func() bool {
@@ -348,6 +350,38 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 			}
 		},
 		OnPan: func(ev core.PanEvent) {
+			if ed.RigTool() == RigToolWeightPaint {
+				switch ev.Phase {
+				case core.GestureBegan:
+					panLast = ev.Translation
+					sx := float32(ev.Position.X - ev.Translation.X)
+					sy := float32(ev.Position.Y - ev.Translation.Y)
+					if ed.BeginRigWeightStroke("", "", "") == nil {
+						panningView = false
+						ed.PaintRigWeightAt(sx, sy)
+						ed.PaintRigWeightAt(float32(ev.Position.X), float32(ev.Position.Y))
+					} else {
+						panningView = true
+					}
+				case core.GestureChanged:
+					if ed.RigWeightStrokeActive() {
+						ed.PaintRigWeightAt(float32(ev.Position.X), float32(ev.Position.Y))
+					} else if panningView {
+						ed.PanRigView(float32(ev.Translation.X-panLast.X), float32(ev.Translation.Y-panLast.Y))
+					}
+					panLast = ev.Translation
+				case core.GestureEnded:
+					if ed.RigWeightStrokeActive() {
+						ed.PaintRigWeightAt(float32(ev.Position.X), float32(ev.Position.Y))
+						ed.EndRigWeightStroke()
+					}
+					panningView = false
+				default:
+					ed.CancelRigWeightStroke()
+					panningView = false
+				}
+				return
+			}
 			switch ev.Phase {
 			case core.GestureBegan:
 				panLast = ev.Translation
@@ -389,8 +423,25 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 					if ed.Playing() {
 						return
 					}
-					if hit := ed.HitTestRigBone(float32(ev.Position.X), float32(ev.Position.Y)); hit != "" {
-						ed.SelectRigBone(hit)
+					px, py := float32(ev.Position.X), float32(ev.Position.Y)
+					switch ed.RigTool() {
+					case RigToolWeightPaint:
+						if ed.BeginRigWeightStroke("", "", "") == nil {
+							ed.PaintRigWeightAt(px, py)
+							ed.EndRigWeightStroke()
+						}
+					case RigToolMeshEdit:
+						if vi := ed.HitTestRigMeshVertex(px, py); vi >= 0 {
+							ed.SelectRigMeshVertices([]int{vi})
+							return
+						}
+						if hit := ed.HitTestRigBone(px, py); hit != "" {
+							ed.SelectRigBone(hit)
+						}
+					default:
+						if hit := ed.HitTestRigBone(px, py); hit != "" {
+							ed.SelectRigBone(hit)
+						}
 					}
 				},
 				Draw: func(d *core.Drawing, size core.Size) {
@@ -1001,12 +1052,432 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 							l10n.Param("name", sn),
 							l10n.Param("attach", len(tl.Attachment)),
 							l10n.Param("alpha", len(tl.Alpha)),
+							l10n.Param("deform", len(tl.Deform)),
 						),
 						Style: core.Style{FontSize: 11, Color: colors.Text()},
 					})
 				}
 				return core.View{Style: core.Style{Gap: 2}, Children: rows}
 			}),
+		},
+	}
+
+	selectedSlotHasMesh := func() bool {
+		_, _, att, ok := selectedSlotAttach()
+		return ok && att.Mesh != nil
+	}
+
+	toolBtn := func(id, title string, mode RigToolMode) core.Node {
+		return ui.ToggleButton{
+			TestID: id,
+			Text:   title,
+			On: func() bool {
+				_ = rev.Get()
+				return ed.RigTool() == mode
+			},
+			OnChange: func(on bool) {
+				if on {
+					ed.SetRigTool(mode)
+				}
+			},
+		}
+	}
+
+	// Mesh & Weights tab: static controls so 60 Hz playback and vertex/weight edits never remount inputs.
+	meshTab := core.View{
+		Style: core.Style{Gap: 6},
+		Children: []core.Node{
+			ui.HStack{
+				Gap: 4,
+				Children: []core.Node{
+					toolBtn("rig-tool-pose", ed.T("rig.toolPose"), RigToolPose),
+					toolBtn("rig-tool-mesh", ed.T("rig.toolMesh"), RigToolMeshEdit),
+					toolBtn("rig-tool-weights", ed.T("rig.toolWeights"), RigToolWeightPaint),
+					ui.ToggleButton{
+						TestID: "rig-weight-heatmap",
+						Text:   ed.T("rig.heatmap"),
+						On: func() bool {
+							_ = rev.Get()
+							return ed.RigWeightHeatmap()
+						},
+						OnChange: func(on bool) { ed.SetRigWeightHeatmap(on) },
+					},
+				},
+			},
+			core.Show{
+				When: func() bool {
+					_ = rev.Get()
+					_, _, att, ok := selectedSlotAttach()
+					return ok && att.Mesh == nil
+				},
+				Then: func(cx *core.Scope) core.Node {
+					return ui.HStack{
+						Gap: 6,
+						Children: []core.Node{
+							core.View{Style: core.Style{Width: core.Pt(56)}, Children: []core.Node{ui.NumberInput{
+								TestID:   "rig-mesh-subdiv-x",
+								Label:    ed.T("rig.meshSubdivXLabel"),
+								Min:      1,
+								Max:      32,
+								Step:     1,
+								Disabled: disabled,
+								Value:    meshSubdivX.Get,
+								OnChange: meshSubdivX.Set,
+							}}},
+							core.View{Style: core.Style{Width: core.Pt(56)}, Children: []core.Node{ui.NumberInput{
+								TestID:   "rig-mesh-subdiv-y",
+								Label:    ed.T("rig.meshSubdivYLabel"),
+								Min:      1,
+								Max:      32,
+								Step:     1,
+								Disabled: disabled,
+								Value:    meshSubdivY.Get,
+								OnChange: meshSubdivY.Set,
+							}}},
+							ui.Button{
+								TestID:   "rig-mesh-convert",
+								Text:     ed.T("rig.convertToMesh"),
+								Size:     ui.SizeSmall,
+								Variant:  ui.ButtonPrimary,
+								Disabled: disabled,
+								OnPress: func() {
+									if skin, slot, _, ok := selectedSlotAttach(); ok {
+										ed.report(ed.ConvertRigAttachmentToMesh(skin, slot, RigMeshConvertOptions{
+											SubdivX: int(meshSubdivX.Get()),
+											SubdivY: int(meshSubdivY.Get()),
+										}))
+									}
+								},
+							},
+						},
+					}
+				},
+			},
+			core.Show{
+				When: func() bool {
+					_ = rev.Get()
+					return selectedSlotHasMesh()
+				},
+				Then: func(cx *core.Scope) core.Node {
+					return core.View{
+						Style: core.Style{Gap: 6},
+						Children: []core.Node{
+							ui.HStack{
+								Gap: 6,
+								Children: []core.Node{
+									core.Text{
+										TestID: "rig-mesh-stats",
+										ContentFunc: func() string {
+											_ = rev.Get()
+											if _, _, att, ok := selectedSlotAttach(); ok && att.Mesh != nil {
+												return ed.T("rig.meshStats",
+													l10n.Param("verts", len(att.Mesh.Vertices)/2),
+													l10n.Param("tris", len(att.Mesh.Triangles)/3),
+												)
+											}
+											return ""
+										},
+										Style: core.Style{FontSize: 11, Color: colors.Text()},
+									},
+									ui.Button{
+										TestID:   "rig-mesh-insert-vertex",
+										Text:     ed.T("rig.insertVertex"),
+										Size:     ui.SizeSmall,
+										Variant:  ui.ButtonSecondary,
+										Disabled: disabled,
+										OnPress: func() {
+											if skin, slot, att, ok := selectedSlotAttach(); ok && att.Mesh != nil {
+												n := len(att.Mesh.Vertices) / 2
+												if n > 0 {
+													var cxPos, cyPos float32
+													for i := range n {
+														cxPos += att.Mesh.Vertices[2*i]
+														cyPos += att.Mesh.Vertices[2*i+1]
+													}
+													_, err := ed.InsertRigMeshVertex(skin, slot, cxPos/float32(n), cyPos/float32(n))
+													ed.report(err)
+												}
+											}
+										},
+									},
+									ui.Button{
+										TestID:  "rig-mesh-delete-vertex",
+										Text:    ed.T("rig.deleteVertex"),
+										Size:    ui.SizeSmall,
+										Variant: ui.ButtonOutline,
+										Disabled: func() bool {
+											_ = rev.Get()
+											return ed.Playing() || len(ed.SelectedRigMeshVertices()) == 0
+										},
+										OnPress: func() {
+											if skin, slot, _, ok := selectedSlotAttach(); ok {
+												sel := ed.SelectedRigMeshVertices()
+												if len(sel) > 0 {
+													ed.report(ed.DeleteRigMeshVertex(skin, slot, sel[0]))
+												}
+											}
+										},
+									},
+									ui.Button{
+										TestID:   "rig-mesh-retriangulate",
+										Text:     ed.T("rig.retriangulate"),
+										Size:     ui.SizeSmall,
+										Variant:  ui.ButtonSecondary,
+										Disabled: disabled,
+										OnPress: func() {
+											if skin, slot, _, ok := selectedSlotAttach(); ok {
+												ed.report(ed.RetriangulateMesh(skin, slot))
+											}
+										},
+									},
+								},
+							},
+							core.Show{
+								When: func() bool {
+									_ = rev.Get()
+									return len(ed.SelectedRigMeshVertices()) > 0
+								},
+								Then: func(cx *core.Scope) core.Node {
+									return ui.HStack{
+										Gap: 6,
+										Children: []core.Node{
+											core.View{Style: core.Style{Width: core.Pt(62)}, Children: []core.Node{ui.NumberInput{
+												TestID:   "rig-mesh-uv-u",
+												Label:    ed.T("rig.meshUvULabel"),
+												Step:     0.05,
+												Disabled: disabled,
+												Value: func() float64 {
+													_ = rev.Get()
+													sel := ed.SelectedRigMeshVertices()
+													if _, _, att, ok := selectedSlotAttach(); ok && att.Mesh != nil && len(sel) > 0 && 2*sel[0]+1 < len(att.Mesh.UVs) {
+														return float64(att.Mesh.UVs[2*sel[0]])
+													}
+													return 0
+												},
+												OnChange: func(v float64) {
+													sel := ed.SelectedRigMeshVertices()
+													if skin, slot, att, ok := selectedSlotAttach(); ok && att.Mesh != nil && len(sel) > 0 && 2*sel[0]+1 < len(att.Mesh.UVs) {
+														ed.report(ed.SetMeshVertexUV(skin, slot, sel[0], float32(v), att.Mesh.UVs[2*sel[0]+1]))
+													}
+												},
+											}}},
+											core.View{Style: core.Style{Width: core.Pt(62)}, Children: []core.Node{ui.NumberInput{
+												TestID:   "rig-mesh-uv-v",
+												Label:    ed.T("rig.meshUvVLabel"),
+												Step:     0.05,
+												Disabled: disabled,
+												Value: func() float64 {
+													_ = rev.Get()
+													sel := ed.SelectedRigMeshVertices()
+													if _, _, att, ok := selectedSlotAttach(); ok && att.Mesh != nil && len(sel) > 0 && 2*sel[0]+1 < len(att.Mesh.UVs) {
+														return float64(att.Mesh.UVs[2*sel[0]+1])
+													}
+													return 0
+												},
+												OnChange: func(v float64) {
+													sel := ed.SelectedRigMeshVertices()
+													if skin, slot, att, ok := selectedSlotAttach(); ok && att.Mesh != nil && len(sel) > 0 && 2*sel[0]+1 < len(att.Mesh.UVs) {
+														ed.report(ed.SetMeshVertexUV(skin, slot, sel[0], att.Mesh.UVs[2*sel[0]], float32(v)))
+													}
+												},
+											}}},
+										},
+									}
+								},
+							},
+							ui.HStack{
+								Gap: 6,
+								Children: []core.Node{
+									label(ed.T("rig.weightsSection")),
+									core.View{Style: core.Style{Width: core.Pt(105)}, Children: []core.Node{ui.Select[string]{
+										TestID:   "rig-weight-bone",
+										Label:    ed.T("rig.weightBoneLabel"),
+										Disabled: disabled,
+										OptionsFunc: func() []ui.Option[string] {
+											_ = rev.Get()
+											if !ed.RigOpen() {
+												return nil
+											}
+											opts := make([]ui.Option[string], len(ed.rig.data.Bones))
+											for i, b := range ed.rig.data.Bones {
+												opts[i] = ui.Option[string]{Value: b.Name, Label: b.Name}
+											}
+											return opts
+										},
+										Value: func() string {
+											_ = rev.Get()
+											return ed.RigWeightBone()
+										},
+										OnChange: func(bn string) { ed.report(ed.SetRigWeightBone(bn)) },
+									}}},
+									ui.Button{
+										TestID:   "rig-weight-bind",
+										Text:     ed.T("rig.bindBone"),
+										Size:     ui.SizeSmall,
+										Variant:  ui.ButtonSecondary,
+										Disabled: disabled,
+										OnPress: func() {
+											if skin, slot, _, ok := selectedSlotAttach(); ok {
+												ed.report(ed.BindRigMeshBone(skin, slot, ed.RigWeightBone()))
+											}
+										},
+									},
+									ui.Button{
+										TestID:   "rig-weight-unbind",
+										Text:     ed.T("rig.unbindBone"),
+										Size:     ui.SizeSmall,
+										Variant:  ui.ButtonOutline,
+										Disabled: disabled,
+										OnPress: func() {
+											if skin, slot, _, ok := selectedSlotAttach(); ok {
+												ed.report(ed.UnbindRigMeshBone(skin, slot, ed.RigWeightBone()))
+											}
+										},
+									},
+									ui.Button{
+										TestID:   "rig-weight-auto",
+										Text:     ed.T("rig.autoWeights"),
+										Size:     ui.SizeSmall,
+										Variant:  ui.ButtonSecondary,
+										Disabled: disabled,
+										OnPress: func() {
+											if skin, slot, _, ok := selectedSlotAttach(); ok {
+												ed.report(ed.AutoBindMeshWeights(skin, slot, nil))
+											}
+										},
+									},
+								},
+							},
+							ui.HStack{
+								Gap: 6,
+								Children: []core.Node{
+									ui.ToggleButton{
+										TestID: "rig-brush-paint",
+										Text:   ed.T("rig.brushPaint"),
+										On: func() bool {
+											_ = rev.Get()
+											b := ed.RigWeightBrush()
+											return b.Mode == RigBrushPaintWeight && !b.Subtract
+										},
+										OnChange: func(on bool) {
+											if on {
+												b := ed.RigWeightBrush()
+												b.Mode = RigBrushPaintWeight
+												b.Subtract = false
+												ed.report(ed.SetRigWeightBrush(b))
+											}
+										},
+									},
+									ui.ToggleButton{
+										TestID: "rig-brush-subtract",
+										Text:   ed.T("rig.brushSubtract"),
+										On: func() bool {
+											_ = rev.Get()
+											b := ed.RigWeightBrush()
+											return b.Mode == RigBrushSubtractWeight || (b.Mode == RigBrushPaintWeight && b.Subtract)
+										},
+										OnChange: func(on bool) {
+											if on {
+												b := ed.RigWeightBrush()
+												b.Mode = RigBrushSubtractWeight
+												b.Subtract = true
+												ed.report(ed.SetRigWeightBrush(b))
+											}
+										},
+									},
+									ui.ToggleButton{
+										TestID: "rig-brush-smooth",
+										Text:   ed.T("rig.brushSmooth"),
+										On: func() bool {
+											_ = rev.Get()
+											return ed.RigWeightBrush().Mode == RigBrushSmoothWeight
+										},
+										OnChange: func(on bool) {
+											if on {
+												b := ed.RigWeightBrush()
+												b.Mode = RigBrushSmoothWeight
+												b.Subtract = false
+												ed.report(ed.SetRigWeightBrush(b))
+											}
+										},
+									},
+									core.View{Style: core.Style{Width: core.Pt(60)}, Children: []core.Node{ui.NumberInput{
+										TestID:   "rig-brush-radius",
+										Label:    ed.T("rig.brushRadiusLabel"),
+										Min:      1,
+										Step:     2,
+										Disabled: disabled,
+										Value: func() float64 {
+											_ = rev.Get()
+											return float64(ed.RigWeightBrush().Radius)
+										},
+										OnChange: func(v float64) {
+											b := ed.RigWeightBrush()
+											b.Radius = float32(v)
+											ed.report(ed.SetRigWeightBrush(b))
+										},
+									}}},
+									core.View{Style: core.Style{Width: core.Pt(60)}, Children: []core.Node{ui.NumberInput{
+										TestID:   "rig-brush-strength",
+										Label:    ed.T("rig.brushStrengthLabel"),
+										Min:      0.05,
+										Max:      1,
+										Step:     0.05,
+										Disabled: disabled,
+										Value: func() float64 {
+											_ = rev.Get()
+											return float64(ed.RigWeightBrush().Strength)
+										},
+										OnChange: func(v float64) {
+											b := ed.RigWeightBrush()
+											b.Strength = float32(v)
+											ed.report(ed.SetRigWeightBrush(b))
+										},
+									}}},
+								},
+							},
+							core.Show{
+								When: func() bool {
+									_ = rev.Get()
+									return ed.RigAnimation() != ""
+								},
+								Then: func(cx *core.Scope) core.Node {
+									return ui.HStack{
+										Gap: 6,
+										Children: []core.Node{
+											label(ed.T("rig.ffdSection")),
+											ui.Button{
+												TestID:   "rig-ffd-reset",
+												Text:     ed.T("rig.resetDeform"),
+												Size:     ui.SizeSmall,
+												Variant:  ui.ButtonSecondary,
+												Disabled: disabled,
+												OnPress: func() {
+													if _, slot, _, ok := selectedSlotAttach(); ok {
+														ed.report(ed.ResetRigDeformVertices(ed.RigAnimation(), slot, ed.RigTime(), ed.SelectedRigMeshVertices()))
+													}
+												},
+											},
+											ui.Button{
+												TestID:   "rig-ffd-clear-key",
+												Text:     ed.T("rig.clearDeformKey"),
+												Size:     ui.SizeSmall,
+												Variant:  ui.ButtonOutline,
+												Disabled: disabled,
+												OnPress: func() {
+													if _, slot, _, ok := selectedSlotAttach(); ok {
+														ed.report(ed.ClearRigDeformKeyframe(ed.RigAnimation(), slot, ed.RigTime()))
+													}
+												},
+											},
+										},
+									}
+								},
+							},
+						},
+					}
+				},
+			},
 		},
 	}
 
@@ -1018,6 +1489,7 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 				Children: []core.Node{
 					tabBtn("rig-tab-bones", ed.T("rig.tabBones"), "bones"),
 					tabBtn("rig-tab-slots", ed.T("rig.tabSlotsSkins"), "slots"),
+					tabBtn("rig-tab-mesh", ed.T("rig.tabMesh"), "mesh"),
 					tabBtn("rig-tab-timeline", ed.T("rig.tabTimeline"), "timeline"),
 					core.View{Style: core.Style{FlexGrow: 1}},
 					core.Text{
@@ -1035,6 +1507,7 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 				Children: []core.Node{
 					core.Show{When: func() bool { return activeTab.Get() == "bones" }, Then: func(*core.Scope) core.Node { return bonesTab }},
 					core.Show{When: func() bool { return activeTab.Get() == "slots" }, Then: func(*core.Scope) core.Node { return slotsTab }},
+					core.Show{When: func() bool { return activeTab.Get() == "mesh" }, Then: func(*core.Scope) core.Node { return meshTab }},
 					core.Show{When: func() bool { return activeTab.Get() == "timeline" }, Then: func(*core.Scope) core.Node { return timelineTab }},
 				},
 			},
@@ -1055,11 +1528,12 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 			core.Show{
 				When: func() bool {
 					_ = rev.Get()
-					return ed.DraggingRig() != RigHandleNone
+					return ed.DraggingRig() != RigHandleNone || ed.RigWeightStrokeActive()
 				},
 				Then: func(cx *core.Scope) core.Node {
 					cx.OnKey("escape", func() {
 						ed.CancelRigDrag()
+						ed.CancelRigWeightStroke()
 						panningView = false
 					})
 					return core.View{

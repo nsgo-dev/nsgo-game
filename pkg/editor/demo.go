@@ -232,6 +232,7 @@ func (e *Editor) OpenDemo() error {
 	e.stroke = nil
 	e.clearTileBrushTransient()
 	e.stopClipLoop()
+	e.cancelRigInteractions()
 	e.stopRigLoop()
 	e.stopStatesLoop()
 	e.resetCutsceneState()

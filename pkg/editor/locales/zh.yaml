@@ -4605,6 +4605,8 @@ strings:
   rig.addSlot: 添加插槽
   rig.atlasLabel: 骨骼绑定图集
   rig.atlasPlaceholder: 图集
+  rig.autoWeights: 自动权重
+  rig.bindBone: 绑定骨骼
   rig.bindPose: （绑定姿态）
   rig.blend: 混合
   rig.blendLabel: 交叉淡入到所选动画
@@ -4613,14 +4615,25 @@ strings:
   rig.boneRotationLabel: 骨骼旋转
   rig.boneXLabel: 骨骼 X
   rig.boneYLabel: 骨骼 Y
+  rig.brushPaint: 绘制
+  rig.brushRadiusLabel: 笔刷半径
+  rig.brushSmooth: 平滑
+  rig.brushStrengthLabel: 笔刷强度
+  rig.brushSubtract: 擦除
+  rig.clearDeformKey: 清除形变关键帧
   rig.close: 关闭
+  rig.convertToMesh: 转为网格
   rig.crossfadeDurationLabel: 混合时长（秒）
   rig.crossfadeTargetLabel: 交叉淡入目标
   rig.crossfadeTargetPlaceholder: 混合目标动画
   rig.delete: 删除
   rig.deleteSlot: 删除插槽
+  rig.deleteVertex: 删除顶点
+  rig.ffdSection: FFD
   rig.frameSection: 帧
+  rig.heatmap: 热力图
   rig.hiddenOption: （隐藏）
+  rig.insertVertex: 插入顶点
   rig.keyAttachFrameLabel: 关键帧附件图像
   rig.keyR: 旋转帧
   rig.keyRotateLabel: 关键帧旋转
@@ -4632,6 +4645,11 @@ strings:
   rig.keyTxLabel: 关键帧位移 X
   rig.keyTyLabel: 关键帧位移 Y
   rig.lenSection: 长度
+  rig.meshStats: '{verts} 顶点 · {tris} 三角形'
+  rig.meshSubdivXLabel: 网格水平细分
+  rig.meshSubdivYLabel: 网格垂直细分
+  rig.meshUvULabel: 顶点 U
+  rig.meshUvVLabel: 顶点 V
   rig.nameLabel: 骨骼绑定名称
   rig.newAnimNameLabel: 新动画名称
   rig.newAnimNamePlaceholder: 新动画
@@ -4650,6 +4668,8 @@ strings:
   rig.placeInScene: 放入场景
   rig.play: 播放
   rig.playheadLabel: 骨骼动画播放头
+  rig.resetDeform: 重置形变
+  rig.retriangulate: 重新三角化
   rig.rootOption: （根骨骼）
   rig.rotSection: 旋转
   rig.saveRig: 保存骨骼绑定
@@ -4658,13 +4678,20 @@ strings:
   rig.slotFrameLabel: 插槽帧
   rig.slotFramePlaceholder: 插槽帧
   rig.tabBones: 骨骼
+  rig.tabMesh: 网格
   rig.tabSlotsSkins: 插槽与皮肤
   rig.tabTimeline: 时间轴
   rig.timeReadout: '{current} / {total} 秒'
   rig.title: 骨骼绑定编辑器
   rig.tlBoneRow: 骨骼 {name}：位移({t}) 旋转({r}) 缩放({s})
-  rig.tlSlotRow: 插槽 {name}：附件({attach}) 透明度({alpha})
+  rig.tlSlotRow: 插槽 {name}：附件({attach}) 透明度({alpha}) 形变({deform})
+  rig.toolMesh: 网格
+  rig.toolPose: 姿态
+  rig.toolWeights: 权重
+  rig.unbindBone: 解绑骨骼
   rig.viewportLabel: 骨骼绑定视口
+  rig.weightBoneLabel: 权重目标骨骼
+  rig.weightsSection: 权重
   saveStatus.errDiskFull: 无法保存：磁盘已满
   saveStatus.errDiskFullFree: 无法保存：磁盘已满 · 剩余 {free}
   saveStatus.errOther: 无法保存：{reason}
