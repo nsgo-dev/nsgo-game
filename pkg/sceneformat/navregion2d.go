@@ -45,7 +45,7 @@ func NavRegion2DComponent() ComponentType {
 			{Name: "agentRadius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Agent clearance radius in world units (>= 0) used to shrink walkable edges and inflate obstacles during baking."},
 			{Name: "area", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(255), Step: 1, Doc: "Navigation area ID (pathfind.NavArea, 0..255) assigned to walkable polygons baked from this region."},
 			{Name: "flags", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(math.MaxUint32), Step: 1, Doc: "Optional runtime traversal flag bitmask (pathfind.NavFlags, 0 defaults to NavFlagWalk) assigned to walkable polygons baked from this region."},
-			{Name: "tileSize", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 16, Doc: "Optional square tile size in world units (> 0) for building BuiltScene.TiledNavMesh2D; 0 leaves the mesh untiled unless nav_obstacle2d components are present."},
+			{Name: "tileSize", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 16, Doc: "Optional square tile size in world units (> 0, walkable regions only) for building BuiltScene.TiledNavMesh2D; all enabled walkable regions setting a positive tileSize must agree, and 0 leaves the mesh untiled unless nav_obstacle2d components are present."},
 			{Name: "enabled", Kind: FieldBool, Default: true, Doc: "Includes this navigation region in the built 2D navigation mesh when true."},
 		},
 	}
@@ -230,7 +230,10 @@ func buildNav2D(scene *BuiltScene, buildTiled bool) (*navbake.Mesh, *pathfind.Na
 						if reg.AgentRadius > maxRadius {
 							maxRadius = reg.AgentRadius
 						}
-						if tileSize == 0 && reg.TileSize > 0 {
+						if reg.Mode != "obstacle" && reg.TileSize > 0 {
+							if tileSize > 0 && math.Abs(float64(tileSize-reg.TileSize)) > 1e-6 {
+								return fmt.Errorf("sceneformat: object %q component %q tileSize %v conflicts with earlier walkable region tileSize %v", bo.ID, NavRegion2DComponentName, reg.TileSize, tileSize)
+							}
 							tileSize = reg.TileSize
 						}
 						if len(reg.WorldVertices) >= 3 {
@@ -350,6 +353,9 @@ func buildNav2D(scene *BuiltScene, buildTiled bool) (*navbake.Mesh, *pathfind.Na
 	var tm *pathfind.TiledNavMesh
 	var tracked map[string]navObstacle2DState
 	if wantTiled {
+		if err := validateNavTileSpan2D(mesh, effectiveTS); err != nil {
+			return nil, nil, nil, 0, nil, err
+		}
 		tm = mesh.TiledNavMesh(effectiveTS)
 		if len(pendingObs) > 0 {
 			tracked = make(map[string]navObstacle2DState, len(pendingObs))
@@ -382,7 +388,6 @@ func (s *BuiltScene) SyncNavMesh2D() error {
 	s.TiledNavMesh2D = tm
 	s.navTileSize2D = tileSize
 	s.navObstacles2D = tracked
-	s.navBake2DCount++
 	return nil
 }
 

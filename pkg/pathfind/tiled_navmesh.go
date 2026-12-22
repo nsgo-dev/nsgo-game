@@ -619,10 +619,18 @@ func BuildTiledNavMeshWithAreas(polys []NavPolygonInput, tileSize float32) *Tile
 			continue
 		}
 		tx0, ty0, tx1, ty1 := tm.tileRangeForAABB(minX, minY, maxX, maxY)
+		spanX := int64(tx1) - int64(tx0) + 1
+		spanY := int64(ty1) - int64(ty0) + 1
+		if spanX > maxNavObstacleTiles2D || spanY > maxNavObstacleTiles2D || spanX*spanY > maxNavObstacleTiles2D {
+			continue
+		}
 		for tx := int64(tx0); tx <= int64(tx1); tx++ {
 			for ty := int64(ty0); ty <= int64(ty1); ty++ {
 				c := NavTileCoord{X: int32(tx), Y: int32(ty)}
 				if _, exists := perTile[c]; !exists {
+					if int64(len(coords)) >= maxNavObstacleTiles2D {
+						continue
+					}
 					coords = append(coords, c)
 				}
 				perTile[c] = append(perTile[c], in)
@@ -3830,6 +3838,10 @@ func (tm *TiledNavMesh) tightenTiledPath2D(pts []core.Point, corridor []NavPolyR
 	// Only tighten when the corridor has uniform area cost and no penalized area transitions
 	// (otherwise bends may follow cheap roads or avoid area EnterCost penalties).
 	refArea := tm.PolygonArea(corridor[0])
+	if filter.EnterCost(refArea) > 0 {
+		// Any LOS excursion leaving refArea and re-entering would incur an unpaid EnterCost(refArea).
+		return pts, nil
+	}
 	refCost := filter.AreaCost(refArea)
 	for _, ref := range corridor[1:] {
 		a := tm.PolygonArea(ref)

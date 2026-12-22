@@ -2,11 +2,16 @@ package sceneformat_test
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
@@ -689,4 +694,356 @@ layers:
 	if built.TiledNavMesh2D.Contains(core.Point{X: 128, Y: 128}) {
 		t.Fatal("expected instanced crate to carve (128, 128)")
 	}
+}
+
+func TestNavObstacle2DReviewRegressions(t *testing.T) {
+	t.Run("published scene schema includes nav_obstacle2d and nav_link", func(t *testing.T) {
+		schemaPath := filepath.Join("..", "..", "docs", "public", "schemas", "scene.v2.json")
+		rawSchema, err := os.ReadFile(schemaPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", schemaPath, err)
+		}
+		var doc struct {
+			Definitions map[string]map[string]any `json:"definitions"`
+		}
+		if err := json.Unmarshal(rawSchema, &doc); err != nil {
+			t.Fatalf("json.Unmarshal: %v", err)
+		}
+		if doc.Definitions["NavObstacle2DComponent"] == nil {
+			t.Fatal("scene.v2.json missing NavObstacle2DComponent definition")
+		}
+		if doc.Definitions["NavLinkComponent"] == nil {
+			t.Fatal("scene.v2.json missing NavLinkComponent definition")
+		}
+		obj := doc.Definitions["ObjectDoc"]
+		props, _ := obj["properties"].(map[string]any)
+		comps, _ := props["components"].(map[string]any)
+		compProps, _ := comps["properties"].(map[string]any)
+		if compProps[sceneformat.NavObstacle2DComponentName] == nil {
+			t.Fatal("ObjectDoc.components missing nav_obstacle2d property")
+		}
+		if compProps[sceneformat.NavLinkComponentName] == nil {
+			t.Fatal("ObjectDoc.components missing nav_link property")
+		}
+	})
+
+	t.Run("mirrored parent and CW polygon normalize obstacle winding", func(t *testing.T) {
+		// CW polygon under mirrored ScaleX=-1 parent.
+		negOne := float32(-1)
+		doc := &sceneformat.SceneDoc{
+			Version: 2,
+			Layers: []sceneformat.LayerDoc{{
+				Name:  "world",
+				Space: sceneformat.SpaceWorld,
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "floor",
+						Components: map[string]any{
+							sceneformat.NavRegion2DComponentName: map[string]any{
+								"version":  1,
+								"tileSize": 64.0,
+								"points":   [][2]float64{{0, 0}, {256, 0}, {256, 256}, {0, 256}},
+							},
+						},
+					},
+					{
+						ID:     "mirror_parent",
+						X:      128,
+						Y:      128,
+						ScaleX: &negOne,
+						Children: []sceneformat.ObjectDoc{{
+							ID: "cw_poly",
+							Components: map[string]any{
+								sceneformat.NavObstacle2DComponentName: map[string]any{
+									"shape":  "polygon",
+									"points": [][2]float64{{-20, -20}, {-20, 20}, {20, 20}, {20, -20}},
+									"mode":   "carve",
+								},
+							},
+						}},
+					},
+				},
+			}},
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		obsBO := built.Object("cw_poly")
+		dbg, ok, err := sceneformat.ExtractNavObstacle2D(obsBO.Doc, &obsBO.World)
+		if err != nil || !ok || !dbg.ValidObstacle {
+			t.Fatalf("ExtractNavObstacle2D = (%+v, %v, %v)", dbg, ok, err)
+		}
+		// Signed area of dbg.Obstacle.Vertices must be strictly positive (CCW normalized).
+		var area2 float64
+		vs := dbg.Obstacle.Vertices
+		for i := range vs {
+			a, b := vs[i], vs[(i+1)%len(vs)]
+			area2 += float64(a.X)*float64(b.Y) - float64(b.X)*float64(a.Y)
+		}
+		if !(area2 > 0) {
+			t.Fatalf("expected normalized positive CCW signed area, got %v (verts=%v)", area2, vs)
+		}
+		if built.TiledNavMesh2D.Contains(core.Point{X: 128, Y: 128}) {
+			t.Fatal("expected mirrored CW polygon obstacle to carve (128, 128)")
+		}
+	})
+
+	t.Run("degenerate polygon and offsetY overflow report FieldError paths", func(t *testing.T) {
+		degen := []byte(`version: 2
+layers:
+  - name: world
+    objects:
+      - id: bad_poly
+        components:
+          nav_obstacle2d:
+            shape: polygon
+            points: [[0, 0], [10, 0], [20, 0]]
+`)
+		_, err := sceneformat.Parse(degen)
+		if err == nil {
+			t.Fatal("expected Parse to reject zero-area collinear polygon obstacle")
+		}
+		var fe *sceneformat.FieldError
+		if !errors.As(err, &fe) || len(fe.Path) == 0 {
+			t.Fatalf("expected *FieldError with YAML path, got %T: %v", err, err)
+		}
+
+		// offsetY overflow reports Field == "offsetY".
+		ovObj := &sceneformat.ObjectDoc{
+			ID: "ov_y",
+			Components: map[string]any{
+				sceneformat.NavObstacle2DComponentName: map[string]any{
+					"shape":   "box",
+					"width":   10.0,
+					"height":  10.0,
+					"offsetY": 1e40,
+				},
+			},
+		}
+		_, _, err = sceneformat.ExtractNavObstacle2D(ovObj, &math2d.Affine{A: 1, D: 1})
+		if err == nil || !strings.Contains(err.Error(), "offsetY") {
+			t.Fatalf("expected offsetY error, got %v", err)
+		}
+	})
+
+	t.Run("tiny tileSize and conflicting walkable tileSize rejected cleanly", func(t *testing.T) {
+		tinyDoc, err := sceneformat.Parse([]byte(`version: 2
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: huge_tiny_tiles
+        components:
+          navregion2d:
+            version: 1
+            tileSize: 0.01
+            points: [[0, 0], [512, 0], [512, 512], [0, 512]]
+`))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if _, err := sceneformat.Build(tinyDoc, nil); err == nil || !strings.Contains(err.Error(), "too many tiles") {
+			t.Fatalf("expected Build to reject tiny tileSize spanning too many tiles, got %v", err)
+		}
+
+		conflictDoc, err := sceneformat.Parse([]byte(`version: 2
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: r1
+        components:
+          navregion2d:
+            version: 1
+            tileSize: 32
+            points: [[0, 0], [100, 0], [100, 100], [0, 100]]
+      - id: r2
+        components:
+          navregion2d:
+            version: 1
+            tileSize: 64
+            points: [[100, 0], [200, 0], [200, 100], [100, 100]]
+`))
+		if err != nil {
+			t.Fatalf("Parse(conflict): %v", err)
+		}
+		if _, err := sceneformat.Build(conflictDoc, nil); err == nil || !strings.Contains(err.Error(), "conflicts") {
+			t.Fatalf("expected Build to reject conflicting walkable tileSize, got %v", err)
+		}
+	})
+
+	t.Run("InstancePool Spawn and Free register and remove nav_obstacle2d", func(t *testing.T) {
+		arenaDoc, err := sceneformat.Parse([]byte(`version: 2
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: floor
+        components:
+          navregion2d:
+            version: 1
+            tileSize: 64
+            points: [[0, 0], [512, 0], [512, 512], [0, 512]]
+`))
+		if err != nil {
+			t.Fatalf("Parse arena: %v", err)
+		}
+		built, err := sceneformat.Build(arenaDoc, nil)
+		if err != nil {
+			t.Fatalf("Build arena: %v", err)
+		}
+		origBake := built.NavBake2D
+
+		crateDoc, err := sceneformat.Parse([]byte(`version: 2
+layers:
+  - name: world
+    objects:
+      - id: crate
+        components:
+          nav_obstacle2d:
+            shape: box
+            width: 32
+            height: 32
+`))
+		if err != nil {
+			t.Fatalf("Parse crate: %v", err)
+		}
+		pool, err := built.NewInstancePool(crateDoc, nil, sceneformat.InstanceOptions{Layer: "world", Prefix: "crate"})
+		if err != nil {
+			t.Fatalf("NewInstancePool: %v", err)
+		}
+		rebuilt := make(map[pathfind.NavTileCoord]int)
+		lid := built.TiledNavMesh2D.AddTileListener(func(ev pathfind.NavTileChange) {
+			rebuilt[ev.Coord]++
+		})
+		defer built.TiledNavMesh2D.RemoveTileListener(lid)
+
+		inst, err := pool.Spawn(200, 200)
+		if err != nil {
+			t.Fatalf("pool.Spawn: %v", err)
+		}
+		if len(rebuilt) == 0 || len(rebuilt) >= built.TiledNavMesh2D.TileCount()/2 {
+			t.Fatalf("pool.Spawn rebuilt %d/%d tiles, want only touched tiles", len(rebuilt), built.TiledNavMesh2D.TileCount())
+		}
+		if built.NavBake2D != origBake {
+			t.Fatal("pool.Spawn unexpectedly ran navbake.Bake")
+		}
+		if built.TiledNavMesh2D.Contains(core.Point{X: 200, Y: 200}) {
+			t.Fatal("expected pooled crate to carve (200, 200)")
+		}
+
+		clear(rebuilt)
+		pool.Free(inst)
+		if len(rebuilt) == 0 || len(rebuilt) >= built.TiledNavMesh2D.TileCount()/2 {
+			t.Fatalf("pool.Free rebuilt %d/%d tiles, want only touched tiles", len(rebuilt), built.TiledNavMesh2D.TileCount())
+		}
+		if !built.TiledNavMesh2D.Contains(core.Point{X: 200, Y: 200}) {
+			t.Fatal("expected pool.Free to restore walkability at (200, 200)")
+		}
+	})
+
+	t.Run("DataLayer toggle updates nav_obstacle2d incrementally", func(t *testing.T) {
+		dlDoc, err := sceneformat.Parse([]byte(`version: 4
+name: DataLayer Obs
+dataLayers:
+  - name: siege
+    state: active
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: floor
+        components:
+          navregion2d:
+            version: 1
+            tileSize: 64
+            points: [[0, 0], [256, 0], [256, 256], [0, 256]]
+      - id: siege_gate
+        x: 128
+        "y": 128
+        dataLayers: [siege]
+        components:
+          nav_obstacle2d:
+            shape: box
+            width: 40
+            height: 40
+`))
+		if err != nil {
+			t.Fatalf("Parse datalayer scene: %v", err)
+		}
+		built, err := sceneformat.Build(dlDoc, nil)
+		if err != nil {
+			t.Fatalf("Build datalayer scene: %v", err)
+		}
+		if built.TiledNavMesh2D.Contains(core.Point{X: 128, Y: 128}) {
+			t.Fatal("active data layer obstacle should carve (128, 128)")
+		}
+		if err := built.SetDataLayer("siege", sceneformat.DataLayerLoaded); err != nil {
+			t.Fatalf("SetDataLayer(loaded): %v", err)
+		}
+		if !built.TiledNavMesh2D.Contains(core.Point{X: 128, Y: 128}) {
+			t.Fatal("deactivated data layer obstacle should restore walkability at (128, 128)")
+		}
+		if err := built.SetDataLayer("siege", sceneformat.DataLayerActive); err != nil {
+			t.Fatalf("SetDataLayer(active): %v", err)
+		}
+		if built.TiledNavMesh2D.Contains(core.Point{X: 128, Y: 128}) {
+			t.Fatal("reactivated data layer obstacle should carve (128, 128) again")
+		}
+	})
+
+	t.Run("mark mode nav_obstacle2d combined with NavFilter SetAreaEnterCost", func(t *testing.T) {
+		raw := []byte(`version: 2
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: arena
+        components:
+          navregion2d:
+            version: 1
+            tileSize: 64
+            points: [[0, 0], [320, 0], [320, 200], [0, 200]]
+      - id: fire_zone
+        x: 160
+        "y": 60
+        components:
+          nav_obstacle2d:
+            shape: box
+            width: 80
+            height: 80
+            mode: mark
+            area: 6
+            flags: 1
+`)
+		doc, err := sceneformat.Parse(raw)
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		start, goal := core.Point{X: 40, Y: 60}, core.Point{X: 280, Y: 60}
+		// With EnterCost == 0: straight 2-point path straight through fire_zone.
+		fZero := pathfind.DefaultNavFilter()
+		pStraight, ok := built.TiledNavMesh2D.FindPathWithFilter(start, goal, fZero)
+		if !ok || len(pStraight) != 2 {
+			t.Fatalf("expected straight path with EnterCost==0, got (%v, %v)", pStraight, ok)
+		}
+		// With high EnterCost on NavAreaHazard (6): path detours around fire_zone!
+		fHigh := pathfind.DefaultNavFilter()
+		fHigh.SetAreaEnterCost(pathfind.NavAreaHazard, 200)
+		pDetour, ok := built.TiledNavMesh2D.FindPathWithFilter(start, goal, fHigh)
+		if !ok || len(pDetour) < 3 {
+			t.Fatalf("expected detour path around mark-mode fire_zone with EnterCost=200, got (%v, %v)", pDetour, ok)
+		}
+		for i := 0; i+1 < len(pDetour); i++ {
+			mid := core.Point{X: (pDetour[i].X + pDetour[i+1].X) * 0.5, Y: (pDetour[i].Y + pDetour[i+1].Y) * 0.5}
+			if ref, found := built.TiledNavMesh2D.FindPolygon(mid); found && built.TiledNavMesh2D.PolygonArea(ref) == pathfind.NavAreaHazard {
+				t.Fatalf("detour crossed marked NavAreaHazard at %v (path=%v)", mid, pDetour)
+			}
+		}
+	})
 }

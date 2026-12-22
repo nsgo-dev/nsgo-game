@@ -222,7 +222,6 @@ type BuiltScene struct {
 	occluderOwner     []string
 	navTileSize2D     float32
 	navObstacles2D    map[string]navObstacle2DState
-	navBake2DCount    int
 	lights2DSpare     *lights2d.Scene
 	appliedLighting2D *Lighting2DDoc
 	litOffBase        uint64
@@ -887,9 +886,6 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 	built.TiledNavMesh2D = tiledNav
 	built.navTileSize2D = navTileSize
 	built.navObstacles2D = trackedObs
-	if navBake != nil {
-		built.navBake2DCount++
-	}
 
 	notifiers, err := extractScreenNotifiers(built)
 	if err != nil {
@@ -1874,12 +1870,14 @@ func (bo *BuiltObject) syncMaterial() {
 
 // Sync recomputes the object's World, WorldAlpha, WorldModulate and WorldVisible from its document and its parent's, copies its transform, sprite frame (when found in Atlas), origin, flip, alpha, modulate and visibility onto its sprite, emitter and skeleton, incrementally updates any dynamic nav_obstacle2d components on BuiltScene.TiledNavMesh2D, and does the same for its descendants, so an edit to the document fields of a built object, such as one an animation makes, shows on the next Draw. It reports false, and leaves the sprite's transform as it was, for a sprite whose composed transform is sheared, which a sprite cannot draw.
 func (bo *BuiltObject) Sync() bool {
-	if bo.scene != nil && bo.scene.TiledNavMesh2D != nil && bo.scene.hasTrackedOrAuthoredNavObstacle2D(bo) {
-		var ok bool
-		bo.scene.TiledNavMesh2D.Batch(func() {
-			ok = bo.syncNode()
-		})
-		return ok
+	if bo.scene != nil && (bo.scene.TiledNavMesh2D != nil || bo.scene.NavBake2D != nil) && bo.scene.hasTrackedOrAuthoredNavObstacle2D(bo) {
+		if tm := bo.scene.ensureTiledNavMesh2D(); tm != nil {
+			var ok bool
+			tm.Batch(func() {
+				ok = bo.syncNode()
+			})
+			return ok
+		}
 	}
 	return bo.syncNode()
 }

@@ -357,3 +357,161 @@ func TestOffMeshLinkEnterCostNavMeshTiledAndNavbake(t *testing.T) {
 		t.Fatal("expected navbake.Bake to reject negative link EnterCost")
 	}
 }
+
+func TestTiledNavMeshTightenWithPenalizedRefArea(t *testing.T) {
+	// C-shaped penalized area (NavAreaMud, AreaCost=1, EnterCost=100) wrapping around an
+	// unpenalized central bay (NavAreaDefault, AreaCost=1, EnterCost=0):
+	//   Left Mud arm:   [0, 20] x [0, 60]
+	//   Top Mud bar:    [20, 80] x [40, 60]
+	//   Right Mud arm:  [80, 100] x [0, 60]
+	//   Center Default bay: [20, 80] x [0, 40] (flush with both arms and top bar!)
+	// From (10, 10) to (90, 10), staying in Mud goes up and over (~150) with 0 re-entry cost,
+	// whereas cutting across the Default bay (length 80) leaves Mud and re-enters Mud (+100 -> 180 > 150).
+	// tightenTiledPath2D MUST NOT shortcut across the Default bay back into Mud!
+	inputs := []pathfind.NavPolygonInput{
+		{Vertices: rectPoly(0, 0, 20, 60), Area: pathfind.NavAreaMud},
+		{Vertices: rectPoly(20, 40, 80, 60), Area: pathfind.NavAreaMud},
+		{Vertices: rectPoly(80, 0, 100, 60), Area: pathfind.NavAreaMud},
+		{Vertices: rectPoly(20, 0, 80, 40), Area: pathfind.NavAreaDefault},
+	}
+	tm := pathfind.BuildTiledNavMeshWithAreas(inputs, 32)
+	f := pathfind.DefaultNavFilter()
+	f.SetAreaEnterCost(pathfind.NavAreaMud, 100)
+
+	start := core.Point{X: 10, Y: 10}
+	goal := core.Point{X: 90, Y: 10}
+	path, ok := tm.FindPathWithFilter(start, goal, f)
+	if !ok {
+		t.Fatal("FindPathWithFilter failed")
+	}
+	for i := 0; i+1 < len(path); i++ {
+		mid := core.Point{X: (path[i].X + path[i+1].X) * 0.5, Y: (path[i].Y + path[i+1].Y) * 0.5}
+		if ref, found := tm.FindPolygon(mid); found && tm.PolygonArea(ref) == pathfind.NavAreaDefault {
+			t.Fatalf("tightenTiledPath2D shortcutted out of penalized Mud into Default bay at midpoint %v (path=%v)", mid, path)
+		}
+	}
+}
+
+func TestPostProcessCornerRadiusAndSimplifyRespectFlushEnterCost(t *testing.T) {
+	// Flush 3x2 grid where the center-bottom block [40, 80] x [0, 20] is Hazard (AreaCost=1, EnterCost=100),
+	// surrounded flush by Default (AreaCost=1, EnterCost=0) on left, top, and right:
+	//   Left Default:   [0, 40] x [0, 60]
+	//   Hazard zone:    [40, 80] x [0, 20]
+	//   Top Default:    [40, 80] x [20, 60]
+	//   Right Default:  [80, 120] x [0, 60]
+	// From (10, 10) to (110, 10), the optimal funnel detour stays in Default and touches the
+	// shared boundary vertices (40, 20) and (80, 20) RIGHT on the Default/Hazard corner!
+	// Neither CornerRadius nor SimplifyEpsilon may pull the path into the Hazard interior (y < 20, x in (40, 80)).
+	inputs := []pathfind.NavPolygonInput{
+		{Vertices: rectPoly(0, 0, 40, 60), Area: pathfind.NavAreaDefault},
+		{Vertices: rectPoly(40, 0, 80, 20), Area: pathfind.NavAreaHazard},
+		{Vertices: rectPoly(40, 20, 80, 60), Area: pathfind.NavAreaDefault},
+		{Vertices: rectPoly(80, 0, 120, 60), Area: pathfind.NavAreaDefault},
+	}
+	m := pathfind.BuildNavMeshWithAreas(inputs)
+	tm := pathfind.BuildTiledNavMeshWithAreas(inputs, 32)
+	f := pathfind.DefaultNavFilter()
+	f.SetAreaEnterCost(pathfind.NavAreaHazard, 100)
+
+	start := core.Point{X: 10, Y: 10}
+	goal := core.Point{X: 110, Y: 10}
+
+	assertNoHazardClip := func(t *testing.T, label string, path []core.Point) {
+		t.Helper()
+		for i := 0; i+1 < len(path); i++ {
+			a, b := path[i], path[i+1]
+			for s := 1; s < 8; s++ {
+				frac := core.Points(s) / 8.0
+				px := a.X + (b.X-a.X)*frac
+				py := a.Y + (b.Y-a.Y)*frac
+				if px > 40.2 && px < 79.8 && py < 19.8 {
+					t.Fatalf("%s clipped into flush Hazard at (%v, %v); path=%v", label, px, py, path)
+				}
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		opts pathfind.PathOptions
+	}{
+		{"CornerRadius", pathfind.PathOptions{CornerRadius: 12, CornerSegments: 4}},
+		{"SimplifyEpsilon", pathfind.PathOptions{SimplifyEpsilon: 20}},
+		{"CornerRadius+SimplifyEpsilon", pathfind.PathOptions{CornerRadius: 10, CornerSegments: 4, SimplifyEpsilon: 15}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resM := m.FindPathWithFilterAndOptions(start, goal, f, tc.opts)
+			if !resM.Found {
+				t.Fatal("NavMesh path not found")
+			}
+			assertNoHazardClip(t, "NavMesh/"+tc.name, resM.Path)
+
+			resT := tm.FindPathWithFilterAndOptions(start, goal, f, tc.opts)
+			if !resT.Found {
+				t.Fatal("TiledNavMesh path not found")
+			}
+			assertNoHazardClip(t, "TiledNavMesh/"+tc.name, resT.Path)
+		})
+	}
+}
+
+func TestBidirectionalOffMeshLinkReverseEnterCost(t *testing.T) {
+	// Reverse traversal (End -> Start) of a Bidirectional off-mesh link must charge
+	// link.EnterCost + filter.EnterCost(srcArea) when srcArea != dstArea.
+	//   Left pad (Hazard):    [0, 30] x [0, 20]  (link Start=(25, 10))
+	//   Bottom walk (Default): [0, 30] x [20, 60], [30, 90] x [40, 60], [90, 120] x [0, 60]
+	//   Right pad (Default):  [90, 120] x [0, 60] (link End=(95, 10))
+	// Reverse query from right (110, 10) -> left Default (10, 50):
+	//   - Walking stays purely in Default along bottom/top: length ≈ 130.
+	//   - Reverse link End(95,10)->Start(25,10) lands in Hazard, then walks to (10,50):
+	//     distance 15 + linkCost(5) + linkEnter(10) + 42.7 = 72.7 (+ filter.EnterCost(Hazard)).
+	//   - With EnterCost(Hazard) == 0: 72.7 < 130 -> uses reverse link!
+	//   - With EnterCost(Hazard) == 100: 172.7 > 130 -> walks in Default instead!
+	inputs := []pathfind.NavPolygonInput{
+		{Vertices: rectPoly(0, 0, 30, 20), Area: pathfind.NavAreaHazard},
+		{Vertices: rectPoly(0, 20, 30, 60), Area: pathfind.NavAreaDefault},
+		{Vertices: rectPoly(30, 40, 90, 60), Area: pathfind.NavAreaDefault},
+		{Vertices: rectPoly(90, 0, 120, 60), Area: pathfind.NavAreaDefault},
+	}
+	m := pathfind.BuildNavMeshWithAreas(inputs)
+	tm := pathfind.BuildTiledNavMeshWithAreas(inputs, 32)
+	link := pathfind.NavOffMeshLink{
+		Start:         core.Point{X: 25, Y: 10},
+		End:           core.Point{X: 95, Y: 10},
+		Bidirectional: true,
+		Cost:          5,
+		EnterCost:     10,
+	}
+	if !m.AddOffMeshLink(link) || !tm.AddOffMeshLink(link) {
+		t.Fatal("AddOffMeshLink failed")
+	}
+	start := core.Point{X: 110, Y: 10}
+	goal := core.Point{X: 10, Y: 50}
+
+	fLow := pathfind.DefaultNavFilter()
+	if res := m.FindPathWithFilterAndOptions(start, goal, fLow, pathfind.PathOptions{}); !res.HasLinks() {
+		t.Fatal("NavMesh reverse traversal expected bidirectional link when Hazard EnterCost == 0")
+	}
+	if res := tm.FindPathWithFilterAndOptions(start, goal, fLow, pathfind.PathOptions{}); !res.HasLinks() {
+		t.Fatal("TiledNavMesh reverse traversal expected bidirectional link when Hazard EnterCost == 0")
+	}
+
+	fHigh := pathfind.DefaultNavFilter()
+	fHigh.SetAreaEnterCost(pathfind.NavAreaHazard, 100)
+	if res := m.FindPathWithFilterAndOptions(start, goal, fHigh, pathfind.PathOptions{}); !res.Found || res.HasLinks() {
+		t.Fatalf("NavMesh reverse traversal should avoid link landing in high-EnterCost Hazard, got HasLinks=%v", res.HasLinks())
+	}
+	if res := tm.FindPathWithFilterAndOptions(start, goal, fHigh, pathfind.PathOptions{}); !res.Found || res.HasLinks() {
+		t.Fatalf("TiledNavMesh reverse traversal should avoid link landing in high-EnterCost Hazard, got HasLinks=%v", res.HasLinks())
+	}
+}
+
+func TestBuildTiledNavMeshTinyTileSizeGuard(t *testing.T) {
+	// Extremely small tileSize over a large polygon must not hang or allocate > 65536 tiles.
+	tm := pathfind.BuildTiledNavMeshWithAreas([]pathfind.NavPolygonInput{
+		{Vertices: rectPoly(0, 0, 10000, 10000), Area: pathfind.NavAreaDefault},
+	}, 0.01)
+	if tm.TileCount() > 65536 {
+		t.Fatalf("TileCount() = %d, exceeded cap 65536", tm.TileCount())
+	}
+}

@@ -1255,6 +1255,22 @@ func generate(root string) ([]schemaFile, error) {
 							AllOf:       []*jsonschema.Schema{{Ref: "#/definitions/NavRegion2DComponent"}},
 						},
 					})
+					s.Definitions["NavObstacle2DComponent"] = sceneformat.ComponentTypeSchema(sceneformat.NavObstacle2DComponent())
+					comps.Properties = append(comps.Properties, jsonschema.Property{
+						Name: sceneformat.NavObstacle2DComponentName,
+						Schema: &jsonschema.Schema{
+							Description: sceneformat.NavObstacle2DComponent().Doc,
+							AllOf:       []*jsonschema.Schema{{Ref: "#/definitions/NavObstacle2DComponent"}},
+						},
+					})
+					s.Definitions["NavLinkComponent"] = sceneformat.ComponentTypeSchema(sceneformat.NavLinkComponent())
+					comps.Properties = append(comps.Properties, jsonschema.Property{
+						Name: sceneformat.NavLinkComponentName,
+						Schema: &jsonschema.Schema{
+							Description: sceneformat.NavLinkComponent().Doc,
+							AllOf:       []*jsonschema.Schema{{Ref: "#/definitions/NavLinkComponent"}},
+						},
+					})
 					s.Definitions["Line2DComponent"] = sceneformat.ComponentTypeSchema(sceneformat.Line2DComponent())
 					comps.Properties = append(comps.Properties, jsonschema.Property{
 						Name: sceneformat.Line2DComponentName,
