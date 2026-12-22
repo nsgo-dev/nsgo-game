@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"image/color"
 	"math"
 	"strings"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestColorSpaceMetadataAndGPUMapping(t *testing.T) {
@@ -80,8 +80,15 @@ func TestColorSpaceMetadataAndGPUMapping(t *testing.T) {
 		{"auto scrgb float16", render3d.DefaultToneMapOptions(), gpu.ColorSpaceExtendedLinearSRGB, gpu.FormatRGBA16Float, render3d.ColorSpaceExtendedLinearSRGB},
 		{"auto scrgb fallback on unorm", render3d.DefaultToneMapOptions(), gpu.ColorSpaceExtendedLinearSRGB, gpu.FormatRGBA8Unorm, render3d.ColorSpaceSRGB},
 		{"auto pq rgb10a2", render3d.DefaultToneMapOptions(), gpu.ColorSpaceHDR10PQ, gpu.FormatRGB10A2Unorm, render3d.ColorSpaceHDR10PQ},
+		{"auto pq float16", render3d.DefaultToneMapOptions(), gpu.ColorSpaceHDR10PQ, gpu.FormatRGBA16Float, render3d.ColorSpaceHDR10PQ},
+		{"auto pq fallback on rgba8 unorm", render3d.DefaultToneMapOptions(), gpu.ColorSpaceHDR10PQ, gpu.FormatRGBA8Unorm, render3d.ColorSpaceSRGB},
+		{"auto pq fallback on bgra8 unorm", render3d.DefaultToneMapOptions(), gpu.ColorSpaceHDR10PQ, gpu.FormatBGRA8Unorm, render3d.ColorSpaceSRGB},
 		{"auto hlg rgb10a2", render3d.DefaultToneMapOptions(), gpu.ColorSpaceHDR10HLG, gpu.FormatRGB10A2Unorm, render3d.ColorSpaceHDR10HLG},
+		{"auto hlg float16", render3d.DefaultToneMapOptions(), gpu.ColorSpaceHDR10HLG, gpu.FormatRGBA16Float, render3d.ColorSpaceHDR10HLG},
+		{"auto hlg fallback on rgba8 unorm", render3d.DefaultToneMapOptions(), gpu.ColorSpaceHDR10HLG, gpu.FormatRGBA8Unorm, render3d.ColorSpaceSRGB},
 		{"auto pq fallback on hw-srgb", render3d.DefaultToneMapOptions(), gpu.ColorSpaceHDR10PQ, gpu.FormatRGBA8UnormSRGB, render3d.ColorSpaceLinearSRGB},
+		{"explicit pq on rgba8 unorm honored", render3d.ToneMapOptions{OutputColorSpace: render3d.ColorSpaceHDR10PQ}, gpu.ColorSpaceSRGB, gpu.FormatRGBA8Unorm, render3d.ColorSpaceHDR10PQ},
+		{"explicit hlg on rgba8 unorm honored", render3d.ToneMapOptions{OutputColorSpace: render3d.ColorSpaceHDR10HLG}, gpu.ColorSpaceSRGB, gpu.FormatRGBA8Unorm, render3d.ColorSpaceHDR10HLG},
 		{"explicit p3 on hw-srgb avoids double gamma", render3d.ToneMapOptions{OutputColorSpace: render3d.ColorSpaceDisplayP3}, gpu.ColorSpaceSRGB, gpu.FormatRGBA8UnormSRGB, render3d.ColorSpaceLinearDisplayP3},
 		{"explicit linear flag with p3", render3d.ToneMapOptions{OutputColorSpace: render3d.ColorSpaceDisplayP3, LinearOutput: true}, gpu.ColorSpaceSRGB, gpu.FormatRGBA16Float, render3d.ColorSpaceLinearDisplayP3},
 		{"legacy linear output", render3d.ToneMapOptions{LinearOutput: true}, gpu.ColorSpaceDisplayP3, gpu.FormatRGBA16Float, render3d.ColorSpaceLinearSRGB},
@@ -848,6 +855,390 @@ func Test3DLLUTParserAxisOrderAndGPUGuard(t *testing.T) {
 	if _, err := render3d.Load3DLLUTFS(nil, "a.3dl"); !errors.Is(err, render3d.ErrInvalidLUT) {
 		t.Errorf("Load3DLLUTFS(nil) = %v, want ErrInvalidLUT", err)
 	}
-	// Verify color.RGBA helper stays used for compile cleanliness.
-	_ = color.RGBA{}
+}
+
+func TestHDRMidtoneAnchorAcrossMaxLuminance(t *testing.T) {
+	midGray := math3d.Vec3{X: 0.18, Y: 0.18, Z: 0.18}
+	white := math3d.Vec3{X: 1.0, Y: 1.0, Z: 1.0}
+	const paperWhite float32 = 203.0
+	scRGBScale := paperWhite / 80.0
+
+	for _, op := range []render3d.ToneMapOperator{render3d.ToneMapACES, render3d.ToneMapAgX, render3d.ToneMapNeutral} {
+		t.Run(op.String(), func(t *testing.T) {
+			sdrOpts := render3d.ToneMapOptions{
+				Operator:         op,
+				Exposure:         1.0,
+				OutputColorSpace: render3d.ColorSpaceExtendedLinearSRGB,
+				PaperWhiteNits:   paperWhite,
+				MaxLuminanceNits: paperWhite,
+			}
+			sdrMid := render3d.ApplyToneMap(midGray, sdrOpts)
+			for _, maxLum := range []float32{203, 1000, 4000} {
+				opts := sdrOpts
+				opts.MaxLuminanceNits = maxLum
+				gotMid := render3d.ApplyToneMap(midGray, opts)
+				if math.Abs(float64(gotMid.X-sdrMid.X)) > 1e-5 {
+					t.Errorf("%s maxLum=%.0f mid-gray %.5f drifted from SDR %.5f", op, maxLum, gotMid.X, sdrMid.X)
+				}
+				gotWhite := render3d.ApplyToneMap(white, opts)
+				// Diffuse white must remain anchored near paper white (within 1.1x paperWhite, never lifted 50%+).
+				if gotWhite.X > scRGBScale*1.1 {
+					t.Errorf("%s maxLum=%.0f diffuse white %.4f exceeded 1.1x paper white (%.4f)", op, maxLum, gotWhite.X, scRGBScale*1.1)
+				}
+				// HDR highlights must increase monotonically and stay bounded by peakRatio * scRGBScale.
+				peakLimit := (maxLum / paperWhite) * scRGBScale
+				prev := gotWhite.X
+				for _, hi := range []float32{2.0, 5.0, 20.0} {
+					v := render3d.ApplyToneMap(math3d.Vec3{X: hi, Y: hi, Z: hi}, opts)
+					if maxLum > paperWhite && !(v.X > prev) {
+						t.Errorf("%s maxLum=%.0f highlight %.1f (%.4f) did not rise above %.4f", op, maxLum, hi, v.X, prev)
+					}
+					if v.X > peakLimit+1e-3 {
+						t.Errorf("%s maxLum=%.0f highlight %.1f (%.4f) exceeded peak %.4f", op, maxLum, hi, v.X, peakLimit)
+					}
+					prev = v.X
+				}
+			}
+		})
+	}
+}
+
+func TestHDR10HLGSubUnitMaxLuminanceParity(t *testing.T) {
+	const w, h = 16, 16
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatUndefined)
+	defer sr.Close()
+	dev := sr.Device()
+
+	hdr, err := render3d.NewHDRTarget(nil, dev, render3d.HDRTargetDesc{Width: w, Height: h})
+	if err != nil {
+		t.Fatalf("NewHDRTarget: %v", err)
+	}
+	defer hdr.Close()
+	dst, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:     "hlg.subunit.dst",
+		Width:     w,
+		Height:    h,
+		MipLevels: 1,
+		Format:    gpu.FormatRGBA16Float,
+		Usage:     gpu.TextureRenderAttachment | gpu.TextureCopySrc,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture: %v", err)
+	}
+	defer dst.Close()
+
+	mod, err := gpu.CompileWGSL(hdrPatchWGSL)
+	if err != nil {
+		t.Fatalf("CompileWGSL: %v", err)
+	}
+	patchLayout, err := dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
+		Entries: []gpu.BindGroupLayoutEntry{{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform}},
+	})
+	if err != nil {
+		t.Fatalf("CreateBindGroupLayoutDesc: %v", err)
+	}
+	defer patchLayout.Close()
+	patchPipe, err := dev.CreatePipeline(nil, gpu.PipelineDesc{
+		Vertex:   gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+		Fragment: gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+		Layouts:  []*gpu.BindGroupLayout{patchLayout},
+		VertexBuffers: []gpu.VertexBufferLayout{{
+			Stride:     12,
+			Attributes: []gpu.VertexAttribute{{Location: 0, Offset: 0, Format: gpu.VertexFloat32x3}},
+		}},
+		Primitive: gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, CullMode: gpu.CullNone},
+		Targets:   []gpu.ColorTargetState{{Format: hdr.Format(), WriteMask: gpu.ColorWriteAll}},
+	})
+	if err != nil {
+		t.Fatalf("CreatePipeline: %v", err)
+	}
+	defer patchPipe.Close()
+	quadVB, err := dev.CreateBuffer(nil, gpu.BufferDesc{Usage: gpu.UsageVertex, Data: post3dPackFloats([]float32{-1, -1, 0, 3, -1, 0, -1, 3, 0})})
+	if err != nil {
+		t.Fatalf("CreateBuffer: %v", err)
+	}
+	defer quadVB.Close()
+
+	inColor := math3d.Vec3{X: 1.8, Y: 0.7, Z: 0.25}
+	colBuf, err := dev.CreateBuffer(nil, gpu.BufferDesc{Usage: gpu.UsageUniform, Data: post3dPackFloats([]float32{inColor.X, inColor.Y, inColor.Z, 1})})
+	if err != nil {
+		t.Fatalf("CreateBuffer colBuf: %v", err)
+	}
+	defer colBuf.Close()
+	colBG, err := dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
+		Layout:  patchLayout,
+		Entries: []gpu.BindGroupEntry{{Binding: 0, Buffer: colBuf, Size: 16}},
+	})
+	if err != nil {
+		t.Fatalf("CreateBindGroupDesc: %v", err)
+	}
+	defer colBG.Close()
+
+	tm, err := render3d.NewToneMapPass(nil, dev, render3d.ToneMapPassDesc{TargetFormat: gpu.FormatRGBA16Float})
+	if err != nil {
+		t.Fatalf("NewToneMapPass: %v", err)
+	}
+	defer tm.Close()
+
+	opts := render3d.ToneMapOptions{
+		Operator:         render3d.ToneMapACES,
+		Exposure:         1.0,
+		OutputColorSpace: render3d.ColorSpaceHDR10HLG,
+		PaperWhiteNits:   0.2,
+		MaxLuminanceNits: 0.8,
+	}
+	enc := dev.BeginEncoder()
+	p1 := enc.BeginRenderPass(hdr.RenderPassDesc(core.RGB(0), 1))
+	p1.SetPipeline(patchPipe)
+	p1.SetBindGroup(0, colBG)
+	p1.SetVertexBuffer(0, quadVB, 0)
+	p1.Draw(3, 0)
+	p1.End()
+	p2 := enc.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{Texture: dst, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}}})
+	if err := tm.DrawTarget(p2, dev, hdr, opts); err != nil {
+		t.Fatalf("DrawTarget: %v", err)
+	}
+	p2.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+
+	var raw []byte
+	dev.ReadTexture(dst, gpu.TextureRegion{Width: w, Height: h}, func(px []byte, err error) {
+		if err != nil {
+			t.Fatalf("ReadTexture: %v", err)
+		}
+		raw = append([]byte(nil), px...)
+	})
+	sr.WaitIdle()
+	got := decodeRGBA16FloatPixel(raw, w/2, h/2, w)
+	want := render3d.ApplyToneMap(inColor, opts)
+	for i, wv := range []float32{want.X, want.Y, want.Z} {
+		if math.Abs(float64(got[i]-wv)) > 0.005 {
+			t.Errorf("HLG sub-unit MaxLuminanceNits ch %d: GPU %.4f != CPU %.4f", i, got[i], wv)
+		}
+	}
+}
+
+func TestToneMapColorSpaceAutoEndToEndSwapchain(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("checks headless software swapchain ColorSpaceAuto adaptation")
+	}
+
+	cases := []struct {
+		name           string
+		reqCS          gpu.ColorSpace
+		wantSurfaceCS  render3d.ColorSpace
+		wantOff8BitCS  render3d.ColorSpace
+		tol            float64
+	}{
+		{"DisplayP3", gpu.ColorSpaceDisplayP3, render3d.ColorSpaceDisplayP3, render3d.ColorSpaceDisplayP3, 2.0 / 255.0},
+		{"ExtendedLinearSRGB", gpu.ColorSpaceExtendedLinearSRGB, render3d.ColorSpaceExtendedLinearSRGB, render3d.ColorSpaceSRGB, 0.02},
+		{"HDR10PQ", gpu.ColorSpaceHDR10PQ, render3d.ColorSpaceHDR10PQ, render3d.ColorSpaceSRGB, 3.0 / 1023.0},
+		{"HDR10HLG", gpu.ColorSpaceHDR10HLG, render3d.ColorSpaceHDR10HLG, render3d.ColorSpaceSRGB, 3.0 / 1023.0},
+	}
+
+	inColor := math3d.Vec3{X: 2.4, Y: 0.75, Z: 0.2}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				gotDev         *gpu.Device
+				gotSurfCS      render3d.ColorSpace
+				gotOff8CS      render3d.ColorSpace
+				surfPixel      [4]float32
+				off8Pixel      [4]float32
+				renderErr      error
+			)
+			nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				return gpu.View(cx, gpu.ViewProps{
+					TestID:     "cs-auto-" + tc.name,
+					ColorSpace: tc.reqCS,
+					Style:      core.Style{FlexGrow: 1},
+					OnReady: func(dev *gpu.Device) {
+						gotDev = dev
+						autoOpts := render3d.ToneMapOptions{
+							Operator: render3d.ToneMapACES,
+							Exposure: 1.0,
+							// OutputColorSpace left at ColorSpaceAuto (zero value).
+						}
+						gotSurfCS = render3d.ResolveOutputColorSpace(autoOpts, dev, dev.SurfaceFormat())
+						gotOff8CS = render3d.ResolveOutputColorSpace(autoOpts, dev, gpu.FormatRGBA8Unorm)
+
+						const w, h = 16, 16
+						hdr, err := render3d.NewHDRTarget(cx, dev, render3d.HDRTargetDesc{Width: w, Height: h})
+						if err != nil {
+							renderErr = err
+							return
+						}
+						mod, err := gpu.CompileWGSL(hdrPatchWGSL)
+						if err != nil {
+							renderErr = err
+							return
+						}
+						patchLayout, err := dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+							Entries: []gpu.BindGroupLayoutEntry{{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform}},
+						})
+						if err != nil {
+							renderErr = err
+							return
+						}
+						patchPipe, err := dev.CreatePipeline(cx, gpu.PipelineDesc{
+							Vertex:   gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+							Fragment: gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+							Layouts:  []*gpu.BindGroupLayout{patchLayout},
+							VertexBuffers: []gpu.VertexBufferLayout{{
+								Stride:     12,
+								Attributes: []gpu.VertexAttribute{{Location: 0, Offset: 0, Format: gpu.VertexFloat32x3}},
+							}},
+							Primitive: gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, CullMode: gpu.CullNone},
+							Targets:   []gpu.ColorTargetState{{Format: hdr.Format(), WriteMask: gpu.ColorWriteAll}},
+						})
+						if err != nil {
+							renderErr = err
+							return
+						}
+						quadVB, err := dev.CreateBuffer(cx, gpu.BufferDesc{Usage: gpu.UsageVertex, Data: post3dPackFloats([]float32{-1, -1, 0, 3, -1, 0, -1, 3, 0})})
+						if err != nil {
+							renderErr = err
+							return
+						}
+						colBuf, err := dev.CreateBuffer(cx, gpu.BufferDesc{Usage: gpu.UsageUniform, Data: post3dPackFloats([]float32{inColor.X, inColor.Y, inColor.Z, 1})})
+						if err != nil {
+							renderErr = err
+							return
+						}
+						colBG, err := dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+							Layout:  patchLayout,
+							Entries: []gpu.BindGroupEntry{{Binding: 0, Buffer: colBuf, Size: 16}},
+						})
+						if err != nil {
+							renderErr = err
+							return
+						}
+						surfFmt := dev.SurfaceFormat()
+						surfDst, err := dev.CreateTexture(cx, gpu.TextureDesc{
+							Label:     "cs.auto.surf",
+							Width:     w,
+							Height:    h,
+							MipLevels: 1,
+							Format:    surfFmt,
+							Usage:     gpu.TextureRenderAttachment | gpu.TextureCopySrc,
+						})
+						if err != nil {
+							renderErr = err
+							return
+						}
+						off8Dst, err := dev.CreateTexture(cx, gpu.TextureDesc{
+							Label:     "cs.auto.off8",
+							Width:     w,
+							Height:    h,
+							MipLevels: 1,
+							Format:    gpu.FormatRGBA8Unorm,
+							Usage:     gpu.TextureRenderAttachment | gpu.TextureCopySrc,
+						})
+						if err != nil {
+							renderErr = err
+							return
+						}
+						surfPass, err := render3d.NewToneMapPass(cx, dev, render3d.ToneMapPassDesc{TargetFormat: surfFmt})
+						if err != nil {
+							renderErr = err
+							return
+						}
+						off8Pass, err := render3d.NewToneMapPass(cx, dev, render3d.ToneMapPassDesc{TargetFormat: gpu.FormatRGBA8Unorm})
+						if err != nil {
+							renderErr = err
+							return
+						}
+
+						enc := dev.BeginEncoder()
+						p1 := enc.BeginRenderPass(hdr.RenderPassDesc(core.RGB(0), 1))
+						p1.SetPipeline(patchPipe)
+						p1.SetBindGroup(0, colBG)
+						p1.SetVertexBuffer(0, quadVB, 0)
+						p1.Draw(3, 0)
+						p1.End()
+
+						p2 := enc.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{Texture: surfDst, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}}})
+						if err := surfPass.DrawTarget(p2, dev, hdr, autoOpts); err != nil {
+							renderErr = err
+							return
+						}
+						p2.End()
+
+						p3 := enc.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{Texture: off8Dst, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}}})
+						if err := off8Pass.DrawTarget(p3, dev, hdr, autoOpts); err != nil {
+							renderErr = err
+							return
+						}
+						p3.End()
+						dev.Submit(enc.Finish())
+
+						dev.ReadTexture(surfDst, gpu.TextureRegion{Width: w, Height: h}, func(px []byte, err error) {
+							if err != nil {
+								renderErr = err
+								return
+							}
+							switch surfFmt {
+							case gpu.FormatRGBA16Float:
+								surfPixel = decodeRGBA16FloatPixel(px, w/2, h/2, w)
+							case gpu.FormatRGB10A2Unorm:
+								surfPixel = decodeRGB10A2Pixel(px, w/2, h/2, w)
+							default:
+								off := ((h/2)*w + w/2) * 4
+								surfPixel = [4]float32{float32(px[off]) / 255.0, float32(px[off+1]) / 255.0, float32(px[off+2]) / 255.0, float32(px[off+3]) / 255.0}
+							}
+						})
+						dev.ReadTexture(off8Dst, gpu.TextureRegion{Width: w, Height: h}, func(px []byte, err error) {
+							if err != nil {
+								renderErr = err
+								return
+							}
+							off := ((h/2)*w + w/2) * 4
+							off8Pixel = [4]float32{float32(px[off]) / 255.0, float32(px[off+1]) / 255.0, float32(px[off+2]) / 255.0, float32(px[off+3]) / 255.0}
+						})
+					},
+				})
+			}, nsgotest.Size(16, 16))
+
+			if gotDev == nil {
+				t.Fatal("device never became ready")
+			}
+			if renderErr != nil {
+				t.Fatalf("render error: %v", renderErr)
+			}
+			if gotDev.SurfaceColorSpace() != tc.reqCS {
+				t.Fatalf("SurfaceColorSpace() = %v, want %v", gotDev.SurfaceColorSpace(), tc.reqCS)
+			}
+			if gotSurfCS != tc.wantSurfaceCS {
+				t.Errorf("ResolveOutputColorSpace(surface) = %v, want %v", gotSurfCS, tc.wantSurfaceCS)
+			}
+			if gotOff8CS != tc.wantOff8BitCS {
+				t.Errorf("ResolveOutputColorSpace(RGBA8Unorm) = %v, want %v", gotOff8CS, tc.wantOff8BitCS)
+			}
+
+			wantSurf := render3d.ApplyToneMap(inColor, render3d.ToneMapOptions{
+				Operator:         render3d.ToneMapACES,
+				Exposure:         1.0,
+				OutputColorSpace: tc.wantSurfaceCS,
+			})
+			for i, wv := range []float32{wantSurf.X, wantSurf.Y, wantSurf.Z} {
+				if math.Abs(float64(surfPixel[i]-wv)) > tc.tol {
+					t.Errorf("%s ColorSpaceAuto surface ch %d: GPU %.4f != CPU %.4f (tol %.4f)", tc.name, i, surfPixel[i], wv, tc.tol)
+				}
+			}
+			wantOff8 := render3d.ApplyToneMap(inColor, render3d.ToneMapOptions{
+				Operator:         render3d.ToneMapACES,
+				Exposure:         1.0,
+				OutputColorSpace: tc.wantOff8BitCS,
+			})
+			for i, wv := range []float32{wantOff8.X, wantOff8.Y, wantOff8.Z} {
+				if math.Abs(float64(off8Pixel[i]-wv)) > 2.0/255.0 {
+					t.Errorf("%s ColorSpaceAuto RGBA8 fallback ch %d: GPU %.4f != CPU %.4f", tc.name, i, off8Pixel[i], wv)
+				}
+			}
+		})
+	}
 }

@@ -48,7 +48,11 @@ const (
 // values are treated as 1.0; LUTStrength is clamped to [0, 1].
 //
 // Temperature, Tint, Lift, Gamma, Gain, and HueShift are all zero-neutral regardless of
-// Enabled: [0, 0, 0] / 0 leaves colors unchanged.
+// Enabled: [0, 0, 0] / 0 leaves colors unchanged. Linear-space white balance (Temperature
+// and Tint) runs before tone mapping and preserves signed wide-gamut scRGB values, whereas
+// display-space grading (Brightness, Contrast, Lift, Gamma, Gain, HueShift, Saturation) and
+// 3D LUTs operate in [0, 1] working sRGB (preserving HDR peak headroom > 1.0 while clamping
+// negative wide-gamut channels).
 type ColorAdjust struct {
 	// Enabled forces explicit zero values (such as Saturation: 0 for monochrome or LUTStrength: 0 to mute a bound LUT) to be honored verbatim instead of falling back to neutral defaults.
 	Enabled bool

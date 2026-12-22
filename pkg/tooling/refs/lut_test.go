@@ -64,3 +64,32 @@ layers:
 		t.Fatalf("MissingAssets = %v, want [luts/film.cube]", missing)
 	}
 }
+
+func TestSceneColor3DLLUTRefScanAndMove(t *testing.T) {
+	if !refs.IsAssetPath("luts/film.3dl") {
+		t.Fatal("IsAssetPath(\"luts/film.3dl\") = false, want true")
+	}
+	scene := "version: 4\nname: Graded3DL\nenvironment:\n  adjustments:\n    lut: luts/film.3dl\nlayers:\n  - name: world\n"
+	dl := "0 1023\n0 0 0\n0 0 1023\n0 1023 0\n0 1023 1023\n1023 0 0\n1023 0 1023\n1023 1023 0\n1023 1023 1023\n"
+	fsys := fstest.MapFS{
+		"scenes/graded.scene.yaml": {Data: []byte(scene)},
+		"luts/film.3dl":            {Data: []byte(dl)},
+	}
+	p, err := refs.Scan(fsys)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if probs := p.Check(); len(probs) != 0 {
+		t.Fatalf("Check problems = %v, want none", probs)
+	}
+	dir := dirFS(t, fsys)
+	pl := move(t, dir, "luts/film.3dl", "luts/looks/warm.3dl")
+	if len(pl.Updated) != 1 || pl.Updated[0].File != "scenes/graded.scene.yaml" {
+		t.Fatalf("PlanMove updated = %+v, want 1 update on scenes/graded.scene.yaml", pl.Updated)
+	}
+	rewritten := read(t, dir, "scenes/graded.scene.yaml")
+	if !strings.Contains(rewritten, "lut: luts/looks/warm.3dl") {
+		t.Fatalf("rewritten scene did not update .3dl lut path:\n%s", rewritten)
+	}
+	clean(t, dir)
+}

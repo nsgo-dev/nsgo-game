@@ -136,7 +136,7 @@ func resolveColorSpaceForTarget(opts ToneMapOptions, surfCS gpu.ColorSpace, dstF
 			switch {
 			case mapped == ColorSpaceExtendedLinearSRGB && !dstFmt.IsFloat():
 				cs = ColorSpaceSRGB
-			case (mapped == ColorSpaceHDR10PQ || mapped == ColorSpaceHDR10HLG) && dstFmt.IsSRGB():
+			case (mapped == ColorSpaceHDR10PQ || mapped == ColorSpaceHDR10HLG) && dstFmt != gpu.FormatRGB10A2Unorm && !dstFmt.IsFloat():
 				cs = ColorSpaceSRGB
 			default:
 				cs = mapped

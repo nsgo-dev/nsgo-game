@@ -100,4 +100,33 @@ func TestCheckSceneColorLUT(t *testing.T) {
 			t.Fatalf("problems = %v, want strip dimension error on luts/look.png", rep.Problems)
 		}
 	})
+
+	valid3DL := []byte("0 1023\n0 0 0\n0 0 1023\n0 1023 0\n0 1023 1023\n1023 0 0\n1023 0 1023\n1023 1023 0\n1023 1023 1023\n")
+	dlScene := "version: 4\nname: Graded3DL\nenvironment:\n  adjustments:\n    lut: luts/look.3dl\nlayers:\n  - name: world\n"
+
+	t.Run("valid 3dl", func(t *testing.T) {
+		rep, err := assetcheck.Check(fstest.MapFS{
+			"scenes/g.scene.yaml": {Data: []byte(dlScene)},
+			"luts/look.3dl":       {Data: valid3DL},
+		})
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if !rep.OK() {
+			t.Fatalf("unexpected problems: %v", rep.Problems)
+		}
+	})
+
+	t.Run("corrupt 3dl", func(t *testing.T) {
+		rep, err := assetcheck.Check(fstest.MapFS{
+			"scenes/g.scene.yaml": {Data: []byte(dlScene)},
+			"luts/look.3dl":       {Data: []byte("0 1023\n0 0 0\n")},
+		})
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if len(rep.Problems) != 1 || rep.Problems[0].File != "luts/look.3dl" || !strings.Contains(rep.Problems[0].Message, "LUT") {
+			t.Fatalf("problems = %v, want LUT parse error on luts/look.3dl", rep.Problems)
+		}
+	})
 }
