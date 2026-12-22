@@ -26,26 +26,42 @@ type PostTargetOptions struct {
 	Retained bool
 }
 
-// PostTarget renders a Built scene through a linear HDR intermediate, runs render3d.BloomPass when the environment enables glow, meters it with render3d.AutoExposurePass when the environment enables auto exposure, and resolves the result to display with render3d.ToneMapPass, applying the environment's tone mapping operator, exposure and color adjustments (brightness, contrast, saturation and the LUT), which the in-shader tone map of a Renderer drawing straight to the screen leaves out.
+// PostTarget renders a Built scene through a linear HDR intermediate and routes its
+// post-processing stages (bloom, auto exposure, tone mapping / color grading / LUT,
+// native GPU lens effects, and any caller-inserted custom render3d.ShaderPass stages)
+// through a unified [render3d.PostComposer].
 //
-// Create the Renderer with RendererOptions.LinearOutput set, ColorFormat set to ColorFormat and DepthFormat set to DepthFormat, record the scene with Renderer.RecordScene (or DrawSky and Draw) into a pass begun from RenderPassDesc, optionally call ApplyBloom before the display pass when HasBloom is true, call ApplyAutoExposure or ConvergeAutoExposure on the color the display pass reads when HasAutoExposure is true, then call Resolve (or ResolveTexture with the bloomed texture) inside the pass that draws to the screen. The depth texture is stored by the scene pass, so later passes can sample it. Its GPU resources belong to the scope given to NewPostTarget, or are released by Close.
+// Create the Renderer with RendererOptions.LinearOutput set, ColorFormat set to ColorFormat
+// and DepthFormat set to DepthFormat, record the scene with Renderer.RecordScene (or DrawSky
+// and Draw) into a pass begun from RenderPassDesc, then call BeginFrame + Execute (or the
+// individual ApplyBloom / ApplyAutoExposure / Resolve helpers) to execute the pipeline into
+// the display target. Its GPU resources belong to the scope given to NewPostTarget, or are
+// released by Close.
 type PostTarget struct {
 	dev      *gpu.Device
 	label    string
 	retained bool
 	hdr      *render3d.HDRTarget
-	bloom    *render3d.BloomPass
-	bloomOut *gpu.RenderTarget
-	tonemap  *render3d.ToneMapPass
-	lut      *render3d.GPUTexture
-	autoExp  *render3d.AutoExposurePass
-	opts     render3d.ToneMapOptions
+	composer *render3d.PostComposer
+
+	bloom       *render3d.BloomPass
+	bloomPass   *render3d.BloomPostPass
+	bloomOut    *gpu.RenderTarget // lazily allocated only if legacy ApplyBloom is called
+	autoExp     *render3d.AutoExposurePass
+	autoExpPass *render3d.AutoExposurePostPass
+	tonemap     *render3d.ToneMapPass
+	tonemapPass *render3d.ToneMapPostPass
+	lens        *render3d.LensPass
+	lut         *render3d.GPUTexture
+	opts        render3d.ToneMapOptions
 
 	colors [1]gpu.ColorAttachment
 	depth  gpu.DepthStencilAttachment
 }
 
-// NewPostTarget creates the HDR color and depth target, an optional render3d.BloomPass and HDR bloom output target when built.Environment.HasBloom is set, a render3d.AutoExposurePass when built.Environment.HasAutoExposure is set, the tone map pass and, when the environment names a LUT, the uploaded LUT strip for built on dev, scoped to cx (nil for resources Close releases).
+// NewPostTarget creates the HDR color and depth target and a unified [render3d.PostComposer]
+// containing optional Bloom, AutoExposure, ToneMap (with LUT and color adjustments), and
+// native GPU Lens passes for built on dev, scoped to cx (nil for resources Close releases).
 func NewPostTarget(cx *core.Scope, dev *gpu.Device, built *Built, opts PostTargetOptions) (*PostTarget, error) {
 	if dev == nil {
 		return nil, errors.New("scenemodel: post target: nil device")
@@ -76,8 +92,20 @@ func NewPostTarget(cx *core.Scope, dev *gpu.Device, built *Built, opts PostTarge
 	}); err != nil {
 		return nil, fmt.Errorf("scenemodel: post target: %w", err)
 	}
+	hdrFmt := p.hdr.Format()
+	if p.composer, err = render3d.NewPostComposer(nil, dev, render3d.PostComposerOptions{
+		Label:        label + ".composer",
+		Width:        w,
+		Height:       h,
+		HDRFormat:    hdrFmt,
+		LDRFormat:    gpu.FormatRGBA8Unorm,
+		OutputFormat: opts.TargetFormat,
+		Retained:     opts.Retained,
+	}); err != nil {
+		_ = p.Close()
+		return nil, fmt.Errorf("scenemodel: post target composer: %w", err)
+	}
 	if built.Environment.HasBloom {
-		hdrFmt := p.hdr.Format()
 		if p.bloom, err = render3d.NewBloomPass(nil, dev, render3d.BloomPassOptions{
 			Label:        label + ".bloom",
 			Width:        w,
@@ -90,15 +118,13 @@ func NewPostTarget(cx *core.Scope, dev *gpu.Device, built *Built, opts PostTarge
 			_ = p.Close()
 			return nil, fmt.Errorf("scenemodel: post target bloom: %w", err)
 		}
-		if p.bloomOut, err = dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
-			Label:       label + ".bloom.out",
-			Width:       w,
-			Height:      h,
-			ColorFormat: hdrFmt,
-			Retained:    opts.Retained,
-		}); err != nil {
+		p.bloomPass = render3d.NewBloomPostPass(p.bloom)
+		if err := p.composer.AddPass(p.bloomPass); err != nil {
+			_ = p.bloom.Close()
+			p.bloom = nil
+			p.bloomPass = nil
 			_ = p.Close()
-			return nil, fmt.Errorf("scenemodel: post target bloom output: %w", err)
+			return nil, fmt.Errorf("scenemodel: post target bloom stage: %w", err)
 		}
 	}
 	if built.Environment.HasAutoExposure {
@@ -111,6 +137,21 @@ func NewPostTarget(cx *core.Scope, dev *gpu.Device, built *Built, opts PostTarge
 			return nil, fmt.Errorf("scenemodel: post target auto exposure: %w", err)
 		}
 		p.opts.AutoExposure = p.autoExp
+		p.autoExpPass = render3d.NewAutoExposurePostPass(p.autoExp)
+		if err := p.composer.AddPass(p.autoExpPass); err != nil {
+			_ = p.autoExp.Close()
+			p.autoExp = nil
+			p.autoExpPass = nil
+			_ = p.Close()
+			return nil, fmt.Errorf("scenemodel: post target auto exposure stage: %w", err)
+		}
+	}
+	if img := built.Environment.LUTImage; img != nil {
+		if p.lut, err = render3d.UploadLUTImage(nil, dev, img, opts.Retained); err != nil {
+			_ = p.Close()
+			return nil, fmt.Errorf("scenemodel: post target LUT %q: %w", built.Environment.LUTPath, err)
+		}
+		p.opts.Adjust.LUT = p.lut
 	}
 	if p.tonemap, err = render3d.NewToneMapPass(nil, dev, render3d.ToneMapPassDesc{
 		Label:        label + ".tonemap",
@@ -120,16 +161,36 @@ func NewPostTarget(cx *core.Scope, dev *gpu.Device, built *Built, opts PostTarge
 		_ = p.Close()
 		return nil, fmt.Errorf("scenemodel: post target tone map: %w", err)
 	}
-	if img := built.Environment.LUTImage; img != nil {
-		if p.lut, err = render3d.UploadLUTImage(nil, dev, img, opts.Retained); err != nil {
+	p.tonemapPass = render3d.NewToneMapPostPass(p.tonemap, p.opts)
+	if err := p.composer.AddPass(p.tonemapPass); err != nil {
+		_ = p.tonemap.Close()
+		p.tonemap = nil
+		p.tonemapPass = nil
+		_ = p.Close()
+		return nil, fmt.Errorf("scenemodel: post target tone map stage: %w", err)
+	}
+	if built.Environment.HasLens {
+		if p.lens, err = render3d.NewLensPass(nil, dev, render3d.LensPassOptions{
+			Label:        label + ".lens",
+			TargetFormat: opts.TargetFormat,
+			Retained:     opts.Retained,
+			Config:       built.Environment.LensConfig(0),
+		}); err != nil {
 			_ = p.Close()
-			return nil, fmt.Errorf("scenemodel: post target LUT %q: %w", built.Environment.LUTPath, err)
+			return nil, fmt.Errorf("scenemodel: post target lens: %w", err)
 		}
-		p.opts.Adjust.LUT = p.lut
+		if err := p.composer.AddPass(p.lens); err != nil {
+			_ = p.lens.Close()
+			p.lens = nil
+			_ = p.Close()
+			return nil, fmt.Errorf("scenemodel: post target lens stage: %w", err)
+		}
 	}
 	if cx != nil {
-		cx.Cleanup(func() {
-			_ = p.Close()
+		cx.Run(func() {
+			cx.Cleanup(func() {
+				_ = p.Close()
+			})
 		})
 	}
 	return p, nil
@@ -169,12 +230,86 @@ func (p *PostTarget) RenderPassDesc(clear core.Color) gpu.RenderPassDesc {
 	}
 }
 
-// HasBloom reports whether p owns an active render3d.BloomPass for the scene's environment.glow.
-func (p *PostTarget) HasBloom() bool {
-	return p != nil && p.bloom != nil && p.bloomOut != nil
+// Composer returns the unified [render3d.PostComposer] managing all post-processing stages
+// (Bloom, AutoExposure, ToneMap, native GPU Lens, and any caller-inserted custom ShaderPass stages).
+func (p *PostTarget) Composer() *render3d.PostComposer {
+	if p == nil {
+		return nil
+	}
+	return p.composer
 }
 
-// ApplyBloom runs the bloom pass on src (or HDRTarget().ColorTexture() when src is nil) into the target's second HDR texture and returns the texture to pass to ResolveTexture. When HasBloom is false, it returns src (or HDRTarget().ColorTexture()) unchanged.
+// HasLens reports whether p owns a native GPU [render3d.LensPass] for the scene's environment.lens.
+func (p *PostTarget) HasLens() bool {
+	return p != nil && p.lens != nil
+}
+
+// Lens returns the underlying native GPU [render3d.LensPass], or nil when HasLens is false.
+func (p *PostTarget) Lens() *render3d.LensPass {
+	if p == nil {
+		return nil
+	}
+	return p.lens
+}
+
+// SetLensFrame updates the film grain frame index on p's [render3d.LensPass] (wrapped modulo 2^24)
+// with zero allocations. No-op when HasLens is false.
+func (p *PostTarget) SetLensFrame(frame int) {
+	if p != nil && p.lens != nil {
+		p.lens.SetGrainFrame(frame)
+	}
+}
+
+// BeginFrame resets dynamic uniform rings and releases retired GPU resources on p's [render3d.PostComposer].
+func (p *PostTarget) BeginFrame() {
+	if p != nil && p.composer != nil {
+		p.composer.BeginFrame()
+	}
+}
+
+// Execute runs the full unified [render3d.PostComposer] pass list (including Bloom, AutoExposure,
+// ToneMap, native GPU Lens, and any custom passes added to Composer()) on src (defaulting to
+// HDRTarget().ColorTexture()) and depth (defaulting to DepthTexture()), writing into dst
+// (or the swapchain when dst is nil) with zero steady-state allocations.
+func (p *PostTarget) Execute(rec render3d.RenderPassRecorder, src, depth, dst *gpu.Texture, dt float32) error {
+	if p == nil || p.hdr == nil || p.composer == nil {
+		return errors.New("scenemodel: post target: closed")
+	}
+	if src == nil {
+		src = p.hdr.ColorTexture()
+	}
+	if depth == nil {
+		depth = p.hdr.DepthTexture()
+	}
+	return p.composer.Execute(p.dev, rec, render3d.PostFrameInputs{
+		SceneColor: src,
+		Depth:      depth,
+		DstColor:   dst,
+		DeltaTime:  dt,
+	})
+}
+
+// ExecuteInputs runs p's unified [render3d.PostComposer] with full [render3d.PostFrameInputs]
+// (defaulting SceneColor and Depth to p's HDRTarget attachments when nil).
+func (p *PostTarget) ExecuteInputs(rec render3d.RenderPassRecorder, inputs render3d.PostFrameInputs) error {
+	if p == nil || p.hdr == nil || p.composer == nil {
+		return errors.New("scenemodel: post target: closed")
+	}
+	if inputs.SceneColor == nil {
+		inputs.SceneColor = p.hdr.ColorTexture()
+	}
+	if inputs.Depth == nil {
+		inputs.Depth = p.hdr.DepthTexture()
+	}
+	return p.composer.Execute(p.dev, rec, inputs)
+}
+
+// HasBloom reports whether p owns an active render3d.BloomPass for the scene's environment.glow.
+func (p *PostTarget) HasBloom() bool {
+	return p != nil && p.bloom != nil
+}
+
+// ApplyBloom runs the bloom pass on src (or HDRTarget().ColorTexture() when src is nil) into a dedicated HDR texture and returns the texture to pass to ResolveTexture. When HasBloom is false, it returns src (or HDRTarget().ColorTexture()) unchanged.
 func (p *PostTarget) ApplyBloom(rec render3d.RenderPassRecorder, src *gpu.Texture) (*gpu.Texture, error) {
 	if p == nil || p.hdr == nil {
 		return nil, errors.New("scenemodel: post target: closed")
@@ -184,6 +319,22 @@ func (p *PostTarget) ApplyBloom(rec render3d.RenderPassRecorder, src *gpu.Textur
 	}
 	if !p.HasBloom() || p.bloom.Config().Intensity <= 0 {
 		return src, nil
+	}
+	if p.bloomOut == nil || !p.bloomOut.Valid() || p.bloomOut.Width != p.hdr.Width() || p.bloomOut.Height != p.hdr.Height() {
+		nextOut, err := p.dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+			Label:       p.label + ".bloom.out",
+			Width:       p.hdr.Width(),
+			Height:      p.hdr.Height(),
+			ColorFormat: p.hdr.Format(),
+			Retained:    p.retained,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("scenemodel: post target bloom output: %w", err)
+		}
+		if p.bloomOut != nil {
+			_ = p.bloomOut.Close()
+		}
+		p.bloomOut = nextOut
 	}
 	if err := p.bloom.Apply(p.dev, rec, src, p.bloomOut.Color); err != nil {
 		return nil, err
@@ -246,7 +397,7 @@ func (p *PostTarget) ResolveTexture(pass *gpu.RenderPass, src *gpu.Texture) erro
 	return p.tonemap.Draw(pass, p.dev, src, p.opts)
 }
 
-// Resize recreates the HDR target and bloom targets at width x height when the size changed.
+// Resize recreates the HDR target and resizes p's [render3d.PostComposer] and all registered passes at width x height when the size changed.
 func (p *PostTarget) Resize(width, height int) error {
 	if p == nil || p.hdr == nil {
 		return errors.New("scenemodel: post target: closed")
@@ -256,16 +407,19 @@ func (p *PostTarget) Resize(width, height int) error {
 		return err
 	}
 	if p.hdr.Width() == w && p.hdr.Height() == h && p.hdr.Valid() &&
-		(!p.HasBloom() || (p.bloom.Width() == w && p.bloom.Height() == h && p.bloom.Valid() && p.bloomOut.Valid())) {
+		(p.composer == nil || (p.composer.Width() == w && p.composer.Height() == h && p.composer.Valid())) &&
+		(p.bloomOut == nil || (p.bloomOut.Width == w && p.bloomOut.Height == h && p.bloomOut.Valid())) {
 		return nil
 	}
 	if err := p.hdr.Resize(nil, w, h); err != nil {
 		return err
 	}
-	if p.bloom != nil {
-		if err := p.bloom.Resize(p.dev, w, h); err != nil {
+	if p.composer != nil {
+		if err := p.composer.Resize(p.dev, w, h); err != nil {
 			return err
 		}
+	}
+	if p.bloomOut != nil {
 		nextOut, err := p.dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
 			Label:       p.label + ".bloom.out",
 			Width:       w,
@@ -276,9 +430,7 @@ func (p *PostTarget) Resize(width, height int) error {
 		if err != nil {
 			return err
 		}
-		if p.bloomOut != nil {
-			_ = p.bloomOut.Close()
-		}
+		_ = p.bloomOut.Close()
 		p.bloomOut = nextOut
 	}
 	return nil
@@ -302,9 +454,19 @@ func (p *PostTarget) Close() error {
 		return nil
 	}
 	var err error
+	if p.composer != nil {
+		err = errors.Join(err, p.composer.Close())
+		p.composer = nil
+	}
+	// Close any passes that were detached from the composer or never added.
+	if p.lens != nil {
+		err = errors.Join(err, p.lens.Close())
+		p.lens = nil
+	}
 	if p.tonemap != nil {
 		err = errors.Join(err, p.tonemap.Close())
 		p.tonemap = nil
+		p.tonemapPass = nil
 	}
 	if p.lut != nil {
 		err = errors.Join(err, p.lut.Close())
@@ -313,11 +475,13 @@ func (p *PostTarget) Close() error {
 	if p.autoExp != nil {
 		err = errors.Join(err, p.autoExp.Close())
 		p.autoExp = nil
+		p.autoExpPass = nil
 		p.opts.AutoExposure = nil
 	}
 	if p.bloom != nil {
 		err = errors.Join(err, p.bloom.Close())
 		p.bloom = nil
+		p.bloomPass = nil
 	}
 	if p.bloomOut != nil {
 		err = errors.Join(err, p.bloomOut.Close())

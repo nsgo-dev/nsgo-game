@@ -690,11 +690,18 @@ type FXAAPass struct {
 
 	uniformTrackID uint64
 	pipeTrackID    uint64
+	extraPipes     []fxaaFormatPipeline
 
 	bindings     []fxaaBinding
 	lastUniform  [FXAAUniformSize]byte
 	uniformValid bool
 	uniformEpoch uint32
+}
+
+type fxaaFormatPipeline struct {
+	format  gpu.TextureFormat
+	pipe    *gpu.Pipeline
+	trackID uint64
 }
 
 // fxaaBinding is one cached bind group of an [FXAAPass], keyed by its source texture. The pass keeps one per source instead of a single slot because closing a bind group queues its destruction ahead of the frame's passes, so replacing it while an earlier draw of the same frame still uses it would destroy that draw's bindings.
@@ -954,8 +961,68 @@ func (p *FXAAPass) prepare(src *gpu.Texture) (*gpu.BindGroup, error) {
 	return bg, nil
 }
 
+func (p *FXAAPass) pipelineForFormat(dev *gpu.Device, dstFmt gpu.TextureFormat) (*gpu.Pipeline, error) {
+	if dstFmt == gpu.FormatUndefined || dstFmt == p.targetFormat {
+		return p.pipeline, nil
+	}
+	for i := range p.extraPipes {
+		if p.extraPipes[i].format == dstFmt && p.extraPipes[i].pipe.Valid() {
+			return p.extraPipes[i].pipe, nil
+		}
+	}
+	if dev == nil {
+		dev = p.dev
+	}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: FXAAPass device is lost; call SetDevice after restoration"}
+	}
+	mod, err := compileCachedWGSL(FXAAWGSL)
+	if err != nil {
+		return nil, fmt.Errorf("render3d: compile FXAA shader: %w", err)
+	}
+	pipeLabel := p.label + ".pipeline." + dstFmt.String()
+	var pipe *gpu.Pipeline
+	var trackID uint64
+	create := func() {
+		pipe, err = dev.CreatePipeline(p.cx, gpu.PipelineDesc{
+			Label:       pipeLabel,
+			Vertex:      gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+			Fragment:    gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+			Layouts:     []*gpu.BindGroupLayout{p.layout},
+			Primitive:   gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, CullMode: gpu.CullNone},
+			Targets:     []gpu.ColorTargetState{{Format: dstFmt, WriteMask: gpu.ColorWriteAll}},
+			SampleCount: 1,
+			Retained:    p.retained,
+		})
+		if err == nil {
+			trackID = trackGPUPipeline(p.cx, pipeLabel, "fxaa")
+		}
+	}
+	if p.cx != nil {
+		p.cx.Run(create)
+	} else {
+		create()
+	}
+	if err != nil {
+		return nil, err
+	}
+	for i := range p.extraPipes {
+		if p.extraPipes[i].format == dstFmt {
+			untrackGPUResource(p.extraPipes[i].trackID)
+			p.extraPipes[i] = fxaaFormatPipeline{format: dstFmt, pipe: pipe, trackID: trackID}
+			return pipe, nil
+		}
+	}
+	p.extraPipes = append(p.extraPipes, fxaaFormatPipeline{format: dstFmt, pipe: pipe, trackID: trackID})
+	return pipe, nil
+}
+
 // Draw binds the FXAA pipeline and source texture on pass and issues a bufferless full-screen triangle draw (Draw(3, 0)). The caller owns the render pass, which must target a single-sampled attachment matching [FXAAPass.TargetFormat].
 func (p *FXAAPass) Draw(pass *gpu.RenderPass, src *gpu.Texture) error {
+	return p.drawToFormat(pass, src, p.targetFormat)
+}
+
+func (p *FXAAPass) drawToFormat(pass *gpu.RenderPass, src *gpu.Texture, dstFmt gpu.TextureFormat) error {
 	if pass == nil {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: FXAAPass.Draw called with nil render pass"}
 	}
@@ -963,9 +1030,13 @@ func (p *FXAAPass) Draw(pass *gpu.RenderPass, src *gpu.Texture) error {
 	if err != nil {
 		return err
 	}
+	pipe, err := p.pipelineForFormat(p.dev, dstFmt)
+	if err != nil {
+		return err
+	}
 	pushPassDebugGroup(pass, "render3d.post.fxaa")
 	defer popPassDebugGroup(pass)
-	pass.SetPipeline(p.pipeline)
+	pass.SetPipeline(pipe)
 	pass.SetBindGroup(0, bg)
 	pass.Draw(3, 0)
 	return nil
@@ -1005,6 +1076,13 @@ func (p *FXAAPass) Close() error {
 	p.pipeTrackID = 0
 	p.uniformTrackID = 0
 	var err error
+	for i := range p.extraPipes {
+		untrackGPUResource(p.extraPipes[i].trackID)
+		if p.extraPipes[i].pipe != nil {
+			err = errors.Join(err, p.extraPipes[i].pipe.Close())
+		}
+	}
+	p.extraPipes = nil
 	for _, b := range p.bindings {
 		err = errors.Join(err, b.group.Close())
 	}
