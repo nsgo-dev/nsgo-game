@@ -27,6 +27,13 @@
       "exclusiveMinimum": 0,
       "maximum": 3.4028234663852886e+38
     },
+    "materials": {
+      "description": "Materials optionally names the material file each MaterialID draws with, sorted by ID, so the world file says what its blocks look like; when present, it must list the materialId of every palette block.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/MaterialDoc"
+      }
+    },
     "palette": {
       "description": "Palette lists the non-air block definitions used by the world, sorted by ID.",
       "type": "array",
@@ -125,6 +132,10 @@
           "items": {
             "$ref": "#/definitions/ShapeQuadDoc"
           }
+        },
+        "color": {
+          "description": "Color is an optional opaque CSS color in sRGB, such as \"#c8a165\", multiplied into the block's vertex colors so blocks of many colors share one material and one draw call; empty is white.",
+          "type": "string"
         }
       },
       "required": [
@@ -173,6 +184,28 @@
       },
       "required": [
         "runs"
+      ],
+      "additionalProperties": false
+    },
+    "MaterialDoc": {
+      "description": "MaterialDoc names the material file the faces of every palette block with one MaterialID draw with.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "ID is the BlockDoc.MaterialID the material applies to.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "path": {
+          "description": "Path is the slash-separated path of a resource material file (*.material.yaml or *.material.yml), relative to the directory of the world file, such as \"hill.materials/1.material.yaml\".",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "path"
       ],
       "additionalProperties": false
     },

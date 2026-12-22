@@ -8,6 +8,7 @@
 //   - YAML tilesets, files named *.tileset.yaml or *.tileset.yml, parsed and validated by tilemap.ParseTileset, whose grid image must exist and be large enough for their columns and tile count, or whose atlas must exist and hold their frames;
 //   - cutscenes, files named *.cutscene.yaml or *.cutscene.yml, parsed and validated by cutscene, whose video or timeline audio sources and scene file must exist, whose actor and camera target object IDs must exist in the referenced scene, and whose dialogue line IDs must exist in the project's localization YAML string tables;
 //   - 3D animation graphs, files named *.animgraph.yaml or *.animgraph.yml, parsed and validated by resource and anim3d, whose referenced glTF/GLB model must exist and load, whose clip names must exist in the model, whose bone masks must name bones in the model's skin (or node hierarchy when unskinned), and whose transition conditions must compile against declared parameters;
+//   - voxel worlds, files named *.voxel.yaml or *.voxel.yml, parsed and validated by voxel.Parse, whose material files, named in materials relative to the world file, must exist and hold valid materials whose textures exist and decode;
 //   - 3D world files named *.gridmap.yaml/.yml, *.terrain.yaml/.yml and *.foliage.yaml/.yml, parsed and validated by world3d, whose referenced mesh libraries (and their tile names for .gltf libraries), heightmaps, splat maps, layer textures, terrain definitions, foliage meshes, materials and density maps must exist and decode;
 //   - Tiled maps (.tmj) and tilesets (.tsj), whose external tilesets must be JSON tilesets (.tsj or .json) that exist, whose tileset and image-layer images must exist, and which must load with tilemap.LoadTiled;
 //   - LDtk projects (.ldtk), whose tileset images, level backgrounds and external level files (.ldtkl) must exist, and which must load with tilemap.LoadLDtkAllWith;
@@ -93,6 +94,8 @@ type Report struct {
 	Scenes, Maps, Tilesets, Atlases int
 	// GridMaps, Terrains and Foliage count the 3D world YAML files that were checked: *.gridmap.yaml, *.terrain.yaml and *.foliage.yaml.
 	GridMaps, Terrains, Foliage int
+	// VoxelWorlds counts the voxel world files (*.voxel.yaml / *.voxel.yml) that were checked.
+	VoxelWorlds int
 	// Cutscenes counts the *.cutscene.yaml / *.cutscene.yml files that were checked.
 	Cutscenes int
 	// Screens counts the gameui *.screen.yaml / *.screen.yml files that were checked.
@@ -180,7 +183,7 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 		tagsByRoot:      make(map[string]*projectTags),
 		schedulesByRoot: make(map[string]*projectSchedules),
 	}
-	var scenes, cutscenes, screens, goFiles, nonTestGoFiles, statesFiles, animGraphFiles, animFiles, particleFiles, particle3DFiles, effectFiles, soundFiles, musicFiles, labelStyleFiles, soundBlendFiles, varsFiles, eventFiles, tagsFiles, cuesFiles, scheduleFiles, wireFiles, spawnFiles, yarnFiles, gridMaps, terrains, foliages, lightmapFiles, tiledMaps, tilesets, yamlTilesets, ldtks, jsons, otherYAMLs, gameYAMLs []string
+	var scenes, cutscenes, screens, goFiles, nonTestGoFiles, statesFiles, animGraphFiles, animFiles, particleFiles, particle3DFiles, effectFiles, soundFiles, musicFiles, labelStyleFiles, soundBlendFiles, varsFiles, eventFiles, tagsFiles, cuesFiles, scheduleFiles, wireFiles, spawnFiles, yarnFiles, gridMaps, terrains, foliages, voxelWorlds, lightmapFiles, tiledMaps, tilesets, yamlTilesets, ldtks, jsons, otherYAMLs, gameYAMLs []string
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p == "." {
@@ -245,6 +248,8 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 			gridMaps = append(gridMaps, p)
 		case strings.HasSuffix(name, ".terrain.yaml"), strings.HasSuffix(name, ".terrain.yml"):
 			terrains = append(terrains, p)
+		case strings.HasSuffix(name, ".voxel.yaml"), strings.HasSuffix(name, ".voxel.yml"):
+			voxelWorlds = append(voxelWorlds, p)
 		case strings.HasSuffix(name, ".foliage.yaml"), strings.HasSuffix(name, ".foliage.yml"):
 			foliages = append(foliages, p)
 		case strings.HasSuffix(name, ".lightmaps.yaml"), strings.HasSuffix(name, ".lightmaps.yml"):
@@ -363,6 +368,9 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 	}
 	for _, p := range foliages {
 		c.checkFoliage(p)
+	}
+	for _, p := range voxelWorlds {
+		c.checkVoxelWorld(p)
 	}
 	c.checkCuesFiles(cuesFiles, otherYAMLs)
 	c.checkTags(tagsFiles, gameYAMLs, append(slices.Clone(otherYAMLs), cuesFiles...), scenes)
@@ -799,6 +807,9 @@ func (r *Report) Summary() string {
 	}
 	if r.Foliage > 0 {
 		counts += ", " + plural(r.Foliage, "foliage file", "foliage files")
+	}
+	if r.VoxelWorlds > 0 {
+		counts += ", " + plural(r.VoxelWorlds, "voxel world", "voxel worlds")
 	}
 	if r.Cutscenes > 0 {
 		counts += ", " + plural(r.Cutscenes, "cutscene", "cutscenes")

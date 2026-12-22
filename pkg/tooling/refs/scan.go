@@ -64,6 +64,8 @@ const (
 	KindStates FileKind = "states"
 	// KindLightmaps is a *.lightmaps.yaml baked scene lightmap sidecar file.
 	KindLightmaps FileKind = "lightmaps"
+	// KindVoxel is a voxel world file (*.voxel.yaml or *.voxel.yml), whose materials name material files relative to it.
+	KindVoxel FileKind = "voxel"
 )
 
 // Fields name what a reference is, in Ref.Field and in messages. A reference in game.yaml has the Field project.PathRefs gives it, such as project.FieldAtlasIn; the two autoload ones are repeated here.
@@ -156,6 +158,8 @@ const (
 	FieldMusicStem = "music stem"
 	// FieldSoundBlendSource is a looping layer's audio path referenced by a soundBlend resource.
 	FieldSoundBlendSource = "sound blend source"
+	// FieldVoxelMaterial is a material file a voxel world names in materials[].path, relative to the world file.
+	FieldVoxelMaterial = "voxel material"
 	// FieldSkeletalRig is a .skel.yaml rig path referenced by an object's "skeletal" component.
 	FieldSkeletalRig = "skeletal rig"
 	// FieldSound is a sound resource or audio path referenced by an object's sound emitter or "sound" component.
@@ -843,6 +847,13 @@ func (p *Project) readYAML(name string, asScene bool) bool {
 		f.Kind = KindLightmaps
 		p.add(f)
 		p.lightmapsRefs(f, doc)
+		return true
+	case isVoxelName(name):
+		f.Kind = KindVoxel
+		p.add(f)
+		for _, m := range items(field(doc, "materials")) {
+			p.fileRef(f, field(m, "path"), FieldVoxelMaterial)
+		}
 		return true
 	}
 	return false
@@ -1584,6 +1595,12 @@ func isGridMapName(name string) bool {
 	return strings.HasSuffix(lower, ".gridmap.yaml") || strings.HasSuffix(lower, ".gridmap.yml")
 }
 
+// isVoxelName reports whether name is a voxel world file by its name, *.voxel.yaml or *.voxel.yml.
+func isVoxelName(name string) bool {
+	lower := strings.ToLower(name)
+	return strings.HasSuffix(lower, ".voxel.yaml") || strings.HasSuffix(lower, ".voxel.yml")
+}
+
 // isStatesName reports whether name is a sprite state machine file, *.states.yaml or *.states.yml.
 func isStatesName(name string) bool {
 	lower := strings.ToLower(name)
@@ -2033,6 +2050,24 @@ func (p *Project) ref(f *File, n *yaml.Node, what string) *Ref {
 	}
 	if validPath(n.Value) {
 		r.Target = path.Join(f.Root, n.Value)
+	}
+	p.Refs = append(p.Refs, r)
+	return &p.Refs[len(p.Refs)-1]
+}
+
+// fileRef records the reference whose value is the node n of f and is relative to f's directory rather than to the project root (Ref.FromFile), when n is a non-empty string, and returns it, or nil.
+func (p *Project) fileRef(f *File, n *yaml.Node, what string) *Ref {
+	if n == nil || n.Kind != yaml.ScalarNode || n.Value == "" || (n.Tag != "" && n.Tag != "!!str") {
+		return nil
+	}
+	r := Ref{File: f.Path, Line: n.Line, Column: n.Column, Field: what, Value: n.Value, FromFile: true}
+	if s, err := yamlSpan(f.data, f.starts, n); err == nil {
+		r.span = s
+	} else {
+		r.span = span{start: -1}
+	}
+	if target, ok := resolveFrom(path.Dir(f.Path), n.Value); ok {
+		r.Target = target
 	}
 	p.Refs = append(p.Refs, r)
 	return &p.Refs[len(p.Refs)-1]

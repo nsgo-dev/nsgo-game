@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/voxel.v1.json
+version: 1
+name: palette
+chunkSize: 4
+materials:
+  - id: 0
+    path: palette.materials/0.material.yaml
+  - id: 1
+    path: palette.materials/1.material.yaml
+palette:
+  - id: 1
+    name: red
+    color: '#d04040'
+  - id: 2
+    name: green
+    color: '#40a040'
+  - id: 3
+    name: lamp
+    transparent: true
+    materialId: 1
+    emissive: 14
+    color: '#fff4d0'
+chunks:
+  - x: 0
+    "y": 0
+    z: 0
+    runs:
+      - 1*2
+      - 2*2
+      - 0*12
+      - "3"
+      - 0*47

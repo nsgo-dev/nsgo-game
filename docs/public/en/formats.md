@@ -860,7 +860,7 @@ textures:
 
 | Files | Version | Read and written by | Fields |
 | --- | --- | --- | --- |
-| `*.voxel.yaml` | `version: 1` | `voxel.Parse`, `voxel.Encode` | [voxel](voxel.md); schema `https://nsgo.games/schemas/voxel.v1.json` |
+| `*.voxel.yaml` | `version: 1` | `voxel.Parse`, `voxel.Encode`, `voxel.LoadFS` | [voxel](voxel.md); schema `https://nsgo.games/schemas/voxel.v1.json` |
 
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/voxel.v1.json
@@ -868,9 +868,13 @@ version: 1
 name: hill
 chunkSize: 4
 voxelSize: 1
+materials:
+  - id: 0
+    path: hill.materials/0.material.yaml
 palette:
   - id: 1
     name: stone
+    color: '#8a8a8a'
 chunks:
   - x: 0
     "y": 0

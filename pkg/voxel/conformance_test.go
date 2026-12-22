@@ -11,7 +11,7 @@ func TestFormatConformance(t *testing.T) {
 	formattest.Run(t, formattest.Format[*voxel.WorldDoc]{
 		Decode: voxel.Parse,
 		Encode: voxel.Encode,
-		Files:  []string{"testdata/hill.voxel.yaml"},
+		Files:  []string{"testdata/*.voxel.yaml"},
 		Doc:    "voxel",
 	})
 }

@@ -643,10 +643,12 @@ func (m *Mesher) emitLODSkirts(
 			sA, sB := m.skyBuf[cA], m.skyBuf[cB]
 			bA, bB := m.blkBuf[cA], m.blkBuf[cB]
 			rA, rB := m.rgbBuf[cA], m.rgbBuf[cB]
-			colA, colB := m.colBuf[cA], m.colBuf[cB]
 			m.skyBuf = append(m.skyBuf, sA, sB, sB, sA)
 			m.blkBuf = append(m.blkBuf, bA, bB, bB, bA)
 			m.rgbBuf = append(m.rgbBuf, rA, rB, rB, rA)
+		}
+		if opts.Lighting || m.colored {
+			colA, colB := m.colBuf[cA], m.colBuf[cB]
 			m.colBuf = append(m.colBuf, colA, colB, colB, colA)
 		}
 

@@ -183,6 +183,43 @@ res := mover.Move(w, math3d.Vec3{X: 4.0}, dt) // axis-separated Y -> X -> Z swee
 _ = res
 ```
 
+## Materials and block colors
+
+A world file can say what its blocks look like. `materials` names the [resource](resources.md) material file each `materialId` draws with, by a path relative to the world file (Kiln writes `<world>.materials/<id>.material.yaml`); once a world lists materials, every palette block's `materialId` must be among them. A block's `color` (an opaque CSS color in sRGB) is multiplied into `ChunkMesh.Colors`, with or without `Lighting`, so blocks of many colors share one material and one draw call; give such materials `vertexColors: true`. With `Lighting`, the block color multiplies the vertex's light, so colored `emissiveRGB` light falls on colored blocks as it would on painted surfaces.
+
+```yaml
+materials:
+  - id: 0
+    path: hill.materials/0.material.yaml
+palette:
+  - id: 1
+    name: moss
+    color: '#5f8a3c'
+  - id: 2
+    name: lantern
+    transparent: true
+    emissiveRGB: [15, 10, 6]
+```
+
+`voxel.LoadFS` loads a world from a file system and refuses one whose material files are missing; resolve each path with `voxel.ResolveMaterialPath` and draw `ChunkMesh.SubMeshes` with the material of their `MaterialID`. `game check` reports a material path that names no file, or a material file that does not load, at the line that names it.
+
+```go
+const world = "levels/hill.voxel.yaml"
+w, _, err := voxel.LoadFS(fsys, world)
+if err != nil {
+	return err
+}
+lib := resource.NewLibrary(fsys)
+materials := make(map[uint32]*resource.Material)
+for _, m := range w.Materials() {
+	mat, err := lib.Material(voxel.ResolveMaterialPath(world, m.Path))
+	if err != nil {
+		return err
+	}
+	materials[m.ID] = mat
+}
+```
+
 ## Saving and loading YAML
 
 Worlds serialize to deterministic, versioned YAML text with run-length encoded chunks (`"id*count"` or `"id"` in `(y, z, x)` order), sorted palette entries, and sorted chunk coordinates. Unknown YAML fields and trailing documents are refused, and errors are returned as `*loaderr.Error` values with file, line, column, field path, and fix hints:

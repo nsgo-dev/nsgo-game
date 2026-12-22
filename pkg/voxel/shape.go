@@ -288,6 +288,7 @@ func (m *Mesher) meshNonCubeBlocks(w *World, ch *Chunk, n int, vs float32, baseO
 				matID := reg.MaterialID(id)
 				selfScalar := reg.scalarEmissive(id)
 				selfRGB := reg.emissiveRGBPacked(id)
+				firstColor := len(m.colBuf)
 
 				switch shape {
 				case ShapeSlab:
@@ -301,6 +302,12 @@ func (m *Mesher) meshNonCubeBlocks(w *World, ch *Chunk, n int, vs float32, baseO
 				case ShapeCustom:
 					if cs, ok := reg.customShape(id); ok {
 						m.emitCustomShape(idx, strides, cs, state, voxOrigin, vs, matID, selfScalar, selfRGB, opts, style)
+					}
+				}
+				if m.colored {
+					bc := reg.Color(id)
+					for i := firstColor; i < len(m.colBuf); i++ {
+						m.colBuf[i] = tintVertex(m.colBuf[i], bc)
 					}
 				}
 			}
@@ -368,6 +375,9 @@ func (m *Mesher) appendShapeQuad(
 		m.blkBuf = append(m.blkBuf, effBlk, effBlk, effBlk, effBlk)
 		m.rgbBuf = append(m.rgbBuf, rgbArr, rgbArr, rgbArr, rgbArr)
 		m.colBuf = append(m.colBuf, col, col, col, col)
+	} else if m.colored {
+		// meshNonCubeBlocks multiplies the block's color into these after the shape is emitted.
+		m.colBuf = append(m.colBuf, math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1})
 	}
 
 	bucket := m.getMatBucket(matID)

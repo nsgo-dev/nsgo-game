@@ -104,9 +104,7 @@ type ChunkMesh struct {
 	// BlockLightRGB holds per-vertex 12-bit colored RGB block light (each
 	// channel in [0, 15]) when MeshOptions.Lighting is true; nil otherwise.
 	BlockLightRGB [][3]uint8
-	// Colors holds per-vertex linear RGBA shading colors combining sky light,
-	// block light, RGB block light, and AO when MeshOptions.Lighting is true;
-	// nil otherwise.
+	// Colors holds per-vertex linear RGBA shading colors combining sky light, block light, RGB block light, and AO when MeshOptions.Lighting is true, and nil otherwise unless a registered block sets BlockDef.Color: then every vertex holds its lighting and AO shading (or its AO alone, or white) multiplied by its block's color.
 	Colors []math3d.Vec4
 	// LODLevel is the effective LOD level (0..3) used to generate this mesh.
 	LODLevel uint8
@@ -122,10 +120,7 @@ func (cm ChunkMesh) Empty() bool {
 // VertexColors returns per-vertex linear RGBA shading colors for Mesh, such as
 // the Colors of a render3d.ColoredMesh uploaded with render3d.UploadColoredMesh.
 //
-// When [ChunkMesh.Colors] is populated (from MeshOptions.Lighting), it is
-// returned directly. Otherwise, if [ChunkMesh.AO] is populated, grayscale
-// linear AO colors are generated; if neither is populated, it returns nil
-// (which render3d uploads as linear white).
+// When [ChunkMesh.Colors] is populated (from MeshOptions.Lighting or a block's BlockDef.Color), it is returned directly. Otherwise, if [ChunkMesh.AO] is populated, grayscale linear AO colors are generated; if neither is populated, it returns nil (which render3d uploads as linear white).
 func (cm ChunkMesh) VertexColors() []math3d.Vec4 {
 	if len(cm.Colors) > 0 {
 		return cm.Colors
@@ -188,6 +183,9 @@ type Mesher struct {
 	blkBuf  []uint8
 	rgbBuf  [][3]uint8
 	colBuf  []math3d.Vec4
+
+	// colored reports that the chunk being meshed belongs to a world whose registry has a block with a Color, so every emitted vertex gets a color in colBuf even without Lighting; worlds without block colors mesh exactly as before.
+	colored bool
 }
 
 // NewMesher returns a reusable Mesher.
@@ -295,6 +293,7 @@ func (m *Mesher) MeshChunk(w *World, cc ChunkCoord, opts MeshOptions) ChunkMesh 
 	m.blkBuf = m.blkBuf[:0]
 	m.rgbBuf = m.rgbBuf[:0]
 	m.colBuf = m.colBuf[:0]
+	m.colored = w.registry != nil && w.registry.anyColor
 
 	emitSkirts := effLOD > 0 && !opts.DisableSkirts
 	skirtDepth := opts.SkirtDepth
@@ -339,6 +338,8 @@ func (m *Mesher) MeshChunk(w *World, cc ChunkCoord, opts MeshOptions) ChunkMesh 
 		copy(blockLights, m.blkBuf)
 		blockLightRGB = make([][3]uint8, len(m.rgbBuf))
 		copy(blockLightRGB, m.rgbBuf)
+	}
+	if len(m.colBuf) > 0 {
 		colors = make([]math3d.Vec4, len(m.colBuf))
 		copy(colors, m.colBuf)
 	}
@@ -1203,13 +1204,25 @@ func (m *Mesher) meshFaceDir(
 					c1 := CombineLightColorRGB(s1, b1, rgb1, aoScale1, style)
 					c2 := CombineLightColorRGB(s2, b2, rgb2, aoScale2, style)
 					c3 := CombineLightColorRGB(s3, b3, rgb3, aoScale3, style)
-					m.colBuf = append(m.colBuf, c0, c1, c2, c3)
 					// Flip diagonal across the brighter lighting/AO pair when smooth shading varies.
 					lum02 := (c0.X + c0.Y + c0.Z) + (c2.X + c2.Y + c2.Z)
 					lum13 := (c1.X + c1.Y + c1.Z) + (c3.X + c3.Y + c3.Z)
 					if lum02 != lum13 {
 						flipDiag = lum02 < lum13
 					}
+					if m.colored {
+						bc := reg.Color(BlockID(cell & 0xFFFF))
+						c0, c1, c2, c3 = tintVertex(c0, bc), tintVertex(c1, bc), tintVertex(c2, bc), tintVertex(c3, bc)
+					}
+					m.colBuf = append(m.colBuf, c0, c1, c2, c3)
+				} else if m.colored {
+					bc := reg.Color(BlockID(cell & 0xFFFF))
+					m.colBuf = append(m.colBuf,
+						math3d.Vec4{X: bc.X * aoScale0, Y: bc.Y * aoScale0, Z: bc.Z * aoScale0, W: 1},
+						math3d.Vec4{X: bc.X * aoScale1, Y: bc.Y * aoScale1, Z: bc.Z * aoScale1, W: 1},
+						math3d.Vec4{X: bc.X * aoScale2, Y: bc.Y * aoScale2, Z: bc.Z * aoScale2, W: 1},
+						math3d.Vec4{X: bc.X * aoScale3, Y: bc.Y * aoScale3, Z: bc.Z * aoScale3, W: 1},
+					)
 				}
 
 				blockID := BlockID(cell & 0xFFFF)
@@ -1253,6 +1266,11 @@ func (m *Mesher) meshFaceDir(
 			}
 		}
 	}
+}
+
+// tintVertex multiplies the RGB of the vertex color c by the linear block color bc.
+func tintVertex(c math3d.Vec4, bc math3d.Vec3) math3d.Vec4 {
+	return math3d.Vec4{X: c.X * bc.X, Y: c.Y * bc.Y, Z: c.Z * bc.Z, W: c.W}
 }
 
 func smoothVertexRGB(opaque []bool, paddedRGB []uint16, nbIdx, sU, sV int, selfRGB uint16) uint16 {
