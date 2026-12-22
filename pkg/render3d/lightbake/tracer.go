@@ -956,6 +956,8 @@ type rayTracer struct {
 	hasRandomWalkSubsurface bool
 	// meshBounds stores per-mesh world-space AABBs when hasRandomWalkSubsurface is true, used to detect walks escaping open/non-closed meshes.
 	meshBounds []math3d.AABB
+	// pixelFilter draws RenderCamera's primary ray offsets, nil for the default one-pixel box.
+	pixelFilter *pixelFilterSampler
 }
 
 const (
