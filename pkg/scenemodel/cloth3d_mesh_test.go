@@ -31,7 +31,7 @@ const (
 // skirtMaxDistance is the _MAX_DISTANCE of each ring of the skirt, from the waist (ring 0, fully skinned) to the hem.
 var skirtMaxDistance = [skirtRings]float32{0, 0.1, 0.2, 0.3}
 
-// skirtGLTF returns a .gltf model of a joint "Hips" at the origin and a node "Skirt" skinned fully to it: an open tube of skirtRings rings of skirtSegments quads around Y, from the waist at y=1 down to the hem at y=0.4, with a UV seam that repeats the first column's positions, outward normals, a per-ring _MAX_DISTANCE, a constant _BACKSTOP and COLOR_0 whose red channel is the ring's max distance over 0.3. A rigid node "Pair" draws two one-triangle primitives.
+// skirtGLTF returns a .gltf model of a joint "Hips" at the origin and a node "Skirt" skinned fully to it: an open tube of skirtRings rings of skirtSegments quads around Y, from the waist at y=1 down to the hem at y=0.4, with a UV seam that repeats the first column's positions, outward normals, a per-ring _MAX_DISTANCE, a constant _BACKSTOP and COLOR_0 whose red channel is the ring's max distance over 0.3, drawn with glTF material 0. A rigid node "Pair" draws two one-triangle primitives.
 func skirtGLTF(t *testing.T) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -103,7 +103,8 @@ func skirtGLTF(t *testing.T) []byte {
 			"_MAX_DISTANCE": add(floats(maxDist...), 5126, n, "SCALAR"),
 			"_BACKSTOP":     add(floats(backstop...), 5126, n, "SCALAR"),
 		},
-		"indices": add(indices(tris...), 5123, len(tris), "SCALAR"),
+		"indices":  add(indices(tris...), 5123, len(tris), "SCALAR"),
+		"material": 0,
 	}
 	tri := func(x float32) map[string]any {
 		p := floats(x, 0, 0, x+1, 0, 0, x, 1, 0)
@@ -121,6 +122,7 @@ func skirtGLTF(t *testing.T) []byte {
 		"buffers":     []any{map[string]any{"byteLength": buf.Len(), "uri": "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())}},
 		"bufferViews": views,
 		"accessors":   accessors,
+		"materials":   []any{map[string]any{"name": "Skirt", "pbrMetallicRoughness": map[string]any{"metallicFactor": 0}}},
 		"meshes": []any{
 			map[string]any{"name": "Skirt", "primitives": []any{skirt}},
 			map[string]any{"name": "Pair", "primitives": pair},
@@ -388,5 +390,49 @@ func TestCloth3DSkirtRenders(t *testing.T) {
 	}
 	if bytes.Equal(rest.Pix, walked.Pix) {
 		t.Fatal("the skirt drew the same after walking")
+	}
+}
+
+// TestCloth3DMeshFirstStepStartsFromBuildPose checks that the first step moves a mesh cloth's anchors from the pose it was built in: a waist vertex pinned to hips that moved 0.5 m before the first step starts its last substep seven eighths of the way there instead of on the new pose.
+func TestCloth3DMeshFirstStepStartsFromBuildPose(t *testing.T) {
+	built, err := buildSkirtScene(t, skirtCloth, "")
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cloth := built.Cloths["skirt"]
+	sw := cloth.SoftWorld
+	if sw.Substeps != 8 {
+		t.Fatalf("Substeps = %d, want the default 8", sw.Substeps)
+	}
+	hips := built.Node("hero/Hips")
+	tr := math3d.TransformIdentity()
+	tr.Pos = math3d.Vec3{X: 0.5}
+	hips.SetLocal(tr)
+	built.SimulateTo(16666667)
+	if cloth.Steps() != 1 {
+		t.Fatalf("Steps = %d, want 1", cloth.Steps())
+	}
+	waist := sw.Particles[cloth.Particles[0]]
+	rest, _ := skirtAnchor(math3d.Mat4Identity(), 0, 0)
+	if got := waist.Pos.X - rest.X; math.Abs(float64(got)-0.5) > 1e-5 {
+		t.Fatalf("waist vertex moved %v along X, want onto the hips 0.5 m away", got)
+	}
+	if got := waist.PrevPos.X - rest.X; math.Abs(float64(got)-0.5*7/8) > 1e-5 {
+		t.Fatalf("waist vertex started its last substep %v along X, want 7/8 of the way from the build pose", got)
+	}
+}
+
+// TestCloth3DMeshKeepsGLTFMaterialPointers checks that a mesh cloth keeping its glTF material is still reached by the model's material animation pointers.
+func TestCloth3DMeshKeepsGLTFMaterialPointers(t *testing.T) {
+	red := []gltf.PointerSample{{Pointer: "/materials/0/pbrMetallicRoughness/baseColorFactor", Values: []float32{1, 0, 0, 1}}}
+	built, err := buildSkirtScene(t, skirtCloth, "")
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if n := built.ApplyPointers("hero", red); n != 1 {
+		t.Fatalf("ApplyPointers applied %d samples, want 1", n)
+	}
+	if got := built.Cloths["skirt"].Drawable.Parts[0].Material.BaseColor; got != (math3d.Vec4{X: 1, W: 1}) {
+		t.Fatalf("skirt cloth base color = %+v, want the animated red", got)
 	}
 }

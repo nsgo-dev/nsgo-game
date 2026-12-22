@@ -213,7 +213,7 @@ func batchLayoutDesc(label string) gpu.BindGroupLayoutDesc {
 // otherwise NewGPUSoftSim falls back cleanly to CPU simulation.
 // Both GPU and CPU fallback paths solve particles, Distances, Bendings, and
 // analytic SphereColliders/PlaneColliders; Volumes, Pressures, ShapeMatchings,
-// tearing (DistanceConstraint.BreakStretch and MaxForce), and SoftWorld.World
+// tearing (DistanceConstraint.BreakStretch and MaxForce), Anchors, and SoftWorld.World
 // rigid-body collisions/attachments are omitted on both paths for consistent
 // behavior. Constraints already Broken in sw stay inactive on both paths.
 func NewGPUSoftSim(cx *core.Scope, dev *gpu.Device, sw *physics3d.SoftWorld, opts Options) (*GPUSoftSim, error) {

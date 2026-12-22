@@ -72,3 +72,55 @@ func TestAnchorMaxDistanceAndBackstop(t *testing.T) {
 		t.Fatalf("backed particle at y=%v, want it resting on its backstop at %v", y, -backstop)
 	}
 }
+
+// TestAnchorsWorkersMatchSequential checks that a cloth hanging from moving anchors, its top row pinned to them and the rest held by max distances and backstops, reaches bit-identical particles with one and with several graph-colored workers, and that the anchor limits hold in both.
+func TestAnchorsWorkersMatchSequential(t *testing.T) {
+	const cols, rows = 10, 10
+	run := func(workers int) *physics3d.SoftWorld {
+		sw := physics3d.NewSoftWorld()
+		sw.Workers = workers
+		grid := sw.AddCloth(physics3d.ClothConfig{
+			Origin:            physics3d.Vec3{X: -0.5, Y: 1, Z: -0.5},
+			Width:             1,
+			Height:            1,
+			Cols:              cols,
+			Rows:              rows,
+			TotalMass:         0.5,
+			StretchCompliance: 1e-6,
+			BendCompliance:    1,
+		})
+		var rest []physics3d.Vec3
+		for row := 0; row <= rows; row++ {
+			for col := 0; col <= cols; col++ {
+				i := grid.Index(col, row)
+				if row == 0 {
+					sw.PinParticle(i)
+				}
+				a := sw.AddAnchor(i, sw.Particles[i].Pos, physics3d.Vec3{Y: 1}, 0.02*float32(row))
+				sw.Anchors[a].Backstop = true
+				sw.Anchors[a].BackstopDistance = 0.01
+				rest = append(rest, sw.Particles[i].Pos)
+			}
+		}
+		for s := range 60 {
+			shift := physics3d.Vec3{X: 0.01 * float32(s+1), Y: 0.05 * float32(math.Sin(float64(s)/6))}
+			for k := range sw.Anchors {
+				sw.Anchors[k].Anchor = rest[k].Add(shift)
+			}
+			sw.Step(time.Second / 60)
+			for k, a := range sw.Anchors {
+				p := sw.Particles[a.Particle].Pos
+				if d := p.Dist(a.Anchor); d > a.MaxDistance+1e-5 {
+					t.Fatalf("workers %d step %d: anchor %d particle %v from its anchor, past max distance %v", workers, s, k, d, a.MaxDistance)
+				}
+				if back := p.Y - a.Anchor.Y; back < -a.BackstopDistance-1e-5 {
+					t.Fatalf("workers %d step %d: anchor %d particle %v behind its anchor, past backstop %v", workers, s, k, -back, a.BackstopDistance)
+				}
+			}
+		}
+		return sw
+	}
+	if a, b := run(1).Checksum(), run(4).Checksum(); a != b {
+		t.Fatalf("Checksum with 1 worker = %#x, with 4 workers = %#x, want identical", a, b)
+	}
+}
