@@ -440,6 +440,35 @@ func TestDecompressGLBRejectsMalformed(t *testing.T) {
 	}
 }
 
+// TestDecompressGLBRejectsEmptyBIN covers inputs whose BIN chunk would be left empty: a GLB omits an empty BIN chunk, so the URI-less buffer 0 would have no bytes and the output would not load.
+func TestDecompressGLBRejectsEmptyBIN(t *testing.T) {
+	// Only zero-vertex streams, so the cut BIN chunk and every decoded view are empty.
+	streamsOnly, err := glb.Encode([]byte(`{"asset":{"version":"2.0"},"extensionsUsed":["EXT_meshopt_compression"],"buffers":[{"byteLength":33},{"byteLength":0,"extensions":{"EXT_meshopt_compression":{"fallback":true}}}],"bufferViews":[{"buffer":1,"byteLength":0,"extensions":{"EXT_meshopt_compression":{"buffer":0,"byteLength":33,"byteStride":4,"count":0,"mode":"ATTRIBUTES"}}}]}`), append([]byte{0xa0}, make([]byte, 32)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An empty BIN chunk that glb.Encode cannot write, framed by hand.
+	js := []byte(`{"asset":{"version":"2.0"},"extensionsUsed":["EXT_meshopt_compression"],"buffers":[{"byteLength":0}]}`)
+	js = append(js, bytes.Repeat([]byte{' '}, (4-len(js)%4)%4)...)
+	emptyBIN := binary.LittleEndian.AppendUint32(nil, 0x46546C67)
+	emptyBIN = binary.LittleEndian.AppendUint32(emptyBIN, 2)
+	emptyBIN = binary.LittleEndian.AppendUint32(emptyBIN, uint32(12+8+len(js)+8))
+	emptyBIN = binary.LittleEndian.AppendUint32(emptyBIN, uint32(len(js)))
+	emptyBIN = binary.LittleEndian.AppendUint32(emptyBIN, 0x4E4F534A)
+	emptyBIN = append(emptyBIN, js...)
+	emptyBIN = binary.LittleEndian.AppendUint32(emptyBIN, 0)
+	emptyBIN = binary.LittleEndian.AppendUint32(emptyBIN, 0x004E4942)
+
+	for name, data := range map[string][]byte{"streams only": streamsOnly, "empty BIN chunk": emptyBIN} {
+		if _, err := gltf.Load(data, nil); err != nil {
+			t.Fatalf("%s: input does not load: %v", name, err)
+		}
+		if _, err := gltf.DecompressGLB(data); err == nil || !strings.Contains(err.Error(), "BIN chunk") {
+			t.Errorf("%s: got %v, want an error naming the BIN chunk", name, err)
+		}
+	}
+}
+
 func FuzzDecompressGLB(f *testing.F) {
 	src, _ := meshoptFixtureGLB(f)
 	f.Add(src)

@@ -14,7 +14,7 @@ import (
 
 // DecompressGLB returns a binary glTF 2.0 (.glb) document data with every EXT_meshopt_compression and KHR_meshopt_compression bufferView decoded into plain bytes, the inverse of [CompressGLB] for any meshopt file whose compressed streams live in the BIN chunk or in data: URI buffers.
 //
-// A decoded bufferView that names the BIN chunk is written in place; one that names another buffer, such as gltfpack's fallback buffer, moves to the end of the BIN chunk, and a placeholder buffer 0 such as a fallback buffer with a uri becomes the BIN chunk's buffer. The runs of the BIN chunk that held only compressed streams and their padding are cut, a multiple of 4 bytes at a time so later bufferViews keep their alignment, and buffers that no bufferView reads afterwards are removed when they are fallback buffers or held compressed streams. Both extension names are dropped from bufferViews, buffers, extensionsUsed and extensionsRequired. Every other JSON value is kept byte for byte, with only the byteOffset of shifted bufferViews and the buffer index of renumbered ones rewritten; trailing GLB chunks other than BIN are not kept. data is returned unchanged when it mentions neither extension, and malformed or truncated streams return an error.
+// A decoded bufferView that names the BIN chunk is written in place; one that names another buffer, such as gltfpack's fallback buffer, moves to the end of the BIN chunk, and a placeholder buffer 0 such as a fallback buffer with a uri becomes the BIN chunk's buffer. The runs of the BIN chunk that held only compressed streams and their padding are cut, a multiple of 4 bytes at a time so later bufferViews keep their alignment, and buffers that no bufferView reads afterwards are removed when they are fallback buffers or held compressed streams. Both extension names are dropped from bufferViews, buffers, extensionsUsed and extensionsRequired. Every other JSON value is kept byte for byte, with only the byteOffset of shifted bufferViews and the buffer index of renumbered ones rewritten; trailing GLB chunks other than BIN are not kept. data is returned unchanged when it mentions neither extension, and malformed or truncated streams, or a BIN chunk that would be left empty, return an error.
 func DecompressGLB(data []byte) ([]byte, error) {
 	jsonChunk, bin, err := parseGLB(data)
 	if err != nil {
@@ -323,6 +323,10 @@ func DecompressGLB(data []byte) ([]byte, error) {
 	outBin := bin
 	if binChanged {
 		outBin = newBin
+	}
+	// A GLB omits an empty BIN chunk, which would leave the URI-less buffer 0 without bytes.
+	if binIsBuffer0 && len(outBin) == 0 {
+		return nil, errors.New("gltf: DecompressGLB: buffer 0 would be left as an empty BIN chunk, which a GLB cannot hold")
 	}
 	return glb.Encode(root.bytes(), outBin)
 }
