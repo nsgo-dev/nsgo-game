@@ -10,7 +10,7 @@ import (
 // minSphereLightSine is the smallest sine of the half-angle a sphere light is sampled with: a sphere seen smaller than this is widened to it, which no image can show, so its solid angle and density stay well inside float32's range.
 const minSphereLightSine = 1e-6
 
-// validateLights reports the first light of lights whose Radius or Spread is out of range. Bake, BakeLightProbeGrid and RenderCamera call it before tracing.
+// validateLights reports the first light of lights whose Radius or Spread is out of range. Bake, BakeLightProbeGrid, BakeTetrahedralProbes and RenderCamera call it before tracing.
 func validateLights(lights []StaticLight) error {
 	for i := range lights {
 		l := &lights[i]

@@ -496,7 +496,8 @@ func TestLightShapeValidation(t *testing.T) {
 		_, camErr := renderSceneCamera(scene, frontCamera(), CameraRenderOptions{Width: 2, Height: 2, Samples: 1})
 		_, bakeErr := Bake(scene, DefaultOptions())
 		_, probeErr := BakeLightProbeGrid(nil, scene, math3d.AABB{Max: math3d.Vec3One()}, [3]int{2, 2, 2}, DefaultOptions())
-		for name, err := range map[string]error{"RenderCamera": camErr, "Bake": bakeErr, "BakeLightProbeGrid": probeErr} {
+		_, tetraErr := BakeTetrahedralProbes(nil, scene, nil, TetraProbeBakeOptions{})
+		for name, err := range map[string]error{"RenderCamera": camErr, "Bake": bakeErr, "BakeLightProbeGrid": probeErr, "BakeTetrahedralProbes": tetraErr} {
 			if err == nil || !strings.Contains(err.Error(), "light 1 "+c.want) {
 				t.Errorf("%s with %s %v, %v: error %v, want one naming light 1 and its %s", name, c.want, c.light.Radius, c.light.Spread, err, c.want)
 			}
@@ -609,6 +610,48 @@ func TestSphereLightOnRandomWalkSubsurface(t *testing.T) {
 		t.Logf("DirectOnly %v: %.5f without a radius, %.5f with", direct, hard, soft)
 		if !(hard > 0) || math.Abs(soft/hard-1) > 0.03 {
 			t.Errorf("DirectOnly %v: radiance %.5f with a radius, %.5f without", direct, soft, hard)
+		}
+	}
+}
+
+// TestRayQueryShapedLightsMatchCPU checks that a RayQuery device, whose bake shader has no light shapes, leaves bakes of shaped lights to the CPU, and that RenderCamera, which shades on the CPU, renders them through it.
+func TestRayQueryShapedLightsMatchCPU(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+	area := StaticLight{Kind: LightArea, Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{Y: -1}, Right: math3d.Vec3{X: 1}, Width: 1, Height: 1, Color: math3d.Vec3One(), Intensity: 6, Spread: 1}
+	for name, light := range map[string]StaticLight{"sphere": pointAt(math3d.Vec3{X: -1, Y: 2}, 0.5), "area": area} {
+		scene := testRayQueryBakeScene()
+		scene.Lights = append(scene.Lights, light)
+		opts := Options{Resolution: 32, TexelsPerUnit: 2, Samples: 4, Bounces: 1, ProbeSamples: 16, Workers: 2, Denoise: DenoiseNone}
+		bake := func(o Options) ([]math3d.Vec3, []render3d.IrradianceSH) {
+			res, err := Bake(scene, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			grid, err := BakeLightProbeGrid(nil, scene, math3d.AABB{Min: math3d.Vec3{X: -1, Y: 0.5, Z: -1}, Max: math3d.Vec3{X: 1, Y: 1.5, Z: 1}}, [3]int{2, 1, 2}, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return res.Atlases[0].Irradiance, grid.Probes
+		}
+		cpuTexels, cpuProbes := bake(opts)
+		opts.GPUDevice, opts.GPUWaiter = sr.Device(), sr
+		if texels, probes := bake(opts); !slices.Equal(cpuTexels, texels) || !slices.Equal(cpuProbes, probes) {
+			t.Errorf("%s: a RayQuery device changes the bake", name)
+		}
+		cam := CameraRenderOptions{Width: 24, Height: 16, Samples: 4, Bounces: 2, Seed: 9}
+		cpu := renderShape(t, scene, frontCamera(), cam)
+		cam.GPUDevice, cam.GPUWaiter = sr.Device(), sr
+		img := renderShape(t, scene, frontCamera(), cam)
+		if img.HardwareReadbacks == 0 {
+			t.Errorf("%s: RenderCamera did not use the RayQuery device", name)
+		}
+		var total, delta float32
+		for i, c := range cpu.Pix {
+			total, delta = total+c.Len(), delta+c.Sub(img.Pix[i]).Len()
+		}
+		if !(total > 0 && delta < 0.01*total) {
+			t.Errorf("%s: RayQuery RenderCamera differs from the CPU by %v over %v", name, delta, total)
 		}
 	}
 }

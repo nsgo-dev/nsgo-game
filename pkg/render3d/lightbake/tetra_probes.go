@@ -125,6 +125,9 @@ func BakeTetrahedralProbes(bvh *BVH, scene *Scene, positions []math3d.Vec3, opts
 	if err != nil {
 		return nil, err
 	}
+	if err := validateLights(scene.Lights); err != nil {
+		return nil, err
+	}
 	if len(positions) > render3d.MaxTetrahedralProbes {
 		return nil, fmt.Errorf("lightbake: tetrahedral probe count %d exceeds maximum %d", len(positions), render3d.MaxTetrahedralProbes)
 	}
