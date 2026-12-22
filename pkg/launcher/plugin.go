@@ -1566,7 +1566,7 @@ const (
 	arcadeTemplatesNameEN        = "Arcade Template Pack"
 	arcadeTemplatesDescriptionEN = "Adds pinball (pinball2d) and brick-breaker (breakout2d) starter templates to the template catalog and the new-project wizard."
 	kilnBlenderNameEN            = "Kiln ↔ Blender Bridge"
-	kilnBlenderDescriptionEN     = "Adds shortcuts in the modeling workspace and the command palette that export Blender .blend files to glTF and run kiln check."
+	kilnBlenderDescriptionEN     = "Exports Blender .blend assets via tools/blender/export_glb.py into resources/ and runs game check."
 	perfProfilerNameEN           = "Size & Frame Rate Profiler"
 	perfProfilerDescriptionEN    = "Adds the game size budget check and a 60 fps frame-time monitor to the command palette and the status bar."
 )
@@ -1681,42 +1681,52 @@ func defaultCatalogPlugins() []CatalogPlugin {
 			ID:            "kiln-blender-sync",
 			Name:          "Kiln ↔ Blender 桥接",
 			NameEN:        kilnBlenderNameEN,
-			Description:   "在建模工作区和命令面板提供 Blender .blend 自动导出 glTF 并触发 kiln check 的快捷入口。",
+			Description:   "通过 tools/blender/export_glb.py 无头导出 Blender .blend 资产到 resources/，并自动执行 game check 校验。",
 			DescriptionEN: kilnBlenderDescriptionEN,
-			Version:       "0.8.2",
+			Version:       "1.0.0",
 			Author:        "nsgo-community",
 			Category:      "建模",
 			CategoryEN:    "Modeling",
-			Permissions:   []PluginPermission{PermProjectsRead, PermShell, PermUICommands},
+			Permissions:   []PluginPermission{PermProjectsRead, PermProjectsWrite, PermBuildsRun, PermShell, PermUICommands},
 			build: func() Plugin {
 				return Plugin{
 					ID:            "kiln-blender-sync",
 					Name:          "Kiln ↔ Blender 桥接",
 					NameEN:        kilnBlenderNameEN,
-					Description:   "在建模工作区和命令面板提供 Blender .blend 自动导出 glTF 并触发 kiln check 的快捷入口。",
+					Description:   "通过 tools/blender/export_glb.py 无头导出 Blender .blend 资产到 resources/，并自动执行 game check 校验。",
 					DescriptionEN: kilnBlenderDescriptionEN,
-					Version:       "0.8.2",
+					Version:       "1.0.0",
 					Author:        "nsgo-community",
 					API:           PluginAPIVersion,
 					Source:        PluginSourceCatalog,
-					Permissions:   []PluginPermission{PermProjectsRead, PermShell, PermUICommands},
+					Permissions:   []PluginPermission{PermProjectsRead, PermProjectsWrite, PermBuildsRun, PermShell, PermUICommands},
 					Settings: []PluginSettingField{
 						{Key: "blenderBin", Label: "Blender 可执行路径", LabelEN: "Blender executable", Description: "用于无头导出 .glb 的 Blender 命令", DescriptionEN: "Blender command used for headless .glb export", Type: SettingString, Default: "blender"},
+						{Key: "exportScript", Label: "导出脚本路径", LabelEN: "Export script path", Description: "可选：覆盖默认的 tools/blender/export_glb.py 路径", DescriptionEN: "Optional override for tools/blender/export_glb.py", Type: SettingString, Default: ""},
+						{Key: "sourceDir", Label: "源文件目录", LabelEN: "Source .blend directory", Description: "存放 .blend 源文件的相对目录（默认 art）", DescriptionEN: "Project-relative directory containing .blend sources (default art)", Type: SettingString, Default: "art"},
+						{Key: "outputDir", Label: "输出目录", LabelEN: "Output .glb directory", Description: "导出 .glb 到 resources/ 下的目标目录（默认 resources/models）", DescriptionEN: "Project-relative output directory under resources/ (default resources/models)", Type: SettingString, Default: "resources/models"},
+						{Key: "materialYAML", Label: "生成 .material.yaml", LabelEN: "Emit .material.yaml sidecars", Description: "导出时同时生成材质旁注文件", DescriptionEN: "Emit deterministic .material.yaml sidecars alongside exported GLBs", Type: SettingBool, Default: "false"},
+						{Key: "importYAML", Label: "生成 .import.yaml", LabelEN: "Emit .import.yaml sidecars", Description: "导出时同时生成导入设置旁注文件", DescriptionEN: "Emit deterministic .glb.import.yaml sidecars alongside exported GLBs", Type: SettingBool, Default: "false"},
 					},
 					Commands: []PluginCommand{
 						{
 							ID:         "kiln-blender-sync.export",
-							Title:      "Kiln：检测 Blender 并校验当前场景",
-							TitleEN:    "Kiln: Detect Blender and check the current scene",
+							Title:      "Kiln：导出 Blender .blend 资产并运行 game check",
+							TitleEN:    "Kiln: Export Blender .blend assets and run game check",
 							Subtitle:   "插件 · kiln-blender-sync",
 							SubtitleEN: "Plugin · kiln-blender-sync",
 							Run: func(l *Launcher) {
-								bin := l.PluginSetting("kiln-blender-sync", "blenderBin")
-								if bin == "" {
-									bin = "blender"
-								}
-								proj := l.SelectedProject()
-								l.RunPluginCommand("kiln-blender-sync", proj.Path, bin, []string{"--version"}, l.tr("Blender 桥接检查", "Blender bridge check"))
+								l.runKilnBlenderSync(l.SelectedProject())
+							},
+						},
+					},
+					ProjectActions: []PluginProjectAction{
+						{
+							ID:      "kiln-blender-sync.sync",
+							Label:   "同步 Blender",
+							LabelEN: "Sync Blender",
+							Run: func(l *Launcher, proj Project) {
+								l.runKilnBlenderSync(proj)
 							},
 						},
 					},
@@ -1774,4 +1784,224 @@ func defaultCatalogPlugins() []CatalogPlugin {
 			},
 		},
 	}
+}
+
+type blenderExportTarget struct {
+	blendPath string
+	outputGLB string
+	relSource string
+}
+
+// locateBlenderExportScript resolves tools/blender/export_glb.py from an explicit
+// plugin setting or by searching project, ancestor, working, and executable directories.
+func locateBlenderExportScript(projectDir, configured string) (string, error) {
+	trimmed := strings.TrimSpace(configured)
+	if trimmed != "" {
+		cand := trimmed
+		if !filepath.IsAbs(cand) && projectDir != "" {
+			cand = filepath.Join(projectDir, cand)
+		}
+		info, err := os.Stat(cand)
+		if err != nil || info.IsDir() {
+			return "", fmt.Errorf("configured exportScript %q not found", cand)
+		}
+		return filepath.Clean(cand), nil
+	}
+
+	relScript := filepath.Join("tools", "blender", "export_glb.py")
+	searchRoots := make([]string, 0, 12)
+	addAncestors := func(start string, maxLevels int) {
+		if start == "" {
+			return
+		}
+		cur := filepath.Clean(start)
+		for range maxLevels {
+			searchRoots = append(searchRoots, cur)
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+	}
+	addAncestors(projectDir, 6)
+	if wd, err := os.Getwd(); err == nil {
+		addAncestors(wd, 6)
+	}
+	if exe, err := os.Executable(); err == nil {
+		addAncestors(filepath.Dir(exe), 4)
+	}
+
+	seen := make(map[string]bool, len(searchRoots))
+	for _, root := range searchRoots {
+		if seen[root] {
+			continue
+		}
+		seen[root] = true
+		cand := filepath.Join(root, relScript)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return filepath.Clean(cand), nil
+		}
+	}
+	return "", fmt.Errorf("export script %q not found (set kiln-blender-sync exportScript or include tools/blender/export_glb.py)", filepath.ToSlash(relScript))
+}
+
+// discoverBlendExports finds .blend sources under projectDir/sourceDir (falling
+// back to top-level *.blend files in projectDir) and maps each to a deterministic
+// .glb target under projectDir/outputDir.
+func discoverBlendExports(projectDir, sourceDir, outputDir string) ([]blenderExportTarget, error) {
+	if strings.TrimSpace(projectDir) == "" {
+		return nil, errors.New("no active project directory selected")
+	}
+	if strings.TrimSpace(sourceDir) == "" {
+		sourceDir = "art"
+	}
+	if strings.TrimSpace(outputDir) == "" {
+		outputDir = filepath.Join("resources", "models")
+	}
+
+	srcRoot := filepath.Join(projectDir, filepath.FromSlash(sourceDir))
+	outRoot := filepath.Join(projectDir, filepath.FromSlash(outputDir))
+	var targets []blenderExportTarget
+
+	if info, err := os.Stat(srcRoot); err == nil && info.IsDir() {
+		_ = filepath.WalkDir(srcRoot, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			name := d.Name()
+			if d.IsDir() {
+				if path != srcRoot && (strings.HasPrefix(name, ".") || strings.EqualFold(name, "resources")) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.EqualFold(filepath.Ext(name), ".blend") {
+				return nil
+			}
+			rel, relErr := filepath.Rel(srcRoot, path)
+			if relErr != nil {
+				return nil
+			}
+			glbRel := strings.TrimSuffix(rel, filepath.Ext(rel)) + ".glb"
+			projRel, _ := filepath.Rel(projectDir, path)
+			targets = append(targets, blenderExportTarget{
+				blendPath: filepath.Clean(path),
+				outputGLB: filepath.Clean(filepath.Join(outRoot, glbRel)),
+				relSource: filepath.ToSlash(projRel),
+			})
+			return nil
+		})
+	}
+
+	if len(targets) == 0 {
+		entries, err := os.ReadDir(projectDir)
+		if err == nil {
+			for _, ent := range entries {
+				if ent.IsDir() || !strings.EqualFold(filepath.Ext(ent.Name()), ".blend") {
+					continue
+				}
+				full := filepath.Join(projectDir, ent.Name())
+				stem := strings.TrimSuffix(ent.Name(), filepath.Ext(ent.Name()))
+				targets = append(targets, blenderExportTarget{
+					blendPath: filepath.Clean(full),
+					outputGLB: filepath.Clean(filepath.Join(outRoot, stem+".glb")),
+					relSource: ent.Name(),
+				})
+			}
+		}
+	}
+
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("no .blend files found under %q or project root", sourceDir)
+	}
+	slices.SortFunc(targets, func(a, b blenderExportTarget) int {
+		return strings.Compare(a.relSource, b.relSource)
+	})
+	return targets, nil
+}
+
+// runKilnBlenderSync exports the project's .blend files via
+// `blender --background <file.blend> --python <export_glb.py> -- --output <out.glb> ...`
+// and runs `game check` afterward.
+func (l *Launcher) runKilnBlenderSync(proj Project) {
+	const pluginID = "kiln-blender-sync"
+	label := l.tr("Blender 资产同步", "Blender asset sync")
+
+	bin := strings.TrimSpace(l.PluginSetting(pluginID, "blenderBin"))
+	if bin == "" {
+		bin = "blender"
+	}
+	scriptSetting := l.PluginSetting(pluginID, "exportScript")
+	sourceDir := l.PluginSetting(pluginID, "sourceDir")
+	outputDir := l.PluginSetting(pluginID, "outputDir")
+	emitMaterialYAML := strings.EqualFold(strings.TrimSpace(l.PluginSetting(pluginID, "materialYAML")), "true")
+	emitImportYAML := strings.EqualFold(strings.TrimSpace(l.PluginSetting(pluginID, "importYAML")), "true")
+
+	l.mu.Lock()
+	runCmd := l.hooks.RunCommand
+	runGame := l.hooks.RunGameTool
+	l.showLog = true
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+
+	l.runAsync(func() {
+		scriptPath, err := locateBlenderExportScript(proj.Path, scriptSetting)
+		if err != nil {
+			l.AppendLog(LogError, fmt.Sprintf("[%s] %v", pluginID, err))
+			l.Flash(fmt.Sprintf(l.tr("%s 失败：%v", "%s failed: %v"), label, err))
+			return
+		}
+		targets, err := discoverBlendExports(proj.Path, sourceDir, outputDir)
+		if err != nil {
+			l.AppendLog(LogError, fmt.Sprintf("[%s] %v", pluginID, err))
+			l.Flash(fmt.Sprintf(l.tr("%s 失败：%v", "%s failed: %v"), label, err))
+			return
+		}
+		if runCmd == nil {
+			l.AppendLog(LogError, fmt.Sprintf("[%s] blender execution unavailable on this platform", pluginID))
+			l.Flash(label + l.tr("：当前平台不支持执行 Blender 命令", ": blender execution unavailable"))
+			return
+		}
+		if runGame == nil {
+			l.AppendLog(LogError, fmt.Sprintf("[%s] game CLI unavailable on this platform", pluginID))
+			l.Flash(label + l.tr("：当前平台不支持 game CLI", ": game CLI unavailable"))
+			return
+		}
+
+		for _, target := range targets {
+			args := []string{
+				"--background",
+				target.blendPath,
+				"--python",
+				scriptPath,
+				"--",
+				"--output",
+				target.outputGLB,
+			}
+			if emitMaterialYAML {
+				args = append(args, "--material-yaml")
+			}
+			if emitImportYAML {
+				args = append(args, "--import-yaml")
+			}
+			l.AppendLog(LogInfo, fmt.Sprintf("[%s] $ %s %s", pluginID, bin, strings.Join(args, " ")))
+			if err := runCmd(proj.Path, bin, args, l.AppendLog); err != nil {
+				l.AppendLog(LogError, fmt.Sprintf("[%s] %s export failed for %s: %v", pluginID, bin, target.relSource, err))
+				l.Flash(fmt.Sprintf(l.tr("%s 失败：%v", "%s failed: %v"), label, err))
+				return
+			}
+		}
+
+		l.AppendLog(LogInfo, fmt.Sprintf("[%s] $ game check", pluginID))
+		if err := runGame(proj.Path, []string{"check"}, l.AppendLog); err != nil {
+			l.AppendLog(LogError, fmt.Sprintf("[%s] game check failed: %v", pluginID, err))
+			l.Flash(fmt.Sprintf(l.tr("%s 失败：%v", "%s failed: %v"), label, err))
+			return
+		}
+
+		l.AppendLog(LogSuccess, fmt.Sprintf("[%s] exported %d .blend file(s) and passed game check", pluginID, len(targets)))
+		l.Flash(label + l.tr(" 完成", " succeeded"))
+	})
 }

@@ -100,23 +100,7 @@ Rigged characters and props need a few extra checks so GPU skinning and animatio
        ]
      }
      ```
-   - In Blender, add **Pose Markers** to an Action in the *Dope Sheet → Action Editor* (`M` to add a marker, `Ctrl+M` to rename it), then copy them onto `action["events"]` before exporting with **`Include → Custom Properties`** enabled:
-
-```python
-import bpy
-
-fps = bpy.context.scene.render.fps / bpy.context.scene.render.fps_base
-
-for action in bpy.data.actions:
-    if not action.pose_markers:
-        continue
-    start = action.frame_range[0]
-    events = [
-        {"time": round((m.frame - start) / fps, 6), "name": m.name}
-        for m in sorted(action.pose_markers, key=lambda item: item.frame)
-    ]
-    action["events"] = events
-```
+   - In Blender, add **Pose Markers** to an Action in the *Dope Sheet → Action Editor* (`M` to add a marker, `Ctrl+M` to rename it). The official **NSGo Bridge** add-on (`tools/blender/nsgo_bridge/`) and `tools/blender/export_glb.py` automatically convert Pose Markers into deterministic `action["events"]` arrays before exporting with **`Include → Custom Properties`** enabled (click **Sync Pose Markers → events** in the *NSGo Bridge* N-panel or run headless export).
 
 ### Compositor vignette
 
@@ -137,81 +121,46 @@ When loading an FBX directly, the importer reads `GlobalSettings` (`UpAxis`, `Fr
 
 When loading an OBJ directly, the importer preserves file normals (`vn`) when present. If an OBJ omits normals, faces sharing a non-zero smoothing group (`s <group>` or `s on`) receive area-weighted smooth vertex normals, while `s off`, `s 0`, and faces across different smoothing groups split into hard edges with flat normals. MTL import supports `Kd`, `d`/`Tr`, `Ke`, `Pr`/`Pm` (with `Ns`/`Ks` roughness fallback when `Pr` is omitted), PNG/JPEG/WebP maps (`map_Kd`, `map_Ke`, `map_d` packed into base-color alpha, `map_Bump`/`bump`/`norm` with `-bm`, and `map_Pr`/`map_Pm`), and `-s`/`-o` texture UV transforms mapped to `KHR_texture_transform`. To exchange `*gltf.Document` assets with external tools, use `gltf.ExportOBJ` (with `.mtl`), `gltf.ExportSTL` (binary or ASCII), or `gltf.ExportPLY` (ASCII or binary little/big-endian meshes and point clouds).
 
-### Headless Blender CLI conversion
+## Official Blender 4.x+ add-on and headless CLI
 
-You can batch-convert `.fbx` and `.obj` files reproducibly in CI or a local script using Blender's headless CLI (`blender --background`). Save the following helper as `tools/convert_to_glb.py`:
+The repository ships an official Blender 4.0–4.3+ add-on under [`tools/blender/nsgo_bridge/`](../../../tools/blender/nsgo_bridge/) (compatible with both Blender 4.2+ Extensions via `blender_manifest.toml` and legacy add-on installation via `bl_info`) plus the shared headless exporter [`tools/blender/export_glb.py`](../../../tools/blender/export_glb.py).
 
-```python
-import os
-import sys
-import bpy
+### Installing the Blender add-on
 
-argv = sys.argv[sys.argv.index("--") + 1 :]
-src_path, dst_path = argv[0], argv[1]
-scale_factor = float(argv[2]) if len(argv) > 2 else 1.0  # pass 0.01 for cm -> m
-
-bpy.ops.wm.read_factory_settings(use_empty=True)
-
-ext = os.path.splitext(src_path)[1].lower()
-if ext == ".fbx":
-    bpy.ops.import_scene.fbx(
-        filepath=src_path,
-        use_anim=True,
-        ignore_leaf_bones=True,
-        automatic_bone_orientation=True,
-    )
-elif ext == ".obj":
-    bpy.ops.wm.obj_import(
-        filepath=src_path,
-        forward_axis="NEGATIVE_Z",
-        up_axis="Y",
-    )
-else:
-    raise SystemExit(f"unsupported input format: {ext}")
-
-# Apply centimeter -> meter scale when source tools authored in cm (Maya, Mixamo).
-if scale_factor != 1.0:
-    bpy.ops.object.select_all(action="SELECT")
-    for obj in bpy.context.selected_objects:
-        if obj.parent is None:
-            obj.scale = tuple(s * scale_factor for s in obj.scale)
-    bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
-
-# Normalize skinning weights to 4 bone influences per vertex on any skinned mesh.
-for obj in bpy.data.objects:
-    if obj.type == "MESH" and obj.vertex_groups:
-        bpy.context.view_layer.objects.active = obj
-        bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
-        bpy.ops.object.vertex_group_limit_total(limit=4)
-        bpy.ops.object.vertex_group_normalize_all(lock_active=False)
-        bpy.ops.object.mode_set(mode="OBJECT")
-
-bpy.ops.export_scene.gltf(
-    filepath=dst_path,
-    export_format="GLB",
-    export_yup=True,
-    export_apply=True,
-    export_texcoords=True,
-    export_normals=True,
-    export_tangents=True,
-    export_skins=True,
-    export_all_influences=False,
-    export_animations=True,
-    export_force_sampling=True,
-    export_extras=True,
-    export_draco_mesh_compression_enable=False,
-)
-```
-
-Run it from the command line:
+Package a deterministic installable `.zip` with plain Python 3.11+ (no Blender install needed to package):
 
 ```sh
+python3 tools/blender/export_glb.py --package-addon dist/nsgo_bridge.zip
+```
+
+Install `dist/nsgo_bridge.zip` in Blender via *Edit → Preferences → Get Extensions → Install from Disk* (or *Add-ons → Install*) and open the **NSGo Bridge** tab in the 3D Viewport *N* sidebar:
+
+- **NSGo Export & Pre-Flight**: checks and optionally auto-fixes Metric `1.0` units, `-Y` forward / `+Z` up conventions, negative or unapplied object scales, inverted face winding, 4-bone skinning weights (`Limit Total (4)` + `Normalize All`), and Pose Marker → `action["events"]` sync before exporting a deterministic `.glb` into `resources/`, emitting optional `.material.yaml` / `.import.yaml` sidecars, and running `game check`.
+- **Colliders**: tags selected objects with `-colonly`, `-boxcolonly`, `-spherecolonly`, `-capsulecolonly`, or `-convcolonly` suffixes and structured `extras.collider` custom properties (shape, draw, trigger, tag, friction, restitution) without hand-typing JSON.
+- **LOD Chain**: renames selected meshes to `<Base>_LOD0`, `<Base>_LOD1`, … and writes `MSFT_screencoverage` thresholds on the primary node.
+- **Sockets**: creates a `Socket_<Name>` (or `<Name>-socket`) Empty parented to the active object or Pose Bone and writes `extras.socket` (`name`, `bone`, `tags`).
+
+### Headless Blender CLI and `.material.yaml` sidecar export
+
+Run [`tools/blender/export_glb.py`](../../../tools/blender/export_glb.py) in local scripts or CI to export `.blend` scenes or batch-convert `.fbx`/`.obj` sources into `resources/`:
+
+```sh
+# Export a .blend scene with pre-flight, .material.yaml/.import.yaml sidecars, and `game check`
+blender --background art/hero.blend --python tools/blender/export_glb.py -- \
+  --output resources/models/hero.glb --material-yaml --import-yaml --strict --game-check .
+
 # Convert an OBJ prop authored in meters
-blender --background --python tools/convert_to_glb.py -- art/barrel.obj resources/models/barrel.glb
+blender --background --python tools/blender/export_glb.py -- \
+  --input art/barrel.obj --output resources/models/barrel.glb
 
 # Convert a Maya / Mixamo FBX authored in centimeters (0.01x -> meters)
-blender --background --python tools/convert_to_glb.py -- art/character.fbx resources/models/character.glb 0.01
+blender --background --python tools/blender/export_glb.py -- \
+  --input art/character.fbx --scale 0.01 --output resources/models/character.glb
 ```
+
+When `--material-yaml` is passed, each active `Principled BSDF` material emits a deterministic version-1 `.material.yaml` sidecar matching `hotreload.ParseMaterial` (`version: 1`, `blend`, `cull`, `frontFace`, `depthWrite`, sorted `scalars`, `vec3`/`vec4`, CSS `colors`, and slash-separated relative `textures` with zero unknown fields). When `--import-yaml` is passed, a matching `.glb.import.yaml` sidecar referencing those materials is written alongside the `.glb`.
+
+In the NSGo Launcher, enable the **`kiln-blender-sync`** (*Kiln ↔ Blender Bridge*) plugin to export all `.blend` files under `art/` into `resources/models/` via `blender --background <file.blend> --python tools/blender/export_glb.py -- --output <out.glb>` and run `game check` in one action.
 
 ### Handling common source-tool quirks
 
@@ -321,6 +270,14 @@ Suffix matching is case-insensitive and strips Blender's trailing duplicate numb
 - **Use them in a scene**: a scene object with this model, a `body3d` and no `collider3d` takes its shape from the nodes, so several `-convcolonly` hulls of a convex decomposition move as one compound body ([details](physics3d.md#authoring-in-scene-files)).
 - **Per-bone hitboxes**: collider nodes parented under a skin joint, such as a `<bone>-capsulecolonly` capsule per limb, stay out of that body. `scenemodel.BuildPhysics` makes one kinematic trigger body per such joint that follows the joint's animated world transform on every `Step` (or `SyncHitboxes`), listed in `Physics.Hitboxes` and tagged with the node path `<objectID>/<bone>`, so ray casts report the limb where it is drawn rather than in the bind pose. Being triggers, hitboxes never push the character's own body.
 - **Inspect or build physics colliders**: call `doc.ColliderNodes()` / `gltf.ParseNodeCollider(node)` for raw metadata, or pass `doc` directly to [`physics3dgltf.AddColliders`](physics3d.md#gltf-gridmap-and-heightmap-colliders).
+
+## Attachment sockets (`Socket_*`, `-socket`, and `extras.socket`)
+
+Author weapon mounts, muzzle points, VFX emitters, and camera anchors directly in Blender as Empty nodes using either naming conventions (`Socket_<Name>` prefix or `<Name>-socket` suffix, case-insensitive and tolerant of `.001` numbering) or an explicit `extras.socket` custom property (`true`, `"<Name>"`, or `{"name": "...", "bone": "...", "tags": ["weapon", "right_hand"], "offset": [x,y,z], "rotation": [x,y,z,w], "scale": [x,y,z]}`).
+
+- **glTF inspection (`pkg/gltf`)**: call `doc.SocketNodes()` (deterministically ordered by node index) and `doc.IsSocketNode(nodeIndex)` to retrieve `gltf.NodeSocket` metadata (normalized `Name`, `ParentNode`, `BoneName`, `BoneIndex`, `SkinIndex`, sorted `Tags`, `LocalMatrix`, and bind-pose `WorldMatrix`).
+- **Excluded from visual draws**: like `-colonly` colliders, `node.IsDrawable()` returns `false` for socket nodes, and `scenemodel.Build` excludes both socket nodes and any debug helper meshes parented under them from `Built.Drawables`.
+- **Live animated transforms (`pkg/scenemodel`)**: `scenemodel.Build` populates `Built.Sockets`. Query sockets via `built.Socket(name)` (normalized name or `"<objectID>/<name>"`), `built.SocketsByTag(tag)`, and `built.SocketWorldTransform(name, modelWorld)` to obtain the live animated world matrix (`modelWorld * animatedParentWorld * socketLocal`) for root, rigid node-parented, and skinned bone-parented sockets after posing with `anim3d.Player` or `Skin.ApplyPose`.
 
 ## Round-trip sample models
 

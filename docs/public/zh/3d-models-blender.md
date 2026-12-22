@@ -100,23 +100,7 @@ Blender 默认使用右手 **Z-up** 视口（`+X` 向右、`+Y` 朝屏幕内、`
        ]
      }
      ```
-   - 在 Blender 的 *Dope Sheet → Action Editor* 中为 Action 添加 **Pose Markers**（按 `M` 添加，按 `Ctrl+M` 重命名），导出前运行下面的脚本将它们写入 `action["events"]`，并在导出器中勾选 **`Include → Custom Properties`**：
-
-```python
-import bpy
-
-fps = bpy.context.scene.render.fps / bpy.context.scene.render.fps_base
-
-for action in bpy.data.actions:
-    if not action.pose_markers:
-        continue
-    start = action.frame_range[0]
-    events = [
-        {"time": round((m.frame - start) / fps, 6), "name": m.name}
-        for m in sorted(action.pose_markers, key=lambda item: item.frame)
-    ]
-    action["events"] = events
-```
+   - 在 Blender 的 *Dope Sheet → Action Editor* 中为 Action 添加 **Pose Markers**（按 `M` 添加，按 `Ctrl+M` 重命名）。官方 **NSGo Bridge** 插件（`tools/blender/nsgo_bridge/`）与无头脚本 `tools/blender/export_glb.py` 会在开启 **`Include → Custom Properties`** 导出前自动将 Pose Markers 转为确定性的 `action["events"]` 数组（在 *NSGo Bridge* 侧边栏点击 **Sync Pose Markers → events**，或直接运行无头导出）。
 
 ### 合成器暗角
 
@@ -137,81 +121,46 @@ Blender 合成器中由 Ellipse Mask、Blur 和 Mix 组成的暗角，可以映�
 
 直接加载 OBJ 时，导入器会保留文件中已有的法线（`vn`）。如果 OBJ 省略了法线，处于同一非零平滑组（`s <group>` 或 `s on`）的面会按面积加权生成平滑顶点法线，而 `s off`、`s 0` 以及不同平滑组边界处的面会拆分为带平面法线的硬边。MTL 导入支持 `Kd`、`d`/`Tr`、`Ke`、`Pr`/`Pm`（省略 `Pr` 时自动回退到 `Ns`/`Ks` 计算粗糙度）、PNG/JPEG/WebP 贴图（`map_Kd`、`map_Ke`、与基础色 Alpha 合并的 `map_d`、带 `-bm` 的 `map_Bump`/`bump`/`norm` 以及 `map_Pr`/`map_Pm`），以及映射到 `KHR_texture_transform` 的 `-s`/`-o` UV 变换选项。需要与外部工具交换 `*gltf.Document` 资产时，可使用 `gltf.ExportOBJ`（附带 `.mtl`）、`gltf.ExportSTL`（二进制或 ASCII）或 `gltf.ExportPLY`（ASCII 或二进制小端/大端网格与点云）。
 
-### 无头 Blender CLI 批量转换
+## 官方 Blender 4.x+ 插件与无头 CLI
 
-利用 Blender 的无头模式（`blender --background`）可以在本地或 CI 中稳定复现 `.fbx`/`.obj` → `.glb` 转换。将以下脚本保存为 `tools/convert_to_glb.py`：
+仓库在 [`tools/blender/nsgo_bridge/`](../../../tools/blender/nsgo_bridge/) 提供了官方 Blender 4.0–4.3+ 插件（同时包含适配 Blender 4.2+ Extensions 的 `blender_manifest.toml` 与传统插件 `bl_info`），并配套共享无头导出脚本 [`tools/blender/export_glb.py`](../../../tools/blender/export_glb.py)。
 
-```python
-import os
-import sys
-import bpy
+### 安装 Blender 插件
 
-argv = sys.argv[sys.argv.index("--") + 1 :]
-src_path, dst_path = argv[0], argv[1]
-scale_factor = float(argv[2]) if len(argv) > 2 else 1.0  # 厘米转米请传 0.01
-
-bpy.ops.wm.read_factory_settings(use_empty=True)
-
-ext = os.path.splitext(src_path)[1].lower()
-if ext == ".fbx":
-    bpy.ops.import_scene.fbx(
-        filepath=src_path,
-        use_anim=True,
-        ignore_leaf_bones=True,
-        automatic_bone_orientation=True,
-    )
-elif ext == ".obj":
-    bpy.ops.wm.obj_import(
-        filepath=src_path,
-        forward_axis="NEGATIVE_Z",
-        up_axis="Y",
-    )
-else:
-    raise SystemExit(f"unsupported input format: {ext}")
-
-# 源工具使用厘米单位（Maya、Mixamo 等）时缩放到米并应用变换。
-if scale_factor != 1.0:
-    bpy.ops.object.select_all(action="SELECT")
-    for obj in bpy.context.selected_objects:
-        if obj.parent is None:
-            obj.scale = tuple(s * scale_factor for s in obj.scale)
-    bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
-
-# 对所有蒙皮网格统一限制 4 骨骼权重并归一化。
-for obj in bpy.data.objects:
-    if obj.type == "MESH" and obj.vertex_groups:
-        bpy.context.view_layer.objects.active = obj
-        bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
-        bpy.ops.object.vertex_group_limit_total(limit=4)
-        bpy.ops.object.vertex_group_normalize_all(lock_active=False)
-        bpy.ops.object.mode_set(mode="OBJECT")
-
-bpy.ops.export_scene.gltf(
-    filepath=dst_path,
-    export_format="GLB",
-    export_yup=True,
-    export_apply=True,
-    export_texcoords=True,
-    export_normals=True,
-    export_tangents=True,
-    export_skins=True,
-    export_all_influences=False,
-    export_animations=True,
-    export_force_sampling=True,
-    export_extras=True,
-    export_draco_mesh_compression_enable=False,
-)
-```
-
-在命令行中运行：
+使用系统 Python 3.11+ 即可打包确定性的可安装 `.zip`（打包本身不依赖 Blender）：
 
 ```sh
+python3 tools/blender/export_glb.py --package-addon dist/nsgo_bridge.zip
+```
+
+在 Blender 中通过 *Edit → Preferences → Get Extensions → Install from Disk*（或 *Add-ons → Install*）安装 `dist/nsgo_bridge.zip`，然后在 3D 视口右侧 *N* 面板打开 **NSGo Bridge** 标签页：
+
+- **NSGo Export & Pre-Flight**：导出前自动检查并按需修复公制 `1.0` 单位、`-Y` 向前 / `+Z` 向上约定、负缩放与未应用缩放、反转面朝向、4 骨骼权重上限（`Limit Total (4)` + `Normalize All`）以及 Pose Markers → `action["events"]` 同步，随后将确定性 `.glb` 导出到 `resources/`，按需生成 `.material.yaml` / `.import.yaml` 旁注文件，并可一键执行 `game check`。
+- **Colliders**：无需手写 JSON，一键为选中对象添加 `-colonly`、`-boxcolonly`、`-spherecolonly`、`-capsulecolonly` 或 `-convcolonly` 后缀及结构化的 `extras.collider` 自定义属性（形状、是否绘制、触发器、标签、摩擦与弹性）。
+- **LOD Chain**：按精度顺序将选中网格重命名为 `<Base>_LOD0`、`<Base>_LOD1`、…，并在主节点写入 `MSFT_screencoverage` 阈值。
+- **Sockets**：在当前游标或激活骨骼处创建 `Socket_<Name>`（或 `<Name>-socket`）空物体，自动绑定父对象或 Pose Bone，并写入 `extras.socket`（`name`、`bone`、`tags`）。
+
+### 无头 Blender CLI 与 `.material.yaml` 旁注导出
+
+在本地脚本或 CI 中运行 [`tools/blender/export_glb.py`](../../../tools/blender/export_glb.py)，可导出 `.blend` 场景或批量转换 `.fbx`/`.obj` 源文件到 `resources/`：
+
+```sh
+# 导出 .blend 场景，执行预检、生成 .material.yaml/.import.yaml 旁注并运行 game check
+blender --background art/hero.blend --python tools/blender/export_glb.py -- \
+  --output resources/models/hero.glb --material-yaml --import-yaml --strict --game-check .
+
 # 转换以米为单位制作的 OBJ 道具
-blender --background --python tools/convert_to_glb.py -- art/barrel.obj resources/models/barrel.glb
+blender --background --python tools/blender/export_glb.py -- \
+  --input art/barrel.obj --output resources/models/barrel.glb
 
 # 转换以厘米为单位的 Maya / Mixamo FBX（0.01 倍缩放到米）
-blender --background --python tools/convert_to_glb.py -- art/character.fbx resources/models/character.glb 0.01
+blender --background --python tools/blender/export_glb.py -- \
+  --input art/character.fbx --scale 0.01 --output resources/models/character.glb
 ```
+
+传入 `--material-yaml` 时，每个活跃的 `Principled BSDF` 材质都会输出严格匹配 `hotreload.ParseMaterial` 的确定性 v1 `.material.yaml` 旁注文件（包含 `version: 1`、`blend`、`cull`、`frontFace`、`depthWrite`、按键排序的 `scalars`、`vec3`/`vec4`、CSS `colors` 以及斜杠分隔的相对 `textures` 路径，且不含任何未知字段）。传入 `--import-yaml` 时，还会在 `.glb` 旁生成关联上述材质的 `.glb.import.yaml`。
+
+在 NSGo Launcher 中启用 **`kiln-blender-sync`**（*Kiln ↔ Blender 桥接*）插件，即可一键通过 `blender --background <file.blend> --python tools/blender/export_glb.py -- --output <out.glb>` 将 `art/` 下的 `.blend` 文件导出至 `resources/models/` 并自动执行 `game check`。
 
 ### 常见源工具差异处理
 
@@ -321,6 +270,14 @@ gltf.ApplyMorphWeights(prim, weights, &morphed)
 - **在场景中使用**：使用该模型、带 `body3d` 且没有 `collider3d` 的场景对象会由这些节点得到形状，因此凸分解得到的多个 `-convcolonly` 凸包作为一个复合刚体一起运动（[详见](physics3d.md#在场景文件中编写物理)）。
 - **逐骨骼命中盒**：挂在蒙皮关节下的碰撞节点（例如每段肢体一个 `<bone>-capsulecolonly` 胶囊体）不并入该刚体。`scenemodel.BuildPhysics` 为每个这样的关节建一个运动学触发器刚体，在每次 `Step`（或 `SyncHitboxes`）时跟随关节的动画世界变换，列在 `Physics.Hitboxes` 中，标签为节点路径 `<objectID>/<bone>`，因此射线检测报告的是肢体绘制所在的位置，而不是绑定姿势中的位置。命中盒是触发器，不会推动角色自身的刚体。
 - **读取元数据或创建物理碰撞体**：调用 `doc.ColliderNodes()` / `gltf.ParseNodeCollider(node)` 读取原始标注，或直接传给 [`physics3dgltf.AddColliders`](physics3d.md#gltfgridmap-与高度图碰撞体)。
+
+## 挂点空物体（`Socket_*`、`-socket` 与 `extras.socket`）
+
+在 Blender 中可直接用空物体制作武器挂点、枪口、特效发射点与相机锚点，支持命名约定（`Socket_<Name>` 前缀或 `<Name>-socket` 后缀，不区分大小写且兼容 `.001` 复制编号）以及显式 `extras.socket` 自定义属性（`true`、`"<Name>"` 或 `{"name": "...", "bone": "...", "tags": ["weapon", "right_hand"], "offset": [x,y,z], "rotation": [x,y,z,w], "scale": [x,y,z]}`）。
+
+- **glTF 节点解析（`pkg/gltf`）**：调用 `doc.SocketNodes()`（按节点索引确定性排序）与 `doc.IsSocketNode(nodeIndex)` 获取 `gltf.NodeSocket` 元数据（规范化 `Name`、`ParentNode`、`BoneName`、`BoneIndex`、`SkinIndex`、排序去重后的 `Tags`、`LocalMatrix` 以及绑定姿势 `WorldMatrix`）。
+- **排除出视觉绘制**：与 `-colonly` 碰撞体一致，挂点节点的 `node.IsDrawable()` 返回 `false`，且 `scenemodel.Build` 会将挂点节点及其子级调试辅助网格一并排除在 `Built.Drawables` 之外。
+- **实时动画变换追踪（`pkg/scenemodel`）**：`scenemodel.Build` 会填充 `Built.Sockets`。可通过 `built.Socket(name)`（支持规范名或 `"<objectID>/<name>"`）、`built.SocketsByTag(tag)` 以及 `built.SocketWorldTransform(name, modelWorld)` 查询挂点，在使用 `anim3d.Player` 或 `Skin.ApplyPose` 驱动骨架或刚体节点动画后实时获得世界变换矩阵（`modelWorld * animatedParentWorld * socketLocal`）。
 
 ## 往返校验示例模型
 

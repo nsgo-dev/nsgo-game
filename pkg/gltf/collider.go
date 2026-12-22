@@ -429,11 +429,15 @@ func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
 }
 
 // IsDrawable reports whether n should be rendered visually.
-// It returns false when n has no mesh (Mesh < 0) or when n is marked as a
+// It returns false when n has no mesh (Mesh < 0), when n is a socket node
+// (Socket_* / *-socket / extras.socket), or when n is marked as a
 // collider-only / non-drawn node via a *-colonly name suffix or extras
 // ("draw": false, "collider": {"draw": false | "only": true | "visible": false}).
 func (n Node) IsDrawable() bool {
 	if n.Mesh < 0 {
+		return false
+	}
+	if n.IsSocket() {
 		return false
 	}
 	if info, ok, err := ParseNodeCollider(n); err == nil && ok {
