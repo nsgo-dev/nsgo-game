@@ -1324,6 +1324,28 @@
       },
       "additionalProperties": false
     },
+    "CollisionIgnore3DComponent": {
+      "description": "Turns off collision and trigger detection between two 3D bodies; both still collide with every other body.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "Component schema version (1).",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 1
+        },
+        "bodyA": {
+          "description": "Object ID of the first 3D body; empty uses this object. (Object ID in the same scene (relative ID inside an instanced scene).)",
+          "type": "string"
+        },
+        "bodyB": {
+          "description": "Object ID of the second 3D body (required). (Object ID in the same scene (relative ID inside an instanced scene).)",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "ConnectionDoc": {
       "description": "ConnectionDoc connects an event that one object emits to a handler of another object, of the same object, or of the built-in \"game\" target (SceneDoc.Connections). Signals.Emit calls the handler each time the object emits the event.",
       "type": "object",
@@ -5385,6 +5407,14 @@
               "allOf": [
                 {
                   "$ref": "#/definitions/Joint3DComponent"
+                }
+              ]
+            },
+            "collisionIgnore3d": {
+              "description": "Turns off collision and trigger detection between two 3D bodies; both still collide with every other body.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/CollisionIgnore3DComponent"
                 }
               ]
             },

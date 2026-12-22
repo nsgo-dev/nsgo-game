@@ -74,28 +74,31 @@ func (ps *PhysicsScene) registerCollisionIgnore3D(bo *BuiltObject) error {
 	return nil
 }
 
-// registerSingleCollisionIgnore3D registers bo's collisionIgnore3d component during object-by-object activation (such as data layer activation). When a named body belongs to an inactive scene object not yet activated in the same pass, the pair is recorded and ignored once both bodies exist.
+// registerSingleCollisionIgnore3D registers bo's collisionIgnore3d component during incremental activation (data layer changes, Streamer cells, runtime spawns). A named body that does not exist yet, either because its object is inactive or because it arrives later (a later sibling in a staged batch, another data layer or cell), leaves the pair recorded, and reapplyCollisionIgnores3D ignores it once both bodies exist. Only a name that resolves to a live, active object without a 3D body fails.
 func (ps *PhysicsScene) registerSingleCollisionIgnore3D(bo *BuiltObject) error {
 	bodyAID, bodyBID, err := resolveCollisionIgnore3DComponent(bo.ID, bo.Doc.Components[CollisionIgnore3DComponentName])
 	if err != nil {
 		return err
 	}
-	hasA := ps.Bodies3D[bodyAID] != nil
-	hasB := ps.Bodies3D[bodyBID] != nil
-	if (hasA || ps.isInactiveSceneObject(bodyAID)) && (hasB || ps.isInactiveSceneObject(bodyBID)) && !(hasA && hasB) {
-		ps.ignores3D = append(ps.ignores3D, collisionIgnoreBinding3D{objectID: bo.ID, bodyAID: bodyAID, bodyBID: bodyBID})
-		return nil
+	if ps.Bodies3D[bodyAID] != nil && ps.Bodies3D[bodyBID] != nil {
+		return ps.registerCollisionIgnore3D(bo)
 	}
-	return ps.registerCollisionIgnore3D(bo)
+	for _, f := range []struct{ field, id string }{{"bodyA", bodyAID}, {"bodyB", bodyBID}} {
+		if ps.Bodies3D[f.id] == nil && ps.isActiveSceneObject(f.id) {
+			return &ComponentError{Object: bo.ID, Component: CollisionIgnore3DComponentName, Field: f.field, Msg: fmt.Sprintf("unknown 3D body %q", f.id)}
+		}
+	}
+	ps.ignores3D = append(ps.ignores3D, collisionIgnoreBinding3D{objectID: bo.ID, bodyAID: bodyAID, bodyBID: bodyBID})
+	return nil
 }
 
-// isInactiveSceneObject reports whether id names a live scene object that is currently inactive.
-func (ps *PhysicsScene) isInactiveSceneObject(id string) bool {
+// isActiveSceneObject reports whether id names a live scene object that is currently active.
+func (ps *PhysicsScene) isActiveSceneObject(id string) bool {
 	if ps.Scene == nil {
 		return false
 	}
 	target := ps.Scene.Objects[id]
-	return target != nil && !target.isDead() && !target.Active()
+	return target != nil && !target.isDead() && target.Active()
 }
 
 // reapplyCollisionIgnores3D ignores again every registered pair that names bodyID once both of its bodies exist, because physics3d.World.RemoveBody forgets the ignored pairs of a removed body.

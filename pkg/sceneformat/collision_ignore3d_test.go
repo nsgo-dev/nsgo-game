@@ -435,3 +435,108 @@ func TestBuildPhysics3DIgnoresCollisionPairs(t *testing.T) {
 	}
 	assertIgnoredPairs(t, built3D.World, bodyPair(built3D.Bodies["thigh_l"], built3D.Bodies["thigh_r"]))
 }
+
+func TestCollisionIgnore3DUnloadedLayerAppliesPairsNamingLaterSiblings(t *testing.T) {
+	const raw = `version: 2
+name: Unloaded rig
+dataLayers:
+  - name: rig
+    state: unloaded
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: thigh_l
+        dataLayers: [rig]
+        components:
+          body3d: { version: 1, kind: dynamic }
+          collider3d: { version: 1, shape: box }
+          collisionIgnore3d: { version: 1, bodyB: thigh_r }
+      - id: thigh_r
+        x: 0.5
+        dataLayers: [rig]
+        components:
+          body3d: { version: 1, kind: dynamic }
+          collider3d: { version: 1, shape: box }
+`
+	for _, path := range [][]sceneformat.DataLayerState{
+		{sceneformat.DataLayerActive},
+		{sceneformat.DataLayerLoaded, sceneformat.DataLayerActive},
+	} {
+		built, ps := buildPhysicsFromYAML(t, raw, nil)
+		for _, state := range path {
+			if err := built.SetDataLayer("rig", state); err != nil {
+				t.Fatalf("SetDataLayer(rig, %v): %v", state, err)
+			}
+		}
+		assertIgnoredPairs(t, ps.World3D, bodyPair(ps.Bodies3D["thigh_l"], ps.Bodies3D["thigh_r"]))
+	}
+}
+
+func TestCollisionIgnore3DPairWaitsForBodiesInAnotherUnloadedLayer(t *testing.T) {
+	const raw = `version: 2
+name: Rules before legs
+dataLayers:
+  - name: rules
+    state: unloaded
+  - name: legs
+    state: unloaded
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: legs_ignore
+        dataLayers: [rules]
+        components:
+          collisionIgnore3d: { version: 1, bodyA: thigh_l, bodyB: thigh_r }
+      - id: thigh_l
+        dataLayers: [legs]
+        components:
+          body3d: { version: 1, kind: dynamic }
+          collider3d: { version: 1, shape: box }
+      - id: thigh_r
+        x: 0.5
+        dataLayers: [legs]
+        components:
+          body3d: { version: 1, kind: dynamic }
+          collider3d: { version: 1, shape: box }
+`
+	built, ps := buildPhysicsFromYAML(t, raw, nil)
+	if err := built.SetDataLayer("rules", sceneformat.DataLayerActive); err != nil {
+		t.Fatalf("activate rules: %v", err)
+	}
+	assertIgnoredPairs(t, ps.World3D)
+	if err := built.SetDataLayer("legs", sceneformat.DataLayerActive); err != nil {
+		t.Fatalf("activate legs: %v", err)
+	}
+	assertIgnoredPairs(t, ps.World3D, bodyPair(ps.Bodies3D["thigh_l"], ps.Bodies3D["thigh_r"]))
+}
+
+func TestCollisionIgnore3DRuntimeNamingActiveNonBodyFails(t *testing.T) {
+	const raw = `version: 2
+name: Ignore names a marker
+dataLayers:
+  - name: rules
+    state: unloaded
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: marker
+      - id: thigh_l
+        components:
+          body3d: { version: 1, kind: dynamic }
+          collider3d: { version: 1, shape: box }
+      - id: bad_ignore
+        dataLayers: [rules]
+        components:
+          collisionIgnore3d: { version: 1, bodyA: thigh_l, bodyB: marker }
+`
+	built, ps := buildPhysicsFromYAML(t, raw, nil)
+	err := built.SetDataLayer("rules", sceneformat.DataLayerActive)
+	var ce *sceneformat.ComponentError
+	if !errors.As(err, &ce) || ce.Field != "bodyB" || !strings.Contains(ce.Msg, `unknown 3D body "marker"`) {
+		t.Fatalf("SetDataLayer(rules) error = %v, want unknown 3D body \"marker\" on bodyB", err)
+	}
+	assertIgnoredPairs(t, ps.World3D)
+}
