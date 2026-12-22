@@ -298,6 +298,75 @@ func TestLightGroupsMatchSoloRenders(t *testing.T) {
 	}
 }
 
+// TestLightGroupsKeepSourcesApart gives every kind of source a color channel of its own, so light recorded for the wrong source shows in a channel its group cannot have, which the sum of the groups would hide.
+func TestLightGroupsKeepSourcesApart(t *testing.T) {
+	for _, c := range passCases(t) {
+		if !slices.Contains([]string{"corner", "alpha", "mapped", "caustics", "ray flags"}, c.name) {
+			continue
+		}
+		t.Run(c.name, func(t *testing.T) {
+			s := c.scene
+			// The caustics scene has a spot light, which takes the lamp's channel so that the photons of two lights are told apart.
+			spot := slices.IndexFunc(s.Lights, func(l StaticLight) bool { return l.Kind == LightSpot })
+			o := allPasses(c)
+			groups := CameraLightGroups{{Name: "red"}, {Name: "green", Objects: []string{"lamp"}}, {Name: "blue", Environment: true}}
+			for i := range s.Lights {
+				s.Lights[i].Color = math3d.Vec3{X: 1}
+				if i == spot {
+					s.Lights[i].Color = math3d.Vec3{Y: 1}
+					groups[1].Objects = append(groups[1].Objects, s.Lights[i].object)
+				} else {
+					groups[0].Objects = append(groups[0].Objects, s.Lights[i].object)
+				}
+			}
+			for i := range s.Meshes {
+				if m := &s.Meshes[i].Material; m.Emissive != (math3d.Vec3{}) {
+					m.Emissive = math3d.Vec3{Y: 4}
+					if spot >= 0 {
+						m.Emissive = math3d.Vec3{}
+					}
+				}
+			}
+			s.Sky = Sky{Enabled: true, SolidColor: math3d.Vec3{Z: 1}, Intensity: 1}
+			o.LightGroups = &groups
+			img := renderPaths(t, s, c.cam, o)
+			assertPassesAddUp(t, img)
+			var lit math3d.Vec3
+			for i, want := range img.Pix {
+				lit = lit.Add(want)
+				for g, pure := range []math3d.Vec3{{X: want.X}, {Y: want.Y}, {Z: want.Z}} {
+					assertSum(t, groups[g].Name+" light", i, img.Passes.LightGroups[g][i], pure)
+				}
+			}
+			if !(lit.X > 1 && lit.Y > 1 && lit.Z > 1) {
+				t.Fatalf("a source gives no light: %v", lit)
+			}
+		})
+	}
+}
+
+// TestLobePassesOfHiddenEmitter lights a floor by a panel that one kind of ray does not see: the lobes that send such rays get nothing from it.
+func TestLobePassesOfHiddenEmitter(t *testing.T) {
+	for hidden, name := range map[scenemodel.RayKinds]string{scenemodel.RayGlossy: "glossy", scenemodel.RayDiffuse: "diffuse"} {
+		scene := &Scene{Meshes: []StaticMesh{
+			{Object: "floor", Mesh: cameraQuad(4), Material: Material{BaseColor: math3d.Vec3{X: 0.6, Y: 0.4, Z: 0.3}, Roughness: 0.4}},
+			{Object: "panel", Mesh: cameraQuad(0.8), World: math3d.Translate(math3d.Vec3{X: 1.2, Z: 1.5}).Mul(math3d.RotateX(math.Pi)), Material: Material{Emissive: math3d.Vec3{X: 2, Y: 2, Z: 2}}, rays: scenemodel.RayFlags{Hidden: hidden}},
+		}}
+		img := renderPaths(t, scene, floorCamera(), CameraRenderOptions{Width: 8, Height: 8, Samples: 32, DirectOnly: true, Passes: PassLight})
+		var diffuse, glossy float64
+		for i := range img.Pix {
+			diffuse += float64(luminance(lobeLight(&img.Passes.Diffuse, i)))
+			glossy += float64(luminance(lobeLight(&img.Passes.Glossy, i)))
+		}
+		if hidden == scenemodel.RayDiffuse {
+			diffuse, glossy = glossy, diffuse
+		}
+		if glossy != 0 || !(diffuse > 0) {
+			t.Errorf("hidden from %s rays: that lobe gives %v, the other %v", name, glossy, diffuse)
+		}
+	}
+}
+
 // TestLobePassesMatchBSDF lights a plane with one sun and compares its lobe passes with the lobes of render3d.EvaluatePBR.
 func TestLobePassesMatchBSDF(t *testing.T) {
 	sun := StaticLight{Kind: LightDirectional, Direction: math3d.Vec3{X: 0.5, Z: -1}.Norm(), Color: math3d.Vec3{X: 1, Y: 0.9, Z: 0.8}, Intensity: 3}
@@ -662,5 +731,41 @@ func TestTransmissionPassHoldsRefractionsAlone(t *testing.T) {
 				t.Errorf("%s, DirectOnly %v: transmitted %v, diffuse %v", name, directOnly, transmitted, diffuse)
 			}
 		}
+	}
+}
+
+// TestLobePassesInsideSolids checks the lobes of paths that start with a random walk or inside a solid: a walk under a ball adds diffuse light and leaves the glossy light of the ball without it, and what a camera inside a glass ball sees of the sky is transmitted.
+func TestLobePassesInsideSolids(t *testing.T) {
+	sky := Sky{Enabled: true, SolidColor: math3d.Vec3One(), Intensity: 1}
+	render := func(m Material, cam *scene3d.Camera, o CameraRenderOptions) (diffuse, glossy, transmitted float64) {
+		scene := &Scene{Meshes: []StaticMesh{{Object: "ball", Mesh: smoothUVSphere(1, 24, 16), Material: m}}, Sky: sky}
+		o.Width, o.Height, o.Samples, o.Passes = 8, 8, 256, PassLight
+		p := renderPaths(t, scene, cam, o).Passes
+		for i := range p.Emission {
+			diffuse += float64(luminance(lobeLight(&p.Diffuse, i))) / 64
+			glossy += float64(luminance(lobeLight(&p.Glossy, i))) / 64
+			transmitted += float64(luminance(lobeLight(&p.Transmission, i))) / 64
+		}
+		return diffuse, glossy, transmitted
+	}
+	wax := Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.6, Z: 0.5}, Roughness: 0.4, Subsurface: render3d.SubsurfaceFeature{Amount: 1, Color: [3]float32{1, 0.6, 0.4}, Radius: 0.1}}
+	hard := wax
+	hard.Subsurface = render3d.SubsurfaceFeature{}
+	for _, directOnly := range []bool{false, true} {
+		o := CameraRenderOptions{DirectOnly: directOnly, RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{}}
+		if !directOnly {
+			o.Bounces = 1
+		}
+		d, g, _ := render(wax, frontCamera(), o)
+		_, want, _ := render(hard, frontCamera(), o)
+		t.Logf("DirectOnly %v: diffuse %.4f, glossy %.4f of %.4f", directOnly, d, g, want)
+		if !(d > 0.2) || !(want > 0.01) || math.Abs(g/want-1) > 0.15 {
+			t.Errorf("DirectOnly %v: a random walk leaves diffuse light %v and glossy light %v, without it %v", directOnly, d, g, want)
+		}
+	}
+	inside := scene3d.NewPerspectiveCamera(math3d.Vec3{}, math3d.DegToRad(40), 1, 0.01, 50)
+	d, g, tr := render(Material{BaseColor: math3d.Vec3One(), Transmission: 1, IOR: 1.5}, inside, CameraRenderOptions{Bounces: 4})
+	if d != 0 || !(tr > 0.9) || !(g < 0.1) {
+		t.Errorf("from inside glass: diffuse %v, glossy %v, transmitted %v", d, g, tr)
 	}
 }
