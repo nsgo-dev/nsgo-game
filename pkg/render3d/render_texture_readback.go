@@ -39,6 +39,9 @@ func (rt *RenderTexture) resolveReadPixelsRegion(region ReadPixelsRegion) (resol
 	if rt == nil || !rt.Valid() {
 		return resolvedReadPixelsRegion{}, fmt.Errorf("%w: render texture is not valid", ErrInvalidRenderTexture)
 	}
+	if rt.depthOnly || rt.Texture() == nil {
+		return resolvedReadPixelsRegion{}, fmt.Errorf("%w: cannot read color pixels from a depth-only render texture", ErrInvalidRenderTexture)
+	}
 	if region.MipLevel >= rt.mipLevels {
 		return resolvedReadPixelsRegion{}, fmt.Errorf("%w: readback mip level %d out of range [0, %d)", ErrInvalidRenderTexture, region.MipLevel, rt.mipLevels)
 	}

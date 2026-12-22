@@ -1785,6 +1785,7 @@ func (r *ViewportRenderer) renderWith(
 		}
 		var (
 			readTex *gpu.Texture
+			isDepth bool
 			meta    CapturedTarget
 		)
 		meta.Label = desc.Label
@@ -1795,10 +1796,17 @@ func (r *ViewportRenderer) renderWith(
 			meta.LoadDepth = loadOpString(desc.DepthStencil.DepthLoadOp)
 		}
 		if target != nil {
-			readTex = target.Texture()
+			if target.DepthOnly() {
+				readTex = target.DepthTexture()
+				isDepth = true
+			} else {
+				readTex = target.Texture()
+			}
 			meta.Width = int(target.Width())
 			meta.Height = int(target.Height())
-			meta.ColorFormat = target.ColorFormat().String()
+			if target.ColorFormat() != gpu.FormatUndefined {
+				meta.ColorFormat = target.ColorFormat().String()
+			}
 			if target.DepthFormat() != gpu.FormatUndefined {
 				meta.DepthFormat = target.DepthFormat().String()
 			}
@@ -1812,7 +1820,7 @@ func (r *ViewportRenderer) renderWith(
 			}
 			meta.SampleCount = 1
 		}
-		capture.BeginPass(desc.Label, "viewport", meta, readTex, false)
+		capture.BeginPass(desc.Label, "viewport", meta, readTex, isDepth)
 	}
 
 	for i := range r.resolved {

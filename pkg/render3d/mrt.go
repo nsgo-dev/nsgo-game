@@ -516,7 +516,10 @@ func (rt *RenderTexture) ColorLabelAt(index int) string {
 // ColorTargets returns a slice of [gpu.ColorTargetState] matching rt's color
 // attachment formats with [gpu.ColorWriteAll], ready to assign directly to
 // [CustomShaderDesc.ColorTargets] or [gpu.PipelineDesc.Targets]. Returns nil
-// for a nil receiver.
+// for a nil receiver or a [RenderTextureDesc.DepthOnly] render texture (note
+// that [CustomMaterial] requires a fragment output when targeting color
+// attachments; use a depth-only [gpu.PipelineDesc] with nil Targets when
+// rendering into a DepthOnly target).
 func (rt *RenderTexture) ColorTargets() []gpu.ColorTargetState {
 	if rt == nil || len(rt.specs) == 0 {
 		return nil

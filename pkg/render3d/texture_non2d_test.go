@@ -2,7 +2,6 @@ package render3d_test
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"image"
 	"image/color"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -1207,10 +1207,6 @@ func TestNon2DAndDepthCustomMaterialRetainedDeviceLoss(t *testing.T) {
 		curDev  *gpu.Device
 	)
 
-	// Encode a known RGBA16F or RGBA8Unorm 3D voxel + 2DArray layer for retained verification.
-	volR32 := make([]byte, 4)
-	binary.LittleEndian.PutUint32(volR32, math.Float32bits(0.75))
-
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return gpu.View(cx, gpu.ViewProps{
 			TestID:      "non2d-retained",
@@ -1337,8 +1333,6 @@ struct VSOut {
 		})
 	}, nsgotest.Size(size, size), nsgotest.ManualFrames())
 
-	_ = volR32
-
 	want := color.RGBA{R: 200, G: 100, B: 220, A: 255}
 	app.Advance(16 * time.Millisecond)
 	img, err := app.GPUReadPixels("id:non2d-retained")
@@ -1381,4 +1375,242 @@ struct VSOut {
 		t.Fatalf("GPUReadPixels after post-restore update: %v", err)
 	}
 	assertSoftPixelNear(t, img, size/2, size/2, color.RGBA{R: 100, G: 200, B: 50, A: 255}, 3)
+}
+
+func TestReviewRegressionsNon2DAndDepth(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	defer sr.Close()
+	dev := sr.Device()
+
+	// 1. SetDepthTextureWithSampler: nil receiver must not panic even with an invalid texture,
+	// and valid material must validate param name/kind before checking tex.Valid().
+	closedRT, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:     "closed.depth",
+		Width:     4,
+		Height:    4,
+		DepthOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture: %v", err)
+	}
+	invalidDepthTex := closedRT.DepthGPUTexture()
+	_ = closedRT.Close()
+	if invalidDepthTex.Valid() {
+		t.Fatal("expected invalid depth texture after RenderTexture.Close")
+	}
+
+	var nilMat *render3d.CustomMaterial
+	if err := nilMat.SetDepthTextureWithSampler("depth", invalidDepthTex, nil); !errors.Is(err, render3d.ErrInvalidCustomMaterial) {
+		t.Fatalf("nil CustomMaterial.SetDepthTextureWithSampler = %v, want ErrInvalidCustomMaterial", err)
+	}
+
+	mat, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label:    "review-regressions",
+		Language: render3d.ShaderWGSL,
+		Params: []render3d.ShaderParamDesc{
+			{Name: "albedo", Kind: render3d.ParamTexture},
+			{Name: "arr", Kind: render3d.ParamTexture2DArray},
+			{Name: "depth_never", Kind: render3d.ParamDepthTexture, Compare: gpu.CompareNever},
+		},
+		Source: `
+struct VSIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+}
+struct VSOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) uv: vec2<f32>,
+}
+@vertex fn vs_main(in: VSIn) -> VSOut {
+	var out: VSOut;
+	out.clip = vec4<f32>(in.pos, 1.0);
+	out.uv = in.uv;
+	return out;
+}
+@fragment fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
+	let c = textureSampleLevel(albedo, albedo_sampler, in.uv, 0.0);
+	let a = textureSampleLevel(arr, arr_sampler, in.uv, 0, 0.0);
+	let cmp = textureSampleCompareLevel(depth_never, depth_never_sampler, in.uv, 0.5);
+	return vec4<f32>(cmp, c.g * 0.5, a.b * 0.5, 1.0);
+}
+`,
+	})
+	if err != nil {
+		t.Fatalf("NewCustomMaterial: %v", err)
+	}
+	defer func() { _ = mat.Close() }()
+
+	if err := mat.SetDepthTextureWithSampler("missing", invalidDepthTex, nil); err == nil || !strings.Contains(err.Error(), "unknown parameter") {
+		t.Fatalf("SetDepthTextureWithSampler unknown param = %v, want unknown parameter error", err)
+	}
+	if err := mat.SetDepthTextureWithSampler("albedo", invalidDepthTex, nil); err == nil || !strings.Contains(err.Error(), "cannot set as depth_texture") {
+		t.Fatalf("SetDepthTextureWithSampler wrong kind = %v, want kind mismatch error", err)
+	}
+
+	// 2. PBRShaderHooks must reject non-2D and depth texture parameter kinds with *PBRHookError.
+	for _, kind := range []render3d.ShaderParamKind{
+		render3d.ParamTexture3D,
+		render3d.ParamTexture2DArray,
+		render3d.ParamTextureCube,
+		render3d.ParamDepthTexture,
+	} {
+		err := (render3d.PBRShaderHooks{
+			Params: []render3d.ShaderParamDesc{{Name: "p", Kind: kind}},
+		}).Validate()
+		var hookErr *render3d.PBRHookError
+		if !errors.As(err, &hookErr) {
+			t.Errorf("PBRShaderHooks.Validate(%s) = %v, want *PBRHookError", kind, err)
+		}
+	}
+
+	// 3 & 8. Overflow-safe validation for Texture2DArrayDesc and Texture3DDesc.
+	if err := (render3d.Texture2DArrayDesc{
+		Width:       1,
+		Height:      1,
+		Layers:      math.MaxUint32,
+		BytesPerRow: math.MaxUint32,
+		Data:        make([]byte, 4),
+	}).Validate(); !errors.Is(err, render3d.ErrInvalidTexture) {
+		t.Fatalf("Texture2DArrayDesc overflow Validate = %v, want ErrInvalidTexture", err)
+	}
+	if err := (render3d.Texture2DArrayDesc{
+		Width:  65536,
+		Height: 65536,
+		Layers: math.MaxUint32,
+		Format: gpu.FormatRGBA32Float,
+		Data:   make([]byte, 16),
+	}).Validate(); !errors.Is(err, render3d.ErrInvalidTexture) {
+		t.Fatalf("Texture2DArrayDesc huge dims overflow Validate = %v, want ErrInvalidTexture", err)
+	}
+	if err := (render3d.Texture3DDesc{
+		Width:        1,
+		Height:       1,
+		Depth:        math.MaxUint32,
+		BytesPerRow:  math.MaxUint32,
+		RowsPerImage: math.MaxUint32,
+		Data:         make([]byte, 4),
+	}).Validate(); !errors.Is(err, render3d.ErrInvalidTexture) {
+		t.Fatalf("Texture3DDesc overflow Validate = %v, want ErrInvalidTexture", err)
+	}
+
+	// 4. DepthOnly RenderTexture must reject ReadPixels and ReadPixelsFloat32 cleanly.
+	depthRT, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:       "depth.readback.reject",
+		Width:       8,
+		Height:      8,
+		DepthOnly:   true,
+		DepthFormat: gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture DepthOnly: %v", err)
+	}
+	defer func() { _ = depthRT.Close() }()
+
+	if _, err := depthRT.ReadPixels(dev); !errors.Is(err, render3d.ErrInvalidRenderTexture) {
+		t.Fatalf("DepthOnly.ReadPixels = %v, want ErrInvalidRenderTexture", err)
+	}
+	if _, _, _, err := depthRT.ReadPixelsFloat32(dev); !errors.Is(err, render3d.ErrInvalidRenderTexture) {
+		t.Fatalf("DepthOnly.ReadPixelsFloat32 = %v, want ErrInvalidRenderTexture", err)
+	}
+
+	// 5. CompareNever must emit sampler_comparison and require a comparison sampler.
+	if !strings.Contains(mat.WGSL(), "var depth_never_sampler: sampler_comparison;") {
+		t.Fatalf("CompareNever WGSL missing sampler_comparison:\n%s", mat.WGSL())
+	}
+	regSamp, err := render3d.NewGPUSampler(nil, dev, render3d.SamplerNearestClamp())
+	if err != nil {
+		t.Fatalf("NewGPUSampler regular: %v", err)
+	}
+	defer func() { _ = regSamp.Close() }()
+	neverSamp, err := render3d.NewGPUSampler(nil, dev, render3d.SamplerDepthCompare(gpu.CompareNever))
+	if err != nil {
+		t.Fatalf("NewGPUSampler CompareNever: %v", err)
+	}
+	defer func() { _ = neverSamp.Close() }()
+	if err := mat.SetDepthTextureWithSampler("depth_never", depthRT.DepthGPUTexture(), regSamp); !errors.Is(err, render3d.ErrInvalidSampler) {
+		t.Fatalf("CompareNever with regular sampler = %v, want ErrInvalidSampler", err)
+	}
+	if err := mat.SetDepthTextureWithSampler("depth_never", depthRT.DepthGPUTexture(), neverSamp); err != nil {
+		t.Fatalf("CompareNever with comparison sampler: %v", err)
+	}
+	if err := mat.Sync(dev); err != nil {
+		t.Fatalf("Sync with CompareNever: %v", err)
+	}
+
+	// 6. ViewportRenderer.recordPassBegin must record DepthOnly target with depth texture & empty ColorFormat.
+	vpRenderer, err := render3d.NewViewportRenderer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewViewportRenderer: %v", err)
+	}
+	defer func() { _ = vpRenderer.Close() }()
+	fc := render3d.NewFrameCapture()
+	vpRenderer.SetFrameCapture(fc)
+	fc.Arm(render3d.FrameCaptureOptions{MaxThumbnailWidth: 8, MaxThumbnailHeight: 8})
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 3}, math3d.DegToRad(45), 1, 0.1, 100)
+	enc := dev.BeginEncoder()
+	if err := vpRenderer.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 16, Height: 16}, []render3d.CameraView{{
+		Name:   "depth-only-view",
+		Camera: cam,
+		Target: depthRT,
+	}}, func(ctx render3d.ViewportContext) {}); err != nil {
+		t.Fatalf("ViewportRenderer.RenderEncoder(DepthOnly): %v", err)
+	}
+	dev.Submit(enc.Finish())
+	fc.FinishFrame(dev)
+	captured := fc.Last()
+	if captured == nil || len(captured.Passes) != 1 {
+		t.Fatalf("captured passes = %v, want 1", captured)
+	}
+	p0 := captured.Passes[0]
+	if p0.Target.ColorFormat != "" {
+		t.Errorf("DepthOnly captured ColorFormat = %q, want empty", p0.Target.ColorFormat)
+	}
+	if p0.Target.DepthFormat != gpu.FormatDepth32Float.String() {
+		t.Errorf("DepthOnly captured DepthFormat = %q, want %q", p0.Target.DepthFormat, gpu.FormatDepth32Float.String())
+	}
+
+	// 7. Reject depth/stencil textures in WrapGPUTexture2DArray, SetTexture, and ApplyMap.
+	rawDepthArr, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:     "raw.depth.array",
+		Dimension: gpu.Dim2DArray,
+		Width:     4,
+		Height:    4,
+		Layers:    2,
+		MipLevels: 1,
+		Format:    gpu.FormatDepth32Float,
+		Usage:     gpu.TextureSampled | gpu.TextureRenderAttachment,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture depth 2DArray: %v", err)
+	}
+	defer func() { _ = rawDepthArr.Close() }()
+	if _, err := render3d.WrapGPUTexture2DArray(rawDepthArr); !errors.Is(err, render3d.ErrInvalidTexture) {
+		t.Fatalf("WrapGPUTexture2DArray(depth) = %v, want ErrInvalidTexture", err)
+	}
+	if err := mat.SetTexture("albedo", depthRT.DepthGPUTexture(), nil); !errors.Is(err, render3d.ErrInvalidTexture) {
+		t.Fatalf("SetTexture(depth) = %v, want ErrInvalidTexture", err)
+	}
+	if err := mat.ApplyMap(map[string]any{"albedo": depthRT.DepthGPUTexture()}); !errors.Is(err, render3d.ErrInvalidTexture) {
+		t.Fatalf("ApplyMap(ParamTexture <- depth) = %v, want ErrInvalidTexture", err)
+	}
+
+	// 9. Compressed 2D array upload with trailing bytes in data buffer slices tightly to tightSize.
+	if dev.SupportsCompressedFormat(gpu.FormatBC1RGBAUnorm) {
+		padded := make([]byte, 8+16) // 4x4 BC1 tight size is 8 bytes + 16 trailing bytes
+		compArr, err := render3d.UploadTexture2DArray(nil, dev, render3d.Texture2DArrayDesc{
+			Label:  "comp.bc1.padded",
+			Width:  4,
+			Height: 4,
+			Layers: 1,
+			Format: gpu.FormatBC1RGBAUnorm,
+			LayerData: [][]byte{
+				padded,
+			},
+		})
+		if err != nil {
+			t.Fatalf("UploadTexture2DArray(BC1 padded): %v", err)
+		}
+		_ = compArr.Close()
+	}
 }
