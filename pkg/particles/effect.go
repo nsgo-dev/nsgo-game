@@ -149,7 +149,7 @@ func MarshalEffectYAML(e Effect) ([]byte, error) {
 			d.Events = &effectEventsDoc{Death: em.Events.Death, Collision: em.Events.Collision, MaxPerSecond: docInt(em.Events.MaxPerSecond)}
 		}
 		if em.Config != nil {
-			cfgDoc, err := configToDoc(*em.Config, false, 0)
+			cfgDoc, err := configToDoc(*em.Config, false, 0, "")
 			if err != nil {
 				return nil, fmt.Errorf("particles: effect emitter %d: %w", i, err)
 			}

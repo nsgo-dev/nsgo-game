@@ -93,4 +93,36 @@ func TestRendererParticles3DLargeMaxParticlesDoesNotOverallocateAtBuild(t *testi
 	if got := he.emitters[0].gpu.Capacity(); got < 600 || got >= particles.MaxParticlesLimit {
 		t.Fatalf("GPU buffer capacity after 600 particles = %d, want in [600, %d)", got, particles.MaxParticlesLimit)
 	}
+
+	// External emitters attached via SetParticles3D also start with a small GPU instance buffer and grow geometrically.
+	ext := particles.NewEmitter3D(particles.Emitter3DConfig{
+		MaxParticles: particles.MaxParticlesLimit,
+		LifetimeMin:  10e9,
+		LifetimeMax:  10e9,
+	})
+	ext.Burst(1)
+	r.SetParticles3D(ext)
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene(ext 1): %v", err)
+	}
+	if len(r.particleExtBuffers) != 1 || r.particleExtBuffers[0].gpu == nil {
+		t.Fatalf("expected 1 external particle GPU buffer, got %d", len(r.particleExtBuffers))
+	}
+	if got := r.particleExtBuffers[0].gpu.Capacity(); got > initialParticleGPUCap {
+		t.Fatalf("external GPU buffer capacity after Burst(1) = %d, want <= %d", got, initialParticleGPUCap)
+	}
+	if got := r.particleExtBuffers[0].gpu.Count(); got != 1 {
+		t.Fatalf("external GPU uploaded count after Burst(1) = %d, want 1", got)
+	}
+
+	ext.Burst(599)
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene(ext 600): %v", err)
+	}
+	if got := r.particleExtBuffers[0].gpu.Count(); got != 600 {
+		t.Fatalf("external GPU uploaded count after Burst(599) = %d, want 600", got)
+	}
+	if got := r.particleExtBuffers[0].gpu.Capacity(); got < 600 || got >= particles.MaxParticlesLimit {
+		t.Fatalf("external GPU buffer capacity after 600 particles = %d, want in [600, %d)", got, particles.MaxParticlesLimit)
+	}
 }

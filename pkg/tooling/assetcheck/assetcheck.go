@@ -180,7 +180,7 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 		tagsByRoot:      make(map[string]*projectTags),
 		schedulesByRoot: make(map[string]*projectSchedules),
 	}
-	var scenes, cutscenes, screens, goFiles, nonTestGoFiles, statesFiles, animGraphFiles, animFiles, particleFiles, particle3DFiles, soundFiles, musicFiles, labelStyleFiles, varsFiles, eventFiles, tagsFiles, cuesFiles, scheduleFiles, wireFiles, spawnFiles, yarnFiles, gridMaps, terrains, foliages, lightmapFiles, tiledMaps, tilesets, yamlTilesets, ldtks, jsons, otherYAMLs, gameYAMLs []string
+	var scenes, cutscenes, screens, goFiles, nonTestGoFiles, statesFiles, animGraphFiles, animFiles, particleFiles, particle3DFiles, effectFiles, soundFiles, musicFiles, labelStyleFiles, varsFiles, eventFiles, tagsFiles, cuesFiles, scheduleFiles, wireFiles, spawnFiles, yarnFiles, gridMaps, terrains, foliages, lightmapFiles, tiledMaps, tilesets, yamlTilesets, ldtks, jsons, otherYAMLs, gameYAMLs []string
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p == "." {
@@ -215,6 +215,8 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 			particleFiles = append(particleFiles, p)
 		case strings.HasSuffix(name, ".particles3d.yaml"), strings.HasSuffix(name, ".particles3d.yml"):
 			particle3DFiles = append(particle3DFiles, p)
+		case strings.HasSuffix(name, ".effect.yaml"), strings.HasSuffix(name, ".effect.yml"):
+			effectFiles = append(effectFiles, p)
 		case strings.HasSuffix(name, ".sound.yaml"), strings.HasSuffix(name, ".sound.yml"):
 			soundFiles = append(soundFiles, p)
 		case strings.HasSuffix(name, ".music.yaml"), strings.HasSuffix(name, ".music.yml"):
@@ -379,6 +381,11 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 	for _, p := range particle3DFiles {
 		if _, ok := c.particles3D[p]; !ok && !c.checked[p] {
 			c.checkParticles3DFile(p)
+		}
+	}
+	for _, p := range effectFiles {
+		if _, ok := c.effects[p]; !ok && !c.checked[p] {
+			c.loadEffect(p)
 		}
 	}
 	c.checkRefs()

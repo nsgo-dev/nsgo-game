@@ -66,17 +66,11 @@ func (r *Renderer) SetParticles3D(emitters ...*particles.Emitter3D) {
 const initialParticleGPUCap = 256
 
 // initialParticleBufferCap returns the initial GPU instance buffer capacity for a 3D particle emitter:
-// bounded by particles.MaxParticlesLimit and capped at initialParticleGPUCap when idle so a scene with a
-// large maxParticles never allocates its full buffer at build time; GPUParticles3D.Upload grows geometrically on demand.
+// capped at initialParticleGPUCap when idle so a scene or external emitter with a large maxParticles never
+// allocates its full buffer up front; GPUParticles3D.Upload grows geometrically on demand.
 func initialParticleBufferCap(maxParticles, live int) int {
 	capWant := maxParticles
-	if capWant <= 0 {
-		capWant = initialParticleGPUCap
-	}
-	if capWant > particles.MaxParticlesLimit {
-		capWant = particles.MaxParticlesLimit
-	}
-	if capWant > initialParticleGPUCap {
+	if capWant <= 0 || capWant > initialParticleGPUCap {
 		capWant = initialParticleGPUCap
 	}
 	if live > capWant {
@@ -220,9 +214,16 @@ func (r *Renderer) closeParticles() error {
 	return err
 }
 
-func (r *Renderer) ensureExternalParticleBuffer(slot, capacity int, flipbook bool) (*particles.GPUParticles3D, error) {
+func (r *Renderer) ensureExternalParticleBuffer(slot, capacity, maxParticles int, flipbook bool) (*particles.GPUParticles3D, error) {
 	for len(r.particleExtBuffers) <= slot {
 		r.particleExtBuffers = append(r.particleExtBuffers, particleExtGPU{})
+	}
+	stride := uint64(particles.ParticleInstanceStride)
+	if flipbook {
+		stride = uint64(particles.ParticleFlipbookInstanceStride)
+	}
+	if limit := r.dev.Limits().MaxBufferSize; limit > 0 && maxParticles > 0 && uint64(maxParticles) > limit/stride {
+		return nil, fmt.Errorf("maxParticles %d (%d bytes) exceeds device buffer size limit %d", maxParticles, uint64(maxParticles)*stride, limit)
 	}
 	cur := &r.particleExtBuffers[slot]
 	if cur.gpu != nil && cur.gpu.Valid() && cur.flipbook == flipbook {
@@ -460,7 +461,7 @@ func (r *Renderer) prepareExternalParticles(writeGPU bool) (render3d.RenderStats
 				return render3d.RenderStats{}, err
 			}
 		}
-		buf, err := r.ensureExternalParticleBuffer(i, max(n, e.MaxParticles), flipbook)
+		buf, err := r.ensureExternalParticleBuffer(i, initialParticleBufferCap(e.MaxParticles, n), e.MaxParticles, flipbook)
 		if err != nil {
 			return render3d.RenderStats{}, fmt.Errorf("scenemodel: particles3d buffer: %w", err)
 		}
