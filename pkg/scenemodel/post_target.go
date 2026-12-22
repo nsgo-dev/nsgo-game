@@ -275,10 +275,13 @@ func (p *PostTarget) Execute(rec render3d.RenderPassRecorder, src, depth, dst *g
 	if p == nil || p.hdr == nil || p.composer == nil {
 		return errors.New("scenemodel: post target: closed")
 	}
+	if p.bloomPass != nil && p.bloom.Config().Intensity <= 0 {
+		p.bloomPass.SetEnabled(false)
+	}
 	if src == nil {
 		src = p.hdr.ColorTexture()
 	}
-	if depth == nil {
+	if depth == nil && p.hdr.SampleCount() <= 1 {
 		depth = p.hdr.DepthTexture()
 	}
 	return p.composer.Execute(p.dev, rec, render3d.PostFrameInputs{
@@ -290,15 +293,18 @@ func (p *PostTarget) Execute(rec render3d.RenderPassRecorder, src, depth, dst *g
 }
 
 // ExecuteInputs runs p's unified [render3d.PostComposer] with full [render3d.PostFrameInputs]
-// (defaulting SceneColor and Depth to p's HDRTarget attachments when nil).
+// (defaulting SceneColor and single-sampled Depth to p's HDRTarget attachments when nil).
 func (p *PostTarget) ExecuteInputs(rec render3d.RenderPassRecorder, inputs render3d.PostFrameInputs) error {
 	if p == nil || p.hdr == nil || p.composer == nil {
 		return errors.New("scenemodel: post target: closed")
 	}
+	if p.bloomPass != nil && p.bloom.Config().Intensity <= 0 {
+		p.bloomPass.SetEnabled(false)
+	}
 	if inputs.SceneColor == nil {
 		inputs.SceneColor = p.hdr.ColorTexture()
 	}
-	if inputs.Depth == nil {
+	if inputs.Depth == nil && p.hdr.SampleCount() <= 1 {
 		inputs.Depth = p.hdr.DepthTexture()
 	}
 	return p.composer.Execute(p.dev, rec, inputs)

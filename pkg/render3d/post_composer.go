@@ -52,6 +52,9 @@ const (
 	// PostInputVelocity indicates the pass samples PostContext.Velocity (screen-space motion vectors).
 	PostInputVelocity
 	// PostInputPrevColor indicates the pass samples PostContext.PrevColor (previous-frame color history).
+	// PrevColor captures the composer's final post-processed frame output (in HDRFormat when the final
+	// pass outputs HDR, or LDRFormat when the final pass outputs display-referred LDR; cleared to
+	// transparent black on frame 0).
 	PostInputPrevColor
 )
 
@@ -130,6 +133,8 @@ type PostContext struct {
 	// Velocity is the optional screen-space motion vector texture.
 	Velocity *gpu.Texture
 	// PrevColor is the optional previous-frame color history texture (non-nil when an enabled pass requests PostInputPrevColor).
+	// It stores the previous frame's final composer output (in HDRFormat if the final pass outputs HDR,
+	// or LDRFormat if the final pass outputs display-referred LDR; transparent black on frame 0).
 	PrevColor *gpu.Texture
 	// AnimeDepth optionally overrides Depth for AnimePostPass (for example a 1x G-buffer depth alongside MSAA scene color).
 	AnimeDepth *gpu.Texture
@@ -378,12 +383,18 @@ type ShaderPass struct {
 	hasGroup1    bool
 	userUniSize  uint32
 	userUniBytes []byte
+	userScratch  []byte
 
-	linearSamp  *gpu.Sampler
-	nearestSamp *gpu.Sampler
-	fallbackTex *gpu.Texture
-	fallbackDep *gpu.Texture
-	fallbackRT  *gpu.RenderTarget
+	linearSamp        *gpu.Sampler
+	nearestSamp       *gpu.Sampler
+	fallbackTex       *gpu.Texture
+	fallbackDep       *gpu.Texture
+	fallbackRT        *gpu.RenderTarget
+	fallbackDepInited bool
+	fallbackDepEpoch  uint32
+	fallbackClearLbl  string
+	fallbackColorAtt  [1]gpu.ColorAttachment
+	fallbackDepthAtt  gpu.DepthStencilAttachment
 
 	layout0 *gpu.BindGroupLayout
 	layout1 *gpu.BindGroupLayout
@@ -398,6 +409,8 @@ type ShaderPass struct {
 	extraTextures []*gpu.Texture
 	extraSamplers []*gpu.Sampler
 	extraNearest  []bool
+	extraBound    []*gpu.Texture
+	extraEpochs   []uint32
 	bg1           *gpu.BindGroup
 	bg1Scope      *core.Scope
 	bg1Dirty      bool
@@ -445,20 +458,20 @@ func NewShaderPass(cx *core.Scope, dev *gpu.Device, desc ShaderPassDesc) (*Shade
 			return nil, fmt.Errorf("%w: ShaderPass UniformSize %d exceeds device MaxUniformBufferSize %d", ErrInvalidPostProcess, desc.UniformSize, maxUni)
 		}
 	}
-	if len(desc.InitialUniforms) > 0 && uint32(len(desc.InitialUniforms)) != desc.UniformSize {
+	if len(desc.InitialUniforms) > 0 && len(desc.InitialUniforms) != int(desc.UniformSize) {
 		return nil, fmt.Errorf("%w: ShaderPass InitialUniforms length %d does not match UniformSize %d", ErrInvalidPostProcess, len(desc.InitialUniforms), desc.UniformSize)
 	}
-	if desc.FragmentBody != "" {
-		for i, et := range desc.ExtraTextures {
-			if strings.TrimSpace(et.Name) == "" {
-				return nil, fmt.Errorf("%w: ShaderPass ExtraTextures[%d] requires a non-empty WGSL Name in FragmentBody mode", ErrInvalidPostProcess, i)
-			}
-		}
-	}
-
 	name := desc.Name
 	if name == "" {
 		name = "shader"
+	}
+	for i, et := range desc.ExtraTextures {
+		if desc.FragmentBody != "" && strings.TrimSpace(et.Name) == "" {
+			return nil, fmt.Errorf("%w: ShaderPass ExtraTextures[%d] requires a non-empty WGSL Name in FragmentBody mode", ErrInvalidPostProcess, i)
+		}
+		if err := postValidateExtraTexture(name, i, et.Texture); err != nil {
+			return nil, err
+		}
 	}
 
 	var (
@@ -499,27 +512,29 @@ func NewShaderPass(cx *core.Scope, dev *gpu.Device, desc ShaderPassDesc) (*Shade
 	label := "render3d.post." + name
 	baseScope := postChildScope(cx)
 	p := &ShaderPass{
-		cx:          cx,
-		baseScope:   baseScope,
-		dev:         dev,
-		name:        name,
-		passLabel:   label,
-		frameUniLbl: label + ".frame_uni",
-		userUniLbl:  label + ".params",
-		retained:    desc.Retained,
-		enabled:     true,
-		reqInputs:   desc.RequiredInputs,
-		outputSpace: desc.OutputSpace,
-		vertexEntry: vertexEntry,
-		fragEntry:   fragEntry,
-		wgslSource:  wgslSource,
-		shaderMod:   mod,
-		hasGroup1:   desc.UniformSize > 0 || len(desc.ExtraTextures) > 0,
-		userUniSize: desc.UniformSize,
-		bg1Dirty:    true,
+		cx:               cx,
+		baseScope:        baseScope,
+		dev:              dev,
+		name:             name,
+		passLabel:        label,
+		frameUniLbl:      label + ".frame_uni",
+		userUniLbl:       label + ".params",
+		fallbackClearLbl: label + ".fallback_depth_init",
+		retained:         desc.Retained,
+		enabled:          true,
+		reqInputs:        desc.RequiredInputs,
+		outputSpace:      desc.OutputSpace,
+		vertexEntry:      vertexEntry,
+		fragEntry:        fragEntry,
+		wgslSource:       wgslSource,
+		shaderMod:        mod,
+		hasGroup1:        desc.UniformSize > 0 || len(desc.ExtraTextures) > 0,
+		userUniSize:      desc.UniformSize,
+		bg1Dirty:         true,
 	}
 	if desc.UniformSize > 0 {
 		p.userUniBytes = make([]byte, desc.UniformSize)
+		p.userScratch = make([]byte, desc.UniformSize)
 		p.userSlot0 = make([]byte, desc.UniformSize)
 		copy(p.userUniBytes, desc.InitialUniforms)
 	}
@@ -527,6 +542,8 @@ func NewShaderPass(cx *core.Scope, dev *gpu.Device, desc ShaderPassDesc) (*Shade
 		p.extraTextures = make([]*gpu.Texture, len(desc.ExtraTextures))
 		p.extraSamplers = make([]*gpu.Sampler, len(desc.ExtraTextures))
 		p.extraNearest = make([]bool, len(desc.ExtraTextures))
+		p.extraBound = make([]*gpu.Texture, len(desc.ExtraTextures))
+		p.extraEpochs = make([]uint32, len(desc.ExtraTextures))
 		for i, et := range desc.ExtraTextures {
 			p.extraTextures[i] = et.Texture
 			p.extraSamplers[i] = et.Sampler
@@ -912,7 +929,7 @@ func (p *ShaderPass) SetUniforms(data []byte) error {
 	if p.userUniSize == 0 {
 		return fmt.Errorf("%w: shader pass %q has no user uniform block", ErrInvalidPostProcess, p.name)
 	}
-	if uint32(len(data)) != p.userUniSize {
+	if len(data) != int(p.userUniSize) {
 		return fmt.Errorf("%w: shader pass %q uniform size mismatch: got %d, want %d", ErrInvalidPostProcess, p.name, len(data), p.userUniSize)
 	}
 	copy(p.userUniBytes, data)
@@ -924,10 +941,10 @@ func (p *ShaderPass) SetUniformFloat4(slot int, x, y, z, w float32) error {
 	if p == nil || p.closed {
 		return fmt.Errorf("%w: shader pass is not valid", ErrInvalidPostProcess)
 	}
-	off := slot * 16
-	if slot < 0 || off+16 > len(p.userUniBytes) {
+	if slot < 0 || slot >= len(p.userUniBytes)/16 {
 		return fmt.Errorf("%w: shader pass %q uniform float4 slot %d out of range", ErrInvalidPostProcess, p.name, slot)
 	}
+	off := slot * 16
 	postPutFloat32(p.userUniBytes, off+0, x)
 	postPutFloat32(p.userUniBytes, off+4, y)
 	postPutFloat32(p.userUniBytes, off+8, z)
@@ -951,7 +968,7 @@ func (p *ShaderPass) WriteUniforms(fn func(dst []byte)) error {
 }
 
 // SetShaderPassParams encodes a fixed-size Go struct or array v in little-endian layout
-// directly into p's user uniform staging buffer.
+// atomically into p's user uniform staging buffer (leaving prior values untouched on error).
 func SetShaderPassParams[T any](p *ShaderPass, v T) error {
 	if p == nil || p.closed {
 		return fmt.Errorf("%w: shader pass is not valid", ErrInvalidPostProcess)
@@ -959,12 +976,49 @@ func SetShaderPassParams[T any](p *ShaderPass, v T) error {
 	if p.userUniSize == 0 {
 		return fmt.Errorf("%w: shader pass %q has no user uniform block", ErrInvalidPostProcess, p.name)
 	}
-	n, err := binary.Encode(p.userUniBytes, binary.LittleEndian, v)
+	sz := binary.Size(v)
+	if sz < 0 {
+		return fmt.Errorf("%w: encode ShaderPass %q params: non-fixed-size value %T", ErrInvalidPostProcess, p.name, v)
+	}
+	if uint32(sz) != p.userUniSize {
+		return fmt.Errorf("%w: encoded params size %d does not match UniformSize %d", ErrInvalidPostProcess, sz, p.userUniSize)
+	}
+	n, err := binary.Encode(p.userScratch, binary.LittleEndian, v)
 	if err != nil {
 		return fmt.Errorf("%w: encode ShaderPass %q params: %v", ErrInvalidPostProcess, p.name, err)
 	}
 	if uint32(n) != p.userUniSize {
 		return fmt.Errorf("%w: encoded params size %d does not match UniformSize %d", ErrInvalidPostProcess, n, p.userUniSize)
+	}
+	copy(p.userUniBytes, p.userScratch)
+	return nil
+}
+
+func postTextureSampleableDepth(t *gpu.Texture) bool {
+	if t == nil || !t.Valid() {
+		return false
+	}
+	d := t.Desc()
+	return d.SampleCount <= 1 && d.Usage&gpu.TextureSampled != 0 && d.Format.IsDepthStencil()
+}
+
+func postTextureSampleableColor(t *gpu.Texture) bool {
+	if t == nil || !t.Valid() {
+		return false
+	}
+	d := t.Desc()
+	return d.SampleCount <= 1 && d.Usage&gpu.TextureSampled != 0 && !d.Format.IsDepthStencil()
+}
+
+func postValidateExtraTexture(passName string, index int, tex *gpu.Texture) error {
+	if tex == nil {
+		return nil
+	}
+	if !tex.Valid() {
+		return fmt.Errorf("%w: shader pass %q invalid extra texture at index %d", ErrInvalidPostProcess, passName, index)
+	}
+	if !postTextureSampleableColor(tex) {
+		return fmt.Errorf("%w: shader pass %q extra texture at index %d must be a single-sampled sampled color texture", ErrInvalidPostProcess, passName, index)
 	}
 	return nil
 }
@@ -978,8 +1032,8 @@ func (p *ShaderPass) SetTexture(index int, tex *gpu.Texture) error {
 	if index < 0 || index >= len(p.extraTextures) {
 		return fmt.Errorf("%w: shader pass %q extra texture index %d out of range [0, %d)", ErrInvalidPostProcess, p.name, index, len(p.extraTextures))
 	}
-	if tex != nil && !tex.Valid() {
-		return fmt.Errorf("%w: shader pass %q invalid extra texture at index %d", ErrInvalidPostProcess, p.name, index)
+	if err := postValidateExtraTexture(p.name, index, tex); err != nil {
+		return err
 	}
 	if p.extraTextures[index] == tex {
 		return nil
@@ -1041,16 +1095,31 @@ func (p *ShaderPass) pipelineForFormat(dev *gpu.Device, dstFmt gpu.TextureFormat
 }
 
 func (p *ShaderPass) bindGroup0For(dev *gpu.Device, src, depth, normals, vel, prev *gpu.Texture) (*gpu.BindGroup, error) {
-	if depth == nil || !depth.Valid() {
+	if !postTextureSampleableColor(src) {
+		return nil, fmt.Errorf("%w: shader pass %q source color must be a single-sampled sampled color texture", ErrInvalidPostProcess, p.name)
+	}
+	if !postTextureSampleableDepth(depth) {
+		if depth != nil && p.reqInputs&PostInputDepth != 0 {
+			return nil, fmt.Errorf("%w: shader pass %q depth input must be a single-sampled sampled depth texture", ErrInvalidPostProcess, p.name)
+		}
 		depth = p.fallbackDep
 	}
-	if normals == nil || !normals.Valid() {
+	if !postTextureSampleableColor(normals) {
+		if normals != nil && p.reqInputs&PostInputNormals != 0 {
+			return nil, fmt.Errorf("%w: shader pass %q normals input must be a single-sampled sampled color texture", ErrInvalidPostProcess, p.name)
+		}
 		normals = p.fallbackTex
 	}
-	if vel == nil || !vel.Valid() {
+	if !postTextureSampleableColor(vel) {
+		if vel != nil && p.reqInputs&PostInputVelocity != 0 {
+			return nil, fmt.Errorf("%w: shader pass %q velocity input must be a single-sampled sampled color texture", ErrInvalidPostProcess, p.name)
+		}
 		vel = p.fallbackTex
 	}
-	if prev == nil || !prev.Valid() {
+	if !postTextureSampleableColor(prev) {
+		if prev != nil && p.reqInputs&PostInputPrevColor != 0 {
+			return nil, fmt.Errorf("%w: shader pass %q previous color input must be a single-sampled sampled color texture", ErrInvalidPostProcess, p.name)
+		}
 		prev = p.fallbackTex
 	}
 	key := shaderPassBG0Key{
@@ -1112,7 +1181,20 @@ func (p *ShaderPass) bindGroup1(dev *gpu.Device) (*gpu.BindGroup, error) {
 		return nil, nil
 	}
 	if !p.bg1Dirty && p.bg1 != nil && p.bg1.Valid() {
-		return p.bg1, nil
+		stale := false
+		for i, tex := range p.extraTextures {
+			want := tex
+			if !postTextureSampleableColor(want) {
+				want = p.fallbackTex
+			}
+			if p.extraBound[i] != want || p.extraEpochs[i] != want.Epoch() {
+				stale = true
+				break
+			}
+		}
+		if !stale {
+			return p.bg1, nil
+		}
 	}
 	entries := make([]gpu.BindGroupEntry, 0, 1+len(p.extraTextures)*2)
 	nextBinding := uint32(0)
@@ -1126,7 +1208,7 @@ func (p *ShaderPass) bindGroup1(dev *gpu.Device) (*gpu.BindGroup, error) {
 	}
 	for i := range p.extraTextures {
 		tex := p.extraTextures[i]
-		if tex == nil || !tex.Valid() {
+		if !postTextureSampleableColor(tex) {
 			tex = p.fallbackTex
 		}
 		samp := p.extraSamplers[i]
@@ -1161,6 +1243,14 @@ func (p *ShaderPass) bindGroup1(dev *gpu.Device) (*gpu.BindGroup, error) {
 	}
 	if p.bg1 != nil {
 		p.retire(shaderPassRetired{group: p.bg1, scope: p.bg1Scope})
+	}
+	for i := range p.extraTextures {
+		tex := p.extraTextures[i]
+		if !postTextureSampleableColor(tex) {
+			tex = p.fallbackTex
+		}
+		p.extraBound[i] = tex
+		p.extraEpochs[i] = tex.Epoch()
 	}
 	p.bg1 = bg
 	p.bg1Scope = bgScope
@@ -1289,6 +1379,36 @@ func (p *ShaderPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	bg0, err := p.bindGroup0For(dev, ctx.SrcColor, ctx.Depth, ctx.Normals, ctx.Velocity, ctx.PrevColor)
 	if err != nil {
 		return err
+	}
+
+	// Lazily initialize the 1x1 fallback depth texture to 1.0 on the active command encoder
+	// (no dev.Submit inside Execute; re-runs only if the retained texture epoch changes).
+	if p.fallbackRT != nil && p.fallbackRT.Valid() && p.fallbackDep != nil && p.fallbackDep.Valid() {
+		depEpoch := p.fallbackDep.Epoch()
+		if !p.fallbackDepInited || p.fallbackDepEpoch != depEpoch {
+			p.fallbackColorAtt[0] = gpu.ColorAttachment{
+				Texture:    p.fallbackRT.Color,
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: core.RGBA(0x000000, 0),
+			}
+			p.fallbackDepthAtt = gpu.DepthStencilAttachment{
+				Texture:      p.fallbackDep,
+				DepthLoadOp:  gpu.LoadClear,
+				DepthStoreOp: gpu.StoreStore,
+				ClearDepth:   1.0,
+			}
+			clearPass := rec.BeginRenderPass(gpu.RenderPassDesc{
+				Label:            p.fallbackClearLbl,
+				ColorAttachments: p.fallbackColorAtt[:],
+				DepthStencil:     &p.fallbackDepthAtt,
+			})
+			if clearPass != nil {
+				clearPass.End()
+				p.fallbackDepInited = true
+				p.fallbackDepEpoch = depEpoch
+			}
+		}
 	}
 
 	var (
@@ -1558,6 +1678,16 @@ func (p *ShaderPass) Close() error {
 // Built-in PostPass Adapters
 // ============================================================================
 
+func postCheckExecArgs(rec RenderPassRecorder, ctx *PostContext) error {
+	if ctx == nil || rec == nil {
+		return fmt.Errorf("%w: nil context or render pass recorder", ErrInvalidPostProcess)
+	}
+	if ctx.Device == nil {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	}
+	return nil
+}
+
 // SSAOPostPass adapts [*SSAOPass] to [PostPass].
 type SSAOPostPass struct {
 	pass    *SSAOPass
@@ -1604,6 +1734,9 @@ func (a *SSAOPostPass) supportsOutputFormat(format gpu.TextureFormat) (bool, gpu
 func (a *SSAOPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil SSAO pass", ErrInvalidPostProcess)
+	}
+	if err := postCheckExecArgs(rec, ctx); err != nil {
+		return err
 	}
 	if ctx.Depth == nil {
 		return fmt.Errorf("%w: SSAOPostPass requires Depth texture", ErrInvalidPostProcess)
@@ -1667,6 +1800,9 @@ func (a *SSRPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil SSR pass", ErrInvalidPostProcess)
 	}
+	if err := postCheckExecArgs(rec, ctx); err != nil {
+		return err
+	}
 	if ctx.Depth == nil {
 		return fmt.Errorf("%w: SSRPostPass requires Depth texture", ErrInvalidPostProcess)
 	}
@@ -1728,6 +1864,9 @@ func (a *DepthOfFieldPostPass) Execute(rec RenderPassRecorder, ctx *PostContext)
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil DepthOfField pass", ErrInvalidPostProcess)
 	}
+	if err := postCheckExecArgs(rec, ctx); err != nil {
+		return err
+	}
 	if ctx.Depth == nil {
 		return fmt.Errorf("%w: DepthOfFieldPostPass requires Depth texture", ErrInvalidPostProcess)
 	}
@@ -1780,6 +1919,9 @@ func (a *BloomPostPass) supportsOutputFormat(format gpu.TextureFormat) (bool, gp
 func (a *BloomPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil Bloom pass", ErrInvalidPostProcess)
+	}
+	if err := postCheckExecArgs(rec, ctx); err != nil {
+		return err
 	}
 	if err := a.pass.ensureLive(ctx.Device); err != nil {
 		return err
@@ -1842,6 +1984,9 @@ func (a *AnimeComposerPass) Execute(rec RenderPassRecorder, ctx *PostContext) er
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil AnimePostPass", ErrInvalidPostProcess)
 	}
+	if err := postCheckExecArgs(rec, ctx); err != nil {
+		return err
+	}
 	depth := ctx.Depth
 	if ctx.AnimeDepth != nil {
 		depth = ctx.AnimeDepth
@@ -1892,6 +2037,9 @@ func (a *AutoExposurePostPass) Execute(rec RenderPassRecorder, ctx *PostContext)
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil AutoExposure pass", ErrInvalidPostProcess)
 	}
+	if err := postCheckExecArgs(rec, ctx); err != nil {
+		return err
+	}
 	dt := ctx.DeltaTime
 	if a.converge {
 		a.pass.Reset()
@@ -1939,6 +2087,9 @@ func (a *ToneMapPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) erro
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil ToneMap pass", ErrInvalidPostProcess)
 	}
+	if err := postCheckExecArgs(rec, ctx); err != nil {
+		return err
+	}
 	a.colorAtt[0] = gpu.ColorAttachment{
 		Texture: ctx.DstColor,
 		LoadOp:  gpu.LoadClear,
@@ -1955,7 +2106,7 @@ func (a *ToneMapPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) erro
 	if ctx.LinearOutput {
 		opts.LinearOutput = true
 	}
-	err := a.pass.drawRegionToFormat(pass, ctx.Device, ctx.SrcColor, opts, fullToneMapRegion, ctx.OutputFormat)
+	err := a.pass.drawRegionToFormat(pass, ctx.Device, ctx.SrcColor, opts, fullToneMapRegion, ctx.OutputFormat, true)
 	pass.End()
 	return err
 }
@@ -1993,6 +2144,9 @@ func (a *FXAAPostPass) Resize(_ *gpu.Device, w, h uint32) error {
 func (a *FXAAPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil FXAA pass", ErrInvalidPostProcess)
+	}
+	if err := postCheckExecArgs(rec, ctx); err != nil {
+		return err
 	}
 	a.pass.SetDevice(ctx.Device)
 	a.colorAtt[0] = gpu.ColorAttachment{
@@ -2053,9 +2207,10 @@ type PostFrameInputs struct {
 }
 
 type composerBlitPipe struct {
-	format  gpu.TextureFormat
-	pipe    *gpu.Pipeline
-	trackID uint64
+	format       gpu.TextureFormat
+	srgbToLinear bool
+	pipe         *gpu.Pipeline
+	trackID      uint64
 }
 
 type composerBlitBG struct {
@@ -2096,9 +2251,38 @@ fn vs_blit(@builtin(vertex_index) vid: u32) -> BlitOut {
 	return out;
 }
 
+fn blit_srgb_to_linear(x: f32) -> f32 {
+	let c = clamp(x, 0.0, 1.0);
+	if (c <= 0.04045) {
+		return c / 12.92;
+	}
+	return pow((c + 0.055) / 1.055, 2.4);
+}
+
 @fragment
 fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
 	return textureSampleLevel(src_tex, src_samp, in.uv, 0.0);
+}
+
+@fragment
+fn fs_blit_srgb_to_linear(in: BlitOut) -> @location(0) vec4<f32> {
+	let c = textureSampleLevel(src_tex, src_samp, in.uv, 0.0);
+	if (c.a > 0.0) {
+		let a = clamp(c.a, 0.0, 1.0);
+		let rgb = clamp(c.rgb / max(c.a, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0));
+		let lin = vec3<f32>(
+			blit_srgb_to_linear(rgb.r),
+			blit_srgb_to_linear(rgb.g),
+			blit_srgb_to_linear(rgb.b),
+		);
+		return vec4<f32>(lin * a, a);
+	}
+	let lin = vec3<f32>(
+		blit_srgb_to_linear(c.r),
+		blit_srgb_to_linear(c.g),
+		blit_srgb_to_linear(c.b),
+	);
+	return vec4<f32>(lin, 0.0);
 }
 `
 
@@ -2478,7 +2662,8 @@ func (c *PostComposer) BeginFrame() {
 }
 
 // Resize updates the composer dimensions, retires existing intermediate targets for lazy
-// reallocation at the new size, and resizes all registered passes.
+// reallocation at the new size, and resizes all registered passes transactionally (if any
+// pass fails to resize, prior passes are rolled back and composer dimensions/targets stay intact).
 func (c *PostComposer) Resize(dev *gpu.Device, width, height uint32) error {
 	if c == nil || c.closed {
 		return fmt.Errorf("%w: post composer is not valid", ErrInvalidPostProcess)
@@ -2492,15 +2677,19 @@ func (c *PostComposer) Resize(dev *gpu.Device, width, height uint32) error {
 	if dev == nil {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
-	c.dev = dev
-	if c.width != width || c.height != height {
-		c.width, c.height = width, height
-		c.retireTargets()
-	}
+	oldW, oldH := c.width, c.height
 	for i := range c.passes {
 		if err := c.passes[i].pass.Resize(dev, width, height); err != nil {
+			for j := i - 1; j >= 0; j-- {
+				_ = c.passes[j].pass.Resize(dev, oldW, oldH)
+			}
 			return err
 		}
+	}
+	c.dev = dev
+	if oldW != width || oldH != height {
+		c.width, c.height = width, height
+		c.retireTargets()
 	}
 	return nil
 }
@@ -2594,10 +2783,6 @@ func (c *PostComposer) ensurePingTarget(dev *gpu.Device, hdr bool, slot int) (*g
 	if rts[slot] != nil && rts[slot].Valid() && rts[slot].Width == c.width && rts[slot].Height == c.height {
 		return rts[slot], nil
 	}
-	if rts[slot] != nil {
-		c.retireEntry(composerRetired{rt: rts[slot], scope: scopes[slot], ids: [2]uint64{tracks[slot]}})
-		rts[slot], scopes[slot], tracks[slot] = nil, nil, 0
-	}
 	sc := postChildScope(c.baseScope)
 	lbl := fmt.Sprintf("%s.%s_ping.%d", c.label, tag, slot)
 	var (
@@ -2621,6 +2806,9 @@ func (c *PostComposer) ensurePingTarget(dev *gpu.Device, hdr bool, slot int) (*g
 		disposeScope(sc)
 		return nil, err
 	}
+	if rts[slot] != nil {
+		c.retireEntry(composerRetired{rt: rts[slot], scope: scopes[slot], ids: [2]uint64{tracks[slot]}})
+	}
 	rts[slot] = rt
 	scopes[slot] = sc
 	tracks[slot] = trackID
@@ -2637,12 +2825,11 @@ func (c *PostComposer) ensureHistoryTargets(dev *gpu.Device, format gpu.TextureF
 		c.historyFormat == format {
 		return nil
 	}
-	for i := range 2 {
-		if c.historyRT[i] != nil {
-			c.retireEntry(composerRetired{rt: c.historyRT[i], scope: c.historyScope[i], ids: [2]uint64{c.historyTrack[i]}})
-			c.historyRT[i], c.historyScope[i], c.historyTrack[i] = nil, nil, 0
-		}
-	}
+	var (
+		newRT    [2]*gpu.RenderTarget
+		newScope [2]*core.Scope
+		newTrack [2]uint64
+	)
 	for i := range 2 {
 		sc := postChildScope(c.baseScope)
 		lbl := fmt.Sprintf("%s.history.%d", c.label, i)
@@ -2665,11 +2852,26 @@ func (c *PostComposer) ensureHistoryTargets(dev *gpu.Device, format gpu.TextureF
 		})
 		if err != nil {
 			disposeScope(sc)
+			for j := range i {
+				untrackGPUResource(newTrack[j])
+				if newRT[j] != nil {
+					_ = newRT[j].Close()
+				}
+				disposeScope(newScope[j])
+			}
 			return err
 		}
-		c.historyRT[i] = rt
-		c.historyScope[i] = sc
-		c.historyTrack[i] = trackID
+		newRT[i] = rt
+		newScope[i] = sc
+		newTrack[i] = trackID
+	}
+	for i := range 2 {
+		if c.historyRT[i] != nil {
+			c.retireEntry(composerRetired{rt: c.historyRT[i], scope: c.historyScope[i], ids: [2]uint64{c.historyTrack[i]}})
+		}
+		c.historyRT[i] = newRT[i]
+		c.historyScope[i] = newScope[i]
+		c.historyTrack[i] = newTrack[i]
 	}
 	c.historyFormat = format
 	c.historyPrevIdx = 0
@@ -2677,7 +2879,7 @@ func (c *PostComposer) ensureHistoryTargets(dev *gpu.Device, format gpu.TextureF
 	return nil
 }
 
-func (c *PostComposer) ensureBlitResources(dev *gpu.Device, dstFmt gpu.TextureFormat) (*gpu.Pipeline, error) {
+func (c *PostComposer) ensureBlitResources(dev *gpu.Device, dstFmt gpu.TextureFormat, srgbToLinear bool) (*gpu.Pipeline, error) {
 	var err error
 	if c.blitMod == nil {
 		if c.blitMod, err = compileCachedWGSL(composerBlitWGSL); err != nil {
@@ -2717,11 +2919,16 @@ func (c *PostComposer) ensureBlitResources(dev *gpu.Device, dstFmt gpu.TextureFo
 		dstFmt = c.outputFormat
 	}
 	for i := range c.blitPipes {
-		if c.blitPipes[i].format == dstFmt && c.blitPipes[i].pipe.Valid() {
+		if c.blitPipes[i].format == dstFmt && c.blitPipes[i].srgbToLinear == srgbToLinear && c.blitPipes[i].pipe.Valid() {
 			return c.blitPipes[i].pipe, nil
 		}
 	}
+	fragEntry := "fs_blit"
 	pipeLabel := c.label + ".blit." + dstFmt.String()
+	if srgbToLinear {
+		fragEntry = "fs_blit_srgb_to_linear"
+		pipeLabel += ".srgb2lin"
+	}
 	var (
 		pipe    *gpu.Pipeline
 		trackID uint64
@@ -2730,7 +2937,7 @@ func (c *PostComposer) ensureBlitResources(dev *gpu.Device, dstFmt gpu.TextureFo
 		pipe, err = dev.CreatePipeline(c.baseScope, gpu.PipelineDesc{
 			Label:       pipeLabel,
 			Vertex:      gpu.ShaderStage{Module: c.blitMod, EntryPoint: "vs_blit"},
-			Fragment:    gpu.ShaderStage{Module: c.blitMod, EntryPoint: "fs_blit"},
+			Fragment:    gpu.ShaderStage{Module: c.blitMod, EntryPoint: fragEntry},
 			Layouts:     []*gpu.BindGroupLayout{c.blitLayout},
 			Primitive:   gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, CullMode: gpu.CullNone},
 			Targets:     []gpu.ColorTargetState{{Format: dstFmt, WriteMask: gpu.ColorWriteAll}},
@@ -2745,13 +2952,13 @@ func (c *PostComposer) ensureBlitResources(dev *gpu.Device, dstFmt gpu.TextureFo
 		return nil, err
 	}
 	for i := range c.blitPipes {
-		if c.blitPipes[i].format == dstFmt {
+		if c.blitPipes[i].format == dstFmt && c.blitPipes[i].srgbToLinear == srgbToLinear {
 			untrackGPUResource(c.blitPipes[i].trackID)
-			c.blitPipes[i] = composerBlitPipe{format: dstFmt, pipe: pipe, trackID: trackID}
+			c.blitPipes[i] = composerBlitPipe{format: dstFmt, srgbToLinear: srgbToLinear, pipe: pipe, trackID: trackID}
 			return pipe, nil
 		}
 	}
-	c.blitPipes = append(c.blitPipes, composerBlitPipe{format: dstFmt, pipe: pipe, trackID: trackID})
+	c.blitPipes = append(c.blitPipes, composerBlitPipe{format: dstFmt, srgbToLinear: srgbToLinear, pipe: pipe, trackID: trackID})
 	return pipe, nil
 }
 
@@ -2793,7 +3000,12 @@ func (c *PostComposer) blitBindGroupFor(dev *gpu.Device, src *gpu.Texture) (*gpu
 }
 
 func (c *PostComposer) blit(dev *gpu.Device, rec RenderPassRecorder, label string, src, dst *gpu.Texture, dstFmt gpu.TextureFormat) error {
-	pipe, err := c.ensureBlitResources(dev, dstFmt)
+	if dstFmt == gpu.FormatUndefined {
+		dstFmt = c.outputFormat
+	}
+	srcFmt := src.Desc().Format
+	srgbToLinear := !srcFmt.IsSRGB() && !srcFmt.IsFloat() && dstFmt.IsSRGB()
+	pipe, err := c.ensureBlitResources(dev, dstFmt, srgbToLinear)
 	if err != nil {
 		return err
 	}
@@ -2830,9 +3042,42 @@ func (c *PostComposer) Apply(dev *gpu.Device, rec RenderPassRecorder, srcColor, 
 	})
 }
 
+func (c *PostComposer) pickPingSlot(useHDR bool, cur *gpu.Texture) int {
+	if useHDR {
+		if c.hdrPing[0] != nil && cur == c.hdrPing[0].Color {
+			return 1
+		}
+		return 0
+	}
+	if c.ldrPing[0] != nil && cur == c.ldrPing[0].Color {
+		return 1
+	}
+	return 0
+}
+
+func (c *PostComposer) selectCompatiblePingPool(passName string, fc postFormatCapablePass, fallbackFmt gpu.TextureFormat) (bool, error) {
+	switch {
+	case fallbackFmt == c.hdrFormat:
+		return true, nil
+	case fallbackFmt == c.ldrFormat:
+		return false, nil
+	}
+	if okHDR, _ := fc.supportsOutputFormat(c.hdrFormat); okHDR {
+		return true, nil
+	}
+	if okLDR, _ := fc.supportsOutputFormat(c.ldrFormat); okLDR {
+		return false, nil
+	}
+	return false, fmt.Errorf("%w: pass %q output format %s is incompatible with composer formats (HDR=%s, LDR=%s)",
+		ErrInvalidPostProcess, passName, fallbackFmt, c.hdrFormat, c.ldrFormat)
+}
+
 // Execute runs all enabled passes in order, lazily allocating HDR/LDR ping-pong targets
 // and previous-frame history only when actually needed, and writing the final stage directly
-// into inputs.DstColor (or the swapchain when inputs.DstColor is nil).
+// into inputs.DstColor (or the swapchain when inputs.DstColor is nil). When an enabled pass
+// requests [PostInputPrevColor], PrevColor holds the previous frame's final post-processed
+// output (in HDRFormat if the final pass outputs HDR, or LDRFormat if the final pass outputs
+// display-referred LDR; cleared to transparent black on frame 0).
 func (c *PostComposer) Execute(dev *gpu.Device, rec RenderPassRecorder, inputs PostFrameInputs) error {
 	if c == nil || c.closed {
 		return fmt.Errorf("%w: post composer is not valid", ErrInvalidPostProcess)
@@ -2863,6 +3108,25 @@ func (c *PostComposer) Execute(dev *gpu.Device, rec RenderPassRecorder, inputs P
 	}
 	if err := postCheckInputs(c.width, c.height, inputs.SceneColor, inputs.Depth, inputs.DstColor); err != nil {
 		return err
+	}
+	extraInputs := [3]struct {
+		name string
+		tex  *gpu.Texture
+	}{
+		{"normals", inputs.Normals},
+		{"velocity", inputs.Velocity},
+		{"anime depth", inputs.AnimeDepth},
+	}
+	for _, in := range extraInputs {
+		if in.tex == nil {
+			continue
+		}
+		if d := in.tex.Desc(); d.Width != c.width || d.Height != c.height {
+			return fmt.Errorf("%w: %s texture is %dx%d, pass is %dx%d", ErrInvalidPostProcess, in.name, d.Width, d.Height, c.width, c.height)
+		}
+		if inputs.DstColor != nil && inputs.DstColor == in.tex {
+			return fmt.Errorf("%w: destination texture is also an input", ErrInvalidPostProcess)
+		}
 	}
 	c.dev = dev
 
@@ -2961,10 +3225,18 @@ func (c *PostComposer) Execute(dev *gpu.Device, rec RenderPassRecorder, inputs P
 	cur := inputs.SceneColor
 	space := curSpace
 
-	// When history is requested and final destination cannot be sampled (swapchain nil or lacks TextureSampled),
+	// When history is requested and final destination cannot be sampled (swapchain nil, lacks
+	// TextureSampled, or is hardware sRGB while history stores non-sRGB display-encoded bytes),
 	// render the last color pass into historyRT[nextIdx] and blit it to the final destination.
 	nextHistIdx := 1 - c.historyPrevIdx
-	redirectFinalToHistory := needHistory && (inputs.DstColor == nil || inputs.DstColor.Desc().Usage&gpu.TextureSampled == 0)
+	dstSampleable := inputs.DstColor != nil && inputs.DstColor.Desc().Usage&gpu.TextureSampled != 0
+	redirectFinalToHistory := needHistory && (!dstSampleable || (inputs.DstColor.Desc().Format.IsSRGB() && !c.historyFormat.IsSRGB() && !c.historyFormat.IsFloat()))
+	hasTrailingReadOnly := lastColorIdx < len(c.active)-1
+	// If a ReadsOnly pass follows lastColorIdx and the final destination cannot be sampled
+	// (e.g. swapchain nil), route lastColorIdx through a sampleable ping target first and
+	// blit to inputs.DstColor after trailing read-only passes finish.
+	needsTrailingSampleable := hasTrailingReadOnly && !redirectFinalToHistory && !dstSampleable
+	var deferFinalBlit bool
 
 	for i := range c.active {
 		entry := c.active[i]
@@ -2989,7 +3261,7 @@ func (c *PostComposer) Execute(dev *gpu.Device, rec RenderPassRecorder, inputs P
 			targetFmt gpu.TextureFormat
 			needsBlit bool
 		)
-		if isLast {
+		if isLast && !needsTrailingSampleable {
 			if redirectFinalToHistory {
 				target = c.historyRT[nextHistIdx].Color
 				targetFmt = c.historyFormat
@@ -2999,14 +3271,12 @@ func (c *PostComposer) Execute(dev *gpu.Device, rec RenderPassRecorder, inputs P
 			}
 			if fc, ok := p.(postFormatCapablePass); ok {
 				if supported, fallbackFmt := fc.supportsOutputFormat(targetFmt); !supported {
-					// Pass cannot directly target finalFmt; render into a compatible ping-pong target then blit.
-					useHDR := fallbackFmt == c.hdrFormat && c.hdrFormat.IsFloat()
-					slot := 0
-					if useHDR && c.hdrPing[0] != nil && cur == c.hdrPing[0].Color {
-						slot = 1
-					} else if !useHDR && c.ldrPing[0] != nil && cur == c.ldrPing[0].Color {
-						slot = 1
+					// Pass cannot directly target targetFmt; render into a compatible ping-pong target then blit.
+					useHDR, err := c.selectCompatiblePingPool(p.Name(), fc, fallbackFmt)
+					if err != nil {
+						return err
 					}
+					slot := c.pickPingSlot(useHDR, cur)
 					rt, err := c.ensurePingTarget(dev, useHDR, slot)
 					if err != nil {
 						return err
@@ -3018,22 +3288,29 @@ func (c *PostComposer) Execute(dev *gpu.Device, rec RenderPassRecorder, inputs P
 			}
 		} else {
 			useHDR := outSpace == PostColorSpaceHDR
-			slot := 0
+			preferredFmt := c.ldrFormat
 			if useHDR {
-				if c.hdrPing[0] != nil && cur == c.hdrPing[0].Color {
-					slot = 1
-				}
-			} else {
-				if c.ldrPing[0] != nil && cur == c.ldrPing[0].Color {
-					slot = 1
+				preferredFmt = c.hdrFormat
+			}
+			if fc, ok := p.(postFormatCapablePass); ok {
+				if supported, fallbackFmt := fc.supportsOutputFormat(preferredFmt); !supported {
+					var err error
+					useHDR, err = c.selectCompatiblePingPool(p.Name(), fc, fallbackFmt)
+					if err != nil {
+						return err
+					}
 				}
 			}
+			slot := c.pickPingSlot(useHDR, cur)
 			rt, err := c.ensurePingTarget(dev, useHDR, slot)
 			if err != nil {
 				return err
 			}
 			target = rt.Color
 			targetFmt = rt.Color.Desc().Format
+			if isLast && needsTrailingSampleable {
+				deferFinalBlit = true
+			}
 		}
 
 		if err := c.runPass(dev, rec, entry, inputs, cur, target, targetFmt, prevTex); err != nil {
@@ -3054,6 +3331,12 @@ func (c *PostComposer) Execute(dev *gpu.Device, rec RenderPassRecorder, inputs P
 			cur = target
 		}
 		space = outSpace
+	}
+
+	if deferFinalBlit {
+		if err := c.blit(dev, rec, c.finalBlitLbl, cur, inputs.DstColor, finalFmt); err != nil {
+			return err
+		}
 	}
 
 	if needHistory {

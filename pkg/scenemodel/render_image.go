@@ -123,11 +123,13 @@ type ImageRenderer struct {
 	// Persistent post-processing passes & targets reused across frames without per-frame recreation.
 	hdrSSRRT       *gpu.RenderTarget
 	hdrDoFPass     *render3d.DepthOfFieldPostPass
+	hdrFXAAPass    *render3d.FXAAPostPass
 	hdrLinearOutRT *gpu.RenderTarget
 	directSceneRT  *gpu.RenderTarget
 	directSSRRT    *gpu.RenderTarget
 	directComposer *render3d.PostComposer
 	directDoFPass  *render3d.DepthOfFieldPostPass
+	directFXAAPass *render3d.FXAAPostPass
 	directLensPass *render3d.LensPass
 	lensFrame      int
 }
@@ -210,7 +212,14 @@ func anyCameraHasDOF(built *Built) bool {
 
 func (ir *ImageRenderer) initDirect() error {
 	opts := ir.opts
-	ir.sr = gpu.NewSoftwareRendererWithConfig(ir.width, ir.height, gpu.FormatRGBA8Unorm, ir.depthFormat, opts.MSAA)
+	// When GPU lens post-processing runs on the direct path, the scene draws into a
+	// directSceneRT matching opts.MSAA and resolves into a single-sampled texture before
+	// PostComposer writes into the single-sampled software swapchain.
+	swapSamples := opts.MSAA
+	if ir.gpuLensActive() {
+		swapSamples = 1
+	}
+	ir.sr = gpu.NewSoftwareRendererWithConfig(ir.width, ir.height, gpu.FormatRGBA8Unorm, ir.depthFormat, swapSamples)
 	r, err := NewRenderer(nil, ir.sr.Device(), ir.built, RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: ir.depthFormat, SampleCount: opts.MSAA})
 	if err != nil {
 		return err
@@ -284,6 +293,7 @@ func (ir *ImageRenderer) Close() {
 		_ = ir.directComposer.Close()
 		ir.directComposer = nil
 		ir.directDoFPass = nil
+		ir.directFXAAPass = nil
 		ir.directLensPass = nil
 	}
 	if ir.directSSRRT != nil {
@@ -303,6 +313,7 @@ func (ir *ImageRenderer) Close() {
 		ir.hdrSSRRT = nil
 	}
 	ir.hdrDoFPass = nil
+	ir.hdrFXAAPass = nil
 	if ir.r != nil {
 		ir.r.Close()
 		ir.r = nil
@@ -464,8 +475,17 @@ func (ir *ImageRenderer) draw(cam *scene3d.Camera, dof render3d.DepthOfFieldConf
 	if ir.opts.Shading.auxiliary() {
 		return out, nil, nil
 	}
-	if ir.fxaa {
+	// When GPU LensPass ran on the full frame and FXAA is enabled, FXAAPostPass already
+	// executed inside PostComposer before LensPass so film grain and chromatic aberration
+	// are not blurred by a post-grain FXAA pass.
+	if ir.fxaa && !ir.gpuLensActive() {
 		out = render3d.ApplyFXAA(out, render3d.DefaultFXAAOptions())
+	}
+	if ir.built.Environment.HasLens && ir.isCroppedRegion() {
+		out, err = ir.applyRegionLens(out)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	out, err = ir.applyScreenEffects(out)
 	return out, nil, err
@@ -591,6 +611,45 @@ func (b *Built) ApplyScreenEffects(frame *image.RGBA) (*image.RGBA, error) {
 	return b.Environment.ScreenEffects.Reference(frame, frame.Rect.Dx(), frame.Rect.Dy(), b.Environment.ScreenEffectUniforms)
 }
 
+func (ir *ImageRenderer) isCroppedRegion() bool {
+	return ir.opts.Region != image.Rect(0, 0, ir.opts.Width, ir.opts.Height)
+}
+
+func (ir *ImageRenderer) gpuLensActive() bool {
+	return ir.built != nil && ir.built.Environment.HasLens && !ir.opts.Shading.auxiliary() && !ir.isCroppedRegion()
+}
+
+func (ir *ImageRenderer) applyRegionLens(out *image.RGBA) (*image.RGBA, error) {
+	if ir.built == nil || !ir.built.Environment.HasLens || !ir.isCroppedRegion() {
+		return out, nil
+	}
+	chain, uniforms := ir.built.Environment.LensChain(ir.lensFrame)
+	if chain == nil {
+		return out, nil
+	}
+	// Place the rendered region inside a full-frame canvas so radial lens effects and film grain
+	// stay centered on the full frame and match the same rectangle of a full render.
+	full := image.Rect(0, 0, ir.opts.Width, ir.opts.Height)
+	canvas := image.NewRGBA(full)
+	r := ir.opts.Region
+	for y := range r.Dy() {
+		srcRow := out.Pix[y*out.Stride : y*out.Stride+r.Dx()*4]
+		dstOff := canvas.PixOffset(r.Min.X, r.Min.Y+y)
+		copy(canvas.Pix[dstOff:dstOff+r.Dx()*4], srcRow)
+	}
+	applied, err := chain.Reference(canvas, full.Dx(), full.Dy(), uniforms)
+	if err != nil {
+		return nil, err
+	}
+	cropped := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	for y := range r.Dy() {
+		srcOff := applied.PixOffset(r.Min.X, r.Min.Y+y)
+		dstRow := cropped.Pix[y*cropped.Stride : y*cropped.Stride+r.Dx()*4]
+		copy(dstRow, applied.Pix[srcOff:srcOff+r.Dx()*4])
+	}
+	return cropped, nil
+}
+
 func (ir *ImageRenderer) ensureDirectSceneTarget(dev *gpu.Device) error {
 	if ir.directSceneRT != nil && ir.directSceneRT.Valid() {
 		return nil
@@ -601,6 +660,7 @@ func (ir *ImageRenderer) ensureDirectSceneTarget(dev *gpu.Device) error {
 		Height:      uint32(ir.height),
 		ColorFormat: gpu.FormatRGBA8Unorm,
 		DepthFormat: ir.depthFormat,
+		SampleCount: ir.opts.MSAA,
 	})
 	if err != nil {
 		return err
@@ -634,7 +694,7 @@ func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFiel
 	r, dev := ir.r, ir.sr.Device()
 	width, height := ir.width, ir.height
 	hasSSR := ir.built.Environment.HasSSR && ir.opts.Shading == ShadingLit
-	hasLens := ir.built.Environment.HasLens && !ir.opts.Shading.auxiliary()
+	hasLens := ir.gpuLensActive()
 
 	if !hasSSR && !hasDOF && !hasLens {
 		// Fast path: draw directly into the swapchain with zero offscreen passes.
@@ -664,16 +724,33 @@ func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFiel
 	if err := r.RecordDepthPrepass(enc); err != nil {
 		return err
 	}
+	colorAtt := gpu.ColorAttachment{
+		Texture:    ir.directSceneRT.Color,
+		LoadOp:     gpu.LoadClear,
+		StoreOp:    gpu.StoreStore,
+		ClearColor: ir.clearColor(),
+	}
+	if ir.directSceneRT.Resolve != nil {
+		colorAtt.ResolveTarget = ir.directSceneRT.Resolve
+		colorAtt.StoreOp = gpu.StoreDiscard
+	}
 	r.RecordScene(enc, gpu.RenderPassDesc{
 		Label:            "scenemodel.render_image.scene",
-		ColorAttachments: []gpu.ColorAttachment{{Texture: ir.directSceneRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: ir.clearColor()}},
+		ColorAttachments: []gpu.ColorAttachment{colorAtt},
 		DepthStencil:     &gpu.DepthStencilAttachment{Texture: ir.directSceneRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1},
 	})
 
 	color := ir.directSceneRT.Color
+	if ir.directSceneRT.Resolve != nil {
+		color = ir.directSceneRT.Resolve
+	}
+	var depthTex *gpu.Texture
+	if ir.opts.MSAA <= 1 {
+		depthTex = ir.directSceneRT.Depth
+	}
 	if hasSSR {
 		if !hasDOF && !hasLens {
-			return r.RecordPost(enc, color, ir.directSceneRT.Depth, nil)
+			return r.RecordPost(enc, color, depthTex, nil)
 		}
 		if ir.directSSRRT == nil || !ir.directSSRRT.Valid() {
 			rt, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
@@ -687,7 +764,7 @@ func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFiel
 			}
 			ir.directSSRRT = rt
 		}
-		if err := r.RecordPost(enc, color, ir.directSceneRT.Depth, ir.directSSRRT.Color); err != nil {
+		if err := r.RecordPost(enc, color, depthTex, ir.directSSRRT.Color); err != nil {
 			return err
 		}
 		color = ir.directSSRRT.Color
@@ -740,19 +817,61 @@ func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFiel
 				return err
 			}
 		}
+		if ir.fxaa {
+			if ir.directFXAAPass == nil {
+				fxaaPass, err := render3d.NewFXAAPass(nil, dev, render3d.FXAAPassDesc{
+					Label:        "scenemodel.render_image.fxaa",
+					TargetFormat: gpu.FormatRGBA8Unorm,
+					Options:      render3d.DefaultFXAAOptions(),
+				})
+				if err != nil {
+					return err
+				}
+				ir.directFXAAPass = render3d.NewFXAAPostPass(fxaaPass)
+				insertIdx := composerPassIndex(ir.directComposer, ir.directLensPass)
+				if insertIdx < 0 {
+					insertIdx = ir.directComposer.Len()
+				}
+				if err := ir.directComposer.InsertPass(insertIdx, ir.directFXAAPass); err != nil {
+					_ = fxaaPass.Close()
+					ir.directFXAAPass = nil
+					return err
+				}
+			}
+			ir.directFXAAPass.SetEnabled(true)
+		} else if ir.directFXAAPass != nil {
+			ir.directFXAAPass.SetEnabled(false)
+		}
 		ir.directLensPass.SetGrainFrame(ir.lensFrame)
 		ir.directLensPass.SetEnabled(true)
-	} else if ir.directLensPass != nil {
-		ir.directLensPass.SetEnabled(false)
+	} else {
+		if ir.directFXAAPass != nil {
+			ir.directFXAAPass.SetEnabled(false)
+		}
+		if ir.directLensPass != nil {
+			ir.directLensPass.SetEnabled(false)
+		}
 	}
 
 	ir.directComposer.BeginFrame()
 	return ir.directComposer.Execute(dev, enc, render3d.PostFrameInputs{
 		SceneColor: color,
-		Depth:      ir.directSceneRT.Depth,
+		Depth:      depthTex,
 		DstColor:   nil,
 		FrameIndex: uint32(ir.lensFrame),
 	})
+}
+
+func composerPassIndex(c *render3d.PostComposer, target render3d.PostPass) int {
+	if c == nil || target == nil {
+		return -1
+	}
+	for i, p := range c.Passes() {
+		if p == target {
+			return i
+		}
+	}
+	return -1
 }
 
 // recordHDR records a frame into the PostTarget's linear HDR target and executes the unified
@@ -820,6 +939,40 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldCo
 		post.bloomPass.SetEnabled(post.bloom.Config().Intensity > 0)
 	}
 
+	var depthTex *gpu.Texture
+	if post.SampleCount() <= 1 {
+		depthTex = post.DepthTexture()
+	}
+
+	// When both FXAA and full-frame GPU LensPass are active, run FXAA inside PostComposer
+	// right before LensPass so film grain and chromatic aberration are not blurred by FXAA.
+	gpuLens := ir.gpuLensActive() && post.lens != nil
+	if ir.fxaa && gpuLens {
+		if ir.hdrFXAAPass == nil {
+			fxaaPass, err := render3d.NewFXAAPass(nil, dev, render3d.FXAAPassDesc{
+				Label:        "scenemodel.render_image.fxaa",
+				TargetFormat: gpu.FormatRGBA8Unorm,
+				Options:      render3d.DefaultFXAAOptions(),
+			})
+			if err != nil {
+				return nil, err
+			}
+			ir.hdrFXAAPass = render3d.NewFXAAPostPass(fxaaPass)
+			insertIdx := composerPassIndex(post.Composer(), post.lens)
+			if insertIdx < 0 {
+				insertIdx = post.Composer().Len()
+			}
+			if err := post.Composer().InsertPass(insertIdx, ir.hdrFXAAPass); err != nil {
+				_ = fxaaPass.Close()
+				ir.hdrFXAAPass = nil
+				return nil, err
+			}
+		}
+		ir.hdrFXAAPass.SetEnabled(true)
+	} else if ir.hdrFXAAPass != nil {
+		ir.hdrFXAAPass.SetEnabled(false)
+	}
+
 	if linear {
 		hasPreToneMap := hasDOF || (post.bloomPass != nil && post.bloomPass.Enabled())
 		if !hasPreToneMap {
@@ -838,7 +991,7 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldCo
 			ir.hdrLinearOutRT = rt
 		}
 		// Run only pre-tonemap stages into the persistent linear HDR readback target.
-		var prevAutoExp, prevToneMap, prevLens bool
+		var prevAutoExp, prevToneMap, prevFXAA, prevLens bool
 		if post.autoExpPass != nil {
 			prevAutoExp = post.autoExpPass.Enabled()
 			post.autoExpPass.SetEnabled(false)
@@ -846,6 +999,10 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldCo
 		if post.tonemapPass != nil {
 			prevToneMap = post.tonemapPass.Enabled()
 			post.tonemapPass.SetEnabled(false)
+		}
+		if ir.hdrFXAAPass != nil {
+			prevFXAA = ir.hdrFXAAPass.Enabled()
+			ir.hdrFXAAPass.SetEnabled(false)
 		}
 		if post.lens != nil {
 			prevLens = post.lens.Enabled()
@@ -858,6 +1015,9 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldCo
 			if post.tonemapPass != nil {
 				post.tonemapPass.SetEnabled(prevToneMap)
 			}
+			if ir.hdrFXAAPass != nil {
+				ir.hdrFXAAPass.SetEnabled(prevFXAA)
+			}
 			if post.lens != nil {
 				post.lens.SetEnabled(prevLens)
 			}
@@ -865,7 +1025,7 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldCo
 		post.BeginFrame()
 		if err := post.ExecuteInputs(enc, render3d.PostFrameInputs{
 			SceneColor:   color,
-			Depth:        post.DepthTexture(),
+			Depth:        depthTex,
 			DstColor:     ir.hdrLinearOutRT.Color,
 			LinearOutput: true,
 		}); err != nil {
@@ -884,13 +1044,16 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldCo
 			post.autoExpPass.SetConverge(true)
 		}
 	}
-	if post.HasLens() {
-		post.SetLensFrame(ir.lensFrame)
+	if post.lens != nil {
+		post.lens.SetEnabled(gpuLens)
+		if gpuLens {
+			post.SetLensFrame(ir.lensFrame)
+		}
 	}
 	post.BeginFrame()
 	if err := post.ExecuteInputs(enc, render3d.PostFrameInputs{
 		SceneColor: color,
-		Depth:      post.DepthTexture(),
+		Depth:      depthTex,
 		DstColor:   nil,
 		DeltaTime:  0,
 		FrameIndex: uint32(ir.lensFrame),
