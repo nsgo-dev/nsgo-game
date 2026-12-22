@@ -1043,6 +1043,39 @@ func TestAssetGeneratorUntrustedPayloadCapsAndOGG(t *testing.T) {
 	if !strings.Contains(strings.ToLower(cand.AudioCheckText), "unmeasured") {
 		t.Fatalf("OGG AudioCheckText = %q, want unmeasured notice", cand.AudioCheckText)
 	}
+
+	// 4. A WAV of more than two channels, which audioconv decodes but the game plays only the first two channels of, is refused as such an OGG is.
+	var surround bytes.Buffer
+	if err := audioconv.EncodeWAV(&surround, &audioconv.Buffer{SampleRate: 48000, Channels: 6, Samples: make([]float64, 6*480)}); err != nil {
+		t.Fatal(err)
+	}
+	srvWAV := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "surround-gen", Version: "1.0.0"}, nil)
+	srvWAV.AddTool(&sdkmcp.Tool{
+		Name:        "generate_sound",
+		Description: "Generate a six-channel WAV",
+		InputSchema: json.RawMessage(`{"type":"object"}`),
+	}, func(_ context.Context, _ *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
+		raw, _ := json.Marshal(map[string]any{
+			"model":      "m",
+			"candidates": []map[string]any{{"seed": 1, "mimeType": "audio/wav", "data": base64.StdEncoding.EncodeToString(surround.Bytes())}},
+		})
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: string(raw)}}}, nil
+	})
+	st4, ct4 := sdkmcp.NewInMemoryTransports()
+	if _, err := srvWAV.Connect(context.Background(), st4, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.ConnectAssetGenerator(context.Background(), editor.GeneratorServerConfig{Name: "surround-gen", Kind: editor.AssetGenSound}, ct4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ed.GenerateAsset(context.Background(), editor.GenerateAssetParams{
+		TargetPath: "audio/sfx/surround.wav",
+		Generator:  "surround-gen",
+		Kind:       editor.AssetGenSound,
+		Prompt:     "wind",
+	}); err == nil || !strings.Contains(err.Error(), "6 channels") {
+		t.Fatalf("GenerateAsset with a six-channel WAV err = %v, want a channel count error", err)
+	}
 }
 
 func TestAssetGeneratorProjectSwitchResetAndAsyncCancel(t *testing.T) {
