@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"math"
 	"math/bits"
 	"slices"
 	"strings"
@@ -36,8 +35,8 @@ const (
 
 	// VirtualTextureFeedbackUniformSize is the byte size of VirtualTextureFeedbackUniforms
 	// declared by [VirtualTextureFeedbackWGSL]: model (64) + vt_params (16)
-	// + tile_params (16) + world_bounds (16) = 112 bytes.
-	VirtualTextureFeedbackUniformSize = 112
+	// + tile_params (16) + world_bounds (16) + deriv_scale (16) = 128 bytes.
+	VirtualTextureFeedbackUniformSize = 128
 
 	// DefaultVirtualTextureTileSize is the default usable tile width/height in texels.
 	DefaultVirtualTextureTileSize uint32 = 128
@@ -75,6 +74,7 @@ const (
 	vtDefaultDrawUniformSlots     uint32 = 16
 	vtDefaultFeedbackUniformSlots uint32 = 16
 	vtMaxFeedbackRingSize                = 4
+	vtDefaultPendingMaxAge        uint64 = 6
 	vtUnframedRetiredCap                 = 32
 	vtResourceOwner                      = "virtual_texture"
 )
@@ -83,6 +83,12 @@ const (
 // returned by [VirtualTextureCache], [VirtualTextureFeedbackPass],
 // [NewImageVirtualTileProvider], and [NewVirtualTextureSamplePipeline].
 var ErrInvalidVirtualTexture = errors.New("render3d: invalid virtual texture")
+
+// ErrFeedbackBusy is returned by [VirtualTextureFeedbackPass.BeginPass] when
+// every target slot in the feedback ring currently has an in-flight async
+// readback so the caller can skip feedback for this frame without overwriting
+// pending GPU readback data.
+var ErrFeedbackBusy = errors.New("render3d: virtual texture feedback ring busy")
 
 // VirtualTextureID identifies a virtual texture registered in a [VirtualTextureCache].
 // Valid IDs are in [1, 255]; zero represents empty/background pixels in feedback buffers.
@@ -741,7 +747,8 @@ func (c *VirtualTextureCache) flushRetired() error {
 }
 
 // BeginFrame marks the start of a new frame: resets the dynamic uniform ring
-// cursor and disposes GPU resources retired by earlier frames.
+// cursor, expires stale non-in-place pending tile requests, and disposes GPU
+// resources retired by earlier frames.
 func (c *VirtualTextureCache) BeginFrame() {
 	if c == nil || c.closed {
 		return
@@ -749,13 +756,44 @@ func (c *VirtualTextureCache) BeginFrame() {
 	c.frameStarted = true
 	c.uniformCursor = 0
 	c.frameCounter++
+	c.pruneStalePending()
 	_ = c.flushRetired()
+}
+
+// ClearPending drops all queued non-in-place streaming page requests (for
+// example on a camera cut or teleport) while preserving in-place dirty
+// re-uploads for already-resident pages.
+func (c *VirtualTextureCache) ClearPending() {
+	if c == nil || c.closed {
+		return
+	}
+	for page, entry := range c.pending {
+		if !entry.inPlace {
+			delete(c.pending, page)
+		}
+	}
+}
+
+func (c *VirtualTextureCache) pruneStalePending() {
+	for page, entry := range c.pending {
+		if entry.inPlace {
+			continue
+		}
+		if c.frameCounter > entry.lastFrame && c.frameCounter-entry.lastFrame > vtDefaultPendingMaxAge {
+			delete(c.pending, page)
+		}
+	}
 }
 
 // RegisterVirtualTexture registers a virtual texture backed by provider,
 // allocates its multi-mip indirection page table, and immediately uploads and
 // permanently pins its coarsest 1x1 root tile so sampling never yields black
 // squares while higher-resolution tiles stream in.
+//
+// Because root-tile and page-table uploads issue [gpu.Device.WriteTextureRegion]
+// (queued into frame.Ops before render passes), call RegisterVirtualTexture
+// between frame submissions rather than between two passes in the same
+// unsubmitted encoder.
 func (c *VirtualTextureCache) RegisterVirtualTexture(desc VirtualTextureDesc, provider VirtualTileProvider) (VirtualTextureID, error) {
 	return c.registerVirtualTextureHook(desc, provider, nil)
 }
@@ -991,6 +1029,7 @@ func (c *VirtualTextureCache) RequestPages(requests []VirtualPageRequest) {
 		return
 	}
 	c.frameCounter++
+	c.pruneStalePending()
 	frame := c.frameCounter
 	for _, req := range requests {
 		vt, ok := c.textures[req.Page.TextureID]
@@ -1088,11 +1127,17 @@ func (c *VirtualTextureCache) InvalidateTexture(id VirtualTextureID) int {
 }
 
 // ProcessUploads streams up to maxUploads pending tiles (defaulting to
-// [VirtualTextureOptions.MaxUploadsPerFrame] when <= 0), prioritizing coarser
-// mips first for smooth progressive refinement, then newest frame and highest
-// screen-space weight. Evicted non-pinned LRU slots immediately fall back to
-// their finest resident ancestor in the page table before physical atlas pixels
-// are overwritten. Never calls dev.Submit.
+// [VirtualTextureOptions.MaxUploadsPerFrame] when <= 0), prioritizing in-place
+// dirty updates first, then newest frame requests, then coarser mips within the
+// same frame for smooth progressive refinement, and finally highest screen-space
+// coverage weight. Evicted non-pinned LRU slots immediately fall back to their
+// finest resident ancestor in the page table before physical atlas pixels are
+// overwritten.
+//
+// ProcessUploads writes tile and page-table data via [gpu.Device.WriteTextureRegion]
+// (which executes in frame.Ops ahead of passes in the next submission) and never
+// calls dev.Submit. Call it between frame submissions before recording passes
+// that sample the cache—not between two passes in the same unsubmitted encoder.
 func (c *VirtualTextureCache) ProcessUploads(maxUploads int) (VirtualTextureUploadStats, error) {
 	if !c.Valid() {
 		return VirtualTextureUploadStats{}, fmt.Errorf("%w: cache is closed or invalid", ErrInvalidVirtualTexture)
@@ -1100,6 +1145,7 @@ func (c *VirtualTextureCache) ProcessUploads(maxUploads int) (VirtualTextureUplo
 	if maxUploads <= 0 {
 		maxUploads = c.opts.MaxUploadsPerFrame
 	}
+	c.pruneStalePending()
 	if len(c.pending) == 0 {
 		synced := c.syncDirtyPageTables(false)
 		return VirtualTextureUploadStats{PageTablesSynced: synced}, nil
@@ -1110,19 +1156,20 @@ func (c *VirtualTextureCache) ProcessUploads(maxUploads int) (VirtualTextureUplo
 		queue = append(queue, entry)
 	}
 	slices.SortFunc(queue, func(a, b vtPendingEntry) int {
-		// Re-uploading dirty pinned roots goes first so coarse fallback never lags.
+		// Re-uploading dirty resident tiles (including pinned roots) goes first.
 		if a.inPlace != b.inPlace {
 			if a.inPlace {
 				return -1
 			}
 			return 1
 		}
-		// Coarser mips first so progressive fallback is smooth.
-		if d := cmp.Compare(b.page.Mip, a.page.Mip); d != 0 {
+		// Newest frame requests always outrank older frames so camera cuts/pans
+		// never get starved by stale coarse requests.
+		if d := cmp.Compare(b.lastFrame, a.lastFrame); d != 0 {
 			return d
 		}
-		// More recent frame requests first.
-		if d := cmp.Compare(b.lastFrame, a.lastFrame); d != 0 {
+		// Within the same frame, stream coarser mips first for smooth fallback.
+		if d := cmp.Compare(b.page.Mip, a.page.Mip); d != 0 {
 			return d
 		}
 		// Higher pixel coverage weight first.
@@ -1734,16 +1781,23 @@ type VirtualTextureSamplePipelineOptions struct {
 	ColorFormat gpu.TextureFormat
 	// DepthFormat enables depth testing and writes when non-zero.
 	DepthFormat gpu.TextureFormat
+	// ReversedZ selects [gpu.CompareGreater] depth comparison for [1, 0] reversed-Z depth buffers.
+	ReversedZ bool
+	// SampleCount sets the MSAA sample count (0 or 1 = single-sampled; clamped via [ClampSampleCount]).
+	SampleCount int
 	// DoubleSided disables back-face culling when true.
 	DoubleSided bool
-	// EncodeSRGB applies linear-to-sRGB encoding to RGB output (use when sampling an sRGB physical atlas into a linear RGBA8 target).
+	// EncodeSRGB applies software linear-to-sRGB encoding to RGB output when the
+	// resolved ColorFormat is non-sRGB (skipped automatically when ColorFormat.IsSRGB()
+	// is true so sRGB swapchains/targets are never double-gamma-encoded).
 	EncodeSRGB bool
 }
 
 // NewVirtualTextureSamplePipeline compiles [VirtualTextureSampleWGSL] (or
-// [VirtualTextureSampleSRGBWGSL] when opts.EncodeSRGB is true) and creates a
-// render pipeline taking [MeshVertexLayout] at vertex slot 0, camLayout at
-// [CameraGroup] (group 0), and vtLayout at [VirtualTextureGroup] (group 1).
+// [VirtualTextureSampleSRGBWGSL] when opts.EncodeSRGB is true and the resolved
+// color format is non-sRGB) and creates a render pipeline taking
+// [MeshVertexLayout] at vertex slot 0, camLayout at [CameraGroup] (group 0),
+// and vtLayout at [VirtualTextureGroup] (group 1).
 func NewVirtualTextureSamplePipeline(cx *core.Scope, dev *gpu.Device, camLayout, vtLayout *gpu.BindGroupLayout, opts VirtualTextureSamplePipelineOptions) (*gpu.Pipeline, error) {
 	if cx != nil && cx.Disposed() {
 		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidVirtualTexture)
@@ -1757,17 +1811,17 @@ func NewVirtualTextureSamplePipeline(cx *core.Scope, dev *gpu.Device, camLayout,
 	if vtLayout == nil || !vtLayout.Valid() {
 		return nil, fmt.Errorf("%w: invalid virtual texture bind group layout", ErrInvalidVirtualTexture)
 	}
+	colorFmt := opts.ColorFormat
+	if colorFmt == gpu.FormatUndefined {
+		colorFmt = dev.SurfaceFormat()
+	}
 	src := VirtualTextureSampleWGSL
-	if opts.EncodeSRGB {
+	if opts.EncodeSRGB && !colorFmt.IsSRGB() {
 		src = VirtualTextureSampleSRGBWGSL
 	}
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
-	}
-	colorFmt := opts.ColorFormat
-	if colorFmt == gpu.FormatUndefined {
-		colorFmt = dev.SurfaceFormat()
 	}
 	cull := gpu.CullBack
 	if opts.DoubleSided {
@@ -1785,13 +1839,8 @@ func NewVirtualTextureSamplePipeline(cx *core.Scope, dev *gpu.Device, camLayout,
 		VertexBuffers: []gpu.VertexBufferLayout{MeshVertexLayout()},
 		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
 		Targets:       []gpu.ColorTargetState{{Format: colorFmt}},
-	}
-	if opts.DepthFormat != gpu.FormatUndefined {
-		desc.DepthStencil = &gpu.DepthStencilState{
-			Format:       opts.DepthFormat,
-			DepthWrite:   true,
-			DepthCompare: gpu.CompareLess,
-		}
+		DepthStencil:  DepthStencilState(opts.DepthFormat, true, opts.ReversedZ),
+		SampleCount:   ClampSampleCount(dev, opts.SampleCount),
 	}
 	var pipe *gpu.Pipeline
 	runInScope(cx, func() {
@@ -1815,6 +1864,8 @@ type VirtualTextureFeedbackOptions struct {
 	Height uint32
 	// DepthFormat optionally enables depth testing during the feedback pass so occluded surfaces do not request pages.
 	DepthFormat gpu.TextureFormat
+	// ReversedZ selects [gpu.CompareGreater] depth comparison and 0.0 depth clear for [1, 0] reversed-Z depth buffers.
+	ReversedZ bool
 	// RingSize sets the number of feedback render targets rotated for async ring-buffered readback (0 defaults to 2; range [1, 4]).
 	RingSize int
 	// CameraLayout provides the [CameraGroup] (group 0) bind group layout used to compile the built-in feedback pipeline.
@@ -1848,6 +1899,7 @@ type VirtualTextureFeedbackPass struct {
 	width        uint32
 	height       uint32
 	depthFormat  gpu.TextureFormat
+	reversedZ    bool
 	retained     bool
 	targetBytes  uint64
 	tracked      trackedResourceSet
@@ -1871,6 +1923,8 @@ type VirtualTextureFeedbackPass struct {
 	mu          sync.Mutex
 	readyPixels []byte
 	readyGen    uint64
+	readySeq    uint64
+	readbackSeq uint64
 	consumedGen uint64
 	closed      bool
 }
@@ -1924,6 +1978,7 @@ func NewVirtualTextureFeedbackPass(cx *core.Scope, dev *gpu.Device, opts Virtual
 		width:         w,
 		height:        h,
 		depthFormat:   opts.DepthFormat,
+		reversedZ:     opts.ReversedZ,
 		retained:      opts.Retained,
 		slots:         make([]vtFeedbackSlot, ringSize),
 		uniformStride: vtUniformStride(dev, VirtualTextureFeedbackUniformSize),
@@ -1963,13 +2018,7 @@ func NewVirtualTextureFeedbackPass(cx *core.Scope, dev *gpu.Device, opts Virtual
 			VertexBuffers: []gpu.VertexBufferLayout{MeshVertexLayout()},
 			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
 			Targets:       []gpu.ColorTargetState{{Format: gpu.FormatRGBA8Unorm}},
-		}
-		if opts.DepthFormat != gpu.FormatUndefined {
-			pdesc.DepthStencil = &gpu.DepthStencilState{
-				Format:       opts.DepthFormat,
-				DepthWrite:   true,
-				DepthCompare: gpu.CompareLess,
-			}
+			DepthStencil:  DepthStencilState(opts.DepthFormat, true, opts.ReversedZ),
 		}
 		fb.pipeline, err = dev.CreatePipeline(baseScope, pdesc)
 		if err != nil {
@@ -2177,7 +2226,10 @@ func (fb *VirtualTextureFeedbackPass) BeginFrame() {
 
 // BeginPass starts the low-resolution feedback render pass on target (a
 // [*gpu.Encoder] or [*gpu.Frame]), clearing the active ring target to
-// (0, 0, 0, 0) (and depth to 1.0 when depth testing is enabled).
+// (0, 0, 0, 0) (and depth to [ClearDepth](reversedZ) when depth testing is
+// enabled). Returns [ErrFeedbackBusy] when every ring slot currently has an
+// in-flight asynchronous readback so pending GPU readback data is never
+// overwritten.
 func (fb *VirtualTextureFeedbackPass) BeginPass(target RenderPassTarget) (*gpu.RenderPass, error) {
 	if !fb.Valid() {
 		return nil, fmt.Errorf("%w: feedback pass is closed or invalid", ErrInvalidVirtualTexture)
@@ -2185,32 +2237,57 @@ func (fb *VirtualTextureFeedbackPass) BeginPass(target RenderPassTarget) (*gpu.R
 	if isNilPassTarget(target) {
 		return nil, fmt.Errorf("%w: nil render pass target", ErrInvalidVirtualTexture)
 	}
+	fb.mu.Lock()
+	if fb.closed {
+		fb.mu.Unlock()
+		return nil, fmt.Errorf("%w: feedback pass is closed or invalid", ErrInvalidVirtualTexture)
+	}
+	if fb.slots[fb.ringIdx].inFlight {
+		found := -1
+		for step := 1; step < len(fb.slots); step++ {
+			cand := (fb.ringIdx + step) % len(fb.slots)
+			if !fb.slots[cand].inFlight {
+				found = cand
+				break
+			}
+		}
+		if found < 0 {
+			fb.mu.Unlock()
+			return nil, ErrFeedbackBusy
+		}
+		fb.ringIdx = found
+	}
 	slot := &fb.slots[fb.ringIdx]
+	colorTex := slot.colorTex
+	depthTex := slot.depthTex
+	slot.submitted = true
+	fb.mu.Unlock()
+
 	desc := gpu.RenderPassDesc{
 		Label: fb.label,
 		ColorAttachments: []gpu.ColorAttachment{{
-			Texture:    slot.colorTex,
+			Texture:    colorTex,
 			LoadOp:     gpu.LoadClear,
 			StoreOp:    gpu.StoreStore,
 			ClearColor: core.Color(0),
 		}},
 	}
-	if slot.depthTex != nil {
+	if depthTex != nil {
 		desc.DepthStencil = &gpu.DepthStencilAttachment{
-			Texture:      slot.depthTex,
+			Texture:      depthTex,
 			DepthLoadOp:  gpu.LoadClear,
 			DepthStoreOp: gpu.StoreDiscard,
-			ClearDepth:   1.0,
+			ClearDepth:   ClearDepth(fb.reversedZ),
 		}
 	}
-	slot.submitted = true
 	return target.BeginRenderPass(desc), nil
 }
 
 // DrawMesh records one virtual-textured mesh into an active feedback render
-// pass, automatically computing the mip bias compensating for the resolution
-// ratio between targetWidth x targetHeight (the main viewport) and the feedback
-// target dimensions.
+// pass, scaling screen-space UV derivatives independently along X and Y by
+// (fbWidth/targetWidth, fbHeight/targetHeight) so mip selection matches the
+// main viewport accurately for arbitrary aspect ratios (and when feedback
+// dimensions exceed target dimensions).
 func (fb *VirtualTextureFeedbackPass) DrawMesh(
 	pass *gpu.RenderPass,
 	camBuf *CameraBuffer,
@@ -2220,12 +2297,12 @@ func (fb *VirtualTextureFeedbackPass) DrawMesh(
 	id VirtualTextureID,
 	targetWidth, targetHeight uint32,
 ) error {
-	mipBias := feedbackResolutionMipBias(targetWidth, targetHeight, fb.width, fb.height)
-	return fb.drawMeshInternal(pass, camBuf, mesh, model, cache, id, mipBias, false, math3d.Vec2{}, math3d.Vec2{})
+	sx, sy := feedbackDerivativeScale(targetWidth, targetHeight, fb.width, fb.height)
+	return fb.drawMeshInternal(pass, camBuf, mesh, model, cache, id, 0, sx, sy, false, math3d.Vec2{}, math3d.Vec2{})
 }
 
 // DrawMeshWithBias records one virtual-textured mesh into an active feedback
-// render pass using an explicit mip bias.
+// render pass using an explicit mip bias and unscaled feedback derivatives.
 func (fb *VirtualTextureFeedbackPass) DrawMeshWithBias(
 	pass *gpu.RenderPass,
 	camBuf *CameraBuffer,
@@ -2235,20 +2312,18 @@ func (fb *VirtualTextureFeedbackPass) DrawMeshWithBias(
 	id VirtualTextureID,
 	mipBias float32,
 ) error {
-	return fb.drawMeshInternal(pass, camBuf, mesh, model, cache, id, mipBias, false, math3d.Vec2{}, math3d.Vec2{})
+	return fb.drawMeshInternal(pass, camBuf, mesh, model, cache, id, mipBias, 1, 1, false, math3d.Vec2{}, math3d.Vec2{})
 }
 
-func feedbackResolutionMipBias(targetW, targetH, fbW, fbH uint32) float32 {
-	if targetW == 0 || targetH == 0 || fbW == 0 || fbH == 0 {
-		return 0
+func feedbackDerivativeScale(targetW, targetH, fbW, fbH uint32) (scaleX, scaleY float32) {
+	scaleX, scaleY = 1, 1
+	if targetW > 0 && fbW > 0 {
+		scaleX = float32(fbW) / float32(targetW)
 	}
-	sx := float64(targetW) / float64(fbW)
-	sy := float64(targetH) / float64(fbH)
-	scale := max(sx, sy)
-	if scale <= 0 {
-		return 0
+	if targetH > 0 && fbH > 0 {
+		scaleY = float32(fbH) / float32(targetH)
 	}
-	return float32(-math.Log2(scale))
+	return scaleX, scaleY
 }
 
 func (fb *VirtualTextureFeedbackPass) drawMeshInternal(
@@ -2259,6 +2334,7 @@ func (fb *VirtualTextureFeedbackPass) drawMeshInternal(
 	cache *VirtualTextureCache,
 	id VirtualTextureID,
 	mipBias float32,
+	derivScaleX, derivScaleY float32,
 	useWorldUV bool,
 	worldMin, worldMax math3d.Vec2,
 ) error {
@@ -2281,8 +2357,8 @@ func (fb *VirtualTextureFeedbackPass) drawMeshInternal(
 	if !finiteMat4(model) {
 		return fmt.Errorf("%w: model matrix contains non-finite values", ErrInvalidVirtualTexture)
 	}
-	if !finite(mipBias) {
-		return fmt.Errorf("%w: mipBias %v must be finite", ErrInvalidVirtualTexture, mipBias)
+	if !finite(mipBias) || !finite(derivScaleX) || !finite(derivScaleY) || derivScaleX <= 0 || derivScaleY <= 0 {
+		return fmt.Errorf("%w: invalid feedback mipBias/derivScale (%v, %v, %v)", ErrInvalidVirtualTexture, mipBias, derivScaleX, derivScaleY)
 	}
 	if fb.uniformCursor >= fb.uniformCap {
 		if err := fb.allocUniformRing(fb.uniformCap*2, true); err != nil {
@@ -2311,6 +2387,8 @@ func (fb *VirtualTextureFeedbackPass) drawMeshInternal(
 	} else {
 		putF32(dst[92:96], 0.0)
 	}
+	putF32(dst[112:116], derivScaleX)
+	putF32(dst[116:120], derivScaleY)
 
 	offset := fb.uniformCursor * fb.uniformStride
 	fb.dev.WriteBuffer(fb.uniformBuf, uint64(offset), dst)
@@ -2327,23 +2405,31 @@ func (fb *VirtualTextureFeedbackPass) drawMeshInternal(
 // current feedback ring target after the caller submits the command encoder or
 // frame containing the feedback pass.
 //
-// On non-pipelined [gpu.SoftwareRenderer], readback completes inline before
-// ScheduleReadback returns; on pipelined/hardware devices, completion arrives
-// asynchronously and is picked up by subsequent [VirtualTextureFeedbackPass.ConsumeFeedback]
-// calls without stalling the GPU.
+// Calling ScheduleReadback before [VirtualTextureFeedbackPass.BeginPass] or a
+// second time for the same pass is a safe no-op. Out-of-order asynchronous
+// completions older than the latest already-received readback are discarded
+// automatically. On non-pipelined [gpu.SoftwareRenderer], readback completes
+// inline before ScheduleReadback returns.
 func (fb *VirtualTextureFeedbackPass) ScheduleReadback() error {
 	if !fb.Valid() {
 		return fmt.Errorf("%w: feedback pass is closed or invalid", ErrInvalidVirtualTexture)
 	}
 	fb.mu.Lock()
+	if fb.closed {
+		fb.mu.Unlock()
+		return fmt.Errorf("%w: feedback pass is closed or invalid", ErrInvalidVirtualTexture)
+	}
 	idx := fb.ringIdx
 	slot := &fb.slots[idx]
-	if slot.inFlight {
+	if !slot.submitted || slot.inFlight {
 		fb.mu.Unlock()
 		return nil
 	}
 	tex := slot.colorTex
+	slot.submitted = false
 	slot.inFlight = true
+	fb.readbackSeq++
+	seq := fb.readbackSeq
 	w, h := fb.width, fb.height
 	fb.mu.Unlock()
 
@@ -2360,7 +2446,7 @@ func (fb *VirtualTextureFeedbackPass) ScheduleReadback() error {
 		if idx < len(fb.slots) {
 			fb.slots[idx].inFlight = false
 		}
-		if fb.closed || err != nil || len(raw) == 0 {
+		if fb.closed || err != nil || len(raw) == 0 || seq < fb.readySeq {
 			return
 		}
 		if cap(fb.readyPixels) < len(raw) {
@@ -2369,6 +2455,7 @@ func (fb *VirtualTextureFeedbackPass) ScheduleReadback() error {
 			fb.readyPixels = fb.readyPixels[:len(raw)]
 		}
 		copy(fb.readyPixels, raw)
+		fb.readySeq = seq
 		fb.readyGen++
 	})
 	return nil
@@ -2726,7 +2813,8 @@ fn vt_compute_mip(duv_dx: vec2<f32>, duv_dy: vec2<f32>, virt_size: vec2<f32>, ma
 	let dx = duv_dx * virt_size;
 	let dy = duv_dy * virt_size;
 	let rho_sq = max(dot(dx, dx), dot(dy, dy));
-	let lod = 0.5 * vt_fast_log2(max(rho_sq, 1e-8)) + mip_bias;
+	let rho = sqrt(max(rho_sq, 1e-8));
+	let lod = vt_fast_log2(rho) + mip_bias;
 	return clamp(floor(max(lod, 0.0) + 0.5), 0.0, max_mip);
 }
 
@@ -2791,6 +2879,7 @@ struct VirtualTextureFeedbackUniforms {
 	vt_params: vec4<f32>,
 	tile_params: vec4<f32>,
 	world_bounds: vec4<f32>,
+	deriv_scale: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> vt_fb: VirtualTextureFeedbackUniforms;
@@ -2823,8 +2912,8 @@ fn fs_main(in: VTFeedbackVertexOut) -> @location(0) vec4<f32> {
 	if (vt_fb.tile_params.w > 0.5) {
 		uv = (in.world_pos.xz - vt_fb.world_bounds.xy) * vt_fb.world_bounds.zw;
 	}
-	let duv_dx = dpdx(uv);
-	let duv_dy = dpdy(uv);
+	let duv_dx = dpdx(uv) * vt_fb.deriv_scale.x;
+	let duv_dy = dpdy(uv) * vt_fb.deriv_scale.y;
 	let mip_f = vt_compute_mip(duv_dx, duv_dy, vt_fb.vt_params.yz, vt_fb.vt_params.w, vt_fb.tile_params.z);
 	let mip_u = u32(clamp(mip_f, 0.0, 15.0));
 	let mip_tiles = max(vec2<f32>(1.0, 1.0), floor(vt_fb.tile_params.xy / vt_pow2_mip(mip_u)));
