@@ -3,6 +3,7 @@ package sceneformat_test
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -564,5 +565,44 @@ func TestResolveCloth3DMesh(t *testing.T) {
 	raw["rows"] = 4
 	if _, err := sceneformat.ResolveCloth3D("skirt", raw, nil); err == nil || !strings.Contains(err.Error(), `field "rows"`) {
 		t.Fatalf("ResolveCloth3D with rows and mesh: err = %v, want the rows field refused", err)
+	}
+}
+
+// TestCloth3DDefaultFieldsDoNotConflict checks the component as the editor adds it, every field at its default: it resolves as a grid cloth, and as a mesh cloth once mesh is set, while a grid field changed with mesh, or a mesh field changed without it, is still refused.
+func TestCloth3DDefaultFieldsDoNotConflict(t *testing.T) {
+	ct := sceneformat.Cloth3DComponent()
+	raw := map[string]any{}
+	for _, f := range ct.Fields {
+		raw[f.Name] = f.Default
+	}
+	if cfg, err := sceneformat.ResolveCloth3D("c", raw, nil); err != nil || cfg.Mesh != "" || cfg.Cols != 8 {
+		t.Fatalf("ResolveCloth3D with every field at its default = %+v, %v, want a grid cloth", cfg, err)
+	}
+	raw["mesh"] = "hero/Skirt"
+	if cfg, err := sceneformat.ResolveCloth3D("c", raw, nil); err != nil || cfg.Mesh != "hero/Skirt" {
+		t.Fatalf("ResolveCloth3D with mesh and every other field at its default = %+v, %v, want a mesh cloth", cfg, err)
+	}
+	for _, tc := range []struct {
+		field string
+		value any
+		mesh  string
+	}{
+		{"width", 2.0, "hero/Skirt"},
+		{"cols", 4, "hero/Skirt"},
+		{"pins", []any{"top"}, "hero/Skirt"},
+		{"maxDistanceAttribute", "_MAX_DISTANCE", ""},
+		{"backstopScale", 0.5, ""},
+	} {
+		changed := maps.Clone(raw)
+		changed["mesh"] = tc.mesh
+		changed[tc.field] = tc.value
+		if _, err := sceneformat.ResolveCloth3D("c", changed, nil); err == nil || !strings.Contains(err.Error(), `field "`+tc.field+`"`) {
+			t.Errorf("ResolveCloth3D with %s %v and mesh %q: err = %v, want the field refused", tc.field, tc.value, tc.mesh, err)
+		}
+	}
+
+	src := "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        components:\n          cloth3d:\n            mesh: hero/Skirt\n            width: 1\n            cols: 8\n            pins: []\n"
+	if _, err := sceneformat.ParseWith([]byte(src), sceneformat.ParseOptions{File: "scenes/s.scene.yaml", Components: sceneformat.PhysicsComponentRegistry()}); err != nil {
+		t.Fatalf("ParseWith mesh cloth with grid fields at their defaults: %v", err)
 	}
 }

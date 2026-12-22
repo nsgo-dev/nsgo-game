@@ -379,7 +379,7 @@ rgb := sd.rgb * max(dot(sd.n, lightDir), 0.0)
 | `bendCompliance` | `0.01` | 二面角弯曲约束的柔度，单位为每条折边 `1 / (N·m)`（`>= 0`，与 `physics3d.ClothConfig.BendCompliance` 一致；较小值表现为硬纸板，柔软织物可使用 `50`–`500` 或设置 `disableBending: true`）。 |
 | `disableBending` | `false` | 为 `true` 时省略二面角弯曲约束。 |
 | `pins` | `[]` | 固定角点（`topLeft`、`topRight`、`bottomLeft`、`bottomRight`）或整条边（`top`、`bottom`、`left`、`right`）。 |
-| `mesh` | `""` | 代替网格平面进行模拟的绘制节点，该节点只绘制一个三角形图元：对象 ID 或 `<objectID>/<glTF 节点名>`。设置后不接受 `width`、`height`、`cols`、`rows` 与 `pins`。 |
+| `mesh` | `""` | 代替网格平面进行模拟的绘制节点，该节点只绘制一个三角形图元：对象 ID 或 `<objectID>/<glTF 节点名>`。设置后不接受取值不同于默认值的 `width`、`height`、`cols`、`rows` 与 `pins`。 |
 | `maxDistanceAttribute`、`maxDistanceScale` | `""`、`1.0` | 仅用于网格布料：给出每个顶点与其蒙皮位置最大距离的顶点属性（`COLOR_0.r` 到 `.a`，或带可选 `.x` 到 `.w` 分量的下划线属性，如 `_MAX_DISTANCE`），乘以该系数得到米数。`0` 让顶点保持蒙皮位置；留空则所有顶点自由。 |
 | `backstopAttribute`、`backstopScale` | `""`、`1.0` | 仅用于网格布料：给出顶点可沿蒙皮法线反方向退到蒙皮位置之后多远的顶点属性，乘以该系数得到米数；留空则不启用背挡。 |
 | `friction` | `0.4` | 与静态碰撞体之间的库仑摩擦系数（`>= 0`）。 |
