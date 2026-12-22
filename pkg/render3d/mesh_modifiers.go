@@ -317,6 +317,9 @@ func applySimpleDeform(m Mesh, spec simpleDeformSpec) (Mesh, error) {
 	from := lo + limLo*length
 	to := lo + limHi*length
 	span := to - from
+	if !(span > 0) || math.IsNaN(span) || math.IsInf(span, 0) {
+		return Mesh{}, fmt.Errorf("%w: deform limits [%g, %g] collapse span along axis %s", ErrInvalidMesh, limLo, limHi, spec.axis)
+	}
 	side := (axisIdx + 1) % 3
 	other := (axisIdx + 2) % 3
 
@@ -336,13 +339,15 @@ func applySimpleDeform(m Mesh, spec simpleDeformSpec) (Mesh, error) {
 		case simpleDeformBend:
 			// The deformed range becomes a circular arc of radius r that keeps its length,
 			// starting at from and curving toward +dir; beyond the range the mesh follows
-			// the arc's end tangent.
+			// the arc's end tangent. Using 2*r*sin^2(phi/2) + w*cos(phi) avoids catastrophic
+			// cancellation in r - (r-w)*cos(phi) when angle is very small.
 			r := span / spec.angle
 			phi := spec.angle * t
 			s, c := math.Sincos(phi)
+			sinHalf := math.Sin(0.5 * phi)
 			w := p[dirIdx]
-			p[dirIdx] = r - (r-w)*c
-			p[axisIdx] = from + (r-w)*s
+			p[dirIdx] = 2*r*sinHalf*sinHalf + w*c
+			p[axisIdx] = from + r*s - w*s
 			if extra := u - clamped; extra != 0 {
 				p[dirIdx] += extra * s
 				p[axisIdx] += extra * c
@@ -382,12 +387,9 @@ func applySimpleDeform(m Mesh, spec simpleDeformSpec) (Mesh, error) {
 		}
 		if len(out.Tangents) > 0 {
 			t := out.Tangents[i]
-			tv := mulMat3x3(jac, [3]float64{float64(t.X), float64(t.Y), float64(t.Z)})
-			if len(out.Normals) > 0 {
-				d := dot3d(tv, n)
-				tv = [3]float64{tv[0] - n[0]*d, tv[1] - n[1]*d, tv[2] - n[2]*d}
-			}
-			if tv, ok := normalize3d(tv); ok {
+			tIn := [3]float64{float64(t.X), float64(t.Y), float64(t.Z)}
+			tv := mulMat3x3(jac, tIn)
+			if tv, ok := orthogonalizeUnitTangent(tv, tIn, n, len(out.Normals) > 0); ok {
 				out.Tangents[i] = math3d.Vec4{X: float32(tv[0]), Y: float32(tv[1]), Z: float32(tv[2]), W: t.W}
 			}
 		}
@@ -448,6 +450,9 @@ func DeformAlongCurve(m Mesh, curve math3d.Curve3D, opts CurveDeformOptions) (Me
 		if !finite3(bounds.Min) || !finite3(bounds.Max) {
 			return Mesh{}, fmt.Errorf("%w: curve deform bounds are not finite", ErrInvalidMesh)
 		}
+		if bounds.Min.X > bounds.Max.X || bounds.Min.Y > bounds.Max.Y || bounds.Min.Z > bounds.Max.Z {
+			return Mesh{}, fmt.Errorf("%w: curve deform bounds are inverted", ErrInvalidMesh)
+		}
 	}
 	lo := float64(vecAxis3(bounds.Min, axisIdx))
 	hi := float64(vecAxis3(bounds.Max, axisIdx))
@@ -501,7 +506,12 @@ func DeformAlongCurve(m Mesh, curve math3d.Curve3D, opts CurveDeformOptions) (Me
 			t := curve.DistanceToT(float32(sw))
 			frame = curve.FrameAt(t, worldUp)
 			pos = frame.Position
-			sAngle = sw
+			if closed {
+				// Keep twist continuous across s=0 and s=curveLen on closed loops even when Twist != 2*k*pi.
+				sAngle = s
+			} else {
+				sAngle = sw
+			}
 		case opts.OutOfRange == CurveOutOfRangeClamp:
 			sc := min(max(s, 0), curveLen)
 			t := curve.DistanceToT(float32(sc))
@@ -607,29 +617,48 @@ func DeformAlongCurve(m Mesh, curve math3d.Curve3D, opts CurveDeformOptions) (Me
 
 		// Cross-section partial derivatives are exact analytically (b.cols[c1], b.cols[c2]).
 		// Primary-axis partial derivative uses finite difference in arc-length s to capture
-		// tangent, curvature stretching, and frame twist simultaneously.
-		var sLo, sHi float64
-		if opts.OutOfRange == CurveOutOfRangeClamp {
-			sc := min(max(s, 0), curveLen)
+		// tangent, curvature stretching, and frame twist simultaneously without crossing
+		// open-curve endpoints or wrap seams.
+		clampStencil := func(sc float64) (float64, float64) {
 			switch {
 			case sc <= h:
-				sLo, sHi = 0, min(2*h, curveLen)
+				return 0, min(2*h, curveLen)
 			case sc >= curveLen-h:
-				sLo, sHi = max(0, curveLen-2*h), curveLen
+				return max(0, curveLen-2*h), curveLen
 			default:
-				sLo, sHi = sc-h, sc+h
+				return sc - h, sc + h
 			}
-		} else {
-			sLo, sHi = s-h, s+h
 		}
 
-		pHi := placePoint(evalBasis(sHi), cross1, cross2)
-		pLo := placePoint(evalBasis(sLo), cross1, cross2)
-		invDelta := dsDv / (sHi - sLo)
-		dFdvAxis := [3]float64{
-			(pHi[0] - pLo[0]) * invDelta,
-			(pHi[1] - pLo[1]) * invDelta,
-			(pHi[2] - pLo[2]) * invDelta,
+		var dFdvAxis [3]float64
+		if !closed && opts.OutOfRange == CurveOutOfRangeExtend && (s < 0 || s > curveLen) {
+			// Linear tangent extension outside an open curve has exact derivative dsDv * Tangent.
+			dFdvAxis = [3]float64{
+				b.cols[axisIdx][0] * dsDv,
+				b.cols[axisIdx][1] * dsDv,
+				b.cols[axisIdx][2] * dsDv,
+			}
+		} else {
+			var sLo, sHi float64
+			switch {
+			case opts.OutOfRange == CurveOutOfRangeClamp:
+				sLo, sHi = clampStencil(min(max(s, 0), curveLen))
+			case !closed && opts.OutOfRange == CurveOutOfRangeWrap:
+				sLo, sHi = clampStencil(wrapArcLength(s, curveLen))
+			case !closed && opts.OutOfRange == CurveOutOfRangeExtend:
+				sLo, sHi = clampStencil(s)
+			default: // closed curve with Extend or Wrap: smooth periodic curve and unwrapped twist angle
+				sLo, sHi = s-h, s+h
+			}
+
+			pHi := placePoint(evalBasis(sHi), cross1, cross2)
+			pLo := placePoint(evalBasis(sLo), cross1, cross2)
+			invDelta := dsDv / (sHi - sLo)
+			dFdvAxis = [3]float64{
+				(pHi[0] - pLo[0]) * invDelta,
+				(pHi[1] - pLo[1]) * invDelta,
+				(pHi[2] - pLo[2]) * invDelta,
+			}
 		}
 
 		// Build column-indexed Jacobian jac[row][col].
@@ -650,12 +679,10 @@ func DeformAlongCurve(m Mesh, curve math3d.Curve3D, opts CurveDeformOptions) (Me
 		}
 		if len(out.Tangents) > 0 {
 			t := out.Tangents[i]
-			tv := mulMat3x3(jac, [3]float64{float64(t.X), float64(t.Y), float64(t.Z)})
-			if len(out.Normals) > 0 {
-				d := dot3d(tv, n)
-				tv = [3]float64{tv[0] - n[0]*d, tv[1] - n[1]*d, tv[2] - n[2]*d}
-			}
-			if tv, ok := normalize3d(tv); ok {
+			tIn := [3]float64{float64(t.X), float64(t.Y), float64(t.Z)}
+			tv := mulMat3x3(jac, tIn)
+			tFrame := mulCols3x3(b.cols, tIn)
+			if tv, ok := orthogonalizeUnitTangent(tv, tFrame, n, len(out.Normals) > 0); ok {
 				out.Tangents[i] = math3d.Vec4{X: float32(tv[0]), Y: float32(tv[1]), Z: float32(tv[2]), W: t.W}
 			}
 		}
@@ -710,7 +737,8 @@ func sliceMeshPlaneInPlace(mesh Mesh, axis int, at float32) Mesh {
 			return v
 		}
 		pa, pb := vecAxis3(mesh.Positions[a], axis), vecAxis3(mesh.Positions[b], axis)
-		v := appendLerpMeshVertex(&mesh, a, b, (at-pa)/(pb-pa))
+		f := float32((float64(at) - float64(pa)) / (float64(pb) - float64(pa)))
+		v := appendLerpMeshVertex(&mesh, a, b, f)
 		cut[edgeKey{a, b}] = v
 		return v
 	}
@@ -937,6 +965,40 @@ func mulMat3x3(m [3][3]float64, v [3]float64) [3]float64 {
 		m[1][0]*v[0] + m[1][1]*v[1] + m[1][2]*v[2],
 		m[2][0]*v[0] + m[2][1]*v[1] + m[2][2]*v[2],
 	}
+}
+
+func mulCols3x3(cols [3][3]float64, v [3]float64) [3]float64 {
+	return [3]float64{
+		cols[0][0]*v[0] + cols[1][0]*v[1] + cols[2][0]*v[2],
+		cols[0][1]*v[0] + cols[1][1]*v[1] + cols[2][1]*v[2],
+		cols[0][2]*v[0] + cols[1][2]*v[1] + cols[2][2]*v[2],
+	}
+}
+
+func orthogonalizeUnitTangent(tv, fallbackVec, n [3]float64, hasNormal bool) ([3]float64, bool) {
+	proj := func(v [3]float64) ([3]float64, bool) {
+		if hasNormal {
+			d := dot3d(v, n)
+			v = [3]float64{v[0] - n[0]*d, v[1] - n[1]*d, v[2] - n[2]*d}
+		}
+		return normalize3d(v)
+	}
+	if v, ok := proj(tv); ok {
+		return v, true
+	}
+	if v, ok := proj(fallbackVec); ok {
+		return v, true
+	}
+	if hasNormal {
+		ref := [3]float64{1, 0, 0}
+		if math.Abs(n[0]) > 0.9 {
+			ref = [3]float64{0, 1, 0}
+		}
+		if v, ok := normalize3d(cross3d(n, ref)); ok {
+			return v, true
+		}
+	}
+	return tv, false
 }
 
 func normalize3d(v [3]float64) ([3]float64, bool) {
