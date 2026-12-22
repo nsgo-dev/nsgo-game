@@ -334,9 +334,9 @@ type FoliageLayer struct {
 	ImpostorFadeStartRatio float32
 }
 
-// HasImpostor reports whether l configures a distant octahedral impostor tier.
+// HasImpostor reports whether l configures an active distant octahedral impostor tier.
 func (l FoliageLayer) HasImpostor() bool {
-	return l.ImpostorMaxDistance > 0 && (l.ImpostorEnabled || l.ImpostorStartDistance > 0 || l.BaseMaxDistance > 0)
+	return l.ImpostorEnabled && l.ImpostorMaxDistance > 0
 }
 
 // CastsShadows reports whether instances in l cast shadows (true when CastShadows is nil or *CastShadows is true).

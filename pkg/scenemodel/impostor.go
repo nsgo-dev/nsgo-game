@@ -85,6 +85,7 @@ func textureImage(t *Texture) image.Image {
 
 type gpuFoliageImpostor struct {
 	srcAtlas   *render3d.ImpostorAtlas
+	upload     render3d.ImpostorAtlasUpload
 	gpuAtlas   *render3d.GPUImpostorAtlas
 	scratch    []world3d.FoliageImpostorInstance
 	instances  []render3d.ImpostorInstance
@@ -93,6 +94,7 @@ type gpuFoliageImpostor struct {
 
 func (g *gpuFoliageImpostor) closeAtlas() error {
 	g.srcAtlas = nil
+	g.upload = render3d.ImpostorAtlasUpload{}
 	if g.gpuAtlas != nil {
 		err := g.gpuAtlas.Close()
 		g.gpuAtlas = nil
@@ -111,6 +113,7 @@ type gpuTerrainImpostorState struct {
 	renderer    *render3d.ImpostorRenderer
 	colorFormat gpu.TextureFormat
 	sampleCount int
+	linearOut   bool
 }
 
 func (s *gpuTerrainImpostorState) close() error {
@@ -125,8 +128,9 @@ func (s *gpuTerrainImpostorState) close() error {
 func (r *Renderer) ensureTerrainImpostorRenderer(gt *gpuTerrain, ti int) (*render3d.ImpostorRenderer, error) {
 	colorFmt := r.colorFormatFor(r.shading)
 	sampleCount := r.sampleCountFor(r.shading)
+	linearOut := r.opts.LinearOutput && (r.bloomPost == nil || r.shading == ShadingLit)
 	if gt.impostor.renderer != nil && gt.impostor.renderer.Valid() &&
-		gt.impostor.colorFormat == colorFmt && gt.impostor.sampleCount == sampleCount {
+		gt.impostor.colorFormat == colorFmt && gt.impostor.sampleCount == sampleCount && gt.impostor.linearOut == linearOut {
 		return gt.impostor.renderer, nil
 	}
 	if gt.impostor.renderer != nil {
@@ -145,7 +149,7 @@ func (r *Renderer) ensureTerrainImpostorRenderer(gt *gpuTerrain, ti int) (*rende
 		Label:        fmt.Sprintf("%s.terrain.%d.impostor", r.label, ti),
 		ColorFormat:  colorFmt,
 		DepthFormat:  depthFmt,
-		LinearOutput: r.opts.LinearOutput,
+		LinearOutput: linearOut,
 		SampleCount:  sampleCount,
 		Retained:     r.opts.Retained,
 	})
@@ -155,19 +159,23 @@ func (r *Renderer) ensureTerrainImpostorRenderer(gt *gpuTerrain, ti int) (*rende
 	gt.impostor.renderer = ir
 	gt.impostor.colorFormat = colorFmt
 	gt.impostor.sampleCount = sampleCount
+	gt.impostor.linearOut = linearOut
 	return ir, nil
 }
 
 func (r *Renderer) syncFoliageImpostorAtlas(gt *gpuTerrain, gf *gpuTerrainFoliage, ti, fi int) (*render3d.GPUImpostorAtlas, error) {
 	if gf.src == nil || gf.src.ImpostorAtlas == nil {
-		_ = gf.impostor.closeAtlas()
+		if r.frameEyeIndex == 0 {
+			_ = gf.impostor.closeAtlas()
+		}
 		return nil, nil
 	}
 	ir, err := r.ensureTerrainImpostorRenderer(gt, ti)
 	if err != nil {
 		return nil, err
 	}
-	if gf.impostor.srcAtlas == gf.src.ImpostorAtlas && gf.impostor.gpuAtlas != nil && gf.impostor.gpuAtlas.Valid() {
+	if gf.impostor.srcAtlas == gf.src.ImpostorAtlas && gf.impostor.upload == gf.src.ImpostorUpload &&
+		gf.impostor.gpuAtlas != nil && gf.impostor.gpuAtlas.Valid() {
 		return gf.impostor.gpuAtlas, nil
 	}
 	_ = gf.impostor.closeAtlas()
@@ -181,11 +189,20 @@ func (r *Renderer) syncFoliageImpostorAtlas(gt *gpuTerrain, gf *gpuTerrainFoliag
 		return nil, err
 	}
 	gf.impostor.srcAtlas = gf.src.ImpostorAtlas
+	gf.impostor.upload = gf.src.ImpostorUpload
 	gf.impostor.gpuAtlas = ga
 	return ga, nil
 }
 
 func (r *Renderer) impostorDrawParamsFor(cam *scene3d.Camera) render3d.ImpostorDrawParams {
+	if r.shading == ShadingUnlit {
+		return render3d.ImpostorDrawParams{
+			Camera:   cam,
+			Exposure: 1,
+			ToneMap:  0,
+			Unlit:    true,
+		}
+	}
 	env := r.built.Environment
 	tm := env.ToneMap
 	var tmMode uint8
@@ -218,7 +235,7 @@ func (r *Renderer) impostorDrawParamsFor(cam *scene3d.Camera) render3d.ImpostorD
 		IBLIntensity:        env.IBLIntensity * 0.25,
 		Exposure:            exposure,
 		ToneMap:             tmMode,
-		Unlit:               r.shading == ShadingUnlit,
+		Unlit:               false,
 	}
 }
 
@@ -226,6 +243,19 @@ func (r *Renderer) beginTerrainImpostorFrame(gt *gpuTerrain) {
 	if r.frameEyeIndex == 0 && gt.impostor.renderer != nil && gt.impostor.renderer.Valid() {
 		gt.impostor.renderer.BeginFrame()
 	}
+}
+
+func (r *Renderer) gcTerrainImpostorRenderer(gt *gpuTerrain) {
+	if r.frameEyeIndex != 0 || gt.impostor.renderer == nil {
+		return
+	}
+	for fi := range gt.foliage {
+		gf := &gt.foliage[fi]
+		if gf.src != nil && gf.src.ImpostorAtlas != nil && gf.src.Field != nil && gf.src.Field.Layer.HasImpostor() {
+			return
+		}
+	}
+	_ = gt.impostor.close()
 }
 
 func (r *Renderer) drawTerrainImpostors(pass *gpu.RenderPass) {

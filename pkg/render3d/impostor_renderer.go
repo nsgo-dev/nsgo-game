@@ -489,7 +489,7 @@ type ImpostorDrawParams struct {
 	HemisphereSky math3d.Vec3
 	// HemisphereGround is the linear RGB ground hemisphere color for ambient/IBL shading.
 	HemisphereGround math3d.Vec3
-	// HemisphereIntensity scales hemisphere diffuse lighting; zero disables hemisphere contribution unless HemisphereSky/Ground are non-zero (in which case 1 is used? No: set positive intensity explicitly).
+	// HemisphereIntensity scales hemisphere diffuse lighting; zero disables hemisphere contribution.
 	HemisphereIntensity float32
 	// IBLIntensity scales approximate hemisphere/specular IBL shading.
 	IBLIntensity float32
@@ -926,7 +926,7 @@ fn fs_main(in: ImpostorVertexOut) -> @location(0) vec4<f32> {
 
 		let hemi_t = clamp(world_n.y * 0.5 + 0.5, 0.0, 1.0);
 		let hemi_col = mix(imp_frame.hemi_ground.xyz, imp_frame.hemi_sky.xyz, hemi_t) * imp_frame.hemi_sky.w;
-		var lo = (imp_frame.ambient_ibl.xyz + hemi_col) * albedo * ao;
+		var lo = (imp_frame.ambient_ibl.xyz + hemi_col) * (albedo * (1.0 - metallic)) * ao;
 
 		let ibl_int = imp_frame.ambient_ibl.w;
 		if (ibl_int > 0.0) {
@@ -962,13 +962,17 @@ fn fs_main(in: ImpostorVertexOut) -> @location(0) vec4<f32> {
 	let fog = Fog(imp_frame.fog_color_opacity, imp_frame.fog_distance_params, imp_frame.fog_height_params);
 	rgb = apply_fog(rgb, imp_fog_camera_pos(in.world_pos), in.world_pos, fog);
 
-	if (imp_frame.flags.x < 0.5) {
+	// flags.x output mode: 0 = UNORM display (exposure+tonemap+sRGB), 1 = sRGB display (exposure+tonemap, HW sRGB), 2 = HDR linear (raw).
+	if (imp_frame.flags.x < 1.5) {
 		let exposure = imp_frame.hemi_ground.w;
 		var tm_mode = imp_frame.flags.y;
 		if (tm_mode >= 4.0) {
 			tm_mode = tm_mode - 4.0;
 		}
-		rgb = linear_to_srgb(imp_tonemap(rgb * exposure, tm_mode));
+		rgb = imp_tonemap(rgb * exposure, tm_mode);
+		if (imp_frame.flags.x < 0.5) {
+			rgb = linear_to_srgb(rgb);
+		}
 	}
 	return vec4<f32>(rgb, 1.0);
 }
@@ -991,7 +995,7 @@ type ImpostorRenderer struct {
 	label       string
 	colorFormat gpu.TextureFormat
 	depthFormat gpu.TextureFormat
-	linearOut   bool
+	outputMode  float32 // 0 = UNORM display (tonemap+sRGB), 1 = sRGB display (tonemap only), 2 = HDR linear (raw)
 	retained    bool
 
 	frameLayout *gpu.BindGroupLayout
@@ -1066,6 +1070,16 @@ func NewImpostorRenderer(cx *core.Scope, dev *gpu.Device, opts ImpostorRendererO
 	}
 	stride := ((uint64(ImpostorFrameUniformSize) + align - 1) / align) * align
 
+	var outputMode float32
+	switch {
+	case opts.LinearOutput:
+		outputMode = 2
+	case colorFmt.IsSRGB():
+		outputMode = 1
+	default:
+		outputMode = 0
+	}
+
 	baseScope := childScope(cx)
 	r := &ImpostorRenderer{
 		cx:          cx,
@@ -1074,7 +1088,7 @@ func NewImpostorRenderer(cx *core.Scope, dev *gpu.Device, opts ImpostorRendererO
 		label:       label,
 		colorFormat: colorFmt,
 		depthFormat: opts.DepthFormat,
-		linearOut:   opts.LinearOutput || colorFmt.IsSRGB(),
+		outputMode:  outputMode,
 		retained:    opts.Retained,
 		frameAlign:  align,
 		frameStride: stride,
@@ -1350,7 +1364,7 @@ func (r *ImpostorRenderer) Draw(pass *gpu.RenderPass, atlas *GPUImpostorAtlas, i
 	slotOffset := uint64(r.frameNext) * r.frameStride
 	r.frameNext++
 
-	encodeImpostorFrameUniform(r.frameScratch[:], params, r.linearOut)
+	encodeImpostorFrameUniform(r.frameScratch[:], params, r.outputMode)
 	r.dev.WriteBuffer(r.frameBuf, slotOffset, r.frameScratch[:])
 
 	// Ensure contiguous room in the active instance buffer without clobbering earlier draws in the same encoder.
@@ -1445,7 +1459,7 @@ func (r *ImpostorRenderer) Close() error {
 	return err
 }
 
-func encodeImpostorFrameUniform(dst []byte, p ImpostorDrawParams, linearOut bool) {
+func encodeImpostorFrameUniform(dst []byte, p ImpostorDrawParams, outputMode float32) {
 	clear(dst[:ImpostorFrameUniformSize])
 	camU := p.CameraUniform
 	if p.Camera != nil {
@@ -1491,13 +1505,8 @@ func encodeImpostorFrameUniform(dst []byte, p ImpostorDrawParams, linearOut bool
 	}
 
 	fogU := p.Fog.Uniforms()
-	fogBytes := AppendFogUniforms(dst[384:384], fogU)
-	_ = fogBytes
+	fogU.Encode(dst[384:])
 
-	var linFlag float32
-	if linearOut {
-		linFlag = 1
-	}
 	tmMode := float32(p.ToneMap)
 	if tmMode > 2 {
 		tmMode = 2
@@ -1509,5 +1518,5 @@ func encodeImpostorFrameUniform(dst []byte, p ImpostorDrawParams, linearOut bool
 	if finite(p.AlphaCutoffOverride) && p.AlphaCutoffOverride > 0 && p.AlphaCutoffOverride <= 1 {
 		cutoffOverride = p.AlphaCutoffOverride
 	}
-	putVec4(432, linFlag, tmMode, float32(dirCount), cutoffOverride)
+	putVec4(432, outputMode, tmMode, float32(dirCount), cutoffOverride)
 }

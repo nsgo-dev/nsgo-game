@@ -594,9 +594,10 @@ type preparedBakePart struct {
 	alphaMode         AlphaMode
 	alphaCutoff       float32
 	doubleSided       bool
+	mirrored          bool
 }
 
-func normalTransformMat3(m math3d.Mat4) [9]float32 {
+func normalTransformMat3(m math3d.Mat4) (nm [9]float32, mirrored bool) {
 	// Cofactor matrix of upper-left 3x3 (column-major Mat4): preserves normals under non-uniform scale.
 	m00, m10, m20 := m[0], m[1], m[2]
 	m01, m11, m21 := m[4], m[5], m[6]
@@ -616,9 +617,9 @@ func normalTransformMat3(m math3d.Mat4) [9]float32 {
 
 	det := m00*c00 + m10*c10 + m20*c20
 	if det < 0 {
-		return [9]float32{-c00, -c10, -c20, -c01, -c11, -c21, -c02, -c12, -c22}
+		return [9]float32{-c00, -c10, -c20, -c01, -c11, -c21, -c02, -c12, -c22}, true
 	}
-	return [9]float32{c00, c10, c20, c01, c11, c21, c02, c12, c22}
+	return [9]float32{c00, c10, c20, c01, c11, c21, c02, c12, c22}, false
 }
 
 func transformNormal3(nm [9]float32, n math3d.Vec3) math3d.Vec3 {
@@ -705,6 +706,7 @@ func BakeImpostor(parts []ImpostorBakePart, opts ImpostorBakeOptions) (*Impostor
 			cutoff = 0.5
 		}
 
+		nMat, mirrored := normalTransformMat3(xf)
 		pp := preparedBakePart{
 			baseColor:         bc,
 			albedoTex:         extractBakeNRGBA(p.AlbedoTexture),
@@ -718,11 +720,11 @@ func BakeImpostor(parts []ImpostorBakePart, opts ImpostorBakeOptions) (*Impostor
 			alphaMode:         p.AlphaMode,
 			alphaCutoff:       cutoff,
 			doubleSided:       p.DoubleSided,
+			mirrored:          mirrored,
 		}
 		prepared[pi] = pp
 
 		m := p.Mesh
-		nMat := normalTransformMat3(xf)
 		hasNormals := len(m.Normals) == len(m.Positions)
 		hasUVs := len(m.UVs) == len(m.Positions)
 		hasLinColors := len(m.LinearColors) == len(m.Positions)
@@ -759,11 +761,16 @@ func BakeImpostor(parts []ImpostorBakePart, opts ImpostorBakeOptions) (*Impostor
 			p0 := xf.TransformPoint(m.Positions[i0])
 			p1 := xf.TransformPoint(m.Positions[i1])
 			p2 := xf.TransformPoint(m.Positions[i2])
+			if !finite3(p0) || !finite3(p1) || !finite3(p2) {
+				return nil, fmt.Errorf("%w: part %d triangle %d overflows float32 after transform", ErrInvalidImpostor, pi, ti)
+			}
 			aabb = aabb.ExpandPoint(p0).ExpandPoint(p1).ExpandPoint(p2)
 
 			faceN, okFace := unitVec(p1.Sub(p0).Cross(p2.Sub(p0)))
 			if !okFace {
 				faceN = math3d.Vec3Up()
+			} else if mirrored {
+				faceN = faceN.Neg()
 			}
 			var n0, n1, n2 math3d.Vec3
 			if hasNormals {
@@ -797,7 +804,8 @@ func BakeImpostor(parts []ImpostorBakePart, opts ImpostorBakeOptions) (*Impostor
 				if abs32(det) > 1e-8 {
 					invDet := 1 / det
 					tVec := dp1.Scale(dv2 * invDet).Sub(dp2.Scale(dv1 * invDet))
-					bVec := dp2.Scale(du1 * invDet).Sub(dp1.Scale(du2 * invDet))
+					// Negate dP/dv to match glTF 2.0 / render3d tangent space (+Y green points along -V).
+					bVec := dp1.Scale(du2 * invDet).Sub(dp2.Scale(du1 * invDet))
 					if tu, okT := unitVec(tVec); okT {
 						if bu, okB := unitVec(bVec); okB {
 							bt.tangent = tu
@@ -816,22 +824,34 @@ func BakeImpostor(parts []ImpostorBakePart, opts ImpostorBakeOptions) (*Impostor
 	}
 
 	center := aabb.Center()
+	if !finite3(center) {
+		return nil, fmt.Errorf("%w: transformed bounds center is not finite", ErrInvalidImpostor)
+	}
 	var maxDistSq float32
 	for i := range tris {
 		for k := range 3 {
 			d2 := tris[i].p[k].Sub(center).LenSq()
+			if !finite(d2) {
+				return nil, fmt.Errorf("%w: transformed bounding radius overflows float32", ErrInvalidImpostor)
+			}
 			if d2 > maxDistSq {
 				maxDistSq = d2
 			}
 		}
 	}
 	radius := float32(math.Sqrt(float64(maxDistSq)))
+	if !finite(radius) {
+		return nil, fmt.Errorf("%w: transformed bounding radius is not finite", ErrInvalidImpostor)
+	}
 	if !(radius > 1e-4) {
 		radius = 1e-4
 	}
 	// Apply 1-texel border safety margin plus caller PaddingRatio so silhouette vertices stay inside the cell.
 	texelMargin := 1.0 + 1.0/float32(cellSize)
 	radius *= texelMargin * (1 + padRatio)
+	if !finite(radius) || radius <= 0 {
+		return nil, fmt.Errorf("%w: padded bounding radius is not finite", ErrInvalidImpostor)
+	}
 	invRadius := 1 / radius
 
 	dim := gridSize * cellSize
@@ -887,12 +907,13 @@ func BakeImpostor(parts []ImpostorBakePart, opts ImpostorBakeOptions) (*Impostor
 					sz[k] = 0.5 - 0.5*q.Dot(viewDir)
 				}
 
-				// In image space (Y down), CCW front-facing triangles have negative signed area.
+				// In image space (Y down), unmirrored CCW front-facing triangles have negative signed area;
+				// a mirrored transform (det < 0) reverses projected winding, so flip the front/back test.
 				area := edge2D(sx[0], sy[0], sx[1], sy[1], sx[2], sy[2])
 				if abs32(area) < 1e-6 {
 					continue
 				}
-				backFacing := area > 0
+				backFacing := (area > 0) != pp.mirrored
 				if backFacing && !pp.doubleSided {
 					continue
 				}

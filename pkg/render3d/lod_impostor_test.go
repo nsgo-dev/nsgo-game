@@ -98,4 +98,34 @@ func TestLODGroupImpostorTierCrossFadeAndCulling(t *testing.T) {
 	if sOnly.MeshIndex != -1 || !sOnly.UseImpostor || sOnly.ImpostorFade != 1 {
 		t.Fatalf("impostor-only group selection = %+v, want impostor", sOnly)
 	}
+
+	// Cross-fade entry preserves resolved meshIdx (including hysteresis holding LOD0 across StartDistance).
+	hystGroup := render3d.LODGroup{
+		Levels: []render3d.LODLevel{
+			{MeshID: 1, MaxDistance: 50},
+			{MeshID: 2, MaxDistance: 80},
+		},
+		Hysteresis: 0.2,
+		Impostor: render3d.ImpostorLODTier{
+			Enabled:        true,
+			StartDistance:  50,
+			CrossFadeWidth: 10,
+			MaxDistance:    200,
+		},
+	}
+	// With prevMeshIndex=0 and hysteresis=0.2, LOD0 stays eligible up to 50*(1+0.2)=60, so at dist=54 cross-fade keeps MeshIndex=0.
+	sKeep := hystGroup.Select(54, -1, 0)
+	if sKeep.MeshIndex != 0 || !sKeep.UseImpostor || !sKeep.ImpostorCrossFadeIn {
+		t.Fatalf("cross-fade did not preserve hysteresis meshIdx=0: got %+v", sKeep)
+	}
+
+	// Toggling Impostor.Enabled = false disables impostor even when StartDistance/MaxDistance remain set.
+	hystGroup.Impostor.Enabled = false
+	if hystGroup.HasImpostor() {
+		t.Fatal("HasImpostor() = true with Enabled=false, want false")
+	}
+	sOff := hystGroup.Select(120, -1, -1)
+	if sOff.UseImpostor || sOff.MeshIndex != 1 {
+		t.Fatalf("disabled impostor tier selection = %+v, want mesh LOD1 only", sOff)
+	}
 }
