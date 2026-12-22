@@ -2,6 +2,7 @@ package scenemodel
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -31,11 +32,12 @@ type Cloth struct {
 	// Rate is the effective simulation rate in Hz, shared by all group members.
 	Rate float64
 
-	group         *clothGroup
-	restParticles []physics3d.Particle
-	worldToLocal  math3d.Mat4
-	stepCount     int64
-	revision      uint64
+	group            *clothGroup
+	ownedStaticWorld *physics3d.World
+	restParticles    []physics3d.Particle
+	worldToLocal     math3d.Mat4
+	stepCount        int64
+	revision         uint64
 }
 
 // All members share one clock and rest snapshot. The first member advances the world even when another member is sought directly.
@@ -313,6 +315,20 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 		return fmt.Errorf("scenemodel: cloth3d colliders: %w", err)
 	}
 
+	// Build one private static collision world owned exclusively by Built's
+	// cloths so all cloth SoftWorlds share it without aliasing Built.CSGColliders
+	// or any caller-owned physics3d.World during floating-origin rebasing.
+	clothStaticWorld := physics3d.NewWorld()
+	staticCols.AddToWorld(clothStaticWorld)
+	if len(b.built.CSGColliders) > 0 {
+		b.built.RefreshCSGColliders()
+		for _, id := range slices.Sorted(maps.Keys(b.built.CSGColliders)) {
+			if cloned := cloneTriMeshCollider(b.built.CSGColliders[id]); cloned != nil {
+				clothStaticWorld.AddTriMesh(cloned)
+			}
+		}
+	}
+
 	b.built.Cloths = make(map[string]*Cloth, len(b.pendingCloths))
 	groups := make(map[string]*clothGroup)
 	b.built.ClothList = make([]*Cloth, 0, len(b.pendingCloths))
@@ -355,11 +371,8 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 			sw.Substeps = max(sw.Substeps, cfg.Substeps)
 			sw.Iterations = max(sw.Iterations, cfg.Iterations)
 		} else {
-			w := physics3d.NewWorld()
-			staticCols.AddToWorld(w)
-			b.built.AddCSGCollidersToWorld(w)
 			sw = physics3d.NewSoftWorld()
-			sw.World = w
+			sw.World = clothStaticWorld
 			sw.Substeps = cfg.Substeps
 			sw.Iterations = cfg.Iterations
 		}
@@ -440,6 +453,7 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 		}
 
 		c.SoftWorld = sw
+		c.ownedStaticWorld = clothStaticWorld
 		c.Grid = grid
 		c.worldToLocal = invWorld
 
@@ -457,4 +471,40 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 		c.restParticles = slices.Clone(c.SoftWorld.Particles)
 	}
 	return nil
+}
+
+func cloneTriMeshCollider(src *physics3d.TriMeshCollider) *physics3d.TriMeshCollider {
+	if src == nil || len(src.Triangles) == 0 {
+		return nil
+	}
+	verts := make([]physics3d.Vec3, len(src.Triangles)*3)
+	indices := make([]uint32, len(src.Triangles)*3)
+	for i, tri := range src.Triangles {
+		base := i * 3
+		verts[base] = tri.A
+		verts[base+1] = tri.B
+		verts[base+2] = tri.C
+		indices[base] = uint32(base)
+		indices[base+1] = uint32(base + 1)
+		indices[base+2] = uint32(base + 2)
+	}
+	var dst *physics3d.TriMeshCollider
+	if len(src.Materials) > 0 || len(src.TriangleMaterials) > 0 {
+		dst = physics3d.NewTriMeshColliderWithMaterials(
+			verts,
+			indices,
+			slices.Clone(src.Materials),
+			slices.Clone(src.TriangleMaterials),
+		)
+	} else {
+		dst = physics3d.NewTriMeshCollider(verts, indices)
+	}
+	dst.Tag = src.Tag
+	dst.Layer = src.Layer
+	dst.Mask = src.Mask
+	dst.Friction = src.Friction
+	dst.Restitution = src.Restitution
+	dst.SurfaceVel = src.SurfaceVel
+	dst.SurfaceAngularVel = src.SurfaceAngularVel
+	return dst
 }

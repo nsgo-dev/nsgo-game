@@ -424,3 +424,160 @@ func TestWorldShiftOriginStaticCollidersAndSoftWorld(t *testing.T) {
 	}
 	_ = delta
 }
+
+func TestWorldShiftOriginPointGravityAreaCharacterRagdollAndLargePathJoint(t *testing.T) {
+	const ox float32 = 100_000
+	const oz float32 = -100_000
+	delta := Vec3{X: -ox, Y: 0, Z: -oz}
+	dt := time.Second / 60
+
+	// 1. Body.Area.PointGravity shifts GravityPoint so planet gravity pulls toward
+	// the rebased center instead of the stale pre-rebase coordinate.
+	w := NewWorld()
+	w.Gravity = Vec3{}
+	planet := NewStaticBody(SphereShape(Sphere{Radius: 50}), Vec3{X: ox, Y: 0, Z: oz})
+	planet.IsTrigger = true
+	planet.Area = AreaSettings{
+		GravityMode:     AreaOverrideReplace,
+		PointGravity:    true,
+		GravityPoint:    Vec3{X: ox, Y: 0, Z: oz},
+		GravityStrength: 20,
+	}
+	planetBody := w.AddBody(planet)
+	probe := w.AddBody(NewDynamicBody(SphereShape(Sphere{Radius: 0.5}), Vec3{X: ox + 10, Y: 0, Z: oz}, 1))
+
+	w.ShiftOrigin(delta)
+	if !vec3Near(planetBody.Area.GravityPoint, Vec3{}, 1e-4) {
+		t.Fatalf("planet Area.GravityPoint = %v, want (0, 0, 0)", planetBody.Area.GravityPoint)
+	}
+	g := w.GravityAt(probe.Pos)
+	if g.X >= -19 || abs32(g.Y) > 1e-3 || abs32(g.Z) > 1e-3 {
+		t.Fatalf("rebased point gravity at %v = %v, want (-20, 0, 0)", probe.Pos, g)
+	}
+
+	// 2. CharacterController standing on a moving kinematic platform does not receive
+	// a bogus platform displacement across ShiftOrigin, and stays grounded cleanly.
+	cw := NewWorld()
+	cw.Gravity = Vec3{Y: -9.81}
+	platDef := Body{
+		Shape:     BoxShape(Box{HalfExtents: Vec3{X: 4, Y: 0.5, Z: 4}}),
+		Pos:       Vec3{X: ox, Y: 0, Z: oz},
+		Rot:       QuatIdentity(),
+		Kinematic: true,
+		Mass:      100,
+	}
+	plat := cw.AddBody(platDef)
+	cc := NewCharacterController(Vec3{X: ox, Y: 0.52, Z: oz}, 0.3, 1.8)
+	cc.Mass = 70
+	for range 5 {
+		plat.Pos.X += 0.1
+		cw.Step(dt)
+		cc.Move(cw, Vec3{}, dt)
+	}
+	if !cc.Grounded || cc.GroundBody != plat {
+		t.Fatalf("expected character grounded on platform before shift: grounded=%v body=%v", cc.Grounded, cc.GroundBody)
+	}
+
+	// Guard check on nil / zero / NaN CharacterController.ShiftOrigin.
+	var nilCC *CharacterController
+	nilCC.ShiftOrigin(delta)
+	preCC := cc.Pos
+	cc.ShiftOrigin(Vec3{})
+	cc.ShiftOrigin(Vec3{X: float32(math.NaN())})
+	if cc.Pos != preCC {
+		t.Fatalf("invalid CharacterController.ShiftOrigin mutated Pos")
+	}
+
+	cw.ShiftOrigin(delta)
+	cc.ShiftOrigin(delta)
+	expectedPos := preCC.Add(delta)
+	if !vec3Near(cc.Pos, expectedPos, 1e-4) {
+		t.Fatalf("cc.Pos after shift = %v, want %v", cc.Pos, expectedPos)
+	}
+	// Advance platform by +0.1 on X after shift; character must carry by ~+0.1, NOT by +100_000!
+	plat.Pos.X += 0.1
+	cw.Step(dt)
+	res := cc.Move(cw, Vec3{}, dt)
+	if !res.Grounded || res.GroundBody != plat {
+		t.Fatalf("character lost moving platform after ShiftOrigin: grounded=%v body=%v", res.Grounded, res.GroundBody)
+	}
+	if abs32(cc.Pos.X-(expectedPos.X+0.1)) > 0.05 || abs32(cc.Pos.Z-expectedPos.Z) > 0.05 {
+		t.Fatalf("character suffered bogus platform displacement after ShiftOrigin: pos=%v, want near (%v, %v, %v)", cc.Pos, expectedPos.X+0.1, expectedPos.Y, expectedPos.Z)
+	}
+
+	// 2b. CharacterController standing on a sleeping dynamic floor keeps the floor
+	// asleep across ShiftOrigin (weightPoint shifts in lockstep).
+	dw := NewWorld()
+	dw.Gravity = Vec3{Y: -9.81}
+	dw.AddBody(NewStaticBody(BoxShape(Box{HalfExtents: Vec3{X: 10, Y: 0.5, Z: 10}}), Vec3{X: ox, Y: -0.5, Z: oz}))
+	dynFloor := dw.AddBody(NewDynamicBody(BoxShape(Box{HalfExtents: Vec3{X: 2, Y: 0.5, Z: 2}}), Vec3{X: ox, Y: 0.5, Z: oz}, 200))
+	ccDyn := NewCharacterController(Vec3{X: ox, Y: 1.02, Z: oz}, 0.3, 1.8)
+	ccDyn.Mass = 60
+	for step := range 240 {
+		ccDyn.Move(dw, Vec3{}, dt)
+		dw.Step(dt)
+		if dynFloor.Sleeping && step >= 60 {
+			break
+		}
+	}
+	if !dynFloor.Sleeping || !ccDyn.Grounded || ccDyn.GroundBody != dynFloor {
+		t.Fatalf("expected sleeping dynamic floor under character before shift: sleeping=%v grounded=%v body=%v", dynFloor.Sleeping, ccDyn.Grounded, ccDyn.GroundBody)
+	}
+	dw.ShiftOrigin(delta)
+	ccDyn.ShiftOrigin(delta)
+	for step := range 20 {
+		ccDyn.Move(dw, Vec3{}, dt)
+		dw.Step(dt)
+		if !dynFloor.Sleeping {
+			t.Fatalf("step %d: sleeping dynamic floor woke under CharacterController after ShiftOrigin", step)
+		}
+	}
+
+	// 3. Ragdoll.ShiftOrigin shifts cached animPos cleanly with zero/NaN guards.
+	rw := NewWorld()
+	rw.Gravity = Vec3{Y: -9.81}
+	skel := []SkeletonJoint{
+		{Name: "hips", Parent: -1, LocalPos: Vec3{}, Length: 0.4, Radius: 0.15, Mass: 10},
+		{Name: "chest", Parent: 0, LocalPos: Vec3{Y: 0.4}, Length: 0.4, Radius: 0.15, Mass: 8},
+	}
+	rd := BuildRagdoll(rw, skel, Vec3{X: ox, Y: 2, Z: oz}, QuatIdentity())
+	rd.SetMode(RagdollActive)
+	rd.SyncFromPose([]Vec3{{X: ox, Y: 2, Z: oz}, {X: ox, Y: 2.4, Z: oz}}, []Quat{QuatIdentity(), QuatIdentity()})
+	var nilRD *Ragdoll
+	nilRD.ShiftOrigin(delta)
+	rd.ShiftOrigin(Vec3{})
+	rd.ShiftOrigin(Vec3{Y: float32(math.Inf(1))})
+	rw.ShiftOrigin(delta)
+	rd.ShiftOrigin(delta)
+	if !vec3Near(rd.animPos[0], Vec3{X: 0, Y: 2, Z: 0}, 1e-4) || !vec3Near(rd.animPos[1], Vec3{X: 0, Y: 2.4, Z: 0}, 1e-4) {
+		t.Fatalf("Ragdoll.animPos after ShiftOrigin = %v, want [(0,2,0) (0,2.4,0)]", rd.animPos)
+	}
+
+	// 4. PathJoint with BodyA == nil at (100_000, 0, -100_000) shifts Points in place
+	// (leaving LocalAnchorA at zero, avoiding catastrophic cancellation).
+	pw := NewWorld()
+	pw.Gravity = Vec3{}
+	rider := pw.AddBody(NewDynamicBody(SphereShape(Sphere{Radius: 0.25}), Vec3{X: ox + 2, Y: 3, Z: oz}, 1))
+	pj, err := NewPathJoint(nil, rider, Vec3{}, []Vec3{
+		{X: ox, Y: 3, Z: oz},
+		{X: ox + 10, Y: 3, Z: oz},
+	}, false)
+	if err != nil {
+		t.Fatalf("NewPathJoint: %v", err)
+	}
+	pw.AddJoint(pj)
+	pw.Step(dt)
+	pw.ShiftOrigin(delta)
+	if pj.LocalAnchorA != (Vec3{}) {
+		t.Fatalf("PathJoint.LocalAnchorA = %v, want zero (Points should shift in place)", pj.LocalAnchorA)
+	}
+	if !vec3Near(pj.Points[0], Vec3{X: 0, Y: 3, Z: 0}, 1e-4) || !vec3Near(pj.Points[1], Vec3{X: 10, Y: 3, Z: 0}, 1e-4) {
+		t.Fatalf("PathJoint.Points after ShiftOrigin = %v, want [(0,3,0) (10,3,0)]", pj.Points)
+	}
+	for range 10 {
+		pw.Step(dt)
+	}
+	if abs32(rider.Pos.Y-3) > 0.05 || abs32(rider.Pos.Z) > 0.05 {
+		t.Fatalf("PathJoint rider left rebased track: pos=%v", rider.Pos)
+	}
+}

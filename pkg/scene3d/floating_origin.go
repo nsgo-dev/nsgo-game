@@ -38,10 +38,11 @@ func (s *Scene) ShiftOrigin(delta math3d.Vec3) {
 	s.UpdateTransforms()
 
 	// Update existing BVH leaves in place (preserving handles and tree
-	// topology) and sync any newly bounded/emptied nodes, then refit internal
-	// BVH bounds bottom-up in O(N).
+	// topology), refit internal BVH bounds bottom-up in O(N), and only then
+	// insert any newly queued nodes so inserts see valid refitted ancestors.
 	bvh := s.bvh
 	needRefit := false
+	var pending []*Node
 	s.Walk(func(n *Node) bool {
 		if n.hasBVH && bvh != nil {
 			n.bvhQueued = false
@@ -65,7 +66,7 @@ func (s *Scene) ShiftOrigin(delta math3d.Vec3) {
 		}
 		if n.bvhQueued {
 			n.bvhQueued = false
-			s.syncNodeBVH(n)
+			pending = append(pending, n)
 		}
 		return true
 	})
@@ -79,6 +80,9 @@ func (s *Scene) ShiftOrigin(delta math3d.Vec3) {
 
 	if needRefit && bvh != nil {
 		bvh.refitInternalBounds()
+	}
+	for _, n := range pending {
+		s.syncNodeBVH(n)
 	}
 }
 

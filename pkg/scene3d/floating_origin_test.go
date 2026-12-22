@@ -245,3 +245,43 @@ func TestCameraControllersDecalsAndBVHShiftOrigin(t *testing.T) {
 		t.Fatalf("standalone BVH QueryAABB after ShiftOrigin = %v, want [%v]", hits, bh)
 	}
 }
+
+func TestSceneShiftOriginRefitsBeforeInsertingQueuedBVHNodes(t *testing.T) {
+	const ox float32 = 100_000
+	const oz float32 = -100_000
+	delta := math3d.Vec3{X: -ox, Y: 0, Z: -oz}
+
+	s := NewScene()
+	existing := NewNode("existing")
+	existing.SetPosition(math3d.Vec3{X: ox, Y: 0, Z: oz})
+	existing.SetLocalBounds(math3d.AABB{Min: math3d.Vec3{X: -1, Y: -1, Z: -1}, Max: math3d.Vec3{X: 1, Y: 1, Z: 1}})
+	_ = s.Add(existing)
+	_ = s.BVH()
+
+	// Add a node whose bounds are queued (bvhQueued == true, hasBVH == false)
+	// before ShiftOrigin so ShiftOrigin must refit existing leaves BEFORE inserting it.
+	queued := NewNode("queued")
+	queued.SetPosition(math3d.Vec3{X: ox + 5, Y: 0, Z: oz})
+	queued.SetLocalBounds(math3d.AABB{Min: math3d.Vec3{X: -1, Y: -1, Z: -1}, Max: math3d.Vec3{X: 1, Y: 1, Z: 1}})
+	_ = s.Add(queued)
+	if queued.hasBVH || !queued.bvhQueued {
+		t.Fatalf("expected queued node to have hasBVH=false, bvhQueued=true before ShiftOrigin")
+	}
+
+	s.ShiftOrigin(delta)
+
+	if !queued.hasBVH || queued.bvhQueued {
+		t.Fatalf("expected queued node to be inserted into BVH cleanly: hasBVH=%v bvhQueued=%v", queued.hasBVH, queued.bvhQueued)
+	}
+	// Both existing (at 0,0,0) and queued (at 5,0,0) must be hittable by raycasts,
+	// and root internal bounds must NOT enclose pre-rebase coordinates (100_000, 0, -100_000).
+	if hit, ok := s.RaycastFirst(math3d.Ray{Origin: math3d.Vec3{X: 0, Y: 5, Z: 0}, Dir: math3d.Vec3{Y: -1}}, LayerAll); !ok || hit.Node != existing {
+		t.Fatalf("raycast on existing = (%v, %v), want existing", hit.Node, ok)
+	}
+	if hit, ok := s.RaycastFirst(math3d.Ray{Origin: math3d.Vec3{X: 5, Y: 5, Z: 0}, Dir: math3d.Vec3{Y: -1}}, LayerAll); !ok || hit.Node != queued {
+		t.Fatalf("raycast on queued = (%v, %v), want queued", hit.Node, ok)
+	}
+	if _, oldOK := s.RaycastFirst(math3d.Ray{Origin: math3d.Vec3{X: ox, Y: 5, Z: oz}, Dir: math3d.Vec3{Y: -1}}, LayerAll); oldOK {
+		t.Fatalf("raycast at stale pre-rebase coordinates unexpectedly hit")
+	}
+}

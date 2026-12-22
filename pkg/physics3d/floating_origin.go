@@ -25,6 +25,9 @@ func (w *World) ShiftOrigin(delta Vec3) {
 		if b.havePose {
 			b.lastPos = b.lastPos.Add(delta)
 		}
+		if b.Area.PointGravity {
+			b.Area.GravityPoint = b.Area.GravityPoint.Add(delta)
+		}
 	}
 	for i := range w.stepStartPos {
 		w.stepStartPos[i] = w.stepStartPos[i].Add(delta)
@@ -184,7 +187,13 @@ func shiftJointOrigin(j Joint3D, delta Vec3) {
 		jt.WorldAnchorB = jt.WorldAnchorB.Add(delta)
 	case *PathJoint:
 		if jt.BodyA == nil {
-			jt.LocalAnchorA = jt.LocalAnchorA.Add(delta)
+			if len(jt.Points) > 0 {
+				for i := range jt.Points {
+					jt.Points[i] = jt.Points[i].Add(delta)
+				}
+			} else {
+				jt.LocalAnchorA = jt.LocalAnchorA.Add(delta)
+			}
 		}
 	default:
 		if s, ok := j.(jointOriginShifter); ok {
@@ -340,6 +349,52 @@ func (sw *SoftWorld) ShiftOrigin(delta Vec3) {
 	for i := range sw.Attachments {
 		if sw.Attachments[i].Body == nil {
 			sw.Attachments[i].LocalAnchor = sw.Attachments[i].LocalAnchor.Add(delta)
+		}
+	}
+}
+
+// ShiftOrigin translates c's world-space position and cached moving-platform,
+// ground-weight, push, and slide-collision coordinates by delta (additive
+// shift: newPos = oldPos + delta) for floating-origin rebasing so moving
+// platform carry and resting ground loads remain continuous across rebases.
+//
+// Zero or non-finite deltas are ignored without modifying c.
+func (c *CharacterController) ShiftOrigin(delta Vec3) {
+	if c == nil || delta == (Vec3{}) || !isFiniteVec(delta) {
+		return
+	}
+	c.Pos = c.Pos.Add(delta)
+	if c.hasGroundPose {
+		c.groundBodyPos = c.groundBodyPos.Add(delta)
+	}
+	for id, kp := range c.kinematicPoses {
+		kp.pos = kp.pos.Add(delta)
+		c.kinematicPoses[id] = kp
+	}
+	if c.weightBody != nil {
+		c.weightPoint = c.weightPoint.Add(delta)
+	}
+	for i := range c.pushes {
+		c.pushes[i].point = c.pushes[i].point.Add(delta)
+	}
+	for i := range c.slideCols {
+		c.slideCols[i].Point = c.slideCols[i].Point.Add(delta)
+	}
+}
+
+// ShiftOrigin translates r's cached world-space animation target bone
+// positions by delta (additive shift: newPos = oldPos + delta) for
+// floating-origin rebasing. Call r.World.ShiftOrigin(delta) to shift the
+// ragdoll's rigid bodies and joints (including root drive joints).
+//
+// Zero or non-finite deltas are ignored without modifying r.
+func (r *Ragdoll) ShiftOrigin(delta Vec3) {
+	if r == nil || delta == (Vec3{}) || !isFiniteVec(delta) {
+		return
+	}
+	if r.hasAnimPose {
+		for i := range r.animPos {
+			r.animPos[i] = r.animPos[i].Add(delta)
 		}
 	}
 }
