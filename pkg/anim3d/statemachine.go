@@ -2,6 +2,7 @@ package anim3d
 
 import (
 	"reflect"
+	"slices"
 	"sort"
 	"time"
 
@@ -370,6 +371,88 @@ type StateMachine struct {
 
 	dispatcher     EventDispatcher
 	eventMinWeight float32
+	openRanges     []openRange
+}
+
+// eventSlot says which playback of a crossfade fired an event edge: the incoming (current) state or the outgoing (previous) one. It keeps a state that crossfades from itself (Restart) from mixing up the ranged notifies of its two playbacks.
+type eventSlot uint8
+
+const (
+	slotCurrent eventSlot = iota
+	slotPrev
+)
+
+// openRange is a ranged notify whose EventBegin the machine delivered and whose EventEnd it has not, keyed by playback slot, clip and event index.
+type openRange struct {
+	slot  eventSlot
+	clip  *Clip
+	index int
+	begin FiredEvent
+}
+
+// stateEdges routes the event edges one state's playback crosses into its StateMachine.
+type stateEdges struct {
+	sm    *StateMachine
+	slot  eventSlot
+	state string
+}
+
+// wants reports whether clip's edges at weight need collecting: its instants and begins pass the event weight threshold, or one of its ranges is open and must still end.
+func (e *stateEdges) wants(clip *Clip, weight float32) bool {
+	return weightPassesThreshold(weight, e.sm.eventMinWeight) || e.sm.openRangeIndex(e.slot, clip, -1) >= 0
+}
+
+// emit delivers the edge pt of clip.Events. Instants and begins fire only at a weight that passes the event weight threshold; an end fires at any weight, and only when the machine delivered its begin, so every delivered begin gets exactly one end and no end arrives without its begin.
+func (e *stateEdges) emit(clip *Clip, pt edgePoint, weight float32) {
+	sm := e.sm
+	fe := FiredEvent{Event: clip.Events[pt.event], Phase: pt.phase, State: e.state, Clip: clip.Name, Weight: weight}
+	switch pt.phase {
+	case EventEnd:
+		i := sm.openRangeIndex(e.slot, clip, pt.event)
+		if i < 0 {
+			return
+		}
+		sm.openRanges = slices.Delete(sm.openRanges, i, i+1)
+	case EventBegin:
+		if !weightPassesThreshold(weight, sm.eventMinWeight) || sm.openRangeIndex(e.slot, clip, pt.event) >= 0 {
+			return
+		}
+		sm.openRanges = append(sm.openRanges, openRange{slot: e.slot, clip: clip, index: pt.event, begin: fe})
+	default:
+		if !weightPassesThreshold(weight, sm.eventMinWeight) {
+			return
+		}
+	}
+	sm.dispatcher.Emit(fe)
+}
+
+// openRangeIndex returns the position in openRanges of the open range of clip.Events[index] in slot, or of any open range of clip in slot when index is negative, or -1.
+func (sm *StateMachine) openRangeIndex(slot eventSlot, clip *Clip, index int) int {
+	return slices.IndexFunc(sm.openRanges, func(r openRange) bool {
+		return r.slot == slot && r.clip == clip && (index < 0 || r.index == index)
+	})
+}
+
+// endOpenRanges fires EventEnd, at Weight 0, for every open range of the playback in slot, which has stopped: an instant transition replaced it, its crossfade out finished, or an interrupting crossfade froze it into a snapshot.
+func (sm *StateMachine) endOpenRanges(slot eventSlot) {
+	var ended []FiredEvent
+	kept := sm.openRanges[:0]
+	for _, r := range sm.openRanges {
+		if r.slot != slot {
+			kept = append(kept, r)
+			continue
+		}
+		fe := r.begin
+		fe.Phase = EventEnd
+		fe.Weight = 0
+		ended = append(ended, fe)
+	}
+	clear(sm.openRanges[len(kept):])
+	sm.openRanges = kept
+	// Emit after the bookkeeping so a listener that changes state sees no stale ranges.
+	for _, fe := range ended {
+		sm.dispatcher.Emit(fe)
+	}
 }
 
 // NewStateMachine creates a StateMachine starting in initialState.
@@ -450,9 +533,7 @@ func (sm *StateMachine) DrainEvents() []FiredEvent {
 	return sm.dispatcher.Drain()
 }
 
-// SetEventWeightThreshold configures the minimum active blend weight in [0, 1]
-// required for a state (or blend-space clip) to fire events during crossfades.
-// A threshold of 0 (the default) fires events for any clip with weight > 0.
+// SetEventWeightThreshold configures the minimum active blend weight in [0, 1] required for a state (or blend-space clip) to fire events during crossfades. A threshold of 0 (the default) fires events for any clip with weight > 0. It filters instant events and the EventBegin of ranged ones; the EventEnd of a range whose EventBegin fired is delivered at any weight.
 func (sm *StateMachine) SetEventWeightThreshold(minWeight float32) {
 	sm.eventMinWeight = math3d.Clamp(minWeight, 0, 1)
 }
@@ -634,7 +715,11 @@ func (sm *StateMachine) BlendProgress() float32 {
 // and any active crossfade by dt, dispatches triggered animation events, and
 // returns the resulting Pose.
 //
-// Update(0) is a paused step: it re-evaluates the pose but neither advances time nor starts conditional transitions, so a paused character does not change state. During a crossfade both states fire events at their crossfade weights at the midpoint of the part of the step that lies inside the crossfade, so the step that completes a crossfade still fires the outgoing state's events. When both states of a crossfade are driven by the same blend space or sampler, it is advanced once per step, not twice.
+// Update(0) is a paused step: it re-evaluates the pose but neither advances time nor starts conditional transitions, so a paused character does not change state.
+//
+// Ranged notifies fire in pairs: every EventBegin the machine delivers is followed by exactly one EventEnd, and an EventEnd whose EventBegin was not delivered (the state started inside the range, or its weight was below the event weight threshold when playback entered the range) is dropped. When a state stops playing inside a range, because an instant transition replaced it, an interrupting crossfade froze it into a snapshot, or its crossfade out finished, the machine fires the range's EventEnd at Weight 0 right away.
+//
+// During a crossfade both states fire events at their crossfade weights at the midpoint of the part of the step that lies inside the crossfade, so the step that completes a crossfade still fires the outgoing state's events. When both states of a crossfade are driven by the same blend space or sampler, it is advanced once per step, not twice.
 func (sm *StateMachine) Update(dt time.Duration) Pose {
 	if dt < 0 {
 		dt = 0
@@ -686,22 +771,24 @@ func (sm *StateMachine) Update(dt time.Duration) Pose {
 
 	st, hasCurr := sm.states[sm.current]
 	if hasCurr {
-		sm.currentTime = sm.advanceState(st, sm.currentTime, dt, currWeight)
+		sm.currentTime = sm.advanceState(st, slotCurrent, sm.currentTime, dt, currWeight)
 	}
 
 	if sm.blending {
 		if !sm.hasSnapshot {
 			if prev, ok := sm.states[sm.prevState]; ok {
 				if hasCurr && sharesSource(prev, st) {
-					// One blend space or sampler drives both states; advancing it again would play it at double speed (#546).
+					// One blend space or sampler drives both states; advancing it again would play it at double speed (#546). The incoming state reset it, so the outgoing playback's ranges are over.
 					sm.prevTime += scaleDuration(dt, prev.Speed)
+					sm.endOpenRanges(slotPrev)
 				} else {
-					sm.prevTime = sm.advanceState(prev, sm.prevTime, dt, prevWeight)
+					sm.prevTime = sm.advanceState(prev, slotPrev, sm.prevTime, dt, prevWeight)
 				}
 			}
 		}
 		sm.blendElapsed += dt
 		if sm.blendElapsed >= sm.blendDuration {
+			sm.endOpenRanges(slotPrev)
 			sm.blending = false
 			sm.blendElapsed = 0
 			sm.blendDuration = 0
@@ -741,6 +828,16 @@ func (sm *StateMachine) Pose() Pose {
 }
 
 func (sm *StateMachine) beginTransition(to string, blendDuration time.Duration) {
+	if blendDuration <= 0 || sm.blending {
+		// Neither playback goes on: an instant transition drops both, and an interrupted crossfade freezes both into a snapshot.
+		sm.endOpenRanges(slotPrev)
+		sm.endOpenRanges(slotCurrent)
+	} else {
+		// The current playback fades out as the previous one.
+		for i := range sm.openRanges {
+			sm.openRanges[i].slot = slotPrev
+		}
+	}
 	startTime := initialStateTime(sm.states[to])
 	if blendDuration <= 0 {
 		sm.current = to
@@ -862,33 +959,34 @@ func (sm *StateMachine) syncBlend2DParams(bs *BlendSpace2D, stateParamX, statePa
 	bs.SetParams(x, y)
 }
 
-func (sm *StateMachine) advanceState(st State, curr time.Duration, dt time.Duration, weight float32) time.Duration {
+func (sm *StateMachine) advanceState(st State, slot eventSlot, curr time.Duration, dt time.Duration, weight float32) time.Duration {
 	sm.syncStateParams(st)
 	scaled := scaleDuration(dt, st.Speed)
+	edges := &stateEdges{sm: sm, slot: slot, state: st.Name}
 
 	switch {
 	case st.Blend1D != nil:
-		st.Blend1D.updateWithEvents(scaled, st.Name, weight, sm.eventMinWeight, sm.dispatcher.Emit)
+		st.Blend1D.updateWithEvents(scaled, weight, edges)
 		return curr + scaled
 	case st.Blend2D != nil:
-		st.Blend2D.updateWithEvents(scaled, st.Name, weight, sm.eventMinWeight, sm.dispatcher.Emit)
+		st.Blend2D.updateWithEvents(scaled, weight, edges)
 		return curr + scaled
 	case st.Sampler != nil:
 		switch s := st.Sampler.(type) {
 		case *BlendSpace1D:
-			s.updateWithEvents(scaled, st.Name, weight, sm.eventMinWeight, sm.dispatcher.Emit)
+			s.updateWithEvents(scaled, weight, edges)
 		case *BlendSpace2D:
-			s.updateWithEvents(scaled, st.Name, weight, sm.eventMinWeight, sm.dispatcher.Emit)
+			s.updateWithEvents(scaled, weight, edges)
 		default:
 			st.Sampler.Update(scaled)
 		}
 		return curr + scaled
 	case st.Clip != nil:
 		next := advanceClipTime(st.Clip, curr, scaled)
-		if scaled != 0 && st.Clip.Duration > 0 && len(st.Clip.Events) > 0 && weightPassesThreshold(weight, sm.eventMinWeight) {
+		if scaled != 0 && st.Clip.Duration > 0 && len(st.Clip.Events) > 0 && edges.wants(st.Clip, weight) {
 			// Negative speeds play backward and fire the events they cross in reverse order, like forward playback does (#546).
-			for _, edge := range collectDirected(st.Clip.Events, curr.Seconds(), (curr + scaled).Seconds(), st.Clip.Duration.Seconds(), st.Clip.EffectiveLoopMode()) {
-				sm.dispatcher.Emit(FiredEvent{Event: edge.Event, Phase: edge.Phase, State: st.Name, Clip: st.Clip.Name, Weight: weight})
+			for _, pt := range collectDirected(st.Clip.Events, curr.Seconds(), (curr + scaled).Seconds(), st.Clip.Duration.Seconds(), st.Clip.EffectiveLoopMode()) {
+				edges.emit(st.Clip, pt, weight)
 			}
 		}
 		return next

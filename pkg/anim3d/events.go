@@ -47,7 +47,7 @@ const (
 	EventInstant EventPhase = iota
 	// EventBegin is playback entering a ranged event: its Time in forward playback, its end in reverse playback.
 	EventBegin
-	// EventEnd is playback leaving a ranged event: its end in forward playback, its Time in reverse playback.
+	// EventEnd is playback leaving a ranged event: its end in forward playback, its Time in reverse playback. A StateMachine also fires it, with Weight 0, for a range whose EventBegin it delivered when the state stops playing inside the range.
 	EventEnd
 )
 
@@ -118,6 +118,11 @@ func CollectClipEventsWithMode(events []ClipEvent, prevTime, nextTime, duration 
 //
 // Under LoopPingPong the reverse half of each cycle is a pass of its own: a ranged event begins at its end and ends at its Time, and a range that reaches duration fires EventEnd and then EventBegin at the reversal peak. An instant event at Time == 0 or Time == duration still fires once per cycle.
 func CollectClipEventEdges(events []ClipEvent, prevTime, nextTime, duration float32, mode LoopMode) []ClipEventEdge {
+	return edgesOf(events, collectEdgePointsWithMode(events, prevTime, nextTime, duration, mode))
+}
+
+// collectEdgePointsWithMode is CollectClipEventEdges returning the crossed edge points.
+func collectEdgePointsWithMode(events []ClipEvent, prevTime, nextTime, duration float32, mode LoopMode) []edgePoint {
 	dur, p0, p1 := float64(duration), float64(prevTime), float64(nextTime)
 	if !validEventSpan(events, p0, p1, dur) {
 		return nil
@@ -126,7 +131,7 @@ func CollectClipEventEdges(events []ClipEvent, prevTime, nextTime, duration floa
 	if mode == LoopPingPong {
 		mirrored = eventEdgePoints(events, dur, true)
 	}
-	return edgesOf(events, collectEdgePoints(eventEdgePoints(events, dur, false), mirrored, p0, p1, dur, mode))
+	return collectEdgePoints(eventEdgePoints(events, dur, false), mirrored, p0, p1, dur, mode)
 }
 
 // validEventSpan reports whether a step from p0 to p1 over a clip of length dur can fire any of events: it has events, a positive finite duration and finite times.
@@ -283,25 +288,25 @@ func normalizeLoopSpan(p0, p1, period float64) (float64, float64, bool) {
 	return p0, p1, p1 > p0
 }
 
-// collectDirected collects event edges between two unwrapped playback times in either direction. A forward step (next > prev) is CollectClipEventEdges; a backward step mirrors time (t -> duration - t) so reverse playback fires each edge it crosses exactly once, in the order it crosses them, with the same seam rules as forward playback (#546). In reverse playback a ranged event begins at its end and ends at its Time.
-func collectDirected(events []ClipEvent, prev, next, duration float64, mode LoopMode) []ClipEventEdge {
+// collectDirected collects the edge points of events between two unwrapped playback times in either direction. A forward step (next > prev) is CollectClipEventEdges; a backward step mirrors time (t -> duration - t) so reverse playback fires each edge it crosses exactly once, in the order it crosses them, with the same seam rules as forward playback (#546). In reverse playback a ranged event begins at its end and ends at its Time. Each point names its event by index into events, which StateMachine uses to pair a range's begin and end.
+func collectDirected(events []ClipEvent, prev, next, duration float64, mode LoopMode) []edgePoint {
 	if !validEventSpan(events, prev, next, duration) {
 		return nil
 	}
 	if next >= prev {
-		return CollectClipEventEdges(events, float32(prev), float32(next), float32(duration), mode)
+		return collectEdgePointsWithMode(events, float32(prev), float32(next), float32(duration), mode)
 	}
 	if mode == LoopPingPong {
 		// The ping-pong triangle wave is symmetric about 2*duration (f(2D - p) == f(p)), so stepping phase back from prev to next visits the same clip times, in the same order and direction, as stepping forward from 2D - prev to 2D - next.
 		period := 2 * duration
-		return CollectClipEventEdges(events, float32(period-prev), float32(period-next), float32(duration), LoopPingPong)
+		return collectEdgePointsWithMode(events, float32(period-prev), float32(period-next), float32(duration), LoopPingPong)
 	}
 	pts := eventEdgePoints(events, duration, true)
 	for i := range pts {
 		// Mirrored times are compared in float32 like the mirrored step bounds.
 		pts[i].t = float64(float32(pts[i].t))
 	}
-	return edgesOf(events, collectEdgePoints(pts, nil, float64(float32(duration-prev)), float64(float32(duration-next)), float64(float32(duration)), mode))
+	return collectEdgePoints(pts, nil, float64(float32(duration-prev)), float64(float32(duration-next)), float64(float32(duration)), mode)
 }
 
 func modFloat64(x, period float64) float64 {

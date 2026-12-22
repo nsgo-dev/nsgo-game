@@ -196,6 +196,92 @@ func TestStateMachineFiresRangedEventPhases(t *testing.T) {
 	}
 }
 
+// TestStateMachinePairsRangedEventEdges checks that a StateMachine ends every range it began, even when the state stops playing inside it, and drops an end whose begin it did not deliver.
+func TestStateMachinePairsRangedEventEdges(t *testing.T) {
+	const step = 125 * time.Millisecond
+	hitbox := anim3d.ClipEvent{Time: 0.25, Duration: 0.5, Name: "hitbox"}
+	for _, c := range []struct {
+		name      string
+		threshold float32
+		window    anim3d.ClipEvent
+		start     string
+		// cut runs after three steps of the start state, at clip time 0.375; it returns the steps to run after it.
+		cut          func(sm *anim3d.StateMachine) int
+		wantPairs    int
+		wantEndOnCut bool
+		wantEndW     float32
+	}{
+		{name: "instant transition", window: hitbox, start: "attack", cut: func(sm *anim3d.StateMachine) int {
+			sm.SetState("react", 0)
+			return 8
+		}, wantPairs: 1, wantEndOnCut: true},
+		{name: "interrupted crossfade", window: hitbox, start: "attack", cut: func(sm *anim3d.StateMachine) int {
+			sm.SetState("react", 2*step)
+			sm.Update(step)
+			sm.SetState("other", 2*step)
+			return 8
+		}, wantPairs: 1, wantEndOnCut: true},
+		{name: "crossfade finishes inside range", window: hitbox, start: "attack", cut: func(sm *anim3d.StateMachine) int {
+			sm.SetState("react", 2*step)
+			sm.Update(step)
+			sm.Update(step)
+			return 8
+		}, wantPairs: 1, wantEndOnCut: true},
+		// The outgoing state's weight at the step that leaves the range (0.375) is below the threshold.
+		{name: "end below threshold", threshold: 0.5, window: hitbox, start: "attack", cut: func(sm *anim3d.StateMachine) int {
+			sm.SetState("react", 4*step)
+			return 8
+		}, wantPairs: 1, wantEndW: 0.375},
+		// The incoming state enters the range at weight 0.125 and leaves it at 0.625, so neither edge fires.
+		{name: "begin below threshold", threshold: 0.5, window: anim3d.ClipEvent{Time: 0, Duration: 0.375, Name: "hitbox"}, start: "other", cut: func(sm *anim3d.StateMachine) int {
+			sm.SetState("attack", 4*step)
+			return 8
+		}, wantPairs: 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sm := anim3d.NewStateMachine(c.start)
+			sm.AddState(anim3d.State{Name: "attack", Clip: jointOnlyClip(0, false, c.window)})
+			sm.AddState(anim3d.State{Name: "react", Clip: jointOnlyClip(1, true)})
+			sm.AddState(anim3d.State{Name: "other", Clip: jointOnlyClip(2, true)})
+			sm.SetEventWeightThreshold(c.threshold)
+			var fired []anim3d.FiredEvent
+			sm.OnEvent(func(ev anim3d.FiredEvent) { fired = append(fired, ev) })
+			for range 3 {
+				sm.Update(step)
+			}
+			after := c.cut(sm)
+			cutEvents := len(fired)
+			for range after {
+				sm.Update(step)
+			}
+
+			var phases []anim3d.EventPhase
+			for _, ev := range fired {
+				if ev.Event.Name != "hitbox" || ev.State != "attack" {
+					t.Fatalf("fired %+v, want only the attack state's hitbox", ev)
+				}
+				phases = append(phases, ev.Phase)
+			}
+			var want []anim3d.EventPhase
+			for range c.wantPairs {
+				want = append(want, anim3d.EventBegin, anim3d.EventEnd)
+			}
+			if !reflect.DeepEqual(phases, want) {
+				t.Fatalf("phases = %v, want %v", phases, want)
+			}
+			if c.wantPairs == 0 {
+				return
+			}
+			if endOnCut := cutEvents == len(fired); endOnCut != c.wantEndOnCut {
+				t.Fatalf("end fired by the cut = %v, want %v", endOnCut, c.wantEndOnCut)
+			}
+			if got := fired[len(fired)-1].Weight; got != c.wantEndW {
+				t.Fatalf("end weight = %v, want %v", got, c.wantEndW)
+			}
+		})
+	}
+}
+
 func TestRangedEventSidecarRoundTrip(t *testing.T) {
 	in := map[string][]anim3d.ClipEvent{
 		"vault": {
