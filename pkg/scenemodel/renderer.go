@@ -5155,7 +5155,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 	r.blended = r.blended[:0]
 	for _, rd := range r.plan.Transparent {
 		if rd.PipelineID != fogVolumePipelineID {
-			if pr := r.partRecordFor(rd.ID); pr != nil && pr.trans {
+			if pr := r.partRecordFor(rd.ID); pr != nil && pr.trans && (r.shading.auxiliary() || !hasPerMaterialShading(&pr.part.Material)) {
 				if r.shading == ShadingLit {
 					if err := r.ensureTransmissionPipeline(rd.PipelineID); err != nil {
 						return render3d.RenderStats{}, err

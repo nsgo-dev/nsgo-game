@@ -1049,3 +1049,370 @@ func TestWireframeDepthStandardAndReversedZAndSRGB(t *testing.T) {
 		t.Errorf("resource leak after wireframe depth/sRGB tests: got %+v, want %+v", after, base)
 	}
 }
+
+func TestMatcapDrawColoredAndUVRotationAndValidation(t *testing.T) {
+	base := render3d.ResourceSummary()
+
+	// 1. Validate UVTransform rejection on NaN/Inf.
+	badUV := render3d.DefaultMatcapMaterial()
+	badUV.UVTransform.Scale[0] = float32(math.NaN())
+	if err := badUV.Validate(); !errors.Is(err, render3d.ErrInvalidMatcap) {
+		t.Fatalf("NaN UVTransform Validate err = %v, want ErrInvalidMatcap", err)
+	}
+	badUV = render3d.DefaultMatcapMaterial()
+	badUV.UVTransform.Offset[1] = float32(math.Inf(1))
+	if err := badUV.Validate(); !errors.Is(err, render3d.ErrInvalidMatcap) {
+		t.Fatalf("Inf UVTransform Validate err = %v, want ErrInvalidMatcap", err)
+	}
+
+	const size = 48
+	sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer func() { _ = camBuf.Close() }()
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 3}, 2, 1, 0.1, 10)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Y: 1})
+	camBuf.WriteCamera(cam)
+
+	pipe, err := render3d.NewMatcapPipeline(nil, dev, camBuf.Layout(), render3d.MatcapPipelineOptions{
+		Label:       "test.matcap.colored",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewMatcapPipeline: %v", err)
+	}
+	defer func() { _ = pipe.Close() }()
+
+	// 2. DrawColored must multiply COLOR_0 vertex colors (both without and with tangents).
+	baseMesh := mcQuadMesh(math3d.Vec3{Z: 1}, false)
+	vcol := math3d.Vec4{X: 0.25, Y: 0.8, Z: 0.1, W: 1.0}
+	cm := render3d.ColoredMesh{
+		Positions: baseMesh.Positions,
+		Normals:   baseMesh.Normals,
+		UVs:       baseMesh.UVs,
+		Colors:    []math3d.Vec4{vcol, vcol, vcol, vcol},
+		Indices:   baseMesh.Indices,
+	}
+	gpuColored, err := render3d.UploadColoredMesh(nil, dev, cm, render3d.MeshUpload{Label: "mc.colored"})
+	if err != nil {
+		t.Fatalf("UploadColoredMesh: %v", err)
+	}
+	defer func() { _ = gpuColored.Close() }()
+
+	// Invalid (closed) non-nil tangentBuf must return ErrInvalidMatcap rather than silently degrading.
+	closedTan, err := render3d.UploadMatcapTangents(nil, dev, []math3d.Vec4{
+		{X: 1, W: 1}, {X: 1, W: 1}, {X: 1, W: 1}, {X: 1, W: 1},
+	}, render3d.MeshUpload{Label: "mc.closed.tan"})
+	if err != nil {
+		t.Fatalf("UploadMatcapTangents: %v", err)
+	}
+	_ = closedTan.Close()
+
+	pipe.BeginFrame()
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(mcSoftwarePassDesc(core.RGB(0x000000), 1.0))
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	if err := pipe.DrawColored(pass, gpuColored, closedTan, math3d.Mat4Identity(), render3d.DefaultMatcapMaterial()); !errors.Is(err, render3d.ErrInvalidMatcap) {
+		t.Fatalf("DrawColored with closed tangentBuf err = %v, want ErrInvalidMatcap", err)
+	}
+	// Now draw valid colored mesh without tangents.
+	matColor := render3d.DefaultMatcapMaterial()
+	matColor.Color = [4]float32{0.8, 0.5, 1.0, 1.0}
+	if err := pipe.DrawColored(pass, gpuColored, nil, math3d.Mat4Identity(), matColor); err != nil {
+		t.Fatalf("DrawColored: %v", err)
+	}
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+	gotColored := sr.Image().RGBAAt(size/2, size/2)
+	wantMat := matColor
+	wantMat.Color = [4]float32{
+		matColor.Color[0] * vcol.X,
+		matColor.Color[1] * vcol.Y,
+		matColor.Color[2] * vcol.Z,
+		matColor.Color[3] * vcol.W,
+	}
+	wantColored := render3d.ShadeMatcapCPU(wantMat, [4]float32{1, 1, 1, 1}, math3d.Vec3{Z: 1}, math3d.Vec3{Z: 1}).RGBA8()
+	mcAssertPixelNear(t, "DrawColored vertex color multiply", gotColored, wantColored, 4)
+
+	// 3. UVRotation = pi/2 must match glTF KHR_texture_transform / sm_transform_uv:
+	//    (u', v') = (c*u + s*v, -s*u + c*v) -> at pi/2: (u', v') = (v, -u).
+	//    Put a 2x2 normal map where top-right (u in [0.5,1), v in [0,0.5)) tilts strongly +X
+	//    and bottom-right (u in [0.5,1), v in [0.5,1)) tilts strongly -X.
+	//    Sample at UV = (0.75, 0.25) with UVRotation = 0 -> (0.75, 0.25) -> +X tilt.
+	//    With UVRotation = pi/2 and Offset = (0, 1): (u', v') = (0.25, 1 - 0.75) = (0.25, 0.25) -> top-left (+Y tilt)!
+	norm2x2 := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	norm2x2.SetNRGBA(0, 0, color.NRGBA{R: 128, G: 240, B: 180, A: 255}) // top-left: +Y tilt (high G -> low v -> high matcap G)
+	norm2x2.SetNRGBA(1, 0, color.NRGBA{R: 240, G: 128, B: 180, A: 255}) // top-right: +X tilt (high R -> high u -> high matcap R)
+	norm2x2.SetNRGBA(0, 1, color.NRGBA{R: 15, G: 128, B: 180, A: 255})  // bottom-left: -X tilt (low R -> low u -> low matcap R)
+	norm2x2.SetNRGBA(1, 1, color.NRGBA{R: 128, G: 15, B: 180, A: 255})  // bottom-right: -Y tilt (low G -> high v -> low matcap G)
+
+	normTex, err := render3d.UploadTexture(nil, dev, norm2x2, render3d.TextureUpload{
+		Label: "uvrot.norm",
+		SRGB:  false,
+	})
+	if err != nil {
+		t.Fatalf("UploadTexture norm2x2: %v", err)
+	}
+	defer func() { _ = normTex.Close() }()
+	nearestSamp, err := render3d.NewGPUSampler(nil, dev, render3d.SamplerOptions{
+		Label:     "uvrot.nearest",
+		MinFilter: gpu.FilterNearest,
+		MagFilter: gpu.FilterNearest,
+		AddressU:  gpu.AddressRepeat,
+		AddressV:  gpu.AddressRepeat,
+	})
+	if err != nil {
+		t.Fatalf("NewGPUSampler: %v", err)
+	}
+	defer func() { _ = nearestSamp.Close() }()
+
+	mcTex, err := render3d.UploadTexture(nil, dev, mcMakeGradientMatcapImage(64), render3d.TextureUpload{
+		Label: "uvrot.mc",
+		SRGB:  true,
+	})
+	if err != nil {
+		t.Fatalf("UploadTexture mc: %v", err)
+	}
+	defer func() { _ = mcTex.Close() }()
+
+	// Constant UV = (0.75, 0.25) across the quad so center pixel samples deterministically.
+	uvMesh := mcQuadMesh(math3d.Vec3{Z: 1}, false)
+	for i := range uvMesh.UVs {
+		uvMesh.UVs[i] = math3d.Vec2{X: 0.75, Y: 0.25}
+	}
+	gpuUVMesh, err := render3d.UploadMesh(nil, dev, uvMesh, render3d.MeshUpload{Label: "uvrot.mesh"})
+	if err != nil {
+		t.Fatalf("UploadMesh uvrot: %v", err)
+	}
+	defer func() { _ = gpuUVMesh.Close() }()
+
+	tanBuf, err := render3d.UploadMatcapTangents(nil, dev, []math3d.Vec4{
+		{X: 1, W: 1}, {X: 1, W: 1}, {X: 1, W: 1}, {X: 1, W: 1},
+	}, render3d.MeshUpload{Label: "uvrot.tan"})
+	if err != nil {
+		t.Fatalf("UploadMatcapTangents: %v", err)
+	}
+	defer func() { _ = tanBuf.Close() }()
+
+	matRot := render3d.DefaultMatcapMaterial()
+	matRot.Texture = mcTex
+	matRot.NormalMap = normTex
+	matRot.NormalSampler = nearestSamp
+	matRot.NormalScale = 1.0
+	matRot.UVRotation = math.Pi / 2
+	matRot.UVTransform = render3d.UVTransform{Scale: [2]float32{1, 1}, Offset: [2]float32{0, 1}}
+
+	pipe.BeginFrame()
+	enc = dev.BeginEncoder()
+	pass = enc.BeginRenderPass(mcSoftwarePassDesc(core.RGB(0x000000), 1.0))
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	if err := pipe.DrawWithTangents(pass, gpuUVMesh, tanBuf, math3d.Mat4Identity(), matRot); err != nil {
+		t.Fatalf("DrawWithTangents UVRotation: %v", err)
+	}
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	gotRot := sr.Image().RGBAAt(size/2, size/2)
+	// Under glTF KHR_texture_transform (+pi/2): (0.75, 0.25) -> (0.25, -0.75) + (0, 1) = (0.25, 0.25) = top-left (+Y tilt):
+	// high G (>190) and mid R (~128). Opposite rotation would hit bottom-right (-Y tilt, G < 90)!
+	if gotRot.G < 180 || math.Abs(float64(gotRot.R)-128) > 25 {
+		t.Errorf("UVRotation=pi/2 sampled wrong quadrant: pixel=%v, want top-left +Y tilt (R~128, G>180)", gotRot)
+	}
+
+	// 4. Mirrored XOR parity: Mirrored: true + negative-det Scale(-1,1,1) cancels to FrontCCW (front face kept).
+	mirrorPipe, err := render3d.NewMatcapPipeline(nil, dev, camBuf.Layout(), render3d.MatcapPipelineOptions{
+		Label:       "test.matcap.mirror.xor",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+		Mirrored:    true,
+	})
+	if err != nil {
+		t.Fatalf("NewMatcapPipeline mirror: %v", err)
+	}
+	mirrorPipe.BeginFrame()
+	enc = dev.BeginEncoder()
+	pass = enc.BeginRenderPass(mcSoftwarePassDesc(core.RGB(0x000000), 1.0))
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	// Flip winding on mesh (CW) AND scale by (-1, 1, 1) -> screen winding becomes CCW;
+	// Wait: standard CCW mesh * Scale(-1, 1, 1) becomes CW on screen;
+	// Mirrored: true means the mesh's vertices already carry an odd reflection (e.g. joint mirror),
+	// so multiplying by Scale(-1, 1, 1) restores CCW on screen -> XOR (true != true == false -> FrontCCW)!
+	cwMesh, err := render3d.UploadMesh(nil, dev, mcQuadMesh(math3d.Vec3{Z: 1}, true), render3d.MeshUpload{Label: "cw.quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh cw: %v", err)
+	}
+	negScale := math3d.Scale(math3d.Vec3{X: -1, Y: 1, Z: 1})
+	if err := mirrorPipe.Draw(pass, cwMesh, negScale, render3d.DefaultMatcapMaterial()); err != nil {
+		t.Fatalf("mirrorPipe.Draw: %v", err)
+	}
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	pxMirror := sr.Image().RGBAAt(size/2, size/2)
+	if pxMirror.R < 240 || pxMirror.G < 240 || pxMirror.B < 240 {
+		t.Errorf("Mirrored XOR parity failed: pixel=%v, want visible white front face", pxMirror)
+	}
+
+	_ = cwMesh.Close()
+	_ = mirrorPipe.Close()
+	_ = tanBuf.Close()
+	_ = gpuUVMesh.Close()
+	_ = mcTex.Close()
+	_ = nearestSamp.Close()
+	_ = normTex.Close()
+	_ = gpuColored.Close()
+	_ = pipe.Close()
+	_ = camBuf.Close()
+	if after := render3d.ResourceSummary(); after != base {
+		t.Errorf("resource leak after colored/uvrot/mirror tests: got %+v, want %+v", after, base)
+	}
+}
+
+func TestWireframeRetainedDeviceLossAndValidation(t *testing.T) {
+	// 1. WireframeMesh.Validate group checks.
+	validQuad := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: -1, Y: -1, Z: 0}, {X: 1, Y: -1, Z: 0}, {X: 1, Y: 1, Z: 0}},
+	}
+	wf, err := render3d.BuildWireframeMesh(validQuad)
+	if err != nil {
+		t.Fatalf("BuildWireframeMesh: %v", err)
+	}
+	badNeg := wf
+	badNeg.Groups = []render3d.MeshGroup{{Start: 0, Count: 3, MaterialIndex: -1}}
+	if err := badNeg.Validate(); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Fatalf("negative MaterialIndex err = %v, want ErrInvalidMesh", err)
+	}
+	badAlign := wf
+	badAlign.Groups = []render3d.MeshGroup{{Start: 1, Count: 2, MaterialIndex: 0}}
+	if err := badAlign.Validate(); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Fatalf("unaligned group err = %v, want ErrInvalidMesh", err)
+	}
+	badRange := wf
+	badRange.Groups = []render3d.MeshGroup{{Start: 0, Count: 6, MaterialIndex: 0}}
+	if err := badRange.Validate(); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Fatalf("out-of-range group err = %v, want ErrInvalidMesh", err)
+	}
+
+	// 2. WireframePipeline Retained device loss + restore via nsgotest.
+	quad := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -0.9, Y: -0.9, Z: 0},
+			{X: 0.9, Y: -0.9, Z: 0},
+			{X: 0.9, Y: 0.9, Z: 0},
+			{X: -0.9, Y: 0.9, Z: 0},
+		},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}
+	wfCPU, err := render3d.BuildWireframeMesh(quad)
+	if err != nil {
+		t.Fatalf("BuildWireframeMesh quad: %v", err)
+	}
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 2}, 2, 1, 0.1, 10)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Y: 1})
+
+	var (
+		pipe   *render3d.WireframePipeline
+		wfMesh *render3d.GPUWireframeMesh
+		camBuf *render3d.CameraBuffer
+		frames int
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return gpu.View(cx, gpu.ViewProps{
+			TestID: "wf-retained",
+			Style:  core.Style{Width: core.Pt(48), Height: core.Pt(48)},
+			OnReady: func(dev *gpu.Device) {
+				var err error
+				camBuf, err = render3d.NewCameraBuffer(cx, dev)
+				if err != nil {
+					t.Fatalf("NewCameraBuffer: %v", err)
+				}
+				if wfMesh == nil {
+					wfMesh, err = render3d.UploadWireframeMesh(cx, dev, wfCPU, render3d.MeshUpload{
+						Label:    "retained.wf.mesh",
+						Retained: true,
+					})
+					if err != nil {
+						t.Fatalf("UploadWireframeMesh: %v", err)
+					}
+				}
+				if pipe == nil {
+					pipe, err = render3d.NewWireframePipeline(cx, dev, camBuf.Layout(), render3d.WireframePipelineOptions{
+						Label:       "retained.wf.pipe",
+						ColorFormat: dev.SurfaceFormat(),
+						Retained:    true,
+					})
+					if err != nil {
+						t.Fatalf("NewWireframePipeline: %v", err)
+					}
+				} else {
+					pipe.SetDevice(dev)
+				}
+			},
+			OnFrame: func(frame *gpu.Frame) {
+				frames++
+				if !pipe.Valid() || !wfMesh.Valid() {
+					return
+				}
+				camBuf.WriteCamera(cam)
+				pipe.BeginFrame()
+				pass := frame.BeginRenderPass(gpu.RenderPassDesc{
+					ColorAttachments: []gpu.ColorAttachment{{
+						LoadOp:     gpu.LoadClear,
+						StoreOp:    gpu.StoreStore,
+						ClearColor: core.RGB(0x000040),
+					}},
+				})
+				pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+				mat := render3d.WireframeMaterial{
+					Color:     [4]float32{1, 1, 0, 1},
+					LineWidth: 2.5,
+				}
+				if err := pipe.Draw(pass, wfMesh, math3d.Mat4Identity(), mat); err != nil {
+					t.Errorf("Draw: %v", err)
+				}
+				pass.End()
+			},
+		})
+	}, nsgotest.Size(48, 48), nsgotest.ManualFrames())
+
+	app.Advance(16 * time.Millisecond)
+	imgBefore, err := app.GPUReadPixels("id:wf-retained")
+	if err != nil {
+		t.Fatalf("GPUReadPixels before: %v", err)
+	}
+	b := imgBefore.Bounds()
+	pxBefore := imgBefore.RGBAAt(b.Min.X+b.Dx()/2, b.Min.Y+b.Dy()/2)
+	if pxBefore.R < 180 || pxBefore.G < 180 {
+		t.Fatalf("expected bright yellow diagonal edge before loss, got %v", pxBefore)
+	}
+
+	app.TriggerGPUDeviceLost("id:wf-retained", nsgotest.GPULostContextLost, "lost")
+	if pipe.Valid() || wfMesh.Valid() {
+		t.Fatalf("expected invalid resources during loss: pipe=%v mesh=%v", pipe.Valid(), wfMesh.Valid())
+	}
+	app.RestoreGPUDevice("id:wf-retained")
+	if !pipe.Valid() || !wfMesh.Valid() {
+		t.Fatalf("retained wireframe resources not restored: pipe=%v mesh=%v", pipe.Valid(), wfMesh.Valid())
+	}
+	before := frames
+	app.Advance(16 * time.Millisecond)
+	if frames == before {
+		t.Fatal("OnFrame did not run after restore")
+	}
+	imgAfter, err := app.GPUReadPixels("id:wf-retained")
+	if err != nil {
+		t.Fatalf("GPUReadPixels after: %v", err)
+	}
+	pxAfter := imgAfter.RGBAAt(b.Min.X+b.Dx()/2, b.Min.Y+b.Dy()/2)
+	mcAssertPixelNear(t, "retained wireframe post-restore", pxAfter, pxBefore, 3)
+}

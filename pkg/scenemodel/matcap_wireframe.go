@@ -3,11 +3,31 @@ package scenemodel
 import (
 	"errors"
 	"image"
+	"reflect"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
+
+const perMatUnframedRetiredWiresCap = 16
+
+// perMatRendererPipeKey holds only constructor-immutable pipeline state for
+// cached render3d.MatcapPipeline and render3d.WireframePipeline instances.
+// Per-draw state (AlphaMode, DoubleSided, model mirroring, DepthWrite, NoDepthTest)
+// is cached internally inside each pipeline so instances share one uniform ring
+// buffer, fallback textures, and texture bind-group cache.
+type perMatRendererPipeKey struct {
+	colorFmt     gpu.TextureFormat
+	depthFmt     gpu.TextureFormat
+	sampleCount  int
+	linearOutput bool
+	blend        MaterialBlend // non-zero only when AlphaBlend with non-normal blend state
+	cullFront    bool
+	extraMirror  bool
+	reversedZ    bool
+}
 
 type perMatPipeKey struct {
 	colorFmt     gpu.TextureFormat
@@ -30,19 +50,40 @@ type perMatAuxPipeKey struct {
 	pipe    perMatPipeKey
 }
 
+type wireframeMeshKey struct {
+	part     *Part
+	lodIndex int
+}
+
 type cachedWireframeMesh struct {
-	gpu      *render3d.GPUWireframeMesh
-	clothRev uint64
+	gpu          *render3d.GPUWireframeMesh
+	clothRev     uint64
+	morphGen     uint64
+	skinPosed    []math3d.Mat4
+	skinMorphGen uint64
+}
+
+type cachedMatcapImage struct {
+	tex  *render3d.GPUTexture
+	refs int
+}
+
+type partMatcapImgBinding struct {
+	comparable bool
+	key        any // comparable image.Image when comparable == true
+	ownedTex   *render3d.GPUTexture
 }
 
 type perMaterialShadingState struct {
-	frameStarted bool
-	matcapPipes  map[perMatPipeKey]*render3d.MatcapPipeline
-	wirePipes    map[perMatPipeKey]*render3d.WireframePipeline
-	auxPipes     map[perMatAuxPipeKey]*gpu.Pipeline
-	matcapImages map[image.Image]*render3d.GPUTexture
-	wireMeshes   map[*Part]*cachedWireframeMesh
-	retiredWires []*render3d.GPUWireframeMesh
+	frameStarted   bool
+	matcapPipes    map[perMatRendererPipeKey]*render3d.MatcapPipeline
+	wirePipes      map[perMatRendererPipeKey]*render3d.WireframePipeline
+	auxPipes       map[perMatAuxPipeKey]*gpu.Pipeline
+	matcapImages   map[any]*cachedMatcapImage
+	partMatcapImgs map[*Part]partMatcapImgBinding
+	retiredTex     []*render3d.GPUTexture
+	wireMeshes     map[wireframeMeshKey]*cachedWireframeMesh
+	retiredWires   []*render3d.GPUWireframeMesh
 }
 
 func hasPerMaterialShading(m *Material) bool {
@@ -53,6 +94,43 @@ func hasPerMaterialShading(m *Material) bool {
 		m.Shading == MaterialShadingMatcap ||
 		m.Shading == MaterialShadingNormal ||
 		m.Shading == MaterialShadingDepth
+}
+
+func perMatDet3(m math3d.Mat4) float32 {
+	c0 := math3d.Vec3{X: m[0], Y: m[1], Z: m[2]}
+	c1 := math3d.Vec3{X: m[4], Y: m[5], Z: m[6]}
+	c2 := math3d.Vec3{X: m[8], Y: m[9], Z: m[10]}
+	return c0.Cross(c1).Dot(c2)
+}
+
+func sanitizePerMatColor(c [4]float32, defaultAlpha float32) [4]float32 {
+	var out [4]float32
+	for i := range 3 {
+		if isFinite32(c[i]) && c[i] > 0 {
+			out[i] = c[i]
+		}
+	}
+	if !isFinite32(c[3]) {
+		out[3] = defaultAlpha
+	} else {
+		out[3] = min(max(c[3], 0), 1)
+	}
+	return out
+}
+
+func sanitizePerMatWireframeWidth(w float32) float32 {
+	if !isFinite32(w) || w <= 0 {
+		return 0
+	}
+	return w
+}
+
+func imageIsComparable(img image.Image) bool {
+	if img == nil {
+		return false
+	}
+	t := reflect.TypeOf(img)
+	return t != nil && t.Comparable()
 }
 
 func (r *Renderer) perMatLinearOutput() bool {
@@ -66,7 +144,7 @@ func (r *Renderer) perMatDepthFormat() gpu.TextureFormat {
 	return gpu.FormatDepth24Plus
 }
 
-func (r *Renderer) perMatKeyFor(m *Material, rd render3d.ResolvedDraw) perMatPipeKey {
+func (r *Renderer) perMatKeysFor(m *Material, rd render3d.ResolvedDraw) (perMatRendererPipeKey, perMatPipeKey) {
 	alphaBlend := m.AlphaMode == render3d.AlphaBlend
 	depthWrite := !alphaBlend
 	switch m.DepthWrite {
@@ -75,23 +153,44 @@ func (r *Renderer) perMatKeyFor(m *Material, rd render3d.ResolvedDraw) perMatPip
 	case DepthWriteOff:
 		depthWrite = false
 	}
-	return perMatPipeKey{
-		colorFmt:     r.colorFormatFor(r.shading),
-		depthFmt:     r.perMatDepthFormat(),
-		sampleCount:  r.sampleCountFor(r.shading),
-		linearOutput: r.perMatLinearOutput(),
+	colorFmt := r.colorFormatFor(r.shading)
+	depthFmt := r.perMatDepthFormat()
+	sampleCount := r.sampleCountFor(r.shading)
+	linearOut := r.perMatLinearOutput()
+	mirrored := rd.PipelineID&mirroredPipeline != 0
+	extraMirror := mirrored != (perMatDet3(rd.Transform) < 0)
+	var pipeBlend MaterialBlend
+	if alphaBlend && m.Blend != MaterialBlendNormal {
+		pipeBlend = m.Blend
+	}
+	rKey := perMatRendererPipeKey{
+		colorFmt:     colorFmt,
+		depthFmt:     depthFmt,
+		sampleCount:  sampleCount,
+		linearOutput: linearOut,
+		blend:        pipeBlend,
+		cullFront:    m.CullFront,
+		extraMirror:  extraMirror,
+		reversedZ:    false,
+	}
+	aKey := perMatPipeKey{
+		colorFmt:     colorFmt,
+		depthFmt:     depthFmt,
+		sampleCount:  sampleCount,
+		linearOutput: linearOut,
 		blend:        m.Blend,
 		alphaBlend:   alphaBlend,
 		doubleSided:  m.DoubleSided,
 		cullFront:    m.CullFront,
-		mirrored:     rd.PipelineID&mirroredPipeline != 0,
+		mirrored:     mirrored,
 		noDepth:      m.NoDepthTest,
 		depthWrite:   depthWrite,
 		reversedZ:    false,
 	}
+	return rKey, aKey
 }
 
-func (r *Renderer) matcapPipelineFor(key perMatPipeKey) *render3d.MatcapPipeline {
+func (r *Renderer) matcapPipelineFor(key perMatRendererPipeKey) *render3d.MatcapPipeline {
 	if r.dev == nil || r.dev.IsLost() || r.closed {
 		return nil
 	}
@@ -103,12 +202,9 @@ func (r *Renderer) matcapPipelineFor(key perMatPipeKey) *render3d.MatcapPipeline
 		delete(r.perMat.matcapPipes, key)
 	}
 	var blendState *gpu.BlendState
-	alphaMode := render3d.AlphaOpaque
-	if key.alphaBlend {
-		alphaMode = render3d.AlphaBlend
+	if key.blend != MaterialBlendNormal {
 		blendState = key.blend.blendState()
 	}
-	dw := key.depthWrite
 	var (
 		pipe *render3d.MatcapPipeline
 		err  error
@@ -121,13 +217,9 @@ func (r *Renderer) matcapPipelineFor(key perMatPipeKey) *render3d.MatcapPipeline
 			SampleCount:  key.sampleCount,
 			LinearOutput: key.linearOutput,
 			ReversedZ:    key.reversedZ,
-			AlphaMode:    alphaMode,
 			BlendState:   blendState,
-			DoubleSided:  key.doubleSided,
 			CullFront:    key.cullFront,
-			Mirrored:     key.mirrored,
-			DepthWrite:   &dw,
-			NoDepthTest:  key.noDepth,
+			Mirrored:     key.extraMirror,
 			Retained:     r.opts.Retained,
 		})
 	})
@@ -138,13 +230,13 @@ func (r *Renderer) matcapPipelineFor(key perMatPipeKey) *render3d.MatcapPipeline
 		pipe.BeginFrame()
 	}
 	if r.perMat.matcapPipes == nil {
-		r.perMat.matcapPipes = make(map[perMatPipeKey]*render3d.MatcapPipeline)
+		r.perMat.matcapPipes = make(map[perMatRendererPipeKey]*render3d.MatcapPipeline)
 	}
 	r.perMat.matcapPipes[key] = pipe
 	return pipe
 }
 
-func (r *Renderer) wireframePipelineFor(key perMatPipeKey) *render3d.WireframePipeline {
+func (r *Renderer) wireframePipelineFor(key perMatRendererPipeKey) *render3d.WireframePipeline {
 	if r.dev == nil || r.dev.IsLost() || r.closed {
 		return nil
 	}
@@ -156,10 +248,9 @@ func (r *Renderer) wireframePipelineFor(key perMatPipeKey) *render3d.WireframePi
 		delete(r.perMat.wirePipes, key)
 	}
 	var blendState *gpu.BlendState
-	if key.alphaBlend {
+	if key.blend != MaterialBlendNormal {
 		blendState = key.blend.blendState()
 	}
-	dw := key.depthWrite
 	var (
 		pipe *render3d.WireframePipeline
 		err  error
@@ -173,11 +264,8 @@ func (r *Renderer) wireframePipelineFor(key perMatPipeKey) *render3d.WireframePi
 			LinearOutput: key.linearOutput,
 			ReversedZ:    key.reversedZ,
 			BlendState:   blendState,
-			DoubleSided:  key.doubleSided,
 			CullFront:    key.cullFront,
-			Mirrored:     key.mirrored,
-			DepthWrite:   &dw,
-			NoDepthTest:  key.noDepth,
+			Mirrored:     key.extraMirror,
 			Retained:     r.opts.Retained,
 		})
 	})
@@ -188,7 +276,7 @@ func (r *Renderer) wireframePipelineFor(key perMatPipeKey) *render3d.WireframePi
 		pipe.BeginFrame()
 	}
 	if r.perMat.wirePipes == nil {
-		r.perMat.wirePipes = make(map[perMatPipeKey]*render3d.WireframePipeline)
+		r.perMat.wirePipes = make(map[perMatRendererPipeKey]*render3d.WireframePipeline)
 	}
 	r.perMat.wirePipes[key] = pipe
 	return pipe
@@ -273,17 +361,112 @@ func (r *Renderer) perMatAuxPipelineFor(key perMatAuxPipeKey) *gpu.Pipeline {
 	return pipe
 }
 
-func (r *Renderer) matcapImageTexture(img image.Image) *render3d.GPUTexture {
+func (r *Renderer) retireMatcapTex(tex *render3d.GPUTexture) {
+	if tex == nil {
+		return
+	}
+	r.perMat.retiredTex = append(r.perMat.retiredTex, tex)
+	if !r.perMat.frameStarted && len(r.perMat.retiredTex) > perMatUnframedRetiredWiresCap {
+		old := r.perMat.retiredTex[0]
+		copy(r.perMat.retiredTex, r.perMat.retiredTex[1:])
+		r.perMat.retiredTex[len(r.perMat.retiredTex)-1] = nil
+		r.perMat.retiredTex = r.perMat.retiredTex[:len(r.perMat.retiredTex)-1]
+		if old != nil {
+			_ = old.Close()
+		}
+	}
+}
+
+func (r *Renderer) releasePartMatcapImg(part *Part, immediate bool) {
+	if part == nil {
+		return
+	}
+	b, ok := r.perMat.partMatcapImgs[part]
+	if !ok {
+		return
+	}
+	delete(r.perMat.partMatcapImgs, part)
+	if !b.comparable {
+		if b.ownedTex != nil {
+			if immediate {
+				_ = b.ownedTex.Close()
+			} else {
+				r.retireMatcapTex(b.ownedTex)
+			}
+		}
+		return
+	}
+	if entry := r.perMat.matcapImages[b.key]; entry != nil {
+		entry.refs--
+		if entry.refs <= 0 {
+			delete(r.perMat.matcapImages, b.key)
+			if entry.tex != nil {
+				if immediate {
+					_ = entry.tex.Close()
+				} else {
+					r.retireMatcapTex(entry.tex)
+				}
+			}
+		}
+	}
+}
+
+func (r *Renderer) matcapImageTexture(part *Part, img image.Image) *render3d.GPUTexture {
 	if img == nil || r.dev == nil || r.dev.IsLost() || r.closed {
 		return nil
 	}
-	if tex := r.perMat.matcapImages[img]; tex != nil {
-		if tex.Valid() {
-			return tex
+	if imageIsComparable(img) {
+		var key any = img
+		if prev, ok := r.perMat.partMatcapImgs[part]; ok && prev.comparable && prev.key == key {
+			if entry := r.perMat.matcapImages[key]; entry != nil && entry.tex.Valid() {
+				return entry.tex
+			}
 		}
-		_ = tex.Close()
-		delete(r.perMat.matcapImages, img)
+		r.releasePartMatcapImg(part, false)
+
+		if entry := r.perMat.matcapImages[key]; entry != nil {
+			if entry.tex.Valid() {
+				entry.refs++
+				if r.perMat.partMatcapImgs == nil {
+					r.perMat.partMatcapImgs = make(map[*Part]partMatcapImgBinding)
+				}
+				r.perMat.partMatcapImgs[part] = partMatcapImgBinding{comparable: true, key: key}
+				return entry.tex
+			}
+			r.retireMatcapTex(entry.tex)
+			delete(r.perMat.matcapImages, key)
+		}
+		var (
+			tex *render3d.GPUTexture
+			err error
+		)
+		runInScopeScenemodel(r.cx, func() {
+			tex, err = render3d.UploadTexture(nil, r.dev, img, render3d.TextureUpload{
+				Label:    r.label + ".matcap.image",
+				SRGB:     true,
+				Retained: r.opts.Retained,
+			})
+		})
+		if err != nil || tex == nil {
+			return nil
+		}
+		if r.perMat.matcapImages == nil {
+			r.perMat.matcapImages = make(map[any]*cachedMatcapImage)
+		}
+		if r.perMat.partMatcapImgs == nil {
+			r.perMat.partMatcapImgs = make(map[*Part]partMatcapImgBinding)
+		}
+		r.perMat.matcapImages[key] = &cachedMatcapImage{tex: tex, refs: 1}
+		r.perMat.partMatcapImgs[part] = partMatcapImgBinding{comparable: true, key: key}
+		return tex
 	}
+
+	// Non-comparable image.Image implementation: never use as a map key or with ==.
+	// Upload once per *Part and release when the part is removed or Renderer is closed.
+	if prev, ok := r.perMat.partMatcapImgs[part]; ok && !prev.comparable && prev.ownedTex.Valid() {
+		return prev.ownedTex
+	}
+	r.releasePartMatcapImg(part, false)
 	var (
 		tex *render3d.GPUTexture
 		err error
@@ -298,31 +481,96 @@ func (r *Renderer) matcapImageTexture(img image.Image) *render3d.GPUTexture {
 	if err != nil || tex == nil {
 		return nil
 	}
-	if r.perMat.matcapImages == nil {
-		r.perMat.matcapImages = make(map[image.Image]*render3d.GPUTexture)
+	if r.perMat.partMatcapImgs == nil {
+		r.perMat.partMatcapImgs = make(map[*Part]partMatcapImgBinding)
 	}
-	r.perMat.matcapImages[img] = tex
+	r.perMat.partMatcapImgs[part] = partMatcapImgBinding{comparable: false, ownedTex: tex}
 	return tex
 }
 
-func (r *Renderer) wireframeMeshFor(pr *partRecord) *render3d.GPUWireframeMesh {
+func (r *Renderer) retireWireframeMesh(wf *render3d.GPUWireframeMesh) {
+	if wf == nil {
+		return
+	}
+	r.perMat.retiredWires = append(r.perMat.retiredWires, wf)
+	if !r.perMat.frameStarted && len(r.perMat.retiredWires) > perMatUnframedRetiredWiresCap {
+		old := r.perMat.retiredWires[0]
+		copy(r.perMat.retiredWires, r.perMat.retiredWires[1:])
+		r.perMat.retiredWires[len(r.perMat.retiredWires)-1] = nil
+		r.perMat.retiredWires = r.perMat.retiredWires[:len(r.perMat.retiredWires)-1]
+		if old != nil {
+			_ = old.Close()
+		}
+	}
+}
+
+func (r *Renderer) wireframeMeshFor(pr *partRecord, lodIndex int) *render3d.GPUWireframeMesh {
 	if pr == nil || pr.part == nil || r.dev == nil || r.dev.IsLost() || r.closed {
 		return nil
 	}
+	effectiveLOD := 0
+	srcMesh := pr.part.Mesh
+	var morphMesh *render3d.MorphMesh
+	if lodIndex > 0 && lodIndex < len(pr.part.LODs) {
+		effectiveLOD = lodIndex
+		srcMesh = pr.part.LODs[lodIndex].Mesh
+		morphMesh = pr.part.LODs[lodIndex].morph
+	} else {
+		morphMesh = pr.morph
+	}
+
+	var skinState *partSkinState
+	if pr.lodSrc != nil || effectiveLOD == 0 {
+		skinState = pr.skin
+	} else if effectiveLOD < len(pr.lodSkins) {
+		skinState = pr.lodSkins[effectiveLOD]
+	}
+
 	var clothRev uint64
-	if pr.cloth != nil {
+	if pr.cloth != nil && effectiveLOD == 0 {
 		clothRev = pr.cloth.revision
 	}
-	if cached := r.perMat.wireMeshes[pr.part]; cached != nil {
-		if cached.gpu.Valid() && cached.clothRev == clothRev {
+	var morphGen uint64
+	if morphMesh != nil && pr.drawable != nil && skinState == nil {
+		morphGen = pr.drawable.morphGen
+	}
+
+	key := wireframeMeshKey{part: pr.part, lodIndex: effectiveLOD}
+	if cached := r.perMat.wireMeshes[key]; cached != nil {
+		valid := cached.gpu.Valid() && cached.clothRev == clothRev && cached.morphGen == morphGen
+		if valid && skinState != nil && skinState.valid && len(skinState.pos) == len(srcMesh.Positions) {
+			valid = cached.skinMorphGen == skinState.morphGen && slices.Equal(cached.skinPosed, skinState.posed)
+		}
+		if valid {
 			return cached.gpu
 		}
-		if cached.gpu != nil {
-			r.perMat.retiredWires = append(r.perMat.retiredWires, cached.gpu)
-		}
-		delete(r.perMat.wireMeshes, pr.part)
+		r.retireWireframeMesh(cached.gpu)
+		delete(r.perMat.wireMeshes, key)
 	}
-	wm, err := render3d.BuildWireframeMesh(pr.part.Mesh)
+
+	buildMesh := srcMesh
+	var (
+		skinPosed    []math3d.Mat4
+		skinMorphGen uint64
+	)
+	if skinState != nil && skinState.valid && len(skinState.pos) == len(srcMesh.Positions) {
+		buildMesh.Positions = skinState.pos
+		if len(skinState.nrm) == len(srcMesh.Positions) {
+			buildMesh.Normals = skinState.nrm
+		}
+		skinPosed = slices.Clone(skinState.posed)
+		skinMorphGen = skinState.morphGen
+	} else if morphMesh != nil && pr.drawable != nil && len(pr.drawable.morphWeights) > 0 {
+		pos, nrm := evalMorphMeshCPU(morphMesh, pr.drawable.morphWeights, nil, nil)
+		if len(pos) == len(srcMesh.Positions) {
+			buildMesh.Positions = pos
+			if len(nrm) == len(srcMesh.Positions) {
+				buildMesh.Normals = nrm
+			}
+		}
+	}
+
+	wm, err := render3d.BuildWireframeMesh(buildMesh)
 	if err != nil {
 		return nil
 	}
@@ -337,13 +585,34 @@ func (r *Renderer) wireframeMeshFor(pr *partRecord) *render3d.GPUWireframeMesh {
 		return nil
 	}
 	if r.perMat.wireMeshes == nil {
-		r.perMat.wireMeshes = make(map[*Part]*cachedWireframeMesh)
+		r.perMat.wireMeshes = make(map[wireframeMeshKey]*cachedWireframeMesh)
 	}
-	r.perMat.wireMeshes[pr.part] = &cachedWireframeMesh{
-		gpu:      gpuMesh,
-		clothRev: clothRev,
+	r.perMat.wireMeshes[key] = &cachedWireframeMesh{
+		gpu:          gpuMesh,
+		clothRev:     clothRev,
+		morphGen:     morphGen,
+		skinPosed:    skinPosed,
+		skinMorphGen: skinMorphGen,
 	}
 	return gpuMesh
+}
+
+// releasePerMaterialPart releases cached wireframe meshes and MatcapImage
+// texture references belonging to pr when its handle is removed.
+func (r *Renderer) releasePerMaterialPart(pr *partRecord) {
+	if r == nil || pr == nil || pr.part == nil {
+		return
+	}
+	part := pr.part
+	for key, wf := range r.perMat.wireMeshes {
+		if key.part == part {
+			if wf != nil && wf.gpu != nil {
+				_ = wf.gpu.Close()
+			}
+			delete(r.perMat.wireMeshes, key)
+		}
+	}
+	r.releasePartMatcapImg(part, true)
 }
 
 func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, pr *partRecord, pd *partDraw, rd render3d.ResolvedDraw) {
@@ -351,38 +620,42 @@ func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, p
 		return
 	}
 	m := &pr.part.Material
-	key := r.perMatKeyFor(m, rd)
+	rKey, aKey := r.perMatKeysFor(m, rd)
 
 	if m.Wireframe {
-		wfMesh := r.wireframeMeshFor(pr)
+		// WireframePipeline does not implement LOD cross-fade dither discard; skip the secondary draw.
+		if rd.InvertDither {
+			return
+		}
+		wfMesh := r.wireframeMeshFor(pr, rd.LODIndex)
 		if wfMesh == nil {
 			return
 		}
-		wp := r.wireframePipelineFor(key)
+		wp := r.wireframePipelineFor(rKey)
 		if wp == nil {
 			return
 		}
-		col := m.WireframeColor
-		if col == ([4]float32{}) {
-			if m.BaseColor != (math3d.Vec4{}) {
-				a := min(max(m.BaseColor.W, 0), 1)
-				if a == 0 {
-					a = 1
-				}
-				col = [4]float32{max(m.BaseColor.X, 0), max(m.BaseColor.Y, 0), max(m.BaseColor.Z, 0), a}
-			} else {
-				col = [4]float32{1, 1, 1, 1}
+		var col [4]float32
+		if m.WireframeColor != ([4]float32{}) {
+			col = sanitizePerMatColor(m.WireframeColor, 1)
+		} else if m.BaseColor != (math3d.Vec4{}) {
+			col = sanitizePerMatColor([4]float32{m.BaseColor.X, m.BaseColor.Y, m.BaseColor.Z, m.BaseColor.W}, 1)
+			if col[3] == 0 {
+				col[3] = 1
 			}
+		} else {
+			col = [4]float32{1, 1, 1, 1}
 		}
 		if c, ok := objectColor(pr.drawable.Node); ok {
 			col[0] *= c.X
 			col[1] *= c.Y
 			col[2] *= c.Z
+			col = sanitizePerMatColor(col, col[3])
 		}
-		dw := key.depthWrite
+		dw := aKey.depthWrite
 		wfMat := render3d.WireframeMaterial{
 			Color:       col,
-			LineWidth:   m.WireframeWidth,
+			LineWidth:   sanitizePerMatWireframeWidth(m.WireframeWidth),
 			DoubleSided: m.DoubleSided,
 			DepthWrite:  &dw,
 			NoDepthTest: m.NoDepthTest,
@@ -407,7 +680,11 @@ func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, p
 
 	switch m.Shading {
 	case MaterialShadingMatcap:
-		mp := r.matcapPipelineFor(key)
+		// MatcapPipeline does not implement LOD cross-fade dither discard; skip the secondary draw.
+		if rd.InvertDither {
+			return
+		}
+		mp := r.matcapPipelineFor(rKey)
 		if mp == nil {
 			return
 		}
@@ -415,7 +692,7 @@ func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, p
 		if m.Matcap != nil && m.Matcap.Valid() {
 			matcapTex = m.Matcap
 		} else if m.MatcapImage != nil {
-			matcapTex = r.matcapImageTexture(m.MatcapImage)
+			matcapTex = r.matcapImageTexture(pr.part, m.MatcapImage)
 		}
 		var (
 			normalMap   *render3d.GPUTexture
@@ -429,27 +706,25 @@ func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, p
 				normalSamp = mat.normal.sampler.gpu
 			}
 			normalScale = ns
-			tangentBuf = mesh.tangents
+			if mesh.tangents != nil && mesh.tangents.Valid() {
+				tangentBuf = mesh.tangents
+			}
 		}
 		col := [4]float32{1, 1, 1, 1}
 		if m.BaseColor != (math3d.Vec4{}) {
-			col = [4]float32{
-				max(m.BaseColor.X, 0),
-				max(m.BaseColor.Y, 0),
-				max(m.BaseColor.Z, 0),
-				min(max(m.BaseColor.W, 0), 1),
-			}
+			col = sanitizePerMatColor([4]float32{m.BaseColor.X, m.BaseColor.Y, m.BaseColor.Z, m.BaseColor.W}, 1)
 		}
 		if c, ok := objectColor(pr.drawable.Node); ok {
 			col[0] *= c.X
 			col[1] *= c.Y
 			col[2] *= c.Z
+			col = sanitizePerMatColor(col, col[3])
 		}
 		var uvRot float32
 		if isFinite32(m.UVRotation) {
 			uvRot = m.UVRotation
 		}
-		dw := key.depthWrite
+		dw := aKey.depthWrite
 		mcMat := render3d.MatcapMaterial{
 			Texture:       matcapTex,
 			NormalMap:     normalMap,
@@ -487,7 +762,7 @@ func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, p
 		pipe := r.perMatAuxPipelineFor(perMatAuxPipeKey{
 			shading: auxShading,
 			colored: isColored && mesh.colored != nil,
-			pipe:    key,
+			pipe:    aKey,
 		})
 		if pipe == nil {
 			return
@@ -523,6 +798,13 @@ func (r *Renderer) beginFramePerMaterialShading() {
 		}
 	}
 	r.perMat.retiredWires = r.perMat.retiredWires[:0]
+	for i, tex := range r.perMat.retiredTex {
+		if tex != nil {
+			_ = tex.Close()
+			r.perMat.retiredTex[i] = nil
+		}
+	}
+	r.perMat.retiredTex = r.perMat.retiredTex[:0]
 }
 
 func (r *Renderer) closePerMaterialShading() error {
@@ -545,12 +827,25 @@ func (r *Renderer) closePerMaterialShading() error {
 		}
 		delete(r.perMat.auxPipes, k)
 	}
-	for k, tex := range r.perMat.matcapImages {
-		if tex != nil {
-			err = errors.Join(err, tex.Close())
+	for k, entry := range r.perMat.matcapImages {
+		if entry != nil && entry.tex != nil {
+			err = errors.Join(err, entry.tex.Close())
 		}
 		delete(r.perMat.matcapImages, k)
 	}
+	for k, b := range r.perMat.partMatcapImgs {
+		if !b.comparable && b.ownedTex != nil {
+			err = errors.Join(err, b.ownedTex.Close())
+		}
+		delete(r.perMat.partMatcapImgs, k)
+	}
+	for i, tex := range r.perMat.retiredTex {
+		if tex != nil {
+			err = errors.Join(err, tex.Close())
+			r.perMat.retiredTex[i] = nil
+		}
+	}
+	r.perMat.retiredTex = nil
 	for k, wf := range r.perMat.wireMeshes {
 		if wf != nil && wf.gpu != nil {
 			err = errors.Join(err, wf.gpu.Close())

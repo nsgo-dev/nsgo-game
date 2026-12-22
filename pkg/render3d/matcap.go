@@ -166,6 +166,10 @@ func (m MatcapMaterial) Validate() error {
 	if !finite(m.UVRotation) {
 		return fmt.Errorf("%w: UVRotation = %v must be finite", ErrInvalidMatcap, m.UVRotation)
 	}
+	if !finite(m.UVTransform.Scale[0]) || !finite(m.UVTransform.Scale[1]) ||
+		!finite(m.UVTransform.Offset[0]) || !finite(m.UVTransform.Offset[1]) {
+		return fmt.Errorf("%w: UVTransform must be finite", ErrInvalidMatcap)
+	}
 	if m.Texture != nil && !m.Texture.Valid() {
 		return fmt.Errorf("%w: Texture is not valid", ErrInvalidMatcap)
 	}
@@ -347,7 +351,7 @@ fn matcap_transform_uv(uv: vec2<f32>, xform: vec4<f32>, rot: f32) -> vec2<f32> {
 	if (abs(rot) > 1e-7) {
 		let c = cos(rot);
 		let s = sin(rot);
-		p = vec2<f32>(p.x * c - p.y * s, p.x * s + p.y * c);
+		p = vec2<f32>(p.x * c + p.y * s, -p.x * s + p.y * c);
 	}
 	return p + xform.zw;
 }
@@ -557,6 +561,89 @@ fn fs_linear(in: MatcapVertexOut, @builtin(front_facing) front_facing: bool) -> 
 }
 `
 
+const matcapColoredBaseWGSL = matcapCommonWGSL + `
+struct MatcapVertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) color: vec4<f32>,
+}
+
+struct MatcapVertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) world_pos: vec3<f32>,
+	@location(1) world_normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) color: vec4<f32>,
+}
+
+@vertex
+fn vs_main(in: MatcapVertexIn) -> MatcapVertexOut {
+	var out: MatcapVertexOut;
+	let world = matcap_draw.model * vec4<f32>(in.pos, 1.0);
+	out.clip = camera.view_proj * world;
+	out.world_pos = world.xyz;
+	out.world_normal = (matcap_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
+	out.uv = matcap_transform_uv(in.uv, matcap_draw.uv_transform, matcap_draw.extra.x);
+	out.color = in.color;
+	return out;
+}
+
+fn matcap_shade(in: MatcapVertexOut, front_facing: bool) -> vec4<f32> {
+	let normal_texel = textureSample(matcap_norm_tex, matcap_norm_samp, in.uv);
+	var n = matcap_safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+	if (matcap_draw.extra.z > 0.5 && abs(matcap_draw.params.z) > 1e-7) {
+		var t_ref = vec3<f32>(1.0, 0.0, 0.0);
+		if (abs(n.x) > 0.99) {
+			t_ref = vec3<f32>(0.0, 0.0, 1.0);
+		}
+		var t = matcap_safe_normalize(t_ref - n * dot(n, t_ref), vec3<f32>(1.0, 0.0, 0.0));
+		var b = matcap_safe_normalize(cross(n, t), vec3<f32>(0.0, 1.0, 0.0));
+		if (matcap_draw.params.w > 0.5 && !front_facing) {
+			n = -n;
+			t = -t;
+			b = -b;
+		}
+		let tn = vec3<f32>((normal_texel.xy * 2.0 - 1.0) * matcap_draw.params.z, normal_texel.z * 2.0 - 1.0);
+		n = matcap_safe_normalize(t * tn.x + b * tn.y + n * tn.z, n);
+	} else if (matcap_draw.params.w > 0.5 && !front_facing) {
+		n = -n;
+	}
+
+	let n_view = matcap_safe_normalize((camera.view * vec4<f32>(n, 0.0)).xyz, vec3<f32>(0.0, 0.0, 1.0));
+	var view_dir = vec3<f32>(0.0, 0.0, 1.0);
+	if (camera.eye.w > 0.5) {
+		let view_pos = (camera.view * vec4<f32>(in.world_pos, 1.0)).xyz;
+		view_dir = matcap_safe_normalize(-view_pos, vec3<f32>(0.0, 0.0, 1.0));
+	}
+	let uv = matcap_eval_uv(view_dir, n_view);
+	let texel = textureSample(matcap_tex, matcap_samp, uv);
+	let base = texel * matcap_draw.color * in.color;
+
+	var out_alpha = 1.0;
+	if (matcap_draw.params.y > 0.5 && matcap_draw.params.y < 1.5) {
+		if (base.a < matcap_draw.params.x) {
+			discard;
+		}
+		out_alpha = 1.0;
+	} else if (matcap_draw.params.y >= 1.5) {
+		out_alpha = clamp(base.a, 0.0, 1.0);
+	}
+	return vec4<f32>(base.rgb, out_alpha);
+}
+
+@fragment
+fn fs_main(in: MatcapVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+	let c = matcap_shade(in, front_facing);
+	return vec4<f32>(matcap_linear_to_srgb(c.rgb), c.a);
+}
+
+@fragment
+fn fs_linear(in: MatcapVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+	return matcap_shade(in, front_facing);
+}
+`
+
 const matcapColoredTangentWGSL = matcapCommonWGSL + `
 struct MatcapVertexIn {
 	@location(0) pos: vec3<f32>,
@@ -572,6 +659,7 @@ struct MatcapVertexOut {
 	@location(1) world_normal: vec3<f32>,
 	@location(2) uv: vec2<f32>,
 	@location(3) world_tangent: vec4<f32>,
+	@location(4) color: vec4<f32>,
 }
 
 @vertex
@@ -586,6 +674,7 @@ fn vs_main(in: MatcapVertexIn) -> MatcapVertexOut {
 	let v_sign = select(1.0, -1.0, matcap_draw.uv_transform.y < 0.0);
 	let det_sign = matcap_draw.extra.y;
 	out.world_tangent = vec4<f32>((matcap_draw.model * vec4<f32>(in.tangent.xyz * u_sign, 0.0)).xyz, in.tangent.w * u_sign * v_sign * det_sign);
+	out.color = in.color;
 	return out;
 }
 
@@ -619,7 +708,7 @@ fn matcap_shade(in: MatcapVertexOut, front_facing: bool) -> vec4<f32> {
 	}
 	let uv = matcap_eval_uv(view_dir, n_view);
 	let texel = textureSample(matcap_tex, matcap_samp, uv);
-	let base = texel * matcap_draw.color;
+	let base = texel * matcap_draw.color * in.color;
 
 	var out_alpha = 1.0;
 	if (matcap_draw.params.y > 0.5 && matcap_draw.params.y < 1.5) {
@@ -664,15 +753,15 @@ type MatcapPipelineOptions struct {
 	AlphaMode AlphaMode
 	// BlendState optionally overrides the color blend state when AlphaMode is AlphaBlend.
 	BlendState *gpu.BlendState
-	// DoubleSided disables backface culling by default.
+	// DoubleSided forces double-sided rendering across all draws on this pipeline (OR'd with MatcapMaterial.DoubleSided).
 	DoubleSided bool
 	// CullFront culls front faces instead of back faces.
 	CullFront bool
-	// Mirrored flips front-face winding to clockwise (gpu.FrontCW).
+	// Mirrored flips baseline front-face winding parity (XOR'd with negative-determinant model matrices).
 	Mirrored bool
-	// DepthWrite optionally overrides depth writes when DepthFormat is non-zero.
+	// DepthWrite optionally sets the default depth-write behavior when MatcapMaterial.DepthWrite is nil.
 	DepthWrite *bool
-	// NoDepthTest disables depth testing (gpu.CompareAlways).
+	// NoDepthTest forces depth testing off across all draws on this pipeline (OR'd with MatcapMaterial.NoDepthTest).
 	NoDepthTest bool
 	// Retained opts allocated GPU resources and pipelines into automatic device-loss restoration.
 	Retained bool
@@ -709,9 +798,10 @@ type matcapTexBGEntry struct {
 }
 
 type matcapRetired struct {
-	scope *core.Scope
-	buf   *gpu.Buffer
-	group *gpu.BindGroup
+	scope   *core.Scope
+	buf     *gpu.Buffer
+	group   *gpu.BindGroup
+	trackID uint64
 }
 
 // MatcapPipeline renders meshes with view-space spherical MatCap textures and
@@ -741,6 +831,7 @@ type MatcapPipeline struct {
 	texLayout  *gpu.BindGroupLayout
 
 	baseMod           *gpu.ShaderModule
+	coloredBaseMod    *gpu.ShaderModule
 	tangentMod        *gpu.ShaderModule
 	coloredTangentMod *gpu.ShaderModule
 
@@ -1003,8 +1094,8 @@ func (p *MatcapPipeline) initRing() error {
 		disposeScope(sc)
 		return err
 	}
-	runInScope(p.baseScope, func() {
-		p.ringTrackID = trackGPUResource(p.baseScope, GPUResource{
+	runInScope(sc, func() {
+		p.ringTrackID = trackGPUResource(sc, GPUResource{
 			Label: p.label + ".ring",
 			Kind:  GPUResourceBuffer,
 			Bytes: total,
@@ -1057,9 +1148,10 @@ func (p *MatcapPipeline) growRing(newCap int) error {
 	nextScope := ownedChildScope(p.baseScope)
 	newBytes := uint64(newCap) * p.ringAlign
 	var (
-		nextBuf *gpu.Buffer
-		nextBG  *gpu.BindGroup
-		err     error
+		nextBuf     *gpu.Buffer
+		nextBG      *gpu.BindGroup
+		nextTrackID uint64
+		err         error
 	)
 	runInScope(nextScope, func() {
 		nextBuf, err = p.dev.CreateBuffer(nextScope, gpu.BufferDesc{
@@ -1078,8 +1170,18 @@ func (p *MatcapPipeline) growRing(newCap int) error {
 				{Binding: 0, Buffer: nextBuf, Size: matcapDrawUniformSize},
 			},
 		})
+		if err != nil {
+			return
+		}
+		nextTrackID = trackGPUResource(nextScope, GPUResource{
+			Label: p.label + ".ring",
+			Kind:  GPUResourceBuffer,
+			Bytes: newBytes,
+			Owner: matcapResourceOwner,
+		})
 	})
 	if err != nil {
+		untrackGPUResource(nextTrackID)
 		if nextBG != nil {
 			_ = nextBG.Close()
 		}
@@ -1089,19 +1191,14 @@ func (p *MatcapPipeline) growRing(newCap int) error {
 		disposeScope(nextScope)
 		return err
 	}
-	p.retire(matcapRetired{scope: p.ringScope, buf: p.ringBuf, group: p.ringBG})
+	p.retire(matcapRetired{scope: p.ringScope, buf: p.ringBuf, group: p.ringBG, trackID: p.ringTrackID})
 	p.ringScope = nextScope
 	p.ringBuf = nextBuf
 	p.ringBG = nextBG
+	p.ringTrackID = nextTrackID
 	p.ringCap = newCap
 	p.ringCursor = 0
 	p.pinnedSlot = -1
-	updateGPUResource(p.ringTrackID, GPUResource{
-		Label: p.label + ".ring",
-		Kind:  GPUResourceBuffer,
-		Bytes: newBytes,
-		Owner: matcapResourceOwner,
-	})
 	return nil
 }
 
@@ -1112,6 +1209,7 @@ func (p *MatcapPipeline) retire(item matcapRetired) {
 		copy(p.retired, p.retired[1:])
 		p.retired[len(p.retired)-1] = matcapRetired{}
 		p.retired = p.retired[:len(p.retired)-1]
+		untrackGPUResource(old.trackID)
 		if old.group != nil {
 			_ = old.group.Close()
 		}
@@ -1126,6 +1224,7 @@ func (p *MatcapPipeline) flushRetired() error {
 	var err error
 	for i := range p.retired {
 		item := p.retired[i]
+		untrackGPUResource(item.trackID)
 		if item.group != nil {
 			err = errors.Join(err, item.group.Close())
 		}
@@ -1167,6 +1266,14 @@ func (p *MatcapPipeline) pipelineFor(key matcapPipeKey) (*gpu.Pipeline, error) {
 			}
 		}
 		mod = p.tangentMod
+	case key.colored:
+		if p.coloredBaseMod == nil {
+			p.coloredBaseMod, err = compileCachedWGSL(matcapColoredBaseWGSL)
+			if err != nil {
+				return nil, fmt.Errorf("%w: compile colored matcap shader: %v", ErrInvalidMatcap, err)
+			}
+		}
+		mod = p.coloredBaseMod
 	default:
 		mod = p.baseMod
 	}
@@ -1249,6 +1356,9 @@ func (p *MatcapPipeline) pipelineFor(key matcapPipeKey) (*gpu.Pipeline, error) {
 	for i := range p.pipes {
 		if p.pipes[i].key == key {
 			untrackGPUResource(p.pipes[i].trackID)
+			if p.pipes[i].pipe != nil {
+				_ = p.pipes[i].pipe.Close()
+			}
 			p.pipes[i] = matcapPipeEntry{key: key, pipe: pipe, trackID: trackID}
 			return pipe, nil
 		}
@@ -1437,7 +1547,10 @@ func (p *MatcapPipeline) Valid() bool {
 	if p.cx != nil && p.cx.Disposed() {
 		return false
 	}
-	return p.ringBuf.Valid() && p.ringBG.Valid() && p.fallbackMatcapTex.Valid() && p.fallbackNormalTex.Valid()
+	return p.ringBuf.Valid() && p.ringBG.Valid() &&
+		p.fallbackMatcapTex.Valid() && p.fallbackNormalTex.Valid() &&
+		p.fallbackMatcapSmp.Valid() && p.fallbackNormalSmp.Valid() &&
+		p.drawLayout.Valid() && p.texLayout.Valid()
 }
 
 func (p *MatcapPipeline) resolvePipeKey(model math3d.Mat4, mat MatcapMaterial, hasTangents, colored bool) matcapPipeKey {
@@ -1451,7 +1564,7 @@ func (p *MatcapPipeline) resolvePipeKey(model math3d.Mat4, mat MatcapMaterial, h
 	if mat.DepthWrite != nil {
 		depthWrite = *mat.DepthWrite
 	}
-	mirrored := p.defaultOpts.Mirrored || matcapMat3Det(model) < 0
+	mirrored := p.defaultOpts.Mirrored != (matcapMat3Det(model) < 0)
 	return matcapPipeKey{
 		hasTangents: hasTangents,
 		colored:     colored,
@@ -1486,7 +1599,10 @@ func (p *MatcapPipeline) DrawWithTangents(pass *gpu.RenderPass, mesh *GPUMesh, t
 		return err
 	}
 
-	useTangents := tangentBuf != nil && tangentBuf.Valid() && mat.NormalMap != nil && mat.NormalScale != 0
+	if tangentBuf != nil && !tangentBuf.Valid() {
+		return fmt.Errorf("%w: tangent buffer is not valid", ErrInvalidMatcap)
+	}
+	useTangents := tangentBuf != nil && mat.NormalMap != nil && mat.NormalScale != 0
 	key := p.resolvePipeKey(model, mat, useTangents, false)
 	pipe, err := p.pipelineFor(key)
 	if err != nil {
@@ -1529,7 +1645,10 @@ func (p *MatcapPipeline) DrawColored(pass *gpu.RenderPass, mesh *GPUColoredMesh,
 		return err
 	}
 
-	useTangents := tangentBuf != nil && tangentBuf.Valid() && mat.NormalMap != nil && mat.NormalScale != 0
+	if tangentBuf != nil && !tangentBuf.Valid() {
+		return fmt.Errorf("%w: tangent buffer is not valid", ErrInvalidMatcap)
+	}
+	useTangents := tangentBuf != nil && mat.NormalMap != nil && mat.NormalScale != 0
 	key := p.resolvePipeKey(model, mat, useTangents, true)
 	pipe, err := p.pipelineFor(key)
 	if err != nil {
