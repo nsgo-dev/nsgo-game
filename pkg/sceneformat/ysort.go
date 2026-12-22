@@ -1102,7 +1102,7 @@ func drawSingleDrawable(dr layerDrawable, d *core.Drawing, sceneScope *core.Scop
 	case dr.emitter != nil:
 		drawEmitterWithModulate(dr.emitter, d, cullMask, lightFilter, tintRGB, alpha, modActive)
 	case dr.effect != nil:
-		drawEffectWithMaterialBlend(dr.effect, dr.effectSlot, d, cullMask, lightFilter)
+		drawEffectWithModulate(dr.effect, dr.effectSlot, d, cullMask, lightFilter, tintRGB, alpha, modActive)
 	case dr.skel != nil:
 		drawSkeletonWithModulate(dr.skel, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 	case dr.poly != nil:

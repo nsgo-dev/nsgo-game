@@ -705,3 +705,124 @@ func TestParticlesBareHandlerRuleValidation(t *testing.T) {
 		t.Fatalf("expected error rejecting bogus arg on bare particles start handler, got %v", err)
 	}
 }
+
+func TestParticlesEffectObjectTakesObjectAndLayerModulate(t *testing.T) {
+	effectYAML := `version: 1
+emitters:
+  - config:
+      space: world
+      shape:
+        kind: point
+      rate: 60
+      lifetimeMin: 1s
+      lifetimeMax: 1s
+      speedMin: 200
+      speedMax: 200
+      frameNames:
+        - spark
+      trail:
+        minDistance: 0.1
+        width: 4
+        colorGradient:
+          - t: 0
+            color: "#ff0000ff"
+          - t: 1
+            color: "#0000ffff"
+`
+	fsys := fstest.MapFS{"fx/streak.effect.yaml": &fstest.MapFile{Data: []byte(effectYAML)}}
+	atlases := sceneformat.AtlasMap{"fx": &sprite.Atlas{
+		Image:  core.ImageSource{URI: "asset:fx.png"},
+		Frames: map[string]sprite.Frame{"spark": {Name: "spark", W: 8, H: 8, Width: 8, Height: 8}},
+	}}
+	for _, lit := range []bool{false, true} {
+		name := "unlit"
+		if lit {
+			name = "z_range_lit"
+		}
+		t.Run(name, func(t *testing.T) {
+			objects := []sceneformat.ObjectDoc{{
+				ID:        "streak",
+				X:         100,
+				Y:         50,
+				Alpha:     sceneformat.Float32(0.5),
+				Particles: &sceneformat.ParticlesRef{Effect: "fx/streak.effect.yaml", Atlas: "fx"},
+			}}
+			doc := &sceneformat.SceneDoc{
+				Version:       sceneformat.CurrentVersion,
+				VirtualWidth:  320,
+				VirtualHeight: 180,
+			}
+			if lit {
+				// A light with a Z range routes the layer through the per-Z draw path.
+				doc.AmbientColor = "#ffffff"
+				doc.Lighting2D = &sceneformat.Lighting2DDoc{Mode: sceneformat.Lighting2DMultiply}
+				objects = append(objects, sceneformat.ObjectDoc{ID: "sun", X: 100, Y: 50, Components: map[string]any{
+					"light2d": map[string]any{"version": 2, "kind": "directional", "color": "#ffffff", "energy": 1.0, "castShadows": false, "rangeZMin": -10, "rangeZMax": 10},
+				}})
+			}
+			doc.Layers = []sceneformat.LayerDoc{{Name: "fx", Opacity: sceneformat.Float32(0.5), Objects: objects}}
+			built, err := sceneformat.Build(doc, sceneformat.FSAssets{FS: fsys, Atlases: atlases})
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			if lit && (built.Lights2D == nil || !built.Lights2D.HasZRangeBounds()) {
+				t.Fatal("lit scene has no Z-ranged light")
+			}
+			streak := built.Object("streak")
+			if streak == nil || streak.Effect == nil {
+				t.Fatalf("built streak object has nil Effect: %+v", streak)
+			}
+			if streak.Effect.Tint != 0xffffff80 {
+				t.Fatalf("effect Tint = %#08x, want the object's alpha as 0xffffff80", uint32(streak.Effect.Tint))
+			}
+			for range 10 {
+				built.Update(time.Second / 60)
+			}
+			d := core.NewDrawing(nil)
+			built.Draw(d)
+			verts, gradients := 0, 0
+			var walk func(dr *core.Drawing)
+			walk = func(dr *core.Drawing) {
+				for i := range dr.Ops {
+					op := &dr.Ops[i]
+					switch op.Kind {
+					case core.DrawVertices:
+						for _, v := range dr.MeshVertices(op) {
+							verts++
+							if a := v.Color & 0xff; a > 0x40 {
+								t.Fatalf("particle vertex alpha = %#02x, want at most 0x40 from object alpha times layer opacity", uint32(a))
+							}
+						}
+					case core.DrawFillGradient:
+						gradients++
+						for _, s := range op.Gradient.Stops {
+							if a := s.Color & 0xff; a > 0x40 {
+								t.Fatalf("trail gradient stop alpha = %#02x, want at most 0x40", uint32(a))
+							}
+						}
+					}
+				}
+				for _, img := range dr.Images {
+					if img.Offscreen != nil && img.Offscreen.Drawing != nil {
+						walk(img.Offscreen.Drawing)
+					}
+				}
+			}
+			walk(d)
+			if verts == 0 || gradients == 0 {
+				t.Fatalf("scene drew %d particle vertices and %d trail gradients, want both", verts, gradients)
+			}
+			if streak.Effect.Tint != 0xffffff80 {
+				t.Fatalf("effect Tint after Draw = %#08x, want it restored to 0xffffff80", uint32(streak.Effect.Tint))
+			}
+
+			streak.Doc.Alpha = sceneformat.Float32(1)
+			if !streak.Sync() {
+				t.Fatal("Sync returned false")
+			}
+			if streak.Effect.Tint != 0 {
+				t.Fatalf("effect Tint after Sync to full alpha = %#08x, want 0", uint32(streak.Effect.Tint))
+			}
+		})
+	}
+}
