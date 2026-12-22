@@ -1,0 +1,3 @@
+### Added
+
+- `game/render3d`, `game/render3d/lightbake`, `game/scenemodel`: added native `gpu.RayQuery` (`BLAS`/`TLAS` + WGSL compute) tracing backend with transparent CPU fallback for `Bake`, `BakeLightProbeGrid`, `BakeTetrahedralProbes`, and `RenderCamera`, plus pure-Go 3D Bowyer-Watson Delaunay `TetrahedralProbeVolume` with O(1) cell-seeded walk queries, C0-continuous barycentric L2 SH interpolation and convex-hull exterior projection, wall-backface virtual-offset baking, thin-wall anti-leak sampling, deterministic YAML persistence, and `scenemodel.TetrahedralProbeSet` runtime dynamic-object sampling (#4401).

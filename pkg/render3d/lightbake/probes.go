@@ -54,6 +54,27 @@ func BakeLightProbeGrid(bvh *BVH, scene *Scene, bounds math3d.AABB, counts [3]in
 
 	nx, ny, nz := counts[0], counts[1], counts[2]
 	total := nx * ny * nz
+
+	if dev, wait, lastErr, ok := opts.rayQueryDevice(); ok && bvh != nil && rt.canUseFullRayQueryBake() {
+		if sc, rqErr := buildRayQueryScene(dev, wait, lastErr, rt, false); rqErr == nil {
+			defer sc.Close()
+			positions := make([]math3d.Vec3, total)
+			for idx := range total {
+				iz := idx / (nx * ny)
+				rem := idx % (nx * ny)
+				iy := rem / nx
+				ix := rem % nx
+				positions[idx] = grid.ProbePosition(ix, iy, iz)
+			}
+			shs, err := rt.bakeProbesRayQuery(sc, positions)
+			if err != nil {
+				return nil, err
+			}
+			copy(grid.Probes, shs)
+			return grid, nil
+		}
+	}
+
 	idxCh := make(chan int, total)
 	for i := range total {
 		idxCh <- i
