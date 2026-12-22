@@ -179,3 +179,37 @@ layers:
 		t.Fatalf("RepeatTileRanges = [%d, %d] (rx=%v), want [-1, 1]", minCol, maxCol, rx)
 	}
 }
+
+func TestRepeatTileRangesCoverCentredGraphics(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 3
+name: Centred Graphics
+virtualWidth: 100
+virtualHeight: 50
+layers:
+  - name: hills
+    repeatX: true
+    repeatWidth: 100
+    objects:
+      - id: hill
+        graphics2d:
+          shapes:
+            - kind: rect
+              x: -50
+              y: -10
+              width: 100
+              height: 20
+              fill: {color: "#ffffff"}
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	// View x [-20, 80]: copy 1 spans [50, 150] and fills the view's right edge.
+	minCol, maxCol, _, _, rx, _ := built.Layer("hills").RepeatTileRanges(30, 0, 100, 50, 1, 0)
+	if !rx || minCol != -1 || maxCol != 1 {
+		t.Fatalf("RepeatTileRanges = [%d, %d] (rx=%v), want [-1, 1]", minCol, maxCol, rx)
+	}
+}

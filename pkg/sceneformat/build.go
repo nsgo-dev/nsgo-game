@@ -2778,18 +2778,14 @@ func (b *repeatContentBounds) add(r math2d.Rect) {
 	b.maxY = math.Max(b.maxY, float64(r.Y)+float64(r.H))
 }
 
+// addBatch grows b to hold batch's visible sprites, including outline and filter overflow.
 func (b *repeatContentBounds) addBatch(batch *sprite.Batch) {
-	if batch == nil {
-		return
-	}
-	for _, sp := range batch.Sprites {
-		if sp != nil {
-			b.add(sp.Bounds())
-		}
+	if batch != nil {
+		b.add(batch.ContentBounds())
 	}
 }
 
-// contentBounds returns the repeat cell [0, RepeatWidth] × [0, RepeatHeight] joined with the layer-space bounds of the layer's tilemaps, sprites, tiling sprites, nine-slice panels, polygons and polylines; particles and skeletal rigs are assumed to lie inside the cell.
+// contentBounds returns the repeat cell [0, RepeatWidth] × [0, RepeatHeight] joined with the layer-space bounds of the layer's tilemaps, sprites, tiling sprites, vector graphics, nine-slice panels, polygons and polylines; particles and skeletal rigs are assumed to lie inside the cell.
 func (l *BuiltLayer) contentBounds() repeatContentBounds {
 	b := repeatContentBounds{maxX: float64(max(l.RepeatWidth, 0)), maxY: float64(max(l.RepeatHeight, 0))}
 	b.addBatch(l.Tilemap)
@@ -2801,7 +2797,20 @@ func (l *BuiltLayer) contentBounds() repeatContentBounds {
 	}
 	for _, bo := range l.TilingSprites {
 		if bo != nil && bo.TilingSprite != nil {
-			b.add(bo.TilingSprite.Bounds())
+			r := bo.TilingSprite.Bounds()
+			if bo.tilingSheared {
+				r = bo.World.TransformRect(r)
+			}
+			b.add(r)
+		}
+	}
+	for _, bo := range l.Graphics {
+		if bo != nil && bo.Graphics != nil {
+			r := bo.Graphics.Bounds()
+			if bo.graphicsSheared {
+				r = bo.World.TransformRect(r)
+			}
+			b.add(r)
 		}
 	}
 	for _, bo := range l.NineSlices {
@@ -2828,7 +2837,7 @@ func (l *BuiltLayer) contentBounds() repeatContentBounds {
 
 // RepeatTileRanges computes the column and row ranges of the copies that cover the visible bounds of a camera at (camX, camY) with viewport (vw, vh), zoom and rotation, matching scene.Layer's repeat tiling while guarding non-finite inputs, integer overflow, and extreme repeat counts. Copy (col, row) is the layer shifted by (col*RepeatWidth, row*RepeatHeight).
 //
-// The ranges hold every copy whose content overlaps the view. The content bounds are the repeat cell [0, RepeatWidth) × [0, RepeatHeight) joined with the bounds of the layer's tilemaps, sprites, tiling sprites, nine-slice panels, polygons and polylines, so content placed anywhere, such as a backdrop centred on the origin, tiles without gaps; particles and skeletal rigs are assumed to lie inside the cell. A layer whose content lies inside the cell gets the cells the view touches.
+// The ranges hold every copy whose content overlaps the view. The content bounds are the repeat cell [0, RepeatWidth) × [0, RepeatHeight) joined with the bounds of the layer's tilemaps, sprites, tiling sprites, vector graphics, nine-slice panels, polygons and polylines, so content placed anywhere, such as a backdrop centred on the origin, tiles without gaps; particles and skeletal rigs are assumed to lie inside the cell. A layer whose content lies inside the cell gets the cells the view touches.
 func (l *BuiltLayer) RepeatTileRanges(camX, camY, vw, vh, zoom, rot float32) (minCol, maxCol, minRow, maxRow int, rx, ry bool) {
 	if l == nil {
 		return 0, 0, 0, 0, false, false

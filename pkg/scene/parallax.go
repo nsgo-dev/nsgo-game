@@ -151,7 +151,7 @@ const maxRepeatContentSpan = 128
 
 // RepeatRanges returns the inclusive column and row ranges of the copies a SpaceWorld layer draws to cover view, a rectangle in the layer's content space (after parallax, OffsetX/OffsetY, Rotation and Scale), and whether each axis repeats. Copy (col, row) is the layer's content shifted by (col*RepeatWidth, row*RepeatHeight).
 //
-// The ranges hold every copy whose content overlaps view. The content bounds are the repeat cell [0, RepeatWidth) × [0, RepeatHeight) joined with the bounds of the layer's sprites and tilemaps, so content placed anywhere, such as a backdrop centred on the origin, tiles without gaps; a custom Drawable has no bounds and is assumed to lie inside the cell. A layer whose content lies inside the cell gets the cells view touches, and content much wider than its period adds at most 128 copies on each side.
+// The ranges hold every copy whose content overlaps view. The content bounds are the repeat cell [0, RepeatWidth) × [0, RepeatHeight) joined with the bounds of the layer's visible sprites, tilemaps and canvas or cached groups, so content placed anywhere, such as a backdrop centred on the origin, tiles without gaps; a custom Drawable has no bounds and is assumed to lie inside the cell. A layer whose content lies inside the cell gets the cells view touches, and content much wider than its period adds at most 128 copies on each side.
 func (l *Layer) RepeatRanges(view core.Bounds) (minCol, maxCol, minRow, maxRow int, repeatX, repeatY bool) {
 	if l == nil {
 		return 0, 0, 0, 0, false, false
@@ -201,24 +201,45 @@ func (b *contentBounds) add(x, y, w, h float32) {
 	b.maxY = math.Max(b.maxY, y0+float64(h))
 }
 
-// repeatContentBounds returns the repeat cell [0, RepeatWidth] × [0, RepeatHeight] joined with the content-space bounds of the layer's sprites and tilemaps.
+// repeatContentBounds returns the repeat cell [0, RepeatWidth] × [0, RepeatHeight] joined with the content-space bounds of the layer's sprites, tilemaps and compositing groups.
 func (l *Layer) repeatContentBounds() contentBounds {
 	b := contentBounds{maxX: float64(max(l.RepeatWidth, 0)), maxY: float64(max(l.RepeatHeight, 0))}
-	for _, it := range l.Items {
+	b.addItems(l.Items, 0)
+	return b
+}
+
+// addItems grows b to hold the visible sprites of items' batches, their tilemaps, and the bounds of their visible canvas and cached groups. Drawables and group Draw callbacks have no bounds short of recording them, so they are skipped.
+func (b *contentBounds) addItems(items []Item, depth int) {
+	if depth > maxCompositingNestDepth {
+		return
+	}
+	for _, it := range items {
 		if it.Batch != nil {
-			for _, sp := range it.Batch.Sprites {
-				if sp != nil {
-					r := sp.Bounds()
-					b.add(r.X, r.Y, r.W, r.H)
-				}
-			}
+			r := it.Batch.ContentBounds()
+			b.add(r.X, r.Y, r.W, r.H)
 		}
 		if it.Tilemap != nil {
 			wb := it.Tilemap.WorldBounds()
 			b.add(float32(wb.Origin.X), float32(wb.Origin.Y), float32(wb.Size.Width), float32(wb.Size.Height))
 		}
+		if g := it.CanvasGroup; g != nil && g.Visible {
+			b.addGroup(g.Bounds, g.Padding, g.Items, depth)
+		}
+		if g := it.CachedGroup; g != nil && g.Visible {
+			b.addGroup(g.Bounds, g.Padding, g.Items, depth)
+		}
 	}
-	return b
+}
+
+// addGroup grows b to hold a group's fixed bounds plus padding, or its items when the bounds are unset.
+func (b *contentBounds) addGroup(bounds core.Bounds, padding float32, items []Item, depth int) {
+	switch r, st := classifyBounds(bounds); st {
+	case boundsValid:
+		p := sanitizeCompositingPadding(padding)
+		b.add(r.X-p, r.Y-p, r.W+2*p, r.H+2*p)
+	case boundsUnset:
+		b.addItems(items, depth+1)
+	}
 }
 
 // contentCamera adjusts pcam into the layer's rotated/scaled content space for repeat range and tilemap culling.
