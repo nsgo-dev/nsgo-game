@@ -670,3 +670,538 @@ func TestParticles3DUISmokeMountAndTabs(t *testing.T) {
 		t.Fatal("expected particles3d panel closed after pressing close")
 	}
 }
+
+func TestParticles3DCorruptYAMLPreservesPriorState(t *testing.T) {
+	ed := newTestEditor(t)
+	tmp := t.TempDir()
+	validPath := filepath.Join(tmp, "valid.particles3d.yaml")
+	validCfg := particles.Emitter3DConfig{
+		Shape:        particles.Sphere(0.75),
+		Rate:         42,
+		MaxParticles: 128,
+		LifetimeMin:  300 * time.Millisecond,
+		LifetimeMax:  600 * time.Millisecond,
+		SizeMin:      0.1,
+		SizeMax:      0.2,
+		Seed:         7,
+	}
+	validData, err := particles.MarshalConfig3DYAML(validCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(validPath, validData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenParticles3DFile(validPath); err != nil {
+		t.Fatalf("OpenParticles3DFile valid: %v", err)
+	}
+	if err := ed.SetParticles3DRate(77); err != nil {
+		t.Fatal(err)
+	}
+
+	// Corrupt YAML bytes must fail without clobbering open asset, edits, or path.
+	if err := ed.OpenParticles3DYAML([]byte("version: 1\nrate: [not-a-number")); err == nil {
+		t.Fatal("expected error loading corrupt YAML")
+	}
+	corruptPath := filepath.Join(tmp, "broken.particles3d.yaml")
+	if err := os.WriteFile(corruptPath, []byte("unknownField: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenParticles3DFile(corruptPath); err == nil {
+		t.Fatal("expected error loading corrupt YAML file")
+	}
+
+	if !ed.Particles3DOpen() {
+		t.Fatal("expected prior open emitter to remain open after corrupt load")
+	}
+	if ed.Particles3DPath() != validPath {
+		t.Fatalf("path changed after corrupt load: got %q, want %q", ed.Particles3DPath(), validPath)
+	}
+	if !ed.Particles3DDirty() {
+		t.Fatal("expected prior dirty state preserved after corrupt load")
+	}
+	if got := ed.Particles3D().Rate; got != 77 {
+		t.Fatalf("prior edited rate lost after corrupt load: got %v, want 77", got)
+	}
+}
+
+func TestParticles3DSeekBoundsAndRepeatingBurstSafety(t *testing.T) {
+	ed := newTestEditor(t)
+	if err := ed.NewParticles3D(); err != nil {
+		t.Fatal(err)
+	}
+	ed.PauseParticles3D()
+	if err := ed.SetParticles3DRate(0); err != nil {
+		t.Fatal(err)
+	}
+	// Repeating burst with tiny 1ns interval and infinite cycles (-1).
+	if err := ed.AddParticles3DBurst(particles.Burst{
+		Time:     0,
+		Count:    4,
+		Cycles:   -1,
+		Interval: time.Nanosecond,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Burst positioned near int64 overflow boundary.
+	if err := ed.AddParticles3DBurst(particles.Burst{
+		Time:     time.Duration(math.MaxInt64 - 50),
+		Count:    4,
+		Cycles:   -1,
+		Interval: 100 * time.Millisecond,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Negative seek clamps to 0.
+	ed.SeekParticles3D(-5 * time.Second)
+	if ed.Particles3DElapsed() != 0 {
+		t.Fatalf("negative seek elapsed = %v, want 0", ed.Particles3DElapsed())
+	}
+	if ed.Particles3DPreview().Count() == 0 {
+		t.Fatal("expected t=0 burst to fire on SeekParticles3D(0)")
+	}
+
+	// Seek beyond duration clamps to duration and completes quickly without overflow/hang.
+	ed.SeekParticles3D(10 * time.Hour)
+	if ed.Particles3DElapsed() != ed.Particles3DDuration() {
+		t.Fatalf("over-duration seek elapsed = %v, want %v", ed.Particles3DElapsed(), ed.Particles3DDuration())
+	}
+
+	// Huge dt spike must clamp cleanly without int64 overflow.
+	ed.SetParticles3DLoop(false)
+	ed.SeekParticles3D(0)
+	ed.StepParticles3D(1000 * time.Hour)
+	if ed.Particles3DElapsed() > 300*time.Millisecond {
+		t.Fatalf("huge dt step was not clamped: elapsed = %v", ed.Particles3DElapsed())
+	}
+}
+
+func TestParticles3DBoxConeHandleDragsAndOrbitedCamera(t *testing.T) {
+	ed := newTestEditor(t)
+	if err := ed.NewParticles3D(); err != nil {
+		t.Fatal(err)
+	}
+	ed.PauseParticles3D()
+
+	// Track editor notifications to verify cancel & zero-delta end notify.
+	notifies := 0
+	unsub := ed.Subscribe(func() { notifies++ })
+	defer unsub()
+
+	// Cone with ConeLength == 0 must drag from visual fallback 1.5, not collapse to 0.
+	if err := ed.SetParticles3DShape(particles.Cone(0.5, 0.4)); err != nil {
+		t.Fatal(err)
+	}
+	if ed.Particles3D().Shape.ConeLength() != 0 {
+		t.Fatalf("expected initial ConeLength == 0, got %v", ed.Particles3D().Shape.ConeLength())
+	}
+	if err := ed.BeginParticles3DShapeHandleDrag(editor.Particles3DHandleConeLength, 100, 100, 50); err != nil {
+		t.Fatal(err)
+	}
+	// Drag down by 0.2 world units (screen +Y is downward -> delta = -0.2 from 1.5 => 1.3).
+	if err := ed.UpdateParticles3DShapeHandleDrag(100, 110); err != nil {
+		t.Fatal(err)
+	}
+	if got := ed.Particles3D().Shape.ConeLength(); math.Abs(float64(got-1.3)) > 0.05 {
+		t.Fatalf("ConeLength after downward drag from default 0 = %v, want ~1.3", got)
+	}
+	beforeNotifies := notifies
+	if !ed.CancelParticles3DShapeHandleDrag() {
+		t.Fatal("expected CancelParticles3DShapeHandleDrag to return true")
+	}
+	if notifies <= beforeNotifies {
+		t.Fatal("expected CancelParticles3DShapeHandleDrag to call notify()")
+	}
+	if ed.Particles3D().Shape.ConeLength() != 0 {
+		t.Fatalf("expected ConeLength restored to 0 on cancel, got %v", ed.Particles3D().Shape.ConeLength())
+	}
+
+	// Zero-delta drag end (changed then returned to start) must also notify without pushing undo.
+	histBefore := ed.History.Len()
+	if err := ed.BeginParticles3DShapeHandleDrag(editor.Particles3DHandleRadius, 100, 100, 50); err != nil {
+		t.Fatal(err)
+	}
+	_ = ed.UpdateParticles3DShapeHandleDrag(125, 100)
+	_ = ed.UpdateParticles3DShapeHandleDrag(100, 100)
+	beforeNotifies = notifies
+	if err := ed.EndParticles3DShapeHandleDrag(); err != nil {
+		t.Fatal(err)
+	}
+	if notifies <= beforeNotifies {
+		t.Fatal("expected zero-delta EndParticles3DShapeHandleDrag to call notify()")
+	}
+	if ed.History.Len() != histBefore {
+		t.Fatalf("zero-delta drag should not push undo entry: got %d, want %d", ed.History.Len(), histBefore)
+	}
+
+	// Box X/Y/Z handle drags commit as single undo steps.
+	if err := ed.SetParticles3DShape(particles.Box(1.0, 2.0, 3.0)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		handle   editor.Particles3DHandleKind
+		dx, dy   float32
+		checkDim func(particles.Shape3D) float32
+		orig     float32
+		want     float32
+	}{
+		{editor.Particles3DHandleBoxX, 25, 0, func(s particles.Shape3D) float32 { return s.Width() }, 1.0, 2.0},
+		{editor.Particles3DHandleBoxY, 0, -25, func(s particles.Shape3D) float32 { return s.Height() }, 2.0, 3.0},
+		{editor.Particles3DHandleBoxZ, 25, 0, func(s particles.Shape3D) float32 { return s.Depth() }, 3.0, 4.0},
+	} {
+		if err := ed.BeginParticles3DShapeHandleDrag(tc.handle, 100, 100, 50); err != nil {
+			t.Fatalf("%s begin: %v", tc.handle, err)
+		}
+		// Two incremental updates must coalesce into a single undo entry.
+		if err := ed.UpdateParticles3DShapeHandleDrag(100+tc.dx*0.5, 100+tc.dy*0.5); err != nil {
+			t.Fatalf("%s update 1: %v", tc.handle, err)
+		}
+		if err := ed.UpdateParticles3DShapeHandleDrag(100+tc.dx, 100+tc.dy); err != nil {
+			t.Fatalf("%s update 2: %v", tc.handle, err)
+		}
+		if err := ed.EndParticles3DShapeHandleDrag(); err != nil {
+			t.Fatalf("%s end: %v", tc.handle, err)
+		}
+		if got := tc.checkDim(ed.Particles3D().Shape); math.Abs(float64(got-tc.want)) > 0.05 {
+			t.Fatalf("%s dimension = %v, want %v", tc.handle, got, tc.want)
+		}
+		if !ed.Undo() {
+			t.Fatalf("%s Undo returned false", tc.handle)
+		}
+		if got := tc.checkDim(ed.Particles3D().Shape); math.Abs(float64(got-tc.orig)) > 0.05 {
+			t.Fatalf("%s single Undo restored %v, want %v", tc.handle, got, tc.orig)
+		}
+	}
+
+	// Orbited camera 180 degrees: dragging sphere radius handle outward (left on screen) must increase radius.
+	if err := ed.SetParticles3DShape(particles.Sphere(1.0)); err != nil {
+		t.Fatal(err)
+	}
+	ed.ResetParticles3DCamera()
+	ed.OrbitParticles3DCamera(float32(math.Pi)-0.65, -0.38) // Yaw = Pi, Pitch = 0: looking from -Z toward +Z, +X points LEFT!
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, ed)
+	}, nsgotest.Size(1440, 900), nsgotest.Environment(core.Environment{
+		OS:     core.OSMacOS,
+		Idiom:  core.IdiomDesktop,
+		Dark:   true,
+		Locale: "en-US",
+	}))
+	app.Settle()
+	app.FrameAt(time.Now())
+
+	vp := app.Find("id:particles3d-viewport-canvas")
+	if vp == nil {
+		t.Fatal("particles3d-viewport-canvas not mounted")
+	}
+	b := vp.Bounds()
+	// At Yaw=Pi, Pitch=0, Target=(0,0.8,0), Distance=7.5, FOV=50deg:
+	// Handle at world (+1, 0, 0) projects left of center: sx < W/2, sy > H/2.
+	w, h := float64(b.Size.Width), float64(b.Size.Height)
+	focal := h * 0.5 / math.Tan(50*math.Pi/360)
+	hx := w*0.5 - (1.0/7.5)*focal + 1
+	hy := h*0.5 + (0.8/7.5)*focal + 1
+	app.MouseDownAt("id:particles3d-viewport", core.Point{X: core.Points(hx), Y: core.Points(hy)}, core.MouseButtonLeft)
+	app.HoverAt("id:particles3d-viewport", core.Point{X: core.Points(hx - 30), Y: core.Points(hy)})
+	app.MouseUpAt("id:particles3d-viewport", core.Point{X: core.Points(hx - 30), Y: core.Points(hy)}, core.MouseButtonLeft)
+	app.Settle()
+	if got := ed.Particles3D().Shape.Radius(); got <= 1.1 {
+		t.Fatalf("orbited camera outward handle drag radius = %v, want > 1.1", got)
+	}
+}
+
+func TestParticles3DUndoRedoCallerSlicePointerIsolation(t *testing.T) {
+	ed := newTestEditor(t)
+	if err := ed.NewParticles3D(); err != nil {
+		t.Fatal(err)
+	}
+	ed.PauseParticles3D()
+
+	sdf := &particles.SDFGrid3D{
+		Min:       math3d.Vec3{X: -1, Y: -1, Z: -1},
+		Max:       math3d.Vec3{X: 1, Y: 1, Z: 1},
+		SizeX:     2,
+		SizeY:     2,
+		SizeZ:     2,
+		Distances: []float32{1, 2, 3, 4, 5, 6, 7, 8},
+	}
+	hg := &particles.HeightGrid3D{
+		Origin:      math3d.Vec3{X: -1, Y: -1, Z: -1},
+		CellSize:    1,
+		HeightScale: 1,
+		Cols:        2,
+		Rows:        2,
+		Heights:     []float32{0.5, 0.5, 0.5, 0.5},
+	}
+	vf := &particles.VectorField3D{
+		Min:     math3d.Vec3{X: -1, Y: -1, Z: -1},
+		Max:     math3d.Vec3{X: 1, Y: 1, Z: 1},
+		SizeX:   2,
+		SizeY:   2,
+		SizeZ:   2,
+		Vectors: []math3d.Vec3{{X: 1}, {X: 1}, {X: 1}, {X: 1}, {X: 1}, {X: 1}, {X: 1}, {X: 1}},
+	}
+
+	if err := ed.AddParticles3DCollider(particles.SDFGridCollider3D(sdf, 0.4, 0.1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.AddParticles3DCollider(particles.HeightFieldCollider3D(hg, 0.3, 0.1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.AddParticles3DAttractor(particles.VectorFieldAttractor3D(math3d.Vec3{}, math3d.Vec3{X: 2, Y: 2, Z: 2}, vf, 3)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mutate caller-owned slices after committing to editor history.
+	sdf.Distances[0] = 999
+	hg.Heights[0] = 999
+	vf.Vectors[0].X = 999
+
+	// Undo & Redo all three edits and verify history snapshots were completely isolated.
+	ed.Undo()
+	ed.Undo()
+	ed.Undo()
+	ed.Redo()
+	ed.Redo()
+	ed.Redo()
+
+	cfg := ed.Particles3D()
+	if len(cfg.Colliders) != 2 || cfg.Colliders[0].SDF == nil || cfg.Colliders[0].SDF.Distances[0] != 1 {
+		t.Fatalf("SDF undo/redo snapshot mutated by caller: %+v", cfg.Colliders)
+	}
+	if cfg.Colliders[1].HeightGrid == nil || cfg.Colliders[1].HeightGrid.Heights[0] != 0.5 {
+		t.Fatalf("HeightGrid undo/redo snapshot mutated by caller: %+v", cfg.Colliders[1].HeightGrid)
+	}
+	if len(cfg.Attractors) != 1 || cfg.Attractors[0].VectorField == nil || cfg.Attractors[0].VectorField.Vectors[0].X != 1 {
+		t.Fatalf("VectorField undo/redo snapshot mutated by caller: %+v", cfg.Attractors)
+	}
+}
+
+func TestParticles3DSeedReseedNestedGPUSubEmitterAndSaveRelPath(t *testing.T) {
+	// Deterministic theme-independent defaults: Dark vs Light starter YAML must match byte-for-byte.
+	edDark := newTestEditor(t)
+	_ = edDark.SetAppearance(editor.AppearanceDark)
+	if err := edDark.NewParticles3D(); err != nil {
+		t.Fatal(err)
+	}
+	if err := edDark.SetParticles3DTrailEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	darkYAML, err := edDark.SaveParticles3DYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	edLight := newTestEditor(t)
+	_ = edLight.SetAppearance(editor.AppearanceLight)
+	if err := edLight.NewParticles3D(); err != nil {
+		t.Fatal(err)
+	}
+	if err := edLight.SetParticles3DTrailEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	lightYAML, err := edLight.SaveParticles3DYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(darkYAML, lightYAML) {
+		t.Fatalf("authored 3D particle defaults differed between Dark and Light themes:\nDARK:\n%s\nLIGHT:\n%s", darkYAML, lightYAML)
+	}
+
+	// Changing Seed must immediately re-seed live preview PRNG.
+	edDark.PauseParticles3D()
+	edDark.SeekParticles3D(600 * time.Millisecond)
+	pBefore := edDark.Particles3DPreview().ParticleWorldPos(0)
+	if err := edDark.SetParticles3DSeed(999); err != nil {
+		t.Fatal(err)
+	}
+	pAfterEdit := edDark.Particles3DPreview().ParticleWorldPos(0)
+	if pAfterEdit == pBefore {
+		t.Fatalf("changing Seed did not re-seed live preview: pos stayed %v", pAfterEdit)
+	}
+	edDark.SeekParticles3D(600 * time.Millisecond)
+	if pReseek := edDark.Particles3DPreview().ParticleWorldPos(0); pReseek != pAfterEdit {
+		t.Fatalf("live preview after Seed change %v does not match deterministic re-seek %v", pAfterEdit, pReseek)
+	}
+
+	// Nested GPU sub-emitter must be CPU-capped in preview while preserving GPU MaxParticles in saved YAML.
+	if err := edDark.AddParticles3DSubEmitter(particles.SubEmitterRule3D{
+		Mode:   particles.SubEmitterAtEnd,
+		Amount: 4,
+		Config: particles.Emitter3DConfig{
+			Simulation:           particles.SimulationGPU,
+			MaxParticles:         50000,
+			FallbackMaxParticles: 128,
+			LifetimeMin:          200 * time.Millisecond,
+			LifetimeMax:          400 * time.Millisecond,
+			SizeMin:              0.1,
+			SizeMax:              0.2,
+			Seed:                 3,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if prevSubs := edDark.Particles3DPreview().Config().SubEmitters; len(prevSubs) != 1 || prevSubs[0].Config.MaxParticles != 128 {
+		t.Fatalf("nested GPU sub-emitter preview MaxParticles not capped to FallbackMaxParticles=128: %+v", prevSubs)
+	}
+	saved, err := edDark.SaveParticles3DYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := particles.UnmarshalConfig3DYAML(saved)
+	if err != nil || len(reloaded.SubEmitters) != 1 || reloaded.SubEmitters[0].Config.MaxParticles != 50000 {
+		t.Fatalf("nested GPU sub-emitter MaxParticles lost on YAML save: err=%v cfg=%+v", err, reloaded.SubEmitters)
+	}
+
+	// SaveParticles3DFile outside project root must clear stale relPath.
+	dir := writeEditorProject(t)
+	edProj, err := editor.New(nil, testResolver())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := edProj.OpenProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := edProj.NewParticles3D(); err != nil {
+		t.Fatal(err)
+	}
+	inProj := filepath.Join(dir, "vfx", "in.particles3d.yaml")
+	if err := edProj.SaveParticles3DFile(inProj); err != nil {
+		t.Fatal(err)
+	}
+	outProj := filepath.Join(t.TempDir(), "out.particles3d.yaml")
+	if err := edProj.SaveParticles3DFile(outProj); err != nil {
+		t.Fatal(err)
+	}
+	if edProj.Particles3DPath() != outProj {
+		t.Fatalf("Particles3DPath = %q, want %q", edProj.Particles3DPath(), outProj)
+	}
+	if edProj.Particles3DDirty() {
+		t.Fatal("expected clean state after SaveParticles3DFile outside project")
+	}
+}
+
+func TestParticles3DUIInputDraftResyncThemeAndSingleUndoCurveInsert(t *testing.T) {
+	ed := newTestEditor(t)
+	if err := ed.NewParticles3D(); err != nil {
+		t.Fatal(err)
+	}
+	ed.PauseParticles3D()
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, ed)
+	}, nsgotest.Size(1440, 900), nsgotest.Environment(core.Environment{
+		OS:     core.OSMacOS,
+		Idiom:  core.IdiomDesktop,
+		Dark:   true,
+		Locale: "en-US",
+	}))
+	app.Settle()
+
+	// Edit rate through specInputField, then Undo while still focused: draft must resync!
+	rateNode := app.Find("id:particles3d-rate")
+	if rateNode == nil || rateNode.Text != "32" {
+		t.Fatalf("initial particles3d-rate = %v, want 32", rateNode)
+	}
+	app.Clear("id:particles3d-rate")
+	app.Type("id:particles3d-rate", "88")
+	app.Submit("id:particles3d-rate")
+	app.Settle()
+	if got := ed.Particles3D().Rate; got != 88 {
+		t.Fatalf("rate after submit = %v, want 88", got)
+	}
+	// Type an uncommitted draft and then Undo: local draft must resync to 32!
+	app.Clear("id:particles3d-rate")
+	app.Type("id:particles3d-rate", "777")
+	if !ed.Undo() {
+		t.Fatal("expected Undo to succeed")
+	}
+	app.Settle()
+	if got := app.Find("id:particles3d-rate").Text; got != "32" {
+		t.Fatalf("particles3d-rate after Undo = %q, want 32", got)
+	}
+
+	// Switching open file must resync both inspector fields and quick seed field!
+	otherYAML, err := particles.MarshalConfig3DYAML(particles.Emitter3DConfig{
+		Shape:        particles.Cone(0.4, 0.35),
+		Rate:         15,
+		MaxParticles: 128,
+		LifetimeMin:  500 * time.Millisecond,
+		LifetimeMax:  1 * time.Second,
+		SizeMin:      0.1,
+		SizeMax:      0.2,
+		Seed:         42,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenParticles3DYAML(otherYAML); err != nil {
+		t.Fatal(err)
+	}
+	ed.PauseParticles3D()
+	app.Settle()
+	if got := app.Find("id:particles3d-rate").Text; got != "15" {
+		t.Fatalf("particles3d-rate after file switch = %q, want 15", got)
+	}
+	if got := app.Find("id:particles3d-seed-quick").Text; got != "42" {
+		t.Fatalf("particles3d-seed-quick after file switch = %q, want 42", got)
+	}
+
+	// Switch to Curves tab: verify RotationMax tab exists, click-and-drag insert is ONE undo step, and Undo clamps selectedStop.
+	app.Press("id:particles3d-tab-curves")
+	app.Settle()
+	if !app.Exists("id:particles3d-curve-tab-rotationMax") {
+		t.Fatal("expected particles3d-curve-tab-rotationMax tab to exist")
+	}
+	app.Press("id:particles3d-curve-tab-rotationMax")
+	app.Settle()
+	if ed.Particles3DActiveCurve() != editor.Particles3DCurveRotationMax {
+		t.Fatalf("active curve = %q, want rotationMax", ed.Particles3DActiveCurve())
+	}
+
+	histBefore := ed.History.Len()
+	app.MouseDownAt("id:particles3d-curve-view", core.Point{X: 120, Y: 60}, core.MouseButtonLeft)
+	app.HoverAt("id:particles3d-curve-view", core.Point{X: 160, Y: 45})
+	app.MouseUpAt("id:particles3d-curve-view", core.Point{X: 160, Y: 45}, core.MouseButtonLeft)
+	app.Settle()
+	if ed.History.Len() != histBefore+1 {
+		t.Fatalf("click-and-drag curve stop insert created %d undo entries, want 1", ed.History.Len()-histBefore)
+	}
+	if len(ed.Particles3D().RotationCurveMax) != 1 {
+		t.Fatalf("expected 1 stop in RotationCurveMax after insert-drag, got %d", len(ed.Particles3D().RotationCurveMax))
+	}
+	if !ed.Undo() {
+		t.Fatal("expected Undo of curve insert-drag")
+	}
+	if len(ed.Particles3D().RotationCurveMax) != 0 {
+		t.Fatalf("expected 0 stops in RotationCurveMax after single Undo, got %d", len(ed.Particles3D().RotationCurveMax))
+	}
+	if ed.Particles3DSelectedStop() != -1 {
+		t.Fatalf("expected selectedStop clamped to -1 after Undo removed stop, got %d", ed.Particles3DSelectedStop())
+	}
+
+	// Escape during click-and-drag stop insertion cancels insertion cleanly with zero undo entries.
+	app.MouseDownAt("id:particles3d-curve-view", core.Point{X: 120, Y: 60}, core.MouseButtonLeft)
+	app.HoverAt("id:particles3d-curve-view", core.Point{X: 150, Y: 50})
+	app.Key("escape")
+	app.MouseUpAt("id:particles3d-curve-view", core.Point{X: 150, Y: 50}, core.MouseButtonLeft)
+	app.Settle()
+	if len(ed.Particles3D().RotationCurveMax) != 0 {
+		t.Fatalf("expected Escape to cancel curve stop insertion, got %d stops", len(ed.Particles3D().RotationCurveMax))
+	}
+
+	// Live Dark -> Light theme switch smoke test.
+	app.SetEnvironment(core.Environment{
+		OS:     core.OSMacOS,
+		Idiom:  core.IdiomDesktop,
+		Dark:   false,
+		Locale: "en-US",
+	})
+	_ = ed.SetAppearance(editor.AppearanceLight)
+	app.Settle()
+	if !app.Exists("id:particles3d-panel") {
+		t.Fatal("particles3d-panel disappeared after live Dark->Light theme switch")
+	}
+}

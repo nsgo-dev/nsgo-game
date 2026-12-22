@@ -16,7 +16,6 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 )
 
 // ErrNoParticles3D is returned by 3D Particle VFX editor operations when no 3D emitter is open.
@@ -120,14 +119,16 @@ type particles3DCurveDrag struct {
 }
 
 type particles3DShapeDrag struct {
-	active       bool
-	handle       Particles3DHandleKind
-	beforeRoot   particles.Emitter3DConfig
-	startShape   particles.Shape3D
-	startX       float32
-	startY       float32
-	screenScale  float32
-	changed      bool
+	active      bool
+	handle      Particles3DHandleKind
+	beforeRoot  particles.Emitter3DConfig
+	startShape  particles.Shape3D
+	startX      float32
+	startY      float32
+	axisDX      float32
+	axisDY      float32
+	screenScale float32
+	changed     bool
 }
 
 type particles3DBurstDrag struct {
@@ -182,20 +183,28 @@ type particles3DEditorState struct {
 }
 
 const (
-	defaultParticles3DDuration = 3 * time.Second
-	minParticles3DDuration     = 100 * time.Millisecond
-	maxParticles3DDuration     = 60 * time.Second
-	particles3DSeekStep        = time.Second / 60
-	particles3DMinPitch        = -1.48
-	particles3DMaxPitch        = 1.48
-	particles3DMinDist         = 0.5
-	particles3DMaxDist         = 100.0
-	particles3DMaxArc          = float32(2 * math.Pi)
-	particles3DMaxConeAngle    = float32(math.Pi / 2)
+	defaultParticles3DDuration  = 3 * time.Second
+	minParticles3DDuration      = 100 * time.Millisecond
+	maxParticles3DDuration      = 60 * time.Second
+	particles3DSeekStep         = time.Second / 60
+	minParticles3DBurstInterval = 10 * time.Millisecond
+	maxParticles3DStepDT        = 250 * time.Millisecond
+	maxParticles3DBurstsPerStep = 64
+	particles3DMinPitch         = -1.48
+	particles3DMaxPitch         = 1.48
+	particles3DMinDist          = 0.5
+	particles3DMaxDist          = 100.0
+	particles3DMaxArc           = float32(2 * math.Pi)
+	particles3DMaxConeAngle     = float32(math.Pi / 2)
 )
 
-func (e *Editor) defaultParticles3DConfig() particles.Emitter3DConfig {
-	pal := e.activePalette()
+func defaultParticles3DOpaqueWhite() core.Color {
+	v := uint32(math.MaxUint32)
+	return core.Color(v)
+}
+
+func defaultParticles3DConfig() particles.Emitter3DConfig {
+	base2D := defaultParticleConfig()
 	return particles.Emitter3DConfig{
 		Space:        particles.SpaceWorld,
 		Direction:    math3d.Vec3{Y: 1},
@@ -222,11 +231,8 @@ func (e *Editor) defaultParticles3DConfig() particles.Emitter3DConfig {
 			{T: 0.75, Value: 0.85},
 			{T: 1, Value: 0},
 		},
-		ColorCurve: particles.ColorCurve{
-			{T: 0, Color: pal.Warning.Fg},
-			{T: 1, Color: ui.Alpha(pal.Removed.Fg, 0)},
-		},
-		Seed: 1,
+		ColorCurve: slices.Clone(base2D.ColorCurve),
+		Seed:       1,
 	}
 }
 
@@ -249,14 +255,24 @@ func (e *Editor) Particles3D() *particles.Emitter3DConfig {
 	return &cp
 }
 
-// Particles3DActiveConfig returns a deep copy of the currently targeted Emitter3DConfig (the root or the selected nested sub-emitter), or nil when closed.
-func (e *Editor) Particles3DActiveConfig() *particles.Emitter3DConfig {
+// particles3DActiveTargetReadOnly returns a read-only pointer to the active Emitter3DConfig without deep-cloning.
+// Callers must not mutate the returned config or any slices/pointers reachable from it.
+func (e *Editor) particles3DActiveTargetReadOnly() *particles.Emitter3DConfig {
 	if e == nil || e.particles3D == nil {
 		return nil
 	}
 	target := resolveParticles3DTarget(&e.particles3D.cfg, e.particles3D.subPath)
 	if target == nil {
-		target = &e.particles3D.cfg
+		return &e.particles3D.cfg
+	}
+	return target
+}
+
+// Particles3DActiveConfig returns a deep copy of the currently targeted Emitter3DConfig (the root or the selected nested sub-emitter), or nil when closed.
+func (e *Editor) Particles3DActiveConfig() *particles.Emitter3DConfig {
+	target := e.particles3DActiveTargetReadOnly()
+	if target == nil {
+		return nil
 	}
 	cp := cloneEmitter3DConfig(*target)
 	return &cp
@@ -282,6 +298,7 @@ func (e *Editor) SetParticles3DTargetPath(subPath []int) error {
 	e.particles3D.subPath = slices.Clone(subPath)
 	e.particles3D.selectedStop = -1
 	e.clampParticles3DActiveCurve()
+	e.particles3DConfigRev++
 	e.notify()
 	return nil
 }
@@ -330,6 +347,29 @@ func (e *Editor) clampParticles3DActiveCurve() {
 	}
 }
 
+func (e *Editor) clampParticles3DSelectedStop() {
+	if e == nil || e.particles3D == nil || e.particles3D.selectedStop < 0 {
+		return
+	}
+	target := e.particles3DActiveTargetReadOnly()
+	if target == nil {
+		e.particles3D.selectedStop = -1
+		return
+	}
+	kind := e.particles3D.activeCurve
+	if isParticles3DColorCurve(kind) {
+		ref, err := colorCurve3DRef(target, kind)
+		if err != nil || e.particles3D.selectedStop >= len(*ref) {
+			e.particles3D.selectedStop = -1
+		}
+		return
+	}
+	ref, err := floatCurve3DRef(target, kind)
+	if err != nil || e.particles3D.selectedStop >= len(*ref) {
+		e.particles3D.selectedStop = -1
+	}
+}
+
 // Particles3DPath returns the OS file path of the open *.particles3d.yaml asset, or "".
 func (e *Editor) Particles3DPath() string {
 	if e == nil || e.particles3D == nil {
@@ -360,7 +400,7 @@ func (e *Editor) NewParticles3D() error {
 		return ErrPlaying
 	}
 	e.CancelParticles3DInteractions()
-	cfg := e.defaultParticles3DConfig()
+	cfg := defaultParticles3DConfig()
 	saved, err := particles.MarshalConfig3DYAML(cfg)
 	if err != nil {
 		return err
@@ -415,7 +455,6 @@ func (e *Editor) openParticles3D(data []byte, filePath, relPath string) error {
 	if e.playing {
 		return ErrPlaying
 	}
-	e.CancelParticles3DInteractions()
 	cfg, err := particles.UnmarshalConfig3DYAML(data)
 	if err != nil {
 		if filePath != "" {
@@ -427,6 +466,7 @@ func (e *Editor) openParticles3D(data []byte, filePath, relPath string) error {
 	if err != nil {
 		return err
 	}
+	e.CancelParticles3DInteractions()
 	label := "Open 3D particle VFX"
 	if relPath != "" {
 		label += " " + relPath
@@ -482,10 +522,13 @@ func (e *Editor) SaveParticles3DFile(filePath string) error {
 	e.particles3D.path = filePath
 	if rel, ok := e.projectRel(filePath); ok {
 		e.particles3D.relPath = rel
+	} else {
+		e.particles3D.relPath = ""
 	}
 	e.particles3D.saved = data
 	e.particles3D.dirty = false
 	e.particles3D.dirtyValid = true
+	e.particles3DConfigRev++
 	e.filesRev++
 	e.invalidateProjectIndex()
 	e.s3d.stale = true
@@ -515,6 +558,7 @@ func (e *Editor) SaveParticles3D() error {
 		e.particles3D.saved = data
 		e.particles3D.dirty = false
 		e.particles3D.dirtyValid = true
+		e.particles3DConfigRev++
 		e.Status = "Saved 3D particle VFX"
 		e.notify()
 		return nil
@@ -625,7 +669,7 @@ func (e *Editor) EditParticles3D(label string, edit func(cfg *particles.Emitter3
 		ed:     e,
 		label:  label,
 		before: before,
-		after:  after,
+		after:  cloneEmitter3DConfig(after),
 	})
 	return nil
 }
@@ -689,6 +733,8 @@ func (c *particles3DSwapCmd) Undo() {
 func (c *particles3DSwapCmd) apply(cfg *particles.Emitter3DConfig, filePath, relPath string, saved []byte, bursts []particles.Burst) {
 	e := c.ed
 	e.stopParticles3DPreviewLoop()
+	e.particles3DOpenGen++
+	e.particles3DConfigRev++
 	if cfg == nil {
 		e.particles3D = nil
 		e.Status = c.label
@@ -720,7 +766,7 @@ func (c *particles3DSwapCmd) apply(cfg *particles.Emitter3DConfig, filePath, rel
 	e.Status = c.label
 }
 
-// previewSafeEmitter3DConfig returns a CPU-preview-safe copy of cfg (respecting FallbackMaxParticles and CPU particle cap).
+// previewSafeEmitter3DConfig returns a CPU-preview-safe copy of cfg (respecting FallbackMaxParticles and CPU particle cap recursively across sub-emitters).
 func previewSafeEmitter3DConfig(cfg particles.Emitter3DConfig) particles.Emitter3DConfig {
 	out := cloneEmitter3DConfig(cfg)
 	if out.Simulation == particles.SimulationGPU && out.FallbackMaxParticles > 0 {
@@ -728,6 +774,9 @@ func previewSafeEmitter3DConfig(cfg particles.Emitter3DConfig) particles.Emitter
 	}
 	if out.MaxParticles > particles.MaxParticlesLimit {
 		out.MaxParticles = particles.MaxParticlesLimit
+	}
+	for i := range out.SubEmitters {
+		out.SubEmitters[i].Config = previewSafeEmitter3DConfig(out.SubEmitters[i].Config)
 	}
 	return out
 }
@@ -748,13 +797,20 @@ func (c *particles3DEditCmd) apply(cfg particles.Emitter3DConfig) {
 	if e.particles3D == nil {
 		return
 	}
+	prevSeed := e.particles3D.cfg.Seed
 	e.particles3D.cfg = cloneEmitter3DConfig(cfg)
 	e.particles3D.dirtyValid = false
 	e.particles3D.curveDrag = particles3DCurveDrag{}
 	e.particles3D.shapeDrag = particles3DShapeDrag{}
 	e.clampParticles3DSubPath()
 	e.clampParticles3DActiveCurve()
-	e.syncParticles3DPreviewConfig()
+	e.clampParticles3DSelectedStop()
+	e.particles3DConfigRev++
+	if prevSeed != e.particles3D.cfg.Seed {
+		e.seekParticles3DInternal(e.particles3D.elapsed)
+	} else {
+		e.syncParticles3DPreviewConfig()
+	}
 	e.Status = c.label
 }
 
@@ -811,6 +867,7 @@ func (e *Editor) SetParticles3DDuration(d time.Duration) error {
 		return fmt.Errorf("editor: 3D particle preview duration must be between %v and %v", minParticles3DDuration, maxParticles3DDuration)
 	}
 	e.particles3D.duration = d
+	e.particles3DConfigRev++
 	if e.particles3D.elapsed > d {
 		e.SeekParticles3D(d)
 		return nil
@@ -891,11 +948,19 @@ func (e *Editor) stepParticles3DInternal(dt time.Duration, fromLoop bool) {
 	if st == nil || st.preview == nil || dt <= 0 {
 		return
 	}
+	if dt > maxParticles3DStepDT {
+		dt = maxParticles3DStepDT
+	}
 	if st.loop && st.duration > 0 && st.elapsed >= st.duration {
 		e.resetParticles3DPreviewInternal()
 	}
 	prev := st.elapsed
-	next := prev + dt
+	var next time.Duration
+	if math.MaxInt64-int64(prev) < int64(dt) {
+		next = time.Duration(math.MaxInt64)
+	} else {
+		next = prev + dt
+	}
 	e.fireScheduledBursts3D(prev, next)
 	st.preview.Step(dt)
 	st.elapsed = next
@@ -917,15 +982,41 @@ func (e *Editor) fireScheduledBursts3D(prev, next time.Duration) {
 		st.burstFired = make([]int, len(st.bursts))
 	}
 	for i, b := range st.bursts {
-		if b.Count <= 0 {
+		if b.Count <= 0 || b.Time < 0 {
 			continue
 		}
 		maxCycles := b.Cycles
 		if maxCycles == 0 {
 			maxCycles = 1
 		}
-		for {
-			k := st.burstFired[i]
+		k := st.burstFired[i]
+		if maxCycles > 0 && k >= maxCycles {
+			continue
+		}
+		iv := b.Interval
+		if maxCycles != 1 && iv > 0 && iv < minParticles3DBurstInterval {
+			iv = minParticles3DBurstInterval
+		}
+		// Jump k past prev via integer division instead of stepping one-by-one from 0.
+		if b.Time < prev {
+			if maxCycles == 1 || iv <= 0 {
+				if k == 0 {
+					st.burstFired[i] = 1
+				}
+				continue
+			}
+			diff := int64(prev) - int64(b.Time)
+			minK64 := (diff-1)/int64(iv) + 1
+			if minK64 > int64(math.MaxInt) {
+				continue
+			}
+			if int(minK64) > k {
+				k = int(minK64)
+				st.burstFired[i] = k
+			}
+		}
+		fired := 0
+		for fired < maxParticles3DBurstsPerStep {
 			if maxCycles > 0 && k >= maxCycles {
 				break
 			}
@@ -933,18 +1024,33 @@ func (e *Editor) fireScheduledBursts3D(prev, next time.Duration) {
 			if k == 0 {
 				fireAt = b.Time
 			} else {
-				if b.Interval <= 0 {
+				if iv <= 0 {
 					break
 				}
-				fireAt = b.Time + time.Duration(k)*b.Interval
+				if int64(k) > (math.MaxInt64-int64(b.Time))/int64(iv) {
+					break
+				}
+				fireAt = b.Time + time.Duration(k)*iv
 			}
 			if fireAt > next {
 				break
 			}
 			if fireAt >= prev || (prev == 0 && fireAt == 0) {
 				st.preview.Burst(b.Count)
+				fired++
 			}
-			st.burstFired[i] = k + 1
+			k++
+			st.burstFired[i] = k
+		}
+		if fired >= maxParticles3DBurstsPerStep && iv > 0 && next >= b.Time {
+			pastNext := (int64(next)-int64(b.Time))/int64(iv) + 1
+			if pastNext > int64(k) && pastNext <= int64(math.MaxInt) {
+				if maxCycles > 0 && int(pastNext) > maxCycles {
+					st.burstFired[i] = maxCycles
+				} else {
+					st.burstFired[i] = int(pastNext)
+				}
+			}
 		}
 	}
 }
@@ -966,8 +1072,9 @@ func (e *Editor) seekParticles3DInternal(target time.Duration) {
 	if target < 0 {
 		target = 0
 	}
-	if st.duration > 0 && target > st.duration {
-		target = st.duration
+	maxDur := min(e.Particles3DDuration(), maxParticles3DDuration)
+	if target > maxDur {
+		target = maxDur
 	}
 	e.resetParticles3DPreviewInternal()
 	if target == 0 {
@@ -1100,6 +1207,7 @@ func (e *Editor) BeginParticles3DOrbitDrag(x, y float32) {
 	if e == nil || e.particles3D == nil || !isFiniteFloat32(x) || !isFiniteFloat32(y) {
 		return
 	}
+	e.CancelParticles3DInteractions()
 	e.particles3D.orbitDrag = particles3DOrbitDrag{active: true, lastX: x, lastY: y}
 }
 
@@ -1130,6 +1238,7 @@ func (e *Editor) BeginParticles3DScrubDrag() {
 	if e == nil || e.particles3D == nil {
 		return
 	}
+	e.CancelParticles3DInteractions()
 	wasPlaying := e.particles3D.playing
 	if wasPlaying {
 		e.stopParticles3DPreviewLoop()
@@ -1163,13 +1272,28 @@ func (e *Editor) CancelParticles3DScrubDrag() bool {
 		return false
 	}
 	e.particles3D.scrubDrag = particles3DScrubDrag{}
+	e.notify()
 	return true
 }
 
 // ---- Draggable 3D Emitter Shape Handles ----
 
+func defaultParticles3DHandleScreenAxis(handle Particles3DHandleKind) (float32, float32) {
+	switch handle {
+	case Particles3DHandleConeLength, Particles3DHandleBoxY:
+		return 0, -1
+	default:
+		return 1, 0
+	}
+}
+
 // BeginParticles3DShapeHandleDrag starts dragging a 3D emitter shape gizmo handle with coalesced single-undo commit on release.
 func (e *Editor) BeginParticles3DShapeHandleDrag(handle Particles3DHandleKind, startX, startY, screenScale float32) error {
+	axisDX, axisDY := defaultParticles3DHandleScreenAxis(handle)
+	return e.beginParticles3DShapeHandleDragProjected(handle, startX, startY, axisDX, axisDY, screenScale)
+}
+
+func (e *Editor) beginParticles3DShapeHandleDragProjected(handle Particles3DHandleKind, startX, startY, axisDX, axisDY, screenScale float32) error {
 	if e == nil || e.particles3D == nil {
 		return ErrNoParticles3D
 	}
@@ -1179,9 +1303,17 @@ func (e *Editor) BeginParticles3DShapeHandleDrag(handle Particles3DHandleKind, s
 	if handle == Particles3DHandleNone || !isFiniteFloat32(startX) || !isFiniteFloat32(startY) {
 		return errors.New("editor: invalid shape handle drag parameters")
 	}
+	if !isFiniteFloat32(axisDX) || !isFiniteFloat32(axisDY) || axisDX*axisDX+axisDY*axisDY < 1e-6 {
+		axisDX, axisDY = defaultParticles3DHandleScreenAxis(handle)
+	} else {
+		l := float32(math.Sqrt(float64(axisDX)*float64(axisDX) + float64(axisDY)*float64(axisDY)))
+		axisDX /= l
+		axisDY /= l
+	}
 	if !isFiniteFloat32(screenScale) || screenScale <= 1e-4 {
 		screenScale = 40
 	}
+	e.CancelParticles3DInteractions()
 	target := resolveParticles3DTarget(&e.particles3D.cfg, e.particles3D.subPath)
 	if target == nil {
 		return fmt.Errorf("editor: invalid 3D sub-emitter path %v", e.particles3D.subPath)
@@ -1193,6 +1325,8 @@ func (e *Editor) BeginParticles3DShapeHandleDrag(handle Particles3DHandleKind, s
 		startShape:  target.Shape,
 		startX:      startX,
 		startY:      startY,
+		axisDX:      axisDX,
+		axisDY:      axisDY,
 		screenScale: screenScale,
 	}
 	e.notify()
@@ -1212,8 +1346,7 @@ func (e *Editor) UpdateParticles3DShapeHandleDrag(x, y float32) error {
 	if target == nil {
 		return nil
 	}
-	dx := (x - sd.startX) / sd.screenScale
-	dy := (sd.startY - y) / sd.screenScale
+	delta := ((x-sd.startX)*sd.axisDX + (y-sd.startY)*sd.axisDY) / sd.screenScale
 	round2 := func(v float32) float32 {
 		return float32(math.Round(float64(v)*100) / 100)
 	}
@@ -1221,22 +1354,26 @@ func (e *Editor) UpdateParticles3DShapeHandleDrag(x, y float32) error {
 	var next particles.Shape3D
 	switch sd.handle {
 	case Particles3DHandleRadius:
-		r := max(float32(0), round2(s.Radius()+dx))
+		r := max(float32(0), round2(s.Radius()+delta))
 		next = rebuildShape3DWithParams(s, s.String(), r, s.Angle(), s.ConeLength(), s.Width(), s.Height(), s.Depth())
 	case Particles3DHandleConeAngle:
-		ang := clampFloat32(round2(s.Angle()+dx*0.6), 0, particles3DMaxConeAngle)
+		ang := clampFloat32(round2(s.Angle()+delta*0.6), 0, particles3DMaxConeAngle)
 		next = rebuildShape3DWithParams(s, "cone", s.Radius(), ang, s.ConeLength(), 0, 0, 0)
 	case Particles3DHandleConeLength:
-		l := max(float32(0), round2(s.ConeLength()+dy))
+		baseLen := s.ConeLength()
+		if baseLen <= 0 {
+			baseLen = 1.5
+		}
+		l := max(float32(0), round2(baseLen+delta))
 		next = rebuildShape3DWithParams(s, "cone", s.Radius(), s.Angle(), l, 0, 0, 0)
 	case Particles3DHandleBoxX:
-		w := max(float32(0), round2(s.Width()+dx*2))
+		w := max(float32(0), round2(s.Width()+delta*2))
 		next = rebuildShape3DWithParams(s, "box", 0, 0, 0, w, s.Height(), s.Depth())
 	case Particles3DHandleBoxY:
-		h := max(float32(0), round2(s.Height()+dy*2))
+		h := max(float32(0), round2(s.Height()+delta*2))
 		next = rebuildShape3DWithParams(s, "box", 0, 0, 0, s.Width(), h, s.Depth())
 	case Particles3DHandleBoxZ:
-		d := max(float32(0), round2(s.Depth()+dx*2))
+		d := max(float32(0), round2(s.Depth()+delta*2))
 		next = rebuildShape3DWithParams(s, "box", 0, 0, 0, s.Width(), s.Height(), d)
 	default:
 		return nil
@@ -1245,6 +1382,7 @@ func (e *Editor) UpdateParticles3DShapeHandleDrag(x, y float32) error {
 		target.Shape = next
 		sd.changed = true
 		e.particles3D.dirtyValid = false
+		e.particles3DConfigRev++
 		e.syncParticles3DPreviewConfig()
 		e.notify()
 	}
@@ -1261,6 +1399,7 @@ func (e *Editor) EndParticles3DShapeHandleDrag() error {
 	if !sd.changed {
 		e.particles3D.cfg = sd.beforeRoot
 		e.particles3D.dirtyValid = false
+		e.particles3DConfigRev++
 		e.syncParticles3DPreviewConfig()
 		e.notify()
 		return nil
@@ -1269,6 +1408,9 @@ func (e *Editor) EndParticles3DShapeHandleDrag() error {
 	if reflect.DeepEqual(sd.beforeRoot, after) {
 		e.particles3D.cfg = sd.beforeRoot
 		e.particles3D.dirtyValid = false
+		e.particles3DConfigRev++
+		e.syncParticles3DPreviewConfig()
+		e.notify()
 		return nil
 	}
 	e.particles3D.cfg = sd.beforeRoot
@@ -1276,7 +1418,7 @@ func (e *Editor) EndParticles3DShapeHandleDrag() error {
 		ed:     e,
 		label:  "Resize 3D emitter shape",
 		before: sd.beforeRoot,
-		after:  after,
+		after:  cloneEmitter3DConfig(after),
 	})
 	return nil
 }
@@ -1290,7 +1432,9 @@ func (e *Editor) CancelParticles3DShapeHandleDrag() bool {
 	e.particles3D.shapeDrag = particles3DShapeDrag{}
 	e.particles3D.cfg = before
 	e.particles3D.dirtyValid = false
+	e.particles3DConfigRev++
 	e.syncParticles3DPreviewConfig()
+	e.notify()
 	return true
 }
 
@@ -1820,7 +1964,6 @@ func (e *Editor) RemoveParticles3DAttractor(index int) error {
 
 // SetParticles3DTrailEnabled enables Emitter3DConfig.Trail with defaults or clears it when disabled.
 func (e *Editor) SetParticles3DTrailEnabled(enabled bool) error {
-	pal := e.activePalette()
 	return e.EditParticles3D("Toggle 3D particle trail", func(cfg *particles.Emitter3DConfig) error {
 		if !enabled {
 			cfg.Trail = nil
@@ -1834,7 +1977,7 @@ func (e *Editor) SetParticles3DTrailEnabled(enabled bool) error {
 				MinDistance:    0.05,
 				Width:          0.18,
 				RadialSegments: 6,
-				Color:          pal.TextPrimary,
+				Color:          defaultParticles3DOpaqueWhite(),
 			}
 		}
 		return nil
@@ -1945,6 +2088,7 @@ func (e *Editor) SetParticles3DActiveCurve(kind Particles3DCurveKind) {
 	e.CancelParticles3DCurveDrag()
 	e.particles3D.activeCurve = kind
 	e.particles3D.selectedStop = -1
+	e.particles3DConfigRev++
 	e.notify()
 }
 
@@ -1962,6 +2106,7 @@ func (e *Editor) SelectParticles3DStop(index int) {
 		return
 	}
 	e.particles3D.selectedStop = index
+	e.particles3DConfigRev++
 	e.notify()
 }
 
@@ -2074,6 +2219,7 @@ func (e *Editor) AddParticles3DFloatStop(kind Particles3DCurveKind, t, val float
 	})
 	if err == nil && e.particles3D != nil {
 		e.particles3D.selectedStop = inserted
+		e.particles3DConfigRev++
 		e.notify()
 	}
 	return inserted, err
@@ -2113,6 +2259,7 @@ func (e *Editor) SetParticles3DFloatStop(kind Particles3DCurveKind, index int, t
 	})
 	if err == nil && e.particles3D != nil {
 		e.particles3D.selectedStop = newIdx
+		e.particles3DConfigRev++
 		e.notify()
 	}
 	return newIdx, err
@@ -2136,6 +2283,7 @@ func (e *Editor) RemoveParticles3DFloatStop(kind Particles3DCurveKind, index int
 	})
 	if err == nil && e.particles3D != nil {
 		e.particles3D.selectedStop = -1
+		e.particles3DConfigRev++
 		e.notify()
 	}
 	return err
@@ -2167,6 +2315,7 @@ func (e *Editor) AddParticles3DColorStop(kind Particles3DCurveKind, t float32, c
 	})
 	if err == nil && e.particles3D != nil {
 		e.particles3D.selectedStop = inserted
+		e.particles3DConfigRev++
 		e.notify()
 	}
 	return inserted, err
@@ -2203,6 +2352,7 @@ func (e *Editor) SetParticles3DColorStop(kind Particles3DCurveKind, index int, t
 	})
 	if err == nil && e.particles3D != nil {
 		e.particles3D.selectedStop = newIdx
+		e.particles3DConfigRev++
 		e.notify()
 	}
 	return newIdx, err
@@ -2226,6 +2376,7 @@ func (e *Editor) RemoveParticles3DColorStop(kind Particles3DCurveKind, index int
 	})
 	if err == nil && e.particles3D != nil {
 		e.particles3D.selectedStop = -1
+		e.particles3DConfigRev++
 		e.notify()
 	}
 	return err
@@ -2239,6 +2390,7 @@ func (e *Editor) BeginParticles3DCurveDrag(kind Particles3DCurveKind, index int)
 	if e.playing {
 		return ErrPlaying
 	}
+	e.CancelParticles3DInteractions()
 	target := resolveParticles3DTarget(&e.particles3D.cfg, e.particles3D.subPath)
 	if target == nil {
 		return fmt.Errorf("editor: invalid 3D sub-emitter path %v", e.particles3D.subPath)
@@ -2257,6 +2409,7 @@ func (e *Editor) BeginParticles3DCurveDrag(kind Particles3DCurveKind, index int)
 		minY, maxY = curve3DYBounds(kind, *ref)
 	}
 	e.particles3D.selectedStop = index
+	e.particles3DConfigRev++
 	e.particles3D.curveDrag = particles3DCurveDrag{
 		active:     true,
 		kind:       kind,
@@ -2265,6 +2418,101 @@ func (e *Editor) BeginParticles3DCurveDrag(kind Particles3DCurveKind, index int)
 		minY:       minY,
 		maxY:       maxY,
 	}
+	e.notify()
+	return nil
+}
+
+// beginParticles3DCurveInsertFloatDrag inserts a stop into a float curve and starts dragging it under a single undo snapshot.
+func (e *Editor) beginParticles3DCurveInsertFloatDrag(kind Particles3DCurveKind, t, val, minY, maxY float32) error {
+	if e == nil || e.particles3D == nil {
+		return ErrNoParticles3D
+	}
+	if e.playing {
+		return ErrPlaying
+	}
+	if !isFiniteFloat32(t) || !isFiniteFloat32(val) {
+		return errors.New("editor: 3D curve stop must be finite")
+	}
+	e.CancelParticles3DInteractions()
+	beforeRoot := cloneEmitter3DConfig(e.particles3D.cfg)
+	target := resolveParticles3DTarget(&e.particles3D.cfg, e.particles3D.subPath)
+	if target == nil {
+		return fmt.Errorf("editor: invalid 3D sub-emitter path %v", e.particles3D.subPath)
+	}
+	ref, err := floatCurve3DRef(target, kind)
+	if err != nil {
+		return err
+	}
+	t = clamp01f32(t)
+	if kind == Particles3DCurveAlpha || kind == Particles3DCurveAlphaMax {
+		val = clamp01f32(val)
+	}
+	idx := len(*ref)
+	for i, s := range *ref {
+		if t < s.T {
+			idx = i
+			break
+		}
+	}
+	*ref = slices.Insert(*ref, idx, particles.FloatStop{T: t, Value: val})
+	e.particles3D.selectedStop = idx
+	e.particles3D.dirtyValid = false
+	e.particles3DConfigRev++
+	e.particles3D.curveDrag = particles3DCurveDrag{
+		active:     true,
+		kind:       kind,
+		index:      idx,
+		beforeRoot: beforeRoot,
+		changed:    true,
+		minY:       minY,
+		maxY:       maxY,
+	}
+	e.syncParticles3DPreviewConfig()
+	e.notify()
+	return nil
+}
+
+// beginParticles3DCurveInsertColorDrag inserts a stop into a color curve and starts dragging it under a single undo snapshot.
+func (e *Editor) beginParticles3DCurveInsertColorDrag(kind Particles3DCurveKind, t float32, col core.Color) error {
+	if e == nil || e.particles3D == nil {
+		return ErrNoParticles3D
+	}
+	if e.playing {
+		return ErrPlaying
+	}
+	if !isFiniteFloat32(t) {
+		return errors.New("editor: 3D color stop time must be finite")
+	}
+	e.CancelParticles3DInteractions()
+	beforeRoot := cloneEmitter3DConfig(e.particles3D.cfg)
+	target := resolveParticles3DTarget(&e.particles3D.cfg, e.particles3D.subPath)
+	if target == nil {
+		return fmt.Errorf("editor: invalid 3D sub-emitter path %v", e.particles3D.subPath)
+	}
+	ref, err := colorCurve3DRef(target, kind)
+	if err != nil {
+		return err
+	}
+	t = clamp01f32(t)
+	idx := len(*ref)
+	for i, s := range *ref {
+		if t < s.T {
+			idx = i
+			break
+		}
+	}
+	*ref = slices.Insert(*ref, idx, particles.ColorStop{T: t, Color: col})
+	e.particles3D.selectedStop = idx
+	e.particles3D.dirtyValid = false
+	e.particles3DConfigRev++
+	e.particles3D.curveDrag = particles3DCurveDrag{
+		active:     true,
+		kind:       kind,
+		index:      idx,
+		beforeRoot: beforeRoot,
+		changed:    true,
+	}
+	e.syncParticles3DPreviewConfig()
 	e.notify()
 	return nil
 }
@@ -2303,6 +2551,7 @@ func (e *Editor) UpdateParticles3DCurveDrag(t, val float32) error {
 		d.changed = true
 		e.particles3D.selectedStop = idx
 		e.particles3D.dirtyValid = false
+		e.particles3DConfigRev++
 		e.syncParticles3DPreviewConfig()
 		e.notify()
 		return nil
@@ -2331,6 +2580,7 @@ func (e *Editor) UpdateParticles3DCurveDrag(t, val float32) error {
 	d.changed = true
 	e.particles3D.selectedStop = idx
 	e.particles3D.dirtyValid = false
+	e.particles3DConfigRev++
 	e.syncParticles3DPreviewConfig()
 	e.notify()
 	return nil
@@ -2346,6 +2596,7 @@ func (e *Editor) EndParticles3DCurveDrag() error {
 	if !d.changed {
 		e.particles3D.cfg = d.beforeRoot
 		e.particles3D.dirtyValid = false
+		e.particles3DConfigRev++
 		e.syncParticles3DPreviewConfig()
 		e.notify()
 		return nil
@@ -2354,6 +2605,9 @@ func (e *Editor) EndParticles3DCurveDrag() error {
 	if reflect.DeepEqual(d.beforeRoot, after) {
 		e.particles3D.cfg = d.beforeRoot
 		e.particles3D.dirtyValid = false
+		e.particles3DConfigRev++
+		e.syncParticles3DPreviewConfig()
+		e.notify()
 		return nil
 	}
 	e.particles3D.cfg = d.beforeRoot
@@ -2361,7 +2615,7 @@ func (e *Editor) EndParticles3DCurveDrag() error {
 		ed:     e,
 		label:  "Drag 3D curve stop",
 		before: d.beforeRoot,
-		after:  after,
+		after:  cloneEmitter3DConfig(after),
 	})
 	return nil
 }
@@ -2375,7 +2629,10 @@ func (e *Editor) CancelParticles3DCurveDrag() bool {
 	e.particles3D.curveDrag = particles3DCurveDrag{}
 	e.particles3D.cfg = before
 	e.particles3D.dirtyValid = false
+	e.clampParticles3DSelectedStop()
+	e.particles3DConfigRev++
 	e.syncParticles3DPreviewConfig()
+	e.notify()
 	return true
 }
 
@@ -2406,6 +2663,7 @@ func (e *Editor) SelectParticles3DBurst(index int) {
 		index = -1
 	}
 	e.particles3D.selectedBurst = index
+	e.particles3DConfigRev++
 	e.notify()
 }
 
@@ -2431,6 +2689,7 @@ func (c *particles3DBurstCmd) apply(bursts []particles.Burst) {
 		e.particles3D.selectedBurst = len(bursts) - 1
 	}
 	e.particles3D.burstDrag = particles3DBurstDrag{}
+	e.particles3DConfigRev++
 	e.seekParticles3DInternal(e.particles3D.elapsed)
 	e.Status = c.label
 }
@@ -2442,7 +2701,7 @@ func (e *Editor) editParticles3DBursts(label string, mutate func(bs *[]particles
 	if e.playing {
 		return ErrPlaying
 	}
-	e.CancelParticles3DBurstDrag()
+	e.CancelParticles3DInteractions()
 	before := slices.Clone(e.particles3D.bursts)
 	after := slices.Clone(e.particles3D.bursts)
 	if err := mutate(&after); err != nil {
@@ -2455,7 +2714,7 @@ func (e *Editor) editParticles3DBursts(label string, mutate func(bs *[]particles
 		ed:     e,
 		label:  label,
 		before: before,
-		after:  after,
+		after:  slices.Clone(after),
 	})
 	return nil
 }
@@ -2474,6 +2733,7 @@ func (e *Editor) AddParticles3DBurst(b particles.Burst) error {
 	})
 	if err == nil && e.particles3D != nil {
 		e.particles3D.selectedBurst = len(e.particles3D.bursts) - 1
+		e.particles3DConfigRev++
 		e.notify()
 	}
 	return err
@@ -2518,7 +2778,9 @@ func (e *Editor) BeginParticles3DBurstDrag(index int) error {
 	if index < 0 || index >= len(e.particles3D.bursts) {
 		return fmt.Errorf("editor: 3D burst index %d out of range", index)
 	}
+	e.CancelParticles3DInteractions()
 	e.particles3D.selectedBurst = index
+	e.particles3DConfigRev++
 	e.particles3D.burstDrag = particles3DBurstDrag{
 		active: true,
 		index:  index,
@@ -2546,6 +2808,7 @@ func (e *Editor) UpdateParticles3DBurstDrag(sec float64) error {
 	if e.particles3D.bursts[idx].Time != t {
 		e.particles3D.bursts[idx].Time = t
 		e.particles3D.burstDrag.changed = true
+		e.particles3DConfigRev++
 		e.seekParticles3DInternal(e.particles3D.elapsed)
 		e.notify()
 	}
@@ -2561,6 +2824,7 @@ func (e *Editor) EndParticles3DBurstDrag() error {
 	e.particles3D.burstDrag = particles3DBurstDrag{}
 	if !d.changed {
 		e.particles3D.bursts = d.before
+		e.particles3DConfigRev++
 		e.seekParticles3DInternal(e.particles3D.elapsed)
 		e.notify()
 		return nil
@@ -2568,6 +2832,9 @@ func (e *Editor) EndParticles3DBurstDrag() error {
 	after := slices.Clone(e.particles3D.bursts)
 	if reflect.DeepEqual(d.before, after) {
 		e.particles3D.bursts = d.before
+		e.particles3DConfigRev++
+		e.seekParticles3DInternal(e.particles3D.elapsed)
+		e.notify()
 		return nil
 	}
 	e.particles3D.bursts = d.before
@@ -2588,6 +2855,8 @@ func (e *Editor) CancelParticles3DBurstDrag() bool {
 	before := e.particles3D.burstDrag.before
 	e.particles3D.burstDrag = particles3DBurstDrag{}
 	e.particles3D.bursts = before
+	e.particles3DConfigRev++
 	e.seekParticles3DInternal(e.particles3D.elapsed)
+	e.notify()
 	return true
 }

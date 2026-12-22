@@ -3842,6 +3842,7 @@ strings:
   particles3d.curveOrbit: 轨道角速度
   particles3d.curveRadial: 径向加速
   particles3d.curveRate: 发射率
+  particles3d.curveRotationMax: 最大旋转
   particles3d.curveSizeMax: 最大尺寸
   particles3d.curveStartColor: 初始颜色
   particles3d.curveTangential: 切向加速

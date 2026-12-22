@@ -3842,6 +3842,7 @@ strings:
   particles3d.curveOrbit: Orbit
   particles3d.curveRadial: Radial
   particles3d.curveRate: Rate
+  particles3d.curveRotationMax: Rot Max
   particles3d.curveSizeMax: Size Max
   particles3d.curveStartColor: Start Color
   particles3d.curveTangential: Tangential
