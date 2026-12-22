@@ -345,6 +345,7 @@ func clonePhysicsMaterial(p *PhysicsMaterial) *PhysicsMaterial {
 	out.Restitution = clonePtr(p.Restitution)
 	out.LinearDamping = clonePtr(p.LinearDamping)
 	out.AngularDamping = clonePtr(p.AngularDamping)
+	out.StaticFriction = clonePtr(p.StaticFriction)
 	return &out
 }
 

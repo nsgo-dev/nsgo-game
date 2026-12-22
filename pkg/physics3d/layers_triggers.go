@@ -637,6 +637,53 @@ func (w *World) AllowCollision(a, b *Body) {
 	w.bp.markBodyChanged(w, b)
 }
 
+// IgnoreStaticCollision disables collision between body b and the static TriMeshCollider, HeightfieldCollider or VoxelCollider whose ID is colliderID, such as a door and the static frame mesh it is hinged to. Removing either side forgets the pair.
+func (w *World) IgnoreStaticCollision(b *Body, colliderID int) {
+	if b == nil || colliderID <= 0 {
+		return
+	}
+	if w.ignoredStatic == nil {
+		w.ignoredStatic = make(map[pairKey]struct{})
+	}
+	w.ignoredStatic[pairKey{a: b.ID, b: colliderID}] = struct{}{}
+	w.allSleepingStable = false
+}
+
+// AllowStaticCollision re-enables collision between body b and the static collider colliderID if IgnoreStaticCollision disabled it.
+func (w *World) AllowStaticCollision(b *Body, colliderID int) {
+	if b == nil || w.ignoredStatic == nil {
+		return
+	}
+	key := pairKey{a: b.ID, b: colliderID}
+	if _, ok := w.ignoredStatic[key]; !ok {
+		return
+	}
+	delete(w.ignoredStatic, key)
+	w.allSleepingStable = false
+	wakeIfDynamic(b)
+}
+
+// IsStaticCollisionIgnored reports whether IgnoreStaticCollision disabled collision between body b and the static collider colliderID.
+func (w *World) IsStaticCollisionIgnored(b *Body, colliderID int) bool {
+	return b != nil && w.isStaticIgnored(b.ID, colliderID)
+}
+
+func (w *World) isStaticIgnored(bodyID, colliderID int) bool {
+	if len(w.ignoredStatic) == 0 {
+		return false
+	}
+	_, ok := w.ignoredStatic[pairKey{a: bodyID, b: colliderID}]
+	return ok
+}
+
+func (w *World) forgetStaticCollider(colliderID int) {
+	for k := range w.ignoredStatic {
+		if k.b == colliderID {
+			delete(w.ignoredStatic, k)
+		}
+	}
+}
+
 func (w *World) isPairIgnored(idA, idB int) bool {
 	if len(w.ignoredPairs) == 0 {
 		return false

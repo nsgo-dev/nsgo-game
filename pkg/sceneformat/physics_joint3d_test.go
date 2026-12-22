@@ -835,7 +835,7 @@ func TestJoint3DValidationErrorsCarryObjectAndField(t *testing.T) {
 		wantSubstr string
 	}{
 		{
-			name: "missing bodyB",
+			name: "missing bodyB on a path joint",
 			yaml: `version: 2
 name: Missing bodyB
 layers:
@@ -848,11 +848,11 @@ layers:
           collider3d: { version: 1, shape: box }
       - id: j
         components:
-          joint3d: { version: 1, kind: hinge, bodyA: a }
+          joint3d: { version: 1, kind: path, bodyA: a, pathPoints: [[0, 0, 0], [1, 0, 0]] }
 `,
 			wantObject: "j",
 			wantField:  "bodyB",
-			wantSubstr: "bodyB is required",
+			wantSubstr: "bodyB is required for a path joint",
 		},
 		{
 			name: "unknown bodyB object",

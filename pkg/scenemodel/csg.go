@@ -135,7 +135,7 @@ func (b *Built) AddCSGCollidersToWorld(w *physics3d.World) []*physics3d.TriMeshC
 
 // RefreshCSGColliders rebakes each Built.CSGColliders entry whose node's world transform (including any moved ancestor) has changed since the entry was baked, so the collider sits at the node's current pose, and returns the IDs it rebaked in sorted order, or nil when nothing moved.
 //
-// A rebaked entry is a new *physics3d.TriMeshCollider in the map; the one it replaces is left untouched, so a world that already holds it keeps colliding where it was. The new collider keeps the old one's Tag, Layer, Mask, Friction and Restitution. Entries a caller removed from the map, or set to nil, stay that way. BuildPhysics, AddCSGCollidersToWorld and the cutscene ragdoll track call it before they read the map.
+// A rebaked entry is a new *physics3d.TriMeshCollider in the map; the one it replaces is left untouched, so a world that already holds it keeps colliding where it was. The new collider keeps the old one's Tag, Layer, Mask, Friction, Restitution, StaticFriction and combine modes. Entries a caller removed from the map, or set to nil, stay that way. BuildPhysics, AddCSGCollidersToWorld and the cutscene ragdoll track call it before they read the map.
 func (b *Built) RefreshCSGColliders() []string {
 	if b == nil {
 		return nil
@@ -157,6 +157,9 @@ func (b *Built) RefreshCSGColliders() []string {
 		tm.Mask = old.Mask
 		tm.Friction = old.Friction
 		tm.Restitution = old.Restitution
+		tm.StaticFriction = old.StaticFriction
+		tm.FrictionCombine = old.FrictionCombine
+		tm.RestitutionCombine = old.RestitutionCombine
 		b.CSGColliders[src.id] = tm
 		src.world = world
 		changed = append(changed, src.id)

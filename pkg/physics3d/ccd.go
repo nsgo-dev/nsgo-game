@@ -474,13 +474,13 @@ func (w *World) sweepFastBody(
 			})
 		case bpKindTriMesh:
 			tm := p.triMesh
-			if (!bIsCompound && !canCollideMasks(b.Layer, b.Mask, tm.Layer, tm.Mask)) || !aabbOverlap(sweptBounds, tm.Bounds) {
+			if (!bIsCompound && !canCollideMasks(b.Layer, b.Mask, tm.Layer, tm.Mask)) || !aabbOverlap(sweptBounds, tm.Bounds) || w.isStaticIgnored(b.ID, tm.ID) {
 				return true
 			}
 			candTMs = append(candTMs, tm)
 		case bpKindHeightfield:
 			hf := p.heightfield
-			if (!bIsCompound && !canCollideMasks(b.Layer, b.Mask, hf.Layer, hf.Mask)) || !aabbOverlap(sweptBounds, hf.Bounds) {
+			if (!bIsCompound && !canCollideMasks(b.Layer, b.Mask, hf.Layer, hf.Mask)) || !aabbOverlap(sweptBounds, hf.Bounds) || w.isStaticIgnored(b.ID, hf.ID) {
 				return true
 			}
 			candHFs = append(candHFs, hf)
@@ -528,7 +528,7 @@ func (w *World) sweepFastBody(
 	}
 
 	for _, vc := range w.voxels {
-		if vc != nil && (bIsCompound || canCollideMasks(b.Layer, b.Mask, vc.Layer, vc.Mask)) {
+		if vc != nil && (bIsCompound || canCollideMasks(b.Layer, b.Mask, vc.Layer, vc.Mask)) && !w.isStaticIgnored(b.ID, vc.ID) {
 			candVoxels = append(candVoxels, vc)
 		}
 	}
@@ -836,28 +836,7 @@ func (w *World) sweepFastBody(
 			break
 		}
 
-		var defFric, defRest float32
-		selfFric, selfRest := b.childSurface(best.childA)
-		switch {
-		case best.body != nil:
-			otherFric, otherRest := best.body.childSurface(best.childB)
-			defFric = sqrt32(selfFric * otherFric)
-			defRest = max(selfRest, otherRest)
-		case best.triMesh != nil:
-			f, r := best.triMesh.triangleSurface(best.subIdx)
-			defFric = sqrt32(selfFric * f)
-			defRest = max(selfRest, r)
-		case best.heightfield != nil:
-			f, r := best.heightfield.cellSurface(best.cellX, best.cellZ)
-			defFric = sqrt32(selfFric * f)
-			defRest = max(selfRest, r)
-		case best.voxel != nil:
-			defFric = sqrt32(selfFric * best.voxel.Friction)
-			defRest = max(selfRest, best.voxel.Restitution)
-		default:
-			defFric = selfFric
-			defRest = selfRest
-		}
+		defFric, _, defRest := ccdHitSurface(b, &best)
 		bodyA, bodyB := b, best.body
 		childA, childB := best.childA, best.childB
 		norm := best.n.neg().vec3().Norm()
@@ -1541,6 +1520,23 @@ func sweepVoxelCCD(
 	}
 }
 
+// ccdHitSurface returns the combined dynamic friction, static friction and restitution between b's child hit.childA and the surface hit struck.
+func ccdHitSurface(b *Body, hit *ccdHit3D) (friction, staticFriction, restitution float32) {
+	self := b.childSurfaceProps(hit.childA)
+	switch {
+	case hit.body != nil:
+		return combineSurfaces(self, hit.body.childSurfaceProps(hit.childB))
+	case hit.triMesh != nil:
+		return combineSurfaces(self, hit.triMesh.triangleSurfaceProps(hit.subIdx))
+	case hit.heightfield != nil:
+		return combineSurfaces(self, hit.heightfield.cellSurfaceProps(hit.cellX, hit.cellZ))
+	case hit.voxel != nil:
+		return combineSurfaces(self, hit.voxel.surface())
+	default:
+		return self.friction, self.staticFriction, self.restitution
+	}
+}
+
 // resolveImpact3D removes b's approach velocity into the surface it struck (transferring momentum to a dynamic target), applying restitution above restitutionVelThreshold and using a multi-point block LCP when a flat face meets a planar surface so flat landings stay flat. It returns the total normal impulse applied (N*s), zero when nothing was applied.
 func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64, overrideRest float32, hasOverrideRest bool) float32 {
 	o := hit.body
@@ -1548,22 +1544,7 @@ func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64, overr
 	if hasOverrideRest {
 		e = overrideRest
 	} else {
-		_, selfRest := b.childSurface(hit.childA)
-		switch {
-		case o != nil:
-			_, otherRest := o.childSurface(hit.childB)
-			e = max(selfRest, otherRest)
-		case hit.triMesh != nil:
-			_, r := hit.triMesh.triangleSurface(hit.subIdx)
-			e = max(selfRest, r)
-		case hit.heightfield != nil:
-			_, r := hit.heightfield.cellSurface(hit.cellX, hit.cellZ)
-			e = max(selfRest, r)
-		case hit.voxel != nil:
-			e = max(selfRest, hit.voxel.Restitution)
-		default:
-			e = selfRest
-		}
+		_, _, e = ccdHitSurface(b, hit)
 	}
 
 	outN := hit.n.neg().vec3().Norm()

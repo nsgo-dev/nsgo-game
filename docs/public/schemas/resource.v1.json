@@ -2549,6 +2549,32 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        },
+        "staticFriction": {
+          "description": "StaticFriction is the friction coefficient that keeps a resting 3D contact from starting to slide; it must be finite and non-negative, and a value below Friction acts as Friction.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "frictionCombine": {
+          "description": "FrictionCombine and RestitutionCombine choose how this surface's coefficients meet another's at a 3D contact: average, min, max or multiply. Left out, friction takes the geometric mean and restitution the larger value; when the two surfaces ask for different modes, max wins over multiply, multiply over min and min over average.",
+          "type": "string",
+          "enum": [
+            "average",
+            "min",
+            "max",
+            "multiply"
+          ]
+        },
+        "restitutionCombine": {
+          "description": "FrictionCombine and RestitutionCombine choose how this surface's coefficients meet another's at a 3D contact: average, min, max or multiply. Left out, friction takes the geometric mean and restitution the larger value; when the two surfaces ask for different modes, max wins over multiply, multiply over min and min over average.",
+          "type": "string",
+          "enum": [
+            "average",
+            "min",
+            "max",
+            "multiply"
+          ]
         }
       },
       "required": [

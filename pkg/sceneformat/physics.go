@@ -249,6 +249,9 @@ func Body3DComponent() ComponentType {
 			{Name: "surfaceAngVx", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Virtual world-space conveyor angular surface velocity about X in radians per second."},
 			{Name: "surfaceAngVy", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Virtual world-space conveyor angular surface velocity about Y in radians per second."},
 			{Name: "surfaceAngVz", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Virtual world-space conveyor angular surface velocity about Z in radians per second."},
+			{Name: "centerOfMass", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "Dynamic body centre of mass [x, y, z] in this object's local space, scaled with the object; omitted or [0, 0, 0] derives it from the colliders."},
+			{Name: "inertia", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "Dynamic body principal moments of inertia [x, y, z] in kg*m^2 about the centre of mass, each > 0; omitted or [0, 0, 0] derives them from the colliders at uniform density."},
+			{Name: "inertiaRotation", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "Rotation [rx, ry, rz] in radians (Rz * Ry * Rx) of the inertia principal axes in this object's local space; a non-zero rotation needs inertia."},
 			{Name: "layer", Kind: FieldString, Default: "", Doc: "Named collision layer declared in game.yaml physics.layers (empty falls back to collider3d.layer or all)."},
 			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this body interacts with (empty falls back to collider3d.mask or all)."},
 			{Name: "material", Kind: FieldString, Default: "", Doc: "Optional project-relative path to a shared .physics.yaml PhysicsMaterial resource."},
@@ -1790,25 +1793,30 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 	}
 	isTrigger := (hasCol && colResolved["isTrigger"].(bool)) || kind == "trigger"
 
-	staticSurface := func() (friction, restitution float32) {
-		friction = float32(bodyResolved["friction"].(float64))
-		restitution = float32(bodyResolved["restitution"].(float64))
-		if physMat != nil {
-			if !hasKey(rawBodyMap, "friction") && physMat.Friction != nil {
-				friction = *physMat.Friction
-			}
-			if !hasKey(rawBodyMap, "restitution") && physMat.Restitution != nil {
-				restitution = *physMat.Restitution
-			}
+	// staticSurface returns the surface of a static trimesh or heightfield collider, and the base of a model collider node's own, from body3d and its physics material, as applyBody3DMaterialFields does for a body.
+	staticSurface := func() (s physics3d.PhysicsMaterial) {
+		s.Friction = float32(bodyResolved["friction"].(float64))
+		s.Restitution = float32(bodyResolved["restitution"].(float64))
+		if physMat == nil {
+			return s
 		}
-		return friction, restitution
+		if !hasKey(rawBodyMap, "friction") && physMat.Friction != nil {
+			s.Friction = *physMat.Friction
+		}
+		if !hasKey(rawBodyMap, "restitution") && physMat.Restitution != nil {
+			s.Restitution = *physMat.Restitution
+		}
+		var b physics3d.Body
+		physMat.ApplyTo3D(&b)
+		s.StaticFriction, s.FrictionCombine, s.RestitutionCombine = b.StaticFriction, b.FrictionCombine, b.RestitutionCombine
+		return s
 	}
 
 	var shape physics3d.Shape
 	fromModel := false
 	if !hasCol && hasBody && bodyResolved["modelColliders"].(bool) {
-		friction, restitution := staticSurface()
-		ms, ok, err := modelBodyShape3D(o, kind, sx, sy, sz, friction, restitution, col.assetCache, col.onHitbox != nil)
+		surface := staticSurface()
+		ms, ok, err := modelBodyShape3D(o, kind, sx, sy, sz, surface, col.assetCache, col.onHitbox != nil)
 		if err != nil {
 			return err
 		}
@@ -1828,7 +1836,7 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 					tm.Tag = o.ID
 					tm.Layer = layerMask
 					tm.Mask = maskBits
-					tm.Friction, tm.Restitution = friction, restitution
+					setTriMeshSurface(tm, surface)
 					tm.SurfaceVel, tm.SurfaceAngularVel = body3DSurfaceVel(bodyResolved)
 					col.triMeshes[o.ID] = col.world.AddTriMesh(tm)
 				}
@@ -1848,7 +1856,7 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 		if kind != "static" || isTrigger {
 			return fmt.Errorf("sceneformat: object %q component %q: %s collider must be static and non-trigger", o.ID, Collider3DComponentName, shapeKind)
 		}
-		friction, restitution := staticSurface()
+		surface := staticSurface()
 		if shapeKind == "trimesh" {
 			tm, err := buildTriMesh3D(o, Collider3DComponentName, colResolved, world, col.assetCache)
 			if err != nil {
@@ -1856,8 +1864,7 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 			}
 			tm.Layer = layerMask
 			tm.Mask = maskBits
-			tm.Friction = friction
-			tm.Restitution = restitution
+			setTriMeshSurface(tm, surface)
 			tm.SurfaceVel, tm.SurfaceAngularVel = body3DSurfaceVel(bodyResolved)
 			stored := col.world.AddTriMesh(tm)
 			col.triMeshes[o.ID] = stored
@@ -1869,8 +1876,8 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 		}
 		hf.Layer = layerMask
 		hf.Mask = maskBits
-		hf.Friction = friction
-		hf.Restitution = restitution
+		hf.Friction, hf.Restitution = surface.Friction, surface.Restitution
+		hf.StaticFriction, hf.FrictionCombine, hf.RestitutionCombine = surface.StaticFriction, surface.FrictionCombine, surface.RestitutionCombine
 		stored := col.world.AddHeightfield(hf)
 		col.heightfields[o.ID] = stored
 		return nil
@@ -1892,6 +1899,7 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 		b.AllowedDOFs = body3DAllowedDOFs(bodyResolved)
 		b.Bullet = bodyResolved["bullet"].(bool)
 		b.SetAllowSleep(bodyResolved["allowSleep"].(bool))
+		applyBody3DMassProperties(&b, bodyResolved, sx, sy, sz)
 	case "kinematic":
 		b = physics3d.Body{
 			Shape:     shape,
@@ -2157,6 +2165,52 @@ func resolveBodyAndColliderLayerMask3D(objID string, colResolved, bodyResolved m
 	return layer, mask, nil
 }
 
+// setTriMeshSurface sets tm's friction, restitution, static friction and combine modes to s's.
+func setTriMeshSurface(tm *physics3d.TriMeshCollider, s physics3d.PhysicsMaterial) {
+	tm.Friction, tm.Restitution = s.Friction, s.Restitution
+	tm.StaticFriction, tm.FrictionCombine, tm.RestitutionCombine = s.StaticFriction, s.FrictionCombine, s.RestitutionCombine
+}
+
+// applyBody3DMassProperties overrides a dynamic body's centre of mass and inertia with the body3d fields the author set; sx, sy and sz scale the centre of mass as they scale the colliders. A field at its [0, 0, 0] default, which the editor's Add Component writes, keeps the value derived from the colliders.
+func applyBody3DMassProperties(b *physics3d.Body, resolved map[string]any, sx, sy, sz float32) {
+	if c := resolved["centerOfMass"].([3]float64); c != ([3]float64{}) {
+		b.SetCenterOfMass(physics3d.Vec3{X: float32(c[0]) * sx, Y: float32(c[1]) * sy, Z: float32(c[2]) * sz})
+	}
+	in := resolved["inertia"].([3]float64)
+	if in == ([3]float64{}) {
+		return
+	}
+	diag := physics3d.Vec3{X: float32(in[0]), Y: float32(in[1]), Z: float32(in[2])}
+	r := resolved["inertiaRotation"].([3]float64)
+	if q := eulerXYZToQuat3D(float32(r[0]), float32(r[1]), float32(r[2])); q != (physics3d.Quat{}) {
+		b.SetInertiaTensor(physics3d.DiagSymMat3(diag).Rotated(q))
+		return
+	}
+	b.SetInertia(diag)
+}
+
+// validateBody3DMassFields checks the body3d centre of mass and inertia fields; it returns the offending field and a message, or "" when they are valid. An all-zero field is the unset default.
+func validateBody3DMassFields(resolved map[string]any) (string, string) {
+	for _, name := range []string{"centerOfMass", "inertia", "inertiaRotation"} {
+		v := resolved[name].([3]float64)
+		if v == ([3]float64{}) {
+			continue
+		}
+		for i, c := range v {
+			if !isFinite64(c) || !isFinite64(float64(float32(c))) {
+				return name, fmt.Sprintf("element %d value %v must be finite", i, c)
+			}
+			if name == "inertia" && c <= 0 {
+				return name, fmt.Sprintf("element %d value %v must be > 0, or set all three to 0 to derive inertia from the colliders", i, c)
+			}
+		}
+	}
+	if resolved["inertiaRotation"].([3]float64) != ([3]float64{}) && resolved["inertia"].([3]float64) == ([3]float64{}) {
+		return "inertiaRotation", "inertiaRotation needs inertia"
+	}
+	return "", ""
+}
+
 func applyBody3DMaterialFields(b *physics3d.Body, resolved, raw map[string]any, hasMat bool) {
 	if !hasMat || hasKey(raw, "friction") {
 		b.Friction = float32(resolved["friction"].(float64))
@@ -2247,6 +2301,11 @@ func resolvePhysicsComponent(objID, compName string, raw any) (map[string]any, e
 				Field:     "group",
 				Msg:       fmt.Sprintf("invalid ragdoll group name %q (must start with an ASCII letter or '_' and contain only letters, digits, '_' or '-')", g),
 			}
+		}
+	}
+	if compName == Body3DComponentName {
+		if field, msg := validateBody3DMassFields(resolved); field != "" {
+			return nil, &ComponentError{Object: objID, Component: compName, Field: field, Msg: msg}
 		}
 	}
 	return resolved, nil
@@ -3524,7 +3583,7 @@ func ExtractPhysicsDebug3DAtWithResolver(o *ObjectDoc, world math3d.Transform, r
 	cache := newPhysics3DAssetCache(resolver)
 	var out []PhysicsDebugShape3D
 	if _, hasCol := o.Components[Collider3DComponentName]; !hasCol && modelColliders {
-		if ms, ok, err := modelBodyShape3D(o, bodyKind, sx, sy, sz, 0, 0, cache, false); err == nil && ok {
+		if ms, ok, err := modelBodyShape3D(o, bodyKind, sx, sy, sz, physics3d.PhysicsMaterial{}, cache, false); err == nil && ok {
 			if len(ms.ConcaveIndices) > 0 {
 				verts := make([]physics3d.Vec3, len(ms.ConcaveVertices))
 				for i, v := range ms.ConcaveVertices {

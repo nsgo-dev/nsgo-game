@@ -350,6 +350,8 @@ func (b *Body) Torque() Vec3 {
 // and TangentVel (additional target relative tangent velocity of BodyA minus
 // BodyB in world space, projected onto the contact plane). Non-finite or
 // out-of-range overrides are sanitized before solving.
+//
+// Friction is the contact's combined dynamic friction. Changing it also replaces the contact's static friction, so the contact slides and holds with the one coefficient the callback chose.
 type PreSolveContact struct {
 	BodyA       *Body
 	BodyB       *Body
@@ -464,6 +466,10 @@ func (w *World) runPreSolve(contacts []solverContact, currentPairs map[contactKe
 		restChanged := rest != c0.restitution
 		for i := start; i < end; i++ {
 			sc := contacts[i]
+			if fric != c0.friction {
+				// A hook that rewrites the friction coefficient sets static friction too, so a resting contact never holds harder than the hook asked.
+				sc.staticFriction = fric
+			}
 			sc.friction = fric
 			sc.restitution = rest
 			sc.tangentVel = tvel

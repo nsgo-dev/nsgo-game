@@ -156,11 +156,14 @@ func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSetti
 	}
 
 	for _, pj := range pendingJoints {
-		j, _, _, err := buildJoint3DFromBodies(out.Bodies, pj.doc, pj.world3D)
+		j, _, _, ignored, err := buildJoint3DFromTargets(jointTargets3D{bodies: out.Bodies, triMeshes: out.TriMeshes, heightfields: out.Heightfields}, pj.doc, pj.world3D)
 		if err != nil {
 			return nil, err
 		}
 		if j != nil {
+			for _, id := range ignored.ids {
+				w3.IgnoreStaticCollision(ignored.body, id)
+			}
 			w3.AddJoint(j)
 			out.Joints[pj.doc.ID] = j
 			out.JointOrder = append(out.JointOrder, pj.doc.ID)
