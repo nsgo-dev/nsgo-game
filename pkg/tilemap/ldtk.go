@@ -64,7 +64,7 @@ type LDtkOptions struct {
 // Entity positions convert LDtk's pivot-relative px to top-left (X, Y) using __pivot (falling back to defs.entities pivotX/pivotY, or (0, 0) when omitted) and store the normalized anchor in Object.PivotX and Object.PivotY.
 // Each tileset's enum tags (enumTags) fill Tileset.TileTags and its custom data (customData) fills Tileset.TileRawData, read per tile with Tilemap.TileTags and Tilemap.TileRawData.
 // For Free and GridVania layouts, the returned Tilemap's Origin is set from the level's (worldX, worldY); LinearHorizontal and LinearVertical levels keep Origin (0, 0), as only LoadLDtkWorld places them contiguously. Neighbours are populated from __neighbours.
-// Layers may have different __gridSize values. The map's cell size is the finest grid among layers that draw tiles (or, in a level with none, the finest IntGrid grid), and its dimensions follow the level's pixel size. A coarser tile layer's tiles go in the bottom-left map cell of their footprint, where the renderer anchors a tile taller than one cell, and each IntGrid cell, shifted by __pxTotalOffsetX and __pxTotalOffsetY, sets the flags of every map cell it overlaps, so a finer collision layer merges its sub-cells into map cells. A grid layer whose grid size is neither a multiple nor a divisor of the map's is a load error.
+// Layers may have different __gridSize values. The map's cell size is the finest grid among layers that draw tiles, counting an IntGrid layer whose definition has an auto-layer tileset (or, in a level with none, the finest IntGrid grid), and its dimensions follow the level's pixel size. A coarser tile layer's tiles go in the bottom-left map cell of their footprint, where the renderer anchors a tile taller than one cell, and each IntGrid cell, shifted by __pxTotalOffsetX and __pxTotalOffsetY (rounded to whole map cells for a layer at least as coarse as the map), sets the flags of every map cell it overlaps, so a finer collision layer merges its sub-cells into map cells. A grid layer whose grid size is neither a multiple nor a divisor of the map's is a load error.
 //
 // Its errors are *loaderr.Error values that give the line and field of the problem and how to fix it; a caller that read data from a file names it with loaderr.WithFile.
 func LoadLDtk(data []byte, levelIdentifier string, resolveImage func(relPath string) core.ImageSource) (*Tilemap, error) {
@@ -456,7 +456,7 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 	}
 
 	// gridSize is the map's cell size: every layer is converted onto it, so a layer with a different __gridSize keeps its pixel extent instead of its cell count.
-	gridSize := ldtkMapGridSize(lvl.LayerInstances, defaultGrid)
+	gridSize := ldtkMapGridSize(lvl.LayerInstances, proj.Defs.Layers, defaultGrid)
 	mapW := lvl.PxWid / gridSize
 	mapH := lvl.PxHei / gridSize
 	if mapW > 0 && mapH > 0 && mapW > math.MaxInt/mapH {
@@ -829,6 +829,11 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 			if valDefs == nil {
 				valDefs = intGridDefsByName[li.Identifier]
 			}
+			// A layer at least as coarse as the map rounds its offset to the nearest map cell, so its cells keep their shape instead of each spreading over two map cells; a finer layer's sub-cells merge by their exact pixels.
+			offX, offY := int64(li.PxTotalOffsetX), int64(li.PxTotalOffsetY)
+			if lg.grid >= gridSize {
+				offX, offY = ldtkNearestMultiple(offX, gridSize), ldtkNearestMultiple(offY, gridSize)
+			}
 			for idx, v := range li.IntGridCSV {
 				if v == 0 {
 					continue
@@ -839,8 +844,8 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 					continue
 				}
 				// The IntGrid cell's pixel rectangle sets every map cell it overlaps: a coarser cell covers several, and finer sub-cells merge into the one they fall in.
-				c0, c1 := ldtkCellSpan(int64(li.PxTotalOffsetX)+int64(idx%lg.w)*int64(lg.grid), lg.grid, gridSize, m.Width)
-				r0, r1 := ldtkCellSpan(int64(li.PxTotalOffsetY)+int64(idx/lg.w)*int64(lg.grid), lg.grid, gridSize, m.Height)
+				c0, c1 := ldtkCellSpan(offX+int64(idx%lg.w)*int64(lg.grid), lg.grid, gridSize, m.Width)
+				r0, r1 := ldtkCellSpan(offY+int64(idx/lg.w)*int64(lg.grid), lg.grid, gridSize, m.Height)
 				for row := r0; row < r1; row++ {
 					for col := c0; col < c1; col++ {
 						m.SetCellFlags(col, row, m.FlagsAt(col, row)|flag)
@@ -1036,7 +1041,31 @@ func ldtkLayerGridSize(li ldtkLayerInstance, defaultGrid int) int {
 }
 
 // ldtkMapGridSize picks a level's map cell size: the finest grid among layers that draw tiles, so each of them lands on whole map cells; else the finest IntGrid grid, so no collision detail is merged away; else defaultGrid.
-func ldtkMapGridSize(layers []ldtkLayerInstance, defaultGrid int) int {
+// Whether a layer draws tiles comes from its definition, not from the tiles this level holds, so every level of a project gets the same cell size and a WorldStream samples them all at one resolution.
+func ldtkMapGridSize(layers []ldtkLayerInstance, defs []ldtkLayerDef, defaultGrid int) int {
+	drawsTiles := func(li ldtkLayerInstance) bool {
+		if li.Type != "IntGrid" {
+			return ldtkLayerAllocatesTiles(li)
+		}
+		// An IntGrid layer draws tiles when its definition has an auto-layer tileset, which LDtk also writes on every instance as __tilesetDefUid. Auto-layer tiles without one only appear in hand-written files; counting them keeps every layer that allocates tiles at least as coarse as the map.
+		if li.TilesetDefUID != nil || len(li.AutoLayerTiles) > 0 {
+			return true
+		}
+		// Match the definition as the layer loop does: by layerDefUid, else by identifier.
+		if li.LayerDefUID != nil {
+			for _, def := range defs {
+				if def.UID == *li.LayerDefUID {
+					return def.AutoTilesetDefUID != nil
+				}
+			}
+		}
+		for _, def := range defs {
+			if def.Identifier == li.Identifier {
+				return def.AutoTilesetDefUID != nil
+			}
+		}
+		return false
+	}
 	finest := func(match func(ldtkLayerInstance) bool) int {
 		grid := 0
 		for _, li := range layers {
@@ -1049,7 +1078,7 @@ func ldtkMapGridSize(layers []ldtkLayerInstance, defaultGrid int) int {
 		}
 		return grid
 	}
-	if g := finest(ldtkLayerAllocatesTiles); g > 0 {
+	if g := finest(drawsTiles); g > 0 {
 		return g
 	}
 	if g := finest(func(li ldtkLayerInstance) bool { return li.Type == "IntGrid" }); g > 0 {
@@ -1082,6 +1111,11 @@ func ldtkCellSpan(start int64, size, g, n int) (lo, hi int) {
 		return 0, 0
 	}
 	return int(max(first, 0)), int(min(last+1, int64(n)))
+}
+
+// ldtkNearestMultiple rounds v to the nearest multiple of g, rounding a tie up.
+func ldtkNearestMultiple(v int64, g int) int64 {
+	return floorDivInt64(v+int64(g)/2, int64(g)) * int64(g)
 }
 
 func floorDivInt64(a, b int64) int64 {
@@ -1549,6 +1583,7 @@ type ldtkLayerDef struct {
 	Identifier          string                  `json:"identifier"`
 	Type                string                  `json:"type"`
 	GridSize            int                     `json:"gridSize"`
+	AutoTilesetDefUID   *int                    `json:"autoTilesetDefUid"`
 	ParallaxFactorX     float64                 `json:"parallaxFactorX"`
 	ParallaxFactorY     float64                 `json:"parallaxFactorY"`
 	ParallaxScaling     *bool                   `json:"parallaxScaling"`

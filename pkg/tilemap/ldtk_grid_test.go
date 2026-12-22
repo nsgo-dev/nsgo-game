@@ -117,6 +117,30 @@ func TestLoadLDtkLayerGridSizes(t *testing.T) {
 		wantLDtkFlags(t, m, map[[2]int]tilemap.TileFlags{{0, 0}: tilemap.TileSolid, {1, 0}: tilemap.TileSolid})
 	})
 
+	t.Run("IntGrid offset off the map grid keeps the layer's shape", func(t *testing.T) {
+		// A 16 px corridor (cells 0 and 2 solid) offset by 8 px rounds to one map cell, so cell 1 stays open.
+		raw := ldtkGridLevel(80, 16,
+			ldtkIntGridLayer(16, 4, 1, 8, 0, map[int]int{0: 1, 2: 1}),
+			`{"__identifier": "Ground", "__type": "Tiles", "__gridSize": 16, "__cWid": 5, "__cHei": 1, "__tilesetDefUid": 1, "gridTiles": []}`,
+		)
+		m, err := tilemap.LoadLDtk(raw, "L", nil)
+		if err != nil {
+			t.Fatalf("LoadLDtk: %v", err)
+		}
+		wantLDtkFlags(t, m, map[[2]int]tilemap.TileFlags{{1, 0}: tilemap.TileSolid, {3, 0}: tilemap.TileSolid})
+
+		// A coarser 32 px cell offset by (8, -8) px rounds to (16, 0) and still covers exactly 2x2 map cells.
+		raw = ldtkGridLevel(80, 32, ldtkIntGridLayer(32, 2, 1, 8, -8, map[int]int{0: 1}), ground)
+		m, err = tilemap.LoadLDtk(raw, "L", nil)
+		if err != nil {
+			t.Fatalf("LoadLDtk: %v", err)
+		}
+		wantLDtkFlags(t, m, map[[2]int]tilemap.TileFlags{
+			{1, 0}: tilemap.TileSolid, {2, 0}: tilemap.TileSolid,
+			{1, 1}: tilemap.TileSolid, {2, 1}: tilemap.TileSolid,
+		})
+	})
+
 	t.Run("coarser tile layer lands on the map grid", func(t *testing.T) {
 		raw := ldtkGridLevel(64, 32,
 			`{"__identifier": "Big", "__type": "Tiles", "__gridSize": 32, "__cWid": 2, "__cHei": 1, "__tilesetDefUid": 2, "gridTiles": [{"px": [32, 0], "src": [32, 0], "f": 0, "t": 1}]}`,
@@ -164,4 +188,32 @@ func TestLoadLDtkLayerGridSizes(t *testing.T) {
 			{3, 1}: tilemap.TileSolid,
 		})
 	})
+}
+
+// TestLoadLDtkMapGridFromLayerDefinition checks that the map grid follows an auto-tiled IntGrid layer's definition, so a level whose rules placed no tiles gets the same cell size as one where they did.
+func TestLoadLDtkMapGridFromLayerDefinition(t *testing.T) {
+	level := func(name, autoTiles string) string {
+		return fmt.Sprintf(`{"identifier": %q, "pxWid": 32, "pxHei": 16, "layerInstances": [
+			{"__identifier": "Collisions", "__type": "IntGrid", "__gridSize": 8, "__cWid": 4, "__cHei": 2, "layerDefUid": 10, "intGridCsv": [0, 0, 0, 0, 0, 0, 0, 1], "autoLayerTiles": [%s]},
+			{"__identifier": "Ground", "__type": "Tiles", "__gridSize": 16, "__cWid": 2, "__cHei": 1, "__tilesetDefUid": 1, "gridTiles": []}
+		]}`, name, autoTiles)
+	}
+	raw := fmt.Appendf(nil, `{
+	"defaultGridSize": 16,
+	"defs": {
+		"tilesets": [{"uid": 1, "identifier": "Small", "relPath": "small.png", "pxWid": 64, "pxHei": 64, "tileGridSize": 16, "__cWid": 4, "__cHei": 4}],
+		"layers": [{"uid": 10, "identifier": "Collisions", "type": "IntGrid", "gridSize": 8, "autoTilesetDefUid": 1, "intGridValues": [{"value": 1, "identifier": "wall"}]}]
+	},
+	"levels": [%s, %s]
+}`, level("Ruled", `{"px": [0, 0], "src": [0, 0], "f": 0, "t": 0}`), level("Open", ""))
+	for _, name := range []string{"Ruled", "Open"} {
+		m, err := tilemap.LoadLDtk(raw, name, nil)
+		if err != nil {
+			t.Fatalf("LoadLDtk(%s): %v", name, err)
+		}
+		if m.Width != 4 || m.Height != 2 || m.TileWidth != 8 || m.TileHeight != 8 {
+			t.Fatalf("%s: map = %dx%d cells of %vx%v, want 4x2 cells of 8x8", name, m.Width, m.Height, m.TileWidth, m.TileHeight)
+		}
+		wantLDtkFlags(t, m, map[[2]int]tilemap.TileFlags{{3, 1}: tilemap.TileSolid})
+	}
 }
