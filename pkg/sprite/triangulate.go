@@ -476,15 +476,17 @@ func pointInPolygonRing2D(p math2d.Vec2, pts []math2d.Vec2) bool {
 	if n < 3 || !finite(p.X) || !finite(p.Y) {
 		return false
 	}
+	for i := 0; i < n; i++ {
+		if !finite(pts[i].X) || !finite(pts[i].Y) {
+			return false
+		}
+	}
 	px, py := float64(p.X), float64(p.Y)
 	inside := false
 	j := n - 1
 	for i := 0; i < n; i++ {
 		xi, yi := float64(pts[i].X), float64(pts[i].Y)
 		xj, yj := float64(pts[j].X), float64(pts[j].Y)
-		if !finite(pts[i].X) || !finite(pts[i].Y) {
-			return false
-		}
 		if polyPointOnSeg64(px, py, xi, yi, xj, yj) {
 			return true
 		}
@@ -505,15 +507,17 @@ func pointStrictlyInsidePolygonRing2D(p math2d.Vec2, pts []math2d.Vec2) bool {
 	if n < 3 || !finite(p.X) || !finite(p.Y) {
 		return false
 	}
+	for i := 0; i < n; i++ {
+		if !finite(pts[i].X) || !finite(pts[i].Y) {
+			return false
+		}
+	}
 	px, py := float64(p.X), float64(p.Y)
 	inside := false
 	j := n - 1
 	for i := 0; i < n; i++ {
 		xi, yi := float64(pts[i].X), float64(pts[i].Y)
 		xj, yj := float64(pts[j].X), float64(pts[j].Y)
-		if !finite(pts[i].X) || !finite(pts[i].Y) {
-			return false
-		}
 		if polyPointOnSeg64(px, py, xi, yi, xj, yj) {
 			return false
 		}

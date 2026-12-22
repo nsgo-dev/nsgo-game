@@ -421,15 +421,17 @@ func NewMeshPlane(width, height float32, cols, rows int) *MeshPlane {
 	if !finite(width) || !finite(height) || !(width > 0) || !(height > 0) || cols < 1 || rows < 1 {
 		return p
 	}
-	// Guard against int overflow, uint16 vertex index overflow, and maxMeshTriangles.
+	// Guard against 32-bit int overflow, uint16 vertex index overflow, and maxMeshTriangles.
 	if cols > 65534 || rows > 65534 {
 		return p
 	}
-	vertCount := (cols + 1) * (rows + 1)
-	triCount := cols * rows * 2
-	if vertCount > 65535 || triCount > maxMeshTriangles {
+	vertCount64 := int64(cols+1) * int64(rows+1)
+	triCount64 := int64(cols) * int64(rows) * 2
+	if vertCount64 > 65535 || triCount64 > int64(maxMeshTriangles) {
 		return p
 	}
+	vertCount := int(vertCount64)
+	triCount := int(triCount64)
 
 	verts := make([]math2d.Vec2, vertCount)
 	uvs := make([]math2d.Vec2, vertCount)
@@ -471,11 +473,11 @@ func (p *MeshPlane) VertexAt(col, row int) *math2d.Vec2 {
 	if p == nil || p.Cols < 1 || p.Rows < 1 || col < 0 || col > p.Cols || row < 0 || row > p.Rows {
 		return nil
 	}
-	idx := row*(p.Cols+1) + col
-	if idx < 0 || idx >= len(p.Vertices) {
+	idx64 := int64(row)*int64(p.Cols+1) + int64(col)
+	if idx64 < 0 || idx64 >= int64(len(p.Vertices)) {
 		return nil
 	}
-	return &p.Vertices[idx]
+	return &p.Vertices[int(idx64)]
 }
 
 // ResetVertices restores Vertices in place to the undeformed uniform grid over
@@ -487,10 +489,12 @@ func (p *MeshPlane) ResetVertices() {
 	if p.Cols > 65534 || p.Rows > 65534 {
 		return
 	}
-	vertCount := (p.Cols + 1) * (p.Rows + 1)
-	if vertCount > 65535 || p.Cols*p.Rows*2 > maxMeshTriangles {
+	vertCount64 := int64(p.Cols+1) * int64(p.Rows+1)
+	triCount64 := int64(p.Cols) * int64(p.Rows) * 2
+	if vertCount64 > 65535 || triCount64 > int64(maxMeshTriangles) {
 		return
 	}
+	vertCount := int(vertCount64)
 	if len(p.Vertices) != vertCount {
 		p.Vertices = make([]math2d.Vec2, vertCount)
 	}
@@ -635,8 +639,11 @@ func (r *MeshRope) hidden() bool {
 
 // buildRibbon recomputes r's ribbon triangle list in r.verts using reused scratch slices.
 func (r *MeshRope) buildRibbon() (core.ImageSource, bool) {
+	if r == nil {
+		return core.ImageSource{}, false
+	}
 	r.verts = r.verts[:0]
-	if r == nil || len(r.Points) < 2 || len(r.Points) > maxMeshPoints || !finite(r.TextureOffset) {
+	if len(r.Points) < 2 || len(r.Points) > maxMeshPoints || !finite(r.TextureOffset) {
 		return core.ImageSource{}, false
 	}
 

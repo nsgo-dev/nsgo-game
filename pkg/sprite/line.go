@@ -531,8 +531,9 @@ func (l *Line) rebuildMesh() {
 
 	// Build stroke runs: one run for a solid line, or arc-length dash sub-polylines when Dash is active.
 	var runs []lineRun
+	var dots []lineDot
 	if len(dashPat) > 0 && dashPeriod > 0 {
-		runs = splitLineDashRuns(pts, cumDist, segCount, totalLen, l.Closed, dashPat, dashPeriod, float64(l.DashOffset))
+		runs, dots = splitLineDashRuns(pts, cumDist, segCount, totalLen, l.Closed, dashPat, dashPeriod, float64(l.DashOffset))
 	} else {
 		segD0 := make([]float64, segCount)
 		segD1 := make([]float64, segCount)
@@ -544,6 +545,74 @@ func (l *Line) rebuildMesh() {
 	}
 
 	const aaWidth = 1.0
+	emitCap := func(capKind LineCap, p math2d.Vec2, outX, outY, nTopX, nTopY, hw float64, u float32, col core.Color) {
+		if hw <= 0 {
+			return
+		}
+		px, py := float64(p.X), float64(p.Y)
+		cOut := transparentEdgeColor(col)
+		switch capKind {
+		case LineCapNone:
+			if !l.Antialiased {
+				return
+			}
+			t0 := makeV(float32(px+nTopX*hw), float32(py+nTopY*hw), u, vTop, col)
+			b0 := makeV(float32(px-nTopX*hw), float32(py-nTopY*hw), u, vBot, col)
+			t0Out := makeV(float32(px+nTopX*(hw+aaWidth)), float32(py+nTopY*(hw+aaWidth)), u, vTop, cOut)
+			b0Out := makeV(float32(px-nTopX*(hw+aaWidth)), float32(py-nTopY*(hw+aaWidth)), u, vBot, cOut)
+			tCapOut := makeV(float32(px+outX*aaWidth+nTopX*(hw+aaWidth)), float32(py+outY*aaWidth+nTopY*(hw+aaWidth)), u, vTop, cOut)
+			bCapOut := makeV(float32(px+outX*aaWidth-nTopX*(hw+aaWidth)), float32(py+outY*aaWidth-nTopY*(hw+aaWidth)), u, vBot, cOut)
+			addAATri(t0, t0Out, tCapOut)
+			addAATri(t0, tCapOut, bCapOut)
+			addAATri(t0, bCapOut, b0)
+			addAATri(b0, bCapOut, b0Out)
+		case LineCapBox:
+			t0 := makeV(float32(px+nTopX*hw), float32(py+nTopY*hw), u, vTop, col)
+			b0 := makeV(float32(px-nTopX*hw), float32(py-nTopY*hw), u, vBot, col)
+			t1 := makeV(float32(px+outX*hw+nTopX*hw), float32(py+outY*hw+nTopY*hw), u, vTop, col)
+			b1 := makeV(float32(px+outX*hw-nTopX*hw), float32(py+outY*hw-nTopY*hw), u, vBot, col)
+			addTri(t0, t1, b1)
+			addTri(t0, b1, b0)
+			if l.Antialiased {
+				t0Out := makeV(float32(px+nTopX*(hw+aaWidth)), float32(py+nTopY*(hw+aaWidth)), u, vTop, cOut)
+				b0Out := makeV(float32(px-nTopX*(hw+aaWidth)), float32(py-nTopY*(hw+aaWidth)), u, vBot, cOut)
+				t1Out := makeV(float32(px+outX*(hw+aaWidth)+nTopX*(hw+aaWidth)), float32(py+outY*(hw+aaWidth)+nTopY*(hw+aaWidth)), u, vTop, cOut)
+				b1Out := makeV(float32(px+outX*(hw+aaWidth)-nTopX*(hw+aaWidth)), float32(py+outY*(hw+aaWidth)-nTopY*(hw+aaWidth)), u, vBot, cOut)
+				addAATri(t0, t0Out, t1Out)
+				addAATri(t0, t1Out, t1)
+				addAATri(t1, t1Out, b1Out)
+				addAATri(t1, b1Out, b1)
+				addAATri(b1, b1Out, b0Out)
+				addAATri(b1, b0Out, b0)
+			}
+		case LineCapRound:
+			centerV := makeV(float32(px), float32(py), u, vMid, col)
+			aTop := math.Atan2(nTopY, nTopX)
+			crossSign := nTopX*outY - nTopY*outX
+			sweep := math.Pi
+			if crossSign < 0 {
+				sweep = -math.Pi
+			}
+			prevV := makeV(float32(px+nTopX*hw), float32(py+nTopY*hw), u, vTop, col)
+			prevOut := makeV(float32(px+nTopX*(hw+aaWidth)), float32(py+nTopY*(hw+aaWidth)), u, vTop, cOut)
+			for s := 1; s <= roundPrec; s++ {
+				frac := float64(s) / float64(roundPrec)
+				ang := aTop + sweep*frac
+				ca, sa := math.Cos(ang), math.Sin(ang)
+				vCoord := vTop + (vBot-vTop)*float32(frac)
+				nextV := makeV(float32(px+ca*hw), float32(py+sa*hw), u, vCoord, col)
+				nextOut := makeV(float32(px+ca*(hw+aaWidth)), float32(py+sa*(hw+aaWidth)), u, vCoord, cOut)
+				addTri(centerV, prevV, nextV)
+				if l.Antialiased {
+					addAATri(prevV, prevOut, nextOut)
+					addAATri(prevV, nextOut, nextV)
+				}
+				prevV = nextV
+				prevOut = nextOut
+			}
+		}
+	}
+
 	splits := c.splitScratch[:0]
 
 	for _, run := range runs {
@@ -856,74 +925,6 @@ func (l *Line) rebuildMesh() {
 
 		// 3. Emit open-run begin and end caps (and AA end edges).
 		if !run.closed {
-			emitCap := func(capKind LineCap, p math2d.Vec2, outX, outY, nTopX, nTopY, hw float64, u float32, col core.Color) {
-				if hw <= 0 {
-					return
-				}
-				px, py := float64(p.X), float64(p.Y)
-				cOut := transparentEdgeColor(col)
-				switch capKind {
-				case LineCapNone:
-					if !l.Antialiased {
-						return
-					}
-					t0 := makeV(float32(px+nTopX*hw), float32(py+nTopY*hw), u, vTop, col)
-					b0 := makeV(float32(px-nTopX*hw), float32(py-nTopY*hw), u, vBot, col)
-					t0Out := makeV(float32(px+nTopX*(hw+aaWidth)), float32(py+nTopY*(hw+aaWidth)), u, vTop, cOut)
-					b0Out := makeV(float32(px-nTopX*(hw+aaWidth)), float32(py-nTopY*(hw+aaWidth)), u, vBot, cOut)
-					tCapOut := makeV(float32(px+outX*aaWidth+nTopX*(hw+aaWidth)), float32(py+outY*aaWidth+nTopY*(hw+aaWidth)), u, vTop, cOut)
-					bCapOut := makeV(float32(px+outX*aaWidth-nTopX*(hw+aaWidth)), float32(py+outY*aaWidth-nTopY*(hw+aaWidth)), u, vBot, cOut)
-					addAATri(t0, t0Out, tCapOut)
-					addAATri(t0, tCapOut, bCapOut)
-					addAATri(t0, bCapOut, b0)
-					addAATri(b0, bCapOut, b0Out)
-				case LineCapBox:
-					t0 := makeV(float32(px+nTopX*hw), float32(py+nTopY*hw), u, vTop, col)
-					b0 := makeV(float32(px-nTopX*hw), float32(py-nTopY*hw), u, vBot, col)
-					t1 := makeV(float32(px+outX*hw+nTopX*hw), float32(py+outY*hw+nTopY*hw), u, vTop, col)
-					b1 := makeV(float32(px+outX*hw-nTopX*hw), float32(py+outY*hw-nTopY*hw), u, vBot, col)
-					addTri(t0, t1, b1)
-					addTri(t0, b1, b0)
-					if l.Antialiased {
-						t0Out := makeV(float32(px+nTopX*(hw+aaWidth)), float32(py+nTopY*(hw+aaWidth)), u, vTop, cOut)
-						b0Out := makeV(float32(px-nTopX*(hw+aaWidth)), float32(py-nTopY*(hw+aaWidth)), u, vBot, cOut)
-						t1Out := makeV(float32(px+outX*(hw+aaWidth)+nTopX*(hw+aaWidth)), float32(py+outY*(hw+aaWidth)+nTopY*(hw+aaWidth)), u, vTop, cOut)
-						b1Out := makeV(float32(px+outX*(hw+aaWidth)-nTopX*(hw+aaWidth)), float32(py+outY*(hw+aaWidth)-nTopY*(hw+aaWidth)), u, vBot, cOut)
-						addAATri(t0, t0Out, t1Out)
-						addAATri(t0, t1Out, t1)
-						addAATri(t1, t1Out, b1Out)
-						addAATri(t1, b1Out, b1)
-						addAATri(b1, b1Out, b0Out)
-						addAATri(b1, b0Out, b0)
-					}
-				case LineCapRound:
-					centerV := makeV(float32(px), float32(py), u, vMid, col)
-					aTop := math.Atan2(nTopY, nTopX)
-					crossSign := nTopX*outY - nTopY*outX
-					sweep := math.Pi
-					if crossSign < 0 {
-						sweep = -math.Pi
-					}
-					prevV := makeV(float32(px+nTopX*hw), float32(py+nTopY*hw), u, vTop, col)
-					prevOut := makeV(float32(px+nTopX*(hw+aaWidth)), float32(py+nTopY*(hw+aaWidth)), u, vTop, cOut)
-					for s := 1; s <= roundPrec; s++ {
-						frac := float64(s) / float64(roundPrec)
-						ang := aTop + sweep*frac
-						ca, sa := math.Cos(ang), math.Sin(ang)
-						vCoord := vTop + (vBot-vTop)*float32(frac)
-						nextV := makeV(float32(px+ca*hw), float32(py+sa*hw), u, vCoord, col)
-						nextOut := makeV(float32(px+ca*(hw+aaWidth)), float32(py+sa*(hw+aaWidth)), u, vCoord, cOut)
-						addTri(centerV, prevV, nextV)
-						if l.Antialiased {
-							addAATri(prevV, prevOut, nextOut)
-							addAATri(prevV, nextOut, nextV)
-						}
-						prevV = nextV
-						prevOut = nextOut
-					}
-				}
-			}
-
 			if l.BeginCap != LineCapNone || l.Antialiased {
 				dx, dy, sl := runSegDir(0)
 				if sl > 0 {
@@ -937,6 +938,27 @@ func (l *Line) rebuildMesh() {
 					dEnd := run.segD1[rSegCount-1]
 					emitCap(l.EndCap, rPts[len(rPts)-1], dx, dy, dy, -dx, float64(halfWAt(dEnd)), uAt(dEnd, true), colorAt(dEnd))
 				}
+			}
+		}
+	}
+
+	// Emit zero-length dash dots (e.g. Dash: [0, 10] with round or box caps).
+	if len(dots) > 0 && (l.BeginCap != LineCapNone || l.EndCap != LineCapNone) {
+		for _, dot := range dots {
+			if len(verts) >= maxMeshVertices {
+				break
+			}
+			hw := float64(halfWAt(dot.dist))
+			if hw <= 0 {
+				continue
+			}
+			col := colorAt(dot.dist)
+			u := uAt(dot.dist, false)
+			if l.BeginCap != LineCapNone {
+				emitCap(l.BeginCap, dot.pos, -dot.dirX, -dot.dirY, dot.dirY, -dot.dirX, hw, u, col)
+			}
+			if l.EndCap != LineCapNone {
+				emitCap(l.EndCap, dot.pos, dot.dirX, dot.dirY, dot.dirY, -dot.dirX, hw, u, col)
 			}
 		}
 	}
@@ -959,8 +981,9 @@ func (l *Line) rebuildMesh() {
 func transparentEdgeColor(c core.Color) core.Color {
 	rgb := c & 0xffffff00
 	if rgb == 0 {
-		// Avoid core.Color(0) which DrawVertices interprets as opaque white.
-		return core.RGBA(0xffffff, 0)
+		// Avoid core.Color(0) (which DrawVertices interprets as opaque white) without
+		// flipping black to transparent white, which causes a bright gray AA halo.
+		return core.Transparent
 	}
 	return rgb
 }
@@ -972,24 +995,45 @@ type lineRun struct {
 	closed bool
 }
 
+type lineDot struct {
+	pos        math2d.Vec2
+	dirX, dirY float64
+	dist       float64
+}
+
 type dashRunBuilder struct {
 	pts   []math2d.Vec2
 	segD0 []float64
 	segD1 []float64
 }
 
-func splitLineDashRuns(pts []math2d.Vec2, cumDist []float64, segCount int, totalLen float64, closed bool, dash []float64, period, offset float64) []lineRun {
-
-	// Guard against pathological tiny dash lengths producing millions of sub-segments.
-	estDashes := (totalLen / period) * float64(len(dash)/2)
-	if math.IsNaN(estDashes) || math.IsInf(estDashes, 0) || estDashes > float64(maxLineDashes) {
+func splitLineDashRuns(pts []math2d.Vec2, cumDist []float64, segCount int, totalLen float64, closed bool, dash []float64, period, offset float64) ([]lineRun, []lineDot) {
+	solidRun := func() ([]lineRun, []lineDot) {
 		segD0 := make([]float64, segCount)
 		segD1 := make([]float64, segCount)
 		for i := 0; i < segCount; i++ {
 			segD0[i] = cumDist[i]
 			segD1[i] = cumDist[i+1]
 		}
-		return []lineRun{{pts: pts, segD0: segD0, segD1: segD1, closed: closed}}
+		return []lineRun{{pts: pts, segD0: segD0, segD1: segD1, closed: closed}}, nil
+	}
+
+	// If every gap entry in dash is zero (e.g. [20, 0]), the stroke has no gaps at all.
+	hasGap := false
+	for i := 1; i < len(dash); i += 2 {
+		if dash[i] > 1e-9 {
+			hasGap = true
+			break
+		}
+	}
+	if !hasGap {
+		return solidRun()
+	}
+
+	// Guard against pathological tiny dash lengths producing millions of sub-segments.
+	estDashes := (totalLen / period) * float64(len(dash)/2)
+	if math.IsNaN(estDashes) || math.IsInf(estDashes, 0) || estDashes > float64(maxLineDashes) {
+		return solidRun()
 	}
 
 	off := math.Mod(offset, period)
@@ -999,7 +1043,8 @@ func splitLineDashRuns(pts []math2d.Vec2, cumDist []float64, segCount int, total
 	dashIdx := 0
 	drawing := true
 	rem := dash[0]
-	for steps := 0; steps < len(dash) && off >= rem-1e-9; steps++ {
+	// Preserve a leading zero-length dash dot at distance 0 (e.g. [0, 10] with offset 0).
+	for steps := 0; steps < len(dash) && off > 1e-9 && off >= rem-1e-9; steps++ {
 		off -= rem
 		if off < 0 {
 			off = 0
@@ -1013,17 +1058,8 @@ func splitLineDashRuns(pts []math2d.Vec2, cumDist []float64, segCount int, total
 		rem = 0
 	}
 
-	// Skip any zero-length initial entries safely.
-	advanceZero := func() {
-		for z := 0; z < len(dash) && rem <= 1e-9; z++ {
-			dashIdx = (dashIdx + 1) % len(dash)
-			drawing = !drawing
-			rem = dash[dashIdx]
-		}
-	}
-	advanceZero()
-
 	var runs []lineRun
+	var dots []lineDot
 	var active dashRunBuilder
 	flush := func() bool {
 		if len(active.segD0) > 0 {
@@ -1040,7 +1076,31 @@ func splitLineDashRuns(pts []math2d.Vec2, cumDist []float64, segCount int, total
 		return true
 	}
 
+	// advancePastZeros moves past zero-length entries while merging adjacent dashes
+	// separated by a zero-length gap (never flushing active across a 0-length gap).
+	// If we cross an isolated zero-length dash while not extending an active run,
+	// it records a dot at (dotPos, dirX, dirY, dotDist).
+	advancePastZeros := func(dotPos math2d.Vec2, dirX, dirY, dotDist float64) bool {
+		for z := 0; z < len(dash) && rem <= 1e-9; z++ {
+			if drawing && len(active.segD0) == 0 {
+				if len(dots) < maxLineDashes {
+					dots = append(dots, lineDot{pos: dotPos, dirX: dirX, dirY: dirY, dist: dotDist})
+				}
+			}
+			dashIdx = (dashIdx + 1) % len(dash)
+			drawing = !drawing
+			rem = dash[dashIdx]
+		}
+		if !drawing && len(active.segD0) > 0 {
+			return flush()
+		}
+		return true
+	}
+
 	nPts := len(pts)
+	var lastEndPt math2d.Vec2
+	var lastDirX, lastDirY float64
+	hasLastSeg := false
 	for i := 0; i < segCount; i++ {
 		d0 := cumDist[i]
 		d1 := cumDist[i+1]
@@ -1052,16 +1112,19 @@ func splitLineDashRuns(pts []math2d.Vec2, cumDist []float64, segCount int, total
 		p1 := pts[(i+1)%nPts]
 		dx := float64(p1.X) - float64(p0.X)
 		dy := float64(p1.Y) - float64(p0.Y)
+		ux, uy := dx/segLen, dy/segLen
+		lastEndPt = p1
+		lastDirX, lastDirY = ux, uy
+		hasLastSeg = true
 
 		pos := 0.0
 		for pos < segLen-1e-9 {
 			if rem <= 1e-9 {
-				if drawing {
-					if !flush() {
-						return runs
-					}
+				tCur := pos / segLen
+				curPt := math2d.Vec2{X: float32(float64(p0.X) + dx*tCur), Y: float32(float64(p0.Y) + dy*tCur)}
+				if !advancePastZeros(curPt, ux, uy, d0+pos) {
+					return runs, dots
 				}
-				advanceZero()
 				if rem <= 1e-9 {
 					break
 				}
@@ -1085,20 +1148,28 @@ func splitLineDashRuns(pts []math2d.Vec2, cumDist []float64, segCount int, total
 			pos += step
 			rem -= step
 			if rem <= 1e-9 {
-				if drawing {
-					if !flush() {
-						return runs
-					}
-				}
 				dashIdx = (dashIdx + 1) % len(dash)
 				drawing = !drawing
 				rem = dash[dashIdx]
-				advanceZero()
+				// Only skip zero-length entries here; flush only if we actually land in a non-zero gap.
+				// Avoid emitting a dot at the exact open polyline endpoint until after the loop.
+				if pos < segLen-1e-9 || i+1 < segCount {
+					if !advancePastZeros(b, ux, uy, d0+pos) {
+						return runs, dots
+					}
+				} else if !drawing && rem > 1e-9 {
+					if !flush() {
+						return runs, dots
+					}
+				}
 			}
 		}
 	}
+	if !closed && hasLastSeg && drawing && rem <= 1e-9 && len(active.segD0) == 0 && len(dots) < maxLineDashes {
+		dots = append(dots, lineDot{pos: lastEndPt, dirX: lastDirX, dirY: lastDirY, dist: totalLen})
+	}
 	if !flush() {
-		return runs
+		return runs, dots
 	}
 
 	// For closed loops: if a single dash spans the entire loop continuously, keep it closed;
@@ -1107,14 +1178,7 @@ func splitLineDashRuns(pts []math2d.Vec2, cumDist []float64, segCount int, total
 	if closed && len(runs) == 1 {
 		r := &runs[0]
 		if len(r.segD0) > 0 && r.segD0[0] <= 1e-6 && totalLen-r.segD1[len(r.segD1)-1] <= 1e-6 {
-			// Single full-loop dash: return the original closed loop.
-			segD0 := make([]float64, segCount)
-			segD1 := make([]float64, segCount)
-			for i := 0; i < segCount; i++ {
-				segD0[i] = cumDist[i]
-				segD1[i] = cumDist[i+1]
-			}
-			return []lineRun{{pts: pts, segD0: segD0, segD1: segD1, closed: true}}
+			return solidRun()
 		}
 	} else if closed && len(runs) >= 2 {
 		first := runs[0]
@@ -1130,5 +1194,5 @@ func splitLineDashRuns(pts []math2d.Vec2, cumDist []float64, segCount int, total
 			runs = runs[:len(runs)-1]
 		}
 	}
-	return runs
+	return runs, dots
 }

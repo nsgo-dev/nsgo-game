@@ -548,3 +548,50 @@ layers:
 		})
 	}
 }
+
+func TestMesh2DDocCloneDeepCopiesHolesAndDash(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: 1,
+		Name:    "CloneMesh2D",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{
+					ID: "arena",
+					Components: map[string]any{
+						sceneformat.Polygon2DComponentName: map[string]any{
+							"version": 1,
+							"points":  [][2]float64{{0, 0}, {100, 0}, {100, 100}, {0, 100}},
+							"holes":   [][][2]float64{{{20, 20}, {40, 20}, {40, 40}, {20, 40}}},
+						},
+					},
+				},
+				{
+					ID: "wire",
+					Components: map[string]any{
+						sceneformat.Line2DComponentName: map[string]any{
+							"version": 1,
+							"points":  [][2]float64{{0, 0}, {100, 0}},
+							"dash":    []float64{12, 6},
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	cloned := doc.Clone()
+	cHoles := cloned.Layers[0].Objects[0].Components[sceneformat.Polygon2DComponentName].(map[string]any)["holes"].([][][2]float64)
+	cHoles[0][0] = [2]float64{99, 99}
+	cDash := cloned.Layers[0].Objects[1].Components[sceneformat.Line2DComponentName].(map[string]any)["dash"].([]float64)
+	cDash[0] = 999
+
+	origHoles := doc.Layers[0].Objects[0].Components[sceneformat.Polygon2DComponentName].(map[string]any)["holes"].([][][2]float64)
+	if origHoles[0][0] != ([2]float64{20, 20}) {
+		t.Fatalf("Clone aliased polygon2d.holes: orig=%v", origHoles)
+	}
+	origDash := doc.Layers[0].Objects[1].Components[sceneformat.Line2DComponentName].(map[string]any)["dash"].([]float64)
+	if origDash[0] != 12 {
+		t.Fatalf("Clone aliased line2d.dash: orig=%v", origDash)
+	}
+}

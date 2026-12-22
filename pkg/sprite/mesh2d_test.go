@@ -634,3 +634,393 @@ func TestLineDashTextureOffsetAndAntialiased(t *testing.T) {
 		}
 	})
 }
+
+func TestMesh2DNegativeScaleOriginRotation(t *testing.T) {
+	m := sprite.NewMesh2D(
+		[]math2d.Vec2{{X: 0, Y: 0}, {X: 40, Y: 0}, {X: 40, Y: 20}, {X: 0, Y: 20}},
+		nil,
+		[]uint16{0, 1, 2, 0, 2, 3},
+	)
+	m.Colors = []core.Color{core.RGB(0xee5522), core.RGB(0xee5522), core.RGB(0xee5522), core.RGB(0xee5522)}
+	m.X, m.Y = 50, 50
+	m.OriginX, m.OriginY = 20, 10
+	m.ScaleX, m.ScaleY = -1.5, -2.0
+	m.Rotation = math.Pi / 2 // 90 deg CW: local (40x20) scaled to (60x40) rotated becomes (40x60) centered at (50,50)
+
+	b := m.Bounds()
+	if math.Abs(float64(b.X)-30) > 1e-2 || math.Abs(float64(b.Y)-20) > 1e-2 ||
+		math.Abs(float64(b.W)-40) > 1e-2 || math.Abs(float64(b.H)-60) > 1e-2 {
+		t.Fatalf("mirrored+rotated Mesh2D Bounds = %+v, want {30 20 40 60}", b)
+	}
+	if !m.Contains(math2d.Vec2{X: 50, Y: 50}) || !m.Contains(math2d.Vec2{X: 50, Y: 75}) {
+		t.Fatal("mirrored+rotated Mesh2D.Contains missed interior")
+	}
+	if m.Contains(math2d.Vec2{X: 15, Y: 50}) || m.Contains(math2d.Vec2{X: 85, Y: 50}) {
+		t.Fatal("mirrored+rotated Mesh2D.Contains hit exterior")
+	}
+	d := core.NewDrawing(nil)
+	m.Draw(d)
+	if got := countDrawVerticesOps(d); got != 1 {
+		t.Fatalf("DrawVertices ops = %d, want 1", got)
+	}
+	img := gametest.RenderOps(100, 100, d)
+	if got := img.RGBAAt(50, 75); got.A != 255 {
+		t.Fatalf("mirrored+rotated Mesh2D pixel at (50,75) = %v, want opaque", got)
+	}
+	if got := img.RGBAAt(15, 50); got.A != 0 {
+		t.Fatalf("mirrored+rotated Mesh2D exterior pixel = %v, want transparent", got)
+	}
+}
+
+func TestMeshPlaneLargeDimensionOverflowGuards(t *testing.T) {
+	// 300*300*2 = 180,000 > maxMeshTriangles (65,536) and 301*301 = 90,601 > 65,535.
+	for _, tc := range []struct {
+		name       string
+		cols, rows int
+	}{
+		{name: "300x300", cols: 300, rows: 300},
+		{name: "overflow_boundary", cols: 65534, rows: 65534},
+		{name: "huge_int", cols: 1 << 20, rows: 1 << 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := sprite.NewMeshPlane(100, 100, tc.cols, tc.rows)
+			if len(p.Vertices) != 0 || len(p.Indices) != 0 {
+				t.Fatalf("oversized MeshPlane allocated %d verts, %d indices, want 0", len(p.Vertices), len(p.Indices))
+			}
+			p.ResetVertices()
+			if len(p.Vertices) != 0 {
+				t.Fatalf("ResetVertices on oversized MeshPlane allocated %d verts, want 0", len(p.Vertices))
+			}
+			if p.VertexAt(tc.cols, tc.rows) != nil {
+				t.Fatal("VertexAt on oversized MeshPlane returned non-nil")
+			}
+			d := core.NewDrawing(nil)
+			p.Draw(d)
+			if len(d.Ops) != 0 {
+				t.Fatalf("oversized MeshPlane drew %d ops, want 0", len(d.Ops))
+			}
+		})
+	}
+}
+
+func TestMeshRopeSharpBendMiterClampAndWidthsEdgeCases(t *testing.T) {
+	// 179-degree sharp hairpin bend must clamp miter at 2x half-width without spiking.
+	rad := 179.0 * math.Pi / 180.0
+	bendPts := []math2d.Vec2{
+		{X: 20, Y: 50},
+		{X: 80, Y: 50},
+		{X: float32(80 + 60*math.Cos(rad)), Y: float32(50 + 60*math.Sin(rad))},
+	}
+	rope := sprite.NewMeshRope(bendPts, 10)
+	b := rope.Bounds()
+	// Half-width is 5; max miter ratio is 2.0 => max offset from (80,50) is <= 10.
+	if b.X+b.W > 95 || b.Y < 35 {
+		t.Fatalf("179-deg bend MeshRope bounds spiked: %+v", b)
+	}
+	d := core.NewDrawing(nil)
+	rope.Draw(d)
+	if got := countDrawVerticesOps(d); got != 1 {
+		t.Fatalf("179-deg bend MeshRope DrawVertices ops = %d, want 1", got)
+	}
+	for i, v := range d.Vertices {
+		if math.IsNaN(float64(v.Position.X)) || math.IsInf(float64(v.Position.X), 0) ||
+			math.IsNaN(float64(v.Position.Y)) || math.IsInf(float64(v.Position.Y), 0) {
+			t.Fatalf("179-deg bend MeshRope non-finite vertex %d: %+v", i, v)
+		}
+	}
+
+	// Short Widths slice falls back to base Width for remaining points; negative width clamps to 0.
+	shortW := sprite.NewMeshRope([]math2d.Vec2{{X: 0, Y: 20}, {X: 40, Y: 20}, {X: 80, Y: 20}}, 12)
+	shortW.Widths = []float32{-4} // first point clamped to 0, points 1 & 2 fall back to base Width 12
+	dShort := core.NewDrawing(nil)
+	shortW.Draw(dShort)
+	if got := countDrawVerticesOps(dShort); got != 1 {
+		t.Fatalf("short/negative Widths MeshRope DrawVertices ops = %d, want 1", got)
+	}
+	if !shortW.Contains(math2d.Vec2{X: 60, Y: 20}) {
+		t.Fatal("short/negative Widths MeshRope missed valid tail segment")
+	}
+
+	// NaN width draws nothing.
+	nanW := sprite.NewMeshRope([]math2d.Vec2{{X: 0, Y: 20}, {X: 40, Y: 20}}, 12)
+	nanW.Widths = []float32{float32(math.NaN()), 12}
+	dNaN := core.NewDrawing(nil)
+	nanW.Draw(dNaN)
+	if len(dNaN.Ops) != 0 {
+		t.Fatalf("NaN Widths MeshRope drew %d ops, want 0", len(dNaN.Ops))
+	}
+
+	// Nil receiver safety.
+	var nilRope *sprite.MeshRope
+	nilRope.Draw(dNaN)
+	if nilRope.Bounds() != (math2d.Rect{}) || nilRope.Contains(math2d.Vec2{X: 1, Y: 1}) {
+		t.Fatal("nil MeshRope Bounds/Contains did not return zero/false")
+	}
+}
+
+func TestPolygonMultiHoleEdgeCases(t *testing.T) {
+	t.Run("two_holes_sharing_rightmost_x", func(t *testing.T) {
+		outer := []math2d.Vec2{{X: 0, Y: 0}, {X: 120, Y: 0}, {X: 120, Y: 120}, {X: 0, Y: 120}}
+		topHole := []math2d.Vec2{{X: 20, Y: 15}, {X: 70, Y: 15}, {X: 70, Y: 45}, {X: 20, Y: 45}}
+		botHole := []math2d.Vec2{{X: 20, Y: 75}, {X: 70, Y: 75}, {X: 70, Y: 105}, {X: 20, Y: 105}}
+		p := &sprite.Polygon{Points: outer, Holes: [][]math2d.Vec2{topHole, botHole}, Color: core.RGB(0x44aa77)}
+		d := core.NewDrawing(nil)
+		p.Draw(d)
+		img := gametest.RenderOps(120, 120, d)
+		if got := img.RGBAAt(45, 30); got.A != 0 {
+			t.Fatalf("top hole center = %v, want transparent", got)
+		}
+		if got := img.RGBAAt(45, 90); got.A != 0 {
+			t.Fatalf("bottom hole center = %v, want transparent", got)
+		}
+		if got := img.RGBAAt(45, 60); got.A != 255 {
+			t.Fatalf("middle bridge bar = %v, want opaque", got)
+		}
+	})
+
+	t.Run("hole_b_between_hole_a_and_outer_edge", func(t *testing.T) {
+		outer := []math2d.Vec2{{X: 0, Y: 0}, {X: 160, Y: 0}, {X: 160, Y: 100}, {X: 0, Y: 100}}
+		// Hole A on left, Hole B strictly between Hole A and right outer edge (same Y band).
+		holeA := []math2d.Vec2{{X: 15, Y: 30}, {X: 45, Y: 30}, {X: 45, Y: 70}, {X: 15, Y: 70}}
+		holeB := []math2d.Vec2{{X: 80, Y: 20}, {X: 130, Y: 20}, {X: 130, Y: 80}, {X: 80, Y: 80}}
+		p := &sprite.Polygon{Points: outer, Holes: [][]math2d.Vec2{holeA, holeB}, Color: core.RGB(0x3377cc)}
+		d := core.NewDrawing(nil)
+		p.Draw(d)
+		img := gametest.RenderOps(160, 100, d)
+		if got := img.RGBAAt(30, 50); got.A != 0 {
+			t.Fatalf("hole A center = %v, want transparent", got)
+		}
+		if got := img.RGBAAt(105, 50); got.A != 0 {
+			t.Fatalf("hole B center = %v, want transparent", got)
+		}
+		if got := img.RGBAAt(62, 50); got.A != 255 {
+			t.Fatalf("bar between hole A and B = %v, want opaque", got)
+		}
+		if got := img.RGBAAt(145, 50); got.A != 255 {
+			t.Fatalf("bar right of hole B = %v, want opaque", got)
+		}
+	})
+
+	t.Run("multiple_reflex_vertices_inside_mip_triangle", func(t *testing.T) {
+		// Sloped right outer edge with two reflex teeth poking into triangle (M, I, P).
+		outer := []math2d.Vec2{
+			{X: 0, Y: 0},
+			{X: 150, Y: 0},
+			{X: 110, Y: 20}, // reflex tooth 1
+			{X: 140, Y: 30},
+			{X: 95, Y: 40},  // reflex tooth 2 (closer/smaller angle to M=(50,55))
+			{X: 160, Y: 60}, // sloped right edge intersected by y=55
+			{X: 160, Y: 110},
+			{X: 0, Y: 110},
+		}
+		hole := []math2d.Vec2{{X: 20, Y: 55}, {X: 50, Y: 55}, {X: 50, Y: 85}, {X: 20, Y: 85}}
+		p := &sprite.Polygon{Points: outer, Holes: [][]math2d.Vec2{hole}, Color: core.RGB(0xcc6633)}
+		d := core.NewDrawing(nil)
+		p.Draw(d)
+		img := gametest.RenderOps(170, 120, d)
+		if got := img.RGBAAt(35, 70); got.A != 0 {
+			t.Fatalf("hole center with reflex teeth = %v, want transparent", got)
+		}
+		if got := img.RGBAAt(75, 70); got.A != 255 {
+			t.Fatalf("solid interior with reflex teeth = %v, want opaque", got)
+		}
+		if got := img.RGBAAt(135, 20); got.A != 0 {
+			t.Fatalf("exterior notch between reflex teeth = %v, want transparent", got)
+		}
+	})
+
+	t.Run("invert_with_holes_ignores_holes", func(t *testing.T) {
+		p := &sprite.Polygon{
+			Points:       []math2d.Vec2{{X: 20, Y: 20}, {X: 60, Y: 20}, {X: 60, Y: 60}, {X: 20, Y: 60}},
+			Holes:        [][]math2d.Vec2{{{X: 30, Y: 30}, {X: 50, Y: 30}, {X: 50, Y: 50}, {X: 30, Y: 50}}},
+			Color:        core.RGB(0x2266aa),
+			Invert:       true,
+			InvertBorder: 12,
+		}
+		d := core.NewDrawing(nil)
+		p.Draw(d)
+		img := gametest.RenderOps(80, 80, d)
+		if got := img.RGBAAt(40, 40); got.A != 0 {
+			t.Fatalf("inverted polygon interior = %v, want transparent", got)
+		}
+		if got := img.RGBAAt(12, 12); got.A != 255 {
+			t.Fatalf("inverted polygon border = %v, want opaque", got)
+		}
+		if p.Contains(math2d.Vec2{X: 40, Y: 40}) || !p.Contains(math2d.Vec2{X: 12, Y: 12}) {
+			t.Fatal("inverted Polygon.Contains mismatch")
+		}
+	})
+
+	t.Run("trailing_nan_vertex_rejected_on_earlier_edge", func(t *testing.T) {
+		p := &sprite.Polygon{
+			Points: []math2d.Vec2{
+				{X: 0, Y: 0}, {X: 40, Y: 0}, {X: 40, Y: 40}, {X: float32(math.NaN()), Y: 40},
+			},
+		}
+		// Point (20, 0) lies directly on the first valid edge, yet the polygon contains a trailing NaN.
+		if p.Contains(math2d.Vec2{X: 20, Y: 0}) {
+			t.Fatal("Polygon.Contains returned true on ring with trailing NaN")
+		}
+	})
+}
+
+func TestLineDashAndBlackAntialiasedRegressions(t *testing.T) {
+	t.Run("odd_length_dash_doubles_pattern", func(t *testing.T) {
+		l := &sprite.Line{
+			Points: []math2d.Vec2{{X: 10, Y: 20}, {X: 70, Y: 20}},
+			Width:  8,
+			Color:  core.RGB(0x22aaee),
+			Dash:   []float32{15}, // doubled to [15, 15]
+		}
+		d := core.NewDrawing(nil)
+		l.Draw(d)
+		img := gametest.RenderOps(90, 40, d)
+		// [10..25] dash, [25..40] gap, [40..55] dash, [55..70] gap
+		if got := img.RGBAAt(17, 20); got.A != 255 {
+			t.Fatalf("odd dash first segment = %v, want opaque", got)
+		}
+		if got := img.RGBAAt(32, 20); got.A != 0 {
+			t.Fatalf("odd dash first gap = %v, want transparent", got)
+		}
+		if got := img.RGBAAt(47, 20); got.A != 255 {
+			t.Fatalf("odd dash second segment = %v, want opaque", got)
+		}
+	})
+
+	t.Run("huge_dash_offset_safe_and_renders", func(t *testing.T) {
+		l := &sprite.Line{
+			Points:     []math2d.Vec2{{X: 10, Y: 20}, {X: 110, Y: 20}},
+			Width:      8,
+			Color:      core.RGB(0xffaa22),
+			Dash:       []float32{20, 20},
+			DashOffset: 1e12,
+		}
+		if verts := l.Vertices(); len(verts) == 0 {
+			t.Fatal("huge DashOffset emitted 0 vertices")
+		}
+	})
+
+	t.Run("width_curve_and_gradient_global_arc_length_across_dashes", func(t *testing.T) {
+		l := &sprite.Line{
+			Points: []math2d.Vec2{{X: 0, Y: 30}, {X: 100, Y: 30}},
+			Width:  10,
+			WidthCurve: []sprite.CurveStop{
+				{T: 0, Value: 0.4}, // half-width 2 at x=0
+				{T: 1, Value: 2.0}, // half-width 10 at x=100
+			},
+			Gradient: []sprite.ColorStop{
+				{T: 0, Color: core.RGB(0xff0000)},
+				{T: 1, Color: core.RGB(0x0000ff)},
+			},
+			Dash: []float32{20, 60}, // first dash [0..20], gap [20..80], second dash [80..100]
+		}
+		d := core.NewDrawing(nil)
+		l.Draw(d)
+		img := gametest.RenderOps(110, 60, d)
+		// First dash at x=10 should be predominantly red and narrow (y=22 outside, y=30 inside).
+		p1 := img.RGBAAt(10, 30)
+		if p1.R < 200 || p1.B > 60 {
+			t.Fatalf("first dash color at x=10 = %v, want predominantly red", p1)
+		}
+		if img.RGBAAt(10, 22).A != 0 {
+			t.Fatal("first dash at x=10,y=22 should be outside narrow stroke")
+		}
+		// Gap at x=50 must be empty.
+		if img.RGBAAt(50, 30).A != 0 {
+			t.Fatal("gap at x=50 should be transparent")
+		}
+		// Second dash at x=90 should be predominantly blue and wide (y=22 inside).
+		p2 := img.RGBAAt(90, 30)
+		if p2.B < 200 || p2.R > 60 {
+			t.Fatalf("second dash color at x=90 = %v, want predominantly blue", p2)
+		}
+		if img.RGBAAt(90, 22).A != 255 {
+			t.Fatal("second dash at x=90,y=22 should be inside wider stroke")
+		}
+	})
+
+	t.Run("gapless_dash_20_0_has_no_interior_seams", func(t *testing.T) {
+		solid := &sprite.Line{
+			Points:      []math2d.Vec2{{X: 10, Y: 20}, {X: 110, Y: 20}},
+			Width:       8,
+			Color:       core.RGB(0xffffff),
+			BeginCap:    sprite.LineCapRound,
+			EndCap:      sprite.LineCapRound,
+			Antialiased: true,
+		}
+		gapless := &sprite.Line{
+			Points:      []math2d.Vec2{{X: 10, Y: 20}, {X: 110, Y: 20}},
+			Width:       8,
+			Color:       core.RGB(0xffffff),
+			BeginCap:    sprite.LineCapRound,
+			EndCap:      sprite.LineCapRound,
+			Dash:        []float32{20, 0},
+			Antialiased: true,
+		}
+		if len(gapless.Vertices()) != len(solid.Vertices()) {
+			t.Fatalf("Dash:[20,0] vertex count = %d, want solid vertex count %d (no fragmentation)", len(gapless.Vertices()), len(solid.Vertices()))
+		}
+	})
+
+	t.Run("zero_dash_dots_with_round_caps", func(t *testing.T) {
+		dots := &sprite.Line{
+			Points:   []math2d.Vec2{{X: 10, Y: 20}, {X: 50, Y: 20}},
+			Width:    8,
+			Color:    core.RGB(0xffffff),
+			BeginCap: sprite.LineCapRound,
+			EndCap:   sprite.LineCapRound,
+			Dash:     []float32{0, 20},
+		}
+		d := core.NewDrawing(nil)
+		dots.Draw(d)
+		img := gametest.RenderOps(60, 40, d)
+		// Dots at x=10, x=30, x=50; gaps at x=20, x=40.
+		if img.RGBAAt(10, 20).A != 255 || img.RGBAAt(30, 20).A != 255 || img.RGBAAt(50, 20).A != 255 {
+			t.Fatalf("Dash:[0,20] round cap dots missing: (10)=%v (30)=%v (50)=%v", img.RGBAAt(10, 20), img.RGBAAt(30, 20), img.RGBAAt(50, 20))
+		}
+		if img.RGBAAt(20, 20).A != 0 || img.RGBAAt(40, 20).A != 0 {
+			t.Fatalf("Dash:[0,20] gaps not transparent: (20)=%v (40)=%v", img.RGBAAt(20, 20), img.RGBAAt(40, 20))
+		}
+	})
+
+	t.Run("black_antialiased_no_bright_gray_halo", func(t *testing.T) {
+		blackAA := &sprite.Line{
+			Points:      []math2d.Vec2{{X: 10, Y: 10}, {X: 90, Y: 50}},
+			Width:       6,
+			Color:       core.RGB(0x000000),
+			Antialiased: true,
+		}
+		// Outer AA vertices must be core.Transparent (0x00000100), never transparent white (0xffffff00).
+		foundTransparent := false
+		for i, v := range blackAA.Vertices() {
+			if v.Color == core.RGBA(0xffffff, 0) {
+				t.Fatalf("black Antialiased vertex %d has transparent white %#08x (causes gray halo)", i, uint32(v.Color))
+			}
+			if v.Color == core.Transparent {
+				foundTransparent = true
+			}
+		}
+		if !foundTransparent {
+			t.Fatal("black Antialiased line missing core.Transparent outer feather vertices")
+		}
+		// Render over transparent background and verify every semi-transparent fringe pixel stays black (RGB == 0).
+		d := core.NewDrawing(nil)
+		blackAA.Draw(d)
+		img := gametest.RenderOps(100, 64, d)
+		semiCount := 0
+		for y := range 64 {
+			for x := range 100 {
+				px := img.RGBAAt(x, y)
+				if px.A > 0 && px.A < 255 {
+					semiCount++
+					if px.R > 2 || px.G > 2 || px.B > 2 {
+						t.Fatalf("black Antialiased fringe pixel (%d,%d) = %v has bright halo", x, y, px)
+					}
+				}
+			}
+		}
+		if semiCount < 20 {
+			t.Fatalf("black Antialiased semi-transparent edge pixels = %d, want >= 20", semiCount)
+		}
+	})
+}
