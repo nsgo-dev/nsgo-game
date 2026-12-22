@@ -1,11 +1,13 @@
 package scenemodel_test
 
 import (
+	"math"
 	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
@@ -171,4 +173,69 @@ func TestDeformGolden(t *testing.T) {
 		t.Fatalf("RenderImage: %v", err)
 	}
 	assertReference(t, gametest.GoldenPath("", "deform"), img)
+}
+
+func TestDeformParityWithPublicRender3DModifiers(t *testing.T) {
+	built := buildDeformScene(t, `version: 4
+layers:
+  - name: l
+    objects:
+      - id: twisted
+        mesh: box
+        deform: [{kind: twist, axis: "y", angle: 90, slices: 8}]
+      - id: bent
+        mesh: cylinder
+        deform: [{kind: bend, axis: "y", angle: 90, slices: 16}]
+      - id: tapered
+        mesh: box
+        deform: [{kind: taper, axis: "y", factor: -0.5, slices: 4}]
+`, scenemodel.BuildOptions{})
+
+	box, err := scenemodel.PrimitiveMesh(sceneformat.MeshBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cyl, err := scenemodel.PrimitiveMesh(sceneformat.MeshCylinder)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantTwist, err := render3d.TwistMesh(box, render3d.TwistOptions{
+		Axis:   render3d.DeformAxisY,
+		Angle:  float32(90 * math.Pi / 180),
+		Slices: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotTwist := drawableOf(t, built, "twisted").Parts[0].Mesh
+	if !slices.Equal(gotTwist.Positions, wantTwist.Positions) || !slices.Equal(gotTwist.Normals, wantTwist.Normals) {
+		t.Fatal("scenemodel twist output differs from render3d.TwistMesh")
+	}
+
+	wantBend, err := render3d.BendMesh(cyl, render3d.BendOptions{
+		Axis:   render3d.DeformAxisY,
+		Angle:  float32(90 * math.Pi / 180),
+		Slices: 16,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotBend := drawableOf(t, built, "bent").Parts[0].Mesh
+	if !slices.Equal(gotBend.Positions, wantBend.Positions) || !slices.Equal(gotBend.Normals, wantBend.Normals) {
+		t.Fatal("scenemodel bend output differs from render3d.BendMesh")
+	}
+
+	wantTaper, err := render3d.TaperMesh(box, render3d.TaperOptions{
+		Axis:   render3d.DeformAxisY,
+		Factor: -0.5,
+		Slices: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotTaper := drawableOf(t, built, "tapered").Parts[0].Mesh
+	if !slices.Equal(gotTaper.Positions, wantTaper.Positions) || !slices.Equal(gotTaper.Normals, wantTaper.Normals) {
+		t.Fatal("scenemodel taper output differs from render3d.TaperMesh")
+	}
 }

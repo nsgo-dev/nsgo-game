@@ -1,0 +1,4 @@
+### Added
+
+- `game/mesh3d`, `game/render3d`, `game/particles`: export `MeshSurfaceSampler` (`NewMeshSurfaceSampler`, `NewMeshSurfaceSamplerWithOptions`, `NewColoredMeshSurfaceSampler`) for O(log T) deterministic area- and weight-weighted surface sampling with barycentric-interpolated smooth normals, UVs, and linear RGBA vertex colors, and have `particles.MeshSurface3D` delegate to it (#4302).
+- `game/render3d`, `game/scenemodel`: export CPU mesh modifiers `SliceMesh`, `TwistMesh`, `BendMesh`, `TaperMesh`, `DeformAlongCurve` (arc-length + Rotation-Minimizing Frame curve deformation along open/closed `math3d.Curve3D` with Jacobian normal/tangent transformation), and flat crack-free `TessellateMesh` / `TessellateMeshWithOptions`, with `scenemodel` YAML deforms delegating to the public `render3d` functions (#4302).
