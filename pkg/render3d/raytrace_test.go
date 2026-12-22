@@ -1046,24 +1046,25 @@ func TestSVGFDenoiserVarianceReductionEdgePreservationAndLifecycle(t *testing.T)
 				if (x+y+frame)%2 == 0 {
 					sign = -1
 				}
+				// Alpha carries an independent signal (e.g. a packed 4th shadow light) that must survive denoising.
 				if x < int(w/2) {
 					v := 0.8 + sign*0.25
-					pix[y*int(w)+x] = [4]float32{v, v, v, 1}
+					pix[y*int(w)+x] = [4]float32{v, v, v, 0.6}
 				} else {
 					v := 0.1 + sign*0.04
-					pix[y*int(w)+x] = [4]float32{v, v, v, 1}
+					pix[y*int(w)+x] = [4]float32{v, v, v, 0.3}
 				}
 			}
 		}
 		return pix
 	}
 
-	regionStats := func(pix [][4]float32, x0, x1, y0, y1 int) (mean, variance float64) {
+	regionStatsCh := func(pix [][4]float32, ch, x0, x1, y0, y1 int) (mean, variance float64) {
 		var sum, sumSq float64
 		n := 0
 		for y := y0; y < y1; y++ {
 			for x := x0; x < x1; x++ {
-				v := float64(pix[y*int(w)+x][0])
+				v := float64(pix[y*int(w)+x][ch])
 				sum += v
 				sumSq += v * v
 				n++
@@ -1072,6 +1073,9 @@ func TestSVGFDenoiserVarianceReductionEdgePreservationAndLifecycle(t *testing.T)
 		mean = sum / float64(n)
 		variance = sumSq/float64(n) - mean*mean
 		return mean, variance
+	}
+	regionStats := func(pix [][4]float32, x0, x1, y0, y1 int) (mean, variance float64) {
+		return regionStatsCh(pix, 0, x0, x1, y0, y1)
 	}
 
 	noisy0 := makeNoisyFrame(0)
@@ -1115,6 +1119,11 @@ func TestSVGFDenoiserVarianceReductionEdgePreservationAndLifecycle(t *testing.T)
 	if math.Abs(leftMean-0.8) > 0.08 || math.Abs(rightMean-0.1) > 0.08 {
 		t.Fatalf("SVGF blurred across sharp depth edge: leftMean=%.3f (want ~0.8), rightMean=%.3f (want ~0.1)", leftMean, rightMean)
 	}
+	leftAlpha, _ := regionStatsCh(denoised, 3, 2, int(w/2)-2, 4, int(h)-4)
+	rightAlpha, _ := regionStatsCh(denoised, 3, int(w/2)+2, int(w)-2, 4, int(h)-4)
+	if math.Abs(leftAlpha-0.6) > 0.03 || math.Abs(rightAlpha-0.3) > 0.03 {
+		t.Fatalf("SVGF lost the input alpha channel: leftAlpha=%.3f (want ~0.6), rightAlpha=%.3f (want ~0.3)", leftAlpha, rightAlpha)
+	}
 
 	// Test ResetHistory + immediate response to a new signal (disocclusion / camera cut).
 	svgf.ResetHistory()
@@ -1144,6 +1153,9 @@ func TestSVGFDenoiserVarianceReductionEdgePreservationAndLifecycle(t *testing.T)
 	resetMean, _ := regionStats(afterReset, 2, int(w/2)-2, 4, int(h)-4)
 	if math.Abs(resetMean-0.25) > 0.05 {
 		t.Fatalf("SVGF ResetHistory retained stale history: got %.3f, want ~0.25", resetMean)
+	}
+	if resetAlpha, _ := regionStatsCh(afterReset, 3, 2, int(w/2)-2, 4, int(h)-4); math.Abs(resetAlpha-1) > 0.02 {
+		t.Fatalf("SVGF after ResetHistory alpha = %.3f, want ~1", resetAlpha)
 	}
 
 	// Test Resize + clean release.

@@ -557,7 +557,9 @@ type RayTracingScene struct {
 	cpuIndices      []byte // 4 bytes per uint32 index
 	deadVertexBytes int
 	deadIndexBytes  int
-	geoDirty        bool
+	// geoDirty forces a full upload of both tables (a mesh was appended or the tables were compacted). geoVertDirty lists [start, end) byte ranges of cpuVertices rewritten in place by UpdateBLASMesh, so animating one mesh uploads only its own range.
+	geoDirty     bool
+	geoVertDirty [][2]int
 
 	// Active GPU resources for TLAS + metadata + geometry + alpha atlas.
 	tlasScope       *core.Scope
@@ -950,7 +952,9 @@ func (s *RayTracingScene) overwriteCPUGeoVertices(vOff uint32, m Mesh) {
 		binary.LittleEndian.PutUint32(s.cpuVertices[off+24:], math.Float32bits(uv.X))
 		binary.LittleEndian.PutUint32(s.cpuVertices[off+28:], math.Float32bits(uv.Y))
 	}
-	s.geoDirty = true
+	if !s.geoDirty && len(m.Positions) > 0 {
+		s.geoVertDirty = append(s.geoVertDirty, [2]int{base, base + len(m.Positions)*rtVertexStride})
+	}
 }
 
 // RegisterMesh uploads m to GPU buffers owned by s, creates a cached [gpu.BLAS],
@@ -1513,6 +1517,7 @@ func (s *RayTracingScene) compactCPUGeoIfNeeded() {
 	s.deadVertexBytes = 0
 	s.deadIndexBytes = 0
 	s.geoDirty = true
+	s.geoVertDirty = s.geoVertDirty[:0]
 	s.instBufDirty = true
 }
 
@@ -1694,16 +1699,20 @@ func (s *RayTracingScene) ensureGeoBuffers() error {
 	if len(iBytes) == 0 {
 		iBytes = make([]byte, rtIndexStride)
 	}
+	anyDirty := s.geoDirty || len(s.geoVertDirty) > 0
 	needAlloc := s.vbBuf == nil || s.ibBuf == nil ||
 		uint64(len(vBytes)) > s.vbBuf.Size() ||
 		uint64(len(iBytes)) > s.ibBuf.Size() ||
-		(s.usedInFrame && s.geoDirty)
+		(s.usedInFrame && anyDirty)
 	if !needAlloc {
 		if s.geoDirty {
 			s.dev.WriteBuffer(s.vbBuf, 0, vBytes)
 			s.dev.WriteBuffer(s.ibBuf, 0, iBytes)
-			s.geoDirty = false
+		} else if len(s.geoVertDirty) > 0 {
+			s.flushGeoVertRanges()
 		}
+		s.geoDirty = false
+		s.geoVertDirty = s.geoVertDirty[:0]
 		return nil
 	}
 
@@ -1784,8 +1793,24 @@ func (s *RayTracingScene) ensureGeoBuffers() error {
 	s.ibBuf = ib
 	s.ibBufTrack = it
 	s.geoDirty = false
+	s.geoVertDirty = s.geoVertDirty[:0]
 	s.bgDirty = true
 	return nil
+}
+
+// flushGeoVertRanges uploads only the merged cpuVertices byte ranges rewritten by UpdateBLASMesh since the last upload.
+func (s *RayTracingScene) flushGeoVertRanges() {
+	slices.SortFunc(s.geoVertDirty, func(a, b [2]int) int { return a[0] - b[0] })
+	start, end := s.geoVertDirty[0][0], s.geoVertDirty[0][1]
+	for _, r := range s.geoVertDirty[1:] {
+		if r[0] <= end {
+			end = max(end, r[1])
+			continue
+		}
+		s.dev.WriteBuffer(s.vbBuf, uint64(start), s.cpuVertices[start:end])
+		start, end = r[0], r[1]
+	}
+	s.dev.WriteBuffer(s.vbBuf, uint64(start), s.cpuVertices[start:end])
 }
 
 func (s *RayTracingScene) ensureInstanceBuffer(count int) error {

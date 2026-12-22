@@ -3,6 +3,7 @@ package scenemodel_test
 import (
 	"image"
 	"image/color"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -348,8 +349,8 @@ func TestRayTracingBridgeSteadyStateEnabledSkinningAndPruning(t *testing.T) {
 	lDisabled.SetEnabled(false)
 	built := &scenemodel.Built{
 		Lights: []*scenemodel.Light{
-			{Node: lEnabled, Doc: sceneformat.LightDoc{Kind: sceneformat.LightArea, Size: [2]float32{2, 2}}},
-			{Node: lDisabled, Doc: sceneformat.LightDoc{Kind: sceneformat.LightArea, Size: [2]float32{2, 2}}},
+			{Node: lEnabled, Doc: sceneformat.LightDoc{Kind: sceneformat.LightArea, Size: [2]float32{2, 2}, Shadows: true}},
+			{Node: lDisabled, Doc: sceneformat.LightDoc{Kind: sceneformat.LightArea, Size: [2]float32{2, 2}, Shadows: true}},
 		},
 	}
 	rtLights := scenemodel.RayTracingLights(built)
@@ -360,5 +361,66 @@ func TestRayTracingBridgeSteadyStateEnabledSkinningAndPruning(t *testing.T) {
 	_ = bridge.Close()
 	if got := countRTResources(); got != before {
 		t.Fatalf("leaked raytrace resources: got %d, want %d", got, before)
+	}
+}
+
+func TestRayTracingLightsKeepsOnlyShadowCasters(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: fill-dir-a
+        rotX: -0.7
+        light: {kind: directional, intensity: 1}
+      - id: fill-dir-b
+        rotX: -0.9
+        light: {kind: directional, intensity: 1}
+      - id: fill-spot-a
+        "y": 3
+        rotX: -1.5708
+        light: {kind: spot, intensity: 2, range: 10, outerCone: 40}
+      - id: fill-spot-b
+        "y": 3
+        x: 2
+        rotX: -1.5708
+        light: {kind: spot, intensity: 2, range: 10, outerCone: 40}
+      - id: key
+        "y": 2
+        x: 1
+        light: {kind: point, intensity: 4, range: 8, shadows: true}
+      - id: far-lamp
+        posZ: -40
+        light: {kind: point, intensity: 4, range: 8, shadows: true, fade: {begin: 8, length: 4}}
+      - id: softbox
+        "y": 2
+        rotX: -1.5708
+        light: {kind: area, size: [2, 1], intensity: 20, shadows: true}
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	kinds := func() []render3d.RTShadowLightKind {
+		var out []render3d.RTShadowLightKind
+		for _, l := range scenemodel.RayTracingLights(built) {
+			out = append(out, l.Kind)
+		}
+		return out
+	}
+	want := []render3d.RTShadowLightKind{render3d.RTShadowLightPoint, render3d.RTShadowLightArea}
+	if got := kinds(); !slices.Equal(got, want) {
+		t.Fatalf("RayTracingLights kinds = %v, want %v (fill lights without shadows and faded lights must not take slots)", got, want)
+	}
+	for _, l := range built.Lights {
+		if l.Object == "softbox" {
+			l.Node.SetEnabled(false)
+		}
+	}
+	want = []render3d.RTShadowLightKind{render3d.RTShadowLightPoint}
+	if got := kinds(); !slices.Equal(got, want) {
+		t.Fatalf("RayTracingLights kinds with the area light disabled = %v, want %v", got, want)
 	}
 }
