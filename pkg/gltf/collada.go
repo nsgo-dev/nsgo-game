@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"net/url"
 	pathpkg "path"
 	"sort"
 	"strconv"
@@ -1578,6 +1579,39 @@ func (b *colladaBuilder) addAccessor(data []byte, count int, typ string, compone
 	return len(b.accessors) - 1
 }
 
+// colladaImageRelPath maps a Collada <image><init_from> xs:anyURI to a slash-separated path for fs.FS lookup relative to the .dae. It decodes percent escapes and strips a file: scheme. When the URI names an absolute location (rooted path, drive letter, file:// authority, or another scheme), it returns only the base name with fallback set, so the caller looks for the image next to the .dae and skips the texture when it is absent.
+func colladaImageRelPath(raw string) (rel string, fallback bool) {
+	s := strings.TrimSpace(raw)
+	if u, err := url.PathUnescape(s); err == nil {
+		s = u
+	}
+	s = strings.ReplaceAll(s, `\`, "/")
+	if len(s) >= len("file:") && strings.EqualFold(s[:len("file:")], "file:") {
+		s = s[len("file:"):]
+		if rest, ok := strings.CutPrefix(s, "//"); ok {
+			// Drop the authority (usually empty or "localhost"); the rest is a rooted path.
+			fallback = true
+			s = ""
+			if i := strings.IndexByte(rest, '/'); i >= 0 {
+				s = rest[i:]
+			}
+		}
+	}
+	if strings.HasPrefix(s, "/") || strings.Contains(s, ":") {
+		fallback = true
+	}
+	if fallback {
+		s = pathpkg.Base(s)
+		if i := strings.LastIndexByte(s, ':'); i >= 0 {
+			s = s[i+1:] // drive-relative name such as C:wood.png
+		}
+		if s == "" || s == "." || s == ".." || s == "/" {
+			return "", true
+		}
+	}
+	return s, fallback
+}
+
 func (b *colladaBuilder) resolveImageTexture(eff *colladaEffect, texRef string) (int, error) {
 	if texRef == "" {
 		return -1, nil
@@ -1597,12 +1631,9 @@ func (b *colladaBuilder) resolveImageTexture(eff *colladaEffect, texRef string) 
 	if b.fsys == nil {
 		return -1, nil
 	}
-	rel := strings.ReplaceAll(strings.TrimSpace(rawPath), `\`, "/")
+	rel, fallback := colladaImageRelPath(rawPath)
 	if rel == "" {
 		return -1, nil
-	}
-	if strings.HasPrefix(rel, "/") || strings.Contains(rel, ":") {
-		return -1, fmt.Errorf("image path %q is not a relative path", rawPath)
 	}
 	baseDir := ""
 	if b.path != "" {
@@ -1628,6 +1659,10 @@ func (b *colladaBuilder) resolveImageTexture(eff *colladaEffect, texRef string) 
 	}
 	rawBytes, err := readBoundedFS(b.fsys, joined, maxColladaDecodedBytes)
 	if err != nil {
+		if fallback && errors.Is(err, fs.ErrNotExist) {
+			// The exporter's absolute location is outside fsys; without a copy next to the .dae the material keeps its factors.
+			return -1, nil
+		}
 		return -1, fmt.Errorf("read Collada image %s: %w", joined, err)
 	}
 	if _, err := decodeBoundedMTLImage(rawBytes, expectFmt); err != nil {

@@ -396,6 +396,56 @@ func TestLoadColladaRejectsMalformedAndAdversarial(t *testing.T) {
 	})
 }
 
+func TestLoadColladaImageInitFromURI(t *testing.T) {
+	daeWithImage := func(initFrom string) []byte {
+		return []byte(`<COLLADA>
+  <library_images><image id="img"><init_from>` + initFrom + `</init_from></image></library_images>
+  <library_effects><effect id="e"><profile_COMMON><technique sid="c"><lambert><diffuse><texture texture="img"/></diffuse></lambert></technique></profile_COMMON></effect></library_effects>
+  <library_materials><material id="m"><instance_effect url="#e"/></material></library_materials>
+  <library_geometries><geometry id="g"><mesh>
+    <source id="p"><float_array id="pa" count="9">0 0 0 1 0 0 0 1 0</float_array><technique_common><accessor source="#pa" count="3" stride="3"/></technique_common></source>
+    <vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
+    <triangles count="1" material="m"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
+  </mesh></geometry></library_geometries>
+  <library_visual_scenes><visual_scene id="s"><node id="n"><instance_geometry url="#g"/></node></visual_scene></library_visual_scenes>
+  <scene><instance_visual_scene url="#s"/></scene>
+</COLLADA>`)
+	}
+	pngData := makeTinyPNG(t)
+	cases := []struct {
+		name     string
+		initFrom string
+		files    []string
+		wantTex  bool
+	}{
+		{"percent_encoded_relative", "tex/wood%20grain.png", []string{"models/tex/wood grain.png"}, true},
+		{"file_uri_windows_drive", "file:///C:/proj/tex/wood%20grain.png", []string{"models/wood grain.png"}, true},
+		{"file_uri_localhost", "file://localhost/home/me/wood.png", []string{"models/wood.png"}, true},
+		{"file_uri_relative", "file:tex/wood.png", []string{"models/tex/wood.png"}, true},
+		{"windows_backslash_path", `C:\proj\tex\wood.png`, []string{"models/wood.png"}, true},
+		{"rooted_path", "/abs/tex/wood.png", []string{"models/wood.png"}, true},
+		{"absolute_missing_skips_texture", "file:///C:/proj/tex/missing.png", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := fstest.MapFS{"models/m.dae": {Data: daeWithImage(tc.initFrom)}}
+			for _, name := range tc.files {
+				fsys[name] = &fstest.MapFile{Data: pngData}
+			}
+			doc, err := gltf.LoadColladaFS(fsys, "models/m.dae")
+			if err != nil {
+				t.Fatalf("LoadColladaFS: %v", err)
+			}
+			if len(doc.Materials) != 1 {
+				t.Fatalf("len(Materials) = %d, want 1", len(doc.Materials))
+			}
+			if got := doc.Materials[0].BaseColorTexture != nil; got != tc.wantTex {
+				t.Fatalf("BaseColorTexture present = %v, want %v", got, tc.wantTex)
+			}
+		})
+	}
+}
+
 func TestLoadColladaConstantEmissionTexAndOpaqueModes(t *testing.T) {
 	dae := `<?xml version="1.0" encoding="utf-8"?>
 <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.5.0">
