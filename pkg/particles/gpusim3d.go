@@ -225,7 +225,7 @@ func validateGPULimits3D(lim gpu.Limits, cfg Emitter3DConfig) error {
 			"particles: maxParticles %d needs %d compute workgroups, over this device's limit of %d", capacity, gpuSimGroups(capacity), limit)
 	}
 	if sorts {
-		// The sort pads the slots to a power of two, whose workgroups may pass the dispatch limit the slots themselves stay within; its 8-byte pairs stay under the storage limit the 64-byte spawn records already checked.
+		// The sort pads the slots to a power of two, whose workgroups may pass the dispatch limit the slots themselves stay within; its 8-byte pairs stay under the storage limit the 96-byte spawn records already checked.
 		n := gpuSortSize(capacity)
 		if limit := lim.MaxComputeWorkgroupsPerDim; limit > 0 && gpuSimGroups(n) > limit {
 			return loaderr.Errorf("maxParticles", fmt.Sprintf("lower maxParticles to %d or less, or set blend: additive, for this device", fit),

@@ -643,7 +643,11 @@ func (e *Emitter) fireScheduledBursts() {
 			n := b.Count
 			if hasRange {
 				e.initRNG()
-				n = b.Count + e.rng.IntN(b.CountMax-b.Count+1)
+				if span := b.CountMax - b.Count; span == math.MaxInt {
+					n = b.Count + int(e.rng.Uint64()&uint64(math.MaxInt))
+				} else {
+					n = b.Count + e.rng.IntN(span+1)
+				}
 			}
 			if n <= 0 {
 				continue
@@ -745,12 +749,32 @@ func effectiveRate(baseRate float32, curve FloatCurve, duration, elapsed, dt tim
 	}
 	rate := float64(baseRate)
 	if len(curve) > 0 && duration > 0 {
-		t := float32((float64(elapsed) + float64(dt)*0.5) / float64(duration))
-		mult := curve.At(t)
-		if !(mult > 0) || isBadFloat(mult) {
+		clampMult := func(t float32) float64 {
+			m := curve.At(t)
+			if !(m > 0) || isBadFloat(m) {
+				return 0
+			}
+			return float64(m)
+		}
+		e0 := max(elapsed, time.Duration(0))
+		var mult float64
+		switch {
+		case e0 >= duration:
+			mult = clampMult(1)
+		case dt > 0 && duration-e0 < dt:
+			// Step crosses RateCurveDuration: integrate [e0, duration] with its midpoint and [duration, e0+dt] at t=1.
+			d1 := float64(duration - e0)
+			d2 := float64(dt) - d1
+			t1 := float32((float64(e0) + float64(duration)) * 0.5 / float64(duration))
+			mult = (clampMult(t1)*d1 + clampMult(1)*d2) / float64(dt)
+		default:
+			t := float32((float64(e0) + float64(dt)*0.5) / float64(duration))
+			mult = clampMult(t)
+		}
+		if !(mult > 0) {
 			return 0
 		}
-		rate *= float64(mult)
+		rate *= mult
 	}
 	if !(rate > 0) || math.IsNaN(rate) || math.IsInf(rate, 0) {
 		return 0
@@ -1181,18 +1205,7 @@ func (e *Emitter) spawnAtWithParams(originX, originY, ivx, ivy float32, params E
 	if params.Size > 0 && !isBadFloat(params.Size) {
 		scale = params.Size
 	} else if e.ScaleMin > 0 || e.ScaleMax > 0 {
-		lo, hi := e.ScaleMin, e.ScaleMax
-		if isBadFloat(lo) || lo < 0 {
-			lo = 0
-		}
-		if isBadFloat(hi) || hi < 0 {
-			hi = 0
-		}
-		if hi <= lo {
-			scale = lo
-		} else {
-			scale = e.randFloat(lo, hi)
-		}
+		scale = nextAxisScale3D(e.rng, e.ScaleMin, e.ScaleMax)
 	}
 
 	var startColor core.Color
