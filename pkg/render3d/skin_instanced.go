@@ -25,8 +25,9 @@ const (
 	SkinnedInstanceColorLocation    = 12
 	SkinnedInstanceBoneMetaLocation = 13
 
-	defaultInstSkinCap  = 16
-	defaultInstSkinMult = 4
+	defaultInstSkinCap         = 16
+	defaultInstSkinMult        = 4
+	unframedMaxInstSkinRingCap = uint64(unframedMaxBoneRingSlots)
 )
 
 // SkinnedInstanceLayout returns the per-instance vertex buffer layout for vertex slot 1 of [InstancedSkinnedMesh] pipelines (locations 8..13, 6 attributes, leaving locations 0..7 for [FullSkinnedVertexLayout] within WebGPU's 16-attribute limit).
@@ -319,6 +320,11 @@ type InstancedSkinnedMesh struct {
 	packedMats  []math3d.Mat4
 	jointCount  int
 
+	curBoneBG     *gpu.BindGroup
+	curBoneDynOff uint32
+	hasBoneSnap   bool
+	useSharedBone bool
+
 	frameStart    bool
 	frameReset    bool
 	dirty         bool
@@ -383,9 +389,6 @@ func NewInstancedSkinnedMesh(cx *core.Scope, dev *gpu.Device, m SkinnedMesh, opt
 	}
 	im, err := newInstancedSkinnedMesh(cx, baseScope, dev, gpuMesh, bones, true, true, opts)
 	if err != nil {
-		_ = bones.Close()
-		_ = gpuMesh.Close()
-		disposeScope(baseScope)
 		return nil, err
 	}
 	return im, nil
@@ -589,6 +592,7 @@ func (m *InstancedSkinnedMesh) SetInstances(transforms []math3d.Mat4, colors []c
 			}
 		}
 	}
+	m.useSharedBone = false
 	m.dirty = true
 	return nil
 }
@@ -670,11 +674,12 @@ func (m *InstancedSkinnedMesh) SetInstancesWithSharedPoses(transforms []math3d.M
 			m.boneOffsets[i] = slot * uint32(jointCount)
 		}
 	}
+	m.useSharedBone = false
 	m.dirty = true
 	return nil
 }
 
-// SetMultiSkinnedMesh applies the visible prefix described by mm to m.
+// SetMultiSkinnedMesh applies the visible prefix described by mm to m. When mm.JointMatrices is empty and mm.BoneOffsets is provided, m binds pre-uploaded poses in its shared [GPUBoneTexture] without overwriting the bone texture.
 func (m *InstancedSkinnedMesh) SetMultiSkinnedMesh(mm MultiSkinnedMesh) error {
 	if err := mm.Validate(); err != nil {
 		return err
@@ -688,10 +693,41 @@ func (m *InstancedSkinnedMesh) SetMultiSkinnedMesh(mm MultiSkinnedMesh) error {
 	if len(joints) != 0 {
 		joints = joints[:n]
 	}
+	if len(joints) == 0 && len(mm.BoneOffsets) != 0 {
+		if m == nil || m.closed {
+			return fmt.Errorf("%w: nil or closed instanced skinned mesh", ErrInvalidSkin)
+		}
+		m.transforms = append(m.transforms[:0], mm.Transforms[:n]...)
+		m.colors = resizeColors(m.colors, n)
+		if len(colors) == n {
+			copy(m.colors, colors)
+		} else {
+			for i := range m.colors {
+				m.colors[i] = core.Color(0xffffffff)
+			}
+		}
+		m.boneOffsets = resizeUint32(m.boneOffsets, n)
+		copy(m.boneOffsets, mm.BoneOffsets[:n])
+		m.packedMats = m.packedMats[:0]
+		m.jointCount = 0
+		m.useSharedBone = true
+		m.hasBoneSnap = false
+		m.curBoneBG = nil
+		m.curBoneDynOff = 0
+		m.dirty = true
+		return nil
+	}
 	if err := m.SetInstances(mm.Transforms[:n], colors, joints); err != nil {
 		return err
 	}
 	if len(mm.BoneOffsets) != 0 {
+		if len(m.packedMats) > 0 && m.jointCount > 0 {
+			for i, off := range mm.BoneOffsets[:n] {
+				if uint64(off)+uint64(m.jointCount) > uint64(len(m.packedMats)) {
+					return fmt.Errorf("%w: instance %d bone offset %d exceeds packed matrix count %d for jointCount %d", ErrInvalidSkin, i, off, len(m.packedMats), m.jointCount)
+				}
+			}
+		}
 		copy(m.boneOffsets, mm.BoneOffsets[:n])
 	}
 	return nil
@@ -794,10 +830,14 @@ func (m *InstancedSkinnedMesh) Update(dev *gpu.Device) (bool, error) {
 
 	var stagedV *stagedSkinInstRing
 	if vStart+uint64(n) > uint64(m.vCap) {
-		if !m.frameStart && uint64(m.vCap) >= uint64(n)*defaultInstSkinMult {
+		unframedCap := uint64(n) * unframedMaxInstSkinRingCap
+		if !m.frameStart && uint64(m.vCap) >= unframedCap {
 			vStart = 0
 		} else {
 			newCap := max(uint64(m.vCap)*2, vStart+uint64(n))
+			if !m.frameStart && newCap > unframedCap {
+				newCap = max(unframedCap, uint64(n))
+			}
 			sv, err := m.stageVertexRing(dev, newCap)
 			if err != nil {
 				return false, err
@@ -808,9 +848,14 @@ func (m *InstancedSkinnedMesh) Update(dev *gpu.Device) (bool, error) {
 	}
 
 	// Upload packed bones before committing vertex ring so a bone upload failure leaves vertex state untouched.
-	if err := m.bones.UpdatePacked(dev, m.jointCount, m.packedMats); err != nil {
-		_ = stagedV.close()
-		return false, err
+	if !m.useSharedBone {
+		if err := m.bones.UpdatePacked(dev, m.jointCount, m.packedMats); err != nil {
+			_ = stagedV.close()
+			return false, err
+		}
+		m.curBoneBG = m.bones.BindGroup()
+		m.curBoneDynOff = m.bones.DynamicOffset()
+		m.hasBoneSnap = true
 	}
 
 	if stagedV != nil {
@@ -841,12 +886,16 @@ func (m *InstancedSkinnedMesh) reserveRingForDraw() {
 	}
 }
 
-// Bind binds m's packed [GPUBoneTexture] at group and reserves the active instance vertex and bone ring slices for the current encoder.
+// Bind binds m's packed [GPUBoneTexture] at group and reserves the active instance vertex and bone ring slices for the current encoder. When multiple crowds share one [GPUBoneTexture] in the same encoder, Bind uses the bind group and dynamic offset snapshotted by m's own Update.
 func (m *InstancedSkinnedMesh) Bind(pass *gpu.RenderPass, group uint32) {
 	if pass == nil || !m.Valid() {
 		return
 	}
 	m.reserveRingForDraw()
+	if !m.useSharedBone && m.hasBoneSnap && m.curBoneBG != nil && m.curBoneBG.Valid() {
+		pass.SetBindGroup(group, m.curBoneBG, m.curBoneDynOff)
+		return
+	}
 	m.bones.Bind(pass, group)
 }
 
@@ -902,18 +951,24 @@ func (m *InstancedSkinnedMesh) Layout() *gpu.BindGroupLayout {
 	return m.bones.Layout()
 }
 
-// BindGroup returns the underlying bone texture bind group.
+// BindGroup returns the active bone texture bind group for m's latest uploaded pose slice.
 func (m *InstancedSkinnedMesh) BindGroup() *gpu.BindGroup {
 	if m == nil || m.bones == nil {
 		return nil
 	}
+	if !m.useSharedBone && m.hasBoneSnap && m.curBoneBG != nil && m.curBoneBG.Valid() {
+		return m.curBoneBG
+	}
 	return m.bones.BindGroup()
 }
 
-// DynamicOffset returns the underlying bone texture's dynamic uniform offset.
+// DynamicOffset returns the bone texture dynamic uniform offset for m's latest uploaded pose slice.
 func (m *InstancedSkinnedMesh) DynamicOffset() uint32 {
 	if m == nil || m.bones == nil {
 		return 0
+	}
+	if !m.useSharedBone && m.hasBoneSnap && m.curBoneBG != nil && m.curBoneBG.Valid() {
+		return m.curBoneDynOff
 	}
 	return m.bones.DynamicOffset()
 }
@@ -969,6 +1024,9 @@ func (m *InstancedSkinnedMesh) Close() error {
 	}
 	m.closed = true
 	m.instanceCount = 0
+	m.curBoneBG = nil
+	m.curBoneDynOff = 0
+	m.hasBoneSnap = false
 	var err error
 	err = errors.Join(err, m.flushRetired())
 	untrackGPUResource(m.vTrackID)
@@ -1014,10 +1072,12 @@ func NewInstancedSkinnedMeshPipeline(cx *core.Scope, dev *gpu.Device, camLayout,
 		[]gpu.VertexBufferLayout{FullSkinnedVertexLayout(), SkinnedInstanceLayout()}, opts)
 }
 
-// NewLitPBRInstancedSkinnedPipeline compiles [LitPBRInstancedSkinnedWGSL] (or its linear HDR variant when opts.LinearOutput is set) for single-draw-call Lit PBR + Shadow + Fog + IBL + normal-map tangent + vertex-color instanced skinned crowds.
+// NewLitPBRInstancedSkinnedPipeline compiles [LitPBRInstancedSkinnedWGSL] (or its linear variant when opts.LinearOutput is set or the resolved color format is sRGB so hardware sRGB encoding does not double-gamma) for single-draw-call Lit PBR + Shadow + Fog + IBL + normal-map tangent + vertex-color instanced skinned crowds.
 func NewLitPBRInstancedSkinnedPipeline(cx *core.Scope, dev *gpu.Device, camLayout, lightLayout, skinDrawLayout, skinEnvLayout *gpu.BindGroupLayout, opts ScalableSkinPipelineOptions) (*gpu.Pipeline, error) {
+	colorFmt := resolveScalableSkinColorFormat(dev, opts.ColorFormat)
+	opts.ColorFormat = colorFmt
 	src := LitPBRInstancedSkinnedWGSL
-	if opts.LinearOutput {
+	if opts.LinearOutput || colorFmt.IsSRGB() {
 		src = litPBRInstancedSkinnedLinearWGSL
 	}
 	return buildScalableSkinColorPipeline(cx, dev, src, "render3d.lit_pbr_instanced_skinned",

@@ -912,6 +912,336 @@ func TestScalableSkinEffectScopeSurvivalAndZeroLeak(t *testing.T) {
 	}
 }
 
+// TestLitPBRScalableSkinnedAndInstancedSRGBSwapchainNoDoubleGamma verifies that rendering with !LinearOutput onto an sRGB color target (FormatRGBA8UnormSRGB) skips manual linear_to_srgb so hardware sRGB encoding does not double-gamma, matching FormatRGBA8Unorm output closely on both NewLitPBRScalableSkinnedPipeline and NewLitPBRInstancedSkinnedPipeline.
+func TestLitPBRScalableSkinnedAndInstancedSRGBSwapchainNoDoubleGamma(t *testing.T) {
+	renderOne := func(colorFmt gpu.TextureFormat, instanced bool) color.RGBA {
+		sr := gpu.NewSoftwareRendererWithConfig(32, 32, colorFmt, gpu.FormatDepth24Plus, 1)
+		defer sr.Close()
+		dev := sr.Device()
+
+		camBuf, err := render3d.NewCameraBuffer(nil, dev)
+		if err != nil {
+			t.Fatalf("NewCameraBuffer: %v", err)
+		}
+		defer camBuf.Close()
+		camBuf.WriteCamera(scene3d.NewOrthographicCamera(math3d.Vec3{Z: 4}, 2, 1, 0.1, 10))
+
+		lightBuf, err := render3d.NewLightBuffer(nil, dev, render3d.LightRig{
+			Directional: []render3d.DirectionalLight{{
+				Direction: math3d.Vec3{Z: -1},
+				Color:     math3d.Vec3{X: 1, Y: 1, Z: 1},
+				Intensity: 1.0,
+			}},
+		}, render3d.LightBufferOptions{})
+		if err != nil {
+			t.Fatalf("NewLightBuffer: %v", err)
+		}
+		defer lightBuf.Close()
+
+		// Mid-gray linear base color (~0.22 linear -> ~127 sRGB; double-gamma would encode ~188!).
+		sm := makeSkinnedQuad(0, 4, 0, 1.0, math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1})
+		drawBuf, err := render3d.NewPBRDrawBuffer(nil, dev, nil, render3d.NewPBRDrawUniform(
+			math3d.Mat4Identity(),
+			render3d.PBRMaterial{BaseColor: math3d.Vec3{X: 0.22, Y: 0.22, Z: 0.22}, Roughness: 0.9},
+		), false)
+		if err != nil {
+			t.Fatalf("NewPBRDrawBuffer: %v", err)
+		}
+		defer drawBuf.Close()
+
+		envGroup, err := render3d.NewGPUScalableSkinEnv(nil, dev, render3d.ScalableSkinEnvOptions{Label: "srgb_env"})
+		if err != nil {
+			t.Fatalf("NewGPUScalableSkinEnv: %v", err)
+		}
+		defer envGroup.Close()
+
+		if !instanced {
+			gpuMesh, err := render3d.UploadFullSkinnedMesh(nil, dev, sm, render3d.MeshUpload{Label: "srgb_mesh"})
+			if err != nil {
+				t.Fatalf("UploadFullSkinnedMesh: %v", err)
+			}
+			defer gpuMesh.Close()
+			bones, err := render3d.NewGPUBoneTexture(nil, dev, render3d.BoneTextureOptions{Label: "srgb_bones", JointCapacity: 8})
+			if err != nil {
+				t.Fatalf("NewGPUBoneTexture: %v", err)
+			}
+			defer bones.Close()
+			bones.BeginFrame()
+			if err := bones.Update(dev, []math3d.Mat4{math3d.Mat4Identity()}); err != nil {
+				t.Fatalf("bones.Update: %v", err)
+			}
+			skinDraw, err := render3d.NewGPUScalableSkinDraw(nil, dev, drawBuf, bones, render3d.ScalableSkinDrawOptions{Label: "srgb_draw"})
+			if err != nil {
+				t.Fatalf("NewGPUScalableSkinDraw: %v", err)
+			}
+			defer skinDraw.Close()
+			pipe, err := render3d.NewLitPBRScalableSkinnedPipeline(nil, dev, camBuf.Layout(), lightBuf.Layout(), skinDraw.Layout(), envGroup.Layout(), render3d.ScalableSkinPipelineOptions{
+				DepthFormat: gpu.FormatDepth24Plus,
+				DoubleSided: true,
+			})
+			if err != nil {
+				t.Fatalf("NewLitPBRScalableSkinnedPipeline: %v", err)
+			}
+			defer pipe.Close()
+			img := renderToImage(t, sr, func(pass *gpu.RenderPass) {
+				pass.SetPipeline(pipe)
+				pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+				lightBuf.Bind(pass)
+				skinDraw.Bind(pass, render3d.PBRDrawGroup)
+				envGroup.Bind(pass, render3d.ScalableSkinEnvGroup)
+				gpuMesh.Draw(pass)
+			})
+			return img.RGBAAt(16, 16)
+		}
+
+		inst, err := render3d.NewInstancedSkinnedMesh(nil, dev, sm, render3d.InstancedSkinnedOptions{Label: "srgb_inst", InstanceCapacity: 4, JointCapacity: 8})
+		if err != nil {
+			t.Fatalf("NewInstancedSkinnedMesh: %v", err)
+		}
+		defer inst.Close()
+		inst.BeginFrame()
+		if err := inst.SetInstances([]math3d.Mat4{math3d.Mat4Identity()}, nil, [][]math3d.Mat4{{math3d.Mat4Identity()}}); err != nil {
+			t.Fatalf("SetInstances: %v", err)
+		}
+		if _, err := inst.Update(dev); err != nil {
+			t.Fatalf("inst.Update: %v", err)
+		}
+		skinDraw, err := render3d.NewGPUScalableSkinDraw(nil, dev, drawBuf, inst.BoneTexture(), render3d.ScalableSkinDrawOptions{Label: "srgb_inst_draw"})
+		if err != nil {
+			t.Fatalf("NewGPUScalableSkinDraw: %v", err)
+		}
+		defer skinDraw.Close()
+		pipe, err := render3d.NewLitPBRInstancedSkinnedPipeline(nil, dev, camBuf.Layout(), lightBuf.Layout(), skinDraw.Layout(), envGroup.Layout(), render3d.ScalableSkinPipelineOptions{
+			DepthFormat: gpu.FormatDepth24Plus,
+			DoubleSided: true,
+		})
+		if err != nil {
+			t.Fatalf("NewLitPBRInstancedSkinnedPipeline: %v", err)
+		}
+		defer pipe.Close()
+		img := renderToImage(t, sr, func(pass *gpu.RenderPass) {
+			pass.SetPipeline(pipe)
+			pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+			lightBuf.Bind(pass)
+			skinDraw.Bind(pass, render3d.PBRDrawGroup)
+			envGroup.Bind(pass, render3d.ScalableSkinEnvGroup)
+			inst.DrawWithGroup(pass)
+		})
+		return img.RGBAAt(16, 16)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		instanced bool
+	}{
+		{"scalable", false},
+		{"instanced", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unorm := renderOne(gpu.FormatRGBA8Unorm, tc.instanced)
+			srgb := renderOne(gpu.FormatRGBA8UnormSRGB, tc.instanced)
+			if unorm.R < 40 || unorm.R > 200 {
+				t.Fatalf("unexpected mid-gray baseline on UNORM: %+v", unorm)
+			}
+			diff := int(srgb.R) - int(unorm.R)
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff > 4 {
+				t.Fatalf("double-gamma mismatch on sRGB swapchain: unorm=%+v srgb=%+v (diff %d > 4)", unorm, srgb, diff)
+			}
+		})
+	}
+}
+
+// TestInstancedSkinnedSharedBoneTextureTwoCrowdsSameEncoder verifies that two crowds created via NewInstancedSkinnedMeshShared sharing one GPUBoneTexture keep independent snapshotted bone slices when both Update before either Draws in the same encoder, and that SetMultiSkinnedMesh with pre-uploaded shared poses (JointMatrices == nil, BoneOffsets != nil) does not clobber the shared GPUBoneTexture.
+func TestInstancedSkinnedSharedBoneTextureTwoCrowdsSameEncoder(t *testing.T) {
+	sr := gpu.NewSoftwareRendererWithConfig(64, 32, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer camBuf.Close()
+	camBuf.WriteCamera(scene3d.NewOrthographicCamera(math3d.Vec3{Z: 4}, 2, 2, 0.1, 10))
+
+	sm := makeSkinnedQuad(0, 4, 0, 0.35, math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1})
+	sharedMesh, err := render3d.UploadFullSkinnedMesh(nil, dev, sm, render3d.MeshUpload{Label: "shared_mesh"})
+	if err != nil {
+		t.Fatalf("UploadFullSkinnedMesh: %v", err)
+	}
+	defer sharedMesh.Close()
+
+	// Tiny ring capacity (1 slot) so crowdB.Update also forces mid-encoder ring growth!
+	sharedBones, err := render3d.NewGPUBoneTexture(nil, dev, render3d.BoneTextureOptions{
+		Label:            "shared_bones",
+		JointCapacity:    4,
+		InitialRingSlots: 1,
+	})
+	if err != nil {
+		t.Fatalf("NewGPUBoneTexture: %v", err)
+	}
+	defer sharedBones.Close()
+
+	crowdA, err := render3d.NewInstancedSkinnedMeshShared(nil, dev, sharedMesh, sharedBones, render3d.InstancedSkinnedOptions{Label: "crowdA", InstanceCapacity: 4})
+	if err != nil {
+		t.Fatalf("NewInstancedSkinnedMeshShared(A): %v", err)
+	}
+	defer crowdA.Close()
+
+	crowdB, err := render3d.NewInstancedSkinnedMeshShared(nil, dev, sharedMesh, sharedBones, render3d.InstancedSkinnedOptions{Label: "crowdB", InstanceCapacity: 4})
+	if err != nil {
+		t.Fatalf("NewInstancedSkinnedMeshShared(B): %v", err)
+	}
+	defer crowdB.Close()
+
+	pipe, err := render3d.NewInstancedSkinnedMeshPipeline(nil, dev, camBuf.Layout(), sharedBones.Layout(), render3d.ScalableSkinPipelineOptions{
+		DepthFormat: gpu.FormatDepth24Plus,
+		DoubleSided: true,
+	})
+	if err != nil {
+		t.Fatalf("NewInstancedSkinnedMeshPipeline: %v", err)
+	}
+	defer pipe.Close()
+
+	// 1. Update BOTH crowds into the shared GPUBoneTexture BEFORE drawing either in the same encoder!
+	sharedBones.BeginFrame()
+	crowdA.BeginFrame()
+	crowdB.BeginFrame()
+	if err := crowdA.SetInstances([]math3d.Mat4{math3d.Mat4Identity()}, nil, [][]math3d.Mat4{{math3d.Translate(math3d.Vec3{X: -1.0})}}); err != nil {
+		t.Fatalf("crowdA.SetInstances: %v", err)
+	}
+	if err := crowdB.SetInstances([]math3d.Mat4{math3d.Mat4Identity()}, nil, [][]math3d.Mat4{{math3d.Translate(math3d.Vec3{X: 1.0})}}); err != nil {
+		t.Fatalf("crowdB.SetInstances: %v", err)
+	}
+	if _, err := crowdA.Update(dev); err != nil {
+		t.Fatalf("crowdA.Update: %v", err)
+	}
+	if _, err := crowdB.Update(dev); err != nil {
+		t.Fatalf("crowdB.Update: %v", err)
+	}
+
+	img := renderToImage(t, sr, func(pass *gpu.RenderPass) {
+		pass.SetPipeline(pipe)
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		crowdA.Draw(pass, render3d.SkinGroup)
+		crowdB.Draw(pass, render3d.SkinGroup)
+	})
+	leftPx := readPixelRGBA(img, 16, 16)
+	rightPx := readPixelRGBA(img, 48, 16)
+	if pixelLuma(leftPx) < 40 || pixelLuma(rightPx) < 40 {
+		t.Fatalf("two crowds sharing GPUBoneTexture clobbered each other: left=%+v right=%+v", leftPx, rightPx)
+	}
+
+	// 2. SetMultiSkinnedMesh with pre-uploaded shared poses (JointMatrices == nil, BoneOffsets != nil) must NOT wipe sharedBones!
+	sharedBones.BeginFrame()
+	crowdA.BeginFrame()
+	packed := make([]math3d.Mat4, 8)
+	for i := range packed {
+		packed[i] = math3d.Mat4Identity()
+	}
+	packed[0] = math3d.Translate(math3d.Vec3{X: -1.0})
+	packed[4] = math3d.Translate(math3d.Vec3{X: 1.0})
+	if err := sharedBones.UpdatePacked(dev, 4, packed); err != nil {
+		t.Fatalf("sharedBones.UpdatePacked: %v", err)
+	}
+	if err := crowdA.SetMultiSkinnedMesh(render3d.MultiSkinnedMesh{
+		Transforms:  []math3d.Mat4{math3d.Mat4Identity(), math3d.Mat4Identity()},
+		BoneOffsets: []uint32{0, 4},
+	}); err != nil {
+		t.Fatalf("SetMultiSkinnedMesh(pre-uploaded shared): %v", err)
+	}
+	if _, err := crowdA.Update(dev); err != nil {
+		t.Fatalf("crowdA.Update(pre-uploaded shared): %v", err)
+	}
+	if sharedBones.JointCount() != 4 {
+		t.Fatalf("SetMultiSkinnedMesh clobbered sharedBones.JointCount(): got %d, want 4", sharedBones.JointCount())
+	}
+	imgShared := renderToImage(t, sr, func(pass *gpu.RenderPass) {
+		pass.SetPipeline(pipe)
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		crowdA.Draw(pass, render3d.SkinGroup)
+	})
+	if pixelLuma(readPixelRGBA(imgShared, 16, 16)) < 40 || pixelLuma(readPixelRGBA(imgShared, 48, 16)) < 40 {
+		t.Fatalf("pre-uploaded shared poses via SetMultiSkinnedMesh failed: left=%+v right=%+v",
+			readPixelRGBA(imgShared, 16, 16), readPixelRGBA(imgShared, 48, 16))
+	}
+
+	// 3. Out-of-bounds BoneOffsets with explicit JointMatrices must be rejected with ErrInvalidSkin.
+	if err := crowdA.SetMultiSkinnedMesh(render3d.MultiSkinnedMesh{
+		Transforms:    []math3d.Mat4{math3d.Mat4Identity()},
+		JointMatrices: [][]math3d.Mat4{{math3d.Mat4Identity()}},
+		BoneOffsets:   []uint32{100},
+	}); !errors.Is(err, render3d.ErrInvalidSkin) {
+		t.Fatalf("out-of-bounds BoneOffsets err = %v, want ErrInvalidSkin", err)
+	}
+}
+
+// TestGPUScalableSkinDrawSyncDisposedScopeAndEnvShadowFilterSync verifies GPUScalableSkinDraw.Sync rejects a disposed ownerScope and GPUScalableSkinEnv refreshes its comparison sampler bind group when DirectionalShadowMap filter changes without leaking.
+func TestGPUScalableSkinDrawSyncDisposedScopeAndEnvShadowFilterSync(t *testing.T) {
+	sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	before := len(render3d.Resources())
+
+	sc := core.NewRoot(core.RootOptions{})
+	drawBuf, err := render3d.NewPBRDrawBuffer(sc, dev, nil, render3d.NewPBRDrawUniform(
+		math3d.Mat4Identity(),
+		render3d.PBRMaterial{BaseColor: math3d.Vec3{X: 1, Y: 1, Z: 1}, Roughness: 0.8},
+	), false)
+	if err != nil {
+		t.Fatalf("NewPBRDrawBuffer: %v", err)
+	}
+	bones, err := render3d.NewGPUBoneTexture(sc, dev, render3d.BoneTextureOptions{Label: "sync_bones", JointCapacity: 8})
+	if err != nil {
+		t.Fatalf("NewGPUBoneTexture: %v", err)
+	}
+	skinDraw, err := render3d.NewGPUScalableSkinDraw(sc, dev, drawBuf, bones, render3d.ScalableSkinDrawOptions{Label: "sync_draw"})
+	if err != nil {
+		t.Fatalf("NewGPUScalableSkinDraw: %v", err)
+	}
+
+	sm, err := render3d.NewDirectionalShadowMap(sc, dev, render3d.ShadowMapOptions{Resolution: 64, PCFKernel: render3d.ShadowFilterPCF3x3})
+	if err != nil {
+		t.Fatalf("NewDirectionalShadowMap: %v", err)
+	}
+	envGroup, err := render3d.NewGPUScalableSkinEnv(sc, dev, render3d.ScalableSkinEnvOptions{
+		Label:  "sync_env",
+		Shadow: sm,
+	})
+	if err != nil {
+		t.Fatalf("NewGPUScalableSkinEnv: %v", err)
+	}
+	bgBefore := envGroup.BindGroup()
+	cfg := render3d.DefaultDirectionalShadowConfig()
+	cfg.Resolution = 64
+	cfg.PCFKernel = render3d.ShadowFilterHard
+	if _, err := sm.Update(dev, cfg); err != nil {
+		t.Fatalf("sm.Update(Hard): %v", err)
+	}
+	if err := envGroup.Sync(dev); err != nil {
+		t.Fatalf("envGroup.Sync: %v", err)
+	}
+	if envGroup.BindGroup() == bgBefore {
+		t.Fatalf("expected GPUScalableSkinEnv.Sync to rebuild bind group on shadow filter change")
+	}
+	envGroup.BeginFrame()
+
+	sc.Dispose()
+	if err := skinDraw.Sync(dev); err == nil {
+		t.Fatalf("expected GPUScalableSkinDraw.Sync to fail on disposed ownerScope")
+	}
+	if err := envGroup.Sync(dev); err == nil {
+		t.Fatalf("expected GPUScalableSkinEnv.Sync to fail on disposed ownerScope")
+	}
+	if after := len(render3d.Resources()); after != before {
+		t.Fatalf("resource leak after scope dispose: before=%d after=%d", before, after)
+	}
+}
+
 func renderToImage(t *testing.T, sr *gpu.SoftwareRenderer, record func(pass *gpu.RenderPass)) *image.RGBA {
 	t.Helper()
 	dev := sr.Device()

@@ -5596,7 +5596,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	if mat == nil || mat.group == nil || mesh == nil {
 		return
 	}
-	if pr.skin != nil && pr.skin.gpuActive() {
+	if pr.skin != nil && pr.skin.gpuActive() && !pr.isUnskinnedLOD(rd.LODIndex) {
 		r.drawGPUSkinnedResolved(pass, st, pr, pd, mat, rd)
 		return
 	}

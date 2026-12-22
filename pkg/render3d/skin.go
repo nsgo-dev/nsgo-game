@@ -19,7 +19,7 @@ const (
 	// MaxSkinJoints is the maximum number of joint matrices stored in one legacy uniform-buffer [GPUSkinPalette]. 128 mat4x4<f32> entries occupy 8192 bytes ([SkinUniformSize]), staying comfortably below WebGL 2 and OpenGL ES 3.0's 16 KiB minimum MAX_UNIFORM_BLOCK_SIZE. For skeletons exceeding 128 joints (up to [MaxBoneTextureJoints]), use [GPUBoneTexture].
 	MaxSkinJoints = 128
 
-	// MaxBoneTextureJoints is the maximum number of joints accepted by [SkinnedMesh], [SkinnedMeshFromGLTF], [SkinJointMatricesWithTransform], and [GPUBoneTexture]. 4096 joints cover detailed humanoid, VRM, facial, and cloth/hair rigs while fitting comfortably inside a portable 2D FormatRGBA32Float bone texture across WebGL 2, GLES 3.0, Metal, Vulkan, WebGPU, and the software GPU.
+	// MaxBoneTextureJoints is the maximum number of joints accepted by [SkinnedMesh], [SkinnedMeshFromGLTF], [SkinJointMatricesWithTransform], and [GPUBoneTexture]. 4096 joints cover detailed humanoid, VRM, facial, and cloth/hair rigs inside a 2D FormatRGBA32Float bone texture on backends supporting FormatRGBA32Float (WebGPU, Metal, Vulkan, WebGL 2, GLES 3.0 with float texture support, and the software GPU); backends without FormatRGBA32Float fall back to CPU skinning.
 	MaxBoneTextureJoints = 4096
 
 	// SkinUniformSize is the byte size of the skin uniform block that [AppendJointMatrices] writes and [SkinWGSL] declares: MaxSkinJoints * 64 = 8192 bytes.

@@ -155,7 +155,7 @@ func TestRendererRejectsMismatchedPartSkin(t *testing.T) {
 			tc.edit(d)
 			sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
 			t.Cleanup(sr.Close)
-			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{DisableGPUSkinning: true})
+			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
 			if err == nil {
 				_ = r.Close()
 			}
@@ -444,4 +444,100 @@ func TestGPUSkinSceneShaderCompilationAndSize(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestGPUSkinCrossFadeDrawGroupCacheClothAndLODGuards(t *testing.T) {
+	built, err := Build(&sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "skin_guards",
+		Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{
+			{ID: "cam", PosZ: 5, Camera: &sceneformat.Camera3DDoc{Projection: sceneformat.ProjectionPerspective, Current: true}},
+			{ID: "man", Model: "RiggedSimple.gltf"},
+		}}},
+	}, scene3d.NewScene().Root(), NewAssets(os.DirFS("../gltf/testdata/khronos/RiggedSimple/glTF")))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cam, _ := built.ActiveCamera(1)
+	sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	t.Cleanup(sr.Close)
+	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene: %v", err)
+	}
+
+	var skinPR *partRecord
+	for _, hSlot := range r.activeHandles {
+		for pi := range r.handles[hSlot].parts {
+			pr := &r.handles[hSlot].parts[pi]
+			if pr.skin != nil {
+				skinPR = pr
+				break
+			}
+		}
+	}
+	if skinPR == nil || !skinPR.skin.gpuActive() {
+		t.Fatalf("expected active GPU-skinned partRecord")
+	}
+
+	// 1. Two-slot Bayer LOD cross-fade cache: alternating slot 0 (primary) and slot 1 (cross-fade) produces 0 bind-group churn in steady state.
+	cfBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
+		Label: "test_cf_draw",
+		Size:  render3d.PBRDrawUniformSize,
+		Usage: gpu.UsageUniform | gpu.UsageCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateBuffer: %v", err)
+	}
+	t.Cleanup(func() { _ = cfBuf.Close() })
+	cfPD := skinPR.draw
+	cfPD.drawBuf = cfBuf
+
+	bg0a, err := r.ensurePartGPUSkinDrawGroup(skinPR.skin, &skinPR.draw, 0)
+	if err != nil {
+		t.Fatalf("ensurePartGPUSkinDrawGroup(0): %v", err)
+	}
+	bg1a, err := r.ensurePartGPUSkinDrawGroup(skinPR.skin, &cfPD, 1)
+	if err != nil {
+		t.Fatalf("ensurePartGPUSkinDrawGroup(1): %v", err)
+	}
+	for range 5 {
+		bg0b, err := r.ensurePartGPUSkinDrawGroup(skinPR.skin, &skinPR.draw, 0)
+		if err != nil || bg0b != bg0a {
+			t.Fatalf("slot 0 churned: err=%v same=%v", err, bg0b == bg0a)
+		}
+		bg1b, err := r.ensurePartGPUSkinDrawGroup(skinPR.skin, &cfPD, 1)
+		if err != nil || bg1b != bg1a {
+			t.Fatalf("slot 1 churned: err=%v same=%v", err, bg1b == bg1a)
+		}
+	}
+	if len(skinPR.skin.retiredDrawGroups) != 0 {
+		t.Fatalf("cross-fade steady state retired %d bind groups, want 0", len(skinPR.skin.retiredDrawGroups))
+	}
+
+	// 2. Cloth guard: canGPUSkinPart must return false when pr.cloth != nil.
+	skinPR.cloth = &Cloth{}
+	if r.canGPUSkinPart(skinPR) {
+		t.Fatalf("canGPUSkinPart returned true with pr.cloth != nil")
+	}
+	skinPR.cloth = nil
+
+	// 3. Unskinned LOD helper + LOD morph guard.
+	origLODs := skinPR.part.LODs
+	skinPR.part.LODs = []PartLOD{
+		{Mesh: skinPR.part.Mesh, Skin: skinPR.part.Skin},
+		{Mesh: skinPR.part.Mesh, Skin: nil},
+	}
+	if !skinPR.isUnskinnedLOD(1) || skinPR.isUnskinnedLOD(0) {
+		t.Fatalf("isUnskinnedLOD(1)=%v isUnskinnedLOD(0)=%v, want true/false", skinPR.isUnskinnedLOD(1), skinPR.isUnskinnedLOD(0))
+	}
+	skinPR.part.LODs[1].morph = &render3d.MorphMesh{}
+	if r.canGPUSkinPart(skinPR) {
+		t.Fatalf("canGPUSkinPart returned true with LOD morph present")
+	}
+	skinPR.part.LODs = origLODs
 }

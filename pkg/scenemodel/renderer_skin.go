@@ -75,20 +75,26 @@ type partSkinState struct {
 	morphReach    []math3d.Vec3
 	morphReachSrc *render3d.MorphTarget
 
-	// GPU skinning state (GPUBoneTexture + immutable GPUFullSkinnedMesh). When gpuMode is true, poseSkinnedParts uploads only joint matrices into boneTex and skips CPU vertex skinning and full vertex-buffer WriteBuffer uploads.
+	// GPU bone-texture skinning state (zero per-frame full vertex-buffer re-uploads).
+	// skinDraw holds 2 cached bind-group slots (0: primary, 1: Bayer LOD cross-fade)
+	// so cross-fading parts allocate zero bind groups per frame in steady state.
 	gpuMode           bool
 	gpuMesh           *render3d.GPUFullSkinnedMesh
 	lodGPUMeshes      []*render3d.GPUFullSkinnedMesh
 	boneTex           *render3d.GPUBoneTexture
-	skinDrawGroup     *gpu.BindGroup
-	skinDrawBuf       *gpu.Buffer
-	skinProbeBuf      *gpu.Buffer
-	skinTex0          *gpu.Texture
-	skinTex1          *gpu.Texture
-	skinTexSky        *gpu.Texture
-	skinBoneGen       uint64
+	skinDraw          [2]gpuSkinDrawCache
 	retiredDrawGroups []*gpu.BindGroup
 	lastSeenGen       uint64
+}
+
+type gpuSkinDrawCache struct {
+	bg       *gpu.BindGroup
+	drawBuf  *gpu.Buffer
+	probeBuf *gpu.Buffer
+	tex0     *gpu.Texture
+	tex1     *gpu.Texture
+	texSky   *gpu.Texture
+	boneGen  uint64
 }
 
 // newPartSkinState returns the posing state of a part, or nil when it is not skinned.
@@ -140,15 +146,15 @@ func (r *Renderer) poseSkinnedMesh(s *partSkinState, d *Drawable, mat *Material,
 	r.writeSkinnedMesh(s, mesh, colors, slot, writeGPU)
 }
 
-// skinNeeded reports whether s must be skinned again for the joint matrices in s.joints and mm blended at d's weights.
-func skinNeeded(s *partSkinState, d *Drawable, mm *render3d.MorphMesh) bool {
-	return !s.valid || (mm != nil && s.morphGen != d.morphGen) || !slices.Equal(s.joints, s.posed)
+// skinNeeded reports whether s must be skinned again on the CPU for the joint matrices in s.joints, mm blended at d's weights, and a target mesh of vertCount vertices.
+func skinNeeded(s *partSkinState, d *Drawable, mm *render3d.MorphMesh, vertCount int) bool {
+	return !s.valid || len(s.pos) != vertCount || (mm != nil && s.morphGen != d.morphGen) || !slices.Equal(s.joints, s.posed)
 }
 
 // skinMeshCPU skins mesh, with the morph targets mm blended at d's weights first when mm is not nil, by the joint matrices in s.joints when they or the weights changed since s was last posed, and sets s.changed to whether it did. It touches only s, so parts are skinned in parallel.
 func skinMeshCPU(s *partSkinState, d *Drawable, mat *Material, mesh *render3d.Mesh, ps *PartSkin, mm *render3d.MorphMesh) {
 	s.changed = false
-	if !skinNeeded(s, d, mm) {
+	if !skinNeeded(s, d, mm, len(mesh.Positions)) {
 		return
 	}
 	srcMesh := mesh
@@ -402,8 +408,11 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 					continue
 				}
 			}
-			s.gpuMode = false
-			if !skinNeeded(s, run.d, j.mm) {
+			if s.gpuMode {
+				s.gpuMode = false
+				s.valid = false
+			}
+			if !skinNeeded(s, run.d, j.mm, len(j.pr.part.Mesh.Positions)) {
 				s.changed = false
 				continue
 			}
@@ -1252,13 +1261,12 @@ func (s *partSkinState) closeGPU() error {
 		}
 	}
 	s.retiredDrawGroups = nil
-	if s.skinDrawGroup != nil {
-		err = errors.Join(err, s.skinDrawGroup.Close())
-		s.skinDrawGroup = nil
+	for i := range s.skinDraw {
+		if s.skinDraw[i].bg != nil {
+			err = errors.Join(err, s.skinDraw[i].bg.Close())
+		}
+		s.skinDraw[i] = gpuSkinDrawCache{}
 	}
-	s.skinDrawBuf, s.skinProbeBuf = nil, nil
-	s.skinTex0, s.skinTex1, s.skinTexSky = nil, nil, nil
-	s.skinBoneGen = 0
 	for i, m := range s.lodGPUMeshes {
 		if m != nil {
 			err = errors.Join(err, m.Close())
@@ -1347,6 +1355,7 @@ func (r *Renderer) closeGPUSkinResources() error {
 		err = errors.Join(err, r.gpuSkin.boneLayout.Close())
 		r.gpuSkin.boneLayout = nil
 	}
+	r.gpuSkin = gpuSkinRendererState{}
 	return err
 }
 
@@ -1369,10 +1378,10 @@ func (r *Renderer) canGPUSkinPart(pr *partRecord) bool {
 	if len(pr.drawable.Skin.Joints) == 0 || len(pr.drawable.Skin.Joints) > render3d.MaxBoneTextureJoints {
 		return false
 	}
-	if pr.hasOutline || pr.trans || pr.draw.lm != nil {
+	if pr.hasOutline || pr.trans || pr.draw.lm != nil || pr.cloth != nil {
 		return false
 	}
-	if partMorph(pr.part) != nil {
+	if partMorph(pr.part) != nil || partHasLODMorph(pr.part) {
 		return false
 	}
 	// Preserve exact CPU MeshCollider triangle sync when a collider is attached.
@@ -1453,6 +1462,8 @@ func (r *Renderer) ensurePartGPUSkin(pr *partRecord) error {
 			Retained:      r.opts.Retained,
 		})
 		if err != nil {
+			_ = s.gpuMesh.Close()
+			s.gpuMesh = nil
 			return err
 		}
 		s.boneTex = bt
@@ -1460,6 +1471,22 @@ func (r *Renderer) ensurePartGPUSkin(pr *partRecord) error {
 	r.gpuSkin.states[s] = struct{}{}
 	s.gpuMode = true
 	return nil
+}
+
+func partHasLODMorph(p *Part) bool {
+	if p == nil {
+		return false
+	}
+	for i := range p.LODs {
+		if p.LODs[i].morph != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (pr *partRecord) isUnskinnedLOD(lod int) bool {
+	return pr != nil && pr.part != nil && lod > 0 && lod < len(pr.part.LODs) && pr.part.LODs[lod].Skin == nil
 }
 
 func (r *Renderer) ensureGPUSkinnedLODMesh(pr *partRecord, li int) error {
@@ -1560,16 +1587,20 @@ func (r *Renderer) ensureGPUSkinBoneLayout() (*gpu.BindGroupLayout, error) {
 	return r.gpuSkin.boneLayout, err
 }
 
-func (r *Renderer) ensurePartGPUSkinDrawGroup(s *partSkinState, pd *partDraw) (*gpu.BindGroup, error) {
+func (r *Renderer) ensurePartGPUSkinDrawGroup(s *partSkinState, pd *partDraw, slot int) (*gpu.BindGroup, error) {
+	if slot < 0 || slot >= len(s.skinDraw) {
+		slot = 0
+	}
+	c := &s.skinDraw[slot]
 	gen := s.boneTex.TextureGeneration()
-	if s.skinDrawGroup != nil && s.skinDrawGroup.Valid() &&
-		s.skinDrawBuf == pd.drawBuf &&
-		s.skinProbeBuf == pd.probeBuf &&
-		s.skinTex0 == pd.tex0 &&
-		s.skinTex1 == pd.tex1 &&
-		s.skinTexSky == pd.texSky &&
-		s.skinBoneGen == gen {
-		return s.skinDrawGroup, nil
+	if c.bg != nil && c.bg.Valid() &&
+		c.drawBuf == pd.drawBuf &&
+		c.probeBuf == pd.probeBuf &&
+		c.tex0 == pd.tex0 &&
+		c.tex1 == pd.tex1 &&
+		c.texSky == pd.texSky &&
+		c.boneGen == gen {
+		return c.bg, nil
 	}
 	layout, err := r.ensureGPUSkinDrawLayout()
 	if err != nil {
@@ -1592,16 +1623,18 @@ func (r *Renderer) ensurePartGPUSkinDrawGroup(s *partSkinState, pd *partDraw) (*
 	if err != nil {
 		return nil, err
 	}
-	if s.skinDrawGroup != nil {
-		s.retiredDrawGroups = append(s.retiredDrawGroups, s.skinDrawGroup)
+	if c.bg != nil {
+		s.retiredDrawGroups = append(s.retiredDrawGroups, c.bg)
 	}
-	s.skinDrawGroup = bg
-	s.skinDrawBuf = pd.drawBuf
-	s.skinProbeBuf = pd.probeBuf
-	s.skinTex0 = pd.tex0
-	s.skinTex1 = pd.tex1
-	s.skinTexSky = pd.texSky
-	s.skinBoneGen = gen
+	*c = gpuSkinDrawCache{
+		bg:       bg,
+		drawBuf:  pd.drawBuf,
+		probeBuf: pd.probeBuf,
+		tex0:     pd.tex0,
+		tex1:     pd.tex1,
+		texSky:   pd.texSky,
+		boneGen:  gen,
+	}
 	return bg, nil
 }
 
@@ -1731,7 +1764,7 @@ func (r *Renderer) ensureGPUSkinPipeline(s Shading, id uint32, colored, normalMa
 		return nil, err
 	}
 	var mod *gpu.ShaderModule
-	if s == ShadingLit {
+	if s == ShadingLit && id&unlitPipeline == 0 {
 		mod, err = r.litShaderModule(src)
 	} else {
 		mod, err = compileCachedWGSL(src)
@@ -1815,7 +1848,11 @@ func (r *Renderer) drawGPUSkinnedResolved(pass *gpu.RenderPass, st *drawState, p
 	if err != nil || pipe == nil {
 		return
 	}
-	drawBG, err := r.ensurePartGPUSkinDrawGroup(s, pd)
+	drawSlot := 0
+	if rd.InvertDither {
+		drawSlot = 1
+	}
+	drawBG, err := r.ensurePartGPUSkinDrawGroup(s, pd, drawSlot)
 	if err != nil || drawBG == nil {
 		return
 	}
