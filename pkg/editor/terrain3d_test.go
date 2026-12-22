@@ -539,6 +539,47 @@ func TestTerrainPanelAndViewport3DInteraction(t *testing.T) {
 	ed.DrawViewport3D(&drawing, core.Size{Width: 640, Height: 360})
 }
 
+func TestCloneTerrainDocFoliageLimitsDeepCopy(t *testing.T) {
+	ed, err := editor.New(nil, nil)
+	if err != nil {
+		t.Fatalf("editor.New: %v", err)
+	}
+	minSlope, maxSlope, minHeight, maxHeight := float32(0), float32(30), float32(-2), float32(0)
+	doc := &world3d.TerrainDoc{
+		Version: world3d.TerrainFormatVersion,
+		Name:    "FoliageLimits",
+		Layers:  []world3d.TerrainLayerDoc{{Name: "grass"}},
+		Foliage: []world3d.FoliageLayerDoc{{
+			Name:        "reeds",
+			Mesh:        "models/reed.glb",
+			Density:     1,
+			MinSlopeDeg: &minSlope,
+			MaxSlopeDeg: &maxSlope,
+			MinHeight:   &minHeight,
+			MaxHeight:   &maxHeight,
+			Seed:        5,
+		}},
+	}
+	if err := ed.OpenTerrain(doc, world3d.NewHeightmap(5, 5, 1, 10), nil); err != nil {
+		t.Fatalf("OpenTerrain: %v", err)
+	}
+
+	// Mutate the caller's limits; the editor's cloned TerrainDoc must keep its own.
+	minSlope, maxSlope, minHeight, maxHeight = 5, 45, -9, 9
+
+	got := ed.TerrainDoc()
+	if got == nil || len(got.Foliage) != 1 {
+		t.Fatalf("expected cloned TerrainDoc with one foliage layer: %+v", got)
+	}
+	l := got.Foliage[0]
+	if l.MinSlopeDeg == nil || l.MaxSlopeDeg == nil || l.MinHeight == nil || l.MaxHeight == nil {
+		t.Fatalf("cloned foliage layer lost a limit: %+v", l)
+	}
+	if *l.MinSlopeDeg != 0 || *l.MaxSlopeDeg != 30 || *l.MinHeight != -2 || *l.MaxHeight != 0 {
+		t.Fatalf("cloneTerrainDoc shared foliage limits: minSlopeDeg=%v maxSlopeDeg=%v minHeight=%v maxHeight=%v", *l.MinSlopeDeg, *l.MaxSlopeDeg, *l.MinHeight, *l.MaxHeight)
+	}
+}
+
 func TestCloneTerrainDocMacroDeepCopy(t *testing.T) {
 	ed, err := editor.New(nil, nil)
 	if err != nil {

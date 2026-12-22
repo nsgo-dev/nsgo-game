@@ -1444,6 +1444,14 @@ func cloneTerrainDoc(doc *world3d.TerrainDoc) *world3d.TerrainDoc {
 		cp.Foliage = make([]world3d.FoliageLayerDoc, len(doc.Foliage))
 		for i, fl := range doc.Foliage {
 			fc := fl
+			if fl.MinSlopeDeg != nil {
+				v := *fl.MinSlopeDeg
+				fc.MinSlopeDeg = &v
+			}
+			if fl.MaxSlopeDeg != nil {
+				v := *fl.MaxSlopeDeg
+				fc.MaxSlopeDeg = &v
+			}
 			if fl.MinHeight != nil {
 				v := *fl.MinHeight
 				fc.MinHeight = &v
