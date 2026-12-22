@@ -56,14 +56,15 @@ func nodeError(n *yaml.Node, fix, format string, args ...any) error {
 }
 
 // docInt is an integer field. The YAML decoder on its own truncates a float such as 1.9 to 1 when it fills an int, so docInt checks the value as written.
-type docInt int
+// Stored as int64 so values above 32-bit int range (such as 4000000000) still reach ceiling validation identically on 32-bit and 64-bit platforms.
+type docInt int64
 
 // UnmarshalYAML accepts only an integer such as 12; a value with a fraction or of another type is refused instead of being truncated.
 func (n *docInt) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" {
 		return nodeError(value, "write a whole number such as 12", "%q must be a whole number", value.Value)
 	}
-	var v int
+	var v int64
 	if err := value.Decode(&v); err != nil {
 		return nodeError(value, "write a whole number such as 12", "%q is not a whole number in range", value.Value)
 	}
@@ -411,7 +412,7 @@ func MarshalConfigYAML(cfg Config) ([]byte, error) {
 	} else if ok {
 		return out, nil
 	}
-	doc, err := configToDoc(cfg, true, 0)
+	doc, err := configToDoc(cfg, true, 0, "")
 	if err != nil {
 		return nil, err
 	}
@@ -532,7 +533,7 @@ func isYAMLNull(n *yaml.Node) bool {
 
 // MarshalConfigJSON encodes cfg into the versioned JSON form of the emitter definition (version: 1). Files people write use YAML (MarshalConfigYAML, SaveConfigFile); the JSON form is for programs that exchange definitions as JSON.
 func MarshalConfigJSON(cfg Config) ([]byte, error) {
-	doc, err := configToDoc(cfg, true, 0)
+	doc, err := configToDoc(cfg, true, 0, "")
 	if err != nil {
 		return nil, err
 	}
@@ -618,14 +619,14 @@ func LoadConfigFS(fsys fs.FS, name string) (Config, error) {
 	return cfg, nil
 }
 
-func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error) {
+func configToDoc(cfg Config, includeVersion bool, depth int, at string) (*configDoc, error) {
 	if depth > maxSubEmitterDepth {
 		return nil, fmt.Errorf("particles: sub-emitter nesting exceeds max depth %d", maxSubEmitterDepth)
 	}
 	if err := validateConfigFloats(cfg); err != nil {
 		return nil, err
 	}
-	if err := validateConfigFeatures2D(cfg, ""); err != nil {
+	if err := validateConfigFeatures2D(cfg, at); err != nil {
 		return nil, err
 	}
 	blendStr, err := blend2DName(cfg.Blend)
@@ -638,7 +639,7 @@ func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error)
 	case AngleModeRadial:
 		angleModeStr = "radial"
 	default:
-		return nil, loaderr.Errorf("angleMode", "set angleMode to fixed or radial", "particles: unknown 2D angle mode %d", cfg.AngleMode)
+		return nil, loaderr.Errorf(loaderr.Join(at, "angleMode"), "set angleMode to fixed or radial", "particles: unknown 2D angle mode %d", cfg.AngleMode)
 	}
 	overflowStr := ""
 	switch cfg.Overflow {
@@ -646,49 +647,49 @@ func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error)
 	case OverflowKillOldest:
 		overflowStr = "killOldest"
 	default:
-		return nil, loaderr.Errorf("overflow", "set overflow to drop or killOldest", "particles: unknown overflow policy %d", cfg.Overflow)
+		return nil, loaderr.Errorf(loaderr.Join(at, "overflow"), "set overflow to drop or killOldest", "particles: unknown overflow policy %d", cfg.Overflow)
 	}
-	shapeDocVal, err := shapeToDoc(cfg.Shape, "shape")
+	shapeDocVal, err := shapeToDoc(cfg.Shape, loaderr.Join(at, "shape"))
 	if err != nil {
 		return nil, err
 	}
-	bursts, err := burstsToDoc(cfg.Bursts, "")
+	bursts, err := burstsToDoc(cfg.Bursts, at)
 	if err != nil {
 		return nil, err
 	}
-	rateCurveDoc, err := floatCurveToDoc(cfg.RateCurve, "rateCurve")
+	rateCurveDoc, err := floatCurveToDoc(cfg.RateCurve, loaderr.Join(at, "rateCurve"))
 	if err != nil {
 		return nil, err
 	}
-	sizeCurveDoc, err := floatCurveToDoc(cfg.SizeCurve, "sizeCurve")
+	sizeCurveDoc, err := floatCurveToDoc(cfg.SizeCurve, loaderr.Join(at, "sizeCurve"))
 	if err != nil {
 		return nil, err
 	}
-	sizeCurveMaxDoc, err := floatCurveToDoc(cfg.SizeCurveMax, "sizeCurveMax")
+	sizeCurveMaxDoc, err := floatCurveToDoc(cfg.SizeCurveMax, loaderr.Join(at, "sizeCurveMax"))
 	if err != nil {
 		return nil, err
 	}
-	alphaCurveDoc, err := floatCurveToDoc(cfg.AlphaCurve, "alphaCurve")
+	alphaCurveDoc, err := floatCurveToDoc(cfg.AlphaCurve, loaderr.Join(at, "alphaCurve"))
 	if err != nil {
 		return nil, err
 	}
-	alphaCurveMaxDoc, err := floatCurveToDoc(cfg.AlphaCurveMax, "alphaCurveMax")
+	alphaCurveMaxDoc, err := floatCurveToDoc(cfg.AlphaCurveMax, loaderr.Join(at, "alphaCurveMax"))
 	if err != nil {
 		return nil, err
 	}
-	rotCurveDoc, err := floatCurveToDoc(cfg.RotationCurve, "rotationCurve")
+	rotCurveDoc, err := floatCurveToDoc(cfg.RotationCurve, loaderr.Join(at, "rotationCurve"))
 	if err != nil {
 		return nil, err
 	}
-	rotCurveMaxDoc, err := floatCurveToDoc(cfg.RotationCurveMax, "rotationCurveMax")
+	rotCurveMaxDoc, err := floatCurveToDoc(cfg.RotationCurveMax, loaderr.Join(at, "rotationCurveMax"))
 	if err != nil {
 		return nil, err
 	}
-	colorCurveDoc, err := colorCurveToDoc(cfg.ColorCurve, "colorCurve")
+	colorCurveDoc, err := colorCurveToDoc(cfg.ColorCurve, loaderr.Join(at, "colorCurve"))
 	if err != nil {
 		return nil, err
 	}
-	startColorDoc, err := colorCurveToDoc(cfg.StartColor, "startColor")
+	startColorDoc, err := colorCurveToDoc(cfg.StartColor, loaderr.Join(at, "startColor"))
 	if err != nil {
 		return nil, err
 	}
@@ -757,7 +758,7 @@ func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error)
 	if len(cfg.Attractors) > 0 {
 		doc.Attractors = make([]attractor2DDoc, len(cfg.Attractors))
 		for i, att := range cfg.Attractors {
-			ad, err := attractor2DToDoc(att, loaderr.Join("", "attractors", i))
+			ad, err := attractor2DToDoc(att, loaderr.Join(at, "attractors", i))
 			if err != nil {
 				return nil, err
 			}
@@ -788,11 +789,11 @@ func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error)
 	}
 
 	if cfg.Trail != nil {
-		twc, err := floatCurveToDoc(cfg.Trail.WidthCurve, "trail.widthCurve")
+		twc, err := floatCurveToDoc(cfg.Trail.WidthCurve, loaderr.Join(at, "trail", "widthCurve"))
 		if err != nil {
 			return nil, err
 		}
-		tcg, err := colorCurveToDoc(cfg.Trail.ColorGradient, "trail.colorGradient")
+		tcg, err := colorCurveToDoc(cfg.Trail.ColorGradient, loaderr.Join(at, "trail", "colorGradient"))
 		if err != nil {
 			return nil, err
 		}
@@ -815,7 +816,7 @@ func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error)
 	if len(cfg.SubEmitters) > 0 {
 		doc.SubEmitters = make([]subEmitterDoc, len(cfg.SubEmitters))
 		for i, rule := range cfg.SubEmitters {
-			subDoc, err := configToDoc(rule.Config, false, depth+1)
+			subDoc, err := configToDoc(rule.Config, false, depth+1, loaderr.Join(at, "subEmitters", i, "config"))
 			if err != nil {
 				return nil, err
 			}
@@ -841,7 +842,7 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 	if depth > 0 && doc.Version != 0 {
 		return Config{}, loaderr.Errorf(loaderr.Join(at, "version"), "remove version from the sub-emitter's config; only the top level has one", "particles: version is only allowed at the top level, not in a sub-emitter's config")
 	}
-	if err := validateConfigLimits2D(int(doc.MaxParticles), doc.Rate, time.Duration(doc.LifetimeMin), time.Duration(doc.LifetimeMax), at); err != nil {
+	if err := validateConfigLimits2D(int64(doc.MaxParticles), doc.Rate, time.Duration(doc.LifetimeMin), time.Duration(doc.LifetimeMax), at); err != nil {
 		return Config{}, err
 	}
 	space, err := parseSimulationSpace(doc.Space)
@@ -1006,6 +1007,12 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 	}
 
 	if doc.Trail != nil {
+		if int64(doc.Trail.MaxPoints) < 0 {
+			return Config{}, loaderr.Errorf(loaderr.Join(at, "trail", "maxPoints"), fmt.Sprintf("set maxPoints to a whole number from 0 to %d (0 defaults to %d)", MaxTrailPointsLimit, defaultTrailMaxPoints), "particles: trail maxPoints %d must not be negative", int64(doc.Trail.MaxPoints))
+		}
+		if int64(doc.Trail.MaxPoints) > MaxTrailPointsLimit {
+			return Config{}, loaderr.Errorf(loaderr.Join(at, "trail", "maxPoints"), fmt.Sprintf("set maxPoints to at most %d", MaxTrailPointsLimit), "particles: trail maxPoints %d exceeds limit %d", int64(doc.Trail.MaxPoints), MaxTrailPointsLimit)
+		}
 		twc, err := floatCurveFromDoc(doc.Trail.WidthCurve, loaderr.Join(at, "trail", "widthCurve"))
 		if err != nil {
 			return Config{}, err
@@ -1047,6 +1054,12 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 			} else if depth+1 > maxSubEmitterDepth {
 				return Config{}, loaderr.Errorf(loaderr.Join(at, "subEmitters", i), fmt.Sprintf("nest sub-emitters at most %d deep", maxSubEmitterDepth), "particles: sub-emitter nesting exceeds max depth %d", maxSubEmitterDepth)
 			}
+			if int64(sub.BurstCount) < 0 {
+				return Config{}, loaderr.Errorf(loaderr.Join(at, "subEmitters", i, "burstCount"), fmt.Sprintf("set burstCount to a whole number from 0 to %d", MaxParticlesLimit), "particles: sub-emitter burstCount %d must not be negative", int64(sub.BurstCount))
+			}
+			if int64(sub.BurstCount) > MaxParticlesLimit {
+				return Config{}, loaderr.Errorf(loaderr.Join(at, "subEmitters", i, "burstCount"), fmt.Sprintf("set burstCount to at most %d", MaxParticlesLimit), "particles: sub-emitter burstCount %d exceeds limit %d", int64(sub.BurstCount), MaxParticlesLimit)
+			}
 			cfg.SubEmitters[i] = SubEmitterRule{
 				Trigger:         trig,
 				Config:          subCfg,
@@ -1065,7 +1078,7 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 	return cfg, nil
 }
 
-func validateConfigLimits2D(maxParticles int, rate float32, lifetimeMin, lifetimeMax time.Duration, at string) error {
+func validateConfigLimits2D(maxParticles int64, rate float32, lifetimeMin, lifetimeMax time.Duration, at string) error {
 	if maxParticles < 0 {
 		return loaderr.Errorf(loaderr.Join(at, "maxParticles"), fmt.Sprintf("set maxParticles to a whole number from 0 to %d (0 defaults to %d)", MaxParticlesLimit, defaultMaxParticles), "particles: maxParticles %d must not be negative", maxParticles)
 	}
@@ -1090,7 +1103,7 @@ func validateConfigLimits2D(maxParticles int, rate float32, lifetimeMin, lifetim
 }
 
 func validateConfigFeatures2D(cfg Config, at string) error {
-	if err := validateConfigLimits2D(cfg.MaxParticles, cfg.Rate, cfg.LifetimeMin, cfg.LifetimeMax, at); err != nil {
+	if err := validateConfigLimits2D(int64(cfg.MaxParticles), cfg.Rate, cfg.LifetimeMin, cfg.LifetimeMax, at); err != nil {
 		return err
 	}
 	if cfg.RateCurveDuration < 0 {
@@ -1727,20 +1740,20 @@ func burstsFromDoc(docs []burstDoc, at string) ([]Burst, error) {
 		if time.Duration(b.Time) < 0 {
 			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "time"), "use a non-negative duration such as \"0s\" or \"250ms\"", "particles: burst time %v must be non-negative", time.Duration(b.Time))
 		}
-		if int(b.Count) < 0 {
-			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "count"), "use a non-negative whole number", "particles: burst count %d must be non-negative", int(b.Count))
+		if int64(b.Count) < 0 {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "count"), "use a non-negative whole number", "particles: burst count %d must be non-negative", int64(b.Count))
 		}
-		if int(b.Count) > MaxParticlesLimit {
-			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "count"), fmt.Sprintf("set count to at most %d", MaxParticlesLimit), "particles: burst count %d exceeds limit %d", int(b.Count), MaxParticlesLimit)
+		if int64(b.Count) > MaxParticlesLimit {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "count"), fmt.Sprintf("set count to at most %d", MaxParticlesLimit), "particles: burst count %d exceeds limit %d", int64(b.Count), MaxParticlesLimit)
 		}
-		if int(b.CountMax) < 0 {
-			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), "use a non-negative whole number >= count", "particles: burst countMax %d must be non-negative", int(b.CountMax))
+		if int64(b.CountMax) < 0 {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), "use a non-negative whole number >= count", "particles: burst countMax %d must be non-negative", int64(b.CountMax))
 		}
-		if int(b.CountMax) > MaxParticlesLimit {
-			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), fmt.Sprintf("set countMax to at most %d", MaxParticlesLimit), "particles: burst countMax %d exceeds limit %d", int(b.CountMax), MaxParticlesLimit)
+		if int64(b.CountMax) > MaxParticlesLimit {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), fmt.Sprintf("set countMax to at most %d", MaxParticlesLimit), "particles: burst countMax %d exceeds limit %d", int64(b.CountMax), MaxParticlesLimit)
 		}
-		if int(b.CountMax) > 0 && int(b.CountMax) < int(b.Count) {
-			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), "set countMax >= count or 0 for a fixed count", "particles: burst countMax %d must not be less than count %d", int(b.CountMax), int(b.Count))
+		if int64(b.CountMax) > 0 && int64(b.CountMax) < int64(b.Count) {
+			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "countMax"), "set countMax >= count or 0 for a fixed count", "particles: burst countMax %d must not be less than count %d", int64(b.CountMax), int64(b.Count))
 		}
 		if time.Duration(b.Interval) < 0 {
 			return nil, loaderr.Errorf(loaderr.Join(at, "bursts", i, "interval"), "use a non-negative duration such as \"500ms\"", "particles: burst interval %v must be non-negative", time.Duration(b.Interval))
@@ -2248,7 +2261,7 @@ func tryMarshalConfigYAMLFast(cfg Config) ([]byte, bool, error) {
 	buf := make([]byte, 0, 1024)
 	var ok bool
 	var err error
-	buf, ok, err = appendConfigYAML(buf, cfg, true, 0, 0)
+	buf, ok, err = appendConfigYAML(buf, cfg, true, 0, 0, "")
 	if err != nil {
 		return nil, false, err
 	}
@@ -2258,7 +2271,7 @@ func tryMarshalConfigYAMLFast(cfg Config) ([]byte, bool, error) {
 	return buf, true, nil
 }
 
-func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent int) ([]byte, bool, error) {
+func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent int, at string) ([]byte, bool, error) {
 	if depth > maxSubEmitterDepth {
 		return nil, false, fmt.Errorf("particles: sub-emitter nesting exceeds max depth %d", maxSubEmitterDepth)
 	}
@@ -2277,7 +2290,7 @@ func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent
 	if err := validateConfigFloats(cfg); err != nil {
 		return nil, false, err
 	}
-	if err := validateConfigFeatures2D(cfg, ""); err != nil {
+	if err := validateConfigFeatures2D(cfg, at); err != nil {
 		return nil, false, err
 	}
 	for i, b := range cfg.Bursts {
@@ -2285,10 +2298,10 @@ func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent
 			return nil, false, fmt.Errorf("particles: burst[%d] time %v must be non-negative", i, b.Time)
 		}
 		if b.Count < 0 {
-			return nil, false, loaderr.Errorf(loaderr.Join("", "bursts", i, "count"), "use a non-negative whole number", "particles: burst count %d must be non-negative", b.Count)
+			return nil, false, loaderr.Errorf(loaderr.Join(at, "bursts", i, "count"), "use a non-negative whole number", "particles: burst count %d must be non-negative", b.Count)
 		}
 		if b.Count > MaxParticlesLimit {
-			return nil, false, loaderr.Errorf(loaderr.Join("", "bursts", i, "count"), fmt.Sprintf("set count to at most %d", MaxParticlesLimit), "particles: burst count %d exceeds limit %d", b.Count, MaxParticlesLimit)
+			return nil, false, loaderr.Errorf(loaderr.Join(at, "bursts", i, "count"), fmt.Sprintf("set count to at most %d", MaxParticlesLimit), "particles: burst count %d exceeds limit %d", b.Count, MaxParticlesLimit)
 		}
 		if b.Interval < 0 {
 			return nil, false, fmt.Errorf("particles: burst[%d] interval %v must be non-negative", i, b.Interval)
@@ -2577,7 +2590,7 @@ func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent
 	if len(cfg.SubEmitters) > 0 {
 		dst = appendYAMLIndent(dst, indent)
 		dst = append(dst, "subEmitters:\n"...)
-		for _, rule := range cfg.SubEmitters {
+		for i, rule := range cfg.SubEmitters {
 			dst = appendYAMLIndent(dst, indent+2)
 			dst = append(dst, "- trigger: "...)
 			dst = append(dst, rule.Trigger.String()...)
@@ -2598,7 +2611,7 @@ func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent
 			dst = append(dst, "config:\n"...)
 			var ok bool
 			var err error
-			dst, ok, err = appendConfigYAML(dst, rule.Config, false, depth+1, indent+6)
+			dst, ok, err = appendConfigYAML(dst, rule.Config, false, depth+1, indent+6, loaderr.Join(at, "subEmitters", i, "config"))
 			if err != nil {
 				return nil, false, err
 			}

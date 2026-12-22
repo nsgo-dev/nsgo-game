@@ -37,8 +37,12 @@ func NewSimulatedEmitter3D(cx *core.Scope, dev *gpu.Device, cfg Emitter3DConfig,
 	if cfg.Simulation == SimulationGPU && cfg.FallbackMaxParticles > 0 {
 		cpuCfg.MaxParticles = cfg.FallbackMaxParticles
 	}
+	if cpuCfg.MaxParticles > MaxParticlesLimit {
+		cpuCfg.MaxParticles = MaxParticlesLimit
+	}
 	e := NewEmitter3D(cpuCfg)
-	draw, err := NewGPUParticles3D(cx, dev, GPUParticles3DOptions{Label: opts.Label, Capacity: e.maxParticles()})
+	initCap := min(e.maxParticles(), defaultMaxParticles)
+	draw, err := NewGPUParticles3D(cx, dev, GPUParticles3DOptions{Label: opts.Label, Capacity: initCap})
 	if err != nil {
 		return nil, err
 	}

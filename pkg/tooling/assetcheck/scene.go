@@ -446,22 +446,24 @@ func (s *sceneCheck) componentResourceField(objID, compName, fieldName, resource
 			s.problemOnObject(s.path, line, col, objID, "sceneformat: object %q component %q field %q: resource %q is not a sprite atlas (want atlas)", objID, compName, fieldName, ref)
 		}
 	case "particles":
+		s.checked[p] = true
 		data, err := fs.ReadFile(s.fsys, p)
 		if err != nil {
 			s.problemOnObject(s.path, line, col, objID, "sceneformat: object %q component %q field %q: resource %q: %v", objID, compName, fieldName, ref, unwrapPathError(err))
 			return
 		}
 		if _, err := particles.UnmarshalConfigYAML(data); err != nil {
-			s.problemOnObject(s.path, line, col, objID, "sceneformat: object %q component %q field %q: resource %q does not parse as particles: %v", objID, compName, fieldName, ref, err)
+			s.problemOnObject(s.path, line, col, objID, "sceneformat: object %q component %q field %q: resource %q does not parse as particles: %v", objID, compName, fieldName, ref, loaderr.WithFile(err, p))
 		}
 	case "effect":
+		s.checked[p] = true
 		data, err := fs.ReadFile(s.fsys, p)
 		if err != nil {
 			s.problemOnObject(s.path, line, col, objID, "sceneformat: object %q component %q field %q: resource %q: %v", objID, compName, fieldName, ref, unwrapPathError(err))
 			return
 		}
 		if _, err := particles.UnmarshalEffectYAML(data); err != nil {
-			s.problemOnObject(s.path, line, col, objID, "sceneformat: object %q component %q field %q: resource %q does not parse as effect: %v", objID, compName, fieldName, ref, err)
+			s.problemOnObject(s.path, line, col, objID, "sceneformat: object %q component %q field %q: resource %q does not parse as effect: %v", objID, compName, fieldName, ref, loaderr.WithFile(err, p))
 		}
 	case "skeleton":
 		data, err := fs.ReadFile(s.fsys, p)

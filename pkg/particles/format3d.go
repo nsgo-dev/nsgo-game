@@ -401,7 +401,7 @@ func maxParticlesLimit3D(simulation string) int {
 	return MaxParticlesLimit
 }
 
-func validateConfig3DLimits(simulation string, maxParticles, fallbackMaxParticles, maxTotalParticles int, rate float32, lifetimeMin, lifetimeMax time.Duration, at string) error {
+func validateConfig3DLimits(simulation string, maxParticles, fallbackMaxParticles, maxTotalParticles int64, rate float32, lifetimeMin, lifetimeMax time.Duration, at string) error {
 	if simulation != "" && simulation != SimulationCPU && simulation != SimulationGPU {
 		return loaderr.Errorf(loaderr.Join(at, "simulation"), "set simulation to cpu or gpu", "particles: unknown simulation %q", simulation)
 	}
@@ -411,7 +411,7 @@ func validateConfig3DLimits(simulation string, maxParticles, fallbackMaxParticle
 	if fallbackMaxParticles > MaxParticlesLimit {
 		return loaderr.Errorf(loaderr.Join(at, "fallbackMaxParticles"), fmt.Sprintf("set fallbackMaxParticles to at most %d", MaxParticlesLimit), "particles: fallbackMaxParticles %d exceeds limit %d", fallbackMaxParticles, MaxParticlesLimit)
 	}
-	maxLimit := maxParticlesLimit3D(simulation)
+	maxLimit := int64(maxParticlesLimit3D(simulation))
 	if maxParticles < 0 {
 		return loaderr.Errorf(loaderr.Join(at, "maxParticles"), fmt.Sprintf("set maxParticles to a whole number from 0 to %d (0 defaults to %d)", maxLimit, defaultMaxParticles), "particles: maxParticles must not be negative")
 	}
@@ -449,7 +449,7 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 		}
 		return nil, loaderr.Errorf(field, "reduce sub-emitter nesting to at most 4 levels", "particles: 3D sub-emitter depth exceeds maximum (%d)", maxSubEmitterDepth3D)
 	}
-	if err := validateConfig3DLimits(cfg.Simulation, cfg.MaxParticles, cfg.FallbackMaxParticles, cfg.MaxTotalParticles, cfg.Rate, cfg.LifetimeMin, cfg.LifetimeMax, at); err != nil {
+	if err := validateConfig3DLimits(cfg.Simulation, int64(cfg.MaxParticles), int64(cfg.FallbackMaxParticles), int64(cfg.MaxTotalParticles), cfg.Rate, cfg.LifetimeMin, cfg.LifetimeMax, at); err != nil {
 		return nil, err
 	}
 	if cfg.CollisionRadius < 0 {
@@ -801,7 +801,7 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 	if err != nil {
 		return Emitter3DConfig{}, err
 	}
-	if err := validateConfig3DLimits(doc.Simulation, int(doc.MaxParticles), int(doc.FallbackMaxParticles), int(doc.MaxTotalParticles), doc.Rate, time.Duration(doc.LifetimeMin), time.Duration(doc.LifetimeMax), at); err != nil {
+	if err := validateConfig3DLimits(doc.Simulation, int64(doc.MaxParticles), int64(doc.FallbackMaxParticles), int64(doc.MaxTotalParticles), doc.Rate, time.Duration(doc.LifetimeMin), time.Duration(doc.LifetimeMax), at); err != nil {
 		return Emitter3DConfig{}, err
 	}
 	if doc.Drag < 0 {
@@ -885,11 +885,11 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 			if err != nil {
 				return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(subAt, "mode"), Problem: err.Error(), Expected: `"atStart", "atEnd", "atCollision" or "constant"`, Fix: "set mode to atStart, atEnd, atCollision or constant", Err: err}
 			}
-			if sd.Amount < 0 {
+			if int64(sd.Amount) < 0 {
 				return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(subAt, "amount"), "set amount to a non-negative integer", "particles: sub-emitter amount must not be negative")
 			}
-			if int(sd.Amount) > MaxParticlesLimit {
-				return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(subAt, "amount"), fmt.Sprintf("set amount to at most %d", MaxParticlesLimit), "particles: sub-emitter amount %d exceeds limit %d", int(sd.Amount), MaxParticlesLimit)
+			if int64(sd.Amount) > MaxParticlesLimit {
+				return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(subAt, "amount"), fmt.Sprintf("set amount to at most %d", MaxParticlesLimit), "particles: sub-emitter amount %d exceeds limit %d", int64(sd.Amount), MaxParticlesLimit)
 			}
 			if sd.Frequency < 0 || isBadFloat(sd.Frequency) {
 				return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(subAt, "frequency"), "set frequency to a finite value >= 0", "particles: sub-emitter frequency must be finite and non-negative")
@@ -1364,6 +1364,12 @@ func trail3DToDoc(t Trail3DConfig, at string) (*trail3DDoc, error) {
 }
 
 func trail3DFromDoc(d *trail3DDoc, at string) (Trail3DConfig, error) {
+	if int64(d.MaxPoints) < 0 {
+		return Trail3DConfig{}, loaderr.Errorf(loaderr.Join(at, "maxPoints"), fmt.Sprintf("set maxPoints to a whole number from 0 to %d", MaxTrailPointsLimit), "particles: trail maxPoints must not be negative")
+	}
+	if int64(d.MaxPoints) > MaxTrailPointsLimit {
+		return Trail3DConfig{}, loaderr.Errorf(loaderr.Join(at, "maxPoints"), fmt.Sprintf("set maxPoints to at most %d", MaxTrailPointsLimit), "particles: trail maxPoints %d exceeds limit %d", int64(d.MaxPoints), MaxTrailPointsLimit)
+	}
 	mode, err := parseTrail3DMode(d.Mode)
 	if err != nil {
 		return Trail3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "mode"), Problem: err.Error(), Expected: `"ribbon" or "tube"`, Fix: "set trail mode to ribbon or tube", Err: err}

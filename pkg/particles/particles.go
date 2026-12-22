@@ -1096,6 +1096,10 @@ func grownParticleCap(curCap, want, limit int) int {
 			next = limit
 			break
 		}
+		if next > math.MaxInt/2 {
+			next = want
+			break
+		}
 		next *= 2
 	}
 	if limit > 0 && next > limit {

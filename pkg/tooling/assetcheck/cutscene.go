@@ -816,9 +816,10 @@ func (c *checker) checkCutscene(p string) {
 				if cl.Particles != "" {
 					line := lineAt("tracks", tIdx, "clips", cIdx, "particles")
 					if partPath, ok := c.fileRef(p, line, proj, cl.Particles, "cutscene particles"); ok {
+						c.checked[partPath] = true
 						if raw, rerr := fs.ReadFile(c.fsys, partPath); rerr == nil {
 							if _, perr := particles.UnmarshalConfigYAML(raw); perr != nil {
-								c.problem(p, line, "cutscene particles %q: %v", cl.Particles, perr)
+								c.problem(p, line, "cutscene particles %q: %v", cl.Particles, loaderr.WithFile(perr, partPath))
 							}
 						}
 					}
@@ -833,9 +834,10 @@ func (c *checker) checkCutscene(p string) {
 						}
 					}
 					if partPath, ok := c.fileRef(p, line, proj, cl.Particles3D, "cutscene particles3d"); ok {
+						c.checked[partPath] = true
 						if raw, rerr := fs.ReadFile(c.fsys, partPath); rerr == nil {
 							if _, perr := particles.UnmarshalConfig3DYAML(raw); perr != nil {
-								c.problem(p, line, "cutscene particles3d %q: %v", cl.Particles3D, perr)
+								c.problem(p, line, "cutscene particles3d %q: %v", cl.Particles3D, loaderr.WithFile(perr, partPath))
 							}
 						}
 					}

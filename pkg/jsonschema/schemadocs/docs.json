@@ -9537,7 +9537,7 @@
 		"bindSpec.items": "items describes each element of a sequence field such as bursts or a curve.",
 		"bindSpec.kind": "kind is the field's parameter type when this spec is a bindable scalar field, empty otherwise.",
 		"deathHeap": "deathHeap is a min-heap of live slots by the simulated time they expire, typed so pushing and popping allocate nothing.",
-		"docInt": "docInt is an integer field. The YAML decoder on its own truncates a float such as 1.9 to 1 when it fills an int, so docInt checks the value as written.",
+		"docInt": "docInt is an integer field. The YAML decoder on its own truncates a float such as 1.9 to 1 when it fills an int, so docInt checks the value as written. Stored as int64 so values above 32-bit int range (such as 4000000000) still reach ceiling validation identically on 32-bit and 64-bit platforms.",
 		"docUint64": "docUint64 is an unsigned 64-bit integer field, checked as written for the same reason as docInt.",
 		"effectEmitter3DDoc": "effectEmitter3DDoc mirrors effectEmitterDoc for a 3D emitter, whose config is a 3D emitter definition.",
 		"particleTrail3D": "particleTrail3D stores one particle's bounded 3D polyline history.",

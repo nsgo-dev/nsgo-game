@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 func assertLoadErr(t *testing.T, err error, wantField, wantSubstr string) {
@@ -474,4 +476,258 @@ func TestParticleSchemasCarryBounds(t *testing.T) {
 			"frequency": particles.MaxRateLimit,
 		},
 	})
+}
+
+func TestNested3DSubEmitterLimits(t *testing.T) {
+	cases := []struct {
+		name      string
+		yamlBody  string
+		wantField string
+		wantSub   string
+	}{
+		{
+			name:      "child_maxParticles_over",
+			yamlBody:  "version: 1\nsubEmitters:\n  - mode: atEnd\n    amount: 4\n    config:\n      maxParticles: 4000000000\n",
+			wantField: "subEmitters[0].config.maxParticles",
+			wantSub:   strconv.Itoa(particles.MaxParticlesLimit),
+		},
+		{
+			name:      "child_rate_negative",
+			yamlBody:  "version: 1\nsubEmitters:\n  - mode: atEnd\n    amount: 4\n    config:\n      rate: -5\n",
+			wantField: "subEmitters[0].config.rate",
+			wantSub:   "negative",
+		},
+		{
+			name:      "child_lifetimeMin_negative",
+			yamlBody:  "version: 1\nsubEmitters:\n  - mode: atEnd\n    amount: 4\n    config:\n      lifetimeMin: -250ms\n",
+			wantField: "subEmitters[0].config.lifetimeMin",
+			wantSub:   "negative",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := particles.UnmarshalConfig3DYAML([]byte(tc.yamlBody))
+			assertLoadErr(t, err, tc.wantField, tc.wantSub)
+		})
+	}
+}
+
+func TestInt64OverflowLiteralsRefused(t *testing.T) {
+	const big = "99999999999999999999"
+	if _, err := particles.UnmarshalConfigYAML([]byte("version: 1\nmaxParticles: " + big + "\n")); err == nil {
+		t.Fatal("2D YAML accepted int64-overflowing maxParticles")
+	} else if _, ok := loaderr.As(err); !ok {
+		t.Fatalf("2D YAML overflow err = %T (%v), want *loaderr.Error", err, err)
+	}
+	if _, err := particles.UnmarshalConfigJSON([]byte(`{"version":1,"maxParticles":` + big + `}`)); err == nil {
+		t.Fatal("2D JSON accepted int64-overflowing maxParticles")
+	} else if _, ok := loaderr.As(err); !ok {
+		t.Fatalf("2D JSON overflow err = %T (%v), want *loaderr.Error", err, err)
+	}
+	if _, err := particles.UnmarshalConfig3DYAML([]byte("version: 1\nmaxParticles: " + big + "\n")); err == nil {
+		t.Fatal("3D YAML accepted int64-overflowing maxParticles")
+	} else if _, ok := loaderr.As(err); !ok {
+		t.Fatalf("3D YAML overflow err = %T (%v), want *loaderr.Error", err, err)
+	}
+	if _, err := particles.UnmarshalConfig3DJSON([]byte(`{"version":1,"maxParticles":` + big + `}`)); err == nil {
+		t.Fatal("3D JSON accepted int64-overflowing maxParticles")
+	} else if _, ok := loaderr.As(err); !ok {
+		t.Fatalf("3D JSON overflow err = %T (%v), want *loaderr.Error", err, err)
+	}
+}
+
+func TestGeometricGrowthBurst1Under1MiBWithFeaturesEnabled(t *testing.T) {
+	const oneMiB = 1 << 20
+
+	// 2D with Trail, OverflowKillOldest, Collision, and SubEmitters enabled.
+	e2 := &particles.Emitter{}
+	e2.ReloadConfig(particles.Config{
+		MaxParticles: particles.MaxParticlesLimit,
+		Overflow:     particles.OverflowKillOldest,
+		LifetimeMin:  10 * time.Second,
+		LifetimeMax:  10 * time.Second,
+		Trail:        &particles.TrailConfig{MaxPoints: 16, Lifetime: 0.5, Width: 2},
+		Collision:    particles.CollisionConfig{Enabled: true, Mode: particles.CollideBounce, Bounce: 0.5},
+		SubEmitters: []particles.SubEmitterRule{{
+			Trigger:    particles.TriggerOnBirth,
+			BurstCount: 1,
+			Config: particles.Config{
+				MaxParticles: particles.MaxParticlesLimit,
+				LifetimeMin:  time.Second,
+				LifetimeMax:  time.Second,
+			},
+		}},
+	})
+	alloc2D := measureAllocBytes(func() {
+		e2.Burst(1)
+	})
+	if e2.Count() != 1 {
+		t.Fatalf("2D feature-rich Count = %d, want 1", e2.Count())
+	}
+	if alloc2D >= oneMiB {
+		t.Fatalf("2D feature-rich Burst(1) allocated %d bytes, want < %d", alloc2D, oneMiB)
+	}
+
+	// 3D with Trail, OverflowKillOldest, Colliders, and constant SubEmitters enabled.
+	e3 := particles.NewEmitter3D(particles.Emitter3DConfig{
+		MaxParticles: particles.MaxParticlesLimit,
+		Overflow:     particles.OverflowKillOldest,
+		LifetimeMin:  10 * time.Second,
+		LifetimeMax:  10 * time.Second,
+		Trail:        &particles.Trail3DConfig{MaxPoints: 16, Lifetime: 500 * time.Millisecond, Width: 0.1},
+		Colliders: []particles.Collider3D{{
+			Kind:   particles.Collider3DPlane,
+			Normal: math3d.Vec3{Y: 1},
+			Bounce: 0.5,
+		}},
+		SubEmitters: []particles.SubEmitterRule3D{{
+			Mode:      particles.SubEmitterConstant,
+			Amount:    1,
+			Frequency: 10,
+			Config: particles.Emitter3DConfig{
+				MaxParticles: particles.MaxParticlesLimit,
+				LifetimeMin:  time.Second,
+				LifetimeMax:  time.Second,
+			},
+		}},
+	})
+	alloc3D := measureAllocBytes(func() {
+		e3.Burst(1)
+	})
+	if e3.Count() != 1 {
+		t.Fatalf("3D feature-rich Count = %d, want 1", e3.Count())
+	}
+	if alloc3D >= oneMiB {
+		t.Fatalf("3D feature-rich Burst(1) allocated %d bytes, want < %d", alloc3D, oneMiB)
+	}
+}
+
+func TestOverflowKillOldestGrowthFromInitialCap(t *testing.T) {
+	// 2D: start below cap (cap 64), burst 500 with OverflowKillOldest and cap 1000, then overflow past cap.
+	e2 := &particles.Emitter{}
+	e2.ReloadConfig(particles.Config{
+		MaxParticles: 1000,
+		Overflow:     particles.OverflowKillOldest,
+		LifetimeMin:  10 * time.Second,
+		LifetimeMax:  10 * time.Second,
+	})
+	e2.Burst(500)
+	if e2.Count() != 500 {
+		t.Fatalf("2D KillOldest Burst(500) count = %d, want 500", e2.Count())
+	}
+	e2.Burst(700)
+	if e2.Count() != 1000 {
+		t.Fatalf("2D KillOldest Burst(+700) count = %d, want 1000", e2.Count())
+	}
+
+	// 3D: same growth and eviction behavior.
+	e3 := particles.NewEmitter3D(particles.Emitter3DConfig{
+		MaxParticles: 1000,
+		Overflow:     particles.OverflowKillOldest,
+		LifetimeMin:  10 * time.Second,
+		LifetimeMax:  10 * time.Second,
+	})
+	e3.Burst(500)
+	if e3.Count() != 500 {
+		t.Fatalf("3D KillOldest Burst(500) count = %d, want 500", e3.Count())
+	}
+	e3.Burst(700)
+	if e3.Count() != 1000 {
+		t.Fatalf("3D KillOldest Burst(+700) count = %d, want 1000", e3.Count())
+	}
+}
+
+func TestEffectBinding3DClampingCPUvsGPU(t *testing.T) {
+	const effectYAML = `version: 1
+params:
+  cap:
+    type: int
+    int: 100
+  fb:
+    type: int
+    int: 100
+emitters3d:
+  - config:
+      simulation: gpu
+      maxParticles: {param: cap, scale: 10}
+      fallbackMaxParticles: {param: fb, scale: 10}
+  - config:
+      simulation: cpu
+      maxParticles: {param: cap, scale: 10}
+`
+	eff, err := particles.UnmarshalEffectYAML([]byte(effectYAML))
+	if err != nil {
+		t.Fatalf("UnmarshalEffectYAML: %v", err)
+	}
+	player, err := particles.NewEffectPlayer(&eff, particles.EffectFiles{})
+	if err != nil {
+		t.Fatalf("NewEffectPlayer: %v", err)
+	}
+	if err := eff.SetParam("cap", 500_000); err != nil {
+		t.Fatalf("SetParam(cap): %v", err)
+	}
+	if err := eff.SetParam("fb", 500_000); err != nil {
+		t.Fatalf("SetParam(fb): %v", err)
+	}
+	player.Play(0, 0)
+	player.Update(time.Millisecond)
+	ems := player.Emitters3D()
+	if len(ems) != 2 {
+		t.Fatalf("got %d 3D emitters, want 2", len(ems))
+	}
+	if got := ems[0].MaxParticles; got != particles.MaxGPUParticlesLimit {
+		t.Fatalf("GPU emitter bound maxParticles = %d, want %d", got, particles.MaxGPUParticlesLimit)
+	}
+	if got := ems[0].FallbackMaxParticles; got != particles.MaxParticlesLimit {
+		t.Fatalf("GPU emitter bound fallbackMaxParticles = %d, want %d", got, particles.MaxParticlesLimit)
+	}
+	if got := ems[1].MaxParticles; got != particles.MaxParticlesLimit {
+		t.Fatalf("CPU emitter bound maxParticles = %d, want %d", got, particles.MaxParticlesLimit)
+	}
+}
+
+func TestNewSimulatedEmitter3DCPUFallbackClampsMaxParticles(t *testing.T) {
+	sr := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{})
+	t.Cleanup(sr.Close)
+
+	sim, err := particles.NewSimulatedEmitter3D(nil, sr.Device(), particles.Emitter3DConfig{
+		Simulation:   particles.SimulationGPU,
+		MaxParticles: 500_000, // No FallbackMaxParticles set.
+		LifetimeMin:  time.Second,
+		LifetimeMax:  time.Second,
+	}, particles.SimulatedEmitter3DOptions{Label: "fallback-clamp"})
+	if err != nil {
+		t.Fatalf("NewSimulatedEmitter3D: %v", err)
+	}
+	t.Cleanup(func() { _ = sim.Close() })
+
+	if sim.OnGPU() {
+		t.Fatal("expected CPU fallback on device without compute")
+	}
+	if got := sim.Config().MaxParticles; got != particles.MaxParticlesLimit {
+		t.Fatalf("fallback MaxParticles = %d, want %d", got, particles.MaxParticlesLimit)
+	}
+}
+
+func TestMarshal2DNestedSubEmitterFieldPath(t *testing.T) {
+	// Fast YAML path (default blend/overflow).
+	fastCfg := particles.Config{
+		SubEmitters: []particles.SubEmitterRule{{
+			Trigger:    particles.TriggerOnDeath,
+			BurstCount: 2,
+			Config:     particles.Config{MaxParticles: particles.MaxParticlesLimit + 1},
+		}},
+	}
+	_, err := particles.MarshalConfigYAML(fastCfg)
+	assertLoadErr(t, err, "subEmitters[0].config.maxParticles", strconv.Itoa(particles.MaxParticlesLimit))
+
+	// Slow YAML path (triggers configToDoc via OverflowKillOldest).
+	slowCfg := fastCfg
+	slowCfg.Overflow = particles.OverflowKillOldest
+	_, err = particles.MarshalConfigYAML(slowCfg)
+	assertLoadErr(t, err, "subEmitters[0].config.maxParticles", strconv.Itoa(particles.MaxParticlesLimit))
+
+	// JSON path (configToDoc).
+	_, err = particles.MarshalConfigJSON(fastCfg)
+	assertLoadErr(t, err, "subEmitters[0].config.maxParticles", strconv.Itoa(particles.MaxParticlesLimit))
 }

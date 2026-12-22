@@ -1157,7 +1157,7 @@ func setDocPlaceholderLeaf(fv reflect.Value, b EffectBinding) error {
 		}
 		return nil
 	case EffectParamInt:
-		if fv.Kind() != reflect.Int {
+		if fv.Kind() != reflect.Int && fv.Kind() != reflect.Int64 {
 			return fmt.Errorf("particles: %q does not hold an int", b.Field)
 		}
 		if fv.Int() == 0 {
