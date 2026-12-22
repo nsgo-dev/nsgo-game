@@ -359,6 +359,8 @@ type Scene struct {
 	Meshes []StaticMesh
 	Lights []StaticLight
 	Sky    Sky
+	// furs are the furs RenderCamera traces as curves (see CameraRenderOptions.Hair).
+	furs []strandCurves
 }
 
 // AtlasData holds the baked floating-point irradiance and optional L1 SH direction buffers for one atlas.
