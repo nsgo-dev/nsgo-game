@@ -216,6 +216,8 @@ type Environment struct {
 	Doc sceneformat.EnvironmentDoc
 	// Ambient is the linear ambient fill light.
 	Ambient render3d.AmbientLight
+	// Hemisphere is the two-color sky/ground fill light built from Doc.Hemisphere.
+	Hemisphere render3d.HemisphereLight
 	// SkyKind is the resolved sky kind, or empty when Doc.Sky is nil.
 	SkyKind sceneformat.SkyKind
 	// SkyColor is the linear RGB color of a SkyColor sky.
@@ -386,8 +388,13 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 		return render3d.LightRig{}
 	}
 	rig := render3d.LightRig{
-		Ambient: b.Environment.Ambient,
+		Ambient:    b.Environment.Ambient,
+		Hemisphere: b.Environment.Hemisphere,
 	}
+	if skipStatic {
+		rig.Hemisphere = render3d.HemisphereLight{}
+	}
+	hasHemiObj := false
 	type rankedPoint struct {
 		light  render3d.PointLight
 		shadow bool
@@ -504,6 +511,16 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 			if shadowTileCount < render3d.MaxShadowedSpotLights && holdsShadowTile(l, wt, dir, col, intensity, shadowFade) {
 				shadowTileCount++
 			}
+		case sceneformat.LightHemisphere:
+			if !hasHemiObj {
+				rig.Hemisphere = render3d.HemisphereLight{
+					SkyColor:    col,
+					GroundColor: parseCSSLinearRGB(l.Doc.EffectiveGroundColor()),
+					Up:          lightNodeUp(rot),
+					Intensity:   intensity,
+				}
+				hasHemiObj = true
+			}
 		}
 	}
 
@@ -607,11 +624,14 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 		return render3d.LightRig{}, dst, nil
 	}
 	rig := render3d.LightRig{
-		Ambient: b.Environment.Ambient,
+		Ambient:    b.Environment.Ambient,
+		Hemisphere: b.Environment.Hemisphere,
 	}
 	if skipStatic {
 		rig.Ambient = render3d.AmbientLight{}
+		rig.Hemisphere = render3d.HemisphereLight{}
 	}
+	hasHemiObj := false
 	var dirShadow, dirOther []render3d.DirectionalLight
 	var rigSpotTiles []int32
 	if sc != nil {
@@ -733,6 +753,9 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 			if !ok {
 				continue
 			}
+			if l.Projector != nil && projectors != nil {
+				al.Projector = projectors[l.Projector]
+			}
 			cl, err := render3d.ClusterLightFromArea(al)
 			if err != nil {
 				if firstErr == nil {
@@ -745,6 +768,16 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 				shadowTileCount++
 			}
 			dst = append(dst, cl)
+		case sceneformat.LightHemisphere:
+			if !hasHemiObj {
+				rig.Hemisphere = render3d.HemisphereLight{
+					SkyColor:    col,
+					GroundColor: parseCSSLinearRGB(l.Doc.EffectiveGroundColor()),
+					Up:          lightNodeUp(rot),
+					Intensity:   intensity,
+				}
+				hasHemiObj = true
+			}
 		}
 	}
 
@@ -816,6 +849,7 @@ func areaLightAt(l *Light, wt math3d.Transform, dir, col math3d.Vec3, intensity 
 		Width:     l.Doc.Size[0] * scaleX,
 		Height:    l.Doc.Size[1] * scaleY,
 		Shape:     areaShape(l.Doc.Shape),
+		TwoSided:  l.Doc.TwoSided,
 		Color:     col,
 		Intensity: intensity,
 		Range:     l.Doc.Range,
@@ -829,10 +863,16 @@ func areaLightAt(l *Light, wt math3d.Transform, dir, col math3d.Vec3, intensity 
 
 // areaShape maps a scene file's area light shape to render3d's, defaulting to a rectangle.
 func areaShape(s sceneformat.AreaShape) render3d.AreaShape {
-	if s == sceneformat.AreaDisk {
+	switch s {
+	case sceneformat.AreaDisk:
 		return render3d.AreaShapeDisk
+	case sceneformat.AreaTube:
+		return render3d.AreaShapeTube
+	case sceneformat.AreaSphere:
+		return render3d.AreaShapeSphere
+	default:
+		return render3d.AreaShapeRect
 	}
-	return render3d.AreaShapeRect
 }
 
 // ShadowDiagnostic reports visible, enabled shadow-casting lights of one kind that exceed the renderer's shadow budget and are therefore lit without shadows.
@@ -1153,6 +1193,20 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 			Operator: tonemapOperator(doc.EffectiveTonemapping()),
 			Exposure: doc.EffectiveExposure(),
 		},
+	}
+
+	if doc.Hemisphere != nil {
+		up := doc.Hemisphere.EffectiveUp()
+		h := render3d.HemisphereLight{
+			SkyColor:    parseCSSLinearRGB(doc.Hemisphere.EffectiveSkyColor()),
+			GroundColor: parseCSSLinearRGB(doc.Hemisphere.EffectiveGroundColor()),
+			Up:          math3d.Vec3{X: up[0], Y: up[1], Z: up[2]},
+			Intensity:   doc.Hemisphere.EffectiveIntensity(),
+		}
+		if err := h.Validate(); err != nil {
+			return Environment{}, fmt.Errorf("scenemodel: environment hemisphere: %w", err)
+		}
+		env.Hemisphere = h
 	}
 
 	if doc.Adjustments != nil {

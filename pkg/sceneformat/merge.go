@@ -692,6 +692,7 @@ func (m *sceneMerger) mergeEnvironment(st *sideTracker, base, ours, theirs *Envi
 		Sky:              m.mergeSky(st, b.Sky, ours.Sky, theirs.Sky),
 		AmbientColor:     mergeScalar(m, st, ctx, "environment.ambientColor", b.AmbientColor, ours.AmbientColor, theirs.AmbientColor),
 		AmbientIntensity: mergePtr(m, st, ctx, "environment.ambientIntensity", b.AmbientIntensity, ours.AmbientIntensity, theirs.AmbientIntensity),
+		Hemisphere:       m.mergeHemisphere(st, b.Hemisphere, ours.Hemisphere, theirs.Hemisphere),
 		IBLIntensity:     mergePtr(m, st, ctx, "environment.iblIntensity", b.IBLIntensity, ours.IBLIntensity, theirs.IBLIntensity),
 		Fog:              m.mergeFog(st, b.Fog, ours.Fog, theirs.Fog),
 		Tonemapping:      mergeScalar(m, st, ctx, "environment.tonemapping", b.Tonemapping, ours.Tonemapping, theirs.Tonemapping),
@@ -704,6 +705,50 @@ func (m *sceneMerger) mergeEnvironment(st *sideTracker, base, ours, theirs *Envi
 		Antialiasing:     mergeScalar(m, st, ctx, "environment.antialiasing", b.Antialiasing, ours.Antialiasing, theirs.Antialiasing),
 		Lens:             m.mergeLens(st, b.Lens, ours.Lens, theirs.Lens),
 		ScreenEffects:    mergeScreenEffects(m, st, ctx, b.ScreenEffects, ours.ScreenEffects, theirs.ScreenEffects),
+	}
+}
+
+func (m *sceneMerger) mergeHemisphere(st *sideTracker, base, ours, theirs *HemisphereDoc) *HemisphereDoc {
+	if hemisphereEqual(ours, theirs) {
+		if !hemisphereEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if hemisphereEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if hemisphereEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   "scene",
+			Field:   "environment.hemisphere",
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &HemisphereDoc{}
+	}
+	ctx := conflictCtx{scope: "scene"}
+	return &HemisphereDoc{
+		SkyColor:    mergeScalar(m, st, ctx, "environment.hemisphere.skyColor", b.SkyColor, ours.SkyColor, theirs.SkyColor),
+		GroundColor: mergeScalar(m, st, ctx, "environment.hemisphere.groundColor", b.GroundColor, ours.GroundColor, theirs.GroundColor),
+		Intensity:   mergePtr(m, st, ctx, "environment.hemisphere.intensity", b.Intensity, ours.Intensity, theirs.Intensity),
+		Up:          mergeScalar(m, st, ctx, "environment.hemisphere.up", b.Up, ours.Up, theirs.Up),
 	}
 }
 
@@ -2004,11 +2049,13 @@ func (m *sceneMerger) mergeLight(st *sideTracker, ctx conflictCtx, prefix string
 	return &LightDoc{
 		Kind:        ours.Kind,
 		Color:       mergeScalar(m, st, ctx, prefix+".color", b.Color, ours.Color, theirs.Color),
+		GroundColor: mergeScalar(m, st, ctx, prefix+".groundColor", b.GroundColor, ours.GroundColor, theirs.GroundColor),
 		Temperature: mergePtr(m, st, ctx, prefix+".temperature", b.Temperature, ours.Temperature, theirs.Temperature),
 		Intensity:   mergePtr(m, st, ctx, prefix+".intensity", b.Intensity, ours.Intensity, theirs.Intensity),
 		Range:       mergeScalar(m, st, ctx, prefix+".range", b.Range, ours.Range, theirs.Range),
 		Size:        mergeScalar(m, st, ctx, prefix+".size", b.Size, ours.Size, theirs.Size),
 		Shape:       mergeScalar(m, st, ctx, prefix+".shape", b.Shape, ours.Shape, theirs.Shape),
+		TwoSided:    mergeScalar(m, st, ctx, prefix+".twoSided", b.TwoSided, ours.TwoSided, theirs.TwoSided),
 		Angle:       mergeScalar(m, st, ctx, prefix+".angle", b.Angle, ours.Angle, theirs.Angle),
 		InnerCone:   mergeScalar(m, st, ctx, prefix+".innerCone", b.InnerCone, ours.InnerCone, theirs.InnerCone),
 		OuterCone:   mergePtr(m, st, ctx, prefix+".outerCone", b.OuterCone, ours.OuterCone, theirs.OuterCone),
@@ -3992,6 +4039,7 @@ func environmentEqual(a, b *EnvironmentDoc) bool {
 	return skyEqual(a.Sky, b.Sky) &&
 		a.AmbientColor == b.AmbientColor &&
 		ptrEqual(a.AmbientIntensity, b.AmbientIntensity) &&
+		hemisphereEqual(a.Hemisphere, b.Hemisphere) &&
 		ptrEqual(a.IBLIntensity, b.IBLIntensity) &&
 		fogEqual(a.Fog, b.Fog) &&
 		a.Tonemapping == b.Tonemapping &&
@@ -4126,6 +4174,16 @@ func glowEqual(a, b *GlowDoc) bool {
 		a.HalfRes == b.HalfRes
 }
 
+func hemisphereEqual(a, b *HemisphereDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.SkyColor == b.SkyColor &&
+		a.GroundColor == b.GroundColor &&
+		ptrEqual(a.Intensity, b.Intensity) &&
+		a.Up == b.Up
+}
+
 func skyEqual(a, b *SkyDoc) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -4155,11 +4213,13 @@ func lightEqual(a, b *LightDoc) bool {
 	}
 	return a.Kind == b.Kind &&
 		a.Color == b.Color &&
+		a.GroundColor == b.GroundColor &&
 		ptrEqual(a.Temperature, b.Temperature) &&
 		ptrEqual(a.Intensity, b.Intensity) &&
 		a.Range == b.Range &&
 		a.Size == b.Size &&
 		a.Shape == b.Shape &&
+		a.TwoSided == b.TwoSided &&
 		a.Angle == b.Angle &&
 		a.InnerCone == b.InnerCone &&
 		ptrEqual(a.OuterCone, b.OuterCone) &&

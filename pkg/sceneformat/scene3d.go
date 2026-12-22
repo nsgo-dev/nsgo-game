@@ -24,8 +24,10 @@ const (
 	LightPoint LightKind = "point"
 	// LightSpot is a cone-shaped punctual light at the object's position shining along its local -Z axis.
 	LightSpot LightKind = "spot"
-	// LightArea is a one-sided rectangular or elliptical (LightDoc.Shape) area light centered on the object's origin in its local XY plane, emitting along its local -Z axis.
+	// LightArea is a rectangular, elliptical, tubular or spherical (LightDoc.Shape) area light centered on the object's origin in its local XY plane, emitting along its local -Z axis (or both faces when TwoSided is set).
 	LightArea LightKind = "area"
+	// LightHemisphere is a two-color sky/ground ambient fill light oriented along the object's local +Y axis (SkyColor from Color, GroundColor from GroundColor).
+	LightHemisphere LightKind = "hemisphere"
 )
 
 // AreaShape selects an area light's outline within its size (LightDoc.Shape).
@@ -36,6 +38,10 @@ const (
 	AreaRect AreaShape = "rect"
 	// AreaDisk is the ellipse inscribed in the size rectangle, a disk when its width and height are equal.
 	AreaDisk AreaShape = "disk"
+	// AreaTube is a cylindrical/capsule segment emitter of length Size[0] along local X and diameter Size[1].
+	AreaTube AreaShape = "tube"
+	// AreaSphere is an omnidirectional spherical emitter of diameter Size[0].
+	AreaSphere AreaShape = "sphere"
 )
 
 // namedFloat is one named value a validator checks, kept in a slice so that the first bad value is reported in field order.
@@ -72,20 +78,24 @@ type FadeSettings struct {
 
 // LightDoc configures a 3D light attached to an object (ObjectDoc.Light). Its world position and forward direction (local -Z) come from the object's 3D transform. Version 4.
 type LightDoc struct {
-	// Kind selects LightDirectional ("directional"), LightPoint ("point"), LightSpot ("spot") or LightArea ("area").
-	Kind LightKind `yaml:"kind" schema:"required,enum=directional|point|spot|area"`
-	// Color is an optional CSS color string parsed with core.ParseColor (sRGB, converted to linear light when shaded); empty defaults to white.
+	// Kind selects LightDirectional ("directional"), LightPoint ("point"), LightSpot ("spot"), LightArea ("area") or LightHemisphere ("hemisphere").
+	Kind LightKind `yaml:"kind" schema:"required,enum=directional|point|spot|area|hemisphere"`
+	// Color is an optional CSS color string parsed with core.ParseColor (sRGB, converted to linear light when shaded); empty defaults to white. On LightHemisphere it is the sky color.
 	Color string `yaml:"color,omitempty"`
+	// GroundColor is an optional CSS color string for the lower hemisphere of a LightHemisphere light; empty defaults to "#2b2b2e". Refused on other kinds.
+	GroundColor string `yaml:"groundColor,omitempty"`
 	// Temperature is an optional blackbody color temperature in Kelvin, from 1000 to 40000, whose linear tint (render3d.BlackbodyColor, largest channel 1) multiplies Color; nil leaves the light untinted. Must be finite.
 	Temperature *float32 `yaml:"temperature,omitempty" schema:"minimum=1000,maximum=40000"`
 	// Intensity scales the light's color; nil defaults to 1. Must be finite and non-negative. On area lights, intensity is the same total quantity as a point light's spread over the shape (radiance = intensity / area).
 	Intensity *float32 `yaml:"intensity,omitempty" schema:"minimum=0"`
-	// Range is the smooth distance falloff cutoff in world units for point, spot and area lights; 0 derives a range from intensity on clustered lights or gives unbounded inverse-square falloff on rig lights. Must be finite and non-negative; refused on directional lights when non-zero.
+	// Range is the smooth distance falloff cutoff in world units for point, spot and area lights; 0 derives a range from intensity on clustered lights or gives unbounded inverse-square falloff on rig lights. Must be finite and non-negative; refused on directional and hemisphere lights when non-zero.
 	Range float32 `yaml:"range,omitempty" schema:"minimum=0"`
-	// Size is an area light's width along local X and height along local Y in world units, multiplied by the object's world scale X and Y. Required, finite and positive on area lights; refused on other kinds.
+	// Size is an area light's width along local X and height along local Y in world units (for AreaTube, length and diameter; for AreaSphere, diameter in X), multiplied by the object's world scale X and Y. Required, finite and positive on area lights; refused on other kinds.
 	Size [2]float32 `yaml:"size,omitempty"`
-	// Shape is an area light's outline within Size: AreaRect ("rect"), the default when empty, or AreaDisk ("disk"), the inscribed ellipse, whose area is pi * width * height / 4. Refused on other kinds.
-	Shape AreaShape `yaml:"shape,omitempty" schema:"enum=rect|disk"`
+	// Shape is an area light's outline within Size: AreaRect ("rect"), the default when empty, AreaDisk ("disk"), AreaTube ("tube") or AreaSphere ("sphere"). Refused on other kinds.
+	Shape AreaShape `yaml:"shape,omitempty" schema:"enum=rect|disk|tube|sphere"`
+	// TwoSided makes a planar area light (AreaRect or AreaDisk) emit from both front and back faces instead of culling back-facing points. Refused on non-area lights.
+	TwoSided bool `yaml:"twoSided,omitempty"`
 	// Angle is a directional light's angular diameter in degrees, in [0, 180] (the real sun is about 0.53): lightmap bakes and path-traced renders soften its shadows with distance from the occluder, about distance * tan(angle) wide. 0 keeps a single direction and sharp traced shadows. Rasterized shadow maps ignore it (shadow.softness blurs them by a fixed number of texels). Refused on other kinds when non-zero.
 	Angle float32 `yaml:"angle,omitempty" schema:"minimum=0,maximum=180"`
 	// InnerCone is a spot light's inner cone half-angle in degrees, in [0, outerCone); defaults to 0. Refused on non-spot lights when non-zero.
@@ -105,7 +115,7 @@ type LightDoc struct {
 	Shadow ShadowSettings `yaml:"shadow,omitempty"`
 	// Fade contains optional light and shadow distance fade settings for point and spot lights. Directional lights cannot set fade.
 	Fade FadeSettings `yaml:"fade,omitempty"`
-	// Projector is the slash-separated path from the project root to an sRGB cookie texture: a 2D texture projected across a spot light's cone, or a cubemap texture (6x1 or 1x6 strip, 4x3 or 3x4 cross) or .ies photometric profile projected omnidirectionally by a point light. Refused on directional and area lights.
+	// Projector is the slash-separated path from the project root to an sRGB cookie texture: a 2D texture projected across a spot light's cone or an area light's emitter surface, or a cubemap texture (6x1 or 1x6 strip, 4x3 or 3x4 cross) or .ies photometric profile projected omnidirectionally by a point light. Refused on directional and hemisphere lights.
 	Projector string `yaml:"projector,omitempty"`
 }
 
@@ -116,11 +126,13 @@ func (l LightDoc) MarshalYAML() (any, error) {
 	type lightDocYAML struct {
 		Kind        LightKind      `yaml:"kind"`
 		Color       string         `yaml:"color,omitempty"`
+		GroundColor string         `yaml:"groundColor,omitempty"`
 		Temperature *float32       `yaml:"temperature,omitempty"`
 		Intensity   *float32       `yaml:"intensity,omitempty"`
 		Range       float32        `yaml:"range,omitempty"`
 		Size        *[2]float32    `yaml:"size,omitempty,flow"`
 		Shape       AreaShape      `yaml:"shape,omitempty"`
+		TwoSided    bool           `yaml:"twoSided,omitempty"`
 		Angle       float32        `yaml:"angle,omitempty"`
 		InnerCone   float32        `yaml:"innerCone,omitempty"`
 		OuterCone   *float32       `yaml:"outerCone,omitempty"`
@@ -135,10 +147,12 @@ func (l LightDoc) MarshalYAML() (any, error) {
 	out := lightDocYAML{
 		Kind:        l.Kind,
 		Color:       l.Color,
+		GroundColor: l.GroundColor,
 		Temperature: l.Temperature,
 		Intensity:   l.Intensity,
 		Range:       l.Range,
 		Shape:       l.Shape,
+		TwoSided:    l.TwoSided,
 		Angle:       l.Angle,
 		InnerCone:   l.InnerCone,
 		OuterCone:   l.OuterCone,
@@ -179,6 +193,14 @@ func (l *LightDoc) EffectiveColor() string {
 		return "#ffffff"
 	}
 	return l.Color
+}
+
+// EffectiveGroundColor returns l.GroundColor, defaulting to "#2b2b2e" when empty.
+func (l *LightDoc) EffectiveGroundColor() string {
+	if l == nil || l.GroundColor == "" {
+		return "#2b2b2e"
+	}
+	return l.GroundColor
 }
 
 // EffectiveLightMask returns l.LightMask, defaulting zero to all 32 render layers (^uint32(0)).
@@ -942,6 +964,83 @@ type ScreenEffectDoc struct {
 	Uniforms map[string]any `yaml:"uniforms,omitempty"`
 }
 
+// HemisphereDoc configures a two-color sky/ground ambient fill light (EnvironmentDoc.Hemisphere).
+type HemisphereDoc struct {
+	// SkyColor is the CSS color for surfaces facing +Up (sRGB, converted to linear light when shaded); empty defaults to "#ffffff".
+	SkyColor string `yaml:"skyColor,omitempty"`
+	// GroundColor is the CSS color for surfaces facing -Up (sRGB, converted to linear light when shaded); empty defaults to "#2b2b2e".
+	GroundColor string `yaml:"groundColor,omitempty"`
+	// Intensity scales the hemisphere fill light; nil defaults to 1 when the hemisphere block is present. Must be finite and non-negative.
+	Intensity *float32 `yaml:"intensity,omitempty" schema:"minimum=0"`
+	// Up is the hemisphere sky axis; zero defaults to [0, 1, 0]. All components must be finite.
+	Up [3]float32 `yaml:"up,omitempty"`
+}
+
+// MarshalYAML omits Up when zero and writes a non-zero Up in compact flow style ([x, y, z]).
+func (h HemisphereDoc) MarshalYAML() (any, error) {
+	type hemisphereDocYAML struct {
+		SkyColor    string      `yaml:"skyColor,omitempty"`
+		GroundColor string      `yaml:"groundColor,omitempty"`
+		Intensity   *float32    `yaml:"intensity,omitempty"`
+		Up          *[3]float32 `yaml:"up,omitempty,flow"`
+	}
+	out := hemisphereDocYAML{
+		SkyColor:    h.SkyColor,
+		GroundColor: h.GroundColor,
+		Intensity:   h.Intensity,
+	}
+	if h.Up != ([3]float32{}) {
+		v := h.Up
+		out.Up = &v
+	}
+	return out, nil
+}
+
+// EffectiveSkyColor returns h.SkyColor, defaulting to "#ffffff" when empty.
+func (h *HemisphereDoc) EffectiveSkyColor() string {
+	if h == nil || h.SkyColor == "" {
+		return "#ffffff"
+	}
+	return h.SkyColor
+}
+
+// EffectiveGroundColor returns h.GroundColor, defaulting to "#2b2b2e" when empty.
+func (h *HemisphereDoc) EffectiveGroundColor() string {
+	if h == nil || h.GroundColor == "" {
+		return "#2b2b2e"
+	}
+	return h.GroundColor
+}
+
+// EffectiveIntensity returns h.Intensity, defaulting to 1 when nil on a non-nil doc and 0 when h is nil.
+func (h *HemisphereDoc) EffectiveIntensity() float32 {
+	if h == nil {
+		return 0
+	}
+	if h.Intensity == nil {
+		return 1
+	}
+	return *h.Intensity
+}
+
+// EffectiveUp returns h.Up, defaulting to [0, 1, 0] when h is nil or h.Up is zero.
+func (h *HemisphereDoc) EffectiveUp() [3]float32 {
+	if h == nil || h.Up == ([3]float32{}) {
+		return [3]float32{0, 1, 0}
+	}
+	return h.Up
+}
+
+// Clone returns a deep copy of h, or nil when h is nil.
+func (h *HemisphereDoc) Clone() *HemisphereDoc {
+	if h == nil {
+		return nil
+	}
+	out := *h
+	out.Intensity = clonePtr(h.Intensity)
+	return &out
+}
+
 // EnvironmentDoc configures a 3D scene's sky, ambient fill, image-based lighting, fog, tone mapping and exposure (SceneDoc.Environment). Version 4.
 type EnvironmentDoc struct {
 	// Sky configures the background sky and IBL environment map; nil leaves the scene without a skybox.
@@ -950,6 +1049,8 @@ type EnvironmentDoc struct {
 	AmbientColor string `yaml:"ambientColor,omitempty"`
 	// AmbientIntensity scales the uniform ambient fill light; nil defaults to 0.25. Must be finite and non-negative.
 	AmbientIntensity *float32 `yaml:"ambientIntensity,omitempty" schema:"minimum=0"`
+	// Hemisphere optionally adds a two-color sky/ground ambient fill light; nil leaves hemisphere fill disabled.
+	Hemisphere *HemisphereDoc `yaml:"hemisphere,omitempty"`
 	// IBLIntensity scales diffuse spherical-harmonic and specular prefiltered image-based lighting derived from Sky; nil defaults to 1 for SkyHDR and SkyPhysical and 0 otherwise. Must be finite and non-negative.
 	IBLIntensity *float32 `yaml:"iblIntensity,omitempty" schema:"minimum=0"`
 	// Fog configures 3D distance and analytical height fog; nil leaves fog disabled.
@@ -1166,6 +1267,7 @@ func (e *EnvironmentDoc) Clone() *EnvironmentDoc {
 	out := *e
 	out.Sky = e.Sky.Clone()
 	out.AmbientIntensity = clonePtr(e.AmbientIntensity)
+	out.Hemisphere = e.Hemisphere.Clone()
 	out.IBLIntensity = clonePtr(e.IBLIntensity)
 	out.Fog = e.Fog.Clone()
 	out.Exposure = clonePtr(e.Exposure)
@@ -1230,6 +1332,27 @@ func validateEnvironment(version int, env *EnvironmentDoc) error {
 	}
 	if env.AmbientIntensity != nil && (!isFinite(*env.AmbientIntensity) || *env.AmbientIntensity < 0) {
 		return fieldErr(at(ep, "ambientIntensity"), "sceneformat: environment ambientIntensity %v must be finite and non-negative", *env.AmbientIntensity)
+	}
+	if env.Hemisphere != nil {
+		hp := at(ep, "hemisphere")
+		if env.Hemisphere.SkyColor != "" {
+			if _, err := core.ParseColor(env.Hemisphere.SkyColor); err != nil {
+				return fieldErr(at(hp, "skyColor"), "sceneformat: environment hemisphere skyColor %q: %w", env.Hemisphere.SkyColor, err)
+			}
+		}
+		if env.Hemisphere.GroundColor != "" {
+			if _, err := core.ParseColor(env.Hemisphere.GroundColor); err != nil {
+				return fieldErr(at(hp, "groundColor"), "sceneformat: environment hemisphere groundColor %q: %w", env.Hemisphere.GroundColor, err)
+			}
+		}
+		if env.Hemisphere.Intensity != nil && (!isFinite(*env.Hemisphere.Intensity) || *env.Hemisphere.Intensity < 0) {
+			return fieldErr(at(hp, "intensity"), "sceneformat: environment hemisphere intensity %v must be finite and non-negative", *env.Hemisphere.Intensity)
+		}
+		for i, v := range env.Hemisphere.Up {
+			if !isFinite(v) {
+				return fieldErr(at(hp, "up", strconv.Itoa(i)), "sceneformat: environment hemisphere up[%d] must be finite", i)
+			}
+		}
 	}
 	if env.IBLIntensity != nil && (!isFinite(*env.IBLIntensity) || *env.IBLIntensity < 0) {
 		return fieldErr(at(ep, "iblIntensity"), "sceneformat: environment iblIntensity %v must be finite and non-negative", *env.IBLIntensity)
@@ -1553,13 +1676,21 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 		return fieldErr(lp, "sceneformat: %s: light needs version 4, not %d", where, version)
 	}
 	switch l.Kind {
-	case LightDirectional, LightPoint, LightSpot, LightArea:
+	case LightDirectional, LightPoint, LightSpot, LightArea, LightHemisphere:
 	default:
-		return fieldErr(at(lp, "kind"), "sceneformat: %s light kind %q is invalid (want directional, point, spot or area)", where, l.Kind)
+		return fieldErr(at(lp, "kind"), "sceneformat: %s light kind %q is invalid (want directional, point, spot, area or hemisphere)", where, l.Kind)
 	}
 	if l.Color != "" {
 		if _, err := core.ParseColor(l.Color); err != nil {
 			return fieldErr(at(lp, "color"), "sceneformat: %s light color %q: %w", where, l.Color, err)
+		}
+	}
+	if l.GroundColor != "" {
+		if l.Kind != LightHemisphere {
+			return fieldErr(at(lp, "groundColor"), "sceneformat: %s %s light cannot set groundColor", where, l.Kind)
+		}
+		if _, err := core.ParseColor(l.GroundColor); err != nil {
+			return fieldErr(at(lp, "groundColor"), "sceneformat: %s light groundColor %q: %w", where, l.GroundColor, err)
 		}
 	}
 	if l.Temperature != nil && (!isFinite(*l.Temperature) || *l.Temperature < 1000 || *l.Temperature > 40000) {
@@ -1571,8 +1702,8 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 	if !isFinite(l.Range) || l.Range < 0 {
 		return fieldErr(at(lp, "range"), "sceneformat: %s light range %v must be finite and non-negative", where, l.Range)
 	}
-	if l.Kind == LightDirectional && l.Range != 0 {
-		return fieldErr(at(lp, "range"), "sceneformat: %s directional light cannot set range", where)
+	if (l.Kind == LightDirectional || l.Kind == LightHemisphere) && l.Range != 0 {
+		return fieldErr(at(lp, "range"), "sceneformat: %s %s light cannot set range", where, l.Kind)
 	}
 	if l.Kind == LightArea {
 		if !isFinite(l.Size[0]) || !isFinite(l.Size[1]) || l.Size[0] <= 0 || l.Size[1] <= 0 {
@@ -1584,14 +1715,20 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 	switch {
 	case l.Shape != "" && l.Kind != LightArea:
 		return fieldErr(at(lp, "shape"), "sceneformat: %s %s light cannot set shape", where, l.Kind)
-	case l.Shape != "" && l.Shape != AreaRect && l.Shape != AreaDisk:
-		return fieldErr(at(lp, "shape"), "sceneformat: %s area light shape %q is invalid (want rect or disk)", where, l.Shape)
+	case l.Shape != "" && l.Shape != AreaRect && l.Shape != AreaDisk && l.Shape != AreaTube && l.Shape != AreaSphere:
+		return fieldErr(at(lp, "shape"), "sceneformat: %s area light shape %q is invalid (want rect, disk, tube or sphere)", where, l.Shape)
+	}
+	if l.TwoSided && l.Kind != LightArea {
+		return fieldErr(at(lp, "twoSided"), "sceneformat: %s %s light cannot set twoSided", where, l.Kind)
 	}
 	if !isFinite(l.Angle) || l.Angle < 0 || l.Angle > 180 {
 		return fieldErr(at(lp, "angle"), "sceneformat: %s light angle %v must be finite and in [0, 180]", where, l.Angle)
 	}
 	if l.Kind != LightDirectional && l.Angle != 0 {
 		return fieldErr(at(lp, "angle"), "sceneformat: %s %s light cannot set angle", where, l.Kind)
+	}
+	if l.Kind == LightHemisphere && l.Shadows {
+		return fieldErr(at(lp, "shadows"), "sceneformat: %s hemisphere light cannot cast shadows", where)
 	}
 	if !isFinite(l.InnerCone) || l.InnerCone < 0 || l.InnerCone > 90 {
 		return fieldErr(at(lp, "innerCone"), "sceneformat: %s light innerCone %v must be finite and in [0, 90]", where, l.InnerCone)
@@ -1612,13 +1749,13 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 			return fieldErr(at(lp, "fade", nv.name), "sceneformat: %s light fade %s %v must be finite and non-negative", where, nv.name, nv.value)
 		}
 	}
-	if l.Kind == LightDirectional && (l.Fade.Begin != 0 || l.Fade.Length != 0 || l.Fade.Shadow != 0) {
-		return fieldErr(at(lp, "fade"), "sceneformat: %s directional light cannot set fade", where)
+	if (l.Kind == LightDirectional || l.Kind == LightHemisphere) && (l.Fade.Begin != 0 || l.Fade.Length != 0 || l.Fade.Shadow != 0) {
+		return fieldErr(at(lp, "fade"), "sceneformat: %s %s light cannot set fade", where, l.Kind)
 	}
 	if l.Projector != "" && !validFilePath(l.Projector) {
 		return fieldErr(at(lp, "projector"), "sceneformat: %s light projector %q must be a slash-separated path relative to the project root", where, l.Projector)
 	}
-	if l.Projector != "" && l.Kind != LightSpot && l.Kind != LightPoint {
+	if l.Projector != "" && l.Kind != LightSpot && l.Kind != LightPoint && l.Kind != LightArea {
 		return fieldErr(at(lp, "projector"), "sceneformat: %s %s light cannot set projector", where, l.Kind)
 	}
 	if l.OuterCone != nil && (!isFinite(*l.OuterCone) || *l.OuterCone <= 0 || *l.OuterCone > 90) {
