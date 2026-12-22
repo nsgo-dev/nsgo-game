@@ -2050,7 +2050,12 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 	lmMeshes := make(map[lmMeshKey]*render3d.GPULightmapMesh)
 	var coloredLMGroups uint16
 	lmMaterials := make(map[uint32]*render3d.GPUMaterial)
-	uploadedTex := make(map[*Texture]*render3d.GPUTexture)
+	// uploadedTex keys a texture by its alpha coverage cutoff too: a cutout base color's mips differ from the same image's plain box-filtered ones.
+	type matTexKey struct {
+		t        *Texture
+		coverage float32
+	}
+	uploadedTex := make(map[matTexKey]*render3d.GPUTexture)
 	uploadedLM := make(map[*LightmapTexture]*render3d.GPUTexture)
 	samplers := make(map[render3d.SamplerOptions]*render3d.GPUSampler)
 	keepTexture := func(gt *render3d.GPUTexture) {
@@ -2070,16 +2075,17 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 		he.lmSamplers = append(he.lmSamplers, s)
 		return s, nil
 	}
-	uploadMatTex := func(t *Texture, srgb bool) (*render3d.GPUTexture, *render3d.GPUSampler, error) {
+	uploadMatTex := func(t *Texture, srgb bool, coverage float32) (*render3d.GPUTexture, *render3d.GPUSampler, error) {
 		if t == nil {
 			return nil, nil, nil
 		}
-		gt, ok := uploadedTex[t]
+		key := matTexKey{t: t, coverage: coverage}
+		gt, ok := uploadedTex[key]
 		if !ok {
-			if gt, err = r.uploadTextureSync(label+".lm."+t.Name, t, srgb, 0); err != nil {
+			if gt, err = r.uploadTextureSync(label+".lm."+t.Name, t, srgb, coverage); err != nil {
 				return nil, nil, err
 			}
-			uploadedTex[t] = gt
+			uploadedTex[key] = gt
 			keepTexture(gt)
 		}
 		samp, err := getSampler(t.Sampler)
@@ -2172,25 +2178,25 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 			if m.AlphaHash && m.AlphaMode != render3d.AlphaBlend {
 				rm.Features.AlphaHash = &render3d.AlphaHashFeature{}
 			}
-			if rm.BaseColorTexture, rm.BaseColorSampler, err = uploadMatTex(m.BaseColorTexture, true); err != nil {
+			if rm.BaseColorTexture, rm.BaseColorSampler, err = uploadMatTex(m.BaseColorTexture, true, baseColorCoverage(m)); err != nil {
 				return fmt.Errorf("scenemodel: object %q lightmap base color texture: %w", d.Object, err)
 			}
-			if rm.MetallicRoughnessTexture, rm.MetallicRoughnessSampler, err = uploadMatTex(m.MetallicRoughnessTexture, false); err != nil {
+			if rm.MetallicRoughnessTexture, rm.MetallicRoughnessSampler, err = uploadMatTex(m.MetallicRoughnessTexture, false, 0); err != nil {
 				return fmt.Errorf("scenemodel: object %q lightmap metallic-roughness texture: %w", d.Object, err)
 			}
-			if rm.NormalTexture, rm.NormalSampler, err = uploadMatTex(m.NormalTexture, false); err != nil {
+			if rm.NormalTexture, rm.NormalSampler, err = uploadMatTex(m.NormalTexture, false, 0); err != nil {
 				return fmt.Errorf("scenemodel: object %q lightmap normal texture: %w", d.Object, err)
 			}
 			if m.NormalTexture != nil {
 				rm.NormalScale = m.NormalScale
 			}
-			if rm.OcclusionTexture, rm.OcclusionSampler, err = uploadMatTex(m.OcclusionTexture, false); err != nil {
+			if rm.OcclusionTexture, rm.OcclusionSampler, err = uploadMatTex(m.OcclusionTexture, false, 0); err != nil {
 				return fmt.Errorf("scenemodel: object %q lightmap occlusion texture: %w", d.Object, err)
 			}
 			if m.OcclusionTexture != nil {
 				rm.OcclusionStrength = m.OcclusionStrength
 			}
-			if rm.EmissiveTexture, rm.EmissiveSampler, err = uploadMatTex(m.EmissiveTexture, true); err != nil {
+			if rm.EmissiveTexture, rm.EmissiveSampler, err = uploadMatTex(m.EmissiveTexture, true, 0); err != nil {
 				return fmt.Errorf("scenemodel: object %q lightmap emissive texture: %w", d.Object, err)
 			}
 			lmMat, err = render3d.NewGPUMaterial(nil, dev, r.lmMatDefaults, rm, render3d.MaterialUpload{

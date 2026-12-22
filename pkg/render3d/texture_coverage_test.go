@@ -180,6 +180,17 @@ func TestAlphaCoverageMipsKeepThinLines(t *testing.T) {
 		t.Fatalf("UpdateImage: %v", err)
 	}
 	assertSameTexture(t, dev, sr, updated, masked)
+
+	// GPU mipmap generation cannot rescale alpha, so GPUMipmaps still builds the chain on the CPU, on upload and on UpdatePixels.
+	if !dev.Features().MipmapGeneration {
+		t.Fatal("software device does not report MipmapGeneration, so GPUMipmaps would not be exercised")
+	}
+	gpuMips := upload(render3d.TextureUpload{SRGB: true, GPUMipmaps: true, AlphaCoverageCutoff: cutoff})
+	assertSameTexture(t, dev, sr, gpuMips, masked)
+	if err := gpuMips.UpdateImage(dev, img); err != nil {
+		t.Fatalf("UpdateImage GPUMipmaps: %v", err)
+	}
+	assertSameTexture(t, dev, sr, gpuMips, masked)
 }
 
 func TestAlphaCoverageLeavesOtherMipsByteIdentical(t *testing.T) {
