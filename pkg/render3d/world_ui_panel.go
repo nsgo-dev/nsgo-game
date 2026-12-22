@@ -418,14 +418,6 @@ fn fs_linear(in: WorldUIPanelVertexOut, @builtin(front_facing) front_facing: boo
 }
 `
 
-func runInScope(cx *core.Scope, fn func()) {
-	if cx != nil {
-		cx.Run(fn)
-		return
-	}
-	fn()
-}
-
 func runChildScope(parent *core.Scope) *core.Scope {
 	if parent == nil {
 		return nil
