@@ -69,12 +69,13 @@ const (
 	// (five vec4<f32> = 80 bytes).
 	LensflareUniformSize = 80
 
-	lensflareProceduralTexSize = 128
-	defaultLensflareParamCap   = 128
-	defaultLensflareViewportW  = 1280
-	defaultLensflareViewportH  = 720
-	lensflareDepthCacheCap     = 8
-	lensflareTexCacheCap       = 32
+	lensflareProceduralTexSize  = 128
+	defaultLensflareParamCap    = 128
+	defaultLensflareViewportW   = 1280
+	defaultLensflareViewportH   = 720
+	lensflareDepthCacheCap      = 8
+	lensflareTexCacheCap        = 32
+	maxLensflareUnframedRetired = 256
 )
 
 // LensflareElement describes one additive optical sprite drawn along the
@@ -164,7 +165,8 @@ type Lensflare struct {
 // Directional is true, non-negative colors, and valid Elements. Errors wrap [ErrInvalidLensflare].
 func (f Lensflare) Validate() error {
 	if f.Directional {
-		if !finite3(f.Direction) || f.Direction.LenSq() <= 1e-12 {
+		lenSq := f.Direction.LenSq()
+		if !finite3(f.Direction) || !finite(lenSq) || lenSq <= 1e-12 {
 			return fmt.Errorf("%w: directional flare Direction %v must be finite and non-zero", ErrInvalidLensflare, f.Direction)
 		}
 	} else {
@@ -393,45 +395,52 @@ func LensflareTextureImage(shape LensflareElementShape, size int) (*image.NRGBA,
 	}
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
 	invHalf := 2.0 / float64(size)
+	rMax := 1.0
+	if size >= 4 {
+		rMax = 1.0 - invHalf
+	}
 	for py := range size {
 		ny := (float64(py)+0.5)*invHalf - 1.0
 		rowOff := py * img.Stride
 		for px := range size {
-			nx := (float64(px)+0.5)*invHalf - 1.0
-			r := math.Hypot(nx, ny)
 			var v float64
-			if r < 1.0 {
-				edgeMask := lfSmoothstep64(1.0, 0.90, r)
-				switch shape {
-				case LensflareShapeGlow:
-					t := 1.0 - r
-					core := t * t * t * t
-					halo := math.Pow(t, 1.8) * 0.35
-					v = min(1.0, (core+halo)*edgeMask)
-				case LensflareShapeRing:
-					dr := (r - 0.72) / 0.095
-					ring := math.Exp(-dr * dr)
-					inner := (1.0 - r*r) * 0.08 * lfSmoothstep64(0.75, 0.40, r)
-					v = min(1.0, (ring+inner)*edgeMask)
-				case LensflareShapeHex:
-					ax := math.Abs(nx)
-					ay := math.Abs(ny)
-					hexDist := max(ax*0.86602540378+ay*0.5, ay)
-					fill := lfSmoothstep64(0.84, 0.72, hexDist)
-					rim := math.Exp(-math.Pow((hexDist-0.72)/0.075, 2)) * 0.35
-					body := (0.48 + 0.25*lfSmoothstep64(0.76, 0.0, hexDist)) * fill
-					v = min(1.0, (body+rim)*edgeMask)
-				case LensflareShapeStarburst:
-					t := 1.0 - r
-					core := math.Pow(t, 5.0)
-					ang := math.Atan2(ny, nx)
-					// 6 sharp diffraction rays (3 crossing axes at 0, 60, 120 degrees).
-					spikeWave := math.Abs(math.Sin(3.0 * ang))
-					spike := math.Pow(max(0.0, 1.0-spikeWave), 14.0) * math.Pow(t, 1.6) * 0.9
-					// Subtle secondary 6-ray shimmer rotated by 30 degrees.
-					spike2Wave := math.Abs(math.Cos(3.0 * ang))
-					spike2 := math.Pow(max(0.0, 1.0-spike2Wave), 18.0) * math.Pow(t, 2.2) * 0.32
-					v = min(1.0, (core+spike+spike2)*edgeMask)
+			if size < 3 || (px > 0 && px < size-1 && py > 0 && py < size-1) {
+				nx := (float64(px)+0.5)*invHalf - 1.0
+				r := math.Hypot(nx, ny)
+				if r < rMax {
+					edgeMask := lfSmoothstep64(rMax, rMax*0.88, r)
+					switch shape {
+					case LensflareShapeGlow:
+						t := 1.0 - r/rMax
+						core := t * t * t * t
+						halo := math.Pow(t, 1.8) * 0.35
+						v = min(1.0, (core+halo)*edgeMask)
+					case LensflareShapeRing:
+						rn := r / rMax
+						dr := (rn - 0.72) / 0.095
+						ring := math.Exp(-dr * dr)
+						inner := (1.0 - rn*rn) * 0.08 * lfSmoothstep64(0.75, 0.40, rn)
+						v = min(1.0, (ring+inner)*edgeMask)
+					case LensflareShapeHex:
+						ax := math.Abs(nx) / rMax
+						ay := math.Abs(ny) / rMax
+						hexDist := max(ax*0.86602540378+ay*0.5, ay)
+						fill := lfSmoothstep64(0.84, 0.72, hexDist)
+						rim := math.Exp(-math.Pow((hexDist-0.72)/0.075, 2)) * 0.35
+						body := (0.48 + 0.25*lfSmoothstep64(0.76, 0.0, hexDist)) * fill
+						v = min(1.0, (body+rim)*edgeMask)
+					case LensflareShapeStarburst:
+						t := 1.0 - r/rMax
+						core := math.Pow(t, 5.0)
+						ang := math.Atan2(ny, nx)
+						// 6 sharp diffraction rays (3 crossing axes at 0, 60, 120 degrees).
+						spikeWave := math.Abs(math.Sin(3.0 * ang))
+						spike := math.Pow(max(0.0, 1.0-spikeWave), 14.0) * math.Pow(t, 1.6) * 0.9
+						// Subtle secondary 6-ray shimmer rotated by 30 degrees.
+						spike2Wave := math.Abs(math.Cos(3.0 * ang))
+						spike2 := math.Pow(max(0.0, 1.0-spike2Wave), 18.0) * math.Pow(t, 2.2) * 0.32
+						v = min(1.0, (core+spike+spike2)*edgeMask)
+					}
 				}
 			}
 			u8 := uint8(math.Round(lfClamp64(v, 0, 1) * 255.0))
@@ -625,6 +634,17 @@ type lensflareScopedBG struct {
 	group *gpu.BindGroup
 }
 
+type lensflareRetiredBG struct {
+	group *gpu.BindGroup
+	scope *core.Scope
+}
+
+type lensflareRetiredParam struct {
+	buf   *gpu.Buffer
+	group *gpu.BindGroup
+	scope *core.Scope
+}
+
 // LensflarePass renders 3D world-space [Lensflare] effects with multi-tap scene
 // depth-buffer occlusion and additive optical ghost sprites across hardware and
 // software GPU backends without requiring hardware occlusion queries.
@@ -633,8 +653,9 @@ type lensflareScopedBG struct {
 // elements or resizing targets so dynamic uniform slots reset cleanly and retired
 // growth/cache resources are released after submission.
 type LensflarePass struct {
-	cx  *core.Scope
-	dev *gpu.Device
+	cx        *core.Scope
+	baseScope *core.Scope
+	dev       *gpu.Device
 
 	label       string
 	colorFormat gpu.TextureFormat
@@ -652,6 +673,7 @@ type LensflarePass struct {
 	elemLayout  *gpu.BindGroupLayout
 	pipelines   map[lensflarePipeKey]*gpu.Pipeline
 
+	paramScope *core.Scope
 	paramBuf   *gpu.Buffer
 	paramGroup *gpu.BindGroup
 	paramAlign uint64
@@ -663,6 +685,7 @@ type LensflarePass struct {
 	dummyDepth *gpu.Texture
 
 	// Lazily generated procedural preset textures and their bind groups.
+	procScope [lensflareShapeCount]*core.Scope
 	procTex   [lensflareShapeCount]*GPUTexture
 	procGroup [lensflareShapeCount]*gpu.BindGroup
 
@@ -674,9 +697,8 @@ type LensflarePass struct {
 
 	frameStarted  bool
 	drawnSinceBF  bool
-	retiredBufs   []*gpu.Buffer
-	retiredGroups []*gpu.BindGroup
-	retiredScopes []*core.Scope
+	retiredParams []lensflareRetiredParam
+	retiredBGs    []lensflareRetiredBG
 	retiredBytes  uint64
 
 	paramTrackID   uint64
@@ -688,8 +710,11 @@ type LensflarePass struct {
 
 // NewLensflarePass creates a scope-owned [LensflarePass] on dev.
 func NewLensflarePass(cx *core.Scope, dev *gpu.Device, opts LensflarePassOptions) (*LensflarePass, error) {
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, fmt.Errorf("%w: owning scope is disposed", ErrInvalidLensflare)
 	}
 	if opts.ColorFormat != gpu.FormatUndefined && opts.ColorFormat.IsDepthStencil() {
 		return nil, fmt.Errorf("%w: color format %s must not be depth/stencil", ErrInvalidLensflare, opts.ColorFormat)
@@ -699,6 +724,12 @@ func NewLensflarePass(cx *core.Scope, dev *gpu.Device, opts LensflarePassOptions
 	}
 	if opts.SampleCount < 0 || (opts.SampleCount > 1 && opts.SampleCount != 4) {
 		return nil, fmt.Errorf("%w: sample count %d must be 0, 1, or 4", ErrInvalidLensflare, opts.SampleCount)
+	}
+	if !finite(opts.ViewportWidth) || opts.ViewportWidth < 0 {
+		return nil, fmt.Errorf("%w: viewport width %v must be finite and non-negative", ErrInvalidLensflare, opts.ViewportWidth)
+	}
+	if !finite(opts.ViewportHeight) || opts.ViewportHeight < 0 {
+		return nil, fmt.Errorf("%w: viewport height %v must be finite and non-negative", ErrInvalidLensflare, opts.ViewportHeight)
 	}
 
 	label := opts.Label
@@ -717,12 +748,21 @@ func NewLensflarePass(cx *core.Scope, dev *gpu.Device, opts LensflarePassOptions
 		sampleCount = 1
 	}
 	vpW, vpH := opts.ViewportWidth, opts.ViewportHeight
-	if !finite(vpW) || vpW <= 0 || !finite(vpH) || vpH <= 0 {
+	if vpW == 0 || vpH == 0 {
 		sw, sh := dev.SurfaceSize()
-		if sw > 0 && sh > 0 {
-			vpW, vpH = float32(sw), float32(sh)
-		} else {
-			vpW, vpH = defaultLensflareViewportW, defaultLensflareViewportH
+		if vpW == 0 {
+			if sw > 0 {
+				vpW = float32(sw)
+			} else {
+				vpW = defaultLensflareViewportW
+			}
+		}
+		if vpH == 0 {
+			if sh > 0 {
+				vpH = float32(sh)
+			} else {
+				vpH = defaultLensflareViewportH
+			}
 		}
 	}
 
@@ -737,8 +777,12 @@ func NewLensflarePass(cx *core.Scope, dev *gpu.Device, opts LensflarePassOptions
 		return nil, fmt.Errorf("render3d: compile lensflare shader: %w", err)
 	}
 
+	baseScope := childScope(cx)
+	paramScope := childScope(baseScope)
+
 	p := &LensflarePass{
 		cx:          cx,
+		baseScope:   baseScope,
 		dev:         dev,
 		label:       label,
 		colorFormat: colorFmt,
@@ -750,11 +794,12 @@ func NewLensflarePass(cx *core.Scope, dev *gpu.Device, opts LensflarePassOptions
 		retained:    opts.Retained,
 		shaderMod:   mod,
 		pipelines:   make(map[lensflarePipeKey]*gpu.Pipeline, 2),
+		paramScope:  paramScope,
 		paramAlign:  paramAlign,
 		paramCap:    defaultLensflareParamCap,
 	}
 
-	if p.paramLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+	if p.paramLayout, err = dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
 		Label: label + ".param_layout",
 		Entries: []gpu.BindGroupLayoutEntry{{
 			Binding:          0,
@@ -766,7 +811,7 @@ func NewLensflarePass(cx *core.Scope, dev *gpu.Device, opts LensflarePassOptions
 		_ = p.Close()
 		return nil, err
 	}
-	if p.depthLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+	if p.depthLayout, err = dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
 		Label: label + ".depth_layout",
 		Entries: []gpu.BindGroupLayoutEntry{
 			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
@@ -776,7 +821,7 @@ func NewLensflarePass(cx *core.Scope, dev *gpu.Device, opts LensflarePassOptions
 		_ = p.Close()
 		return nil, err
 	}
-	if p.elemLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+	if p.elemLayout, err = dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
 		Label: label + ".elem_layout",
 		Entries: []gpu.BindGroupLayoutEntry{
 			{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
@@ -788,7 +833,7 @@ func NewLensflarePass(cx *core.Scope, dev *gpu.Device, opts LensflarePassOptions
 	}
 
 	paramBytes := uint64(p.paramCap) * p.paramAlign
-	if p.paramBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+	if p.paramBuf, err = dev.CreateBuffer(paramScope, gpu.BufferDesc{
 		Label:    label + ".params",
 		Size:     paramBytes,
 		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
@@ -797,14 +842,14 @@ func NewLensflarePass(cx *core.Scope, dev *gpu.Device, opts LensflarePassOptions
 		_ = p.Close()
 		return nil, err
 	}
-	p.paramTrackID = trackGPUResource(cx, GPUResource{
+	p.paramTrackID = trackGPUResource(baseScope, GPUResource{
 		Label: label + ".params",
 		Kind:  GPUResourceBuffer,
 		Bytes: paramBytes,
 		Owner: "lensflare",
 	})
 
-	if p.paramGroup, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+	if p.paramGroup, err = dev.CreateBindGroupDesc(paramScope, gpu.BindGroupDesc{
 		Label:  label + ".params",
 		Layout: p.paramLayout,
 		Entries: []gpu.BindGroupEntry{{
@@ -817,7 +862,7 @@ func NewLensflarePass(cx *core.Scope, dev *gpu.Device, opts LensflarePassOptions
 		return nil, err
 	}
 
-	if p.depthSamp, err = dev.CreateSampler(cx, gpu.SamplerDesc{
+	if p.depthSamp, err = dev.CreateSampler(baseScope, gpu.SamplerDesc{
 		Label:        label + ".depth_samp",
 		MinFilter:    gpu.FilterNearest,
 		MagFilter:    gpu.FilterNearest,
@@ -830,7 +875,7 @@ func NewLensflarePass(cx *core.Scope, dev *gpu.Device, opts LensflarePassOptions
 		_ = p.Close()
 		return nil, err
 	}
-	if p.elemSamp, err = dev.CreateSampler(cx, gpu.SamplerDesc{
+	if p.elemSamp, err = dev.CreateSampler(baseScope, gpu.SamplerDesc{
 		Label:        label + ".elem_samp",
 		MinFilter:    gpu.FilterLinear,
 		MagFilter:    gpu.FilterLinear,
@@ -844,7 +889,7 @@ func NewLensflarePass(cx *core.Scope, dev *gpu.Device, opts LensflarePassOptions
 		return nil, err
 	}
 
-	if p.dummyDepth, err = dev.CreateTexture(cx, gpu.TextureDesc{
+	if p.dummyDepth, err = dev.CreateTexture(baseScope, gpu.TextureDesc{
 		Label:    label + ".dummy_depth",
 		Width:    1,
 		Height:   1,
@@ -855,7 +900,7 @@ func NewLensflarePass(cx *core.Scope, dev *gpu.Device, opts LensflarePassOptions
 		_ = p.Close()
 		return nil, err
 	}
-	p.dummyTrackID = trackGPUResource(cx, GPUResource{
+	p.dummyTrackID = trackGPUResource(baseScope, GPUResource{
 		Label:  label + ".dummy_depth",
 		Kind:   GPUResourceTexture,
 		Bytes:  gpu.FormatDepth32Float.ByteSize(1, 1),
@@ -872,12 +917,15 @@ func NewLensflarePass(cx *core.Scope, dev *gpu.Device, opts LensflarePassOptions
 		_ = p.Close()
 		return nil, err
 	}
+	if cx != nil {
+		cx.Cleanup(func() { _ = p.Close() })
+	}
 	return p, nil
 }
 
 // Valid reports whether p holds live GPU resources and has not been closed.
 func (p *LensflarePass) Valid() bool {
-	return p != nil && !p.closed && p.dev != nil && p.paramBuf.Valid() && p.paramGroup.Valid() && p.dummyDepth.Valid()
+	return p != nil && !p.closed && p.dev != nil && !p.dev.IsLost() && p.paramBuf.Valid() && p.paramGroup.Valid() && p.dummyDepth.Valid()
 }
 
 // SetViewport updates the pixel viewport dimensions used by [LensflarePass.Draw] and
@@ -891,7 +939,7 @@ func (p *LensflarePass) SetViewport(width, height float32) {
 }
 
 // SetReversedZ updates whether depth occlusion compares against a reversed-Z ([1, 0])
-// depth buffer.
+// depth buffer when using explicit matrices or cameras with custom projection matrices.
 func (p *LensflarePass) SetReversedZ(reversedZ bool) {
 	if p == nil {
 		return
@@ -907,19 +955,21 @@ func (p *LensflarePass) BeginFrame() {
 		return
 	}
 	_ = p.flushRetired()
-	p.pruneCache(&p.depthCache)
-	p.pruneCache(&p.texCache)
+	p.pruneCache(&p.depthCache, false)
+	p.pruneCache(&p.texCache, false)
 	p.paramNext = 0
 	p.drawnSinceBF = false
 	p.frameStarted = true
 }
 
-func (p *LensflarePass) pruneCache(cache *[]lensflareScopedBG) {
+func (p *LensflarePass) pruneCache(cache *[]lensflareScopedBG, deferRetire bool) {
 	s := *cache
 	out := s[:0]
 	for _, e := range s {
 		if e.tex != nil && e.tex.Valid() && e.tex.Epoch() == e.epoch && e.group != nil && e.group.Valid() {
 			out = append(out, e)
+		} else if deferRetire {
+			p.retireScopedBG(e)
 		} else {
 			if e.group != nil {
 				_ = e.group.Close()
@@ -933,14 +983,15 @@ func (p *LensflarePass) pruneCache(cache *[]lensflareScopedBG) {
 	*cache = out
 }
 
-func (p *LensflarePass) retireBuffer(buf *gpu.Buffer, bytes uint64) {
-	if buf == nil {
-		return
-	}
-	p.retiredBufs = append(p.retiredBufs, buf)
+func (p *LensflarePass) retireParam(buf *gpu.Buffer, group *gpu.BindGroup, scope *core.Scope, bytes uint64) {
+	p.retiredParams = append(p.retiredParams, lensflareRetiredParam{
+		buf:   buf,
+		group: group,
+		scope: scope,
+	})
 	p.retiredBytes += bytes
 	if p.retiredTrackID == 0 {
-		p.retiredTrackID = trackGPUResource(p.cx, GPUResource{
+		p.retiredTrackID = trackGPUResource(nil, GPUResource{
 			Label: p.label + ".retired",
 			Kind:  GPUResourceBuffer,
 			Bytes: p.retiredBytes,
@@ -957,39 +1008,58 @@ func (p *LensflarePass) retireBuffer(buf *gpu.Buffer, bytes uint64) {
 }
 
 func (p *LensflarePass) retireScopedBG(e lensflareScopedBG) {
-	if p.frameStarted && p.drawnSinceBF {
-		if e.group != nil {
-			p.retiredGroups = append(p.retiredGroups, e.group)
-		}
-		if e.scope != nil {
-			p.retiredScopes = append(p.retiredScopes, e.scope)
-		}
+	if e.group == nil && e.scope == nil {
 		return
 	}
-	if e.group != nil {
-		_ = e.group.Close()
+	if !p.drawnSinceBF {
+		if e.group != nil {
+			_ = e.group.Close()
+		}
+		disposeScope(e.scope)
+		return
 	}
-	disposeScope(e.scope)
+	p.retiredBGs = append(p.retiredBGs, lensflareRetiredBG{group: e.group, scope: e.scope})
+	// When the caller never calls BeginFrame(), keep recent unframed bind groups alive
+	// for in-flight encoders while draining older half past a generous bound.
+	if !p.frameStarted && len(p.retiredBGs) > maxLensflareUnframedRetired {
+		drain := len(p.retiredBGs) / 2
+		for i := range drain {
+			if p.retiredBGs[i].group != nil {
+				_ = p.retiredBGs[i].group.Close()
+			}
+			disposeScope(p.retiredBGs[i].scope)
+		}
+		rem := copy(p.retiredBGs, p.retiredBGs[drain:])
+		for i := rem; i < len(p.retiredBGs); i++ {
+			p.retiredBGs[i] = lensflareRetiredBG{}
+		}
+		p.retiredBGs = p.retiredBGs[:rem]
+	}
 }
 
 func (p *LensflarePass) flushRetired() error {
 	var err error
-	for _, g := range p.retiredGroups {
-		if g != nil {
-			err = errors.Join(err, g.Close())
+	for i := range p.retiredBGs {
+		if p.retiredBGs[i].group != nil {
+			err = errors.Join(err, p.retiredBGs[i].group.Close())
 		}
+		disposeScope(p.retiredBGs[i].scope)
+		p.retiredBGs[i] = lensflareRetiredBG{}
 	}
-	p.retiredGroups = p.retiredGroups[:0]
-	for _, sc := range p.retiredScopes {
-		disposeScope(sc)
-	}
-	p.retiredScopes = p.retiredScopes[:0]
-	for _, b := range p.retiredBufs {
-		if b != nil {
-			err = errors.Join(err, b.Close())
+	p.retiredBGs = p.retiredBGs[:0]
+
+	for i := range p.retiredParams {
+		if p.retiredParams[i].group != nil {
+			err = errors.Join(err, p.retiredParams[i].group.Close())
 		}
+		if p.retiredParams[i].buf != nil {
+			err = errors.Join(err, p.retiredParams[i].buf.Close())
+		}
+		disposeScope(p.retiredParams[i].scope)
+		p.retiredParams[i] = lensflareRetiredParam{}
 	}
-	p.retiredBufs = p.retiredBufs[:0]
+	p.retiredParams = p.retiredParams[:0]
+
 	if p.retiredTrackID != 0 {
 		untrackGPUResource(p.retiredTrackID)
 		p.retiredTrackID = 0
@@ -1023,7 +1093,7 @@ func (p *LensflarePass) pipelineFor(key lensflarePipeKey) (*gpu.Pipeline, error)
 			DepthCompare: gpu.CompareAlways,
 		}
 	}
-	pipe, err := p.dev.CreatePipeline(p.cx, desc)
+	pipe, err := p.dev.CreatePipeline(p.baseScope, desc)
 	if err != nil {
 		return nil, err
 	}
@@ -1047,21 +1117,26 @@ func (p *LensflarePass) ensureProceduralGroup(shape LensflareElementShape) (*gpu
 		_ = p.procTex[idx].Close()
 		p.procTex[idx] = nil
 	}
+	disposeScope(p.procScope[idx])
+	p.procScope[idx] = nil
+
 	img, err := LensflareTextureImage(shape, lensflareProceduralTexSize)
 	if err != nil {
 		return nil, err
 	}
-	gtex, err := UploadTexture(p.cx, p.dev, img, TextureUpload{
+	sc := childScope(p.baseScope)
+	gtex, err := UploadTexture(sc, p.dev, img, TextureUpload{
 		Label:    p.label + ".preset." + shape.String(),
 		SRGB:     false,
 		Mipmaps:  false,
 		Retained: p.retained,
 	})
 	if err != nil {
+		disposeScope(sc)
 		return nil, err
 	}
 	setGPUResourceOwner(gtex.trackID, "lensflare")
-	bg, err := p.dev.CreateBindGroupDesc(p.cx, gpu.BindGroupDesc{
+	bg, err := p.dev.CreateBindGroupDesc(sc, gpu.BindGroupDesc{
 		Label:  p.label + ".preset." + shape.String(),
 		Layout: p.elemLayout,
 		Entries: []gpu.BindGroupEntry{
@@ -1071,8 +1146,10 @@ func (p *LensflarePass) ensureProceduralGroup(shape LensflareElementShape) (*gpu
 	})
 	if err != nil {
 		_ = gtex.Close()
+		disposeScope(sc)
 		return nil, err
 	}
+	p.procScope[idx] = sc
 	p.procTex[idx] = gtex
 	p.procGroup[idx] = bg
 	return bg, nil
@@ -1086,7 +1163,11 @@ func (p *LensflarePass) ensureCachedTexGroup(cache *[]lensflareScopedBG, maxCap 
 			return s[i].group, nil
 		}
 	}
-	sc := childScope(p.cx)
+	// Prune closed or epoch-stale entries before checking capacity so dead textures never evict live ones.
+	p.pruneCache(cache, true)
+	s = *cache
+
+	sc := childScope(p.baseScope)
 	bg, err := p.dev.CreateBindGroupDesc(sc, gpu.BindGroupDesc{
 		Label:  label,
 		Layout: layout,
@@ -1099,14 +1180,6 @@ func (p *LensflarePass) ensureCachedTexGroup(cache *[]lensflareScopedBG, maxCap 
 		disposeScope(sc)
 		return nil, err
 	}
-	// Replace existing stale slot for the same texture pointer if present.
-	for i := range s {
-		if s[i].tex == tex {
-			p.retireScopedBG(s[i])
-			s[i] = lensflareScopedBG{tex: tex, epoch: epoch, scope: sc, group: bg}
-			return bg, nil
-		}
-	}
 	if len(s) >= maxCap {
 		p.retireScopedBG(s[0])
 		copy(s, s[1:])
@@ -1117,8 +1190,84 @@ func (p *LensflarePass) ensureCachedTexGroup(cache *[]lensflareScopedBG, maxCap 
 	return bg, nil
 }
 
+func validateLensflareSceneDepth(tex *gpu.Texture) error {
+	if tex == nil {
+		return nil
+	}
+	if !tex.Valid() {
+		return fmt.Errorf("%w: invalid scene depth texture", ErrInvalidLensflare)
+	}
+	d := tex.Desc()
+	if d.Dimension != 0 && d.Dimension != gpu.Dim2D {
+		return fmt.Errorf("%w: scene depth texture must be 2D (got dimension %d)", ErrInvalidLensflare, d.Dimension)
+	}
+	if d.Layers > 1 {
+		return fmt.Errorf("%w: scene depth texture must not be an array texture (layers=%d)", ErrInvalidLensflare, d.Layers)
+	}
+	if d.SampleCount > 1 {
+		return fmt.Errorf("%w: scene depth texture must be single-sampled (sampleCount=%d)", ErrInvalidLensflare, d.SampleCount)
+	}
+	if !d.Format.IsDepthStencil() {
+		return fmt.Errorf("%w: scene depth texture format %s must be depth/stencil", ErrInvalidLensflare, d.Format)
+	}
+	if d.Usage&gpu.TextureSampled == 0 {
+		return fmt.Errorf("%w: scene depth texture must include TextureSampled usage", ErrInvalidLensflare)
+	}
+	return nil
+}
+
+func validateLensflareElementTexture(gtex *GPUTexture) (*gpu.Texture, error) {
+	if gtex == nil || !gtex.Valid() {
+		return nil, fmt.Errorf("%w: element texture is closed or invalid", ErrInvalidLensflare)
+	}
+	tex := gtex.Texture()
+	if tex == nil || !tex.Valid() {
+		return nil, fmt.Errorf("%w: element underlying GPU texture is invalid", ErrInvalidLensflare)
+	}
+	d := tex.Desc()
+	if d.Dimension != 0 && d.Dimension != gpu.Dim2D {
+		return nil, fmt.Errorf("%w: element texture must be 2D (got dimension %d)", ErrInvalidLensflare, d.Dimension)
+	}
+	if d.Layers > 1 {
+		return nil, fmt.Errorf("%w: element texture must not be an array texture (layers=%d)", ErrInvalidLensflare, d.Layers)
+	}
+	if d.SampleCount > 1 {
+		return nil, fmt.Errorf("%w: element texture must be single-sampled (sampleCount=%d)", ErrInvalidLensflare, d.SampleCount)
+	}
+	if d.Format.IsDepthStencil() {
+		return nil, fmt.Errorf("%w: element texture format %s must not be depth/stencil", ErrInvalidLensflare, d.Format)
+	}
+	if d.Usage&gpu.TextureSampled == 0 {
+		return nil, fmt.Errorf("%w: element texture must include TextureSampled usage", ErrInvalidLensflare)
+	}
+	return tex, nil
+}
+
+func validateLensflareDstColor(tex *gpu.Texture) (gpu.TextureDesc, error) {
+	if tex == nil || !tex.Valid() {
+		return gpu.TextureDesc{}, fmt.Errorf("%w: invalid destination color texture", ErrInvalidLensflare)
+	}
+	d := tex.Desc()
+	if d.Dimension != 0 && d.Dimension != gpu.Dim2D {
+		return gpu.TextureDesc{}, fmt.Errorf("%w: destination color texture must be 2D (got dimension %d)", ErrInvalidLensflare, d.Dimension)
+	}
+	if d.Layers > 1 {
+		return gpu.TextureDesc{}, fmt.Errorf("%w: destination color texture must not be an array texture (layers=%d)", ErrInvalidLensflare, d.Layers)
+	}
+	if d.Format.IsDepthStencil() {
+		return gpu.TextureDesc{}, fmt.Errorf("%w: destination color texture format %s must not be depth/stencil", ErrInvalidLensflare, d.Format)
+	}
+	if d.Usage&gpu.TextureRenderAttachment == 0 {
+		return gpu.TextureDesc{}, fmt.Errorf("%w: destination color texture must include TextureRenderAttachment usage", ErrInvalidLensflare)
+	}
+	if d.SampleCount < 0 || (d.SampleCount > 1 && d.SampleCount != 4) {
+		return gpu.TextureDesc{}, fmt.Errorf("%w: destination color texture sample count %d must be 0, 1, or 4", ErrInvalidLensflare, d.SampleCount)
+	}
+	return d, nil
+}
+
 func (p *LensflarePass) ensureDepthGroup(sceneDepth *gpu.Texture) (*gpu.BindGroup, bool, error) {
-	hasDepth := sceneDepth != nil && sceneDepth.Valid()
+	hasDepth := sceneDepth != nil
 	tex := p.dummyDepth
 	if hasDepth {
 		tex = sceneDepth
@@ -1129,10 +1278,11 @@ func (p *LensflarePass) ensureDepthGroup(sceneDepth *gpu.Texture) (*gpu.BindGrou
 
 func (p *LensflarePass) ensureElementGroup(elem LensflareElement) (*gpu.BindGroup, error) {
 	if elem.Texture != nil {
-		if !elem.Texture.Valid() {
-			return nil, fmt.Errorf("%w: element texture is closed or invalid", ErrInvalidLensflare)
+		tex, err := validateLensflareElementTexture(elem.Texture)
+		if err != nil {
+			return nil, err
 		}
-		return p.ensureCachedTexGroup(&p.texCache, lensflareTexCacheCap, p.elemLayout, p.elemSamp, elem.Texture.Texture(), p.label+".elem_bg")
+		return p.ensureCachedTexGroup(&p.texCache, lensflareTexCacheCap, p.elemLayout, p.elemSamp, tex, p.label+".elem_bg")
 	}
 	return p.ensureProceduralGroup(elem.Shape)
 }
@@ -1142,16 +1292,18 @@ func (p *LensflarePass) writeUniformSlot(vals [20]float32) (uint32, error) {
 		if p.frameStarted {
 			newCap := p.paramCap * 2
 			newBytes := uint64(newCap) * p.paramAlign
-			newBuf, err := p.dev.CreateBuffer(p.cx, gpu.BufferDesc{
+			newScope := childScope(p.baseScope)
+			newBuf, err := p.dev.CreateBuffer(newScope, gpu.BufferDesc{
 				Label:    p.label + ".params",
 				Size:     newBytes,
 				Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
 				Retained: p.retained,
 			})
 			if err != nil {
+				disposeScope(newScope)
 				return 0, err
 			}
-			newGroup, err := p.dev.CreateBindGroupDesc(p.cx, gpu.BindGroupDesc{
+			newGroup, err := p.dev.CreateBindGroupDesc(newScope, gpu.BindGroupDesc{
 				Label:  p.label + ".params",
 				Layout: p.paramLayout,
 				Entries: []gpu.BindGroupEntry{{
@@ -1162,11 +1314,12 @@ func (p *LensflarePass) writeUniformSlot(vals [20]float32) (uint32, error) {
 			})
 			if err != nil {
 				_ = newBuf.Close()
+				disposeScope(newScope)
 				return 0, err
 			}
 			oldBytes := uint64(p.paramCap) * p.paramAlign
-			p.retiredGroups = append(p.retiredGroups, p.paramGroup)
-			p.retireBuffer(p.paramBuf, oldBytes)
+			p.retireParam(p.paramBuf, p.paramGroup, p.paramScope, oldBytes)
+			p.paramScope = newScope
 			p.paramBuf = newBuf
 			p.paramGroup = newGroup
 			p.paramCap = newCap
@@ -1199,7 +1352,7 @@ func lensflareEffectiveBias(flare Lensflare, srcDepth float32, reversedZ bool) f
 		if reversedZ {
 			return 1e-7
 		}
-		return 1e-4
+		return 1e-6
 	}
 	if reversedZ {
 		// Keep point bias proportional at very long distances so foreground occluders never slip through.
@@ -1215,6 +1368,13 @@ func lensflareResolveColor(c math3d.Vec3) math3d.Vec3 {
 	return c
 }
 
+func (p *LensflarePass) resolveReversedZ(cam *scene3d.Camera) bool {
+	if cam != nil && !cam.Projection.HasCustomMatrix {
+		return cam.Projection.ReversedZ
+	}
+	return p.reversedZ
+}
+
 // Draw records additive lens flare draws for flares into an open render pass using cam's
 // view-projection matrix and optional sceneDepth texture for multi-tap occlusion.
 //
@@ -1225,8 +1385,7 @@ func (p *LensflarePass) Draw(pass *gpu.RenderPass, sceneDepth *gpu.Texture, cam 
 	if cam == nil {
 		return nil
 	}
-	reversedZ := p.reversedZ || cam.Projection.ReversedZ
-	return p.drawInternal(pass, sceneDepth, cam.ViewProj(), p.viewportW, p.viewportH, p.colorFormat, p.depthFormat, p.sampleCount, reversedZ, flares)
+	return p.drawInternal(pass, sceneDepth, cam.ViewProj(), p.viewportW, p.viewportH, p.colorFormat, p.depthFormat, p.sampleCount, p.resolveReversedZ(cam), flares)
 }
 
 // DrawWithViewProj records additive lens flare draws into an open render pass using an
@@ -1243,8 +1402,7 @@ func (p *LensflarePass) Encode(target RenderPassTarget, dstColor, sceneDepth *gp
 	if cam == nil {
 		return nil
 	}
-	reversedZ := p.reversedZ || cam.Projection.ReversedZ
-	return p.encodeInternal(target, dstColor, sceneDepth, cam.ViewProj(), reversedZ, flares)
+	return p.encodeInternal(target, dstColor, sceneDepth, cam.ViewProj(), p.resolveReversedZ(cam), flares)
 }
 
 // EncodeWithViewProj is like [LensflarePass.Encode] but takes an explicit viewProj matrix
@@ -1254,22 +1412,28 @@ func (p *LensflarePass) EncodeWithViewProj(target RenderPassTarget, dstColor, sc
 }
 
 func (p *LensflarePass) encodeInternal(target RenderPassTarget, dstColor, sceneDepth *gpu.Texture, viewProj math3d.Mat4, reversedZ bool, flares []Lensflare) error {
-	if !p.Valid() {
+	if p == nil || p.closed {
 		return nil
+	}
+	if p.dev == nil || p.dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device lost"}
+	}
+	if !p.Valid() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: lensflare pass resources invalid"}
 	}
 	if isNilPassTarget(target) {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass target"}
 	}
-	if dstColor == nil || !dstColor.Valid() {
-		return fmt.Errorf("%w: invalid destination color texture", ErrInvalidLensflare)
+	desc, err := validateLensflareDstColor(dstColor)
+	if err != nil {
+		return err
 	}
-	if sceneDepth != nil && !sceneDepth.Valid() {
-		return fmt.Errorf("%w: invalid scene depth texture", ErrInvalidLensflare)
+	if err := validateLensflareSceneDepth(sceneDepth); err != nil {
+		return err
 	}
 	if len(flares) == 0 {
 		return nil
 	}
-	desc := dstColor.Desc()
 	vpW := float32(desc.Width)
 	vpH := float32(desc.Height)
 	if vpW <= 0 || vpH <= 0 {
@@ -1295,7 +1459,7 @@ func (p *LensflarePass) encodeInternal(target RenderPassTarget, dstColor, sceneD
 	if pass == nil {
 		return nil
 	}
-	err := p.drawInternal(pass, sceneDepth, viewProj, vpW, vpH, colorFmt, gpu.FormatUndefined, samples, reversedZ, flares)
+	err = p.drawInternal(pass, sceneDepth, viewProj, vpW, vpH, colorFmt, gpu.FormatUndefined, samples, reversedZ, flares)
 	pass.End()
 	return err
 }
@@ -1310,11 +1474,20 @@ func (p *LensflarePass) drawInternal(
 	reversedZ bool,
 	flares []Lensflare,
 ) error {
-	if pass == nil || !p.Valid() || len(flares) == 0 {
+	if p == nil || p.closed {
 		return nil
 	}
-	if sceneDepth != nil && !sceneDepth.Valid() {
-		return fmt.Errorf("%w: invalid scene depth texture", ErrInvalidLensflare)
+	if p.dev == nil || p.dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: device lost"}
+	}
+	if !p.Valid() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: lensflare pass resources invalid"}
+	}
+	if err := validateLensflareSceneDepth(sceneDepth); err != nil {
+		return err
+	}
+	if pass == nil || len(flares) == 0 {
+		return nil
 	}
 	if !finite(vpW) || vpW <= 0 || !finite(vpH) || vpH <= 0 {
 		vpW, vpH = defaultLensflareViewportW, defaultLensflareViewportH
@@ -1382,9 +1555,13 @@ func (p *LensflarePass) drawInternal(
 		flareCol := lensflareResolveColor(flare.Color)
 		scale := flare.Intensity * proj.EdgeFade
 
+		// Compute screen-pixel axis direction because vs_main rotates in isotropic pixel space
+		// before scaling by (1/vpW, 1/vpH).
 		var axisAngle float32
-		if proj.NDC.X*proj.NDC.X+proj.NDC.Y*proj.NDC.Y > 1e-8 {
-			axisAngle = float32(math.Atan2(float64(-proj.NDC.Y), float64(-proj.NDC.X)))
+		dx := -proj.NDC.X * vpW
+		dy := -proj.NDC.Y * vpH
+		if dx*dx+dy*dy > 1e-8 {
+			axisAngle = float32(math.Atan2(float64(dy), float64(dx)))
 		}
 
 		for _, elem := range flare.Elements {
@@ -1493,6 +1670,8 @@ func (p *LensflarePass) Close() error {
 			err = errors.Join(err, p.procTex[i].Close())
 			p.procTex[i] = nil
 		}
+		disposeScope(p.procScope[i])
+		p.procScope[i] = nil
 	}
 
 	for k, pipe := range p.pipelines {
@@ -1516,6 +1695,11 @@ func (p *LensflarePass) Close() error {
 			err = errors.Join(err, c.Close())
 		}
 	}
+	disposeScope(p.paramScope)
+	p.paramScope = nil
+	disposeScope(p.baseScope)
+	p.baseScope = nil
+
 	p.paramGroup = nil
 	p.paramBuf = nil
 	p.dummyDepth = nil
