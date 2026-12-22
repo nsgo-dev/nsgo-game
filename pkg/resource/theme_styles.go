@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
@@ -116,7 +117,7 @@ func checkColor(path, where, v string) error {
 	if v == "" {
 		return nil
 	}
-	if _, err := core.ParseColor(v); err != nil {
+	if _, err := csscolor.Parse(v); err != nil {
 		return loaderr.Errorf(path, colorHint, "resource: %s %q: %w", where, v, err)
 	}
 	return nil
@@ -290,7 +291,7 @@ func parsedColor(s string) core.Color {
 	if s == "" {
 		return 0
 	}
-	c, err := core.ParseColor(s)
+	c, err := csscolor.Parse(s)
 	if err != nil {
 		return 0
 	}

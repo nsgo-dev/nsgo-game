@@ -3,6 +3,7 @@ package scenemodel
 import (
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/postfx"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -105,7 +106,7 @@ func resolveEnvironmentLens(doc *sceneformat.LensDoc) (Lens, bool) {
 		out.VignetteStrength = float64(v.Strength)
 		out.VignetteRadius = float64(v.EffectiveRadius())
 		out.VignetteSoftness = float64(v.EffectiveSoftness())
-		c, err := core.ParseColor(v.EffectiveColor())
+		c, err := csscolor.Parse(v.EffectiveColor())
 		if err != nil {
 			c = core.RGB(0x000000)
 		}

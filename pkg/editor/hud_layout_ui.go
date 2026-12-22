@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
@@ -3644,7 +3645,7 @@ func parseHUDColor(raw string) core.Color {
 	if raw == "" {
 		return 0
 	}
-	c, err := core.ParseColor(raw)
+	c, err := csscolor.Parse(raw)
 	if err != nil {
 		return 0
 	}

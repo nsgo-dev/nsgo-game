@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/a11y"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
@@ -1762,14 +1763,14 @@ func hudNodeContrastColors(doc *gameui.ScreenDoc, n *gameui.ScreenNodeDoc) (fg, 
 	th := gameui.DefaultTheme()
 	fg = th.Text
 	if n.TextColor != "" {
-		if parsed, err := core.ParseColor(n.TextColor); err == nil {
+		if parsed, err := csscolor.Parse(n.TextColor); err == nil {
 			fg = parsed
 		}
 	}
 	backdrop := theme.Dark().Panel
 	bg = backdrop
 	if n.Background != "" {
-		if parsed, err := core.ParseColor(n.Background); err == nil && parsed != core.Transparent {
+		if parsed, err := csscolor.Parse(n.Background); err == nil && parsed != core.Transparent {
 			if parsed&0xff < 0xff {
 				parsed = parsed.Over(backdrop)
 			}

@@ -9,13 +9,13 @@ import (
 	"path"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
-	"github.com/nsgo-dev/nsgo/core"
 )
 
 // BakeScene builds doc using resolver, bakes lightmaps for every static object (`lightmap.static: true`)
@@ -590,7 +590,7 @@ func lightLinearColor(doc *sceneformat.LightDoc) math3d.Vec3 {
 }
 
 func parseCSSLinearRGB(css string) math3d.Vec3 {
-	c, err := core.ParseColor(css)
+	c, err := csscolor.Parse(css)
 	if err != nil {
 		return math3d.Vec3One()
 	}

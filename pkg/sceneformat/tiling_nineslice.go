@@ -8,6 +8,7 @@ import (
 	"math"
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -301,7 +302,7 @@ func extractTilingSpriteInternal(
 	}
 	var tint core.Color
 	if tintStr := res["tint"].(string); tintStr != "" {
-		c, err := core.ParseColor(tintStr)
+		c, err := csscolor.Parse(tintStr)
 		if err != nil {
 			return nil, 0, "tint", false, fmt.Errorf("sceneformat: object %q component %q field \"tint\" %q: %w", o.ID, TilingSpriteComponentName, tintStr, err)
 		}
@@ -401,7 +402,7 @@ func extractNineSliceInternal(
 
 	var tint core.Color
 	if tintStr := res["tint"].(string); tintStr != "" {
-		c, err := core.ParseColor(tintStr)
+		c, err := csscolor.Parse(tintStr)
 		if err != nil {
 			return nil, 0, 0, 0, 0, "tint", false, fmt.Errorf("sceneformat: object %q component %q field \"tint\" %q: %w", o.ID, NineSliceComponentName, tintStr, err)
 		}

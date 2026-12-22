@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -557,7 +558,7 @@ func colorFieldDrawer(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], f Fi
 		}
 		trimmed := strings.TrimSpace(raw)
 		if trimmed != "" {
-			if _, err := core.ParseColor(trimmed); err != nil {
+			if _, err := csscolor.Parse(trimmed); err != nil {
 				ed.Report(fmt.Errorf("%s", ed.T("fieldDrawer.invalidColor", l10n.Param("value", trimmed))))
 				draft.Set(current())
 				return
@@ -580,7 +581,7 @@ func colorFieldDrawer(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], f Fi
 				raw = current()
 			}
 			if raw != "" {
-				if c, err := core.ParseColor(raw); err == nil {
+				if c, err := csscolor.Parse(raw); err == nil {
 					return c
 				}
 			}
@@ -649,7 +650,7 @@ func colorFieldDrawer(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], f Fi
 				if trimmed == text {
 					if trimmed == "" {
 						f.Set("")
-					} else if _, err := core.ParseColor(trimmed); err == nil {
+					} else if _, err := csscolor.Parse(trimmed); err == nil {
 						f.Set(trimmed)
 					}
 				}

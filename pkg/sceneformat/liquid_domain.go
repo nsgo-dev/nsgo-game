@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 )
 
 // LiquidBoundary selects how one outer wall of a liquid domain behaves (LiquidBoundariesDoc).
@@ -408,7 +408,7 @@ func validateLiquidDomain(version int, p []string, where string, o *ObjectDoc, l
 		}
 	}
 	if ld.Color != "" {
-		if _, err := core.ParseColor(ld.Color); err != nil {
+		if _, err := csscolor.Parse(ld.Color); err != nil {
 			return fieldErr(at(lp, "color"), "sceneformat: %s liquidDomain color %q: %w", where, ld.Color, err)
 		}
 	}

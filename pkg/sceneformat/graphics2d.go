@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -279,7 +280,7 @@ func validateGraphics2DDoc(path []string, where string, g *Graphics2DDoc) error 
 		}
 	}
 	if g.Tint != "" {
-		if _, err := core.ParseColor(g.Tint); err != nil {
+		if _, err := csscolor.Parse(g.Tint); err != nil {
 			return fieldErr(at(path, "tint"), "sceneformat: %s graphics2d tint %q: %w", where, g.Tint, err)
 		}
 	}
@@ -461,7 +462,7 @@ func validateGraphics2DFill(path []string, where string, f *Graphics2DFillDoc) e
 		return fieldErr(path, "sceneformat: %s requires exactly one of color or gradient", where)
 	}
 	if f.Color != "" {
-		if _, err := core.ParseColor(f.Color); err != nil {
+		if _, err := csscolor.Parse(f.Color); err != nil {
 			return fieldErr(at(path, "color"), "sceneformat: %s color %q: %w", where, f.Color, err)
 		}
 	}
@@ -488,7 +489,7 @@ func validateGraphics2DStroke(path []string, where string, s *Graphics2DStrokeDo
 		return fieldErr(path, "sceneformat: %s requires exactly one of color or gradient", where)
 	}
 	if s.Color != "" {
-		if _, err := core.ParseColor(s.Color); err != nil {
+		if _, err := csscolor.Parse(s.Color); err != nil {
 			return fieldErr(at(path, "color"), "sceneformat: %s color %q: %w", where, s.Color, err)
 		}
 	}
@@ -581,7 +582,7 @@ func validateGraphics2DGradient(path []string, where string, g *Graphics2DGradie
 		if st.Color == "" {
 			return fieldErr(at(sp, "color"), "sceneformat: %s stops[%d] requires color", where, i)
 		}
-		if _, err := core.ParseColor(st.Color); err != nil {
+		if _, err := csscolor.Parse(st.Color); err != nil {
 			return fieldErr(at(sp, "color"), "sceneformat: %s stops[%d] color %q: %w", where, i, st.Color, err)
 		}
 	}
@@ -635,7 +636,7 @@ func BuildGraphics2D(doc *Graphics2DDoc) (*sprite.Graphics, error) {
 	alpha := doc.EffectiveAlpha()
 	var tint core.Color
 	if doc.Tint != "" {
-		c, err := core.ParseColor(doc.Tint)
+		c, err := csscolor.Parse(doc.Tint)
 		if err != nil {
 			return nil, fmt.Errorf("sceneformat: graphics2d tint %q: %w", doc.Tint, err)
 		}
@@ -692,7 +693,7 @@ func buildGraphics2DGradient(doc *Graphics2DGradientDoc) (*core.CanvasGradient, 
 	}
 	stops := make([]core.GradientStop, len(doc.Stops))
 	for i, s := range doc.Stops {
-		c, err := core.ParseColor(s.Color)
+		c, err := csscolor.Parse(s.Color)
 		if err != nil {
 			return nil, err
 		}
@@ -724,7 +725,7 @@ func buildGraphics2DFill(doc *Graphics2DFillDoc) (sprite.GraphicsFill, error) {
 		}
 		fill.Gradient = grad
 	} else {
-		c, err := core.ParseColor(doc.Color)
+		c, err := csscolor.Parse(doc.Color)
 		if err != nil {
 			return sprite.GraphicsFill{}, err
 		}
@@ -759,7 +760,7 @@ func buildGraphics2DStroke(doc *Graphics2DStrokeDoc) (sprite.GraphicsStroke, err
 		}
 		st.Gradient = grad
 	} else {
-		c, err := core.ParseColor(doc.Color)
+		c, err := csscolor.Parse(doc.Color)
 		if err != nil {
 			return sprite.GraphicsStroke{}, err
 		}

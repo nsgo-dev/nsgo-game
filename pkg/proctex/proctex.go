@@ -11,9 +11,9 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/random"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
-	"github.com/nsgo-dev/nsgo/core"
 )
 
 // srgbToLinear holds the linear-light value of each 8-bit sRGB channel value, strictly increasing from 0 to 1.
@@ -105,7 +105,7 @@ func Generate(p resource.ProceduralTexture) (*image.NRGBA, error) {
 	p = p.Resolved()
 	stops := make([]color.NRGBA, len(p.Colors))
 	for i, s := range p.Colors {
-		c, err := core.ParseColor(s)
+		c, err := csscolor.Parse(s)
 		if err != nil {
 			return nil, err
 		}

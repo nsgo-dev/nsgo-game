@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -4897,7 +4898,7 @@ func coerceColor(label string, p ShaderParamDesc, val any) (math3d.Vec4, error) 
 	case math3d.Vec4, [4]float32, [4]float64:
 		return coerceVec4(label, p, v)
 	case string:
-		c, err := core.ParseColor(v)
+		c, err := csscolor.Parse(v)
 		if err != nil {
 			return math3d.Vec4{}, &CustomMaterialError{
 				Material: label,

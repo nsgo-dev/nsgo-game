@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
@@ -148,7 +149,7 @@ func (t *Theme) Validate() error {
 		if f.src == "" {
 			continue
 		}
-		if _, err := core.ParseColor(f.src); err != nil {
+		if _, err := csscolor.Parse(f.src); err != nil {
 			return loaderr.Errorf("colors."+f.name, "set the color to a valid CSS color such as #1a1d24 or rgba(26, 29, 36, 1)", "resource: theme color %s %q: %w", f.name, f.src, err)
 		}
 	}
@@ -171,7 +172,7 @@ func (t *Theme) Validate() error {
 		}
 	}
 	if t.OutlineColor != "" {
-		if _, err := core.ParseColor(t.OutlineColor); err != nil {
+		if _, err := csscolor.Parse(t.OutlineColor); err != nil {
 			return loaderr.Errorf("outlineColor", "set the color to a valid CSS color such as #000000 or rgba(0, 0, 0, 0.85)", "resource: theme outlineColor %q: %w", t.OutlineColor, err)
 		}
 	}
@@ -181,7 +182,7 @@ func (t *Theme) Validate() error {
 		}
 	}
 	if t.ShadowColor != "" {
-		if _, err := core.ParseColor(t.ShadowColor); err != nil {
+		if _, err := csscolor.Parse(t.ShadowColor); err != nil {
 			return loaderr.Errorf("shadowColor", "set the color to a valid CSS color such as #00000088 or rgba(0, 0, 0, 0.5)", "resource: theme shadowColor %q: %w", t.ShadowColor, err)
 		}
 	}
@@ -249,7 +250,7 @@ func (t *Theme) ApplyWithImages(base gamewidget.Theme, images func(path string) 
 		if f.src == "" {
 			continue
 		}
-		if c, err := core.ParseColor(f.src); err == nil {
+		if c, err := csscolor.Parse(f.src); err == nil {
 			*f.dst = c
 		}
 	}
@@ -283,7 +284,7 @@ func (t *Theme) ApplyWithImages(base gamewidget.Theme, images func(path string) 
 		out.TextEffects.Outline = *t.Outline
 	}
 	if t.OutlineColor != "" {
-		if c, err := core.ParseColor(t.OutlineColor); err == nil {
+		if c, err := csscolor.Parse(t.OutlineColor); err == nil {
 			out.TextEffects.OutlineColor = core.SetColor(c)
 		}
 	}
@@ -291,7 +292,7 @@ func (t *Theme) ApplyWithImages(base gamewidget.Theme, images func(path string) 
 		out.TextEffects.Shadow = core.Point{X: core.Points(t.Shadow.X), Y: core.Points(t.Shadow.Y)}
 	}
 	if t.ShadowColor != "" {
-		if c, err := core.ParseColor(t.ShadowColor); err == nil {
+		if c, err := csscolor.Parse(t.ShadowColor); err == nil {
 			out.TextEffects.ShadowColor = core.SetColor(c)
 		}
 	}

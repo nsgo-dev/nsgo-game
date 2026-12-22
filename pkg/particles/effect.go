@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/quality"
@@ -709,7 +710,7 @@ func (e *Effect) SetParamValue(name string, value any) error {
 	case EffectParamColor:
 		switch c := value.(type) {
 		case string:
-			parsed, err := core.ParseColor(c)
+			parsed, err := csscolor.Parse(c)
 			if err != nil {
 				return fmt.Errorf("particles: color param %q: %w", name, err)
 			}

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
@@ -316,7 +317,7 @@ func (m *MaterialDef) Validate() error {
 		if k == "" {
 			return &loaderr.Error{Field: "colors", Problem: "empty parameter name", Fix: "give every color parameter a non-empty key"}
 		}
-		if _, err := core.ParseColor(m.Colors[k]); err != nil {
+		if _, err := csscolor.Parse(m.Colors[k]); err != nil {
 			return &loaderr.Error{
 				Field:    loaderr.Path("colors", k),
 				Problem:  fmt.Sprintf("invalid color %q", m.Colors[k]),
@@ -503,7 +504,7 @@ func (m *MaterialDef) Color(name string) (core.Color, bool) {
 	if !ok {
 		return 0, false
 	}
-	c, err := core.ParseColor(raw)
+	c, err := csscolor.Parse(raw)
 	if err != nil {
 		return 0, false
 	}

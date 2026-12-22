@@ -31,6 +31,7 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
@@ -779,7 +780,7 @@ func assetStyleBriefFromProject(b *project.Brief) AssetStyleBrief {
 				for _, bg := range art.Backgrounds {
 					c := theme.CompositeOver(ui.Alpha(theme.Dark().Accent.Fg, 0.12), theme.Dark().Raised)
 					if bg.Color != "" {
-						if parsed, err := core.ParseColor(bg.Color); err == nil {
+						if parsed, err := csscolor.Parse(bg.Color); err == nil {
 							c = parsed
 						}
 					}

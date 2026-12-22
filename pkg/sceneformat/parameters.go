@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 )
 
 // ParameterType is the declared type of a reusable scene parameter.
@@ -707,7 +707,7 @@ func validateParameterValue(t ParameterType, value any, label string) error {
 		}
 	case ParameterColor:
 		if s, ok := value.(string); ok {
-			if _, err := core.ParseColor(s); err != nil {
+			if _, err := csscolor.Parse(s); err != nil {
 				return fmt.Errorf("%s %q is not a color: %w", label, s, err)
 			}
 			return nil

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
@@ -183,7 +184,7 @@ func buildCustomShaderParams(p resource.ShaderParams, loadTex func(string) (*Tex
 		if err := claim("color", name); err != nil {
 			return nil, err
 		}
-		c, err := core.ParseColor(p.Colors[name])
+		c, err := csscolor.Parse(p.Colors[name])
 		if err != nil {
 			return nil, fmt.Errorf("params.color.%s: %w", name, err)
 		}

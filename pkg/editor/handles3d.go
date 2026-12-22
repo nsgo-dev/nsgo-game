@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
@@ -1197,7 +1198,7 @@ func (e *Editor) drawSceneLightAndCameraIcons3D(d *core.Drawing, w, h float32) {
 
 func lightIconColor(pal theme.Palette, l *sceneformat.LightDoc) core.Color {
 	if l != nil && l.Color != "" {
-		if c, err := core.ParseColor(l.Color); err == nil {
+		if c, err := csscolor.Parse(l.Color); err == nil {
 			return c
 		}
 	}

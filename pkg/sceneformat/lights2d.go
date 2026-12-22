@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap/tileshape"
@@ -692,13 +693,13 @@ func ExtractLight2DWithResolver(o *ObjectDoc, world *math2d.Affine, resolver Ima
 		return nil, nil, Light2DDebug{}, err
 	}
 	colorStr := res["color"].(string)
-	col, err := core.ParseColor(colorStr)
+	col, err := csscolor.Parse(colorStr)
 	if err != nil {
 		return nil, nil, Light2DDebug{}, fmt.Errorf("sceneformat: object %q component %q field \"color\" %q: %w", o.ID, Light2DComponentName, colorStr, err)
 	}
 	var shadowCol core.Color
 	if scStr := res["shadowColor"].(string); scStr != "" {
-		shadowCol, err = core.ParseColor(scStr)
+		shadowCol, err = csscolor.Parse(scStr)
 		if err != nil {
 			return nil, nil, Light2DDebug{}, fmt.Errorf("sceneformat: object %q component %q field \"shadowColor\" %q: %w", o.ID, Light2DComponentName, scStr, err)
 		}

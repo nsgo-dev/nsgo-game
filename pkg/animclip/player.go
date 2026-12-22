@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/sound"
@@ -271,7 +272,7 @@ func (p *Player) compileClip(clip *resource.Animation) (*compiledClip, error) {
 			colors := tr.Colors
 			parsed := make([]core.Color, len(colors))
 			for j, ck := range colors {
-				c, err := core.ParseColor(ck.Color)
+				c, err := csscolor.Parse(ck.Color)
 				if err != nil {
 					return nil, fmt.Errorf("animclip: track %d color %d: %w", i, j, err)
 				}

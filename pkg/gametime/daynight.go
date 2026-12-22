@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"math"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -226,11 +227,11 @@ func ValidateDayNight(dn *DayNight) error {
 		if st.Ambient == "" {
 			return loaderr.Errorf(loaderr.Join(base, "ambient"), `set ambient to a CSS color string such as "#0d1633b8" or "#ffffff00"`, "%w: stop %d ambient is empty", ErrInvalidDayNight, i)
 		}
-		if _, err := core.ParseColor(st.Ambient); err != nil {
+		if _, err := csscolor.Parse(st.Ambient); err != nil {
 			return loaderr.Errorf(loaderr.Join(base, "ambient"), `use a valid CSS color string such as "#0d1633b8"`, "%w: stop %d ambient %q: %v", ErrInvalidDayNight, i, st.Ambient, err)
 		}
 		if st.SunColor != "" {
-			if _, err := core.ParseColor(st.SunColor); err != nil {
+			if _, err := csscolor.Parse(st.SunColor); err != nil {
 				return loaderr.Errorf(loaderr.Join(base, "sunColor"), `use a valid CSS color string such as "#fff8eb"`, "%w: stop %d sunColor %q: %v", ErrInvalidDayNight, i, st.SunColor, err)
 			}
 		}
@@ -396,7 +397,7 @@ func parseColorFallback(raw string, fallback core.Color) core.Color {
 	if raw == "" {
 		return fallback
 	}
-	c, err := core.ParseColor(raw)
+	c, err := csscolor.Parse(raw)
 	if err != nil {
 		return fallback
 	}

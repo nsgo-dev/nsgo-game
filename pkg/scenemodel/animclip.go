@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -692,7 +693,7 @@ func BindAnimClip(built *Built, self string) animclip.Binder {
 						if docObj.Tint == "" {
 							return animclip.ColorValue(core.Color(0xffffffff)), true
 						}
-						c, err := core.ParseColor(docObj.Tint)
+						c, err := csscolor.Parse(docObj.Tint)
 						if err != nil {
 							return animclip.ColorValue(core.Color(0xffffffff)), true
 						}
@@ -802,7 +803,7 @@ func makeBoundComponentReader(o *sceneformat.ObjectDoc, prop animclip.Property, 
 			if err != nil || cs == "" {
 				return 0, false
 			}
-			c, err := core.ParseColor(cs)
+			c, err := csscolor.Parse(cs)
 			if err != nil {
 				return 0, false
 			}
@@ -1025,7 +1026,7 @@ func makeBoundLightReader(st *boundLightState, p animclip.Property) func() (floa
 			if st.light.Doc.Color == "" {
 				return animclip.ColorValue(core.Color(0xffffffff)), true
 			}
-			c, err := core.ParseColor(st.light.Doc.Color)
+			c, err := csscolor.Parse(st.light.Doc.Color)
 			if err != nil {
 				return animclip.ColorValue(core.Color(0xffffffff)), true
 			}

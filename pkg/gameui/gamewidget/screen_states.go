@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -434,7 +435,7 @@ func validateScreenNodeOverride(
 		if !nodeSupportsTextColor(target.Type) {
 			return loaderr.Errorf(ovPath("textColor"), "remove textColor; this node does not display styled text or a thumbstick", "gameui: state %s.%s=%s: node %q of type %q does not support textColor", ownerID, setName, valName, target.ID, target.Type)
 		}
-		if _, err := core.ParseColor(*ov.TextColor); err != nil {
+		if _, err := csscolor.Parse(*ov.TextColor); err != nil {
 			return loaderr.Errorf(ovPath("textColor"), "write textColor as a CSS color such as #8a8a8a or rgba(255,255,255,0.9)", "gameui: state %s.%s=%s: node %q invalid textColor %q: %v", ownerID, setName, valName, target.ID, *ov.TextColor, err)
 		}
 		if err := claim("textColor"); err != nil {
@@ -445,7 +446,7 @@ func validateScreenNodeOverride(
 		if !nodeSupportsBackground(target.Type) {
 			return loaderr.Errorf(ovPath("background"), "remove background; image_progress uses under, progress, and over image layers instead of background", "gameui: state %s.%s=%s: node %q of type %q does not support background", ownerID, setName, valName, target.ID, target.Type)
 		}
-		if _, err := core.ParseColor(*ov.Background); err != nil {
+		if _, err := csscolor.Parse(*ov.Background); err != nil {
 			return loaderr.Errorf(ovPath("background"), "write background as a CSS color such as #101216 or rgba(16,18,22,0.78)", "gameui: state %s.%s=%s: node %q invalid background %q: %v", ownerID, setName, valName, target.ID, *ov.Background, err)
 		}
 		if err := claim("background"); err != nil {
@@ -745,7 +746,7 @@ func (s *BuiltScreen) applyNodeStateFields(targetID string, mask overrideFieldMa
 	if mask&ovFieldTextColor != 0 {
 		col := rec.baseTextColor
 		if ov.TextColor != nil {
-			if parsed, err := core.ParseColor(*ov.TextColor); err == nil {
+			if parsed, err := csscolor.Parse(*ov.TextColor); err == nil {
 				col = parsed
 			}
 		}
@@ -755,7 +756,7 @@ func (s *BuiltScreen) applyNodeStateFields(targetID string, mask overrideFieldMa
 	if mask&ovFieldBackground != 0 {
 		col := rec.baseBG
 		if ov.Background != nil {
-			if parsed, err := core.ParseColor(*ov.Background); err == nil {
+			if parsed, err := csscolor.Parse(*ov.Background); err == nil {
 				col = parsed
 			}
 		}

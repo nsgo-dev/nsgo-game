@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -303,7 +304,7 @@ func parseGradientStops(objID string, raw []string) ([]sprite.ColorStop, error) 
 		if err != nil || !isFinite64(tVal) || tVal < 0 || tVal > 1 {
 			return nil, fmt.Errorf("sceneformat: object %q component %q field \"gradient\"[%d] %q: stop t must be a finite number in [0, 1]", objID, Line2DComponentName, i, entry)
 		}
-		col, err := core.ParseColor(strings.TrimSpace(colStr))
+		col, err := csscolor.Parse(strings.TrimSpace(colStr))
 		if err != nil {
 			return nil, fmt.Errorf("sceneformat: object %q component %q field \"gradient\"[%d] %q: %w", objID, Line2DComponentName, i, entry, err)
 		}
@@ -380,7 +381,7 @@ func ExtractLine2D(o *ObjectDoc, resolver ImageResolver) (*sprite.Line, bool, er
 		return nil, false, err
 	}
 	colorStr := res["color"].(string)
-	col, err := core.ParseColor(colorStr)
+	col, err := csscolor.Parse(colorStr)
 	if err != nil {
 		return nil, false, fmt.Errorf("sceneformat: object %q component %q field \"color\" %q: %w", o.ID, Line2DComponentName, colorStr, err)
 	}
@@ -465,7 +466,7 @@ func ExtractPolygon2D(o *ObjectDoc, resolver ImageResolver) (*sprite.Polygon, bo
 		}
 	}
 	colorStr := res["color"].(string)
-	col, err := core.ParseColor(colorStr)
+	col, err := csscolor.Parse(colorStr)
 	if err != nil {
 		return nil, false, fmt.Errorf("sceneformat: object %q component %q field \"color\" %q: %w", o.ID, Polygon2DComponentName, colorStr, err)
 	}
@@ -474,7 +475,7 @@ func ExtractPolygon2D(o *ObjectDoc, resolver ImageResolver) (*sprite.Polygon, bo
 	if len(vColsRaw) > 0 {
 		vCols = make([]core.Color, len(vColsRaw))
 		for i, cs := range vColsRaw {
-			vc, err := core.ParseColor(strings.TrimSpace(cs))
+			vc, err := csscolor.Parse(strings.TrimSpace(cs))
 			if err != nil {
 				return nil, false, fmt.Errorf("sceneformat: object %q component %q field \"vertexColors\"[%d] %q: %w", o.ID, Polygon2DComponentName, i, cs, err)
 			}

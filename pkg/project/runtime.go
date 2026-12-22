@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/input"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/eos"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -154,7 +155,7 @@ func (f *File) Viewport() (screen.Viewport, bool) {
 	}
 	if d.BarColor != "" {
 		// Validate accepted the color, so it parses.
-		v.BarColor, _ = core.ParseColor(d.BarColor)
+		v.BarColor, _ = csscolor.Parse(d.BarColor)
 	}
 	return v, true
 }

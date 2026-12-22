@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -316,7 +317,7 @@ func makeObjectReader(o *sceneformat.ObjectDoc, prop Property, reg *sceneformat.
 				}
 				return 0, false
 			}
-			c, err := core.ParseColor(cs)
+			c, err := csscolor.Parse(cs)
 			if err != nil {
 				return 0, false
 			}
