@@ -175,6 +175,23 @@ func TestCheckAndAssetsPipelinesSkipTestdataAndUnderscoreDirs(t *testing.T) {
 	}
 }
 
+func TestAssetsPipelinesResolvesPointCachesAgainstTheProject(t *testing.T) {
+	// The test runs in the package directory, so a point cache resolved against the working directory would not be found.
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"game.yaml":                         assetsProjectHead,
+		"fx/embers.pcache":                  "pcache\nformat ascii 1.0\nelements 1\nproperty float position.x\nproperty float position.y\nproperty float position.z\nend_header\n0 1 0\n",
+		"fx/embers.particles3d.yaml":        "version: 1\nblend: additive\nshape:\n  kind: points\n  pointCache: fx/embers.pcache\n",
+		"materials/spark.material.yaml":     "type: material\nversion: 1\nname: Spark\nbaseColor: '#ffcc44'\n",
+		"particles/sparks.particles3d.yaml": "version: 1\nblend: additive\ndrawPasses:\n  - kind: quad\n    material: materials/spark.material.yaml\n",
+	})
+	outPath := filepath.Join(dir, "derived.pipelines.yaml")
+	a, _, stderr := newTestApp(t)
+	if code := run([]string{"assets", "pipelines", "-in", dir, "-out", outPath}, a); code != 0 {
+		t.Fatalf("assets pipelines exit %d (stderr: %s)", code, stderr)
+	}
+}
+
 func TestAssetsPipelinesReportsResourceMaterialErrorDirectly(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{

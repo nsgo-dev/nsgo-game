@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 const asciiPCache = `pcache
@@ -264,6 +265,35 @@ func TestEmitter3DPointColorsAndUVs(t *testing.T) {
 		}
 	})
 
+	t.Run("point color multiplies a StartColor sample", func(t *testing.T) {
+		c := cfg
+		c.StartColor = particles.ColorCurve{{T: 0, Color: 0x808080ff}, {T: 1, Color: 0x808080ff}}
+		e := particles.NewEmitter3D(c)
+		e.Burst(50)
+		for i := range e.Count() {
+			p := e.Particle(i)
+			k := pointByPosition(t, pc.Positions, p.Position)
+			want := pc.Colors[k]
+			mul := func(shift uint) uint32 { return ((uint32(want>>shift)&0xff)*0x80 + 127) / 255 }
+			wantRGB := core.Color(mul(24)<<24 | mul(16)<<16 | mul(8)<<8)
+			if p.Color&0xffffff00 != wantRGB {
+				t.Fatalf("particle on point %d has color %#08x, want rgb %#08x", k, uint32(p.Color), uint32(wantRGB))
+			}
+		}
+	})
+
+	t.Run("an Emit color override replaces the point color but keeps the uv", func(t *testing.T) {
+		e := particles.NewEmitter3D(cfg)
+		e.Emit(50, particles.EmitParams3D{Color: 0x102030ff})
+		for i := range e.Count() {
+			p := e.Particle(i)
+			k := pointByPosition(t, pc.Positions, p.Position)
+			if p.Color != 0x102030ff || p.PointUV != pc.UVs[k] {
+				t.Fatalf("particle on point %d has color %#08x uv %v, want the override and %v", k, uint32(p.Color), p.PointUV, pc.UVs[k])
+			}
+		}
+	})
+
 	t.Run("sampling is deterministic and matches a plain points shape", func(t *testing.T) {
 		a := particles.NewEmitter3D(cfg)
 		b := particles.NewEmitter3D(cfg)
@@ -480,6 +510,88 @@ func TestLoadConfig3DFSResolvesPointCacheAndRoundTrips(t *testing.T) {
 	}
 }
 
+func TestLoadConfig3DFSPointCacheKeepsShapeTransform(t *testing.T) {
+	const def = `version: 1
+space: world
+shape:
+  kind: points
+  offset:
+    y: 10
+  scale:
+    x: 2
+    y: 2
+    z: 2
+  pointCache: fx/embers.pcache
+billboard: spherical
+blend: alpha
+maxParticles: 64
+lifetimeMin: 1s
+lifetimeMax: 1s
+seed: 9
+`
+	fsys := fstest.MapFS{
+		"fx/e.particles3d.yaml": {Data: []byte(def)},
+		"fx/embers.pcache":      {Data: []byte(asciiPCache)},
+	}
+	cfg, err := particles.LoadConfig3DFS(fsys, "fx/e.particles3d.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Shape.Offset != (math3d.Vec3{Y: 10}) || cfg.Shape.Scale != (math3d.Vec3{X: 2, Y: 2, Z: 2}) {
+		t.Fatalf("resolved shape offset %v scale %v, want the definition's", cfg.Shape.Offset, cfg.Shape.Scale)
+	}
+	out, err := particles.MarshalConfig3DYAML(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != def {
+		t.Fatalf("saved:\n%s\nwant:\n%s", out, def)
+	}
+	want := wantASCIIPCache()
+	scaled := make([]math3d.Vec3, len(want.Positions))
+	for i, p := range want.Positions {
+		scaled[i] = p.Scale(2).Add(math3d.Vec3{Y: 10})
+	}
+	e := particles.NewEmitter3D(cfg)
+	e.Burst(20)
+	for i := range e.Count() {
+		p := e.Particle(i)
+		k := pointByPosition(t, scaled, p.Position)
+		if p.Color != want.Colors[k] {
+			t.Fatalf("particle on point %d has color %#08x, want %#08x", k, uint32(p.Color), uint32(want.Colors[k]))
+		}
+	}
+}
+
+func TestGPUEmitter3DPointColorsMatchCPU(t *testing.T) {
+	cfg := particles.Emitter3DConfig{
+		Simulation: particles.SimulationGPU,
+		Shape: particles.PointCloud3D(particles.PointCache{
+			Positions: []math3d.Vec3{{X: 1}, {X: 2}, {X: 3}},
+			Colors:    []core.Color{0xff0000ff, 0x00ff0080, 0x3366ccff},
+		}),
+		MaxParticles: 64,
+		LifetimeMin:  time.Second,
+		LifetimeMax:  time.Second,
+		ColorCurve:   particles.ColorCurve{{T: 0, Color: 0xffffffff}, {T: 1, Color: 0x808080ff}},
+		Seed:         4136,
+	}
+	cpu := particles.NewEmitter3D(cfg)
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	g, err := particles.NewGPUEmitter3D(nil, sr.Device(), cfg, particles.GPUEmitter3DOptions{})
+	if err != nil {
+		t.Fatalf("NewGPUEmitter3D: %v", err)
+	}
+	defer g.Close()
+	cpu.Burst(64)
+	g.Burst(64)
+	cpu.Step(400 * time.Millisecond)
+	g.Step(400 * time.Millisecond)
+	camRight, camUp := math3d.Vec3Right(), math3d.Vec3Up()
+	simulateOnce(t, sr, g, camRight, camUp)
+	compareInstances(t, readInstances(t, sr, g), cpu.AppendInstances(nil, camRight, camUp))
+}
+
 func TestResolvePointCaches3DErrors(t *testing.T) {
 	cfg, err := particles.UnmarshalConfig3DYAML([]byte(pcacheEmitterYAML))
 	if err != nil {
@@ -495,8 +607,8 @@ func TestResolvePointCaches3DErrors(t *testing.T) {
 	}
 
 	_, err = particles.LoadConfig3DFS(fstest.MapFS{"e.yaml": {Data: []byte(pcacheEmitterYAML)}}, "e.yaml")
-	if le, ok := loaderr.As(err); !ok || le.File != "e.yaml" || le.Field != "shape.pointCache" || !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("missing cache: err = %v, want a loaderr in e.yaml at shape.pointCache wrapping fs.ErrNotExist", err)
+	if le, ok := loaderr.As(err); !ok || le.File != "e.yaml" || le.Field != "shape.pointCache" || le.Line != 5 || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing cache: err = %v, want a loaderr at e.yaml:5 shape.pointCache wrapping fs.ErrNotExist", err)
 	}
 
 	_, err = particles.LoadConfig3DFS(fstest.MapFS{"e.yaml": {Data: []byte(pcacheEmitterYAML)}, "fx/embers.pcache": {Data: []byte("pcache\n")}}, "e.yaml")

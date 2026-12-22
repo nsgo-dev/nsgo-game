@@ -2245,7 +2245,7 @@ type particles3DCacheEntry struct {
 	err error
 }
 
-// particles3DRef checks that an object's 3D particle emitter file exists and parses with particles.UnmarshalConfig3DYAML, reporting errors at the scene's particles3d.file field.
+// particles3DRef checks that an object's 3D particle emitter file exists and parses with [checker.parseParticles3D], reporting errors at the scene's particles3d.file field.
 func (s *sceneCheck) particles3DRef(ref *sceneformat.Particles3DRef, steps ...string) {
 	if ref == nil || ref.File == "" {
 		return
@@ -2270,12 +2270,22 @@ func (c *checker) loadParticles3D(p string) error {
 		c.particles3D[p] = particles3DCacheEntry{}
 		return nil
 	}
-	_, err := particles.UnmarshalConfig3DYAML(data)
+	err := c.parseParticles3D(data)
 	if err != nil {
 		err = loaderr.WithFile(err, p)
 	}
 	c.particles3D[p] = particles3DCacheEntry{err: err}
 	return err
+}
+
+// parseParticles3D decodes a 3D emitter definition and loads the point caches its points shapes name from the project, as the game's loaders do, so a missing or malformed .pcache is reported at the definition's shape.pointCache line.
+func (c *checker) parseParticles3D(data []byte) error {
+	cfg, err := particles.UnmarshalConfig3DYAML(data)
+	if err != nil {
+		return err
+	}
+	err = particles.ResolvePointCaches3D(&cfg, func(name string) ([]byte, error) { return fs.ReadFile(c.fsys, name) })
+	return loaderr.Locate(err, "", data, "")
 }
 
 func (c *checker) checkParticles3DFile(p string) {
@@ -2287,7 +2297,7 @@ func (c *checker) checkParticles3DFile(p string) {
 		c.particles3D[p] = particles3DCacheEntry{}
 		return
 	}
-	_, err := particles.UnmarshalConfig3DYAML(data)
+	err := c.parseParticles3D(data)
 	c.particles3D[p] = particles3DCacheEntry{err: err}
 	if err != nil {
 		c.yamlError(p, data, err)
@@ -2448,7 +2458,7 @@ func (c *checker) loadEffect(p string) *particles.Effect {
 		if ok {
 			c.checked[q] = true
 			if data3D, ok := c.readFile(q); ok {
-				if _, err := particles.UnmarshalConfig3DYAML(data3D); err != nil {
+				if err := c.parseParticles3D(data3D); err != nil {
 					c.yamlError(q, data3D, err)
 				}
 			}
