@@ -27,4 +27,4 @@ Status: implemented
 
 - On a diffuse floor under an area light and an HDRI with a broad glow, the mean squared error is about ten times lower at 16 samples and eighteen times at 256. A small bright feature gains little until enough samples find it.
 - The adaptive stopping rule assumes independent samples, so with Sobol it overestimates the error and stops later than it needs to.
-- `camera_sampler_test.go` checks the points, the stratification of every power-of-two prefix, uniformity and independence of the sets, the error at 16, 64 and 256 samples, agreement of the two samplers on every kind of path, adaptive prefixes, determinism and GPU parity.
+- `camera_sampler_test.go` checks the points, the stratification of every power-of-two prefix, uniformity and independence of the sets, that each set has its own order of the points, the error at 16, 64 and 256 samples, agreement of the two samplers on every kind of path, adaptive prefixes, determinism and GPU parity.
