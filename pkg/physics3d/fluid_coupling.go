@@ -440,7 +440,7 @@ func (c *FluidBodyCoupler) ApplyLiquidForces(liquid *fluid3d.LiquidDomain, dt fl
 	halfZ := float32(lcfg.Size[2] * 0.5)
 
 	origin, rot, invRot, hasRot := c.domainTransform()
-	domBox := Box{HalfExtents: Vec3{X: halfX + hx, Y: halfY + hy, Z: halfZ + hz}}
+	domBox := Box{HalfExtents: Vec3{X: halfX, Y: halfY, Z: halfZ}}
 	fluidDensity := c.cfg.effectiveFluidDensity(true)
 	linDrag := c.cfg.effectiveLinearDrag()
 	angDrag := c.cfg.effectiveAngularDrag()
@@ -556,6 +556,9 @@ func (c *FluidBodyCoupler) ApplyLiquidForces(liquid *fluid3d.LiquidDomain, dt fl
 		}
 
 		sampleLayer := func(yDom float32) (float32, Vec3) {
+			if yDom < -halfY || yDom > halfY {
+				return 0, Vec3{}
+			}
 			gy := float32((yDom+halfY)*invHy) - 0.5
 			if gy < float32(sj0) {
 				if sj0 == 0 {
@@ -598,6 +601,9 @@ func (c *FluidBodyCoupler) ApplyLiquidForces(liquid *fluid3d.LiquidDomain, dt fl
 						continue
 					}
 					insideCount++
+					if abs32(px) > halfX || abs32(py) > halfY || abs32(pz) > halfZ {
+						continue
+					}
 					sf, lv := sampleLayer(py)
 					if sf <= 0 {
 						continue
@@ -615,11 +621,13 @@ func (c *FluidBodyCoupler) ApplyLiquidForces(liquid *fluid3d.LiquidDomain, dt fl
 		if insideCount == 0 {
 			comDom := c.worldToDomainPoint(b.WorldCenterOfMass(), origin, invRot, hasRot)
 			insideCount = 1
-			sf, lv := sampleLayer(comDom.Y)
-			if sf > 0 {
-				subSum = sf
-				buoyX, buoyY, buoyZ = float32(comDom.X*sf), float32(comDom.Y*sf), float32(comDom.Z*sf)
-				fvx, fvy, fvz = float32(lv.X*sf), float32(lv.Y*sf), float32(lv.Z*sf)
+			if abs32(comDom.X) <= halfX && abs32(comDom.Y) <= halfY && abs32(comDom.Z) <= halfZ {
+				sf, lv := sampleLayer(comDom.Y)
+				if sf > 0 {
+					subSum = sf
+					buoyX, buoyY, buoyZ = float32(comDom.X*sf), float32(comDom.Y*sf), float32(comDom.Z*sf)
+					fvx, fvy, fvz = float32(lv.X*sf), float32(lv.Y*sf), float32(lv.Z*sf)
+				}
 			}
 		}
 		if !(subSum > 0) {
@@ -673,9 +681,12 @@ func (c *FluidBodyCoupler) ApplyLiquidForces(liquid *fluid3d.LiquidDomain, dt fl
 				kLin = float32(kLin * (1 + float32(float32(0.5*relSpeed)*pressScale)))
 			}
 			kDt := float32(kLin * dt)
-			alpha := clamp32(kDt/(1+kDt), 0, 0.95)
+			alpha := dragAlpha(kDt, 0.95)
 			dv := vRel.Scale(alpha)
 			maxDv := float32(maxAccel * dt)
+			if !isFinite32(maxDv) {
+				maxDv = math.MaxFloat32
+			}
 			if dvLen := dv.Len(); dvLen > maxDv && dvLen > 0 {
 				dv = dv.Scale(maxDv / dvLen)
 			}
@@ -689,7 +700,7 @@ func (c *FluidBodyCoupler) ApplyLiquidForces(liquid *fluid3d.LiquidDomain, dt fl
 		if angDrag > 0 && !b.allAngularLocked() {
 			kAng := float32(float32(subFrac*angDrag) * densityRatio)
 			kDt := float32(kAng * dt)
-			alphaAng := clamp32(kDt/(1+kDt), 0, 0.95)
+			alphaAng := dragAlpha(kDt, 0.95)
 			if alphaAng > 0 && isFiniteVec(b.AngVel) {
 				dw := maskAngularVec(b.AngVel.Scale(-alphaAng), b.effectiveDOFLocks())
 				nextAng := b.AngVel.Add(dw)
@@ -814,9 +825,12 @@ func (c *FluidBodyCoupler) ApplySmokeForces(smoke *fluid3d.Domain, dt float32) {
 				kLin = float32(kLin * (1 + float32(float32(0.5*relSpeed)*pressScale)))
 			}
 			kDt := float32(kLin * dt)
-			alpha := clamp32(kDt/(1+kDt), 0, 0.9)
+			alpha := dragAlpha(kDt, 0.9)
 			dv := vRel.Scale(alpha)
 			maxDv := float32(maxAccel * dt)
+			if !isFinite32(maxDv) {
+				maxDv = math.MaxFloat32
+			}
 			if dvLen := dv.Len(); dvLen > maxDv && dvLen > 0 {
 				dv = dv.Scale(maxDv / dvLen)
 			}
@@ -827,7 +841,7 @@ func (c *FluidBodyCoupler) ApplySmokeForces(smoke *fluid3d.Domain, dt float32) {
 		}
 		if angDrag > 0 && !b.allAngularLocked() {
 			kDt := float32(float32(angDrag*ratio) * dt)
-			alphaAng := clamp32(kDt/(1+kDt), 0, 0.9)
+			alphaAng := dragAlpha(kDt, 0.9)
 			if alphaAng > 0 && isFiniteVec(b.AngVel) {
 				dw := maskAngularVec(b.AngVel.Scale(-alphaAng), b.effectiveDOFLocks())
 				nextAng := b.AngVel.Add(dw)
@@ -837,6 +851,18 @@ func (c *FluidBodyCoupler) ApplySmokeForces(smoke *fluid3d.Domain, dt float32) {
 			}
 		}
 	}
+}
+
+// dragAlpha computes kDt / (1 + kDt) clamped to [0, maxAlpha], saturating smoothly to maxAlpha
+// if kDt overflows to +Inf rather than producing Inf/Inf = NaN.
+func dragAlpha(kDt, maxAlpha float32) float32 {
+	if math.IsNaN(float64(kDt)) || kDt <= 0 {
+		return 0
+	}
+	if !isFinite32(kDt) || kDt >= 1e6 {
+		return maxAlpha
+	}
+	return clamp32(kDt/(1+kDt), 0, maxAlpha)
 }
 
 // StepSmoke executes one deterministic two-way coupled fixed step between smoke and world.

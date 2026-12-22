@@ -173,4 +173,100 @@ func TestSmokeDomainObstaclesAndCouplingHook(t *testing.T) {
 	if sd.StepCount() == 0 {
 		t.Fatal("expected SmokeDomain to step")
 	}
+	// Verify custom dynamic obstacle was preserved alongside physics coupling.
+	nx, ny, nz := sd.Sim().Dims()
+	if !sd.Sim().IsSolid(nx/2, ny/2, nz/2) {
+		t.Fatal("expected SmokeDomain.SetDynamicObstacles box to remain solid with CouplePhysics active")
+	}
+}
+
+func TestLiquidDomainSeekTimeNonCheckpointRewindWithWhitewater(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(liquidRuntimeSceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	root := scene3d.NewNode("root")
+	built, err := scenemodel.Build(doc, root, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	domains, err := scenemodel.BuildLiquidDomains(built)
+	if err != nil {
+		t.Fatalf("BuildLiquidDomains: %v", err)
+	}
+	ld := domains[0]
+
+	// Step 15 (625ms at 24 Hz) is NOT a checkpoint boundary (interval=12), so rewinding
+	// from step 18 -> step 15 restores step 12 and re-simulates steps 13..15 including whitewater.
+	ld.SeekTime(625 * time.Millisecond)
+	if ld.StepCount() != 15 {
+		t.Fatalf("StepCount = %d, want 15", ld.StepCount())
+	}
+	hash15 := ld.Sim().Hash()
+	ww15 := ld.WhitewaterCount()
+	if ww15 == 0 {
+		t.Fatal("expected whitewater particles at step 15")
+	}
+
+	ld.SeekTime(750 * time.Millisecond)
+	if ld.StepCount() != 18 {
+		t.Fatalf("StepCount = %d, want 18", ld.StepCount())
+	}
+
+	ld.SeekTime(625 * time.Millisecond)
+	if ld.StepCount() != 15 {
+		t.Fatalf("rewound StepCount = %d, want 15", ld.StepCount())
+	}
+	if ld.Sim().Hash() != hash15 || ld.WhitewaterCount() != ww15 {
+		t.Fatalf("non-checkpoint rewind mismatch: hash 0x%016x vs 0x%016x, ww %d vs %d",
+			ld.Sim().Hash(), hash15, ld.WhitewaterCount(), ww15)
+	}
+}
+
+func TestLiquidDomainRotatedSceneObstacle(t *testing.T) {
+	const rotatedObsYAML = `version: 4
+name: rotated-obstacle
+layers:
+  - name: world
+    objects:
+      - id: bar
+        y: 0.5
+        rotY: 0.7853981634
+        scaleX: 0.7
+        scaleY: 0.4
+        scaleZ: 0.1
+        mesh: box
+      - id: tank
+        y: 0.5
+        scaleX: 1.0
+        scaleY: 1.0
+        scaleZ: 1.0
+        liquidDomain:
+          resolution: 16
+          stepRate: 24
+          obstacles:
+            - bar
+`
+	doc, err := sceneformat.Parse([]byte(rotatedObsYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	root := scene3d.NewNode("root")
+	built, err := scenemodel.Build(doc, root, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	domains, err := scenemodel.BuildLiquidDomains(built)
+	if err != nil {
+		t.Fatalf("BuildLiquidDomains: %v", err)
+	}
+	ld := domains[0]
+	// A 0.7x0.1 bar rotated +45 deg around Y extends along (cos 45, 0, -sin 45) to ~0.35m from center.
+	// Point (0.20, 0, -0.20) lies inside the rotated bar, whereas unrotated tip (0.30, 0, 0) lies outside.
+	if d := ld.Sim().ObstacleDistance([3]float32{0.20, 0, -0.20}); d >= 0 {
+		t.Fatalf("expected rotated bar SDF < 0 at (0.20, 0, -0.20), got %v", d)
+	}
+	if d := ld.Sim().ObstacleDistance([3]float32{0.30, 0, 0}); d <= 0 {
+		t.Fatalf("expected rotated bar SDF > 0 at unrotated axis tip (0.30, 0, 0), got %v", d)
+	}
 }

@@ -296,6 +296,7 @@ func (d *LiquidDomain) markFluidFaces(a int) {
 
 // applyViscosity solves (I - nu*dt*Laplacian) u = u* on fluid faces with fixed Jacobi iterations; solid faces hold their no-slip velocity and air faces keep their extrapolated velocity.
 func (d *LiquidDomain) applyViscosity(dt float32) {
+	const maxViscCoef float32 = 1e6
 	viscFn := d.cfg.ViscosityField
 	for a := range 3 {
 		d.markFluidFaces(a)
@@ -305,8 +306,12 @@ func (d *LiquidDomain) applyViscosity(dt float32) {
 			var coef [3]float32
 			var diag float32 = 1
 			for b := range 3 {
-				coef[b] = float32(float32(d.cfg.Viscosity*dt) * float32(d.invH[b]*d.invH[b]))
-				diag += float32(2 * coef[b])
+				c := float32(float32(d.cfg.Viscosity*dt) * float32(d.invH[b]*d.invH[b]))
+				if !isFinite32(c) || c > maxViscCoef {
+					c = maxViscCoef
+				}
+				coef[b] = c
+				diag += float32(2 * c)
 			}
 			// The splat weights are no longer needed after particlesToGrid, so they hold the right-hand side.
 			copy(f.w, f.vel)
@@ -342,11 +347,42 @@ func (d *LiquidDomain) applyViscosity(dt float32) {
 			continue
 		}
 
-		// Spatially varying viscosity: evaluate local kinematic viscosity at each fluid face.
+		// Spatially varying viscosity: sample ViscosityField once per fluid face before the Jacobi iterations.
+		if len(f.visc) != len(f.vel) {
+			f.visc = make([]float32, len(f.vel))
+		}
 		var invH2 [3]float32
+		maxInvH2 := float32(0)
 		for b := range 3 {
 			invH2[b] = float32(d.invH[b] * d.invH[b])
+			if invH2[b] > maxInvH2 {
+				maxInvH2 = invH2[b]
+			}
 		}
+		maxNuDt := maxViscCoef / max(maxInvH2, 1)
+		d.runParallelRange(nz, func(k0, k1 int) {
+			for k := k0; k < k1; k++ {
+				for j := range ny {
+					for i := range nx {
+						idx := f.idx(i, j, k)
+						if !f.valid[idx] {
+							f.visc[idx] = 0
+							continue
+						}
+						nu := viscFn(d.faceWorldPos(a, i, j, k))
+						if !isFinite32(nu) || nu <= 0 {
+							f.visc[idx] = 0
+							continue
+						}
+						nuDt := float32(nu * dt)
+						if !isFinite32(nuDt) || nuDt > maxNuDt {
+							nuDt = maxNuDt
+						}
+						f.visc[idx] = nuDt
+					}
+				}
+			}
+		})
 		copy(f.w, f.vel)
 		for range liquidViscosityIterations {
 			copy(f.tmp, f.vel)
@@ -358,17 +394,20 @@ func (d *LiquidDomain) applyViscosity(dt float32) {
 							if !f.valid[idx] {
 								continue
 							}
-							nu := viscFn(d.faceWorldPos(a, i, j, k))
-							if !isFinite32(nu) || nu <= 0 {
+							nuDt := f.visc[idx]
+							if nuDt <= 0 {
 								f.vel[idx] = f.w[idx]
 								continue
 							}
-							nuDt := float32(nu * dt)
 							var coef [3]float32
 							var diag float32 = 1
 							for b := range 3 {
-								coef[b] = float32(nuDt * invH2[b])
-								diag += float32(2 * coef[b])
+								c := float32(nuDt * invH2[b])
+								if !isFinite32(c) || c > maxViscCoef {
+									c = maxViscCoef
+								}
+								coef[b] = c
+								diag += float32(2 * c)
 							}
 							sum := f.w[idx]
 							nb := func(b, off int) float32 {

@@ -546,3 +546,442 @@ func TestLiquidSecondaryWhitewaterEmissionAndExpiration(t *testing.T) {
 		t.Fatalf("restored whitewater count %d != snapshot %d", dom2.WhitewaterCount(), len(snap1.Whitewater))
 	}
 }
+
+type nanObstacle struct{}
+
+func (nanObstacle) SignedDistance([3]float32) float32 {
+	return float32(math.NaN())
+}
+
+func TestStaticAndDynamicObstacleCoexistenceAtomicityAndReset(t *testing.T) {
+	staticWall := fluid3d.ObstacleBox{
+		Center:      [3]float32{-0.6, 0, 0},
+		HalfExtents: [3]float32{0.2, 0.8, 0.8},
+	}
+	movingBlock := fluid3d.RigidObstacle{
+		Shape:     fluid3d.ObstacleBox{Center: [3]float32{0.35, 0, 0}, HalfExtents: [3]float32{0.25, 0.4, 0.4}},
+		Pivot:     [3]float32{0.35, 0, 0},
+		LinearVel: [3]float32{3.0, 0, 0},
+	}
+
+	// 1. Smoke Domain: static-only wall keeps zero face velocity while moving obstacle carries velocity.
+	dom, err := fluid3d.NewDomain(fluid3d.Config{
+		NX:        16,
+		NY:        16,
+		NZ:        16,
+		Size:      [3]float32{2, 2, 2},
+		StepRate:  24,
+		Boundary:  fluid3d.BoundaryClosed,
+		Obstacles: []fluid3d.Obstacle{staticWall},
+	})
+	if err != nil {
+		t.Fatalf("NewDomain: %v", err)
+	}
+	if err := dom.SetDynamicObstacles([]fluid3d.Obstacle{movingBlock}); err != nil {
+		t.Fatalf("SetDynamicObstacles: %v", err)
+	}
+	// Static wall interior face velocity must stay zero; moving block center face must have +3.0 X velocity.
+	vStatic := dom.SampleVelocity([3]float32{-0.6, 0, 0})
+	if vStatic[0] != 0 || vStatic[1] != 0 || vStatic[2] != 0 {
+		t.Fatalf("Domain static wall received moving velocity: %v", vStatic)
+	}
+	vDyn := dom.SampleVelocity([3]float32{0.35, 0, 0})
+	if math.Abs(float64(vDyn[0]-3.0)) > 0.25 {
+		t.Fatalf("Domain moving obstacle velocity = %v, want X ~3.0", vDyn)
+	}
+	// Atomic SetDynamicObstacles: NaN obstacle returns error and preserves prior dynamic solid state.
+	hashBefore := dom.Hash()
+	if err := dom.SetDynamicObstacles([]fluid3d.Obstacle{nanObstacle{}}); err == nil {
+		t.Fatal("expected error for NaN dynamic obstacle on Domain")
+	}
+	if dom.Hash() != hashBefore || !dom.IsSolid(10, 8, 8) {
+		t.Fatal("Domain.SetDynamicObstacles mutated state on error")
+	}
+	// Reset clears dynamic obstacles and keeps static wall intact.
+	dom.Reset()
+	if !dom.IsSolid(3, 8, 8) {
+		t.Fatal("Domain.Reset cleared static obstacle cell")
+	}
+	if dom.IsSolid(10, 8, 8) {
+		t.Fatal("Domain.Reset left stale dynamic obstacle cell")
+	}
+
+	// 2. LiquidDomain: same checks for coexistence, atomicity, and Reset.
+	ld, err := fluid3d.NewLiquidDomain(fluid3d.LiquidConfig{
+		Resolution: 16,
+		Size:       [3]float32{2, 2, 2},
+		StepRate:   24,
+		Gravity:    [3]float32{0, 0, 0},
+		Obstacles:  []fluid3d.Obstacle{staticWall},
+	})
+	if err != nil {
+		t.Fatalf("NewLiquidDomain: %v", err)
+	}
+	if err := ld.SetDynamicObstacles([]fluid3d.Obstacle{movingBlock}); err != nil {
+		t.Fatalf("LiquidDomain.SetDynamicObstacles: %v", err)
+	}
+	ld.Step()
+	lvStatic := ld.SampleVelocity([3]float32{-0.6, 0, 0})
+	if lvStatic[0] != 0 || lvStatic[1] != 0 || lvStatic[2] != 0 {
+		t.Fatalf("LiquidDomain static wall received moving velocity: %v", lvStatic)
+	}
+	lvDyn := ld.SampleVelocity([3]float32{0.35, 0, 0})
+	if math.Abs(float64(lvDyn[0]-3.0)) > 0.25 {
+		t.Fatalf("LiquidDomain moving obstacle velocity = %v, want X ~3.0", lvDyn)
+	}
+	distBefore := ld.ObstacleDistance([3]float32{0.35, 0, 0})
+	if err := ld.SetDynamicObstacles([]fluid3d.Obstacle{nanObstacle{}}); err == nil {
+		t.Fatal("expected error for NaN dynamic obstacle on LiquidDomain")
+	}
+	if ld.ObstacleDistance([3]float32{0.35, 0, 0}) != distBefore {
+		t.Fatal("LiquidDomain.SetDynamicObstacles mutated state on error")
+	}
+	ld.Reset()
+	if !ld.IsSolid(3, 8, 8) {
+		t.Fatal("LiquidDomain.Reset cleared static obstacle cell")
+	}
+	if ld.IsSolid(10, 8, 8) {
+		t.Fatal("LiquidDomain.Reset left stale dynamic obstacle cell")
+	}
+}
+
+func TestAnisotropicGridMovingObstacleVelocity(t *testing.T) {
+	// Anisotropic Domain: dx = 0.5, dy = dz = 0.0625 (8:1 aspect ratio).
+	dom, err := fluid3d.NewDomain(fluid3d.Config{
+		NX:       8,
+		NY:       16,
+		NZ:       16,
+		Size:     [3]float32{4.0, 1.0, 1.0},
+		StepRate: 24,
+		Boundary: fluid3d.BoundaryClosed,
+	})
+	if err != nil {
+		t.Fatalf("NewDomain: %v", err)
+	}
+	mover := fluid3d.RigidObstacle{
+		Shape:     fluid3d.ObstacleBox{Center: [3]float32{0, 0, 0}, HalfExtents: [3]float32{0.6, 0.2, 0.2}},
+		Pivot:     [3]float32{0, 0, 0},
+		LinearVel: [3]float32{2.5, 0.5, 0},
+	}
+	if err := dom.SetDynamicObstacles([]fluid3d.Obstacle{mover}); err != nil {
+		t.Fatalf("SetDynamicObstacles: %v", err)
+	}
+	v := dom.SampleVelocity([3]float32{0, 0, 0})
+	if math.Abs(float64(v[0]-2.5)) > 0.25 {
+		t.Fatalf("anisotropic Domain moving velocity = %v, want X ~2.5", v)
+	}
+
+	// Anisotropic LiquidDomain: dx = 0.5, dy = dz = 0.0625 (8:1 aspect ratio).
+	ld, err := fluid3d.NewLiquidDomain(fluid3d.LiquidConfig{
+		NX:       8,
+		NY:       16,
+		NZ:       16,
+		Size:     [3]float32{4.0, 1.0, 1.0},
+		StepRate: 24,
+		Gravity:  [3]float32{0, 0, 0},
+	})
+	if err != nil {
+		t.Fatalf("NewLiquidDomain: %v", err)
+	}
+	if err := ld.SetDynamicObstacles([]fluid3d.Obstacle{mover}); err != nil {
+		t.Fatalf("LiquidDomain.SetDynamicObstacles: %v", err)
+	}
+	ld.Step()
+	lv := ld.SampleVelocity([3]float32{0, 0, 0})
+	if math.Abs(float64(lv[0]-2.5)) > 0.25 {
+		t.Fatalf("anisotropic LiquidDomain moving velocity = %v, want X ~2.5", lv)
+	}
+	// Check face right outside the X half-extent (x = 1.0 is the outer face of cell i=5, 0.4m > minH*1.5 from box surface).
+	lvEdge := ld.SampleVelocity([3]float32{0.5, 0, 0})
+	if math.Abs(float64(lvEdge[0]-2.5)) > 0.25 {
+		t.Fatalf("anisotropic LiquidDomain edge face velocity = %v, want X ~2.5", lvEdge)
+	}
+}
+
+func TestDegenerateObstacleCapsule(t *testing.T) {
+	cap := fluid3d.ObstacleCapsule{
+		A:      [3]float32{0.1, -0.2, 0.3},
+		B:      [3]float32{0.1, -0.2, 0.3},
+		Radius: 0.25,
+	}
+	dCenter := cap.SignedDistance([3]float32{0.1, -0.2, 0.3})
+	if math.IsNaN(float64(dCenter)) || math.Abs(float64(dCenter+0.25)) > 1e-5 {
+		t.Fatalf("degenerate capsule center SDF = %v, want -0.25", dCenter)
+	}
+	dSurf := cap.SignedDistance([3]float32{0.35, -0.2, 0.3})
+	if math.IsNaN(float64(dSurf)) || math.Abs(float64(dSurf)) > 1e-5 {
+		t.Fatalf("degenerate capsule surface SDF = %v, want 0", dSurf)
+	}
+	dom, err := fluid3d.NewDomain(fluid3d.Config{
+		NX: 10, NY: 10, NZ: 10, Size: [3]float32{2, 2, 2}, StepRate: 24,
+		Obstacles: []fluid3d.Obstacle{cap},
+	})
+	if err != nil {
+		t.Fatalf("NewDomain(degenerate capsule): %v", err)
+	}
+	dom.Step()
+}
+
+func TestLiquidAllSixOpenBoundariesDrainAndPushDrain(t *testing.T) {
+	var allOpen [6]fluid3d.Boundary
+	for i := range allOpen {
+		allOpen[i] = fluid3d.BoundaryOpen
+	}
+	dom, err := fluid3d.NewLiquidDomain(fluid3d.LiquidConfig{
+		Resolution: 12,
+		Size:       [3]float32{0.8, 0.8, 0.8},
+		StepRate:   24,
+		Seed:       31,
+		Gravity:    [3]float32{0, -9.81, 0},
+		Boundaries: allOpen,
+	})
+	if err != nil {
+		t.Fatalf("NewLiquidDomain: %v", err)
+	}
+	n, err := dom.Fill(fluid3d.LiquidSource{
+		Shape:       fluid3d.SourceSphere,
+		Center:      [3]float32{0, 0, 0},
+		HalfExtents: [3]float32{0.2, 0.2, 0.2},
+	})
+	if err != nil || n == 0 {
+		t.Fatalf("Fill: n=%d err=%v", n, err)
+	}
+	for range 36 {
+		dom.Step()
+	}
+	if dom.ParticleCount() != 0 {
+		t.Fatalf("expected all-6-open-faces domain to drain completely to 0, got %d", dom.ParticleCount())
+	}
+
+	// Verify SetDynamicObstacles drains particles pushed across an open wall immediately.
+	var openX [6]fluid3d.Boundary
+	openX[fluid3d.FaceMaxX] = fluid3d.BoundaryOpen
+	domPush, err := fluid3d.NewLiquidDomain(fluid3d.LiquidConfig{
+		Resolution: 12,
+		Size:       [3]float32{1.0, 0.6, 0.6},
+		StepRate:   24,
+		Gravity:    [3]float32{0, 0, 0},
+		Boundaries: openX,
+	})
+	if err != nil {
+		t.Fatalf("NewLiquidDomain(push): %v", err)
+	}
+	before, err := domPush.Fill(fluid3d.LiquidSource{
+		Shape:       fluid3d.SourceBox,
+		Center:      [3]float32{0.42, 0, 0},
+		HalfExtents: [3]float32{0.07, 0.15, 0.15},
+	})
+	if err != nil || before == 0 {
+		t.Fatalf("Fill(push): n=%d err=%v", before, err)
+	}
+	// Place dynamic obstacle overlapping the right strip so particles are pushed past +halfX (open wall).
+	if err := domPush.SetDynamicObstacles([]fluid3d.Obstacle{
+		fluid3d.ObstacleBox{Center: [3]float32{0.30, 0, 0}, HalfExtents: [3]float32{0.22, 0.3, 0.3}},
+	}); err != nil {
+		t.Fatalf("SetDynamicObstacles: %v", err)
+	}
+	if domPush.ParticleCount() >= before {
+		t.Fatalf("expected push across open +X wall to drain particles: before=%d after=%d", before, domPush.ParticleCount())
+	}
+}
+
+func TestLiquidViscosityFieldNonFiniteAndSingleSamplePerSubstep(t *testing.T) {
+	calls := 0
+	dom, err := fluid3d.NewLiquidDomain(fluid3d.LiquidConfig{
+		Resolution: 10,
+		Size:       [3]float32{1, 1, 1},
+		StepRate:   24,
+		Substeps:   1,
+		Gravity:    [3]float32{0, -9.81, 0},
+		ViscosityField: func(p [3]float32) float32 {
+			calls++
+			switch {
+			case p[0] < -0.2:
+				return float32(math.NaN())
+			case p[0] < 0:
+				return -1
+			case p[0] < 0.2:
+				return float32(math.Inf(1))
+			default:
+				return 1e30
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewLiquidDomain: %v", err)
+	}
+	if _, err := dom.Fill(fluid3d.LiquidSource{
+		Shape:       fluid3d.SourceBox,
+		Center:      [3]float32{0, 0, 0},
+		HalfExtents: [3]float32{0.4, 0.3, 0.4},
+		Velocity:    [3]float32{1, 0.5, -0.5},
+	}); err != nil {
+		t.Fatalf("Fill: %v", err)
+	}
+	dom.Step()
+	nx, ny, nz := dom.Dims()
+	totalFaces := (nx+1)*ny*nz + nx*(ny+1)*nz + nx*ny*(nz+1)
+	if calls == 0 || calls > totalFaces {
+		t.Fatalf("ViscosityField called %d times in 1 substep (totalFaces=%d); expected once per fluid face", calls, totalFaces)
+	}
+	for range 5 {
+		dom.Step()
+	}
+	for i, p := range dom.Positions() {
+		v := dom.Velocities()[i]
+		for a := range 3 {
+			if math.IsNaN(float64(p[a])) || math.IsInf(float64(p[a]), 0) || math.IsNaN(float64(v[a])) || math.IsInf(float64(v[a]), 0) {
+				t.Fatalf("non-finite particle %d after extreme/NaN ViscosityField: pos=%v vel=%v", i, p, v)
+			}
+		}
+	}
+}
+
+func TestLiquidWhitewaterSnapshotRestoreReplayAndValidation(t *testing.T) {
+	cfg := fluid3d.LiquidConfig{
+		Resolution: 12,
+		Size:       [3]float32{1, 1, 0.5},
+		StepRate:   24,
+		Seed:       41,
+		Gravity:    [3]float32{0, -9.81, 0},
+		Vorticity:  0.4,
+		Whitewater: fluid3d.WhitewaterConfig{
+			Enabled:      true,
+			MaxParticles: 128,
+			EmitRate:     20,
+			MinSpeed:     0.8,
+			MinVorticity: 2.0,
+			Lifetime:     0.5,
+		},
+	}
+	fill := fluid3d.LiquidSource{
+		Shape:       fluid3d.SourceBox,
+		Center:      [3]float32{0, -0.35, 0},
+		HalfExtents: [3]float32{0.42, 0.12, 0.2},
+	}
+	jet := fluid3d.LiquidSource{
+		Shape:       fluid3d.SourceSphere,
+		Center:      [3]float32{-0.25, 0.28, 0},
+		HalfExtents: [3]float32{0.08, 0.08, 0.08},
+		Velocity:    [3]float32{1.8, -2.4, 0},
+	}
+
+	dom1, err := fluid3d.NewLiquidDomain(cfg)
+	if err != nil {
+		t.Fatalf("NewLiquidDomain: %v", err)
+	}
+	if _, err := dom1.Fill(fill); err != nil {
+		t.Fatalf("Fill: %v", err)
+	}
+	var snap fluid3d.LiquidSnapshot
+	for step := range 18 {
+		dom1.Step(jet)
+		if step == 9 {
+			snap = dom1.Snapshot()
+		}
+	}
+	if snap.WhitewaterSubStep == 0 {
+		t.Fatal("expected Snapshot to record non-zero WhitewaterSubStep")
+	}
+	wantHash := dom1.Hash()
+
+	dom2, err := fluid3d.NewLiquidDomain(cfg)
+	if err != nil {
+		t.Fatalf("NewLiquidDomain(replay): %v", err)
+	}
+	if !dom2.Restore(snap) {
+		t.Fatal("Restore rejected valid whitewater snapshot")
+	}
+	for range 8 {
+		dom2.Step(jet)
+	}
+	if dom2.Hash() != wantHash {
+		t.Fatalf("post-restore replay hash 0x%016x != continuous hash 0x%016x", dom2.Hash(), wantHash)
+	}
+
+	// Disabled whitewater domain must reject snapshots carrying whitewater particles or substep state.
+	cfgOff := cfg
+	cfgOff.Whitewater = fluid3d.WhitewaterConfig{}
+	domOff, err := fluid3d.NewLiquidDomain(cfgOff)
+	if err != nil {
+		t.Fatalf("NewLiquidDomain(off): %v", err)
+	}
+	if domOff.Restore(snap) {
+		t.Fatal("expected Restore to reject whitewater snapshot when Whitewater.Enabled is false")
+	}
+}
+
+func TestDomainThinWallFastJetAndSurfaceTensionNearSolid(t *testing.T) {
+	// 1. Thin 1-cell solid wall in open Domain resists fast jet without tunneling.
+	thinWall := fluid3d.ObstacleBox{
+		Center:      [3]float32{0.05, 0, 0},
+		HalfExtents: [3]float32{0.08, 1.0, 1.0},
+	}
+	dom, err := fluid3d.NewDomain(fluid3d.Config{
+		NX:        20,
+		NY:        12,
+		NZ:        12,
+		Size:      [3]float32{2.0, 1.2, 1.2},
+		StepRate:  24,
+		Boundary:  fluid3d.BoundaryOpen,
+		Obstacles: []fluid3d.Obstacle{thinWall},
+	})
+	if err != nil {
+		t.Fatalf("NewDomain(thin wall): %v", err)
+	}
+	jet := fluid3d.SourceFromLocalBounds(
+		fluid3d.SourceSphere,
+		[3]float32{-0.35, 0, 0},
+		[3]float32{0.12, 0.2, 0.2},
+		8.0,
+		0,
+		[3]float32{12.0, 0, 0},
+	)
+	for range 12 {
+		dom.Step(jet)
+	}
+	nx, ny, nz := dom.Dims()
+	dens := dom.Density()
+	for k := range nz {
+		for j := range ny {
+			for i := nx/2 + 2; i < nx; i++ {
+				if dens[i+nx*(j+ny*k)] > 1e-5 {
+					t.Fatalf("fast jet tunneled through thin solid wall at (%d,%d,%d): dens=%v", i, j, k, dens[i+nx*(j+ny*k)])
+				}
+			}
+		}
+	}
+
+	// 2. Extreme SurfaceTension next to submerged solid stays finite (no Inf*0 NaN).
+	ld, err := fluid3d.NewLiquidDomain(fluid3d.LiquidConfig{
+		Resolution:     12,
+		Size:           [3]float32{1, 1, 0.6},
+		StepRate:       24,
+		Gravity:        [3]float32{0, -9.81, 0},
+		SurfaceTension: 1e20,
+		Obstacles: []fluid3d.Obstacle{
+			fluid3d.ObstacleBox{Center: [3]float32{0, -0.35, 0}, HalfExtents: [3]float32{0.2, 0.15, 0.2}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewLiquidDomain(st): %v", err)
+	}
+	if _, err := ld.Fill(fluid3d.LiquidSource{
+		Shape:       fluid3d.SourceBox,
+		Center:      [3]float32{0, -0.2, 0},
+		HalfExtents: [3]float32{0.42, 0.22, 0.24},
+	}); err != nil {
+		t.Fatalf("Fill: %v", err)
+	}
+	for range 6 {
+		ld.Step()
+	}
+	for i, p := range ld.Positions() {
+		v := ld.Velocities()[i]
+		for a := range 3 {
+			if math.IsNaN(float64(p[a])) || math.IsInf(float64(p[a]), 0) || math.IsNaN(float64(v[a])) || math.IsInf(float64(v[a]), 0) {
+				t.Fatalf("non-finite particle %d under extreme SurfaceTension: pos=%v vel=%v", i, p, v)
+			}
+		}
+	}
+}

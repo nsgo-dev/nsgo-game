@@ -48,8 +48,10 @@ type SmokeDomain struct {
 	lastLightRev uint64
 	hasLight     bool
 
-	sourceBuf []fluid3d.Source
-	coupler   *physics3d.FluidBodyCoupler
+	sourceBuf      []fluid3d.Source
+	coupler        *physics3d.FluidBodyCoupler
+	extraObstacles []fluid3d.Obstacle
+	obstacleBuf    []fluid3d.Obstacle
 }
 
 func newSmokeDomain(o *sceneformat.ObjectDoc, n *scene3d.Node, objects map[string]*scene3d.Node) (*SmokeDomain, error) {
@@ -146,13 +148,38 @@ func (d *SmokeDomain) Revision() uint64 {
 	return d.revision
 }
 
-// SetDynamicObstacles updates moving or static solid obstacles (in domain-local meters)
-// on the underlying smoke/fire simulation domain.
+// SetDynamicObstacles updates caller-supplied moving or static solid obstacles (in domain-local meters)
+// on the underlying smoke/fire simulation domain, merged with any coupled physics3d bodies on every step.
 func (d *SmokeDomain) SetDynamicObstacles(obstacles []fluid3d.Obstacle) error {
 	if d == nil || d.sim == nil {
 		return nil
 	}
-	return d.sim.SetDynamicObstacles(obstacles)
+	d.extraObstacles = append(d.extraObstacles[:0], obstacles...)
+	return d.syncObstacles()
+}
+
+func (d *SmokeDomain) syncObstacles() error {
+	if d == nil || d.sim == nil {
+		return nil
+	}
+	if d.coupler == nil && len(d.extraObstacles) == 0 {
+		return d.sim.SetDynamicObstacles(nil)
+	}
+	d.obstacleBuf = d.obstacleBuf[:0]
+	if d.coupler != nil {
+		if d.Node != nil {
+			wt := d.Node.WorldTransform()
+			cfg := d.coupler.Config()
+			cfg.DomainOrigin = physics3d.Vec3{X: wt.Pos.X, Y: wt.Pos.Y, Z: wt.Pos.Z}
+			cfg.DomainRot = normPhysicsQuat(wt.Rot)
+			d.coupler.SetConfig(cfg)
+		}
+		d.obstacleBuf = append(d.obstacleBuf, d.coupler.BuildObstacles(d.sim.Config().Size)...)
+	}
+	if len(d.extraObstacles) > 0 {
+		d.obstacleBuf = append(d.obstacleBuf, d.extraObstacles...)
+	}
+	return d.sim.SetDynamicObstacles(d.obstacleBuf)
 }
 
 // CouplePhysics attaches a deterministic two-way physics3d.FluidBodyCoupler aligned to d's node
@@ -236,15 +263,8 @@ func (d *SmokeDomain) SeekTime(t time.Duration) {
 
 	for d.sim.StepCount() < targetStep {
 		stepTime := float32(d.sim.StepCount()) / stepRate
-		if d.coupler != nil {
-			if d.Node != nil {
-				wt := d.Node.WorldTransform()
-				cfg := d.coupler.Config()
-				cfg.DomainOrigin = physics3d.Vec3{X: wt.Pos.X, Y: wt.Pos.Y, Z: wt.Pos.Z}
-				cfg.DomainRot = normPhysicsQuat(wt.Rot)
-				d.coupler.SetConfig(cfg)
-			}
-			_ = d.coupler.SyncSmoke(d.sim)
+		if d.coupler != nil || len(d.extraObstacles) > 0 {
+			_ = d.syncObstacles()
 		}
 		active := d.collectActiveSources(stepTime)
 		d.sim.Step(active...)

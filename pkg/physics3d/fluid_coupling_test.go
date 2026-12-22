@@ -252,3 +252,209 @@ func TestFluidBodyCouplerShapesAndSmokeTwoWay(t *testing.T) {
 		t.Fatal("NaN dt corrupted body velocity")
 	}
 }
+
+func TestFluidBodyCouplerNonZeroOriginAndRotation(t *testing.T) {
+	origin := physics3d.Vec3{X: 5.0, Y: 2.0, Z: -3.0}
+	rot := physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, float32(math.Pi/2))
+
+	run := func(density float32) (float32, uint64) {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{Y: -9.81}
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 2, Y: 0.1, Z: 2}}),
+			origin.Add(physics3d.Vec3{Y: -0.6}),
+		))
+		half := float32(0.12)
+		vol := float32(8.0 * float64(half) * float64(half) * float64(half))
+		body := w.AddBody(physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: half, Y: half, Z: half}}),
+			origin.Add(physics3d.Vec3{Y: 0.2}),
+			density*vol,
+		))
+		liquid, err := fluid3d.NewLiquidDomain(fluid3d.LiquidConfig{
+			Resolution: 12,
+			Size:       [3]float32{0.8, 1.0, 0.6},
+			StepRate:   24,
+			Seed:       19,
+			Gravity:    [3]float32{0, -9.81, 0},
+		})
+		if err != nil {
+			t.Fatalf("NewLiquidDomain: %v", err)
+		}
+		if _, err := liquid.Fill(fluid3d.LiquidSource{
+			Shape:       fluid3d.SourceBox,
+			Center:      [3]float32{0, -0.3, 0},
+			HalfExtents: [3]float32{0.38, 0.2, 0.28},
+		}); err != nil {
+			t.Fatalf("Fill: %v", err)
+		}
+		coupler := physics3d.NewFluidBodyCoupler(w, physics3d.FluidCouplingConfig{
+			DomainOrigin: origin,
+			DomainRot:    rot,
+			FluidDensity: 1000,
+			LinearDrag:   2.5,
+			AngularDrag:  1.5,
+		})
+		for range 30 {
+			if err := coupler.StepLiquid(liquid); err != nil {
+				t.Fatalf("StepLiquid: %v", err)
+			}
+		}
+		return body.Pos.Y - origin.Y, w.Checksum() ^ liquid.Hash()
+	}
+
+	lightRelY, h1 := run(350)
+	lightRelY2, h2 := run(350)
+	heavyRelY, _ := run(2500)
+	if h1 != h2 || lightRelY != lightRelY2 {
+		t.Fatalf("transformed domain coupling non-deterministic: 0x%x vs 0x%x", h1, h2)
+	}
+	if lightRelY <= heavyRelY+0.12 {
+		t.Fatalf("expected light body to float above heavy body in rotated/translated domain: light=%.4f heavy=%.4f", lightRelY, heavyRelY)
+	}
+}
+
+func TestFluidBodyCouplerSleepingBodiesOutsideTankStayAsleep(t *testing.T) {
+	w := physics3d.NewWorld()
+	w.Gravity = physics3d.Vec3{}
+	half := float32(0.1)
+	// Tank is [-0.5, 0.5] x [-0.5, 0.5] x [-0.3, 0.3].
+	// Place sleeping bodies just outside each wall and below the floor (within old +hx/+hy/+hz pad).
+	outsidePositions := []physics3d.Vec3{
+		{X: 0.5 + half + 0.02, Y: -0.25, Z: 0},
+		{X: -0.5 - half - 0.02, Y: -0.25, Z: 0},
+		{X: 0, Y: -0.5 - half - 0.02, Z: 0},
+		{X: 0, Y: -0.25, Z: 0.3 + half + 0.02},
+		{X: 0, Y: -0.25, Z: -0.3 - half - 0.02},
+	}
+	bodies := make([]*physics3d.Body, len(outsidePositions))
+	for i, pos := range outsidePositions {
+		b := w.AddBody(physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: half, Y: half, Z: half}}),
+			pos,
+			1.0,
+		))
+		b.Sleeping = true
+		bodies[i] = b
+	}
+
+	liquid, err := fluid3d.NewLiquidDomain(fluid3d.LiquidConfig{
+		Resolution: 12,
+		Size:       [3]float32{1.0, 1.0, 0.6},
+		StepRate:   24,
+		Gravity:    [3]float32{0, -9.81, 0},
+	})
+	if err != nil {
+		t.Fatalf("NewLiquidDomain: %v", err)
+	}
+	if _, err := liquid.Fill(fluid3d.LiquidSource{
+		Shape:       fluid3d.SourceBox,
+		Center:      [3]float32{0, -0.25, 0},
+		HalfExtents: [3]float32{0.48, 0.24, 0.28},
+		Velocity:    [3]float32{1.5, 0, 0},
+	}); err != nil {
+		t.Fatalf("Fill: %v", err)
+	}
+	coupler := physics3d.NewFluidBodyCoupler(w, physics3d.FluidCouplingConfig{
+		FluidDensity: 1000,
+		LinearDrag:   3.0,
+	})
+	for range 8 {
+		if err := coupler.StepLiquid(liquid); err != nil {
+			t.Fatalf("StepLiquid: %v", err)
+		}
+	}
+	for i, b := range bodies {
+		if !b.Sleeping {
+			t.Fatalf("outside body %d at %v was woken by tank liquid", i, outsidePositions[i])
+		}
+		if b.Vel != (physics3d.Vec3{}) || b.Pos != outsidePositions[i] {
+			t.Fatalf("outside body %d moved: pos=%v vel=%v", i, b.Pos, b.Vel)
+		}
+	}
+}
+
+func TestFluidBodyCouplerCompoundShapeAndExtremeDtDrag(t *testing.T) {
+	w := physics3d.NewWorld()
+	w.Gravity = physics3d.Vec3{}
+
+	compound := physics3d.CompoundShape(
+		physics3d.CompoundChild{
+			Shape:  physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.12, Y: 0.08, Z: 0.08}}),
+			Offset: physics3d.Vec3{X: -0.2, Y: 0, Z: 0},
+			Rot:    physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, float32(math.Pi/4)),
+		},
+		physics3d.CompoundChild{
+			Shape:  physics3d.SphereShape(physics3d.Sphere{Radius: 0.1}),
+			Offset: physics3d.Vec3{X: 0.25, Y: 0.1, Z: 0},
+			Rot:    physics3d.QuatIdentity(),
+		},
+	)
+	body := w.AddBody(physics3d.NewDynamicBody(compound, physics3d.Vec3{X: 0, Y: -0.2, Z: 0}, 0.5))
+	body.Vel = physics3d.Vec3{X: 5, Y: -3, Z: 2}
+	body.AngVel = physics3d.Vec3{X: 2, Y: 4, Z: -3}
+
+	coupler := physics3d.NewFluidBodyCoupler(w, physics3d.FluidCouplingConfig{
+		FluidDensity: 1000,
+		LinearDrag:   5.0,
+		AngularDrag:  3.0,
+	})
+	obs := coupler.BuildObstacles([3]float32{2, 2, 2})
+	if len(obs) != 1 {
+		t.Fatalf("BuildObstacles(compound) len = %d, want 1", len(obs))
+	}
+	if d := obs[0].SignedDistance([3]float32{-0.2, -0.2, 0}); d >= 0 {
+		t.Fatalf("expected negative SDF inside compound child 0, got %v", d)
+	}
+	if d := obs[0].SignedDistance([3]float32{0.25, -0.1, 0}); d >= 0 {
+		t.Fatalf("expected negative SDF inside compound child 1, got %v", d)
+	}
+	if d := obs[0].SignedDistance([3]float32{0.05, 0.4, 0}); d <= 0 {
+		t.Fatalf("expected positive SDF outside compound, got %v", d)
+	}
+
+	// Verify extreme dt saturates drag smoothly without Inf/Inf -> NaN.
+	liquid, err := fluid3d.NewLiquidDomain(fluid3d.LiquidConfig{
+		Resolution: 10,
+		Size:       [3]float32{1.2, 1.0, 0.8},
+		StepRate:   24,
+		Gravity:    [3]float32{0, 0, 0},
+	})
+	if err != nil {
+		t.Fatalf("NewLiquidDomain: %v", err)
+	}
+	if _, err := liquid.Fill(fluid3d.LiquidSource{
+		Shape:       fluid3d.SourceBox,
+		Center:      [3]float32{0, -0.2, 0},
+		HalfExtents: [3]float32{0.55, 0.25, 0.35},
+	}); err != nil {
+		t.Fatalf("Fill: %v", err)
+	}
+	liquid.Step()
+	coupler.ApplyLiquidForces(liquid, 1e35)
+	if math.IsNaN(float64(body.Vel.X)) || math.IsInf(float64(body.Vel.X), 0) ||
+		math.IsNaN(float64(body.AngVel.Y)) || math.IsInf(float64(body.AngVel.Y), 0) {
+		t.Fatalf("extreme dt liquid drag produced non-finite velocity: vel=%v angVel=%v", body.Vel, body.AngVel)
+	}
+	if body.Vel.Len() >= 5.0 {
+		t.Fatalf("expected extreme dt liquid drag to damp velocity, got %v", body.Vel)
+	}
+
+	// Same extreme dt check for ApplySmokeForces.
+	smoke, err := fluid3d.NewDomain(fluid3d.Config{
+		NX: 10, NY: 10, NZ: 10, Size: [3]float32{2, 2, 2}, StepRate: 24,
+	})
+	if err != nil {
+		t.Fatalf("NewDomain: %v", err)
+	}
+	body.Vel = physics3d.Vec3{X: 4, Y: 0, Z: 0}
+	body.AngVel = physics3d.Vec3{Z: 3}
+	coupler.ApplySmokeForces(smoke, 1e35)
+	if math.IsNaN(float64(body.Vel.X)) || math.IsInf(float64(body.Vel.X), 0) ||
+		math.IsNaN(float64(body.AngVel.Z)) || math.IsInf(float64(body.AngVel.Z), 0) {
+		t.Fatalf("extreme dt smoke drag produced non-finite velocity: vel=%v angVel=%v", body.Vel, body.AngVel)
+	}
+	if body.Vel.Len() >= 4.0 || body.AngVel.Len() >= 3.0 {
+		t.Fatalf("expected extreme dt smoke drag to damp velocity, got vel=%v angVel=%v", body.Vel, body.AngVel)
+	}
+}

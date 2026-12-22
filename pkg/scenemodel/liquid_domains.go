@@ -371,6 +371,9 @@ func (d *LiquidDomain) SeekTime(t time.Duration) {
 		return
 	}
 	if targetStep < cur {
+		for i := range d.hasPrevObs {
+			d.hasPrevObs[i] = false
+		}
 		restored := false
 		for i := len(d.checkpoints) - 1; i >= 0; i-- {
 			if d.checkpoints[i].step <= targetStep {
@@ -424,7 +427,23 @@ func (d *LiquidDomain) syncObstacles(dtSec float32) error {
 			if hz <= 0 {
 				hz = 0.5
 			}
-			box := fluid3d.ObstacleBox{Center: center, HalfExtents: [3]float32{hx, hy, hz}}
+			var shape fluid3d.Obstacle
+			obsRot := wt.Rot
+			if obsRot.LenSq() <= 1e-12 {
+				obsRot = math3d.QuatIdentity()
+			} else {
+				obsRot = obsRot.Norm()
+			}
+			relRot := invDomRot.Mul(obsRot).Norm()
+			if math.Abs(float64(relRot.X)) > 1e-5 || math.Abs(float64(relRot.Y)) > 1e-5 || math.Abs(float64(relRot.Z)) > 1e-5 {
+				shape = orientedBoxObstacle{
+					center:      center,
+					halfExtents: [3]float32{hx, hy, hz},
+					invRot:      relRot.Conj(),
+				}
+			} else {
+				shape = fluid3d.ObstacleBox{Center: center, HalfExtents: [3]float32{hx, hy, hz}}
+			}
 			var linVel [3]float32
 			if dtSec > 0 && d.hasPrevObs[i] {
 				invDt := 1 / dtSec
@@ -438,12 +457,12 @@ func (d *LiquidDomain) syncObstacles(dtSec float32) error {
 			d.hasPrevObs[i] = true
 			if linVel != ([3]float32{}) {
 				d.obstacleBuf = append(d.obstacleBuf, fluid3d.RigidObstacle{
-					Shape:     box,
+					Shape:     shape,
 					Pivot:     center,
 					LinearVel: linVel,
 				})
 			} else {
-				d.obstacleBuf = append(d.obstacleBuf, box)
+				d.obstacleBuf = append(d.obstacleBuf, shape)
 			}
 		}
 	}
@@ -540,4 +559,28 @@ func (d *LiquidDomain) collectActiveInflows(stepTime float32) []fluid3d.LiquidSo
 		}
 	}
 	return d.sourceBuf
+}
+
+type orientedBoxObstacle struct {
+	center      [3]float32
+	halfExtents [3]float32
+	invRot      math3d.Quat
+}
+
+func (o orientedBoxObstacle) SignedDistance(p [3]float32) float32 {
+	rel := math3d.Vec3{
+		X: p[0] - o.center[0],
+		Y: p[1] - o.center[1],
+		Z: p[2] - o.center[2],
+	}
+	local := o.invRot.RotateVec3(rel)
+	qx := float32(math.Abs(float64(local.X))) - o.halfExtents[0]
+	qy := float32(math.Abs(float64(local.Y))) - o.halfExtents[1]
+	qz := float32(math.Abs(float64(local.Z))) - o.halfExtents[2]
+	ox := max(qx, 0)
+	oy := max(qy, 0)
+	oz := max(qz, 0)
+	out := float32(math.Sqrt(float64(ox)*float64(ox) + float64(oy)*float64(oy) + float64(oz)*float64(oz)))
+	in := min(max(qx, max(qy, qz)), 0)
+	return out + in
 }

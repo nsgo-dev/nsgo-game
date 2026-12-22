@@ -1,6 +1,9 @@
 package fluid3d
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 func (d *Domain) ensureSolidBuffers() {
 	if d.staticCellSolid != nil {
@@ -10,6 +13,7 @@ func (d *Domain) ensureSolidBuffers() {
 	vLen := d.nx * (d.ny + 1) * d.nz
 	wLen := d.nx * d.ny * (d.nz + 1)
 	d.staticCellSolid = make([]bool, d.n)
+	d.dynCellSolid = make([]bool, d.n)
 	d.cellSolid = make([]bool, d.n)
 	d.uSolid = make([]bool, uLen)
 	d.vSolid = make([]bool, vLen)
@@ -65,6 +69,7 @@ func (d *Domain) initStaticObstacles(obstacles []Obstacle) error {
 // them with any static Config.Obstacles. Passing nil or an empty slice clears dynamic
 // obstacles back to static-only solids. Moving obstacles implementing MovingObstacle
 // transfer their surface velocity (such as v + omega x r) onto adjacent MAC solid faces.
+// Validation is atomic: if any obstacle is nil or returns NaN, d's obstacle state is unchanged.
 func (d *Domain) SetDynamicObstacles(obstacles []Obstacle) error {
 	for i, o := range obstacles {
 		if o == nil {
@@ -74,6 +79,7 @@ func (d *Domain) SetDynamicObstacles(obstacles []Obstacle) error {
 	if len(obstacles) == 0 && len(d.cfg.Obstacles) == 0 {
 		d.dynObstacles = d.dynObstacles[:0]
 		if d.hasSolid {
+			clear(d.dynCellSolid)
 			clear(d.cellSolid)
 			clear(d.uSolid)
 			clear(d.vSolid)
@@ -85,12 +91,36 @@ func (d *Domain) SetDynamicObstacles(obstacles []Obstacle) error {
 		}
 		return nil
 	}
+
+	// Evaluate all dynamic obstacle SDFs into a temporary buffer before mutating d so any error leaves d unchanged.
+	half := d.domainHalfExtents()
+	var nextDyn []bool
+	if len(obstacles) > 0 {
+		nextDyn = make([]bool, d.n)
+		for k := range d.nz {
+			pz := float32((float32(k)+0.5)*d.dz) - half[2]
+			for j := range d.ny {
+				py := float32((float32(j)+0.5)*d.dy) - half[1]
+				row := d.nx * (j + d.ny*k)
+				for i := range d.nx {
+					px := float32((float32(i)+0.5)*d.dx) - half[0]
+					phi, _, err := obstacleDistance(obstacles, [3]float32{px, py, pz})
+					if err != nil {
+						return err
+					}
+					nextDyn[row+i] = phi < 0
+				}
+			}
+		}
+	}
+
+	// Commit atomically after all SDF checks succeeded.
 	d.ensureSolidBuffers()
 	d.dynObstacles = append(d.dynObstacles[:0], obstacles...)
 
-	half := d.domainHalfExtents()
 	anySolid := false
-	if len(obstacles) == 0 {
+	if nextDyn == nil {
+		clear(d.dynCellSolid)
 		copy(d.cellSolid, d.staticCellSolid)
 		for _, s := range d.cellSolid {
 			if s {
@@ -99,24 +129,12 @@ func (d *Domain) SetDynamicObstacles(obstacles []Obstacle) error {
 			}
 		}
 	} else {
-		for k := range d.nz {
-			pz := float32((float32(k)+0.5)*d.dz) - half[2]
-			for j := range d.ny {
-				py := float32((float32(j)+0.5)*d.dy) - half[1]
-				row := d.nx * (j + d.ny*k)
-				for i := range d.nx {
-					idx := row + i
-					px := float32((float32(i)+0.5)*d.dx) - half[0]
-					phi, _, err := obstacleDistance(obstacles, [3]float32{px, py, pz})
-					if err != nil {
-						return err
-					}
-					solid := d.staticCellSolid[idx] || phi < 0
-					d.cellSolid[idx] = solid
-					if solid {
-						anySolid = true
-					}
-				}
+		copy(d.dynCellSolid, nextDyn)
+		for idx := range d.n {
+			solid := d.staticCellSolid[idx] || nextDyn[idx]
+			d.cellSolid[idx] = solid
+			if solid {
+				anySolid = true
 			}
 		}
 	}
@@ -176,19 +194,22 @@ func (d *Domain) rebuildSolidFaces(dyn []Obstacle) {
 	nx, ny, nz := d.nx, d.ny, d.nz
 	half := d.domainHalfExtents()
 	hasDyn := len(dyn) > 0
+	hasStatic := len(d.cfg.Obstacles) > 0
+	maxH := max(d.dx, d.dy, d.dz)
+	velReach := float32(maxH * 1.5)
 
-	sampleDynVel := func(pos [3]float32) [3]float32 {
+	sampleDynVel := func(pos [3]float32, bordersStatic bool) [3]float32 {
 		if !hasDyn {
 			return [3]float32{}
 		}
-		// Pick the dynamic obstacle closest to pos (preferring negative or minimum SDF).
-		phi, oi, err := obstacleDistance(dyn, pos)
-		if err != nil || oi < 0 {
+		phiDyn, oi, err := obstacleDistance(dyn, pos)
+		if err != nil || oi < 0 || phiDyn > velReach {
 			return [3]float32{}
 		}
-		// Only apply moving velocity when the face is within ~1.5 cells of the dynamic solid.
-		if phi > float32(d.cellH*1.5) {
-			return [3]float32{}
+		if bordersStatic && hasStatic {
+			if phiStatic, _, errS := obstacleDistance(d.cfg.Obstacles, pos); errS == nil && phiStatic < phiDyn {
+				return [3]float32{}
+			}
 		}
 		return obstacleVelocityAt(dyn[oi], pos)
 	}
@@ -206,8 +227,16 @@ func (d *Domain) rebuildSolidFaces(dyn []Obstacle) {
 				solid := loSolid || hiSolid
 				d.uSolid[uRow+i] = solid
 				if solid && hasDyn {
-					px := float32(float32(i)*d.dx) - half[0]
-					d.uSolidVel[uRow+i] = sampleDynVel([3]float32{px, py, pz})[0]
+					loDyn := i > 0 && d.dynCellSolid[cRow+i-1]
+					hiDyn := i < nx && d.dynCellSolid[cRow+i]
+					if loDyn || hiDyn {
+						loStat := i > 0 && d.staticCellSolid[cRow+i-1]
+						hiStat := i < nx && d.staticCellSolid[cRow+i]
+						px := float32(float32(i)*d.dx) - half[0]
+						d.uSolidVel[uRow+i] = sampleDynVel([3]float32{px, py, pz}, loStat || hiStat)[0]
+					} else {
+						d.uSolidVel[uRow+i] = 0
+					}
 				} else {
 					d.uSolidVel[uRow+i] = 0
 				}
@@ -222,13 +251,23 @@ func (d *Domain) rebuildSolidFaces(dyn []Obstacle) {
 			py := float32(float32(j)*d.dy) - half[1]
 			vRow := nx * (j + (ny+1)*k)
 			for i := range nx {
-				loSolid := j > 0 && d.cellSolid[i+nx*((j-1)+ny*k)]
-				hiSolid := j < ny && d.cellSolid[i+nx*(j+ny*k)]
+				loIdx := i + nx*((j-1)+ny*k)
+				hiIdx := i + nx*(j+ny*k)
+				loSolid := j > 0 && d.cellSolid[loIdx]
+				hiSolid := j < ny && d.cellSolid[hiIdx]
 				solid := loSolid || hiSolid
 				d.vSolid[vRow+i] = solid
 				if solid && hasDyn {
-					px := float32((float32(i)+0.5)*d.dx) - half[0]
-					d.vSolidVel[vRow+i] = sampleDynVel([3]float32{px, py, pz})[1]
+					loDyn := j > 0 && d.dynCellSolid[loIdx]
+					hiDyn := j < ny && d.dynCellSolid[hiIdx]
+					if loDyn || hiDyn {
+						loStat := j > 0 && d.staticCellSolid[loIdx]
+						hiStat := j < ny && d.staticCellSolid[hiIdx]
+						px := float32((float32(i)+0.5)*d.dx) - half[0]
+						d.vSolidVel[vRow+i] = sampleDynVel([3]float32{px, py, pz}, loStat || hiStat)[1]
+					} else {
+						d.vSolidVel[vRow+i] = 0
+					}
 				} else {
 					d.vSolidVel[vRow+i] = 0
 				}
@@ -245,13 +284,23 @@ func (d *Domain) rebuildSolidFaces(dyn []Obstacle) {
 			py := float32((float32(j)+0.5)*d.dy) - half[1]
 			row := j * nx
 			for i := range nx {
-				loSolid := k > 0 && d.cellSolid[(k-1)*plane+row+i]
-				hiSolid := k < nz && d.cellSolid[k*plane+row+i]
+				loIdx := (k-1)*plane + row + i
+				hiIdx := k*plane + row + i
+				loSolid := k > 0 && d.cellSolid[loIdx]
+				hiSolid := k < nz && d.cellSolid[hiIdx]
 				solid := loSolid || hiSolid
 				d.wSolid[wPlane+row+i] = solid
 				if solid && hasDyn {
-					px := float32((float32(i)+0.5)*d.dx) - half[0]
-					d.wSolidVel[wPlane+row+i] = sampleDynVel([3]float32{px, py, pz})[2]
+					loDyn := k > 0 && d.dynCellSolid[loIdx]
+					hiDyn := k < nz && d.dynCellSolid[hiIdx]
+					if loDyn || hiDyn {
+						loStat := k > 0 && d.staticCellSolid[loIdx]
+						hiStat := k < nz && d.staticCellSolid[hiIdx]
+						px := float32((float32(i)+0.5)*d.dx) - half[0]
+						d.wSolidVel[wPlane+row+i] = sampleDynVel([3]float32{px, py, pz}, loStat || hiStat)[2]
+					} else {
+						d.wSolidVel[wPlane+row+i] = 0
+					}
 				} else {
 					d.wSolidVel[wPlane+row+i] = 0
 				}
@@ -332,7 +381,8 @@ func (d *Domain) clipScalarTraceAgainstSolids(i, j, k int, sx, sy, sz float32) (
 	if maxStep <= 0 {
 		return ox, oy, oz
 	}
-	steps := clampInt(int(maxStep*2)+1, 1, 16)
+	maxSteps := max(d.nx, d.ny, d.nz) * 2
+	steps := clampInt(int(math.Ceil(float64(maxStep)*2.0)), 1, maxSteps)
 	invSteps := 1 / float32(steps)
 	prevX, prevY, prevZ := ox, oy, oz
 	for s := 1; s <= steps; s++ {
@@ -340,9 +390,9 @@ func (d *Domain) clipScalarTraceAgainstSolids(i, j, k int, sx, sy, sz float32) (
 		cx := ox + float32(dx*t)
 		cy := oy + float32(dy*t)
 		cz := oz + float32(dz*t)
-		ci := int(cx + 0.5)
-		cj := int(cy + 0.5)
-		ck := int(cz + 0.5)
+		ci := int(math.Floor(float64(cx) + 0.5))
+		cj := int(math.Floor(float64(cy) + 0.5))
+		ck := int(math.Floor(float64(cz) + 0.5))
 		if ci >= 0 && ci < d.nx && cj >= 0 && cj < d.ny && ck >= 0 && ck < d.nz {
 			if d.cellSolid[d.cellIdx(ci, cj, ck)] {
 				return prevX, prevY, prevZ
@@ -405,7 +455,7 @@ func (d *Domain) sampleScalarsSolidMasked(
 			fSum += float32(w * fuel[ci])
 		}
 	}
-	if wSum <= 0 {
+	if wSum <= 1e-12 {
 		dv = dens[fallbackIdx]
 		tv = temp[fallbackIdx]
 		if hasFuel {

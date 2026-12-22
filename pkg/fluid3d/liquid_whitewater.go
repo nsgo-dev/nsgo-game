@@ -161,8 +161,9 @@ func (d *LiquidDomain) dynamicObstacleVelocityAt(p [3]float32) [3]float32 {
 	if len(d.dynObstacles) == 0 {
 		return [3]float32{}
 	}
+	maxH := max(d.h[0], d.h[1], d.h[2])
 	phi, oi, err := obstacleDistance(d.dynObstacles, p)
-	if err != nil || oi < 0 || phi > float32(d.minH*1.5) {
+	if err != nil || oi < 0 || phi > float32(maxH*1.5) {
 		return [3]float32{}
 	}
 	return obstacleVelocityAt(d.dynObstacles[oi], p)
@@ -171,6 +172,9 @@ func (d *LiquidDomain) dynamicObstacleVelocityAt(p [3]float32) [3]float32 {
 func (d *LiquidDomain) rebuildFaceSolids(dyn []Obstacle) {
 	dims := [3]int{d.nx, d.ny, d.nz}
 	hasDyn := len(dyn) > 0
+	hasStatic := len(d.cfg.Obstacles) > 0
+	maxH := max(d.h[0], d.h[1], d.h[2])
+	velReach := float32(maxH * 1.5)
 	for a := range 3 {
 		f := &d.face[a]
 		loClosed := d.cfg.Boundaries[2*a] == BoundaryClosed
@@ -181,26 +185,48 @@ func (d *LiquidDomain) rebuildFaceSolids(dyn []Obstacle) {
 					for i := range f.dims[0] {
 						c := [3]int{i, j, k}
 						hi := c[a]
-						var solid bool
-						onWall := false
+						var solid, dynSolid, statSolid bool
 						if hi == 0 {
-							onWall = true
-							solid = loClosed || d.cellSolid[d.cellIdx(c[0], c[1], c[2])]
+							hiIdx := d.cellIdx(c[0], c[1], c[2])
+							solid = loClosed || d.cellSolid[hiIdx]
+							dynSolid = !loClosed && d.dynCellSolid[hiIdx]
+							statSolid = loClosed || d.staticCellSolid[hiIdx]
 						} else if hi == dims[a] {
-							onWall = true
 							lo := c
 							lo[a]--
-							solid = hiClosed || d.cellSolid[d.cellIdx(lo[0], lo[1], lo[2])]
+							loIdx := d.cellIdx(lo[0], lo[1], lo[2])
+							solid = hiClosed || d.cellSolid[loIdx]
+							dynSolid = !hiClosed && d.dynCellSolid[loIdx]
+							statSolid = hiClosed || d.staticCellSolid[loIdx]
 						} else {
 							lo := c
 							lo[a]--
-							solid = d.cellSolid[d.cellIdx(lo[0], lo[1], lo[2])] || d.cellSolid[d.cellIdx(c[0], c[1], c[2])]
+							loIdx := d.cellIdx(lo[0], lo[1], lo[2])
+							hiIdx := d.cellIdx(c[0], c[1], c[2])
+							solid = d.cellSolid[loIdx] || d.cellSolid[hiIdx]
+							dynSolid = d.dynCellSolid[loIdx] || d.dynCellSolid[hiIdx]
+							statSolid = d.staticCellSolid[loIdx] || d.staticCellSolid[hiIdx]
 						}
 						idx := f.idx(i, j, k)
 						f.solid[idx] = solid
-						if solid && hasDyn && !onWall {
+						if solid && hasDyn && dynSolid {
 							pos := d.faceWorldPos(a, i, j, k)
-							f.solidVel[idx] = d.dynamicObstacleVelocityAt(pos)[a]
+							phiDyn, oi, err := obstacleDistance(dyn, pos)
+							if err == nil && oi >= 0 && phiDyn <= velReach {
+								useDyn := true
+								if statSolid && hasStatic {
+									if phiStat, _, errS := obstacleDistance(d.cfg.Obstacles, pos); errS == nil && phiStat < phiDyn {
+										useDyn = false
+									}
+								}
+								if useDyn {
+									f.solidVel[idx] = obstacleVelocityAt(dyn[oi], pos)[a]
+								} else {
+									f.solidVel[idx] = 0
+								}
+							} else {
+								f.solidVel[idx] = 0
+							}
 						} else {
 							f.solidVel[idx] = 0
 						}
@@ -215,20 +241,19 @@ func (d *LiquidDomain) rebuildFaceSolids(dyn []Obstacle) {
 // any static LiquidConfig.Obstacles. Moving obstacles implementing MovingObstacle
 // transfer their surface velocity (such as v + omega x r) onto adjacent MAC solid faces,
 // and any liquid particles now inside a dynamic obstacle are pushed out along its SDF
-// gradient with the obstacle's normal velocity.
+// gradient with the obstacle's normal velocity (draining particles pushed across open walls).
+// Validation is atomic: if any obstacle is nil or returns NaN, d's obstacle state is unchanged.
 func (d *LiquidDomain) SetDynamicObstacles(obstacles []Obstacle) error {
 	for i, o := range obstacles {
 		if o == nil {
 			return fmt.Errorf("%w: dynamic obstacle %d is nil", ErrInvalidConfig, i)
 		}
 	}
-	d.dynObstacles = append(d.dynObstacles[:0], obstacles...)
-	d.hasDynamicSolids = len(obstacles) > 0
 
 	nx, ny, nz := d.nx, d.ny, d.nz
-	if !d.hasDynamicSolids {
-		copy(d.solidPhi, d.staticSolidPhi)
-	} else {
+	var nextDynPhi []float32
+	if len(obstacles) > 0 {
+		nextDynPhi = make([]float32, len(d.solidPhi))
 		for k := 0; k <= nz; k++ {
 			pz := float32(float32(k)*d.h[2]) - d.half[2]
 			for j := 0; j <= ny; j++ {
@@ -239,27 +264,43 @@ func (d *LiquidDomain) SetDynamicObstacles(obstacles []Obstacle) error {
 					if err != nil {
 						return err
 					}
-					idx := i + (nx+1)*(j+(ny+1)*k)
-					sPhi := d.staticSolidPhi[idx]
-					if phi < sPhi {
-						d.solidPhi[idx] = phi
-					} else {
-						d.solidPhi[idx] = sPhi
-					}
+					nextDynPhi[i+(nx+1)*(j+(ny+1)*k)] = phi
 				}
 			}
 		}
 	}
 
-	d.runParallelRange(nz, func(k0, k1 int) {
-		for k := k0; k < k1; k++ {
-			for j := range ny {
-				for i := range nx {
-					d.cellSolid[d.cellIdx(i, j, k)] = d.nodePhi(float32(i)+0.5, float32(j)+0.5, float32(k)+0.5) < 0
-				}
+	// Commit atomically after all node evaluations succeeded.
+	d.dynObstacles = append(d.dynObstacles[:0], obstacles...)
+	d.hasDynamicSolids = len(obstacles) > 0
+
+	if !d.hasDynamicSolids {
+		copy(d.solidPhi, d.staticSolidPhi)
+		clear(d.dynCellSolid)
+		copy(d.cellSolid, d.staticCellSolid)
+	} else {
+		for idx, phi := range nextDynPhi {
+			sPhi := d.staticSolidPhi[idx]
+			if phi < sPhi {
+				d.solidPhi[idx] = phi
+			} else {
+				d.solidPhi[idx] = sPhi
 			}
 		}
-	})
+		nx1, ny1, nz1 := nx+1, ny+1, nz+1
+		d.runParallelRange(nz, func(k0, k1 int) {
+			for k := k0; k < k1; k++ {
+				for j := range ny {
+					for i := range nx {
+						idx := d.cellIdx(i, j, k)
+						dynSolid := sampleGrid3D(nextDynPhi, nx1, ny1, nz1, float32(i)+0.5, float32(j)+0.5, float32(k)+0.5, false) < 0
+						d.dynCellSolid[idx] = dynSolid
+						d.cellSolid[idx] = d.staticCellSolid[idx] || dynSolid
+					}
+				}
+			}
+		})
+	}
 	d.rebuildFaceSolids(d.dynObstacles)
 
 	// Push any particles penetrated by newly moved obstacles out along the obstacle normal
@@ -272,8 +313,19 @@ func (d *LiquidDomain) SetDynamicObstacles(obstacles []Obstacle) error {
 
 func (d *LiquidDomain) pushPenetratingParticles() {
 	margin := float32(liquidPushMargin * d.minH)
-	d.runParallelRange(len(d.pos), func(lo, hi int) {
+	nPos := len(d.pos)
+	var exited []bool
+	if d.hasOpenBoundary {
+		if cap(d.exited) < nPos {
+			d.exited = make([]bool, nPos)
+		}
+		exited = d.exited[:nPos]
+	}
+	d.runParallelRange(nPos, func(lo, hi int) {
 		for i := lo; i < hi; i++ {
+			if exited != nil {
+				exited[i] = false
+			}
 			p := d.pos[i]
 			g := d.gridCoord(p)
 			if d.nodePhi(g[0], g[1], g[2]) >= 0 {
@@ -310,12 +362,34 @@ func (d *LiquidDomain) pushPenetratingParticles() {
 						v[a] -= float32(vRelN * n[a])
 					}
 				}
+				if exited != nil && d.exitedOpenWall(p) {
+					exited[i] = true
+					break
+				}
 				d.clampToWalls(&p, &v)
+			}
+			if exited != nil && !exited[i] && d.exitedOpenWall(p) {
+				exited[i] = true
 			}
 			d.pos[i] = p
 			d.vel[i] = v
 		}
 	})
+	if exited != nil {
+		w := 0
+		for i := range nPos {
+			if exited[i] {
+				continue
+			}
+			if w != i {
+				d.pos[w] = d.pos[i]
+				d.vel[w] = d.vel[i]
+			}
+			w++
+		}
+		d.pos = d.pos[:w]
+		d.vel = d.vel[:w]
+	}
 }
 
 // applySurfaceTension adds continuum surface force (CSF) cohesion/curvature acceleration on
@@ -332,16 +406,42 @@ func (d *LiquidDomain) applySurfaceTension(dt float32) {
 	nxF, nyF, nzF := d.surfNX, d.surfNY, d.surfNZ
 	curv := d.surfCurv
 
-	// Pass 1: normalized liquid fill fraction per cell.
+	// Pass 1: normalized liquid fill fraction per cell; extrapolate from non-solid neighbors
+	// into solid cells so submerged solid walls do not look like air (avoiding artificial wall repulsion).
 	d.runParallelRange(nz, func(k0, k1 int) {
 		for k := k0; k < k1; k++ {
 			base := k * plane
-			for off := range plane {
-				c := base + off
-				if d.cellSolid[c] {
-					phi[c] = 0
-				} else {
-					phi[c] = clamp32(float32(d.weight[c]*invRest), 0, 1)
+			for j := range ny {
+				row := base + j*nx
+				for i := range nx {
+					c := row + i
+					if !d.cellSolid[c] {
+						phi[c] = clamp32(float32(d.weight[c]*invRest), 0, 1)
+						continue
+					}
+					var sum float32
+					cnt := 0
+					addNb := func(ii, jj, kk int) {
+						if ii < 0 || jj < 0 || kk < 0 || ii >= nx || jj >= ny || kk >= nz {
+							return
+						}
+						nb := d.cellIdx(ii, jj, kk)
+						if !d.cellSolid[nb] {
+							sum += clamp32(float32(d.weight[nb]*invRest), 0, 1)
+							cnt++
+						}
+					}
+					addNb(i-1, j, k)
+					addNb(i+1, j, k)
+					addNb(i, j-1, k)
+					addNb(i, j+1, k)
+					addNb(i, j, k-1)
+					addNb(i, j, k+1)
+					if cnt > 0 {
+						phi[c] = sum / float32(cnt)
+					} else {
+						phi[c] = 0
+					}
 				}
 			}
 		}
@@ -414,6 +514,9 @@ func (d *LiquidDomain) applySurfaceTension(dt float32) {
 	// Pass 4: apply CSF impulse dv = dt * sigma * kappa_face * (dphi / dh) on non-solid fluid faces.
 	sigmaDt := float32(d.cfg.SurfaceTension * dt)
 	maxDv := float32(0.5 * d.minH / max(dt, 1e-4))
+	if !isFinite32(sigmaDt) {
+		sigmaDt = maxDv
+	}
 	strides := [3]int{1, nx, plane}
 	for a := range 3 {
 		f := &d.face[a]
@@ -441,7 +544,26 @@ func (d *LiquidDomain) applySurfaceTension(dt float32) {
 							continue
 						}
 						kFace := float32((curv[loCell] + curv[hiCell]) * 0.5)
-						dv := clamp32(float32(float32(sigmaDt*kFace)*gradPhi), -maxDv, maxDv)
+						if kFace == 0 {
+							continue
+						}
+						sk := float32(sigmaDt * kFace)
+						if !isFinite32(sk) {
+							if kFace > 0 {
+								sk = maxDv
+							} else {
+								sk = -maxDv
+							}
+						}
+						dv := float32(sk * gradPhi)
+						if !isFinite32(dv) {
+							if (sk > 0) == (gradPhi > 0) {
+								dv = maxDv
+							} else {
+								dv = -maxDv
+							}
+						}
+						dv = clamp32(dv, -maxDv, maxDv)
 						f.vel[idx] += dv
 					}
 				}
