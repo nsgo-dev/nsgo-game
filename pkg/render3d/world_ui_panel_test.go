@@ -949,4 +949,696 @@ func TestWorldUIPanelValidationLifecycleAndZeroLeak(t *testing.T) {
 	if afterDisposeCount != baseCount {
 		t.Fatalf("Resources() leaked after scope Dispose(): count=%d, want %d", afterDisposeCount, baseCount)
 	}
+
+	// Negative-determinant (mirrored) transforms and scales must be rejected cleanly.
+	mirroredOpts := baseOpts()
+	mirroredOpts.Scale3D = math3d.Vec3{X: -1, Y: 1, Z: 1}
+	if _, err := render3d.NewWorldUIPanel(nil, dev, mirroredOpts); !errors.Is(err, render3d.ErrInvalidWorldUIPanel) {
+		t.Fatalf("negative Scale3D err = %v, want ErrInvalidWorldUIPanel", err)
+	}
+	mirroredMat := math3d.TRS(math3d.Vec3{}, math3d.QuatIdentity(), math3d.Vec3{X: -1, Y: 1, Z: 1})
+	mirroredMatOpts := baseOpts()
+	mirroredMatOpts.Transform = mirroredMat
+	if _, err := render3d.NewWorldUIPanel(nil, dev, mirroredMatOpts); !errors.Is(err, render3d.ErrInvalidWorldUIPanel) {
+		t.Fatalf("negative-det Transform err = %v, want ErrInvalidWorldUIPanel", err)
+	}
+}
+
+// TestWorldUIPanelMultiCameraAndMultiDrawSameEncoder verifies:
+// (a) drawing the same panel with two CameraBuffers in one encoder caches pipelines without destroying pass 1's pipeline;
+// (b) mutating SetPose and SetTint between two draws of the same panel in one encoder uses distinct dynamic uniform ring slots.
+func TestWorldUIPanelMultiCameraAndMultiDrawSameEncoder(t *testing.T) {
+	const (
+		viewW = 96
+		viewH = 64
+	)
+	sr := gpu.NewSoftwareRenderer(viewW, viewH, gpu.FormatDepth32Float)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	camA := &scene3d.Camera{
+		Pos:        math3d.Vec3{X: 0, Y: 0, Z: 3.5},
+		Rot:        math3d.QuatIdentity(),
+		Projection: scene3d.PerspectiveProjection(math3d.DegToRad(50), float32(viewW)/float32(viewH), 0.1, 50),
+	}
+	camB := &scene3d.Camera{
+		Pos:        math3d.Vec3{X: 0, Y: 0, Z: 3.5},
+		Rot:        math3d.QuatIdentity(),
+		Projection: scene3d.PerspectiveProjection(math3d.DegToRad(50), float32(viewW)/float32(viewH), 0.1, 50),
+	}
+	camBufA, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer A: %v", err)
+	}
+	defer func() { _ = camBufA.Close() }()
+	camBufA.WriteCamera(camA)
+
+	camBufB, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer B: %v", err)
+	}
+	defer func() { _ = camBufB.Close() }()
+	camBufB.WriteCamera(camB)
+
+	panel, err := render3d.NewWorldUIPanel(nil, dev, render3d.WorldUIPanelOptions{
+		Label: "multi-draw",
+		Draw: func(d *core.Drawing, b core.Bounds) {
+			d.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, float32(b.Size.Width), float32(b.Size.Height))
+		},
+		PixelWidth:  64,
+		PixelHeight: 64,
+		WorldWidth:  1.2,
+		WorldHeight: 1.2,
+		ColorFormat: dev.SurfaceFormat(),
+		DepthFormat: gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("NewWorldUIPanel: %v", err)
+	}
+	defer func() { _ = panel.Close() }()
+	if err := panel.Sync(); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+
+	panel.BeginFrame()
+	enc := dev.BeginEncoder()
+
+	// Pass 1: draw red panel on the left using camBufA.
+	if err := panel.SetPose(math3d.Vec3{X: -1.1, Y: 0, Z: 0}, math3d.QuatIdentity(), math3d.Vec3One()); err != nil {
+		t.Fatalf("SetPose left: %v", err)
+	}
+	if err := panel.SetTint([4]float32{1, 0, 0, 1}); err != nil {
+		t.Fatalf("SetTint red: %v", err)
+	}
+	pass1 := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x000000),
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreStore,
+			ClearDepth:   1.0,
+		},
+	})
+	if err := panel.Draw(pass1, camBufA); err != nil {
+		t.Fatalf("Draw pass 1 (camBufA): %v", err)
+	}
+	pass1.End()
+
+	// Pass 2 in the SAME encoder: draw green panel on the right using camBufB!
+	if err := panel.SetPose(math3d.Vec3{X: 1.1, Y: 0, Z: 0}, math3d.QuatIdentity(), math3d.Vec3One()); err != nil {
+		t.Fatalf("SetPose right: %v", err)
+	}
+	if err := panel.SetTint([4]float32{0, 1, 0, 1}); err != nil {
+		t.Fatalf("SetTint green: %v", err)
+	}
+	pass2 := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:  gpu.LoadLoad,
+			StoreOp: gpu.StoreStore,
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:  gpu.LoadLoad,
+			DepthStoreOp: gpu.StoreDiscard,
+		},
+	})
+	if err := panel.Draw(pass2, camBufB); err != nil {
+		t.Fatalf("Draw pass 2 (camBufB): %v", err)
+	}
+	pass2.End()
+
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+
+	img := sr.Image()
+	leftPt, _, _ := camA.WorldToScreen(math3d.Vec3{X: -1.1, Y: 0, Z: 0}, viewW, viewH)
+	rightPt, _, _ := camB.WorldToScreen(math3d.Vec3{X: 1.1, Y: 0, Z: 0}, viewW, viewH)
+	cLeft := img.RGBAAt(int(math.Round(float64(leftPt.X))), int(math.Round(float64(leftPt.Y))))
+	cRight := img.RGBAAt(int(math.Round(float64(rightPt.X))), int(math.Round(float64(rightPt.Y))))
+	if cLeft.R < 200 || cLeft.G > 30 || cLeft.B > 30 {
+		t.Fatalf("expected left draw to remain red, got %+v", cLeft)
+	}
+	if cRight.G < 200 || cRight.R > 30 || cRight.B > 30 {
+		t.Fatalf("expected right draw to be green, got %+v", cRight)
+	}
+}
+
+// TestWorldUIPanelScopeRunInsideEffect verifies Resize, SetWorldSize, and EnsurePipeline
+// called inside a transient reactive Effect attach resources to the panel's owning baseScope,
+// surviving Effect re-runs without being disposed.
+func TestWorldUIPanelScopeRunInsideEffect(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	owner := testWorldUIScope(t).Child()
+	camBuf, err := render3d.NewCameraBuffer(owner, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+
+	panel, err := render3d.NewWorldUIPanel(owner, dev, render3d.WorldUIPanelOptions{
+		Label: "effect-panel",
+		Draw: func(d *core.Drawing, b core.Bounds) {
+			d.SetFillColor(core.RGB(0x4080ff)).FillRect(0, 0, float32(b.Size.Width), float32(b.Size.Height))
+		},
+		PixelWidth:  64,
+		PixelHeight: 64,
+		WorldWidth:  1,
+		WorldHeight: 1,
+		DepthFormat: gpu.FormatDepth32Float,
+	})
+	if err != nil {
+		t.Fatalf("NewWorldUIPanel: %v", err)
+	}
+
+	sig := core.NewSignal(owner, 1)
+	stop := owner.Effect(func() {
+		v := sig.Get()
+		if v == 1 {
+			if err := panel.Resize(96, 64, 1); err != nil {
+				t.Errorf("Resize inside Effect: %v", err)
+			}
+			if err := panel.SetWorldSize(2, 1); err != nil {
+				t.Errorf("SetWorldSize inside Effect: %v", err)
+			}
+			if _, err := panel.EnsurePipeline(camBuf.Layout()); err != nil {
+				t.Errorf("EnsurePipeline inside Effect: %v", err)
+			}
+		}
+	})
+	// Re-running the Effect disposes the previous Effect child scope; panel resources MUST stay valid!
+	sig.Set(2)
+	stop()
+
+	if !panel.Valid() {
+		t.Fatal("panel became invalid after Effect re-run disposed transient Effect scope")
+	}
+	if err := panel.Sync(); err != nil {
+		t.Fatalf("Sync after Effect re-run: %v", err)
+	}
+	if err := panel.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	owner.Dispose()
+}
+
+// TestWorldUIPanelClipRestoreDoesNotLeakOuterState verifies that an outer container's
+// transform and alpha are properly restored after a child ScrollList's DrawClip+DrawRestore
+// so subsequent sibling widgets render at their true coordinates and opacity.
+func TestWorldUIPanelClipRestoreDoesNotLeakOuterState(t *testing.T) {
+	scrollList := &gameui.ScrollList{
+		ItemCount:  5,
+		ItemHeight: 20,
+		Height:     40,
+		Width:      80,
+		NewItem:    func() gameui.Widget { return &gameui.Label{Height: 20} },
+		BindItem: func(w gameui.Widget, idx int) {
+			if l, ok := w.(*gameui.Label); ok {
+				l.Text = fmt.Sprintf("Item %d", idx)
+			}
+		},
+	}
+	// Translated & semi-transparent inner panel containing a clipped ScrollList.
+	innerPanel := &gameui.Panel{
+		Background: core.RGB(0x202020),
+		Height:     50,
+		Transform:  gameui.Transform{X: 30, Y: 10, Alpha: gameui.Float32(0.4)},
+		Child:      scrollList,
+	}
+	// Sibling widget AFTER innerPanel: must render opaque bright yellow at its true unshifted bounds!
+	sibling := &gameui.Panel{
+		Background: core.RGB(0xffe000),
+		Height:     40,
+	}
+	root := gameui.NewRoot(&gameui.VBox{
+		Spacing:  10,
+		Children: []gameui.Widget{innerPanel, sibling},
+	})
+
+	// Render panel full-screen onto software renderer to inspect the exact sibling pixel!
+	srFull := gpu.NewSoftwareRenderer(120, 120, gpu.FormatUndefined)
+	t.Cleanup(srFull.Close)
+	devFull := srFull.Device()
+	panel2, err := render3d.NewWorldUIPanel(nil, devFull, render3d.WorldUIPanelOptions{
+		Label:       "clip-restore-render",
+		Root:        root,
+		PixelWidth:  120,
+		PixelHeight: 120,
+		WorldWidth:  2,
+		WorldHeight: 2,
+		ColorFormat: devFull.SurfaceFormat(),
+	})
+	if err != nil {
+		t.Fatalf("NewWorldUIPanel full: %v", err)
+	}
+	defer func() { _ = panel2.Close() }()
+	if err := panel2.Sync(); err != nil {
+		t.Fatalf("Sync full: %v", err)
+	}
+	cam := &scene3d.Camera{
+		Pos:        math3d.Vec3{Z: 1},
+		Rot:        math3d.QuatIdentity(),
+		Projection: scene3d.OrthographicProjection(2, 1, 0.1, 10),
+	}
+	camBuf, err := render3d.NewCameraBuffer(nil, devFull)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer func() { _ = camBuf.Close() }()
+	camBuf.WriteCamera(cam)
+
+	enc := devFull.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x000000),
+		}},
+	})
+	if err := panel2.Draw(pass, camBuf); err != nil {
+		t.Fatalf("Draw: %v", err)
+	}
+	pass.End()
+	devFull.Submit(enc.Finish())
+	srFull.WaitIdle()
+
+	sb := sibling.Bounds()
+	// Sample near the left edge of sibling (x = Origin.X + 8): if innerPanel's OffsetX=+30 leaked, this would be black!
+	// If innerPanel's Alpha=0.4 leaked, R and G would be ~100 instead of ~255/224!
+	sx := int(sb.Origin.X) + 8
+	sy := int(sb.Origin.Y + sb.Size.Height/2)
+	px := srFull.Image().RGBAAt(sx, sy)
+	if px.R < 230 || px.G < 200 || px.B > 30 {
+		t.Fatalf("sibling pixel at (%d,%d) corrupted by leaked outer transform/alpha: got %+v, want opaque yellow (255,224,0)", sx, sy, px)
+	}
+}
+
+// TestWorldUIPanelCPUMipmapsPopulated verifies Mipmaps: true, GPUMipmaps: false
+// populates mip levels >= 1 instead of leaving them transparent black.
+func TestWorldUIPanelCPUMipmapsPopulated(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	panel, err := render3d.NewWorldUIPanel(nil, dev, render3d.WorldUIPanelOptions{
+		Label: "cpu-mips",
+		Draw: func(d *core.Drawing, b core.Bounds) {
+			d.SetFillColor(core.RGB(0x20e060)).FillRect(0, 0, float32(b.Size.Width), float32(b.Size.Height))
+		},
+		PixelWidth:  64,
+		PixelHeight: 64,
+		WorldWidth:  2,
+		WorldHeight: 2,
+		Mipmaps:     true,
+		GPUMipmaps:  false,
+	})
+	if err != nil {
+		t.Fatalf("NewWorldUIPanel: %v", err)
+	}
+	defer func() { _ = panel.Close() }()
+	if panel.Texture().MipLevels() <= 1 {
+		t.Fatalf("expected MipLevels > 1, got %d", panel.Texture().MipLevels())
+	}
+
+	enc := dev.BeginEncoder()
+	if err := panel.SyncPass(enc); err != nil {
+		t.Fatalf("SyncPass: %v", err)
+	}
+
+	// Sample mip level 2 explicitly via textureSampleLevel using panel.GPUMesh() in clip space.
+	const wgsl = `
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+}
+struct VertexOut {
+	@builtin(position) pos: vec4<f32>,
+	@location(0) uv: vec2<f32>,
+}
+@vertex fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	out.pos = vec4<f32>(in.pos, 1.0);
+	out.uv = in.uv;
+	return out;
+}
+@fragment fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	return textureSampleLevel(tex, samp, in.uv, 2.0);
+}
+`
+	mod, err := gpu.CompileWGSL(wgsl)
+	if err != nil {
+		t.Fatalf("CompileWGSL: %v", err)
+	}
+	bgl, err := render3d.TextureBindingLayout(nil, dev)
+	if err != nil {
+		t.Fatalf("TextureBindingLayout: %v", err)
+	}
+	defer func() { _ = bgl.Close() }()
+	bg, err := render3d.BindTexture(nil, dev, bgl, panel.Texture(), panel.Sampler())
+	if err != nil {
+		t.Fatalf("BindTexture: %v", err)
+	}
+	defer func() { _ = bg.Close() }()
+	pipe, err := dev.CreatePipeline(nil, gpu.PipelineDesc{
+		Label:         "mip-probe",
+		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+		Layouts:       []*gpu.BindGroupLayout{bgl},
+		VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout()},
+		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullNone},
+		Targets:       []gpu.ColorTargetState{{Format: dev.SurfaceFormat()}},
+	})
+	if err != nil {
+		t.Fatalf("CreatePipeline: %v", err)
+	}
+	defer func() { _ = pipe.Close() }()
+
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x000000),
+		}},
+	})
+	pass.SetPipeline(pipe)
+	pass.SetBindGroup(0, bg)
+	panel.GPUMesh().Draw(pass)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+	px := sr.Image().RGBAAt(8, 8)
+	if px.G < 100 || px.A < 240 {
+		t.Fatalf("expected non-black green pixel sampled from CPU mip level 2, got %+v", px)
+	}
+}
+
+// TestWorldUIPanelInputEdgeCasesAndCurvedDrag verifies:
+// - multi-touch second finger TouchStart does not overwrite activeTouchID or deadlock finger 1;
+// - pressing on a PointerIgnore area does not capture the pointer;
+// - releasing a secondary mouse button outside panel bounds during a primary drag does not kill the drag;
+// - tiny curvature (1e-12) avoids catastrophic cancellation;
+// - curved cylinder slider drag past the panel edge & silhouette tracks smoothly and releases cleanly;
+// - LocalMesh() returns defensive clones and PickWorldUIPanel stops cleanly at T == 0.
+func TestWorldUIPanelInputEdgeCasesAndCurvedDrag(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	var clicks int
+	btn := &gameui.Button{Text: "Tap", Height: 40, Width: 100, OnClick: func() { clicks++ }}
+	slider := &gameui.Slider{Label: "Curve", Min: 0, Max: 100, Value: 10, Height: 40}
+	root := gameui.NewRoot(&gameui.VBox{
+		Spacing:  20,
+		Children: []gameui.Widget{btn, slider},
+	})
+
+	// 1. Tiny non-zero curvature (1e-12) must hit cleanly without cancellation.
+	tinyCurve, err := render3d.NewWorldUIPanel(nil, dev, render3d.WorldUIPanelOptions{
+		Label:       "tiny-curve",
+		Root:        root,
+		PixelWidth:  200,
+		PixelHeight: 200,
+		WorldWidth:  2,
+		WorldHeight: 2,
+		Curvature:   1e-12,
+	})
+	if err != nil {
+		t.Fatalf("NewWorldUIPanel tiny curve: %v", err)
+	}
+	defer func() { _ = tinyCurve.Close() }()
+
+	centerRay := math3d.Ray{Origin: math3d.Vec3{Z: 2}, Dir: math3d.Vec3{Z: -1}}
+	hit, ok := tinyCurve.HitTest(centerRay)
+	if !ok || math.Abs(float64(hit.UV.X-0.5)) > 1e-4 || math.Abs(float64(hit.UV.Y-0.5)) > 1e-4 {
+		t.Fatalf("tiny curvature center hit failed: ok=%v hit=%+v", ok, hit)
+	}
+
+	// PickWorldUIPanel with ray starting directly on the panel plane (T == 0) must return that panel.
+	zeroTRay := math3d.Ray{Origin: math3d.Vec3{Z: 0}, Dir: math3d.Vec3{Z: -1}}
+	farPanel, err := render3d.NewWorldUIPanel(nil, dev, render3d.WorldUIPanelOptions{
+		Label: "far",
+		Draw: func(d *core.Drawing, b core.Bounds) {
+			d.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, float32(b.Size.Width), float32(b.Size.Height))
+		},
+		PixelWidth:  32,
+		PixelHeight: 32,
+		WorldWidth:  2,
+		WorldHeight: 2,
+		Pos:         math3d.Vec3{Z: -5},
+	})
+	if err != nil {
+		t.Fatalf("NewWorldUIPanel far: %v", err)
+	}
+	defer func() { _ = farPanel.Close() }()
+	picked, ok := render3d.PickWorldUIPanel(zeroTRay, 0, tinyCurve, farPanel)
+	if !ok || picked.Panel != tinyCurve || picked.T != 0 {
+		t.Fatalf("PickWorldUIPanel at T=0 got ok=%v panel=%v T=%v, want tinyCurve at T=0", ok, picked.Panel, picked.T)
+	}
+
+	// LocalMesh() must return cloned slices so caller mutation does not corrupt WorldBounds().
+	boundsBefore := tinyCurve.WorldBounds()
+	meshCopy := tinyCurve.LocalMesh()
+	meshCopy.Positions[0] = math3d.Vec3{X: 9999, Y: 9999, Z: 9999}
+	if tinyCurve.WorldBounds() != boundsBefore {
+		t.Fatal("mutating LocalMesh() corrupted panel WorldBounds()")
+	}
+
+	// 2. Pressing empty PointerIgnore bottom region of VBox must NOT capture the pointer.
+	emptyRay := math3d.Ray{Origin: math3d.Vec3{X: 0, Y: -0.9, Z: 2}, Dir: math3d.Vec3{Z: -1}}
+	if _, handled := tinyCurve.OnRayDown(emptyRay, core.MouseButtonLeft, 0); handled {
+		t.Fatal("expected click on empty VBox area to be unhandled")
+	}
+	if tinyCurve.PointerCaptured() {
+		t.Fatal("unhandled OnRayDown must NOT capture pointer")
+	}
+
+	// 3. Multi-touch: finger 2 TouchStart during finger 1 touch must be ignored, letting finger 1 complete click.
+	b := btn.Bounds()
+	btnU := (float32(b.Origin.X) + float32(b.Size.Width)*0.5) / 200.0
+	btnV := (float32(b.Origin.Y) + float32(b.Size.Height)*0.5) / 200.0
+	btnRay := math3d.Ray{
+		Origin: math3d.Vec3{X: (btnU - 0.5) * 2, Y: (0.5 - btnV) * 2, Z: 2},
+		Dir:    math3d.Vec3{Z: -1},
+	}
+	if _, ok := tinyCurve.OnRayTouch(btnRay, core.TouchStart, 1, 0); !ok {
+		t.Fatal("finger 1 TouchStart failed")
+	}
+	if _, ok := tinyCurve.OnRayTouch(btnRay, core.TouchStart, 2, 0); ok {
+		t.Fatal("finger 2 TouchStart must be ignored while finger 1 holds capture")
+	}
+	if _, ok := tinyCurve.OnRayTouch(btnRay, core.TouchEnd, 1, 0); !ok {
+		t.Fatal("finger 1 TouchEnd failed after ignored finger 2")
+	}
+	if clicks != 1 {
+		t.Fatalf("expected clicks == 1 after finger 1 completed, got %d", clicks)
+	}
+
+	// 4. Curved panel out-of-bounds slider drag + secondary button release outside panel during drag.
+	curved, err := render3d.NewWorldUIPanel(nil, dev, render3d.WorldUIPanelOptions{
+		Label:          "curved-drag",
+		Root:           root,
+		PixelWidth:     200,
+		PixelHeight:    200,
+		WorldWidth:     float32(math.Pi), // 180 deg arc on radius 1
+		WorldHeight:    2,
+		CylinderRadius: 1.0,
+		Segments:       24,
+	})
+	if err != nil {
+		t.Fatalf("NewWorldUIPanel curved: %v", err)
+	}
+	defer func() { _ = curved.Close() }()
+	if err := curved.Sync(); err != nil {
+		t.Fatalf("curved Sync: %v", err)
+	}
+
+	sb := slider.Bounds()
+	sv := (float32(sb.Origin.Y) + float32(sb.Size.Height)*0.5) / 200.0
+	sliderY := (0.5 - sv) * 2
+	// Ray from cylinder center (0, sliderY, 1) straight at center of slider (theta = 0).
+	sliderCenterRay := math3d.Ray{Origin: math3d.Vec3{X: 0, Y: sliderY, Z: 1}, Dir: math3d.Vec3{Z: -1}}
+	if _, ok := curved.OnRayDown(sliderCenterRay, core.MouseButtonLeft, 0); !ok {
+		t.Fatal("curved OnRayDown on slider failed")
+	}
+	// Releasing right mouse button outside the panel while dragging left button must NOT break drag capture!
+	farOutsideRay := math3d.Ray{Origin: math3d.Vec3{X: 0, Y: sliderY, Z: 1}, Dir: math3d.Vec3{X: 1, Y: 0, Z: 0.5}.Norm()}
+	if _, ok := curved.OnRayUp(farOutsideRay, core.MouseButtonRight, 0); ok {
+		t.Fatal("secondary button release outside panel during primary drag should be ignored")
+	}
+	if !curved.PointerCaptured() {
+		t.Fatal("primary drag capture was cleared by secondary button release")
+	}
+	// Drag past +105 deg (outside the ±90 deg arc!) on the concave cylinder.
+	pastRightEdgeRay := math3d.Ray{
+		Origin: math3d.Vec3{X: 0, Y: sliderY, Z: 1},
+		Dir:    math3d.Vec3{X: float32(math.Sin(1.85)), Y: 0, Z: float32(-math.Cos(1.85))}.Norm(),
+	}
+	if _, ok := curved.OnRayMove(pastRightEdgeRay, 0); !ok {
+		t.Fatal("curved captured OnRayMove past arc edge failed")
+	}
+	if slider.Value < 99 {
+		t.Fatalf("expected curved out-of-bounds drag to push slider to Max(100), got %v", slider.Value)
+	}
+	if _, ok := curved.OnRayUp(pastRightEdgeRay, core.MouseButtonLeft, 0); !ok {
+		t.Fatal("curved OnRayUp failed")
+	}
+	if curved.PointerCaptured() {
+		t.Fatal("expected PointerCaptured() == false after primary release")
+	}
+}
+
+// TestWorldUIPanelSRGBTargetToneMappingMonotoneEmissiveAndOffscreenScale verifies:
+// - sRGB render target runs tone mapping in PBR/Emissive modes without double-encoding;
+// - SDR emissive brightness is monotone across 0.5 -> 1.0 -> 1.01 -> 2.0 (no cliff at 1.01), and SetLighting(Emissive, 0) fades to black;
+// - OffscreenCanvas() with Scale == 2 holds unscaled logical ops (no double-scaling).
+func TestWorldUIPanelSRGBTargetToneMappingMonotoneEmissiveAndOffscreenScale(t *testing.T) {
+	// 1. Monotone SDR emissive brightness + fade to 0 on RGBA8Unorm.
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	cam := &scene3d.Camera{
+		Pos:        math3d.Vec3{Z: 2},
+		Rot:        math3d.QuatIdentity(),
+		Projection: scene3d.OrthographicProjection(2, 1, 0.1, 10),
+	}
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer func() { _ = camBuf.Close() }()
+	camBuf.WriteCamera(cam)
+
+	panel, err := render3d.NewWorldUIPanel(nil, dev, render3d.WorldUIPanelOptions{
+		Label: "emissive-mono",
+		Draw: func(d *core.Drawing, b core.Bounds) {
+			// Mid-bright orange-white color to test both scaling and saturation > 1.
+			d.SetFillColor(core.RGB(0xd08040)).FillRect(0, 0, float32(b.Size.Width), float32(b.Size.Height))
+		},
+		PixelWidth:       32,
+		PixelHeight:      32,
+		Scale:            2.0,
+		WorldWidth:       2,
+		WorldHeight:      2,
+		Lighting:         render3d.WorldUIPanelEmissive,
+		EmissiveStrength: 1.0,
+		ColorFormat:      dev.SurfaceFormat(),
+	})
+	if err != nil {
+		t.Fatalf("NewWorldUIPanel: %v", err)
+	}
+	defer func() { _ = panel.Close() }()
+	if err := panel.Sync(); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+
+	// Verify OffscreenCanvas() at Scale == 2 stores unscaled logical Drawing ops (no prepended DrawScale).
+	off := panel.OffscreenCanvas()
+	if off == nil || off.Scale != 2.0 || off.Size.Width != 32 || off.Size.Height != 32 {
+		t.Fatalf("unexpected OffscreenCanvas metadata: %+v", off)
+	}
+	if len(off.Drawing.Ops) > 0 && off.Drawing.Ops[0].Kind == core.DrawScale {
+		t.Fatal("OffscreenCanvas().Drawing must store unscaled logical ops (no prepended DrawScale)")
+	}
+
+	sampleAtStrength := func(strength float32) (r, g, b uint8) {
+		panel.BeginFrame()
+		if err := panel.SetLighting(render3d.WorldUIPanelEmissive, strength); err != nil {
+			t.Fatalf("SetLighting(%v): %v", strength, err)
+		}
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: core.RGB(0x000000),
+			}},
+		})
+		if err := panel.Draw(pass, camBuf); err != nil {
+			t.Fatalf("Draw: %v", err)
+		}
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		px := sr.Image().RGBAAt(16, 16)
+		return px.R, px.G, px.B
+	}
+
+	r0, g0, b0 := sampleAtStrength(0)
+	if r0 != 0 || g0 != 0 || b0 != 0 {
+		t.Fatalf("SetLighting(Emissive, 0) expected black, got (%d,%d,%d)", r0, g0, b0)
+	}
+	r05, _, _ := sampleAtStrength(0.5)
+	r10, g10, _ := sampleAtStrength(1.0)
+	r101, g101, _ := sampleAtStrength(1.01)
+	r20, g20, _ := sampleAtStrength(2.0)
+	if !(r05 < r10 && r10 <= r101 && r101 <= r20 && g10 <= g101 && g101 <= g20) {
+		t.Fatalf("emissive SDR curve is not monotone: s=0.5:%d s=1.0:(%d,%d) s=1.01:(%d,%d) s=2.0:(%d,%d)",
+			r05, r10, g10, r101, g101, r20, g20)
+	}
+
+	// 2. sRGB render target (FormatRGBA8UnormSRGB) compiles and runs PBR tone mapping cleanly.
+	srSRGB := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8UnormSRGB, gpu.FormatUndefined, 1)
+	t.Cleanup(srSRGB.Close)
+	devS := srSRGB.Device()
+	camBufS, err := render3d.NewCameraBuffer(nil, devS)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer sRGB: %v", err)
+	}
+	defer func() { _ = camBufS.Close() }()
+	camBufS.WriteCamera(cam)
+
+	pbrSRGB, err := render3d.NewWorldUIPanel(nil, devS, render3d.WorldUIPanelOptions{
+		Label: "pbr-srgb",
+		Draw: func(d *core.Drawing, b core.Bounds) {
+			d.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, float32(b.Size.Width), float32(b.Size.Height))
+		},
+		PixelWidth:       32,
+		PixelHeight:      32,
+		WorldWidth:       2,
+		WorldHeight:      2,
+		Lighting:         render3d.WorldUIPanelPBR,
+		EmissiveStrength: 10.0, // high radiance: tone-mapped on sRGB target -> strictly < 1.0 linear (not hard-clipped to 255 from raw linear without tonemap)
+		ColorFormat:      gpu.FormatRGBA8UnormSRGB,
+	})
+	if err != nil {
+		t.Fatalf("NewWorldUIPanel sRGB: %v", err)
+	}
+	defer func() { _ = pbrSRGB.Close() }()
+	if err := pbrSRGB.Sync(); err != nil {
+		t.Fatalf("Sync sRGB: %v", err)
+	}
+	encS := devS.BeginEncoder()
+	passS := encS.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x000000),
+		}},
+	})
+	if err := pbrSRGB.Draw(passS, camBufS); err != nil {
+		t.Fatalf("Draw sRGB: %v", err)
+	}
+	passS.End()
+	devS.Submit(encS.Finish())
+	srSRGB.WaitIdle()
+	if err := srSRGB.LastError(); err != nil {
+		t.Fatalf("software renderer sRGB: %v", err)
+	}
+	pxS := srSRGB.Image().RGBAAt(16, 16)
+	if pxS.R < 200 || pxS.R == 255 {
+		t.Fatalf("expected tone-mapped bright pixel on sRGB target (200..254), got %+v", pxS)
+	}
 }
