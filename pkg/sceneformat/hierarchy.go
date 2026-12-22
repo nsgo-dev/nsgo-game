@@ -368,13 +368,16 @@ func ObjectLocalTransform3D(o *ObjectDoc) math3d.Transform {
 	}
 }
 
-// walkObjectsWorld3D calls fn for every object in doc's layers, parents before children in document order, with the object's 3D world transform composed from each layer's identity, and stops at the first error fn returns.
+// walkObjectsWorld3D calls fn for every object in doc's layers, parents before children in document order, with the object's 3D world transform composed from each layer's identity (a TopLevel object keeps its local transform, as builtObjectWorldTransform3D does), and stops at the first error fn returns.
 func walkObjectsWorld3D(doc *SceneDoc, fn func(o *ObjectDoc, world math3d.Transform) error) error {
 	var visit func(objs []ObjectDoc, parent math3d.Transform) error
 	visit = func(objs []ObjectDoc, parent math3d.Transform) error {
 		for i := range objs {
 			o := &objs[i]
-			world := parent.Mul(ObjectLocalTransform3D(o))
+			world := ObjectLocalTransform3D(o)
+			if !o.TopLevel {
+				world = parent.Mul(world)
+			}
 			if err := fn(o, world); err != nil {
 				return err
 			}

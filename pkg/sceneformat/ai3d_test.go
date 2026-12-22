@@ -246,3 +246,47 @@ func TestExtractSmartObjects3DKeepsSlotHeight(t *testing.T) {
 		t.Fatalf("FindInRadius sit = %+v, want bench and stool (broken_chair disabled)", claims)
 	}
 }
+
+func TestExtractAI3DKeepsTopLevelChildLocal(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+name: TopLevel3D
+layers:
+  - name: level
+    objects:
+      - id: tower
+        "y": 5
+        posZ: 2
+        children:
+          - id: detached_cover
+            x: 1
+            topLevel: true
+            components:
+              cover_point: {}
+          - id: detached_bench
+            x: -1
+            topLevel: true
+            components:
+              smart_object:
+                version: 1
+                slots:
+                  - id: sit
+                    offset: [0, 0.45]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pts, err := sceneformat.ExtractCoverPoints3D(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pts) != 1 || pts[0].Pos.X != 1 || pts[0].Pos.Y != 0 || pts[0].Elevation != 0 {
+		t.Fatalf("cover points = %+v, want one at XZ (1, 0) elevation 0: a topLevel child ignores its parent's transform", pts)
+	}
+	objs, err := sceneformat.ExtractSmartObjects3D(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objs) != 1 || !near3(objs[0].Pos, math3d.Vec3{X: -1}, 1e-6) {
+		t.Fatalf("smart objects = %+v, want one at (-1, 0, 0): a topLevel child ignores its parent's transform", objs)
+	}
+}
