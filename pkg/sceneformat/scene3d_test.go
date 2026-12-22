@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
@@ -120,7 +121,7 @@ func TestSceneV4RoundTripAndDefaults(t *testing.T) {
 		t.Fatalf("unexpected nil LightDoc defaults")
 	}
 	var nilCam *sceneformat.Camera3DDoc
-	if nilCam.EffectiveProjection() != sceneformat.ProjectionPerspective || nilCam.EffectiveFOV() != 60 || nilCam.EffectiveOrthoHeight() != 10 || nilCam.EffectiveNear() != 0.1 || nilCam.EffectiveFar() != 1000 || nilCam.EffectiveShiftX() != 0 || nilCam.EffectiveShiftY() != 0 {
+	if nilCam.EffectiveProjection() != sceneformat.ProjectionPerspective || nilCam.EffectiveFOV() != 60 || nilCam.EffectiveOrthoHeight() != 10 || nilCam.EffectiveNear() != 0.1 || nilCam.EffectiveFar() != 1000 || nilCam.EffectiveShiftX() != 0 || nilCam.EffectiveShiftY() != 0 || nilCam.EffectiveZoom() != 1 || nilCam.EffectiveLayerMask() != scene3d.LayerAll || nilCam.HasAsymmetricOrtho() {
 		t.Fatalf("unexpected nil Camera3DDoc defaults")
 	}
 	origCam := doc.Layers[0].Objects[3].Camera
@@ -129,6 +130,91 @@ func TestSceneV4RoundTripAndDefaults(t *testing.T) {
 	*clonedCam.ShiftY = -0.5
 	if origCam.EffectiveShiftX() != -0.15 || origCam.EffectiveShiftY() != 0.25 {
 		t.Fatalf("Clone aliased ShiftX/ShiftY pointers: got (%v, %v)", origCam.EffectiveShiftX(), origCam.EffectiveShiftY())
+	}
+}
+
+func TestCamera3DDocLayerMaskZoomAndAsymmetricOrtho(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{
+					ID: "perspCam",
+					Camera: &sceneformat.Camera3DDoc{
+						Projection: sceneformat.ProjectionPerspective,
+						FOV:        sceneformat.Float32(50),
+						Zoom:       sceneformat.Float32(2.5),
+						LayerMask:  0b1011,
+						Current:    true,
+					},
+				},
+				{
+					ID: "orthoAsymCam",
+					Camera: &sceneformat.Camera3DDoc{
+						Projection:  sceneformat.ProjectionOrthographic,
+						OrthoLeft:   sceneformat.Float32(-4),
+						OrthoRight:  sceneformat.Float32(8),
+						OrthoBottom: sceneformat.Float32(-2),
+						OrthoTop:    sceneformat.Float32(6),
+						Zoom:        sceneformat.Float32(1.5),
+						LayerMask:   1 << 2,
+					},
+				},
+			},
+		}},
+	}
+	encoded, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	parsed, err := sceneformat.Parse(encoded)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	reencoded, err := sceneformat.Encode(parsed)
+	if err != nil {
+		t.Fatalf("re-Encode: %v", err)
+	}
+	if !bytes.Equal(encoded, reencoded) {
+		t.Fatalf("round-trip changed bytes:\n%s\nvs\n%s", encoded, reencoded)
+	}
+	pCam := parsed.Layers[0].Objects[0].Camera
+	if pCam.EffectiveZoom() != 2.5 || pCam.EffectiveLayerMask() != 0b1011 {
+		t.Fatalf("perspCam parsed zoom=%v mask=%#x", pCam.EffectiveZoom(), pCam.EffectiveLayerMask())
+	}
+	oCam := parsed.Layers[0].Objects[1].Camera
+	if !oCam.HasAsymmetricOrtho() || *oCam.OrthoLeft != -4 || *oCam.OrthoRight != 8 || *oCam.OrthoBottom != -2 || *oCam.OrthoTop != 6 || oCam.EffectiveZoom() != 1.5 || oCam.EffectiveLayerMask() != 1<<2 {
+		t.Fatalf("orthoAsymCam parsed = %+v", oCam)
+	}
+	cloned := oCam.Clone()
+	*cloned.Zoom = 9
+	*cloned.OrthoLeft = -99
+	if *oCam.Zoom != 1.5 || *oCam.OrthoLeft != -4 {
+		t.Fatal("Clone aliased Zoom or OrthoLeft pointer")
+	}
+
+	// Validation errors for Zoom and asymmetric ortho bounds.
+	badCases := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"zoom_zero", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: c\n        camera:\n          zoom: 0\n", "camera zoom"},
+		{"zoom_negative", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: c\n        camera:\n          zoom: -2\n", "camera zoom"},
+		{"zoom_nan", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: c\n        camera:\n          zoom: .nan\n", "camera zoom"},
+		{"persp_ortho_left", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: c\n        camera:\n          orthoLeft: -1\n", "perspective camera cannot set orthoLeft"},
+		{"ortho_partial_bounds", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: c\n        camera:\n          projection: orthographic\n          orthoLeft: -1\n          orthoRight: 1\n", "asymmetric orthographic bounds require"},
+		{"ortho_height_and_asym", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: c\n        camera:\n          projection: orthographic\n          orthoHeight: 10\n          orthoLeft: -1\n          orthoRight: 1\n          orthoBottom: -1\n          orthoTop: 1\n", "cannot set both orthoHeight and asymmetric orthographic bounds"},
+		{"ortho_left_ge_right", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: c\n        camera:\n          projection: orthographic\n          orthoLeft: 2\n          orthoRight: 2\n          orthoBottom: -1\n          orthoTop: 1\n", "orthoRight"},
+		{"ortho_bottom_ge_top", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: c\n        camera:\n          projection: orthographic\n          orthoLeft: -2\n          orthoRight: 2\n          orthoBottom: 3\n          orthoTop: 1\n", "orthoTop"},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := sceneformat.Parse([]byte(tc.yaml)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Parse(%s) = %v, want substring %q", tc.name, err, tc.want)
+			}
+		})
 	}
 }
 

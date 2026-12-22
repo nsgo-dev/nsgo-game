@@ -2289,10 +2289,16 @@ func (m *sceneMerger) mergeCamera3D(st *sideTracker, ctx conflictCtx, prefix str
 		SensorHeight: mergePtr(m, st, ctx, prefix+".sensorHeight", b.SensorHeight, ours.SensorHeight, theirs.SensorHeight),
 		SensorFit:    mergeScalar(m, st, ctx, prefix+".sensorFit", b.SensorFit, ours.SensorFit, theirs.SensorFit),
 		OrthoHeight:  mergePtr(m, st, ctx, prefix+".orthoHeight", b.OrthoHeight, ours.OrthoHeight, theirs.OrthoHeight),
+		OrthoLeft:    mergePtr(m, st, ctx, prefix+".orthoLeft", b.OrthoLeft, ours.OrthoLeft, theirs.OrthoLeft),
+		OrthoRight:   mergePtr(m, st, ctx, prefix+".orthoRight", b.OrthoRight, ours.OrthoRight, theirs.OrthoRight),
+		OrthoBottom:  mergePtr(m, st, ctx, prefix+".orthoBottom", b.OrthoBottom, ours.OrthoBottom, theirs.OrthoBottom),
+		OrthoTop:     mergePtr(m, st, ctx, prefix+".orthoTop", b.OrthoTop, ours.OrthoTop, theirs.OrthoTop),
 		Near:         mergePtr(m, st, ctx, prefix+".near", b.Near, ours.Near, theirs.Near),
 		Far:          mergePtr(m, st, ctx, prefix+".far", b.Far, ours.Far, theirs.Far),
+		Zoom:         mergePtr(m, st, ctx, prefix+".zoom", b.Zoom, ours.Zoom, theirs.Zoom),
 		ShiftX:       mergePtr(m, st, ctx, prefix+".shiftX", b.ShiftX, ours.ShiftX, theirs.ShiftX),
 		ShiftY:       mergePtr(m, st, ctx, prefix+".shiftY", b.ShiftY, ours.ShiftY, theirs.ShiftY),
+		LayerMask:    mergeScalar(m, st, ctx, prefix+".layerMask", b.LayerMask, ours.LayerMask, theirs.LayerMask),
 		Current:      mergeScalar(m, st, ctx, prefix+".current", b.Current, ours.Current, theirs.Current),
 		DOF:          mergePtr(m, st, ctx, prefix+".dof", b.DOF, ours.DOF, theirs.DOF),
 	}
@@ -4089,10 +4095,16 @@ func camera3DEqual(a, b *Camera3DDoc) bool {
 		ptrEqual(a.SensorHeight, b.SensorHeight) &&
 		a.SensorFit == b.SensorFit &&
 		ptrEqual(a.OrthoHeight, b.OrthoHeight) &&
+		ptrEqual(a.OrthoLeft, b.OrthoLeft) &&
+		ptrEqual(a.OrthoRight, b.OrthoRight) &&
+		ptrEqual(a.OrthoBottom, b.OrthoBottom) &&
+		ptrEqual(a.OrthoTop, b.OrthoTop) &&
 		ptrEqual(a.Near, b.Near) &&
 		ptrEqual(a.Far, b.Far) &&
+		ptrEqual(a.Zoom, b.Zoom) &&
 		ptrEqual(a.ShiftX, b.ShiftX) &&
 		ptrEqual(a.ShiftY, b.ShiftY) &&
+		a.LayerMask == b.LayerMask &&
 		a.Current == b.Current &&
 		ptrEqual(a.DOF, b.DOF)
 }

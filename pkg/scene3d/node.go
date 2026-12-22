@@ -2,6 +2,8 @@ package scene3d
 
 import (
 	"errors"
+	"maps"
+	"math"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -46,12 +48,24 @@ type Node struct {
 	UserData    any
 	Attachments map[string]any
 	Collider    Collider
+	// SkipFrustumCull, when true, keeps this node in Scene frustum queries and
+	// render3d queues even when its world bounds are empty or lie outside the
+	// camera frustum (for sky domes, vertex-displaced meshes, or procedural
+	// geometry). Visibility, Enabled, and layer masks still apply. Prefer
+	// [Node.SetSkipFrustumCull] or call [Scene.UpdateTransforms] after mutating
+	// this field on a node already attached to a Scene.
+	SkipFrustumCull bool
+	// OnBeforeRender is an optional callback invoked by renderers (such as
+	// scenemodel.Renderer) before rendering a visible node for cam, allowing
+	// camera-dependent updates such as billboards, mirrors, or portals.
+	OnBeforeRender func(cam *Camera)
 
-	parent   *Node
-	children []*Node
-	sockets  map[string]*Node
-	scene    *Scene
-	id       uint64
+	parent       *Node
+	children     []*Node
+	sockets      map[string]*Node
+	scene        *Scene
+	id           uint64
+	skipCullSlot int
 
 	initialized       bool
 	dirty             bool
@@ -183,6 +197,7 @@ func (n *Node) attachToScene(s *Scene) {
 		s.nextNodeID++
 		n.id = s.nextNodeID
 	}
+	s.syncSkipCull(n)
 	s.queueBVH(n)
 	for _, c := range n.children {
 		c.attachToScene(s)
@@ -194,6 +209,7 @@ func (n *Node) detachFromScene() {
 	if s == nil {
 		return
 	}
+	s.removeSkipCull(n)
 	if n.hasBVH {
 		if s.bvh != nil {
 			s.bvh.Remove(n.bvhHandle)
@@ -326,6 +342,257 @@ func (n *Node) walk(fn func(*Node) bool) bool {
 	return true
 }
 
+// WalkVisible traverses n and its descendants in pre-order depth-first order,
+// skipping any node (and its entire subtree) where Visible or Enabled is false.
+// If fn returns false, traversal stops immediately.
+func (n *Node) WalkVisible(fn func(*Node) bool) {
+	if n == nil || fn == nil {
+		return
+	}
+	n.walkVisible(fn)
+}
+
+func (n *Node) walkVisible(fn func(*Node) bool) bool {
+	if !n.Visible || !n.Enabled {
+		return true
+	}
+	if !fn(n) {
+		return false
+	}
+	for _, c := range n.children {
+		if !c.walkVisible(fn) {
+			return false
+		}
+	}
+	return true
+}
+
+// Clone returns a detached copy of n with fresh dirty flags and no parent,
+// Scene, or BVH membership. Tags and Attachments maps are cloned independently;
+// UserData, Collider, and OnBeforeRender are copied by value. When recursive is
+// true, all descendants and defined socket bindings are cloned recursively into
+// an independent subtree. Returns nil when n is nil.
+func (n *Node) Clone(recursive bool) *Node {
+	if n == nil {
+		return nil
+	}
+	clone := &Node{
+		Name:            n.Name,
+		Local:           n.Local,
+		Visible:         n.Visible,
+		Enabled:         n.Enabled,
+		Layer:           n.Layer,
+		LocalBounds:     n.LocalBounds,
+		Tags:            slices.Clone(n.Tags),
+		UserData:        n.UserData,
+		Attachments:     maps.Clone(n.Attachments),
+		Collider:        n.Collider,
+		SkipFrustumCull: n.SkipFrustumCull,
+		OnBeforeRender:  n.OnBeforeRender,
+		dirty:           true,
+		boundsDirty:     true,
+	}
+	if !recursive || len(n.children) == 0 {
+		return clone
+	}
+	clone.children = make([]*Node, len(n.children))
+	var childMap map[*Node]*Node
+	if len(n.sockets) > 0 {
+		childMap = make(map[*Node]*Node, len(n.children))
+	}
+	for i, c := range n.children {
+		cc := c.Clone(true)
+		cc.parent = clone
+		clone.children[i] = cc
+		if childMap != nil {
+			childMap[c] = cc
+		}
+	}
+	if len(n.sockets) > 0 {
+		clone.sockets = make(map[string]*Node, len(n.sockets))
+		for name, sock := range n.sockets {
+			if mapped, ok := childMap[sock]; ok {
+				clone.sockets[name] = mapped
+			}
+		}
+	}
+	return clone
+}
+
+func finiteMat4(m math3d.Mat4) bool {
+	for _, v := range m {
+		if !finite32(v) {
+			return false
+		}
+	}
+	return true
+}
+
+func finiteQuat(q math3d.Quat) bool {
+	return finite32(q.X) && finite32(q.Y) && finite32(q.Z) && finite32(q.W)
+}
+
+func normDir64(x, y, z float64) (math3d.Vec3, bool) {
+	lenSq := x*x + y*y + z*z
+	if math.IsNaN(lenSq) || math.IsInf(lenSq, 0) || lenSq <= 1e-12 {
+		return math3d.Vec3{}, false
+	}
+	inv := 1 / math.Sqrt(lenSq)
+	v := math3d.Vec3{X: float32(x * inv), Y: float32(y * inv), Z: float32(z * inv)}
+	if !v.IsFinite() {
+		return math3d.Vec3{}, false
+	}
+	return v, true
+}
+
+// LookAt rotates n so its local -Z forward axis points from n's current world
+// position toward world-space target, with world-space up guiding the roll
+// orientation (matching [Camera.LookAt]). It works accurately under rotated,
+// translated, non-uniformly scaled, and mirrored parent hierarchies.
+//
+// Degenerate or non-finite inputs (nil receiver, non-finite target/up,
+// target coincident with n's world position, or a singular/non-finite parent
+// world matrix) leave n's rotation unchanged without producing NaN.
+func (n *Node) LookAt(target, up math3d.Vec3) {
+	if n == nil || !target.IsFinite() || !up.IsFinite() {
+		return
+	}
+	wm := n.WorldMatrix()
+	if !finiteMat4(wm) {
+		return
+	}
+	worldPos := wm.TransformPoint(math3d.Vec3Zero())
+	if !worldPos.IsFinite() {
+		return
+	}
+	fwdWorld, ok := normDir64(
+		float64(target.X)-float64(worldPos.X),
+		float64(target.Y)-float64(worldPos.Y),
+		float64(target.Z)-float64(worldPos.Z),
+	)
+	if !ok {
+		return
+	}
+	upWorld, okUp := normDir64(float64(up.X), float64(up.Y), float64(up.Z))
+	if !okUp {
+		upWorld = math3d.Vec3Up()
+	}
+
+	localFwd := fwdWorld
+	localUp := upWorld
+	if n.parent != nil {
+		parentMat := n.parent.WorldMatrix()
+		if !finiteMat4(parentMat) {
+			return
+		}
+		parentInv, invOK := parentMat.Inverse()
+		if !invOK || !finiteMat4(parentInv) {
+			return
+		}
+		lf := parentInv.TransformDir(fwdWorld)
+		localFwd, ok = normDir64(float64(lf.X), float64(lf.Y), float64(lf.Z))
+		if !ok {
+			return
+		}
+		lu := parentInv.TransformDir(upWorld)
+		if u, ok := normDir64(float64(lu.X), float64(lu.Y), float64(lu.Z)); ok {
+			localUp = u
+		} else {
+			localUp = math3d.Vec3Up()
+		}
+	}
+	q := math3d.LookRotation(localFwd, localUp).Norm()
+	if !finiteQuat(q) {
+		return
+	}
+	n.SetRotation(q)
+}
+
+// LocalToWorld transforms a point p from n's local space into world space
+// (applying scale, rotation, and translation). Returns p unchanged when n is
+// nil, or the zero vector if the result is non-finite.
+func (n *Node) LocalToWorld(p math3d.Vec3) math3d.Vec3 {
+	if n == nil {
+		return p
+	}
+	if !p.IsFinite() {
+		return math3d.Vec3Zero()
+	}
+	out := n.WorldMatrix().TransformPoint(p)
+	if !out.IsFinite() {
+		return math3d.Vec3Zero()
+	}
+	return out
+}
+
+// WorldToLocal transforms a world-space point p into n's local space using the
+// inverse of n's world matrix. Returns p unchanged when n is nil, or the zero
+// vector if p is non-finite or n's world matrix is singular or non-finite.
+func (n *Node) WorldToLocal(p math3d.Vec3) math3d.Vec3 {
+	if n == nil {
+		return p
+	}
+	if !p.IsFinite() {
+		return math3d.Vec3Zero()
+	}
+	wm := n.WorldMatrix()
+	if !finiteMat4(wm) {
+		return math3d.Vec3Zero()
+	}
+	inv, ok := wm.Inverse()
+	if !ok || !finiteMat4(inv) {
+		return math3d.Vec3Zero()
+	}
+	out := inv.TransformPoint(p)
+	if !out.IsFinite() {
+		return math3d.Vec3Zero()
+	}
+	return out
+}
+
+// LocalDirToWorld transforms a direction vector d from n's local space into
+// world space (applying rotation and scale, ignoring translation). Returns d
+// unchanged when n is nil, or the zero vector if the result is non-finite.
+func (n *Node) LocalDirToWorld(d math3d.Vec3) math3d.Vec3 {
+	if n == nil {
+		return d
+	}
+	if !d.IsFinite() {
+		return math3d.Vec3Zero()
+	}
+	out := n.WorldMatrix().TransformDir(d)
+	if !out.IsFinite() {
+		return math3d.Vec3Zero()
+	}
+	return out
+}
+
+// WorldDirToLocal transforms a world-space direction vector d into n's local
+// space using the inverse of n's world matrix (ignoring translation). Returns d
+// unchanged when n is nil, or the zero vector if d is non-finite or n's world
+// matrix is singular or non-finite.
+func (n *Node) WorldDirToLocal(d math3d.Vec3) math3d.Vec3 {
+	if n == nil {
+		return d
+	}
+	if !d.IsFinite() {
+		return math3d.Vec3Zero()
+	}
+	wm := n.WorldMatrix()
+	if !finiteMat4(wm) {
+		return math3d.Vec3Zero()
+	}
+	inv, ok := wm.Inverse()
+	if !ok || !finiteMat4(inv) {
+		return math3d.Vec3Zero()
+	}
+	out := inv.TransformDir(d)
+	if !out.IsFinite() {
+		return math3d.Vec3Zero()
+	}
+	return out
+}
+
 // EffectiveVisible reports whether n and every ancestor up to the root have Visible == true.
 func (n *Node) EffectiveVisible() bool {
 	for p := n; p != nil; p = p.parent {
@@ -360,6 +627,18 @@ func (n *Node) SetEnabled(enabled bool) {
 		return
 	}
 	n.Enabled = enabled
+}
+
+// SetSkipFrustumCull sets n.SkipFrustumCull and immediately updates n's
+// registration in its owning Scene (if attached).
+func (n *Node) SetSkipFrustumCull(skip bool) {
+	if n == nil {
+		return
+	}
+	n.SkipFrustumCull = skip
+	if n.scene != nil {
+		n.scene.syncSkipCull(n)
+	}
 }
 
 // SetLocal replaces n.Local and marks n and all descendants dirty.
@@ -422,6 +701,7 @@ func (n *Node) MarkDirty() {
 	n.dirty = true
 	n.boundsDirty = true
 	if n.scene != nil {
+		n.scene.syncSkipCull(n)
 		n.scene.queueBVH(n)
 	}
 	for _, c := range n.children {

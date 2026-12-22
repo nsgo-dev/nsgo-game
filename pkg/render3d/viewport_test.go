@@ -1329,7 +1329,7 @@ func TestLayerFilteringAndOrderCameraViews(t *testing.T) {
 		t.Fatalf("OrderCameraViews allocated %v times", allocs)
 	}
 
-	// CameraView zero LayerMask defaults to scene3d.LayerAll.
+	// CameraView zero LayerMask defaults to Camera.EffectiveLayerMask() (and scene3d.LayerAll when zero).
 	cv := render3d.CameraView{Camera: cam}
 	if cv.EffectiveLayerMask() != scene3d.LayerAll {
 		t.Fatalf("EffectiveLayerMask zero = %#x, want LayerAll", cv.EffectiveLayerMask())
@@ -1337,6 +1337,22 @@ func TestLayerFilteringAndOrderCameraViews(t *testing.T) {
 	cv2 := render3d.NewCameraView(cam)
 	if cv2.LayerMask != scene3d.LayerAll || cv2.Viewport != render3d.FullViewport() || cv2.ClearDepth != 1 {
 		t.Fatalf("NewCameraView defaults = %+v", cv2)
+	}
+	// Camera.LayerMask propagates into CameraView when CameraView.LayerMask is zero or via NewCameraView,
+	// while an explicit CameraView.LayerMask overrides Camera.LayerMask.
+	maskedCam := *cam
+	maskedCam.LayerMask = 1 << 3
+	cvInherit := render3d.CameraView{Camera: &maskedCam}
+	if cvInherit.EffectiveLayerMask() != 1<<3 {
+		t.Fatalf("CameraView zero LayerMask did not inherit Camera.LayerMask: got %#x, want 0x8", cvInherit.EffectiveLayerMask())
+	}
+	cvNew := render3d.NewCameraView(&maskedCam)
+	if cvNew.LayerMask != 1<<3 || cvNew.EffectiveLayerMask() != 1<<3 {
+		t.Fatalf("NewCameraView did not propagate Camera.LayerMask: got %#x", cvNew.LayerMask)
+	}
+	cvOverride := render3d.CameraView{Camera: &maskedCam, LayerMask: 1 << 5}
+	if cvOverride.EffectiveLayerMask() != 1<<5 {
+		t.Fatalf("explicit CameraView.LayerMask did not override Camera.LayerMask: got %#x, want 0x20", cvOverride.EffectiveLayerMask())
 	}
 }
 

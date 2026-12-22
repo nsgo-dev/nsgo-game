@@ -1000,7 +1000,7 @@ type CameraView struct {
 	Target *RenderTexture
 	// Viewport selects the normalized sub-rectangle of Target (or the main surface) to render into. The zero value covers the entire target.
 	Viewport ViewportRect
-	// LayerMask selects which [scene3d.Node.Layer] bits this camera sees. Zero defaults to [scene3d.LayerAll] via [CameraView.EffectiveLayerMask] so struct literals render all layers unless restricted; to render nothing, set Disabled. This differs from [FilterLayeredItems], [FilterNodesByLayer] and [scene3d.Decal.LayerMask], where a zero mask matches nothing, so filter with [ViewportContext.LayerMask], which is already the effective mask.
+	// LayerMask selects which [scene3d.Node.Layer] bits this camera sees. Zero defaults to Camera.EffectiveLayerMask() (which itself defaults zero to [scene3d.LayerAll]) via [CameraView.EffectiveLayerMask] so struct literals inherit the camera's layer mask or render all layers unless restricted; to render nothing, set Disabled. This differs from [FilterLayeredItems], [FilterNodesByLayer] and [scene3d.Decal.LayerMask], where a zero mask matches nothing, so filter with [ViewportContext.LayerMask], which is already the effective mask.
 	LayerMask uint32
 	// Priority orders views ascending within the offscreen phase and within the main-surface phase; ties preserve input slice order.
 	Priority int
@@ -1018,19 +1018,26 @@ type CameraView struct {
 	Disabled bool
 }
 
-// NewCameraView returns a [CameraView] targeting the full main surface with [scene3d.LayerAll] and ClearDepth 1.
+// NewCameraView returns a [CameraView] targeting the full main surface with ClearDepth 1 and LayerMask initialized from cam.EffectiveLayerMask() (or [scene3d.LayerAll] when cam is nil).
 func NewCameraView(cam *scene3d.Camera) CameraView {
+	mask := scene3d.LayerAll
+	if cam != nil {
+		mask = cam.EffectiveLayerMask()
+	}
 	return CameraView{
 		Camera:     cam,
 		Viewport:   FullViewport(),
-		LayerMask:  scene3d.LayerAll,
+		LayerMask:  mask,
 		ClearDepth: 1,
 	}
 }
 
-// EffectiveLayerMask returns v.LayerMask, defaulting zero to [scene3d.LayerAll].
+// EffectiveLayerMask returns v.LayerMask, defaulting zero to v.Camera.EffectiveLayerMask() (or [scene3d.LayerAll] when v.Camera is nil).
 func (v CameraView) EffectiveLayerMask() uint32 {
 	if v.LayerMask == 0 {
+		if v.Camera != nil {
+			return v.Camera.EffectiveLayerMask()
+		}
 		return scene3d.LayerAll
 	}
 	return v.LayerMask

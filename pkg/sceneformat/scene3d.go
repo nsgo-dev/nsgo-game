@@ -339,16 +339,28 @@ type Camera3DDoc struct {
 	SensorHeight *float32 `yaml:"sensorHeight,omitempty" schema:"exclusiveMinimum=0"`
 	// SensorFit selects horizontal, vertical or Blender-compatible automatic sensor fitting; empty defaults to auto.
 	SensorFit scene3d.SensorFit `yaml:"sensorFit,omitempty" schema:"enum=auto|horizontal|vertical"`
-	// OrthoHeight is an orthographic camera's full vertical world height; nil defaults to 10. Must be finite and positive; refused on perspective cameras.
+	// OrthoHeight is an orthographic camera's full vertical world height; nil defaults to 10. Must be finite and positive; mutually exclusive with orthoLeft/orthoRight/orthoBottom/orthoTop and refused on perspective cameras.
 	OrthoHeight *float32 `yaml:"orthoHeight,omitempty" schema:"exclusiveMinimum=0"`
+	// OrthoLeft is the left view-space bound of an asymmetric orthographic camera. All four of orthoLeft, orthoRight, orthoBottom and orthoTop must be set together with orthoLeft < orthoRight and orthoBottom < orthoTop; mutually exclusive with orthoHeight and refused on perspective cameras.
+	OrthoLeft *float32 `yaml:"orthoLeft,omitempty"`
+	// OrthoRight is the right view-space bound of an asymmetric orthographic camera.
+	OrthoRight *float32 `yaml:"orthoRight,omitempty"`
+	// OrthoBottom is the bottom view-space bound of an asymmetric orthographic camera.
+	OrthoBottom *float32 `yaml:"orthoBottom,omitempty"`
+	// OrthoTop is the top view-space bound of an asymmetric orthographic camera.
+	OrthoTop *float32 `yaml:"orthoTop,omitempty"`
 	// Near is the near clip plane distance; nil defaults to 0.1. Must be finite and positive for perspective cameras, and finite for orthographic cameras.
 	Near *float32 `yaml:"near,omitempty"`
 	// Far is the far clip plane distance; nil defaults to 1000. Must be finite and greater than near.
 	Far *float32 `yaml:"far,omitempty"`
+	// Zoom is the camera's optical zoom multiplier; nil defaults to 1. Values above 1 zoom in by dividing the projection frustum's half-extents by Zoom. Must be finite and positive.
+	Zoom *float32 `yaml:"zoom,omitempty" schema:"exclusiveMinimum=0"`
 	// ShiftX shifts the projection window horizontally as a fraction of the larger frame dimension (positive moves the frame right, moving subjects left); nil defaults to 0. Must be finite.
 	ShiftX *float32 `yaml:"shiftX,omitempty"`
 	// ShiftY shifts the projection window vertically as a fraction of the larger frame dimension (positive moves the frame up, moving subjects down); nil defaults to 0. Must be finite.
 	ShiftY *float32 `yaml:"shiftY,omitempty"`
+	// LayerMask is the 32-bit bitmask of 3D render layers this camera sees; 0 sees all layers (scene3d.LayerAll).
+	LayerMask uint32 `yaml:"layerMask,omitempty"`
 	// Current marks this camera as the scene's active 3D camera. At most one camera in a scene may be current; when none is marked, the first 3D camera in document order is used.
 	Current bool `yaml:"current,omitempty"`
 	// DOF optionally configures depth of field for this camera; nil leaves it disabled.
@@ -426,6 +438,27 @@ func (c *Camera3DDoc) EffectiveShiftY() float32 {
 	return *c.ShiftY
 }
 
+// EffectiveZoom returns the camera's optical zoom multiplier, defaulting to 1 when nil.
+func (c *Camera3DDoc) EffectiveZoom() float32 {
+	if c == nil || c.Zoom == nil {
+		return 1
+	}
+	return *c.Zoom
+}
+
+// EffectiveLayerMask returns c.LayerMask, defaulting zero (or nil) to all 32 render layers (scene3d.LayerAll).
+func (c *Camera3DDoc) EffectiveLayerMask() uint32 {
+	if c == nil || c.LayerMask == 0 {
+		return scene3d.LayerAll
+	}
+	return c.LayerMask
+}
+
+// HasAsymmetricOrtho reports whether c specifies all four explicit asymmetric orthographic bounds (OrthoLeft, OrthoRight, OrthoBottom, and OrthoTop).
+func (c *Camera3DDoc) HasAsymmetricOrtho() bool {
+	return c != nil && c.OrthoLeft != nil && c.OrthoRight != nil && c.OrthoBottom != nil && c.OrthoTop != nil
+}
+
 // Clone returns a deep copy of c, or nil when c is nil.
 func (c *Camera3DDoc) Clone() *Camera3DDoc {
 	if c == nil {
@@ -437,8 +470,13 @@ func (c *Camera3DDoc) Clone() *Camera3DDoc {
 	out.SensorWidth = clonePtr(c.SensorWidth)
 	out.SensorHeight = clonePtr(c.SensorHeight)
 	out.OrthoHeight = clonePtr(c.OrthoHeight)
+	out.OrthoLeft = clonePtr(c.OrthoLeft)
+	out.OrthoRight = clonePtr(c.OrthoRight)
+	out.OrthoBottom = clonePtr(c.OrthoBottom)
+	out.OrthoTop = clonePtr(c.OrthoTop)
 	out.Near = clonePtr(c.Near)
 	out.Far = clonePtr(c.Far)
+	out.Zoom = clonePtr(c.Zoom)
 	out.ShiftX = clonePtr(c.ShiftX)
 	out.ShiftY = clonePtr(c.ShiftY)
 	if c.DOF != nil {
@@ -1565,12 +1603,50 @@ func validateCamera3D(version int, p []string, where string, c *Camera3DDoc) err
 		if c.OrthoHeight != nil {
 			return fieldErr(at(cp, "orthoHeight"), "sceneformat: %s perspective camera cannot set orthoHeight", where)
 		}
+		for _, ob := range []struct {
+			name  string
+			value *float32
+		}{{"orthoLeft", c.OrthoLeft}, {"orthoRight", c.OrthoRight}, {"orthoBottom", c.OrthoBottom}, {"orthoTop", c.OrthoTop}} {
+			if ob.value != nil {
+				return fieldErr(at(cp, ob.name), "sceneformat: %s perspective camera cannot set %s", where, ob.name)
+			}
+		}
 		if c.Near != nil && (!isFinite(*c.Near) || *c.Near <= 0) {
 			return fieldErr(at(cp, "near"), "sceneformat: %s perspective camera near %v must be finite and positive", where, *c.Near)
 		}
 	} else {
 		if c.OrthoHeight != nil && (!isFinite(*c.OrthoHeight) || *c.OrthoHeight <= 0) {
 			return fieldErr(at(cp, "orthoHeight"), "sceneformat: %s camera orthoHeight %v must be finite and positive", where, *c.OrthoHeight)
+		}
+		orthoBounds := []struct {
+			name  string
+			value *float32
+		}{{"orthoLeft", c.OrthoLeft}, {"orthoRight", c.OrthoRight}, {"orthoBottom", c.OrthoBottom}, {"orthoTop", c.OrthoTop}}
+		orthoSet := 0
+		firstMissing := ""
+		for _, ob := range orthoBounds {
+			if ob.value != nil {
+				orthoSet++
+				if !isFinite(*ob.value) {
+					return fieldErr(at(cp, ob.name), "sceneformat: %s camera %s must be finite", where, ob.name)
+				}
+			} else if firstMissing == "" {
+				firstMissing = ob.name
+			}
+		}
+		if orthoSet > 0 && orthoSet < 4 {
+			return fieldErr(at(cp, firstMissing), "sceneformat: %s camera asymmetric orthographic bounds require orthoLeft, orthoRight, orthoBottom and orthoTop together", where)
+		}
+		if orthoSet == 4 {
+			if c.OrthoHeight != nil {
+				return fieldErr(at(cp, "orthoHeight"), "sceneformat: %s camera cannot set both orthoHeight and asymmetric orthographic bounds", where)
+			}
+			if *c.OrthoLeft >= *c.OrthoRight {
+				return fieldErr(at(cp, "orthoRight"), "sceneformat: %s camera orthoRight %v must be greater than orthoLeft %v", where, *c.OrthoRight, *c.OrthoLeft)
+			}
+			if *c.OrthoBottom >= *c.OrthoTop {
+				return fieldErr(at(cp, "orthoTop"), "sceneformat: %s camera orthoTop %v must be greater than orthoBottom %v", where, *c.OrthoTop, *c.OrthoBottom)
+			}
 		}
 		if c.FOV != nil {
 			return fieldErr(at(cp, "fov"), "sceneformat: %s orthographic camera cannot set fov", where)
@@ -1596,6 +1672,9 @@ func validateCamera3D(version int, p []string, where string, c *Camera3DDoc) err
 	}
 	if c.EffectiveFar() <= c.EffectiveNear() {
 		return fieldErr(at(cp, "far"), "sceneformat: %s camera far %v must be greater than near %v", where, c.EffectiveFar(), c.EffectiveNear())
+	}
+	if c.Zoom != nil && (!isFinite(*c.Zoom) || *c.Zoom <= 0) {
+		return fieldErr(at(cp, "zoom"), "sceneformat: %s camera zoom %v must be finite and positive", where, *c.Zoom)
 	}
 	if c.ShiftX != nil && !isFinite(*c.ShiftX) {
 		return fieldErr(at(cp, "shiftX"), "sceneformat: %s camera shiftX must be finite", where)

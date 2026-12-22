@@ -1,0 +1,4 @@
+### Added
+
+- `scene3d`: add `Node.Clone`, `Node.LookAt`, `Node.LocalToWorld`/`WorldToLocal`/`LocalDirToWorld`/`WorldDirToLocal`, `Node.WalkVisible`/`Scene.WalkVisible`, `Node.SkipFrustumCull`/`SetSkipFrustumCull`, `Node.OnBeforeRender`, `Camera.LayerMask`/`EffectiveLayerMask`, `Projection.Zoom`/`WithZoom`, asymmetric orthographic bounds (`AsymmetricOrthographicProjection`, `SetAsymmetricOrthoBounds`), and layer-masked `Scene.CullFrustumLayer*`/`QueryAABBLayer*`/`QuerySphereLayer*` (#4289).
+- `render3d`, `sceneformat`, `scenemodel`: propagate `SkipFrustumCull` through `render3d.DrawItem`/`Queue.Build*` and `scenemodel.Renderer`, invoke `Node.OnBeforeRender` with refreshed transforms for surviving draws, and propagate `Camera.LayerMask`, `Zoom`, and asymmetric orthographic bounds from `sceneformat.Camera3DDoc` through `scenemodel.Camera` to `render3d.CameraView` and `scenemodel.Renderer` (#4289).

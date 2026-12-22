@@ -39,7 +39,7 @@ _ = sc.Add(hero)
 _, _ = hp, ok
 ```
 
-支持 `SetParent(parent, keepWorld)`、`Detach`、`FindByName`、`FindByTag`、`Walk`、`WorldTransform()`、`WorldMatrix()`、`WorldBounds()` 与 `HierarchyBounds()`。调用 `sc.UpdateTransforms()` 仅更新脏子树，并把变化的节点加入内部 BVH 的待同步队列；每次查询都会先应用该队列，也可以调用 `sc.SyncBVH()` 立即应用。
+支持 `SetParent(parent, keepWorld)`、`Detach`、`Clone(recursive)`、`LookAt(target, up)`、`LocalToWorld` / `WorldToLocal`（点）与 `LocalDirToWorld` / `WorldDirToLocal`（方向）、`FindByName`、`FindByTag`、`Walk`、`WalkVisible`、`WorldTransform()`、`WorldMatrix()`、`WorldBounds()` 与 `HierarchyBounds()`。`Clone(recursive)` 返回脱离父节点、`Scene` 与 BVH 的独立副本，复制 `Tags`/`Attachments` 并在递归克隆时重映射插槽；`LookAt(target, up)` 将局部 `-Z` 轴精确对准世界空间 `target`，即使父层级带有旋转、非均匀缩放或镜像也保持准确；`WalkVisible` 会跳过隐藏或禁用的整棵子树。设置 `SkipFrustumCull`（对已加入 `Scene` 的节点优先调用 `SetSkipFrustumCull`）可让天空穹顶、顶点位移网格或程序化节点即便包围盒为空或位于视锥体外也通过 `Scene.CullFrustum*` 与 `render3d.Queue.Build*`；设置 `OnBeforeRender` 可让 `scenemodel.Renderer` 在上传绘制数据前执行依赖相机的逐视角更新。调用 `sc.UpdateTransforms()` 仅更新脏子树，并把变化的节点加入内部 BVH 的待同步队列；每次查询都会先应用该队列，也可以调用 `sc.SyncBVH()` 立即应用。
 
 `SetParent(parent, true)` 根据世界矩阵求出新的局部变换，节点的绘制位置完全不变。若该局部变换需要切变（例如父节点带旋转且非均匀缩放、子节点不带旋转），或新父节点的缩放有零分量，则返回 `ErrNotDecomposable`，节点在层级中保持原样。
 
@@ -55,14 +55,15 @@ sc.UpdateTransforms()
 // 视锥体裁剪（用 CullFrustumInto 复用切片可避免分配）：
 visible = sc.CullFrustumInto(cam.Frustum(), visible[:0])
 
-// 球体、盒体与射线查询：
+// 球体、盒体、按图层筛选与射线查询：
 nearby := sc.QuerySphere(math3d.Sphere{Center: heroPos, Radius: 12})
 inBox := sc.QueryAABB(triggerBox)
+layerVis := sc.CullFrustumLayer(cam.Frustum(), cam.EffectiveLayerMask())
 hit, ok := sc.RaycastFirst(ray, scene3d.LayerAll)
-_, _, _, _ = nearby, inBox, hit, ok
+_, _, _, _, _ = nearby, inBox, layerVis, hit, ok
 ```
 
-大批量加载关卡节点后调用 `sc.RebuildBVH()` 可按表面积启发式（SAH）重建平衡树。也可独立创建 `scene3d.NewBVH()`（`Insert`、`Update`、`Remove`、`Rebuild`、`QueryFrustum`、`QueryAABB`、`QuerySphere`、`Raycast`、`RaycastAll`）。
+大批量加载关卡节点后调用 `sc.RebuildBVH()` 可按表面积启发式（SAH）重建平衡树。使用 `CullFrustumLayer` / `CullFrustumLayerInto`、`QueryAABBLayer` / `QueryAABBLayerInto` 与 `QuerySphereLayer` / `QuerySphereLayerInto` 可按 32 位 `Node.Layer` 位掩码筛选空间查询（`0` 不匹配任何图层；可传入 `cam.EffectiveLayerMask()` 或 `scene3d.LayerAll`）。也可独立创建 `scene3d.NewBVH()`（`Insert`、`Update`、`Remove`、`Rebuild`、`QueryFrustum`、`QueryAABB`、`QuerySphere`、`Raycast`、`RaycastAll`）。
 
 ## 相机与控制器
 
@@ -101,7 +102,7 @@ tp.Update(cam, heroPos, heroForward, dt)
 
 `ProjMatrix`、`ViewProj` 和 `Frustum` 同时跟随 `Jitter` 与 `Region`，因此剔除只去掉渲染区域之外的物体，`ScreenRay` 和 `WorldToScreen` 与渲染像素保持一致（设置 `Region` 时为区域图像的像素）。`FullProjMatrix` 和 `FullViewProj` 同时忽略 `Region` 与 `Jitter`，所有依赖完整画面的决策都用它们：`render3d.Queue.BuildWithLODViewProj`（`scenemodel.Renderer` 传入 `FullViewProj`）按完整画面中的占比选择 LOD 级别，`render3d.FitCascadesFromCamera` 按 `FullProjMatrix` 拟合阴影级联，因此区域裁剪和逐采样抗锯齿抖动都不会改变 LOD 级别和阴影贴图。屏幕空间后处理（SSAO、SSR、泛光、景深、运动模糊）会读取相邻像素，这些像素可能在区域之外，所以在区域边缘附近，这些效果可能与完整画面不同。
 
-面向 VR/AR 头显、离轴投影墙与立体显示，`Projection` 还支持显式非对称视锥正切边界（`Asymmetric: true` 与 `TanLeft`、`TanRight`、`TanBottom`、`TanTop`，或使用 `AsymmetricPerspectiveProjection`、`AsymmetricPerspectiveReversedProjection`、`AsymmetricPerspectiveFromAngles` / `SetAsymmetricAngles` 直接转换 OpenXR `XrFovf` 弧度）以及显式投影矩阵覆盖（`CustomProjection`、`HasCustomMatrix`、`CustomMatrix`，用于外部 WebXR 投影矩阵）。标准 `[0, 1]` 深度与 `ReversedZ`（含无穷远平面）均与 `math3d.PerspectiveOffCenter`、`math3d.PerspectiveOffCenterReversedZO` 精确一致，并与 `ShiftX`/`ShiftY`、`Region`、`Jitter`、`Frustum()`、`ScreenRay()`、`WorldToScreen()` 和 `Lerp()` 正常组合；非法或非有限参数会自动安全回退至默认对称透视投影。
+面向 VR/AR 头显、离轴投影墙与立体显示，`Projection` 还支持显式非对称透视视锥正切边界（`Asymmetric: true` 与 `TanLeft`、`TanRight`、`TanBottom`、`TanTop`，或使用 `AsymmetricPerspectiveProjection`、`AsymmetricPerspectiveReversedProjection`、`AsymmetricPerspectiveFromAngles` / `SetAsymmetricAngles` 直接转换 OpenXR `XrFovf` 弧度）、显式非对称正交边界（`Asymmetric: true` 与 `OrthoLeft`、`OrthoRight`、`OrthoBottom`、`OrthoTop`，或使用 `AsymmetricOrthographicProjection`、`AsymmetricOrthographicReversedProjection`、`SetAsymmetricOrthoBounds`）、光学缩放倍率 `Zoom`（`Projection.Zoom` / `WithZoom`，`<= 0` 或非有限值默认 `1`，以视窗中心为基准将透视正切与正交半范围除以 `Zoom`）以及显式投影矩阵覆盖（`CustomProjection`、`HasCustomMatrix`、`CustomMatrix`，用于外部 WebXR 投影矩阵）。`Camera.LayerMask`（`EffectiveLayerMask()` 在 `0` 时默认 `LayerAll`）将逐相机 3D 图层可见性从 `sceneformat.Camera3DDoc`（`layerMask`、`zoom`、`orthoLeft`/`orthoRight`/`orthoBottom`/`orthoTop`）经 `scenemodel.Camera` 传递至 `render3d.CameraView` 与 `scenemodel.Renderer`。标准 `[0, 1]` 深度与 `ReversedZ`（含无穷远平面）均与 `math3d.PerspectiveOffCenter`、`math3d.PerspectiveOffCenterReversedZO`、`math3d.Ortho` 和 `math3d.OrthoReversedZO` 精确一致，并与 `Zoom`、`ShiftX`/`ShiftY`、`Region`、`Jitter`、`Frustum()`、`ScreenRay()`、`WorldToScreen()` 和 `Lerp()` 正常组合；非法或非有限参数会自动安全回退至默认对称参数。
 
 `StereoCamera`（`NewStereoCamera()`）通过 `Update(center)`（或针对带父级/缩放场景节点的 `UpdateFromNode(node, center)`）从中心相机派生离轴汇聚的左右眼 `*Camera`：双眼保持平行光轴并沿世界右轴偏移 `±EyeSeparation/2`（默认 `0.064`），同时按 `±(EyeSeparation/2)/Focus`（默认 `10.0`）平移水平视锥正切，使零视差平面精确落在距离 `Focus` 处。可与 `render3d.StereoCompositePass` 以及 `scenemodel.Renderer` 的 `PrepareStereoFrame` / `PrepareEye` / `PrepareStereo` 配合完成双目渲染。
 

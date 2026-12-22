@@ -1276,6 +1276,7 @@ type Renderer struct {
 	morphedParts     int
 
 	queue            render3d.Queue
+	beforeRenderSeen map[*scene3d.Node]struct{}
 	occ              *render3d.OcclusionBuffer
 	occluders        []render3d.Occluder
 	items            []render3d.DrawItem
@@ -4079,6 +4080,80 @@ func (r *Renderer) LayerMask() uint32 {
 	return r.queue.LayerMask
 }
 
+// combineCameraLayerMask intersects the renderer's LayerMask and the camera's
+// LayerMask (each treating 0 as scene3d.LayerAll). It returns disjoint=true
+// when both masks are non-zero and share no bits, so nothing should be drawn.
+func combineCameraLayerMask(rendererMask, camMask uint32) (mask uint32, disjoint bool) {
+	if rendererMask == 0 {
+		return camMask, false
+	}
+	if camMask == 0 {
+		return rendererMask, false
+	}
+	combined := rendererMask & camMask
+	if combined == 0 {
+		return 0, true
+	}
+	return combined, false
+}
+
+// invokeBeforeRender calls Node.OnBeforeRender(cam) at most once per unique
+// surviving node in r.plan, and refreshes surviving ResolvedDraw transforms if
+// any callback ran (so transform mutations take effect for the current draw).
+func (r *Renderer) invokeBeforeRender(cam *scene3d.Camera) {
+	ran := false
+	visit := func(draws []render3d.ResolvedDraw) {
+		for i := range draws {
+			rd := &draws[i]
+			if rd.PipelineID == fogVolumePipelineID {
+				continue
+			}
+			pr := r.partRecordFor(rd.ID)
+			if pr == nil || pr.drawable == nil || pr.drawable.Node == nil {
+				continue
+			}
+			n := pr.drawable.Node
+			if n.OnBeforeRender == nil {
+				continue
+			}
+			if !ran {
+				if r.beforeRenderSeen == nil {
+					r.beforeRenderSeen = make(map[*scene3d.Node]struct{})
+				} else {
+					clear(r.beforeRenderSeen)
+				}
+			}
+			if _, seen := r.beforeRenderSeen[n]; seen {
+				continue
+			}
+			r.beforeRenderSeen[n] = struct{}{}
+			ran = true
+			n.OnBeforeRender(cam)
+		}
+	}
+	visit(r.plan.Opaque)
+	visit(r.plan.Transparent)
+	if !ran {
+		return
+	}
+	refresh := func(draws []render3d.ResolvedDraw) {
+		for i := range draws {
+			rd := &draws[i]
+			if rd.PipelineID == fogVolumePipelineID {
+				continue
+			}
+			pr := r.partRecordFor(rd.ID)
+			if pr == nil || pr.drawable == nil || pr.drawable.Node == nil {
+				continue
+			}
+			rd.Transform = drawableWorldMatrix(pr.drawable)
+		}
+	}
+	refresh(r.plan.Opaque)
+	refresh(r.plan.Transparent)
+	clear(r.beforeRenderSeen)
+}
+
 // Visible reports whether any part of the scene object named objectID survived
 // frustum, layer, visibility-range, and occlusion culling on the most recent
 // [Renderer.Prepare] or [Renderer.PrepareScene] call (#1370).
@@ -4675,6 +4750,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				Layer:           d.Node.Layer,
 				ExtraCullMargin: d.ExtraCullMargin,
 				SkipOcclusion:   d.SkipOcclusion,
+				SkipFrustumCull: d.Node.SkipFrustumCull,
 				Visibility:      d.VisibilityRange,
 				Transform:       world,
 				WorldBounds:     bounds.Transform(world),
@@ -4879,8 +4955,21 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 	}
 	r.items = r.items[:r.baseItemCount]
 	r.appendFogVolumeItems()
-	// LOD levels are picked by coverage of the full frame, so a projection region draws the same levels as the full frame it is cut from.
-	r.plan = r.queue.BuildWithLODViewProj(viewProj, cam.FullViewProj(), cam.Pos, r.items, occ)
+	// Combine the renderer's explicit LayerMask with cam.LayerMask for this view,
+	// then restore r.queue.LayerMask so per-camera masks do not leak across eyes/views.
+	savedQueueMask := r.queue.LayerMask
+	effMask, disjointMask := combineCameraLayerMask(savedQueueMask, cam.LayerMask)
+	if disjointMask {
+		r.plan = r.queue.BuildWithLODViewProj(viewProj, cam.FullViewProj(), cam.Pos, nil, occ)
+		r.plan.Stats.TotalItems = len(r.items)
+		r.plan.Stats.CulledItems = len(r.items)
+	} else {
+		r.queue.LayerMask = effMask
+		// LOD levels are picked by coverage of the full frame, so a projection region draws the same levels as the full frame it is cut from.
+		r.plan = r.queue.BuildWithLODViewProj(viewProj, cam.FullViewProj(), cam.Pos, r.items, occ)
+		r.queue.LayerMask = savedQueueMask
+	}
+	r.invokeBeforeRender(cam)
 	r.poseSkinnedLODs(writeGPU)
 	if r.frameEyeIndex == 0 {
 		r.plan.Stats.SkinnedParts, r.plan.Stats.SkinCulledParts = r.skinnedParts, r.skinCulledParts
