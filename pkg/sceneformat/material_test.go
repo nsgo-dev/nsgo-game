@@ -775,3 +775,48 @@ func TestLocalMaterialHotReloadSyncsSheenAndSubsurface(t *testing.T) {
 		t.Fatalf("edited Subsurface = %#v, want {0.5 #ffaa88 0.05}", s)
 	}
 }
+
+func TestLocalMaterialHotReloadSyncsBevelAndAmbientOcclusion(t *testing.T) {
+	matV1 := "type: material\nversion: 1\nbevel:\n  radius: 0.05\n  samples: 4\nambientOcclusion:\n  radius: 0.5\n  strength: 0.5\n  color: '#102030'\n"
+	matV2 := "type: material\nversion: 1\nbevel:\n  radius: 0.1\n  samples: 8\nambientOcclusion:\n  radius: 0.8\n  strength: 0.7\n  color: '#405060'\n  samples: 16\n"
+
+	lib := resource.NewLibrary(fstest.MapFS{
+		"materials/probes.material.yaml": &fstest.MapFile{Data: []byte(matV1)},
+	})
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "ProbeScene",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "actors",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "untouched", Material: "materials/probes.material.yaml", LocalMaterial: true},
+				{ID: "edited", Material: "materials/probes.material.yaml", LocalMaterial: true},
+			},
+		}},
+	}
+	built, err := sceneformat.Build(doc, materialResolver{AtlasMap: caveResolver, Library: lib})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	untouched, edited := built.Object("untouched"), built.Object("edited")
+	edited.Material.Bevel.Radius = 0.3
+	*edited.Material.AmbientOcclusion.Strength = 0.9
+
+	if loaded, err := lib.Reload("materials/probes.material.yaml", []byte(matV2)); !loaded || err != nil {
+		t.Fatalf("Reload v2 = (%v, %v)", loaded, err)
+	}
+	built.SyncMaterials()
+
+	if b := untouched.Material.Bevel; b == nil || *b != (resource.BevelSettings{Radius: 0.1, Samples: 8}) {
+		t.Errorf("untouched Bevel = %#v, want {0.1 8}", b)
+	}
+	if a := untouched.Material.AmbientOcclusion; a == nil || !near(a.Radius, 0.8) || !near(a.EffectiveStrength(), 0.7) || a.Color != "#405060" || a.Samples != 16 || a.Strength == edited.Material.AmbientOcclusion.Strength {
+		t.Errorf("untouched AmbientOcclusion = %#v, want the file's with its own pointers", a)
+	}
+	if b := edited.Material.Bevel; *b != (resource.BevelSettings{Radius: 0.3, Samples: 8}) {
+		t.Errorf("edited Bevel = %#v, want {0.3 8}", b)
+	}
+	if a := edited.Material.AmbientOcclusion; !near(a.Radius, 0.8) || !near(a.EffectiveStrength(), 0.9) || a.Color != "#405060" || a.Samples != 16 {
+		t.Errorf("edited AmbientOcclusion = %#v, want the local strength and the file's other fields", a)
+	}
+}

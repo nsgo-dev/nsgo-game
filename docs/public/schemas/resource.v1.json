@@ -101,7 +101,7 @@
           "type": "boolean"
         },
         "shader": {
-          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface and vertexColors).",
+          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).",
           "type": "string"
         },
         "params": {
@@ -247,6 +247,22 @@
               "$ref": "#/definitions/SubsurfaceSettings"
             }
           ]
+        },
+        "bevel": {
+          "description": "Bevel holds optional rounded edges for path-traced 3D surfaces.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BevelSettings"
+            }
+          ]
+        },
+        "ambientOcclusion": {
+          "description": "AmbientOcclusion holds an optional ray-traced occlusion tint of the base color for path-traced 3D surfaces.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/AmbientOcclusionSettings"
+            }
+          ]
         }
       },
       "required": [
@@ -268,6 +284,35 @@
               "type": "number",
               "minimum": -3.4028234663852886e+38,
               "maximum": 3.4028234663852886e+38
+            }
+          },
+          "additionalProperties": false
+        },
+        "AmbientOcclusionSettings": {
+          "description": "AmbientOcclusionSettings contains the optional ambient occlusion input of a 3D material: path-traced renders (lightbake.RenderCamera) mix the base color toward Color where geometry is near, to darken creases or mask them with another color. Rasterized rendering ignores it.",
+          "type": "object",
+          "properties": {
+            "radius": {
+              "description": "Radius is how far away geometry still occludes a point, in scene units, 0 or more; 0 disables it.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "strength": {
+              "description": "Strength is how much of the base color a fully occluded point loses to Color, from 0 to 1; nil is 1.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "color": {
+              "description": "Color is a CSS color parsed with core.ParseColor (sRGB converted to linear light) that occluded points take; empty is black, which darkens them.",
+              "type": "string"
+            },
+            "samples": {
+              "description": "Samples is the number of occlusion rays per shaded point, up to MaxMaterialProbeSamples; 0 uses the renderer's default.",
+              "type": "integer",
+              "minimum": -9223372036854776000,
+              "maximum": 9223372036854776000
             }
           },
           "additionalProperties": false
@@ -304,6 +349,25 @@
               "type": "number",
               "minimum": -3.4028234663852886e+38,
               "maximum": 3.4028234663852886e+38
+            }
+          },
+          "additionalProperties": false
+        },
+        "BevelSettings": {
+          "description": "BevelSettings contains the optional bevel of a 3D material: path-traced renders (lightbake.RenderCamera) round the shading normal near the object's edges, as Cycles' Bevel node does, without changing the geometry or its silhouette. Rasterized rendering ignores it.",
+          "type": "object",
+          "properties": {
+            "radius": {
+              "description": "Radius is how far from an edge the rounding reaches, in scene units, 0 or more; 0 disables it.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "samples": {
+              "description": "Samples is the number of probe rays per shaded point, up to MaxMaterialProbeSamples; 0 uses the renderer's default.",
+              "type": "integer",
+              "minimum": -9223372036854776000,
+              "maximum": 9223372036854776000
             }
           },
           "additionalProperties": false
@@ -3827,6 +3891,35 @@
       },
       "additionalProperties": false
     },
+    "AmbientOcclusionSettings": {
+      "description": "AmbientOcclusionSettings contains the optional ambient occlusion input of a 3D material: path-traced renders (lightbake.RenderCamera) mix the base color toward Color where geometry is near, to darken creases or mask them with another color. Rasterized rendering ignores it.",
+      "type": "object",
+      "properties": {
+        "radius": {
+          "description": "Radius is how far away geometry still occludes a point, in scene units, 0 or more; 0 disables it.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "strength": {
+          "description": "Strength is how much of the base color a fully occluded point loses to Color, from 0 to 1; nil is 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "color": {
+          "description": "Color is a CSS color parsed with core.ParseColor (sRGB converted to linear light) that occluded points take; empty is black, which darkens them.",
+          "type": "string"
+        },
+        "samples": {
+          "description": "Samples is the number of occlusion rays per shaded point, up to MaxMaterialProbeSamples; 0 uses the renderer's default.",
+          "type": "integer",
+          "minimum": -9223372036854776000,
+          "maximum": 9223372036854776000
+        }
+      },
+      "additionalProperties": false
+    },
     "AnimGraphAdd": {
       "description": "AnimGraphAdd applies an additive clip (optionally computed relative to the reference clip Ref at time 0) at Amount (in [0, 1]) or a float parameter Param.",
       "type": "object",
@@ -4717,6 +4810,25 @@
         "q": {
           "description": "Q is the filter's resonance; 0 is Butterworth (1/sqrt(2)).",
           "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "BevelSettings": {
+      "description": "BevelSettings contains the optional bevel of a 3D material: path-traced renders (lightbake.RenderCamera) round the shading normal near the object's edges, as Cycles' Bevel node does, without changing the geometry or its silhouette. Rasterized rendering ignores it.",
+      "type": "object",
+      "properties": {
+        "radius": {
+          "description": "Radius is how far from an edge the rounding reaches, in scene units, 0 or more; 0 disables it.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "samples": {
+          "description": "Samples is the number of probe rays per shaded point, up to MaxMaterialProbeSamples; 0 uses the renderer's default.",
+          "type": "integer",
+          "minimum": -9223372036854776000,
+          "maximum": 9223372036854776000
         }
       },
       "additionalProperties": false

@@ -1278,5 +1278,7 @@ func clearBuiltinShading(m *resource.Material) {
 	m.Rim = nil
 	m.Backlight = nil
 	m.Anisotropy = nil
+	m.Bevel = nil
+	m.AmbientOcclusion = nil
 	m.VertexColors = false
 }

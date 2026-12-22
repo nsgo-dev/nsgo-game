@@ -325,6 +325,24 @@ type Material struct {
 	WireframeColor [4]float32
 	// WireframeWidth is the wireframe edge thickness in pixels when Wireframe is true; non-positive values default to 1.5.
 	WireframeWidth float32
+	// Bevel rounds the shading normal near the object's edges in path-traced renders (lightbake.RenderCamera); a zero Radius disables it. Renderer ignores it.
+	Bevel MaterialBevel
+	// AmbientOcclusion tints the base color where geometry is near in path-traced renders (lightbake.RenderCamera); a zero Radius or Strength disables it. Renderer ignores it.
+	AmbientOcclusion MaterialAmbientOcclusion
+}
+
+// MaterialBevel carries a material file's bevel block.
+type MaterialBevel struct {
+	Radius  float32 // World units.
+	Samples int     // Probe rays per hit, 0 for the path tracer's default.
+}
+
+// MaterialAmbientOcclusion carries a material file's ambientOcclusion block.
+type MaterialAmbientOcclusion struct {
+	Radius   float32     // World units.
+	Strength float32     // From 0 to 1.
+	Color    math3d.Vec3 // Linear RGB that occluded points take.
+	Samples  int         // Occlusion rays per hit, 0 for the path tracer's default.
 }
 
 // MaterialVolume carries KHR_materials_volume parameters in their original units.
@@ -3700,6 +3718,18 @@ func MaterialFromFile(rm *resource.Material) Material {
 			Amount: rm.Subsurface.Amount,
 			Color:  [3]float32{srgbToLinear(sr), srgbToLinear(sg), srgbToLinear(sb)},
 			Radius: rm.Subsurface.Radius,
+		}
+	}
+	if rm.Bevel != nil {
+		m.Bevel = MaterialBevel{Radius: rm.Bevel.Radius, Samples: rm.Bevel.Samples}
+	}
+	if ao := rm.AmbientOcclusion; ao != nil {
+		r, g, b, _ := ao.ParsedColor().Components()
+		m.AmbientOcclusion = MaterialAmbientOcclusion{
+			Radius:   ao.Radius,
+			Strength: ao.EffectiveStrength(),
+			Color:    math3d.Vec3{X: srgbToLinear(r), Y: srgbToLinear(g), Z: srgbToLinear(b)},
+			Samples:  ao.Samples,
 		}
 	}
 	return m

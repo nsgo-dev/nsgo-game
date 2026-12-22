@@ -75,6 +75,8 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalAnisotropy(&local.Anisotropy, b.Anisotropy, src.Anisotropy)
 	mergeLocalSheen(&local.Sheen, b.Sheen, src.Sheen)
 	mergeLocalSubsurface(&local.Subsurface, b.Subsurface, src.Subsurface)
+	mergeLocalBevel(&local.Bevel, b.Bevel, src.Bevel)
+	mergeLocalAmbientOcclusion(&local.AmbientOcclusion, b.AmbientOcclusion, src.AmbientOcclusion)
 
 	*base = cloneMaterialCopy(src)
 }
@@ -110,6 +112,8 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 	out.Anisotropy = clonePtr(m.Anisotropy)
 	out.Sheen = cloneSheenCopy(m.Sheen)
 	out.Subsurface = clonePtr(m.Subsurface)
+	out.Bevel = clonePtr(m.Bevel)
+	out.AmbientOcclusion = cloneAmbientOcclusionCopy(m.AmbientOcclusion)
 	return &out
 }
 
@@ -274,6 +278,50 @@ func mergeLocalSheen(local **resource.SheenSettings, base, src *resource.SheenSe
 		mergeLocalScalar(&(*local).Color, base.Color, src.Color)
 		mergeLocalPtr(&(*local).Strength, base.Strength, src.Strength)
 		mergeLocalPtr(&(*local).Roughness, base.Roughness, src.Roughness)
+	}
+}
+
+func mergeLocalBevel(local **resource.BevelSettings, base, src *resource.BevelSettings) {
+	if ptrEqual(*local, base) {
+		if !ptrEqual(src, base) {
+			*local = clonePtr(src)
+		}
+		return
+	}
+	if *local != nil && base != nil && src != nil {
+		mergeLocalScalar(&(*local).Radius, base.Radius, src.Radius)
+		mergeLocalScalar(&(*local).Samples, base.Samples, src.Samples)
+	}
+}
+
+func cloneAmbientOcclusionCopy(a *resource.AmbientOcclusionSettings) *resource.AmbientOcclusionSettings {
+	if a == nil {
+		return nil
+	}
+	out := *a
+	out.Strength = clonePtr(a.Strength)
+	return &out
+}
+
+func ambientOcclusionEqual(a, b *resource.AmbientOcclusionSettings) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Radius == b.Radius && ptrEqual(a.Strength, b.Strength) && a.Color == b.Color && a.Samples == b.Samples
+}
+
+func mergeLocalAmbientOcclusion(local **resource.AmbientOcclusionSettings, base, src *resource.AmbientOcclusionSettings) {
+	if ambientOcclusionEqual(*local, base) {
+		if !ambientOcclusionEqual(src, base) {
+			*local = cloneAmbientOcclusionCopy(src)
+		}
+		return
+	}
+	if *local != nil && base != nil && src != nil {
+		mergeLocalScalar(&(*local).Radius, base.Radius, src.Radius)
+		mergeLocalPtr(&(*local).Strength, base.Strength, src.Strength)
+		mergeLocalScalar(&(*local).Color, base.Color, src.Color)
+		mergeLocalScalar(&(*local).Samples, base.Samples, src.Samples)
 	}
 }
 
@@ -442,5 +490,7 @@ func materialsEqual(a, b *resource.Material) bool {
 		backlightEqual(a.Backlight, b.Backlight) &&
 		ptrEqual(a.Anisotropy, b.Anisotropy) &&
 		sheenEqual(a.Sheen, b.Sheen) &&
-		ptrEqual(a.Subsurface, b.Subsurface)
+		ptrEqual(a.Subsurface, b.Subsurface) &&
+		ptrEqual(a.Bevel, b.Bevel) &&
+		ambientOcclusionEqual(a.AmbientOcclusion, b.AmbientOcclusion)
 }
