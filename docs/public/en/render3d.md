@@ -2110,3 +2110,34 @@ Automated hierarchical LOD (HLOD) baking collapses clusters of static opaque mul
 
 - **Screen-Space Global Illumination (`SSGIPass`)**: traces cosine-weighted hemisphere rays (`RayCount` 2..16, `MaxSteps` 4..64, `BinarySteps` 0..8, `MaxDistance`, `Thickness`, `BounceClamp`) against linear/HDR `SceneColor` and `Depth` (supporting both standard-Z `[0, 1]` and reversed-Z `[1, 0]`) using optional view-space (`SSGINormalView`) or world-space (`SSGINormalWorld`) normals or sky-aware depth-derivative normal reconstruction when `Normal` is nil. Spatiotemporal reprojection blends frames (`TemporalAlpha`) via an optional 2D `Velocity` buffer or automatic `PrevViewProj` camera reprojection with 3x3 neighborhood variance clamping, NaN/Inf scrubbing, and depth/normal disocclusion rejection, followed by `DenoisePasses` edge-preserving à-trous spatial filter passes at full or half resolution (`HalfResolution`). Read `Output()` directly or add it onto a scene target (with optional albedo modulation) via `Composite` / `CompositeWithScale`; call `BeginFrame()` per submitted frame, `ResetHistory()` on camera cuts, and `Resize` cleanly with deferred target retirement and zero steady-state heap allocations.
 - **Interactive progressive UV2 lightmap accumulation (`ProgressiveLightMap`)**: incrementally refines a ping-pong `FormatRGBA16Float` (or `FormatRGBA32Float`) UV2 lightmap across frames via `Step` / `Accumulate`. Each sample renders casters into a jittered Reflective Shadow Map (depth + emitted/direct/previous-bounce flux + scene-relative world position + world normal) and a deterministic low-discrepancy sky/ground sphere depth map, then rasterizes static `GPULightmapMesh` receivers in UV2 space with an exact `1 / N` running average combining soft-shadowed directional light (`LightSpread`), soft sky/ground hemisphere AO, and multi-bounce VPL color bleeding (`BounceIntensity`, `VPLSamples`), plus optional `DilationPasses` UV-gutter seam padding into a stable output texture. `SetLight` and automatic scene-hash detection reset accumulation whenever lights or meshes move, `MaxSamples` turns `Step` into a zero-cost no-op once `Converged()`, and `Texture()` / `GPUTexture()` remain stable from initialization so `PBRLightmap` and `LightmapRenderer` can bind them once before the first `Step`, with zero `Resources()` / `ResourceSummary()` leaks on `Close()` or `*core.Scope` disposal.
+
+## Portable shader-based Virtual Texturing (`VirtualTextureCache` / `RuntimeVirtualTexture`)
+
+`VirtualTextureCache` (SVT), `VirtualTextureFeedbackPass`, and `RuntimeVirtualTexture` (RVT) implement portable shader-based virtual texturing across all NSGo GPU backends without hardware sparse-texture extensions or compute shaders:
+
+```go
+cache, err := render3d.NewVirtualTextureCache(cx, dev, render3d.VirtualTextureOptions{
+	TileSize:           128,
+	BorderPixels:       2,
+	CacheCols:          4,
+	CacheRows:          4,
+	MaxUploadsPerFrame: 8,
+})
+if err == nil {
+	defer func() { _ = cache.Close() }()
+	vtID, _ := cache.RegisterVirtualTexture(prov.Desc("world"), prov)
+	fb, _ := render3d.NewVirtualTextureFeedbackPass(cx, dev, render3d.VirtualTextureFeedbackOptions{
+		Width:        128,
+		Height:       72,
+		CameraLayout: camBuf.Layout(),
+	})
+	defer func() { _ = fb.Close() }()
+	// Per frame: record fb.BeginPass / fb.DrawMesh, submit encoder, then
+	// fb.ScheduleReadback() and fb.FeedCache(cache, 8) before main pass draws.
+	_ = vtID
+}
+```
+
+- **Bounded physical page cache and zero-black-square fallback**: `VirtualTextureCache` allocates a fixed-size RGBA8/sRGB physical atlas (`CacheCols × CacheRows` slots of `(TileSize + 2*BorderPixels)²` texels for seamless bilinear filtering across tile boundaries) and a compact multi-mip `RGBA8Unorm` indirection page table per registered virtual texture (up to `MaxVirtualTextures = 255`). Every registered virtual texture permanently pins its coarsest 1×1 root tile and propagates the finest resident ancestor top-down through non-resident page-table entries, guaranteeing zero black squares while higher-resolution tiles stream in via `Device.WriteTextureRegion` and least-recently-used non-pinned slots are evicted cleanly.
+- **Low-resolution GPU visibility feedback and async readback**: `VirtualTextureFeedbackPass` renders visible surfaces at reduced resolution with `VirtualTextureFeedbackWGSL` (automatically compensating mip bias for the main-to-feedback resolution ratio), encoding `(textureID, tileX, tileY, mip)` into ring-buffered `RGBA8Unorm` targets without calling `dev.Submit` during pass recording. `ScheduleReadback`, `ConsumeFeedback` (`DecodeFeedbackPixels`), and `FeedCache` deduplicate, weight, and sort page requests (coarser mips first) for budgeted `ProcessUploads`, while `VirtualTextureSampleWGSL` / `NewVirtualTextureSamplePipeline` perform single-lookup virtual sampling using portable derivative-based mip selection.
+- **On-demand Runtime Virtual Texturing for terrain and decals (`RuntimeVirtualTexture`)**: caches multi-layer `TerrainMaterial` splat blends (up to `MaxTerrainLayers = 8`) plus sorted, rotated world-space `RVTDecal`s into synchronized sRGB albedo and linear tangent-normal/roughness/metallic physical atlases sharing one indirection page table. `DrawFeedbackMesh`, `RequestWorldRect`, and `ProcessBakes` bake only demanded world-space tiles on demand; `AddDecal`, `UpdateDecal`, `RemoveDecal`, `SetTerrainMaterial`, and `InvalidateWorldRect` mark only overlapping resident tiles (including border gutters) dirty for in-place re-bake; and `SampleRVTWGSL` / `NewRVTSamplePipeline` shade terrain surfaces in one virtual lookup. Dynamic-offset uniform rings reset on `BeginFrame()` with deferred retirement, and `Close()` or owning `*core.Scope` disposal releases every `"virtual_texture"` entry in `Resources()` idempotently.

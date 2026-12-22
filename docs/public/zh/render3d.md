@@ -2110,3 +2110,34 @@ if err == nil {
 
 - **屏幕空间全局光照（`SSGIPass`）**：在线性/HDR `SceneColor` 与 `Depth`（同时支持正向深度 `[0, 1]` 与反向深度 `[1, 0]`）上发射余弦加权半球光线（`RayCount` 2..16、`MaxSteps` 4..64、`BinarySteps` 0..8、`MaxDistance`、`Thickness`、`BounceClamp`），支持可选视图空间（`SSGINormalView`）或世界空间（`SSGINormalWorld`）法线纹理，或在 `Normal` 为 `nil` 时由带天空剔除的深度差分自动重构法线。时域重投影通过可选二维 `Velocity` 缓冲或自动 `PrevViewProj` 相机重投影融合历史帧（`TemporalAlpha`），结合 3×3 邻域方差钳制、NaN/Inf 过滤与深度/法线遮挡剔除消除拖影，随后按全分辨率或半分辨率（`HalfResolution`）执行 `DenoisePasses` 轮保边 à-trous 空间降噪。可直接采样 `Output()`，或通过 `Composite` / `CompositeWithScale`（支持可选反照率调制）叠加至目标纹理；每帧调用 `BeginFrame()`，镜头切换时调用 `ResetHistory()`，`Resize` 以延迟回收安全重建目标且稳态保持零堆分配。
 - **交互式渐进 UV2 光照贴图累积（`ProgressiveLightMap`）**：通过 `Step` / `Accumulate` 按帧渐进累积双缓冲 `FormatRGBA16Float`（或 `FormatRGBA32Float`）UV2 光照贴图。每次采样将投射体渲染到抖动反射阴影贴图（深度 + 自发光/直接光/上一轮反弹通量 + 场景相对世界位置 + 世界法线）与低差异天空/地面球面深度图，随后在 UV2 空间光栅化静态 `GPULightmapMesh` 接收体，以精确 `1 / N` 滑动平均融合软阴影方向光（`LightSpread`）、天空/地面半球 AO 与多反弹 VPL 溢色（`BounceIntensity`、`VPLSamples`），并可选执行 `DilationPasses` 轮 UV 接缝膨胀后写入稳定输出纹理。`SetLight` 与自动场景哈希检测在光源或网格变动时自动重置累积，达到 `MaxSamples`（`Converged()`）后 `Step` 变为零开销空操作，`Texture()` / `GPUTexture()` 从创建起保持稳定句柄，可在首次 `Step` 前直接绑定至 `PBRLightmap` 与 `LightmapRenderer`，在 `Close()` 或所属 `*core.Scope` 销毁时零 `Resources()` / `ResourceSummary()` 泄漏。
+
+## 可移植着色器虚拟纹理（`VirtualTextureCache` / `RuntimeVirtualTexture`）
+
+`VirtualTextureCache`（流式虚拟纹理 SVT）、`VirtualTextureFeedbackPass` 与 `RuntimeVirtualTexture`（运行时虚拟纹理 RVT）不依赖硬件稀疏纹理扩展或计算着色器，在所有 NSGo GPU 后端上实现可移植的着色器虚拟纹理：
+
+```go
+cache, err := render3d.NewVirtualTextureCache(cx, dev, render3d.VirtualTextureOptions{
+	TileSize:           128,
+	BorderPixels:       2,
+	CacheCols:          4,
+	CacheRows:          4,
+	MaxUploadsPerFrame: 8,
+})
+if err == nil {
+	defer func() { _ = cache.Close() }()
+	vtID, _ := cache.RegisterVirtualTexture(prov.Desc("world"), prov)
+	fb, _ := render3d.NewVirtualTextureFeedbackPass(cx, dev, render3d.VirtualTextureFeedbackOptions{
+		Width:        128,
+		Height:       72,
+		CameraLayout: camBuf.Layout(),
+	})
+	defer func() { _ = fb.Close() }()
+	// 每帧录制 fb.BeginPass / fb.DrawMesh 并提交编码器，随后在主通道前调用
+	// fb.ScheduleReadback() 与 fb.FeedCache(cache, 8) 按预算流式上传可见页。
+	_ = vtID
+}
+```
+
+- **固定预算物理页缓存与无黑块回退**：`VirtualTextureCache` 分配固定显存大小的 RGBA8/sRGB 物理页图集（`CacheCols × CacheRows` 个 `(TileSize + 2*BorderPixels)²` 槽位，靠边缘纹素消除双线性跨页接缝），并为每张已注册虚拟纹理维护紧凑的多级 mip `RGBA8Unorm` 间接页表（最多同时注册 `MaxVirtualTextures = 255` 张）。每张纹理的 1×1 最粗根页常驻锁定且永不被 LRU 驱逐，页表自顶向下向未驻留子页传播最精细的已驻留祖先，保证高分辨率瓦片通过 `Device.WriteTextureRegion` 按需流式加载及 LRU 淘汰期间绝不出现黑块。
+- **低分辨率 GPU 可见性反馈与异步回读**：`VirtualTextureFeedbackPass` 以低分辨率运行 `VirtualTextureFeedbackWGSL`（自动按主视口与反馈视口比例补偿 mip 偏移），将请求的 `(textureID, tileX, tileY, mip)` 编码写入环形缓冲的 `RGBA8Unorm` 渲染目标，录制过程绝不调用 `dev.Submit`。`ScheduleReadback`、`ConsumeFeedback`（`DecodeFeedbackPixels`）与 `FeedCache` 对请求去重、加权并按粗 mip 优先排序以驱动按帧限额的 `ProcessUploads`；`VirtualTextureSampleWGSL` / `NewVirtualTextureSamplePipeline` 通过可移植屏幕空间导数计算 mip 并以单次页表查询采样物理图集。
+- **地形与贴花按需烘焙的运行时虚拟纹理（`RuntimeVirtualTexture`）**：将多层 `TerrainMaterial` 混合（最多 `MaxTerrainLayers = 8` 层）与排序旋转的世界空间 `RVTDecal` 按需烘焙到共享同一页表的同步双物理图集（sRGB 反照率 + 线性切线空间法线/粗糙度/金属度）中。`DrawFeedbackMesh`、`RequestWorldRect` 与 `ProcessBakes` 仅烘焙被请求的可见世界瓦片；`AddDecal`、`UpdateDecal`、`RemoveDecal`、`SetTerrainMaterial` 与 `InvalidateWorldRect` 仅将重叠（含边框扩展）的已驻留瓦片标脏就地重烘；`SampleRVTWGSL` / `NewRVTSamplePipeline` 用单次虚拟纹理查询完成地形 PBR 着色。动态偏移 uniform 环形缓冲在 `BeginFrame()` 重置并延迟回收旧对象，`Close()` 或所属 `*core.Scope` 销毁时幂等释放全部 `"virtual_texture"` 资源登记。
