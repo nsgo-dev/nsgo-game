@@ -145,6 +145,23 @@ func TestTerrainEdgeExtendKeepsInteriorTilesAtTheMapEdge(t *testing.T) {
 		t.Fatalf("edge extend: SetTerrainTile = %v, want the interior tile 16 everywhere", got)
 	}
 
+	// ApplyTerrainRect sees beyond the edge the same way, both for a rectangle covering the map and for one touching only its corner.
+	rect := cornerTerrainMap(t, "extend", full...)
+	if !rect.ApplyTerrainRect(0, 0, 0, 4, 3, "cliff") {
+		t.Fatal("ApplyTerrainRect returned false")
+	}
+	if got := rect.Layers[0].Data; !slices.Equal(got, slices.Repeat([]uint32{16}, 12)) {
+		t.Fatalf("edge extend: ApplyTerrainRect = %v, want the interior tile 16 everywhere", got)
+	}
+	rect = cornerTerrainMap(t, "extend", rows...)
+	rect.ApplyTerrainRect(0, -1, -1, 3, 3, "cliff")
+	want := tiledCornerGIDs(rows, true)
+	for _, c := range [][2]int{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
+		if got := rect.TileAt(0, c[0], c[1]); got != want[c[1]*4+c[0]] {
+			t.Fatalf("edge extend: ApplyTerrainRect cell (%d, %d) = GID %d, want %d", c[0], c[1], got, want[c[1]*4+c[0]])
+		}
+	}
+
 	// A blob terrain extends the same way: a filled map takes its centre tile along the border.
 	blob := loadTilesetDoc(t, "terrain_blob.tileset.yaml")
 	blob.Version = tilemap.TilesetCurrentVersion

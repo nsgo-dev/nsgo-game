@@ -1071,7 +1071,7 @@ func (e *Editor) AgentAutotile(req AgentTileAutotileRequest) (AgentTileEditResul
 
 	match := func(c, r int) bool {
 		if c < 0 || r < 0 || c >= w || r >= h {
-			return false
+			return terrain.Autotile.Edge == tilemap.AutotileEdgeExtend
 		}
 		return member[r*w+c]
 	}

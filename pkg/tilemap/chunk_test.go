@@ -1089,10 +1089,13 @@ func TestApplyAutotileRectAndReconcileChunkAutotile(t *testing.T) {
 	})
 
 	// 2. ReconcileChunkAutotile O(chunkSize) work on a 100-chunk map matches full ApplyAutotile on all seams (including 3x3 Blob diagonal corners!).
-	for _, mode := range []tilemap.AutotileMode{tilemap.Autotile4, tilemap.Autotile8} {
+	for _, mode := range []tilemap.AutotileMode{tilemap.Autotile4, tilemap.Autotile8, tilemap.AutotileCorner} {
 		modeName := "cardinal"
-		if mode == tilemap.Autotile8 {
+		switch mode {
+		case tilemap.Autotile8:
 			modeName = "blob"
+		case tilemap.AutotileCorner:
+			modeName = "corner"
 		}
 		t.Run("ReconcileChunkAutotile_"+modeName+"_100_chunks", func(t *testing.T) {
 			const chunkSize = 16
@@ -1184,8 +1187,8 @@ func TestApplyAutotileRectAndReconcileChunkAutotile(t *testing.T) {
 				}
 			}
 
-			// Verify diagonal corners in Autotile8 actually stitched when (0,0) arrived!
-			if mode == tilemap.Autotile8 {
+			// Verify diagonal corners in Autotile8 and AutotileCorner actually stitched when (0,0) arrived!
+			if mode == tilemap.Autotile8 || mode == tilemap.AutotileCorner {
 				// Bottom-right cell (-1,-1) of NW chunk (-1,-1) must now have MaskSouthEast set.
 				if got := m.TileAt(0, -1, -1); (got-100)&uint32(tilemap.MaskSouthEast) == 0 {
 					t.Fatalf("NW diagonal corner (-1,-1) mask = %#x, want MaskSouthEast set", got-100)

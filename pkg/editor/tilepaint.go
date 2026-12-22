@@ -376,6 +376,7 @@ func applyTerrainCell(values []int64, w, h, col, row int, placed bool, t *tilema
 	inBounds := func(c, r int) bool {
 		return c >= 0 && r >= 0 && c < w && r < h
 	}
+	extend := t.Autotile.Edge == tilemap.AutotileEdgeExtend
 
 	// Snapshot the 5x5 neighborhood around (col, row) so the target and its 8 neighbors all evaluate against consistent post-edit membership.
 	var grid [5][5]bool
@@ -388,6 +389,8 @@ func applyTerrainCell(values []int64, w, h, col, row int, placed bool, t *tilema
 			}
 			if inBounds(nc, nr) {
 				grid[dy+2][dx+2] = t.Contains(cellGID(values[nr*w+nc]))
+			} else {
+				grid[dy+2][dx+2] = extend
 			}
 		}
 	}
@@ -398,7 +401,7 @@ func applyTerrainCell(values []int64, w, h, col, row int, placed bool, t *tilema
 			return grid[dy+2][dx+2]
 		}
 		if !inBounds(c, r) {
-			return false
+			return extend
 		}
 		return t.Contains(cellGID(values[r*w+c]))
 	}
