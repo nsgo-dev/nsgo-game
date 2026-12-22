@@ -1192,9 +1192,9 @@ layers:
 			wantSubstr: "trigger",
 		},
 		{
-			name: "swingTwist zero plane axis",
+			name: "swingTwist too short plane axis",
 			yaml: `version: 2
-name: Zero plane
+name: Short plane
 layers:
   - name: world
     space: world
@@ -1210,11 +1210,11 @@ layers:
           collider3d: { version: 1, shape: box }
       - id: j
         components:
-          joint3d: { version: 1, kind: swingTwist, bodyA: a, bodyB: b, planeX: 0 }
+          joint3d: { version: 1, kind: swingTwist, bodyA: a, bodyB: b, planeX: 1e-9 }
 `,
 			wantObject: "j",
 			wantField:  "planeX",
-			wantSubstr: "non-zero length",
+			wantSubstr: "longer than 1e-6",
 		},
 		{
 			name: "swingTwist plane axis parallel to twist axis",
@@ -2478,6 +2478,22 @@ func TestJoint3DSwingTwistAuthoredPlaneAxisSelectsEngagedLimit(t *testing.T) {
 			assertFloat32Near(t, "swing1", s1, tc.wantSwing1, 0.03)
 			assertFloat32Near(t, "swing2", s2, tc.wantSwing2, 0.03)
 		})
+	}
+}
+
+func TestJoint3DZeroPlaneAxisKeepsDerivedFrame(t *testing.T) {
+	// Editor.AddComponent writes every joint3d field at its default, so planeX/Y/Z: 0 must build like omitted fields on every kind instead of failing.
+	_, ps := buildPhysicsFromYAML(t, swingTwistPlaneSceneYAML("            planeX: 0\n            planeY: 0\n            planeZ: 0\n"), nil)
+	got := ps.Joints3D["j"].(*physics3d.SwingTwistJoint)
+	want := physics3d.NewSwingTwistJoint(ps.Bodies3D["a"], ps.Bodies3D["b"], got.LocalAnchorA, got.LocalAnchorB, physics3d.Vec3{Y: 1})
+	if got.TwistAxisA != want.TwistAxisA || got.PlaneAxisA != want.PlaneAxisA || got.TwistAxisB != want.TwistAxisB || got.PlaneAxisB != want.PlaneAxisB {
+		t.Fatalf("swingTwist frame = (%+v, %+v, %+v, %+v), want (%+v, %+v, %+v, %+v)", got.TwistAxisA, got.PlaneAxisA, got.TwistAxisB, got.PlaneAxisB, want.TwistAxisA, want.PlaneAxisA, want.TwistAxisB, want.PlaneAxisB)
+	}
+
+	hinge := strings.Replace(swingTwistPlaneSceneYAML("            planeX: 0\n            planeY: 0\n            planeZ: 0\n"), "kind: swingTwist", "kind: hinge", 1)
+	_, ps = buildPhysicsFromYAML(t, hinge, nil)
+	if _, ok := ps.Joints3D["j"].(*physics3d.HingeJoint); !ok {
+		t.Fatalf("hinge with zero plane fields built %T, want *physics3d.HingeJoint", ps.Joints3D["j"])
 	}
 }
 
