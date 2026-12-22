@@ -1318,6 +1318,9 @@ type Renderer struct {
 	skyScratch             [skyboxUniformSize]byte
 	clothVertexScratch     []byte
 	clothUploads           uint64
+	// softBodyUploads counts in-place vertex rewrites of softBody3d parts and softBodyReuploads the new meshes uploaded after tearing changed a part's topology.
+	softBodyUploads   uint64
+	softBodyReuploads uint64
 
 	gpuTimer      *render3d.GPUTimer
 	frameCapture  *render3d.FrameCapture
@@ -4819,6 +4822,11 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 						pr.clothRev = pr.cloth.revision
 						r.clothUploads++
 					}
+				}
+			}
+			if pr.softBody != nil && pr.softRev != pr.softBody.revision && writeGPU {
+				if err := r.syncSoftBodyPart(pr, handleRef{slot: hSlot, gen: he.gen}); err != nil {
+					return err
 				}
 			}
 			world := drawableWorldMatrix(d)

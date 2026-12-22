@@ -199,9 +199,10 @@ func integrateQuatd(q quatd, rotVec vec3d) quatd {
 }
 
 type rigidBodyPose3D struct {
-	body *Body
-	pos  vec3d
-	rot  quatd
+	pos vec3d
+	rot quatd
+	// seen is the bodyHistoryGen of the last pruneBodyHistory that found the body still in World or attached.
+	seen uint64
 }
 
 type trackedBody3D struct {
@@ -326,8 +327,10 @@ type SoftWorld struct {
 	// Workers is excluded from Checksum.
 	Workers int
 
-	bodyHistory []rigidBodyPose3D
-	colorCache  softColorCache
+	// bodyHistory holds each rigid body's pose at the end of the previous Step, keyed by body so lookups stay constant-time however many bodies World holds.
+	bodyHistory    map[*Body]rigidBodyPose3D
+	bodyHistoryGen uint64
+	colorCache     softColorCache
 }
 
 // NewSoftWorld returns a SoftWorld with standard Y-up gravity (0, -9.81, 0),
@@ -878,23 +881,17 @@ func (sw *SoftWorld) validParticle(idx int) bool {
 }
 
 func (sw *SoftWorld) findBodyHistory(b *Body) (rigidBodyPose3D, bool) {
-	for _, h := range sw.bodyHistory {
-		if h.body == b {
-			return h, true
-		}
-	}
-	return rigidBodyPose3D{}, false
+	h, ok := sw.bodyHistory[b]
+	return h, ok
 }
 
 func (sw *SoftWorld) saveBodyHistory(b *Body, pos vec3d, rot quatd) {
-	for i := range sw.bodyHistory {
-		if sw.bodyHistory[i].body == b {
-			sw.bodyHistory[i].pos = pos
-			sw.bodyHistory[i].rot = rot
-			return
-		}
+	if sw.bodyHistory == nil {
+		sw.bodyHistory = make(map[*Body]rigidBodyPose3D)
 	}
-	sw.bodyHistory = append(sw.bodyHistory, rigidBodyPose3D{body: b, pos: pos, rot: rot})
+	h := sw.bodyHistory[b]
+	h.pos, h.rot = pos, rot
+	sw.bodyHistory[b] = h
 }
 
 // ClearBodyHistory clears cached rigid-body poses used for substep interpolation
@@ -903,36 +900,33 @@ func (sw *SoftWorld) ClearBodyHistory() {
 	if sw == nil {
 		return
 	}
-	sw.bodyHistory = sw.bodyHistory[:0]
+	clear(sw.bodyHistory)
 }
 
+// pruneBodyHistory drops the poses of bodies that are neither in worldBodies nor attached, in time linear in the body count, so removed bodies are released.
 func (sw *SoftWorld) pruneBodyHistory(worldBodies []*Body, tracked []trackedBody3D) {
 	if len(sw.bodyHistory) == 0 {
 		return
 	}
-	kept := sw.bodyHistory[:0]
-	for _, h := range sw.bodyHistory {
-		alive := false
-		for _, b := range worldBodies {
-			if b == h.body {
-				alive = true
-				break
-			}
-		}
-		if !alive {
-			for ti := range tracked {
-				if tracked[ti].body == h.body {
-					alive = true
-					break
-				}
-			}
-		}
-		if alive {
-			kept = append(kept, h)
+	sw.bodyHistoryGen++
+	gen := sw.bodyHistoryGen
+	mark := func(b *Body) {
+		if h, ok := sw.bodyHistory[b]; ok {
+			h.seen = gen
+			sw.bodyHistory[b] = h
 		}
 	}
-	clear(sw.bodyHistory[len(kept):])
-	sw.bodyHistory = kept
+	for _, b := range worldBodies {
+		mark(b)
+	}
+	for ti := range tracked {
+		mark(tracked[ti].body)
+	}
+	for b, h := range sw.bodyHistory {
+		if h.seen != gen {
+			delete(sw.bodyHistory, b)
+		}
+	}
 }
 
 type collisionHit3D struct {

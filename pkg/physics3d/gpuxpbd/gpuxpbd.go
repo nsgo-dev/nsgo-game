@@ -212,8 +212,10 @@ func batchLayoutDesc(label string) gpu.BindGroupLayoutDesc {
 // and dev.SupportsCompute() is true, simulation runs in WGSL compute shaders;
 // otherwise NewGPUSoftSim falls back cleanly to CPU simulation.
 // Both GPU and CPU fallback paths solve particles, Distances, Bendings, and
-// analytic SphereColliders/PlaneColliders; Volumes and SoftWorld.World rigid-body
-// collisions/attachments are omitted on both paths for consistent behavior.
+// analytic SphereColliders/PlaneColliders; Volumes, Pressures, ShapeMatchings,
+// tearing (DistanceConstraint.BreakStretch and MaxForce), and SoftWorld.World
+// rigid-body collisions/attachments are omitted on both paths for consistent
+// behavior. Constraints already Broken in sw stay inactive on both paths.
 func NewGPUSoftSim(cx *core.Scope, dev *gpu.Device, sw *physics3d.SoftWorld, opts Options) (*GPUSoftSim, error) {
 	if sw == nil || len(sw.Particles) == 0 {
 		return nil, fmt.Errorf("%w: SoftWorld must contain at least one particle", ErrInvalidConfig)
@@ -1168,6 +1170,11 @@ func cloneSoftWorldForCPU(src *physics3d.SoftWorld, substeps, iters int) *physic
 	dst.Workers = max(src.Workers, 1)
 	dst.Particles = append([]physics3d.Particle(nil), src.Particles...)
 	dst.Distances = append([]physics3d.DistanceConstraint(nil), src.Distances...)
+	// The GPU solver has no breaking test, so the fallback never tears either.
+	for i := range dst.Distances {
+		dst.Distances[i].BreakStretch = 0
+		dst.Distances[i].MaxForce = 0
+	}
 	dst.Bendings = append([]physics3d.BendingConstraint(nil), src.Bendings...)
 	// Omit src.Volumes so GPU and CPU fallback paths solve the exact same constraint set.
 	return dst

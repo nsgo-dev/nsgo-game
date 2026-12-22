@@ -310,7 +310,7 @@ func BakeSceneHLOD(b *Built, opts SceneHLODOptions) (*SceneHLODResult, error) {
 		worldMat := d.Node.WorldMatrix()
 		for pi := range d.Parts {
 			p := &d.Parts[pi]
-			if p.Skin != nil || p.morph != nil || p.cloth != nil ||
+			if p.Skin != nil || p.morph != nil || p.cloth != nil || p.softBody != nil ||
 				p.Material.AlphaMode == render3d.AlphaBlend ||
 				p.Material.Transmission > 0 ||
 				p.Material.Shader != nil ||

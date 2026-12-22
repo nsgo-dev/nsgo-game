@@ -1210,7 +1210,7 @@ func (p *GPUPicker) prepareDraws(entries []GPUPickEntry, _ bool) ([]gpuPickDraw,
 				if len(posed.Positions) < 3 {
 					continue
 				}
-				dynamic := d.Skin != nil || part.morph != nil || part.cloth != nil
+				dynamic := d.Skin != nil || part.morph != nil || part.cloth != nil || part.softBody != nil
 				gm, err := p.meshForPart(d, pi, posed, dynamic)
 				if err != nil {
 					return nil, nil, err

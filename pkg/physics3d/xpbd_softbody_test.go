@@ -1175,3 +1175,46 @@ func TestSoftWorldMaxForceTensionOnly(t *testing.T) {
 		t.Fatal("MaxForce constraint did not break under excessive tension")
 	}
 }
+
+func TestTearBrokenConstraintsSkipsUnchangedStateAndCatchesNewBreaks(t *testing.T) {
+	sw := physics3d.NewSoftWorld()
+	grid, mesh := sw.AddTearableCloth(physics3d.ClothConfig{Width: 3, Height: 3, Cols: 3, Rows: 3})
+	full := append([][3]int(nil), mesh.Triangles...)
+	if splits, n := sw.TearBrokenConstraints(mesh); len(splits) != 0 || n != 0 {
+		t.Fatalf("untorn cloth: splits=%v torn=%d, want none", splits, n)
+	}
+
+	a, b := grid.Index(1, 0), grid.Index(1, 1)
+	broke := false
+	for i := range sw.Distances {
+		c := &sw.Distances[i]
+		if (c.A == a && c.B == b) || (c.A == b && c.B == a) {
+			c.Broken = true
+			broke = true
+		}
+	}
+	if !broke {
+		t.Fatal("no distance constraint joins the edge")
+	}
+	if _, n := sw.TearBrokenConstraints(mesh); n == 0 || len(mesh.Triangles) >= len(full) {
+		t.Fatalf("break after a sync was skipped: torn=%d triangles=%d of %d", n, len(mesh.Triangles), len(full))
+	}
+	torn := len(mesh.Triangles)
+	if splits, n := sw.TearBrokenConstraints(mesh); len(splits) != 0 || n != 0 || len(mesh.Triangles) != torn {
+		t.Fatalf("repeat call changed the mesh: splits=%v torn=%d triangles=%d, want %d", splits, n, len(mesh.Triangles), torn)
+	}
+
+	// A caller restoring the triangles must not be mistaken for an unchanged mesh.
+	mesh.Triangles = append(mesh.Triangles[:0], full...)
+	sw.TearBrokenConstraints(mesh)
+	for _, tri := range mesh.Triangles {
+		hasA, hasB := false, false
+		for _, v := range tri {
+			hasA = hasA || v == a
+			hasB = hasB || v == b
+		}
+		if hasA && hasB {
+			t.Fatalf("triangle %v still spans the broken edge after the mesh was restored", tri)
+		}
+	}
+}

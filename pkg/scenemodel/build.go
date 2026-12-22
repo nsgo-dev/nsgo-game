@@ -470,6 +470,8 @@ type Part struct {
 	gltfMatIndexPlus1 int
 	// cloth links a deforming cloth3d part back to its *Cloth so Renderer.Prepare detects revision changes.
 	cloth *Cloth
+	// softBody links a part BuildSoftBodies deforms back to its *SoftBody so Renderer.Prepare rewrites its vertices when the revision advances and uploads a new mesh when tearing changes its topology.
+	softBody *SoftBody
 	// droppedVariants describes the variants left out of Variants because their material reads other UVs than the mesh carries, for ExportGLB to report as "material_variant".
 	droppedVariants []string
 }
@@ -1229,7 +1231,9 @@ type meshKey struct {
 	colors bool
 	// cloth uniquely identifies one deforming cloth3d mesh so Renderer never shares its GPU buffer across cloths.
 	cloth *Cloth
-	valid bool
+	// softBody uniquely identifies one mesh a softBody3d simulation deforms, for the same reason.
+	softBody *SoftBody
+	valid    bool
 }
 
 // materialFeatureKey identifies a material's optional lit-pass shading features using canonical IEEE-754 bits of the sanitized uniform so NaN, Inf and -0 never split or poison map keys, and parts differing only in rim, backlight, anisotropy, sheen or subsurface never share a MaterialID.

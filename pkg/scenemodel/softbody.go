@@ -52,6 +52,8 @@ type SoftBody struct {
 	restTearParts []int
 	restPartUV    map[int]math3d.Vec2
 	revision      uint64
+	// topology advances whenever the bound mesh's vertex count or indices change (tearing or Reset), so Renderer uploads a new mesh instead of rewriting vertices in place.
+	topology uint64
 }
 
 // Revision returns the monotonically increasing counter incremented whenever Sync updates the mesh.
@@ -85,6 +87,8 @@ type SoftBodyBridge struct {
 // BuildSoftBodies constructs a SoftBodyBridge for every object in b declaring ObjectDoc.SoftBody3D,
 // attaching world to SoftWorld.World for two-way soft-rigid collisions when world is non-nil.
 // Scenes with no softBody3d objects return an empty bridge without allocating a SoftWorld.
+//
+// Build and Built.SimulateTo do not simulate softBody3d objects: call BuildSoftBodies once and SoftBodyBridge.Step every frame. Call it before adding b to a Renderer, because it gives each soft body's first part a mesh of its own (cloth mode replaces it with a grid) that Renderer must upload; Renderer then rewrites the part's vertices whenever Step or Sync moves them and uploads a new mesh when tearing changes its topology.
 func BuildSoftBodies(b *Built, world *physics3d.World) (*SoftBodyBridge, error) {
 	br := &SoftBodyBridge{}
 	if b == nil {
@@ -158,13 +162,6 @@ func BuildSoftBodies(b *Built, world *physics3d.World) (*SoftBodyBridge, error) 
 			sw.SelfContact = true
 		}
 
-		// Deep-clone any shared cached primitive mesh slices and assign a unique MeshID
-		// so deforming this soft body never mutates static primitives or aliases GPU caches.
-		if item.draw != nil && len(item.draw.Parts) > 0 {
-			detachSoftBodyPartMesh(&item.draw.Parts[0], nextMeshID)
-			nextMeshID++
-		}
-
 		sb := &SoftBody{
 			Object:                  item.id,
 			Node:                    item.node,
@@ -175,6 +172,13 @@ func BuildSoftBodies(b *Built, world *physics3d.World) (*SoftBodyBridge, error) 
 			PressureConstraint:      -1,
 			ShapeMatchingConstraint: -1,
 			worldToLocal:            invWorld,
+		}
+
+		// Deep-clone any shared cached primitive mesh slices and assign a unique MeshID
+		// so deforming this soft body never mutates static primitives or aliases GPU caches.
+		if item.draw != nil && len(item.draw.Parts) > 0 {
+			detachSoftBodyPartMesh(&item.draw.Parts[0], nextMeshID, sb)
+			nextMeshID++
 		}
 
 		firstParticle := len(sw.Particles)
@@ -245,7 +249,7 @@ func BuildSoftBodies(b *Built, world *physics3d.World) (*SoftBodyBridge, error) 
 	return br, nil
 }
 
-func detachSoftBodyPartMesh(part *Part, uniqueMeshID uint32) {
+func detachSoftBodyPartMesh(part *Part, uniqueMeshID uint32, sb *SoftBody) {
 	part.Mesh.Positions = slices.Clone(part.Mesh.Positions)
 	part.Mesh.Normals = slices.Clone(part.Mesh.Normals)
 	part.Mesh.UVs = slices.Clone(part.Mesh.UVs)
@@ -255,7 +259,63 @@ func detachSoftBodyPartMesh(part *Part, uniqueMeshID uint32) {
 	part.LODs = nil
 	part.lodLevels = nil
 	part.MeshID = uniqueMeshID
-	part.meshKey = meshKey{}
+	// A valid key unique to sb keeps Renderer from range-checking MeshID against Built.Meshes and from sharing the GPU mesh with any other part.
+	part.meshKey = meshKey{softBody: sb, valid: true}
+	part.softBody = sb
+}
+
+// syncSoftBodyPart brings pr's GPU mesh up to date with the mesh SoftBodyBridge.Sync last wrote: it rewrites the vertex buffer in place while the topology is unchanged, and uploads a new mesh when tearing or Reset changed the vertex count or indices (or the mesh carries vertex colors, which have no in-place path).
+func (r *Renderer) syncSoftBodyPart(pr *partRecord, ref handleRef) error {
+	sb, p, d := pr.softBody, pr.part, pr.drawable
+	if int(pr.meshSlot) >= len(r.meshes) {
+		return nil
+	}
+	sm := r.meshes[pr.meshSlot]
+	if sm == nil || sm.state != resReady {
+		return nil
+	}
+	if pr.softTopo == sb.topology && sm.colored == nil && sm.gpu != nil && sm.gpu.Valid() {
+		scratch, err := sm.gpu.UpdateVertices(r.dev, p.Mesh, r.clothVertexScratch)
+		if err != nil {
+			return fmt.Errorf("scenemodel: softBody3d %q vertices: %w", d.Object, err)
+		}
+		r.clothVertexScratch = scratch
+		if sm.outlineGPU != nil && sm.outlineGPU.Valid() {
+			outlineMesh := p.Mesh
+			if smoothed, sErr := render3d.SmoothOutlineNormals(p.Mesh); sErr == nil {
+				outlineMesh = smoothed
+			}
+			scratch, err = sm.outlineGPU.UpdateVertices(r.dev, outlineMesh, r.clothVertexScratch)
+			if err != nil {
+				return fmt.Errorf("scenemodel: softBody3d %q outline vertices: %w", d.Object, err)
+			}
+			r.clothVertexScratch = scratch
+		}
+		pr.softRev = sb.revision
+		r.softBodyUploads++
+		return nil
+	}
+
+	key := sm.key
+	oldSlot := pr.meshSlot
+	r.releaseMesh(oldSlot, pr.hasOutline)
+	// Another handle drawing the same Built may still hold the old slot; unkey it so the acquire below uploads the current mesh instead of reusing the stale one.
+	if cur, ok := r.meshByKey[key]; ok && cur == oldSlot {
+		delete(r.meshByKey, key)
+	}
+	slot, _, err := r.acquireMesh(d.Object, key, p.Mesh, p.VertexColors, key.colored, pr.hasOutline, ref, false)
+	if err != nil {
+		return fmt.Errorf("scenemodel: softBody3d %q mesh: %w", d.Object, err)
+	}
+	pr.meshSlot = slot
+	pr.vertices = uint32(len(p.Mesh.Positions))
+	pr.triangles = uint32(len(p.Mesh.Indices) / 3)
+	if len(p.Mesh.Indices) == 0 {
+		pr.triangles = uint32(len(p.Mesh.Positions) / 3)
+	}
+	pr.softRev, pr.softTopo = sb.revision, sb.topology
+	r.softBodyReuploads++
+	return nil
 }
 
 // Step advances SoftWorld by dt, splits any newly broken tearable cloth constraints,
@@ -316,6 +376,7 @@ func (br *SoftBodyBridge) Reset() {
 			sb.Tearable.Particles = slices.Clone(sb.restTearParts)
 			sb.Particles = sb.Tearable.Particles
 			sb.Triangles = sb.Tearable.Triangles
+			sb.topology++
 			if len(sb.restPartUV) > 0 {
 				sb.particleUV = make(map[int]math3d.Vec2, len(sb.restPartUV))
 				for k, v := range sb.restPartUV {
@@ -437,6 +498,7 @@ func (sb *SoftBody) syncMesh() {
 	switch {
 	case sb.Tearable != nil:
 		nP := len(sb.Tearable.Particles)
+		topologyChanged := nP != len(mesh.Positions)
 		particleToLocal := make(map[int]uint32, nP)
 		if cap(mesh.Positions) < nP {
 			mesh.Positions = make([]math3d.Vec3, nP)
@@ -476,16 +538,27 @@ func (sb *SoftBody) syncMesh() {
 				mesh.UVs[li] = uv
 			}
 		}
+		prevIndices := mesh.Indices
 		indices := mesh.Indices[:0]
 		for _, tri := range sb.Tearable.Triangles {
 			i0, ok0 := particleToLocal[tri[0]]
 			i1, ok1 := particleToLocal[tri[1]]
 			i2, ok2 := particleToLocal[tri[2]]
 			if ok0 && ok1 && ok2 {
+				// indices shares prevIndices' backing array, so compare each slot before append overwrites it.
+				if k := len(indices); !topologyChanged && (k+2 >= len(prevIndices) || prevIndices[k] != i0 || prevIndices[k+1] != i1 || prevIndices[k+2] != i2) {
+					topologyChanged = true
+				}
 				indices = append(indices, i0, i1, i2)
 			}
 		}
+		if len(indices) != len(prevIndices) {
+			topologyChanged = true
+		}
 		mesh.Indices = indices
+		if topologyChanged {
+			sb.topology++
+		}
 		recomputeSmoothNormals(mesh.Positions, mesh.Indices, mesh.Normals)
 
 	case len(sb.trilinearVert) == len(mesh.Positions) && len(sb.Particles) == 8:
@@ -896,6 +969,8 @@ func initClothSoftBody(sw *physics3d.SoftWorld, sb *SoftBody, worldMat math3d.Ma
 	}
 	if sb.Drawable != nil && len(sb.Drawable.Parts) > 0 {
 		sb.Drawable.Parts[0].Mesh = restMesh
+		// Per-vertex colors described the replaced mesh's vertices, not the grid's.
+		sb.Drawable.Parts[0].VertexColors = nil
 		sb.Drawable.Parts[0].Material.DoubleSided = true
 	}
 	return nil

@@ -14,6 +14,37 @@ type TearableMesh struct {
 	Particles       []int
 	Triangles       [][3]int
 	SyncContactTris bool
+
+	// synced fingerprints the state TearBrokenConstraints last left the mesh in, so later calls with no new breaks return without scanning bendings and triangles.
+	synced tearSyncState
+}
+
+// tearSyncState records the SoftWorld, its DistanceConstraint and broken counts, and the mesh's triangle and particle counts after a TearBrokenConstraints pass. Breaking a constraint, replacing Distances, or editing the mesh changes one of them.
+type tearSyncState struct {
+	world                       *SoftWorld
+	distances, broken           int
+	triangles, particles, bends int
+}
+
+func (sw *SoftWorld) brokenDistanceCount() int {
+	n := 0
+	for i := range sw.Distances {
+		if sw.Distances[i].Broken {
+			n++
+		}
+	}
+	return n
+}
+
+func (sw *SoftWorld) tearSyncStateOf(mesh *TearableMesh, broken int) tearSyncState {
+	return tearSyncState{
+		world:     sw,
+		distances: len(sw.Distances),
+		broken:    broken,
+		triangles: len(mesh.Triangles),
+		particles: len(mesh.Particles),
+		bends:     len(sw.Bendings),
+	}
 }
 
 // NewTearableCloth wraps a ClothGrid into a TearableMesh initialized with the grid's
@@ -70,10 +101,18 @@ func (sw *SoftWorld) TearEdge(mesh *TearableMesh, a, b int) ([]int, bool) {
 // removing triangles spanning broken edges and cleanly duplicating vertices whose
 // remaining triangle fans disconnect.
 // It returns newly created duplicate particle indices and the number of newly torn edges
-// processed on this call.
+// processed on this call. A call that finds no constraint broken, and no change to
+// Distances, Bendings, or mesh, since the previous call for mesh returns after one pass
+// over Distances.
 func (sw *SoftWorld) TearBrokenConstraints(mesh *TearableMesh) ([]int, int) {
 	if sw == nil || len(sw.Distances) == 0 {
 		return nil, 0
+	}
+	if mesh != nil {
+		if mesh.synced == sw.tearSyncStateOf(mesh, sw.brokenDistanceCount()) {
+			return nil, 0
+		}
+		defer func() { mesh.synced = sw.tearSyncStateOf(mesh, sw.brokenDistanceCount()) }()
 	}
 	brokenEdges := make(map[[2]int]struct{})
 	for i := range sw.Distances {
