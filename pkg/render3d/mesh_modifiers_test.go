@@ -597,6 +597,38 @@ func TestDeformAlongCurveBoundaryNormalsWrapExtendAndNon2PiTwist(t *testing.T) {
 	})
 }
 
+func TestDeformAlongCurveFitToCurveWrapKeepsFarEndOnCurveEnd(t *testing.T) {
+	// For this span/length pair (v-lo)*(curveLen/meshSpan) overshoots curveLen by one ulp, so the far ring used to wrap to the curve start.
+	const span = float32(8.374074935913086)
+	const length = float32(43.84394073486328)
+	bar := makeSegmentedBarMesh(t, render3d.DeformAxisY, span, 4)
+	line := math3d.NewLineCurve3D(math3d.Vec3{}, math3d.Vec3{Z: length})
+	curveLen := line.Length()
+
+	got, err := render3d.DeformAlongCurve(bar, line, render3d.CurveDeformOptions{
+		Axis:       render3d.DeformAxisY,
+		FitToCurve: true,
+		OutOfRange: render3d.CurveOutOfRangeWrap,
+	})
+	if err != nil {
+		t.Fatalf("DeformAlongCurve: %v", err)
+	}
+	assertUnitNormalsAndValid(t, got)
+	top := 0
+	for i, orig := range bar.Positions {
+		if orig.Y < span/2-1e-4 {
+			continue
+		}
+		top++
+		if d := got.Positions[i].Z - curveLen; d > 1e-3 || d < -1e-3 {
+			t.Fatalf("far-end vert %d z = %v, want curve end %v", i, got.Positions[i].Z, curveLen)
+		}
+	}
+	if top == 0 {
+		t.Fatal("no far-end vertices checked")
+	}
+}
+
 func TestDeformEdgeCasesTightBendRawCoordBoundsLimitsAndTinyAngle(t *testing.T) {
 	t.Run("tight_bend_collapsed_jacobian_tangents_stay_orthogonal", func(t *testing.T) {
 		// Quarter circle of radius R=0.5 with a bar of cross-section radius 0.5 (R == crossRadius)

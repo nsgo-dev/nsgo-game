@@ -604,7 +604,13 @@ func DeformAlongCurve(m Mesh, curve math3d.Curve3D, opts CurveDeformOptions) (Me
 
 	for i, p := range out.Positions {
 		v := [3]float64{float64(p.X), float64(p.Y), float64(p.Z)}
-		s := (v[axisIdx]-origin)*dsDv + offset
+		var s float64
+		if opts.FitToCurve {
+			// Normalize before scaling so the far end of the span lands exactly on curveLen; (v-lo)*(curveLen/meshSpan) can overshoot it by an ulp, which CurveOutOfRangeWrap would wrap to the curve start.
+			s = (v[axisIdx]-origin)/meshSpan*curveLen*scale + offset
+		} else {
+			s = (v[axisIdx]-origin)*dsDv + offset
+		}
 		cross1, cross2 := v[c1], v[c2]
 
 		b := evalBasis(s)
