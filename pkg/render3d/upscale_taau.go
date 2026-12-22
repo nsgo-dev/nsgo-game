@@ -19,7 +19,7 @@ const (
 	taauMaxBGCache      = 8
 	easuUniformSize     = 3 * 16            // 48 bytes
 	rcasUniformSize     = 2 * 16            // 32 bytes
-	taauUniformSize     = 4*64 + 10*16      // 416 bytes
+	taauUniformSize     = 4*64 + 12*16      // 448 bytes
 	taauMaxUniformSize  = taauUniformSize
 	taauMinPhaseCount   = 8
 	taauMaxPhaseCount   = 64
@@ -191,14 +191,18 @@ func (t *DynamicResolutionTarget) ResetHistory() {
 	t.upscaler.resetHistory()
 }
 
-// BeginFrame resets the per-frame dynamic uniform ring cursor and safely
-// releases GPU resources retired during previous frames (resize targets, grown
-// uniform rings, evicted bind groups). Call once per frame after submitting
-// the previous frame's command encoder.
+// BeginFrame resets the per-frame dynamic uniform ring cursor, clears any
+// jitter recorded by [ApplyJitter]/[ApplyJitterForSize] on the previous frame,
+// and safely releases GPU resources retired during previous frames (resize
+// targets, grown uniform rings, evicted bind groups). Call once per frame after
+// submitting the previous frame's command encoder.
 func (t *DynamicResolutionTarget) BeginFrame() {
 	if t == nil || t.closed {
 		return
 	}
+	t.rtInUse = false
+	t.appliedJitterPx = [2]float32{}
+	t.hasAppliedJitter = false
 	_ = t.flushRetiredOffscreen()
 	if t.upscaler != nil {
 		t.upscaler.beginFrame()
@@ -215,6 +219,15 @@ type TemporalUpscaleInput struct {
 	// Velocity is an optional 2D screen-space velocity texture storing per-frame
 	// screen UV delta (currUV - prevUV) in .xy. When nil, TAAU falls back to
 	// camera depth reprojection via PrevViewProj * InvViewProj.
+	//
+	// Sampling convention:
+	//   - When VelocitySubViewport is true, Velocity is sampled in the active
+	//     sub-viewport [0..ScaledW, 0..ScaledH] using Velocity's own dimensions.
+	//   - When VelocitySubViewport is false and Velocity's dimensions equal
+	//     (ScaledW, ScaledH), Velocity is sampled at jittered sub-resolution
+	//     texel centers matching Begin3D.
+	//   - Otherwise (for example a native-resolution velocity texture), Velocity
+	//     is sampled at unjittered full-frame UVs.
 	Velocity *gpu.Texture
 	// VelocitySubViewport reports that Velocity is a native-capacity texture
 	// whose active data occupies the scaled sub-viewport [0..ScaledW, 0..ScaledH].
@@ -228,8 +241,10 @@ type TemporalUpscaleInput struct {
 	// [0..ScaledW, 0..ScaledH] of a native-capacity texture.
 	ReactiveSubViewport bool
 	// Depth optionally overrides the sub-resolution depth texture used for 3x3
-	// foreground velocity dilation and depth disocclusion. When nil, the
-	// target's own DepthTexture() is used.
+	// foreground velocity dilation and depth disocclusion. Accepts either a
+	// full-UV (ScaledW x ScaledH) depth texture or a larger native/allocated
+	// depth texture whose active data occupies [0..ScaledW, 0..ScaledH].
+	// When nil, the target's own DepthTexture() is used.
 	Depth *gpu.Texture
 	// ViewMatrix overrides the camera view matrix (world -> view). When zero and
 	// Camera is non-nil, Camera.ViewMatrix() is used.
@@ -284,18 +299,13 @@ fn vs_upscale_fs(@builtin(vertex_index) vid: u32) -> TAAUFsOut {
 
 const taauCommonWGSL = `
 fn up_scrub_color(c: vec4<f32>) -> vec4<f32> {
-	let mx = max(c.r, max(c.g, c.b));
-	let mn = min(c.r, min(c.g, c.b));
-	var rgb = c.rgb;
-	if (!(mx >= -1e20 && mx < 1e20 && mn > -1e20)) {
-		rgb = vec3<f32>(0.0, 0.0, 0.0);
-	}
-	rgb = max(rgb, vec3<f32>(0.0, 0.0, 0.0));
-	var a = c.a;
-	if (!(a >= 0.0 && a <= 1.0)) {
-		a = clamp(select(1.0, a, a >= -1e20 && a < 1e20), 0.0, 1.0);
-	}
-	return vec4<f32>(rgb, a);
+	// Per-channel IEEE range predicates ensure single-channel NaN/Inf is scrubbed
+	// portably across Metal, SPIR-V, HLSL, WGSL, and software backends.
+	let r = select(0.0, c.r, c.r >= 0.0 && c.r < 1e20);
+	let g = select(0.0, c.g, c.g >= 0.0 && c.g < 1e20);
+	let b = select(0.0, c.b, c.b >= 0.0 && c.b < 1e20);
+	let a_fin = select(1.0, c.a, c.a >= -1e20 && c.a < 1e20);
+	return vec4<f32>(r, g, b, clamp(a_fin, 0.0, 1.0));
 }
 
 fn up_luma_hdr(c: vec3<f32>) -> f32 {
@@ -569,6 +579,8 @@ struct TAAUUniform {
 	vel_max_flags: vec4<f32>,     // xy = vel_uv_max, z = vel_is_subrect, w = react_is_subrect
 	react_map: vec4<f32>,         // xy = react_uv_scale, zw = react_uv_min
 	react_max_pad: vec4<f32>,     // xy = react_uv_max, zw = reserved
+	depth_map: vec4<f32>,         // xy = 1 / depth_tex_size, zw = depth_uv_min
+	depth_max_pad: vec4<f32>,     // xy = depth_uv_max, zw = reserved
 }
 
 @group(0) @binding(0) var<uniform> u: TAAUUniform;
@@ -635,12 +647,15 @@ fn taau_clip_aabb(aabb_min: vec3<f32>, aabb_max: vec3<f32>, hist: vec3<f32>) -> 
 	return clamp(hist, aabb_min, safe_max);
 }
 
-fn taau_world_pos(screen_uv: vec2<f32>, d: f32) -> vec3<f32> {
+fn taau_unproject_h(screen_uv: vec2<f32>, d: f32) -> vec4<f32> {
 	let ndc = vec4<f32>(screen_uv.x * 2.0 - 1.0, 1.0 - screen_uv.y * 2.0, d, 1.0);
-	let wh = u.inv_view_proj * ndc;
+	return u.inv_view_proj * ndc;
+}
+
+fn taau_world_from_h(wh: vec4<f32>) -> vec3<f32> {
 	var w = wh.w;
-	if (abs(w) < 1e-6) {
-		w = 1.0;
+	if (abs(w) < 1e-12) {
+		w = select(-1e-12, 1e-12, w >= 0.0);
 	}
 	return wh.xyz / w;
 }
@@ -706,18 +721,20 @@ fn fs_taau(in: TAAUFsOut) -> TAAUOut {
 	let max_idx = max(scaled_size - vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 0.0));
 	let sub_px_exact = in.uv * scaled_size + jitter_px;
 	let base_texel = clamp(floor(sub_px_exact), vec2<f32>(0.0, 0.0), max_idx);
-	let center_sub_uv = clamp((base_texel + vec2<f32>(0.5, 0.5)) * inv_alloc, uv_min, uv_max);
+	let center_depth_uv = clamp((base_texel + vec2<f32>(0.5, 0.5)) * u.depth_map.xy, u.depth_map.zw, u.depth_max_pad.xy);
 
-	// 3x3 depth dilation (closest foreground sample + near/far depth range for static-edge-safe
+	// 3x3 depth dilation (closest foreground sample + near/far solid depth range for static-edge-safe
 	// disocclusion) + 3x3 YCoCg color statistics + tight sub-pixel sample kernel.
 	var best_texel = base_texel;
 	var best_d = select(1.0, 0.0, is_rev);
+	var near_solid_d = select(1.0, 0.0, is_rev);
+	var near_solid_texel = base_texel;
 	var far_d = select(0.0, 1.0, is_rev);
 	var center_d = best_d;
 	var any_sky = false;
 	var any_solid = false;
 	if (has_depth) {
-		center_d = textureSampleLevel(src_depth, nearest_samp, center_sub_uv, 0);
+		center_d = textureSampleLevel(src_depth, nearest_samp, center_depth_uv, 0);
 		best_d = center_d;
 	}
 
@@ -765,16 +782,28 @@ fn fs_taau(in: TAAUFsOut) -> TAAUOut {
 			wide_wsum = wide_wsum + ww;
 
 			if (has_depth) {
-				let sd = textureSampleLevel(src_depth, nearest_samp, tap_uv, 0);
+				let depth_uv = clamp((tx + vec2<f32>(0.5, 0.5)) * u.depth_map.xy, u.depth_map.zw, u.depth_max_pad.xy);
+				let sd = textureSampleLevel(src_depth, nearest_samp, depth_uv, 0);
 				let tap_sky = select(sd >= 0.9999, sd <= 1e-7, is_rev);
 				if (tap_sky) {
 					any_sky = true;
 				} else {
-					any_solid = true;
-					let farther = select(sd > far_d, sd < far_d, is_rev);
-					if (farther) {
+					if (!any_solid) {
+						near_solid_d = sd;
+						near_solid_texel = tx;
 						far_d = sd;
+					} else {
+						let closer_solid = select(sd < near_solid_d, sd > near_solid_d, is_rev);
+						if (closer_solid) {
+							near_solid_d = sd;
+							near_solid_texel = tx;
+						}
+						let farther = select(sd > far_d, sd < far_d, is_rev);
+						if (farther) {
+							far_d = sd;
+						}
 					}
+					any_solid = true;
 				}
 				let closer = select(sd < best_d, sd > best_d, is_rev);
 				if (closer) {
@@ -787,24 +816,25 @@ fn fs_taau(in: TAAUFsOut) -> TAAUOut {
 
 	let cur_is_sky = has_depth && select(center_d >= 0.9999, center_d <= 1e-7, is_rev);
 
-	// Compute current linear view depth and near/far world positions for disocclusion checks.
+	// Compute current linear view depth (clamped to float16-safe 65000) and homogeneous world
+	// coordinates so infinite reversed-Z sky points (d=0, w=0) reproject with zero parallax.
 	var cur_view_depth: f32 = 0.0;
-	var best_world_pos = vec3<f32>(0.0, 0.0, 0.0);
+	var best_world_h = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+	var near_solid_world = vec3<f32>(0.0, 0.0, 0.0);
 	var far_world_pos = vec3<f32>(0.0, 0.0, 0.0);
 	let center_screen_uv = clamp((base_texel + vec2<f32>(0.5, 0.5) - jitter_px) / scaled_size, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
 	let best_screen_uv = clamp((best_texel + vec2<f32>(0.5, 0.5) - jitter_px) / scaled_size, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
 	if (has_depth && has_reproj) {
-		let d_center_safe = select(min(center_d, 0.9999), max(center_d, 1e-5), is_rev);
-		let center_world_pos = taau_world_pos(center_screen_uv, d_center_safe);
+		best_world_h = taau_unproject_h(best_screen_uv, best_d);
 		if (!cur_is_sky) {
-			let cv = (u.cur_view * vec4<f32>(center_world_pos, 1.0)).xyz;
-			cur_view_depth = max(-cv.z, 1e-4);
+			let center_world = taau_world_from_h(taau_unproject_h(center_screen_uv, center_d));
+			let cv = (u.cur_view * vec4<f32>(center_world, 1.0)).xyz;
+			cur_view_depth = clamp(-cv.z, 1e-4, 65000.0);
 		}
-		let d_best_safe = select(min(best_d, 0.9999), max(best_d, 1e-5), is_rev);
-		best_world_pos = taau_world_pos(best_screen_uv, d_best_safe);
 		if (any_solid) {
-			let d_far_safe = select(min(far_d, 0.9999), max(far_d, 1e-5), is_rev);
-			far_world_pos = taau_world_pos(center_screen_uv, d_far_safe);
+			let near_screen_uv = clamp((near_solid_texel + vec2<f32>(0.5, 0.5) - jitter_px) / scaled_size, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+			near_solid_world = taau_world_from_h(taau_unproject_h(near_screen_uv, near_solid_d));
+			far_world_pos = taau_world_from_h(taau_unproject_h(center_screen_uv, far_d));
 		}
 	}
 	let sky_flag = select(0.0, 1.0, cur_is_sky);
@@ -830,14 +860,15 @@ fn fs_taau(in: TAAUFsOut) -> TAAUOut {
 	if (has_velocity) {
 		var vel_uv = clamp(best_screen_uv * u.vel_map.xy, u.vel_map.zw, u.vel_max_flags.xy);
 		if (u.vel_max_flags.z > 0.5) {
-			vel_uv = clamp((best_texel + vec2<f32>(0.5, 0.5)) * inv_alloc, u.vel_map.zw, u.vel_max_flags.xy);
+			vel_uv = clamp((best_texel + vec2<f32>(0.5, 0.5)) * u.vel_map.xy, u.vel_map.zw, u.vel_max_flags.xy);
 		}
-		vel = textureSampleLevel(velocity_tex, nearest_samp, vel_uv, 0.0).xy;
-		if (!(vel.x > -10.0 && vel.x < 10.0 && vel.y > -10.0 && vel.y < 10.0)) {
-			vel = vec2<f32>(0.0, 0.0);
-		}
+		let raw_vel = textureSampleLevel(velocity_tex, nearest_samp, vel_uv, 0.0).xy;
+		vel = vec2<f32>(
+			select(0.0, raw_vel.x, raw_vel.x > -10.0 && raw_vel.x < 10.0),
+			select(0.0, raw_vel.y, raw_vel.y > -10.0 && raw_vel.y < 10.0),
+		);
 	} else if (has_depth && has_reproj) {
-		let prev_clip = u.prev_view_proj * vec4<f32>(best_world_pos, 1.0);
+		let prev_clip = u.prev_view_proj * best_world_h;
 		if (prev_clip.w > 1e-5) {
 			let prev_ndc = prev_clip.xyz / prev_clip.w;
 			let prev_screen = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
@@ -872,10 +903,10 @@ fn fs_taau(in: TAAUFsOut) -> TAAUOut {
 			disoccluded = true;
 		} else if (any_solid && !prev_is_sky) {
 			if (has_reproj && has_prev_view && prev_depth > 1e-4) {
-				let pv_near = (u.prev_view * vec4<f32>(best_world_pos, 1.0)).xyz;
+				let pv_near = (u.prev_view * vec4<f32>(near_solid_world, 1.0)).xyz;
 				let pv_far = (u.prev_view * vec4<f32>(far_world_pos, 1.0)).xyz;
-				let z_near = max(-pv_near.z, 1e-4);
-				let z_far = max(-pv_far.z, 1e-4);
+				let z_near = clamp(-pv_near.z, 1e-4, 65000.0);
+				let z_far = clamp(-pv_far.z, 1e-4, 65000.0);
 				let lo_z = min(z_near, z_far);
 				let hi_z = max(z_near, z_far);
 				let dist_z = max(0.0, max(lo_z - prev_depth, prev_depth - hi_z));
@@ -884,8 +915,8 @@ fn fs_taau(in: TAAUFsOut) -> TAAUOut {
 					disoccluded = true;
 				}
 			} else if (!has_reproj) {
-				let lo_d = min(best_d, far_d);
-				let hi_d = max(best_d, far_d);
+				let lo_d = min(near_solid_d, far_d);
+				let hi_d = max(near_solid_d, far_d);
 				let dist_d = max(0.0, max(lo_d - prev_ndc_d, prev_ndc_d - hi_d));
 				if (dist_d > 0.05) {
 					disoccluded = true;
@@ -899,7 +930,7 @@ fn fs_taau(in: TAAUFsOut) -> TAAUOut {
 	if (has_reactive) {
 		var react_uv = clamp(in.uv * u.react_map.xy, u.react_map.zw, u.react_max_pad.xy);
 		if (u.vel_max_flags.w > 0.5) {
-			react_uv = clamp(sub_px_exact * inv_alloc, u.react_map.zw, u.react_max_pad.xy);
+			react_uv = clamp(sub_px_exact * u.react_map.xy, u.react_map.zw, u.react_max_pad.xy);
 		}
 		reactive = clamp(textureSampleLevel(reactive_tex, linear_samp, react_uv, 0.0).r, 0.0, 1.0);
 	}
@@ -1361,7 +1392,7 @@ func (u *taauUpscaler) allocateRing(capacity int) error {
 	return nil
 }
 
-func (u *taauUpscaler) allocUniformSlot(data []byte) (uint32, error) {
+func (u *taauUpscaler) allocUniformSlot(data []byte) (*gpu.BindGroup, uint32, error) {
 	if epoch := u.dev.Epoch(); epoch != u.ringEpoch {
 		clear(u.ringUploaded)
 		u.ringEpoch = epoch
@@ -1374,7 +1405,7 @@ func (u *taauUpscaler) allocUniformSlot(data []byte) (uint32, error) {
 			nextCap = max(u.ringCap, taauInitialRingCap)
 		}
 		if err := u.allocateRing(nextCap); err != nil {
-			return 0, err
+			return nil, 0, err
 		}
 	}
 	slot := u.ringCursor
@@ -1387,7 +1418,7 @@ func (u *taauUpscaler) allocUniformSlot(data []byte) (uint32, error) {
 		u.ringUploaded[slot] = true
 		u.dev.WriteBuffer(u.ringBuf, off, dst)
 	}
-	return uint32(off), nil
+	return u.ringGroup, uint32(off), nil
 }
 
 func (u *taauUpscaler) ensureTargets(nativeW, nativeH uint32, needTemporal, needEASUOut bool) error {
@@ -1506,9 +1537,14 @@ func (u *taauUpscaler) retireCaches() {
 }
 
 func (u *taauUpscaler) getEASUPipeline(format gpu.TextureFormat) (*gpu.Pipeline, error) {
+	replaceIdx := -1
 	for i := range u.easuPipes {
-		if u.easuPipes[i].format == format && u.easuPipes[i].pipe.Valid() {
-			return u.easuPipes[i].pipe, nil
+		if u.easuPipes[i].format == format {
+			if u.easuPipes[i].pipe.Valid() {
+				return u.easuPipes[i].pipe, nil
+			}
+			replaceIdx = i
+			break
 		}
 	}
 	var pipe *gpu.Pipeline
@@ -1535,14 +1571,23 @@ func (u *taauUpscaler) getEASUPipeline(format gpu.TextureFormat) (*gpu.Pipeline,
 	if err != nil {
 		return nil, err
 	}
-	u.easuPipes = append(u.easuPipes, taauPipeEntry{format: format, pipe: pipe})
+	if replaceIdx >= 0 {
+		u.easuPipes[replaceIdx].pipe = pipe
+	} else {
+		u.easuPipes = append(u.easuPipes, taauPipeEntry{format: format, pipe: pipe})
+	}
 	return pipe, nil
 }
 
 func (u *taauUpscaler) getRCASPipeline(format gpu.TextureFormat) (*gpu.Pipeline, error) {
+	replaceIdx := -1
 	for i := range u.rcasPipes {
-		if u.rcasPipes[i].format == format && u.rcasPipes[i].pipe.Valid() {
-			return u.rcasPipes[i].pipe, nil
+		if u.rcasPipes[i].format == format {
+			if u.rcasPipes[i].pipe.Valid() {
+				return u.rcasPipes[i].pipe, nil
+			}
+			replaceIdx = i
+			break
 		}
 	}
 	var pipe *gpu.Pipeline
@@ -1569,7 +1614,11 @@ func (u *taauUpscaler) getRCASPipeline(format gpu.TextureFormat) (*gpu.Pipeline,
 	if err != nil {
 		return nil, err
 	}
-	u.rcasPipes = append(u.rcasPipes, taauPipeEntry{format: format, pipe: pipe})
+	if replaceIdx >= 0 {
+		u.rcasPipes[replaceIdx].pipe = pipe
+	} else {
+		u.rcasPipes = append(u.rcasPipes, taauPipeEntry{format: format, pipe: pipe})
+	}
 	return pipe, nil
 }
 
@@ -1918,7 +1967,7 @@ func (t *DynamicResolutionTarget) upscaleEASUIntoPass(pass *gpu.RenderPass, nati
 		return err
 	}
 	scaledW, scaledH := t.activeScaledDims(nativeW, nativeH)
-	off, err := u.stageEASUUniform(scaledW, scaledH, t.allocW, t.allocH, 0, 0)
+	ringBG, off, err := u.stageEASUUniform(scaledW, scaledH, t.allocW, t.allocH, 0, 0)
 	if err != nil {
 		return err
 	}
@@ -1926,13 +1975,13 @@ func (t *DynamicResolutionTarget) upscaleEASUIntoPass(pass *gpu.RenderPass, nati
 	pass.SetViewport(0, 0, float32(nativeW), float32(nativeH), 0, 1)
 	pass.SetScissor(0, 0, int32(nativeW), int32(nativeH))
 	pass.SetPipeline(pipe)
-	pass.SetBindGroup(0, u.ringGroup, u.dynOff[:]...)
+	pass.SetBindGroup(0, ringBG, u.dynOff[:]...)
 	pass.SetBindGroup(1, bg)
 	pass.Draw(3, 0)
 	return nil
 }
 
-func (u *taauUpscaler) stageEASUUniform(scaledW, scaledH, allocW, allocH int, jitterX, jitterY float32) (uint32, error) {
+func (u *taauUpscaler) stageEASUUniform(scaledW, scaledH, allocW, allocH int, jitterX, jitterY float32) (*gpu.BindGroup, uint32, error) {
 	invAllocW := 1.0 / float32(allocW)
 	invAllocH := 1.0 / float32(allocH)
 	uvMinX := 0.5 * invAllocW
@@ -1961,7 +2010,7 @@ func (u *taauUpscaler) stageEASUUniform(scaledW, scaledH, allocW, allocH int, ji
 	return u.allocUniformSlot(buf)
 }
 
-func (u *taauUpscaler) stageRCASUniform(nativeW, nativeH int, sharpness float32) (uint32, error) {
+func (u *taauUpscaler) stageRCASUniform(nativeW, nativeH int, sharpness float32) (*gpu.BindGroup, uint32, error) {
 	invW := 1.0 / float32(nativeW)
 	invH := 1.0 / float32(nativeH)
 	uvMinX := 0.5 * invW
@@ -1984,6 +2033,69 @@ func (u *taauUpscaler) stageRCASUniform(nativeW, nativeH int, sharpness float32)
 	taauPutFloat32(buf, 24, uvMaxX)
 	taauPutFloat32(buf, 28, uvMaxY)
 	return u.allocUniformSlot(buf)
+}
+
+func validateUpscaleDstTexture(tex *gpu.Texture) error {
+	if !tex.Valid() {
+		return fmt.Errorf("%w: invalid destination texture", ErrInvalidDynamicResolution)
+	}
+	d := tex.Desc()
+	if d.Dimension != gpu.Dim2D {
+		return fmt.Errorf("%w: destination texture dimension %v must be 2D", ErrInvalidDynamicResolution, d.Dimension)
+	}
+	if d.SampleCount > 1 {
+		return fmt.Errorf("%w: destination texture sample count %d must be 1", ErrInvalidDynamicResolution, d.SampleCount)
+	}
+	if d.Usage&gpu.TextureRenderAttachment == 0 {
+		return fmt.Errorf("%w: destination texture must include TextureRenderAttachment usage", ErrInvalidDynamicResolution)
+	}
+	if d.Format.IsDepthStencil() || d.Format.IsCompressed() {
+		return fmt.Errorf("%w: unsupported destination texture format %s", ErrInvalidDynamicResolution, d.Format)
+	}
+	return nil
+}
+
+func validateUpscaleSampledColorTexture(tex *gpu.Texture, name string) error {
+	if !tex.Valid() {
+		return fmt.Errorf("%w: invalid %s texture", ErrInvalidDynamicResolution, name)
+	}
+	d := tex.Desc()
+	if d.Dimension != gpu.Dim2D {
+		return fmt.Errorf("%w: %s texture dimension %v must be 2D", ErrInvalidDynamicResolution, name, d.Dimension)
+	}
+	if d.SampleCount > 1 {
+		return fmt.Errorf("%w: %s texture sample count %d must be 1", ErrInvalidDynamicResolution, name, d.SampleCount)
+	}
+	if d.Usage&gpu.TextureSampled == 0 {
+		return fmt.Errorf("%w: %s texture must include TextureSampled usage", ErrInvalidDynamicResolution, name)
+	}
+	if d.Format.IsDepthStencil() {
+		return fmt.Errorf("%w: %s texture format %s must be a color format", ErrInvalidDynamicResolution, name, d.Format)
+	}
+	return nil
+}
+
+func validateUpscaleDepthTexture(tex *gpu.Texture, scaledW, scaledH int) error {
+	if !tex.Valid() {
+		return fmt.Errorf("%w: invalid depth texture", ErrInvalidDynamicResolution)
+	}
+	d := tex.Desc()
+	if d.Dimension != gpu.Dim2D {
+		return fmt.Errorf("%w: depth texture dimension %v must be 2D", ErrInvalidDynamicResolution, d.Dimension)
+	}
+	if d.SampleCount > 1 {
+		return fmt.Errorf("%w: depth texture sample count %d must be 1", ErrInvalidDynamicResolution, d.SampleCount)
+	}
+	if d.Usage&gpu.TextureSampled == 0 {
+		return fmt.Errorf("%w: depth texture must include TextureSampled usage", ErrInvalidDynamicResolution)
+	}
+	if !d.Format.IsDepthStencil() || d.Format == gpu.FormatStencil8 {
+		return fmt.Errorf("%w: depth texture format %s must have a depth aspect", ErrInvalidDynamicResolution, d.Format)
+	}
+	if int(d.Width) < scaledW || int(d.Height) < scaledH {
+		return fmt.Errorf("%w: depth texture %dx%d is smaller than scaled viewport %dx%d", ErrInvalidDynamicResolution, d.Width, d.Height, scaledW, scaledH)
+	}
+	return nil
 }
 
 // UpscaleTemporal runs the configured upscaler onto dst (or the swapchain when
@@ -2027,17 +2139,26 @@ func (t *DynamicResolutionTarget) UpscaleTemporal(rec RenderPassRecorder, dst *g
 	if !dynResFinite32(input.Sharpness) || input.Sharpness < 0 || input.Sharpness > 1 {
 		return fmt.Errorf("%w: sharpness %v outside [0, 1]", ErrInvalidDynamicResolution, input.Sharpness)
 	}
-	if dst != nil && !dst.Valid() {
-		return fmt.Errorf("%w: invalid destination texture", ErrInvalidDynamicResolution)
+	scaledW, scaledH := t.activeScaledDims(nativeW, nativeH)
+	if dst != nil {
+		if err := validateUpscaleDstTexture(dst); err != nil {
+			return err
+		}
 	}
-	if input.Velocity != nil && !input.Velocity.Valid() {
-		return fmt.Errorf("%w: invalid velocity texture", ErrInvalidDynamicResolution)
+	if input.Velocity != nil {
+		if err := validateUpscaleSampledColorTexture(input.Velocity, "velocity"); err != nil {
+			return err
+		}
 	}
-	if input.Reactive != nil && !input.Reactive.Valid() {
-		return fmt.Errorf("%w: invalid reactive texture", ErrInvalidDynamicResolution)
+	if input.Reactive != nil {
+		if err := validateUpscaleSampledColorTexture(input.Reactive, "reactive"); err != nil {
+			return err
+		}
 	}
-	if input.Depth != nil && !input.Depth.Valid() {
-		return fmt.Errorf("%w: invalid depth texture", ErrInvalidDynamicResolution)
+	if input.Depth != nil {
+		if err := validateUpscaleDepthTexture(input.Depth, scaledW, scaledH); err != nil {
+			return err
+		}
 	}
 	if t.filter != DynamicResolutionEASU && t.filter != DynamicResolutionTAAU {
 		return t.Upscale(rec, dst, nativeW, nativeH)
@@ -2056,7 +2177,6 @@ func (t *DynamicResolutionTarget) UpscaleTemporal(rec RenderPassRecorder, dst *g
 	if input.Sharpness > 0 {
 		rcasSharp = input.Sharpness
 	}
-	scaledW, scaledH := t.activeScaledDims(nativeW, nativeH)
 
 	if t.filter == DynamicResolutionEASU {
 		return t.runEASU(u, rec, dst, outFmt, nativeW, nativeH, scaledW, scaledH, rcasSharp)
@@ -2085,7 +2205,7 @@ func (t *DynamicResolutionTarget) runEASU(
 		if err != nil {
 			return err
 		}
-		off, err := u.stageEASUUniform(scaledW, scaledH, t.allocW, t.allocH, 0, 0)
+		easuRingBG, off, err := u.stageEASUUniform(scaledW, scaledH, t.allocW, t.allocH, 0, 0)
 		if err != nil {
 			return err
 		}
@@ -2102,7 +2222,7 @@ func (t *DynamicResolutionTarget) runEASU(
 		pass.SetViewport(0, 0, float32(nativeW), float32(nativeH), 0, 1)
 		pass.SetScissor(0, 0, int32(nativeW), int32(nativeH))
 		pass.SetPipeline(pipe)
-		pass.SetBindGroup(0, u.ringGroup, u.dynOff[:]...)
+		pass.SetBindGroup(0, easuRingBG, u.dynOff[:]...)
 		pass.SetBindGroup(1, easuBG)
 		pass.Draw(3, 0)
 		pass.End()
@@ -2122,11 +2242,11 @@ func (t *DynamicResolutionTarget) runEASU(
 		return err
 	}
 
-	easuOff, err := u.stageEASUUniform(scaledW, scaledH, t.allocW, t.allocH, 0, 0)
+	easuRingBG, easuOff, err := u.stageEASUUniform(scaledW, scaledH, t.allocW, t.allocH, 0, 0)
 	if err != nil {
 		return err
 	}
-	rcasOff, err := u.stageRCASUniform(nativeW, nativeH, rcasSharp)
+	rcasRingBG, rcasOff, err := u.stageRCASUniform(nativeW, nativeH, rcasSharp)
 	if err != nil {
 		return err
 	}
@@ -2144,7 +2264,7 @@ func (t *DynamicResolutionTarget) runEASU(
 	passE.SetScissor(0, 0, int32(nativeW), int32(nativeH))
 	passE.SetPipeline(easuPipe)
 	u.dynOff[0] = easuOff
-	passE.SetBindGroup(0, u.ringGroup, u.dynOff[:]...)
+	passE.SetBindGroup(0, easuRingBG, u.dynOff[:]...)
 	passE.SetBindGroup(1, easuBG)
 	passE.Draw(3, 0)
 	passE.End()
@@ -2162,7 +2282,7 @@ func (t *DynamicResolutionTarget) runEASU(
 	passR.SetScissor(0, 0, int32(nativeW), int32(nativeH))
 	passR.SetPipeline(rcasPipe)
 	u.dynOff[0] = rcasOff
-	passR.SetBindGroup(0, u.ringGroup, u.dynOff[:]...)
+	passR.SetBindGroup(0, rcasRingBG, u.dynOff[:]...)
 	passR.SetBindGroup(1, u.targets.rcasEASUBG)
 	passR.Draw(3, 0)
 	passR.End()
@@ -2343,7 +2463,31 @@ func (t *DynamicResolutionTarget) runTAAU(
 		uvMaxY = uvMinY
 	}
 
-	// Velocity texture UV bounds (supports full-UV scaled/native textures or sub-viewport native-capacity textures).
+	// Compute UV mapping for depth texture (supports both full-UV scaledW x scaledH
+	// explicit depth overrides and native/allocated sub-viewport depth textures).
+	depthInvW, depthInvH := invAllocW, invAllocH
+	depthMinX, depthMinY := uvMinX, uvMinY
+	depthMaxX, depthMaxY := uvMaxX, uvMaxY
+	if hasDepth {
+		dd := boundDepth.Desc()
+		dw := max(dd.Width, 1)
+		dh := max(dd.Height, 1)
+		depthInvW = 1.0 / float32(dw)
+		depthInvH = 1.0 / float32(dh)
+		depthMinX = 0.5 * depthInvW
+		depthMinY = 0.5 * depthInvH
+		depthMaxX = (float32(min(scaledW, int(dw))) - 0.5) * depthInvW
+		depthMaxY = (float32(min(scaledH, int(dh))) - 0.5) * depthInvH
+		if depthMaxX < depthMinX {
+			depthMaxX = depthMinX
+		}
+		if depthMaxY < depthMinY {
+			depthMaxY = depthMinY
+		}
+	}
+
+	// Velocity texture UV bounds (supports full-UV scaled/native textures and sub-viewport textures
+	// using the velocity texture's own dimensions even when t.alloc is larger due to hysteresis).
 	velScaleX, velScaleY := float32(1), float32(1)
 	velMinX, velMinY := float32(0), float32(0)
 	velMaxX, velMaxY := float32(1), float32(1)
@@ -2354,8 +2498,10 @@ func (t *DynamicResolutionTarget) runTAAU(
 		vh := max(vd.Height, 1)
 		invVW := 1.0 / float32(vw)
 		invVH := 1.0 / float32(vh)
-		if input.VelocitySubViewport {
+		if input.VelocitySubViewport || (int(vw) == scaledW && int(vh) == scaledH) {
 			velIsSubrect = 1
+			velScaleX = invVW
+			velScaleY = invVH
 			velMinX = 0.5 * invVW
 			velMinY = 0.5 * invVH
 			velMaxX = (float32(min(scaledW, int(vw))) - 0.5) * invVW
@@ -2374,7 +2520,7 @@ func (t *DynamicResolutionTarget) runTAAU(
 		}
 	}
 
-	// Reactive mask UV bounds.
+	// Reactive mask UV bounds (scales by reactive texture's own dimensions in sub-viewport mode).
 	reactScaleX, reactScaleY := float32(1), float32(1)
 	reactMinX, reactMinY := float32(0), float32(0)
 	reactMaxX, reactMaxY := float32(1), float32(1)
@@ -2387,6 +2533,8 @@ func (t *DynamicResolutionTarget) runTAAU(
 		invRH := 1.0 / float32(rh)
 		if input.ReactiveSubViewport {
 			reactIsSubrect = 1
+			reactScaleX = invRW
+			reactScaleY = invRH
 			reactMinX = 0.5 * invRW
 			reactMinY = 0.5 * invRH
 			reactMaxX = (float32(min(scaledW, int(rw))) - 0.5) * invRW
@@ -2463,12 +2611,20 @@ func (t *DynamicResolutionTarget) runTAAU(
 	taauPutFloat32(buf, 404, reactMaxY)
 	taauPutFloat32(buf, 408, 0)
 	taauPutFloat32(buf, 412, 0)
+	taauPutFloat32(buf, 416, depthInvW)
+	taauPutFloat32(buf, 420, depthInvH)
+	taauPutFloat32(buf, 424, depthMinX)
+	taauPutFloat32(buf, 428, depthMinY)
+	taauPutFloat32(buf, 432, depthMaxX)
+	taauPutFloat32(buf, 436, depthMaxY)
+	taauPutFloat32(buf, 440, 0)
+	taauPutFloat32(buf, 444, 0)
 
-	taauOff, err := u.allocUniformSlot(buf)
+	taauRingBG, taauOff, err := u.allocUniformSlot(buf)
 	if err != nil {
 		return err
 	}
-	rcasOff, err := u.stageRCASUniform(nativeW, nativeH, rcasSharp)
+	rcasRingBG, rcasOff, err := u.stageRCASUniform(nativeW, nativeH, rcasSharp)
 	if err != nil {
 		return err
 	}
@@ -2495,7 +2651,7 @@ func (t *DynamicResolutionTarget) runTAAU(
 	passT.SetScissor(0, 0, int32(nativeW), int32(nativeH))
 	passT.SetPipeline(u.taauPipe)
 	u.dynOff[0] = taauOff
-	passT.SetBindGroup(0, u.ringGroup, u.dynOff[:]...)
+	passT.SetBindGroup(0, taauRingBG, u.dynOff[:]...)
 	passT.SetBindGroup(1, taauBG)
 	passT.Draw(3, 0)
 	passT.End()
@@ -2514,7 +2670,7 @@ func (t *DynamicResolutionTarget) runTAAU(
 	passP.SetScissor(0, 0, int32(nativeW), int32(nativeH))
 	passP.SetPipeline(rcasPipe)
 	u.dynOff[0] = rcasOff
-	passP.SetBindGroup(0, u.ringGroup, u.dynOff[:]...)
+	passP.SetBindGroup(0, rcasRingBG, u.dynOff[:]...)
 	passP.SetBindGroup(1, u.targets.rcasHistBG[writeIdx])
 	passP.Draw(3, 0)
 	passP.End()
