@@ -76,6 +76,17 @@ func (d RenderTextureDesc) Validate() error {
 	if d.Layers > 1 && d.effectiveSampleCount() > 1 {
 		return fmt.Errorf("%w: array render texture with %d layers does not support %dx MSAA", ErrInvalidRenderTexture, d.Layers, d.effectiveSampleCount())
 	}
+	if samples := d.effectiveSampleCount(); samples > 1 {
+		if len(d.ColorAttachments) > 0 {
+			for i, att := range d.ColorAttachments {
+				if f := att.effectiveFormat(); isFloat32ColorFormat(f) {
+					return fmt.Errorf("%w: color attachment %d format %s does not support %dx MSAA", ErrInvalidRenderTexture, i, f, samples)
+				}
+			}
+		} else if f := d.effectiveColorFormat(); isFloat32ColorFormat(f) {
+			return fmt.Errorf("%w: color format %s does not support %dx MSAA", ErrInvalidRenderTexture, f, samples)
+		}
+	}
 	if d.Sampler != nil {
 		if err := d.Sampler.Validate(); err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidRenderTexture, err)
@@ -131,7 +142,6 @@ type RenderTexture struct {
 	specs          []renderTextureAttachmentSpec
 	attachments    []renderTextureAttachment
 	depth          *gpu.Texture
-	gpuTex         *GPUTexture
 	label          string
 	width          uint32
 	height         uint32
@@ -151,6 +161,7 @@ type RenderTexture struct {
 	depthTrackID   uint64
 	retired        []retiredRenderTextureSet
 	usedInFrame    bool
+	frameStarted   bool
 	closed         bool
 }
 
@@ -313,7 +324,6 @@ func NewRenderTexture(cx *core.Scope, dev *gpu.Device, desc RenderTextureDesc) (
 		specs:         specs,
 		attachments:   attachments,
 		depth:         depthTex,
-		gpuTex:        attachments[0].gpuTex,
 		label:         label,
 		width:         desc.Width,
 		height:        desc.Height,
@@ -417,10 +427,7 @@ func (rt *RenderTexture) DepthTexture() *gpu.Texture {
 //
 // The returned handle is owned by rt; do not close it independently. After a [RenderTexture.Resize] that returns resized == true, re-fetch GPUTexture and recreate any bind groups built from the previous handle.
 func (rt *RenderTexture) GPUTexture() *GPUTexture {
-	if rt == nil {
-		return nil
-	}
-	return rt.gpuTex
+	return rt.ColorGPUTexture(0)
 }
 
 // Width returns the render texture width in pixels, or zero for a nil receiver.
@@ -495,7 +502,7 @@ func (rt *RenderTexture) MipSize(mip uint32) (uint32, uint32) {
 	return gpu.MipSize(rt.width, rt.height, mip)
 }
 
-// SamplerOptions returns the [SamplerOptions] configured for sampling rt (defaulting to [SamplerLinearClamp], which enables linear mipmap filtering when rt has mipmaps).
+// SamplerOptions returns the [SamplerOptions] configured for sampling rt (defaulting to [SamplerNearestClamp] for unfilterable 32-bit float formats and [SamplerLinearClamp] otherwise, which enables linear mipmap filtering when rt has mipmaps).
 func (rt *RenderTexture) SamplerOptions() SamplerOptions {
 	if rt == nil {
 		return SamplerLinearClamp()
@@ -510,7 +517,7 @@ func (rt *RenderTexture) SamplerOptions() SamplerOptions {
 		}
 		return opts
 	}
-	opts := SamplerLinearClamp()
+	opts := defaultSamplerForFormat(rt.colorFormat)
 	opts.Label = rt.label + ".sampler"
 	opts.Retained = rt.retained
 	return opts
@@ -629,10 +636,15 @@ func (rt *RenderTexture) Resize(dev *gpu.Device, width, height uint32) (bool, er
 	rt.width = width
 	rt.height = height
 	rt.mipLevels = nextMips
-	rt.gpuTex = nextAttachments[0].gpuTex
 	rt.generation++
-	if rt.usedInFrame {
+	wasUsed := rt.usedInFrame
+	rt.usedInFrame = false
+	if wasUsed {
 		rt.retired = append(rt.retired, oldSet)
+		if !rt.frameStarted && len(rt.retired) > renderTextureUnframedRetiredCap {
+			_ = closeRenderTextureSet(&rt.retired[0])
+			rt.retired = slices.Delete(rt.retired, 0, 1)
+		}
 	} else {
 		_ = closeRenderTextureSet(&oldSet)
 	}
@@ -791,7 +803,6 @@ func (rt *RenderTexture) Close() error {
 	rt.target = nil
 	rt.attachments = nil
 	rt.depth = nil
-	rt.gpuTex = nil
 	rt.depthTrackID = 0
 	record(closeRenderTextureSet(&active))
 	return first

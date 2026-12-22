@@ -10,6 +10,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -1054,5 +1055,686 @@ func TestMRTSurvivesReactiveEffectReruns(t *testing.T) {
 	root.Dispose()
 	if rt.Valid() {
 		t.Fatal("MRT RenderTexture remained valid after root scope disposal")
+	}
+}
+
+func TestMRTUnframedResizeRetirementBoundedAndUsedInFrameReset(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	before := render3d.ResourceSummary()
+	rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:       "unframed-mrt",
+		Width:       8,
+		Height:      8,
+		DepthFormat: gpu.FormatDepth24Plus,
+		ColorAttachments: []render3d.RenderAttachmentDesc{
+			{Label: "c0", Format: gpu.FormatRGBA8Unorm},
+			{Label: "c1", Format: gpu.FormatRGBA16Float},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+
+	// Record one pass, then resize twice consecutively without a second pass.
+	// The first Resize retires gen 1; the second Resize sees usedInFrame == false
+	// and must close gen 2 immediately.
+	enc := dev.BeginEncoder()
+	p := rt.BeginClearPass(enc, []core.Color{core.RGB(0x112233)}, 1.0)
+	p.End()
+	gen1Tex := rt.ColorTextureAt(0)
+	if resized, err := rt.Resize(dev, 10, 10); err != nil || !resized {
+		t.Fatalf("Resize #1 = (%v, %v)", resized, err)
+	}
+	if !gen1Tex.Valid() {
+		t.Fatal("gen 1 texture must stay valid while retired mid-frame")
+	}
+	gen2Tex := rt.ColorTextureAt(0)
+	if resized, err := rt.Resize(dev, 12, 12); err != nil || !resized {
+		t.Fatalf("Resize #2 = (%v, %v)", resized, err)
+	}
+	if gen2Tex.Valid() {
+		t.Fatal("unused intermediate gen 2 texture should be closed immediately when Resize resets usedInFrame")
+	}
+	dev.Submit(enc.Finish())
+
+	// Repeated pass + Resize without ever calling BeginFrame must bound retired
+	// sets to renderTextureUnframedRetiredCap (4) instead of leaking unboundedly.
+	var retiredFirst *gpu.Texture
+	for i := range 8 {
+		e := dev.BeginEncoder()
+		pass := rt.BeginClearPass(e, []core.Color{core.RGB(0x010203)}, 1.0)
+		pass.End()
+		dev.Submit(e.Finish())
+		cur := rt.ColorTextureAt(0)
+		if i == 0 {
+			retiredFirst = cur
+		}
+		if resized, err := rt.Resize(dev, uint32(14+i), uint32(14+i)); err != nil || !resized {
+			t.Fatalf("loop Resize %d = (%v, %v)", i, resized, err)
+		}
+	}
+	if retiredFirst.Valid() {
+		t.Fatal("oldest unframed retired texture should have been evicted once cap was exceeded")
+	}
+	// Each set tracks 3 textures (2 color + 1 depth); at most 1 active + 4 retired = 5 sets = 15 textures.
+	mid := render3d.ResourceSummary()
+	if got := mid.TextureCount - before.TextureCount; got > 15 {
+		t.Fatalf("unframed retired TextureCount delta = %d, want <= 15 (1 active + 4 retired sets)", got)
+	}
+
+	if err := rt.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	after := render3d.ResourceSummary()
+	if after.TextureCount != before.TextureCount || after.TextureBytes != before.TextureBytes {
+		t.Fatalf("VRAM leak after Close: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestMRTGPUTextureSyncAfterColorGPUTextureClose(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:  "sync-gt",
+		Width:  8,
+		Height: 8,
+		ColorAttachments: []render3d.RenderAttachmentDesc{
+			{Label: "c0", Format: gpu.FormatRGBA8Unorm},
+			{Label: "c1", Format: gpu.FormatRGBA16Float},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+
+	// Closing the borrowed handle detaches the wrapper without closing the
+	// underlying gpu.Texture; GPUTexture() must stay in sync with ColorGPUTexture(0).
+	if err := rt.ColorGPUTexture(0).Close(); err != nil {
+		t.Fatalf("ColorGPUTexture(0).Close: %v", err)
+	}
+	if !rt.Texture().Valid() {
+		t.Fatal("underlying attachment 0 texture was closed by non-owning wrapper")
+	}
+	gt := rt.GPUTexture()
+	if gt == nil || !gt.Valid() || gt.Texture() != rt.Texture() {
+		t.Fatalf("GPUTexture() returned stale/invalid handle after ColorGPUTexture(0).Close: %v", gt)
+	}
+	if rt.ColorGPUTexture(0) != gt {
+		t.Fatal("ColorGPUTexture(0) and GPUTexture() must return the same live wrapper")
+	}
+}
+
+func TestMRTFloat32PortabilityConstraintsAndNearestDefaultSampler(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	// Reject 32-bit float formats with 4x MSAA on RenderTextureDesc.
+	for _, f := range []gpu.TextureFormat{gpu.FormatR32Float, gpu.FormatRGBA32Float} {
+		if _, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+			Width:       8,
+			Height:      8,
+			ColorFormat: f,
+			SampleCount: 4,
+		}); !errors.Is(err, render3d.ErrInvalidRenderTexture) {
+			t.Fatalf("single %s with 4x MSAA = %v, want ErrInvalidRenderTexture", f, err)
+		}
+		if _, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+			Width:       8,
+			Height:      8,
+			SampleCount: 4,
+			ColorAttachments: []render3d.RenderAttachmentDesc{
+				{Format: gpu.FormatRGBA8Unorm},
+				{Format: f},
+			},
+		}); !errors.Is(err, render3d.ErrInvalidRenderTexture) {
+			t.Fatalf("MRT %s with 4x MSAA = %v, want ErrInvalidRenderTexture", f, err)
+		}
+	}
+
+	// Reject 32-bit float formats with Blend != nil or SampleCount > 1 on CustomShaderDesc.
+	for _, f := range []gpu.TextureFormat{gpu.FormatR32Float, gpu.FormatRGBA32Float} {
+		singleBlend := render3d.CustomShaderDesc{
+			Label:       "f32-blend",
+			Language:    render3d.ShaderWGSL,
+			Source:      mrtComposite2WGSL,
+			ColorFormat: f,
+			Blend:       gpu.BlendAlpha(),
+		}
+		if err := singleBlend.Validate(); !errors.Is(err, render3d.ErrInvalidCustomMaterial) {
+			t.Fatalf("single %s with Blend = %v, want ErrInvalidCustomMaterial", f, err)
+		}
+		singleMSAA := render3d.CustomShaderDesc{
+			Label:       "f32-msaa",
+			Language:    render3d.ShaderWGSL,
+			Source:      mrtComposite2WGSL,
+			ColorFormat: f,
+			SampleCount: 4,
+		}
+		if err := singleMSAA.Validate(); !errors.Is(err, render3d.ErrInvalidCustomMaterial) {
+			t.Fatalf("single %s with 4x MSAA = %v, want ErrInvalidCustomMaterial", f, err)
+		}
+		mrtBlend := render3d.CustomShaderDesc{
+			Label:    "f32-mrt-blend",
+			Language: render3d.ShaderWGSL,
+			Source:   mrtFullscreenWrite2WGSL,
+			ColorTargets: []gpu.ColorTargetState{
+				{Format: gpu.FormatRGBA8Unorm},
+				{Format: f, Blend: gpu.BlendOpaque()},
+			},
+		}
+		if err := mrtBlend.Validate(); !errors.Is(err, render3d.ErrInvalidCustomMaterial) {
+			t.Fatalf("MRT %s with Blend = %v, want ErrInvalidCustomMaterial", f, err)
+		}
+		mrtMSAA := render3d.CustomShaderDesc{
+			Label:       "f32-mrt-msaa",
+			Language:    render3d.ShaderWGSL,
+			Source:      mrtFullscreenWrite2WGSL,
+			SampleCount: 4,
+			ColorTargets: []gpu.ColorTargetState{
+				{Format: gpu.FormatRGBA8Unorm},
+				{Format: f},
+			},
+		}
+		if err := mrtMSAA.Validate(); !errors.Is(err, render3d.ErrInvalidCustomMaterial) {
+			t.Fatalf("MRT %s with 4x MSAA = %v, want ErrInvalidCustomMaterial", f, err)
+		}
+	}
+
+	// Single-target R32Float with Blend: nil keeps Blend == nil in compiled pipeline target.
+	r32Mat, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label:       "r32-unblended",
+		Language:    render3d.ShaderWGSL,
+		Source:      mrtComposite2WGSL,
+		ColorFormat: gpu.FormatR32Float,
+		Params: []render3d.ShaderParamDesc{
+			{Name: "tex0", Kind: render3d.ParamTexture},
+			{Name: "tex1", Kind: render3d.ParamTexture},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCustomMaterial R32Float: %v", err)
+	}
+	t.Cleanup(func() { _ = r32Mat.Close() })
+	if cts := r32Mat.ColorTargets(); len(cts) != 1 || cts[0].Blend != nil {
+		t.Fatalf("R32Float single target Blend = %+v, want nil", cts)
+	}
+
+	// Default ColorSamplerOptions / ColorSampler uses nearest for R32Float/RGBA32Float
+	// and shares rt.Sampler(dev) when formats share the same default or parent sampler.
+	rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:  "mixed-samplers",
+		Width:  8,
+		Height: 8,
+		ColorAttachments: []render3d.RenderAttachmentDesc{
+			{Label: "hdr", Format: gpu.FormatRGBA16Float},
+			{Label: "norm", Format: gpu.FormatRGBA8Unorm},
+			{Label: "depth_lin", Format: gpu.FormatR32Float},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture mixed-samplers: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+
+	if opts0 := rt.ColorSamplerOptions(0); opts0.MinFilter != gpu.FilterLinear {
+		t.Fatalf("att0 RGBA16Float default MinFilter = %v, want FilterLinear", opts0.MinFilter)
+	}
+	if opts2 := rt.ColorSamplerOptions(2); opts2.MinFilter != gpu.FilterNearest || opts2.MagFilter != gpu.FilterNearest {
+		t.Fatalf("att2 R32Float default sampler = %+v, want nearest", opts2)
+	}
+	s0, err := rt.ColorSampler(dev, 0)
+	if err != nil {
+		t.Fatalf("ColorSampler(0): %v", err)
+	}
+	s1, err := rt.ColorSampler(dev, 1)
+	if err != nil {
+		t.Fatalf("ColorSampler(1): %v", err)
+	}
+	s2, err := rt.ColorSampler(dev, 2)
+	if err != nil {
+		t.Fatalf("ColorSampler(2): %v", err)
+	}
+	if s0 != s1 {
+		t.Fatal("attachments 0 and 1 sharing default linear sampler must reuse rt.Sampler(dev)")
+	}
+	if s2 == s0 || s2.Options().MinFilter != gpu.FilterNearest {
+		t.Fatalf("attachment 2 R32Float sampler must be a distinct nearest sampler, got %+v", s2.Options())
+	}
+
+	// Verify parent Sampler override is shared across attachments without duplicating samplers.
+	parentOpts := render3d.SamplerNearestClamp()
+	rtShared, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:   "shared-parent-sampler",
+		Width:   8,
+		Height:  8,
+		Sampler: &parentOpts,
+		ColorAttachments: []render3d.RenderAttachmentDesc{
+			{Label: "a", Format: gpu.FormatRGBA8Unorm},
+			{Label: "b", Format: gpu.FormatRGBA16Float},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture shared-parent-sampler: %v", err)
+	}
+	t.Cleanup(func() { _ = rtShared.Close() })
+	ps, err := rtShared.Sampler(dev)
+	if err != nil {
+		t.Fatalf("Sampler: %v", err)
+	}
+	ps0, err := rtShared.ColorSampler(dev, 0)
+	if err != nil {
+		t.Fatalf("ColorSampler(0): %v", err)
+	}
+	ps1, err := rtShared.ColorSampler(dev, 1)
+	if err != nil {
+		t.Fatalf("ColorSampler(1): %v", err)
+	}
+	if ps0 != ps || ps1 != ps {
+		t.Fatal("attachments inheriting RenderTextureDesc.Sampler must reuse rt.Sampler(dev)")
+	}
+
+	// Live sampling of att2 R32Float using rt.ColorSampler(dev, 2).
+	writer, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label:        "r32-samp-writer",
+		Language:     render3d.ShaderWGSL,
+		Source:       mrtFullscreenWrite3WGSL,
+		ColorTargets: rt.ColorTargets(),
+		Params: []render3d.ShaderParamDesc{
+			{Name: "hdr_val", Kind: render3d.ParamVec4, Default: math3d.Vec4{X: 2.0, Y: 0, Z: 0, W: 1}},
+			{Name: "norm_val", Kind: render3d.ParamVec4, Default: math3d.Vec4{X: 0, Y: 0.75, Z: 0, W: 1}},
+			{Name: "scalar_val", Kind: render3d.ParamFloat, Default: float32(0.5)},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCustomMaterial writer: %v", err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	consumer, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label:       "r32-samp-consumer",
+		Language:    render3d.ShaderWGSL,
+		Source:      mrtComposite3WGSL,
+		ColorFormat: dev.SurfaceFormat(),
+		Params: []render3d.ShaderParamDesc{
+			{Name: "tex0", Kind: render3d.ParamTexture},
+			{Name: "tex1", Kind: render3d.ParamTexture},
+			{Name: "tex2", Kind: render3d.ParamTexture},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCustomMaterial consumer: %v", err)
+	}
+	t.Cleanup(func() { _ = consumer.Close() })
+	_ = consumer.SetTexture("tex0", rt.ColorGPUTexture(0), s0)
+	_ = consumer.SetTexture("tex1", rt.ColorGPUTexture(1), s1)
+	_ = consumer.SetTexture("tex2", rt.ColorGPUTexture(2), s2)
+	if err := consumer.Sync(dev); err != nil {
+		t.Fatalf("consumer.Sync: %v", err)
+	}
+	quad, err := render3d.UploadMesh(nil, dev, mrtFullscreenQuadMesh(0.5), render3d.MeshUpload{Label: "r32-quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quad.Close() })
+
+	enc := dev.BeginEncoder()
+	p1 := rt.BeginClearPass(enc, nil, 1.0)
+	writer.Draw(p1, quad)
+	p1.End()
+	p2 := enc.BeginRenderPass(gpu.RenderPassDesc{
+		Label: "present",
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x000000),
+		}},
+	})
+	consumer.Draw(p2, quad)
+	p2.End()
+	dev.Submit(enc.Finish())
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("GPU error sampling R32Float with ColorSampler(dev, 2): %v", err)
+	}
+	px := sr.Image().RGBAAt(8, 8)
+	mrtAssertCloseU8(t, "sampled.R", px.R, 128, 4)
+	mrtAssertCloseU8(t, "sampled.G", px.G, 191, 4)
+	mrtAssertCloseU8(t, "sampled.B", px.B, 128, 4)
+}
+
+func TestMRTSingleElementColorAttachmentsLabel(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	before := render3d.ResourceSummary()
+	rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:       "single-mrt",
+		Width:       8,
+		Height:      8,
+		DepthFormat: gpu.FormatDepth24Plus,
+		ColorAttachments: []render3d.RenderAttachmentDesc{
+			{Label: "custom.albedo", Format: gpu.FormatRGBA16Float},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture single ColorAttachments: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+
+	if got := rt.ColorLabelAt(0); got != "custom.albedo" {
+		t.Fatalf("ColorLabelAt(0) = %q, want %q", got, "custom.albedo")
+	}
+	if gpu.DebugLabelsEnabled {
+		if got := rt.ColorTextureAt(0).Desc().Label; got != "custom.albedo" {
+			t.Fatalf("ColorTextureAt(0).Desc().Label = %q, want %q", got, "custom.albedo")
+		}
+		if got := rt.DepthTexture().Desc().Label; got != "single-mrt.depth" {
+			t.Fatalf("DepthTexture().Desc().Label = %q, want %q", got, "single-mrt.depth")
+		}
+	}
+	var foundColor, foundDepth bool
+	for _, r := range render3d.Resources() {
+		if r.Label == "custom.albedo" && r.Format == gpu.FormatRGBA16Float.String() {
+			foundColor = true
+		}
+		if r.Label == "single-mrt.depth" && r.Format == gpu.FormatDepth24Plus.String() {
+			foundDepth = true
+		}
+	}
+	if !foundColor || !foundDepth {
+		t.Fatalf("Resources() missing expected labels: foundColor=%v foundDepth=%v", foundColor, foundDepth)
+	}
+	if err := rt.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	after := render3d.ResourceSummary()
+	if after.TextureCount != before.TextureCount || after.TextureBytes != before.TextureBytes {
+		t.Fatalf("VRAM leak after Close: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestMRTWriteMaskNoneAndPartialChannelMask(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:  "writemask-mrt",
+		Width:  8,
+		Height: 8,
+		ColorAttachments: []render3d.RenderAttachmentDesc{
+			{Label: "none-mask", Format: gpu.FormatRGBA8Unorm},
+			{Label: "rg-mask", Format: gpu.FormatRGBA8Unorm},
+			{Label: "all-mask", Format: gpu.FormatRGBA8Unorm},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+
+	mat, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label:    "writemask-mat",
+		Language: render3d.ShaderWGSL,
+		Source:   mrtFullscreenWrite3WGSL,
+		ColorTargets: []gpu.ColorTargetState{
+			{Format: gpu.FormatRGBA8Unorm, WriteMask: gpu.ColorWriteNone},
+			{Format: gpu.FormatRGBA8Unorm, WriteMask: gpu.ColorWriteRed | gpu.ColorWriteGreen},
+			{Format: gpu.FormatRGBA8Unorm}, // 0 defaults to ColorWriteAll
+		},
+		Params: []render3d.ShaderParamDesc{
+			{Name: "hdr_val", Kind: render3d.ParamVec4, Default: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}},
+			{Name: "norm_val", Kind: render3d.ParamVec4, Default: math3d.Vec4{X: 0.8, Y: 0.4, Z: 0.0, W: 0.0}},
+			{Name: "scalar_val", Kind: render3d.ParamFloat, Default: float32(0.6)},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCustomMaterial: %v", err)
+	}
+	t.Cleanup(func() { _ = mat.Close() })
+
+	cts := mat.ColorTargets()
+	if len(cts) != 3 || cts[0].WriteMask != gpu.ColorWriteNone ||
+		cts[1].WriteMask != (gpu.ColorWriteRed|gpu.ColorWriteGreen) ||
+		cts[2].WriteMask != gpu.ColorWriteAll {
+		t.Fatalf("unexpected compiled ColorTargets WriteMasks: %+v", cts)
+	}
+
+	quad, err := render3d.UploadMesh(nil, dev, mrtFullscreenQuadMesh(0.5), render3d.MeshUpload{Label: "wm-quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quad.Close() })
+
+	enc := dev.BeginEncoder()
+	pass := rt.BeginClearPass(enc, []core.Color{
+		core.RGB(0x102030), // att0: WriteMask None -> stays (16, 32, 48, 255)
+		core.RGB(0x112299), // att1: RG mask -> R,G overwritten to (204, 102), B,A stay (153, 255)
+		core.RGB(0x000000), // att2: WriteMask All -> overwritten to (153, 0, 0, 255)
+	}, 1.0)
+	mat.Draw(pass, quad)
+	pass.End()
+	dev.Submit(enc.Finish())
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("WriteMask GPU error: %v", err)
+	}
+
+	p0 := mrtReadRGBA8Pixel(t, dev, rt.ColorTextureAt(0), 4, 4)
+	mrtAssertCloseU8(t, "att0(None).R", p0.R, 0x10, 1)
+	mrtAssertCloseU8(t, "att0(None).G", p0.G, 0x20, 1)
+	mrtAssertCloseU8(t, "att0(None).B", p0.B, 0x30, 1)
+	mrtAssertCloseU8(t, "att0(None).A", p0.A, 0xff, 1)
+
+	p1 := mrtReadRGBA8Pixel(t, dev, rt.ColorTextureAt(1), 4, 4)
+	mrtAssertCloseU8(t, "att1(RG).R", p1.R, 204, 3)
+	mrtAssertCloseU8(t, "att1(RG).G", p1.G, 102, 3)
+	mrtAssertCloseU8(t, "att1(RG).B", p1.B, 0x99, 1)
+	mrtAssertCloseU8(t, "att1(RG).A", p1.A, 0xff, 1)
+
+	p2 := mrtReadRGBA8Pixel(t, dev, rt.ColorTextureAt(2), 4, 4)
+	mrtAssertCloseU8(t, "att2(All).R", p2.R, 153, 3)
+	mrtAssertCloseU8(t, "att2(All).G", p2.G, 0, 1)
+	mrtAssertCloseU8(t, "att2(All).B", p2.B, 0, 1)
+	mrtAssertCloseU8(t, "att2(All).A", p2.A, 255, 1)
+}
+
+func TestMRTViewportRendererAndGenerateMipmaps(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	before := render3d.ResourceSummary()
+
+	// Create a mixed-format MRT RenderTexture with 3 mip levels + depth.
+	mrtRT, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:       "vp-mrt",
+		Width:       16,
+		Height:      16,
+		MipLevels:   3,
+		DepthFormat: gpu.FormatDepth24Plus,
+		ColorAttachments: []render3d.RenderAttachmentDesc{
+			{Label: "vp.hdr", Format: gpu.FormatRGBA16Float},
+			{Label: "vp.albedo", Format: gpu.FormatRGBA8Unorm},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture MRT mipmapped: %v", err)
+	}
+	t.Cleanup(func() { _ = mrtRT.Close() })
+
+	otherRT, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:       "vp-other",
+		Width:       8,
+		Height:      8,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture other: %v", err)
+	}
+	t.Cleanup(func() { _ = otherRT.Close() })
+
+	vr, err := render3d.NewViewportRenderer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewViewportRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = vr.Close() })
+
+	mat, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label:        "vp-mrt-mat",
+		Language:     render3d.ShaderWGSL,
+		Source:       mrtFullscreenWrite2WGSL,
+		ColorTargets: mrtRT.ColorTargets(),
+		DepthFormat:  mrtRT.DepthFormat(),
+		Params: []render3d.ShaderParamDesc{
+			{Name: "color0", Kind: render3d.ParamVec4, Default: math3d.Vec4{X: 1.5, Y: 0.5, Z: 0.25, W: 1.0}},
+			{Name: "color1", Kind: render3d.ParamVec4, Default: math3d.Vec4{X: 0.25, Y: 0.75, Z: 0.5, W: 1.0}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCustomMaterial: %v", err)
+	}
+	t.Cleanup(func() { _ = mat.Close() })
+
+	quad, err := render3d.UploadMesh(nil, dev, mrtFullscreenQuadMesh(0.5), render3d.MeshUpload{Label: "vp-quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quad.Close() })
+
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 2, 1, 0.1, 20)
+	// Views:
+	// 0: initial pass into mrtRT (draws left half with Viewport, clears both attachments)
+	// 1: interleaved view into otherRT (forces mrtRT pass to close)
+	// 2: reopen pass into mrtRT (must load BOTH color attachments, not re-clear att 1!)
+	// 3: continuation pass into mrtRT with ResetDepth: true (must load BOTH color attachments!)
+	views := []render3d.CameraView{
+		{Name: "mrt-init", Camera: cam, Target: mrtRT, Priority: 0, ClearColor: core.RGB(0x000000)},
+		{Name: "other", Camera: cam, Target: otherRT, Priority: 1, ClearColor: core.RGB(0x000000)},
+		{Name: "mrt-reopen", Camera: cam, Target: mrtRT, Priority: 2},
+		{Name: "mrt-cont", Camera: cam, Target: mrtRT, Priority: 3, ResetDepth: true},
+	}
+
+	enc := dev.BeginEncoder()
+	if err := vr.RenderEncoder(dev, enc, render3d.SurfaceDesc{HasDepth: true}, views, func(ctx render3d.ViewportContext) {
+		if ctx.View.Name == "mrt-init" {
+			mat.Draw(ctx.Pass, quad)
+		}
+	}); err != nil {
+		t.Fatalf("ViewportRenderer.RenderEncoder: %v", err)
+	}
+
+	// Generate mip levels 1..2 for BOTH mixed-format MRT attachments inside the same encoder.
+	if err := mrtRT.GenerateMipmapsPass(dev, enc); err != nil {
+		t.Fatalf("GenerateMipmapsPass MRT: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("ViewportRenderer + GenerateMipmapsPass MRT GPU error: %v", err)
+	}
+
+	// Verify both attachments survived reopen & continuation passes intact at mip 0 and downsampled to mip 2 (4x4).
+	readMip2HDR := func() [4]float32 {
+		var got [4]float32
+		dev.ReadTexture(mrtRT.ColorTextureAt(0), gpu.TextureRegion{MipLevel: 2, X: 1, Y: 1, Width: 1, Height: 1}, func(raw []byte, err error) {
+			if err != nil {
+				t.Fatalf("ReadTexture att0 mip 2: %v", err)
+			}
+			for ch := range 4 {
+				got[ch] = mrtFloat16ToFloat32(binary.LittleEndian.Uint16(raw[ch*2:]))
+			}
+		})
+		return got
+	}
+	readMip2RGBA8 := func() color.RGBA {
+		var got color.RGBA
+		dev.ReadTexture(mrtRT.ColorTextureAt(1), gpu.TextureRegion{MipLevel: 2, X: 1, Y: 1, Width: 1, Height: 1}, func(raw []byte, err error) {
+			if err != nil {
+				t.Fatalf("ReadTexture att1 mip 2: %v", err)
+			}
+			got = color.RGBA{R: raw[0], G: raw[1], B: raw[2], A: raw[3]}
+		})
+		return got
+	}
+
+	m2HDR := readMip2HDR()
+	if math.Abs(float64(m2HDR[0]-1.5)) > 0.05 || math.Abs(float64(m2HDR[1]-0.5)) > 0.05 {
+		t.Fatalf("att0 mip 2 HDR = %v, want ~(1.5, 0.5, 0.25, 1.0)", m2HDR)
+	}
+	m2Albedo := readMip2RGBA8()
+	mrtAssertCloseU8(t, "att1 mip2.R", m2Albedo.R, 64, 3)
+	mrtAssertCloseU8(t, "att1 mip2.G", m2Albedo.G, 191, 3)
+	mrtAssertCloseU8(t, "att1 mip2.B", m2Albedo.B, 128, 3)
+
+	// Also verify synchronous GenerateMipmaps across all MRT attachments.
+	if err := mrtRT.GenerateMipmaps(dev); err != nil {
+		t.Fatalf("GenerateMipmaps MRT: %v", err)
+	}
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("GenerateMipmaps MRT GPU error: %v", err)
+	}
+
+	_ = quad.Close()
+	_ = mat.Close()
+	_ = vr.Close()
+	_ = otherRT.Close()
+	_ = mrtRT.Close()
+	after := render3d.ResourceSummary()
+	if after.TextureCount != before.TextureCount || after.TextureBytes != before.TextureBytes {
+		t.Fatalf("VRAM leak after MRT mipmap + ViewportRenderer Close: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestCompileCheckDescValidatesTargetsWithExtraLayout(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	drawLayout, err := dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
+		Label: "draw",
+		Entries: []gpu.BindGroupLayoutEntry{{
+			Binding:    0,
+			Visibility: gpu.StageVertex | gpu.StageFragment,
+			Type:       gpu.BindingUniform,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("CreateBindGroupLayoutDesc draw: %v", err)
+	}
+	t.Cleanup(func() { _ = drawLayout.Close() })
+
+	extraLayout, err := dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
+		Label: "extra",
+	})
+	if err != nil {
+		t.Fatalf("CreateBindGroupLayoutDesc extra: %v", err)
+	}
+	t.Cleanup(func() { _ = extraLayout.Close() })
+
+	maxAtts := int(dev.Limits().MaxColorAttachments)
+	tooMany := make([]gpu.ColorTargetState, maxAtts+1)
+	for i := range tooMany {
+		tooMany[i] = gpu.ColorTargetState{Format: gpu.FormatRGBA8Unorm}
+	}
+	err = render3d.CompileCheckDesc(render3d.CustomShaderDesc{
+		Label:        "extra-too-many",
+		Language:     render3d.ShaderWGSL,
+		Source:       mrtFullscreenWrite2WGSL,
+		DrawLayout:   drawLayout,
+		ExtraLayout:  extraLayout,
+		ColorTargets: tooMany,
+		Params: []render3d.ShaderParamDesc{
+			{Name: "color0", Kind: render3d.ParamVec4},
+			{Name: "color1", Kind: render3d.ParamVec4},
+		},
+	})
+	if !errors.Is(err, render3d.ErrInvalidCustomMaterial) {
+		t.Fatalf("CompileCheckDesc with ExtraLayout and > MaxColorAttachments = %v, want ErrInvalidCustomMaterial", err)
 	}
 }

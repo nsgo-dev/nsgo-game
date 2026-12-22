@@ -522,6 +522,9 @@ func CompileCheckDesc(desc CustomShaderDesc) error {
 	defer sr.Close()
 	dev := sr.Device()
 	dev.SetPipelineCache(gpu.NewMemoryPipelineCache())
+	if err := validateCustomShaderTargetsForDevice(dev, desc); err != nil {
+		return err
+	}
 
 	var g0 *gpu.BindGroupLayout
 	if prep.usesCameraGroup {
@@ -571,9 +574,6 @@ func CompileCheckDesc(desc CustomShaderDesc) error {
 		layouts = append(layouts, g2)
 	}
 
-	if err := validateCustomShaderTargetsForDevice(dev, desc); err != nil {
-		return err
-	}
 	pdesc := buildCustomPipelineDesc(dev, desc, prep, mod, layouts)
 	if _, err := dev.CreatePipeline(nil, pdesc); err != nil {
 		return &CustomMaterialError{Material: desc.Label, Message: "pipeline validation failed", Err: err}
@@ -2475,6 +2475,20 @@ func validateCustomShaderTargets(desc CustomShaderDesc) error {
 					Message:  err.Error(),
 				}
 			}
+			if isFloat32ColorFormat(desc.ColorFormat) {
+				if desc.Blend != nil {
+					return &CustomMaterialError{
+						Material: desc.Label,
+						Message:  fmt.Sprintf("32-bit float color format %s does not support blending; leave Blend nil", desc.ColorFormat),
+					}
+				}
+				if desc.SampleCount > 1 {
+					return &CustomMaterialError{
+						Material: desc.Label,
+						Message:  fmt.Sprintf("32-bit float color format %s does not support %dx MSAA", desc.ColorFormat, desc.SampleCount),
+					}
+				}
+			}
 		}
 		return nil
 	}
@@ -2496,6 +2510,20 @@ func validateCustomShaderTargets(desc CustomShaderDesc) error {
 				return &CustomMaterialError{
 					Material: desc.Label,
 					Message:  fmt.Sprintf("ColorTargets[%d]: %v", i, err),
+				}
+			}
+			if isFloat32ColorFormat(ct.Format) {
+				if ct.Blend != nil {
+					return &CustomMaterialError{
+						Material: desc.Label,
+						Message:  fmt.Sprintf("ColorTargets[%d]: 32-bit float format %s does not support blending; leave Blend nil", i, ct.Format),
+					}
+				}
+				if desc.SampleCount > 1 {
+					return &CustomMaterialError{
+						Material: desc.Label,
+						Message:  fmt.Sprintf("ColorTargets[%d]: 32-bit float format %s does not support %dx MSAA", i, ct.Format, desc.SampleCount),
+					}
 				}
 			}
 		}
@@ -2592,7 +2620,7 @@ func buildCustomPipelineDesc(dev *gpu.Device, desc CustomShaderDesc, prep prepar
 			colorFmt = dev.SurfaceFormat()
 		}
 		blend := desc.Blend
-		if blend == nil {
+		if blend == nil && !isFloat32ColorFormat(colorFmt) {
 			blend = gpu.BlendOpaque()
 		}
 		targets = []gpu.ColorTargetState{{
