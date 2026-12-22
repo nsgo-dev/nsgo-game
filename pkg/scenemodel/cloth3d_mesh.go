@@ -166,19 +166,21 @@ func (b *builder) takeOverClothMesh(pc pendingCloth) (*clothMesh, error) {
 		vertexColors, mesh.Colors, mesh.LinearColors = nil, nil, nil
 	}
 	mk := meshKey{cloth: c, valid: true}
+	// Keeping the glTF material index lets material animation pointers and VRM expressions keep reaching the garment's own material.
 	cp := Part{
-		Mesh:         mesh,
-		VertexColors: vertexColors,
-		MeshID:       b.meshID(mk),
-		Material:     p.Material,
-		MaterialID:   p.MaterialID,
-		meshKey:      mk,
-		materialKey:  p.materialKey,
-		materialName: p.materialName,
-		cloth:        c,
+		Mesh:              mesh,
+		VertexColors:      vertexColors,
+		MeshID:            b.meshID(mk),
+		Material:          p.Material,
+		MaterialID:        p.MaterialID,
+		meshKey:           mk,
+		materialKey:       p.materialKey,
+		materialName:      p.materialName,
+		gltfMatIndexPlus1: p.gltfMatIndexPlus1,
+		cloth:             c,
 	}
 	if pc.hasMaterial {
-		cp.Material, cp.MaterialID, cp.materialKey, cp.materialName = pc.material, pc.materialID, pc.materialKey, ""
+		cp.Material, cp.MaterialID, cp.materialKey, cp.materialName, cp.gltfMatIndexPlus1 = pc.material, pc.materialID, pc.materialKey, "", 0
 	}
 	// A cloth has no inside, so both faces are always drawn and cast shadows.
 	cp.Material.DoubleSided = true
@@ -319,6 +321,8 @@ func (m *clothMesh) addParticles(c *Cloth, sw *physics3d.SoftWorld, cfg scenefor
 			sw.Anchors[ai].BackstopDistance = m.backstop[k]
 		}
 	}
+	// The first step moves the anchors from the build pose; otherwise Step would start them at the first step's target and pinned vertices would jump there in one substep. Nothing has stepped yet, so the anchors of other cloths in the same contact group start from their build pose too.
+	sw.SnapAnchors()
 }
 
 // pose writes each welded vertex's current world position and unit normal into dst: skinned by the current world transforms of the skin's joints, or placed by the node's world transform for a rigid mesh.
