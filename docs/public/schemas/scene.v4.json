@@ -6318,6 +6318,14 @@
           "description": "MaterialOverlay keeps the materials and textures of the object's Model and lays Material's shading over each of them: its shading (toon, unlit or pbr), toon, outline and rim, so a model keeps its own colors and textures under cel shading and an ink outline. Requires Material and a Model or GridMap. Version 4.",
           "type": "boolean"
         },
+        "shaderParams": {
+          "description": "ShaderParams optionally gives this object its own values for the uniform parameters that the custom shader materials (material files with a shader) of its parts declare, keyed by parameter name and grouped by kind as a material file's params are. Each value replaces the material's for this object's parts only, so objects that share a material can differ; children do not inherit it, and a part whose material does not declare a name keeps that material's values. Package scenemodel reports a name that none of the object's custom shader materials declares with that kind, and reads the values live, so an edit shows on the next frame. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ShaderParamsDoc"
+            }
+          ]
+        },
         "particles": {
           "description": "Particles optionally binds the object to a 2D particle emitter YAML file (particles.Config) and optional sprite atlas, so Build constructs a live particles.Emitter that BuiltScene.Update steps and BuiltScene.Draw renders at the object's world transform. Version 2.",
           "allOf": [
@@ -7359,6 +7367,14 @@
         "materialOverlay": {
           "description": "MaterialOverlay replaces whether the object lays its material file's shading over its model's own materials instead of replacing them. Version 4.",
           "type": "boolean"
+        },
+        "shaderParams": {
+          "description": "ShaderParams replaces the object's whole per-object shader parameter values; an empty value clears them. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ShaderParamsDoc"
+            }
+          ]
         },
         "particles": {
           "description": "Particles replaces the particle emitter file and optional atlas the object runs.",
@@ -8955,6 +8971,65 @@
       "required": [
         "path"
       ],
+      "additionalProperties": false
+    },
+    "ShaderParamsDoc": {
+      "description": "ShaderParamsDoc holds an object's own values for the uniform parameters of the custom shader materials it draws (ObjectDoc.ShaderParams), keyed by parameter name and grouped by kind as a material file's params block groups them. Textures belong to the material and cannot be set per object. Version 4.",
+      "type": "object",
+      "properties": {
+        "float": {
+          "description": "Float holds float parameter values.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "vec2": {
+          "description": "Vec2 holds vec2 parameter values.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            }
+          }
+        },
+        "vec3": {
+          "description": "Vec3 holds vec3 parameter values.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            }
+          }
+        },
+        "vec4": {
+          "description": "Vec4 holds vec4 parameter values.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            }
+          }
+        },
+        "color": {
+          "description": "Color holds color parameter values as CSS colors parsed with core.ParseColor, such as \"#ff4040\".",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
       "additionalProperties": false
     },
     "ShadowSettings": {
