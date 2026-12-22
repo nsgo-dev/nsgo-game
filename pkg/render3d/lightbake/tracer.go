@@ -566,6 +566,15 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 		opts:              opts,
 	}
 
+	var rqSc *rqScene
+	if dev, wait, lastErr, ok := opts.rayQueryDevice(); ok && rt.canUseFullRayQueryBake() {
+		sc, rqErr := buildRayQueryScene(dev, wait, lastErr, rt, false)
+		if rqErr == nil {
+			rqSc = sc
+			defer rqSc.Close()
+		}
+	}
+
 	for ai := range numAtlases {
 		gb := gbufs[ai]
 		irr := make([]math3d.Vec3, res*res)
@@ -577,40 +586,46 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 			dirWeight = make([]float32, res*res)
 		}
 
-		// Collect covered rows for balanced parallel work distribution.
-		var wg sync.WaitGroup
-		rowCh := make(chan int, res)
-		for y := range res {
-			rowCh <- y
-		}
-		close(rowCh)
+		if rqSc != nil {
+			if err := rt.bakeAtlasRayQuery(rqSc, ai, gb, irr, dirBuf, dirWeight, valid); err != nil {
+				return nil, err
+			}
+		} else {
+			// Collect covered rows for balanced parallel work distribution.
+			var wg sync.WaitGroup
+			rowCh := make(chan int, res)
+			for y := range res {
+				rowCh <- y
+			}
+			close(rowCh)
 
-		workers := min(opts.Workers, res)
-		wg.Add(workers)
-		for range workers {
-			go func() {
-				defer wg.Done()
-				for y := range rowCh {
-					rowOff := y * res
-					for x := range res {
-						idx := rowOff + x
-						ts := &gb[idx]
-						if ts.priority == 0 {
-							continue
-						}
-						valid[idx] = true
-						rng := newTexelRNG(opts.Seed, uint64(ai), uint64(y), uint64(x))
-						col, domDir, domCoh := rt.integrateTexel(ts, &rng)
-						irr[idx] = col
-						if opts.Directional {
-							dirBuf[idx] = domDir
-							dirWeight[idx] = domCoh
+			workers := min(opts.Workers, res)
+			wg.Add(workers)
+			for range workers {
+				go func() {
+					defer wg.Done()
+					for y := range rowCh {
+						rowOff := y * res
+						for x := range res {
+							idx := rowOff + x
+							ts := &gb[idx]
+							if ts.priority == 0 {
+								continue
+							}
+							valid[idx] = true
+							rng := newTexelRNG(opts.Seed, uint64(ai), uint64(y), uint64(x))
+							col, domDir, domCoh := rt.integrateTexel(ts, &rng)
+							irr[idx] = col
+							if opts.Directional {
+								dirBuf[idx] = domDir
+								dirWeight[idx] = domCoh
+							}
 						}
 					}
-				}
-			}()
+				}()
+			}
+			wg.Wait()
 		}
-		wg.Wait()
 
 		for _, v := range valid {
 			if v {

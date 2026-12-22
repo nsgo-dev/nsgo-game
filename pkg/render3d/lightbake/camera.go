@@ -49,6 +49,15 @@ type CameraRenderOptions struct {
 	HardwareShadows bool
 	// HardwareShading batches direct light and shadow queries for compatible metallic-roughness surfaces when HardwareShadows is enabled. Lighting is returned in half precision.
 	HardwareShading bool
+	// GPUDevice optionally enables native gpu.RayQuery (BLAS/TLAS + compute shader) ray traversal in RenderCamera
+	// when GPUDevice.SupportsRayQuery() and GPUDevice.SupportsCompute() are true, falling back to CPU otherwise.
+	GPUDevice *gpu.Device
+	// GPUWaiter optionally pumps asynchronous GPU readbacks for GPUDevice (for example *gpu.SoftwareRenderer
+	// or *gpu.HardwareRenderer); nil calls GPUDevice.WaitIdle().
+	GPUWaiter GPUWaiter
+	// HardwareRayQuery routes Hardware through the native gpu.RayQuery (BLAS/TLAS) compute backend instead of
+	// the fragment-shader BVH path when Hardware.Device().SupportsRayQuery() and SupportsCompute() are true.
+	HardwareRayQuery bool
 	// AdaptiveError enables early stopping when the estimated standard error of each linear RGB channel is below this fraction of its mean (0 disables, up to 1). Samples remains a hard cap. Rare highlights can be missed.
 	AdaptiveError float64
 	// SamplePlan replays the per-pixel counts of a previous render. Keep the seed, camera and dimensions identical for paired passes. Mutually exclusive with AdaptiveError.
@@ -361,6 +370,9 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 		opts.SamplePlan = &CameraSamplePlan{Width: w, Height: h, Counts: make([]uint32, w*h)}
 	}
 	out := &CameraImage{Width: w, Height: h, SamplePlan: opts.SamplePlan, Pix: make([]math3d.Vec3, w*h)}
+	if dev, wait, lastErr, ok := opts.rayQueryDevice(); ok {
+		return out, rt.renderCameraRayQuery(out, invVP, opts, &lens, dev, wait, lastErr)
+	}
 	if opts.Hardware != nil {
 		return out, rt.renderHardware(out, invVP, opts, &lens)
 	}

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // AtlasFormat selects the image format written for baked lightmap atlases.
@@ -84,6 +85,22 @@ type Options struct {
 	ProbeSamples int
 	// SidecarPath overrides the default output path (<scene>.lightmaps.yaml) for BakeScene.
 	SidecarPath string
+	// GPUDevice optionally enables hardware/software gpu.RayQuery (BLAS/TLAS + WGSL compute shader)
+	// tracing in Bake, BakeLightProbeGrid, and BakeTetrahedralProbes when GPUDevice.SupportsRayQuery()
+	// and GPUDevice.SupportsCompute() are true; transparently falls back to CPU otherwise.
+	GPUDevice *gpu.Device
+	// GPUWaiter optionally pumps asynchronous GPU readbacks for GPUDevice (for example *gpu.SoftwareRenderer
+	// or *gpu.HardwareRenderer); nil calls GPUDevice.WaitIdle().
+	GPUWaiter GPUWaiter
+	// Hardware optionally supplies a headless gpu.HardwareRenderer whose Device, WaitIdle, and LastError are used
+	// for RayQuery baking when GPUDevice is nil.
+	Hardware *gpu.HardwareRenderer
+}
+
+// GPUWaiter is implemented by headless NSGo GPU renderers (*gpu.SoftwareRenderer, *gpu.HardwareRenderer)
+// and *gpu.Device to flush pending GPU work and deliver readback callbacks.
+type GPUWaiter interface {
+	WaitIdle()
 }
 
 // DefaultOptions returns balanced defaults for baking a scene's lightmaps and probes.
