@@ -2058,3 +2058,30 @@ if err == nil {
 - **强类型端口与节点原语**：支持 9 种端口类型（`SocketFloat`、`SocketVec2`、`SocketVec3`、`SocketVec4`、`SocketColor`、`SocketBool`、`SocketTexture2D`、`SocketSampler`、`SocketMat4`）、运行时参数（`NodeParam`）、场景/几何内置输入（`NodeTime`、`NodeWorldPosition`、`NodeViewPosition`、`NodeWorldNormal`、`NodeViewNormal`、`NodeUV`、`NodeVertexColor`、`NodeCameraPosition`、`NodeViewDirection`、`NodeFrontFacing`）、数学与三角函数（`NodeAdd`..`NodeAtan2`、`NodeMix`/`NodeLerp`、`NodeRemap`）、向量与矩阵运算（`NodeSplit`、`NodeCombine`、`NodeSwizzle`、`NodeDot`、`NodeCross`、`NodeLength`、`NodeDistance`、`NodeNormalize`、`NodeReflect`、`NodeTransformPoint`、`NodeTransformDir`）、过程着色与纹理采样（`NodeFresnel`、`NodeNoise2D` 值/梯度/Simplex、`NodeNoise3D` 值/梯度、`NodeFBM`、`NodeSampleTexture2D`、`NodeTriplanarSample`、`NodeUVTransform`、`NodeSelect`/`NodeBranch`、`NodeCompare`），以及 PBR（`albedo`/`baseColor`、`metallic`、`roughness`、`normal`——世界空间法线，自动归一化——`emissive`、`opacity`、`clearcoat`、`clearcoatRoughness`、`ao`、`vertexOffset`）或无光照（`color`、`opacity`、`vertexOffset`）输出。
 - **静态校验与确定性 WGSL 编译**：`Validate` 与 `CompileWithOptions` 在触碰 GPU 管线前先以结构化 `*ShaderGraphError` 拒绝端口类型不匹配、有向环、未知节点类型、缺失或重复节点 ID、悬空或重复输入连线、非有限常量/参数，以及将片元专属节点（`NodeFrontFacing`）接入 `vertexOffset` 的非法阶段用法。Uniform 按对齐降序与名称升序做确定性 std140 排布（`Vec3` 按 `vec4<f32>` 存储以规避 Metal `float3` 对齐差异），顶点阶段纹理采样自动生成 `textureSampleLevel`，`CompileCheckShaderGraph` 可在无窗口软件设备上验证跨后端管线下沉。
 - **完整 PBR 场景集成与零泄漏生命周期**：`NodeMaterial` 复用 `@group(0)` 的 `CameraBuffer`，在 `@group(1)` 管理自身的动态偏移 uniform 环形缓冲、1×1 回退纹理与 LRU 绑定组缓存（配合 `BeginFrame()` 延迟回收淘汰资源，保证同一命令编码器内多次绘制既不覆写 uniform 也不提前关闭在途绑定组），并在 `@group(2)` 与 `@group(3)` 按需接入最多两个外部场景布局（`LightLayout` / `ClusteredLightSystem`、`ShadowLayout`、`CSMLayout`、`IBLLayout`、`ProbeIBLLayout`、`FogLayout` 或 `DrawLayout`）；同时内置 `SetModelMatrix` 与 `InlineFog`（`SetFog`），让光源、阴影/IBL、雾效与变换可在 4 组绑定限制内共存。通过 `SetParam`、`SetTime` 与 `UpdateUniforms` 更新参数无需重编 WGSL，`Close()` 或所属 `*core.Scope` 销毁时幂等释放全部 `"node_material"` 资源登记。
+
+## 3D 世界空间可交互 UI 面板（`WorldUIPanel` / `UIQuad3D`）
+
+`WorldUIPanel`（别名为 `UIQuad3D`，通过 `NewWorldUIPanel` / `NewUIQuad3D` 创建）将实时 `*gameui.Root`（与 `*gamewidget.Root` 为同一类型）或自定义 `core.Drawing` 回调渲染到离屏 sRGB `*GPUTexture`，并映射到支持深度测试与 3D 射线到 2D UI 交互的 3D 平面四边形或柱面曲面面板上：
+
+```go
+panel, err := render3d.NewWorldUIPanel(cx, dev, render3d.WorldUIPanelOptions{
+	Label:        "terminal",
+	Root:         gameui.NewRoot(&gameui.Button{Text: "Launch", Height: 48}),
+	PixelWidth:   320,
+	PixelHeight:  200,
+	WorldWidth:   2.0,
+	WorldHeight:  1.25,
+	Pos:          math3d.Vec3{X: 0, Y: 1.5, Z: -3},
+	Lighting:     render3d.WorldUIPanelUnlit,
+	DepthFormat:  gpu.FormatDepth32Float,
+	CameraLayout: camBuf.Layout(),
+})
+if err == nil {
+	defer func() { _ = panel.Close() }()
+	_ = panel.Sync()
+}
+```
+
+- **脏标记离屏渲染与空闲零上传**：`Sync`（渲染通道外）与 `SyncPass`（通过 `GPUTexture.UpdateRegionPass` 录制到当前 `*gpu.Frame` 或 `*gpu.Encoder`，不调用 `dev.Submit`）仅在面板变脏时（首次同步、输入状态变化、`Step(dt)` 视觉更新、`Resize` 或显式 `MarkDirty()`）才重绘并上传纹理。静态空闲帧执行 0 次重绘与 0 次 GPU 上传（可由 `RedrawCount()`、`UploadCount()` 验证）；修改 `SetPose`、`SetTransform` 或绑定的 `scene3d.Node`（`SetNode`）仅更新 uniform 缓冲。
+- **平面、柱面曲面与无光照/PBR/自发光表面**：通过 `CylinderRadius`（> 0，面向观察者的凹柱面驾驶舱/VR 面板）或带符号 `Curvature`（正值凹面、负值凸面）配合 `Segments` 构建曲面面板；支持 `WorldUIPanelUnlit`、`WorldUIPanelPBR` 与 `WorldUIPanelEmissive`（`EmissiveStrength`、`Roughness`、`Metallic`、`Tint`、`AlphaMode`、`DoubleSided`、`DepthLayer`、`DisableDepthTest`、`ReversedZ`、`LinearOutput`）；既可用 `Draw(pass, camBuf)` 或共享 `NewWorldUIPanelPipeline` 的 `DrawWithPipeline` 绘制，也可通过 `Texture()` / `Material()` / `UnlitMaterial()` 接入自定义着色器。
+- **3D 射线到 2D 交互与作用域安全生命周期**：`HitTest`、`HitTestMax`、`ScreenRayHit` 与 `PickWorldUIPanel` 将 3D 射线精确映射为 `[0..PixelWidth, 0..PixelHeight]` 逻辑 2D UI 坐标（`!DoubleSided` 时剔除背面命中，并支持遮挡距离 `maxT`）；`OnRayMove`、`OnRayDown`、`OnRayUp`、`OnRayCancel`、`OnPointerLeave`、`OnRayWheel`、`OnRayTouch` 以及 `SetFocused` / `OnKeyDown` 将悬停、点击、越界指针捕获拖拽、滚轮滚动、触控与键盘输入转发到实时 `gameui` 控件树。`Resize`、`SetWorldSize` 与 `SetCurvature` 在子作用域中重建可替换资源并推迟至 `BeginFrame()` 回收，`Close()` 或所属 `*core.Scope` 销毁时幂等释放全部 `"world_ui_panel"` 资源登记。

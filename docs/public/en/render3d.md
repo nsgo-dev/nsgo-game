@@ -2058,3 +2058,30 @@ if err == nil {
 - **Typed sockets and node primitives**: nine socket types (`SocketFloat`, `SocketVec2`, `SocketVec3`, `SocketVec4`, `SocketColor`, `SocketBool`, `SocketTexture2D`, `SocketSampler`, `SocketMat4`), runtime parameters (`NodeParam`), scene/geometry inputs (`NodeTime`, `NodeWorldPosition`, `NodeViewPosition`, `NodeWorldNormal`, `NodeViewNormal`, `NodeUV`, `NodeVertexColor`, `NodeCameraPosition`, `NodeViewDirection`, `NodeFrontFacing`), math/trig (`NodeAdd`..`NodeAtan2`, `NodeMix`/`NodeLerp`, `NodeRemap`), vector/matrix ops (`NodeSplit`, `NodeCombine`, `NodeSwizzle`, `NodeDot`, `NodeCross`, `NodeLength`, `NodeDistance`, `NodeNormalize`, `NodeReflect`, `NodeTransformPoint`, `NodeTransformDir`), procedural shading (`NodeFresnel`, `NodeNoise2D` value/gradient/simplex, `NodeNoise3D` value/gradient, `NodeFBM`, `NodeSampleTexture2D`, `NodeTriplanarSample`, `NodeUVTransform`, `NodeSelect`/`NodeBranch`, `NodeCompare`), and PBR (`albedo`/`baseColor`, `metallic`, `roughness`, `normal` — world-space normal, normalized automatically — `emissive`, `opacity`, `clearcoat`, `clearcoatRoughness`, `ao`, `vertexOffset`) or Unlit (`color`, `opacity`, `vertexOffset`) outputs.
 - **Static validation and deterministic WGSL**: `Validate` and `CompileWithOptions` reject type mismatches, cycles, unknown node kinds, missing/duplicate node IDs, dangling or duplicate input sockets, non-finite constants/defaults, and fragment-only nodes (`NodeFrontFacing`) feeding `vertexOffset` with structured `*ShaderGraphError` diagnostics before touching GPU pipelines. Uniforms pack deterministically in descending-alignment std140 order (storing `Vec3` as `vec4<f32>` to avoid Metal `float3` layout drift), vertex texture reads emit `textureSampleLevel`, and `CompileCheckShaderGraph` verifies cross-backend pipeline lowering headlessly.
 - **Full PBR scene integration and zero-leak lifecycle**: `NodeMaterial` plugs into `CameraBuffer` (`@group(0)`), owns its `@group(1)` dynamic-offset uniform ring buffer, 1x1 fallback textures, and LRU-cached bind groups (with deferred retirement on `BeginFrame()` so multi-draw encoders never clobber uniforms or close in-flight bind groups), and connects up to two external scene layouts at `@group(2)` and `@group(3)` (`LightLayout` / `ClusteredLightSystem`, `ShadowLayout`, `CSMLayout`, `IBLLayout`, `ProbeIBLLayout`, `FogLayout`, or `DrawLayout`), plus built-in `SetModelMatrix` and `InlineFog` (`SetFog`) when combining lights, shadows/IBL, and fog within four bind groups. `SetParam`, `SetTime`, and `UpdateUniforms` update GPU state without recompiling WGSL, and `Close()` or owning `*core.Scope` disposal releases all `Resources()` entries under `"node_material"` idempotently.
+
+## 3D world-space interactive UI panels (`WorldUIPanel` / `UIQuad3D`)
+
+`WorldUIPanel` (aliased as `UIQuad3D`, created via `NewWorldUIPanel` / `NewUIQuad3D`) renders a live `*gameui.Root` (type-identical to `*gamewidget.Root`) or custom `core.Drawing` callback onto an offscreen sRGB `*GPUTexture` mapped onto a 3D flat quad or curved cylindrical panel with depth testing and 3D ray-to-2D UI interaction:
+
+```go
+panel, err := render3d.NewWorldUIPanel(cx, dev, render3d.WorldUIPanelOptions{
+	Label:        "terminal",
+	Root:         gameui.NewRoot(&gameui.Button{Text: "Launch", Height: 48}),
+	PixelWidth:   320,
+	PixelHeight:  200,
+	WorldWidth:   2.0,
+	WorldHeight:  1.25,
+	Pos:          math3d.Vec3{X: 0, Y: 1.5, Z: -3},
+	Lighting:     render3d.WorldUIPanelUnlit,
+	DepthFormat:  gpu.FormatDepth32Float,
+	CameraLayout: camBuf.Layout(),
+})
+if err == nil {
+	defer func() { _ = panel.Close() }()
+	_ = panel.Sync()
+}
+```
+
+- **Dirty-flag offscreen rendering and zero idle uploads**: `Sync` (outside a render pass) and `SyncPass` (pass-ordered onto `*gpu.Frame` or `*gpu.Encoder` via `GPUTexture.UpdateRegionPass` without calling `dev.Submit`) rasterize and upload only when dirty (initial sync, input state changes, `Step(dt)` visual updates, `Resize`, or explicit `MarkDirty()`). Static idle frames perform 0 redraws and 0 GPU uploads (`RedrawCount()`, `UploadCount()`), and moving `SetPose`, `SetTransform`, or an attached `scene3d.Node` (`SetNode`) updates only the panel uniform buffer.
+- **Flat, curved cylindrical, and lit/emissive surfaces**: set `CylinderRadius` (> 0, concave cockpit/VR HUD) or signed `Curvature` (+ concave, − convex) with `Segments` to bend the panel horizontally; choose `WorldUIPanelUnlit`, `WorldUIPanelPBR`, or `WorldUIPanelEmissive` (`EmissiveStrength`, `Roughness`, `Metallic`, `Tint`, `AlphaMode`, `DoubleSided`, `DepthLayer`, `DisableDepthTest`, `ReversedZ`, `LinearOutput`); draw with `Draw(pass, camBuf)` or share one `NewWorldUIPanelPipeline` via `DrawWithPipeline`, or read `Texture()` / `Material()` / `UnlitMaterial()` for custom shaders.
+- **3D ray-to-2D interaction and scope-safe lifecycle**: `HitTest`, `HitTestMax`, `ScreenRayHit`, and `PickWorldUIPanel` map 3D rays onto exact logical 2D UI coordinates `[0..PixelWidth, 0..PixelHeight]` (with front/back-face culling when `!DoubleSided` and occlusion distance `maxT`), while `OnRayMove`, `OnRayDown`, `OnRayUp`, `OnRayCancel`, `OnPointerLeave`, `OnRayWheel`, `OnRayTouch`, and `SetFocused` / `OnKeyDown` forward hover, click, captured drag (continuing across panel edges until release), scroll, touch, and keyboard input into the live `gameui` tree. `Resize`, `SetWorldSize`, and `SetCurvature` isolate replacement GPU objects in child scopes with deferred retirement on `BeginFrame()`, and `Close()` or owning `*core.Scope` disposal releases every `Resources()` entry under `"world_ui_panel"` idempotently.

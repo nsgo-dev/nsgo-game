@@ -955,3 +955,7 @@ about := gameui.NewAboutPanel(gameui.AboutPanelConfig{
     OnBack:    closeAbout,
 })
 ```
+
+## 3D 世界空间可交互 UI 面板
+
+如需将实时 `*gameui.Root` 直接挂载到 3D 墙面、终端屏幕或弧形驾驶舱 HUD，并获得 3D 深度遮挡、无光照/PBR/自发光着色、脏标记按需重绘以及 3D 射线到 2D 指针/滚轮/触控/键盘交互，可直接将根节点传入 `render3d.NewWorldUIPanel`（别名为 `render3d.UIQuad3D`）。详见 [3D 世界空间可交互 UI 面板](render3d.md#3d-世界空间可交互-ui-面板worlduipanel--uiquad3d)。
