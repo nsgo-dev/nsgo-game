@@ -567,6 +567,12 @@ func renderDockedPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], key
 		return AnimationPanelView(cx, ed, rev)
 	case PanelStates:
 		return StatesPanelView(cx, ed, rev)
+	case PanelAnimGraph:
+		return AnimGraphPanelView(cx, ed, rev)
+	case PanelBehaviorTree:
+		return BehaviorTreePanelView(cx, ed, rev)
+	case PanelYarn:
+		return YarnPanelView(cx, ed, rev)
 	case PanelTileset:
 		return TilesetEditorPanelView(cx, ed, rev)
 	case PanelTerrain:

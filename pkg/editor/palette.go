@@ -177,6 +177,30 @@ func (e *Editor) OpenProjectFile(relPath string) error {
 		e.notify()
 		return nil
 	}
+	if isAnimGraphFile(relPath) {
+		if err := e.OpenAnimGraphProjectFile(relPath); err != nil {
+			return err
+		}
+		e.Status = "Opened " + relPath
+		e.notify()
+		return nil
+	}
+	if isBehaviorTreeFile(relPath) {
+		if err := e.OpenBehaviorTreeProjectFile(relPath); err != nil {
+			return err
+		}
+		e.Status = "Opened " + relPath
+		e.notify()
+		return nil
+	}
+	if isYarnFile(relPath) {
+		if err := e.OpenYarnProjectFile(relPath); err != nil {
+			return err
+		}
+		e.Status = "Opened " + relPath
+		e.notify()
+		return nil
+	}
 	if isCutsceneFile(relPath) {
 		if err := e.OpenCutsceneProjectFile(relPath); err != nil {
 			return err

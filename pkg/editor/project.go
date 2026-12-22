@@ -172,6 +172,10 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 	_ = e.DisconnectRemote()
 	_ = e.StopGame()
 	e.CancelFCurveDrag()
+	e.CancelNodeGraphInteractions()
+	e.animGraph = animGraphEditorState{}
+	e.bt = btEditorState{}
+	e.yarn = yarnEditorState{}
 	e.CancelTerrainStroke()
 	e.CancelScatter3DStroke()
 	e.scatter3D.hoverOK = false

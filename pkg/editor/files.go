@@ -122,6 +122,12 @@ func FilesView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 							ed.report(ed.OpenMaterialProjectFile(p))
 						case isStatesFile(p):
 							ed.report(ed.OpenStatesProjectFile(p))
+						case isAnimGraphFile(p):
+							ed.report(ed.OpenAnimGraphProjectFile(p))
+						case isBehaviorTreeFile(p):
+							ed.report(ed.OpenBehaviorTreeProjectFile(p))
+						case isYarnFile(p):
+							ed.report(ed.OpenYarnProjectFile(p))
 						case isCutsceneFile(p):
 							ed.report(ed.OpenCutsceneProjectFile(p))
 						case isTilesetFile(p):
@@ -285,7 +291,7 @@ func FilesView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 									if ed.Playing() || p == "" || slices.ContainsFunc(files.Get().files, func(f ProjectFile) bool { return f.Path == p && f.Dir }) {
 										return true
 									}
-									if isMaterialFile(p) || isStatesFile(p) || isCutsceneFile(p) || isTilesetFile(p) || isParticleFilePath(p) || isRoomsFile(p) || isRigFile(p) || isGridMapFile(p) || isTerrainFile(p) || isDataTableFile(p) || isAnimationFile(p) || isScreenFile(p) || isPlaytestReportFile(p) {
+									if isMaterialFile(p) || isStatesFile(p) || isAnimGraphFile(p) || isBehaviorTreeFile(p) || isYarnFile(p) || isCutsceneFile(p) || isTilesetFile(p) || isParticleFilePath(p) || isRoomsFile(p) || isRigFile(p) || isGridMapFile(p) || isTerrainFile(p) || isDataTableFile(p) || isAnimationFile(p) || isScreenFile(p) || isPlaytestReportFile(p) {
 										return false
 									}
 									return p == ed.ScenePath || !isProjectScene(ed.Project, p)
@@ -297,6 +303,12 @@ func FilesView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 											ed.report(ed.OpenMaterialProjectFile(p))
 										case isStatesFile(p):
 											ed.report(ed.OpenStatesProjectFile(p))
+										case isAnimGraphFile(p):
+											ed.report(ed.OpenAnimGraphProjectFile(p))
+										case isBehaviorTreeFile(p):
+											ed.report(ed.OpenBehaviorTreeProjectFile(p))
+										case isYarnFile(p):
+											ed.report(ed.OpenYarnProjectFile(p))
 										case isCutsceneFile(p):
 											ed.report(ed.OpenCutsceneProjectFile(p))
 										case isTilesetFile(p):

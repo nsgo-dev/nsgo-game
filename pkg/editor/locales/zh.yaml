@@ -451,6 +451,15 @@ strings:
   anim.viewFCurve: 曲线图
   anim.viewFCurveTooltip: 显示带贝塞尔切线手柄的二维时间-数值曲线图
   anim.viewMode: 动画视图模式
+  animGraph.addLayer: + 图层
+  animGraph.addState: + 状态
+  animGraph.blendSpace: 混合空间
+  animGraph.meta: · {layers} 个图层 · {params} 个参数
+  animGraph.noParams: 无参数
+  animGraph.params: 参数
+  animGraph.selectedLayer: 图层
+  animGraph.selectedState: 状态
+  animGraph.setEntry: 设为入口
   app.defaultName: NSGo 场景编辑器
   askInPlace.announceRestoredDraft: 已恢复草稿。{target}
   askInPlace.announceScene: 正在询问打开的场景 {scene}
@@ -1022,6 +1031,13 @@ strings:
   bake3d.section.render: 离线渲染
   bake3d.texelsPerUnit: 单位纹素密度
   bake3d.title: 3D 烘焙、渲染与导出
+  bt.addComposite: + 组合
+  bt.addDecorator: + 装饰器
+  bt.addLeaf: + 叶节点
+  bt.blackboard: 黑板
+  bt.meta: · {keys} 个黑板键
+  bt.noBlackboard: 无黑板键
+  bt.selectedNode: 节点
   buildRelease.actionBuild: 构建
   buildRelease.actionResume: 继续
   buildRelease.actionStop: 停止
@@ -3593,6 +3609,16 @@ strings:
   newAsset.titleGridMap: 新建网格地图
   newAsset.titleRig: 新建骨骼绑定
   newAsset.titleTileset: 新建 YAML 图块集
+  nodeGraph.autoLayout: 自动布局
+  nodeGraph.canvasLabel: 节点图画布
+  nodeGraph.close: 关闭
+  nodeGraph.diagSummary: '{errors} 项错误 · {warnings} 项警告'
+  nodeGraph.diagnostics: 诊断
+  nodeGraph.fit: 适配
+  nodeGraph.save: 保存
+  nodeGraph.valid: 有效
+  nodeGraph.zoomIn: 放大
+  nodeGraph.zoomOut: 缩小
   output.clear: 清空
   output.clearLabel: 清空输出面板中的所有消息
   output.empty: 暂无输出
@@ -3669,9 +3695,11 @@ strings:
   palette.pluginToolDesc: 插件工具（{plugin}）
   palette.projectFile: 项目文件
   palette.searchLabel: 搜索命令、节点与文件
+  panel.animGraph: 3D 动画图
   panel.animation: 动画
   panel.assets: 资源
   panel.bakeExport3d: 3D 烘焙与导出
+  panel.behaviorTree: 行为树
   panel.dataTable: 数据表
   panel.environment: 场景环境
   panel.files: 文件
@@ -3692,6 +3720,7 @@ strings:
   panel.terrain: 地形
   panel.tileset: 瓦片集
   panel.viewport: 视口
+  panel.yarn: Yarn 对话
   parameters.boundChip: 已绑定到参数 {name}；编辑将更新其默认值
   parameters.inheritedSection: 基础场景参数
   parameters.promote: 提升为参数
@@ -6057,6 +6086,10 @@ strings:
   workspace.sceneErrorTitle: 无法打开场景
   workspace.searchFiles: 搜索文件
   workspace.startScreen: 开始界面
+  yarn.addPassage: + 段落
+  yarn.body: 对话正文
+  yarn.meta: · {passages} 个段落
+  yarn.passage: 段落
 plurals:
   agent.playDot.failed:
     other: '{count} 个任务失败'

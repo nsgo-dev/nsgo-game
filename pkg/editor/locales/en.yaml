@@ -451,6 +451,15 @@ strings:
   anim.viewFCurve: F-Curve
   anim.viewFCurveTooltip: Show 2D Time vs Value curve graph with Bezier handles
   anim.viewMode: Animation View Mode
+  animGraph.addLayer: + Layer
+  animGraph.addState: + State
+  animGraph.blendSpace: BLEND SPACE
+  animGraph.meta: · {layers} layers · {params} params
+  animGraph.noParams: No parameters
+  animGraph.params: PARAMETERS
+  animGraph.selectedLayer: LAYER
+  animGraph.selectedState: STATE
+  animGraph.setEntry: Set Entry
   app.defaultName: NSGo Scene Editor
   askInPlace.announceRestoredDraft: Draft restored. {target}
   askInPlace.announceScene: Asking about open scene {scene}
@@ -1022,6 +1031,13 @@ strings:
   bake3d.section.render: Offline Render
   bake3d.texelsPerUnit: Texels / Unit
   bake3d.title: 3D Bake, Render & Export
+  bt.addComposite: + Composite
+  bt.addDecorator: + Decorator
+  bt.addLeaf: + Leaf
+  bt.blackboard: BLACKBOARD
+  bt.meta: · {keys} blackboard keys
+  bt.noBlackboard: No blackboard keys
+  bt.selectedNode: NODE
   buildRelease.actionBuild: Build
   buildRelease.actionResume: Resume
   buildRelease.actionStop: Stop
@@ -3593,6 +3609,16 @@ strings:
   newAsset.titleGridMap: New GridMap
   newAsset.titleRig: New Skeletal Rig
   newAsset.titleTileset: New YAML Tileset
+  nodeGraph.autoLayout: Auto-layout
+  nodeGraph.canvasLabel: Node graph canvas
+  nodeGraph.close: Close
+  nodeGraph.diagSummary: '{errors} errors · {warnings} warnings'
+  nodeGraph.diagnostics: DIAGNOSTICS
+  nodeGraph.fit: Fit
+  nodeGraph.save: Save
+  nodeGraph.valid: Valid
+  nodeGraph.zoomIn: Zoom in
+  nodeGraph.zoomOut: Zoom out
   output.clear: Clear
   output.clearLabel: Clear all messages from the Output panel
   output.empty: No output
@@ -3669,9 +3695,11 @@ strings:
   palette.pluginToolDesc: Plugin tool ({plugin})
   palette.projectFile: Project file
   palette.searchLabel: Search commands, nodes, and files
+  panel.animGraph: 3D AnimGraph
   panel.animation: Animation
   panel.assets: Assets
   panel.bakeExport3d: 3D Bake & Export
+  panel.behaviorTree: Behavior Tree
   panel.dataTable: Data Table
   panel.environment: Scene Environment
   panel.files: Files
@@ -3692,6 +3720,7 @@ strings:
   panel.terrain: Terrain
   panel.tileset: Tileset
   panel.viewport: Viewport
+  panel.yarn: Yarn Dialogue
   parameters.boundChip: Bound to parameter {name}; editing updates its default
   parameters.inheritedSection: BASE PARAMETERS
   parameters.promote: Promote to parameter
@@ -6057,6 +6086,10 @@ strings:
   workspace.sceneErrorTitle: Couldn't open scene
   workspace.searchFiles: Search files
   workspace.startScreen: Start screen
+  yarn.addPassage: + Passage
+  yarn.body: Dialogue body
+  yarn.meta: · {passages} passages
+  yarn.passage: PASSAGE
 plurals:
   agent.playDot.failed:
     one: '{count} task failed'

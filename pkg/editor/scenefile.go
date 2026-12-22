@@ -69,7 +69,7 @@ func (e *Editor) hasDirtyDocuments() bool {
 	if e == nil {
 		return false
 	}
-	return e.AnySceneDirty() || e.ProjectDirty() || e.GridMapDirty() || e.TerrainDirty() || e.RoomsDirty() || e.TilesetDirty() || e.LocalizationDirty() || e.ClipDirty() || e.CutsceneDirty() || e.DataTableDirty() || e.RigDirty() || e.MaterialDirty() || e.hasDirtyKeptStagedFiles()
+	return e.AnySceneDirty() || e.ProjectDirty() || e.GridMapDirty() || e.TerrainDirty() || e.RoomsDirty() || e.TilesetDirty() || e.LocalizationDirty() || e.ClipDirty() || e.CutsceneDirty() || e.DataTableDirty() || e.RigDirty() || e.MaterialDirty() || e.AnimGraphDirty() || e.BehaviorTreeDirty() || e.YarnDirty() || e.hasDirtyKeptStagedFiles()
 }
 
 // HasUnsavedChanges reports whether any open scene tab, the shared project, GridMap, terrain, room map, tileset, localization workspace, animation clip, cutscene, data table, skeletal rig, material, or kept multi-file agent turn file has edits that are not saved (or an active failed save), which switching projects or quitting would lose.
@@ -138,6 +138,7 @@ func (e *Editor) SaveAll() error {
 		}
 	}
 	e.CancelFCurveDrag()
+	e.CancelNodeGraphInteractions()
 	if e.ClipDirty() {
 		switch {
 		case e.OnSaveClip != nil:
@@ -174,6 +175,21 @@ func (e *Editor) SaveAll() error {
 	}
 	if e.MaterialDirty() {
 		if err := e.SaveMaterial(); err != nil {
+			return err
+		}
+	}
+	if e.AnimGraphDirty() {
+		if err := e.SaveAnimGraph(); err != nil {
+			return err
+		}
+	}
+	if e.BehaviorTreeDirty() {
+		if err := e.SaveBehaviorTree(); err != nil {
+			return err
+		}
+	}
+	if e.YarnDirty() {
+		if err := e.SaveYarn(); err != nil {
 			return err
 		}
 	}
@@ -238,6 +254,7 @@ func (e *Editor) Save() error {
 	e.CancelCameraDrag()
 	e.CancelCameraBoundsDrag()
 	e.CancelRoomDrag()
+	e.CancelNodeGraphInteractions()
 	e.cancelBackgroundPreview()
 	if err := e.flushMaterialColorPreview(); err != nil {
 		return err
@@ -290,6 +307,25 @@ func (e *Editor) Save() error {
 		}
 		materialSaved = true
 	}
+	nodeGraphSaved := false
+	if e.AnimGraphDirty() && (e.OnSaveAnimGraph != nil || e.AnimGraphPath() != "") {
+		if err := e.SaveAnimGraph(); err != nil {
+			return err
+		}
+		nodeGraphSaved = true
+	}
+	if e.BehaviorTreeDirty() && (e.OnSaveBehaviorTree != nil || e.BehaviorTreePath() != "") {
+		if err := e.SaveBehaviorTree(); err != nil {
+			return err
+		}
+		nodeGraphSaved = true
+	}
+	if e.YarnDirty() && (e.OnSaveYarn != nil || e.YarnPath() != "") {
+		if err := e.SaveYarn(); err != nil {
+			return err
+		}
+		nodeGraphSaved = true
+	}
 	stagedSaved, err := e.saveKeptStagedFiles()
 	if err != nil {
 		return err
@@ -299,7 +335,7 @@ func (e *Editor) Save() error {
 		if e.RoomsDirty() {
 			return ErrNoRoomsFile
 		}
-		if projectSaved || gridMapSaved || terrainSaved || roomsSaved || materialSaved || stagedSaved {
+		if projectSaved || gridMapSaved || terrainSaved || roomsSaved || materialSaved || nodeGraphSaved || stagedSaved {
 			e.RefreshChangesCount()
 			e.recordSaveSucceeded()
 			e.notify()
@@ -429,6 +465,7 @@ func (e *Editor) SaveSceneAs(rel string) (string, error) {
 	e.CancelCameraDrag()
 	e.CancelCameraBoundsDrag()
 	e.CancelRoomDrag()
+	e.CancelNodeGraphInteractions()
 	e.cancelBackgroundPreview()
 	e.endTileStrokeForChange()
 	e.endGridMapStrokeForChange()
@@ -489,6 +526,7 @@ func (e *Editor) RevertScene() error {
 	e.CancelCameraDrag()
 	e.CancelCameraBoundsDrag()
 	e.CancelRoomDrag()
+	e.CancelNodeGraphInteractions()
 	e.cancelBackgroundPreview()
 	e.CancelTileStroke()
 	e.connPick = nil
