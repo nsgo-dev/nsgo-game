@@ -12,16 +12,38 @@ import (
 // HitFunc reports whether p (in the layer's coordinate space: world space for SpaceWorld, view space for SpaceScreen) hits a target.
 type HitFunc func(p core.Point) bool
 
-// HitOptions configures custom hit testing and press/touch callbacks for a sprite in a Scene.
+// HitOptions configures custom hit testing and press/touch/pointer callbacks for a sprite in a Scene.
 type HitOptions struct {
 	// Hit overrides the sprite's default transformed untrimmed bounds when non-nil.
 	Hit HitFunc
-	// OnPress runs when Scene.DispatchPress hits this sprite as the topmost target.
+	// OnPress runs when Scene.DispatchPress hits this sprite as the topmost interactive target.
 	OnPress func(hit HitResult, ev core.PressEvent)
-	// OnTouch runs when Scene.DispatchTouch hits this sprite as the topmost target.
+	// OnTouch runs when Scene.DispatchTouch hits this sprite as the topmost interactive target.
 	OnTouch func(hit HitResult, ev core.TouchEvent)
 	// Ignore excludes the sprite from hit testing when true.
 	Ignore bool
+	// EventMode controls how this sprite participates in pointer hit-testing and PointerDispatcher routing.
+	// Zero (EventAuto) is interactive when any input callback or non-auto Cursor is set.
+	EventMode EventMode
+	// Cursor is the hover or drag cursor hint reported by PointerDispatcher.Cursor when this sprite is active.
+	// Zero (core.CursorAuto) inherits from its Layer or falls back to core.CursorDefault.
+	Cursor core.Cursor
+	// OnPointer runs for every PointerEvent dispatched to this sprite by PointerDispatcher.
+	OnPointer func(ev *PointerEvent)
+	// OnPointerDown runs when PointerDispatcher delivers a PointerDown event to this sprite.
+	OnPointerDown func(ev *PointerEvent)
+	// OnPointerUp runs when PointerDispatcher delivers a PointerUp event to this sprite.
+	OnPointerUp func(ev *PointerEvent)
+	// OnPointerMove runs when PointerDispatcher delivers a PointerMove event to this sprite.
+	OnPointerMove func(ev *PointerEvent)
+	// OnPointerEnter runs when a pointer enters this sprite.
+	OnPointerEnter func(ev *PointerEvent)
+	// OnPointerLeave runs when a pointer leaves this sprite.
+	OnPointerLeave func(ev *PointerEvent)
+	// OnPointerCancel runs when a pointer sequence on this sprite is cancelled.
+	OnPointerCancel func(ev *PointerEvent)
+	// OnWheel runs when PointerDispatcher delivers a PointerWheel event to this sprite.
+	OnWheel func(ev *PointerEvent)
 }
 
 // HitResult describes one target hit by a view-space point.
@@ -131,12 +153,20 @@ func pointOnSegment(px, py, ax, ay, bx, by float64) bool {
 	return px >= minX && px <= maxX && py >= minY && py <= maxY
 }
 
-// SpriteToLocal maps a layer-space point p into s's untrimmed frame coordinates (0..Width, 0..Height), inverting position, origin, scale, rotation, and the sprite's and the frame's flips. It returns false when s has zero scale or an empty frame.
+// SpriteToLocal maps a layer-space point p into s's untrimmed frame coordinates (0..Width, 0..Height), inverting position, origin, scale, rotation, and the sprite's and the frame's flips. It returns false when s has zero scale, an empty frame, or non-finite inputs.
 func SpriteToLocal(s *sprite.Sprite, p core.Point) (core.Point, bool) {
 	if s == nil {
 		return core.Point{}, false
 	}
+	if !isFinite32(float32(p.X)) || !isFinite32(float32(p.Y)) {
+		return core.Point{}, false
+	}
 	f := s.Frame
+	if !isFinite32(f.W) || !isFinite32(f.H) || !isFinite32(f.Width) || !isFinite32(f.Height) ||
+		!isFinite32(s.X) || !isFinite32(s.Y) || !isFinite32(s.OriginX) || !isFinite32(s.OriginY) ||
+		!isFinite32(s.ScaleX) || !isFinite32(s.ScaleY) || !isFinite32(s.Rotation) {
+		return core.Point{}, false
+	}
 	if f.W <= 0 || f.H <= 0 || s.ScaleX == 0 || s.ScaleY == 0 {
 		return core.Point{}, false
 	}
@@ -176,13 +206,16 @@ func SpriteToLocal(s *sprite.Sprite, p core.Point) (core.Point, bool) {
 	ff := float64(s.Y) + sin*u0 + cos*v0
 
 	det := a*dd - b*c
-	if det == 0 {
+	if det == 0 || math.IsNaN(det) || math.IsInf(det, 0) {
 		return core.Point{}, false
 	}
 	dx := float64(p.X) - e
 	dy := float64(p.Y) - ff
 	u := (dd*dx - c*dy) / det
 	v := (-b*dx + a*dy) / det
+	if math.IsNaN(u) || math.IsInf(u, 0) || math.IsNaN(v) || math.IsInf(v, 0) {
+		return core.Point{}, false
+	}
 	return core.Point{X: core.Points(u), Y: core.Points(v)}, true
 }
 
@@ -251,7 +284,7 @@ func (s *Scene) HitTestAll(p core.Point) []HitResult {
 }
 
 func (s *Scene) walkHits(p core.Point, yield func(HitResult) bool) {
-	if s == nil || len(s.Layers) == 0 {
+	if s == nil || len(s.Layers) == 0 || !isFinitePoint(p) {
 		return
 	}
 	layers := slices.Clone(s.Layers)
@@ -268,7 +301,7 @@ func (s *Scene) walkHits(p core.Point, yield func(HitResult) bool) {
 
 	for li := len(layers) - 1; li >= 0; li-- {
 		l := layers[li]
-		if l == nil || !l.Visible || len(l.Items) == 0 || !layerVisibleForMask(l.VisibilityLayers, s.CullMask) {
+		if l == nil || !l.Visible || l.EventMode == EventNone || len(l.Items) == 0 || !layerVisibleForMask(l.VisibilityLayers, s.CullMask) {
 			continue
 		}
 		scale := l.EffectiveScale()
@@ -357,7 +390,7 @@ func (s *Scene) walkLayerEntries(l *Layer, entries []drawEntry, viewP, localP co
 		e := entries[ei]
 		switch e.kind {
 		case entryDrawable:
-			if e.drawable != nil && e.drawable.Visible && e.drawable.Hit != nil {
+			if e.drawable != nil && e.drawable.Visible && e.drawable.EventMode != EventNone && e.drawable.Hit != nil {
 				if e.drawable.Hit(localP) {
 					r := HitResult{
 						Layer:     l,
@@ -432,7 +465,7 @@ func (s *Scene) testSpriteHit(l *Layer, batch *sprite.Batch, sp *sprite.Sprite, 
 	if s.spriteHits != nil {
 		opts = s.spriteHits[sp]
 	}
-	if opts.Ignore {
+	if opts.Ignore || opts.EventMode == EventNone {
 		return true
 	}
 	var matched bool
@@ -455,29 +488,51 @@ func (s *Scene) testSpriteHit(l *Layer, batch *sprite.Batch, sp *sprite.Sprite, 
 	return yield(r)
 }
 
-// DispatchPress hit-tests ev.Position and invokes the topmost hit target's OnPress callback when set, returning whether a callback ran.
+// DispatchPress hit-tests ev.Position from topmost to bottommost and invokes the topmost interactive hit target's OnPress callback when set, letting decorative non-interactive and EventNone/EventPassive targets pass clicks through. It returns whether a callback ran.
 func (s *Scene) DispatchPress(ev core.PressEvent) bool {
-	hit, ok := s.HitTest(ev.Position)
-	if !ok {
+	if s == nil || !isFinitePoint(ev.Position) {
 		return false
 	}
-	if hit.Drawable != nil {
-		if hit.Drawable.OnPress != nil {
-			hit.Drawable.OnPress(*hit, ev)
+	handled := false
+	s.walkHits(ev.Position, func(hit HitResult) bool {
+		if hit.Drawable != nil {
+			if hit.Drawable.EventMode == EventPassive || hit.Drawable.EventMode == EventNone {
+				return true
+			}
+			if hit.Drawable.OnPress != nil {
+				hit.Drawable.OnPress(hit, ev)
+				handled = true
+				return false
+			}
+			if drawableInteractive(hit.Drawable) {
+				return false
+			}
 			return true
 		}
-		return false
-	}
-	if hit.Sprite != nil && s.spriteHits != nil {
-		if cb := s.spriteHits[hit.Sprite].OnPress; cb != nil {
-			cb(*hit, ev)
+		if hit.Sprite != nil {
+			var opts HitOptions
+			if s.spriteHits != nil {
+				opts = s.spriteHits[hit.Sprite]
+			}
+			if opts.EventMode == EventPassive || opts.EventMode == EventNone {
+				return true
+			}
+			if opts.OnPress != nil {
+				opts.OnPress(hit, ev)
+				handled = true
+				return false
+			}
+			if hitOptionsInteractive(&opts) {
+				return false
+			}
 			return true
 		}
-	}
-	return false
+		return true
+	})
+	return handled
 }
 
-// DispatchTouch hit-tests each changed finger of ev (or all fingers when none are marked Changed) and routes it to the topmost hit target's OnTouch callback, or to OnPress on TouchStart when OnTouch is nil. It returns whether any callback ran.
+// DispatchTouch hit-tests each changed finger of ev (or all fingers when none are marked Changed) and routes it to the topmost interactive hit target's OnTouch callback, or to OnPress on TouchStart when OnTouch is nil, letting decorative non-interactive and EventNone/EventPassive targets pass touches through. It returns whether any callback ran.
 func (s *Scene) DispatchTouch(ev core.TouchEvent) bool {
 	if s == nil || len(ev.Touches) == 0 {
 		return false
@@ -494,38 +549,62 @@ func (s *Scene) DispatchTouch(ev core.TouchEvent) bool {
 		if hasChanged && !t.Changed {
 			continue
 		}
-		hit, ok := s.HitTest(t.Position)
-		if !ok {
+		if !isFinitePoint(t.Position) {
 			continue
 		}
-		if hit.Drawable != nil {
-			if hit.Drawable.OnTouch != nil {
-				hit.Drawable.OnTouch(*hit, ev)
-				handled = true
-			} else if ev.Phase == core.TouchStart && hit.Drawable.OnPress != nil {
-				hit.Drawable.OnPress(*hit, core.PressEvent{
-					Position:     t.Position,
-					PagePosition: t.PagePosition,
-					Clicks:       1,
-				})
-				handled = true
+		s.walkHits(t.Position, func(hit HitResult) bool {
+			if hit.Drawable != nil {
+				if hit.Drawable.EventMode == EventPassive || hit.Drawable.EventMode == EventNone {
+					return true
+				}
+				if hit.Drawable.OnTouch != nil {
+					hit.Drawable.OnTouch(hit, ev)
+					handled = true
+					return false
+				}
+				if ev.Phase == core.TouchStart && hit.Drawable.OnPress != nil {
+					hit.Drawable.OnPress(hit, core.PressEvent{
+						Position:     t.Position,
+						PagePosition: t.PagePosition,
+						Clicks:       1,
+					})
+					handled = true
+					return false
+				}
+				if drawableInteractive(hit.Drawable) {
+					return false
+				}
+				return true
 			}
-			continue
-		}
-		if hit.Sprite != nil && s.spriteHits != nil {
-			opts := s.spriteHits[hit.Sprite]
-			if opts.OnTouch != nil {
-				opts.OnTouch(*hit, ev)
-				handled = true
-			} else if ev.Phase == core.TouchStart && opts.OnPress != nil {
-				opts.OnPress(*hit, core.PressEvent{
-					Position:     t.Position,
-					PagePosition: t.PagePosition,
-					Clicks:       1,
-				})
-				handled = true
+			if hit.Sprite != nil {
+				var opts HitOptions
+				if s.spriteHits != nil {
+					opts = s.spriteHits[hit.Sprite]
+				}
+				if opts.EventMode == EventPassive || opts.EventMode == EventNone {
+					return true
+				}
+				if opts.OnTouch != nil {
+					opts.OnTouch(hit, ev)
+					handled = true
+					return false
+				}
+				if ev.Phase == core.TouchStart && opts.OnPress != nil {
+					opts.OnPress(hit, core.PressEvent{
+						Position:     t.Position,
+						PagePosition: t.PagePosition,
+						Clicks:       1,
+					})
+					handled = true
+					return false
+				}
+				if hitOptionsInteractive(&opts) {
+					return false
+				}
+				return true
 			}
-		}
+			return true
+		})
 	}
 	return handled
 }

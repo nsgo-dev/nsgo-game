@@ -43,6 +43,28 @@ type Drawable struct {
 	OnPress func(hit HitResult, ev core.PressEvent)
 	// OnTouch runs when Scene.DispatchTouch hits this drawable as the topmost target.
 	OnTouch func(hit HitResult, ev core.TouchEvent)
+	// EventMode controls how this drawable participates in pointer hit-testing and PointerDispatcher routing.
+	// Zero (EventAuto) is interactive when any input callback or non-auto Cursor is set.
+	EventMode EventMode
+	// Cursor is the hover or drag cursor hint reported by PointerDispatcher.Cursor when this drawable is active.
+	// Zero (core.CursorAuto) inherits from its Layer or falls back to core.CursorDefault.
+	Cursor core.Cursor
+	// OnPointer runs for every PointerEvent dispatched to this drawable by PointerDispatcher.
+	OnPointer func(ev *PointerEvent)
+	// OnPointerDown runs when PointerDispatcher delivers a PointerDown event to this drawable.
+	OnPointerDown func(ev *PointerEvent)
+	// OnPointerUp runs when PointerDispatcher delivers a PointerUp event to this drawable.
+	OnPointerUp func(ev *PointerEvent)
+	// OnPointerMove runs when PointerDispatcher delivers a PointerMove event to this drawable.
+	OnPointerMove func(ev *PointerEvent)
+	// OnPointerEnter runs when a pointer enters this drawable.
+	OnPointerEnter func(ev *PointerEvent)
+	// OnPointerLeave runs when a pointer leaves this drawable.
+	OnPointerLeave func(ev *PointerEvent)
+	// OnPointerCancel runs when a pointer sequence on this drawable is cancelled.
+	OnPointerCancel func(ev *PointerEvent)
+	// OnWheel runs when PointerDispatcher delivers a PointerWheel event to this drawable.
+	OnWheel func(ev *PointerEvent)
 	// Z orders the drawable relative to other items in its layer: a higher Z draws over a lower one.
 	Z int
 	// Y is the vertical baseline coordinate used when its Layer's DepthSort is SortY (unless overridden by Layer.SortKey).
@@ -175,6 +197,15 @@ type Layer struct {
 	CachePadding float32
 	// CacheScale sets the backing pixel scale for CacheAsTexture (<= 0 defaults to CacheScope's display pixel ratio or 1).
 	CacheScale float32
+	// EventMode controls how items in this layer participate in pointer hit-testing and PointerDispatcher routing.
+	// EventNone skips the entire layer; EventPassive skips the layer's own handlers while allowing its items to receive events.
+	EventMode EventMode
+	// Cursor sets the default hover/drag cursor for interactive targets in this layer whose own Cursor is core.CursorAuto.
+	Cursor core.Cursor
+	// OnPointerCapture runs during PhaseCapture before a target in this layer handles a pointer event.
+	OnPointerCapture func(ev *PointerEvent)
+	// OnPointer runs during PhaseBubble after a target in this layer handles a pointer event (unless propagation was stopped).
+	OnPointer func(ev *PointerEvent)
 
 	parallaxSet       bool
 	opacitySet        bool

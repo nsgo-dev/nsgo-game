@@ -11,6 +11,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
@@ -1176,18 +1177,37 @@ func drawTilemapModulated(m *tilemap.Tilemap, tintRGB core.Color, alpha float32,
 }
 
 // HitTest returns the topmost visible BuiltObject hit by canvas/virtual-viewport point (x, y), or nil if none hits.
-// Hidden layers, layers/objects excluded by BuiltScene.CullMask, and objects with WorldVisible == false (along with their entire subtrees) are skipped.
+// Hidden layers, layers/objects excluded by BuiltScene.CullMask, EventNone subtrees, EventPassive objects, and objects with WorldVisible == false (along with their entire subtrees) are skipped.
 func (s *BuiltScene) HitTest(x, y float32) *BuiltObject {
-	hits := s.HitTestAll(x, y)
+	hits := s.hitTestDetailed(x, y)
 	if len(hits) == 0 {
 		return nil
 	}
-	return hits[0]
+	return hits[0].obj
 }
 
 // HitTestAll returns all visible BuiltObjects hit by canvas/virtual-viewport point (x, y), ordered topmost to bottommost.
-// Hidden layers, layers/objects excluded by BuiltScene.CullMask, and objects with WorldVisible == false (along with their entire subtrees) are skipped.
+// Hidden layers, layers/objects excluded by BuiltScene.CullMask, EventNone subtrees, EventPassive objects, and objects with WorldVisible == false (along with their entire subtrees) are skipped.
 func (s *BuiltScene) HitTestAll(x, y float32) []*BuiltObject {
+	detailed := s.hitTestDetailed(x, y)
+	if len(detailed) == 0 {
+		return nil
+	}
+	out := make([]*BuiltObject, len(detailed))
+	for i, h := range detailed {
+		out[i] = h.obj
+	}
+	return out
+}
+
+type builtHit struct {
+	obj   *BuiltObject
+	layer *BuiltLayer
+	lx    float32
+	ly    float32
+}
+
+func (s *BuiltScene) hitTestDetailed(x, y float32) []builtHit {
 	if s == nil || !isFinite(x) || !isFinite(y) {
 		return nil
 	}
@@ -1195,7 +1215,7 @@ func (s *BuiltScene) HitTestAll(x, y float32) []*BuiltObject {
 	if s.Doc != nil {
 		vw, vh = s.Doc.VirtualWidth, s.Doc.VirtualHeight
 	}
-	var out []*BuiltObject
+	var out []builtHit
 	for li := len(s.Layers) - 1; li >= 0; li-- {
 		layer := s.Layers[li]
 		if layer == nil || !layer.Visible || !visibilityMatches(layer.VisibilityLayers, s.CullMask) {
@@ -1206,51 +1226,149 @@ func (s *BuiltScene) HitTestAll(x, y float32) []*BuiltObject {
 			continue
 		}
 		lx, ly := s.viewToLayerContent(layer, vw, vh, scale, x, y)
-		var layerHits []*BuiltObject
-		var walk func(objs []*BuiltObject)
-		walk = func(objs []*BuiltObject) {
-			for _, bo := range objs {
-				if bo == nil || bo.isDead() || !bo.WorldVisible {
-					continue
-				}
-				if visibilityMatches(bo.VisibilityLayers, s.CullMask) && builtObjectContains(bo, lx, ly) {
-					layerHits = append(layerHits, bo)
-				}
-				walk(bo.Children)
-			}
+		if !isFinite(lx) || !isFinite(ly) {
+			continue
 		}
-		walk(layer.Objects)
-		if len(layerHits) > 1 {
-			// Sort topmost first: highest Z, ties broken by later in depth-first document order.
-			// Record original index for stable reverse-document-order tie breaking.
+
+		minCol, maxCol, minRow, maxRow, rx, ry := s.layerHitRepeatRanges(layer, vw, vh, scale, lx, ly)
+		seenInLayer := make(map[*BuiltObject]bool)
+
+		testAt := func(tileLX, tileLY float32) {
 			type indexed struct {
 				bo  *BuiltObject
 				idx int
 			}
-			tmp := make([]indexed, len(layerHits))
-			for i, bo := range layerHits {
-				tmp[i] = indexed{bo: bo, idx: i}
+			var layerHits []indexed
+			visited := make(map[*BuiltObject]bool)
+			orderIdx := 0
+			var walk func(objs []*BuiltObject)
+			walk = func(objs []*BuiltObject) {
+				for _, bo := range objs {
+					if bo == nil || bo.isDead() || !bo.WorldVisible || visited[bo] {
+						continue
+					}
+					visited[bo] = true
+					if bo.EventMode == scene.EventNone {
+						continue
+					}
+					idx := orderIdx
+					orderIdx++
+					if bo.EventMode != scene.EventPassive && !seenInLayer[bo] &&
+						visibilityMatches(bo.VisibilityLayers, s.CullMask) &&
+						builtObjectContainsWithScene(s, bo, tileLX, tileLY) {
+						layerHits = append(layerHits, indexed{bo: bo, idx: idx})
+					}
+					walk(bo.Children)
+				}
 			}
-			slices.SortFunc(tmp, func(a, b indexed) int {
-				az, bz := a.bo.Doc.Z, b.bo.Doc.Z
-				if az != bz {
-					if az > bz {
+			walk(layer.Objects)
+			if len(layerHits) > 1 {
+				// Sort topmost first: highest Z, ties broken by later in depth-first document order.
+				slices.SortFunc(layerHits, func(a, b indexed) int {
+					var az, bz int
+					if a.bo.Doc != nil {
+						az = a.bo.Doc.Z
+					}
+					if b.bo.Doc != nil {
+						bz = b.bo.Doc.Z
+					}
+					if az != bz {
+						if az > bz {
+							return -1
+						}
+						return 1
+					}
+					if a.idx > b.idx {
 						return -1
 					}
 					return 1
+				})
+			}
+			for _, it := range layerHits {
+				if seenInLayer[it.bo] {
+					continue
 				}
-				if a.idx > b.idx {
-					return -1
-				}
-				return 1
-			})
-			for i, it := range tmp {
-				layerHits[i] = it.bo
+				seenInLayer[it.bo] = true
+				out = append(out, builtHit{
+					obj:   it.bo,
+					layer: layer,
+					lx:    tileLX,
+					ly:    tileLY,
+				})
 			}
 		}
-		out = append(out, layerHits...)
+
+		if !rx && !ry {
+			testAt(lx, ly)
+			continue
+		}
+		for row := maxRow; row >= minRow; row-- {
+			var ty float32
+			if ry {
+				ty = float32(row) * layer.RepeatHeight
+			}
+			for col := maxCol; col >= minCol; col-- {
+				var tx float32
+				if rx {
+					tx = float32(col) * layer.RepeatWidth
+				}
+				testAt(lx-tx, ly-ty)
+			}
+		}
 	}
 	return out
+}
+
+func (s *BuiltScene) layerHitRepeatRanges(layer *BuiltLayer, vw, vh, scale, lx, ly float32) (minCol, maxCol, minRow, maxRow int, rx, ry bool) {
+	if layer == nil {
+		return 0, 0, 0, 0, false, false
+	}
+	wantX := layer.RepeatX && isFinite(layer.RepeatWidth) && layer.RepeatWidth > 0
+	wantY := layer.RepeatY && isFinite(layer.RepeatHeight) && layer.RepeatHeight > 0
+	if !wantX && !wantY {
+		return 0, 0, 0, 0, false, false
+	}
+	if layer.usesCamera(s.Camera) {
+		lc := s.layerCameraParams(layer, vw, vh)
+		contentX, contentY := lc.pcamX, lc.pcamY
+		contentZoom := lc.zoom
+		contentRot := lc.rot
+		if layer.Rotation != 0 || scale != 1 {
+			cx, cy := float64(lc.pcamX), float64(lc.pcamY)
+			if layer.Rotation != 0 {
+				sn, cs := math.Sincos(float64(-layer.Rotation))
+				cx, cy = cx*cs-cy*sn, cx*sn+cy*cs
+			}
+			contentX = float32(cx / float64(scale))
+			contentY = float32(cy / float64(scale))
+			contentZoom = lc.zoom * float32(math.Abs(float64(scale)))
+			contentRot = lc.rot - layer.Rotation
+		}
+		minCol, maxCol, minRow, maxRow, rx, ry = layer.RepeatTileRanges(contentX, contentY, vw, vh, contentZoom, contentRot)
+	}
+	if wantX {
+		cf := math.Floor(float64(lx) / float64(layer.RepeatWidth))
+		if isFinite64(cf) && cf >= -maxRepeatIndex && cf <= maxRepeatIndex {
+			c := int(cf)
+			if !rx {
+				minCol, maxCol, rx = c, c, true
+			} else if c < minCol || c > maxCol {
+				minCol, maxCol = c, c
+			}
+		}
+	}
+	if wantY {
+		rf := math.Floor(float64(ly) / float64(layer.RepeatHeight))
+		if isFinite64(rf) && rf >= -maxRepeatIndex && rf <= maxRepeatIndex {
+			r := int(rf)
+			if !ry {
+				minRow, maxRow, ry = r, r, true
+			} else if r < minRow || r > maxRow {
+				minRow, maxRow = r, r
+			}
+		}
+	}
+	return minCol, maxCol, minRow, maxRow, rx, ry
 }
 
 func (s *BuiltScene) viewToLayerContent(layer *BuiltLayer, vw, vh, scale, x, y float32) (float32, float32) {
@@ -1287,7 +1405,11 @@ func (s *BuiltScene) viewToLayerContent(layer *BuiltLayer, vw, vh, scale, x, y f
 }
 
 func builtObjectContains(bo *BuiltObject, lx, ly float32) bool {
-	if bo == nil || bo.Doc == nil || !bo.WorldVisible {
+	return builtObjectContainsWithScene(nil, bo, lx, ly)
+}
+
+func builtObjectContainsWithScene(s *BuiltScene, bo *BuiltObject, lx, ly float32) bool {
+	if bo == nil || bo.isDead() || !bo.WorldVisible || !isFinite(lx) || !isFinite(ly) {
 		return false
 	}
 	if bo.Skeleton != nil {
@@ -1295,25 +1417,29 @@ func builtObjectContains(bo *BuiltObject, lx, ly float32) bool {
 			return true
 		}
 	}
+	if bo.Sprite != nil && builtSpriteContains(s, bo, lx, ly) {
+		return true
+	}
 	inv, ok := bo.World.Invert()
 	if !ok {
 		return false
 	}
 	p := inv.TransformPoint(math2d.Vec2{X: lx, Y: ly})
-	u := p.X + bo.Doc.OriginX
-	v := p.Y + bo.Doc.OriginY
-	if bo.Sprite != nil {
-		fw, fh := bo.Sprite.Frame.Width, bo.Sprite.Frame.Height
-		if fw <= 0 {
-			fw = bo.Sprite.Frame.W
-		}
-		if fh <= 0 {
-			fh = bo.Sprite.Frame.H
-		}
-		if fw > 0 && fh > 0 && u >= 0 && u <= fw && v >= 0 && v <= fh {
-			return true
-		}
+	if !isFinite(p.X) || !isFinite(p.Y) {
+		return false
 	}
+	if bo.Polygon != nil && polygonContainsPoint(bo.Polygon, p) {
+		return true
+	}
+	if bo.Line != nil && lineContainsPoint(bo.Line, p) {
+		return true
+	}
+	var ox, oy float32
+	if bo.Doc != nil {
+		ox, oy = bo.Doc.OriginX, bo.Doc.OriginY
+	}
+	u := p.X + ox
+	v := p.Y + oy
 	if bo.TilingSprite != nil && bo.TilingSprite.Width > 0 && bo.TilingSprite.Height > 0 {
 		if u >= 0 && u <= bo.TilingSprite.Width && v >= 0 && v <= bo.TilingSprite.Height {
 			return true
@@ -1325,4 +1451,414 @@ func builtObjectContains(bo *BuiltObject, lx, ly float32) bool {
 		}
 	}
 	return false
+}
+
+func builtSpriteToLocal(bo *BuiltObject, lx, ly float32) (math2d.Vec2, float32, float32, bool) {
+	sp := bo.Sprite
+	if sp == nil {
+		return math2d.Vec2{}, 0, 0, false
+	}
+	f := sp.Frame
+	if !isFinite(f.W) || !isFinite(f.H) || !(f.W > 0) || !(f.H > 0) {
+		return math2d.Vec2{}, 0, 0, false
+	}
+	fw, fh := f.Width, f.Height
+	if fw <= 0 {
+		fw = f.W
+	}
+	if fh <= 0 {
+		fh = f.H
+	}
+	if !isFinite(fw) || !isFinite(fh) || !(fw > 0) || !(fh > 0) {
+		return math2d.Vec2{}, 0, 0, false
+	}
+
+	ox, oy := sp.OriginX, sp.OriginY
+	if f.FlipX {
+		ox = fw - ox
+	}
+	if f.FlipY {
+		oy = fh - oy
+	}
+	var fx, tx float32 = 1, 0
+	if sp.FlipX != f.FlipX {
+		fx, tx = -1, fw
+	}
+	var fy, ty float32 = 1, 0
+	if sp.FlipY != f.FlipY {
+		fy, ty = -1, fh
+	}
+	localMat := math2d.Affine{A: fx, D: fy, Tx: tx - ox, Ty: ty - oy}
+
+	var spriteWorld math2d.Affine
+	if bo.World.A != 0 || bo.World.B != 0 || bo.World.C != 0 || bo.World.D != 0 {
+		spriteWorld = bo.World.Mul(localMat)
+	} else {
+		spriteWorld = sp.Transform()
+	}
+	inv, ok := spriteWorld.Invert()
+	if !ok {
+		return math2d.Vec2{}, 0, 0, false
+	}
+	lp := inv.TransformPoint(math2d.Vec2{X: lx, Y: ly})
+	if !isFinite(lp.X) || !isFinite(lp.Y) {
+		return math2d.Vec2{}, 0, 0, false
+	}
+	return lp, fw, fh, true
+}
+
+func builtSpriteContains(s *BuiltScene, bo *BuiltObject, lx, ly float32) bool {
+	lp, fw, fh, ok := builtSpriteToLocal(bo, lx, ly)
+	if !ok {
+		return false
+	}
+	f := bo.Sprite.Frame
+	inBounds := lp.X >= 0 && lp.X <= fw && lp.Y >= 0 && lp.Y <= fh
+
+	switch bo.HitMode {
+	case HitBounds:
+		return inBounds
+	case HitAlpha:
+		if !inBounds {
+			return false
+		}
+		return scene.FrameAlphaAt(bo.Atlas, f, core.Point{X: core.Points(lp.X), Y: core.Points(lp.Y)}, bo.AlphaHitThreshold)
+	case HitShapes:
+		if len(f.Shapes) > 0 {
+			return pointInAnyPolygon(lp, f.Shapes)
+		}
+		return inBounds
+	default: // HitAuto
+		effThresh := bo.AlphaHitThreshold
+		if effThresh == 0 && s != nil {
+			effThresh = s.AlphaHitThreshold
+		}
+		if effThresh > 0 && bo.Atlas != nil && (bo.Atlas.Image.Pixels != nil || len(bo.Atlas.Image.Data) > 0) {
+			if !inBounds {
+				return false
+			}
+			return scene.FrameAlphaAt(bo.Atlas, f, core.Point{X: core.Points(lp.X), Y: core.Points(lp.Y)}, effThresh)
+		}
+		if len(f.Shapes) > 0 {
+			return pointInAnyPolygon(lp, f.Shapes)
+		}
+		return inBounds
+	}
+}
+
+func pointInAnyPolygon(p math2d.Vec2, shapes [][]math2d.Vec2) bool {
+	for _, poly := range shapes {
+		if pointInPolygonRing(p, poly) {
+			return true
+		}
+	}
+	return false
+}
+
+func pointInPolygonRing(p math2d.Vec2, pts []math2d.Vec2) bool {
+	n := len(pts)
+	if n < 3 {
+		return false
+	}
+	px, py := float64(p.X), float64(p.Y)
+	inside := false
+	j := n - 1
+	for i := 0; i < n; i++ {
+		if !isFinite(pts[i].X) || !isFinite(pts[i].Y) {
+			return false
+		}
+		xi, yi := float64(pts[i].X), float64(pts[i].Y)
+		xj, yj := float64(pts[j].X), float64(pts[j].Y)
+		if hitPointOnSegment(px, py, xi, yi, xj, yj) {
+			return true
+		}
+		if (yi > py) != (yj > py) {
+			xIntersect := (xj-xi)*(py-yi)/(yj-yi) + xi
+			if px < xIntersect {
+				inside = !inside
+			}
+		}
+		j = i
+	}
+	return inside
+}
+
+func hitPointOnSegment(px, py, ax, ay, bx, by float64) bool {
+	const eps = 1e-5
+	dx, dy := bx-ax, by-ay
+	cross := (px-ax)*dy - (py-ay)*dx
+	if math.Abs(cross) > eps*math.Hypot(dx, dy)+eps {
+		return false
+	}
+	minX, maxX := min(ax, bx)-eps, max(ax, bx)+eps
+	minY, maxY := min(ay, by)-eps, max(ay, by)+eps
+	return px >= minX && px <= maxX && py >= minY && py <= maxY
+}
+
+func polygonContainsPoint(poly *sprite.Polygon, p math2d.Vec2) bool {
+	if poly == nil || len(poly.Points) < 3 {
+		return false
+	}
+	minX, maxX := float64(poly.Points[0].X), float64(poly.Points[0].X)
+	minY, maxY := float64(poly.Points[0].Y), float64(poly.Points[0].Y)
+	for _, pt := range poly.Points {
+		if !isFinite(pt.X) || !isFinite(pt.Y) {
+			return false
+		}
+		x, y := float64(pt.X), float64(pt.Y)
+		if x < minX {
+			minX = x
+		}
+		if x > maxX {
+			maxX = x
+		}
+		if y < minY {
+			minY = y
+		}
+		if y > maxY {
+			maxY = y
+		}
+	}
+	if !poly.Invert {
+		if float64(p.X) < minX-1e-5 || float64(p.X) > maxX+1e-5 || float64(p.Y) < minY-1e-5 || float64(p.Y) > maxY+1e-5 {
+			return false
+		}
+		return pointInPolygonRing(p, poly.Points)
+	}
+	border := float64(poly.InvertBorder)
+	if !isFinite64(border) || border <= 0 {
+		border = 100
+	}
+	px, py := float64(p.X), float64(p.Y)
+	if px < minX-border || px > maxX+border || py < minY-border || py > maxY+border {
+		return false
+	}
+	// Inside the inverted border rect and outside the interior hole (boundary counts as solid).
+	return !pointStrictlyInsidePolygon(p, poly.Points)
+}
+
+func pointStrictlyInsidePolygon(p math2d.Vec2, pts []math2d.Vec2) bool {
+	n := len(pts)
+	if n < 3 {
+		return false
+	}
+	px, py := float64(p.X), float64(p.Y)
+	inside := false
+	j := n - 1
+	for i := 0; i < n; i++ {
+		xi, yi := float64(pts[i].X), float64(pts[i].Y)
+		xj, yj := float64(pts[j].X), float64(pts[j].Y)
+		if hitPointOnSegment(px, py, xi, yi, xj, yj) {
+			return false
+		}
+		if (yi > py) != (yj > py) {
+			xIntersect := (xj-xi)*(py-yi)/(yj-yi) + xi
+			if px < xIntersect {
+				inside = !inside
+			}
+		}
+		j = i
+	}
+	return inside
+}
+
+func lineContainsPoint(line *sprite.Line, p math2d.Vec2) bool {
+	if line == nil || !isFinite(line.Width) || !(line.Width > 0) || len(line.Points) < 2 {
+		return false
+	}
+	for _, pt := range line.Points {
+		if !isFinite(pt.X) || !isFinite(pt.Y) {
+			return false
+		}
+	}
+	// Collapse consecutive near-duplicate points, matching sprite.Line.
+	const dupEps2 = 1e-10
+	pts := make([]math2d.Vec2, 0, len(line.Points))
+	for _, pt := range line.Points {
+		if len(pts) > 0 {
+			dx := float64(pt.X) - float64(pts[len(pts)-1].X)
+			dy := float64(pt.Y) - float64(pts[len(pts)-1].Y)
+			if dx*dx+dy*dy <= dupEps2 {
+				continue
+			}
+		}
+		pts = append(pts, pt)
+	}
+	if line.Closed && len(pts) >= 2 {
+		dx := float64(pts[0].X) - float64(pts[len(pts)-1].X)
+		dy := float64(pts[0].Y) - float64(pts[len(pts)-1].Y)
+		if dx*dx+dy*dy <= dupEps2 {
+			pts = pts[:len(pts)-1]
+		}
+	}
+	if len(pts) < 2 {
+		return false
+	}
+
+	segCount := len(pts) - 1
+	if line.Closed {
+		segCount = len(pts)
+	}
+
+	var cumDist []float64
+	totalLen := 0.0
+	if len(line.WidthCurve) > 0 {
+		cumDist = make([]float64, segCount+1)
+		for i := 0; i < segCount; i++ {
+			a := pts[i]
+			b := pts[(i+1)%len(pts)]
+			totalLen += math.Hypot(float64(b.X)-float64(a.X), float64(b.Y)-float64(a.Y))
+			cumDist[i+1] = totalLen
+		}
+		if !(totalLen > 0) || !isFinite64(totalLen) {
+			return false
+		}
+	}
+
+	halfWAt := func(segIdx int, t, segLen float64) float64 {
+		hw := 0.5 * float64(line.Width)
+		if len(line.WidthCurve) == 0 || totalLen <= 0 {
+			return hw
+		}
+		u := (cumDist[segIdx] + t*segLen) / totalLen
+		return hw * sampleLineWidthCurve(line.WidthCurve, u)
+	}
+
+	px, py := float64(p.X), float64(p.Y)
+	for i := 0; i < segCount; i++ {
+		a := pts[i]
+		b := pts[(i+1)%len(pts)]
+		ax, ay := float64(a.X), float64(a.Y)
+		bx, by := float64(b.X), float64(b.Y)
+		dx, dy := bx-ax, by-ay
+		lenSq := dx*dx + dy*dy
+		if !(lenSq > 0) {
+			continue
+		}
+		segLen := math.Sqrt(lenSq)
+		proj := ((px-ax)*dx + (py-ay)*dy) / segLen // signed distance along segment from a
+		t := proj / segLen
+
+		// Handle open start/end cap geometry precisely.
+		if !line.Closed && i == 0 && proj < 0 {
+			hw := halfWAt(0, 0, segLen)
+			if !(hw > 0) {
+				continue
+			}
+			switch line.BeginCap {
+			case sprite.LineCapNone:
+				continue
+			case sprite.LineCapBox:
+				if proj < -hw {
+					continue
+				}
+				perp := math.Abs((px-ax)*(-dy)+(py-ay)*dx) / segLen
+				if perp <= hw {
+					return true
+				}
+				continue
+			case sprite.LineCapRound:
+				if (px-ax)*(px-ax)+(py-ay)*(py-ay) <= hw*hw {
+					return true
+				}
+				continue
+			}
+		}
+		if !line.Closed && i == segCount-1 && proj > segLen {
+			hw := halfWAt(i, 1, segLen)
+			if !(hw > 0) {
+				continue
+			}
+			switch line.EndCap {
+			case sprite.LineCapNone:
+				continue
+			case sprite.LineCapBox:
+				if proj > segLen+hw {
+					continue
+				}
+				perp := math.Abs((px-ax)*(-dy)+(py-ay)*dx) / segLen
+				if perp <= hw {
+					return true
+				}
+				continue
+			case sprite.LineCapRound:
+				if (px-bx)*(px-bx)+(py-by)*(py-by) <= hw*hw {
+					return true
+				}
+				continue
+			}
+		}
+
+		tc := min(max(t, 0), 1)
+		cx := ax + tc*dx
+		cy := ay + tc*dy
+		hw := halfWAt(i, tc, segLen)
+		if !(hw > 0) {
+			continue
+		}
+		rx, ry := px-cx, py-cy
+		if rx*rx+ry*ry <= hw*hw {
+			return true
+		}
+	}
+	return false
+}
+
+func sampleLineWidthCurve(stops []sprite.CurveStop, u float64) float64 {
+	if len(stops) == 0 {
+		return 1
+	}
+	if u <= 0 {
+		u = 0
+	} else if u >= 1 {
+		u = 1
+	}
+	valid := make([]sprite.CurveStop, 0, len(stops))
+	for _, st := range stops {
+		if !isFinite(st.T) || !isFinite(st.Value) {
+			continue
+		}
+		t := st.T
+		if t < 0 {
+			t = 0
+		} else if t > 1 {
+			t = 1
+		}
+		v := st.Value
+		if v < 0 {
+			v = 0
+		}
+		valid = append(valid, sprite.CurveStop{T: t, Value: v})
+	}
+	if len(valid) == 0 {
+		return 1
+	}
+	slices.SortStableFunc(valid, func(a, b sprite.CurveStop) int {
+		if a.T < b.T {
+			return -1
+		}
+		if a.T > b.T {
+			return 1
+		}
+		return 0
+	})
+	if u <= float64(valid[0].T) {
+		return float64(valid[0].Value)
+	}
+	last := valid[len(valid)-1]
+	if u >= float64(last.T) {
+		return float64(last.Value)
+	}
+	for i := 0; i+1 < len(valid); i++ {
+		a, b := valid[i], valid[i+1]
+		if u <= float64(b.T) {
+			span := float64(b.T) - float64(a.T)
+			if span <= 1e-7 {
+				return float64(b.Value)
+			}
+			f := (u - float64(a.T)) / span
+			return float64(a.Value) + (float64(b.Value)-float64(a.Value))*f
+		}
+	}
+	return float64(last.Value)
 }

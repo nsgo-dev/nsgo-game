@@ -71,9 +71,16 @@ sc.SetSpriteHit(&coinSprite, scene.HitOptions{
 })
 ```
 
-Built-in `HitFunc` helpers: `RectHit(bounds)`, `CircleHit(center, radius)`, `PolygonHit(vertices...)`, and `SpriteLocalHit(sp, local)`. Set `HitOptions{Ignore: true}` to make a decorative sprite transparent to clicks and touches.
+Built-in `HitFunc` helpers: `RectHit(bounds)`, `CircleHit(center, radius)`, `PolygonHit(vertices...)`, `SpriteLocalHit(sp, local)`, `AlphaHit(atlas, sp, alphaThreshold)`, and `AlphaHitAffine(atlas, frame, world, alphaThreshold)`. `AlphaHit` samples the atlas image's pixel alpha in local sprite space while respecting trim offsets, origins, rotation, scale, and sprite/frame flips (`alphaThreshold == 0` defaults to `1`). Set `HitOptions{Ignore: true}` or `EventMode: scene.EventNone` to exclude decorative items from hit testing; `EventPassive` skips the item itself while allowing descendant subtrees in `BuiltScene` to receive events.
 
-Route view events directly to the topmost hit target with `sc.DispatchPress(ev)` and `sc.DispatchTouch(ev)` (when a target sets `OnPress` without `OnTouch`, `DispatchTouch` falls back to `OnPress` on `TouchStart`).
+Route view events directly to the topmost interactive hit target with `sc.DispatchPress(ev)` and `sc.DispatchTouch(ev)` (decorative non-interactive and `EventNone`/`EventPassive` items pass through; when a target sets `OnPress` without `OnTouch`, `DispatchTouch` falls back to `OnPress` on `TouchStart`).
+
+### Stateful pointer lifecycle, capture, and cursors
+
+Create `d := sc.NewPointerDispatcher()` (or `built.PointerDispatcher()` on a `*sceneformat.BuiltScene`) for multi-pointer `PointerDown`, `PointerUp`, `PointerMove`, `PointerEnter`, `PointerLeave`, `PointerCancel`, and `PointerWheel` dispatch with `EventMode` (`EventAuto`, `EventPassive`, `EventNone`), pointer capture (`Capture(pointerID, target)`, `ReleaseCapture(pointerID)`), `StopPropagation()` / `StopImmediatePropagation()`, and resolved hover/drag `Cursor() core.Cursor`:
+
+- **Hover & drag capture**: moving across overlapping targets fires exact `PointerEnter`/`PointerLeave` transitions (including when a hovered target hides or switches to `EventNone`). Calling `Capture(pointerID, target)` routes subsequent move, up, and cancel events directly to `target` even while dragging off-target, auto-releasing on `PointerUp`/`PointerCancel` and reconciling hover at the release position.
+- **Hierarchy propagation & exact picking in `sceneformat.BuiltScene`**: `BuiltScene.HitTest` / `HitTestAll` pick concave/inverted `polygon2d` meshes, open/closed `line2d` strokes (including width curves and end caps), `Sprite.Frame.Shapes`, optional alpha-threshold picking (`HitMode` / `AlphaHitThreshold`), flipped sprites around non-centered origins, and `RepeatX`/`RepeatY` layers. `BuiltScene.PointerDispatcher()` propagates events in `capture -> target -> bubble` order along `BuiltObject.Parent` chains with ancestor-aware `PointerEnter`/`PointerLeave` and inherited `Cursor` hints.
 
 ## Manager, stacks, and transitions
 
