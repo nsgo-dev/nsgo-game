@@ -144,6 +144,42 @@ func TestConvolutionMatchesDirectConvolution(t *testing.T) {
 	}
 }
 
+func TestConvolutionSkipsSilenceAndResumesExactly(t *testing.T) {
+	ir := randomIR(13, 2, 900, 48000)
+	taps := normalizedTaps(ir)
+	// Two bursts with a gap longer than the IR plus the latency, so the tail rings out and the instance idles before the second burst.
+	const frames, burst, gapEnd = 6000, 700, 4100
+	x := make([]float32, frames*2)
+	rng := rand.New(rand.NewPCG(5, 6))
+	for f := range frames {
+		if f < burst || f >= gapEnd {
+			x[2*f] = float32(rng.Float64() - 0.5)
+			x[2*f+1] = float32(rng.Float64() - 0.5)
+		}
+	}
+	inputs := [][]float64{deinterleave(x, 2, 0), deinterleave(x, 2, 1)}
+	inst := Convolution(ir, 1).(StatefulBusEffect).Instance(48000, 2).(*convolutionInstance)
+	idled := false
+	for off, step := 0, 0; off < frames; step++ {
+		n := min(frames-off, []int{100, 333, 7, 512}[step%4])
+		inst.Process(x[off*2 : (off+n)*2])
+		off += n
+		idled = idled || inst.chans[0].silent > inst.parts
+	}
+	if !idled {
+		t.Fatal("the instance never skipped the silent gap")
+	}
+	for c := range 2 {
+		want := directConvolution(inputs[c], taps[c])
+		got := deinterleave(x, 2, c)
+		for i := range want {
+			if math.Abs(got[i]-want[i]) > 1e-5 {
+				t.Fatalf("channel %d frame %d = %v, want %v", c, i, got[i], want[i])
+			}
+		}
+	}
+}
+
 func TestConvolutionOfflineMatchesInstanceAndMixesWet(t *testing.T) {
 	ir := randomIR(11, 1, 400, 48000)
 	const frames = 2000
