@@ -375,6 +375,14 @@ func collectObjectDeps(
 			add(DependencyImage, o.Decal.Normal)
 		}
 	}
+	if o.Fur != nil {
+		if o.Fur.DensityMap.Image != "" {
+			add(DependencyImage, o.Fur.DensityMap.Image)
+		}
+		if o.Fur.LengthMap.Image != "" {
+			add(DependencyImage, o.Fur.LengthMap.Image)
+		}
+	}
 	if o.Sprite3D != nil && o.Sprite3D.Texture != "" {
 		add(DependencyImage, o.Sprite3D.Texture)
 	}
