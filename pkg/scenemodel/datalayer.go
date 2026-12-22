@@ -46,7 +46,7 @@ type dataLayerBlueprint struct {
 	path []string
 }
 
-// dataLayerSegment is the part of a Built that SetDataLayer built for one blueprint: view holds its drawables, emitters, furs, lines, billboards and occluders, which a Renderer created before the load registers through Renderer.Add.
+// dataLayerSegment is the part of a Built that SetDataLayer built for one blueprint: view holds its drawables, emitters, furs, lines, point clouds, billboards and occluders, which a Renderer created before the load registers through Renderer.Add.
 type dataLayerSegment struct {
 	root *scene3d.Node
 	view *Built
@@ -270,7 +270,7 @@ func (b *Built) DataLayerState(name string) sceneformat.DataLayerState {
 
 // SetDataLayer sets the state of the declared data layer name, as sceneformat.BuiltScene.SetDataLayer does, and updates the objects whose effective state changes, including those of the layers name is a parent of:
 //
-//   - An object that becomes loaded or active and was unloaded is built under its parent object's node, or its layer's node for a top-level object, with its children whose layers allow it, its geometry, lights, cameras, colliders (CSG colliders and, with BuildOptions.PickColliders, pick colliders) and the other entries Build would give it, each list keeping depth-first document order. A Renderer drawing b draws its drawables, particles, furs, labels and sprites from its next PrepareScene or Prepare, but not its decals, reflection probes, terrains or smoke domains, which a Renderer takes from b when it is created.
+//   - An object that becomes loaded or active and was unloaded is built under its parent object's node, or its layer's node for a top-level object, with its children whose layers allow it, its geometry, lights, cameras, colliders (CSG colliders and, with BuildOptions.PickColliders, pick colliders) and the other entries Build would give it, each list keeping depth-first document order. A Renderer drawing b draws its drawables, particles, furs, lines, point clouds, labels and sprites from its next PrepareScene or Prepare, but not its decals, reflection probes, terrains or smoke domains, which a Renderer takes from b when it is created.
 //   - An object that becomes unloaded is removed with its children: its node is detached from the tree and disabled, and its entries leave b.Objects, b's lists and maps, including CSGColliders and Cloths.
 //   - An object that becomes loaded stays built with its node disabled (scene3d.Node.Enabled false), so nothing draws, picks or lights it, and becomes active again with its node enabled.
 //
@@ -536,16 +536,17 @@ func (b *Built) newSegment(root *scene3d.Node, mark listMark) *dataLayerSegment 
 	}
 	walk(root)
 	view := &Built{
-		Drawables:  entriesUnder(b.Drawables, mark.lists[drawablesList], drawableNode, in),
-		Emitters3D: entriesUnder(b.Emitters3D, mark.lists[emittersList], emitterNode, in),
-		Furs:       entriesUnder(b.Furs, mark.lists[fursList], furNode, in),
-		Lines:      entriesUnder(b.Lines, mark.lists[linesList], lineNode, in),
-		Labels3D:   entriesUnder(b.Labels3D, mark.lists[labelsList], labelNode, in),
-		Sprites3D:  entriesUnder(b.Sprites3D, mark.lists[spritesList], spriteNode, in),
-		Occluders:  entriesUnder(b.Occluders, mark.lists[occludersList], occluderNode, in),
-		Meshes:     b.Meshes,
-		Materials:  b.Materials,
-		models:     b.models,
+		Drawables:   entriesUnder(b.Drawables, mark.lists[drawablesList], drawableNode, in),
+		Emitters3D:  entriesUnder(b.Emitters3D, mark.lists[emittersList], emitterNode, in),
+		Furs:        entriesUnder(b.Furs, mark.lists[fursList], furNode, in),
+		Lines:       entriesUnder(b.Lines, mark.lists[linesList], lineNode, in),
+		PointClouds: entriesUnder(b.PointClouds, mark.lists[pointCloudsList], pointCloudNode, in),
+		Labels3D:    entriesUnder(b.Labels3D, mark.lists[labelsList], labelNode, in),
+		Sprites3D:   entriesUnder(b.Sprites3D, mark.lists[spritesList], spriteNode, in),
+		Occluders:   entriesUnder(b.Occluders, mark.lists[occludersList], occluderNode, in),
+		Meshes:      b.Meshes,
+		Materials:   b.Materials,
+		models:      b.models,
 	}
 	return &dataLayerSegment{root: root, view: view, live: true}
 }
@@ -613,7 +614,7 @@ func mergeTail[T any](s []T, mark int, ord func(T) int) []T {
 	return append(out, old[i:]...)
 }
 
-// The lists of a Built that data layers add entries to and remove them from, indexing listMark.lists.
+// The lists of a Built that data layers add entries to and remove them from, indexing listMark.lists. Every list of Built whose entries are built on a node belongs here, which TestDataLayerListsCoverBuilt checks.
 const (
 	drawablesList = iota
 	skinsList
@@ -632,6 +633,7 @@ const (
 	spritesList
 	fursList
 	linesList
+	pointCloudsList
 	socketsList
 	csgCollidersList
 	listCount
@@ -716,6 +718,13 @@ func lineNode(l *LineDrawable) *scene3d.Node {
 	return l.Node
 }
 
+func pointCloudNode(p *PointCloudDrawable) *scene3d.Node {
+	if p == nil {
+		return nil
+	}
+	return p.Node
+}
+
 func occluderNode(o Occluder) *scene3d.Node { return o.Node }
 
 func (b *Built) lists() [listCount]builtList {
@@ -787,6 +796,7 @@ func (b *Built) lists() [listCount]builtList {
 		nodeList[*Sprite3D]{spritesList, &b.Sprites3D, spriteNode},
 		nodeList[*Fur]{fursList, &b.Furs, furNode},
 		nodeList[*LineDrawable]{linesList, &b.Lines, lineNode},
+		nodeList[*PointCloudDrawable]{pointCloudsList, &b.PointClouds, pointCloudNode},
 		nodeList[Socket]{socketsList, &b.Sockets, func(s Socket) *scene3d.Node { return s.ModelNode }},
 		nodeList[csgColliderSource]{csgCollidersList, &b.csgColliders, func(c csgColliderSource) *scene3d.Node { return c.node }},
 	}
