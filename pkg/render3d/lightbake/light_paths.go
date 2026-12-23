@@ -63,7 +63,7 @@ type lightPaths struct {
 	clampDirect, clampIndirect float32
 	filterGlossy               float32
 	noReflective, noRefractive bool
-	// sampledEmitters reports whether the scene has area lights or emissive surfaces, whose light directLight shares with the directions sampled from a surface.
+	// sampledEmitters reports whether the scene has area lights, point or spot lights with a Radius, or emissive surfaces, whose light directLight shares with the directions sampled from a surface.
 	sampledEmitters bool
 }
 
@@ -84,7 +84,7 @@ func (rt *rayTracer) newLightPaths(o *CameraRenderOptions) *lightPaths {
 	if !p.limited && p.clampDirect == 0 && p.clampIndirect == 0 && p.filterGlossy == 0 && !p.noReflective && !p.noRefractive {
 		return nil
 	}
-	p.sampledEmitters = len(rt.emissives) > 0 || slices.ContainsFunc(rt.lights, func(l StaticLight) bool { return l.Kind == LightArea })
+	p.sampledEmitters = len(rt.emissives) > 0 || slices.ContainsFunc(rt.lights, func(l StaticLight) bool { return l.hasExtent() })
 	return p
 }
 
