@@ -58,6 +58,8 @@ type Mesh struct {
 	UV2s         []math3d.Vec2
 	// ExtraUVs holds the UV sets after UVs and UV2s, ExtraUVs[i] being glTF TEXCOORD_(i+2), such as the piece index and pivot vertex animation textures keep in a third and fourth set. Each set is empty or has one entry per position. The GPU draw paths ignore them; [Mesh.GenerateNormals] and render3d.SplitMeshSpatialXZ carry them to the vertices they make, while [Mesh.Subdivide], render3d.SimplifyMesh and the other operations that build new vertices drop them.
 	ExtraUVs [][]math3d.Vec2
+	// ExtraColors holds the linear RGBA vertex color sets after LinearColors (COLOR_0), ExtraColors[i] being glTF COLOR_(i+1). Each set is empty or has one finite entry per position. The GPU draw paths ignore them; [Mesh.GenerateNormals], [MergeMeshes], [Mesh.WeldVertices], [Mesh.ExpandVertices], [Mesh.FlipWinding], [Mesh.Clone] and render3d.SplitMeshSpatialXZ carry them to the vertices they make, while [Mesh.Subdivide], render3d.SimplifyMesh and the other operations that build new vertices drop them.
+	ExtraColors [][]math3d.Vec4
 	// Custom holds application-specific per-vertex attributes by name, such as a baked dirt or wind mask, which glTF writes as accessors named with a leading underscore (_DIRT, _WIND). Each name must start with an underscore. The GPU draw paths ignore them; [Mesh.GenerateNormals] and render3d.SplitMeshSpatialXZ carry them to the vertices they make, [Mesh.Subdivide] and render3d.SimplifyMesh interpolate them as they do LinearColors and keep their seams, and the other operations that build new vertices drop them.
 	Custom map[string]VertexAttribute
 	// Groups optionally partitions the mesh's draw range into per-material sub-ranges for multi-material rendering without splitting GPU vertex/index buffers.
@@ -96,6 +98,11 @@ func (m Mesh) Validate() error {
 			return fmt.Errorf("%w: %d extra UVs in set %d for %d positions", ErrInvalidMesh, len(set), k, n)
 		}
 	}
+	for k, set := range m.ExtraColors {
+		if len(set) != 0 && len(set) != n {
+			return fmt.Errorf("%w: %d extra colors in set %d for %d positions", ErrInvalidMesh, len(set), k, n)
+		}
+	}
 	for i, p := range m.Positions {
 		if !finite3(p) {
 			return fmt.Errorf("%w: position %d is not finite", ErrInvalidMesh, i)
@@ -130,6 +137,13 @@ func (m Mesh) Validate() error {
 		for i, uv := range set {
 			if !finite(uv.X) || !finite(uv.Y) {
 				return fmt.Errorf("%w: extra UV %d in set %d is not finite", ErrInvalidMesh, i, k)
+			}
+		}
+	}
+	for k, set := range m.ExtraColors {
+		for i, c := range set {
+			if !finite(c.X) || !finite(c.Y) || !finite(c.Z) || !finite(c.W) {
+				return fmt.Errorf("%w: extra color %d in set %d is not finite", ErrInvalidMesh, i, k)
 			}
 		}
 	}

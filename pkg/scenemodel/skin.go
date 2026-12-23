@@ -122,6 +122,7 @@ func (s *Skin) PartSkinnedMesh(partIndex int) render3d.SkinnedMesh {
 		Tangents:     p.Mesh.Tangents,
 		UV2s:         p.Mesh.UV2s,
 		ExtraUVs:     p.Mesh.ExtraUVs,
+		ExtraColors:  p.Mesh.ExtraColors,
 	}
 	if p.Skin != nil {
 		sm.Joints = p.Skin.Joints

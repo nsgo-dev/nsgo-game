@@ -1333,31 +1333,41 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (err error) 
 					}
 				}
 			}
-			if accIdx, ok := rp.Attributes["COLOR_0"]; ok {
+			// Color sets are numbered from 0 without gaps (glTF 2.0 §3.7.2.1), so Colors stops at the first missing COLOR_n.
+			for set := 0; ; set++ {
+				name := fmt.Sprintf("COLOR_%d", set)
+				accIdx, ok := rp.Attributes[name]
+				if !ok {
+					break
+				}
 				acc := d.Accessors[accIdx]
 				if err := d.chargeDecodedBytes(decodedBytes, uint64(acc.Count)*16); err != nil {
 					return err
 				}
+				var colors []math3d.Vec4
 				switch acc.Type {
 				case AccessorVec4:
-					colors, err := d.ReadVec4(accIdx)
+					var err error
+					colors, err = d.ReadVec4(accIdx)
 					if err != nil {
-						return fmt.Errorf("gltf: mesh %d primitive %d COLOR_0: %w", mi, pi, err)
+						return fmt.Errorf("gltf: mesh %d primitive %d %s: %w", mi, pi, name, err)
 					}
-					prim.Colors0 = colors
 				case AccessorVec3:
 					rgb, err := d.ReadVec3(accIdx)
 					if err != nil {
-						return fmt.Errorf("gltf: mesh %d primitive %d COLOR_0: %w", mi, pi, err)
+						return fmt.Errorf("gltf: mesh %d primitive %d %s: %w", mi, pi, name, err)
 					}
-					colors := make([]math3d.Vec4, len(rgb))
+					colors = make([]math3d.Vec4, len(rgb))
 					for i, c := range rgb {
 						colors[i] = math3d.Vec4{X: c.X, Y: c.Y, Z: c.Z, W: 1}
 					}
-					prim.Colors0 = colors
 				default:
-					return fmt.Errorf("gltf: mesh %d primitive %d COLOR_0 must be VEC3 or VEC4, got %s", mi, pi, acc.Type)
+					return fmt.Errorf("gltf: mesh %d primitive %d %s must be VEC3 or VEC4, got %s", mi, pi, name, acc.Type)
 				}
+				prim.Colors = append(prim.Colors, colors)
+			}
+			if len(prim.Colors) > 0 {
+				prim.Colors0 = prim.Colors[0]
 			}
 			for _, name := range slices.Sorted(maps.Keys(rp.Attributes)) {
 				if !strings.HasPrefix(name, "_") {
@@ -1366,7 +1376,7 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (err error) 
 				accIdx := rp.Attributes[name]
 				acc := d.Accessors[accIdx]
 				comps := acc.Type.Components()
-				if acc.Type != AccessorScalar && acc.Type != AccessorVec2 && acc.Type != AccessorVec3 && acc.Type != AccessorVec4 {
+				if acc.Type != AccessorScalar && acc.Type != AccessorVec2 && acc.Type != AccessorVec3 && acc.Type != AccessorVec4 && acc.Type != AccessorMat4 {
 					continue
 				}
 				if err := d.chargeDecodedBytes(decodedBytes, uint64(acc.Count)*uint64(comps)*4); err != nil {
@@ -1595,8 +1605,10 @@ func (d *Document) validatePrimitive(rp rawPrimitive, prim *Primitive) error {
 			return err
 		}
 	}
-	if err := finite4("COLOR_0", prim.Colors0); err != nil {
-		return err
+	for set, colors := range prim.Colors {
+		if err := finite4(fmt.Sprintf("COLOR_%d", set), colors); err != nil {
+			return err
+		}
 	}
 	for _, uv := range append([][]math3d.Vec2{prim.TexCoords0, prim.TexCoords1}, prim.TexCoords[min(len(prim.TexCoords), 2):]...) {
 		for i, v := range uv {

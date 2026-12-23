@@ -278,6 +278,17 @@ func appendMidpointMeshVertex(mesh *Mesh, a, b uint32) uint32 {
 			W: midF(ca.W, cb.W),
 		})
 	}
+	for k, set := range mesh.ExtraColors {
+		if len(set) > 0 {
+			ca, cb := set[a], set[b]
+			mesh.ExtraColors[k] = append(set, math3d.Vec4{
+				X: midF(ca.X, cb.X),
+				Y: midF(ca.Y, cb.Y),
+				Z: midF(ca.Z, cb.Z),
+				W: midF(ca.W, cb.W),
+			})
+		}
+	}
 	for name, attr := range mesh.Custom {
 		c := attr.Components
 		for k := range c {

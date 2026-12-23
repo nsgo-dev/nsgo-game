@@ -35,17 +35,17 @@ func (f VertexAttributeFormat) String() string {
 // VertexAttribute is an application-specific per-vertex attribute of a [Mesh] (see [Mesh.Custom]): Components values per vertex, indexed like [Mesh.Positions], so vertex i's values are Data[i*Components : (i+1)*Components].
 type VertexAttribute struct {
 	Format     VertexAttributeFormat
-	Components int // 1 to 4
+	Components int // 1 to 4, or 16 for MAT4
 	Data       []float32
 }
 
-// Validate reports whether a is a valid attribute of a mesh with the given vertex count: a known Format, Components from 1 to 4, Components values per vertex, every value finite and, for the normalized formats, in [0, 1]. Every error wraps [ErrInvalidMesh].
+// Validate reports whether a is a valid attribute of a mesh with the given vertex count: a known Format, Components from 1 to 4 or 16 (MAT4), Components values per vertex, every value finite and, for the normalized formats, in [0, 1]. Every error wraps [ErrInvalidMesh].
 func (a VertexAttribute) Validate(vertices int) error {
 	if a.Format > VertexAttributeUnorm16 {
 		return fmt.Errorf("%w: unknown format %s", ErrInvalidMesh, a.Format)
 	}
-	if a.Components < 1 || a.Components > 4 {
-		return fmt.Errorf("%w: %d components, want 1 to 4", ErrInvalidMesh, a.Components)
+	if (a.Components < 1 || a.Components > 4) && a.Components != 16 {
+		return fmt.Errorf("%w: %d components, want 1 to 4 or 16", ErrInvalidMesh, a.Components)
 	}
 	if len(a.Data) != a.Components*vertices {
 		return fmt.Errorf("%w: %d values for %d vertices of %d components", ErrInvalidMesh, len(a.Data), vertices, a.Components)

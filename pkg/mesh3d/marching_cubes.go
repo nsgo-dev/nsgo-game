@@ -882,6 +882,7 @@ func resetMeshForReuse(dst *Mesh) {
 	dst.Colors = dst.Colors[:0]
 	dst.Tangents = dst.Tangents[:0]
 	dst.UV2s = dst.UV2s[:0]
+	dst.ExtraColors = nil
 	dst.Custom = nil
 }
 

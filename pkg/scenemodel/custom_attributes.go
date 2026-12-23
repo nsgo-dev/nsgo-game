@@ -126,7 +126,7 @@ func (e *glbExporter) writeCustomAttributes(custom map[string]render3d.VertexAtt
 	}
 }
 
-// vecAccessorType returns the glTF accessor type of components (1 to 4) values per element.
+// vecAccessorType returns the glTF accessor type of components (1 to 4, or 16 for MAT4) values per element.
 func vecAccessorType(components int) gltf.AccessorType {
 	switch components {
 	case 2:
@@ -135,6 +135,8 @@ func vecAccessorType(components int) gltf.AccessorType {
 		return gltf.AccessorVec3
 	case 4:
 		return gltf.AccessorVec4
+	case 16:
+		return gltf.AccessorMat4
 	}
 	return gltf.AccessorScalar
 }

@@ -142,7 +142,7 @@ func (d *Document) nodeInstances(ni int, raw json.RawMessage, decodedBytes *uint
 			}
 		case strings.HasPrefix(name, "_"):
 			comps := acc.Type.Components()
-			if acc.Type != AccessorScalar && acc.Type != AccessorVec2 && acc.Type != AccessorVec3 && acc.Type != AccessorVec4 {
+			if acc.Type != AccessorScalar && acc.Type != AccessorVec2 && acc.Type != AccessorVec3 && acc.Type != AccessorVec4 && acc.Type != AccessorMat4 {
 				continue
 			}
 			if err = d.chargeDecodedBytes(decodedBytes, uint64(acc.Count)*uint64(comps)*4); err != nil {

@@ -94,7 +94,7 @@ type ExportReport struct {
 
 // ExportSkipped records one texture, material map, material property, or scene feature that [ExportGLB] did not write into the GLB.
 type ExportSkipped struct {
-	// Kind identifies the category of omitted data, such as "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "extra_uv_set", "custom_attribute", "material_variant", "morph_targets", "lod_morph_targets", "animation_channel", "animation_events", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
+	// Kind identifies the category of omitted data, such as "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "extra_uv_set", "extra_color_set", "custom_attribute", "material_variant", "morph_targets", "lod_morph_targets", "animation_channel", "animation_events", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
 	Kind string
 	// Target names the affected material or scene object.
 	Target string
@@ -439,6 +439,9 @@ type exportGeomKey struct {
 	// extraUVHash does the same for render3d.Mesh.ExtraUVs.
 	hasExtraUV  bool
 	extraUVHash [32]byte
+	// extraColorHash does the same for render3d.Mesh.ExtraColors.
+	hasExtraColor  bool
+	extraColorHash [32]byte
 	// anisotropyTangents marks geometry written with the tangents exportAnisotropyTangents derives, so a mesh shared with a part whose material is not anisotropic keeps its own accessors.
 	anisotropyTangents bool
 }
@@ -2209,6 +2212,11 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 					e.addSkip("extra_uv_set", d.Object, fmt.Sprintf("part %d LOD level %d has no TEXCOORD_%d, which level 0 carries", pi, level, k+2))
 				}
 			}
+			for k := range exportableExtraColors(&p.Mesh, hasPartColor0(p)) {
+				if k >= len(lod.ExtraColors) || len(lod.ExtraColors[k]) != len(lod.Positions) {
+					e.addSkip("extra_color_set", d.Object, fmt.Sprintf("part %d LOD level %d has no COLOR_%d, which level 0 carries", pi, level, k+1))
+				}
+			}
 		}
 		sig.WriteString("lod")
 		sig.WriteString(strconv.Itoa(level))
@@ -2231,6 +2239,7 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 			e.addSkip("texcoord_1", d.Object, fmt.Sprintf("part %d has a second UV set (UV2s) but no first one, which glTF requires before TEXCOORD_1", pi))
 		}
 		e.reportExtraUVGaps(&p.Mesh, d.Object, pi)
+		e.reportExtraColorGaps(&p.Mesh, hasPartColor0(p), d.Object, pi)
 
 		matIdx, err := e.exportMaterial(p.MaterialID, p.Material, p.MaterialExportName())
 		if err != nil {
@@ -2286,6 +2295,10 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 		if geomKey.hasExtraUV {
 			sig.WriteString(":u")
 			sig.WriteString(hex.EncodeToString(geomKey.extraUVHash[:]))
+		}
+		if geomKey.hasExtraColor {
+			sig.WriteString(":C")
+			sig.WriteString(hex.EncodeToString(geomKey.extraColorHash[:]))
 		}
 		if geomKey.hasSkin {
 			sig.WriteString(":s")
@@ -2406,6 +2419,9 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 	if err != nil {
 		return exportGeomKey{}, exportGeomAccessors{}, err
 	}
+	if err := validateExtraColors(&m, len(colors) == len(m.Positions)); err != nil {
+		return exportGeomKey{}, exportGeomAccessors{}, err
+	}
 	var skinJoints [][4]uint16
 	var skinWeights []math3d.Vec4
 	key := exportGeomKey{
@@ -2426,6 +2442,10 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 	if len(m.ExtraUVs) > 0 {
 		key.hasExtraUV = true
 		key.extraUVHash = hashExtraUVs(m.ExtraUVs)
+	}
+	if len(m.ExtraColors) > 0 {
+		key.hasExtraColor = true
+		key.extraColorHash = hashExtraColors(m.ExtraColors)
 	}
 	if anisotropic(&p.Material) && len(m.Tangents) != len(m.Positions) && len(m.Normals) == len(m.Positions) {
 		tangents, err := exportAnisotropyTangents(m)
@@ -2572,6 +2592,7 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 			Type:          string(gltf.AccessorVec4),
 		})
 	}
+	e.exportExtraColors(&m, len(colors) == n, attrs)
 
 	e.exportCustomAttributes(&m, attrs)
 
@@ -2933,6 +2954,20 @@ func partColor0(p *Part) ([]math3d.Vec4, error) {
 			}
 		}
 		return p.VertexColors, nil
+	}
+	if len(p.Mesh.LinearColors) > 0 {
+		if len(p.Mesh.LinearColors) != n {
+			return nil, fmt.Errorf("linear colors length %d does not match %d positions", len(p.Mesh.LinearColors), n)
+		}
+		for i, c := range p.Mesh.LinearColors {
+			if !isFinite(c.X) || !isFinite(c.Y) || !isFinite(c.Z) || !isFinite(c.W) {
+				return nil, fmt.Errorf("linear color %d is not finite", i)
+			}
+			if c.X < 0 || c.Y < 0 || c.Z < 0 || c.W < 0 {
+				return nil, fmt.Errorf("linear color %d has negative component", i)
+			}
+		}
+		return p.Mesh.LinearColors, nil
 	}
 	if len(p.Mesh.Colors) > 0 {
 		out := make([]math3d.Vec4, len(p.Mesh.Colors))
