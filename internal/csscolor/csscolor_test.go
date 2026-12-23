@@ -58,6 +58,14 @@ func TestParseLinearRGB(t *testing.T) {
 		t.Fatalf("ParseLinearRGB HDR = %v, want %v", gotHDR, wantHDR)
 	}
 
+	gotSci, err := csscolor.ParseLinearRGB("color(srgb-linear 1e-4 0.001 2.5e0)")
+	if err != nil {
+		t.Fatalf("ParseLinearRGB scientific/dark error = %v", err)
+	}
+	if wantSci := [3]float32{1e-4, 0.001, 2.5}; gotSci != wantSci {
+		t.Fatalf("ParseLinearRGB scientific/dark = %v, want %v", gotSci, wantSci)
+	}
+
 	gotWhite, err := csscolor.ParseLinearRGB("#ffffff")
 	if err != nil || gotWhite != [3]float32{1, 1, 1} {
 		t.Fatalf("ParseLinearRGB(#ffffff) = %v, %v; want [1 1 1], nil", gotWhite, err)
@@ -67,6 +75,12 @@ func TestParseLinearRGB(t *testing.T) {
 		"color(srgb-linear -0.1 0.5 0.5)",
 		"color(srgb-linear NaN 0.5 0.5)",
 		"color(srgb-linear Inf 0.5 0.5)",
+		"color(srgb-linear 1e40 0.5 0.5)",
+		"color(srgb-linear 1_0 0.5 0.5)",
+		"color(srgb-linear 0x1p0 0.5 0.5)",
+		"color(srgb-linear 0.5 0.5 0.5 / 0x1p0)",
+		"color(srgb-linear 0.5 0.5 0.5 / 1_0)",
+		"color (srgb-linear 0.5 0.5 0.5)",
 		"color(srgb-linear 0.5 0.5)",
 		"color(srgb-linear 0.5 0.5 0.5 0.5)",
 		"color(srgb-linear 0.5 0.5 0.5 / )",

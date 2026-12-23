@@ -346,6 +346,58 @@ func mergePtr[T comparable](m *sceneMerger, st *sideTracker, ctx conflictCtx, fi
 	return clonePtr(ours)
 }
 
+func linearColorPairEqual(cssA string, linA *[3]float32, cssB string, linB *[3]float32) bool {
+	return cssA == cssB && ptrEqual(linA, linB)
+}
+
+func linearColorPairValue(css string, lin *[3]float32) any {
+	if lin != nil {
+		return *lin
+	}
+	return css
+}
+
+// mergeLinearColorPair merges a mutually exclusive (css, linear) color pair as one logical unit
+// so cross-representation edits never produce a SceneDoc with both fields set.
+func mergeLinearColorPair(
+	m *sceneMerger, st *sideTracker, ctx conflictCtx, field string,
+	baseCSS string, baseLin *[3]float32,
+	oursCSS string, oursLin *[3]float32,
+	theirsCSS string, theirsLin *[3]float32,
+) (string, *[3]float32) {
+	if linearColorPairEqual(oursCSS, oursLin, theirsCSS, theirsLin) {
+		if !linearColorPairEqual(oursCSS, oursLin, baseCSS, baseLin) {
+			st.mark(true, true)
+		}
+		return oursCSS, clonePtr(oursLin)
+	}
+	if linearColorPairEqual(oursCSS, oursLin, baseCSS, baseLin) {
+		st.mark(false, true)
+		return theirsCSS, clonePtr(theirsLin)
+	}
+	if linearColorPairEqual(theirsCSS, theirsLin, baseCSS, baseLin) {
+		st.mark(true, false)
+		return oursCSS, clonePtr(oursLin)
+	}
+	var baseVal any
+	if m.hasBase {
+		baseVal = linearColorPairValue(baseCSS, baseLin)
+	}
+	m.addConflict(MergeConflict{
+		Kind:    ConflictField,
+		Scope:   ctx.scope,
+		Layer:   ctx.layer,
+		Object:  ctx.object,
+		Target:  ctx.target,
+		Field:   field,
+		Message: "both sides changed " + field + " differently",
+		Base:    toYAMLValue(baseVal),
+		Ours:    toYAMLValue(linearColorPairValue(oursCSS, oursLin)),
+		Theirs:  toYAMLValue(linearColorPairValue(theirsCSS, theirsLin)),
+	})
+	return oursCSS, clonePtr(oursLin)
+}
+
 func mergeScene3DPtr[T any](m *sceneMerger, st *sideTracker, ctx conflictCtx, field string, base, ours, theirs *T) *T {
 	equal := func(a, b *T) bool { return reflect.DeepEqual(a, b) }
 	clone := cloneScene3D[T]
@@ -792,11 +844,15 @@ func (m *sceneMerger) mergeHemisphere(st *sideTracker, base, ours, theirs *Hemis
 		b = &HemisphereDoc{}
 	}
 	ctx := conflictCtx{scope: "scene"}
+	skyColor, skyColorLinear := mergeLinearColorPair(m, st, ctx, "environment.hemisphere.skyColor",
+		b.SkyColor, b.SkyColorLinear, ours.SkyColor, ours.SkyColorLinear, theirs.SkyColor, theirs.SkyColorLinear)
+	groundColor, groundColorLinear := mergeLinearColorPair(m, st, ctx, "environment.hemisphere.groundColor",
+		b.GroundColor, b.GroundColorLinear, ours.GroundColor, ours.GroundColorLinear, theirs.GroundColor, theirs.GroundColorLinear)
 	return &HemisphereDoc{
-		SkyColor:          mergeScalar(m, st, ctx, "environment.hemisphere.skyColor", b.SkyColor, ours.SkyColor, theirs.SkyColor),
-		SkyColorLinear:    mergePtr(m, st, ctx, "environment.hemisphere.skyColorLinear", b.SkyColorLinear, ours.SkyColorLinear, theirs.SkyColorLinear),
-		GroundColor:       mergeScalar(m, st, ctx, "environment.hemisphere.groundColor", b.GroundColor, ours.GroundColor, theirs.GroundColor),
-		GroundColorLinear: mergePtr(m, st, ctx, "environment.hemisphere.groundColorLinear", b.GroundColorLinear, ours.GroundColorLinear, theirs.GroundColorLinear),
+		SkyColor:          skyColor,
+		SkyColorLinear:    skyColorLinear,
+		GroundColor:       groundColor,
+		GroundColorLinear: groundColorLinear,
 		Intensity:         mergePtr(m, st, ctx, "environment.hemisphere.intensity", b.Intensity, ours.Intensity, theirs.Intensity),
 		Up:                mergeScalar(m, st, ctx, "environment.hemisphere.up", b.Up, ours.Up, theirs.Up),
 	}
@@ -2376,12 +2432,16 @@ func (m *sceneMerger) mergeLight(st *sideTracker, ctx conflictCtx, prefix string
 	if b == nil || b.Kind != ours.Kind {
 		b = &LightDoc{Kind: ours.Kind}
 	}
+	color, colorLinear := mergeLinearColorPair(m, st, ctx, prefix+".color",
+		b.Color, b.ColorLinear, ours.Color, ours.ColorLinear, theirs.Color, theirs.ColorLinear)
+	groundColor, groundColorLinear := mergeLinearColorPair(m, st, ctx, prefix+".groundColor",
+		b.GroundColor, b.GroundColorLinear, ours.GroundColor, ours.GroundColorLinear, theirs.GroundColor, theirs.GroundColorLinear)
 	return &LightDoc{
 		Kind:              ours.Kind,
-		Color:             mergeScalar(m, st, ctx, prefix+".color", b.Color, ours.Color, theirs.Color),
-		ColorLinear:       mergePtr(m, st, ctx, prefix+".colorLinear", b.ColorLinear, ours.ColorLinear, theirs.ColorLinear),
-		GroundColor:       mergeScalar(m, st, ctx, prefix+".groundColor", b.GroundColor, ours.GroundColor, theirs.GroundColor),
-		GroundColorLinear: mergePtr(m, st, ctx, prefix+".groundColorLinear", b.GroundColorLinear, ours.GroundColorLinear, theirs.GroundColorLinear),
+		Color:             color,
+		ColorLinear:       colorLinear,
+		GroundColor:       groundColor,
+		GroundColorLinear: groundColorLinear,
 		Temperature:       mergePtr(m, st, ctx, prefix+".temperature", b.Temperature, ours.Temperature, theirs.Temperature),
 		Intensity:         mergePtr(m, st, ctx, prefix+".intensity", b.Intensity, ours.Intensity, theirs.Intensity),
 		Range:             mergeScalar(m, st, ctx, prefix+".range", b.Range, ours.Range, theirs.Range),

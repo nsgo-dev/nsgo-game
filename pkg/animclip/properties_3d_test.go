@@ -254,3 +254,43 @@ func TestRegisteredLightAndCameraComponentsKeepTheirFields(t *testing.T) {
 		t.Fatalf("camera.fov component field = %v, want 20", got)
 	}
 }
+
+func TestBindDocLightColorClearsAndRestoresColorLinear(t *testing.T) {
+	origLin := [3]float32{0.8123, 0.4417, 0.1009}
+	doc := &sceneformat.SceneDoc{
+		Version: 4,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "main",
+			Objects: []sceneformat.ObjectDoc{{
+				ID:    "lamp",
+				Light: &sceneformat.LightDoc{Kind: sceneformat.LightPoint, ColorLinear: &origLin},
+			}},
+		}},
+	}
+	clip := &resource.Animation{
+		Header: resource.NewHeader(resource.KindAnimation),
+		Length: 1,
+		Tracks: []resource.Track{{
+			Target:   "lamp",
+			Property: animclip.PropertyLightColor,
+			Colors:   []resource.ColorKey{{Time: 0, Color: "#000000"}, {Time: 1, Color: "#ff0000"}},
+		}},
+	}
+	p, err := animclip.NewPlayer(clip, nil, animclip.BindDoc(doc, "lamp"))
+	if err != nil {
+		t.Fatalf("NewPlayer(BindDoc): %v", err)
+	}
+	p.CaptureBaseline()
+	p.Seek(time.Second)
+	light := doc.Layers[0].Objects[0].Light
+	if light.Color != "#ff0000" || light.ColorLinear != nil {
+		t.Fatalf("after Seek: Color=%q ColorLinear=%v, want #ff0000 and nil", light.Color, light.ColorLinear)
+	}
+	if err := sceneformat.Validate(doc); err != nil {
+		t.Fatalf("doc invalid after Seek: %v", err)
+	}
+	p.RestoreBaseline()
+	if light.Color != "" || light.ColorLinear == nil || *light.ColorLinear != origLin {
+		t.Fatalf("after RestoreBaseline: Color=%q ColorLinear=%v, want empty and %v", light.Color, light.ColorLinear, origLin)
+	}
+}

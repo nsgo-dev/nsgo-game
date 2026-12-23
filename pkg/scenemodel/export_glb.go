@@ -2212,6 +2212,12 @@ func sceneLightToGLTF(l *Light, fallbackName string, intensityScale float32) (ex
 			return exportGLTFLight{}, errors.New("light color, intensity and range must be finite and non-negative")
 		}
 	}
+	if maxC := max(c.X, c.Y, c.Z); maxC > 1 {
+		c.X /= maxC
+		c.Y /= maxC
+		c.Z /= maxC
+		intensity *= maxC
+	}
 	gl := exportGLTFLight{
 		Name:      name,
 		Type:      string(l.Doc.Kind),

@@ -7,6 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
@@ -1197,12 +1198,36 @@ func (e *Editor) drawSceneLightAndCameraIcons3D(d *core.Drawing, w, h float32) {
 }
 
 func lightIconColor(pal theme.Palette, l *sceneformat.LightDoc) core.Color {
-	if l != nil && l.Color != "" {
+	if l == nil {
+		return pal.Warning.Fg
+	}
+	if l.ColorLinear != nil {
+		return linearRGBToSRGBCoreColor(*l.ColorLinear)
+	}
+	if l.Color != "" {
 		if c, err := csscolor.Parse(l.Color); err == nil {
 			return c
 		}
+		if rgb, err := csscolor.ParseLinearRGB(l.Color); err == nil {
+			return linearRGBToSRGBCoreColor(rgb)
+		}
 	}
 	return pal.Warning.Fg
+}
+
+func linearRGBToSRGBCoreColor(rgb [3]float32) core.Color {
+	clampByte := func(lin float32) uint32 {
+		s := render3d.LinearToSRGBChannel(lin)
+		if s <= 0 || math.IsNaN(float64(s)) {
+			return 0
+		}
+		if s >= 1 {
+			return 255
+		}
+		return uint32(math.Round(float64(s) * 255))
+	}
+	hex := (clampByte(rgb[0]) << 16) | (clampByte(rgb[1]) << 8) | clampByte(rgb[2])
+	return core.RGBA(hex, 1)
 }
 
 func drawLightIcon2D(d *core.Drawing, pal theme.Palette, x, y float32, l *sceneformat.LightDoc, selected bool) {
