@@ -636,6 +636,7 @@ const (
 	pointCloudsList
 	socketsList
 	csgCollidersList
+	gltfAnimationsList
 	listCount
 )
 
@@ -799,6 +800,12 @@ func (b *Built) lists() [listCount]builtList {
 		nodeList[*PointCloudDrawable]{pointCloudsList, &b.PointClouds, pointCloudNode},
 		nodeList[Socket]{socketsList, &b.Sockets, func(s Socket) *scene3d.Node { return s.ModelNode }},
 		nodeList[csgColliderSource]{csgCollidersList, &b.csgColliders, func(c csgColliderSource) *scene3d.Node { return c.node }},
+		nodeList[*GLTFAnimation]{gltfAnimationsList, &b.GLTFAnimations, func(a *GLTFAnimation) *scene3d.Node {
+			if a == nil {
+				return nil
+			}
+			return a.Node
+		}},
 	}
 }
 
