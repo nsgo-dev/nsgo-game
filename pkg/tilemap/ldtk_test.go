@@ -515,11 +515,11 @@ func TestLoadLDtkKeepsIntGridValuesAndDefinitions(t *testing.T) {
 		t.Errorf(`Value("mid") = (%d, true), want case-sensitive miss`, v)
 	}
 
-	// The flag mapping is unchanged: only value 1 sets a flag, and 2 and 3 leave none.
-	if got := m.FlagsAt(0, 0); got != tilemap.TileSolid {
-		t.Errorf("FlagsAt(0, 0) = %v, want TileSolid", got)
+	// The flag mapping is unchanged: only value 1 sets a flag, and 2 and 3 leave none. The map grid is Height's 8 px, and its (4, -2) px offset rounds to one map cell right, so Height cell (col, row) sets map cell (col+1, row).
+	if got := m.FlagsAt(1, 0); got != tilemap.TileSolid {
+		t.Errorf("FlagsAt(1, 0) = %v, want TileSolid", got)
 	}
-	for _, c := range [][2]int{{1, 0}, {2, 0}, {0, 1}} {
+	for _, c := range [][2]int{{2, 0}, {3, 0}, {1, 1}} {
 		if got := m.FlagsAt(c[0], c[1]); got != 0 {
 			t.Errorf("FlagsAt(%d, %d) = %v, want 0 for a value mapped to no flag", c[0], c[1], got)
 		}
