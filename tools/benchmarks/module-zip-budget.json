@@ -1,5 +1,5 @@
 {
-  "max_zip_bytes": 43700000,
-  "max_files": 9300,
-  "note": "Root module zip budget for github.com/nsgo-dev/nsgo-game, built with golang.org/x/mod/zip from the repository root. Rebaselined at 41,588,047 bytes in 8,380 files on 2026-12-21 on top of main 646948f98, after a day of feature merges (mostly schema docs and new package sources) passed the 2026-12-06 budget; the file limit keeps about 11% headroom and the byte limit keeps about 5%."
+  "max_zip_bytes": 53800000,
+  "max_files": 11050,
+  "note": "Root module zip budget for github.com/nsgo-dev/nsgo-game, built with golang.org/x/mod/zip from the repository root. Rebaselined at 51,239,644 bytes in 9,957 files on 2026-12-24 on top of main 0b81f5752: the 963 commits merged since the 2026-12-21 baseline grew the zip by 9.65 MB, nearly all of it about 1,160 new Go source files (mostly pkg/render3d, pkg/scenemodel, pkg/editor and pkg/sceneformat); the largest non-source growth is the bilingual Markdown docs (about 0.5 MB) and schemadocs/docs.json (about 0.2 MB), and no large asset was added. The file limit keeps about 11% headroom and the byte limit keeps about 5%."
 }

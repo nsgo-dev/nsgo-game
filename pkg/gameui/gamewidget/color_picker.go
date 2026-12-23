@@ -92,11 +92,21 @@ func NewColorPicker(initial core.Color) *ColorPicker {
 }
 
 // Bounds returns the color picker's laid-out rectangle.
-func (cp *ColorPicker) Bounds() core.Bounds               { return cp.bounds }
-func (cp *ColorPicker) SVBounds() core.Bounds             { return cp.svRect }
-func (cp *ColorPicker) HueBounds() core.Bounds            { return cp.hueRect }
-func (cp *ColorPicker) AlphaBounds() core.Bounds          { return cp.alphaRect }
-func (cp *ColorPicker) PreviewBounds() core.Bounds        { return cp.previewRect }
+func (cp *ColorPicker) Bounds() core.Bounds { return cp.bounds }
+
+// SVBounds returns the laid-out rectangle of the saturation-value square.
+func (cp *ColorPicker) SVBounds() core.Bounds { return cp.svRect }
+
+// HueBounds returns the laid-out rectangle of the hue slider.
+func (cp *ColorPicker) HueBounds() core.Bounds { return cp.hueRect }
+
+// AlphaBounds returns the laid-out rectangle of the alpha slider.
+func (cp *ColorPicker) AlphaBounds() core.Bounds { return cp.alphaRect }
+
+// PreviewBounds returns the laid-out rectangle of the color preview swatch.
+func (cp *ColorPicker) PreviewBounds() core.Bounds { return cp.previewRect }
+
+// HexBounds returns the laid-out rectangle of the hex color field.
 func (cp *ColorPicker) HexBounds() core.Bounds            { return cp.hexRect }
 func (cp *ColorPicker) widgetTransform() *Transform       { return &cp.Transform }
 func (cp *ColorPicker) widgetBackdrop() *BackdropEffect   { return cp.Backdrop }
@@ -1112,8 +1122,12 @@ func NewColorButton(initial core.Color) *ColorButton {
 }
 
 // Bounds returns the color button's laid-out rectangle.
-func (cb *ColorButton) Bounds() core.Bounds               { return cb.bounds }
-func (cb *ColorButton) SwatchBounds() core.Bounds         { return cb.swatchBounds }
+func (cb *ColorButton) Bounds() core.Bounds { return cb.bounds }
+
+// SwatchBounds returns the laid-out rectangle of the button's color swatch.
+func (cb *ColorButton) SwatchBounds() core.Bounds { return cb.swatchBounds }
+
+// HitBounds returns the color button's interactive hit area, expanded to TouchHitSize when larger than Bounds.
 func (cb *ColorButton) HitBounds() core.Bounds            { return expandedHitBounds(cb.bounds, cb.TouchHitSize) }
 func (cb *ColorButton) widgetTransform() *Transform       { return &cb.Transform }
 func (cb *ColorButton) widgetBackdrop() *BackdropEffect   { return cb.Backdrop }

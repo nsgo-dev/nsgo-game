@@ -25,10 +25,12 @@ type FogVolumeGridError struct {
 	Err   error
 }
 
+// Error names the grid field and path and the underlying error.
 func (e *FogVolumeGridError) Error() string {
 	return fmt.Sprintf("fogVolume.%s %q: %v", e.Field, e.Path, e.Err)
 }
 
+// Unwrap returns the underlying error.
 func (e *FogVolumeGridError) Unwrap() error {
 	return e.Err
 }

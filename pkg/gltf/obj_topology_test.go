@@ -470,7 +470,7 @@ func TestLoadOBJTopologyCommentTrailingBackslashAndCRLF(t *testing.T) {
 	// Comments ending with '\' (such as Windows paths) must not swallow the
 	// next statement, and CRLF line endings must parse cleanly.
 	src := strings.Join([]string{
-		`# Exported from C:\Users\artist\`,
+		`# Exported from D:\Art\props\`,
 		`mtllib props.mtl`,
 		`  # Another comment ending in \`,
 		`o Crate`,

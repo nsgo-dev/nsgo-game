@@ -797,6 +797,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 }
 `
 
+type dynResRetiredOffscreen struct {
+	owner        *core.Scope
+	rt           *gpu.RenderTarget
+	linearBG     *gpu.BindGroup
+	nearestBG    *gpu.BindGroup
+	colorTrackID uint64
+	depthTrackID uint64
+}
+
 // DynamicResolutionTarget manages an offscreen 3D render target and a
 // full-screen upscale pass so the 3D scene renders at an adaptive resolution
 // scale while the native swapchain and 2D HUD overlays (such as scene.Overlay3D
@@ -808,15 +817,6 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 // scaled sub-rectangle [0, 0, scaledW, scaledH]. The upscale pass maps that
 // sub-rectangle across the full native viewport with half-texel UV clamping so
 // unused padding texels never bleed into the image.
-type dynResRetiredOffscreen struct {
-	owner        *core.Scope
-	rt           *gpu.RenderTarget
-	linearBG     *gpu.BindGroup
-	nearestBG    *gpu.BindGroup
-	colorTrackID uint64
-	depthTrackID uint64
-}
-
 type DynamicResolutionTarget struct {
 	cx            *core.Scope
 	baseScope     *core.Scope

@@ -89,9 +89,15 @@ func NewSpinBox(minVal, maxVal, step float64) *SpinBox {
 }
 
 // Bounds returns the spin box's laid-out rectangle.
-func (s *SpinBox) Bounds() core.Bounds               { return s.bounds }
-func (s *SpinBox) DecrementBounds() core.Bounds      { return s.decRect }
-func (s *SpinBox) FieldBounds() core.Bounds          { return s.fieldRect }
+func (s *SpinBox) Bounds() core.Bounds { return s.bounds }
+
+// DecrementBounds returns the laid-out rectangle of the decrement button.
+func (s *SpinBox) DecrementBounds() core.Bounds { return s.decRect }
+
+// FieldBounds returns the laid-out rectangle of the value field.
+func (s *SpinBox) FieldBounds() core.Bounds { return s.fieldRect }
+
+// IncrementBounds returns the laid-out rectangle of the increment button.
 func (s *SpinBox) IncrementBounds() core.Bounds      { return s.incRect }
 func (s *SpinBox) widgetTransform() *Transform       { return &s.Transform }
 func (s *SpinBox) widgetBackdrop() *BackdropEffect   { return s.Backdrop }
