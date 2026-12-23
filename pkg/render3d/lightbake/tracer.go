@@ -1071,6 +1071,8 @@ type rayTracer struct {
 	cameraPos     math3d.Vec3
 	viewMatrix    math3d.Mat4
 	hasViewMatrix bool
+	// guide is what RenderCamera learned with PathGuiding, nil without it, and the state of the path this copy of the tracer traces; see recording.
+	guide *pathGuide
 }
 
 const (
