@@ -36,6 +36,22 @@ func TestRenderImageUsesSceneRenderDefaultsAndOverrides(t *testing.T) {
 	if built.Render == nil || built.Render.EffectivePixelAspect() != 2.0 {
 		t.Fatalf("Built.Render = %+v, want pixelAspect 2.0", built.Render)
 	}
+	// NewImageRenderer with zero Width/Height defaults to Built.Render's resolution and pixelAspect.
+	irDefault, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{})
+	if err != nil {
+		t.Fatalf("NewImageRenderer default: %v", err)
+	}
+	defer irDefault.Close()
+	gotIRDefault, err := irDefault.RenderSceneCamera()
+	if err != nil {
+		t.Fatalf("irDefault.RenderSceneCamera: %v", err)
+	}
+	if b := gotIRDefault.Bounds(); b.Dx() != 64 || b.Dy() != 48 {
+		t.Fatalf("irDefault bounds = %dx%d, want 64x48", b.Dx(), b.Dy())
+	}
+	if !bytes.Equal(gotIRDefault.Pix, gotDefault.Pix) {
+		t.Fatal("NewImageRenderer with default options differs from RenderImage default")
+	}
 	ir, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{Width: 64, Height: 48})
 	if err != nil {
 		t.Fatalf("NewImageRenderer: %v", err)
@@ -97,5 +113,59 @@ func TestRenderImageUsesSceneRenderDefaultsAndOverrides(t *testing.T) {
 		if _, err := scenemodel.RenderImage(doc, nil, scenemodel.RenderImageOptions{PixelAspect: bad}); err == nil {
 			t.Errorf("RenderImage accepted PixelAspect=%v", bad)
 		}
+	}
+}
+
+func TestRenderImageOrthoUsesPixelAspect(t *testing.T) {
+	doc := renderImageDoc(false)
+	doc.Render = &sceneformat.RenderDoc{
+		Resolution:  &[2]int{64, 48},
+		PixelAspect: sceneformat.Float32(2.0),
+	}
+	for i := range doc.Layers[0].Objects {
+		if doc.Layers[0].Objects[i].ID == "cam_main" {
+			doc.Layers[0].Objects[i].Camera = &sceneformat.Camera3DDoc{
+				Projection:  sceneformat.ProjectionOrthographic,
+				OrthoHeight: sceneformat.Float32(6),
+				Current:     true,
+			}
+		}
+	}
+
+	gotDefault, err := scenemodel.RenderImage(doc, nil, scenemodel.RenderImageOptions{})
+	if err != nil {
+		t.Fatalf("RenderImage ortho default: %v", err)
+	}
+	if b := gotDefault.Bounds(); b.Dx() != 64 || b.Dy() != 48 {
+		t.Fatalf("ortho default size = %dx%d, want 64x48", b.Dx(), b.Dy())
+	}
+
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build ortho: %v", err)
+	}
+	ir, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{})
+	if err != nil {
+		t.Fatalf("NewImageRenderer ortho: %v", err)
+	}
+	defer ir.Close()
+	camAnamorphic, ok := built.ActiveCamera(float32(64) * 2.0 / float32(48))
+	if !ok {
+		t.Fatal("ActiveCamera ortho returned none")
+	}
+	wantAnamorphic, err := ir.Render(camAnamorphic)
+	if err != nil {
+		t.Fatalf("ir.Render ortho: %v", err)
+	}
+	if !bytes.Equal(gotDefault.Pix, wantAnamorphic.Pix) {
+		t.Fatal("ortho RenderImage default output differs from explicit camera with aspect = w*pixelAspect/h")
+	}
+
+	gotSquare, err := scenemodel.RenderImage(doc, nil, scenemodel.RenderImageOptions{PixelAspect: 1.0})
+	if err != nil {
+		t.Fatalf("RenderImage ortho square: %v", err)
+	}
+	if bytes.Equal(gotDefault.Pix, gotSquare.Pix) {
+		t.Fatal("ortho pixelAspect 2.0 and pixelAspect 1.0 produced identical images")
 	}
 }

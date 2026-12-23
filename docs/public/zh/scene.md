@@ -572,5 +572,5 @@ render:
   frameRange: [1, 250]
 ```
 
-- **字段**：`resolution` 为正整数像素尺寸 `[width, height]`；`pixelAspect` 为有限正数的像素宽高比（省略时默认为 `1`，即方形像素）；`fps` 为有限正数的帧率；`frameRange` 为可选的闭区间帧范围 `[start, end]`（要求 `start <= end`）。解析器拒绝未知字段，`Resolve`、`Clone` 与三方 `Merge` 均保留并逐字段合并这些设置。
+- **字段**：`resolution` 为正整数像素尺寸 `[width, height]`；`pixelAspect` 为有限正数的像素宽高比（省略时默认为 `1`，即方形像素）；`fps` 为有限正数的帧率；`frameRange` 为可选的闭区间帧范围 `[start, end]`（要求 `start <= end`）。解析器拒绝未知字段；`Clone` 深拷贝 `render`，`Resolve` 从基类场景继承 `render` 并在子类覆盖时替换整块，三方 `Merge` 则逐字段合并。
 - **无头渲染默认值**：未显式覆盖 `Width`/`Height`、`PixelAspect` 或 `-size` 时，`scenemodel.RenderImage`、`scenemodel.NewImageRenderer` 与 `go tool game render` 默认采用场景的 `render.resolution` 与 `render.pixelAspect`（显示纵横比 `EffectiveAspect = width * pixelAspect / height`）。

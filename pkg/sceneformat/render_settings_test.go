@@ -127,14 +127,19 @@ func TestRenderSettingsValidation(t *testing.T) {
 		t.Fatalf("single-frame range rejected: %v", err)
 	}
 
-	// Unknown field and partial/oversized resolution arrays are refused by Parse.
+	// Unknown field and non-2-element resolution/frameRange arrays are refused by Parse.
 	for _, tc := range []struct {
 		name string
 		yaml string
 	}{
 		{"unknown field", "version: 4\nrender:\n  resolution: [640, 480]\n  codec: h264\nlayers:\n  - name: world\n"},
+		{"empty resolution", "version: 4\nrender:\n  resolution: []\nlayers:\n  - name: world\n"},
 		{"partial resolution", "version: 4\nrender:\n  resolution: [640]\nlayers:\n  - name: world\n"},
 		{"oversized resolution", "version: 4\nrender:\n  resolution: [640, 480, 2]\nlayers:\n  - name: world\n"},
+		{"empty frameRange", "version: 4\nrender:\n  frameRange: []\nlayers:\n  - name: world\n"},
+		{"zero single frameRange", "version: 4\nrender:\n  frameRange: [0]\nlayers:\n  - name: world\n"},
+		{"negative single frameRange", "version: 4\nrender:\n  frameRange: [-5]\nlayers:\n  - name: world\n"},
+		{"oversized frameRange", "version: 4\nrender:\n  frameRange: [1, 2, 3]\nlayers:\n  - name: world\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := sceneformat.Parse([]byte(tc.yaml)); err == nil {
@@ -274,5 +279,52 @@ func TestRenderSettingsSchemaValidation(t *testing.T) {
 	}
 	if err := schema.Validate(invalid); err == nil {
 		t.Fatal("schema accepted pixelAspect: 0")
+	}
+}
+
+func TestRenderSettingsPartitionScenePreservesAndClones(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "Partitioned",
+		Render: &sceneformat.RenderDoc{
+			Resolution:  &[2]int{1920, 1080},
+			PixelAspect: sceneformat.Float32(2.0),
+			FPS:         sceneformat.Float32(24),
+			FrameRange:  &[2]int{1, 120},
+		},
+		Partition: &sceneformat.Partition{
+			CellSize:     64,
+			LoadRadius:   1,
+			UnloadRadius: 2,
+		},
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "a", X: 10, Y: 10, AlwaysLoaded: true},
+				{ID: "b", X: 100, Y: 10},
+			},
+		}},
+	}
+	res, err := sceneformat.PartitionScene(doc, sceneformat.PartitionOptions{})
+	if err != nil {
+		t.Fatalf("PartitionScene: %v", err)
+	}
+	if res.AlwaysLoaded == nil || res.AlwaysLoaded.Render == nil {
+		t.Fatal("AlwaysLoaded.Render is nil")
+	}
+	got := res.AlwaysLoaded.Render
+	if got.Resolution == nil || *got.Resolution != [2]int{1920, 1080} ||
+		got.PixelAspect == nil || *got.PixelAspect != 2.0 ||
+		got.FPS == nil || *got.FPS != 24 ||
+		got.FrameRange == nil || *got.FrameRange != [2]int{1, 120} {
+		t.Fatalf("AlwaysLoaded.Render = %+v, want copy of doc.Render", got)
+	}
+	// Mutating doc.Render must not affect AlwaysLoaded.Render.
+	doc.Render.Resolution[0] = 640
+	*doc.Render.PixelAspect = 1.0
+	*doc.Render.FPS = 60
+	doc.Render.FrameRange[1] = 240
+	if *got.Resolution != [2]int{1920, 1080} || *got.PixelAspect != 2.0 || *got.FPS != 24 || *got.FrameRange != [2]int{1, 120} {
+		t.Fatalf("PartitionScene shared Render pointers with input doc: %+v", got)
 	}
 }

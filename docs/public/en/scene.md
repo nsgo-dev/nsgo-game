@@ -572,5 +572,5 @@ render:
   frameRange: [1, 250]
 ```
 
-- **Fields**: `resolution` is `[width, height]` in positive pixels; `pixelAspect` is the finite positive pixel width-to-height ratio (defaults to `1` for square pixels); `fps` is the finite positive frame rate; `frameRange` is an optional inclusive `[start, end]` frame range (`start <= end`). Unknown fields are rejected, and `Resolve`, `Clone`, and 3-way `Merge` preserve and merge each field.
+- **Fields**: `resolution` is `[width, height]` in positive pixels; `pixelAspect` is the finite positive pixel width-to-height ratio (defaults to `1` for square pixels); `fps` is the finite positive frame rate; `frameRange` is an optional inclusive `[start, end]` frame range (`start <= end`). Unknown fields are rejected; `Clone` deep-copies `render`, `Resolve` inherits `render` from the base scene and replaces the block when overridden, and 3-way `Merge` merges each field individually.
 - **Headless defaults**: `scenemodel.RenderImage`, `scenemodel.NewImageRenderer`, and `go tool game render` default to `render.resolution` and `render.pixelAspect` (`EffectiveAspect = width * pixelAspect / height`) when no explicit `Width`/`Height`, `PixelAspect`, or `-size` override is given.

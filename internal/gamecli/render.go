@@ -35,7 +35,7 @@ var renderBuild = scenemodel.Build
 func defineRender(a *app, fs *flag.FlagSet) func() error {
 	inArg := inFlag(fs, "", "project directory from which the scene's paths start")
 	outArg := outFlag(fs, "render.png", "PNG file to write, or the directory a -frames sequence is written into")
-	sizeArg := fs.String("size", "1280x720", "output size in pixels as WxH")
+	sizeArg := fs.String("size", "1280x720", "output size in pixels as WxH (defaults to the scene's render.resolution, or 1280x720)")
 	cameraArg := fs.String("camera", "", "camera object ID")
 	shadingArg := fs.String("shading", "lit", "shading mode: lit, unlit, depth, normal or id")
 	msaaArg := fs.Int("msaa", 1, "software renderer sample count")
