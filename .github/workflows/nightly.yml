@@ -713,6 +713,10 @@ jobs:
           NSGO_REQUIRE_HARDWARE_GPU: "1"
           NSGO_PARITY_DIFF_DIR: ${{ runner.temp }}/parity-diffs-macos
         run: go tool nsgo test ./pkg/scenemodel -- -v -run ^TestBackendVisualParity$
+      # Records GPU time per step for a 128x128 and a 256x256 cloth (#4988); it prints numbers and checks nothing, since runner GPUs vary too much for a time limit.
+      - name: Time gpuxpbd cloth steps on Metal
+        if: ${{ !cancelled() }}
+        run: go tool nsgo test -run '^$' -bench '^BenchmarkGPUSoftSimStepHardware$' ./pkg/physics3d/gpuxpbd -- -benchtime=60x
       - name: Upload macOS 3D parity diff artifacts
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
