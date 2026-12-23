@@ -122,7 +122,7 @@ func (r *Renderer) drawShadowCatcherPart(pass *gpu.RenderPass, st *drawState, pr
 		AlphaBlend:    &ab,
 	}
 	noReceive := pr.part.NoReceiveShadow || m.NoReceiveShadow || (pr.drawable != nil && pr.drawable.NoReceiveShadow)
-	shadows := r.activeShadowCatcherShadows(noReceive, rd.Layer)
+	shadows := r.activeShadowCatcherShadows(noReceive, rd.EffectiveLightLayer())
 	isColored := rd.PipelineID&coloredPipelineBit != 0
 	var err error
 	if isColored && mesh.colored != nil {

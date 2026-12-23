@@ -409,11 +409,11 @@ func TestResolveRefusesCycles(t *testing.T) {
 
 func TestResolveRefusesBadReferences(t *testing.T) {
 	files := map[string]string{
-		"enemy.yaml":   string(readProject(t, "scenes/enemy.scene.yaml")),
-		"tiled.yaml":   "version: 2\nlayers:\n  - name: floor\n    tilemap: {tileWidth: 1, tileHeight: 1, width: 1, height: 1, tileset: t, data: [1]}\n",
-		"broken.yaml":  "version: 2\nlayers:\n  - name: a\n    bogus: 1\n",
-		"base.yaml":    "version: 2\nlayers:\n  - name: actors\n    objects:\n      - id: hero\n",
-		"v1.yaml":      "version: 1\nlayers:\n  - name: a\n    objects:\n      - id: body\n",
+		"enemy.yaml":  string(readProject(t, "scenes/enemy.scene.yaml")),
+		"tiled.yaml":  "version: 2\nlayers:\n  - name: floor\n    tilemap: {tileWidth: 1, tileHeight: 1, width: 1, height: 1, tileset: t, data: [1]}\n",
+		"broken.yaml": "version: 2\nlayers:\n  - name: a\n    bogus: 1\n",
+		"base.yaml":   "version: 2\nlayers:\n  - name: actors\n    objects:\n      - id: hero\n",
+		"v1.yaml":     "version: 1\nlayers:\n  - name: a\n    objects:\n      - id: body\n",
 	}
 	cases := []struct {
 		name, yaml, want string

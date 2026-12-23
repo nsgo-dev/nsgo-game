@@ -295,7 +295,7 @@ func (b *RayTracingBridge) SyncDrawables(target any, drawables []*Drawable) erro
 		if visible {
 			worldMat = d.Node.WorldMatrix()
 		}
-		layer := d.Node.Layer
+		layer := d.EffectiveShadowLayer()
 
 		for pi := range d.Parts {
 			p := &d.Parts[pi]
