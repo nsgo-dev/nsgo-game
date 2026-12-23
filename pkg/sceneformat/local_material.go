@@ -43,6 +43,9 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalScalar(&local.Shader, b.Shader, src.Shader)
 	mergeLocalScalar(&local.ShaderGraph, b.ShaderGraph, src.ShaderGraph)
 	mergeLocalShaderParams(&local.Params, b.Params, src.Params)
+	if slices.Equal(local.VertexInputs, b.VertexInputs) && !slices.Equal(src.VertexInputs, b.VertexInputs) {
+		local.VertexInputs = slices.Clone(src.VertexInputs)
+	}
 	mergeLocalTextureMap(&local.NormalMap, b.NormalMap, src.NormalMap)
 	mergeLocalScalar(&local.ORMMap, b.ORMMap, src.ORMMap)
 	mergeLocalScalar(&local.MetallicMap, b.MetallicMap, src.MetallicMap)
@@ -110,6 +113,7 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 		Textures:         maps.Clone(m.Params.Textures),
 		TexturePrecision: maps.Clone(m.Params.TexturePrecision),
 	}
+	out.VertexInputs = slices.Clone(m.VertexInputs)
 	out.Procedural = cloneProcedural(m.Procedural)
 	out.NormalMap = cloneTextureMapCopy(m.NormalMap)
 	out.EmissiveMap = cloneTextureMapCopy(m.EmissiveMap)
@@ -550,6 +554,7 @@ func materialsEqual(a, b *resource.Material) bool {
 		maps.Equal(a.Params.Bools, b.Params.Bools) &&
 		maps.Equal(a.Params.Textures, b.Params.Textures) &&
 		maps.Equal(a.Params.TexturePrecision, b.Params.TexturePrecision) &&
+		slices.Equal(a.VertexInputs, b.VertexInputs) &&
 		textureMapsEqual(a.NormalMap, b.NormalMap) &&
 		a.ORMMap == b.ORMMap &&
 		a.MetallicMap == b.MetallicMap &&
