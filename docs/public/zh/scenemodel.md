@@ -342,7 +342,7 @@ let rgb = scene_light_pbr(in.world_pos, n, base, material.metallic, material.rou
 return scene_output(rgb);
 ```
 
-`scenemodel` 只在调用了这些函数之一的 WGSL 源码中声明这段引入代码（裁剪到着色器用到的函数），并为它在 `@group(3)` 绑定内置受光照部件所用的场景绑定组。这样的着色器只能在片元阶段读取场景，使用 `render3d` 的相机块，因此不能自行声明 group 0 或 group 3，也不能复用引入代码声明的名称：`render3d` 的光源、分簇光源、雾、阴影、探针与色调映射声明，以及以 `scene_` 开头的名称，`Build` 的编译检查会拒绝冲突。它的 `scene_decals` 与 `scene_decals_draw` 从同一组读取贴花。Kage 着色器没有对应功能。
+`scenemodel` 只在调用了这些函数之一的 WGSL 源码中声明这段引入代码（裁剪到着色器用到的函数），并为它在 `@group(3)` 绑定内置受光照部件所用的场景绑定组。这样的着色器只能在片元阶段读取场景，使用 `render3d` 的相机块，因此不能自行声明 group 0 或 group 3，也不能复用引入代码声明的名称：`render3d` 的光源、分簇光源、雾、阴影、探针与色调映射声明，以及以 `scene_` 开头的名称，`Build` 的编译检查会拒绝冲突。引入代码计入 NSGo 的 64 KiB WGSL 源码上限，至少给着色器留下 8 KiB。它的 `scene_decals` 与 `scene_decals_draw` 从同一组读取贴花。Kage 着色器没有对应功能。
 
 `params.texture` 的值是图片路径，或 `{path, colorSpace}` 映射：`colorSpace: srgb` 会把图片解码到线性光再采样，与内置基础色贴图相同；不设置或设为 `linear` 时着色器采样存储的原值，适用于遮罩等数据。
 

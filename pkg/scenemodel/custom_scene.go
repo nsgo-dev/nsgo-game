@@ -189,17 +189,50 @@ func pruneWGSLFunctions(prelude, source string) string {
 	return stripWGSLFunctions(prelude, drop...)
 }
 
-// compactWGSL drops src's comments, indentation and blank lines, which NSGo's 64 KiB WGSL source limit counts (https://github.com/nsgo-dev/nsgo/issues/3308, still in the pinned NSGo). It joins nothing across lines, so every declaration keeps its own line.
+// compactWGSL drops src's comments, indentation, blank lines and the spaces squeezeWGSLLine drops, which NSGo's 64 KiB WGSL source limit counts (https://github.com/nsgo-dev/nsgo/issues/3308, still in the pinned NSGo). It joins nothing across lines, so every declaration keeps its own line.
 func compactWGSL(src string) string {
 	var b strings.Builder
 	b.Grow(len(src))
 	for line := range strings.SplitSeq(stripWGSLComments(src), "\n") {
 		if line = strings.TrimSpace(line); line != "" {
-			b.WriteString(line)
+			squeezeWGSLLine(&b, line)
 			b.WriteByte('\n')
 		}
 	}
 	return b.String()
+}
+
+// squeezeWGSLLine writes line to b with each run of spaces and tabs made one space, or none where wgslSpaceDroppable says the tokens either side cannot run together.
+func squeezeWGSLLine(b *strings.Builder, line string) {
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if c != ' ' && c != '\t' {
+			b.WriteByte(c)
+			continue
+		}
+		j := i
+		for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+			j++
+		}
+		// line is trimmed, so a run of blanks has a character on both sides.
+		if !wgslSpaceDroppable(line[i-1], line[j]) {
+			b.WriteByte(' ')
+		}
+		i = j - 1
+	}
+}
+
+// wgslSpaceDroppable reports whether the space between the characters a and b can go: one of them is punctuation that ends or starts a token on its own, and together they do not spell a two-character operator or comment marker. WGSL finds template lists from tokens, not spacing, so < and > count as punctuation too.
+func wgslSpaceDroppable(a, b byte) bool {
+	const punct = "(){}[],;:=+-*/%&|^!@<>"
+	if !strings.ContainsRune(punct, rune(a)) && !strings.ContainsRune(punct, rune(b)) {
+		return false
+	}
+	switch string([]byte{a, b}) {
+	case "->", "&&", "||", "==", "!=", "<=", ">=", "<<", ">>", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "//", "/*", "*/":
+		return false
+	}
+	return true
 }
 
 // withCustomScene makes desc compile with the scene include when cs calls it, and reports whether it did: the include as desc's Prelude, pruned to the functions cs reaches and compacted, and layout, the scene bind group's, as its ExtraLayout. fallback and litDecals choose the include as customScenePreludeWGSL does, with the decal declarations when cs calls scene_decals.
