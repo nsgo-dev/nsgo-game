@@ -14945,7 +14945,7 @@
 		"ShaderParams.Colors": "Colors holds color uniforms as CSS colors parsed with core.ParseColor.",
 		"ShaderParams.Scalars": "Scalars holds float uniforms.",
 		"ShaderParams.TexturePrecision": "TexturePrecision keeps more than 8 bits per channel for the texture parameters it names, so a 16-bit PNG or an OpenEXR data texture reaches the shader unquantised: half (TexturePrecisionHalf) or float (TexturePrecisionFloat). A texture it does not name is uploaded as 8-bit RGBA.",
-		"ShaderParams.Textures": "Textures holds texture uniforms as slash-separated image paths relative to the project root.",
+		"ShaderParams.Textures": "Textures holds texture uniforms: each an image path relative to the project root, or a mapping with path and colorSpace (srgb to sample the image decoded to linear light).",
 		"ShaderParams.Vec2": "Vec2 holds vec2 uniforms.",
 		"ShaderParams.Vec3": "Vec3 holds vec3 uniforms.",
 		"ShaderParams.Vec4": "Vec4 holds vec4 uniforms.",
