@@ -243,7 +243,7 @@ func (s *fogVolumeState) close() error {
 	s.smoke = nil
 	for i := range s.density {
 		if s.density[i].tex != nil {
-			if err := s.density[i].tex.Close(); err != nil && firstErr == nil {
+			if err := render3d.CloseFogVolumeDensityTexture(s.density[i].tex); err != nil && firstErr == nil {
 				firstErr = err
 			}
 			s.density[i].tex = nil

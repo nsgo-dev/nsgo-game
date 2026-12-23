@@ -705,6 +705,33 @@ func TestUploadFogVolumeDensityTextureResourceTracking(t *testing.T) {
 		}
 	})
 
+	t.Run("CloseWithoutScope", func(t *testing.T) {
+		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth32Float)
+		defer sr.Close()
+		dev := sr.Device()
+
+		base := render3d.ResourceSummary()
+		tex, err := render3d.UploadFogVolumeDensityTexture(nil, dev, "unscoped.density", grid, false)
+		if err != nil {
+			t.Fatalf("UploadFogVolumeDensityTexture: %v", err)
+		}
+		if got := render3d.ResourceSummary(); got.TextureCount-base.TextureCount != 1 || got.TextureBytes-base.TextureBytes != wantBytes {
+			t.Fatalf("density 3D texture delta = (%d tex, %d B), want (1, %d)", got.TextureCount-base.TextureCount, got.TextureBytes-base.TextureBytes, wantBytes)
+		}
+		if err := render3d.CloseFogVolumeDensityTexture(tex); err != nil {
+			t.Fatalf("CloseFogVolumeDensityTexture: %v", err)
+		}
+		if err := render3d.CloseFogVolumeDensityTexture(tex); err != nil {
+			t.Fatalf("second CloseFogVolumeDensityTexture: %v", err)
+		}
+		if after := render3d.ResourceSummary(); after != base {
+			t.Fatalf("after CloseFogVolumeDensityTexture = %+v, want baseline %+v", after, base)
+		}
+		if tex.Valid() {
+			t.Fatal("texture still valid after CloseFogVolumeDensityTexture")
+		}
+	})
+
 	t.Run("ConcurrentCloseAndSummaryRace", func(t *testing.T) {
 		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth32Float)
 		defer sr.Close()

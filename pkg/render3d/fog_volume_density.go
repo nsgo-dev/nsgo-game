@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -283,8 +284,7 @@ func PackFogVolumeDensityRGBA16F(dst []byte, grid *FogVolumeDensityGrid) ([]byte
 
 // UploadFogVolumeDensityTexture allocates a gpu.Dim3D FormatRGBA16Float texture on dev and uploads grid's voxels.
 // Returns gpu.ErrUnsupported when dev.SupportsTexture3D() is false.
-// Pass a non-nil cx so disposal of cx untracks the texture from [ResourceSummary] and [Resources];
-// when cx is nil, manual [gpu.Texture.Close] cannot decrement the registry until NSGo exposes a close hook (https://github.com/nsgo-dev/nsgo/issues/5334).
+// Close the texture with [CloseFogVolumeDensityTexture], which also untracks it from [ResourceSummary] and [Resources]; disposal of a non-nil cx untracks it too. A bare [gpu.Texture.Close] cannot decrement the registry until NSGo exposes a close hook (https://github.com/nsgo-dev/nsgo/issues/5334).
 func UploadFogVolumeDensityTexture(cx *core.Scope, dev *gpu.Device, label string, grid *FogVolumeDensityGrid, retained bool) (*gpu.Texture, error) {
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
@@ -320,14 +320,36 @@ func UploadFogVolumeDensityTexture(cx *core.Scope, dev *gpu.Device, label string
 		BytesPerRow:  uint32(grid.NX * 8),
 		RowsPerImage: uint32(grid.NY),
 	})
-	trackRawGPUResource(cx, GPUResource{
+	id := trackRawGPUResource(cx, GPUResource{
 		Label:  texLabel,
 		Kind:   GPUResourceTexture,
 		Bytes:  uint64(grid.NX) * uint64(grid.NY) * uint64(grid.NZ) * 8,
 		Format: FogVolumeDensityFormat.String(),
 		Owner:  "fog_volume",
 	})
+	if id != 0 {
+		fogDensityTrackIDs.Store(tex, id)
+		if cx != nil {
+			cx.Run(func() {
+				cx.Cleanup(func() { fogDensityTrackIDs.Delete(tex) })
+			})
+		}
+	}
 	return tex, nil
+}
+
+// fogDensityTrackIDs maps each texture UploadFogVolumeDensityTexture returned to its resource registry entry, so CloseFogVolumeDensityTexture can untrack it.
+var fogDensityTrackIDs sync.Map
+
+// CloseFogVolumeDensityTexture closes tex, a texture [UploadFogVolumeDensityTexture] returned, and removes it from [ResourceSummary] and [Resources]. It is a no-op for a nil tex and safe to call again after the first close.
+func CloseFogVolumeDensityTexture(tex *gpu.Texture) error {
+	if tex == nil {
+		return nil
+	}
+	if id, ok := fogDensityTrackIDs.LoadAndDelete(tex); ok {
+		untrackGPUResource(id.(uint64))
+	}
+	return tex.Close()
 }
 
 // WriteFogVolumeDensityTexture packs grid into scratch and uploads it into an existing Dim3D FormatRGBA16Float texture.

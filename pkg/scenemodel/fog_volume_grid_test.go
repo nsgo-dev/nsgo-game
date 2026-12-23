@@ -641,7 +641,7 @@ layers:
 		if err != nil {
 			t.Fatalf("UploadFogVolumeDensityTexture: %v", err)
 		}
-		defer tex.Close()
+		defer render3d.CloseFogVolumeDensityTexture(tex)
 
 		// Match sceneformat default ramp ["#000000", "#ff5a10", "#ffd27a"] converted to linear sRGB.
 		srgbToLin := func(u uint8) float32 {
@@ -709,6 +709,7 @@ layers:
 		return out
 	}
 
+	baseTex, baseBuf := render3d.ResourceTotals()
 	rawImg := renderFromYAML(`          densityGrid:
             path: volumes/cloud.raw.gz
             resolution: [8, 8, 8]
@@ -728,6 +729,10 @@ layers:
             intensity: 2.2
 `)
 	codeImg := renderCodeBuilt()
+	// Closing the renderers and the code-built texture must untrack their 3D density textures.
+	if tex, buf := render3d.ResourceTotals(); tex != baseTex || buf != baseBuf {
+		t.Fatalf("live GPU resources after closing = (%d tex, %d buf) bytes, want the baseline (%d, %d)", tex, buf, baseTex, baseBuf)
+	}
 
 	nonBlack := 0
 	rawDiffs := 0
