@@ -98,7 +98,7 @@ func (r *Renderer) releaseVertexInputs(sm *sharedMesh) {
 	sm.vertexInputs = nil
 }
 
-// shadowCustomCaster returns the caster item it casts its shadow with through its custom material's shadow entry (render3d.CustomShaderDesc.ShadowEntry): the material variant and per-object parameter instance the main pass draws it with, gm, the vertex inputs of the mesh it draws and the frame block, after binding on pass the part's draw group and the material's decal group, which the entry's pipeline shares with the main pass. ok is false, and pass is left alone, when the item's material has no shadow entry, so the item casts through the shadow map's own shader as before.
+// shadowCustomCaster returns the caster item it casts its shadow with through its custom material's shadow entry (render3d.CustomShaderDesc.ShadowEntry): the material variant and per-object parameter instance the main pass draws it with, gm, the vertex inputs of the mesh it draws and the frame block, after binding on pass the part's draw group and the material's group 3, which the entry's pipeline shares with the main pass: its decals, or for a shader calling the scene include the scene bind group without the shadow maps. ok is false, and pass is left alone, when the item's material has no shadow entry or that scene bind group cannot be built, so the item casts through the shadow map's own shader as before.
 func (r *Renderer) shadowCustomCaster(pass *gpu.RenderPass, it *render3d.DrawItem, gm *render3d.GPUMesh) (c render3d.CustomCaster, ok bool) {
 	if gm == nil || int(it.MaterialID) >= len(r.materials) || int(it.MeshID) >= len(r.meshes) {
 		return c, false
@@ -120,6 +120,22 @@ func (r *Renderer) shadowCustomCaster(pass *gpu.RenderPass, it *render3d.DrawIte
 		if c.Instance = pr.shaderInstanceFor(cm); c.Instance == nil {
 			return c, false
 		}
+	}
+	if sm.customScene {
+		// The scene bind group holds the shadow maps this pass renders into, so the entry's pipeline, which shares group 3 with the main pass, gets the copy without them.
+		if r.sceneCasterGroup == nil || !r.sceneCasterGroup.Valid() {
+			bg, err := r.buildSceneBindGroup(nil, r.label+".scene.caster", r.ssaoWhiteTex, true)
+			if err != nil {
+				return c, false
+			}
+			if r.sceneCasterGroup != nil {
+				_ = r.sceneCasterGroup.Close()
+			}
+			r.sceneCasterGroup = bg
+		}
+		pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+		pass.SetBindGroup(customSceneGroup, r.sceneCasterGroup)
+		return c, true
 	}
 	pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 	r.bindCustomExtraGroup(pass, sm)
