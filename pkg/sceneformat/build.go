@@ -2771,12 +2771,13 @@ const (
 	maxRepeatTotal = 4096
 )
 
-func repeatAxisRange(cam, half, period float64, limit int) (lo, hi int, ok bool) {
-	if !isFinite64(cam) || !isFinite64(half) || !isFinite64(period) || period <= 0 || half <= 0 || limit <= 0 {
+// repeatAxisRange returns the inclusive range of copy indices along one axis whose content [cMin, cMax], shifted by index*period, overlaps the view [cam-half, cam+half]. With cMin <= 0 and cMax >= period the range holds the view's own cells, exactly so when the content is [0, period]. A range longer than limit keeps limit copies around the one whose content centre is nearest cam.
+func repeatAxisRange(cam, half, cMin, cMax, period float64, limit int) (lo, hi int, ok bool) {
+	if !isFinite64(cam) || !isFinite64(half) || !isFinite64(period) || !isFinite64(cMin) || !isFinite64(cMax) || period <= 0 || half <= 0 || limit <= 0 {
 		return 0, 0, false
 	}
-	loF := math.Floor((cam - half) / period)
-	hiF := math.Ceil((cam+half)/period) - 1
+	loF := math.Floor((cam - half - (cMax - period)) / period)
+	hiF := math.Ceil((cam+half-cMin)/period) - 1
 	if !isFinite64(loF) || !isFinite64(hiF) {
 		return 0, 0, false
 	}
@@ -2784,7 +2785,7 @@ func repeatAxisRange(cam, half, period float64, limit int) (lo, hi int, ok bool)
 		hiF = loF
 	}
 	if hiF-loF >= float64(limit) {
-		center := math.Floor(cam / period)
+		center := math.Floor((cam - (cMin+cMax-period)/2) / period)
 		if !isFinite64(center) {
 			return 0, 0, false
 		}
@@ -2797,7 +2798,82 @@ func repeatAxisRange(cam, half, period float64, limit int) (lo, hi int, ok bool)
 	return int(loF), int(hiF), true
 }
 
-// RepeatTileRanges computes the tile column and row ranges covering the visible bounds of a camera at (camX, camY) with viewport (vw, vh), zoom and rotation, matching scene.Layer's repeat tiling while guarding non-finite inputs, integer overflow, and extreme repeat counts.
+// repeatContentBounds accumulates the layer-space rectangle a repeating layer's copies are chosen from.
+type repeatContentBounds struct {
+	minX, minY, maxX, maxY float64
+}
+
+// add grows b to hold r, ignoring empty and non-finite rectangles.
+func (b *repeatContentBounds) add(r math2d.Rect) {
+	if r.Empty() || !isFinite(r.X) || !isFinite(r.Y) || !isFinite(r.W) || !isFinite(r.H) {
+		return
+	}
+	b.minX = math.Min(b.minX, float64(r.X))
+	b.minY = math.Min(b.minY, float64(r.Y))
+	b.maxX = math.Max(b.maxX, float64(r.X)+float64(r.W))
+	b.maxY = math.Max(b.maxY, float64(r.Y)+float64(r.H))
+}
+
+// addBatch grows b to hold batch's visible sprites, including outline and filter overflow.
+func (b *repeatContentBounds) addBatch(batch *sprite.Batch) {
+	if batch != nil {
+		b.add(batch.ContentBounds())
+	}
+}
+
+// contentBounds returns the repeat cell [0, RepeatWidth] × [0, RepeatHeight] joined with the layer-space bounds of the layer's tilemaps, sprites, tiling sprites, vector graphics, nine-slice panels, polygons and polylines; particles and skeletal rigs are assumed to lie inside the cell.
+func (l *BuiltLayer) contentBounds() repeatContentBounds {
+	b := repeatContentBounds{maxX: float64(max(l.RepeatWidth, 0)), maxY: float64(max(l.RepeatHeight, 0))}
+	b.addBatch(l.Tilemap)
+	if l.Map != nil {
+		b.add(math2d.FromBounds(l.Map.WorldBounds()))
+	}
+	for _, batch := range l.Batches {
+		b.addBatch(batch)
+	}
+	for _, bo := range l.TilingSprites {
+		if bo != nil && bo.TilingSprite != nil {
+			r := bo.TilingSprite.Bounds()
+			if bo.tilingSheared {
+				r = bo.World.TransformRect(r)
+			}
+			b.add(r)
+		}
+	}
+	for _, bo := range l.Graphics {
+		if bo != nil && bo.Graphics != nil {
+			r := bo.Graphics.Bounds()
+			if bo.graphicsSheared {
+				r = bo.World.TransformRect(r)
+			}
+			b.add(r)
+		}
+	}
+	for _, bo := range l.NineSlices {
+		if bo != nil && bo.NineSlice != nil {
+			var ox, oy float32
+			if bo.Doc != nil {
+				ox, oy = bo.Doc.OriginX, bo.Doc.OriginY
+			}
+			b.add(bo.World.TransformRect(math2d.Rect{X: -ox, Y: -oy, W: bo.NineSliceWidth, H: bo.NineSliceHeight}))
+		}
+	}
+	for _, bo := range l.Polygons {
+		if bo != nil && bo.Polygon != nil {
+			b.add(bo.World.TransformRect(math2d.FromBounds(bo.Polygon.Bounds())))
+		}
+	}
+	for _, bo := range l.Lines {
+		if bo != nil && bo.Line != nil {
+			b.add(bo.World.TransformRect(math2d.FromBounds(bo.Line.Bounds())))
+		}
+	}
+	return b
+}
+
+// RepeatTileRanges computes the column and row ranges of the copies that cover the visible bounds of a camera at (camX, camY) with viewport (vw, vh), zoom and rotation, matching scene.Layer's repeat tiling while guarding non-finite inputs, integer overflow, and extreme repeat counts. Copy (col, row) is the layer shifted by (col*RepeatWidth, row*RepeatHeight).
+//
+// The ranges hold every copy whose content overlaps the view. The content bounds are the repeat cell [0, RepeatWidth) × [0, RepeatHeight) joined with the bounds of the layer's tilemaps, sprites, tiling sprites, vector graphics, nine-slice panels, polygons and polylines, so content placed anywhere, such as a backdrop centred on the origin, tiles without gaps; particles and skeletal rigs are assumed to lie inside the cell. A layer whose content lies inside the cell gets the cells the view touches.
 func (l *BuiltLayer) RepeatTileRanges(camX, camY, vw, vh, zoom, rot float32) (minCol, maxCol, minRow, maxRow int, rx, ry bool) {
 	if l == nil {
 		return 0, 0, 0, 0, false, false
@@ -2823,11 +2899,12 @@ func (l *BuiltLayer) RepeatTileRanges(camX, camY, vw, vh, zoom, rot float32) (mi
 		halfW = (hw*acos + hh*asin) / z
 		halfH = (hw*asin + hh*acos) / z
 	}
+	cb := l.contentBounds()
 	if repeatX {
-		minCol, maxCol, rx = repeatAxisRange(float64(camX), halfW, float64(l.RepeatWidth), maxRepeatPerAxis)
+		minCol, maxCol, rx = repeatAxisRange(float64(camX), halfW, cb.minX, cb.maxX, float64(l.RepeatWidth), maxRepeatPerAxis)
 	}
 	if repeatY {
-		minRow, maxRow, ry = repeatAxisRange(float64(camY), halfH, float64(l.RepeatHeight), maxRepeatPerAxis)
+		minRow, maxRow, ry = repeatAxisRange(float64(camY), halfH, cb.minY, cb.maxY, float64(l.RepeatHeight), maxRepeatPerAxis)
 	}
 	if rx && ry {
 		cols := maxCol - minCol + 1

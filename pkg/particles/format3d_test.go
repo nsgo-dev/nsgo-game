@@ -2,6 +2,7 @@ package particles_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"math"
 	"path/filepath"
 	"reflect"
@@ -622,5 +623,147 @@ func TestConfig3DRefusesMismatchedColliderAndAttractorPayloads(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, back) {
 		t.Fatalf("runtime hooks round-trip mismatch:\ngot:  %+v\nback: %+v", got, back)
+	}
+}
+
+// shape3DReadout is everything a Shape3D reports through its accessors, so a test can compare two shapes field by field.
+type shape3DReadout struct {
+	Kind           particles.Shape3DKind
+	Radius         float32
+	InnerRadius    float32
+	HasInnerRadius bool
+	Angle          float32
+	Width          float32
+	Height         float32
+	Depth          float32
+	Points         []math3d.Vec3
+	Normals        []math3d.Vec3
+	Colors         []core.Color
+	PointCachePath string
+	MeshPath       string
+}
+
+func readShape3D(sh particles.Shape3D) shape3DReadout {
+	inner, hasInner := sh.InnerRadius()
+	return shape3DReadout{
+		Kind:           sh.Kind(),
+		Radius:         sh.Radius(),
+		InnerRadius:    inner,
+		HasInnerRadius: hasInner,
+		Angle:          sh.Angle(),
+		Width:          sh.Width(),
+		Height:         sh.Height(),
+		Depth:          sh.Depth(),
+		Points:         sh.Points(),
+		Normals:        sh.PointNormals(),
+		Colors:         sh.PointColors(),
+		PointCachePath: sh.PointCachePath(),
+		MeshPath:       sh.MeshPath(),
+	}
+}
+
+func TestShape3DAccessorsRoundTrip(t *testing.T) {
+	tri := []math3d.Vec3{{X: 0}, {X: 1}, {Y: 1}}
+	red := core.RGBA(0xff0000, 1)
+	tests := []struct {
+		name  string
+		shape particles.Shape3D
+		want  shape3DReadout
+		// unsaved marks a shape the format refuses to save, which is checked through its accessors only.
+		unsaved bool
+	}{
+		{name: "point", shape: particles.Point3D(), want: shape3DReadout{Kind: particles.Shape3DPoint}},
+		{name: "zero", shape: particles.Shape3D{}, want: shape3DReadout{Kind: particles.Shape3DPoint}},
+		{name: "sphere", shape: particles.Sphere(2.5), want: shape3DReadout{Kind: particles.Shape3DSphere, Radius: 2.5}},
+		{name: "hemisphere", shape: particles.Hemisphere(1.25), want: shape3DReadout{Kind: particles.Shape3DHemisphere, Radius: 1.25}},
+		{name: "box", shape: particles.Box(1, 2, 3), want: shape3DReadout{Kind: particles.Shape3DBox, Width: 1, Height: 2, Depth: 3}},
+		{name: "cone", shape: particles.Cone(0.5, 2), want: shape3DReadout{Kind: particles.Shape3DCone, Radius: 0.5, Angle: 2}},
+		{name: "ring", shape: particles.Ring3D(4), want: shape3DReadout{Kind: particles.Shape3DRing, Radius: 4}},
+		{name: "ringThick", shape: particles.RingThick3D(4, 1.5), want: shape3DReadout{Kind: particles.Shape3DRing, Radius: 4, InnerRadius: 1.5, HasInnerRadius: true}},
+		{name: "disc", shape: particles.RingThick3D(4, 0), want: shape3DReadout{Kind: particles.Shape3DRing, Radius: 4, HasInnerRadius: true}},
+		{
+			name:  "points",
+			shape: particles.Points3D([]math3d.Vec3{{X: 1}, {Y: -2}}),
+			want:  shape3DReadout{Kind: particles.Shape3DPoints, Points: []math3d.Vec3{{X: 1}, {Y: -2}}},
+		},
+		{
+			name:  "pointsWithNormals",
+			shape: particles.PointsWithNormals3D([]math3d.Vec3{{X: 1}, {Z: 3}}, []math3d.Vec3{{X: 2}, {Z: -5}}),
+			want:  shape3DReadout{Kind: particles.Shape3DPoints, Points: []math3d.Vec3{{X: 1}, {Z: 3}}, Normals: []math3d.Vec3{{X: 1}, {Z: -1}}},
+		},
+		{
+			name:  "pointCloud",
+			shape: particles.PointCloud3D(particles.PointCache{Positions: []math3d.Vec3{{X: 1}}, Colors: []core.Color{red}}),
+			want:  shape3DReadout{Kind: particles.Shape3DPoints, Points: []math3d.Vec3{{X: 1}}, Colors: []core.Color{red}},
+		},
+		{
+			name:  "pointCache",
+			shape: particles.PointCacheShape3D("fx/embers.pcache", particles.PointCache{}),
+			want:  shape3DReadout{Kind: particles.Shape3DPoints, PointCachePath: "fx/embers.pcache"},
+		},
+		{
+			name:  "meshShape",
+			shape: particles.MeshShape3D("models/debris.glb", particles.NewMeshSurface3D(tri, nil)),
+			want:  shape3DReadout{Kind: particles.Shape3DMesh, MeshPath: "models/debris.glb"},
+		},
+		{name: "meshSurface", shape: particles.MeshSurface(particles.NewMeshSurface3D(tri, nil)), want: shape3DReadout{Kind: particles.Shape3DMesh}, unsaved: true},
+		{name: "emitFromTriangles", shape: particles.EmitFromTriangles(tri, nil), want: shape3DReadout{Kind: particles.Shape3DMesh}, unsaved: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := readShape3D(tc.shape); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("constructed accessors:\ngot:  %+v\nwant: %+v", got, tc.want)
+			}
+			if got, want := tc.shape.Kind().String(), tc.shape.String(); got != want {
+				t.Fatalf("Kind().String() = %q, Shape3D.String() = %q", got, want)
+			}
+			if tc.unsaved {
+				if _, err := particles.MarshalConfig3DJSON(particles.Emitter3DConfig{Shape: tc.shape}); err == nil {
+					t.Fatal("MarshalConfig3DJSON saved a mesh shape without meshPath")
+				}
+				return
+			}
+			j, err := particles.MarshalConfig3DJSON(particles.Emitter3DConfig{Shape: tc.shape})
+			if err != nil {
+				t.Fatalf("MarshalConfig3DJSON: %v", err)
+			}
+			var doc struct {
+				Shape *struct {
+					Kind string `json:"kind"`
+				} `json:"shape"`
+			}
+			if err := json.Unmarshal(j, &doc); err != nil {
+				t.Fatalf("json.Unmarshal: %v", err)
+			}
+			// An omitted shape decodes as a point shape.
+			serializedKind := particles.Shape3DPoint.String()
+			if doc.Shape != nil {
+				serializedKind = doc.Shape.Kind
+			}
+			if serializedKind != tc.want.Kind.String() {
+				t.Errorf("serialized shape kind = %q, want %q: %s", serializedKind, tc.want.Kind.String(), j)
+			}
+			back, err := particles.UnmarshalConfig3DJSONWith(j, particles.Config3DOptions{
+				ResolveMeshSurface: func(string) (*particles.MeshSurface3D, error) { return particles.NewMeshSurface3D(tri, nil), nil },
+			})
+			if err != nil {
+				t.Fatalf("UnmarshalConfig3DJSONWith: %v", err)
+			}
+			if got := readShape3D(back.Shape); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("decoded accessors:\ngot:  %+v\nwant: %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestShape3DPointAccessorsReturnCopies(t *testing.T) {
+	sh := particles.PointsWithNormals3D([]math3d.Vec3{{X: 1}}, []math3d.Vec3{{Y: 1}})
+	sh.Points()[0] = math3d.Vec3{X: 9}
+	sh.PointNormals()[0] = math3d.Vec3{X: 9}
+	if got := sh.Points(); got[0] != (math3d.Vec3{X: 1}) {
+		t.Fatalf("Points() exposed internal storage: %+v", got)
+	}
+	if got := sh.PointNormals(); got[0] != (math3d.Vec3{Y: 1}) {
+		t.Fatalf("PointNormals() exposed internal storage: %+v", got)
 	}
 }

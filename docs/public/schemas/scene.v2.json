@@ -3231,6 +3231,41 @@
         "outline": {
           "description": "Outline is an optional CSS color for an outline 0.1 em wide around the text; empty draws none.",
           "type": "string"
+        },
+        "width": {
+          "description": "Width is the width in world units, scaled by the node's world X scale, of a box centered on the node that the text wraps to at word boundaries; must be finite and non-negative, and 0 leaves lines unbounded, breaking only at \"\\n\".",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "height": {
+          "description": "Height is the height in world units, scaled by the node's world Y scale, of the box fit: shrink keeps the text inside; must be finite and non-negative, 0 leaves it unbounded, and a positive height requires fit: shrink.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "align": {
+          "description": "Align places each line within width, or within the widest line when width is 0: left, center or right; empty is center.",
+          "type": "string",
+          "enum": [
+            "left",
+            "center",
+            "right"
+          ]
+        },
+        "fit": {
+          "description": "Fit is none or shrink; empty is none. Shrink scales the text down uniformly, to no less than a tenth of size, until its wrapped lines fit width and height, at least one of which must be positive; text that already fits stays at size.",
+          "type": "string",
+          "enum": [
+            "none",
+            "shrink"
+          ]
+        },
+        "lineSpacing": {
+          "description": "LineSpacing multiplies the font's line height between consecutive lines; must be finite and non-negative, and 0 uses 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
         }
       },
       "additionalProperties": false

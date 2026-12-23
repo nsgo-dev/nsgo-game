@@ -1524,6 +1524,16 @@ type Label3DDoc struct {
 	Billboard bool `yaml:"billboard,omitempty"`
 	// Outline is an optional CSS color for an outline 0.1 em wide around the text; empty draws none.
 	Outline string `yaml:"outline,omitempty"`
+	// Width is the width in world units, scaled by the node's world X scale, of a box centered on the node that the text wraps to at word boundaries; must be finite and non-negative, and 0 leaves lines unbounded, breaking only at "\n".
+	Width float32 `yaml:"width,omitempty" schema:"minimum=0"`
+	// Height is the height in world units, scaled by the node's world Y scale, of the box fit: shrink keeps the text inside; must be finite and non-negative, 0 leaves it unbounded, and a positive height requires fit: shrink.
+	Height float32 `yaml:"height,omitempty" schema:"minimum=0"`
+	// Align places each line within width, or within the widest line when width is 0: left, center or right; empty is center.
+	Align string `yaml:"align,omitempty" schema:"enum=left|center|right"`
+	// Fit is none or shrink; empty is none. Shrink scales the text down uniformly, to no less than a tenth of size, until its wrapped lines fit width and height, at least one of which must be positive; text that already fits stays at size.
+	Fit string `yaml:"fit,omitempty" schema:"enum=none|shrink"`
+	// LineSpacing multiplies the font's line height between consecutive lines; must be finite and non-negative, and 0 uses 1.
+	LineSpacing float32 `yaml:"lineSpacing,omitempty" schema:"minimum=0"`
 }
 
 // Sprite3DDoc places a billboard sprite sheet (ObjectDoc.Sprite3D) at the object's node. Package scenemodel builds it into a scenemodel.Sprite3D that Renderer draws as a textured quad centered on the node, scaled by its world X and Y scale, mirrored by the object's flipX and flipY, depth-tested against the scene and alpha-blended back to front with its transparent parts, in the object's modulate, selfModulate, tint and alpha.
@@ -4433,6 +4443,32 @@ func validateScene3DAttachments(version int, path []string, where string, o *Obj
 			if _, err := csscolor.Parse(l.Outline); err != nil {
 				return fieldErr(at(path, "label3d", "outline"), "sceneformat: %s label3d outline: %w", where, err)
 			}
+		}
+		if !isFinite(l.Width) || l.Width < 0 {
+			return fieldErr(at(path, "label3d", "width"), "sceneformat: %s label3d width must be finite and non-negative", where)
+		}
+		if !isFinite(l.Height) || l.Height < 0 {
+			return fieldErr(at(path, "label3d", "height"), "sceneformat: %s label3d height must be finite and non-negative", where)
+		}
+		if !isFinite(l.LineSpacing) || l.LineSpacing < 0 {
+			return fieldErr(at(path, "label3d", "lineSpacing"), "sceneformat: %s label3d lineSpacing must be finite and non-negative", where)
+		}
+		switch l.Align {
+		case "", "left", "center", "right":
+		default:
+			return fieldErr(at(path, "label3d", "align"), "sceneformat: %s label3d align %q must be left, center or right", where, l.Align)
+		}
+		switch l.Fit {
+		case "", "none":
+			if l.Height > 0 {
+				return fieldErr(at(path, "label3d", "height"), "sceneformat: %s label3d height requires fit: shrink", where)
+			}
+		case "shrink":
+			if l.Width == 0 && l.Height == 0 {
+				return fieldErr(at(path, "label3d", "fit"), "sceneformat: %s label3d fit: shrink requires a positive width or height", where)
+			}
+		default:
+			return fieldErr(at(path, "label3d", "fit"), "sceneformat: %s label3d fit %q must be none or shrink", where, l.Fit)
 		}
 	}
 	if s := o.Sprite3D; s != nil {
