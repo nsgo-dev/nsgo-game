@@ -237,7 +237,7 @@ func (m *Model) cameraPointerState(ps *modelPointerState, camIdx int) *modelCame
 
 // ApplyPointers applies evaluated KHR_animation_pointer samples onto the live materials (factors, emissive strength, normal scale, occlusion strength, alpha cutoff, clearcoat/transmission/IOR, the sheen, specular, anisotropy and iridescence factors, and KHR_texture_transform UV offset/scale/rotation), lights, cameras, and nodes built for m without mutating m.Doc.
 //
-// It returns the number of samples applied to at least one live target. Unknown pointers, out-of-range indices, or mismatched value counts are ignored.
+// It returns the number of samples applied to at least one live target. Unknown pointers, out-of-range indices, mismatched value counts, and samples holding a NaN or infinite value are ignored, so the target keeps its previous value. glTF loading does not refuse non-finite keyframes and interpolation can overflow, so this is where the per-property appliers are guarded: they clamp with max and min, which pass NaN through, and rely on every value they receive being finite.
 func (m *Model) ApplyPointers(samples []gltf.PointerSample) int {
 	if m == nil || len(samples) == 0 {
 		return 0
@@ -579,6 +579,7 @@ func applyMaterialLobePointer(mats []*Material, key string, v []float32) bool {
 	case key == "extensions/KHR_materials_iridescence/iridescenceIor" && len(v) == 1:
 		f := max(v[0], 1)
 		return set(func(mat *Material) { iridescence(mat).IOR = f })
+	// The two thicknesses are clamped independently and may cross, as when a material without the extension keeps the default minimum of 100 while its maximum animates below it. KHR_materials_iridescence allows iridescenceThicknessMinimum to exceed iridescenceThicknessMaximum (the thickness texture's green then maps onto a falling range), the film is ThicknessMaximum thick without a thickness texture, and the glTF loader and GLB exporter both accept the crossed pair, so ordering them here would change what the document means.
 	case key == "extensions/KHR_materials_iridescence/iridescenceThicknessMinimum" && len(v) == 1:
 		f := max(v[0], 0)
 		return set(func(mat *Material) { iridescence(mat).ThicknessMinimum = f })
