@@ -2255,6 +2255,7 @@ func TestDecalLookFieldsRoundTripAndValidate(t *testing.T) {
 		{"opacity", "opacity: 1.5"},
 		{"opacity", "opacity: -0.1"},
 		{"tint", "tint: notacolor"},
+		{"tint", "tint: currentColor"},
 		{"region", "region: [0.5, 0, 0, 0.5]"},
 		{"region", "region: [0.6, 0, 0.5, 0.5]"},
 		{"region", "region: [-0.1, 0, 0.5, 0.5]"},

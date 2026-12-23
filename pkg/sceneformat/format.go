@@ -4120,7 +4120,7 @@ func validateDecalLook(path []string, where string, d *DecalDoc) error {
 		return fieldErr(at(path, "opacity"), "sceneformat: %s decal opacity %g must be in [0, 1]", where, *d.Opacity)
 	}
 	if d.Tint != "" {
-		if _, err := core.ParseColor(d.Tint); err != nil {
+		if _, err := csscolor.Parse(d.Tint); err != nil {
 			return fieldErr(at(path, "tint"), "sceneformat: %s decal tint: %w", where, err)
 		}
 	}
