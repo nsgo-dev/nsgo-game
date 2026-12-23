@@ -652,3 +652,27 @@ func TestRayQueryShapedLightsMatchCPU(t *testing.T) {
 		}
 	}
 }
+
+// TestLightGroupsHoldShapedLights lights a scene with no other source by a sphere light and an area light with a narrowed Spread, each in a group of its own: the light that sampled rays reach on them, not only their light sampling, must land in their groups, leaving nothing ungrouped.
+func TestLightGroupsHoldShapedLights(t *testing.T) {
+	inf := float32(math.Inf(1))
+	scene := cornerScene()
+	scene.Lights = []StaticLight{
+		{Kind: LightPoint, Position: math3d.Vec3{X: 1, Y: 1, Z: 1}, Color: math3d.Vec3{X: 1, Y: 0.5, Z: 0.2}, Intensity: 4, Radius: 0.3, object: "warm"},
+		{Kind: LightArea, Position: math3d.Vec3{X: -0.5, Y: 1.4, Z: 1.2}, Direction: math3d.Vec3{Y: -1}, Right: math3d.Vec3{X: 1}, Width: 0.6, Height: 0.6, Color: math3d.Vec3{X: 0.2, Y: 0.4, Z: 1}, Intensity: 3, Spread: math3d.DegToRad(80), object: "cold"},
+	}
+	scene.Sky.Gradient, scene.Sky.SolidColor = false, math3d.Vec3{}
+	scene.Meshes[2].Material.Emissive = math3d.Vec3{}
+	o := CameraRenderOptions{Width: 24, Height: 18, Samples: 8, Bounces: 3, ClampDirect: inf, ClampIndirect: inf, Passes: PassLight,
+		LightGroups: &CameraLightGroups{{Name: "warm", Objects: []string{"warm"}}, {Name: "cold", Objects: []string{"cold"}}}}
+	img := renderPaths(t, scene, cornerCamera(), o)
+	assertPassesAddUp(t, img)
+	var lit, stray float64
+	for i, c := range img.Pix {
+		lit += float64(luminance(c))
+		stray += float64(luminance(img.Passes.Ungrouped[i]))
+	}
+	if !(lit > 1) || stray > 1e-4*lit {
+		t.Fatalf("%v of the image's %v is ungrouped", stray, lit)
+	}
+}

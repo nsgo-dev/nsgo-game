@@ -303,7 +303,9 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery) 
 			// areaLightsAlong leaves sphere and narrowed area lights to shapedLightsAlong, which emittersAlong adds on the other branch.
 			if t, ok := l.sphereDistance(r.Origin, r.Dir, false); ok {
 				if c := rt.sphereLightAlong(i, r, shadowTMin, inf, bsdfPdf); c != (math3d.Vec3{}) {
-					area = area.Add(mulVec3(c, seen(t)))
+					vis := seen(t)
+					area = area.Add(mulVec3(c, vis))
+					rt.rec.reachesThrough(i, c, vis)
 				}
 			}
 			continue
