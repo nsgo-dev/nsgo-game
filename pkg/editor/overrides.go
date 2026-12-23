@@ -473,7 +473,7 @@ func (c *objectOverrideCmd) Undo() {
 // --- Override Inspection & Revert APIs ---
 
 // ObjectOverrideFields returns the sorted list of overridden field keys on objectID
-// (such as "x", "y", "name", "sprite", "property:speed", "component:health.hp").
+// (such as "x", "y", "name", "sprite", "castShadow", "property:speed", "parameter:hp", "component:health.hp").
 // When objectID is a local scene instance root, it returns all override target keys ("body", ...).
 func (e *Editor) ObjectOverrideFields(objectID string) []string {
 	if e == nil || e.Doc == nil || objectID == "" {
@@ -492,6 +492,11 @@ func (e *Editor) ObjectOverrideFields(objectID string) []string {
 		return nil
 	}
 	base, _ := e.baseObjectFor(info)
+	return objectOverrideFieldKeys(ov, base)
+}
+
+// objectOverrideFieldKeys returns the sorted keys of the fields ov sets: a field's YAML name, "property:<key>" and "parameter:<key>" for each property and parameter entry, and "component:<name>" or "component:<name>.<field>" for component entries, compared against base's components.
+func objectOverrideFieldKeys(ov sceneformat.ObjectOverride, base *sceneformat.ObjectDoc) []string {
 	var fields []string
 	if ov.Name != nil {
 		fields = append(fields, "name")
@@ -507,6 +512,9 @@ func (e *Editor) ObjectOverrideFields(objectID string) []string {
 	}
 	if ov.Y != nil {
 		fields = append(fields, "y")
+	}
+	if ov.Z != nil {
+		fields = append(fields, "z")
 	}
 	if ov.PosZ != nil {
 		fields = append(fields, "posZ")
@@ -538,11 +546,23 @@ func (e *Editor) ObjectOverrideFields(objectID string) []string {
 	if ov.ScaleZ != nil {
 		fields = append(fields, "scaleZ")
 	}
+	if ov.SkewX != nil {
+		fields = append(fields, "skewX")
+	}
+	if ov.SkewY != nil {
+		fields = append(fields, "skewY")
+	}
+	if ov.TopLevel != nil {
+		fields = append(fields, "topLevel")
+	}
 	if ov.Depth != nil {
 		fields = append(fields, "depth")
 	}
 	if ov.Mesh != nil {
 		fields = append(fields, "mesh")
+	}
+	if ov.Subdivide != nil {
+		fields = append(fields, "subdivide")
 	}
 	if ov.Model != nil {
 		fields = append(fields, "model")
@@ -553,6 +573,15 @@ func (e *Editor) ObjectOverrideFields(objectID string) []string {
 	if ov.ModelMesh != nil {
 		fields = append(fields, "modelMesh")
 	}
+	if ov.Array != nil {
+		fields = append(fields, "array")
+	}
+	if ov.MorphWeights != nil {
+		fields = append(fields, "morphWeights")
+	}
+	if ov.NodeMasks != nil {
+		fields = append(fields, "nodeMasks")
+	}
 	if ov.ModelLights != nil {
 		fields = append(fields, "modelLights")
 	}
@@ -562,8 +591,44 @@ func (e *Editor) ObjectOverrideFields(objectID string) []string {
 	if ov.GridMap != nil {
 		fields = append(fields, "gridMap")
 	}
+	if ov.GridMapColliders != nil {
+		fields = append(fields, "gridMapColliders")
+	}
+	if ov.Terrain != nil {
+		fields = append(fields, "terrain")
+	}
 	if ov.Occluder != nil {
 		fields = append(fields, "occluder")
+	}
+	if ov.CastShadow != nil {
+		fields = append(fields, "castShadow")
+	}
+	if ov.RayVisibility != nil {
+		fields = append(fields, "rayVisibility")
+	}
+	if ov.Holdout != nil {
+		fields = append(fields, "holdout")
+	}
+	if ov.ShadowCatcher != nil {
+		fields = append(fields, "shadowCatcher")
+	}
+	if ov.ReceiveShadow != nil {
+		fields = append(fields, "receiveShadow")
+	}
+	if ov.Layers != nil {
+		fields = append(fields, "layers")
+	}
+	if ov.VisibilityRange != nil {
+		fields = append(fields, "visibilityRange")
+	}
+	if ov.SkipOcclusion != nil {
+		fields = append(fields, "skipOcclusion")
+	}
+	if ov.Deform != nil {
+		fields = append(fields, "deform")
+	}
+	if ov.ExtraCullMargin != nil {
+		fields = append(fields, "extraCullMargin")
 	}
 	if ov.FlipX != nil {
 		fields = append(fields, "flipX")
@@ -586,17 +651,47 @@ func (e *Editor) ObjectOverrideFields(objectID string) []string {
 	if ov.VisibilityLayers != nil {
 		fields = append(fields, "visibilityLayers")
 	}
+	if ov.Tint != nil {
+		fields = append(fields, "tint")
+	}
 	if ov.LightMask != nil {
 		fields = append(fields, "lightMask")
 	}
-	if ov.Z != nil {
-		fields = append(fields, "z")
+	if ov.ClipChildren != nil {
+		fields = append(fields, "clipChildren")
+	}
+	if ov.CanvasGroup != nil {
+		fields = append(fields, "canvasGroup")
+	}
+	if ov.BackBufferCopy != nil {
+		fields = append(fields, "backBufferCopy")
+	}
+	if ov.Graphics2D != nil {
+		fields = append(fields, "graphics2d")
+	}
+	if ov.ZAsRelative != nil {
+		fields = append(fields, "zAsRelative")
+	}
+	if ov.YSort != nil {
+		fields = append(fields, "ySort")
+	}
+	if ov.YSortOrigin != nil {
+		fields = append(fields, "ySortOrigin")
 	}
 	if ov.Sprite != nil {
 		fields = append(fields, "sprite")
 	}
 	if ov.Material != nil {
 		fields = append(fields, "material")
+	}
+	if ov.LocalMaterial != nil {
+		fields = append(fields, "localMaterial")
+	}
+	if ov.MaterialOverlay != nil {
+		fields = append(fields, "materialOverlay")
+	}
+	if ov.ShaderParams != nil {
+		fields = append(fields, "shaderParams")
 	}
 	if ov.Particles != nil {
 		fields = append(fields, "particles")
@@ -607,11 +702,86 @@ func (e *Editor) ObjectOverrideFields(objectID string) []string {
 	if ov.Camera != nil {
 		fields = append(fields, "camera")
 	}
+	if ov.ReflectionProbe != nil {
+		fields = append(fields, "reflectionProbe")
+	}
+	if ov.PlanarReflectionProbe != nil {
+		fields = append(fields, "planarReflectionProbe")
+	}
+	if ov.LightProbeGrid != nil {
+		fields = append(fields, "lightProbeGrid")
+	}
+	if ov.FogVolume != nil {
+		fields = append(fields, "fogVolume")
+	}
+	if ov.SmokeDomain != nil {
+		fields = append(fields, "smokeDomain")
+	}
+	if ov.LiquidDomain != nil {
+		fields = append(fields, "liquidDomain")
+	}
+	if ov.SoftBody3D != nil {
+		fields = append(fields, "softBody3d")
+	}
+	if ov.CSG != nil {
+		fields = append(fields, "csg")
+	}
+	if ov.Skin != nil {
+		fields = append(fields, "skin")
+	}
+	if ov.Sound != nil {
+		fields = append(fields, "sound")
+	}
+	if ov.SoundZone != nil {
+		fields = append(fields, "soundZone")
+	}
+	if ov.SoundPortal != nil {
+		fields = append(fields, "soundPortal")
+	}
+	if ov.AcousticMaterial != nil {
+		fields = append(fields, "acousticMaterial")
+	}
+	if ov.Lightmap != nil {
+		fields = append(fields, "lightmap")
+	}
+	if ov.Decal != nil {
+		fields = append(fields, "decal")
+	}
+	if ov.Fur != nil {
+		fields = append(fields, "fur")
+	}
+	if ov.Particles3D != nil {
+		fields = append(fields, "particles3d")
+	}
+	if ov.Label3D != nil {
+		fields = append(fields, "label3d")
+	}
+	if ov.Sprite3D != nil {
+		fields = append(fields, "sprite3d")
+	}
+	if ov.Path3D != nil {
+		fields = append(fields, "path3d")
+	}
 	if ov.Script != nil {
 		fields = append(fields, "script")
 	}
+	if ov.AlwaysLoaded != nil {
+		fields = append(fields, "alwaysLoaded")
+	}
+	if ov.Grid != nil {
+		fields = append(fields, "grid")
+	}
+	if len(ov.Limits) > 0 {
+		fields = append(fields, "limits")
+	}
+	if ov.DataLayers != nil {
+		fields = append(fields, "dataLayers")
+	}
 	for _, k := range sortedMapKeys(ov.Properties) {
 		fields = append(fields, "property:"+k)
+	}
+	for _, k := range sortedMapKeys(ov.Parameters) {
+		fields = append(fields, "parameter:"+k)
 	}
 	for _, cn := range sortedMapKeys(ov.Components) {
 		var baseMap map[string]any
@@ -866,133 +1036,257 @@ func (e *Editor) RevertObjectOverrideField(objectID, fieldKey string) error {
 		return fmt.Errorf("editor: object %q is not an instanced or inherited object", objectID)
 	}
 	return e.editObjectOverride(objectID, "Revert "+fieldKey+" on "+objectID, 2, func(ov *sceneformat.ObjectOverride, _, base *sceneformat.ObjectDoc) error {
-		switch fieldKey {
-		case "name":
-			ov.Name = nil
-		case "prefab":
-			ov.Prefab = nil
-		case "groups":
-			ov.Groups = nil
-		case "x":
-			ov.X = nil
-		case "y":
-			ov.Y = nil
-		case "posZ":
-			ov.PosZ = nil
-		case "originX":
-			ov.OriginX = nil
-		case "originY":
-			ov.OriginY = nil
-		case "rotation":
-			ov.Rotation = nil
-		case "rotX":
-			ov.RotX = nil
-		case "rotY":
-			ov.RotY = nil
-		case "rotZ":
-			ov.RotZ = nil
-		case "scaleX":
-			ov.ScaleX = nil
-		case "scaleY":
-			ov.ScaleY = nil
-		case "scaleZ":
-			ov.ScaleZ = nil
-		case "depth":
-			ov.Depth = nil
-		case "mesh":
-			ov.Mesh = nil
-		case "model":
-			ov.Model = nil
-			ov.ModelNode = nil
-			ov.ModelMesh = nil
-		case "modelNode":
-			ov.ModelNode = nil
-		case "modelMesh":
-			ov.ModelMesh = nil
-		case "gridMap":
-			ov.GridMap = nil
-		case "occluder":
-			ov.Occluder = nil
-		case "flipX":
-			ov.FlipX = nil
-		case "flipY":
-			ov.FlipY = nil
-		case "alpha":
-			ov.Alpha = nil
-		case "modulate":
-			ov.Modulate = nil
-		case "selfModulate":
-			ov.SelfModulate = nil
-		case "visible":
-			ov.Visible = nil
-		case "visibilityLayers":
-			ov.VisibilityLayers = nil
-		case "lightMask":
-			ov.LightMask = nil
-		case "z":
-			ov.Z = nil
-		case "sprite":
-			ov.Sprite = nil
-		case "material":
-			ov.Material = nil
-		case "particles":
-			ov.Particles = nil
-		case "light":
-			ov.Light = nil
-		case "camera":
-			ov.Camera = nil
-		case "script":
-			ov.Script = nil
-		default:
-			if propKey, ok := strings.CutPrefix(fieldKey, "property:"); ok {
-				if ov.Properties != nil {
-					delete(ov.Properties, propKey)
-				}
+		return revertObjectOverrideField(ov, base, fieldKey)
+	})
+}
+
+// revertObjectOverrideField clears the part of ov that fieldKey, a key objectOverrideFieldKeys returns, names; reverting a component field restores base's value inside an override that replaces the whole component.
+func revertObjectOverrideField(ov *sceneformat.ObjectOverride, base *sceneformat.ObjectDoc, fieldKey string) error {
+	switch fieldKey {
+	case "name":
+		ov.Name = nil
+	case "prefab":
+		ov.Prefab = nil
+	case "groups":
+		ov.Groups = nil
+	case "x":
+		ov.X = nil
+	case "y":
+		ov.Y = nil
+	case "z":
+		ov.Z = nil
+	case "posZ":
+		ov.PosZ = nil
+	case "originX":
+		ov.OriginX = nil
+	case "originY":
+		ov.OriginY = nil
+	case "rotation":
+		ov.Rotation = nil
+	case "rotX":
+		ov.RotX = nil
+	case "rotY":
+		ov.RotY = nil
+	case "rotZ":
+		ov.RotZ = nil
+	case "scaleX":
+		ov.ScaleX = nil
+	case "scaleY":
+		ov.ScaleY = nil
+	case "scaleZ":
+		ov.ScaleZ = nil
+	case "skewX":
+		ov.SkewX = nil
+	case "skewY":
+		ov.SkewY = nil
+	case "topLevel":
+		ov.TopLevel = nil
+	case "depth":
+		ov.Depth = nil
+	case "mesh":
+		ov.Mesh = nil
+	case "subdivide":
+		ov.Subdivide = nil
+	case "model":
+		ov.Model = nil
+		ov.ModelNode = nil
+		ov.ModelMesh = nil
+	case "modelNode":
+		ov.ModelNode = nil
+	case "modelMesh":
+		ov.ModelMesh = nil
+	case "array":
+		ov.Array = nil
+	case "morphWeights":
+		ov.MorphWeights = nil
+	case "nodeMasks":
+		ov.NodeMasks = nil
+	case "modelLights":
+		ov.ModelLights = nil
+	case "modelLightIntensity":
+		ov.ModelLightIntensity = nil
+	case "gridMap":
+		ov.GridMap = nil
+	case "gridMapColliders":
+		ov.GridMapColliders = nil
+	case "terrain":
+		ov.Terrain = nil
+	case "occluder":
+		ov.Occluder = nil
+	case "castShadow":
+		ov.CastShadow = nil
+	case "rayVisibility":
+		ov.RayVisibility = nil
+	case "holdout":
+		ov.Holdout = nil
+	case "shadowCatcher":
+		ov.ShadowCatcher = nil
+	case "receiveShadow":
+		ov.ReceiveShadow = nil
+	case "layers":
+		ov.Layers = nil
+	case "visibilityRange":
+		ov.VisibilityRange = nil
+	case "skipOcclusion":
+		ov.SkipOcclusion = nil
+	case "deform":
+		ov.Deform = nil
+	case "extraCullMargin":
+		ov.ExtraCullMargin = nil
+	case "flipX":
+		ov.FlipX = nil
+	case "flipY":
+		ov.FlipY = nil
+	case "alpha":
+		ov.Alpha = nil
+	case "modulate":
+		ov.Modulate = nil
+	case "selfModulate":
+		ov.SelfModulate = nil
+	case "visible":
+		ov.Visible = nil
+	case "visibilityLayers":
+		ov.VisibilityLayers = nil
+	case "tint":
+		ov.Tint = nil
+	case "lightMask":
+		ov.LightMask = nil
+	case "clipChildren":
+		ov.ClipChildren = nil
+	case "canvasGroup":
+		ov.CanvasGroup = nil
+	case "backBufferCopy":
+		ov.BackBufferCopy = nil
+	case "graphics2d":
+		ov.Graphics2D = nil
+	case "zAsRelative":
+		ov.ZAsRelative = nil
+	case "ySort":
+		ov.YSort = nil
+	case "ySortOrigin":
+		ov.YSortOrigin = nil
+	case "sprite":
+		ov.Sprite = nil
+	case "material":
+		ov.Material = nil
+	case "localMaterial":
+		ov.LocalMaterial = nil
+	case "materialOverlay":
+		ov.MaterialOverlay = nil
+	case "shaderParams":
+		ov.ShaderParams = nil
+	case "particles":
+		ov.Particles = nil
+	case "light":
+		ov.Light = nil
+	case "camera":
+		ov.Camera = nil
+	case "reflectionProbe":
+		ov.ReflectionProbe = nil
+	case "planarReflectionProbe":
+		ov.PlanarReflectionProbe = nil
+	case "lightProbeGrid":
+		ov.LightProbeGrid = nil
+	case "fogVolume":
+		ov.FogVolume = nil
+	case "smokeDomain":
+		ov.SmokeDomain = nil
+	case "liquidDomain":
+		ov.LiquidDomain = nil
+	case "softBody3d":
+		ov.SoftBody3D = nil
+	case "csg":
+		ov.CSG = nil
+	case "skin":
+		ov.Skin = nil
+	case "sound":
+		ov.Sound = nil
+	case "soundZone":
+		ov.SoundZone = nil
+	case "soundPortal":
+		ov.SoundPortal = nil
+	case "acousticMaterial":
+		ov.AcousticMaterial = nil
+	case "lightmap":
+		ov.Lightmap = nil
+	case "decal":
+		ov.Decal = nil
+	case "fur":
+		ov.Fur = nil
+	case "particles3d":
+		ov.Particles3D = nil
+	case "label3d":
+		ov.Label3D = nil
+	case "sprite3d":
+		ov.Sprite3D = nil
+	case "path3d":
+		ov.Path3D = nil
+	case "script":
+		ov.Script = nil
+	case "alwaysLoaded":
+		ov.AlwaysLoaded = nil
+	case "grid":
+		ov.Grid = nil
+	case "limits":
+		ov.Limits = nil
+	case "dataLayers":
+		ov.DataLayers = nil
+	default:
+		if paramKey, ok := strings.CutPrefix(fieldKey, "parameter:"); ok {
+			delete(ov.Parameters, paramKey)
+			if len(ov.Parameters) == 0 {
+				ov.Parameters = nil
+			}
+			return nil
+		}
+		if propKey, ok := strings.CutPrefix(fieldKey, "property:"); ok {
+			if ov.Properties != nil {
+				delete(ov.Properties, propKey)
+			}
+			return nil
+		}
+		if compSpec, ok := strings.CutPrefix(fieldKey, "component:"); ok {
+			if ov.Components == nil {
 				return nil
 			}
-			if compSpec, ok := strings.CutPrefix(fieldKey, "component:"); ok {
-				if ov.Components == nil {
-					return nil
+			cn, fk, hasField := strings.Cut(compSpec, ".")
+			if !hasField {
+				delete(ov.Components, cn)
+				return nil
+			}
+			ovMap, ok := ov.Components[cn].(map[string]any)
+			if !ok {
+				delete(ov.Components, cn)
+				return nil
+			}
+			var baseMap map[string]any
+			baseHasComp := false
+			if base != nil && base.Components != nil {
+				if raw, ok := base.Components[cn]; ok {
+					baseHasComp = true
+					baseMap, _ = raw.(map[string]any)
 				}
-				cn, fk, hasField := strings.Cut(compSpec, ".")
-				if !hasField {
-					delete(ov.Components, cn)
-					return nil
-				}
-				ovMap, ok := ov.Components[cn].(map[string]any)
-				if !ok {
-					delete(ov.Components, cn)
-					return nil
-				}
-				var baseMap map[string]any
-				baseHasComp := false
-				if base != nil && base.Components != nil {
-					if raw, ok := base.Components[cn]; ok {
-						baseHasComp = true
-						baseMap, _ = raw.(map[string]any)
-					}
-				}
-				if baseHasComp {
-					if bv, exists := baseMap[fk]; exists {
-						ovMap[fk] = cloneAny(bv)
-					} else {
-						delete(ovMap, fk)
-					}
-					if reflect.DeepEqual(ovMap, baseMap) {
-						delete(ov.Components, cn)
-					}
+			}
+			if baseHasComp {
+				if bv, exists := baseMap[fk]; exists {
+					ovMap[fk] = cloneAny(bv)
 				} else {
 					delete(ovMap, fk)
-					if len(ovMap) == 0 {
-						delete(ov.Components, cn)
-					}
 				}
-				return nil
+				if reflect.DeepEqual(ovMap, baseMap) {
+					delete(ov.Components, cn)
+				}
+			} else {
+				delete(ovMap, fk)
+				if len(ovMap) == 0 {
+					delete(ov.Components, cn)
+				}
 			}
-			return fmt.Errorf("editor: unknown override field %q", fieldKey)
+			return nil
 		}
-		return nil
-	})
+		return fmt.Errorf("editor: unknown override field %q", fieldKey)
+	}
+	return nil
 }
 
 // RevertObjectOverrides removes all overrides for objectID as one undoable step.
@@ -1193,6 +1487,11 @@ func (e *Editor) LayerOverrideFields(layerName string) []string {
 	if !ok {
 		return nil
 	}
+	return layerOverrideFieldKeys(lo)
+}
+
+// layerOverrideFieldKeys returns the sorted YAML names of the fields lo sets.
+func layerOverrideFieldKeys(lo sceneformat.LayerOverride) []string {
 	var fields []string
 	if lo.Space != "" {
 		fields = append(fields, "space")
@@ -1244,6 +1543,42 @@ func (e *Editor) LayerOverrideFields(layerName string) []string {
 	}
 	if lo.RepeatHeight != nil {
 		fields = append(fields, "repeatHeight")
+	}
+	if lo.IgnoreCameraZoom != nil {
+		fields = append(fields, "ignoreCameraZoom")
+	}
+	if lo.IgnoreCameraRotation != nil {
+		fields = append(fields, "ignoreCameraRotation")
+	}
+	if lo.LimitBeginX != nil {
+		fields = append(fields, "limitBeginX")
+	}
+	if lo.LimitBeginY != nil {
+		fields = append(fields, "limitBeginY")
+	}
+	if lo.LimitEndX != nil {
+		fields = append(fields, "limitEndX")
+	}
+	if lo.LimitEndY != nil {
+		fields = append(fields, "limitEndY")
+	}
+	if lo.FollowViewport != nil {
+		fields = append(fields, "followViewport")
+	}
+	if lo.FollowViewportScale != nil {
+		fields = append(fields, "followViewportScale")
+	}
+	if lo.Isolate != nil {
+		fields = append(fields, "isolate")
+	}
+	if lo.CacheAsTexture != nil {
+		fields = append(fields, "cacheAsTexture")
+	}
+	if lo.YSort != nil {
+		fields = append(fields, "ySort")
+	}
+	if lo.YSortOrigin != nil {
+		fields = append(fields, "ySortOrigin")
 	}
 	if lo.Tilemap != nil {
 		fields = append(fields, "tilemap")
@@ -1309,48 +1644,77 @@ func (e *Editor) LayerBaseValue(layerName, fieldKey string) string {
 // RevertLayerOverrideField removes one overridden field from SceneDoc.LayerOverrides[layerName] as one undoable step.
 func (e *Editor) RevertLayerOverrideField(layerName, fieldKey string) error {
 	return e.editLayerOverride(layerName, "Revert "+fieldKey+" on layer "+layerName, 2, func(lo *sceneformat.LayerOverride, _, _ *sceneformat.LayerDoc) error {
-		switch fieldKey {
-		case "space":
-			lo.Space = ""
-		case "order":
-			lo.Order = nil
-		case "visible":
-			lo.Visible = nil
-		case "tint":
-			lo.Tint = nil
-		case "opacity":
-			lo.Opacity = nil
-		case "parallaxX":
-			lo.ParallaxX = nil
-		case "parallaxY":
-			lo.ParallaxY = nil
-		case "autoscrollX":
-			lo.AutoscrollX = nil
-		case "autoscrollY":
-			lo.AutoscrollY = nil
-		case "scale":
-			lo.Scale = nil
-		case "rotation":
-			lo.Rotation = nil
-		case "visibilityLayers":
-			lo.VisibilityLayers = nil
-		case "lightMask":
-			lo.LightMask = nil
-		case "repeatX":
-			lo.RepeatX = nil
-		case "repeatY":
-			lo.RepeatY = nil
-		case "repeatWidth":
-			lo.RepeatWidth = nil
-		case "repeatHeight":
-			lo.RepeatHeight = nil
-		case "tilemap":
-			lo.Tilemap = nil
-		default:
-			return fmt.Errorf("editor: unknown layer override field %q", fieldKey)
-		}
-		return nil
+		return revertLayerOverrideField(lo, fieldKey)
 	})
+}
+
+// revertLayerOverrideField clears the field of lo that fieldKey, a key layerOverrideFieldKeys returns, names.
+func revertLayerOverrideField(lo *sceneformat.LayerOverride, fieldKey string) error {
+	switch fieldKey {
+	case "space":
+		lo.Space = ""
+	case "order":
+		lo.Order = nil
+	case "visible":
+		lo.Visible = nil
+	case "tint":
+		lo.Tint = nil
+	case "opacity":
+		lo.Opacity = nil
+	case "parallaxX":
+		lo.ParallaxX = nil
+	case "parallaxY":
+		lo.ParallaxY = nil
+	case "autoscrollX":
+		lo.AutoscrollX = nil
+	case "autoscrollY":
+		lo.AutoscrollY = nil
+	case "scale":
+		lo.Scale = nil
+	case "rotation":
+		lo.Rotation = nil
+	case "visibilityLayers":
+		lo.VisibilityLayers = nil
+	case "lightMask":
+		lo.LightMask = nil
+	case "repeatX":
+		lo.RepeatX = nil
+	case "repeatY":
+		lo.RepeatY = nil
+	case "repeatWidth":
+		lo.RepeatWidth = nil
+	case "repeatHeight":
+		lo.RepeatHeight = nil
+	case "ignoreCameraZoom":
+		lo.IgnoreCameraZoom = nil
+	case "ignoreCameraRotation":
+		lo.IgnoreCameraRotation = nil
+	case "limitBeginX":
+		lo.LimitBeginX = nil
+	case "limitBeginY":
+		lo.LimitBeginY = nil
+	case "limitEndX":
+		lo.LimitEndX = nil
+	case "limitEndY":
+		lo.LimitEndY = nil
+	case "followViewport":
+		lo.FollowViewport = nil
+	case "followViewportScale":
+		lo.FollowViewportScale = nil
+	case "isolate":
+		lo.Isolate = nil
+	case "cacheAsTexture":
+		lo.CacheAsTexture = nil
+	case "ySort":
+		lo.YSort = nil
+	case "ySortOrigin":
+		lo.YSortOrigin = nil
+	case "tilemap":
+		lo.Tilemap = nil
+	default:
+		return fmt.Errorf("editor: unknown layer override field %q", fieldKey)
+	}
+	return nil
 }
 
 // RevertLayerOverrides removes all overrides for layerName from SceneDoc.LayerOverrides as one undoable step.
@@ -1798,295 +2162,304 @@ func bumpVersionForOverride(doc *sceneformat.SceneDoc, ov sceneformat.ObjectOver
 	if doc.Version < 2 && (ov.Model != nil || ov.ModelNode != nil || ov.ModelMesh != nil || ov.GridMap != nil || ov.Occluder != nil || ov.Particles != nil) {
 		doc.Version = 2
 	}
-	if doc.Version < sceneformat.CurrentVersion && (ov.Light != nil || ov.Camera != nil) {
+	if doc.Version < sceneformat.CurrentVersion && overrideNeedsCurrentVersion(ov) {
 		doc.Version = sceneformat.CurrentVersion
 	}
 }
 
+// overrideNeedsCurrentVersion reports whether ov sets a field sceneformat accepts only from version 4 on, either in an override or on the object the override changes.
+func overrideNeedsCurrentVersion(ov sceneformat.ObjectOverride) bool {
+	if ov.CastShadow != nil || ov.RayVisibility != nil || ov.Holdout != nil || ov.ShadowCatcher != nil ||
+		ov.ReceiveShadow != nil || ov.LightMask != nil || ov.Layers != nil || ov.VisibilityRange != nil ||
+		ov.SkipOcclusion != nil || ov.ExtraCullMargin != nil || ov.Array != nil || ov.MorphWeights != nil ||
+		ov.NodeMasks != nil || ov.Deform != nil || ov.Subdivide != nil || ov.ModelLights != nil ||
+		ov.ModelLightIntensity != nil || ov.Skin != nil || ov.MaterialOverlay != nil || ov.ShaderParams != nil ||
+		ov.GridMapColliders != nil {
+		return true
+	}
+	var probe sceneformat.ObjectDoc
+	applyObjectOverrideToDoc(&probe, ov)
+	return usesScene3DFeatures(&probe)
+}
+
+// applyObjectOverrideToDoc sets every field of o that ov sets, as sceneformat does when it resolves an override: maps of components, properties and parameters and transform limits replace key by key, an empty groups, visibilityLayers, morphWeights or nodeMasks clears the field, subdivide levels 0 and an empty shaderParams remove them. o shares no memory with ov afterwards.
 func applyObjectOverrideToDoc(o *sceneformat.ObjectDoc, ov sceneformat.ObjectOverride) {
-	if ov.Name != nil {
-		o.Name = *ov.Name
-	}
-	if ov.Prefab != nil {
-		o.Prefab = *ov.Prefab
-	}
-	if ov.Groups != nil {
-		if len(*ov.Groups) == 0 {
+	c := cloneResolvedObjectOverride(ov)
+	setOverrideValue(&o.Name, c.Name)
+	setOverrideValue(&o.Prefab, c.Prefab)
+	if c.Groups != nil {
+		if len(*c.Groups) == 0 {
 			o.Groups = nil
 		} else {
-			o.Groups = slices.Clone(*ov.Groups)
+			o.Groups = *c.Groups
 		}
 	}
-	if ov.X != nil {
-		o.X = *ov.X
+	setOverrideValue(&o.X, c.X)
+	setOverrideValue(&o.Y, c.Y)
+	setOverrideValue(&o.PosZ, c.PosZ)
+	setOverrideValue(&o.OriginX, c.OriginX)
+	setOverrideValue(&o.OriginY, c.OriginY)
+	setOverrideValue(&o.Rotation, c.Rotation)
+	setOverrideValue(&o.RotX, c.RotX)
+	setOverrideValue(&o.RotY, c.RotY)
+	setOverrideValue(&o.RotZ, c.RotZ)
+	setOverridePointer(&o.ScaleX, c.ScaleX)
+	setOverridePointer(&o.ScaleY, c.ScaleY)
+	setOverridePointer(&o.ScaleZ, c.ScaleZ)
+	setOverrideValue(&o.SkewX, c.SkewX)
+	setOverrideValue(&o.SkewY, c.SkewY)
+	setOverrideValue(&o.TopLevel, c.TopLevel)
+	if len(c.Limits) > 0 {
+		if o.Limits == nil {
+			o.Limits = make(map[string]sceneformat.TransformLimit, len(c.Limits))
+		}
+		maps.Copy(o.Limits, c.Limits)
 	}
-	if ov.Y != nil {
-		o.Y = *ov.Y
+	setOverrideValue(&o.Depth, c.Depth)
+	setOverrideValue(&o.Mesh, c.Mesh)
+	if c.Subdivide != nil {
+		if c.Subdivide.Levels == 0 {
+			o.Subdivide = nil
+		} else {
+			o.Subdivide = &sceneformat.SubdivideDoc{Levels: c.Subdivide.Levels}
+		}
 	}
-	if ov.PosZ != nil {
-		o.PosZ = *ov.PosZ
+	setOverrideValue(&o.Model, c.Model)
+	setOverrideValue(&o.ModelNode, c.ModelNode)
+	setOverrideValue(&o.ModelMesh, c.ModelMesh)
+	setOverridePointer(&o.Array, c.Array)
+	if c.MorphWeights != nil {
+		if len(*c.MorphWeights) == 0 {
+			o.MorphWeights = nil
+		} else {
+			o.MorphWeights = *c.MorphWeights
+		}
 	}
-	if ov.OriginX != nil {
-		o.OriginX = *ov.OriginX
+	if c.NodeMasks != nil {
+		if len(*c.NodeMasks) == 0 {
+			o.NodeMasks = nil
+		} else {
+			o.NodeMasks = *c.NodeMasks
+		}
 	}
-	if ov.OriginY != nil {
-		o.OriginY = *ov.OriginY
-	}
-	if ov.Rotation != nil {
-		o.Rotation = *ov.Rotation
-	}
-	if ov.RotX != nil {
-		o.RotX = *ov.RotX
-	}
-	if ov.RotY != nil {
-		o.RotY = *ov.RotY
-	}
-	if ov.RotZ != nil {
-		o.RotZ = *ov.RotZ
-	}
-	if ov.ScaleX != nil {
-		o.ScaleX = cloneFloat32Ptr(ov.ScaleX)
-	}
-	if ov.ScaleY != nil {
-		o.ScaleY = cloneFloat32Ptr(ov.ScaleY)
-	}
-	if ov.ScaleZ != nil {
-		o.ScaleZ = cloneFloat32Ptr(ov.ScaleZ)
-	}
-	if ov.Depth != nil {
-		o.Depth = *ov.Depth
-	}
-	if ov.Mesh != nil {
-		o.Mesh = *ov.Mesh
-	}
-	if ov.Model != nil {
-		o.Model = *ov.Model
-	}
-	if ov.ModelNode != nil {
-		o.ModelNode = *ov.ModelNode
-	}
-	if ov.ModelMesh != nil {
-		o.ModelMesh = *ov.ModelMesh
-	}
-	if ov.ModelLights != nil {
-		o.ModelLights = *ov.ModelLights
-	}
-	if ov.ModelLightIntensity != nil {
-		o.ModelLightIntensity = cloneFloat32Ptr(ov.ModelLightIntensity)
-	}
-	if ov.GridMap != nil {
-		o.GridMap = *ov.GridMap
-	}
-	if ov.Occluder != nil {
-		o.Occluder = cloneOccluderDoc(ov.Occluder)
-	}
-	if ov.FlipX != nil {
-		o.FlipX = *ov.FlipX
-	}
-	if ov.FlipY != nil {
-		o.FlipY = *ov.FlipY
-	}
-	if ov.Alpha != nil {
-		o.Alpha = cloneFloat32Ptr(ov.Alpha)
-	}
-	if ov.Modulate != nil {
-		o.Modulate = *ov.Modulate
-	}
-	if ov.SelfModulate != nil {
-		o.SelfModulate = *ov.SelfModulate
-	}
-	if ov.Visible != nil {
-		o.Visible = clonePtr(ov.Visible)
-	}
-	if ov.VisibilityLayers != nil {
-		if len(*ov.VisibilityLayers) == 0 {
+	setOverrideValue(&o.ModelLights, c.ModelLights)
+	setOverridePointer(&o.ModelLightIntensity, c.ModelLightIntensity)
+	setOverrideValue(&o.GridMap, c.GridMap)
+	setOverrideValue(&o.GridMapColliders, c.GridMapColliders)
+	setOverrideValue(&o.Terrain, c.Terrain)
+	setOverridePointer(&o.Occluder, c.Occluder)
+	setOverrideValue(&o.CastShadow, c.CastShadow)
+	setOverridePointer(&o.RayVisibility, c.RayVisibility)
+	setOverrideValue(&o.Holdout, c.Holdout)
+	setOverrideValue(&o.ShadowCatcher, c.ShadowCatcher)
+	setOverridePointer(&o.ReceiveShadow, c.ReceiveShadow)
+	setOverrideValue(&o.Layers, c.Layers)
+	setOverridePointer(&o.VisibilityRange, c.VisibilityRange)
+	setOverrideValue(&o.SkipOcclusion, c.SkipOcclusion)
+	setOverrideValue(&o.Deform, c.Deform)
+	setOverrideValue(&o.ExtraCullMargin, c.ExtraCullMargin)
+	setOverrideValue(&o.FlipX, c.FlipX)
+	setOverrideValue(&o.FlipY, c.FlipY)
+	setOverridePointer(&o.Alpha, c.Alpha)
+	setOverrideValue(&o.Modulate, c.Modulate)
+	setOverrideValue(&o.SelfModulate, c.SelfModulate)
+	setOverridePointer(&o.Visible, c.Visible)
+	if c.VisibilityLayers != nil {
+		if len(*c.VisibilityLayers) == 0 {
 			o.VisibilityLayers = nil
 		} else {
-			o.VisibilityLayers = slices.Clone(*ov.VisibilityLayers)
+			o.VisibilityLayers = *c.VisibilityLayers
 		}
 	}
-	if ov.LightMask != nil {
-		o.LightMask = clonePtr(ov.LightMask)
-	}
-	if ov.Z != nil {
-		o.Z = *ov.Z
-	}
-	if ov.Sprite != nil {
-		o.Sprite = cloneSprite(ov.Sprite)
-	}
-	if ov.Material != nil {
-		o.Material = *ov.Material
-	}
-	if ov.Particles != nil {
-		o.Particles = cloneParticlesRef(ov.Particles)
-	}
-	if ov.Light != nil {
-		o.Light = ov.Light.Clone()
-	}
-	if ov.Camera != nil {
-		o.Camera = ov.Camera.Clone()
-	}
-	if ov.Script != nil {
-		o.Script = ov.Script.Clone()
-	}
-	if len(ov.Components) > 0 {
-		if o.Components == nil {
-			o.Components = make(map[string]any, len(ov.Components))
-		}
-		for k, v := range ov.Components {
-			o.Components[k] = cloneAny(v)
+	setOverrideValue(&o.Tint, c.Tint)
+	setOverridePointer(&o.LightMask, c.LightMask)
+	setOverrideValue(&o.ClipChildren, c.ClipChildren)
+	setOverridePointer(&o.CanvasGroup, c.CanvasGroup)
+	setOverridePointer(&o.BackBufferCopy, c.BackBufferCopy)
+	setOverridePointer(&o.Graphics2D, c.Graphics2D)
+	setOverrideValue(&o.Z, c.Z)
+	setOverrideValue(&o.ZAsRelative, c.ZAsRelative)
+	setOverrideValue(&o.YSort, c.YSort)
+	setOverrideValue(&o.YSortOrigin, c.YSortOrigin)
+	setOverridePointer(&o.Sprite, c.Sprite)
+	setOverrideValue(&o.Material, c.Material)
+	setOverrideValue(&o.LocalMaterial, c.LocalMaterial)
+	setOverrideValue(&o.MaterialOverlay, c.MaterialOverlay)
+	if c.ShaderParams != nil {
+		if c.ShaderParams.IsEmpty() {
+			o.ShaderParams = nil
+		} else {
+			o.ShaderParams = c.ShaderParams
 		}
 	}
-	if len(ov.Properties) > 0 {
-		if o.Properties == nil {
-			o.Properties = make(map[string]any, len(ov.Properties))
-		}
-		for k, v := range ov.Properties {
-			o.Properties[k] = cloneAny(v)
-		}
+	setOverridePointer(&o.Particles, c.Particles)
+	setOverridePointer(&o.Light, c.Light)
+	setOverridePointer(&o.Camera, c.Camera)
+	setOverridePointer(&o.ReflectionProbe, c.ReflectionProbe)
+	setOverridePointer(&o.PlanarReflectionProbe, c.PlanarReflectionProbe)
+	setOverridePointer(&o.LightProbeGrid, c.LightProbeGrid)
+	setOverridePointer(&o.FogVolume, c.FogVolume)
+	setOverridePointer(&o.SmokeDomain, c.SmokeDomain)
+	setOverridePointer(&o.LiquidDomain, c.LiquidDomain)
+	setOverridePointer(&o.SoftBody3D, c.SoftBody3D)
+	setOverridePointer(&o.CSG, c.CSG)
+	setOverridePointer(&o.Skin, c.Skin)
+	setOverridePointer(&o.Sound, c.Sound)
+	setOverridePointer(&o.SoundZone, c.SoundZone)
+	setOverridePointer(&o.SoundPortal, c.SoundPortal)
+	setOverridePointer(&o.AcousticMaterial, c.AcousticMaterial)
+	setOverridePointer(&o.Lightmap, c.Lightmap)
+	setOverridePointer(&o.Decal, c.Decal)
+	setOverridePointer(&o.Fur, c.Fur)
+	setOverridePointer(&o.Particles3D, c.Particles3D)
+	setOverridePointer(&o.Label3D, c.Label3D)
+	setOverridePointer(&o.Sprite3D, c.Sprite3D)
+	setOverridePointer(&o.Path3D, c.Path3D)
+	setOverridePointer(&o.Script, c.Script)
+	o.Components = mergeOverrideAnyMap(o.Components, c.Components)
+	o.Properties = mergeOverrideAnyMap(o.Properties, c.Properties)
+	o.Parameters = mergeOverrideAnyMap(o.Parameters, c.Parameters)
+	setOverrideValue(&o.AlwaysLoaded, c.AlwaysLoaded)
+	setOverrideValue(&o.Grid, c.Grid)
+	if c.DataLayers != nil {
+		o.DataLayers = c.DataLayers
 	}
 }
 
+// mergeObjectOverride returns dst with every field src sets laid over it, so applying the result equals applying dst and then src: a field src sets replaces dst's, and components, properties, parameters and transform limits merge key by key. The result shares no memory with dst or src.
 func mergeObjectOverride(dst, src sceneformat.ObjectOverride) sceneformat.ObjectOverride {
 	out := cloneResolvedObjectOverride(dst)
-	if src.Name != nil {
-		out.Name = clonePtr(src.Name)
-	}
-	if src.Prefab != nil {
-		out.Prefab = clonePtr(src.Prefab)
-	}
-	if src.Groups != nil {
-		out.Groups = sceneformat.Strings(*src.Groups...)
-	}
-	if src.X != nil {
-		out.X = cloneFloat32Ptr(src.X)
-	}
-	if src.Y != nil {
-		out.Y = cloneFloat32Ptr(src.Y)
-	}
-	if src.PosZ != nil {
-		out.PosZ = cloneFloat32Ptr(src.PosZ)
-	}
-	if src.OriginX != nil {
-		out.OriginX = cloneFloat32Ptr(src.OriginX)
-	}
-	if src.OriginY != nil {
-		out.OriginY = cloneFloat32Ptr(src.OriginY)
-	}
-	if src.Rotation != nil {
-		out.Rotation = cloneFloat32Ptr(src.Rotation)
-	}
-	if src.RotX != nil {
-		out.RotX = cloneFloat32Ptr(src.RotX)
-	}
-	if src.RotY != nil {
-		out.RotY = cloneFloat32Ptr(src.RotY)
-	}
-	if src.RotZ != nil {
-		out.RotZ = cloneFloat32Ptr(src.RotZ)
-	}
-	if src.ScaleX != nil {
-		out.ScaleX = cloneFloat32Ptr(src.ScaleX)
-	}
-	if src.ScaleY != nil {
-		out.ScaleY = cloneFloat32Ptr(src.ScaleY)
-	}
-	if src.ScaleZ != nil {
-		out.ScaleZ = cloneFloat32Ptr(src.ScaleZ)
-	}
-	if src.Depth != nil {
-		out.Depth = cloneFloat32Ptr(src.Depth)
-	}
-	if src.Mesh != nil {
-		out.Mesh = clonePtr(src.Mesh)
-	}
-	if src.Model != nil {
-		out.Model = clonePtr(src.Model)
-	}
-	if src.ModelNode != nil {
-		out.ModelNode = clonePtr(src.ModelNode)
-	}
-	if src.ModelMesh != nil {
-		out.ModelMesh = clonePtr(src.ModelMesh)
-	}
-	if src.ModelLights != nil {
-		out.ModelLights = clonePtr(src.ModelLights)
-	}
-	if src.ModelLightIntensity != nil {
-		out.ModelLightIntensity = cloneFloat32Ptr(src.ModelLightIntensity)
-	}
-	if src.GridMap != nil {
-		out.GridMap = clonePtr(src.GridMap)
-	}
-	if src.Occluder != nil {
-		out.Occluder = cloneOccluderDoc(src.Occluder)
-	}
-	if src.FlipX != nil {
-		out.FlipX = clonePtr(src.FlipX)
-	}
-	if src.FlipY != nil {
-		out.FlipY = clonePtr(src.FlipY)
-	}
-	if src.Alpha != nil {
-		out.Alpha = cloneFloat32Ptr(src.Alpha)
-	}
-	if src.Modulate != nil {
-		out.Modulate = clonePtr(src.Modulate)
-	}
-	if src.SelfModulate != nil {
-		out.SelfModulate = clonePtr(src.SelfModulate)
-	}
-	if src.Visible != nil {
-		out.Visible = clonePtr(src.Visible)
-	}
-	if src.VisibilityLayers != nil {
-		vl := slices.Clone(*src.VisibilityLayers)
-		if vl == nil {
-			vl = []string{}
+	c := cloneResolvedObjectOverride(src)
+	setOverridePointer(&out.Name, c.Name)
+	setOverridePointer(&out.Prefab, c.Prefab)
+	setOverridePointer(&out.Groups, c.Groups)
+	setOverridePointer(&out.X, c.X)
+	setOverridePointer(&out.Y, c.Y)
+	setOverridePointer(&out.PosZ, c.PosZ)
+	setOverridePointer(&out.OriginX, c.OriginX)
+	setOverridePointer(&out.OriginY, c.OriginY)
+	setOverridePointer(&out.Rotation, c.Rotation)
+	setOverridePointer(&out.RotX, c.RotX)
+	setOverridePointer(&out.RotY, c.RotY)
+	setOverridePointer(&out.RotZ, c.RotZ)
+	setOverridePointer(&out.ScaleX, c.ScaleX)
+	setOverridePointer(&out.ScaleY, c.ScaleY)
+	setOverridePointer(&out.ScaleZ, c.ScaleZ)
+	setOverridePointer(&out.SkewX, c.SkewX)
+	setOverridePointer(&out.SkewY, c.SkewY)
+	setOverridePointer(&out.TopLevel, c.TopLevel)
+	if len(c.Limits) > 0 {
+		if out.Limits == nil {
+			out.Limits = make(map[string]sceneformat.TransformLimit, len(c.Limits))
 		}
-		out.VisibilityLayers = &vl
+		maps.Copy(out.Limits, c.Limits)
 	}
-	if src.LightMask != nil {
-		out.LightMask = clonePtr(src.LightMask)
-	}
-	if src.Z != nil {
-		out.Z = clonePtr(src.Z)
-	}
-	if src.Sprite != nil {
-		out.Sprite = cloneSprite(src.Sprite)
-	}
-	if src.Material != nil {
-		out.Material = clonePtr(src.Material)
-	}
-	if src.Particles != nil {
-		out.Particles = cloneParticlesRef(src.Particles)
-	}
-	if src.Light != nil {
-		out.Light = src.Light.Clone()
-	}
-	if src.Camera != nil {
-		out.Camera = src.Camera.Clone()
-	}
-	if src.Script != nil {
-		out.Script = src.Script.Clone()
-	}
-	if len(src.Components) > 0 {
-		if out.Components == nil {
-			out.Components = make(map[string]any, len(src.Components))
-		}
-		for k, v := range src.Components {
-			out.Components[k] = cloneAny(v)
-		}
-	}
-	if len(src.Properties) > 0 {
-		if out.Properties == nil {
-			out.Properties = make(map[string]any, len(src.Properties))
-		}
-		for k, v := range src.Properties {
-			out.Properties[k] = cloneAny(v)
-		}
+	setOverridePointer(&out.Depth, c.Depth)
+	setOverridePointer(&out.Mesh, c.Mesh)
+	setOverridePointer(&out.Subdivide, c.Subdivide)
+	setOverridePointer(&out.Model, c.Model)
+	setOverridePointer(&out.ModelNode, c.ModelNode)
+	setOverridePointer(&out.ModelMesh, c.ModelMesh)
+	setOverridePointer(&out.Array, c.Array)
+	setOverridePointer(&out.MorphWeights, c.MorphWeights)
+	setOverridePointer(&out.NodeMasks, c.NodeMasks)
+	setOverridePointer(&out.ModelLights, c.ModelLights)
+	setOverridePointer(&out.ModelLightIntensity, c.ModelLightIntensity)
+	setOverridePointer(&out.GridMap, c.GridMap)
+	setOverridePointer(&out.GridMapColliders, c.GridMapColliders)
+	setOverridePointer(&out.Terrain, c.Terrain)
+	setOverridePointer(&out.Occluder, c.Occluder)
+	setOverridePointer(&out.CastShadow, c.CastShadow)
+	setOverridePointer(&out.RayVisibility, c.RayVisibility)
+	setOverridePointer(&out.Holdout, c.Holdout)
+	setOverridePointer(&out.ShadowCatcher, c.ShadowCatcher)
+	setOverridePointer(&out.ReceiveShadow, c.ReceiveShadow)
+	setOverridePointer(&out.Layers, c.Layers)
+	setOverridePointer(&out.VisibilityRange, c.VisibilityRange)
+	setOverridePointer(&out.SkipOcclusion, c.SkipOcclusion)
+	setOverridePointer(&out.Deform, c.Deform)
+	setOverridePointer(&out.ExtraCullMargin, c.ExtraCullMargin)
+	setOverridePointer(&out.FlipX, c.FlipX)
+	setOverridePointer(&out.FlipY, c.FlipY)
+	setOverridePointer(&out.Alpha, c.Alpha)
+	setOverridePointer(&out.Modulate, c.Modulate)
+	setOverridePointer(&out.SelfModulate, c.SelfModulate)
+	setOverridePointer(&out.Visible, c.Visible)
+	setOverridePointer(&out.VisibilityLayers, c.VisibilityLayers)
+	setOverridePointer(&out.Tint, c.Tint)
+	setOverridePointer(&out.LightMask, c.LightMask)
+	setOverridePointer(&out.ClipChildren, c.ClipChildren)
+	setOverridePointer(&out.CanvasGroup, c.CanvasGroup)
+	setOverridePointer(&out.BackBufferCopy, c.BackBufferCopy)
+	setOverridePointer(&out.Graphics2D, c.Graphics2D)
+	setOverridePointer(&out.Z, c.Z)
+	setOverridePointer(&out.ZAsRelative, c.ZAsRelative)
+	setOverridePointer(&out.YSort, c.YSort)
+	setOverridePointer(&out.YSortOrigin, c.YSortOrigin)
+	setOverridePointer(&out.Sprite, c.Sprite)
+	setOverridePointer(&out.Material, c.Material)
+	setOverridePointer(&out.LocalMaterial, c.LocalMaterial)
+	setOverridePointer(&out.MaterialOverlay, c.MaterialOverlay)
+	setOverridePointer(&out.ShaderParams, c.ShaderParams)
+	setOverridePointer(&out.Particles, c.Particles)
+	setOverridePointer(&out.Light, c.Light)
+	setOverridePointer(&out.Camera, c.Camera)
+	setOverridePointer(&out.ReflectionProbe, c.ReflectionProbe)
+	setOverridePointer(&out.PlanarReflectionProbe, c.PlanarReflectionProbe)
+	setOverridePointer(&out.LightProbeGrid, c.LightProbeGrid)
+	setOverridePointer(&out.FogVolume, c.FogVolume)
+	setOverridePointer(&out.SmokeDomain, c.SmokeDomain)
+	setOverridePointer(&out.LiquidDomain, c.LiquidDomain)
+	setOverridePointer(&out.SoftBody3D, c.SoftBody3D)
+	setOverridePointer(&out.CSG, c.CSG)
+	setOverridePointer(&out.Skin, c.Skin)
+	setOverridePointer(&out.Sound, c.Sound)
+	setOverridePointer(&out.SoundZone, c.SoundZone)
+	setOverridePointer(&out.SoundPortal, c.SoundPortal)
+	setOverridePointer(&out.AcousticMaterial, c.AcousticMaterial)
+	setOverridePointer(&out.Lightmap, c.Lightmap)
+	setOverridePointer(&out.Decal, c.Decal)
+	setOverridePointer(&out.Fur, c.Fur)
+	setOverridePointer(&out.Particles3D, c.Particles3D)
+	setOverridePointer(&out.Label3D, c.Label3D)
+	setOverridePointer(&out.Sprite3D, c.Sprite3D)
+	setOverridePointer(&out.Path3D, c.Path3D)
+	setOverridePointer(&out.Script, c.Script)
+	out.Components = mergeOverrideAnyMap(out.Components, c.Components)
+	out.Properties = mergeOverrideAnyMap(out.Properties, c.Properties)
+	out.Parameters = mergeOverrideAnyMap(out.Parameters, c.Parameters)
+	setOverridePointer(&out.AlwaysLoaded, c.AlwaysLoaded)
+	setOverridePointer(&out.Grid, c.Grid)
+	if c.DataLayers != nil {
+		out.DataLayers = c.DataLayers
 	}
 	return out
+}
+
+// setOverrideValue sets *dst to *v when v is set.
+func setOverrideValue[T any](dst *T, v *T) {
+	if v != nil {
+		*dst = *v
+	}
+}
+
+// setOverridePointer points *dst at v when v is set; callers pass values they own.
+func setOverridePointer[T any](dst **T, v *T) {
+	if v != nil {
+		*dst = v
+	}
+}
+
+// mergeOverrideAnyMap sets src's entries over dst's, allocating dst when it is nil and src is not empty; callers pass src values they own.
+func mergeOverrideAnyMap(dst, src map[string]any) map[string]any {
+	if len(src) == 0 {
+		return dst
+	}
+	if dst == nil {
+		dst = make(map[string]any, len(src))
+	}
+	maps.Copy(dst, src)
+	return dst
 }
 
 // --- Instance Counting, Discovery, and Source Navigation ---
@@ -2445,6 +2818,18 @@ func isEmptyLayerOverride(lo sceneformat.LayerOverride) bool {
 		lo.RepeatY == nil &&
 		lo.RepeatWidth == nil &&
 		lo.RepeatHeight == nil &&
+		lo.IgnoreCameraZoom == nil &&
+		lo.IgnoreCameraRotation == nil &&
+		lo.LimitBeginX == nil &&
+		lo.LimitBeginY == nil &&
+		lo.LimitEndX == nil &&
+		lo.LimitEndY == nil &&
+		lo.FollowViewport == nil &&
+		lo.FollowViewportScale == nil &&
+		lo.Isolate == nil &&
+		lo.CacheAsTexture == nil &&
+		lo.YSort == nil &&
+		lo.YSortOrigin == nil &&
 		lo.Tilemap == nil
 }
 
@@ -2466,30 +2851,10 @@ func cloneResolvedObjectOverridesMap(ovs map[string]sceneformat.ObjectOverride) 
 	return out
 }
 
+// cloneLayerOverride returns a deep copy of lo, cloned the way SceneDoc.Clone clones layer overrides.
 func cloneLayerOverride(lo sceneformat.LayerOverride) sceneformat.LayerOverride {
-	c := lo
-	c.Order = clonePtr(lo.Order)
-	c.Visible = clonePtr(lo.Visible)
-	c.Tint = clonePtr(lo.Tint)
-	c.Opacity = cloneFloat32Ptr(lo.Opacity)
-	c.ParallaxX = cloneFloat32Ptr(lo.ParallaxX)
-	c.ParallaxY = cloneFloat32Ptr(lo.ParallaxY)
-	c.AutoscrollX = cloneFloat32Ptr(lo.AutoscrollX)
-	c.AutoscrollY = cloneFloat32Ptr(lo.AutoscrollY)
-	c.Scale = cloneFloat32Ptr(lo.Scale)
-	c.Rotation = cloneFloat32Ptr(lo.Rotation)
-	if lo.VisibilityLayers != nil {
-		vl := slices.Clone(*lo.VisibilityLayers)
-		c.VisibilityLayers = &vl
-	}
-	c.LightMask = clonePtr(lo.LightMask)
-	c.RepeatX = clonePtr(lo.RepeatX)
-	c.RepeatY = clonePtr(lo.RepeatY)
-	c.RepeatWidth = cloneFloat32Ptr(lo.RepeatWidth)
-	c.RepeatHeight = cloneFloat32Ptr(lo.RepeatHeight)
-	if lo.Tilemap != nil {
-		doc := sceneformat.SceneDoc{Layers: []sceneformat.LayerDoc{{Name: "l", Tilemap: lo.Tilemap}}}
-		c.Tilemap = doc.Clone().Layers[0].Tilemap
-	}
-	return c
+	tmp := (&sceneformat.SceneDoc{
+		LayerOverrides: map[string]sceneformat.LayerOverride{"_": lo},
+	}).Clone()
+	return tmp.LayerOverrides["_"]
 }
