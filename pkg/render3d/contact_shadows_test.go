@@ -209,3 +209,105 @@ func TestContactShadowPassGPUStaticAndDynamic(t *testing.T) {
 		t.Fatalf("nil Close: %v", err)
 	}
 }
+
+func TestContactShadowBlurModesReversedZMSAAResources(t *testing.T) {
+	before := countTrackedOwner("contact_shadows")
+
+	sr := gpu.NewSoftwareRenderer(64, 64, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 7, Z: 4.5}, math3d.DegToRad(45), 1, 0.1, 40)
+	cam.LookAt(math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3Up())
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer camBuf.Close()
+	camBuf.WriteCamera(cam)
+
+	boxMesh, err := render3d.UploadMesh(nil, dev, shadowBoxMesh(), render3d.MeshUpload{Label: "cs-blur-box"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	defer boxMesh.Close()
+
+	rt, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "cs-msaa-rt",
+		Width:       64,
+		Height:      64,
+		ColorFormat: gpu.FormatRGBA8UnormSRGB,
+		DepthFormat: gpu.FormatDepth24Plus,
+		SampleCount: render3d.ClampSampleCount(dev, 4),
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget: %v", err)
+	}
+	defer rt.Close()
+
+	cfg := render3d.DefaultContactShadowConfig()
+	cfg.Resolution = 32
+	cfg.Blur = 0 // crisp, zero blur pass
+	cfg.ReversedZ = true
+
+	cs, err := render3d.NewContactShadowPass(nil, dev, camBuf.Layout(), render3d.ContactShadowOptions{
+		Config:      cfg,
+		ColorFormat: gpu.FormatRGBA8UnormSRGB,
+		DepthFormat: gpu.FormatDepth24Plus,
+		SampleCount: 4,
+		Retained:    true,
+	})
+	if err != nil {
+		t.Fatalf("NewContactShadowPass(Blur=0,ReversedZ,MSAA): %v", err)
+	}
+
+	casterModel := math3d.Translate(math3d.Vec3{X: 0, Y: 0.6, Z: 0})
+	runOnce := func() {
+		cs.BeginFrame()
+		enc := dev.BeginEncoder()
+		if err := cs.Record(enc, func(pass *gpu.RenderPass) {
+			cs.DrawCaster(pass, boxMesh, casterModel)
+		}); err != nil {
+			t.Fatalf("Record: %v", err)
+		}
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{
+				Texture:    rt.Color,
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: core.RGBA(0, 0),
+			}},
+			DepthStencil: &gpu.DepthStencilAttachment{
+				Texture:      rt.Depth,
+				DepthLoadOp:  gpu.LoadClear,
+				DepthStoreOp: gpu.StoreDiscard,
+				ClearDepth:   0.0, // ReversedZ
+			},
+		})
+		if err := cs.Draw(pass, camBuf); err != nil {
+			t.Fatalf("Draw: %v", err)
+		}
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer error: %v", err)
+		}
+	}
+
+	// Blur == 0
+	runOnce()
+	// Blur > 2.5 (double-pass separable Gaussian blur)
+	cfg.Blur = 3.5
+	if err := cs.SetConfig(cfg); err != nil {
+		t.Fatalf("SetConfig(Blur=3.5): %v", err)
+	}
+	runOnce()
+
+	if err := cs.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if after := countTrackedOwner("contact_shadows"); after != before {
+		t.Fatalf("contact_shadows tracked resources after Close = %d, want %d", after, before)
+	}
+}

@@ -75,16 +75,16 @@ type partMatcapImgBinding struct {
 }
 
 type perMaterialShadingState struct {
-	frameStarted   bool
+	frameStarted       bool
 	matcapPipes        map[perMatRendererPipeKey]*render3d.MatcapPipeline
 	wirePipes          map[perMatRendererPipeKey]*render3d.WireframePipeline
 	shadowCatcherPipes map[perMatRendererPipeKey]*render3d.ShadowCatcherPipeline
 	auxPipes           map[perMatAuxPipeKey]*gpu.Pipeline
-	matcapImages   map[any]*cachedMatcapImage
-	partMatcapImgs map[*Part]partMatcapImgBinding
-	retiredTex     []*render3d.GPUTexture
-	wireMeshes     map[wireframeMeshKey]*cachedWireframeMesh
-	retiredWires   []*render3d.GPUWireframeMesh
+	matcapImages       map[any]*cachedMatcapImage
+	partMatcapImgs     map[*Part]partMatcapImgBinding
+	retiredTex         []*render3d.GPUTexture
+	wireMeshes         map[wireframeMeshKey]*cachedWireframeMesh
+	retiredWires       []*render3d.GPUWireframeMesh
 }
 
 func hasPerMaterialShading(m *Material) bool {
@@ -147,7 +147,7 @@ func (r *Renderer) perMatDepthFormat() gpu.TextureFormat {
 }
 
 func (r *Renderer) perMatKeysFor(m *Material, rd render3d.ResolvedDraw) (perMatRendererPipeKey, perMatPipeKey) {
-	alphaBlend := m.AlphaMode == render3d.AlphaBlend
+	alphaBlend := m.ShadowCatcher || m.AlphaMode == render3d.AlphaBlend
 	depthWrite := !alphaBlend
 	switch m.DepthWrite {
 	case DepthWriteOn:
@@ -674,7 +674,7 @@ func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, p
 	}
 
 	if m.ShadowCatcher {
-		r.drawShadowCatcherPart(pass, st, pr, rd, rKey, aKey)
+		r.drawShadowCatcherPart(pass, st, pr, rd, rKey)
 		return
 	}
 

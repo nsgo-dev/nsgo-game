@@ -155,10 +155,10 @@ func TestReceiveShadowSkipsShadowMapInGPU(t *testing.T) {
 		dev.Submit(enc.Finish())
 
 		sr.WaitIdle()
-	if err := sr.LastError(); err != nil {
-		t.Fatalf("software renderer error: %v", err)
-	}
-	img := sr.Image()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer error: %v", err)
+		}
+		img := sr.Image()
 		// Center pixel is directly under the caster; far left pixel is unoccluded.
 		center := img.RGBAAt(48, 48)
 		lit := img.RGBAAt(12, 48)
@@ -338,5 +338,239 @@ func TestShadowCatcherPipelineGPU(t *testing.T) {
 	nilPipe.BeginFrame()
 	if err := nilPipe.Close(); err != nil {
 		t.Fatalf("nil Close: %v", err)
+	}
+}
+
+func countTrackedOwner(owner string) int {
+	n := 0
+	for _, r := range render3d.Resources() {
+		if r.Owner == owner {
+			n++
+		}
+	}
+	return n
+}
+
+func TestShadowCatcherMultiDrawRingGrowthAndResources(t *testing.T) {
+	before := countTrackedOwner("shadow_catcher")
+
+	sr := gpu.NewSoftwareRenderer(96, 96, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 6.5, Z: 5.5}, math3d.DegToRad(45), 1, 0.1, 40)
+	cam.LookAt(math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3Up())
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer camBuf.Close()
+	camBuf.WriteCamera(cam)
+
+	smOpts := render3d.DefaultShadowMapOptions()
+	smOpts.Resolution = 128
+	sm, err := render3d.NewDirectionalShadowMap(nil, dev, smOpts)
+	if err != nil {
+		t.Fatalf("NewDirectionalShadowMap: %v", err)
+	}
+	defer sm.Close()
+	smCfg := render3d.DefaultDirectionalShadowConfig()
+	smCfg.Direction = math3d.Vec3{X: 0, Y: -1, Z: 0}
+	smCfg.Strength = 1.0
+	if _, err := sm.UpdateBounds(dev, smCfg, math3d.AABB{Min: math3d.Vec3{X: -5, Y: -1, Z: -5}, Max: math3d.Vec3{X: 5, Y: 4, Z: 5}}); err != nil {
+		t.Fatalf("UpdateBounds: %v", err)
+	}
+
+	floorMesh, err := render3d.UploadMesh(nil, dev, shadowFloorMesh(1.4), render3d.MeshUpload{Label: "sc-tile"})
+	if err != nil {
+		t.Fatalf("UploadMesh floor: %v", err)
+	}
+	defer floorMesh.Close()
+	boxMesh, err := render3d.UploadMesh(nil, dev, shadowBoxMesh(), render3d.MeshUpload{Label: "sc-box2"})
+	if err != nil {
+		t.Fatalf("UploadMesh box: %v", err)
+	}
+	defer boxMesh.Close()
+
+	scPipe, err := render3d.NewShadowCatcherPipeline(nil, dev, camBuf.Layout(), render3d.ShadowCatcherPipelineOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+		Retained:    true,
+	})
+	if err != nil {
+		t.Fatalf("NewShadowCatcherPipeline: %v", err)
+	}
+
+	// Render two side-by-side shadow catchers with distinct opacities in one encoder, plus >64 draws to exercise ring growth.
+	scPipe.BeginFrame()
+	enc := dev.BeginEncoder()
+	if sp := sm.BeginShadowPass(dev, enc); sp != nil {
+		sm.DrawCaster(sp, boxMesh, math3d.Translate(math3d.Vec3{X: -1.6, Y: 1.5, Z: 0}).Mul(math3d.Scale(math3d.Vec3{X: 1.5, Y: 0.4, Z: 1.5})))
+		sm.DrawCaster(sp, boxMesh, math3d.Translate(math3d.Vec3{X: 1.6, Y: 1.5, Z: 0}).Mul(math3d.Scale(math3d.Vec3{X: 1.5, Y: 0.4, Z: 1.5})))
+		sp.End()
+	}
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGBA(0, 0),
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreDiscard,
+			ClearDepth:   1.0,
+		},
+	})
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	leftMat := render3d.ShadowCatcherMaterial{ShadowColor: [3]float32{0, 0, 0}, ShadowOpacity: 0.35}
+	rightMat := render3d.ShadowCatcherMaterial{ShadowColor: [3]float32{0, 0, 0}, ShadowOpacity: 0.90}
+	if err := scPipe.Draw(pass, floorMesh, math3d.Translate(math3d.Vec3{X: -1.6, Y: 0, Z: 0}), leftMat, render3d.ShadowCatcherShadows{Directional: sm}); err != nil {
+		t.Fatalf("Draw left: %v", err)
+	}
+	if err := scPipe.Draw(pass, floorMesh, math3d.Translate(math3d.Vec3{X: 1.6, Y: 0, Z: 0}), rightMat, render3d.ShadowCatcherShadows{Directional: sm}); err != nil {
+		t.Fatalf("Draw right: %v", err)
+	}
+	// Trigger ring growth beyond default 64 slots using offscreen draws.
+	offModel := math3d.Translate(math3d.Vec3{X: 0, Y: -20, Z: 0})
+	for range 70 {
+		if err := scPipe.Draw(pass, floorMesh, offModel, leftMat, render3d.ShadowCatcherShadows{}); err != nil {
+			t.Fatalf("Draw ring growth: %v", err)
+		}
+	}
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer error: %v", err)
+	}
+
+	img := sr.Image()
+	leftA := img.RGBAAt(28, 48).A
+	rightA := img.RGBAAt(68, 48).A
+	if leftA < 40 || leftA > 140 {
+		t.Fatalf("left catcher alpha = %d, want in [40, 140] (~0.35 opacity)", leftA)
+	}
+	if rightA < 180 {
+		t.Fatalf("right catcher alpha = %d, want >= 180 (~0.90 opacity)", rightA)
+	}
+	if rightA <= leftA+50 {
+		t.Fatalf("expected distinct per-draw ring slots: leftA=%d rightA=%d", leftA, rightA)
+	}
+
+	// Next BeginFrame flushes retired ring buffers cleanly.
+	scPipe.BeginFrame()
+	if err := scPipe.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if after := countTrackedOwner("shadow_catcher"); after != before {
+		t.Fatalf("shadow_catcher tracked resources after Close = %d, want %d", after, before)
+	}
+}
+
+func TestShadowCatcherCSMSpotPointReversedZMSAASRGB(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(64, 64, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 6, Z: 5}, math3d.DegToRad(45), 1, 0.1, 40)
+	cam.LookAt(math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3Up())
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer camBuf.Close()
+	camBuf.WriteCamera(cam)
+
+	floorMesh, err := render3d.UploadMesh(nil, dev, shadowFloorMesh(3), render3d.MeshUpload{Label: "sc-csm-floor"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	defer floorMesh.Close()
+
+	csm, err := render3d.NewCascadedShadowMap(nil, dev, render3d.DefaultCSMConfig())
+	if err != nil {
+		t.Fatalf("NewCascadedShadowMap: %v", err)
+	}
+	defer csm.Close()
+	spot, err := render3d.NewSpotShadowMap(nil, dev, render3d.DefaultSpotShadowConfig())
+	if err != nil {
+		t.Fatalf("NewSpotShadowMap: %v", err)
+	}
+	defer spot.Close()
+	spotAtlas, err := render3d.NewSpotShadowAtlas(nil, dev, render3d.DefaultSpotShadowConfig())
+	if err != nil {
+		t.Fatalf("NewSpotShadowAtlas: %v", err)
+	}
+	defer spotAtlas.Close()
+	pt, err := render3d.NewPointShadowMap(nil, dev, render3d.DefaultPointShadowConfig())
+	if err != nil {
+		t.Fatalf("NewPointShadowMap: %v", err)
+	}
+	defer pt.Close()
+
+	// Exercise ReversedZ + SampleCount: 4 (clamped) + FormatRGBA8UnormSRGB single-gamma + Retained.
+	scPipe, err := render3d.NewShadowCatcherPipeline(nil, dev, camBuf.Layout(), render3d.ShadowCatcherPipelineOptions{
+		ColorFormat: gpu.FormatRGBA8UnormSRGB,
+		DepthFormat: gpu.FormatDepth24Plus,
+		SampleCount: 4,
+		ReversedZ:   true,
+		Retained:    true,
+	})
+	if err != nil {
+		t.Fatalf("NewShadowCatcherPipeline(sRGB+ReversedZ+MSAA): %v", err)
+	}
+	defer scPipe.Close()
+
+	rt, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "sc-srgb-rt",
+		Width:       64,
+		Height:      64,
+		ColorFormat: gpu.FormatRGBA8UnormSRGB,
+		DepthFormat: gpu.FormatDepth24Plus,
+		SampleCount: render3d.ClampSampleCount(dev, 4),
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget: %v", err)
+	}
+	defer rt.Close()
+
+	scPipe.BeginFrame()
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			Texture:    rt.Color,
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGBA(0, 0),
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			Texture:      rt.Depth,
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreDiscard,
+			ClearDepth:   0.0, // ReversedZ clear depth
+		},
+	})
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	mat := render3d.DefaultShadowCatcherMaterial()
+	if err := scPipe.Draw(pass, floorMesh, math3d.Mat4Identity(), mat, render3d.ShadowCatcherShadows{
+		CSM:   csm,
+		Spot:  spot,
+		Point: pt,
+	}); err != nil {
+		t.Fatalf("Draw(CSM+Spot+Point): %v", err)
+	}
+	if err := scPipe.Draw(pass, floorMesh, math3d.Mat4Identity(), mat, render3d.ShadowCatcherShadows{
+		CSM:       csm,
+		SpotAtlas: spotAtlas,
+		Point:     pt,
+	}); err != nil {
+		t.Fatalf("Draw(CSM+SpotAtlas+Point): %v", err)
+	}
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer error: %v", err)
 	}
 }

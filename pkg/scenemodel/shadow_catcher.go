@@ -8,11 +8,17 @@ import (
 )
 
 func (r *Renderer) shadowCatcherPipelineFor(key perMatRendererPipeKey) *render3d.ShadowCatcherPipeline {
+	if r == nil || r.dev == nil || r.dev.IsLost() || r.closed || r.cam == nil {
+		return nil
+	}
 	if r.perMat.shadowCatcherPipes == nil {
 		r.perMat.shadowCatcherPipes = make(map[perMatRendererPipeKey]*render3d.ShadowCatcherPipeline)
 	}
-	if p := r.perMat.shadowCatcherPipes[key]; p != nil && p.Valid() {
-		return p
+	if p := r.perMat.shadowCatcherPipes[key]; p != nil {
+		if p.Valid() {
+			return p
+		}
+		delete(r.perMat.shadowCatcherPipes, key)
 	}
 	opts := render3d.ShadowCatcherPipelineOptions{
 		Label:        r.label + ".shadow_catcher",
@@ -42,13 +48,16 @@ func (r *Renderer) shadowCatcherPipelineFor(key perMatRendererPipeKey) *render3d
 	return p
 }
 
-func (r *Renderer) activeShadowCatcherShadows(noReceive bool) render3d.ShadowCatcherShadows {
+func (r *Renderer) activeShadowCatcherShadows(noReceive bool, layer uint32) render3d.ShadowCatcherShadows {
 	if noReceive {
 		return render3d.ShadowCatcherShadows{}
 	}
+	if layer == 0 {
+		layer = 1
+	}
 	var s render3d.ShadowCatcherShadows
-	if r.dirShadowActive {
-		if r.csm != nil && r.csm.Valid() {
+	if r.dirShadowActive && (r.dirLightLayerMask == 0 || layer&r.dirLightLayerMask != 0) {
+		if r.csm != nil && r.csm.Valid() && r.csmStrength > 0 {
 			s.CSM = r.csm
 			s.CSMStrength = r.csmStrength
 		} else if r.dirShadow != nil && r.dirShadow.Valid() {
@@ -67,7 +76,7 @@ func (r *Renderer) activeShadowCatcherShadows(noReceive bool) render3d.ShadowCat
 			s.SpotAtlasUniforms = r.spotShadowBuf
 		}
 	}
-	if r.ptShadowActive && r.pointShadow != nil && r.pointShadow.Valid() {
+	if r.ptShadowActive && r.pointShadow != nil && r.pointShadow.Valid() && (r.ptLightLayerMask == 0 || layer&r.ptLightLayerMask != 0) {
 		s.Point = r.pointShadow
 		if r.ptShadowBuf != nil && r.ptShadowBuf.Valid() {
 			s.PointUniforms = r.ptShadowBuf
@@ -76,7 +85,7 @@ func (r *Renderer) activeShadowCatcherShadows(noReceive bool) render3d.ShadowCat
 	return s
 }
 
-func (r *Renderer) drawShadowCatcherPart(pass *gpu.RenderPass, st *drawState, pr *partRecord, rd render3d.ResolvedDraw, rKey perMatRendererPipeKey, aKey perMatPipeKey) {
+func (r *Renderer) drawShadowCatcherPart(pass *gpu.RenderPass, st *drawState, pr *partRecord, rd render3d.ResolvedDraw, rKey perMatRendererPipeKey) {
 	if rd.InvertDither || pr == nil || pr.part == nil {
 		return
 	}
@@ -113,7 +122,7 @@ func (r *Renderer) drawShadowCatcherPart(pass *gpu.RenderPass, st *drawState, pr
 		AlphaBlend:    &ab,
 	}
 	noReceive := pr.part.NoReceiveShadow || m.NoReceiveShadow || (pr.drawable != nil && pr.drawable.NoReceiveShadow)
-	shadows := r.activeShadowCatcherShadows(noReceive)
+	shadows := r.activeShadowCatcherShadows(noReceive, rd.Layer)
 	isColored := rd.PipelineID&coloredPipelineBit != 0
 	var err error
 	if isColored && mesh.colored != nil {
