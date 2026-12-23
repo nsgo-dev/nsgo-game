@@ -965,7 +965,7 @@ func (p *ShaderParams) isZero() bool {
 	return len(p.Scalars) == 0 && len(p.Vec2) == 0 && len(p.Vec3) == 0 && len(p.Vec4) == 0 && len(p.Colors) == 0 && len(p.Textures) == 0 && len(p.TexturePrecision) == 0
 }
 
-// validate checks that every parameter has a name used by one map only, numbers are finite, colors parse, texture paths stay inside the project with a known color space and every texture precision names a texture parameter and a known precision. Names are checked in sorted order so the error is the same on every run.
+// validate checks that every parameter has a name used by one map only, numbers are finite, colors parse, texture paths stay inside the project with a known color space and every texture precision names a texture parameter that is not srgb and a known precision. Names are checked in sorted order so the error is the same on every run.
 func (p *ShaderParams) validate() error {
 	owner := map[string]string{}
 	check := func(kind string, names []string, value func(string) error) error {
@@ -1031,6 +1031,10 @@ func (p *ShaderParams) validate() error {
 		}
 		if v := p.TexturePrecision[n]; v != TexturePrecisionHalf && v != TexturePrecisionFloat {
 			return loaderr.Errorf(field, "set "+TexturePrecisionHalf+" or "+TexturePrecisionFloat, "resource: material shader texture precision %q is %q, want %s or %s", n, v, TexturePrecisionHalf, TexturePrecisionFloat)
+		}
+		// Only 8-bit textures decode sRGB on the GPU; render3d refuses an sRGB upload at a higher precision.
+		if p.Textures[n].ColorSpace == TextureColorSpaceSRGB {
+			return loaderr.Errorf(field, "remove texturePrecision or colorSpace: srgb, since only 8-bit textures decode sRGB", "resource: material shader texture %q sets both colorSpace srgb and texture precision %q", n, p.TexturePrecision[n])
 		}
 	}
 	return nil
