@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"slices"
@@ -230,6 +231,40 @@ func TestExportGLBVariantsFollowMaterialFiles(t *testing.T) {
 	}
 	if got := variantMaterialNames(t, loaded, "Crate", "Midnight", "Street"); !slices.Equal(got, []string{"Wood", "Midnight", "StreetPaint"}) {
 		t.Fatalf("overlaid crate materials = %v", got)
+	}
+}
+
+// TestPartVariantSourceMaterialName requires (*PartVariant).SourceMaterialName to return a variant's glTF material name, under an overlaid material file too, and "" for an unnamed one that MaterialExportName still names material_<MaterialID> (#4112).
+func TestPartVariantSourceMaterialName(t *testing.T) {
+	unnamed := variantsGLBWith(t, func(doc map[string]any) {
+		delete(doc["materials"].([]any)[3].(map[string]any), "name")
+	})
+	for _, tc := range []struct {
+		name, extra string
+	}{
+		{name: "plain"},
+		{name: "overlay", extra: "        material: materials/toon.material.yaml\n        materialOverlay: true\n"},
+	} {
+		built := buildVariantsScene(t, unnamed, tc.extra)
+		var crate *scenemodel.Part
+		for _, d := range built.Drawables {
+			if d.Node.Name == "Crate" {
+				crate = &d.Parts[0]
+			}
+		}
+		if crate == nil || len(crate.Variants) != 2 {
+			t.Fatalf("%s: crate part = %+v, want one with 2 variants", tc.name, crate)
+		}
+		midnight, street := &crate.Variants[0], &crate.Variants[1]
+		if got := midnight.SourceMaterialName(); got != "Midnight" {
+			t.Errorf("%s: Midnight variant SourceMaterialName = %q, want Midnight", tc.name, got)
+		}
+		if got := street.SourceMaterialName(); got != "" {
+			t.Errorf("%s: unnamed variant SourceMaterialName = %q, want empty", tc.name, got)
+		}
+		if got, want := street.MaterialExportName(), fmt.Sprintf("material_%d", street.MaterialID); got != want {
+			t.Errorf("%s: unnamed variant MaterialExportName = %q, want %q", tc.name, got, want)
+		}
 	}
 }
 

@@ -3558,9 +3558,14 @@ func materialExportName(m *Material, key materialKey, gltfName string, id uint32
 	return fmt.Sprintf("material_%d", id)
 }
 
-// SourceMaterialName returns the name of the glTF material p was loaded from, as the glTF file writes it, or "" when that material is unnamed, when p draws the glTF default material, a material file that replaces the model's materials, or a material built in code. Unlike MaterialExportName it never falls back to the material file path or to a generated "material_<MaterialID>", so exporters to other formats can apply their own fallback and tell a real name such as "material_7" from a generated one. A glTF material with a materialOverlay file laid over it keeps its glTF name, and a part's levels of detail share the base part's name.
+// SourceMaterialName returns the name of the glTF material p was loaded from, as the glTF file writes it, or "" when that material is unnamed, when p draws the glTF default material, a material file that replaces the model's materials, or a material built in code. Unlike MaterialExportName it never falls back to the material file path or to a generated "material_<MaterialID>", so exporters to other formats can apply their own fallback and tell a real name such as "material_7" from a generated one. A glTF material with a materialOverlay file laid over it keeps its glTF name. It names p's Material, which level 0 and every coarser level without its own PartLOD.Material draw with.
 func (p *Part) SourceMaterialName() string {
 	return p.materialName
+}
+
+// SourceMaterialName returns the name of the glTF material v draws, as the glTF file writes it, or "" when that material is unnamed, chosen as [Part.SourceMaterialName] chooses a part's.
+func (v *PartVariant) SourceMaterialName() string {
+	return v.materialName
 }
 
 // MaterialFile returns the path of the material file p's material was loaded from (an object's or primitive shape's material, including a per-object local copy), or "" for glTF materials, including those a materialOverlay file is laid over, for the primitives' default material, and for materials built in code.

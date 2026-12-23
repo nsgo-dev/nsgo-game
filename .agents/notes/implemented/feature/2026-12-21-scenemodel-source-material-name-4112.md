@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-`pkg/scenemodel/export_glb.go` adds two read-only accessors beside `MaterialExportName`: `(*Part).SourceMaterialName` returns the unexported `materialName` that `Build` copies from the glTF material, and `(*Part).MaterialFile` returns `materialKey.file`. A glTF material with a `materialOverlay` file laid over it keeps its glTF name and reports no material file, because the overlay only changes shading and `MaterialExportName` already names it after the glTF material. `MaterialExportName` and the `ExportGLB` output are unchanged.
+`pkg/scenemodel/export_glb.go` adds two read-only accessors beside `MaterialExportName`: `(*Part).SourceMaterialName` returns the unexported `materialName` that `Build` copies from the glTF material, and `(*Part).MaterialFile` returns `materialKey.file`. A glTF material with a `materialOverlay` file laid over it keeps its glTF name and reports no material file, because the overlay only changes shading and `MaterialExportName` already names it after the glTF material. `(*PartVariant).SourceMaterialName` does the same for a `KHR_materials_variants` variant, which already has its own `MaterialExportName`; a variant always draws a glTF material, so it needs no `MaterialFile`. A coarser level with its own `PartLOD.Material` keeps that material's name internally and is not covered: `SourceMaterialName` names the part's `Material`, which level 0 and the levels without their own material draw. `MaterialExportName` and the `ExportGLB` output are unchanged.
 
 ## Alternatives considered
 
@@ -20,4 +20,4 @@ Status: implemented
 
 - **Benefits**: exporters can name materials from the source without guessing, and keep `MaterialExportName` when they want the GLB name.
 - **Costs**: two more public methods whose meaning is tied to how `Build` assigns `materialName` and `materialKey.file`.
-- **Testing**: `TestPartSourceMaterialName` builds named, look-alike `material_0`, unnamed and default glTF materials, replaced, local and overlaid material files, primitive shapes with and without a file, and a model with generated LODs, and checks both accessors on every part.
+- **Testing**: `TestPartSourceMaterialName` builds named, look-alike `material_0`, unnamed and default glTF materials, replaced, local and overlaid material files, primitive shapes with and without a file, and a model with generated LODs, and checks both accessors on every part; `TestPartVariantSourceMaterialName` checks a named and an unnamed variant material, plain and under an overlaid material file.
