@@ -528,12 +528,12 @@ func TestLightmapEncodingsCPUAndGPU(t *testing.T) {
 	for _, s := range samples {
 		encM := render3d.EncodeRGBM(s, 8.0)
 		decM := render3d.DecodeRGBM(encM, 8.0)
-		if math.Abs(float64(decM.X-s.X)) > 0.06 || math.Abs(float64(decM.Y-s.Y)) > 0.06 || math.Abs(float64(decM.Z-s.Z)) > 0.06 {
+		if !(math.Abs(float64(decM.X-s.X)) <= 0.06) || !(math.Abs(float64(decM.Y-s.Y)) <= 0.06) || !(math.Abs(float64(decM.Z-s.Z)) <= 0.06) {
 			t.Errorf("RGBM round-trip(%v) = %v", s, decM)
 		}
 		encD := render3d.EncodeRGBD(s)
 		decD := render3d.DecodeRGBD(encD)
-		if math.Abs(float64(decD.X-s.X)) > 0.06 || math.Abs(float64(decD.Y-s.Y)) > 0.06 || math.Abs(float64(decD.Z-s.Z)) > 0.06 {
+		if !(math.Abs(float64(decD.X-s.X)) <= 0.06) || !(math.Abs(float64(decD.Y-s.Y)) <= 0.06) || !(math.Abs(float64(decD.Z-s.Z)) <= 0.06) {
 			t.Errorf("RGBD round-trip(%v) = %v", s, decD)
 		}
 	}
@@ -1058,7 +1058,7 @@ func TestLightmapOutputMatchesLitPBRSRGBEncode(t *testing.T) {
 	want := render3d.LinearToSRGB(math3d.Vec3{X: 0.2, Y: 0.05, Z: 0.8})
 	for i, got := range []uint8{px.R, px.G, px.B} {
 		w := [3]float32{want.X, want.Y, want.Z}[i]
-		if d := math.Abs(float64(got) - float64(w*255)); d > 2 {
+		if d := math.Abs(float64(got) - float64(w*255)); !(d <= 2) {
 			t.Errorf("channel %d = %d, want LinearToSRGB %.1f", i, got, w*255)
 		}
 	}

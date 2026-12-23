@@ -44,7 +44,7 @@ func TestTrailRibbonFacesCameraAtEveryAngle(t *testing.T) {
 						t.Fatalf("point %d edge %+v is not a 0.5-wide span centred on %+v", i, side, p.Pos)
 					}
 					toCam := cam.ToCamera(p.Pos)
-					if d := side.Norm().Dot(toCam); math.Abs(float64(d)) > 1e-3 {
+					if d := side.Norm().Dot(toCam); !(math.Abs(float64(d)) <= 1e-3) {
 						t.Fatalf("point %d edge tilts toward the camera (dot %v) at yaw %v pitch %v", i, d, yawDeg, pitchDeg)
 					}
 					if !math3d.ApproxEqual(l.Normal.Len(), 1, tol) || l.Normal.Dot(toCam) < -tol {

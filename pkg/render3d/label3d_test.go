@@ -217,7 +217,7 @@ func TestLabel3DWorldTextAndErrors(t *testing.T) {
 		if err := batch.UploadQuads(quads, uploadOpts); err != nil {
 			t.Fatal(err)
 		}
-	}); allocs > 1 {
+	}); !(allocs <= 1) {
 		t.Fatalf("steady-state GPUSDFTextBatch.UploadQuads allocs = %v, want <= 1 (WriteBuffer copy)", allocs)
 	}
 }

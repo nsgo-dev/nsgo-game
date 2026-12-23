@@ -881,7 +881,7 @@ func TestOpenVDBSmokeDensityAndSDFLevelSetStats(t *testing.T) {
 	// Verify UniformScaleTranslateMap transform: index (10, 20, 30) -> world (2, 4, 6).
 	m := dg.Transform()
 	p := m.TransformPoint(math3d.Vec3{X: 10, Y: 20, Z: 30})
-	if math.Abs(float64(p.X-2)) > 1e-5 || math.Abs(float64(p.Y-4)) > 1e-5 || math.Abs(float64(p.Z-6)) > 1e-5 {
+	if !(math.Abs(float64(p.X-2)) <= 1e-5) || !(math.Abs(float64(p.Y-4)) <= 1e-5) || !(math.Abs(float64(p.Z-6)) <= 1e-5) {
 		t.Fatalf("transform(10,20,30) = %v, want (2,4,6)", p)
 	}
 

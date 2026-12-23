@@ -332,7 +332,7 @@ func TestCSMSplitsPracticalScheme(t *testing.T) {
 	}
 	for i := range 5 {
 		want := near + (far-near)*float32(i)/4.0
-		if math.Abs(float64(uni[i]-want)) > 1e-4 {
+		if !(math.Abs(float64(uni[i]-want)) <= 1e-4) {
 			t.Errorf("uniform[%d] = %v, want %v", i, uni[i], want)
 		}
 	}
@@ -344,7 +344,7 @@ func TestCSMSplitsPracticalScheme(t *testing.T) {
 	}
 	for i := range 5 {
 		want := float32(float64(near) * math.Pow(float64(far)/float64(near), float64(i)/4.0))
-		if math.Abs(float64(logS[i]-want)) > 1e-4 {
+		if !(math.Abs(float64(logS[i]-want)) <= 1e-4) {
 			t.Errorf("log[%d] = %v, want %v", i, logS[i], want)
 		}
 	}
@@ -358,7 +358,7 @@ func TestCSMSplitsPracticalScheme(t *testing.T) {
 		t.Errorf("endpoints = [%v, %v], want [%v, %v]", prac[0], prac[4], near, far)
 	}
 	for i := 1; i < 4; i++ {
-		if prac[i] <= prac[i-1] || prac[i] >= prac[i+1] {
+		if prac[i] <= prac[i-1] || !(prac[i] < prac[i+1]) {
 			t.Errorf("practical splits not strictly monotonic at %d: %v", i, prac)
 		}
 		if !(prac[i] > logS[i] && prac[i] < uni[i]) {
@@ -438,10 +438,10 @@ func TestCSMTexelSnappingStability(t *testing.T) {
 		p1 := movedFrame.Cascades[c].LightViewProj.TransformPoint(staticPt)
 		duTex := (p1.X - p0.X) * 0.5 * float32(cfgSnap.Resolution)
 		dvTex := (p1.Y - p0.Y) * 0.5 * float32(cfgSnap.Resolution)
-		if fracX := math.Abs(float64(duTex) - math.Round(float64(duTex))); fracX > 1e-3 {
+		if fracX := math.Abs(float64(duTex) - math.Round(float64(duTex))); !(fracX <= 1e-3) {
 			t.Errorf("cascade %d sub-texel move shifted U by fractional texel %v (frac=%v)", c, duTex, fracX)
 		}
-		if fracY := math.Abs(float64(dvTex) - math.Round(float64(dvTex))); fracY > 1e-3 {
+		if fracY := math.Abs(float64(dvTex) - math.Round(float64(dvTex))); !(fracY <= 1e-3) {
 			t.Errorf("cascade %d sub-texel move shifted V by fractional texel %v (frac=%v)", c, dvTex, fracY)
 		}
 	}
@@ -469,10 +469,10 @@ func TestCSMTexelSnappingStability(t *testing.T) {
 			p1 := fSnap.Cascades[c].LightViewProj.TransformPoint(staticPt)
 			duTex := (p1.X - p0.X) * 0.5 * float32(cfgSnap.Resolution)
 			dvTex := (p1.Y - p0.Y) * 0.5 * float32(cfgSnap.Resolution)
-			if fracX := math.Abs(float64(duTex) - math.Round(float64(duTex))); fracX > 2e-3 {
+			if fracX := math.Abs(float64(duTex) - math.Round(float64(duTex))); !(fracX <= 2e-3) {
 				t.Errorf("cascade %d offset %v: snapped U shifted by fractional texel %v (frac=%v)", c, off, duTex, fracX)
 			}
-			if fracY := math.Abs(float64(dvTex) - math.Round(float64(dvTex))); fracY > 2e-3 {
+			if fracY := math.Abs(float64(dvTex) - math.Round(float64(dvTex))); !(fracY <= 2e-3) {
 				t.Errorf("cascade %d offset %v: snapped V shifted by fractional texel %v (frac=%v)", c, off, dvTex, fracY)
 			}
 
@@ -536,7 +536,7 @@ func TestCSMCascadeSelectionBlendAndCasterPadding(t *testing.T) {
 	c0Span := frame.Cascades[0].Far - frame.Cascades[0].Near
 	halfwayBlendDepth := frame.Cascades[0].Far - 0.1*c0Span
 	idx, next, blend := frame.SelectCascade(halfwayBlendDepth)
-	if idx != 0 || next != 1 || math.Abs(float64(blend-0.5)) > 1e-3 {
+	if idx != 0 || next != 1 || !(math.Abs(float64(blend-0.5)) <= 1e-3) {
 		t.Errorf("cascade 0 blend midpoint = (%d,%d,%v), want (0,1,0.5)", idx, next, blend)
 	}
 
@@ -544,14 +544,14 @@ func TestCSMCascadeSelectionBlendAndCasterPadding(t *testing.T) {
 	c3Span := frame.Cascades[3].Far - frame.Cascades[3].Near
 	fadeDepth := frame.Cascades[3].Far - 0.1*c3Span
 	idx, next, blend = frame.SelectCascade(fadeDepth)
-	if idx != 3 || next != -1 || math.Abs(float64(blend-0.5)) > 1e-3 {
+	if idx != 3 || next != -1 || !(math.Abs(float64(blend-0.5)) <= 1e-3) {
 		t.Errorf("cascade 3 far fade = (%d,%d,%v), want (3,-1,0.5)", idx, next, blend)
 	}
 
 	// Verify CasterPadding captures a tall caster 20 units above the frustum along -lightDir (+Y).
 	offFrustumCaster := math3d.Vec3{X: 0, Y: 20, Z: -2}
 	ndc := frame.Cascades[0].LightViewProj.TransformPoint(offFrustumCaster)
-	if ndc.Z < 0 || ndc.Z > 1 {
+	if ndc.Z < 0 || !(ndc.Z <= 1) {
 		t.Errorf("off-frustum caster at Y=20 projected outside light depth [0,1]: ndc.Z = %v", ndc.Z)
 	}
 
@@ -570,7 +570,7 @@ func TestCSMCascadeSelectionBlendAndCasterPadding(t *testing.T) {
 	atlas := render3d.CSMDepthAtlas{Width: atlasW, Height: atlasH, Depth: depth}
 	worldPt := math3d.Vec3{X: 0, Y: 2, Z: -halfwayBlendDepth}
 	visBlend := render3d.EvaluateCSMShadow(frame, atlas, worldPt, math3d.Vec3Up(), halfwayBlendDepth)
-	if math.Abs(float64(visBlend-0.5)) > 0.02 {
+	if !(math.Abs(float64(visBlend-0.5)) <= 0.02) {
 		t.Errorf("EvaluateCSMShadow at blend midpoint = %v, want ~0.5", visBlend)
 	}
 
@@ -964,7 +964,7 @@ func TestCSMLargeSceneReferenceRender(t *testing.T) {
 
 				// Compare the CPU reference shadow factor and shaded color with the GPU pixel.
 				want, cpuShadow := csmTestExpected(lastFrame, depthAtlas, scene.cam, scene.rig, scene.groundMat, exactWorld, viewDepth)
-				if pr.wantShadow && cpuShadow > 0.35 {
+				if pr.wantShadow && !(cpuShadow <= 0.35) {
 					t.Errorf("probe %q: CPU shadow factor = %.3f, want <= 0.35 (in shadow)", pr.name, cpuShadow)
 				}
 				if !pr.wantShadow && cpuShadow < 0.85 {
@@ -1266,7 +1266,7 @@ func TestCSMOrthographicCamera(t *testing.T) {
 				wp := inv.TransformPoint(math3d.Vec3{X: xy[0], Y: xy[1], Z: -d})
 				ndc := c.LightViewProj.TransformPoint(wp)
 				const eps = 1e-3
-				if ndc.X < -1-eps || ndc.X > 1+eps || ndc.Y < -1-eps || ndc.Y > 1+eps || ndc.Z < -eps || ndc.Z > 1+eps {
+				if ndc.X < -1-eps || !(ndc.X <= 1+eps) || ndc.Y < -1-eps || !(ndc.Y <= 1+eps) || ndc.Z < -eps || !(ndc.Z <= 1+eps) {
 					t.Errorf("cascade %d: frustum corner %v at depth %v projects to %v, outside the cascade", i, xy, d, ndc)
 				}
 			}

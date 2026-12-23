@@ -150,7 +150,7 @@ func TestGenerateMikkTSpaceTangentsMatchesReference(t *testing.T) {
 					continue // the reference writes only triangle corners
 				}
 				want := ref[i]
-				if math.Abs(float64(got.X-want.X)) > 1e-4 || math.Abs(float64(got.Y-want.Y)) > 1e-4 || math.Abs(float64(got.Z-want.Z)) > 1e-4 || got.W != want.W {
+				if !(math.Abs(float64(got.X-want.X)) <= 1e-4) || !(math.Abs(float64(got.Y-want.Y)) <= 1e-4) || !(math.Abs(float64(got.Z-want.Z)) <= 1e-4) || got.W != want.W {
 					t.Errorf("vertex %d tangent = %v, reference %v", i, got, want)
 				}
 			}
@@ -165,7 +165,7 @@ func TestGenerateMikkTSpaceTangentsFrame(t *testing.T) {
 	}
 	for i, tg := range m.Tangents {
 		tan := math3d.Vec3{X: tg.X, Y: tg.Y, Z: tg.Z}
-		if d := tan.Dot(m.Normals[i]); math.Abs(float64(d)) > 1e-5 || math.Abs(float64(tan.Len()-1)) > 1e-5 {
+		if d := tan.Dot(m.Normals[i]); !(math.Abs(float64(d)) <= 1e-5) || !(math.Abs(float64(tan.Len()-1)) <= 1e-5) {
 			t.Errorf("vertex %d tangent %v is not a unit vector orthogonal to normal %v", i, tg, m.Normals[i])
 		}
 		// U runs along +X on the left half (x < 0, and its side of the seam) and along -X on the mirrored right half.
@@ -204,7 +204,7 @@ func TestGenerateMikkTSpaceTangentsReproducesBakedNormals(t *testing.T) {
 		tan = tan.Sub(n.Scale(n.Dot(tan))).Norm()
 		bit := n.Cross(tan).Scale(tg.W)
 		got := tan.Scale(texel.X).Add(bit.Scale(texel.Y)).Add(n.Scale(texel.Z)).Norm()
-		if got.Sub(src).Len() > 1e-3 {
+		if !(got.Sub(src).Len() <= 1e-3) {
 			t.Fatalf("vertex %d decodes the baked normal %v as %v", i, src, got)
 		}
 	}
@@ -243,7 +243,7 @@ func TestGenerateMikkTSpaceTangentsFallbacks(t *testing.T) {
 	}
 	for i, tg := range m.Tangents {
 		tan := math3d.Vec3{X: tg.X, Y: tg.Y, Z: tg.Z}
-		if d := tan.Dot(m.Normals[i]); math.Abs(float64(d)) > 1e-5 || math.Abs(float64(tan.Len()-1)) > 1e-5 || tg.W != 1 {
+		if d := tan.Dot(m.Normals[i]); !(math.Abs(float64(d)) <= 1e-5) || !(math.Abs(float64(tan.Len()-1)) <= 1e-5) || tg.W != 1 {
 			t.Errorf("fallback tangent %d = %v, want a unit vector orthogonal to %v with W = 1", i, tg, m.Normals[i])
 		}
 	}

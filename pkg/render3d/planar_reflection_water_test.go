@@ -326,7 +326,7 @@ func TestPlanarReflectionObliqueClippingStdAndReversedZ(t *testing.T) {
 			if !active || reflPass == nil {
 				t.Fatal("BeginReflectionPass expected active=true for camera above mirror")
 			}
-			if rc, ok := prp.ReflectedCamera(); !ok || rc.Camera.Pos.Y >= 0 {
+			if rc, ok := prp.ReflectedCamera(); !ok || !(rc.Camera.Pos.Y < 0) {
 				t.Fatalf("ReflectedCamera unexpected: ok=%v pos=%v", ok, rc.Camera.Pos)
 			}
 			scene.draw(reflPass, prp.CameraBuffer(), scene.pipeRefl, box, redModel, [4]float32{1.0, 0.05, 0.05, 1.0})

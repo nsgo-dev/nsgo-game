@@ -350,7 +350,7 @@ func TestDebugDrawHelpersGeometryAndDegenerates(t *testing.T) {
 				t.Fatalf("normal %d length = %v, want 0.5", i, gotDir.Len())
 			}
 			uDir := gotDir.Norm()
-			if math.Abs(float64(uDir.Dot(we1))) > 1e-4 || math.Abs(float64(uDir.Dot(we2))) > 1e-4 {
+			if !(math.Abs(float64(uDir.Dot(we1))) <= 1e-4) || !(math.Abs(float64(uDir.Dot(we2))) <= 1e-4) {
 				t.Fatalf("normal %d not perpendicular to non-uniformly scaled triangle (dots: %v, %v)", i, uDir.Dot(we1), uDir.Dot(we2))
 			}
 		}
@@ -1049,7 +1049,7 @@ func TestViewHelperProjectionHitTestTargetOrientationsAndSnap(t *testing.T) {
 		if !fwd.ApproxEqual(tc.wantForward, 1e-5) || !up.ApproxEqual(tc.wantUp, 1e-5) {
 			t.Fatalf("TargetForwardUp(%s) = (%v, %v), want (%v, %v)", tc.axis, fwd, up, tc.wantForward, tc.wantUp)
 		}
-		if !math3d.ApproxEqual(fwd.Len(), 1, 1e-5) || !math3d.ApproxEqual(up.Len(), 1, 1e-5) || math.Abs(float64(fwd.Dot(up))) > 1e-5 {
+		if !math3d.ApproxEqual(fwd.Len(), 1, 1e-5) || !math3d.ApproxEqual(up.Len(), 1, 1e-5) || !(math.Abs(float64(fwd.Dot(up))) <= 1e-5) {
 			t.Fatalf("TargetForwardUp(%s) not orthonormal: fwd=%v up=%v", tc.axis, fwd, up)
 		}
 		q := render3d.TargetRotation(tc.axis)
@@ -1196,7 +1196,7 @@ func TestDebugDrawHelpersAdversarialRegressions(t *testing.T) {
 		we2 := negScale.TransformPoint(p2).Sub(wp0).Norm()
 		for i, ln := range dd.Lines() {
 			uDir := ln.B.Sub(ln.A).Norm()
-			if math.Abs(float64(uDir.Dot(we1))) > 1e-4 || math.Abs(float64(uDir.Dot(we2))) > 1e-4 {
+			if !(math.Abs(float64(uDir.Dot(we1))) <= 1e-4) || !(math.Abs(float64(uDir.Dot(we2))) <= 1e-4) {
 				t.Fatalf("negative-det normal %d not perpendicular (dots: %v, %v)", i, uDir.Dot(we1), uDir.Dot(we2))
 			}
 		}
@@ -1600,7 +1600,7 @@ func TestViewHelperEdgeCasesAndAntipodalSlerp(t *testing.T) {
 	// Start slightly rotated from target, then negate quaternion so dot < 0.
 	nearTarget := target.Mul(math3d.QuatFromAxisAngle(math3d.Vec3UnitY(), 0.2))
 	antipodalStart := math3d.Quat{X: -nearTarget.X, Y: -nearTarget.Y, Z: -nearTarget.Z, W: -nearTarget.W}
-	if antipodalStart.Dot(target) >= 0 {
+	if !(antipodalStart.Dot(target) < 0) {
 		t.Fatal("expected negative dot product for antipodal test")
 	}
 	vh.StartSnap(antipodalStart, render3d.ViewAxisPosX, 1.0)

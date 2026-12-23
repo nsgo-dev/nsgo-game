@@ -48,12 +48,12 @@ func TestVisibilityRangeLinkedToHandsOff(t *testing.T) {
 			if pv || cv {
 				t.Fatalf("d=%v: parent %v child %v, want neither inside the child's own begin", d, pv, cv)
 			}
-		case d > 3 && d <= 20 || d >= 24:
+		case !(d <= 3) && d <= 20 || !(d < 24):
 			if pv == cv || (pv && pf != 1) || (cv && cf != 1) {
 				t.Fatalf("d=%v: parent (%v, %v) child (%v, %v), want exactly one fully drawn", d, pv, pf, cv, cf)
 			}
-		case d > 20 && d < 24:
-			if !pv || !cv || !pinv || math.Abs(float64(pf+cf-1)) > 1e-6 {
+		case !(d <= 20) && d < 24:
+			if !pv || !cv || !pinv || !(math.Abs(float64(pf+cf-1)) <= 1e-6) {
 				t.Fatalf("d=%v: parent (%v, %v, inverted %v) child (%v, %v), want both with fades summing to 1 and the parent inverted", d, pv, pf, pinv, cv, cf)
 			}
 			for y := range 4 {
@@ -167,7 +167,7 @@ func TestQueueHLODFadeInWithLODCrossFade(t *testing.T) {
 
 	// Distance 22 is the middle of the parent's begin band.
 	plan := q.Build(viewProj, math3d.Vec3{Z: 22}, []render3d.DrawItem{item})
-	if len(plan.Opaque) != 1 || !plan.Opaque[0].InvertDither || plan.Opaque[0].LODSecondary || math.Abs(float64(plan.Opaque[0].Fade-0.5)) > 1e-6 {
+	if len(plan.Opaque) != 1 || !plan.Opaque[0].InvertDither || plan.Opaque[0].LODSecondary || !(math.Abs(float64(plan.Opaque[0].Fade-0.5)) <= 1e-6) {
 		t.Fatalf("fading-in parent draws %+v, want one inverted primary draw at fade 0.5", plan.Opaque)
 	}
 

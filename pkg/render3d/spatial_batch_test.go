@@ -74,7 +74,7 @@ func TestSplitMeshSpatialXZ(t *testing.T) {
 	totalTris := 0
 	for _, c := range chunks {
 		totalTris += len(c.Mesh.Indices) / 3
-		if c.LocalMax.X-c.LocalMin.X > 70 {
+		if !(c.LocalMax.X-c.LocalMin.X <= 70) {
 			t.Fatalf("chunk X span too large: %v", c.LocalMax.X-c.LocalMin.X)
 		}
 		if len(c.Mesh.Normals) != len(c.Mesh.Positions) ||

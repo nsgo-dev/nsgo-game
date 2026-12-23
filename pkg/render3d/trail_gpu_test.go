@@ -72,7 +72,7 @@ func TestTrailRendererZeroAllocsAndErrors(t *testing.T) {
 		if err := tr.UploadTrail(trail, basis); err != nil {
 			t.Fatal(err)
 		}
-	}); allocs > 1 {
+	}); !(allocs <= 1) {
 		t.Fatalf("steady-state TrailRenderer.UploadTrail allocs = %.2f, want <= 1 (WriteBuffer copy)", allocs)
 	}
 

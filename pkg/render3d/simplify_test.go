@@ -167,7 +167,7 @@ func TestSimplifyMeshUVSphereRatios(t *testing.T) {
 		gotTris := triCount(out)
 		wantTris := float64(srcTris) * float64(ratio)
 		relErr := math.Abs(float64(gotTris)-wantTris) / wantTris
-		if relErr > 0.02 {
+		if !(relErr <= 0.02) {
 			t.Errorf("ratio=%v: got %d tris, want %.0f (±2%%), relErr=%.4f", ratio, gotTris, wantTris, relErr)
 		}
 		// Every triangle must have positive area and outward winding (normal aligned with sphere centroid).
@@ -203,7 +203,7 @@ func TestSimplifyMeshPreservesUVSeams(t *testing.T) {
 	}
 	gotTris := triCount(out)
 	wantTris := float64(srcTris) * 0.1
-	if math.Abs(float64(gotTris)-wantTris)/wantTris > 0.05 {
+	if !(math.Abs(float64(gotTris)-wantTris)/wantTris <= 0.05) {
 		t.Fatalf("got %d tris, want ~%.0f", gotTris, wantTris)
 	}
 
@@ -275,7 +275,7 @@ func TestSimplifyMeshPreservesOpenBorders(t *testing.T) {
 	minZ, maxZ := float32(math.Inf(1)), float32(math.Inf(-1))
 	for vi := range borderVerts {
 		p := out.Positions[vi]
-		if math.Abs(float64(p.Y)) > eps {
+		if !(math.Abs(float64(p.Y)) <= eps) {
 			t.Fatalf("border vertex %v moved off plane Y=0", p)
 		}
 		onX := math.Abs(math.Abs(float64(p.X))-0.5) <= eps
@@ -283,18 +283,10 @@ func TestSimplifyMeshPreservesOpenBorders(t *testing.T) {
 		if !onX && !onZ {
 			t.Fatalf("border vertex %v is not on outer rectangle boundary", p)
 		}
-		if p.X < minX {
-			minX = p.X
-		}
-		if p.X > maxX {
-			maxX = p.X
-		}
-		if p.Z < minZ {
-			minZ = p.Z
-		}
-		if p.Z > maxZ {
-			maxZ = p.Z
-		}
+		minX = min(minX, p.X)
+		maxX = max(maxX, p.X)
+		minZ = min(minZ, p.Z)
+		maxZ = max(maxZ, p.Z)
 		if math.Abs(float64(p.X+0.5)) <= eps && math.Abs(float64(p.Z+0.5)) <= eps {
 			corners[0] = true
 		}
@@ -313,7 +305,7 @@ func TestSimplifyMeshPreservesOpenBorders(t *testing.T) {
 			t.Errorf("outer rectangle corner %d missing from simplified plane border", i)
 		}
 	}
-	if math.Abs(float64(minX+0.5)) > eps || math.Abs(float64(maxX-0.5)) > eps || math.Abs(float64(minZ+0.5)) > eps || math.Abs(float64(maxZ-0.5)) > eps {
+	if !(math.Abs(float64(minX+0.5)) <= eps) || !(math.Abs(float64(maxX-0.5)) <= eps) || !(math.Abs(float64(minZ+0.5)) <= eps) || !(math.Abs(float64(maxZ-0.5)) <= eps) {
 		t.Errorf("border bounds = [%v..%v, %v..%v], want [-0.5..0.5, -0.5..0.5]", minX, maxX, minZ, maxZ)
 	}
 }
@@ -341,12 +333,10 @@ func TestSimplifyMeshMaxErrorBound(t *testing.T) {
 			b := src.Positions[src.Indices[i+1]]
 			c := src.Positions[src.Indices[i+2]]
 			dSq := testPointTriDistSq(p, a, b, c)
-			if dSq < minDistSq {
-				minDistSq = dSq
-			}
+			minDistSq = min(minDistSq, dSq)
 		}
 		dist := math.Sqrt(minDistSq)
-		if dist > float64(maxErr)+1e-5 {
+		if !(dist <= float64(maxErr)+1e-5) {
 			t.Fatalf("output vertex %d (%v) lies %.6f from source surface, exceeding MaxError=%v", vi, p, dist, maxErr)
 		}
 	}
@@ -471,7 +461,7 @@ func TestSimplifyMeshAttributesAndTangents(t *testing.T) {
 			t.Fatalf("tangent %d handedness W=%v, want ±1", i, tan.W)
 		}
 		lenSq := tan.X*tan.X + tan.Y*tan.Y + tan.Z*tan.Z
-		if math.Abs(float64(lenSq)-1) > 1e-3 {
+		if !(math.Abs(float64(lenSq)-1) <= 1e-3) {
 			t.Fatalf("tangent %d not unit length: lenSq=%v", i, lenSq)
 		}
 	}
@@ -527,12 +517,12 @@ func TestSimplifyMeshAttributesAndTangents(t *testing.T) {
 			t.Fatalf("skinned tangent %d handedness W=%v, want ±1", i, tan.W)
 		}
 		lenSq := tan.X*tan.X + tan.Y*tan.Y + tan.Z*tan.Z
-		if math.Abs(float64(lenSq)-1) > 1e-3 {
+		if !(math.Abs(float64(lenSq)-1) <= 1e-3) {
 			t.Fatalf("skinned tangent %d not unit length: lenSq=%v", i, lenSq)
 		}
 		nrm := outSkin.Normals[i]
 		dot := tan.X*nrm.X + tan.Y*nrm.Y + tan.Z*nrm.Z
-		if math.Abs(float64(dot)) > 1e-3 {
+		if !(math.Abs(float64(dot)) <= 1e-3) {
 			t.Fatalf("skinned tangent %d not orthogonal to normal: dot=%v", i, dot)
 		}
 	}
@@ -634,7 +624,7 @@ func TestSimplifySkinnedMeshAttributesParityAndDeterminism(t *testing.T) {
 		t.Fatal("SimplifySkinnedMesh output is not deterministic across repeated runs")
 	}
 	for i, uv2 := range runA.UV2s {
-		if uv2.X < -1e-4 || uv2.X > 0.5+1e-4 || uv2.Y < 0.25-1e-4 || uv2.Y > 0.75+1e-4 {
+		if uv2.X < -1e-4 || !(uv2.X <= 0.5+1e-4) || uv2.Y < 0.25-1e-4 || !(uv2.Y <= 0.75+1e-4) {
 			t.Fatalf("UV2[%d] = %v out of interpolated source range", i, uv2)
 		}
 	}
@@ -660,7 +650,7 @@ func TestSimplifySkinnedMeshAttributesParityAndDeterminism(t *testing.T) {
 			t.Fatalf("no-normals tangent %d handedness W=%v, want ±1", i, tan.W)
 		}
 		lenSq := tan.X*tan.X + tan.Y*tan.Y + tan.Z*tan.Z
-		if math.Abs(float64(lenSq)-1) > 1e-3 {
+		if !(math.Abs(float64(lenSq)-1) <= 1e-3) {
 			t.Fatalf("no-normals tangent %d not unit length: lenSq=%v", i, lenSq)
 		}
 	}
@@ -694,7 +684,7 @@ func TestSimplifySkinnedMeshAttributesParityAndDeterminism(t *testing.T) {
 			t.Fatalf("no-UV tangent %d handedness W=%v, want ±1", i, tan.W)
 		}
 		lenSq := tan.X*tan.X + tan.Y*tan.Y + tan.Z*tan.Z
-		if math.Abs(float64(lenSq)-1) > 1e-3 {
+		if !(math.Abs(float64(lenSq)-1) <= 1e-3) {
 			t.Fatalf("no-UV tangent %d not unit length: lenSq=%v", i, lenSq)
 		}
 	}
@@ -1094,11 +1084,11 @@ func TestSimplifyMeshCarriesCustomAttributes(t *testing.T) {
 		mask, wind := customMask(p)
 		got := out.Custom["_MASK"].Data[i*4 : i*4+4]
 		for c := range 4 {
-			if math.Abs(float64(got[c]-mask[c])) > 1e-5 {
+			if !(math.Abs(float64(got[c]-mask[c])) <= 1e-5) {
 				t.Fatalf("vertex %d at %v: _MASK = %v, want %v (within 1e-5)", i, p, got, mask)
 			}
 		}
-		if w := out.Custom["_WIND"].Data[i]; math.Abs(float64(w-wind)) > 1e-5 {
+		if w := out.Custom["_WIND"].Data[i]; !(math.Abs(float64(w-wind)) <= 1e-5) {
 			t.Fatalf("vertex %d at %v: _WIND = %v, want %v (within 1e-5)", i, p, w, wind)
 		}
 		src, ok := inputAt[p]

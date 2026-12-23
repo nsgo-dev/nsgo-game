@@ -216,20 +216,20 @@ func TestOpticalCPUReferenceMath(t *testing.T) {
 		t.Fatalf("dist=0 attenuation = %v, want white", got)
 	}
 	at1 := render3d.BeerLambertAttenuation(emerald, 1.0, 1.0)
-	if math.Abs(float64(at1.X-0.2)) > 1e-5 || math.Abs(float64(at1.Y-0.9)) > 1e-5 || math.Abs(float64(at1.Z-0.4)) > 1e-5 {
+	if !(math.Abs(float64(at1.X-0.2)) <= 1e-5) || !(math.Abs(float64(at1.Y-0.9)) <= 1e-5) || !(math.Abs(float64(at1.Z-0.4)) <= 1e-5) {
 		t.Fatalf("thickness=dist attenuation = %v, want %v", at1, emerald)
 	}
 	at2 := render3d.BeerLambertAttenuation(emerald, 1.0, 2.0)
-	if math.Abs(float64(at2.X-0.04)) > 1e-5 || math.Abs(float64(at2.Y-0.81)) > 1e-5 || math.Abs(float64(at2.Z-0.16)) > 1e-5 {
+	if !(math.Abs(float64(at2.X-0.04)) <= 1e-5) || !(math.Abs(float64(at2.Y-0.81)) <= 1e-5) || !(math.Abs(float64(at2.Z-0.16)) <= 1e-5) {
 		t.Fatalf("thickness=2*dist attenuation = %v, want (0.04, 0.81, 0.16)", at2)
 	}
 
 	// 2. Dielectric specular F0/F90 & energy-conserving diffuse.
 	f0, f90 := render3d.DielectricSpecularF0F90(1.5, 0.5, math3d.Vec3{X: 1.0, Y: 0.5, Z: 0.0})
-	if math.Abs(float64(f90-0.5)) > 1e-6 {
+	if !(math.Abs(float64(f90-0.5)) <= 1e-6) {
 		t.Fatalf("f90 = %v, want 0.5", f90)
 	}
-	if math.Abs(float64(f0.X-0.02)) > 1e-5 || math.Abs(float64(f0.Y-0.01)) > 1e-5 || f0.Z != 0 {
+	if !(math.Abs(float64(f0.X-0.02)) <= 1e-5) || !(math.Abs(float64(f0.Y-0.01)) <= 1e-5) || f0.Z != 0 {
 		t.Fatalf("f0 = %v, want (0.02, 0.01, 0)", f0)
 	}
 	n := math3d.Vec3{Z: 1}
@@ -248,7 +248,7 @@ func TestOpticalCPUReferenceMath(t *testing.T) {
 		SpecularFactor: 1.0,
 		SpecularColor:  white,
 	})
-	if baseBRDF.Sub(optDefaultBRDF).Len() > 1e-4 {
+	if !(baseBRDF.Sub(optDefaultBRDF).Len() <= 1e-4) {
 		t.Fatalf("default optical BRDF %v != base EvaluatePBR %v", optDefaultBRDF, baseBRDF)
 	}
 	matteBRDF := render3d.EvaluateOpticalPBR(n, v, l, render3d.OpticalEvalInput{
@@ -260,7 +260,7 @@ func TestOpticalCPUReferenceMath(t *testing.T) {
 		SpecularColor:  white,
 	})
 	wantMatte := math3d.Vec3{X: 0.6 / math.Pi, Y: 0.4 / math.Pi, Z: 0.2 / math.Pi}
-	if matteBRDF.Sub(wantMatte).Len() > 1e-5 {
+	if !(matteBRDF.Sub(wantMatte).Len() <= 1e-5) {
 		t.Fatalf("matte (SpecularFactor=0) BRDF = %v, want pure Lambertian %v", matteBRDF, wantMatte)
 	}
 
@@ -286,7 +286,7 @@ func TestOpticalCPUReferenceMath(t *testing.T) {
 	}
 	rD, gD, bD := render3d.DispersionIORs(1.6, 4.0)
 	wantHalf := float32((1.6 - 1.0) * 0.025 * 4.0)
-	if math.Abs(float64(rD-(1.6-wantHalf))) > 1e-5 || math.Abs(float64(gD-1.6)) > 1e-5 || math.Abs(float64(bD-(1.6+wantHalf))) > 1e-5 {
+	if !(math.Abs(float64(rD-(1.6-wantHalf))) <= 1e-5) || !(math.Abs(float64(gD-1.6)) <= 1e-5) || !(math.Abs(float64(bD-(1.6+wantHalf))) <= 1e-5) {
 		t.Fatalf("DispersionIORs(1.6, 4.0) = (%v, %v, %v), want (%v, 1.6, %v)", rD, gD, bD, 1.6-wantHalf, 1.6+wantHalf)
 	}
 	rClamp, _, _ := render3d.DispersionIORs(1.05, 100.0)
@@ -298,7 +298,7 @@ func TestOpticalCPUReferenceMath(t *testing.T) {
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 2.2}, math3d.DegToRad(45), 1, 0.1, 20)
 	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
 	vp := cam.ViewProj()
-	if off := render3d.RefractionUVOffset(math3d.Vec3Zero(), math3d.Vec3{Z: 1}, math3d.Vec3{Z: 1}, 1.5, 0.5, vp); off.Len() > 1e-5 {
+	if off := render3d.RefractionUVOffset(math3d.Vec3Zero(), math3d.Vec3{Z: 1}, math3d.Vec3{Z: 1}, 1.5, 0.5, vp); !(off.Len() <= 1e-5) {
 		t.Fatalf("head-on refraction offset = %v, want ~0", off)
 	}
 	tiltedN := math3d.Vec3{X: 0.6, Y: 0, Z: 0.8}.Norm()
@@ -1097,14 +1097,14 @@ func TestOpticalNumericalEdgeCasesCPUAndGPU(t *testing.T) {
 	// 1. Beer-Lambert pure color filter (0, 1, 0) at small thickness must have zero red/blue leakage.
 	pureGreen := math3d.Vec3{X: 0, Y: 1, Z: 0}
 	gotSmall := render3d.BeerLambertAttenuation(pureGreen, 1.0, 0.01)
-	if gotSmall.X != 0 || gotSmall.Z != 0 || math.Abs(float64(gotSmall.Y-1.0)) > 1e-6 {
+	if gotSmall.X != 0 || gotSmall.Z != 0 || !(math.Abs(float64(gotSmall.Y-1.0)) <= 1e-6) {
 		t.Fatalf("BeerLambertAttenuation((0,1,0), 1, 0.01) = %v, want exact (0, 1, 0)", gotSmall)
 	}
 
 	// 2. Huge thickness / attenuationDistance must clamp exponent without pow(1.0, +Inf) NaN.
 	gotHuge := render3d.BeerLambertAttenuation(pureGreen, 1e-30, 1e30)
 	if math.IsNaN(float64(gotHuge.X)) || math.IsNaN(float64(gotHuge.Y)) || math.IsNaN(float64(gotHuge.Z)) ||
-		gotHuge.X != 0 || gotHuge.Z != 0 || math.Abs(float64(gotHuge.Y-1.0)) > 1e-5 {
+		gotHuge.X != 0 || gotHuge.Z != 0 || !(math.Abs(float64(gotHuge.Y-1.0)) <= 1e-5) {
 		t.Fatalf("BeerLambertAttenuation((0,1,0), 1e-30, 1e30) = %v, want finite (0, 1, 0)", gotHuge)
 	}
 

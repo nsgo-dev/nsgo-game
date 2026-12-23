@@ -174,7 +174,7 @@ func TestReceiveShadowSkipsShadowMapInGPU(t *testing.T) {
 	if int(litNoShadow)-int(centerNoShadow) > 10 {
 		t.Fatalf("expected unshadowed direct lighting when NoReceiveShadow=true: lit=%d center=%d", litNoShadow, centerNoShadow)
 	}
-	if math.Abs(float64(centerNoShadow)-float64(litWithShadow)) > 15 {
+	if !(math.Abs(float64(centerNoShadow)-float64(litWithShadow)) <= 15) {
 		t.Fatalf("expected NoReceiveShadow center (%d) to match lit floor (%d)", centerNoShadow, litWithShadow)
 	}
 }
@@ -195,7 +195,7 @@ func TestShadowCatcherValidationAndWGSL(t *testing.T) {
 	}
 
 	got := render3d.EvaluateShadowCatcher([3]float32{0.1, 0.2, 0.3}, 0.5, 0.2)
-	if math.Abs(float64(got[3]-0.4)) > 1e-5 {
+	if !(math.Abs(float64(got[3]-0.4)) <= 1e-5) {
 		t.Fatalf("EvaluateShadowCatcher alpha = %v, want 0.4", got[3])
 	}
 	gotLit := render3d.EvaluateShadowCatcher([3]float32{0, 0, 0}, 1.0, 1.0)

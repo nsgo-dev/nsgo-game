@@ -185,7 +185,7 @@ func TestHLODClusterGridAndHierarchical(t *testing.T) {
 		t.Fatalf("hierarchical clusters = %d / %d, want 2", len(hierA), len(hierB))
 	}
 	for i := range hierA {
-		if hierA[i].Radius > hierOpts.MaxClusterRadius+1e-4 {
+		if !(hierA[i].Radius <= hierOpts.MaxClusterRadius+1e-4) {
 			t.Errorf("cluster %s radius %v exceeds MaxClusterRadius %v", hierA[i].ID, hierA[i].Radius, hierOpts.MaxClusterRadius)
 		}
 		if !slices.Equal(hierA[i].ObjectIDs, hierB[i].ObjectIDs) {
@@ -292,7 +292,7 @@ func TestHLODBake24MultiMaterialPropsAndGLB(t *testing.T) {
 
 	// Verify all proxy UVs stay inside [0, 1]^2 and charts do not overlap.
 	for i, uv := range proxy.Mesh.UVs {
-		if uv.X < 0 || uv.X > 1 || uv.Y < 0 || uv.Y > 1 {
+		if uv.X < 0 || !(uv.X <= 1) || uv.Y < 0 || !(uv.Y <= 1) {
 			t.Fatalf("proxy UV[%d] = %v out of [0, 1]^2", i, uv)
 		}
 	}
@@ -434,7 +434,7 @@ func TestHLODBakeNormalMapEmissiveAndOcclusion(t *testing.T) {
 	if proxy.Emissive == nil {
 		t.Fatal("expected non-nil Emissive atlas for emissive cluster")
 	}
-	if math.Abs(float64(proxy.EmissiveStrength-2.5)) > 0.05 {
+	if !(math.Abs(float64(proxy.EmissiveStrength-2.5)) <= 0.05) {
 		t.Fatalf("EmissiveStrength = %v, want ~2.5", proxy.EmissiveStrength)
 	}
 	glbBytes, err := proxy.EncodeGLB()
@@ -452,7 +452,7 @@ func TestHLODBakeNormalMapEmissiveAndOcclusion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GLB EmissiveStrength: %v", err)
 	}
-	if math.Abs(float64(es-2.5)) > 0.05 {
+	if !(math.Abs(float64(es-2.5)) <= 0.05) {
 		t.Fatalf("GLB EmissiveStrength = %v, want ~2.5", es)
 	}
 
@@ -977,7 +977,7 @@ func TestHLODClusterOverflowEmptyIDCollisionBalancedSplitAndSubUnitEmissive(t *t
 		t.Fatalf("gltf.Load sub-unit emissive: %v", err)
 	}
 	ef := doc.Materials[0].EmissiveFactor
-	if math.Abs(float64(ef.X-0.5)) > 1e-4 || math.Abs(float64(ef.Y-0.5)) > 1e-4 || math.Abs(float64(ef.Z-0.5)) > 1e-4 {
+	if !(math.Abs(float64(ef.X-0.5)) <= 1e-4) || !(math.Abs(float64(ef.Y-0.5)) <= 1e-4) || !(math.Abs(float64(ef.Z-0.5)) <= 1e-4) {
 		t.Fatalf("GLB sub-unit EmissiveFactor = %v, want (0.5, 0.5, 0.5)", ef)
 	}
 

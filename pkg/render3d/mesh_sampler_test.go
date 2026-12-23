@@ -46,17 +46,17 @@ func TestRender3DMeshSurfaceSamplerAndColoredMesh(t *testing.T) {
 		}
 		if smp.TriangleIndex == 1 {
 			blueCount++
-			if math.Abs(float64(smp.Color.Z-1)) > 1e-5 || math.Abs(float64(smp.Color.X)) > 1e-5 {
+			if !(math.Abs(float64(smp.Color.Z-1)) <= 1e-5) || !(math.Abs(float64(smp.Color.X)) <= 1e-5) {
 				t.Fatalf("tri 1 color = %v, want blue (0,0,1,1)", smp.Color)
 			}
 		} else {
-			if math.Abs(float64(smp.Color.X-1)) > 1e-5 || math.Abs(float64(smp.Color.Z)) > 1e-5 {
+			if !(math.Abs(float64(smp.Color.X-1)) <= 1e-5) || !(math.Abs(float64(smp.Color.Z)) <= 1e-5) {
 				t.Fatalf("tri 0 color = %v, want red (1,0,0,1)", smp.Color)
 			}
 		}
 	}
 	frac := float64(blueCount) / n
-	if frac < 0.87 || frac > 0.93 {
+	if frac < 0.87 || !(frac <= 0.93) {
 		t.Fatalf("9x triangle fraction = %.3f, want ~0.90", frac)
 	}
 

@@ -477,7 +477,7 @@ func TestVideoTextureYUVConversionAccuracy(t *testing.T) {
 							t.Fatalf("ReadPixelsFloat32: err=%v %dx%d", err, w, h)
 						}
 						wantLin := srgbToLinearRef(128.0 / 255.0)
-						if math.Abs(float64(pix[0])-wantLin) > 0.02 || math.Abs(float64(pix[1])-wantLin) > 0.02 || math.Abs(float64(pix[2])-wantLin) > 0.02 {
+						if !(math.Abs(float64(pix[0])-wantLin) <= 0.02) || !(math.Abs(float64(pix[1])-wantLin) <= 0.02) || !(math.Abs(float64(pix[2])-wantLin) <= 0.02) {
 							t.Fatalf("sRGB VideoTexture sampled as linear = (%.4f, %.4f, %.4f), want ~%.4f", pix[0], pix[1], pix[2], wantLin)
 						}
 						_ = copyPass.Close()

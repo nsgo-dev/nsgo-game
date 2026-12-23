@@ -89,7 +89,7 @@ func TestMultiMeshVisibleBoundsAndCullFrustum(t *testing.T) {
 	// Bounds should include 0 ([-0.5..0.5]), 2 ([49.5..50.5]), and 3 ([-2..0, -0.25..0.25, -0.5..0.5]),
 	// excluding hidden 1, non-finite 4, and prefix-excluded 5.
 	b := mm.Bounds(local)
-	if math.Abs(float64(b.Min.X-(-2))) > 1e-4 || math.Abs(float64(b.Max.X-50.5)) > 1e-4 {
+	if !(math.Abs(float64(b.Min.X-(-2))) <= 1e-4) || !(math.Abs(float64(b.Max.X-50.5)) <= 1e-4) {
 		t.Fatalf("Bounds = %+v, want Min.X=-2 Max.X=50.5", b)
 	}
 

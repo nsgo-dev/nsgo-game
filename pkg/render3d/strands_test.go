@@ -42,7 +42,7 @@ func TestAppendStrandRibbonsCameraFacingAndTaper(t *testing.T) {
 	// Root left/right (indices 0, 1): width 0.2, u=0, normal=(0,0,1).
 	l0, n0, uv0 := decodeMeshVertex(verts, 0)
 	r0, _, uv1 := decodeMeshVertex(verts, 1)
-	if got := l0.Sub(r0).Len(); math.Abs(float64(got-0.2)) > 1e-5 {
+	if got := l0.Sub(r0).Len(); !(math.Abs(float64(got-0.2)) <= 1e-5) {
 		t.Fatalf("root width = %v, want 0.2", got)
 	}
 	if uv0.X != 0 || uv1.X != 0 {
@@ -55,17 +55,17 @@ func TestAppendStrandRibbonsCameraFacingAndTaper(t *testing.T) {
 	// Mid left/right (indices 2, 3): width 0.1, u=0.5.
 	l1, _, uv2 := decodeMeshVertex(verts, 2)
 	r1, _, _ := decodeMeshVertex(verts, 3)
-	if got := l1.Sub(r1).Len(); math.Abs(float64(got-0.1)) > 1e-5 {
+	if got := l1.Sub(r1).Len(); !(math.Abs(float64(got-0.1)) <= 1e-5) {
 		t.Fatalf("mid width = %v, want 0.1", got)
 	}
-	if math.Abs(float64(uv2.X-0.5)) > 1e-6 {
+	if !(math.Abs(float64(uv2.X-0.5)) <= 1e-6) {
 		t.Fatalf("mid u = %v, want 0.5", uv2.X)
 	}
 
 	// Tip left/right (indices 4, 5): pointed tip width 0, u=1.
 	l2, n2, uv4 := decodeMeshVertex(verts, 4)
 	r2, _, _ := decodeMeshVertex(verts, 5)
-	if got := l2.Sub(r2).Len(); got > 1e-6 {
+	if got := l2.Sub(r2).Len(); !(got <= 1e-6) {
 		t.Fatalf("tip width = %v, want 0", got)
 	}
 	if uv4.X != 1 {
@@ -138,7 +138,7 @@ func TestAppendTransformedStrandRibbons(t *testing.T) {
 	if !n0.ApproxEqual(math3d.Vec3{X: 1}, 1e-4) {
 		t.Fatalf("transformed normal = %v, want (1,0,0)", n0)
 	}
-	if got := l0.Sub(r0).Len(); math.Abs(float64(got-0.2)) > 1e-4 {
+	if got := l0.Sub(r0).Len(); !(math.Abs(float64(got-0.2)) <= 1e-4) {
 		t.Fatalf("scaled width = %v, want 0.2", got)
 	}
 }

@@ -334,7 +334,7 @@ func TestPerspectiveCameraMatchesReference(t *testing.T) {
 
 	// Perspective foreshortening: the far green cube covers clearly fewer pixels than the identical near red one.
 	n := coverage(img)
-	if n['r'] == 0 || float64(n['g']) > 0.75*float64(n['r']) {
+	if n['r'] == 0 || !(float64(n['g']) <= 0.75*float64(n['r'])) {
 		t.Errorf("perspective coverage red=%d green=%d, want green well under red", n['r'], n['g'])
 	}
 
@@ -355,7 +355,7 @@ func TestOrthographicCameraMatchesReference(t *testing.T) {
 
 	// No foreshortening: identical cubes cover the same area wherever they stand.
 	n := coverage(img)
-	if n['r'] == 0 || math.Abs(float64(n['g']-n['r'])) > 0.06*float64(n['r']) {
+	if n['r'] == 0 || !(math.Abs(float64(n['g']-n['r'])) <= 0.06*float64(n['r'])) {
 		t.Errorf("orthographic coverage red=%d green=%d, want equal", n['r'], n['g'])
 	}
 }

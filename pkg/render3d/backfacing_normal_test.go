@@ -94,7 +94,7 @@ func TestPBRBRDFWGSLMatchesCPUForShadingNormalFacingAway(t *testing.T) {
 	for _, tc := range cases {
 		for side, n := range normals {
 			want := render3d.EvaluatePBR(n, grazingView, l, tc.mat)
-			if !(want.X > 0) || want.X >= 1 || want.Y >= 1 || want.Z >= 1 {
+			if !(want.X > 0) || !(want.X < 1) || !(want.Y < 1) || !(want.Z < 1) {
 				t.Fatalf("%s %s: EvaluatePBR = %v, want inside (0, 1) so the 8-bit target holds it", tc.name, side, want)
 			}
 			src := render3d.PBRReflectWGSL + render3d.MaterialBRDFWGSL + fmt.Sprintf(`
@@ -139,7 +139,7 @@ fn fs_main() -> @location(0) vec4<f32> {
 				g uint8
 				w float32
 			}{{got.R, want.X}, {got.G, want.Y}, {got.B, want.Z}} {
-				if d := math.Abs(float64(ch.g) - math.Round(float64(ch.w)*255)); d > 1 {
+				if d := math.Abs(float64(ch.g) - math.Round(float64(ch.w)*255)); !(d <= 1) {
 					t.Errorf("%s %s channel %d: WGSL wrote %d, want EvaluatePBR %v", tc.name, side, i, ch.g, ch.w)
 				}
 			}

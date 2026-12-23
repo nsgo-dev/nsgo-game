@@ -206,7 +206,7 @@ func TestFogVolumeCPUReference(t *testing.T) {
 		vFade.EdgeFade = 0.4
 		center := vFade.EvaluateRay(math3d.Vec3{Y: 2}, math3d.Vec3{Z: -1}, float32(math.Inf(1)), lights)
 		grazing := vFade.EvaluateRay(math3d.Vec3{X: 1.9, Y: 2}, math3d.Vec3{Z: -1}, float32(math.Inf(1)), lights)
-		if grazing.OpticalDepth >= center.OpticalDepth*0.25 {
+		if !(grazing.OpticalDepth < center.OpticalDepth*0.25) {
 			t.Fatalf("expected strong edge fade near boundary: center=%v grazing=%v", center.OpticalDepth, grazing.OpticalDepth)
 		}
 
@@ -852,7 +852,7 @@ func TestFogVolumePassZeroSteadyStateAllocs(t *testing.T) {
 			t.Fatalf("Prepare: %v", err)
 		}
 	})
-	if prepAllocs > 2 {
+	if !(prepAllocs <= 2) {
 		t.Errorf("FogVolumePass.Prepare allocated %v allocs/op in steady state, want <= 2 (WriteBuffer copies)", prepAllocs)
 	}
 

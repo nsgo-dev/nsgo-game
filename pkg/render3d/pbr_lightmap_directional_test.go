@@ -199,7 +199,7 @@ func TestPBRLightmapDirectionalBumpReliefAndCPUParity(t *testing.T) {
 		ViewDir:        math3d.Vec3{Z: 1},
 		FrontFacing:    true,
 	})
-	if cpuFlat.Indirect.X <= 0.1 || math.Abs(float64(cpuFlat.Indirect.X-cpuNoDir.Indirect.X)) > 1e-4 {
+	if cpuFlat.Indirect.X <= 0.1 || !(math.Abs(float64(cpuFlat.Indirect.X-cpuNoDir.Indirect.X)) <= 1e-4) {
 		t.Errorf("flat surface directional modulation must conserve energy: withDir=%v withoutDir=%v", cpuFlat.Indirect, cpuNoDir.Indirect)
 	}
 

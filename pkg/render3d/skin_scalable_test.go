@@ -852,7 +852,7 @@ func TestInstancedSkinnedMeshSharedBoneTextureBindsOwnPoses(t *testing.T) {
 			left.Draw(pass, render3d.SkinGroup)
 		})
 		l, r := readPixelRGBA(img, 16, 16), readPixelRGBA(img, 48, 16)
-		if pixelLuma(l) < 40 || pixelLuma(r) > 10 {
+		if pixelLuma(l) < 40 || !(pixelLuma(r) <= 10) {
 			t.Fatalf("frame %d: left crowd drawn with the wrong poses: left=%+v right=%+v", frame, l, r)
 		}
 	}

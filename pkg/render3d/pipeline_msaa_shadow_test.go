@@ -259,7 +259,7 @@ func newMaterialShadowHarness(t *testing.T) *materialShadowHarness {
 func (h *materialShadowHarness) render(t *testing.T, pipe *gpu.Pipeline, strength float32, dir math3d.Vec3) *image.RGBA {
 	t.Helper()
 	enc := h.dev.BeginEncoder()
-	if strength >= 0 {
+	if !(strength < 0) {
 		cfg := render3d.DefaultDirectionalShadowConfig()
 		cfg.Direction = dir
 		cfg.Resolution = 256
@@ -338,7 +338,7 @@ func (h *materialShadowHarness) checkCastShadow(t *testing.T, unshadowed, shadow
 	if lit-dark < minDarker {
 		t.Fatalf("shadow center luma %.1f lit vs %.1f shadowed; want the shadow at least %.0f darker", lit, dark, minDarker)
 	}
-	if a, b := materialLuma(unshadowed, at(far)), materialLuma(shadowed, at(far)); math.Abs(a-b) > 2 {
+	if a, b := materialLuma(unshadowed, at(far)), materialLuma(shadowed, at(far)); !(math.Abs(a-b) <= 2) {
 		t.Fatalf("far floor luma %.1f unshadowed vs %.1f shadowed; want equal", a, b)
 	}
 	darker := 0

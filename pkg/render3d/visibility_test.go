@@ -162,13 +162,13 @@ func TestVisibilityRangeHysteresisFadeAndValidation(t *testing.T) {
 		EndMargin:   10,
 		Fade:        render3d.VisibilityFadeSelf,
 	}
-	if vis, fade := fadeRange.Evaluate(12, false); !vis || math.Abs(float64(fade-0.5)) > 1e-5 {
+	if vis, fade := fadeRange.Evaluate(12, false); !vis || !(math.Abs(float64(fade-0.5)) <= 1e-5) {
 		t.Fatalf("fade at Begin+halfMargin = (%v, %v), want (true, 0.5)", vis, fade)
 	}
 	if vis, fade := fadeRange.Evaluate(30, false); !vis || fade != 1 {
 		t.Fatalf("fade in middle = (%v, %v), want (true, 1)", vis, fade)
 	}
-	if vis, fade := fadeRange.Evaluate(45, false); !vis || math.Abs(float64(fade-0.5)) > 1e-5 {
+	if vis, fade := fadeRange.Evaluate(45, false); !vis || !(math.Abs(float64(fade-0.5)) <= 1e-5) {
 		t.Fatalf("fade at End-halfMargin = (%v, %v), want (true, 0.5)", vis, fade)
 	}
 	if vis, fade := fadeRange.Evaluate(50, false); vis || fade != 0 {
@@ -308,7 +308,7 @@ func TestCPUShadingLightMaskParity(t *testing.T) {
 	if c2.Z <= c2.X+0.2 || c2.Z <= c2.Y+0.2 {
 		t.Errorf("layer 2 should be blue-lit by spot light, got %v", c2)
 	}
-	if math.Abs(float64(c3.X-0.1)) > 1e-4 || math.Abs(float64(c3.Y-0.1)) > 1e-4 || math.Abs(float64(c3.Z-0.1)) > 1e-4 {
+	if !(math.Abs(float64(c3.X-0.1)) <= 1e-4) || !(math.Abs(float64(c3.Y-0.1)) <= 1e-4) || !(math.Abs(float64(c3.Z-0.1)) <= 1e-4) {
 		t.Errorf("layer 3 should receive ambient only (0.1), got %v", c3)
 	}
 
@@ -339,7 +339,7 @@ func TestCPUShadingLightMaskParity(t *testing.T) {
 	}
 	grid.AssignLights(cam.ViewMatrix(), cam.ProjMatrix(), 0.1, 50, []render3d.ClusterLight{cl})
 	gridOut := render3d.ShadeClusteredGridPoint(pos, n, view, mat, ambientOnly, grid, cam.ViewMatrix(), cam.ProjMatrix(), 64, 64)
-	if math.Abs(float64(gridOut.X-clMiss.X)) > 1e-4 {
+	if !(math.Abs(float64(gridOut.X-clMiss.X)) <= 1e-4) {
 		t.Errorf("ShadeClusteredGridPoint ignored LightMask on non-default layer: got %v, want ambient %v", gridOut, clMiss)
 	}
 }

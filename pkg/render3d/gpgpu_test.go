@@ -357,7 +357,7 @@ func TestGPGPURunnerMultiVariable2DWaveAndMaterialBind(t *testing.T) {
 	heightBytes := gpgpuReadTextureSync(t, sr, runner.CurrentTexture("height").Texture(), gpu.TextureRegion{Width: gridW, Height: gridH})
 	heights := gpgpuUnpackRGBA16F(heightBytes)
 	for i, px := range heights {
-		if math.Abs(float64(px[0]-0.7)) > 0.01 || math.Abs(float64(px[1]-0.6)) > 0.01 {
+		if !(math.Abs(float64(px[0]-0.7)) <= 0.01) || !(math.Abs(float64(px[1]-0.6)) <= 0.01) {
 			t.Fatalf("height texel[%d] = %v, want ~(0.7, 0.6, 0.25, 1.0)", i, px)
 		}
 	}
@@ -365,7 +365,7 @@ func TestGPGPURunnerMultiVariable2DWaveAndMaterialBind(t *testing.T) {
 	// Verify PreviousTexture holds step 2 state (h = 0.4, v = 0.4).
 	prevBytes := gpgpuReadTextureSync(t, sr, runner.PreviousTexture("height").Texture(), gpu.TextureRegion{Width: gridW, Height: gridH})
 	prevHeights := gpgpuUnpackRGBA16F(prevBytes)
-	if math.Abs(float64(prevHeights[0][0]-0.4)) > 0.01 {
+	if !(math.Abs(float64(prevHeights[0][0]-0.4)) <= 0.01) {
 		t.Fatalf("previous height texel[0].r = %v, want ~0.4", prevHeights[0][0])
 	}
 
@@ -614,10 +614,10 @@ func TestGPGPURunnerNBodyStorageBufferPingPong(t *testing.T) {
 	for i := range nParticles {
 		base := i * 8
 		wantX := float32(i) + 4*dt
-		if math.Abs(float64(cur[base+0]-wantX)) > 1e-5 || math.Abs(float64(cur[base+1]-5.0)) > 1e-5 || math.Abs(float64(cur[base+5]-(-4.0))) > 1e-5 {
+		if !(math.Abs(float64(cur[base+0]-wantX)) <= 1e-5) || !(math.Abs(float64(cur[base+1]-5.0)) <= 1e-5) || !(math.Abs(float64(cur[base+5]-(-4.0))) <= 1e-5) {
 			t.Fatalf("particle[%d] step 4 = pos(%v,%v) vel(%v,%v), want pos(%v,5) vel(1,-4)", i, cur[base+0], cur[base+1], cur[base+4], cur[base+5], wantX)
 		}
-		if math.Abs(float64(prev[base+1]-7.0)) > 1e-5 || math.Abs(float64(prev[base+5]-(-3.0))) > 1e-5 {
+		if !(math.Abs(float64(prev[base+1]-7.0)) <= 1e-5) || !(math.Abs(float64(prev[base+5]-(-3.0))) <= 1e-5) {
 			t.Fatalf("particle[%d] previous step 3 = y=%v vy=%v, want y=7 vy=-3", i, prev[base+1], prev[base+5])
 		}
 	}
@@ -758,10 +758,10 @@ func TestGPGPURunner3DVolumePingPong(t *testing.T) {
 			for x := range nx {
 				px := voxels[y*nx+x]
 				wantG := float32(2 * (z + 1))
-				if math.Abs(float64(px[0]-2.0)) > 0.01 ||
-					math.Abs(float64(px[1]-wantG)) > 0.01 ||
-					math.Abs(float64(px[2]-float32(x))) > 0.01 ||
-					math.Abs(float64(px[3]-1.0)) > 0.01 {
+				if !(math.Abs(float64(px[0]-2.0)) <= 0.01) ||
+					!(math.Abs(float64(px[1]-wantG)) <= 0.01) ||
+					!(math.Abs(float64(px[2]-float32(x))) <= 0.01) ||
+					!(math.Abs(float64(px[3]-1.0)) <= 0.01) {
 					t.Fatalf("volume(%d,%d,%d) = %v, want (2, %v, %v, 1)", x, y, z, px, wantG, float32(x))
 				}
 			}
@@ -893,7 +893,7 @@ func TestGPGPURunnerFragmentFallbackPingPong(t *testing.T) {
 			heightBytes := gpgpuReadTextureSync(t, sr, runner.CurrentTexture("height").Texture(), gpu.TextureRegion{Width: gridW, Height: gridH})
 			heights := gpgpuUnpackRGBA16F(heightBytes)
 			for i, px := range heights {
-				if math.Abs(float64(px[0]-0.7)) > 0.01 || math.Abs(float64(px[1]-0.6)) > 0.01 {
+				if !(math.Abs(float64(px[0]-0.7)) <= 0.01) || !(math.Abs(float64(px[1]-0.6)) <= 0.01) {
 					t.Fatalf("frag fallback height texel[%d] = %v, want ~(0.7, 0.6, 0.25, 1.0)", i, px)
 				}
 			}
@@ -1440,7 +1440,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 	got := gpgpuUnpackFloat32s(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("scalar").Texture(), gpu.TextureRegion{Width: w, Height: h}))
 	for i, v := range got {
-		if math.Abs(float64(v-1.0)) > 1e-4 {
+		if !(math.Abs(float64(v-1.0)) <= 1e-4) {
 			t.Fatalf("R32Float texel[%d] = %v, want 1.0", i, v)
 		}
 	}
@@ -1567,7 +1567,7 @@ fn fs_main(in: GPGPUVertexOut) -> @location(0) vec4<f32> {
 			dev.WaitIdle()
 
 			got := gpgpuUnpackRGBA16F(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("state").Texture(), gpu.TextureRegion{Width: 4, Height: 4}))
-			if math.Abs(float64(got[0][0]-16.0)) > 0.05 {
+			if !(math.Abs(float64(got[0][0]-16.0)) <= 0.05) {
 				t.Fatalf("same-encoder affine result = %v, want 16.0 (clobbered would be 13.0)", got[0][0])
 			}
 
@@ -1580,7 +1580,7 @@ fn fs_main(in: GPGPUVertexOut) -> @location(0) vec4<f32> {
 			dev.Submit(enc2.Finish())
 			dev.WaitIdle()
 			got2 := gpgpuUnpackRGBA16F(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("state").Texture(), gpu.TextureRegion{Width: 4, Height: 4}))
-			if math.Abs(float64(got2[0][0]-17.0)) > 0.05 {
+			if !(math.Abs(float64(got2[0][0]-17.0)) <= 0.05) {
 				t.Fatalf("after BeginFrame result = %v, want 17.0", got2[0][0])
 			}
 		})
@@ -1681,7 +1681,7 @@ fn fs_main(in: GPGPUVertexOut) -> @location(0) vec4<f32> {
 			c := gotCompute[y*w+x]
 			f := gotFrag[y*w+x]
 			for ch := range 4 {
-				if math.Abs(float64(c[ch]-f[ch])) > 0.005 {
+				if !(math.Abs(float64(c[ch]-f[ch])) <= 0.005) {
 					t.Fatalf("spatial parity mismatch at (%d,%d) ch=%d: compute=%v frag=%v", x, y, ch, c, f)
 				}
 			}
@@ -1899,13 +1899,13 @@ fn custom_fs(in: CustomVSOut) -> @location(0) vec4<f32> {
 	gotA := gpgpuUnpackRGBA16F(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("a").Texture(), gpu.TextureRegion{Width: 4, Height: 4}))
 	gotB := gpgpuUnpackRGBA16F(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("b").Texture(), gpu.TextureRegion{Width: 4, Height: 4}))
 	gotR32 := gpgpuUnpackFloat32s(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("scalar").Texture(), gpu.TextureRegion{Width: 4, Height: 4}))
-	if math.Abs(float64(gotA[0][0]-0.5)) > 0.01 {
+	if !(math.Abs(float64(gotA[0][0]-0.5)) <= 0.01) {
 		t.Fatalf("MRT a[0].r = %v, want 0.5", gotA[0][0])
 	}
-	if math.Abs(float64(gotB[0][0]-1.0)) > 0.01 || math.Abs(float64(gotB[0][1]-0.25)) > 0.01 {
+	if !(math.Abs(float64(gotB[0][0]-1.0)) <= 0.01) || !(math.Abs(float64(gotB[0][1]-0.25)) <= 0.01) {
 		t.Fatalf("MRT b[0] = %v, want (1.0, 0.25, 0, 1)", gotB[0])
 	}
-	if math.Abs(float64(gotR32[0]-4.0)) > 1e-4 {
+	if !(math.Abs(float64(gotR32[0]-4.0)) <= 1e-4) {
 		t.Fatalf("R32Float default-nearest scalar[0] = %v, want 4.0", gotR32[0])
 	}
 }
@@ -1999,7 +1999,7 @@ fn cs_sample(@builtin(global_invocation_id) gid: vec3<u32>) {
 	dev.WaitIdle()
 
 	gotSlice := gpgpuUnpackRGBA16F(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("slice").Texture(), gpu.TextureRegion{Width: nx, Height: ny}))
-	if math.Abs(float64(gotSlice[0][0]-3.5)) > 0.02 || math.Abs(float64(gotSlice[0][1]-2.0)) > 0.02 {
+	if !(math.Abs(float64(gotSlice[0][0]-3.5)) <= 0.02) || !(math.Abs(float64(gotSlice[0][1]-2.0)) <= 0.02) {
 		t.Fatalf("downstream sampled 3D slice[0] = %v, want (3.5, 2.0, 0, 1)", gotSlice[0])
 	}
 
@@ -2025,7 +2025,7 @@ fn cs_sample(@builtin(global_invocation_id) gid: vec3<u32>) {
 	dev.WaitIdle()
 
 	gotSlice2 := gpgpuUnpackRGBA16F(gpgpuReadTextureSync(t, sr, runner.CurrentTexture("slice").Texture(), gpu.TextureRegion{Width: nx, Height: ny}))
-	if math.Abs(float64(gotSlice2[0][0]-5.5)) > 0.02 || math.Abs(float64(gotSlice2[0][1]-3.0)) > 0.02 {
+	if !(math.Abs(float64(gotSlice2[0][0]-5.5)) <= 0.02) || !(math.Abs(float64(gotSlice2[0][1]-3.0)) <= 0.02) {
 		t.Fatalf("downstream sampled 3D slice[0] after aligned WriteTexture3D = %v, want (5.5, 3.0, 0, 1)", gotSlice2[0])
 	}
 }

@@ -62,7 +62,7 @@ func TestLODGroupImpostorTierCrossFadeAndCulling(t *testing.T) {
 	if sCross.MeshIndex != 1 || !sCross.UseImpostor || !sCross.ImpostorCrossFadeIn {
 		t.Fatalf("cross-fade selection = %+v, want LOD1 + impostor cross-fade", sCross)
 	}
-	if math.Abs(float64(sCross.MeshFade+sCross.ImpostorFade-1)) > 1e-5 {
+	if !(math.Abs(float64(sCross.MeshFade+sCross.ImpostorFade-1)) <= 1e-5) {
 		t.Fatalf("cross-fade sum = %v + %v != 1", sCross.MeshFade, sCross.ImpostorFade)
 	}
 
@@ -74,7 +74,7 @@ func TestLODGroupImpostorTierCrossFadeAndCulling(t *testing.T) {
 
 	// Far fade-out tail [180, 200].
 	sTail := g.Select(190, 0.04, -1)
-	if sTail.MeshIndex != -1 || !sTail.UseImpostor || sTail.ImpostorFade <= 0 || sTail.ImpostorFade >= 1 {
+	if sTail.MeshIndex != -1 || !sTail.UseImpostor || sTail.ImpostorFade <= 0 || !(sTail.ImpostorFade < 1) {
 		t.Fatalf("far tail selection = %+v, want impostor fade in (0, 1)", sTail)
 	}
 

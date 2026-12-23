@@ -90,7 +90,7 @@ func TestAppendArcClipBounds(t *testing.T) {
 			minY, maxY = min(minY, p[1]), max(maxY, p[1])
 		}
 		const eps = 1e-9
-		if math.Abs(minX-tt.minX) > eps || math.Abs(minY-tt.minY) > eps || math.Abs(maxX-tt.maxX) > eps || math.Abs(maxY-tt.maxY) > eps {
+		if !(math.Abs(minX-tt.minX) <= eps) || !(math.Abs(minY-tt.minY) <= eps) || !(math.Abs(maxX-tt.maxX) <= eps) || !(math.Abs(maxY-tt.maxY) <= eps) {
 			t.Fatalf("%s: bounds (%v,%v)-(%v,%v), want (%v,%v)-(%v,%v)", tt.name, minX, minY, maxX, maxY, tt.minX, tt.minY, tt.maxX, tt.maxY)
 		}
 	}

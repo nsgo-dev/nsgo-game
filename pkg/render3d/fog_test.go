@@ -20,7 +20,7 @@ import (
 
 func fogApprox(t *testing.T, label string, got, want, tol float32) {
 	t.Helper()
-	if math.IsNaN(float64(got)) || math.Abs(float64(got-want)) > float64(tol) {
+	if math.IsNaN(float64(got)) || !(math.Abs(float64(got-want)) <= float64(tol)) {
 		t.Errorf("%s = %v, want %v (±%v)", label, got, want, tol)
 	}
 }
@@ -332,7 +332,7 @@ func TestFogAnalyticalHeightAndCombined(t *testing.T) {
 		}
 		// Previously naive exp(-k*h0)*(1-exp(-k*dy))/(k*dy) produced 0*Inf = NaN here!
 		got := f.Factor(math3d.Vec3{Y: 500}, math3d.Vec3{Y: 0, Z: -50})
-		if math.IsNaN(float64(got)) || math.IsInf(float64(got), 0) || got <= 0 || got > 1 {
+		if math.IsNaN(float64(got)) || math.IsInf(float64(got), 0) || got <= 0 || !(got <= 1) {
 			t.Fatalf("high camera factor = %v, want finite in (0, 1]", got)
 		}
 		rev := f.Factor(math3d.Vec3{Y: 0, Z: -50}, math3d.Vec3{Y: 500})
@@ -421,7 +421,7 @@ func TestFogValidateAndSanitize(t *testing.T) {
 			}
 			// Factor and Apply must never return NaN/Inf even on invalid configs.
 			f := tt.fog.Factor(math3d.Vec3{}, math3d.Vec3{Z: -10})
-			if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) || f < 0 || f > 1 {
+			if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) || f < 0 || !(f <= 1) {
 				t.Fatalf("Factor on %s = %v, want finite in [0, 1]", tt.name, f)
 			}
 		})
@@ -535,7 +535,7 @@ func FuzzFogUniformsAndFactor(f *testing.F) {
 		cam := math3d.Vec3{Y: 2}
 		pos := math3d.Vec3{Y: y, Z: -dist}
 		fac := cfg.Factor(cam, pos)
-		if math.IsNaN(float64(fac)) || math.IsInf(float64(fac), 0) || fac < 0 || fac > 1 {
+		if math.IsNaN(float64(fac)) || math.IsInf(float64(fac), 0) || fac < 0 || !(fac <= 1) {
 			t.Fatalf("Factor = %v, want finite in [0, 1]", fac)
 		}
 		res := cfg.Apply(math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}, cam, pos)
@@ -808,7 +808,7 @@ func TestFogGPUOrthographicMatchesReference(t *testing.T) {
 	for _, p := range panels {
 		// Under an orthographic camera looking along -Z from z = 0, the ray toward p starts on the camera plane at (p.X, p.Y, 0).
 		origin := render3d.FogCameraPos(camU, p.center)
-		if want := (math3d.Vec3{X: p.center.X, Y: p.center.Y}); origin.Sub(want).Len() > 1e-4 {
+		if want := (math3d.Vec3{X: p.center.X, Y: p.center.Y}); !(origin.Sub(want).Len() <= 1e-4) {
 			t.Errorf("FogCameraPos(ortho, %v) = %v, want %v", p.center, origin, want)
 		}
 		px, py := fogPanelPixel(t, cam, p.center, w, h)

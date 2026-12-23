@@ -229,7 +229,7 @@ func TestDecodeUltraHDRXMPAndISO21496(t *testing.T) {
 		const want = 8.109375
 		got := hdr.At(8, 4)
 		for ch := range 3 {
-			if math.Abs(float64(got[ch])-want) > 0.05 {
+			if !(math.Abs(float64(got[ch])-want) <= 0.05) {
 				t.Fatalf("channel %d = %v, want ~%v", ch, got[ch], want)
 			}
 		}
@@ -240,7 +240,7 @@ func TestDecodeUltraHDRXMPAndISO21496(t *testing.T) {
 			t.Fatalf("DisplayHDRHeadroom: %v", err)
 		}
 		gotHalf := hdrHalf.At(8, 4)
-		if math.Abs(float64(gotHalf[0])-2.015625) > 0.05 {
+		if !(math.Abs(float64(gotHalf[0])-2.015625) <= 0.05) {
 			t.Fatalf("headroom 2.0 channel 0 = %v, want ~2.015625", gotHalf[0])
 		}
 	})
@@ -268,7 +268,7 @@ func TestDecodeUltraHDRXMPAndISO21496(t *testing.T) {
 		}
 		got := hdr.At(4, 4)
 		// R: 1 * 2^4 = 16.0; G: 1 * 2^(2 * 128/255) ~= 2.005; B: 1 * 2^0 = 1.0
-		if math.Abs(float64(got[0])-16.0) > 0.3 || math.Abs(float64(got[1])-2.0) > 0.1 || math.Abs(float64(got[2])-1.0) > 0.05 {
+		if !(math.Abs(float64(got[0])-16.0) <= 0.3) || !(math.Abs(float64(got[1])-2.0) <= 0.1) || !(math.Abs(float64(got[2])-1.0) <= 0.05) {
 			t.Fatalf("per-channel HDR = %v, want ~[16 2 1]", got)
 		}
 	})
@@ -286,7 +286,7 @@ func TestDecodeUltraHDRXMPAndISO21496(t *testing.T) {
 		// logBoost = 4.0 * 0.7085 = 2.834 -> exp2(2.834) ~= 7.13
 		want := math.Exp2(4.0 * math.Sqrt(128.0/255.0))
 		got := hdr.At(8, 4)
-		if math.Abs(float64(got[0])-want) > 0.15 {
+		if !(math.Abs(float64(got[0])-want) <= 0.15) {
 			t.Fatalf("ISO 21496-1 upsampled HDR = %v, want ~%v", got[0], want)
 		}
 	})
@@ -314,7 +314,7 @@ func TestDecodeUltraHDRXMPAndISO21496(t *testing.T) {
 		if !(left[0] < mid[0] && mid[0] < right[0] && right[0] > 6.5) {
 			t.Fatalf("upsampled R gradient not monotonic to >6.5: left=%v mid=%v right=%v", left[0], mid[0], right[0])
 		}
-		if math.Abs(float64(mid[1])-2.0) > 0.2 || math.Abs(float64(mid[2])-1.0) > 0.1 {
+		if !(math.Abs(float64(mid[1])-2.0) <= 0.2) || !(math.Abs(float64(mid[2])-1.0) <= 0.1) {
 			t.Fatalf("3-channel G/B mismatch: mid=%v", mid)
 		}
 	})
@@ -333,7 +333,7 @@ func TestDecodeUltraHDRXMPAndISO21496(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Adobe XMP BaseRenditionIsHDR full: %v", err)
 		}
-		if math.Abs(float64(hdrFull.At(4, 4)[0])-1.0) > 1e-3 {
+		if !(math.Abs(float64(hdrFull.At(4, 4)[0])-1.0) <= 1e-3) {
 			t.Fatalf("Adobe XMP BaseRenditionIsHDR full = %v, want exact ~1.0 (no offset bias)", hdrFull.At(4, 4)[0])
 		}
 		// Headroom=1.0 (SDR) -> (1.0 + 0.0) * exp2(-3.0 * sqrt(128/255)) - 1/64
@@ -342,7 +342,7 @@ func TestDecodeUltraHDRXMPAndISO21496(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Adobe XMP BaseRenditionIsHDR SDR headroom: %v", err)
 		}
-		if math.Abs(float64(hdrSDR.At(4, 4)[0])-wantSDR) > 0.03 {
+		if !(math.Abs(float64(hdrSDR.At(4, 4)[0])-wantSDR) <= 0.03) {
 			t.Fatalf("Adobe XMP BaseRenditionIsHDR SDR = %v, want ~%v", hdrSDR.At(4, 4)[0], wantSDR)
 		}
 
@@ -353,14 +353,14 @@ func TestDecodeUltraHDRXMPAndISO21496(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ISO BaseRenditionIsHDR full: %v", err)
 		}
-		if math.Abs(float64(isoFull.At(4, 4)[0])-1.0) > 1e-3 {
+		if !(math.Abs(float64(isoFull.At(4, 4)[0])-1.0) <= 1e-3) {
 			t.Fatalf("ISO BaseRenditionIsHDR full = %v, want ~1.0", isoFull.At(4, 4)[0])
 		}
 		isoSDR, err := render3d.DecodeUltraHDRBytesWithOptions(uhdrISO, render3d.UltraHDROptions{DisplayHDRHeadroom: 1.0})
 		if err != nil {
 			t.Fatalf("ISO BaseRenditionIsHDR SDR: %v", err)
 		}
-		if math.Abs(float64(isoSDR.At(4, 4)[0])-0.125) > 0.03 {
+		if !(math.Abs(float64(isoSDR.At(4, 4)[0])-0.125) <= 0.03) {
 			t.Fatalf("ISO BaseRenditionIsHDR SDR = %v, want ~0.125", isoSDR.At(4, 4)[0])
 		}
 	})
@@ -374,7 +374,7 @@ func TestDecodeUltraHDRXMPAndISO21496(t *testing.T) {
 		if err != nil {
 			t.Fatalf("weight=0: %v", err)
 		}
-		if math.Abs(float64(sdrOut.At(4, 4)[0])-1.0) > 1e-3 {
+		if !(math.Abs(float64(sdrOut.At(4, 4)[0])-1.0) <= 1e-3) {
 			t.Fatalf("weight=0 with asymmetric offsets = %v, want 1.0", sdrOut.At(4, 4)[0])
 		}
 
@@ -385,7 +385,7 @@ func TestDecodeUltraHDRXMPAndISO21496(t *testing.T) {
 		if err != nil {
 			t.Fatalf("degenerate capacity: %v", err)
 		}
-		if math.Abs(float64(degenOut.At(4, 4)[0])-1.0) > 1e-3 {
+		if !(math.Abs(float64(degenOut.At(4, 4)[0])-1.0) <= 1e-3) {
 			t.Fatalf("degenerate capacity = %v, want 1.0", degenOut.At(4, 4)[0])
 		}
 	})
@@ -406,7 +406,7 @@ func TestDecodeUltraHDRXMPAndISO21496(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Container:Directory with Padding+MotionPhoto: %v", err)
 		}
-		if math.Abs(float64(hdr.At(4, 4)[0])-4.0) > 0.1 {
+		if !(math.Abs(float64(hdr.At(4, 4)[0])-4.0) <= 0.1) {
 			t.Fatalf("Container:Directory HDR = %v, want ~4.0", hdr.At(4, 4)[0])
 		}
 
@@ -420,7 +420,7 @@ func TestDecodeUltraHDRXMPAndISO21496(t *testing.T) {
 		if err != nil {
 			t.Fatalf("post-EOI multi-JPEG fallback: %v", err)
 		}
-		if math.Abs(float64(hdrMulti.At(4, 4)[0])-4.0) > 0.1 {
+		if !(math.Abs(float64(hdrMulti.At(4, 4)[0])-4.0) <= 0.1) {
 			t.Fatalf("post-EOI multi-JPEG HDR = %v, want ~4.0", hdrMulti.At(4, 4)[0])
 		}
 	})
@@ -436,7 +436,7 @@ func TestDecodeUltraHDRXMPAndISO21496(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DecodeHDR auto-detect UltraHDR: %v", err)
 		}
-		if got := hdrViaAuto.At(0, 0); math.Abs(float64(got[0])-4.0) > 0.1 {
+		if got := hdrViaAuto.At(0, 0); !(math.Abs(float64(got[0])-4.0) <= 0.1) {
 			t.Fatalf("DecodeHDR auto UltraHDR = %v, want ~4.0", got)
 		}
 

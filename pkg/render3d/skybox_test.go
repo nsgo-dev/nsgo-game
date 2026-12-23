@@ -282,7 +282,7 @@ func TestCubemapFromEquirectangular(t *testing.T) {
 	for _, tc := range cases {
 		got := cm.Sample(tc.dir)
 		for ch := range 3 {
-			if math.Abs(float64(got[ch]-tc.want[ch])) > 0.06 {
+			if !(math.Abs(float64(got[ch]-tc.want[ch])) <= 0.06) {
 				t.Errorf("%s ch %d = %.3f, want ~%.3f (got %v)", tc.name, ch, got[ch], tc.want[ch], got)
 			}
 		}
@@ -308,7 +308,7 @@ func TestGradientSkyCubemap(t *testing.T) {
 	check := func(name string, dir math3d.Vec3, want [3]float32) {
 		got := cm.Sample(dir)
 		for ch := range 3 {
-			if math.Abs(float64(got[ch]-want[ch])) > 0.04 {
+			if !(math.Abs(float64(got[ch]-want[ch])) <= 0.04) {
 				t.Errorf("%s ch %d = %.3f, want %.3f", name, ch, got[ch], want[ch])
 			}
 		}
@@ -386,13 +386,13 @@ func TestIrradianceSH(t *testing.T) {
 	top := hemiSH.Evaluate(math3d.Vec3{Y: 1})[0]
 	hor := hemiSH.Evaluate(math3d.Vec3{X: 1})[0]
 	bot := hemiSH.Evaluate(math3d.Vec3{Y: -1})[0]
-	if math.Abs(float64(top)-math.Pi) > 0.08 {
+	if !(math.Abs(float64(top)-math.Pi) <= 0.08) {
 		t.Errorf("hemisphere E(+Y) = %.3f, want ~pi (%.3f)", top, math.Pi)
 	}
-	if math.Abs(float64(hor)-math.Pi/2) > 0.08 {
+	if !(math.Abs(float64(hor)-math.Pi/2) <= 0.08) {
 		t.Errorf("hemisphere E(+X) = %.3f, want ~pi/2 (%.3f)", hor, math.Pi/2)
 	}
-	if bot > 0.08 {
+	if !(bot <= 0.08) {
 		t.Errorf("hemisphere E(-Y) = %.3f, want ~0", bot)
 	}
 
@@ -421,7 +421,7 @@ func TestIrradianceSH(t *testing.T) {
 		t.Fatalf("ComputeIrradianceSH sRGB: %v", err)
 	}
 	gotLinear := srgbSH.Evaluate(math3d.Vec3{Y: 1})[0] / float32(math.Pi)
-	if math.Abs(float64(gotLinear)-0.2158) > 0.01 {
+	if !(math.Abs(float64(gotLinear)-0.2158) <= 0.01) {
 		t.Errorf("sRGB mid-gray decoded = %.4f, want ~0.2158", gotLinear)
 	}
 }
@@ -445,9 +445,9 @@ func TestPrefilterEnvironment(t *testing.T) {
 	}
 	for lod := float32(0); lod <= 3; lod++ {
 		got := prefUni.SampleLOD(math3d.Vec3{X: 0.4, Y: 0.7, Z: -0.5}, lod)
-		if math.Abs(float64(got[0])-180.0/255.0) > 0.02 ||
-			math.Abs(float64(got[1])-120.0/255.0) > 0.02 ||
-			math.Abs(float64(got[2])-60.0/255.0) > 0.02 {
+		if !(math.Abs(float64(got[0])-180.0/255.0) <= 0.02) ||
+			!(math.Abs(float64(got[1])-120.0/255.0) <= 0.02) ||
+			!(math.Abs(float64(got[2])-60.0/255.0) <= 0.02) {
 			t.Errorf("uniform prefilter LOD %v = %v, want (0.706, 0.471, 0.235)", lod, got)
 		}
 	}
@@ -518,7 +518,7 @@ func TestGenerateBRDFLUTAndEnvBRDFApprox(t *testing.T) {
 	// Smooth surface at normal incidence (high NoV, low roughness): scale + bias ≈ 1.0 (white mirror reflects nearly 100%).
 	cNormalSmooth := lut.RGBAAt(31, 0)
 	sumNormalSmooth := float64(cNormalSmooth.R)/255.0 + float64(cNormalSmooth.G)/255.0
-	if math.Abs(sumNormalSmooth-1.0) > 0.05 {
+	if !(math.Abs(sumNormalSmooth-1.0) <= 0.05) {
 		t.Errorf("LUT(NoV=1, rough=0) scale+bias = %.3f, want ~1.0 (R=%d G=%d)", sumNormalSmooth, cNormalSmooth.R, cNormalSmooth.G)
 	}
 
@@ -539,7 +539,7 @@ func TestGenerateBRDFLUTAndEnvBRDFApprox(t *testing.T) {
 
 			wantDielectric := 0.04*scale + bias
 			gotDielectric := render3d.EnvBRDFApprox([3]float32{0.04, 0.04, 0.04}, rough, nov)[0]
-			if math.Abs(float64(gotDielectric-wantDielectric)) > 0.08 {
+			if !(math.Abs(float64(gotDielectric-wantDielectric)) <= 0.08) {
 				t.Errorf("EnvBRDFApprox(f0=0.04, rough=%.2f, nov=%.2f) = %.3f, LUT = %.3f", rough, nov, gotDielectric, wantDielectric)
 			}
 
@@ -549,7 +549,7 @@ func TestGenerateBRDFLUTAndEnvBRDFApprox(t *testing.T) {
 				t.Errorf("EnvBRDFApprox(f0=1.0, rough=%.2f, nov=%.2f) = %.4f, want Karis %.4f", rough, nov, gotMetal, wantKarisMetal)
 			}
 			wantMetalLUT := scale + bias
-			if math.Abs(float64(gotMetal-wantMetalLUT)) > 0.20 {
+			if !(math.Abs(float64(gotMetal-wantMetalLUT)) <= 0.20) {
 				t.Errorf("EnvBRDFApprox(f0=1.0, rough=%.2f, nov=%.2f) = %.3f too far from LUT %.3f", rough, nov, gotMetal, wantMetalLUT)
 			}
 		}

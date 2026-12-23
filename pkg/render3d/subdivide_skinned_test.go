@@ -38,14 +38,14 @@ func assertValidSkinnedInvariants(t *testing.T, m render3d.SkinnedMesh) {
 			}
 			sum += float64(ws[k])
 		}
-		if math.Abs(sum-1.0) > 1e-5 {
+		if !(math.Abs(sum-1.0) <= 1e-5) {
 			t.Fatalf("vertex %d weights %v sum to %v, want 1", i, w, sum)
 		}
 		for k := range 3 {
 			if ws[k] < ws[k+1] {
 				t.Fatalf("vertex %d weights %v not sorted descending", i, w)
 			}
-			if ws[k] > 0 && ws[k] == ws[k+1] && j[k] >= j[k+1] {
+			if !(ws[k] <= 0) && ws[k] == ws[k+1] && j[k] >= j[k+1] {
 				t.Fatalf("vertex %d equal weights at slots %d,%d (%v) have non-ascending joints %v", i, k, k+1, ws[k], j)
 			}
 		}
@@ -234,8 +234,8 @@ func TestSubdivideSkinnedInteriorAndBoundaryWeights(t *testing.T) {
 	if jDiag != [4]uint16{0, 2, 1, 3} {
 		t.Fatalf("interior edge joints = %v, want [0 2 1 3]", jDiag)
 	}
-	if math.Abs(float64(wDiag.X)-0.375) > 1e-6 || math.Abs(float64(wDiag.Y)-0.375) > 1e-6 ||
-		math.Abs(float64(wDiag.Z)-0.125) > 1e-6 || math.Abs(float64(wDiag.W)-0.125) > 1e-6 {
+	if !(math.Abs(float64(wDiag.X)-0.375) <= 1e-6) || !(math.Abs(float64(wDiag.Y)-0.375) <= 1e-6) ||
+		!(math.Abs(float64(wDiag.Z)-0.125) <= 1e-6) || !(math.Abs(float64(wDiag.W)-0.125) <= 1e-6) {
 		t.Fatalf("interior edge weights = %v, want (0.375, 0.375, 0.125, 0.125)", wDiag)
 	}
 
@@ -244,7 +244,7 @@ func TestSubdivideSkinnedInteriorAndBoundaryWeights(t *testing.T) {
 	if jBound != [4]uint16{0, 1, 0, 0} {
 		t.Fatalf("boundary edge 0-1 joints = %v, want [0 1 0 0]", jBound)
 	}
-	if math.Abs(float64(wBound.X)-0.5) > 1e-6 || math.Abs(float64(wBound.Y)-0.5) > 1e-6 || wBound.Z != 0 || wBound.W != 0 {
+	if !(math.Abs(float64(wBound.X)-0.5) <= 1e-6) || !(math.Abs(float64(wBound.Y)-0.5) <= 1e-6) || wBound.Z != 0 || wBound.W != 0 {
 		t.Fatalf("boundary edge 0-1 weights = %v, want (0.5, 0.5, 0, 0)", wBound)
 	}
 
@@ -277,8 +277,8 @@ func TestSubdivideSkinnedInteriorAndBoundaryWeights(t *testing.T) {
 				t.Fatalf("tet even vertex 0 joints = %v, want [0 1 2 3]", tetOut.Joints[i])
 			}
 			w := tetOut.Weights[i]
-			if math.Abs(float64(w.X)-7.0/16) > 1e-6 || math.Abs(float64(w.Y)-3.0/16) > 1e-6 ||
-				math.Abs(float64(w.Z)-3.0/16) > 1e-6 || math.Abs(float64(w.W)-3.0/16) > 1e-6 {
+			if !(math.Abs(float64(w.X)-7.0/16) <= 1e-6) || !(math.Abs(float64(w.Y)-3.0/16) <= 1e-6) ||
+				!(math.Abs(float64(w.Z)-3.0/16) <= 1e-6) || !(math.Abs(float64(w.W)-3.0/16) <= 1e-6) {
 				t.Fatalf("tet even vertex 0 weights = %v, want (7/16, 3/16, 3/16, 3/16)", w)
 			}
 		}
@@ -311,8 +311,8 @@ func TestSubdivideSkinnedInteriorAndBoundaryWeights(t *testing.T) {
 				t.Fatalf("smooth border vertex joints = %v, want [1 0 2 0]", stripOut.Joints[i])
 			}
 			w := stripOut.Weights[i]
-			if math.Abs(float64(w.X)-0.75) > 1e-6 || math.Abs(float64(w.Y)-0.125) > 1e-6 ||
-				math.Abs(float64(w.Z)-0.125) > 1e-6 || w.W != 0 {
+			if !(math.Abs(float64(w.X)-0.75) <= 1e-6) || !(math.Abs(float64(w.Y)-0.125) <= 1e-6) ||
+				!(math.Abs(float64(w.Z)-0.125) <= 1e-6) || w.W != 0 {
 				t.Fatalf("smooth border vertex weights = %v, want (0.75, 0.125, 0.125, 0)", w)
 			}
 		}
@@ -365,7 +365,7 @@ func TestSubdivideSkinnedTopFourMergeAndTieBreaking(t *testing.T) {
 			wantW := [4]float64{0.20 / 0.70, 0.20 / 0.70, 0.15 / 0.70, 0.15 / 0.70}
 			gotW := [4]float64{float64(w.X), float64(w.Y), float64(w.Z), float64(w.W)}
 			for k := range 4 {
-				if math.Abs(gotW[k]-wantW[k]) > 1e-6 {
+				if !(math.Abs(gotW[k]-wantW[k]) <= 1e-6) {
 					t.Fatalf("midpoint weight[%d] = %v, want %v (all=%v)", k, gotW[k], wantW[k], w)
 				}
 			}
@@ -613,7 +613,7 @@ func TestSubdivideSkinnedCarriesColorsUV2sAndTangentsLikeSubdivide(t *testing.T)
 		}
 		for i, tg := range got.Tangents {
 			n := got.Normals[i]
-			if dot := n.Dot(math3d.Vec3{X: tg.X, Y: tg.Y, Z: tg.Z}); math.Abs(float64(dot)) > 1e-4 {
+			if dot := n.Dot(math3d.Vec3{X: tg.X, Y: tg.Y, Z: tg.Z}); !(math.Abs(float64(dot)) <= 1e-4) {
 				t.Fatalf("levels %d: tangent %d not orthogonal to its normal (dot %v)", levels, i, dot)
 			}
 			if tg.W != 1 && tg.W != -1 {

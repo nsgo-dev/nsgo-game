@@ -15,7 +15,7 @@ func TestProjectSegmentNOKeepsNearHalfOfNOProjection(t *testing.T) {
 	vp := proj.Mul(view)
 	a := math3d.Vec3{X: -0.1, Z: -1.2}
 	b := math3d.Vec3{X: 0.1, Z: -1.2}
-	if c := vp.MulVec4(a.Vec4(1)); c.Z >= 0 {
+	if c := vp.MulVec4(a.Vec4(1)); !(c.Z < 0) {
 		t.Fatalf("test point has clip z %v; it must lie in the near half of the NO depth range", c.Z)
 	}
 	viewport := core.Bounds{Size: core.Size{Width: 100, Height: 100}}

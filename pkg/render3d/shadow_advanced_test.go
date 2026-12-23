@@ -360,7 +360,7 @@ func TestVSMShadowMapBlurChebyshevAndLifecycle(t *testing.T) {
 	up := math3d.Vec3Up()
 	visUmbra := render3d.EvaluateVSMShadow(u, moments, 128, math3d.Vec3{X: -2, Y: 0, Z: 0}, up)
 	visLit := render3d.EvaluateVSMShadow(u, moments, 128, math3d.Vec3{X: 2, Y: 0, Z: 0}, up)
-	if visUmbra > 0.1 || visLit < 0.95 {
+	if !(visUmbra <= 0.1) || visLit < 0.95 {
 		t.Errorf("EvaluateVSMShadow umbra=%v lit=%v, want <0.1 and >0.95", visUmbra, visLit)
 	}
 	uNoBleed := u
@@ -370,7 +370,7 @@ func TestVSMShadowMapBlurChebyshevAndLifecycle(t *testing.T) {
 	edgePos := math3d.Vec3{X: -0.05, Y: 0, Z: 0}
 	vNoBleed := render3d.EvaluateVSMShadow(uNoBleed, moments, 128, edgePos, up)
 	vHiBleed := render3d.EvaluateVSMShadow(uHiBleed, moments, 128, edgePos, up)
-	if vHiBleed > vNoBleed+1e-4 {
+	if !(vHiBleed <= vNoBleed+1e-4) {
 		t.Errorf("light bleed reduction should not brighten Chebyshev bound: noBleed=%v hiBleed=%v", vNoBleed, vHiBleed)
 	}
 
@@ -477,22 +477,22 @@ func TestTransmissiveShadowMapColoredGlassAndLifecycle(t *testing.T) {
 
 	// Receiver floor at y = 0 under red glass: strong red transmittance, suppressed green/blue.
 	underRed := render3d.EvaluateTransmissiveShadow(tsm.Uniforms(), texels, 64, math3d.Vec3{X: -2, Y: 0, Z: 0}, up)
-	if underRed.X < 0.7 || underRed.Y > 0.3 || underRed.Z > 0.3 {
+	if underRed.X < 0.7 || !(underRed.Y <= 0.3) || !(underRed.Z <= 0.3) {
 		t.Errorf("underRed transmittance = %v, want strong red tint (R>0.7, G<0.3, B<0.3)", underRed)
 	}
 	// Receiver floor at y = 0 under green glass: strong green transmittance, suppressed red/blue.
 	underGreen := render3d.EvaluateTransmissiveShadow(tsm.Uniforms(), texels, 64, math3d.Vec3{X: 2, Y: 0, Z: 0}, up)
-	if underGreen.Y < 0.7 || underGreen.X > 0.3 || underGreen.Z > 0.3 {
+	if underGreen.Y < 0.7 || !(underGreen.X <= 0.3) || !(underGreen.Z <= 0.3) {
 		t.Errorf("underGreen transmittance = %v, want strong green tint (G>0.7, R<0.3, B<0.3)", underGreen)
 	}
 	// Receiver ABOVE the red glass (y = 4 > glass y = 2): MUST remain untinted white (1, 1, 1)!
 	aboveRed := render3d.EvaluateTransmissiveShadow(tsm.Uniforms(), texels, 64, math3d.Vec3{X: -2, Y: 4, Z: 0}, up)
-	if math.Abs(float64(aboveRed.X-1)) > 0.01 || math.Abs(float64(aboveRed.Y-1)) > 0.01 || math.Abs(float64(aboveRed.Z-1)) > 0.01 {
+	if !(math.Abs(float64(aboveRed.X-1)) <= 0.01) || !(math.Abs(float64(aboveRed.Y-1)) <= 0.01) || !(math.Abs(float64(aboveRed.Z-1)) <= 0.01) {
 		t.Errorf("receiver above glass tinted = %v, want untinted (1, 1, 1)", aboveRed)
 	}
 	// Receiver outside both panes: untinted white.
 	outside := render3d.EvaluateTransmissiveShadow(tsm.Uniforms(), texels, 64, math3d.Vec3{X: 0, Y: 0, Z: 3}, up)
-	if math.Abs(float64(outside.X-1)) > 0.01 || math.Abs(float64(outside.Y-1)) > 0.01 || math.Abs(float64(outside.Z-1)) > 0.01 {
+	if !(math.Abs(float64(outside.X-1)) <= 0.01) || !(math.Abs(float64(outside.Y-1)) <= 0.01) || !(math.Abs(float64(outside.Z-1)) <= 0.01) {
 		t.Errorf("outside glass tinted = %v, want untinted (1, 1, 1)", outside)
 	}
 
@@ -591,7 +591,7 @@ func TestCSMShadowBorderPadSmallAndLargeSpacing(t *testing.T) {
 		pos := math3d.Vec3{X: 0, Y: 0, Z: 6}
 		viewDepth := -cam.ViewMatrix().MulVec4(pos.Vec4(1)).Z
 		vis := render3d.EvaluateCSMShadow(frame, atlas, pos, math3d.Vec3Up(), viewDepth)
-		if math.IsNaN(float64(vis)) || vis < 0 || vis > 1 {
+		if math.IsNaN(float64(vis)) || vis < 0 || !(vis <= 1) {
 			t.Fatalf("spacing=%v: EvaluateCSMShadow returned invalid %v", spacing, vis)
 		}
 		if vis < 0.99 {

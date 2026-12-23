@@ -474,7 +474,7 @@ func TestDirectionalShadowFitBoundsAndOrdering(t *testing.T) {
 					for _, z := range zs {
 						p := math3d.Vec3{X: x, Y: y, Z: z}
 						c := lvp.TransformPoint(p)
-						if c.X < -1 || c.X > 1 || c.Y < -1 || c.Y > 1 || c.Z < 0 || c.Z > 1 {
+						if c.X < -1 || !(c.X <= 1) || c.Y < -1 || !(c.Y <= 1) || c.Z < 0 || !(c.Z <= 1) {
 							t.Errorf("%s snap=%v corner %v projected outside NDC: %v", d.name, snap, p, c)
 						}
 					}
@@ -504,7 +504,7 @@ func TestDirectionalShadowFitBoundsAndOrdering(t *testing.T) {
 	}
 	highCaster := math3d.Vec3{X: 0, Y: bounds.Max.Y + 8, Z: 0}
 	ndc := lvp.TransformPoint(highCaster)
-	if ndc.Z < 0 || ndc.Z > 1 {
+	if ndc.Z < 0 || !(ndc.Z <= 1) {
 		t.Fatalf("high caster with CasterPadding projected to Z=%v, want inside [0, 1]", ndc.Z)
 	}
 }
@@ -537,7 +537,7 @@ func TestDirectionalShadowTexelSnapping(t *testing.T) {
 	staticPoint := math3d.Vec3{X: 1.25, Y: 0.5, Z: -0.75}
 	p0 := baseLVP.TransformPoint(staticPoint)
 	p1 := subLVP.TransformPoint(staticPoint)
-	if math.Abs(float64(p0.X-p1.X)) > 1e-6 || math.Abs(float64(p0.Y-p1.Y)) > 1e-6 {
+	if !(math.Abs(float64(p0.X-p1.X)) <= 1e-6) || !(math.Abs(float64(p0.Y-p1.Y)) <= 1e-6) {
 		t.Fatalf("sub-texel target move shifted static point XY: %v -> %v", p0, p1)
 	}
 
@@ -551,7 +551,7 @@ func TestDirectionalShadowTexelSnapping(t *testing.T) {
 	p2 := movedLVP.TransformPoint(staticPoint)
 	duTexels := float64((p2.X-p0.X)*0.5) * float64(res)
 	dvTexels := float64((p0.Y-p2.Y)*0.5) * float64(res)
-	if math.Abs(duTexels-math.Round(duTexels)) > 1e-4 || math.Abs(dvTexels-math.Round(dvTexels)) > 1e-4 {
+	if !(math.Abs(duTexels-math.Round(duTexels)) <= 1e-4) || !(math.Abs(dvTexels-math.Round(dvTexels)) <= 1e-4) {
 		t.Fatalf("texel-snapped move produced fractional texel shift: du=%v dv=%v", duTexels, dvTexels)
 	}
 }
@@ -590,7 +590,7 @@ func TestDirectionalShadowFitBoundsTexelStable(t *testing.T) {
 		}
 		for _, p := range statics {
 			du, dv := texelShift(base, lvp, p)
-			if math.Abs(du-math.Round(du)) > 2e-3 || math.Abs(dv-math.Round(dv)) > 2e-3 {
+			if !(math.Abs(du-math.Round(du)) <= 2e-3) || !(math.Abs(dv-math.Round(dv)) <= 2e-3) {
 				t.Errorf("%s: static point %v moved by a fractional number of texels (%v, %v)", m.name, p, du, dv)
 			}
 			if m.wantZero && (math.Round(du) != 0 || math.Round(dv) != 0) {
@@ -608,7 +608,7 @@ func TestDirectionalShadowFitBoundsTexelStable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("turned FitBounds: %v", err)
 	}
-	if w0, w1 := width(base), width(turned); math.Abs(float64(w0-w1)) > 1e-4*float64(w0) {
+	if w0, w1 := width(base), width(turned); !(math.Abs(float64(w0-w1)) <= 1e-4*float64(w0)) {
 		t.Errorf("frustum width changed with light direction: %v -> %v", w0, w1)
 	}
 }
@@ -1299,7 +1299,7 @@ func TestDirectionalShadowFitExtentMatchesFitBounds(t *testing.T) {
 			t.Fatalf("TexelSnap=%v FitExtent: %v", snap, err)
 		}
 		got := 2 / math3d.Vec3{X: lvp[0], Y: lvp[4], Z: lvp[8]}.Len()
-		if math.Abs(float64(got-extent)) > 1e-4*float64(extent) {
+		if !(math.Abs(float64(got-extent)) <= 1e-4*float64(extent)) {
 			t.Errorf("TexelSnap=%v FitExtent=%v, matrix width=%v", snap, extent, got)
 		}
 		if extent <= 0 {

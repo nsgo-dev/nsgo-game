@@ -53,19 +53,19 @@ func assertUnitNormalsAndValid(t *testing.T, m render3d.Mesh) {
 	}
 	for i, n := range m.Normals {
 		l := n.Len()
-		if math.Abs(float64(l-1)) > 1e-3 {
+		if !(math.Abs(float64(l-1)) <= 1e-3) {
 			t.Fatalf("normal %d = %v has len %v, want 1", i, n, l)
 		}
 	}
 	for i, tg := range m.Tangents {
 		v := math3d.Vec3{X: tg.X, Y: tg.Y, Z: tg.Z}
 		l := v.Len()
-		if math.Abs(float64(l-1)) > 1e-3 {
+		if !(math.Abs(float64(l-1)) <= 1e-3) {
 			t.Fatalf("tangent %d = %v has len %v, want 1", i, tg, l)
 		}
 		if len(m.Normals) == len(m.Positions) {
 			dot := math.Abs(float64(v.Dot(m.Normals[i])))
-			if dot > 1e-3 {
+			if !(dot <= 1e-3) {
 				t.Fatalf("tangent %d not orthogonal to normal: dot=%v", i, dot)
 			}
 		}
@@ -114,7 +114,7 @@ func TestTwistBendTaperAndSliceMesh(t *testing.T) {
 		// Top face bends 90 degrees toward +Z and lands at Z = r = 1 / (pi/2) with normal +Z.
 		r := float32(2 / math.Pi)
 		b := got.Bounds()
-		if math.Abs(float64(b.Max.Z-r)) > 1e-3 {
+		if !(math.Abs(float64(b.Max.Z-r)) <= 1e-3) {
 			t.Fatalf("bent bounds Max.Z = %v, expected %v", b.Max.Z, r)
 		}
 		foundEndNormals := 0
@@ -142,7 +142,7 @@ func TestTwistBendTaperAndSliceMesh(t *testing.T) {
 		}
 		assertUnitNormalsAndValid(t, got)
 		for _, p := range got.Positions {
-			if math.Abs(float64(p.Y-0.5)) < 1e-5 && (math.Abs(float64(p.X)) > 1e-4 || math.Abs(float64(p.Z)) > 1e-4) {
+			if math.Abs(float64(p.Y-0.5)) < 1e-5 && (!(math.Abs(float64(p.X)) <= 1e-4) || !(math.Abs(float64(p.Z)) <= 1e-4)) {
 				t.Fatalf("top vertex %v did not collapse to axis", p)
 			}
 		}
@@ -182,13 +182,13 @@ func TestTwistBendTaperAndSliceMesh(t *testing.T) {
 			t.Fatalf("got %d verts, %d indices; want 5 and 9", len(got.Positions), len(got.Indices))
 		}
 		for i := 3; i < 5; i++ {
-			if math.Abs(float64(got.LinearColors[i].X-0.5)) > 1e-5 {
+			if !(math.Abs(float64(got.LinearColors[i].X-0.5)) <= 1e-5) {
 				t.Fatalf("cut vertex %d LinearColor = %v, want 0.5", i, got.LinearColors[i])
 			}
-			if math.Abs(float64(got.Custom["_MASK"].Data[i]-0.5)) > 1e-5 {
+			if !(math.Abs(float64(got.Custom["_MASK"].Data[i]-0.5)) <= 1e-5) {
 				t.Fatalf("cut vertex %d _MASK = %v, want 0.5", i, got.Custom["_MASK"].Data[i])
 			}
-			if math.Abs(float64(got.ExtraUVs[0][i].Y-1.0)) > 1e-5 {
+			if !(math.Abs(float64(got.ExtraUVs[0][i].Y-1.0)) <= 1e-5) {
 				t.Fatalf("cut vertex %d ExtraUVs = %v, want Y=1", i, got.ExtraUVs[0][i])
 			}
 		}
@@ -261,7 +261,7 @@ func TestDeformAlongCurveQuarterCircleArcLengthAndNormals(t *testing.T) {
 	)
 	arcLen := curve.Length()
 	wantArcLen := float32(0.5 * math.Pi * float64(R))
-	if math.Abs(float64(arcLen-wantArcLen)) > 0.01 {
+	if !(math.Abs(float64(arcLen-wantArcLen)) <= 0.01) {
 		t.Fatalf("quarter-circle curve length = %v, want ~%v", arcLen, wantArcLen)
 	}
 
@@ -285,10 +285,10 @@ func TestDeformAlongCurveQuarterCircleArcLengthAndNormals(t *testing.T) {
 	for i, orig := range bar.Positions {
 		p := got.Positions[i]
 		radial := math.Hypot(float64(p.X), float64(p.Z))
-		if radial < float64(R)-0.15 || radial > float64(R)+0.15 {
+		if radial < float64(R)-0.15 || !(radial <= float64(R)+0.15) {
 			t.Fatalf("vert %d deformed pos %v has radial %v outside [%v, %v]", i, p, radial, R-0.15, R+0.15)
 		}
-		if orig.X > arcLen*0.5-1e-4 && math.Abs(float64(bar.Normals[i].X-1)) < 1e-4 {
+		if !(orig.X <= arcLen*0.5-1e-4) && math.Abs(float64(bar.Normals[i].X-1)) < 1e-4 {
 			endCapFound = true
 			// Tangent at t=1 points along -X; +X cap normal must now point along -X.
 			if got.Normals[i].Dot(math3d.Vec3{X: -1}) < 0.99 {
@@ -546,7 +546,7 @@ func TestDeformAlongCurveBoundaryNormalsWrapExtendAndNon2PiTwist(t *testing.T) {
 					t.Fatalf("start cap vert %d normal %v, want (0,0,-1) (dot=%v)", i, got.Normals[i], dot)
 				}
 			}
-			if orig.X > halfLen-1e-4 && arcBar.Normals[i].X > 0.99 {
+			if !(orig.X <= halfLen-1e-4) && !(arcBar.Normals[i].X <= 0.99) {
 				endChecked++
 				if dot := got.Normals[i].Dot(math3d.Vec3{X: -1}); dot < 0.99 {
 					t.Fatalf("end cap vert %d normal %v, want (-1,0,0) (dot=%v)", i, got.Normals[i], dot)
@@ -587,7 +587,7 @@ func TestDeformAlongCurveBoundaryNormalsWrapExtendAndNon2PiTwist(t *testing.T) {
 						t.Fatalf("twist=%v s=0 cap vert %d normal %v, want %v (dot=%v)", twistAngle, i, got.Normals[i], t0.Neg(), dot)
 					}
 				}
-				if orig.Z > halfL-1e-4 && barZ.Normals[i].Z > 0.99 {
+				if !(orig.Z <= halfL-1e-4) && !(barZ.Normals[i].Z <= 0.99) {
 					if dot := got.Normals[i].Dot(t1); dot < 0.99 {
 						t.Fatalf("twist=%v s=L cap vert %d normal %v, want %v (dot=%v)", twistAngle, i, got.Normals[i], t1, dot)
 					}
@@ -620,7 +620,7 @@ func TestDeformAlongCurveFitToCurveWrapKeepsFarEndOnCurveEnd(t *testing.T) {
 			continue
 		}
 		top++
-		if d := got.Positions[i].Z - curveLen; d > 1e-3 || d < -1e-3 {
+		if d := got.Positions[i].Z - curveLen; !(d <= 1e-3) || d < -1e-3 {
 			t.Fatalf("far-end vert %d z = %v, want curve end %v", i, got.Positions[i].Z, curveLen)
 		}
 	}
@@ -672,7 +672,7 @@ func TestDeformEdgeCasesTightBendRawCoordBoundsLimitsAndTinyAngle(t *testing.T) 
 		}
 		assertUnitNormalsAndValid(t, got)
 		b := got.Bounds()
-		if math.Abs(float64(b.Min.X-1.5)) > 1e-4 || math.Abs(float64(b.Max.X-2.5)) > 1e-4 {
+		if !(math.Abs(float64(b.Min.X-1.5)) <= 1e-4) || !(math.Abs(float64(b.Max.X-2.5)) <= 1e-4) {
 			t.Fatalf("UseRawAxisCoord X bounds = [%v, %v], want [1.5, 2.5]", b.Min.X, b.Max.X)
 		}
 	})

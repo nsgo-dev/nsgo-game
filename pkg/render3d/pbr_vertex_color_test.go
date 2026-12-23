@@ -358,7 +358,7 @@ func TestPBRVertexColorEvaluateMaterialCPU(t *testing.T) {
 		ViewDir:        math3d.Vec3{Z: 1},
 		FrontFacing:    true,
 	})
-	if gotBlack.Linear.X >= refDefault.Linear.X || gotBlack.Linear.Y >= refDefault.Linear.Y || gotBlack.Linear.Z >= refDefault.Linear.Z {
+	if !(gotBlack.Linear.X < refDefault.Linear.X) || !(gotBlack.Linear.Y < refDefault.Linear.Y) || !(gotBlack.Linear.Z < refDefault.Linear.Z) {
 		t.Fatalf("expected black vertex color to darken linear output: black=%v default=%v", gotBlack.Linear, refDefault.Linear)
 	}
 
@@ -403,7 +403,7 @@ func TestPBRVertexColorEvaluateMaterialCPU(t *testing.T) {
 		ViewDir:            math3d.Vec3{Z: 1},
 		FrontFacing:        true,
 	})
-	if math.Abs(float64(blended.SRGB.W-0.2)) > 1e-5 || math.Abs(float64(blended.Linear.W-0.2)) > 1e-5 {
+	if !(math.Abs(float64(blended.SRGB.W-0.2)) <= 1e-5) || !(math.Abs(float64(blended.Linear.W-0.2)) <= 1e-5) {
 		t.Fatalf("AlphaBlend output alpha = (linear %v, srgb %v), want 0.2", blended.Linear.W, blended.SRGB.W)
 	}
 
@@ -414,10 +414,10 @@ func TestPBRVertexColorEvaluateMaterialCPU(t *testing.T) {
 		Roughness: 0.5,
 	}
 	tinted := pbrMat.WithVertexColor(math3d.Vec4{X: 0.5, Y: 0.25, Z: 1, W: 0.75})
-	if math.Abs(float64(tinted.BaseColor.X-0.4)) > 1e-6 ||
-		math.Abs(float64(tinted.BaseColor.Y-0.15)) > 1e-6 ||
-		math.Abs(float64(tinted.BaseColor.Z-0.4)) > 1e-6 ||
-		math.Abs(float64(tinted.Alpha-0.75)) > 1e-6 {
+	if !(math.Abs(float64(tinted.BaseColor.X-0.4)) <= 1e-6) ||
+		!(math.Abs(float64(tinted.BaseColor.Y-0.15)) <= 1e-6) ||
+		!(math.Abs(float64(tinted.BaseColor.Z-0.4)) <= 1e-6) ||
+		!(math.Abs(float64(tinted.Alpha-0.75)) <= 1e-6) {
 		t.Fatalf("WithVertexColor = %+v", tinted)
 	}
 }
@@ -1043,9 +1043,7 @@ func TestPBRVertexColorKhronosVertexColorTest(t *testing.T) {
 			continue
 		}
 		z := (cm.Positions[i0].Z + cm.Positions[i1].Z + cm.Positions[i2].Z) / 3
-		if z > maxFrontZ {
-			maxFrontZ = z
-		}
+		maxFrontZ = max(maxFrontZ, z)
 	}
 
 	vp := cam.ViewProj()

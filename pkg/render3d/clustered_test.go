@@ -266,12 +266,12 @@ func TestClusterLightFromPointAndSpotMatchLightRigAttenuation(t *testing.T) {
 	for _, p := range []math3d.Vec3{{}, {X: 0.5, Z: 0.3}, {X: 1.5, Y: 0.2, Z: -1}, {X: 3}, {X: -2, Z: 2}} {
 		_, got := render3d.EvaluateLightAttenuation(cl, p)
 		want := render3d.PointLightAttenuation(ranged.Position.Sub(p).LenSq(), ranged.Range) * ranged.Intensity
-		if math.Abs(float64(got-want)) > 1e-5*(1+float64(want)) {
+		if !(math.Abs(float64(got-want)) <= 1e-5*(1+float64(want))) {
 			t.Fatalf("point attenuation at %v = %v, want %v", p, got, want)
 		}
 		_, got = render3d.EvaluateLightAttenuation(cs, p)
 		want = spot.Attenuation(p) * spot.Intensity
-		if math.Abs(float64(got-want)) > 1e-5*(1+float64(want)) {
+		if !(math.Abs(float64(got-want)) <= 1e-5*(1+float64(want))) {
 			t.Fatalf("spot attenuation at %v = %v, want %v", p, got, want)
 		}
 	}
@@ -282,7 +282,7 @@ func TestClusterLightFromPointAndSpotMatchLightRigAttenuation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ClusterLightFromPoint(unbounded): %v", err)
 	}
-	if want := float32(math.Sqrt(4 * 1 / render3d.ClusterRangeCutoff)); math.Abs(float64(cu.Range-want)) > 1e-3 {
+	if want := float32(math.Sqrt(4 * 1 / render3d.ClusterRangeCutoff)); !(math.Abs(float64(cu.Range-want)) <= 1e-3) {
 		t.Fatalf("derived range = %v, want %v", cu.Range, want)
 	}
 	if err := cu.Validate(); err != nil {
@@ -323,7 +323,7 @@ func TestClusterGridLogarithmicSlicesAndBinarySearch(t *testing.T) {
 	}
 	for s := 0; s <= render3d.DefaultClusterSlicesZ; s++ {
 		want := float32(float64(near) * math.Pow(float64(far)/float64(near), float64(s)/float64(render3d.DefaultClusterSlicesZ)))
-		if math.Abs(float64(depths[s]-want)) > 1e-4*float64(want+1) {
+		if !(math.Abs(float64(depths[s]-want)) <= 1e-4*float64(want+1)) {
 			t.Fatalf("slice depth[%d] = %v, want %v", s, depths[s], want)
 		}
 	}
@@ -347,7 +347,7 @@ func TestClusterGridLogarithmicSlicesAndBinarySearch(t *testing.T) {
 		t.Fatal("BuildFrustum returned false for orthographic matrix")
 	}
 	orthoDepths := grid.SliceDepths()
-	if math.Abs(float64(orthoDepths[12]-25.05)) > 1e-3 {
+	if !(math.Abs(float64(orthoDepths[12]-25.05)) <= 1e-3) {
 		t.Fatalf("ortho midpoint depth = %v, want ~25.05", orthoDepths[12])
 	}
 }
@@ -1090,7 +1090,7 @@ func TestExtractEmissiveClusterLightsValidationAndMerging(t *testing.T) {
 	if c0.Category != 1 || c0.TriCount != 4 || c0.Priority != 3.5 {
 		t.Fatalf("unexpected merged cluster: %+v", c0)
 	}
-	if math.Abs(float64(c0.Light.Position.X-2.0)) > 1e-3 || math.Abs(float64(c0.Light.Position.Z-1.25)) > 1e-3 {
+	if !(math.Abs(float64(c0.Light.Position.X-2.0)) <= 1e-3) || !(math.Abs(float64(c0.Light.Position.Z-1.25)) <= 1e-3) {
 		t.Fatalf("unexpected offset position %v, want (2, 2, 1.25)", c0.Light.Position)
 	}
 	if err := c0.Light.Validate(); err != nil {
@@ -1112,7 +1112,7 @@ func TestExtractEmissiveClusterLightsValidationAndMerging(t *testing.T) {
 	if len(doubleSided) != 1 || doubleSided[0].Normal != (math3d.Vec3{}) {
 		t.Fatalf("expected canceled normal on double-sided sign, got %+v", doubleSided)
 	}
-	if doubleSided[0].Light.Position.Sub(math3d.Vec3{X: 10, Y: 3, Z: 5}).Len() > 1e-3 {
+	if !(doubleSided[0].Light.Position.Sub(math3d.Vec3{X: 10, Y: 3, Z: 5}).Len() <= 1e-3) {
 		t.Fatalf("double-sided sign drifted from (10, 3, 5) to %v", doubleSided[0].Light.Position)
 	}
 }
@@ -1157,10 +1157,10 @@ func TestSelectBudgetedClusterLightsAndClusteredSystem(t *testing.T) {
 	if len(active) != 4 {
 		t.Fatalf("got %d budgeted lights, want 4", len(active))
 	}
-	if math.Abs(float64(active[0].Position.X-404.0)) > 1e-3 {
+	if !(math.Abs(float64(active[0].Position.X-404.0)) <= 1e-3) {
 		t.Fatalf("expected Pinned hero cluster at X=404.0 first, got X=%v", active[0].Position.X)
 	}
-	if math.Abs(float64(active[1].Position.X-2.0)) > 1e-3 {
+	if !(math.Abs(float64(active[1].Position.X-2.0)) <= 1e-3) {
 		t.Fatalf("expected nearest street cluster at X=2.0 second, got X=%v", active[1].Position.X)
 	}
 

@@ -36,7 +36,7 @@ func TestCSMPCFSpacingScalesTapStep(t *testing.T) {
 		t.Fatalf("PCFSpacing 1 tap step = %v, want %v", got, one)
 	}
 	three, threeFrame := tapStep(3)
-	if math.Abs(float64(three-3*one)) > 1e-9 {
+	if !(math.Abs(float64(three-3*one)) <= 1e-9) {
 		t.Fatalf("PCFSpacing 3 tap step = %v, want %v", three, 3*one)
 	}
 
@@ -56,7 +56,7 @@ func TestCSMPCFSpacingScalesTapStep(t *testing.T) {
 	depth := -view.TransformPoint(center).Z
 	near := render3d.EvaluateCSMShadow(oneFrame, atlas, center, n, depth)
 	wide := render3d.EvaluateCSMShadow(threeFrame, atlas, center, n, depth)
-	if near != 1 || wide >= 1 {
+	if near != 1 || !(wide < 1) {
 		t.Fatalf("visibility next to an occluder 3 texels away: %v with 1-texel taps, %v with 3-texel taps; want 1 and below 1", near, wide)
 	}
 

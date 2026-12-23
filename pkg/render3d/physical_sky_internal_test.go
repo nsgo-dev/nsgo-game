@@ -117,7 +117,7 @@ func TestPhysicalSkyMatchesReferenceIntegral(t *testing.T) {
 					if want[c] <= 0 {
 						t.Fatalf("%s: sun %v deg, view %v: reference channel %d is %v, want a lit sky", tc.name, sunElev, view, c, want[c])
 					}
-					if rel := math.Abs(got[c]-want[c]) / want[c]; rel > tc.tolerance {
+					if rel := math.Abs(got[c]-want[c]) / want[c]; !(rel <= tc.tolerance) {
 						t.Errorf("%s: sun %v deg, view %v: channel %d = %.6g, reference %.6g (%.1f%% off)", tc.name, sunElev, view, c, got[c], want[c], rel*100)
 					}
 				}

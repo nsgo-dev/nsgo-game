@@ -211,7 +211,7 @@ func assertFloat4Near(t *testing.T, pix []float32, w, x, y int, want [4]float32,
 	off := (y*w + x) * 4
 	got := [4]float32{pix[off], pix[off+1], pix[off+2], pix[off+3]}
 	for c := range 4 {
-		if math.Abs(float64(got[c]-want[c])) > tol {
+		if !(math.Abs(float64(got[c]-want[c])) <= tol) {
 			t.Errorf("float pixel (%d, %d) = %v, want %v (tol %g)", x, y, got, want, tol)
 			return
 		}
@@ -858,7 +858,7 @@ func TestFramebufferSnapshotMidFramePassOrderingAndResize(t *testing.T) {
 	if hdrReadErr != nil || len(hdrRaw) < 8 {
 		t.Fatalf("ReadTexture HDR snapshot: len=%d err=%v", len(hdrRaw), hdrReadErr)
 	}
-	if rVal := render3d.HalfToFloat32(binary.LittleEndian.Uint16(hdrRaw[0:2])); math.Abs(float64(rVal-3.5)) > 1e-2 {
+	if rVal := render3d.HalfToFloat32(binary.LittleEndian.Uint16(hdrRaw[0:2])); !(math.Abs(float64(rVal-3.5)) <= 1e-2) {
 		t.Fatalf("HDR snapshot R = %v, want 3.5", rVal)
 	}
 

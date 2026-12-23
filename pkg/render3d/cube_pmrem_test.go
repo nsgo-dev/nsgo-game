@@ -243,7 +243,7 @@ func TestCubeRenderTargetSixFacesSingleEncoder(t *testing.T) {
 					float32(faceColors[f].B) / 255.0,
 				}
 				for ch := range 3 {
-					if math.Abs(float64(got[ch]-want[ch])) > 0.03 {
+					if !(math.Abs(float64(got[ch]-want[ch])) <= 0.03) {
 						t.Fatalf("face %d (%v) ch %d = %.3f, want %.3f (got=%v)", f, dirs[f], ch, got[ch], want[ch], got)
 					}
 				}
@@ -390,12 +390,12 @@ func TestCubeCameraOrientationOffCenterAndAmortization(t *testing.T) {
 	}
 	// Y-mirrored direction (+2, -1, -0.8) must be dark (proves vertical orientation is exact, not upside-down!).
 	missRedY := sampleGPUCubemapDirection(t, sr, rt.GPUCubemap(), math3d.Vec3{X: 2, Y: -1, Z: -0.8}, 0)
-	if missRedY[0] > 0.25 {
+	if !(missRedY[0] <= 0.25) {
 		t.Fatalf("Y-mirrored direction (+2,-1,-0.8) = %v, want dark (vertical orientation flipped!)", missRedY)
 	}
 	// Z-mirrored direction (+2, +1, +0.8) must be dark (proves horizontal handedness is exact!).
 	missRedZ := sampleGPUCubemapDirection(t, sr, rt.GPUCubemap(), math3d.Vec3{X: 2, Y: 1, Z: 0.8}, 0)
-	if missRedZ[0] > 0.25 {
+	if !(missRedZ[0] <= 0.25) {
 		t.Fatalf("Z-mirrored direction (+2,+1,+0.8) = %v, want dark (horizontal orientation mirrored!)", missRedZ)
 	}
 	// +Y ceiling and +Z wall.
@@ -437,10 +437,10 @@ func TestCubeCameraOrientationOffCenterAndAmortization(t *testing.T) {
 	_, projRev := cubeCam.FaceViewProj(gpu.CubeFacePosZ)
 	nearClip := projRev.MulVec4(math3d.Vec4{Z: -cubeCam.Near(), W: 1})
 	farClip := projRev.MulVec4(math3d.Vec4{Z: -cubeCam.Far(), W: 1})
-	if math.Abs(float64(nearClip.Z/nearClip.W-1.0)) > 1e-4 {
+	if !(math.Abs(float64(nearClip.Z/nearClip.W-1.0)) <= 1e-4) {
 		t.Fatalf("ReversedZ near depth = %v, want 1", nearClip.Z/nearClip.W)
 	}
-	if math.Abs(float64(farClip.Z/farClip.W)) > 1e-4 {
+	if !(math.Abs(float64(farClip.Z/farClip.W)) <= 1e-4) {
 		t.Fatalf("ReversedZ far depth = %v, want 0", farClip.Z/farClip.W)
 	}
 }
@@ -526,7 +526,7 @@ func TestGPUPMREMGeneratorMatchesCPUAndIncremental(t *testing.T) {
 			for ch := range 3 {
 				diff := math.Abs(float64(gpuVal[ch] - cpuVal[ch]))
 				tol := math.Max(0.18, 0.12*float64(cpuVal[ch]))
-				if diff > tol {
+				if !(diff <= tol) {
 					t.Fatalf("PMREM mismatch at lod=%v dir=%v ch=%d: gpu=%.3f cpu=%.3f (diff=%.3f tol=%.3f)",
 						lod, d, ch, gpuVal[ch], cpuVal[ch], diff, tol)
 				}
@@ -562,7 +562,7 @@ func TestGPUPMREMGeneratorMatchesCPUAndIncremental(t *testing.T) {
 		{1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1},
 	})
 	evalConst := faceSH.Evaluate(math3d.Vec3{Y: 1})
-	if math.Abs(float64(evalConst[0])-math.Pi) > 0.05 {
+	if !(math.Abs(float64(evalConst[0])-math.Pi) <= 0.05) {
 		t.Fatalf("uniform IrradianceSHFromFaceAverages = %v, want ~pi", evalConst)
 	}
 
@@ -598,7 +598,7 @@ func TestGPUPMREMGeneratorMatchesCPUAndIncremental(t *testing.T) {
 		}
 	}
 	incUp := sampleGPUCubemapDirection(t, sr, incRT.GPUCubemap(), upDir, 2)
-	if math.Abs(float64(incUp[0]-mip2[0])) > 0.02 {
+	if !(math.Abs(float64(incUp[0]-mip2[0])) <= 0.02) {
 		t.Fatalf("incremental mip 2 = %v, want %v (full prefilter)", incUp, mip2)
 	}
 }
@@ -628,12 +628,8 @@ func TestStudioEnvironmentHDRCubemap(t *testing.T) {
 				t.Fatalf("non-deterministic texel face %d idx %d: %v != %v", f, i, c, cm2.Faces[f][i])
 			}
 			for ch := range 3 {
-				if c[ch] < minVal {
-					minVal = c[ch]
-				}
-				if c[ch] > maxVal {
-					maxVal = c[ch]
-				}
+				minVal = min(minVal, c[ch])
+				maxVal = max(maxVal, c[ch])
 			}
 		}
 	}
@@ -662,7 +658,7 @@ func TestStudioEnvironmentHDRCubemap(t *testing.T) {
 	origSample := cm1.Sample(d)
 	rotSample := cmRot.Sample(rotD)
 	for ch := range 3 {
-		if math.Abs(float64(origSample[ch]-rotSample[ch])) > 0.08 {
+		if !(math.Abs(float64(origSample[ch]-rotSample[ch])) <= 0.08) {
 			t.Fatalf("rotated studio ch %d = %v, want %v", ch, rotSample[ch], origSample[ch])
 		}
 	}
@@ -820,10 +816,10 @@ func TestCubeCameraFaceSceneCameraMatchesFaceViewProj(t *testing.T) {
 				t.Fatalf("reversedZ=%v face=%d: cam.Projection.ReversedZ = %v", reversedZ, f, cam.Projection.ReversedZ)
 			}
 			for i := range 16 {
-				if math.Abs(float64(gotProj[i]-wantProj[i])) > 1e-5 {
+				if !(math.Abs(float64(gotProj[i]-wantProj[i])) <= 1e-5) {
 					t.Fatalf("reversedZ=%v face=%d proj[%d] = %v, want %v", reversedZ, f, i, gotProj[i], wantProj[i])
 				}
-				if math.Abs(float64(gotView[i]-wantView[i])) > 1e-5 {
+				if !(math.Abs(float64(gotView[i]-wantView[i])) <= 1e-5) {
 					t.Fatalf("reversedZ=%v face=%d view[%d] = %v, want %v", reversedZ, f, i, gotView[i], wantView[i])
 				}
 			}
@@ -921,7 +917,7 @@ func TestGPUPMREMUnframedMultipleSlicesAndBoundedRetirement(t *testing.T) {
 	for f := range 6 {
 		got := sampleGPUCubemapDirection(t, sr, dstRT.GPUCubemap(), dirs[f], 0)
 		for ch := range 3 {
-			if math.Abs(float64(got[ch]-faceColorsA[f][ch])) > 0.1 {
+			if !(math.Abs(float64(got[ch]-faceColorsA[f][ch])) <= 0.1) {
 				t.Fatalf("unframed face %d ch %d = %.3f, want %.3f (clobbered uniform slot?)", f, ch, got[ch], faceColorsA[f][ch])
 			}
 		}
@@ -1012,7 +1008,7 @@ func TestCubeRenderTargetResizeAlwaysDefersAndTracksFlipPipeline(t *testing.T) {
 	}
 	// Sampling oldView must still succeed before BeginFrame releases it.
 	got := sampleGPUCubemapDirection(t, sr, oldView, math3d.Vec3{X: 1}, 0)
-	if got[0] < 0.8 || got[1] > 0.1 {
+	if got[0] < 0.8 || !(got[1] <= 0.1) {
 		t.Fatalf("sampled deferred cubemap +X = %v, want red", got)
 	}
 	// BeginFrame flushes the retired cubemap.
@@ -1159,7 +1155,7 @@ func TestUpdateGPUCubemapHDRFillsPartialMips(t *testing.T) {
 
 	for _, lod := range []float32{0, 1, 2, 3} {
 		got := sampleGPUCubemapDirection(t, sr, dst, math3d.Vec3{X: 1}, lod)
-		if got[0] > 0.1 || got[2] < 1.8 {
+		if !(got[0] <= 0.1) || got[2] < 1.8 {
 			t.Fatalf("UpdateGPUCubemapHDR partial mips lod=%v got=%v, want blue (~0,0,2)", lod, got)
 		}
 	}

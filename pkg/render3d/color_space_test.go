@@ -146,10 +146,10 @@ func TestGamutMatricesAndTransferFunctions(t *testing.T) {
 	}
 
 	// PQ reference values (ITU-R BT.2408 / SMPTE ST 2084).
-	if got := render3d.LinearToPQChannel(203.0 / 10000.0); math.Abs(float64(got)-0.580689) > 1e-4 {
+	if got := render3d.LinearToPQChannel(203.0 / 10000.0); !(math.Abs(float64(got)-0.580689) <= 1e-4) {
 		t.Errorf("LinearToPQ(203 nits) = %v, want ~0.580689", got)
 	}
-	if got := render3d.LinearToPQChannel(1000.0 / 10000.0); math.Abs(float64(got)-0.751827) > 1e-4 {
+	if got := render3d.LinearToPQChannel(1000.0 / 10000.0); !(math.Abs(float64(got)-0.751827) <= 1e-4) {
 		t.Errorf("LinearToPQ(1000 nits) = %v, want ~0.751827", got)
 	}
 	if got := render3d.LinearToPQChannel(-1); got != 0 {
@@ -165,16 +165,16 @@ func TestGamutMatricesAndTransferFunctions(t *testing.T) {
 		v := float32(i) / 500.0
 		pq := render3d.LinearToPQChannel(v)
 		back := render3d.PQToLinearChannel(pq)
-		if math.Abs(float64(back-v)) > 2e-4 {
+		if !(math.Abs(float64(back-v)) <= 2e-4) {
 			t.Fatalf("PQ round-trip failed at %v: pq=%v back=%v", v, pq, back)
 		}
 	}
 
 	// HLG reference values (ARIB STD-B67 / ITU-R BT.2100).
-	if got := render3d.LinearToHLGChannel(1.0 / 12.0); math.Abs(float64(got)-0.5) > 1e-5 {
+	if got := render3d.LinearToHLGChannel(1.0 / 12.0); !(math.Abs(float64(got)-0.5) <= 1e-5) {
 		t.Errorf("LinearToHLG(1/12) = %v, want 0.5", got)
 	}
-	if got := render3d.LinearToHLGChannel(1.0); math.Abs(float64(got)-1.0) > 1e-5 {
+	if got := render3d.LinearToHLGChannel(1.0); !(math.Abs(float64(got)-1.0) <= 1e-5) {
 		t.Errorf("LinearToHLG(1.0) = %v, want 1.0", got)
 	}
 	if got := render3d.LinearToHLGChannel(float32(math.NaN())); got != 0 {
@@ -187,7 +187,7 @@ func TestGamutMatricesAndTransferFunctions(t *testing.T) {
 		v := float32(i) / 500.0
 		hlg := render3d.LinearToHLGChannel(v)
 		back := render3d.HLGToLinearChannel(hlg)
-		if math.Abs(float64(back-v)) > 1e-4 {
+		if !(math.Abs(float64(back-v)) <= 1e-4) {
 			t.Fatalf("HLG round-trip failed at %v: hlg=%v back=%v", v, hlg, back)
 		}
 	}
@@ -463,9 +463,9 @@ func TestToneMapWideGamutHDRAndExtendedGradingCPUGPUParity(t *testing.T) {
 
 	assertClose := func(t *testing.T, label string, got [4]float32, want math3d.Vec3, tol float64) {
 		t.Helper()
-		if math.Abs(float64(got[0]-want.X)) > tol ||
-			math.Abs(float64(got[1]-want.Y)) > tol ||
-			math.Abs(float64(got[2]-want.Z)) > tol {
+		if !(math.Abs(float64(got[0]-want.X)) <= tol) ||
+			!(math.Abs(float64(got[1]-want.Y)) <= tol) ||
+			!(math.Abs(float64(got[2]-want.Z)) <= tol) {
 			t.Errorf("%s: GPU (%.4f, %.4f, %.4f) != CPU (%.4f, %.4f, %.4f) (tol %.4f)",
 				label, got[0], got[1], got[2], want.X, want.Y, want.Z, tol)
 		}
@@ -894,12 +894,12 @@ func TestHDRMidtoneAnchorAcrossMaxLuminance(t *testing.T) {
 				opts := sdrOpts
 				opts.MaxLuminanceNits = maxLum
 				gotMid := render3d.ApplyToneMap(midGray, opts)
-				if math.Abs(float64(gotMid.X-sdrMid.X)) > 1e-5 {
+				if !(math.Abs(float64(gotMid.X-sdrMid.X)) <= 1e-5) {
 					t.Errorf("%s maxLum=%.0f mid-gray %.5f drifted from SDR %.5f", op, maxLum, gotMid.X, sdrMid.X)
 				}
 				gotWhite := render3d.ApplyToneMap(white, opts)
 				// Diffuse white must remain anchored near paper white (within 1.1x paperWhite, never lifted 50%+).
-				if gotWhite.X > scRGBScale*1.1 {
+				if !(gotWhite.X <= scRGBScale*1.1) {
 					t.Errorf("%s maxLum=%.0f diffuse white %.4f exceeded 1.1x paper white (%.4f)", op, maxLum, gotWhite.X, scRGBScale*1.1)
 				}
 				// HDR highlights must increase monotonically and stay bounded by peakRatio * scRGBScale.
@@ -907,10 +907,10 @@ func TestHDRMidtoneAnchorAcrossMaxLuminance(t *testing.T) {
 				prev := gotWhite.X
 				for _, hi := range []float32{2.0, 5.0, 20.0} {
 					v := render3d.ApplyToneMap(math3d.Vec3{X: hi, Y: hi, Z: hi}, opts)
-					if maxLum > paperWhite && !(v.X > prev) {
+					if !(maxLum <= paperWhite) && !(v.X > prev) {
 						t.Errorf("%s maxLum=%.0f highlight %.1f (%.4f) did not rise above %.4f", op, maxLum, hi, v.X, prev)
 					}
-					if v.X > peakLimit+1e-3 {
+					if !(v.X <= peakLimit+1e-3) {
 						t.Errorf("%s maxLum=%.0f highlight %.1f (%.4f) exceeded peak %.4f", op, maxLum, hi, v.X, peakLimit)
 					}
 					prev = v.X
@@ -1033,7 +1033,7 @@ func TestHDR10HLGSubUnitMaxLuminanceParity(t *testing.T) {
 	got := decodeRGBA16FloatPixel(raw, w/2, h/2, w)
 	want := render3d.ApplyToneMap(inColor, opts)
 	for i, wv := range []float32{want.X, want.Y, want.Z} {
-		if math.Abs(float64(got[i]-wv)) > 0.005 {
+		if !(math.Abs(float64(got[i]-wv)) <= 0.005) {
 			t.Errorf("HLG sub-unit MaxLuminanceNits ch %d: GPU %.4f != CPU %.4f", i, got[i], wv)
 		}
 	}
@@ -1242,7 +1242,7 @@ func TestToneMapColorSpaceAutoEndToEndSwapchain(t *testing.T) {
 				OutputColorSpace: tc.wantSurfaceCS,
 			})
 			for i, wv := range []float32{wantSurf.X, wantSurf.Y, wantSurf.Z} {
-				if math.Abs(float64(surfPixel[i]-wv)) > tc.tol {
+				if !(math.Abs(float64(surfPixel[i]-wv)) <= tc.tol) {
 					t.Errorf("%s ColorSpaceAuto surface ch %d: GPU %.4f != CPU %.4f (tol %.4f)", tc.name, i, surfPixel[i], wv, tc.tol)
 				}
 			}
@@ -1252,7 +1252,7 @@ func TestToneMapColorSpaceAutoEndToEndSwapchain(t *testing.T) {
 				OutputColorSpace: tc.wantOff8BitCS,
 			})
 			for i, wv := range []float32{wantOff8.X, wantOff8.Y, wantOff8.Z} {
-				if math.Abs(float64(off8Pixel[i]-wv)) > 2.0/255.0 {
+				if !(math.Abs(float64(off8Pixel[i]-wv)) <= 2.0/255.0) {
 					t.Errorf("%s ColorSpaceAuto RGBA8 fallback ch %d: GPU %.4f != CPU %.4f", tc.name, i, off8Pixel[i], wv)
 				}
 			}

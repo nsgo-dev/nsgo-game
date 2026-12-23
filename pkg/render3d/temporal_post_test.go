@@ -272,7 +272,7 @@ func TestAAModeTAAAndHaltonJitter(t *testing.T) {
 	var pts [16][2]float32
 	for i := range uint64(16) {
 		dx, dy := render3d.HaltonJitter(i)
-		if dx < -0.5 || dx > 0.5 || dy < -0.5 || dy > 0.5 {
+		if dx < -0.5 || !(dx <= 0.5) || dy < -0.5 || !(dy <= 0.5) {
 			t.Fatalf("HaltonJitter(%d) = (%v, %v) outside [-0.5, 0.5]", i, dx, dy)
 		}
 		if i == 0 && dx == 0 && dy == 0 {
@@ -372,15 +372,15 @@ func TestVelocityPassPerObjectFloat16AndRGBA8(t *testing.T) {
 			}
 
 			mvx, mvy := sampleVel(45, 32)
-			if math.Abs(float64(mvx-0.1)) > float64(tc.tol) || math.Abs(float64(mvy-0.1)) > float64(tc.tol) {
+			if !(math.Abs(float64(mvx-0.1)) <= float64(tc.tol)) || !(math.Abs(float64(mvy-0.1)) <= float64(tc.tol)) {
 				t.Errorf("moving box velocity = (%v, %v), want (+0.1, +0.1) ± %v", mvx, mvy, tc.tol)
 			}
 			svx, svy := sampleVel(16, 32)
-			if math.Abs(float64(svx)) > 1e-4 || math.Abs(float64(svy)) > 1e-4 {
+			if !(math.Abs(float64(svx)) <= 1e-4) || !(math.Abs(float64(svy)) <= 1e-4) {
 				t.Errorf("stationary box velocity = (%v, %v), want (0, 0)", svx, svy)
 			}
 			bvx, bvy := sampleVel(2, 2)
-			if math.Abs(float64(bvx)) > 1e-4 || math.Abs(float64(bvy)) > 1e-4 {
+			if !(math.Abs(float64(bvx)) <= 1e-4) || !(math.Abs(float64(bvy)) <= 1e-4) {
 				t.Errorf("background velocity = (%v, %v), want (0, 0)", bvx, bvy)
 			}
 		})
@@ -507,16 +507,16 @@ func TestVelocityPassCameraDepthReprojectionAllProjections(t *testing.T) {
 			pPrevNDCX := pPrevClip.X / pPrevClip.W
 			expectedVelX := 0.5 - (pPrevNDCX*0.5 + 0.5)
 
-			if math.Abs(float64(center[0]-expectedVelX)) > 0.015 {
+			if !(math.Abs(float64(center[0]-expectedVelX)) <= 0.015) {
 				t.Errorf("%s: center vel.x = %v, want %v (vel=%v)", tc.name, center[0], expectedVelX, center)
 			}
-			if math.Abs(float64(center[1])) > 0.01 {
+			if !(math.Abs(float64(center[1])) <= 0.01) {
 				t.Errorf("%s: center vel.y = %v, want 0", tc.name, center[1])
 			}
 
 			// Pure camera translation: sky pixel at corner (2, 2) must have ~0 velocity (no NaN, no far-plane parallax)!
 			sky := pixels[2*w+2]
-			if math.IsNaN(float64(sky[0])) || math.IsNaN(float64(sky[1])) || math.Abs(float64(sky[0])) > 0.01 || math.Abs(float64(sky[1])) > 0.01 {
+			if math.IsNaN(float64(sky[0])) || math.IsNaN(float64(sky[1])) || !(math.Abs(float64(sky[0])) <= 0.01) || !(math.Abs(float64(sky[1])) <= 0.01) {
 				t.Errorf("%s: sky velocity under pure translation = (%v, %v), want (~0, ~0)", tc.name, sky[0], sky[1])
 			}
 
@@ -850,7 +850,7 @@ func TestTAAPassHDRAndSRGBNoDoubleGamma(t *testing.T) {
 		sr.WaitIdle()
 	}
 	px := readTextureRGBA16F(t, dev, sr, hdrDst.Color)[(h/2)*w+(w/2)]
-	if math.Abs(float64(px[0]-3.5)) > 0.1 || math.Abs(float64(px[1]-1.5)) > 0.1 {
+	if !(math.Abs(float64(px[0]-3.5)) <= 0.1) || !(math.Abs(float64(px[1]-1.5)) <= 0.1) {
 		t.Errorf("HDR TAA output = %v, want (~3.5, ~1.5, ~0.25, 1.0) without clamping", px)
 	}
 
@@ -888,7 +888,7 @@ func TestTAAPassHDRAndSRGBNoDoubleGamma(t *testing.T) {
 		sr.WaitIdle()
 	}
 	srgbPx := readTextureRGBA8(t, dev, sr, srgbDst.Color).RGBAAt(w/2, h/2)
-	if math.Abs(float64(int(srgbPx.R)-128)) > 3 {
+	if !(math.Abs(float64(int(srgbPx.R)-128)) <= 3) {
 		t.Errorf("sRGB target byte = %d, want 128 ± 3 (double-gamma would produce ~186)", srgbPx.R)
 	}
 }
@@ -1158,14 +1158,14 @@ func TestAfterimagePassDecayResetResizeAndZeroAllocs(t *testing.T) {
 			src = brightTex
 		}
 		got := step(src)
-		if math.Abs(float64(got-wv)) > 0.015 {
+		if !(math.Abs(float64(got-wv)) <= 0.015) {
 			t.Errorf("frame %d afterimage R = %v, want %v (0.8^%d)", k, got, wv, k)
 		}
 	}
 
 	// Reset() must clear the accumulated trail immediately on the very next frame.
 	ai.Reset()
-	if got := step(blackTex); got > 0.005 {
+	if got := step(blackTex); !(got <= 0.005) {
 		t.Errorf("after Reset(), black input produced R = %v, want 0", got)
 	}
 
@@ -1293,7 +1293,7 @@ func TestTemporalPassesScopeOwnerCaptureRingGrowthAndZeroLeaks(t *testing.T) {
 
 	cFirst := readTextureRGBA8(t, dev, sr, dstFirst.Color).RGBAAt(w/2, h/2)
 	cLast := readTextureRGBA8(t, dev, sr, dstLast.Color).RGBAAt(w/2, h/2)
-	if math.Abs(float64(int(cFirst.R)-200)) > 2 || math.Abs(float64(int(cLast.R)-200)) > 2 {
+	if !(math.Abs(float64(int(cFirst.R)-200)) <= 2) || !(math.Abs(float64(int(cLast.R)-200)) <= 2) {
 		t.Errorf("same-encoder ring growth corrupted pass output: first=%+v last=%+v", cFirst, cLast)
 	}
 
@@ -1621,7 +1621,7 @@ func TestTAAPassHDRSaturatedNeighborsNoBlowup(t *testing.T) {
 	for i, px := range pixels {
 		for c := range 3 {
 			v := float64(px[c])
-			if math.IsNaN(v) || math.IsInf(v, 0) || v < -1e-3 || v > 20.5 {
+			if math.IsNaN(v) || math.IsInf(v, 0) || v < -1e-3 || !(v <= 20.5) {
 				t.Fatalf("HDR saturated TAA pixel %d channel %d blew up: %v (full=%v)", i, c, v, px)
 			}
 		}
@@ -2004,7 +2004,7 @@ func TestVelocityPassJitterAlignmentRegionSRGBRejectionAndReactiveNaN(t *testing
 		sr.WaitIdle()
 	}
 	objVel := readTextureRGBA16F(t, dev, sr, vp.Texture())[(h/2)*w+(w/2)]
-	if math.Abs(float64(objVel[0])) > 0.005 || math.Abs(float64(objVel[1])) > 0.005 {
+	if !(math.Abs(float64(objVel[0])) <= 0.005) || !(math.Abs(float64(objVel[1])) <= 0.005) {
 		t.Errorf("jittered Region static RecordObjects vel = %v, want (~0, ~0)", objVel)
 	}
 
@@ -2015,7 +2015,7 @@ func TestVelocityPassJitterAlignmentRegionSRGBRejectionAndReactiveNaN(t *testing
 	dev.Submit(encCam.Finish())
 	sr.WaitIdle()
 	camVel := readTextureRGBA16F(t, dev, sr, vp.Texture())[(h/2)*w+(w/2)]
-	if math.Abs(float64(camVel[0])) > 0.005 || math.Abs(float64(camVel[1])) > 0.005 {
+	if !(math.Abs(float64(camVel[0])) <= 0.005) || !(math.Abs(float64(camVel[1])) <= 0.005) {
 		t.Errorf("jittered Region static ComputeCameraVelocity vel = %v, want (~0, ~0)", camVel)
 	}
 

@@ -70,7 +70,7 @@ func TestPostComposerHDRSurfaceToneMapThenLDRPass(t *testing.T) {
 			wantPx := render3d.ApplyToneMap(inColor, want)
 			got := [3]float32{pixel[0], pixel[1], pixel[2]}
 			for i, wv := range [3]float32{wantPx.X, wantPx.Y, wantPx.Z} {
-				if d := float64(got[i] - wv); d > tc.tol || d < -tc.tol {
+				if d := float64(got[i] - wv); !(d <= tc.tol) || d < -tc.tol {
 					t.Fatalf("%s output on %v = %v, want %v encoded for %v (tol %.4f)", tc.name, surfFmt, got, wantPx, tc.wantCS, tc.tol)
 				}
 			}

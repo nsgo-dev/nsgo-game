@@ -41,11 +41,11 @@ func TestAnimeMaterialTagAndSurfaceCPU(t *testing.T) {
 			if gotKind != tc.kind {
 				t.Errorf("UnpackAnimeCustomTag(Pack(%v, %v)) kind = %v", tc.kind, sub, gotKind)
 			}
-			if math.Abs(float64(gotSub-sub)) > 1e-4 {
+			if !(math.Abs(float64(gotSub-sub)) <= 1e-4) {
 				t.Errorf("UnpackAnimeCustomTag(Pack(%v, %v)) sub = %v", tc.kind, sub, gotSub)
 			}
 		}
-		if got := render3d.AnimeGBufferClass(tc.kind, 0.1, 1.0, false); math.Abs(float64(got-tc.cls)) > 1e-5 {
+		if got := render3d.AnimeGBufferClass(tc.kind, 0.1, 1.0, false); !(math.Abs(float64(got-tc.cls)) <= 1e-5) {
 			t.Errorf("AnimeGBufferClass(%v) = %v, want %v", tc.kind, got, tc.cls)
 		}
 	}
@@ -118,7 +118,7 @@ func TestAnimeMaterialTagAndSurfaceCPU(t *testing.T) {
 	inWet.CustomTag = render3d.PackAnimeCustomTag(render3d.AnimeKindGouacheGround, 1.0)
 	cDry := render3d.EvaluateAnimeSurface(inDry, env)
 	cWet := render3d.EvaluateAnimeSurface(inWet, env)
-	if cWet[0] >= cDry[0]-0.03 {
+	if !(cWet[0] < cDry[0]-0.03) {
 		t.Errorf("wet gouache ground did not darken/cool warm red channel: dry=%v wet=%v", cDry, cWet)
 	}
 
@@ -380,7 +380,7 @@ fn fs_parity(in: ParityVSOut) -> @location(0) vec4<f32> {
 			float32(px.A) / 255.0,
 		}
 		for ch := range 4 {
-			if math.Abs(float64(got[ch]-tc.want[ch])) > 0.025 {
+			if !(math.Abs(float64(got[ch]-tc.want[ch])) <= 0.025) {
 				t.Errorf("%s channel %d: GPU=%.3f CPU=%.3f", tc.name, ch, got[ch], tc.want[ch])
 			}
 		}
@@ -587,7 +587,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 		}
 		px := img.RGBAAt(int(pt.X), int(pt.Y))
 		gotCls := float32(px.A) / 255.0
-		if math.Abs(float64(gotCls-wantCls)) > 0.02 {
+		if !(math.Abs(float64(gotCls-wantCls)) <= 0.02) {
 			t.Errorf("%s G-Buffer alpha class = %.3f, want %.3f (px=%+v)", label, gotCls, wantCls, px)
 		}
 		// Normal is (0, 0, +1) -> (128, 128, 255).
@@ -912,10 +912,10 @@ func TestAnimePostPassAndStackRendering(t *testing.T) {
 		for x := max(2, wx-4); x <= min(w-3, wx+4); x++ {
 			dropGBuf := post3dLuma(rawImg, x, y) - post3dLuma(gbufImg, x, y)
 			dropDepth := post3dLuma(rawImg, x, y) - post3dLuma(depthOnlyImg, x, y)
-			if dropGBuf > 0.06 {
+			if !(dropGBuf <= 0.06) {
 				t.Fatalf("false ink line inside tilted flat wall (G-Buffer) at (%d,%d): luma drop %.3f", x, y, dropGBuf)
 			}
-			if dropDepth > 0.06 {
+			if !(dropDepth <= 0.06) {
 				t.Fatalf("false ink line inside tilted flat wall (depth-only) at (%d,%d): luma drop %.3f", x, y, dropDepth)
 			}
 		}

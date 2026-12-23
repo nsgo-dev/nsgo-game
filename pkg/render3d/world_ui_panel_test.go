@@ -374,10 +374,10 @@ func TestWorldUIPanelCurvedCylinderRayAndRender(t *testing.T) {
 	concave := makeCurved(false, 0, radius)
 	defer func() { _ = concave.Close() }()
 
-	if math.Abs(float64(concave.CylinderRadius()-radius)) > 1e-4 {
+	if !(math.Abs(float64(concave.CylinderRadius()-radius)) <= 1e-4) {
 		t.Fatalf("CylinderRadius() = %v, want %v", concave.CylinderRadius(), radius)
 	}
-	if math.Abs(float64(concave.Curvature()-1/radius)) > 1e-4 {
+	if !(math.Abs(float64(concave.Curvature()-1/radius)) <= 1e-4) {
 		t.Fatalf("Curvature() = %v, want %v", concave.Curvature(), 1/radius)
 	}
 
@@ -406,12 +406,12 @@ func TestWorldUIPanelCurvedCylinderRayAndRender(t *testing.T) {
 		if !hit.FrontFace {
 			t.Fatalf("concave ray for uv=%v expected FrontFace=true", uv)
 		}
-		if math.Abs(float64(hit.UV.X)-wantU) > 1e-3 || math.Abs(float64(hit.UV.Y)-wantV) > 1e-3 {
+		if !(math.Abs(float64(hit.UV.X)-wantU) <= 1e-3) || !(math.Abs(float64(hit.UV.Y)-wantV) <= 1e-3) {
 			t.Fatalf("concave uv=%v got (%v,%v)", uv, hit.UV.X, hit.UV.Y)
 		}
 		wantPX := wantU * pixelW
 		wantPY := wantV * pixelH
-		if math.Abs(float64(hit.LocalPoint.X)-wantPX) > 0.5 || math.Abs(float64(hit.LocalPoint.Y)-wantPY) > 0.5 {
+		if !(math.Abs(float64(hit.LocalPoint.X)-wantPX) <= 0.5) || !(math.Abs(float64(hit.LocalPoint.Y)-wantPY) <= 0.5) {
 			t.Fatalf("concave local point = (%v,%v), want (%v,%v)", hit.LocalPoint.X, hit.LocalPoint.Y, wantPX, wantPY)
 		}
 	}
@@ -429,7 +429,7 @@ func TestWorldUIPanelCurvedCylinderRayAndRender(t *testing.T) {
 	if !ok || backHit.FrontFace {
 		t.Fatalf("expected double-sided back-face hit with FrontFace=false, got ok=%v hit=%+v", ok, backHit)
 	}
-	if math.Abs(float64(backHit.UV.X)-0.5) > 1e-3 || math.Abs(float64(backHit.UV.Y)-0.5) > 1e-3 {
+	if !(math.Abs(float64(backHit.UV.X)-0.5) <= 1e-3) || !(math.Abs(float64(backHit.UV.Y)-0.5) <= 1e-3) {
 		t.Fatalf("back-face center UV = (%v,%v), want (0.5,0.5)", backHit.UV.X, backHit.UV.Y)
 	}
 
@@ -438,7 +438,7 @@ func TestWorldUIPanelCurvedCylinderRayAndRender(t *testing.T) {
 	defer func() { _ = convex.Close() }()
 	frontRay := math3d.Ray{Origin: math3d.Vec3{X: 0, Y: 0, Z: 3}, Dir: math3d.Vec3{X: 0, Y: 0, Z: -1}}
 	cHit, ok := convex.HitTest(frontRay)
-	if !ok || !cHit.FrontFace || math.Abs(float64(cHit.UV.X)-0.5) > 1e-3 || math.Abs(float64(cHit.UV.Y)-0.5) > 1e-3 {
+	if !ok || !cHit.FrontFace || !(math.Abs(float64(cHit.UV.X)-0.5) <= 1e-3) || !(math.Abs(float64(cHit.UV.Y)-0.5) <= 1e-3) {
 		t.Fatalf("convex front hit failed: ok=%v hit=%+v", ok, cHit)
 	}
 
@@ -674,7 +674,7 @@ func TestWorldUIPanelScrollDragTouchKeyboardNodeAndMultiPick(t *testing.T) {
 
 	centerRay := math3d.Ray{Origin: math3d.Vec3{X: 0, Y: 0, Z: 0}, Dir: math3d.Vec3{Z: -1}}
 	picked, ok := render3d.PickWorldUIPanel(centerRay, 0, panel, nearPanel)
-	if !ok || picked.Panel != nearPanel || math.Abs(float64(picked.T-1.5)) > 1e-4 {
+	if !ok || picked.Panel != nearPanel || !(math.Abs(float64(picked.T-1.5)) <= 1e-4) {
 		t.Fatalf("PickWorldUIPanel got ok=%v panel=%v T=%v, want nearPanel at T=1.5", ok, picked.Panel, picked.T)
 	}
 	// Occlusion maxT < 1.5 rejects both panels.
@@ -1381,7 +1381,7 @@ func TestWorldUIPanelInputEdgeCasesAndCurvedDrag(t *testing.T) {
 
 	centerRay := math3d.Ray{Origin: math3d.Vec3{Z: 2}, Dir: math3d.Vec3{Z: -1}}
 	hit, ok := tinyCurve.HitTest(centerRay)
-	if !ok || math.Abs(float64(hit.UV.X-0.5)) > 1e-4 || math.Abs(float64(hit.UV.Y-0.5)) > 1e-4 {
+	if !ok || !(math.Abs(float64(hit.UV.X-0.5)) <= 1e-4) || !(math.Abs(float64(hit.UV.Y-0.5)) <= 1e-4) {
 		t.Fatalf("tiny curvature center hit failed: ok=%v hit=%+v", ok, hit)
 	}
 

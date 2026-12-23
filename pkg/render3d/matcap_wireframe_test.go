@@ -163,26 +163,26 @@ func mcAssertPixelNear(t *testing.T, label string, got, want color.RGBA, tol int
 func TestMatcapUVMathAndPoleGuard(t *testing.T) {
 	// Front-facing viewDir=(0,0,1), normal=(0,0,1) -> center (0.5, 0.5).
 	uvCenter := render3d.EvaluateMatcapUV(math3d.Vec3{Z: 1}, math3d.Vec3{Z: 1})
-	if math.Abs(float64(uvCenter.X-0.5)) > 1e-5 || math.Abs(float64(uvCenter.Y-0.5)) > 1e-5 {
+	if !(math.Abs(float64(uvCenter.X-0.5)) <= 1e-5) || !(math.Abs(float64(uvCenter.Y-0.5)) <= 1e-5) {
 		t.Fatalf("center UV = %v, want (0.5, 0.5)", uvCenter)
 	}
 
 	// Right-facing normal=(1,0,0) -> u = 0.995, v = 0.5.
 	uvRight := render3d.EvaluateMatcapUV(math3d.Vec3{Z: 1}, math3d.Vec3{X: 1})
-	if math.Abs(float64(uvRight.X-0.995)) > 1e-5 || math.Abs(float64(uvRight.Y-0.5)) > 1e-5 {
+	if !(math.Abs(float64(uvRight.X-0.995)) <= 1e-5) || !(math.Abs(float64(uvRight.Y-0.5)) <= 1e-5) {
 		t.Fatalf("right UV = %v, want (0.995, 0.5)", uvRight)
 	}
 
 	// Up-facing normal=(0,1,0) -> u = 0.5, v = 0.005 (top of texture).
 	uvUp := render3d.EvaluateMatcapUV(math3d.Vec3{Z: 1}, math3d.Vec3{Y: 1})
-	if math.Abs(float64(uvUp.X-0.5)) > 1e-5 || math.Abs(float64(uvUp.Y-0.005)) > 1e-5 {
+	if !(math.Abs(float64(uvUp.X-0.5)) <= 1e-5) || !(math.Abs(float64(uvUp.Y-0.005)) <= 1e-5) {
 		t.Fatalf("up UV = %v, want (0.5, 0.005)", uvUp)
 	}
 
 	// Pole guard: |viewDir.Y| > 0.999 must not produce NaN or Inf.
 	for _, vd := range []math3d.Vec3{{Y: 1}, {Y: -1}, {X: 1e-6, Y: 0.99999, Z: 0}, {}} {
 		uv := render3d.EvaluateMatcapUV(vd, math3d.Vec3{X: 0.3, Y: 0.4, Z: 0.86})
-		if math.IsNaN(float64(uv.X)) || math.IsNaN(float64(uv.Y)) || uv.X < 0 || uv.X > 1 || uv.Y < 0 || uv.Y > 1 {
+		if math.IsNaN(float64(uv.X)) || math.IsNaN(float64(uv.Y)) || uv.X < 0 || !(uv.X <= 1) || uv.Y < 0 || !(uv.Y <= 1) {
 			t.Fatalf("pole/degenerate viewDir=%v produced invalid UV=%v", vd, uv)
 		}
 	}
@@ -1225,7 +1225,7 @@ func TestMatcapDrawColoredAndUVRotationAndValidation(t *testing.T) {
 	gotRot := sr.Image().RGBAAt(size/2, size/2)
 	// Under glTF KHR_texture_transform (+pi/2): (0.75, 0.25) -> (0.25, -0.75) + (0, 1) = (0.25, 0.25) = top-left (+Y tilt):
 	// high G (>190) and mid R (~128). Opposite rotation would hit bottom-right (-Y tilt, G < 90)!
-	if gotRot.G < 180 || math.Abs(float64(gotRot.R)-128) > 25 {
+	if gotRot.G < 180 || !(math.Abs(float64(gotRot.R)-128) <= 25) {
 		t.Errorf("UVRotation=pi/2 sampled wrong quadrant: pixel=%v, want top-left +Y tilt (R~128, G>180)", gotRot)
 	}
 

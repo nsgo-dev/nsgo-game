@@ -1438,7 +1438,7 @@ func TestPBRLightmapValidationAndClose(t *testing.T) {
 		ViewDir:     math3d.Vec3{Z: -1},
 		FrontFacing: false,
 	})
-	if blendRes.Discarded || math.Abs(float64(blendRes.SRGB.W-0.4)) > 1e-4 || blendRes.Normal.Z > -0.99 {
+	if blendRes.Discarded || !(math.Abs(float64(blendRes.SRGB.W-0.4)) <= 1e-4) || !(blendRes.Normal.Z <= -0.99) {
 		t.Errorf("unexpected blend/double-sided eval: %+v", blendRes)
 	}
 }

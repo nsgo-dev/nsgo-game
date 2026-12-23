@@ -34,7 +34,7 @@ func TestEmitFromMeshAndUploadParticleInstances(t *testing.T) {
 		p := e.Particle(i)
 		// Every spawned point on unit box lies on a face (max(|x|,|y|,|z|) == 0.5).
 		maxCoord := max(abs32(p.Position.X), max(abs32(p.Position.Y), abs32(p.Position.Z)))
-		if abs32(maxCoord-0.5) > 1e-3 {
+		if !(abs32(maxCoord-0.5) <= 1e-3) {
 			t.Fatalf("particle %d pos %v not on unit box surface", i, p.Position)
 		}
 	}

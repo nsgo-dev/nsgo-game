@@ -1140,7 +1140,7 @@ func TestPointsPipelineOrthographicCameraAndBehindClipping(t *testing.T) {
 			redW := countMatchingPixels(imgW, func(c color.RGBA) bool { return c.R > 200 && c.G < 30 && c.B < 30 })
 			greenW := countMatchingPixels(imgW, func(c color.RGBA) bool { return c.G > 200 && c.R < 30 && c.B < 30 })
 			blueW := countMatchingPixels(imgW, func(c color.RGBA) bool { return c.B > 200 && c.R < 30 && c.G < 30 })
-			if redW < 180 || greenW < 180 || math.Abs(float64(redW-greenW)) > 40 {
+			if redW < 180 || greenW < 180 || !(math.Abs(float64(redW-greenW)) <= 40) {
 				t.Fatalf("ortho SizeAttenuation=true: red=%d green=%d, want ~256 px each", redW, greenW)
 			}
 			if blueW != 0 {
@@ -1284,7 +1284,7 @@ func TestPointsPipelineNonUniformScaleSubRangeAspectLinearAndSubUnitFastPath(t *
 		}
 	}
 	spanX, spanY := maxX-minX+1, maxY-minY+1
-	if spanX < 24 || spanY < 24 || math.Abs(float64(spanX-spanY)) > 3 {
+	if spanX < 24 || spanY < 24 || !(math.Abs(float64(spanX-spanY)) <= 3) {
 		t.Fatalf("non-square viewport CircleDisc spans = %dx%d, want circular (~30x30)", spanX, spanY)
 	}
 
@@ -1313,7 +1313,7 @@ func TestPointsPipelineNonUniformScaleSubRangeAspectLinearAndSubUnitFastPath(t *
 	constMat.SizeAttenuation = false
 	areaUnitConst := renderArea(math3d.Mat4Identity(), constMat)
 	areaScaledConst := renderArea(nonUni, constMat)
-	if math.Abs(float64(areaScaledConst-areaUnitConst)) > 4 {
+	if !(math.Abs(float64(areaScaledConst-areaUnitConst)) <= 4) {
 		t.Fatalf("non-uniform scale under SizeAttenuation=false should keep constant pixel area: scaled=%d, unit=%d", areaScaledConst, areaUnitConst)
 	}
 

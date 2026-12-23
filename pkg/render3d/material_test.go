@@ -469,7 +469,7 @@ func TestEvaluateMaterialCPUProperties(t *testing.T) {
 	mirror.MetallicFactor = 1
 	mirror.RoughnessFactor = 0
 	mRes := render3d.EvaluateMaterial(render3d.MaterialEvalInput{Material: mirror, Normal: norm, ViewDir: view, FrontFacing: true})
-	if mRes.Roughness < 0.044 || mRes.Roughness > 0.046 {
+	if mRes.Roughness < 0.044 || !(mRes.Roughness <= 0.046) {
 		t.Errorf("mirror Roughness = %v, want ~0.045", mRes.Roughness)
 	}
 

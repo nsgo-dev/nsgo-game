@@ -88,7 +88,7 @@ func TestPointLightAttenuation(t *testing.T) {
 		{4, 0.0625},
 	} {
 		got := render3d.PointLightAttenuation(tc.d*tc.d, 0)
-		if math.Abs(float64(got-tc.want)) > 1e-5 {
+		if !(math.Abs(float64(got-tc.want)) <= 1e-5) {
 			t.Errorf("unbounded attenuation(d=%v) = %v, want %v", tc.d, got, tc.want)
 		}
 	}
@@ -101,10 +101,10 @@ func TestPointLightAttenuation(t *testing.T) {
 		ratio := float64(d / r)
 		w := math.Max(math.Min(1.0-math.Pow(ratio, 4), 1.0), 0.0)
 		want := float32((w * w) / math.Max(float64(d*d), 1e-4))
-		if math.Abs(float64(got-want)) > 1e-5 {
+		if !(math.Abs(float64(got-want)) <= 1e-5) {
 			t.Errorf("windowed attenuation(d=%v, r=%v) = %v, want %v", d, r, got, want)
 		}
-		if got > prev {
+		if !(got <= prev) {
 			t.Errorf("attenuation not monotonically decreasing at d=%v: %v > %v", d, got, prev)
 		}
 		prev = got

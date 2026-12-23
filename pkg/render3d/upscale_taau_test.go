@@ -276,11 +276,11 @@ func upscaleDecodeFloat16(h uint16) float32 {
 func TestHaltonJitterAndMipLODBias(t *testing.T) {
 	// Halton base 2 / base 3 centered in [-0.5, 0.5] with 1-based indexing.
 	j0x, j0y := render3d.HaltonJitter2D(0, 8)
-	if math.Abs(float64(j0x-0.0)) > 1e-6 || math.Abs(float64(j0y-(1.0/3.0-0.5))) > 1e-6 {
+	if !(math.Abs(float64(j0x-0.0)) <= 1e-6) || !(math.Abs(float64(j0y-(1.0/3.0-0.5))) <= 1e-6) {
 		t.Fatalf("HaltonJitter2D(0, 8) = (%g, %g), want (0, %g)", j0x, j0y, 1.0/3.0-0.5)
 	}
 	j1x, j1y := render3d.HaltonJitter2D(1, 8)
-	if math.Abs(float64(j1x-(-0.25))) > 1e-6 || math.Abs(float64(j1y-(2.0/3.0-0.5))) > 1e-6 {
+	if !(math.Abs(float64(j1x-(-0.25))) <= 1e-6) || !(math.Abs(float64(j1y-(2.0/3.0-0.5))) <= 1e-6) {
 		t.Fatalf("HaltonJitter2D(1, 8) = (%g, %g), want (-0.25, %g)", j1x, j1y, 2.0/3.0-0.5)
 	}
 	// Periodicity wraps cleanly at phaseCount.
@@ -296,7 +296,7 @@ func TestHaltonJitterAndMipLODBias(t *testing.T) {
 	// Bounds check over 64 frames.
 	for i := range uint64(64) {
 		x, y := render3d.HaltonJitter2D(i, 32)
-		if x < -0.5 || x > 0.5 || y < -0.5 || y > 0.5 {
+		if x < -0.5 || !(x <= 0.5) || y < -0.5 || !(y <= 0.5) {
 			t.Fatalf("HaltonJitter2D(%d, 32) = (%g, %g) outside [-0.5, 0.5]", i, x, y)
 		}
 	}
@@ -316,10 +316,10 @@ func TestHaltonJitterAndMipLODBias(t *testing.T) {
 	if got := render3d.MipLODBiasForScale(1.0); got != 0 {
 		t.Fatalf("MipLODBiasForScale(1.0) = %g, want 0", got)
 	}
-	if got := render3d.MipLODBiasForScale(0.5); math.Abs(float64(got-(-1.0))) > 1e-6 {
+	if got := render3d.MipLODBiasForScale(0.5); !(math.Abs(float64(got-(-1.0))) <= 1e-6) {
 		t.Fatalf("MipLODBiasForScale(0.5) = %g, want -1.0", got)
 	}
-	if got := render3d.MipLODBiasForScale(0.25); math.Abs(float64(got-(-2.0))) > 1e-6 {
+	if got := render3d.MipLODBiasForScale(0.25); !(math.Abs(float64(got-(-2.0))) <= 1e-6) {
 		t.Fatalf("MipLODBiasForScale(0.25) = %g, want -2.0", got)
 	}
 
@@ -339,7 +339,7 @@ func TestHaltonJitterAndMipLODBias(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = target.Close() })
 
-	if got := target.MipLODBias(); math.Abs(float64(got-(-1.0))) > 1e-6 {
+	if got := target.MipLODBias(); !(math.Abs(float64(got-(-1.0))) <= 1e-6) {
 		t.Fatalf("target.MipLODBias() at 0.5 = %g, want -1.0", got)
 	}
 	if !target.KeepDepth() {
@@ -360,7 +360,7 @@ func TestHaltonJitterAndMipLODBias(t *testing.T) {
 		t.Fatalf("EnsureCapacity: %v", err)
 	}
 	ndcX, ndcY := target.JitterOffset(1)
-	if math.Abs(float64(ndcX-wantNDC.X)) > 1e-6 || math.Abs(float64(ndcY-wantNDC.Y)) > 1e-6 {
+	if !(math.Abs(float64(ndcX-wantNDC.X)) <= 1e-6) || !(math.Abs(float64(ndcY-wantNDC.Y)) <= 1e-6) {
 		t.Fatalf("JitterOffset(1) = (%g, %g), want (%g, %g)", ndcX, ndcY, wantNDC.X, wantNDC.Y)
 	}
 
@@ -456,10 +456,10 @@ func TestDynamicResolutionEASUSharpnessZeroRingingAndSRGB(t *testing.T) {
 	rmseRCAS := upscaleRMSE(easuRCAS, ref, 4)
 	t.Logf("rotated diagonal edge 0.5x RMSE vs native: bilinear=%.3f easu=%.3f easu+rcas=%.3f", rmseBili, rmseEASU, rmseRCAS)
 
-	if rmseEASU >= rmseBili {
+	if !(rmseEASU < rmseBili) {
 		t.Errorf("expected EASU RMSE (%.3f) < Bilinear RMSE (%.3f) on diagonal edge", rmseEASU, rmseBili)
 	}
-	if rmseRCAS >= rmseBili {
+	if !(rmseRCAS < rmseBili) {
 		t.Errorf("expected EASU+RCAS RMSE (%.3f) < Bilinear RMSE (%.3f) on diagonal edge", rmseRCAS, rmseBili)
 	}
 
@@ -523,7 +523,7 @@ func TestDynamicResolutionEASUSharpnessZeroRingingAndSRGB(t *testing.T) {
 	}
 	nativePass.End()
 	dev.Submit(enc.Finish())
-	if rmse := upscaleRMSE(sr.Image(), easu, 4); rmse > 0.5 {
+	if rmse := upscaleRMSE(sr.Image(), easu, 4); !(rmse <= 0.5) {
 		t.Errorf("UpscaleIntoPass(EASU) differed from Upscale(EASU): RMSE=%.3f", rmse)
 	}
 
@@ -642,7 +642,7 @@ func TestDynamicResolutionEASUSharpnessZeroRingingAndSRGB(t *testing.T) {
 			idx := ((h/2)*w + (w / 2)) * 8
 			hr := upscaleDecodeFloat16(binary.LittleEndian.Uint16(rawHDR[idx:]))
 			hg := upscaleDecodeFloat16(binary.LittleEndian.Uint16(rawHDR[idx+2:]))
-			if hr < 3.2 || hr > 3.8 || hg < 1.8 || hg > 2.2 {
+			if hr < 3.2 || !(hr <= 3.8) || hg < 1.8 || !(hg <= 2.2) {
 				t.Errorf("%s HDR center = (%.2f, %.2f), want ~(3.5, 2.0) unclamped HDR", mode.name, hr, hg)
 			}
 			_ = tgt.Close()
@@ -917,10 +917,10 @@ func TestDynamicResolutionTAAUConvergenceStandardAndReversedZ(t *testing.T) {
 			rmseTAAU := upscaleRMSE(taauImg, refImg, 4)
 			t.Logf("%s RMSE vs 100%% native: sharpen=%.3f taau-frame0(EASU)=%.3f taau-frame%d=%.3f", tc.name, rmseSharp, rmseFrame0, taauFrames-1, rmseTAAU)
 
-			if rmseTAAU >= rmseSharp {
+			if !(rmseTAAU < rmseSharp) {
 				t.Errorf("%s: expected TAAU converged RMSE (%.3f) < DynamicResolutionSharpen RMSE (%.3f)", tc.name, rmseTAAU, rmseSharp)
 			}
-			if rmseTAAU >= rmseFrame0 {
+			if !(rmseTAAU < rmseFrame0) {
 				t.Errorf("%s: expected TAAU to improve over cold-start frame 0: frame%d=%.3f >= frame0=%.3f", tc.name, taauFrames-1, rmseTAAU, rmseFrame0)
 			}
 		})
@@ -2312,7 +2312,7 @@ func TestDynamicResolutionTAAUReviewRegressions(t *testing.T) {
 			if math.IsNaN(float64(r)) || math.IsInf(float64(r), 0) || r != 0 {
 				t.Errorf("%s R channel = %v, want 0 (scrubbed NaN)", tc.name, r)
 			}
-			if math.Abs(float64(g-0.5)) > 0.03 || math.Abs(float64(b-0.25)) > 0.03 {
+			if !(math.Abs(float64(g-0.5)) <= 0.03) || !(math.Abs(float64(b-0.25)) <= 0.03) {
 				t.Errorf("%s finite G,B channels = (%v, %v), want ~(0.5, 0.25)", tc.name, g, b)
 			}
 			_ = tgt.Close()
@@ -2518,7 +2518,7 @@ func TestDynamicResolutionTAAUReviewRegressions(t *testing.T) {
 			t.Fatalf("UpscaleTemporal explicit zero jitter: %v", err)
 		}
 		dev.Submit(encC.Finish())
-		if rmse := upscaleRMSE(gotImg, sr.Image(), 0); rmse > 0.01 {
+		if rmse := upscaleRMSE(gotImg, sr.Image(), 0); !(rmse <= 0.01) {
 			t.Errorf("BeginFrame did not clear stale ApplyJitter state: RMSE vs unjittered = %.4f", rmse)
 		}
 	})

@@ -27,7 +27,7 @@ func TestBlackbodyColorMatchesCIEReference(t *testing.T) {
 		got := render3d.BlackbodyColor(tc.kelvin)
 		checkBlackbodyShape(t, tc.kelvin, got)
 		for i, pair := range [][2]float32{{got.X, tc.want.X}, {got.Y, tc.want.Y}, {got.Z, tc.want.Z}} {
-			if math.Abs(float64(pair[0]-pair[1])) > 1e-3 {
+			if !(math.Abs(float64(pair[0]-pair[1])) <= 1e-3) {
 				t.Errorf("BlackbodyColor(%v) channel %d = %v, want %v (got %v)", tc.kelvin, i, pair[0], pair[1], got)
 			}
 		}
@@ -37,7 +37,7 @@ func TestBlackbodyColorMatchesCIEReference(t *testing.T) {
 func checkBlackbodyShape(t *testing.T, kelvin float32, c math3d.Vec3) {
 	t.Helper()
 	for i, v := range []float32{c.X, c.Y, c.Z} {
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 || v > 1 {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 || !(v <= 1) {
 			t.Fatalf("BlackbodyColor(%v) channel %d = %v, want finite in [0, 1]", kelvin, i, v)
 		}
 	}
