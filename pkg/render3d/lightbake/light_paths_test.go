@@ -630,7 +630,7 @@ func TestLightPathsGPU(t *testing.T) {
 func TestExhaustedEmittersSeeShapedLightsWithTransmissiveShadows(t *testing.T) {
 	scene := &Scene{
 		Meshes: []StaticMesh{
-			{Object: "floor", Mesh: cameraQuad(4), Material: matteWhite()},
+			{Object: "floor", Mesh: cameraQuad(4), Material: matteWhite},
 			{Object: "pane", Mesh: closedBoxMesh(0.5, 0.5, 0.05), World: math3d.Translate(math3d.Vec3{X: 3, Y: 3, Z: 0.7}), Material: Material{BaseColor: math3d.Vec3One(), Transmission: 1, IOR: 1.5}},
 		},
 		Lights: []StaticLight{
@@ -650,5 +650,21 @@ func TestExhaustedEmittersSeeShapedLightsWithTransmissiveShadows(t *testing.T) {
 		if !(luminance(want) > 0) || math.Abs(float64(luminance(got)/luminance(want))-1) > 1e-4 {
 			t.Errorf("light %d: with TransmissiveShadows %v, without %v", i, got, want)
 		}
+	}
+}
+
+// TestSphereLightsAreSampledEmitters checks that a scene lit only by a sphere light still has exhausted rays collect emitters: directLight weighs the sphere against BSDF sampling as it does an area light.
+func TestSphereLightsAreSampledEmitters(t *testing.T) {
+	scene := &Scene{
+		Meshes: []StaticMesh{{Object: "floor", Mesh: cameraQuad(4), Material: matteWhite}},
+		Lights: []StaticLight{{Kind: LightPoint, Position: math3d.Vec3{Z: 1.5}, Color: math3d.Vec3One(), Intensity: 4, Radius: 0.3}},
+	}
+	rt := pathTracer(scene)
+	if p := rt.newLightPaths(&CameraRenderOptions{Bounces: 4, DiffuseBounces: 1}); p == nil || !p.sampledEmitters {
+		t.Fatalf("light paths %+v do not collect a sphere light on exhausted rays", p)
+	}
+	scene.Lights[0].Radius = 0
+	if p := pathTracer(scene).newLightPaths(&CameraRenderOptions{Bounces: 4, DiffuseBounces: 1}); p == nil || p.sampledEmitters {
+		t.Fatalf("light paths %+v collect emitters for a point light without a radius", p)
 	}
 }

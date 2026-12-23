@@ -16,16 +16,13 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// matteWhite reflects radiance irradiance / pi, with no specular lobe.
-func matteWhite() Material { return Material{BaseColor: math3d.Vec3One(), Roughness: 1, IOR: 1} }
-
 // shapeFloor returns a 40 m floor at z = 0 facing +Z made of mat and lit by lights.
 func shapeFloor(mat Material, lights ...StaticLight) *Scene {
 	return &Scene{Meshes: []StaticMesh{{Object: "floor", Mesh: cameraQuad(20), World: math3d.Mat4Identity(), Material: mat}}, Lights: lights}
 }
 
-// floorCamera looks straight down from height z at a strip of floor centered on (x, 0), width wide and height high.
-func floorCamera(x, z, width, height float32) *scene3d.Camera {
+// stripCamera looks straight down from height z at a strip of floor centered on (x, 0), width wide and height high.
+func stripCamera(x, z, width, height float32) *scene3d.Camera {
 	return scene3d.NewOrthographicCamera(math3d.Vec3{X: x, Z: z}, height, width/height, z/100, 2*z)
 }
 
@@ -82,8 +79,8 @@ func TestSphereLightPenumbraMatchesGeometry(t *testing.T) {
 	for _, c := range []struct{ radius, h float64 }{{0.1, 0.5}, {0.1, 1}, {0.2, 0.5}, {0.2, 1}, {0.3, 0.5}} {
 		edge := c.h * math.Tan(math.Asin(c.radius/(height-c.h)))
 		span := 3 * edge
-		scene := shapeFloor(matteWhite(), pointAt(math3d.Vec3{Z: height}, float32(c.radius)))
-		cam := floorCamera(0, float32(c.h)/2, float32(span), float32(span)/pixels)
+		scene := shapeFloor(matteWhite, pointAt(math3d.Vec3{Z: height}, float32(c.radius)))
+		cam := stripCamera(0, float32(c.h)/2, float32(span), float32(span)/pixels)
 		opts := CameraRenderOptions{Width: pixels, Height: 1, Samples: samples, DirectOnly: true, Seed: 3}
 		open := renderShape(t, scene, cam, opts)
 		sheet := cameraQuad(20)
@@ -91,7 +88,7 @@ func TestSphereLightPenumbraMatchesGeometry(t *testing.T) {
 			sheet.Positions[i].X = min(sheet.Positions[i].X, 0)
 			sheet.Positions[i].Z = float32(c.h)
 		}
-		mat := matteWhite()
+		mat := matteWhite
 		mat.DoubleSided = true
 		scene.Meshes = append(scene.Meshes, StaticMesh{Object: "sheet", Mesh: sheet, World: math3d.Mat4Identity(), Material: mat})
 		shaded := renderShape(t, scene, cam, opts)
@@ -142,15 +139,15 @@ func TestSphereLightKeepsIrradiance(t *testing.T) {
 	ranged.Range = 3
 	for name, light := range map[string]StaticLight{"point": pointAt(math3d.Vec3{X: 0.5, Z: 1.5}, 0), "range": ranged, "spot": spot, "cookie": projector} {
 		opts := CameraRenderOptions{Width: 8, Height: 8, Samples: 256, DirectOnly: true}
-		cam := floorCamera(0, 0.5, 1, 1)
-		want := meanY(renderShape(t, shapeFloor(matteWhite(), light), cam, opts))
+		cam := stripCamera(0, 0.5, 1, 1)
+		want := meanY(renderShape(t, shapeFloor(matteWhite, light), cam, opts))
 		if !(want > 0) {
 			t.Fatalf("%s: floor is black without a radius", name)
 		}
 		// The largest radius is most of the way to the floor, less than two radii off.
 		for _, radius := range []float32{1e-9, 0.01, 0.3, 0.9} {
 			light.Radius = radius
-			got := meanY(renderShape(t, shapeFloor(matteWhite(), light), cam, opts))
+			got := meanY(renderShape(t, shapeFloor(matteWhite, light), cam, opts))
 			if math.Abs(got/want-1) > 0.01 {
 				t.Errorf("%s: radius %v gives radiance %.5f, want %.5f within 1%%", name, radius, got, want)
 			}
@@ -167,7 +164,7 @@ func TestSphereLightAroundSurface(t *testing.T) {
 		{Width: 8, Height: 8, Samples: 1024, DirectOnly: true},
 		{Width: 8, Height: 8, Samples: 1024, Bounces: 1},
 	} {
-		got := meanY(renderShape(t, shapeFloor(matteWhite(), light), floorCamera(0, 0.05, 0.1, 0.1), opts))
+		got := meanY(renderShape(t, shapeFloor(matteWhite, light), stripCamera(0, 0.05, 0.1, 0.1), opts))
 		if math.Abs(got/want-1) > 0.02 {
 			t.Errorf("DirectOnly %v: radiance inside the sphere %.4f, want %.4f", opts.DirectOnly, got, want)
 		}
@@ -191,11 +188,11 @@ func TestShapedLightSamplingStrategiesAgree(t *testing.T) {
 		"narrow spread": area(render3d.AreaShapeRect, 2, 2, 12),
 	} {
 		for matName, mat := range map[string]Material{
-			"matte":  matteWhite(),
+			"matte":  matteWhite,
 			"metal":  {BaseColor: math3d.Vec3One(), Metallic: 1, Roughness: 0.35},
 			"coated": {BaseColor: math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}, Roughness: 0.6, Clearcoat: 1, ClearcoatRoughness: 0.3},
 		} {
-			cam := floorCamera(0, 0.4, 0.1, 0.1)
+			cam := stripCamera(0, 0.4, 0.1, 0.1)
 			opts := CameraRenderOptions{Width: 16, Height: 16, Samples: 256, DirectOnly: true}
 			direct := meanY(renderShape(t, shapeFloor(mat, light), cam, opts))
 			opts.DirectOnly, opts.Bounces = false, 1
@@ -214,7 +211,7 @@ func TestAreaSpreadNarrowsFootprint(t *testing.T) {
 	for _, shape := range []render3d.AreaShape{render3d.AreaShapeRect, render3d.AreaShapeDisk} {
 		render := func(spread float32) *CameraImage {
 			light := StaticLight{Kind: LightArea, Position: math3d.Vec3{Z: height}, Direction: math3d.Vec3{Z: -1}, Right: math3d.Vec3{X: 1}, Width: size, Height: size, Shape: shape, Color: math3d.Vec3One(), Intensity: 4, Spread: spread}
-			return renderShape(t, shapeFloor(matteWhite(), light), floorCamera(0, 1, 6, 0.06), CameraRenderOptions{Width: pixels, Height: 1, Samples: 256, DirectOnly: true})
+			return renderShape(t, shapeFloor(matteWhite, light), stripCamera(0, 1, 6, 0.06), CameraRenderOptions{Width: pixels, Height: 1, Samples: 256, DirectOnly: true})
 		}
 		full := render(0)
 		lit := pixels
@@ -250,7 +247,7 @@ func TestAreaSpreadLargeLight(t *testing.T) {
 		light := StaticLight{Kind: LightArea, Position: math3d.Vec3{Z: 1}, Direction: math3d.Vec3{Z: -1}, Right: math3d.Vec3{X: 1}, Width: 2, Height: 2, Shape: shape, Color: math3d.Vec3One(), Intensity: intensity, Spread: spread * math.Pi / 180}
 		sin := math.Sin(spread / 2 * math.Pi / 180)
 		want := intensity / float64(shape.Area(2, 2)) * sin * sin
-		got := meanY(renderShape(t, shapeFloor(matteWhite(), light), floorCamera(0, 0.5, 0.2, 0.2), CameraRenderOptions{Width: 8, Height: 8, Samples: 1024, DirectOnly: true}))
+		got := meanY(renderShape(t, shapeFloor(matteWhite, light), stripCamera(0, 0.5, 0.2, 0.2), CameraRenderOptions{Width: 8, Height: 8, Samples: 1024, DirectOnly: true}))
 		if math.Abs(got/want-1) > 0.01 {
 			t.Errorf("%v: radiance %.5f under a %v degree spread, want %.5f", shape, got, spread, want)
 		}
@@ -352,9 +349,9 @@ func unitCube(t *testing.T) render3d.Mesh {
 // TestSphereLightThroughGlass checks that light reaching a floor through a glass pane counts once, about (1 - F)^2 of what the open floor gets, whichever estimator carries it: shadow rays with TransmissiveShadows, and otherwise, with or without Caustics, paths that refract through the pane and reach the sphere.
 func TestSphereLightThroughGlass(t *testing.T) {
 	light := pointAt(math3d.Vec3{Z: 2}, 0.5)
-	cam := floorCamera(0, 0.25, 0.2, 0.2)
+	cam := stripCamera(0, 0.25, 0.2, 0.2)
 	// Dark, so that light bouncing between the floor and the pane adds next to nothing.
-	floor := matteWhite()
+	floor := matteWhite
 	floor.BaseColor = floor.BaseColor.Scale(0.1)
 	open := meanY(renderShape(t, shapeFloor(floor, light), cam, CameraRenderOptions{Width: 8, Height: 8, Samples: 256, DirectOnly: true}))
 	want := open * 0.96 * 0.96
@@ -388,10 +385,10 @@ func TestSphereLightShowsInReflectionsOnly(t *testing.T) {
 	opts := CameraRenderOptions{Width: 4, Height: 4, Samples: 64, Bounces: 1}
 	want := float64(light.Intensity) / (math.Pi * 0.25 * 0.25)
 	// The camera sits beyond the sphere, so its rays cross the sphere on the way to the mirror.
-	if got := meanY(renderShape(t, shapeFloor(mirror, light), floorCamera(0, 4, 0.02, 0.02), opts)); math.Abs(got/want-1) > 0.03 {
+	if got := meanY(renderShape(t, shapeFloor(mirror, light), stripCamera(0, 4, 0.02, 0.02), opts)); math.Abs(got/want-1) > 0.03 {
 		t.Errorf("mirror under the sphere shows %.3f, want its radiance %.3f", got, want)
 	}
-	if got := meanY(renderShape(t, &Scene{Lights: []StaticLight{light}}, floorCamera(0, 4, 0.02, 0.02), opts)); got != 0 {
+	if got := meanY(renderShape(t, &Scene{Lights: []StaticLight{light}}, stripCamera(0, 4, 0.02, 0.02), opts)); got != 0 {
 		t.Errorf("a camera ray sees the sphere: radiance %v", got)
 	}
 }
@@ -401,7 +398,7 @@ func TestBakeShapedLights(t *testing.T) {
 	bake := func(light StaticLight) *LowLevelBakeResult {
 		quad := cameraQuad(2)
 		quad.UV2s = quad.UVs
-		scene := &Scene{Meshes: []StaticMesh{{Object: "floor", Mesh: quad, World: math3d.Mat4Identity(), Material: matteWhite(), HasUV2: true}}, Lights: []StaticLight{light}}
+		scene := &Scene{Meshes: []StaticMesh{{Object: "floor", Mesh: quad, World: math3d.Mat4Identity(), Material: matteWhite, HasUV2: true}}, Lights: []StaticLight{light}}
 		opts := DefaultOptions()
 		opts.Resolution, opts.TexelsPerUnit, opts.Samples, opts.DirectOnly, opts.Denoise, opts.Dilation = 48, 10, 256, true, DenoiseNone, 0
 		res, err := Bake(scene, opts)
@@ -492,7 +489,7 @@ func TestLightShapeValidation(t *testing.T) {
 		{StaticLight{Kind: LightArea, Spread: 3.2}, "spread"},
 		{StaticLight{Kind: LightArea, Spread: nan}, "spread"},
 	} {
-		scene := shapeFloor(matteWhite(), pointAt(math3d.Vec3{Z: 1}, 0), c.light)
+		scene := shapeFloor(matteWhite, pointAt(math3d.Vec3{Z: 1}, 0), c.light)
 		_, camErr := renderSceneCamera(scene, frontCamera(), CameraRenderOptions{Width: 2, Height: 2, Samples: 1})
 		_, bakeErr := Bake(scene, DefaultOptions())
 		_, probeErr := BakeLightProbeGrid(nil, scene, math3d.AABB{Max: math3d.Vec3One()}, [3]int{2, 2, 2}, DefaultOptions())
@@ -554,7 +551,7 @@ func TestShapedLightsThroughEffectSurfaces(t *testing.T) {
 	for name, light := range map[string]StaticLight{"sphere": sphere, "area": area} {
 		scene := shapeFloor(Material{BaseColor: math3d.Vec3One(), Metallic: 1, Roughness: 0.4}, light)
 		opts := CameraRenderOptions{Width: 16, Height: 16, Samples: 256, Bounces: 1}
-		cam := floorCamera(0, 0.4, 0.1, 0.1)
+		cam := stripCamera(0, 0.4, 0.1, 0.1)
 		want := meanY(renderShape(t, scene, cam, opts))
 		for _, z := range []float32{0.5, 1.2} {
 			scene.Meshes = append(scene.Meshes, StaticMesh{Object: "effect", Mesh: cameraQuad(20), World: math3d.Translate(math3d.Vec3{Z: z}), Material: invisible})
@@ -567,8 +564,8 @@ func TestShapedLightsThroughEffectSurfaces(t *testing.T) {
 
 // TestSphereLightThroughInvisibleGlass checks that glass with an IOR of 1, whose shadow rays lose nothing, leaves a floor's light unchanged with TransmissiveShadows, although no path adds the sphere behind it.
 func TestSphereLightThroughInvisibleGlass(t *testing.T) {
-	scene := shapeFloor(matteWhite(), pointAt(math3d.Vec3{Z: 2}, 1.2))
-	cam := floorCamera(0, 0.25, 0.2, 0.2)
+	scene := shapeFloor(matteWhite, pointAt(math3d.Vec3{Z: 2}, 1.2))
+	cam := stripCamera(0, 0.25, 0.2, 0.2)
 	opts := CameraRenderOptions{Width: 16, Height: 16, Samples: 256, Bounces: 3, TransmissiveShadows: true}
 	want := meanY(renderShape(t, scene, cam, opts))
 	pane := glassPane(t)
@@ -584,9 +581,9 @@ func TestSphereLightReflectedInsideGlass(t *testing.T) {
 	pane := glassPane(t)
 	pane.Material.IOR = 3
 	wall := StaticMesh{Object: "wall", Mesh: cameraQuad(20), World: math3d.Translate(math3d.Vec3{X: 0.5, Z: -19.7}).Mul(math3d.RotateY(math.Pi / 2)), Material: Material{Roughness: 1, IOR: 1, DoubleSided: true}}
-	scene := shapeFloor(matteWhite(), pointAt(math3d.Vec3{X: 1, Z: 0.05}, 0.4))
+	scene := shapeFloor(matteWhite, pointAt(math3d.Vec3{X: 1, Z: 0.05}, 0.4))
 	scene.Meshes = append(scene.Meshes, pane, wall)
-	cam := floorCamera(0, 0.25, 0.1, 0.1)
+	cam := stripCamera(0, 0.25, 0.1, 0.1)
 	opts := CameraRenderOptions{Width: 32, Height: 32, Samples: 256, Bounces: 4}
 	want := meanY(renderShape(t, scene, cam, opts))
 	opts.TransmissiveShadows = true
@@ -603,7 +600,7 @@ func TestSphereLightOnRandomWalkSubsurface(t *testing.T) {
 	}
 	render := func(radius float32, direct bool) float64 {
 		scene := &Scene{Meshes: []StaticMesh{{Object: "ball", Mesh: ball, World: math3d.Mat4Identity(), Material: Material{BaseColor: math3d.Vec3One(), Roughness: 1, IOR: 1.4, Subsurface: render3d.SubsurfaceFeature{Amount: 1, Radius: 0.1, Color: [3]float32{1, 1, 1}}}}}, Lights: []StaticLight{pointAt(math3d.Vec3{X: 1, Z: 3}, radius)}}
-		return meanY(renderShape(t, scene, floorCamera(0, 2, 0.6, 0.6), CameraRenderOptions{Width: 16, Height: 16, Samples: 128, Bounces: 1, DirectOnly: direct, RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{}}))
+		return meanY(renderShape(t, scene, stripCamera(0, 2, 0.6, 0.6), CameraRenderOptions{Width: 16, Height: 16, Samples: 128, Bounces: 1, DirectOnly: direct, RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{}}))
 	}
 	for _, direct := range []bool{false, true} {
 		hard, soft := render(0, direct), render(0.5, direct)
