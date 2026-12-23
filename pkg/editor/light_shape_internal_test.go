@@ -48,16 +48,20 @@ func TestLightKindSwitchClearsShapeFields(t *testing.T) {
 	}
 }
 
-// TestApplyLightFieldFromShape checks that resolving a light.radius or light.spread conflict copies that field alone.
-func TestApplyLightFieldFromShape(t *testing.T) {
+// TestApplyLightConflictShape checks that resolving a light.radius or light.spread conflict copies that field alone.
+func TestApplyLightConflictShape(t *testing.T) {
 	dst := &sceneformat.LightDoc{Kind: sceneformat.LightPoint, Range: 4, Radius: 0.1}
-	applyLightFieldFrom(&dst, &sceneformat.LightDoc{Kind: sceneformat.LightPoint, Range: 9, Radius: 0.5}, "radius")
+	if err := sceneformat.ApplyConflictPath(dst, &sceneformat.LightDoc{Kind: sceneformat.LightPoint, Range: 9, Radius: 0.5}, "radius"); err != nil {
+		t.Fatal(err)
+	}
 	if dst.Radius != 0.5 || dst.Range != 4 {
 		t.Errorf("after taking radius: %+v", dst)
 	}
 	src := &sceneformat.LightDoc{Kind: sceneformat.LightArea, Size: [2]float32{3, 3}, Spread: sceneformat.Float32(40)}
 	dst = &sceneformat.LightDoc{Kind: sceneformat.LightArea, Size: [2]float32{1, 1}}
-	applyLightFieldFrom(&dst, src, "spread")
+	if err := sceneformat.ApplyConflictPath(dst, src, "spread"); err != nil {
+		t.Fatal(err)
+	}
 	if dst.EffectiveSpread() != 40 || dst.Spread == src.Spread || dst.Size != [2]float32{1, 1} {
 		t.Errorf("after taking spread: %+v", dst)
 	}

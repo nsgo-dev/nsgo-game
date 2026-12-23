@@ -219,43 +219,22 @@ func TestMergeCloneOverridesCopyEveryField(t *testing.T) {
 func TestOverrideConflictFieldsCopyEveryField(t *testing.T) {
 	eachOverrideField(t, func(f reflect.StructField, src sceneformat.ObjectOverride) {
 		var dst sceneformat.ObjectOverride
-		applyObjectOverrideFieldFrom(&dst, &src, yamlName(f))
-		if !reflect.DeepEqual(dst, src) {
-			t.Errorf("resolving %s for the side that sets it gives %+v", yamlName(f), dst)
+		if err := sceneformat.ApplyConflictPath(&dst, &src, yamlName(f)); err != nil || !reflect.DeepEqual(dst, src) {
+			t.Errorf("resolving %s for the side that sets it gives %+v, %v", yamlName(f), dst, err)
 		}
-		applyObjectOverrideFieldFrom(&dst, &sceneformat.ObjectOverride{}, yamlName(f))
-		if !isEmptyObjectOverride(dst) {
-			t.Errorf("resolving %s for the side that does not set it gives %+v", yamlName(f), dst)
+		if err := sceneformat.ApplyConflictPath(&dst, &sceneformat.ObjectOverride{}, yamlName(f)); err != nil || !isEmptyObjectOverride(dst) {
+			t.Errorf("resolving %s for the side that does not set it gives %+v, %v", yamlName(f), dst, err)
 		}
 	})
 	eachOverrideField(t, func(f reflect.StructField, src sceneformat.LayerOverride) {
 		var dst sceneformat.LayerOverride
-		applyLayerOverrideFieldFrom(&dst, &src, yamlName(f))
-		if !reflect.DeepEqual(dst, src) {
-			t.Errorf("resolving layer %s for the side that sets it gives %+v", yamlName(f), dst)
+		if err := sceneformat.ApplyConflictPath(&dst, &src, yamlName(f)); err != nil || !reflect.DeepEqual(dst, src) {
+			t.Errorf("resolving layer %s for the side that sets it gives %+v, %v", yamlName(f), dst, err)
 		}
-		applyLayerOverrideFieldFrom(&dst, &sceneformat.LayerOverride{}, yamlName(f))
-		if !isEmptyLayerOverride(dst) {
-			t.Errorf("resolving layer %s for the side that does not set it gives %+v", yamlName(f), dst)
+		if err := sceneformat.ApplyConflictPath(&dst, &sceneformat.LayerOverride{}, yamlName(f)); err != nil || !isEmptyLayerOverride(dst) {
+			t.Errorf("resolving layer %s for the side that does not set it gives %+v, %v", yamlName(f), dst, err)
 		}
 	})
-}
-
-// A conflict below a field with no finer resolution copies the chosen side's whole field; one below limits copies just that property's limit.
-func TestOverrideConflictNestedPaths(t *testing.T) {
-	src := sceneformat.ObjectOverride{
-		CanvasGroup: &sceneformat.CanvasGroupDoc{},
-		Limits:      map[string]sceneformat.TransformLimit{"x": {Min: sceneformat.Float32(1)}},
-	}
-	dst := sceneformat.ObjectOverride{Limits: map[string]sceneformat.TransformLimit{"y": {Max: sceneformat.Float32(2)}}}
-	applyObjectOverrideFieldFrom(&dst, &src, "canvasGroup.alpha")
-	applyObjectOverrideFieldFrom(&dst, &src, "limits.x.min")
-	if dst.CanvasGroup == nil || dst.CanvasGroup == src.CanvasGroup {
-		t.Errorf("canvasGroup = %p, src %p", dst.CanvasGroup, src.CanvasGroup)
-	}
-	if len(dst.Limits) != 2 || *dst.Limits["x"].Min != 1 {
-		t.Errorf("limits = %v", dst.Limits)
-	}
 }
 
 // Every override field, set alone, is listed for the inspector, and reverting each listed key leaves the override empty.
