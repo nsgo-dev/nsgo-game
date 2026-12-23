@@ -33,7 +33,12 @@ type gridDiff struct {
 func diffGrid(got, want []float32) gridDiff {
 	var d gridDiff
 	for i := range want {
-		d.maxAbs = max(d.maxAbs, float32(math.Abs(float64(got[i]-want[i]))))
+		diff := math.Abs(float64(got[i] - want[i]))
+		if math.IsNaN(diff) {
+			// A NaN would make maxAbs NaN and every "maxAbs > tol" check pass, so count it as an infinite difference.
+			diff = math.Inf(1)
+		}
+		d.maxAbs = max(d.maxAbs, float32(diff))
 		d.peak = max(d.peak, float32(math.Abs(float64(want[i]))))
 	}
 	return d
