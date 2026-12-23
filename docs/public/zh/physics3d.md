@@ -178,7 +178,7 @@ loop := &gameloop.Loop{
 - `World.ShouldCollide func(a, b *Body) bool`：在窄相碰撞、触发器、休眠唤醒与 CCD 扫掠前按规范 ID 序（`a.ID <= b.ID`）调用；返回 `false` 会抑制该刚体对的碰撞与触发器重叠。
 - `World.PreSolve func(*PreSolveContact)`：在热启动和速度/位置求解前，按确定接触顺序为每个活跃实体接触流形（以及 CCD 撞击）调用一次；回调可调用 `c.Disable()` 禁用本次子步的接触响应，或覆写 `Friction`、`Restitution` 与 `TangentVel`（非有限或越界值会自动清洗）。
 
-实体的 `ContactEnter` 与 `ContactStay` 事件带有 `NormalImpulse` 和 `TangentImpulse`（N*s），即求解器在整个步进中对该刚体对施加的法向冲量与摩擦冲量，按所有流形点和子步求和，包含恢复系数与连续碰撞检测的冲击。`BodyA` 受到 `Normal*NormalImpulse + TangentImpulse`，`BodyB` 受到其相反值，因此从高度 h 落到地面的刚体在撞击时报告约 m*sqrt(2gh)*(1+恢复系数)。`ContactExit`、触发器事件以及求解器跳过的静置刚体对（两个刚体都是静态、运动学或休眠）上两者均为零。
+实体的 `ContactEnter` 与 `ContactStay` 事件带有 `NormalImpulse` 和 `TangentImpulse`（N*s），即求解器在整个步进中对该刚体对施加的法向冲量与摩擦冲量，按所有流形点和子步求和，包含恢复系数与连续碰撞检测的冲击。`BodyA` 受到 `Normal*NormalImpulse + TangentImpulse`，`BodyB` 受到其相反值，因此从高度 h 落到地面的刚体在撞击时报告约 m*sqrt(2gh)*(1+恢复系数)。`ContactExit`、触发器事件以及求解器跳过的静置刚体对（两个刚体都是静态、运动学或休眠，或运动学、休眠刚体与静态碰撞体的接触）上两者均为零。
 
 支持在 `OnContact` 或 `OnTrigger` 回调内部直接调用 `World.RemoveBody`：
 

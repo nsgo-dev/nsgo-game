@@ -2,6 +2,7 @@ package physics3d_test
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 
@@ -327,10 +328,14 @@ func TestStaticColliderContactSnapshotRoundTrip(t *testing.T) {
 		t.Fatal("restored checksum differs from the saved world")
 	}
 	hf := restored.Heightfields()[0]
-	if got := restored.ActiveContacts(); len(got) != 1 || got[0].Heightfield != hf || got[0].Feature != w.ActiveContacts()[0].Feature {
-		t.Fatalf("restored ActiveContacts() = %+v, want the contact naming the restored heightfield", got)
+	saved := w.ActiveContacts()[0]
+	if saved.NormalImpulse <= 0 {
+		t.Fatalf("saved contact %+v, want the resting impulse of an awake box", saved)
 	}
-	if got := restored.ContactEvents(); len(got) != 1 || got[0].Heightfield != hf {
+	if got := restored.ActiveContacts(); len(got) != 1 || got[0].Heightfield != hf || got[0].Feature != saved.Feature || got[0].NormalImpulse != saved.NormalImpulse || got[0].TangentImpulse != saved.TangentImpulse {
+		t.Fatalf("restored ActiveContacts() = %+v, want %+v naming the restored heightfield", got, saved)
+	}
+	if got := restored.ContactEvents(); len(got) != 1 || got[0].Heightfield != hf || got[0].NormalImpulse != w.ContactEvents()[0].NormalImpulse {
 		t.Fatalf("restored ContactEvents() = %+v, want the event naming the restored heightfield", got)
 	}
 
@@ -386,6 +391,163 @@ func TestStaticColliderContactEventsPreSolve(t *testing.T) {
 			})
 			if len(disabled) != 0 {
 				t.Fatalf("events with every static manifold disabled = %v, want none", disabled)
+			}
+		})
+	}
+}
+
+// staticEvent returns the solid event of the most recent Step between body and a static collider.
+func staticEvent(t *testing.T, w *physics3d.World, body *physics3d.Body) (physics3d.ContactEvent, bool) {
+	t.Helper()
+	var found physics3d.ContactEvent
+	ok := false
+	for _, ev := range w.ContactEvents() {
+		if ev.BodyA != body || ev.BodyB != nil {
+			continue
+		}
+		if ok {
+			t.Fatalf("more than one static contact event for body %d in one step: %+v and %+v", body.ID, found, ev)
+		}
+		found, ok = ev, true
+	}
+	return found, ok
+}
+
+// TestStaticColliderContactImpulse drops a box onto each static collider kind and checks that the reported impulses match the momentum the box lost, equal its weight times the step while it rests awake, and are zero once it sleeps.
+func TestStaticColliderContactImpulse(t *testing.T) {
+	const height = 2
+	for _, tc := range staticContactCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			w := physics3d.NewWorld()
+			tc.add(w)
+			body := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.25, Y: 0.25, Z: 0.25}}), physics3d.Vec3{X: 0.5, Y: 0.25 + height, Z: 0.5}, 2)
+			body.LinearDamping = 0
+			body.AngularDamping = 0
+			box := w.AddBody(body)
+			weight := box.Mass * 9.81 * float32(impulseTestDt.Seconds())
+
+			var enter physics3d.ContactEvent
+			sawEnter, sawAwakeStay := false, false
+			for step := 0; step < 600 && !box.Sleeping; step++ {
+				before := box.Vel
+				w.Step(impulseTestDt)
+				ev, ok := staticEvent(t, w, box)
+				if !ok || box.Sleeping {
+					continue
+				}
+				checkMomentum(t, w, ev, box, before)
+				switch {
+				case ev.Kind == physics3d.ContactEnter:
+					enter, sawEnter = ev, true
+				case ev.Kind == physics3d.ContactStay && sawEnter && step > 60:
+					sawAwakeStay = true
+					if !nearlyEqual(ev.NormalImpulse, weight, 0.02) {
+						t.Fatalf("step %d: resting NormalImpulse = %g, want m*g*dt = %g", step, ev.NormalImpulse, weight)
+					}
+				}
+			}
+			if !sawEnter || !sawAwakeStay || !box.Sleeping {
+				t.Fatalf("enter %v, awake stay %v, sleeping %v: want all", sawEnter, sawAwakeStay, box.Sleeping)
+			}
+			if want := box.Mass * float32(math.Sqrt(2*9.81*height)); !nearlyEqual(enter.NormalImpulse, want, 0.05) {
+				t.Fatalf("ContactEnter NormalImpulse = %g, want m*sqrt(2gh) = %g within 5%%", enter.NormalImpulse, want)
+			}
+
+			w.Step(impulseTestDt)
+			ev, ok := staticEvent(t, w, box)
+			if !ok || ev.Kind != physics3d.ContactStay || ev.NormalImpulse != 0 || ev.TangentImpulse != (physics3d.Vec3{}) {
+				t.Fatalf("sleeping box event = %+v (found %v), want a ContactStay without impulse", ev, ok)
+			}
+			for _, ac := range w.ActiveContacts() {
+				if ac.NormalImpulse != 0 || ac.TangentImpulse != (physics3d.Vec3{}) {
+					t.Fatalf("ActiveContacts reports an impulse for a sleeping body: %+v", ac)
+				}
+			}
+		})
+	}
+}
+
+// TestStaticColliderContactImpulseContinuousCollision fires a ball fast enough to need continuous collision into a triangle-mesh floor and checks that the impact impulse is reported on the static contact.
+func TestStaticColliderContactImpulseContinuousCollision(t *testing.T) {
+	w := physics3d.NewWorld()
+	w.Gravity = physics3d.Vec3{}
+	verts := []physics3d.Vec3{{X: -5, Z: -5}, {X: 5, Z: -5}, {X: 5, Z: 5}, {X: -5, Z: 5}}
+	w.AddTriMesh(physics3d.NewTriMeshCollider(verts, []uint32{0, 2, 1, 0, 3, 2}))
+	b := physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.1}), physics3d.Vec3{Y: 3}, 0.5)
+	b.LinearDamping = 0
+	b.Vel = physics3d.Vec3{Y: -60}
+	ball := w.AddBody(b)
+
+	for range 30 {
+		before := ball.Vel
+		w.Step(impulseTestDt)
+		ev, ok := staticEvent(t, w, ball)
+		if !ok {
+			continue
+		}
+		if ev.Kind != physics3d.ContactEnter {
+			t.Fatalf("first event = %+v, want ContactEnter", ev)
+		}
+		if ball.Pos.Y < 0 {
+			t.Fatalf("ball tunnelled through the mesh to y=%g", ball.Pos.Y)
+		}
+		checkMomentum(t, w, ev, ball, before)
+		if want := ball.Mass * 60; !nearlyEqual(ev.NormalImpulse, want, 0.02) {
+			t.Fatalf("NormalImpulse = %g, want m*v = %g", ev.NormalImpulse, want)
+		}
+		return
+	}
+	t.Fatal("ball never hit the mesh")
+}
+
+// TestStaticColliderContactIgnoredWhileSleeping checks that IgnoreStaticCollision ends the contact of a body already asleep on the collider, as IgnoreCollision does for a sleeping body pair.
+func TestStaticColliderContactIgnoredWhileSleeping(t *testing.T) {
+	w := physics3d.NewWorld()
+	verts := []physics3d.Vec3{{X: -5, Z: -5}, {X: 5, Z: -5}, {X: 5, Z: 5}, {X: -5, Z: 5}}
+	tm := w.AddTriMesh(physics3d.NewTriMeshCollider(verts, []uint32{0, 2, 1, 0, 3, 2}))
+	box := w.AddBody(physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.25, Y: 0.25, Z: 0.25}}), physics3d.Vec3{Y: 0.25}, 1))
+	for step := 0; step < 600 && !box.Sleeping; step++ {
+		w.Step(impulseTestDt)
+	}
+	if !box.Sleeping || len(w.ActiveContacts()) != 1 {
+		t.Fatalf("sleeping %v, ActiveContacts() = %+v: want the box asleep on the mesh", box.Sleeping, w.ActiveContacts())
+	}
+	w.IgnoreStaticCollision(box, tm.ID)
+	w.Step(impulseTestDt)
+	if got := w.ContactEvents(); len(got) != 1 || got[0].Kind != physics3d.ContactExit || got[0].TriMesh != tm {
+		t.Fatalf("events after IgnoreStaticCollision = %+v, want one ContactExit naming the mesh", got)
+	}
+	if len(w.ActiveContacts()) != 0 {
+		t.Fatalf("ActiveContacts() = %+v after IgnoreStaticCollision, want none", w.ActiveContacts())
+	}
+}
+
+// TestStaticColliderContactSnapshotRejectsUnknownCollider checks that Restore refuses a snapshot whose contact names a missing static collider, or more than one, instead of restoring it as a body pair.
+func TestStaticColliderContactSnapshotRejectsUnknownCollider(t *testing.T) {
+	w := physics3d.NewWorld()
+	hf := w.AddHeightfield(physics3d.NewHeightfieldCollider(6, 6, 1, physics3d.Vec3{X: -2, Z: -2}, make([]float32, 36)))
+	// A second collider far from the box, so a contact can name two colliders that both exist.
+	far := w.AddTriMesh(physics3d.NewTriMeshCollider([]physics3d.Vec3{{X: 50}, {X: 51}, {X: 50, Z: 1}}, []uint32{0, 2, 1}))
+	w.AddBody(physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.25, Y: 0.25, Z: 0.25}}), physics3d.Vec3{X: 0.5, Y: 0.25, Z: 0.5}, 1))
+	w.Step(impulseTestDt)
+	if len(w.Save().ActiveContacts) != 1 {
+		t.Fatalf("ActiveContacts() = %+v, want the box on the heightfield", w.ActiveContacts())
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*physics3d.WorldSnapshot)
+	}{
+		{"missing active contact collider", func(s *physics3d.WorldSnapshot) { s.ActiveContacts[0].HeightfieldID = hf.ID + 100 }},
+		{"two active contact colliders", func(s *physics3d.WorldSnapshot) { s.ActiveContacts[0].TriMeshID = far.ID }},
+		{"missing event collider", func(s *physics3d.WorldSnapshot) {
+			s.ContactEvents[0].HeightfieldID, s.ContactEvents[0].VoxelID = 0, hf.ID
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := w.Save()
+			tc.mutate(&snap)
+			if err := physics3d.NewWorld().Restore(snap); err == nil {
+				t.Fatal("Restore accepted the snapshot, want an error")
 			}
 		})
 	}

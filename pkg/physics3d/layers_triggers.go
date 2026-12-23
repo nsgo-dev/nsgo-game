@@ -113,10 +113,9 @@ type activeContactRecord struct {
 	normalImpulse  float32
 	tangentImpulse Vec3
 	isTrigger      bool
-	triMesh        *TriMeshCollider
-	heightfield    *HeightfieldCollider
-	voxel          *VoxelCollider
-	feature        StaticFeature
+	// collider is the *TriMeshCollider, *HeightfieldCollider or *VoxelCollider that a touches, nil for a body pair; one interface instead of three pointers keeps the record within Go's 128-byte inline map value size, so refilling the per-step contact maps does not allocate.
+	collider any
+	feature  StaticFeature
 }
 
 // event returns the ContactEvent of kind for rec; exits report zero depth and impulses.
@@ -133,10 +132,15 @@ func (rec *activeContactRecord) event(kind ContactEventKind) ContactEvent {
 		NormalImpulse:  rec.normalImpulse,
 		TangentImpulse: rec.tangentImpulse,
 		IsTrigger:      rec.isTrigger,
-		TriMesh:        rec.triMesh,
-		Heightfield:    rec.heightfield,
-		Voxel:          rec.voxel,
 		Feature:        rec.feature,
+	}
+	switch c := rec.collider.(type) {
+	case *TriMeshCollider:
+		ev.TriMesh = c
+	case *HeightfieldCollider:
+		ev.Heightfield = c
+	case *VoxelCollider:
+		ev.Voxel = c
 	}
 	if kind == ContactExit {
 		ev.Depth, ev.NormalImpulse, ev.TangentImpulse = 0, 0, Vec3{}
@@ -146,15 +150,28 @@ func (rec *activeContactRecord) event(kind ContactEventKind) ContactEvent {
 
 // colliderKind reports which static collider rec names, or staticNone for a body pair.
 func (rec *activeContactRecord) colliderKind() staticKind {
-	switch {
-	case rec.triMesh != nil:
+	switch rec.collider.(type) {
+	case *TriMeshCollider:
 		return staticTriMesh
-	case rec.heightfield != nil:
+	case *HeightfieldCollider:
 		return staticHeightfield
-	case rec.voxel != nil:
+	case *VoxelCollider:
 		return staticVoxel
 	}
 	return staticNone
+}
+
+// colliderID returns the ID of the static collider rec names, or 0 for a body pair.
+func (rec *activeContactRecord) colliderID() int {
+	switch c := rec.collider.(type) {
+	case *TriMeshCollider:
+		return c.ID
+	case *HeightfieldCollider:
+		return c.ID
+	case *VoxelCollider:
+		return c.ID
+	}
+	return 0
 }
 
 // contactKey identifies a tracked contact: bodies a and b with their compound child indices, or, when bKind is not staticNone, body a and the static collider with ID b (childB is then -1).
@@ -167,6 +184,19 @@ type contactKey struct {
 // staticContactKey returns the contactKey of body bodyID (compound child, or -1) touching the static collider of kind with ID id.
 func staticContactKey(bodyID, child int, kind staticKind, id int) contactKey {
 	return contactKey{a: bodyID, b: id, childA: child, childB: -1, bKind: kind}
+}
+
+// staticSolverContactKey returns the contactKey of the static-collider contact that solver contact c belongs to, or false when c is a body pair.
+func staticSolverContactKey(c *solverContact) (contactKey, bool) {
+	switch {
+	case c.triMesh != nil:
+		return staticContactKey(c.a.ID, c.childA, staticTriMesh, c.triMesh.ID), true
+	case c.heightfield != nil:
+		return staticContactKey(c.a.ID, c.childA, staticHeightfield, c.heightfield.ID), true
+	case c.voxel != nil:
+		return staticContactKey(c.a.ID, c.childA, staticVoxel, c.voxel.ID), true
+	}
+	return contactKey{}, false
 }
 
 // involvesBody reports whether k names body id on either side.
