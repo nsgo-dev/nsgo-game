@@ -1816,6 +1816,29 @@ In version 4 YAML scenes, attach `fogVolume` to any 3D object (sized by `scaleX`
 
 `scenemodel.Build` links each `fogVolume` to its `scene3d.Node` in `Built.FogVolumes` (queryable via `Built.ActiveFogVolumes`), and `scenemodel.Renderer` automatically sorts visible volumes back-to-front with transparent geometry through `render3d.Queue` and renders them inside `RecordScene` (or explicitly via `DrawFogVolumes` / `RecordFogVolumes`), with zero GPU overhead when a scene has no fog volumes.
 
+To render externally authored or baked 3D density fields (such as OpenVDB `.vdb` volumes or raw/compressed voxel grids), set `densityGrid` (with optional `temperatureGrid`, `flameGrid`, and `fire` for `FogVolumeFire` emission) on `fogVolume`:
+
+```yaml
+- id: baked-plume
+  scaleX: 4
+  scaleY: 6
+  scaleZ: 4
+  fogVolume:
+    density: 1.4
+    color: '#b8c4d0'
+    densityGrid:
+      path: volumes/campfire.vdb   # or raw_f32 / raw_u16 / raw_u8 (+ gzip/zlib) with resolution: [X, Y, Z]
+      grid: density                # optional for .vdb; defaults to "density" or first scalar grid
+    flameGrid:
+      path: volumes/campfire.vdb
+      grid: flame
+    fire:
+      ignition: 0.15
+      intensity: 2.2
+```
+
+`densityGrid` maps the 3D grid onto the object's local `[-0.5, 0.5]^3` box (`shape` must be omitted or `box`). For `.vdb` files, `temperatureGrid` and `flameGrid` are densified over `densityGrid`'s active bounds so fire aligns voxel-for-voxel with density; when both are present, their per-voxel maximum drives `FogVolumeFire`. `scenemodel.Build` loads the grid(s) through `BytesResolver` into `FogVolume.DensityGrid` (failing on missing or malformed grids), and `scenemodel.Renderer` uploads each grid once to a `gpu.Dim3D` `FormatRGBA16Float` texture and draws it through `FogVolumePass`'s density-texture path (requiring `Device.SupportsTexture3D()`). `refs` and `assetcheck` track and validate all referenced grid files.
+
 | Before (global fog only) | After (local box, ellipsoid and cylinder fog volumes) |
 | --- | --- |
 | ![Courtyard before local fog volumes](../../screenshots/fog-volumes/before.png) | ![Courtyard with local fog volumes](../../screenshots/fog-volumes/after.png) |
