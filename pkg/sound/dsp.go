@@ -53,66 +53,60 @@ func ProcessWAV(wav []byte, chain ...BusEffect) ([]byte, error) {
 	return EncodeWAV(samples, sampleRate, channels)
 }
 
-// DecodeWAV decodes a 16-bit signed linear PCM RIFF/WAVE buffer into interleaved normalized samples in [-1, 1].
+// DecodeWAV decodes an 8/16/24/32-bit integer PCM or 32-bit IEEE float RIFF/WAVE buffer (including WAVE_FORMAT_EXTENSIBLE) into interleaved normalized samples in [-1, 1].
 func DecodeWAV(wav []byte) (samples []float64, sampleRate, channels int, err error) {
 	if len(wav) < 12 || string(wav[0:4]) != "RIFF" || string(wav[8:12]) != "WAVE" {
-		return nil, 0, 0, errors.New("sound: invalid WAV header")
+		return nil, 0, 0, &StreamError{Format: "wav", Op: "decode", Err: fmt.Errorf("%w: invalid WAV header", ErrInvalidStream)}
 	}
 	var (
-		hasFmt  bool
-		hasData bool
-		pcm     []byte
+		hasFmt        bool
+		hasData       bool
+		isFloat       bool
+		bitsPerSample int
+		pcm           []byte
 	)
 	offset := 12
 	for offset+8 <= len(wav) {
 		id := string(wav[offset : offset+4])
-		size := int(binary.LittleEndian.Uint32(wav[offset+4 : offset+8]))
+		sizeU32 := binary.LittleEndian.Uint32(wav[offset+4 : offset+8])
 		dataStart := offset + 8
-		if size < 0 || dataStart+size > len(wav) {
-			return nil, 0, 0, fmt.Errorf("sound: truncated WAV %q chunk", id)
+		if uint64(sizeU32) > uint64(len(wav)-dataStart) {
+			return nil, 0, 0, &StreamError{Format: "wav", Op: "decode", Err: fmt.Errorf("%w: truncated WAV %q chunk", ErrTruncatedStream, id)}
 		}
+		size := int(sizeU32)
 		chunk := wav[dataStart : dataStart+size]
 		switch id {
 		case "fmt ":
-			if size < 16 {
-				return nil, 0, 0, errors.New("sound: WAV fmt chunk too short")
+			sr, ch, bps, flt, ferr := parseWAVFmtChunk(chunk)
+			if ferr != nil {
+				return nil, 0, 0, ferr
 			}
-			format := binary.LittleEndian.Uint16(chunk[0:2])
-			if format != 1 {
-				return nil, 0, 0, fmt.Errorf("sound: unsupported WAV format %d, want PCM (1)", format)
-			}
-			channels = int(binary.LittleEndian.Uint16(chunk[2:4]))
-			sampleRate = int(binary.LittleEndian.Uint32(chunk[4:8]))
-			bitsPerSample := int(binary.LittleEndian.Uint16(chunk[14:16]))
-			if bitsPerSample != 16 {
-				return nil, 0, 0, fmt.Errorf("sound: unsupported WAV bit depth %d, want 16", bitsPerSample)
-			}
-			if channels <= 0 || sampleRate <= 0 {
-				return nil, 0, 0, errors.New("sound: invalid WAV channels or sample rate")
-			}
+			sampleRate, channels, bitsPerSample, isFloat = sr, ch, bps, flt
 			hasFmt = true
 		case "data":
 			pcm = chunk
 			hasData = true
 		}
-		offset = dataStart + size + (size & 1)
+		pad := size & 1
+		if pad > len(wav)-(dataStart+size) {
+			break
+		}
+		offset = dataStart + size + pad
 	}
 	if !hasFmt {
-		return nil, 0, 0, errors.New("sound: WAV missing fmt chunk")
+		return nil, 0, 0, &StreamError{Format: "wav", Op: "decode", Err: fmt.Errorf("%w: WAV missing fmt chunk", ErrInvalidStream)}
 	}
 	if !hasData {
-		return nil, 0, 0, errors.New("sound: WAV missing data chunk")
+		return nil, 0, 0, &StreamError{Format: "wav", Op: "decode", Err: fmt.Errorf("%w: WAV missing data chunk", ErrInvalidStream)}
 	}
-	frameBytes := channels * 2
-	if len(pcm)%frameBytes != 0 {
-		return nil, 0, 0, errors.New("sound: WAV data length not aligned to frame size")
+	bytesPerSample := bitsPerSample / 8
+	frameBytes := channels * bytesPerSample
+	if frameBytes <= 0 || len(pcm)%frameBytes != 0 {
+		return nil, 0, 0, &StreamError{Format: "wav", Op: "decode", Err: fmt.Errorf("%w: WAV data length not aligned to frame size", ErrInvalidStream)}
 	}
-	n := len(pcm) / 2
+	n := len(pcm) / bytesPerSample
 	samples = make([]float64, n)
-	for i := range n {
-		s := int16(binary.LittleEndian.Uint16(pcm[i*2 : i*2+2]))
-		samples[i] = float64(s) / 32768.0
-	}
+	decodeWAVSamplesFloat64(samples, pcm, bytesPerSample, isFloat)
 	return samples, sampleRate, channels, nil
 }
 
@@ -243,10 +237,10 @@ func (m *Mixer) process(group string, src audio.Source) audio.Source {
 	return src
 }
 
-// platformSource prepares src for the platform's audio.Player and audio.LoadSound as process does, first transcoding in-memory Ogg Vorbis data to WAV because the platform decoders do not all read Vorbis. Ogg data that does not decode is passed on unchanged so the player reports the error.
+// platformSource prepares src for the platform's audio.Player and audio.LoadSound as process does, first transcoding in-memory Ogg Vorbis, Ogg Opus, or FLAC data to WAV because the platform decoders do not all read those codecs. Data that does not decode is passed on unchanged so the player reports the error.
 func (m *Mixer) platformSource(group string, src audio.Source) audio.Source {
-	if isOgg(src.Data) {
-		if wav, err := oggToWAV(src.Data); err == nil {
+	if isOgg(src.Data) || isFLAC(src.Data) {
+		if wav, err := streamToWAV(src.Data); err == nil {
 			src.Data = wav
 		}
 	}

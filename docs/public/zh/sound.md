@@ -14,7 +14,7 @@ import (
 )
 ```
 
-与 `audio` 包一样，`Mixer`、`Effect` 和 `Music` 的所有方法都必须在引擎的 goroutine 上调用；从其他 goroutine 调用时请通过 `cx.Post` 派发。放到 `resources/` 中的音频文件请使用 **WAV**、**AAC（`.m4a`）** 或 **MP3** 格式，也可以使用由 `sound` 自行解码的 **Ogg Vorbis**（见 [Ogg Vorbis](#ogg-vorbis)）。
+与 `audio` 包一样，`Mixer`、`Effect` 和 `Music` 的所有方法都必须在引擎的 goroutine 上调用；从其他 goroutine 调用时请通过 `cx.Post` 派发。放到 `resources/` 中的音频文件请使用 **WAV**、**AAC（`.m4a`）** 或 **MP3** 格式，也可以使用由 `sound` 自行解码的 **Ogg Vorbis**、**Ogg Opus**、**FLAC** 或扩展 **WAV**（见 [流式编解码器](#流式编解码器)）。
 
 ## Mixer 与持久化音量
 
@@ -354,15 +354,13 @@ resume()
 
 [cutscene](cutscene.md) 的 `Player` 在视频播放期间会挂起混音器。
 
-## Ogg Vorbis
+## 流式编解码器
 
-并非每个平台的播放器都能读取 Ogg Vorbis，所以 `sound` 用纯 Go 自行解码。请把文件内容放进 `audio.Source.Data` 传入；URI 会原样交给平台播放器。
+`sound` 内置纯 Go、零 cgo 的流式解码器，均实现 `AudioStream` 接口（与 `nsgo/audio/sequence.Reader` 互操作）：`NewWAVStream`（8/16/24/32-bit 整型 PCM 与 32-bit IEEE 浮点，含 `WAVE_FORMAT_EXTENSIBLE`）、`NewFLACStream`、`NewOpusStream`（48 kHz Ogg Opus，支持 pre-skip、输出增益与 granule 裁剪）以及 `NewOggStream`（Ogg Vorbis）。`OpenStream` 自动识别容器头；`DecodeWAV`、`DecodePCM`、`DecodeFLAC`、`DecodeOpus`、`DecodeOgg` 与 `DecodeAudio` 用于整体解码。
 
-- 启用软件输出（`EnableSoftwareOutput`）时，`Music.Play` 和 `PlayLooped` 以流式方式播放 Ogg 音轨：一个 goroutine 比音频线程提前约半秒解码，因此长音轨只占用压缩文件和一小段 PCM 环形缓冲，而不是整首解码后的数据。`LoadEffect` 会整体解码 Ogg 音效。
-- 未启用时，混音器先把 Ogg 数据转码为 16-bit WAV 再交给平台播放器（此时整首音轨都以解码后的形式保存在内存中），并像其他 WAV 一样经过分组的总线效果链。
-- `sound.DecodeOgg` 把文件解码为 `PCM`，`sound.NewOggStream` 则边读边解码。
-
-播放时多于两个声道会混缩为立体声。链式文件的各段采样率和声道数都相同时，会作为一个整体播放。`go tool game audio` 和 `game assets` 同样接受 `.ogg` 输入。
+- **有界内存 `StreamTrack` 与抗混叠重采样**：`NewStreamTrack` 为任意 `AudioStream` 提供可配置的 16–64 KiB 前瞻环形缓冲、在降采样时抑制奈奎斯特混叠的 Blackman-Harris 加窗 sinc 重采样器，以及采样级精确的 `LoopStart`/`LoopEnd` 循环衔接。
+- **采样锁定多轨流式播放**：`NewMultiStemStream` 在同一采样时钟上同步推进多条 `AudioStream`，支持无锁单轨 `SetStemVolume` 平滑调音与原子 `SeekFrame`。配合 `EnableSoftwareOutput` 使用 `Music.PlayStream` / `PlayStreamLooped` / `PlayStems` 或 `InteractiveOptions.OpenStream`，即可在有界内存中流式播放长多层自适应音乐，无需回退到 `audio.Player`。
+- **回退路径**：未启用软件输出时，`audio.Source.Data` 中的内存 Ogg Vorbis、Ogg Opus 与 FLAC 数据会先转码为 16-bit WAV 再交给平台播放器并经过分组总线效果链。播放时多于两个声道会混缩为立体声。`go tool game audio` 与 `game assets` 同样接受 `.ogg` 输入。
 
 ## 使用 nsgotest 测试
 

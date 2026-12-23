@@ -14,7 +14,7 @@ import (
 )
 ```
 
-All `Mixer`, `Effect` and `Music` methods run on the engine's goroutine, just like `audio`'s methods. From any other goroutine, dispatch through `cx.Post`. Ship audio files under `resources/` as **WAV**, **AAC (`.m4a`)** or **MP3**, or as **Ogg Vorbis** that `sound` decodes itself ([Ogg Vorbis](#ogg-vorbis)).
+All `Mixer`, `Effect` and `Music` methods run on the engine's goroutine, just like `audio`'s methods. From any other goroutine, dispatch through `cx.Post`. Ship audio files under `resources/` as **WAV**, **AAC (`.m4a`)** or **MP3**, or as **Ogg Vorbis**, **Ogg Opus**, **FLAC**, or extended **WAV** that `sound` decodes itself ([Streaming codecs](#streaming-codecs)).
 
 ## Mixer and persistent volumes
 
@@ -354,15 +354,13 @@ resume()
 
 [cutscene](cutscene.md)'s `Player` suspends the mixer while a video plays.
 
-## Ogg Vorbis
+## Streaming codecs
 
-`sound` decodes Ogg Vorbis in pure Go, because not every platform player reads it. Pass the file's bytes in `audio.Source.Data`; a URI goes to the platform player as it is.
+`sound` includes pure-Go, zero-cgo streaming decoders implementing `AudioStream` (interoperable with `nsgo/audio/sequence.Reader`): `NewWAVStream` (8/16/24/32-bit integer PCM and 32-bit IEEE float, including `WAVE_FORMAT_EXTENSIBLE`), `NewFLACStream`, `NewOpusStream` (Ogg Opus at 48 kHz with pre-skip, output gain, and granule trimming), and `NewOggStream` (Ogg Vorbis). `OpenStream` sniffs the container header automatically; `DecodeWAV`, `DecodePCM`, `DecodeFLAC`, `DecodeOpus`, `DecodeOgg`, and `DecodeAudio` decode whole buffers.
 
-- With software output (`EnableSoftwareOutput`), `Music.Play` and `PlayLooped` stream an Ogg track: a goroutine decodes about half a second ahead of the audio thread, so a long track holds its compressed file and a small ring of PCM instead of all of it decoded. `LoadEffect` decodes an Ogg effect whole.
-- Without it, the mixer transcodes Ogg data to 16-bit WAV for the platform player, which then holds the whole track decoded, and runs it through the group's bus effect chain like any WAV.
-- `sound.DecodeOgg` decodes a file into `PCM`, and `sound.NewOggStream` decodes one as it is read.
-
-Playback folds more than two channels to stereo. A chained file plays as one when every link has the same sample rate and channel count. `go tool game audio` and `game assets` accept `.ogg` input too.
+- **Bounded-memory `StreamTrack` & anti-aliased resampling**: `NewStreamTrack` wraps any `AudioStream` with a configurable 16–64 KiB lookahead ring buffer, a Blackman-Harris windowed-sinc resampler that attenuates Nyquist aliases during downsampling, and sample-accurate `LoopStart`/`LoopEnd` wrap-around.
+- **Sample-locked multi-stem streaming**: `NewMultiStemStream` advances multiple `AudioStream`s on one sample clock with lock-free per-stem `SetStemVolume` smoothing and atomic `SeekFrame`. Use `Music.PlayStream` / `PlayStreamLooped` / `PlayStems` or `InteractiveOptions.OpenStream` (with `EnableSoftwareOutput`) to stream long layered adaptive music in bounded RAM without falling back to `audio.Player`.
+- **Fallback**: without software output, in-memory Ogg Vorbis, Ogg Opus, and FLAC data in `audio.Source.Data` are transcoded to 16-bit WAV for the platform player and run through the group's bus effect chain. Playback folds more than two channels to stereo. `go tool game audio` and `game assets` accept `.ogg` input too.
 
 ## Testing with nsgotest
 
