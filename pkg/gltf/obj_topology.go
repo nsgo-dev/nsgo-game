@@ -29,7 +29,7 @@ type OBJTopology struct {
 	Normals []math3d.Vec3
 	// Objects holds objects separated only by o statements, in file order.
 	// Faces that appear before any o statement are placed in a leading object
-	// with Name == "".
+	// with Name == "". o statements with zero faces are omitted.
 	Objects []OBJObject
 	// MTLLibs holds mtllib filenames declared in the OBJ, in file order.
 	MTLLibs []string
@@ -77,6 +77,8 @@ type OBJFace struct {
 	// a named smoothing group), or "" when smoothing is off.
 	SmoothingGroupName string
 	// Groups holds the active g group names for this face, or nil when none.
+	// Sibling faces in the same g block share the slice backing array; callers
+	// should treat it as read-only.
 	Groups []string
 }
 
@@ -204,16 +206,16 @@ func parseOBJTopology(data []byte, path string) (*OBJTopology, error) {
 	matIndex := map[string]int{}
 
 	var (
-		hasPendingObj    bool
-		pendingObjName   string
-		currentObjIdx    = -1
-		activeGroups     []string
-		activeMatName    string
-		activeSmooth     int
-		activeSmoothName string
-		maxNumericSmooth int
-		namedSmoothOrder []string
-		namedSmoothSeen  map[string]bool
+		hasPendingObj     bool
+		pendingObjName    string
+		currentObjIdx     = -1
+		activeGroups      []string
+		activeMatName     string
+		activeSmooth      int
+		activeSmoothName  string
+		usedNumericSmooth map[int]bool
+		namedSmoothOrder  []string
+		namedSmoothSeen   map[string]bool
 	)
 
 	ensureCurrentObj := func() *OBJObject {
@@ -232,12 +234,13 @@ func parseOBJTopology(data []byte, path string) (*OBJTopology, error) {
 	rawLines := strings.Split(string(data), "\n")
 	for i := 0; i < len(rawLines); i++ {
 		lineNum := i + 1
-		line := strings.TrimSuffix(rawLines[i], "\r")
+		line := stripOBJInlineComment(strings.TrimSuffix(rawLines[i], "\r"))
 		for strings.HasSuffix(line, `\`) && i+1 < len(rawLines) {
-			line = strings.TrimSuffix(line, `\`) + strings.TrimSuffix(rawLines[i+1], "\r")
+			next := stripOBJInlineComment(strings.TrimSuffix(rawLines[i+1], "\r"))
+			line = strings.TrimSuffix(line, `\`) + next
 			i++
 		}
-		line = stripOBJInlineComment(strings.TrimSpace(line))
+		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
@@ -325,9 +328,10 @@ func parseOBJTopology(data []byte, path string) (*OBJTopology, error) {
 			} else if strings.EqualFold(fields[0], "on") {
 				activeSmooth = 1
 				activeSmoothName = "1"
-				if maxNumericSmooth < 1 {
-					maxNumericSmooth = 1
+				if usedNumericSmooth == nil {
+					usedNumericSmooth = map[int]bool{}
 				}
+				usedNumericSmooth[1] = true
 			} else if n, err := strconv.Atoi(fields[0]); err == nil {
 				if n < 0 {
 					return nil, errf(lineNum, "s: smoothing group %d must be non-negative", n)
@@ -338,9 +342,10 @@ func parseOBJTopology(data []byte, path string) (*OBJTopology, error) {
 				} else {
 					activeSmooth = n
 					activeSmoothName = strconv.Itoa(n)
-					if n > maxNumericSmooth {
-						maxNumericSmooth = n
+					if usedNumericSmooth == nil {
+						usedNumericSmooth = map[int]bool{}
 					}
+					usedNumericSmooth[n] = true
 				}
 			} else {
 				activeSmooth = -1
@@ -391,8 +396,11 @@ func parseOBJTopology(data []byte, path string) (*OBJTopology, error) {
 
 	if len(namedSmoothOrder) > 0 {
 		namedIDs := make(map[string]int, len(namedSmoothOrder))
-		nextID := maxNumericSmooth + 1
+		nextID := 1
 		for _, name := range namedSmoothOrder {
+			for usedNumericSmooth[nextID] {
+				nextID++
+			}
 			namedIDs[name] = nextID
 			nextID++
 		}
@@ -410,15 +418,16 @@ func parseOBJTopology(data []byte, path string) (*OBJTopology, error) {
 }
 
 func stripOBJInlineComment(line string) string {
-	if line == "" || line[0] == '#' {
+	trimmed := strings.TrimLeft(line, " \t")
+	if trimmed == "" || trimmed[0] == '#' {
 		return ""
 	}
 	for i := 1; i < len(line); i++ {
 		if line[i] == '#' && (line[i-1] == ' ' || line[i-1] == '\t') {
-			return strings.TrimSpace(line[:i])
+			return strings.TrimRight(line[:i], " \t")
 		}
 	}
-	return line
+	return strings.TrimRight(line, " \t")
 }
 
 func splitOBJKeyword(line string) (key, rest string) {
