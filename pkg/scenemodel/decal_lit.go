@@ -33,8 +33,8 @@ const (
 	sceneDecalAtlasBinding = sceneCSMBinding + 1
 	// defaultDecalAtlasSide bounds the atlas when the device reports no texture size limit.
 	defaultDecalAtlasSide = 4096
-	// decalOwnerShift is the bit of the draw uniform's visibility.y where the receiver's decal owner tag starts, above the dither fade (bits 0-15), alpha hash (16), triplanar (17) and no-receive-shadow (18) flags; the tag fills bits 19-30 (12 bits), reserving bit 31 for InvertDither (#4290, #4269).
-	decalOwnerShift = 19
+	// decalOwnerShift is the bit of the draw uniform's visibility.y where the receiver's decal owner tag starts, above the dither fade (bits 0-15), alpha hash (16), triplanar (17), no-receive-shadow (18), and per-material render flags (19-22); the tag fills bits 23-30 (8 bits), reserving bit 31 for InvertDither (#4290, #4269, #4262).
+	decalOwnerShift = 23
 	// maxDecalOwnerTag is the largest owner tag, the document index plus one of a decal the shaders take; a decal past it stays in the overlay, which excludes its own node exactly.
 	maxDecalOwnerTag = 1<<(31-decalOwnerShift) - 1
 	// drawVisibilityYOffset is the byte offset of visibility.y in render3d.PBRDrawUniform's encoding.

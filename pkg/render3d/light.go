@@ -604,7 +604,11 @@ fn linear_to_srgb(rgb: vec3<f32>) -> vec3<f32> {
 // are vs_main and fs_main; use [NewLitPBRPipeline] to create a pipeline from it. [LitPBRFogWGSL] is
 // the same module with fog, and [LitPBRColoredWGSL] is the [ColoredVertexLayout] variant with glTF
 // COLOR_0 vertex colors.
-const LitPBRWGSL = litPBRPreludeWGSL + litPBRFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(lit), pbr_draw.base_color.a);
+const LitPBRWGSL = litPBRPreludeWGSL + litPBRFragmentHeadWGSL + `	var out_srgb = linear_to_srgb(lit);
+	if ((pbr_draw.visibility.y & 4194304u) != 0u) {
+		out_srgb = r3d_dither_8bit(out_srgb, in.clip.xy);
+	}
+	return vec4<f32>(out_srgb, pbr_draw.base_color.a);
 }
 `
 
@@ -702,7 +706,7 @@ fn pbr_apply_depth_layer(clip: vec4<f32>, proj: mat4x4<f32>, layer: f32) -> vec4
 `
 
 // litPBRDeclarationsWGSL declares the camera, lights, per-draw uniform and vertex output that the plain and skinned lit PBR vertex stages share.
-const litPBRDeclarationsWGSL = CameraWGSL + LightWGSL + pbrDepthLayerHelperWGSL + `
+const litPBRDeclarationsWGSL = CameraWGSL + LightWGSL + pbrDepthLayerHelperWGSL + renderStateHelpersWGSL + `
 struct PBRDrawUniform {
 	model: mat4x4<f32>,
 	normal_matrix: mat4x4<f32>,
@@ -727,6 +731,8 @@ struct PBRVertexOut {
 const litPBRFragmentHeadWGSL = `
 @fragment
 fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
+	let flat_dp1 = dpdx(in.world_pos);
+	let flat_dp2 = dpdy(in.world_pos);
 	if ((pbr_draw.visibility.y & 65536u) != 0u && pbr_draw.base_color.a <= alpha_hash_threshold(in.clip.xy)) {
 		discard;
 	}
@@ -734,10 +740,16 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
 		discard;
 	}
+	var shade_n = in.world_normal;
+	if ((pbr_draw.visibility.y & 2097152u) != 0u) {
+		let vn_len2 = dot(in.world_normal, in.world_normal);
+		let safe_gn = select(vec3<f32>(0.0, 0.0, 1.0), in.world_normal / sqrt(vn_len2), vn_len2 > 1e-12);
+		shade_n = r3d_flat_normal(safe_gn, flat_dp1, flat_dp2);
+	}
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 	let lit = shade_pbr_clearcoat_layered(
 		in.world_pos,
-		in.world_normal,
+		shade_n,
 		view_dir,
 		pbr_draw.base_color.rgb,
 		pbr_draw.pbr_params.x,
@@ -1686,6 +1698,14 @@ type PBRMaterial struct {
 	DepthLayer float32
 	// NoReceiveShadow skips shadow-map evaluation when true while keeping direct lighting, IBL, and shadow casting independent (zero value receives shadows, #4269).
 	NoReceiveShadow bool
+	// NoFog skips scene fog attenuation on this material.
+	NoFog bool
+	// NoToneMap skips tone mapping while preserving sRGB/linear output encoding.
+	NoToneMap bool
+	// FlatShading computes geometric face normals per fragment via dpdx/dpdy(world_pos).
+	FlatShading bool
+	// Dithering applies 8-bit output debanding before final quantization.
+	Dithering bool
 }
 
 // WithVertexColor returns a copy of m with BaseColor multiplied by c.XYZ and Alpha multiplied by
@@ -1751,6 +1771,14 @@ type PBRDrawUniform struct {
 	NoReceiveShadow bool
 	// DepthLayer shifts clip-space depth in [-MaxDepthLayer, MaxDepthLayer] without altering screen-space XY positions to resolve coplanar multi-material Z-fighting, encoded as IEEE-754 float32 bits in visibility.w at byte offset 188 (0 when disabled).
 	DepthLayer float32
+	// NoFog skips scene fog attenuation, encoded in bit 19 ([DrawFlagNoFog]) of visibility.y.
+	NoFog bool
+	// NoToneMap skips tone mapping while preserving sRGB/linear output encoding, encoded in bit 20 ([DrawFlagNoToneMap]) of visibility.y.
+	NoToneMap bool
+	// FlatShading computes geometric face normals via dpdx/dpdy(world_pos), encoded in bit 21 ([DrawFlagFlatShading]) of visibility.y.
+	FlatShading bool
+	// Dithering applies 8-bit output debanding, encoded in bit 22 ([DrawFlagDithering]) of visibility.y.
+	Dithering bool
 }
 
 // NewPBRDrawUniform constructs a [PBRDrawUniform] from an object-to-world model matrix and a [PBRMaterial],
@@ -1783,6 +1811,10 @@ func NewPBRDrawUniform(model math3d.Mat4, mat PBRMaterial) PBRDrawUniform {
 		IOR:                mat.IOR,
 		NoReceiveShadow:    mat.NoReceiveShadow,
 		DepthLayer:         ClampDepthLayer(mat.DepthLayer),
+		NoFog:              mat.NoFog,
+		NoToneMap:          mat.NoToneMap,
+		FlatShading:        mat.FlatShading,
+		Dithering:          mat.Dithering,
 	}
 }
 
@@ -1821,6 +1853,18 @@ func (u *PBRDrawUniform) Encode(dst []byte) []byte {
 	}
 	if u.NoReceiveShadow {
 		visY |= VisibilityNoReceiveShadowBit
+	}
+	if u.NoFog {
+		visY |= DrawFlagNoFog
+	}
+	if u.NoToneMap {
+		visY |= DrawFlagNoToneMap
+	}
+	if u.FlatShading {
+		visY |= DrawFlagFlatShading
+	}
+	if u.Dithering {
+		visY |= DrawFlagDithering
 	}
 	binary.LittleEndian.PutUint32(dst[180:], visY)
 	binary.LittleEndian.PutUint32(dst[184:], u.ObjectID)
@@ -2028,12 +2072,17 @@ type LitPBRPipelineOptions struct {
 	ReversedZ bool
 	// ClipPlanesLayout, when set, binds a [GPUClipPlanes] layout at bind group 3 (exclusive with other group-3 layouts) and discards world-space clipped fragments. Zero overhead when nil.
 	ClipPlanesLayout *gpu.BindGroupLayout
+	// RenderState optionally overrides color write mask, blending, depth compare/write, hardware depth bias, and stencil state.
+	RenderState PipelineRenderState
 }
 
 // NewLitPBRPipelineWithOptions creates a lit PBR pipeline like [NewLitPBRPipeline], [NewLitPBRFogPipeline], [NewLitPBRIBLPipeline], [NewLitPBRShadowPipeline], [NewLitPBRSpotShadowPipeline], [NewLitPBRPointShadowPipeline] or [NewLitPBRCSMPipeline], with a configurable color format, with [LitPBRPipelineOptions].VertexColors linear vertex colors, with [LitPBRPipelineOptions].LinearOutput linear HDR output for an [HDRTarget], and with [LitPBRPipelineOptions].SkinLayout GPU skinning.
 func NewLitPBRPipelineWithOptions(cx *core.Scope, dev *gpu.Device, camLayout, lightLayout, drawLayout *gpu.BindGroupLayout, opts LitPBRPipelineOptions) (*gpu.Pipeline, error) {
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	}
+	if err := opts.RenderState.Validate(); err != nil {
+		return nil, err
 	}
 	if opts.VertexColors && opts.SkinLayout != nil {
 		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: VertexColors uses ColoredVertexLayout and cannot be combined with SkinLayout"}
@@ -2143,19 +2192,21 @@ func NewLitPBRPipelineWithOptions(cx *core.Scope, dev *gpu.Device, camLayout, li
 	if colorFmt == gpu.FormatUndefined {
 		colorFmt = dev.SurfaceFormat()
 	}
-	return newLitPBRPipelineWithReversedZ(cx, dev, label, src, layouts, vertexLayout, colorFmt, opts.DepthFormat, ClampSampleCount(dev, opts.SampleCount), opts.ReversedZ)
+	return newLitPBRPipelineWithState(cx, dev, label, src, layouts, vertexLayout, colorFmt, opts.DepthFormat, ClampSampleCount(dev, opts.SampleCount), opts.ReversedZ, opts.RenderState)
 }
 
 // newLitPBRPipeline compiles src and creates the back-face-culled triangle-list pipeline [NewLitPBRPipeline] and [NewLitPBRFogPipeline] share.
 func newLitPBRPipeline(cx *core.Scope, dev *gpu.Device, label, src string, layouts []*gpu.BindGroupLayout, vertexLayout gpu.VertexBufferLayout, colorFormat, depthFormat gpu.TextureFormat, sampleCount int) (*gpu.Pipeline, error) {
-	return newLitPBRPipelineWithReversedZ(cx, dev, label, src, layouts, vertexLayout, colorFormat, depthFormat, sampleCount, false)
+	return newLitPBRPipelineWithState(cx, dev, label, src, layouts, vertexLayout, colorFormat, depthFormat, sampleCount, false, PipelineRenderState{})
 }
 
-func newLitPBRPipelineWithReversedZ(cx *core.Scope, dev *gpu.Device, label, src string, layouts []*gpu.BindGroupLayout, vertexLayout gpu.VertexBufferLayout, colorFormat, depthFormat gpu.TextureFormat, sampleCount int, reversedZ bool) (*gpu.Pipeline, error) {
+func newLitPBRPipelineWithState(cx *core.Scope, dev *gpu.Device, label, src string, layouts []*gpu.BindGroupLayout, vertexLayout gpu.VertexBufferLayout, colorFormat, depthFormat gpu.TextureFormat, sampleCount int, reversedZ bool, state PipelineRenderState) (*gpu.Pipeline, error) {
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
 	}
+	target := gpu.ColorTargetState{Format: colorFormat, WriteMask: gpu.ColorWriteAll}
+	state.ApplyToTarget(&target)
 	desc := gpu.PipelineDesc{
 		Label:         label,
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
@@ -2167,11 +2218,12 @@ func newLitPBRPipelineWithReversedZ(cx *core.Scope, dev *gpu.Device, label, src 
 			FrontFace: gpu.FrontCCW,
 			CullMode:  gpu.CullBack,
 		},
-		Targets:     []gpu.ColorTargetState{{Format: colorFormat, WriteMask: gpu.ColorWriteAll}},
+		Targets:     []gpu.ColorTargetState{target},
 		SampleCount: sampleCount,
 	}
 	if depthFormat != gpu.FormatUndefined {
 		desc.DepthStencil = DepthStencilState(depthFormat, true, reversedZ)
+		state.ApplyToDepthStencil(desc.DepthStencil)
 	}
 	return dev.CreatePipeline(cx, desc)
 }

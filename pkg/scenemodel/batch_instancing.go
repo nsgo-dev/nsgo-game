@@ -373,7 +373,7 @@ func (r *Renderer) batchCompatKeyFor(rd render3d.ResolvedDraw) (batchInstCompatK
 	if pr == nil || pr.part == nil || pr.drawable == nil || pr.trans {
 		return batchInstCompatKey{}, nil, nil, nil, nil, false
 	}
-	if pr.part.Material.Blend != MaterialBlendNormal {
+	if pr.part.Material.hasCustomRenderFlags() {
 		return batchInstCompatKey{}, nil, nil, nil, nil, false
 	}
 	if !r.shading.auxiliary() && hasPerMaterialShading(&pr.part.Material) {

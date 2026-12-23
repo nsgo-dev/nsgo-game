@@ -440,7 +440,7 @@ func evalOpticalAmbient(n, v, skyColor, groundColor math3d.Vec3, occlusion float
 		Z: diffScale * in.BaseColor.Z * ambEnv.Z,
 	}
 
-	refl := n.Scale(2*n.Dot(v)).Sub(v)
+	refl := n.Scale(2 * n.Dot(v)).Sub(v)
 	reflT := clampF32(refl.Y*0.5+0.5, 0, 1)
 	reflMix := reflT*(1-r*r) + 0.5*(r*r)
 	reflEnv := mixVec3(groundColor, skyColor, reflMix)
@@ -919,9 +919,9 @@ func OpticalMaterialBindGroupLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindG
 
 // OpticalMaterialDefaults owns the opt-in optical [MaterialGroup] bind group layout (29 entries) and shared 1x1 fallback textures/sampler used by [NewGPUOpticalMaterial], keeping standard [MaterialDefaults] and [ExtendedMaterialDefaults] untouched.
 type OpticalMaterialDefaults struct {
-	scope      *core.Scope
-	base       *MaterialDefaults
-	optLayout  *gpu.BindGroupLayout
+	scope     *core.Scope
+	base      *MaterialDefaults
+	optLayout *gpu.BindGroupLayout
 }
 
 // NewOpticalMaterialDefaults allocates an [OpticalMaterialDefaults] on dev owned by cx.
@@ -2013,7 +2013,7 @@ fn fs_main(in: MaterialVertexOut, @builtin(front_facing) front_facing: bool) -> 
 	if (material.flags.x > 0.5 && material.flags.x < 1.5 && base_color.a < material.params.w) {
 		discard;
 	}
-	if (material.visibility.z > 0u && base_color.a <= opt_alpha_hash(in.clip_pos.xy)) {
+	if ((material.visibility.z & 1u) != 0u && base_color.a <= opt_alpha_hash(in.clip_pos.xy)) {
 		discard;
 	}
 	let vis_dissolve = material.visibility.y & 65535u;

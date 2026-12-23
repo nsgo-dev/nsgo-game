@@ -1455,10 +1455,10 @@ func emitHookedPBRForwardWGSL(hooks PBRShaderHooks, opts HookedPBRCompileOptions
 		ditherDiscardFn = "visibility_dither_discard"
 	}
 	if c.DrawGroup >= 0 {
-		fmt.Fprintf(&tail, "if (((_r3d_draw.visibility.y & 65536u) != 0u || _r3d_pbr.visibility.z > 0u) && _r3d_alpha <= %s(frag_coord.xy)) {\ndiscard;\n}\n", alphaHashFn)
+		fmt.Fprintf(&tail, "if (((_r3d_draw.visibility.y & 65536u) != 0u || (_r3d_pbr.visibility.z & 1u) != 0u) && _r3d_alpha <= %s(frag_coord.xy)) {\ndiscard;\n}\n", alphaHashFn)
 		tail.WriteString("let _r3d_vis_y = select(_r3d_pbr.visibility.y, _r3d_draw.visibility.y, (_r3d_draw.visibility.y & 65535u) > 0u);\n")
 	} else {
-		fmt.Fprintf(&tail, "if (_r3d_pbr.visibility.z > 0u && _r3d_alpha <= %s(frag_coord.xy)) {\ndiscard;\n}\n", alphaHashFn)
+		fmt.Fprintf(&tail, "if ((_r3d_pbr.visibility.z & 1u) != 0u && _r3d_alpha <= %s(frag_coord.xy)) {\ndiscard;\n}\n", alphaHashFn)
 		tail.WriteString("let _r3d_vis_y = _r3d_pbr.visibility.y;\n")
 	}
 	tail.WriteString("let _r3d_vis_dissolve = _r3d_vis_y & 65535u;\n")
@@ -1785,7 +1785,7 @@ fn _r3d_hook_fallback_tangent(n: vec3<f32>) -> vec3<f32> {
 		b.WriteString("\tif (_r3d_pbr.flags.x > 0.5 && _r3d_pbr.flags.x < 1.5 && _r3d_alpha < _r3d_pbr.pbr_params.w) {\n")
 		b.WriteString("\t\tdiscard;\n")
 		b.WriteString("\t}\n")
-		b.WriteString("\tif (_r3d_pbr.visibility.z > 0u && _r3d_alpha <= _r3d_hook_alpha_hash(frag_coord.xy)) {\n")
+		b.WriteString("\tif ((_r3d_pbr.visibility.z & 1u) != 0u && _r3d_alpha <= _r3d_hook_alpha_hash(frag_coord.xy)) {\n")
 		b.WriteString("\t\tdiscard;\n")
 		b.WriteString("\t}\n")
 		b.WriteString("\tlet _r3d_vis_dissolve = _r3d_pbr.visibility.y & 65535u;\n")

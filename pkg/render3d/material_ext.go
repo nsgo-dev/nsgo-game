@@ -742,6 +742,8 @@ type ExtendedMaterialPipelineOptions struct {
 	Retained bool
 	// ClipPlanesLayout, when set, binds a [GPUClipPlanes] layout at the next free bind group slot (group 2 or 3; cannot be combined with both LightLayout and TransmissionLayout due to the 4-group limit) and discards world-space clipped fragments. Zero overhead when nil.
 	ClipPlanesLayout *gpu.BindGroupLayout
+	// RenderState optionally overrides color write mask, blending, depth compare/write, hardware depth bias, and stencil state.
+	RenderState PipelineRenderState
 }
 
 // NewExtendedMaterialPipeline compiles the extended PBR shader variant matching opts and creates a render pipeline taking [MeshVertexLayout] at vertex slot 0, camLayout at [CameraGroup] (0), and matLayout ([ExtendedMaterialDefaults.Layout]) at [MaterialGroup] (1), with optional [GPULightBuffer] at [ExtendedLightGroup] (2) and/or [TransmissionBackground] at group 2 or [TransmissionBackgroundGroup] (3).
@@ -757,6 +759,9 @@ func NewExtendedMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, mat
 	}
 	if !validAlphaMode(opts.AlphaMode) {
 		return nil, fmt.Errorf("%w: invalid AlphaMode %d", ErrInvalidMaterial, opts.AlphaMode)
+	}
+	if err := opts.RenderState.Validate(); err != nil {
+		return nil, err
 	}
 	if opts.LightLayout != nil && !opts.LightLayout.Valid() {
 		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid light bind group layout"}
@@ -819,6 +824,7 @@ func NewExtendedMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, mat
 	if opts.AlphaMode == AlphaBlend {
 		target.Blend = gpu.BlendAlpha()
 	}
+	opts.RenderState.ApplyToTarget(&target)
 	cull := gpu.CullBack
 	if opts.DoubleSided {
 		cull = gpu.CullNone
@@ -852,6 +858,7 @@ func NewExtendedMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, mat
 	}
 	if opts.DepthFormat != gpu.FormatUndefined {
 		desc.DepthStencil = DepthStencilState(opts.DepthFormat, opts.AlphaMode != AlphaBlend, opts.ReversedZ)
+		opts.RenderState.ApplyToDepthStencil(desc.DepthStencil)
 	}
 	return dev.CreatePipeline(cx, desc)
 }
@@ -1201,6 +1208,22 @@ fn ext_tonemap_srgb(linear_rgb: vec3<f32>) -> vec3<f32> {
 	let mapped = c / (c + vec3<f32>(1.0, 1.0, 1.0));
 	return pow(clamp(mapped, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)), vec3<f32>(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));
 }
+
+fn ext_linear_to_srgb(linear_rgb: vec3<f32>) -> vec3<f32> {
+	let c = clamp(linear_rgb, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
+	return pow(c, vec3<f32>(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));
+}
+` + renderStateHelpersWGSL + `
+fn ext_encode_output(linear_rgb: vec3<f32>, frag_xy: vec2<f32>, flags: u32) -> vec3<f32> {
+	var out = ext_tonemap_srgb(linear_rgb);
+	if ((flags & 4u) != 0u) {
+		out = ext_linear_to_srgb(linear_rgb);
+	}
+	if ((flags & 16u) != 0u) {
+		out = r3d_dither_8bit(out, frag_xy);
+	}
+	return out;
+}
 `
 
 const extFragmentPreludeWGSL = `
@@ -1225,7 +1248,7 @@ fn fs_main(in: MaterialVertexOut, @builtin(front_facing) front_facing: bool) -> 
 	if (material.flags.x > 0.5 && material.flags.x < 1.5 && base_color.a < material.params.w) {
 		discard;
 	}
-	if (material.visibility.z > 0u && base_color.a <= ext_alpha_hash(in.clip_pos.xy)) {
+	if ((material.visibility.z & 1u) != 0u && base_color.a <= ext_alpha_hash(in.clip_pos.xy)) {
 		discard;
 	}
 	let vis_dissolve = material.visibility.y & 65535u;
@@ -1243,6 +1266,9 @@ fn fs_main(in: MaterialVertexOut, @builtin(front_facing) front_facing: bool) -> 
 	var geom_n = normalize(in.world_normal);
 	if (material.flags.y > 0.5 && !front_facing) {
 		geom_n = -geom_n;
+	}
+	if ((material.visibility.z & 8u) != 0u) {
+		geom_n = r3d_flat_normal(geom_n, dp1, dp2);
 	}
 
 	var n = geom_n;
@@ -1378,14 +1404,14 @@ const extWithBGWGSL = `	let bg_linear = ext_sample_transmission_bg(in.clip_pos.x
 `
 
 // ExtendedMaterialWGSL is the default-light extended PBR shader compiled by [NewExtendedMaterialPipeline] when neither LightLayout nor TransmissionLayout is set (groups 0: Camera, 1: ExtendedMaterial).
-const ExtendedMaterialWGSL = CameraWGSL + ExtendedMaterialBindingsWGSL + materialVertexStageWGSL + extFragmentPreludeWGSL + extNoBGWGSL + extDefaultLightingBodyWGSL + `	let srgb_rgb = ext_tonemap_srgb(linear_rgb);
+const ExtendedMaterialWGSL = CameraWGSL + ExtendedMaterialBindingsWGSL + materialVertexStageWGSL + extFragmentPreludeWGSL + extNoBGWGSL + extDefaultLightingBodyWGSL + `	let srgb_rgb = ext_encode_output(linear_rgb, in.clip_pos.xy, material.visibility.z);
 ` + materialStagesTailWGSL
 
 const extendedMaterialLinearWGSL = CameraWGSL + ExtendedMaterialBindingsWGSL + materialVertexStageWGSL + extFragmentPreludeWGSL + extNoBGWGSL + extDefaultLightingBodyWGSL + `	let srgb_rgb = linear_rgb;
 ` + materialStagesTailWGSL
 
 // ExtendedMaterialTransmissionWGSL is the default-light extended PBR shader with a per-frame [TransmissionBackground] at [MaterialTransmissionBackgroundGroup] (group 2).
-var ExtendedMaterialTransmissionWGSL = CameraWGSL + ExtendedMaterialBindingsWGSL + TransmissionBackgroundWGSLForGroup(MaterialTransmissionBackgroundGroup) + materialVertexStageWGSL + extFragmentPreludeWGSL + extWithBGWGSL + extDefaultLightingBodyWGSL + `	let srgb_rgb = ext_tonemap_srgb(linear_rgb);
+var ExtendedMaterialTransmissionWGSL = CameraWGSL + ExtendedMaterialBindingsWGSL + TransmissionBackgroundWGSLForGroup(MaterialTransmissionBackgroundGroup) + materialVertexStageWGSL + extFragmentPreludeWGSL + extWithBGWGSL + extDefaultLightingBodyWGSL + `	let srgb_rgb = ext_encode_output(linear_rgb, in.clip_pos.xy, material.visibility.z);
 ` + materialStagesTailWGSL
 
 var extendedMaterialTransmissionLinearWGSL = sync.OnceValue(func() string {

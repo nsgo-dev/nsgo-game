@@ -729,7 +729,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 		lit = lit + vec3<f32>(rim_strength * rim);
 	}
 	lit = lit + pbr_draw.emissive.rgb * emissive_texel.rgb;
-	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
+	let fogged = select(apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog), lit, (pbr_draw.visibility.y & 524288u) != 0u);
 `
 
 // toonShaderWGSL returns the toon scene shader for the clustered storage or uniform-buffer fallback lights, tone mapped or linear, with or without vertex colors.
@@ -1131,7 +1131,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 		lit = lit + mtoon.matcap_gi.xyz * mc_lin;
 	}
 	lit = lit + pbr_draw.emissive.rgb * emissive_texel.rgb;
-	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
+	let fogged = select(apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog), lit, (pbr_draw.visibility.y & 524288u) != 0u);
 `
 
 func mtoonShaderWGSL(fallback, linear, colored bool) string {

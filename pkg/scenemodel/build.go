@@ -119,9 +119,13 @@ const (
 	MaterialBlendMultiply
 	// MaterialBlendScreen lightens what is beneath by the surface's color (1 - (1 - src)(1 - dst)); the surface's alpha does not fade it.
 	MaterialBlendScreen
+	// MaterialBlendPremultipliedAlpha composites premultiplied alpha surfaces (src + dst*(1 - srcAlpha)).
+	MaterialBlendPremultipliedAlpha
+	// MaterialBlendSubtractive subtracts src*srcAlpha from what is beneath (dst - src*srcAlpha) while preserving destination alpha.
+	MaterialBlendSubtractive
 )
 
-// String returns "normal", "add", "multiply" or "screen", or "MaterialBlend(n)" for any other value.
+// String returns "normal", "add", "multiply", "screen", "premultiplied_alpha", "subtractive", or "MaterialBlend(n)" for any other value.
 func (b MaterialBlend) String() string {
 	switch b {
 	case MaterialBlendNormal:
@@ -132,6 +136,10 @@ func (b MaterialBlend) String() string {
 		return "multiply"
 	case MaterialBlendScreen:
 		return "screen"
+	case MaterialBlendPremultipliedAlpha:
+		return "premultiplied_alpha"
+	case MaterialBlendSubtractive:
+		return "subtractive"
 	}
 	return fmt.Sprintf("MaterialBlend(%d)", uint8(b))
 }
@@ -391,6 +399,16 @@ type Material struct {
 	ShadowColor [3]float32
 	// ShadowOpacity is the maximum opacity in [0, 1] of cast shadows when ShadowCatcher is true; non-positive values default to 1.
 	ShadowOpacity float32
+	// RenderState optionally overrides color write mask, blending, blend constant, depth compare/write, hardware depth bias, and stencil state on this material's GPU pipeline.
+	RenderState render3d.PipelineRenderState
+	// NoFog skips scene fog attenuation on this material.
+	NoFog bool
+	// NoToneMap skips scene tone mapping on this material while preserving sRGB/linear output encoding.
+	NoToneMap bool
+	// FlatShading computes geometric face normals per fragment via screen-space derivatives (dpdx/dpdy on world position) instead of interpolated vertex normals.
+	FlatShading bool
+	// Dithering applies 8-bit output debanding before final quantization.
+	Dithering bool
 }
 
 // MaterialBevel carries a material file's bevel block.
@@ -3791,6 +3809,10 @@ func MaterialFromFile(rm *resource.Material) Material {
 	}
 	m.Triplanar = rm.UV.Triplanar
 	m.VertexColors = rm.VertexColors
+	m.NoFog = rm.NoFog
+	m.NoToneMap = rm.NoToneMap
+	m.FlatShading = rm.FlatShading
+	m.Dithering = rm.Dithering
 	switch rm.Cull {
 	case "back":
 		m.DoubleSided = false

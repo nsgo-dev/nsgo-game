@@ -1,6 +1,9 @@
 package scenemodel
 
-import "github.com/nsgo-dev/nsgo/gpu"
+import (
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo/gpu"
+)
 
 // Material blend modes on Renderer's built-in part pipelines (#3705). A blended part whose Material.Blend is not MaterialBlendNormal draws with a variant of the alpha-blended pipeline it would otherwise use, identical but for its color target's blend state; the variant is made on the first part drawn with it, so a scene without such parts makes none.
 
@@ -18,10 +21,11 @@ func (b MaterialBlend) blendState() *gpu.BlendState {
 	case MaterialBlendMultiply:
 		return gpu.BlendMultiply()
 	case MaterialBlendScreen:
-		return &gpu.BlendState{
-			Color: gpu.BlendComponent{SrcFactor: gpu.BlendOneMinusDst, DstFactor: gpu.BlendOne, Operation: gpu.BlendAdd},
-			Alpha: gpu.BlendComponent{SrcFactor: gpu.BlendOneMinusDstAlpha, DstFactor: gpu.BlendOne, Operation: gpu.BlendAdd},
-		}
+		return render3d.BlendScreen()
+	case MaterialBlendPremultipliedAlpha:
+		return gpu.BlendPremultipliedAlpha()
+	case MaterialBlendSubtractive:
+		return render3d.BlendSubtractive()
 	}
 	return nil
 }
@@ -33,6 +37,7 @@ func (r *Renderer) createPartPipeline(desc gpu.PipelineDesc) (*gpu.Pipeline, err
 		return nil, err
 	}
 	r.clip.recordDesc(pipe, desc)
+	r.renderState.record(pipe, desc)
 	if len(desc.Targets) == 1 && desc.Targets[0].Blend != nil {
 		if r.blendDescs == nil {
 			r.blendDescs = make(map[*gpu.Pipeline]gpu.PipelineDesc)

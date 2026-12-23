@@ -475,6 +475,9 @@ type CustomShaderDesc struct {
 	DepthFormat  gpu.TextureFormat      // FormatUndefined disables depth testing
 	SampleCount  int                    // 0 defaults to 1
 	Retained     bool                   // opt in to automatic restoration across device loss
+	// RenderState optionally overrides color write mask, blending, blend constant, depth compare/write, hardware depth bias, and stencil state.
+	// When ColorTargets is non-empty (MRT), non-zero RenderState write-mask or blend overrides apply to every target in ColorTargets.
+	RenderState PipelineRenderState
 }
 
 // Clone returns a deep copy of d, cloning Params, VertexLayout, InstanceLayouts, Blend, ColorTargets, and DepthWrite pointers.
@@ -507,6 +510,7 @@ func (d CustomShaderDesc) Clone() CustomShaderDesc {
 		dw := *d.DepthWrite
 		out.DepthWrite = &dw
 	}
+	out.RenderState = d.RenderState.Clone()
 	return out
 }
 
@@ -633,11 +637,12 @@ type CustomMaterial struct {
 	byName  map[string]int // param name -> index in params / layout.Params
 	wgslSrc string
 
-	pipeline        *gpu.Pipeline
-	colorTargets    []gpu.ColorTargetState
-	vertexLayout    gpu.VertexBufferLayout
-	meshLayoutKind  instancedMeshKind
-	instanceLayouts []InstanceStreamLayout
+	pipeline              *gpu.Pipeline
+	renderState           PipelineRenderState
+	colorTargets          []gpu.ColorTargetState
+	vertexLayout          gpu.VertexBufferLayout
+	meshLayoutKind        instancedMeshKind
+	instanceLayouts       []InstanceStreamLayout
 	ownGroup0Layout       *gpu.BindGroupLayout // non-nil only when CustomMaterial created group 0 itself
 	matLayout             *gpu.BindGroupLayout
 	bindGroup             *gpu.BindGroup
@@ -693,6 +698,9 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 	}
 	if cx != nil && cx.Disposed() {
 		return nil, &CustomMaterialError{Material: desc.Label, Message: "owning scope is disposed"}
+	}
+	if err := desc.RenderState.Validate(); err != nil {
+		return nil, &CustomMaterialError{Material: desc.Label, Message: err.Error(), Err: err}
 	}
 	prep, err := prepareCustomShader(desc)
 	if err != nil {
@@ -753,6 +761,7 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 		texSlots:        make(map[string]int, prep.layout.TextureNum),
 		storageSlots:    make(map[string]int, prep.layout.StorageBufferNum),
 		retained:        desc.Retained,
+		renderState:     desc.RenderState.Clone(),
 	}
 	for i, p := range m.params {
 		m.byName[p.Name] = i
@@ -1153,6 +1162,12 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 
 		pdesc := buildCustomPipelineDesc(dev, desc, prep, mod, layouts)
 		m.colorTargets = cloneColorTargetStates(pdesc.Targets)
+		for _, ct := range m.colorTargets {
+			if blendStateUsesConstant(ct.Blend) {
+				m.renderState.HasBlendConstant = true
+				break
+			}
+		}
 		m.pipeline, initErr = dev.CreatePipeline(cx, pdesc)
 		if initErr != nil {
 			initErr = &CustomMaterialError{
@@ -2184,6 +2199,7 @@ func (m *CustomMaterial) Bind(pass *gpu.RenderPass) {
 		return
 	}
 	pass.SetPipeline(m.pipeline)
+	m.renderState.ApplyPassState(pass)
 	if m.bindGroup != nil {
 		pass.SetBindGroup(CustomMaterialGroup, m.bindGroup)
 	}
@@ -3419,11 +3435,13 @@ func buildCustomPipelineDesc(dev *gpu.Device, desc CustomShaderDesc, prep prepar
 				b := *ct.Blend
 				blend = &b
 			}
-			targets[i] = gpu.ColorTargetState{
+			target := gpu.ColorTargetState{
 				Format:    fmtVal,
 				Blend:     blend,
 				WriteMask: mask,
 			}
+			desc.RenderState.ApplyToTarget(&target)
+			targets[i] = target
 		}
 	} else {
 		colorFmt := desc.ColorFormat
@@ -3434,11 +3452,13 @@ func buildCustomPipelineDesc(dev *gpu.Device, desc CustomShaderDesc, prep prepar
 		if blend == nil && !isFloat32ColorFormat(colorFmt) {
 			blend = gpu.BlendOpaque()
 		}
-		targets = []gpu.ColorTargetState{{
+		target := gpu.ColorTargetState{
 			Format:    colorFmt,
 			Blend:     blend,
 			WriteMask: gpu.ColorWriteAll,
-		}}
+		}
+		desc.RenderState.ApplyToTarget(&target)
+		targets = []gpu.ColorTargetState{target}
 	}
 	pdesc := gpu.PipelineDesc{
 		Label:         customMatLabel(desc.Label, "pipeline"),
@@ -3469,6 +3489,7 @@ func buildCustomPipelineDesc(dev *gpu.Device, desc CustomShaderDesc, prep prepar
 			DepthWrite:   depthWrite,
 			DepthCompare: depthCmp,
 		}
+		desc.RenderState.ApplyToDepthStencil(pdesc.DepthStencil)
 	}
 	return pdesc
 }
