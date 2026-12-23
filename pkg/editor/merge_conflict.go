@@ -2053,118 +2053,6 @@ func mergeCloneObjectOverride(oo sceneformat.ObjectOverride) sceneformat.ObjectO
 	return cloneResolvedObjectOverride(oo)
 }
 
-func applyTilemapFieldFrom(dst **sceneformat.TilemapDoc, src *sceneformat.TilemapDoc, field string) {
-	if field == "" || src == nil || *dst == nil {
-		*dst = mergeCloneTilemapDoc(src)
-		return
-	}
-	switch field {
-	case "ref":
-		(*dst).Ref = src.Ref
-	case "source":
-		(*dst).Source = src.Source
-	case "level":
-		(*dst).Level = src.Level
-	case "tileWidth":
-		(*dst).TileWidth = src.TileWidth
-	case "tileHeight":
-		(*dst).TileHeight = src.TileHeight
-	case "width":
-		(*dst).Width = src.Width
-	case "height":
-		(*dst).Height = src.Height
-	case "orientation":
-		(*dst).Orientation = src.Orientation
-	case "staggerAxis":
-		(*dst).StaggerAxis = src.StaggerAxis
-	case "staggerIndex":
-		(*dst).StaggerIndex = src.StaggerIndex
-	case "hexSideLength":
-		(*dst).HexSideLength = src.HexSideLength
-	case "tileset":
-		(*dst).Tileset = src.Tileset
-	case "tilesetFile":
-		(*dst).TilesetFile = src.TilesetFile
-	case "data":
-		(*dst).Data = slices.Clone(src.Data)
-	case "tileLayers":
-		if cp := mergeCloneTilemapDoc(src); cp != nil {
-			(*dst).TileLayers = cp.TileLayers
-		} else {
-			(*dst).TileLayers = nil
-		}
-	case "chunks":
-		(*dst).Chunks = clonePtr(src.Chunks)
-	}
-}
-
-func applyAnyMapPathFrom(dst *map[string]any, src map[string]any, keyPath string) {
-	if keyPath == "" {
-		*dst = cloneMap(src)
-		return
-	}
-	parts := strings.Split(keyPath, ".")
-	if len(parts) == 1 {
-		key := parts[0]
-		if srcVal, ok := src[key]; ok {
-			if *dst == nil {
-				*dst = make(map[string]any)
-			}
-			(*dst)[key] = cloneAny(srcVal)
-		} else if *dst != nil {
-			delete(*dst, key)
-			if len(*dst) == 0 {
-				*dst = nil
-			}
-		}
-		return
-	}
-	// Walk nested map[string]any along parts.
-	var srcCur any = src
-	srcFound := true
-	for _, p := range parts {
-		sm, ok := srcCur.(map[string]any)
-		if !ok {
-			srcFound = false
-			break
-		}
-		val, exists := sm[p]
-		if !exists {
-			srcFound = false
-			break
-		}
-		srcCur = val
-	}
-	if !srcFound {
-		if *dst == nil {
-			return
-		}
-		cur := *dst
-		for _, p := range parts[:len(parts)-1] {
-			next, ok := cur[p].(map[string]any)
-			if !ok {
-				return
-			}
-			cur = next
-		}
-		delete(cur, parts[len(parts)-1])
-		return
-	}
-	if *dst == nil {
-		*dst = make(map[string]any)
-	}
-	cur := *dst
-	for _, p := range parts[:len(parts)-1] {
-		next, ok := cur[p].(map[string]any)
-		if !ok {
-			next = make(map[string]any)
-			cur[p] = next
-		}
-		cur = next
-	}
-	cur[parts[len(parts)-1]] = cloneAny(srcCur)
-}
-
 func mergeConnectionLabels(conns []sceneformat.ConnectionDoc) []string {
 	type baseKey struct {
 		from, event, to, handler string
@@ -2260,47 +2148,8 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 			return nil
 		}
 		for _, c := range item.Conflicts {
-			switch {
-			case c.Field == "":
-				doc.Layers[foundIdx] = cloneLayerDoc(srcLayer)
-			case c.Field == "space":
-				doc.Layers[foundIdx].Space = srcLayer.Space
-			case c.Field == "order":
-				doc.Layers[foundIdx].Order = srcLayer.Order
-			case c.Field == "visible":
-				doc.Layers[foundIdx].Visible = cloneBoolPtr(srcLayer.Visible)
-			case c.Field == "tint":
-				doc.Layers[foundIdx].Tint = srcLayer.Tint
-			case c.Field == "opacity":
-				doc.Layers[foundIdx].Opacity = cloneFloat32Ptr(srcLayer.Opacity)
-			case c.Field == "parallaxX":
-				doc.Layers[foundIdx].ParallaxX = cloneFloat32Ptr(srcLayer.ParallaxX)
-			case c.Field == "parallaxY":
-				doc.Layers[foundIdx].ParallaxY = cloneFloat32Ptr(srcLayer.ParallaxY)
-			case c.Field == "autoscrollX":
-				doc.Layers[foundIdx].AutoscrollX = srcLayer.AutoscrollX
-			case c.Field == "autoscrollY":
-				doc.Layers[foundIdx].AutoscrollY = srcLayer.AutoscrollY
-			case c.Field == "scale":
-				doc.Layers[foundIdx].Scale = cloneFloat32Ptr(srcLayer.Scale)
-			case c.Field == "rotation":
-				doc.Layers[foundIdx].Rotation = srcLayer.Rotation
-			case c.Field == "visibilityLayers":
-				doc.Layers[foundIdx].VisibilityLayers = slices.Clone(srcLayer.VisibilityLayers)
-			case c.Field == "lightMask":
-				doc.Layers[foundIdx].LightMask = clonePtr(srcLayer.LightMask)
-			case c.Field == "repeatX":
-				doc.Layers[foundIdx].RepeatX = srcLayer.RepeatX
-			case c.Field == "repeatY":
-				doc.Layers[foundIdx].RepeatY = srcLayer.RepeatY
-			case c.Field == "repeatWidth":
-				doc.Layers[foundIdx].RepeatWidth = srcLayer.RepeatWidth
-			case c.Field == "repeatHeight":
-				doc.Layers[foundIdx].RepeatHeight = srcLayer.RepeatHeight
-			case c.Field == "tilemap":
-				doc.Layers[foundIdx].Tilemap = mergeCloneTilemapDoc(srcLayer.Tilemap)
-			case strings.HasPrefix(c.Field, "tilemap."):
-				applyTilemapFieldFrom(&doc.Layers[foundIdx].Tilemap, srcLayer.Tilemap, strings.TrimPrefix(c.Field, "tilemap."))
+			if err := sceneformat.ApplyConflictPath(&doc.Layers[foundIdx], srcLayer, c.Field); err != nil {
+				return fmt.Errorf("editor: resolve layer conflict: %w", err)
 			}
 		}
 
@@ -2325,7 +2174,9 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 			return nil
 		}
 		for _, c := range item.Conflicts {
-			applyTilemapFieldFrom(&cur, srcTM, c.Field)
+			if err := sceneformat.ApplyConflictPath(cur, srcTM, c.Field); err != nil {
+				return fmt.Errorf("editor: resolve tilemap conflict: %w", err)
+			}
 		}
 		doc.Tilemaps[key] = cur
 
@@ -2413,19 +2264,13 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 			return nil
 		}
 		for _, c := range item.Conflicts {
-			switch {
-			case c.Field == "":
-				doc.Connections[foundIdx] = cloneConnectionDoc(*srcConn)
-			case c.Field == "once":
-				doc.Connections[foundIdx].Once = srcConn.Once
-			case c.Field == "when":
-				doc.Connections[foundIdx].When = srcConn.When
-			case c.Field == "args":
-				doc.Connections[foundIdx].Args = cloneMap(srcConn.Args)
-			case strings.HasPrefix(c.Field, "args."):
-				applyAnyMapPathFrom(&doc.Connections[foundIdx].Args, srcConn.Args, strings.TrimPrefix(c.Field, "args."))
+			if err := sceneformat.ApplyConflictPath(&doc.Connections[foundIdx], srcConn, c.Field); err != nil {
+				return fmt.Errorf("editor: resolve connection conflict: %w", err)
 			}
 		}
+
+	default:
+		return fmt.Errorf("editor: resolve merge conflict: unknown scope %q", item.Scope)
 	}
 	return nil
 }
