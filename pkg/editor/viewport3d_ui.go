@@ -1624,6 +1624,12 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 				return ed.LeftRailMode() != LeftRailAssets
 			},
 			Then: func(cx *core.Scope) core.Node {
+				// The Focus button drops its text and keycap while the viewport is narrower than the pill with them, so the pill stays one row inside the viewport; fullWidth is the pill's width with them, measured while they show.
+				availWidth := core.NewSignal(cx, core.Points(0))
+				fullWidth := core.NewSignal(cx, core.Points(0))
+				compactFocus := core.NewMemo(cx, func() bool {
+					return fullWidth.Get() > 0 && availWidth.Get() > 0 && availWidth.Get() < fullWidth.Get()
+				})
 				return core.View{
 					PointerEvents: core.PointerEventsBoxNone,
 					Style: core.Style{
@@ -1634,10 +1640,16 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 						Direction:      core.Row,
 						JustifyContent: core.JustifyCenter,
 					},
+					OnLayout: func(b core.Bounds) { availWidth.Set(b.Size.Width) },
 					Children: []core.Node{
 						core.View{
 							TestID: "view3d-bottom-bar",
 							Style:  barStyle,
+							OnLayout: func(b core.Bounds) {
+								if !compactFocus.GetUntracked() {
+									fullWidth.Set(b.Size.Width)
+								}
+							},
 							Children: []core.Node{
 								core.View{
 									Role:  core.RoleGroup,
@@ -1693,6 +1705,7 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 								divider3D(p),
 								core.Dynamic(func(cx *core.Scope) core.Node {
 									fk := focusKeyMemo.Get()
+									compact := compactFocus.Get()
 									fp := theme.PaletteFor(fk.dark)
 									fRing := fp.FocusRing(2)
 									label := ed.T("viewport3d.frameSelection")
@@ -1708,17 +1721,22 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 												Color:  fp.TextSecondary,
 											},
 										},
-										core.Text{
+									}
+									padding := core.Symmetric(0, 10)
+									if compact {
+										padding = core.Symmetric(0, 7.5)
+									} else {
+										btnChildren = append(btnChildren, core.Text{
 											Content: ed.T("viewport3d.focus"),
 											Style: core.Style{
 												FontSize:   12.5,
 												FontWeight: 500,
 												Color:      fp.TextSecondary,
 											},
-										},
-									}
-									if fk.focusKey != "" {
-										btnChildren = append(btnChildren, keycap3D(fp, fk.focusKey))
+										})
+										if fk.focusKey != "" {
+											btnChildren = append(btnChildren, keycap3D(fp, fk.focusKey))
+										}
 									}
 									return base.Button{
 										TestID:   "view3d-focus",
@@ -1734,7 +1752,7 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 												AlignItems:   core.AlignCenter,
 												Gap:          6,
 												Height:       core.Pt(28),
-												Padding:      core.Symmetric(0, 10),
+												Padding:      padding,
 												CornerRadius: 6,
 												Opacity:      opacity,
 												Hover:        &core.Style{Background: fp.LineRaised},
