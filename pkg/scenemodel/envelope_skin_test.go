@@ -1681,3 +1681,50 @@ func TestSkinRefusesGLTFSkinnedModel(t *testing.T) {
 		})
 	}
 }
+
+// TestEnvelopeSkinnedPrimitiveTakesOneMeshID checks that each copy of an envelope-skinned primitive takes exactly one MeshID, the fresh one its baked geometry gets, so a plain sphere built after it keeps the next ID and Built.Meshes counts only the IDs parts hold.
+func TestEnvelopeSkinnedPrimitiveTakesOneMeshID(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: main
+    objects:
+      - id: j_left
+        x: -1
+      - id: j_right
+        x: 1
+      - id: skinned
+        mesh: box
+        array: {count: 2, offset: [3, 0, 0]}
+        skin:
+          joints: [j_left, j_right]
+      - id: ball
+        mesh: sphere
+        "y": 2
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make(map[uint32]string)
+	skinned := 0
+	for _, d := range built.Drawables {
+		for _, p := range d.Parts {
+			if prev, ok := ids[p.MeshID]; ok {
+				t.Fatalf("MeshID %d names parts of %q and %q", p.MeshID, prev, d.Object)
+			}
+			ids[p.MeshID] = d.Object
+			if p.Skin != nil {
+				skinned++
+			}
+		}
+	}
+	if skinned != 2 || len(ids) != 3 {
+		t.Fatalf("%d skinned parts and %d MeshIDs, want 2 skinned copies and 3 IDs", skinned, len(ids))
+	}
+	if built.Meshes != 3 {
+		t.Fatalf("Meshes = %d, want 3: one for the sphere and one for each skinned copy", built.Meshes)
+	}
+}

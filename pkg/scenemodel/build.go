@@ -2121,7 +2121,7 @@ func (b *builder) meshOrModel(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 				return &objectFieldError{field: "subdivide", err: fmt.Errorf("scenemodel: subdivide %s: %w", o.Mesh, err)}
 			}
 		}
-		mid = b.allocUniqueMeshID()
+		// The part gets its MeshID in finalizeEnvelopeSkins, which gives every envelope-skinned part a fresh one once its geometry is baked.
 	} else {
 		mesh, err = b.shape(o.Mesh, levels)
 		if err != nil {
