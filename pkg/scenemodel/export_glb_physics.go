@@ -1145,7 +1145,7 @@ func isUnitScale(s math3d.Vec3) bool {
 	return math.Abs(float64(s.X-1)) < 1e-5 && math.Abs(float64(s.Y-1)) < 1e-5 && math.Abs(float64(s.Z-1)) < 1e-5
 }
 
-// modelHasColliderNodes reports whether the model o draws has glTF collider nodes (gltf.ParseNodeCollider) among the nodes it shows, the nodes sceneformat builds a body3d's shape from when the object has no collider3d.
+// modelHasColliderNodes reports whether the model o draws has glTF collider nodes (gltf.ParseNodeCollider) that sceneformat builds a body3d's shape from when the object has no collider3d: among the nodes it shows (the modelNode subtree, or every node under the model's scene roots), those under no drawn skin joint, since scenemodel.BuildPhysics makes the others hitboxes and gives the body the default box when no node is left.
 func (e *glbExporter) modelHasColliderNodes(o *sceneformat.ObjectDoc) bool {
 	if o.Model == "" || o.ModelMesh != "" || e.built.models == nil {
 		return false
@@ -1154,33 +1154,59 @@ func (e *glbExporter) modelHasColliderNodes(o *sceneformat.ObjectDoc) bool {
 	if err != nil || doc == nil {
 		return false
 	}
-	isCollider := func(ni int) bool {
-		_, ok, err := gltf.ParseNodeCollider(doc.Nodes[ni])
-		return ok && err == nil
+	isJoint := make(map[int]bool)
+	for _, sk := range doc.Skins {
+		for _, j := range sk.Joints {
+			isJoint[j] = true
+		}
 	}
-	if o.ModelNode == "" {
-		for i := range doc.Nodes {
-			if isCollider(i) {
+	inStack := make([]bool, len(doc.Nodes))
+	// underJoint is whether a drawn ancestor of ni is a skin joint; a modelNode selection's root never counts as one, as in sceneformat.
+	var walk func(ni int, underJoint, isRoot bool) bool
+	walk = func(ni int, underJoint, isRoot bool) bool {
+		if ni < 0 || ni >= len(doc.Nodes) || inStack[ni] {
+			return false
+		}
+		inStack[ni] = true
+		defer func() { inStack[ni] = false }()
+		if !underJoint {
+			if _, ok, err := gltf.ParseNodeCollider(doc.Nodes[ni]); ok && err == nil {
+				return true
+			}
+		}
+		childUnderJoint := underJoint || (isJoint[ni] && !isRoot)
+		for _, c := range doc.Nodes[ni].Children {
+			if walk(c, childUnderJoint, false) {
 				return true
 			}
 		}
 		return false
 	}
-	visited := make([]bool, len(doc.Nodes))
-	var walk func(ni int) bool
-	walk = func(ni int) bool {
-		if ni < 0 || ni >= len(doc.Nodes) || visited[ni] {
-			return false
+	if o.ModelNode != "" {
+		for i := range doc.Nodes {
+			if doc.Nodes[i].Name == o.ModelNode {
+				return walk(i, false, true)
+			}
 		}
-		visited[ni] = true
-		if isCollider(ni) {
-			return true
-		}
-		return slices.ContainsFunc(doc.Nodes[ni].Children, walk)
+		return false
 	}
-	for i := range doc.Nodes {
-		if doc.Nodes[i].Name == o.ModelNode {
-			return walk(i)
+	si := doc.Scene
+	if si < 0 || si >= len(doc.Scenes) {
+		si = 0
+	}
+	var roots []int
+	if si < len(doc.Scenes) {
+		roots = doc.Scenes[si].Roots
+	} else {
+		for i := range doc.Nodes {
+			if doc.Nodes[i].Parent < 0 {
+				roots = append(roots, i)
+			}
+		}
+	}
+	for _, r := range roots {
+		if walk(r, false, false) {
+			return true
 		}
 	}
 	return false

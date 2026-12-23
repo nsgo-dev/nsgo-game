@@ -1219,3 +1219,36 @@ layers:
 		t.Fatalf("Skipped = %+v, want physics_collider for cup", report.Skipped)
 	}
 }
+
+// TestExportGLBPhysicsJointColliderNodesKeepBox checks that a body3d without collider3d whose model has collider nodes only under a skin joint, which BuildPhysics makes hitboxes while the body keeps the default box, still exports that box collider.
+func TestExportGLBPhysicsJointColliderNodesKeepBox(t *testing.T) {
+	data := skinnedModelGLTF(t, []any{
+		map[string]any{"name": "Armature", "children": []int{1}},
+		map[string]any{"name": "Hips", "children": []int{2}},
+		map[string]any{"name": "Hips-boxcolonly", "mesh": 0},
+	}, []int{1})
+	built := buildYAML(t, `version: 4
+layers:
+  - name: world
+    objects:
+      - id: hero
+        model: models/hero.gltf
+        components:
+          body3d: {kind: dynamic, mass: 1}
+`, fstest.MapFS{"models/hero.gltf": &fstest.MapFile{Data: data}})
+	var report scenemodel.ExportReport
+	doc, err := gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{Physics: true, Report: &report}), nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	phys, err := doc.PhysicsRigidBodies()
+	if err != nil || phys == nil {
+		t.Fatalf("PhysicsRigidBodies = %v, %v", phys, err)
+	}
+	if !slices.ContainsFunc(phys.Nodes, func(np gltf.NodePhysics) bool { return np.Collider != nil }) {
+		t.Fatalf("no node has a collider, want the hero body's default box")
+	}
+	if slices.ContainsFunc(report.Skipped, func(s scenemodel.ExportSkipped) bool { return s.Kind == "physics_collider" && s.Target == "hero" }) {
+		t.Fatalf("Skipped = %+v, want no physics_collider for hero", report.Skipped)
+	}
+}
