@@ -267,6 +267,7 @@ fn fs_main() -> @location(0) vec4<f32> {
 	return vec4<f32>(1.0);
 }
 `
+	colored := render3d.ColoredVertexLayout()
 	cases := []struct {
 		name string
 		desc render3d.CustomShaderDesc
@@ -275,6 +276,8 @@ fn fs_main() -> @location(0) vec4<f32> {
 		{"repeated input", render3d.CustomShaderDesc{Language: render3d.ShaderWGSL, Source: vinInputsWGSL, VertexInputs: []render3d.VertexInput{vinAllInputs[0], vinAllInputs[0]}}},
 		{"missing shadow entry", render3d.CustomShaderDesc{Language: render3d.ShaderWGSL, Source: vinInputsWGSL, VertexInputs: vinAllInputs, ShadowEntry: "vs_cast"}},
 		{"shadow entry without camera", render3d.CustomShaderDesc{Language: render3d.ShaderWGSL, Source: noCamera}},
+		{"inputs with instance streams", render3d.CustomShaderDesc{Language: render3d.ShaderWGSL, Source: vinInputsWGSL, VertexInputs: vinAllInputs[:1], InstanceLayouts: []render3d.InstanceStreamLayout{vinInstanceStream}}},
+		{"shadow entry with another vertex layout", render3d.CustomShaderDesc{Language: render3d.ShaderWGSL, Source: vinShadowWGSL, Params: vinShadowParams(), VertexLayout: &colored, ShadowEntry: render3d.DefaultShadowEntry}},
 	}
 	for _, tc := range cases {
 		tc.desc.Label = tc.name
@@ -289,7 +292,19 @@ fn fs_main() -> @location(0) vec4<f32> {
 	if err := render3d.CompileCheckDesc(ok); err != nil {
 		t.Errorf("CompileCheckDesc of a material with inputs and a shadow entry: %v", err)
 	}
+	// An instanced material keeps building as before when its source happens to define vs_shadow: the default shadow entry does not apply to it.
+	inst, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{Label: "instanced", Language: render3d.ShaderWGSL, Source: render3d.CameraWGSL + noCamera, InstanceLayouts: []render3d.InstanceStreamLayout{vinInstanceStream}})
+	if err != nil {
+		t.Fatalf("NewCustomMaterial with InstanceLayouts and a vs_shadow entry: %v", err)
+	}
+	t.Cleanup(func() { _ = inst.Close() })
+	if inst.ShadowEntry() != "" {
+		t.Errorf("instanced material ShadowEntry() = %q, want none", inst.ShadowEntry())
+	}
 }
+
+// vinInstanceStream is one per-instance vec4 at a location no test shader reads.
+var vinInstanceStream = render3d.InstanceStreamLayout{Stride: 16, Attributes: []render3d.InstanceAttributeDesc{{Location: 12, Format: gpu.VertexFloat32x4}}}
 
 // vinShadowWGSL moves every vertex by material.offset times its uv1.x in both its main and its shadow vertex stage, so the shadow entry sees the vertex inputs and the material parameters the main pass does.
 const vinShadowWGSL = render3d.CameraWGSL + `
