@@ -641,7 +641,7 @@ fn vs_main(in: PBRVertexIn) -> PBRVertexOut {
 `
 
 // litPBRColoredPreludeWGSL is [litPBRPreludeWGSL] extended with [ColoredVertexLayout]'s @location(3) linear RGBA color.
-const litPBRColoredPreludeWGSL = CameraWGSL + LightWGSL + pbrDepthLayerHelperWGSL + `
+const litPBRColoredPreludeWGSL = CameraWGSL + LightWGSL + pbrDepthLayerHelperWGSL + renderStateHelpersWGSL + `
 struct PBRDrawUniform {
 	model: mat4x4<f32>,
 	normal_matrix: mat4x4<f32>,

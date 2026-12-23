@@ -711,7 +711,7 @@ func TestShadowUniformsLayoutAndZeroAlloc(t *testing.T) {
 		"nan strength":   {LightViewProj: lvp, LightDirection: cfg.Direction, Strength: nan, DepthBias: nan, NormalBias: inf, TexelSize: nan},
 		"inf strength":   {LightViewProj: lvp, LightDirection: math3d.Vec3{X: nan}, Strength: inf, DepthBias: -inf, NormalBias: nan, TexelSize: -inf},
 		"nan matrix":     {LightViewProj: math3d.Mat4{nan}, LightDirection: cfg.Direction, Strength: 1},
-		"unknown filter": {LightViewProj: lvp, LightDirection: cfg.Direction, Strength: 1, PCFKernel: 2},
+		"unknown filter": {LightViewProj: lvp, LightDirection: cfg.Direction, Strength: 1, PCFKernel: render3d.ShadowFilterVSM + 1},
 	} {
 		body := render3d.AppendShadowUniforms(nil, bad)
 		for i := 16; i < 24; i++ {
@@ -820,7 +820,7 @@ func TestEvaluateDirectionalShadowCPUReference(t *testing.T) {
 	}
 	// An unknown filter is encoded as hard, and the CPU reference samples it as hard too.
 	uUnknown := u
-	uUnknown.PCFKernel = 2
+	uUnknown.PCFKernel = render3d.ShadowFilterVSM + 1
 	boundary := math3d.Vec3{X: 0, Y: 0, Z: 0.6}
 	if got, want := render3d.EvaluateDirectionalShadow(boundary, math3d.Vec3Up(), uUnknown, grid), render3d.EvaluateDirectionalShadow(boundary, math3d.Vec3Up(), u, grid); got != want {
 		t.Errorf("unknown filter visibility = %v, want the hard result %v", got, want)

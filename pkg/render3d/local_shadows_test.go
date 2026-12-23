@@ -439,8 +439,10 @@ func TestLocalShadowUniformEncodeZeroAlloc(t *testing.T) {
 	if f(out, 16) != 0.002 || f(out, 17) != 0.03 || f(out, 18) != 1.0/256.0 || f(out, 19) != 1 {
 		t.Fatalf("spot params = %v %v %v %v", f(out, 16), f(out, 17), f(out, 18), f(out, 19))
 	}
-	if f(out, 20) != 1 || f(out, 21) != 0 || f(out, 22) != 0 || f(out, 23) != 0 {
-		t.Fatalf("spot settings = %v %v %v %v, want 1 0 0 0", f(out, 20), f(out, 21), f(out, 22), f(out, 23))
+	// settings is (strength, PCSS light radius in UV, near / far, 0); the radius is zero for a non-PCSS filter.
+	nearFar := render3d.DefaultLocalShadowNear / localShadowTestSpot.Range
+	if u.NearFar != nearFar || f(out, 20) != 1 || f(out, 21) != 0 || f(out, 22) != nearFar || f(out, 23) != 0 {
+		t.Fatalf("spot settings = %v %v %v %v (NearFar %v), want 1 0 %v 0", f(out, 20), f(out, 21), f(out, 22), f(out, 23), u.NearFar, nearFar)
 	}
 	if allocs := testing.AllocsPerRun(100, func() { u.Encode(buf[:]) }); allocs != 0 {
 		t.Fatalf("SpotShadowUniform.Encode allocated %v times", allocs)
