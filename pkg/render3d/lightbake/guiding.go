@@ -471,6 +471,8 @@ type pathGuide struct {
 	learning bool
 	records  []guideRecord
 	path     []guideVertex
+	// lift is how many times larger the path's throughput would be had the lobes alone drawn its directions; see spent.
+	lift float32
 
 	// The current vertex: whether its direction is worth recording, its region, the probability of following the guide, whether the path does, and the density of its direction under the surface's lobes alone.
 	broad    bool
@@ -487,7 +489,19 @@ func (g *pathGuide) forPaths() *pathGuide {
 	if g == nil {
 		return nil
 	}
-	return &pathGuide{field: g.field, learning: g.learning}
+	return newPathGuide(g.field, g.learning)
+}
+
+func newPathGuide(field *guideField, learning bool) *pathGuide {
+	return &pathGuide{field: field, learning: learning, lift: 1}
+}
+
+// spent reports whether a path is too dim to go on. A direction the guide favors has a high density and so leaves a small throughput however much light comes from it, which would end the very paths the guide is for; judged by the throughput the lobes alone would have left, paths end where they do without guiding.
+//
+//go:noinline
+func (g *pathGuide) spent(throughput math3d.Vec3) bool {
+	t := throughput.Scale(g.lift)
+	return !(t.X >= 1e-4 || t.Y >= 1e-4 || t.Z >= 1e-4)
 }
 
 // broadShare returns the probability that a path leaves a surface through its diffuse, subsurface and rough glossy lobes, those worth guiding. A random walk under the surface is not: its exit has its own position and lobe.
@@ -610,6 +624,7 @@ func guidedLobe(n, fn, v, l math3d.Vec3, s *surface, ms *microsurface, rng *texe
 //go:noinline
 func (g *pathGuide) walks(throughput math3d.Vec3) math3d.Vec3 {
 	throughput = throughput.Scale(1 / (1 - g.chance))
+	g.lift *= 1 - g.chance
 	g.chance, g.broad = 0, false
 	return throughput
 }
@@ -626,8 +641,12 @@ func (g *pathGuide) leaves(l, n math3d.Vec3, pdf float32, throughput, radiance m
 				throughput, pdf = throughput.Scale(pdf/mix), mix
 			} else {
 				throughput = throughput.Scale(1 / (1 - g.chance))
+				g.lift *= 1 - g.chance
 			}
 		}
+	}
+	if g.chance > 0 && pdf > 0 {
+		g.lift *= pdf / g.lobes
 	}
 	if g.learning && g.broad && pdf > 0 {
 		p := guideVertex{region: g.region, dir: l, cos: float32(math.Abs(float64(n.Dot(l)))), pdf: pdf, throughput: throughput, before: radiance, arrived: g.arrived, lobes: g.lobes, share: g.share}
@@ -662,7 +681,7 @@ func (g *pathGuide) finish(radiance math3d.Vec3) {
 		}
 		g.records = append(g.records, r)
 	}
-	g.path = g.path[:0]
+	g.path, g.lift = g.path[:0], 1
 }
 
 // learnGuide traces the training passes of opts on the CPU and returns the guide for the image's paths, nil for an empty scene. A pass follows what the passes before it learned, and its samples have random streams of their own, so the guide depends on the scene, the camera and the options but not on Workers.
@@ -670,7 +689,7 @@ func (rt *rayTracer) learnGuide(inv math3d.Mat4, opts CameraRenderOptions, lens 
 	if len(rt.bvh.nodes) == 0 {
 		return nil
 	}
-	guide := &pathGuide{field: newGuideField(rt.bvh.nodes[0].bounds, opts.PathGuiding.Probability)}
+	guide := newPathGuide(newGuideField(rt.bvh.nodes[0].bounds, opts.PathGuiding.Probability), false)
 	guide.field.always = opts.PathGuiding.always
 	learner := *rt
 	learner.passes, learner.rec = nil, nil
