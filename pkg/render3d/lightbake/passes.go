@@ -278,12 +278,16 @@ func (f *passFilm) images() *CameraPassImages {
 	return f.out
 }
 
-// recording returns rt, or with passes a copy of it with a recorder of its own, for one goroutine that renders whole pixels.
+// recording returns rt, or with passes or path guiding a copy of it with a recorder and a guide of its own, for one goroutine that renders whole pixels.
 func (rt *rayTracer) recording() *rayTracer {
-	if rt.passes == nil {
+	if rt.passes == nil && rt.guide == nil {
 		return rt
 	}
 	c := *rt
+	c.guide = rt.guide.forPaths()
+	if rt.passes == nil {
+		return &c
+	}
 	c.rec = &passPixel{film: rt.passes, light: rt.passes.light, groups: make([]rgbSum, rt.passes.groups+1)}
 	if rt.causticMap != nil {
 		cm := *rt.causticMap
