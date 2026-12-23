@@ -621,7 +621,7 @@ type Part struct {
 	materialKey   materialKey
 	morph         *render3d.MorphMesh
 	morphRawNames []string
-	// materialName is the source glTF material's name, which ExportGLB writes; it is empty for unnamed and default glTF materials and for material files.
+	// materialName is the source glTF material's name, which ExportGLB writes and SourceMaterialName returns; it is empty for unnamed and default glTF materials and for material files.
 	materialName string
 	// gltfMatIndexPlus1 stores prim.Material+1 for parts built directly from a glTF material (0 for default/non-glTF/overridden materials), so Model.ApplyPointers can target live parts by glTF material index without mutating *gltf.Document.
 	gltfMatIndexPlus1 int

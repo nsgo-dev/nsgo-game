@@ -2004,6 +2004,130 @@ layers:
 	}
 }
 
+// TestPartSourceMaterialName requires (*Part).SourceMaterialName to return a part's source glTF material name, "" for unnamed and default glTF materials, material files and code-built materials, a real name that equals the material_<MaterialID> fallback as it is, the glTF name under a materialOverlay file and on a part with generated LODs, and (*Part).MaterialFile to return only the path of a material file the part draws (#4112).
+func TestPartSourceMaterialName(t *testing.T) {
+	quad := texturedQuadGLTF(t)
+	named := func(name string) string {
+		s := strings.Replace(quad, `"name":"checker"`, `"name":"`+name+`"`, 1)
+		if s == quad {
+			t.Fatal("texturedQuadGLTF changed; update the replacements")
+		}
+		return s
+	}
+	unnamed := strings.Replace(quad, `"name":"checker",`, "", 1)
+	noMaterial := strings.Replace(quad, `,"material":0`, "", 1)
+	if unnamed == quad || noMaterial == quad {
+		t.Fatal("texturedQuadGLTF changed; update the replacements")
+	}
+	fsys := fstest.MapFS{
+		"models/lookalike.gltf":         {Data: []byte(named("material_0"))},
+		"models/armor.gltf":             {Data: []byte(named("Armor"))},
+		"models/unnamed.gltf":           {Data: []byte(unnamed)},
+		"models/default.gltf":           {Data: []byte(noMaterial)},
+		"models/statue.glb":             {Data: texturedSphereGLB(t, makeSubdividedUVSphere(24, 16), lodCheckerTexturePNG(t))},
+		"models/statue.glb.import.yaml": {Data: []byte("version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - ratio: 0.25\n")},
+		"materials/red.material.yaml":   {Data: []byte("type: material\nversion: 1\nbaseColor: '#ff0000'\n")},
+	}
+	// lookalike comes first so its glTF material gets MaterialID 0 and its real name equals the generated fallback.
+	const sceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: lookalike
+        model: models/lookalike.gltf
+      - id: armor
+        model: models/armor.gltf
+      - id: unnamed
+        model: models/unnamed.gltf
+      - id: default
+        model: models/default.gltf
+      - id: replaced
+        model: models/armor.gltf
+        material: materials/red.material.yaml
+      - id: local
+        model: models/armor.gltf
+        material: materials/red.material.yaml
+        localMaterial: true
+      - id: overlay
+        model: models/armor.gltf
+        material: materials/red.material.yaml
+        materialOverlay: true
+      - id: box
+        mesh: box
+        material: materials/red.material.yaml
+      - id: plain
+        mesh: box
+      - id: statue
+        model: models/statue.glb
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const file = "materials/red.material.yaml"
+	want := map[string]struct{ source, file string }{
+		"lookalike": {source: "material_0"},
+		"armor":     {source: "Armor"},
+		"unnamed":   {},
+		"default":   {},
+		"replaced":  {file: file},
+		"local":     {file: file},
+		"overlay":   {source: "Armor"},
+		"box":       {file: file},
+		"plain":     {},
+		"statue":    {source: "Globe"},
+	}
+	checked := make(map[string]bool)
+	for _, d := range built.Drawables {
+		w, ok := want[d.Object]
+		if !ok {
+			continue
+		}
+		for i := range d.Parts {
+			p := &d.Parts[i]
+			checked[d.Object] = true
+			if got := p.SourceMaterialName(); got != w.source {
+				t.Errorf("%s SourceMaterialName = %q, want %q", d.Object, got, w.source)
+			}
+			if got := p.MaterialFile(); got != w.file {
+				t.Errorf("%s MaterialFile = %q, want %q", d.Object, got, w.file)
+			}
+			switch d.Object {
+			case "lookalike":
+				if p.MaterialID != 0 || p.MaterialExportName() != "material_0" {
+					t.Errorf("lookalike MaterialID = %d, MaterialExportName = %q, want 0 and material_0", p.MaterialID, p.MaterialExportName())
+				}
+			case "default", "unnamed":
+				// The generated fallback still names the export, but is not reported as a source name.
+				if fallback := fmt.Sprintf("material_%d", p.MaterialID); p.MaterialExportName() != fallback {
+					t.Errorf("%s MaterialExportName = %q, want %q", d.Object, p.MaterialExportName(), fallback)
+				}
+			case "statue":
+				if len(p.LODs) < 2 {
+					t.Errorf("statue part has %d LODs, want generated levels", len(p.LODs))
+				}
+			}
+		}
+	}
+	for id := range want {
+		if !checked[id] {
+			t.Errorf("no part built for object %q", id)
+		}
+	}
+
+	codeBuilt := scenemodel.Part{Material: scenemodel.Material{Name: "Steel"}}
+	if got := codeBuilt.SourceMaterialName(); got != "" {
+		t.Errorf("code-built SourceMaterialName = %q, want empty", got)
+	}
+	if got := codeBuilt.MaterialFile(); got != "" {
+		t.Errorf("code-built MaterialFile = %q, want empty", got)
+	}
+}
+
 // TestExportGLBNamesCodeBuiltMaterials exports parts built in code and requires each Material.Name back, a repeated name made unique with a ".001" suffix in export order, and an unnamed material still falling back to material_<MaterialID> (#3868), with MaterialExportName giving the same names before the suffix (#4038).
 func TestExportGLBNamesCodeBuiltMaterials(t *testing.T) {
 	tri := render3d.Mesh{Positions: []math3d.Vec3{{}, {X: 1}, {Y: 1}}, Indices: []uint32{0, 1, 2}}
