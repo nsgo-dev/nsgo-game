@@ -1147,7 +1147,7 @@ func planDDSUpload(dev *gpu.Device, srcFormat DDSFormat, premultiplied bool, wid
 		}
 		return ddsUploadPlan{gpuFmt: gpu.FormatRGBA8Unorm, mode: ddsUploadDecodeRGBA8, effective: eff}, nil
 	case DDSFormatBC6HUF16, DDSFormatBC6HSF16:
-		// NSGo has no BC6H GPU format, so BC6H always decodes on the CPU, keeping its half floats where the device has RGBA16Float.
+		// NSGo has no BC6H GPU format (https://github.com/nsgo-dev/nsgo/issues/5636), so BC6H always decodes on the CPU, keeping its half floats where the device has RGBA16Float.
 		if dev.SupportsFormat(gpu.FormatRGBA16Float) {
 			return ddsUploadPlan{gpuFmt: gpu.FormatRGBA16Float, mode: ddsUploadDecodeRGBA16F, effective: eff}, nil
 		}

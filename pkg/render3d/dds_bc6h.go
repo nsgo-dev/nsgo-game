@@ -2,7 +2,7 @@ package render3d
 
 import "encoding/binary"
 
-// Pure-Go BC6H decoder, following the BC6H format specification as Microsoft documents it (Direct3D 11 "BC6H Format": mode table, endpoint transform, unquantization and finish_unquantize). DDS keeps it here rather than in pkg/ktx2 because NSGo has no BC6H GPU format, so BC6H only ever decodes to RGBA16F on the CPU.
+// Pure-Go BC6H decoder, following the BC6H format specification as Microsoft documents it (Direct3D 11 "BC6H Format": mode table, endpoint transform, unquantization and finish_unquantize). DDS keeps it here rather than in pkg/ktx2 because NSGo has no BC6H GPU format (https://github.com/nsgo-dev/nsgo/issues/5636), so BC6H only ever decodes to RGBA16F on the CPU.
 
 // bc6hField names the header fields of a BC6H block: the red, green and blue components of endpoints w, x, y and z (index endpoint*3 + channel), then the 5-bit partition d.
 const (
