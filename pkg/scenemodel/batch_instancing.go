@@ -92,6 +92,8 @@ type batchInstancingState struct {
 	transforms   []math3d.Mat4
 	ops          []opaqueDrawOp
 	stats        OpaqueBatchStats
+	// removed is set by Renderer.Remove until the next Prepare checks whether buf can go (releaseUnbatchableInstances).
+	removed bool
 }
 
 var (
@@ -284,6 +286,30 @@ func (r *Renderer) flushRetiredBatchBuffers() error {
 	}
 	r.batchInst.retiredBufs = r.batchInst.retiredBufs[:0]
 	return err
+}
+
+// releaseUnbatchableInstances releases the opaque instance buffer once a Remove has left no live mesh shared by two parts, which every multi-instance batch needs, so removing the content that grew the buffer returns its GPU memory. Prepare calls it before planning: the previous frame has been submitted, as the unframed ring reset already assumes, so the buffer closes at once; after BeginFrame it is retired to the next BeginFrame instead, like a buffer outgrown mid-frame. A later batch creates a new buffer.
+func (r *Renderer) releaseUnbatchableInstances() {
+	if !r.batchInst.removed {
+		return
+	}
+	r.batchInst.removed = false
+	if r.batchInst.buf == nil && len(r.batchInst.retiredBufs) == 0 {
+		return
+	}
+	for _, sm := range r.meshes {
+		if sm != nil && sm.refs > 1 {
+			return
+		}
+	}
+	if r.batchInst.buf != nil {
+		r.batchInst.retiredBufs = append(r.batchInst.retiredBufs, r.batchInst.buf)
+		r.batchInst.buf = nil
+	}
+	r.batchInst.cursor = 0
+	if !r.batchInst.frameStarted {
+		_ = r.flushRetiredBatchBuffers()
+	}
 }
 
 func (r *Renderer) closeBatchInstancing() error {

@@ -507,11 +507,7 @@ func (r *Renderer) Add(b *Built) (Handle, error) {
 	return Handle{r: r, slot: slot, gen: gen}, nil
 }
 
-// Remove removes the drawables (and any occluders) added under h, immediately
-// releasing their per-part GPU uniform buffers and bind groups and decrementing
-// reference counts on shared meshes, textures, samplers and material bind
-// groups (freeing any whose last user was removed, and canceling in-flight
-// uploads that no other handle waits on).
+// Remove removes the drawables (and any occluders) added under h, immediately releasing their per-part GPU uniform buffers and bind groups and decrementing reference counts on shared meshes, textures, samplers and material bind groups (freeing any whose last user was removed, and canceling in-flight uploads that no other handle waits on). The next Prepare also releases the automatic instancing buffer when no mesh is left shared by two parts.
 //
 // Remove is safe and idempotent on a zero, already-removed, foreign or
 // closed-renderer Handle.
@@ -527,6 +523,7 @@ func (r *Renderer) Remove(h Handle) {
 		return
 	}
 	r.releaseHandle(h.slot)
+	r.batchInst.removed = true
 }
 
 // DrawableCount returns the number of live ready drawables currently registered

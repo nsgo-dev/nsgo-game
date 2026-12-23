@@ -234,6 +234,7 @@ func TestRendererDynamicAddRemove1000PrefabsZeroLeaksAndZeroSteadyAllocs(t *test
 	const totalSpawns = 1000
 	const windowSize = 16
 	live := make([]liveInst, 0, windowSize)
+	instancedDraws := 0
 
 	drawFrame := func() render3d.RenderStats {
 		stats, err := r.Prepare(cam, levelLights)
@@ -294,6 +295,7 @@ func TestRendererDynamicAddRemove1000PrefabsZeroLeaksAndZeroSteadyAllocs(t *test
 			if stats.TotalItems <= baseStats.TotalItems {
 				t.Fatalf("frame %d TotalItems = %d, want > %d", i, stats.TotalItems, baseStats.TotalItems)
 			}
+			instancedDraws += r.OpaqueBatchStats().InstancedDraws
 		} else if i%10 == 0 {
 			stats, err := r.Prepare(cam, levelLights)
 			if err != nil {
@@ -303,6 +305,11 @@ func TestRendererDynamicAddRemove1000PrefabsZeroLeaksAndZeroSteadyAllocs(t *test
 				t.Fatalf("frame %d TotalItems = %d, want > %d", i, stats.TotalItems, baseStats.TotalItems)
 			}
 		}
+	}
+
+	// The live prefabs share meshes, so the frames above drew them through the automatic instancing buffer, which the removals below must release too.
+	if instancedDraws == 0 {
+		t.Fatal("no frame drew the live prefabs as instanced batches")
 	}
 
 	// Remove every remaining live instance.
