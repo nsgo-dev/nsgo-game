@@ -124,12 +124,15 @@ const FogCameraWGSL = `fn fog_camera_pos(world_pos: vec3<f32>) -> vec3<f32> {
 }
 `
 
-// LitPBRFogWGSL is [LitPBRWGSL] with distance and height fog: the same vertex stage, bind groups [CameraGroup], [LightGroup] and [PBRDrawGroup], and lighting, plus a [GPUFogBuffer] at [FogGroup]. The fragment stage blends the lit linear color toward the fog color with [FogWGSL]'s apply_fog from [FogCameraWGSL]'s ray origin before encoding to sRGB. Use [NewLitPBRFogPipeline] to create a pipeline from it.
-const LitPBRFogWGSL = litPBRPreludeWGSL + FogWGSL + FogBindingWGSL + FogCameraWGSL + litPBRFragmentHeadWGSL + `	var fogged = lit;
+// litPBRApplyFogWGSL blends a lit PBR fs_main's linear color lit toward the fog into fogged, unless [DrawFlagNoFog] is set, in which case fogged is lit.
+const litPBRApplyFogWGSL = `	var fogged = lit;
 	if ((pbr_draw.visibility.y & 524288u) == 0u) {
 		fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 	}
-	var out_srgb = linear_to_srgb(fogged);
+`
+
+// LitPBRFogWGSL is [LitPBRWGSL] with distance and height fog: the same vertex stage, bind groups [CameraGroup], [LightGroup] and [PBRDrawGroup], and lighting, plus a [GPUFogBuffer] at [FogGroup]. The fragment stage blends the lit linear color toward the fog color with [FogWGSL]'s apply_fog from [FogCameraWGSL]'s ray origin before encoding to sRGB. Use [NewLitPBRFogPipeline] to create a pipeline from it.
+const LitPBRFogWGSL = litPBRPreludeWGSL + FogWGSL + FogBindingWGSL + FogCameraWGSL + litPBRFragmentHeadWGSL + litPBRApplyFogWGSL + `	var out_srgb = linear_to_srgb(fogged);
 ` + litPBRDitherWGSL + `	return vec4<f32>(out_srgb, pbr_draw.base_color.a);
 }
 `
@@ -150,11 +153,7 @@ const materialFogLinearWGSL = CameraWGSL + MaterialBindingsWGSL + FogWGSL + Mate
 ` + materialStagesTailWGSL
 
 // litPBRFogLinearWGSL is [LitPBRFogWGSL] writing the fogged linear color without sRGB encoding, compiled by [NewLitPBRPipelineWithOptions] when [LitPBRPipelineOptions].LinearOutput and FogLayout are set.
-const litPBRFogLinearWGSL = litPBRPreludeWGSL + FogWGSL + FogBindingWGSL + FogCameraWGSL + litPBRFragmentHeadWGSL + `	var fogged = lit;
-	if ((pbr_draw.visibility.y & 524288u) == 0u) {
-		fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
-	}
-	return vec4<f32>(fogged, pbr_draw.base_color.a);
+const litPBRFogLinearWGSL = litPBRPreludeWGSL + FogWGSL + FogBindingWGSL + FogCameraWGSL + litPBRFragmentHeadWGSL + litPBRApplyFogWGSL + `	return vec4<f32>(fogged, pbr_draw.base_color.a);
 }
 `
 

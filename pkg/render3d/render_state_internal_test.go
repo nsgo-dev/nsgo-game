@@ -86,3 +86,40 @@ func TestLitPBRModulesHonorRenderStateFlags(t *testing.T) {
 		check(name, src, false)
 	}
 }
+
+// TestLitPBRModulesHonorNoFog checks that every fogged lit PBR module applies fog only through litPBRApplyFogWGSL, which skips it under DrawFlagNoFog, and that hooked PBR shaders guard their fog with MaterialFlagNoFog like MaterialFogWGSL.
+func TestLitPBRModulesHonorNoFog(t *testing.T) {
+	srgb, linear := litPBRModules()
+	fogged := 0
+	for _, mods := range []map[string]string{srgb, linear} {
+		for name, src := range mods {
+			frag := src[strings.Index(src, "\n@fragment\n"):]
+			calls := strings.Count(frag, "apply_fog(")
+			if calls == 0 {
+				continue
+			}
+			fogged++
+			if guarded := strings.Count(frag, litPBRApplyFogWGSL); guarded != calls {
+				t.Errorf("%s applies fog %d times but only %d through litPBRApplyFogWGSL, so NoFog is ignored", name, calls, guarded)
+			}
+		}
+	}
+	if fogged < 6 {
+		t.Errorf("found %d fogged lit PBR modules, want at least the fog, scalable-skinned and instanced-skinned sRGB and linear modules", fogged)
+	}
+
+	for name, opts := range map[string]HookedPBRCompileOptions{
+		"fog buffer": {UseLightRig: true, UseFogBuffer: true},
+		"inline fog": {UseLightRig: true, InlineFog: true},
+	} {
+		c, err := CompileHookedPBRShaders(PBRShaderHooks{}, opts)
+		if err != nil {
+			t.Fatalf("CompileHookedPBRShaders(%s): %v", name, err)
+		}
+		calls := strings.Count(c.WGSL, "_r3d_lit = apply_fog(")
+		guarded := strings.Count(c.WGSL, "if ((_r3d_pbr.visibility.z & 2u) == 0u) {\n_r3d_lit = apply_fog(")
+		if calls != 1 || guarded != 1 {
+			t.Errorf("hooked PBR with %s applies fog %d times, %d of them guarded by MaterialFlagNoFog; want 1 and 1", name, calls, guarded)
+		}
+	}
+}
