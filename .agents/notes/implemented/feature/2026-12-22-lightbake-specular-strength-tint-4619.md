@@ -26,7 +26,7 @@ Status: implemented
 
 ## Consequences
 
-- `RenderCamera` builds materials from `scenemodel.Material`, which carries no specular inputs until #4088 lands, so nothing outside the package can turn them on yet. That wiring is a copy in `partMaterial` and two entries in `decodeKTX2Textures`.
+- `RenderCamera` builds materials from `scenemodel.Material`, which gained the same struct with #4088, but `partMaterial` does not copy it yet, so nothing outside the package can turn them on. That wiring is a copy in `partMaterial` and two entries in `decodeKTX2Textures`.
 - An active surface evaluates `EvaluatePBR` once for GGX, once more for a clearcoat and twice more for sheen.
 
 ## Verification
