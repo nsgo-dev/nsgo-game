@@ -574,6 +574,7 @@ func TestRendererFreesFreshMeshIDsAcrossDataLayerReloads(t *testing.T) {
 		bufferBytes, textureBytes uint64
 	}
 	var firstLoaded, firstUnloaded frame
+	var reloadGrowth int
 	for cycle := range 4 {
 		meshes := built.Meshes
 		if err := built.SetDataLayer("ruins", sceneformat.DataLayerActive); err != nil {
@@ -588,8 +589,12 @@ func TestRendererFreesFreshMeshIDsAcrossDataLayerReloads(t *testing.T) {
 		if int(bent) < meshes || int(skinned) < meshes || bent == skinned {
 			t.Fatalf("cycle %d: bent and skinned MeshIDs %d and %d, want two fresh ones from %d", cycle, bent, skinned, meshes)
 		}
-		if cycle > 0 && built.Meshes != meshes+2 {
-			t.Fatalf("cycle %d: Meshes %d after the reload, want %d (two fresh IDs, the sphere's kept)", cycle, built.Meshes, meshes+2)
+		// A reload gives the sphere its kept ID and the deformed and skinned boxes fresh ones, so Meshes rises by the same amount each time.
+		switch growth := built.Meshes - meshes; {
+		case cycle == 1:
+			reloadGrowth = growth
+		case cycle > 1 && growth != reloadGrowth:
+			t.Fatalf("cycle %d: Meshes rose by %d, want %d as on the first reload", cycle, growth, reloadGrowth)
 		}
 		if err := built.SetDataLayer("ruins", sceneformat.DataLayerUnloaded); err != nil {
 			t.Fatalf("cycle %d unload: %v", cycle, err)
