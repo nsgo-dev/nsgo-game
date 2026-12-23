@@ -390,6 +390,9 @@ func (b *Built) loadDataLayerObjects() error {
 	if dl.opts.PickColliders {
 		attachMeshColliders(b.Drawables[mark.lists[drawablesList]:])
 	}
+	if len(b.GLTFAnimations) > mark.lists[gltfAnimationsList] {
+		b.UpdateSkinBounds()
+	}
 	for _, r := range roots {
 		dl.segments = append(dl.segments, b.newSegment(r.node, mark))
 	}

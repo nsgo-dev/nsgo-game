@@ -847,10 +847,23 @@ func zeroValue(k FieldKind) any {
 }
 
 // checkComponentField validates a component field value, applying component-specific
-// decoding rules such as gltfAnimation.clip accepting either a string or a string list.
+// decoding rules such as gltfAnimation.clip accepting either a string or a string list
+// and gltfAnimation.speed staying within float32 range.
 func checkComponentField(component string, f Field, v any) (any, string) {
-	if component == GLTFAnimationComponentName && f.Name == "clip" {
-		return checkGLTFAnimationClip(v)
+	if component == GLTFAnimationComponentName {
+		switch f.Name {
+		case "clip":
+			return checkGLTFAnimationClip(v)
+		case "speed":
+			norm, msg := f.check(v)
+			if msg != "" {
+				return nil, msg
+			}
+			if x, ok := norm.(float64); ok && math.Abs(x) > math.MaxFloat32 {
+				return nil, fmt.Sprintf("value %v exceeds float32 range", x)
+			}
+			return norm, ""
+		}
 	}
 	return f.check(v)
 }

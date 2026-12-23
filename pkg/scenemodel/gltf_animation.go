@@ -44,12 +44,13 @@ type gltfAnimMorphTarget struct {
 }
 
 type gltfAnimClipState struct {
-	name         string
-	animIndex    int
-	player       *anim3d.Player
-	touchedNodes []gltfAnimNodeTarget
-	morphTargets []gltfAnimMorphTarget
-	pointerNames []string
+	name           string
+	animIndex      int
+	player         *anim3d.Player
+	touchedNodes   []gltfAnimNodeTarget
+	morphTargets   []gltfAnimMorphTarget
+	pointerNames   []string
+	pointerSamples []gltf.PointerSample
 }
 
 // Playing reports whether playback is currently advancing on Step / Built.StepAnimations.
@@ -114,12 +115,15 @@ func (a *GLTFAnimation) seekFromSceneTime(t time.Duration) {
 	if a == nil || len(a.clips) == 0 {
 		return
 	}
-	start := gltfAnimDurationFromSeconds(a.Config.StartTime)
-	clipTime := start
-	if a.Config.AutoPlay {
-		clipTime = addScaledDuration(start, t, a.Config.Speed)
+	for i := range a.clips {
+		start := gltfAnimClipStartTime(a.Config, a.clips[i].player.Duration())
+		clipTime := start
+		if a.Config.AutoPlay {
+			clipTime = addScaledDuration(start, t, a.Config.Speed)
+		}
+		a.clips[i].player.Seek(clipTime)
 	}
-	a.Seek(clipTime)
+	a.apply()
 }
 
 func (a *GLTFAnimation) apply() {
@@ -159,12 +163,13 @@ func (a *GLTFAnimation) apply() {
 			}
 		}
 		if len(cl.pointerNames) > 0 {
-			samples := make([]gltf.PointerSample, 0, len(cl.pointerNames))
+			samples := cl.pointerSamples[:0]
 			for _, ptr := range cl.pointerNames {
 				if vals, ok := cl.player.PointerValue(ptr); ok && len(vals) > 0 {
 					samples = append(samples, gltf.PointerSample{Pointer: ptr, Values: vals})
 				}
 			}
+			cl.pointerSamples = samples
 			if len(samples) > 0 {
 				a.Model.ApplyPointers(samples)
 			}
@@ -233,6 +238,13 @@ func (b *builder) buildGLTFAnimation(o *sceneformat.ObjectDoc, n *scene3d.Node) 
 	if !has {
 		return nil
 	}
+	if len(cfg.Clips) == 0 {
+		return &objectFieldError{
+			field: "components",
+			path:  []string{sceneformat.GLTFAnimationComponentName, "clip"},
+			err:   errors.New("gltfAnimation requires at least one clip name"),
+		}
+	}
 	model := b.built.Models[o.ID]
 	if model == nil || model.Doc == nil {
 		return &objectFieldError{
@@ -247,7 +259,6 @@ func (b *builder) buildGLTFAnimation(o *sceneformat.ObjectDoc, n *scene3d.Node) 
 		modelNodeIdx = FindNode(model.Doc, o.ModelNode)
 	}
 
-	startTime := gltfAnimDurationFromSeconds(cfg.StartTime)
 	clips := make([]gltfAnimClipState, 0, len(cfg.Clips))
 	for _, clipName := range cfg.Clips {
 		animIdx := findGLTFAnimationIndex(model.Doc, clipName)
@@ -275,7 +286,7 @@ func (b *builder) buildGLTFAnimation(o *sceneformat.ObjectDoc, n *scene3d.Node) 
 				err:   fmt.Errorf("gltfAnimation clip %q: %w", clipName, err),
 			}
 		}
-		player.Seek(startTime)
+		player.Seek(gltfAnimClipStartTime(cfg, player.Duration()))
 		if !cfg.AutoPlay {
 			player.Pause()
 		}
@@ -417,13 +428,21 @@ func buildGLTFAnimClipState(
 	})
 
 	return gltfAnimClipState{
-		name:         name,
-		animIndex:    animIdx,
-		player:       player,
-		touchedNodes: touchedNodes,
-		morphTargets: morphTargets,
-		pointerNames: pointerNames,
+		name:           name,
+		animIndex:      animIdx,
+		player:         player,
+		touchedNodes:   touchedNodes,
+		morphTargets:   morphTargets,
+		pointerNames:   pointerNames,
+		pointerSamples: make([]gltf.PointerSample, 0, len(pointerNames)),
 	}
+}
+
+func gltfAnimClipStartTime(cfg sceneformat.GLTFAnimationConfig, dur time.Duration) time.Duration {
+	if !cfg.HasStartTime && !cfg.Loop && cfg.Speed < 0 {
+		return dur
+	}
+	return gltfAnimDurationFromSeconds(cfg.StartTime)
 }
 
 func findGLTFAnimationIndex(doc *gltf.Document, name string) int {

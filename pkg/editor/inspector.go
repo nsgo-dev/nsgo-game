@@ -403,6 +403,9 @@ var builtinEditorComponents = func() *sceneformat.ComponentRegistry {
 	if err := sceneformat.RegisterOnScreen(reg); err != nil {
 		panic(err)
 	}
+	if err := sceneformat.RegisterGLTFAnimationComponent(reg); err != nil {
+		panic(err)
+	}
 	if err := sceneformat.RegisterBehaviorComponents(reg); err != nil {
 		panic(err)
 	}

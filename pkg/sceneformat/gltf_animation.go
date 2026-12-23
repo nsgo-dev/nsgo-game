@@ -72,6 +72,9 @@ type GLTFAnimationConfig struct {
 	AutoPlay bool
 	// StartTime is the initial clip time in seconds (>= 0, default 0) evaluated when the scene is built.
 	StartTime float64
+	// HasStartTime reports whether startTime was explicitly set in the component mapping.
+	// When false with Loop=false and Speed<0, playback starts at each clip's duration.
+	HasStartTime bool
 }
 
 // ResolveGLTFAnimationComponent resolves the built-in "gltfAnimation" component on obj, returning
@@ -101,19 +104,21 @@ func ResolveGLTFAnimationComponent(obj *ObjectDoc) (GLTFAnimationConfig, bool, e
 		return GLTFAnimationConfig{}, true, err
 	}
 	clips, _ := resolved["clip"].([]string)
+	_, hasStartTime := m["startTime"]
 	return GLTFAnimationConfig{
-		Clips:     slices.Clone(clips),
-		Loop:      resolved["loop"].(bool),
-		Speed:     resolved["speed"].(float64),
-		AutoPlay:  resolved["autoPlay"].(bool),
-		StartTime: resolved["startTime"].(float64),
+		Clips:        slices.Clone(clips),
+		Loop:         resolved["loop"].(bool),
+		Speed:        resolved["speed"].(float64),
+		AutoPlay:     resolved["autoPlay"].(bool),
+		StartTime:    resolved["startTime"].(float64),
+		HasStartTime: hasStartTime,
 	}, true, nil
 }
 
-// checkGLTFAnimationClip accepts either a single non-empty clip name string or a list of non-empty clip name strings.
+// checkGLTFAnimationClip accepts either a single non-empty clip name string or a non-empty list of unique non-empty clip name strings.
 func checkGLTFAnimationClip(v any) (any, string) {
 	if v == nil {
-		return []string(nil), ""
+		return nil, "want string or list of strings, got null"
 	}
 	switch x := v.(type) {
 	case string:
@@ -122,16 +127,28 @@ func checkGLTFAnimationClip(v any) (any, string) {
 		}
 		return []string{x}, ""
 	case []string:
+		if len(x) == 0 {
+			return nil, "clip list must not be empty"
+		}
 		out := make([]string, len(x))
+		seen := make(map[string]struct{}, len(x))
 		for i, s := range x {
 			if strings.TrimSpace(s) == "" {
 				return nil, fmt.Sprintf("element %d: clip name must be non-empty", i)
 			}
+			if _, dup := seen[s]; dup {
+				return nil, fmt.Sprintf("element %d: duplicate clip name %q", i, s)
+			}
+			seen[s] = struct{}{}
 			out[i] = s
 		}
 		return out, ""
 	case []any:
+		if len(x) == 0 {
+			return nil, "clip list must not be empty"
+		}
 		out := make([]string, len(x))
+		seen := make(map[string]struct{}, len(x))
 		for i, elem := range x {
 			s, ok := elem.(string)
 			if !ok {
@@ -140,6 +157,10 @@ func checkGLTFAnimationClip(v any) (any, string) {
 			if strings.TrimSpace(s) == "" {
 				return nil, fmt.Sprintf("element %d: clip name must be non-empty", i)
 			}
+			if _, dup := seen[s]; dup {
+				return nil, fmt.Sprintf("element %d: duplicate clip name %q", i, s)
+			}
+			seen[s] = struct{}{}
 			out[i] = s
 		}
 		return out, ""
@@ -165,7 +186,7 @@ func validateGLTFAnimations(doc *SceneDoc) error {
 			if _, has := comps[GLTFAnimationComponentName]; !has {
 				continue
 			}
-			if err := validateGLTFAnimationMap(comps, []string{"overrides", id, "components"}, fmt.Sprintf("override %q", id), getCT()); err != nil {
+			if err := validateGLTFAnimationMap(comps, []string{"overrides", id, "components"}, fmt.Sprintf("override %q", id), getCT(), false); err != nil {
 				return err
 			}
 		}
@@ -198,7 +219,7 @@ func validateGLTFAnimationObjects(objs []ObjectDoc, base []string, ctPtr **Compo
 					*ctPtr = getBuiltinGLTFAnimReg().lookup(GLTFAnimationComponentName)
 				}
 				where := fmt.Sprintf("object %q", o.ID)
-				if err := validateGLTFAnimationMap(o.Components, append(op, "components"), where, *ctPtr); err != nil {
+				if err := validateGLTFAnimationMap(o.Components, append(op, "components"), where, *ctPtr, true); err != nil {
 					return err
 				}
 			}
@@ -211,7 +232,7 @@ func validateGLTFAnimationObjects(objs []ObjectDoc, base []string, ctPtr **Compo
 					if *ctPtr == nil {
 						*ctPtr = getBuiltinGLTFAnimReg().lookup(GLTFAnimationComponentName)
 					}
-					if err := validateGLTFAnimationMap(comps, at(op, "overrides", id, "components"), fmt.Sprintf("object %q override %q", o.ID, id), *ctPtr); err != nil {
+					if err := validateGLTFAnimationMap(comps, at(op, "overrides", id, "components"), fmt.Sprintf("object %q override %q", o.ID, id), *ctPtr, false); err != nil {
 						return err
 					}
 				}
@@ -226,7 +247,7 @@ func validateGLTFAnimationObjects(objs []ObjectDoc, base []string, ctPtr **Compo
 	return nil
 }
 
-func validateGLTFAnimationMap(comps map[string]any, base []string, where string, ct *ComponentType) error {
+func validateGLTFAnimationMap(comps map[string]any, base []string, where string, ct *ComponentType, requireClip bool) error {
 	raw, has := comps[GLTFAnimationComponentName]
 	if !has {
 		return nil
@@ -243,6 +264,11 @@ func validateGLTFAnimationMap(comps map[string]any, base []string, where string,
 		}
 		if _, msg := checkComponentField(GLTFAnimationComponentName, f, m[k]); msg != "" {
 			return fieldErr(at(cp, k), "sceneformat: %s component %q field %q: %s", where, GLTFAnimationComponentName, k, msg)
+		}
+	}
+	if requireClip {
+		if _, hasClip := m["clip"]; !hasClip {
+			return fieldErr(at(cp, "clip"), "sceneformat: %s component %q requires a %q field", where, GLTFAnimationComponentName, "clip")
 		}
 	}
 	return nil

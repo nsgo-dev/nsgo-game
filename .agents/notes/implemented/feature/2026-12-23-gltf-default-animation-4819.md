@@ -11,8 +11,8 @@ Status: implemented
 Add a built-in `gltfAnimation` component in `pkg/sceneformat` (`GLTFAnimationComponentName`) and evaluate it in `pkg/scenemodel` at build time and during play mode:
 
 1. **Schema and validation (`pkg/sceneformat/gltf_animation.go`)**:
-   - Fields: `clip` (single non-empty string or list of non-empty strings), `loop` (`bool`, default `true`), `speed` (`float64`, default `1`, finite), `autoPlay` (`bool`, default `true`), and `startTime` (`float64`, default `0`, finite `>= 0`).
-   - `checkComponentField` allows `gltfAnimation.clip` to accept both `clip: Idle` and `clip: [Idle, FaceBlink]` while preserving YAML round-trip representation on `ObjectDoc.Components` and emitting a `oneOf` (string or string array) JSON Schema in `ComponentTypeSchema`.
+   - Fields: `clip` (required on concrete objects; single non-empty string or non-empty list of unique non-empty strings), `loop` (`bool`, default `true`), `speed` (`float64` within `float32` range, default `1`, finite), `autoPlay` (`bool`, default `true`), and `startTime` (`float64`, default `0`, finite `>= 0`; omitted `startTime` with `loop: false` and `speed < 0` starts each clip at its duration).
+   - `checkComponentField` allows `gltfAnimation.clip` to accept both `clip: Idle` and `clip: [Idle, FaceBlink]` (refusing `null`, empty lists, and duplicate clip names) while preserving YAML round-trip representation on `ObjectDoc.Components` and emitting a `oneOf` (string or non-empty string array with `minItems: 1`) JSON Schema in `ComponentTypeSchema`.
    - `validateGLTFAnimations` runs during `sceneformat.Validate` so unknown fields, empty clip names, and invalid bounds fail with located `*FieldError` paths even without a custom `ComponentRegistry`.
 2. **Build-time posing and play-mode stepping (`pkg/scenemodel/gltf_animation.go`)**:
    - During `scenemodel.Build` / `BuildWith` / `BuildObject`, every named clip is validated against `model.Doc.Animations`; missing clip names return an error wrapping `anim3d.ErrAnimationNotFound` and listing the model's available clip names.
