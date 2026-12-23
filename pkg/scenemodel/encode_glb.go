@@ -79,7 +79,7 @@ type GLBAnimation struct {
 	CameraNode *GLBCameraNode
 	// Events holds the clip's timed events, such as footsteps or hit frames, in seconds from the clip's start. ExportGLB writes them, sorted by time, to the glTF animation's extras.nsgo_events in the form anim3d.ClipFromGLTF and anim3d.LoadEventsFromGLTFExtras read, and leave extras out when Events is empty. A time must be finite and non-negative and a name non-empty. glTF has no animation without channels, so the events of a clip that writes none are recorded in ExportOptions.Report.Skipped as "animation_events".
 	Events []anim3d.ClipEvent
-	// Extras, when not empty, is written as the glTF animation's extras and must be valid JSON; with Events it must be a JSON object, and ExportGLB sets its "nsgo_events" key to them. A clip that writes no channels drops it with its events.
+	// Extras, when not empty, is written as the glTF animation's extras and must be valid JSON, where JSON null writes no extras; with Events any other value must be a JSON object, and ExportGLB sets its "nsgo_events" key to them. A clip that writes no channels drops it with its events.
 	Extras json.RawMessage
 	// Skipped lists the source animation's tracks that the channels do not carry, such as
 	// those cutscene.SampleGLTFAnimation cannot represent, in deterministic order. ExportGLB

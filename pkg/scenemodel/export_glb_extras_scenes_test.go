@@ -402,3 +402,138 @@ func TestExportGLBScenesErrors(t *testing.T) {
 		})
 	}
 }
+
+// TestExportGLBNullExtrasWriteNone verifies that extras given as JSON null write no extras on nodes, materials, meshes, cameras, lights, skins, animations and scenes, so the bytes equal those of the same export without them, and that null animation extras beside Events write just nsgo_events.
+func TestExportGLBNullExtrasWriteNone(t *testing.T) {
+	export := func(null bool) []byte {
+		built := buildResourceExtrasScene(t, false)
+		withEvents := resourceExtrasClip(built, false)
+		plain := resourceExtrasClip(built, false)
+		plain.Name, plain.Events = "still", nil
+		if null {
+			for _, d := range built.Drawables {
+				for i := range d.Parts {
+					d.Parts[i].Material.Extras = " null "
+				}
+				d.MeshExtras = json.RawMessage(`null`)
+			}
+			built.Cameras[0].Extras = `null`
+			built.Lights[0].Extras = `null`
+			built.Skins[0].Extras = json.RawMessage(`null`)
+			built.Objects["crate"].SetAttachment(scenemodel.ExtrasAttachmentKey, json.RawMessage(`null`))
+			withEvents.Extras = json.RawMessage(`null`)
+			plain.Extras = json.RawMessage(`null`)
+		}
+		var nodes []*scene3d.Node
+		for _, id := range []string{"hip", "body", "crate", "sun", "cam"} {
+			nodes = append(nodes, built.Objects[id])
+		}
+		scene := scenemodel.GLBScene{Name: "all", Nodes: nodes}
+		if null {
+			scene.Extras = json.RawMessage(`null`)
+		}
+		return exportBytes(t, built, scenemodel.ExportOptions{
+			Cameras: true, Lights: true, NodeExtras: true, ResourceExtras: true,
+			Animations: []scenemodel.GLBAnimation{withEvents, plain},
+			Scenes:     []scenemodel.GLBScene{scene},
+		})
+	}
+	withNull := export(true)
+	if bytes.Contains(withNull, []byte(`"extras":null`)) {
+		t.Fatal(`export writes "extras":null`)
+	}
+	if !bytes.Equal(withNull, export(false)) {
+		t.Fatal("null extras change the exported bytes")
+	}
+	doc, err := gltf.Load(withNull, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Animations) != 2 || !bytes.Contains(doc.Animations[0].Extras, []byte(`"nsgo_events"`)) || len(doc.Animations[1].Extras) != 0 {
+		t.Fatalf("animation extras %q and %q, want nsgo_events only and none", doc.Animations[0].Extras, doc.Animations[1].Extras)
+	}
+}
+
+// skinScenesYAML holds a skinned body under level_a whose joints sit under level_b.
+const skinScenesYAML = `version: 4
+layers:
+  - name: main
+    objects:
+      - id: level_a
+        children:
+          - id: body
+            mesh: capsule
+            skin: {joints: [hip, knee]}
+      - id: level_b
+        x: 10
+        children:
+          - id: hip
+            "y": 1
+            children: [{id: knee, "y": -0.38}]
+          - id: crate_b
+            mesh: box
+`
+
+// sceneHolds returns the nodes scene si of doc holds: its roots and their descendants.
+func sceneHolds(doc *gltf.Document, si int) map[int]bool {
+	in := make(map[int]bool)
+	var mark func(i int)
+	mark = func(i int) {
+		in[i] = true
+		for _, c := range doc.Nodes[i].Children {
+			mark(c)
+		}
+	}
+	for _, r := range doc.Scenes[si].Roots {
+		mark(r)
+	}
+	return in
+}
+
+// TestExportGLBScenesSkinJoints verifies that a scene holding a skinned node whose joints sit under a node only another scene lists is an error, as glTF 2.0 requires the joints in the scene (the Khronos glTF-Validator's NODE_SKIN_NO_SCENE), and that listing the joints' node in both scenes, or leaving it in no scene, writes every skinned node's joints in its scene.
+func TestExportGLBScenesSkinJoints(t *testing.T) {
+	built := buildKeepScene(t, skinScenesYAML)
+	a, b, crate := built.Objects["level_a"], built.Objects["level_b"], built.Objects["crate_b"]
+	err := scenemodel.ExportGLB(built, io.Discard, scenemodel.ExportOptions{Scenes: []scenemodel.GLBScene{
+		{Name: "a", Nodes: []*scene3d.Node{a}},
+		{Name: "b", Nodes: []*scene3d.Node{b}},
+	}})
+	if err == nil || !strings.Contains(err.Error(), `scene 0 ("a")`) || !strings.Contains(err.Error(), `joint "hip"`) {
+		t.Fatalf("ExportGLB error = %v, want one naming scene 0 and joint hip", err)
+	}
+
+	cases := []struct {
+		name   string
+		scenes []scenemodel.GLBScene
+		golden string
+	}{
+		{"joints node in both scenes", []scenemodel.GLBScene{{Name: "a", Nodes: []*scene3d.Node{a, b}}, {Name: "b", Nodes: []*scene3d.Node{b}}}, "scenes_skin_joints.glb"},
+		{"joints in no scene", []scenemodel.GLBScene{{Name: "a", Nodes: []*scene3d.Node{a}}, {Name: "b", Nodes: []*scene3d.Node{crate}}}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, data := exportAndLoad(t, built, scenemodel.ExportOptions{Scenes: tc.scenes})
+			skinned := 0
+			for si := range doc.Scenes {
+				in := sceneHolds(doc, si)
+				for ni, n := range doc.Nodes {
+					if !in[ni] || n.Skin < 0 {
+						continue
+					}
+					skinned++
+					for _, j := range doc.Skins[n.Skin].Joints {
+						if !in[j] {
+							t.Fatalf("scene %d holds skinned node %q without joint %q (roots %v)", si, n.Name, doc.Nodes[j].Name, sceneRootNames(doc))
+						}
+					}
+				}
+			}
+			if skinned != 1 {
+				t.Fatalf("%d scenes hold a skinned node, want 1 (roots %v)", skinned, sceneRootNames(doc))
+			}
+			if tc.golden != "" {
+				checkAnimGolden(t, tc.golden, data)
+			}
+		})
+	}
+}
