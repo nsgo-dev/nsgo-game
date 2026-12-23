@@ -8,10 +8,11 @@ Status: implemented
 
 ## Decision
 
-- A glTF-sourced skinned node with no exported children, camera, animation channel (by `Node`, `Objects` ID or name) or joint or ancestor role (`gltfSkinOnRoot`) leaves the hierarchy: `subtreeHasDrawable` no longer counts it, so ancestors needed only for it are not written, and `exportGLTFSkinRoots` writes it after its export root's subtree as a root node with no transform, carrying the mesh and skin under the source node's name.
+- A glTF-sourced skinned node with no exported children, camera, animation channel other than morph `weights` (by `Node`, `Objects` ID or name; a weights channel animates the mesh, which this node carries, so it does not need a `_transform` node) or joint or ancestor role (`gltfSkinOnRoot`) leaves the hierarchy: `subtreeHasDrawable` no longer counts it, so ancestors needed only for it are not written, and `exportGLTFSkinRoots` writes it after its export root's subtree as a root node with no transform, carrying the mesh and skin under the source node's name.
 - Any other glTF-sourced skinned node is split the other way round from envelope skins: the mesh and skin go on a new identity root under the source name, and the node keeping the transform, children, camera and channels is renamed `<name>_transform`. `channelNameIndex` resolves a channel's `NodeName` equal to the source name to that transform node, after `Built.Objects` IDs.
 - The source name goes on the mesh node because re-import and tools look the skinned mesh up by it (`FindByName("Cylinder")` on the rebuilt object), while channels and joints reach the transform node by index.
 - Scenes without glTF-sourced skins take none of these paths, so their exports are byte-identical.
+- `ExportOptions.KeepSkinnedInPlace` turns both layouts off and keeps skinned nodes in place ([keep skinned meshes in place](../feature/2026-12-23-glb-keep-skinned-in-place-4971.md)).
 
 ## Alternatives considered
 
