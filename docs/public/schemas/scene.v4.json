@@ -10896,7 +10896,7 @@
       "additionalProperties": false
     },
     "TilemapDoc": {
-      "description": "TilemapDoc describes a tilemap in one of three modes: a reference to a named top-level tilemap (Ref), an external Tiled or LDtk map (Source), or an inline grid. An inline grid is either a single grid of atlas frame numbers (Tileset and Data) or, in version 2, a layered grid that places the tiles of a YAML tileset (TilesetFile and TileLayers), holding them in its layers' rows or streaming them from chunk files (Chunks).",
+      "description": "TilemapDoc describes a tilemap in one of three modes: a reference to a named top-level tilemap (Ref), an external Tiled or LDtk map (Source), or an inline grid. An inline grid is either a single grid of atlas frame numbers (Tileset and Data) or, in version 2, a layered grid that places the tiles of a YAML tileset (TilesetFile and TileLayers), holding them in its layers' rows or streaming them from chunk files (Chunks). In version 4 a grid with a TilesetFile may be isometric, staggered or hexagonal (Orientation, StaggerAxis, StaggerIndex and HexSideLength).",
       "type": "object",
       "properties": {
         "ref": {
@@ -10946,6 +10946,38 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9223372036854776000
+        },
+        "orientation": {
+          "description": "Orientation lays an inline grid's cells out as the Tiled map attribute of the same name does: \"orthogonal\" (the default when empty), \"isometric\", \"staggered\" or \"hexagonal\". Only a grid with a TilesetFile, which Build makes into a tilemap.Tilemap, may be other than orthogonal: a grid of atlas frames (Tileset) draws as an orthogonal sprite batch. A ref or source tilemap takes its orientation from the map it names. Version 4.",
+          "type": "string",
+          "enum": [
+            "orthogonal",
+            "isometric",
+            "staggered",
+            "hexagonal"
+          ]
+        },
+        "staggerAxis": {
+          "description": "StaggerAxis is, for a staggered or hexagonal grid, the axis along which alternate cells are shifted: \"y\" (the default when empty) shifts alternate rows, \"x\" alternate columns. Version 4.",
+          "type": "string",
+          "enum": [
+            "x",
+            "y"
+          ]
+        },
+        "staggerIndex": {
+          "description": "StaggerIndex is, for a staggered or hexagonal grid, which rows or columns are shifted: \"odd\" (the default when empty) or \"even\". Version 4.",
+          "type": "string",
+          "enum": [
+            "odd",
+            "even"
+          ]
+        },
+        "hexSideLength": {
+          "description": "HexSideLength is, for a hexagonal grid, the length in points of each hexagon's sides that run along the stagger axis; 0 uses half the tile's height (stagger axis y) or width (x), as tilemap.Tilemap does. Version 4.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
         },
         "tileset": {
           "description": "Tileset is, for a single grid, the atlas name providing frames keyed by 1-based tile ID (\"1\", \"2\", ...).",

@@ -246,3 +246,44 @@ func TestInlineTilemapOrientationMerges(t *testing.T) {
 		t.Fatalf("conflicts = %+v, want one on tilemap.orientation", res.Conflicts)
 	}
 }
+
+func TestStreamedTilemapOrientation(t *testing.T) {
+	// A grid streamed from chunk files lays its cells out as the same grid held inline does.
+	const fields = "      orientation: hexagonal\n      staggerAxis: x\n      staggerIndex: even\n      hexSideLength: 8\n"
+	project := func(scene string) string {
+		return strings.Replace(strings.Replace(scene, "version: 2", "version: 4", 1), "      tilesetFile:", fields+"      tilesetFile:", 1)
+	}
+	fsys := wideProject(t)
+	fsys["inline.scene.yaml"] = &fstest.MapFile{Data: []byte(project(wideInlineScene))}
+	fsys["streamed.scene.yaml"] = &fstest.MapFile{Data: []byte(project(wideStreamedScene))}
+	inline := buildScene(t, fsys, "inline.scene.yaml").Layer("ground").Map
+	streamed := buildScene(t, fsys, "streamed.scene.yaml").Layer("ground").Map
+	if streamed.Orientation != tilemap.OrientationHexagonal || streamed.StaggerAxis != tilemap.StaggerX || streamed.StaggerIndex != tilemap.StaggerEven || streamed.HexSideLength != 8 {
+		t.Fatalf("streamed projection = (%v, %v, %v, %v), want hexagonal x even 8", streamed.Orientation, streamed.StaggerAxis, streamed.StaggerIndex, streamed.HexSideLength)
+	}
+	for row := range 4 {
+		for col := range 8 {
+			if g, w := streamed.TileToWorld(col, row), inline.TileToWorld(col, row); g != w {
+				t.Fatalf("streamed TileToWorld(%d, %d) = %+v, want %+v", col, row, g, w)
+			}
+		}
+	}
+
+	const head = "version: 4\nlayers:\n  - name: a\n    tilemap:\n      tileWidth: 16\n      tileHeight: 16\n      tilesetFile: t.tileset.yaml\n"
+	const rest = "      chunks:\n        dir: maps/a.chunks\n        size: 16\n      tileLayers:\n        - name: floor\n"
+	for _, tc := range []struct {
+		name, yaml, want string
+		line             int
+	}{
+		{"unknown_orientation", head + "      orientation: diamond\n" + rest, `orientation "diamond" must be`, 8},
+		{"hex_side_on_isometric", head + "      orientation: isometric\n      hexSideLength: 8\n" + rest, "hexSideLength needs a hexagonal orientation, not isometric", 9},
+	} {
+		_, err := sceneformat.Parse([]byte(tc.yaml))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: Parse = %v, want an error mentioning %q", tc.name, err, tc.want)
+		}
+		if le, ok := loaderr.As(err); !ok || le.Line != tc.line {
+			t.Fatalf("%s: error %q is not at line %d", tc.name, err, tc.line)
+		}
+	}
+}

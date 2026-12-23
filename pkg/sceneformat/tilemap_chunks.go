@@ -44,6 +44,7 @@ func (b *tilemapBuilder) streamed(bl *BuiltLayer, tm *TilemapDoc, loc tilemapLoc
 		return loc.err(err, "tilesetFile")
 	}
 	m := tilemap.NewInfinite(float32(tm.TileWidth), float32(tm.TileHeight))
+	applyTilemapProjection(m, tm)
 	if tm.OffsetX != 0 || tm.OffsetY != 0 {
 		m.Origin = core.Point{X: core.Points(tm.OffsetX), Y: core.Points(tm.OffsetY)}
 	}

@@ -3423,6 +3423,9 @@ func validateInlineTilemap(path []string, where string, tm *TilemapDoc) error {
 		}
 		return fieldErr(at(path, field), "sceneformat: %s tileWidth (%d) and tileHeight (%d) must be positive", where, tm.TileWidth, tm.TileHeight)
 	}
+	if err := validateTilemapProjection(path, where, tm); err != nil {
+		return err
+	}
 	if tm.IsStreamed() {
 		return validateStreamedTilemap(path, where, tm)
 	}
@@ -3432,9 +3435,6 @@ func validateInlineTilemap(path []string, where string, tm *TilemapDoc) error {
 			field = "width"
 		}
 		return fieldErr(at(path, field), "sceneformat: %s width (%d) and height (%d) must be positive", where, tm.Width, tm.Height)
-	}
-	if err := validateTilemapProjection(path, where, tm); err != nil {
-		return err
 	}
 	if tm.IsLayered() {
 		return validateLayeredTilemap(path, where, tm)
