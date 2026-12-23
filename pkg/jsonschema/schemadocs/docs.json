@@ -9635,6 +9635,7 @@
 		"Shape3DDoc.Thickness": "Thickness sets the radial shell thickness fraction in [0, 1] for sphere and hemisphere shapes (0 is the outer surface shell, 1 is the full volume).",
 		"Shape3DDoc.UVs": "UVs lists optional per-point texture coordinates matching points in length, reported on the particles spawned at each point.",
 		"Shape3DDoc.Width": "Width is the X extent in world units for a box shape.",
+		"Shape3DKind": "Shape3DKind identifies the emission geometry of a [Shape3D].",
 		"ShapeDoc": "ShapeDoc describes a 2D emission shape in YAML.",
 		"ShapeDoc.AlphaThreshold": "AlphaThreshold is the minimum normalized pixel alpha in [0, 1] for an \"image\" mask shape (0 defaults to 0.5).",
 		"ShapeDoc.Arc": "Arc limits angular emission on \"circle\" and \"ring\" shapes to a sector in (0, 2π] radians measured from local +X.",
