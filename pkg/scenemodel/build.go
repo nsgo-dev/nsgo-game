@@ -643,7 +643,7 @@ type PartVariant struct {
 	MaterialID uint32
 
 	materialKey materialKey
-	// materialName is the source glTF material's name, which ExportGLB writes.
+	// materialName is the source glTF material's name, which ExportGLB writes and SourceMaterialName returns.
 	materialName string
 }
 
