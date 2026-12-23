@@ -3033,11 +3033,14 @@ strings:
   inspectorConn.whenTip: 可选条件表达式；仅当条件求值为真时才执行处理器
   inspectorEditExtra.atlas: 图集
   inspectorEditExtra.editEmitter: 编辑发射器
+  inspectorEditExtra.effect: 复合特效
   inspectorEditExtra.emitter: 发射器
   inspectorEditExtra.none: 无
   inspectorEditExtra.origin: 原点
   inspectorEditExtra.particleAtlas: 粒子图集
+  inspectorEditExtra.particleEffect: 粒子特效文件
   inspectorEditExtra.particleEmitterFile: 粒子发射器文件
+  inspectorEditExtra.resetParam: 重置为默认值
   inspectorExt.addPoint: 添加路径点
   inspectorExt.anisotropy: 各向异性
   inspectorExt.arrayCount: 阵列数量

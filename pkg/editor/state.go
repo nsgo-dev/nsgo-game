@@ -4046,8 +4046,19 @@ func validateObjectForEditor(o *sceneformat.ObjectDoc) error {
 	if o.Sprite != nil && (o.Sprite.Atlas == "" || o.Sprite.Frame == "") {
 		return errors.New("editor: object sprite requires both atlas and frame")
 	}
-	if o.Particles != nil && (o.Particles.File == "" || !validScenePath(o.Particles.File)) {
-		return fmt.Errorf("editor: object particles file %q must be a slash-separated path relative to the project root", o.Particles.File)
+	if o.Particles != nil {
+		if (o.Particles.File == "") == (o.Particles.Effect == "") {
+			return errors.New("editor: object particles requires exactly one of file and effect")
+		}
+		if o.Particles.File != "" && !validScenePath(o.Particles.File) {
+			return fmt.Errorf("editor: object particles file %q must be a slash-separated path relative to the project root", o.Particles.File)
+		}
+		if o.Particles.Effect != "" && !validScenePath(o.Particles.Effect) {
+			return fmt.Errorf("editor: object particles effect %q must be a slash-separated path relative to the project root", o.Particles.Effect)
+		}
+		if o.Particles.File != "" && len(o.Particles.Params) > 0 {
+			return errors.New("editor: object particles params need effect, not file")
+		}
 	}
 	if o.Scene != "" && !validScenePath(o.Scene) {
 		return fmt.Errorf("editor: object scene %q must be a slash-separated path relative to the project root", o.Scene)

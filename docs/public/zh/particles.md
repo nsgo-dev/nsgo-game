@@ -268,7 +268,7 @@ params:
     float: 6
 ```
 
-绑定参数的参数类型必须与字段类型一致：数值字段用 `float` 参数，`maxParticles` 这类整数字段用 `int` 参数，颜色字段用 `color` 参数。float 或 int 绑定可以带 `scale` 乘到值上，int 结果四舍五入。绑定到未声明的参数或类型不符的字段会在加载文件时被拒绝，因此 `game check` 会报告它。绑定形状尺寸时，尺寸必须属于形状自己声明的 kind：`circle`、`ring` 用 `radius` 和 `innerRadius`，`rect` 用 `width` 和 `height`，`line` 用 `length`，`point` 不接受尺寸；其他 kind 的尺寸会被拒绝，不会悄悄改变形状。
+绑定参数的参数类型必须与字段类型一致：数值字段（包括 3D 中的 `attractors`、`turbulence`、`colliders`、`trail` 与 `subEmitters` 数值字段，其中 `trail.lifetime` 以秒为单位）用 `float` 参数，`maxParticles` 这类整数字段用 `int` 参数，`shape.offset`、`shape.scale` 这类二维向量字段用 `vec2` 参数，颜色字段用 `color` 参数。float、int 或 vec2 绑定可以带 `scale` 乘到值上，int 结果四舍五入。绑定到未声明的参数或类型不符的字段会在加载文件时被拒绝，因此 `game check` 会报告它。绑定形状尺寸时，尺寸必须属于形状自己声明的 kind：`circle`、`ring` 用 `radius` 和 `innerRadius`，`rect` 用 `width` 和 `height`，`line` 用 `length`，`point` 不接受尺寸；其他 kind 的尺寸会被拒绝，不会悄悄改变形状。
 
 ### 粒子事件
 
@@ -295,7 +295,7 @@ emitters:
 
 ### 3D 发射器与场景
 
-效果文件在第二个列表 `emitters3d` 中存放 3D 发射器，键与 2D 相同：`file` 指定 3D 发射器定义，`config` 是不带 `version` 的内联 3D 发射器定义，`offsetX`、`offsetY`、`offsetZ`、`delay`、`duration` 和 `minQuality` 的行为与 2D 一致。播放器会步进它们，并通过 `Emitters3D` 提供给游戏做深度排序、打包和用 `GPUParticles3D` 绘制；3D 发射器不报告粒子事件。
+效果文件在第二个列表 `emitters3d` 中存放 3D 发射器，键与 2D 相同：`file` 指定 3D 发射器定义，`config` 是不带 `version` 的内联 3D 发射器定义，`offsetX`、`offsetY`、`offsetZ`、`delay`、`duration` 和 `minQuality` 的行为与 2D 一致。播放器会步进它们、通过 `SetTransform3D` 同步三维变换并通过 `Emitters3D` 暴露；3D 场景对象可直接用 `particles3d: {effect: ..., params: ...}` 放置复合效果，由 `scenemodel.Renderer` 绘制各槽位的广告牌、网格与拖尾通道；`cuefx` 也通过 `EffectPlayer` 播放效果文件并遵循 `delay`、`duration`、`minQuality` 与逐线索 `params`。3D 发射器不报告粒子事件。
 
 场景对象可以播放整个效果，并按对象设置参数：
 

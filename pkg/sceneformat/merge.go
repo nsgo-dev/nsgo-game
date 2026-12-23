@@ -1976,7 +1976,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		Lightmap:              mergePtr(m, st, ctx, fn("lightmap"), b.Lightmap, o.Lightmap, t.Lightmap),
 		Decal:                 mergeScene3DPtr(m, st, ctx, fn("decal"), b.Decal, o.Decal, t.Decal),
 		Fur:                   mergePtr(m, st, ctx, fn("fur"), b.Fur, o.Fur, t.Fur),
-		Particles3D:           mergeScene3DPtr(m, st, ctx, fn("particles3d"), b.Particles3D, o.Particles3D, t.Particles3D),
+		Particles3D:           m.mergeParticles3D(st, ctx, fn("particles3d"), b.Particles3D, o.Particles3D, t.Particles3D),
 		Label3D:               mergeScene3DPtr(m, st, ctx, fn("label3d"), b.Label3D, o.Label3D, t.Label3D),
 		Sprite3D:              mergeScene3DPtr(m, st, ctx, fn("sprite3d"), b.Sprite3D, o.Sprite3D, t.Sprite3D),
 		Path3D:                mergeScene3DPtr(m, st, ctx, fn("path3d"), b.Path3D, o.Path3D, t.Path3D),
@@ -2245,6 +2245,64 @@ func (m *sceneMerger) mergeParticles(st *sideTracker, ctx conflictCtx, prefix st
 		Attach:     m.mergeParticlesAttach2D(st, ctx, prefix+".attach", b.Attach, ours.Attach, theirs.Attach),
 		Follow:     m.mergeParticlesFollow(st, ctx, prefix+".follow", b.Follow, ours.Follow, theirs.Follow),
 	}
+}
+
+func (m *sceneMerger) mergeParticles3D(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *Particles3DRef) *Particles3DRef {
+	if particles3DEqual(ours, theirs) {
+		if !particles3DEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return cloneScene3D(ours)
+	}
+	if particles3DEqual(ours, base) {
+		st.mark(false, true)
+		return cloneScene3D(theirs)
+	}
+	if particles3DEqual(theirs, base) {
+		st.mark(true, false)
+		return cloneScene3D(ours)
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return cloneScene3D(ours)
+	}
+	b := base
+	if b == nil {
+		b = &Particles3DRef{}
+	}
+	return &Particles3DRef{
+		File:       mergeScalar(m, st, ctx, prefix+".file", b.File, ours.File, theirs.File),
+		Effect:     mergeScalar(m, st, ctx, prefix+".effect", b.Effect, ours.Effect, theirs.Effect),
+		Params:     m.mergeAnyMap(st, ctx, prefix+".params", b.Params, ours.Params, theirs.Params),
+		Autostart:  mergeScalar(m, st, ctx, prefix+".autostart", b.Autostart, ours.Autostart, theirs.Autostart),
+		OnFinished: mergeScalar(m, st, ctx, prefix+".onFinished", b.OnFinished, ours.OnFinished, theirs.OnFinished),
+	}
+}
+
+func particles3DEqual(a, b *Particles3DRef) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.File == b.File &&
+		a.Effect == b.Effect &&
+		a.Autostart == b.Autostart &&
+		a.OnFinished == b.OnFinished &&
+		anyMapEqual(a.Params, b.Params)
 }
 
 func (m *sceneMerger) mergeParticlesCollision(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *ParticlesCollisionRef) *ParticlesCollisionRef {
@@ -4245,7 +4303,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		Lightmap:              mergePtr(m, st, ctx, "lightmap", b.Lightmap, o.Lightmap, t.Lightmap),
 		Decal:                 mergeScene3DPtr(m, st, ctx, "decal", b.Decal, o.Decal, t.Decal),
 		Fur:                   mergePtr(m, st, ctx, "fur", b.Fur, o.Fur, t.Fur),
-		Particles3D:           mergeScene3DPtr(m, st, ctx, "particles3d", b.Particles3D, o.Particles3D, t.Particles3D),
+		Particles3D:           m.mergeParticles3D(st, ctx, "particles3d", b.Particles3D, o.Particles3D, t.Particles3D),
 		Label3D:               mergeScene3DPtr(m, st, ctx, "label3d", b.Label3D, o.Label3D, t.Label3D),
 		Sprite3D:              mergeScene3DPtr(m, st, ctx, "sprite3d", b.Sprite3D, o.Sprite3D, t.Sprite3D),
 		Path3D:                mergeScene3DPtr(m, st, ctx, "path3d", b.Path3D, o.Path3D, t.Path3D),
@@ -5698,7 +5756,10 @@ func cloneScene3D[T any](v *T) *T {
 		return nil
 	}
 	out := *v
-	if p, ok := any(out).(Path3DDoc); ok {
+	if p, ok := any(out).(Particles3DRef); ok {
+		p.Params = cloneAnyMap(p.Params)
+		out = any(p).(T)
+	} else if p, ok := any(out).(Path3DDoc); ok {
 		p.Points = slices.Clone(p.Points)
 		out = any(p).(T)
 	} else if p3, ok := any(out).(Particles3DRef); ok {

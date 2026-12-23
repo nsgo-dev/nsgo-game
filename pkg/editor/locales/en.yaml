@@ -3033,11 +3033,14 @@ strings:
   inspectorConn.whenTip: Optional condition expression; the handler runs only while it evaluates to true
   inspectorEditExtra.atlas: Atlas
   inspectorEditExtra.editEmitter: Edit Emitter
+  inspectorEditExtra.effect: Effect
   inspectorEditExtra.emitter: Emitter
   inspectorEditExtra.none: None
   inspectorEditExtra.origin: Origin
   inspectorEditExtra.particleAtlas: Particle Atlas
+  inspectorEditExtra.particleEffect: Particle Effect File
   inspectorEditExtra.particleEmitterFile: Particle Emitter File
+  inspectorEditExtra.resetParam: Reset to default
   inspectorExt.addPoint: Add Waypoint
   inspectorExt.anisotropy: Anisotropy
   inspectorExt.arrayCount: Array Count

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path"
@@ -19,6 +20,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -1879,30 +1881,53 @@ func (e *Editor) SetObjectParticles(objectID string, ref *sceneformat.ParticlesR
 		return err
 	}
 	if ref != nil {
-		if ref.File == "" || !fs.ValidPath(ref.File) || ref.File == "." {
-			return fmt.Errorf("editor: particles file %q must be a slash-separated path relative to the project root", ref.File)
+		if (ref.File == "") == (ref.Effect == "") {
+			return errors.New("editor: particles requires exactly one of file and effect")
 		}
-		if e.Resolver != nil {
-			if pr, ok := e.Resolver.(sceneformat.ParticlesResolver); ok {
-				if _, err := pr.Particles(ref.File); err != nil {
-					return fmt.Errorf("editor: load particles %q: %w", ref.File, err)
-				}
-			} else if fr, ok := e.Resolver.(sceneformat.FileResolver); ok {
-				data, err := fr.ReadFile(ref.File)
-				if err != nil {
-					return fmt.Errorf("editor: read particles %q: %w", ref.File, err)
-				}
-				if _, err := particles.UnmarshalConfigYAML(data); err != nil {
-					return fmt.Errorf("editor: parse particles %q: %w", ref.File, err)
-				}
-			} else {
-				return errors.New("editor: the resolver cannot load particle files (it does not implement sceneformat.ParticlesResolver or sceneformat.FileResolver)")
+		if ref.File != "" {
+			if !fs.ValidPath(ref.File) || ref.File == "." {
+				return fmt.Errorf("editor: particles file %q must be a slash-separated path relative to the project root", ref.File)
 			}
-			if ref.Atlas != "" {
-				atlas, err := e.Resolver.Atlas(ref.Atlas)
-				if err != nil || atlas == nil {
-					return fmt.Errorf("editor: resolve atlas %q: %w", ref.Atlas, err)
+			if len(ref.Params) > 0 {
+				return errors.New("editor: particles params need effect, not file")
+			}
+			if e.Resolver != nil {
+				if pr, ok := e.Resolver.(sceneformat.ParticlesResolver); ok {
+					if _, err := pr.Particles(ref.File); err != nil {
+						return fmt.Errorf("editor: load particles %q: %w", ref.File, err)
+					}
+				} else if fr, ok := e.Resolver.(sceneformat.FileResolver); ok {
+					data, err := fr.ReadFile(ref.File)
+					if err != nil {
+						return fmt.Errorf("editor: read particles %q: %w", ref.File, err)
+					}
+					if _, err := particles.UnmarshalConfigYAML(data); err != nil {
+						return fmt.Errorf("editor: parse particles %q: %w", ref.File, err)
+					}
+				} else {
+					return errors.New("editor: the resolver cannot load particle files (it does not implement sceneformat.ParticlesResolver or sceneformat.FileResolver)")
 				}
+			}
+		} else {
+			if !fs.ValidPath(ref.Effect) || ref.Effect == "." {
+				return fmt.Errorf("editor: particles effect %q must be a slash-separated path relative to the project root", ref.Effect)
+			}
+			if eff, err := e.loadEffectFile(ref.Effect); err == nil && eff != nil {
+				copyEff := *eff
+				copyEff.Params = maps.Clone(eff.Params)
+				for _, name := range slices.Sorted(maps.Keys(ref.Params)) {
+					if err := copyEff.SetParamValue(name, ref.Params[name]); err != nil {
+						return fmt.Errorf("editor: particles param %q: %w", name, err)
+					}
+				}
+			} else if e.Resolver != nil && err != nil {
+				return fmt.Errorf("editor: load effect %q: %w", ref.Effect, err)
+			}
+		}
+		if e.Resolver != nil && ref.Atlas != "" {
+			atlas, err := e.Resolver.Atlas(ref.Atlas)
+			if err != nil || atlas == nil {
+				return fmt.Errorf("editor: resolve atlas %q: %w", ref.Atlas, err)
 			}
 		}
 	}
@@ -2004,6 +2029,88 @@ func (e *Editor) canLoadParticles() bool {
 	return hasPR || hasFR
 }
 
+func (e *Editor) canLoadEffects() bool {
+	if e == nil {
+		return false
+	}
+	if e.ProjectPath != "" {
+		return true
+	}
+	if e.Resolver != nil {
+		if _, ok := e.Resolver.(scenemodel.EffectResolver); ok {
+			return true
+		}
+		if _, ok := e.Resolver.(sceneformat.FileResolver); ok {
+			return true
+		}
+	}
+	if e.ModelResolver != nil {
+		if _, ok := e.ModelResolver.(scenemodel.EffectResolver); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Editor) loadEffectFile(relPath string) (*particles.Effect, error) {
+	clean := path.Clean(strings.TrimSpace(relPath))
+	if !fs.ValidPath(clean) || clean == "." {
+		return nil, fmt.Errorf("invalid effect path %q", relPath)
+	}
+	if e.Resolver != nil {
+		if er, ok := e.Resolver.(scenemodel.EffectResolver); ok {
+			return er.Effect(clean)
+		}
+		if fr, ok := e.Resolver.(sceneformat.FileResolver); ok {
+			data, err := fr.ReadFile(clean)
+			if err != nil {
+				return nil, err
+			}
+			eff, err := particles.UnmarshalEffectYAML(data)
+			if err != nil {
+				return nil, err
+			}
+			return &eff, nil
+		}
+	}
+	if e.ModelResolver != nil {
+		if er, ok := e.ModelResolver.(scenemodel.EffectResolver); ok {
+			return er.Effect(clean)
+		}
+	}
+	if e.ProjectPath != "" {
+		data, err := os.ReadFile(filepath.Join(e.ProjectPath, filepath.FromSlash(clean)))
+		if err != nil {
+			return nil, err
+		}
+		eff, err := particles.UnmarshalEffectYAML(data)
+		if err != nil {
+			return nil, err
+		}
+		return &eff, nil
+	}
+	return nil, errors.New("no resolver or project root configured to load effect files")
+}
+
+func isEffectFilePath(p string) bool {
+	lower := strings.ToLower(p)
+	return strings.HasSuffix(lower, ".effect.yaml") || strings.HasSuffix(lower, ".effect.yml")
+}
+
+func (e *Editor) projectEffects() []string {
+	files, err := e.ProjectFiles()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, f := range files {
+		if !f.Dir && isEffectFilePath(f.Path) {
+			out = append(out, f.Path)
+		}
+	}
+	return out
+}
+
 func (e *Editor) projectParticles() []string {
 	files, err := e.ProjectFiles()
 	if err != nil {
@@ -2022,7 +2129,13 @@ func particlesRefEqual(a, b *sceneformat.ParticlesRef) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.File == b.File && a.Effect == b.Effect && a.Atlas == b.Atlas && reflect.DeepEqual(a.Params, b.Params)
+	return a.File == b.File &&
+		a.Effect == b.Effect &&
+		a.Atlas == b.Atlas &&
+		reflect.DeepEqual(a.Params, b.Params) &&
+		reflect.DeepEqual(a.Autostart, b.Autostart) &&
+		a.OnFinished == b.OnFinished &&
+		reflect.DeepEqual(a.Collision, b.Collision)
 }
 
 func cloneParticlesRef(p *sceneformat.ParticlesRef) *sceneformat.ParticlesRef {

@@ -434,8 +434,12 @@ type SubEmitter3DDoc struct {
 type DrawPass3DDoc struct {
 	// Kind selects how particles render in this pass: "quad", "mesh" or "trail".
 	Kind string `yaml:"kind,omitempty" schema:"enum=quad|mesh|trail"`
-	// MeshPath is the project-relative mesh asset path when kind is "mesh".
+	// MeshPath is the project-relative mesh asset path when kind is "mesh" and a single mesh is used.
 	MeshPath string `yaml:"meshPath,omitempty"`
+	// MeshPaths lists project-relative mesh asset paths when kind is "mesh" and each particle chooses a variant from the emitter's seeded RNG; mutually exclusive with meshPath.
+	MeshPaths []string `yaml:"meshPaths,omitempty"`
+	// MeshWeights optionally weights the per-particle selection across meshPaths; when set, its length must match meshPaths with non-negative finite weights summing to > 0.
+	MeshWeights []float32 `yaml:"meshWeights,omitempty"`
 	// Material is an optional project-relative material asset path for this pass.
 	Material string `yaml:"material,omitempty"`
 }

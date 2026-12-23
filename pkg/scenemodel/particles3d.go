@@ -3,11 +3,13 @@ package scenemodel
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
@@ -35,12 +37,21 @@ func followRuleFromDoc(f *sceneformat.ParticlesFollowDoc) FollowRule {
 	}
 }
 
+// Emitter3DMeshPass holds the resolved CPU meshes and material state for one `kind: mesh` draw pass on an [Emitter3D].
+type Emitter3DMeshPass struct {
+	Pass    particles.DrawPass3D
+	Meshes  []particles.MeshData3D
+	Texture *Texture
+	Unlit   bool
+}
 // Emitter3D is a scene object's CPU-simulated 3D particle emitter. The Node's world transform is sampled before each step and before drawing: it moves the emitter origin and composes the node rotation with the file's `rotation`, so world-space particles keep their existing positions while new ones spawn from the new pose, and local-space particles follow the node.
 type Emitter3D struct {
 	Object         string
 	Node           *scene3d.Node
 	Emitter        *particles.Emitter3D
 	Texture        *Texture
+	HasQuadPass    bool
+	MeshPasses     []Emitter3DMeshPass
 	Autostart      bool
 	Running        bool
 	OnFinished     string
@@ -65,9 +76,30 @@ type Emitter3D struct {
 	docPath        []string
 }
 
+// Effect3D is a scene object's composite 3D particle effect backed by a [particles.EffectPlayer].
+// Every 3D slot emitter in the effect follows the object's Node world transform and draws its billboard,
+// mesh and trail passes in [Renderer].
+type Effect3D struct {
+	Object         string
+	Node           *scene3d.Node
+	Effect         *particles.Effect
+	Player         *particles.EffectPlayer
+	Slots          []*Emitter3D
+	Autostart      bool
+	Running        bool
+	OnFinished     string
+	Finished       bool
+	OnFinishedFunc func()
+
+	started bool
+}
+
 var errEmitterNotFound = errors.New("scenemodel: 3D particle emitter not found")
 
 func (b *builder) particles3D(o *sceneformat.ObjectDoc, n *scene3d.Node, docPath []string) error {
+	if o.Particles3D.Effect != "" {
+		return b.particles3DEffect(o, n)
+	}
 	resolver, ok := b.models.(Particles3DResolver)
 	if !ok {
 		return &objectFieldError{field: "particles3d", path: []string{"file"}, err: fmt.Errorf("particles3d %q requires a ModelResolver that is also a Particles3DResolver", o.Particles3D.File)}
@@ -76,44 +108,39 @@ func (b *builder) particles3D(o *sceneformat.ObjectDoc, n *scene3d.Node, docPath
 	if err != nil {
 		return &objectFieldError{field: "particles3d", path: []string{"file"}, err: err}
 	}
-	var tex *Texture
 	hasGeom := o.Mesh != "" || o.Model != "" || o.GridMap != "" || o.Terrain != "" || o.CSG != nil
+	var objMat *Material
 	if o.Material != "" && !hasGeom {
 		mat, _, _, err := b.fileMaterial(o.Material)
 		if err != nil {
 			return &objectFieldError{field: "material", err: err}
 		}
-		tex = mat.BaseColorTexture
-	} else {
-		for _, dp := range cfg.DrawPasses {
-			if dp.Kind == particles.DrawPass3DQuad && dp.Material != "" {
-				mat, _, _, err := b.fileMaterial(dp.Material)
-				if err != nil {
-					return &objectFieldError{field: "particles3d", path: []string{"file"}, err: err}
-				}
-				tex = mat.BaseColorTexture
-				break
-			}
-		}
+		objMat = &mat
+	}
+	tex, hasQuad, meshPasses, err := b.resolveParticles3DPasses(cfg, objMat, "file")
+	if err != nil {
+		return err
 	}
 	initCfg := cfg
 	initCfg.Prewarm = 0
 	em := &Emitter3D{
-		Object:     o.ID,
-		Node:       n,
-		Emitter:    particles.NewEmitter3D(initCfg),
-		Texture:    tex,
-		Autostart:  o.Particles3D.Autostart,
-		Running:    o.Particles3D.Autostart,
-		OnFinished: o.Particles3D.OnFinished,
-		CullMargin: o.Particles3D.CullMargin,
-		Offscreen:  o.Particles3D.EffectiveOffscreen(),
-		Attach:     o.Particles3D.Attach,
-		Follow:     followRuleFromDoc(o.Particles3D.Follow),
-		started:    o.Particles3D.Autostart,
-		position:   cfg.Position,
-		rotation:   cfg.Rotation,
-		docPath:    slices.Clone(docPath),
+		Object:      o.ID,
+		Node:        n,
+		Emitter:     particles.NewEmitter3D(initCfg),
+		Texture:     tex,
+		HasQuadPass: hasQuad,
+		MeshPasses:  meshPasses,
+		Autostart:   o.Particles3D.Autostart,
+		Running:     o.Particles3D.Autostart,
+		OnFinished:  o.Particles3D.OnFinished,
+		CullMargin:  o.Particles3D.CullMargin,
+		Offscreen:   o.Particles3D.EffectiveOffscreen(),
+		Attach:      o.Particles3D.Attach,
+		Follow:      followRuleFromDoc(o.Particles3D.Follow),
+		started:     o.Particles3D.Autostart,
+		position:    cfg.Position,
+		rotation:    cfg.Rotation,
+		docPath:     slices.Clone(docPath),
 	}
 	em.Emitter.Prewarm = cfg.Prewarm
 	em.Emitter.SetWorldGravity(b.worldGravity3D)
@@ -273,7 +300,267 @@ func (b *Built) UpdateParticlesVisibility(cam *scene3d.Camera) {
 	}
 }
 
-// StepParticles advances every running emitter by dt and ages stopped emitters without emitting.
+func (b *builder) particles3DEffect(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
+	effResolver, ok := b.models.(EffectResolver)
+	if !ok {
+		return &objectFieldError{field: "particles3d", path: []string{"effect"}, err: fmt.Errorf("particles3d effect %q requires a ModelResolver that is also an EffectResolver", o.Particles3D.Effect)}
+	}
+	eff, err := effResolver.Effect(o.Particles3D.Effect)
+	if err != nil {
+		return &objectFieldError{field: "particles3d", path: []string{"effect"}, err: err}
+	}
+	objectEffect := *eff
+	objectEffect.Params = maps.Clone(eff.Params)
+	for _, name := range slices.Sorted(maps.Keys(o.Particles3D.Params)) {
+		if err := objectEffect.SetParamValue(name, o.Particles3D.Params[name]); err != nil {
+			return &objectFieldError{field: "particles3d", path: []string{"params", name}, err: err}
+		}
+	}
+	var files particles.EffectFiles
+	if pr, ok := b.models.(Particles3DResolver); ok {
+		files.Particle3D = pr.Particles3D
+	}
+	if b.models != nil {
+		files.MeshSurface3D = func(path string) (*particles.MeshSurface3D, error) {
+			doc, err := b.models.Model(path)
+			if err != nil {
+				return nil, err
+			}
+			return particles.NewMeshSurface3D(doc.DrawableTriangles()), nil
+		}
+	}
+	if br, ok := b.models.(BytesResolver); ok {
+		files.ReadFile = br.Bytes
+		files.Particle2D = func(path string) (particles.Config, error) {
+			data, err := br.Bytes(path)
+			if err != nil {
+				return particles.Config{}, err
+			}
+			return particles.UnmarshalConfigYAML(data)
+		}
+	}
+	player, err := particles.NewEffectPlayer(&objectEffect, files)
+	if err != nil {
+		return &objectFieldError{field: "particles3d", path: []string{"effect"}, err: err}
+	}
+	hasGeom := o.Mesh != "" || o.Model != "" || o.GridMap != "" || o.Terrain != "" || o.CSG != nil
+	var objMat *Material
+	if o.Material != "" && !hasGeom {
+		mat, _, _, err := b.fileMaterial(o.Material)
+		if err != nil {
+			return &objectFieldError{field: "material", err: err}
+		}
+		objMat = &mat
+	}
+	rawSlots := player.Emitters3D()
+	slots := make([]*Emitter3D, len(rawSlots))
+	for i, raw := range rawSlots {
+		cfg := raw.Config()
+		tex, hasQuad, meshPasses, err := b.resolveParticles3DPasses(cfg, objMat, "effect")
+		if err != nil {
+			return err
+		}
+		slots[i] = &Emitter3D{
+			Object:      fmt.Sprintf("%s[%d]", o.ID, i),
+			Node:        n,
+			Emitter:     raw,
+			Texture:     tex,
+			HasQuadPass: hasQuad,
+			MeshPasses:  meshPasses,
+			Autostart:   o.Particles3D.Autostart,
+			Running:     o.Particles3D.Autostart,
+		}
+	}
+	onFin := o.Particles3D.OnFinished
+	if onFin == "" {
+		onFin = objectEffect.OnFinished
+	}
+	ef := &Effect3D{
+		Object:     o.ID,
+		Node:       n,
+		Effect:     &objectEffect,
+		Player:     player,
+		Slots:      slots,
+		Autostart:  o.Particles3D.Autostart,
+		Running:    o.Particles3D.Autostart,
+		OnFinished: onFin,
+		started:    o.Particles3D.Autostart,
+	}
+	ef.applyTransform()
+	if ef.Autostart {
+		ef.Player.Play(0, 0)
+		ef.applyTransform()
+	}
+	b.built.Effects3D = append(b.built.Effects3D, ef)
+	return nil
+}
+
+func (b *builder) resolveParticles3DPasses(cfg particles.Emitter3DConfig, objMat *Material, fieldKey string) (quadTex *Texture, hasQuad bool, meshPasses []Emitter3DMeshPass, err error) {
+	if objMat != nil {
+		quadTex = objMat.BaseColorTexture
+	}
+	if len(cfg.DrawPasses) == 0 {
+		hasQuad = true
+		return quadTex, hasQuad, nil, nil
+	}
+	for i, dp := range cfg.DrawPasses {
+		switch dp.Kind {
+		case particles.DrawPass3DQuad:
+			hasQuad = true
+			if quadTex == nil && dp.Material != "" {
+				mat, _, _, err := b.fileMaterial(dp.Material)
+				if err != nil {
+					return nil, false, nil, &objectFieldError{field: "particles3d", path: []string{fieldKey}, err: err}
+				}
+				quadTex = mat.BaseColorTexture
+			}
+		case particles.DrawPass3DMesh:
+			paths := dp.EffectiveMeshPaths()
+			if len(paths) == 0 {
+				return nil, false, nil, &objectFieldError{
+					field: "particles3d",
+					path:  []string{fieldKey},
+					err:   fmt.Errorf("particles3d drawPasses[%d] (mesh) has no meshPath or meshPaths", i),
+				}
+			}
+			if b.models == nil {
+				return nil, false, nil, &objectFieldError{
+					field: "particles3d",
+					path:  []string{fieldKey},
+					err:   fmt.Errorf("particles3d mesh pass %q requires a ModelResolver", paths[0]),
+				}
+			}
+			meshes := make([]particles.MeshData3D, len(paths))
+			for mi, mp := range paths {
+				doc, err := b.models.Model(mp)
+				if err != nil {
+					return nil, false, nil, &objectFieldError{
+						field: "particles3d",
+						path:  []string{fieldKey},
+						err:   fmt.Errorf("particles3d mesh pass %q: %w", mp, err),
+					}
+				}
+				md := gltfDocToParticleMesh(doc)
+				if len(md.Positions) == 0 {
+					return nil, false, nil, &objectFieldError{
+						field: "particles3d",
+						path:  []string{fieldKey},
+						err:   fmt.Errorf("particles3d mesh pass %q has no drawable triangles", mp),
+					}
+				}
+				meshes[mi] = md
+			}
+			var mpTex *Texture
+			var unlit bool
+			if dp.Material != "" {
+				mat, _, _, err := b.fileMaterial(dp.Material)
+				if err != nil {
+					return nil, false, nil, &objectFieldError{field: "particles3d", path: []string{fieldKey}, err: err}
+				}
+				mpTex = mat.BaseColorTexture
+				unlit = mat.Unlit
+			} else if objMat != nil {
+				mpTex = objMat.BaseColorTexture
+				unlit = objMat.Unlit
+			}
+			meshPasses = append(meshPasses, Emitter3DMeshPass{
+				Pass:    dp,
+				Meshes:  meshes,
+				Texture: mpTex,
+				Unlit:   unlit,
+			})
+		}
+	}
+	return quadTex, hasQuad, meshPasses, nil
+}
+
+func gltfDocToParticleMesh(doc *gltf.Document) particles.MeshData3D {
+	if doc == nil {
+		return particles.MeshData3D{}
+	}
+	var out particles.MeshData3D
+	for _, ni := range doc.DrawableNodes() {
+		node := &doc.Nodes[ni]
+		world := node.WorldMatrix
+		flip := world.Det() < 0
+		normMat, hasNormMat := math3d.NormalMatrix(world)
+		for _, prim := range doc.Meshes[node.Mesh].Primitives {
+			count := len(prim.Positions)
+			if prim.Indices != nil {
+				count = len(prim.Indices)
+			}
+			at := func(i int) uint32 {
+				if prim.Indices != nil {
+					return prim.Indices[i]
+				}
+				return uint32(i)
+			}
+			base := uint32(len(out.Positions))
+			n := uint32(len(prim.Positions))
+			added := false
+			emit := func(a, b, c uint32) {
+				if a >= n || b >= n || c >= n {
+					return
+				}
+				if flip {
+					b, c = c, b
+				}
+				out.Indices = append(out.Indices, base+a, base+b, base+c)
+				added = true
+			}
+			switch prim.Mode {
+			case gltf.ModeTriangles:
+				for i := 0; i+2 < count; i += 3 {
+					emit(at(i), at(i+1), at(i+2))
+				}
+			case gltf.ModeTriangleStrip:
+				for i := 0; i+2 < count; i++ {
+					if i%2 == 0 {
+						emit(at(i), at(i+1), at(i+2))
+					} else {
+						emit(at(i+1), at(i), at(i+2))
+					}
+				}
+			case gltf.ModeTriangleFan:
+				for i := 1; i+1 < count; i++ {
+					emit(at(0), at(i), at(i+1))
+				}
+			}
+			if !added {
+				continue
+			}
+			hasNorms := len(prim.Normals) == len(prim.Positions)
+			hasUVs := len(prim.TexCoords0) == len(prim.Positions)
+			for i, p := range prim.Positions {
+				out.Positions = append(out.Positions, world.TransformPoint(p))
+				var nrm math3d.Vec3
+				if hasNorms {
+					if hasNormMat {
+						nrm = normMat.MulVec3(prim.Normals[i])
+					} else {
+						nrm = prim.Normals[i]
+					}
+					if l := nrm.Len(); l > 1e-6 {
+						nrm = nrm.Scale(1 / l)
+					} else {
+						nrm = math3d.Vec3Up()
+					}
+				} else {
+					nrm = math3d.Vec3Up()
+				}
+				out.Normals = append(out.Normals, nrm)
+				if hasUVs {
+					out.UVs = append(out.UVs, prim.TexCoords0[i])
+				} else {
+					out.UVs = append(out.UVs, math3d.Vec2{})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// StepParticles advances every running emitter and composite effect by dt and ages stopped emitters without emitting.
 // Emitters with Offscreen == "pause" that were outside the camera frustum are skipped without changing their particles or RNG state.
 func (b *Built) StepParticles(dt time.Duration) {
 	if b == nil || dt <= 0 {
@@ -337,9 +624,54 @@ func (b *Built) stepSceneParticles(dt time.Duration) {
 	}
 	clear(b.Emitters3D[write:])
 	b.Emitters3D = b.Emitters3D[:write]
+
+	writeEff := 0
+	for _, ef := range b.Effects3D {
+		if ef == nil || ef.Player == nil {
+			b.Effects3D[writeEff] = ef
+			writeEff++
+			continue
+		}
+		if ef.Finished {
+			b.Effects3D[writeEff] = ef
+			writeEff++
+			continue
+		}
+		ef.applyTransform()
+		if ef.started {
+			ef.Player.Update(dt)
+			if ef.Player.Finished() {
+				ef.Running = false
+				ef.Finished = true
+				if ef.OnFinishedFunc != nil {
+					ef.OnFinishedFunc()
+				}
+				if !ef.Finished {
+					b.Effects3D[writeEff] = ef
+					writeEff++
+					continue
+				}
+				switch ef.OnFinished {
+				case "hide", "disable":
+					if ef.Node != nil {
+						ef.Node.Visible = false
+					}
+				case "destroy":
+					if ef.Node != nil {
+						ef.Node.Visible = false
+					}
+					continue
+				}
+			}
+		}
+		b.Effects3D[writeEff] = ef
+		writeEff++
+	}
+	clear(b.Effects3D[writeEff:])
+	b.Effects3D = b.Effects3D[:writeEff]
 }
 
-// SeekParticles resets every emitter, restores its run state to Autostart, and replays fixed steps up to t, so the same scene seeked to the same t and step always reaches the same pose. Emitters without autostart stay empty; call StartEmitter after the seek to resume them.
+// SeekParticles resets every emitter and composite effect, restores its run state to Autostart, and replays fixed steps up to t, so the same scene seeked to the same t and step always reaches the same pose. Emitters and effects without autostart stay empty; call StartEmitter after the seek to resume them.
 func (b *Built) SeekParticles(t, step time.Duration) {
 	if b == nil || t < 0 || step <= 0 {
 		return
@@ -353,6 +685,21 @@ func (b *Built) SeekParticles(t, step time.Duration) {
 		em.started = em.Autostart
 		em.Finished = false
 		em.applyTransform()
+	}
+	for _, ef := range b.Effects3D {
+		if ef == nil || ef.Player == nil {
+			continue
+		}
+		ef.Player.Stop()
+		ef.Player.Clear()
+		ef.Running = ef.Autostart
+		ef.started = ef.Autostart
+		ef.Finished = false
+		ef.applyTransform()
+		if ef.Autostart {
+			ef.Player.Play(0, 0)
+			ef.applyTransform()
+		}
 	}
 	for elapsed := time.Duration(0); elapsed < t; {
 		dt := step
@@ -377,59 +724,101 @@ func (b *Built) Emitter3D(objectID string) *Emitter3D {
 	return nil
 }
 
-// StartEmitter starts the emitter attached to objectID. Starting a stopped emitter restarts its scheduled bursts, so they count from the start rather than from when the scene was built and a one-shot burst plays again. It returns an error when the object has no particles3d field.
-func (b *Built) StartEmitter(objectID string) error {
-	em := b.Emitter3D(objectID)
-	if em == nil {
-		return fmt.Errorf("%w: %q", errEmitterNotFound, objectID)
+// Effect3D returns the composite 3D particle effect attached to objectID, or nil when none exists.
+func (b *Built) Effect3D(objectID string) *Effect3D {
+	if b == nil {
+		return nil
 	}
-	if !em.Running && em.Emitter != nil {
-		em.Emitter.RestartBursts()
-		if em.Emitter.Prewarm > 0 && !em.Emitter.Active() {
-			em.applyTransform()
-			em.Emitter.Seek(em.Emitter.Prewarm, particles.DefaultPrewarmStep)
+	for _, ef := range b.Effects3D {
+		if ef != nil && ef.Object == objectID {
+			return ef
 		}
 	}
-	em.Running = true
-	em.started = true
-	em.Finished = false
 	return nil
+}
+
+// StartEmitter starts the emitter or composite effect attached to objectID. Starting a stopped emitter restarts its scheduled bursts, so they count from the start rather than from when the scene was built and a one-shot burst plays again. It returns an error when the object has no particles3d field.
+func (b *Built) StartEmitter(objectID string) error {
+	if em := b.Emitter3D(objectID); em != nil {
+		if !em.Running && em.Emitter != nil {
+			em.Emitter.RestartBursts()
+			if em.Emitter.Prewarm > 0 && !em.Emitter.Active() {
+				em.applyTransform()
+				em.Emitter.Seek(em.Emitter.Prewarm, particles.DefaultPrewarmStep)
+			}
+		}
+		em.Running = true
+		em.started = true
+		em.Finished = false
+		return nil
+	}
+	if ef := b.Effect3D(objectID); ef != nil {
+		ef.applyTransform()
+		if ef.Player != nil {
+			ef.Player.Play(0, 0)
+			ef.applyTransform()
+		}
+		ef.Running = true
+		ef.started = true
+		ef.Finished = false
+		return nil
+	}
+	return fmt.Errorf("%w: %q", errEmitterNotFound, objectID)
 }
 
 // StopEmitter stops new emission for objectID while allowing live particles to expire.
 func (b *Built) StopEmitter(objectID string) error {
-	em := b.Emitter3D(objectID)
-	if em == nil {
-		return fmt.Errorf("%w: %q", errEmitterNotFound, objectID)
+	if em := b.Emitter3D(objectID); em != nil {
+		em.Running = false
+		return nil
 	}
-	em.Running = false
-	return nil
+	if ef := b.Effect3D(objectID); ef != nil {
+		if ef.Player != nil {
+			ef.Player.Stop()
+		}
+		ef.Running = false
+		return nil
+	}
+	return fmt.Errorf("%w: %q", errEmitterNotFound, objectID)
 }
 
 // ClearEmitter clears all live particles, sub-emitters, and trails for objectID without changing its Running state.
 func (b *Built) ClearEmitter(objectID string) error {
-	em := b.Emitter3D(objectID)
-	if em == nil {
-		return fmt.Errorf("%w: %q", errEmitterNotFound, objectID)
+	if em := b.Emitter3D(objectID); em != nil {
+		if em.Emitter != nil {
+			em.Emitter.Clear()
+		}
+		return nil
 	}
-	if em.Emitter != nil {
-		em.Emitter.Clear()
+	if ef := b.Effect3D(objectID); ef != nil {
+		if ef.Player != nil {
+			ef.Player.Clear()
+		}
+		return nil
 	}
-	return nil
+	return fmt.Errorf("%w: %q", errEmitterNotFound, objectID)
 }
 
 // StopAndClearEmitter stops emission and immediately clears all live particles, sub-emitters, and trails for objectID.
 func (b *Built) StopAndClearEmitter(objectID string) error {
-	em := b.Emitter3D(objectID)
-	if em == nil {
-		return fmt.Errorf("%w: %q", errEmitterNotFound, objectID)
+	if em := b.Emitter3D(objectID); em != nil {
+		em.Running = false
+		em.Finished = true
+		if em.Emitter != nil {
+			em.Emitter.Clear()
+		}
+		return nil
 	}
-	em.Running = false
-	em.Finished = true
-	if em.Emitter != nil {
-		em.Emitter.Clear()
+	if ef := b.Effect3D(objectID); ef != nil {
+		ef.Running = false
+		ef.Finished = true
+		if ef.Player != nil {
+			ef.Player.Stop()
+			ef.Player.Clear()
+		}
+		return nil
 	}
-	return nil
+	return fmt.Errorf("%w: %q", errEmitterNotFound, objectID)
 }
 
 func (em *Emitter3D) applyTransform() {
@@ -547,4 +936,12 @@ func applyEmitterTransform(em *particles.Emitter3D, target, offset math3d.Transf
 		basePos = offset.Pos
 	}
 	em.Position = basePos.Add(worldRot.RotateVec3(localCfgPos))
+}
+
+func (ef *Effect3D) applyTransform() {
+	if ef == nil || ef.Node == nil || ef.Player == nil {
+		return
+	}
+	world := ef.Node.WorldTransform()
+	ef.Player.SetTransform3D(world.Pos, world.Rot, world.Scale)
 }

@@ -44,6 +44,11 @@ type Particles3DResolver interface {
 	Particles3D(path string) (particles.Emitter3DConfig, error)
 }
 
+// EffectResolver loads a versioned particle effect definition (*.effect.yaml) named by a scene object.
+type EffectResolver interface {
+	Effect(path string) (*particles.Effect, error)
+}
+
 // GridMapResolver loads the 3D grid map files objects name in sceneformat.ObjectDoc.GridMap.
 // path is the slash-separated path from the project root that the scene file writes, such as "levels/dungeon.gridmap.yaml".
 type GridMapResolver interface {
@@ -223,6 +228,22 @@ func (a *Assets) ParticleMeshSurface(path string) (*particles.MeshSurface3D, err
 		return nil, err
 	}
 	return particles.NewMeshSurface3D(doc.DrawableTriangles()), nil
+}
+
+// Effect loads the versioned particle effect YAML definition at path (*.effect.yaml).
+func (a *Assets) Effect(path string) (*particles.Effect, error) {
+	if err := a.check(path); err != nil {
+		return nil, err
+	}
+	data, err := fs.ReadFile(a.fsys, path)
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: particle effect %s: %w", path, err)
+	}
+	eff, err := particles.UnmarshalEffectYAML(data)
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: parse particle effect %s: %w", path, err)
+	}
+	return &eff, nil
 }
 
 // Scene reads and parses the scene or prefab YAML file at path on first use and returns the same document after that. It lets Assets serve as a sceneformat.SceneResolver for BuildPrefab and sceneformat.Resolve.

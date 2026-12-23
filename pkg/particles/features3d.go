@@ -1623,9 +1623,69 @@ func (k DrawPass3DKind) String() string {
 
 // DrawPass3D describes one rendering pass declared on an [Emitter3DConfig].
 type DrawPass3D struct {
-	Kind     DrawPass3DKind
-	MeshPath string
-	Material string
+	Kind        DrawPass3DKind
+	MeshPath    string
+	MeshPaths   []string
+	MeshWeights []float32
+	Material    string
+}
+
+// EffectiveMeshPaths returns the ordered mesh asset paths for a mesh draw pass:
+// MeshPaths when non-empty, otherwise a single-element slice holding MeshPath when non-empty.
+func (d DrawPass3D) EffectiveMeshPaths() []string {
+	if len(d.MeshPaths) > 0 {
+		return d.MeshPaths
+	}
+	if d.MeshPath != "" {
+		return []string{d.MeshPath}
+	}
+	return nil
+}
+
+// SelectMeshIndex maps a uniform random roll in [0, 1) to a mesh variant index in [0, len(EffectiveMeshPaths())-1],
+// honoring MeshWeights when provided with the same length as EffectiveMeshPaths.
+func (d DrawPass3D) SelectMeshIndex(roll float32) int {
+	paths := d.EffectiveMeshPaths()
+	n := len(paths)
+	if n <= 1 {
+		return 0
+	}
+	if isBadFloat(roll) || roll <= 0 {
+		roll = 0
+	} else if roll >= 1 {
+		roll = math.Nextafter32(1, 0)
+	}
+	if len(d.MeshWeights) == n {
+		var total float64
+		for _, w := range d.MeshWeights {
+			if w > 0 && !isBadFloat(w) {
+				total += float64(w)
+			}
+		}
+		if total > 0 {
+			target := float64(roll) * total
+			var acc float64
+			lastPos := 0
+			for i, w := range d.MeshWeights {
+				if w > 0 && !isBadFloat(w) {
+					lastPos = i
+					acc += float64(w)
+					if target < acc {
+						return i
+					}
+				}
+			}
+			return lastPos
+		}
+	}
+	idx := int(roll * float32(n))
+	if idx >= n {
+		idx = n - 1
+	}
+	if idx < 0 {
+		idx = 0
+	}
+	return idx
 }
 
 // shape3DPointsData is stored behind a pointer on Shape3D so Shape3D stays comparable. normals, colors and uvs are each empty or as long as points; cachePath names the point cache the points came from, if any.

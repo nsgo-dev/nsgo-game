@@ -976,7 +976,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			return rollback(err)
 		}
 	}
-	if len(b.Emitters3D) > 0 {
+	if len(b.Emitters3D) > 0 || len(b.Effects3D) > 0 {
 		if err := r.setupHandleParticles(slot, b); err != nil {
 			return rollback(err)
 		}

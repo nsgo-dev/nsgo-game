@@ -1,10 +1,15 @@
 package editor
 
 import (
+	"fmt"
+	"maps"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -272,7 +277,7 @@ func spriteFieldsFiltered(
 	return rows
 }
 
-// particlesFields builds the inspector's particles rows for objID: the emitter YAML file, optional atlas override, and a button to open the emitter in the Particle Emitter panel.
+// particlesFields builds the inspector's particles rows for objID: the emitter or effect YAML file, optional atlas override, typed effect parameter controls, and a button to open the emitter in the Particle Emitter panel.
 func particlesFields(ed *Editor, rev *core.Signal[uint64], objID string, disabled func() bool, fieldRow func(string, string, core.Node) core.Node) []core.Node {
 	object := func() *sceneformat.ObjectDoc {
 		_ = rev.Get()
@@ -281,9 +286,17 @@ func particlesFields(ed *Editor, rev *core.Signal[uint64], objID string, disable
 	}
 	var filesKey string
 	var particleFiles []string
+	var effectsKey string
+	var effectFiles []string
 	currentFile := func() string {
 		if o := object(); o != nil && o.Particles != nil {
 			return o.Particles.File
+		}
+		return ""
+	}
+	currentEffect := func() string {
+		if o := object(); o != nil && o.Particles != nil {
+			return o.Particles.Effect
 		}
 		return ""
 	}
@@ -292,6 +305,13 @@ func particlesFields(ed *Editor, rev *core.Signal[uint64], objID string, disable
 			return o.Particles.Atlas
 		}
 		return ""
+	}
+	cloneCurrentRef := func() *sceneformat.ParticlesRef {
+		o := object()
+		if o == nil || o.Particles == nil {
+			return &sceneformat.ParticlesRef{}
+		}
+		return cloneParticlesRef(o.Particles)
 	}
 	fileSelect := ui.Select[string]{
 		TestID:      "inspector-particles-file",
@@ -328,7 +348,56 @@ func particlesFields(ed *Editor, rev *core.Signal[uint64], objID string, disable
 				ed.report(ed.SetObjectParticles(objID, nil))
 				return
 			}
-			ed.report(ed.SetObjectParticles(objID, &sceneformat.ParticlesRef{File: file, Atlas: currentAtlas()}))
+			ref := cloneCurrentRef()
+			ref.File = file
+			ref.Effect = ""
+			ref.Params = nil
+			ed.report(ed.SetObjectParticles(objID, ref))
+		},
+		OnClear: func() { ed.report(ed.SetObjectParticles(objID, nil)) },
+	}
+	effectSelect := ui.Select[string]{
+		TestID:      "inspector-particles-effect",
+		Label:       ed.T("inspectorEditExtra.particleEffect"),
+		Placeholder: ed.T("inspectorEditExtra.none"),
+		Searchable:  true,
+		Disabled: func() bool {
+			return disabled() || (!ed.canLoadEffects() && currentEffect() == "")
+		},
+		Style: core.Style{Width: core.Pct(100)},
+		OptionsFunc: func() []ui.Option[string] {
+			cur := currentEffect()
+			if key := ed.ProjectPath + "\x00" + strconv.FormatUint(ed.filesRev, 10); key != effectsKey {
+				effectsKey, effectFiles = key, ed.projectEffects()
+			}
+			var offered []string
+			if ed.canLoadEffects() {
+				offered = effectFiles
+			}
+			opts := make([]ui.Option[string], 0, len(offered)+1)
+			listed := false
+			for _, f := range offered {
+				listed = listed || f == cur
+				opts = append(opts, ui.Option[string]{Value: f, Label: f})
+			}
+			if cur != "" && !listed {
+				opts = append([]ui.Option[string]{{Value: cur, Label: cur}}, opts...)
+			}
+			return opts
+		},
+		Value: currentEffect,
+		OnChange: func(effect string) {
+			if effect == "" {
+				ed.report(ed.SetObjectParticles(objID, nil))
+				return
+			}
+			ref := cloneCurrentRef()
+			if ref.Effect != effect {
+				ref.Params = nil
+			}
+			ref.File = ""
+			ref.Effect = effect
+			ed.report(ed.SetObjectParticles(objID, ref))
 		},
 		OnClear: func() { ed.report(ed.SetObjectParticles(objID, nil)) },
 	}
@@ -338,7 +407,7 @@ func particlesFields(ed *Editor, rev *core.Signal[uint64], objID string, disable
 		Placeholder: ed.T("inspectorEditExtra.none"),
 		Searchable:  true,
 		Disabled: func() bool {
-			return disabled() || currentFile() == ""
+			return disabled() || (currentFile() == "" && currentEffect() == "")
 		},
 		Style: core.Style{Width: core.Pct(100)},
 		OptionsFunc: func() []ui.Option[string] {
@@ -357,14 +426,20 @@ func particlesFields(ed *Editor, rev *core.Signal[uint64], objID string, disable
 		},
 		Value: currentAtlas,
 		OnChange: func(atlas string) {
-			if f := currentFile(); f != "" {
-				ed.report(ed.SetObjectParticles(objID, &sceneformat.ParticlesRef{File: f, Atlas: atlas}))
+			if currentFile() == "" && currentEffect() == "" {
+				return
 			}
+			ref := cloneCurrentRef()
+			ref.Atlas = atlas
+			ed.report(ed.SetObjectParticles(objID, ref))
 		},
 		OnClear: func() {
-			if f := currentFile(); f != "" {
-				ed.report(ed.SetObjectParticles(objID, &sceneformat.ParticlesRef{File: f}))
+			if currentFile() == "" && currentEffect() == "" {
+				return
 			}
+			ref := cloneCurrentRef()
+			ref.Atlas = ""
+			ed.report(ed.SetObjectParticles(objID, ref))
 		},
 	}
 	editBtn := ui.Button{
@@ -394,11 +469,271 @@ func particlesFields(ed *Editor, rev *core.Signal[uint64], objID string, disable
 			}
 		},
 	}
-	return []core.Node{
+	rows := []core.Node{
 		fieldRow("particles", ed.T("inspectorEditExtra.emitter"), fileSelect),
+		fieldRow("particles.effect", ed.T("inspectorEditExtra.effect"), effectSelect),
 		fieldRow("", ed.T("inspectorEditExtra.atlas"), atlasSelect),
-		editBtn,
 	}
+	if effPath := currentEffect(); effPath != "" {
+		rows = append(rows, effectParamsRows(
+			ed, rev, "inspector-particles", effPath,
+			func() map[string]any {
+				if o := object(); o != nil && o.Particles != nil {
+					return o.Particles.Params
+				}
+				return nil
+			},
+			func(name string, val any) {
+				ref := cloneCurrentRef()
+				if ref.Effect == "" {
+					return
+				}
+				if ref.Params == nil {
+					ref.Params = make(map[string]any)
+				}
+				ref.Params[name] = val
+				ed.report(ed.SetObjectParticles(objID, ref))
+			},
+			func(name string) {
+				ref := cloneCurrentRef()
+				if ref.Effect == "" || len(ref.Params) == 0 {
+					return
+				}
+				delete(ref.Params, name)
+				if len(ref.Params) == 0 {
+					ref.Params = nil
+				}
+				ed.report(ed.SetObjectParticles(objID, ref))
+			},
+			disabled,
+			fieldRow,
+		)...)
+	}
+	rows = append(rows, editBtn)
+	return rows
+}
+
+func formatEffectParamColorHex(c core.Color) string {
+	r := byte(c >> 24)
+	g := byte(c >> 16)
+	b := byte(c >> 8)
+	a := byte(c)
+	if a == 0xff {
+		return fmt.Sprintf("#%02x%02x%02x", r, g, b)
+	}
+	return fmt.Sprintf("#%02x%02x%02x%02x", r, g, b, a)
+}
+
+func effectParamFloatValue(params map[string]any, name string, fallback float64) float64 {
+	raw, ok := params[name]
+	if !ok {
+		return fallback
+	}
+	switch v := raw.(type) {
+	case float64:
+		return v
+	case float32:
+		return float64(v)
+	case int:
+		return float64(v)
+	case int64:
+		return float64(v)
+	case uint64:
+		return float64(v)
+	default:
+		return fallback
+	}
+}
+
+func effectParamVec2Value(params map[string]any, name string, fallback [2]float32) [2]float64 {
+	out := [2]float64{float64(fallback[0]), float64(fallback[1])}
+	raw, ok := params[name]
+	if !ok {
+		return out
+	}
+	toF := func(v any, fb float64) float64 {
+		switch x := v.(type) {
+		case float64:
+			return x
+		case float32:
+			return float64(x)
+		case int:
+			return float64(x)
+		case int64:
+			return float64(x)
+		default:
+			return fb
+		}
+	}
+	switch v := raw.(type) {
+	case []any:
+		if len(v) == 2 {
+			out[0] = toF(v[0], out[0])
+			out[1] = toF(v[1], out[1])
+		}
+	case []float64:
+		if len(v) == 2 {
+			out[0], out[1] = v[0], v[1]
+		}
+	case []float32:
+		if len(v) == 2 {
+			out[0], out[1] = float64(v[0]), float64(v[1])
+		}
+	case [2]float32:
+		out[0], out[1] = float64(v[0]), float64(v[1])
+	}
+	return out
+}
+
+// effectParamsRows generates typed inspector controls for each parameter declared by the effect at effPath,
+// showing defaults, supporting reset to default, and writing overrides through setParam / resetParam.
+func effectParamsRows(
+	ed *Editor,
+	rev *core.Signal[uint64],
+	testPrefix string,
+	effPath string,
+	currentParams func() map[string]any,
+	setParam func(name string, val any),
+	resetParam func(name string),
+	disabled func() bool,
+	fieldRow func(string, string, core.Node) core.Node,
+) []core.Node {
+	eff, err := ed.loadEffectFile(effPath)
+	if err != nil || eff == nil || len(eff.Params) == 0 {
+		return nil
+	}
+	names := slices.Sorted(maps.Keys(eff.Params))
+	rows := make([]core.Node, 0, len(names))
+	fmtF := func(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) }
+	fmtI := func(v float64) string { return strconv.Itoa(int(math.Round(v))) }
+	for _, name := range names {
+		paramName := name
+		def := eff.Params[paramName]
+		isOverridden := func() bool {
+			_ = rev.Get()
+			p := currentParams()
+			if p == nil {
+				return false
+			}
+			_, ok := p[paramName]
+			return ok
+		}
+		resetBtn := ui.IconButton{
+			TestID: testPrefix + "-param-reset-" + paramName,
+			Icon:   lucide.RotateCcw,
+			Label:  ed.T("inspectorEditExtra.resetParam"),
+			Disabled: func() bool {
+				return disabled() || !isOverridden()
+			},
+			OnPress: func() {
+				resetParam(paramName)
+			},
+		}
+		var control core.Node
+		switch def.Type {
+		case particles.EffectParamFloat:
+			control = ui.NumberInput{
+				TestID:   testPrefix + "-param-" + paramName,
+				Label:    paramName,
+				Step:     0.1,
+				Format:   fmtF,
+				Disabled: disabled,
+				Value: func() float64 {
+					_ = rev.Get()
+					return effectParamFloatValue(currentParams(), paramName, def.Float)
+				},
+				OnChange: func(v float64) {
+					setParam(paramName, v)
+				},
+			}
+		case particles.EffectParamInt:
+			control = ui.NumberInput{
+				TestID:   testPrefix + "-param-" + paramName,
+				Label:    paramName,
+				Step:     1,
+				Format:   fmtI,
+				Disabled: disabled,
+				Value: func() float64 {
+					_ = rev.Get()
+					return effectParamFloatValue(currentParams(), paramName, float64(def.Int))
+				},
+				OnChange: func(v float64) {
+					setParam(paramName, int(math.Round(v)))
+				},
+			}
+		case particles.EffectParamColor:
+			defHex := formatEffectParamColorHex(def.Color)
+			control = ui.Input{
+				TestID:      testPrefix + "-param-" + paramName,
+				Label:       paramName,
+				Placeholder: defHex,
+				Disabled:    disabled,
+				Value: func() string {
+					_ = rev.Get()
+					if p := currentParams(); p != nil {
+						if s, ok := p[paramName].(string); ok {
+							return s
+						}
+					}
+					return defHex
+				},
+				OnSubmit: func(s string) {
+					trimmed := strings.TrimSpace(s)
+					if trimmed == "" {
+						resetParam(paramName)
+						return
+					}
+					setParam(paramName, trimmed)
+				},
+			}
+		case particles.EffectParamVec2:
+			control = core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
+						Children: []core.Node{ui.NumberInput{
+							TestID:   testPrefix + "-param-" + paramName + "-x",
+							Label:    paramName + " X",
+							Step:     0.1,
+							Format:   fmtF,
+							Disabled: disabled,
+							Value: func() float64 {
+								_ = rev.Get()
+								return effectParamVec2Value(currentParams(), paramName, def.Vec2)[0]
+							},
+							OnChange: func(v float64) {
+								cur := effectParamVec2Value(currentParams(), paramName, def.Vec2)
+								setParam(paramName, []any{v, cur[1]})
+							},
+						}},
+					},
+					core.View{
+						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
+						Children: []core.Node{ui.NumberInput{
+							TestID:   testPrefix + "-param-" + paramName + "-y",
+							Label:    paramName + " Y",
+							Step:     0.1,
+							Format:   fmtF,
+							Disabled: disabled,
+							Value: func() float64 {
+								_ = rev.Get()
+								return effectParamVec2Value(currentParams(), paramName, def.Vec2)[1]
+							},
+							OnChange: func(v float64) {
+								cur := effectParamVec2Value(currentParams(), paramName, def.Vec2)
+								setParam(paramName, []any{cur[0], v})
+							},
+						}},
+					},
+				},
+			}
+		default:
+			continue
+		}
+		rows = append(rows, fieldRow("", paramName, withTrailing(control, resetBtn)))
+	}
+	return rows
 }
 
 // withTrailing lays control out with trailing, such as a delete button, at its end.

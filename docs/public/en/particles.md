@@ -268,7 +268,7 @@ params:
     float: 6
 ```
 
-A binding's parameter must have the field's type: a `float` parameter for a numeric field, an `int` parameter for a whole-number field such as `maxParticles`, and a `color` parameter for a color field. A float or int binding may carry a `scale` that multiplies the value, and an int result is rounded. A binding to an undeclared parameter, or to a field of another type, is refused when the file loads, so `game check` reports it. A binding to a shape size must match the shape kind that declares it: a `circle` or `ring` takes `radius` and `innerRadius`, a `rect` takes `width` and `height`, a `line` takes `length`, and a `point` takes no size, so a size of another kind is refused rather than silently changing the shape.
+A binding's parameter must have the field's type: a `float` parameter for a numeric field (including 3D `attractors`, `turbulence`, `colliders`, `trail` and `subEmitters` fields, with `trail.lifetime` in seconds), an `int` parameter for a whole-number field such as `maxParticles`, a `vec2` parameter for a two-number vector field such as `shape.offset` or `shape.scale`, and a `color` parameter for a color field. A float, int or vec2 binding may carry a `scale` that multiplies the value, and an int result is rounded. A binding to an undeclared parameter, or to a field of another type, is refused when the file loads, so `game check` reports it. A binding to a shape size must match the shape kind that declares it: a `circle` or `ring` takes `radius` and `innerRadius`, a `rect` takes `width` and `height`, a `line` takes `length`, and a `point` takes no size, so a size of another kind is refused rather than silently changing the shape.
 
 ### Particle events
 
@@ -295,7 +295,7 @@ emitters:
 
 ### 3D emitters and scenes
 
-The file holds 3D emitters in a second list, `emitters3d`, with the same keys: `file` names a 3D emitter definition, `config` is an inline 3D emitter definition without its `version`, and `offsetX`, `offsetY`, `offsetZ`, `delay`, `duration` and `minQuality` behave as in 2D. A player steps them and exposes them through `Emitters3D` for the game to depth-sort, pack and draw with `GPUParticles3D`; 3D emitters report no particle events.
+The file holds 3D emitters in a second list, `emitters3d`, with the same keys: `file` names a 3D emitter definition, `config` is an inline 3D emitter definition without its `version`, and `offsetX`, `offsetY`, `offsetZ`, `delay`, `duration` and `minQuality` behave as in 2D. A player steps them, positions them with `SetTransform3D` and exposes them through `Emitters3D`; 3D scene objects can place an effect directly with `particles3d: {effect: ..., params: ...}` for `scenemodel.Renderer` to draw every slot's billboard, mesh and trail passes, and `cuefx` plays effect files through `EffectPlayer` honoring `delay`, `duration`, `minQuality` and per-cue `params`. 3D emitters report no particle events.
 
 A scene object can play a whole effect and set its parameters per object:
 

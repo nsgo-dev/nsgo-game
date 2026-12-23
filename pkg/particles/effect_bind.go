@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -28,8 +29,10 @@ type EffectBinding struct {
 
 // bindSpec describes the fields of one mapping in an inline emitter config that may be bound to a parameter.
 type bindSpec struct {
-	// kind is the field's parameter type when this spec is a bindable scalar field, empty otherwise.
+	// kind is the field's parameter type when this spec is a bindable leaf (float, int, color, or vec2), empty otherwise.
 	kind EffectParamType
+	// duration is true when a float parameter drives a duration field (YAML duration string, Go time.Duration).
+	duration bool
 	// fields are the mapping's bindable scalar fields and composite children.
 	fields map[string]*bindSpec
 	// items describes each element of a sequence field such as bursts or a curve.
@@ -37,6 +40,8 @@ type bindSpec struct {
 }
 
 func bindScalar(kind EffectParamType) *bindSpec { return &bindSpec{kind: kind} }
+
+func bindDuration() *bindSpec { return &bindSpec{kind: EffectParamFloat, duration: true} }
 
 func bindGroup(children map[string]*bindSpec) *bindSpec { return &bindSpec{fields: children} }
 
@@ -124,6 +129,7 @@ func buildConfigBindSpec() *bindSpec {
 	turbulence := scalarSpec(EffectParamFloat, "strength", "scale", "speed", "octaveScale", "octaveMultiplier")
 	addScalars(turbulence, EffectParamInt, "octaves")
 	vec2 := scalarSpec(EffectParamFloat, "x", "y")
+	vec2.kind = EffectParamVec2
 	turbulence.fields["scroll"] = vec2
 	shape2D := scalarSpec(EffectParamFloat, "radius", "innerRadius", "width", "height", "length", "arc", "rotation")
 	shape2D.fields["offset"] = vec2
@@ -170,9 +176,9 @@ func buildConfig3DBindSpec() *bindSpec {
 		"rate", "speedMin", "speedMax", "spread", "spherize", "randomizeDirection",
 		"drag", "dragQuadratic", "gravityScale", "stretchFactor",
 		"sizeMin", "sizeMax", "initialRotationMin", "initialRotationMax",
-		"rotationSpeedMin", "rotationSpeedMax",
+		"rotationSpeedMin", "rotationSpeedMax", "collisionRadius",
 	)
-	addScalars(root, EffectParamInt, "maxParticles", "fallbackMaxParticles")
+	addScalars(root, EffectParamInt, "maxParticles", "fallbackMaxParticles", "maxTotalParticles")
 	root.fields["color"] = bindScalar(EffectParamColor)
 	vec3 := scalarSpec(EffectParamFloat, "x", "y", "z")
 	quat := scalarSpec(EffectParamFloat, "x", "y", "z", "w")
@@ -195,12 +201,47 @@ func buildConfig3DBindSpec() *bindSpec {
 	root.fields["sizeScaleMin"] = vec3
 	root.fields["sizeScaleMax"] = vec3
 	root.fields["rotation"] = quat
-	shape3D := scalarSpec(EffectParamFloat, "radius", "angle", "length", "width", "height", "depth", "thickness", "arc")
+	shape3D := scalarSpec(EffectParamFloat, "radius", "innerRadius", "angle", "length", "width", "height", "depth", "thickness", "arc")
 	shape3D.fields["offset"] = vec3
 	shape3D.fields["rotation"] = quat
 	shape3D.fields["scale"] = vec3
 	root.fields["shape"] = shape3D
+	burst := scalarSpec(EffectParamInt, "count", "countMax", "cycles")
+	addScalars(burst, EffectParamFloat, "probability")
+	root.fields["bursts"] = bindList(burst)
+	flipbook := scalarSpec(EffectParamFloat, "fps", "offset")
+	addScalars(flipbook, EffectParamInt, "columns", "rows")
+	root.fields["flipbook"] = flipbook
+	attractor := scalarSpec(EffectParamFloat, "radius", "strength", "attenuation", "directionality", "tightness")
+	attractor.fields["position"] = vec3
+	attractor.fields["rotation"] = quat
+	attractor.fields["size"] = vec3
+	attractor.fields["direction"] = vec3
+	root.fields["attractors"] = bindList(attractor)
+	turbulence := scalarSpec(EffectParamFloat, "strength", "scale", "speed")
+	root.fields["turbulence"] = turbulence
+	collider := scalarSpec(EffectParamFloat, "radius", "scale", "bounce", "friction", "lifetimeLoss", "minKillSpeed")
+	collider.fields["position"] = vec3
+	collider.fields["normal"] = vec3
+	collider.fields["size"] = vec3
+	collider.fields["rotation"] = quat
+	root.fields["colliders"] = bindList(collider)
+	trail := scalarSpec(EffectParamFloat, "minDistance", "width")
+	trail.fields["lifetime"] = bindDuration()
+	addScalars(trail, EffectParamInt, "maxPoints", "radialSegments")
+	trail.fields["color"] = bindScalar(EffectParamColor)
+	trail.fields["widthCurve"] = floatCurve
+	trail.fields["colorCurve"] = colorCurve
+	root.fields["trail"] = trail
+	sub := scalarSpec(EffectParamInt, "amount")
+	addScalars(sub, EffectParamFloat, "frequency", "inheritVelocity")
+	sub.fields["config"] = root
+	root.fields["subEmitters"] = bindList(sub)
 	root.fields["rateCurve"] = floatCurve
+	root.fields["orbitVelocity"] = floatCurve
+	root.fields["radialAccel"] = floatCurve
+	root.fields["tangentialAccel"] = floatCurve
+	root.fields["damping"] = floatCurve
 	root.fields["sizeCurve"] = floatCurve
 	root.fields["sizeCurveMax"] = floatCurve
 	root.fields["alphaCurve"] = floatCurve
@@ -275,7 +316,7 @@ func substituteEmitterMapping(em *yaml.Node, spec *bindSpec, params map[string]E
 			if err != nil {
 				return nil, err
 			}
-			def, err := bindingDefaultNode(b.Param, params, EffectParamFloat, val)
+			def, err := bindingDefaultNode(b.Param, params, EffectParamFloat, false, val)
 			if err != nil {
 				return nil, err
 			}
@@ -317,11 +358,20 @@ func substituteMapping(m *yaml.Node, s *bindSpec, params map[string]EffectParam,
 			if val.Kind != yaml.MappingNode {
 				continue
 			}
+			// A composite bindable like vec2 (shape.offset, shape.scale) can either be bound as a whole via {param: name} or have individual child fields (x, y) bound.
+			if len(fs.fields) > 0 && !mappingHasKey(val, "param") {
+				b, err := substituteMapping(val, fs, params, childField, childAt, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, b...)
+				continue
+			}
 			b, err := bindingFromNode(val, params, childField, fs.kind, childAt)
 			if err != nil {
 				return nil, err
 			}
-			def, err := bindingDefaultNode(b.Param, params, fs.kind, val)
+			def, err := bindingDefaultNode(b.Param, params, fs.kind, fs.duration, val)
 			if err != nil {
 				return nil, err
 			}
@@ -413,14 +463,45 @@ func cutIndex(part string) (name string, index int, ok bool) {
 	return part[:open], n, true
 }
 
-// bindingDefaultNode returns the scalar node that replaces a binding with the parameter's default, of the field's kind.
-func bindingDefaultNode(name string, params map[string]EffectParam, kind EffectParamType, at *yaml.Node) (*yaml.Node, error) {
+func mappingHasKey(n *yaml.Node, key string) bool {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return true
+		}
+	}
+	return false
+}
+
+// bindingDefaultNode returns the YAML node that replaces a binding with the parameter's default, of the field's kind.
+func bindingDefaultNode(name string, params map[string]EffectParam, kind EffectParamType, isDuration bool, at *yaml.Node) (*yaml.Node, error) {
 	p := params[name]
 	switch kind {
 	case EffectParamFloat:
+		if isDuration {
+			d := time.Duration(math.Round(p.Float * float64(time.Second)))
+			if d < 0 {
+				d = 0
+			}
+			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: d.String(), Line: at.Line, Column: at.Column}, nil
+		}
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: formatFloat(p.Float), Line: at.Line, Column: at.Column}, nil
 	case EffectParamInt:
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(p.Int), Line: at.Line, Column: at.Column}, nil
+	case EffectParamVec2:
+		return &yaml.Node{
+			Kind:   yaml.MappingNode,
+			Line:   at.Line,
+			Column: at.Column,
+			Content: []*yaml.Node{
+				{Kind: yaml.ScalarNode, Tag: "!!str", Value: "x", Line: at.Line, Column: at.Column},
+				{Kind: yaml.ScalarNode, Tag: "!!float", Value: formatFloat(float64(p.Vec2[0])), Line: at.Line, Column: at.Column},
+				{Kind: yaml.ScalarNode, Tag: "!!str", Value: "y", Line: at.Line, Column: at.Column},
+				{Kind: yaml.ScalarNode, Tag: "!!float", Value: formatFloat(float64(p.Vec2[1])), Line: at.Line, Column: at.Column},
+			},
+		}, nil
 	default:
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Style: yaml.DoubleQuotedStyle, Value: docColor(p.Color).hex(), Line: at.Line, Column: at.Column}, nil
 	}
@@ -539,7 +620,7 @@ func checkBindingField(root *bindSpec, field string, kind EffectParamType) error
 			s = f.items
 			continue
 		}
-		if f.kind != "" && i != len(parts)-1 {
+		if f.kind != "" && len(f.fields) == 0 && i != len(parts)-1 {
 			return fmt.Errorf("particles: %q names a scalar with a field after it", field)
 		}
 		s = f
@@ -719,12 +800,39 @@ func applyBindingToRoot(root reflect.Value, b EffectBinding, p EffectParam, maxP
 		}
 		scaled = clampBoundFloat(b.Field, scaled)
 		return setPathValue(root, b.Field, func(v reflect.Value) error {
+			if v.Type() == reflect.TypeOf(time.Duration(0)) {
+				d := time.Duration(math.Round(scaled * float64(time.Second)))
+				if d < 0 {
+					d = 0
+				}
+				v.SetInt(int64(d))
+				return nil
+			}
 			switch v.Kind() {
 			case reflect.Float32, reflect.Float64:
 				v.SetFloat(scaled)
 				return nil
 			}
 			return fmt.Errorf("particles: %q does not hold a float", b.Field)
+		})
+	case EffectParamVec2:
+		sx := float64(p.Vec2[0]) * b.Scale
+		sy := float64(p.Vec2[1]) * b.Scale
+		if math.IsNaN(sx) || math.IsInf(sx, 0) || math.Abs(sx) > math.MaxFloat32 ||
+			math.IsNaN(sy) || math.IsInf(sy, 0) || math.Abs(sy) > math.MaxFloat32 {
+			return fmt.Errorf("particles: binding %q: scaled vec2 value is not a finite float32", b.Field)
+		}
+		return setPathValue(root, b.Field, func(v reflect.Value) error {
+			if v.Kind() == reflect.Struct {
+				fx, okX := structField(v, "x")
+				fy, okY := structField(v, "y")
+				if okX && okY && fx.Kind() == reflect.Float32 && fy.Kind() == reflect.Float32 {
+					fx.SetFloat(sx)
+					fy.SetFloat(sy)
+					return nil
+				}
+			}
+			return fmt.Errorf("particles: %q does not hold a vec2", b.Field)
 		})
 	case EffectParamInt:
 		n, err := scaleIntParam(b, p, maxParticlesLimit)
@@ -776,7 +884,7 @@ func setStructPathValue(root reflect.Value, parts []fieldPathPart, field string,
 		if cur.Kind() != reflect.Struct {
 			return fmt.Errorf("particles: %q reaches %s, not a struct", field, cur.Kind())
 		}
-		if cur.Type() == reflect.TypeOf(Shape{}) && i == len(parts)-1 && !part.hasIndex {
+		if cur.Type() == reflect.TypeOf(Shape{}) && i == len(parts)-1 && !part.hasIndex && part.name != "offset" && part.name != "scale" {
 			sh, ok := cur.Addr().Interface().(*Shape)
 			if !ok {
 				return fmt.Errorf("particles: %q cannot address shape", field)
@@ -1172,7 +1280,7 @@ func placeholderDocBinding3D(doc *config3DDoc, cfg *Emitter3DConfig, b EffectBin
 					}
 				}
 				fv.Set(reflect.ValueOf(qd))
-			case reflect.TypeOf((*vec3Doc)(nil)):
+			case reflect.TypeOf((*vec3Doc)(nil)), reflect.TypeOf((*turbulence3DDoc)(nil)), reflect.TypeOf((*flipbook3DDoc)(nil)):
 				fv.Set(reflect.New(fv.Type().Elem()))
 			}
 		}
@@ -1187,6 +1295,12 @@ func placeholderDocBinding3D(doc *config3DDoc, cfg *Emitter3DConfig, b EffectBin
 func setDocPlaceholderLeaf(fv reflect.Value, b EffectBinding) error {
 	switch b.Kind {
 	case EffectParamFloat:
+		if fv.Type() == reflect.TypeOf(docDuration(0)) {
+			if fv.Int() == 0 {
+				fv.SetInt(int64(time.Second))
+			}
+			return nil
+		}
 		if fv.Kind() == reflect.Pointer && fv.Type().Elem().Kind() == reflect.Float32 {
 			if fv.IsNil() {
 				one := float32(1)
@@ -1203,6 +1317,20 @@ func setDocPlaceholderLeaf(fv reflect.Value, b EffectBinding) error {
 			fv.SetFloat(1)
 		}
 		return nil
+	case EffectParamVec2:
+		if fv.Kind() == reflect.Pointer && fv.Type().Elem() == reflect.TypeOf(vec2Doc{}) {
+			if fv.IsNil() {
+				fv.Set(reflect.ValueOf(&vec2Doc{X: 1, Y: 1}))
+			} else {
+				v := fv.Elem()
+				if v.FieldByName("X").Float() == 0 && v.FieldByName("Y").Float() == 0 {
+					v.FieldByName("X").SetFloat(1)
+					v.FieldByName("Y").SetFloat(1)
+				}
+			}
+			return nil
+		}
+		return fmt.Errorf("particles: %q does not hold a vec2", b.Field)
 	case EffectParamInt:
 		if fv.Kind() != reflect.Int && fv.Kind() != reflect.Int64 {
 			return fmt.Errorf("particles: %q does not hold an int", b.Field)

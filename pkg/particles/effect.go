@@ -616,8 +616,8 @@ func validateEffectBindings(at string, spec *bindSpec, bindings []EffectBinding,
 		if !threeD && b.Field == "offsetZ" {
 			return loaderr.Errorf(bAt, "2D emitters have offsetX and offsetY only", "particles: a 2D emitter has no offsetZ")
 		}
-		if b.Kind != EffectParamFloat && b.Kind != EffectParamInt && b.Kind != EffectParamColor {
-			return loaderr.Errorf(bAt, "bind a float, int or color field", "particles: binding kind %q is not float, int or color", b.Kind)
+		if b.Kind != EffectParamFloat && b.Kind != EffectParamInt && b.Kind != EffectParamColor && b.Kind != EffectParamVec2 {
+			return loaderr.Errorf(bAt, "bind a float, int, vec2 or color field", "particles: binding kind %q is not float, int, vec2 or color", b.Kind)
 		}
 		if err := checkBindingField(spec, b.Field, b.Kind); err != nil {
 			return loaderr.Errorf(bAt, "bind a numeric or color field of the inline config, such as rate or colorCurve[0].color", "%v", err)

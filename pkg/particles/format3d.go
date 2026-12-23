@@ -199,9 +199,11 @@ type trail3DDoc struct {
 }
 
 type drawPass3DDoc struct {
-	Kind     string `json:"kind,omitempty" yaml:"kind,omitempty"`
-	MeshPath string `json:"meshPath,omitempty" yaml:"meshPath,omitempty"`
-	Material string `json:"material,omitempty" yaml:"material,omitempty"`
+	Kind        string    `json:"kind,omitempty" yaml:"kind,omitempty"`
+	MeshPath    string    `json:"meshPath,omitempty" yaml:"meshPath,omitempty"`
+	MeshPaths   []string  `json:"meshPaths,omitempty" yaml:"meshPaths,omitempty"`
+	MeshWeights []float32 `json:"meshWeights,omitempty" yaml:"meshWeights,omitempty"`
+	Material    string    `json:"material,omitempty" yaml:"material,omitempty"`
 }
 
 type bounds3DDoc struct {
@@ -854,10 +856,23 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 	if len(cfg.DrawPasses) > 0 {
 		doc.DrawPasses = make([]drawPass3DDoc, len(cfg.DrawPasses))
 		for i, dp := range cfg.DrawPasses {
+			if err := validateDrawPass3D(dp, loaderr.Join(at, "drawPasses", i)); err != nil {
+				return nil, err
+			}
+			var paths []string
+			if len(dp.MeshPaths) > 0 {
+				paths = append([]string(nil), dp.MeshPaths...)
+			}
+			var weights []float32
+			if len(dp.MeshWeights) > 0 {
+				weights = append([]float32(nil), dp.MeshWeights...)
+			}
 			doc.DrawPasses[i] = drawPass3DDoc{
-				Kind:     dp.Kind.String(),
-				MeshPath: dp.MeshPath,
-				Material: dp.Material,
+				Kind:        dp.Kind.String(),
+				MeshPath:    dp.MeshPath,
+				MeshPaths:   paths,
+				MeshWeights: weights,
+				Material:    dp.Material,
 			}
 		}
 	}
@@ -1153,11 +1168,17 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 			if err != nil {
 				return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "drawPasses", i, "kind"), Problem: err.Error(), Expected: `"quad", "mesh" or "trail"`, Fix: "set draw pass kind to quad, mesh or trail", Err: err}
 			}
-			drawPasses[i] = DrawPass3D{
-				Kind:     k,
-				MeshPath: doc.DrawPasses[i].MeshPath,
-				Material: doc.DrawPasses[i].Material,
+			dp := DrawPass3D{
+				Kind:        k,
+				MeshPath:    doc.DrawPasses[i].MeshPath,
+				MeshPaths:   append([]string(nil), doc.DrawPasses[i].MeshPaths...),
+				MeshWeights: append([]float32(nil), doc.DrawPasses[i].MeshWeights...),
+				Material:    doc.DrawPasses[i].Material,
 			}
+			if err := validateDrawPass3D(dp, loaderr.Join(at, "drawPasses", i)); err != nil {
+				return Emitter3DConfig{}, err
+			}
+			drawPasses[i] = dp
 		}
 	}
 
@@ -2357,6 +2378,36 @@ func parseDrawPass3DKind(s string) (DrawPass3DKind, error) {
 	default:
 		return DrawPass3DQuad, fmt.Errorf("particles: unknown 3D draw pass kind %q", s)
 	}
+}
+
+func validateDrawPass3D(dp DrawPass3D, at string) error {
+	if dp.MeshPath != "" && len(dp.MeshPaths) > 0 {
+		return loaderr.Errorf(at, "set either meshPath or meshPaths, not both", "particles: draw pass sets both meshPath and meshPaths")
+	}
+	for i, p := range dp.MeshPaths {
+		if p == "" {
+			return loaderr.Errorf(loaderr.Join(at, "meshPaths", i), "set every meshPaths entry to a non-empty asset path", "particles: draw pass meshPaths[%d] is empty", i)
+		}
+	}
+	if len(dp.MeshWeights) > 0 {
+		if len(dp.MeshPaths) == 0 {
+			return loaderr.Errorf(loaderr.Join(at, "meshWeights"), "set meshPaths alongside meshWeights", "particles: draw pass meshWeights requires meshPaths")
+		}
+		if len(dp.MeshWeights) != len(dp.MeshPaths) {
+			return loaderr.Errorf(loaderr.Join(at, "meshWeights"), "give one weight per entry in meshPaths", "particles: draw pass has %d meshWeights for %d meshPaths", len(dp.MeshWeights), len(dp.MeshPaths))
+		}
+		var sum float64
+		for i, w := range dp.MeshWeights {
+			if isBadFloat(w) || w < 0 {
+				return loaderr.Errorf(loaderr.Join(at, "meshWeights", i), "use finite non-negative weights", "particles: draw pass meshWeights[%d] must be finite and >= 0", i)
+			}
+			sum += float64(w)
+		}
+		if !(sum > 0) {
+			return loaderr.Errorf(loaderr.Join(at, "meshWeights"), "give at least one positive weight", "particles: draw pass meshWeights sum must be positive")
+		}
+	}
+	return nil
 }
 
 // resolveMeshShapes3D loads the surface of every mesh shape in cfg and its sub-emitters that names a meshPath but has no surface yet, reporting problems at the shape's meshPath under the field path at.

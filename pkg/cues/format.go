@@ -92,6 +92,8 @@ type Particles struct {
 	Offset *Offset `yaml:"offset,omitempty"`
 	// Duration is how long a once cue's emitters emit, as a Go duration string such as 300ms; it overrides each effect emitter's own duration. It is only valid on a once cue.
 	Duration Duration `yaml:"duration,omitempty"`
+	// Params optionally sets declared parameter overrides when File is a particle effect (.effect.yaml) file.
+	Params map[string]any `yaml:"params,omitempty"`
 }
 
 // Sound names a sound file to play; Loop keeps it playing while the cue is active.

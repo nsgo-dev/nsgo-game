@@ -803,8 +803,24 @@
           ]
         },
         "meshPath": {
-          "description": "MeshPath is the project-relative mesh asset path when kind is \"mesh\".",
+          "description": "MeshPath is the project-relative mesh asset path when kind is \"mesh\" and a single mesh is used.",
           "type": "string"
+        },
+        "meshPaths": {
+          "description": "MeshPaths lists project-relative mesh asset paths when kind is \"mesh\" and each particle chooses a variant from the emitter's seeded RNG; mutually exclusive with meshPath.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "meshWeights": {
+          "description": "MeshWeights optionally weights the per-particle selection across meshPaths; when set, its length must match meshPaths with non-negative finite weights summing to > 0.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
         },
         "material": {
           "description": "Material is an optional project-relative material asset path for this pass.",

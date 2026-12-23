@@ -1139,6 +1139,8 @@ type Built struct {
 	Decals []*Decal
 	// Emitters3D are the scene's CPU-simulated 3D particle emitters in depth-first document order.
 	Emitters3D []*Emitter3D
+	// Effects3D are the scene's composite 3D particle effects in depth-first document order.
+	Effects3D []*Effect3D
 	// Labels3D are the world-space text labels built from objects that set ObjectDoc.Label3D, in depth-first document order.
 	Labels3D []*Label3D
 	// Sprites3D are the textured quads built from objects that set ObjectDoc.Sprite3D, in depth-first document order.
