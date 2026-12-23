@@ -443,7 +443,7 @@ func TestPortalDensity(t *testing.T) {
 	behind := portalLight(1, 1)
 	behind.Position.Z = -1
 	sky := softSunSky()
-	rt := &rayTracer{sky: &sky, lights: []StaticLight{portalLight(1, 1), disk, behind}}
+	rt := &rayTracer{bvh: buildBVH(nil), sky: &sky, lights: []StaticLight{portalLight(1, 1), disk, behind}}
 	mixed := newEnvironmentSampler(rt)
 	if len(mixed.portals) != 3 || mixed.bright == nil {
 		t.Fatalf("sampler has %d portals and distribution %v", len(mixed.portals), mixed.bright)
@@ -534,11 +534,66 @@ func TestScenePortal(t *testing.T) {
 	}
 }
 
+// TestEnvironmentSamplingHair checks strands traced as fibers, which take light from every side: alone, before a floor for each way fur casts shadows, under bounce limits, and behind an object only some of their rays see.
+func TestEnvironmentSamplingHair(t *testing.T) {
+	fur := func(shadow render3d.ShadowMode, more ...StaticMesh) *Scene {
+		s := fiberScene(math3d.Vec3{X: 0.8, Y: 0.6, Z: 0.3})
+		s.Sky, s.furs[0].shadow = softSunSky(), shadow
+		if more != nil {
+			s.Meshes = append([]StaticMesh{{Object: "floor", Mesh: cameraQuad(20), World: math3d.Translate(math3d.Vec3{Z: -1}), Material: grey}}, more...)
+		}
+		return s
+	}
+	cover := StaticMesh{Object: "cover", Mesh: cameraQuad(30), World: math3d.Translate(math3d.Vec3{Z: 40}), Material: Material{Roughness: 1, IOR: 1, DoubleSided: true}, rays: scenemodel.RayFlags{Hidden: scenemodel.RayGlossy}}
+	far := cover
+	far.World = math3d.Translate(math3d.Vec3{Z: -40})
+	for name, c := range map[string]struct {
+		scene *Scene
+		opts  CameraRenderOptions
+	}{
+		"fiber":              {fur(render3d.ShadowOn), CameraRenderOptions{Bounces: 1}},
+		"direct":             {fur(render3d.ShadowOn), CameraRenderOptions{DirectOnly: true}},
+		"floor":              {fur(render3d.ShadowOn, far), CameraRenderOptions{Bounces: 2}},
+		"no shadow":          {fur(render3d.ShadowOff, far), CameraRenderOptions{Bounces: 2}},
+		"shadow only":        {fur(render3d.ShadowOnly, far), CameraRenderOptions{Bounces: 2}},
+		"limits":             {fur(render3d.ShadowOn, far), CameraRenderOptions{Bounces: 4, GlossyBounces: 1, TransmissionBounces: 1}},
+		"unseen by glossy":   {fur(render3d.ShadowOn, cover), CameraRenderOptions{Bounces: 1}},
+		"unseen, DirectOnly": {fur(render3d.ShadowOn, cover), CameraRenderOptions{DirectOnly: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const seeds = 16
+			c.opts.Width, c.opts.Height, c.opts.Samples = 32, 32, 16
+			var mean, stderr [2]float64
+			for k := range mean {
+				c.opts.EnvironmentSampling = k == 1
+				var means [seeds]float64
+				for seed := range means {
+					c.opts.Seed = uint64(1 + seed + k*seeds)
+					means[seed] = float64(meanPix(renderHair(t, c.scene, c.opts)).Y)
+					mean[k] += means[seed] / seeds
+				}
+				for _, m := range means {
+					stderr[k] += (m - mean[k]) * (m - mean[k]) / (seeds * (seeds - 1))
+				}
+				stderr[k] = math.Sqrt(stderr[k])
+			}
+			t.Logf("%.5f +- %.5f with, %.5f +- %.5f without", mean[1], stderr[1], mean[0], stderr[0])
+			if math.Abs(mean[1]-mean[0]) > 5*math.Hypot(stderr[0], stderr[1]) {
+				t.Errorf("mean %v with environment sampling, %v without, more than noise %v apart", mean[1], mean[0], math.Hypot(stderr[0], stderr[1]))
+			}
+			if name == "fiber" && stderr[1] > 0.5*stderr[0] {
+				t.Errorf("noise %v with environment sampling, %v without, want less than half", stderr[1], stderr[0])
+			}
+		})
+	}
+}
+
 // environmentVariants adds environment sampling to every option linking is tested with, plus random walks under DirectOnly.
 func environmentVariants() map[string]CameraRenderOptions {
 	v := linkVariants()
 	v["sobol"] = CameraRenderOptions{Sampler: CameraSamplerSobol}
 	v["limits"] = CameraRenderOptions{DiffuseBounces: 1, GlossyBounces: 2, TransparentBounces: 1, ClampIndirect: 3, DisableReflectiveCaustics: true}
+	v["hair"] = CameraRenderOptions{Hair: &HairOptions{}}
 	v["direct walk"] = CameraRenderOptions{DirectOnly: true, RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{}}
 	for name, o := range v {
 		o.EnvironmentSampling = true
@@ -550,6 +605,7 @@ func environmentVariants() map[string]CameraRenderOptions {
 func environmentScene() *Scene {
 	s := linkScene()
 	s.Sky = sunSky(3000)
+	s.furs = hairRoom().furs
 	s.Lights = append(s.Lights, StaticLight{Kind: LightArea, Portal: true, Position: math3d.Vec3{X: 1, Y: 1.5, Z: 1}, Direction: math3d.Vec3{X: -1, Y: -1, Z: -1}, Width: 2, Height: 2})
 	return s
 }
