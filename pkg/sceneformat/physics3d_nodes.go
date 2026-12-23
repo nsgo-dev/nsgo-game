@@ -76,7 +76,7 @@ type Physics3DHitbox struct {
 // Each node in nodes.Objects is expected to store its *ObjectDoc in Node.UserData, as BuildNodes3D sets it.
 // When objectOrder is non-empty, objects are visited in that order; otherwise BuildPhysics3D walks nodes.Layers in sorted layer-name order (depth-first through node children) followed by any remaining nodes.Objects in sorted ID order.
 // Collider nodes under a skin joint of an object's model become Hitboxes instead of joining the object's body.
-// settings may be nil (using physics3d defaults and no named layers).
+// settings may be nil (using physics3d defaults and no named layers); any fields set on nodes.Physics3D override the corresponding 3D project defaults in settings.
 // resolver may be nil unless components reference external .physics.yaml materials, glTF models, or *.terrain.yaml heightfields; when non-nil, it is checked for PhysicsMaterialResolver, ModelResolver, TerrainResolver, and FileResolver.
 func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSettings, resolver any) (*Physics3DWorld, error) {
 	if nodes == nil {
@@ -102,6 +102,12 @@ func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSetti
 		if settings.FixedStep < 0 {
 			return nil, fmt.Errorf("sceneformat: BuildPhysics3D fixedStep %v must not be negative", settings.FixedStep)
 		}
+	}
+	if nodes.Physics3D != nil {
+		if err := validatePhysics3D(nodes.Physics3D); err != nil {
+			return nil, err
+		}
+		nodes.Physics3D.ApplyWorld(w3)
 	}
 
 	out := &Physics3DWorld{

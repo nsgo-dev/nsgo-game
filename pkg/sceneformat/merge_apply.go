@@ -26,6 +26,7 @@ var sceneConflictRoots = map[string]bool{
 	"camera":              true,
 	"environment":         true,
 	"render":              true,
+	"physics3d":           true,
 	"parameterValues":     true,
 	"parameters":          true,
 	"partition":           true,

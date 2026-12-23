@@ -401,6 +401,11 @@ func (p *TimelinePlayer) rebuildRagdollClip(rt *ragdollTrackRuntime, clipIdx int
 	if p.target.Scene3D != nil && p.target.Scene3D.Doc != nil {
 		doc3D = p.target.Scene3D.Doc
 	}
+	if doc3D != nil && doc3D.Physics3D != nil {
+		doc3D.Physics3D.ApplyWorld(world)
+	} else if p.target.Scene3D != nil && p.target.Scene3D.Built != nil && p.target.Scene3D.Built.Physics3D != nil {
+		p.target.Scene3D.Built.Physics3D.ApplyWorld(world)
+	}
 	if doc3D != nil {
 		if err := sceneformat.AddStaticColliders3D(world, doc3D, staticOpts); err != nil {
 			return err

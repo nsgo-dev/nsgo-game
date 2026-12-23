@@ -138,6 +138,7 @@ func (m *sceneMerger) run() *MergeResult {
 	out.Camera = m.mergeCamera(&sceneSide, m.base.Camera, m.ours.Camera, m.theirs.Camera)
 	out.Environment = m.mergeEnvironment(&sceneSide, m.base.Environment, m.ours.Environment, m.theirs.Environment)
 	out.Render = m.mergeRender(&sceneSide, m.base.Render, m.ours.Render, m.theirs.Render)
+	out.Physics3D = m.mergePhysics3D(&sceneSide, m.base.Physics3D, m.ours.Physics3D, m.theirs.Physics3D)
 	out.ParameterValues = m.mergeAnyMap(&sceneSide, conflictCtx{scope: "scene"}, "parameterValues", m.base.ParameterValues, m.ours.ParameterValues, m.theirs.ParameterValues)
 	out.Parameters = m.mergeSceneParameters(&sceneSide, m.base.Parameters, m.ours.Parameters, m.theirs.Parameters)
 	out.Partition = m.mergePartition(&sceneSide, m.base.Partition, m.ours.Partition, m.theirs.Partition)
@@ -470,6 +471,50 @@ func (m *sceneMerger) mergeRender(st *sideTracker, base, ours, theirs *RenderDoc
 		PixelAspect: mergePtr(m, st, ctx, "render.pixelAspect", b.PixelAspect, ours.PixelAspect, theirs.PixelAspect),
 		FPS:         mergePtr(m, st, ctx, "render.fps", b.FPS, ours.FPS, theirs.FPS),
 		FrameRange:  mergePtr(m, st, ctx, "render.frameRange", b.FrameRange, ours.FrameRange, theirs.FrameRange),
+	}
+}
+
+func (m *sceneMerger) mergePhysics3D(st *sideTracker, base, ours, theirs *Physics3DDoc) *Physics3DDoc {
+	if physics3DEqual(ours, theirs) {
+		if !physics3DEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if physics3DEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if physics3DEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   "scene",
+			Field:   "physics3d",
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &Physics3DDoc{}
+	}
+	ctx := conflictCtx{scope: "scene"}
+	return &Physics3DDoc{
+		Gravity:          mergePtr(m, st, ctx, "physics3d.gravity", b.Gravity, ours.Gravity, theirs.Gravity),
+		SolverIterations: mergePtr(m, st, ctx, "physics3d.solverIterations", b.SolverIterations, ours.SolverIterations, theirs.SolverIterations),
+		Substeps:         mergePtr(m, st, ctx, "physics3d.substeps", b.Substeps, ours.Substeps, theirs.Substeps),
+		FixedStep:        mergePtr(m, st, ctx, "physics3d.fixedStep", b.FixedStep, ours.FixedStep, theirs.FixedStep),
 	}
 }
 
@@ -4641,6 +4686,16 @@ func renderEqual(a, b *RenderDoc) bool {
 		ptrEqual(a.PixelAspect, b.PixelAspect) &&
 		ptrEqual(a.FPS, b.FPS) &&
 		ptrEqual(a.FrameRange, b.FrameRange)
+}
+
+func physics3DEqual(a, b *Physics3DDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return ptrEqual(a.Gravity, b.Gravity) &&
+		ptrEqual(a.SolverIterations, b.SolverIterations) &&
+		ptrEqual(a.Substeps, b.Substeps) &&
+		ptrEqual(a.FixedStep, b.FixedStep)
 }
 
 func lighting2DEqual(a, b *Lighting2DDoc) bool {
