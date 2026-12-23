@@ -2307,7 +2307,12 @@ func (s *sceneCheck) fogVolumeGrids(fv *sceneformat.FogVolumeDoc, steps ...strin
 		}
 		return data, nil
 	}); err != nil {
-		line := s.line(append(slices.Clip(steps), "densityGrid", "path")...)
+		field := "densityGrid"
+		var gridErr *scenemodel.FogVolumeGridError
+		if errors.As(err, &gridErr) && gridErr.Field != "" {
+			field = gridErr.Field
+		}
+		line := s.line(append(slices.Clip(steps), field, "path")...)
 		s.problem(s.path, line, "%v", err)
 	}
 }

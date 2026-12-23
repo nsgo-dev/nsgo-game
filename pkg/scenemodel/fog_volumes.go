@@ -1,6 +1,7 @@
 package scenemodel
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -60,9 +61,14 @@ func (b *builder) buildFogVolume(o *sceneformat.ObjectDoc, n *scene3d.Node) (*Fo
 	}
 	grid, err := LoadFogVolumeDensityGrid(&doc, br.Bytes)
 	if err != nil {
+		field := "densityGrid"
+		var gridErr *FogVolumeGridError
+		if errors.As(err, &gridErr) && gridErr.Field != "" {
+			field = gridErr.Field
+		}
 		return nil, &objectFieldError{
 			field: "fogVolume",
-			path:  []string{"densityGrid"},
+			path:  []string{field},
 			err:   err,
 		}
 	}

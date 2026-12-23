@@ -5,8 +5,10 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"encoding/binary"
+	"errors"
 	"image"
 	"math"
+	"math/bits"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -788,4 +790,155 @@ func TestRendererFogVolumeDensityGridErrorWithoutTexture3D(t *testing.T) {
 	if !strings.Contains(err.Error(), "3D texture") {
 		t.Fatalf("expected 3D texture error, got: %v", err)
 	}
+}
+
+func TestLoadFogVolumeDensityGridOverflowEmptyNegativeAndFieldAttribution(t *testing.T) {
+	// 1. 64-bit integer overflow: [1<<32, 1<<32, 1] overflows uint64(nx)*uint64(ny) to 0 on 64-bit platforms.
+	t.Run("resolution overflow rejected", func(t *testing.T) {
+		big := int(1) << (bits.UintSize / 2)
+		fv := &sceneformat.FogVolumeDoc{
+			DensityGrid: &sceneformat.FogVolumeGridDoc{
+				Path:       "volumes/overflow.raw",
+				Format:     sceneformat.FogVolumeGridRawFloat32,
+				Resolution: [3]int{big, big, 1},
+			},
+		}
+		_, err := scenemodel.LoadFogVolumeDensityGrid(fv, func(string) ([]byte, error) {
+			return nil, nil
+		})
+		if err == nil {
+			t.Fatal("LoadFogVolumeDensityGrid succeeded for overflowing resolution, want error")
+		}
+		if !strings.Contains(err.Error(), "exceeds max") {
+			t.Fatalf("error = %q, want exceeds max", err.Error())
+		}
+		var gridErr *scenemodel.FogVolumeGridError
+		if !errors.As(err, &gridErr) || gridErr.Field != "densityGrid" {
+			t.Fatalf("expected FogVolumeGridError{Field: densityGrid}, got %#v", err)
+		}
+	})
+
+	// 2. Empty/zero-active-voxel VDB fails cleanly.
+	t.Run("empty VDB rejected", func(t *testing.T) {
+		emptyVDB := buildMinimalTestVDB([]struct {
+			name   string
+			values map[[3]int]float32
+			vec3   bool
+		}{
+			{name: "density", values: map[[3]int]float32{}},
+		})
+		fv := &sceneformat.FogVolumeDoc{
+			DensityGrid: &sceneformat.FogVolumeGridDoc{Path: "volumes/empty.vdb"},
+		}
+		_, err := scenemodel.LoadFogVolumeDensityGrid(fv, func(string) ([]byte, error) {
+			return emptyVDB, nil
+		})
+		if err == nil {
+			t.Fatal("LoadFogVolumeDensityGrid succeeded for empty VDB, want error")
+		}
+		if !strings.Contains(err.Error(), "empty") {
+			t.Fatalf("error = %q, want empty bounds error", err.Error())
+		}
+	})
+
+	// 3. Negative voxels in raw_f32 and VDB are clamped to 0 while positive voxels are preserved.
+	t.Run("negative voxel clamping", func(t *testing.T) {
+		rawVals := []float32{-1.5, 0.25, -0.01, 0.75, 0, -100, 1.2, 0.5}
+		fvRaw := &sceneformat.FogVolumeDoc{
+			DensityGrid: &sceneformat.FogVolumeGridDoc{
+				Path:       "volumes/neg.f32",
+				Resolution: [3]int{2, 2, 2},
+			},
+		}
+		gRaw, err := scenemodel.LoadFogVolumeDensityGrid(fvRaw, func(string) ([]byte, error) {
+			return encodeRawFloat32(rawVals), nil
+		})
+		if err != nil {
+			t.Fatalf("LoadFogVolumeDensityGrid raw: %v", err)
+		}
+		wantRaw := []float32{0, 0.25, 0, 0.75, 0, 0, 1.2, 0.5}
+		for i, want := range wantRaw {
+			if gRaw.Density[i] != want {
+				t.Fatalf("raw Density[%d] = %v, want %v", i, gRaw.Density[i], want)
+			}
+		}
+
+		negVDB := buildMinimalTestVDB([]struct {
+			name   string
+			values map[[3]int]float32
+			vec3   bool
+		}{
+			{
+				name: "density",
+				values: map[[3]int]float32{
+					{0, 0, 0}: -2.0,
+					{1, 0, 0}: 0.6,
+				},
+			},
+		})
+		fvVDB := &sceneformat.FogVolumeDoc{
+			DensityGrid: &sceneformat.FogVolumeGridDoc{Path: "volumes/neg.vdb"},
+		}
+		gVDB, err := scenemodel.LoadFogVolumeDensityGrid(fvVDB, func(string) ([]byte, error) {
+			return negVDB, nil
+		})
+		if err != nil {
+			t.Fatalf("LoadFogVolumeDensityGrid vdb: %v", err)
+		}
+		if gVDB.Density[0] != 0 || math.Abs(float64(gVDB.Density[1]-0.6)) > 1e-6 {
+			t.Fatalf("vdb Density = %v, want [0, 0.6]", gVDB.Density)
+		}
+	})
+
+	// 4. Error field attribution points to temperatureGrid / flameGrid when those fail.
+	t.Run("temperatureGrid and flameGrid error field attribution", func(t *testing.T) {
+		validRaw := encodeRawFloat32(make([]float32, 8))
+		fsys := fstest.MapFS{
+			"volumes/d.f32":   {Data: validRaw},
+			"volumes/bad.f32": {Data: []byte{1, 2, 3}},
+		}
+		assets := scenemodel.NewAssets(fsys)
+
+		for _, tc := range []struct {
+			field string
+			fv    *sceneformat.FogVolumeDoc
+		}{
+			{
+				field: "temperatureGrid",
+				fv: &sceneformat.FogVolumeDoc{
+					DensityGrid:     &sceneformat.FogVolumeGridDoc{Path: "volumes/d.f32", Resolution: [3]int{2, 2, 2}},
+					TemperatureGrid: &sceneformat.FogVolumeGridDoc{Path: "volumes/bad.f32", Resolution: [3]int{2, 2, 2}},
+				},
+			},
+			{
+				field: "flameGrid",
+				fv: &sceneformat.FogVolumeDoc{
+					DensityGrid: &sceneformat.FogVolumeGridDoc{Path: "volumes/d.f32", Resolution: [3]int{2, 2, 2}},
+					FlameGrid:   &sceneformat.FogVolumeGridDoc{Path: "volumes/bad.f32", Resolution: [3]int{2, 2, 2}},
+				},
+			},
+		} {
+			_, err := scenemodel.LoadFogVolumeDensityGrid(tc.fv, assets.Bytes)
+			var gridErr *scenemodel.FogVolumeGridError
+			if !errors.As(err, &gridErr) || gridErr.Field != tc.field {
+				t.Fatalf("%s: LoadFogVolumeDensityGrid err = %#v, want FogVolumeGridError{Field: %q}", tc.field, err, tc.field)
+			}
+
+			doc := &sceneformat.SceneDoc{
+				Version: sceneformat.CurrentVersion,
+				Layers: []sceneformat.LayerDoc{{
+					Name:    "world",
+					Objects: []sceneformat.ObjectDoc{{ID: "vol", FogVolume: tc.fv}},
+				}},
+			}
+			_, buildErr := scenemodel.Build(doc, scene3d.NewNode("root"), assets)
+			var fe *sceneformat.FieldError
+			if !errors.As(buildErr, &fe) {
+				t.Fatalf("%s: Build err = %T (%v), want *sceneformat.FieldError", tc.field, buildErr, buildErr)
+			}
+			if len(fe.Path) == 0 || fe.Path[len(fe.Path)-1] != tc.field {
+				t.Fatalf("%s: FieldError.Path = %v, want trailing element %q", tc.field, fe.Path, tc.field)
+			}
+		}
+	})
 }
