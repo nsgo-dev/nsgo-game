@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-`sprite.Batch` has an `Alpha float32` that `Draw` multiplies into each sprite's `Alpha`. Its zero value, like 1 and above, leaves the sprites' own `Alpha`; a negative or NaN value draws nothing, as `GraphicsFill.Alpha` and `GraphicsStroke.Alpha` treat theirs.
+`sprite.Batch` has an `Alpha float32` that `Draw` multiplies into each sprite's `Alpha`. Its zero value, like 1 and above, leaves the sprites' own `Alpha`; a negative or non-finite value draws nothing, as `GraphicsFill.Alpha` and `GraphicsStroke.Alpha` treat theirs.
 
 While `Batch.Alpha` is below 1, `Draw` draws a copy of each sprite with the multiplied `Alpha` from a scratch slice on the batch (`fadedSprites`), sized to every sprite before the first copy so the pointers a `DrawAtlas` run keeps (`Batch.lone`) stay valid until it is flushed, and cleared after the draw so it holds no `Effect`, `Mask` or `Filters` pointers between frames. `Batch.Sprites` and the sprites themselves are never written. Every drawing path (atlas runs, lone sprites, effects, color matrices, filters) reads the copy's `Alpha`, so none of them needs an extra parameter. At the default `Alpha` no copy is made.
 
@@ -32,4 +32,4 @@ Avoids copying sprites. Rejected because `Alpha` is read in the atlas run, `draw
 
 - **Benefits**: a batch fades as a group with one field, matching Pixi's `Container.alpha` and Godot's `modulate` for ported code; opaque and faded sprites now share one `DrawAtlas` run while `Batch.Alpha` is below 1, since both are faded.
 - **Costs**: a faded batch copies each sprite once per draw into a slice the batch keeps, and that slice keeps its capacity for the batch's largest sprite count.
-- **Verification**: `pkg/sprite/batch_alpha_test.go` renders opaque and 0.9 sprites, alone, in runs and mixed, at `Batch.Alpha` 0.5 (alphas 128 and 115), checks that `Draw` leaves every sprite's `Alpha` unchanged, and checks the zero, 1, above-1, infinite, negative and NaN values.
+- **Verification**: `pkg/sprite/batch_alpha_test.go` renders opaque and 0.9 sprites, alone (a run of one and a tinted sprite drawn on its own), in runs and mixed, at `Batch.Alpha` 0.5 (alphas 128 and 115), checks that `Draw` leaves every sprite's `Alpha` unchanged, and checks the zero, 1, above-1, infinite (drawing nothing), negative and NaN values.

@@ -248,7 +248,7 @@ type Batch struct {
 	Atlas *Atlas
 	// Sprites are the sprites it draws.
 	Sprites []*Sprite
-	// Alpha multiplies into every sprite's Alpha when Draw draws it, as scene.Layer.Opacity does, so a group of sprites, faded or not, fades alike; Batch.Sprites is never changed. The zero value, like 1 and above, draws the sprites at their own Alpha, and a negative or NaN one draws nothing.
+	// Alpha multiplies into every sprite's Alpha when Draw draws it, as scene.Layer.Opacity does, so a group of sprites, faded or not, fades alike; Batch.Sprites is never changed. The zero value, like 1 and above, draws the sprites at their own Alpha, and a negative or non-finite one draws nothing, as GraphicsFill.Alpha does.
 	Alpha float32
 	// Mask, if set, clips the whole batch to a shape in the drawing's coordinates.
 	Mask *Mask
@@ -283,9 +283,9 @@ type Batch struct {
 	cmCachePaint core.ShaderPaint
 }
 
-// alpha returns the opacity Batch.Alpha multiplies into its sprites: 1 for the zero value and above, and 0 for a negative or NaN one.
+// alpha returns the opacity Batch.Alpha multiplies into its sprites: 1 for the zero value and finite values of 1 and above, and 0 for a negative or non-finite one.
 func (b *Batch) alpha() float32 {
-	if !(b.Alpha >= 0) {
+	if !finite(b.Alpha) || b.Alpha < 0 {
 		return 0
 	}
 	if b.Alpha == 0 || b.Alpha >= 1 {

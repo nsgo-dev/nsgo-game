@@ -308,7 +308,7 @@ batch.Draw(d)
 - **绘制调用**：按 Z 顺序相邻、只做了平移、旋转和等比缩放（`ScaleX == ScaleY`，或同时设置两个翻转）、无倾斜、使用默认 `Blend` 且没有自己的 `Mask` 的精灵，合并为一次 NSGo `DrawAtlas`。带倾斜、镜像、非等比缩放、设置了混合方式或遮罩的精灵，以及只有一个精灵的连续段，各自调用一次 `DrawImageFrom`；倾斜、旋转、镜像、半透明、混合或遮罩时包在 `Save`/`Restore` 中。
 - **网格帧**：按 Z 顺序相邻、帧带 `Mesh`、使用默认 `Blend` 且没有自己的 `Mask` 和生效 `Effect` 的精灵，不论平移、旋转、缩放、镜像还是着色，都合并为一次 NSGo `DrawVertices`；透明度对连续段的切分与 `DrawAtlas` 相同。
 - **连续段中的透明度**：完全不透明的连续段沿用当前绘图的透明度，与单个精灵相同。半透明的连续段在 `Save` 与 `Restore` 之间先把透明度设为 `1`，再使用每个精灵自己的 `Alpha`，因此 `Alpha` 仍然替换绘图的透明度。从不透明精灵切换到半透明精灵时开始新的连续段。
-- **整批淡出**：在 `Draw` 外调用 `Drawing.SetAlpha` 只会让完全不透明的精灵变淡，因为半透明精灵的 `Alpha` 会替换它。请改为设置 `Batch.Alpha`：`Draw` 会把它乘进每个精灵的 `Alpha`，与 `game/scene` 层的 `Opacity` 相同，且不修改 `Sprites`。`0` 与 `1` 及以上的值保留各精灵自己的 `Alpha`；负数或 NaN 的 `Batch.Alpha` 不绘制任何内容。
+- **整批淡出**：在 `Draw` 外调用 `Drawing.SetAlpha` 只会让完全不透明的精灵变淡，因为半透明精灵的 `Alpha` 会替换它。请改为设置 `Batch.Alpha`：`Draw` 会把它乘进每个精灵的 `Alpha`，与 `game/scene` 层的 `Opacity` 相同，且不修改 `Sprites`。`0` 与 `1` 及以上的值保留各精灵自己的 `Alpha`；负数或非有限值（NaN、无穷大）的 `Batch.Alpha` 不绘制任何内容。
 - **按深度排序的场景层**：`game/scene` 中按 Y（`SortY`）或自定义键排序的层逐个绘制精灵，每个精灵都是只有一个精灵的连续段，仍然各自调用 `DrawImageFrom`。只有不按精灵排序的层和直接绘制的批次才使用 `DrawAtlas`。
 - **跳过的精灵**：位置、原点、旋转、缩放或透明度为 NaN 或无穷大的精灵不绘制任何内容，没有 `Atlas` 的批次同样不绘制。
 

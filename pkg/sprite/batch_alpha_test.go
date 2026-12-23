@@ -10,8 +10,8 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// batchAlphaRow draws a row of white 1x1 sprites, one per alpha, with Batch.Alpha set to batchAlpha, and returns each pixel's alpha.
-func batchAlphaRow(t *testing.T, batchAlpha float32, alphas ...float32) []uint8 {
+// batchAlphaRow draws a row of white 1x1 sprites tinted with tint, one per alpha, with Batch.Alpha set to batchAlpha, and returns each pixel's alpha.
+func batchAlphaRow(t *testing.T, batchAlpha float32, tint core.Color, alphas ...float32) []uint8 {
 	t.Helper()
 	px := image.NewRGBA(image.Rect(0, 0, 1, 1))
 	copy(px.Pix, []byte{0xff, 0xff, 0xff, 0xff})
@@ -20,7 +20,7 @@ func batchAlphaRow(t *testing.T, batchAlpha float32, alphas ...float32) []uint8 
 	sprites := make([]*sprite.Sprite, len(alphas))
 	for i, a := range alphas {
 		s := sprite.NewSprite(f)
-		s.X, s.Alpha = float32(i), a
+		s.X, s.Alpha, s.Tint = float32(i), a, tint
 		sprites[i] = &s
 	}
 	b := &sprite.Batch{Atlas: atlas, Sprites: sprites, Alpha: batchAlpha}
@@ -46,12 +46,13 @@ func TestBatchAlphaFadesEverySprite(t *testing.T) {
 		alphas []float32
 		want   []uint8
 	}{
-		{"lone sprites", []float32{1, 0.9}, []uint8{128, 115}},
+		{"opaque then faded", []float32{1, 0.9}, []uint8{128, 115}},
 		{"runs", []float32{1, 1, 0.9, 0.9}, []uint8{128, 128, 115, 115}},
 		{"mixed run", []float32{0.9, 1, 0.9}, []uint8{115, 128, 115}},
+		{"run of one", []float32{0.9}, []uint8{115}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := batchAlphaRow(t, 0.5, tc.alphas...)
+			got := batchAlphaRow(t, 0.5, 0, tc.alphas...)
 			for i := range got {
 				if got[i] != tc.want[i] {
 					t.Fatalf("alphas = %v, want %v", got, tc.want)
@@ -61,7 +62,15 @@ func TestBatchAlphaFadesEverySprite(t *testing.T) {
 	}
 }
 
-// TestBatchAlphaRange checks that the zero value and values of 1 and above leave the sprites' own Alpha, and that a negative or NaN Batch.Alpha draws nothing.
+// TestBatchAlphaFadesSpritesDrawnAlone checks Batch.Alpha on sprites that leave DrawAtlas: a tint draws each sprite on its own.
+func TestBatchAlphaFadesSpritesDrawnAlone(t *testing.T) {
+	got := batchAlphaRow(t, 0.5, core.RGB(0xff0000), 1, 0.9)
+	if got[0] != 128 || got[1] != 115 {
+		t.Fatalf("alphas = %v, want [128 115]", got)
+	}
+}
+
+// TestBatchAlphaRange checks that the zero value and values of 1 and above leave the sprites' own Alpha, and that a negative or non-finite Batch.Alpha draws nothing.
 func TestBatchAlphaRange(t *testing.T) {
 	for _, tc := range []struct {
 		alpha float32
@@ -70,11 +79,11 @@ func TestBatchAlphaRange(t *testing.T) {
 		{0, []uint8{255, 229}},
 		{1, []uint8{255, 229}},
 		{2, []uint8{255, 229}},
-		{float32(math.Inf(1)), []uint8{255, 229}},
+		{float32(math.Inf(1)), []uint8{0, 0}},
 		{-0.5, []uint8{0, 0}},
 		{float32(math.NaN()), []uint8{0, 0}},
 	} {
-		got := batchAlphaRow(t, tc.alpha, 1, 0.9)
+		got := batchAlphaRow(t, tc.alpha, 0, 1, 0.9)
 		if got[0] != tc.want[0] || got[1] != tc.want[1] {
 			t.Errorf("Batch.Alpha %v: alphas = %v, want %v", tc.alpha, got, tc.want)
 		}
