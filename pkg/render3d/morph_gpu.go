@@ -623,7 +623,7 @@ fn fs_main(in: InstancedMorphVertexOut) -> @location(0) vec4<f32> {
 }
 `
 
-const litPBRInstancedMorphPreludeWGSL = CameraWGSL + LightWGSL + pbrDepthLayerHelperWGSL + `
+const litPBRInstancedMorphPreludeWGSL = CameraWGSL + LightWGSL + pbrDepthLayerHelperWGSL + renderStateHelpersWGSL + `
 struct PBRDrawUniform {
 	model: mat4x4<f32>,
 	normal_matrix: mat4x4<f32>,
@@ -667,7 +667,8 @@ fn vs_main(in: InstancedMorphVertexIn) -> PBRVertexOut {
 // LitPBRInstancedMorphWGSL is [LitPBRWGSL] with instanced GPU morph targets at
 // [LitPBRMorphGroup] (group 3), evaluating independent per-instance morph weights
 // and per-instance transforms/colors in a single instanced draw call.
-const LitPBRInstancedMorphWGSL = litPBRInstancedMorphPreludeWGSL + litPBRColoredFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(lit), pbr_draw.base_color.a * in.color.a);
+const LitPBRInstancedMorphWGSL = litPBRInstancedMorphPreludeWGSL + litPBRColoredFragmentHeadWGSL + `	var out_srgb = linear_to_srgb(lit);
+` + litPBRDitherWGSL + `	return vec4<f32>(out_srgb, pbr_draw.base_color.a * in.color.a);
 }
 `
 

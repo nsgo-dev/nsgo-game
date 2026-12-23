@@ -130,10 +130,7 @@ const LitPBRFogWGSL = litPBRPreludeWGSL + FogWGSL + FogBindingWGSL + FogCameraWG
 		fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 	}
 	var out_srgb = linear_to_srgb(fogged);
-	if ((pbr_draw.visibility.y & 4194304u) != 0u) {
-		out_srgb = r3d_dither_8bit(out_srgb, in.clip.xy);
-	}
-	return vec4<f32>(out_srgb, pbr_draw.base_color.a);
+` + litPBRDitherWGSL + `	return vec4<f32>(out_srgb, pbr_draw.base_color.a);
 }
 `
 
