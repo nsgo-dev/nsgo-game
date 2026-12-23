@@ -94,7 +94,7 @@ type CameraRenderOptions struct {
 	LightGroups *CameraLightGroups
 	// Panorama renders an equirectangular, fisheye, mirror-ball or cylindrical image instead of the camera's projection; the zero value keeps the projection. It works with every other option, the Hardware ones included, but DepthOfField needs a fisheye or cylindrical kind.
 	Panorama CameraPanorama
-	// Hair traces fur as round fibers with a hair scattering model instead of as the rasterizer's ribbons. Nil keeps the ribbons, and scenes without fur render the same whatever it says. A render that traces fibers runs on the CPU and ignores Hardware and GPUDevice, whose shaders know only triangles; every other option applies to it.
+	// Hair traces fur as round fibers with a hair scattering model instead of as the rasterizer's ribbons. Nil keeps the ribbons, and scenes without fur render the same whatever it says. A render that traces fibers runs on the CPU and ignores Hardware and GPUDevice, whose shaders know only triangles, and is an error with Passes or LightGroups, which do not record it; every other option applies to it.
 	Hair *HairOptions
 }
 
@@ -469,6 +469,9 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 			return nil, err
 		}
 		if bvh.curves = buildCurves(scene.furs, model); bvh.curves != nil {
+			if opts.Passes != 0 || len(opts.lightGroups()) > 0 {
+				return nil, errors.New("lightbake: Passes and LightGroups do not record hair traced as fibers; render it without Hair")
+			}
 			bvh.shadowFlagged = bvh.shadowFlagged || bvh.curves.shadowFlagged()
 			// The GPU traversals know only triangles.
 			opts.Hardware, opts.GPUDevice = nil, nil
@@ -785,6 +788,24 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			}
 			if throughput.X < 1e-4 && throughput.Y < 1e-4 && throughput.Z < 1e-4 {
 				break
+			}
+			// The fiber scatters glossily, toward the viewer's side of it or through it, for the ray flags and the light-path limits; the new ray starts its own segment, sampled at a density.
+			passed, shadowed = 0, false
+			fn := hv.front.vec3()
+			query.leaves(false, next.Dir, fn)
+			if ps != nil {
+				kind := scatterKind(false, next.Dir, fn)
+				if !ps.advance(kind, diffused, pdf) {
+					if kind != transmissionBounce {
+						if rt.links != nil {
+							link.leave(next.Dir, pdf, false)
+						}
+						area, emitted := rt.exhaustedEmitters(next, pdf, shadows, &link)
+						add(area)
+						add(emitted)
+					}
+					break
+				}
 			}
 			r, bsdfPdf = next, pdf
 			continue

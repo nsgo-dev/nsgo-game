@@ -391,12 +391,16 @@ func TestFiberBacklitTransmission(t *testing.T) {
 func TestFiberLightSamplingMatchesBSDFSampling(t *testing.T) {
 	area := []StaticLight{{Kind: LightArea, Position: math3d.Vec3{X: 0.5, Y: 0.5, Z: -1.5}, Direction: math3d.Vec3{X: -0.3, Y: -0.3, Z: 1}, Right: math3d.Vec3{X: 1}, Width: 1.2, Height: 0.8, Color: math3d.Vec3One(), Intensity: 3}}
 	lamp := []StaticMesh{{Object: "lamp", Mesh: cameraQuad(0.5), World: math3d.Translate(math3d.Vec3{X: 0.8, Z: 1.4}).Mul(math3d.RotateY(math.Pi)), Material: Material{Emissive: math3d.Vec3{X: 3, Y: 3, Z: 3}}}}
+	// Lights the tracer samples by their shape: a point light with a Radius, a glowing sphere that sampled rays also hit, and an area light whose Spread narrows it.
+	sphere := []StaticLight{{Kind: LightPoint, Position: math3d.Vec3{X: 0.6, Y: 0.4, Z: 1.2}, Radius: 0.5, Color: math3d.Vec3One(), Intensity: 3}}
+	narrowed := []StaticLight{area[0]}
+	narrowed[0].Spread = 0.8
 	for _, c := range []struct {
 		name   string
 		meshes []StaticMesh
 		lights []StaticLight
 		shadow render3d.ShadowMode
-	}{{"area", nil, area, render3d.ShadowOn}, {"emissive", lamp, nil, render3d.ShadowOn}, {"unshadowed area", nil, area, render3d.ShadowOff}, {"unshadowed emissive", lamp, nil, render3d.ShadowOff}} {
+	}{{"area", nil, area, render3d.ShadowOn}, {"emissive", lamp, nil, render3d.ShadowOn}, {"unshadowed area", nil, area, render3d.ShadowOff}, {"unshadowed emissive", lamp, nil, render3d.ShadowOff}, {"sphere", nil, sphere, render3d.ShadowOn}, {"narrowed area", nil, narrowed, render3d.ShadowOn}} {
 		for _, rough := range []float32{0.2, 0.6} {
 			// The spread of independent renders gives the noise the comparison has to allow for.
 			const runs = 8
@@ -626,6 +630,37 @@ func TestHairValidation(t *testing.T) {
 		if err == nil || !strings.HasPrefix(err.Error(), "lightbake: ") || !strings.Contains(err.Error(), c.field) {
 			t.Errorf("%+v: error %v, want one about %s", c.o, err, c.field)
 		}
+	}
+}
+
+// TestHairWithPassesIsAnError checks that a render that traces fibers refuses the passes, which do not record them, and that the ribbons still render with them.
+func TestHairWithPassesIsAnError(t *testing.T) {
+	for _, o := range []CameraRenderOptions{{Passes: PassData}, {LightGroups: &CameraLightGroups{{Name: "sky", Environment: true}}}} {
+		o.Width, o.Height, o.Samples = 4, 4, 1
+		o.Hair = &HairOptions{}
+		if _, err := renderSceneCamera(fiberScene(math3d.Vec3One()), frontCamera(), o); err == nil || !strings.Contains(err.Error(), "Hair") {
+			t.Errorf("Passes %v, LightGroups %v: error %v, want one about Hair", o.Passes, o.LightGroups, err)
+		}
+		if _, err := renderSceneCamera(&Scene{}, frontCamera(), o); err != nil {
+			t.Errorf("Passes %v, LightGroups %v without fur: %v", o.Passes, o.LightGroups, err)
+		}
+	}
+}
+
+// TestFiberSeenWithRayFlags checks that fibers stay in view, and keep their lighting, when some object hides itself from camera rays, which then find what they see by testing each triangle's flags.
+func TestFiberSeenWithRayFlags(t *testing.T) {
+	render := func(flagged bool) math3d.Vec3 {
+		scene := fiberScene(math3d.Vec3{X: 0.2, Y: 0.2, Z: 0.2})
+		scene.Sky = Sky{Enabled: true, SolidColor: math3d.Vec3One()}
+		if flagged {
+			// Far from anything the camera or the fiber sees.
+			scene.Meshes = []StaticMesh{{Object: "hidden", Mesh: cameraQuad(0.1), World: math3d.Translate(math3d.Vec3{X: 500, Z: -50}), Material: Material{BaseColor: math3d.Vec3One()}, rays: scenemodel.RayFlags{Hidden: scenemodel.RayCamera | scenemodel.RayGlossy}}}
+		}
+		return meanPix(renderHair(t, scene, CameraRenderOptions{Width: 24, Height: 4, Samples: 16, Bounces: 2}))
+	}
+	plain, flagged := render(false), render(true)
+	if plain.Y > 0.99 || absVec(flagged.Sub(plain)) > 0.02 {
+		t.Errorf("fiber averages %v alone and %v beside an object hidden from camera rays; want the same, below the white sky", plain, flagged)
 	}
 }
 

@@ -100,6 +100,8 @@ func (vis *visibility) addCatchersOnly(rt *rayTracer, opts *CameraRenderOptions)
 		return out
 	}
 	bvh.tris, bvh.leafTris, bvh.shadowFlagged = hide(rt.bvh.tris), hide(rt.bvh.leafTris), true
+	// Hair traced as fibers belongs to no catcher, so it neither blocks nor reflects light here either.
+	bvh.curves = nil
 	without.bvh, without.tris = &bvh, bvh.tris
 	without.vis = &visibility{meshes: vis.meshes, whole: rt.bvh, scene: vis.scene}
 	without.vis.scan(&without)
@@ -179,10 +181,15 @@ func (b *BVH) nearestSeen(ray Ray, tMin, tMax float32, kind scenemodel.RayKinds,
 		best, bestT, bestU, bestV, end = t, d, u, v, d
 		return end
 	})
-	if best == nil {
-		return Hit{}, false
+	var hit Hit
+	if best != nil {
+		hit = best.surfaceHit(ray, bestT, bestU, bestV)
 	}
-	return best.surfaceHit(ray, bestT, bestU, bestV), true
+	if b.curves != nil {
+		// Hair traced as fibers is seen by every kind of path ray.
+		return b.curves.nearest(ray, tMin, tMax, false, hit, best != nil)
+	}
+	return hit, best != nil
 }
 
 // cameraView is what one pixel tracks for the ray flags.
