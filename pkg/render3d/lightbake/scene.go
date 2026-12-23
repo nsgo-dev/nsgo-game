@@ -361,6 +361,10 @@ func partMaterial(p *scenemodel.Part) Material {
 		AOSamples:    p.Material.AmbientOcclusion.Samples,
 		AOColor:      p.Material.AmbientOcclusion.Color,
 	}
+	if p.Material.Transmission > 0 {
+		// Only refracted light splits; an opaque material keeps the zero value, which leaves its bake eligible for the RayQuery path.
+		mat.Dispersion = p.Material.Dispersion
+	}
 	sampler := func(t *scenemodel.Texture) *render3d.SamplerOptions {
 		s := t.Sampler
 		return &s

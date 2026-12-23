@@ -281,3 +281,13 @@ func TestEnsureValidReflection(t *testing.T) {
 		t.Fatalf("only %d of the sampled normals needed correction", corrected)
 	}
 }
+
+// TestPartMaterialDispersion checks that partMaterial copies KHR_materials_dispersion for transmissive parts, and not for opaque ones, whose bakes the RayQuery path would otherwise refuse.
+func TestPartMaterialDispersion(t *testing.T) {
+	for _, tc := range []struct{ transmission, dispersion, want float32 }{{0, 0, 0}, {1, 0, 0}, {1, 0.55, 0.55}, {0.5, 2, 2}, {0, 0.55, 0}} {
+		p := scenemodel.Part{Material: scenemodel.Material{Transmission: tc.transmission, Dispersion: tc.dispersion}}
+		if got := partMaterial(&p).Dispersion; got != tc.want {
+			t.Errorf("transmission %v, dispersion %v: copied %v, want %v", tc.transmission, tc.dispersion, got, tc.want)
+		}
+	}
+}
