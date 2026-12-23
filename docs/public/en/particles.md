@@ -392,9 +392,9 @@ Inspect a `Shape3D` with `Kind()` (a `Shape3DKind` such as `Shape3DCone`, whose 
 
 ### 3D forces, velocity curves, attractors, and turbulence
 
-- **Velocity-over-life curves (`FloatCurve`)**: `OrbitVelocity` rotates particles around `Direction` via Rodrigues rotation (preserving exact orbit radius), `RadialAccel` accelerates away from (or toward) the emitter origin, `TangentialAccel` accelerates perpendicular to radial direction and `Direction`, and `Damping` reduces speed linearly without reversing.
+- **Gravity multiplier and velocity curves**: `GravityScale` (and optional `GravityScaleCurve`) adds a multiple of project `physics.gravity3D` (or `Emitter3D.SetWorldGravity`) to `Gravity`; `VelocityOverLifetime` (`x`/`y`/`z` curves in `world` or `local` space) adds a per-axis velocity offset, `SpeedModifier` scales movement speed, `LimitVelocity` (`speed`, `dampen` in `[0, 1]`) caps speed, and `DragQuadratic` (`dv/dt = -k v²`, with optional `DragMultipliedBySize`) adds quadratic drag. `OrbitVelocity` rotates particles around `Direction` via Rodrigues rotation, `RadialAccel` accelerates away from (or toward) the emitter origin, `TangentialAccel` accelerates perpendicular to radial direction and `Direction`, and `Damping` reduces speed linearly without reversing.
 - **Attractors (`Attractors []Attractor3D`)**: `SphereAttractor3D`, `BoxAttractor3D`, and `VectorFieldAttractor3D` (grid `VectorField3D` or runtime `VectorFieldFn`) with `Strength` (positive attracts, negative repels), `Attenuation` falloff exponent, and `Directionality` blend toward `Direction` (default `-Z`). A rotated vector field samples in its own frame about `Position`, with or without a `Size`. `Tightness` (0 to 1) makes a vector field set velocity instead of accelerating: each step closes that fraction of the gap to the field velocity (sample × `Strength`) per 1/60 s, so `1` locks particles to the field and particles outside it keep their velocity.
-- **Turbulence (`Turbulence Turbulence3D`)**: deterministic seeded divergence-free 3D curl of quintic value noise (`Strength`, `Scale`, `Speed`, `Seed`).
+- **Turbulence (`Turbulence Turbulence3D`)**: deterministic seeded divergence-free 3D curl of quintic value noise (`Strength`, `Scale`, `Speed`, `Seed`), with optional fractal `Octaves` (`1..8`), `OctaveScale` (default `2`), `OctaveMultiplier` (default `0.5`), and directional `Scroll` (`x`, `y`, `z`, replacing the fixed phase drift when set).
 
 ### 3D collisions and sub-emitters
 
@@ -533,7 +533,7 @@ rain.Draw(pass)
 - Compacts live instances to the front of the instance buffer and writes the 20-byte `DrawIndexedIndirect` argument buffer on the GPU, then draws only live particles in one `DrawIndexedIndirect` call with no CPU readback.
 - Queues each `Step` until `Prepare` records it, so call `Prepare` every frame the emitter steps, also while it is off screen and `Draw` is skipped.
 - Is visual only: GPU results differ in the last bits between vendors, so keep it out of replay state checks. Cutscene timeline `particles3d:` clips always simulate on the CPU `Emitter3D` regardless of `simulation: gpu` so `Seek` replays deterministically.
-- Refuses, naming the field (`ValidateGPUConfig3D`), instead of falling back: a `maxParticles` the device cannot hold or, for a sorted effect, sort, and the fields only the CPU simulator runs, `maxTotalParticles`, `orbitVelocity`, `radialAccel`, `tangentialAccel`, `damping`, `angularVelocityMin`, `angularVelocityMax`, `alignToVelocity`, `flipbook`, `colliders`, `attractors`, `turbulence`, `trail`, `subEmitters` and `drawPasses`; set `simulation: cpu` for effects that use them.
+- Refuses, naming the field (`ValidateGPUConfig3D`), instead of falling back: a `maxParticles` the device cannot hold or, for a sorted effect, sort, and the fields only the CPU simulator runs, `maxTotalParticles`, `gravityScale`, `gravityScaleCurve`, `velocityOverLifetime`, `speedModifier`, `limitVelocity`, `dragQuadratic`, `dragMultipliedBySize`, `orbitVelocity`, `radialAccel`, `tangentialAccel`, `damping`, `angularVelocityMin`, `angularVelocityMax`, `alignToVelocity`, `flipbook`, `colliders`, `attractors`, `turbulence`, `trail`, `subEmitters` and `drawPasses`; set `simulation: cpu` for effects that use them.
 
 ```sh
 go tool nsgo test ./pkg/particles -- -run '^$' -bench 200k
@@ -551,9 +551,10 @@ For the 200,000-particle effect above, stepping and packing on the CPU (`Benchma
 
 A 2D emitter can damp its particles and push them around its position, as Godot's `CPUParticles2D` does. Each force is a range, from which every particle picks one value at spawn from the emitter's seed, as with `speedMin` and `speedMax`; all are zero by default, which leaves an emitter as it was:
 
-- `dampingMin`, `dampingMax` (`Emitter.DampingMin`, `DampingMax`): how much a particle's speed drops per second, in points per second squared. Damping stops a particle and never turns it back; a negative value does not damp.
-- `radialAccelMin`, `radialAccelMax`: acceleration away from the emitter's position, in points per second squared; negative pulls particles in, for an implosion.
-- `tangentialAccelMin`, `tangentialAccelMax`: acceleration at right angles to that, clockwise on the screen when positive, for swirls and vortices.
+- `gravityScale` (`Emitter.GravityScale`): multiplies project `physics.gravity2D` (or `WorldGravityX`/`WorldGravityY`) and adds it to `gravityX`/`gravityY`; bindable in effects.
+- `dampingMin`, `dampingMax` (`dampingCurve`): linear speed drop per second; `dampingCurve` multiplies the per-particle spawn value over lifetime. `dragQuadratic` (`dv/dt = -k v²`) and `dragMultipliedBySize` add speed-squared drag.
+- `radialAccelMin`/`Max` (`radialAccelCurve`), `tangentialAccelMin`/`Max` (`tangentialAccelCurve`), and `orbitVelocityMin`/`Max` (`orbitVelocityCurve`, in turns per second clockwise around the emitter origin).
+- `velocityOverLifetime` (`x`, `y` curves in `world` or `local` space), `speedCurve`, and `limitVelocity` (`speed`, `dampen` in `[0, 1]`).
 
 The emitter's position is `X`, `Y` in world space and the local origin in local space (`space: local`).
 
@@ -571,7 +572,7 @@ tangentialAccelMax: 120
 2D emitters also support world-space force fields, divergence-free curl-noise turbulence, animated flipbooks, velocity-aligned stretch, and canvas blend modes—all deterministic under fixed `Seed` and `dt`, round-tripping through YAML/JSON, and bindable in `Effect` files:
 
 - **Force fields (`Attractors []Attractor2D`)**: `PointAttractor2D` (positive attracts, negative repels, with `Attenuation` and optional `Directionality`), `VortexAttractor2D` (clockwise/counter-clockwise swirl with optional inward `RadialStrength`), `BoxWindAttractor2D` (oriented rectangular wind along `DirectionX`/`DirectionY`), and `VectorFieldAttractor2D` (bilinear `VectorField2D` grid or runtime `VectorFieldFn` callback).
-- **Curl-noise turbulence (`Turbulence Turbulence2D`)**: deterministic seeded divergence-free 2D curl of quintic value noise (`Strength`, `Scale`, `Speed`, `Seed`).
+- **Curl-noise turbulence (`Turbulence Turbulence2D`)**: deterministic seeded divergence-free 2D curl of quintic value noise (`Strength`, `Scale`, `Speed`, `Seed`), with optional fractal `Octaves` (`1..8`), `OctaveScale` (default `2`), `OctaveMultiplier` (default `0.5`), and directional `Scroll` (`x`, `y`).
 - **Animated flipbooks (`Flipbook Flipbook2D`)**: either grid-atlas slicing (`Columns`, `Rows`) or sequential playback through `Flipbook.Frames` / `Emitter.Frames` (`Enabled: true` or `FPS > 0`), supporting FPS or lifetime-mapped progression, `Offset`, `Loop`, and deterministic `RandomStart`.
 - **Velocity-aligned stretch (`AlignToVelocity`, `VelocityStretch`, `StretchMin`, `StretchMax`)**: aligns each particle's rotation to `atan2(VY, VX)` and stretches local X by `1 + speed * VelocityStretch`, clamped to `[StretchMin, StretchMax]`.
 - **Blend modes (`Blend core.CompositeOp`)**: `alpha` (`core.CompositeSourceOver`), `additive` (`core.CompositeLighter`), `multiply` (`core.CompositeMultiply`), and `screen` (`core.CompositeScreen`).

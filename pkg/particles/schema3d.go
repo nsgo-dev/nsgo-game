@@ -70,8 +70,22 @@ type Emitter3DFieldsDoc struct {
 	Spread float32 `yaml:"spread,omitempty" schema:"minimum=0"`
 	// Drag is exponential linear velocity damping in 1/s.
 	Drag float32 `yaml:"drag,omitempty" schema:"minimum=0"`
+	// DragQuadratic applies quadratic velocity drag dv/dt = -dragQuadratic * v^2 (>= 0).
+	DragQuadratic float32 `yaml:"dragQuadratic,omitempty" schema:"minimum=0"`
+	// DragMultipliedBySize scales linear drag, damping and dragQuadratic by each particle's current size when true.
+	DragMultipliedBySize bool `yaml:"dragMultipliedBySize,omitempty"`
 	// Gravity is constant 3D acceleration in world units per second squared.
 	Gravity *Vec3Doc `yaml:"gravity,omitempty"`
+	// GravityScale multiplies project physics.gravity3D (or SetWorldGravity) and adds it to gravity.
+	GravityScale float32 `yaml:"gravityScale,omitempty"`
+	// GravityScaleCurve optionally scales project physics.gravity3D (or SetWorldGravity) over normalized age t in [0, 1].
+	GravityScaleCurve []FloatStopDoc `yaml:"gravityScaleCurve,omitempty"`
+	// VelocityOverLifetime adds a per-axis 3D velocity offset evaluated over normalized age t in [0, 1].
+	VelocityOverLifetime *VelocityOverLifetime3DDoc `yaml:"velocityOverLifetime,omitempty"`
+	// SpeedModifier optionally multiplies each particle's effective movement speed over normalized age t in [0, 1].
+	SpeedModifier []FloatStopDoc `yaml:"speedModifier,omitempty"`
+	// LimitVelocity caps particle speed over normalized age t in [0, 1] with configurable dampen in [0, 1].
+	LimitVelocity *LimitVelocityDoc `yaml:"limitVelocity,omitempty"`
 	// OrbitVelocity rotates particles around Direction at angular velocity (rad/s) over normalized age t in [0, 1].
 	OrbitVelocity []FloatStopDoc `yaml:"orbitVelocity,omitempty"`
 	// RadialAccel accelerates particles away from the emitter origin over normalized age t in [0, 1].
@@ -348,6 +362,18 @@ type Attractor3DDoc struct {
 	VectorField *VectorField3DDoc `yaml:"vectorField,omitempty"`
 }
 
+// VelocityOverLifetime3DDoc describes a 3D per-axis velocity-over-lifetime curve in YAML.
+type VelocityOverLifetime3DDoc struct {
+	// X is the X velocity offset in world units per second over normalized age t in [0, 1].
+	X []FloatStopDoc `yaml:"x,omitempty"`
+	// Y is the Y velocity offset in world units per second over normalized age t in [0, 1].
+	Y []FloatStopDoc `yaml:"y,omitempty"`
+	// Z is the Z velocity offset in world units per second over normalized age t in [0, 1].
+	Z []FloatStopDoc `yaml:"z,omitempty"`
+	// Space selects whether the velocity offset is in world ("world", default) or emitter-local ("local") coordinates.
+	Space string `yaml:"space,omitempty" schema:"enum=world|local"`
+}
+
 // Turbulence3DDoc describes seeded 3D curl-of-value-noise turbulence in YAML.
 type Turbulence3DDoc struct {
 	// Strength scales the turbulence acceleration in world units per second squared.
@@ -358,6 +384,14 @@ type Turbulence3DDoc struct {
 	Speed float32 `yaml:"speed,omitempty"`
 	// Seed mixes into the emitter seed for deterministic turbulence variation.
 	Seed uint64 `yaml:"seed,omitempty"`
+	// Octaves is the number of fractal noise octaves summed (1..8; 0 or omitted uses 1).
+	Octaves int `yaml:"octaves,omitempty" schema:"minimum=0,maximum=8"`
+	// OctaveScale multiplies the spatial frequency of each successive octave (0 defaults to 2).
+	OctaveScale float32 `yaml:"octaveScale,omitempty" schema:"minimum=0"`
+	// OctaveMultiplier multiplies the amplitude of each successive octave (0 defaults to 0.5).
+	OctaveMultiplier float32 `yaml:"octaveMultiplier,omitempty" schema:"minimum=0"`
+	// Scroll drifts the turbulence field in world units per second along (x, y, z), replacing the fixed phase direction when set.
+	Scroll *Vec3Doc `yaml:"scroll,omitempty"`
 }
 
 // Trail3DDoc describes per-particle 3D ribbon or tube trail settings in YAML.

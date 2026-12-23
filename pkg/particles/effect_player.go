@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/quality"
 	"github.com/nsgo-dev/nsgo-game/pkg/spatial"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -393,6 +394,31 @@ func (p *EffectPlayer) simulateSilent(d, step time.Duration) {
 		}
 		p.Update(dt)
 		rem -= dt
+	}
+}
+
+// SetWorldGravity2D sets the external 2D world gravity acceleration (for example from game.yaml physics.gravity2D) on every 2D emitter in the effect.
+func (p *EffectPlayer) SetWorldGravity2D(x, y float32) {
+	if p == nil {
+		return
+	}
+	for _, s := range p.slots {
+		if s != nil && s.emitter != nil {
+			s.emitter.WorldGravityX = x
+			s.emitter.WorldGravityY = y
+		}
+	}
+}
+
+// SetWorldGravity3D sets the external 3D world gravity acceleration (for example from game.yaml physics.gravity3D) on every 3D emitter in the effect.
+func (p *EffectPlayer) SetWorldGravity3D(g math3d.Vec3) {
+	if p == nil {
+		return
+	}
+	for _, s := range p.slots3D {
+		if s != nil && s.emitter != nil {
+			s.emitter.SetWorldGravity(g)
+		}
 	}
 }
 

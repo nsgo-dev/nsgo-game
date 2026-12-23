@@ -1224,6 +1224,9 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	b := newBuilder(&Built{Nodes3D: *nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, Render: doc.Render.Clone(), models: models, dataLayers: dl}, models)
 	b.physicsLayers = opts.PhysicsLayers
 	b.materialVariants = opts.MaterialVariants
+	if opts.WorldGravity3D != nil {
+		b.worldGravity3D = *opts.WorldGravity3D
+	}
 	b.initCSGIndex(doc)
 	for li := range doc.Layers {
 		l := &doc.Layers[li]
@@ -1468,12 +1471,30 @@ func BuildPrefab(path string, parent *scene3d.Node, models ModelResolver) (*Buil
 	return built, nil
 }
 
+func resolveWorldGravity3D(models ModelResolver) math3d.Vec3 {
+	if gr, ok := models.(sceneformat.PhysicsGravityResolver); ok {
+		if g, ok := gr.PhysicsGravity3D(); ok {
+			return g
+		}
+	}
+	if br, ok := models.(BytesResolver); ok {
+		if data, err := br.Bytes("game.yaml"); err == nil {
+			_, _, g3, ok := sceneformat.ParseProjectPhysicsGravity(data)
+			if ok {
+				return g3
+			}
+		}
+	}
+	return math3d.Vec3{}
+}
+
 func newBuilder(built *Built, models ModelResolver) *builder {
 	assets, _ := models.(*Assets)
 	return &builder{
 		built:            built,
 		models:           models,
 		assets:           assets,
+		worldGravity3D:   resolveWorldGravity3D(models),
 		docs:             make(map[string]*gltf.Document),
 		gridMaps:         make(map[string]*world3d.GridMapDoc),
 		terrains:         make(map[string]*TerrainAsset),
@@ -1634,6 +1655,8 @@ type builder struct {
 	simplifiedMeshes map[meshKey]render3d.Mesh
 	// materialVariants is BuildOptions.MaterialVariants: keep KHR_materials_variants mappings on Part.Variants.
 	materialVariants bool
+	// worldGravity3D is the project 3D gravity passed to built 3D particle emitters.
+	worldGravity3D math3d.Vec3
 	// variantIdx maps each glTF document whose variants a part maps to the Built.Variants index of each of its KHR_materials_variants variants; variantIndices makes it on first use.
 	variantIdx map[*gltf.Document][]int
 	// shapes caches the geometry of each primitive shape at each subdivision level.

@@ -52,6 +52,7 @@ type Particle struct {
 	damping         float32
 	radialAccel     float32
 	tangentialAccel float32
+	orbitVelocity   float32
 	scale           float32
 	curveFactor     float32
 	startColor      core.Color
@@ -139,12 +140,36 @@ type Emitter struct {
 	AngleMode AngleMode
 	// GravityX and GravityY are constant acceleration applied to live particles, in points per second squared.
 	GravityX, GravityY float32
+	// GravityScale multiplies WorldGravityX and WorldGravityY and adds the result to GravityX and GravityY; 0 leaves world gravity unused.
+	GravityScale float32
+	// WorldGravityX and WorldGravityY hold the external world gravity acceleration (for example from game.yaml physics.gravity2D), scaled by GravityScale.
+	WorldGravityX, WorldGravityY float32
 	// DampingMin and DampingMax give each particle's damping, picked once at spawn: how much its speed drops per second, in points per second squared, never below zero. A negative value does not damp.
 	DampingMin, DampingMax float32
+	// DampingCurve optionally multiplies each particle's damping over normalized lifetime [0, 1]; empty leaves damping constant.
+	DampingCurve FloatCurve
 	// RadialAccelMin and RadialAccelMax give each particle's radial acceleration, picked once at spawn, in points per second squared: positive pushes it away from the emitter's position and negative pulls it in. The emitter's position is X, Y in SpaceWorld and the local origin in SpaceLocal.
 	RadialAccelMin, RadialAccelMax float32
+	// RadialAccelCurve optionally multiplies each particle's radial acceleration over normalized lifetime [0, 1]; empty leaves it constant.
+	RadialAccelCurve FloatCurve
 	// TangentialAccelMin and TangentialAccelMax give each particle's acceleration perpendicular to its radial direction, picked once at spawn, in points per second squared: positive turns it clockwise on the screen around the emitter's position.
 	TangentialAccelMin, TangentialAccelMax float32
+	// TangentialAccelCurve optionally multiplies each particle's tangential acceleration over normalized lifetime [0, 1]; empty leaves it constant.
+	TangentialAccelCurve FloatCurve
+	// OrbitVelocityMin and OrbitVelocityMax give each particle's orbital angular speed around the emitter origin, picked once at spawn, in turns per second (positive is clockwise on screen).
+	OrbitVelocityMin, OrbitVelocityMax float32
+	// OrbitVelocityCurve optionally multiplies each particle's orbital speed over normalized lifetime [0, 1] (or sets it directly in turns per second when OrbitVelocityMin and OrbitVelocityMax are both 0).
+	OrbitVelocityCurve FloatCurve
+	// VelocityOverLifetime adds a per-axis velocity offset evaluated over normalized particle lifetime [0, 1].
+	VelocityOverLifetime VelocityOverLifetime2D
+	// SpeedCurve optionally multiplies each particle's effective movement speed over normalized lifetime [0, 1].
+	SpeedCurve FloatCurve
+	// LimitVelocity caps particle speed over normalized lifetime [0, 1] with configurable dampen in [0, 1].
+	LimitVelocity LimitVelocity
+	// DragQuadratic applies quadratic velocity drag dv/dt = -DragQuadratic * v^2 (>= 0); zero disables quadratic drag.
+	DragQuadratic float32
+	// DragMultipliedBySize scales linear damping and quadratic drag by each particle's current Size when true.
+	DragMultipliedBySize bool
 	// ScaleMin and ScaleMax give each particle's per-particle scale multiplier applied on top of SizeCurve; both <= 0 defaults to 1.
 	ScaleMin, ScaleMax float32
 	// Scale is an optional uniform runtime scale multiplier applied to emission shape offsets and spawned particle sizes (0 or non-finite defaults to 1).
@@ -310,6 +335,36 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 	simTimeSec := float32(e.elapsed.Seconds()) + dtSec
 	isLocal := e.Space == SpaceLocal
 
+	effGX, effGY := e.GravityX, e.GravityY
+	if e.GravityScale != 0 && !isBadFloat(e.GravityScale) {
+		if !isBadFloat(e.WorldGravityX) {
+			effGX += e.WorldGravityX * e.GravityScale
+		}
+		if !isBadFloat(e.WorldGravityY) {
+			effGY += e.WorldGravityY * e.GravityScale
+		}
+	}
+	hasDampingCurve := len(e.DampingCurve) > 0
+	hasRadialCurve := len(e.RadialAccelCurve) > 0
+	hasTangentialCurve := len(e.TangentialAccelCurve) > 0
+	hasOrbitCurve := len(e.OrbitVelocityCurve) > 0
+	hasOrbitBase := e.OrbitVelocityMin != 0 || e.OrbitVelocityMax != 0
+	hasOrbit := hasOrbitBase || hasOrbitCurve
+	hasVOL := e.VelocityOverLifetime.active()
+	hasSpeedCurve := len(e.SpeedCurve) > 0
+	hasLimitVel := e.LimitVelocity.active()
+	hasDragQuad := e.DragQuadratic > 0 && !isBadFloat(e.DragQuadratic)
+	dragBySize := e.DragMultipliedBySize
+	needLifeT := hasDampingCurve || hasRadialCurve || hasTangentialCurve || hasOrbitCurve || hasVOL || hasSpeedCurve || hasLimitVel
+
+	var volSin, volCos float32
+	volRotateLocalToWorld := hasVOL && e.Rotation != 0 && !isLocal && e.VelocityOverLifetime.Space == SpaceLocal
+	volRotateWorldToLocal := hasVOL && e.Rotation != 0 && isLocal && e.VelocityOverLifetime.Space == SpaceWorld
+	if volRotateLocalToWorld || volRotateWorldToLocal {
+		s, c := math.Sincos(float64(e.Rotation))
+		volSin, volCos = float32(s), float32(c)
+	}
+
 	var eventBuf [16]ParticleEvent
 	var events []ParticleEvent
 	if hasEvents {
@@ -349,26 +404,78 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 
 		prevPX, prevPY := p.X, p.Y
 		if !p.stuck {
-			p.VX += e.GravityX * dtSec
-			p.VY += e.GravityY * dtSec
+			var lifeT float32
+			if needLifeT && p.Lifetime > 0 {
+				lifeT = clamp01(float32(p.Age) / float32(p.Lifetime))
+			}
+			p.VX += effGX * dtSec
+			p.VY += effGY * dtSec
 			if p.damping > 0 {
-				speed := float32(math.Hypot(float64(p.VX), float64(p.VY)))
-				if speed > 0 {
-					factor := float32(math.Max(0, float64(speed-p.damping*dtSec)) / float64(speed))
-					p.VX *= factor
-					p.VY *= factor
+				damp := p.damping
+				if hasDampingCurve {
+					c := e.DampingCurve.At(lifeT)
+					if isBadFloat(c) || c <= 0 {
+						damp = 0
+					} else {
+						damp *= c
+					}
+				}
+				if dragBySize && p.Size > 0 && !isBadFloat(p.Size) {
+					damp *= p.Size
+				}
+				if damp > 0 {
+					speed := float32(math.Hypot(float64(p.VX), float64(p.VY)))
+					if speed > 0 {
+						factor := float32(math.Max(0, float64(speed-damp*dtSec)) / float64(speed))
+						p.VX *= factor
+						p.VY *= factor
+					}
+				}
+			}
+			if hasDragQuad {
+				k := e.DragQuadratic
+				if dragBySize && p.Size > 0 && !isBadFloat(p.Size) {
+					k *= p.Size
+				}
+				if k > 0 {
+					speed := float32(math.Hypot(float64(p.VX), float64(p.VY)))
+					if speed > 0 {
+						factor := 1 / (1 + k*speed*dtSec)
+						p.VX *= factor
+						p.VY *= factor
+					}
 				}
 			}
 			if p.radialAccel != 0 || p.tangentialAccel != 0 {
-				// The emitter's position is the origin of local space, and X, Y in world space.
-				dx, dy := p.X, p.Y
-				if !isLocal {
-					dx, dy = p.X-e.X, p.Y-e.Y
+				ra := p.radialAccel
+				if hasRadialCurve && ra != 0 {
+					c := e.RadialAccelCurve.At(lifeT)
+					if isBadFloat(c) {
+						ra = 0
+					} else {
+						ra *= c
+					}
 				}
-				if dist := float32(math.Hypot(float64(dx), float64(dy))); dist > 0 {
-					nx, ny := dx/dist, dy/dist
-					p.VX += (nx*p.radialAccel - ny*p.tangentialAccel) * dtSec
-					p.VY += (ny*p.radialAccel + nx*p.tangentialAccel) * dtSec
+				ta := p.tangentialAccel
+				if hasTangentialCurve && ta != 0 {
+					c := e.TangentialAccelCurve.At(lifeT)
+					if isBadFloat(c) {
+						ta = 0
+					} else {
+						ta *= c
+					}
+				}
+				if ra != 0 || ta != 0 {
+					// The emitter's position is the origin of local space, and X, Y in world space.
+					dx, dy := p.X, p.Y
+					if !isLocal {
+						dx, dy = p.X-e.X, p.Y-e.Y
+					}
+					if dist := float32(math.Hypot(float64(dx), float64(dy))); dist > 0 {
+						nx, ny := dx/dist, dy/dist
+						p.VX += (nx*ra - ny*ta) * dtSec
+						p.VY += (ny*ra + nx*ta) * dtSec
+					}
 				}
 			}
 			if hasAttractors || hasTurbulence {
@@ -397,8 +504,84 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 					p.VY += extAY * dtSec
 				}
 			}
-			p.X += p.VX * dtSec
-			p.Y += p.VY * dtSec
+			if hasLimitVel {
+				limit := e.LimitVelocity.Speed.At(lifeT)
+				if limit >= 0 && !isBadFloat(limit) {
+					speed := float32(math.Hypot(float64(p.VX), float64(p.VY)))
+					if speed > limit {
+						d := clamp01(e.LimitVelocity.Dampen)
+						newSpeed := speed - (speed-limit)*d
+						if newSpeed <= 0 {
+							p.VX, p.VY = 0, 0
+						} else {
+							scale := newSpeed / speed
+							p.VX *= scale
+							p.VY *= scale
+						}
+					}
+				}
+			}
+			moveVX, moveVY := p.VX, p.VY
+			if hasVOL {
+				var volX, volY float32
+				if len(e.VelocityOverLifetime.X) > 0 {
+					if v := e.VelocityOverLifetime.X.At(lifeT); !isBadFloat(v) {
+						volX = v
+					}
+				}
+				if len(e.VelocityOverLifetime.Y) > 0 {
+					if v := e.VelocityOverLifetime.Y.At(lifeT); !isBadFloat(v) {
+						volY = v
+					}
+				}
+				if volX != 0 || volY != 0 {
+					if volRotateLocalToWorld {
+						volX, volY = volCos*volX-volSin*volY, volSin*volX+volCos*volY
+					} else if volRotateWorldToLocal {
+						volX, volY = volCos*volX+volSin*volY, -volSin*volX+volCos*volY
+					}
+					moveVX += volX
+					moveVY += volY
+				}
+			}
+			if hasSpeedCurve {
+				if sm := e.SpeedCurve.At(lifeT); !isBadFloat(sm) {
+					moveVX *= sm
+					moveVY *= sm
+				}
+			}
+			p.X += moveVX * dtSec
+			p.Y += moveVY * dtSec
+			if hasOrbit {
+				turns := p.orbitVelocity
+				if hasOrbitCurve {
+					c := e.OrbitVelocityCurve.At(lifeT)
+					if isBadFloat(c) {
+						turns = 0
+					} else if hasOrbitBase {
+						turns *= c
+					} else {
+						turns = c
+					}
+				}
+				if turns != 0 && !isBadFloat(turns) {
+					angle := float64(turns) * (2 * math.Pi) * float64(dtSec)
+					dx, dy := p.X, p.Y
+					if !isLocal {
+						dx, dy = p.X-e.X, p.Y-e.Y
+					}
+					if dx != 0 || dy != 0 {
+						sn, cs := math.Sincos(angle)
+						rx := float32(float64(dx)*cs - float64(dy)*sn)
+						ry := float32(float64(dx)*sn + float64(dy)*cs)
+						if isLocal {
+							p.X, p.Y = rx, ry
+						} else {
+							p.X, p.Y = e.X+rx, e.Y+ry
+						}
+					}
+				}
+			}
 
 			if collideActive {
 				wPrevX, wPrevY := prevPX, prevPY
@@ -1517,6 +1700,7 @@ func (e *Emitter) spawnAtWithParams(originX, originY, ivx, ivy float32, params E
 	damping := e.randFloat(e.DampingMin, e.DampingMax)
 	radialAccel := e.randFloat(e.RadialAccelMin, e.RadialAccelMax)
 	tangentialAccel := e.randFloat(e.TangentialAccelMin, e.TangentialAccelMax)
+	orbitVelocity := e.randFloat(e.OrbitVelocityMin, e.OrbitVelocityMax)
 
 	scale := float32(1)
 	if params.Size > 0 && !isBadFloat(params.Size) {
@@ -1558,6 +1742,7 @@ func (e *Emitter) spawnAtWithParams(originX, originY, ivx, ivy float32, params E
 		damping:         damping,
 		radialAccel:     radialAccel,
 		tangentialAccel: tangentialAccel,
+		orbitVelocity:   orbitVelocity,
 		scale:           scale,
 		curveFactor:     curveFactor,
 		startColor:      startColor,

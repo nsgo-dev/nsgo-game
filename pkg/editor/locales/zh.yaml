@@ -3780,6 +3780,15 @@ strings:
   particles.friction: 摩擦
   particles.gravityX: 重力 X
   particles.gravityY: 重力 Y
+  particles.gravityScale: 重力倍率
+  particles.orbitVelMin: 轨道速度最小（圈/秒）
+  particles.orbitVelMax: 轨道速度最大（圈/秒）
+  particles.dragQuadratic: 二次阻力
+  particles.limitVelDampen: 限速衰减
+  particles.turbStrength: 湍流强度
+  particles.turbOctaves: 湍流倍频
+  particles.turbScrollX: 湍流滚动 X
+  particles.turbScrollY: 湍流滚动 Y
   particles.height: 高度
   particles.initRotMax: 初始旋转最大
   particles.initRotMin: 初始旋转最小

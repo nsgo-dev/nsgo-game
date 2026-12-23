@@ -204,11 +204,57 @@
       "minimum": 0,
       "maximum": 3.4028234663852886e+38
     },
+    "dragQuadratic": {
+      "description": "DragQuadratic applies quadratic velocity drag dv/dt = -dragQuadratic * v^2 (>= 0).",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 3.4028234663852886e+38
+    },
+    "dragMultipliedBySize": {
+      "description": "DragMultipliedBySize scales linear drag, damping and dragQuadratic by each particle's current size when true.",
+      "type": "boolean"
+    },
     "gravity": {
       "description": "Gravity is constant 3D acceleration in world units per second squared.",
       "allOf": [
         {
           "$ref": "#/definitions/Vec3Doc"
+        }
+      ]
+    },
+    "gravityScale": {
+      "description": "GravityScale multiplies project physics.gravity3D (or SetWorldGravity) and adds it to gravity.",
+      "type": "number",
+      "minimum": -3.4028234663852886e+38,
+      "maximum": 3.4028234663852886e+38
+    },
+    "gravityScaleCurve": {
+      "description": "GravityScaleCurve optionally scales project physics.gravity3D (or SetWorldGravity) over normalized age t in [0, 1].",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
+    },
+    "velocityOverLifetime": {
+      "description": "VelocityOverLifetime adds a per-axis 3D velocity offset evaluated over normalized age t in [0, 1].",
+      "allOf": [
+        {
+          "$ref": "#/definitions/VelocityOverLifetime3DDoc"
+        }
+      ]
+    },
+    "speedModifier": {
+      "description": "SpeedModifier optionally multiplies each particle's effective movement speed over normalized age t in [0, 1].",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
+    },
+    "limitVelocity": {
+      "description": "LimitVelocity caps particle speed over normalized age t in [0, 1] with configurable dampen in [0, 1].",
+      "allOf": [
+        {
+          "$ref": "#/definitions/LimitVelocityDoc"
         }
       ]
     },
@@ -965,11 +1011,57 @@
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
+        "dragQuadratic": {
+          "description": "DragQuadratic applies quadratic velocity drag dv/dt = -dragQuadratic * v^2 (>= 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "dragMultipliedBySize": {
+          "description": "DragMultipliedBySize scales linear drag, damping and dragQuadratic by each particle's current size when true.",
+          "type": "boolean"
+        },
         "gravity": {
           "description": "Gravity is constant 3D acceleration in world units per second squared.",
           "allOf": [
             {
               "$ref": "#/definitions/Vec3Doc"
+            }
+          ]
+        },
+        "gravityScale": {
+          "description": "GravityScale multiplies project physics.gravity3D (or SetWorldGravity) and adds it to gravity.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "gravityScaleCurve": {
+          "description": "GravityScaleCurve optionally scales project physics.gravity3D (or SetWorldGravity) over normalized age t in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "velocityOverLifetime": {
+          "description": "VelocityOverLifetime adds a per-axis 3D velocity offset evaluated over normalized age t in [0, 1].",
+          "allOf": [
+            {
+              "$ref": "#/definitions/VelocityOverLifetime3DDoc"
+            }
+          ]
+        },
+        "speedModifier": {
+          "description": "SpeedModifier optionally multiplies each particle's effective movement speed over normalized age t in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "limitVelocity": {
+          "description": "LimitVelocity caps particle speed over normalized age t in [0, 1] with configurable dampen in [0, 1].",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LimitVelocityDoc"
             }
           ]
         },
@@ -1321,6 +1413,26 @@
             "minimum": -3.4028234663852886e+38,
             "maximum": 3.4028234663852886e+38
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "LimitVelocityDoc": {
+      "description": "LimitVelocityDoc describes a speed limit over normalized lifetime in YAML.",
+      "type": "object",
+      "properties": {
+        "speed": {
+          "description": "Speed is the maximum particle speed curve over normalized age t in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "dampen": {
+          "description": "Dampen controls how strongly excess speed blends toward speed each step, in [0, 1] (1 clamps hard).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
         }
       },
       "additionalProperties": false
@@ -1696,6 +1808,32 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 18446744073709552000
+        },
+        "octaves": {
+          "description": "Octaves is the number of fractal noise octaves summed (1..8; 0 or omitted uses 1).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "octaveScale": {
+          "description": "OctaveScale multiplies the spatial frequency of each successive octave (0 defaults to 2).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "octaveMultiplier": {
+          "description": "OctaveMultiplier multiplies the amplitude of each successive octave (0 defaults to 0.5).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "scroll": {
+          "description": "Scroll drifts the turbulence field in world units per second along (x, y, z), replacing the fixed phase direction when set.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Vec3Doc"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -1800,6 +1938,42 @@
           "items": {
             "$ref": "#/definitions/Vec3Doc"
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "VelocityOverLifetime3DDoc": {
+      "description": "VelocityOverLifetime3DDoc describes a 3D per-axis velocity-over-lifetime curve in YAML.",
+      "type": "object",
+      "properties": {
+        "x": {
+          "description": "X is the X velocity offset in world units per second over normalized age t in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "y": {
+          "description": "Y is the Y velocity offset in world units per second over normalized age t in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "z": {
+          "description": "Z is the Z velocity offset in world units per second over normalized age t in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "space": {
+          "description": "Space selects whether the velocity offset is in world (\"world\", default) or emitter-local (\"local\") coordinates.",
+          "type": "string",
+          "enum": [
+            "world",
+            "local"
+          ]
         }
       },
       "additionalProperties": false

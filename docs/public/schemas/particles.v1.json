@@ -138,6 +138,12 @@
       "minimum": -3.4028234663852886e+38,
       "maximum": 3.4028234663852886e+38
     },
+    "gravityScale": {
+      "description": "GravityScale multiplies project physics.gravity2D (or WorldGravityX/Y) and adds it to gravityX/gravityY.",
+      "type": "number",
+      "minimum": -3.4028234663852886e+38,
+      "maximum": 3.4028234663852886e+38
+    },
     "dampingMin": {
       "description": "DampingMin is the minimum of each particle's damping, picked at spawn: how much its speed drops per second, in points per second squared; zero or negative does not damp.",
       "type": "number",
@@ -149,6 +155,13 @@
       "type": "number",
       "minimum": -3.4028234663852886e+38,
       "maximum": 3.4028234663852886e+38
+    },
+    "dampingCurve": {
+      "description": "DampingCurve optionally multiplies each particle's damping over normalized lifetime in [0, 1].",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
     },
     "radialAccelMin": {
       "description": "RadialAccelMin is the minimum of each particle's acceleration away from the emitter's position (the local origin in local space), picked at spawn, in points per second squared; negative pulls particles in.",
@@ -162,6 +175,13 @@
       "minimum": -3.4028234663852886e+38,
       "maximum": 3.4028234663852886e+38
     },
+    "radialAccelCurve": {
+      "description": "RadialAccelCurve optionally multiplies each particle's radial acceleration over normalized lifetime in [0, 1].",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
+    },
     "tangentialAccelMin": {
       "description": "TangentialAccelMin is the minimum of each particle's acceleration at right angles to its radial direction, clockwise on screen when positive, picked at spawn, in points per second squared.",
       "type": "number",
@@ -173,6 +193,65 @@
       "type": "number",
       "minimum": -3.4028234663852886e+38,
       "maximum": 3.4028234663852886e+38
+    },
+    "tangentialAccelCurve": {
+      "description": "TangentialAccelCurve optionally multiplies each particle's tangential acceleration over normalized lifetime in [0, 1].",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
+    },
+    "orbitVelocityMin": {
+      "description": "OrbitVelocityMin is the minimum per-particle orbital angular speed around the emitter origin in turns per second (clockwise when positive).",
+      "type": "number",
+      "minimum": -3.4028234663852886e+38,
+      "maximum": 3.4028234663852886e+38
+    },
+    "orbitVelocityMax": {
+      "description": "OrbitVelocityMax is the maximum per-particle orbital angular speed around the emitter origin in turns per second.",
+      "type": "number",
+      "minimum": -3.4028234663852886e+38,
+      "maximum": 3.4028234663852886e+38
+    },
+    "orbitVelocityCurve": {
+      "description": "OrbitVelocityCurve optionally multiplies per-particle orbital speed over normalized lifetime in [0, 1] (or sets it directly in turns per second when orbitVelocityMin/Max are 0).",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
+    },
+    "velocityOverLifetime": {
+      "description": "VelocityOverLifetime adds a per-axis velocity offset evaluated over normalized lifetime in [0, 1].",
+      "allOf": [
+        {
+          "$ref": "#/definitions/VelocityOverLifetime2DDoc"
+        }
+      ]
+    },
+    "speedCurve": {
+      "description": "SpeedCurve optionally multiplies each particle's effective movement speed over normalized lifetime in [0, 1].",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
+    },
+    "limitVelocity": {
+      "description": "LimitVelocity caps particle speed over normalized lifetime in [0, 1] with configurable dampen in [0, 1].",
+      "allOf": [
+        {
+          "$ref": "#/definitions/LimitVelocityDoc"
+        }
+      ]
+    },
+    "dragQuadratic": {
+      "description": "DragQuadratic applies quadratic velocity drag dv/dt = -dragQuadratic * v^2 (>= 0).",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 3.4028234663852886e+38
+    },
+    "dragMultipliedBySize": {
+      "description": "DragMultipliedBySize scales linear damping and quadratic drag by each particle's current size when true.",
+      "type": "boolean"
     },
     "scaleMin": {
       "description": "ScaleMin is the minimum per-particle scale multiplier applied on top of sizeCurve.",
@@ -794,6 +873,12 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "gravityScale": {
+          "description": "GravityScale multiplies project physics.gravity2D (or WorldGravityX/Y) and adds it to gravityX/gravityY.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
         "dampingMin": {
           "description": "DampingMin is the minimum of each particle's damping, picked at spawn: how much its speed drops per second, in points per second squared; zero or negative does not damp.",
           "type": "number",
@@ -805,6 +890,13 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        },
+        "dampingCurve": {
+          "description": "DampingCurve optionally multiplies each particle's damping over normalized lifetime in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
         },
         "radialAccelMin": {
           "description": "RadialAccelMin is the minimum of each particle's acceleration away from the emitter's position (the local origin in local space), picked at spawn, in points per second squared; negative pulls particles in.",
@@ -818,6 +910,13 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "radialAccelCurve": {
+          "description": "RadialAccelCurve optionally multiplies each particle's radial acceleration over normalized lifetime in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
         "tangentialAccelMin": {
           "description": "TangentialAccelMin is the minimum of each particle's acceleration at right angles to its radial direction, clockwise on screen when positive, picked at spawn, in points per second squared.",
           "type": "number",
@@ -829,6 +928,65 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        },
+        "tangentialAccelCurve": {
+          "description": "TangentialAccelCurve optionally multiplies each particle's tangential acceleration over normalized lifetime in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "orbitVelocityMin": {
+          "description": "OrbitVelocityMin is the minimum per-particle orbital angular speed around the emitter origin in turns per second (clockwise when positive).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "orbitVelocityMax": {
+          "description": "OrbitVelocityMax is the maximum per-particle orbital angular speed around the emitter origin in turns per second.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "orbitVelocityCurve": {
+          "description": "OrbitVelocityCurve optionally multiplies per-particle orbital speed over normalized lifetime in [0, 1] (or sets it directly in turns per second when orbitVelocityMin/Max are 0).",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "velocityOverLifetime": {
+          "description": "VelocityOverLifetime adds a per-axis velocity offset evaluated over normalized lifetime in [0, 1].",
+          "allOf": [
+            {
+              "$ref": "#/definitions/VelocityOverLifetime2DDoc"
+            }
+          ]
+        },
+        "speedCurve": {
+          "description": "SpeedCurve optionally multiplies each particle's effective movement speed over normalized lifetime in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "limitVelocity": {
+          "description": "LimitVelocity caps particle speed over normalized lifetime in [0, 1] with configurable dampen in [0, 1].",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LimitVelocityDoc"
+            }
+          ]
+        },
+        "dragQuadratic": {
+          "description": "DragQuadratic applies quadratic velocity drag dv/dt = -dragQuadratic * v^2 (>= 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "dragMultipliedBySize": {
+          "description": "DragMultipliedBySize scales linear damping and quadratic drag by each particle's current size when true.",
+          "type": "boolean"
         },
         "scaleMin": {
           "description": "ScaleMin is the minimum per-particle scale multiplier applied on top of sizeCurve.",
@@ -1102,6 +1260,26 @@
       },
       "additionalProperties": false
     },
+    "LimitVelocityDoc": {
+      "description": "LimitVelocityDoc describes a speed limit over normalized lifetime in YAML.",
+      "type": "object",
+      "properties": {
+        "speed": {
+          "description": "Speed is the maximum particle speed curve over normalized age t in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "dampen": {
+          "description": "Dampen controls how strongly excess speed blends toward speed each step, in [0, 1] (1 clamps hard).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": false
+    },
     "ShapeDoc": {
       "description": "ShapeDoc describes a 2D emission shape in YAML.",
       "type": "object",
@@ -1333,6 +1511,32 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 18446744073709552000
+        },
+        "octaves": {
+          "description": "Octaves is the number of fractal noise octaves summed (1..8; 0 or omitted uses 1).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "octaveScale": {
+          "description": "OctaveScale multiplies the spatial frequency of each successive octave (0 defaults to 2).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "octaveMultiplier": {
+          "description": "OctaveMultiplier multiplies the amplitude of each successive octave (0 defaults to 0.5).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "scroll": {
+          "description": "Scroll drifts the turbulence field in points per second along (x, y).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Vec2Doc"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -1394,6 +1598,35 @@
           "items": {
             "$ref": "#/definitions/Vec2Doc"
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "VelocityOverLifetime2DDoc": {
+      "description": "VelocityOverLifetime2DDoc describes a 2D per-axis velocity-over-lifetime curve in YAML.",
+      "type": "object",
+      "properties": {
+        "x": {
+          "description": "X is the horizontal velocity offset in points per second over normalized age t in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "y": {
+          "description": "Y is the vertical velocity offset in points per second over normalized age t in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
+        },
+        "space": {
+          "description": "Space selects whether the velocity offset is in world (\"world\", default) or emitter-local (\"local\") coordinates.",
+          "type": "string",
+          "enum": [
+            "world",
+            "local"
+          ]
         }
       },
       "additionalProperties": false

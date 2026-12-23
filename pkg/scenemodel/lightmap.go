@@ -30,6 +30,8 @@ type BuildOptions struct {
 	MaterialVariants bool
 	// PhysicsLayers optionally resolves named collision layers and masks on cloth3d and collider3d components when building cloth simulations.
 	PhysicsLayers *sceneformat.PhysicsLayerTable
+	// WorldGravity3D optionally sets the 3D world gravity passed to 3D particle emitters (overriding any gravity read from game.yaml or a sceneformat.PhysicsGravityResolver).
+	WorldGravity3D *math3d.Vec3
 	// IgnoreDataLayers builds every object as if the scene declared no data layers (SceneDoc.DataLayers), whatever their states and editor-only flags, as an editor's viewport shows a scene for editing. The Built then has no data layers for Built.SetDataLayer to switch. Off by default, so a game builds the objects the layers allow and leaves editor-only ones out, as sceneformat.Build and sceneformat.PartitionScene do.
 	IgnoreDataLayers bool
 }

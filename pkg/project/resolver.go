@@ -14,6 +14,8 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/internal/projectwalk"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -54,6 +56,12 @@ type projectFiles struct {
 	// visLoaded caches the visibility layer table read from game.yaml until Refresh.
 	visLoaded bool
 	visLayers *sceneformat.VisibilityLayerTable
+	// gravLoaded caches physics.gravity2D and physics.gravity3D read from game.yaml until Refresh.
+	gravLoaded bool
+	grav2D     math2d.Vec2
+	hasGrav2D  bool
+	grav3D     math3d.Vec3
+	hasGrav3D  bool
 }
 
 // loadedAtlas is an atlas file's load result.
@@ -96,6 +104,7 @@ func (r *Resolver) Refresh() {
 	f.listed, f.atlasPaths, f.listErr = false, nil, nil
 	f.ldtkLoaded, f.ldtkOpts = false, tilemap.LDtkOptions{}
 	f.visLoaded, f.visLayers = false, nil
+	f.gravLoaded, f.grav2D, f.hasGrav2D, f.grav3D, f.hasGrav3D = false, math2d.Vec2{}, false, math3d.Vec3{}, false
 	clear(f.atlases)
 	clear(f.images)
 	f.materials = resource.NewLibrary(f.fsys)
@@ -313,6 +322,41 @@ func (r *Resolver) VisibilityLayers() *sceneformat.VisibilityLayerTable {
 		}
 	}
 	return f.visLayers
+}
+
+func (f *projectFiles) loadGravityLocked() {
+	if f.gravLoaded {
+		return
+	}
+	f.gravLoaded = true
+	if pf, err := ReadFS(f.fsys); err == nil && pf != nil && pf.Physics != nil {
+		if pf.Physics.Gravity2D != nil {
+			f.grav2D = math2d.Vec2{X: pf.Physics.Gravity2D.X, Y: pf.Physics.Gravity2D.Y}
+			f.hasGrav2D = true
+		}
+		if pf.Physics.Gravity3D != nil {
+			f.grav3D = math3d.Vec3{X: pf.Physics.Gravity3D.X, Y: pf.Physics.Gravity3D.Y, Z: pf.Physics.Gravity3D.Z}
+			f.hasGrav3D = true
+		}
+	}
+}
+
+// PhysicsGravity2D returns game.yaml's physics.gravity2D if set, implementing sceneformat.PhysicsGravityResolver.
+func (r *Resolver) PhysicsGravity2D() (math2d.Vec2, bool) {
+	f := r.files
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.loadGravityLocked()
+	return f.grav2D, f.hasGrav2D
+}
+
+// PhysicsGravity3D returns game.yaml's physics.gravity3D if set, implementing sceneformat.PhysicsGravityResolver.
+func (r *Resolver) PhysicsGravity3D() (math3d.Vec3, bool) {
+	f := r.files
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.loadGravityLocked()
+	return f.grav3D, f.hasGrav3D
 }
 
 // list returns the project's atlas files, walking it on first use. f.mu is held.

@@ -116,6 +116,7 @@ func (b *builder) particles3D(o *sceneformat.ObjectDoc, n *scene3d.Node, docPath
 		docPath:    slices.Clone(docPath),
 	}
 	em.Emitter.Prewarm = cfg.Prewarm
+	em.Emitter.SetWorldGravity(b.worldGravity3D)
 	if em.Attach != "" {
 		if cfg.Prewarm > 0 && em.Autostart {
 			em.pendingPrewarm = cfg.Prewarm

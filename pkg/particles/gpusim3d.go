@@ -250,6 +250,20 @@ func gpuUnsupportedField3D(cfg Emitter3DConfig) string {
 	switch {
 	case cfg.MaxTotalParticles > 0:
 		return "maxTotalParticles"
+	case cfg.GravityScale != 0:
+		return "gravityScale"
+	case len(cfg.GravityScaleCurve) > 0:
+		return "gravityScaleCurve"
+	case cfg.VelocityOverLifetime.active():
+		return "velocityOverLifetime"
+	case len(cfg.SpeedModifier) > 0:
+		return "speedModifier"
+	case cfg.LimitVelocity.active():
+		return "limitVelocity"
+	case cfg.DragQuadratic > 0:
+		return "dragQuadratic"
+	case cfg.DragMultipliedBySize:
+		return "dragMultipliedBySize"
 	case len(cfg.OrbitVelocity) > 0:
 		return "orbitVelocity"
 	case len(cfg.RadialAccel) > 0:

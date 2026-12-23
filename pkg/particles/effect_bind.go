@@ -93,8 +93,11 @@ func buildConfigBindSpec() *bindSpec {
 	root := scalarSpec(EffectParamFloat,
 		"x", "y", "rotation", "rate",
 		"speedMin", "speedMax", "angleMin", "angleMax",
-		"gravityX", "gravityY", "dampingMin", "dampingMax",
+		"gravityX", "gravityY", "gravityScale",
+		"dampingMin", "dampingMax",
 		"radialAccelMin", "radialAccelMax", "tangentialAccelMin", "tangentialAccelMax",
+		"orbitVelocityMin", "orbitVelocityMax",
+		"dragQuadratic",
 		"scaleMin", "scaleMax",
 		"initialRotationMin", "initialRotationMax", "rotationSpeedMin", "rotationSpeedMax",
 		"velocityStretch", "stretchMin", "stretchMax",
@@ -118,14 +121,31 @@ func buildConfigBindSpec() *bindSpec {
 		"strength", "radialStrength", "attenuation",
 		"directionX", "directionY", "directionality",
 	)
-	turbulence := scalarSpec(EffectParamFloat, "strength", "scale", "speed")
-	shape2D := scalarSpec(EffectParamFloat, "radius", "innerRadius", "width", "height", "length", "arc", "rotation")
+	turbulence := scalarSpec(EffectParamFloat, "strength", "scale", "speed", "octaveScale", "octaveMultiplier")
+	addScalars(turbulence, EffectParamInt, "octaves")
 	vec2 := scalarSpec(EffectParamFloat, "x", "y")
+	turbulence.fields["scroll"] = vec2
+	shape2D := scalarSpec(EffectParamFloat, "radius", "innerRadius", "width", "height", "length", "arc", "rotation")
 	shape2D.fields["offset"] = vec2
 	shape2D.fields["scale"] = vec2
+	vol2D := bindGroup(map[string]*bindSpec{
+		"x": floatCurve,
+		"y": floatCurve,
+	})
+	limitVel := bindGroup(map[string]*bindSpec{
+		"speed":  floatCurve,
+		"dampen": bindScalar(EffectParamFloat),
+	})
 	root.fields["shape"] = shape2D
 	root.fields["rateCurve"] = floatCurve
 	root.fields["bursts"] = bindList(burst)
+	root.fields["dampingCurve"] = floatCurve
+	root.fields["radialAccelCurve"] = floatCurve
+	root.fields["tangentialAccelCurve"] = floatCurve
+	root.fields["orbitVelocityCurve"] = floatCurve
+	root.fields["velocityOverLifetime"] = vol2D
+	root.fields["speedCurve"] = floatCurve
+	root.fields["limitVelocity"] = limitVel
 	root.fields["flipbook"] = flipbook
 	root.fields["attractors"] = bindList(attractor)
 	root.fields["turbulence"] = turbulence
@@ -147,7 +167,8 @@ func buildConfig3DBindSpec() *bindSpec {
 	floatCurve := buildFloatCurveBindSpec()
 	colorCurve := buildColorCurveBindSpec()
 	root := scalarSpec(EffectParamFloat,
-		"rate", "speedMin", "speedMax", "spread", "spherize", "randomizeDirection", "drag", "stretchFactor",
+		"rate", "speedMin", "speedMax", "spread", "spherize", "randomizeDirection",
+		"drag", "dragQuadratic", "gravityScale", "stretchFactor",
 		"sizeMin", "sizeMax", "initialRotationMin", "initialRotationMax",
 		"rotationSpeedMin", "rotationSpeedMax",
 	)
@@ -160,6 +181,17 @@ func buildConfig3DBindSpec() *bindSpec {
 	root.fields["up"] = vec3
 	root.fields["axis"] = vec3
 	root.fields["gravity"] = vec3
+	root.fields["gravityScaleCurve"] = floatCurve
+	root.fields["velocityOverLifetime"] = bindGroup(map[string]*bindSpec{
+		"x": floatCurve,
+		"y": floatCurve,
+		"z": floatCurve,
+	})
+	root.fields["speedModifier"] = floatCurve
+	root.fields["limitVelocity"] = bindGroup(map[string]*bindSpec{
+		"speed":  floatCurve,
+		"dampen": bindScalar(EffectParamFloat),
+	})
 	root.fields["sizeScaleMin"] = vec3
 	root.fields["sizeScaleMax"] = vec3
 	root.fields["rotation"] = quat
@@ -574,13 +606,21 @@ func clampBoundFloat(field string, v float64) float64 {
 		if v > MaxRateLimit {
 			return MaxRateLimit
 		}
-	case "dampingMin", "dampingMax", "drag", "spread",
+	case "dampingMin", "dampingMax", "drag", "dragQuadratic", "spread",
 		"scaleMin", "scaleMax",
 		"sizeMin", "sizeMax", "radius", "innerRadius", "width", "height", "depth", "length", "angle",
 		"bounce", "lifetime", "minDistance",
-		"velocityStretch", "stretchMin", "stretchMax", "fps", "offset", "attenuation", "scale":
+		"velocityStretch", "stretchMin", "stretchMax", "fps", "offset", "attenuation", "scale",
+		"octaveScale", "octaveMultiplier":
 		if v < 0 {
 			return 0
+		}
+	case "dampen":
+		if v < 0 {
+			return 0
+		}
+		if v > 1 {
+			return 1
 		}
 	}
 	return v

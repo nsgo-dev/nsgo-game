@@ -116,62 +116,96 @@ func (r SubEmitterRule) clone() SubEmitterRule {
 	}
 }
 
+// LimitVelocity caps particle speed over normalized lifetime [0, 1].
+type LimitVelocity struct {
+	// Speed is the maximum speed curve over normalized age [0, 1] (in points/s for 2D, world units/s for 3D).
+	// When empty, speed limiting is disabled.
+	Speed FloatCurve
+	// Dampen controls how strongly excess speed is reduced toward Speed each step, in [0, 1].
+	// 1 clamps hard to Speed; smaller values reduce the excess by Dampen each step (0 disables limiting).
+	Dampen float32
+}
+
+func (l LimitVelocity) active() bool {
+	return len(l.Speed) > 0 && l.Dampen > 0 && !isBadFloat(l.Dampen)
+}
+
+func (l LimitVelocity) clone() LimitVelocity {
+	out := l
+	if len(l.Speed) > 0 {
+		out.Speed = append(FloatCurve(nil), l.Speed...)
+	}
+	return out
+}
+
 // Config is a serializable, reloadable snapshot of an Emitter's configuration.
 type Config struct {
-	X, Y               float32
-	Rotation           float32
-	Space              SimulationSpace
-	Shape              Shape
-	Rate               float32
-	RateCurve          FloatCurve
-	RateCurveDuration  time.Duration
-	Bursts             []Burst
-	Prewarm            time.Duration
-	MaxParticles       int
-	Overflow           OverflowPolicy
-	LifetimeMin        time.Duration
-	LifetimeMax        time.Duration
-	SpeedMin           float32
-	SpeedMax           float32
-	AngleMin           float32
-	AngleMax           float32
-	AngleMode          AngleMode
-	GravityX           float32
-	GravityY           float32
-	DampingMin         float32
-	DampingMax         float32
-	RadialAccelMin     float32
-	RadialAccelMax     float32
-	TangentialAccelMin float32
-	TangentialAccelMax float32
-	ScaleMin           float32
-	ScaleMax           float32
-	InitialRotationMin float32
-	InitialRotationMax float32
-	RotationSpeedMin   float32
-	RotationSpeedMax   float32
-	SizeCurve          FloatCurve
-	SizeCurveMax       FloatCurve
-	AlphaCurve         FloatCurve
-	AlphaCurveMax      FloatCurve
-	RotationCurve      FloatCurve
-	RotationCurveMax   FloatCurve
-	ColorCurve         ColorCurve
-	StartColor         ColorCurve
-	Seed               uint64
-	Z                  int
-	Blend              core.CompositeOp
-	AlignToVelocity    bool
-	VelocityStretch    float32
-	StretchMin         float32
-	StretchMax         float32
-	Flipbook           Flipbook2D
-	Attractors         []Attractor2D
-	Turbulence         Turbulence2D
-	FrameNames         []string
-	Collision          CollisionConfig
-	Trail              *TrailConfig
-	SubEmitters        []SubEmitterRule
+	X, Y                 float32
+	Rotation             float32
+	Space                SimulationSpace
+	Shape                Shape
+	Rate                 float32
+	RateCurve            FloatCurve
+	RateCurveDuration    time.Duration
+	Bursts               []Burst
+	Prewarm              time.Duration
+	MaxParticles         int
+	Overflow             OverflowPolicy
+	LifetimeMin          time.Duration
+	LifetimeMax          time.Duration
+	SpeedMin             float32
+	SpeedMax             float32
+	AngleMin             float32
+	AngleMax             float32
+	AngleMode            AngleMode
+	GravityX             float32
+	GravityY             float32
+	GravityScale         float32
+	DampingMin           float32
+	DampingMax           float32
+	DampingCurve         FloatCurve
+	RadialAccelMin       float32
+	RadialAccelMax       float32
+	RadialAccelCurve     FloatCurve
+	TangentialAccelMin   float32
+	TangentialAccelMax   float32
+	TangentialAccelCurve FloatCurve
+	OrbitVelocityMin     float32
+	OrbitVelocityMax     float32
+	OrbitVelocityCurve   FloatCurve
+	VelocityOverLifetime VelocityOverLifetime2D
+	SpeedCurve           FloatCurve
+	LimitVelocity        LimitVelocity
+	DragQuadratic        float32
+	DragMultipliedBySize bool
+	ScaleMin             float32
+	ScaleMax             float32
+	InitialRotationMin   float32
+	InitialRotationMax   float32
+	RotationSpeedMin     float32
+	RotationSpeedMax     float32
+	SizeCurve            FloatCurve
+	SizeCurveMax         FloatCurve
+	AlphaCurve           FloatCurve
+	AlphaCurveMax        FloatCurve
+	RotationCurve        FloatCurve
+	RotationCurveMax     FloatCurve
+	ColorCurve           ColorCurve
+	StartColor           ColorCurve
+	Seed                 uint64
+	Z                    int
+	Blend                core.CompositeOp
+	AlignToVelocity      bool
+	VelocityStretch      float32
+	StretchMin           float32
+	StretchMax           float32
+	Flipbook             Flipbook2D
+	Attractors           []Attractor2D
+	Turbulence           Turbulence2D
+	FrameNames           []string
+	Collision            CollisionConfig
+	Trail                *TrailConfig
+	SubEmitters          []SubEmitterRule
 }
 
 func (c Config) clone() Config {
@@ -183,6 +217,23 @@ func (c Config) clone() Config {
 	if len(c.Bursts) > 0 {
 		out.Bursts = append([]Burst(nil), c.Bursts...)
 	}
+	if len(c.DampingCurve) > 0 {
+		out.DampingCurve = append(FloatCurve(nil), c.DampingCurve...)
+	}
+	if len(c.RadialAccelCurve) > 0 {
+		out.RadialAccelCurve = append(FloatCurve(nil), c.RadialAccelCurve...)
+	}
+	if len(c.TangentialAccelCurve) > 0 {
+		out.TangentialAccelCurve = append(FloatCurve(nil), c.TangentialAccelCurve...)
+	}
+	if len(c.OrbitVelocityCurve) > 0 {
+		out.OrbitVelocityCurve = append(FloatCurve(nil), c.OrbitVelocityCurve...)
+	}
+	out.VelocityOverLifetime = c.VelocityOverLifetime.clone()
+	if len(c.SpeedCurve) > 0 {
+		out.SpeedCurve = append(FloatCurve(nil), c.SpeedCurve...)
+	}
+	out.LimitVelocity = c.LimitVelocity.clone()
 	if len(c.SizeCurve) > 0 {
 		out.SizeCurve = append(FloatCurve(nil), c.SizeCurve...)
 	}
@@ -244,60 +295,72 @@ func NewEmitter(cfg Config) *Emitter {
 // Config returns a deep-copied Config reflecting the emitter's current settings.
 func (e *Emitter) Config() Config {
 	cfg := Config{
-		X:                  e.X,
-		Y:                  e.Y,
-		Rotation:           e.Rotation,
-		Space:              e.Space,
-		Shape:              e.Shape,
-		Rate:               e.Rate,
-		RateCurve:          e.RateCurve,
-		RateCurveDuration:  e.RateCurveDuration,
-		Bursts:             e.Bursts,
-		Prewarm:            e.Prewarm,
-		MaxParticles:       e.MaxParticles,
-		Overflow:           e.Overflow,
-		LifetimeMin:        e.LifetimeMin,
-		LifetimeMax:        e.LifetimeMax,
-		SpeedMin:           e.SpeedMin,
-		SpeedMax:           e.SpeedMax,
-		AngleMin:           e.AngleMin,
-		AngleMax:           e.AngleMax,
-		AngleMode:          e.AngleMode,
-		GravityX:           e.GravityX,
-		GravityY:           e.GravityY,
-		DampingMin:         e.DampingMin,
-		DampingMax:         e.DampingMax,
-		RadialAccelMin:     e.RadialAccelMin,
-		RadialAccelMax:     e.RadialAccelMax,
-		TangentialAccelMin: e.TangentialAccelMin,
-		TangentialAccelMax: e.TangentialAccelMax,
-		ScaleMin:           e.ScaleMin,
-		ScaleMax:           e.ScaleMax,
-		InitialRotationMin: e.InitialRotationMin,
-		InitialRotationMax: e.InitialRotationMax,
-		RotationSpeedMin:   e.RotationSpeedMin,
-		RotationSpeedMax:   e.RotationSpeedMax,
-		SizeCurve:          e.SizeCurve,
-		SizeCurveMax:       e.SizeCurveMax,
-		AlphaCurve:         e.AlphaCurve,
-		AlphaCurveMax:      e.AlphaCurveMax,
-		RotationCurve:      e.RotationCurve,
-		RotationCurveMax:   e.RotationCurveMax,
-		ColorCurve:         e.ColorCurve,
-		StartColor:         e.StartColor,
-		Seed:               e.Seed,
-		Z:                  e.Z,
-		Blend:              e.Blend,
-		AlignToVelocity:    e.AlignToVelocity,
-		VelocityStretch:    e.VelocityStretch,
-		StretchMin:         e.StretchMin,
-		StretchMax:         e.StretchMax,
-		Flipbook:           e.Flipbook,
-		Attractors:         e.Attractors,
-		Turbulence:         e.Turbulence,
-		Collision:          e.Collision,
-		Trail:              e.Trail,
-		SubEmitters:        e.SubEmitters,
+		X:                    e.X,
+		Y:                    e.Y,
+		Rotation:             e.Rotation,
+		Space:                e.Space,
+		Shape:                e.Shape,
+		Rate:                 e.Rate,
+		RateCurve:            e.RateCurve,
+		RateCurveDuration:    e.RateCurveDuration,
+		Bursts:               e.Bursts,
+		Prewarm:              e.Prewarm,
+		MaxParticles:         e.MaxParticles,
+		Overflow:             e.Overflow,
+		LifetimeMin:          e.LifetimeMin,
+		LifetimeMax:          e.LifetimeMax,
+		SpeedMin:             e.SpeedMin,
+		SpeedMax:             e.SpeedMax,
+		AngleMin:             e.AngleMin,
+		AngleMax:             e.AngleMax,
+		AngleMode:            e.AngleMode,
+		GravityX:             e.GravityX,
+		GravityY:             e.GravityY,
+		GravityScale:         e.GravityScale,
+		DampingMin:           e.DampingMin,
+		DampingMax:           e.DampingMax,
+		DampingCurve:         e.DampingCurve,
+		RadialAccelMin:       e.RadialAccelMin,
+		RadialAccelMax:       e.RadialAccelMax,
+		RadialAccelCurve:     e.RadialAccelCurve,
+		TangentialAccelMin:   e.TangentialAccelMin,
+		TangentialAccelMax:   e.TangentialAccelMax,
+		TangentialAccelCurve: e.TangentialAccelCurve,
+		OrbitVelocityMin:     e.OrbitVelocityMin,
+		OrbitVelocityMax:     e.OrbitVelocityMax,
+		OrbitVelocityCurve:   e.OrbitVelocityCurve,
+		VelocityOverLifetime: e.VelocityOverLifetime,
+		SpeedCurve:           e.SpeedCurve,
+		LimitVelocity:        e.LimitVelocity,
+		DragQuadratic:        e.DragQuadratic,
+		DragMultipliedBySize: e.DragMultipliedBySize,
+		ScaleMin:             e.ScaleMin,
+		ScaleMax:             e.ScaleMax,
+		InitialRotationMin:   e.InitialRotationMin,
+		InitialRotationMax:   e.InitialRotationMax,
+		RotationSpeedMin:     e.RotationSpeedMin,
+		RotationSpeedMax:     e.RotationSpeedMax,
+		SizeCurve:            e.SizeCurve,
+		SizeCurveMax:         e.SizeCurveMax,
+		AlphaCurve:           e.AlphaCurve,
+		AlphaCurveMax:        e.AlphaCurveMax,
+		RotationCurve:        e.RotationCurve,
+		RotationCurveMax:     e.RotationCurveMax,
+		ColorCurve:           e.ColorCurve,
+		StartColor:           e.StartColor,
+		Seed:                 e.Seed,
+		Z:                    e.Z,
+		Blend:                e.Blend,
+		AlignToVelocity:      e.AlignToVelocity,
+		VelocityStretch:      e.VelocityStretch,
+		StretchMin:           e.StretchMin,
+		StretchMax:           e.StretchMax,
+		Flipbook:             e.Flipbook,
+		Attractors:           e.Attractors,
+		Turbulence:           e.Turbulence,
+		Collision:            e.Collision,
+		Trail:                e.Trail,
+		SubEmitters:          e.SubEmitters,
 	}
 	if len(e.Frames) > 0 {
 		cfg.FrameNames = make([]string, len(e.Frames))
@@ -487,6 +550,7 @@ func (e *Emitter) triggerSubEmitters(trigger SubEmitterTrigger, wx, wy, wvx, wvy
 		if ch.ReduceFlashes == nil && e.ReduceFlashes != nil {
 			ch.ReduceFlashes = e.ReduceFlashes
 		}
+		ch.WorldGravityX, ch.WorldGravityY = e.WorldGravityX, e.WorldGravityY
 		ch.X, ch.Y = wx, wy
 		ch.burst(rule.burstCount(), wvx*rule.InheritVelocity, wvy*rule.InheritVelocity, true)
 	}

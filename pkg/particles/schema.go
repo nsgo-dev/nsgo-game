@@ -54,18 +54,42 @@ type EmitterFieldsDoc struct {
 	GravityX float32 `yaml:"gravityX,omitempty"`
 	// GravityY is constant vertical acceleration in points per second squared.
 	GravityY float32 `yaml:"gravityY,omitempty"`
+	// GravityScale multiplies project physics.gravity2D (or WorldGravityX/Y) and adds it to gravityX/gravityY.
+	GravityScale float32 `yaml:"gravityScale,omitempty"`
 	// DampingMin is the minimum of each particle's damping, picked at spawn: how much its speed drops per second, in points per second squared; zero or negative does not damp.
 	DampingMin float32 `yaml:"dampingMin,omitempty"`
 	// DampingMax is the maximum of each particle's damping, picked at spawn; a value not above dampingMin uses dampingMin.
 	DampingMax float32 `yaml:"dampingMax,omitempty"`
+	// DampingCurve optionally multiplies each particle's damping over normalized lifetime in [0, 1].
+	DampingCurve []FloatStopDoc `yaml:"dampingCurve,omitempty"`
 	// RadialAccelMin is the minimum of each particle's acceleration away from the emitter's position (the local origin in local space), picked at spawn, in points per second squared; negative pulls particles in.
 	RadialAccelMin float32 `yaml:"radialAccelMin,omitempty"`
 	// RadialAccelMax is the maximum of each particle's radial acceleration, picked at spawn; a value not above radialAccelMin uses radialAccelMin.
 	RadialAccelMax float32 `yaml:"radialAccelMax,omitempty"`
+	// RadialAccelCurve optionally multiplies each particle's radial acceleration over normalized lifetime in [0, 1].
+	RadialAccelCurve []FloatStopDoc `yaml:"radialAccelCurve,omitempty"`
 	// TangentialAccelMin is the minimum of each particle's acceleration at right angles to its radial direction, clockwise on screen when positive, picked at spawn, in points per second squared.
 	TangentialAccelMin float32 `yaml:"tangentialAccelMin,omitempty"`
 	// TangentialAccelMax is the maximum of each particle's tangential acceleration, picked at spawn; a value not above tangentialAccelMin uses tangentialAccelMin.
 	TangentialAccelMax float32 `yaml:"tangentialAccelMax,omitempty"`
+	// TangentialAccelCurve optionally multiplies each particle's tangential acceleration over normalized lifetime in [0, 1].
+	TangentialAccelCurve []FloatStopDoc `yaml:"tangentialAccelCurve,omitempty"`
+	// OrbitVelocityMin is the minimum per-particle orbital angular speed around the emitter origin in turns per second (clockwise when positive).
+	OrbitVelocityMin float32 `yaml:"orbitVelocityMin,omitempty"`
+	// OrbitVelocityMax is the maximum per-particle orbital angular speed around the emitter origin in turns per second.
+	OrbitVelocityMax float32 `yaml:"orbitVelocityMax,omitempty"`
+	// OrbitVelocityCurve optionally multiplies per-particle orbital speed over normalized lifetime in [0, 1] (or sets it directly in turns per second when orbitVelocityMin/Max are 0).
+	OrbitVelocityCurve []FloatStopDoc `yaml:"orbitVelocityCurve,omitempty"`
+	// VelocityOverLifetime adds a per-axis velocity offset evaluated over normalized lifetime in [0, 1].
+	VelocityOverLifetime *VelocityOverLifetime2DDoc `yaml:"velocityOverLifetime,omitempty"`
+	// SpeedCurve optionally multiplies each particle's effective movement speed over normalized lifetime in [0, 1].
+	SpeedCurve []FloatStopDoc `yaml:"speedCurve,omitempty"`
+	// LimitVelocity caps particle speed over normalized lifetime in [0, 1] with configurable dampen in [0, 1].
+	LimitVelocity *LimitVelocityDoc `yaml:"limitVelocity,omitempty"`
+	// DragQuadratic applies quadratic velocity drag dv/dt = -dragQuadratic * v^2 (>= 0).
+	DragQuadratic float32 `yaml:"dragQuadratic,omitempty" schema:"minimum=0"`
+	// DragMultipliedBySize scales linear damping and quadratic drag by each particle's current size when true.
+	DragMultipliedBySize bool `yaml:"dragMultipliedBySize,omitempty"`
 	// ScaleMin is the minimum per-particle scale multiplier applied on top of sizeCurve.
 	ScaleMin float32 `yaml:"scaleMin,omitempty" schema:"minimum=0"`
 	// ScaleMax is the maximum per-particle scale multiplier applied on top of sizeCurve.
@@ -322,6 +346,24 @@ type Attractor2DDoc struct {
 	VectorField *VectorField2DDoc `yaml:"vectorField,omitempty"`
 }
 
+// VelocityOverLifetime2DDoc describes a 2D per-axis velocity-over-lifetime curve in YAML.
+type VelocityOverLifetime2DDoc struct {
+	// X is the horizontal velocity offset in points per second over normalized age t in [0, 1].
+	X []FloatStopDoc `yaml:"x,omitempty"`
+	// Y is the vertical velocity offset in points per second over normalized age t in [0, 1].
+	Y []FloatStopDoc `yaml:"y,omitempty"`
+	// Space selects whether the velocity offset is in world ("world", default) or emitter-local ("local") coordinates.
+	Space string `yaml:"space,omitempty" schema:"enum=world|local"`
+}
+
+// LimitVelocityDoc describes a speed limit over normalized lifetime in YAML.
+type LimitVelocityDoc struct {
+	// Speed is the maximum particle speed curve over normalized age t in [0, 1].
+	Speed []FloatStopDoc `yaml:"speed,omitempty"`
+	// Dampen controls how strongly excess speed blends toward speed each step, in [0, 1] (1 clamps hard).
+	Dampen float32 `yaml:"dampen,omitempty" schema:"minimum=0,maximum=1"`
+}
+
 // Turbulence2DDoc describes seeded 2D curl-of-value-noise turbulence in YAML.
 type Turbulence2DDoc struct {
 	// Strength scales the turbulence acceleration in points per second squared.
@@ -332,6 +374,14 @@ type Turbulence2DDoc struct {
 	Speed float32 `yaml:"speed,omitempty"`
 	// Seed mixes into the emitter seed for deterministic turbulence variation.
 	Seed uint64 `yaml:"seed,omitempty"`
+	// Octaves is the number of fractal noise octaves summed (1..8; 0 or omitted uses 1).
+	Octaves int `yaml:"octaves,omitempty" schema:"minimum=0,maximum=8"`
+	// OctaveScale multiplies the spatial frequency of each successive octave (0 defaults to 2).
+	OctaveScale float32 `yaml:"octaveScale,omitempty" schema:"minimum=0"`
+	// OctaveMultiplier multiplies the amplitude of each successive octave (0 defaults to 0.5).
+	OctaveMultiplier float32 `yaml:"octaveMultiplier,omitempty" schema:"minimum=0"`
+	// Scroll drifts the turbulence field in points per second along (x, y).
+	Scroll *Vec2Doc `yaml:"scroll,omitempty"`
 }
 
 // Flipbook2DDoc describes animated 2D frame playback in YAML.

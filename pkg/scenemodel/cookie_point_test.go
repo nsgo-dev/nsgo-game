@@ -311,9 +311,9 @@ transmission: 0.5
 ior: 1.5
 `
 	fsys := fstest.MapFS{
-		"lights/lamp_cube.png":  {Data: encodePNG(t, makePointCubeStripWhiteFace(32, gpu.CubeFacePosX))},
-		"mats/toon.mat.yaml":    {Data: []byte(toonMatYAML)},
-		"mats/trans.mat.yaml":   {Data: []byte(transMatYAML)},
+		"lights/lamp_cube.png": {Data: encodePNG(t, makePointCubeStripWhiteFace(32, gpu.CubeFacePosX))},
+		"mats/toon.mat.yaml":   {Data: []byte(toonMatYAML)},
+		"mats/trans.mat.yaml":  {Data: []byte(transMatYAML)},
 	}
 
 	makeSceneYAML := func(matPath string, shadows bool) string {
