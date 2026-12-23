@@ -3,7 +3,6 @@ package render3d
 import (
 	"bytes"
 	"math"
-	"reflect"
 	"runtime"
 	"slices"
 	"testing"
@@ -133,36 +132,96 @@ func makeParallelTestCubeWithSeams(subdiv int) Mesh {
 	return m
 }
 
+func vec2BitsEqual(a, b []math3d.Vec2) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if math.Float32bits(a[i].X) != math.Float32bits(b[i].X) ||
+			math.Float32bits(a[i].Y) != math.Float32bits(b[i].Y) {
+			return false
+		}
+	}
+	return true
+}
+
+func vec3BitsEqual(a, b []math3d.Vec3) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if math.Float32bits(a[i].X) != math.Float32bits(b[i].X) ||
+			math.Float32bits(a[i].Y) != math.Float32bits(b[i].Y) ||
+			math.Float32bits(a[i].Z) != math.Float32bits(b[i].Z) {
+			return false
+		}
+	}
+	return true
+}
+
+func vec4BitsEqual(a, b []math3d.Vec4) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if math.Float32bits(a[i].X) != math.Float32bits(b[i].X) ||
+			math.Float32bits(a[i].Y) != math.Float32bits(b[i].Y) ||
+			math.Float32bits(a[i].Z) != math.Float32bits(b[i].Z) ||
+			math.Float32bits(a[i].W) != math.Float32bits(b[i].W) {
+			return false
+		}
+	}
+	return true
+}
+
+func customAttrsBitsEqual(a, b map[string]VertexAttribute) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || va.Format != vb.Format || va.Components != vb.Components || len(va.Data) != len(vb.Data) {
+			return false
+		}
+		for i := range va.Data {
+			if math.Float32bits(va.Data[i]) != math.Float32bits(vb.Data[i]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func assertSimplifyOutputsEqual(t *testing.T, label string, a, b simplifyOutput) {
 	t.Helper()
-	if !slices.Equal(a.positions, b.positions) {
+	if !vec3BitsEqual(a.positions, b.positions) {
 		t.Fatalf("%s: positions differ (%d vs %d)", label, len(a.positions), len(b.positions))
 	}
-	if !slices.Equal(a.normals, b.normals) {
+	if !vec3BitsEqual(a.normals, b.normals) {
 		t.Fatalf("%s: normals differ", label)
 	}
-	if !slices.Equal(a.uvs, b.uvs) {
+	if !vec2BitsEqual(a.uvs, b.uvs) {
 		t.Fatalf("%s: uvs differ", label)
 	}
-	if !slices.Equal(a.uv2s, b.uv2s) {
+	if !vec2BitsEqual(a.uv2s, b.uv2s) {
 		t.Fatalf("%s: uv2s differ", label)
 	}
 	if !slices.Equal(a.colors, b.colors) {
 		t.Fatalf("%s: colors differ", label)
 	}
-	if !slices.Equal(a.linearColors, b.linearColors) {
+	if !vec4BitsEqual(a.linearColors, b.linearColors) {
 		t.Fatalf("%s: linearColors differ", label)
 	}
-	if !slices.Equal(a.tangents, b.tangents) {
+	if !vec4BitsEqual(a.tangents, b.tangents) {
 		t.Fatalf("%s: tangents differ", label)
 	}
 	if !slices.Equal(a.joints, b.joints) {
 		t.Fatalf("%s: joints differ", label)
 	}
-	if !slices.Equal(a.weights, b.weights) {
+	if !vec4BitsEqual(a.weights, b.weights) {
 		t.Fatalf("%s: weights differ", label)
 	}
-	if !reflect.DeepEqual(a.custom, b.custom) {
+	if !customAttrsBitsEqual(a.custom, b.custom) {
 		t.Fatalf("%s: custom attributes differ", label)
 	}
 	if !slices.Equal(a.indices, b.indices) {
@@ -178,7 +237,7 @@ func TestSimplifyMeshParallelDeterminism(t *testing.T) {
 	if len(sphere.Indices)/3 < simplifyParallelMinTris {
 		t.Fatalf("sphere setup: %d tris < %d", len(sphere.Indices)/3, simplifyParallelMinTris)
 	}
-	plane := makeParallelTestPlane(100) // 20,000 tris
+	plane := makeParallelTestPlane(100)       // 20,000 tris
 	cube := makeParallelTestCubeWithSeams(40) // 19,200 tris
 
 	cases := []struct {
@@ -408,4 +467,202 @@ func TestSimplifyMeshParallelQualityParity(t *testing.T) {
 		t.Logf("ratio=%v: tris par=%d base=%d; maxErr par=%.6f base=%.6f; rmsErr par=%.6f base=%.6f",
 			ratio, parTris, baseTris, parMax, baseMax, parRMS, baseRMS)
 	}
+}
+
+func assertClosedManifold(t *testing.T, label string, m Mesh) {
+	t.Helper()
+	posMap := make(map[posKey]int32, len(m.Positions))
+	vertPos := make([]int32, len(m.Positions))
+	for i, p := range m.Positions {
+		pk := makePosKey(p)
+		pid, ok := posMap[pk]
+		if !ok {
+			pid = int32(len(posMap))
+			posMap[pk] = pid
+		}
+		vertPos[i] = pid
+	}
+
+	type edgeKey struct{ a, b int32 }
+	type triKey struct{ a, b, c int32 }
+	edgeCount := make(map[edgeKey]int, len(m.Indices))
+	seenTris := make(map[triKey]struct{}, len(m.Indices)/3)
+
+	for i := 0; i+2 < len(m.Indices); i += 3 {
+		p0 := vertPos[m.Indices[i]]
+		p1 := vertPos[m.Indices[i+1]]
+		p2 := vertPos[m.Indices[i+2]]
+		if p0 == p1 || p1 == p2 || p2 == p0 {
+			t.Fatalf("%s: degenerate triangle %d with repeated spatial vertex (%d, %d, %d)", label, i/3, p0, p1, p2)
+		}
+		tk := [3]int32{p0, p1, p2}
+		if tk[0] > tk[1] {
+			tk[0], tk[1] = tk[1], tk[0]
+		}
+		if tk[1] > tk[2] {
+			tk[1], tk[2] = tk[2], tk[1]
+		}
+		if tk[0] > tk[1] {
+			tk[0], tk[1] = tk[1], tk[0]
+		}
+		key := triKey{tk[0], tk[1], tk[2]}
+		if _, dup := seenTris[key]; dup {
+			t.Fatalf("%s: duplicate triangle %v", label, key)
+		}
+		seenTris[key] = struct{}{}
+
+		tri := [3]int32{p0, p1, p2}
+		for k := range 3 {
+			a, b := tri[k], tri[(k+1)%3]
+			if a > b {
+				a, b = b, a
+			}
+			edgeCount[edgeKey{a, b}]++
+		}
+	}
+
+	for e, c := range edgeCount {
+		if c != 2 {
+			t.Fatalf("%s: non-manifold edge %v has incident triangle count %d (want 2)", label, e, c)
+		}
+	}
+}
+
+// TestSimplifyMeshParallelManifoldClosedSphere verifies that Pass 1's cross-cluster link-condition
+// guard prevents non-manifold edges and duplicate triangles on dense closed manifold meshes.
+func TestSimplifyMeshParallelManifoldClosedSphere(t *testing.T) {
+	sphere := makeParallelTestUVSphere(128, 128, 1.0)
+	for _, ratio := range []float32{0.5, 0.25, 0.05} {
+		out, err := SimplifyMesh(sphere, SimplifyOptions{Ratio: ratio})
+		if err != nil {
+			t.Fatalf("SimplifyMesh(ratio=%v): %v", ratio, err)
+		}
+		assertClosedManifold(t, "uv_sphere", out)
+	}
+}
+
+// TestSimplifyMeshParallelEdgeCasesAndAttributes verifies determinism and invariants for
+// non-indexed dense meshes, UV2s + Tangents (with and without UVs), extreme TargetTriangles
+// values, and dense meshes containing degenerate triangles where targetTris >= liveTris.
+func TestSimplifyMeshParallelEdgeCasesAndAttributes(t *testing.T) {
+	workerCounts := []int{1, 2, 4, 8}
+
+	checkDet := func(t *testing.T, name string, in simplifyInput, opts SimplifyOptions) simplifyOutput {
+		t.Helper()
+		ref, err := simplifyCoreWithWorkers(in, opts, 1)
+		if err != nil {
+			t.Fatalf("%s workers=1: %v", name, err)
+		}
+		for _, w := range workerCounts[1:] {
+			got, err := simplifyCoreWithWorkers(in, opts, w)
+			if err != nil {
+				t.Fatalf("%s workers=%d: %v", name, w, err)
+			}
+			assertSimplifyOutputsEqual(t, name, ref, got)
+		}
+		return ref
+	}
+
+	// 1. Non-indexed dense mesh (len(Indices) == 0).
+	t.Run("non_indexed_dense", func(t *testing.T) {
+		plane := makeParallelTestPlane(100) // 20,000 tris
+		var nonIdx Mesh
+		nonIdx.Positions = make([]math3d.Vec3, 0, len(plane.Indices))
+		nonIdx.Normals = make([]math3d.Vec3, 0, len(plane.Indices))
+		nonIdx.UVs = make([]math3d.Vec2, 0, len(plane.Indices))
+		for _, idx := range plane.Indices {
+			nonIdx.Positions = append(nonIdx.Positions, plane.Positions[idx])
+			nonIdx.Normals = append(nonIdx.Normals, plane.Normals[idx])
+			nonIdx.UVs = append(nonIdx.UVs, plane.UVs[idx])
+		}
+		in := simplifyInput{
+			positions: nonIdx.Positions,
+			normals:   nonIdx.Normals,
+			uvs:       nonIdx.UVs,
+		}
+		res := checkDet(t, "non_indexed_dense", in, SimplifyOptions{Ratio: 0.2})
+		if got := len(res.indices) / 3; got < 3800 || got > 4200 {
+			t.Fatalf("non-indexed dense tri count = %d, want ~4000", got)
+		}
+	})
+
+	// 2. Dense mesh with UV2s and Tangents (both with UVs and without UVs).
+	t.Run("uv2_and_tangents_with_and_without_uvs", func(t *testing.T) {
+		sphere := makeParallelTestUVSphere(128, 128, 1.0)
+		n := len(sphere.Positions)
+		sphere.UV2s = make([]math3d.Vec2, n)
+		for i, uv := range sphere.UVs {
+			sphere.UV2s[i] = math3d.Vec2{X: uv.X * 0.5, Y: 0.25 + uv.Y*0.5}
+		}
+		if err := sphere.GenerateTangents(); err != nil {
+			t.Fatalf("GenerateTangents: %v", err)
+		}
+
+		// With UVs (tangents regenerated by SimplifyMesh).
+		withUVs := simplifyInput{
+			positions: sphere.Positions,
+			normals:   sphere.Normals,
+			uvs:       sphere.UVs,
+			uv2s:      sphere.UV2s,
+			tangents:  sphere.Tangents,
+			indices:   sphere.Indices,
+		}
+		checkDet(t, "uv2_tangents_with_uvs", withUVs, SimplifyOptions{Ratio: 0.25})
+
+		// Without UVs (tangents interpolated and renormalized, handedness W preserved).
+		noUVs := simplifyInput{
+			positions: sphere.Positions,
+			normals:   sphere.Normals,
+			uv2s:      sphere.UV2s,
+			tangents:  sphere.Tangents,
+			indices:   sphere.Indices,
+		}
+		resNoUV := checkDet(t, "uv2_tangents_without_uvs", noUVs, SimplifyOptions{Ratio: 0.25})
+		if len(resNoUV.tangents) != len(resNoUV.positions) || len(resNoUV.uv2s) != len(resNoUV.positions) {
+			t.Fatalf("without UVs: tangents=%d uv2s=%d positions=%d", len(resNoUV.tangents), len(resNoUV.uv2s), len(resNoUV.positions))
+		}
+		for i, tan := range resNoUV.tangents {
+			if tan.W != 1 && tan.W != -1 {
+				t.Fatalf("tangent %d handedness W=%v, want ±1", i, tan.W)
+			}
+		}
+	})
+
+	// 3. Explicit TargetTriangles edge cases on a dense mesh.
+	t.Run("target_triangles_edge_cases", func(t *testing.T) {
+		plane := makeParallelTestPlane(100) // 20,000 tris
+		liveTris := len(plane.Indices) / 3
+		in := simplifyInput{
+			positions: plane.Positions,
+			normals:   plane.Normals,
+			uvs:       plane.UVs,
+			indices:   plane.Indices,
+		}
+
+		// TargetTriangles: 1 (extreme decimation down to minimal border-preserving hull).
+		resMin := checkDet(t, "target_1", in, SimplifyOptions{TargetTriangles: 1})
+		if got := len(resMin.indices) / 3; got == 0 || got >= liveTris/10 {
+			t.Fatalf("TargetTriangles=1 produced %d tris from %d", got, liveTris)
+		}
+
+		// TargetTriangles: liveTris - 1 (single-collapse edge case).
+		resNear := checkDet(t, "target_live_minus_1", in, SimplifyOptions{TargetTriangles: liveTris - 1})
+		if got := len(resNear.indices) / 3; got > liveTris-1 || got < liveTris-4 {
+			t.Fatalf("TargetTriangles=%d produced %d tris", liveTris-1, got)
+		}
+
+		// Dense mesh with degenerate triangles where liveTris < rawTriCount and targetTris >= liveTris.
+		degen := plane
+		degen.Indices = append(slices.Clone(plane.Indices), 0, 0, 0, 1, 1, 2)
+		inDegen := simplifyInput{
+			positions: degen.Positions,
+			normals:   degen.Normals,
+			uvs:       degen.UVs,
+			indices:   degen.Indices,
+		}
+		resDegen := checkDet(t, "degen_noop_target", inDegen, SimplifyOptions{TargetTriangles: liveTris + 10})
+		if got := len(resDegen.indices) / 3; got != liveTris {
+			t.Fatalf("degenerate strip noop: got %d tris, want %d", got, liveTris)
+		}
+	})
 }

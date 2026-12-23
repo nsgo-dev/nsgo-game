@@ -905,7 +905,7 @@ func simplifyCoreWithWorkers(in simplifyInput, opts SimplifyOptions, workers int
 
 	var bvh *sourceTriBVH
 	maxErrSq := float64(opts.MaxError) * float64(opts.MaxError)
-	if opts.MaxError > 0 {
+	if opts.MaxError > 0 && targetTris < liveTris {
 		bvh = buildSourceTriBVH(bvhTris)
 	}
 
@@ -929,24 +929,26 @@ func simplifyCoreWithWorkers(in simplifyInput, opts SimplifyOptions, workers int
 		tris:        tris,
 		liveTris:    liveTris,
 		diagSq:      diagSq,
-		faceQ:       make([]symQuadric, numPos),
-		faceArea:    make([]float64, numPos),
-		borderQ:     make([]symQuadric, numPos),
-		kinds:       make([]vtxKind, numPos),
-		deadPos:     make([]bool, numPos),
-		ver:         make([]uint32, numPos),
 		bvh:         bvh,
 		maxError:    opts.MaxError,
 		maxErrSq:    maxErrSq,
 	}
-	state.buildAdjacency()
-	state.accumulateQuadricsAndClassify(workers, true, true)
+	if targetTris < liveTris {
+		state.faceQ = make([]symQuadric, numPos)
+		state.faceArea = make([]float64, numPos)
+		state.borderQ = make([]symQuadric, numPos)
+		state.kinds = make([]vtxKind, numPos)
+		state.deadPos = make([]bool, numPos)
+		state.ver = make([]uint32, numPos)
+		state.buildAdjacency()
+		state.accumulateQuadricsAndClassify(workers, true, true)
 
-	if liveTris >= simplifyParallelMinTris && targetTris < liveTris {
-		state = state.simplifyClustered(targetTris, workers)
-	} else {
-		h := state.populateInitialHeap(workers)
-		state.decimate(targetTris, h)
+		if liveTris >= simplifyParallelMinTris {
+			state = state.simplifyClustered(targetTris, workers)
+		} else {
+			h := state.populateInitialHeap(workers)
+			state.decimate(targetTris, h)
+		}
 	}
 
 	return state.compactOutput(in, custom), nil
@@ -1291,6 +1293,25 @@ func (s *simplifyMeshState) evaluateDirection(u, v int32, es *evalScratch, compa
 	// Never delete all remaining triangles of the mesh.
 	if s.liveTris-len(sharedTri) < 1 {
 		return false, 0, vec3d{}
+	}
+
+	// Pass 1 cross-cluster link-condition guard: when collapsing an interior vertex u onto a
+	// cluster-border vertex v, reject if u is also adjacent to another cluster-border vertex
+	// w not in S_c(u, v). Otherwise collapsing u -> v would create a new edge (v, w) between
+	// two cluster-border vertices that could collide with another cluster on merge.
+	if s.clusterBorder != nil && s.clusterBorder[v] {
+		for _, ti := range trisU {
+			t := &s.tris[ti]
+			if t.dead {
+				continue
+			}
+			for k := range 3 {
+				w := t.p[k]
+				if w != u && w != v && mark[w] != gShared && s.clusterBorder[w] {
+					return false, 0, vec3d{}
+				}
+			}
+		}
 	}
 
 	// Link condition: N(u) ∩ N(v) == S(u, v) in O(deg(v)) via generation marks.
