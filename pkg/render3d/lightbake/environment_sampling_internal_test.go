@@ -289,12 +289,13 @@ func TestEnvironmentSamplingSeesWhatItsRaysSee(t *testing.T) {
 	}
 }
 
-// TestEnvironmentSamplingObeysBounceLimits looks at a plastic floor by way of a mirror that takes the only glossy bounce, so the floor's highlight of the sky is dark and light sampling must not bring it back.
+// TestEnvironmentSamplingObeysBounceLimits looks at a plastic floor by way of a mirror. When that takes the only glossy bounce, the floor's highlight of the sky is dark and light sampling must not bring it back; with path guiding, light sampling must be weighted against the guided directions too.
 func TestEnvironmentSamplingObeysBounceLimits(t *testing.T) {
 	mirror := StaticMesh{Object: "mirror", Mesh: cameraQuad(3), World: math3d.RotateY(math3d.DegToRad(70)), Material: Material{BaseColor: math3d.Vec3One(), Metallic: 1, Roughness: 0.05}}
 	scene := quadScene(Material{BaseColor: math3d.Vec3{X: 0.2, Y: 0.2, Z: 0.2}, Roughness: 0.4}, softSunSky(), mirror)
 	scene.Meshes[0].World = math3d.Translate(math3d.Vec3{Z: -6})
 	agree(t, "no limit", scene, CameraRenderOptions{Bounces: 3})
+	agree(t, "guided", scene, CameraRenderOptions{Bounces: 3, PathGuiding: &PathGuidingOptions{}})
 	agree(t, "one glossy bounce", scene, CameraRenderOptions{Bounces: 3, GlossyBounces: 1})
 }
 
@@ -341,6 +342,7 @@ func TestEnvironmentSamplingInterreflection(t *testing.T) {
 		"diffuse 1":   {DiffuseBounces: 1, FilterGlossy: 1},
 		"no caustics": {DisableReflectiveCaustics: true, DisableRefractiveCaustics: true},
 		"sobol":       {Sampler: CameraSamplerSobol},
+		"guided":      {PathGuiding: &PathGuidingOptions{}},
 	} {
 		t.Run(name, func(t *testing.T) { compareInterreflection(t, opts) })
 	}
@@ -588,11 +590,32 @@ func TestEnvironmentSamplingHair(t *testing.T) {
 	}
 }
 
+// TestEnvironmentSamplingWeighsGuidedDirections lights a lone floor with the sky: once path guiding has learned where the sky is bright, its directions and light sampling must still share the light so that it adds up to what sampled directions alone give.
+func TestEnvironmentSamplingWeighsGuidedDirections(t *testing.T) {
+	scene := quadScene(Material{BaseColor: math3d.Vec3{X: 0.7, Y: 0.7, Z: 0.7}, Roughness: 0.6}, softSunSky())
+	rt := pathTracer(scene)
+	eye := Ray{Origin: math3d.Vec3{Z: 1}, Dir: math3d.Vec3{X: 0.3, Z: -1}.Norm()}
+	want, v := meanPathLuminance(rt, eye, 1, 200000)
+	rt.environment = newEnvironmentSampler(rt)
+	rt.guide = newPathGuide(newGuideField(math3d.AABB{Min: math3d.Vec3{X: -20, Y: -20, Z: -1}, Max: math3d.Vec3{X: 20, Y: 20, Z: 1}}, 0.8), true)
+	rt.guide.field.always = true
+	for pass := range uint64(4) {
+		got, w := meanPathLuminance(rt, eye, 2+pass, 40000)
+		if math.Abs(got-want) > 5*math.Sqrt(v+w) {
+			t.Errorf("after %d passes: %.4f, want %.4f, standard error %.4f", pass, got, want, math.Sqrt(v+w))
+		}
+		rt.guide.field.learn([][]guideRecord{rt.guide.records}, 3)
+		rt.guide.field.endPass(20000, false)
+		rt.guide.records = rt.guide.records[:0]
+	}
+}
+
 // environmentVariants adds environment sampling to every option linking is tested with, plus random walks under DirectOnly.
 func environmentVariants() map[string]CameraRenderOptions {
 	v := linkVariants()
 	v["sobol"] = CameraRenderOptions{Sampler: CameraSamplerSobol}
 	v["limits"] = CameraRenderOptions{DiffuseBounces: 1, GlossyBounces: 2, TransparentBounces: 1, ClampIndirect: 3, DisableReflectiveCaustics: true}
+	v["guided"] = CameraRenderOptions{PathGuiding: &PathGuidingOptions{}}
 	v["hair"] = CameraRenderOptions{Hair: &HairOptions{}}
 	v["direct walk"] = CameraRenderOptions{DirectOnly: true, RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{}}
 	for name, o := range v {
