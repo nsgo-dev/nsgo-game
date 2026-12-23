@@ -15571,7 +15571,7 @@
 		"BuiltObject.Cursor": "Cursor is the hover or drag cursor hint reported by BuiltPointerDispatcher.Cursor when this object is active. Zero (core.CursorAuto) inherits from Parent or falls back to core.CursorDefault.",
 		"BuiltObject.Doc": "Doc is the source object definition.",
 		"BuiltObject.Effect": "Effect is the live effect player built from Doc.Particles.Effect, or nil when the object has none. BuiltScene.Update steps it and BuiltScene.Draw draws it at the object's world transform, tinted by the object's and layer's modulate and alpha; BuiltObject.Sync and BuiltScene.SetParticleQuality keep its placement, tint and quality current.",
-		"BuiltObject.Emitter": "Emitter is the live 2D particle emitter built from Doc.Particles, or nil when the object has none. BuiltScene.Update steps it and BuiltScene.Draw draws it at the object's world transform.",
+		"BuiltObject.Emitter": "Emitter is the live 2D particle emitter built from Doc.Particles, or nil when the object has none. BuiltScene.Update steps it and BuiltScene.Draw draws it at the object's world transform, offset by the emitter file's x, y and rotation in the object's frame.",
 		"BuiltObject.EventMode": "EventMode controls how this object participates in BuiltScene pointer hit-testing and BuiltPointerDispatcher routing. Zero (scene.EventAuto) is interactive when this object or an ancestor defines pointer handlers or a non-auto Cursor. scene.EventPassive skips this object as a direct target while still allowing Children to receive events. scene.EventNone excludes this object and its entire subtree so pointer events pass through.",
 		"BuiltObject.Graphics": "Graphics is the live retained 2D vector graphic built from Doc.Graphics2D, or nil when none is configured.",
 		"BuiltObject.Hidden": "Hidden suppresses rendering of this object and its descendants without changing the document alpha.",
@@ -17419,7 +17419,8 @@
 		"whenExpr": "whenExpr is a parsed When expression, optionally pre-compiled when variable types were known at Connect/Parse time.",
 		"wholeFloat": "wholeFloat is a whole-number float, as strconv formats it, that encodes with \".0\" appended so that it reads back as a float.",
 		"wildcardListener": "wildcardListener records an active wildcard Listen(\"\", event, ...) subscription so objects added later via Signals.Add also receive it.",
-		"yamlLeaf": "yamlLeaf is one scalar or sequence value of a YAML document with the path it is written at."
+		"yamlLeaf": "yamlLeaf is one scalar or sequence value of a YAML document with the path it is written at.",
+		"BuiltScene.particleLevel": "particleLevel is the level SetParticleQuality last set, which effect players instantiated later start at."
 	},
 	"skeletal": {
 		"AimConstraint": "AimConstraint (LookAt) rotates a bone so its local aim axis (AxisX, AxisY) points toward a world-space target, optionally clamped within [MinAngle, MaxAngle] radians relative to bind pose and blended by Mix.\n\nWhen both AxisX and AxisY are 0, the aim axis defaults to +X (1, 0). When both MinAngle and MaxAngle are 0, rotation is unconstrained.",
