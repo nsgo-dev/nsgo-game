@@ -52,7 +52,7 @@ func referenceGridBodies(t *testing.T, tag string) []*physics3d.Body {
 	return g.AddCollidersToWorld(physics3d.NewWorld(), world3d.GridColliderOptions{Tag: tag})
 }
 
-func near3(a, b physics3d.Vec3, tol float64) bool {
+func nearPhysics3(a, b physics3d.Vec3, tol float64) bool {
 	return math.Abs(float64(a.X-b.X)) <= tol && math.Abs(float64(a.Y-b.Y)) <= tol && math.Abs(float64(a.Z-b.Z)) <= tol
 }
 
@@ -92,7 +92,7 @@ func TestBuildPhysicsGridMapCollidersBoxesMatchAddCollidersToWorld(t *testing.T)
 	for i, w := range want {
 		g := got[i]
 		if !g.Static || g.Tag != "level" || g.Friction != w.Friction || g.Shape.Kind != physics3d.ShapeBox ||
-			!near3(g.Pos, w.Pos, 1e-6) || !near3(g.Shape.Box.HalfExtents, w.Shape.Box.HalfExtents, 1e-6) {
+			!nearPhysics3(g.Pos, w.Pos, 1e-6) || !nearPhysics3(g.Shape.Box.HalfExtents, w.Shape.Box.HalfExtents, 1e-6) {
 			t.Fatalf("level body %d = (static %v, tag %q, pos %v, half %v), want (true, %q, %v, %v)", i, g.Static, g.Tag, g.Pos, g.Shape.Box.HalfExtents, "level", w.Pos, w.Shape.Box.HalfExtents)
 		}
 		if !slices.Contains(ps.World3D.Bodies(), g) {
@@ -109,7 +109,7 @@ func TestBuildPhysicsGridMapCollidersBoxesMatchAddCollidersToWorld(t *testing.T)
 	}
 	for i, w := range want {
 		p := world.TransformPoint(math3d.Vec3{X: w.Pos.X, Y: w.Pos.Y, Z: w.Pos.Z})
-		if g := got[i]; !near3(g.Pos, physics3d.Vec3{X: p.X, Y: p.Y, Z: p.Z}, 1e-4) || math.Abs(float64(g.Rot.Dot(rot))) < 1-1e-6 || !near3(g.Shape.Box.HalfExtents, w.Shape.Box.HalfExtents, 1e-6) {
+		if g := got[i]; !nearPhysics3(g.Pos, physics3d.Vec3{X: p.X, Y: p.Y, Z: p.Z}, 1e-4) || math.Abs(float64(g.Rot.Dot(rot))) < 1-1e-6 || !nearPhysics3(g.Shape.Box.HalfExtents, w.Shape.Box.HalfExtents, 1e-6) {
 			t.Fatalf("moved body %d = (pos %v, rot %v), want (%v, %v)", i, g.Pos, g.Rot, p, rot)
 		}
 	}
@@ -157,7 +157,7 @@ layers:
 		faces := 0
 		for _, tri := range tm.Triangles {
 			c := tri.A.Add(tri.B).Add(tri.C).Scale(1.0 / 3)
-			if !near3(c, center, 0.5+1e-4) {
+			if !nearPhysics3(c, center, 0.5+1e-4) {
 				continue
 			}
 			faces++
