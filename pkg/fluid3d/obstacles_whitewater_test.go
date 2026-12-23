@@ -77,7 +77,7 @@ func TestDomainStaticSolidWallBlocksAndDeflectsPlume(t *testing.T) {
 	if bottomDens <= 1.0 {
 		t.Fatalf("expected substantial smoke below wall, got %.4f", bottomDens)
 	}
-	if topDens > 1e-6 {
+	if !(topDens <= 1e-6) {
 		t.Fatalf("smoke leaked through full solid wall: topDens=%.6f", topDens)
 	}
 
@@ -395,7 +395,7 @@ func TestLiquidSurfaceTensionVorticityAndVariableViscosity(t *testing.T) {
 	}
 	avgLeft := sumLeft / float64(cntLeft)
 	avgRight := sumRight / float64(cntRight)
-	if avgRight >= avgLeft*0.85 {
+	if !(avgRight < avgLeft*0.85) {
 		t.Fatalf("expected high-viscosity right half to damp speed: left=%.4f right=%.4f", avgLeft, avgRight)
 	}
 
@@ -586,7 +586,7 @@ func TestStaticAndDynamicObstacleCoexistenceAtomicityAndReset(t *testing.T) {
 		t.Fatalf("Domain static wall received moving velocity: %v", vStatic)
 	}
 	vDyn := dom.SampleVelocity([3]float32{0.35, 0, 0})
-	if math.Abs(float64(vDyn[0]-3.0)) > 0.25 {
+	if !(math.Abs(float64(vDyn[0]-3.0)) <= 0.25) {
 		t.Fatalf("Domain moving obstacle velocity = %v, want X ~3.0", vDyn)
 	}
 	// Atomic SetDynamicObstacles: NaN obstacle returns error and preserves prior dynamic solid state.
@@ -626,7 +626,7 @@ func TestStaticAndDynamicObstacleCoexistenceAtomicityAndReset(t *testing.T) {
 		t.Fatalf("LiquidDomain static wall received moving velocity: %v", lvStatic)
 	}
 	lvDyn := ld.SampleVelocity([3]float32{0.35, 0, 0})
-	if math.Abs(float64(lvDyn[0]-3.0)) > 0.25 {
+	if !(math.Abs(float64(lvDyn[0]-3.0)) <= 0.25) {
 		t.Fatalf("LiquidDomain moving obstacle velocity = %v, want X ~3.0", lvDyn)
 	}
 	distBefore := ld.ObstacleDistance([3]float32{0.35, 0, 0})
@@ -667,7 +667,7 @@ func TestAnisotropicGridMovingObstacleVelocity(t *testing.T) {
 		t.Fatalf("SetDynamicObstacles: %v", err)
 	}
 	v := dom.SampleVelocity([3]float32{0, 0, 0})
-	if math.Abs(float64(v[0]-2.5)) > 0.25 {
+	if !(math.Abs(float64(v[0]-2.5)) <= 0.25) {
 		t.Fatalf("anisotropic Domain moving velocity = %v, want X ~2.5", v)
 	}
 
@@ -688,12 +688,12 @@ func TestAnisotropicGridMovingObstacleVelocity(t *testing.T) {
 	}
 	ld.Step()
 	lv := ld.SampleVelocity([3]float32{0, 0, 0})
-	if math.Abs(float64(lv[0]-2.5)) > 0.25 {
+	if !(math.Abs(float64(lv[0]-2.5)) <= 0.25) {
 		t.Fatalf("anisotropic LiquidDomain moving velocity = %v, want X ~2.5", lv)
 	}
 	// Check face right outside the X half-extent (x = 1.0 is the outer face of cell i=5, 0.4m > minH*1.5 from box surface).
 	lvEdge := ld.SampleVelocity([3]float32{0.5, 0, 0})
-	if math.Abs(float64(lvEdge[0]-2.5)) > 0.25 {
+	if !(math.Abs(float64(lvEdge[0]-2.5)) <= 0.25) {
 		t.Fatalf("anisotropic LiquidDomain edge face velocity = %v, want X ~2.5", lvEdge)
 	}
 }
@@ -705,11 +705,11 @@ func TestDegenerateObstacleCapsule(t *testing.T) {
 		Radius: 0.25,
 	}
 	dCenter := cap.SignedDistance([3]float32{0.1, -0.2, 0.3})
-	if math.IsNaN(float64(dCenter)) || math.Abs(float64(dCenter+0.25)) > 1e-5 {
+	if math.IsNaN(float64(dCenter)) || !(math.Abs(float64(dCenter+0.25)) <= 1e-5) {
 		t.Fatalf("degenerate capsule center SDF = %v, want -0.25", dCenter)
 	}
 	dSurf := cap.SignedDistance([3]float32{0.35, -0.2, 0.3})
-	if math.IsNaN(float64(dSurf)) || math.Abs(float64(dSurf)) > 1e-5 {
+	if math.IsNaN(float64(dSurf)) || !(math.Abs(float64(dSurf)) <= 1e-5) {
 		t.Fatalf("degenerate capsule surface SDF = %v, want 0", dSurf)
 	}
 	dom, err := fluid3d.NewDomain(fluid3d.Config{
@@ -945,7 +945,7 @@ func TestDomainThinWallFastJetAndSurfaceTensionNearSolid(t *testing.T) {
 	for k := range nz {
 		for j := range ny {
 			for i := nx/2 + 2; i < nx; i++ {
-				if dens[i+nx*(j+ny*k)] > 1e-5 {
+				if !(dens[i+nx*(j+ny*k)] <= 1e-5) {
 					t.Fatalf("fast jet tunneled through thin solid wall at (%d,%d,%d): dens=%v", i, j, k, dens[i+nx*(j+ny*k)])
 				}
 			}

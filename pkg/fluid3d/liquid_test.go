@@ -51,7 +51,7 @@ func TestLiquidDamBreakConservesParticlesAndVolume(t *testing.T) {
 	var sdf []float32
 	sdf = dom.SurfaceSDF(sdf, 0)
 	v0 := dom.SurfaceVolume(sdf)
-	if want := 0.3 * 0.6 * 0.4; math.Abs(v0-want)/want > 0.1 {
+	if want := 0.3 * 0.6 * 0.4; !(math.Abs(v0-want)/want <= 0.1) {
 		t.Fatalf("initial surface volume %.4f, want about %.4f", v0, want)
 	}
 	maxDev := 0.0
@@ -203,7 +203,7 @@ func TestObstacleMeshMatchesBox(t *testing.T) {
 		}
 		for _, p := range [][3]float32{{0.1, 0, -0.1}, {0.25, 0.05, -0.1}, {0.5, 0, -0.1}, {0.4, 0.4, 0.2}, {-0.3, -0.25, 0}, {0.1, 0.19, -0.1}} {
 			got, want := mesh.SignedDistance(p), box.SignedDistance(p)
-			if math.Abs(float64(got-want)) > 1e-5 {
+			if !(math.Abs(float64(got-want)) <= 1e-5) {
 				t.Fatalf("flip=%v: mesh distance at %v = %v, box %v", flip, p, got, want)
 			}
 		}
@@ -228,7 +228,7 @@ func TestLiquidFillSeedsInsideSubCells(t *testing.T) {
 		for a := range 3 {
 			sub := float64(p[a]+0.5) * res * ppa
 			frac := sub - math.Floor(sub)
-			if frac < 0.25-1e-4 || frac > 0.75+1e-4 {
+			if frac < 0.25-1e-4 || !(frac <= 0.75+1e-4) {
 				t.Fatalf("particle %d axis %d sits at sub-cell offset %v, want within [0.25, 0.75]", i, a, frac)
 			}
 		}

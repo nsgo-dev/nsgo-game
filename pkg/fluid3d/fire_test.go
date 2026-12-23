@@ -64,10 +64,10 @@ func TestDomainFuelBurnsIntoConfinedFlameAndSmoke(t *testing.T) {
 	flame, temp, dens := dom.Flame(), dom.Temperature(), dom.Density()
 	flameCells, smokeCells := 0, 0
 	for i, f := range flame {
-		if f < 0 || f > 1 {
+		if f < 0 || !(f <= 1) {
 			t.Fatalf("flame[%d] = %v, want within [0, 1]", i, f)
 		}
-		if f > 0 {
+		if !(f <= 0) {
 			flameCells++
 			if temp[i] < fireIgnition {
 				t.Fatalf("flame[%d] = %v in a cell at temperature %v below ignition %v", i, f, temp[i], fireIgnition)

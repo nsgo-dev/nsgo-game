@@ -199,7 +199,7 @@ func TestDomainClosedMassConservation(t *testing.T) {
 	relErr := math.Abs(after-initial) / initial
 	// Documented semi-Lagrangian closed-domain mass conservation tolerance: <= 5% over 24 steps.
 	const maxRelDrift = 0.05
-	if relErr > maxRelDrift {
+	if !(relErr <= maxRelDrift) {
 		t.Fatalf("closed-domain density drift %.4f exceeds tolerance %.2f (initial=%.4f after=%.4f)", relErr, maxRelDrift, initial, after)
 	}
 }
@@ -244,7 +244,7 @@ func TestDomainHotPlumeRisesAndDivergenceBounded(t *testing.T) {
 	// Documented projected velocity divergence bound after 24 RBGS iterations: <= 0.15 s^-1.
 	const maxDivergenceBound float32 = 0.15
 	maxDiv := dom.MaxDivergence()
-	if maxDiv > maxDivergenceBound {
+	if !(maxDiv <= maxDivergenceBound) {
 		t.Fatalf("projected velocity MaxDivergence = %.6f exceeds bound %.4f", maxDiv, maxDivergenceBound)
 	}
 }
@@ -268,7 +268,7 @@ func TestDomainMovingSourceChangesInjection(t *testing.T) {
 		domA.Step(srcRight)
 	}
 	cMoved := domA.DensityCentroid()
-	if cLeft[0] >= -0.15 {
+	if !(cLeft[0] < -0.15) {
 		t.Fatalf("expected left-biased centroid before moving source, got X=%.4f", cLeft[0])
 	}
 	if cMoved[0] <= cLeft[0]+0.2 {
@@ -328,7 +328,7 @@ func TestDomainLightTransmittanceSelfShadowing(t *testing.T) {
 	if topCell < 0.9 {
 		t.Fatalf("sunlit top cell transmittance = %.4f, want >= 0.9", topCell)
 	}
-	if bottomCell >= topCell-0.3 {
+	if !(bottomCell < topCell-0.3) {
 		t.Fatalf("expected strong self-shadowing below plume: top=%.4f bottom=%.4f", topCell, bottomCell)
 	}
 }
@@ -366,12 +366,12 @@ func TestDomainNegativeBuoyancySinks(t *testing.T) {
 	for step := range 12 {
 		dom.Step()
 		c := dom.DensityCentroid()
-		if c[1] >= prev {
+		if !(c[1] < prev) {
 			t.Fatalf("step %d: centroid Y %.5f did not fall below %.5f", step, c[1], prev)
 		}
 		prev = c[1]
 	}
-	if prev > start[1]-0.03 {
+	if !(prev <= start[1]-0.03) {
 		t.Fatalf("heavy puff sank only from Y=%.4f to Y=%.4f", start[1], prev)
 	}
 }
