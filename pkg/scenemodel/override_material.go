@@ -20,11 +20,7 @@ func (r *Renderer) CameraLayout() *gpu.BindGroupLayout {
 	return r.cam.Layout()
 }
 
-// DrawLayout returns the @group(2) ([render3d.PBRDrawGroup]) bind group layout
-// bound by r for per-part world transforms and draw uniforms, or nil when r is
-// nil or closed. Pass it as [render3d.CustomShaderDesc.DrawLayout] when
-// compiling a [*render3d.CustomMaterial] for [Renderer.SetOverrideMaterial] so
-// the override shader can read pbr_draw.model and pbr_draw.normal_matrix.
+// DrawLayout returns the @group(2) ([render3d.PBRDrawGroup]) bind group layout bound by r for per-part world transforms and draw uniforms, or nil when r is nil or closed. Pass it as [render3d.CustomShaderDesc.DrawLayout] when compiling a [*render3d.CustomMaterial] for [Renderer.SetOverrideMaterial] so the override shader can read pbr_draw.model and transform normals with (pbr_draw.normal_matrix * vec4<f32>(normal, 0.0)).xyz. Use the normal matrix only that way: a toon part carries its specular in the matrix's fourth column and its face shadow in the w of the other three.
 func (r *Renderer) DrawLayout() *gpu.BindGroupLayout {
 	if r == nil || r.closed {
 		return nil
