@@ -97,3 +97,39 @@ func TestRendererClipZeroVariantOverheadWhenInactive(t *testing.T) {
 		t.Fatalf("active clipPipelineCount = 0, want > 0")
 	}
 }
+
+func TestRendererClipUnframedRetireCap(t *testing.T) {
+	before := render3d.ResourceSummary()
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	r, err := NewRenderer(nil, dev, &Built{}, RendererOptions{Label: "clip.retire.cap"})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	// Do NOT call r.BeginFrame(), so r.clip.frameStarted remains false.
+	for i := range sceneClipUnframedRetireCap + 8 {
+		buf, err := dev.CreateBuffer(nil, gpu.BufferDesc{
+			Label: "clip.retire.buf",
+			Size:  sceneClipDrawUniformSize,
+			Usage: gpu.UsageUniform | gpu.UsageCopyDst,
+		})
+		if err != nil {
+			t.Fatalf("iter %d CreateBuffer: %v", i, err)
+		}
+		r.retireClipBuf(buf)
+		if len(r.clip.retiredBufs) > sceneClipUnframedRetireCap {
+			t.Fatalf("iter %d retiredBufs = %d, exceeds cap %d", i, len(r.clip.retiredBufs), sceneClipUnframedRetireCap)
+		}
+	}
+	if len(r.clip.retiredBufs) != sceneClipUnframedRetireCap {
+		t.Fatalf("retiredBufs = %d, want cap %d", len(r.clip.retiredBufs), sceneClipUnframedRetireCap)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if after := render3d.ResourceSummary(); after != before {
+		t.Fatalf("resource leak after unframed retire cap Close: before=%+v after=%+v", before, after)
+	}
+}

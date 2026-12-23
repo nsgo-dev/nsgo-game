@@ -4609,6 +4609,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 	}
 	r.framePrepared = false
 	_ = r.flushRetiredLightmapBindGroups()
+	r.clip.preparedPlanes = r.clip.planes
 	if err := lights.Validate(); err != nil {
 		return fmt.Errorf("scenemodel: lights: %w", err)
 	}

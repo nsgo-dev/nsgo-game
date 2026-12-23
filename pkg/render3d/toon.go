@@ -1505,6 +1505,9 @@ func NewToonPipeline(cx *core.Scope, dev *gpu.Device, opts ToonPipelineOptions) 
 	label := opts.Label
 	if label == "" {
 		label = "render3d.toon"
+		if opts.ClipPlanesLayout != nil {
+			label += ".clip"
+		}
 	}
 	cull := gpu.CullBack
 	if opts.DoubleSided {
@@ -1562,6 +1565,9 @@ func NewToonOutlinePipeline(cx *core.Scope, dev *gpu.Device, opts ToonPipelineOp
 	label := opts.Label
 	if label == "" {
 		label = "render3d.toon.outline"
+		if opts.ClipPlanesLayout != nil {
+			label += ".clip"
+		}
 	}
 	colorFmt := opts.ColorFormat
 	if colorFmt == gpu.FormatUndefined {

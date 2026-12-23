@@ -52,6 +52,7 @@ func TestClipPlaneValidationAndMath(t *testing.T) {
 		{Normal: math3d.Vec3{X: float32(math.Inf(1))}},
 		{Normal: math3d.Vec3{X: 1}, Distance: float32(math.NaN())},
 		{Normal: math3d.Vec3{X: 1}, Distance: float32(math.Inf(-1))},
+		{Normal: math3d.Vec3{X: 1e-5}, Distance: 1e35}, // overflows float32 on normalization
 	}
 	for i, bad := range invalid {
 		if err := bad.Validate(); !errors.Is(err, ErrInvalidClipPlane) {
@@ -107,7 +108,7 @@ func TestClipPlanesModesAndSanitization(t *testing.T) {
 		Planes: []ClipPlane{
 			{}, // invalid: zero normal
 			{Normal: math3d.Vec3{X: float32(math.NaN())}}, // invalid
-			{Normal: math3d.Vec3{X: 2}, Distance: 1},      // valid -> (1,0,0), d=1
+			{Normal: math3d.Vec3{X: 2}, Distance: 1},      // valid -> (1,0,0), d=0.5
 			{Normal: math3d.Vec3{Y: 3}, Distance: -2},
 			{Normal: math3d.Vec3{Z: 4}},
 			{Normal: math3d.Vec3{X: -1}},
@@ -874,5 +875,198 @@ func TestShadowClipPlanes(t *testing.T) {
 				t.Fatalf("combined primary+secondary clipped shadow wrote %d texels, want %d +/- %d (opaque=%d)", qtrN, want14, tol, opaqueN)
 			}
 		})
+	}
+}
+
+func TestClipPlanesAlphaMaskRetainedLinearShadowGrowAndZeroLeaks(t *testing.T) {
+	before := ResourceSummary()
+
+	const size = 64
+	sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	// All resources created with cx == nil and Retained: true to verify nil-scope
+	// resource tracking + zero-leak cleanup on Close().
+	clip, err := NewGPUClipPlanes(nil, dev, ClipPlanes{
+		Planes: []ClipPlane{{Normal: math3d.Vec3{X: 1}}}, // keep x >= 0
+	}, ClipPlanesBufferOptions{Label: "test.retained.clip", Retained: true})
+	if err != nil {
+		t.Fatalf("NewGPUClipPlanes(nil, Retained=true): %v", err)
+	}
+
+	camBuf, err := NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 2, 1, 0.1, 10)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	camBuf.WriteCamera(cam)
+
+	matDefs, err := NewMaterialDefaults(nil, dev, MaterialDefaultsOptions{Retained: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2x2 texture: top row (v < 0.5) opaque red, bottom row (v >= 0.5) transparent.
+	maskTex, err := UploadTexturePixels(nil, dev, PixelBuffer{
+		Width:  2,
+		Height: 2,
+		Format: gpu.FormatRGBA8Unorm,
+		Pixels: []byte{
+			255, 40, 40, 255, 255, 40, 40, 255,
+			255, 40, 40, 0, 255, 40, 40, 0,
+		},
+	}, TextureUpload{Label: "clip.mask", Retained: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nearest, err := NewGPUSampler(nil, dev, SamplerNearestClamp())
+	if err != nil {
+		t.Fatal(err)
+	}
+	quad, err := UploadMesh(nil, dev, clipTestQuad(), MeshUpload{Label: "clip.quad", Retained: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. AlphaMask + ClipPlanes + LinearOutput: true on NewMaterialPipeline.
+	matScope := core.NewRoot(core.RootOptions{})
+	matPipe, err := NewMaterialPipeline(matScope, dev, camBuf.Layout(), matDefs.Layout(), MaterialPipelineOptions{
+		DepthFormat:      gpu.FormatDepth24Plus,
+		AlphaMode:        AlphaMask,
+		DoubleSided:      true,
+		LinearOutput:     true,
+		ClipPlanesLayout: clip.Layout(),
+	})
+	if err != nil {
+		t.Fatalf("NewMaterialPipeline(AlphaMask+LinearOutput+Clip): %v", err)
+	}
+	mat := DefaultMaterial()
+	mat.BaseColorFactor = [4]float32{1, 1, 1, 1}
+	mat.BaseColorTexture = maskTex
+	mat.BaseColorSampler = nearest
+	mat.EmissiveFactor = [3]float32{0.8, 0.1, 0.1}
+	mat.AlphaMode = AlphaMask
+	mat.AlphaCutoff = 0.5
+	mat.DoubleSided = true
+	gpuMat, err := NewGPUMaterial(nil, dev, matDefs, mat, MaterialUpload{
+		Retained: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bg := core.RGBA(0x000040, 1)
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: bg,
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreStore,
+			ClearDepth:   1.0,
+		},
+	})
+	pass.SetPipeline(matPipe)
+	pass.SetBindGroup(CameraGroup, camBuf.BindGroup())
+	gpuMat.Bind(pass)
+	clip.BindAt(pass, 2)
+	quad.Draw(pass)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+
+	img := sr.Image()
+	isBG := func(x, y int) bool {
+		c := img.RGBAAt(x, y)
+		return c.R < 15 && c.G < 15 && c.B > 40
+	}
+	// Top-right (x > 0, v < 0.5): survives both AlphaMask and ClipPlanes.
+	if isBG(3*size/4, size/4) {
+		t.Fatalf("AlphaMask+ClipPlanes top-right clipped unexpectedly: %v", img.RGBAAt(3*size/4, size/4))
+	}
+	// Top-left (x < 0, v < 0.5): discarded by ClipPlanes.
+	if !isBG(size/4, size/4) {
+		t.Fatalf("AlphaMask+ClipPlanes top-left not clipped: %v", img.RGBAAt(size/4, size/4))
+	}
+	// Bottom-right (x > 0, v >= 0.5): discarded by AlphaMask.
+	if !isBG(3*size/4, 3*size/4) {
+		t.Fatalf("AlphaMask+ClipPlanes bottom-right not alpha-masked: %v", img.RGBAAt(3*size/4, 3*size/4))
+	}
+
+	// 2. ShadowCutout with > 16 distinct clip plane sets (exercises shadowClipState.grow + resetSlots)
+	// and Retained: true with cx == nil.
+	dirShadow, err := NewDirectionalShadowMap(nil, dev, ShadowMapOptions{
+		Label:      "clip.grow.shadow",
+		Resolution: 32,
+		MaxCasters: 64,
+		Retained:   true,
+	})
+	if err != nil {
+		t.Fatalf("NewDirectionalShadowMap: %v", err)
+	}
+	dirCfg := DefaultDirectionalShadowConfig()
+	dirCfg.Direction = math3d.Vec3{Y: -1}
+	dirCfg.OrthoSize = 4
+	dirCfg.Resolution = 32
+	if _, err := dirShadow.Update(dev, dirCfg); err != nil {
+		t.Fatal(err)
+	}
+	cm := cutoutTestCard(1)
+	cardMesh, err := UploadMesh(nil, dev, Mesh{
+		Positions: cm.Positions,
+		Normals:   cm.Normals,
+		UVs:       cm.UVs,
+		Indices:   cm.Indices,
+	}, MeshUpload{Label: "clip.grow.card"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	whiteTex, err := UploadTexturePixels(nil, dev, PixelBuffer{
+		Width: 1, Height: 1, Format: gpu.FormatRGBA8Unorm, Pixels: []byte{255, 255, 255, 255},
+	}, TextureUpload{Label: "clip.grow.white"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for passIdx := range 2 {
+		enc := dev.BeginEncoder()
+		sp := dirShadow.BeginShadowPass(dev, enc)
+		for i := range 20 {
+			cp := ClipPlanes{
+				Planes:      []ClipPlane{{Normal: math3d.Vec3{X: 1}, Distance: -0.5 + float32(i)*0.05}},
+				ClipShadows: true,
+			}
+			if !dirShadow.DrawCutoutCaster(sp, cardMesh, math3d.Mat4Identity(), ShadowDoubleSided, false, ShadowCutout{
+				Texture:    whiteTex,
+				Sampler:    nearest,
+				Alpha:      1,
+				ClipPlanes: &cp,
+			}) {
+				t.Fatalf("pass %d caster %d DrawCutoutCaster returned false", passIdx, i)
+			}
+		}
+		sp.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+	}
+	if dirShadow.cutout.clip.capacity < 20 {
+		t.Fatalf("expected shadowClipState.grow() capacity >= 20, got %d", dirShadow.cutout.clip.capacity)
+	}
+
+	// Close everything explicitly (cx == nil for shadow map & clip buffer) and assert zero ResourceSummary leaks.
+	matScope.Dispose()
+	for _, closer := range []interface{ Close() error }{
+		dirShadow, cardMesh, whiteTex, gpuMat, quad, nearest, maskTex, matDefs, camBuf, clip,
+	} {
+		if err := closer.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	}
+	if after := ResourceSummary(); after != before {
+		t.Fatalf("ResourceSummary leak with cx==nil after Close: before=%+v after=%+v", before, after)
 	}
 }

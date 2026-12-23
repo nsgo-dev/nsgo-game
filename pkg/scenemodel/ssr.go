@@ -187,10 +187,7 @@ var (
 
 func getSSRNormalRoughnessShader() (*gpu.ShaderModule, error) {
 	ssrNormalShaderCache.once.Do(func() {
-		m, err := gpu.CompileShader(gpu.ShaderDesc{
-			Label:  "scenemodel.ssr.normal_roughness",
-			Source: ssrNormalRoughnessWGSL,
-		})
+		m, err := compileCachedWGSL(ssrNormalRoughnessWGSL)
 		if err != nil {
 			ssrNormalShaderCache.err = fmt.Errorf("scenemodel: compile ssr normal+roughness shader: %w", err)
 			return
@@ -533,7 +530,7 @@ func (r *Renderer) buildSSRNormalPipelines(depthFmt gpu.TextureFormat) error {
 		if id >= 3 {
 			frontFace = gpu.FrontCW
 		}
-		p, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
+		desc := gpu.PipelineDesc{
 			Label:         fmt.Sprintf("%s.ssr.normal_roughness.pipeline.%d", r.label, id),
 			Layouts:       layouts,
 			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
@@ -548,17 +545,21 @@ func (r *Renderer) buildSSRNormalPipelines(depthFmt gpu.TextureFormat) error {
 			Targets:     []gpu.ColorTargetState{{Format: gpu.FormatRGBA8Unorm, WriteMask: gpu.ColorWriteAll}},
 			SampleCount: 1,
 			Retained:    r.opts.Retained,
-		})
+		}
+		p, err := r.dev.CreatePipeline(nil, desc)
 		if err != nil {
 			for j := range id {
+				r.clip.prune(pipes[j])
 				_ = pipes[j].Close()
 			}
 			return fmt.Errorf("scenemodel: ssr normal+roughness pipeline %d: %w", id, err)
 		}
+		r.clip.recordDesc(p, desc)
 		pipes[id] = p
 	}
 	for i := range r.ssr.normalPipes {
 		if r.ssr.normalPipes[i] != nil {
+			r.clip.prune(r.ssr.normalPipes[i])
 			_ = r.ssr.normalPipes[i].Close()
 		}
 	}
@@ -670,11 +671,15 @@ func (r *Renderer) recordSSRNormalRoughnessPass(target render3d.ShadowPassTarget
 			roughGroup = mat.roughGroup
 		}
 		pipe := s.normalPipes[ssrNormalPipeIndex(rd.PipelineID)]
-		if pipe != lastPipe {
-			pass.SetPipeline(pipe)
-			lastPipe = pipe
+		drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe)
+		if drawPipe == nil || drawBG == nil {
+			continue
 		}
-		pass.SetBindGroup(1, pd.group)
+		if drawPipe != lastPipe {
+			pass.SetPipeline(drawPipe)
+			lastPipe = drawPipe
+		}
+		pass.SetBindGroup(1, drawBG)
 		pass.SetBindGroup(2, mat.group)
 		pass.SetBindGroup(3, roughGroup)
 		mesh.gpu.Draw(pass)

@@ -65,6 +65,9 @@ func (p ClipPlane) Validate() error {
 	if !finite(p.Distance) {
 		return fmt.Errorf("%w: distance %v must be finite", ErrInvalidClipPlane, p.Distance)
 	}
+	if _, ok := p.Normalized(); !ok {
+		return fmt.Errorf("%w: normalized plane overflows float32", ErrInvalidClipPlane)
+	}
 	return nil
 }
 
@@ -398,7 +401,8 @@ func NewGPUClipPlanes(cx *core.Scope, dev *gpu.Device, initial ClipPlanes, opts 
 			return
 		}
 		g.layout, err = dev.CreateBindGroupLayoutDesc(child, gpu.BindGroupLayoutDesc{
-			Label: label + ".layout",
+			Label:    label + ".layout",
+			Retained: opts.Retained,
 			Entries: []gpu.BindGroupLayoutEntry{{
 				Binding:    0,
 				Visibility: gpu.StageFragment,
@@ -766,23 +770,26 @@ func shadowCutoutClippedWGSL(casterWGSL string, texGroup int) string {
 }
 
 type shadowClipRetiredBuf struct {
-	buf   *gpu.Buffer
-	group *gpu.BindGroup
+	buf     *gpu.Buffer
+	group   *gpu.BindGroup
+	trackID uint64
 }
 
 // shadowClipState lazily manages clipped cutout shadow pipelines and a dynamic-offset clip uniform ring inside shadowCutoutCasters so unclipped shadow maps allocate zero extra GPU resources.
 type shadowClipState struct {
-	shader      string
-	layout      *gpu.BindGroupLayout
-	buf         *gpu.Buffer
-	group       *gpu.BindGroup
-	stride      uint64
-	capacity    int
-	used        int
-	slots       map[shadowClipUniformKey]uint32
-	pipes       [2][shadowCutoutPipeCount]*gpu.Pipeline
-	retired     []shadowClipRetiredBuf
-	initialized bool
+	shader       string
+	layout       *gpu.BindGroupLayout
+	buf          *gpu.Buffer
+	bufTrackID   uint64
+	group        *gpu.BindGroup
+	stride       uint64
+	capacity     int
+	used         int
+	slots        map[shadowClipUniformKey]uint32
+	pipes        [2][shadowCutoutPipeCount]*gpu.Pipeline
+	pipeTrackIDs [2][shadowCutoutPipeCount]uint64
+	retired      []shadowClipRetiredBuf
+	initialized  bool
 }
 
 func (s *shadowClipState) resetSlots() {
@@ -798,6 +805,9 @@ func (s *shadowClipState) resetSlots() {
 		if s.retired[i].buf != nil {
 			_ = s.retired[i].buf.Close()
 		}
+		if s.retired[i].trackID != 0 {
+			untrackGPUResource(s.retired[i].trackID)
+		}
 		s.retired[i] = shadowClipRetiredBuf{}
 	}
 	s.retired = s.retired[:0]
@@ -807,7 +817,7 @@ func (s *shadowClipState) ensure(cx *core.Scope, dev *gpu.Device, label string, 
 	if s.initialized && s.layout.Valid() && s.buf.Valid() && s.group.Valid() {
 		return true
 	}
-	if dev == nil || dev.IsLost() {
+	if dev == nil || dev.IsLost() || (cx != nil && cx.Disposed()) {
 		return false
 	}
 	align := uint64(dev.Limits().MinUniformBufferAlignment)
@@ -816,43 +826,68 @@ func (s *shadowClipState) ensure(cx *core.Scope, dev *gpu.Device, label string, 
 	}
 	stride := ((shadowClipUniformSize + align - 1) / align) * align
 	initialCap := 16
-	var err error
-	if s.layout == nil || !s.layout.Valid() {
-		s.layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-			Label: label + " clip layout",
-			Entries: []gpu.BindGroupLayoutEntry{{
-				Binding:          0,
-				Visibility:       gpu.StageFragment,
-				Type:             gpu.BindingUniform,
-				HasDynamicOffset: true,
-			}},
+	var (
+		layout *gpu.BindGroupLayout
+		buf    *gpu.Buffer
+		bg     *gpu.BindGroup
+		err    error
+	)
+	layout = s.layout
+	runInScope(cx, func() {
+		if layout == nil || !layout.Valid() {
+			layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+				Label:    label + " clip layout",
+				Retained: retained,
+				Entries: []gpu.BindGroupLayoutEntry{{
+					Binding:          0,
+					Visibility:       gpu.StageFragment,
+					Type:             gpu.BindingUniform,
+					HasDynamicOffset: true,
+				}},
+			})
+			if err != nil {
+				return
+			}
+		}
+		buf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+			Label:    label + " clip uniforms",
+			Size:     stride * uint64(initialCap),
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Retained: retained,
 		})
 		if err != nil {
-			return false
+			return
 		}
-	}
-	buf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
-		Label:    label + " clip uniforms",
-		Size:     stride * uint64(initialCap),
-		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-		Retained: retained,
+		bg, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+			Label:   label + " clip group",
+			Layout:  layout,
+			Entries: []gpu.BindGroupEntry{{Binding: 0, Buffer: buf, Size: shadowClipUniformSize}},
+		})
+		if err != nil {
+			_ = buf.Close()
+			buf = nil
+		}
 	})
-	if err != nil {
+	if err != nil || layout == nil || buf == nil || bg == nil {
+		if layout != nil && layout != s.layout {
+			s.layout = layout
+		}
 		return false
 	}
-	bg, err := dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
-		Label:   label + " clip group",
-		Layout:  s.layout,
-		Entries: []gpu.BindGroupEntry{{Binding: 0, Buffer: buf, Size: shadowClipUniformSize}},
-	})
-	if err != nil {
-		_ = buf.Close()
-		return false
+	if s.layout != nil && s.layout != layout {
+		_ = s.layout.Close()
 	}
-	if s.buf != nil || s.group != nil {
-		s.retired = append(s.retired, shadowClipRetiredBuf{buf: s.buf, group: s.group})
+	s.layout = layout
+	if s.buf != nil || s.group != nil || s.bufTrackID != 0 {
+		s.retired = append(s.retired, shadowClipRetiredBuf{buf: s.buf, group: s.group, trackID: s.bufTrackID})
 	}
 	s.buf = buf
+	s.bufTrackID = trackGPUResource(cx, GPUResource{
+		Label: label + " clip uniforms",
+		Kind:  GPUResourceBuffer,
+		Bytes: buf.Size(),
+		Owner: "shadow_map",
+	})
 	s.group = bg
 	s.stride = stride
 	s.capacity = initialCap
@@ -863,37 +898,56 @@ func (s *shadowClipState) ensure(cx *core.Scope, dev *gpu.Device, label string, 
 }
 
 func (s *shadowClipState) grow(cx *core.Scope, dev *gpu.Device, label string, retained bool) bool {
+	if dev == nil || dev.IsLost() || (cx != nil && cx.Disposed()) {
+		return false
+	}
 	newCap := s.capacity * 2
 	if newCap < 16 {
 		newCap = 16
 	}
-	buf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
-		Label:    label + " clip uniforms",
-		Size:     s.stride * uint64(newCap),
-		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-		Retained: retained,
+	var (
+		buf *gpu.Buffer
+		bg  *gpu.BindGroup
+		err error
+	)
+	runInScope(cx, func() {
+		buf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+			Label:    label + " clip uniforms",
+			Size:     s.stride * uint64(newCap),
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Retained: retained,
+		})
+		if err != nil {
+			return
+		}
+		bg, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+			Label:   label + " clip group",
+			Layout:  s.layout,
+			Entries: []gpu.BindGroupEntry{{Binding: 0, Buffer: buf, Size: shadowClipUniformSize}},
+		})
+		if err != nil {
+			_ = buf.Close()
+			buf = nil
+		}
 	})
-	if err != nil {
-		return false
-	}
-	bg, err := dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
-		Label:   label + " clip group",
-		Layout:  s.layout,
-		Entries: []gpu.BindGroupEntry{{Binding: 0, Buffer: buf, Size: shadowClipUniformSize}},
-	})
-	if err != nil {
-		_ = buf.Close()
+	if err != nil || buf == nil || bg == nil {
 		return false
 	}
 	// Retire old buffer/group rather than closing mid-encoder.
-	if s.buf != nil || s.group != nil {
-		s.retired = append(s.retired, shadowClipRetiredBuf{buf: s.buf, group: s.group})
+	if s.buf != nil || s.group != nil || s.bufTrackID != 0 {
+		s.retired = append(s.retired, shadowClipRetiredBuf{buf: s.buf, group: s.group, trackID: s.bufTrackID})
 	}
 	// Re-upload active entries into the new buffer so deduplicated slots remain valid.
 	for key, off := range s.slots {
 		dev.WriteBuffer(buf, uint64(off), key[:])
 	}
 	s.buf = buf
+	s.bufTrackID = trackGPUResource(cx, GPUResource{
+		Label: label + " clip uniforms",
+		Kind:  GPUResourceBuffer,
+		Bytes: buf.Size(),
+		Owner: "shadow_map",
+	})
 	s.group = bg
 	s.capacity = newCap
 	return true
@@ -921,6 +975,9 @@ func (s *shadowClipState) slotOffset(cx *core.Scope, dev *gpu.Device, label stri
 }
 
 func (s *shadowClipState) pipeline(cx *core.Scope, dev *gpu.Device, label string, base gpu.PipelineDesc, pre []*gpu.BindGroupLayout, casterLayout, texLayout *gpu.BindGroupLayout, colored bool, mode ShadowMode, mirrored bool) *gpu.Pipeline {
+	if dev == nil || dev.IsLost() || (cx != nil && cx.Disposed()) {
+		return nil
+	}
 	variant := shadowCutoutPipeCull
 	if base.Primitive.CullMode != gpu.CullNone {
 		if mode.DoubleSided() {
@@ -933,8 +990,16 @@ func (s *shadowClipState) pipeline(cx *core.Scope, dev *gpu.Device, label string
 	if colored {
 		ci = 1
 	}
-	if p := s.pipes[ci][variant]; p != nil && p.Valid() {
-		return p
+	if p := s.pipes[ci][variant]; p != nil {
+		if p.Valid() {
+			return p
+		}
+		_ = p.Close()
+		s.pipes[ci][variant] = nil
+		if id := s.pipeTrackIDs[ci][variant]; id != 0 {
+			untrackGPUResource(id)
+			s.pipeTrackIDs[ci][variant] = 0
+		}
 	}
 	mod, err := compileCachedWGSL(s.shader)
 	if err != nil {
@@ -959,11 +1024,19 @@ func (s *shadowClipState) pipeline(cx *core.Scope, dev *gpu.Device, label string
 		desc.Label += " mirrored"
 		desc.Primitive.FrontFace = gpu.FrontCW
 	}
-	p, err := dev.CreatePipeline(cx, desc)
-	if err != nil {
+	var p *gpu.Pipeline
+	runInScope(cx, func() {
+		p, err = dev.CreatePipeline(cx, desc)
+	})
+	if err != nil || p == nil {
 		return nil
 	}
 	s.pipes[ci][variant] = p
+	s.pipeTrackIDs[ci][variant] = trackGPUResource(cx, GPUResource{
+		Label: desc.Label,
+		Kind:  GPUResourcePipeline,
+		Owner: "shadow_map",
+	})
 	return p
 }
 
@@ -994,6 +1067,9 @@ func (s *shadowClipState) close() error {
 		if s.retired[i].buf != nil {
 			err = errors.Join(err, s.retired[i].buf.Close())
 		}
+		if s.retired[i].trackID != 0 {
+			untrackGPUResource(s.retired[i].trackID)
+		}
 	}
 	s.retired = nil
 	for i := range s.pipes {
@@ -1002,6 +1078,10 @@ func (s *shadowClipState) close() error {
 				err = errors.Join(err, p.Close())
 				s.pipes[i][j] = nil
 			}
+			if s.pipeTrackIDs[i][j] != 0 {
+				untrackGPUResource(s.pipeTrackIDs[i][j])
+				s.pipeTrackIDs[i][j] = 0
+			}
 		}
 	}
 	if s.group != nil {
@@ -1009,6 +1089,10 @@ func (s *shadowClipState) close() error {
 	}
 	if s.buf != nil {
 		err = errors.Join(err, s.buf.Close())
+	}
+	if s.bufTrackID != 0 {
+		untrackGPUResource(s.bufTrackID)
+		s.bufTrackID = 0
 	}
 	if s.layout != nil {
 		err = errors.Join(err, s.layout.Close())

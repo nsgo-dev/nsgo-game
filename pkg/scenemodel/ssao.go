@@ -495,7 +495,7 @@ func (r *Renderer) ensureDepthPrepassPipelines(solidMask, maskMask, coloredSolid
 		if missing == 0 {
 			return nil
 		}
-		mod, err := gpu.CompileWGSL(wgsl)
+		mod, err := compileCachedWGSL(wgsl)
 		if err != nil {
 			return fmt.Errorf("scenemodel: compile depth prepass%s shader: %w", suffix, err)
 		}
@@ -524,6 +524,7 @@ func (r *Renderer) ensureDepthPrepassPipelines(solidMask, maskMask, coloredSolid
 			if err != nil {
 				return fmt.Errorf("scenemodel: depth prepass%s pipeline %d: %w", suffix, id, err)
 			}
+			r.clip.recordDesc(pipe, desc)
 			dst[id] = pipe
 		}
 		return nil
@@ -672,11 +673,15 @@ func (r *Renderer) drawOpaqueDepth(pass *gpu.RenderPass) {
 			}
 			matGroup = r.materials[pr.matSlot].group
 		}
-		if pipe != curPipe {
-			curPipe = pipe
-			pass.SetPipeline(pipe)
+		drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe)
+		if drawPipe == nil || drawBG == nil {
+			continue
 		}
-		pass.SetBindGroup(1, pd.group)
+		if drawPipe != curPipe {
+			curPipe = drawPipe
+			pass.SetPipeline(drawPipe)
+		}
+		pass.SetBindGroup(1, drawBG)
 		if masked {
 			pass.SetBindGroup(2, matGroup)
 		}

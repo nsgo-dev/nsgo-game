@@ -369,7 +369,7 @@ func (r *Renderer) batchCompatKeyFor(rd render3d.ResolvedDraw) (batchInstCompatK
 		}
 	}
 	pr := r.partRecordFor(rd.ID)
-	if pr == nil || pr.part == nil || pr.drawable == nil || pr.trans || r.partNeedsClip(pr) {
+	if pr == nil || pr.part == nil || pr.drawable == nil || pr.trans {
 		return batchInstCompatKey{}, nil, nil, nil, nil, false
 	}
 	if pr.part.Material.Blend != MaterialBlendNormal {
@@ -399,7 +399,7 @@ func (r *Renderer) batchCompatKeyFor(rd render3d.ResolvedDraw) (batchInstCompatK
 		return batchInstCompatKey{}, nil, nil, nil, nil, false
 	}
 	pd := r.partDrawFor(pr, rd)
-	if pd == nil || pd.group == nil || !pd.group.Valid() {
+	if pd == nil || pd.group == nil || !pd.group.Valid() || r.partDrawPreparedClip(pd) {
 		return batchInstCompatKey{}, nil, nil, nil, nil, false
 	}
 
