@@ -1,8 +1,11 @@
 package scenemodel_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
@@ -28,6 +31,28 @@ func TestPortalLightLightsNothing(t *testing.T) {
 		}
 		if _, local := built.SceneLights(); (len(local) == 0) != portal {
 			t.Errorf("portal %v: rasterizer gets %d local lights", portal, len(local))
+		}
+	}
+}
+
+// TestPortalTakesNoShadowBudget checks that portals, which cast no shadow, do not count toward the shadow limit spot and area lights share.
+func TestPortalTakesNoShadowBudget(t *testing.T) {
+	for _, portal := range []bool{false, true} {
+		var src strings.Builder
+		src.WriteString("version: 4\nlayers:\n  - name: world\n    objects:\n")
+		for i := range render3d.MaxShadowedSpotLights + 1 {
+			fmt.Fprintf(&src, "      - {id: window%d, light: {kind: area, size: [2, 1], shadows: true, portal: %v}}\n", i, portal)
+		}
+		doc, err := sceneformat.Parse([]byte(src.String()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		built, err := scenemodel.Build(doc, scene3d.NewNode(""), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := built.ShadowDiagnostics(); (len(d) == 0) != portal {
+			t.Errorf("portal %v: shadow diagnostics %v", portal, d)
 		}
 	}
 }

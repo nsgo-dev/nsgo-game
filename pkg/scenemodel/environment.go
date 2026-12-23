@@ -968,6 +968,9 @@ func (b *Built) ShadowDiagnostics() []ShadowDiagnostic {
 		case sceneformat.LightSpot:
 			spotObjs = append(spotObjs, l.Object)
 		case sceneformat.LightArea:
+			if l.Doc.Portal {
+				continue
+			}
 			spotObjs = append(spotObjs, l.Object)
 			hasArea = true
 		}
