@@ -225,3 +225,42 @@ layers:
 func mulColor(a, b math3d.Vec3) math3d.Vec3 {
 	return math3d.Vec3{X: a.X * b.X, Y: a.Y * b.Y, Z: a.Z * b.Z}
 }
+
+// TestRenderCameraFogStaysPositive checks that no pixel or pass of fogged glass goes negative, tinted glass, clamped light and the sky behind it included, and that a clamp above every sample changes nothing.
+func TestRenderCameraFogStaysPositive(t *testing.T) {
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 5}, math3d.DegToRad(20), 1, 0.1, 100)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	for _, glass := range []string{"mesh: plane, rotX: 1.5707963", "mesh: box"} {
+		built := buildTestScene(t, `version: 4
+environment:
+  sky: {kind: color, color: "#000000"}
+  ambientIntensity: 0
+  tonemapping: none
+  fog: {mode: exp, color: "#c08040", density: 0.3}
+layers:
+  - name: world
+    objects:
+      - {id: glass, `+glass+`, material: materials/glass.material.yaml}
+`, fstest.MapFS{"materials/glass.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#ff0000'\nroughness: 0.5\nior: 1.5\ntransmission: 1\n")}})
+		render := func(clamp float32) *lightbake.CameraImage {
+			img, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{Width: 24, Height: 24, Samples: 32, Bounces: 4, ClampDirect: clamp, ClampIndirect: clamp, Seed: 3, Fog: true, Passes: lightbake.PassLight})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return img
+		}
+		img := render(0)
+		if !slices.Equal(render(1e6).Pix, img.Pix) {
+			t.Errorf("%s: a clamp no sample reaches changes the image", glass)
+		}
+		for _, img := range []*lightbake.CameraImage{img, render(0.1)} {
+			for i, c := range img.Pix {
+				for _, c := range []math3d.Vec3{c, img.Passes.Environment[i], img.Passes.Transmission.Direct[i], img.Passes.Transmission.Indirect[i]} {
+					if min(c.X, c.Y, c.Z) < 0 {
+						t.Fatalf("%s: pixel %d has negative light %v", glass, i, c)
+					}
+				}
+			}
+		}
+	}
+}

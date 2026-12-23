@@ -33,3 +33,26 @@ func (rt *rayTracer) fogAt(p math3d.Vec3, mat *Material) float32 {
 	}
 	return rt.fog.Factor(eye, p)
 }
+
+// entersGlass draws one refraction into the glass of s at hit, seen from v, and returns its ray and the share of the light behind the surface it lets through, at most 1 per channel and zero when the draw does not enter. It is a draw of its own, apart from the path's, so that the fog's share is never negative whichever lobe the path takes. A normal-mapped surface is judged by its shading normal alone.
+func entersGlass(s *surface, hit *Hit, n, fn, v math3d.Vec3, ior float32, rng *texelRNG) (Ray, math3d.Vec3) {
+	rng.open(setBSDF, 0)
+	h := sampleGGXVisibleNormal(n, v, s.alpha, rng.float32(), rng.float32())
+	t, ok := refractDir(v, h, 1/ior)
+	if !ok || t.Dot(fn) >= 0 {
+		return Ray{}, math3d.Vec3{}
+	}
+	return Ray{Origin: hit.Pos.Sub(fn.Scale(rayNormalBias)), Dir: t}, s.transmissionWeight(v, h).Scale(smithG1Rounded(-n.Dot(t), s.alpha))
+}
+
+// leavesGlass is entersGlass for a ray inside a solid that meets its boundary, whose reflection back inside is not seen through.
+func leavesGlass(spec *specularLayer, n, fn, v math3d.Vec3, alpha, ior float32, rng *texelRNG) float32 {
+	rng.open(setBSDF, 0)
+	h := sampleGGXVisibleNormal(n, v, alpha, rng.float32(), rng.float32())
+	t, ok := refractDir(v, h, ior)
+	if !ok || t.Dot(fn) >= 0 {
+		return 0
+	}
+	reflects, _ := spec.boundary(v.Dot(h), 1/ior, ior)
+	return (1 - reflects) * smithG1Rounded(-n.Dot(t), alpha)
+}
