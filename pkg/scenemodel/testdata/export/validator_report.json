@@ -43,6 +43,12 @@
       "numErrors": 0,
       "numWarnings": 0
     },
+    "morph_uv_color.glb": {
+      "sha256": "7220640dab92b2ee7c9b6b583fcba4516e1df7abbcd91b7e7e81aec5e5b7068f",
+      "byteLength": 2460,
+      "numErrors": 0,
+      "numWarnings": 0
+    },
     "meshopt.glb": {
       "sha256": "1b8bc47f21152762ca65d19d136d775db90e3d5e955ec651f29d98a166006abc",
       "byteLength": 28644,

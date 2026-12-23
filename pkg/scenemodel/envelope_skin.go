@@ -530,6 +530,11 @@ func bakeMorphMeshWorld(mm *render3d.MorphMesh, partWorld math3d.Mat4, normalMat
 	}
 	baseUV := slices.Clone(mm.Base.UVs)
 	baseUV2 := slices.Clone(mm.Base.UV2s)
+	// COLOR_0 deltas add to the base's LinearColors.
+	var baseCol []math3d.Vec4
+	if hasColorDeltas(mm, 0) {
+		baseCol = slices.Clone(mm.Base.LinearColors)
+	}
 	baseIdx := slices.Clone(mm.Base.Indices)
 	if flipWinding {
 		if len(baseIdx) > 0 {
@@ -550,6 +555,9 @@ func bakeMorphMeshWorld(mm *render3d.MorphMesh, partWorld math3d.Mat4, normalMat
 				}
 				if len(baseUV2) == n {
 					baseUV2[k+1], baseUV2[k+2] = baseUV2[k+2], baseUV2[k+1]
+				}
+				if len(baseCol) == n {
+					baseCol[k+1], baseCol[k+2] = baseCol[k+2], baseCol[k+1]
 				}
 			}
 		}
@@ -597,16 +605,30 @@ func bakeMorphMeshWorld(mm *render3d.MorphMesh, partWorld math3d.Mat4, normalMat
 				}
 			}
 		}
-		targets[ti] = render3d.MorphTarget{Positions: tPos, Normals: tNrm, Tangents: tTan}
+		// UV and color deltas do not depend on space; only the corners of a reversed triangle swap, as the base's do.
+		targets[ti] = render3d.MorphTarget{Positions: tPos, Normals: tNrm, Tangents: tTan, TexCoords: cloneSets(srcT.TexCoords), Colors: cloneSets(srcT.Colors)}
+		if flipWinding && len(mm.Base.Indices) == 0 {
+			for _, set := range targets[ti].TexCoords {
+				for k := 0; k+2 < len(set); k += 3 {
+					set[k+1], set[k+2] = set[k+2], set[k+1]
+				}
+			}
+			for _, set := range targets[ti].Colors {
+				for k := 0; k+2 < len(set); k += 3 {
+					set[k+1], set[k+2] = set[k+2], set[k+1]
+				}
+			}
+		}
 	}
 	return &render3d.MorphMesh{
 		Base: render3d.Mesh{
-			Positions: basePos,
-			Normals:   baseNrm,
-			Tangents:  baseTan,
-			UVs:       baseUV,
-			UV2s:      baseUV2,
-			Indices:   baseIdx,
+			Positions:    basePos,
+			Normals:      baseNrm,
+			Tangents:     baseTan,
+			UVs:          baseUV,
+			UV2s:         baseUV2,
+			LinearColors: baseCol,
+			Indices:      baseIdx,
 		},
 		Targets: targets,
 		Weights: slices.Clone(mm.Weights),

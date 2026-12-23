@@ -55,6 +55,9 @@ type partSkinState struct {
 	morphPos []math3d.Vec3
 	morphNrm []math3d.Vec3
 	morphTan []math3d.Vec4
+	// morphUV and morphCol hold UV set 0 and the COLOR_0 values morphed by the targets that have deltas for them, the ones the vertex buffers take, or are nil when no target has.
+	morphUV  []math3d.Vec2
+	morphCol []math3d.Vec4
 	// verts, coloredVerts, outlineVerts and tanVerts are the scratch the vertex data of the uncolored, vertex-colored, outline and tangent buffers is encoded into, apart so that a worker can encode all of them before the render goroutine writes them.
 	verts, coloredVerts, outlineVerts, tanVerts []byte
 	// writes are the buffers the encoded vertex data goes to (skinWrites), and encoded reports that a worker encoded them this frame, so the render goroutine only writes them.
@@ -180,6 +183,15 @@ func skinMeshCPU(s *partSkinState, d *Drawable, mat *Material, mesh *render3d.Me
 		if len(s.morphNrm) > 0 {
 			morphed.Normals = s.morphNrm
 		}
+		uv, col := s.morphUV[:0], s.morphCol[:0]
+		s.morphUV, s.morphCol = nil, nil
+		if hasUVDeltas(mm, 0) && len(mm.Base.UVs) == len(mesh.UVs) {
+			s.morphUV = render3d.MorphTexCoords(uv, mm.Base.UVs, 0, mm.Targets, d.morphWeights)
+			morphed.UVs = s.morphUV
+		}
+		if hasColorDeltas(mm, 0) && len(mm.Base.LinearColors) == len(mesh.Positions) {
+			s.morphCol = render3d.MorphColors(col, mm.Base.LinearColors, 0, mm.Targets, d.morphWeights)
+		}
 		// A normal-mapped part morphs its tangents by the targets' tangent deltas or, when they carry none, regenerates them for the blended shape, as updateMorphAuxBuffers does for an unskinned one, keeping the rest tangents when that fails.
 		if len(morphed.Tangents) == len(morphed.Positions) {
 			if hasTangentDeltas(mm) {
@@ -192,6 +204,8 @@ func skinMeshCPU(s *partSkinState, d *Drawable, mat *Material, mesh *render3d.Me
 		}
 		srcMesh = &morphed
 		s.morphGen = d.morphGen
+	} else {
+		s.morphUV, s.morphCol = nil, nil
 	}
 	s.pos, s.nrm, s.bounds = skinMesh(s.pos, s.nrm, srcMesh, ps, s.joints)
 	// Only a part whose material samples a tangent-space map has a tangent buffer to pose (uploadTangents), so tangents kept for export alone (#4101) are not skinned.
@@ -245,16 +259,23 @@ func selectSkinWrites(s *partSkinState, sm *sharedMesh, posed bool) skinWrites {
 // encodeSkinWrites encodes s's skinned vertices for every buffer in s.writes into that buffer's scratch, dropping the tangent buffer when the part has no tangent per position. It touches only s and reads no GPU object, so parts are encoded in parallel.
 func encodeSkinWrites(s *partSkinState, mesh *render3d.Mesh, colors []math3d.Vec4) {
 	w := &s.writes
+	uvs := mesh.UVs
+	if len(s.morphUV) == len(uvs) && s.morphUV != nil {
+		uvs = s.morphUV
+	}
+	if len(s.morphCol) == len(colors) && s.morphCol != nil {
+		colors = s.morphCol
+	}
 	if w.gpu != nil {
-		m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: mesh.UVs}
+		m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: uvs}
 		s.verts = m.AppendVertexData(s.verts[:0])
 	}
 	if w.colored != nil {
-		cm := render3d.ColoredMesh{Positions: s.pos, Normals: s.nrm, UVs: mesh.UVs, Colors: colors}
+		cm := render3d.ColoredMesh{Positions: s.pos, Normals: s.nrm, UVs: uvs, Colors: colors}
 		s.coloredVerts = cm.AppendVertexData(s.coloredVerts[:0])
 	}
 	if w.outline != nil {
-		m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: mesh.UVs, Indices: mesh.Indices}
+		m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: uvs, Indices: mesh.Indices}
 		if smoothed, err := smoothOutlineMesh(m, w.outlineWeights); err == nil {
 			m = smoothed
 		}
