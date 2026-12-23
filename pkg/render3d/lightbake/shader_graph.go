@@ -3,6 +3,8 @@ package lightbake
 import (
 	"fmt"
 	"image"
+	"maps"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
@@ -86,7 +88,9 @@ func buildShaderGraphMaterial(p *scenemodel.Part, d *scenemodel.Drawable, built 
 		}
 	}
 	if doc := ownerObjectDoc(d.Node); doc != nil && !doc.ShaderParams.IsEmpty() {
-		applyShaderParamsDocToEval(eval, doc.ShaderParams)
+		if err := applyShaderParamsDocToEval(eval, ns.Graph, doc.ShaderParams); err != nil {
+			return fmt.Errorf("shaderGraph %q: %w", ns.Path, err)
+		}
 	}
 
 	mat.ShaderGraph = eval
@@ -101,30 +105,70 @@ func buildShaderGraphMaterial(p *scenemodel.Part, d *scenemodel.Drawable, built 
 	return nil
 }
 
-func applyShaderParamsDocToEval(eval *render3d.ShaderGraphEvaluator, sp *sceneformat.ShaderParamsDoc) {
-	if sp == nil {
-		return
+func applyShaderParamsDocToEval(eval *render3d.ShaderGraphEvaluator, graph *render3d.ShaderGraph, sp *sceneformat.ShaderParamsDoc) error {
+	if sp == nil || graph == nil {
+		return nil
 	}
-	for name, v := range sp.Float {
-		_ = eval.SetFloat(name, v)
+	declared := make(map[string]struct{}, len(graph.Params))
+	for _, dp := range graph.Params {
+		declared[dp.Name] = struct{}{}
 	}
-	for name, v := range sp.Vec2 {
-		_ = eval.SetVec2(name, math3d.Vec2{X: v[0], Y: v[1]})
-	}
-	for name, v := range sp.Vec3 {
-		_ = eval.SetVec3(name, math3d.Vec3{X: v[0], Y: v[1], Z: v[2]})
-	}
-	for name, v := range sp.Vec4 {
-		_ = eval.SetVec4(name, math3d.Vec4{X: v[0], Y: v[1], Z: v[2], W: v[3]})
-	}
-	for name, s := range sp.Color {
-		if c, err := csscolor.Parse(s); err == nil {
-			_ = eval.SetColor(name, c)
+	for _, name := range slices.Sorted(maps.Keys(sp.Float)) {
+		if _, ok := declared[name]; !ok {
+			continue
+		}
+		if err := eval.SetFloat(name, sp.Float[name]); err != nil {
+			return fmt.Errorf("shaderParams.float.%s: %w", name, err)
 		}
 	}
-	for name, b := range sp.Bool {
-		_ = eval.SetBool(name, b)
+	for _, name := range slices.Sorted(maps.Keys(sp.Vec2)) {
+		if _, ok := declared[name]; !ok {
+			continue
+		}
+		v := sp.Vec2[name]
+		if err := eval.SetVec2(name, math3d.Vec2{X: v[0], Y: v[1]}); err != nil {
+			return fmt.Errorf("shaderParams.vec2.%s: %w", name, err)
+		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(sp.Vec3)) {
+		if _, ok := declared[name]; !ok {
+			continue
+		}
+		v := sp.Vec3[name]
+		if err := eval.SetVec3(name, math3d.Vec3{X: v[0], Y: v[1], Z: v[2]}); err != nil {
+			return fmt.Errorf("shaderParams.vec3.%s: %w", name, err)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(sp.Vec4)) {
+		if _, ok := declared[name]; !ok {
+			continue
+		}
+		v := sp.Vec4[name]
+		if err := eval.SetVec4(name, math3d.Vec4{X: v[0], Y: v[1], Z: v[2], W: v[3]}); err != nil {
+			return fmt.Errorf("shaderParams.vec4.%s: %w", name, err)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(sp.Color)) {
+		if _, ok := declared[name]; !ok {
+			continue
+		}
+		c, err := csscolor.Parse(sp.Color[name])
+		if err != nil {
+			return fmt.Errorf("shaderParams.color.%s: %w", name, err)
+		}
+		if err := eval.SetColor(name, c); err != nil {
+			return fmt.Errorf("shaderParams.color.%s: %w", name, err)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(sp.Bool)) {
+		if _, ok := declared[name]; !ok {
+			continue
+		}
+		if err := eval.SetBool(name, sp.Bool[name]); err != nil {
+			return fmt.Errorf("shaderParams.bool.%s: %w", name, err)
+		}
+	}
+	return nil
 }
 
 func (rt *rayTracer) hasShaderGraph() bool {

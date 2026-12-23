@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"strings"
 	"sync"
 	"testing"
 
@@ -81,11 +82,11 @@ func TestShaderGraphDCCInputNodesAndValidation(t *testing.T) {
 
 	t.Run("ExtractMeshVertexAttribute_and_ObjectRandom", func(t *testing.T) {
 		m := render3d.Mesh{
-			Positions:    []math3d.Vec3{{0, 0, 0}, {1, 0, 0}},
-			UVs:          []math3d.Vec2{{0.25, 0.75}, {0.5, 0.5}},
-			UV2s:         []math3d.Vec2{{0.1, 0.2}, {0.3, 0.4}},
-			LinearColors: []math3d.Vec4{{0.2, 0.4, 0.6, 0.8}, {1, 0, 0, 1}},
-			Tangents:     []math3d.Vec4{{0, 1, 0, -1}, {1, 0, 0, 1}},
+			Positions:    []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}},
+			UVs:          []math3d.Vec2{{X: 0.25, Y: 0.75}, {X: 0.5, Y: 0.5}},
+			UV2s:         []math3d.Vec2{{X: 0.1, Y: 0.2}, {X: 0.3, Y: 0.4}},
+			LinearColors: []math3d.Vec4{{X: 0.2, Y: 0.4, Z: 0.6, W: 0.8}, {X: 1, Y: 0, Z: 0, W: 1}},
+			Tangents:     []math3d.Vec4{{X: 0, Y: 1, Z: 0, W: -1}, {X: 1, Y: 0, Z: 0, W: 1}},
 			Custom: map[string]render3d.VertexAttribute{
 				"_MASK": {Components: 2, Data: []float32{0.3, 0.7, 0.9, 0.1}},
 			},
@@ -275,13 +276,13 @@ func TestNodeMaterialGPUVsCPUEvaluatorParity(t *testing.T) {
 
 	mesh := render3d.Mesh{
 		Positions: []math3d.Vec3{
-			{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0},
+			{X: -1, Y: -1, Z: 0}, {X: 1, Y: -1, Z: 0}, {X: 1, Y: 1, Z: 0}, {X: -1, Y: 1, Z: 0},
 		},
 		Normals: []math3d.Vec3{
-			{0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 0, 1},
+			{X: 0, Y: 0, Z: 1}, {X: 0, Y: 0, Z: 1}, {X: 0, Y: 0, Z: 1}, {X: 0, Y: 0, Z: 1},
 		},
 		UVs: []math3d.Vec2{
-			{0, 1}, {1, 1}, {1, 0}, {0, 0},
+			{X: 0, Y: 1}, {X: 1, Y: 1}, {X: 1, Y: 0}, {X: 0, Y: 0},
 		},
 		Indices: []uint32{0, 1, 2, 0, 2, 3},
 		Custom: map[string]render3d.VertexAttribute{
@@ -371,5 +372,89 @@ func TestNodeMaterialGPUVsCPUEvaluatorParity(t *testing.T) {
 		math.Abs(float64(gpuRGB.Y-cpuRes.Albedo.Y)) > tol ||
 		math.Abs(float64(gpuRGB.Z-cpuRes.Albedo.Z)) > tol {
 		t.Fatalf("GPU vs CPU parity mismatch at center: gpu=%v cpu=%v (tol=%v)", gpuRGB, cpuRes.Albedo, tol)
+	}
+}
+
+func TestShaderGraphEvaluatorNaNInfSanitizationAndTangentFallback(t *testing.T) {
+	// Graph producing +Inf via exp(100), huge/Inf via tan(pi/2), NaN via (exp(100) - exp(100)), and 0/0.
+	g := render3d.NewShaderGraph("nan-inf-sanitize", render3d.ShaderOutputPBR)
+	g.AddNode(render3d.ShaderNode{ID: "c100", Kind: render3d.NodeConstFloat, Value: render3d.ShaderFloatList{100}})
+	g.AddNode(render3d.ShaderNode{ID: "inf", Kind: render3d.NodeExp})
+	g.AddNode(render3d.ShaderNode{ID: "nan", Kind: render3d.NodeSub})
+	g.AddNode(render3d.ShaderNode{ID: "c0", Kind: render3d.NodeConstFloat, Value: render3d.ShaderFloatList{0}})
+	g.AddNode(render3d.ShaderNode{ID: "div0", Kind: render3d.NodeDiv})
+	g.AddNode(render3d.ShaderNode{ID: "halfpi", Kind: render3d.NodeConstFloat, Value: render3d.ShaderFloatList{float32(math.Pi / 2)}})
+	g.AddNode(render3d.ShaderNode{ID: "tanv", Kind: render3d.NodeTan})
+	g.AddNode(render3d.ShaderNode{ID: "badvec", Kind: render3d.NodeCombine, OutputType: render3d.SocketVec3})
+	g.AddNode(render3d.ShaderNode{ID: "normbad", Kind: render3d.NodeNormalize})
+	g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputPBR})
+
+	g.Connect("c100", "out", "inf", "in")
+	g.Connect("inf", "out", "nan", "a")
+	g.Connect("inf", "out", "nan", "b")
+	g.Connect("c0", "out", "div0", "a")
+	g.Connect("c0", "out", "div0", "b")
+	g.Connect("halfpi", "out", "tanv", "in")
+	g.Connect("inf", "out", "badvec", "x")
+	g.Connect("nan", "out", "badvec", "y")
+	g.Connect("div0", "out", "badvec", "z")
+	g.Connect("badvec", "out", "normbad", "in")
+
+	g.Connect("badvec", "out", "out", "albedo")
+	g.Connect("badvec", "out", "out", "emissive")
+	g.Connect("nan", "out", "out", "metallic")
+	g.Connect("nan", "out", "out", "roughness")
+	g.Connect("inf", "out", "out", "opacity")
+	g.Connect("nan", "out", "out", "clearcoat")
+	g.Connect("inf", "out", "out", "clearcoatRoughness")
+	g.Connect("nan", "out", "out", "ao")
+	g.Connect("normbad", "out", "out", "normal")
+
+	eval, err := render3d.NewShaderGraphEvaluator(g)
+	if err != nil {
+		t.Fatalf("NewShaderGraphEvaluator: %v", err)
+	}
+	res := eval.Evaluate(&render3d.ShaderGraphEvalContext{
+		WorldNormal: math3d.Vec3{X: float32(math.NaN()), Y: 0, Z: 0},
+		ViewDir:     math3d.Vec3{X: float32(math.NaN()), Y: 0, Z: 0},
+		FrontFacing: true,
+	})
+	checkFinite := func(name string, v float32) {
+		t.Helper()
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			t.Fatalf("%s is non-finite: %v", name, v)
+		}
+	}
+	checkFinite("Albedo.X", res.Albedo.X)
+	checkFinite("Albedo.Y", res.Albedo.Y)
+	checkFinite("Albedo.Z", res.Albedo.Z)
+	checkFinite("Emissive.X", res.Emissive.X)
+	checkFinite("Emissive.Y", res.Emissive.Y)
+	checkFinite("Emissive.Z", res.Emissive.Z)
+	checkFinite("Normal.X", res.Normal.X)
+	checkFinite("Normal.Y", res.Normal.Y)
+	checkFinite("Normal.Z", res.Normal.Z)
+	if res.Albedo != (math3d.Vec3{}) || res.Emissive != (math3d.Vec3{}) {
+		t.Fatalf("expected Inf/NaN/0 albedo & emissive sanitized to 0, got albedo=%v emissive=%v", res.Albedo, res.Emissive)
+	}
+	if res.Metallic != 0 || res.Roughness != 0.045 || res.Opacity != 1 || res.Clearcoat != 0 || res.ClearcoatRoughness != 1 || res.AO != 0 {
+		t.Fatalf("unexpected sanitized scalars: met=%v rough=%v op=%v cc=%v ccr=%v ao=%v",
+			res.Metallic, res.Roughness, res.Opacity, res.Clearcoat, res.ClearcoatRoughness, res.AO)
+	}
+	if res.Normal != (math3d.Vec3{Y: 1}) {
+		t.Fatalf("expected fallback normal (0,1,0), got %v", res.Normal)
+	}
+
+	// Verify TANGENT fallback WGSL matches CPU default (1, 0, 0, 1) when ExtraVertexAttributes is false.
+	gTan := render3d.NewShaderGraph("tangent-fallback", render3d.ShaderOutputUnlit)
+	gTan.AddNode(render3d.ShaderNode{ID: "t", Kind: render3d.NodeVertexAttribute, Attribute: "TANGENT", OutputType: render3d.SocketVec4})
+	gTan.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+	gTan.Connect("t", "rgb", "out", "color")
+	compiled, err := gTan.CompileWithOptions(render3d.ShaderGraphCompileOptions{ExtraVertexAttributes: false})
+	if err != nil {
+		t.Fatalf("CompileWithOptions tangent fallback: %v", err)
+	}
+	if !strings.Contains(compiled.WGSL, "vec4<f32>(1.0, 0.0, 0.0, 1.0)") {
+		t.Fatalf("expected WGSL tangent fallback vec4<f32>(1.0, 0.0, 0.0, 1.0), got:\n%s", compiled.WGSL)
 	}
 }

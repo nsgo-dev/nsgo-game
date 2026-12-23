@@ -212,8 +212,16 @@ func buildNodeShaderParams(graph *render3d.ShaderGraph, p resource.ShaderParams,
 		if err != nil {
 			return nil, fmt.Errorf("params.color.%s: %w", name, err)
 		}
+		r, g, b, a := c.Components()
+		if err := checkBounds("color", dp,
+			render3d.SRGBToLinearChannel(float32(r)),
+			render3d.SRGBToLinearChannel(float32(g)),
+			render3d.SRGBToLinearChannel(float32(b)),
+			float32(a),
+		); err != nil {
+			return nil, err
+		}
 		out = append(out, NodeShaderParam{Name: name, Type: render3d.SocketColor, Color: c})
-		_ = dp
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.Bools)) {
 		if _, err := lookup("bool", name, render3d.SocketBool); err != nil {
@@ -371,16 +379,12 @@ func (r *Renderer) acquireNodeMaterial(obj string, key materialResKey, mat *Mate
 		if p.Type != render3d.SocketTexture2D || p.Texture == nil {
 			continue
 		}
-		ss, err := r.acquireSampler(p.Texture.Sampler)
-		if err != nil {
-			return rollback(fmt.Errorf("scenemodel: object %q shaderGraph texture %s sampler: %w", obj, p.Name, err))
-		}
 		st, err := r.acquireTexture(obj, p.Texture, p.SRGB, 0, allowAsync)
 		if err != nil {
-			r.releaseSampler(ss)
 			return rollback(err)
 		}
-		bindings = append(bindings, customTexBinding{name: p.Name, tex: st, sampler: ss})
+		// NodeMaterial uses its own default sampler for SocketTexture2D params unless a SocketSampler param is explicitly bound.
+		bindings = append(bindings, customTexBinding{name: p.Name, tex: st})
 		if st.state != resReady {
 			pendingCount++
 			if !pendingSeen[st] {
@@ -527,30 +531,70 @@ func applyNodeShaderParams(nm *render3d.NodeMaterial, params []NodeShaderParam) 
 	}
 }
 
-func applyShaderParamsDocToNodeMaterial(nm *render3d.NodeMaterial, sp *sceneformat.ShaderParamsDoc) {
-	if sp == nil {
-		return
+func applyShaderParamsDocToNodeMaterial(nm *render3d.NodeMaterial, graph *render3d.ShaderGraph, sp *sceneformat.ShaderParamsDoc) error {
+	if sp == nil || graph == nil {
+		return nil
 	}
-	for name, v := range sp.Float {
-		_ = nm.SetFloat(name, v)
+	declared := make(map[string]struct{}, len(graph.Params))
+	for _, dp := range graph.Params {
+		declared[dp.Name] = struct{}{}
 	}
-	for name, v := range sp.Vec2 {
-		_ = nm.SetVec2(name, math3d.Vec2{X: v[0], Y: v[1]})
-	}
-	for name, v := range sp.Vec3 {
-		_ = nm.SetVec3(name, math3d.Vec3{X: v[0], Y: v[1], Z: v[2]})
-	}
-	for name, v := range sp.Vec4 {
-		_ = nm.SetVec4(name, math3d.Vec4{X: v[0], Y: v[1], Z: v[2], W: v[3]})
-	}
-	for name, s := range sp.Color {
-		if c, err := csscolor.Parse(s); err == nil {
-			_ = nm.SetColor(name, c)
+	for _, name := range slices.Sorted(maps.Keys(sp.Float)) {
+		if _, ok := declared[name]; !ok {
+			continue
+		}
+		if err := nm.SetFloat(name, sp.Float[name]); err != nil {
+			return fmt.Errorf("shaderParams.float.%s: %w", name, err)
 		}
 	}
-	for name, b := range sp.Bool {
-		_ = nm.SetBool(name, b)
+	for _, name := range slices.Sorted(maps.Keys(sp.Vec2)) {
+		if _, ok := declared[name]; !ok {
+			continue
+		}
+		v := sp.Vec2[name]
+		if err := nm.SetVec2(name, math3d.Vec2{X: v[0], Y: v[1]}); err != nil {
+			return fmt.Errorf("shaderParams.vec2.%s: %w", name, err)
+		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(sp.Vec3)) {
+		if _, ok := declared[name]; !ok {
+			continue
+		}
+		v := sp.Vec3[name]
+		if err := nm.SetVec3(name, math3d.Vec3{X: v[0], Y: v[1], Z: v[2]}); err != nil {
+			return fmt.Errorf("shaderParams.vec3.%s: %w", name, err)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(sp.Vec4)) {
+		if _, ok := declared[name]; !ok {
+			continue
+		}
+		v := sp.Vec4[name]
+		if err := nm.SetVec4(name, math3d.Vec4{X: v[0], Y: v[1], Z: v[2], W: v[3]}); err != nil {
+			return fmt.Errorf("shaderParams.vec4.%s: %w", name, err)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(sp.Color)) {
+		if _, ok := declared[name]; !ok {
+			continue
+		}
+		c, err := csscolor.Parse(sp.Color[name])
+		if err != nil {
+			return fmt.Errorf("shaderParams.color.%s: %w", name, err)
+		}
+		if err := nm.SetColor(name, c); err != nil {
+			return fmt.Errorf("shaderParams.color.%s: %w", name, err)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(sp.Bool)) {
+		if _, ok := declared[name]; !ok {
+			continue
+		}
+		if err := nm.SetBool(name, sp.Bool[name]); err != nil {
+			return fmt.Errorf("shaderParams.bool.%s: %w", name, err)
+		}
+	}
+	return nil
 }
 
 func (r *Renderer) prepareNodeMaterialPart(pr *partRecord, sm *sharedMaterial, world math3d.Mat4, colored, mirrored bool) error {
@@ -570,7 +614,9 @@ func (r *Renderer) prepareNodeMaterialPart(pr *partRecord, sm *sharedMaterial, w
 	nm.ResetUniformParams()
 	applyNodeShaderParams(nm, sm.nodeShader.Params)
 	if doc := ownerObjectDoc(pr.drawable.Node); doc != nil && !doc.ShaderParams.IsEmpty() {
-		applyShaderParamsDocToNodeMaterial(nm, doc.ShaderParams)
+		if err := applyShaderParamsDocToNodeMaterial(nm, sm.nodeShader.Graph, doc.ShaderParams); err != nil {
+			return err
+		}
 	}
 	if r.built != nil {
 		_ = nm.SetTime(float32(r.built.seekTime.Seconds()))

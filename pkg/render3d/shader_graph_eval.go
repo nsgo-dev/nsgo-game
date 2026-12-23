@@ -563,7 +563,7 @@ func (e *ShaderGraphEvaluator) Evaluate(ctx *ShaderGraphEvalContext) ShaderGraph
 		wnorm = wnorm.Scale(-1)
 	}
 	viewDir := ctx.ViewDir
-	if viewDir.LenSq() <= 1e-12 {
+	if !(viewDir.LenSq() > 1e-12) {
 		viewDir = sgSafeNorm3(ctx.CameraPos.Sub(ctx.WorldPos))
 	} else {
 		viewDir = sgSafeNorm3(viewDir)
@@ -602,8 +602,8 @@ func (e *ShaderGraphEvaluator) Evaluate(ctx *ShaderGraphEvalContext) ShaderGraph
 			opDef = raw.v[3]
 		}
 		op := e.evalFloat(&e.outNode, SocketOpacity, opDef, vals)
-		out.Albedo = math3d.Vec3{X: max(col[0], 0), Y: max(col[1], 0), Z: max(col[2], 0)}
-		out.Opacity = clamp01(op)
+		out.Albedo = math3d.Vec3{X: sgSanitizeNonNeg(col[0]), Y: sgSanitizeNonNeg(col[1]), Z: sgSanitizeNonNeg(col[2])}
+		out.Opacity = sgClampFinite(op, 0, 1)
 		return out
 	}
 
@@ -627,14 +627,14 @@ func (e *ShaderGraphEvaluator) Evaluate(ctx *ShaderGraphEvalContext) ShaderGraph
 		out.NormalConnected = true
 	}
 
-	out.Albedo = math3d.Vec3{X: max(alb[0], 0), Y: max(alb[1], 0), Z: max(alb[2], 0)}
-	out.Metallic = clamp01(met)
-	out.Roughness = math3d.Clamp(rough, 0.045, 1)
-	out.Emissive = math3d.Vec3{X: max(emi[0], 0), Y: max(emi[1], 0), Z: max(emi[2], 0)}
-	out.Opacity = clamp01(op)
-	out.Clearcoat = clamp01(cc)
-	out.ClearcoatRoughness = math3d.Clamp(ccr, 0.045, 1)
-	out.AO = clamp01(ao)
+	out.Albedo = math3d.Vec3{X: sgSanitizeNonNeg(alb[0]), Y: sgSanitizeNonNeg(alb[1]), Z: sgSanitizeNonNeg(alb[2])}
+	out.Metallic = sgClampFinite(met, 0, 1)
+	out.Roughness = sgClampFinite(rough, 0.045, 1)
+	out.Emissive = math3d.Vec3{X: sgSanitizeNonNeg(emi[0]), Y: sgSanitizeNonNeg(emi[1]), Z: sgSanitizeNonNeg(emi[2])}
+	out.Opacity = sgClampFinite(op, 0, 1)
+	out.Clearcoat = sgClampFinite(cc, 0, 1)
+	out.ClearcoatRoughness = sgClampFinite(ccr, 0.045, 1)
+	out.AO = sgClampFinite(ao, 0, 1)
 	return out
 }
 
@@ -1043,7 +1043,7 @@ func (e *ShaderGraphEvaluator) evalNode(en *sgEvalNode, vals []sgVal, ctx *Shade
 		for i := range w {
 			l2 += in.v[i] * in.v[i]
 		}
-		if l2 <= 1e-12 {
+		if !(l2 > 1e-12) || math.IsInf(float64(l2), 0) {
 			switch w {
 			case 2:
 				out.v = [4]float32{0, 1, 0, 0}
@@ -1270,30 +1270,47 @@ func sgGeneratedUV(pos math3d.Vec3, bounds math3d.AABB) math3d.Vec3 {
 	return out
 }
 
+func sgSanitizeNonNeg(v float32) float32 {
+	if !(v > 0) || math.IsInf(float64(v), 0) {
+		return 0
+	}
+	return v
+}
+
+func sgClampFinite(v, lo, hi float32) float32 {
+	if !(v > lo) {
+		return lo
+	}
+	if v >= hi {
+		return hi
+	}
+	return v
+}
+
 func sgSafeNorm3(v math3d.Vec3) math3d.Vec3 {
 	l2 := v.Dot(v)
-	if l2 <= 1e-12 {
+	if !(l2 > 1e-12) || math.IsInf(float64(l2), 0) {
 		return math3d.Vec3{Y: 1}
 	}
 	return v.Scale(1 / float32(math.Sqrt(float64(l2))))
 }
 
 func sgSafeDiv1(a, b float32) float32 {
-	if math.Abs(float64(b)) <= 1e-6 {
+	if !(math.Abs(float64(b)) > 1e-6) {
 		return 0
 	}
 	return a / b
 }
 
 func sgSafeMod1(a, b float32) float32 {
-	if math.Abs(float64(b)) <= 1e-6 {
+	if !(math.Abs(float64(b)) > 1e-6) {
 		return 0
 	}
 	return a - b*float32(math.Floor(float64(a/b)))
 }
 
 func sgSafePow1(a, b float32) float32 {
-	if a <= 0 {
+	if !(a > 0) {
 		if b == 0 {
 			return 1
 		}
@@ -1304,7 +1321,7 @@ func sgSafePow1(a, b float32) float32 {
 
 func sgSafeSmoothstep1(e0, e1, x float32) float32 {
 	d := e1 - e0
-	if math.Abs(float64(d)) <= 1e-6 {
+	if !(math.Abs(float64(d)) > 1e-6) {
 		if x >= e0 {
 			return 1
 		}

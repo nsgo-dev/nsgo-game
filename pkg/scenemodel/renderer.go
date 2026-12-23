@@ -5313,7 +5313,8 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 						return fmt.Errorf("scenemodel: object %q shader parameters: %w", d.Object, err)
 					}
 				} else if sm != nil && sm.nodeShader != nil {
-					if err := r.prepareNodeMaterialPart(pr, sm, world, pipeline&coloredPipelineBit != 0, pipeline&mirroredPipeline != 0); err != nil {
+					colored := pipeline&coloredPipelineBit != 0 && int(pr.meshSlot) < len(r.meshes) && r.meshes[pr.meshSlot] != nil && r.meshes[pr.meshSlot].colored != nil
+					if err := r.prepareNodeMaterialPart(pr, sm, world, colored, pipeline&mirroredPipeline != 0); err != nil {
 						return fmt.Errorf("scenemodel: object %q node material: %w", d.Object, err)
 					}
 				}

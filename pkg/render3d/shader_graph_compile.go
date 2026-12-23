@@ -1527,6 +1527,8 @@ func (g *sgCodegen) emitNodeExpr(b *strings.Builder, id, vname string, varNames 
 				rawVec4 = "sg_stage_vcolor"
 			case "TEXCOORD_0", "uv", "UV", "UV0":
 				rawVec4 = "vec4<f32>(sg_stage_uv, 0.0, 1.0)"
+			case "TANGENT", "tangent":
+				rawVec4 = "vec4<f32>(1.0, 0.0, 0.0, 1.0)"
 			default:
 				if strings.HasPrefix(n.Attribute, "COLOR_") {
 					rawVec4 = "vec4<f32>(1.0, 1.0, 1.0, 1.0)"
