@@ -415,9 +415,17 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 		sc.origToGPU[i] = -1
 	}
 
+	lim := dev.Limits()
+	maxBind := lim.MaxStorageBufferBindingSize
+	if maxBind == 0 {
+		maxBind = 128 << 20 // 128 MiB WebGPU baseline
+	}
+	if lim.MaxBufferSize > 0 && lim.MaxBufferSize < maxBind {
+		maxBind = lim.MaxBufferSize
+	}
 	maxTexPixels := rqMaxTexturePixels
-	if lim := dev.Limits(); lim.MaxStorageBufferBindingSize > 4096 {
-		if devMax := int((lim.MaxStorageBufferBindingSize - 4096) / 4); devMax < maxTexPixels {
+	if maxBind > 4096 {
+		if devMax := int((maxBind - 4096) / 4); devMax < maxTexPixels {
 			maxTexPixels = devMax
 		}
 	}
@@ -747,6 +755,20 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 		}
 	}
 
+	texBytes := texTable.packBytes()
+	if uint64(len(triBytes)) > maxBind {
+		sc.Close()
+		return nil, fmt.Errorf("lightbake: rayquery triangle buffer (%d bytes) exceeds device storage buffer limit (%d bytes)", len(triBytes), maxBind)
+	}
+	if uint64(len(texBytes)) > maxBind {
+		sc.Close()
+		return nil, fmt.Errorf("lightbake: rayquery texture buffer (%d bytes) exceeds device storage buffer limit (%d bytes)", len(texBytes), maxBind)
+	}
+	if uint64(len(matAuxBytes)) > maxBind {
+		sc.Close()
+		return nil, fmt.Errorf("lightbake: rayquery material attribute buffer (%d bytes) exceeds device storage buffer limit (%d bytes)", len(matAuxBytes), maxBind)
+	}
+
 	// Upload triangle metadata buffer.
 	sc.triBuf, err = dev.CreateBuffer(nil, gpu.BufferDesc{
 		Label: "lightbake.rq.tris",
@@ -794,7 +816,7 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 	sc.texBuf, err = dev.CreateBuffer(nil, gpu.BufferDesc{
 		Label: "lightbake.rq.textures",
 		Usage: gpu.UsageStorage,
-		Data:  texTable.packBytes(),
+		Data:  texBytes,
 	})
 	if err != nil {
 		sc.Close()
@@ -1279,7 +1301,7 @@ fn sample_tex_srgb(tex_idx: u32, uv: vec2<f32>, sampler_bits: u32) -> vec4<f32> 
 	if (nearest != 0u) {
 		let fx = floor(uv.x * f32(w));
 		let fy = floor(uv.y * f32(h));
-		if (!(fx == fx) || !(fy == fy)) {
+		if (!(abs(fx) < 1e30) || !(abs(fy) < 1e30)) {
 			return tex_fetch_srgb_rgba(data_off, w, 0u, 0u);
 		}
 		let px = wrap_texel_idx(fx, w, addr_u);
@@ -1288,7 +1310,7 @@ fn sample_tex_srgb(tex_idx: u32, uv: vec2<f32>, sampler_bits: u32) -> vec4<f32> 
 	}
 	let fx = uv.x * f32(w) - 0.5;
 	let fy = uv.y * f32(h) - 0.5;
-	if (!(fx == fx) || !(fy == fy)) {
+	if (!(abs(fx) < 1e30) || !(abs(fy) < 1e30)) {
 		return tex_fetch_srgb_rgba(data_off, w, 0u, 0u);
 	}
 	let x0f = floor(fx);
@@ -1324,7 +1346,7 @@ fn sample_tex_alpha(tex_idx: u32, uv: vec2<f32>, sampler_bits: u32) -> f32 {
 	if (nearest != 0u) {
 		let fx = floor(uv.x * f32(w));
 		let fy = floor(uv.y * f32(h));
-		if (!(fx == fx) || !(fy == fy)) {
+		if (!(abs(fx) < 1e30) || !(abs(fy) < 1e30)) {
 			return tex_fetch_alpha(data_off, w, 0u, 0u);
 		}
 		let px = wrap_texel_idx(fx, w, addr_u);
@@ -1333,7 +1355,7 @@ fn sample_tex_alpha(tex_idx: u32, uv: vec2<f32>, sampler_bits: u32) -> f32 {
 	}
 	let fx = uv.x * f32(w) - 0.5;
 	let fy = uv.y * f32(h) - 0.5;
-	if (!(fx == fx) || !(fy == fy)) {
+	if (!(abs(fx) < 1e30) || !(abs(fy) < 1e30)) {
 		return tex_fetch_alpha(data_off, w, 0u, 0u);
 	}
 	let x0f = floor(fx);

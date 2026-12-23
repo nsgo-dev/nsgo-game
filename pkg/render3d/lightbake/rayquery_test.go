@@ -1309,6 +1309,100 @@ func TestRayQueryBakeTexturedVertexColorTriplanarSpotCookieMatchesCPU(t *testing
 		}
 	})
 
+	// 3. AlphaBlend material with a GPU device must fall back cleanly to CPU and populate FallbackReason.
+	t.Run("alpha_blend_fallback_stats", func(t *testing.T) {
+		scene := &Scene{
+			Meshes: []StaticMesh{
+				{Object: "floor", Mesh: makeQuadMesh(2, 2), Material: Material{BaseColor: math3d.Vec3One(), Roughness: 1}},
+				{
+					Object: "glass",
+					Mesh:   makeQuadMesh(1, 1),
+					World:  math3d.Translate(math3d.Vec3{Y: 1}),
+					Material: Material{
+						BaseColor: math3d.Vec3{X: 0.7, Y: 0.9, Z: 1.0},
+						AlphaMode: render3d.AlphaBlend,
+						Alpha:     0.5,
+					},
+				},
+			},
+			Lights: []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{Y: -1}, Color: math3d.Vec3One(), Intensity: 3}},
+		}
+		res, err := Bake(scene, Options{
+			Resolution: 16, Samples: 4, DirectOnly: true, Denoise: DenoiseNone, Seed: 5, Workers: 2,
+			GPUDevice: sr.Device(), GPUWaiter: sr,
+		})
+		if err != nil {
+			t.Fatalf("AlphaBlend fallback Bake: %v", err)
+		}
+		if res.Stats.Device != "cpu" || res.Stats.FallbackReason == "" {
+			t.Fatalf("expected CPU fallback with reason for AlphaBlend, got Device=%q FallbackReason=%q", res.Stats.Device, res.Stats.FallbackReason)
+		}
+	})
+
+	// 4. AlphaMask cutouts using vertex alpha and triplanar textured alpha must run on GPU RayQuery and match CPU.
+	t.Run("alphamask_vertex_alpha_and_triplanar", func(t *testing.T) {
+		maskTex := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+		maskTex.SetNRGBA(0, 0, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+		maskTex.SetNRGBA(1, 0, color.NRGBA{R: 255, G: 255, B: 255, A: 0})
+		maskTex.SetNRGBA(0, 1, color.NRGBA{R: 255, G: 255, B: 255, A: 0})
+		maskTex.SetNRGBA(1, 1, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+
+		vcBlocker := makeQuadMesh(1.4, 2.0)
+		vcBlocker.LinearColors = []math3d.Vec4{
+			{X: 1, Y: 1, Z: 1, W: 1.0},
+			{X: 1, Y: 1, Z: 1, W: 1.0},
+			{X: 1, Y: 1, Z: 1, W: 0.0},
+			{X: 1, Y: 1, Z: 1, W: 0.0},
+		}
+
+		scene := &Scene{
+			Meshes: []StaticMesh{
+				{Object: "floor", Mesh: makeQuadMesh(3, 3), Material: Material{BaseColor: math3d.Vec3One(), Roughness: 1}},
+				{
+					Object: "vc_cutout",
+					Mesh:   vcBlocker,
+					World:  math3d.Translate(math3d.Vec3{X: -1.2, Y: 1.2, Z: 0}),
+					Material: Material{
+						BaseColor:    math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5},
+						AlphaMode:    render3d.AlphaMask,
+						Alpha:        1,
+						AlphaCutoff:  0.5,
+						VertexColors: true,
+						DoubleSided:  true,
+					},
+				},
+				{
+					Object: "triplanar_cutout",
+					Mesh:   makeQuadMesh(1.4, 2.0),
+					World:  math3d.Translate(math3d.Vec3{X: 1.2, Y: 1.2, Z: 0}).Mul(math3d.RotateY(0.4)),
+					Material: Material{
+						BaseColor:        math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5},
+						BaseColorTexture: maskTex,
+						AlphaMode:        render3d.AlphaMask,
+						Alpha:            1,
+						AlphaCutoff:      0.5,
+						Triplanar:        true,
+						UVTransform:      render3d.UVTransform{Scale: [2]float32{0.5, 0.5}},
+						Samplers: TextureSamplers{BaseColor: &render3d.SamplerOptions{
+							MagFilter: gpu.FilterNearest,
+						}},
+						DoubleSided: true,
+					},
+				},
+			},
+			Lights: []StaticLight{{
+				Kind:      LightDirectional,
+				Direction: math3d.Vec3{Y: -1},
+				Color:     math3d.Vec3One(),
+				Intensity: 4,
+			}},
+		}
+		compareLightmap(t, scene, Options{
+			Resolution: 16, TexelsPerUnit: 2, Padding: 1,
+			Samples: 4, DirectOnly: true, Denoise: DenoiseNone, Dilation: 0, Seed: 19, Workers: 2,
+		}, 0.02, 0.05)
+	})
+
 	afterRes := render3d.ResourceSummary()
 	if afterRes != beforeRes {
 		t.Fatalf("render3d.Resources() leaked: before=%+v after=%+v", beforeRes, afterRes)
