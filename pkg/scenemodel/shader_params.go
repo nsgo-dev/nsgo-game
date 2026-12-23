@@ -250,6 +250,9 @@ func (b *Built) SetShaderParam(object, name string, v any) error {
 		kind, err = render3d.ParamVec4, finite(x[:]...)
 		set = func(sp *sceneformat.ShaderParamsDoc) { sp.Vec4 = setShaderParam(sp.Vec4, name, x) }
 	case core.Color:
+		if x.IsDeferred() {
+			return fmt.Errorf("scenemodel: SetShaderParam: object %q parameter %q: color is not a concrete color: currentColor has no value in game data", object, name)
+		}
 		return b.SetShaderParam(object, name, fmt.Sprintf("#%08x", uint32(x)))
 	case string:
 		if _, perr := csscolor.Parse(x); perr != nil {
