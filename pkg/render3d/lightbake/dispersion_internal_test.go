@@ -299,6 +299,21 @@ func TestDispersionSeenThroughPrism(t *testing.T) {
 	}
 }
 
+// tangentSphere is smoothUVSphere with the tangents a normal map needs, along the parallels.
+func tangentSphere(r float32, segU, segV int) render3d.Mesh {
+	mesh := smoothUVSphere(r, segU, segV)
+	mesh.Tangents = make([]math3d.Vec4, len(mesh.Positions))
+	for i, n := range mesh.Normals {
+		side := math3d.Vec3{X: -n.Z, Z: n.X}
+		if side.LenSq() < 1e-6 {
+			side = math3d.Vec3{X: 1}
+		}
+		side = side.Norm()
+		mesh.Tangents[i] = math3d.Vec4{X: side.X, Y: side.Y, Z: side.Z, W: 1}
+	}
+	return mesh
+}
+
 // TestDispersionWhiteFurnace looks at dispersive glass balls in a uniform white sky, smooth, rough, normal-mapped and absorbing nothing: they stay as bright as without dispersion and take no color.
 func TestDispersionWhiteFurnace(t *testing.T) {
 	tilt := constantImage(color.NRGBA{R: 160, G: 128, B: 240, A: 255})
@@ -315,18 +330,8 @@ func TestDispersionWhiteFurnace(t *testing.T) {
 			if m.Transmission == 0 {
 				m.Transmission = 1
 			}
-			mesh := smoothUVSphere(0.5, 32, 24)
-			mesh.Tangents = make([]math3d.Vec4, len(mesh.Positions))
-			for i, n := range mesh.Normals {
-				side := math3d.Vec3{X: -n.Z, Z: n.X}
-				if side.LenSq() < 1e-6 {
-					side = math3d.Vec3{X: 1}
-				}
-				side = side.Norm()
-				mesh.Tangents[i] = math3d.Vec4{X: side.X, Y: side.Y, Z: side.Z, W: 1}
-			}
 			img := renderProbes(t, &Scene{
-				Meshes: []StaticMesh{{Object: "ball", Mesh: mesh, World: math3d.Mat4Identity(), Material: m}},
+				Meshes: []StaticMesh{{Object: "ball", Mesh: tangentSphere(0.5, 32, 24), World: math3d.Mat4Identity(), Material: m}},
 				Sky:    whiteSky(),
 			}, scene3d.NewOrthographicCamera(math3d.Vec3{Z: 3}, 0.8, 1, 0.1, 10), CameraRenderOptions{Width: 16, Height: 16, Samples: 256, Bounces: 24, Seed: 3})
 			for _, p := range img.Pix {
@@ -409,6 +414,33 @@ func TestDispersionOffRendersSameBits(t *testing.T) {
 			assertImagesBitIdentical(t, renderProbes(t, layeredCorner(), cornerCamera(), o), renderProbes(t, allDispersive(layeredCorner(), 0), cornerCamera(), o))
 			assertImagesBitIdentical(t, renderProbes(t, scene(0), cornerCamera(), o), renderProbes(t, scene(3), cornerCamera(), o))
 		})
+	}
+}
+
+// TestDispersionOffDrawsNoWavelength renders gray glass in a gray scene without dispersion, through every code path that refracts: any wavelength drawn there would color its light.
+func TestDispersionOffDrawsNoWavelength(t *testing.T) {
+	tilt := constantImage(color.NRGBA{R: 128, G: 150, B: 240, A: 255})
+	scene := func(normal image.Image, sub render3d.SubsurfaceFeature) *Scene {
+		return &Scene{
+			Meshes: []StaticMesh{
+				{Object: "floor", Mesh: cameraQuad(4), World: math3d.Translate(math3d.Vec3{Y: -0.6}).Mul(math3d.RotateX(-math.Pi / 2)), Material: Material{BaseColor: math3d.Vec3One(), Roughness: 1}},
+				{Object: "ball", Mesh: tangentSphere(0.5, 16, 12), World: math3d.Mat4Identity(), Material: Material{BaseColor: math3d.Vec3One(), Transmission: 0.9, IOR: 1.5, Roughness: 0.1, NormalTexture: normal, NormalScale: 1, Subsurface: sub}},
+			},
+			Lights: []StaticLight{{Kind: LightPoint, Position: math3d.Vec3{Y: 3}, Color: math3d.Vec3One(), Intensity: 20}},
+			Sky:    whiteSky(),
+		}
+	}
+	wax := render3d.SubsurfaceFeature{Amount: 0.5, Color: [3]float32{1, 1, 1}, Radius: 0.1}
+	for name, s := range map[string]*Scene{"plain": scene(nil, render3d.SubsurfaceFeature{}), "normal-mapped": scene(tilt, render3d.SubsurfaceFeature{}), "random walk": scene(nil, wax)} {
+		for _, direct := range []bool{false, true} {
+			o := everyLobe()
+			o.DirectOnly = direct
+			for i, c := range renderProbes(t, s, cornerCamera(), o).Pix {
+				if hi := maxChannel(c); hi-min(c.X, c.Y, c.Z) > 1e-4*hi {
+					t.Fatalf("%s, DirectOnly %v: pixel %d is %v, want gray", name, direct, i, c)
+				}
+			}
+		}
 	}
 }
 
