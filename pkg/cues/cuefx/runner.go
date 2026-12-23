@@ -1029,7 +1029,8 @@ func (r *Runner) acquireEmitter3D(cfg particles.Emitter3DConfig, pos math3d.Vec3
 		em = &particles.Emitter3D{}
 		r.created++
 	}
-	em.ReloadConfig(cfg)
+	// Cues simulate on the CPU, so a "gpu" definition runs at its fallback cap.
+	em.ReloadConfig(particles.CPUConfig3D(cfg))
 	em.Reset()
 	em.Position = pos
 	if oneShot && !windowed && em.Rate > 0 {

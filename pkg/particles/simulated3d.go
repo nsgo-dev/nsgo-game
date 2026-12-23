@@ -23,7 +23,7 @@ type SimulatedEmitter3D struct {
 	gpuEmit *GPUEmitter3D
 }
 
-// CPUConfig3D returns the configuration the CPU simulator runs for cfg: cfg itself, except that a "gpu" definition with a positive FallbackMaxParticles has it in place of MaxParticles, and a MaxParticles over [MaxParticlesLimit], which only a "gpu" definition may load with, is capped at that limit. [NewSimulatedEmitter3D] without compute shaders, scenes, [EffectPlayer] and cutscene timelines, which always simulate on the CPU, run this configuration. The result shares cfg's slices.
+// CPUConfig3D returns the configuration the CPU simulator runs for cfg: cfg itself, except that a "gpu" definition with a positive FallbackMaxParticles has it in place of MaxParticles, and a MaxParticles over [MaxParticlesLimit], which only a "gpu" definition may load with, is capped at that limit. [NewSimulatedEmitter3D] without compute shaders, scenes, [EffectPlayer], cutscene timelines and cue effects, which always simulate on the CPU, run this configuration. The result shares cfg's slices.
 func CPUConfig3D(cfg Emitter3DConfig) Emitter3DConfig {
 	if cfg.Simulation == SimulationGPU && cfg.FallbackMaxParticles > 0 {
 		cfg.MaxParticles = cfg.FallbackMaxParticles
