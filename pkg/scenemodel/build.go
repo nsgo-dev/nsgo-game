@@ -390,6 +390,7 @@ type MaterialIridescence struct {
 	// DisplacementBias shifts DisplacementMap height in local mesh units.
 	DisplacementBias float32
 	// DetailAlbedoTexture, DetailNormalTexture, and DetailMaskTexture supply optional detail albedo, tangent-space detail normal, and mask maps blended onto the base surface.
+	// DetailAlbedoTexture and DetailNormalTexture sample SlotUVs.Detail (falling back to DetailUVSet), whereas DetailMaskTexture always samples untransformed TEXCOORD_0 (in.uv0).
 	DetailAlbedoTexture *Texture
 	DetailNormalTexture *Texture
 	DetailMaskTexture   *Texture
@@ -2718,8 +2719,10 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
 		}
-		// Per-slot UV transforms and UV channels (TEXCOORD_0 / TEXCOORD_1) are preserved directly on Material.SlotUVs without mutating Mesh.UVs. Only TEXCOORD_2+ falls back to baking into Mesh.UVs.
-		// When an animation drives KHR_texture_transform pointers on this material, seed Material.UVTransform / Material.UVRotation and clear SlotUVs.BaseColor.Transform so runtime pointer updates never double-apply the initial transform.
+		// Per-slot UV transforms and UV channels (TEXCOORD_0 / TEXCOORD_1) are preserved directly on Material.SlotUVs without mutating Mesh.UVs.
+		// Only TEXCOORD_2+, skinned primitives (whose GPU skinning shader does not apply UV transforms), animated KHR_texture_transform TEXCOORD overrides,
+		// and paths excluded from the surface-map pipeline (transmissive, lightmapped, toon) when they require TEXCOORD_1 or per-slot transforms fall back to baking into Mesh.UVs.
+		// When an animation drives KHR_texture_transform pointers on this material, seed Material.UVTransform / Material.UVRotation and clear SlotUVs.BaseColor so runtime pointer updates never double-apply the initial transform.
 		var uvRef *gltf.TextureRef
 		var variantUVRef *gltf.TextureRef
 		uvFrom := -1
@@ -2735,9 +2738,9 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 				if tf != nil {
 					mat.UVTransform = render3d.UVTransform{Scale: tf.Scale, Offset: tf.Offset}
 					mat.UVRotation = tf.Rotation
-					mat.SlotUVs.BaseColor.Transform = render3d.UVTransform{}
 				}
-				if ref != nil && ref.EffectiveTexCoord() >= 2 {
+				mat.SlotUVs.BaseColor = render3d.TextureUV{}
+				if ref != nil && ref.EffectiveTexCoord() != 0 {
 					noTransform := *ref
 					noTransform.TexCoord = ref.EffectiveTexCoord()
 					noTransform.Transform = nil
@@ -2746,8 +2749,16 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 				variantUVRef = uvRef
 			} else if ref != nil && (ref.EffectiveTexCoord() != 0 || ref.Transform != nil) {
 				variantUVRef = ref
-				if ref.EffectiveTexCoord() >= 2 {
+				needsFallbackBake := ref.EffectiveTexCoord() >= 2 ||
+					skin != nil ||
+					((drawsTransmission(&mat) || plm != nil || drawsToon(&mat)) && (ref.EffectiveTexCoord() != 0 || drawsSurfaceMaps(&mat)))
+				if needsFallbackBake {
 					uvRef, uvFrom = ref, prim.Material
+					mat.SlotUVs.BaseColor = render3d.TextureUV{}
+					if skin != nil || ref.EffectiveTexCoord() >= 2 {
+						mat.UVTransform = render3d.UVTransform{}
+						mat.UVRotation = 0
+					}
 				}
 			}
 		}
@@ -3528,20 +3539,26 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				UVSet:     uvSet,
 			}
 		}
+		var activeSlotUVs []render3d.TextureUV
+		recordSlotUV := func(ref *gltf.TextureRef) render3d.TextureUV {
+			s := gltfSlotUV(ref)
+			activeSlotUVs = append(activeSlotUVs, s)
+			return s
+		}
 		if gm.BaseColorTexture != nil {
 			tex, err := g.gltfTexture(gm.BaseColorTexture.TextureIndex)
 			if err != nil {
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) base color texture: %w", mi, gm.Name, err)
 			}
 			m.BaseColorTexture = tex
-			m.SlotUVs.BaseColor = gltfSlotUV(gm.BaseColorTexture)
+			m.SlotUVs.BaseColor = recordSlotUV(gm.BaseColorTexture)
 		}
 		if gm.MetallicRoughnessTexture != nil {
 			m.MetallicRoughnessTexture, err = g.gltfTexture(gm.MetallicRoughnessTexture.TextureIndex)
 			if err != nil {
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) metallic-roughness texture: %w", mi, gm.Name, err)
 			}
-			m.SlotUVs.MetallicRoughness = gltfSlotUV(gm.MetallicRoughnessTexture)
+			m.SlotUVs.MetallicRoughness = recordSlotUV(gm.MetallicRoughnessTexture)
 		}
 		if gm.NormalTexture != nil {
 			m.NormalTexture, err = g.gltfTexture(gm.NormalTexture.TextureIndex)
@@ -3549,7 +3566,7 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) normal texture: %w", mi, gm.Name, err)
 			}
 			m.NormalScale = gm.NormalTexture.Scale
-			m.SlotUVs.Normal = gltfSlotUV(gm.NormalTexture)
+			m.SlotUVs.Normal = recordSlotUV(gm.NormalTexture)
 		}
 		if gm.OcclusionTexture != nil {
 			m.OcclusionTexture, err = g.gltfTexture(gm.OcclusionTexture.TextureIndex)
@@ -3557,14 +3574,33 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) occlusion texture: %w", mi, gm.Name, err)
 			}
 			m.OcclusionStrength = gm.OcclusionTexture.Strength
-			m.SlotUVs.Occlusion = gltfSlotUV(gm.OcclusionTexture)
+			m.SlotUVs.Occlusion = recordSlotUV(gm.OcclusionTexture)
 		}
 		if gm.EmissiveTexture != nil {
 			m.EmissiveTexture, err = g.gltfTexture(gm.EmissiveTexture.TextureIndex)
 			if err != nil {
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) emissive texture: %w", mi, gm.Name, err)
 			}
-			m.SlotUVs.Emissive = gltfSlotUV(gm.EmissiveTexture)
+			m.SlotUVs.Emissive = recordSlotUV(gm.EmissiveTexture)
+		}
+		// When every active core slot shares one TEXCOORD_0 transform with zero Center,
+		// hoist it onto Material.UVTransform / Material.UVRotation so standard PBR
+		// (shadows, clearcoat, decals, SSAO, depth, instancing, transmission, toon,
+		// and ExportGLB) handles it directly without diverting to the surface-map path.
+		if len(activeSlotUVs) > 0 {
+			first := activeSlotUVs[0]
+			shared := first.UVSet == 0 && !first.Transform.IsIdentity() && first.Transform.Center == (math3d.Vec2{})
+			for _, s := range activeSlotUVs[1:] {
+				if !textureUVEqual(s, first) {
+					shared = false
+					break
+				}
+			}
+			if shared {
+				n := first.Transform.Normalized()
+				m.UVTransform = render3d.UVTransform{Scale: n.Scale, Offset: n.Offset}
+				m.UVRotation = n.Rotation
+			}
 		}
 	}
 	g.gltfMats[key] = m

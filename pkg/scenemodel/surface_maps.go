@@ -14,31 +14,97 @@ import (
 )
 
 const (
-	sceneSurfaceUniformSize    = 768
-	sceneSurfaceDefaultRingCap = 32
-	sceneSurfaceMaxWGSLBytes   = 65536
+	sceneSurfaceUniformSize       = 768
+	sceneSurfaceDefaultRingCap    = 32
+	sceneSurfaceMaxUnframedRingCap = 1024
+	sceneSurfaceMaxUnframedRetired = 8
+	sceneSurfaceMaxWGSLBytes      = 65536
 )
 
-// drawsSurfaceMaps reports whether m uses any per-slot UV transform/channel
-// (TEXCOORD_1 or non-identity UVTransform with Rotation/Center), AlphaMap,
-// BumpMap, vertex DisplacementMap, DetailFeature maps, AnisotropyFlowMap, or
-// per-material EnvMap override.
+func textureUVEqual(a, b render3d.TextureUV) bool {
+	a = a.Sanitized()
+	b = b.Sanitized()
+	an := a.Transform.Normalized()
+	bn := b.Transform.Normalized()
+	return a.UVSet == b.UVSet &&
+		an.Scale == bn.Scale &&
+		an.Offset == bn.Offset &&
+		an.Rotation == bn.Rotation &&
+		an.Center == bn.Center
+}
+
+// drawsSurfaceMaps reports whether m requires scenemodel's surface-map pipeline:
+// distinct per-slot UV transforms/channels, UVSet == 1, a non-zero pivot Center
+// on a non-identity UVTransform, AlphaMap, BumpMap, vertex DisplacementMap,
+// Detail maps, AnisotropyFlowMap, or per-material EnvMap override. Materials whose
+// active slots share one TEXCOORD_0 (UVTransform, UVRotation) with Center == (0, 0)
+// remain on the standard PBR path (preserving shadows, clearcoat, decals, SSAO,
+// depth, instancing, transmission, toon, and GPU skinning).
 func drawsSurfaceMaps(m *Material) bool {
 	if m == nil || m.Shader != nil || m.Triplanar {
 		return false
 	}
-	return m.SlotUVs.HasAnyTransformOrUV2() ||
-		m.UVTransform.Rotation != 0 ||
-		m.UVTransform.Center != (math3d.Vec2{}) ||
-		m.UVTexCoord == 1 ||
-		m.AlphaMap != nil ||
+	if m.AlphaMap != nil ||
 		(m.BumpMap != nil && effectiveNormalScale(m.BumpScale) != 0) ||
 		m.DisplacementMap != nil ||
 		m.DetailAlbedoTexture != nil ||
 		m.DetailNormalTexture != nil ||
 		m.DetailMaskTexture != nil ||
 		m.AnisotropyFlowMap != nil ||
-		m.EnvMap != nil
+		m.EnvMap != nil {
+		return true
+	}
+	if m.UVTexCoord == 1 {
+		return true
+	}
+	globalTF := m.UVTransform.Sanitized()
+	if globalTF.Rotation == 0 && isFinite32(m.UVRotation) && m.UVRotation != 0 {
+		globalTF.Rotation = m.UVRotation
+	}
+	if !globalTF.IsIdentity() && globalTF.Center != (math3d.Vec2{}) {
+		return true
+	}
+	baseGlobal := render3d.TextureUV{Transform: globalTF, UVSet: 0}
+	resolved := resolveMaterialSlotUVs(m)
+	if resolved.UsesUV2() {
+		return true
+	}
+	activeCore := [5]struct {
+		tex  *Texture
+		slot render3d.TextureUV
+	}{
+		{m.BaseColorTexture, resolved.BaseColor},
+		{m.MetallicRoughnessTexture, resolved.MetallicRoughness},
+		{m.NormalTexture, resolved.Normal},
+		{m.OcclusionTexture, resolved.Occlusion},
+		{m.EmissiveTexture, resolved.Emissive},
+	}
+	for _, s := range activeCore {
+		if s.tex == nil {
+			continue
+		}
+		if !textureUVEqual(s.slot, baseGlobal) {
+			return true
+		}
+		if !s.slot.Transform.IsIdentity() && s.slot.Transform.Center != (math3d.Vec2{}) {
+			return true
+		}
+	}
+	rawSlots := [render3d.SurfaceMapSlotCount]render3d.TextureUV{
+		m.SlotUVs.BaseColor, m.SlotUVs.MetallicRoughness, m.SlotUVs.Normal,
+		m.SlotUVs.Occlusion, m.SlotUVs.Emissive, m.SlotUVs.Alpha,
+		m.SlotUVs.Bump, m.SlotUVs.Displacement, m.SlotUVs.Detail, m.SlotUVs.FlowMap,
+	}
+	for _, s := range rawSlots {
+		s = s.Sanitized()
+		if s.UVSet == 1 {
+			return true
+		}
+		if !s.Transform.IsIdentity() && (!textureUVEqual(s, baseGlobal) || s.Transform.Center != (math3d.Vec2{})) {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveMaterialSlotUVs merges global Material.UVTransform / UVRotation /
@@ -241,7 +307,6 @@ struct SceneSurfaceUniform {
 	if flags&render3d.SurfaceMapFlagFlowMap != 0 {
 		fmt.Fprintf(&sb, "@group(3) @binding(%d) var flow_tex: texture_2d<f32>;\n", extraBind)
 		fmt.Fprintf(&sb, "@group(3) @binding(%d) var flow_samp: sampler;\n", extraBind+1)
-		extraBind += 2
 	}
 
 	sb.WriteString(`
@@ -359,6 +424,24 @@ fn sm_spot_atten(spot_dir: vec3<f32>, l: vec3<f32>, scale: f32, offset: f32) -> 
 	let cd = dot(spot_dir, -l);
 	let a = clamp(cd * scale + offset, 0.0, 1.0);
 	return a * a;
+}
+
+fn sm_light_mask_u32(v: vec4<u32>, lane: u32) -> u32 {
+	if (lane == 0u) { return v.x; }
+	if (lane == 1u) { return v.y; }
+	if (lane == 2u) { return v.z; }
+	return v.w;
+}
+
+fn sm_light_mask_matches(light_mask: u32, draw_layer: u32) -> bool {
+	var eff_layer = draw_layer;
+	if (eff_layer == 0u) {
+		eff_layer = 1u;
+	}
+	if (light_mask == 0u) {
+		return true;
+	}
+	return (light_mask & eff_layer) != 0u;
 }
 
 fn sm_brdf_iso(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
@@ -525,7 +608,6 @@ fn sm_brdf_aniso(n: vec3<f32>, t_vec: vec3<f32>, v: vec3<f32>, l: vec3<f32>, bas
 	}
 	if flags&render3d.SurfaceMapFlagTangents != 0 {
 		fmt.Fprintf(&sb, "\t@location(%d) tangent: vec4<f32>,\n", nextLoc)
-		nextLoc++
 	}
 	sb.WriteString("}\n\nstruct SMSceneVout {\n\t@builtin(position) clip: vec4<f32>,\n\t@location(0) world_pos: vec3<f32>,\n\t@location(1) world_normal: vec3<f32>,\n\t@location(2) uv0: vec2<f32>,\n")
 	outLoc := 3
@@ -539,7 +621,6 @@ fn sm_brdf_aniso(n: vec3<f32>, t_vec: vec3<f32>, v: vec3<f32>, l: vec3<f32>, bas
 	}
 	if flags&render3d.SurfaceMapFlagTangents != 0 {
 		fmt.Fprintf(&sb, "\t@location(%d) world_tangent: vec4<f32>,\n", outLoc)
-		outLoc++
 	}
 	sb.WriteString("}\n\n@vertex\nfn vs_main(in: SMSceneVin) -> SMSceneVout {\n\tvar out: SMSceneVout;\n\tvar local_pos = in.pos;\n")
 	if flags&render3d.SurfaceMapFlagUV2 != 0 {
@@ -564,7 +645,12 @@ fn sm_brdf_aniso(n: vec3<f32>, t_vec: vec3<f32>, v: vec3<f32>, l: vec3<f32>, bas
 		sb.WriteString("\tout.color = in.color;\n")
 	}
 	if flags&render3d.SurfaceMapFlagTangents != 0 {
-		sb.WriteString("\tout.world_tangent = vec4<f32>((sm_draw.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);\n")
+		sb.WriteString(`	let sm_m0 = sm_draw.model[0].xyz;
+	let sm_m1 = sm_draw.model[1].xyz;
+	let sm_m2 = sm_draw.model[2].xyz;
+	let sm_det_sign = select(1.0, -1.0, dot(cross(sm_m0, sm_m1), sm_m2) < 0.0);
+	out.world_tangent = vec4<f32>((sm_draw.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w * sm_det_sign);
+`)
 	}
 	sb.WriteString("\treturn out;\n}\n")
 
@@ -653,7 +739,8 @@ fn fs_main(in: SMSceneVout, @builtin(front_facing) front_facing: bool) -> @locat
 	}
 	var lit = base.rgb + emissive;
 	if (sm_draw.env_params.z < 0.5) {
-		var geom_n = sm_safe_norm(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+		let raw_geom_n = sm_safe_norm(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+		var geom_n = raw_geom_n;
 		if (sm_draw.flags.y > 0.5 && !front_facing) {
 			geom_n = -geom_n;
 		}
@@ -661,19 +748,37 @@ fn fs_main(in: SMSceneVout, @builtin(front_facing) front_facing: bool) -> @locat
 	if flags&render3d.SurfaceMapFlagTangents != 0 {
 		sb.WriteString(`		var t_vec = sm_cotan_t(geom_n, dp1, dp2, duv1, duv2);
 		var b_vec = sm_cotan_b(geom_n, t_vec, dp1, dp2, duv1, duv2);
-		let vt = in.world_tangent.xyz - geom_n * dot(geom_n, in.world_tangent.xyz);
+		var norm_t = t_vec;
+		var norm_b = b_vec;
+		let vt = in.world_tangent.xyz - raw_geom_n * dot(raw_geom_n, in.world_tangent.xyz);
 		if (dot(vt, vt) > 1e-10) {
-			t_vec = normalize(vt);
-			b_vec = cross(geom_n, t_vec) * select(1.0, -1.0, in.world_tangent.w < 0.0);
+			var t0 = normalize(vt);
+			var b0 = cross(raw_geom_n, t0) * select(1.0, -1.0, in.world_tangent.w < 0.0);
 			if (sm_draw.flags.y > 0.5 && !front_facing) {
-				t_vec = -t_vec;
-				b_vec = -b_vec;
+				t0 = -t0;
+				b0 = -b0;
+			}
+			t_vec = t0;
+			b_vec = b0;
+			if (sm_draw.uv_rows[4].w < 0.5) {
+				norm_t = t0;
+				norm_b = b0;
+				let nr0 = sm_draw.uv_rows[4];
+				let nr1 = sm_draw.uv_rows[5];
+				let n_det = nr0.x * nr1.y - nr0.y * nr1.x;
+				if (abs(n_det) > 1e-10) {
+					let n_sign = select(-1.0, 1.0, n_det >= 0.0);
+					norm_t = sm_safe_norm((t0 * nr1.y - b0 * nr1.x) * n_sign, t0);
+					norm_b = sm_safe_norm((b0 * nr0.x - t0 * nr0.y) * n_sign, b0);
+				}
 			}
 		}
 `)
 	} else {
 		sb.WriteString(`		var t_vec = sm_cotan_t(geom_n, dp1, dp2, duv1, duv2);
 		var b_vec = sm_cotan_b(geom_n, t_vec, dp1, dp2, duv1, duv2);
+		var norm_t = t_vec;
+		var norm_b = b_vec;
 `)
 	}
 	sb.WriteString(`		var n_ts = vec3<f32>(0.0, 0.0, 1.0);
@@ -690,8 +795,10 @@ fn fs_main(in: SMSceneVout, @builtin(front_facing) front_facing: bool) -> @locat
 			let ds = sm_draw.surface_params.w * detail_mask;
 			let dn_ts = sm_safe_norm(vec3<f32>(du.x * ds, du.y * ds, max(du.z, 1e-4)), vec3<f32>(0.0, 0.0, 1.0));
 			if (!has_ts_n) {
-				t_vec = sm_cotan_t(geom_n, dp1, dp2, d_duv1, d_duv2);
-				b_vec = sm_cotan_b(geom_n, t_vec, dp1, dp2, d_duv1, d_duv2);
+				let det_t = sm_cotan_t(geom_n, dp1, dp2, d_duv1, d_duv2);
+				let det_b = sm_cotan_b(geom_n, det_t, dp1, dp2, d_duv1, d_duv2);
+				norm_t = det_t;
+				norm_b = det_b;
 			}
 			n_ts = sm_blend_rnm(n_ts, dn_ts);
 			has_ts_n = true;
@@ -700,7 +807,7 @@ fn fs_main(in: SMSceneVout, @builtin(front_facing) front_facing: bool) -> @locat
 	}
 	sb.WriteString(`		var n = geom_n;
 		if (has_ts_n) {
-			n = sm_safe_norm(t_vec * n_ts.x + b_vec * n_ts.y + geom_n * n_ts.z, geom_n);
+			n = sm_safe_norm(norm_t * n_ts.x + norm_b * n_ts.y + geom_n * n_ts.z, geom_n);
 		}
 `)
 	if flags&render3d.SurfaceMapFlagBumpMap != 0 {
@@ -728,14 +835,21 @@ fn fs_main(in: SMSceneVout, @builtin(front_facing) front_facing: bool) -> @locat
 		brdfCall = "select(sm_brdf_iso(n, v, l, base.rgb, metallic, roughness), sm_brdf_aniso(n, aniso_t, v, l, base.rgb, metallic, roughness, sm_draw.aniso_detail.x), abs(sm_draw.aniso_detail.x) > 0.0)"
 	}
 
-	fmt.Fprintf(&sb, `		lit = lights.ambient.rgb * base.rgb * ao + emissive;
+	fmt.Fprintf(&sb, `		let draw_layer = sm_draw.layer_meta.x;
+		lit = lights.ambient.rgb * base.rgb * ao + emissive;
 		let dir_count = min(lights.counts.x, 4u);
 		for (var i: u32 = 0u; i < dir_count; i = i + 1u) {
+			if (!sm_light_mask_matches(sm_light_mask_u32(lights.dir_masks, i), draw_layer)) {
+				continue;
+			}
 			let l = sm_safe_norm(lights.directional[i].to_light.xyz, vec3<f32>(0.0, 1.0, 0.0));
 			lit = lit + %s * lights.directional[i].color.rgb;
 		}
 		let pt_count = min(lights.counts.y, 16u);
 		for (var i: u32 = 0u; i < pt_count; i = i + 1u) {
+			if (!sm_light_mask_matches(sm_light_mask_u32(lights.point_masks[i / 4u], i %% 4u), draw_layer)) {
+				continue;
+			}
 			let to_p = lights.point[i].position_range.xyz - in.world_pos;
 			let d2 = dot(to_p, to_p);
 			let l = sm_safe_norm(to_p, vec3<f32>(0.0, 1.0, 0.0));
@@ -744,6 +858,9 @@ fn fs_main(in: SMSceneVout, @builtin(front_facing) front_facing: bool) -> @locat
 		}
 		let sp_count = min(lights.counts.z, 8u);
 		for (var i: u32 = 0u; i < sp_count; i = i + 1u) {
+			if (!sm_light_mask_matches(sm_light_mask_u32(lights.spot_masks[i / 4u], i %% 4u), draw_layer)) {
+				continue;
+			}
 			let to_s = lights.spot[i].position_range.xyz - in.world_pos;
 			let d2 = dot(to_s, to_s);
 			let l = sm_safe_norm(to_s, vec3<f32>(0.0, 1.0, 0.0));
@@ -854,10 +971,9 @@ type surfaceMapRendererState struct {
 	ringScope    *core.Scope
 	ringBuf      *gpu.Buffer
 	ringCap      int
-	ringNext           int
-	ringGen            uint64
-	lastFrameSeq       uint64
-	explicitBeginFrame bool
+	ringNext     int
+	ringGen      uint64
+	frameStarted bool
 
 	flatNormal   *render3d.GPUTexture
 	blackSRGB    *render3d.GPUTexture
@@ -879,6 +995,9 @@ func (r *Renderer) ensureSurfaceMapState() (*surfaceMapRendererState, error) {
 	}
 	if r.dev == nil || r.dev.IsLost() {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "scenemodel: nil or lost device"}
+	}
+	if r.cx != nil && r.cx.Disposed() {
+		return nil, errors.New("scenemodel: scope is disposed")
 	}
 	align := uint64(r.dev.Limits().MinUniformBufferAlignment)
 	if align < 256 {
@@ -928,7 +1047,8 @@ func (r *Renderer) ensureSurfaceMapState() (*surfaceMapRendererState, error) {
 			return
 		}
 		st.sceneLayout, err = r.dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
-			Label: r.label + ".sm.scene.layout",
+			Label:    r.label + ".sm.scene.layout",
+			Retained: r.opts.Retained,
 			Entries: []gpu.BindGroupLayoutEntry{
 				{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
 				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
@@ -941,7 +1061,8 @@ func (r *Renderer) ensureSurfaceMapState() (*surfaceMapRendererState, error) {
 			return
 		}
 		st.matLayout, err = r.dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
-			Label: r.label + ".sm.mat.layout",
+			Label:    r.label + ".sm.mat.layout",
+			Retained: r.opts.Retained,
 			Entries: []gpu.BindGroupLayoutEntry{
 				{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform, HasDynamicOffset: true},
 				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
@@ -1001,18 +1122,13 @@ func (r *Renderer) allocSurfaceMapRing(slots int) error {
 		}
 		return err
 	}
+	// Retire the previous ring buffer without invalidating matBGs already prepared
+	// for earlier parts in the current frame; those parts continue referencing the
+	// retired ring at their written slotOffset until BeginFrame() or Close().
 	if st.ringBuf != nil {
-		var oldBGs []*gpu.BindGroup
-		for _, p := range st.parts {
-			if p.matBG != nil {
-				oldBGs = append(oldBGs, p.matBG)
-				p.matBG = nil
-			}
-		}
 		st.retired = append(st.retired, surfaceMapRetiredItem{
 			scope: st.ringScope,
 			buf:   st.ringBuf,
-			bgs:   oldBGs,
 		})
 	}
 	st.ringScope = sc
@@ -1029,6 +1145,13 @@ func (r *Renderer) flushRetiredSurfaceMaps() error {
 		return nil
 	}
 	var err error
+	// Close any part matBGs still referencing retired ring generations before closing the retired buffers.
+	for _, sp := range st.parts {
+		if sp != nil && sp.matBG != nil && sp.ringGen != st.ringGen {
+			err = errors.Join(err, sp.matBG.Close())
+			sp.matBG = nil
+		}
+	}
 	for i := range st.retired {
 		item := &st.retired[i]
 		for _, bg := range item.bgs {
@@ -1052,9 +1175,55 @@ func (r *Renderer) beginSurfaceMapsFrame() {
 	if r == nil || r.surfaceMaps == nil {
 		return
 	}
-	r.surfaceMaps.explicitBeginFrame = true
+	st := r.surfaceMaps
+	st.frameStarted = true
 	_ = r.flushRetiredSurfaceMaps()
-	r.surfaceMaps.ringNext = 0
+	for k, bg := range st.sceneBGs {
+		if bg == nil || !bg.Valid() {
+			delete(st.sceneBGs, k)
+		}
+	}
+	st.ringNext = 0
+}
+
+func (r *Renderer) releaseSurfaceMapPart(p *Part) {
+	if r == nil || r.surfaceMaps == nil || p == nil {
+		return
+	}
+	st := r.surfaceMaps
+	sp, ok := st.parts[p]
+	if !ok {
+		return
+	}
+	delete(st.parts, p)
+	r.releaseSurfaceMapPartTextures(sp)
+	if sp.matBG != nil {
+		_ = sp.matBG.Close()
+		sp.matBG = nil
+	}
+	if sp.extraBG != nil {
+		_ = sp.extraBG.Close()
+		sp.extraBG = nil
+	}
+}
+
+func (r *Renderer) releaseSurfaceMapMesh(sm *sharedMesh) {
+	if r == nil || r.surfaceMaps == nil || sm == nil {
+		return
+	}
+	st := r.surfaceMaps
+	if buf, ok := st.uv2Bufs[sm]; ok {
+		if buf != nil {
+			_ = buf.Close()
+		}
+		delete(st.uv2Bufs, sm)
+	}
+	if buf, ok := st.tangentBufs[sm]; ok {
+		if buf != nil {
+			_ = buf.Close()
+		}
+		delete(st.tangentBufs, sm)
+	}
 }
 
 func (r *Renderer) closeSurfaceMaps() error {
@@ -1227,8 +1396,9 @@ func (r *Renderer) surfaceMapExtraLayoutFor(extraKey render3d.SurfaceMapFeatureF
 	)
 	create := func() {
 		layout, err = r.dev.CreateBindGroupLayoutDesc(st.baseScope, gpu.BindGroupLayoutDesc{
-			Label:   fmt.Sprintf("%s.sm.extra.layout.%x", r.label, uint32(extraKey)),
-			Entries: entries,
+			Label:    fmt.Sprintf("%s.sm.extra.layout.%x", r.label, uint32(extraKey)),
+			Entries:  entries,
+			Retained: r.opts.Retained,
 		})
 	}
 	if st.baseScope != nil {
@@ -1381,6 +1551,16 @@ func (r *Renderer) surfaceMapPipelineFor(key surfaceMapPipeVariantKey) (*gpu.Pip
 }
 
 func (r *Renderer) syncSurfaceMapPart(pr *partRecord, rd render3d.ResolvedDraw, world math3d.Mat4, u *render3d.PBRDrawUniform, pu *render3d.ProbeIBLUniform, skyCube *render3d.GPUCubemap, writeGPU bool) error {
+	if r == nil || r.dev == nil || r.dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "scenemodel: nil or lost device"}
+	}
+	if r.cx != nil && r.cx.Disposed() {
+		return errors.New("scenemodel: scope is disposed")
+	}
+	if rd.InvertDither {
+		// Secondary LOD cross-fade draws share the part's primary surface-map state; skip to match lightmaps and avoid overwriting primary state.
+		return nil
+	}
 	if pr == nil || pr.part == nil || int(rd.MaterialID) >= len(r.materials) || int(rd.MeshID) >= len(r.meshes) {
 		return nil
 	}
@@ -1393,27 +1573,25 @@ func (r *Renderer) syncSurfaceMapPart(pr *partRecord, rd render3d.ResolvedDraw, 
 	if err != nil {
 		return err
 	}
-	if st.lastFrameSeq != r.planSeq {
-		st.lastFrameSeq = r.planSeq
-		if !st.explicitBeginFrame {
-			st.ringNext = 0
-		}
-	}
 
 	m := &pr.part.Material
+	srcMesh := &pr.part.Mesh
+	if rd.LODIndex > 0 && int(rd.LODIndex) < len(pr.part.LODs) {
+		srcMesh = &pr.part.LODs[rd.LODIndex].Mesh
+	}
 	sp := st.parts[pr.part]
 	if sp == nil {
 		sp = &surfaceMapPartGPU{}
 		st.parts[pr.part] = sp
 	}
 
-	// Ensure UV2 buffer for this mesh if any slot uses UVSet 1 and Mesh.UV2s is present.
+	// Ensure UV2 buffer for this mesh (or LOD mesh) if any slot uses UVSet 1 and UV2s is present.
 	resolvedUVs := resolveMaterialSlotUVs(m)
 	var uv2Buf *gpu.Buffer
-	if resolvedUVs.UsesUV2() && len(pr.part.Mesh.UV2s) == len(pr.part.Mesh.Positions) && len(pr.part.Mesh.UV2s) > 0 {
+	if resolvedUVs.UsesUV2() && len(srcMesh.UV2s) == len(srcMesh.Positions) && len(srcMesh.UV2s) > 0 {
 		uv2Buf = st.uv2Bufs[mesh]
 		if uv2Buf == nil || !uv2Buf.Valid() {
-			uv2Buf, err = render3d.UploadUV2Buffer(st.baseScope, r.dev, pr.part.Mesh.UV2s, render3d.MeshUpload{
+			uv2Buf, err = render3d.UploadUV2Buffer(st.baseScope, r.dev, srcMesh.UV2s, render3d.MeshUpload{
 				Label:    fmt.Sprintf("%s.mesh.%d.uv2", r.label, rd.MeshID),
 				Retained: r.opts.Retained,
 			})
@@ -1425,12 +1603,12 @@ func (r *Renderer) syncSurfaceMapPart(pr *partRecord, rd render3d.ResolvedDraw, 
 	}
 	sp.uv2Buf = uv2Buf
 
-	// Reuse mesh.tangents or lazily upload pr.part.Mesh.Tangents when available.
+	// Reuse mesh.tangents or lazily upload srcMesh.Tangents when available.
 	tanBuf := mesh.tangents
-	if (tanBuf == nil || !tanBuf.Valid()) && len(pr.part.Mesh.Tangents) == len(pr.part.Mesh.Positions) && len(pr.part.Mesh.Tangents) > 0 {
+	if (tanBuf == nil || !tanBuf.Valid()) && len(srcMesh.Tangents) == len(srcMesh.Positions) && len(srcMesh.Tangents) > 0 {
 		tanBuf = st.tangentBufs[mesh]
 		if tanBuf == nil || !tanBuf.Valid() {
-			tanData := encodeTangents(pr.part.Mesh.Tangents)
+			tanData := encodeTangents(srcMesh.Tangents)
 			createTan := func() {
 				tanBuf, err = r.dev.CreateBuffer(st.baseScope, gpu.BufferDesc{
 					Label:    fmt.Sprintf("%s.mesh.%d.sm.tangents", r.label, rd.MeshID),
@@ -1458,8 +1636,13 @@ func (r *Renderer) syncSurfaceMapPart(pr *partRecord, rd render3d.ResolvedDraw, 
 	sp.flags = flags
 
 	// Acquire optional textures synchronously (deduplicated through Renderer.textures).
+	// Skip acquiring sp.normalTex when sm.normal already holds the normal map texture.
 	obj := pr.drawable.Object
-	normChanged, err := r.syncSurfaceMapTexSlot(obj, &sp.normalTex, m.NormalTexture, false)
+	desiredNorm := m.NormalTexture
+	if sm.normal != nil && sm.normal.tex != nil {
+		desiredNorm = nil
+	}
+	normChanged, err := r.syncSurfaceMapTexSlot(obj, &sp.normalTex, desiredNorm, false)
 	if err != nil {
 		return err
 	}
@@ -1493,19 +1676,36 @@ func (r *Renderer) syncSurfaceMapPart(pr *partRecord, rd render3d.ResolvedDraw, 
 	}
 	extraChanged := aChg || bChg || dChg || daChg || dnChg || dmChg || flChg
 
-	// Allocate dynamic uniform slot (grow & retire if full, never closing mid-encoder).
+	// Ensure ring capacity before creating matBG (which binds st.ringBuf).
 	if st.ringNext >= st.ringCap {
-		newCap := st.ringCap * 2
-		if newCap < sceneSurfaceDefaultRingCap {
-			newCap = sceneSurfaceDefaultRingCap
-		}
-		if err := r.allocSurfaceMapRing(newCap); err != nil {
-			return err
+		if !st.frameStarted && st.ringCap >= sceneSurfaceMaxUnframedRingCap {
+			st.ringNext = 0
+			for len(st.retired) > sceneSurfaceMaxUnframedRetired {
+				item := &st.retired[0]
+				for _, bg := range item.bgs {
+					if bg != nil {
+						_ = bg.Close()
+					}
+				}
+				if item.buf != nil {
+					_ = item.buf.Close()
+				}
+				if item.scope != nil {
+					item.scope.Dispose()
+				}
+				*item = surfaceMapRetiredItem{}
+				st.retired = st.retired[1:]
+			}
+		} else {
+			newCap := st.ringCap * 2
+			if newCap < sceneSurfaceDefaultRingCap {
+				newCap = sceneSurfaceDefaultRingCap
+			}
+			if err := r.allocSurfaceMapRing(newCap); err != nil {
+				return err
+			}
 		}
 	}
-	slot := st.ringNext
-	st.ringNext++
-	sp.slotOffset = uint64(slot) * st.stride
 
 	// Scene bind group (@group(1)) with per-material EnvMap override or scene sky cubemap.
 	activeCube := skyCube
@@ -1547,7 +1747,7 @@ func (r *Renderer) syncSurfaceMapPart(pr *partRecord, rd render3d.ResolvedDraw, 
 		eT, eS := pickShared(sm.maps[2].tex, sm.maps[2].sampler, st.blackSRGB)
 		var bg *gpu.BindGroup
 		createMat := func() {
-			bg, err = r.dev.CreateBindGroupDesc(st.ringScope, gpu.BindGroupDesc{
+			bg, err = r.dev.CreateBindGroupDesc(st.bgScope, gpu.BindGroupDesc{
 				Label:  r.label + ".sm.mat.bg",
 				Layout: st.matLayout,
 				Entries: []gpu.BindGroupEntry{
@@ -1565,8 +1765,8 @@ func (r *Renderer) syncSurfaceMapPart(pr *partRecord, rd render3d.ResolvedDraw, 
 				},
 			})
 		}
-		if st.ringScope != nil {
-			st.ringScope.Run(createMat)
+		if st.bgScope != nil {
+			st.bgScope.Run(createMat)
 		} else {
 			createMat()
 		}
@@ -1653,6 +1853,10 @@ func (r *Renderer) syncSurfaceMapPart(pr *partRecord, rd render3d.ResolvedDraw, 
 		sp.extraKey = ek
 	}
 
+	slot := st.ringNext
+	st.ringNext++
+	sp.slotOffset = uint64(slot) * st.stride
+
 	if writeGPU {
 		enc := r.encodeSceneSurfaceUniform(st.scratch[:], m, world, u, pu, activeCube, envOverride, resolvedUVs)
 		r.dev.WriteBuffer(st.ringBuf, sp.slotOffset, enc)
@@ -1711,8 +1915,16 @@ func (r *Renderer) encodeSceneSurfaceUniform(
 	if m.OcclusionTexture != nil && isFinite32(m.OcclusionStrength) {
 		occStrength = min(max(m.OcclusionStrength, 0), 1)
 	}
-	putF(160, min(max(m.Metallic, 0), 1))
-	putF(164, min(max(m.Roughness, 0), 1))
+	metallic := float32(0)
+	if isFinite32(u.PBRParams.X) {
+		metallic = min(max(u.PBRParams.X, 0), 1)
+	}
+	roughness := float32(1)
+	if isFinite32(u.PBRParams.Y) {
+		roughness = min(max(u.PBRParams.Y, 0), 1)
+	}
+	putF(160, metallic)
+	putF(164, roughness)
 	putF(168, occStrength)
 	putF(172, sanitizeAlphaCutoff(m.AlphaCutoff))
 	// flags (176)
@@ -1824,11 +2036,15 @@ func (r *Renderer) encodeSceneSurfaceUniform(
 }
 
 func (r *Renderer) drawSurfaceMapPart(pass *gpu.RenderPass, st *drawState, pr *partRecord, mesh *sharedMesh, rd render3d.ResolvedDraw) bool {
-	if r.surfaceMaps == nil || pr == nil || pr.part == nil || pr.trans || pr.draw.lm != nil || drawsToon(&pr.part.Material) || !drawsSurfaceMaps(&pr.part.Material) {
+	if r == nil || r.dev == nil || r.dev.IsLost() || r.surfaceMaps == nil || pr == nil || pr.part == nil || pr.trans || pr.draw.lm != nil || drawsToon(&pr.part.Material) || (pr.skin != nil && pr.skin.gpuActive() && !pr.isUnskinnedLOD(rd.LODIndex)) || !drawsSurfaceMaps(&pr.part.Material) {
 		return false
 	}
+	if rd.InvertDither {
+		// Secondary LOD cross-fade draw skipped so the part is not drawn twice.
+		return true
+	}
 	sp := r.surfaceMaps.parts[pr.part]
-	if sp == nil || sp.sceneBG == nil || sp.matBG == nil {
+	if sp == nil || sp.sceneBG == nil || !sp.sceneBG.Valid() || sp.matBG == nil || !sp.matBG.Valid() {
 		return false
 	}
 	m := &pr.part.Material

@@ -36,9 +36,11 @@ const (
 	// [SurfaceMapRenderer], bound only when at least one extended flag is active.
 	SurfaceMapExtraGroup = 2
 
-	surfaceMapResourceOwner  = "surface_maps"
-	surfaceMapDefaultRingCap = 32
-	surfaceMapMaxWGSLBytes   = 65536
+	surfaceMapResourceOwner     = "surface_maps"
+	surfaceMapDefaultRingCap    = 32
+	surfaceMapMaxUnframedRingCap = 1024
+	surfaceMapMaxUnframedRetired = 8
+	surfaceMapMaxWGSLBytes      = 65536
 )
 
 // Canonical slot indices inside [SurfaceMapUniforms].uv_rows (2 vec4s per slot).
@@ -467,10 +469,28 @@ func PerturbBumpNormal(geomN, dp1, dp2 math3d.Vec3, dhdx, dhdy, bumpScale float3
 	return cand.Scale(1 / float32(math.Sqrt(float64(len2))))
 }
 
+func clampFiniteF32(v, lo, hi float32) float32 {
+	if !finite(v) {
+		return lo
+	}
+	return clampF32(v, lo, hi)
+}
+
+func safeNormVec3(v, fallback math3d.Vec3) math3d.Vec3 {
+	if !finite(v.X) || !finite(v.Y) || !finite(v.Z) {
+		return fallback
+	}
+	len2 := v.LenSq()
+	if !finite(len2) || len2 <= 1e-12 {
+		return fallback
+	}
+	return v.Scale(1 / float32(math.Sqrt(float64(len2))))
+}
+
 // BlendDetailAlbedo blends a linear detail albedo color onto base using mode
 // and a [0, 1] mask factor.
 func BlendDetailAlbedo(base, detail math3d.Vec3, mask float32, mode DetailBlendMode) math3d.Vec3 {
-	m := clampF32(mask, 0, 1)
+	m := clampFiniteF32(mask, 0, 1)
 	if m <= 0 {
 		return base
 	}
@@ -480,8 +500,8 @@ func BlendDetailAlbedo(base, detail math3d.Vec3, mask float32, mode DetailBlendM
 		blended = base.Add(detail)
 	case DetailOverlay:
 		overlay := func(a, b float32) float32 {
-			ac := clampF32(a, 0, 1)
-			bc := clampF32(b, 0, 1)
+			ac := clampFiniteF32(a, 0, 1)
+			bc := clampFiniteF32(b, 0, 1)
 			if ac < 0.5 {
 				return 2 * ac * bc
 			}
@@ -574,7 +594,8 @@ type SurfaceMaterialEvalInput struct {
 	DisplacementSample    float32
 	HasDisplacementSample bool
 
-	// DetailFeature samples.
+	// DetailFeature samples. DetailMaskSample corresponds to DetailFeature.Mask,
+	// which the GPU shader samples at untransformed TEXCOORD_0 (in.uv0).
 	DetailAlbedoSample    [3]float32
 	HasDetailAlbedoSample bool
 	DetailNormalSample    [3]float32
@@ -653,9 +674,9 @@ func EvaluateSurfaceMaterial(in SurfaceMaterialEvalInput) SurfaceMaterialEvalRes
 	}
 	baseAlpha := m.BaseColorFactor[3] * baseSample[3] * vertexColor[3]
 	if in.HasAlphaSample {
-		baseAlpha *= clampF32(in.AlphaSample, 0, 1)
+		baseAlpha *= clampFiniteF32(in.AlphaSample, 0, 1)
 	}
-	baseAlpha = clampF32(baseAlpha, 0, 1)
+	baseAlpha = clampFiniteF32(baseAlpha, 0, 1)
 
 	if m.AlphaMode == AlphaMask && baseAlpha < m.AlphaCutoff {
 		out.Discarded = true
@@ -664,7 +685,7 @@ func EvaluateSurfaceMaterial(in SurfaceMaterialEvalInput) SurfaceMaterialEvalRes
 
 	detailMask := float32(1)
 	if in.HasDetailMaskSample {
-		detailMask = clampF32(in.DetailMaskSample, 0, 1)
+		detailMask = clampFiniteF32(in.DetailMaskSample, 0, 1)
 	}
 	if in.HasDetailAlbedoSample {
 		blend := DetailMultiply
@@ -676,16 +697,14 @@ func EvaluateSurfaceMaterial(in SurfaceMaterialEvalInput) SurfaceMaterialEvalRes
 	}
 
 	// 4. Normal mapping + Detail normal RNM + BumpMap surface-gradient perturbation.
-	geomN := in.Normal
-	if geomN.LenSq() > 1e-12 {
-		geomN = geomN.Norm()
-	} else {
-		geomN = math3d.Vec3{Y: 1}
-	}
+	rawGeomN := safeNormVec3(in.Normal, math3d.Vec3{Y: 1})
+	tVec, bVec := resolveTangentBasis(rawGeomN, in.Tangent, in.Bitangent)
+	geomN := rawGeomN
 	if m.DoubleSided && !in.FrontFacing {
 		geomN = geomN.Neg()
+		tVec = tVec.Neg()
+		bVec = bVec.Neg()
 	}
-	tVec, bVec := resolveTangentBasis(geomN, in.Tangent, in.Bitangent)
 
 	nTS := math3d.Vec3{Z: 1}
 	hasTSNormal := false
@@ -733,14 +752,15 @@ func EvaluateSurfaceMaterial(in SurfaceMaterialEvalInput) SurfaceMaterialEvalRes
 		metSample = in.MetallicSample
 		roughSample = in.RoughnessSample
 	}
-	metallic := clampF32(m.MetallicFactor*metSample, 0, 1)
-	roughness := clampF32(m.RoughnessFactor*roughSample, minPBRRoughness, 1)
+	metallic := clampFiniteF32(m.MetallicFactor*metSample, 0, 1)
+	roughness := clampFiniteF32(m.RoughnessFactor*roughSample, minPBRRoughness, 1)
 
 	occSample := float32(1)
 	if in.HasOcclusionSample {
-		occSample = in.OcclusionSample
+		occSample = clampFiniteF32(in.OcclusionSample, 0, 1)
 	}
-	occlusion := 1*(1-m.OcclusionStrength) + occSample*m.OcclusionStrength
+	occStrength := clampFiniteF32(m.OcclusionStrength, 0, 1)
+	occlusion := 1*(1-occStrength) + occSample*occStrength
 
 	emissive := math3d.Vec3{X: m.EmissiveFactor[0], Y: m.EmissiveFactor[1], Z: m.EmissiveFactor[2]}
 	if in.HasEmissiveSample {
@@ -756,8 +776,8 @@ func EvaluateSurfaceMaterial(in SurfaceMaterialEvalInput) SurfaceMaterialEvalRes
 	if light == (MaterialLight{}) {
 		light = DefaultMaterialLight()
 	}
-	lDir := light.Direction.Norm()
-	vDir := in.ViewDir.Norm()
+	lDir := safeNormVec3(light.Direction, DefaultMaterialLight().Direction)
+	vDir := safeNormVec3(in.ViewDir, math3d.Vec3{Z: 1})
 
 	var anisoStrength, anisoRotation float32
 	if m.Features.Anisotropy != nil {
@@ -1144,7 +1164,6 @@ struct SurfaceMapUniforms {
 	if flags&SurfaceMapFlagEnvMap != 0 {
 		fmt.Fprintf(&sb, "@group(2) @binding(%d) var env_cube: texture_cube<f32>;\n", extraBind)
 		fmt.Fprintf(&sb, "@group(2) @binding(%d) var env_samp: sampler;\n", extraBind+1)
-		extraBind += 2
 	}
 
 	// Core guarded math & UV helpers.
@@ -1474,7 +1493,6 @@ fn sm_output_color(linear_rgb: vec3<f32>, output_mode: f32) -> vec3<f32> {
 	}
 	if flags&SurfaceMapFlagTangents != 0 {
 		fmt.Fprintf(&sb, "\t@location(%d) tangent: vec4<f32>,\n", nextLoc)
-		nextLoc++
 	}
 	sb.WriteString("}\n\nstruct SMVertexOut {\n")
 	sb.WriteString("\t@builtin(position) clip_pos: vec4<f32>,\n")
@@ -1492,7 +1510,6 @@ fn sm_output_color(linear_rgb: vec3<f32>, output_mode: f32) -> vec3<f32> {
 	}
 	if flags&SurfaceMapFlagTangents != 0 {
 		fmt.Fprintf(&sb, "\t@location(%d) world_tangent: vec4<f32>,\n", outLoc)
-		outLoc++
 	}
 	sb.WriteString("}\n\n@vertex\nfn vs_main(in: SMVertexIn) -> SMVertexOut {\n\tvar out: SMVertexOut;\n")
 	sb.WriteString("\tvar local_pos = in.pos;\n")
@@ -1522,7 +1539,12 @@ fn sm_output_color(linear_rgb: vec3<f32>, output_mode: f32) -> vec3<f32> {
 		sb.WriteString("\tout.color = in.color;\n")
 	}
 	if flags&SurfaceMapFlagTangents != 0 {
-		sb.WriteString("\tout.world_tangent = vec4<f32>((sm_mat.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);\n")
+		sb.WriteString(`	let sm_m0 = sm_mat.model[0].xyz;
+	let sm_m1 = sm_mat.model[1].xyz;
+	let sm_m2 = sm_mat.model[2].xyz;
+	let sm_det_sign = select(1.0, -1.0, dot(cross(sm_m0, sm_m1), sm_m2) < 0.0);
+	out.world_tangent = vec4<f32>((sm_mat.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w * sm_det_sign);
+`)
 	}
 	sb.WriteString("\treturn out;\n}\n")
 
@@ -1608,7 +1630,8 @@ fn fs_main(in: SMVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 `)
 	}
 
-	sb.WriteString(`	var geom_n = sm_safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+	sb.WriteString(`	let raw_geom_n = sm_safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+	var geom_n = raw_geom_n;
 	if (sm_mat.flags.y > 0.5 && !front_facing) {
 		geom_n = -geom_n;
 	}
@@ -1616,19 +1639,37 @@ fn fs_main(in: SMVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 	if flags&SurfaceMapFlagTangents != 0 {
 		sb.WriteString(`	var t_vec = sm_cotangent_basis_t(geom_n, dp1, dp2, duv1, duv2);
 	var b_vec = sm_cotangent_basis_b(geom_n, t_vec, dp1, dp2, duv1, duv2);
-	let vt = in.world_tangent.xyz - geom_n * dot(geom_n, in.world_tangent.xyz);
+	var norm_t = t_vec;
+	var norm_b = b_vec;
+	let vt = in.world_tangent.xyz - raw_geom_n * dot(raw_geom_n, in.world_tangent.xyz);
 	if (dot(vt, vt) > 1e-10) {
-		t_vec = normalize(vt);
-		b_vec = cross(geom_n, t_vec) * select(1.0, -1.0, in.world_tangent.w < 0.0);
+		var t0 = normalize(vt);
+		var b0 = cross(raw_geom_n, t0) * select(1.0, -1.0, in.world_tangent.w < 0.0);
 		if (sm_mat.flags.y > 0.5 && !front_facing) {
-			t_vec = -t_vec;
-			b_vec = -b_vec;
+			t0 = -t0;
+			b0 = -b0;
+		}
+		t_vec = t0;
+		b_vec = b0;
+		if (sm_mat.uv_rows[4].w < 0.5) {
+			norm_t = t0;
+			norm_b = b0;
+			let nr0 = sm_mat.uv_rows[4];
+			let nr1 = sm_mat.uv_rows[5];
+			let n_det = nr0.x * nr1.y - nr0.y * nr1.x;
+			if (abs(n_det) > 1e-10) {
+				let n_sign = select(-1.0, 1.0, n_det >= 0.0);
+				norm_t = sm_safe_normalize((t0 * nr1.y - b0 * nr1.x) * n_sign, t0);
+				norm_b = sm_safe_normalize((b0 * nr0.x - t0 * nr0.y) * n_sign, b0);
+			}
 		}
 	}
 `)
 	} else {
 		sb.WriteString(`	var t_vec = sm_cotangent_basis_t(geom_n, dp1, dp2, duv1, duv2);
 	var b_vec = sm_cotangent_basis_b(geom_n, t_vec, dp1, dp2, duv1, duv2);
+	var norm_t = t_vec;
+	var norm_b = b_vec;
 `)
 	}
 
@@ -1646,8 +1687,10 @@ fn fs_main(in: SMVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 		let d_scale = sm_mat.surface_params.w * detail_mask;
 		let dn_ts = sm_safe_normalize(vec3<f32>(du.x * d_scale, du.y * d_scale, max(du.z, 1e-4)), vec3<f32>(0.0, 0.0, 1.0));
 		if (!has_ts_normal) {
-			t_vec = sm_cotangent_basis_t(geom_n, dp1, dp2, d_duv1, d_duv2);
-			b_vec = sm_cotangent_basis_b(geom_n, t_vec, dp1, dp2, d_duv1, d_duv2);
+			let det_t = sm_cotangent_basis_t(geom_n, dp1, dp2, d_duv1, d_duv2);
+			let det_b = sm_cotangent_basis_b(geom_n, det_t, dp1, dp2, d_duv1, d_duv2);
+			norm_t = det_t;
+			norm_b = det_b;
 		}
 		n_ts = sm_blend_rnm(n_ts, dn_ts);
 		has_ts_normal = true;
@@ -1656,7 +1699,7 @@ fn fs_main(in: SMVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 	}
 	sb.WriteString(`	var n = geom_n;
 	if (has_ts_normal) {
-		n = sm_safe_normalize(t_vec * n_ts.x + b_vec * n_ts.y + geom_n * n_ts.z, geom_n);
+		n = sm_safe_normalize(norm_t * n_ts.x + norm_b * n_ts.y + geom_n * n_ts.z, geom_n);
 	}
 `)
 	if flags&SurfaceMapFlagBumpMap != 0 {
@@ -1834,19 +1877,20 @@ type SurfaceMapRenderer struct {
 	retained    bool
 	closed      bool
 
-	align      uint64
-	stride     uint64
-	ringScope  *core.Scope
-	ringBuf    *gpu.Buffer
-	ringCap    int
-	ringNext   int
-	ringGen    uint64
-	ringTrack  uint64
-	pinnedSlot bool
+	align        uint64
+	stride       uint64
+	ringScope    *core.Scope
+	ringBuf      *gpu.Buffer
+	ringCap      int
+	ringNext     int
+	ringGen      uint64
+	ringTrack    uint64
+	frameStarted bool
 
 	matLayout    *gpu.BindGroupLayout
 	extraLayouts map[SurfaceMapFeatureFlags]*gpu.BindGroupLayout
 	pipes        map[surfaceMapPipeKey]*gpu.Pipeline
+	pipeTracks   map[surfaceMapPipeKey]uint64
 	matBGs       map[surfaceMapMatBGKey]*gpu.BindGroup
 	extraBGs     map[surfaceMapExtraBGKey]*gpu.BindGroup
 	bgScope      *core.Scope
@@ -1917,6 +1961,7 @@ func NewSurfaceMapRenderer(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindG
 		stride:       stride,
 		extraLayouts: make(map[SurfaceMapFeatureFlags]*gpu.BindGroupLayout),
 		pipes:        make(map[surfaceMapPipeKey]*gpu.Pipeline),
+		pipeTracks:   make(map[surfaceMapPipeKey]uint64),
 		matBGs:       make(map[surfaceMapMatBGKey]*gpu.BindGroup),
 		extraBGs:     make(map[surfaceMapExtraBGKey]*gpu.BindGroup),
 	}
@@ -1928,7 +1973,8 @@ func NewSurfaceMapRenderer(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindG
 	var err error
 	runInScope(baseScope, func() {
 		r.matLayout, err = dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
-			Label: label + ".mat.layout",
+			Label:    label + ".mat.layout",
+			Retained: opts.Retained,
 			Entries: []gpu.BindGroupLayoutEntry{
 				{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform, HasDynamicOffset: true},
 				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
@@ -2039,15 +2085,34 @@ func (r *SurfaceMapRenderer) releaseRetired() error {
 	return err
 }
 
-// BeginFrame resets the dynamic uniform ring cursor and releases any buffers or
-// bind groups retired during the previous frame.
+// BeginFrame resets the dynamic uniform ring cursor, prunes invalid cached bind
+// groups, and releases any buffers or bind groups retired during earlier frames.
 func (r *SurfaceMapRenderer) BeginFrame() {
 	if !r.Valid() {
 		return
 	}
+	r.frameStarted = true
 	_ = r.releaseRetired()
+	for k, bg := range r.matBGs {
+		if bg == nil || !bg.Valid() {
+			delete(r.matBGs, k)
+		}
+	}
+	for k, bg := range r.extraBGs {
+		if bg == nil || !bg.Valid() {
+			delete(r.extraBGs, k)
+		}
+	}
 	r.ringNext = 0
-	r.pinnedSlot = false
+}
+
+// SetDevice updates the active GPU device reference after a device-loss
+// restoration (in OnReady) when r was created with Retained: true.
+func (r *SurfaceMapRenderer) SetDevice(dev *gpu.Device) {
+	if r == nil || r.closed || dev == nil {
+		return
+	}
+	r.dev = dev
 }
 
 // Valid reports whether r is open on a live device.
@@ -2100,10 +2165,18 @@ func (r *SurfaceMapRenderer) Close() error {
 		r.ringScope = nil
 	}
 	for k, p := range r.pipes {
+		if tid, ok := r.pipeTracks[k]; ok {
+			untrackGPUResource(tid)
+			delete(r.pipeTracks, k)
+		}
 		if p != nil {
 			err = errors.Join(err, p.Close())
 		}
 		delete(r.pipes, k)
+	}
+	for k, tid := range r.pipeTracks {
+		untrackGPUResource(tid)
+		delete(r.pipeTracks, k)
 	}
 	for k, l := range r.extraLayouts {
 		if l != nil {
@@ -2166,8 +2239,9 @@ func (r *SurfaceMapRenderer) extraLayoutFor(extraFlags SurfaceMapFeatureFlags) (
 	)
 	runInScope(r.baseScope, func() {
 		layout, err = r.dev.CreateBindGroupLayoutDesc(r.baseScope, gpu.BindGroupLayoutDesc{
-			Label:   fmt.Sprintf("%s.extra.layout.%x", r.label, uint32(extraFlags)),
-			Entries: entries,
+			Label:    fmt.Sprintf("%s.extra.layout.%x", r.label, uint32(extraFlags)),
+			Entries:  entries,
+			Retained: r.retained,
 		})
 	})
 	if err != nil {
@@ -2242,17 +2316,24 @@ func (r *SurfaceMapRenderer) pipelineFor(key surfaceMapPipeKey) (*gpu.Pipeline, 
 		desc.DepthStencil = DepthStencilState(r.depthFormat, key.alphaMode != AlphaBlend, r.reversedZ)
 	}
 
-	var pipe *gpu.Pipeline
+	var (
+		pipe    *gpu.Pipeline
+		trackID uint64
+	)
 	runInScope(r.baseScope, func() {
 		pipe, err = r.dev.CreatePipeline(r.baseScope, desc)
 		if err == nil {
-			trackRawGPUPipeline(r.baseScope, pipeLabel, surfaceMapResourceOwner)
+			trackID = trackRawGPUPipeline(r.baseScope, pipeLabel, surfaceMapResourceOwner)
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
+	if oldTID, ok := r.pipeTracks[key]; ok {
+		untrackGPUResource(oldTID)
+	}
 	r.pipes[key] = pipe
+	r.pipeTracks[key] = trackID
 	return pipe, nil
 }
 
@@ -2560,38 +2641,24 @@ func (r *SurfaceMapRenderer) Draw(pass *gpu.RenderPass, d SurfaceMapDraw) error 
 	if err := d.Material.Validate(); err != nil {
 		return err
 	}
-	hasUV2 := d.UV2Buffer != nil && d.UV2Buffer.Valid()
-	hasTangents := d.TangentBuffer != nil && d.TangentBuffer.Valid()
+	if d.UV2Buffer != nil && !d.UV2Buffer.Valid() {
+		return fmt.Errorf("%w: UV2Buffer is not valid", ErrInvalidSurfaceMaps)
+	}
+	if d.TangentBuffer != nil && !d.TangentBuffer.Valid() {
+		return fmt.Errorf("%w: TangentBuffer is not valid", ErrInvalidSurfaceMaps)
+	}
+	hasUV2 := d.UV2Buffer != nil
+	hasTangents := d.TangentBuffer != nil
 	hasColors := d.ColoredMesh != nil
 	flags := SurfaceMapFlagsForMaterial(d.Material, hasUV2, hasColors, hasTangents)
 
-	if r.ringNext >= r.ringCap {
-		newCap := r.ringCap * 2
-		if newCap < surfaceMapDefaultRingCap {
-			newCap = surfaceMapDefaultRingCap
-		}
-		if err := r.allocRing(newCap); err != nil {
-			return err
-		}
-	}
-	slot := r.ringNext
-	r.ringNext++
-	r.pinnedSlot = true
-
-	encoded := r.encodeDrawUniform(r.scratch[:], d)
-	offset := uint64(slot) * r.stride
-	r.dev.WriteBuffer(r.ringBuf, offset, encoded)
-
+	// Resolve pipeline and extra bind group before allocating a ring slot so setup errors never burn slots.
 	pipe, err := r.pipelineFor(surfaceMapPipeKey{
 		flags:       flags,
 		alphaMode:   d.Material.AlphaMode,
 		doubleSided: d.Material.DoubleSided,
 		mirrored:    d.Mirrored,
 	})
-	if err != nil {
-		return err
-	}
-	matBG, err := r.materialBindGroupFor(d.Material)
 	if err != nil {
 		return err
 	}
@@ -2602,6 +2669,47 @@ func (r *SurfaceMapRenderer) Draw(pass *gpu.RenderPass, d SurfaceMapDraw) error 
 			return err
 		}
 	}
+
+	if r.ringNext >= r.ringCap {
+		if !r.frameStarted && r.ringCap >= surfaceMapMaxUnframedRingCap {
+			r.ringNext = 0
+			for len(r.retired) > surfaceMapMaxUnframedRetired {
+				ret := &r.retired[0]
+				untrackGPUResource(ret.trackID)
+				for _, bg := range ret.bgs {
+					if bg != nil {
+						_ = bg.Close()
+					}
+				}
+				if ret.buf != nil {
+					_ = ret.buf.Close()
+				}
+				if ret.scope != nil {
+					ret.scope.Dispose()
+				}
+				*ret = surfaceMapRetired{}
+				r.retired = r.retired[1:]
+			}
+		} else {
+			newCap := r.ringCap * 2
+			if newCap < surfaceMapDefaultRingCap {
+				newCap = surfaceMapDefaultRingCap
+			}
+			if err := r.allocRing(newCap); err != nil {
+				return err
+			}
+		}
+	}
+	matBG, err := r.materialBindGroupFor(d.Material)
+	if err != nil {
+		return err
+	}
+	slot := r.ringNext
+	r.ringNext++
+
+	encoded := r.encodeDrawUniform(r.scratch[:], d)
+	offset := uint64(slot) * r.stride
+	r.dev.WriteBuffer(r.ringBuf, offset, encoded)
 
 	pass.SetPipeline(pipe)
 	pass.SetBindGroup(SurfaceMapMaterialGroup, matBG, uint32(offset))

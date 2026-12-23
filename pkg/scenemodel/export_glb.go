@@ -3018,7 +3018,18 @@ func (e *glbExporter) exportMaterial(id uint32, m Material, baseName string) (in
 
 	uvNorm := m.UVTransform.Normalized()
 	uvRot := cleanFloat32(m.UVRotation)
-	hasUVTransform := uvNorm != render3d.IdentityUVTransform() || uvRot != 0 || m.UVTexCoord != 0
+	if uvRot == 0 {
+		uvRot = cleanFloat32(uvNorm.Rotation)
+	}
+	uvTexCoord := m.UVTexCoord
+	hasUVTransform := uvNorm.Scale != [2]float32{1, 1} || uvNorm.Offset != [2]float32{0, 0} || uvRot != 0 || uvTexCoord != 0
+	if !hasUVTransform && !m.SlotUVs.BaseColor.IsIdentity() && m.SlotUVs.BaseColor.Transform.Center == (math3d.Vec2{}) {
+		sb := m.SlotUVs.BaseColor.Sanitized()
+		uvNorm = sb.Transform.Normalized()
+		uvRot = cleanFloat32(uvNorm.Rotation)
+		uvTexCoord = int(sb.UVSet)
+		hasUVTransform = uvNorm.Scale != [2]float32{1, 1} || uvNorm.Offset != [2]float32{0, 0} || uvRot != 0 || uvTexCoord != 0
+	}
 	var uvExt map[string]any
 	makeUVExt := func() map[string]any {
 		if !hasUVTransform {
@@ -3037,8 +3048,8 @@ func (e *glbExporter) exportMaterial(id uint32, m Material, baseName string) (in
 			if sc != [2]float32{1, 1} {
 				tr.Scale = &sc
 			}
-			if m.UVTexCoord > 0 {
-				tc := m.UVTexCoord
+			if uvTexCoord > 0 {
+				tc := uvTexCoord
 				tr.TexCoord = &tc
 			}
 			uvExt = map[string]any{"KHR_texture_transform": tr}

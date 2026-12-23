@@ -1,6 +1,8 @@
 package render3d_test
 
 import (
+	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"math"
@@ -831,6 +833,7 @@ func TestSurfaceMapRendererRingGrowthAndZeroLeaks(t *testing.T) {
 	dev := sr.Device()
 
 	beforeTex, beforeBuf := render3d.ResourceTotals()
+	beforeSummary := render3d.ResourceSummary()
 
 	camBuf, err := render3d.NewCameraBuffer(nil, dev)
 	if err != nil {
@@ -901,8 +904,12 @@ func TestSurfaceMapRendererRingGrowthAndZeroLeaks(t *testing.T) {
 	}
 
 	afterTex, afterBuf := render3d.ResourceTotals()
+	afterSummary := render3d.ResourceSummary()
 	if afterTex != beforeTex || afterBuf != beforeBuf {
 		t.Errorf("resource leak detected: before=(%d,%d) after=(%d,%d)", beforeTex, beforeBuf, afterTex, afterBuf)
+	}
+	if afterSummary.PipelineCount != beforeSummary.PipelineCount || afterSummary.BufferCount != beforeSummary.BufferCount || afterSummary.TextureCount != beforeSummary.TextureCount {
+		t.Errorf("resource summary leak: before=%+v after=%+v", beforeSummary, afterSummary)
 	}
 
 	if _, err := render3d.NewSurfaceMapRenderer(nil, nil, camBuf.Layout(), defaults, render3d.SurfaceMapRendererOptions{}); err == nil {
@@ -915,5 +922,565 @@ func TestSurfaceMapRendererRingGrowthAndZeroLeaks(t *testing.T) {
 			t.Error("expected error for disposed scope")
 		}
 		return nil
+	})
+}
+
+func smUploadTangents(t *testing.T, dev *gpu.Device, tangents []math3d.Vec4) *gpu.Buffer {
+	t.Helper()
+	data := make([]byte, 0, len(tangents)*16)
+	for _, tg := range tangents {
+		data = binary.LittleEndian.AppendUint32(data, math.Float32bits(tg.X))
+		data = binary.LittleEndian.AppendUint32(data, math.Float32bits(tg.Y))
+		data = binary.LittleEndian.AppendUint32(data, math.Float32bits(tg.Z))
+		data = binary.LittleEndian.AppendUint32(data, math.Float32bits(tg.W))
+	}
+	buf, err := dev.CreateBuffer(nil, gpu.BufferDesc{
+		Label: "sm_test.tangents",
+		Size:  uint64(len(data)),
+		Usage: gpu.UsageVertex | gpu.UsageCopyDst,
+		Data:  data,
+	})
+	if err != nil {
+		t.Fatalf("CreateBuffer tangents: %v", err)
+	}
+	t.Cleanup(func() { _ = buf.Close() })
+	return buf
+}
+
+func TestSurfaceMapReviewRegressions(t *testing.T) {
+	// 1. Nil-receiver guards and NaN sanitization in CPU helpers.
+	t.Run("NilGuardsAndNaNSanitization", func(t *testing.T) {
+		var nilR *render3d.SurfaceMapRenderer
+		if nilR.Valid() {
+			t.Error("nil renderer should not be Valid")
+		}
+		if nilR.CompiledPipelineCount() != 0 {
+			t.Errorf("nil CompiledPipelineCount = %d, want 0", nilR.CompiledPipelineCount())
+		}
+		nilR.BeginFrame()
+		nilR.SetDevice(nil)
+		if err := nilR.Close(); err != nil {
+			t.Errorf("nil Close = %v, want nil", err)
+		}
+		if err := nilR.Draw(nil, render3d.SurfaceMapDraw{}); !errors.Is(err, render3d.ErrInvalidSurfaceMaps) {
+			t.Errorf("nil Draw = %v, want ErrInvalidSurfaceMaps", err)
+		}
+
+		nan := float32(math.NaN())
+		b := render3d.BlendDetailAlbedo(math3d.Vec3{X: 0.5, Y: 0.4, Z: 0.3}, math3d.Vec3{X: 1, Y: 1, Z: 1}, nan, render3d.DetailMultiply)
+		if math.IsNaN(float64(b.X)) || math.IsNaN(float64(b.Y)) || math.IsNaN(float64(b.Z)) {
+			t.Fatalf("BlendDetailAlbedo NaN mask leaked NaN: %v", b)
+		}
+		res := render3d.EvaluateSurfaceMaterial(render3d.SurfaceMaterialEvalInput{
+			MaterialEvalInput: render3d.MaterialEvalInput{
+				Material: render3d.DefaultMaterial(),
+				Normal:   math3d.Vec3{X: nan, Y: 0, Z: 0},
+				ViewDir:  math3d.Vec3{X: nan, Y: 0, Z: 0},
+				Light: render3d.MaterialLight{
+					Direction: math3d.Vec3{},
+					Color:     math3d.Vec3One(),
+				},
+			},
+			AlphaSample:         nan,
+			HasAlphaSample:      true,
+			DetailMaskSample:    nan,
+			HasDetailMaskSample: true,
+		})
+		for _, v := range []float32{res.OutputColor.X, res.OutputColor.Y, res.OutputColor.Z, res.OutputColor.W, res.Normal.X, res.Normal.Y, res.Normal.Z} {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				t.Fatalf("EvaluateSurfaceMaterial leaked non-finite output: %+v", res)
+			}
+		}
+	})
+
+	// 2. Multi-draw uniform isolation across mid-encoder ring growth + invalid buffer guards + SetDevice + unframed cap.
+	t.Run("MultiDrawIsolationUnframedCapAndInvalidBuffers", func(t *testing.T) {
+		const size = 64
+		beforeSummary := render3d.ResourceSummary()
+		sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatDepth24Plus)
+		defer sr.Close()
+		dev := sr.Device()
+		camBuf, err := render3d.NewCameraBuffer(nil, dev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defaults, err := render3d.NewMaterialDefaults(nil, dev, render3d.MaterialDefaultsOptions{Retained: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		smr, err := render3d.NewSurfaceMapRenderer(nil, dev, camBuf.Layout(), defaults, render3d.SurfaceMapRendererOptions{
+			ColorFormat:         gpu.FormatRGBA8Unorm,
+			DepthFormat:         gpu.FormatDepth24Plus,
+			Retained:            true,
+			InitialRingCapacity: 1, // Force immediate growth between draw 0 and draw 1 in ONE pass!
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mesh, err := render3d.UploadMesh(nil, dev, smSubdividedQuadMesh(0.45, 0.45, 1, false), render3d.MeshUpload{Retained: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 3}, 2, 1, 0.1, 10)
+		cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+		camBuf.WriteCamera(cam)
+
+		// Invalid closed UV2Buffer / TangentBuffer must return ErrInvalidSurfaceMaps.
+		closedUV2, err := render3d.UploadUV2Buffer(nil, dev, []math3d.Vec2{{}, {}, {}, {}}, render3d.MeshUpload{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = closedUV2.Close()
+
+		smr.BeginFrame()
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		if err := smr.Draw(pass, render3d.SurfaceMapDraw{Mesh: mesh, UV2Buffer: closedUV2, Material: render3d.DefaultMaterial()}); !errors.Is(err, render3d.ErrInvalidSurfaceMaps) {
+			t.Errorf("closed UV2Buffer Draw = %v, want ErrInvalidSurfaceMaps", err)
+		}
+		if err := smr.Draw(pass, render3d.SurfaceMapDraw{Mesh: mesh, TangentBuffer: closedUV2, Material: render3d.DefaultMaterial()}); !errors.Is(err, render3d.ErrInvalidSurfaceMaps) {
+			t.Errorf("closed TangentBuffer Draw = %v, want ErrInvalidSurfaceMaps", err)
+		}
+
+		// Draw red quad on left (slot 0, ring v1) and green quad on right (slot 0, grown ring v2) in ONE pass.
+		redMat := render3d.DefaultMaterial()
+		redMat.BaseColorFactor = [4]float32{0.9, 0.05, 0.05, 1}
+		redMat.EmissiveFactor = [3]float32{1.5, 0, 0}
+		greenMat := render3d.DefaultMaterial()
+		greenMat.BaseColorFactor = [4]float32{0.05, 0.9, 0.05, 1}
+		greenMat.EmissiveFactor = [3]float32{0, 1.5, 0}
+
+		if err := smr.Draw(pass, render3d.SurfaceMapDraw{
+			Mesh:     mesh,
+			Model:    math3d.Translate(math3d.Vec3{X: -0.5}),
+			Material: redMat,
+		}); err != nil {
+			t.Fatalf("left draw: %v", err)
+		}
+		if err := smr.Draw(pass, render3d.SurfaceMapDraw{
+			Mesh:     mesh,
+			Model:    math3d.Translate(math3d.Vec3{X: 0.5}),
+			Material: greenMat,
+		}); err != nil {
+			t.Fatalf("right draw: %v", err)
+		}
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		img := sr.Image()
+		left := img.RGBAAt(size/4, size/2)
+		right := img.RGBAAt(3*size/4, size/2)
+		if left.R <= left.G+80 {
+			t.Errorf("left draw pixel = %v, want bright red (draw 0 uniform preserved across ring growth)", left)
+		}
+		if right.G <= right.R+80 {
+			t.Errorf("right draw pixel = %v, want bright green (draw 1 uniform in grown ring)", right)
+		}
+
+		smr.SetDevice(dev)
+		_ = smr.Close()
+
+		// Unframed loop (no BeginFrame) must cap ring growth cleanly without leaking on Close.
+		unframed, err := render3d.NewSurfaceMapRenderer(nil, dev, camBuf.Layout(), defaults, render3d.SurfaceMapRendererOptions{
+			ColorFormat:         gpu.FormatRGBA8Unorm,
+			DepthFormat:         gpu.FormatDepth24Plus,
+			InitialRingCapacity: 64,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for frame := range 20 {
+			fEnc := dev.BeginEncoder()
+			fPass := fEnc.BeginRenderPass(gpu.RenderPassDesc{
+				ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+				DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+			})
+			fPass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+			for j := range 60 {
+				m := redMat
+				m.BaseColorFactor[0] = float32((frame+j)%10+1) / 10
+				if err := unframed.Draw(fPass, render3d.SurfaceMapDraw{Mesh: mesh, Model: math3d.Mat4Identity(), Material: m}); err != nil {
+					t.Fatalf("unframed draw (%d,%d): %v", frame, j, err)
+				}
+			}
+			fPass.End()
+			dev.Submit(fEnc.Finish())
+			sr.WaitIdle()
+		}
+		_ = unframed.Close()
+		_ = mesh.Close()
+		_ = defaults.Close()
+		_ = camBuf.Close()
+
+		afterSummary := render3d.ResourceSummary()
+		if afterSummary.PipelineCount != beforeSummary.PipelineCount || afterSummary.BufferCount != beforeSummary.BufferCount {
+			t.Errorf("unframed resource leak: before=%+v after=%+v", beforeSummary, afterSummary)
+		}
+	})
+
+	// 3. Mirrored mesh + vertex tangents, DoubleSided back-face normal map, ColoredMesh+UV2+Tangents, DetailAdd/Overlay/Mask.
+	t.Run("MirroredTangentsDoubleSidedBackFaceColoredAndDetailModes", func(t *testing.T) {
+		const size = 48
+		sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatDepth24Plus)
+		defer sr.Close()
+		dev := sr.Device()
+		camBuf, err := render3d.NewCameraBuffer(nil, dev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = camBuf.Close() }()
+		defaults, err := render3d.NewMaterialDefaults(nil, dev, render3d.MaterialDefaultsOptions{Retained: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = defaults.Close() }()
+		smr, err := render3d.NewSurfaceMapRenderer(nil, dev, camBuf.Layout(), defaults, render3d.SurfaceMapRendererOptions{
+			ColorFormat: gpu.FormatRGBA8Unorm,
+			DepthFormat: gpu.FormatDepth24Plus,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = smr.Close() }()
+
+		cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 3}, 2, 1, 0.1, 10)
+		cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+		camBuf.WriteCamera(cam)
+
+		baseQuad := smSubdividedQuadMesh(1, 1, 1, true)
+		gpuQuad, err := render3d.UploadMesh(nil, dev, baseQuad, render3d.MeshUpload{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = gpuQuad.Close() }()
+		uv2Buf, err := render3d.UploadUV2Buffer(nil, dev, baseQuad.UV2s, render3d.MeshUpload{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = uv2Buf.Close() }()
+		// Tangents along +X with W = -1 so cross(+Z, +X)*(-1) = -Y (OpenGL/glTF bitangent along -V = +Y? Wait: +Z x +X = +Y, so W=+1 gives B=+Y matching top-left V-down!).
+		tangents := make([]math3d.Vec4, len(baseQuad.Positions))
+		for i := range tangents {
+			tangents[i] = math3d.Vec4{X: 1, Y: 0, Z: 0, W: 1}
+		}
+		tanBuf := smUploadTangents(t, dev, tangents)
+
+		// Normal map tilted strongly toward +Y (green=255, red=128, blue=180).
+		tiltedYNorm, err := render3d.UploadTexture(nil, dev, smSolidImage(8, 8, color.NRGBA{R: 128, G: 255, B: 180, A: 255}), render3d.TextureUpload{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tiltedYNorm.Close() }()
+
+		renderOne := func(d render3d.SurfaceMapDraw) color.RGBA {
+			smr.BeginFrame()
+			enc := dev.BeginEncoder()
+			pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+				ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+				DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+			})
+			pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+			if err := smr.Draw(pass, d); err != nil {
+				t.Fatalf("Draw: %v", err)
+			}
+			pass.End()
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			if err := sr.LastError(); err != nil {
+				t.Fatalf("software renderer: %v", err)
+			}
+			return sr.Image().RGBAAt(size/2, size/2)
+		}
+
+		// 3a. DoubleSided back-face normal map: flip quad 180 deg around Y (so camera views back face, geom_n flipped to +Z, and +Y tilt flips to -Y on back face!).
+		// Light from below (-Y, +Z) should illuminate back-face +Y-tilted normal MORE than light from above (+Y, +Z).
+		dsMat := render3d.DefaultMaterial()
+		dsMat.BaseColorFactor = [4]float32{0.8, 0.8, 0.8, 1}
+		dsMat.MetallicFactor = 0
+		dsMat.RoughnessFactor = 0.8
+		dsMat.DoubleSided = true
+		dsMat.NormalTexture = tiltedYNorm
+		dsMat.NormalScale = 1.0
+		backModel := math3d.RotateY(float32(math.Pi))
+
+		lightFromBelow := render3d.MaterialLight{Direction: math3d.Vec3{Y: -0.8, Z: 0.6}.Norm(), Color: math3d.Vec3{X: 2.5, Y: 2.5, Z: 2.5}}
+		lightFromAbove := render3d.MaterialLight{Direction: math3d.Vec3{Y: 0.8, Z: 0.6}.Norm(), Color: math3d.Vec3{X: 2.5, Y: 2.5, Z: 2.5}}
+		backBelow := renderOne(render3d.SurfaceMapDraw{Mesh: gpuQuad, TangentBuffer: tanBuf, Model: backModel, Material: dsMat, Light: lightFromBelow})
+		backAbove := renderOne(render3d.SurfaceMapDraw{Mesh: gpuQuad, TangentBuffer: tanBuf, Model: backModel, Material: dsMat, Light: lightFromAbove})
+		if backBelow.R <= backAbove.R+25 {
+			t.Errorf("DoubleSided back-face normal map bitangent flip mismatch: below=%v above=%v", backBelow, backAbove)
+		}
+
+		// Verify CPU EvaluateSurfaceMaterial agrees with back-face direction!
+		cpuBelow := render3d.EvaluateSurfaceMaterial(render3d.SurfaceMaterialEvalInput{
+			MaterialEvalInput: render3d.MaterialEvalInput{
+				Material:       dsMat,
+				Normal:         math3d.Vec3{Z: -1},
+				Tangent:        math3d.Vec3{X: -1},
+				Bitangent:      math3d.Vec3{Y: 1},
+				FrontFacing:    false,
+				ViewDir:        math3d.Vec3{Z: 1},
+				Light:          lightFromBelow,
+				NormalSample:   [3]float32{0.5, 1.0, 180.0 / 255.0},
+				HasNormalSample: true,
+			},
+		})
+		cpuAbove := render3d.EvaluateSurfaceMaterial(render3d.SurfaceMaterialEvalInput{
+			MaterialEvalInput: render3d.MaterialEvalInput{
+				Material:       dsMat,
+				Normal:         math3d.Vec3{Z: -1},
+				Tangent:        math3d.Vec3{X: -1},
+				Bitangent:      math3d.Vec3{Y: 1},
+				FrontFacing:    false,
+				ViewDir:        math3d.Vec3{Z: 1},
+				Light:          lightFromAbove,
+				NormalSample:   [3]float32{0.5, 1.0, 180.0 / 255.0},
+				HasNormalSample: true,
+			},
+		})
+		if !(cpuBelow.SRGB.X > cpuAbove.SRGB.X+0.1) {
+			t.Errorf("CPU DoubleSided back-face mismatch: below=%v above=%v", cpuBelow.SRGB, cpuAbove.SRGB)
+		}
+
+		// 3b. Mirrored mesh (Scale(-1, 1, 1), Mirrored: true) + vertex tangents: det_sign flips handedness so +Y bitangent stays +Y!
+		mirMat := dsMat
+		mirMat.DoubleSided = false
+		mirModel := math3d.Scale(math3d.Vec3{X: -1, Y: 1, Z: 1})
+		mirAbove := renderOne(render3d.SurfaceMapDraw{Mesh: gpuQuad, TangentBuffer: tanBuf, Model: mirModel, Mirrored: true, Material: mirMat, Light: lightFromAbove})
+		mirBelow := renderOne(render3d.SurfaceMapDraw{Mesh: gpuQuad, TangentBuffer: tanBuf, Model: mirModel, Mirrored: true, Material: mirMat, Light: lightFromBelow})
+		if mirAbove.R <= mirBelow.R+25 {
+			t.Errorf("Mirrored tangent det_sign mismatch: above=%v below=%v", mirAbove, mirBelow)
+		}
+
+		// 3c. ColoredMesh + UV2Buffer + TangentBuffer combined.
+		colored := render3d.ColoredMesh{
+			Positions: baseQuad.Positions,
+			Normals:   baseQuad.Normals,
+			UVs:       baseQuad.UVs,
+			Indices:   baseQuad.Indices,
+			Colors:    make([]math3d.Vec4, len(baseQuad.Positions)),
+		}
+		for i := range colored.Colors {
+			colored.Colors[i] = math3d.Vec4{X: 1, Y: 0.1, Z: 0.1, W: 1}
+		}
+		gpuColored, err := render3d.UploadColoredMesh(nil, dev, colored, render3d.MeshUpload{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = gpuColored.Close() }()
+		colMat := render3d.DefaultMaterial()
+		colMat.BaseColorFactor = [4]float32{1, 1, 1, 1}
+		colMat.NormalTexture = tiltedYNorm
+		colMat.SlotUVs.Occlusion = render3d.TextureUV{UVSet: 1}
+		colPx := renderOne(render3d.SurfaceMapDraw{
+			ColoredMesh:   gpuColored,
+			UV2Buffer:     uv2Buf,
+			TangentBuffer: tanBuf,
+			Model:         math3d.Mat4Identity(),
+			Material:      colMat,
+			Light:         render3d.MaterialLight{Direction: math3d.Vec3{Z: 1}, Color: math3d.Vec3One(), SkyColor: math3d.Vec3One(), GroundColor: math3d.Vec3One()},
+		})
+		if colPx.R <= colPx.G+60 || colPx.R <= colPx.B+60 {
+			t.Errorf("ColoredMesh+UV2+Tangent pixel = %v, want red-tinted vertex color", colPx)
+		}
+
+		// 3d. DetailAdd, DetailOverlay, and DetailMask GPU tests.
+		detTex, err := render3d.UploadTexture(nil, dev, smSolidImage(8, 8, color.NRGBA{R: 20, G: 220, B: 20, A: 255}), render3d.TextureUpload{SRGB: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = detTex.Close() }()
+		maskTex, err := render3d.UploadTexture(nil, dev, smSplitGrayImage(16, 0, 255), render3d.TextureUpload{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = maskTex.Close() }()
+		samp, err := render3d.NewGPUSampler(nil, dev, render3d.SamplerNearestClamp())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = samp.Close() }()
+
+		renderDetail := func(mode render3d.DetailBlendMode) *image.RGBA {
+			dm := render3d.DefaultMaterial()
+			dm.BaseColorFactor = [4]float32{0.6, 0.1, 0.1, 1}
+			dm.MetallicFactor = 0
+			dm.RoughnessFactor = 1
+			dm.Features.Detail = &render3d.DetailFeature{
+				Albedo:        detTex,
+				AlbedoSampler: samp,
+				Mask:          maskTex,
+				MaskSampler:   samp,
+				Blend:         mode,
+			}
+			smr.BeginFrame()
+			enc := dev.BeginEncoder()
+			pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+				ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+				DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+			})
+			pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+			if err := smr.Draw(pass, render3d.SurfaceMapDraw{
+				Mesh:     gpuQuad,
+				Model:    math3d.Mat4Identity(),
+				Material: dm,
+				Light:    render3d.MaterialLight{Direction: math3d.Vec3{Z: 1}, Color: math3d.Vec3{}, SkyColor: math3d.Vec3{X: 1.5, Y: 1.5, Z: 1.5}, GroundColor: math3d.Vec3{X: 1.5, Y: 1.5, Z: 1.5}},
+			}); err != nil {
+				t.Fatalf("Detail Draw (%v): %v", mode, err)
+			}
+			pass.End()
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			return sr.Image()
+		}
+
+		addImg := renderDetail(render3d.DetailAdd)
+		addLeft := addImg.RGBAAt(size/4, size/2)
+		addRight := addImg.RGBAAt(3*size/4, size/2)
+		if addRight.G <= addLeft.G+80 {
+			t.Errorf("DetailAdd + DetailMask mismatch: left(mask=0)=%v right(mask=1)=%v", addLeft, addRight)
+		}
+
+		ovImg := renderDetail(render3d.DetailOverlay)
+		ovLeft := ovImg.RGBAAt(size/4, size/2)
+		ovRight := ovImg.RGBAAt(3*size/4, size/2)
+		if ovRight.G <= ovLeft.G+10 || ovLeft.R <= ovRight.R+10 {
+			t.Errorf("DetailOverlay + DetailMask mismatch: left(mask=0)=%v right(mask=1)=%v", ovLeft, ovRight)
+		}
+	})
+
+	// 4. Device loss rejection and Retained SetDevice recovery in headless nsgotest.
+	t.Run("LostDeviceAndRetainedSetDevice", func(t *testing.T) {
+		var (
+			smr       *render3d.SurfaceMapRenderer
+			camBuf    *gpu.Buffer
+			camLayout *gpu.BindGroupLayout
+			camBG     *gpu.BindGroup
+			defaults  *render3d.MaterialDefaults
+			mesh      *render3d.GPUMesh
+			firstDev  *gpu.Device
+			readyCnt  int
+			frameErr  error
+		)
+		cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 3}, 2, 1, 0.1, 10)
+		cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+		var camBytes [render3d.CameraUniformSize]byte
+		camU := render3d.NewCameraUniform(cam)
+		camU.Encode(camBytes[:])
+
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return gpu.View(cx, gpu.ViewProps{
+				TestID:      "sm-lost",
+				Style:       core.Style{Width: core.Pt(32), Height: core.Pt(32)},
+				DepthFormat: gpu.FormatDepth24Plus,
+				OnReady: func(dev *gpu.Device) {
+					readyCnt++
+					if smr == nil {
+						firstDev = dev
+						var err error
+						camBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+							Label:    "sm-lost.cam",
+							Size:     render3d.CameraUniformSize,
+							Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+							Data:     camBytes[:],
+							Retained: true,
+						})
+						if err != nil {
+							t.Fatalf("CreateBuffer cam: %v", err)
+						}
+						camLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+							Label:    "sm-lost.cam.layout",
+							Retained: true,
+							Entries: []gpu.BindGroupLayoutEntry{{
+								Binding:    0,
+								Visibility: gpu.StageVertex | gpu.StageFragment,
+								Type:       gpu.BindingUniform,
+							}},
+						})
+						if err != nil {
+							t.Fatalf("CreateBindGroupLayoutDesc cam: %v", err)
+						}
+						camBG, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+							Label:  "sm-lost.cam.bg",
+							Layout: camLayout,
+							Entries: []gpu.BindGroupEntry{{
+								Binding: 0,
+								Buffer:  camBuf,
+								Size:    render3d.CameraUniformSize,
+							}},
+						})
+						if err != nil {
+							t.Fatalf("CreateBindGroupDesc cam: %v", err)
+						}
+						defaults, err = render3d.NewMaterialDefaults(cx, dev, render3d.MaterialDefaultsOptions{Retained: true})
+						if err != nil {
+							t.Fatalf("NewMaterialDefaults: %v", err)
+						}
+						smr, err = render3d.NewSurfaceMapRenderer(cx, dev, camLayout, defaults, render3d.SurfaceMapRendererOptions{
+							ColorFormat: dev.SurfaceFormat(),
+							DepthFormat: gpu.FormatDepth24Plus,
+							Retained:    true,
+						})
+						if err != nil {
+							t.Fatalf("NewSurfaceMapRenderer: %v", err)
+						}
+						mesh, err = render3d.UploadMesh(cx, dev, smSubdividedQuadMesh(1, 1, 1, false), render3d.MeshUpload{Retained: true})
+						if err != nil {
+							t.Fatalf("UploadMesh: %v", err)
+						}
+					} else {
+						smr.SetDevice(dev)
+					}
+				},
+				OnFrame: func(frame *gpu.Frame) {
+					frame.Device().WriteBuffer(camBuf, 0, camBytes[:])
+					smr.BeginFrame()
+					pass := frame.BeginRenderPass(gpu.RenderPassDesc{})
+					pass.ClearColor(core.RGB(0x000000))
+					pass.ClearDepth(1)
+					pass.SetBindGroup(render3d.CameraGroup, camBG)
+					m := render3d.DefaultMaterial()
+					m.EmissiveFactor = [3]float32{0, 2, 0}
+					frameErr = smr.Draw(pass, render3d.SurfaceMapDraw{Mesh: mesh, Model: math3d.Mat4Identity(), Material: m})
+					pass.End()
+					frame.Submit()
+				},
+			})
+		}, nsgotest.Size(32, 32), nsgotest.ManualFrames())
+
+		app.Advance(16 * time.Millisecond)
+		if frameErr != nil {
+			t.Fatalf("initial frame error: %v", frameErr)
+		}
+		app.TriggerGPUDeviceLost("id:sm-lost", nsgotest.GPULostContextLost, "simulated loss")
+		if smr.Valid() {
+			t.Error("SurfaceMapRenderer still Valid while device is lost")
+		}
+		if _, err := render3d.NewSurfaceMapRenderer(nil, firstDev, camLayout, defaults, render3d.SurfaceMapRendererOptions{}); !errors.Is(err, gpu.ErrDeviceLost) {
+			t.Errorf("NewSurfaceMapRenderer on lost device = %v, want ErrDeviceLost", err)
+		}
+		app.RestoreGPUDevice("id:sm-lost")
+		app.Advance(16 * time.Millisecond)
+		if readyCnt < 2 {
+			t.Fatalf("OnReady count after device loss = %d, want >= 2", readyCnt)
+		}
+		if frameErr != nil {
+			t.Fatalf("post-recovery frame error: %v", frameErr)
+		}
+		img, err := app.GPUReadPixels("id:sm-lost")
+		if err != nil {
+			t.Fatalf("GPUReadPixels after recovery: %v", err)
+		}
+		px := img.RGBAAt(16, 16)
+		if px.G < 120 {
+			t.Errorf("post-recovery pixel = %v, want green surface", px)
+		}
 	})
 }

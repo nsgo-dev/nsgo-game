@@ -972,6 +972,7 @@ func (r *Renderer) releasePart(pr *partRecord) {
 	r.closePartShaderInstances(pr)
 	r.releaseMToonPart(pr.part)
 	r.releasePerMaterialPart(pr)
+	r.releaseSurfaceMapPart(pr.part)
 	if pr.skin != nil {
 		_ = pr.skin.closeGPU()
 		delete(r.gpuSkin.states, pr.skin)
@@ -1525,6 +1526,7 @@ func (r *Renderer) releaseMesh(slot uint32, hadOutline bool) {
 		sm.gpu = nil
 	}
 	r.releaseTangents(sm)
+	r.releaseSurfaceMapMesh(sm)
 	if sm.outlineUpload != nil {
 		sm.outlineUpload.Cancel()
 		sm.outlineUpload = nil
