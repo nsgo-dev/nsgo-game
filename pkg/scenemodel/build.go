@@ -1017,7 +1017,7 @@ func partMorph(p *Part) *render3d.MorphMesh {
 	return partMorphCached(p, nil)
 }
 
-// partMorphCached is partMorph reusing, and refreshing, c when it is not nil, so a caller that poses p every frame, such as Renderer.poseSkinnedPart, does not evaluate and invert the targets each time while Mesh is unchanged.
+// partMorphCached is partMorph reusing, and refreshing, c when it is not nil, so a caller that poses p every frame, such as Renderer.poseSkinnedPart, does not evaluate and invert the targets each time while Mesh and VertexColors are unchanged.
 func partMorphCached(p *Part, c *morphBaseCache) *render3d.MorphMesh {
 	mm := p.morph
 	if mm == nil {
@@ -1028,7 +1028,7 @@ func partMorphCached(p *Part, c *morphBaseCache) *render3d.MorphMesh {
 		return mm
 	}
 	if !anyNonZero(mm.Weights) {
-		if sameVec3s(p.Mesh.Positions, mm.Base.Positions) && sameVec3s(p.Mesh.Normals, mm.Base.Normals) {
+		if sameVec3s(p.Mesh.Positions, mm.Base.Positions) && sameVec3s(p.Mesh.Normals, mm.Base.Normals) && partMorphSetsMatch(p, mm, func(set int) []math3d.Vec2 { return meshUVSet(&mm.Base, set) }, func(set int) []math3d.Vec4 { return morphBaseColorSet(mm, set) }, false) {
 			return mm
 		}
 		out := *mm
@@ -1045,13 +1045,82 @@ func partMorphCached(p *Part, c *morphBaseCache) *render3d.MorphMesh {
 	if c == nil {
 		return derivePartMorph(p, mm)
 	}
-	if c.src == mm && slices.Equal(c.positions, p.Mesh.Positions) && slices.Equal(c.normals, p.Mesh.Normals) {
+	if c.src == mm && slices.Equal(c.positions, p.Mesh.Positions) && slices.Equal(c.normals, p.Mesh.Normals) && partMorphSetsMatch(p, mm, func(set int) []math3d.Vec2 { return setAt(c.uvs, set) }, func(set int) []math3d.Vec4 { return setAt(c.colors, set) }, true) {
 		return c.out
 	}
 	out := derivePartMorph(p, mm)
-	// The positions and normals are copies, so an edit in place to Mesh is seen.
+	// The positions, normals and sets are copies, so an edit in place to Mesh or VertexColors is seen.
 	*c = morphBaseCache{src: mm, positions: slices.Clone(p.Mesh.Positions), normals: slices.Clone(p.Mesh.Normals), out: out}
+	c.uvs, c.colors = partMorphSetsCopy(p, mm)
 	return out
+}
+
+// partMorphSetsMatch reports whether each UV and color set of p a target of mm has deltas for, COLOR_0 being p.VertexColors, is the set uv or color returns for its number: the same slice, against mm's base sets, to tell whether p still holds them, or, with byValue, equal values, against a morphBaseCache's copies, to tell whether they are unchanged since.
+func partMorphSetsMatch(p *Part, mm *render3d.MorphMesh, uv func(set int) []math3d.Vec2, color func(set int) []math3d.Vec4, byValue bool) bool {
+	for set := range morphUVSets(mm) {
+		if hasUVDeltas(mm, set) && !sameOrEqual(meshUVSet(&p.Mesh, set), uv(set), byValue) {
+			return false
+		}
+	}
+	for set := range morphColorSets(mm) {
+		if hasColorDeltas(mm, set) && !sameOrEqual(partColorSet(p, set), color(set), byValue) {
+			return false
+		}
+	}
+	return true
+}
+
+// partMorphSetsCopy returns copies of the sets partMorphSetsMatch compares, indexed by set number with nil for a set without deltas, for a morphBaseCache.
+func partMorphSetsCopy(p *Part, mm *render3d.MorphMesh) (uvs [][]math3d.Vec2, colors [][]math3d.Vec4) {
+	if n := morphUVSets(mm); n > 0 {
+		uvs = make([][]math3d.Vec2, n)
+		for set := range n {
+			if hasUVDeltas(mm, set) {
+				uvs[set] = slices.Clone(meshUVSet(&p.Mesh, set))
+			}
+		}
+	}
+	if n := morphColorSets(mm); n > 0 {
+		colors = make([][]math3d.Vec4, n)
+		for set := range n {
+			if hasColorDeltas(mm, set) {
+				colors[set] = slices.Clone(partColorSet(p, set))
+			}
+		}
+	}
+	return uvs, colors
+}
+
+// partColorSet returns p's color set set: VertexColors for COLOR_0, Mesh.ExtraColors above it.
+func partColorSet(p *Part, set int) []math3d.Vec4 {
+	if set == 0 {
+		return p.VertexColors
+	}
+	return meshExtraColorSet(&p.Mesh, set)
+}
+
+// morphBaseColorSet returns mm's base color set set: Base.LinearColors for COLOR_0, Base.ExtraColors above it.
+func morphBaseColorSet(mm *render3d.MorphMesh, set int) []math3d.Vec4 {
+	if set == 0 {
+		return mm.Base.LinearColors
+	}
+	return meshExtraColorSet(&mm.Base, set)
+}
+
+// setAt returns sets[i], or nil when sets has no such index.
+func setAt[T any](sets [][]T, i int) []T {
+	if i < len(sets) {
+		return sets[i]
+	}
+	return nil
+}
+
+// sameOrEqual reports whether a and b hold equal values when byValue is set, and otherwise whether they are the same slice, as sameVec3s does.
+func sameOrEqual[T comparable](a, b []T, byValue bool) bool {
+	if byValue {
+		return slices.Equal(a, b)
+	}
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }
 
 // derivePartMorph returns mm over the base p.Mesh holds at mm's non-zero initial weights, as partMorph describes.
@@ -1161,10 +1230,12 @@ func hasTangentDeltas(mm *render3d.MorphMesh) bool {
 	return false
 }
 
-// morphBaseCache records partMorphCached's result for a part whose targets' initial weights are not zero: src is the morph it was derived from, positions and normals are copies of the Mesh it was derived from, and out is the result.
+// morphBaseCache records partMorphCached's result for a part whose targets' initial weights are not zero: src is the morph it was derived from, positions and normals are copies of the Mesh it was derived from, uvs and colors copies of the part's UV and color sets with deltas (partMorphSetsCopy), and out is the result.
 type morphBaseCache struct {
 	src                *render3d.MorphMesh
 	positions, normals []math3d.Vec3
+	uvs                [][]math3d.Vec2
+	colors             [][]math3d.Vec4
 	out                *render3d.MorphMesh
 }
 
