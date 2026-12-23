@@ -1,8 +1,10 @@
 package particles
 
 import (
+	"cmp"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -61,6 +63,17 @@ func parseOverflowPolicy(s string) (OverflowPolicy, error) {
 		return OverflowKillOldest, nil
 	default:
 		return OverflowDrop, fmt.Errorf("particles: unknown overflow policy %q", s)
+	}
+}
+
+func parseDrawOrder(s string) (DrawOrder, error) {
+	switch s {
+	case "", "oldestFirst":
+		return DrawOrderOldestFirst, nil
+	case "youngestFirst":
+		return DrawOrderYoungestFirst, nil
+	default:
+		return DrawOrderOldestFirst, fmt.Errorf("particles: unknown drawOrder %q", s)
 	}
 }
 
@@ -194,6 +207,7 @@ type Config struct {
 	StartColor           ColorCurve
 	Seed                 uint64
 	Z                    int
+	DrawOrder            DrawOrder
 	Blend                core.CompositeOp
 	AlignToVelocity      bool
 	VelocityStretch      float32
@@ -350,6 +364,7 @@ func (e *Emitter) Config() Config {
 		StartColor:           e.StartColor,
 		Seed:                 e.Seed,
 		Z:                    e.Z,
+		DrawOrder:            e.DrawOrder,
 		Blend:                e.Blend,
 		AlignToVelocity:      e.AlignToVelocity,
 		VelocityStretch:      e.VelocityStretch,
@@ -558,7 +573,8 @@ func (e *Emitter) triggerSubEmitters(trigger SubEmitterTrigger, wx, wy, wvx, wvy
 
 // System manages multiple Emitters (and their sub-emitters and trails) as a single unit stepped by gameloop.Loop.
 type System struct {
-	emitters []*Emitter
+	emitters  []*Emitter
+	drawOrder []int
 }
 
 // NewSystem creates a System pre-populated with any provided emitters.
@@ -597,10 +613,38 @@ func (s *System) Update(dt time.Duration) {
 	}
 }
 
-// Draw draws all registered emitters into d in registration order.
+// Draw draws all registered emitters into d in stable ascending Z order (registration order for equal Z).
 func (s *System) Draw(d *core.Drawing) {
-	for _, e := range s.emitters {
-		e.Draw(d)
+	n := len(s.emitters)
+	if n == 0 {
+		return
+	}
+	sorted := true
+	for i := 1; i < n; i++ {
+		if s.emitters[i].Z < s.emitters[i-1].Z {
+			sorted = false
+			break
+		}
+	}
+	if sorted {
+		for _, e := range s.emitters {
+			e.Draw(d)
+		}
+		return
+	}
+	if cap(s.drawOrder) < n {
+		s.drawOrder = make([]int, n)
+	} else {
+		s.drawOrder = s.drawOrder[:n]
+	}
+	for i := range n {
+		s.drawOrder[i] = i
+	}
+	slices.SortStableFunc(s.drawOrder, func(a, b int) int {
+		return cmp.Compare(s.emitters[a].Z, s.emitters[b].Z)
+	})
+	for _, idx := range s.drawOrder {
+		s.emitters[idx].Draw(d)
 	}
 }
 

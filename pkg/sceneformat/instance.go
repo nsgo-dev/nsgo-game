@@ -1253,7 +1253,7 @@ func (l *BuiltLayer) rebuildDrawablesFromSlice() {
 			continue
 		}
 		if dr.effect != nil {
-			l.drawItems = append(l.drawItems, layerDrawItem{effect: dr.effect})
+			l.drawItems = append(l.drawItems, layerDrawItem{effect: dr.effect, effectSlot: dr.effectSlot})
 			continue
 		}
 		if dr.skel != nil {

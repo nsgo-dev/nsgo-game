@@ -6759,6 +6759,7 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	r.drawLinesOpaque(pass)
 	r.drawPointCloudsOpaque(pass)
 	r.drawInstanced(pass, false)
+	r.drawParticlesOpaque(pass)
 	r.drawDecals(pass)
 	r.drawOpaqueBatched(pass, true)
 	r.drawLinesOpaqueOverlay(pass)
@@ -6803,7 +6804,7 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	}
 	r.syncDirtyParticles()
 	overrideActive := r.activeOverrideMaterial() != nil
-	if len(r.plan.Opaque) > 0 || (!overrideActive && (len(r.terrains) > 0 || r.hasVisibleFur() || r.hasVisibleOpaqueLines() || r.hasVisibleOpaquePointClouds() || r.hasInstanced(false))) {
+	if len(r.plan.Opaque) > 0 || (!overrideActive && (len(r.terrains) > 0 || r.hasVisibleFur() || r.hasVisibleOpaqueLines() || r.hasVisibleOpaquePointClouds() || r.hasInstanced(false) || r.hasOpaqueParticles())) {
 		r.DrawOpaque(pass)
 	}
 	if !overrideActive && r.HasPlanarReflections() {

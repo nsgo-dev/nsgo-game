@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -33,12 +35,20 @@ const (
 	ParticleInstanceUpOffset = 24
 	// ParticleInstanceColorOffset is the byte offset of the unorm8x4 RGBA particle color.
 	ParticleInstanceColorOffset = 36
+	// ParticleHDRInstanceStride is the byte size of one packed HDR 3D particle instance: the 40-byte [ParticleInstanceStride] record followed by float32 intensity (4B).
+	ParticleHDRInstanceStride = 44
+	// ParticleInstanceIntensityOffset is the byte offset of the float32 intensity in [ParticleHDRInstanceStride].
+	ParticleInstanceIntensityOffset = 40
 
 	// ParticleFlipbookInstanceStride is the byte size of one packed flipbook particle instance:
 	// the 40-byte [ParticleInstanceStride] record followed by uvRect (float32x4: uOffset, vOffset, uScale, vScale).
 	ParticleFlipbookInstanceStride = 56
 	// ParticleFlipbookUVRectOffset is the byte offset of the float32x4 flipbook UV sub-rect.
 	ParticleFlipbookUVRectOffset = 40
+	// ParticleFlipbookHDRInstanceStride is the byte size of one packed HDR flipbook particle instance: the 56-byte [ParticleFlipbookInstanceStride] record followed by float32 intensity (4B).
+	ParticleFlipbookHDRInstanceStride = 60
+	// ParticleFlipbookIntensityOffset is the byte offset of the float32 intensity in [ParticleFlipbookHDRInstanceStride].
+	ParticleFlipbookIntensityOffset = 56
 
 	// ParticleMeshVertexStride is the byte size of one interleaved mesh vertex matching render3d.MeshVertexStride:
 	// position (12), normal (12), UV (8).
@@ -46,15 +56,19 @@ const (
 	// ParticleMeshInstanceStride is the byte size of one mesh particle instance matching render3d.InstanceStride:
 	// column-major Mat4 model (64), RGBA8 color (4), custom vec4 (16).
 	ParticleMeshInstanceStride = 84
+	// ParticleMeshHDRInstanceStride is the byte size of one HDR mesh particle instance: the 84-byte [ParticleMeshInstanceStride] record followed by float32 intensity (4B).
+	ParticleMeshHDRInstanceStride = 88
 
 	// Shader @location indices for [ParticleVertexLayouts] and [ParticleFlipbookVertexLayouts].
-	ParticleCornerLocation         = 0
-	ParticleUVLocation             = 1
-	ParticleCenterLocation         = 2
-	ParticleRightLocation          = 3
-	ParticleUpLocation             = 4
-	ParticleColorLocation          = 5
-	ParticleFlipbookUVRectLocation = 6
+	ParticleCornerLocation            = 0
+	ParticleUVLocation                = 1
+	ParticleCenterLocation            = 2
+	ParticleRightLocation             = 3
+	ParticleUpLocation                = 4
+	ParticleColorLocation             = 5
+	ParticleFlipbookUVRectLocation    = 6
+	ParticleIntensityLocation         = 6
+	ParticleFlipbookIntensityLocation = 7
 )
 
 // ParticleWGSL is a WGSL shader module for solid-colored instanced 3D billboard particles.
@@ -765,6 +779,307 @@ func ParticleMeshVertexLayouts() []gpu.VertexBufferLayout {
 	}
 }
 
+// ParticleHDRVertexLayouts returns the two vertex buffer layouts for 44-byte HDR billboard instances (40-byte instance + float32 intensity at @location(6)).
+func ParticleHDRVertexLayouts() []gpu.VertexBufferLayout {
+	layouts := ParticleVertexLayouts()
+	layouts[1].Stride = ParticleHDRInstanceStride
+	layouts[1].Attributes = append(layouts[1].Attributes, gpu.VertexAttribute{
+		Format: gpu.VertexFloat32, Offset: ParticleInstanceIntensityOffset, Location: ParticleIntensityLocation,
+	})
+	return layouts
+}
+
+// ParticleFlipbookHDRVertexLayouts returns the two vertex buffer layouts for 60-byte HDR flipbook billboard instances (56-byte flipbook instance + float32 intensity at @location(7)).
+func ParticleFlipbookHDRVertexLayouts() []gpu.VertexBufferLayout {
+	layouts := ParticleFlipbookVertexLayouts()
+	layouts[1].Stride = ParticleFlipbookHDRInstanceStride
+	layouts[1].Attributes = append(layouts[1].Attributes, gpu.VertexAttribute{
+		Format: gpu.VertexFloat32, Offset: ParticleFlipbookIntensityOffset, Location: ParticleFlipbookIntensityLocation,
+	})
+	return layouts
+}
+
+// ParticleMeshHDRVertexLayouts returns the two vertex buffer layouts for 88-byte HDR mesh particle instances (84-byte mesh instance + float32 intensity at @location(9)).
+func ParticleMeshHDRVertexLayouts() []gpu.VertexBufferLayout {
+	layouts := ParticleMeshVertexLayouts()
+	layouts[1].Stride = ParticleMeshHDRInstanceStride
+	layouts[1].Attributes = append(layouts[1].Attributes, gpu.VertexAttribute{
+		Format: gpu.VertexFloat32, Offset: 84, Location: 9,
+	})
+	return layouts
+}
+
+func formatWGSLFloat32(v float32) string {
+	return "f32(" + strconv.FormatFloat(float64(v), 'g', -1, 32) + ")"
+}
+
+func buildParticleWGSL(textured, flipbook, softCircle, hdr bool, alphaCutoff float32) (src, fragEntry string) {
+	fragEntry = "fs_main"
+	if textured {
+		fragEntry = "fs_textured"
+	}
+	cutoff := alphaCutoff > 0 && !isBadFloat(alphaCutoff)
+	if !hdr && !cutoff {
+		if textured {
+			if flipbook {
+				return ParticleFlipbookTexturedWGSL, fragEntry
+			}
+			return ParticleTexturedWGSL, fragEntry
+		}
+		if softCircle {
+			return ParticleSoftCircleWGSL, fragEntry
+		}
+		return ParticleWGSL, fragEntry
+	}
+
+	var b strings.Builder
+	b.WriteString(`struct Camera {
+	view: mat4x4<f32>,
+	proj: mat4x4<f32>,
+	view_proj: mat4x4<f32>,
+	eye: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> camera: Camera;
+`)
+	if textured {
+		b.WriteString("@group(1) @binding(0) var particle_tex: texture_2d<f32>;\n")
+		b.WriteString("@group(1) @binding(1) var particle_sampler: sampler;\n")
+	}
+	b.WriteString(`
+struct VertexIn {
+	@location(0) corner: vec2<f32>,
+	@location(1) uv: vec2<f32>,
+	@location(2) center: vec3<f32>,
+	@location(3) right: vec3<f32>,
+	@location(4) up: vec3<f32>,
+	@location(5) color: vec4<f32>,
+`)
+	if textured && flipbook {
+		b.WriteString("\t@location(6) uv_rect: vec4<f32>,\n")
+		if hdr {
+			b.WriteString("\t@location(7) intensity: f32,\n")
+		}
+	} else if hdr {
+		b.WriteString("\t@location(6) intensity: f32,\n")
+	}
+	b.WriteString(`}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) uv: vec2<f32>,
+	@location(1) color: vec4<f32>,
+`)
+	if hdr {
+		b.WriteString("\t@location(2) intensity: f32,\n")
+	}
+	b.WriteString(`}
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	let world_pos = in.center + in.right * in.corner.x + in.up * in.corner.y;
+	out.clip = camera.view_proj * vec4<f32>(world_pos, 1.0);
+`)
+	if textured && flipbook {
+		b.WriteString("\tout.uv = in.uv_rect.xy + in.uv * in.uv_rect.zw;\n")
+	} else {
+		b.WriteString("\tout.uv = in.uv;\n")
+	}
+	b.WriteString("\tout.color = in.color;\n")
+	if hdr {
+		b.WriteString("\tout.intensity = in.intensity;\n")
+	}
+	b.WriteString("\treturn out;\n}\n\n@fragment\nfn ")
+	b.WriteString(fragEntry)
+	b.WriteString("(in: VertexOut) -> @location(0) vec4<f32> {\n")
+	if textured {
+		b.WriteString("\tvar col = textureSample(particle_tex, particle_sampler, in.uv) * in.color;\n")
+	} else if softCircle {
+		b.WriteString("\tlet d = in.uv * 2.0 - vec2<f32>(1.0, 1.0);\n")
+		b.WriteString("\tlet mask = clamp(1.0 - dot(d, d), 0.0, 1.0);\n")
+		b.WriteString("\tvar col = vec4<f32>(in.color.rgb, in.color.a * mask * mask);\n")
+	} else {
+		b.WriteString("\tvar col = in.color;\n")
+	}
+	if cutoff {
+		b.WriteString("\tif (col.a < ")
+		b.WriteString(formatWGSLFloat32(alphaCutoff))
+		b.WriteString(") { discard; }\n")
+	}
+	if hdr {
+		b.WriteString("\tcol = vec4<f32>(col.rgb * in.intensity, col.a);\n")
+	}
+	b.WriteString("\treturn col;\n}\n")
+	return b.String(), fragEntry
+}
+
+func buildMeshParticleWGSL(textured, hdr bool, alphaCutoff float32) (src, fragEntry string) {
+	fragEntry = "fs_main"
+	if textured {
+		fragEntry = "fs_textured"
+	}
+	cutoff := alphaCutoff > 0 && !isBadFloat(alphaCutoff)
+	if !hdr && !cutoff {
+		if textured {
+			return ParticleMeshTexturedWGSL, fragEntry
+		}
+		return ParticleMeshWGSL, fragEntry
+	}
+
+	var b strings.Builder
+	b.WriteString(`struct Camera {
+	view: mat4x4<f32>,
+	proj: mat4x4<f32>,
+	view_proj: mat4x4<f32>,
+	eye: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> camera: Camera;
+`)
+	if textured {
+		b.WriteString("@group(1) @binding(0) var particle_tex: texture_2d<f32>;\n")
+		b.WriteString("@group(1) @binding(1) var particle_sampler: sampler;\n")
+	}
+	b.WriteString(`
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) model0: vec4<f32>,
+	@location(4) model1: vec4<f32>,
+	@location(5) model2: vec4<f32>,
+	@location(6) model3: vec4<f32>,
+	@location(7) color: vec4<f32>,
+	@location(8) custom: vec4<f32>,
+`)
+	if hdr {
+		b.WriteString("\t@location(9) intensity: f32,\n")
+	}
+	b.WriteString(`}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) normal: vec3<f32>,
+	@location(1) uv: vec2<f32>,
+	@location(2) color: vec4<f32>,
+`)
+	if hdr {
+		b.WriteString("\t@location(3) intensity: f32,\n")
+	}
+	b.WriteString(`}
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	let model = mat4x4<f32>(in.model0, in.model1, in.model2, in.model3);
+	let world_pos = model * vec4<f32>(in.pos, 1.0);
+	out.clip = camera.view_proj * world_pos;
+	let nmat = mat3x3<f32>(in.model0.xyz, in.model1.xyz, in.model2.xyz);
+	let wn = nmat * in.normal;
+	let nlen = length(wn);
+	if (nlen > 1e-5) {
+		out.normal = wn / nlen;
+	} else {
+		out.normal = vec3<f32>(0.0, 1.0, 0.0);
+	}
+	out.uv = in.custom.xy + in.uv * in.custom.zw;
+	out.color = in.color;
+`)
+	if hdr {
+		b.WriteString("\tout.intensity = in.intensity;\n")
+	}
+	b.WriteString("\treturn out;\n}\n\n@fragment\nfn ")
+	b.WriteString(fragEntry)
+	b.WriteString("(in: VertexOut) -> @location(0) vec4<f32> {\n")
+	if textured {
+		b.WriteString("\tlet tex = textureSample(particle_tex, particle_sampler, in.uv);\n")
+	}
+	b.WriteString("\tlet ldir = normalize(vec3<f32>(0.4, 0.8, 0.45));\n")
+	b.WriteString("\tlet ndl = max(dot(normalize(in.normal), ldir), 0.0);\n")
+	b.WriteString("\tlet shade = 0.35 + 0.65 * ndl;\n")
+	if textured {
+		b.WriteString("\tvar col = vec4<f32>(tex.rgb * in.color.rgb * shade, tex.a * in.color.a);\n")
+	} else {
+		b.WriteString("\tvar col = vec4<f32>(in.color.rgb * shade, in.color.a);\n")
+	}
+	if cutoff {
+		b.WriteString("\tif (col.a < ")
+		b.WriteString(formatWGSLFloat32(alphaCutoff))
+		b.WriteString(") { discard; }\n")
+	}
+	if hdr {
+		b.WriteString("\tcol = vec4<f32>(col.rgb * in.intensity, col.a);\n")
+	}
+	b.WriteString("\treturn col;\n}\n")
+	return b.String(), fragEntry
+}
+
+func buildTrail3DWGSL(hdr bool, alphaCutoff float32) string {
+	cutoff := alphaCutoff > 0 && !isBadFloat(alphaCutoff)
+	if !hdr && !cutoff {
+		return ParticleTrail3DWGSL
+	}
+	var b strings.Builder
+	b.WriteString(`struct Camera {
+	view: mat4x4<f32>,
+	proj: mat4x4<f32>,
+	view_proj: mat4x4<f32>,
+	eye: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> camera: Camera;
+
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) color: vec4<f32>,
+`)
+	if hdr {
+		b.WriteString("\t@location(4) intensity: f32,\n")
+	}
+	b.WriteString(`}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) uv: vec2<f32>,
+	@location(1) color: vec4<f32>,
+`)
+	if hdr {
+		b.WriteString("\t@location(2) intensity: f32,\n")
+	}
+	b.WriteString(`}
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	out.clip = camera.view_proj * vec4<f32>(in.pos, 1.0);
+	out.uv = in.uv;
+	out.color = in.color;
+`)
+	if hdr {
+		b.WriteString("\tout.intensity = in.intensity;\n")
+	}
+	b.WriteString(`	return out;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	var col = in.color;
+`)
+	if cutoff {
+		b.WriteString("\tif (col.a < ")
+		b.WriteString(formatWGSLFloat32(alphaCutoff))
+		b.WriteString(") { discard; }\n")
+	}
+	if hdr {
+		b.WriteString("\tcol = vec4<f32>(col.rgb * in.intensity, col.a);\n")
+	}
+	b.WriteString("\treturn col;\n}\n")
+	return b.String()
+}
+
 // BlendState returns the [gpu.BlendState] corresponding to m.
 func (m ParticleBlendMode) BlendState() *gpu.BlendState {
 	switch m {
@@ -772,6 +1087,10 @@ func (m ParticleBlendMode) BlendState() *gpu.BlendState {
 		return gpu.BlendAdditive()
 	case BlendPremultiplied:
 		return gpu.BlendPremultipliedAlpha()
+	case BlendMultiply:
+		return gpu.BlendMultiply()
+	case BlendOpaque:
+		return gpu.BlendOpaque()
 	default:
 		return gpu.BlendAlpha()
 	}
@@ -791,8 +1110,12 @@ type ParticlePipelineOptions struct {
 	DepthFormat gpu.TextureFormat
 	// DepthWrite controls whether particles write to the depth buffer; false (the default) is standard for translucent particles.
 	DepthWrite bool
-	// Blend selects alpha, additive, or premultiplied blending; the zero value is BlendAlpha.
+	// Blend selects alpha, additive, premultiplied, multiply, or opaque blending; the zero value is BlendAlpha.
 	Blend ParticleBlendMode
+	// AlphaCutoff discards fragments whose final alpha is below this threshold in (0, 1]; 0 disables alpha clipping.
+	AlphaCutoff float32
+	// HDR enables per-instance intensity multiplication via [ParticleHDRVertexLayouts] or [ParticleFlipbookHDRVertexLayouts].
+	HDR bool
 	// SoftCircle selects [ParticleSoftCircleWGSL] (smooth radial falloff) when TextureLayout is nil.
 	SoftCircle bool
 	// Flipbook enables per-instance flipbook UV sub-rect sampling ([ParticleFlipbookVertexLayouts] and [ParticleFlipbookTexturedWGSL]) when TextureLayout is non-nil.
@@ -812,21 +1135,23 @@ func NewParticlePipeline(cx *core.Scope, dev *gpu.Device, opts ParticlePipelineO
 		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "particles: nil CameraLayout"}
 	}
 
-	src := ParticleWGSL
-	fragEntry := "fs_main"
-	vbLayouts := ParticleVertexLayouts()
+	textured := opts.TextureLayout != nil
+	flipbook := textured && opts.Flipbook
+	src, fragEntry := buildParticleWGSL(textured, flipbook, opts.SoftCircle, opts.HDR, opts.AlphaCutoff)
+	var vbLayouts []gpu.VertexBufferLayout
+	switch {
+	case flipbook && opts.HDR:
+		vbLayouts = ParticleFlipbookHDRVertexLayouts()
+	case flipbook:
+		vbLayouts = ParticleFlipbookVertexLayouts()
+	case opts.HDR:
+		vbLayouts = ParticleHDRVertexLayouts()
+	default:
+		vbLayouts = ParticleVertexLayouts()
+	}
 	layouts := []*gpu.BindGroupLayout{opts.CameraLayout}
-	if opts.TextureLayout != nil {
-		if opts.Flipbook {
-			src = ParticleFlipbookTexturedWGSL
-			vbLayouts = ParticleFlipbookVertexLayouts()
-		} else {
-			src = ParticleTexturedWGSL
-		}
-		fragEntry = "fs_textured"
+	if textured {
 		layouts = append(layouts, opts.TextureLayout)
-	} else if opts.SoftCircle {
-		src = ParticleSoftCircleWGSL
 	}
 
 	mod, err := gpu.CompileWGSL(src)
@@ -881,6 +1206,8 @@ type GPUParticles3DOptions struct {
 	Capacity int
 	// Flipbook uses the 56-byte [ParticleFlipbookInstanceStride] instance layout (per-instance UV sub-rect) instead of the 40-byte [ParticleInstanceStride].
 	Flipbook bool
+	// HDR adds a per-instance float32 intensity attribute ([ParticleHDRInstanceStride] or [ParticleFlipbookHDRInstanceStride]).
+	HDR bool
 	// Retained keeps the buffers retained across GPU device loss.
 	Retained bool
 }
@@ -897,6 +1224,7 @@ type GPUParticles3D struct {
 	capacity int
 	stride   int
 	flipbook bool
+	hdr      bool
 	count    uint32
 	label    string
 	retained bool
@@ -917,8 +1245,13 @@ func NewGPUParticles3D(cx *core.Scope, dev *gpu.Device, opts GPUParticles3DOptio
 		label = "particles3d"
 	}
 	stride := ParticleInstanceStride
-	if opts.Flipbook {
+	switch {
+	case opts.Flipbook && opts.HDR:
+		stride = ParticleFlipbookHDRInstanceStride
+	case opts.Flipbook:
 		stride = ParticleFlipbookInstanceStride
+	case opts.HDR:
+		stride = ParticleHDRInstanceStride
 	}
 
 	quadVB, err := dev.CreateBuffer(cx, gpu.BufferDesc{
@@ -963,6 +1296,7 @@ func NewGPUParticles3D(cx *core.Scope, dev *gpu.Device, opts GPUParticles3DOptio
 		capacity: capWant,
 		stride:   stride,
 		flipbook: opts.Flipbook,
+		hdr:      opts.HDR,
 		label:    label,
 		retained: opts.Retained,
 		scratch:  make([]byte, 0, capWant*stride),
@@ -979,9 +1313,14 @@ func (g *GPUParticles3D) Upload(e *Emitter3D, camRight, camUp math3d.Vec3) error
 		g.count = 0
 		return nil
 	}
-	if g.flipbook {
+	switch {
+	case g.flipbook && g.hdr:
+		g.scratch = e.AppendFlipbookHDRInstances(g.scratch[:0], camRight, camUp)
+	case g.flipbook:
 		g.scratch = e.AppendFlipbookInstances(g.scratch[:0], camRight, camUp)
-	} else {
+	case g.hdr:
+		g.scratch = e.AppendHDRInstances(g.scratch[:0], camRight, camUp)
+	default:
 		g.scratch = e.AppendInstances(g.scratch[:0], camRight, camUp)
 	}
 	return g.UploadBytes(g.scratch)
@@ -1105,8 +1444,12 @@ type MeshParticlePipelineOptions struct {
 	DepthWrite    bool
 	CullMode      gpu.CullMode
 	Blend         ParticleBlendMode
-	SampleCount   int
-	Retained      bool
+	// AlphaCutoff discards fragments whose final alpha is below this threshold in (0, 1]; 0 disables alpha clipping.
+	AlphaCutoff float32
+	// HDR enables per-instance intensity multiplication via [ParticleMeshHDRVertexLayouts].
+	HDR         bool
+	SampleCount int
+	Retained    bool
 }
 
 // NewMeshParticlePipeline compiles the mesh particle shader matching opts (unlit when Unlit is true,
@@ -1121,9 +1464,10 @@ func NewMeshParticlePipeline(cx *core.Scope, dev *gpu.Device, opts MeshParticleP
 	}
 	var src, fragEntry string
 	layouts := []*gpu.BindGroupLayout{opts.CameraLayout}
+	textured := opts.TextureLayout != nil
 	switch {
 	case opts.Unlit:
-		if opts.TextureLayout != nil {
+		if textured {
 			src = ParticleMeshUnlitTexturedWGSL
 			fragEntry = "fs_textured"
 			layouts = append(layouts, opts.TextureLayout)
@@ -1133,7 +1477,7 @@ func NewMeshParticlePipeline(cx *core.Scope, dev *gpu.Device, opts MeshParticleP
 		}
 	case opts.LightLayout != nil:
 		layouts = append(layouts, opts.LightLayout)
-		if opts.TextureLayout != nil {
+		if textured {
 			src = ParticleMeshLitTexturedWGSL
 			fragEntry = "fs_textured"
 			layouts = append(layouts, opts.TextureLayout)
@@ -1142,13 +1486,14 @@ func NewMeshParticlePipeline(cx *core.Scope, dev *gpu.Device, opts MeshParticleP
 			fragEntry = "fs_main"
 		}
 	default:
-		src = ParticleMeshWGSL
-		fragEntry = "fs_main"
-		if opts.TextureLayout != nil {
-			src = ParticleMeshTexturedWGSL
-			fragEntry = "fs_textured"
+		src, fragEntry = buildMeshParticleWGSL(textured, opts.HDR, opts.AlphaCutoff)
+		if textured {
 			layouts = append(layouts, opts.TextureLayout)
 		}
+	}
+	vbLayouts := ParticleMeshVertexLayouts()
+	if opts.HDR {
+		vbLayouts = ParticleMeshHDRVertexLayouts()
 	}
 	mod, err := gpu.CompileWGSL(src)
 	if err != nil {
@@ -1167,7 +1512,7 @@ func NewMeshParticlePipeline(cx *core.Scope, dev *gpu.Device, opts MeshParticleP
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
 		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: fragEntry},
 		Layouts:       layouts,
-		VertexBuffers: ParticleMeshVertexLayouts(),
+		VertexBuffers: vbLayouts,
 		Primitive: gpu.PrimitiveState{
 			Topology:  gpu.TopologyTriangleList,
 			FrontFace: gpu.FrontCCW,
@@ -1195,10 +1540,12 @@ func NewMeshParticlePipeline(cx *core.Scope, dev *gpu.Device, opts MeshParticleP
 type GPUMeshParticles3DOptions struct {
 	Label    string
 	Capacity int
+	// HDR uses the 88-byte [ParticleMeshHDRInstanceStride] layout with per-instance intensity.
+	HDR      bool
 	Retained bool
 }
 
-// GPUMeshParticles3D owns the static mesh geometry buffers and growable 84-byte per-instance buffer needed to draw an [Emitter3D] as instanced 3D meshes in one draw call.
+// GPUMeshParticles3D owns the static mesh geometry buffers and growable 84-byte (or 88-byte HDR) per-instance buffer needed to draw an [Emitter3D] as instanced 3D meshes in one draw call.
 type GPUMeshParticles3D struct {
 	cx        *core.Scope
 	dev       *gpu.Device
@@ -1209,6 +1556,8 @@ type GPUMeshParticles3D struct {
 	idxCount  uint32
 	idxFmt    gpu.IndexFormat
 	capacity  int
+	stride    int
+	hdr       bool
 	count     uint32
 	label     string
 	retained  bool
@@ -1325,9 +1674,13 @@ func NewGPUMeshParticles3D(cx *core.Scope, dev *gpu.Device, mesh MeshData3D, opt
 		}
 	}
 
+	stride := ParticleMeshInstanceStride
+	if opts.HDR {
+		stride = ParticleMeshHDRInstanceStride
+	}
 	instVB, err := dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label:    label + " instances",
-		Size:     uint64(capWant) * ParticleMeshInstanceStride,
+		Size:     uint64(capWant) * uint64(stride),
 		Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
 		Retained: opts.Retained,
 	})
@@ -1349,13 +1702,15 @@ func NewGPUMeshParticles3D(cx *core.Scope, dev *gpu.Device, mesh MeshData3D, opt
 		idxCount:  uint32(len(mesh.Indices)),
 		idxFmt:    idxFmt,
 		capacity:  capWant,
+		stride:    stride,
+		hdr:       opts.HDR,
 		label:     label,
 		retained:  opts.Retained,
-		scratch:   make([]byte, 0, capWant*ParticleMeshInstanceStride),
+		scratch:   make([]byte, 0, capWant*stride),
 	}, nil
 }
 
-// Upload packs e's live particles (and any sub-emitter particles) as 84-byte mesh instances and uploads them to the GPU buffer.
+// Upload packs e's live particles (and any sub-emitter particles) as 84-byte (or 88-byte HDR) mesh instances and uploads them to the GPU buffer.
 func (g *GPUMeshParticles3D) Upload(e *Emitter3D) error {
 	if !g.Valid() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "particles: GPUMeshParticles3D buffer is not valid"}
@@ -1364,19 +1719,27 @@ func (g *GPUMeshParticles3D) Upload(e *Emitter3D) error {
 		g.count = 0
 		return nil
 	}
-	g.scratch = e.AppendMeshInstances(g.scratch[:0])
+	if g.hdr {
+		g.scratch = e.AppendMeshHDRInstances(g.scratch[:0])
+	} else {
+		g.scratch = e.AppendMeshInstances(g.scratch[:0])
+	}
 	return g.UploadBytes(g.scratch)
 }
 
-// UploadBytes uploads pre-packed [ParticleMeshInstanceStride] mesh instance bytes to the GPU instance buffer.
+// UploadBytes uploads pre-packed [ParticleMeshInstanceStride] (or [ParticleMeshHDRInstanceStride] when HDR is enabled) mesh instance bytes to the GPU instance buffer.
 func (g *GPUMeshParticles3D) UploadBytes(data []byte) error {
 	if !g.Valid() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "particles: GPUMeshParticles3D buffer is not valid"}
 	}
-	if len(data)%ParticleMeshInstanceStride != 0 {
-		return fmt.Errorf("particles: mesh instance byte length %d is not a multiple of %d", len(data), ParticleMeshInstanceStride)
+	stride := g.stride
+	if stride <= 0 {
+		stride = ParticleMeshInstanceStride
 	}
-	n := len(data) / ParticleMeshInstanceStride
+	if len(data)%stride != 0 {
+		return fmt.Errorf("particles: mesh instance byte length %d is not a multiple of %d", len(data), stride)
+	}
+	n := len(data) / stride
 	if n == 0 {
 		g.count = 0
 		return nil
@@ -1385,7 +1748,7 @@ func (g *GPUMeshParticles3D) UploadBytes(data []byte) error {
 		newCap := max(n, g.capacity*2)
 		next, err := g.dev.CreateBuffer(g.cx, gpu.BufferDesc{
 			Label:    g.label + " instances",
-			Size:     uint64(newCap) * ParticleMeshInstanceStride,
+			Size:     uint64(newCap) * uint64(stride),
 			Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
 			Retained: g.retained,
 		})

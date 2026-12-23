@@ -176,7 +176,7 @@ fire.ReloadConfig(cfg) // frameNames 按 fire.Atlas 解析
 - 读取时拒绝 `version` 不等于 `FormatVersion` 或出现在子发射器的 `config` 中、超过 4 层的子发射器递归、未知的键、重复的键、没有值的键、第二个 YAML 文档、整数字段带小数（例如 `maxParticles: 12.7`）、负的 `maxParticles`/`rate`/`lifetimeMin`/`lifetimeMax`/`bursts[].count`/`bursts[].countMax`/`subEmitters[].burstCount`/`trail.maxPoints`、超过包上限的值（2D/CPU `maxParticles`、爆发计数与子发射器计数上限为 `MaxParticlesLimit` = 100,000；`rate` 上限为 `MaxRateLimit` = 100,000；`trail.maxPoints` 上限为 `MaxTrailPointsLimit` = 512），以及不适用于该形状类型的尺寸（例如 `circle` 上的 `width`）。`maxParticles` 为 `0` 仍表示默认的 256，省略 `rate` 仍表示关闭持续发射；运行时存储会按需几何扩容至 `maxParticles`。
 - 时长写成 Go `time.Duration` 形式的字符串，例如 `500ms` 或 `1m30s`；不带单位的数字会被拒绝，因为单位有歧义。
 - 颜色写成带引号的 `"#rrggbb"`（不透明）或 `"#rrggbbaa"` 字符串。一定要加引号：不带引号的 `#` 会开始一段 YAML 注释，读取时会报告该键没有值。
-- `shape.kind` 取 `point`、`circle`、`ring`、`rect`、`line`、`points` 或 `image`（`circle` 与 `ring` 支持可选的 `innerRadius` 和 `(0, 2π]` 范围内的 `arc`，`rect` 支持 `emitFrom: volume|outline`，`line` 使用 `length`，`points` 需要非空 `points` 及可选等长 `normals`，`image` 需要相对路径 `path`、可选 `[0, 1]` 范围的 `alphaThreshold` 与 `outline`，所有形状都支持局部 `offset`、`rotation` 与 `scale`）；`angleMode` 取 `fixed`（默认）或 `radial`；`space` 取 `world` 或 `local`；`blend` 取 `alpha`（默认）、`additive`、`multiply` 或 `screen`；`collision.mode` 取 `none`、`stop`、`bounce`、`stick` 或 `kill`，并支持 `[0, 1]` 范围的 `lifetimeLoss`、`>= 0` 的 `minKillSpeed` 与 `colliders`（`plane` 含 `point: [x, y]` 和非零 `normal: [nx, ny]`、`rect` 含 `x`/`y`/`width`/`height`、`circle` 含 `x`/`y`/`radius`，加载后解码为 `MultiCollider`）；子发射器的 `trigger` 取 `birth`、`death` 或 `collision`。`LoadConfigFile` 与 `LoadConfigFS` 会自动解析并烘焙 `kind: image` 遮罩（经 `UnmarshalConfigYAML` 读取后可调用 `Config.ResolveImageMasks(fsys)`）。
+- `shape.kind` 取 `point`、`circle`、`ring`、`rect`、`line`、`points` 或 `image`（`circle` 与 `ring` 支持可选的 `innerRadius` 和 `(0, 2π]` 范围内的 `arc`，`rect` 支持 `emitFrom: volume|outline`，`line` 使用 `length`，`points` 需要非空 `points` 及可选等长 `normals`，`image` 需要相对路径 `path`、可选 `[0, 1]` 范围的 `alphaThreshold` 与 `outline`，所有形状都支持局部 `offset`、`rotation` 与 `scale`）；`angleMode` 取 `fixed`（默认）或 `radial`；`space` 取 `world` 或 `local`；`blend` 取 `alpha`（默认）、`additive`、`multiply` 或 `screen`；`drawOrder` 取 `oldestFirst`（默认，最新粒子在上）或 `youngestFirst`（最早粒子在上）；`z` 在 `System.Draw`、`EffectPlayer.Draw` 以及场景中按稳定升序排列发射器（场景里每个特效槽位以 `object z + slot z` 单独排序，可与精灵穿插绘制）；`collision.mode` 取 `none`、`stop`、`bounce`、`stick` 或 `kill`，并支持 `[0, 1]` 范围的 `lifetimeLoss`、`>= 0` 的 `minKillSpeed` 与 `colliders`（`plane` 含 `point: [x, y]` 和非零 `normal: [nx, ny]`、`rect` 含 `x`/`y`/`width`/`height`、`circle` 含 `x`/`y`/`radius`，加载后解码为 `MultiCollider`）；子发射器的 `trigger` 取 `birth`、`death` 或 `collision`。`LoadConfigFile` 与 `LoadConfigFS` 会自动解析并烘焙 `kind: image` 遮罩（经 `UnmarshalConfigYAML` 读取后可调用 `Config.ResolveImageMasks(fsys)`）。
 - 在子发射器的 `config` 中，`space: world` 直接在触发点的世界坐标下生成子粒子；`space: local` 将每次子爆发的局部坐标系锚定在各自的触发点上，后续触发不会拖走先前存活的子粒子，并将继承的父粒子速度旋转到该局部坐标系中。
 - 在 Go 代码中设置 `Collision.Collider` 会替换已加载的碰撞体（需要同时生效时可用 `MultiCollider` 组合）；`ReloadConfig` 在新配置带有 `colliders` 时安装文件碰撞体，新配置不含 `colliders` 时保留运行时设置的 `Collider` 并清除先前从文件加载的碰撞体。在场景对象（`ObjectDoc.Particles`）上配置 `collision: {tilemap: <图层名>}` 会在 `Build` 时以 `TileGridCollider` 绑定该图层的实体瓦片。拖尾纹理按 URI 保存（`trail.textureURI`）。
 - `MarshalConfigJSON` 和 `UnmarshalConfigJSON` 以 JSON 编码同一套结构，供以 JSON 交换定义的程序使用；人编写的文件用 YAML。
@@ -408,13 +408,17 @@ sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
 - **翻页图集动画（`Flipbook Flipbook3D`）**：通过 `Columns`（水平帧数）、`Rows`（垂直帧数）、`FPS`（为 0 时在粒子生命周期内线性播完所有帧）、`Offset`、`Loop` 与确定性 `RandomStart` 驱动逐实例 UV 子矩形。在 `ParticlePipelineOptions` 与 `GPUParticles3DOptions` 上启用 `Flipbook: true`（56 字节 `ParticleFlipbookInstanceStride` 与 `ParticleFlipbookTexturedWGSL`）。
 - **网格粒子**：将每个粒子作为带独立 3D 朝向（`AngularVelocityMin`/`Max` 或 `AlignToVelocity`）的实例化网格绘制。`AppendMeshInstances` 输出 84 字节 `ParticleMeshInstanceStride`（与 `render3d.InstanceStride` 逐字节一致），既可使用 `particles.NewGPUMeshParticles3D` + `particles.NewMeshParticlePipeline`，也可直接通过 `render3d.UploadParticleInstances(instBuf, emitter)` + `gpuMesh.DrawInstanced(pass, instBuf)` 接入 `render3d` 实例化管线。
 
-### 公告板模式、混合模式与深度排序
+### 公告板模式、HDR 颜色、混合、深度写入与排序
 
 - **`BillboardSpherical`**（默认）：与相机视平面平行的全向公告板，支持逐粒子滚转（`InitialRotationMin`/`Max`、`RotationSpeedMin`/`Max`、`RotationCurve`）。
 - **`BillboardCylindrical`**：锁定到 `Emitter3D.Axis`（默认 `+Y`）轴的圆柱公告板，仅绕该轴转向相机。
-- **`BillboardStretched`**：沿粒子速度方向对齐并按速率拉伸的公告板（长度 `size + speed * StretchFactor`，`StretchFactor` 默认 `0.05` 秒）。
-- **`BlendAdditive`**（`gpu.BlendAdditive()`）：顺序无关的加法混合，适用于火焰、火花与光效，无需深度排序。
-- **`BlendAlpha`**（`gpu.BlendAlpha()`，默认）与 **`BlendPremultiplied`**（`gpu.BlendPremultipliedAlpha()`）：在打包上传前调用 `e.SortByDepth(camPos, camForward)`，使用确定性、零分配的 4 趟基数排序按从远到近排列粒子。
+- **`BillboardStretched`**：沿粒子速度方向对齐并按速率拉伸的公告板（长度 `size + speed * StretchFactor`，`StretchFactor` 默认 `0.05` 秒），可通过 `StretchMin` / `StretchMax`（`stretchMin` / `stretchMax`）按尺寸倍数夹紧拉伸长度。
+- **`BillboardHorizontal`**（`billboard: horizontal`）：位于垂直于 `Axis`（默认 `+Y`，即世界 XZ 平面）的世界平面内，无论相机角度如何都保持该法线并支持逐粒子滚转。
+- **`BillboardFixed`**（`billboard: fixed`）：朝向配置的 `Axis` 法线（默认 `+Z`，在 `SpaceLocal` 中随 `Emitter3D.Rotation` 旋转）并支持逐粒子滚转。
+- **`BillboardVelocity`**（`billboard: velocity`）：沿速度方向对齐并面向相机，但不拉伸长度。
+- **HDR / 自发光颜色**：`Emitter3D.Intensity`（`intensity:`，默认 `1`）与按归一化年龄采样的 `IntensityCurve`（`intensityCurve:`），以及 `Trail3DConfig` 上的同名字段，在着色器中缩放 RGB 以保持打包颜色仍为 8 位；大于 `1` 的值在 HDR / `LinearOutput` 通道中不截断（可驱动场景泛光），在 LDR 目标上自动截断。
+- **混合模式、Alpha 裁剪与深度写入**：支持 `BlendAlpha`（`alpha`，默认）、`BlendAdditive`（`additive`）、`BlendPremultiplied`（`premultiplied`）、`BlendMultiply`（`multiply`，`gpu.BlendMultiply()`）与 `BlendOpaque`（`opaque`，`gpu.BlendOpaque()`）。`AlphaCutoff`（`alphaCutoff:`，范围 `(0, 1]`，`0` 表示关闭）会丢弃低于阈值的片元。`DepthWrite`（`depthWrite:`）对 `opaque` 与开启 Alpha 裁剪的发射器默认为 `true`，其余默认为 `false`；不透明与 Alpha 裁剪发射器在 `scenemodel` 的不透明阶段而非透明阶段绘制。
+- **排序模式与优先级**：`Sort`（`sort: depth | oldestFirst | youngestFirst | none`，透明/预乘/正片叠底默认 `depth`，加法/不透明默认 `none`）由 `e.SortParticles(camPos, camForward)` 执行（`oldestFirst` / `youngestFirst` 在交换移除后仍稳定保持生成顺序）。`SortPriority`（`sortPriority:`）在 `scenemodel` 中优先于原点深度调整发射器绘制顺序（值越大越晚绘制、显示在上层）。
 
 ### 实例化 GPU 绘制（`GPUParticles3D`）
 

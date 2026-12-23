@@ -93,22 +93,53 @@
       ]
     },
     "billboard": {
-      "description": "Billboard selects how quads face the camera: \"spherical\", \"cylindrical\" or \"stretched\".",
+      "description": "Billboard selects how quads face the camera: \"spherical\", \"cylindrical\", \"stretched\", \"horizontal\", \"fixed\" or \"velocity\".",
       "type": "string",
       "enum": [
         "spherical",
         "cylindrical",
-        "stretched"
+        "stretched",
+        "horizontal",
+        "fixed",
+        "velocity"
       ]
     },
     "blend": {
-      "description": "Blend selects GPU blending: \"alpha\", \"additive\" or \"premultiplied\".",
+      "description": "Blend selects GPU blending: \"alpha\", \"additive\", \"premultiplied\", \"multiply\" or \"opaque\".",
       "type": "string",
       "enum": [
         "alpha",
         "additive",
-        "premultiplied"
+        "premultiplied",
+        "multiply",
+        "opaque"
       ]
+    },
+    "alphaCutoff": {
+      "description": "AlphaCutoff discards fragments whose final alpha is below this threshold in (0, 1]; 0 disables alpha clipping.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "depthWrite": {
+      "description": "DepthWrite controls whether particles write depth; defaults to true for opaque or alpha-clipped emitters and false otherwise.",
+      "type": "boolean"
+    },
+    "sort": {
+      "description": "Sort selects per-particle draw order: \"depth\", \"oldestFirst\", \"youngestFirst\" or \"none\" (defaults to \"depth\" for alpha/premultiplied/multiply and \"none\" for additive/opaque).",
+      "type": "string",
+      "enum": [
+        "depth",
+        "oldestFirst",
+        "youngestFirst",
+        "none"
+      ]
+    },
+    "sortPriority": {
+      "description": "SortPriority biases emitter draw order in scenemodel before origin depth (higher draws later / on top).",
+      "type": "integer",
+      "minimum": -9223372036854776000,
+      "maximum": 9223372036854776000
     },
     "stretchFactor": {
       "description": "StretchFactor scales velocity elongation in seconds for \"stretched\" billboards.",
@@ -116,8 +147,20 @@
       "minimum": -3.4028234663852886e+38,
       "maximum": 3.4028234663852886e+38
     },
+    "stretchMin": {
+      "description": "StretchMin clamps velocity-stretch length from below as a multiple of quad size when > 0.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 3.4028234663852886e+38
+    },
+    "stretchMax": {
+      "description": "StretchMax clamps velocity-stretch length from above as a multiple of quad size when > 0.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 3.4028234663852886e+38
+    },
     "axis": {
-      "description": "Axis is the locked world up axis for \"cylindrical\" billboards.",
+      "description": "Axis is the locked world up axis for \"cylindrical\" billboards, plane normal for \"horizontal\" billboards (default +Y), or facing normal for \"fixed\" billboards (default +Z).",
       "allOf": [
         {
           "$ref": "#/definitions/Vec3Doc"
@@ -417,6 +460,19 @@
     "color": {
       "description": "Color is the fallback solid hex color \"#rrggbb\" or \"#rrggbbaa\" when colorCurve is empty.",
       "type": "string"
+    },
+    "intensity": {
+      "description": "Intensity scales particle RGB in the shader for HDR/emissive rendering (default 1 when omitted or 0).",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 3.4028234663852886e+38
+    },
+    "intensityCurve": {
+      "description": "IntensityCurve optionally scales Intensity over normalized particle age in [0, 1].",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FloatStopDoc"
+      }
     },
     "flipbook": {
       "description": "Flipbook configures animated grid-atlas UV playback for 3D particles.",
@@ -916,22 +972,53 @@
           ]
         },
         "billboard": {
-          "description": "Billboard selects how quads face the camera: \"spherical\", \"cylindrical\" or \"stretched\".",
+          "description": "Billboard selects how quads face the camera: \"spherical\", \"cylindrical\", \"stretched\", \"horizontal\", \"fixed\" or \"velocity\".",
           "type": "string",
           "enum": [
             "spherical",
             "cylindrical",
-            "stretched"
+            "stretched",
+            "horizontal",
+            "fixed",
+            "velocity"
           ]
         },
         "blend": {
-          "description": "Blend selects GPU blending: \"alpha\", \"additive\" or \"premultiplied\".",
+          "description": "Blend selects GPU blending: \"alpha\", \"additive\", \"premultiplied\", \"multiply\" or \"opaque\".",
           "type": "string",
           "enum": [
             "alpha",
             "additive",
-            "premultiplied"
+            "premultiplied",
+            "multiply",
+            "opaque"
           ]
+        },
+        "alphaCutoff": {
+          "description": "AlphaCutoff discards fragments whose final alpha is below this threshold in (0, 1]; 0 disables alpha clipping.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "depthWrite": {
+          "description": "DepthWrite controls whether particles write depth; defaults to true for opaque or alpha-clipped emitters and false otherwise.",
+          "type": "boolean"
+        },
+        "sort": {
+          "description": "Sort selects per-particle draw order: \"depth\", \"oldestFirst\", \"youngestFirst\" or \"none\" (defaults to \"depth\" for alpha/premultiplied/multiply and \"none\" for additive/opaque).",
+          "type": "string",
+          "enum": [
+            "depth",
+            "oldestFirst",
+            "youngestFirst",
+            "none"
+          ]
+        },
+        "sortPriority": {
+          "description": "SortPriority biases emitter draw order in scenemodel before origin depth (higher draws later / on top).",
+          "type": "integer",
+          "minimum": -9223372036854776000,
+          "maximum": 9223372036854776000
         },
         "stretchFactor": {
           "description": "StretchFactor scales velocity elongation in seconds for \"stretched\" billboards.",
@@ -939,8 +1026,20 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "stretchMin": {
+          "description": "StretchMin clamps velocity-stretch length from below as a multiple of quad size when > 0.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "stretchMax": {
+          "description": "StretchMax clamps velocity-stretch length from above as a multiple of quad size when > 0.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
         "axis": {
-          "description": "Axis is the locked world up axis for \"cylindrical\" billboards.",
+          "description": "Axis is the locked world up axis for \"cylindrical\" billboards, plane normal for \"horizontal\" billboards (default +Y), or facing normal for \"fixed\" billboards (default +Z).",
           "allOf": [
             {
               "$ref": "#/definitions/Vec3Doc"
@@ -1240,6 +1339,19 @@
         "color": {
           "description": "Color is the fallback solid hex color \"#rrggbb\" or \"#rrggbbaa\" when colorCurve is empty.",
           "type": "string"
+        },
+        "intensity": {
+          "description": "Intensity scales particle RGB in the shader for HDR/emissive rendering (default 1 when omitted or 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "intensityCurve": {
+          "description": "IntensityCurve optionally scales Intensity over normalized particle age in [0, 1].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
         },
         "flipbook": {
           "description": "Flipbook configures animated grid-atlas UV playback for 3D particles.",
@@ -1793,6 +1905,19 @@
         "color": {
           "description": "Color is the fallback solid hex color \"#rrggbb\" or \"#rrggbbaa\" when colorCurve is empty.",
           "type": "string"
+        },
+        "intensity": {
+          "description": "Intensity scales trail RGB in the shader for HDR/emissive rendering (default 1 when omitted or 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "intensityCurve": {
+          "description": "IntensityCurve optionally scales Intensity from head (t=0) to tail (t=1).",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FloatStopDoc"
+          }
         }
       },
       "additionalProperties": false

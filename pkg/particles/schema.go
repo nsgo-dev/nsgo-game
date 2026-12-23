@@ -122,6 +122,8 @@ type EmitterFieldsDoc struct {
 	Seed uint64 `yaml:"seed,omitempty"`
 	// Z sets the sprite Z draw order of emitted particles.
 	Z int `yaml:"z,omitempty"`
+	// DrawOrder selects whether live particles draw "oldestFirst" (default, newest on top) or "youngestFirst" (oldest on top).
+	DrawOrder string `yaml:"drawOrder,omitempty" schema:"enum=oldestFirst|youngestFirst"`
 	// Blend selects how particles composite onto the drawing: "alpha" (default), "additive", "multiply" or "screen".
 	Blend string `yaml:"blend,omitempty" schema:"enum=alpha|additive|multiply|screen"`
 	// AlignToVelocity rotates each particle along its velocity vector atan2(VY, VX).

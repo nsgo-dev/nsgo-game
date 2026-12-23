@@ -170,8 +170,8 @@ func (h *deathHeap) pop() particleDeath {
 	return top
 }
 
-// gpuSorts reports whether cfg's particles are depth-sorted before drawing: every blend but additive, as on the CPU path.
-func gpuSorts(cfg Emitter3DConfig) bool { return cfg.Blend != BlendAdditive }
+// gpuSorts reports whether cfg's particles are depth-sorted before drawing: SortDepth (the default for every blend except additive and opaque).
+func gpuSorts(cfg Emitter3DConfig) bool { return cfg.EffectiveSort() == SortDepth }
 
 // gpuSortSize returns the padded length of the bitonic sort over capacity slots, the next power of two.
 func gpuSortSize(capacity int) int {
@@ -248,6 +248,18 @@ func gpuSortFit(limit uint64) uint64 {
 // gpuUnsupportedField3D returns the definition key of the first field cfg sets that the compute shaders do not simulate, or "" when the GPU path runs all of cfg.
 func gpuUnsupportedField3D(cfg Emitter3DConfig) string {
 	switch {
+	case cfg.Billboard == BillboardHorizontal || cfg.Billboard == BillboardFixed || cfg.Billboard == BillboardVelocity:
+		return "billboard"
+	case cfg.StretchMin > 0:
+		return "stretchMin"
+	case cfg.StretchMax > 0:
+		return "stretchMax"
+	case cfg.Intensity > 0 && cfg.Intensity != 1:
+		return "intensity"
+	case len(cfg.IntensityCurve) > 0:
+		return "intensityCurve"
+	case cfg.Sort == SortOldestFirst || cfg.Sort == SortYoungestFirst:
+		return "sort"
 	case cfg.MaxTotalParticles > 0:
 		return "maxTotalParticles"
 	case cfg.GravityScale != 0:

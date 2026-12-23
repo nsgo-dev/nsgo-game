@@ -433,6 +433,7 @@ type configDoc struct {
 	StartColor           []colorStopDoc             `json:"startColor,omitempty" yaml:"startColor,omitempty"`
 	Seed                 docUint64                  `json:"seed,omitempty" yaml:"seed,omitempty"`
 	Z                    docInt                     `json:"z,omitempty" yaml:"z,omitempty"`
+	DrawOrder            string                     `json:"drawOrder,omitempty" yaml:"drawOrder,omitempty"`
 	Blend                string                     `json:"blend,omitempty" yaml:"blend,omitempty"`
 	AlignToVelocity      bool                       `json:"alignToVelocity,omitempty" yaml:"alignToVelocity,omitempty"`
 	VelocityStretch      float32                    `json:"velocityStretch,omitempty" yaml:"velocityStretch,omitempty"`
@@ -675,6 +676,14 @@ func configToDoc(cfg Config, includeVersion bool, depth int, at string) (*config
 	if err != nil {
 		return nil, err
 	}
+	drawOrderStr := ""
+	switch cfg.DrawOrder {
+	case DrawOrderOldestFirst:
+	case DrawOrderYoungestFirst:
+		drawOrderStr = "youngestFirst"
+	default:
+		return nil, loaderr.Errorf(loaderr.Join(at, "drawOrder"), "set drawOrder to oldestFirst or youngestFirst", "particles: unknown drawOrder %d", cfg.DrawOrder)
+	}
 	angleModeStr := ""
 	switch cfg.AngleMode {
 	case AngleModeFixed:
@@ -841,6 +850,7 @@ func configToDoc(cfg Config, includeVersion bool, depth int, at string) (*config
 		StartColor:           startColorDoc,
 		Seed:                 docUint64(cfg.Seed),
 		Z:                    docInt(cfg.Z),
+		DrawOrder:            drawOrderStr,
 		Blend:                blendStr,
 		AlignToVelocity:      cfg.AlignToVelocity,
 		VelocityStretch:      cfg.VelocityStretch,
@@ -986,6 +996,10 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 	blend, err := parseBlend2D(doc.Blend)
 	if err != nil {
 		return Config{}, &loaderr.Error{Field: loaderr.Join(at, "blend"), Problem: err.Error(), Expected: `"alpha", "additive", "multiply" or "screen"`, Fix: "set blend to alpha, additive, multiply or screen, or remove it for alpha", Err: err}
+	}
+	drawOrder, err := parseDrawOrder(doc.DrawOrder)
+	if err != nil {
+		return Config{}, &loaderr.Error{Field: loaderr.Join(at, "drawOrder"), Problem: err.Error(), Expected: `"oldestFirst" or "youngestFirst"`, Fix: "set drawOrder to oldestFirst or youngestFirst, or remove it for oldestFirst", Err: err}
 	}
 	overflow, err := parseOverflowPolicy(doc.Overflow)
 	if err != nil {
@@ -1168,6 +1182,7 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 		StartColor:           startColor,
 		Seed:                 uint64(doc.Seed),
 		Z:                    int(doc.Z),
+		DrawOrder:            drawOrder,
 		Blend:                blend,
 		AlignToVelocity:      doc.AlignToVelocity,
 		VelocityStretch:      doc.VelocityStretch,
@@ -2310,6 +2325,7 @@ func (e *Emitter) ReloadConfig(cfg Config) {
 	e.StartColor = cloned.StartColor
 	e.Seed = cloned.Seed
 	e.Z = cloned.Z
+	e.DrawOrder = cloned.DrawOrder
 	e.Blend = cloned.Blend
 	e.AlignToVelocity = cloned.AlignToVelocity
 	e.VelocityStretch = cloned.VelocityStretch
@@ -2705,7 +2721,7 @@ func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent
 	if depth > maxSubEmitterDepth {
 		return nil, false, fmt.Errorf("particles: sub-emitter nesting exceeds max depth %d", maxSubEmitterDepth)
 	}
-	if cfg.Blend != core.CompositeSourceOver || cfg.AngleMode != AngleModeFixed || cfg.AlignToVelocity || cfg.VelocityStretch != 0 ||
+	if cfg.Blend != core.CompositeSourceOver || cfg.DrawOrder != DrawOrderOldestFirst || cfg.AngleMode != AngleModeFixed || cfg.AlignToVelocity || cfg.VelocityStretch != 0 ||
 		cfg.StretchMin != 0 || cfg.StretchMax != 0 ||
 		cfg.GravityScale != 0 || len(cfg.DampingCurve) > 0 || len(cfg.RadialAccelCurve) > 0 || len(cfg.TangentialAccelCurve) > 0 ||
 		cfg.OrbitVelocityMin != 0 || cfg.OrbitVelocityMax != 0 || len(cfg.OrbitVelocityCurve) > 0 ||

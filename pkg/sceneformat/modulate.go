@@ -726,7 +726,7 @@ func (l *BuiltLayer) drawWithModulateScopeFilteredZ(d *core.Drawing, view *tilem
 				drawEmitterWithModulate(dr.emitter, d, cullMask, lightFilter, tintRGB, alpha, modActive)
 			case dr.effect != nil:
 				if dr.effect.Effect != nil && dr.effect.WorldVisible && visibilityMatches(dr.effect.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.effect, lightFilter) {
-					dr.effect.Effect.Draw(d)
+					dr.effect.Effect.DrawSlot(dr.effectSlot, d)
 				}
 			case dr.skel != nil:
 				drawSkeletonWithModulate(dr.skel, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
@@ -888,7 +888,7 @@ func (l *BuiltLayer) drawInterleavedMapAndObjectsScope(d *core.Drawing, view *ti
 			drawEmitterWithModulate(dr.emitter, d, cullMask, lightFilter, tintRGB, alpha, modActive)
 		case dr.effect != nil:
 			if dr.effect.Effect != nil && dr.effect.WorldVisible && visibilityMatches(dr.effect.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.effect, lightFilter) {
-				dr.effect.Effect.Draw(d)
+				dr.effect.Effect.DrawSlot(dr.effectSlot, d)
 			}
 		case dr.skel != nil:
 			drawSkeletonWithModulate(dr.skel, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
@@ -935,20 +935,27 @@ func (l *BuiltLayer) drawInterleavedMapAndObjectsScope(d *core.Drawing, view *ti
 	}
 }
 
-func drawEffectWithMaterialBlend(bo *BuiltObject, d *core.Drawing, cullMask uint32, lightFilter objectLightFilter) {
+func drawEffectWithMaterialBlend(bo *BuiltObject, slot int, d *core.Drawing, cullMask uint32, lightFilter objectLightFilter) {
 	if bo == nil || bo.Effect == nil || !bo.WorldVisible || !visibilityMatches(bo.VisibilityLayers, cullMask) || !objectMatchesLightFilter(bo, lightFilter) {
 		return
+	}
+	draw := func() {
+		if slot < 0 {
+			bo.Effect.Draw(d)
+		} else {
+			bo.Effect.DrawSlot(slot, d)
+		}
 	}
 	if bo.Material != nil {
 		if blend := bo.Material.BlendOp(); blend != core.CompositeSourceOver {
 			d.Save()
 			d.SetComposite(blend)
-			bo.Effect.Draw(d)
+			draw()
 			d.Restore()
 			return
 		}
 	}
-	bo.Effect.Draw(d)
+	draw()
 }
 
 func drawEmitterWithModulate(bo *BuiltObject, d *core.Drawing, cullMask uint32, lightFilter objectLightFilter, tintRGB core.Color, alpha float32, modActive bool) {
@@ -1077,7 +1084,7 @@ func (l *BuiltLayer) drawObjectsWithCullScopeFiltered(d *core.Drawing, sceneScop
 		drawEmitterWithModulate(bo, d, cullMask, lightFilter, tintRGB, alpha, modActive)
 	}
 	for _, bo := range l.Effects {
-		drawEffectWithMaterialBlend(bo, d, cullMask, lightFilter)
+		drawEffectWithMaterialBlend(bo, -1, d, cullMask, lightFilter)
 	}
 	for _, bo := range l.Skeletons {
 		drawSkeletonWithModulate(bo, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
@@ -1116,7 +1123,7 @@ func drawBuiltItems(d *core.Drawing, items []layerDrawItem, sceneScope *core.Sco
 		case item.emitter != nil:
 			drawEmitterWithModulate(item.emitter, d, cullMask, lightFilter, tintRGB, alpha, modActive)
 		case item.effect != nil:
-			drawEffectWithMaterialBlend(item.effect, d, cullMask, lightFilter)
+			drawEffectWithMaterialBlend(item.effect, item.effectSlot, d, cullMask, lightFilter)
 		case item.skel != nil:
 			drawSkeletonWithModulate(item.skel, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 		case item.poly != nil:

@@ -6611,6 +6611,27 @@
       },
       "additionalProperties": false
     },
+    "ParticlesAttach2D": {
+      "description": "ParticlesAttach2D attaches a 2D particle emitter or effect to a named bone of a skeletal object.",
+      "type": "object",
+      "properties": {
+        "object": {
+          "description": "Object is the ID of the scene object carrying a \"skeletal\" component. Required.",
+          "type": "string",
+          "minLength": 1
+        },
+        "bone": {
+          "description": "Bone is the name of the bone in that object's skeletal rig. Required.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "object",
+        "bone"
+      ],
+      "additionalProperties": false
+    },
     "ParticlesCollisionRef": {
       "description": "ParticlesCollisionRef opts a 2D particle emitter or effect object in to colliding with scene obstacles such as a tilemap layer's solid tiles.",
       "type": "object",
@@ -6618,6 +6639,25 @@
         "tilemap": {
           "description": "Tilemap names a layer in the scene whose tilemap solid tiles particles collide against.",
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ParticlesFollowDoc": {
+      "description": "ParticlesFollowDoc selects which transform components an attached particle emitter inherits from its target node, socket, or bone. Omitted Position and Rotation default to true; omitted Scale defaults to false.",
+      "type": "object",
+      "properties": {
+        "position": {
+          "description": "Position inherits the target's world position (default true).",
+          "type": "boolean"
+        },
+        "rotation": {
+          "description": "Rotation inherits the target's world rotation (default true).",
+          "type": "boolean"
+        },
+        "scale": {
+          "description": "Scale inherits the target's world scale, scaling emission shape and particle size (default false).",
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -9133,46 +9173,6 @@
           "description": "When false, BuiltScene.Step pauses this behavior.",
           "type": "boolean",
           "default": true
-        }
-      },
-      "additionalProperties": false
-    },
-    "ParticlesAttach2D": {
-      "description": "ParticlesAttach2D attaches a 2D particle emitter or effect to a named bone of a skeletal object.",
-      "type": "object",
-      "properties": {
-        "object": {
-          "description": "Object is the ID of the scene object carrying a \"skeletal\" component. Required.",
-          "type": "string",
-          "minLength": 1
-        },
-        "bone": {
-          "description": "Bone is the name of the bone in that object's skeletal rig. Required.",
-          "type": "string",
-          "minLength": 1
-        }
-      },
-      "required": [
-        "object",
-        "bone"
-      ],
-      "additionalProperties": false
-    },
-    "ParticlesFollowDoc": {
-      "description": "ParticlesFollowDoc selects which transform components an attached particle emitter inherits from its target node, socket, or bone. Omitted Position and Rotation default to true; omitted Scale defaults to false.",
-      "type": "object",
-      "properties": {
-        "position": {
-          "description": "Position inherits the target's world position (default true).",
-          "type": "boolean"
-        },
-        "rotation": {
-          "description": "Rotation inherits the target's world rotation (default true).",
-          "type": "boolean"
-        },
-        "scale": {
-          "description": "Scale inherits the target's world scale, scaling emission shape and particle size (default false).",
-          "type": "boolean"
         }
       },
       "additionalProperties": false

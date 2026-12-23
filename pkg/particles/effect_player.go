@@ -1,8 +1,10 @@
 package particles
 
 import (
+	"cmp"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -99,6 +101,7 @@ type EffectPlayer struct {
 	cull              EffectCull
 	zOverride         int
 	hasZOverride      bool
+	drawOrder         []int
 	collider          Collider
 	err               error
 }
@@ -1179,12 +1182,76 @@ func (p *EffectPlayer) placeEmitters() {
 	}
 }
 
-// Draw draws every 2D emitter that has started and is allowed at the current quality level.
+// SlotCount returns the number of 2D emitter slots in the effect.
+func (p *EffectPlayer) SlotCount() int {
+	if p == nil {
+		return 0
+	}
+	return len(p.slots)
+}
+
+// SlotZ returns the current Z order of 2D emitter slot index (or 0 if out of range).
+func (p *EffectPlayer) SlotZ(index int) int {
+	if p == nil || index < 0 || index >= len(p.slots) {
+		return 0
+	}
+	return p.slots[index].emitter.Z
+}
+
+// DrawSlot draws a single 2D emitter slot by index if it has started and is allowed at the current quality level.
+// Scenes use DrawSlot so each emitter slot can sort and interleave with sprites at object Z + slot Z.
+func (p *EffectPlayer) DrawSlot(index int, d *core.Drawing) {
+	if p == nil || d == nil || !p.playing || p.Culled() || p.elapsed < p.effect.Delay {
+		return
+	}
+	if index < 0 || index >= len(p.slots) {
+		return
+	}
+	s := p.slots[index]
+	if !p.allows(s.min, s.hasMin) || p.elapsed < addDurationClamped(p.effect.Delay, s.delay) {
+		return
+	}
+	s.emitter.Draw(d)
+}
+
+// Draw draws every 2D emitter that has started and is allowed at the current quality level, in stable ascending Z order (file order for equal Z).
 func (p *EffectPlayer) Draw(d *core.Drawing) {
 	if p == nil || d == nil || !p.playing || p.Culled() || p.elapsed < p.effect.Delay {
 		return
 	}
-	for _, s := range p.slots {
+	n := len(p.slots)
+	if n == 0 {
+		return
+	}
+	sorted := true
+	for i := 1; i < n; i++ {
+		if p.slots[i].emitter.Z < p.slots[i-1].emitter.Z {
+			sorted = false
+			break
+		}
+	}
+	if sorted {
+		for _, s := range p.slots {
+			if !p.allows(s.min, s.hasMin) || p.elapsed < addDurationClamped(p.effect.Delay, s.delay) {
+				continue
+			}
+			s.emitter.Draw(d)
+		}
+		return
+	}
+	if cap(p.drawOrder) < n {
+		p.drawOrder = make([]int, n)
+	} else {
+		p.drawOrder = p.drawOrder[:n]
+	}
+	for i := range n {
+		p.drawOrder[i] = i
+	}
+	slices.SortStableFunc(p.drawOrder, func(a, b int) int {
+		return cmp.Compare(p.slots[a].emitter.Z, p.slots[b].emitter.Z)
+	})
+	for _, idx := range p.drawOrder {
+		s := p.slots[idx]
 		if !p.allows(s.min, s.hasMin) || p.elapsed < addDurationClamped(p.effect.Delay, s.delay) {
 			continue
 		}

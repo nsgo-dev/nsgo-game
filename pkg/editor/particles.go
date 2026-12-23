@@ -1027,6 +1027,14 @@ func (e *Editor) SetParticleZ(z int) error {
 	})
 }
 
+// SetParticleDrawOrder sets Config.DrawOrder to particles.DrawOrderOldestFirst or particles.DrawOrderYoungestFirst.
+func (e *Editor) SetParticleDrawOrder(order particles.DrawOrder) error {
+	return e.EditParticleEmitter("Set particle draw order", func(cfg *particles.Config) error {
+		cfg.DrawOrder = order
+		return nil
+	})
+}
+
 // SetParticleSeed sets Config.Seed to any uint64 seed for deterministic emission and motion.
 func (e *Editor) SetParticleSeed(seed uint64) error {
 	return e.EditParticleEmitter("Set particle seed", func(cfg *particles.Config) error {

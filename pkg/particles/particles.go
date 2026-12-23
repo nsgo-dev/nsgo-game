@@ -98,6 +98,26 @@ type EmitParams struct {
 	Lifetime time.Duration
 }
 
+// DrawOrder selects the order in which a 2D [Emitter] draws its live particles.
+type DrawOrder uint8
+
+const (
+	// DrawOrderOldestFirst draws particles from oldest to youngest (newest on top). This is the zero value and default.
+	DrawOrderOldestFirst DrawOrder = iota
+	// DrawOrderYoungestFirst draws particles from youngest to oldest (oldest on top).
+	DrawOrderYoungestFirst
+)
+
+// String returns the canonical string name of the 2D particle draw order.
+func (o DrawOrder) String() string {
+	switch o {
+	case DrawOrderYoungestFirst:
+		return "youngestFirst"
+	default:
+		return "oldestFirst"
+	}
+}
+
 // Emitter spawns, updates and draws 2D particles deterministically from a seeded PRNG.
 //
 // Call Update from a gameloop.Loop's fixed step and Draw from a Canvas's Draw callback. Continuous emission runs whenever Rate > 0; call Burst to emit particles on demand regardless of Rate.
@@ -198,6 +218,8 @@ type Emitter struct {
 	Seed uint64
 	// Z sets the sprite Z order used when drawing this emitter's particles.
 	Z int
+	// DrawOrder selects whether live particles draw oldest first (default) or youngest first.
+	DrawOrder DrawOrder
 	// Blend selects how this emitter's particles composite onto the drawing (zero is core.CompositeSourceOver).
 	Blend core.CompositeOp
 	// AlignToVelocity rotates each particle along its velocity vector atan2(VY, VX) (plus any initial rotation and RotationCurve offset).
@@ -1146,7 +1168,11 @@ func (e *Emitter) Draw(d *core.Drawing) {
 		}
 
 		visibleCount := 0
-		for i := range e.particles {
+		for step := range n {
+			i := step
+			if e.DrawOrder == DrawOrderYoungestFirst {
+				i = n - 1 - step
+			}
 			p := &e.particles[i]
 			f := &p.Frame
 			if !(f.W > 0) || !(f.H > 0) || !(p.Alpha > 0) || p.Size == 0 {

@@ -552,6 +552,29 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 				func() float64 { return float64(activeCfg().Z) },
 				func(v float64) { ed.report(ed.SetParticleZ(int(math.Round(v)))) },
 			),
+			core.View{
+				Style: core.Style{Width: core.Pt(120), Gap: 2},
+				Children: []core.Node{
+					core.Text{Content: ed.T("particles.drawOrder"), Style: core.Style{FontSize: 10, Color: colors.Muted()}},
+					ui.Select[string]{
+						TestID:   "particles-draw-order",
+						Label:    ed.T("particles.drawOrderLabel"),
+						Disabled: disabled,
+						Options: []ui.Option[string]{
+							{Value: "oldestFirst", Label: ed.T("particles.drawOrderOldestFirst")},
+							{Value: "youngestFirst", Label: ed.T("particles.drawOrderYoungestFirst")},
+						},
+						Value: func() string { return activeCfg().DrawOrder.String() },
+						OnChange: func(v string) {
+							if v == "youngestFirst" {
+								ed.report(ed.SetParticleDrawOrder(particles.DrawOrderYoungestFirst))
+							} else {
+								ed.report(ed.SetParticleDrawOrder(particles.DrawOrderOldestFirst))
+							}
+						},
+					},
+				},
+			},
 			numField("particles-seed", ed.T("particles.seed"), 0, 1e15, 1,
 				func() float64 { return float64(activeCfg().Seed) },
 				func(v float64) {
