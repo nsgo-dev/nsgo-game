@@ -6,7 +6,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -2236,7 +2235,7 @@ func NewEquirectangularSkyboxPipeline(cx *core.Scope, dev *gpu.Device, desc Skyb
 		return nil, e
 	}
 
-	initUniform := SkyboxUniform{InvViewProj: math3d.Mat4Identity(), Exposure: 1}
+	initUniform := NewSkyboxUniform(nil)
 	var initBytes [SkyboxUniformSize]byte
 	p.uniform, err = dev.CreateBuffer(baseScope, gpu.BufferDesc{
 		Label:    label + " uniform",

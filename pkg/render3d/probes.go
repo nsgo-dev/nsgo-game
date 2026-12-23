@@ -22,8 +22,8 @@ const (
 	// ProbeCubeFaceCount is the six canonical faces of a cubemap (+X, -X, +Y, -Y, +Z, -Z).
 	ProbeCubeFaceCount = 6
 
-	// ProbeIBLUniformSize is the byte size of the ProbeIBLUniform block written by [ProbeIBLUniform.Encode] and declared by [ProbeIBLWGSL]: nine vec4<f32> L2 spherical harmonic irradiance coefficients followed by six probe geometry/weight vec4<f32>s and one global parameter vec4<f32> (256 bytes).
-	ProbeIBLUniformSize = 9*16 + 7*16
+	// ProbeIBLUniformSize is the byte size of the ProbeIBLUniform block written by [ProbeIBLUniform.Encode] and declared by [ProbeIBLWGSL]: nine vec4<f32> L2 spherical harmonic irradiance coefficients, six probe geometry/weight vec4<f32>s, one global parameter vec4<f32>, and three inverse sky-rotation rows (304 bytes).
+	ProbeIBLUniformSize = 9*16 + 7*16 + 3*16
 )
 
 // probeIBLWGSLStruct declares the std140/WGSL uniform block layout [ProbeIBLUniform.Encode] writes.
@@ -36,6 +36,9 @@ const probeIBLWGSLStruct = `struct ProbeIBLUniform {
 	probe1_min: vec4<f32>,
 	probe1_max: vec4<f32>,
 	params: vec4<f32>,
+	sky_inv_rot0: vec4<f32>,
+	sky_inv_rot1: vec4<f32>,
+	sky_inv_rot2: vec4<f32>,
 }
 
 `
@@ -117,7 +120,15 @@ fn sample_probe_specular(world_pos: vec3<f32>, refl_dir: vec3<f32>, roughness: f
 	}
 	let c0 = textureSampleLevel(probe_ibl_cube0, probe_ibl_sampler, d0, roughness * probe_ibl.probe0_max.w).rgb;
 	let c1 = textureSampleLevel(probe_ibl_cube1, probe_ibl_sampler, d1, roughness * probe_ibl.probe1_max.w).rgb;
-	let cs = textureSampleLevel(probe_ibl_sky, probe_ibl_sampler, r, roughness * probe_ibl.params.z).rgb;
+	var r_sky = vec3<f32>(
+		dot(probe_ibl.sky_inv_rot0.xyz, r),
+		dot(probe_ibl.sky_inv_rot1.xyz, r),
+		dot(probe_ibl.sky_inv_rot2.xyz, r),
+	);
+	if (dot(r_sky, r_sky) < 1e-12) {
+		r_sky = r;
+	}
+	let cs = textureSampleLevel(probe_ibl_sky, probe_ibl_sampler, r_sky, roughness * probe_ibl.params.z).rgb;
 	return c0 * probe_ibl.probe0_pos.w + c1 * probe_ibl.probe1_pos.w + cs * probe_ibl.params.y;
 }
 
@@ -1384,6 +1395,8 @@ type ProbeIBLUniform struct {
 	Intensity float32
 	SkyWeight float32
 	SkyMaxLOD float32
+	// SkyRotation rotates world-space specular lookups into probe_ibl_sky on the GPU (leaving local reflection probes probe0/probe1 and SH untouched; rotate sky-derived SH on the CPU with [IrradianceSH.Rotate]).
+	SkyRotation math3d.Quat
 }
 
 // NewProbeIBLUniform builds a [ProbeIBLUniform] from interpolated light-probe irradiance sh, reflection probe blend result blend, optional sky prefiltered cubemap sky, and overall IBL intensity.
@@ -1448,6 +1461,9 @@ func (u ProbeIBLUniform) Validate() error {
 			return fmt.Errorf("%w: %s %v must be finite and non-negative", ErrInvalidProbe, field.name, field.val)
 		}
 	}
+	if !finiteQuat(u.SkyRotation) {
+		return fmt.Errorf("%w: sky rotation quaternion is not finite", ErrInvalidProbe)
+	}
 	return nil
 }
 
@@ -1504,6 +1520,14 @@ func (u *ProbeIBLUniform) Encode(dst []byte) []byte {
 	put(u.SkyWeight)
 	put(u.SkyMaxLOD)
 	put(0)
+
+	invRot := envInvRotationRows(u.SkyRotation)
+	for row := range 3 {
+		put(invRot[row][0])
+		put(invRot[row][1])
+		put(invRot[row][2])
+		put(0)
+	}
 	return dst
 }
 

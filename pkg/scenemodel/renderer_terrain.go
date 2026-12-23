@@ -1148,10 +1148,11 @@ func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.Reflec
 			sh, hasLPG = r.built.SampleLightProbes(worldCenter)
 		}
 		if !hasLPG {
-			sh = r.built.Environment.IBLIrradiance.Scale(envIBL)
+			sh = r.rotatedEnvSH(envIBL)
 		}
 		pu := render3d.NewProbeIBLUniform(sh, blend, skyCube, 1)
 		pu.SkyWeight *= envIBL
+		pu.SkyRotation = r.EnvironmentRotation()
 		if !hasLPG && envIBL <= 0 && pu.Probe0Weight <= 0 && pu.Probe1Weight <= 0 {
 			pu.Intensity = 0
 		}

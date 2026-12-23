@@ -25,53 +25,28 @@ var ErrInvalidIBL = errors.New("render3d: invalid image-based lighting")
 
 const (
 	// SkyboxUniformSize is the byte size of the skybox uniform block written by [SkyboxUniform.Encode] and declared by [SkyboxWGSL].
-	SkyboxUniformSize = 64 + 16
+	SkyboxUniformSize = 64 + 16 + 5*16
 
 	// IBLGroup is the bind group index [IBLWGSL] and [LitPBRIBLWGSL] declare for image-based lighting ([GPUIBLBuffer.BindGroup]), after [CameraGroup], [LightGroup] and [PBRDrawGroup]. [FogGroup] uses the same index, so a lit pipeline has either IBL or fog. Use [IBLWGSLForGroup] when a custom shader binds the [GPUIBLBuffer] at another group.
 	IBLGroup = 3
 
-	// IBLUniformSize is the byte size of the IBL uniform block written by [IBLUniform.Encode] and declared by [IBLWGSL]: nine vec4<f32> L2 spherical harmonic irradiance coefficients followed by intensity, max_lod, and two padding floats.
-	IBLUniformSize = 9*16 + 16
+	// IBLUniformSize is the byte size of the IBL uniform block written by [IBLUniform.Encode] and declared by [IBLWGSL]: nine vec4<f32> L2 spherical harmonic irradiance coefficients, intensity and max_lod, and three inverse-rotation rows.
+	IBLUniformSize = 9*16 + 16 + 3*16
 )
 
-// SkyboxWGSL renders a cubemap as an infinitely distant background using a single fullscreen triangle driven by @builtin(vertex_index) (zero vertex buffers). It emits depth z = 1.0, the far plane, so a pipeline with [gpu.CompareLessEqual] and DepthWrite disabled draws the skybox after opaque geometry without shading occluded pixels: it passes only where the depth buffer still holds its clear value of 1.0, and paints over no geometry nearer than the far plane.
-const SkyboxWGSL = `struct SkyboxParams {
-	inv_view_proj: mat4x4<f32>,
-	exposure: f32,
-	lod: f32,
-	_pad0: f32,
-	_pad1: f32,
-}
-
-@group(0) @binding(0) var<uniform> skybox: SkyboxParams;
+// SkyboxWGSL renders a cubemap as an infinitely distant or ground-projected background using a single fullscreen triangle driven by @builtin(vertex_index) (zero vertex buffers). It emits depth z = 1.0, the far plane, so a pipeline with [gpu.CompareLessEqual] and DepthWrite disabled draws the skybox after opaque geometry without shading occluded pixels: it passes only where the depth buffer still holds its clear value of 1.0, and paints over no geometry nearer than the far plane.
+const SkyboxWGSL = skyboxParamsWGSL + `@group(0) @binding(0) var<uniform> skybox: SkyboxParams;
 @group(0) @binding(1) var skybox_tex: texture_cube<f32>;
 @group(0) @binding(2) var skybox_sampler: sampler;
 
-struct SkyboxVertexOut {
-	@builtin(position) pos: vec4<f32>,
-	@location(0) dir: vec3<f32>,
-}
-
-@vertex
-fn vs_skybox(@builtin(vertex_index) vid: u32) -> SkyboxVertexOut {
-	var ndc = vec2<f32>(-1.0, -1.0);
-	if (vid == 1u) {
-		ndc = vec2<f32>(3.0, -1.0);
-	} else if (vid == 2u) {
-		ndc = vec2<f32>(-1.0, 3.0);
-	}
-	let world = skybox.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
-	var out: SkyboxVertexOut;
-	out.pos = vec4<f32>(ndc, 1.0, 1.0);
-	out.dir = world.xyz;
-	return out;
-}
-
+` + skyboxHelpersWGSL + skyboxVertexStageWGSL + `
 @fragment
 fn fs_skybox(in: SkyboxVertexOut) -> @location(0) vec4<f32> {
-	let dir = normalize(in.dir);
+	let world_dir = normalize(in.dir);
+	let proj_dir = skybox_project_grounded(in.origin, world_dir, skybox.ground_center.xyz, skybox.inv_rot0.w, skybox.inv_rot1.w);
+	let dir = skybox_rotate_dir(proj_dir);
 	let sampled = textureSampleLevel(skybox_tex, skybox_sampler, dir, skybox.lod);
-	return vec4<f32>(sampled.rgb * skybox.exposure, 1.0);
+	return vec4<f32>(sampled.rgb * (skybox.exposure * skybox.bg_intensity), 1.0);
 }
 `
 
@@ -82,6 +57,9 @@ const iblWGSLStruct = `struct IBLUniform {
 	max_lod: f32,
 	_pad0: f32,
 	_pad1: f32,
+	inv_rot0: vec4<f32>,
+	inv_rot1: vec4<f32>,
+	inv_rot2: vec4<f32>,
 }
 
 `
@@ -123,6 +101,18 @@ fn fresnel_schlick_roughness(cos_theta: f32, f0: vec3<f32>, roughness: f32) -> v
 	return f0 + (m - f0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
 }
 
+fn ibl_rotate_dir(d: vec3<f32>) -> vec3<f32> {
+	let r = vec3<f32>(
+		dot(ibl.inv_rot0.xyz, d),
+		dot(ibl.inv_rot1.xyz, d),
+		dot(ibl.inv_rot2.xyz, d),
+	);
+	if (dot(r, r) < 1e-12) {
+		return d;
+	}
+	return r;
+}
+
 fn evaluate_ibl(normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, ao: f32) -> vec3<f32> {
 	let n = normalize(normal);
 	let v = normalize(view_dir);
@@ -134,7 +124,7 @@ fn evaluate_ibl(normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, m
 	let k_d = (vec3<f32>(1.0) - f) * (1.0 - m);
 	let irradiance = evaluate_irradiance_sh(n);
 	let diffuse = k_d * base_color * (irradiance * 0.31830989);
-	let r = reflect(-v, n);
+	let r = ibl_rotate_dir(reflect(-v, n));
 	let prefiltered = textureSampleLevel(ibl_prefilter, ibl_sampler, r, rough * ibl.max_lod).rgb;
 	let brdf = env_brdf_approx(f0, rough, n_dot_v);
 	let specular = prefiltered * brdf;
@@ -154,7 +144,7 @@ fn evaluate_ibl_clearcoat(normal: vec3<f32>, view_dir: vec3<f32>, base_color: ve
 	let tv2 = tv * tv;
 	let f_cc_view = 0.04 + (1.0 - 0.04) * (tv2 * tv2 * tv);
 	let cc_rough = clamp(cc_roughness, 0.045, 1.0);
-	let r = reflect(-v, n);
+	let r = ibl_rotate_dir(reflect(-v, n));
 	let cc_prefiltered = textureSampleLevel(ibl_prefilter, ibl_sampler, r, cc_rough * ibl.max_lod).rgb;
 	let cc_brdf = env_brdf_approx(vec3<f32>(0.04, 0.04, 0.04), cc_rough, n_dot_v);
 	let cc_spec = cc_prefiltered * cc_brdf * (cc * ao * ibl.intensity);
@@ -715,22 +705,36 @@ func (g *GPUCubemap) Close() error {
 	return err
 }
 
-// SkyboxUniform is the per-frame data [SkyboxWGSL] reads: the inverse of Proj * ViewRotation (camera view with translation stripped) plus exposure and mip LOD.
+// SkyboxUniform is the per-frame data [SkyboxWGSL] reads: the inverse of Proj * ViewRotation (camera view with translation stripped) plus exposure, mip LOD / background blurriness, independent background intensity, runtime environment rotation, camera position, and optional ground-projected skybox parameters.
 type SkyboxUniform struct {
-	InvViewProj math3d.Mat4
-	Exposure    float32
-	LOD         float32
+	InvViewProj          math3d.Mat4
+	Exposure             float32
+	LOD                  float32
+	BackgroundBlurriness float32
+	BackgroundIntensity  float32
+	MaxLOD               float32
+	Rotation             math3d.Quat
+	CameraPos            math3d.Vec3
+	Grounded             GroundedSkyboxParams
+	orthoFlag            float32
 }
 
-// NewSkyboxUniform builds a [SkyboxUniform] from cam's current rotation and projection with Exposure = 1 and LOD = 0. Camera translation is removed so the skybox stays infinitely far away as the viewer moves.
+// NewSkyboxUniform builds a [SkyboxUniform] from cam's current rotation, position, and projection with Exposure = 1, BackgroundIntensity = 1, LOD = 0, and identity Rotation. Camera translation is removed from InvViewProj so an infinite skybox stays infinitely far away as the viewer moves, while CameraPos feeds optional [GroundedSkyboxParams].
 func NewSkyboxUniform(cam *scene3d.Camera) SkyboxUniform {
 	if cam == nil {
-		return SkyboxUniform{InvViewProj: math3d.Mat4Identity(), Exposure: 1}
+		return SkyboxUniform{
+			InvViewProj:         math3d.Mat4Identity(),
+			Exposure:            1,
+			BackgroundIntensity: 1,
+			Rotation:            math3d.QuatIdentity(),
+		}
 	}
-	return NewSkyboxUniformFromMatrices(cam.ViewMatrix(), cam.ProjMatrix())
+	u := NewSkyboxUniformFromMatrices(cam.ViewMatrix(), cam.ProjMatrix())
+	u.CameraPos = cam.Pos
+	return u
 }
 
-// NewSkyboxUniformFromMatrices builds a [SkyboxUniform] from raw view and projection matrices with translation stripped from view, Exposure = 1, and LOD = 0.
+// NewSkyboxUniformFromMatrices builds a [SkyboxUniform] from raw view and projection matrices with translation stripped from view, Exposure = 1, BackgroundIntensity = 1, LOD = 0, and identity Rotation.
 func NewSkyboxUniformFromMatrices(view, proj math3d.Mat4) SkyboxUniform {
 	viewRot := view
 	viewRot[12], viewRot[13], viewRot[14], viewRot[15] = 0, 0, 0, 1
@@ -740,9 +744,12 @@ func NewSkyboxUniformFromMatrices(view, proj math3d.Mat4) SkyboxUniform {
 		inv = math3d.Mat4Identity()
 	}
 	return SkyboxUniform{
-		InvViewProj: inv,
-		Exposure:    1,
-		LOD:         0,
+		InvViewProj:         inv,
+		Exposure:            1,
+		BackgroundIntensity: 1,
+		Rotation:            math3d.QuatIdentity(),
+		CameraPos:           camPosFromViewMatrix(view),
+		orthoFlag:           detectSkyboxOrthoFlag(proj),
 	}
 }
 
@@ -761,8 +768,37 @@ func (u *SkyboxUniform) Encode(dst []byte) []byte {
 		put(f)
 	}
 	put(u.Exposure)
-	put(u.LOD)
+	put(u.EffectiveLOD())
+	put(max(finiteOrZero(u.BackgroundIntensity), 0))
+	put(finiteOrZero(u.orthoFlag))
+
+	invRot := envInvRotationRows(u.Rotation)
+	g := u.Grounded.Sanitize()
+	put(invRot[0][0])
+	put(invRot[0][1])
+	put(invRot[0][2])
+	put(g.Height)
+	put(invRot[1][0])
+	put(invRot[1][1])
+	put(invRot[1][2])
+	put(g.Radius)
+	put(invRot[2][0])
+	put(invRot[2][1])
+	put(invRot[2][2])
 	put(0)
+
+	camPos := u.CameraPos
+	if !finite3(camPos) {
+		camPos = math3d.Vec3Zero()
+	}
+	put(camPos.X)
+	put(camPos.Y)
+	put(camPos.Z)
+	put(0)
+
+	put(g.Center.X)
+	put(g.Center.Y)
+	put(g.Center.Z)
 	put(0)
 	return dst
 }
@@ -792,6 +828,7 @@ type SkyboxPipeline struct {
 	layout      *gpu.BindGroupLayout
 	uniform     *gpu.Buffer
 	pipeTrackID uint64
+	boundMaxLOD float32
 	scratch     [SkyboxUniformSize]byte
 }
 
@@ -819,7 +856,7 @@ func NewSkyboxPipeline(cx *core.Scope, dev *gpu.Device, desc SkyboxPipelineDesc)
 	if err != nil {
 		return nil, err
 	}
-	initUniform := SkyboxUniform{InvViewProj: math3d.Mat4Identity(), Exposure: 1}
+	initUniform := NewSkyboxUniform(nil)
 	var initBytes [SkyboxUniformSize]byte
 	uBuf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label:    label + " uniform",
@@ -879,6 +916,7 @@ func (s *SkyboxPipeline) BindCubemap(cx *core.Scope, cube *GPUCubemap) (*gpu.Bin
 	if !cube.Valid() {
 		return nil, fmt.Errorf("%w: cubemap is nil or closed", ErrInvalidCubemap)
 	}
+	s.boundMaxLOD = cube.MaxLOD()
 	return s.dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
 		Label:  "render3d.skybox group",
 		Layout: s.layout,
@@ -901,6 +939,9 @@ func (s *SkyboxPipeline) SetDevice(dev *gpu.Device) {
 func (s *SkyboxPipeline) Write(u SkyboxUniform) {
 	if s == nil || s.dev == nil || !s.uniform.Valid() {
 		return
+	}
+	if u.BackgroundBlurriness > 0 && u.MaxLOD <= 0 && s.boundMaxLOD > 0 {
+		u.MaxLOD = s.boundMaxLOD
 	}
 	s.dev.WriteBuffer(s.uniform, 0, u.Encode(s.scratch[:]))
 }
@@ -1402,14 +1443,17 @@ func EvaluateIBL(
 	}
 }
 
-// IBLUniform holds the diffuse L2 spherical harmonic irradiance coefficients and specular prefilter parameters bound by [GPUIBLBuffer] and read by [IBLWGSL].
+// IBLUniform holds the diffuse L2 spherical harmonic irradiance coefficients, specular prefilter parameters, and optional runtime environment rotation bound by [GPUIBLBuffer] and read by [IBLWGSL].
+//
+// Setting Rotation rotates the entire environment in world space with zero cubemap rebuilds: [IBLUniform.Encode] rotates SH on the CPU with [IrradianceSH.Rotate] and uploads the inverse 3x3 rotation matrix so WGSL rotates specular prefilter lookups identically. Pass the unrotated base SH when using Rotation.
 type IBLUniform struct {
 	SH        IrradianceSH
 	Intensity float32
 	MaxLOD    float32
+	Rotation  math3d.Quat
 }
 
-// NewIBLUniform populates an [IBLUniform] from sh, prefilter's maximum mip LOD, and intensity.
+// NewIBLUniform populates an [IBLUniform] from sh, prefilter's maximum mip LOD, and intensity with identity Rotation.
 func NewIBLUniform(sh IrradianceSH, prefilter *GPUCubemap, intensity float32) IBLUniform {
 	var maxLOD float32
 	if prefilter != nil {
@@ -1419,10 +1463,11 @@ func NewIBLUniform(sh IrradianceSH, prefilter *GPUCubemap, intensity float32) IB
 		SH:        sh,
 		Intensity: intensity,
 		MaxLOD:    maxLOD,
+		Rotation:  math3d.QuatIdentity(),
 	}
 }
 
-// Validate reports whether every spherical harmonic coefficient is finite and Intensity and MaxLOD are finite and non-negative. Every error wraps [ErrInvalidIBL].
+// Validate reports whether every spherical harmonic coefficient and Rotation component is finite and Intensity and MaxLOD are finite and non-negative. Every error wraps [ErrInvalidIBL].
 func (u IBLUniform) Validate() error {
 	for k := range 9 {
 		for ch := range 3 {
@@ -1436,6 +1481,9 @@ func (u IBLUniform) Validate() error {
 	}
 	if !finite(u.MaxLOD) || u.MaxLOD < 0 {
 		return fmt.Errorf("%w: max LOD must be finite and non-negative", ErrInvalidIBL)
+	}
+	if !finiteQuat(u.Rotation) {
+		return fmt.Errorf("%w: rotation quaternion is not finite", ErrInvalidIBL)
 	}
 	return nil
 }
@@ -1451,16 +1499,27 @@ func (u *IBLUniform) Encode(dst []byte) []byte {
 		binary.LittleEndian.PutUint32(dst[off:], math.Float32bits(f))
 		off += 4
 	}
+	sh := u.SH
+	if !isIdentityOrZeroQuat(u.Rotation) {
+		sh = sh.Rotate(u.Rotation)
+	}
 	for k := range 9 {
-		put(u.SH.Coeff[k][0])
-		put(u.SH.Coeff[k][1])
-		put(u.SH.Coeff[k][2])
+		put(sh.Coeff[k][0])
+		put(sh.Coeff[k][1])
+		put(sh.Coeff[k][2])
 		put(0)
 	}
 	put(u.Intensity)
 	put(u.MaxLOD)
 	put(0)
 	put(0)
+	invRot := envInvRotationRows(u.Rotation)
+	for row := range 3 {
+		put(invRot[row][0])
+		put(invRot[row][1])
+		put(invRot[row][2])
+		put(0)
+	}
 	return dst
 }
 

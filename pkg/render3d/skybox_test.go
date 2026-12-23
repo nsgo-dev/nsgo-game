@@ -577,8 +577,8 @@ func TestSkyboxAndIBLUniformEncodeLayout(t *testing.T) {
 
 	var sbBuf [render3d.SkyboxUniformSize + 8]byte
 	sbOut := uA.Encode(sbBuf[:])
-	if len(sbOut) != render3d.SkyboxUniformSize || render3d.SkyboxUniformSize != 80 {
-		t.Fatalf("SkyboxUniform encoded %d bytes, want 80", len(sbOut))
+	if len(sbOut) != render3d.SkyboxUniformSize || render3d.SkyboxUniformSize != 160 {
+		t.Fatalf("SkyboxUniform encoded %d bytes, want 160", len(sbOut))
 	}
 	readF32 := func(b []byte, idx int) float32 {
 		return math.Float32frombits(binary.LittleEndian.Uint32(b[4*idx:]))
@@ -614,8 +614,8 @@ func TestSkyboxAndIBLUniformEncodeLayout(t *testing.T) {
 	iblU.MaxLOD = 4.0
 	var iblBuf [render3d.IBLUniformSize + 8]byte
 	iblOut := iblU.Encode(iblBuf[:])
-	if len(iblOut) != render3d.IBLUniformSize || render3d.IBLUniformSize != 160 {
-		t.Fatalf("IBLUniform encoded %d bytes, want 160", len(iblOut))
+	if len(iblOut) != render3d.IBLUniformSize || render3d.IBLUniformSize != 208 {
+		t.Fatalf("IBLUniform encoded %d bytes, want 208", len(iblOut))
 	}
 	for k := range 9 {
 		for ch := range 3 {

@@ -20,43 +20,18 @@ import (
 const MaterialIBLGroup = 2
 
 // SkyboxToneMapWGSL is [SkyboxWGSL] with Reinhard tone mapping and gamma 2.2 encoding applied after exposure, matching [MaterialWGSL] and [MaterialIBLWGSL] so an HDR [GPUCubemap] draws consistently directly to an LDR render target. [NewSkyboxPipeline] compiles it when [SkyboxPipelineDesc].ToneMap is true.
-const SkyboxToneMapWGSL = `struct SkyboxParams {
-	inv_view_proj: mat4x4<f32>,
-	exposure: f32,
-	lod: f32,
-	_pad0: f32,
-	_pad1: f32,
-}
-
-@group(0) @binding(0) var<uniform> skybox: SkyboxParams;
+const SkyboxToneMapWGSL = skyboxParamsWGSL + `@group(0) @binding(0) var<uniform> skybox: SkyboxParams;
 @group(0) @binding(1) var skybox_tex: texture_cube<f32>;
 @group(0) @binding(2) var skybox_sampler: sampler;
 
-struct SkyboxVertexOut {
-	@builtin(position) pos: vec4<f32>,
-	@location(0) dir: vec3<f32>,
-}
-
-@vertex
-fn vs_skybox(@builtin(vertex_index) vid: u32) -> SkyboxVertexOut {
-	var ndc = vec2<f32>(-1.0, -1.0);
-	if (vid == 1u) {
-		ndc = vec2<f32>(3.0, -1.0);
-	} else if (vid == 2u) {
-		ndc = vec2<f32>(-1.0, 3.0);
-	}
-	let world = skybox.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
-	var out: SkyboxVertexOut;
-	out.pos = vec4<f32>(ndc, 1.0, 1.0);
-	out.dir = world.xyz;
-	return out;
-}
-
+` + skyboxHelpersWGSL + skyboxVertexStageWGSL + `
 @fragment
 fn fs_skybox(in: SkyboxVertexOut) -> @location(0) vec4<f32> {
-	let dir = normalize(in.dir);
+	let world_dir = normalize(in.dir);
+	let proj_dir = skybox_project_grounded(in.origin, world_dir, skybox.ground_center.xyz, skybox.inv_rot0.w, skybox.inv_rot1.w);
+	let dir = skybox_rotate_dir(proj_dir);
 	let sampled = textureSampleLevel(skybox_tex, skybox_sampler, dir, skybox.lod);
-	let c = max(sampled.rgb * skybox.exposure, vec3<f32>(0.0, 0.0, 0.0));
+	let c = max(sampled.rgb * (skybox.exposure * skybox.bg_intensity), vec3<f32>(0.0, 0.0, 0.0));
 	let mapped = c / (c + vec3<f32>(1.0, 1.0, 1.0));
 	let srgb = pow(clamp(mapped, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)), vec3<f32>(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));
 	return vec4<f32>(srgb, 1.0);

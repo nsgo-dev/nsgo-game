@@ -579,6 +579,45 @@ const (
 	SkyStudio SkyKind = "studio"
 )
 
+// GroundProjectionDoc configures ground-projected skybox dome rendering (SkyDoc.GroundProjection).
+// Lower-hemisphere rays intersect the virtual floor plane y = Center[1] relative to virtual capture Height
+// and re-project onto a dome of Radius centered at (Center[0], Center[1] + Height, Center[2]).
+type GroundProjectionDoc struct {
+	// Height is the virtual panorama capture height above the floor plane in world units; must be finite and positive.
+	Height float32 `yaml:"height" schema:"required,exclusiveMinimum=0"`
+	// Radius is the skybox dome radius in world units; must be finite and positive.
+	Radius float32 `yaml:"radius" schema:"required,exclusiveMinimum=0"`
+	// Center is the world-space ground anchor [x, y, z] on the virtual floor plane; zero defaults to [0, 0, 0].
+	Center [3]float32 `yaml:"center,omitempty"`
+}
+
+// MarshalYAML omits Center when zero and writes a non-zero Center in compact flow style ([x, y, z]).
+func (g GroundProjectionDoc) MarshalYAML() (any, error) {
+	type groundProjectionDocYAML struct {
+		Height float32     `yaml:"height"`
+		Radius float32     `yaml:"radius"`
+		Center *[3]float32 `yaml:"center,omitempty,flow"`
+	}
+	out := groundProjectionDocYAML{
+		Height: g.Height,
+		Radius: g.Radius,
+	}
+	if g.Center != ([3]float32{}) {
+		c := g.Center
+		out.Center = &c
+	}
+	return out, nil
+}
+
+// Clone returns a deep copy of g, or nil when g is nil.
+func (g *GroundProjectionDoc) Clone() *GroundProjectionDoc {
+	if g == nil {
+		return nil
+	}
+	out := *g
+	return &out
+}
+
 // SkyDoc configures the 3D scene sky and IBL source (EnvironmentDoc.Sky). Version 4.
 type SkyDoc struct {
 	// Kind selects SkyColor ("color"), SkyGradient ("gradient"), SkyHDR ("hdr"), SkyProcedural ("procedural"), SkyPhysical ("physical") or SkyStudio ("studio").
@@ -607,6 +646,8 @@ type SkyDoc struct {
 	SunDiskScale float32 `yaml:"sunDiskScale,omitempty" schema:"minimum=0"`
 	// Atmosphere sets the planet, the atmosphere and the observer's altitude of a SkyPhysical sky; nil keeps Earth's, seen from 1 m above the ground. Refused on other sky kinds.
 	Atmosphere *SkyAtmosphereDoc `yaml:"atmosphere,omitempty"`
+	// GroundProjection optionally projects lower-hemisphere skybox rays onto a virtual ground plane for parallax-consistent backdrop grounding; nil keeps an infinite skybox.
+	GroundProjection *GroundProjectionDoc `yaml:"groundProjection,omitempty"`
 }
 
 // SkyAtmosphereDoc sets the planet, the atmosphere and the observer's altitude of a SkyPhysical sky (SkyDoc.Atmosphere). Lengths are in meters and coefficients per meter, and an omitted field keeps Earth's value. Version 4.
@@ -704,6 +745,7 @@ func (s *SkyDoc) Clone() *SkyDoc {
 	}
 	out := *s
 	out.Atmosphere = s.Atmosphere.Clone()
+	out.GroundProjection = s.GroundProjection.Clone()
 	return &out
 }
 
@@ -1151,6 +1193,10 @@ type EnvironmentDoc struct {
 	Hemisphere *HemisphereDoc `yaml:"hemisphere,omitempty"`
 	// IBLIntensity scales diffuse spherical-harmonic and specular prefiltered image-based lighting derived from Sky; nil defaults to 1 for SkyHDR, SkyPhysical and SkyStudio and 0 otherwise. Must be finite and non-negative.
 	IBLIntensity *float32 `yaml:"iblIntensity,omitempty" schema:"minimum=0"`
+	// BackgroundBlurriness blurs the rendered skybox backdrop in [0, 1] by sampling higher cubemap mip levels without affecting IBL lighting; 0 keeps mip 0 sharp.
+	BackgroundBlurriness float32 `yaml:"backgroundBlurriness,omitempty" schema:"minimum=0,maximum=1"`
+	// BackgroundIntensity scales the rendered skybox backdrop radiance independently of IBL lighting and scene exposure; nil defaults to 1. Must be finite and non-negative.
+	BackgroundIntensity *float32 `yaml:"backgroundIntensity,omitempty" schema:"minimum=0"`
 	// Fog configures 3D distance and analytical height fog; nil leaves fog disabled.
 	Fog *FogDoc `yaml:"fog,omitempty"`
 	// Tonemapping selects TonemapNone ("none"), TonemapReinhard ("reinhard"), TonemapACES ("aces"), TonemapNeutral ("neutral") or TonemapAgX ("agx"); empty defaults to none.
@@ -1341,6 +1387,14 @@ func (e *EnvironmentDoc) EffectiveIBLIntensity() float32 {
 	return 0
 }
 
+// EffectiveBackgroundIntensity returns e.BackgroundIntensity, defaulting to 1 when nil.
+func (e *EnvironmentDoc) EffectiveBackgroundIntensity() float32 {
+	if e == nil || e.BackgroundIntensity == nil {
+		return 1
+	}
+	return *e.BackgroundIntensity
+}
+
 // EffectiveTonemapping returns e.Tonemapping, defaulting to TonemapNone when empty.
 func (e *EnvironmentDoc) EffectiveTonemapping() TonemapMode {
 	if e == nil || e.Tonemapping == "" {
@@ -1367,6 +1421,7 @@ func (e *EnvironmentDoc) Clone() *EnvironmentDoc {
 	out.AmbientIntensity = clonePtr(e.AmbientIntensity)
 	out.Hemisphere = e.Hemisphere.Clone()
 	out.IBLIntensity = clonePtr(e.IBLIntensity)
+	out.BackgroundIntensity = clonePtr(e.BackgroundIntensity)
 	out.Fog = e.Fog.Clone()
 	out.Exposure = clonePtr(e.Exposure)
 	out.Adjustments = e.Adjustments.Clone()
@@ -1454,6 +1509,12 @@ func validateEnvironment(version int, env *EnvironmentDoc) error {
 	}
 	if env.IBLIntensity != nil && (!isFinite(*env.IBLIntensity) || *env.IBLIntensity < 0) {
 		return fieldErr(at(ep, "iblIntensity"), "sceneformat: environment iblIntensity %v must be finite and non-negative", *env.IBLIntensity)
+	}
+	if !isFinite(env.BackgroundBlurriness) || env.BackgroundBlurriness < 0 || env.BackgroundBlurriness > 1 {
+		return fieldErr(at(ep, "backgroundBlurriness"), "sceneformat: environment backgroundBlurriness %v must be finite and in [0, 1]", env.BackgroundBlurriness)
+	}
+	if env.BackgroundIntensity != nil && (!isFinite(*env.BackgroundIntensity) || *env.BackgroundIntensity < 0) {
+		return fieldErr(at(ep, "backgroundIntensity"), "sceneformat: environment backgroundIntensity %v must be finite and non-negative", *env.BackgroundIntensity)
 	}
 	if env.Fog != nil {
 		if err := validateFog(at(ep, "fog"), env.Fog); err != nil {
@@ -1727,7 +1788,23 @@ func validateSky(p []string, s *SkyDoc) error {
 		if s.Kind != SkyPhysical {
 			return fieldErr(at(p, "atmosphere"), "sceneformat: environment sky atmosphere is only valid for kind %q, not %q", SkyPhysical, s.Kind)
 		}
-		return validateSkyAtmosphere(at(p, "atmosphere"), s.Atmosphere)
+		if err := validateSkyAtmosphere(at(p, "atmosphere"), s.Atmosphere); err != nil {
+			return err
+		}
+	}
+	if s.GroundProjection != nil {
+		gp := at(p, "groundProjection")
+		if !isFinite(s.GroundProjection.Height) || s.GroundProjection.Height <= 0 {
+			return fieldErr(at(gp, "height"), "sceneformat: sky groundProjection height %v must be finite and positive", s.GroundProjection.Height)
+		}
+		if !isFinite(s.GroundProjection.Radius) || s.GroundProjection.Radius <= 0 {
+			return fieldErr(at(gp, "radius"), "sceneformat: sky groundProjection radius %v must be finite and positive", s.GroundProjection.Radius)
+		}
+		for i, v := range s.GroundProjection.Center {
+			if !isFinite(v) {
+				return fieldErr(at(gp, "center", strconv.Itoa(i)), "sceneformat: sky groundProjection center[%d] must be finite", i)
+			}
+		}
 	}
 	return nil
 }

@@ -29,7 +29,7 @@ const BaseColorGroup = render3d.PBRDrawGroup + 1
 
 const (
 	sceneEnvUniformSize     = 48
-	skyboxUniformSize       = 80
+	skyboxUniformSize       = 160
 	sceneClusterBaseBinding = 16
 	// sceneCSMBinding is the scene bind group binding of the cascaded shadow map's uniforms, after the four clustered local-light bindings. The cascades' depth atlas and comparison sampler take the directional map's bindings 6 and 7, because a renderer holds either a render3d.DirectionalShadowMap or a render3d.CascadedShadowMap, never both.
 	sceneCSMBinding = sceneClusterBaseBinding + 4
@@ -835,8 +835,13 @@ const sceneSkyboxHeadWGSL = `struct SkyboxParams {
 	inv_view_proj: mat4x4<f32>,
 	exposure: f32,
 	tonemap_op: f32,
-	_pad0: f32,
-	_pad1: f32,
+	lod: f32,
+	bg_intensity: f32,
+	inv_rot0: vec4<f32>,
+	inv_rot1: vec4<f32>,
+	inv_rot2: vec4<f32>,
+	cam_pos: vec4<f32>,
+	ground_center: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> skybox: SkyboxParams;
@@ -859,9 +864,59 @@ fn linear_to_srgb(rgb: vec3<f32>) -> vec3<f32> {
 	);
 }
 ` + sceneTonemapWGSL + `
+fn skybox_project_grounded(origin: vec3<f32>, dir: vec3<f32>, center: vec3<f32>, height: f32, radius: f32) -> vec3<f32> {
+	if (radius <= 0.0) {
+		return dir;
+	}
+	let h = max(height, 0.0);
+	let dome_center = vec3<f32>(center.x, center.y + h, center.z);
+	let p = origin - dome_center;
+	let b = dot(p, dir);
+	let c = dot(p, p) - radius * radius;
+	let disc = b * b - c;
+
+	var has_t = false;
+	var t = 0.0;
+	if (disc >= 0.0) {
+		let t_sphere = -b + sqrt(disc);
+		if (t_sphere > 0.0) {
+			t = t_sphere;
+			has_t = true;
+		}
+	}
+	if (dir.y < -1e-6 && p.y > -h) {
+		let t_plane = (-h - p.y) / dir.y;
+		if (t_plane > 0.0 && (!has_t || t_plane < t)) {
+			t = t_plane;
+			has_t = true;
+		}
+	}
+	if (!has_t) {
+		return dir;
+	}
+	let sample_vec = p + dir * t;
+	if (dot(sample_vec, sample_vec) < 1e-12) {
+		return dir;
+	}
+	return normalize(sample_vec);
+}
+
+fn skybox_rotate_dir(d: vec3<f32>) -> vec3<f32> {
+	let r = vec3<f32>(
+		dot(skybox.inv_rot0.xyz, d),
+		dot(skybox.inv_rot1.xyz, d),
+		dot(skybox.inv_rot2.xyz, d),
+	);
+	if (dot(r, r) < 1e-12) {
+		return d;
+	}
+	return r;
+}
+
 struct SkyboxVertexOut {
 	@builtin(position) pos: vec4<f32>,
 	@location(0) dir: vec3<f32>,
+	@location(1) origin: vec3<f32>,
 }
 
 @vertex
@@ -872,10 +927,23 @@ fn vs_skybox(@builtin(vertex_index) vid: u32) -> SkyboxVertexOut {
 	} else if (vid == 2u) {
 		ndc = vec2<f32>(-1.0, 3.0);
 	}
-	let world = skybox.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
 	var out: SkyboxVertexOut;
 	out.pos = vec4<f32>(ndc, 1.0, 1.0);
-	out.dir = world.xyz;
+	if (skybox.inv_rot2.w > 0.5) {
+		let p0 = (skybox.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0)).xyz;
+		let p1 = (skybox.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0)).xyz;
+		out.origin = skybox.cam_pos.xyz + p0;
+		out.dir = p1 - p0;
+	} else if (skybox.inv_rot2.w < -0.5) {
+		let p0 = (skybox.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0)).xyz;
+		let p1 = (skybox.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0)).xyz;
+		out.origin = skybox.cam_pos.xyz + p1;
+		out.dir = p0 - p1;
+	} else {
+		let world = skybox.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
+		out.origin = skybox.cam_pos.xyz;
+		out.dir = world.xyz;
+	}
 	return out;
 }
 `
@@ -883,18 +951,22 @@ fn vs_skybox(@builtin(vertex_index) vid: u32) -> SkyboxVertexOut {
 const sceneSkyboxWGSL = sceneSkyboxHeadWGSL + `
 @fragment
 fn fs_skybox(in: SkyboxVertexOut) -> @location(0) vec4<f32> {
-	let dir = normalize(in.dir);
-	let sampled = textureSampleLevel(skybox_tex, skybox_sampler, dir, 0.0);
-	return vec4<f32>(scene_tonemap_srgb(sampled.rgb, skybox.exposure, skybox.tonemap_op), 1.0);
+	let world_dir = normalize(in.dir);
+	let proj_dir = skybox_project_grounded(in.origin, world_dir, skybox.ground_center.xyz, skybox.inv_rot0.w, skybox.inv_rot1.w);
+	let dir = skybox_rotate_dir(proj_dir);
+	let sampled = textureSampleLevel(skybox_tex, skybox_sampler, dir, skybox.lod);
+	return vec4<f32>(scene_tonemap_srgb(sampled.rgb * skybox.bg_intensity, skybox.exposure, skybox.tonemap_op), 1.0);
 }
 `
 
 const sceneSkyboxLinearWGSL = sceneSkyboxHeadWGSL + `
 @fragment
 fn fs_skybox(in: SkyboxVertexOut) -> @location(0) vec4<f32> {
-	let dir = normalize(in.dir);
-	let sampled = textureSampleLevel(skybox_tex, skybox_sampler, dir, 0.0);
-	return vec4<f32>(sampled.rgb, 1.0);
+	let world_dir = normalize(in.dir);
+	let proj_dir = skybox_project_grounded(in.origin, world_dir, skybox.ground_center.xyz, skybox.inv_rot0.w, skybox.inv_rot1.w);
+	let dir = skybox_rotate_dir(proj_dir);
+	let sampled = textureSampleLevel(skybox_tex, skybox_sampler, dir, skybox.lod);
+	return vec4<f32>(sampled.rgb * skybox.bg_intensity, 1.0);
 }
 `
 
@@ -1168,6 +1240,7 @@ type Renderer struct {
 	skyPMREM   *skyPMREMState
 	// skyUploaded is the Built.Environment.SkyCubemap last written to skyCube, so Prepare rewrites the texture only after a game changes the sky (Environment.SetGradientSky).
 	skyUploaded *render3d.HDRCubemap
+	envCtrl     envControlsState
 
 	drawLayout *gpu.BindGroupLayout
 	// texLayout is the material bind group at BaseColorGroup: the base color, metallic-roughness, occlusion and emissive textures, each followed by its sampler.
@@ -1575,6 +1648,7 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 		}
 		r.dataLayerRevision = dl.revision
 	}
+	r.initEnvControls()
 	var initErr error
 	runInScope(cx, func() {
 		// Keep a cache the game attached (render3d.AttachPipelineCache or its own), so several renderers share one cache instead of each reloading the directory and replacing the last.
@@ -3197,7 +3271,7 @@ func (r *Renderer) setupSkybox(cx *core.Scope, label string, opts RendererOption
 	}
 	dev := r.dev
 	var err error
-	genMips := r.built.Environment.Doc.Sky != nil && r.built.Environment.Doc.Sky.Update != ""
+	genMips := sky.Size > 1
 	if r.skyCube, err = render3d.UploadCubemapHDR(cx, dev, sky, render3d.CubemapUpload{
 		Label:        label + ".sky",
 		GenerateMips: genMips,
@@ -3317,20 +3391,7 @@ func (r *Renderer) writeSkyUniform(cam *scene3d.Camera) {
 	if r.skyUniform == nil || cam == nil {
 		return
 	}
-	u := render3d.NewSkyboxUniform(cam)
-	tm := r.built.Environment.ToneMap.Normalized()
-	off := 0
-	put := func(v float32) {
-		binary.LittleEndian.PutUint32(r.skyScratch[off:], math.Float32bits(v))
-		off += 4
-	}
-	for _, f := range u.InvViewProj {
-		put(f)
-	}
-	put(tm.Exposure)
-	put(float32(tm.Operator))
-	put(0)
-	put(0)
+	r.encodeSceneSkyUniform(r.skyScratch[:], cam)
 	r.dev.WriteBuffer(r.skyUniform, 0, r.skyScratch[:])
 }
 
@@ -4133,10 +4194,11 @@ func (r *Renderer) ClearColor(fallback core.Color) core.Color {
 		return core.RGB(0x000000)
 	}
 	if r != nil && r.built != nil && r.built.Environment.SkyKind == sceneformat.SkyColor {
+		scaled := r.built.Environment.SkyColor.Scale(r.BackgroundIntensity())
 		if r.opts.LinearOutput && (r.bloomPost == nil || r.shading == ShadingLit) {
-			return srgbColorFromVec3(r.built.Environment.SkyColor)
+			return srgbColorFromVec3(scaled)
 		}
-		return skyClearColor(r.built.Environment.SkyColor, r.built.Environment.ToneMap)
+		return skyClearColor(scaled, r.built.Environment.ToneMap)
 	}
 	return fallback
 }
@@ -5654,10 +5716,11 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 			sh, hasLPG = r.built.SampleLightProbes(worldCenter)
 		}
 		if !hasLPG {
-			sh = r.built.Environment.IBLIrradiance.Scale(envIBL)
+			sh = r.rotatedEnvSH(envIBL)
 		}
 		pu := render3d.NewProbeIBLUniform(sh, blend, skyCube, 1)
 		pu.SkyWeight *= envIBL
+		pu.SkyRotation = r.EnvironmentRotation()
 		if !hasLPG && envIBL <= 0 && pu.Probe0Weight <= 0 && pu.Probe1Weight <= 0 {
 			pu.Intensity = 0
 		}
