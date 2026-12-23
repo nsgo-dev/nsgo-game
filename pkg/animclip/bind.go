@@ -207,12 +207,15 @@ func BindScene(scene *sceneformat.BuiltScene, self string) Binder {
 					}
 					origName := bo.Doc.Sprite.Frame
 					origSpriteFrame := bo.Sprite.Frame
+					// The frame track moves the sprite's origin to each frame's pivot (BuiltObject.SetSpriteFrame), so restoring the frame restores the origin it drew about too.
+					origOX, origOY := bo.Sprite.OriginX, bo.Sprite.OriginY
 					return func() {
 						if bo.Doc != nil && bo.Doc.Sprite != nil {
 							bo.Doc.Sprite.Frame = origName
 						}
 						if bo.Sprite != nil {
 							bo.Sprite.Frame = origSpriteFrame
+							bo.Sprite.OriginX, bo.Sprite.OriginY = origOX, origOY
 						}
 					}, true
 				}
