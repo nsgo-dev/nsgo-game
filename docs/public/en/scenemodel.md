@@ -158,7 +158,7 @@ fur:
   visibilityRange: {end: 12, endMargin: 2, fade: self}
 ```
 
-Validation refuses `fur` in a version 1 scene, `fur.visibilityRange` before version 4, `fur` on an object without `mesh` or `model`, an unknown field, or a value outside these ranges, and the returned `sceneformat.FieldError` carries the path to the field, such as `layers`, `0`, `objects`, `1`, `fur`, `count`. An override replaces an object's `fur` whole.
+Validation refuses `fur` in a version 1 scene, `fur.visibilityRange` before version 4, with `parent`, or on an object whose `visibilityRange` names a `parent`, `fur` on an object without `mesh` or `model`, an unknown field, or a value outside these ranges, and the returned `sceneformat.FieldError` carries the path to the field, such as `layers`, `0`, `objects`, `1`, `fur`, `count`. An override replaces an object's `fur` whole.
 
 ## LOD levels and occluders (#904)
 

@@ -182,6 +182,29 @@ layers:
 	}
 }
 
+func TestGroomedFurVisibilityRangeRefusedOnHLODLinkedObject(t *testing.T) {
+	_, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: proxy
+        mesh: box
+        visibilityRange: {begin: 20, fade: dependencies}
+      - id: o
+        mesh: sphere
+        visibilityRange: {fade: dependencies, parent: proxy}
+        fur: {count: 1, length: 1, visibilityRange: {end: 5}}
+`))
+	var fe *sceneformat.FieldError
+	if !errors.As(err, &fe) {
+		t.Fatalf("Parse = %v, want a FieldError", err)
+	}
+	want := []string{"layers", "0", "objects", "1", "fur", "visibilityRange"}
+	if !slices.Equal(fe.Path, want) {
+		t.Fatalf("error path = %v, want %v (%v)", fe.Path, want, err)
+	}
+}
+
 func TestLightmapSceneHashCoversFurGrooming(t *testing.T) {
 	base := &sceneformat.SceneDoc{
 		Version: 4,

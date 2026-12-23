@@ -158,7 +158,7 @@ fur:
   visibilityRange: {end: 12, endMargin: 2, fade: self}
 ```
 
-在版本 1 场景中的 `fur`、版本 4 之前的 `fur.visibilityRange`、在没有 `mesh` 或 `model` 的对象上的 `fur`、未知字段或取值超出上述范围都会被校验拒绝，返回的 `sceneformat.FieldError` 带有字段路径，例如 `layers`、`0`、`objects`、`1`、`fur`、`count`。覆盖项会整体替换对象的 `fur`。
+在版本 1 场景中的 `fur`、版本 4 之前、带 `parent` 或所在对象的 `visibilityRange` 指定了 `parent` 的 `fur.visibilityRange`、在没有 `mesh` 或 `model` 的对象上的 `fur`、未知字段或取值超出上述范围都会被校验拒绝，返回的 `sceneformat.FieldError` 带有字段路径，例如 `layers`、`0`、`objects`、`1`、`fur`、`count`。覆盖项会整体替换对象的 `fur`。
 
 ## LOD 级别与遮挡体（#904）
 
