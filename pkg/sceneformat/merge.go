@@ -1774,6 +1774,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		RayVisibility:    m.mergeRayVisibility(st, ctx, fn("rayVisibility"), b.RayVisibility, o.RayVisibility, t.RayVisibility),
 		Holdout:          mergePtr(m, st, ctx, fn("holdout"), b.Holdout, o.Holdout, t.Holdout),
 		ShadowCatcher:    mergePtr(m, st, ctx, fn("shadowCatcher"), b.ShadowCatcher, o.ShadowCatcher, t.ShadowCatcher),
+		ReceiveShadow:    mergePtr(m, st, ctx, fn("receiveShadow"), b.ReceiveShadow, o.ReceiveShadow, t.ReceiveShadow),
 		Layers:           mergePtr(m, st, ctx, fn("layers"), b.Layers, o.Layers, t.Layers),
 		VisibilityRange:  m.mergeVisibilityRange(st, ctx, fn("visibilityRange"), b.VisibilityRange, o.VisibilityRange, t.VisibilityRange),
 		SkipOcclusion:    mergePtr(m, st, ctx, fn("skipOcclusion"), b.SkipOcclusion, o.SkipOcclusion, t.SkipOcclusion),
@@ -3741,6 +3742,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		RayVisibility:    m.mergeRayVisibility(st, ctx, "rayVisibility", b.RayVisibility, o.RayVisibility, t.RayVisibility),
 		Holdout:          mergeScalar(m, st, ctx, "holdout", b.Holdout, o.Holdout, t.Holdout),
 		ShadowCatcher:    mergeScalar(m, st, ctx, "shadowCatcher", b.ShadowCatcher, o.ShadowCatcher, t.ShadowCatcher),
+		ReceiveShadow:    mergePtr(m, st, ctx, "receiveShadow", b.ReceiveShadow, o.ReceiveShadow, t.ReceiveShadow),
 		Layers:           mergeScalar(m, st, ctx, "layers", b.Layers, o.Layers, t.Layers),
 		VisibilityRange:  m.mergeVisibilityRange(st, ctx, "visibilityRange", b.VisibilityRange, o.VisibilityRange, t.VisibilityRange),
 		SkipOcclusion:    mergeScalar(m, st, ctx, "skipOcclusion", b.SkipOcclusion, o.SkipOcclusion, t.SkipOcclusion),
@@ -4736,6 +4738,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		rayVisibilityEqual(a.RayVisibility, b.RayVisibility) &&
 		ptrEqual(a.Holdout, b.Holdout) &&
 		ptrEqual(a.ShadowCatcher, b.ShadowCatcher) &&
+		ptrEqual(a.ReceiveShadow, b.ReceiveShadow) &&
 		ptrEqual(a.Layers, b.Layers) &&
 		visibilityRangeEqual(a.VisibilityRange, b.VisibilityRange) &&
 		ptrEqual(a.SkipOcclusion, b.SkipOcclusion) &&
@@ -4834,6 +4837,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		rayVisibilityEqual(a.RayVisibility, b.RayVisibility) &&
 		a.Holdout == b.Holdout &&
 		a.ShadowCatcher == b.ShadowCatcher &&
+		ptrEqual(a.ReceiveShadow, b.ReceiveShadow) &&
 		a.Layers == b.Layers &&
 		visibilityRangeEqual(a.VisibilityRange, b.VisibilityRange) &&
 		a.SkipOcclusion == b.SkipOcclusion &&
@@ -5066,6 +5070,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		RayVisibility:    o.RayVisibility.Clone(),
 		Holdout:          clonePtr(o.Holdout),
 		ShadowCatcher:    clonePtr(o.ShadowCatcher),
+		ReceiveShadow:    clonePtr(o.ReceiveShadow),
 		Layers:           clonePtr(o.Layers),
 		VisibilityRange:  o.VisibilityRange.Clone(),
 		SkipOcclusion:    clonePtr(o.SkipOcclusion),
@@ -5185,6 +5190,7 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.Limits = cloneTransformLimits(o.Limits)
 	cp.Alpha = clonePtr(o.Alpha)
 	cp.Visible = clonePtr(o.Visible)
+	cp.ReceiveShadow = clonePtr(o.ReceiveShadow)
 	cp.MorphWeights = maps.Clone(o.MorphWeights)
 	cp.ShaderParams = o.ShaderParams.Clone()
 	cp.VisibilityLayers = slices.Clone(o.VisibilityLayers)

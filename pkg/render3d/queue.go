@@ -46,8 +46,9 @@ type DrawItem struct {
 	PipelineID      uint32
 	Blend           BlendMode
 	Shadow          ShadowMode // shadow casting mode; zero value is ShadowOn (#1370)
-	Layer           uint32          // render layer bitmask; zero defaults to scene3d.LayerDefault (#1370)
-	RenderOrder     int             // primary ascending draw-order tier for both opaque and transparent queues (0 by default)
+	NoReceiveShadow bool       // skips shadow-map evaluation when true; zero value receives shadows (#4269)
+	Layer           uint32     // render layer bitmask; zero defaults to scene3d.LayerDefault (#1370)
+	RenderOrder     int        // primary ascending draw-order tier for both opaque and transparent queues (0 by default)
 	Transform       math3d.Mat4
 	WorldBounds     math3d.AABB
 	ExtraCullMargin float32         // expands WorldBounds on all axes for frustum & occlusion culling (#1370)
@@ -66,19 +67,25 @@ func (d DrawItem) EffectiveLayer() uint32 {
 	return EffectiveLayer(d.Layer)
 }
 
+// ReceivesShadow reports whether d evaluates scene shadow maps (true by default).
+func (d DrawItem) ReceivesShadow() bool {
+	return !d.NoReceiveShadow
+}
+
 // ResolvedDraw is a visible draw item after frustum culling, range evaluation, and LOD selection.
 type ResolvedDraw struct {
-	ID           uint64
-	MeshID       uint32
-	MaterialID   uint32
-	PipelineID   uint32
-	Blend        BlendMode
-	Shadow       ShadowMode
-	Layer        uint32  // effective render layer bitmask (never zero)
-	RenderOrder  int     // primary ascending draw-order tier copied from DrawItem.RenderOrder
-	Fade         float32 // screen-door visibility fade factor in (0, 1]; 1 when not fading
-	InvertDither bool    // inverts 4x4 Bayer screen-door test for complementary LOD cross-fading (#4290) and for a VisibilityFadeDependencies item fading in over its Begin band (#4086)
-	LODIndex     int     // selected index into DrawItem.LODs, or -1 if LODs is empty
+	ID              uint64
+	MeshID          uint32
+	MaterialID      uint32
+	PipelineID      uint32
+	Blend           BlendMode
+	Shadow          ShadowMode
+	NoReceiveShadow bool
+	Layer           uint32  // effective render layer bitmask (never zero)
+	RenderOrder     int     // primary ascending draw-order tier copied from DrawItem.RenderOrder
+	Fade            float32 // screen-door visibility fade factor in (0, 1]; 1 when not fading
+	InvertDither    bool    // inverts 4x4 Bayer screen-door test for complementary LOD cross-fading (#4290) and for a VisibilityFadeDependencies item fading in over its Begin band (#4086)
+	LODIndex        int     // selected index into DrawItem.LODs, or -1 if LODs is empty
 	// LODSecondary marks the second draw of an item cross-fading between two LODs ([Queue].LODCrossFade), which shares the item's ID with the first, so a renderer keeps separate per-draw state for it (#4290). InvertDither alone does not imply it: a VisibilityFadeDependencies item fading in inverts its only draw (#4086).
 	LODSecondary bool
 	Transform    math3d.Mat4
@@ -252,19 +259,20 @@ func (q *Queue) BuildShadowCasters(lightViewProj math3d.Mat4, shadowMask uint32,
 			continue
 		}
 		q.shadowCasters = append(q.shadowCasters, ResolvedDraw{
-			ID:         item.ID,
-			MeshID:     item.MeshID,
-			MaterialID: item.MaterialID,
-			PipelineID: item.PipelineID,
-			Blend:      item.Blend,
-			Shadow:     item.Shadow,
-			Layer:       layer,
-			RenderOrder: item.RenderOrder,
-			Fade:        1,
-			LODIndex:   -1,
-			Transform:  item.Transform,
-			Triangles:  item.Triangles,
-			Vertices:   item.Vertices,
+			ID:              item.ID,
+			MeshID:          item.MeshID,
+			MaterialID:      item.MaterialID,
+			PipelineID:      item.PipelineID,
+			Blend:           item.Blend,
+			Shadow:          item.Shadow,
+			NoReceiveShadow: item.NoReceiveShadow,
+			Layer:           layer,
+			RenderOrder:     item.RenderOrder,
+			Fade:            1,
+			LODIndex:        -1,
+			Transform:       item.Transform,
+			Triangles:       item.Triangles,
+			Vertices:        item.Vertices,
 		})
 	}
 	return q.shadowCasters
@@ -479,23 +487,24 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 
 		emitDraw := func(dMeshID uint32, dLODIdx int, dFade float32, dInvert, dSecondary bool, dTris, dVerts uint32) {
 			draw := ResolvedDraw{
-				ID:           item.ID,
-				MeshID:       dMeshID,
-				MaterialID:   item.MaterialID,
-				PipelineID:   item.PipelineID,
-				Blend:        item.Blend,
-				Shadow:       item.Shadow,
-				Layer:        layer,
-				RenderOrder:  item.RenderOrder,
-				Fade:         dFade,
-				InvertDither: dInvert,
-				LODSecondary: dSecondary,
-				LODIndex:     dLODIdx,
-				Transform:    item.Transform,
-				DistanceSq:   distSq,
-				SortDepth:    sortDepth,
-				Triangles:    dTris,
-				Vertices:     dVerts,
+				ID:              item.ID,
+				MeshID:          dMeshID,
+				MaterialID:      item.MaterialID,
+				PipelineID:      item.PipelineID,
+				Blend:           item.Blend,
+				Shadow:          item.Shadow,
+				NoReceiveShadow: item.NoReceiveShadow,
+				Layer:           layer,
+				RenderOrder:     item.RenderOrder,
+				Fade:            dFade,
+				InvertDither:    dInvert,
+				LODSecondary:    dSecondary,
+				LODIndex:        dLODIdx,
+				Transform:       item.Transform,
+				DistanceSq:      distSq,
+				SortDepth:       sortDepth,
+				Triangles:       dTris,
+				Vertices:        dVerts,
 			}
 			stats.Triangles += uint64(dTris)
 			stats.Vertices += uint64(dVerts)
@@ -744,6 +753,7 @@ func canInstanceTogether(a, b ResolvedDraw) bool {
 		a.MeshID == b.MeshID &&
 		a.Blend == b.Blend &&
 		a.Layer == b.Layer &&
+		a.NoReceiveShadow == b.NoReceiveShadow &&
 		a.Fade == b.Fade &&
 		a.InvertDither == b.InvertDither
 }

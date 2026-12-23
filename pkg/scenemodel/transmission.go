@@ -634,16 +634,18 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let transmission = clamp(pbr_draw.trans_params.x * tr_sample.r, 0.0, 1.0);
 	let f0_dielectric = sm_dielectric_f0(pbr_draw.trans_params.y);
 	var dir_vis: f32 = 1.0;
-	if (scene_env.params.z > 0.5) {
-		dir_vis = scene_dir_shadow(in.world_pos, n);
-	}
 	var pt_vis: f32 = 1.0;
-	if (scene_env.params.w > 0.5) {
-		pt_vis = sample_point_shadow(in.world_pos, n);
-	}
 	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
-	if (scene_env.extra.x > 0.5) {
-		spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
+	if ((pbr_draw.visibility.y & 262144u) == 0u) {
+		if (scene_env.params.z > 0.5) {
+			dir_vis = scene_dir_shadow(in.world_pos, n);
+		}
+		if (scene_env.params.w > 0.5) {
+			pt_vis = sample_point_shadow(in.world_pos, n);
+		}
+		if (scene_env.extra.x > 0.5) {
+			spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
+		}
 	}
 	let ior = max(select(1.5, pbr_draw.trans_params.y, pbr_draw.trans_params.y > 0.0), 1.0);
 	let thickness = max(pbr_draw.trans_params.z * thick_sample.g, 0.0);

@@ -636,6 +636,8 @@ func validateOverrides(version int, path []string, where string, ovs map[string]
 				return fieldErr(at(op, "holdout"), "sceneformat: %s: holdout needs version 4, not %d", owhere, version)
 			case ov.ShadowCatcher != nil:
 				return fieldErr(at(op, "shadowCatcher"), "sceneformat: %s: shadowCatcher needs version 4, not %d", owhere, version)
+			case ov.ReceiveShadow != nil:
+				return fieldErr(at(op, "receiveShadow"), "sceneformat: %s: receiveShadow needs version 4, not %d", owhere, version)
 			case ov.LightMask != nil:
 				return fieldErr(at(op, "lightMask"), "sceneformat: %s: lightMask needs version 4, not %d", owhere, version)
 			case ov.Layers != nil:
@@ -737,6 +739,7 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	}
 	setValue(&o.Holdout, ov.Holdout)
 	setValue(&o.ShadowCatcher, ov.ShadowCatcher)
+	setPointer(&o.ReceiveShadow, ov.ReceiveShadow)
 	setValue(&o.Layers, ov.Layers)
 	if ov.VisibilityRange != nil {
 		o.VisibilityRange = ov.VisibilityRange.Clone()
@@ -1083,6 +1086,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.Limits = cloneTransformLimits(o.Limits)
 	out.Alpha = clonePtr(o.Alpha)
 	out.Visible = clonePtr(o.Visible)
+	out.ReceiveShadow = clonePtr(o.ReceiveShadow)
 	out.MorphWeights = maps.Clone(o.MorphWeights)
 	out.ShaderParams = o.ShaderParams.Clone()
 	out.VisibilityLayers = slices.Clone(o.VisibilityLayers)
@@ -1170,6 +1174,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.RayVisibility = ov.RayVisibility.Clone()
 		c.Holdout = clonePtr(ov.Holdout)
 		c.ShadowCatcher = clonePtr(ov.ShadowCatcher)
+		c.ReceiveShadow = clonePtr(ov.ReceiveShadow)
 		c.Layers = clonePtr(ov.Layers)
 		c.VisibilityRange = ov.VisibilityRange.Clone()
 		c.SkipOcclusion = clonePtr(ov.SkipOcclusion)

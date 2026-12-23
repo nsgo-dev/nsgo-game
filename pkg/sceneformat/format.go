@@ -1591,6 +1591,8 @@ type ObjectDoc struct {
 	Holdout bool `yaml:"holdout,omitempty"`
 	// ShadowCatcher makes this 3D object invisible in a path-traced image except for the shadows the other objects cast on it, which the image keeps as alpha over black, so a render can be composited over a photographed ground. It cannot be combined with Holdout. Version 4.
 	ShadowCatcher bool `yaml:"shadowCatcher,omitempty"`
+	// ReceiveShadow controls whether this 3D object evaluates scene shadow maps; nil defaults to true. Version 4.
+	ReceiveShadow *bool `yaml:"receiveShadow,omitempty"`
 	// Layers is the 32-bit bitmask of 3D render layers this object belongs to (matching scene3d.Node.Layer); 0 defaults to layer 1 (scene3d.LayerDefault). Version 4.
 	Layers uint32 `yaml:"layers,omitempty"`
 	// VisibilityRange optionally configures camera-distance culling and screen-door dither fading for this 3D object. Version 4.
@@ -1785,6 +1787,8 @@ type ObjectOverride struct {
 	Holdout *bool `yaml:"holdout,omitempty"`
 	// ShadowCatcher replaces whether the object only catches shadows in a path-traced image. Version 4.
 	ShadowCatcher *bool `yaml:"shadowCatcher,omitempty"`
+	// ReceiveShadow replaces whether this 3D object evaluates scene shadow maps. Version 4.
+	ReceiveShadow *bool `yaml:"receiveShadow,omitempty"`
 	// Layers replaces the object's 32-bit 3D render layer bitmask. Version 4.
 	Layers *uint32 `yaml:"layers,omitempty"`
 	// VisibilityRange replaces the object's 3D visibility range configuration. Version 4.
@@ -1960,6 +1964,11 @@ func (o *ObjectDoc) EffectiveCastShadow() CastShadowMode {
 		return CastShadowOn
 	}
 	return o.CastShadow
+}
+
+// EffectiveReceiveShadow reports whether the 3D object receives cast shadows, defaulting to true when ReceiveShadow is nil.
+func (o *ObjectDoc) EffectiveReceiveShadow() bool {
+	return o == nil || o.ReceiveShadow == nil || *o.ReceiveShadow
 }
 
 // EffectiveClipChildren returns ClipChildren, defaulting empty to ClipChildrenDisabled.
@@ -2714,6 +2723,7 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		o.RayVisibility != nil ||
 		o.Holdout ||
 		o.ShadowCatcher ||
+		o.ReceiveShadow != nil ||
 		o.Layers != 0 ||
 		o.VisibilityRange != nil ||
 		o.SkipOcclusion ||

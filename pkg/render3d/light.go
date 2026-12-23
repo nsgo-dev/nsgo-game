@@ -1606,6 +1606,8 @@ type PBRMaterial struct {
 	Curvature float32
 	// DepthLayer shifts clip-space depth in [-MaxDepthLayer, MaxDepthLayer] without altering screen-space XY positions to resolve coplanar multi-material Z-fighting (positive pulls toward the camera, negative pushes away, 0 disables).
 	DepthLayer float32
+	// NoReceiveShadow skips shadow-map evaluation when true while keeping direct lighting, IBL, and shadow casting independent (zero value receives shadows, #4269).
+	NoReceiveShadow bool
 }
 
 // WithVertexColor returns a copy of m with BaseColor multiplied by c.XYZ and Alpha multiplied by
@@ -1667,6 +1669,8 @@ type PBRDrawUniform struct {
 	IOR float32
 	// Triplanar projects material textures along the three object-space axes instead of reading mesh UVs, encoded in bit 17 (0x20000) of visibility.y.
 	Triplanar bool
+	// NoReceiveShadow skips shadow-map evaluation when true while keeping direct lighting, IBL, and shadow casting independent, encoded in bit 18 (0x40000) of visibility.y (#4269).
+	NoReceiveShadow bool
 	// DepthLayer shifts clip-space depth in [-MaxDepthLayer, MaxDepthLayer] without altering screen-space XY positions to resolve coplanar multi-material Z-fighting, encoded as IEEE-754 float32 bits in visibility.w at byte offset 188 (0 when disabled).
 	DepthLayer float32
 }
@@ -1699,6 +1703,7 @@ func NewPBRDrawUniform(model math3d.Mat4, mat PBRMaterial) PBRDrawUniform {
 		ClearcoatRoughness: clamp01(mat.ClearcoatRoughness),
 		Transmission:       clamp01(mat.Transmission),
 		IOR:                mat.IOR,
+		NoReceiveShadow:    mat.NoReceiveShadow,
 		DepthLayer:         ClampDepthLayer(mat.DepthLayer),
 	}
 }
@@ -1735,6 +1740,9 @@ func (u *PBRDrawUniform) Encode(dst []byte) []byte {
 	}
 	if u.Triplanar {
 		visY |= 1 << 17
+	}
+	if u.NoReceiveShadow {
+		visY |= VisibilityNoReceiveShadowBit
 	}
 	binary.LittleEndian.PutUint32(dst[180:], visY)
 	binary.LittleEndian.PutUint32(dst[184:], u.ObjectID)

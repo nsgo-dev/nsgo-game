@@ -666,6 +666,7 @@ func foliageDrawUniform(p *Part) render3d.PBRDrawUniform {
 	u.AlphaHash = m.AlphaHash && m.AlphaMode != render3d.AlphaBlend
 	u.UVTransform = sanitizeUVTransform(m.UVTransform)
 	u.Triplanar = m.Triplanar
+	u.NoReceiveShadow = p.NoReceiveShadow || m.NoReceiveShadow
 	return u
 }
 
