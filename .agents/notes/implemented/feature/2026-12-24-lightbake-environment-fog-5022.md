@@ -10,7 +10,7 @@ Status: implemented
 
 - **The fog is a composite over the view, not a medium** (`camera_fog.go`, `cameraRadiance`). At the first surface a camera path meets, the light of that surface is scaled by one minus `render3d.Fog.Factor` and the fog's color takes the rest, as `apply_fog` does. Light that has scattered crosses no fog.
 - **It is opt-in** (`CameraRenderOptions.Fog`), because scenes with fog already render without it and those images must not change.
-- **The view goes on through glass and blended surfaces.** Each blended surface has the fog of its own distance. Glass takes the fog in front of it only for the share it does not transmit, since what shows through brings its own; this is the rasterizer's rule for transmissive materials.
+- **The view goes on through glass and blended surfaces.** Each blended surface has the fog of its own distance. Glass takes the fog in front of it only for the share it does not transmit, since what shows through brings its own, as in the rasterizer. The path adds the fog in full and takes back what its refraction carries on, rather than a computed share, so the light that rough glass loses leaves fog and not black.
 - **What stays clear follows the rasterizer**: the sky, labels, sprites and `noFog` materials. An orthographic view measures from the camera's plane.
 - **Passes and light groups count the fog as the environment's light**, so they still add up to the image.
 
@@ -25,4 +25,4 @@ Status: implemented
 - Holdouts and shadow catchers have no fog, since they stand for a photographed background.
 - A `Shutter` whose `Pose` changes the fog uses the last pose's fog for the whole exposure.
 - The full GPU path tracer does not know the fog, so such renders use the wavefront path, which shades on the CPU.
-- `camera_fog_test.go` compares ten kinds of surfaces with the rasterizer in perspective and orthographic views, every fog mode with `Fog.Apply`, and checks that fog that is off or absent leaves the image byte-identical.
+- `camera_fog_test.go` compares surfaces with the rasterizer in perspective and orthographic views, and glass with `DirectOnly` and in dense fog, every fog mode with `Fog.Apply`, and checks that fog that is off or absent leaves the image byte-identical.
