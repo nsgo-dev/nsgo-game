@@ -189,7 +189,7 @@ func (e *Editor) HitTest(canvasX, canvasY float32) string {
 		var walk func(objs []*sceneformat.BuiltObject)
 		walk = func(objs []*sceneformat.BuiltObject) {
 			for _, bo := range objs {
-				if e.hidden[bo.ID] || e.locked[bo.ID] || !bo.WorldVisible {
+				if e.hidden[bo.ID] || e.locked[bo.ID] || !bo.WorldVisible || e.objectSubLevelFrozen(bo.ID) {
 					continue
 				}
 				if hitTestBuiltObject(bo, lx, ly) {
@@ -868,12 +868,12 @@ func (e *Editor) drawEditScene(d *core.Drawing, scene *sceneformat.BuiltScene, s
 	}
 	var restore []faded
 	var restoreEmitters []hiddenEmitter
-	if len(e.hidden) > 0 {
+	if len(e.hidden) > 0 || e.anySubLevelHidden() {
 		for _, layer := range scene.Layers {
 			var walk func(objs []*sceneformat.BuiltObject, hidden bool)
 			walk = func(objs []*sceneformat.BuiltObject, hidden bool) {
 				for _, bo := range objs {
-					h := hidden || e.hidden[bo.ID] || !bo.WorldVisible
+					h := hidden || e.hidden[bo.ID] || !bo.WorldVisible || e.objectSubLevelHidden(bo.ID)
 					if h && bo.Sprite != nil {
 						restore = append(restore, faded{bo: bo, alpha: bo.Sprite.Alpha})
 						bo.Sprite.Alpha = 0

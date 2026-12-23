@@ -455,6 +455,8 @@ func renderDockedPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], key
 		}
 	case PanelLayers:
 		return LayersView(cx, ed, rev)
+	case PanelWorldLayers:
+		return WorldLayersView(cx, ed, rev)
 	case PanelAssets:
 		return AssetBrowserView(cx, ed, rev)
 	case PanelFiles:

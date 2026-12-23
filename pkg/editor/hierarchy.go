@@ -947,8 +947,8 @@ func (e *Editor) SetObjectLocked(id string, locked bool) error {
 	return e.setViewFlag(&e.locked, id, locked)
 }
 
-// ObjectLocked reports whether the object id itself is locked (SetObjectLocked); a descendant of a locked object is locked too without being marked.
-func (e *Editor) ObjectLocked(id string) bool { return e.locked[id] }
+// ObjectLocked reports whether the object id itself is locked (SetObjectLocked) or belongs to a locked sub-level; a descendant of a locked object is locked too without being marked.
+func (e *Editor) ObjectLocked(id string) bool { return e.locked[id] || e.objectSubLevelLocked(id) }
 
 func (e *Editor) setViewFlag(flags *map[string]bool, id string, on bool) error {
 	if obj, _ := e.FindResolvedObject(id); obj == nil {
@@ -982,9 +982,9 @@ func viewFlagged(flags map[string]bool, bo *sceneformat.BuiltObject) bool {
 	return false
 }
 
-// viewportFrozen reports whether the object id, or one of its ancestors, is hidden or locked in the editor, or its layer is locked (SetLayerLocked) or not drawn (SetLayerVisible), or manual edits to it are paused while an agent plan runs, so the viewports neither pick nor manipulate it: no gizmo handle, no Move-tool drag.
+// viewportFrozen reports whether the object id, or one of its ancestors, is hidden or locked in the editor, or its layer is locked (SetLayerLocked) or not drawn (SetLayerVisible), or its sub-level is hidden or locked, or manual edits to it are paused while an agent plan runs, so the viewports neither pick nor manipulate it: no gizmo handle, no Move-tool drag.
 func (e *Editor) viewportFrozen(id string) bool {
-	if e.IsObjectPausedByPlan(id) {
+	if e.IsObjectPausedByPlan(id) || e.objectSubLevelFrozen(id) {
 		return true
 	}
 	if len(e.hidden) == 0 && len(e.locked) == 0 && len(e.layerLocked) == 0 && !e.anyLayerHidden() {

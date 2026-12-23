@@ -33,6 +33,73 @@ import (
 	"golang.org/x/image/font/sfnt"
 )
 
+// collectSubLevelFiles marks every scene path referenced via dataLayers[*].file so standalone scene checks defer cross-sublevel FieldObject validation to their composing host scene.
+func (c *checker) collectSubLevelFiles(scenes []string) {
+	for _, p := range scenes {
+		data, err := fs.ReadFile(c.fsys, p)
+		if err != nil {
+			continue
+		}
+		doc, err := sceneformat.Parse(data)
+		if err != nil {
+			continue
+		}
+		proj := c.projectRoot(path.Dir(p))
+		for _, dl := range doc.DataLayers {
+			if dl.File == "" {
+				continue
+			}
+			target := path.Clean(dl.File)
+			if proj != "." {
+				target = path.Join(proj, target)
+			}
+			c.subLevelFiles[target] = true
+		}
+	}
+}
+
+// checkSubLevelObjectFieldRefs validates FieldObject component fields on every file-backed sub-level composed by doc against objIDs, reporting diagnostics at each sub-level's own file, line and column.
+func (s *sceneCheck) checkSubLevelObjectFieldRefs(doc *sceneformat.SceneDoc, reg *sceneformat.ComponentRegistry, objIDs map[string]bool, visited map[string]bool) {
+	if reg == nil || objIDs == nil {
+		return
+	}
+	for _, dl := range doc.DataLayers {
+		if dl.File == "" {
+			continue
+		}
+		subPath := path.Clean(dl.File)
+		if s.project != "." {
+			subPath = path.Join(s.project, subPath)
+		}
+		if visited[subPath] {
+			continue
+		}
+		visited[subPath] = true
+		data, err := fs.ReadFile(s.fsys, subPath)
+		if err != nil {
+			continue
+		}
+		subDoc, err := sceneformat.Parse(data)
+		if err != nil {
+			continue
+		}
+		var subRoot yaml.Node
+		if err := yaml.Unmarshal(data, &subRoot); err != nil {
+			continue
+		}
+		subCheck := &sceneCheck{
+			checker: s.checker,
+			path:    subPath,
+			root:    &subRoot,
+			lines:   yamlLineCount(data),
+			project: s.project,
+			doc:     subDoc,
+		}
+		subCheck.checkSceneObjectFieldRefs(subDoc, reg, objIDs)
+		subCheck.checkSubLevelObjectFieldRefs(subDoc, reg, objIDs, visited)
+	}
+}
+
 // checkScene checks the scene file at p: that sceneformat parses and validates it, and that what it refers to exists and loads.
 func (c *checker) checkScene(p string) {
 	if c.checked[p] {
@@ -110,7 +177,7 @@ func (c *checker) checkScene(p string) {
 			registry = nil
 		}
 		var ownIDs map[string]bool
-		if !doc.RefersToScenes() {
+		if !doc.RefersToScenes() && !c.subLevelFiles[p] {
 			ownIDs = make(map[string]bool)
 			for i := range doc.Layers {
 				sceneformat.WalkObjects(doc.Layers[i].Objects, func(o, _ *sceneformat.ObjectDoc) bool {
@@ -725,6 +792,8 @@ func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.Compo
 		}
 		// Check own objects' FieldObject values against the resolved scene's full object set.
 		s.checkSceneObjectFieldRefs(doc, s.components, resolvedIDs)
+		// Check composed sub-level objects' FieldObject values against the same resolved world object set.
+		s.checkSubLevelObjectFieldRefs(doc, s.components, resolvedIDs, make(map[string]bool))
 		// Check every override's FieldObject, FieldScene, FieldResource, and FieldColor fields at the override's line.
 		for _, ov := range overrides {
 			s.checkComponentMapTypedFields(ov.id, ov.components, s.components, resolvedIDs, append(slices.Clip(ov.steps), "components"))
@@ -947,6 +1016,16 @@ func (s *sceneCheck) unresolved(own *sceneformat.SceneDoc, files *sceneFiles, er
 	line := 0
 	if own.Inherits != "" {
 		line = s.line("inherits")
+	}
+	if line == 0 {
+		for i := range own.DataLayers {
+			if own.DataLayers[i].File != "" {
+				if l := s.line("dataLayers", strconv.Itoa(i), "file"); l > 0 {
+					line = l
+					break
+				}
+			}
+		}
 	}
 	s.problem(s.path, line, "%v", err)
 }

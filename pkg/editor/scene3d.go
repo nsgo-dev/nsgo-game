@@ -36,6 +36,7 @@ type scene3DState struct {
 	key            uint64
 	assetsRev      uint64
 	scenesRev      uint64
+	subLevelsRev   uint64
 	importRev      uint64
 	materialRev    uint64
 	materialLibRev uint64
@@ -315,7 +316,7 @@ func (e *Editor) scene3D() *scene3DState {
 		s.files = nil
 		s.stale = true
 	}
-	if e.scenesRev != s.scenesRev {
+	if e.scenesRev != s.scenesRev || e.subLevelsRev() != s.subLevelsRev {
 		s.stale = true
 	}
 	if e.importRev != s.importRev || e.ModelResolver != s.modelResolver {
@@ -332,11 +333,12 @@ func (e *Editor) scene3D() *scene3DState {
 	}
 	if s.stale || s.doc != activeDoc || e.playing {
 		key, comparable := lookKey3D(activeDoc)
-		if !comparable || s.world == nil || s.err != nil || key != s.key || e.ProjectPath != s.projectPath || filesRoot != s.filesRoot || e.assetsRev != s.assetsRev || (e.scenesRev != s.scenesRev && activeDoc.RefersToScenes()) || e.importRev != s.importRev || materialChanged || e.ModelResolver != s.modelResolver {
+		slRev := e.subLevelsRev()
+		if !comparable || s.world == nil || s.err != nil || key != s.key || e.ProjectPath != s.projectPath || filesRoot != s.filesRoot || e.assetsRev != s.assetsRev || (e.scenesRev != s.scenesRev && activeDoc.RefersToScenes()) || slRev != s.subLevelsRev || e.importRev != s.importRev || materialChanged || e.ModelResolver != s.modelResolver {
 			e.build3D(s)
 		}
 		s.doc, s.key, s.stale = activeDoc, key, false
-		s.projectPath, s.filesRoot, s.assetsRev, s.scenesRev, s.importRev, s.materialRev, s.materialLibRev, s.modelResolver = e.ProjectPath, filesRoot, e.assetsRev, e.scenesRev, e.importRev, e.materialRev, e.currentMaterialLibRev(), e.ModelResolver
+		s.projectPath, s.filesRoot, s.assetsRev, s.scenesRev, s.subLevelsRev, s.importRev, s.materialRev, s.materialLibRev, s.modelResolver = e.ProjectPath, filesRoot, e.assetsRev, e.scenesRev, slRev, e.importRev, e.materialRev, e.currentMaterialLibRev(), e.ModelResolver
 	}
 	if s.built != nil {
 		e.sync3D(s)
@@ -353,7 +355,13 @@ func (e *Editor) build3D(s *scene3DState) {
 		doc = e.historyPanel.preview.doc
 	}
 	if doc.RefersToScenes() {
-		scenes, _ := e.Resolver.(sceneformat.SceneResolver)
+		var scenes sceneformat.SceneResolver
+		if lr := e.liveResolver(); lr != nil {
+			scenes, _ = lr.(sceneformat.SceneResolver)
+		}
+		if scenes == nil {
+			scenes, _ = e.Resolver.(sceneformat.SceneResolver)
+		}
 		resolved, err := sceneformat.Resolve(doc, scenes)
 		if err != nil {
 			s.err = err
@@ -510,7 +518,7 @@ func (e *Editor) syncBuilt3D(built *scenemodel.Built) {
 			if t := sceneformat.ObjectLocalTransform3D(e.posed3D(o)); n.Local != t {
 				n.SetLocal(t)
 			}
-			n.Visible = !e.hidden[o.ID]
+			n.Visible = !e.hidden[o.ID] && !e.objectSubLevelHidden(o.ID)
 			return true
 		})
 	}
@@ -596,7 +604,7 @@ func (e *Editor) pickBlocked3D(id string) bool {
 		return true
 	}
 	for _, o := range e.resolvedObjectPath(id) {
-		if e.hidden[o.ID] || e.locked[o.ID] {
+		if e.hidden[o.ID] || e.locked[o.ID] || e.objectSubLevelFrozen(o.ID) {
 			return true
 		}
 	}

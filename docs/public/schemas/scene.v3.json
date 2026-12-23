@@ -1466,7 +1466,7 @@
       "additionalProperties": false
     },
     "DataLayerDoc": {
-      "description": "DataLayerDoc declares a named data layer in SceneDoc.DataLayers that groups objects to load, pause, and activate together at run time (for example night props, a quest stage, or a destroyed town), or marks editor-only layers that are excluded from partitioned build output.",
+      "description": "DataLayerDoc declares a named data layer in SceneDoc.DataLayers that groups objects to load, pause, and activate together at run time (for example night props, a quest stage, or a destroyed town), optionally backed by an external peer sub-level file (File) composed in shared world space without ID prefixing, or marks editor-only layers that are excluded from partitioned build output.",
       "type": "object",
       "properties": {
         "name": {
@@ -1490,6 +1490,10 @@
         "editorOnly": {
           "description": "EditorOnly marks objects belonging to this layer as editor-only; PartitionScene omits them from build output.",
           "type": "boolean"
+        },
+        "file": {
+          "description": "File optionally names a peer sub-level scene file (such as \"levels/level_lighting.scene.yaml\" or \"levels/level_geo.layer.yaml\") by its slash-separated path relative to the project root. Resolve loads it and composes its layers, objects (assigned to this data layer in shared world space without ID prefixing), and connections into the parent scene.",
+          "type": "string"
         }
       },
       "required": [

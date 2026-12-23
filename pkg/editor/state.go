@@ -1235,11 +1235,15 @@ type Editor struct {
 	projectLoadingPath string
 	// sceneOpenErr records the last failed scene open (missing file, malformed YAML, etc.) so every workspace region shows its designed error state instead of a blank viewport.
 	sceneOpenErr *SceneOpenError
-	// layersPanelOpen, fileBrowserOpen, assetBrowserOpen, and libraryPanelOpen toggle auxiliary docked panels moved off the default AI-first chrome.
-	layersPanelOpen  bool
-	fileBrowserOpen  bool
-	assetBrowserOpen bool
-	libraryPanelOpen bool
+	// layersPanelOpen, worldLayersPanelOpen, fileBrowserOpen, assetBrowserOpen, and libraryPanelOpen toggle auxiliary docked panels moved off the default AI-first chrome.
+	layersPanelOpen      bool
+	worldLayersPanelOpen bool
+	fileBrowserOpen      bool
+	assetBrowserOpen     bool
+	libraryPanelOpen     bool
+	// subLevels tracks file-backed World Layers / Sub-Levels (DataLayerDoc.File) for the active scene tab.
+	subLevels      *subLevelWorkspace
+	activeSubLevel string
 	// sceneTreeFilter and sceneTreeFilterOpen hold the left-rail scene tree quick-filter state.
 	sceneTreeFilter     string
 	sceneTreeFilterOpen bool
@@ -1495,6 +1499,7 @@ func (e *Editor) afterMutate() {
 	e.syncTileReviewAfterMutate()
 	e.syncAgentTurnAfterMutate()
 	e.syncReviewAfterMutate()
+	e.syncSubLevels()
 	e.Rebuild()
 	// Ensure SelectedID and selectedIDs still point to existing local, instanced, or inherited objects.
 	e.pruneSelection()
@@ -1564,6 +1569,7 @@ func (e *Editor) Rebuild() {
 	}
 	// The 2D view pans and zooms past the scene camera's frame, so the edit scene draws every tile of its maps.
 	built.DrawAllTiles = true
+	e.applySubLevelHiddenToBuilt(built)
 	e.Built = built
 	e.BuildErr = nil
 	e.syncSceneEmitterLoop()
@@ -2372,18 +2378,27 @@ func (e *Editor) SelectedObject() (*sceneformat.ObjectDoc, string) {
 	return e.FindResolvedObject(e.SelectedID)
 }
 
-// FindObject locates the object with ID id anywhere in the scene, nested children included, returning it with its layer index and its index among its siblings (the children of its parent, or its layer's top-level objects). It returns nil, -1, -1 when the open scene does not hold id, as for an object only an instanced or inherited scene adds.
+// FindObject locates the object with ID id anywhere in the scene or its loaded file-backed sub-levels, nested children included, returning it with its layer index and its index among its siblings (the children of its parent, or its layer's top-level objects). It returns nil, -1, -1 when neither the open scene nor any loaded sub-level holds id, as for an object only an instanced or inherited scene adds.
 func (e *Editor) FindObject(id string) (*sceneformat.ObjectDoc, int, int) {
 	loc := locateObject(e.Doc, id)
-	return loc.obj, loc.layer, loc.index
+	if loc.obj != nil {
+		return loc.obj, loc.layer, loc.index
+	}
+	if _, slLoc, slLayer := e.locateSubLevelObject(id); slLoc.obj != nil {
+		return slLoc.obj, e.layerIndex(slLayer), slLoc.index
+	}
+	return nil, -1, -1
 }
 
-// objectIDInUse reports whether any object in the scene, nested children included, has ID id. A scene that instances or inherits other scene files also holds the IDs they add, which only its resolved copy in e.Built shows, so that copy is searched too.
+// objectIDInUse reports whether any object in the scene, nested children included, has ID id. A scene that instances or inherits other scene files or composes file-backed sub-levels also holds the IDs they add, so those are searched too.
 func (e *Editor) objectIDInUse(id string) bool {
 	if e.Doc == nil {
 		return false
 	}
 	if docHoldsID(e.Doc, id) {
+		return true
+	}
+	if e.subLevelHoldsID(id) {
 		return true
 	}
 	return e.Built != nil && e.Built.Doc != nil && e.Built.Doc != e.Doc && docHoldsID(e.Built.Doc, id)
@@ -2455,6 +2470,9 @@ func (e *Editor) PlaceObject(layerName string, obj sceneformat.ObjectDoc) (strin
 	}
 	if e.HistoryPreviewActive() {
 		return "", ErrHistoryPreview
+	}
+	if e.activeSubLevel != "" {
+		return e.placeObjectInSubLevel(e.activeSubLevel, layerName, obj)
 	}
 	li, err := e.resolveLayerIndex(layerName)
 	if err != nil {
@@ -2731,6 +2749,9 @@ func (e *Editor) DeleteObject(id string) error {
 	e.CancelRoomDrag()
 	loc := locateObject(e.Doc, id)
 	if loc.obj == nil {
+		if handled, err := e.deleteObjectInSubLevel(id); handled {
+			return err
+		}
 		return fmt.Errorf("editor: object %q not found", id)
 	}
 	cmd := &deleteObjectCmd{

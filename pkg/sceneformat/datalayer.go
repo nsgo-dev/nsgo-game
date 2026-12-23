@@ -52,8 +52,10 @@ func minDataLayerState(a, b DataLayerState) DataLayerState {
 
 // DataLayerDoc declares a named data layer in SceneDoc.DataLayers that groups
 // objects to load, pause, and activate together at run time (for example night
-// props, a quest stage, or a destroyed town), or marks editor-only layers that
-// are excluded from partitioned build output.
+// props, a quest stage, or a destroyed town), optionally backed by an external
+// peer sub-level file (File) composed in shared world space without ID
+// prefixing, or marks editor-only layers that are excluded from partitioned
+// build output.
 type DataLayerDoc struct {
 	// Name uniquely identifies the data layer within the scene.
 	Name string `yaml:"name" schema:"required,minLength=1"`
@@ -63,6 +65,8 @@ type DataLayerDoc struct {
 	Parent string `yaml:"parent,omitempty"`
 	// EditorOnly marks objects belonging to this layer as editor-only; PartitionScene omits them from build output.
 	EditorOnly bool `yaml:"editorOnly,omitempty"`
+	// File optionally names a peer sub-level scene file (such as "levels/level_lighting.scene.yaml" or "levels/level_geo.layer.yaml") by its slash-separated path relative to the project root. Resolve loads it and composes its layers, objects (assigned to this data layer in shared world space without ID prefixing), and connections into the parent scene.
+	File string `yaml:"file,omitempty"`
 }
 
 // EffectiveState returns State, defaulting to DataLayerActive when empty.
@@ -163,6 +167,7 @@ func validateDataLayersDoc(dls []DataLayerDoc, checkParents bool) (map[string]st
 	names := make(map[string]struct{}, len(dls))
 	parentOf := make(map[string]string, len(dls))
 	indexOf := make(map[string]int, len(dls))
+	seenFiles := make(map[string]string, len(dls))
 	for i := range dls {
 		dl := &dls[i]
 		dp := []string{"dataLayers", strconv.Itoa(i)}
@@ -182,6 +187,15 @@ func validateDataLayersDoc(dls []DataLayerDoc, checkParents bool) (map[string]st
 				return nil, fieldErr(at(dp, "parent"), "sceneformat: data layer %q cannot be its own parent", dl.Name)
 			}
 			parentOf[dl.Name] = dl.Parent
+		}
+		if dl.File != "" {
+			if !validFilePath(dl.File) {
+				return nil, fieldErr(at(dp, "file"), "sceneformat: data layer %q file %q must be a slash-separated path relative to the project root", dl.Name, dl.File)
+			}
+			if prev, dup := seenFiles[dl.File]; dup {
+				return nil, fieldErr(at(dp, "file"), "sceneformat: data layer %q references file %q already used by data layer %q", dl.Name, dl.File, prev)
+			}
+			seenFiles[dl.File] = dl.Name
 		}
 	}
 	if checkParents {
@@ -397,6 +411,129 @@ func (s *BuiltScene) recordDescendantDataLayerBlueprints(layerName, parentID str
 	}
 }
 
+// prepareDataLayerConnections separates connections touching data-layer
+// blueprint objects: connections whose endpoints are not both initially live
+// are removed from doc.Connections (so Connect(built.Doc, ...) validates
+// cleanly while a sub-level or data layer starts unloaded) and tracked in
+// s.dataLayerConnections so SetDataLayer rebinds them when endpoints load.
+func (s *BuiltScene) prepareDataLayerConnections(doc *SceneDoc) {
+	if s == nil || doc == nil || len(doc.Connections) == 0 || len(s.dataLayerBlueprints) == 0 {
+		return
+	}
+	liveIDs := make(map[string]struct{})
+	for li := range doc.Layers {
+		WalkObjects(doc.Layers[li].Objects, func(o, _ *ObjectDoc) bool {
+			liveIDs[o.ID] = struct{}{}
+			return true
+		})
+	}
+	bpIDs := make(map[string]struct{})
+	for i := range s.dataLayerBlueprints {
+		WalkObjects([]ObjectDoc{s.dataLayerBlueprints[i].doc}, func(o, _ *ObjectDoc) bool {
+			bpIDs[o.ID] = struct{}{}
+			return true
+		})
+	}
+	_, hasGameObj := liveIDs[GameTargetID]
+	if !hasGameObj {
+		_, hasGameObj = bpIDs[GameTargetID]
+	}
+
+	kept := make([]ConnectionDoc, 0, len(doc.Connections))
+	for _, c := range doc.Connections {
+		_, fromLive := liveIDs[c.From]
+		_, toLive := liveIDs[c.To]
+		builtinGame := !hasGameObj && c.To == GameTargetID
+		_, fromBP := bpIDs[c.From]
+		_, toBP := bpIDs[c.To]
+		if fromBP || toBP || !fromLive || (!toLive && !builtinGame) {
+			s.dataLayerConnections = append(s.dataLayerConnections, cloneConnection(c))
+		}
+		if fromLive && (toLive || builtinGame) {
+			kept = append(kept, c)
+		}
+	}
+	doc.Connections = kept
+}
+
+// rebindDataLayerConnections registers newly committed data-layer blueprint
+// objects and any dataLayerConnections whose endpoints are now both live onto
+// every Signals bound to s.
+func (s *BuiltScene) rebindDataLayerConnections(batch []*stagedObject, committedIDs []string) error {
+	if s == nil || len(batch) == 0 || len(committedIDs) == 0 {
+		return nil
+	}
+	var targets []*Signals
+	addTarget := func(sig *Signals) {
+		if sig == nil || sig.reg == nil || slices.Contains(targets, sig) {
+			return
+		}
+		targets = append(targets, sig)
+	}
+	addTarget(s.Signals)
+	addTarget(s.ScreenSignals)
+	for _, sig := range s.boundSignals {
+		addTarget(sig)
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+
+	newIDs := make(map[string]struct{}, len(committedIDs))
+	for _, id := range committedIDs {
+		newIDs[id] = struct{}{}
+	}
+	_, hasGameObj := s.Objects[GameTargetID]
+	if hasGameObj && s.Objects[GameTargetID].isDead() {
+		hasGameObj = false
+	}
+
+	for _, sig := range targets {
+		s.trackSignals(sig)
+		var rootDocs []*ObjectDoc
+		for _, st := range batch {
+			if bo := s.Objects[st.doc.ID]; !bo.isDead() && bo.Doc != nil {
+				if _, exists := sig.objects[bo.ID]; !exists {
+					rootDocs = append(rootDocs, bo.Doc)
+				}
+			}
+		}
+		var conns []ConnectionDoc
+		for _, c := range s.dataLayerConnections {
+			_, newF := newIDs[c.From]
+			_, newT := newIDs[c.To]
+			if !newF && !newT {
+				continue
+			}
+			fromBO := s.Objects[c.From]
+			if fromBO.isDead() {
+				continue
+			}
+			builtinGame := !hasGameObj && c.To == GameTargetID
+			if !builtinGame {
+				toBO := s.Objects[c.To]
+				if toBO.isDead() {
+					continue
+				}
+				if _, ok := sig.objects[c.To]; !ok && !newT {
+					continue
+				}
+			}
+			if _, ok := sig.objects[c.From]; !ok && !newF {
+				continue
+			}
+			conns = append(conns, cloneConnection(c))
+		}
+		if len(rootDocs) == 0 && len(conns) == 0 {
+			continue
+		}
+		if err := sig.Add(rootDocs, conns); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *BuiltScene) applyInitialDataLayerActivity(bo *BuiltObject, parentState DataLayerState) {
 	if bo == nil || bo.Doc == nil {
 		return
@@ -584,7 +721,11 @@ func (s *BuiltScene) reconcileDataLayers() error {
 		if len(batch) == 0 {
 			break
 		}
-		if _, err := s.commitStagedObjects(batch, nil, s.resolver, nil, nil, nil); err != nil {
+		committedIDs, err := s.commitStagedObjects(batch, nil, s.resolver, nil, nil, nil)
+		if err != nil {
+			return err
+		}
+		if err := s.rebindDataLayerConnections(batch, committedIDs); err != nil {
 			return err
 		}
 	}

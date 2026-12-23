@@ -778,6 +778,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.ObjectOverride]():            93,
 		reflect.TypeFor[sceneformat.ShaderParamsDoc]():           5,
 		reflect.TypeFor[sceneformat.ConnectionDoc]():             7,
+		reflect.TypeFor[sceneformat.DataLayerDoc]():              5,
 	}
 	for typ, want := range wantCounts {
 		if got := typ.NumField(); got != want {

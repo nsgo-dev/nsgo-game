@@ -90,8 +90,8 @@ func (e *Editor) FindResolvedObject(id string) (*sceneformat.ObjectDoc, string) 
 	if e == nil || id == "" {
 		return nil, ""
 	}
-	if obj, li, _ := e.FindObject(id); obj != nil {
-		return obj, e.Doc.Layers[li].Name
+	if obj, lname := e.findObjectWithLayer(id); obj != nil {
+		return obj, lname
 	}
 	if e.Built != nil && e.Built.Doc != nil && e.Built.Doc != e.Doc {
 		if loc := locateObject(e.Built.Doc, id); loc.obj != nil {
@@ -130,11 +130,11 @@ func (e *Editor) ObjectOverrideInfo(id string) ObjectOverrideInfo {
 	if e == nil || e.Doc == nil || id == "" {
 		return ObjectOverrideInfo{}
 	}
-	if obj, li, _ := e.FindObject(id); obj != nil {
+	if obj, lname := e.findObjectWithLayer(id); obj != nil {
 		return ObjectOverrideInfo{
 			ID:          id,
 			Origin:      ObjectLocal,
-			Layer:       e.Doc.Layers[li].Name,
+			Layer:       lname,
 			SourceScene: obj.Scene,
 		}
 	}

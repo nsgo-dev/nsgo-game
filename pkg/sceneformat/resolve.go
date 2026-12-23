@@ -40,13 +40,18 @@ const MaxSceneNesting = 64
 // MaxResolvedObjects is the most objects Resolve creates for one scene, counting each copy of an instanced or inherited object. It stops scenes that instance each other many times over from growing without bound.
 const MaxResolvedObjects = 1 << 17
 
-// RefersToScenes reports whether doc instances or inherits another scene file, so that Resolve must load them before doc can be spawned (SpawnEntities) or built into 3D nodes (BuildNodes3D). Build resolves such a scene itself.
+// RefersToScenes reports whether doc instances, inherits, or composes file-backed sub-levels (DataLayerDoc.File) from another scene file, so that Resolve must load them before doc can be spawned (SpawnEntities) or built into 3D nodes (BuildNodes3D). Build resolves such a scene itself.
 func (doc *SceneDoc) RefersToScenes() bool {
 	if doc == nil {
 		return false
 	}
 	if doc.Inherits != "" {
 		return true
+	}
+	for i := range doc.DataLayers {
+		if doc.DataLayers[i].File != "" {
+			return true
+		}
 	}
 	for li := range doc.Layers {
 		found := false
@@ -195,6 +200,9 @@ func (r *sceneResolver) resolve(doc *SceneDoc, path string) (*SceneDoc, error) {
 			return nil, err
 		}
 	}
+	if err := r.composeSubLevels(out); err != nil {
+		return nil, err
+	}
 	if err := Validate(out); err != nil {
 		if path == "" {
 			return nil, fmt.Errorf("sceneformat: resolved scene: %w", err)
@@ -202,6 +210,131 @@ func (r *sceneResolver) resolve(doc *SceneDoc, path string) (*SceneDoc, error) {
 		return nil, fmt.Errorf("sceneformat: scene %q resolves to an invalid scene: %w", path, err)
 	}
 	return out, nil
+}
+
+// composeSubLevels loads every file-backed data layer (DataLayerDoc.File) in
+// out.DataLayers and composes its layers, objects (assigned to that data layer
+// in shared world space without ID prefixing), tilemaps, nested data layers,
+// and connections into out, then clears DataLayerDoc.File so the resolved
+// scene is self-contained.
+func (r *sceneResolver) composeSubLevels(out *SceneDoc) error {
+	hasSubLevel := false
+	for i := range out.DataLayers {
+		if out.DataLayers[i].File != "" {
+			hasSubLevel = true
+			break
+		}
+	}
+	if !hasSubLevel {
+		return nil
+	}
+
+	existingIDs := make(map[string]string)
+	for li := range out.Layers {
+		WalkObjects(out.Layers[li].Objects, func(o, _ *ObjectDoc) bool {
+			existingIDs[o.ID] = "persistent scene"
+			return true
+		})
+	}
+	dlNames := make(map[string]struct{}, len(out.DataLayers))
+	for i := range out.DataLayers {
+		dlNames[out.DataLayers[i].Name] = struct{}{}
+	}
+
+	var extraDataLayers []DataLayerDoc
+	for i := range out.DataLayers {
+		dl := &out.DataLayers[i]
+		if dl.File == "" {
+			continue
+		}
+		filePath := dl.File
+		sub, err := r.file(filePath)
+		if err != nil {
+			return err
+		}
+		n := 0
+		for li := range sub.Layers {
+			n += countObjects(sub.Layers[li].Objects)
+		}
+		if err := r.spend(n); err != nil {
+			return err
+		}
+		subCopy := sub.Clone()
+		dp := []string{"dataLayers", strconv.Itoa(i), "file"}
+		srcLabel := fmt.Sprintf("sub-level %q (%q)", dl.Name, filePath)
+
+		var dupErr error
+		for li := range subCopy.Layers {
+			WalkObjects(subCopy.Layers[li].Objects, func(o, _ *ObjectDoc) bool {
+				if prev, dup := existingIDs[o.ID]; dup {
+					dupErr = fieldErr(dp, "sceneformat: data layer %q (%q) defines duplicate object id %q (already defined in %s)", dl.Name, filePath, o.ID, prev)
+					return false
+				}
+				existingIDs[o.ID] = srcLabel
+				return true
+			})
+			if dupErr != nil {
+				return dupErr
+			}
+			for oi := range subCopy.Layers[li].Objects {
+				o := &subCopy.Layers[li].Objects[oi]
+				if !slices.Contains(o.DataLayers, dl.Name) {
+					o.DataLayers = append(o.DataLayers, dl.Name)
+				}
+			}
+		}
+
+		for _, ndl := range subCopy.DataLayers {
+			if ndl.Name == dl.Name {
+				continue
+			}
+			if _, exists := dlNames[ndl.Name]; exists {
+				return fieldErr(dp, "sceneformat: data layer %q (%q) declares duplicate data layer name %q", dl.Name, filePath, ndl.Name)
+			}
+			if ndl.Parent == "" {
+				ndl.Parent = dl.Name
+			}
+			ndl.File = ""
+			dlNames[ndl.Name] = struct{}{}
+			extraDataLayers = append(extraDataLayers, ndl)
+		}
+
+		if len(subCopy.Tilemaps) > 0 {
+			if out.Tilemaps == nil {
+				out.Tilemaps = make(map[string]*TilemapDoc, len(subCopy.Tilemaps))
+			}
+			for _, name := range slices.Sorted(maps.Keys(subCopy.Tilemaps)) {
+				if _, exists := out.Tilemaps[name]; exists {
+					return fieldErr(dp, "sceneformat: data layer %q (%q) defines duplicate tilemap %q", dl.Name, filePath, name)
+				}
+				out.Tilemaps[name] = subCopy.Tilemaps[name]
+			}
+		}
+
+		for li := range subCopy.Layers {
+			sl := subCopy.Layers[li]
+			if existingLI := layerIndex(out.Layers, sl.Name); existingLI >= 0 {
+				if sl.Tilemap != nil {
+					if out.Layers[existingLI].Tilemap != nil {
+						return fieldErr(dp, "sceneformat: data layer %q (%q) layer %q defines a tilemap that collides with existing layer %q", dl.Name, filePath, sl.Name, sl.Name)
+					}
+					out.Layers[existingLI].Tilemap = sl.Tilemap
+				}
+				out.Layers[existingLI].Objects = append(out.Layers[existingLI].Objects, sl.Objects...)
+			} else {
+				out.Layers = append(out.Layers, sl)
+			}
+		}
+
+		if len(subCopy.Connections) > 0 {
+			out.Connections = append(out.Connections, subCopy.Connections...)
+		}
+		dl.File = ""
+	}
+	if len(extraDataLayers) > 0 {
+		out.DataLayers = append(out.DataLayers, extraDataLayers...)
+	}
+	return nil
 }
 
 // inherit merges doc, whose own layers are already expanded into own, onto a copy of its resolved base scene.

@@ -3736,6 +3736,7 @@ strings:
   panel.terrain: Terrain
   panel.tileset: Tileset
   panel.viewport: Viewport
+  panel.worldLayers: World Layers
   panel.yarn: Yarn Dialogue
   parameters.boundChip: Bound to parameter {name}; editing updates its default
   parameters.inheritedSection: BASE PARAMETERS
@@ -6254,6 +6255,27 @@ strings:
   workspace.sceneErrorTitle: Couldn't open scene
   workspace.searchFiles: Search files
   workspace.startScreen: Start screen
+  worldLayers.editorOnly: Editor Only
+  worldLayers.hide: Hide Sub-Level
+  worldLayers.hideNamed: Hide sub-level {name}
+  worldLayers.load: Load Sub-Level
+  worldLayers.loadNamed: Load sub-level {name}
+  worldLayers.lock: Lock Sub-Level
+  worldLayers.lockNamed: Lock sub-level {name}
+  worldLayers.moveHere: Move Selected Here
+  worldLayers.moveToActive: Move Selected to Active Sub-Level
+  worldLayers.persistent: Persistent Root
+  worldLayers.rowLabel: Sub-level {name}
+  worldLayers.save: Save Sub-Level
+  worldLayers.saveDirty: Save Modified Sub-Levels
+  worldLayers.setActive: Set Active Target
+  worldLayers.show: Show Sub-Level
+  worldLayers.showNamed: Show sub-level {name}
+  worldLayers.title: World Layers
+  worldLayers.unload: Unload Sub-Level
+  worldLayers.unloadNamed: Unload sub-level {name}
+  worldLayers.unlock: Unlock Sub-Level
+  worldLayers.unlockNamed: Unlock sub-level {name}
   yarn.addPassage: + Passage
   yarn.body: Dialogue body
   yarn.meta: · {passages} passages

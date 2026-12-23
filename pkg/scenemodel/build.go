@@ -1118,6 +1118,13 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	if parent == nil {
 		return nil, scene3d.ErrNilNode
 	}
+	if docHasFileDataLayer(doc) {
+		var err error
+		doc, err = resolveFileDataLayers(doc, models)
+		if err != nil {
+			return nil, err
+		}
+	}
 	staging := scene3d.NewNode("")
 	nodes, err := sceneformat.BuildNodes3D(doc, staging)
 	if err != nil {

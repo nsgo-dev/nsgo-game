@@ -73,6 +73,7 @@ const (
 	FieldAutoloadScene       = project.FieldAutoloadScene
 	FieldAutoloadResource    = project.FieldAutoloadResource
 	FieldInherits            = "inherits"
+	FieldDataLayer           = "data layer"
 	FieldNavMesh             = "navigation mesh"
 	FieldLightmaps           = "lightmaps"
 	FieldLightmapAtlas       = "lightmap atlas"
@@ -508,7 +509,7 @@ func ScanWith(fsys fs.FS, opts ScanOptions) (*Project, error) {
 	for changed := true; changed; {
 		changed = false
 		for _, r := range p.Refs {
-			if (r.Field == FieldScene || r.Field == FieldComponentScene || r.Field == FieldInherits || r.Field == FieldAutoloadScene || r.Field == FieldSceneTile) && slices.Contains(pending, r.Target) {
+			if (r.Field == FieldScene || r.Field == FieldComponentScene || r.Field == FieldInherits || r.Field == FieldDataLayer || r.Field == FieldAutoloadScene || r.Field == FieldSceneTile) && slices.Contains(pending, r.Target) {
 				pending = slices.DeleteFunc(pending, func(s string) bool { return s == r.Target })
 				p.readYAML(r.Target, true)
 				changed = true
@@ -998,10 +999,11 @@ func (p *Project) readProject(name string, data []byte) {
 	}
 }
 
-// isSceneName reports whether name is a scene file by its name, *.scene.yaml or *.scene.yml.
+// isSceneName reports whether name is a scene or sub-level file by its name, *.scene.yaml, *.scene.yml, *.layer.yaml or *.layer.yml.
 func isSceneName(name string) bool {
 	lower := strings.ToLower(name)
-	return strings.HasSuffix(lower, ".scene.yaml") || strings.HasSuffix(lower, ".scene.yml")
+	return strings.HasSuffix(lower, ".scene.yaml") || strings.HasSuffix(lower, ".scene.yml") ||
+		strings.HasSuffix(lower, ".layer.yaml") || strings.HasSuffix(lower, ".layer.yml")
 }
 
 // isPrefabName reports whether name is a prefab file by its name, *.prefab.yaml or *.prefab.yml.
@@ -1044,6 +1046,9 @@ func sceneShaped(doc *yaml.Node) bool {
 // prefabRefs records the references of a *.prefab.yaml document: the prefab it inherits, any scene/prefab/material/model/gridMap/particle/animator/skeletal references, and nested layers if the prefab is scene-shaped.
 func (p *Project) prefabRefs(f *File, doc *yaml.Node) {
 	p.ref(f, field(doc, "inherits"), FieldInherits)
+	for _, dl := range items(field(doc, "dataLayers")) {
+		p.ref(f, field(dl, "file"), FieldDataLayer)
+	}
 	p.ref(f, field(doc, "scene"), FieldScene)
 	if pf := field(doc, "prefab"); p.isPrefabFileRef(f.Root, pf) {
 		p.ref(f, pf, FieldPrefab)
@@ -1381,6 +1386,7 @@ func isKnownProjectYAMLRef(v string) bool {
 	for _, suf := range []string{
 		".prefab.yaml", ".prefab.yml",
 		".scene.yaml", ".scene.yml",
+		".layer.yaml", ".layer.yml",
 		".material.yaml", ".material.yml",
 		".curve.yaml", ".curve.yml",
 		".gradient.yaml", ".gradient.yml",
@@ -1636,6 +1642,9 @@ func (p *Project) add(f *File) {
 // sceneRefs records the references of the scene document doc.
 func (p *Project) sceneRefs(f *File, doc *yaml.Node) {
 	p.ref(f, field(doc, "inherits"), FieldInherits)
+	for _, dl := range items(field(doc, "dataLayers")) {
+		p.ref(f, field(dl, "file"), FieldDataLayer)
+	}
 	// game navmesh writes the navigation mesh file, so it need not exist yet.
 	if r := p.ref(f, field(doc, "navMesh"), FieldNavMesh); r != nil {
 		r.Output = true

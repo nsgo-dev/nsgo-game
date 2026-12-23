@@ -94,6 +94,9 @@ type PartitionOptions struct {
 	ObjectBounds func(o *ObjectDoc) (width, height float64, ok bool)
 	// Resolver loads the models objects name in ObjectDoc.Model, so on an "xz" partition each such object is sized by the box of the geometry its model draws (every mesh of the model's default scene, or only its ModelNode subtree or its ModelMesh, as package scenemodel draws them), carried through the object's transforms. It is used as BuildPhysics3D uses its resolver: one implementing ModelResolver (such as *scenemodel.Assets) loads models through it, otherwise one implementing FileResolver (such as FSAssets or *project.Resolver) loads them with gltf.LoadModelFS from the project's files. Each model loads once per call, and a model that does not load fails the call. With nil, or a resolver implementing neither, a model object has no size of its own and is placed by its pivot. ObjectBounds, for an object it answers, takes precedence.
 	Resolver any
+	// Scenes optionally resolves scene references (Inherits, ObjectDoc.Scene,
+	// DataLayerDoc.File) before partitioning when doc.RefersToScenes() is true.
+	Scenes SceneResolver
 }
 
 // PartitionResult is the deterministic in-memory output of PartitionScene.
@@ -140,7 +143,14 @@ func PartitionScene(doc *SceneDoc, opts PartitionOptions) (*PartitionResult, err
 		return nil, err
 	}
 	if doc.RefersToScenes() {
-		return nil, errUnresolved
+		if opts.Scenes == nil {
+			return nil, errUnresolved
+		}
+		resolved, err := Resolve(doc, opts.Scenes)
+		if err != nil {
+			return nil, err
+		}
+		doc = resolved
 	}
 	if doc.Partition == nil {
 		return nil, errors.New("sceneformat: scene declares no partition section")
@@ -155,6 +165,7 @@ func PartitionScene(doc *SceneDoc, opts PartitionOptions) (*PartitionResult, err
 	keptDataLayers := make([]DataLayerDoc, 0, len(doc.DataLayers))
 	for _, dl := range doc.DataLayers {
 		if !editorOnly[dl.Name] {
+			dl.File = ""
 			keptDataLayers = append(keptDataLayers, dl)
 		}
 	}
