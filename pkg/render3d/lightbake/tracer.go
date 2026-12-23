@@ -198,7 +198,7 @@ type StaticLight struct {
 	Spread float32
 	// LightMask is the bitmask of render layers (StaticMesh.Layer) the light illuminates, and ShadowMask that of the layers that cast shadows from it; 0 means all layers. A surface outside LightMask gets no light from it directly, does not show the light's own shape and focuses no caustic from it, but still gets what other surfaces bounce, reflect or refract; a mesh outside ShadowMask is still lit and still bounces and refracts light. RenderCamera only: bakes light and shadow every layer.
 	LightMask, ShadowMask uint32
-	// Portal makes an area light emit nothing and mark instead an opening the sky comes in through, on the side Direction points away from: from every surface in front of it, CameraRenderOptions.EnvironmentSampling then looks for the sky only through its portals (area only; Intensity must be 0). The mark changes the noise of a render, not its light, so put one over each window; the sky through an opening without one still counts, by the directions sampled from surfaces. Shape, Width, Height and Right outline it.
+	// Portal makes an area light emit nothing and mark instead an opening the sky comes in through, on the side Direction points away from: from every surface in front of it, CameraRenderOptions.EnvironmentSampling then looks for the sky only through its portals (rectangular and elliptical area lights only; Intensity must be 0). The mark changes the noise of a render, not its light, so put one over each window; the sky through an opening without one still counts, by the directions sampled from surfaces. Shape, Width, Height and Right outline it.
 	Portal bool
 }
 
@@ -294,7 +294,7 @@ func sampleHDRCubemapDir(cm *render3d.HDRCubemap, dir math3d.Vec3) [3]float32 {
 	if cm == nil || cm.Size <= 0 {
 		return [3]float32{}
 	}
-	face, u, v, ok := cubeFace(dir)
+	face, u, v, ok := cubemapFace(dir)
 	if !ok {
 		return [3]float32{}
 	}
@@ -303,8 +303,8 @@ func sampleHDRCubemapDir(cm *render3d.HDRCubemap, dir math3d.Vec3) [3]float32 {
 	return cm.Faces[face][py*cm.Size+px]
 }
 
-// cubeFace returns the cubemap face dir points through and where on it, u and v in [0, 1]; it reports false for a zero dir.
-func cubeFace(dir math3d.Vec3) (face int, u, v float32, ok bool) {
+// cubemapFace returns the cubemap face dir points through and where on it, u and v in [0, 1]; it reports false for a zero dir.
+func cubemapFace(dir math3d.Vec3) (face int, u, v float32, ok bool) {
 	ax := float32(math.Abs(float64(dir.X)))
 	ay := float32(math.Abs(float64(dir.Y)))
 	az := float32(math.Abs(float64(dir.Z)))

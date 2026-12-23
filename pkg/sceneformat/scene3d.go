@@ -140,7 +140,7 @@ type LightDoc struct {
 	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
 	// Spread is the full angle in degrees, in (0, 180], of the cone around an area light's normal that each point of it emits into in lightmap bakes and path-traced renders, like a grid on a softbox; nil defaults to 180, the whole half-space in front of the light. The light inside the cone keeps its brightness, so a narrower spread shrinks the lit area and lowers the total power. Rasterized lights ignore it. Refused on other kinds.
 	Spread *float32 `yaml:"spread,omitempty" schema:"exclusiveMinimum=0,maximum=180"`
-	// Portal makes an area light emit nothing, whatever its intensity, and mark instead an opening, such as a window, the sky comes in through toward the light's front (local -Z). Path-traced renders with environment sampling look for the sky through the portals a surface is in front of, which lowers the noise of rooms lit from outside without changing their light. Rasterized renders and lightmap bakes ignore it. Refused on other kinds.
+	// Portal makes an area light emit nothing, whatever its intensity, and mark instead an opening, such as a window, the sky comes in through toward the light's front (local -Z). Path-traced renders with environment sampling look for the sky through the portals a surface is in front of, which lowers the noise of rooms lit from outside without changing their light. Rasterized renders and lightmap bakes ignore it. Refused on other kinds and on the tube and sphere shapes.
 	Portal bool `yaml:"portal,omitempty"`
 	// InnerCone is a spot light's inner cone half-angle in degrees, in [0, outerCone); defaults to 0. Refused on non-spot lights when non-zero.
 	InnerCone float32 `yaml:"innerCone,omitempty" schema:"minimum=0,maximum=90"`

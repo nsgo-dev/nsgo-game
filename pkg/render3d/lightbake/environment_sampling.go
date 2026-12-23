@@ -409,7 +409,7 @@ func (d *skyDistribution) pdf(dir math3d.Vec3) float32 {
 	if d == nil {
 		return 0
 	}
-	face, u, v, ok := cubeFace(dir)
+	face, u, v, ok := cubemapFace(dir)
 	if !ok {
 		return 0
 	}
@@ -429,7 +429,7 @@ func (d *skyDistribution) pdf(dir math3d.Vec3) float32 {
 	return float32(p * c * float64(d.size*d.size) / 4 * d2 * math.Sqrt(d2))
 }
 
-// cubeDirection returns the unit direction through (u, v), each in [0, 1], of a cubemap face, the inverse of cubeFace.
+// cubeDirection returns the unit direction through (u, v), each in [0, 1], of a cubemap face, the inverse of cubemapFace.
 func cubeDirection(face int, u, v float64) math3d.Vec3 {
 	sc, tc := 2*u-1, 2*v-1
 	var x, y, z float64
