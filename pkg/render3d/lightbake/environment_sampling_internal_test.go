@@ -421,6 +421,80 @@ func TestPortalLowersNoise(t *testing.T) {
 	}
 }
 
+// TestPortalMovesWithShutter checks a window that slides past while the shutter is open: the portal over it goes along, so it still lowers the noise without changing the mean, and every worker moves its own.
+func TestPortalMovesWithShutter(t *testing.T) {
+	even := Sky{Enabled: true, SolidColor: math3d.Vec3{X: 5, Y: 5, Z: 5}}
+	view := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 0.9}, 0.02, 1, 0.1, 100)
+	sliding := func(portal bool) (*Scene, *scene3d.Camera) {
+		return shuttered(t, 3, func(f float32) (*Scene, *scene3d.Camera) {
+			s := windowScene(even, portal)
+			slide := math3d.Vec3{X: 1.2 * f}
+			for i := range s.Meshes[1:] {
+				s.Meshes[1+i].World = math3d.Translate(slide).Mul(s.Meshes[1+i].World)
+			}
+			for i := range s.Lights {
+				s.Lights[i].Position = s.Lights[i].Position.Add(slide)
+			}
+			return s, view
+		})
+	}
+	opts := CameraRenderOptions{Width: 48, Height: 48, Samples: 32, Workers: 8, EnvironmentSampling: true}
+	scene, cam := sliding(false)
+	off, offVar, offSE := greenStats(renderShape(t, scene, cam, opts))
+	scene, cam = sliding(true)
+	many := renderShape(t, scene, cam, opts)
+	on, onVar, onSE := greenStats(many)
+	t.Logf("%.5f +- %.5f with a portal, %.5f +- %.5f without, variance ratio %.3g", on, onSE, off, offSE, offVar/onVar)
+	if !(on > 0) || math.Abs(on-off) > 4.5*math.Hypot(onSE, offSE) {
+		t.Errorf("a sliding portal changes the mean from %v to %v", off, on)
+	}
+	if !(offVar > 5*onVar) {
+		t.Errorf("variance %v with a sliding portal, %v without, want at least 5 times less", onVar, offVar)
+	}
+	opts.Workers = 1
+	if one := renderShape(t, scene, cam, opts); !slices.Equal(one.Pix, many.Pix) {
+		t.Error("Workers = 1 and Workers = 8 differ")
+	}
+}
+
+// TestEnvironmentSamplingWithShutter checks that a scene in which everything moves, a portal included, blurs to the average of its still frames. The sun's rare bright reflections make two seeds a poor measure of the noise, so it compares the image's mean over many.
+func TestEnvironmentSamplingWithShutter(t *testing.T) {
+	pose := func(f float32) (*Scene, *scene3d.Camera) {
+		s, cam := movingCorner(f)
+		s.Sky = softSunSky()
+		s.Lights = append(s.Lights, StaticLight{Kind: LightArea, Portal: true, Position: math3d.Vec3{X: 1 - f, Y: 1.5, Z: 1}, Direction: math3d.Vec3{X: f - 1, Y: -1, Z: -1}, Width: 2, Height: 2 - f})
+		return s, cam
+	}
+	scene, cam := shuttered(t, 9, pose)
+	const seeds, frames = 16, 16
+	opts := CameraRenderOptions{Width: 32, Height: 24, Bounces: 3, EnvironmentSampling: true}
+	var blur, still [seeds]float64
+	for i := range seeds {
+		opts.Seed, opts.Samples = uint64(i+1), 64
+		blur[i] = meanY(renderShape(t, scene, cam, opts))
+		for k := range frames {
+			s, c := pose((float32(k) + 0.5) / frames)
+			opts.Seed, opts.Samples = uint64(1000*(i+1)+k), 64/frames
+			still[i] += meanY(renderShape(t, s, c, opts)) / frames
+		}
+	}
+	stats := func(v [seeds]float64) (mean, stderr float64) {
+		for _, x := range v {
+			mean += x / seeds
+		}
+		for _, x := range v {
+			stderr += (x - mean) * (x - mean) / (seeds * (seeds - 1))
+		}
+		return mean, math.Sqrt(stderr)
+	}
+	a, aSE := stats(blur)
+	b, bSE := stats(still)
+	t.Logf("%.5f +- %.5f blurred, %.5f +- %.5f from still frames", a, aSE, b, bSE)
+	if math.Abs(a-b) > 5*math.Hypot(aSE, bSE) {
+		t.Errorf("the blur averages %v, its still frames %v, more than noise %v apart", a, b, math.Hypot(aSE, bSE))
+	}
+}
+
 // TestPortalFlushWithSurface checks a plane whose portal lies in its own plane or just beneath, as a window's does in the wall around it: the surface is not in front of the portal although its rays, moved off it, start there, and the sky must still count once.
 func TestPortalFlushWithSurface(t *testing.T) {
 	scene := quadScene(grey, softSunSky())
