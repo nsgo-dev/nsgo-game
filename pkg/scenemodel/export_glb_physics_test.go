@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
@@ -758,4 +761,422 @@ func approx32(a, b float32) bool {
 
 func vec3Approx(a, b math3d.Vec3) bool {
 	return approx32(a.X, b.X) && approx32(a.Y, b.Y) && approx32(a.Z, b.Z)
+}
+
+func TestExportGLBPhysicsFilterPrecedence(t *testing.T) {
+	const sceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: wall
+        mesh: box
+        components:
+          body3d:
+            kind: static
+            layer: body_layer
+            mask: [body_mask]
+          collider3d:
+            shape: box
+            layer: col_layer
+            mask: [col_mask_a, col_mask_b]
+`
+	built := buildYAML(t, sceneYAML, nil)
+	data := exportBytes(t, built, scenemodel.ExportOptions{Physics: true})
+	doc, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phys, err := doc.PhysicsRigidBodies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	np := phys.Node(0)
+	if np == nil || np.Collider == nil || np.Collider.CollisionFilter < 0 {
+		t.Fatalf("expected collider with collision filter, got %+v", np)
+	}
+	f := phys.CollisionFilters[np.Collider.CollisionFilter]
+	if !slices.Equal(f.CollisionSystems, []string{"col_layer"}) || !slices.Equal(f.CollideWithSystems, []string{"col_mask_a", "col_mask_b"}) {
+		t.Fatalf("collider3d must take precedence over body3d, got %+v", f)
+	}
+}
+
+func TestExportGLBPhysicsNoOrphanedMaterialsOrExtensions(t *testing.T) {
+	// 1. A scene with only a skipped heightfield collider emits no physics extension or extensionsUsed entry.
+	const heightfieldOnly = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: ground
+        mesh: box
+        components:
+          body3d:
+            kind: static
+            friction: 0.7
+            layer: terrain
+          collider3d:
+            shape: heightfield
+            terrain: ground.terrain.yaml
+`
+	builtHF := buildYAML(t, heightfieldOnly, nil)
+	var report scenemodel.ExportReport
+	dataHF := exportBytes(t, builtHF, scenemodel.ExportOptions{Physics: true, Report: &report})
+	docHF, err := gltf.Load(dataHF, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(docHF.ExtensionsUsed, gltf.ExtPhysicsRigidBodies) || slices.Contains(docHF.ExtensionsUsed, gltf.ExtImplicitShapes) {
+		t.Fatalf("heightfield-only scene should not declare physics extensions, got %v", docHF.ExtensionsUsed)
+	}
+	if p, err := docHF.PhysicsRigidBodies(); err != nil || p != nil {
+		t.Fatalf("heightfield-only PhysicsRigidBodies = %+v, %v; want nil, nil", p, err)
+	}
+
+	// 2. A trigger collider on a body3d does not emit an orphaned physicsMaterial.
+	const triggerOnly = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: zone
+        components:
+          body3d:
+            kind: trigger
+            friction: 0.9
+          collider3d:
+            shape: sphere
+            radius: 1.5
+            isTrigger: true
+`
+	builtTrig := buildYAML(t, triggerOnly, nil)
+	dataTrig := exportBytes(t, builtTrig, scenemodel.ExportOptions{Physics: true})
+	docTrig, err := gltf.Load(dataTrig, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	physTrig, err := docTrig.PhysicsRigidBodies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(physTrig.Materials) != 0 {
+		t.Fatalf("trigger-only scene should have 0 physicsMaterials, got %+v", physTrig.Materials)
+	}
+}
+
+func TestExportGLBPhysicsSwingTwistLimitsAndMotor(t *testing.T) {
+	const sceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: a
+        mesh: box
+        components:
+          body3d: {kind: dynamic, mass: 2}
+          collider3d: {shape: box}
+      - id: b
+        x: 2
+        mesh: box
+        components:
+          body3d: {kind: static}
+          collider3d: {shape: box}
+      - id: twist_only
+        components:
+          joint3d:
+            kind: swingTwist
+            bodyA: a
+            bodyB: b
+            minTwist: -0.5
+            maxTwist: 0.5
+            motorTargetVelVec: [0, 3.0, 0]
+            motorMax: 15
+      - id: rotated_drive
+        components:
+          joint3d:
+            kind: swingTwist
+            bodyA: a
+            bodyB: b
+            axisX: 1
+            axisY: 0
+            axisZ: 0
+            driveTargetRot: [0.5, 0, 0]
+            driveStiffness: 10
+            driveDamping: 1
+`
+	built := buildYAML(t, sceneYAML, nil)
+	data := exportBytes(t, built, scenemodel.ExportOptions{Physics: true})
+	doc, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phys, err := doc.PhysicsRigidBodies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	joints := map[string]gltf.PhysicsJoint{}
+	for _, j := range phys.Joints {
+		joints[j.Name] = j
+	}
+
+	// twist_only omitted "limits" and authored only minTwist/maxTwist: must emit only linear lock + twist limit (2 limits, not 4).
+	tj := joints["twist_only"]
+	if len(tj.Limits) != 2 || !slices.Equal(tj.Limits[1].AngularAxes, []int{1}) || !approx32(tj.Limits[1].Min, -0.5) || !approx32(tj.Limits[1].Max, 0.5) {
+		t.Fatalf("twist_only limits = %+v, want linear lock + twist limit only", tj.Limits)
+	}
+	if len(tj.Drives) != 1 || tj.Drives[0].Axis != 1 || !approx32(tj.Drives[0].VelocityTarget, 3.0) || tj.Drives[0].Damping <= 0 || !tj.Drives[0].HasMaxForce || !approx32(tj.Drives[0].MaxForce, 15) {
+		t.Fatalf("twist_only motor drive = %+v", tj.Drives)
+	}
+
+	// rotated_drive rotates twist axis from +Y to +X, so a 0.5 rad X rotation maps to axis 1 (frame +Y = twist axis).
+	rj := joints["rotated_drive"]
+	if len(rj.Drives) != 3 || !approx32(rj.Drives[1].PositionTarget, 0.5) {
+		t.Fatalf("rotated_drive drives = %+v, want positionTarget 0.5 on twist axis 1", rj.Drives)
+	}
+}
+
+func TestExportGLBPhysicsMultiNodeModelFlattenAndSubNode(t *testing.T) {
+	// Build a two-node glTF model: PartA at x=2, PartB at y=3.
+	const modelScene = `version: 4
+layers:
+  - name: model
+    objects:
+      - id: PartA
+        x: 2
+        mesh: box
+      - id: PartB
+        "y": 3
+        mesh: sphere
+`
+	modelBuilt := buildYAML(t, modelScene, nil)
+	modelGLB := exportBytes(t, modelBuilt, scenemodel.ExportOptions{})
+	fs := fstest.MapFS{"models/two.glb": {Data: modelGLB}}
+
+	// 1. Multi-node model with convex collider under Flatten: true exports child collider nodes at each mesh's relative transform.
+	const flatScene = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: prop
+        x: 10
+        model: models/two.glb
+        components:
+          body3d: {kind: dynamic, mass: 4}
+          collider3d: {shape: convex, maxVertices: 16}
+`
+	builtFlat := buildYAML(t, flatScene, fs)
+	var flatReport scenemodel.ExportReport
+	dataFlat := exportBytes(t, builtFlat, scenemodel.ExportOptions{Physics: true, Flatten: true, Report: &flatReport})
+	docFlat, err := gltf.Load(dataFlat, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	physFlat, err := docFlat.PhysicsRigidBodies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeByName := map[string]int{}
+	for i, n := range docFlat.Nodes {
+		nodeByName[n.Name] = i
+	}
+	c0, ok0 := nodeByName["prop_collider_0"]
+	c1, ok1 := nodeByName["prop_collider_1"]
+	if !ok0 || !ok1 {
+		t.Fatalf("expected flattened multi-node collider children prop_collider_0 and prop_collider_1, nodes = %v", nodeByName)
+	}
+	if !approx32(docFlat.Nodes[c0].Translation.X, 2) || !approx32(docFlat.Nodes[c1].Translation.Y, 3) {
+		t.Fatalf("flattened collider child offsets = %v / %v, want x=2 and y=3", docFlat.Nodes[c0].Translation, docFlat.Nodes[c1].Translation)
+	}
+	if physFlat.Node(c0).Collider == nil || physFlat.Node(c0).Collider.Geometry.Mesh < 0 || !physFlat.Node(c0).Collider.Geometry.ConvexHull {
+		t.Fatalf("prop_collider_0 = %+v", physFlat.Node(c0))
+	}
+	foundMaxVertsSkip := false
+	for _, s := range flatReport.Skipped {
+		if s.Kind == "physics_property" && s.Target == "prop" && strings.Contains(s.Detail, "maxVertices") {
+			foundMaxVertsSkip = true
+		}
+	}
+	if !foundMaxVertsSkip {
+		t.Fatalf("expected maxVertices skip in report, got %+v", flatReport.Skipped)
+	}
+
+	// 2. Compound collider3d.shapes[].node preserves the sub-node's relative transform composed with entry offset.
+	const subNodeScene = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: prop
+        model: models/two.glb
+        components:
+          body3d: {kind: static}
+          collider3d:
+            shapes:
+              - shape: convex
+                node: PartA
+                offsetZ: 1.0
+`
+	builtSub := buildYAML(t, subNodeScene, fs)
+	dataSub := exportBytes(t, builtSub, scenemodel.ExportOptions{Physics: true})
+	docSub, err := gltf.Load(dataSub, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	physSub, err := docSub.PhysicsRigidBodies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	subIdx := -1
+	for i, n := range docSub.Nodes {
+		if n.Name == "prop_collider_0" {
+			subIdx = i
+			break
+		}
+	}
+	if subIdx < 0 {
+		t.Fatalf("expected prop_collider_0 child node")
+	}
+	if !vec3Approx(docSub.Nodes[subIdx].Translation, math3d.Vec3{X: 2, Y: 0, Z: 1}) {
+		t.Fatalf("shapes[].node composed translation = %+v, want (2, 0, 1)", docSub.Nodes[subIdx].Translation)
+	}
+	if physSub.Node(subIdx) == nil || physSub.Node(subIdx).Collider == nil || !physSub.Node(subIdx).Collider.Geometry.ConvexHull {
+		t.Fatalf("shapes[].node collider = %+v", physSub.Node(subIdx))
+	}
+}
+
+func TestExportGLBPhysicsVelocityMotorDampingAndSixDofVelocity(t *testing.T) {
+	const sceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: a
+        mesh: box
+        components:
+          body3d: {kind: dynamic, mass: 2}
+          collider3d: {shape: box}
+      - id: b
+        x: 2
+        mesh: box
+        components:
+          body3d: {kind: static}
+          collider3d: {shape: box}
+      - id: motor_hinge
+        components:
+          joint3d:
+            kind: hinge
+            bodyA: a
+            bodyB: b
+            motorTargetVel: 4.0
+            motorMax: 30
+      - id: both_hinge
+        components:
+          joint3d:
+            kind: hinge
+            bodyA: a
+            bodyB: b
+            driveTarget: 1.0
+            driveStiffness: 10
+            motorTargetVel: 2.0
+            motorMax: 15
+      - id: vel_sixdof
+        components:
+          joint3d:
+            kind: sixDof
+            bodyA: a
+            bodyB: b
+            linear:
+              - mode: free
+                drive: velocity
+                stiffness: 99
+                damping: 5
+                targetVel: 2.5
+                maxForce: 40
+              - mode: free
+              - mode: free
+`
+	built := buildYAML(t, sceneYAML, nil)
+	var report scenemodel.ExportReport
+	data := exportBytes(t, built, scenemodel.ExportOptions{Physics: true, Report: &report})
+	doc, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phys, err := doc.PhysicsRigidBodies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	joints := map[string]gltf.PhysicsJoint{}
+	for _, j := range phys.Joints {
+		joints[j.Name] = j
+	}
+
+	mh := joints["motor_hinge"]
+	if len(mh.Drives) != 1 || !approx32(mh.Drives[0].VelocityTarget, 4.0) || mh.Drives[0].Damping <= 0 || mh.Drives[0].Stiffness != 0 || !approx32(mh.Drives[0].MaxForce, 30) {
+		t.Fatalf("motor_hinge drives = %+v", mh.Drives)
+	}
+
+	sd := joints["vel_sixdof"]
+	if len(sd.Drives) != 1 || sd.Drives[0].Stiffness != 0 || !approx32(sd.Drives[0].VelocityTarget, 2.5) || !approx32(sd.Drives[0].Damping, 5) {
+		t.Fatalf("vel_sixdof drives = %+v, want stiffness=0 on velocity drive", sd.Drives)
+	}
+
+	foundConflictSkip := false
+	for _, s := range report.Skipped {
+		if s.Kind == "physics_property" && s.Target == "both_hinge" {
+			foundConflictSkip = true
+		}
+	}
+	if !foundConflictSkip {
+		t.Fatalf("expected simultaneous drive+motor skip on both_hinge, got %+v", report.Skipped)
+	}
+}
+
+func TestExportGLBPhysicsValidationAndObjectRef(t *testing.T) {
+	// 1. Joint referencing bodyA/bodyB as sceneformat.ObjectRef keeps non-drawable bodies exported.
+	doc := &sceneformat.SceneDoc{
+		Version: 4,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "a", Components: map[string]any{"body3d": map[string]any{"kind": "dynamic", "mass": 1.0}}},
+				{ID: "b", X: 2, Components: map[string]any{"body3d": map[string]any{"kind": "static"}}},
+				{ID: "j", Components: map[string]any{"joint3d": map[string]any{
+					"kind":  "fixed",
+					"bodyA": sceneformat.ObjectRef{ID: "a"},
+					"bodyB": sceneformat.ObjectRef{ID: "b"},
+				}}},
+			},
+		}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode(""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := exportBytes(t, built, scenemodel.ExportOptions{Physics: true})
+	loaded, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phys, err := loaded.PhysicsRigidBodies()
+	if err != nil || len(phys.Joints) != 1 {
+		t.Fatalf("ObjectRef joint export = %+v, %v; want 1 joint", phys, err)
+	}
+
+	// 2. Invalid joint range (min > max) returns an error instead of writing invalid GLB.
+	badDoc := &sceneformat.SceneDoc{
+		Version: 4,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "a", Mesh: "box", Components: map[string]any{"body3d": map[string]any{"kind": "dynamic", "mass": 1.0}}},
+				{ID: "b", X: 2, Mesh: "box", Components: map[string]any{"body3d": map[string]any{"kind": "static"}}},
+				{ID: "bad_j", Components: map[string]any{"joint3d": map[string]any{
+					"kind": "hinge", "bodyA": "a", "bodyB": "b", "limits": true, "min": 2.0, "max": -1.0,
+				}}},
+			},
+		}},
+	}
+	badBuilt, err := scenemodel.Build(badDoc, scene3d.NewNode(""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := scenemodel.ExportGLB(badBuilt, &buf, scenemodel.ExportOptions{Physics: true}); err == nil {
+		t.Fatal("expected error for hinge joint with min > max, got nil")
+	}
 }

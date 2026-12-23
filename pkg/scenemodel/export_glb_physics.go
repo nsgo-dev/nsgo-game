@@ -14,6 +14,9 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
+// defaultMotorDriveDamping is written on velocity-only KHR_physics_rigid_bodies drives derived from sceneformat motors, which specify velocityTarget and maxForce without a damping field; in KHR_physics_rigid_bodies a zero damping exerts zero force.
+const defaultMotorDriveDamping float32 = 1
+
 type exportGLTFImplicitShapes struct {
 	Shapes []exportGLTFImplicitShape `json:"shapes"`
 }
@@ -145,6 +148,13 @@ type exportGLTFPhysicsNodeJoint struct {
 	EnableCollision bool `json:"enableCollision,omitempty"`
 }
 
+type exportPhysicsGeomPart struct {
+	geom  exportGLTFPhysicsGeometry
+	pos   math3d.Vec3
+	rot   math3d.Quat
+	scale math3d.Vec3
+}
+
 type glbPhysicsExporter struct {
 	shapes    []exportGLTFImplicitShape
 	materials []exportGLTFPhysicsMaterial
@@ -258,6 +268,17 @@ func (e *glbExporter) orderedPhysicsObjectIDs() []string {
 	return ids
 }
 
+func objectRefID(v any) string {
+	switch r := v.(type) {
+	case string:
+		return r
+	case sceneformat.ObjectRef:
+		return r.ID
+	default:
+		return ""
+	}
+}
+
 // preparePhysicsNodes marks nodes with 3D physics components (and bodies referenced by joints) as required so they are exported even when they draw no mesh.
 func (e *glbExporter) preparePhysicsNodes(required *[]*scene3d.Node) {
 	mark := func(n *scene3d.Node) {
@@ -285,8 +306,8 @@ func (e *glbExporter) preparePhysicsNodes(required *[]*scene3d.Node) {
 		}
 		if hasJoint {
 			if jm, ok := rawJoint.(map[string]any); ok {
-				bodyA, _ := jm["bodyA"].(string)
-				bodyB, _ := jm["bodyB"].(string)
+				bodyA := objectRefID(jm["bodyA"])
+				bodyB := objectRefID(jm["bodyB"])
 				if bodyA == "" {
 					bodyA = id
 				}
@@ -347,6 +368,13 @@ func (e *glbExporter) exportPhysics() error {
 		}
 	}
 
+	// Prune any empty node entries that were created without attaching anything.
+	for idx, np := range pe.nodePhys {
+		if np.Motion == nil && np.Collider == nil && np.Trigger == nil && np.Joint == nil {
+			delete(pe.nodePhys, idx)
+		}
+	}
+
 	if len(pe.nodePhys) == 0 && len(pe.shapes) == 0 && !pe.hasRootData() {
 		return nil
 	}
@@ -366,11 +394,7 @@ func (e *glbExporter) exportPhysics() error {
 	}
 	slices.Sort(nodeIndices)
 	for _, idx := range nodeIndices {
-		np := pe.nodePhys[idx]
-		if np.Motion == nil && np.Collider == nil && np.Trigger == nil && np.Joint == nil {
-			continue
-		}
-		e.nodes[idx].Extensions = withExtension(e.nodes[idx].Extensions, gltf.ExtPhysicsRigidBodies, np)
+		e.nodes[idx].Extensions = withExtension(e.nodes[idx].Extensions, gltf.ExtPhysicsRigidBodies, pe.nodePhys[idx])
 	}
 	return nil
 }
@@ -390,7 +414,8 @@ func (e *glbExporter) exportObjectPhysics(pe *glbPhysicsExporter, reg *sceneform
 			return fmt.Errorf("scenemodel: object %q trigger3d: %w", o.ID, err)
 		}
 		e.recordSkippedTriggerAreaProps(o.ID, trigResolved)
-		if err := e.exportColliderOrTrigger(pe, o, nodeIdx, trigResolved, true, nil, exportFilterFromResolved(pe, trigResolved, nil), "_trigger"); err != nil {
+		trigFilter := buildFilterFromResolved(trigResolved, nil)
+		if err := e.exportColliderOrTrigger(pe, o, n, nodeIdx, trigResolved, true, nil, lazyFilter(pe, trigFilter), "_trigger"); err != nil {
 			return err
 		}
 	}
@@ -444,17 +469,42 @@ func (e *glbExporter) exportObjectPhysics(pe *glbPhysicsExporter, reg *sceneform
 		pe.nodeEntry(nodeIdx).Motion = motion
 	}
 
-	// Build physics material and collision filter.
-	var matIdx *int
+	// Prepare physics material and collision filter lazily so triggers and skipped colliders never leave orphaned root entries.
+	var getMat func() (*int, error)
 	if hasBody {
-		if idx, ok := e.exportPhysicsMaterial(pe, o.ID, bodyResolved, rawBodyMap); ok {
-			matIdx = &idx
+		var resolvedMatIdx *int
+		var resolvedMat bool
+		getMat = func() (*int, error) {
+			if !resolvedMat {
+				resolvedMat = true
+				mat, err := e.buildPhysicsMaterial(o.ID, bodyResolved, rawBodyMap)
+				if err != nil {
+					return nil, err
+				}
+				idx := pe.addMaterial(mat)
+				resolvedMatIdx = &idx
+			}
+			return resolvedMatIdx, nil
 		}
 	}
-	filterIdx := exportFilterFromResolved(pe, colResolved, bodyResolved)
+	colFilter := buildFilterFromResolved(colResolved, bodyResolved)
 
 	isTrigger := (hasCol && colResolved["isTrigger"].(bool)) || kind == "trigger"
-	return e.exportColliderOrTrigger(pe, o, nodeIdx, colResolved, isTrigger, matIdx, filterIdx, "_collider")
+	return e.exportColliderOrTrigger(pe, o, n, nodeIdx, colResolved, isTrigger, getMat, lazyFilter(pe, colFilter), "_collider")
+}
+
+func lazyFilter(pe *glbPhysicsExporter, f *exportGLTFPhysicsFilter) func() *int {
+	if f == nil {
+		return nil
+	}
+	var cached *int
+	return func() *int {
+		if cached == nil {
+			idx := pe.addFilter(*f)
+			cached = &idx
+		}
+		return cached
+	}
 }
 
 func (e *glbExporter) recordSkippedBodyProps(objID string, resolved, rawMap map[string]any) {
@@ -501,6 +551,14 @@ func (e *glbExporter) recordSkippedTriggerAreaProps(objID string, resolved map[s
 	}
 }
 
+func finiteVec3From64(name string, v [3]float64) ([3]float32, error) {
+	out := [3]float32{cleanFloat32(float32(v[0])), cleanFloat32(float32(v[1])), cleanFloat32(float32(v[2]))}
+	if !isFinite(out[0]) || !isFinite(out[1]) || !isFinite(out[2]) {
+		return [3]float32{}, fmt.Errorf("%s %v must be finite", name, v)
+	}
+	return out, nil
+}
+
 func buildExportPhysicsMotion(kind string, resolved map[string]any) (*exportGLTFPhysicsMotion, error) {
 	m := &exportGLTFPhysicsMotion{}
 	if kind == "kinematic" {
@@ -514,12 +572,18 @@ func buildExportPhysicsMotion(kind string, resolved map[string]any) (*exportGLTF
 
 		com := resolved["centerOfMass"].([3]float64)
 		if com != ([3]float64{}) {
-			v := [3]float32{cleanFloat32(float32(com[0])), cleanFloat32(float32(com[1])), cleanFloat32(float32(com[2]))}
+			v, err := finiteVec3From64("centerOfMass", com)
+			if err != nil {
+				return nil, err
+			}
 			m.CenterOfMass = &v
 		}
 		inertia := resolved["inertia"].([3]float64)
 		if inertia != ([3]float64{}) {
-			v := [3]float32{cleanFloat32(float32(inertia[0])), cleanFloat32(float32(inertia[1])), cleanFloat32(float32(inertia[2]))}
+			v, err := finiteVec3From64("inertia", inertia)
+			if err != nil {
+				return nil, err
+			}
 			if v[0] < 0 || v[1] < 0 || v[2] < 0 {
 				return nil, fmt.Errorf("inertia %v must be >= 0", v)
 			}
@@ -527,7 +591,11 @@ func buildExportPhysicsMotion(kind string, resolved map[string]any) (*exportGLTF
 		}
 		irot := resolved["inertiaRotation"].([3]float64)
 		if irot != ([3]float64{}) {
-			q := eulerXYZToMathQuat(float32(irot[0]), float32(irot[1]), float32(irot[2]))
+			ir, err := finiteVec3From64("inertiaRotation", irot)
+			if err != nil {
+				return nil, err
+			}
+			q := eulerXYZToMathQuat(ir[0], ir[1], ir[2])
 			qv := [4]float32{cleanFloat32(q.X), cleanFloat32(q.Y), cleanFloat32(q.Z), cleanFloat32(q.W)}
 			m.InertiaOrientation = &qv
 		}
@@ -540,26 +608,40 @@ func buildExportPhysicsMotion(kind string, resolved map[string]any) (*exportGLTF
 		}
 	}
 
-	vx := cleanFloat32(float32(resolved["vx"].(float64)))
-	vy := cleanFloat32(float32(resolved["vy"].(float64)))
-	vz := cleanFloat32(float32(resolved["vz"].(float64)))
-	if vx != 0 || vy != 0 || vz != 0 {
-		v := [3]float32{vx, vy, vz}
-		m.LinearVelocity = &v
+	linVel, err := finiteVec3From64("linearVelocity", [3]float64{
+		resolved["vx"].(float64),
+		resolved["vy"].(float64),
+		resolved["vz"].(float64),
+	})
+	if err != nil {
+		return nil, err
 	}
-	avx := cleanFloat32(float32(resolved["angVx"].(float64)))
-	avy := cleanFloat32(float32(resolved["angVy"].(float64)))
-	avz := cleanFloat32(float32(resolved["angVz"].(float64)))
-	if avx != 0 || avy != 0 || avz != 0 {
-		v := [3]float32{avx, avy, avz}
-		m.AngularVelocity = &v
+	if linVel != ([3]float32{}) {
+		m.LinearVelocity = &linVel
+	}
+	angVel, err := finiteVec3From64("angularVelocity", [3]float64{
+		resolved["angVx"].(float64),
+		resolved["angVy"].(float64),
+		resolved["angVz"].(float64),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if angVel != ([3]float32{}) {
+		m.AngularVelocity = &angVel
 	}
 	return m, nil
 }
 
-func (e *glbExporter) exportPhysicsMaterial(pe *glbPhysicsExporter, objID string, bodyResolved, rawBodyMap map[string]any) (int, bool) {
+func (e *glbExporter) buildPhysicsMaterial(objID string, bodyResolved, rawBodyMap map[string]any) (exportGLTFPhysicsMaterial, error) {
 	friction := cleanFloat32(float32(bodyResolved["friction"].(float64)))
 	restitution := cleanFloat32(float32(bodyResolved["restitution"].(float64)))
+	if !isFinite(friction) || friction < 0 {
+		return exportGLTFPhysicsMaterial{}, fmt.Errorf("scenemodel: object %q body3d friction %v must be finite and >= 0", objID, friction)
+	}
+	if !isFinite(restitution) || restitution < 0 {
+		return exportGLTFPhysicsMaterial{}, fmt.Errorf("scenemodel: object %q body3d restitution %v must be finite and >= 0", objID, restitution)
+	}
 	staticFriction := friction
 	var frictionCombine, restitutionCombine gltf.PhysicsCombine
 	var name string
@@ -599,15 +681,14 @@ func (e *glbExporter) exportPhysicsMaterial(pe *glbPhysicsExporter, objID string
 		}
 	}
 
-	mat := exportGLTFPhysicsMaterial{
+	return exportGLTFPhysicsMaterial{
 		Name:               name,
 		StaticFriction:     &staticFriction,
 		DynamicFriction:    &friction,
 		Restitution:        &restitution,
 		FrictionCombine:    frictionCombine,
 		RestitutionCombine: restitutionCombine,
-	}
-	return pe.addMaterial(mat), true
+	}, nil
 }
 
 func mapCombineMode(mode string) gltf.PhysicsCombine {
@@ -625,107 +706,136 @@ func mapCombineMode(mode string) gltf.PhysicsCombine {
 	}
 }
 
-func exportFilterFromResolved(pe *glbPhysicsExporter, primary, fallback map[string]any) *int {
+// buildFilterFromResolved matches sceneformat.resolveBodyAndColliderLayerMask3D: primary (collider3d/trigger3d) takes precedence over fallback (body3d).
+func buildFilterFromResolved(primary, fallback map[string]any) *exportGLTFPhysicsFilter {
 	layer, _ := primary["layer"].(string)
 	mask, _ := primary["mask"].([]string)
 	if fallback != nil {
-		if bodyLayer, _ := fallback["layer"].(string); bodyLayer != "" {
-			layer = bodyLayer
+		if layer == "" {
+			if bodyLayer, _ := fallback["layer"].(string); bodyLayer != "" {
+				layer = bodyLayer
+			}
 		}
-		if bodyMask, _ := fallback["mask"].([]string); len(bodyMask) > 0 {
-			mask = bodyMask
+		if len(mask) == 0 {
+			if bodyMask, _ := fallback["mask"].([]string); len(bodyMask) > 0 {
+				mask = bodyMask
+			}
 		}
 	}
 	if layer == "" && len(mask) == 0 {
 		return nil
 	}
-	f := exportGLTFPhysicsFilter{}
+	f := &exportGLTFPhysicsFilter{}
 	if layer != "" {
 		f.CollisionSystems = []string{layer}
 	}
 	if len(mask) > 0 {
 		f.CollideWithSystems = slices.Clone(mask)
 	}
-	idx := pe.addFilter(f)
-	return &idx
+	return f
 }
 
-func (e *glbExporter) exportColliderOrTrigger(pe *glbPhysicsExporter, o *sceneformat.ObjectDoc, nodeIdx int, resolved map[string]any, isTrigger bool, matIdx, filterIdx *int, suffix string) error {
-	baseOffset := math3d.Vec3{
-		X: cleanFloat32(float32(resolved["offsetX"].(float64))),
-		Y: cleanFloat32(float32(resolved["offsetY"].(float64))),
-		Z: cleanFloat32(float32(resolved["offsetZ"].(float64))),
+func finiteColliderPose(objID string, resolved map[string]any) (math3d.Vec3, math3d.Quat, error) {
+	off, err := finiteVec3From64("offset", [3]float64{
+		resolved["offsetX"].(float64),
+		resolved["offsetY"].(float64),
+		resolved["offsetZ"].(float64),
+	})
+	if err != nil {
+		return math3d.Vec3{}, math3d.Quat{}, fmt.Errorf("scenemodel: object %q collider %w", objID, err)
 	}
-	baseRot := eulerXYZToMathQuat(
-		float32(resolved["rotX"].(float64)),
-		float32(resolved["rotY"].(float64)),
-		float32(resolved["rotZ"].(float64)),
-	)
+	rotE, err := finiteVec3From64("rotation", [3]float64{
+		resolved["rotX"].(float64),
+		resolved["rotY"].(float64),
+		resolved["rotZ"].(float64),
+	})
+	if err != nil {
+		return math3d.Vec3{}, math3d.Quat{}, fmt.Errorf("scenemodel: object %q collider %w", objID, err)
+	}
+	return math3d.Vec3{X: off[0], Y: off[1], Z: off[2]}, eulerXYZToMathQuat(rotE[0], rotE[1], rotE[2]), nil
+}
+
+func (e *glbExporter) exportColliderOrTrigger(pe *glbPhysicsExporter, o *sceneformat.ObjectDoc, objNode *scene3d.Node, nodeIdx int, resolved map[string]any, isTrigger bool, getMat func() (*int, error), getFilter func() *int, suffix string) error {
+	baseOffset, baseRot, err := finiteColliderPose(o.ID, resolved)
+	if err != nil {
+		return err
+	}
+
+	attachParts := func(parts []exportPhysicsGeomPart, entryPos math3d.Vec3, entryRot math3d.Quat, entryTrigger bool, forceChild bool, namePrefix string) error {
+		for pi, part := range parts {
+			pos := entryPos.Add(entryRot.RotateVec3(part.pos))
+			rot := entryRot.Mul(part.rot).Norm()
+			scale := part.scale
+			if scale == (math3d.Vec3{}) {
+				scale = math3d.Vec3One()
+			}
+			needsChild := forceChild || len(parts) > 1 || pos != (math3d.Vec3{}) || !isIdentityQuat(rot) || !isUnitScale(scale) ||
+				(entryTrigger && pe.nodeEntry(nodeIdx).Trigger != nil) || (!entryTrigger && pe.nodeEntry(nodeIdx).Collider != nil)
+			targetIdx := nodeIdx
+			if needsChild {
+				childName := namePrefix
+				if len(parts) > 1 {
+					childName = fmt.Sprintf("%s_%d", namePrefix, pi)
+				}
+				var err error
+				targetIdx, err = e.addPhysicsChildNode(nodeIdx, childName, pos, rot, scale)
+				if err != nil {
+					return err
+				}
+			}
+			var matIdx *int
+			if !entryTrigger && getMat != nil {
+				var err error
+				matIdx, err = getMat()
+				if err != nil {
+					return err
+				}
+			}
+			var filterIdx *int
+			if getFilter != nil {
+				filterIdx = getFilter()
+			}
+			attachGeometryToNode(pe, targetIdx, part.geom, entryTrigger, matIdx, filterIdx)
+		}
+		return nil
+	}
 
 	// Compound collider3d.shapes.
 	if entries, _ := resolved["shapes"].([]map[string]any); len(entries) > 0 {
 		for i, entry := range entries {
-			entryOffset := math3d.Vec3{
-				X: cleanFloat32(float32(entry["offsetX"].(float64))),
-				Y: cleanFloat32(float32(entry["offsetY"].(float64))),
-				Z: cleanFloat32(float32(entry["offsetZ"].(float64))),
+			entryOffset, entryRot, err := finiteColliderPose(o.ID, entry)
+			if err != nil {
+				return err
 			}
-			entryRot := eulerXYZToMathQuat(
-				float32(entry["rotX"].(float64)),
-				float32(entry["rotY"].(float64)),
-				float32(entry["rotZ"].(float64)),
-			)
 			composedPos := baseOffset.Add(baseRot.RotateVec3(entryOffset))
 			composedRot := baseRot.Mul(entryRot).Norm()
 			entryTrigger := isTrigger
 			if et, ok := entry["isTrigger"].(bool); ok && et {
 				entryTrigger = true
 			}
-			geom, extraOffsetY, ok, err := e.buildPhysicsGeometry(pe, o, nodeIdx, entry)
+			parts, err := e.buildPhysicsGeometry(pe, o, objNode, nodeIdx, entry)
 			if err != nil {
 				return err
 			}
-			if !ok {
+			if len(parts) == 0 {
 				continue
 			}
-			if extraOffsetY != 0 {
-				composedPos = composedPos.Add(composedRot.RotateVec3(math3d.Vec3{Y: extraOffsetY}))
+			childPrefix := fmt.Sprintf("%s%s_%d", o.ID, suffix, i)
+			if err := attachParts(parts, composedPos, composedRot, entryTrigger, len(entries) > 1, childPrefix); err != nil {
+				return err
 			}
-			targetIdx := nodeIdx
-			if len(entries) > 1 || composedPos != (math3d.Vec3{}) || !isIdentityQuat(composedRot) || (entryTrigger && pe.nodeEntry(nodeIdx).Trigger != nil) || (!entryTrigger && pe.nodeEntry(nodeIdx).Collider != nil) {
-				childName := fmt.Sprintf("%s%s_%d", o.ID, suffix, i)
-				var err error
-				targetIdx, err = e.addPhysicsChildNode(nodeIdx, childName, composedPos, composedRot)
-				if err != nil {
-					return err
-				}
-			}
-			attachGeometryToNode(pe, targetIdx, geom, entryTrigger, matIdx, filterIdx)
 		}
 		return nil
 	}
 
-	geom, extraOffsetY, ok, err := e.buildPhysicsGeometry(pe, o, nodeIdx, resolved)
+	parts, err := e.buildPhysicsGeometry(pe, o, objNode, nodeIdx, resolved)
 	if err != nil {
 		return err
 	}
-	if !ok {
+	if len(parts) == 0 {
 		return nil
 	}
-	pos := baseOffset
-	if extraOffsetY != 0 {
-		pos = pos.Add(baseRot.RotateVec3(math3d.Vec3{Y: extraOffsetY}))
-	}
-	targetIdx := nodeIdx
-	if pos != (math3d.Vec3{}) || !isIdentityQuat(baseRot) || (isTrigger && pe.nodeEntry(nodeIdx).Trigger != nil) || (!isTrigger && pe.nodeEntry(nodeIdx).Collider != nil) {
-		var err error
-		targetIdx, err = e.addPhysicsChildNode(nodeIdx, o.ID+suffix, pos, baseRot)
-		if err != nil {
-			return err
-		}
-	}
-	attachGeometryToNode(pe, targetIdx, geom, isTrigger, matIdx, filterIdx)
-	return nil
+	return attachParts(parts, baseOffset, baseRot, isTrigger, false, o.ID+suffix)
 }
 
 func attachGeometryToNode(pe *glbPhysicsExporter, nodeIdx int, geom exportGLTFPhysicsGeometry, isTrigger bool, matIdx, filterIdx *int) {
@@ -745,41 +855,50 @@ func attachGeometryToNode(pe *glbPhysicsExporter, nodeIdx int, geom exportGLTFPh
 	}
 }
 
-func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneformat.ObjectDoc, nodeIdx int, resolved map[string]any) (exportGLTFPhysicsGeometry, float32, bool, error) {
+func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneformat.ObjectDoc, objNode *scene3d.Node, nodeIdx int, resolved map[string]any) ([]exportPhysicsGeomPart, error) {
 	shapeKind, _ := resolved["shape"].(string)
 	if shapeKind == "" {
 		shapeKind = "box"
 	}
+	single := func(g exportGLTFPhysicsGeometry, offsetY float32) []exportPhysicsGeomPart {
+		return []exportPhysicsGeomPart{{
+			geom:  g,
+			pos:   math3d.Vec3{Y: offsetY},
+			rot:   math3d.QuatIdentity(),
+			scale: math3d.Vec3One(),
+		}}
+	}
+
 	switch shapeKind {
 	case "box":
 		w := cleanFloat32(float32(resolved["width"].(float64)))
 		h := cleanFloat32(float32(resolved["height"].(float64)))
 		d := cleanFloat32(float32(resolved["depth"].(float64)))
-		if w <= 0 || h <= 0 || d <= 0 {
-			return exportGLTFPhysicsGeometry{}, 0, false, fmt.Errorf("scenemodel: object %q box collider dimensions must be positive", o.ID)
+		if !isFinite(w) || !isFinite(h) || !isFinite(d) || w <= 0 || h <= 0 || d <= 0 {
+			return nil, fmt.Errorf("scenemodel: object %q box collider dimensions must be finite and positive", o.ID)
 		}
 		idx := pe.addShape(exportGLTFImplicitShape{
 			Type: gltf.ImplicitBox,
 			Box:  &exportGLTFImplicitBox{Size: [3]float32{w, h, d}},
 		})
-		return exportGLTFPhysicsGeometry{Shape: &idx}, 0, true, nil
+		return single(exportGLTFPhysicsGeometry{Shape: &idx}, 0), nil
 
 	case "sphere":
 		r := cleanFloat32(float32(resolved["radius"].(float64)))
-		if r <= 0 {
-			return exportGLTFPhysicsGeometry{}, 0, false, fmt.Errorf("scenemodel: object %q sphere collider radius must be positive", o.ID)
+		if !isFinite(r) || r <= 0 {
+			return nil, fmt.Errorf("scenemodel: object %q sphere collider radius must be finite and positive", o.ID)
 		}
 		idx := pe.addShape(exportGLTFImplicitShape{
 			Type:   gltf.ImplicitSphere,
 			Sphere: &exportGLTFImplicitSphere{Radius: r},
 		})
-		return exportGLTFPhysicsGeometry{Shape: &idx}, 0, true, nil
+		return single(exportGLTFPhysicsGeometry{Shape: &idx}, 0), nil
 
 	case "capsule":
 		r := cleanFloat32(float32(resolved["radius"].(float64)))
 		totalH := cleanFloat32(float32(resolved["height"].(float64)))
-		if r <= 0 {
-			return exportGLTFPhysicsGeometry{}, 0, false, fmt.Errorf("scenemodel: object %q capsule collider radius must be positive", o.ID)
+		if !isFinite(r) || !isFinite(totalH) || r <= 0 {
+			return nil, fmt.Errorf("scenemodel: object %q capsule collider radius and height must be finite and radius positive", o.ID)
 		}
 		segH := cleanFloat32(totalH - 2*r)
 		if segH <= 0 {
@@ -788,7 +907,7 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 				Type:   gltf.ImplicitSphere,
 				Sphere: &exportGLTFImplicitSphere{Radius: r},
 			})
-			return exportGLTFPhysicsGeometry{Shape: &idx}, 0, true, nil
+			return single(exportGLTFPhysicsGeometry{Shape: &idx}, 0), nil
 		}
 		idx := pe.addShape(exportGLTFImplicitShape{
 			Type: gltf.ImplicitCapsule,
@@ -798,22 +917,22 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 				RadiusBottom: r,
 			},
 		})
-		return exportGLTFPhysicsGeometry{Shape: &idx}, 0, true, nil
+		return single(exportGLTFPhysicsGeometry{Shape: &idx}, 0), nil
 
 	case "taperedCapsule":
 		rBot := cleanFloat32(float32(resolved["radius"].(float64)))
 		rTop := cleanFloat32(float32(resolved["topRadius"].(float64)))
 		totalH := cleanFloat32(float32(resolved["height"].(float64)))
 		maxR := max(rBot, rTop)
-		if rBot < 0 || rTop < 0 || maxR <= 0 {
-			return exportGLTFPhysicsGeometry{}, 0, false, fmt.Errorf("scenemodel: object %q taperedCapsule collider radius must be positive", o.ID)
+		if !isFinite(rBot) || !isFinite(rTop) || !isFinite(totalH) || rBot < 0 || rTop < 0 || maxR <= 0 {
+			return nil, fmt.Errorf("scenemodel: object %q taperedCapsule collider radius and height must be finite and radius positive", o.ID)
 		}
 		if totalH <= 2*maxR {
 			idx := pe.addShape(exportGLTFImplicitShape{
 				Type:   gltf.ImplicitSphere,
 				Sphere: &exportGLTFImplicitSphere{Radius: maxR},
 			})
-			return exportGLTFPhysicsGeometry{Shape: &idx}, 0, true, nil
+			return single(exportGLTFPhysicsGeometry{Shape: &idx}, 0), nil
 		}
 		segH := cleanFloat32(totalH - rBot - rTop)
 		midShiftY := cleanFloat32((rBot - rTop) * 0.5)
@@ -825,13 +944,13 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 				RadiusBottom: rBot,
 			},
 		})
-		return exportGLTFPhysicsGeometry{Shape: &idx}, midShiftY, true, nil
+		return single(exportGLTFPhysicsGeometry{Shape: &idx}, midShiftY), nil
 
 	case "cylinder":
 		r := cleanFloat32(float32(resolved["radius"].(float64)))
 		h := cleanFloat32(float32(resolved["height"].(float64)))
-		if r <= 0 || h <= 0 {
-			return exportGLTFPhysicsGeometry{}, 0, false, fmt.Errorf("scenemodel: object %q cylinder collider radius and height must be positive", o.ID)
+		if !isFinite(r) || !isFinite(h) || r <= 0 || h <= 0 {
+			return nil, fmt.Errorf("scenemodel: object %q cylinder collider radius and height must be finite and positive", o.ID)
 		}
 		idx := pe.addShape(exportGLTFImplicitShape{
 			Type: gltf.ImplicitCylinder,
@@ -841,14 +960,14 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 				RadiusBottom: r,
 			},
 		})
-		return exportGLTFPhysicsGeometry{Shape: &idx}, 0, true, nil
+		return single(exportGLTFPhysicsGeometry{Shape: &idx}, 0), nil
 
 	case "taperedCylinder":
 		rBot := cleanFloat32(float32(resolved["radius"].(float64)))
 		rTop := cleanFloat32(float32(resolved["topRadius"].(float64)))
 		h := cleanFloat32(float32(resolved["height"].(float64)))
-		if rBot < 0 || rTop < 0 || max(rBot, rTop) <= 0 || h <= 0 {
-			return exportGLTFPhysicsGeometry{}, 0, false, fmt.Errorf("scenemodel: object %q taperedCylinder collider radius and height must be positive", o.ID)
+		if !isFinite(rBot) || !isFinite(rTop) || !isFinite(h) || rBot < 0 || rTop < 0 || max(rBot, rTop) <= 0 || h <= 0 {
+			return nil, fmt.Errorf("scenemodel: object %q taperedCylinder collider radius and height must be finite and positive", o.ID)
 		}
 		idx := pe.addShape(exportGLTFImplicitShape{
 			Type: gltf.ImplicitCylinder,
@@ -858,13 +977,13 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 				RadiusBottom: rBot,
 			},
 		})
-		return exportGLTFPhysicsGeometry{Shape: &idx}, 0, true, nil
+		return single(exportGLTFPhysicsGeometry{Shape: &idx}, 0), nil
 
 	case "cone":
 		r := cleanFloat32(float32(resolved["radius"].(float64)))
 		h := cleanFloat32(float32(resolved["height"].(float64)))
-		if r <= 0 || h <= 0 {
-			return exportGLTFPhysicsGeometry{}, 0, false, fmt.Errorf("scenemodel: object %q cone collider radius and height must be positive", o.ID)
+		if !isFinite(r) || !isFinite(h) || r <= 0 || h <= 0 {
+			return nil, fmt.Errorf("scenemodel: object %q cone collider radius and height must be finite and positive", o.ID)
 		}
 		idx := pe.addShape(exportGLTFImplicitShape{
 			Type: gltf.ImplicitCylinder,
@@ -874,7 +993,7 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 				RadiusBottom: r,
 			},
 		})
-		return exportGLTFPhysicsGeometry{Shape: &idx}, 0, true, nil
+		return single(exportGLTFPhysicsGeometry{Shape: &idx}, 0), nil
 
 	case "convex", "trimesh":
 		isConvex := shapeKind == "convex"
@@ -882,27 +1001,34 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 			if decompose, _ := resolved["decompose"].(bool); decompose {
 				e.addSkip("physics_property", o.ID, "convex decompose has no KHR_physics_rigid_bodies equivalent")
 			}
+			if maxVerts, _ := resolved["maxVertices"].(int); maxVerts > 0 {
+				e.addSkip("physics_property", o.ID, "convex maxVertices has no KHR_physics_rigid_bodies equivalent")
+			}
 		}
 		if subNodeName, _ := resolved["node"].(string); subNodeName != "" {
-			if geom, ok := e.findModelSubNodeGeometry(o.ID, subNodeName, isConvex); ok {
-				return geom, 0, true, nil
+			if parts := e.findModelSubNodeGeometry(o.ID, objNode, subNodeName, isConvex); len(parts) > 0 {
+				return parts, nil
 			}
 			e.addSkip("physics_collider", o.ID, fmt.Sprintf("convex shape node %q has no exported mesh geometry", subNodeName))
-			return exportGLTFPhysicsGeometry{}, 0, false, nil
+			return nil, nil
 		}
 		if geom, ok := e.resolveNodeMeshGeometry(nodeIdx, isConvex); ok {
-			return geom, 0, true, nil
+			return single(geom, 0), nil
+		}
+		// Under Flatten, a multi-node model's mesh nodes are root nodes rather than children of nodeIdx.
+		if parts := e.findModelMeshParts(o.ID, objNode, isConvex); len(parts) > 0 {
+			return parts, nil
 		}
 		e.addSkip("physics_collider", o.ID, fmt.Sprintf("%s collider has no exported mesh geometry", shapeKind))
-		return exportGLTFPhysicsGeometry{}, 0, false, nil
+		return nil, nil
 
 	case "heightfield":
 		e.addSkip("physics_collider", o.ID, "heightfield colliders have no KHR_physics_rigid_bodies equivalent")
-		return exportGLTFPhysicsGeometry{}, 0, false, nil
+		return nil, nil
 
 	default:
 		e.addSkip("physics_collider", o.ID, fmt.Sprintf("%s colliders have no KHR_physics_rigid_bodies equivalent", shapeKind))
-		return exportGLTFPhysicsGeometry{}, 0, false, nil
+		return nil, nil
 	}
 }
 
@@ -922,20 +1048,95 @@ func (e *glbExporter) resolveNodeMeshGeometry(nodeIdx int, convexHull bool) (exp
 	return exportGLTFPhysicsGeometry{}, false
 }
 
-func (e *glbExporter) findModelSubNodeGeometry(objID, subNodeName string, convexHull bool) (exportGLTFPhysicsGeometry, bool) {
+func (e *glbExporter) findModelSubNodeGeometry(objID string, objNode *scene3d.Node, subNodeName string, convexHull bool) []exportPhysicsGeomPart {
 	m := e.built.Models[objID]
 	if m == nil {
-		return exportGLTFPhysicsGeometry{}, false
+		return nil
 	}
 	for _, sn := range m.Nodes {
 		if sn == nil || sn.Name != subNodeName {
 			continue
 		}
-		if idx, ok := e.nodeIndex[sn]; ok {
-			return e.resolveNodeMeshGeometry(idx, convexHull)
+		idx, ok := e.nodeIndex[sn]
+		if !ok {
+			continue
 		}
+		geom, ok := e.resolveNodeMeshGeometry(idx, convexHull)
+		if !ok {
+			continue
+		}
+		pos, rot, scale := relativeNodeTransform(objNode, sn)
+		return []exportPhysicsGeomPart{{geom: geom, pos: pos, rot: rot, scale: scale}}
 	}
-	return exportGLTFPhysicsGeometry{}, false
+	return nil
+}
+
+// findModelMeshParts collects exported mesh nodes of a multi-node model relative to objNode, used when Flatten detaches model child nodes from objNode.
+func (e *glbExporter) findModelMeshParts(objID string, objNode *scene3d.Node, convexHull bool) []exportPhysicsGeomPart {
+	m := e.built.Models[objID]
+	if m == nil {
+		return nil
+	}
+	var parts []exportPhysicsGeomPart
+	seen := make(map[*scene3d.Node]bool)
+	for _, sn := range m.Nodes {
+		if sn == nil || seen[sn] {
+			continue
+		}
+		seen[sn] = true
+		idx, ok := e.nodeIndex[sn]
+		if !ok {
+			continue
+		}
+		var meshIdx int
+		switch {
+		case e.nodes[idx].Mesh != nil:
+			meshIdx = *e.nodes[idx].Mesh
+		case e.meshNodeOf[idx] > 0 && e.nodes[e.meshNodeOf[idx]].Mesh != nil:
+			meshIdx = *e.nodes[e.meshNodeOf[idx]].Mesh
+		default:
+			continue
+		}
+		pos, rot, scale := relativeNodeTransform(objNode, sn)
+		parts = append(parts, exportPhysicsGeomPart{
+			geom:  exportGLTFPhysicsGeometry{Mesh: &meshIdx, ConvexHull: convexHull},
+			pos:   pos,
+			rot:   rot,
+			scale: scale,
+		})
+	}
+	return parts
+}
+
+func relativeNodeTransform(parent, child *scene3d.Node) (math3d.Vec3, math3d.Quat, math3d.Vec3) {
+	if parent == nil || child == nil || parent == child {
+		return math3d.Vec3{}, math3d.QuatIdentity(), math3d.Vec3One()
+	}
+	var relMat math3d.Mat4
+	if inv, ok := parent.WorldMatrix().Inverse(); ok {
+		relMat = inv.Mul(child.WorldMatrix())
+	} else {
+		return math3d.Vec3{}, math3d.QuatIdentity(), math3d.Vec3One()
+	}
+	if pos, rot, scale, ok := relMat.Decompose(); ok {
+		if pos.LenSq() < 1e-10 {
+			pos = math3d.Vec3{}
+		}
+		rot = normalizeExportQuat(rot)
+		if isIdentityQuat(rot) {
+			rot = math3d.QuatIdentity()
+		}
+		if isUnitScale(scale) {
+			scale = math3d.Vec3One()
+		}
+		return pos, rot, scale
+	}
+	pos, rot := relativeAttachmentTransform(parent, child.WorldTransform().Pos, normalizeExportQuat(child.WorldTransform().Rot))
+	return pos, rot, math3d.Vec3One()
+}
+
+func isUnitScale(s math3d.Vec3) bool {
+	return math.Abs(float64(s.X-1)) < 1e-5 && math.Abs(float64(s.Y-1)) < 1e-5 && math.Abs(float64(s.Z-1)) < 1e-5
 }
 
 func (e *glbExporter) gltfNodeSubtreeHasMesh(nodeIdx int) bool {
@@ -950,8 +1151,11 @@ func (e *glbExporter) gltfNodeSubtreeHasMesh(nodeIdx int) bool {
 	return false
 }
 
-func (e *glbExporter) addPhysicsChildNode(parentIdx int, name string, pos math3d.Vec3, rot math3d.Quat) (int, error) {
-	gn, err := makeGLTFNode(name, math3d.Transform{Pos: pos, Rot: rot, Scale: math3d.Vec3One()})
+func (e *glbExporter) addPhysicsChildNode(parentIdx int, name string, pos math3d.Vec3, rot math3d.Quat, scale math3d.Vec3) (int, error) {
+	if scale == (math3d.Vec3{}) {
+		scale = math3d.Vec3One()
+	}
+	gn, err := makeGLTFNode(name, math3d.Transform{Pos: pos, Rot: rot, Scale: scale})
 	if err != nil {
 		return -1, err
 	}
@@ -970,6 +1174,50 @@ func (e *glbExporter) addPhysicsRootNode(name string, pos math3d.Vec3, rot math3
 	e.nodes = append(e.nodes, gn)
 	e.rootNodes = append(e.rootNodes, idx)
 	return idx, nil
+}
+
+func validateJoint3DExportFields(objID string, resolved map[string]any, bodyAID, bodyBID string) error {
+	if bodyAID == bodyBID {
+		return fmt.Errorf("scenemodel: object %q joint3d: bodyA and bodyB must name different objects (both %q)", objID, bodyAID)
+	}
+	for _, f := range []string{
+		"anchorX", "anchorY", "anchorZ", "axisX", "axisY", "axisZ",
+		"min", "max", "limitRestitution", "limitStiffness", "limitDamping",
+		"minDistance", "maxDistance", "stiffness", "damping",
+		"motorTargetVel", "motorMax", "driveTarget", "driveStiffness", "driveDamping", "driveMax",
+		"planeX", "planeY", "planeZ",
+		"swingMin1", "swingMax1", "swingMin2", "swingMax2", "minTwist", "maxTwist",
+		"breakForce", "breakTorque",
+	} {
+		v := cleanFloat32(float32(resolved[f].(float64)))
+		if !isFinite(v) {
+			return fmt.Errorf("scenemodel: object %q joint3d %s must be finite", objID, f)
+		}
+	}
+	for _, f := range []string{"motorTargetVelVec", "driveTargetRot"} {
+		if _, err := finiteVec3From64(f, resolved[f].([3]float64)); err != nil {
+			return fmt.Errorf("scenemodel: object %q joint3d %w", objID, err)
+		}
+	}
+	if resolved["min"].(float64) > resolved["max"].(float64) {
+		return fmt.Errorf("scenemodel: object %q joint3d min (%v) must not exceed max (%v)", objID, resolved["min"], resolved["max"])
+	}
+	if resolved["minDistance"].(float64) > resolved["maxDistance"].(float64) {
+		return fmt.Errorf("scenemodel: object %q joint3d minDistance (%v) must not exceed maxDistance (%v)", objID, resolved["minDistance"], resolved["maxDistance"])
+	}
+	if resolved["swingMin1"].(float64) > resolved["swingMax1"].(float64) {
+		return fmt.Errorf("scenemodel: object %q joint3d swingMin1 (%v) must not exceed swingMax1 (%v)", objID, resolved["swingMin1"], resolved["swingMax1"])
+	}
+	if resolved["swingMin2"].(float64) > resolved["swingMax2"].(float64) {
+		return fmt.Errorf("scenemodel: object %q joint3d swingMin2 (%v) must not exceed swingMax2 (%v)", objID, resolved["swingMin2"], resolved["swingMax2"])
+	}
+	if resolved["minTwist"].(float64) > resolved["maxTwist"].(float64) {
+		return fmt.Errorf("scenemodel: object %q joint3d minTwist (%v) must not exceed maxTwist (%v)", objID, resolved["minTwist"], resolved["maxTwist"])
+	}
+	if resolved["kind"].(string) == "ball" && resolved["limits"].(bool) && resolved["max"].(float64) < 0 {
+		return fmt.Errorf("scenemodel: object %q joint3d ball cone max (%v) must be non-negative", objID, resolved["max"])
+	}
+	return nil
 }
 
 func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneformat.ComponentRegistry, o *sceneformat.ObjectDoc, n *scene3d.Node) error {
@@ -997,6 +1245,10 @@ func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneforma
 		bodyAID = o.ID
 	}
 	bodyBID := bodyBRef.ID
+
+	if err := validateJoint3DExportFields(o.ID, resolved, bodyAID, bodyBID); err != nil {
+		return err
+	}
 
 	nodeAObj := e.built.Objects[bodyAID]
 	nodeAIdx, okA := e.nodeIndex[nodeAObj]
@@ -1071,7 +1323,8 @@ func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneforma
 		driveDamp := cleanFloat32(float32(resolved["driveDamping"].(float64)))
 		driveTarget := cleanFloat32(float32(resolved["driveTarget"].(float64)))
 		driveMax := cleanFloat32(float32(resolved["driveMax"].(float64)))
-		if driveStiff > 0 || driveDamp > 0 {
+		hasPosDrive := driveStiff > 0 || driveDamp > 0
+		if hasPosDrive {
 			d := exportGLTFPhysicsDrive{
 				Type:           dType,
 				Mode:           gltf.PhysicsDriveForce,
@@ -1087,12 +1340,18 @@ func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneforma
 		}
 		motorMax := cleanFloat32(float32(resolved["motorMax"].(float64)))
 		if motorMax > 0 {
+			if hasPosDrive {
+				e.addSkip("physics_property", o.ID, "simultaneous position drive and velocity motor on the same axis cannot both be expressed in KHR_physics_rigid_bodies")
+				return
+			}
 			motorVel := cleanFloat32(float32(resolved["motorTargetVel"].(float64)))
+			damp := defaultMotorDriveDamping
 			d := exportGLTFPhysicsDrive{
 				Type:           dType,
 				Mode:           gltf.PhysicsDriveForce,
 				Axis:           axis,
 				VelocityTarget: &motorVel,
+				Damping:        &damp,
 				MaxForce:       &motorMax,
 			}
 			drives = append(drives, d)
@@ -1164,12 +1423,31 @@ func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneforma
 		}
 		frameLocalRot = basisQuatFromYX(twist, plane)
 		limits = append(limits, exportGLTFPhysicsLimit{LinearAxes: []int{0, 1, 2}, Min: &zero, Max: &zero})
-		if resolved["limits"].(bool) {
+
+		// Match sceneformat's independent swing/twist limit enable rules.
+		hasSwing := hasRawKey(rawMap, "swingMin1") || hasRawKey(rawMap, "swingMax1") || hasRawKey(rawMap, "swingMin2") || hasRawKey(rawMap, "swingMax2")
+		hasTwist := hasRawKey(rawMap, "minTwist") || hasRawKey(rawMap, "maxTwist")
+		var enableSwing, enableTwist bool
+		if hasRawKey(rawMap, "limits") {
+			if resolved["limits"].(bool) {
+				if hasSwing || hasTwist {
+					enableSwing, enableTwist = hasSwing, hasTwist
+				} else {
+					enableSwing, enableTwist = true, true
+				}
+			}
+		} else {
+			enableSwing, enableTwist = hasSwing, hasTwist
+		}
+
+		if enableTwist {
 			tMin := cleanFloat32(float32(resolved["minTwist"].(float64)))
 			tMax := cleanFloat32(float32(resolved["maxTwist"].(float64)))
 			lt := exportGLTFPhysicsLimit{AngularAxes: []int{1}, Min: &tMin, Max: &tMax}
 			addSoftness(&lt, limitStiff, limitDamp)
-
+			limits = append(limits, lt)
+		}
+		if enableSwing {
 			s1Min := cleanFloat32(float32(resolved["swingMin1"].(float64)))
 			s1Max := cleanFloat32(float32(resolved["swingMax1"].(float64)))
 			ls1 := exportGLTFPhysicsLimit{AngularAxes: []int{0}, Min: &s1Min, Max: &s1Max}
@@ -1180,15 +1458,21 @@ func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneforma
 			s2Max := cleanFloat32(float32(-resolved["swingMin2"].(float64)))
 			ls2 := exportGLTFPhysicsLimit{AngularAxes: []int{2}, Min: &s2Min, Max: &s2Max}
 			addSoftness(&ls2, limitStiff, limitDamp)
-			limits = append(limits, lt, ls1, ls2)
+			limits = append(limits, ls1, ls2)
 		}
+
 		driveStiff := cleanFloat32(float32(resolved["driveStiffness"].(float64)))
 		driveDamp := cleanFloat32(float32(resolved["driveDamping"].(float64)))
-		if driveStiff > 0 || driveDamp > 0 {
+		hasPosDrive := driveStiff > 0 || driveDamp > 0
+		if hasPosDrive {
 			rotTarget := resolved["driveTargetRot"].([3]float64)
+			targetAngles := mapEulerIntoFrame(
+				[3]float32{float32(rotTarget[0]), float32(rotTarget[1]), float32(rotTarget[2])},
+				frameLocalRot,
+			)
 			driveMax := cleanFloat32(float32(resolved["driveMax"].(float64)))
 			for axis := range 3 {
-				pt := cleanFloat32(float32(rotTarget[axis]))
+				pt := cleanFloat32(targetAngles[axis])
 				s, d := driveStiff, driveDamp
 				dr := exportGLTFPhysicsDrive{
 					Type:           gltf.PhysicsDriveAngular,
@@ -1203,6 +1487,32 @@ func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneforma
 					dr.MaxForce = &mf
 				}
 				drives = append(drives, dr)
+			}
+		}
+		if motorMax := cleanFloat32(float32(resolved["motorMax"].(float64))); motorMax > 0 {
+			if hasPosDrive {
+				e.addSkip("physics_property", o.ID, "simultaneous orientation drive and angular velocity motor on swingTwist cannot both be expressed in KHR_physics_rigid_bodies")
+			} else {
+				mv := resolved["motorTargetVelVec"].([3]float64)
+				localVel := math3d.Vec3{X: float32(mv[0]), Y: float32(mv[1]), Z: float32(mv[2])}
+				frameVel := frameLocalRot.Inverse().RotateVec3(localVel)
+				vels := [3]float32{cleanFloat32(frameVel.X), cleanFloat32(frameVel.Y), cleanFloat32(frameVel.Z)}
+				for axis := range 3 {
+					if vels[axis] == 0 {
+						continue
+					}
+					vt := vels[axis]
+					damp := defaultMotorDriveDamping
+					mf := motorMax
+					drives = append(drives, exportGLTFPhysicsDrive{
+						Type:           gltf.PhysicsDriveAngular,
+						Mode:           gltf.PhysicsDriveForce,
+						Axis:           axis,
+						VelocityTarget: &vt,
+						Damping:        &damp,
+						MaxForce:       &mf,
+					})
+				}
 			}
 		}
 
@@ -1243,21 +1553,25 @@ func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneforma
 					if isAngular {
 						dType = gltf.PhysicsDriveAngular
 					}
-					stiff := cleanFloat32(float32(ax.Stiffness))
 					damp := cleanFloat32(float32(ax.Damping))
 					dr := exportGLTFPhysicsDrive{
-						Type:      dType,
-						Mode:      gltf.PhysicsDriveForce,
-						Axis:      i,
-						Stiffness: &stiff,
-						Damping:   &damp,
+						Type: dType,
+						Mode: gltf.PhysicsDriveForce,
+						Axis: i,
 					}
 					if ax.Drive == "position" {
 						pt := cleanFloat32(float32(ax.TargetPos))
+						stiff := cleanFloat32(float32(ax.Stiffness))
 						dr.PositionTarget = &pt
+						dr.Stiffness = &stiff
+						dr.Damping = &damp
 					} else {
 						vt := cleanFloat32(float32(ax.TargetVel))
+						if damp == 0 {
+							damp = defaultMotorDriveDamping
+						}
 						dr.VelocityTarget = &vt
+						dr.Damping = &damp
 					}
 					if ax.MaxForce > 0 {
 						mf := cleanFloat32(float32(ax.MaxForce))
@@ -1292,7 +1606,7 @@ func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneforma
 			connectedNodeIdx = nodeBIdx
 		} else {
 			var err error
-			connectedNodeIdx, err = e.addPhysicsChildNode(nodeBIdx, o.ID+"_connected", relPosB, relRotB)
+			connectedNodeIdx, err = e.addPhysicsChildNode(nodeBIdx, o.ID+"_connected", relPosB, relRotB, math3d.Vec3One())
 			if err != nil {
 				return err
 			}
@@ -1304,7 +1618,7 @@ func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneforma
 	jointNodeIdx := nodeAIdx
 	if relPosA != (math3d.Vec3{}) || !isIdentityQuat(relRotA) || pe.nodeEntry(nodeAIdx).Joint != nil {
 		var err error
-		jointNodeIdx, err = e.addPhysicsChildNode(nodeAIdx, o.ID+"_joint", relPosA, relRotA)
+		jointNodeIdx, err = e.addPhysicsChildNode(nodeAIdx, o.ID+"_joint", relPosA, relRotA, math3d.Vec3One())
 		if err != nil {
 			return err
 		}
@@ -1364,6 +1678,38 @@ func eulerXYZToMathQuat(rx, ry, rz float32) math3d.Quat {
 	qy := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, ry)
 	qz := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, rz)
 	return qz.Mul(qy).Mul(qx).Norm()
+}
+
+// mapEulerIntoFrame re-expresses an object-local XYZ Euler target rotation (Rz * Ry * Rx) in the joint attachment frame defined by frameLocalRot.
+func mapEulerIntoFrame(euler [3]float32, frameLocalRot math3d.Quat) [3]float32 {
+	if isIdentityQuat(frameLocalRot) || euler == ([3]float32{}) {
+		return euler
+	}
+	q := eulerXYZToMathQuat(euler[0], euler[1], euler[2])
+	qf := frameLocalRot.Inverse().Mul(q).Mul(frameLocalRot).Norm()
+	return quatToEulerXYZ(qf)
+}
+
+func quatToEulerXYZ(q math3d.Quat) [3]float32 {
+	q = normalizeExportQuat(q)
+	x, y, z, w := float64(q.X), float64(q.Y), float64(q.Z), float64(q.W)
+	// R = Rz * Ry * Rx
+	sinY := 2 * (w*y - z*x)
+	var rx, ry, rz float64
+	if sinY >= 1-1e-6 {
+		ry = math.Pi / 2
+		rx = 0
+		rz = 2 * math.Atan2(x, w)
+	} else if sinY <= -1+1e-6 {
+		ry = -math.Pi / 2
+		rx = 0
+		rz = -2 * math.Atan2(x, w)
+	} else {
+		ry = math.Asin(sinY)
+		rx = math.Atan2(2*(w*x+y*z), 1-2*(x*x+y*y))
+		rz = math.Atan2(2*(w*z+x*y), 1-2*(y*y+z*z))
+	}
+	return [3]float32{cleanFloat32(float32(rx)), cleanFloat32(float32(ry)), cleanFloat32(float32(rz))}
 }
 
 func isIdentityQuat(q math3d.Quat) bool {
