@@ -24,11 +24,11 @@ Status: implemented
 
 ## Consequences
 
-- `RenderCamera` builds materials from `scenemodel.Material`, which carries no dispersion until #4088 lands, so nothing outside the package can turn it on yet. That wiring is one field in `partMaterial`.
+- `RenderCamera` reads `KHR_materials_dispersion` from `scenemodel.Material` via `partMaterial`, for transmissive parts only: nothing else refracts, and a non-zero value on an opaque material would send its bake off the RayQuery path for no visible change.
 - Light through dispersive glass carries color noise that needs more samples or photons.
 - The photon map stores RGB flux, so a caustic seen through dispersive glass combines two independent wavelengths, one from the light's side and one from the camera's.
 - The indirect clamp applies per channel after the wavelength's color, so it cuts very bright light a little sooner on such paths.
 
 ## Verification
 
-`dispersion_internal_test.go` covers the index against the Abbe number's definition, the spectrum against an independent fit of the color matching functions, a prism's caustic and the view through one against Snell's law, white furnaces, `DirectOnly`, shadow rays, the bits with dispersion off, worker counts, plan replay, the GPU modes and refusals.
+`dispersion_internal_test.go` covers the index against the Abbe number's definition, the spectrum against an independent fit of the color matching functions, a prism's caustic and the view through one against Snell's law, white furnaces, `DirectOnly`, shadow rays, the bits with dispersion off, worker counts, plan replay, the GPU modes and refusals. `TestPartMaterialDispersion` and `TestRenderCameraGLTFDispersion` cover the plumbing from `scenemodel.Material` and glTF.

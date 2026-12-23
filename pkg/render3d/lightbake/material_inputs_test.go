@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"slices"
 	"testing"
 	"testing/fstest"
 
@@ -586,5 +587,55 @@ layers:
 	}, nil).At(w/2, h/2)
 	if glassFilm.Sub(glassPlain).Len() < 0.05 {
 		t.Errorf("transmissive glass film = %v, plain = %v, want visible thin-film shift", glassFilm, glassPlain)
+	}
+}
+
+// TestRenderCameraGLTFDispersion checks that RenderCamera reads KHR_materials_dispersion from a glTF model through scenemodel.Build: dispersion 0, and any dispersion on an opaque material, render the bits of a material without the extension, and dispersive glass splits a gray sky gradient into colors.
+func TestRenderCameraGLTFDispersion(t *testing.T) {
+	const w, h = 16, 16
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 1, Y: 0.8, Z: 2}, math3d.DegToRad(30), 1, 0.1, 10)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	render := func(transmission float32, dispersion any) *lightbake.CameraImage {
+		t.Helper()
+		q := testQuad(4, 4)
+		exts := map[string]any{"KHR_materials_transmission": map[string]any{"transmissionFactor": transmission}, "KHR_materials_ior": map[string]any{"ior": 1.8}}
+		q.extensions = []string{"KHR_materials_transmission", "KHR_materials_ior"}
+		if dispersion != nil {
+			exts["KHR_materials_dispersion"] = map[string]any{"dispersion": dispersion}
+			q.extensions = append(q.extensions, "KHR_materials_dispersion")
+		}
+		q.material = map[string]any{"pbrMetallicRoughness": map[string]any{"metallicFactor": 0, "roughnessFactor": 0.05}, "extensions": exts}
+		built := buildTestScene(t, `version: 4
+environment:
+  sky: {kind: gradient, zenith: "#ffffff", horizon: "#808080", ground: "#000000"}
+layers:
+  - name: world
+    objects:
+      - {id: quad, model: quad.gltf}
+`, fstest.MapFS{"quad.gltf": {Data: gltfJSON(t, q)}})
+		img, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 16, Bounces: 2, Seed: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return img
+	}
+	chroma := func(img *lightbake.CameraImage) float64 {
+		var sum float64
+		for _, c := range img.Pix {
+			sum += float64(max(c.X, c.Y, c.Z) - min(c.X, c.Y, c.Z))
+		}
+		return sum / float64(len(img.Pix))
+	}
+	glass := render(1, nil)
+	if !slices.Equal(render(1, 0).Pix, glass.Pix) {
+		t.Error("dispersion 0 changed the render of glass")
+	}
+	if !slices.Equal(render(0, 5).Pix, render(0, nil).Pix) {
+		t.Error("dispersion changed the render of an opaque material")
+	}
+	plain, split := chroma(glass), chroma(render(1, 5))
+	t.Logf("mean chroma: %.4f without dispersion, %.4f with", plain, split)
+	if plain > 0.01 || split < plain+0.02 {
+		t.Errorf("mean chroma = %v without dispersion and %v with, want gray and colored", plain, split)
 	}
 }
