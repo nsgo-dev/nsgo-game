@@ -2410,4 +2410,96 @@ layers:
 	}
 	soundScene.StopAll()
 	app.Settle()
+
+	// 5. Listener with FarModeClamp: omitted farMode inherits FarModeClamp, while explicit farMode: cull overrides it.
+	inheritYAML := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: inherit_emitter
+        x: 500
+        y: 0
+        posZ: -500
+        sound:
+          sound: sounds/waterfall.sound.yaml
+          autoplay: true
+          loop: true
+          near: 10
+          far: 110
+          rolloff: inverse
+      - id: override_cull
+        x: 500
+        y: 0
+        posZ: -500
+        sound:
+          sound: sounds/waterfall.sound.yaml
+          autoplay: true
+          loop: true
+          near: 10
+          far: 110
+          farMode: cull
+          rolloff: inverse
+`
+	inheritDoc, err := sceneformat.Parse([]byte(inheritYAML))
+	if err != nil {
+		t.Fatalf("Parse inheritYAML: %v", err)
+	}
+
+	builtInherit, err := sceneformat.Build(inheritDoc, resolver)
+	if err != nil {
+		t.Fatalf("Build inheritDoc: %v", err)
+	}
+	builtInherit.SoundMixer = mixer
+	clampListener2D := sound.Listener2D{
+		Position: math2d.V2(0, 0),
+		Near:     10,
+		Far:      110,
+		FarMode:  sound.FarModeClamp,
+		PanWidth: 200,
+	}
+	builtInherit.UpdateSounds(clampListener2D, 16*time.Millisecond)
+	app.Settle()
+
+	inh2D := builtInherit.Objects["inherit_emitter"].SoundEmitter
+	ovr2D := builtInherit.Objects["override_cull"].SoundEmitter
+	if !inh2D.Playing() || inh2D.Culled() || !near32(inh2D.Playback().Gain(), wantInv) {
+		t.Fatalf("2D omitted farMode with FarModeClamp listener: playing=%v culled=%v gain=%v, want true/false/%v", inh2D.Playing(), inh2D.Culled(), inh2D.Playback().Gain(), wantInv)
+	}
+	if ovr2D.Playing() || !ovr2D.Culled() || ovr2D.Playback() != nil {
+		t.Fatalf("2D farMode: cull overriding FarModeClamp listener: playing=%v culled=%v pb=%v, want false/true/nil", ovr2D.Playing(), ovr2D.Culled(), ovr2D.Playback())
+	}
+	builtInherit.StopSounds()
+	app.Settle()
+
+	nodesInherit, err := sceneformat.BuildNodes3D(inheritDoc, scene3d.NewScene().Root())
+	if err != nil {
+		t.Fatalf("BuildNodes3D inheritDoc: %v", err)
+	}
+	scene3DInherit, err := sceneformat.BuildSoundEmitters3D(inheritDoc, nodesInherit, resolver.SoundMap)
+	if err != nil {
+		t.Fatalf("BuildSoundEmitters3D inheritDoc: %v", err)
+	}
+	scene3DInherit.Mixer = mixer
+	clampListener3D := sound.Listener3D{
+		Position: sound.V3(0, 0, 0),
+		Forward:  sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Near:     10,
+		Far:      110,
+		FarMode:  sound.FarModeClamp,
+		RearGain: 1,
+	}
+	scene3DInherit.Update(clampListener3D, 16*time.Millisecond)
+	app.Settle()
+
+	inh3D := scene3DInherit.ByID["inherit_emitter"]
+	ovr3D := scene3DInherit.ByID["override_cull"]
+	if !inh3D.Playing() || inh3D.Culled() || !near32(inh3D.Playback().Gain(), wantInv) {
+		t.Fatalf("3D omitted farMode with FarModeClamp listener: playing=%v culled=%v gain=%v, want true/false/%v", inh3D.Playing(), inh3D.Culled(), inh3D.Playback().Gain(), wantInv)
+	}
+	if ovr3D.Playing() || !ovr3D.Culled() || ovr3D.Playback() != nil {
+		t.Fatalf("3D farMode: cull overriding FarModeClamp listener: playing=%v culled=%v pb=%v, want false/true/nil", ovr3D.Playing(), ovr3D.Culled(), ovr3D.Playback())
+	}
+	scene3DInherit.StopAll()
+	app.Settle()
 }

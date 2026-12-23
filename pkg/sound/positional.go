@@ -51,7 +51,8 @@ type Listener2D struct {
 	// Rolloff is how the volume falls between Near and Far.
 	Rolloff Rolloff
 	// RolloffFactor shapes the steepness of RolloffInverse (default 1 when <= 0 or non-finite)
-	// and RolloffExponential (default 2 when <= 0 or non-finite). Ignored by RolloffLinear.
+	// and RolloffExponential (default 2 when <= 0 or non-finite). Ignored by RolloffLinear in
+	// FarModeCull; scales the linear slope (default 1) in FarModeClamp.
 	RolloffFactor float32
 	// PanWidth is how far to the side of the listener, across the view, an effect pans fully left or right, panning in proportion closer in; 0, less or NaN takes Far, and with distance attenuation off every effect plays centered. An effect straight above or below the listener plays centered at any distance.
 	PanWidth float32
