@@ -1316,14 +1316,14 @@ func drawParticles3DAttractorsGizmos(d *core.Drawing, proj p3dCameraProj, pal th
 }
 
 type p3dProjectedParticle struct {
-	sx, sy     float32
-	sx2, sy2   float32
-	hasStreak  bool
-	depth      float32
-	radius     float32
-	color      core.Color
-	alpha      float32
-	additive   bool
+	sx, sy    float32
+	sx2, sy2  float32
+	hasStreak bool
+	depth     float32
+	radius    float32
+	color     core.Color
+	alpha     float32
+	additive  bool
 }
 
 func drawParticles3DLiveParticles(d *core.Drawing, proj p3dCameraProj, pal theme.Palette, root *particles.Emitter3D) {
@@ -2613,11 +2613,15 @@ func particles3DMotionSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 			),
 			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-init-rot-min", ed.T("particles.initRotMin"), 86,
 				func() float64 { return float64(activeCfg().InitialRotationMin) },
-				func(v float64) { ed.report(ed.SetParticles3DInitialRotation(float32(v), activeCfg().InitialRotationMax)) },
+				func(v float64) {
+					ed.report(ed.SetParticles3DInitialRotation(float32(v), activeCfg().InitialRotationMax))
+				},
 			),
 			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-init-rot-max", ed.T("particles.initRotMax"), 86,
 				func() float64 { return float64(activeCfg().InitialRotationMax) },
-				func(v float64) { ed.report(ed.SetParticles3DInitialRotation(activeCfg().InitialRotationMin, float32(v))) },
+				func(v float64) {
+					ed.report(ed.SetParticles3DInitialRotation(activeCfg().InitialRotationMin, float32(v)))
+				},
 			),
 			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-rot-spd-min", ed.T("particles.rotSpdMin"), 86,
 				func() float64 { return float64(activeCfg().RotationSpeedMin) },
@@ -2679,15 +2683,27 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 			),
 			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-turb-strength", ed.T("particles3d.turbStrength"), 84,
 				func() float64 { return float64(activeCfg().Turbulence.Strength) },
-				func(v float64) { t := activeCfg().Turbulence; t.Strength = float32(v); ed.report(ed.SetParticles3DTurbulence(t)) },
+				func(v float64) {
+					t := activeCfg().Turbulence
+					t.Strength = float32(v)
+					ed.report(ed.SetParticles3DTurbulence(t))
+				},
 			),
 			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-turb-scale", ed.T("particles3d.turbScale"), 78,
 				func() float64 { return float64(activeCfg().Turbulence.Scale) },
-				func(v float64) { t := activeCfg().Turbulence; t.Scale = float32(v); ed.report(ed.SetParticles3DTurbulence(t)) },
+				func(v float64) {
+					t := activeCfg().Turbulence
+					t.Scale = float32(v)
+					ed.report(ed.SetParticles3DTurbulence(t))
+				},
 			),
 			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-turb-speed", ed.T("particles3d.turbSpeed"), 78,
 				func() float64 { return float64(activeCfg().Turbulence.Speed) },
-				func(v float64) { t := activeCfg().Turbulence; t.Speed = float32(v); ed.report(ed.SetParticles3DTurbulence(t)) },
+				func(v float64) {
+					t := activeCfg().Turbulence
+					t.Speed = float32(v)
+					ed.report(ed.SetParticles3DTurbulence(t))
+				},
 			),
 		},
 	}
@@ -3089,7 +3105,11 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 			),
 			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-fb-fps", "FPS", 68,
 				func() float64 { return float64(activeCfg().Flipbook.FPS) },
-				func(v float64) { fb := activeCfg().Flipbook; fb.FPS = float32(v); ed.report(ed.SetParticles3DFlipbook(fb)) },
+				func(v float64) {
+					fb := activeCfg().Flipbook
+					fb.FPS = float32(v)
+					ed.report(ed.SetParticles3DFlipbook(fb))
+				},
 			),
 			ui.Checkbox{
 				TestID:   "particles3d-fb-loop",
@@ -3105,7 +3125,11 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 				Label:    ed.T("particles3d.randomStart"),
 				Disabled: disabled,
 				Checked:  func() bool { _ = cfgRev.Get(); return activeCfg().Flipbook.RandomStart },
-				OnChange: func(on bool) { fb := activeCfg().Flipbook; fb.RandomStart = on; ed.report(ed.SetParticles3DFlipbook(fb)) },
+				OnChange: func(on bool) {
+					fb := activeCfg().Flipbook
+					fb.RandomStart = on
+					ed.report(ed.SetParticles3DFlipbook(fb))
+				},
 			},
 		},
 	}

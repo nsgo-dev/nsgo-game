@@ -35,12 +35,12 @@ const (
 
 	pointQuadVertexStride = 16
 
-	pointsUniformSize          = 144 // mat4(64) + tint(16) + emissive(16) + params(16) + style(16) + extra(16)
-	pointsDefaultRingCap       = 64
-	pointsMaxUnframedRingCap   = 256
-	pointsMaxUnframedRetired   = 16
-	pointCloudMaxUnframedRet   = 8
-	pointCloudResourceOwner    = "point_cloud"
+	pointsUniformSize        = 144 // mat4(64) + tint(16) + emissive(16) + params(16) + style(16) + extra(16)
+	pointsDefaultRingCap     = 64
+	pointsMaxUnframedRingCap = 256
+	pointsMaxUnframedRetired = 16
+	pointCloudMaxUnframedRet = 8
+	pointCloudResourceOwner  = "point_cloud"
 )
 
 // PointQuadVertexLayout returns the slot-0 per-vertex layout for the shared

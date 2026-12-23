@@ -188,11 +188,11 @@ func UploadTexture3D(cx *core.Scope, dev *gpu.Device, desc Texture3DDesc) (*GPUT
 	if len(desc.Data) > 0 {
 		bpr, rpi, _ := validate3DBoxLayout(desc.Width, desc.Height, desc.Depth, bpp, desc.BytesPerRow, desc.RowsPerImage, len(desc.Data))
 		dev.WriteTextureRegion(gpu.TextureWrite{
-			Texture: tex,
+			Texture:  tex,
 			MipLevel: 0,
-			Width:   desc.Width,
-			Height:  desc.Height,
-			Depth:   desc.Depth,
+			Width:    desc.Width,
+			Height:   desc.Height,
+			Depth:    desc.Depth,
 		}, desc.Data, gpu.DataLayout{
 			BytesPerRow:  bpr,
 			RowsPerImage: rpi,
