@@ -1,0 +1,411 @@
+package render3d
+
+import (
+	"bytes"
+	"math"
+	"reflect"
+	"runtime"
+	"slices"
+	"testing"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo/core"
+)
+
+func makeParallelTestUVSphere(segs, rings int, r float32) Mesh {
+	var m Mesh
+	stride := segs + 1
+	radii := make([]float32, rings+1)
+	for row := 0; row <= rings; row++ {
+		phi := math.Pi * float64(row) / float64(rings)
+		s, c := float32(math.Sin(phi)), float32(math.Cos(phi))
+		rad := r * s
+		if rad < 1e-6 {
+			rad = 0
+			s = 0
+		}
+		radii[row] = rad
+		y := r * c
+		v := float32(row) / float32(rings)
+		for i := 0; i <= segs; i++ {
+			a := 2 * math.Pi * float64(i) / float64(segs)
+			sinA, cosA := float32(math.Sin(a)), float32(math.Cos(a))
+			if i == segs {
+				sinA, cosA = 0, 1
+			}
+			p := math3d.Vec3{X: rad * sinA, Y: y, Z: rad * cosA}
+			n := math3d.Vec3{X: s * sinA, Y: c, Z: s * cosA}.Norm()
+			m.Positions = append(m.Positions, p)
+			m.Normals = append(m.Normals, n)
+			m.UVs = append(m.UVs, math3d.Vec2{X: float32(i) / float32(segs), Y: v})
+		}
+	}
+	for row := 0; row < rings; row++ {
+		for i := 0; i < segs; i++ {
+			a := uint32(row*stride + i)
+			d := uint32(row*stride + i + 1)
+			c := uint32((row+1)*stride + i + 1)
+			bl := uint32((row+1)*stride + i)
+			if radii[row] != 0 {
+				m.Indices = append(m.Indices, a, bl, d)
+			}
+			if radii[row+1] != 0 {
+				m.Indices = append(m.Indices, d, bl, c)
+			}
+		}
+	}
+	return m
+}
+
+func makeParallelTestPlane(subdiv int) Mesh {
+	var m Mesh
+	stride := subdiv + 1
+	up := math3d.Vec3{Y: 1}
+	mask := VertexAttribute{Format: VertexAttributeFloat, Components: 2}
+	for iz := 0; iz <= subdiv; iz++ {
+		fz := float32(iz) / float32(subdiv)
+		for ix := 0; ix <= subdiv; ix++ {
+			fx := float32(ix) / float32(subdiv)
+			m.Positions = append(m.Positions, math3d.Vec3{X: fx - 0.5, Z: fz - 0.5})
+			m.Normals = append(m.Normals, up)
+			m.UVs = append(m.UVs, math3d.Vec2{X: fx, Y: fz})
+			m.LinearColors = append(m.LinearColors, math3d.Vec4{X: fx, Y: fz, Z: 0.5, W: 1})
+			mask.Data = append(mask.Data, fx, 1-fz)
+		}
+	}
+	m.Custom = map[string]VertexAttribute{"_MASK": mask}
+	for iz := 0; iz < subdiv; iz++ {
+		for ix := 0; ix < subdiv; ix++ {
+			tl := uint32(iz*stride + ix)
+			tr := uint32(iz*stride + ix + 1)
+			bl := uint32((iz+1)*stride + ix)
+			br := uint32((iz+1)*stride + ix + 1)
+			m.Indices = append(m.Indices, tl, bl, br, tl, br, tr)
+		}
+	}
+	return m
+}
+
+func makeParallelTestCubeWithSeams(subdiv int) Mesh {
+	faces := [6]struct{ n, u, v math3d.Vec3 }{
+		{math3d.Vec3{X: 1}, math3d.Vec3{Z: -1}, math3d.Vec3{Y: -1}},
+		{math3d.Vec3{X: -1}, math3d.Vec3{Z: 1}, math3d.Vec3{Y: -1}},
+		{math3d.Vec3{Y: 1}, math3d.Vec3{X: 1}, math3d.Vec3{Z: 1}},
+		{math3d.Vec3{Y: -1}, math3d.Vec3{X: 1}, math3d.Vec3{Z: -1}},
+		{math3d.Vec3{Z: 1}, math3d.Vec3{X: 1}, math3d.Vec3{Y: -1}},
+		{math3d.Vec3{Z: -1}, math3d.Vec3{X: -1}, math3d.Vec3{Y: -1}},
+	}
+	var m Mesh
+	const pad = float32(0.04)
+	for fi, f := range faces {
+		col := float32(fi % 3)
+		row := float32(fi / 3)
+		u0 := col/3 + pad
+		u1 := (col+1)/3 - pad
+		v0 := row/2 + pad
+		v1 := (row+1)/2 - pad
+
+		base := uint32(len(m.Positions))
+		center := f.n.Scale(0.5)
+		stride := subdiv + 1
+		for iy := 0; iy <= subdiv; iy++ {
+			fv := float32(iy) / float32(subdiv)
+			sv := fv*2 - 1
+			for ix := 0; ix <= subdiv; ix++ {
+				fu := float32(ix) / float32(subdiv)
+				su := fu*2 - 1
+				p := center.Add(f.u.Scale(su * 0.5)).Add(f.v.Scale(sv * 0.5))
+				m.Positions = append(m.Positions, p)
+				m.Normals = append(m.Normals, f.n)
+				m.UVs = append(m.UVs, math3d.Vec2{X: u0 + fu*(u1-u0), Y: v0 + fv*(v1-v0)})
+			}
+		}
+		for iy := 0; iy < subdiv; iy++ {
+			for ix := 0; ix < subdiv; ix++ {
+				tl := base + uint32(iy*stride+ix)
+				tr := base + uint32(iy*stride+ix+1)
+				bl := base + uint32((iy+1)*stride+ix)
+				br := base + uint32((iy+1)*stride+ix+1)
+				m.Indices = append(m.Indices, tl, bl, br, tl, br, tr)
+			}
+		}
+	}
+	return m
+}
+
+func assertSimplifyOutputsEqual(t *testing.T, label string, a, b simplifyOutput) {
+	t.Helper()
+	if !slices.Equal(a.positions, b.positions) {
+		t.Fatalf("%s: positions differ (%d vs %d)", label, len(a.positions), len(b.positions))
+	}
+	if !slices.Equal(a.normals, b.normals) {
+		t.Fatalf("%s: normals differ", label)
+	}
+	if !slices.Equal(a.uvs, b.uvs) {
+		t.Fatalf("%s: uvs differ", label)
+	}
+	if !slices.Equal(a.uv2s, b.uv2s) {
+		t.Fatalf("%s: uv2s differ", label)
+	}
+	if !slices.Equal(a.colors, b.colors) {
+		t.Fatalf("%s: colors differ", label)
+	}
+	if !slices.Equal(a.linearColors, b.linearColors) {
+		t.Fatalf("%s: linearColors differ", label)
+	}
+	if !slices.Equal(a.tangents, b.tangents) {
+		t.Fatalf("%s: tangents differ", label)
+	}
+	if !slices.Equal(a.joints, b.joints) {
+		t.Fatalf("%s: joints differ", label)
+	}
+	if !slices.Equal(a.weights, b.weights) {
+		t.Fatalf("%s: weights differ", label)
+	}
+	if !reflect.DeepEqual(a.custom, b.custom) {
+		t.Fatalf("%s: custom attributes differ", label)
+	}
+	if !slices.Equal(a.indices, b.indices) {
+		t.Fatalf("%s: indices differ (%d vs %d)", label, len(a.indices), len(b.indices))
+	}
+}
+
+// TestSimplifyMeshParallelDeterminism verifies that dense meshes (above simplifyParallelMinTris)
+// produce bit-identical output across worker counts 1, 2, 4, and 8, including meshes with UV seams,
+// hard normals, open boundaries, MaxError bounds, custom attributes, and skinning.
+func TestSimplifyMeshParallelDeterminism(t *testing.T) {
+	sphere := makeParallelTestUVSphere(128, 128, 1.0)
+	if len(sphere.Indices)/3 < simplifyParallelMinTris {
+		t.Fatalf("sphere setup: %d tris < %d", len(sphere.Indices)/3, simplifyParallelMinTris)
+	}
+	plane := makeParallelTestPlane(100) // 20,000 tris
+	cube := makeParallelTestCubeWithSeams(40) // 19,200 tris
+
+	cases := []struct {
+		name string
+		mesh Mesh
+		opts SimplifyOptions
+	}{
+		{"uv_sphere_ratio_0.25", sphere, SimplifyOptions{Ratio: 0.25}},
+		{"uv_sphere_max_error", sphere, SimplifyOptions{Ratio: 0.05, MaxError: 0.004}},
+		{"open_plane_custom_linear", plane, SimplifyOptions{Ratio: 0.15}},
+		{"cube_uv_normal_seams", cube, SimplifyOptions{Ratio: 0.1}},
+	}
+
+	workerCounts := []int{1, 2, 4, 8}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := simplifyInput{
+				positions:    tc.mesh.Positions,
+				normals:      tc.mesh.Normals,
+				uvs:          tc.mesh.UVs,
+				uv2s:         tc.mesh.UV2s,
+				colors:       tc.mesh.Colors,
+				linearColors: tc.mesh.LinearColors,
+				tangents:     tc.mesh.Tangents,
+				custom:       tc.mesh.Custom,
+				indices:      tc.mesh.Indices,
+			}
+			ref, err := simplifyCoreWithWorkers(in, tc.opts, 1)
+			if err != nil {
+				t.Fatalf("workers=1: %v", err)
+			}
+			for _, w := range workerCounts[1:] {
+				got, err := simplifyCoreWithWorkers(in, tc.opts, w)
+				if err != nil {
+					t.Fatalf("workers=%d: %v", w, err)
+				}
+				assertSimplifyOutputsEqual(t, tc.name, ref, got)
+			}
+		})
+	}
+
+	// Also verify end-to-end SimplifyMesh determinism across actual runtime.GOMAXPROCS values.
+	t.Run("gomaxprocs_end_to_end", func(t *testing.T) {
+		prev := runtime.GOMAXPROCS(0)
+		defer runtime.GOMAXPROCS(prev)
+
+		opts := SimplifyOptions{Ratio: 0.25}
+		runtime.GOMAXPROCS(1)
+		ref, err := SimplifyMesh(sphere, opts)
+		if err != nil {
+			t.Fatalf("GOMAXPROCS=1: %v", err)
+		}
+		refV := ref.AppendVertexData(nil)
+		refI := ref.AppendIndexData(nil)
+
+		for _, w := range []int{2, 4, 8} {
+			runtime.GOMAXPROCS(w)
+			got, err := SimplifyMesh(sphere, opts)
+			if err != nil {
+				t.Fatalf("GOMAXPROCS=%d: %v", w, err)
+			}
+			if !bytes.Equal(refV, got.AppendVertexData(nil)) {
+				t.Fatalf("GOMAXPROCS=%d: vertex buffer differs from GOMAXPROCS=1", w)
+			}
+			if !bytes.Equal(refI, got.AppendIndexData(nil)) {
+				t.Fatalf("GOMAXPROCS=%d: index buffer differs from GOMAXPROCS=1", w)
+			}
+		}
+	})
+
+	// Also verify dense SkinnedMesh determinism across worker counts.
+	t.Run("skinned_dense_determinism", func(t *testing.T) {
+		n := len(sphere.Positions)
+		joints := make([][4]uint16, n)
+		weights := make([]math3d.Vec4, n)
+		colors := make([]core.Color, n)
+		for i, p := range sphere.Positions {
+			if p.Y >= 0 {
+				joints[i] = [4]uint16{0, 1, 0, 0}
+				weights[i] = math3d.Vec4{X: 0.7, Y: 0.3}
+			} else {
+				joints[i] = [4]uint16{2, 3, 0, 0}
+				weights[i] = math3d.Vec4{X: 0.4, Y: 0.6}
+			}
+			colors[i] = core.Color(0x80a0c0ff)
+		}
+		in := simplifyInput{
+			positions: sphere.Positions,
+			normals:   sphere.Normals,
+			uvs:       sphere.UVs,
+			colors:    colors,
+			joints:    joints,
+			weights:   weights,
+			indices:   sphere.Indices,
+		}
+		opts := SimplifyOptions{Ratio: 0.25}
+		ref, err := simplifyCoreWithWorkers(in, opts, 1)
+		if err != nil {
+			t.Fatalf("skinned workers=1: %v", err)
+		}
+		for _, w := range []int{2, 4, 8} {
+			got, err := simplifyCoreWithWorkers(in, opts, w)
+			if err != nil {
+				t.Fatalf("skinned workers=%d: %v", w, err)
+			}
+			assertSimplifyOutputsEqual(t, "skinned", ref, got)
+		}
+	})
+}
+
+// simplifySinglePassBaseline runs unclustered single-pass QEM decimation for quality parity testing.
+func simplifySinglePassBaseline(m Mesh, opts SimplifyOptions) simplifyOutput {
+	in := simplifyInput{
+		positions: m.Positions,
+		normals:   m.Normals,
+		uvs:       m.UVs,
+		indices:   m.Indices,
+	}
+	posMap := make(map[posKey]int32, len(in.positions))
+	wedgeMap := make(map[wedgeKey]int32, len(in.positions))
+	srcToWedge := make([]int32, len(in.positions))
+	wedges := make([]simpWedge, 0, len(in.positions))
+	positions := make([]vec3d, 0, len(in.positions))
+	positions32 := make([]math3d.Vec3, 0, len(in.positions))
+	minB := vec3d{math.Inf(1), math.Inf(1), math.Inf(1)}
+	maxB := vec3d{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
+
+	for i, p := range in.positions {
+		pk := makePosKey(p)
+		pid, ok := posMap[pk]
+		if !ok {
+			pid = int32(len(positions))
+			posMap[pk] = pid
+			pd := vec3ToD(p)
+			positions = append(positions, pd)
+			positions32 = append(positions32, pd.toVec3())
+			minB.x, minB.y, minB.z = min(minB.x, pd.x), min(minB.y, pd.y), min(minB.z, pd.z)
+			maxB.x, maxB.y, maxB.z = max(maxB.x, pd.x), max(maxB.y, pd.y), max(maxB.z, pd.z)
+		}
+		n := in.normals[i]
+		u := in.uvs[i]
+		wk := wedgeKey{
+			px: pk.x, py: pk.y, pz: pk.z,
+			nx: normFloat32Bits(n.X), ny: normFloat32Bits(n.Y), nz: normFloat32Bits(n.Z),
+			ux: normFloat32Bits(u.X), uy: normFloat32Bits(u.Y),
+		}
+		wid, ok := wedgeMap[wk]
+		if !ok {
+			wid = int32(len(wedges))
+			wedgeMap[wk] = wid
+			wedges = append(wedges, simpWedge{
+				posID:  pid,
+				normal: vec3ToD(n),
+				uv:     [2]float64{float64(u.X), float64(u.Y)},
+			})
+		}
+		srcToWedge[i] = wid
+	}
+	tris, _ := buildNonDegenerateTris(in, srcToWedge, wedges, positions, positions32, len(in.indices)/3, false, 1)
+	targetTris := max(1, int(math.Round(float64(len(tris))*float64(opts.Ratio))))
+	numPos := len(positions)
+	state := &simplifyMeshState{
+		flags:       simplifyAttrFlags{hasNormals: true, hasUVs: true},
+		positions:   positions,
+		positions32: positions32,
+		wedges:      wedges,
+		tris:        tris,
+		liveTris:    len(tris),
+		diagSq:      maxB.sub(minB).lenSq(),
+		faceQ:       make([]symQuadric, numPos),
+		faceArea:    make([]float64, numPos),
+		borderQ:     make([]symQuadric, numPos),
+		kinds:       make([]vtxKind, numPos),
+		deadPos:     make([]bool, numPos),
+		ver:         make([]uint32, numPos),
+	}
+	state.buildAdjacency()
+	state.accumulateQuadricsAndClassify(1, true, true)
+	h := state.populateInitialHeap(1)
+	state.decimate(targetTris, h)
+	return state.compactOutput(in, simplifyCustom{})
+}
+
+// TestSimplifyMeshParallelQualityParity verifies that clustered parallel decimation matches
+// target triangle counts and achieves surface error comparable to the unclustered single-pass baseline.
+func TestSimplifyMeshParallelQualityParity(t *testing.T) {
+	sphere := makeParallelTestUVSphere(128, 128, 1.0)
+	srcTris := len(sphere.Indices) / 3
+
+	for _, ratio := range []float32{0.25, 0.1} {
+		opts := SimplifyOptions{Ratio: ratio}
+		par, err := SimplifyMesh(sphere, opts)
+		if err != nil {
+			t.Fatalf("SimplifyMesh(ratio=%v): %v", ratio, err)
+		}
+		base := simplifySinglePassBaseline(sphere, opts)
+
+		wantTris := int(math.Round(float64(srcTris) * float64(ratio)))
+		parTris := len(par.Indices) / 3
+		baseTris := len(base.indices) / 3
+		if math.Abs(float64(parTris-wantTris))/float64(wantTris) > 0.01 {
+			t.Errorf("ratio=%v: parallel tri count %d deviates >1%% from target %d (baseline=%d)", ratio, parTris, wantTris, baseTris)
+		}
+
+		radialStats := func(ps []math3d.Vec3) (maxErr, rmsErr float64) {
+			var sumSq float64
+			for _, p := range ps {
+				r := math.Sqrt(float64(p.X)*float64(p.X) + float64(p.Y)*float64(p.Y) + float64(p.Z)*float64(p.Z))
+				e := math.Abs(r - 1.0)
+				if e > maxErr {
+					maxErr = e
+				}
+				sumSq += e * e
+			}
+			return maxErr, math.Sqrt(sumSq / float64(len(ps)))
+		}
+
+		parMax, parRMS := radialStats(par.Positions)
+		baseMax, baseRMS := radialStats(base.positions)
+		if parMax > max(baseMax*2.5, 0.01) {
+			t.Errorf("ratio=%v: parallel max radial error %.6f too far above baseline %.6f", ratio, parMax, baseMax)
+		}
+		if parRMS > max(baseRMS*2.5, 0.005) {
+			t.Errorf("ratio=%v: parallel RMS radial error %.6f too far above baseline %.6f", ratio, parRMS, baseRMS)
+		}
+		t.Logf("ratio=%v: tris par=%d base=%d; maxErr par=%.6f base=%.6f; rmsErr par=%.6f base=%.6f",
+			ratio, parTris, baseTris, parMax, baseMax, parRMS, baseRMS)
+	}
+}

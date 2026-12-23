@@ -958,6 +958,35 @@ func BenchmarkSimplifyMesh100k(b *testing.B) {
 	}
 }
 
+// BenchmarkSimplifyMeshDense measures dense-mesh decimation scaling across CPU cores (run with -cpu=1,4,8,...).
+func BenchmarkSimplifyMeshDense(b *testing.B) {
+	cases := []struct {
+		name  string
+		segs  int
+		rings int
+		ratio float32
+	}{
+		{"100k_to_25k", 224, 224, 0.25},
+		{"300k_to_30k", 388, 388, 0.10},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			src := makeUVSphere(tc.segs, tc.rings, 1.0)
+			opts := render3d.SimplifyOptions{Ratio: tc.ratio}
+			b.ResetTimer()
+			for range b.N {
+				out, err := render3d.SimplifyMesh(src, opts)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if triCount(out) == 0 {
+					b.Fatal("empty output")
+				}
+			}
+		})
+	}
+}
+
 // TestSimplifySkinnedMeshCarriesLinearColors checks that SimplifySkinnedMesh interpolates LinearColors exactly as SimplifyMesh does for the same geometry under uniform skinning, keeps sub-8-bit and HDR values, and clones them on a passthrough.
 func TestSimplifySkinnedMeshCarriesLinearColors(t *testing.T) {
 	src := makeUVSphere(32, 24, 1.0)
