@@ -1067,7 +1067,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 			return
 		}
 		straight = straight && r.Dir.Dot(fn) < 0
-		glass |= rt.links.layer(hit.MatIdx)
+		glass |= rt.links.shadowLayer(hit.MatIdx)
 		nextHit, ok := rt.bvh.intersectShadow(r, causticPhotonTMin, float32(math.Inf(1)))
 		if rt.vis != nil {
 			end := float32(math.Inf(1))

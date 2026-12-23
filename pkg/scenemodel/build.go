@@ -2119,6 +2119,9 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 		return err
 	}
 	if len(o.NodeMasks) > 0 {
+		if o.ModelMesh != "" {
+			return &objectFieldError{field: "nodeMasks", err: errors.New("nodeMasks cannot be combined with modelMesh")}
+		}
 		for _, name := range slices.Sorted(maps.Keys(o.NodeMasks)) {
 			if strings.TrimSpace(name) == "" {
 				return &objectFieldError{field: "nodeMasks", err: errors.New("nodeMasks contains an empty node name")}

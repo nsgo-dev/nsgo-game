@@ -493,7 +493,7 @@ func TestSplitLightAndShadowMasks(t *testing.T) {
 		Meshes: []StaticMesh{
 			{Object: "left", Mesh: cameraQuad(1), World: math3d.Translate(math3d.Vec3{X: -0.6}), Material: matteWhite, Layer: 1, LightMask: 2},
 			{Object: "right", Mesh: cameraQuad(1), World: math3d.Translate(math3d.Vec3{X: 0.6}), Material: matteWhite, Layer: 1, LightMask: 4},
-			{Object: "sheet", Mesh: cameraQuad(1), World: math3d.Translate(math3d.Vec3{X: -0.6, Z: 0.5}), Material: Material{BaseColor: math3d.Vec3{}}, Layer: 1, LightMask: 1, ShadowMask: 8},
+			{Object: "sheet", Mesh: cameraQuad(1), World: math3d.Translate(math3d.Vec3{X: -0.6, Z: 0.5}), Material: Material{BaseColor: math3d.Vec3{}, DoubleSided: true}, Layer: 1, LightMask: 1, ShadowMask: 8},
 		},
 		Lights: []StaticLight{
 			{Kind: LightPoint, Position: math3d.Vec3{X: -0.6, Z: 2}, Color: math3d.Vec3One(), Intensity: 8, LightMask: 2, ShadowMask: 4},
@@ -514,5 +514,48 @@ func TestSplitLightAndShadowMasks(t *testing.T) {
 	}
 	if links.shadowLayer(2)&links.blockers(0) != 0 {
 		t.Errorf("sheet shadowLayer %d unexpectedly matches light blockers %d", links.shadowLayer(2), links.blockers(0))
+	}
+
+	// Verify rayTracer.lightOccluded uses ShadowMask (not Layer or LightMask).
+	rt := pathTracer(scene)
+	rt.links = links
+	shadowRay := Ray{Origin: math3d.Vec3{X: -0.6, Z: 0.01}, Dir: math3d.Vec3{Z: 1}}
+	if rt.lightOccluded(0, shadowRay, 0.001, 1.98) {
+		t.Fatal("lightOccluded = true for sheet with ShadowMask=8 against light ShadowMask=4, want false")
+	}
+	blockedScene := *scene
+	blockedScene.Meshes = slices.Clone(scene.Meshes)
+	blockedScene.Meshes[2].ShadowMask = 4
+	rtBlocked := pathTracer(&blockedScene)
+	rtBlocked.links = newLightLinks(&blockedScene)
+	if !rtBlocked.lightOccluded(0, shadowRay, 0.001, 1.98) {
+		t.Fatal("lightOccluded = false for sheet with ShadowMask=4 against light ShadowMask=4, want true")
+	}
+
+	// Verify RenderCamera lights the left tile (LightMask=2, unshadowed by ShadowMask=8 sheet) and leaves the right tile (LightMask=4) dark.
+	opts := CameraRenderOptions{Width: 16, Height: 8, Samples: 4, DirectOnly: true}
+	leftImg := renderShape(t, scene, stripCamera(-0.6, 0.4, 0.2, 0.2), opts)
+	rightImg := renderShape(t, scene, stripCamera(0.6, 0.4, 0.2, 0.2), opts)
+	if ly, ry := meanY(leftImg), meanY(rightImg); !(ly > 0.1) || ry != 0 {
+		t.Fatalf("RenderCamera luminance left=%.4f right=%.4f, want left > 0.1 and right == 0", ly, ry)
+	}
+
+	// Verify split-mask transmissive caustic check: a glass pane with LightMask=4 (matching light's ShadowMask=4)
+	// but ShadowMask=8 (NOT matching light's ShadowMask=4) must still be carried via shadowLayer, not layer.
+	causticScene := &Scene{
+		Meshes: []StaticMesh{
+			{Object: "floor", Mesh: cameraQuad(4), Material: matteWhite, Layer: 1, LightMask: 2},
+			{Object: "pane", Mesh: glassPane(t).Mesh, World: math3d.Translate(math3d.Vec3{Z: 0.55}).Mul(math3d.Scale(math3d.Vec3{X: 2, Y: 2, Z: 0.1})), Material: glassPane(t).Material, Layer: 1, LightMask: 4, ShadowMask: 8},
+		},
+		Lights: []StaticLight{
+			{Kind: LightPoint, Position: math3d.Vec3{Z: 2}, Color: math3d.Vec3One(), Intensity: 8, LightMask: 2, ShadowMask: 4},
+		},
+	}
+	causticLinks := newLightLinks(causticScene)
+	if !causticLinks.carries(0, causticLinks.shadowLayer(1), causticLinks.layer(0)) {
+		t.Fatal("caustic pane with ShadowMask=8 should be carried past light ShadowMask=4")
+	}
+	if causticLinks.carries(0, causticLinks.layer(1), causticLinks.layer(0)) {
+		t.Fatal("sanity check: pane LightMask=4 intersects light ShadowMask=4, so using layer instead of shadowLayer would fail")
 	}
 }
