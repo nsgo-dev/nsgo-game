@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -81,5 +82,49 @@ func TestDroppingASpriteKeepsIgnorePivot(t *testing.T) {
 	}
 	if bo.Sprite.OriginX != 0 || bo.Sprite.OriginY != 0 {
 		t.Fatalf("pinned draws about (%v, %v) after the drop, want (0, 0)", bo.Sprite.OriginX, bo.Sprite.OriginY)
+	}
+}
+
+// pivotSpriteCorners returns where the four corners of objectID's sprite frame draw.
+func pivotSpriteCorners(t *testing.T, ed *editor.Editor, objectID string) [4]math2d.Vec2 {
+	t.Helper()
+	bo := ed.ActiveScene().Object(objectID)
+	if bo == nil || bo.Sprite == nil {
+		t.Fatalf("built sprite %q missing", objectID)
+	}
+	m := bo.Sprite.Transform()
+	w, h := bo.Sprite.Frame.Width, bo.Sprite.Frame.Height
+	return [4]math2d.Vec2{
+		m.TransformPoint(math2d.Vec2{}),
+		m.TransformPoint(math2d.Vec2{X: w}),
+		m.TransformPoint(math2d.Vec2{X: w, Y: h}),
+		m.TransformPoint(math2d.Vec2{Y: h}),
+	}
+}
+
+func TestPivotDragFromAFramePivotKeepsTheSpriteStill(t *testing.T) {
+	ed := newPivotEditor(t)
+	ed.SelectObject("walker")
+	if err := ed.ExecuteCommand(editor.CmdTogglePivotMode2D); err != nil {
+		t.Fatalf("CmdTogglePivotMode2D: %v", err)
+	}
+	before := pivotSpriteCorners(t, ed, "walker")
+	ox, oy := ed.WorldToCanvas(100, 100)
+	if h := ed.BeginDrag2D(ox, oy); h != editor.Handle2DPivot {
+		t.Fatalf("BeginDrag2D(origin) = %v, want Handle2DPivot", h)
+	}
+	ed.UpdateDrag2D(ox+4, oy-6, false)
+	if !ed.EndDrag2D() {
+		t.Fatal("EndDrag2D returned false")
+	}
+	walker, _, _ := ed.FindObject("walker")
+	if (walker.OriginX == 0 && walker.OriginY == 0) || (walker.OriginX == 8 && walker.OriginY == 32) {
+		t.Fatalf("origin after the drag = (%v, %v), want it moved off the frame pivot (8, 32)", walker.OriginX, walker.OriginY)
+	}
+	after := pivotSpriteCorners(t, ed, "walker")
+	for i := range after {
+		if d := after[i].Sub(before[i]); d.X*d.X+d.Y*d.Y > 1e-6 {
+			t.Fatalf("sprite corner %d moved from %v to %v", i, before[i], after[i])
+		}
 	}
 }

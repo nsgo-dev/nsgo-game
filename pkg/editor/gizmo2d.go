@@ -7,6 +7,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 )
@@ -258,6 +259,9 @@ type drag2DState struct {
 	toStartLocal math2d.Affine
 	// frameFlipX / frameFlipY record whether the sprite's atlas frame mirrors its origin in frame space.
 	frameFlipX, frameFlipY bool
+	// pivotSprite and pivotFrame are the dragged object's sprite reference and frame for Handle2DPivot drags, so drawnOrigin can tell which origin the sprite draws about.
+	pivotSprite *sceneformat.SpriteRef
+	pivotFrame  sprite.Frame
 	// prevAngle is the pointer's angle about the origin at the last update, and angle how far it has turned in all, unwrapped, for the rotation ring.
 	prevAngle, angle float64
 	// Multi-selection drag state (populated when dragging >1 selected objects).
@@ -277,6 +281,12 @@ type drag2DState struct {
 	overrideHadOld  bool
 	overrideWasNil  bool
 	overridePrevVer int
+}
+
+// drawnOrigin returns the origin the dragged object's sprite draws about with document origin (ox, oy): its frame's pivot when both are 0 and the sprite does not set ignorePivot (ObjectDoc.SpriteOrigin), and (ox, oy) otherwise.
+func (st *drag2DState) drawnOrigin(ox, oy float32) (float32, float32) {
+	o := sceneformat.ObjectDoc{OriginX: ox, OriginY: oy, Sprite: st.pivotSprite}
+	return o.SpriteOrigin(st.pivotFrame)
 }
 
 // gizmo2D is the selected object's gizmo as drawn on the canvas.
@@ -741,6 +751,8 @@ func (e *Editor) BeginDrag2D(x, y float32) GizmoHandle2D {
 		toStartLocal math2d.Affine
 		frameFlipX   bool
 		frameFlipY   bool
+		pivotSprite  *sceneformat.SpriteRef
+		pivotFrame   sprite.Frame
 		prevAngle    float64
 	)
 	if h == Handle2DPivot {
@@ -764,6 +776,11 @@ func (e *Editor) BeginDrag2D(x, y float32) GizmoHandle2D {
 		if bo.Sprite != nil {
 			frameFlipX = bo.Sprite.Frame.FlipX
 			frameFlipY = bo.Sprite.Frame.FlipY
+			pivotFrame = bo.Sprite.Frame
+			if bo.Doc != nil && bo.Doc.Sprite != nil {
+				ref := *bo.Doc.Sprite
+				pivotSprite = &ref
+			}
 		}
 	} else {
 		lx, ly := e.canvasToLayerFor(space, px, py, x, y)
@@ -788,6 +805,8 @@ func (e *Editor) BeginDrag2D(x, y float32) GizmoHandle2D {
 		toStartLocal:    toStartLocal,
 		frameFlipX:      frameFlipX,
 		frameFlipY:      frameFlipY,
+		pivotSprite:     pivotSprite,
+		pivotFrame:      pivotFrame,
 		prevAngle:       prevAngle,
 		overrideInfo:    info,
 		overrideOld:     oldOv,
@@ -1271,12 +1290,15 @@ func (e *Editor) UpdateDrag2DWith(x, y float32, keepAspect, alt bool) {
 		if st.frameFlipY {
 			signY = -1.0
 		}
-		rawOX := float64(s.OriginX) + signX*float64(curLocal.X-st.grab.X)
-		rawOY := float64(s.OriginY) + signY*float64(curLocal.Y-st.grab.Y)
+		// A sprite without originX/originY draws about its frame's pivot, so the drag starts there and compensates for the origin the sprite ends up drawn about.
+		startOX, startOY := st.drawnOrigin(s.OriginX, s.OriginY)
+		rawOX := float64(startOX) + signX*float64(curLocal.X-st.grab.X)
+		rawOY := float64(startOY) + signY*float64(curLocal.Y-st.grab.Y)
 		newOX := normZero(e.SnapAxis2D(rawOX, 0))
 		newOY := normZero(e.SnapAxis2D(rawOY, 1))
-		shiftX := signX * (newOX - float64(s.OriginX))
-		shiftY := signY * (newOY - float64(s.OriginY))
+		endOX, endOY := st.drawnOrigin(float32(newOX), float32(newOY))
+		shiftX := signX * float64(endOX-startOX)
+		shiftY := signY * float64(endOY-startOY)
 		next.OriginX = float32(newOX)
 		next.OriginY = float32(newOY)
 		if !alt {
