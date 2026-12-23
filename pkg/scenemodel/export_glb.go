@@ -37,11 +37,11 @@ type ExportOptions struct {
 	IncludeHidden bool
 	// NodeVisibility exports hidden nodes as hidden glTF nodes: a node that is not visible is exported as a visible one would be, and its glTF node carries KHR_node_visibility with visible false (declared in extensionsUsed), which gltf.Load reads into gltf.Node.Hidden and Build turns back into a hidden scene node. A node under an exported parent is marked when its own Visible (or, with IncludeHidden, Enabled) is false; one written as a scene root, such as every node with Flatten, a skinned mesh node or a child of a collapsed layer, is marked when it or any ancestor is hidden or disabled. Disabled subtrees are still skipped unless IncludeHidden is set.
 	NodeVisibility bool
-	// NodeExtras writes each exported node's ExtrasAttachmentKey attachment, a json.RawMessage, as the extras of its glTF node, which gltf.Load reads into gltf.Node.Extras and Build attaches to the scene node again. A node split in two (see ExportGLB) writes them on the half that keeps its name, and coarser LOD level nodes carry none. An attachment of another type or that is not valid JSON is an error.
+	// NodeExtras writes each exported node's ExtrasAttachmentKey attachment, a json.RawMessage, as the extras of its glTF node, which gltf.Load reads into gltf.Node.Extras and Build attaches to the scene node again. A node split in two (see ExportGLB) writes them on the half that keeps its name, and coarser LOD level nodes carry none. An attachment of another type or that is not valid JSON is an error, and JSON null writes no extras.
 	NodeExtras bool
-	// ResourceExtras writes the extras the Built carries for other glTF objects: each exported material's Material.Extras, the Drawable.MeshExtras of each drawable's level 0 mesh, and the Camera.Extras, Light.Extras and Skin.Extras of each camera (with Cameras), light (with Lights) and skin it writes, which gltf.Load reads into the Extras of gltf.Material, gltf.Mesh, gltf.Camera, gltf.Light and gltf.Skin. Each must be valid JSON. A material with a DepthLayer, or a mesh with named morph targets, writes extras.depthLayer or extras.targetNames over its own extras, which must then be a JSON object. A material, mesh or skin written once for several parts or drawables (those sharing a MaterialID, the same mesh or *Skin) carries the extras of the first; drawables whose MeshExtras differ do not share a mesh.
+	// ResourceExtras writes the extras the Built carries for other glTF objects: each exported material's Material.Extras, the Drawable.MeshExtras of each drawable's level 0 mesh, and the Camera.Extras, Light.Extras and Skin.Extras of each camera (with Cameras), light (with Lights) and skin it writes, which gltf.Load reads into the Extras of gltf.Material, gltf.Mesh, gltf.Camera, gltf.Light and gltf.Skin. Each must be valid JSON, and JSON null writes no extras, as empty extras do. A material with a DepthLayer, or a mesh with named morph targets, writes extras.depthLayer or extras.targetNames over its own extras, which must then be a JSON object. A material, mesh or skin written once for several parts or drawables (those sharing a MaterialID, the same mesh or *Skin) carries the extras of the first; drawables whose MeshExtras differ do not share a mesh.
 	ResourceExtras bool
-	// Scenes, when not empty, writes one glTF scene for each entry instead of the single scene "Scene" holding every export root (the nodes of Built.Layers, else of the topmost Built.Objects, else the topmost Built.Drawables). Each scene's root nodes are the glTF nodes exported for its Nodes, so scenes share the meshes, materials, accessors and buffer of the one GLB, and a node listed by several scenes is written once and listed by each. Nodes the export needs outside every scene's Nodes, such as skin joints, cameras, lights, kept, animated or physics nodes elsewhere and animation camera nodes, are roots of every scene. A nil node, a node listed twice in one scene, or a node under another listed node is an error.
+	// Scenes, when not empty, writes one glTF scene for each entry instead of the single scene "Scene" holding every export root (the nodes of Built.Layers, else of the topmost Built.Objects, else the topmost Built.Drawables). Each scene's root nodes are the glTF nodes exported for its Nodes, so scenes share the meshes, materials, accessors and buffer of the one GLB, and a node listed by several scenes is written once and listed by each. Nodes the export needs outside every scene's Nodes, such as skin joints, cameras, lights, kept, animated or physics nodes elsewhere and animation camera nodes, are roots of every scene. A scene must hold the joints of every skinned node it holds, as glTF requires, so joints under a node only other scenes list are an error; list that node in the skinned node's scene too. A nil node, a node listed twice in one scene, or a node under another listed node is an error.
 	Scenes []GLBScene
 	// DefaultScene is the index into Scenes of the scene viewers show first, written as the GLB's scene; it must be 0 without Scenes.
 	DefaultScene int
@@ -713,6 +713,9 @@ func (e *glbExporter) build() error {
 	if err := e.exportPhysics(); err != nil {
 		return err
 	}
+	if err := e.checkSceneSkins(); err != nil {
+		return err
+	}
 
 	e.recordSkippedSceneObjects()
 	e.align4()
@@ -763,7 +766,10 @@ func (e *glbExporter) write(w io.Writer) error {
 	if e.variantsUsed {
 		variants := make([]exportGLTFVariant, len(e.built.Variants))
 		for i, v := range e.built.Variants {
-			variants[i] = exportGLTFVariant{Name: v.Name, Extras: v.Extras}
+			variants[i] = exportGLTFVariant{Name: v.Name}
+			if writesExtras(v.Extras) {
+				variants[i].Extras = v.Extras
+			}
 		}
 		root.Extensions = withExtension(root.Extensions, extMaterialsVariants, exportGLTFVariants{Variants: variants})
 	}
@@ -1053,6 +1059,9 @@ func (e *glbExporter) decorateNode(gn *exportGLTFNode, n *scene3d.Node, root, na
 	}
 	if !json.Valid(raw) {
 		return fmt.Errorf("scenemodel: node %q %s attachment is not valid JSON", n.Name, ExtrasAttachmentKey)
+	}
+	if !writesExtras(raw) {
+		return nil
 	}
 	gn.Extras = raw
 	return nil
@@ -1380,7 +1389,7 @@ func (e *glbExporter) exportSkins() error {
 		if skelIdx, ok := e.skeletonRootIndex(s); ok {
 			gs.Skeleton = &skelIdx
 		}
-		if e.opts.ResourceExtras && len(s.Extras) > 0 {
+		if e.opts.ResourceExtras && writesExtras(s.Extras) {
 			var err error
 			if gs.Extras, err = exportExtras(fmt.Sprintf("skin %q", s.Name), s.Extras, nil); err != nil {
 				return err
@@ -2236,7 +2245,7 @@ func (e *glbExporter) attachCamera(gn *exportGLTFNode, n *scene3d.Node) error {
 	if err != nil {
 		return fmt.Errorf("scenemodel: node %q: %w", n.Name, err)
 	}
-	if e.opts.ResourceExtras && len(cam.Extras) > 0 {
+	if e.opts.ResourceExtras && writesExtras([]byte(cam.Extras)) {
 		if gc.Extras, err = exportExtras(fmt.Sprintf("camera %q", gc.Name), json.RawMessage(cam.Extras), nil); err != nil {
 			return err
 		}
@@ -2262,7 +2271,7 @@ func (e *glbExporter) attachLight(gn *exportGLTFNode, n *scene3d.Node) error {
 	if err != nil {
 		return fmt.Errorf("scenemodel: node %q: %w", n.Name, err)
 	}
-	if e.opts.ResourceExtras && len(l.Extras) > 0 {
+	if e.opts.ResourceExtras && writesExtras([]byte(l.Extras)) {
 		if gl.Extras, err = exportExtras(fmt.Sprintf("light %q", gl.Name), json.RawMessage(l.Extras), nil); err != nil {
 			return err
 		}
@@ -2673,7 +2682,7 @@ func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, 
 	if extras != nil {
 		meshExtras = extras
 	}
-	if e.opts.ResourceExtras && level == 0 && len(d.MeshExtras) > 0 {
+	if e.opts.ResourceExtras && level == 0 && writesExtras(d.MeshExtras) {
 		var err error
 		if meshExtras, err = exportExtras(fmt.Sprintf("mesh of %q", d.Object), d.MeshExtras, meshExtras); err != nil {
 			return -1, err
@@ -3441,7 +3450,7 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 	if layer := render3d.ClampDepthLayer(m.DepthLayer); layer != 0 {
 		gm.Extras = &exportGLTFMaterialExtras{DepthLayer: layer}
 	}
-	if e.opts.ResourceExtras && m.Extras != "" {
+	if e.opts.ResourceExtras && writesExtras([]byte(m.Extras)) {
 		extras, err := exportExtras(fmt.Sprintf("material %q", name), json.RawMessage(m.Extras), gm.Extras)
 		if err != nil {
 			return -1, err

@@ -1,6 +1,7 @@
 package scenemodel
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,8 +17,13 @@ type GLBScene struct {
 	Name string
 	// Nodes are the nodes of the Built exported as the scene's root nodes, each with the part of its subtree the export keeps, in order. A node that exports nothing, such as a hidden one, adds no root.
 	Nodes []*scene3d.Node
-	// Extras, when not empty, is written as the glTF scene's extras, which gltf.Load reads into gltf.Scene.Extras, and must be valid JSON.
+	// Extras, when not empty, is written as the glTF scene's extras, which gltf.Load reads into gltf.Scene.Extras, and must be valid JSON; JSON null writes no extras.
 	Extras json.RawMessage
+}
+
+// writesExtras reports that raw, extras from the caller or the Built, holds a value ExportGLB writes: empty extras and JSON null write none, so the glTF object carries no "extras": null.
+func writesExtras(raw []byte) bool {
+	return len(raw) > 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
 // exportExtras returns the extras written for the glTF object what: user, which must be valid JSON, with the keys of generated, the extras ExportGLB writes for the object on its own (nil, or a value marshaling to a JSON object or null), set over it. User must be a JSON object when generated has keys.
@@ -124,7 +130,10 @@ func (e *glbExporter) exportScenes() []exportGLTFScene {
 	}
 	out := make([]exportGLTFScene, len(e.opts.Scenes))
 	for si, s := range e.opts.Scenes {
-		gs := exportGLTFScene{Name: s.Name, Extras: s.Extras}
+		gs := exportGLTFScene{Name: s.Name}
+		if writesExtras(s.Extras) {
+			gs.Extras = s.Extras
+		}
 		for _, n := range s.Nodes {
 			gs.Nodes = append(gs.Nodes, e.sceneRoots[n]...)
 		}
@@ -132,4 +141,39 @@ func (e *glbExporter) exportScenes() []exportGLTFScene {
 		out[si] = gs
 	}
 	return out
+}
+
+// checkSceneSkins returns an error when a scene written for opts.Scenes holds a skinned node whose skin has a joint outside that scene, as when the joints sit under a node only another scene lists: glTF 2.0 requires the common ancestor of a skin's joints to belong to every scene holding a node that uses the skin, and the Khronos glTF-Validator reports NODE_SKIN_NO_SCENE otherwise.
+func (e *glbExporter) checkSceneSkins() error {
+	if len(e.opts.Scenes) == 0 {
+		return nil
+	}
+	for si, gs := range e.exportScenes() {
+		in := make(map[int]bool, len(e.nodes))
+		var mark func(i int)
+		mark = func(i int) {
+			if in[i] {
+				return
+			}
+			in[i] = true
+			for _, c := range e.nodes[i].Children {
+				mark(c)
+			}
+		}
+		for _, r := range gs.Nodes {
+			mark(r)
+		}
+		for i, gn := range e.nodes {
+			if !in[i] || gn.Skin == nil {
+				continue
+			}
+			skin := e.skins[*gn.Skin]
+			for _, j := range skin.Joints {
+				if !in[j] {
+					return fmt.Errorf("scenemodel: scene %d (%q) holds skinned node %q, but joint %q of its skin %q is not in the scene; list the scene node holding the joints in this scene too", si, gs.Name, gn.Name, e.nodes[j].Name, skin.Name)
+				}
+			}
+		}
+	}
+	return nil
 }

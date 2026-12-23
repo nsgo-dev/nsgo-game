@@ -72,6 +72,12 @@
       "byteLength": 27360,
       "numErrors": 0,
       "numWarnings": 0
+    },
+    "scenes_skin_joints.glb": {
+      "sha256": "a25f6bbd0a126408e34197fd0c31b60520ca10e43bf9b8368ef1e700c999ea37",
+      "byteLength": 74088,
+      "numErrors": 0,
+      "numWarnings": 0
     }
   }
 }
