@@ -28,7 +28,7 @@ type lab struct {
 // toLab converts c's straight sRGB channels to CIELAB under the D65 white point, ignoring alpha.
 func toLab(c core.Color) lab {
 	r, g, b, _ := c.Components()
-	lr, lg, lb := srgbToLinear(r), srgbToLinear(g), srgbToLinear(b)
+	lr, lg, lb := SRGBToLinear(r), SRGBToLinear(g), SRGBToLinear(b)
 	fx := labF((xyzXR*lr + xyzXG*lg + xyzXB*lb) / whiteX)
 	fy := labF((xyzYR*lr + xyzYG*lg + xyzYB*lb) / whiteY)
 	fz := labF((xyzZR*lr + xyzZG*lg + xyzZB*lb) / whiteZ)

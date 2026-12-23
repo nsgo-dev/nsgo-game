@@ -184,7 +184,7 @@ var (
 		{-0.078411, 0.930809, 0.147602},
 		{0.004733, 0.691367, 0.303900},
 	}
-	// achromatopsiaMatrix maps every channel to Rec. 709 relative luminance (the WCAG coefficients relativeLuminance uses), so the grey it produces keeps the input's luminance.
+	// achromatopsiaMatrix maps every channel to Rec. 709 relative luminance (the WCAG coefficients RelativeLuminance uses), so the grey it produces keeps the input's luminance.
 	achromatopsiaMatrix = cvdMatrix{
 		{0.2126, 0.7152, 0.0722},
 		{0.2126, 0.7152, 0.0722},
