@@ -17,6 +17,22 @@ import (
 
 var errNoFogVolumeGridResolver = errors.New("requires a ModelResolver that is also a BytesResolver")
 
+// FogVolumeGridError describes a failure loading or validating a specific grid field
+// ("densityGrid", "temperatureGrid", or "flameGrid") on a sceneformat.FogVolumeDoc.
+type FogVolumeGridError struct {
+	Field string
+	Path  string
+	Err   error
+}
+
+func (e *FogVolumeGridError) Error() string {
+	return fmt.Sprintf("fogVolume.%s %q: %v", e.Field, e.Path, e.Err)
+}
+
+func (e *FogVolumeGridError) Unwrap() error {
+	return e.Err
+}
+
 // LoadFogVolumeDensityGrid loads and decodes doc's DensityGrid (and optional TemperatureGrid / FlameGrid)
 // into a validated render3d.FogVolumeDensityGrid using readBytes to fetch project-relative asset paths.
 // Returns (nil, nil) when doc is nil or doc.DensityGrid is nil.
@@ -25,7 +41,11 @@ func LoadFogVolumeDensityGrid(doc *sceneformat.FogVolumeDoc, readBytes func(path
 		return nil, nil
 	}
 	if readBytes == nil {
-		return nil, fmt.Errorf("fogVolume.densityGrid %q: %w", doc.DensityGrid.Path, errNoFogVolumeGridResolver)
+		return nil, &FogVolumeGridError{
+			Field: "densityGrid",
+			Path:  doc.DensityGrid.Path,
+			Err:   errNoFogVolumeGridResolver,
+		}
 	}
 
 	vdbCache := make(map[string]*render3d.OpenVDBFile)
@@ -66,8 +86,12 @@ func LoadFogVolumeDensityGrid(doc *sceneformat.FogVolumeDoc, readBytes func(path
 			return nil, err
 		}
 		if tDims != densDims {
-			return nil, fmt.Errorf("fogVolume.temperatureGrid %q: dimensions %dx%dx%d do not match densityGrid %dx%dx%d",
-				doc.TemperatureGrid.Path, tDims[0], tDims[1], tDims[2], densDims[0], densDims[1], densDims[2])
+			return nil, &FogVolumeGridError{
+				Field: "temperatureGrid",
+				Path:  doc.TemperatureGrid.Path,
+				Err: fmt.Errorf("dimensions %dx%dx%d do not match densityGrid %dx%dx%d",
+					tDims[0], tDims[1], tDims[2], densDims[0], densDims[1], densDims[2]),
+			}
 		}
 		tempVals = tv
 	}
@@ -80,8 +104,12 @@ func LoadFogVolumeDensityGrid(doc *sceneformat.FogVolumeDoc, readBytes func(path
 			return nil, err
 		}
 		if fDims != densDims {
-			return nil, fmt.Errorf("fogVolume.flameGrid %q: dimensions %dx%dx%d do not match densityGrid %dx%dx%d",
-				doc.FlameGrid.Path, fDims[0], fDims[1], fDims[2], densDims[0], densDims[1], densDims[2])
+			return nil, &FogVolumeGridError{
+				Field: "flameGrid",
+				Path:  doc.FlameGrid.Path,
+				Err: fmt.Errorf("dimensions %dx%dx%d do not match densityGrid %dx%dx%d",
+					fDims[0], fDims[1], fDims[2], densDims[0], densDims[1], densDims[2]),
+			}
 		}
 		if tempVals == nil {
 			tempVals = fv
@@ -102,7 +130,11 @@ func LoadFogVolumeDensityGrid(doc *sceneformat.FogVolumeDoc, readBytes func(path
 		Temperature: tempVals,
 	}
 	if err := grid.Validate(); err != nil {
-		return nil, fmt.Errorf("fogVolume.densityGrid %q: %w", doc.DensityGrid.Path, err)
+		return nil, &FogVolumeGridError{
+			Field: "densityGrid",
+			Path:  doc.DensityGrid.Path,
+			Err:   err,
+		}
 	}
 	return grid, nil
 }
@@ -121,15 +153,15 @@ func loadFogVolumeScalarGrid(
 	if spec.EffectiveFormat() == sceneformat.FogVolumeGridOpenVDB {
 		vdb, err := loadVDB(spec.Path)
 		if err != nil {
-			return nil, [3]int{}, render3d.OpenVDBBounds{Empty: true}, false, fmt.Errorf("fogVolume.%s %q: %w", field, spec.Path, err)
+			return nil, [3]int{}, render3d.OpenVDBBounds{Empty: true}, false, &FogVolumeGridError{Field: field, Path: spec.Path, Err: err}
 		}
 		g, err := selectOpenVDBScalarGrid(vdb, spec.Grid, defaultVDBName)
 		if err != nil {
-			return nil, [3]int{}, render3d.OpenVDBBounds{Empty: true}, false, fmt.Errorf("fogVolume.%s %q: %w", field, spec.Path, err)
+			return nil, [3]int{}, render3d.OpenVDBBounds{Empty: true}, false, &FogVolumeGridError{Field: field, Path: spec.Path, Err: err}
 		}
 		vals, dims, err := g.DensifyFloat32(refBounds)
 		if err != nil {
-			return nil, [3]int{}, render3d.OpenVDBBounds{Empty: true}, false, fmt.Errorf("fogVolume.%s %q: %w", field, spec.Path, err)
+			return nil, [3]int{}, render3d.OpenVDBBounds{Empty: true}, false, &FogVolumeGridError{Field: field, Path: spec.Path, Err: err}
 		}
 		for i, v := range vals {
 			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 {
@@ -145,11 +177,11 @@ func loadFogVolumeScalarGrid(
 
 	raw, err := readBytes(spec.Path)
 	if err != nil {
-		return nil, [3]int{}, render3d.OpenVDBBounds{Empty: true}, false, fmt.Errorf("fogVolume.%s %q: %w", field, spec.Path, err)
+		return nil, [3]int{}, render3d.OpenVDBBounds{Empty: true}, false, &FogVolumeGridError{Field: field, Path: spec.Path, Err: err}
 	}
 	vals, err := decodeRawFogVolumeGrid(raw, spec)
 	if err != nil {
-		return nil, [3]int{}, render3d.OpenVDBBounds{Empty: true}, false, fmt.Errorf("fogVolume.%s %q: %w", field, spec.Path, err)
+		return nil, [3]int{}, render3d.OpenVDBBounds{Empty: true}, false, &FogVolumeGridError{Field: field, Path: spec.Path, Err: err}
 	}
 	return vals, spec.Resolution, render3d.OpenVDBBounds{Empty: true}, false, nil
 }
@@ -185,6 +217,9 @@ func decodeRawFogVolumeGrid(data []byte, spec *sceneformat.FogVolumeGridDoc) ([]
 	nx, ny, nz := spec.Resolution[0], spec.Resolution[1], spec.Resolution[2]
 	if nx <= 0 || ny <= 0 || nz <= 0 {
 		return nil, fmt.Errorf("invalid resolution %v", spec.Resolution)
+	}
+	if int64(nx) > sceneformat.MaxFogVolumeGridVoxels || int64(ny) > sceneformat.MaxFogVolumeGridVoxels || int64(nz) > sceneformat.MaxFogVolumeGridVoxels {
+		return nil, fmt.Errorf("resolution %dx%dx%d exceeds max %d voxels", nx, ny, nz, sceneformat.MaxFogVolumeGridVoxels)
 	}
 	xy := uint64(nx) * uint64(ny)
 	if xy > sceneformat.MaxFogVolumeGridVoxels || xy*uint64(nz) > sceneformat.MaxFogVolumeGridVoxels {
