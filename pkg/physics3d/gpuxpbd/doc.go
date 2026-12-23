@@ -4,7 +4,7 @@
 // high-vertex XPBD cloth and soft-body simulations backed by
 // github.com/nsgo-dev/nsgo-game/pkg/physics3d and github.com/nsgo-dev/nsgo/gpu.
 // On compute-capable devices it runs graph-colored distance and dihedral bending
-// constraint sweeps, analytic sphere/plane collisions, and vertex normal
+// constraint sweeps, analytic sphere/plane and triangle-mesh collisions, and vertex normal
 // recomputation directly into a renderable GPU vertex buffer with zero per-frame
 // CPU readbacks. On devices where Device.SupportsCompute() is false (or when
 // dev is nil), it falls back transparently to a CPU physics3d.SoftWorld.

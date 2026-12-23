@@ -6,9 +6,9 @@ package gpuxpbd
 
 const xpbdTypesWGSL = `struct SimParams {
 	gravity_h: vec4<f32>,       // xyz = gravity + wind, w = substep dt (h)
-	damping_inv: vec4<f32>,     // x = dampFactor, y = invH, z = invHSq, w = 0
+	damping_inv: vec4<f32>,     // x = dampFactor, y = invH, z = invHSq, w = damping coefficient
 	counts: vec4<u32>,          // x = nParticles, y = nDist, z = nBend, w = nTris
-	colliders: vec4<u32>,       // x = nSpheres, y = nPlanes, z = 0, w = 0
+	colliders: vec4<u32>,       // x = nSpheres, y = nPlanes, z = 1 when predict reads drive, w = 0
 }
 
 struct BatchParams {
@@ -39,17 +39,39 @@ struct ColliderData {
 	plane_meta: array<vec4<f32>, 8>,    // x = friction
 }
 
+// MeshGrid is a uniform grid over the mesh collider triangles. Each cell lists every triangle whose bounds, grown by the largest particle radius, overlap it, so a particle tests only the cell holding its centre.
+struct MeshGrid {
+	origin: vec4<f32>,          // xyz = grid minimum corner, w = 0
+	inv_cell: vec4<f32>,        // xyz = cells per unit length, w = 0
+	dims: vec4<u32>,            // xyz = cell counts, w = triangle count (0 disables)
+}
+
+struct MeshTri {
+	a: vec4<f32>,               // xyz = vertex A, w = friction
+	b: vec4<f32>,               // xyz = vertex B, w = 0
+	c: vec4<f32>,               // xyz = vertex C, w = 0
+}
+
 struct VertexOut {
 	pos_u: vec4<f32>,
 	norm_v: vec4<f32>,
 }
 `
 
-// Stage 1 bindings (predict, collide, update_vel): 1 storage buffer.
+// Stage 1 bindings (predict, collide, update_vel): 2 storage buffers, plus 3 read-only ones in the collide pass's mesh collider group.
+// drive holds one vec4 per particle: a free particle's xyz is its own wind acceleration and w its own damping coefficient (0 keeps the shared dampFactor); a pinned particle's xyz is its kinematic target and w the substeps left to reach it.
 const xpbdSimBindingsWGSL = xpbdTypesWGSL + `
 @group(0) @binding(0) var<uniform> sim: SimParams;
 @group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
 @group(0) @binding(2) var<uniform> col: ColliderData;
+@group(0) @binding(3) var<storage, read_write> drive: array<vec4<f32>>;
+`
+
+const xpbdMeshColliderBindingsWGSL = `
+@group(1) @binding(0) var<uniform> mgrid: MeshGrid;
+@group(1) @binding(1) var<storage, read> mesh_tris: array<MeshTri>;
+@group(1) @binding(2) var<storage, read> cell_off: array<u32>;
+@group(1) @binding(3) var<storage, read> cell_tris: array<u32>;
 `
 
 // Stage 2 bindings (zero_lambda, solve_distance, solve_bending): 5 storage buffers (3 rw, 2 ro).
@@ -85,11 +107,36 @@ fn predict(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
 	p.prev_rad = vec4<f32>(pos, p.prev_rad.w);
 	if (w <= 0.0) {
 		p.vel_uv = vec4<f32>(0.0, 0.0, 0.0, p.vel_uv.w);
+		if (sim.colliders.z != 0u) {
+			// Kinematic pin: cover the remaining distance to the target in equal parts, landing on it exactly at the last substep.
+			let d = drive[i];
+			if (d.w >= 1.0) {
+				var next = d.xyz;
+				if (d.w > 1.0) {
+					next = pos + (d.xyz - pos) / d.w;
+				}
+				p.pos_invm = vec4<f32>(next, w);
+				drive[i] = vec4<f32>(d.xyz, d.w - 1.0);
+			}
+		}
 		particles[i] = p;
 		return;
 	}
 	let h = sim.gravity_h.w;
-	let vel = (p.vel_uv.xyz + sim.gravity_h.xyz * h) * sim.damping_inv.x;
+	var accel = sim.gravity_h.xyz;
+	var damp = sim.damping_inv.x;
+	if (sim.colliders.z != 0u) {
+		let d = drive[i];
+		accel = accel + d.xyz;
+		if (d.w != 0.0) {
+			let total = sim.damping_inv.w + d.w;
+			damp = 1.0;
+			if (total > 0.0) {
+				damp = 1.0 / (1.0 + total * h);
+			}
+		}
+	}
+	let vel = (p.vel_uv.xyz + accel * h) * damp;
 	let next_pos = pos + vel * h;
 	p.pos_invm = vec4<f32>(next_pos, w);
 	p.vel_uv = vec4<f32>(vel, p.vel_uv.w);
@@ -251,7 +298,45 @@ fn solve_bending(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_wor
 }
 `
 
-const xpbdCollideWGSL = `@compute @workgroup_size(64)
+// closest_point_on_triangle ports physics3d's closestPointOnTriangle (Ericson's Voronoi-region walk) so mesh contacts match SoftWorld's TestSphereTriangle.
+const xpbdCollideWGSL = `fn closest_point_on_triangle(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
+	let ab = b - a;
+	let ac = c - a;
+	let ap = p - a;
+	let d1 = dot(ab, ap);
+	let d2 = dot(ac, ap);
+	if (d1 <= 0.0 && d2 <= 0.0) {
+		return a;
+	}
+	let bp = p - b;
+	let d3 = dot(ab, bp);
+	let d4 = dot(ac, bp);
+	if (d3 >= 0.0 && d4 <= d3) {
+		return b;
+	}
+	let vc = d1 * d4 - d3 * d2;
+	if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+		return a + ab * (d1 / (d1 - d3));
+	}
+	let cp = p - c;
+	let d5 = dot(ab, cp);
+	let d6 = dot(ac, cp);
+	if (d6 >= 0.0 && d5 <= d6) {
+		return c;
+	}
+	let vb = d5 * d2 - d1 * d6;
+	if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+		return a + ac * (d2 / (d2 - d6));
+	}
+	let va = d3 * d6 - d5 * d4;
+	if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+		return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+	}
+	let denom = 1.0 / (va + vb + vc);
+	return a + ab * (vb * denom) + ac * (vc * denom);
+}
+
+@compute @workgroup_size(64)
 fn collide(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
 	let i = gid.y * (nwg.x * 64u) + gid.x;
 	if (i >= sim.counts.x) {
@@ -314,6 +399,51 @@ fn collide(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
 						pos = pos - tang;
 					} else {
 						pos = pos - tang * (max_slide / t_len);
+					}
+				}
+			}
+		}
+	}
+
+	if (mgrid.dims.w > 0u) {
+		let g = (pos - mgrid.origin.xyz) * mgrid.inv_cell.xyz;
+		if (all(g >= vec3<f32>(0.0)) && all(g < vec3<f32>(mgrid.dims.xyz))) {
+			let c = min(vec3<u32>(g), mgrid.dims.xyz - vec3<u32>(1u));
+			let cell = (c.z * mgrid.dims.y + c.y) * mgrid.dims.x + c.x;
+			let end = cell_off[cell + 1u];
+			for (var k = cell_off[cell]; k < end; k = k + 1u) {
+				let tri = mesh_tris[cell_tris[k]];
+				let q = closest_point_on_triangle(pos, tri.a.xyz, tri.b.xyz, tri.c.xyz);
+				let d = pos - q;
+				let dist_sq = dot(d, d);
+				if (dist_sq < rad * rad) {
+					let dist = sqrt(dist_sq);
+					var n = vec3<f32>(0.0, 1.0, 0.0);
+					var depth = rad;
+					if (dist > 1e-6) {
+						n = d / dist;
+						depth = rad - dist;
+					} else {
+						let face = cross(tri.b.xyz - tri.a.xyz, tri.c.xyz - tri.a.xyz);
+						let face_len = length(face);
+						if (face_len > 0.0) {
+							n = face / face_len;
+						}
+					}
+					pos = pos + n * depth;
+					let mu = sqrt(p_fric * max(tri.a.w, 0.0));
+					if (mu > 0.0) {
+						let disp = pos - prev;
+						let tang = disp - n * dot(disp, n);
+						let t_len = length(tang);
+						if (t_len > 1e-6) {
+							let max_slide = mu * depth;
+							if (t_len <= max_slide) {
+								pos = pos - tang;
+							} else {
+								pos = pos - tang * (max_slide / t_len);
+							}
+						}
 					}
 				}
 			}
