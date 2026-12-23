@@ -6,6 +6,7 @@ import (
 	"math"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -15,6 +16,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func buildBoxScene(t *testing.T, objects []sceneformat.ObjectDoc) *scenemodel.Built {
@@ -491,6 +493,64 @@ func absDiffU8(a, b uint8) uint8 {
 		return a - b
 	}
 	return b - a
+}
+
+// TestSubViewport3DRenderGPUUsesSurfaceSampleCount draws into swapchains whose sample count differs from the requested MSAA: the pipelines must follow the swapchain, or the pass refuses them and the view keeps its clear color.
+func TestSubViewport3DRenderGPUUsesSurfaceSampleCount(t *testing.T) {
+	const size = 48
+	clearColor := core.RGB(0x224466)
+	for _, tc := range []struct {
+		name               string
+		swapchain, request int
+	}{
+		{"4x swapchain, single-sampled request", 4, 1},
+		{"single-sampled swapchain, 4x request", 1, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			built := buildBoxScene(t, []sceneformat.ObjectDoc{{ID: "cube", Mesh: "box", Tint: "#ffffff"}})
+			r, err := scenemodel.NewSubViewport3DRenderer(built, scenemodel.SubViewport3DOptions{})
+			if err != nil {
+				t.Fatalf("NewSubViewport3DRenderer: %v", err)
+			}
+			defer r.Close()
+			orbit := gamewidget.NewSubViewport3D(nil)
+			orbit.Orbit.Distance = 5
+			cam := orbit.EffectiveCamera(1)
+
+			var surfaceSamples int
+			var renderErr error
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				return gpu.View(cx, gpu.ViewProps{
+					TestID:      "subviewport3d-samples",
+					Style:       core.Style{Width: core.Pt(size), Height: core.Pt(size)},
+					DepthFormat: gpu.FormatDepth32Float,
+					SampleCount: tc.swapchain,
+					OnReady:     func(dev *gpu.Device) { surfaceSamples = dev.SurfaceSampleCount() },
+					OnFrame: func(frame *gpu.Frame) {
+						w, h := frame.Size()
+						renderErr = r.RenderGPU(frame.Device(), frame, gamewidget.SubViewport3DRenderConfig{Width: w, Height: h, Camera: cam, ClearColor: clearColor, MSAA: tc.request})
+						frame.Submit()
+					},
+				})
+			}, nsgotest.Size(size, size), nsgotest.ManualFrames())
+			app.Advance(16 * time.Millisecond)
+			if surfaceSamples != tc.swapchain {
+				t.Skipf("the test device resolved a %dx swapchain to %dx", tc.swapchain, surfaceSamples)
+			}
+			if renderErr != nil {
+				t.Fatalf("RenderGPU: %v", renderErr)
+			}
+			img, err := app.GPUReadPixels("id:subviewport3d-samples")
+			if err != nil {
+				t.Fatalf("GPUReadPixels: %v", err)
+			}
+			b := img.Bounds()
+			px := img.RGBAAt(b.Min.X+b.Dx()/2, b.Min.Y+b.Dy()/2)
+			if absDiffU8(px.R, 0x22) <= 8 && absDiffU8(px.G, 0x44) <= 8 && absDiffU8(px.B, 0x66) <= 8 {
+				t.Fatalf("center pixel %+v is the clear color: the cube was not drawn", px)
+			}
+		})
+	}
 }
 
 func TestSubViewport3DRendererCloseAndLightRigCloning(t *testing.T) {

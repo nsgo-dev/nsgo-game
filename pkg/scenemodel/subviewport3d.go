@@ -353,10 +353,8 @@ func (r *SubViewport3DRenderer) RenderGPU(dev *gpu.Device, frame *gpu.Frame, cfg
 		colorFmt = gpu.FormatRGBA8Unorm
 	}
 	depthFmt := gpu.FormatDepth32Float
-	msaa := r.clampSampleCountLocked(cfg.MSAA)
-	if msaa > 1 && !dev.Features().MSAA4x {
-		msaa = 1
-	}
+	// The pipelines draw into the swapchain's own attachment, so they take its resolved sample count rather than cfg.MSAA.
+	msaa := dev.SurfaceSampleCount()
 	key := subViewport3DGPUKey{
 		dev:      dev,
 		builtGen: r.builtGen,
