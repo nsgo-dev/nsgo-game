@@ -256,7 +256,7 @@ func TestRendererParticlePipelineKeySeparatesLinearPasses(t *testing.T) {
 	}
 }
 
-// TestRendererPremultipliedParticlesTakeStraightColor checks that blend: premultiplied takes straight Color and AlphaCurve input in a scene: half-transparent red over opaque blue blends to purple, and a particle whose AlphaCurve reaches 0 fades to the clear color (#4558).
+// TestRendererPremultipliedParticlesTakeStraightColor checks that blend: premultiplied takes straight Color and AlphaCurve input in a scene: a particle whose AlphaCurve reaches 0 fades to the clear color. TestRendererDrawsParticles3DBlendModesAndDepthSorting covers straight half-transparent red over opaque blue (#4558).
 func TestRendererPremultipliedParticlesTakeStraightColor(t *testing.T) {
 	assets := particleColorAssets(t)
 	assets["fx/premul.particles3d.yaml"] = &fstest.MapFile{Data: []byte("version: 1\nblend: premultiplied\nmaxParticles: 4\nlifetimeMin: 1s\nlifetimeMax: 1s\nsizeMin: 20\nsizeMax: 20\ncolor: \"#ff0000\"\nalphaCurve: [{t: 0, value: 1}, {t: 1, value: 0}]\n")}
