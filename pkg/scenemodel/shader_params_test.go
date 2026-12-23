@@ -310,6 +310,8 @@ layers:
 		{"left", "gain", "#ff0000", true},
 		{"left", "gain", 1, false},
 		{"left", "tint", "not a color", false},
+		{"left", "tint", "currentColor", false},
+		{"left", "tint", "color-mix(in srgb, currentColor 50%, red)", false},
 		{"left", "gain", float32(0) / zero(), false},
 		{"left", "gain", 1e300, false},
 	} {

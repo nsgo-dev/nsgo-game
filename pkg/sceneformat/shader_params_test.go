@@ -22,6 +22,8 @@ func TestShaderParamsAreValidated(t *testing.T) {
 		{"not_finite", objectScene("4", "mesh: box", "shaderParams: {float: {gain: .nan}}"), []string{"float", "gain"}, "shaderParams.float.gain must be finite"},
 		{"infinite_vec3", objectScene("4", "mesh: box", "shaderParams: {vec3: {axis: [0, .inf, 0]}}"), []string{"vec3", "axis"}, "shaderParams.vec3.axis must be finite"},
 		{"bad_color", objectScene("4", "mesh: box", "shaderParams: {color: {tint: nope}}"), []string{"color", "tint"}, `shaderParams.color.tint "nope"`},
+		{"current_color", objectScene("4", "mesh: box", "shaderParams: {color: {tint: currentColor}}"), []string{"color", "tint"}, `shaderParams.color.tint "currentColor"`},
+		{"current_color_mix", objectScene("4", "mesh: box", "shaderParams: {color: {tint: 'color-mix(in srgb, currentColor 50%, red)'}}"), []string{"color", "tint"}, "not a concrete color"},
 		{"empty_name", objectScene("4", "mesh: box", "shaderParams: {vec2: {\"\": [1, 2]}}"), []string{"vec2"}, "shaderParams.vec2 contains an empty parameter name"},
 		{"two_kinds", objectScene("4", "mesh: box", "shaderParams: {float: {tint: 1}, color: {tint: '#fff'}}"), []string{"color", "tint"}, "parameter already set in shaderParams.float"},
 		{"unknown_kind", objectScene("4", "mesh: box", "shaderParams: {texture: {albedo: a.png}}"), nil, "texture"},

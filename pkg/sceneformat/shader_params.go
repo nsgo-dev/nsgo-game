@@ -5,7 +5,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 )
 
 // ShaderParamsDoc holds an object's own values for the uniform parameters of the custom shader materials it draws (ObjectDoc.ShaderParams), keyed by parameter name and grouped by kind as a material file's params block groups them. Textures belong to the material and cannot be set per object. Version 4.
@@ -65,7 +65,7 @@ func (p *ShaderParamsDoc) Delete(name string) {
 	delete(p.Color, name)
 }
 
-// validateShaderParams checks an object's or override's shaderParams, found at path p: version 4, non-empty names that no two kinds share, finite numbers and colors core.ParseColor accepts. Whether a name is a parameter of the object's materials is checked by package scenemodel, which loads them.
+// validateShaderParams checks an object's or override's shaderParams, found at path p: version 4, non-empty names that no two kinds share, finite numbers and concrete CSS colors (csscolor.Parse: core.ParseColor without currentColor). Whether a name is a parameter of the object's materials is checked by package scenemodel, which loads them.
 func validateShaderParams(version int, p []string, where string, sp *ShaderParamsDoc) error {
 	if sp == nil {
 		return nil
@@ -124,7 +124,7 @@ func validateShaderParams(version int, p []string, where string, sp *ShaderParam
 		if err := claim("color", name); err != nil {
 			return err
 		}
-		if _, err := core.ParseColor(sp.Color[name]); err != nil {
+		if _, err := csscolor.Parse(sp.Color[name]); err != nil {
 			return fieldErr(at(sp0, "color", name), "sceneformat: %s shaderParams.color.%s %q: %w", where, name, sp.Color[name], err)
 		}
 	}

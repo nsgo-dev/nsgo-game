@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
@@ -127,7 +128,7 @@ func applyShaderParamsDoc(inst *render3d.CustomMaterialInstance, sp *sceneformat
 		_ = inst.SetVec4(name, math3d.Vec4{X: v[0], Y: v[1], Z: v[2], W: v[3]})
 	}
 	for name, s := range sp.Color {
-		if c, err := core.ParseColor(s); err == nil {
+		if c, err := csscolor.Parse(s); err == nil {
 			_ = inst.SetColor(name, c)
 		}
 	}
@@ -251,7 +252,7 @@ func (b *Built) SetShaderParam(object, name string, v any) error {
 	case core.Color:
 		return b.SetShaderParam(object, name, fmt.Sprintf("#%08x", uint32(x)))
 	case string:
-		if _, perr := core.ParseColor(x); perr != nil {
+		if _, perr := csscolor.Parse(x); perr != nil {
 			return fmt.Errorf("scenemodel: SetShaderParam: object %q parameter %q color %q: %w", object, name, x, perr)
 		}
 		kind = render3d.ParamColor
