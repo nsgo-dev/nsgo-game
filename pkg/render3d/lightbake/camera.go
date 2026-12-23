@@ -74,7 +74,7 @@ type CameraRenderOptions struct {
 	AdaptiveError float64
 	// SamplePlan replays the per-pixel counts of a previous render. Keep the seed, camera, pixel filter, sampler and dimensions identical for paired passes. Mutually exclusive with AdaptiveError.
 	SamplePlan *CameraSamplePlan
-	// TransmissiveShadows accumulates RGB transmittance through transmissive surfaces along direct-light shadow rays instead of treating them as opaque blockers. When Caustics is also enabled, punctual lights shadowed by caustic-eligible refractive surfaces are carried by the caustic map rather than straight-line shadow transmittance to avoid double-counting.
+	// TransmissiveShadows accumulates RGB transmittance through transmissive surfaces along direct-light shadow rays instead of treating them as opaque blockers. When Caustics is also enabled, punctual lights shadowed by caustic-eligible refractive surfaces are carried by the caustic map rather than straight-line shadow transmittance to avoid double-counting. Area lights, lights with a radius and emissive surfaces reach a surface straight through glass by these shadow rays alone, not by the paths that refract to them.
 	TransmissiveShadows bool
 	// Caustics configures deterministic caustic photon mapping from punctual lights (point, spot and directional). Point and spot lights with a radius emit no photons: like area lights, their caustics come from paths that reach them, or with TransmissiveShadows their light through glass comes from its straight shadow rays. Nil disables caustics.
 	Caustics *CausticsOptions
@@ -763,7 +763,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 	// vertex is the point environmentLight last sampled the sky from. A portal's density there is what r's share of the sky is weighed against, and r.Origin, moved off the surface, can lie on the other side of the portal's plane.
 	var vertex math3d.Vec3
 	diffused := false
-	// shadowed marks a path that has done nothing but refract since a surface sampled its direction at a density: with TransmissiveShadows that surface's shadow rays already carried the sphere lights straight through the same glass. A reflection inside the glass, which no shadow ray follows, clears it.
+	// shadowed marks a path that has done nothing but refract since a surface sampled its direction at a density: with TransmissiveShadows that surface's shadow rays already carried the lights with an extent and the emissive surfaces straight through the same glass (see throughGlass). A reflection inside the glass, which no shadow ray follows, clears it.
 	shadowed := false
 	// segment is the ray the last scattering sampled, and passed the distance r has already covered along it through effect surfaces, so that shaped lights are seen from the point whose light sampling they are weighted against.
 	var segment Ray
@@ -848,11 +848,14 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 				if ok && vol == nil {
 					tMax = hit.T
 				}
-				add(rt.areaLightsAlong(r, tMax, bsdfPdf, &link, &lightCtx))
 				if passed == 0 {
 					segment = r
 				}
-				add(rt.shapedLightsAlong(segment, passed-rayNormalBias, passed+tMax, bsdfPdf, rt.links == nil && rt.transmissiveShadows && shadowed, &link, &lightCtx))
+				if rt.links != nil || !(rt.transmissiveShadows && shadowed) {
+					// With links, link.skips tells which lights the shadow rays carried.
+					add(rt.areaLightsAlong(r, tMax, bsdfPdf, &link, &lightCtx))
+					add(rt.shapedLightsAlong(segment, passed-rayNormalBias, passed+tMax, bsdfPdf, &link, &lightCtx))
+				}
 			}
 		}
 		if vol != nil {
@@ -1010,7 +1013,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		if rt.links != nil {
 			link.scatter(&hit, backFace && mat.Transmission > 0 && !mat.DoubleSided)
 		}
-		if !counted && mat.Emissive != (math3d.Vec3{}) && (!backFace || mat.DoubleSided) {
+		if !counted && mat.Emissive != (math3d.Vec3{}) && (!backFace || mat.DoubleSided) && !(rt.transmissiveShadows && shadowed && rt.emissiveHitPdf(tri, mat, r.Dir, hit.T) > 0) {
 			tc := rt.hitTexCoord(&hit, tri)
 			e := rt.emission(hit.MatIdx, &tc)
 			rt.rec.emits(rt, hit.MatIdx, &tc)
@@ -1657,8 +1660,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 				bsdfPdf, f = s.pdfReflect(n, v, as.toLight), s.evalReflect(n, v, as.toLight)
 			}
 			w := weight(lightPdf, bsdfPdf, as.toLight)
-			if l.isSphere() && (vis != math3d.Vec3One() || rt.transmissiveShadows && rt.hasTransmissive && rt.lightOccluded(i, Ray{Origin: from, Dir: as.toLight}, shadowTMin, limit)) {
-				// A sampled direction refracts in the glass this shadow ray crossed, where the path no longer counts the sphere (see shapedLightsAlong), so this estimate carries it all. The second test finds glass that takes nothing from the light, with an IOR of 1.
+			if rt.throughGlass(i, Ray{Origin: from, Dir: as.toLight}, shadowTMin, limit) {
 				w = 1
 			}
 			k := l.Intensity * as.window * ndotl * as.cosEmit / max(as.distSq, 1e-4) * w
@@ -1774,13 +1776,14 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 		if !ok || cosEmit <= 0 {
 			return out
 		}
-		vis := math3d.Vec3One()
+		vis, glass := math3d.Vec3One(), false
 		if maxT := dist - rayNormalBias*2; maxT > shadowTMin {
 			var lit bool
 			vis, lit = rt.shadowVisibility(query, Ray{Origin: from, Dir: lDir}, shadowTMin, maxT, false, -1, rng)
 			if !lit || rt.ownBody(Ray{Origin: from, Dir: lDir}, maxT, tri.matIdx) {
 				return out
 			}
+			glass = rt.throughGlass(-1, Ray{Origin: from, Dir: lDir}, shadowTMin, maxT)
 		}
 		pdfA := max(et.pdfA, 1e-12)
 		lightPdf := pdfA * distSq / cosEmit
@@ -1797,6 +1800,9 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 			f = seenLobes(f, tri.hidden, n, v, lDir, s, ms, sub)
 		}
 		w := weight(lightPdf, bsdfPdf, lDir)
+		if glass {
+			w = 1
+		}
 		k := ndotl * cosEmit / max(distSq, 1e-4) / pdfA * w
 		em := rt.emissionOn(tri, b1, b2).Scale(k)
 		if vis != math3d.Vec3One() {
@@ -1843,7 +1849,7 @@ func (rt *rayTracer) emittersAlong(r Ray, far, bsdfPdf float32, query *rayQuery,
 	if ok {
 		tMax = hit.T
 	}
-	area = rt.areaLightsAlong(r, tMax, bsdfPdf, link, lightCtx).Add(rt.shapedLightsAlong(r, 0, tMax, bsdfPdf, false, link, lightCtx))
+	area = rt.areaLightsAlong(r, tMax, bsdfPdf, link, lightCtx).Add(rt.shapedLightsAlong(r, 0, tMax, bsdfPdf, link, lightCtx))
 	if !ok || query.stopped() || hit.curve != 0 {
 		return area, emitted
 	}

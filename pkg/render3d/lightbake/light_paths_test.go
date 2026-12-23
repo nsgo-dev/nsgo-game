@@ -626,7 +626,7 @@ func TestLightPathsGPU(t *testing.T) {
 	}
 }
 
-// TestExhaustedEmittersSeeShapedLightsWithTransmissiveShadows aims an exhausted reflection straight at a sphere light and at an area light with a narrowed Spread in a scene with glass off to the side: the straight-through-glass gathering TransmissiveShadows switches to must collect them as emittersAlong does.
+// TestExhaustedEmittersSeeShapedLightsWithTransmissiveShadows aims an exhausted reflection straight at a sphere light and at an area light with a narrowed Spread in a scene with glass off to the side: the straight-through-glass gathering TransmissiveShadows switches to must collect them as emittersAlong does, both on a ray light sampling could have drawn and on one it could not (pdf 0).
 func TestExhaustedEmittersSeeShapedLightsWithTransmissiveShadows(t *testing.T) {
 	scene := &Scene{
 		Meshes: []StaticMesh{
@@ -643,12 +643,14 @@ func TestExhaustedEmittersSeeShapedLightsWithTransmissiveShadows(t *testing.T) {
 	origin := math3d.Vec3{Z: 0.01}
 	for i, l := range scene.Lights {
 		r := Ray{Origin: origin, Dir: l.Position.Sub(origin).Norm()}
-		rt.transmissiveShadows = false
-		want, _ := rt.exhaustedEmitters(r, 0.3, nil, &linkPath{}, nil, nil)
-		rt.transmissiveShadows = true
-		got, _ := rt.exhaustedEmitters(r, 0.3, nil, &linkPath{}, nil, nil)
-		if !(luminance(want) > 0) || math.Abs(float64(luminance(got)/luminance(want))-1) > 1e-4 {
-			t.Errorf("light %d: with TransmissiveShadows %v, without %v", i, got, want)
+		for _, pdf := range []float32{0.3, 0} {
+			rt.transmissiveShadows = false
+			want, _ := rt.exhaustedEmitters(r, pdf, nil, &linkPath{}, nil, nil)
+			rt.transmissiveShadows = true
+			got, _ := rt.exhaustedEmitters(r, pdf, nil, &linkPath{}, nil, nil)
+			if !(luminance(want) > 0) || math.Abs(float64(luminance(got)/luminance(want))-1) > 1e-4 {
+				t.Errorf("light %d, pdf %v: with TransmissiveShadows %v, without %v", i, pdf, got, want)
+			}
 		}
 	}
 }

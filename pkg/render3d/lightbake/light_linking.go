@@ -224,7 +224,7 @@ type linkPath struct {
 	// refracted marks a current ray that refracted. source is the layer of the surface that sampled the last ray that did not, and past whether lightsPast sought that ray's lights. glass unites the shadow layers of what the path has refracted through since.
 	refracted, past bool
 	source, glass   uint32
-	// straight marks a path whose shadow rays carried the sphere lights through the same glass (see cameraRadiance's shadowed).
+	// straight marks a path whose shadow rays carried the lights with an extent through the same glass (see cameraRadiance's shadowed).
 	straight bool
 }
 
@@ -263,7 +263,7 @@ func (p *linkPath) excludes(i int, l *StaticLight) bool {
 	if !p.refracted {
 		return p.past && p.links.blockers(i) != 0
 	}
-	return p.past && p.links.carries(i, p.glass, p.source) || p.straight && l.isSphere() && p.links.illuminates(i, p.source)
+	return p.past && p.links.carries(i, p.glass, p.source) || p.straight && l.hasExtent() && p.links.illuminates(i, p.source)
 }
 
 // lightsPast returns the radiance of the lights with blockers that ray r reaches before far, seen past the meshes that do not block them, as light sampling sees them: weighing r against it by the power heuristic with bsdfPdf, the density r was sampled with, stays unbiased only if both agree on what is visible. A refracted ray, which light sampling has no counterpart for, sees the scene as it is instead (see skips), or each sheet of glass it crosses would show it the same light again.

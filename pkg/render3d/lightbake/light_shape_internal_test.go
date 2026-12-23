@@ -563,6 +563,93 @@ func TestShapedLightsThroughEffectSurfaces(t *testing.T) {
 	}
 }
 
+// glassEmitters returns, by name, scenes of a dark floor under each kind of emitter that both light sampling and sampled rays find.
+func glassEmitters(floor Material) map[string]*Scene {
+	scenes := map[string]*Scene{}
+	for _, name := range []string{"sphere", "area", "disk", "narrow"} {
+		scenes[name] = shapeFloor(floor, linkLights()[name])
+	}
+	lamp := shapeFloor(floor)
+	lamp.Meshes = append(lamp.Meshes, StaticMesh{Object: "lamp", Mesh: cameraQuad(0.8), World: math3d.Translate(math3d.Vec3{Z: 2}).Mul(math3d.RotateX(math.Pi)), Material: Material{Emissive: math3d.Vec3One()}})
+	scenes["emissive"] = lamp
+	return scenes
+}
+
+// TestEmittersThroughGlassCountOnce is issue #5020: with TransmissiveShadows shadow rays carry an emitter's light through a pane, about (1 - F)^2 of what the open floor gets, and the paths that refract through the pane to the emitter must not add it again, whichever light-path limits hold and whether the scene has light links.
+func TestEmittersThroughGlassCountOnce(t *testing.T) {
+	cam := stripCamera(0, 0.25, 0.2, 0.2)
+	matte := matteWhite
+	matte.BaseColor = matte.BaseColor.Scale(0.1)
+	shiny := glossy()
+	shiny.BaseColor = shiny.BaseColor.Scale(0.1)
+	for matName, floor := range map[string]Material{"matte": matte, "glossy": shiny} {
+		for name, scene := range glassEmitters(floor) {
+			open := meanY(renderShape(t, scene, cam, CameraRenderOptions{Width: 16, Height: 16, Samples: 256, Bounces: 1}))
+			scene.Meshes = append(scene.Meshes, glassPane(t))
+			for optName, opts := range map[string]CameraRenderOptions{
+				"default":        {Bounces: 3},
+				"limited":        {Bounces: 3, DiffuseBounces: 1, GlossyBounces: 1},
+				"no refractions": {Bounces: 3, TransmissionBounces: 1},
+				"linked":         {Bounces: 3},
+			} {
+				opts.Width, opts.Height, opts.Samples, opts.TransmissiveShadows = 16, 16, 256, true
+				s := *scene
+				if optName == "linked" {
+					// A faint light whose mask leaves the pane out gives the scene links without lighting it.
+					s.Meshes = slices.Clone(s.Meshes)
+					s.Meshes[len(s.Meshes)-1].Layer = 2
+					faint := pointAt(math3d.Vec3{Z: 2}, 0)
+					faint.Intensity, faint.LightMask = 1e-6, 1
+					s.Lights = append(slices.Clone(s.Lights), faint)
+				}
+				got, want := meanY(renderShape(t, &s, cam, opts)), open*0.96*0.96
+				if !(math.Abs(got/want-1) <= 0.04) {
+					t.Errorf("%s over a %s floor, %s: radiance %.5f through glass, want %.5f", name, matName, optName, got, want)
+				}
+			}
+		}
+	}
+}
+
+// TestExhaustedRaysLeaveLightBehindGlass checks that a sampled ray whose type has no bounces left adds nothing it would meet behind glass, all of which light sampling carried, while a ray light sampling could not weigh still finds it.
+func TestExhaustedRaysLeaveLightBehindGlass(t *testing.T) {
+	for name, scene := range glassEmitters(matteWhite) {
+		scene.Meshes = append(scene.Meshes, glassPane(t))
+		rt := pathTracer(scene)
+		rt.paths, rt.transmissiveShadows = &lightPaths{sampledEmitters: true}, true
+		r := Ray{Origin: math3d.Vec3{X: 0.1, Y: 0.05, Z: 0.01}, Dir: math3d.Vec3{Z: 1}}
+		sum := func(pdf float32) float32 {
+			area, emitted := rt.exhaustedEmitters(r, pdf, nil, &linkPath{}, nil, nil)
+			return luminance(area.Add(emitted))
+		}
+		if got := sum(0.3); got != 0 {
+			t.Errorf("%s: a sampled ray adds %v from behind glass, which light sampling already carried", name, got)
+		}
+		if got := sum(0); !(got > 0) {
+			t.Errorf("%s: a ray light sampling left out finds nothing behind glass", name)
+		}
+	}
+}
+
+// TestEmittersThroughVolumeCountOnce checks that light a volume dims is still weighed against sampled rays: a glossy floor under a thin fog gets the same light from light sampling alone as combined with them.
+func TestEmittersThroughVolumeCountOnce(t *testing.T) {
+	cam := stripCamera(0, 0.25, 0.2, 0.2)
+	for name, scene := range glassEmitters(glossy()) {
+		fog := fogBox(20, 20, 1, 0.5)
+		fog.Transform = math3d.Translate(math3d.Vec3{Z: 1}).Mul(fog.Transform)
+		fog.Color = [3]float32{}
+		scene.volumes = []render3d.FogVolume{fog}
+		opts := CameraRenderOptions{Width: 16, Height: 16, Samples: 1024, DirectOnly: true, Volumes: &VolumeOptions{}}
+		want := meanY(renderShape(t, scene, cam, opts))
+		opts.DirectOnly, opts.Bounces = false, 1
+		got := meanY(renderShape(t, scene, cam, opts))
+		t.Logf("%s: light sampling %.5f, combined %.5f", name, want, got)
+		if !(want > 0) || !(math.Abs(got/want-1) <= 0.04) {
+			t.Errorf("%s: radiance %.5f through a volume, light sampling alone gives %.5f", name, got, want)
+		}
+	}
+}
+
 // TestSphereLightThroughInvisibleGlass checks that glass with an IOR of 1, whose shadow rays lose nothing, leaves a floor's light unchanged with TransmissiveShadows, although no path adds the sphere behind it.
 func TestSphereLightThroughInvisibleGlass(t *testing.T) {
 	scene := shapeFloor(matteWhite, pointAt(math3d.Vec3{Z: 2}, 1.2))
