@@ -565,19 +565,23 @@ func TestShadowCatcherIgnoresLampsOwnBody(t *testing.T) {
 	}
 }
 
-// TestHoldoutPanoramaCircle renders a holdout through a fisheye, whose image is a circle, and checks that the film's alpha leaves the pixels outside the circle transparent as the panorama alone does.
+// TestHoldoutPanoramaCircle renders a holdout through a fisheye, whose image is a circle, and checks that the film's alpha leaves the pixels outside the circle transparent as the panorama alone does. The pixels it checks lie wholly on the holdout ball, grown to a few pixels across, and on the ground inside its edge, so no sample of theirs can land elsewhere.
 func TestHoldoutPanoramaCircle(t *testing.T) {
 	const size = 32
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 5}, 1, 1, 0.1, 100)
 	o := CameraRenderOptions{Width: size, Height: size, Samples: 8, DirectOnly: true, Panorama: CameraPanorama{Kind: PanoramaFisheyeEquidistant}}
-	img := renderPaths(t, flag(t, catcherScene(t, false), "ball", scenemodel.RayFlags{Holdout: true}), cam, o)
+	scene := flag(t, catcherScene(t, false), "ball", scenemodel.RayFlags{Holdout: true})
+	ball := slices.IndexFunc(scene.Meshes, func(m StaticMesh) bool { return m.Object == "ball" })
+	// A radius of 1 spans 14 degrees around the ball's direction, about five pixels across; the primitive's 0.5 scaled by catcherScene's 0.7 spans under two, which no pixel lies wholly within.
+	scene.Meshes[ball].World = math3d.Translate(math3d.Vec3{X: -1, Z: 1}).Mul(math3d.Scale(math3d.Vec3One().Scale(2)))
+	img := renderPaths(t, scene, cam, o)
 	if img.Alpha == nil {
 		t.Fatal("no alpha")
 	}
 	for name, c := range map[string]struct {
 		x, y int
 		want float32
-	}{"corner": {0, 0, 0}, "ball": {13, 15, 0}, "ground": {22, 15, 1}} {
+	}{"corner": {0, 0, 0}, "ball": {13, 15, 0}, "ground": {20, 15, 1}} {
 		if got := img.Alpha[c.y*size+c.x]; got != c.want {
 			t.Errorf("%s alpha %v, want %v", name, got, c.want)
 		}

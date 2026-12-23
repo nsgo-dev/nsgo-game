@@ -91,6 +91,10 @@ func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera
 			continue
 		}
 		if hair {
+			if f.Rays.ShadowCatcher {
+				// A catcher is lit again in a scene of catchers alone, which only triangles can make up.
+				return fmt.Errorf("lightbake: fur %q cannot be a shadow catcher when traced as hair fibers; render it without Hair", f.Object)
+			}
 			scene.furs = append(scene.furs, furCurves(f))
 			continue
 		}

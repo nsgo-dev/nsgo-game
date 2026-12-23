@@ -673,6 +673,47 @@ func TestFiberSeenWithRayFlags(t *testing.T) {
 	}
 }
 
+// TestFiberRayFlags checks that fibers honor their fur's ray flags as ribbons do: hidden from camera rays they leave the sky in view, hidden from shadow rays they cast the shadow of fur whose castShadow is off, and as a holdout they cut themselves out of the image.
+func TestFiberRayFlags(t *testing.T) {
+	backdrop := StaticMesh{Object: "backdrop", Mesh: cameraQuad(3), World: math3d.Translate(math3d.Vec3{Z: -1}), Material: Material{BaseColor: math3d.Vec3One()}}
+	render := func(f scenemodel.RayFlags, shadow render3d.ShadowMode, scene *Scene) *CameraImage {
+		scene.furs[0].rays, scene.furs[0].shadow = f, shadow
+		return renderHair(t, scene, CameraRenderOptions{Width: 32, Height: 4, Samples: 16})
+	}
+	sky := fiberScene(math3d.Vec3{X: 0.2, Y: 0.2, Z: 0.2})
+	sky.Sky = Sky{Enabled: true, SolidColor: math3d.Vec3One()}
+	bare := renderHair(t, &Scene{Sky: sky.Sky}, CameraRenderOptions{Width: 32, Height: 4, Samples: 16})
+	for i, p := range render(scenemodel.RayFlags{Hidden: scenemodel.RayCamera}, render3d.ShadowOn, sky).Pix {
+		if p != bare.Pix[i] {
+			t.Fatalf("pixel %d is %v behind a fiber hidden from camera rays, want the sky's %v", i, p, bare.Pix[i])
+		}
+	}
+	lit := func() *Scene {
+		scene := fiberScene(math3d.Vec3One())
+		scene.Meshes = []StaticMesh{backdrop}
+		scene.Lights = []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{X: -1, Z: -1}.Norm(), Color: math3d.Vec3One(), Intensity: 1}}
+		return scene
+	}
+	cast := meanPix(render(scenemodel.RayFlags{}, render3d.ShadowOn, lit())).Y
+	off := meanPix(render(scenemodel.RayFlags{}, render3d.ShadowOff, lit())).Y
+	hidden := meanPix(render(scenemodel.RayFlags{Hidden: scenemodel.RayShadow}, render3d.ShadowOn, lit())).Y
+	if !(off > cast+0.02) || absDiff32(hidden, off) > 0.01 {
+		t.Errorf("the backdrop averages %v behind a fiber hidden from shadow rays, %v with castShadow off and %v with it on; want the first two the same and brighter", hidden, off, cast)
+	}
+	holdout := render(scenemodel.RayFlags{Holdout: true}, render3d.ShadowOn, lit())
+	if holdout.Alpha == nil {
+		t.Fatal("a holdout fiber gives the image no alpha")
+	}
+	for y := range 4 {
+		if a, p := holdout.Alpha[y*32+16], holdout.At(16, y); a != 0 || p != (math3d.Vec3{}) {
+			t.Errorf("row %d: the holdout fiber's pixel has alpha %v and color %v, want both 0", y, a, p)
+		}
+		if a := holdout.Alpha[y*32]; a != 1 {
+			t.Errorf("row %d: the backdrop beside the holdout fiber has alpha %v, want 1", y, a)
+		}
+	}
+}
+
 // TestFiberLightAndShadowMasks checks that a light's LightMask and ShadowMask match a fur traced as fibers by its layer: a light that leaves the fur's layer out does not light the fiber, and a shadow mask that leaves it out lets the light past the fiber onto the backdrop, while one that holds it keeps the shadow.
 func TestFiberLightAndShadowMasks(t *testing.T) {
 	const furLayer = 1 << 1

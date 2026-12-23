@@ -306,6 +306,57 @@ func TestVolumeShadowsSky(t *testing.T) {
 	}
 }
 
+// TestVolumeFilmBehindFog puts fog between the camera and a shadow catcher or a holdout. What the fog scatters covers the image and what it lets through reaches the surface, so where the catcher is lit, or the holdout is, the alpha is what the fog scatters, and where the ball shades the catcher, which gets no light at all, it stays 1 however much light the fog in front scatters: the catcher's two renders start at its surface.
+func TestVolumeFilmBehindFog(t *testing.T) {
+	const density, depth = 0.5, 1.5
+	fog := fogBox(8, 8, depth, density)
+	fog.Transform = math3d.Translate(math3d.Vec3{Z: 3.25}).Mul(fog.Transform)
+	const w, h = 16, 8
+	render := func(f scenemodel.RayFlags, volumes ...render3d.FogVolume) *CameraImage {
+		scene := flag(t, catcherScene(t, false), "ground", f)
+		// A ball of radius 0.7, whose shadow spans whole pixels beside it.
+		scene.Meshes[slices.IndexFunc(scene.Meshes, func(m StaticMesh) bool { return m.Object == "ball" })].World = math3d.Translate(math3d.Vec3{X: -1, Z: 1}).Mul(math3d.Scale(math3d.Vec3One().Scale(1.4)))
+		scene.volumes = volumes
+		return renderVolumes(t, scene, wideCamera(), CameraRenderOptions{Width: w, Height: h, Samples: 64, DirectOnly: true})
+	}
+	scattered := 1 - float32(math.Exp(-density*depth))
+	catcher := scenemodel.RayFlags{ShadowCatcher: true}
+	bare, foggy := render(catcher), render(catcher, fog)
+	var lit, sum float32
+	shaded := 0
+	for i, a := range bare.Alpha {
+		switch {
+		case a > 0.99:
+			// The ball, left of x = -0.3, or its shadow.
+			if foggy.Alpha[i] < 0.97 {
+				t.Errorf("pixel %d: alpha %v behind fog where the catcher gets no light, want 1", i, foggy.Alpha[i])
+			}
+			if i%w >= 7 {
+				shaded++
+			}
+		case a < 0.01:
+			lit++
+			sum += foggy.Alpha[i]
+		}
+	}
+	if shaded < 4 || lit < 20 {
+		t.Fatalf("%d pixels of the ball's shadow and %v of lit catcher", shaded, lit)
+	}
+	if got := sum / lit; absDiff32(got, scattered) > 0.04 {
+		t.Errorf("lit catcher behind fog has alpha %v on average, want the %v the fog scatters", got, scattered)
+	}
+	hole := render(scenemodel.RayFlags{Holdout: true}, fog)
+	sum = 0
+	for y := range h {
+		for x := 3 * w / 4; x < w; x++ {
+			sum += hole.Alpha[y*w+x]
+		}
+	}
+	if got := sum / float32(h*w/4); absDiff32(got, scattered) > 0.04 {
+		t.Errorf("holdout behind fog has alpha %v on average, want the %v the fog scatters", got, scattered)
+	}
+}
+
 // TestVolumeDimsCaustics checks that caustic photons lose what the volumes between the sun and where they land absorb.
 func TestVolumeDimsCaustics(t *testing.T) {
 	box, err := scenemodel.PrimitiveMesh("box")

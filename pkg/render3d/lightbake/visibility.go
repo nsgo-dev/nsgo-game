@@ -60,6 +60,14 @@ func (rt *rayTracer) newVisibility(scene *Scene) (*visibility, error) {
 		vis.film = vis.film || m.rays.Holdout || m.rays.ShadowCatcher
 		catchers = catchers || m.rays.ShadowCatcher
 	}
+	if c := rt.bvh.curves; c != nil {
+		for i := range c.furs {
+			// cameraBillboards refuses fur that is a shadow catcher when it is traced as fibers.
+			f := c.furs[i].rays
+			flagged = flagged || f != (scenemodel.RayFlags{})
+			vis.film = vis.film || f.Holdout
+		}
+	}
 	if !flagged {
 		return nil, nil
 	}
@@ -72,8 +80,15 @@ func (rt *rayTracer) newVisibility(scene *Scene) (*visibility, error) {
 	return vis, nil
 }
 
-// scan sets partial and strays for rt's triangles.
+// scan sets partial and strays for rt's triangles and hair fibers.
 func (vis *visibility) scan(rt *rayTracer) {
+	if c := rt.bvh.curves; c != nil {
+		for i := range c.furs {
+			if f := &c.furs[i]; f.shadow.DrawsMain() {
+				vis.partial |= f.rays.Hidden & scenemodel.RayPaths
+			}
+		}
+	}
 	for i := range rt.tris {
 		t := &rt.tris[i]
 		if !t.shadowOnly {
@@ -186,8 +201,7 @@ func (b *BVH) nearestSeen(ray Ray, tMin, tMax float32, kind scenemodel.RayKinds,
 		hit = best.surfaceHit(ray, bestT, bestU, bestV)
 	}
 	if b.curves != nil {
-		// Hair traced as fibers is seen by every kind of path ray.
-		return b.curves.nearest(ray, tMin, tMax, false, hit, best != nil)
+		return b.curves.nearest(ray, tMin, tMax, kind, hit, best != nil)
 	}
 	return hit, best != nil
 }
@@ -471,6 +485,21 @@ func (q *rayQuery) filmEffect(hit *Hit, throughput *math3d.Vec3) bool {
 		*throughput = throughput.Scale(1 - a)
 	}
 	return f.Holdout || f.ShadowCatcher
+}
+
+// filmFiber ends a camera ray at hit, on a hair fiber, when its fur is a holdout, and reports whether it is.
+//
+//go:noinline
+func (q *rayQuery) filmFiber(hit *Hit, throughput math3d.Vec3) bool {
+	if q == nil || q.view == nil || !q.view.rt.vis.film {
+		return false
+	}
+	c := q.view.rt.bvh.curves
+	if !c.furs[c.pieces[hit.curve-1].fur].rays.Holdout {
+		return false
+	}
+	q.view.film.clear += coverage(throughput)
+	return true
 }
 
 // filmSurface ends a camera ray r at hit when the surface there is a holdout or a shadow catcher, and reports whether it is. A catcher is lit twice with the same random numbers, once in the whole scene and once with nothing but catchers in it.
