@@ -221,6 +221,19 @@ func TestShaderTextureRefusesInvalidForms(t *testing.T) {
 	}
 }
 
+func TestCloneMaterialDeepCopiesVertexInputs(t *testing.T) {
+	orig := &resource.Material{
+		Header:       resource.NewHeader(resource.KindMaterial),
+		Shader:       "shaders/sway.wgsl",
+		VertexInputs: []string{"uv1", "color0"},
+	}
+	cp := resource.Clone(orig)
+	cp.VertexInputs[0] = "joints0"
+	if want := []string{"uv1", "color0"}; !slices.Equal(orig.VertexInputs, want) {
+		t.Fatalf("editing the clone's VertexInputs changed the original to %q, want %q", orig.VertexInputs, want)
+	}
+}
+
 func TestShaderMaterialVertexInputs(t *testing.T) {
 	data := []byte("type: material\nversion: 1\nshader: shaders/sway.wgsl\nvertexInputs:\n  - uv1\n  - color0\n  - joints0\n  - weights0\n  - custom:_WIND\n")
 	m, err := resource.ParseAs[*resource.Material](data)

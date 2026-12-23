@@ -99,6 +99,7 @@ func cloneMaterial(m *Material) *Material {
 	out.Roughness = clonePtr(m.Roughness)
 	out.EmissiveStrength = clonePtr(m.EmissiveStrength)
 	out.Params = cloneShaderParams(m.Params)
+	out.VertexInputs = slices.Clone(m.VertexInputs)
 	if m.Procedural != nil {
 		p := *m.Procedural
 		p.Colors = slices.Clone(m.Procedural.Colors)
