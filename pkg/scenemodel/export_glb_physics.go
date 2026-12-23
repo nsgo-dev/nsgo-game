@@ -489,6 +489,12 @@ func (e *glbExporter) exportObjectPhysics(pe *glbPhysicsExporter, reg *sceneform
 	}
 	colFilter := buildFilterFromResolved(colResolved, bodyResolved)
 
+	// Without collider3d, sceneformat builds the body's shape from the model's glTF collider nodes (body3d.modelColliders) rather than the default box, and those shapes have no implicit-shape equivalent here.
+	if !hasCol && hasBody && bodyResolved["modelColliders"].(bool) && e.modelHasColliderNodes(o) {
+		e.addSkip("physics_collider", o.ID, "model collider nodes (body3d.modelColliders) are not exported")
+		return nil
+	}
+
 	isTrigger := (hasCol && colResolved["isTrigger"].(bool)) || kind == "trigger"
 	return e.exportColliderOrTrigger(pe, o, n, nodeIdx, colResolved, isTrigger, getMat, lazyFilter(pe, colFilter), "_collider")
 }
@@ -1137,6 +1143,47 @@ func relativeNodeTransform(parent, child *scene3d.Node) (math3d.Vec3, math3d.Qua
 
 func isUnitScale(s math3d.Vec3) bool {
 	return math.Abs(float64(s.X-1)) < 1e-5 && math.Abs(float64(s.Y-1)) < 1e-5 && math.Abs(float64(s.Z-1)) < 1e-5
+}
+
+// modelHasColliderNodes reports whether the model o draws has glTF collider nodes (gltf.ParseNodeCollider) among the nodes it shows, the nodes sceneformat builds a body3d's shape from when the object has no collider3d.
+func (e *glbExporter) modelHasColliderNodes(o *sceneformat.ObjectDoc) bool {
+	if o.Model == "" || o.ModelMesh != "" || e.built.models == nil {
+		return false
+	}
+	doc, err := e.built.models.Model(o.Model)
+	if err != nil || doc == nil {
+		return false
+	}
+	isCollider := func(ni int) bool {
+		_, ok, err := gltf.ParseNodeCollider(doc.Nodes[ni])
+		return ok && err == nil
+	}
+	if o.ModelNode == "" {
+		for i := range doc.Nodes {
+			if isCollider(i) {
+				return true
+			}
+		}
+		return false
+	}
+	visited := make([]bool, len(doc.Nodes))
+	var walk func(ni int) bool
+	walk = func(ni int) bool {
+		if ni < 0 || ni >= len(doc.Nodes) || visited[ni] {
+			return false
+		}
+		visited[ni] = true
+		if isCollider(ni) {
+			return true
+		}
+		return slices.ContainsFunc(doc.Nodes[ni].Children, walk)
+	}
+	for i := range doc.Nodes {
+		if doc.Nodes[i].Name == o.ModelNode {
+			return walk(i)
+		}
+	}
+	return false
 }
 
 func (e *glbExporter) gltfNodeSubtreeHasMesh(nodeIdx int) bool {

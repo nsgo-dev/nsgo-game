@@ -96,7 +96,7 @@ type ExportReport struct {
 
 // ExportSkipped records one texture, material map, material property, or scene feature that [ExportGLB] did not write into the GLB.
 type ExportSkipped struct {
-	// Kind identifies the category of omitted data, such as "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "extra_uv_set", "extra_color_set", "custom_attribute", "material_variant", "morph_targets", "lod_morph_targets", "animation_channel", "animation_events", "point_cloud", "line", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
+	// Kind identifies the category of omitted data, such as "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "extra_uv_set", "extra_color_set", "custom_attribute", "material_variant", "morph_targets", "lod_morph_targets", "animation_channel", "animation_events", "point_cloud", "line", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", "light_probe_grid", or, with ExportOptions.Physics, "physics_property", "physics_collider", "physics_material", "physics_joint", or "physics_collision_ignore".
 	Kind string
 	// Target names the affected material or scene object.
 	Target string

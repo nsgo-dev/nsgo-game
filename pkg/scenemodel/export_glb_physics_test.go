@@ -1180,3 +1180,42 @@ func TestExportGLBPhysicsValidationAndObjectRef(t *testing.T) {
 		t.Fatal("expected error for hinge joint with min > max, got nil")
 	}
 }
+
+// TestExportGLBPhysicsModelCollidersSkipped checks that a body3d without collider3d on a model with glTF collider nodes, whose shape sceneformat builds from those nodes, is reported as skipped instead of exporting the default box collider.
+func TestExportGLBPhysicsModelCollidersSkipped(t *testing.T) {
+	data := cupModelGLTF(t, []any{
+		map[string]any{"name": "Cup", "mesh": 0},
+		map[string]any{"name": "Floor-convcolonly", "mesh": 0, "translation": []float64{0, 0.1, 0}, "scale": []float64{2, 0.2, 1}},
+	})
+	built := buildYAML(t, `version: 4
+layers:
+  - name: world
+    objects:
+      - id: cup
+        model: models/cup.gltf
+        components:
+          body3d: {kind: dynamic, mass: 1}
+`, fstest.MapFS{"models/cup.gltf": &fstest.MapFile{Data: data}})
+	var report scenemodel.ExportReport
+	doc, err := gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{Physics: true, Report: &report}), nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	phys, err := doc.PhysicsRigidBodies()
+	if err != nil || phys == nil {
+		t.Fatalf("PhysicsRigidBodies = %v, %v", phys, err)
+	}
+	var hasMotion bool
+	for _, np := range phys.Nodes {
+		if np.Collider != nil {
+			t.Fatalf("node %d has collider %+v, want none for model collider nodes", np.Node, np.Collider)
+		}
+		hasMotion = hasMotion || np.Motion != nil
+	}
+	if !hasMotion {
+		t.Fatalf("no node has motion, want the cup body's")
+	}
+	if !slices.ContainsFunc(report.Skipped, func(s scenemodel.ExportSkipped) bool { return s.Kind == "physics_collider" && s.Target == "cup" }) {
+		t.Fatalf("Skipped = %+v, want physics_collider for cup", report.Skipped)
+	}
+}
