@@ -11605,6 +11605,7 @@
 		"FogVolumeFire.EmissionRamp": "EmissionRamp holds 2..MaxFogVolumeEmissionStops linear RGB colors mapped across temperature above Ignition.",
 		"FogVolumeFire.Ignition": "Ignition is the minimum simulated temperature that emits fire light.",
 		"FogVolumeFire.Intensity": "Intensity scales the linear RGB color sampled from EmissionRamp; zero defaults to 1.",
+		"FogVolumeMedium": "FogVolumeMedium is a [FogVolume] prepared for renderers that trace light through it: the same shapes, height falloff, edge fade, density grid and fire ramp [FogVolume.EvaluateRay] integrates, as an extinction coefficient and an emission at each point. Points are in the volume's normalized space, where every shape fits [-1, 1]^3; [FogVolumeMedium.Clip] takes a world-space ray there. Build one with [FogVolume.Medium].",
 		"FogVolumePass": "FogVolumePass renders analytic [FogVolume] boxes, ellipsoids and cylinders as back faces after opaque geometry, sampling scene depth to clip each ray segment at opaque surfaces and blending premultiplied scattered radiance plus emission with [gpu.BlendPremultipliedAlpha].\n\nCreate it once when the GPU device is ready, call [FogVolumePass.Prepare] (or [FogVolumePass.PrepareSlots] when sorting interleaved with transparent draws via [Queue]) each frame before the render pass, then call [FogVolumePass.Draw] inside a color-only render pass (no depth attachment so sceneDepth can be sampled safely on every backend including WebGL 2) or [FogVolumePass.Apply] to record the pass directly. Steady-state frames make zero heap allocations.",
 		"FogVolumePass.densityVolBuf": "Lazily created density-texture ray-march pipeline variant (nil when only analytic volumes are used).",
 		"FogVolumePass.queue": "Reusable steady-state CPU scratch storage (0 allocs/op after warmup).",
@@ -13565,8 +13566,6 @@
 		"ShaderGraphCompileOptions.VertexColors": "VertexColors reads per-vertex linear RGBA colors from [ColoredVertexLayout] (@location(3)) for [NodeVertexColor] instead of defaulting to opaque white.",
 		"ShaderGraphError": "ShaderGraphError reports a structured validation, compilation, or runtime parameter error for a [ShaderGraph] or [NodeMaterial], identifying the offending node ID, socket name, and human-readable reason. It matches [ErrInvalidShaderGraph] and [ErrInvalidMaterial] via errors.Is.",
 		"ShaderGraphEvalContext": "ShaderGraphEvalContext supplies per-hit geometry, camera, and object inputs for CPU evaluation of a [ShaderGraph].",
-		"ShaderGraphEvalContext.HasVertexColor": "VertexColor is the linear RGBA vertex color for [NodeVertexColor]; when HasVertexColor is false it defaults to (1, 1, 1, 1).",
-		"ShaderGraphEvalContext.HasViewMatrix": "ViewMatrix optionally supplies the world-to-view matrix for [NodeViewPosition] and [NodeViewNormal]; when HasViewMatrix is false, identity is used.",
 		"ShaderGraphEvalContext.VertexAttr": "VertexAttr optionally resolves named per-vertex attributes for [NodeVertexAttribute].",
 		"ShaderGraphEvalContext.VertexColor": "VertexColor is the linear RGBA vertex color for [NodeVertexColor]; when HasVertexColor is false it defaults to (1, 1, 1, 1).",
 		"ShaderGraphEvalContext.ViewDir": "ViewDir is the normalized direction from the hit point toward the camera/ray origin. When zero, it is derived from CameraPos - WorldPos.",
@@ -14715,7 +14714,6 @@
 		"sgCodegen.needSafeMod": "widths 1..4",
 		"sgCodegen.needSafePow": "widths 1..4",
 		"sgCodegen.needSafeSmoothstep": "widths 1..4",
-		"sgInputRef.inline": ">= 0 for edge, -1 for inline constant",
 		"sgInputRef.nodeIdx": ">= 0 for edge, -1 for inline constant",
 		"shadowClipState": "shadowClipState lazily manages clipped cutout shadow pipelines and a dynamic-offset clip uniform ring inside shadowCutoutCasters so unclipped shadow maps allocate zero extra GPU resources.",
 		"shadowClipUniformKey": "shadowClipUniformKey is the encoded bytes of a shadow caster's active primary and secondary clipping planes, used to deduplicate dynamic-offset clip slots across draws and cascades in a frame.",
@@ -15688,6 +15686,7 @@
 		"BuiltScene.materialed": "materialed are the sprite objects with a material, in build order, which SyncMaterials updates.",
 		"BuiltScene.notifierByObject": "notifierByObject indexes Notifiers by their object, for the paused lookups of Update.",
 		"BuiltScene.onScreenPhysics": "onScreenPhysics tracks 2D physics bindings currently paused by an off-screen on_screen notifier.",
+		"BuiltScene.particleLevel": "particleLevel is the level SetParticleQuality last set, which effect players instantiated later start at.",
 		"BuiltScene.pathFollowerByID": "pathFollowerByID indexes PathFollowers by their object ID.",
 		"BuiltScene.remoteSyncVisiting": "remoteSyncVisiting guards against recursive cycles during remote_transform2d sync.",
 		"BuiltScene.remoteTransformByObject": "remoteTransformByObject indexes RemoteTransforms2D by their source object.",
@@ -17419,8 +17418,7 @@
 		"whenExpr": "whenExpr is a parsed When expression, optionally pre-compiled when variable types were known at Connect/Parse time.",
 		"wholeFloat": "wholeFloat is a whole-number float, as strconv formats it, that encodes with \".0\" appended so that it reads back as a float.",
 		"wildcardListener": "wildcardListener records an active wildcard Listen(\"\", event, ...) subscription so objects added later via Signals.Add also receive it.",
-		"yamlLeaf": "yamlLeaf is one scalar or sequence value of a YAML document with the path it is written at.",
-		"BuiltScene.particleLevel": "particleLevel is the level SetParticleQuality last set, which effect players instantiated later start at."
+		"yamlLeaf": "yamlLeaf is one scalar or sequence value of a YAML document with the path it is written at."
 	},
 	"skeletal": {
 		"AimConstraint": "AimConstraint (LookAt) rotates a bone so its local aim axis (AxisX, AxisY) points toward a world-space target, optionally clamped within [MinAngle, MaxAngle] radians relative to bind pose and blended by Mix.\n\nWhen both AxisX and AxisY are 0, the aim axis defaults to +X (1, 0). When both MinAngle and MaxAngle are 0, rotation is unconstrained.",
