@@ -536,6 +536,32 @@ func TestScenePortal(t *testing.T) {
 	}
 }
 
+// agreeOverSeeds is agree for images whose pixels differ: it compares the mean image brightness of renders with different seeds, and returns the standard errors without and with environment sampling.
+func agreeOverSeeds(t *testing.T, opts CameraRenderOptions, render func(CameraRenderOptions) *CameraImage) [2]float64 {
+	t.Helper()
+	const seeds = 16
+	opts.Width, opts.Height, opts.Samples = 32, 32, 16
+	var mean, stderr [2]float64
+	for k := range mean {
+		opts.EnvironmentSampling = k == 1
+		var means [seeds]float64
+		for seed := range means {
+			opts.Seed = uint64(1 + seed + k*seeds)
+			means[seed] = float64(meanPix(render(opts)).Y)
+			mean[k] += means[seed] / seeds
+		}
+		for _, m := range means {
+			stderr[k] += (m - mean[k]) * (m - mean[k]) / (seeds * (seeds - 1))
+		}
+		stderr[k] = math.Sqrt(stderr[k])
+	}
+	t.Logf("%.5f +- %.5f with, %.5f +- %.5f without", mean[1], stderr[1], mean[0], stderr[0])
+	if math.Abs(mean[1]-mean[0]) > 5*math.Hypot(stderr[0], stderr[1]) {
+		t.Errorf("mean %v with environment sampling, %v without, more than noise %v apart", mean[1], mean[0], math.Hypot(stderr[0], stderr[1]))
+	}
+	return stderr
+}
+
 // TestEnvironmentSamplingHair checks strands traced as fibers, which take light from every side: alone, before a floor for each way fur casts shadows, under bounce limits, and behind an object only some of their rays see.
 func TestEnvironmentSamplingHair(t *testing.T) {
 	fur := func(shadow render3d.ShadowMode, more ...StaticMesh) *Scene {
@@ -563,28 +589,34 @@ func TestEnvironmentSamplingHair(t *testing.T) {
 		"unseen, DirectOnly": {fur(render3d.ShadowOn, cover), CameraRenderOptions{DirectOnly: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			const seeds = 16
-			c.opts.Width, c.opts.Height, c.opts.Samples = 32, 32, 16
-			var mean, stderr [2]float64
-			for k := range mean {
-				c.opts.EnvironmentSampling = k == 1
-				var means [seeds]float64
-				for seed := range means {
-					c.opts.Seed = uint64(1 + seed + k*seeds)
-					means[seed] = float64(meanPix(renderHair(t, c.scene, c.opts)).Y)
-					mean[k] += means[seed] / seeds
-				}
-				for _, m := range means {
-					stderr[k] += (m - mean[k]) * (m - mean[k]) / (seeds * (seeds - 1))
-				}
-				stderr[k] = math.Sqrt(stderr[k])
-			}
-			t.Logf("%.5f +- %.5f with, %.5f +- %.5f without", mean[1], stderr[1], mean[0], stderr[0])
-			if math.Abs(mean[1]-mean[0]) > 5*math.Hypot(stderr[0], stderr[1]) {
-				t.Errorf("mean %v with environment sampling, %v without, more than noise %v apart", mean[1], mean[0], math.Hypot(stderr[0], stderr[1]))
-			}
+			stderr := agreeOverSeeds(t, c.opts, func(o CameraRenderOptions) *CameraImage { return renderHair(t, c.scene, o) })
 			if name == "fiber" && stderr[1] > 0.5*stderr[0] {
 				t.Errorf("noise %v with environment sampling, %v without, want less than half", stderr[1], stderr[0])
+			}
+		})
+	}
+}
+
+// TestEnvironmentSamplingVolumes checks particles in fog, which sample the sky themselves, and the light a floor in the fog gets from the sky, which the fog dims along the shadow ray.
+func TestEnvironmentSamplingVolumes(t *testing.T) {
+	fog := fogBox(6, 6, 4, 0.4)
+	fog.Anisotropy = 0.6
+	floor := quadScene(grey, softSunSky())
+	floor.volumes = []render3d.FogVolume{fog}
+	for name, c := range map[string]struct {
+		scene *Scene
+		opts  CameraRenderOptions
+	}{
+		"fog":        {&Scene{Sky: softSunSky(), volumes: floor.volumes}, CameraRenderOptions{}},
+		"floor":      {floor, CameraRenderOptions{Bounces: 2}},
+		"DirectOnly": {floor, CameraRenderOptions{DirectOnly: true}},
+		"glass":      {quadScene(Material{BaseColor: math3d.Vec3One(), Transmission: 0.9, Roughness: 0.2}, softSunSky()), CameraRenderOptions{Bounces: 3, TransmissiveShadows: true}},
+	} {
+		c.scene.volumes = floor.volumes
+		t.Run(name, func(t *testing.T) {
+			stderr := agreeOverSeeds(t, c.opts, func(o CameraRenderOptions) *CameraImage { return renderVolumes(t, c.scene, frontCamera(), o) })
+			if name == "fog" && stderr[1] > 0.7*stderr[0] {
+				t.Errorf("noise %v with environment sampling, %v without, want less than 0.7 times as much", stderr[1], stderr[0])
 			}
 		})
 	}
@@ -615,6 +647,7 @@ func environmentVariants() map[string]CameraRenderOptions {
 	v := linkVariants()
 	v["sobol"] = CameraRenderOptions{Sampler: CameraSamplerSobol}
 	v["limits"] = CameraRenderOptions{DiffuseBounces: 1, GlossyBounces: 2, TransparentBounces: 1, ClampIndirect: 3, DisableReflectiveCaustics: true}
+	v["volumes"] = CameraRenderOptions{Volumes: &VolumeOptions{}}
 	v["guided"] = CameraRenderOptions{PathGuiding: &PathGuidingOptions{}}
 	v["hair"] = CameraRenderOptions{Hair: &HairOptions{}}
 	v["direct walk"] = CameraRenderOptions{DirectOnly: true, RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{}}
@@ -629,6 +662,7 @@ func environmentScene() *Scene {
 	s := linkScene()
 	s.Sky = sunSky(3000)
 	s.furs = hairRoom().furs
+	fogRoom(s)
 	s.Lights = append(s.Lights, StaticLight{Kind: LightArea, Portal: true, Position: math3d.Vec3{X: 1, Y: 1.5, Z: 1}, Direction: math3d.Vec3{X: -1, Y: -1, Z: -1}, Width: 2, Height: 2})
 	return s
 }
