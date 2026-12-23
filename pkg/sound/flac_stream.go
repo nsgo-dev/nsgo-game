@@ -216,6 +216,9 @@ func (s *FLACStream) SeekFrame(frame int64) error {
 	}
 	got, err := s.st.Seek(uint64(frame))
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return &StreamError{Format: "flac", Op: "seek", Err: ErrSeekOutOfRange}
+		}
 		return flacWrapErr("seek", err)
 	}
 	s.eof = false

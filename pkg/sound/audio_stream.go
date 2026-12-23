@@ -201,9 +201,13 @@ func decodeStreamToPCM(st AudioStream) (PCM, error) {
 	if ch <= 0 || sr <= 0 {
 		return PCM{}, &StreamError{Op: "decode", Err: ErrInvalidStream}
 	}
+	const maxInitialPreallocSamples = 1 << 20
 	var out []float64
-	if frames := st.Frames(); frames > 0 && frames < 1<<28 {
-		out = make([]float64, 0, int(frames)*ch)
+	if frames := st.Frames(); frames > 0 {
+		capSamples := min(frames*int64(ch), maxInitialPreallocSamples)
+		if capSamples > 0 {
+			out = make([]float64, 0, int(capSamples))
+		}
 	}
 	buf := make([]float32, 4096*ch)
 	for {
@@ -230,9 +234,13 @@ func decodeStreamToRTPCM(st AudioStream) (*rtPCM, error) {
 		return nil, &StreamError{Op: "decode", Err: ErrInvalidStream}
 	}
 	outCh := min(ch, 2)
+	const maxInitialPreallocSamples = 1 << 20
 	var out []float32
-	if frames := st.Frames(); frames > 0 && frames < 1<<28 {
-		out = make([]float32, 0, int(frames)*outCh)
+	if frames := st.Frames(); frames > 0 {
+		capSamples := min(frames*int64(outCh), maxInitialPreallocSamples)
+		if capSamples > 0 {
+			out = make([]float32, 0, int(capSamples))
+		}
 	}
 	buf := make([]float32, 4096*ch)
 	folded := make([]float32, 4096*outCh)

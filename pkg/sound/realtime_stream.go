@@ -62,13 +62,13 @@ type rtStream struct {
 	done   chan struct{}
 
 	// Producer-only decoding state; pass counts the frames of the current pass through the source, so a loop over a source with none ends instead of spinning, and at is the source frame rd reads next.
-	rd         *oggvorbis.Reader
-	audioTrack sequence.Reader // when non-nil, streams pre-resampled frames (StreamTrack or MultiStemStream)
+	rd          *oggvorbis.Reader
+	audioTrack  sequence.Reader // when non-nil, streams pre-resampled frames (StreamTrack or MultiStemStream)
 	chunkFrames uint64
-	scratch    []float32
-	folded     []float32
-	pass       uint64
-	at         int64
+	scratch     []float32
+	folded      []float32
+	pass        uint64
+	at          int64
 
 	// frac is the audio thread's position between the ring's read frame and the next.
 	frac float64

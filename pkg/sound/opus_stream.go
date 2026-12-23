@@ -38,14 +38,16 @@ type OpusStream struct {
 	total      int64 // -1 if unknown
 	curFrame   int64
 
-	packetBuf []byte
-	pcmBuf    []float32
-	pcmOff    int
-	pcmEnd    int
-	skip      int64  // samples to discard at start or after seek preroll
-	decoded   uint64 // cumulative raw decoded 48 kHz samples since start/seek
-	eof       bool
-	closed    bool
+	packetBuf  []byte
+	pcmBuf     []float32
+	pcmOff     int
+	pcmEnd     int
+	skip       int64  // leading PreSkip samples to discard at stream start
+	seekTarget uint64 // target granule when seeking via SeekFrame
+	seeking    bool
+	decoded    uint64 // cumulative raw decoded 48 kHz samples since start/seek
+	eof        bool
+	closed     bool
 }
 
 var _ AudioStream = (*OpusStream)(nil)
@@ -288,17 +290,22 @@ func (s *OpusStream) decodeNextPacket() error {
 	endFrame := samplesPerCh
 	s.decoded += uint64(samplesPerCh)
 
-	// Discard PreSkip or post-seek preroll samples.
-	if s.skip > 0 {
+	if s.seeking {
+		if granule == math.MaxUint64 || granule <= s.seekTarget {
+			startFrame = endFrame
+		} else {
+			keep := min(samplesPerCh, int(granule-s.seekTarget))
+			startFrame = samplesPerCh - keep
+			s.seeking = false
+		}
+	} else if s.skip > 0 {
 		drop := int(min(s.skip, int64(endFrame-startFrame)))
 		startFrame += drop
 		s.skip -= int64(drop)
 	}
 
-	// Trim trailing encoder padding at EOS using the page's granule position.
-	if (eofAfter || s.oggReader.EOF()) && granule > 0 && granule != math.MaxUint64 {
-		// Compute how many samples this packet extends past granule.
-		// After PreSkip, curFrame + (endFrame - startFrame) must not exceed granule - preSkip.
+	// Trim trailing encoder padding using the packet's granule position when available.
+	if !s.seeking && granule > 0 && granule != math.MaxUint64 {
 		var maxTotal int64
 		if granule > s.preSkip {
 			maxTotal = int64(granule - s.preSkip)
@@ -310,9 +317,10 @@ func (s *OpusStream) decodeNextPacket() error {
 		if int64(endFrame-startFrame) > remAllowed {
 			endFrame = startFrame + int(remAllowed)
 		}
+	}
+	if eofAfter {
 		s.eof = true
-	} else if eofAfter {
-		s.eof = true
+		s.seeking = false
 	}
 
 	s.pcmOff = startFrame * ch
@@ -336,6 +344,7 @@ func (s *OpusStream) SeekFrame(frame int64) error {
 	s.pcmOff = 0
 	s.pcmEnd = 0
 	s.skip = 0
+	s.seeking = false
 	if s.total >= 0 && frame == s.total {
 		s.curFrame = s.total
 		s.eof = true
@@ -353,17 +362,9 @@ func (s *OpusStream) SeekFrame(frame int64) error {
 	}
 	s.dec.Reset()
 	s.eof = false
-
-	// Decode packets until we reach targetGranule, discarding preroll samples.
-	// oggReader.GranulePos() after SeekGranule holds the granule of the page
-	// preceding the pushed-back packet (or 0 at stream start).
-	startGranule := s.oggReader.GranulePos()
-	if targetGranule > startGranule {
-		s.skip = int64(targetGranule - startGranule)
-	} else {
-		s.skip = 0
-	}
-	s.decoded = startGranule
+	s.seekTarget = targetGranule
+	s.seeking = targetGranule > 0
+	s.decoded = 0
 	s.curFrame = frame
 	return nil
 }
