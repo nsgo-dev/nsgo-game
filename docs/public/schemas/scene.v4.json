@@ -4951,7 +4951,7 @@
           "maximum": 180
         },
         "portal": {
-          "description": "Portal makes an area light emit nothing, whatever its intensity, and mark instead an opening, such as a window, the sky comes in through toward the light's front (local -Z). Path-traced renders with environment sampling look for the sky through the portals a surface is in front of, which lowers the noise of rooms lit from outside without changing their light. Rasterized renders and lightmap bakes ignore it. Refused on other kinds.",
+          "description": "Portal makes an area light emit nothing, whatever its intensity, and mark instead an opening, such as a window, the sky comes in through toward the light's front (local -Z). Path-traced renders with environment sampling look for the sky through the portals a surface is in front of, which lowers the noise of rooms lit from outside without changing their light. Rasterized renders and lightmap bakes ignore it. Refused on other kinds and on the tube and sphere shapes.",
           "type": "boolean"
         },
         "innerCone": {

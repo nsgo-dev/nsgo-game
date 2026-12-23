@@ -35,7 +35,7 @@ func cubeSky(size int, f func(dir math3d.Vec3) float32) Sky {
 // sunSky is an even sky of radiance 0.2 with one texel of radiance sun on a 32-texel face, 0.004 sr of the hemisphere in front of cameraQuad, about 30 degrees off its normal.
 func sunSky(sun float32) Sky {
 	s := cubeSky(32, func(math3d.Vec3) float32 { return 0.2 })
-	face, u, v, _ := cubeFace(math3d.Vec3{X: 0.4, Y: 0.4, Z: 1})
+	face, u, v, _ := cubemapFace(math3d.Vec3{X: 0.4, Y: 0.4, Z: 1})
 	s.Cubemap.Faces[face][int(v*32)*32+int(u*32)] = [3]float32{sun, sun, sun}
 	return s
 }
@@ -118,7 +118,7 @@ func TestSkyDistribution(t *testing.T) {
 			if !(d.pdf(dir) > 0) {
 				t.Fatalf("%s: sampled direction %v has no density", name, dir)
 			}
-			face, u, v, _ := cubeFace(dir)
+			face, u, v, _ := cubemapFace(dir)
 			got[quarter(face, min(int(u*float32(d.size)), d.size-1), min(int(v*float32(d.size)), d.size-1))] += 1.0 / n
 		}
 		for i := range want {
@@ -287,6 +287,15 @@ func TestEnvironmentSamplingSeesWhatItsRaysSee(t *testing.T) {
 		agree(t, mode+"/two veils", quadScene(plastic, softSunSky(), cover(40, scenemodel.RayFlags{}, veil), cover(41, scenemodel.RayFlags{}, veil)), opts)
 		agree(t, mode+"/two veils, one unseen by glossy rays", quadScene(plastic, softSunSky(), cover(40, scenemodel.RayFlags{Hidden: scenemodel.RayGlossy}, veil), cover(41, scenemodel.RayFlags{}, veil)), opts)
 	}
+}
+
+// TestEnvironmentSamplingObeysBounceLimits looks at a plastic floor by way of a mirror that takes the only glossy bounce, so the floor's highlight of the sky is dark and light sampling must not bring it back.
+func TestEnvironmentSamplingObeysBounceLimits(t *testing.T) {
+	mirror := StaticMesh{Object: "mirror", Mesh: cameraQuad(3), World: math3d.RotateY(math3d.DegToRad(70)), Material: Material{BaseColor: math3d.Vec3One(), Metallic: 1, Roughness: 0.05}}
+	scene := quadScene(Material{BaseColor: math3d.Vec3{X: 0.2, Y: 0.2, Z: 0.2}, Roughness: 0.4}, softSunSky(), mirror)
+	scene.Meshes[0].World = math3d.Translate(math3d.Vec3{Z: -6})
+	agree(t, "no limit", scene, CameraRenderOptions{Bounces: 3})
+	agree(t, "one glossy bounce", scene, CameraRenderOptions{Bounces: 3, GlossyBounces: 1})
 }
 
 // TestEnvironmentSamplingPasses checks that the passes and light groups still add up to the image, and that each holds the light it does without environment sampling.
