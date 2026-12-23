@@ -233,3 +233,62 @@ func TestSoftwarePlayReturnsFalseWhenVoicePoolExhausted(t *testing.T) {
 		t.Fatalf("ActiveVoices = %d, want 1", snap.ActiveVoices)
 	}
 }
+
+func TestVoiceRateAndSoftwareSlotBounds(t *testing.T) {
+	up16 := float32(math.Pow(2, 16.0/12)) // ~2.519842
+	cases := []struct {
+		in   float32
+		want float32
+	}{
+		{0, 1},
+		{-1, 1},
+		{float32(math.NaN()), 1},
+		{float32(math.Inf(1)), 1},
+		{float32(math.Inf(-1)), 1},
+		{0.1, 0.25},
+		{0.25, 0.25},
+		{0.5, 0.5},
+		{1.0, 1.0},
+		{2.0, 2.0},
+		{up16, up16},
+		{4.0, 4.0},
+		{8.0, 4.0},
+	}
+	for _, tc := range cases {
+		if got := voiceRate(tc.in); got != tc.want {
+			t.Fatalf("voiceRate(%v) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+
+	rt := newRTEngine(48000, 2, 64, 4, nil, nil)
+	pcm := newRTPCMFromPCM(PCM{Samples: make([]float64, 128*2), SampleRate: 48000, Channels: 2})
+
+	h := rt.startVoice(pcm, "sfx", 1.0, 0, up16, 0, true, 0, 0)
+	if h == nil {
+		t.Fatal("startVoice returned nil")
+	}
+	if got := math.Float32frombits(h.slot.rate.Load()); got != up16 {
+		t.Fatalf("startVoice rate = %v, want %v", got, up16)
+	}
+	for _, tc := range []struct{ set, want float32 }{
+		{0.25, 0.25},
+		{0.1, 0.25},
+		{4.0, 4.0},
+		{8.0, 4.0},
+		{up16, up16},
+	} {
+		h.SetRate(tc.set)
+		if got := math.Float32frombits(h.slot.rate.Load()); got != tc.want {
+			t.Fatalf("SetRate(%v) stored %v, want %v", tc.set, got, tc.want)
+		}
+	}
+
+	stream := NewPCMStream(48000, 2, 256)
+	sh := rt.startStreamSpatial(stream, "sfx", 1.0, 0, up16, 0, SpatialModeStereo, 0, 0)
+	if sh == nil {
+		t.Fatal("startStreamSpatial returned nil")
+	}
+	if got := math.Float32frombits(sh.slot.rate.Load()); got != up16 {
+		t.Fatalf("startStreamSpatial rate = %v, want %v", got, up16)
+	}
+}

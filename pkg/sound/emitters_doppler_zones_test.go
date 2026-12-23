@@ -634,3 +634,144 @@ func TestZoneRouterDefaultBusSharedWithZoneStartsAndStaysFull(t *testing.T) {
 		t.Fatalf("effects weight after SetZones = %v, want 1", w)
 	}
 }
+
+func TestVoiceRateBoundsPlayPlay2DPlay3DAndSoftware(t *testing.T) {
+	up16 := float32(math.Pow(2, 16.0/12)) // ~2.519842
+
+	// Hardware mixer handles (PlayHandle, Play2D, Play3D) preserve [0.25, 4.0] and clamp outside it.
+	m := startMixed(t)
+	h := m.click.PlayHandle(audio.Voice{Loop: true, Rate: up16})
+	if !near(h.Rate(), up16) {
+		t.Fatalf("PlayHandle initial rate = %v, want %v", h.Rate(), up16)
+	}
+	for _, tc := range []struct{ set, want float32 }{
+		{0.25, 0.25},
+		{0.1, 0.25},
+		{4.0, 4.0},
+		{8.0, 4.0},
+		{up16, up16},
+	} {
+		h.SetRate(tc.set)
+		if !near(h.Rate(), tc.want) {
+			t.Fatalf("PlayHandle.SetRate(%v) -> %v, want %v", tc.set, h.Rate(), tc.want)
+		}
+	}
+
+	pb2 := m.click.Play2D(sound.Listener2D{}, math2d.V2(10, 0), audio.Voice{Loop: true, Rate: up16})
+	if !near(pb2.Rate(), up16) {
+		t.Fatalf("Play2D initial rate = %v, want %v", pb2.Rate(), up16)
+	}
+	pb2.SetRate(0.25)
+	if !near(pb2.Rate(), 0.25) {
+		t.Fatalf("Play2D.SetRate(0.25) -> %v, want 0.25", pb2.Rate())
+	}
+	pb2.SetRate(0.1)
+	if !near(pb2.Rate(), 0.25) {
+		t.Fatalf("Play2D.SetRate(0.1) -> %v, want 0.25", pb2.Rate())
+	}
+	pb2.SetRate(4.0)
+	if !near(pb2.Rate(), 4.0) {
+		t.Fatalf("Play2D.SetRate(4.0) -> %v, want 4.0", pb2.Rate())
+	}
+	pb2.SetRate(8.0)
+	if !near(pb2.Rate(), 4.0) {
+		t.Fatalf("Play2D.SetRate(8.0) -> %v, want 4.0", pb2.Rate())
+	}
+
+	pb3 := m.click.Play3D(sound.V3(10, 0, 0), audio.Voice{Loop: true, Rate: up16}, sound.Spatial3DOptions{})
+	if !near(pb3.Rate(), up16) {
+		t.Fatalf("Play3D initial rate = %v, want %v", pb3.Rate(), up16)
+	}
+	pb3.SetRate(0.25)
+	if !near(pb3.Rate(), 0.25) {
+		t.Fatalf("Play3D.SetRate(0.25) -> %v, want 0.25", pb3.Rate())
+	}
+	pb3.SetRate(0.1)
+	if !near(pb3.Rate(), 0.25) {
+		t.Fatalf("Play3D.SetRate(0.1) -> %v, want 0.25", pb3.Rate())
+	}
+	pb3.SetRate(4.0)
+	if !near(pb3.Rate(), 4.0) {
+		t.Fatalf("Play3D.SetRate(4.0) -> %v, want 4.0", pb3.Rate())
+	}
+	pb3.SetRate(8.0)
+	if !near(pb3.Rate(), 4.0) {
+		t.Fatalf("Play3D.SetRate(8.0) -> %v, want 4.0", pb3.Rate())
+	}
+
+	// Doppler ratio stays clamped to [MinDopplerRatio, MaxDopplerRatio] ([0.5, 2.0]),
+	// while baseRate * dopplerRatio is clamped to [0.25, 4.0].
+	if got := sound.DopplerFactor3D(sound.V3(0, 0, 0), sound.Vec3{}, sound.V3(50, 0, 0), sound.V3(-1000, 0, 0), 343, 1); !near(got, sound.MaxDopplerRatio) {
+		t.Fatalf("supersonic approaching DopplerFactor3D = %v, want %v", got, sound.MaxDopplerRatio)
+	}
+	if got := sound.DopplerFactor3D(sound.V3(0, 0, 0), sound.Vec3{}, sound.V3(50, 0, 0), sound.V3(5000, 0, 0), 343, 1); !near(got, sound.MinDopplerRatio) {
+		t.Fatalf("supersonic receding DopplerFactor3D = %v, want %v", got, sound.MinDopplerRatio)
+	}
+	pbDop := m.click.Play3D(sound.V3(50, 0, 0), audio.Voice{Loop: true, Rate: 2.0}, sound.Spatial3DOptions{
+		Doppler:  true,
+		Velocity: sound.V3(-1000, 0, 0), // Doppler clamps to 2.0 -> 2.0 * 2.0 = 4.0
+	})
+	if !near(pbDop.Rate(), 4.0) {
+		t.Fatalf("Play3D Doppler (base 2.0 * max Doppler 2.0) = %v, want 4.0", pbDop.Rate())
+	}
+	pbDop.SetRate(3.0) // 3.0 * 2.0 = 6.0 -> clamped to 4.0
+	if !near(pbDop.Rate(), 4.0) {
+		t.Fatalf("Play3D Doppler (base 3.0 * max Doppler 2.0) = %v, want 4.0", pbDop.Rate())
+	}
+	pbDop.SetVelocity(sound.V3(5000, 0, 0)) // Doppler clamps to 0.5
+	pbDop.SetRate(0.5)                      // 0.5 * 0.5 = 0.25
+	if !near(pbDop.Rate(), 0.25) {
+		t.Fatalf("Play3D Doppler (base 0.5 * min Doppler 0.5) = %v, want 0.25", pbDop.Rate())
+	}
+	pbDop.SetRate(0.25) // 0.25 * 0.5 = 0.125 -> clamped to 0.25
+	if !near(pbDop.Rate(), 0.25) {
+		t.Fatalf("Play3D Doppler (base 0.25 * min Doppler 0.5) = %v, want 0.25", pbDop.Rate())
+	}
+
+	// Software-mixer voices (Play, Play2D, Play3D) actually resample across [0.25, 4.0].
+	const sr = 48000
+	_, rtMixer, out := startRealtimeMixer(t, sound.SoftwareOutputOptions{SampleRate: sr, Channels: 2})
+	const clipFrames = 128
+	samples := make([]float64, clipFrames*2)
+	for i := range samples {
+		samples[i] = 0.5
+	}
+	fx := rtMixer.PCMEffect(sound.PCM{Samples: samples, SampleRate: sr, Channels: 2}, "sfx", 0)
+
+	// At rate 4.0, a 128-frame clip finishes in 32 output frames (whereas clamping to 2.0 would need 64).
+	if !fx.Play(audio.Voice{Volume: 1, Rate: 4.0}) {
+		t.Fatal("software Play(rate=4.0) failed")
+	}
+	buf := make([]float32, 40*2)
+	out.render(buf)
+	if active := rtMixer.DebugSnapshot().ActiveVoices; active != 0 {
+		t.Fatalf("software Play(rate=4.0) still active after 40 frames (active=%d); rate was likely clamped below 4.0", active)
+	}
+
+	// At rate up16 (~2.52), a 128-frame clip finishes in ~51 output frames (whereas clamping to 2.0 would need 64).
+	sw2 := fx.Play2D(sound.Listener2D{}, math2d.V2(0, 0), audio.Voice{Volume: 1, Rate: up16})
+	if !near(sw2.Rate(), up16) {
+		t.Fatalf("software Play2D rate = %v, want %v", sw2.Rate(), up16)
+	}
+	buf56 := make([]float32, 56*2)
+	out.render(buf56)
+	if !sw2.Ended() {
+		t.Fatal("software Play2D(rate=up16) still playing after 56 frames; rate was likely clamped to 2.0")
+	}
+
+	// At rate 0.25, a 128-frame clip needs 512 output frames (whereas clamping to 0.5 would finish in 256).
+	sw3 := fx.Play3D(sound.V3(0, 0, 0), audio.Voice{Volume: 1, Rate: 0.25}, sound.Spatial3DOptions{})
+	if !near(sw3.Rate(), 0.25) {
+		t.Fatalf("software Play3D rate = %v, want 0.25", sw3.Rate())
+	}
+	buf300 := make([]float32, 300*2)
+	out.render(buf300)
+	if sw3.Ended() {
+		t.Fatal("software Play3D(rate=0.25) ended after 300 frames; rate was likely clamped to 0.5")
+	}
+	buf256 := make([]float32, 256*2)
+	out.render(buf256)
+	if !sw3.Ended() {
+		t.Fatal("software Play3D(rate=0.25) still playing after 556 frames")
+	}
+}

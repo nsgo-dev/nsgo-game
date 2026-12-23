@@ -11,11 +11,21 @@ const (
 	// used when a listener's SpeedOfSound is <= 0 or non-finite.
 	DefaultSpeedOfSound float32 = 343
 
-	// MinDopplerRatio is the lower clamp on Doppler pitch scaling, matching NSGo audio.Voice.Rate's lower bound.
+	// MinDopplerRatio is the lower clamp on Doppler pitch scaling (-1 octave).
+	// The final voice playback rate (base rate multiplied by the Doppler ratio) is clamped
+	// separately to audio.Voice.Rate's [0.25, 4.0] bounds.
 	MinDopplerRatio float32 = 0.5
 
-	// MaxDopplerRatio is the upper clamp on Doppler pitch scaling, matching NSGo audio.Voice.Rate's upper bound.
+	// MaxDopplerRatio is the upper clamp on Doppler pitch scaling (+1 octave).
+	// The final voice playback rate (base rate multiplied by the Doppler ratio) is clamped
+	// separately to audio.Voice.Rate's [0.25, 4.0] bounds.
 	MaxDopplerRatio float32 = 2.0
+
+	// minVoiceRate and maxVoiceRate mirror NSGo's audio.Voice.Rate bounds
+	// (internal/driver.MinSoundRate and internal/driver.MaxSoundRate in github.com/nsgo-dev/nsgo,
+	// which are not exported by package audio).
+	minVoiceRate float32 = 0.25
+	maxVoiceRate float32 = 4.0
 
 	// fullBandwidthHz is the upper frequency threshold for distance low-pass interpolation (20 kHz).
 	fullBandwidthHz = 20000.0
@@ -111,12 +121,13 @@ func dopplerRatio(dx, dy, dz, lvx, lvy, lvz, svx, svy, svz, c, scale float64) fl
 	return float32(min(max(ratio, float64(MinDopplerRatio)), float64(MaxDopplerRatio)))
 }
 
-// voiceRate normalizes a voice's playback rate to [0.5, 2.0], with <= 0 or non-finite defaulting to 1.
+// voiceRate normalizes a voice's playback rate to [0.25, 4.0], matching NSGo audio.Voice.Rate,
+// with <= 0 or non-finite defaulting to 1.
 func voiceRate(r float32) float32 {
 	if !(r > 0) || r != r || math.IsInf(float64(r), 0) {
 		return 1
 	}
-	return min(max(r, MinDopplerRatio), MaxDopplerRatio)
+	return min(max(r, minVoiceRate), maxVoiceRate)
 }
 
 // effectiveDopplerScale resolves an optional per-source override against the listener's DopplerScale.
