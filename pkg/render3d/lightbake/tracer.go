@@ -108,6 +108,12 @@ type Material struct {
 	shadow render3d.ShadowMode
 	// Triplanar reads every texture by box projection along the mesh's own axes, blended by its normal, instead of at UV0, with UVTransform as repeats per object-space meter and post-scale offset, as the rasterizer's triplanar materials do.
 	Triplanar bool
+	// ShaderGraph is an optional compiled CPU evaluator for a declarative render3d.ShaderGraph material (populated by RenderCamera from scenemodel.Material.ShaderGraph). When non-nil, RenderCamera evaluates the graph at each hit to produce albedo, metallic, roughness, clearcoat, AO, emissive, opacity, and optional world-space normal perturbation. RenderCamera only.
+	ShaderGraph *render3d.ShaderGraphEvaluator
+	// ShaderGraphTime is the timeline time in seconds passed to render3d.NodeTime when evaluating ShaderGraph.
+	ShaderGraphTime float32
+	// ObjectRandom is the deterministic per-object random value in [0, 1) passed to render3d.NodeObjectRandom when evaluating ShaderGraph.
+	ObjectRandom float32
 }
 
 // TextureSamplers are the samplers RenderCamera reads a Material's textures with: bilinear or nearest by MagFilter, and repeat, clamp-to-edge or mirrored repeat by AddressU and AddressV, as the rasterizer's sampler for that texture filters and wraps it (mip selection is not modeled, since many samples per pixel already average a minified footprint). A nil entry samples bilinearly with repeat.
@@ -1061,6 +1067,10 @@ type rayTracer struct {
 	links *lightLinks
 	// lightTree accelerates many-light sampling in RenderCamera when local light count exceeds lightTreeThreshold; nil for small scenes.
 	lightTree *lightTree
+	// cameraPos and viewMatrix supply camera-space inputs to CPU ShaderGraph evaluation in RenderCamera.
+	cameraPos     math3d.Vec3
+	viewMatrix    math3d.Mat4
+	hasViewMatrix bool
 }
 
 const (

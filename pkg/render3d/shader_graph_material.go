@@ -58,6 +58,10 @@ type NodeMaterialOptions struct {
 
 	// VertexColors selects [ColoredVertexLayout] (@location(3) linear RGBA color) so [NodeVertexColor] reads mesh vertex colors.
 	VertexColors bool
+	// ExtraVertexAttributes adds a secondary vertex buffer slot (slot 1, @location(4..)) for named [NodeVertexAttribute] inputs packed with [PackMeshVertexAttributes].
+	ExtraVertexAttributes bool
+	// FrontFaceCW reverses triangle front-face winding to clockwise for mirrored (negative-scale) draws.
+	FrontFaceCW bool
 	// LinearOutput skips sRGB/tone-mapping encoding and writes linear radiance for [HDRTarget] + [ToneMapPass].
 	LinearOutput bool
 	// ColorFormat sets the color attachment format (defaults to dev.SurfaceFormat()).
@@ -129,18 +133,19 @@ func NewNodeMaterial(cx *core.Scope, dev *gpu.Device, graph *ShaderGraph, opts N
 	}
 
 	compileOpts := ShaderGraphCompileOptions{
-		UseLightRig:       opts.LightLayout != nil,
-		ClusteredLights:   opts.ClusteredLights,
-		ClusteredFallback: opts.ClusteredFallback,
-		UseShadowMap:      opts.ShadowLayout != nil,
-		UseCSM:            opts.CSMLayout != nil,
-		UseIBL:            opts.IBLLayout != nil,
-		UseProbeIBL:       opts.ProbeIBLLayout != nil,
-		UseFogBuffer:      opts.FogLayout != nil,
-		UseDrawBuffer:     opts.DrawLayout != nil,
-		InlineFog:         opts.InlineFog,
-		VertexColors:      opts.VertexColors,
-		LinearOutput:      opts.LinearOutput,
+		UseLightRig:           opts.LightLayout != nil,
+		ClusteredLights:       opts.ClusteredLights,
+		ClusteredFallback:     opts.ClusteredFallback,
+		UseShadowMap:          opts.ShadowLayout != nil,
+		UseCSM:                opts.CSMLayout != nil,
+		UseIBL:                opts.IBLLayout != nil,
+		UseProbeIBL:           opts.ProbeIBLLayout != nil,
+		UseFogBuffer:          opts.FogLayout != nil,
+		UseDrawBuffer:         opts.DrawLayout != nil,
+		InlineFog:             opts.InlineFog,
+		VertexColors:          opts.VertexColors,
+		ExtraVertexAttributes: opts.ExtraVertexAttributes,
+		LinearOutput:          opts.LinearOutput,
 	}
 	if (opts.ClusteredLights || opts.ClusteredFallback) && opts.LightLayout == nil {
 		return nil, &ShaderGraphError{Graph: graph.Name, Reason: "ClusteredLights / ClusteredFallback requires LightLayout"}
@@ -180,7 +185,8 @@ func NewNodeMaterial(cx *core.Scope, dev *gpu.Device, graph *ShaderGraph, opts N
 		_ = m.Close()
 	}
 
-	// Initialize fixed header: sg_builtin (time=0, alphaCutoff, alphaMode, doubleSided).
+	// Initialize fixed header: sg_builtin (time=0, alphaCutoff, alphaMode, doubleSided)
+	// and sg_object_info (boundsMin=(0,0,0), objectRandom=0) + sg_object_size (boundsSize=(1,1,1), 0).
 	m.putFloat32At(0, 0)
 	m.putFloat32At(4, graph.EffectiveAlphaCutoff())
 	m.putFloat32At(8, float32(compiled.AlphaMode))
@@ -189,6 +195,14 @@ func NewNodeMaterial(cx *core.Scope, dev *gpu.Device, graph *ShaderGraph, opts N
 	} else {
 		m.putFloat32At(12, 0)
 	}
+	m.putFloat32At(compiled.ObjectInfoOffset+0, 0)
+	m.putFloat32At(compiled.ObjectInfoOffset+4, 0)
+	m.putFloat32At(compiled.ObjectInfoOffset+8, 0)
+	m.putFloat32At(compiled.ObjectInfoOffset+12, 0)
+	m.putFloat32At(compiled.ObjectInfoOffset+16, 1)
+	m.putFloat32At(compiled.ObjectInfoOffset+20, 1)
+	m.putFloat32At(compiled.ObjectInfoOffset+24, 1)
+	m.putFloat32At(compiled.ObjectInfoOffset+28, 0)
 	if compiled.ModelOffset >= 0 {
 		m.writeMat4At(compiled.ModelOffset, math3d.Mat4Identity())
 		m.writeMat4At(compiled.NormalMatOffset, math3d.Mat4Identity())
@@ -354,13 +368,21 @@ func NewNodeMaterial(cx *core.Scope, dev *gpu.Device, graph *ShaderGraph, opts N
 	if opts.VertexColors {
 		vLayout = ColoredVertexLayout()
 	}
+	vBufs := []gpu.VertexBufferLayout{vLayout}
+	if opts.ExtraVertexAttributes && len(compiled.VertexAttributes) > 0 {
+		vBufs = append(vBufs, ShaderGraphVertexAttrLayout(compiled.VertexAttributes))
+	}
+	frontFace := gpu.FrontCCW
+	if opts.FrontFaceCW {
+		frontFace = gpu.FrontCW
+	}
 	pdesc := gpu.PipelineDesc{
 		Label:         shaderGraphLabel(label, "pipeline"),
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
 		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
 		Layouts:       layouts,
-		VertexBuffers: []gpu.VertexBufferLayout{vLayout},
-		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
+		VertexBuffers: vBufs,
+		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: cull},
 		Targets:       []gpu.ColorTargetState{target},
 		SampleCount:   ClampSampleCount(dev, opts.SampleCount),
 	}
@@ -496,6 +518,60 @@ func (m *NodeMaterial) SetTime(seconds float32) error {
 	}
 	m.putFloat32At(0, seconds)
 	return nil
+}
+
+// SetObjectBounds updates the local-space mesh AABB used by [NodeGeneratedUV]. Empty or degenerate bounds default to [0, 1]^3. Call [NodeMaterial.UpdateUniforms] before drawing.
+func (m *NodeMaterial) SetObjectBounds(bounds math3d.AABB) error {
+	if err := m.checkOpen(); err != nil {
+		return err
+	}
+	off := m.compiled.ObjectInfoOffset
+	if bounds.Empty() {
+		m.putFloat32At(off+0, 0)
+		m.putFloat32At(off+4, 0)
+		m.putFloat32At(off+8, 0)
+		m.putFloat32At(off+16, 1)
+		m.putFloat32At(off+20, 1)
+		m.putFloat32At(off+24, 1)
+		return nil
+	}
+	sz := bounds.Max.Sub(bounds.Min)
+	for _, v := range []float32{bounds.Min.X, bounds.Min.Y, bounds.Min.Z, sz.X, sz.Y, sz.Z} {
+		if !finite(v) {
+			return &ShaderGraphError{Graph: m.label, Reason: fmt.Sprintf("object bounds value %v must be finite", v)}
+		}
+	}
+	m.putFloat32At(off+0, bounds.Min.X)
+	m.putFloat32At(off+4, bounds.Min.Y)
+	m.putFloat32At(off+8, bounds.Min.Z)
+	m.putFloat32At(off+16, sz.X)
+	m.putFloat32At(off+20, sz.Y)
+	m.putFloat32At(off+24, sz.Z)
+	return nil
+}
+
+// SetObjectRandom updates the deterministic per-object random value in [0, 1) read by [NodeObjectRandom]. Call [NodeMaterial.UpdateUniforms] before drawing.
+func (m *NodeMaterial) SetObjectRandom(v float32) error {
+	if err := m.checkOpen(); err != nil {
+		return err
+	}
+	if !finite(v) {
+		return &ShaderGraphError{Graph: m.label, Reason: fmt.Sprintf("objectRandom %v must be finite", v)}
+	}
+	m.putFloat32At(m.compiled.ObjectInfoOffset+12, v)
+	return nil
+}
+
+// ResetUniformParams restores every declared uniform parameter to its graph default value. Call [NodeMaterial.UpdateUniforms] before drawing.
+func (m *NodeMaterial) ResetUniformParams() {
+	if m == nil || m.closed || m.compiled == nil {
+		return
+	}
+	for _, pl := range m.compiled.Params {
+		if pl.Type.IsUniform() {
+			m.applyDefaultUniformParam(pl, m.params[pl.Name])
+		}
+	}
 }
 
 // SetModelMatrix updates the built-in per-material model and inverse-transpose normal matrices when the material was created without [NodeMaterialOptions.DrawLayout]. Call [NodeMaterial.UpdateUniforms] before drawing.
@@ -1070,29 +1146,52 @@ func (m *NodeMaterial) DynamicOffset() uint32 {
 
 // Bind sets the material's pipeline and binds its @group(1) bind group with the active dynamic uniform offset on pass. Callers bind group 0 (camera) and any active scene/draw groups at groups 2..3.
 func (m *NodeMaterial) Bind(pass *gpu.RenderPass) {
+	m.BindWithOffset(pass, m.DynamicOffset())
+}
+
+// BindWithOffset sets the material's pipeline and binds its @group(1) bind group using an explicit dynamic uniform byte offset previously returned by [NodeMaterial.DynamicOffset].
+func (m *NodeMaterial) BindWithOffset(pass *gpu.RenderPass, offset uint32) {
 	if pass == nil || !m.Valid() {
 		return
 	}
 	pass.SetPipeline(m.pipeline)
-	pass.SetBindGroup(MaterialGroup, m.bindGroup, m.DynamicOffset())
+	pass.SetBindGroup(MaterialGroup, m.bindGroup, offset)
 }
 
 // Draw binds the material on pass and draws mesh.
 func (m *NodeMaterial) Draw(pass *gpu.RenderPass, mesh *GPUMesh) {
+	m.DrawWithOffset(pass, mesh, m.DynamicOffset())
+}
+
+// DrawWithOffset binds the material with an explicit dynamic uniform offset and draws mesh.
+func (m *NodeMaterial) DrawWithOffset(pass *gpu.RenderPass, mesh *GPUMesh, offset uint32) {
 	if pass == nil || !m.Valid() || !mesh.Valid() {
 		return
 	}
-	m.Bind(pass)
+	m.BindWithOffset(pass, offset)
 	mesh.Draw(pass)
 }
 
 // DrawColored binds the material on pass and draws a [GPUColoredMesh] (for materials built with [NodeMaterialOptions.VertexColors]).
 func (m *NodeMaterial) DrawColored(pass *gpu.RenderPass, mesh *GPUColoredMesh) {
+	m.DrawColoredWithOffset(pass, mesh, m.DynamicOffset())
+}
+
+// DrawColoredWithOffset binds the material with an explicit dynamic uniform offset and draws a [GPUColoredMesh].
+func (m *NodeMaterial) DrawColoredWithOffset(pass *gpu.RenderPass, mesh *GPUColoredMesh, offset uint32) {
 	if pass == nil || !m.Valid() || !mesh.Valid() {
 		return
 	}
-	m.Bind(pass)
+	m.BindWithOffset(pass, offset)
 	mesh.Draw(pass)
+}
+
+// VertexAttributes returns the sorted list of named [NodeVertexAttribute] inputs referenced by this material's graph.
+func (m *NodeMaterial) VertexAttributes() []string {
+	if m == nil || m.compiled == nil {
+		return nil
+	}
+	return m.compiled.VertexAttributes
 }
 
 // WGSL returns the deterministic WGSL source compiled for this material.

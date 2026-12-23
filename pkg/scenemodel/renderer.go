@@ -3439,7 +3439,7 @@ const (
 
 // drawsFeatures reports whether Renderer shades a part with m using the lit rim/backlight/anisotropy pipeline variant.
 func drawsFeatures(m *Material) bool {
-	return m.HasFeatures() && !m.Unlit && !drawsToon(m) && !drawsTransmission(m) && m.Shader == nil
+	return m.HasFeatures() && !m.Unlit && !drawsToon(m) && !drawsTransmission(m) && m.Shader == nil && m.ShaderGraph == nil
 }
 
 // pipelineGroup returns the group of eight pipeline IDs (0-15), sharing every bit above alpha, sidedness and unlit (bits 0-2), that the pipeline of PipelineID id is made in.
@@ -5302,7 +5302,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 			if partMirrored(pr, world) {
 				pipeline |= mirroredPipeline
 			}
-			// A custom shader part draws with the CustomMaterial variant for this shading's color target and winding, compiled here on first use, and with its object's own shader parameter values when the object sets any.
+			// A custom shader or node material part prepares its variant and per-object uniforms here.
 			if writeGPU && int(pr.matSlot) < len(r.materials) {
 				if sm := r.materials[pr.matSlot]; sm != nil && sm.custom != nil {
 					cm, err := r.customMaterialFor(sm, pipeline&mirroredPipeline != 0, true)
@@ -5311,6 +5311,10 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 					}
 					if err := r.syncPartShaderParams(pr, cm); err != nil {
 						return fmt.Errorf("scenemodel: object %q shader parameters: %w", d.Object, err)
+					}
+				} else if sm != nil && sm.nodeShader != nil {
+					if err := r.prepareNodeMaterialPart(pr, sm, world, pipeline&coloredPipelineBit != 0, pipeline&mirroredPipeline != 0); err != nil {
+						return fmt.Errorf("scenemodel: object %q node material: %w", d.Object, err)
 					}
 				}
 			}
@@ -6418,6 +6422,13 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	if int(rd.MaterialID) < len(r.materials) && int(rd.MeshID) < len(r.meshes) {
 		mat := r.materials[rd.MaterialID]
 		mesh := r.meshes[rd.MeshID]
+		if mat != nil && mat.nodeShader != nil && !r.shading.auxiliary() {
+			if mesh == nil || (mesh.gpu == nil && mesh.colored == nil) {
+				return
+			}
+			r.drawNodeMaterialPart(pass, st, pr, mat, mesh, rd)
+			return
+		}
 		// The auxiliary shadings write depth, normals or object IDs for custom parts too, so those fall through to the built-in pipelines below.
 		if mat != nil && mat.custom != nil && !r.shading.auxiliary() {
 			if r.planarReflectPass {
@@ -7442,7 +7453,7 @@ func (r *Renderer) Close() error {
 				sm.normal = nil
 			}
 			_, closeErr := sm.closeCustomMaterials()
-			err = errors.Join(err, closeErr)
+			err = errors.Join(err, closeErr, sm.closeNodeMaterials())
 		}
 	}
 	err = errors.Join(err, r.closeCustomDecals())

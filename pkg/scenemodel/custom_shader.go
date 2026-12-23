@@ -369,7 +369,13 @@ func customShaderDescFromMaterial(
 
 // customShaderKeyHash computes a deterministic SHA-256 content hash of a custom shader Material's shader source, language, parameter values, texture keys and pipeline render state, so two materials share a render3d.CustomMaterial if and only if they are identical.
 func customShaderKeyHash(m *Material) [32]byte {
-	if m == nil || m.Shader == nil {
+	if m == nil {
+		return [32]byte{}
+	}
+	if m.Shader == nil {
+		if m.ShaderGraph != nil {
+			return hashNodeShader(m.ShaderGraph)
+		}
 		return [32]byte{}
 	}
 	cs := m.Shader

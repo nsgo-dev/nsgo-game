@@ -74,6 +74,7 @@ func cloneShaderParams(p ShaderParams) ShaderParams {
 		Vec3:             maps.Clone(p.Vec3),
 		Vec4:             maps.Clone(p.Vec4),
 		Colors:           maps.Clone(p.Colors),
+		Bools:            maps.Clone(p.Bools),
 		Textures:         maps.Clone(p.Textures),
 		TexturePrecision: maps.Clone(p.TexturePrecision),
 	}

@@ -22,8 +22,10 @@ type partShaderInstance struct {
 	inst *render3d.CustomMaterialInstance
 }
 
-// shaderParamKinds is a set of render3d.ShaderParamKind values, one bit per kind.
+// shaderParamKinds is a set of parameter kinds, one bit per kind.
 type shaderParamKinds uint32
+
+const shaderParamKindBool render3d.ShaderParamKind = 30
 
 func (k shaderParamKinds) has(kind render3d.ShaderParamKind) bool { return k&(1<<kind) != 0 }
 
@@ -134,17 +136,33 @@ func applyShaderParamsDoc(inst *render3d.CustomMaterialInstance, sp *sceneformat
 	}
 }
 
-// addShaderParamKinds adds the uniform parameters that the custom shader materials of ds's parts declare to kinds, keyed by name.
+// addShaderParamKinds adds the uniform parameters that the custom shader and shader graph materials of ds's parts declare to kinds, keyed by name.
 func addShaderParamKinds(kinds map[string]shaderParamKinds, ds []*Drawable) {
 	for _, d := range ds {
 		for pi := range d.Parts {
-			cs := d.Parts[pi].Material.Shader
-			if cs == nil {
-				continue
+			if cs := d.Parts[pi].Material.Shader; cs != nil {
+				for _, p := range cs.Params {
+					if p.Kind.IsUniform() {
+						kinds[p.Name] |= 1 << p.Kind
+					}
+				}
 			}
-			for _, p := range cs.Params {
-				if p.Kind.IsUniform() {
-					kinds[p.Name] |= 1 << p.Kind
+			if ns := d.Parts[pi].Material.ShaderGraph; ns != nil && ns.Graph != nil {
+				for _, p := range ns.Graph.Params {
+					switch p.Type {
+					case render3d.SocketFloat:
+						kinds[p.Name] |= 1 << render3d.ParamFloat
+					case render3d.SocketVec2:
+						kinds[p.Name] |= 1 << render3d.ParamVec2
+					case render3d.SocketVec3:
+						kinds[p.Name] |= 1 << render3d.ParamVec3
+					case render3d.SocketVec4:
+						kinds[p.Name] |= 1 << render3d.ParamVec4
+					case render3d.SocketColor:
+						kinds[p.Name] |= (1 << render3d.ParamColor) | (1 << render3d.ParamVec4)
+					case render3d.SocketBool:
+						kinds[p.Name] |= 1 << shaderParamKindBool
+					}
 				}
 			}
 		}
@@ -171,6 +189,7 @@ func shaderParamEntries(sp *sceneformat.ShaderParamsDoc) []shaderParamEntry {
 	add(render3d.ParamVec3, "vec3", slices.Sorted(maps.Keys(sp.Vec3)))
 	add(render3d.ParamVec4, "vec4", slices.Sorted(maps.Keys(sp.Vec4)))
 	add(render3d.ParamColor, "color", slices.Sorted(maps.Keys(sp.Color)))
+	add(shaderParamKindBool, "bool", slices.Sorted(maps.Keys(sp.Bool)))
 	return out
 }
 
@@ -260,6 +279,9 @@ func (b *Built) SetShaderParam(object, name string, v any) error {
 		}
 		kind = render3d.ParamColor
 		set = func(sp *sceneformat.ShaderParamsDoc) { sp.Color = setShaderParam(sp.Color, name, x) }
+	case bool:
+		kind = shaderParamKindBool
+		set = func(sp *sceneformat.ShaderParamsDoc) { sp.Bool = setShaderParam(sp.Bool, name, x) }
 	default:
 		return fmt.Errorf("scenemodel: SetShaderParam: object %q parameter %q: unsupported value type %T", object, name, v)
 	}

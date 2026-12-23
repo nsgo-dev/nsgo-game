@@ -2282,11 +2282,14 @@ func (s *sceneCheck) materialFile(p string) {
 		layerMaps = append(layerMaps, layerMap{[]string{"sheen", "colorMap", "texture"}, mat.Sheen.ColorMap}, layerMap{[]string{"sheen", "roughnessMap", "texture"}, mat.Sheen.RoughnessMap})
 	}
 	hasLayerMap := slices.ContainsFunc(layerMaps, func(l layerMap) bool { return l.m != nil })
-	if mat.Texture != "" || mat.NormalMap != nil || mat.ORMMap != "" || mat.MetallicMap != "" || mat.RoughnessMap != "" || mat.EmissiveMap != nil || mat.HeightMap != nil || mat.TintMask != nil || mat.Displacement != nil || mat.Outline != nil && mat.Outline.WidthMap.Texture != "" || mat.Toon.FaceShadow != nil || mat.Toon.Ramp != "" || hasLayerMap {
+	if mat.ShaderGraph != "" || mat.Texture != "" || mat.NormalMap != nil || mat.ORMMap != "" || mat.MetallicMap != "" || mat.RoughnessMap != "" || mat.EmissiveMap != nil || mat.HeightMap != nil || mat.TintMask != nil || mat.Displacement != nil || mat.Outline != nil && mat.Outline.WidthMap.Texture != "" || mat.Toon.FaceShadow != nil || mat.Toon.Ramp != "" || hasLayerMap {
 		var root yaml.Node
 		if err := yaml.Unmarshal(data, &root); err != nil {
 			s.yamlError(p, data, err) // ParseAs read it, so this does not happen.
 			return
+		}
+		if mat.ShaderGraph != "" {
+			s.fileRef(p, yamlLine(&root, []string{"shaderGraph"}), s.project, mat.ShaderGraph, "shaderGraph")
 		}
 		if mat.Texture != "" {
 			s.imageRef(p, yamlLine(&root, []string{"texture"}), s.project, mat.Texture, "texture")

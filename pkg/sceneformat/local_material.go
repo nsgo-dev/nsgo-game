@@ -41,6 +41,7 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalScalar(&local.DoubleSided, b.DoubleSided, src.DoubleSided)
 	mergeLocalScalar(&local.Unlit, b.Unlit, src.Unlit)
 	mergeLocalScalar(&local.Shader, b.Shader, src.Shader)
+	mergeLocalScalar(&local.ShaderGraph, b.ShaderGraph, src.ShaderGraph)
 	mergeLocalShaderParams(&local.Params, b.Params, src.Params)
 	mergeLocalTextureMap(&local.NormalMap, b.NormalMap, src.NormalMap)
 	mergeLocalScalar(&local.ORMMap, b.ORMMap, src.ORMMap)
@@ -105,6 +106,7 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 		Vec3:             maps.Clone(m.Params.Vec3),
 		Vec4:             maps.Clone(m.Params.Vec4),
 		Colors:           maps.Clone(m.Params.Colors),
+		Bools:            maps.Clone(m.Params.Bools),
 		Textures:         maps.Clone(m.Params.Textures),
 		TexturePrecision: maps.Clone(m.Params.TexturePrecision),
 	}
@@ -474,6 +476,7 @@ func mergeLocalShaderParams(local *resource.ShaderParams, base, src resource.Sha
 	mergeLocalMap(&local.Vec3, base.Vec3, src.Vec3)
 	mergeLocalMap(&local.Vec4, base.Vec4, src.Vec4)
 	mergeLocalMap(&local.Colors, base.Colors, src.Colors)
+	mergeLocalMap(&local.Bools, base.Bools, src.Bools)
 	mergeLocalMap(&local.Textures, base.Textures, src.Textures)
 	mergeLocalMap(&local.TexturePrecision, base.TexturePrecision, src.TexturePrecision)
 }
@@ -538,11 +541,13 @@ func materialsEqual(a, b *resource.Material) bool {
 		a.DoubleSided == b.DoubleSided &&
 		a.Unlit == b.Unlit &&
 		a.Shader == b.Shader &&
+		a.ShaderGraph == b.ShaderGraph &&
 		maps.Equal(a.Params.Scalars, b.Params.Scalars) &&
 		maps.Equal(a.Params.Vec2, b.Params.Vec2) &&
 		maps.Equal(a.Params.Vec3, b.Params.Vec3) &&
 		maps.Equal(a.Params.Vec4, b.Params.Vec4) &&
 		maps.Equal(a.Params.Colors, b.Params.Colors) &&
+		maps.Equal(a.Params.Bools, b.Params.Bools) &&
 		maps.Equal(a.Params.Textures, b.Params.Textures) &&
 		maps.Equal(a.Params.TexturePrecision, b.Params.TexturePrecision) &&
 		textureMapsEqual(a.NormalMap, b.NormalMap) &&

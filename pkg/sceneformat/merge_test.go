@@ -780,7 +780,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.SoftBody3DDoc]():             22,
 		reflect.TypeFor[sceneformat.LayerOverride]():             30,
 		reflect.TypeFor[sceneformat.ObjectOverride]():            96,
-		reflect.TypeFor[sceneformat.ShaderParamsDoc]():           5,
+		reflect.TypeFor[sceneformat.ShaderParamsDoc]():           6,
 		reflect.TypeFor[sceneformat.ConnectionDoc]():             7,
 		reflect.TypeFor[sceneformat.DataLayerDoc]():              5,
 	}

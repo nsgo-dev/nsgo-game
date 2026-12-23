@@ -24,7 +24,7 @@ const toonPipelineBit uint32 = 512
 
 // drawsToon reports whether Renderer draws a part with m with cel shading in ShadingLit: m is MaterialToon, not Unlit, not transmissive (the transmissive shader keeps PBR shading) and has no custom Shader.
 func drawsToon(m *Material) bool {
-	return m.Shading == MaterialToon && !m.Unlit && !drawsTransmission(m) && m.Shader == nil
+	return m.Shading == MaterialToon && !m.Unlit && !drawsTransmission(m) && m.Shader == nil && m.ShaderGraph == nil
 }
 
 // sceneToonDrawUniformSize is the size of the draw uniform of a part registered with cel shading: render3d's PBR draw uniform followed by toon_rim and toon_ext (toonDrawExt), which hold the rim's color, edge and softness and the ramp flag the packed fields have no room for (#4233).

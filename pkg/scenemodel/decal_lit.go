@@ -351,7 +351,7 @@ func blitDecalTexture(dst *image.NRGBA, r image.Rectangle, s *image.NRGBA) {
 // litDecalReceiver reports whether pr's part draws with a shader that applies lit decals in ShadingLit: a custom-shader part whose shader calls scene_decals on a renderer with lit decals (bindCustomExtraGroup), and every other part but an unlit-material one. The rest receive them through the unlit overlay instead.
 func (r *Renderer) litDecalReceiver(pr *partRecord) bool {
 	m := &pr.part.Material
-	if m.Shader != nil {
+	if m.Shader != nil || m.ShaderGraph != nil {
 		return int(pr.matSlot) < len(r.materials) && r.materials[pr.matSlot] != nil && r.materials[pr.matSlot].customDecals
 	}
 	return !m.Unlit

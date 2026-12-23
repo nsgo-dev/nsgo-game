@@ -33,6 +33,8 @@ type ShaderGraphCompileOptions struct {
 	InlineFog bool
 	// VertexColors reads per-vertex linear RGBA colors from [ColoredVertexLayout] (@location(3)) for [NodeVertexColor] instead of defaulting to opaque white.
 	VertexColors bool
+	// ExtraVertexAttributes binds a secondary vertex buffer (slot 1, @location(4..)) carrying interleaved float32x4 streams for each named [NodeVertexAttribute] referenced by the graph (packed via [PackMeshVertexAttributes]).
+	ExtraVertexAttributes bool
 	// LinearOutput skips final sRGB/tone-mapping encoding and emits linear radiance for [HDRTarget] + [ToneMapPass].
 	LinearOutput bool
 }
@@ -50,18 +52,20 @@ type ShaderGraphParamLayout struct {
 
 // CompiledShaderGraph is the deterministic WGSL shader and binding layout produced by [ShaderGraph.Compile] or [ShaderGraph.CompileWithOptions].
 type CompiledShaderGraph struct {
-	WGSL       string
-	OutputMode ShaderOutputMode
-	AlphaMode  AlphaMode
+	WGSL        string
+	OutputMode  ShaderOutputMode
+	AlphaMode   AlphaMode
 	DoubleSided bool
 
 	Params      []ShaderGraphParamLayout
 	ParamByName map[string]ShaderGraphParamLayout
 
 	UniformSize       int
+	ObjectInfoOffset  int // byte offset of sg_object_info (vec4: boundsMin.xyz, objectRandom) + sg_object_size (vec4: boundsSize.xyz, 0) in uniform buffer
 	ModelOffset       int // byte offset of sg_model (mat4x4<f32>) in uniform buffer, or -1 when UseDrawBuffer
 	NormalMatOffset   int // byte offset of sg_normal_matrix (mat4x4<f32>) in uniform buffer, or -1 when UseDrawBuffer
 	InlineFogOffset   int // byte offset of sg_fog (48 bytes) in uniform buffer, or -1 when !InlineFog
+	VertexAttributes  []string
 	HasDefaultSampler bool
 	DefaultSampStages gpu.ShaderStageFlags
 	DefaultSampBind   uint32
@@ -123,6 +127,10 @@ func CompileCheckShaderGraph(g *ShaderGraph, opts ShaderGraphCompileOptions) err
 	if opts.VertexColors {
 		vLayout = ColoredVertexLayout()
 	}
+	vBufs := []gpu.VertexBufferLayout{vLayout}
+	if opts.ExtraVertexAttributes && len(compiled.VertexAttributes) > 0 {
+		vBufs = append(vBufs, ShaderGraphVertexAttrLayout(compiled.VertexAttributes))
+	}
 	target := gpu.ColorTargetState{Format: dev.SurfaceFormat()}
 	if compiled.AlphaMode == AlphaBlend {
 		target.Blend = gpu.BlendAlpha()
@@ -136,7 +144,7 @@ func CompileCheckShaderGraph(g *ShaderGraph, opts ShaderGraphCompileOptions) err
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
 		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
 		Layouts:       layouts,
-		VertexBuffers: []gpu.VertexBufferLayout{vLayout},
+		VertexBuffers: vBufs,
 		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
 		Targets:       []gpu.ColorTargetState{target},
 		DepthStencil:  DepthStencilState(gpu.FormatDepth24Plus, compiled.AlphaMode != AlphaBlend, false),
@@ -274,20 +282,22 @@ func compileAnalyzedGraph(ag *analyzedGraph, opts ShaderGraphCompileOptions) (*C
 	}
 
 	c := &CompiledShaderGraph{
-		OutputMode:      ag.outputMode,
-		AlphaMode:       ag.alphaMode,
-		DoubleSided:     ag.graph.DoubleSided,
-		ParamByName:     make(map[string]ShaderGraphParamLayout, len(ag.graph.Params)),
-		ModelOffset:     -1,
-		NormalMatOffset: -1,
-		InlineFogOffset: -1,
-		LightGroup:      -1,
-		ShadowGroup:     -1,
-		CSMGroup:        -1,
-		IBLGroup:        -1,
-		ProbeIBLGroup:   -1,
-		FogGroup:        -1,
-		DrawGroup:       -1,
+		OutputMode:       ag.outputMode,
+		AlphaMode:        ag.alphaMode,
+		DoubleSided:      ag.graph.DoubleSided,
+		ParamByName:      make(map[string]ShaderGraphParamLayout, len(ag.graph.Params)),
+		ObjectInfoOffset: 16,
+		ModelOffset:      -1,
+		NormalMatOffset:  -1,
+		InlineFogOffset:  -1,
+		VertexAttributes: slices.Clone(ag.vertexAttrs),
+		LightGroup:       -1,
+		ShadowGroup:      -1,
+		CSMGroup:         -1,
+		IBLGroup:         -1,
+		ProbeIBLGroup:    -1,
+		FogGroup:         -1,
+		DrawGroup:        -1,
 	}
 
 	// Assign external scene/draw bind groups (@group(2) and @group(3)).
@@ -342,9 +352,11 @@ func compileAnalyzedGraph(ag *analyzedGraph, opts ShaderGraphCompileOptions) (*C
 	// Deterministic uniform & resource layout for @group(1).
 	// Fixed header:
 	//   sg_builtin: vec4<f32> (offset 0, 16B: time, alpha_cutoff, alpha_mode, double_sided)
+	//   sg_object_info: vec4<f32> (offset 16, 16B: bounds_min.xyz, object_random)
+	//   sg_object_size: vec4<f32> (offset 32, 16B: bounds_size.xyz, 0)
 	//   [optional] sg_model: mat4x4<f32> (64B) + sg_normal_matrix: mat4x4<f32> (64B) when !UseDrawBuffer
 	//   [optional] sg_fog: Fog (48B) when InlineFog
-	offset := 16
+	offset := 48
 	if !opts.UseDrawBuffer {
 		c.ModelOffset = offset
 		offset += 64
@@ -655,7 +667,9 @@ func (g *sgCodegen) generate() string {
 func (g *sgCodegen) emitMaterialBindings(b *strings.Builder) {
 	b.WriteString("struct ShaderGraphParams {\n")
 	b.WriteString("\tsg_builtin: vec4<f32>,\n")
-	endOff := 16
+	b.WriteString("\tsg_object_info: vec4<f32>,\n")
+	b.WriteString("\tsg_object_size: vec4<f32>,\n")
+	endOff := 48
 	if !g.opts.UseDrawBuffer {
 		b.WriteString("\tsg_model: mat4x4<f32>,\n")
 		b.WriteString("\tsg_normal_matrix: mat4x4<f32>,\n")
@@ -798,6 +812,18 @@ func (g *sgCodegen) emitGraphHelpers(b *strings.Builder) {
 	let s = sin(rotation);
 	let r = vec2<f32>(p.x * c - p.y * s, p.x * s + p.y * c);
 	return r + pivot + offset;
+}
+
+`)
+	}
+	if g.ag.usesGeneratedUV {
+		b.WriteString(`fn sg_generated_uv(pos: vec3<f32>) -> vec3<f32> {
+	let rel = pos - sg_params.sg_object_info.xyz;
+	let sz = sg_params.sg_object_size.xyz;
+	let gx = select(0.0, rel.x / sz.x, sz.x > 1e-6);
+	let gy = select(0.0, rel.y / sz.y, sz.y > 1e-6);
+	let gz = select(0.0, rel.z / sz.z, sz.z > 1e-6);
+	return vec3<f32>(gx, gy, gz);
 }
 
 `)
@@ -1163,12 +1189,18 @@ fn sg_tonemap_srgb(linear_rgb: vec3<f32>) -> vec3<f32> {
 `
 
 func (g *sgCodegen) emitVertexStage(b *strings.Builder) {
+	needFragObjPos := g.ag.fragUsesObjectPos || g.ag.fragUsesGeneratedUV
 	b.WriteString("struct SGVertexIn {\n")
 	b.WriteString("\t@location(0) pos: vec3<f32>,\n")
 	b.WriteString("\t@location(1) normal: vec3<f32>,\n")
 	b.WriteString("\t@location(2) uv: vec2<f32>,\n")
 	if g.opts.VertexColors {
 		b.WriteString("\t@location(3) color: vec4<f32>,\n")
+	}
+	if g.opts.ExtraVertexAttributes {
+		for i := range g.c.VertexAttributes {
+			fmt.Fprintf(b, "\t@location(%d) attr_%d: vec4<f32>,\n", 4+i, i)
+		}
 	}
 	b.WriteString("}\n\n")
 
@@ -1177,8 +1209,22 @@ func (g *sgCodegen) emitVertexStage(b *strings.Builder) {
 	b.WriteString("\t@location(0) world_pos: vec3<f32>,\n")
 	b.WriteString("\t@location(1) world_normal: vec3<f32>,\n")
 	b.WriteString("\t@location(2) uv: vec2<f32>,\n")
+	nextLoc := 3
 	if g.opts.VertexColors {
-		b.WriteString("\t@location(3) color: vec4<f32>,\n")
+		fmt.Fprintf(b, "\t@location(%d) color: vec4<f32>,\n", nextLoc)
+		nextLoc++
+	}
+	if needFragObjPos {
+		fmt.Fprintf(b, "\t@location(%d) object_pos: vec3<f32>,\n", nextLoc)
+		nextLoc++
+	}
+	if g.opts.ExtraVertexAttributes {
+		for i, name := range g.c.VertexAttributes {
+			if g.ag.fragVertexAttrs[name] {
+				fmt.Fprintf(b, "\t@location(%d) attr_%d: vec4<f32>,\n", nextLoc, i)
+				nextLoc++
+			}
+		}
 	}
 	b.WriteString("}\n\n")
 
@@ -1191,6 +1237,7 @@ func (g *sgCodegen) emitVertexStage(b *strings.Builder) {
 	}
 	fmt.Fprintf(b, "\tlet sg_base_world = (%s * vec4<f32>(in.pos, 1.0)).xyz;\n", modelExpr)
 	fmt.Fprintf(b, "\tlet sg_base_wnorm = sg_safe_norm3((%s * vec4<f32>(in.normal, 0.0)).xyz);\n", normMatExpr)
+	b.WriteString("\tlet sg_stage_objpos = in.pos;\n")
 	b.WriteString("\tlet sg_stage_uv = in.uv;\n")
 	if g.opts.VertexColors {
 		b.WriteString("\tlet sg_stage_vcolor = in.color;\n")
@@ -1220,16 +1267,30 @@ func (g *sgCodegen) emitVertexStage(b *strings.Builder) {
 	if g.opts.VertexColors {
 		b.WriteString("\tout.color = in.color;\n")
 	}
+	if needFragObjPos {
+		b.WriteString("\tout.object_pos = in.pos;\n")
+	}
+	if g.opts.ExtraVertexAttributes {
+		for i, name := range g.c.VertexAttributes {
+			if g.ag.fragVertexAttrs[name] {
+				fmt.Fprintf(b, "\tout.attr_%d = in.attr_%d;\n", i, i)
+			}
+		}
+	}
 	b.WriteString("\treturn out;\n}\n\n")
 }
 
 func (g *sgCodegen) emitFragmentStage(b *strings.Builder) {
+	needFragObjPos := g.ag.fragUsesObjectPos || g.ag.fragUsesGeneratedUV
 	b.WriteString("@fragment\nfn fs_main(in: SGVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {\n")
 	b.WriteString("\tlet sg_base_world = in.world_pos;\n")
 	b.WriteString("\tvar sg_base_wnorm = sg_safe_norm3(in.world_normal);\n")
 	b.WriteString("\tif (sg_params.sg_builtin.w > 0.5 && !front_facing) {\n")
 	b.WriteString("\t\tsg_base_wnorm = -sg_base_wnorm;\n")
 	b.WriteString("\t}\n")
+	if needFragObjPos {
+		b.WriteString("\tlet sg_stage_objpos = in.object_pos;\n")
+	}
 	b.WriteString("\tlet sg_stage_uv = in.uv;\n")
 	if g.opts.VertexColors {
 		b.WriteString("\tlet sg_stage_vcolor = in.color;\n")
@@ -1437,10 +1498,16 @@ func (g *sgCodegen) emitNodeExpr(b *strings.Builder, id, vname string, varNames 
 
 	case NodeTime:
 		expr = "sg_params.sg_builtin.x"
+	case NodeObjectRandom:
+		expr = "sg_params.sg_object_info.w"
 	case NodeWorldPosition:
 		expr = "sg_base_world"
 	case NodeViewPosition:
 		expr = "(camera.view * vec4<f32>(sg_base_world, 1.0)).xyz"
+	case NodeObjectPosition:
+		expr = "sg_stage_objpos"
+	case NodeGeneratedUV:
+		expr = "sg_generated_uv(sg_stage_objpos)"
 	case NodeWorldNormal:
 		expr = "sg_base_wnorm"
 	case NodeViewNormal:
@@ -1449,6 +1516,35 @@ func (g *sgCodegen) emitNodeExpr(b *strings.Builder, id, vname string, varNames 
 		expr = "sg_stage_uv"
 	case NodeVertexColor:
 		expr = "sg_stage_vcolor"
+	case NodeVertexAttribute:
+		var rawVec4 string
+		if g.opts.ExtraVertexAttributes {
+			idx := g.ag.vertexAttrIndex[n.Attribute]
+			rawVec4 = fmt.Sprintf("in.attr_%d", idx)
+		} else {
+			switch n.Attribute {
+			case "COLOR_0", "color":
+				rawVec4 = "sg_stage_vcolor"
+			case "TEXCOORD_0", "uv", "UV", "UV0":
+				rawVec4 = "vec4<f32>(sg_stage_uv, 0.0, 1.0)"
+			default:
+				if strings.HasPrefix(n.Attribute, "COLOR_") {
+					rawVec4 = "vec4<f32>(1.0, 1.0, 1.0, 1.0)"
+				} else {
+					rawVec4 = "vec4<f32>(0.0, 0.0, 0.0, 1.0)"
+				}
+			}
+		}
+		switch prim {
+		case SocketFloat:
+			expr = fmt.Sprintf("(%s).x", rawVec4)
+		case SocketVec2:
+			expr = fmt.Sprintf("(%s).xy", rawVec4)
+		case SocketVec3:
+			expr = fmt.Sprintf("(%s).xyz", rawVec4)
+		default:
+			expr = rawVec4
+		}
 	case NodeCameraPosition:
 		expr = "camera.eye.xyz"
 	case NodeViewDirection:

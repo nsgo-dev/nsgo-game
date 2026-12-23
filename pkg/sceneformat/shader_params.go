@@ -20,11 +20,13 @@ type ShaderParamsDoc struct {
 	Vec4 map[string][4]float32 `yaml:"vec4,omitempty"`
 	// Color holds color parameter values as CSS colors parsed with core.ParseColor, such as "#ff4040".
 	Color map[string]string `yaml:"color,omitempty"`
+	// Bool holds boolean parameter values for declarative shader graph materials.
+	Bool map[string]bool `yaml:"bool,omitempty"`
 }
 
 // IsEmpty reports whether p is nil or sets no value.
 func (p *ShaderParamsDoc) IsEmpty() bool {
-	return p == nil || len(p.Float)+len(p.Vec2)+len(p.Vec3)+len(p.Vec4)+len(p.Color) == 0
+	return p == nil || len(p.Float)+len(p.Vec2)+len(p.Vec3)+len(p.Vec4)+len(p.Color)+len(p.Bool) == 0
 }
 
 // Clone returns a deep copy of p, or nil for nil.
@@ -38,6 +40,7 @@ func (p *ShaderParamsDoc) Clone() *ShaderParamsDoc {
 		Vec3:  maps.Clone(p.Vec3),
 		Vec4:  maps.Clone(p.Vec4),
 		Color: maps.Clone(p.Color),
+		Bool:  maps.Clone(p.Bool),
 	}
 }
 
@@ -50,7 +53,8 @@ func (p *ShaderParamsDoc) Equal(q *ShaderParamsDoc) bool {
 		maps.Equal(p.Vec2, q.Vec2) &&
 		maps.Equal(p.Vec3, q.Vec3) &&
 		maps.Equal(p.Vec4, q.Vec4) &&
-		maps.Equal(p.Color, q.Color)
+		maps.Equal(p.Color, q.Color) &&
+		maps.Equal(p.Bool, q.Bool)
 }
 
 // Delete removes the value named name from every kind of p.
@@ -63,6 +67,7 @@ func (p *ShaderParamsDoc) Delete(name string) {
 	delete(p.Vec3, name)
 	delete(p.Vec4, name)
 	delete(p.Color, name)
+	delete(p.Bool, name)
 }
 
 // validateShaderParams checks an object's or override's shaderParams, found at path p: version 4, non-empty names that no two kinds share, finite numbers and concrete CSS colors (csscolor.Parse: core.ParseColor without currentColor). Whether a name is a parameter of the object's materials is checked by package scenemodel, which loads them.
@@ -126,6 +131,11 @@ func validateShaderParams(version int, p []string, where string, sp *ShaderParam
 		}
 		if _, err := csscolor.Parse(sp.Color[name]); err != nil {
 			return fieldErr(at(sp0, "color", name), "sceneformat: %s shaderParams.color.%s %q: %w", where, name, sp.Color[name], err)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(sp.Bool)) {
+		if err := claim("bool", name); err != nil {
+			return err
 		}
 	}
 	return nil

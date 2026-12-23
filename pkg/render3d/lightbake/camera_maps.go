@@ -145,6 +145,12 @@ type cameraMaps struct {
 	terrain *terrainShading
 	// decals blend into the shaded surface in order (see StaticMesh.decals).
 	decals []*cameraDecal
+	// shaderGraph evaluates a declarative render3d.ShaderGraph on the CPU at each hit.
+	shaderGraph *render3d.ShaderGraphEvaluator
+	sgBounds    math3d.AABB
+	sgTime      float32
+	sgRandom    float32
+	sgAttrIdx   map[string]int
 }
 
 // newCameraMaps decodes m's textures, sharing decoded images through cache, for a mesh drawn with world whose LinearColors the material multiplies in when vertexColors is set. It reports nil when m has neither textures beyond the base color, a UV transform, alpha, vertex colors nor triplanar projection, so such a material renders as it did before they were modeled.
@@ -215,7 +221,18 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 	}
 	cm.hasAlpha = m.AlphaMode == render3d.AlphaMask || m.AlphaMode == render3d.AlphaBlend
 	cm.effect = m.isEffect()
-	cm.hasTextures = cm.base != nil || cm.mr != nil || cm.emissive != nil || cm.normal != nil || cm.occl != nil || cm.transmit != nil || lobeMaps || cm.vertexColors || cm.triplanar || uv != render3d.IdentityUVTransform()
+	cm.shaderGraph = m.ShaderGraph
+	cm.sgTime = m.ShaderGraphTime
+	cm.sgRandom = m.ObjectRandom
+	if cm.shaderGraph != nil {
+		if attrs := cm.shaderGraph.VertexAttributes(); len(attrs) > 0 {
+			cm.sgAttrIdx = make(map[string]int, len(attrs))
+			for idx, name := range attrs {
+				cm.sgAttrIdx[name] = idx
+			}
+		}
+	}
+	cm.hasTextures = cm.base != nil || cm.mr != nil || cm.emissive != nil || cm.normal != nil || cm.occl != nil || cm.transmit != nil || lobeMaps || cm.vertexColors || cm.triplanar || cm.shaderGraph != nil || uv != render3d.IdentityUVTransform()
 	if !cm.hasTextures && !cm.hasAlpha {
 		return nil
 	}
@@ -243,8 +260,10 @@ type cameraTriData struct {
 	tangents [][3]math3d.Vec4
 	// colors are the corners' linear RGBA vertex colors of triangles whose material multiplies them in.
 	colors [][3]math3d.Vec4
-	// locals are the corners' object-space positions and normals of triplanar triangles.
+	// locals are the corners' object-space positions and normals of triplanar or ShaderGraph triangles.
 	locals [][3]localCorner
+	// sgAttrs are the corners' named per-vertex attributes for triangles whose ShaderGraph references NodeVertexAttribute.
+	sgAttrs [][][3]math3d.Vec4
 }
 
 // appendTriAttr appends v, or the zero value when has is false, to s for triangle n, allocating s (zero-filled for the n triangles before it) only once some triangle has the attribute.
@@ -280,6 +299,8 @@ type meshAttrs struct {
 	mesh                                      *render3d.Mesh
 	world                                     math3d.Mat4
 	colored, normalMapped, triplanar, normals bool
+	needLocals                                bool
+	sgAttrs                                   []string
 }
 
 // alphaTested reports whether rays may pass through the mesh's triangles.
@@ -289,8 +310,12 @@ func (ma *meshAttrs) alphaTested() bool {
 
 // addMesh decodes the maps of mesh i, drawn with world, and returns what addTri needs to record its triangles.
 func (s *surfaceMaps) addMesh(i int, sm *StaticMesh, world math3d.Mat4) meshAttrs {
-	colored := sm.Material.VertexColors && len(sm.Mesh.LinearColors) == len(sm.Mesh.Positions) && len(sm.Mesh.LinearColors) > 0
+	hasColors := len(sm.Mesh.LinearColors) == len(sm.Mesh.Positions) && len(sm.Mesh.LinearColors) > 0
+	colored := (sm.Material.VertexColors || sm.Material.ShaderGraph != nil) && hasColors
 	cm := newCameraMaps(&sm.Material, colored, world, s.cache)
+	if cm != nil && cm.shaderGraph != nil {
+		cm.sgBounds = sm.Mesh.Bounds()
+	}
 	if sm.terrain != nil || len(sm.decals) > 0 {
 		if cm == nil {
 			// The material has nothing else to sample: no maps, alpha, vertex colors or UV transform.
@@ -304,6 +329,14 @@ func (s *surfaceMaps) addMesh(i int, sm *StaticMesh, world math3d.Mat4) meshAttr
 	s.maps[i] = cm
 	s.anyMaps = s.anyMaps || cm != nil
 	s.anyAlpha = s.anyAlpha || (cm != nil && cm.hasAlpha)
+	var sgAttrs []string
+	needLocals := cm != nil && cm.triplanar
+	if cm != nil && cm.shaderGraph != nil {
+		sgAttrs = cm.shaderGraph.VertexAttributes()
+		if cm.shaderGraph.UsesObjectPosition() {
+			needLocals = true
+		}
+	}
 	return meshAttrs{
 		cm:           cm,
 		mesh:         &sm.Mesh,
@@ -312,6 +345,8 @@ func (s *surfaceMaps) addMesh(i int, sm *StaticMesh, world math3d.Mat4) meshAttr
 		normalMapped: cm != nil && (cm.normal != nil || sm.Material.Anisotropy.Strength != 0) && len(sm.Mesh.Tangents) == len(sm.Mesh.Positions),
 		triplanar:    cm != nil && cm.triplanar,
 		normals:      len(sm.Mesh.Normals) == len(sm.Mesh.Positions),
+		needLocals:   needLocals,
+		sgAttrs:      sgAttrs,
 	}
 }
 
@@ -329,7 +364,7 @@ func (s *surfaceMaps) addTri(ma *meshAttrs, n int, idx [3]uint32) {
 	}
 	s.td.colors = appendTriAttr(s.td.colors, n, col, ma.colored)
 	var loc [3]localCorner
-	if ma.triplanar {
+	if ma.needLocals {
 		// The rasterizer projects the vertex positions and normals the mesh is drawn with, before the world transform.
 		lp := [3]math3d.Vec3{m.Positions[idx[0]], m.Positions[idx[1]], m.Positions[idx[2]]}
 		for k := range 3 {
@@ -341,7 +376,19 @@ func (s *surfaceMaps) addTri(ma *meshAttrs, n int, idx [3]uint32) {
 			}
 		}
 	}
-	s.td.locals = appendTriAttr(s.td.locals, n, loc, ma.triplanar)
+	s.td.locals = appendTriAttr(s.td.locals, n, loc, ma.needLocals)
+	var sgAttrCorners [][3]math3d.Vec4
+	if len(ma.sgAttrs) > 0 {
+		sgAttrCorners = make([][3]math3d.Vec4, len(ma.sgAttrs))
+		for ai, name := range ma.sgAttrs {
+			sgAttrCorners[ai] = [3]math3d.Vec4{
+				render3d.ExtractMeshVertexAttribute(m, int(idx[0]), name),
+				render3d.ExtractMeshVertexAttribute(m, int(idx[1]), name),
+				render3d.ExtractMeshVertexAttribute(m, int(idx[2]), name),
+			}
+		}
+	}
+	s.td.sgAttrs = appendTriAttr(s.td.sgAttrs, n, sgAttrCorners, len(ma.sgAttrs) > 0)
 }
 
 // attach hands the collected maps to b, with an alpha tester when some material lets rays through.
@@ -451,13 +498,37 @@ func (cm *cameraMaps) passes(tc *texCoord, va, hash float32) bool {
 
 // alphaTester decides for the BVH whether a ray passes through an alpha-masked or blended triangle at a hit.
 type alphaTester struct {
-	maps []*cameraMaps // per material; nil entries are opaque
-	tris *cameraTriData
+	maps       []*cameraMaps // per material; nil entries are opaque
+	tris       *cameraTriData
+	camPos     math3d.Vec3
+	viewMat    math3d.Mat4
+	hasViewMat bool
 }
 
 // passes reports whether ray goes through triangle t at barycentrics (u, v).
 func (at *alphaTester) passes(t *bvhTriangle, ray Ray, u, v float32) bool {
 	cm := at.maps[t.matIdx]
+	if cm.shaderGraph != nil {
+		if cm.effect {
+			return false
+		}
+		w := 1 - u - v
+		worldPos := t.v0.Add(t.e1.Scale(u)).Add(t.e2.Scale(v))
+		worldNorm := t.n0.Scale(w).Add(t.n1.Scale(u)).Add(t.n2.Scale(v))
+		if worldNorm.LenSq() > 1e-12 {
+			worldNorm = worldNorm.Norm()
+		} else {
+			worldNorm = t.faceNormal
+		}
+		if cm.shaderGraph.DoubleSided() && t.faceNormal.Dot(ray.Dir) > 0 {
+			worldNorm = worldNorm.Scale(-1)
+		}
+		res := evalShaderGraphAtBary(cm, at.tris, t, ray, u, v, worldPos, worldNorm, at.camPos, at.viewMat, at.hasViewMat)
+		if cm.alphaMode == render3d.AlphaMask {
+			return res.Opacity < cm.alphaCutoff
+		}
+		return rayTriangleHash(ray, t.origIdx) >= res.Opacity
+	}
 	w := 1 - u - v
 	uv0 := math3d.Vec2{X: t.uv0.X*w + t.uv1.X*u + t.uv2.X*v, Y: t.uv0.Y*w + t.uv1.Y*u + t.uv2.Y*v}
 	tc := cm.texCoordAt(at.tris, t.origIdx, w, u, v, uv0)
@@ -596,27 +667,46 @@ func solidCurvature(ss render3d.SubsurfaceFeature, tri *bvhTriangle) float32 {
 
 // shadingPoint is what a camera path vertex reads from its material's textures.
 type shadingPoint struct {
-	n                   math3d.Vec3 // shading normal, normal map applied
-	base                math3d.Vec3
-	metallic, roughness float32
-	transmission        float32
-	occlusion           float32
-	specular            MaterialSpecular
-	iridescence         MaterialIridescence
-	sheen               render3d.SheenFeature
-	subsurface          render3d.SubsurfaceFeature
-	thicknessScale      float32 // ThicknessTexture sample multiplier (1 when untextured)
-	curvature           float32 // of the triangle's vertex normals, set for a solid subsurface only
-	tc                  texCoord
+	n                             math3d.Vec3 // shading normal, normal map applied
+	base                          math3d.Vec3
+	metallic, roughness           float32
+	clearcoat, clearcoatRoughness float32
+	emissive                      math3d.Vec3
+	hasEmissive                   bool
+	transmission                  float32
+	occlusion                     float32
+	specular                      MaterialSpecular
+	iridescence                   MaterialIridescence
+	sheen                         render3d.SheenFeature
+	subsurface                    render3d.SubsurfaceFeature
+	thicknessScale                float32 // ThicknessTexture sample multiplier (1 when untextured)
+	curvature                     float32 // of the triangle's vertex normals, set for a solid subsurface only
+	tc                            texCoord
 }
 
 // shade returns the textured shading inputs of hit, whose interpolated normal facing the viewer is n, on the triangle tri the ray r reached.
 func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) shadingPoint {
 	mat := &rt.materials[hit.MatIdx]
-	sp := shadingPoint{n: n, metallic: mat.Metallic, roughness: mat.Roughness, transmission: mat.Transmission, occlusion: 1, specular: mat.Specular, iridescence: mat.Iridescence, sheen: mat.Sheen, subsurface: mat.Subsurface, thicknessScale: 1}
+	sp := shadingPoint{n: n, metallic: mat.Metallic, roughness: mat.Roughness, clearcoat: mat.Clearcoat, clearcoatRoughness: mat.ClearcoatRoughness, transmission: mat.Transmission, occlusion: 1, specular: mat.Specular, iridescence: mat.Iridescence, sheen: mat.Sheen, subsurface: mat.Subsurface, thicknessScale: 1}
 	cm := rt.mapsFor(hit.MatIdx)
 	if cm == nil || !cm.hasTextures {
 		sp.base = rt.texturedBase(hit, tri, &sp.tc)
+		sp.curvature = solidCurvature(sp.subsurface, tri)
+		return sp
+	}
+	if cm.shaderGraph != nil {
+		res := rt.evalShaderGraph(hit, tri, r)
+		sp.base = res.Albedo
+		sp.metallic = res.Metallic
+		sp.roughness = res.Roughness
+		sp.clearcoat = res.Clearcoat
+		sp.clearcoatRoughness = res.ClearcoatRoughness
+		sp.occlusion = res.AO
+		sp.emissive = res.Emissive
+		sp.hasEmissive = true
+		if res.NormalConnected && res.Normal.Dot(r.Dir) < 0 {
+			sp.n = res.Normal
+		}
 		sp.curvature = solidCurvature(sp.subsurface, tri)
 		return sp
 	}

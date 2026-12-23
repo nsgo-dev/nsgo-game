@@ -1,10 +1,17 @@
 package render3d
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/fnv"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // ErrInvalidShaderGraph is wrapped by every error returned when validating, parsing, compiling, or updating a [ShaderGraph] or [NodeMaterial]. Those errors also match [ErrInvalidMaterial].
@@ -12,12 +19,12 @@ var ErrInvalidShaderGraph = errors.New("render3d: invalid shader graph")
 
 // ShaderGraphError reports a structured validation, compilation, or runtime parameter error for a [ShaderGraph] or [NodeMaterial], identifying the offending node ID, socket name, and human-readable reason. It matches [ErrInvalidShaderGraph] and [ErrInvalidMaterial] via errors.Is.
 type ShaderGraphError struct {
-	Graph   string
-	NodeID  string
-	Socket  string
-	Param   string
-	Reason  string
-	Err     error
+	Graph  string
+	NodeID string
+	Socket string
+	Param  string
+	Reason string
+	Err    error
 }
 
 // Error formats the structured shader graph diagnostic.
@@ -275,16 +282,20 @@ const (
 	NodeParam      ShaderNodeKind = "param"
 
 	// Built-in scene & geometry inputs.
-	NodeTime           ShaderNodeKind = "time"
-	NodeWorldPosition  ShaderNodeKind = "worldPosition"
-	NodeViewPosition   ShaderNodeKind = "viewPosition"
-	NodeWorldNormal    ShaderNodeKind = "worldNormal"
-	NodeViewNormal     ShaderNodeKind = "viewNormal"
-	NodeUV             ShaderNodeKind = "uv"
-	NodeVertexColor    ShaderNodeKind = "vertexColor"
-	NodeCameraPosition ShaderNodeKind = "cameraPosition"
-	NodeViewDirection  ShaderNodeKind = "viewDirection"
-	NodeFrontFacing    ShaderNodeKind = "frontFacing"
+	NodeTime            ShaderNodeKind = "time"
+	NodeWorldPosition   ShaderNodeKind = "worldPosition"
+	NodeViewPosition    ShaderNodeKind = "viewPosition"
+	NodeObjectPosition  ShaderNodeKind = "objectPosition"
+	NodeGeneratedUV     ShaderNodeKind = "generatedUV"
+	NodeWorldNormal     ShaderNodeKind = "worldNormal"
+	NodeViewNormal      ShaderNodeKind = "viewNormal"
+	NodeUV              ShaderNodeKind = "uv"
+	NodeVertexColor     ShaderNodeKind = "vertexColor"
+	NodeVertexAttribute ShaderNodeKind = "vertexAttribute"
+	NodeObjectRandom    ShaderNodeKind = "objectRandom"
+	NodeCameraPosition  ShaderNodeKind = "cameraPosition"
+	NodeViewDirection   ShaderNodeKind = "viewDirection"
+	NodeFrontFacing     ShaderNodeKind = "frontFacing"
 
 	// Math & trigonometry.
 	NodeAdd        ShaderNodeKind = "add"
@@ -350,7 +361,7 @@ const (
 func (k ShaderNodeKind) Valid() bool {
 	switch k {
 	case NodeConstFloat, NodeConstVec2, NodeConstVec3, NodeConstVec4, NodeConstColor, NodeConstBool, NodeConstMat4, NodeParam,
-		NodeTime, NodeWorldPosition, NodeViewPosition, NodeWorldNormal, NodeViewNormal, NodeUV, NodeVertexColor, NodeCameraPosition, NodeViewDirection, NodeFrontFacing,
+		NodeTime, NodeWorldPosition, NodeViewPosition, NodeObjectPosition, NodeGeneratedUV, NodeWorldNormal, NodeViewNormal, NodeUV, NodeVertexColor, NodeVertexAttribute, NodeObjectRandom, NodeCameraPosition, NodeViewDirection, NodeFrontFacing,
 		NodeAdd, NodeSub, NodeMul, NodeDiv, NodeMod, NodeAbs, NodeNegate, NodeMin, NodeMax, NodeClamp, NodeSaturate, NodeFloor, NodeCeil, NodeFract, NodePow, NodeSqrt, NodeExp, NodeLog, NodeSign, NodeStep, NodeSmoothstep, NodeMix, NodeRemap, NodeSin, NodeCos, NodeTan, NodeAtan2,
 		NodeSplit, NodeCombine, NodeSwizzle, NodeDot, NodeCross, NodeLength, NodeDistance, NodeNormalize, NodeReflect, NodeTransformPoint, NodeTransformDir,
 		NodeFresnel, NodeNoise2D, NodeNoise3D, NodeFBM, NodeSampleTexture2D, NodeTriplanarSample, NodeUVTransform, NodeSelect, NodeCompare,
@@ -363,11 +374,12 @@ func (k ShaderNodeKind) Valid() bool {
 
 // Static graph and resource ceilings enforced by [ShaderGraph.Validate] and [ParseShaderGraph] before WGSL codegen or GPU allocation.
 const (
-	MaxShaderGraphNodes    = 512
-	MaxShaderGraphEdges    = 2048
-	MaxShaderGraphParams   = 128
-	MaxShaderGraphTextures = 16
-	MaxShaderGraphSamplers = 16
+	MaxShaderGraphNodes       = 512
+	MaxShaderGraphEdges       = 2048
+	MaxShaderGraphParams      = 128
+	MaxShaderGraphTextures    = 16
+	MaxShaderGraphSamplers    = 16
+	MaxShaderGraphVertexAttrs = 4
 )
 
 // Canonical socket names on output nodes and common primitives.
@@ -413,9 +425,11 @@ type ShaderNode struct {
 	// ID uniquely identifies the node within its [ShaderGraph].
 	ID string `yaml:"id" schema:"required,minLength=1"`
 	// Kind selects the node's operation.
-	Kind ShaderNodeKind `yaml:"kind" schema:"required,enum=constFloat|constVec2|constVec3|constVec4|constColor|constBool|constMat4|param|time|worldPosition|viewPosition|worldNormal|viewNormal|uv|vertexColor|cameraPosition|viewDirection|frontFacing|add|sub|mul|div|mod|abs|negate|min|max|clamp|saturate|floor|ceil|fract|pow|sqrt|exp|log|sign|step|smoothstep|mix|remap|sin|cos|tan|atan2|split|combine|swizzle|dot|cross|length|distance|normalize|reflect|transformPoint|transformDir|fresnel|noise2d|noise3d|fbm|sampleTexture2d|triplanarSample|uvTransform|select|compare|outputPBR|outputUnlit"`
+	Kind ShaderNodeKind `yaml:"kind" schema:"required,enum=constFloat|constVec2|constVec3|constVec4|constColor|constBool|constMat4|param|time|worldPosition|viewPosition|objectPosition|generatedUV|worldNormal|viewNormal|uv|vertexColor|vertexAttribute|objectRandom|cameraPosition|viewDirection|frontFacing|add|sub|mul|div|mod|abs|negate|min|max|clamp|saturate|floor|ceil|fract|pow|sqrt|exp|log|sign|step|smoothstep|mix|remap|sin|cos|tan|atan2|split|combine|swizzle|dot|cross|length|distance|normalize|reflect|transformPoint|transformDir|fresnel|noise2d|noise3d|fbm|sampleTexture2d|triplanarSample|uvTransform|select|compare|outputPBR|outputUnlit"`
 	// Param names the [ShaderParam] referenced by a param node.
 	Param string `yaml:"param,omitempty" schema:"minLength=1"`
+	// Attribute names the per-vertex attribute referenced by a vertexAttribute node (such as "COLOR_0", "COLOR_1", "UV2", "TEXCOORD_1", or a custom attribute like "_MASK").
+	Attribute string `yaml:"attribute,omitempty" schema:"minLength=1"`
 	// Value holds the constant components for constFloat (1), constVec2 (2), constVec3 (3), constVec4/constColor (4), or constMat4 (16).
 	Value ShaderFloatList `yaml:"value,omitempty"`
 	// BoolValue holds the constant value for a constBool node.
@@ -428,8 +442,8 @@ type ShaderNode struct {
 	Octaves int `yaml:"octaves,omitempty" schema:"minimum=1,maximum=8"`
 	// Swizzle selects the 1..4 component mask (xyzw or rgba) for a swizzle node.
 	Swizzle string `yaml:"swizzle,omitempty" schema:"minLength=1"`
-	// OutputType selects the vector type (vec2, vec3, vec4, or color) for a combine node.
-	OutputType ShaderSocketType `yaml:"outputType,omitempty" schema:"enum=vec2|vec3|vec4|color"`
+	// OutputType selects the output type for a combine node (vec2, vec3, vec4, or color) or a vertexAttribute node (float, vec2, vec3, vec4, or color; defaults to vec4).
+	OutputType ShaderSocketType `yaml:"outputType,omitempty" schema:"enum=float|vec2|vec3|vec4|color"`
 	// Clamp clamps the output of a remap node to [outMin, outMax] when true.
 	Clamp bool `yaml:"clamp,omitempty"`
 	// Inputs provides optional inline numeric defaults for unconnected input sockets on this node.
@@ -566,9 +580,15 @@ type analyzedGraph struct {
 	fragmentNodes []string
 
 	// Stage usage flags for textures/samplers and vertex inputs.
-	texStage   map[string]uint8 // paramName -> stageBitVertex | stageBitFragment
-	sampStage  map[string]uint8 // paramName -> stageBitVertex | stageBitFragment
-	usesDefSmp uint8            // stage bits needing the default sampler
+	texStage            map[string]uint8 // paramName -> stageBitVertex | stageBitFragment
+	sampStage           map[string]uint8 // paramName -> stageBitVertex | stageBitFragment
+	usesDefSmp          uint8            // stage bits needing the default sampler
+	fragUsesObjectPos   bool
+	fragUsesGeneratedUV bool
+	usesGeneratedUV     bool
+	vertexAttrs         []string       // sorted unique named vertex attributes referenced in either stage
+	vertexAttrIndex     map[string]int // attrName -> index in vertexAttrs
+	fragVertexAttrs     map[string]bool
 }
 
 const (
@@ -648,6 +668,8 @@ func analyzeShaderGraph(g *ShaderGraph) (*analyzedGraph, error) {
 		nodePrimaryType: make(map[string]ShaderSocketType, len(g.Nodes)),
 		texStage:        make(map[string]uint8),
 		sampStage:       make(map[string]uint8),
+		vertexAttrIndex: make(map[string]int),
+		fragVertexAttrs: make(map[string]bool),
 	}
 
 	// 1. Validate parameters and enforce portable texture/sampler binding ceilings.
@@ -1034,6 +1056,13 @@ func validateShaderNodeStatic(graphName string, n ShaderNode, params map[string]
 		if n.OutputType != "" && n.OutputType != SocketVec2 && n.OutputType != SocketVec3 && n.OutputType != SocketVec4 && n.OutputType != SocketColor {
 			return &ShaderGraphError{Graph: graphName, NodeID: n.ID, Reason: fmt.Sprintf("combine outputType %q must be vec2, vec3, vec4, or color", n.OutputType)}
 		}
+	case NodeVertexAttribute:
+		if strings.TrimSpace(n.Attribute) == "" {
+			return &ShaderGraphError{Graph: graphName, NodeID: n.ID, Reason: "vertexAttribute node requires non-empty attribute name"}
+		}
+		if n.OutputType != "" && !n.OutputType.IsNumeric() {
+			return &ShaderGraphError{Graph: graphName, NodeID: n.ID, Reason: fmt.Sprintf("vertexAttribute outputType %q must be float, vec2, vec3, vec4, or color", n.OutputType)}
+		}
 	}
 
 	// Validate inline numeric defaults on n.Inputs (canonicalizing aliases and rejecting non-numeric sockets).
@@ -1105,7 +1134,7 @@ func canonicalInputSocket(kind ShaderNodeKind, sock string) string {
 func isKnownInputSocket(kind ShaderNodeKind, sock string) bool {
 	switch kind {
 	case NodeConstFloat, NodeConstVec2, NodeConstVec3, NodeConstVec4, NodeConstColor, NodeConstBool, NodeConstMat4, NodeParam,
-		NodeTime, NodeWorldPosition, NodeViewPosition, NodeWorldNormal, NodeViewNormal, NodeUV, NodeVertexColor, NodeCameraPosition, NodeViewDirection, NodeFrontFacing:
+		NodeTime, NodeWorldPosition, NodeViewPosition, NodeObjectPosition, NodeGeneratedUV, NodeWorldNormal, NodeViewNormal, NodeUV, NodeVertexColor, NodeVertexAttribute, NodeObjectRandom, NodeCameraPosition, NodeViewDirection, NodeFrontFacing:
 		return false
 	case NodeAdd, NodeSub, NodeMul, NodeDiv, NodeMod, NodeMin, NodeMax, NodePow:
 		return sock == "a" || sock == "b"
@@ -1364,14 +1393,65 @@ func (ag *analyzedGraph) resolveNodeTypes(n ShaderNode) error {
 			setSingle(p.Type)
 		}
 
-	case NodeTime:
+	case NodeTime, NodeObjectRandom:
 		setSingle(SocketFloat)
-	case NodeWorldPosition, NodeViewPosition, NodeWorldNormal, NodeViewNormal, NodeCameraPosition, NodeViewDirection:
+	case NodeWorldPosition, NodeViewPosition, NodeObjectPosition, NodeGeneratedUV, NodeWorldNormal, NodeViewNormal, NodeCameraPosition, NodeViewDirection:
 		setSingle(SocketVec3)
 	case NodeUV:
 		setSingle(SocketVec2)
 	case NodeVertexColor:
 		setColor()
+	case NodeVertexAttribute:
+		ot := n.OutputType
+		if ot == "" {
+			ot = SocketVec4
+		}
+		switch ot {
+		case SocketFloat:
+			setSingle(SocketFloat)
+		case SocketVec2:
+			outs[SocketOut] = SocketVec2
+			outs["xy"] = SocketVec2
+			outs["x"] = SocketFloat
+			outs["y"] = SocketFloat
+			outs["r"] = SocketFloat
+			outs["g"] = SocketFloat
+			ag.nodePrimaryType[n.ID] = SocketVec2
+		case SocketVec3:
+			outs[SocketOut] = SocketVec3
+			outs["rgb"] = SocketVec3
+			outs["xy"] = SocketVec2
+			outs["x"] = SocketFloat
+			outs["y"] = SocketFloat
+			outs["z"] = SocketFloat
+			outs["r"] = SocketFloat
+			outs["g"] = SocketFloat
+			outs["b"] = SocketFloat
+			ag.nodePrimaryType[n.ID] = SocketVec3
+		case SocketColor:
+			setColor()
+			outs["rgba"] = SocketVec4
+			outs["xy"] = SocketVec2
+			outs["x"] = SocketFloat
+			outs["y"] = SocketFloat
+			outs["z"] = SocketFloat
+			outs["w"] = SocketFloat
+		default: // SocketVec4
+			outs[SocketOut] = SocketVec4
+			outs["rgba"] = SocketVec4
+			outs["color"] = SocketColor
+			outs["rgb"] = SocketVec3
+			outs["xy"] = SocketVec2
+			outs["x"] = SocketFloat
+			outs["y"] = SocketFloat
+			outs["z"] = SocketFloat
+			outs["w"] = SocketFloat
+			outs["r"] = SocketFloat
+			outs["g"] = SocketFloat
+			outs["b"] = SocketFloat
+			outs["a"] = SocketFloat
+			ag.nodePrimaryType[n.ID] = SocketVec4
+		}
 	case NodeFrontFacing:
 		setSingle(SocketBool)
 
@@ -2040,6 +2120,7 @@ func (ag *analyzedGraph) analyzeStages() error {
 	}
 
 	// Preserve deterministic topological order for each stage and validate stage-only nodes.
+	attrSet := make(map[string]bool)
 	for _, id := range ag.topoOrder {
 		if id == ag.outputID {
 			continue
@@ -2055,10 +2136,43 @@ func (ag *analyzedGraph) analyzeStages() error {
 			}
 			ag.vertexNodes = append(ag.vertexNodes, id)
 			ag.recordTextureStageUsage(n, sgStageVertex)
+			if n.Kind == NodeGeneratedUV {
+				ag.usesGeneratedUV = true
+			}
+			if n.Kind == NodeVertexAttribute {
+				attrSet[n.Attribute] = true
+			}
 		}
 		if fragmentSet[id] {
 			ag.fragmentNodes = append(ag.fragmentNodes, id)
 			ag.recordTextureStageUsage(n, sgStageFragment)
+			if n.Kind == NodeObjectPosition {
+				ag.fragUsesObjectPos = true
+			}
+			if n.Kind == NodeGeneratedUV {
+				ag.usesGeneratedUV = true
+				ag.fragUsesGeneratedUV = true
+			}
+			if n.Kind == NodeVertexAttribute {
+				attrSet[n.Attribute] = true
+				ag.fragVertexAttrs[n.Attribute] = true
+			}
+		}
+	}
+	if len(attrSet) > 0 {
+		ag.vertexAttrs = make([]string, 0, len(attrSet))
+		for name := range attrSet {
+			ag.vertexAttrs = append(ag.vertexAttrs, name)
+		}
+		slices.Sort(ag.vertexAttrs)
+		if len(ag.vertexAttrs) > MaxShaderGraphVertexAttrs {
+			return &ShaderGraphError{
+				Graph:  ag.graph.Name,
+				Reason: fmt.Sprintf("graph references %d distinct vertex attributes, exceeding limit %d", len(ag.vertexAttrs), MaxShaderGraphVertexAttrs),
+			}
+		}
+		for i, name := range ag.vertexAttrs {
+			ag.vertexAttrIndex[name] = i
 		}
 	}
 	// Also ensure total samplers (declared + implicit default sampler) fit within MaxShaderGraphSamplers.
@@ -2166,4 +2280,147 @@ func wgslReservedWord(s string) bool {
 	default:
 		return false
 	}
+}
+
+// ShaderGraphObjectRandom returns a deterministic value in [0, 1) derived from an object identifier for [NodeObjectRandom], matching across the rasterizer and CPU path tracer.
+func ShaderGraphObjectRandom(id string) float32 {
+	if id == "" {
+		return 0
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(id))
+	// Use top 24 bits for an exact IEEE-754 float32 in [0, 1).
+	return float32(h.Sum64()>>40) / float32(1<<24)
+}
+
+// ExtractMeshVertexAttribute reads the named per-vertex attribute at vertexIdx from m as a 4-component vector, matching both GPU vertex attribute packing ([PackMeshVertexAttributes]) and CPU evaluation.
+//
+// Recognized standard names:
+//   - "COLOR_0", "color": LinearColors (or Colors decoded from sRGB to linear), defaulting to (1, 1, 1, 1).
+//   - "COLOR_<k>" (k >= 1): ExtraColors[k-1], defaulting to (1, 1, 1, 1).
+//   - "TEXCOORD_0", "uv", "UV", "UV0": UVs as (u, v, 0, 1), defaulting to (0, 0, 0, 1).
+//   - "TEXCOORD_1", "uv2", "UV2": UV2s as (u, v, 0, 1), defaulting to (0, 0, 0, 1).
+//   - "TEXCOORD_<k>" (k >= 2): ExtraUVs[k-2] as (u, v, 0, 1), defaulting to (0, 0, 0, 1).
+//   - "TANGENT", "tangent": Tangents as (tx, ty, tz, sign), defaulting to (1, 0, 0, 1).
+//   - Any other name: m.Custom[name] (padding missing components with 0 for Y/Z and 1 for W), defaulting to (0, 0, 0, 1).
+func ExtractMeshVertexAttribute(m *Mesh, vertexIdx int, name string) math3d.Vec4 {
+	if m == nil || vertexIdx < 0 || vertexIdx >= len(m.Positions) {
+		return defaultVertexAttrValue(name)
+	}
+	switch name {
+	case "TANGENT", "tangent":
+		if vertexIdx < len(m.Tangents) {
+			return m.Tangents[vertexIdx]
+		}
+		return math3d.Vec4{X: 1, W: 1}
+	case "COLOR_0", "color":
+		if vertexIdx < len(m.LinearColors) {
+			return m.LinearColors[vertexIdx]
+		}
+		if vertexIdx < len(m.Colors) {
+			rgba := colorToVec4(m.Colors[vertexIdx])
+			return math3d.Vec4{
+				X: SRGBToLinearChannel(rgba.X),
+				Y: SRGBToLinearChannel(rgba.Y),
+				Z: SRGBToLinearChannel(rgba.Z),
+				W: rgba.W,
+			}
+		}
+		return math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}
+	case "TEXCOORD_0", "uv", "UV", "UV0":
+		if vertexIdx < len(m.UVs) {
+			uv := m.UVs[vertexIdx]
+			return math3d.Vec4{X: uv.X, Y: uv.Y, Z: 0, W: 1}
+		}
+		return math3d.Vec4{W: 1}
+	case "TEXCOORD_1", "uv2", "UV2":
+		if vertexIdx < len(m.UV2s) {
+			uv := m.UV2s[vertexIdx]
+			return math3d.Vec4{X: uv.X, Y: uv.Y, Z: 0, W: 1}
+		}
+		return math3d.Vec4{W: 1}
+	}
+	if strings.HasPrefix(name, "COLOR_") {
+		if idx, err := strconv.Atoi(strings.TrimPrefix(name, "COLOR_")); err == nil && idx >= 1 {
+			if idx-1 < len(m.ExtraColors) && vertexIdx < len(m.ExtraColors[idx-1]) {
+				return m.ExtraColors[idx-1][vertexIdx]
+			}
+			return math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}
+		}
+	}
+	if strings.HasPrefix(name, "TEXCOORD_") {
+		if idx, err := strconv.Atoi(strings.TrimPrefix(name, "TEXCOORD_")); err == nil && idx >= 2 {
+			if idx-2 < len(m.ExtraUVs) && vertexIdx < len(m.ExtraUVs[idx-2]) {
+				uv := m.ExtraUVs[idx-2][vertexIdx]
+				return math3d.Vec4{X: uv.X, Y: uv.Y, Z: 0, W: 1}
+			}
+			return math3d.Vec4{W: 1}
+		}
+	}
+	if attr, ok := m.Custom[name]; ok && attr.Components >= 1 && attr.Components <= 4 {
+		base := vertexIdx * attr.Components
+		if base+attr.Components <= len(attr.Data) {
+			out := math3d.Vec4{W: 1}
+			out.X = attr.Data[base]
+			if attr.Components >= 2 {
+				out.Y = attr.Data[base+1]
+			}
+			if attr.Components >= 3 {
+				out.Z = attr.Data[base+2]
+			}
+			if attr.Components >= 4 {
+				out.W = attr.Data[base+3]
+			}
+			return out
+		}
+	}
+	return defaultVertexAttrValue(name)
+}
+
+func defaultVertexAttrValue(name string) math3d.Vec4 {
+	if name == "color" || strings.HasPrefix(name, "COLOR_") {
+		return math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}
+	}
+	if name == "TANGENT" || name == "tangent" {
+		return math3d.Vec4{X: 1, W: 1}
+	}
+	return math3d.Vec4{W: 1}
+}
+
+// ShaderGraphVertexAttrLayout returns the secondary vertex buffer layout (slot 1, @location(4..4+len(names)-1)) for a [NodeMaterial] compiled with [ShaderGraphCompileOptions.ExtraVertexAttributes] and the given sorted attribute names.
+func ShaderGraphVertexAttrLayout(names []string) gpu.VertexBufferLayout {
+	attrs := make([]gpu.VertexAttribute, len(names))
+	for i := range names {
+		attrs[i] = gpu.VertexAttribute{
+			Format:   gpu.VertexFloat32x4,
+			Offset:   uint64(i * 16),
+			Location: uint32(4 + i),
+		}
+	}
+	return gpu.VertexBufferLayout{
+		Stride:     uint64(len(names) * 16),
+		StepMode:   gpu.StepVertex,
+		Attributes: attrs,
+	}
+}
+
+// PackMeshVertexAttributes packs the named per-vertex attributes of m in order as interleaved float32x4 values matching [ShaderGraphVertexAttrLayout] for upload to a secondary GPU vertex buffer (slot 1).
+func PackMeshVertexAttributes(m Mesh, names []string) []byte {
+	if len(names) == 0 || len(m.Positions) == 0 {
+		return nil
+	}
+	stride := len(names) * 16
+	buf := make([]byte, len(m.Positions)*stride)
+	for vi := range m.Positions {
+		base := vi * stride
+		for ai, name := range names {
+			v := ExtractMeshVertexAttribute(&m, vi, name)
+			off := base + ai*16
+			binary.LittleEndian.PutUint32(buf[off+0:], math.Float32bits(v.X))
+			binary.LittleEndian.PutUint32(buf[off+4:], math.Float32bits(v.Y))
+			binary.LittleEndian.PutUint32(buf[off+8:], math.Float32bits(v.Z))
+			binary.LittleEndian.PutUint32(buf[off+12:], math.Float32bits(v.W))
+		}
+	}
+	return buf
 }

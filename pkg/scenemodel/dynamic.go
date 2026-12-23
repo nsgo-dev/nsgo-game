@@ -168,7 +168,11 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 			k.manualBuilt = b
 		}
 	}
-	k.shaderHash = customShaderKeyHash(mat)
+	if mat != nil && mat.ShaderGraph != nil {
+		k.shaderHash = hashNodeShader(mat.ShaderGraph)
+	} else {
+		k.shaderHash = customShaderKeyHash(mat)
+	}
 	k.baseCoverage = math.Float32bits(baseColorCoverage(mat))
 	srgb := materialMapsSRGB(mat)
 	for i, t := range materialMaps(mat) {
@@ -245,7 +249,7 @@ func transThicknessTexture(m *Material) *Texture {
 // baseColorCoverage returns the render3d.TextureUpload.AlphaCoverageCutoff m's base color texture uploads with: the texture alpha at which m's alpha test passes (render3d.MaskCoverageCutoff of its cutoff and base color alpha, as the shaders apply them) for an alpha-tested (render3d.AlphaMask) built-in material whose base color texture is mipmapped from a decoded image, and zero, the plain box-filtered mip chain, for every other material. A KTX2 container carries its own mip levels.
 func baseColorCoverage(m *Material) float32 {
 	t := m.BaseColorTexture
-	if t == nil || !t.Mipmaps || (t.KTX2 != nil && len(t.KTX2.Bytes) > 0) || m.Shader != nil || m.AlphaHash {
+	if t == nil || !t.Mipmaps || (t.KTX2 != nil && len(t.KTX2.Bytes) > 0) || m.Shader != nil || m.ShaderGraph != nil || m.AlphaHash {
 		return 0
 	}
 	return render3d.MaskCoverageCutoff(m.AlphaMode, sanitizeAlphaCutoff(m.AlphaCutoff), min(max(m.BaseColor.W, 0), 1))
@@ -345,6 +349,9 @@ type sharedMaterial struct {
 	customDecals   bool
 	customTex      []customTexBinding
 	customPending  int
+	nodeShader     *NodeShader
+	nodeMats       map[nodeMatVariantKey]*render3d.NodeMaterial
+	nodeFrameGen   uint64
 	refs           int
 	state          resState
 	err            error
@@ -407,8 +414,11 @@ type partRecord struct {
 	lodSrc   *Part
 	lodLevel int
 	// shaderParams records whether the last Prepare found per-object shader parameter values for the part's custom material (its object's ObjectDoc.ShaderParams), so the part draws with the instance in shaderInsts for the custom material variant in use rather than with the variant itself.
-	shaderParams bool
-	shaderInsts  []partShaderInstance
+	shaderParams  bool
+	shaderInsts   []partShaderInstance
+	nodeMatOffset uint32
+	nodeMatKey    nodeMatVariantKey
+	nodeAttrBuf   *gpu.Buffer
 }
 
 type handleEntry struct {
@@ -1009,6 +1019,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 
 func (r *Renderer) releasePart(pr *partRecord) {
 	r.closePartShaderInstances(pr)
+	r.closePartNodeAttrBuf(pr)
 	r.releaseMToonPart(pr.part)
 	r.releasePerMaterialPart(pr)
 	r.releaseSurfaceMapPart(pr.part)
@@ -1863,6 +1874,22 @@ func (r *Renderer) onTextureUploaded(st *sharedTexture, gt *render3d.GPUTexture,
 			r.onCustomTextureUploaded(sm, st)
 			continue
 		}
+		if sm.nodeShader != nil {
+			for _, ct := range sm.customTex {
+				if ct.tex == st && sm.customPending > 0 {
+					sm.customPending--
+				}
+			}
+			if sm.customPending == 0 {
+				sm.state = resReady
+				mWaiters := sm.waiters
+				sm.waiters = nil
+				for _, w := range mWaiters {
+					r.completeHandleWaiter(w)
+				}
+			}
+			continue
+		}
 		if !sm.texturesReady() {
 			continue
 		}
@@ -2082,6 +2109,9 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 
 	if mat != nil && mat.Shader != nil {
 		return r.acquireCustomMaterial(obj, key, mat, waiter, allowAsync)
+	}
+	if mat != nil && mat.ShaderGraph != nil {
+		return r.acquireNodeMaterial(obj, key, mat, waiter, allowAsync)
 	}
 
 	sm := &sharedMaterial{key: key, refs: 1}
@@ -2702,6 +2732,7 @@ func (r *Renderer) releaseMaterial(slot uint32) {
 	} else {
 		r.residentBufferBytes = 0
 	}
+	_ = sm.closeNodeMaterials()
 	for _, ct := range sm.customTex {
 		if ct.tex != nil {
 			r.releaseTexture(ct.tex)

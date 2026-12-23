@@ -83,6 +83,7 @@ const (
 	FieldPrefab              = "prefab"
 	FieldDataTable           = "data table"
 	FieldMaterial            = "material"
+	FieldShaderGraph         = "shaderGraph"
 	FieldModel               = "model"
 	FieldGridMap             = "grid map"
 	FieldTerrain             = "terrain"
@@ -735,6 +736,7 @@ func (p *Project) readYAML(name string, asScene bool) bool {
 		p.add(f)
 		switch resource.Kind(field(doc, "type").Value) {
 		case resource.KindMaterial:
+			p.ref(f, field(doc, "shaderGraph"), FieldShaderGraph)
 			p.ref(f, field(doc, "texture"), FieldTexture)
 			if nm := field(doc, "normalMap"); nm != nil {
 				p.ref(f, field(nm, "texture"), FieldTexture)

@@ -3682,6 +3682,9 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 	if m.Shader != nil {
 		e.addSkip("shader_material", name, m.Shader.Path)
 	}
+	if m.ShaderGraph != nil {
+		e.addSkip("shader_graph_material", name, m.ShaderGraph.Path)
+	}
 	for _, prop := range droppedMaterialProperties {
 		if prop.set(m) {
 			e.addSkip("material_property", name, prop.key)
@@ -3707,7 +3710,7 @@ var droppedMaterialProperties = []struct {
 	}},
 	{"tintMask", func(m Material) bool { return pbrFeatureMaterial(m) && m.TintMaskTexture != nil }},
 	{"displacement", func(m Material) bool {
-		return m.Shader == nil && m.DisplacementTexture != nil && m.Displacement.Scale != 0
+		return m.Shader == nil && m.ShaderGraph == nil && m.DisplacementTexture != nil && m.Displacement.Scale != 0
 	}},
 	{"uv.triplanar", func(m Material) bool { return m.Triplanar }},
 	{"alpha.hash", func(m Material) bool { return m.AlphaHash }},
@@ -3719,7 +3722,7 @@ var droppedMaterialProperties = []struct {
 
 // opaqueLitMaterial reports whether Renderer lights m with its built-in, non-transmissive shading: m is not Unlit, has no custom Shader and no Transmission.
 func opaqueLitMaterial(m Material) bool {
-	return !m.Unlit && m.Shader == nil && m.Transmission <= 0
+	return !m.Unlit && m.Shader == nil && m.ShaderGraph == nil && m.Transmission <= 0
 }
 
 // pbrFeatureMaterial reports whether Renderer draws m's optional PBR features (rim, backlight, anisotropy, parallax): m is opaqueLitMaterial and not toon-shaded.

@@ -304,6 +304,11 @@ func cameraScene(built *scenemodel.Built, cam *scene3d.Camera) (*Scene, error) {
 			// The pose the rasterizer draws: morph weights and skin joints as they are now.
 			mesh, world := d.PosedMesh(pi)
 			mat := partMaterial(p)
+			if p.Material.ShaderGraph != nil {
+				if err := buildShaderGraphMaterial(p, d, built, ktx2Cache, &mat); err != nil {
+					return nil, fmt.Errorf("lightbake: object %q part %d: %w", d.Object, partIdx, err)
+				}
+			}
 			applyObjectColor(&mat, d)
 			if err := decodeKTX2Textures(&mat, p, ktx2Cache); err != nil {
 				return nil, fmt.Errorf("lightbake: object %q part %d: %w", d.Object, partIdx, err)
@@ -477,6 +482,13 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 			opts.Hardware, opts.GPUDevice = nil, nil
 		}
 	}
+	camPos := cam.Pos
+	viewMat := cam.ViewMatrix()
+	if bvh.alpha != nil {
+		bvh.alpha.camPos = camPos
+		bvh.alpha.viewMat = viewMat
+		bvh.alpha.hasViewMat = true
+	}
 	rt := &rayTracer{
 		bvh:                     bvh,
 		tris:                    tris,
@@ -497,6 +509,9 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 		bevelGroups:             bevelGroups(scene.Meshes),
 		passes:                  newPassFilm(scene, cam, &opts),
 		links:                   newLightLinks(scene),
+		cameraPos:               camPos,
+		viewMatrix:              viewMat,
+		hasViewMatrix:           true,
 	}
 	rt.lightTree = buildLightTree(scene.Lights, rt.links)
 	rt.paths = rt.newLightPaths(&opts)
@@ -846,7 +861,11 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			rt.rec.unlit(rt, &hit, tri)
 			if !diffused && !haired {
 				rt.rec.shows(rt, &hit, tri)
-				add(rt.unlitRadiance(&hit, tri))
+				if mat.ShaderGraph != nil {
+					add(rt.evalShaderGraph(&hit, tri, r).Albedo)
+				} else {
+					add(rt.unlitRadiance(&hit, tri))
+				}
 			}
 			break
 		}
@@ -933,16 +952,20 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		}
 
 		sp := rt.shade(&hit, tri, r, geomN)
+		if !counted && sp.hasEmissive && sp.emissive != (math3d.Vec3{}) && (!backFace || mat.DoubleSided) {
+			add(sp.emissive)
+		}
 		if mat.occludesBase() {
 			sp.base = rt.occludedBase(&hit, r, geomN, fn, sp.base, shadows)
 		}
 		sp.applyBevel(r, geomN, n)
 		sm := mat
-		if mat.Anisotropy.Strength != 0 || sp.metallic != mat.Metallic || sp.roughness != mat.Roughness || sp.transmission != mat.Transmission || sp.specular != mat.Specular || sp.iridescence != mat.Iridescence || sp.sheen != mat.Sheen || sp.subsurface != mat.Subsurface || sp.curvature != 0 {
+		if mat.Anisotropy.Strength != 0 || sp.metallic != mat.Metallic || sp.roughness != mat.Roughness || sp.clearcoat != mat.Clearcoat || sp.clearcoatRoughness != mat.ClearcoatRoughness || sp.transmission != mat.Transmission || sp.specular != mat.Specular || sp.iridescence != mat.Iridescence || sp.sheen != mat.Sheen || sp.subsurface != mat.Subsurface || sp.curvature != 0 {
 			textured := *mat
 			textured.tangent = rt.hitTangent(&hit)
 			textured.curvature = sp.curvature
 			textured.Metallic, textured.Roughness, textured.Transmission = sp.metallic, sp.roughness, sp.transmission
+			textured.Clearcoat, textured.ClearcoatRoughness = sp.clearcoat, sp.clearcoatRoughness
 			textured.Sheen, textured.Subsurface = sp.sheen, sp.subsurface
 			textured.Specular, textured.Iridescence = sp.specular, sp.iridescence
 			sm = &textured
