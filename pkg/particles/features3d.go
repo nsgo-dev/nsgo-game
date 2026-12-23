@@ -44,7 +44,7 @@ func (m SubEmitterMode3D) String() string {
 
 // SubEmitterRule3D configures a child [Emitter3D] triggered by parent particle events.
 //
-// The child emitter emits only what its parent triggers: its Config's Rate is ignored.
+// The child emitter emits only what its parent triggers: its Config's Rate and Bursts are ignored.
 type SubEmitterRule3D struct {
 	// Mode selects when child particles are emitted: SubEmitterAtStart, SubEmitterAtEnd, SubEmitterAtCollision, or SubEmitterConstant.
 	Mode SubEmitterMode3D
