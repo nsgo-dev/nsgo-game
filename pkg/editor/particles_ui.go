@@ -717,6 +717,14 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 				func() float64 { return float64(activeCfg().DragQuadratic) },
 				func(v float64) { ed.report(ed.SetParticleDragQuadratic(float32(v), activeCfg().DragMultipliedBySize)) },
 			),
+			ui.Checkbox{
+				TestID:   "particles-drag-by-size",
+				Text:     ed.T("particles.dragBySize"),
+				Label:    ed.T("particles.dragBySize"),
+				Disabled: disabled,
+				Checked:  func() bool { return activeCfg().DragMultipliedBySize },
+				OnChange: func(on bool) { ed.report(ed.SetParticleDragQuadratic(activeCfg().DragQuadratic, on)) },
+			},
 			numField("particles-limit-dampen", ed.T("particles.limitVelDampen"), 0, 1, 0.05,
 				func() float64 { return float64(activeCfg().LimitVelocity.Dampen) },
 				func(v float64) { ed.report(ed.SetParticleLimitVelocityDampen(float32(v))) },
@@ -1238,6 +1246,8 @@ func curveYBounds(kind ParticleCurveKind, curve particles.FloatCurve) (minY, max
 	minY, maxY = 0, 2
 	if kind == ParticleCurveRotation {
 		minY, maxY = -3.1416, 3.1416
+	} else if kind == ParticleCurveLimitSpeed {
+		minY, maxY = 0, 200
 	}
 	for _, s := range curve {
 		if s.Value < minY {
@@ -1284,6 +1294,7 @@ func particleCurveWidgetView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64
 		tabBtn(ParticleCurveSize, "particles-curve-tab-size", ed.T("particles.curveSize")),
 		tabBtn(ParticleCurveAlpha, "particles-curve-tab-alpha", ed.T("particles.curveAlpha")),
 		tabBtn(ParticleCurveRotation, "particles-curve-tab-rotation", ed.T("particles.curveRotation")),
+		tabBtn(ParticleCurveLimitSpeed, "particles-curve-tab-limit-speed", ed.T("particles.curveLimitSpeed")),
 		tabBtn(ParticleCurveColor, "particles-curve-tab-color", ed.T("particles.curveColor")),
 	}
 	if cfg.Trail != nil {

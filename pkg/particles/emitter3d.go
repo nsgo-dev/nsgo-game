@@ -2036,29 +2036,6 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 		e.fadingTrails = e.fadingTrails[:fw]
 	}
 
-	var gx, gy, gz float32
-	if e.Gravity.IsFinite() {
-		gx = e.Gravity.X * dtSec
-		gy = e.Gravity.Y * dtSec
-		gz = e.Gravity.Z * dtSec
-	}
-	hasGravityScaleCurve := len(e.GravityScaleCurve) > 0 && e.worldGravity.IsFinite() && e.worldGravity != (math3d.Vec3{})
-	var worldGX, worldGY, worldGZ float32
-	if hasGravityScaleCurve {
-		baseScale := e.GravityScale
-		if baseScale == 0 || isBadFloat(baseScale) {
-			baseScale = 1
-		}
-		worldGX = e.worldGravity.X * baseScale * dtSec
-		worldGY = e.worldGravity.Y * baseScale * dtSec
-		worldGZ = e.worldGravity.Z * baseScale * dtSec
-	} else if e.GravityScale != 0 && !isBadFloat(e.GravityScale) && e.worldGravity.IsFinite() {
-		gx += e.worldGravity.X * e.GravityScale * dtSec
-		gy += e.worldGravity.Y * e.GravityScale * dtSec
-		gz += e.worldGravity.Z * e.GravityScale * dtSec
-	}
-	hasGravity := gx != 0 || gy != 0 || gz != 0
-
 	hasDrag := e.Drag > 0 && !isBadFloat(e.Drag)
 	var damp float32 = 1
 	if hasDrag {
@@ -2151,6 +2128,34 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 			invLocalMat = localMat.Transpose()
 		}
 	}
+
+	var gx, gy, gz float32
+	if e.Gravity.IsFinite() {
+		gx = e.Gravity.X * dtSec
+		gy = e.Gravity.Y * dtSec
+		gz = e.Gravity.Z * dtSec
+	}
+	worldGrav := e.worldGravity
+	hasWorldGrav := worldGrav.IsFinite() && worldGrav != (math3d.Vec3{})
+	if hasWorldGrav && isLocal && hasLocalRot {
+		worldGrav = invLocalMat.MulVec3(worldGrav)
+	}
+	hasGravityScaleCurve := len(e.GravityScaleCurve) > 0 && hasWorldGrav && !isBadFloat(e.GravityScale)
+	var worldGX, worldGY, worldGZ float32
+	if hasGravityScaleCurve {
+		baseScale := e.GravityScale
+		if baseScale == 0 {
+			baseScale = 1
+		}
+		worldGX = worldGrav.X * baseScale * dtSec
+		worldGY = worldGrav.Y * baseScale * dtSec
+		worldGZ = worldGrav.Z * baseScale * dtSec
+	} else if e.GravityScale != 0 && !isBadFloat(e.GravityScale) && hasWorldGrav {
+		gx += worldGrav.X * e.GravityScale * dtSec
+		gy += worldGrav.Y * e.GravityScale * dtSec
+		gz += worldGrav.Z * e.GravityScale * dtSec
+	}
+	hasGravity := gx != 0 || gy != 0 || gz != 0
 	volRotateLocalToWorld := hasVOL && hasLocalRot && !isLocal && e.VelocityOverLifetime.Space == SpaceLocal
 	volRotateWorldToLocal := hasVOL && hasLocalRot && isLocal && e.VelocityOverLifetime.Space == SpaceWorld
 

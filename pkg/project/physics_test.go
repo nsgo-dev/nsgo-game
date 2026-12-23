@@ -9,6 +9,8 @@ import (
 	"testing/fstest"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/project"
@@ -320,5 +322,50 @@ physics:
 	}
 	if opts2.IntGridValueFlags[3] != tilemap.TileFlags(8) {
 		t.Fatalf("cached IntGridValueFlags[3] mutated to %v, want 8", opts2.IntGridValueFlags[3])
+	}
+}
+
+func TestResolverPhysicsGravity2DAnd3D(t *testing.T) {
+	// Missing game.yaml reports ok=false for both 2D and 3D gravity.
+	rEmpty := project.NewResolver(fstest.MapFS{})
+	if g2, ok := rEmpty.PhysicsGravity2D(); ok || g2 != (math2d.Vec2{}) {
+		t.Fatalf("missing game.yaml PhysicsGravity2D() = (%v, %v), want (0, false)", g2, ok)
+	}
+	if g3, ok := rEmpty.PhysicsGravity3D(); ok || g3 != (math3d.Vec3{}) {
+		t.Fatalf("missing game.yaml PhysicsGravity3D() = (%v, %v), want (0, false)", g3, ok)
+	}
+
+	// game.yaml without physics section also reports ok=false.
+	fsys := fstest.MapFS{
+		"game.yaml": &fstest.MapFile{Data: []byte("version: 2\nname: Demo\nid: dev.nsgo.demo\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\n")},
+	}
+	r := project.NewResolver(fsys)
+	if _, ok := r.PhysicsGravity2D(); ok {
+		t.Fatal("expected PhysicsGravity2D() ok=false when physics is omitted")
+	}
+	if _, ok := r.PhysicsGravity3D(); ok {
+		t.Fatal("expected PhysicsGravity3D() ok=false when physics is omitted")
+	}
+
+	// Updating game.yaml and calling Refresh returns the configured 2D and 3D gravity.
+	fsys["game.yaml"] = &fstest.MapFile{Data: []byte(`version: 2
+name: Demo
+id: dev.nsgo.demo
+appVersion: 0.1.0
+window:
+  width: 640
+  height: 360
+physics:
+  gravity2D: {x: 12, y: 980}
+  gravity3D: {x: 0, y: -9.81, z: 1.5}
+`)}
+	r.Refresh()
+	g2, ok := r.PhysicsGravity2D()
+	if !ok || g2 != (math2d.Vec2{X: 12, Y: 980}) {
+		t.Fatalf("PhysicsGravity2D() = (%v, %v), want ({12 980}, true)", g2, ok)
+	}
+	g3, ok := r.PhysicsGravity3D()
+	if !ok || g3 != (math3d.Vec3{X: 0, Y: -9.81, Z: 1.5}) {
+		t.Fatalf("PhysicsGravity3D() = (%v, %v), want ({0 -9.81 1.5}, true)", g3, ok)
 	}
 }

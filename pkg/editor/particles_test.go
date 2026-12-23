@@ -587,6 +587,31 @@ func TestParticleEditorUI(t *testing.T) {
 		t.Fatal("expected color gradient canvas on Color tab")
 	}
 
+	// DragMultipliedBySize checkbox and LimitVelocity.Speed curve tab.
+	if !app.Exists("id:particles-drag-by-size") {
+		t.Fatal("expected particles-drag-by-size checkbox")
+	}
+	app.Press("id:particles-drag-by-size")
+	app.Settle()
+	if !ed.ParticleActiveConfig().DragMultipliedBySize {
+		t.Fatal("particles-drag-by-size checkbox did not enable DragMultipliedBySize")
+	}
+	app.Press("id:particles-curve-tab-limit-speed")
+	app.Settle()
+	if ed.ParticleActiveCurve() != editor.ParticleCurveLimitSpeed {
+		t.Fatalf("Limit Speed tab did not activate limit speed curve, got %q", ed.ParticleActiveCurve())
+	}
+	if _, err := ed.AddParticleFloatStop(editor.ParticleCurveLimitSpeed, 0, -5); err != nil {
+		t.Fatalf("AddParticleFloatStop(limitSpeed): %v", err)
+	}
+	if _, err := ed.AddParticleFloatStop(editor.ParticleCurveLimitSpeed, 1, 120); err != nil {
+		t.Fatalf("AddParticleFloatStop(limitSpeed): %v", err)
+	}
+	limSpeed := ed.ParticleActiveConfig().LimitVelocity.Speed
+	if len(limSpeed) != 2 || limSpeed[0].Value != 0 || limSpeed[1].Value != 120 {
+		t.Fatalf("LimitVelocity.Speed stops = %+v, want [{0 0} {1 120}]", limSpeed)
+	}
+
 	// Atlas frame picker chip toggles frame into FrameNames.
 	app.Press("id:particles-frame-toggle-spark_0")
 	app.Settle()

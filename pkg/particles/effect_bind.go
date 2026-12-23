@@ -658,6 +658,13 @@ func clampBoundInt(field string, v, maxParticlesLimit int) int {
 		if v < 0 {
 			return 0
 		}
+	case "octaves":
+		if v < 0 {
+			return 0
+		}
+		if v > 8 {
+			return 8
+		}
 	}
 	return v
 }

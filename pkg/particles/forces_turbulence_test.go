@@ -666,3 +666,423 @@ func TestForceFieldsRoundTrip2DAnd3D(t *testing.T) {
 		}
 	}
 }
+
+func TestDragMultipliedBySize2D(t *testing.T) {
+	// Quadratic drag multiplied by size: larger slows more than smaller, Size==0 gets zero drag.
+	eq := &Emitter{
+		DragQuadratic:        0.1,
+		DragMultipliedBySize: true,
+		LifetimeMin:          2 * time.Second,
+		LifetimeMax:          2 * time.Second,
+	}
+	eq.Emit(1, EmitParams{HasVelocity: true, VX: 20, Size: 1})
+	eq.Emit(1, EmitParams{HasVelocity: true, VX: 20, Size: 3})
+	eq.Emit(1, EmitParams{HasVelocity: true, VX: 20, Size: 0})
+	// Force Size=0 on the third particle directly (Emit replaces Size<=0 with ScaleMin/1).
+	eq.particles[2].Size = 0
+	eq.Update(time.Second / 2)
+	ps := eq.Particles()
+	if !(ps[1].VX < ps[0].VX && ps[0].VX < 20) {
+		t.Fatalf("2D DragQuadratic DragMultipliedBySize: size3=%v should be < size1=%v < 20", ps[1].VX, ps[0].VX)
+	}
+	if ps[2].VX != 20 {
+		t.Fatalf("2D DragQuadratic DragMultipliedBySize Size==0: VX=%v, want 20 (unscaled/no drag)", ps[2].VX)
+	}
+
+	// Linear damping multiplied by size: larger slows more than smaller, Size==0 gets zero damping.
+	ed := &Emitter{
+		DampingMin:           5,
+		DampingMax:           5,
+		DragMultipliedBySize: true,
+		LifetimeMin:          2 * time.Second,
+		LifetimeMax:          2 * time.Second,
+	}
+	ed.Emit(1, EmitParams{HasVelocity: true, VX: 20, Size: 1})
+	ed.Emit(1, EmitParams{HasVelocity: true, VX: 20, Size: 3})
+	ed.Emit(1, EmitParams{HasVelocity: true, VX: 20, Size: 1})
+	ed.particles[2].Size = 0
+	ed.Update(time.Second / 2)
+	psd := ed.Particles()
+	if !(psd[1].VX < psd[0].VX && psd[0].VX < 20) {
+		t.Fatalf("2D Damping DragMultipliedBySize: size3=%v should be < size1=%v < 20", psd[1].VX, psd[0].VX)
+	}
+	if psd[2].VX != 20 {
+		t.Fatalf("2D Damping DragMultipliedBySize Size==0: VX=%v, want 20 (no damping)", psd[2].VX)
+	}
+}
+
+func TestWorldGravityRotatedSpaceLocal2DAnd3D(t *testing.T) {
+	// 2D: emitter rotated +pi/2 in SpaceLocal. World gravity (0, 100) rotated by -pi/2 is (100, 0) in local space.
+	e2 := &Emitter{
+		Space:         SpaceLocal,
+		Rotation:      math.Pi / 2,
+		GravityScale:  1,
+		WorldGravityX: 0,
+		WorldGravityY: 100,
+		LifetimeMin:   2 * time.Second,
+		LifetimeMax:   2 * time.Second,
+		Seed:          1,
+	}
+	e2.Burst(1)
+	e2.Update(time.Second / 10)
+	p2 := e2.Particles()[0]
+	if math.Abs(float64(p2.VX-10)) > 1e-3 || math.Abs(float64(p2.VY)) > 1e-3 {
+		t.Fatalf("2D rotated SpaceLocal world gravity vel = (%v, %v), want (10, 0)", p2.VX, p2.VY)
+	}
+
+	// 3D: emitter rotated +pi/2 around Z in SpaceLocal.
+	// Local +X maps to World +Y, Local +Y maps to World -X.
+	// So World gravity (0, -10, 0) in local space is invRot*(0, -10, 0) = (-10, 0, 0).
+	rotZ90 := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, math.Pi/2)
+	e3 := NewEmitter3D(Emitter3DConfig{
+		Space:        SpaceLocal,
+		Rotation:     rotZ90,
+		GravityScale: 1,
+		LifetimeMin:  2 * time.Second,
+		LifetimeMax:  2 * time.Second,
+		Seed:         1,
+	})
+	e3.SetWorldGravity(math3d.Vec3{Y: -10})
+	e3.Burst(1)
+	e3.Step(time.Second / 10)
+	p3 := e3.Particle(0)
+	want3 := math3d.Vec3{X: -1, Y: 0, Z: 0}
+	if p3.Velocity.Sub(want3).Len() > 1e-3 {
+		t.Fatalf("3D rotated SpaceLocal world gravity vel = %v, want %v", p3.Velocity, want3)
+	}
+
+	// 3D with GravityScaleCurve in rotated SpaceLocal.
+	e3c := NewEmitter3D(Emitter3DConfig{
+		Space:             SpaceLocal,
+		Rotation:          rotZ90,
+		GravityScaleCurve: FloatCurve{{T: 0, Value: 2}, {T: 1, Value: 2}},
+		LifetimeMin:       2 * time.Second,
+		LifetimeMax:       2 * time.Second,
+		Seed:              1,
+	})
+	e3c.SetWorldGravity(math3d.Vec3{Y: -10})
+	e3c.Burst(1)
+	e3c.Step(time.Second / 10)
+	p3c := e3c.Particle(0)
+	want3c := math3d.Vec3{X: -2, Y: 0, Z: 0}
+	if p3c.Velocity.Sub(want3c).Len() > 1e-3 {
+		t.Fatalf("3D rotated SpaceLocal GravityScaleCurve vel = %v, want %v", p3c.Velocity, want3c)
+	}
+}
+
+func TestGravityScaleCurveNaNInfGuard3D(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		scale float32
+	}{
+		{"NaN", float32(math.NaN())},
+		{"PosInf", float32(math.Inf(1))},
+		{"NegInf", float32(math.Inf(-1))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := NewEmitter3D(Emitter3DConfig{
+				GravityScale:      tc.scale,
+				GravityScaleCurve: FloatCurve{{T: 0, Value: 1}, {T: 1, Value: 1}},
+				LifetimeMin:       2 * time.Second,
+				LifetimeMax:       2 * time.Second,
+				Seed:              3,
+			})
+			e.SetWorldGravity(math3d.Vec3{Y: -10})
+			e.Burst(1)
+			e.Step(time.Second / 10)
+			p := e.Particle(0)
+			if !p.Velocity.IsFinite() || p.Velocity != (math3d.Vec3{}) {
+				t.Fatalf("GravityScale=%v with GravityScaleCurve: vel = %v, want zero", tc.scale, p.Velocity)
+			}
+		})
+	}
+}
+
+func TestEffectBindingTurbulenceOctavesClamped(t *testing.T) {
+	if got := clampBoundInt("turbulence.octaves", -5, 100); got != 0 {
+		t.Fatalf("clampBoundInt(-5) = %d, want 0", got)
+	}
+	if got := clampBoundInt("turbulence.octaves", 20, 100); got != 8 {
+		t.Fatalf("clampBoundInt(20) = %d, want 8", got)
+	}
+	if got := clampBoundInt("turbulence.octaves", 4, 100); got != 4 {
+		t.Fatalf("clampBoundInt(4) = %d, want 4", got)
+	}
+
+	raw := `version: 1
+params:
+  octHi:
+    type: int
+    int: 2
+  octLo:
+    type: int
+    int: 2
+emitters:
+  - config:
+      turbulence:
+        strength: 10
+        octaves:
+          param: octHi
+  - config:
+      turbulence:
+        strength: 10
+        octaves:
+          param: octLo
+`
+	eff, err := UnmarshalEffectYAML([]byte(raw))
+	if err != nil {
+		t.Fatalf("UnmarshalEffectYAML: %v", err)
+	}
+	player, err := NewEffectPlayer(&eff, EffectFiles{})
+	if err != nil {
+		t.Fatalf("NewEffectPlayer: %v", err)
+	}
+	player.Play(0, 0)
+	if err := eff.SetParam("octHi", 99); err != nil {
+		t.Fatalf("SetParam(octHi): %v", err)
+	}
+	if err := eff.SetParam("octLo", -3); err != nil {
+		t.Fatalf("SetParam(octLo): %v", err)
+	}
+	player.Update(time.Millisecond)
+	if got := player.slots[0].emitter.Turbulence.Octaves; got != 8 {
+		t.Fatalf("2D bound octaves (hi) = %d, want 8", got)
+	}
+	if got := player.slots[1].emitter.Turbulence.Octaves; got != 0 {
+		t.Fatalf("2D bound octaves (lo) = %d, want 0", got)
+	}
+}
+
+func TestForcesEdgeCases2DAnd3D(t *testing.T) {
+	// 1. Negative GravityScale (buoyancy) reverses world gravity in 2D and 3D.
+	e2Neg := &Emitter{
+		GravityScale:  -0.5,
+		WorldGravityY: 100,
+		LifetimeMin:   2 * time.Second,
+		LifetimeMax:   2 * time.Second,
+	}
+	e2Neg.Burst(1)
+	e2Neg.Update(time.Second / 10)
+	if vy := e2Neg.Particles()[0].VY; math.Abs(float64(vy-(-5))) > 1e-3 {
+		t.Fatalf("2D negative GravityScale VY = %v, want -5", vy)
+	}
+
+	e3Neg := NewEmitter3D(Emitter3DConfig{
+		GravityScale: -0.5,
+		LifetimeMin:  2 * time.Second,
+		LifetimeMax:  2 * time.Second,
+	})
+	e3Neg.SetWorldGravity(math3d.Vec3{Y: -10})
+	e3Neg.Burst(1)
+	e3Neg.Step(time.Second / 10)
+	if vy := e3Neg.Particle(0).Velocity.Y; math.Abs(float64(vy-0.5)) > 1e-3 {
+		t.Fatalf("3D negative GravityScale VY = %v, want 0.5", vy)
+	}
+
+	// 2. DragQuadratic under large dt (100s): no sign flip, no NaN/Inf.
+	e2Large := &Emitter{
+		DragQuadratic: 0.5,
+		LifetimeMin:   200 * time.Second,
+		LifetimeMax:   200 * time.Second,
+	}
+	e2Large.Emit(1, EmitParams{HasVelocity: true, VX: 50})
+	e2Large.Update(100 * time.Second)
+	vx2 := e2Large.Particles()[0].VX
+	if isBadFloat(vx2) || vx2 <= 0 || vx2 >= 50 {
+		t.Fatalf("2D DragQuadratic large dt VX = %v, want finite in (0, 50)", vx2)
+	}
+
+	e3Large := NewEmitter3D(Emitter3DConfig{
+		DragQuadratic: 0.5,
+		LifetimeMin:   200 * time.Second,
+		LifetimeMax:   200 * time.Second,
+	})
+	e3Large.Emit(1, EmitParams3D{HasVelocity: true, Velocity: math3d.Vec3{X: 50}})
+	e3Large.Step(100 * time.Second)
+	v3 := e3Large.Particle(0).Velocity
+	if !v3.IsFinite() || v3.X <= 0 || v3.X >= 50 {
+		t.Fatalf("3D DragQuadratic large dt vel = %v, want finite X in (0, 50)", v3)
+	}
+
+	// 3. Zero-velocity guard in LimitVelocity and DragQuadratic (2D and 3D).
+	e2Zero := &Emitter{
+		DragQuadratic: 1.0,
+		LimitVelocity: LimitVelocity{Speed: FloatCurve{{T: 0, Value: 10}}, Dampen: 1},
+		LifetimeMin:   2 * time.Second,
+		LifetimeMax:   2 * time.Second,
+	}
+	e2Zero.Emit(1, EmitParams{HasVelocity: true, VX: 0, VY: 0})
+	e2Zero.Update(time.Second / 10)
+	p2z := e2Zero.Particles()[0]
+	if isBadFloat(p2z.VX) || isBadFloat(p2z.VY) || p2z.VX != 0 || p2z.VY != 0 {
+		t.Fatalf("2D zero-vel guard: got (%v, %v), want (0, 0)", p2z.VX, p2z.VY)
+	}
+
+	e3Zero := NewEmitter3D(Emitter3DConfig{
+		DragQuadratic: 1.0,
+		LimitVelocity: LimitVelocity{Speed: FloatCurve{{T: 0, Value: 10}}, Dampen: 1},
+		LifetimeMin:   2 * time.Second,
+		LifetimeMax:   2 * time.Second,
+	})
+	e3Zero.Emit(1, EmitParams3D{HasVelocity: true, Velocity: math3d.Vec3{}})
+	e3Zero.Step(time.Second / 10)
+	v3z := e3Zero.Particle(0).Velocity
+	if !v3z.IsFinite() || v3z != (math3d.Vec3{}) {
+		t.Fatalf("3D zero-vel guard: got %v, want (0, 0, 0)", v3z)
+	}
+
+	// 4. 2D SpeedCurve scales displacement without mutating stored velocity.
+	e2Spd := &Emitter{
+		SpeedCurve:  FloatCurve{{T: 0, Value: 2}, {T: 1, Value: 2}},
+		LifetimeMin: 2 * time.Second,
+		LifetimeMax: 2 * time.Second,
+	}
+	e2Spd.Emit(1, EmitParams{HasVelocity: true, VX: 10})
+	e2Spd.Update(time.Second / 2)
+	p2s := e2Spd.Particles()[0]
+	if math.Abs(float64(p2s.X-10)) > 1e-3 || math.Abs(float64(p2s.VX-10)) > 1e-3 {
+		t.Fatalf("2D SpeedCurve: X=%v VX=%v, want X=10 VX=10", p2s.X, p2s.VX)
+	}
+
+	// 5. 2D RadialAccelCurve and TangentialAccelCurve modulate base accelerations.
+	e2Rad := &Emitter{
+		RadialAccelMin:   100,
+		RadialAccelMax:   100,
+		RadialAccelCurve: FloatCurve{{T: 0, Value: 0.5}, {T: 1, Value: 0.5}},
+		LifetimeMin:      2 * time.Second,
+		LifetimeMax:      2 * time.Second,
+	}
+	e2Rad.Emit(1, EmitParams{HasPosition: true, X: 10, Y: 0})
+	e2Rad.Update(time.Second / 10)
+	if vx := e2Rad.Particles()[0].VX; math.Abs(float64(vx-5)) > 1e-3 {
+		t.Fatalf("2D RadialAccelCurve VX = %v, want 5", vx)
+	}
+
+	e2Tan := &Emitter{
+		TangentialAccelMin:   100,
+		TangentialAccelMax:   100,
+		TangentialAccelCurve: FloatCurve{{T: 0, Value: 0.5}, {T: 1, Value: 0.5}},
+		LifetimeMin:          2 * time.Second,
+		LifetimeMax:          2 * time.Second,
+	}
+	e2Tan.Emit(1, EmitParams{HasPosition: true, X: 10, Y: 0})
+	e2Tan.Update(time.Second / 10)
+	if vy := e2Tan.Particles()[0].VY; math.Abs(float64(vy-5)) > 1e-3 {
+		t.Fatalf("2D TangentialAccelCurve VY = %v, want 5", vy)
+	}
+
+	// 6. 2D OrbitVelocityCurve drives orbit even when OrbitVelocityMin/Max are 0.
+	e2Orb := &Emitter{
+		OrbitVelocityCurve: FloatCurve{{T: 0, Value: 0.25}, {T: 1, Value: 0.25}},
+		LifetimeMin:        2 * time.Second,
+		LifetimeMax:        2 * time.Second,
+	}
+	e2Orb.Emit(1, EmitParams{HasPosition: true, X: 100, Y: 0})
+	for range 60 {
+		e2Orb.Update(time.Second / 60)
+	}
+	p2o := e2Orb.Particles()[0]
+	if math.Abs(float64(p2o.X)) > 1e-2 || math.Abs(float64(p2o.Y-100)) > 1e-2 {
+		t.Fatalf("2D OrbitVelocityCurve pos = (%v, %v), want (0, 100)", p2o.X, p2o.Y)
+	}
+
+	// 7. 3D SpeedModifier scales displacement.
+	e3Spd := NewEmitter3D(Emitter3DConfig{
+		SpeedModifier: FloatCurve{{T: 0, Value: 2}, {T: 1, Value: 2}},
+		LifetimeMin:   2 * time.Second,
+		LifetimeMax:   2 * time.Second,
+	})
+	e3Spd.Emit(1, EmitParams3D{HasVelocity: true, Velocity: math3d.Vec3{X: 10}})
+	e3Spd.Step(time.Second / 2)
+	p3s := e3Spd.Particle(0)
+	if math.Abs(float64(p3s.Position.X-10)) > 1e-3 || math.Abs(float64(p3s.Velocity.X-10)) > 1e-3 {
+		t.Fatalf("3D SpeedModifier: Pos.X=%v Vel.X=%v, want Pos.X=10 Vel.X=10", p3s.Position.X, p3s.Velocity.X)
+	}
+}
+
+func TestTurbulenceDeterminismResetSeekPrewarm(t *testing.T) {
+	// 2D determinism across Reset, Seek, and Prewarm with Octaves > 1 and Scroll != 0.
+	cfg2 := Config{
+		Rate:        20,
+		LifetimeMin: 2 * time.Second,
+		LifetimeMax: 2 * time.Second,
+		SpeedMin:    5,
+		SpeedMax:    15,
+		Seed:        42,
+		Prewarm:     500 * time.Millisecond,
+		Turbulence: Turbulence2D{
+			Strength: 20,
+			Scale:    0.3,
+			Speed:    0.5,
+			Seed:     99,
+			Octaves:  4,
+			Scroll:   math2d.Vec2{X: 1.5, Y: -0.7},
+		},
+	}
+	e2A := NewEmitter(cfg2)
+	e2B := NewEmitter(cfg2)
+	if !reflect.DeepEqual(e2A.Particles(), e2B.Particles()) {
+		t.Fatal("2D Prewarm with Octaves>1 and Scroll!=0 is not deterministic")
+	}
+	e2A.Seek(500*time.Millisecond, DefaultPrewarmStep)
+	if !reflect.DeepEqual(e2A.Particles(), e2B.Particles()) {
+		t.Fatal("2D Seek does not match Prewarm with Octaves>1 and Scroll!=0")
+	}
+	e2A.Reset()
+	for range 30 {
+		e2A.Update(DefaultPrewarmStep)
+	}
+	e2B.Reset()
+	for range 30 {
+		e2B.Update(DefaultPrewarmStep)
+	}
+	if !reflect.DeepEqual(e2A.Particles(), e2B.Particles()) {
+		t.Fatal("2D Reset + Update is not deterministic with Octaves>1 and Scroll!=0")
+	}
+
+	// 3D determinism across Reset, Seek, and Prewarm with Octaves > 1 and Scroll != 0.
+	cfg3 := Emitter3DConfig{
+		Rate:        20,
+		LifetimeMin: 2 * time.Second,
+		LifetimeMax: 2 * time.Second,
+		SpeedMin:    5,
+		SpeedMax:    15,
+		Seed:        42,
+		Prewarm:     500 * time.Millisecond,
+		Turbulence: Turbulence3D{
+			Strength: 12,
+			Scale:    0.4,
+			Speed:    0.6,
+			Seed:     99,
+			Octaves:  4,
+			Scroll:   math3d.Vec3{X: 1.2, Y: -0.4, Z: 0.8},
+		},
+	}
+	snapshot3D := func(e *Emitter3D) []Particle3D {
+		out := make([]Particle3D, e.Count())
+		for i := range out {
+			out[i] = e.Particle(i)
+		}
+		return out
+	}
+	e3A := NewEmitter3D(cfg3)
+	e3B := NewEmitter3D(cfg3)
+	if !reflect.DeepEqual(snapshot3D(e3A), snapshot3D(e3B)) {
+		t.Fatal("3D Prewarm with Octaves>1 and Scroll!=0 is not deterministic")
+	}
+	e3A.Seek(500*time.Millisecond, DefaultPrewarmStep)
+	if !reflect.DeepEqual(snapshot3D(e3A), snapshot3D(e3B)) {
+		t.Fatal("3D Seek does not match Prewarm with Octaves>1 and Scroll!=0")
+	}
+	e3A.Reset()
+	for range 30 {
+		e3A.Step(DefaultPrewarmStep)
+	}
+	e3B.Reset()
+	for range 30 {
+		e3B.Step(DefaultPrewarmStep)
+	}
+	if !reflect.DeepEqual(snapshot3D(e3A), snapshot3D(e3B)) {
+		t.Fatal("3D Reset + Step is not deterministic with Octaves>1 and Scroll!=0")
+	}
+}

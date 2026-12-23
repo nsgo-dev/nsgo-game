@@ -337,12 +337,18 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 
 	effGX, effGY := e.GravityX, e.GravityY
 	if e.GravityScale != 0 && !isBadFloat(e.GravityScale) {
+		var wgx, wgy float32
 		if !isBadFloat(e.WorldGravityX) {
-			effGX += e.WorldGravityX * e.GravityScale
+			wgx = e.WorldGravityX
 		}
 		if !isBadFloat(e.WorldGravityY) {
-			effGY += e.WorldGravityY * e.GravityScale
+			wgy = e.WorldGravityY
 		}
+		if isLocal && e.Rotation != 0 && (wgx != 0 || wgy != 0) {
+			wgx, wgy = e.worldDirToLocal(wgx, wgy)
+		}
+		effGX += wgx * e.GravityScale
+		effGY += wgy * e.GravityScale
 	}
 	hasDampingCurve := len(e.DampingCurve) > 0
 	hasRadialCurve := len(e.RadialAccelCurve) > 0
@@ -420,8 +426,12 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 						damp *= c
 					}
 				}
-				if dragBySize && p.Size > 0 && !isBadFloat(p.Size) {
-					damp *= p.Size
+				if dragBySize {
+					if p.Size > 0 && !isBadFloat(p.Size) {
+						damp *= p.Size
+					} else {
+						damp = 0
+					}
 				}
 				if damp > 0 {
 					speed := float32(math.Hypot(float64(p.VX), float64(p.VY)))
@@ -434,8 +444,12 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 			}
 			if hasDragQuad {
 				k := e.DragQuadratic
-				if dragBySize && p.Size > 0 && !isBadFloat(p.Size) {
-					k *= p.Size
+				if dragBySize {
+					if p.Size > 0 && !isBadFloat(p.Size) {
+						k *= p.Size
+					} else {
+						k = 0
+					}
 				}
 				if k > 0 {
 					speed := float32(math.Hypot(float64(p.VX), float64(p.VY)))

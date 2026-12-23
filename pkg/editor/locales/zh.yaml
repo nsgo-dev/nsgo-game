@@ -3768,27 +3768,22 @@ strings:
   particles.colorStopsHint: '{count} 个色标（点击色条选择或添加）'
   particles.curveAlpha: 透明度
   particles.curveColor: 颜色
+  particles.curveLimitSpeed: 限速曲线
   particles.curveRotation: 旋转
   particles.curveSize: 大小
   particles.curveTrailColor: 拖尾颜色
   particles.curveTrailWidth: 拖尾宽度
+  particles.dragBySize: 阻力按尺寸倍率
+  particles.dragQuadratic: 二次阻力
   particles.editChild: 编辑子发射器
   particles.enableTrails: 启用条带拖尾
   particles.enabled: 启用
   particles.floatStopsHint: '{count} 个控制点（拖动手柄或点击曲线图添加）'
   particles.floor: 地面
   particles.friction: 摩擦
+  particles.gravityScale: 重力倍率
   particles.gravityX: 重力 X
   particles.gravityY: 重力 Y
-  particles.gravityScale: 重力倍率
-  particles.orbitVelMin: 轨道速度最小（圈/秒）
-  particles.orbitVelMax: 轨道速度最大（圈/秒）
-  particles.dragQuadratic: 二次阻力
-  particles.limitVelDampen: 限速衰减
-  particles.turbStrength: 湍流强度
-  particles.turbOctaves: 湍流倍频
-  particles.turbScrollX: 湍流滚动 X
-  particles.turbScrollY: 湍流滚动 Y
   particles.height: 高度
   particles.initRotMax: 初始旋转最大
   particles.initRotMin: 初始旋转最小
@@ -3797,11 +3792,14 @@ strings:
   particles.lifeMax: 最大寿命（秒）
   particles.lifeMin: 最小寿命（秒）
   particles.lifetimeLoss: 寿命损耗
+  particles.limitVelDampen: 限速衰减
   particles.maxParticles: 最大粒子数
   particles.minKillSpeed: 最小销毁速度
   particles.mode: 模式
   particles.noAtlasFrames: 无可用图集帧（请选择预览图集或在资源解析器中加载图集）
   particles.noAtlasPlaceholder: 无图集
+  particles.orbitVelMax: 轨道速度最大（圈/秒）
+  particles.orbitVelMin: 轨道速度最小（圈/秒）
   particles.pause: 暂停
   particles.play: 播放
   particles.previewAtlasLabel: 预览图集
@@ -3857,6 +3855,10 @@ strings:
   particles.triggerBirth: 出生
   particles.triggerCollision: 碰撞
   particles.triggerDeath: 消亡
+  particles.turbOctaves: 湍流倍频
+  particles.turbScrollX: 湍流滚动 X
+  particles.turbScrollY: 湍流滚动 Y
+  particles.turbStrength: 湍流强度
   particles.width: 宽度
   particles.zOrder: Z 序
   particles3d.addAttractor: + 添加引力场
