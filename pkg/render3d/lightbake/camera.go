@@ -1118,8 +1118,16 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 				alpha = max(alpha, ps.alphaFloor)
 			}
 			if veiled {
-				spec := rt.specularLayerAt(&hit, tri)
-				addFog(rt.fog.Color.Scale(fogged * (1 - leavesGlass(&spec, n, fn, v, alpha, effectiveIOR(mat.IOR), rng))))
+				var through float32
+				if ps == nil || ps.available(transmissionBounce, diffused) {
+					ior := effectiveIOR(mat.IOR)
+					if mat.Dispersion > 0 && wave != 0 {
+						ior = mat.iorAt(float64(wave))
+					}
+					spec := rt.specularLayerAt(&hit, tri)
+					through = leavesGlass(&spec, n, fn, v, alpha, ior, rng)
+				}
+				addFog(rt.fog.Color.Scale(fogged * (1 - through)))
 			}
 			rng.open(setBSDF, 2)
 			h := sampleGGXVisibleNormal(n, v, alpha, rng.float32(), rng.float32())
@@ -1211,9 +1219,12 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		last := depth >= bounces || (ps != nil && ps.exhausted(&s, diffused))
 		interreflected = depth > 0
 		if veiled && mat.Transmission > 0 {
-			// What shows through the glass brings the fog of its own distance, so the fog in front covers the rest: at the last vertex all but the sky it gathers.
+			// What shows through the glass brings the fog of its own distance, so the fog in front covers the rest: at the last vertex all but the sky it gathers, and everything when no refraction may follow.
 			next, through := entersGlass(&s, &hit, n, fn, v, effectiveIOR(mat.IOR), rng)
 			if last && through != (math3d.Vec3{}) && (!environment || !rt.sky.lightsSurfaces() || shadows.hidesSky(rt.bvh, next, false, fn)) {
+				through = math3d.Vec3{}
+			}
+			if !last && ps != nil && !ps.available(transmissionBounce, diffused) {
 				through = math3d.Vec3{}
 			}
 			addFog(mulVec3(rt.fog.Color, math3d.Vec3One().Sub(through)).Scale(fogged))
