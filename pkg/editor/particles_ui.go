@@ -437,35 +437,11 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 						{Value: "circle", Label: ed.T("particles.shapeCircle")},
 						{Value: "ring", Label: ed.T("particles.shapeRing")},
 						{Value: "rect", Label: ed.T("particles.shapeRect")},
+						{Value: "line", Label: ed.T("particles.shapeLine")},
 					},
 					Value: func() string { return activeCfg().Shape.Kind() },
 					OnChange: func(kind string) {
-						c := activeCfg()
-						switch kind {
-						case "circle":
-							r := c.Shape.Radius()
-							if r <= 0 {
-								r = 12
-							}
-							ed.report(ed.SetParticleShape(particles.Circle(r)))
-						case "ring":
-							r := c.Shape.Radius()
-							if r <= 0 {
-								r = 16
-							}
-							ed.report(ed.SetParticleShape(particles.Ring(r)))
-						case "rect":
-							w, h := c.Shape.Width(), c.Shape.Height()
-							if w <= 0 {
-								w = 24
-							}
-							if h <= 0 {
-								h = 16
-							}
-							ed.report(ed.SetParticleShape(particles.Rect(w, h)))
-						default:
-							ed.report(ed.SetParticleShape(particles.Point()))
-						}
+						ed.report(ed.SetParticleShape(particleShapeOfKind(kind, activeCfg().Shape)))
 					},
 				},
 			},
@@ -473,16 +449,22 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 	}
 	switch cfg.Shape.Kind() {
 	case "circle", "ring":
-		shapeNodes = append(shapeNodes, numField("particles-shape-radius", ed.T("particles.radius"), 0, 10000, 1,
-			func() float64 { return float64(activeCfg().Shape.Radius()) },
-			func(v float64) {
-				if activeCfg().Shape.Kind() == "ring" {
-					ed.report(ed.SetParticleShape(particles.Ring(float32(v))))
-				} else {
-					ed.report(ed.SetParticleShape(particles.Circle(float32(v))))
-				}
-			},
-		))
+		shapeNodes = append(shapeNodes,
+			numField("particles-shape-radius", ed.T("particles.radius"), 0, 10000, 1,
+				func() float64 { return float64(activeCfg().Shape.Radius()) },
+				func(v float64) {
+					sh := activeCfg().Shape
+					ed.report(ed.SetParticleShape(particleRoundShape(sh.Kind(), float32(v), sh.InnerRadius())))
+				},
+			),
+			numField("particles-shape-inner-radius", ed.T("particles.innerRadius"), 0, 10000, 1,
+				func() float64 { return float64(activeCfg().Shape.InnerRadius()) },
+				func(v float64) {
+					sh := activeCfg().Shape
+					ed.report(ed.SetParticleShape(particleRoundShape(sh.Kind(), sh.Radius(), float32(v))))
+				},
+			),
+		)
 	case "rect":
 		shapeNodes = append(shapeNodes,
 			numField("particles-shape-width", ed.T("particles.width"), 0, 10000, 1,
@@ -496,6 +478,11 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 				func(v float64) { ed.report(ed.SetParticleShape(particles.Rect(activeCfg().Shape.Width(), float32(v)))) },
 			),
 		)
+	case "line":
+		shapeNodes = append(shapeNodes, numField("particles-shape-length", ed.T("particles.length"), 0, 10000, 1,
+			func() float64 { return float64(activeCfg().Shape.Length()) },
+			func(v float64) { ed.report(ed.SetParticleShape(particles.Line(float32(v)))) },
+		))
 	}
 
 	// ---- General & Shape section ----
@@ -1607,4 +1594,45 @@ func particleCurveWidgetView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64
 			},
 		},
 	}
+}
+
+// particleShapeOfKind converts cur to kind for the shape kind select, keeping the sizes the two kinds share (a circle's or ring's radius and inner radius) and starting the others from a visible default.
+func particleShapeOfKind(kind string, cur particles.Shape) particles.Shape {
+	switch kind {
+	case "circle", "ring":
+		r := cur.Radius()
+		if r <= 0 {
+			r = 12
+			if kind == "ring" {
+				r = 16
+			}
+		}
+		return particleRoundShape(kind, r, cur.InnerRadius())
+	case "rect":
+		w, h := cur.Width(), cur.Height()
+		if w <= 0 {
+			w = 24
+		}
+		if h <= 0 {
+			h = 16
+		}
+		return particles.Rect(w, h)
+	case "line":
+		l := cur.Length()
+		if l <= 0 {
+			l = 32
+		}
+		return particles.Line(l)
+	default:
+		return particles.Point()
+	}
+}
+
+// particleRoundShape builds a circle or ring of radius whose inner radius is clamped to [0, radius], so editing either size keeps an annulus authored on either kind.
+func particleRoundShape(kind string, radius, innerRadius float32) particles.Shape {
+	innerRadius = max(0, min(innerRadius, radius))
+	if kind == "ring" {
+		return particles.Ring(radius).WithInnerRadius(innerRadius)
+	}
+	return particles.Circle(radius).WithInnerRadius(innerRadius)
 }

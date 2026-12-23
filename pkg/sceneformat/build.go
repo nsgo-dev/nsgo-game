@@ -2109,6 +2109,53 @@ func (bo *BuiltObject) SetSpriteFrame(frame sprite.Frame) {
 	bo.Sprite.OriginX, bo.Sprite.OriginY = bo.Doc.SpriteOrigin(frame)
 }
 
+// ReloadEmitterConfig applies a reloaded definition cfg to the live 2D emitter of bo, an object of s, the way Build places it: live particles and the emitter's position are kept, its rotation becomes the object's world rotation plus cfg.Rotation (which BuiltObject.Sync keeps applying), and a nonzero object z still overrides cfg.Z. When the effective z changes, the emitter moves to its new place in its layer's draw order, after any drawables of equal z. It reports false when bo carries no 2D emitter.
+func (s *BuiltScene) ReloadEmitterConfig(bo *BuiltObject, cfg particles.Config) bool {
+	if s == nil || bo == nil || bo.Emitter == nil || bo.Doc == nil {
+		return false
+	}
+	em := bo.Emitter
+	x, y := em.X, em.Y
+	em.ReloadConfig(cfg)
+	em.X, em.Y = x, y
+	_, _, wrot := emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
+	em.Rotation = wrot + cfg.Rotation
+	bo.emitterBaseRot = cfg.Rotation
+	if bo.Doc.Z != 0 {
+		em.Z = bo.Doc.Z
+	}
+	if em.Z != bo.emitterZ {
+		bo.emitterZ = em.Z
+		for _, l := range s.Layers {
+			if slices.Contains(l.Emitters, bo) {
+				l.moveEmitterDrawable(bo)
+				break
+			}
+		}
+	}
+	return true
+}
+
+// moveEmitterDrawable re-places bo's emitter drawable at bo.emitterZ in the layer's Z-ordered drawables and regroups the draw items.
+func (l *BuiltLayer) moveEmitterDrawable(bo *BuiltObject) {
+	i := slices.IndexFunc(l.drawables, func(dr layerDrawable) bool { return dr.emitter == bo })
+	if i < 0 {
+		return
+	}
+	dr := l.drawables[i]
+	dr.z = bo.emitterZ
+	l.drawables = slices.Delete(l.drawables, i, i+1)
+	at := len(l.drawables)
+	for j, other := range l.drawables {
+		if other.z > dr.z {
+			at = j
+			break
+		}
+	}
+	l.drawables = slices.Insert(l.drawables, at, dr)
+	l.rebuildDrawablesFromSlice()
+}
+
 // SetParticleQuality sets the quality level every built effect player compares its emitters' minQuality against, such as the level quality.Selector currently picks. BuiltScene.Update steps players whose emitters are below the level without emitting, and BuiltScene.Draw skips them.
 func (s *BuiltScene) SetParticleQuality(level quality.Level) {
 	if s == nil {

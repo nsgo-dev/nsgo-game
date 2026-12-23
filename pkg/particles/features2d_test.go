@@ -564,6 +564,36 @@ func TestShapesLineAndAnnulus(t *testing.T) {
 			t.Fatalf("annulus area midpoint count = %d of %d, want ~500", innerHalf, n)
 		}
 	})
+
+	t.Run("WithInnerRadius", func(t *testing.T) {
+		if got := particles.Ring(20).WithInnerRadius(10); got != particles.Annulus(10, 20) {
+			t.Fatalf("Ring(20).WithInnerRadius(10) = %+v, want Annulus(10, 20)", got)
+		}
+		circ := particles.Circle(20).WithInnerRadius(10)
+		if circ.Kind() != "circle" || circ.Radius() != 20 || circ.InnerRadius() != 10 {
+			t.Fatalf("Circle(20).WithInnerRadius(10) = (%q, r=%v, in=%v), want a circle annulus", circ.Kind(), circ.Radius(), circ.InnerRadius())
+		}
+		if got := circ.WithInnerRadius(-3); got != particles.Circle(20) {
+			t.Fatalf("WithInnerRadius(-3) = %+v, want Circle(20)", got)
+		}
+		for _, sh := range []particles.Shape{particles.Point(), particles.Rect(4, 6), particles.Line(9)} {
+			if got := sh.WithInnerRadius(5); got != sh {
+				t.Fatalf("%s.WithInnerRadius(5) = %+v, want it unchanged", sh.Kind(), got)
+			}
+		}
+		cfg := particles.Config{Shape: circ, MaxParticles: 1}
+		data, err := particles.MarshalConfigYAML(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		back, err := particles.UnmarshalConfigYAML(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back.Shape != circ {
+			t.Fatalf("circle annulus round trip = %+v, want %+v\n%s", back.Shape, circ, data)
+		}
+	})
 }
 
 func TestTenThousandTintedAdditiveStretchedSingleDrawZeroAllocs(t *testing.T) {

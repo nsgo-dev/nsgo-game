@@ -112,12 +112,12 @@ func RenderParticles2DAt(cfg particles.Config, elapsed time.Duration, size int) 
 		em.Update(step)
 		rem -= step
 	}
-	if len(em.Particles()) == 0 {
+	if em.TotalCount() == 0 {
 		em.Burst(16)
 		em.Update(particleStepDT)
 	}
 
-	ps := em.Particles()
+	ps := appendParticles2D(nil, em)
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
 	drawParticleBackdrop(img, false)
 
@@ -193,12 +193,12 @@ func RenderParticles3DAt(cfg particles.Emitter3DConfig, elapsed time.Duration, y
 		em.Step(step)
 		rem -= step
 	}
-	if len(em.Particles()) == 0 {
+	if em.TotalCount() == 0 {
 		em.Burst(16)
 		em.Step(particleStepDT)
 	}
 
-	ps := em.Particles()
+	ps := appendParticles3D(nil, em)
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
 	drawParticleBackdrop(img, true)
 	if len(ps) == 0 {
@@ -410,4 +410,26 @@ func normalize3(v [3]float64) [3]float64 {
 		return [3]float64{0, 1, 0}
 	}
 	return [3]float64{v[0] / l, v[1] / l, v[2] / l}
+}
+
+// appendParticles2D appends the live particles of em and of its sub-emitters, recursively, so effects whose visible part comes from sub-emitters still frame and draw.
+func appendParticles2D(dst []particles.Particle, em *particles.Emitter) []particles.Particle {
+	dst = append(dst, em.Particles()...)
+	for _, ch := range em.Children() {
+		if ch != nil {
+			dst = appendParticles2D(dst, ch)
+		}
+	}
+	return dst
+}
+
+// appendParticles3D appends the live particles of em and of its sub-emitters, recursively, so effects whose visible part comes from sub-emitters still frame and draw.
+func appendParticles3D(dst []particles.Particle3D, em *particles.Emitter3D) []particles.Particle3D {
+	dst = em.AppendParticles(dst)
+	for _, ch := range em.Children() {
+		if ch != nil {
+			dst = appendParticles3D(dst, ch)
+		}
+	}
+	return dst
 }
