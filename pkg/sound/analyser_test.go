@@ -78,11 +78,11 @@ func TestAnalyserSineLocalizationAcrossFFTSizes(t *testing.T) {
 				t.Fatalf("bin-aligned peak bin = %d (%.1f Hz), want %d (%.1f Hz)", gotBin, float64(gotBin)*binHz, targetBin, alignedHz)
 			}
 			wantDB := float32(20 * math.Log10(0.5))
-			if math.Abs(float64(gotDB-wantDB)) > 0.05 {
+			if !(math.Abs(float64(gotDB-wantDB)) <= 0.05) {
 				t.Fatalf("bin-aligned peak dB = %.3f, want %.3f (±0.05 dB)", gotDB, wantDB)
 			}
 			normPeakBin, normPeak := peakBinOf(norm)
-			if normPeakBin != targetBin || normPeak < 0.9 || normPeak > 1.0 {
+			if normPeakBin != targetBin || normPeak < 0.9 || !(normPeak <= 1.0) {
 				t.Fatalf("normalized peak bin=%d val=%.4f, want bin %d near 0.94", normPeakBin, normPeak, targetBin)
 			}
 
@@ -141,11 +141,11 @@ func TestAnalyserParsevalAndWindowCoherentGain(t *testing.T) {
 			freqMeanSq += 0.5 * mag * mag
 		}
 	}
-	if math.Abs(freqMeanSq-timeMeanSq) > 1e-5 {
+	if !(math.Abs(freqMeanSq-timeMeanSq) <= 1e-5) {
 		t.Fatalf("Parseval mean-square mismatch: freq=%.8f time=%.8f", freqMeanSq, timeMeanSq)
 	}
 	rms := float64(rect.RMS())
-	if math.Abs(rms*rms-timeMeanSq) > 1e-5 {
+	if !(math.Abs(rms*rms-timeMeanSq) <= 1e-5) {
 		t.Fatalf("RMS^2=%.8f != timeMeanSq=%.8f", rms*rms, timeMeanSq)
 	}
 
@@ -174,7 +174,7 @@ func TestAnalyserParsevalAndWindowCoherentGain(t *testing.T) {
 		})
 		a.Push(tone)
 		gotDB := float64(a.FrequencyDataDB(nil)[targetBin])
-		if math.Abs(gotDB-wantDB) > 0.05 {
+		if !(math.Abs(gotDB-wantDB) <= 0.05) {
 			t.Fatalf("%s coherent gain at bin %d: got %.3f dB, want %.3f dB (±0.05 dB)", tc.name, targetBin, gotDB, wantDB)
 		}
 	}
@@ -232,10 +232,10 @@ func TestAnalyserExponentialSmoothing(t *testing.T) {
 				gotDB := float64(a.FrequencyDataDB(dbBuf)[targetBin])
 				gotLin := math.Pow(10, gotDB/20.0)
 				wantLin := amp * (1.0 - math.Pow(float64(alpha), float64(step)))
-				if math.Abs(gotLin-wantLin) > 1e-3 {
+				if !(math.Abs(gotLin-wantLin) <= 1e-3) {
 					t.Fatalf("attack step %d: linear mag=%.6f, want %.6f", step, gotLin, wantLin)
 				}
-				if alpha > 0 && gotLin <= prev {
+				if !(alpha <= 0) && gotLin <= prev {
 					t.Fatalf("attack step %d not strictly monotonic: got %.6f <= prev %.6f", step, gotLin, prev)
 				}
 				prev = gotLin
@@ -254,10 +254,10 @@ func TestAnalyserExponentialSmoothing(t *testing.T) {
 				}
 				gotLin := math.Pow(10, gotDB/20.0)
 				wantLin := startLin * math.Pow(float64(alpha), float64(step))
-				if math.Abs(gotLin-wantLin) > 1e-3 {
+				if !(math.Abs(gotLin-wantLin) <= 1e-3) {
 					t.Fatalf("decay step %d: linear mag=%.6f, want %.6f", step, gotLin, wantLin)
 				}
-				if gotLin >= prev {
+				if !(gotLin < prev) {
 					t.Fatalf("decay step %d not strictly decreasing: got %.6f >= prev %.6f", step, gotLin, prev)
 				}
 				prev = gotLin
@@ -376,10 +376,10 @@ func TestAnalyserRMSPeakAndTimeDomainWraparound(t *testing.T) {
 	unitStereo := genAnalyserSine(sr, 2, n, float64(sr)/4.0, 1.0)
 	a.Push(unitStereo)
 	wantRMS := float32(1.0 / math.Sqrt2)
-	if math.Abs(float64(a.RMS()-wantRMS)) > 1e-4 {
+	if !(math.Abs(float64(a.RMS()-wantRMS)) <= 1e-4) {
 		t.Fatalf("unit sine RMS = %.6f, want %.6f", a.RMS(), wantRMS)
 	}
-	if math.Abs(float64(a.Peak()-1.0)) > 1e-4 {
+	if !(math.Abs(float64(a.Peak()-1.0)) <= 1e-4) {
 		t.Fatalf("unit sine Peak = %.6f, want 1.0", a.Peak())
 	}
 
@@ -392,10 +392,10 @@ func TestAnalyserRMSPeakAndTimeDomainWraparound(t *testing.T) {
 	}
 	a.Reset()
 	a.Push(opp)
-	if math.Abs(float64(a.RMS()-wantRMS)) > 1e-4 {
+	if !(math.Abs(float64(a.RMS()-wantRMS)) <= 1e-4) {
 		t.Fatalf("opposite-phase stereo RMS = %.6f, want %.6f", a.RMS(), wantRMS)
 	}
-	if math.Abs(float64(a.Peak()-1.0)) > 1e-4 {
+	if !(math.Abs(float64(a.Peak()-1.0)) <= 1e-4) {
 		t.Fatalf("opposite-phase stereo Peak = %.6f, want 1.0", a.Peak())
 	}
 	tdOpp := a.TimeDomainData(nil)
@@ -511,16 +511,16 @@ func TestAnalyserSoftwareMixerAndVoiceBitIdentical(t *testing.T) {
 	if gotBin != targetBin {
 		t.Fatalf("bus peak bin = %d, want %d", gotBin, targetBin)
 	}
-	if math.Abs(float64(gotDB)-20*math.Log10(0.5)) > 0.1 {
+	if !(math.Abs(float64(gotDB)-20*math.Log10(0.5)) <= 0.1) {
 		t.Fatalf("bus peak dB = %.2f, want ~-6.02", gotDB)
 	}
 	if an.BandEnergy(freqHz-150, freqHz+150) <= an.BandEnergy(5000, 12000)*10 {
 		t.Fatalf("bus BandEnergy did not isolate tone around %.1f Hz", freqHz)
 	}
-	if math.Abs(float64(an.RMS())-0.5/math.Sqrt2) > 1e-3 {
+	if !(math.Abs(float64(an.RMS())-0.5/math.Sqrt2) <= 1e-3) {
 		t.Fatalf("bus RMS = %.4f, want %.4f", an.RMS(), 0.5/math.Sqrt2)
 	}
-	if math.Abs(float64(an.Peak())-0.5) > 1e-3 {
+	if !(math.Abs(float64(an.Peak())-0.5) <= 1e-3) {
 		t.Fatalf("bus Peak = %.4f, want 0.5", an.Peak())
 	}
 	td := an.TimeDomainData(nil)
@@ -707,7 +707,7 @@ func TestAnalyserZeroAllocAndConcurrentRace(t *testing.T) {
 					return
 				}
 				for _, v := range fg {
-					if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 || v > 1 {
+					if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 || !(v <= 1) {
 						t.Errorf("invalid concurrent FrequencyData value %v", v)
 						return
 					}
@@ -724,11 +724,11 @@ func TestAnalyserZeroAllocAndConcurrentRace(t *testing.T) {
 						return
 					}
 				}
-				if math.IsNaN(float64(avg)) || math.IsInf(float64(avg), 0) || avg < 0 || avg > 1 {
+				if math.IsNaN(float64(avg)) || math.IsInf(float64(avg), 0) || avg < 0 || !(avg <= 1) {
 					t.Errorf("invalid concurrent AverageFrequency %v", avg)
 					return
 				}
-				if math.IsNaN(float64(band)) || math.IsInf(float64(band), 0) || band < 0 || band > 1 {
+				if math.IsNaN(float64(band)) || math.IsInf(float64(band), 0) || band < 0 || !(band <= 1) {
 					t.Errorf("invalid concurrent BandEnergy %v", band)
 					return
 				}
@@ -793,7 +793,7 @@ func TestAnalyserEdgeCasesAndSanitization(t *testing.T) {
 	}
 	an.Push(bad)
 	for i, v := range an.FrequencyData(nil) {
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 || v > 1 {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 || !(v <= 1) {
 			t.Fatalf("corrupt norm[%d] = %v", i, v)
 		}
 	}
@@ -803,7 +803,7 @@ func TestAnalyserEdgeCasesAndSanitization(t *testing.T) {
 		}
 	}
 	for i, v := range an.TimeDomainData(nil) {
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || math.Abs(float64(v)) > 1e6 {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || !(math.Abs(float64(v)) <= 1e6) {
 			t.Fatalf("corrupt TimeDomainData[%d] = %v", i, v)
 		}
 	}
@@ -834,7 +834,7 @@ func TestAnalyserEdgeCasesAndSanitization(t *testing.T) {
 	if gotBin, _ := peakBinOf(an.FrequencyDataDB(nil)); gotBin != bin {
 		t.Fatalf("failed to recover after corrupt PCM: peak bin = %d, want %d", gotBin, bin)
 	}
-	if math.Abs(float64(an.RMS())-0.5/math.Sqrt2) > 1e-3 {
+	if !(math.Abs(float64(an.RMS())-0.5/math.Sqrt2) <= 1e-3) {
 		t.Fatalf("RMS failed to recover after corrupt PCM: got %.4f", an.RMS())
 	}
 
@@ -876,10 +876,10 @@ func TestAnalyserEdgeCasesAndSanitization(t *testing.T) {
 		hiSmooth := sound.NewAnalyser(opts)
 		hiSmooth.Push(tone64)
 		v := hiSmooth.AverageFrequency()
-		if math.IsNaN(float64(v)) || !(v > 0) || v > 1 {
+		if math.IsNaN(float64(v)) || !(v > 0) || !(v <= 1) {
 			t.Fatalf("Smoothing=%v produced invalid avg=%v, want in (0, 1]", sm, v)
 		}
-		if prevHighAvg >= 0 && v != prevHighAvg {
+		if !(prevHighAvg < 0) && v != prevHighAvg {
 			t.Fatalf("non-monotonic clamp near 1.0: Smoothing=%v avg=%v != previous %v", sm, v, prevHighAvg)
 		}
 		prevHighAvg = v
@@ -997,7 +997,7 @@ func TestAnalyserPushAfterInstanceAndProcessSamples(t *testing.T) {
 	if b, _ := peakBinOf(an.FrequencyDataDB(nil)); b != directBin {
 		t.Fatalf("after detach+Push peak bin = %d, want %d", b, directBin)
 	}
-	if math.Abs(float64(an.Peak())-0.6) > 1e-2 {
+	if !(math.Abs(float64(an.Peak())-0.6) <= 1e-2) {
 		t.Fatalf("after detach+Push Peak = %.4f, want ~0.6", an.Peak())
 	}
 
@@ -1028,7 +1028,7 @@ func TestAnalyserPushAfterInstanceAndProcessSamples(t *testing.T) {
 	if b, _ := peakBinOf(an.FrequencyDataDB(nil)); b != monoBin {
 		t.Fatalf("after ProcessSamples+PushMono peak bin = %d, want %d", b, monoBin)
 	}
-	if math.Abs(float64(an.Peak())-0.75) > 1e-2 {
+	if !(math.Abs(float64(an.Peak())-0.75) <= 1e-2) {
 		t.Fatalf("after ProcessSamples+PushMono Peak = %.4f, want ~0.75", an.Peak())
 	}
 
@@ -1066,7 +1066,7 @@ func TestAnalyserPartialFramesChannelMismatchBandEdgesAndZeroValue(t *testing.T)
 	}
 	stereoWithTrail[128] = 99.0 // partial trailing frame must be ignored, not drop the 64 complete frames
 	a.Push(stereoWithTrail)
-	if math.Abs(float64(a.RMS())-0.5) > 1e-4 || math.Abs(float64(a.Peak())-0.5) > 1e-4 {
+	if !(math.Abs(float64(a.RMS())-0.5) <= 1e-4) || !(math.Abs(float64(a.Peak())-0.5) <= 1e-4) {
 		t.Fatalf("partial trailing frame Push: rms=%v peak=%v, want 0.5 / 0.5", a.RMS(), a.Peak())
 	}
 
@@ -1152,10 +1152,10 @@ func TestAnalyserPartialFramesChannelMismatchBandEdgesAndZeroValue(t *testing.T)
 		dc[i] = 0.5
 	}
 	bandAn.Push(dc)
-	if e := bandAn.BandEnergy(0, 0); e < 0.9 || e > 1.0 {
+	if e := bandAn.BandEnergy(0, 0); e < 0.9 || !(e <= 1.0) {
 		t.Fatalf("DC BandEnergy(0, 0) = %v, want ~0.94", e)
 	}
-	if e := bandAn.BandEnergy(-100, 200); !(e > 0) || e > 1 {
+	if e := bandAn.BandEnergy(-100, 200); !(e > 0) || !(e <= 1) {
 		t.Fatalf("DC BandEnergy(-100, 200) = %v, want in (0, 1]", e)
 	}
 
@@ -1167,7 +1167,7 @@ func TestAnalyserPartialFramesChannelMismatchBandEdgesAndZeroValue(t *testing.T)
 	if e := bandAn.BandEnergy(freq1k, freq1k); e < 0.9 {
 		t.Fatalf("exact bin BandEnergy(%.2f, %.2f) = %v, want >= 0.9", freq1k, freq1k, e)
 	}
-	if e := bandAn.BandEnergy(500, 40000); !(e > 0) || e > 1 {
+	if e := bandAn.BandEnergy(500, 40000); !(e > 0) || !(e <= 1) {
 		t.Fatalf("spanning-Nyquist BandEnergy(500, 40000) = %v, want in (0, 1]", e)
 	}
 	// Near-Nyquist narrow band at highest bin (k = n/2 - 1 = 511 -> 23953.125 Hz).

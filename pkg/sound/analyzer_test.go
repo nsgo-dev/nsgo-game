@@ -92,41 +92,41 @@ func TestAnalyzerPureSineFFTAndMeters(t *testing.T) {
 				t.Fatalf("peak bin = %d (%.1f Hz), want %d (%.1f Hz)", bestBin, snap.BinFrequency(bestBin), tc.bin, freq)
 			}
 			gotPeakFreq := snap.PeakFrequency()
-			if math.Abs(gotPeakFreq-freq) > float64(tc.sampleRate)/float64(tc.fftSize)*0.25 {
+			if !(math.Abs(gotPeakFreq-freq) <= float64(tc.sampleRate)/float64(tc.fftSize)*0.25) {
 				t.Fatalf("PeakFrequency = %.2f Hz, want %.2f Hz", gotPeakFreq, freq)
 			}
 
 			// Hann-normalized magnitude at bin center should match sine amplitude within ±0.5 dB.
 			wantPeakDB := 20 * math.Log10(tc.amp)
 			gotBinDB := float64(snap.MagnitudeDB(tc.bin))
-			if math.Abs(gotBinDB-wantPeakDB) > 0.5 {
+			if !(math.Abs(gotBinDB-wantPeakDB) <= 0.5) {
 				t.Fatalf("bin %d magnitude = %.2f dBFS, want %.2f dBFS (±0.5 dB)", tc.bin, gotBinDB, wantPeakDB)
 			}
 
 			// RMS dBFS = 20*log10(amp / sqrt(2)).
 			wantRMSDB := 20 * math.Log10(tc.amp/math.Sqrt2)
-			if math.Abs(float64(snap.RMSDB)-wantRMSDB) > 0.5 {
+			if !(math.Abs(float64(snap.RMSDB)-wantRMSDB) <= 0.5) {
 				t.Fatalf("RMSDB = %.2f dBFS, want %.2f dBFS (±0.5 dB)", snap.RMSDB, wantRMSDB)
 			}
 			for c := range tc.channels {
-				if math.Abs(float64(snap.ChannelRMSDB[c])-wantRMSDB) > 0.5 {
+				if !(math.Abs(float64(snap.ChannelRMSDB[c])-wantRMSDB) <= 0.5) {
 					t.Fatalf("ChannelRMSDB[%d] = %.2f, want %.2f (±0.5 dB)", c, snap.ChannelRMSDB[c], wantRMSDB)
 				}
-				if math.Abs(float64(snap.ChannelPeakDB[c])-wantPeakDB) > 0.5 {
+				if !(math.Abs(float64(snap.ChannelPeakDB[c])-wantPeakDB) <= 0.5) {
 					t.Fatalf("ChannelPeakDB[%d] = %.2f, want %.2f (±0.5 dB)", c, snap.ChannelPeakDB[c], wantPeakDB)
 				}
 			}
-			if math.Abs(float64(snap.TruePeakDB)-wantPeakDB) > 0.5 {
+			if !(math.Abs(float64(snap.TruePeakDB)-wantPeakDB) <= 0.5) {
 				t.Fatalf("TruePeakDB = %.2f dBFS, want %.2f dBFS (±0.5 dB)", snap.TruePeakDB, wantPeakDB)
 			}
 
 			// ITU-R BS.1770 K-weighted LUFS for a ~1 kHz sine:
 			// Mono: LUFS ≈ RMS dBFS; Stereo (identical L&R): LUFS ≈ RMS dBFS + 3.01 dB = Peak dBFS.
 			wantLUFS := wantRMSDB + 10*math.Log10(float64(tc.channels))
-			if math.Abs(float64(snap.MomentaryLUFS)-wantLUFS) > 0.5 {
+			if !(math.Abs(float64(snap.MomentaryLUFS)-wantLUFS) <= 0.5) {
 				t.Fatalf("MomentaryLUFS = %.2f, want %.2f (±0.5 dB)", snap.MomentaryLUFS, wantLUFS)
 			}
-			if math.Abs(float64(snap.ShortTermLUFS)-wantLUFS) > 0.5 {
+			if !(math.Abs(float64(snap.ShortTermLUFS)-wantLUFS) <= 0.5) {
 				t.Fatalf("ShortTermLUFS = %.2f, want %.2f (±0.5 dB)", snap.ShortTermLUFS, wantLUFS)
 			}
 
@@ -156,11 +156,11 @@ func TestAnalyzerPureSineFFTAndMeters(t *testing.T) {
 				localPow += v * v
 			}
 			localRMS := math.Sqrt(localPow)
-			if math.Abs(20*math.Log10(localRMS/wantBandRMS)) > 0.5 {
+			if !(math.Abs(20*math.Log10(localRMS/wantBandRMS)) <= 0.5) {
 				t.Fatalf("local band RMS around band %d = %.4f, want %.4f (±0.5 dB)", bandIdx, localRMS, wantBandRMS)
 			}
 			// Parseval conservation: sum of squared band energies must not exceed signal RMS^2.
-			if totalBandPow > wantBandRMS*wantBandRMS*1.08 {
+			if !(totalBandPow <= wantBandRMS*wantBandRMS*1.08) {
 				t.Fatalf("total band power %.5f exceeds Parseval RMS^2 %.5f (boundary bin double-counting)", totalBandPow, wantBandRMS*wantBandRMS)
 			}
 		})
@@ -179,7 +179,7 @@ func TestAnalyzerTruePeakInterSample(t *testing.T) {
 	feedBlocks(t, an.Process, pcm, 256, 1)
 	snap := an.Snapshot()
 	// Sample peak is -3.01 dBFS; 4x Lanczos-4 true peak must detect the inter-sample peak near 0 dBFS.
-	if snap.TruePeakDB < -0.5 || snap.TruePeakDB > 0.5 {
+	if snap.TruePeakDB < -0.5 || !(snap.TruePeakDB <= 0.5) {
 		t.Fatalf("inter-sample TruePeakDB = %.2f dBFS, want ~0.0 dBFS (±0.5 dB)", snap.TruePeakDB)
 	}
 }
@@ -374,7 +374,7 @@ func TestVisemeClassificationLiveAndOffline(t *testing.T) {
 	}
 
 	silSample := track1.Sample(250 * time.Millisecond)
-	if silSample.Dominant != sound.VisemeSil || silSample.JawOpen > 0.05 {
+	if silSample.Dominant != sound.VisemeSil || !(silSample.JawOpen <= 0.05) {
 		t.Fatalf("silence sample = dominant %s jawOpen %.3f, want sil / ~0", silSample.Dominant, silSample.JawOpen)
 	}
 
@@ -390,12 +390,12 @@ func TestVisemeClassificationLiveAndOffline(t *testing.T) {
 	if ssSample.Dominant != sound.VisemeSS {
 		t.Fatalf("sibilant sample dominant = %s (SS=%.3f, CH=%.3f, aa=%.3f), want SS", ssSample.Dominant, ssSample.Weight(sound.VisemeSS), ssSample.Weight(sound.VisemeCH), ssSample.Weight(sound.VisemeAA))
 	}
-	if ssSample.JawOpen >= aaSample.JawOpen {
+	if !(ssSample.JawOpen < aaSample.JawOpen) {
 		t.Fatalf("expected sibilant JawOpen (%.3f) < vowel JawOpen (%.3f)", ssSample.JawOpen, aaSample.JawOpen)
 	}
 
 	endSil := track1.Sample(1850 * time.Millisecond)
-	if endSil.Dominant != sound.VisemeSil || endSil.JawOpen > 0.05 {
+	if endSil.Dominant != sound.VisemeSil || !(endSil.JawOpen <= 0.05) {
 		t.Fatalf("trailing silence dominant = %s jawOpen %.3f, want sil / ~0", endSil.Dominant, endSil.JawOpen)
 	}
 
@@ -432,13 +432,13 @@ func TestVisemeClassificationLiveAndOffline(t *testing.T) {
 
 	feedBlocks(t, live.Process, toF32(genSibilantSS(sr, segFrames, 0.5)), 256, 1)
 	sLive := live.Snapshot().Visemes
-	if sLive.Dominant != sound.VisemeSS || sLive.JawOpen >= vLive.JawOpen {
+	if sLive.Dominant != sound.VisemeSS || !(sLive.JawOpen < vLive.JawOpen) {
 		t.Fatalf("live sibilant = dominant %s jawOpen %.3f, want SS / < %.3f", sLive.Dominant, sLive.JawOpen, vLive.JawOpen)
 	}
 
 	feedBlocks(t, live.Process, make([]float32, segFrames), 256, 1)
 	silLive := live.Snapshot().Visemes
-	if silLive.Dominant != sound.VisemeSil || silLive.JawOpen > 0.05 {
+	if silLive.Dominant != sound.VisemeSil || !(silLive.JawOpen <= 0.05) {
 		t.Fatalf("live silence = dominant %s jawOpen %.3f, want sil / ~0", silLive.Dominant, silLive.JawOpen)
 	}
 }
@@ -603,7 +603,7 @@ func TestAnalyzerDefaultsSubHopClampingAndSmoothing(t *testing.T) {
 	rawAn.Process(tone)
 	sSm, sRaw := smAn.Snapshot(), rawAn.Snapshot()
 	for i := range sRaw.Bands {
-		if math.Abs(float64(sSm.Bands[i]-sRaw.Bands[i])) > 1e-5 {
+		if !(math.Abs(float64(sSm.Bands[i]-sRaw.Bands[i])) <= 1e-5) {
 			t.Fatalf("first-frame smoothing asymmetry at band %d: smoothed=%v raw=%v", i, sSm.Bands[i], sRaw.Bands[i])
 		}
 	}
@@ -634,7 +634,7 @@ func TestAnalyzerMonoAndSixChannelLUFSAndZeroAlloc(t *testing.T) {
 	feedBlocks(t, anL.Process, lOnly, 256, 6)
 	feedBlocks(t, anLs.Process, lsOnly, 256, 6)
 	diff := float64(anLs.Snapshot().MomentaryLUFS - anL.Snapshot().MomentaryLUFS)
-	if math.Abs(diff-1.5) > 0.15 {
+	if !(math.Abs(diff-1.5) <= 0.15) {
 		t.Fatalf("5.1 surround Ls - L LUFS = %.2f dB, want +1.5 dB (±0.15)", diff)
 	}
 

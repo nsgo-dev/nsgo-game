@@ -141,13 +141,13 @@ func TestPlayHandleStolenWithFadeStopsAndFollowsVolume(t *testing.T) {
 	h.app.Advance(100 * time.Millisecond)
 	h.app.Settle()
 	pbs := h.playbacks(hitAURI)
-	if old.Ended() || newer.Ended() || math.Abs(float64(pbs[0].Volume-0.5)) > 0.1 {
+	if old.Ended() || newer.Ended() || !(math.Abs(float64(pbs[0].Volume-0.5)) <= 0.1) {
 		t.Fatalf("mid-fade: ended %v and %v, volume %v; want both playing, the older near 0.5", old.Ended(), newer.Ended(), pbs[0].Volume)
 	}
 	// A volume change reaches the fading voice too.
 	old.SetVolume(0.5)
 	h.app.Settle()
-	if math.Abs(float64(pbs[0].Volume-0.25)) > 0.06 {
+	if !(math.Abs(float64(pbs[0].Volume-0.25)) <= 0.06) {
 		t.Fatalf("SetVolume while fading: %v, want near 0.25", pbs[0].Volume)
 	}
 	old.Stop()
@@ -185,7 +185,7 @@ func TestPlayHandleRealtimeStopsOneVoice(t *testing.T) {
 	}
 	b.Stop()
 	renderBlocks(out, 4, 256, 2)
-	if rest := rmsFloat32(renderBlocks(out, 16, 256, 2)); rest > 1e-4 {
+	if rest := rmsFloat32(renderBlocks(out, 16, 256, 2)); !(rest <= 1e-4) {
 		t.Fatalf("RMS %v after stopping both, want silence", rest)
 	}
 }

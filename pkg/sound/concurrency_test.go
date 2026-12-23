@@ -445,7 +445,7 @@ func TestConcurrencyStealFadeSmoothlyFadesOutAndStops(t *testing.T) {
 	// Halfway through 100ms steal fade: hitA volume should be near 0.4 and still playing.
 	h.app.Advance(50 * time.Millisecond)
 	h.app.Settle()
-	if pbA.Ended || math.Abs(float64(pbA.Volume-0.4)) > 0.1 {
+	if pbA.Ended || !(math.Abs(float64(pbA.Volume-0.4)) <= 0.1) {
 		t.Fatalf("halfway through steal fade: ended=%v vol=%v, want ~0.4", pbA.Ended, pbA.Volume)
 	}
 
@@ -492,7 +492,7 @@ func TestConcurrencyGroupDuckEnvelopeAttackAndRelease(t *testing.T) {
 	}
 	h.app.Advance(50 * time.Millisecond)
 	h.app.Settle()
-	if math.Abs(float64(pbA.Volume-0.75)) > 0.1 {
+	if !(math.Abs(float64(pbA.Volume-0.75)) <= 0.1) {
 		t.Fatalf("mid-attack hitA volume = %v, want ~0.75", pbA.Volume)
 	}
 	h.app.Advance(60 * time.Millisecond)
@@ -508,7 +508,7 @@ func TestConcurrencyGroupDuckEnvelopeAttackAndRelease(t *testing.T) {
 		t.Fatal("hitB should have ended naturally")
 	}
 	// ~50ms into release: hitA should be recovering between 0.5 and 1.0.
-	if pbA.Volume <= 0.55 || pbA.Volume >= 0.95 {
+	if pbA.Volume <= 0.55 || !(pbA.Volume < 0.95) {
 		t.Fatalf("mid-release hitA volume = %v, want between 0.55 and 0.95", pbA.Volume)
 	}
 	h.app.Advance(100 * time.Millisecond)
@@ -543,7 +543,7 @@ func TestBusDuckingMusicByDialogueAndRelease(t *testing.T) {
 	}
 	h.app.Advance(50 * time.Millisecond)
 	h.app.Settle()
-	if math.Abs(float64(bgm.Volume-0.8)) > 0.08 {
+	if !(math.Abs(float64(bgm.Volume-0.8)) <= 0.08) {
 		t.Fatalf("mid-attack music volume = %v, want ~0.8", bgm.Volume)
 	}
 	h.app.Advance(60 * time.Millisecond)
@@ -568,7 +568,7 @@ func TestBusDuckingMusicByDialogueAndRelease(t *testing.T) {
 	if !h.playbacks(voiceURI)[1].Ended {
 		t.Fatal("second voice should have ended")
 	}
-	if math.Abs(float64(bgm.Volume-0.8)) > 0.08 {
+	if !(math.Abs(float64(bgm.Volume-0.8)) <= 0.08) {
 		t.Fatalf("mid-release music volume = %v, want ~0.8", bgm.Volume)
 	}
 

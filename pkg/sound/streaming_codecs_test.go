@@ -259,7 +259,7 @@ func TestExtendedWAVStreamAndDecodeWAV(t *testing.T) {
 				t.Fatalf("DecodeWAV shape = (%d Hz, %d ch, %d samples), want (%d, %d, %d)", gotSR, gotCh, len(got), sr, ch, len(src))
 			}
 			for i := range src {
-				if diff := math.Abs(got[i] - src[i]); diff > tc.tol {
+				if diff := math.Abs(got[i] - src[i]); !(diff <= tc.tol) {
 					t.Fatalf("DecodeWAV sample %d diff %g > %g", i, diff, tc.tol)
 				}
 			}
@@ -301,7 +301,7 @@ func TestExtendedWAVStreamAndDecodeWAV(t *testing.T) {
 				t.Fatalf("ReadFrames after seek = (%d, %v)", n, err)
 			}
 			for i := range 64 * ch {
-				if diff := math.Abs(float64(buf[i]) - src[777*ch+i]); diff > tc.tol {
+				if diff := math.Abs(float64(buf[i]) - src[777*ch+i]); !(diff <= tc.tol) {
 					t.Fatalf("seek sample %d diff %g > %g", i, diff, tc.tol)
 				}
 			}
@@ -335,7 +335,7 @@ func TestFLACStreamAndSeek(t *testing.T) {
 			t.Fatalf("FLAC decoded %d samples, want %d", len(got), len(ref))
 		}
 		for i := range ref {
-			if math.Abs(float64(got[i]-ref[i])) > 1e-5 {
+			if !(math.Abs(float64(got[i]-ref[i])) <= 1e-5) {
 				t.Fatalf("FLAC %d-bit sample %d = %v, want %v", bps, i, got[i], ref[i])
 			}
 		}
@@ -349,7 +349,7 @@ func TestFLACStreamAndSeek(t *testing.T) {
 			t.Fatalf("FLAC ReadFrames after seek = (%d, %v)", n, err)
 		}
 		for i := range 128 * 2 {
-			if math.Abs(float64(buf[i]-ref[1500*2+i])) > 1e-5 {
+			if !(math.Abs(float64(buf[i]-ref[1500*2+i])) <= 1e-5) {
 				t.Fatalf("FLAC %d-bit seek sample %d = %v, want %v", bps, i, buf[i], ref[1500*2+i])
 			}
 		}
@@ -507,7 +507,7 @@ func TestSincResamplerAttenuatesNyquistAlias96kTo48k(t *testing.T) {
 	passOut := make([]float32, frames/2)
 	gotP, _ := readAllTrackFrames(passTrack, passOut)
 	passMag := goertzelMag(passOut[128:gotP-128], dstRate, passHz)
-	if math.Abs(passMag-1.0) > 0.05 {
+	if !(math.Abs(passMag-1.0) <= 0.05) {
 		t.Fatalf("96k->48k 1 kHz passband magnitude = %g, want ~1.0", passMag)
 	}
 }
@@ -554,7 +554,7 @@ func TestStreamTrackSampleAccurateLoopZeroClicks(t *testing.T) {
 	maxStep := 2*math.Pi*freq/sr + 1e-4
 	for i := 1; i < len(out); i++ {
 		diff := math.Abs(float64(out[i] - out[i-1]))
-		if diff > maxStep {
+		if !(diff <= maxStep) {
 			t.Fatalf("click/discontinuity at frame %d: prev=%v cur=%v diff=%g > %g", i, out[i-1], out[i], diff, maxStep)
 		}
 	}
@@ -686,7 +686,7 @@ func TestMultiStemSampleLockedOver10kFrames(t *testing.T) {
 	for f := range 128 {
 		want := 0.5 * math.Sin(2*math.Pi*freq*float64(totalRender-512+f)/sr)
 		got := float64(buf[f*2])
-		if math.Abs(got-want) > 1e-3 {
+		if !(math.Abs(got-want) <= 1e-3) {
 			t.Fatalf("phase drift at frame %d: got=%v want=%v", totalRender-512+f, got, want)
 		}
 	}
@@ -844,7 +844,7 @@ func TestMultiStemMixedSampleRateSeekAndLoop(t *testing.T) {
 	// If the two stems are phase-locked (0.25 + 0.25 = 0.50 amplitude), peak of last block is ~0.50.
 	// If they drifted out of phase, destructive interference drops the peak or distorts correlation.
 	p := peakAbs(last)
-	if p < 0.45 || p > 0.55 {
+	if p < 0.45 || !(p <= 0.55) {
 		t.Fatalf("mixed-rate multi-stem peak after seek+loop = %v, want ~0.50", p)
 	}
 }
@@ -1128,9 +1128,7 @@ func peakAbs(samples []float32) float32 {
 		if v < 0 {
 			v = -v
 		}
-		if v > p {
-			p = v
-		}
+		p = max(p, v)
 	}
 	return p
 }

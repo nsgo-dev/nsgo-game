@@ -86,7 +86,7 @@ func TestEQPeakingAndShelfBands(t *testing.T) {
 		out := append([]float64(nil), in...)
 		eq.ProcessSamples(out, rate, 1)
 		ratio := rmsLevel(out[rate/8:]) / rmsLevel(in[rate/8:])
-		if ratio < tc.minRatio || ratio > tc.maxRatio {
+		if ratio < tc.minRatio || !(ratio <= tc.maxRatio) {
 			t.Errorf("offline %s (%g Hz): gain ratio = %v, want [%v, %v]", tc.name, tc.hz, ratio, tc.minRatio, tc.maxRatio)
 		}
 
@@ -94,7 +94,7 @@ func TestEQPeakingAndShelfBands(t *testing.T) {
 		in32 := sineFloat32(tc.hz, rate/2, rate, 1)
 		out32 := runStreamed(eq, in32, rate, 1, 256)
 		ratio32 := rmsFloat32(out32[rate/8:]) / rmsFloat32(in32[rate/8:])
-		if ratio32 < tc.minRatio || ratio32 > tc.maxRatio {
+		if ratio32 < tc.minRatio || !(ratio32 <= tc.maxRatio) {
 			t.Errorf("stateful %s (%g Hz): gain ratio = %v, want [%v, %v]", tc.name, tc.hz, ratio32, tc.minRatio, tc.maxRatio)
 		}
 	}
@@ -113,7 +113,7 @@ func TestLookaheadLimiterTruePeakCeilingAndRelease(t *testing.T) {
 	in[1000] = 5.0
 	out := append([]float64(nil), in...)
 	sound.LookaheadLimiter(ceilingDB, 50).ProcessSamples(out, rate, 1)
-	if p := peak(out); p > ceiling+1e-12 {
+	if p := peak(out); !(p <= ceiling+1e-12) {
 		t.Fatalf("offline lookahead limiter peak = %v, exceeds ceiling %v", p, ceiling)
 	}
 
@@ -128,7 +128,7 @@ func TestLookaheadLimiterTruePeakCeilingAndRelease(t *testing.T) {
 	steadySamplePeak := peak(ispOut[rate/16 : rate/4-rate/16])
 	// Reconstructed true peak of an attenuated Fs/4 45° wave is sqrt(2) * samplePeak.
 	estTruePeak := steadySamplePeak * math.Sqrt2
-	if estTruePeak > ceiling*1.02 {
+	if !(estTruePeak <= ceiling*1.02) {
 		t.Fatalf("inter-sample true peak = %v (sample peak %v), want <= ceiling %v", estTruePeak, steadySamplePeak, ceiling)
 	}
 
@@ -154,7 +154,7 @@ func TestLookaheadLimiterTruePeakCeilingAndRelease(t *testing.T) {
 		in32[i] = float32(3.0 * math.Sin(2*math.Pi*440*float64(i)/float64(rate)))
 	}
 	out32 := runStreamed(sound.LookaheadLimiter(ceilingDB, 50), in32, rate, 1, 128)
-	if p := peakFloat32(out32); p > ceiling+1e-6 {
+	if p := peakFloat32(out32); !(p <= ceiling+1e-6) {
 		t.Fatalf("stateful lookahead limiter peak = %v, exceeds ceiling %v", p, ceiling)
 	}
 }
@@ -166,10 +166,10 @@ func TestAllBuiltinEffectsStatefulContinuity(t *testing.T) {
 	imp := make([]float32, 1024)
 	imp[0] = 1
 	delayed := runStreamed(sound.Delay(10*time.Millisecond, 0.5, 1.0), imp, rate, 1, 128)
-	if math.Abs(float64(delayed[480])-1.0) > 1e-4 {
+	if !(math.Abs(float64(delayed[480])-1.0) <= 1e-4) {
 		t.Fatalf("stateful delay echo at frame 480 = %v, want 1.0", delayed[480])
 	}
-	if math.Abs(float64(delayed[960])-0.5) > 1e-4 {
+	if !(math.Abs(float64(delayed[960])-0.5) <= 1e-4) {
 		t.Fatalf("stateful delay second echo at frame 960 = %v, want 0.5", delayed[960])
 	}
 
@@ -189,7 +189,7 @@ func TestAllBuiltinEffectsStatefulContinuity(t *testing.T) {
 	bcSingle := runStreamed(sound.Bitcrush(8, 5), bcIn, rate, 1, 256)
 	bcChunked := runStreamed(sound.Bitcrush(8, 5), bcIn, rate, 1, 32)
 	for i := range bcSingle {
-		if math.Abs(float64(bcSingle[i]-bcChunked[i])) > 1e-6 {
+		if !(math.Abs(float64(bcSingle[i]-bcChunked[i])) <= 1e-6) {
 			t.Fatalf("stateful bitcrush block boundary mismatch at %d: single=%v chunked=%v", i, bcSingle[i], bcChunked[i])
 		}
 	}
@@ -200,11 +200,11 @@ func TestAllBuiltinEffectsStatefulContinuity(t *testing.T) {
 	if len(up) != len(tone) {
 		t.Fatalf("stateful pitchShift +12 changed length %d -> %d", len(tone), len(up))
 	}
-	if got := zeroCrossingHz32(up, rate); math.Abs(got-880) > 88 {
+	if got := zeroCrossingHz32(up, rate); !(math.Abs(got-880) <= 88) {
 		t.Fatalf("stateful pitchShift +12 measured %v Hz, want ~880 Hz", got)
 	}
 	down := runStreamed(sound.PitchShift(-12), tone, rate, 1, 256)
-	if got := zeroCrossingHz32(down, rate); math.Abs(got-220) > 25 {
+	if got := zeroCrossingHz32(down, rate); !(math.Abs(got-220) <= 25) {
 		t.Fatalf("stateful pitchShift -12 measured %v Hz, want ~220 Hz", got)
 	}
 
@@ -214,7 +214,7 @@ func TestAllBuiltinEffectsStatefulContinuity(t *testing.T) {
 		"phaser": sound.Phaser(0.5, 0.9, 0.3),
 	} {
 		out := runStreamed(fx, tone, rate, 1, 256)
-		if p := peakFloat32(out); p > 1.5 {
+		if p := peakFloat32(out); !(p <= 1.5) {
 			t.Errorf("stateful %s peak = %v, want bounded", name, p)
 		}
 		if r := rmsFloat32(out); r < 0.2 {
@@ -228,11 +228,11 @@ func TestAllBuiltinEffectsStatefulContinuity(t *testing.T) {
 		stereo[i], stereo[i+1] = 1, -1
 	}
 	monoCollapsed := runStreamed(sound.StereoWidth(0), stereo, rate, 2, 64)
-	if peakFloat32(monoCollapsed) > 1e-6 {
+	if !(peakFloat32(monoCollapsed) <= 1e-6) {
 		t.Fatalf("stateful StereoWidth(0) left peak %v on anti-phase stereo", peakFloat32(monoCollapsed))
 	}
 	pannedRight := runStreamed(sound.Panner(1), stereo, rate, 2, 64)
-	if math.Abs(float64(pannedRight[0])) > 1e-6 || math.Abs(float64(pannedRight[1])+1) > 1e-6 {
+	if !(math.Abs(float64(pannedRight[0])) <= 1e-6) || !(math.Abs(float64(pannedRight[1])+1) <= 1e-6) {
 		t.Fatalf("stateful Panner(1) = (%v, %v), want (0, -1)", pannedRight[0], pannedRight[1])
 	}
 }
@@ -267,7 +267,7 @@ func TestSoftwareMixerSidechainDucking(t *testing.T) {
 		m.MixBuses(dst, map[string][]float32{"music": musicIn})
 		baselineRMS = rmsFloat32(dst)
 	}
-	if math.Abs(baselineRMS-rmsFloat32(musicIn)) > 1e-3 {
+	if !(math.Abs(baselineRMS-rmsFloat32(musicIn)) <= 1e-3) {
 		t.Fatalf("baseline music RMS = %v, want %v", baselineRMS, rmsFloat32(musicIn))
 	}
 
@@ -286,7 +286,7 @@ func TestSoftwareMixerSidechainDucking(t *testing.T) {
 		}
 		duckedRMS = rmsFloat32(musicOnly)
 	}
-	if duckedRMS >= baselineRMS*0.5 {
+	if !(duckedRMS < baselineRMS*0.5) {
 		t.Fatalf("music did not duck while dialogue played: baseline=%v ducked=%v", baselineRMS, duckedRMS)
 	}
 
@@ -326,7 +326,7 @@ func TestSoftwareMixerSidechainSequentialMixAndMultiHop(t *testing.T) {
 	clear(dst)
 	m.Mix(dst, musicIn, "music")
 	unducked := rmsFloat32(dst)
-	if ducked >= unducked*0.5 {
+	if !(ducked < unducked*0.5) {
 		t.Fatalf("sequential Mix sidechain did not duck: ducked=%v unducked=%v", ducked, unducked)
 	}
 
@@ -649,7 +649,7 @@ func TestProcessWAVWithAllNewEffects(t *testing.T) {
 		t.Fatalf("got rate=%d ch=%d len=%d, want %d/%d/%d", gotRate, gotCh, len(samples), rate, 2, len(in))
 	}
 	ceiling := math.Pow(10, -1.0/20)
-	if p := peak(samples); p > ceiling+0.001 {
+	if p := peak(samples); !(p <= ceiling+0.001) {
 		t.Fatalf("ProcessWAV output peak %v exceeded -1 dBFS ceiling %v", p, ceiling)
 	}
 }

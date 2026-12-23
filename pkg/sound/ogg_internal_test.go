@@ -269,7 +269,7 @@ func TestPlatformSourceTranscodesOggToWAV(t *testing.T) {
 		t.Fatalf("WAV = %d Hz %d ch %d samples, want %d Hz %d ch %d samples", rate, channels, len(samples), want.SampleRate, want.Channels, len(want.Samples))
 	}
 	for i, v := range samples {
-		if math.Abs(v-want.Samples[i]) > 1.0/32767 {
+		if !(math.Abs(v-want.Samples[i]) <= 1.0/32767) {
 			t.Fatalf("sample %d = %v, want %v within one 16-bit step", i, v, want.Samples[i])
 		}
 	}

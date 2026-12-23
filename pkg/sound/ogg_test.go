@@ -29,7 +29,7 @@ func TestDecodeOgg(t *testing.T) {
 	}
 	var peak float64
 	for _, v := range pcm.Samples {
-		if v < -1 || v > 1 {
+		if v < -1 || !(v <= 1) {
 			t.Fatalf("sample %v outside [-1, 1]", v)
 		}
 		peak = max(peak, v, -v)

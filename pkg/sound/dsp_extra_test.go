@@ -51,7 +51,7 @@ func TestEQBoostsItsBand(t *testing.T) {
 	out := append([]float64(nil), in...)
 	sound.EQ(sound.EQBand{Hz: 1000, GainDB: 12, Q: 1}).ProcessSamples(out, rate, 1)
 	ratio := rmsLevel(out) / before
-	if ratio < 3 || ratio > 5 {
+	if ratio < 3 || !(ratio <= 5) {
 		t.Fatalf("a +12 dB band multiplied its center by %v, want about 4", ratio)
 	}
 }
@@ -65,10 +65,10 @@ func TestLowShelfLiftsTheLowEndAndLeavesTheHighEnd(t *testing.T) {
 	shelf := sound.LowShelf(400, 12, 0.9)
 	shelf.ProcessSamples(lowOut, rate, 1)
 	shelf.ProcessSamples(highOut, rate, 1)
-	if ratio := rmsLevel(lowOut) / lowBefore; ratio < 2.5 || ratio > 5 {
+	if ratio := rmsLevel(lowOut) / lowBefore; ratio < 2.5 || !(ratio <= 5) {
 		t.Fatalf("a +12 dB low shelf multiplied 100 Hz by %v, want about 4", ratio)
 	}
-	if ratio := rmsLevel(highOut) / highBefore; ratio < 0.8 || ratio > 1.25 {
+	if ratio := rmsLevel(highOut) / highBefore; ratio < 0.8 || !(ratio <= 1.25) {
 		t.Fatalf("a 400 Hz low shelf changed 8 kHz by %v, want about 1", ratio)
 	}
 }
@@ -85,13 +85,13 @@ func TestBandPassAndNotchShapeTheirBand(t *testing.T) {
 	}
 	drop := append([]float64(nil), outside...)
 	sound.BandPass(1000, 3).ProcessSamples(drop, rate, 1)
-	if ratio := rmsLevel(drop) / rmsLevel(outside); ratio > 0.2 {
+	if ratio := rmsLevel(drop) / rmsLevel(outside); !(ratio <= 0.2) {
 		t.Fatalf("a 1 kHz band-pass kept %v of 200 Hz, want at most 0.2", ratio)
 	}
 
 	notched := append([]float64(nil), in...)
 	sound.Notch(1000, 3).ProcessSamples(notched, rate, 1)
-	if ratio := rmsLevel(notched) / rmsLevel(in); ratio > 0.2 {
+	if ratio := rmsLevel(notched) / rmsLevel(in); !(ratio <= 0.2) {
 		t.Fatalf("a 1 kHz notch kept %v of its center, want at most 0.2", ratio)
 	}
 	passed := append([]float64(nil), outside...)
@@ -114,7 +114,7 @@ func TestDistortionShapesStayBoundedAndMix(t *testing.T) {
 	} {
 		out := append([]float64(nil), loud...)
 		sound.Distortion(shape, 18, 1).ProcessSamples(out, rate, 1)
-		if peak(out) > 1.000001 {
+		if !(peak(out) <= 1.000001) {
 			t.Errorf("%s distortion left a peak of %v, want at most 1", name, peak(out))
 		}
 	}
@@ -137,12 +137,12 @@ func TestPannerMovesTheSignalBetweenChannels(t *testing.T) {
 	}
 	left := append([]float64(nil), stereo...)
 	sound.Panner(-1).ProcessSamples(left, rate, 2)
-	if left[0] != 1 || math.Abs(left[1]) > 1e-9 {
+	if left[0] != 1 || !(math.Abs(left[1]) <= 1e-9) {
 		t.Fatalf("pan -1 gave left %v right %v, want the left channel only", left[0], left[1])
 	}
 	center := append([]float64(nil), stereo...)
 	sound.Panner(0).ProcessSamples(center, rate, 2)
-	if math.Abs(center[0]-math.Sqrt2/2) > 1e-9 || math.Abs(center[1]-math.Sqrt2/2) > 1e-9 {
+	if !(math.Abs(center[0]-math.Sqrt2/2) <= 1e-9) || !(math.Abs(center[1]-math.Sqrt2/2) <= 1e-9) {
 		t.Fatalf("pan 0 gave %v and %v, want equal power -3 dB", center[0], center[1])
 	}
 	mono := sineMono(200, rate/10, rate)
@@ -185,7 +185,7 @@ func TestChorusAndPhaserStayBoundedAndChangeTheSignal(t *testing.T) {
 	} {
 		out := append([]float64(nil), in...)
 		fx.ProcessSamples(out, rate, 1)
-		if peak(out) > 1.2 {
+		if !(peak(out) <= 1.2) {
 			t.Errorf("%s peaked at %v, want the input's level", name, peak(out))
 		}
 		if rmsLevel(out) < 0.3 {
@@ -212,7 +212,7 @@ func TestPitchShiftRaisesTheOctaveAndKeepsTheLength(t *testing.T) {
 		t.Fatalf("length %d, want %d", len(out), len(in))
 	}
 	got := zeroCrossingHz(out, rate)
-	if math.Abs(got-880) > 88 {
+	if !(math.Abs(got-880) <= 88) {
 		t.Fatalf("+12 semitones measured %v Hz, want about 880", got)
 	}
 }

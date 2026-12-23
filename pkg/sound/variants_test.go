@@ -62,24 +62,16 @@ func TestCueThreeClipsNoRepeat500PicksAndRanges(t *testing.T) {
 		if p.Index == prev {
 			t.Fatalf("pick %d repeated index %d twice in a row", i, p.Index)
 		}
-		if p.Pitch < 0.9 || p.Pitch > 1.15 {
+		if p.Pitch < 0.9 || !(p.Pitch <= 1.15) {
 			t.Fatalf("pick %d pitch = %v, want in [0.9, 1.15]", i, p.Pitch)
 		}
-		if p.Volume < 0.7 || p.Volume > 0.95 {
+		if p.Volume < 0.7 || !(p.Volume <= 0.95) {
 			t.Fatalf("pick %d volume = %v, want in [0.7, 0.95]", i, p.Volume)
 		}
-		if p.Pitch < minPitch {
-			minPitch = p.Pitch
-		}
-		if p.Pitch > maxPitch {
-			maxPitch = p.Pitch
-		}
-		if p.Volume < minVol {
-			minVol = p.Volume
-		}
-		if p.Volume > maxVol {
-			maxVol = p.Volume
-		}
+		minPitch = min(minPitch, p.Pitch)
+		maxPitch = max(maxPitch, p.Pitch)
+		minVol = min(minVol, p.Volume)
+		maxVol = max(maxVol, p.Volume)
 		counts[p.Index]++
 		prev = p.Index
 	}
@@ -269,7 +261,7 @@ func TestCueEdgeCasesEmptyOneClipTwoClipsAndWindows(t *testing.T) {
 		if !p.Valid() || p.Index != 0 || p.Clip.Name != "solo" {
 			t.Fatalf("1-clip pick %d = %+v, want index 0", i, p)
 		}
-		if p.Pitch < 0.9 || p.Pitch > 1.1 || p.Volume < 0.8 || p.Volume > 1.0 {
+		if p.Pitch < 0.9 || !(p.Pitch <= 1.1) || p.Volume < 0.8 || !(p.Volume <= 1.0) {
 			t.Fatalf("1-clip pick %d out of range: pitch=%v vol=%v", i, p.Pitch, p.Volume)
 		}
 	}
@@ -493,7 +485,7 @@ func TestResamplePitchAndApplyGain(t *testing.T) {
 		}
 		gotFreq := estimateFreqHz(out.Samples, sr)
 		wantFreq := baseFreq * pitch
-		if math.Abs(gotFreq-wantFreq) > 5.0 {
+		if !(math.Abs(gotFreq-wantFreq) <= 5.0) {
 			t.Fatalf("pitch=%v estimated freq = %.2f Hz, want %.2f Hz", pitch, gotFreq, wantFreq)
 		}
 	}
@@ -511,11 +503,11 @@ func TestResamplePitchAndApplyGain(t *testing.T) {
 	left := make([]float64, stereoOut.Frames())
 	for f := range stereoOut.Frames() {
 		left[f] = stereoOut.Samples[f*2]
-		if math.Abs(stereoOut.Samples[f*2+1]-0.25) > 1e-9 {
+		if !(math.Abs(stereoOut.Samples[f*2+1]-0.25) <= 1e-9) {
 			t.Fatalf("stereo right channel drifted at frame %d: %v", f, stereoOut.Samples[f*2+1])
 		}
 	}
-	if fL := estimateFreqHz(left, sr); math.Abs(fL-baseFreq*1.5) > 5.0 {
+	if fL := estimateFreqHz(left, sr); !(math.Abs(fL-baseFreq*1.5) <= 5.0) {
 		t.Fatalf("stereo left freq = %.2f Hz, want %.2f Hz", fL, baseFreq*1.5)
 	}
 
@@ -530,7 +522,7 @@ func TestResamplePitchAndApplyGain(t *testing.T) {
 
 	// ApplyGain scaling, clamping, and non-mutation.
 	scaled := sound.ApplyGain(src, 0.5)
-	if math.Abs(scaled.Samples[10]-src.Samples[10]*0.5) > 1e-12 {
+	if !(math.Abs(scaled.Samples[10]-src.Samples[10]*0.5) <= 1e-12) {
 		t.Fatalf("ApplyGain(0.5) sample mismatch: %v vs %v", scaled.Samples[10], src.Samples[10]*0.5)
 	}
 	muted := sound.ApplyGain(src, -0.5)
@@ -564,7 +556,7 @@ func TestResamplePitchAndApplyGain(t *testing.T) {
 	if !pick.Valid() || rendered.Frames() != int(math.Round(float64(inFrames)/1.2)) {
 		t.Fatalf("PlayPCM: pick=%+v frames=%d", pick, rendered.Frames())
 	}
-	if gotRMS, origRMS := rms(rendered.Samples), rms(decoded.Samples); math.Abs(gotRMS/origRMS-0.5) > 0.02 {
+	if gotRMS, origRMS := rms(rendered.Samples), rms(decoded.Samples); !(math.Abs(gotRMS/origRMS-0.5) <= 0.02) {
 		t.Fatalf("PlayPCM RMS ratio = %v, want ~0.5", gotRMS/origRMS)
 	}
 	if renderedWAV, err := pick.RenderWAV(); err != nil || len(renderedWAV) <= 44 {
@@ -777,10 +769,10 @@ func TestMixerRenderCuePCMWithDSPAndNsgotestPlayback(t *testing.T) {
 	origRMS := rms(lowPCM.Samples[frames/2:])
 	highRatio := rms(highOut.Samples[len(highOut.Samples)/2:]) / origRMS
 	lowRatio := rms(lowOut.Samples[len(lowOut.Samples)/2:]) / origRMS
-	if highRatio > 0.05 {
+	if !(highRatio <= 0.05) {
 		t.Fatalf("RenderCuePCM high-tone RMS ratio = %v, want <= 0.05", highRatio)
 	}
-	if math.Abs(lowRatio-0.32) > 0.04 {
+	if !(math.Abs(lowRatio-0.32) <= 0.04) {
 		t.Fatalf("RenderCuePCM low-tone RMS ratio = %v, want ~0.32", lowRatio)
 	}
 

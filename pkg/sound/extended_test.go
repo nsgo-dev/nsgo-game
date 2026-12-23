@@ -224,7 +224,7 @@ func TestPlaySectionsCrossfadeAndMidFadeHandoff(t *testing.T) {
 	if !intro.Closed {
 		t.Fatal("short intro did not close on mid-fade handoff")
 	}
-	if !loop.Playing || loop.Volume <= 0 || loop.Volume >= 0.45 {
+	if !loop.Playing || loop.Volume <= 0 || !(loop.Volume < 0.45) {
 		t.Fatalf("mid-fade loop: playing=%v volume=%v, want playing mid-fade", loop.Playing, loop.Volume)
 	}
 
@@ -372,7 +372,7 @@ func TestPlayLoopedCrossfadesStopsAndRespectsMixerState(t *testing.T) {
 	}
 
 	m.app.Advance(500 * time.Millisecond)
-	if !prev.Playing || !looped.Playing || math.Abs(float64(prev.Volume+looped.Volume-0.5)) > 0.02 {
+	if !prev.Playing || !looped.Playing || !(math.Abs(float64(prev.Volume+looped.Volume-0.5)) <= 0.02) {
 		t.Fatalf("mid-fade: prev=%v(playing=%v) looped=%v(playing=%v)", prev.Volume, prev.Playing, looped.Volume, looped.Playing)
 	}
 
@@ -412,7 +412,7 @@ func TestPlayLoopedCrossfadesStopsAndRespectsMixerState(t *testing.T) {
 	// Stop(fade) fades out and closes the PlayLooped player.
 	m.music.Stop(500 * time.Millisecond)
 	m.app.Advance(250 * time.Millisecond)
-	if looped.Closed || looped.Volume <= 0 || looped.Volume >= 0.45 {
+	if looped.Closed || looped.Volume <= 0 || !(looped.Volume < 0.45) {
 		t.Fatalf("mid-stop PlayLooped: closed=%v vol=%v", looped.Closed, looped.Volume)
 	}
 	m.app.Advance(350 * time.Millisecond)
@@ -611,7 +611,7 @@ func TestLowPassAttenuatesHighFrequenciesAndPassesLowFrequencies(t *testing.T) {
 	if lowRatio < 0.95 {
 		t.Fatalf("LowPass attenuated 200 Hz too much: ratio=%v, want >= 0.95", lowRatio)
 	}
-	if highRatio > 0.08 {
+	if !(highRatio <= 0.08) {
 		t.Fatalf("LowPass failed to attenuate 6000 Hz: ratio=%v, want <= 0.08", highRatio)
 	}
 }
@@ -631,7 +631,7 @@ func TestHighPassAttenuatesLowFrequenciesAndPassesHighFrequencies(t *testing.T) 
 	hp.ProcessSamples(high, sr, 1)
 	highRatio := rms(high[frames/2:]) / highIn
 
-	if lowRatio > 0.08 {
+	if !(lowRatio <= 0.08) {
 		t.Fatalf("HighPass failed to attenuate 200 Hz: ratio=%v, want <= 0.08", lowRatio)
 	}
 	if highRatio < 0.95 {
@@ -648,7 +648,7 @@ func TestDelayProducesEchoAtExactSampleOffset(t *testing.T) {
 	fx := sound.Delay(100*time.Millisecond, 0.5, 0.4)
 	fx.ProcessSamples(samples, sr, 1)
 
-	if math.Abs(samples[0]-0.6) > 1e-9 {
+	if !(math.Abs(samples[0]-0.6) <= 1e-9) {
 		t.Fatalf("dry impulse at 0 = %v, want 0.6", samples[0])
 	}
 	for i := 1; i < offset; i++ {
@@ -656,10 +656,10 @@ func TestDelayProducesEchoAtExactSampleOffset(t *testing.T) {
 			t.Fatalf("unexpected non-zero sample at %d before echo: %v", i, samples[i])
 		}
 	}
-	if math.Abs(samples[offset]-0.4) > 1e-9 {
+	if !(math.Abs(samples[offset]-0.4) <= 1e-9) {
 		t.Fatalf("first echo at %d = %v, want 0.4", offset, samples[offset])
 	}
-	if math.Abs(samples[2*offset]-0.2) > 1e-9 {
+	if !(math.Abs(samples[2*offset]-0.2) <= 1e-9) {
 		t.Fatalf("second echo at %d = %v, want 0.2", 2*offset, samples[2*offset])
 	}
 
@@ -667,7 +667,7 @@ func TestDelayProducesEchoAtExactSampleOffset(t *testing.T) {
 	stereo := make([]float64, 2*6000)
 	stereo[0] = 1.0
 	fx.ProcessSamples(stereo, sr, 2)
-	if math.Abs(stereo[offset*2]-0.4) > 1e-9 {
+	if !(math.Abs(stereo[offset*2]-0.4) <= 1e-9) {
 		t.Fatalf("stereo left echo = %v, want 0.4", stereo[offset*2])
 	}
 	for f := range 6000 {
@@ -713,7 +713,7 @@ func TestGainBitcrushAndEffectChainReuse(t *testing.T) {
 	sound.Gain(0.5).ProcessSamples(g, sr, 1)
 	wantG := []float64{-0.4, 0.2, 0.5}
 	for i := range g {
-		if math.Abs(g[i]-wantG[i]) > 1e-9 {
+		if !(math.Abs(g[i]-wantG[i]) <= 1e-9) {
 			t.Fatalf("Gain[%d]=%v, want %v", i, g[i], wantG[i])
 		}
 	}
@@ -803,7 +803,7 @@ func TestProcessWAVAndMixerProcessSourcePlayableWithAudio(t *testing.T) {
 	if gotSR != sr || gotCh != 1 || len(decoded) != frames {
 		t.Fatalf("processed WAV header: sr=%d ch=%d samples=%d", gotSR, gotCh, len(decoded))
 	}
-	if rms(decoded[frames/2:])/rms(rawSamples[frames/2:]) > 0.08 {
+	if !(rms(decoded[frames/2:])/rms(rawSamples[frames/2:]) <= 0.08) {
 		t.Fatal("processed WAV did not attenuate 6000 Hz tone through LowPass bus")
 	}
 

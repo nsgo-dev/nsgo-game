@@ -30,14 +30,14 @@ func TestRealFFTMatchesDFTAndRoundTrips(t *testing.T) {
 		for i, x := range in {
 			want += complex(x, 0) * cmplx.Exp(complex(0, -2*math.Pi*float64(k*i)/n))
 		}
-		if cmplx.Abs(spec[k]-want) > 1e-9 {
+		if !(cmplx.Abs(spec[k]-want) <= 1e-9) {
 			t.Fatalf("bin %d = %v, want %v", k, spec[k], want)
 		}
 	}
 	back := make([]float64, n)
 	plan.inverse(spec, back, scratch)
 	for i := range in {
-		if math.Abs(back[i]-in[i]) > 1e-12 {
+		if !(math.Abs(back[i]-in[i]) <= 1e-12) {
 			t.Fatalf("round trip sample %d = %v, want %v", i, back[i], in[i])
 		}
 	}
@@ -135,7 +135,7 @@ func TestConvolutionMatchesDirectConvolution(t *testing.T) {
 				want := directConvolution(inputs[c], taps[c%len(taps)])
 				got := deinterleave(x, tc.busChs, c)
 				for i := range want {
-					if math.Abs(got[i]-want[i]) > 1e-5 {
+					if !(math.Abs(got[i]-want[i]) <= 1e-5) {
 						t.Fatalf("channel %d frame %d = %v, want %v", c, i, got[i], want[i])
 					}
 				}
@@ -173,7 +173,7 @@ func TestConvolutionSkipsSilenceAndResumesExactly(t *testing.T) {
 		want := directConvolution(inputs[c], taps[c])
 		got := deinterleave(x, 2, c)
 		for i := range want {
-			if math.Abs(got[i]-want[i]) > 1e-5 {
+			if !(math.Abs(got[i]-want[i]) <= 1e-5) {
 				t.Fatalf("channel %d frame %d = %v, want %v", c, i, got[i], want[i])
 			}
 		}
@@ -193,7 +193,7 @@ func TestConvolutionOfflineMatchesInstanceAndMixesWet(t *testing.T) {
 	ProcessSamples(samples, 48000, 1, Convolution(ir, 0.25))
 	for i := range samples {
 		want := 0.75*dry[i] + 0.25*wetOnly[i]
-		if math.Abs(samples[i]-want) > 1e-9 {
+		if !(math.Abs(samples[i]-want) <= 1e-9) {
 			t.Fatalf("sample %d = %v, want %v", i, samples[i], want)
 		}
 	}
@@ -203,7 +203,7 @@ func TestConvolutionOfflineMatchesInstanceAndMixesWet(t *testing.T) {
 	}
 	Convolution(ir, 1).(StatefulBusEffect).Instance(48000, 1).Process(block)
 	for i := range block {
-		if math.Abs(float64(block[i])-wetOnly[i]) > 1e-5 {
+		if !(math.Abs(float64(block[i])-wetOnly[i]) <= 1e-5) {
 			t.Fatalf("instance sample %d = %v, offline %v", i, block[i], wetOnly[i])
 		}
 	}
@@ -317,10 +317,10 @@ func TestConvolutionImpulseDecaysWithTheImpulseResponsesRT60(t *testing.T) {
 				}
 				want := measureRT60(t, irCh, ir.SampleRate)
 				got := measureRT60(t, deinterleave(block, 2, c), mixRate)
-				if math.Abs(got-want)/want > 0.03 {
+				if !(math.Abs(got-want)/want <= 0.03) {
 					t.Fatalf("channel %d RT60 = %.4fs, want %.4fs within 3%%", c, got, want)
 				}
-				if math.Abs(want-tc.rt60)/tc.rt60 > 0.1 {
+				if !(math.Abs(want-tc.rt60)/tc.rt60 <= 0.1) {
 					t.Fatalf("channel %d test IR RT60 = %.4fs, built for %.4fs", c, want, tc.rt60)
 				}
 			}
@@ -340,7 +340,7 @@ func TestResampleImpulseResponseKeepsAToneAndItsLength(t *testing.T) {
 	}
 	for i := 1000; i < len(out)-1000; i++ {
 		want := math.Sin(2 * math.Pi * hz * float64(i) / to)
-		if math.Abs(out[i]-want) > 2e-3 {
+		if !(math.Abs(out[i]-want) <= 2e-3) {
 			t.Fatalf("frame %d = %v, want %v", i, out[i], want)
 		}
 	}
@@ -429,7 +429,7 @@ func TestDecodeImpulseResponseFormats(t *testing.T) {
 				t.Fatalf("decoded %d Hz, %d channels, %d frames; want 44100 Hz, 2 channels, 3 frames", ir.SampleRate, ir.Channels, ir.Frames())
 			}
 			for i, want := range samples {
-				if math.Abs(ir.Samples[i]-want) > tc.tol {
+				if !(math.Abs(ir.Samples[i]-want) <= tc.tol) {
 					t.Fatalf("sample %d = %v, want %v", i, ir.Samples[i], want)
 				}
 			}

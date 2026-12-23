@@ -68,7 +68,7 @@ func TestPhysics3DOccluderWallThicknessTriggersLayersAndEarlyRays(t *testing.T) 
 	}
 
 	oneHit := occ.TraceOcclusion(sound.V3(0, 0, 0), sound.V3(0, 0, -5))
-	if !oneHit.Hit || oneHit.WallCount != 1 || math.Abs(float64(oneHit.Thickness-0.4)) > 0.05 {
+	if !oneHit.Hit || oneHit.WallCount != 1 || !(math.Abs(float64(oneHit.Thickness-0.4)) <= 0.05) {
 		t.Fatalf("oneHit = %+v, want Hit=true WallCount=1 Thickness~0.4", oneHit)
 	}
 	if oneHit.Material != sound.AcousticMaterialConcrete {
@@ -76,7 +76,7 @@ func TestPhysics3DOccluderWallThicknessTriggersLayersAndEarlyRays(t *testing.T) 
 	}
 
 	twoHit := occ.TraceOcclusion(sound.V3(0, 0, 0), sound.V3(0, 0, -10))
-	if !twoHit.Hit || twoHit.WallCount != 2 || math.Abs(float64(twoHit.Thickness-2.0)) > 0.1 {
+	if !twoHit.Hit || twoHit.WallCount != 2 || !(math.Abs(float64(twoHit.Thickness-2.0)) <= 0.1) {
 		t.Fatalf("twoHit = %+v, want Hit=true WallCount=2 Thickness~2.0", twoHit)
 	}
 	if twoHit.Material.LowPassHz != sound.AcousticMaterialConcrete.LowPassHz {
@@ -106,7 +106,7 @@ func TestPhysics3DOccluderWallThicknessTriggersLayersAndEarlyRays(t *testing.T) 
 	if len(rayTaps) < 4 || len(rayTaps) > 6 {
 		t.Fatalf("rayTaps len = %d, want in [4, 6]", len(rayTaps))
 	}
-	if math.Abs(rayTaps[0].Delay.Seconds()-0.020) > 0.002 {
+	if !(math.Abs(rayTaps[0].Delay.Seconds()-0.020) <= 0.002) {
 		t.Fatalf("closest ray reflection delay = %v, want ~20ms", rayTaps[0].Delay)
 	}
 }

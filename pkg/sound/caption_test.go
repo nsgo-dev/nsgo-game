@@ -118,25 +118,25 @@ func TestMixerCaptionHandlerReports2D3DAndCueMetadata(t *testing.T) {
 	if !ev2D.Positional || ev2D.Has3D || !ev2D.HasAngle || !(ev2D.Pan < 0) || !(ev2D.Loudness > 0) {
 		t.Errorf("2D left event = %+v, want positional left with angle and loudness", ev2D)
 	}
-	if math.Abs(math.Abs(float64(ev2D.Angle))-math.Pi) > 0.05 {
+	if !(math.Abs(math.Abs(float64(ev2D.Angle))-math.Pi) <= 0.05) {
 		t.Errorf("2D left angle = %v, want ~pi", ev2D.Angle)
 	}
 
 	// 3D ahead: Front ~= +1, Pan ~= 0, Angle ~= -pi/2 (top of screen).
 	evFront := events[1]
-	if !evFront.Positional || !evFront.Has3D || !evFront.HasAngle || evFront.Front < 0.95 || math.Abs(float64(evFront.Pan)) > 0.05 {
+	if !evFront.Positional || !evFront.Has3D || !evFront.HasAngle || evFront.Front < 0.95 || !(math.Abs(float64(evFront.Pan)) <= 0.05) {
 		t.Errorf("3D ahead event = %+v, want Front~+1 Pan~0", evFront)
 	}
-	if math.Abs(float64(evFront.Angle)-(-math.Pi/2)) > 0.05 {
+	if !(math.Abs(float64(evFront.Angle)-(-math.Pi/2)) <= 0.05) {
 		t.Errorf("3D ahead angle = %v, want -pi/2", evFront.Angle)
 	}
 
 	// 3D behind via Play3D: Front ~= -1, Angle ~= +pi/2 (bottom of screen).
 	evBehind := events[2]
-	if !evBehind.Positional || !evBehind.Has3D || !evBehind.HasAngle || evBehind.Front > -0.95 {
+	if !evBehind.Positional || !evBehind.Has3D || !evBehind.HasAngle || !(evBehind.Front <= -0.95) {
 		t.Errorf("3D behind event = %+v, want Front~-1", evBehind)
 	}
-	if math.Abs(float64(evBehind.Angle)-(math.Pi/2)) > 0.05 {
+	if !(math.Abs(float64(evBehind.Angle)-(math.Pi/2)) <= 0.05) {
 		t.Errorf("3D behind angle = %v, want +pi/2", evBehind.Angle)
 	}
 
