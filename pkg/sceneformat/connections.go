@@ -1617,6 +1617,12 @@ func validateConnectionRulesSchema(doc *SceneDoc, vs *varSchema, funcs map[strin
 			if _, _, badArg, badMsg := checkBuiltinArgs(def, dst, c.Args, layers, nil, vs, funcs); badMsg != "" {
 				return fail("args", badArg, badMsg)
 			}
+		} else if !strings.Contains(c.Handler, ".") && dst != nil && dst.Particles != nil && !hasComponent(dst, ParticlesHandlerSet) {
+			if def, ok := lookupBuiltinParticlesHandler(c.Handler); ok {
+				if _, _, badArg, badMsg := checkBuiltinArgs(def, dst, c.Args, layers, nil, vs, funcs); badMsg != "" {
+					return fail("args", badArg, badMsg)
+				}
+			}
 		}
 	}
 	return nil

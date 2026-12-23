@@ -1213,11 +1213,17 @@ func (e *Emitter) simulateSilent(d, step time.Duration) {
 	}
 	prevPaused := e.paused
 	prevSuppress := e.suppressEvents
+	prevScale := e.speedScale
+	prevScaleSet := e.speedScaleSet
 	e.paused = false
 	e.suppressEvents = true
+	e.speedScale = 1
+	e.speedScaleSet = true
 	defer func() {
 		e.paused = prevPaused
 		e.suppressEvents = prevSuppress
+		e.speedScale = prevScale
+		e.speedScaleSet = prevScaleSet
 	}()
 	for rem := d; rem > 0; {
 		dt := step

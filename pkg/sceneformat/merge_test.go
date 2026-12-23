@@ -1455,7 +1455,6 @@ func TestMergeHemisphereAndAreaLightUpgrades(t *testing.T) {
 	}
 }
 
-
 func TestMergeParticlesAutostartAndOnFinished(t *testing.T) {
 	base := &sceneformat.SceneDoc{
 		Version: sceneformat.CurrentVersion,

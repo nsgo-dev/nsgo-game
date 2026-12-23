@@ -630,7 +630,6 @@ func TestAssetsParticles3DLoadsPointCache(t *testing.T) {
 	}
 }
 
-
 func TestParticles3DLifecyclePrewarmStopAndClearOnFinished(t *testing.T) {
 	const emitterYAML = `version: 1
 rate: 60
@@ -714,5 +713,62 @@ seed: 5
 	}
 	if manEm.Emitter.Count() != 0 || manEm.Running || !manEm.Finished {
 		t.Fatalf("after StopAndClearEmitter: count=%d running=%v finished=%v, want 0 false true", manEm.Emitter.Count(), manEm.Running, manEm.Finished)
+	}
+}
+
+func TestParticles3DReentrantRestartInOnFinishedFunc(t *testing.T) {
+	const emitterYAML = `version: 1
+rate: 60
+prewarm: 100ms
+lifetimeMin: 40ms
+lifetimeMax: 40ms
+`
+	fsys := fstest.MapFS{
+		"fx/smoke.particles3d.yaml": &fstest.MapFile{Data: []byte(emitterYAML)},
+	}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "3D Reentrant Restart",
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "main",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "smoke",
+						Particles3D: &sceneformat.Particles3DRef{
+							File:       "fx/smoke.particles3d.yaml",
+							Autostart:  true,
+							OnFinished: "destroy",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	built, err := Build(doc, scene3d.NewNode("root"), NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	em := built.Emitter3D("smoke")
+	restarted := false
+	em.OnFinishedFunc = func() {
+		if !restarted {
+			restarted = true
+			_ = built.StartEmitter("smoke")
+		}
+	}
+
+	if err := built.StopEmitter("smoke"); err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		built.StepParticles(20 * time.Millisecond)
+	}
+	if !restarted {
+		t.Fatal("expected OnFinishedFunc to fire and restart emitter")
+	}
+	if got := built.Emitter3D("smoke"); got == nil || !got.Running || got.Finished || !got.Node.Visible {
+		t.Fatalf("restarted emitter should stay alive, running, and visible, got %+v", got)
 	}
 }

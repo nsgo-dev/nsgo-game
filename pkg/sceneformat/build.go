@@ -537,54 +537,54 @@ type BuiltObject struct {
 	// OnWheel runs during target/bubble for PointerWheel events.
 	OnWheel func(ev *BuiltPointerEvent)
 
-	syncLocalMat       func()
-	inheritedModulate  core.Color
-	hasInheritedMod    bool
-	worldHidden        bool
-	emitterBaseRot     float32
-	emitterZ           int
-	tilingBaseAlpha    float32
-	tilingBaseTint     core.Color
-	tilingBaseBlend    core.CompositeOp
-	nineSliceBaseAlpha float32
-	nineSliceBaseTint  core.Color
-	nineSliceBaseBlend core.CompositeOp
-	graphicsBaseAlpha  float32
-	graphicsBaseTint   core.Color
-	graphicsBaseBlend  core.CompositeOp
-	graphicsSheared    bool
-	skeletonSheared    bool
-	tilingSheared      bool
-	lineBaseBlend      core.CompositeOp
-	polyBaseBlend      core.CompositeOp
-	clipActiveBuilt    bool
-	clipSelfDrawables  []layerDrawable
-	clipChildDrawables []layerDrawable
-	clipSelfItems      []layerDrawItem
-	clipChildItems     []layerDrawItem
-	clipMaskSlots      []uint64
-	clipChildSlots     []uint64
-	clipDepth          int
-	clipLastTarget     *core.Drawing
-	clipLastTargetOps  int
-	clipTargetUses     int
-	clipOwner          *BuiltObject
-	cgAlpha            float32
-	cgModulate         core.Color
-	cgDrawables        []layerDrawable
-	cgDrawItems        []layerDrawItem
-	cgSlots            []uint64
-	cgDepth            int
-	cgLastTarget       *core.Drawing
-	cgLastTargetOps    int
-	cgTargetUses       int
-	cgOwner            *BuiltObject
-	cgCache            *retainedTextureCache
-	backBufferImage    core.ImageSource
-	backBufferBounds   core.Bounds
-	bbcCapSlots        []uint64
-	bbcPassSlots       []uint64
-	customDraw         func(d *core.Drawing)
+	syncLocalMat        func()
+	inheritedModulate   core.Color
+	hasInheritedMod     bool
+	worldHidden         bool
+	emitterBaseRot      float32
+	emitterZ            int
+	tilingBaseAlpha     float32
+	tilingBaseTint      core.Color
+	tilingBaseBlend     core.CompositeOp
+	nineSliceBaseAlpha  float32
+	nineSliceBaseTint   core.Color
+	nineSliceBaseBlend  core.CompositeOp
+	graphicsBaseAlpha   float32
+	graphicsBaseTint    core.Color
+	graphicsBaseBlend   core.CompositeOp
+	graphicsSheared     bool
+	skeletonSheared     bool
+	tilingSheared       bool
+	lineBaseBlend       core.CompositeOp
+	polyBaseBlend       core.CompositeOp
+	clipActiveBuilt     bool
+	clipSelfDrawables   []layerDrawable
+	clipChildDrawables  []layerDrawable
+	clipSelfItems       []layerDrawItem
+	clipChildItems      []layerDrawItem
+	clipMaskSlots       []uint64
+	clipChildSlots      []uint64
+	clipDepth           int
+	clipLastTarget      *core.Drawing
+	clipLastTargetOps   int
+	clipTargetUses      int
+	clipOwner           *BuiltObject
+	cgAlpha             float32
+	cgModulate          core.Color
+	cgDrawables         []layerDrawable
+	cgDrawItems         []layerDrawItem
+	cgSlots             []uint64
+	cgDepth             int
+	cgLastTarget        *core.Drawing
+	cgLastTargetOps     int
+	cgTargetUses        int
+	cgOwner             *BuiltObject
+	cgCache             *retainedTextureCache
+	backBufferImage     core.ImageSource
+	backBufferBounds    core.Bounds
+	bbcCapSlots         []uint64
+	bbcPassSlots        []uint64
+	customDraw          func(d *core.Drawing)
 	freed               bool
 	pendingFree         bool
 	freeing             bool
@@ -593,11 +593,11 @@ type BuiltObject struct {
 	particlesOnFinished string
 	particlesFinished   bool
 	world               *entities.World
-	entity             entities.Entity
-	signals            *Signals
-	scripts            ScriptBinder
-	scene              *BuiltScene
-	poolSlot           *instancePoolSlot
+	entity              entities.Entity
+	signals             *Signals
+	scripts             ScriptBinder
+	scene               *BuiltScene
+	poolSlot            *instancePoolSlot
 }
 
 func (bo *BuiltObject) isDead() bool {
@@ -2930,8 +2930,8 @@ func (s *BuiltScene) StartParticles(id string) bool {
 		bo.particlesRunning = true
 		bo.particlesFinished = false
 		wx, wy, wrot := emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
-		bo.Effect.Play(wx, wy)
 		bo.Effect.SetTransform(wx, wy, wrot)
+		bo.Effect.Play(wx, wy)
 		return true
 	case bo.Emitter != nil:
 		wasRunning := bo.particlesRunning
@@ -2959,6 +2959,9 @@ func (s *BuiltScene) StopParticles(id string) bool {
 		bo.Effect.Stop()
 		return true
 	case bo.Emitter != nil:
+		if !bo.particlesRunning {
+			return true
+		}
 		bo.particlesRunning = false
 		bo.particlesFinished = false
 		if !bo.Emitter.Active() {
@@ -3006,8 +3009,8 @@ func (s *BuiltScene) RestartParticles(id string) bool {
 		bo.particlesRunning = true
 		bo.particlesFinished = false
 		wx, wy, wrot := emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
-		bo.Effect.Play(wx, wy)
 		bo.Effect.SetTransform(wx, wy, wrot)
+		bo.Effect.Play(wx, wy)
 		return true
 	case bo.Emitter != nil:
 		bo.particlesRunning = true
@@ -3026,8 +3029,9 @@ func (s *BuiltScene) handleParticlesFinished(bo *BuiltObject) {
 	if s == nil || bo == nil || bo.isDead() {
 		return
 	}
+	bo.particlesRunning = false
 	s.emitParticlesFinished(bo)
-	if bo.isDead() {
+	if bo.isDead() || bo.particlesRunning || (bo.Effect != nil && !bo.Effect.Finished()) {
 		return
 	}
 	switch bo.particlesOnFinished {
@@ -3044,21 +3048,12 @@ func (s *BuiltScene) handleParticlesFinished(bo *BuiltObject) {
 }
 
 func (s *BuiltScene) emitParticlesFinished(bo *BuiltObject) {
-	var seen [4]*Signals
-	n := 0
+	seen := make([]*Signals, 0, 4+len(s.boundSignals))
 	emitOnce := func(sig *Signals) {
-		if sig == nil {
+		if sig == nil || slices.Contains(seen, sig) {
 			return
 		}
-		for i := range n {
-			if seen[i] == sig {
-				return
-			}
-		}
-		if n < len(seen) {
-			seen[n] = sig
-			n++
-		}
+		seen = append(seen, sig)
 		_ = sig.Emit(bo.ID, ParticlesHandlerSet+".finished", nil)
 	}
 	emitOnce(bo.signals)

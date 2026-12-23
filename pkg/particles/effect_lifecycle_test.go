@@ -562,3 +562,162 @@ emitters:
 		}
 	}
 }
+
+func TestSimulateSilentIgnoresSpeedScale(t *testing.T) {
+	// EffectPlayer: Prewarm, Seek, Simulate must not be frozen or distorted by SpeedScale 0 or 0.5, and must restore SpeedScale afterward.
+	const data = `version: 1
+prewarm: 200ms
+speedScale: 0.5
+emitters:
+  - config:
+      seed: 13
+      rate: 60
+      lifetimeMin: 1s
+      lifetimeMax: 1s
+      speedMin: 20
+      speedMax: 20
+`
+	eff, err := particles.UnmarshalEffectYAML([]byte(data))
+	if err != nil {
+		t.Fatalf("UnmarshalEffectYAML: %v", err)
+	}
+	refEff := eff
+	refEff.Prewarm = 0
+	refEff.SpeedScale = 1
+
+	pRef, err := particles.NewEffectPlayer(&refEff, particles.EffectFiles{})
+	if err != nil {
+		t.Fatalf("NewEffectPlayer ref: %v", err)
+	}
+	pRef.Play(0, 0)
+	for rem := 200 * time.Millisecond; rem > 0; {
+		dt := min(rem, particles.DefaultPrewarmStep)
+		pRef.Update(dt)
+		rem -= dt
+	}
+
+	pPre, err := particles.NewEffectPlayer(&eff, particles.EffectFiles{})
+	if err != nil {
+		t.Fatalf("NewEffectPlayer pre: %v", err)
+	}
+	pPre.Play(0, 0)
+	if pPre.SpeedScale() != 0.5 {
+		t.Fatalf("SpeedScale after Play = %v, want 0.5", pPre.SpeedScale())
+	}
+	if pPre.Elapsed() != 200*time.Millisecond || pPre.TotalCount() != pRef.TotalCount() {
+		t.Fatalf("Prewarm with speedScale=0.5: elapsed=%v count=%d, want 200ms %d", pPre.Elapsed(), pPre.TotalCount(), pRef.TotalCount())
+	}
+
+	// SpeedScale == 0 must not freeze Seek or Simulate.
+	pPre.SetSpeedScale(0)
+	pPre.Seek(200*time.Millisecond, particles.DefaultPrewarmStep)
+	if pPre.SpeedScale() != 0 {
+		t.Fatalf("SpeedScale after Seek = %v, want 0", pPre.SpeedScale())
+	}
+	if pPre.Elapsed() != 200*time.Millisecond || pPre.TotalCount() != pRef.TotalCount() {
+		t.Fatalf("Seek with speedScale=0: elapsed=%v count=%d, want 200ms %d", pPre.Elapsed(), pPre.TotalCount(), pRef.TotalCount())
+	}
+	pPre.Simulate(100*time.Millisecond, particles.DefaultPrewarmStep)
+	if pPre.SpeedScale() != 0 || pPre.Elapsed() != 300*time.Millisecond {
+		t.Fatalf("Simulate with speedScale=0: scale=%v elapsed=%v, want 0 300ms", pPre.SpeedScale(), pPre.Elapsed())
+	}
+
+	// Standalone 2D Emitter and 3D Emitter3D with SpeedScale == 0 and 0.5.
+	em2 := particles.NewEmitter(particles.Config{Seed: 5, Rate: 60, LifetimeMin: time.Second, LifetimeMax: time.Second})
+	em2.SetSpeedScale(0)
+	em2.Seek(200*time.Millisecond, particles.DefaultPrewarmStep)
+	if em2.Count() == 0 || em2.SpeedScale() != 0 {
+		t.Fatalf("2D Seek with speedScale=0: count=%d scale=%v", em2.Count(), em2.SpeedScale())
+	}
+	em2.SetSpeedScale(0.5)
+	before2 := em2.Count()
+	em2.Simulate(200*time.Millisecond, particles.DefaultPrewarmStep)
+	if em2.Count() <= before2 || em2.SpeedScale() != 0.5 {
+		t.Fatalf("2D Simulate with speedScale=0.5: count=%d->%d scale=%v", before2, em2.Count(), em2.SpeedScale())
+	}
+
+	em3 := particles.NewEmitter3D(particles.Emitter3DConfig{Seed: 5, Rate: 60, LifetimeMin: time.Second, LifetimeMax: time.Second})
+	em3.SetSpeedScale(0)
+	em3.Seek(200*time.Millisecond, particles.DefaultPrewarmStep)
+	if em3.Count() == 0 || em3.SpeedScale() != 0 {
+		t.Fatalf("3D Seek with speedScale=0: count=%d scale=%v", em3.Count(), em3.SpeedScale())
+	}
+	em3.SetSpeedScale(0.5)
+	before3 := em3.Count()
+	em3.Simulate(200*time.Millisecond, particles.DefaultPrewarmStep)
+	if em3.Count() <= before3 || em3.SpeedScale() != 0.5 {
+		t.Fatalf("3D Simulate with speedScale=0.5: count=%d->%d scale=%v", before3, em3.Count(), em3.SpeedScale())
+	}
+}
+
+func TestNewEffectPlayerDoesNotPrematurelyPrewarm(t *testing.T) {
+	const data = `version: 1
+prewarm: 300ms
+emitters:
+  - config:
+      rate: 60
+      prewarm: 300ms
+      lifetimeMin: 1s
+      lifetimeMax: 1s
+emitters3d:
+  - config:
+      rate: 60
+      prewarm: 300ms
+      lifetimeMin: 1s
+      lifetimeMax: 1s
+`
+	eff, err := particles.UnmarshalEffectYAML([]byte(data))
+	if err != nil {
+		t.Fatalf("UnmarshalEffectYAML: %v", err)
+	}
+	p, err := particles.NewEffectPlayer(&eff, particles.EffectFiles{})
+	if err != nil {
+		t.Fatalf("NewEffectPlayer: %v", err)
+	}
+	if p.TotalCount() != 0 || p.Playing() {
+		t.Fatalf("before Play: TotalCount=%d Playing=%v, want 0 false", p.TotalCount(), p.Playing())
+	}
+}
+
+func TestEffectPlayerCompletesWhenQualityDropsMidPlay(t *testing.T) {
+	const data = `version: 1
+emitters:
+  - minQuality: high
+    duration: 200ms
+    config:
+      rate: 100
+      lifetimeMin: 50ms
+      lifetimeMax: 50ms
+emitters3d:
+  - minQuality: high
+    duration: 200ms
+    config:
+      rate: 100
+      lifetimeMin: 50ms
+      lifetimeMax: 50ms
+`
+	eff, err := particles.UnmarshalEffectYAML([]byte(data))
+	if err != nil {
+		t.Fatalf("UnmarshalEffectYAML: %v", err)
+	}
+	p, err := particles.NewEffectPlayer(&eff, particles.EffectFiles{})
+	if err != nil {
+		t.Fatalf("NewEffectPlayer: %v", err)
+	}
+	finished := 0
+	p.OnFinished(func() { finished++ })
+	p.Play(0, 0)
+	p.Update(50 * time.Millisecond)
+	if p.TotalCount() == 0 {
+		t.Fatal("expected live particles at High quality")
+	}
+
+	// Drop quality below minQuality mid-play; disallowed emitters stay frozen while the finite effect completes once its window ends.
+	p.SetQuality(0) // quality.Low
+	for range 20 {
+		p.Update(10 * time.Millisecond)
+	}
+	if p.Playing() || !p.Finished() || finished != 1 {
+		t.Fatalf("after quality drop: Playing=%v Finished=%v finished=%d, want false true 1", p.Playing(), p.Finished(), finished)
+	}
+}
