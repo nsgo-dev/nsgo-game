@@ -1,9 +1,11 @@
 package gpufluid
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -12,7 +14,7 @@ import (
 
 const (
 	gpuFluidMaxSources     = 16
-	gpuFluidSourceSize     = 96  // 6 * vec4<f32>
+	gpuFluidSourceSize     = 112 // 7 * vec4
 	gpuFluidParamsSize     = 112 // 7 * vec4
 	gpuFluidWG             = 4
 	defaultMaxWorkgroupDim = 65535
@@ -37,11 +39,12 @@ type GPUDomainOptions struct {
 // CopyBufferToTexture with zero per-frame CPU readbacks.
 //
 // GPU compute scope vs CPU fluid3d.Domain: the GPU path supports up to 16
-// SourceSphere/SourceBox sources per Step (additional sources and SourceMask
-// emitters are skipped), solves advection, buoyancy, Jacobi pressure projection,
+// SourceSphere, SourceBox and SourceMask sources per Step (additional sources
+// are skipped), solves advection, buoyancy, Jacobi pressure projection,
 // scalar decay, and fire combustion, and marches directional Beer-Lambert
-// transmittance up to min(max(NX, NY, NZ), 64) steps. Vorticity confinement and
-// SourceMask emitters are evaluated on the CPU fluid3d.Domain path only.
+// transmittance up to min(max(NX, NY, NZ), 64) steps. Vorticity confinement
+// is evaluated on the CPU fluid3d.Domain path only. Each distinct SourceMask
+// uploads 4 bytes per cell in the Step that changes it.
 //
 // When dev is nil or lacks compute shader or 3D texture support, GPUDomain
 // falls back seamlessly to a CPU fluid3d.Domain (uploading the 3D texture when
@@ -93,6 +96,12 @@ type GPUDomain struct {
 	pressB     *gpu.Buffer
 	sourcesBuf *gpu.Buffer
 	packBuf    *gpu.Buffer
+	// maskBuf holds maskCap sanitized SourceMask grids back to back; maskShadow is the last upload.
+	maskBuf    *gpu.Buffer
+	maskCap    int
+	maskShadow []byte
+	// retired keeps buffers and bind groups replaced by a larger mask buffer alive until Close, because encoders recorded before the growth may still reference them.
+	retired []interface{ Close() error }
 
 	// uniformAlign is the dynamic uniform offset stride; writeFieldBuf holds one GridField index per slot.
 	uniformAlign  uint32
@@ -123,6 +132,7 @@ func domainSimLayoutDesc(label string) gpu.BindGroupLayoutDesc {
 			{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
 			{Binding: 7, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
 			{Binding: 8, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 9, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
 		},
 	}
 }
@@ -398,27 +408,14 @@ func (g *GPUDomain) initGPU() error {
 		return err
 	}
 
-	makeSimGroup := func(label string, pIn, pOut *gpu.Buffer) (*gpu.BindGroup, error) {
-		return dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
-			Label:  label,
-			Layout: g.simLayout,
-			Entries: []gpu.BindGroupEntry{
-				{Binding: 0, Buffer: g.paramsBuf, Size: gpuFluidParamsSize},
-				{Binding: 1, Buffer: g.sourcesBuf, Size: gpuFluidMaxSources * gpuFluidSourceSize},
-				{Binding: 2, Buffer: g.velA},
-				{Binding: 3, Buffer: g.velB},
-				{Binding: 4, Buffer: g.scalarA},
-				{Binding: 5, Buffer: g.scalarB},
-				{Binding: 6, Buffer: g.divBuf},
-				{Binding: 7, Buffer: pIn},
-				{Binding: 8, Buffer: pOut},
-			},
-		})
-	}
-	if g.simGroupA, err = makeSimGroup(g.label+" simGroupA", g.pressA, g.pressB); err != nil {
+	if g.maskBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " masks",
+		Size:  16,
+		Usage: gpu.UsageStorage | gpu.UsageCopyDst,
+	}); err != nil {
 		return err
 	}
-	if g.simGroupB, err = makeSimGroup(g.label+" simGroupB", g.pressB, g.pressA); err != nil {
+	if err := g.createSimGroups(); err != nil {
 		return err
 	}
 	if g.packGroup, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
@@ -432,6 +429,69 @@ func (g *GPUDomain) initGPU() error {
 	}); err != nil {
 		return err
 	}
+	return nil
+}
+
+func (g *GPUDomain) createSimGroups() error {
+	makeSimGroup := func(label string, pIn, pOut *gpu.Buffer) (*gpu.BindGroup, error) {
+		return g.dev.CreateBindGroupDesc(g.cx, gpu.BindGroupDesc{
+			Label:  label,
+			Layout: g.simLayout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: g.paramsBuf, Size: gpuFluidParamsSize},
+				{Binding: 1, Buffer: g.sourcesBuf, Size: gpuFluidMaxSources * gpuFluidSourceSize},
+				{Binding: 2, Buffer: g.velA},
+				{Binding: 3, Buffer: g.velB},
+				{Binding: 4, Buffer: g.scalarA},
+				{Binding: 5, Buffer: g.scalarB},
+				{Binding: 6, Buffer: g.divBuf},
+				{Binding: 7, Buffer: pIn},
+				{Binding: 8, Buffer: pOut},
+				{Binding: 9, Buffer: g.maskBuf},
+			},
+		})
+	}
+	var err error
+	if g.simGroupA, err = makeSimGroup(g.label+" simGroupA", g.pressA, g.pressB); err != nil {
+		return err
+	}
+	g.simGroupB, err = makeSimGroup(g.label+" simGroupB", g.pressB, g.pressA)
+	return err
+}
+
+// uploadMasks writes the sanitized SourceMask grids into maskBuf, growing it (and rebuilding the sim bind groups) when more masks arrive than it holds, and skips the upload when the grids match the previous Step's.
+func (g *GPUDomain) uploadMasks(masks [][]float32) error {
+	if len(masks) == 0 {
+		return nil
+	}
+	n := g.nx * g.ny * g.nz
+	if len(masks) > g.maskCap {
+		buf, err := g.dev.CreateBuffer(g.cx, gpu.BufferDesc{
+			Label: g.label + " masks",
+			Size:  uint64(len(masks)) * uint64(n) * 4,
+			Usage: gpu.UsageStorage | gpu.UsageCopyDst,
+		})
+		if err != nil {
+			return err
+		}
+		g.retired = append(g.retired, g.simGroupA, g.simGroupB, g.maskBuf)
+		g.maskBuf, g.maskCap, g.maskShadow = buf, len(masks), nil
+		if err := g.createSimGroups(); err != nil {
+			return err
+		}
+	}
+	raw := make([]byte, len(masks)*n*4)
+	for m, mask := range masks {
+		base := m * n * 4
+		for i, w := range mask {
+			putF32LE(raw[base+i*4:], maskWeight(w))
+		}
+	}
+	if bytes.Equal(raw, g.maskShadow) {
+		return nil
+	}
+	g.dev.WriteBuffer(g.maskBuf, 0, raw)
+	g.maskShadow = raw
 	return nil
 }
 
@@ -493,7 +553,10 @@ func (g *GPUDomain) Step(enc *gpu.Encoder, sources ...fluid3d.Source) error {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "gpufluid: nil encoder on GPU compute path"}
 	}
 
-	srcBytes, nSrc := encodeGPUSources(sources)
+	srcBytes, nSrc, masks := encodeGPUSources(sources, g.nx*g.ny*g.nz, g.cfg.FireEnabled())
+	if err := g.uploadMasks(masks); err != nil {
+		return err
+	}
 	if nSrc > 0 {
 		g.dev.WriteBuffer(g.sourcesBuf, 0, srcBytes)
 	}
@@ -663,6 +726,10 @@ func (g *GPUDomain) Close() error {
 		return nil
 	}
 	g.closed = true
+	for _, r := range g.retired {
+		_ = r.Close()
+	}
+	g.retired = nil
 	for _, bg := range []**gpu.BindGroup{&g.writeGroup, &g.packGroup, &g.simGroupB, &g.simGroupA} {
 		if *bg != nil {
 			_ = (*bg).Close()
@@ -670,7 +737,7 @@ func (g *GPUDomain) Close() error {
 		}
 	}
 	for _, b := range []**gpu.Buffer{
-		&g.stageBuf, &g.writeFieldBuf, &g.packBuf, &g.sourcesBuf, &g.pressB, &g.pressA, &g.divBuf,
+		&g.maskBuf, &g.stageBuf, &g.writeFieldBuf, &g.packBuf, &g.sourcesBuf, &g.pressB, &g.pressA, &g.divBuf,
 		&g.scalarB, &g.scalarA, &g.velB, &g.velA, &g.paramsBuf,
 	} {
 		if *b != nil {
@@ -700,14 +767,16 @@ func (g *GPUDomain) Close() error {
 	return nil
 }
 
-func encodeGPUSources(sources []fluid3d.Source) ([]byte, int) {
+// encodeGPUSources packs up to gpuFluidMaxSources sources with the rules fluid3d.Domain uses to skip invalid or no-op sources, and returns the distinct SourceMask grids in the order their records index them.
+func encodeGPUSources(sources []fluid3d.Source, cells int, fire bool) ([]byte, int, [][]float32) {
 	var out []byte
+	var masks [][]float32
 	count := 0
 	for _, src := range sources {
 		if count >= gpuFluidMaxSources {
 			break
 		}
-		if src.Shape > fluid3d.SourceBox || src.Mode > fluid3d.EmitReplace {
+		if src.Shape > fluid3d.SourceMask || src.Mode > fluid3d.EmitReplace {
 			continue
 		}
 		if !isFinite32(src.Rate) || src.Rate < 0 || !isFinite32(src.Temperature) || src.Temperature < 0 {
@@ -716,15 +785,9 @@ func encodeGPUSources(sources []fluid3d.Source) ([]byte, int) {
 		if !isFinite32(src.Velocity[0]) || !isFinite32(src.Velocity[1]) || !isFinite32(src.Velocity[2]) {
 			continue
 		}
-		m := src.DomainToSource
-		if !isFiniteMat4(m) {
-			continue
-		}
-		if isZeroMat4(m) {
-			m = identityMat4()
-		}
+		replace := src.Mode == fluid3d.EmitReplace
 		rateOrDens := src.Rate
-		if src.Mode == fluid3d.EmitReplace {
+		if replace {
 			if !isFinite32(src.Density) || src.Density < 0 {
 				continue
 			}
@@ -733,6 +796,31 @@ func encodeGPUSources(sources []fluid3d.Source) ([]byte, int) {
 		fuel := src.Fuel
 		if !isFinite32(fuel) || fuel < 0 {
 			fuel = 0
+		}
+		if !fire {
+			fuel = 0
+		}
+		if rateOrDens == 0 && src.Temperature == 0 && src.Velocity == ([3]float32{}) && fuel == 0 {
+			continue
+		}
+		m := src.DomainToSource
+		maskOffset := 0
+		if src.Shape == fluid3d.SourceMask {
+			if len(src.Mask) != cells {
+				continue
+			}
+			slot := slices.IndexFunc(masks, func(have []float32) bool { return &have[0] == &src.Mask[0] })
+			if slot < 0 {
+				slot = len(masks)
+				masks = append(masks, src.Mask)
+			}
+			maskOffset = slot * cells
+			m = identityMat4()
+		} else if !isFiniteMat4(m) {
+			continue
+		}
+		if isZeroMat4(m) {
+			m = identityMat4()
 		}
 		rec := make([]byte, gpuFluidSourceSize)
 		for i := range 16 {
@@ -746,10 +834,19 @@ func encodeGPUSources(sources []fluid3d.Source) ([]byte, int) {
 		putF32LE(rec[84:], fuel)
 		putF32LE(rec[88:], float32(src.Shape))
 		putF32LE(rec[92:], float32(src.Mode))
+		binary.LittleEndian.PutUint32(rec[104:], uint32(maskOffset))
 		out = append(out, rec...)
 		count++
 	}
-	return out, count
+	return out, count, masks
+}
+
+// maskWeight clamps a SourceMask cell weight to [0, 1], treating NaN as 0, as fluid3d.Domain does.
+func maskWeight(w float32) float32 {
+	if !(w > 0) {
+		return 0
+	}
+	return min(w, 1)
 }
 
 func alignUp256(n uint32) uint32 {
