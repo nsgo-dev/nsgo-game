@@ -219,6 +219,9 @@ func (rt *rayTracer) rayQueryCameraFallbackReason(opts CameraRenderOptions, lens
 	if opts.Sampler == CameraSamplerSobol {
 		return "Sobol sampler"
 	}
+	if rt.environment != nil {
+		return "environment sampling"
+	}
 	if opts.Panorama.Kind != PanoramaNone || (lens != nil && (lens.enabled || lens.panorama != nil)) {
 		return "depth of field or panorama"
 	}

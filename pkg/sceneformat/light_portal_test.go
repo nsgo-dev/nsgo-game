@@ -46,6 +46,13 @@ func TestLightPortal(t *testing.T) {
 			t.Errorf("%s light with portal: Parse error = %v, want a FieldError on portal", kind, err)
 		}
 	}
+	for _, shape := range []string{"tube", "sphere"} {
+		_, err := sceneformat.Parse(shapeLightScene("area", "shape: "+shape+", portal: true"))
+		var fe *sceneformat.FieldError
+		if !errors.As(err, &fe) || !strings.Contains(err.Error(), "flat opening") {
+			t.Errorf("%s portal: Parse error = %v, want a FieldError on portal", shape, err)
+		}
+	}
 	res, err := sceneformat.Merge(plain, doc, parseShapeLight(t, "area", "color: '#ffeedd'"))
 	if err != nil {
 		t.Fatal(err)

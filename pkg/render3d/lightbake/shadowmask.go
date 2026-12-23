@@ -758,6 +758,10 @@ func bakeSceneMixed(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver
 				staticLights = append(staticLights, sl)
 			}
 		case sceneformat.LightBakeMixed:
+			if l.Doc.Portal {
+				// It emits nothing, so a shadowmask channel would be wasted on it.
+				continue
+			}
 			sl, ok, err := staticLightFromScene(l, ktx2Cache)
 			if err != nil {
 				return nil, err

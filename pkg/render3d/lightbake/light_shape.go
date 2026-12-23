@@ -5,12 +5,13 @@ import (
 	"math"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // minSphereLightSine is the smallest sine of the half-angle a sphere light is sampled with: a sphere seen smaller than this is widened to it, which no image can show, so its solid angle and density stay well inside float32's range.
 const minSphereLightSine = 1e-6
 
-// validateLights reports the first light of lights whose Radius or Spread is out of range. Bake, BakeLightProbeGrid, BakeTetrahedralProbes and RenderCamera call it before tracing.
+// validateLights reports the first light of lights whose Radius or Spread is out of range, or whose Portal contradicts the rest of it. Bake, BakeLightProbeGrid, BakeTetrahedralProbes and RenderCamera call it before tracing.
 func validateLights(lights []StaticLight) error {
 	for i := range lights {
 		l := &lights[i]
@@ -19,6 +20,15 @@ func validateLights(lights []StaticLight) error {
 		}
 		if !isFinite32(l.Spread) || l.Spread < 0 || l.Spread > float32(math.Pi) {
 			return fmt.Errorf("lightbake: light %d spread %v must be within 0..pi radians (0 uses pi)", i, l.Spread)
+		}
+		if l.Portal && l.Kind != LightArea {
+			return fmt.Errorf("lightbake: light %d is a portal, which only an area light can be", i)
+		}
+		if l.Portal && l.Shape > render3d.AreaShapeDisk {
+			return fmt.Errorf("lightbake: light %d is a portal, which must be a rectangle or an ellipse", i)
+		}
+		if l.Portal && l.Intensity != 0 {
+			return fmt.Errorf("lightbake: light %d is a portal, which emits nothing, so its intensity %v must be 0", i, l.Intensity)
 		}
 	}
 	return nil

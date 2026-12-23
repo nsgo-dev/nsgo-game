@@ -198,6 +198,8 @@ type StaticLight struct {
 	Spread float32
 	// LightMask is the bitmask of render layers (StaticMesh.Layer) the light illuminates, and ShadowMask that of the layers that cast shadows from it; 0 means all layers. A surface outside LightMask gets no light from it directly, does not show the light's own shape and focuses no caustic from it, but still gets what other surfaces bounce, reflect or refract; a mesh outside ShadowMask is still lit and still bounces and refracts light. RenderCamera only: bakes light and shadow every layer.
 	LightMask, ShadowMask uint32
+	// Portal makes an area light emit nothing and mark instead an opening the sky comes in through, on the side Direction points away from: from every surface in front of it, CameraRenderOptions.EnvironmentSampling then looks for the sky only through its portals (area only; Intensity must be 0). The mark changes the noise of a render, not its light, so put one over each window; the sky through an opening without one still counts, by the directions sampled from surfaces. Shape, Width, Height and Right outline it.
+	Portal bool
 }
 
 // Sky evaluates directional background sky radiance for rays that escape static scene geometry.
@@ -292,10 +294,20 @@ func sampleHDRCubemapDir(cm *render3d.HDRCubemap, dir math3d.Vec3) [3]float32 {
 	if cm == nil || cm.Size <= 0 {
 		return [3]float32{}
 	}
+	face, u, v, ok := cubeFace(dir)
+	if !ok {
+		return [3]float32{}
+	}
+	px := min(max(int(u*float32(cm.Size)), 0), cm.Size-1)
+	py := min(max(int(v*float32(cm.Size)), 0), cm.Size-1)
+	return cm.Faces[face][py*cm.Size+px]
+}
+
+// cubeFace returns the cubemap face dir points through and where on it, u and v in [0, 1]; it reports false for a zero dir.
+func cubeFace(dir math3d.Vec3) (face int, u, v float32, ok bool) {
 	ax := float32(math.Abs(float64(dir.X)))
 	ay := float32(math.Abs(float64(dir.Y)))
 	az := float32(math.Abs(float64(dir.Z)))
-	var face int
 	var sc, tc, ma float32
 	switch {
 	case ax >= ay && ax >= az:
@@ -321,13 +333,9 @@ func sampleHDRCubemapDir(cm *render3d.HDRCubemap, dir math3d.Vec3) [3]float32 {
 		}
 	}
 	if ma < 1e-8 {
-		return [3]float32{}
+		return 0, 0, 0, false
 	}
-	u := 0.5*(sc/ma) + 0.5
-	v := 0.5*(tc/ma) + 0.5
-	px := min(max(int(u*float32(cm.Size)), 0), cm.Size-1)
-	py := min(max(int(v*float32(cm.Size)), 0), cm.Size-1)
-	return cm.Faces[face][py*cm.Size+px]
+	return face, 0.5*(sc/ma) + 0.5, 0.5*(tc/ma) + 0.5, true
 }
 
 // StaticMesh is one static object part participating in lightmap baking.
@@ -1086,6 +1094,8 @@ type rayTracer struct {
 	media *mediaSet
 	// motion moves the scene to each camera path's moment in the shutter, nil when nothing moves.
 	motion *tracerMotion
+	// environment draws the directions RenderCamera's light sampling looks for the sky in, nil without CameraRenderOptions.EnvironmentSampling or when that has nothing to add.
+	environment *environmentSampler
 }
 
 const (

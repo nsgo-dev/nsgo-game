@@ -307,11 +307,15 @@ func (rt *rayTracer) scatterInMedium(m *medium, r Ray, bounces int, directOnly b
 	}
 	leave := func(dir math3d.Vec3) Ray { return Ray{Origin: pos, Dir: dir} }
 	add(rt.scatterLight(*ctx, eval, leave, !directOnly, rng, shadows))
+	if rt.environment != nil {
+		blocked := func(r Ray) bool { return rt.skyBlocked(r, scenemodel.RayDiffuse, directOnly, shadows) }
+		add(rt.environmentScatter(pos, eval, leave, blocked, rng))
+	}
 	if directOnly {
 		if rt.sky.lightsSurfaces() {
 			next := leave(sampleHenyeyGreenstein(r.Dir, m.g, rng.float32(), rng.float32()))
 			if !shadows.hidesSky(rt.bvh, next, true, next.Dir) {
-				add(rt.throughMedia(rt.sky.eval(next.Dir), next, float32(math.Inf(1)), rng))
+				add(rt.throughMedia(rt.sky.eval(next.Dir).Scale(rt.environment.weight(pos, next.Dir, m.phase(r.Dir, next.Dir))), next, float32(math.Inf(1)), rng))
 			}
 		}
 		return Ray{}, 0, false
