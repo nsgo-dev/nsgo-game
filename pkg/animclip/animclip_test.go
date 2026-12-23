@@ -515,6 +515,7 @@ tracks:
 	if err != nil {
 		t.Fatal(err)
 	}
+	heroPlayer.CaptureBaseline()
 	for _, step := range []struct {
 		at             time.Duration
 		frame          string
@@ -535,6 +536,10 @@ tracks:
 		if fixed.Sprite.Frame.Name != step.frame || fixed.Sprite.OriginX != 2 || fixed.Sprite.OriginY != 3 {
 			t.Fatalf("at %v the object with originX/originY shows %q about (%v, %v), want %q about (2, 3)", step.at, fixed.Sprite.Frame.Name, fixed.Sprite.OriginX, fixed.Sprite.OriginY, step.frame)
 		}
+	}
+	heroPlayer.RestoreBaseline()
+	if hero.Sprite.Frame.Name != "stand" || hero.Sprite.OriginX != 8 || hero.Sprite.OriginY != 32 {
+		t.Fatalf("after RestoreBaseline hero shows %q about (%v, %v), want stand about its pivot (8, 32)", hero.Sprite.Frame.Name, hero.Sprite.OriginX, hero.Sprite.OriginY)
 	}
 }
 
