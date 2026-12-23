@@ -27,6 +27,8 @@ type HostOptions struct {
 	TransitionTestID string
 	// Label optionally sets core.View.Label on the outer host container view.
 	Label string
+	// CanvasElementsHidden hides the canvases the host draws 2D scenes on from assistive technology (aria-hidden on the web), for a game whose scene other views already describe, so they are not reported as unlabelled images. Children and the views of Controller.View scenes stay accessible. The transition overlay canvas is hidden either way, as it only repeats the scenes' pixels.
+	CanvasElementsHidden bool
 	// OnLayout optionally receives layout bounds changes of the outer host view.
 	OnLayout func(core.Bounds)
 	// Alpha optionally returns the interpolation fraction in [0, 1) for 2D scene redraws. Reading a reactive signal inside Alpha (such as a loop tick or interpolation signal) redraws mounted 2D canvases on every loop frame without causing mounted 3D gpu.View scenes to rebuild or commit.
@@ -131,7 +133,7 @@ func (m *Manager) View(opts HostOptions) core.Node {
 		},
 		Children: []core.Node{
 			entriesNode,
-			transitionOverlay,
+			hideFromAccessibility(transitionOverlay),
 		},
 	}
 	if m.Actions != nil {
@@ -167,6 +169,15 @@ func (m *Manager) View(opts HostOptions) core.Node {
 		Label:     opts.Label,
 		OnLayout:  opts.OnLayout,
 		Children:  children,
+	}
+}
+
+// hideFromAccessibility wraps a host canvas in a view of the canvas's own style that hides it and its subtree from assistive technology (aria-hidden on the web), so the canvas is not reported as an unlabelled image. core.Canvas.ElementsHidden (nsgo-dev/nsgo#5462) does the same on the canvas itself; set it instead of wrapping once the pinned NSGo has it.
+func hideFromAccessibility(canvas core.Canvas) core.Node {
+	return core.View{
+		Style:                     canvas.Style,
+		ImportantForAccessibility: core.ImportantNoHideDescendants,
+		Children:                  []core.Node{canvas},
 	}
 }
 
@@ -512,7 +523,7 @@ func (m *Manager) buildSceneEntryView(rowScope *core.Scope, ms *managedScene, op
 		if ctrl.View != nil {
 			canvasStyle.PointerEvents = core.PointerEventsNone
 		}
-		children = append(children, core.Canvas{
+		canvas := core.Canvas{
 			Style: canvasStyle,
 			Draw: func(d *core.Drawing, size core.Size) {
 				if m.rev != nil {
@@ -527,7 +538,12 @@ func (m *Manager) buildSceneEntryView(rowScope *core.Scope, ms *managedScene, op
 				}
 				drawController2D(ctrl, d, size, alpha, opts.Viewport)
 			},
-		})
+		}
+		if opts.CanvasElementsHidden {
+			children = append(children, hideFromAccessibility(canvas))
+		} else {
+			children = append(children, canvas)
+		}
 	}
 
 	return core.View{
