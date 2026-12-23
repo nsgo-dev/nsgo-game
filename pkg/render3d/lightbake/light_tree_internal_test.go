@@ -431,11 +431,120 @@ func TestLightTreeUnbiasedness256LightsAndSpeedup(t *testing.T) {
 			t.Fatalf("256-light channel %d mean mismatch: tree=%v ref=%v (rel=%.4f > 0.03)", ch, pair[0], pair[1], rel)
 		}
 	}
-	if durRef < durTree*3 {
-		t.Fatalf("expected light tree to be at least 3x faster at equal spp: tree=%v ref=%v", durTree, durRef)
-	}
 	t.Logf("256 lights @ %dx%d %dspp: tree=%v ref=%v (%.1fx faster), meanTree=%v meanRef=%v",
 		opts.Width, opts.Height, opts.Samples, durTree, durRef, float64(durRef)/float64(durTree), meanTree, meanRef)
+
+	// Deterministic shadow-ray reduction check (immune to wall-clock / -race variance):
+	// at Bounces=0 on a lit floor pixel, light tree traces 1 shadow ray per sample vs 256 for exhaustive.
+	countShadowRays := func(useTree bool) int {
+		rt := pathTracer(scene)
+		if useTree {
+			rt.lightTree = buildLightTreeWithThreshold(scene.Lights, nil, 0)
+		}
+		invVP, _ := cam.ViewProj().Inverse()
+		qOpts := CameraRenderOptions{Width: 16, Height: 16, Samples: 4, Bounces: 0, Seed: 7, Workers: 1, HardwareShadows: true}
+		lens := newCameraLens(cam, invVP, qOpts)
+		shadows := 0
+		q := &rayQuery{trace: func(r Ray, minT, maxT float32, kind rayKind) (Hit, bool) {
+			if kind == visibilityRay {
+				shadows++
+				return Hit{}, rt.bvh.Occluded(r, minT, maxT)
+			}
+			return rt.bvh.Intersect(r, minT, maxT)
+		}}
+		rt.renderPixel(invVP, 8, 12, qOpts, &lens, q)
+		return shadows
+	}
+	treeShadows := countShadowRays(true)
+	refShadows := countShadowRays(false)
+	if treeShadows != 4 || refShadows != 4*256 {
+		t.Fatalf("shadow rays: tree=%d ref=%d, want tree=4 ref=%d", treeShadows, refShadows, 4*256)
+	}
+}
+
+func TestLightTreePMFUnderflowAndNonFiniteInputs(t *testing.T) {
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+
+	// Non-finite Radius / Direction / Right / Spread must be rejected without poisoning ancestor AABBs.
+	bad := []StaticLight{
+		{Kind: LightPoint, Position: math3d.Vec3{Y: 2}, Radius: nan, Color: math3d.Vec3One(), Intensity: 5},
+		{Kind: LightPoint, Position: math3d.Vec3{Y: 2}, Radius: inf, Color: math3d.Vec3One(), Intensity: 5},
+		{Kind: LightSpot, Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{Y: -1}, OuterConeAngle: 0.5, Radius: nan, Color: math3d.Vec3One(), Intensity: 5},
+		{Kind: LightArea, Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{Y: nan}, Right: math3d.Vec3{X: 1}, Width: 1, Height: 1, Color: math3d.Vec3One(), Intensity: 5},
+		{Kind: LightArea, Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{Y: -1}, Right: math3d.Vec3{X: inf}, Width: 1, Height: 1, Color: math3d.Vec3One(), Intensity: 5},
+		{Kind: LightArea, Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{Y: -1}, Right: math3d.Vec3{X: 1}, Width: 1, Height: 1, Spread: nan, Color: math3d.Vec3One(), Intensity: 5},
+	}
+	lights := append([]StaticLight{}, bad...)
+	for i := range 10 {
+		lights = append(lights, StaticLight{Kind: LightPoint, Position: math3d.Vec3{X: float32(i), Y: 2}, Color: math3d.Vec3One(), Intensity: 2})
+	}
+	tree := buildLightTree(lights, nil)
+	if tree == nil {
+		t.Fatal("expected non-nil lightTree")
+	}
+	for i := range bad {
+		if tree.lightToLeaf[i] != -1 {
+			t.Fatalf("bad light %d was included in tree at leaf %d", i, tree.lightToLeaf[i])
+		}
+	}
+	if !isFiniteVec3(tree.nodes[0].bounds.Min) || !isFiniteVec3(tree.nodes[0].bounds.Max) {
+		t.Fatalf("root AABB poisoned: %+v", tree.nodes[0].bounds)
+	}
+
+	// Extreme HDR dynamic range: pmf64 underflowing float32 must never return ok=true with pmf==0.
+	extreme := make([]StaticLight, 12)
+	extreme[0] = StaticLight{Kind: LightPoint, Position: math3d.Vec3{X: 0, Y: 1, Z: 0}, Color: math3d.Vec3One(), Intensity: 1e35}
+	for i := 1; i < len(extreme); i++ {
+		extreme[i] = StaticLight{Kind: LightPoint, Position: math3d.Vec3{X: float32(i) * 100, Y: 1, Z: 0}, Color: math3d.Vec3One(), Intensity: 1e-30}
+	}
+	et := buildLightTree(extreme, nil)
+	if et == nil {
+		t.Fatal("expected non-nil extreme lightTree")
+	}
+	ctx := lightTreeContext{pos: math3d.Vec3{}, n: math3d.Vec3{Y: 1}, hasNormal: true}
+	for _, u := range []float32{0, 0.5, math.Nextafter32(1, 0)} {
+		idx, pmf, ok := et.sample(&ctx, u)
+		if ok && (!(pmf > 0) || !isFinite32(pmf)) {
+			t.Fatalf("sample(u=%v) returned invalid pmf=%v for light %d", u, pmf, idx)
+		}
+	}
+	for i := range extreme {
+		p := et.pdf(i, &ctx)
+		if !isFinite32(p) || p < 0 {
+			t.Fatalf("pdf(%d) = %v, want finite >= 0", i, p)
+		}
+	}
+}
+
+func BenchmarkLightTree256Lights(b *testing.B) {
+	scene, cam := makeManyPointLightsScene(256)
+	opts := CameraRenderOptions{Width: 16, Height: 12, Samples: 4, Bounces: 1, Seed: 7, Workers: 1}
+	invVP, _ := cam.ViewProj().Inverse()
+	lens := newCameraLens(cam, invVP, opts)
+
+	for _, tc := range []struct {
+		name    string
+		useTree bool
+	}{
+		{"LightTree", true},
+		{"Exhaustive", false},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			rt := pathTracer(scene)
+			if tc.useTree {
+				rt.lightTree = buildLightTreeWithThreshold(scene.Lights, nil, 0)
+			}
+			b.ResetTimer()
+			for range b.N {
+				for y := range opts.Height {
+					for x := range opts.Width {
+						_ = rt.renderPixel(invVP, x, y, opts, &lens, nil)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestLightTreeUnbiasedMISAreaAndSphereLights(t *testing.T) {
