@@ -701,6 +701,25 @@ func TestPassesOnGPU(t *testing.T) {
 	}
 }
 
+// TestPassesOnRayQuery traces rays through a ray-query device, whose lanes interleave pixels: every lane must record its own pixels, so the passes add up to the image instead of staying empty.
+func TestPassesOnRayQuery(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+	if !sr.Device().SupportsRayQuery() || !sr.Device().SupportsCompute() {
+		t.Skip("software renderer lacks ray queries")
+	}
+	c := passCases(t)[0]
+	c.opts.Width, c.opts.Height, c.opts.Samples = 12, 9, 2
+	c.opts.GPUDevice, c.opts.GPUWaiter = sr.Device(), sr
+	plain := renderPaths(t, c.scene, c.cam, c.opts)
+	img := renderPaths(t, c.scene, c.cam, allPasses(c))
+	assertImagesBitIdentical(t, plain, img)
+	assertPassesAddUp(t, img)
+	if meanCoverage(img.Passes) == 0 {
+		t.Fatal("no pixel recorded its coverage")
+	}
+}
+
 func meanCoverage(p *CameraPassImages) float64 {
 	var sum float64
 	for _, c := range p.Coverage {
