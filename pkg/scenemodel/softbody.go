@@ -88,7 +88,7 @@ type SoftBodyBridge struct {
 // attaching world to SoftWorld.World for two-way soft-rigid collisions when world is non-nil.
 // Scenes with no softBody3d objects return an empty bridge without allocating a SoftWorld.
 //
-// Build and Built.SimulateTo do not simulate softBody3d objects: call BuildSoftBodies once and SoftBodyBridge.Step every frame. Call it before adding b to a Renderer, because it gives each soft body's first part a mesh of its own (cloth mode replaces it with a grid) that Renderer must upload; Renderer then rewrites the part's vertices whenever Step or Sync moves them and uploads a new mesh when tearing changes its topology.
+// Build and Built.SimulateTo do not simulate softBody3d objects: call BuildSoftBodies once and SoftBodyBridge.Step every frame. Call it before adding b to a Renderer, because it gives each soft body's first part a mesh of its own (cloth mode replaces it with a grid), with a fresh MeshID that b.Meshes then counts, that Renderer must upload; Renderer then rewrites the part's vertices whenever Step or Sync moves them and uploads a new mesh when tearing changes its topology.
 func BuildSoftBodies(b *Built, world *physics3d.World) (*SoftBodyBridge, error) {
 	br := &SoftBodyBridge{}
 	if b == nil {
@@ -96,7 +96,8 @@ func BuildSoftBodies(b *Built, world *physics3d.World) (*SoftBodyBridge, error) 
 	}
 
 	drawableByObj := make(map[string]*Drawable, len(b.Drawables))
-	var nextMeshID uint32
+	// IDs below b.Meshes may belong to objects SetDataLayer unloaded, which keep them reserved.
+	nextMeshID := uint32(b.Meshes)
 	for _, d := range b.Drawables {
 		if d == nil {
 			continue
@@ -179,6 +180,7 @@ func BuildSoftBodies(b *Built, world *physics3d.World) (*SoftBodyBridge, error) 
 		if item.draw != nil && len(item.draw.Parts) > 0 {
 			detachSoftBodyPartMesh(&item.draw.Parts[0], nextMeshID, sb)
 			nextMeshID++
+			b.Meshes = int(nextMeshID)
 		}
 
 		firstParticle := len(sw.Particles)

@@ -351,6 +351,8 @@ func (b *Built) loadDataLayerObjects() error {
 		return err
 	}
 	bld := dl.builder
+	// GeometryChanged and BuildSoftBodies give out MeshIDs by raising b.Meshes, so the builder continues above them rather than handing their IDs to other geometry.
+	bld.nextMeshID = max(bld.nextMeshID, uint32(b.Meshes))
 	for _, r := range roots {
 		if err := b.buildDataLayerObject(r.bp.obj, r.bp.parent, r.bp.layer, r.bp.path); err != nil {
 			return fail(err)
