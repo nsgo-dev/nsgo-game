@@ -4093,6 +4093,9 @@ func validateFur(version int, p []string, where string, f *FurDoc) error {
 		if err := validateVisibilityRange(vp, where+" fur", &vr); err != nil {
 			return err
 		}
+		if vr.Parent != "" {
+			return fieldErr(at(vp, "parent"), "sceneformat: %s fur visibilityRange takes no parent; set it on the object's visibilityRange", where)
+		}
 	}
 	return nil
 }

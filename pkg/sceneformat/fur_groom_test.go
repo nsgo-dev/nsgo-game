@@ -124,6 +124,7 @@ func TestGroomedFurRefusesInvalidValues(t *testing.T) {
 		"visibilityRange end < begin": {4, "visibilityRange: {begin: 10, end: 5}", []string{"fur", "visibilityRange", "end"}},
 		"visibilityRange fade":        {4, "visibilityRange: {end: 5, fade: blink}", []string{"fur", "visibilityRange", "fade"}},
 		"visibilityRange negative":    {4, "visibilityRange: {endMargin: -1}", []string{"fur", "visibilityRange", "endMargin"}},
+		"visibilityRange parent":      {4, "visibilityRange: {fade: dependencies, parent: proxy}", []string{"fur", "visibilityRange", "parent"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			data := "version: " + strconv.Itoa(tc.version) + "\nlayers: [{name: world, objects: [{id: o, mesh: sphere, fur: {count: 1, length: 1, " + tc.fur + "}}]}]\n"
