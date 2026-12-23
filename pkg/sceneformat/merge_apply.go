@@ -25,6 +25,7 @@ var sceneConflictRoots = map[string]bool{
 	"soundZoneDefaultBus": true,
 	"camera":              true,
 	"environment":         true,
+	"render":              true,
 	"parameterValues":     true,
 	"parameters":          true,
 	"partition":           true,

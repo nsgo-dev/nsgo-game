@@ -84,6 +84,57 @@ func TestRenderWritesPNGAtRequestedSize(t *testing.T) {
 	}
 }
 
+func TestRenderDefaultsToSceneRenderSettingsAndRespectsSizeOverride(t *testing.T) {
+	dir := writeRenderProject(t)
+	sceneWithRender := strings.Replace(renderTestScene, "environment:\n", "render:\n  resolution: [48, 32]\n  pixelAspect: 2\n  fps: 24\nenvironment:\n", 1)
+	scenePath := filepath.Join(dir, "scenes", "anamorphic.scene.yaml")
+	if err := os.WriteFile(scenePath, []byte(sceneWithRender), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without -size, game render defaults to render.resolution (48x32).
+	a, stdout, stderr := newTestApp(t)
+	if code := run([]string{"render", "-in", dir, "-out", "out/default.png", scenePath}, a); code != 0 {
+		t.Fatalf("render default exit %d (stderr: %s)", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), ": 48x32") {
+		t.Errorf("stdout = %q, want 48x32", stdout.String())
+	}
+	f, err := os.Open(filepath.Join(dir, "out", "default.png"))
+	if err != nil {
+		t.Fatalf("open default PNG: %v", err)
+	}
+	img, err := png.Decode(f)
+	_ = f.Close()
+	if err != nil {
+		t.Fatalf("decode default PNG: %v", err)
+	}
+	if b := img.Bounds(); b.Dx() != 48 || b.Dy() != 32 {
+		t.Fatalf("default PNG size = %dx%d, want 48x32", b.Dx(), b.Dy())
+	}
+
+	// With -size, explicit dimensions override render.resolution.
+	a2, stdout2, stderr2 := newTestApp(t)
+	if code := run([]string{"render", "-in", dir, "-out", "out/override.png", "-size", "64x40", scenePath}, a2); code != 0 {
+		t.Fatalf("render override exit %d (stderr: %s)", code, stderr2.String())
+	}
+	if !strings.Contains(stdout2.String(), ": 64x40") {
+		t.Errorf("stdout = %q, want 64x40", stdout2.String())
+	}
+	f2, err := os.Open(filepath.Join(dir, "out", "override.png"))
+	if err != nil {
+		t.Fatalf("open override PNG: %v", err)
+	}
+	img2, err := png.Decode(f2)
+	_ = f2.Close()
+	if err != nil {
+		t.Fatalf("decode override PNG: %v", err)
+	}
+	if b := img2.Bounds(); b.Dx() != 64 || b.Dy() != 40 {
+		t.Fatalf("override PNG size = %dx%d, want 64x40", b.Dx(), b.Dy())
+	}
+}
+
 func TestRenderPathTraceWritesDeterministicPNG(t *testing.T) {
 	dir := writeRenderProject(t)
 	render := func(out, seed string) []byte {

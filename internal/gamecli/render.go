@@ -51,17 +51,23 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 		if fs.NArg() != 1 {
 			return usagef("expected one scene file, got %d arguments", fs.NArg())
 		}
-		parts := strings.Split(strings.ToLower(strings.TrimSpace(*sizeArg)), "x")
-		if len(parts) != 2 {
-			return usagef("invalid size %q, want WxH", *sizeArg)
-		}
-		width, err := strconv.Atoi(parts[0])
-		if err != nil || width <= 0 {
-			return usagef("invalid width in size %q", *sizeArg)
-		}
-		height, err := strconv.Atoi(parts[1])
-		if err != nil || height <= 0 {
-			return usagef("invalid height in size %q", *sizeArg)
+		set := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+		var width, height int
+		var err error
+		if set["size"] {
+			parts := strings.Split(strings.ToLower(strings.TrimSpace(*sizeArg)), "x")
+			if len(parts) != 2 {
+				return usagef("invalid size %q, want WxH", *sizeArg)
+			}
+			width, err = strconv.Atoi(parts[0])
+			if err != nil || width <= 0 {
+				return usagef("invalid width in size %q", *sizeArg)
+			}
+			height, err = strconv.Atoi(parts[1])
+			if err != nil || height <= 0 {
+				return usagef("invalid height in size %q", *sizeArg)
+			}
 		}
 		var shading scenemodel.Shading
 		switch strings.ToLower(strings.TrimSpace(*shadingArg)) {
@@ -80,8 +86,6 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 		if *msaaArg != 1 && *msaaArg != 4 {
 			return usagef("msaa must be 1 or 4")
 		}
-		set := map[string]bool{}
-		fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 		var at time.Duration
 		if *timelineArg == "" {
 			if *timeArg != "" || *fpsArg != 0 || *framesArg != 0 {
@@ -130,7 +134,7 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 			if *seedArg == 0 {
 				return usagef("seed must be positive")
 			}
-			if width > lightbake.MaxCameraImageSize || height > lightbake.MaxCameraImageSize {
+			if set["size"] && (width > lightbake.MaxCameraImageSize || height > lightbake.MaxCameraImageSize) {
 				return usagef("size must be at most %dx%d with -renderer pathtrace", lightbake.MaxCameraImageSize, lightbake.MaxCameraImageSize)
 			}
 		default:
@@ -155,6 +159,12 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 		resolved, err := sceneformat.Resolve(doc, sceneformat.FSScenes{FS: os.DirFS(dir)})
 		if err != nil {
 			return fmt.Errorf("%s: %w", rel, err)
+		}
+		if !set["size"] {
+			width, height = resolved.Render.EffectiveResolution(1280, 720)
+		}
+		if pathtrace && (width > lightbake.MaxCameraImageSize || height > lightbake.MaxCameraImageSize) {
+			return usagef("size must be at most %dx%d with -renderer pathtrace", lightbake.MaxCameraImageSize, lightbake.MaxCameraImageSize)
 		}
 		out := *outArg
 		if !filepath.IsAbs(out) {
@@ -206,7 +216,7 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 			}
 			defer renderer.Close()
 		}
-		aspect := float32(width) / float32(height)
+		aspect := resolved.Render.EffectiveAspect(width, height)
 		player, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{
 			Scene3D:      &cutscene.Scene3DTarget{Built: built, Doc: resolved, Aspect: aspect},
 			FS:           os.DirFS(dir),
@@ -326,7 +336,7 @@ func renderPathTraced(doc *sceneformat.SceneDoc, assets scenemodel.ModelResolver
 	if err != nil {
 		return nil, err
 	}
-	cam, err := resolveBuiltCamera(built, cameraID, float32(opts.Width)/float32(opts.Height))
+	cam, err := resolveBuiltCamera(built, cameraID, doc.Render.EffectiveAspect(opts.Width, opts.Height))
 	if err != nil {
 		return nil, err
 	}
