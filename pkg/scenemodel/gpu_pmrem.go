@@ -31,6 +31,8 @@ type skyIBLFingerprint struct {
 	rotation     [3]float32
 	radianceSize uint32
 	sunDiskScale float32
+	// atmosphere is the physical sky's resolved atmosphere by value, so editing a field of SkyDoc.Atmosphere in place still changes the fingerprint; zero for other kinds and for a nil SkyDoc.Atmosphere.
+	atmosphere   render3d.PhysicalSkyAtmosphere
 	update       string
 	iblIntensity float32
 	skyCubePtr   *render3d.HDRCubemap
@@ -109,6 +111,9 @@ func computeSkyFingerprint(env *Environment, lights []*Light, parent *scene3d.No
 		update:       sky.Update,
 		iblIntensity: env.IBLIntensity,
 		skyCubePtr:   env.SkyCubemap,
+	}
+	if a := physicalSkyAtmosphere(sky.Atmosphere); a != nil && sky.Kind == sceneformat.SkyPhysical {
+		fp.atmosphere = *a
 	}
 	if sky.Kind != sceneformat.SkyPhysical && !(sky.Kind == sceneformat.SkyProcedural && sky.SunDiskScale > 0) {
 		return fp
@@ -317,6 +322,7 @@ func (r *Renderer) rebakeDynamicSkySource(fp skyIBLFingerprint) (*render3d.HDRCu
 			SunDiskScale: skyDoc.SunDiskScale,
 			Rotation:     physicalSkyRotation(skyDoc.Rotation),
 			GroundColor:  physicalSkyGroundAlbedo,
+			Atmosphere:   physicalSkyAtmosphere(skyDoc.Atmosphere),
 		}
 		if fp.hasSun {
 			p.SunDirection = fp.sunDir.Scale(-1)
