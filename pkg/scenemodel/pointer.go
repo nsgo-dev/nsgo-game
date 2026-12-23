@@ -235,14 +235,9 @@ func (m *Model) cameraPointerState(ps *modelPointerState, camIdx int) *modelCame
 	return st
 }
 
-// ApplyPointers applies evaluated KHR_animation_pointer samples onto the live
-// materials (factors, emissive strength, normal scale, occlusion strength,
-// alpha cutoff, clearcoat/transmission/IOR, the sheen, specular, anisotropy and
-// iridescence factors, and KHR_texture_transform UV offset/scale/rotation),
-// lights, cameras, and nodes built for m without mutating m.Doc.
+// ApplyPointers applies evaluated KHR_animation_pointer samples onto the live materials (factors, emissive strength, normal scale, occlusion strength, alpha cutoff, clearcoat/transmission/IOR, the sheen, specular, anisotropy and iridescence factors, and KHR_texture_transform UV offset/scale/rotation), lights, cameras, and nodes built for m without mutating m.Doc.
 //
-// It returns the number of samples applied to at least one live target. Unknown
-// pointers, out-of-range indices, or mismatched value counts are ignored.
+// It returns the number of samples applied to at least one live target. Unknown pointers, out-of-range indices, or mismatched value counts are ignored.
 func (m *Model) ApplyPointers(samples []gltf.PointerSample) int {
 	if m == nil || len(samples) == 0 {
 		return 0
