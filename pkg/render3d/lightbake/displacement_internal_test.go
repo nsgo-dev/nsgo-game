@@ -51,7 +51,7 @@ func displacedMaterial(img image.Image, scale float32) Material {
 // displaceMesh dices and displaces sm alone, seen by cam at 160 by 120.
 func displaceMesh(t *testing.T, sm StaticMesh, cam *scene3d.Camera, opts DisplacementOptions) (render3d.Mesh, DisplacementStats) {
 	t.Helper()
-	out, stats, err := displaceScene(&Scene{Meshes: []StaticMesh{sm}}, cam, 160, 120, &opts)
+	out, stats, err := displaceScene(&Scene{Meshes: []StaticMesh{sm}}, cam, nil, 160, 120, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +352,7 @@ func TestDicingBudget(t *testing.T) {
 	far.World = math3d.Translate(math3d.Vec3{X: 5})
 	refined := sm
 	refined.Mesh = fine
-	both, stats, err := displaceScene(&Scene{Meshes: []StaticMesh{refined, far}}, cam, 160, 120, opts)
+	both, stats, err := displaceScene(&Scene{Meshes: []StaticMesh{refined, far}}, cam, nil, 160, 120, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -773,5 +773,44 @@ func TestDisplacementValidation(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), `"wall" part 2`) {
 			t.Errorf("error %v, want it to name the object and mention %q", err, want)
 		}
+	}
+}
+
+// TestPanoramaDicingSeesAllAround dices for a full equirectangular panorama: geometry behind the camera is in its view, so it is diced as finely as geometry in front, to the panorama's pixels rather than the camera's narrower perspective ones.
+func TestPanoramaDicingSeesAllAround(t *testing.T) {
+	const w, h = 256, 128
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{}, math3d.DegToRad(30), 2, 0.1, 100)
+	cam.LookAt(math3d.Vec3{Z: -1}, math3d.Vec3{Y: 1})
+	opts, err := CameraRenderOptions{Width: w, Height: h, Panorama: CameraPanorama{Kind: PanoramaEquirectangular}}.normalized()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dice, err := (*DisplacementOptions)(nil).normalized()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat, err := newDiceTarget(cam, nil, w, h, dice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pano, err := newDiceTarget(cam, newPanoramaCamera(cam, opts), w, h, dice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	front, behind := math3d.Vec3{Z: -5}, math3d.Vec3{Z: 5}
+	if a, b := flat.targetAt(front), flat.targetAt(behind); !(b > 2*a) {
+		t.Fatalf("without the panorama the target behind the camera is %v and in front %v, want it coarser behind", b, a)
+	}
+	a, b := pano.targetAt(front), pano.targetAt(behind)
+	if absDiff32(a, b) > 1e-6*a {
+		t.Fatalf("panorama target is %v in front and %v behind, want them equal", a, b)
+	}
+	// A pixel of a 2:1 full panorama spans 2*Pi/w radians at the horizon, and the median pixel a little less across its narrower side.
+	want := float32(5 * 2 * math.Pi / w)
+	if !(a <= want*1.01 && a >= want/2) {
+		t.Fatalf("panorama target at distance 5 is %v, want about %v", a, want)
+	}
+	if s := pano.ratio(math3d.Vec3{X: -1, Z: 5}, math3d.Vec3{X: 1, Z: 5}); !(s > 2/(want*1.01)) {
+		t.Fatalf("edge 2 long at distance 5 behind the camera measures %v targets, want about %v", s, 2/want)
 	}
 }
