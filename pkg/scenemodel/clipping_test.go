@@ -617,7 +617,7 @@ func TestRendererClipPlanesTransmissiveAuxiliaryPasses(t *testing.T) {
 		}},
 	}
 
-	// 1. ShadingLit transmissive pass (uses transDrawBuf / transGroup at 544 B).
+	// 1. ShadingLit transmissive pass (uses transDrawBuf / transGroup at 560 B).
 	imgLit := renderClipFrame(t, sr, r, cam, lights)
 	if !clipIsBg(imgLit.RGBAAt(size/4, size/2)) {
 		t.Fatalf("ShadingLit transmissive left side not clipped: %v", imgLit.RGBAAt(size/4, size/2))
@@ -626,7 +626,7 @@ func TestRendererClipPlanesTransmissiveAuxiliaryPasses(t *testing.T) {
 		t.Fatalf("ShadingLit transmissive right side clipped unexpectedly: %v", imgLit.RGBAAt(3*size/4, size/2))
 	}
 
-	// 2. Switch to ShadingNormal auxiliary pass (must use separate 512 B drawBuf / group, never shifted transDrawBuf).
+	// 2. Switch to ShadingNormal auxiliary pass (must use separate 528 B drawBuf / group, never shifted transDrawBuf).
 	if err := r.SetShading(scenemodel.ShadingNormal); err != nil {
 		t.Fatalf("SetShading(ShadingNormal): %v", err)
 	}

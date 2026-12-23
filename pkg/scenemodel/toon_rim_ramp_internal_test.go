@@ -112,9 +112,9 @@ func TestToonShaderDeclaresDrawExtension(t *testing.T) {
 	}
 }
 
-// TestClippedToonShaderKeepsClipPlanesAfterExtParams checks that the clipped variant of every toon and extended MToon shader declares clip_global and clip_local right after ext_params, where syncPartClipDraw writes them for every part, and toon_rim and toon_ext after them at sceneClipDrawUniformSize, and compiles.
+// TestClippedToonShaderKeepsClipPlanesAfterExtParams checks that the clipped variant of every toon and extended MToon shader declares clip_global and clip_local right after ext_params and draw_ext, where syncPartClipDraw writes them for every part, and toon_rim and toon_ext after them at sceneClipDrawUniformSize, and compiles.
 func TestClippedToonShaderKeepsClipPlanesAfterExtParams(t *testing.T) {
-	const want = "\text_params: vec4<f32>,\n\tclip_global: ClipPlanesUniform,\n\tclip_local: ClipPlanesUniform,\n\ttoon_rim: vec4<f32>,\n\ttoon_ext: vec4<f32>,\n}"
+	const want = "\text_params: vec4<f32>,\n\tdraw_ext: vec4<f32>,\n\tclip_global: ClipPlanesUniform,\n\tclip_local: ClipPlanesUniform,\n\ttoon_rim: vec4<f32>,\n\ttoon_ext: vec4<f32>,\n}"
 	for _, fallback := range []bool{false, true} {
 		for _, colored := range []bool{false, true} {
 			for name, src := range map[string]string{"toonShaderWGSL": toonShaderWGSL(fallback, false, colored), "mtoonShaderWGSL": mtoonShaderWGSL(fallback, false, colored)} {
