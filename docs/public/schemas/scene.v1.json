@@ -7214,7 +7214,7 @@
       "additionalProperties": false
     },
     "TilemapDoc": {
-      "description": "TilemapDoc describes a tilemap in one of three modes: a reference to a named top-level tilemap (Ref), an external Tiled or LDtk map (Source), or an inline grid. An inline grid is either a single grid of atlas frame numbers (Tileset and Data) or, in version 2, a layered grid that places the tiles of a YAML tileset (TilesetFile and TileLayers), holding them in its layers' rows or streaming them from chunk files (Chunks).",
+      "description": "TilemapDoc describes a tilemap in one of three modes: a reference to a named top-level tilemap (Ref), an external Tiled or LDtk map (Source), or an inline grid. An inline grid is either a single grid of atlas frame numbers (Tileset and Data) or, in version 2, a layered grid that places the tiles of a YAML tileset (TilesetFile and TileLayers), holding them in its layers' rows or streaming them from chunk files (Chunks). In version 4 a grid with a TilesetFile may be isometric, staggered or hexagonal (Orientation, StaggerAxis, StaggerIndex and HexSideLength).",
       "type": "object",
       "properties": {
         "ref": {
