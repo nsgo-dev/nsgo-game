@@ -107,6 +107,34 @@ func TestCheckReportsMissingParticles3DPointCache(t *testing.T) {
 	}
 }
 
+func TestCheckReportsMissingParticles3DFieldFile(t *testing.T) {
+	const def = "version: 1\nattractors:\n  - kind: vectorField\n    strength: 1\n    vectorField:\n      min: {x: -1, y: -1, z: -1}\n      max: {x: 1, y: 1, z: 1}\n      sizeX: 2\n      sizeY: 2\n      sizeZ: 2\n      file: fx/wind.vf.bin\n"
+
+	report, err := assetcheck.Check(fstest.MapFS{
+		"fx/wind.particles3d.yaml": &fstest.MapFile{Data: []byte(def)},
+		"fx/wind.vf.bin":           &fstest.MapFile{Data: make([]byte, 2*2*2*3*4)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.OK() {
+		t.Fatalf("present field file reported problems: %s", problems(report))
+	}
+
+	report, err = assetcheck.Check(fstest.MapFS{
+		"fx/wind.particles3d.yaml": &fstest.MapFile{Data: []byte(def)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Problems) != 1 {
+		t.Fatalf("got %d problems, want one: %s", len(report.Problems), problems(report))
+	}
+	if p := report.Problems[0]; p.File != "fx/wind.particles3d.yaml" || p.Line != 11 || !strings.Contains(p.Message, "fx/wind.vf.bin") {
+		t.Fatalf("problem = %+v, want the file line naming the missing field file", p)
+	}
+}
+
 // TestCheckParticles3DMeshShapeModel checks that a mesh emission shape's meshPath must name a model in the project that loads (#4135).
 func TestCheckParticles3DMeshShapeModel(t *testing.T) {
 	const scene = `version: 4

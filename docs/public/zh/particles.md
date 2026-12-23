@@ -396,7 +396,7 @@ sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
 ### 3D 碰撞与子发射器
 
 - **碰撞（`Colliders []Collider3D`、`CollisionRadius`）**：支持对 `PlaneCollider3D`、`BoxCollider3D`（轴对齐或旋转）、`SphereCollider3D`、`SDFCollider3D` / `SDFGridCollider3D`、`HeightFieldCollider3D`（`*world3d.Heightmap` 和可序列化 `*HeightGrid3D` 均直接满足 `HeightField3D` 接口）以及 `RaycastCollider3D`（用于接入 `physics3d` 射线检测）的扫掠碰撞，支持 `Bounce`、`Friction` 与 `Kill`。SDF 碰撞体的 `Position`、`Rotation` 与统一缩放 `Scale` 决定其网格或函数在世界中的位置，在物体空间烘焙的 SDF 会跟随物体。
-- **场文件**：`vectorField` 或 `sdf` 网格可用 `file`（从项目根目录起、以斜杠分隔的路径）代替内联的 `vectors` 或 `distances`。文件没有文件头：按 X 优先顺序存放 `sizeX*sizeY*sizeZ` 个采样（矢量为 X、Y、Z），小端 `float32`，设 `encoding: float16` 时为 `float16`。`LoadConfig3DFS`、`LoadConfig3DFile`、场景和过场动画会加载它；自行解码 YAML 的代码调用 `LoadFieldFiles3D`。`VectorField3D.MarshalBinary` 与 `SDFGrid3D.MarshalBinary` 用于写出该文件。
+- **场文件**：`vectorField` 或 `sdf` 网格可用 `file`（从项目根目录起、以斜杠分隔的路径）代替内联的 `vectors` 或 `distances`。文件没有文件头：按 X 优先顺序存放 `sizeX*sizeY*sizeZ` 个采样（矢量为 X、Y、Z），小端 `float32`，设 `encoding: float16` 时为 `float16`。`LoadConfig3DFS`、`LoadConfig3DFile`、场景、过场动画、特效和 cue 会加载它，资源检查会报告缺失或格式错误的文件；自行解码 YAML 的代码调用 `LoadFieldFiles3D`。`VectorField3D.MarshalBinary` 与 `SDFGrid3D.MarshalBinary` 用于写出该文件。
 - **子发射器（`SubEmitters []SubEmitterRule3D`）**：支持 `SubEmitterAtStart`（`atStart`）、`SubEmitterAtEnd`（`atEnd`）、`SubEmitterAtCollision`（`atCollision`）与存活期间按 `Frequency` Hz 持续发射的 `SubEmitterConstant`（`constant`），可配置 `Amount` 与 `InheritVelocity`。递归深度上限为 4 层，整棵发射器树的总存活粒子数受 `MaxTotalParticles`（或安全默认预算）约束。`SpaceLocal` 子发射器会将每次触发生成的子粒子锚定在各自触发点。`TotalCount()` 返回自身及全部递归子粒子数，`AppendInstances` / `AppendFlipbookInstances` / `AppendMeshInstances` / `AppendTrailVertices` 会自动包含子发射器。
 
 ### 3D 丝带/管状拖尾、翻页图集与网格粒子

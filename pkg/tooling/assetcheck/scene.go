@@ -2375,14 +2375,16 @@ func (c *checker) loadParticles3D(p string) error {
 	return err
 }
 
-// parseParticles3D decodes the 3D emitter definition at p, loading the models its mesh shapes name and the point caches its points shapes name from the project, as the game's loaders do, so a missing or malformed model or .pcache is reported at the definition's shape line.
+// parseParticles3D decodes the 3D emitter definition at p, loading the models its mesh shapes name, the point caches its points shapes name and the binary field files its vector fields and SDF grids name from the project, as the game's loaders do, so a missing or malformed model, .pcache or field file is reported at the definition's shape line.
 func (c *checker) parseParticles3D(p string, data []byte) error {
 	cfg, err := particles.UnmarshalConfig3DYAMLWith(data, c.particles3DOptions(p))
 	if err != nil {
 		return err
 	}
-	err = particles.ResolvePointCaches3D(&cfg, func(name string) ([]byte, error) { return fs.ReadFile(c.fsys, name) })
-	return loaderr.Locate(err, "", data, "")
+	if err := particles.ResolvePointCaches3D(&cfg, func(name string) ([]byte, error) { return fs.ReadFile(c.fsys, name) }); err != nil {
+		return loaderr.Locate(err, "", data, "")
+	}
+	return loaderr.Locate(particles.LoadFieldFiles3D(c.fsys, &cfg), "", data, "")
 }
 
 func (c *checker) checkParticles3DFile(p string) {

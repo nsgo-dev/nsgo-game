@@ -203,8 +203,13 @@ func LoadFieldFiles3D(fsys fs.FS, cfg *Emitter3DConfig) error {
 	if fsys == nil {
 		return loaderr.Errorf("", "pass a non-nil fs.FS rooted at the project", "particles: nil fs.FS")
 	}
+	return loadFieldFilesRead3D(func(name string) ([]byte, error) { return fs.ReadFile(fsys, name) }, cfg, "")
+}
+
+// loadFieldFilesRead3D is [LoadFieldFiles3D] reading each field file through read, which takes the slash-separated path from the project root, and reporting errors at fields under at.
+func loadFieldFilesRead3D(read func(name string) ([]byte, error), cfg *Emitter3DConfig, at string) error {
 	loaded := *cfg
-	if _, err := loadFieldFiles3D(fsys, &loaded, ""); err != nil {
+	if _, err := loadFieldFiles3D(read, &loaded, at); err != nil {
 		return err
 	}
 	*cfg = loaded
@@ -232,7 +237,7 @@ func hasFieldFiles3D(cfg Emitter3DConfig) bool {
 }
 
 // loadFieldFiles3D loads cfg's field files and reports whether it replaced any of cfg's slices.
-func loadFieldFiles3D(fsys fs.FS, cfg *Emitter3DConfig, at string) (bool, error) {
+func loadFieldFiles3D(read func(name string) ([]byte, error), cfg *Emitter3DConfig, at string) (bool, error) {
 	attractorsCopied := false
 	for i := range cfg.Attractors {
 		vf := cfg.Attractors[i].VectorField
@@ -241,7 +246,7 @@ func loadFieldFiles3D(fsys fs.FS, cfg *Emitter3DConfig, at string) (bool, error)
 		}
 		field := loaderr.Join(at, "attractors", i, "vectorField", "file")
 		n, _ := fieldByteLen(vf.SizeX, vf.SizeY, vf.SizeZ, 3, vf.Encoding)
-		data, err := readFieldFile(fsys, vf.File, field, n)
+		data, err := readFieldFile(read, vf.File, field, n)
 		if err != nil {
 			return false, err
 		}
@@ -263,7 +268,7 @@ func loadFieldFiles3D(fsys fs.FS, cfg *Emitter3DConfig, at string) (bool, error)
 		}
 		field := loaderr.Join(at, "colliders", i, "sdf", "file")
 		n, _ := fieldByteLen(g.SizeX, g.SizeY, g.SizeZ, 1, g.Encoding)
-		data, err := readFieldFile(fsys, g.File, field, n)
+		data, err := readFieldFile(read, g.File, field, n)
 		if err != nil {
 			return false, err
 		}
@@ -280,7 +285,7 @@ func loadFieldFiles3D(fsys fs.FS, cfg *Emitter3DConfig, at string) (bool, error)
 	subsCopied := false
 	for i := range cfg.SubEmitters {
 		child := cfg.SubEmitters[i].Config
-		changed, err := loadFieldFiles3D(fsys, &child, loaderr.Join(at, "subEmitters", i, "config"))
+		changed, err := loadFieldFiles3D(read, &child, loaderr.Join(at, "subEmitters", i, "config"))
 		if err != nil {
 			return false, err
 		}
@@ -296,15 +301,15 @@ func loadFieldFiles3D(fsys fs.FS, cfg *Emitter3DConfig, at string) (bool, error)
 	return attractorsCopied || collidersCopied || subsCopied, nil
 }
 
-// readFieldFile reads the field file name from fsys and checks that it holds exactly n bytes; n is 0 when the YAML's grid size or encoding is invalid.
-func readFieldFile(fsys fs.FS, name, field string, n int) ([]byte, error) {
+// readFieldFile reads the field file name through read and checks that it holds exactly n bytes; n is 0 when the YAML's grid size or encoding is invalid.
+func readFieldFile(read func(name string) ([]byte, error), name, field string, n int) ([]byte, error) {
 	if n <= 0 {
 		return nil, loaderr.Errorf(field, "set sizeX, sizeY and sizeZ to at least 2 and encoding to float32 or float16", "particles: field file %s has an invalid grid size or encoding", name)
 	}
 	if !validFieldFile(name) {
 		return nil, loaderr.Errorf(field, "write the field file's path from the project root with slashes, such as fields/wind.vf.bin", "particles: field file %q must be a slash-separated path relative to the project root", name)
 	}
-	data, err := fs.ReadFile(fsys, name)
+	data, err := read(name)
 	if err != nil {
 		return nil, &loaderr.Error{Field: field, Problem: fmt.Sprintf("particles: read field file %s: %v", name, err), Fix: "write the field file's path from the project root, or bake the field again", Err: err}
 	}
