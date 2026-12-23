@@ -34,6 +34,7 @@ const (
 	ParticleCurveSize       ParticleCurveKind = "size"
 	ParticleCurveAlpha      ParticleCurveKind = "alpha"
 	ParticleCurveRotation   ParticleCurveKind = "rotation"
+	ParticleCurveLimitSpeed ParticleCurveKind = "limitSpeed"
 	ParticleCurveColor      ParticleCurveKind = "color"
 	ParticleCurveTrailWidth ParticleCurveKind = "trailWidth"
 	ParticleCurveTrailColor ParticleCurveKind = "trailColor"
@@ -1504,6 +1505,8 @@ func floatCurveRef(cfg *particles.Config, kind ParticleCurveKind) (*particles.Fl
 		return &cfg.AlphaCurve, nil
 	case ParticleCurveRotation:
 		return &cfg.RotationCurve, nil
+	case ParticleCurveLimitSpeed:
+		return &cfg.LimitVelocity.Speed, nil
 	case ParticleCurveTrailWidth:
 		if cfg.Trail == nil {
 			return nil, errors.New("editor: trail is not enabled")
@@ -1570,6 +1573,8 @@ func (e *Editor) AddParticleFloatStop(kind ParticleCurveKind, t, val float32) (i
 	t = clamp01f32(t)
 	if kind == ParticleCurveAlpha {
 		val = clamp01f32(val)
+	} else if kind == ParticleCurveLimitSpeed && val < 0 {
+		val = 0
 	}
 	inserted := -1
 	err := e.EditParticleEmitter("Add curve stop", func(cfg *particles.Config) error {
@@ -1604,6 +1609,8 @@ func (e *Editor) SetParticleFloatStop(kind ParticleCurveKind, index int, t, val 
 	t = clamp01f32(t)
 	if kind == ParticleCurveAlpha {
 		val = clamp01f32(val)
+	} else if kind == ParticleCurveLimitSpeed && val < 0 {
+		val = 0
 	}
 	newIdx := index
 	err := e.EditParticleEmitter("Move curve stop", func(cfg *particles.Config) error {
@@ -1779,6 +1786,8 @@ func (e *Editor) updateParticleCurveDrag(t, val float32) {
 	t = clamp01f32(t)
 	if d.kind == ParticleCurveAlpha {
 		val = clamp01f32(val)
+	} else if d.kind == ParticleCurveLimitSpeed && val < 0 {
+		val = 0
 	}
 	stops := slices.Delete(slices.Clone(*ref), d.index, d.index+1)
 	stop := particles.FloatStop{T: t, Value: val}

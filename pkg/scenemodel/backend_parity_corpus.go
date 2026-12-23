@@ -232,9 +232,7 @@ type parityMemFile struct {
 	size int64
 }
 
-func (f *parityMemFile) Stat() (fs.FileInfo, error) {
-	return parityMemInfo{name: f.name, size: f.size}, nil
-}
+func (f *parityMemFile) Stat() (fs.FileInfo, error) { return parityMemInfo{name: f.name, size: f.size}, nil }
 func (f *parityMemFile) Read(p []byte) (int, error) { return f.r.Read(p) }
 func (f *parityMemFile) Close() error               { return nil }
 

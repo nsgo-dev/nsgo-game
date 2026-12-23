@@ -3768,27 +3768,22 @@ strings:
   particles.colorStopsHint: '{count} color stops (click bar to select/add)'
   particles.curveAlpha: Alpha
   particles.curveColor: Color
+  particles.curveLimitSpeed: Limit Speed
   particles.curveRotation: Rotation
   particles.curveSize: Size
   particles.curveTrailColor: Trail Color
   particles.curveTrailWidth: Trail Width
+  particles.dragBySize: Drag × Size
+  particles.dragQuadratic: Quadratic Drag
   particles.editChild: Edit Child
   particles.enableTrails: Enable Ribbon Trails
   particles.enabled: Enabled
   particles.floatStopsHint: '{count} stops (drag handles or click graph to add)'
   particles.floor: Floor
   particles.friction: Friction
+  particles.gravityScale: Gravity Scale
   particles.gravityX: Gravity X
   particles.gravityY: Gravity Y
-  particles.gravityScale: Gravity Scale
-  particles.orbitVelMin: Orbit Min (turns/s)
-  particles.orbitVelMax: Orbit Max (turns/s)
-  particles.dragQuadratic: Quadratic Drag
-  particles.limitVelDampen: Limit Vel Dampen
-  particles.turbStrength: Turbulence Strength
-  particles.turbOctaves: Turbulence Octaves
-  particles.turbScrollX: Turbulence Scroll X
-  particles.turbScrollY: Turbulence Scroll Y
   particles.height: Height
   particles.initRotMax: Init Rot Max
   particles.initRotMin: Init Rot Min
@@ -3797,11 +3792,14 @@ strings:
   particles.lifeMax: Life Max (s)
   particles.lifeMin: Life Min (s)
   particles.lifetimeLoss: Lifetime Loss
+  particles.limitVelDampen: Limit Vel Dampen
   particles.maxParticles: Max Particles
   particles.minKillSpeed: Min Kill Speed
   particles.mode: Mode
   particles.noAtlasFrames: No atlas frames available (select a Preview Atlas or load an atlas in the resolver)
   particles.noAtlasPlaceholder: No Atlas
+  particles.orbitVelMax: Orbit Max (turns/s)
+  particles.orbitVelMin: Orbit Min (turns/s)
   particles.pause: Pause
   particles.play: Play
   particles.previewAtlasLabel: Preview Atlas
@@ -3857,6 +3855,10 @@ strings:
   particles.triggerBirth: birth
   particles.triggerCollision: collision
   particles.triggerDeath: death
+  particles.turbOctaves: Turbulence Octaves
+  particles.turbScrollX: Turbulence Scroll X
+  particles.turbScrollY: Turbulence Scroll Y
+  particles.turbStrength: Turbulence Strength
   particles.width: Width
   particles.zOrder: Z Order
   particles3d.addAttractor: + Add Attractor

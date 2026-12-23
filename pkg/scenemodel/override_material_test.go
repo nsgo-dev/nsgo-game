@@ -849,7 +849,7 @@ func TestRendererOverrideMaterialColoredSkinnedLODAndFallbacks(t *testing.T) {
 		InverseBind: []math3d.Mat4{math3d.Mat4Identity()},
 	}
 	partSkin := &scenemodel.PartSkin{
-		Joints: [][4]uint16{{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}},
+		Joints:  [][4]uint16{{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}},
 		Weights: []math3d.Vec4{
 			{X: 1, Y: 0, Z: 0, W: 0},
 			{X: 1, Y: 0, Z: 0, W: 0},

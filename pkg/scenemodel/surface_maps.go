@@ -14,11 +14,11 @@ import (
 )
 
 const (
-	sceneSurfaceUniformSize        = 768
-	sceneSurfaceDefaultRingCap     = 32
+	sceneSurfaceUniformSize       = 768
+	sceneSurfaceDefaultRingCap    = 32
 	sceneSurfaceMaxUnframedRingCap = 1024
 	sceneSurfaceMaxUnframedRetired = 8
-	sceneSurfaceMaxWGSLBytes       = 65536
+	sceneSurfaceMaxWGSLBytes      = 65536
 )
 
 func textureUVEqual(a, b render3d.TextureUV) bool {
