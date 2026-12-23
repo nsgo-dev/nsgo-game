@@ -284,6 +284,11 @@ func shapeMinExtent(s Shape) float32 {
 			return 0
 		}
 		return float32(s.Hull.geom.halfWidth)
+	case ShapeTriMesh:
+		if s.TriMesh.geom == nil {
+			return 0
+		}
+		return float32(s.TriMesh.geom.halfWidth)
 	case ShapeCylinder:
 		return min(s.Cylinder.Radius, s.Cylinder.Height()*0.5)
 	case ShapeTaperedCapsule:
@@ -348,6 +353,12 @@ func shapeCoreReach(s Shape, localCOM Vec3) (coreReach, totalRadius float64) {
 			return 0, 0
 		}
 		c := float64(s.Hull.Center.Sub(localCOM).Len()) + s.Hull.geom.radius
+		return c, c
+	case ShapeTriMesh:
+		if s.TriMesh.geom == nil {
+			return 0, 0
+		}
+		c := float64(s.TriMesh.Center.Sub(localCOM).Len()) + s.TriMesh.geom.radius
 		return c, c
 	case ShapeCylinder:
 		mid := s.Cylinder.Center()

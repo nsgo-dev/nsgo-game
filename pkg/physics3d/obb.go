@@ -39,6 +39,10 @@ func (f boxFrame) localShape(s Shape) Shape {
 		h := s.Hull
 		h.Center = f.toLocal(h.Center)
 		return Shape{Kind: ShapeConvexHull, Hull: h, Rot: f.inv.Mul(normalizedQuat(s.Rot)).Norm()}
+	case ShapeTriMesh:
+		tm := s.TriMesh
+		tm.Center = f.toLocal(tm.Center)
+		return Shape{Kind: ShapeTriMesh, TriMesh: tm, Rot: f.inv.Mul(normalizedQuat(s.Rot)).Norm()}
 	case ShapeCylinder:
 		return CylinderShape(Cylinder{A: f.toLocal(s.Cylinder.A), B: f.toLocal(s.Cylinder.B), Radius: s.Cylinder.Radius})
 	case ShapeTaperedCapsule:

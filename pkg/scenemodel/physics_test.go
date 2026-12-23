@@ -1464,3 +1464,96 @@ layers:
 		t.Fatalf("replayed poses = %+v / %+v, want %+v / %+v", built.Objects["thigh_l"].Local.Pos, built.Objects["thigh_r"].Local.Pos, left, right)
 	}
 }
+
+func TestBuildPhysicsKinematicAndDynamicTriMesh(t *testing.T) {
+	const raw = `version: 4
+name: Kinematic and dynamic trimesh bodies
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: floor
+        mesh: box
+        y: -0.5
+        scaleX: 20
+        scaleY: 1
+        scaleZ: 20
+        components:
+          body3d: { version: 1, kind: static }
+          collider3d: { version: 1, shape: box }
+      - id: pusher
+        mesh: box
+        x: -2
+        y: 0.5
+        scaleX: 0.5
+        scaleY: 1
+        scaleZ: 2
+        components:
+          body3d: { version: 1, kind: kinematic }
+          collider3d: { version: 1, shape: trimesh }
+      - id: crate
+        mesh: box
+        x: 0
+        y: 0.5
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box }
+      - id: falling_mesh
+        mesh: box
+        x: 0
+        y: 3
+        posZ: 4
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 2 }
+          collider3d: { version: 1, shape: trimesh }
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	phys, err := scenemodel.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	if b := phys.Bodies["pusher"]; b == nil || !b.Kinematic || b.Shape.Kind != physics3d.ShapeTriMesh {
+		t.Fatalf("pusher body = %+v, want kinematic ShapeTriMesh", b)
+	}
+	if b := phys.Bodies["falling_mesh"]; b == nil || b.Static || b.Kinematic || b.Shape.Kind != physics3d.ShapeTriMesh {
+		t.Fatalf("falling_mesh body = %+v, want dynamic ShapeTriMesh", b)
+	}
+
+	// Drive the kinematic trimesh node along +X via BeforeStep (as an animation
+	// timeline does).
+	phys.BeforeStep = func(simTime time.Duration) {
+		built.Objects["pusher"].Local.Pos.X = -2 + float32(simTime.Seconds())*3.0
+	}
+
+	end := 90 * scenemodel.DefaultPhysicsStep
+	if err := phys.SeekTo(end); err != nil {
+		t.Fatalf("SeekTo(%v): %v", end, err)
+	}
+	cratePos := built.Objects["crate"].Local.Pos
+	meshPos := built.Objects["falling_mesh"].Local.Pos
+	if cratePos.X < 2.0 {
+		t.Fatalf("kinematic trimesh pusher did not push crate: cratePos=%+v", cratePos)
+	}
+	if meshPos.Y < 0.35 || meshPos.Y > 0.65 {
+		t.Fatalf("dynamic trimesh did not land on floor: meshPos=%+v", meshPos)
+	}
+
+	// Seeking back to 0 and replaying to end must be bit-identical.
+	if err := phys.SeekTo(0); err != nil {
+		t.Fatalf("SeekTo(0): %v", err)
+	}
+	if err := phys.SeekTo(end); err != nil {
+		t.Fatalf("SeekTo(%v) replay: %v", end, err)
+	}
+	if built.Objects["crate"].Local.Pos != cratePos || built.Objects["falling_mesh"].Local.Pos != meshPos {
+		t.Fatalf("replayed trimesh poses differed: got %+v / %+v, want %+v / %+v",
+			built.Objects["crate"].Local.Pos, built.Objects["falling_mesh"].Local.Pos, cratePos, meshPos)
+	}
+}

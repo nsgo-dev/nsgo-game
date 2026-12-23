@@ -76,6 +76,17 @@ func buildTriangleManifold(s Shape, tri Triangle, c Contact, heightfieldFlipped 
 		return append(dst, manifoldPoint{point: c.Point, depth: c.Depth})
 	}
 	switch s.Kind {
+	case ShapeSphere:
+		return append(dst, manifoldPoint{
+			point:     c.Point,
+			depth:     c.Depth,
+			hasPlane:  true,
+			refIsA:    false,
+			refPoint:  c.Point,
+			refNormal: c.Normal,
+			incPoint:  s.Sphere.Center,
+			incRadius: s.Sphere.Radius,
+		})
 	case ShapeCapsule:
 		if out := capsuleTriangleManifold(s.Capsule, tri, c, dst); len(out) > 0 {
 			return out

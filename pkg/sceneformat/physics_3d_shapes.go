@@ -1064,6 +1064,60 @@ func buildTriMesh3D(o *ObjectDoc, compName string, resolved map[string]any, worl
 	return tm, nil
 }
 
+// buildTriMeshShape3D builds a local-space physics3d.ShapeTriMesh for a
+// kinematic or dynamic body3d object, baking scale, local collider offset, and
+// local collider rotation into the mesh while leaving world position and
+// rotation on the Body.
+func buildTriMeshShape3D(o *ObjectDoc, compName string, resolved map[string]any, scale math3d.Vec3, cache *physics3DAssetCache) (physics3d.Shape, error) {
+	rawVerts, rawIndices, err := extractObjectMesh3D(o, cache)
+	if err != nil {
+		return physics3d.Shape{}, fmt.Errorf("sceneformat: object %q component %q: trimesh collider: %w", o.ID, compName, err)
+	}
+	sx := scale.X
+	sy := scale.Y
+	sz := scale.Z
+	if sx == 0 {
+		sx = 1
+	}
+	if sy == 0 {
+		sy = 1
+	}
+	if sz == 0 {
+		sz = 1
+	}
+	asx := float32(math.Abs(float64(sx)))
+	asy := float32(math.Abs(float64(sy)))
+	asz := float32(math.Abs(float64(sz)))
+
+	center := physics3d.Vec3{
+		X: float32(resolved["offsetX"].(float64)) * asx,
+		Y: float32(resolved["offsetY"].(float64)) * asy,
+		Z: float32(resolved["offsetZ"].(float64)) * asz,
+	}
+	qLocal := colliderLocalRot3D(resolved)
+
+	verts := make([]physics3d.Vec3, len(rawVerts))
+	for i, v := range rawVerts {
+		p := physics3d.Vec3{X: v.X * sx, Y: v.Y * sy, Z: v.Z * sz}
+		verts[i] = rotateLocalVec3D(qLocal, p).Add(center)
+	}
+
+	indices := rawIndices
+	if sx*sy*sz < 0 {
+		indices = make([]uint32, len(rawIndices))
+		copy(indices, rawIndices)
+		for i := 0; i+2 < len(indices); i += 3 {
+			indices[i+1], indices[i+2] = indices[i+2], indices[i+1]
+		}
+	}
+
+	tm, err := physics3d.NewTriMesh(verts, indices)
+	if err != nil {
+		return physics3d.Shape{}, fmt.Errorf("sceneformat: object %q component %q: trimesh collider: %w", o.ID, compName, err)
+	}
+	return physics3d.TriMeshShape(tm), nil
+}
+
 func buildHeightfield3D(o *ObjectDoc, compName string, resolved map[string]any, world math3d.Transform, cache *physics3DAssetCache) (*physics3d.HeightfieldCollider, error) {
 	terrainPath, _ := resolved["terrain"].(string)
 	if terrainPath == "" {

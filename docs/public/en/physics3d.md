@@ -31,7 +31,7 @@ The scope is intentionally focused: boxes (axis-aligned or oriented), spheres, c
 
 ## Shapes, Overlaps, and Raycasts
 
-Seven primitives and a compound assembly are wrapped by the tagged `Shape` value (`BoxShape`, `SphereShape`, `CapsuleShape`, `ConvexHullShape`, `CylinderShape`, `TaperedCapsuleShape`, `TaperedCylinderShape`, `CompoundShape`):
+Eight primitives and a compound assembly are wrapped by the tagged `Shape` value (`BoxShape`, `SphereShape`, `CapsuleShape`, `ConvexHullShape`, `CylinderShape`, `TaperedCapsuleShape`, `TaperedCylinderShape`, `TriMeshShape`, `CompoundShape`):
 
 - `Box` — box defined by `Center` and `HalfExtents` (or constructed via `BoxFromMinMax(min, max)`). It is axis-aligned unless the wrapping `Shape` sets `Rot`, which orients it about its `Center`. `Shape.Transformed(pos, rot)` and `Body.WorldShape()` keep a rotated body's box oriented, so overlap tests, raycasts and debug drawing see its real corners; `Shape.Bounds()` returns the enclosing AABB for broad-phase use.
 - `Sphere` — `Center` and `Radius`.
@@ -40,7 +40,8 @@ Seven primitives and a compound assembly are wrapped by the tagged `Shape` value
 - `Cylinder` — a solid cylinder with flat caps whose axis runs from `A` to `B`, of the given `Radius` (or `VerticalCylinder(center, radius, height)`), for barrels, wheels and pillars. A cylinder whose `A` and `B` coincide or whose `Radius` is not positive has no volume, and collisions, raycasts and areas ignore it.
 - `TaperedCapsule` — the convex hull of a sphere of `RadiusA` at `A` and a sphere of `RadiusB` at `B` (or `VerticalTaperedCapsule(center, radiusA, radiusB, height)`), for limbs and tapered projectiles.
 - `TaperedCylinder` — a frustum with flat caps of `RadiusA` at `A` and `RadiusB` at `B` (or `VerticalTaperedCylinder(center, radiusA, radiusB, height)`); a zero radius gives an exact cone (`VerticalCone(center, radius, height)`).
-- `ShapeCompound` — multiple `CompoundChild` colliders (`Box`, `Sphere`, `Capsule`, `ConvexHull`, `Cylinder`, `TaperedCapsule`, `TaperedCylinder`, or nested `ShapeCompound`) on one rigid body, each with its own local `Offset` and `Rot`, optional `Mass` or `Density`, and optional per-child `Trigger`, `Layer`, and `Mask`.
+- `TriMesh` — a BVH-accelerated concave triangle mesh for kinematic and dynamic bodies, built once by `NewTriMesh(vertices, indices)` or `TriMeshFromMesh(positions, indices)` and wrapped in `TriMeshShape`. Kinematic triangle-mesh bodies are cheap (their BVH is queried against convex bodies in O(log N + k) per pair, imparting accurate linear and angular surface velocity). Dynamic concave triangle-mesh bodies use a GImpact-style approach: their world-space BVH refits in O(N) whenever the body moves or rotates, overlapping pairs emit deterministic per-triangle contacts (including triangle-vs-triangle contacts via dual-BVH traversal against other moving or static meshes), and inertia is computed from signed volume (closed meshes) or area-weighted surface shells (open meshes) unless overridden via `SetInertia`/`SetInertiaTensor`. Because dynamic concave meshes refit O(N) triangles per move and generate per-triangle contacts, keep dynamic mesh triangle counts modest (tens to a few hundred triangles) or prefer convex hulls / convex decomposition for large high-poly moving meshes.
+- `ShapeCompound` — multiple `CompoundChild` colliders (`Box`, `Sphere`, `Capsule`, `ConvexHull`, `Cylinder`, `TaperedCapsule`, `TaperedCylinder`, `TriMesh`, or nested `ShapeCompound`) on one rigid body, each with its own local `Offset` and `Rot`, optional `Mass` or `Density`, and optional per-child `Trigger`, `Layer`, and `Mask`.
 
 ### Convex hulls
 

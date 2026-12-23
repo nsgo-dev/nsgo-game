@@ -134,6 +134,8 @@ func shapeValid(s Shape) bool {
 		return isFiniteVec(s.Capsule.A) && isFiniteVec(s.Capsule.B) && isFinite32(s.Capsule.Radius) && s.Capsule.Radius > 0
 	case ShapeConvexHull:
 		return isFiniteVec(s.Hull.Center) && isFiniteQuat(s.Rot) && s.Hull.geom != nil && len(s.Hull.geom.v) > 0
+	case ShapeTriMesh:
+		return isFiniteVec(s.TriMesh.Center) && isFiniteQuat(s.Rot) && s.TriMesh.geom != nil && len(s.TriMesh.geom.triangles) > 0
 	case ShapeCylinder:
 		return isFiniteVec(s.Cylinder.A) && isFiniteVec(s.Cylinder.B) && isFinite32(s.Cylinder.Radius) &&
 			s.Cylinder.Radius > 0 && s.Cylinder.B.Sub(s.Cylinder.A).LenSq() > 1e-12
@@ -769,6 +771,15 @@ func sweepShapeVsShapeOpt(moving Shape, delta Vec3, target Shape, ignoreTargetTr
 			}
 		}
 		return best, found
+	}
+	if target.Kind == ShapeTriMesh {
+		if moving.Kind == ShapeTriMesh {
+			return RaycastHit{}, false
+		}
+		return sweepShapeVsTriMesh3D(moving, delta, target)
+	}
+	if moving.Kind == ShapeTriMesh {
+		return RaycastHit{}, false
 	}
 	h, ok := sweepPrimitiveVsPrimitive3D(moving, delta, target)
 	if ok {

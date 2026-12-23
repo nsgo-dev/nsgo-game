@@ -317,6 +317,14 @@ func primitiveCentroid(s Shape) Vec3 {
 		return s.TaperedCapsule.Centroid()
 	case ShapeTaperedCylinder:
 		return s.TaperedCylinder.Centroid()
+	case ShapeTriMesh:
+		if s.TriMesh.geom == nil {
+			return s.TriMesh.Center
+		}
+		if s.Rot.IsIdentity() {
+			return s.TriMesh.Center.Add(s.TriMesh.geom.centroid)
+		}
+		return s.TriMesh.Center.Add(normalizedQuat(s.Rot).RotateVec(s.TriMesh.geom.centroid))
 	default:
 		return Vec3{}
 	}
@@ -385,6 +393,23 @@ func primitiveLocalInertia(s Shape, m float64) SymMat3 {
 		}
 	case ShapeConvexHull:
 		g := s.Hull.geom
+		if g == nil {
+			return SymMat3{}
+		}
+		loc := SymMat3{
+			XX: float32(m * g.inertia[0][0]),
+			YY: float32(m * g.inertia[1][1]),
+			ZZ: float32(m * g.inertia[2][2]),
+			XY: float32(m * g.inertia[0][1]),
+			XZ: float32(m * g.inertia[0][2]),
+			YZ: float32(m * g.inertia[1][2]),
+		}
+		if !s.Rot.IsIdentity() {
+			return loc.Rotated(s.Rot)
+		}
+		return loc
+	case ShapeTriMesh:
+		g := s.TriMesh.geom
 		if g == nil {
 			return SymMat3{}
 		}

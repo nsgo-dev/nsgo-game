@@ -1866,24 +1866,11 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 	if entries, _ := colResolved["shapes"].([]map[string]any); len(entries) > 0 {
 		shapeKind = "compound"
 	}
-	if !fromModel && (shapeKind == "trimesh" || shapeKind == "heightfield") {
+	if !fromModel && shapeKind == "heightfield" {
 		if kind != "static" || isTrigger {
 			return fmt.Errorf("sceneformat: object %q component %q: %s collider must be static and non-trigger", o.ID, Collider3DComponentName, shapeKind)
 		}
 		surface := staticSurface()
-		if shapeKind == "trimesh" {
-			tm, err := buildTriMesh3D(o, Collider3DComponentName, colResolved, world, col.assetCache)
-			if err != nil {
-				return err
-			}
-			tm.Layer = layerMask
-			tm.Mask = maskBits
-			setTriMeshSurface(tm, surface)
-			tm.SurfaceVel, tm.SurfaceAngularVel = body3DSurfaceVel(bodyResolved)
-			stored := col.world.AddTriMesh(tm)
-			col.triMeshes[o.ID] = stored
-			return nil
-		}
 		hf, err := buildHeightfield3D(o, Collider3DComponentName, colResolved, world, col.assetCache)
 		if err != nil {
 			return err
@@ -1896,8 +1883,29 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 		col.heightfields[o.ID] = stored
 		return nil
 	}
-
-	if !fromModel {
+	if !fromModel && shapeKind == "trimesh" {
+		if isTrigger {
+			return fmt.Errorf("sceneformat: object %q component %q: trimesh collider must be non-trigger", o.ID, Collider3DComponentName)
+		}
+		if kind == "static" {
+			surface := staticSurface()
+			tm, err := buildTriMesh3D(o, Collider3DComponentName, colResolved, world, col.assetCache)
+			if err != nil {
+				return err
+			}
+			tm.Layer = layerMask
+			tm.Mask = maskBits
+			setTriMeshSurface(tm, surface)
+			tm.SurfaceVel, tm.SurfaceAngularVel = body3DSurfaceVel(bodyResolved)
+			stored := col.world.AddTriMesh(tm)
+			col.triMeshes[o.ID] = stored
+			return nil
+		}
+		shape, err = buildTriMeshShape3D(o, Collider3DComponentName, colResolved, world.Scale, col.assetCache)
+		if err != nil {
+			return err
+		}
+	} else if !fromModel {
 		shape, err = buildShape3D(o, Collider3DComponentName, colResolved, sx, sy, sz, col.assetCache)
 		if err != nil {
 			return err
