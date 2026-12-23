@@ -1379,9 +1379,7 @@ func (s *DirectionalShadowMap) Close() error {
 }
 
 // LitPBRShadowWGSL is [LitPBRWGSL] with a directional shadow: the same vertex stage, bind groups [CameraGroup], [LightGroup] and [PBRDrawGroup], and lighting, plus [ShadowWGSL] at [ShadowGroup]. The fragment stage multiplies the first directional light of the [LightRig] (lights.directional[0]) by sample_directional_shadow before encoding to sRGB; every other light, the ambient term and emission are unshadowed. [ShadePointShadowed] is its CPU reference. Use [NewLitPBRShadowPipeline] or [LitPBRPipelineOptions].ShadowLayout to create a pipeline from it.
-const LitPBRShadowWGSL = litPBRPreludeWGSL + ShadowWGSL + litPBRShadowFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(lit), pbr_draw.base_color.a);
-}
-`
+const LitPBRShadowWGSL = litPBRPreludeWGSL + ShadowWGSL + litPBRShadowFragmentHeadWGSL + litPBRSRGBEndingWGSL
 
 // litPBRShadowLinearWGSL is [LitPBRShadowWGSL] writing the lit linear color without sRGB encoding, compiled by [NewLitPBRPipelineWithOptions] when [LitPBRPipelineOptions].LinearOutput and ShadowLayout are set.
 const litPBRShadowLinearWGSL = litPBRPreludeWGSL + ShadowWGSL + litPBRShadowFragmentHeadWGSL + `	return vec4<f32>(lit, pbr_draw.base_color.a);
@@ -1389,24 +1387,13 @@ const litPBRShadowLinearWGSL = litPBRPreludeWGSL + ShadowWGSL + litPBRShadowFrag
 `
 
 // litPBRShadowFragmentHeadWGSL opens fs_main for the shadowed lit PBR shaders and computes the lit linear color lit with directional light 0 attenuated by the shadow map.
-const litPBRShadowFragmentHeadWGSL = `
-@fragment
-fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
-	if ((pbr_draw.visibility.y & 65536u) != 0u && pbr_draw.base_color.a <= alpha_hash_threshold(in.clip.xy)) {
-		discard;
-	}
-	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
-		discard;
-	}
-	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	var shadow_vis: f32 = 1.0;
+const litPBRShadowFragmentHeadWGSL = litPBRFragmentPreambleWGSL + `	var shadow_vis: f32 = 1.0;
 	if ((pbr_draw.visibility.y & 262144u) == 0u) {
-		shadow_vis = sample_directional_shadow(in.world_pos, in.world_normal);
+		shadow_vis = sample_directional_shadow(in.world_pos, shade_n);
 	}
 	let lit = shade_pbr_clearcoat_layered(
 		in.world_pos,
-		in.world_normal,
+		shade_n,
 		view_dir,
 		pbr_draw.base_color.rgb,
 		pbr_draw.pbr_params.x,

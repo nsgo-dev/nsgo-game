@@ -153,7 +153,7 @@ fn fs_main(in: InstancedSkinnedVertexOut) -> @location(0) vec4<f32> {
 }
 `
 
-const litPBRInstancedSkinnedPreludeWGSL = CameraWGSL + LightWGSL + pbrDepthLayerHelperWGSL + "\n" +
+const litPBRInstancedSkinnedPreludeWGSL = CameraWGSL + LightWGSL + pbrDepthLayerHelperWGSL + renderStateHelpersWGSL + "\n" +
 	litPBRScalableSkinDrawDeclWGSL + "\n" + instancedSkinnedSRGBWGSL + "\n" +
 	scalableSkinEnvWGSL + instancedSkinnedVertexInWGSL + litPBRScalableSkinVertexOutWGSL + `
 @vertex
@@ -179,7 +179,8 @@ fn vs_main(in: InstancedSkinnedVertexIn) -> ScalablePBRVertexOut {
 `
 
 // LitPBRInstancedSkinnedWGSL is the full-parity Lit PBR + Directional Shadow + Fog + IBL + skinned normal-map tangent + vertex color WGSL module for [InstancedSkinnedMesh], decoding per-instance sRGB core.Color to linear and computing scale-normalized cofactor/determinant normals for arbitrary instance and bone scales/mirrors.
-const LitPBRInstancedSkinnedWGSL = litPBRInstancedSkinnedPreludeWGSL + litPBRScalableSkinFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(fogged), base_rgba.a);
+const LitPBRInstancedSkinnedWGSL = litPBRInstancedSkinnedPreludeWGSL + litPBRScalableSkinFragmentHeadWGSL + `	var out_srgb = linear_to_srgb(fogged);
+` + litPBRDitherWGSL + `	return vec4<f32>(out_srgb, base_rgba.a);
 }
 `
 

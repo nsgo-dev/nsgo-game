@@ -3,6 +3,8 @@ package render3d
 import (
 	"strings"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // TestLitPBRColoredWGSLMatchesVertexColorRewrite pins the standalone vertex-colored lit PBR module to the text NewLitPBRPipelineWithOptions compiles for VertexColors, so per-material flags such as FlatShading and Dithering cannot reach one and miss the other.
@@ -12,20 +14,75 @@ func TestLitPBRColoredWGSLMatchesVertexColorRewrite(t *testing.T) {
 	}
 }
 
-// TestLitPBRInstancedMorphWGSLHonorsRenderStateFlags checks that both instanced-morph lit PBR modules branch on DrawFlagFlatShading and that the sRGB one, like LitPBRWGSL, dithers on DrawFlagDithering while the linear one leaves dithering to the HDR resolve.
-func TestLitPBRInstancedMorphWGSLHonorsRenderStateFlags(t *testing.T) {
-	for name, src := range map[string]string{
-		"LitPBRInstancedMorphWGSL":       LitPBRInstancedMorphWGSL,
-		"litPBRInstancedMorphLinearWGSL": litPBRInstancedMorphLinearWGSL,
-	} {
-		if !strings.Contains(src, "shade_n = r3d_flat_normal(") {
+// litPBRModules lists every complete lit PBR WGSL module that shades with a [PBRDrawUniform], split by output encoding. A new lit PBR module belongs here so TestLitPBRModulesHonorRenderStateFlags covers it.
+func litPBRModules() (srgb, linear map[string]string) {
+	srgb = map[string]string{
+		"LitPBRWGSL":                 LitPBRWGSL,
+		"LitPBRColoredWGSL":          LitPBRColoredWGSL,
+		"LitPBRFogWGSL":              LitPBRFogWGSL,
+		"LitPBRIBLWGSL":              LitPBRIBLWGSL,
+		"LitPBRProbeIBLWGSL":         LitPBRProbeIBLWGSL,
+		"LitPBRSkinnedWGSL":          LitPBRSkinnedWGSL,
+		"LitPBRMorphWGSL":            LitPBRMorphWGSL,
+		"LitPBRMorphSkinnedWGSL":     LitPBRMorphSkinnedWGSL,
+		"LitPBRInstancedMorphWGSL":   LitPBRInstancedMorphWGSL,
+		"LitPBRShadowWGSL":           LitPBRShadowWGSL,
+		"LitPBRSpotShadowWGSL":       LitPBRSpotShadowWGSL,
+		"LitPBRPointShadowWGSL":      LitPBRPointShadowWGSL,
+		"LitPBRSpotShadowAtlasWGSL":  LitPBRSpotShadowAtlasWGSL,
+		"LitPBRPointShadowAtlasWGSL": LitPBRPointShadowAtlasWGSL,
+		"LitPBRVSMShadowWGSL":        LitPBRVSMShadowWGSL,
+		"LitPBRCSMWGSL":              LitPBRCSMWGSL,
+		"ClusteredLitWGSL":           ClusteredLitWGSL,
+		"ClusteredFallbackWGSL":      ClusteredFallbackWGSL,
+		"LitPBRScalableSkinnedWGSL":  LitPBRScalableSkinnedWGSL,
+		"LitPBRInstancedSkinnedWGSL": LitPBRInstancedSkinnedWGSL,
+	}
+	linear = map[string]string{
+		"litPBRLinearWGSL":                 litPBRLinearWGSL,
+		"litPBRFogLinearWGSL":              litPBRFogLinearWGSL,
+		"litPBRIBLLinearWGSL":              litPBRIBLLinearWGSL,
+		"litPBRProbeIBLLinearWGSL":         litPBRProbeIBLLinearWGSL,
+		"litPBRSkinnedLinearWGSL":          litPBRSkinnedLinearWGSL,
+		"litPBRMorphLinearWGSL":            litPBRMorphLinearWGSL,
+		"litPBRMorphSkinnedLinearWGSL":     litPBRMorphSkinnedLinearWGSL,
+		"litPBRInstancedMorphLinearWGSL":   litPBRInstancedMorphLinearWGSL,
+		"litPBRShadowLinearWGSL":           litPBRShadowLinearWGSL,
+		"litPBRSpotShadowLinearWGSL":       litPBRSpotShadowLinearWGSL,
+		"litPBRPointShadowLinearWGSL":      litPBRPointShadowLinearWGSL,
+		"litPBRSpotShadowAtlasLinearWGSL":  litPBRSpotShadowAtlasLinearWGSL,
+		"litPBRPointShadowAtlasLinearWGSL": litPBRPointShadowAtlasLinearWGSL,
+		"litPBRVSMShadowLinearWGSL":        litPBRVSMShadowLinearWGSL,
+		"litPBRCSMLinearWGSL":              litPBRCSMLinearWGSL,
+		"litPBRScalableSkinnedLinearWGSL":  litPBRScalableSkinnedLinearWGSL,
+		"litPBRInstancedSkinnedLinearWGSL": litPBRInstancedSkinnedLinearWGSL,
+	}
+	return srgb, linear
+}
+
+// TestLitPBRModulesHonorRenderStateFlags checks that every lit PBR module branches on DrawFlagFlatShading, that the ones built on the shared preamble light only with its shading normal shade_n (so shadows and image-based lighting follow flat shading too), and that the sRGB ones dither on DrawFlagDithering while the linear ones leave dithering to the HDR resolve.
+func TestLitPBRModulesHonorRenderStateFlags(t *testing.T) {
+	srgb, linear := litPBRModules()
+	check := func(name, src string, wantDither bool) {
+		t.Helper()
+		if _, err := gpu.CompileWGSL(src); err != nil {
+			t.Errorf("CompileWGSL(%s): %v", name, err)
+		}
+		frag := src[strings.Index(src, "\n@fragment\n"):]
+		if !strings.Contains(frag, litPBRFlatDerivativesWGSL) || !strings.Contains(frag, "= r3d_flat_normal(") {
 			t.Errorf("%s ignores FlatShading", name)
 		}
+		if strings.Contains(frag, litPBRFragmentNormalWGSL) && strings.Contains(strings.Replace(frag, litPBRFragmentNormalWGSL, "", 1), "in.world_normal") {
+			t.Errorf("%s still lights or samples shadows with the interpolated in.world_normal instead of shade_n", name)
+		}
+		if got := strings.Contains(frag, litPBRDitherWGSL); got != wantDither {
+			t.Errorf("%s applies Dithering = %v, want %v", name, got, wantDither)
+		}
 	}
-	if !strings.Contains(LitPBRInstancedMorphWGSL, litPBRDitherWGSL) {
-		t.Errorf("LitPBRInstancedMorphWGSL ignores Dithering")
+	for name, src := range srgb {
+		check(name, src, true)
 	}
-	if strings.Contains(litPBRInstancedMorphLinearWGSL, "r3d_dither_8bit(out_srgb") || strings.Contains(litPBRLinearWGSL, "r3d_dither_8bit(out_srgb") {
-		t.Errorf("linear-output lit PBR modules must not apply 8-bit dithering")
+	for name, src := range linear {
+		check(name, src, false)
 	}
 }

@@ -1685,13 +1685,14 @@ func (b *GPUIBLBuffer) Close() error {
 // LitPBRIBLWGSL is [LitPBRWGSL] with image-based lighting: the same vertex stage, bind groups [CameraGroup], [LightGroup] and [PBRDrawGroup], and direct lighting, plus a [GPUIBLBuffer] at [IBLGroup]. The fragment stage adds [IBLWGSL]'s evaluate_ibl (diffuse spherical harmonic irradiance and prefiltered specular, with ambient occlusion 1) to the directly lit color before encoding to sRGB, so [ShadePoint] plus [EvaluateIBL] reproduces it on the CPU. Set the [LightRig]'s ambient light to zero when the environment provides the ambient term. Use [NewLitPBRIBLPipeline] to create a pipeline from it.
 //
 // IBL and fog both use bind group 3 ([IBLGroup] and [FogGroup]), the last of the four groups every backend guarantees, so this module has no fog.
-const LitPBRIBLWGSL = litPBRPreludeWGSL + "\n" + IBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_ibl_clearcoat(in.world_normal, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
-	return vec4<f32>(linear_to_srgb(ibl_lit), pbr_draw.base_color.a);
+const LitPBRIBLWGSL = litPBRPreludeWGSL + "\n" + IBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_ibl_clearcoat(shade_n, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
+	var out_srgb = linear_to_srgb(ibl_lit);
+` + litPBRDitherWGSL + `	return vec4<f32>(out_srgb, pbr_draw.base_color.a);
 }
 `
 
 // litPBRIBLLinearWGSL is [LitPBRIBLWGSL] writing the linear color without sRGB encoding, compiled by [NewLitPBRPipelineWithOptions] when [LitPBRPipelineOptions].LinearOutput and IBLLayout are set.
-const litPBRIBLLinearWGSL = litPBRPreludeWGSL + "\n" + IBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_ibl_clearcoat(in.world_normal, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
+const litPBRIBLLinearWGSL = litPBRPreludeWGSL + "\n" + IBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_ibl_clearcoat(shade_n, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
 	return vec4<f32>(ibl_lit, pbr_draw.base_color.a);
 }
 `

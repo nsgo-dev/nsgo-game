@@ -1061,3 +1061,278 @@ func TestLitPBRInstancedMorphFlatShadingAndDitheringMatchLitPBR(t *testing.T) {
 		t.Errorf("instanced morph Dithering differs from lit PBR's at %d of %d pixels", mismatched, len(instDith))
 	}
 }
+
+// divergingNormalQuad is a planar quad filling orthoTestCamera's view whose vertex normals lean toward -X on the left and +X on the right, so smooth shading varies across it and FlatShading does not.
+func divergingNormalQuad() render3d.Mesh {
+	return render3d.Mesh{
+		Positions: []math3d.Vec3{{X: -1, Y: -1}, {X: 1, Y: -1}, {X: 1, Y: 1}, {X: -1, Y: 1}},
+		Normals: []math3d.Vec3{
+			math3d.Vec3{X: -0.9, Z: 0.4}.Norm(),
+			math3d.Vec3{X: 0.9, Z: 0.4}.Norm(),
+			math3d.Vec3{X: 0.9, Z: 0.4}.Norm(),
+			math3d.Vec3{X: -0.9, Z: 0.4}.Norm(),
+		},
+		UVs:     []math3d.Vec2{{Y: 1}, {X: 1, Y: 1}, {X: 1}, {}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}
+}
+
+// imagePixels copies img's pixels in row-major order.
+func imagePixels(img *image.RGBA) []color.RGBA {
+	b := img.Bounds()
+	out := make([]color.RGBA, 0, b.Dx()*b.Dy())
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			out = append(out, img.RGBAAt(x, y))
+		}
+	}
+	return out
+}
+
+// TestLitPBRShadowFlatShadingAndDitheringMatchLitPBR draws the same quad through the directional-shadow lit PBR pipeline, with an empty shadow map so nothing is occluded, and through the plain lit PBR pipeline, and checks that PBRMaterial.FlatShading and PBRMaterial.Dithering give the same pixels on both.
+func TestLitPBRShadowFlatShadingAndDitheringMatchLitPBR(t *testing.T) {
+	const w, h = 64, 64
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+	sc := core.NewRoot(core.RootOptions{})
+	defer sc.Dispose()
+
+	camBuf, err := render3d.NewCameraBuffer(sc, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	camBuf.Write(orthoTestCamera())
+	lightDir := math3d.Vec3{X: -0.6, Z: -0.8}
+	sideLight, err := render3d.NewLightBuffer(sc, dev, render3d.LightRig{
+		Directional: []render3d.DirectionalLight{{Direction: lightDir, Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 2}},
+	}, render3d.LightBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewLightBuffer(side): %v", err)
+	}
+	darkLight, err := render3d.NewLightBuffer(sc, dev, render3d.LightRig{}, render3d.LightBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewLightBuffer(dark): %v", err)
+	}
+	drawBuf, err := render3d.NewPBRDrawBuffer(sc, dev, nil, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), render3d.PBRMaterial{Alpha: 1}), false)
+	if err != nil {
+		t.Fatalf("NewPBRDrawBuffer: %v", err)
+	}
+	smOpts := render3d.DefaultShadowMapOptions()
+	smOpts.Resolution = 64
+	sm, err := render3d.NewDirectionalShadowMap(sc, dev, smOpts)
+	if err != nil {
+		t.Fatalf("NewDirectionalShadowMap: %v", err)
+	}
+	smCfg := render3d.DefaultDirectionalShadowConfig()
+	smCfg.Direction = lightDir
+	smCfg.OrthoSize = 4
+	smCfg.DepthRange = 10
+	smCfg.Resolution = 64
+	if _, err := sm.Update(dev, smCfg); err != nil {
+		t.Fatalf("sm.Update: %v", err)
+	}
+	quad, err := render3d.UploadMesh(sc, dev, divergingNormalQuad(), render3d.MeshUpload{})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	shadowPipe, err := render3d.NewLitPBRPipelineWithOptions(sc, dev, camBuf.Layout(), sideLight.Layout(), drawBuf.Layout(), render3d.LitPBRPipelineOptions{
+		ColorFormat:  gpu.FormatRGBA8Unorm,
+		DepthFormat:  gpu.FormatDepth24Plus,
+		ShadowLayout: sm.Layout(),
+	})
+	if err != nil {
+		t.Fatalf("NewLitPBRPipelineWithOptions(shadow): %v", err)
+	}
+	refPipe, err := render3d.NewLitPBRPipelineWithOptions(sc, dev, camBuf.Layout(), sideLight.Layout(), drawBuf.Layout(), render3d.LitPBRPipelineOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewLitPBRPipelineWithOptions: %v", err)
+	}
+
+	render := func(shadowed bool, lights *render3d.GPULightBuffer, mat render3d.PBRMaterial) []color.RGBA {
+		drawBuf.Write(dev, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), mat))
+		enc := dev.BeginEncoder()
+		if shadowed {
+			sp := sm.BeginShadowPass(dev, enc)
+			if sp == nil {
+				t.Fatal("BeginShadowPass returned nil")
+			}
+			sp.End()
+		}
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		pass.SetBindGroup(render3d.LightGroup, lights.BindGroup())
+		pass.SetBindGroup(render3d.PBRDrawGroup, drawBuf.BindGroup())
+		if shadowed {
+			pass.SetPipeline(shadowPipe)
+			pass.SetBindGroup(render3d.ShadowGroup, sm.BindGroup())
+		} else {
+			pass.SetPipeline(refPipe)
+		}
+		quad.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		return imagePixels(sr.Image())
+	}
+	at := func(px []color.RGBA, x, y int) color.RGBA { return px[y*w+x] }
+
+	lit := render3d.PBRMaterial{BaseColor: math3d.Vec3{X: 1, Y: 1, Z: 1}, Alpha: 1, Roughness: 1}
+	flat := lit
+	flat.FlatShading = true
+	smooth := render(true, sideLight, lit)
+	if absDiffU8(at(smooth, w/4, h/2).R, at(smooth, 3*w/4, h/2).R) < 15 {
+		t.Errorf("shadowed smooth shading should vary across the quad: left=%v right=%v", at(smooth, w/4, h/2), at(smooth, 3*w/4, h/2))
+	}
+	shadowFlat := render(true, sideLight, flat)
+	refFlat := render(false, sideLight, flat)
+	if l, r := at(shadowFlat, w/4, h/2), at(shadowFlat, 3*w/4, h/2); absDiffU8(l.R, r.R) > 3 {
+		t.Errorf("shadowed FlatShading should be uniform across the planar quad: left=%v right=%v", l, r)
+	}
+	if s, r := at(shadowFlat, w/2, h/2), at(refFlat, w/2, h/2); absDiffU8(s.R, r.R) > 3 || absDiffU8(s.G, r.G) > 3 || absDiffU8(s.B, r.B) > 3 {
+		t.Errorf("shadowed FlatShading = %v, want lit PBR's %v", s, r)
+	}
+
+	// A dark emissive gray sits between two 8-bit levels, so the debanding noise moves some pixels to the next level.
+	dark := render3d.PBRMaterial{Alpha: 1, Roughness: 1, Emissive: math3d.Vec3{X: 0.05, Y: 0.05, Z: 0.05}}
+	dithered := dark
+	dithered.Dithering = true
+	refDith := render(false, darkLight, dithered)
+	shadowPlain := render(true, darkLight, dark)
+	shadowDith := render(true, darkLight, dithered)
+	changed, mismatched := 0, 0
+	for i := range shadowDith {
+		if shadowDith[i] != shadowPlain[i] {
+			changed++
+		}
+		if absDiffU8(shadowDith[i].R, refDith[i].R) > 1 || absDiffU8(shadowDith[i].G, refDith[i].G) > 1 || absDiffU8(shadowDith[i].B, refDith[i].B) > 1 {
+			mismatched++
+		}
+	}
+	if changed == 0 {
+		t.Errorf("shadowed Dithering left every pixel unchanged")
+	}
+	if mismatched != 0 {
+		t.Errorf("shadowed Dithering differs from lit PBR's at %d of %d pixels", mismatched, len(shadowDith))
+	}
+}
+
+// TestLitPBRIBLFlatShadingAndDitheringMatchCPUReference draws a quad with diverging vertex normals through the image-based-lighting lit PBR pipeline and checks that with PBRMaterial.FlatShading the environment term uses the face normal everywhere, matching LinearToSRGB(EvaluateIBL) at the face normal, and that PBRMaterial.Dithering perturbs the output by at most one 8-bit level.
+func TestLitPBRIBLFlatShadingAndDitheringMatchCPUReference(t *testing.T) {
+	const w, h = 64, 64
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+	sc := core.NewRoot(core.RootOptions{})
+	defer sc.Dispose()
+
+	env := studioEnvironmentCubemap(16)
+	sh, err := render3d.ComputeIrradianceSH(env)
+	if err != nil {
+		t.Fatalf("ComputeIrradianceSH: %v", err)
+	}
+	prefCM, err := render3d.PrefilterEnvironment(env, render3d.PrefilterOptions{BaseSize: 16, MipLevels: 4, SampleCount: 24})
+	if err != nil {
+		t.Fatalf("PrefilterEnvironment: %v", err)
+	}
+	pref, err := render3d.UploadCubemap(sc, dev, prefCM, render3d.CubemapUpload{})
+	if err != nil {
+		t.Fatalf("UploadCubemap: %v", err)
+	}
+	const intensity = 0.9
+	iblBuf, err := render3d.NewGPUIBLBuffer(sc, dev, pref, render3d.NewIBLUniform(sh, pref, intensity), render3d.IBLBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewGPUIBLBuffer: %v", err)
+	}
+	camBuf, err := render3d.NewCameraBuffer(sc, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	camBuf.Write(orthoTestCamera())
+	lightBuf, err := render3d.NewLightBuffer(sc, dev, render3d.LightRig{}, render3d.LightBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewLightBuffer: %v", err)
+	}
+	drawBuf, err := render3d.NewPBRDrawBuffer(sc, dev, nil, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), render3d.PBRMaterial{Alpha: 1}), false)
+	if err != nil {
+		t.Fatalf("NewPBRDrawBuffer: %v", err)
+	}
+	pipe, err := render3d.NewLitPBRPipelineWithOptions(sc, dev, camBuf.Layout(), lightBuf.Layout(), drawBuf.Layout(), render3d.LitPBRPipelineOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+		IBLLayout:   iblBuf.Layout(),
+	})
+	if err != nil {
+		t.Fatalf("NewLitPBRPipelineWithOptions(IBL): %v", err)
+	}
+	quad, err := render3d.UploadMesh(sc, dev, divergingNormalQuad(), render3d.MeshUpload{})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+
+	render := func(mat render3d.PBRMaterial) []color.RGBA {
+		drawBuf.Write(dev, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), mat))
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		pass.SetPipeline(pipe)
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		lightBuf.Bind(pass)
+		pass.SetBindGroup(render3d.PBRDrawGroup, drawBuf.BindGroup())
+		iblBuf.Bind(pass)
+		quad.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		return imagePixels(sr.Image())
+	}
+	at := func(px []color.RGBA, x, y int) color.RGBA { return px[y*w+x] }
+
+	mat := render3d.PBRMaterial{BaseColor: math3d.Vec3{X: 0.8, Y: 0.3, Z: 0.2}, Alpha: 1, Roughness: 0.8}
+	smooth := render(mat)
+	if l, r := at(smooth, w/4, h/2), at(smooth, 3*w/4, h/2); max(absDiffU8(l.R, r.R), absDiffU8(l.G, r.G), absDiffU8(l.B, r.B)) < 4 {
+		t.Errorf("smooth image-based lighting should vary with the diverging vertex normals: left=%v right=%v", l, r)
+	}
+	flat := mat
+	flat.FlatShading = true
+	flatImg := render(flat)
+	envRGB := render3d.EvaluateIBL(sh, prefCM, intensity, math3d.Vec3{Z: 1}, math3d.Vec3{Z: 1}, [3]float32{mat.BaseColor.X, mat.BaseColor.Y, mat.BaseColor.Z}, mat.Metallic, mat.Roughness, 1)
+	srgb := render3d.LinearToSRGB(math3d.Vec3{X: envRGB[0], Y: envRGB[1], Z: envRGB[2]})
+	want := [3]uint8{uint8(math.Round(float64(srgb.X) * 255)), uint8(math.Round(float64(srgb.Y) * 255)), uint8(math.Round(float64(srgb.Z) * 255))}
+	for _, px := range [][2]int{{w / 4, h / 2}, {w / 2, h / 2}, {3 * w / 4, h / 2}} {
+		got := at(flatImg, px[0], px[1])
+		if absDiffU8(got.R, want[0]) > 6 || absDiffU8(got.G, want[1]) > 6 || absDiffU8(got.B, want[2]) > 6 {
+			t.Errorf("FlatShading IBL pixel %v = %v, want about %v (face normal)", px, got, want)
+		}
+	}
+
+	dithered := flat
+	dithered.Dithering = true
+	ditherImg := render(dithered)
+	changed := 0
+	for i := range ditherImg {
+		if ditherImg[i] != flatImg[i] {
+			changed++
+		}
+		if absDiffU8(ditherImg[i].R, flatImg[i].R) > 1 || absDiffU8(ditherImg[i].G, flatImg[i].G) > 1 || absDiffU8(ditherImg[i].B, flatImg[i].B) > 1 {
+			t.Fatalf("IBL Dithering moved pixel %d from %v to %v, more than one 8-bit level", i, flatImg[i], ditherImg[i])
+		}
+	}
+	if changed == 0 {
+		t.Errorf("IBL Dithering left every pixel unchanged")
+	}
+}

@@ -163,9 +163,7 @@ fn vs_main(in: SkinnedVertexIn) -> PBRVertexOut {
 `
 
 // LitPBRSkinnedWGSL is [LitPBRWGSL] for [GPUSkinnedMesh] vertices ([SkinnedVertexLayout]): it binds the joint palette at [LitPBRSkinGroup] (group 3) and shades with the scene lights at [LightGroup] and the per-draw [PBRDrawUniform] at [PBRDrawGroup]. [NewLitPBRPipelineWithOptions] compiles it when [LitPBRPipelineOptions].SkinLayout is set.
-const LitPBRSkinnedWGSL = litPBRSkinnedPreludeWGSL + litPBRFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(lit), pbr_draw.base_color.a);
-}
-`
+const LitPBRSkinnedWGSL = litPBRSkinnedPreludeWGSL + litPBRFragmentHeadWGSL + litPBRSRGBEndingWGSL
 
 // litPBRSkinnedLinearWGSL is [LitPBRSkinnedWGSL] writing the lit linear color without sRGB encoding, for [LitPBRPipelineOptions].LinearOutput.
 const litPBRSkinnedLinearWGSL = litPBRSkinnedPreludeWGSL + litPBRFragmentHeadWGSL + `	return vec4<f32>(lit, pbr_draw.base_color.a);

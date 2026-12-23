@@ -261,31 +261,18 @@ func PointShadowAtlasWGSLForGroup(group uint32) string {
 }
 
 // LitPBRPointShadowAtlasWGSL is [LitPBRWGSL] with a multi-point shadow atlas at [LocalShadowGroup]. The fragment stage samples up to [MaxShadowedPointLights] omnidirectional point shadow tiles and applies each tile's visibility to the matching point lights of [LightRig] via shade_pbr_clearcoat_layered_shadows.
-const LitPBRPointShadowAtlasWGSL = litPBRPreludeWGSL + PointShadowAtlasWGSL + litPBRPointShadowAtlasFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(lit), pbr_draw.base_color.a);
-}
-`
+const LitPBRPointShadowAtlasWGSL = litPBRPreludeWGSL + PointShadowAtlasWGSL + litPBRPointShadowAtlasFragmentHeadWGSL + litPBRSRGBEndingWGSL
 
 // litPBRPointShadowAtlasLinearWGSL is [LitPBRPointShadowAtlasWGSL] writing the lit linear color without sRGB encoding.
 const litPBRPointShadowAtlasLinearWGSL = litPBRPreludeWGSL + PointShadowAtlasWGSL + litPBRPointShadowAtlasFragmentHeadWGSL + `	return vec4<f32>(lit, pbr_draw.base_color.a);
 }
 `
 
-const litPBRPointShadowAtlasFragmentHeadWGSL = `
-@fragment
-fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
-	if ((pbr_draw.visibility.y & 65536u) != 0u && pbr_draw.base_color.a <= alpha_hash_threshold(in.clip.xy)) {
-		discard;
-	}
-	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
-		discard;
-	}
-	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	let pt_vis = sample_point_shadow_atlas(in.world_pos, in.world_normal);
+const litPBRPointShadowAtlasFragmentHeadWGSL = litPBRFragmentPreambleWGSL + `	let pt_vis = sample_point_shadow_atlas(in.world_pos, shade_n);
 	let lit = shade_pbr_clearcoat_layered_shadows(
 		in.world_pos,
-		in.world_normal,
-		in.world_normal,
+		shade_n,
+		shade_n,
 		view_dir,
 		pbr_draw.base_color.rgb,
 		pbr_draw.pbr_params.x,
