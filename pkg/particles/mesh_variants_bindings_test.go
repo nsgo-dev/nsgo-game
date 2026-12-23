@@ -243,3 +243,103 @@ params:
 		t.Fatalf("trail width binding = (%v, %v), want (0.2, 1.5)", w0, w1)
 	}
 }
+
+func TestEffectBindings3DClampingAndDurationOverflow(t *testing.T) {
+	raw := `version: 1
+emitters3d:
+  - config:
+      rate: 0
+      maxParticles: 4
+      lifetimeMin: 1s
+      lifetimeMax: 1s
+      collisionRadius: {param: colRad}
+      colliders:
+        - kind: plane
+          position: {x: 0, y: 0, z: 0}
+          normal: {x: 0, y: 1, z: 0}
+          friction: {param: fric}
+          lifetimeLoss: {param: lifeLoss}
+          minKillSpeed: {param: killSpd}
+      trail:
+        mode: tube
+        lifetime: {param: trailLife}
+        radialSegments: {param: segs}
+params:
+  colRad:
+    type: float
+    float: 0.5
+  fric:
+    type: float
+    float: 0.5
+  lifeLoss:
+    type: float
+    float: 0.2
+  killSpd:
+    type: float
+    float: 1
+  trailLife:
+    type: float
+    float: 0.5
+  segs:
+    type: int
+    int: 6
+`
+	eff, err := particles.UnmarshalEffectYAML([]byte(raw))
+	if err != nil {
+		t.Fatalf("UnmarshalEffectYAML: %v", err)
+	}
+	// Extreme float32 duration must clamp to MaxInt64 instead of overflowing negative to 0.
+	if err := eff.SetParamValue("trailLife", float64(1e20)); err != nil {
+		t.Fatalf("SetParamValue(trailLife): %v", err)
+	}
+	if err := eff.SetParamValue("colRad", -3.0); err != nil {
+		t.Fatalf("SetParamValue(colRad): %v", err)
+	}
+	if err := eff.SetParamValue("fric", 2.5); err != nil {
+		t.Fatalf("SetParamValue(fric): %v", err)
+	}
+	if err := eff.SetParamValue("lifeLoss", -0.5); err != nil {
+		t.Fatalf("SetParamValue(lifeLoss): %v", err)
+	}
+	if err := eff.SetParamValue("killSpd", -10.0); err != nil {
+		t.Fatalf("SetParamValue(killSpd): %v", err)
+	}
+	if err := eff.SetParamValue("segs", 100); err != nil {
+		t.Fatalf("SetParamValue(segs): %v", err)
+	}
+
+	pl, err := particles.NewEffectPlayer(&eff, particles.EffectFiles{})
+	if err != nil {
+		t.Fatalf("NewEffectPlayer: %v", err)
+	}
+	pl.Play(0, 0)
+	pl.Update(16 * time.Millisecond)
+
+	em := pl.Emitters3D()[0]
+	if em.Trail.Lifetime <= 0 {
+		t.Fatalf("extreme trail.lifetime overflowed to %v, want positive clamped duration", em.Trail.Lifetime)
+	}
+	if em.CollisionRadius != 0 {
+		t.Fatalf("collisionRadius = %v, want 0", em.CollisionRadius)
+	}
+	if em.Colliders[0].Friction != 1 {
+		t.Fatalf("colliders[0].friction = %v, want 1", em.Colliders[0].Friction)
+	}
+	if em.Colliders[0].LifetimeLoss != 0 {
+		t.Fatalf("colliders[0].lifetimeLoss = %v, want 0", em.Colliders[0].LifetimeLoss)
+	}
+	if em.Colliders[0].MinKillSpeed != 0 {
+		t.Fatalf("colliders[0].minKillSpeed = %v, want 0", em.Colliders[0].MinKillSpeed)
+	}
+	if em.Trail.RadialSegments != 32 {
+		t.Fatalf("trail.radialSegments = %d, want 32", em.Trail.RadialSegments)
+	}
+	// Low radialSegments clamps to 3.
+	if err := eff.SetParamValue("segs", 1); err != nil {
+		t.Fatalf("SetParamValue(segs=1): %v", err)
+	}
+	pl.Update(16 * time.Millisecond)
+	if em.Trail.RadialSegments != 3 {
+		t.Fatalf("trail.radialSegments = %d, want 3", em.Trail.RadialSegments)
+	}
+}

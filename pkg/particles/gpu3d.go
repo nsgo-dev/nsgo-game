@@ -273,8 +273,16 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	let model = mat4x4<f32>(in.model0, in.model1, in.model2, in.model3);
 	let world_pos = model * vec4<f32>(in.pos, 1.0);
 	out.clip = camera.view_proj * world_pos;
-	let nmat = mat3x3<f32>(in.model0.xyz, in.model1.xyz, in.model2.xyz);
-	let wn = nmat * in.normal;
+	let c0 = in.model0.xyz;
+	let c1 = in.model1.xyz;
+	let c2 = in.model2.xyz;
+	let cof0 = cross(c1, c2);
+	let cof1 = cross(c2, c0);
+	let cof2 = cross(c0, c1);
+	var wn = cof0 * in.normal.x + cof1 * in.normal.y + cof2 * in.normal.z;
+	if (dot(c0, cof0) < 0.0) {
+		wn = -wn;
+	}
 	let nlen = length(wn);
 	if (nlen > 1e-5) {
 		out.normal = wn / nlen;
@@ -334,8 +342,16 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	let model = mat4x4<f32>(in.model0, in.model1, in.model2, in.model3);
 	let world_pos = model * vec4<f32>(in.pos, 1.0);
 	out.clip = camera.view_proj * world_pos;
-	let nmat = mat3x3<f32>(in.model0.xyz, in.model1.xyz, in.model2.xyz);
-	let wn = nmat * in.normal;
+	let c0 = in.model0.xyz;
+	let c1 = in.model1.xyz;
+	let c2 = in.model2.xyz;
+	let cof0 = cross(c1, c2);
+	let cof1 = cross(c2, c0);
+	let cof2 = cross(c0, c1);
+	var wn = cof0 * in.normal.x + cof1 * in.normal.y + cof2 * in.normal.z;
+	if (dot(c0, cof0) < 0.0) {
+		wn = -wn;
+	}
 	let nlen = length(wn);
 	if (nlen > 1e-5) {
 		out.normal = wn / nlen;
@@ -489,7 +505,11 @@ struct LightRigUniform {
 @group(1) @binding(0) var<uniform> lights: LightRigUniform;
 
 fn particle_mesh_shade(world_pos: vec3<f32>, normal_in: vec3<f32>) -> vec3<f32> {
-	let n = normalize(normal_in);
+	let nlen = length(normal_in);
+	var n = vec3<f32>(0.0, 1.0, 0.0);
+	if (nlen > 1e-5) {
+		n = normal_in / nlen;
+	}
 	var lighting = lights.ambient.rgb;
 	if (lights.hemi_sky.w > 0.0) {
 		let up_len2 = dot(lights.hemi_up.xyz, lights.hemi_up.xyz);
@@ -570,8 +590,16 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	let world_pos = model * vec4<f32>(in.pos, 1.0);
 	out.clip = camera.view_proj * world_pos;
 	out.world_pos = world_pos.xyz;
-	let nmat = mat3x3<f32>(in.model0.xyz, in.model1.xyz, in.model2.xyz);
-	let wn = nmat * in.normal;
+	let c0 = in.model0.xyz;
+	let c1 = in.model1.xyz;
+	let c2 = in.model2.xyz;
+	let cof0 = cross(c1, c2);
+	let cof1 = cross(c2, c0);
+	let cof2 = cross(c0, c1);
+	var wn = cof0 * in.normal.x + cof1 * in.normal.y + cof2 * in.normal.z;
+	if (dot(c0, cof0) < 0.0) {
+		wn = -wn;
+	}
 	let nlen = length(wn);
 	if (nlen > 1e-5) {
 		out.normal = wn / nlen;
@@ -631,8 +659,16 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	let world_pos = model * vec4<f32>(in.pos, 1.0);
 	out.clip = camera.view_proj * world_pos;
 	out.world_pos = world_pos.xyz;
-	let nmat = mat3x3<f32>(in.model0.xyz, in.model1.xyz, in.model2.xyz);
-	let wn = nmat * in.normal;
+	let c0 = in.model0.xyz;
+	let c1 = in.model1.xyz;
+	let c2 = in.model2.xyz;
+	let cof0 = cross(c1, c2);
+	let cof1 = cross(c2, c0);
+	let cof2 = cross(c0, c1);
+	var wn = cof0 * in.normal.x + cof1 * in.normal.y + cof2 * in.normal.z;
+	if (dot(c0, cof0) < 0.0) {
+		wn = -wn;
+	}
 	let nlen = length(wn);
 	if (nlen > 1e-5) {
 		out.normal = wn / nlen;

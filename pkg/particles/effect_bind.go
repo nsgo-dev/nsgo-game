@@ -475,16 +475,25 @@ func mappingHasKey(n *yaml.Node, key string) bool {
 	return false
 }
 
+const maxDurationSeconds = float64(math.MaxInt64/int64(time.Second) - 1)
+
+func secondsToDurationClamped(sec float64) time.Duration {
+	if math.IsNaN(sec) || sec <= 0 {
+		return 0
+	}
+	if math.IsInf(sec, 1) || sec >= maxDurationSeconds {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(math.Round(sec * float64(time.Second)))
+}
+
 // bindingDefaultNode returns the YAML node that replaces a binding with the parameter's default, of the field's kind.
 func bindingDefaultNode(name string, params map[string]EffectParam, kind EffectParamType, isDuration bool, at *yaml.Node) (*yaml.Node, error) {
 	p := params[name]
 	switch kind {
 	case EffectParamFloat:
 		if isDuration {
-			d := time.Duration(math.Round(p.Float * float64(time.Second)))
-			if d < 0 {
-				d = 0
-			}
+			d := secondsToDurationClamped(p.Float)
 			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: d.String(), Line: at.Line, Column: at.Column}, nil
 		}
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: formatFloat(p.Float), Line: at.Line, Column: at.Column}, nil
@@ -636,7 +645,9 @@ func checkBindingField(root *bindSpec, field string, kind EffectParamType) error
 
 // clampBoundFloat clamps a scaled float value for fields with domain bounds (non-negative sizes/rates or [0, 1] fractions).
 func clampBoundFloat(field string, v float64) float64 {
-	if field == "collision.friction" || strings.HasSuffix(field, ".collision.friction") ||
+	if field == "collision.friction" || strings.HasSuffix(field, ".friction") ||
+		strings.HasSuffix(field, ".lifetimeLoss") ||
+		strings.HasSuffix(field, ".tightness") ||
 		strings.HasSuffix(field, ".directionality") ||
 		strings.HasSuffix(field, ".probability") ||
 		field == "spherize" || strings.HasSuffix(field, ".spherize") ||
@@ -690,7 +701,7 @@ func clampBoundFloat(field string, v float64) float64 {
 	case "dampingMin", "dampingMax", "drag", "dragQuadratic", "spread",
 		"scaleMin", "scaleMax",
 		"sizeMin", "sizeMax", "radius", "innerRadius", "width", "height", "depth", "length", "angle",
-		"bounce", "lifetime", "minDistance",
+		"bounce", "lifetime", "minDistance", "collisionRadius", "minKillSpeed",
 		"velocityStretch", "stretchMin", "stretchMax", "fps", "offset", "attenuation", "scale",
 		"octaveScale", "octaveMultiplier":
 		if v < 0 {
@@ -734,6 +745,13 @@ func clampBoundInt(field string, v, maxParticlesLimit int) int {
 		}
 		if v > MaxTrailPointsLimit {
 			return MaxTrailPointsLimit
+		}
+	case "radialSegments":
+		if v < 3 {
+			return 3
+		}
+		if v > maxTrail3DRadialSegments {
+			return maxTrail3DRadialSegments
 		}
 	case "columns", "rows":
 		if v < 0 {
@@ -801,11 +819,7 @@ func applyBindingToRoot(root reflect.Value, b EffectBinding, p EffectParam, maxP
 		scaled = clampBoundFloat(b.Field, scaled)
 		return setPathValue(root, b.Field, func(v reflect.Value) error {
 			if v.Type() == reflect.TypeOf(time.Duration(0)) {
-				d := time.Duration(math.Round(scaled * float64(time.Second)))
-				if d < 0 {
-					d = 0
-				}
-				v.SetInt(int64(d))
+				v.SetInt(int64(secondsToDurationClamped(scaled)))
 				return nil
 			}
 			switch v.Kind() {

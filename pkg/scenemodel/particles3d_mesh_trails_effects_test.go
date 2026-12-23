@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -222,6 +223,8 @@ speedMin: 0
 speedMax: 0
 sizeMin: 2
 sizeMax: 2
+sizeScaleMin: {x: 3, y: 0.5, z: 1}
+sizeScaleMax: {x: 3, y: 0.5, z: 1}
 color: "#ffffff"
 drawPasses:
   - kind: mesh
@@ -476,5 +479,63 @@ params:
 	built.SeekParticles(250*time.Millisecond, 50*time.Millisecond)
 	if tot := ef.Player.TotalCount(); tot != 5 {
 		t.Fatalf("after SeekParticles(250ms) TotalCount = %d, want 5", tot)
+	}
+}
+
+// TestPrepareExternalParticlesDryRunUsesCameraForTrailStats verifies that prepareParticles(..., writeGPU=false)
+// uses the passed camera vectors rather than zero/stale r.particleCam* when computing external trail stats.
+func TestPrepareExternalParticlesDryRunUsesCameraForTrailStats(t *testing.T) {
+	cfg, err := NewAssets(fstest.MapFS{
+		"fx/t.particles3d.yaml": {Data: []byte(`version: 1
+seed: 5
+rate: 0
+bursts:
+  - time: 0s
+    count: 1
+maxParticles: 4
+lifetimeMin: 2s
+lifetimeMax: 2s
+direction: {x: 1, y: 0, z: 0}
+speedMin: 4
+speedMax: 4
+spread: 0
+drawPasses:
+  - kind: trail
+trail:
+  mode: ribbon
+  lifetime: 1s
+  minDistance: 0.05
+  width: 0.3
+  maxPoints: 16
+`)},
+	}).Particles3D("fx/t.particles3d.yaml")
+	if err != nil {
+		t.Fatalf("Particles3D: %v", err)
+	}
+	em := particles.NewEmitter3D(cfg)
+	for range 8 {
+		em.Step(50 * time.Millisecond)
+	}
+
+	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	t.Cleanup(sr.Close)
+	r, err := NewRenderer(nil, sr.Device(), &Built{}, RendererOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	r.SetParticles3D(em)
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 4}, math3d.DegToRad(60), 1, 0.1, 100)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	r.plan.Stats = render3d.RenderStats{}
+	if err := r.prepareParticles(cam, scene3d.LayerAll, false); err != nil {
+		t.Fatalf("prepareParticles(writeGPU=false): %v", err)
+	}
+	if r.plan.Stats.Vertices == 0 || r.plan.Stats.Triangles == 0 {
+		t.Fatalf("dry-run external trail stats = %+v, want non-zero vertices and triangles", r.plan.Stats)
 	}
 }

@@ -4060,6 +4060,20 @@ func validateObjectForEditor(o *sceneformat.ObjectDoc) error {
 			return errors.New("editor: object particles params need effect, not file")
 		}
 	}
+	if o.Particles3D != nil {
+		if (o.Particles3D.File == "") == (o.Particles3D.Effect == "") {
+			return errors.New("editor: object particles3d requires exactly one of file and effect")
+		}
+		if o.Particles3D.File != "" && !validScenePath(o.Particles3D.File) {
+			return fmt.Errorf("editor: object particles3d file %q must be a slash-separated path relative to the project root", o.Particles3D.File)
+		}
+		if o.Particles3D.Effect != "" && !validScenePath(o.Particles3D.Effect) {
+			return fmt.Errorf("editor: object particles3d effect %q must be a slash-separated path relative to the project root", o.Particles3D.Effect)
+		}
+		if o.Particles3D.File != "" && len(o.Particles3D.Params) > 0 {
+			return errors.New("editor: object particles3d params need effect, not file")
+		}
+	}
 	if o.Scene != "" && !validScenePath(o.Scene) {
 		return fmt.Errorf("editor: object scene %q must be a slash-separated path relative to the project root", o.Scene)
 	}

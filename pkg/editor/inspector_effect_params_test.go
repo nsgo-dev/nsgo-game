@@ -189,4 +189,31 @@ params:
 	if len(obj3D.Particles3D.Params) != 0 {
 		t.Fatalf("after undo 3D Particles3D.Params = %+v, want empty", obj3D.Particles3D.Params)
 	}
+
+	// Clearing 3D effect when file is empty must set Particles3D to nil so the scene stays valid.
+	if err := ed.EditObjectDoc(id3D, "Clear particles3d effect", func(o *sceneformat.ObjectDoc) {
+		if o.Particles3D != nil {
+			o.Particles3D.Effect = ""
+			o.Particles3D.Params = nil
+			if o.Particles3D.File == "" {
+				o.Particles3D = nil
+			}
+		}
+	}); err != nil {
+		t.Fatalf("clear particles3d: %v", err)
+	}
+	if err := sceneformat.Validate(ed.Doc); err != nil {
+		t.Fatalf("sceneformat.Validate after clearing particles3d effect: %v", err)
+	}
+
+	// PlaceObject must refuse invalid Particles3DRef (both empty, both set, params with file).
+	for _, bad := range []*sceneformat.Particles3DRef{
+		{},
+		{File: "vfx/a.particles3d.yaml", Effect: "fx/boom.effect.yaml"},
+		{File: "vfx/a.particles3d.yaml", Params: map[string]any{"rate": 10}},
+	} {
+		if _, err := ed.PlaceObject(ed.ActiveLayer, sceneformat.ObjectDoc{Name: "bad", Particles3D: bad}); err == nil {
+			t.Fatalf("expected PlaceObject to refuse invalid Particles3DRef %+v", bad)
+		}
+	}
 }

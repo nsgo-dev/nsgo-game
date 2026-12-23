@@ -109,3 +109,70 @@ cues:
 		t.Fatalf("at low quality counts = (%d, %d), want (4, 0)", lowEms[0].Count(), lowEms[1].Count())
 	}
 }
+
+func TestCueEffectOneShotRateOnlySmallDtPoolCapAndNonEffectParamsError(t *testing.T) {
+	fsys := fstest.MapFS{
+		"fx/rate.effect.yaml": {Data: []byte(`version: 1
+emitters:
+  - config:
+      seed: 1
+      rate: 40
+      maxParticles: 32
+      lifetimeMin: 100ms
+      lifetimeMax: 100ms
+`)},
+		"fx/single.particles.yaml": {Data: []byte(`version: 1
+rate: 20
+maxParticles: 16
+lifetimeMin: 100ms
+lifetimeMax: 100ms
+`)},
+	}
+	set, err := cues.Parse([]byte(`version: 1
+cues:
+  - tag: cue.rate.once
+    once: true
+    particles:
+      file: fx/rate.effect.yaml
+  - tag: cue.bad.params
+    once: true
+    particles:
+      file: fx/single.particles.yaml
+      params:
+        tint: "#00ff00"
+`))
+	if err != nil {
+		t.Fatalf("cues.Parse: %v", err)
+	}
+	var gotErr error
+	r, err := cuefx.NewRunner(set, cuefx.Config{
+		FS:                fsys,
+		MaxPooledEmitters: 2,
+		OnError: func(_ cues.Event, e error) {
+			gotErr = e
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	// Rate-only one-shot effect with a tiny 1ms first dt must still emit its initial burst (round(40*0.15)=6).
+	r.Dispatch(cues.Event{Tag: "cue.rate.once", Target: "hero", Kind: cues.EventExecuted, Step: 1})
+	r.Update(time.Millisecond)
+	var cnt int
+	r.ForEachEmitter(func(e *particles.Emitter) { cnt += e.Count() })
+	if cnt != 6 {
+		t.Fatalf("rate-only one-shot effect count after 1ms = %d, want 6", cnt)
+	}
+	// Drain and verify pool cap is respected across multiple cues.
+	r.Dispatch(cues.Event{Tag: "cue.rate.once", Target: "hero", Kind: cues.EventExecuted, Step: 2})
+	r.Dispatch(cues.Event{Tag: "cue.rate.once", Target: "hero", Kind: cues.EventExecuted, Step: 3})
+	r.Dispatch(cues.Event{Tag: "cue.bad.params", Target: "hero", Kind: cues.EventExecuted, Step: 4})
+	if gotErr == nil {
+		t.Fatal("expected OnError when params are set on a non-effect particles file")
+	}
+	r.Update(500 * time.Millisecond)
+	if ps := r.PoolStats(); ps.Pooled > 2 {
+		t.Fatalf("PoolStats().Pooled = %d, exceeds MaxPooledEmitters=2", ps.Pooled)
+	}
+}
