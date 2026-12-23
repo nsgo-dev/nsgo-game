@@ -121,6 +121,7 @@ func TestWAVLoopAgreesWithDecodeWAV(t *testing.T) {
 		{"loop past the audio", riff(fmtPCM16(), dataPCM16(100), outside), nil},
 		{"first loop past the audio hides a later one", riff(fmtPCM16(), dataPCM16(100), outside, forward), nil},
 		{"oversized smpl chunk", riff(fmtPCM16(), dataPCM16(100), oversized), nil},
+		{"loop past the last data chunk", riff(fmtPCM16(), dataPCM16(100), dataPCM16(50), forward), nil},
 		{"loop to the last frame", riff(fmtPCM16(), dataPCM16(100), smplBody([3]uint32{0, 0, 99})), &wavsmpl.Loop{Start: 0, End: 100}},
 	}
 	for _, tt := range tests {

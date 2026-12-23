@@ -83,10 +83,9 @@ func scanWAVLoop(wav []byte) (wavLoopInfo, bool) {
 			w.frameBytes = channels * bits / 8
 			hasFmt = true
 		case "data":
-			if !hasData {
-				w.dataHeader, dataSize = off, len(chunk)
-				hasData = true
-			}
+			// The last data chunk is the audio, as for the runtime decoders and audioconv.DecodeWAV, so the loop is checked against, and truncate cuts, the frames that play.
+			w.dataHeader, dataSize = off, len(chunk)
+			hasData = true
 		case "smpl":
 			if !hasLoop && len(chunk) <= wavsmpl.MaxSize {
 				w.loop, hasLoop = wavsmpl.Parse(chunk)
