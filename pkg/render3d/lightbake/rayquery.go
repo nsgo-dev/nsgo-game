@@ -2300,11 +2300,13 @@ func (rt *rayTracer) renderCameraRayQuery(
 	wait func(),
 	lastErr func() error,
 ) error {
+	// The CPU fallbacks below render one pixel at a time on this goroutine, so one recorder serves them; each lane below records with its own, as lanes interleave pixels.
+	cpu := rt.recording()
 	if len(rt.tris) == 0 {
 		// Empty geometry: shade sky directly on CPU without constructing an empty BLAS.
 		for y := range out.Height {
 			for x := range out.Width {
-				out.Pix[y*out.Width+x] = rt.renderPixel(inv, x, y, opts, lens, nil)
+				out.Pix[y*out.Width+x] = cpu.renderPixel(inv, x, y, opts, lens, nil)
 			}
 		}
 		return nil
@@ -2317,7 +2319,7 @@ func (rt *rayTracer) renderCameraRayQuery(
 		// All triangles were culled/cut out: shade sky directly on CPU without an empty BLAS.
 		for y := range out.Height {
 			for x := range out.Width {
-				out.Pix[y*out.Width+x] = rt.renderPixel(inv, x, y, opts, lens, nil)
+				out.Pix[y*out.Width+x] = cpu.renderPixel(inv, x, y, opts, lens, nil)
 			}
 		}
 		return nil
@@ -2426,6 +2428,7 @@ func (rt *rayTracer) renderCameraRayQuery(
 		lane := &lanes[i]
 		lane.next, lane.stop = iter.Pull(func(yield func(Ray) bool) {
 			stopped := false
+			rt := rt.recording()
 			var query rayQuery
 			query.trace = func(r Ray, minT, maxT float32, kind rayKind) (Hit, bool) {
 				lane.minT, lane.maxT, lane.kind = minT, maxT, kind
