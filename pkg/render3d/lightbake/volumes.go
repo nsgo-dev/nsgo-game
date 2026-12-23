@@ -145,7 +145,8 @@ func (m *medium) closedDepth(s *mediumSpan, target float64) (depth, reach float6
 		// The ray goes down into the denser part, where its start may be too thin for a float: measure from its end.
 		sigma = at(s.t1)
 		thin := math.Exp(rate * length)
-		return sigma * (thin - 1) / rate, length - math.Log(thin-target*rate/sigma)/rate
+		// thin itself underflows across a very steep falloff, where a target of 0 would otherwise reach back without end.
+		return sigma * (thin - 1) / rate, max(length-math.Log(thin-target*rate/sigma)/rate, 0)
 	case !(sigma > 0):
 		return 0, math.Inf(1)
 	case rate == 0:
