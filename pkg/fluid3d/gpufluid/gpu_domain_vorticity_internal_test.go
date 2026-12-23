@@ -6,6 +6,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d"
 	"github.com/nsgo-dev/nsgo/gpu"
+	_ "github.com/nsgo-dev/nsgo/gpu/headless"
 )
 
 // splitMix64Ref and seededCellJitterRef copy fluid3d.Domain's jitter hash so the WGSL u64 emulation can be checked bit for bit.
@@ -54,10 +55,34 @@ fn copy_vel_out_in(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `
 
-func newProbeDomain(t *testing.T, cfg fluid3d.Config) (*gpu.SoftwareRenderer, *GPUDomain) {
+type probeRenderer interface {
+	Device() *gpu.Device
+	WaitIdle()
+	LastError() error
+}
+
+// forEachProbeRenderer runs fn on the software renderer and, where the host has a GPU with compute and 3D textures, on the hardware renderer.
+func forEachProbeRenderer(t *testing.T, fn func(t *testing.T, r probeRenderer)) {
+	t.Run("software", func(t *testing.T) {
+		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+		t.Cleanup(sr.Close)
+		fn(t, sr)
+	})
+	t.Run("hardware", func(t *testing.T) {
+		hw, err := gpu.NewHardwareRenderer(16, 16, gpu.FormatUndefined)
+		if err != nil {
+			t.Skipf("no hardware renderer: %v", err)
+		}
+		t.Cleanup(hw.Close)
+		if dev := hw.Device(); !dev.SupportsCompute() || !dev.SupportsTexture3D() {
+			t.Skip("hardware renderer lacks compute shaders or 3D textures")
+		}
+		fn(t, hw)
+	})
+}
+
+func newProbeDomain(t *testing.T, sr probeRenderer, cfg fluid3d.Config) *GPUDomain {
 	t.Helper()
-	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
-	t.Cleanup(func() { sr.Close() })
 	g, err := NewGPUDomain(nil, sr.Device(), cfg, GPUDomainOptions{Label: "probe"})
 	if err != nil {
 		t.Fatalf("NewGPUDomain: %v", err)
@@ -66,7 +91,7 @@ func newProbeDomain(t *testing.T, cfg fluid3d.Config) (*gpu.SoftwareRenderer, *G
 	if !g.UsesGPU() {
 		t.Fatal("expected the GPU compute path")
 	}
-	return sr, g
+	return g
 }
 
 func (g *GPUDomain) probePipeline(t *testing.T, entry string) *gpu.ComputePipeline {
@@ -87,7 +112,7 @@ func (g *GPUDomain) probePipeline(t *testing.T, entry string) *gpu.ComputePipeli
 	return p
 }
 
-func (g *GPUDomain) readGridsNow(t *testing.T, sr *gpu.SoftwareRenderer) Grids {
+func (g *GPUDomain) readGridsNow(t *testing.T, sr probeRenderer) Grids {
 	t.Helper()
 	var out Grids
 	var readErr error
@@ -112,9 +137,13 @@ func putU64LE(b []byte, v uint64) {
 }
 
 func TestJitterHashMatchesCPU(t *testing.T) {
+	forEachProbeRenderer(t, testJitterHashMatchesCPU)
+}
+
+func testJitterHashMatchesCPU(t *testing.T, sr probeRenderer) {
 	// ReactionSpeed > 0 makes ReadGrids return the fuel channel the probe writes the third component to.
 	cfg := fluid3d.Config{NX: 9, NY: 5, NZ: 6, Vorticity: 0.5, ReactionSpeed: 1}
-	sr, g := newProbeDomain(t, cfg)
+	g := newProbeDomain(t, sr, cfg)
 	seed, subIndex, srcIdx := uint64(0xdeadbeefcafef00d), uint64(1_234_567), uint64(3)
 	sub := make([]byte, gpuFluidSubstepSize)
 	putU64LE(sub, seed^(subIndex*jitterSubMul))
@@ -219,8 +248,12 @@ func refConfinement(nx, ny, nz int, invH [3]float32, coeff float32, vel [][3]flo
 }
 
 func TestVorticityConfinementKernelMatchesReference(t *testing.T) {
+	forEachProbeRenderer(t, testVorticityConfinementKernelMatchesReference)
+}
+
+func testVorticityConfinementKernelMatchesReference(t *testing.T, sr probeRenderer) {
 	cfg := fluid3d.Config{NX: 7, NY: 8, NZ: 6, Size: [3]float32{1.4, 1.6, 1}, Boundary: fluid3d.BoundaryOpen, Vorticity: 0.8}
-	sr, g := newProbeDomain(t, cfg)
+	g := newProbeDomain(t, sr, cfg)
 	n := cfg.NX * cfg.NY * cfg.NZ
 	vel := make([][3]float32, n)
 	cols := [3][]float32{make([]float32, n), make([]float32, n), make([]float32, n)}
