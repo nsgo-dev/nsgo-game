@@ -353,6 +353,7 @@ func partMaterial(p *scenemodel.Part) Material {
 			ThicknessMaximum: p.Material.Iridescence.ThicknessMaximum,
 		},
 		Emissive:     p.Material.Emissive,
+		NoFog:        p.Material.NoFog,
 		DoubleSided:  p.Material.DoubleSided,
 		BevelRadius:  p.Material.Bevel.Radius,
 		BevelSamples: p.Material.Bevel.Samples,

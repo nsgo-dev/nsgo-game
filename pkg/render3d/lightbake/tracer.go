@@ -100,6 +100,8 @@ type Material struct {
 	DisplacementTexture image.Image
 	// Displacement is how far, in mesh units, and which way DisplacementTexture moves the surface; a zero Scale disables it. RenderCamera only.
 	Displacement render3d.DisplacementFeature
+	// NoFog keeps the environment's fog off the surface, as a material's noFog does in the rasterizer (see CameraRenderOptions.Fog). RenderCamera only.
+	NoFog bool
 	// overlay marks a label or sprite: an unlit, double-sided quad that RenderCamera composites over what lies behind it by its alpha, as the rasterizer blends billboards, and that casts no shadow, as the rasterizer's shadow pass leaves billboards out.
 	overlay bool
 	// strand marks fur ribbons, whose normals are their strands' root normals: RenderCamera shades and lights them through that normal whichever side a ray reaches them from and whichever way it faces, never through the ribbon's own face, as the rasterizer draws fur without flipping or replacing the root normal.
@@ -379,6 +381,8 @@ type Scene struct {
 	furs []strandCurves
 	// volumes are the fog volumes and smoke domains RenderCamera traces light through (see CameraRenderOptions.Volumes).
 	volumes []render3d.FogVolume
+	// fog is the environment's fog when RenderCamera draws it (see CameraRenderOptions.Fog), nil otherwise.
+	fog *render3d.Fog
 	// lightSources are what Lights were made from, and decals all of its decals (RenderCamera only).
 	lightSources []lightSource
 	decals       []*cameraDecal
@@ -1061,6 +1065,8 @@ type rayTracer struct {
 	hasTransmissive bool
 	// transmissiveShadows accumulates RGB transmittance through transmissive surfaces along direct-light shadow rays in RenderCamera.
 	transmissiveShadows bool
+	// fog is the fog between the camera and what it sees, nil without any.
+	fog *cameraFog
 	// causticMap holds the deterministic punctual-light caustic photon map when RenderCamera is called with CameraRenderOptions.Caustics.
 	causticMap *causticMap
 	// randomWalkSubsurface holds normalized random-walk SSS settings when enabled on CameraRenderOptions.

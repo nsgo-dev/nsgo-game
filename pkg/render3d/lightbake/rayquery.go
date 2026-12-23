@@ -222,6 +222,9 @@ func (rt *rayTracer) rayQueryCameraFallbackReason(opts CameraRenderOptions, lens
 	if rt.environment != nil {
 		return "environment sampling"
 	}
+	if rt.fog != nil {
+		return "fog"
+	}
 	if opts.Panorama.Kind != PanoramaNone || (lens != nil && (lens.enabled || lens.panorama != nil)) {
 		return "depth of field or panorama"
 	}
