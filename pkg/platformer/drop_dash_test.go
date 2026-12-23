@@ -507,3 +507,37 @@ func TestControllerSnapshotRestoreRefusesBadDashAndDrop(t *testing.T) {
 		}
 	}
 }
+
+// A drop attempt on solid ground is undone, and must not leave behind the push its trial move gave a dynamic rigid body: holding down-right into a crate under DropDown pushes it exactly as it is pushed with drops off.
+func TestDropTrialDoesNotPushDynamicRigidTwice(t *testing.T) {
+	run := func(drop platformer.DropInput) (*physics.RigidBody, *platformer.Controller) {
+		grid := physics.NewGrid(20, 10, 16, 16)
+		grid.FillRect(0, 8, 20, 2, physics.TileSolid) // floor top at Y=128
+		rw := &physics.RigidWorld{}
+		crate := physics.NewRigidBox(58, 117, 20, 20, 2) // left at X=48, clear of the floor
+		crate.LockRotation = true
+		rw.AddBody(crate)
+		w := &physics.World{Tiles: grid, RigidWorld: rw}
+		cfg := platformer.DefaultConfig()
+		cfg.DropThrough = drop
+		c := newController(t, cfg, 30, 112)
+		c.Body.MoveOptions = physics.MoveOptions{PushDynamicRigid: true, MaxPushImpulse: 300, PushMassRatio: 1}
+		w.Add(c.Body.Body)
+		for range 40 {
+			c.StepWorld(platformer.Input{Move: 1, MoveY: 1}, w, nil, nil, dt60)
+			rw.Step(dt60)
+		}
+		return crate, c
+	}
+	crateDrop, cDrop := run(platformer.DropDown)
+	crateNone, cNone := run(platformer.DropNone)
+	if crateNone.X <= 58 {
+		t.Fatalf("the crate was never pushed: X=%v", crateNone.X)
+	}
+	if crateDrop.X != crateNone.X || crateDrop.VX != crateNone.VX || cDrop.Body.Body.Bounds() != cNone.Body.Body.Bounds() {
+		t.Fatalf("drop trials changed the push: crate X=%v VX=%v body=%v, want X=%v VX=%v body=%v", crateDrop.X, crateDrop.VX, cDrop.Body.Body.Bounds(), crateNone.X, crateNone.VX, cNone.Body.Body.Bounds())
+	}
+	if cDrop.Body.Body.OneWayDrop || !cDrop.Body.Grounded {
+		t.Fatalf("drop on solid ground left oneWayDrop=%v grounded=%v", cDrop.Body.Body.OneWayDrop, cDrop.Body.Grounded)
+	}
+}

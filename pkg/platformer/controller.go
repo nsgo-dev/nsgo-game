@@ -347,7 +347,23 @@ func (c *Controller) step(in Input, world *physics.World, grid physics.TileGrid,
 		if cfg.MaxFallSpeed > 0 && b.VY > cfg.MaxFallSpeed {
 			b.VY = cfg.MaxFallSpeed
 		}
+		// An undone trial move would keep the impulses it gave dynamic rigid bodies, so the trial does not push them, and a drop it allows moves again from the same start with pushing on.
+		push := c.Body.MoveOptions.PushDynamicRigid
+		start := *b
+		c.Body.MoveOptions.PushDynamicRigid = false
 		res.Move = c.move(world, grid, slopes, platforms, dt, useWorld)
+		c.Body.MoveOptions.PushDynamicRigid = push
+		if push && !c.Body.Grounded {
+			*b = start
+			c.Body.Grounded, c.Body.GroundNormal, c.Body.Riding = savedGrounded, savedNormal, savedRiding
+			res.Move = c.move(world, grid, slopes, platforms, dt, useWorld)
+			if c.Body.Grounded {
+				// A dynamic rigid body the trial passed through holds the body up: the step has moved, so it ends here without a drop and leaves the jump press buffered for the next step.
+				b.OneWayDrop = false
+				c.leftVY = b.VY
+				return res
+			}
+		}
 		if !c.Body.Grounded {
 			c.dropping = true
 			c.dropUntil = bounds.Bottom() + bounds.H
