@@ -12,7 +12,7 @@ Status: implemented
 - `Fan` reserves, on each side, the largest half width a card's bounding box reaches at any tilt up to `Arc/2` (half the diagonal once the tilt passes the angle at which the diagonal lies horizontal), so the room for card centers is `area.W/2` minus that, and the step still shrinks to fit it. With `Arc` 0 the reservation is `card.X/2`, the old value, so an untilted fan lays out exactly as before.
 - `Fan` cuts `Sag` to `area.H` minus the tallest tilted card's height, keeping its sign, and centers the row on the drop it actually reaches for this `n` (`y0 = center - sag*end²/2`, where `end` is the end cards' distance from the middle relative to the half width). A single card, or any hand whose ends do not drop, stays at the slot's center; a full hand's middle card sits `Sag/2` above it.
 - A package function `Bounds(layout, area, card, n)` returns the union of the arranged cards' rotated bounding boxes. It is a function over `Layout` rather than an interface method so custom layouts get it without implementing anything and existing implementations do not break.
-- The documented deck slot grows from 88 to 92 points tall so its eight visible offsets of half a point fit.
+- The documented deck slot grows from 88 to 92 points tall, in both the Go and the YAML example of `cards.md`, so its eight visible offsets of half a point fit; the `BoardDoc` example discard pile in `format.go` grows to 91 for its six.
 
 ## Alternatives considered
 
