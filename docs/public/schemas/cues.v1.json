@@ -132,6 +132,11 @@
         "duration": {
           "description": "Duration is how long a once cue's emitters emit, as a Go duration string such as 300ms; it overrides each effect emitter's own duration. It is only valid on a once cue.",
           "type": "string"
+        },
+        "params": {
+          "description": "Params optionally sets declared parameter overrides when File is a particle effect (.effect.yaml) file.",
+          "type": "object",
+          "additionalProperties": {}
         }
       },
       "additionalProperties": false

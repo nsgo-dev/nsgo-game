@@ -1458,7 +1458,16 @@ func (c Emitter3DConfig) cloneWithDepth(depth int) Emitter3DConfig {
 		out.SubEmitters = nil
 	}
 	if len(c.DrawPasses) > 0 {
-		out.DrawPasses = append([]DrawPass3D(nil), c.DrawPasses...)
+		out.DrawPasses = make([]DrawPass3D, len(c.DrawPasses))
+		for i, dp := range c.DrawPasses {
+			if len(dp.MeshPaths) > 0 {
+				dp.MeshPaths = append([]string(nil), dp.MeshPaths...)
+			}
+			if len(dp.MeshWeights) > 0 {
+				dp.MeshWeights = append([]float32(nil), dp.MeshWeights...)
+			}
+			out.DrawPasses[i] = dp
+		}
 	}
 	if c.Bounds != nil {
 		b := *c.Bounds
@@ -1637,6 +1646,8 @@ type Emitter3D struct {
 	startColor  []core.Color
 	colorMode   []uint8
 	curveFactor []float32
+	// meshRoll holds a deterministic [0, 1) draw per particle when any mesh draw pass lists multiple meshPaths.
+	meshRoll []float32
 	// pointUV is the UV of the shape point each particle spawned at, allocated once a points shape with UVs spawns.
 	pointUV [][2]float32
 
@@ -2249,6 +2260,9 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 					}
 					if len(e.curveFactor) > n {
 						e.curveFactor[i] = e.curveFactor[n]
+					}
+					if len(e.meshRoll) > n {
+						e.meshRoll[i] = e.meshRoll[n]
 					}
 					if len(e.pointUV) > n {
 						e.pointUV[i] = e.pointUV[n]
@@ -3104,6 +3118,9 @@ func (e *Emitter3D) swapRemoveAt(i, last, constCount int) {
 	}
 	if len(e.curveFactor) > last {
 		e.curveFactor[i] = e.curveFactor[last]
+	}
+	if len(e.meshRoll) > last {
+		e.meshRoll[i] = e.meshRoll[last]
 	}
 	if len(e.pointUV) > last {
 		e.pointUV[i] = e.pointUV[last]
@@ -3962,6 +3979,154 @@ func (e *Emitter3D) appendQuadInstances(dst []byte, camRight, camUp math3d.Vec3,
 	return dst
 }
 
+// AppendMeshInstanceIndices appends the deterministic mesh variant index in [0, len(pass.EffectiveMeshPaths())-1]
+// for every live particle (including child sub-emitters) in the exact same order as [Emitter3D.AppendMeshInstances].
+func (e *Emitter3D) AppendMeshInstanceIndices(dst []int, pass DrawPass3D) []int {
+	dst = e.appendOwnMeshInstanceIndices(dst, pass)
+	for _, ch := range e.children {
+		if ch != nil {
+			dst = ch.AppendMeshInstanceIndices(dst, pass)
+		}
+	}
+	return dst
+}
+
+func (e *Emitter3D) appendOwnMeshInstanceIndices(dst []int, pass DrawPass3D) []int {
+	n := e.count
+	if n == 0 {
+		return dst
+	}
+	useOrder := e.sorted && len(e.sortOrder) >= n
+	order := e.sortOrder
+	hasRolls := len(e.meshRoll) >= n
+	for k := range n {
+		idx := k
+		if useOrder {
+			idx = int(order[k])
+		}
+		var roll float32
+		if hasRolls {
+			roll = e.meshRoll[idx]
+		}
+		dst = append(dst, pass.SelectMeshIndex(roll))
+	}
+	return dst
+}
+
+// AppendMeshInstancesByVariant packs live particles (including child sub-emitters) into per-variant 84-byte
+// [ParticleMeshInstanceStride] instance slices matching pass.EffectiveMeshPaths(). dst is grown if needed
+// to hold len(pass.EffectiveMeshPaths()) buckets (or 1 bucket when pass names no mesh paths).
+func (e *Emitter3D) AppendMeshInstancesByVariant(dst [][]byte, pass DrawPass3D) [][]byte {
+	numVariants := len(pass.EffectiveMeshPaths())
+	if numVariants <= 1 {
+		if len(dst) < 1 {
+			dst = append(dst, nil)
+		}
+		dst[0] = e.AppendMeshInstances(dst[0])
+		return dst[:1]
+	}
+	for len(dst) < numVariants {
+		dst = append(dst, nil)
+	}
+	dst = e.appendOwnMeshInstancesByVariant(dst, pass, numVariants)
+	for _, ch := range e.children {
+		if ch != nil {
+			dst = ch.AppendMeshInstancesByVariant(dst, pass)
+		}
+	}
+	return dst[:numVariants]
+}
+
+func (e *Emitter3D) appendOwnMeshInstancesByVariant(dst [][]byte, pass DrawPass3D, numVariants int) [][]byte {
+	n := e.count
+	if n == 0 {
+		return dst
+	}
+	isLocal := e.Space == SpaceLocal
+	var localMat math3d.Mat3
+	hasLocalRot := false
+	var localQuat math3d.Quat
+	if isLocal {
+		localMat, hasLocalRot = quatRotationMatrix(e.Rotation)
+		if hasLocalRot {
+			localQuat = e.Rotation.Norm()
+		}
+	}
+	epos := e.Position
+	useAnchors := isLocal && len(e.hasAnchor) >= n
+	useOrder := e.sorted && len(e.sortOrder) >= n
+	order := e.sortOrder
+	hasFlipbook := e.Flipbook.Active()
+	hasRolls := len(e.meshRoll) >= n
+
+	var slot [ParticleMeshInstanceStride]byte
+	for k := range n {
+		idx := k
+		if useOrder {
+			idx = int(order[k])
+		}
+		var roll float32
+		if hasRolls {
+			roll = e.meshRoll[idx]
+		}
+		vi := pass.SelectMeshIndex(roll)
+		if vi < 0 || vi >= numVariants {
+			vi = 0
+		}
+		p := e.pos[idx]
+		if isLocal {
+			if hasLocalRot {
+				p = localMat.MulVec3(p)
+			}
+			orig := epos
+			if useAnchors && e.hasAnchor[idx] {
+				orig = e.anchorPos[idx]
+			}
+			p.X += orig.X
+			p.Y += orig.Y
+			p.Z += orig.Z
+		}
+		sz := e.size[idx]
+		if !(sz > 0) {
+			sz = 0
+		}
+		scaleVec := math3d.Vec3{X: sz, Y: sz, Z: sz}
+		if idx < len(e.sizeScale) {
+			ss := e.sizeScale[idx]
+			scaleVec = math3d.Vec3{X: sz * ss.X, Y: sz * ss.Y, Z: sz * ss.Z}
+		}
+		q := e.particleOrientationAt(idx)
+		if isLocal && hasLocalRot {
+			q = localQuat.Mul(q).Norm()
+		}
+		m := math3d.Transform{
+			Pos:   p,
+			Rot:   q,
+			Scale: scaleVec,
+		}.ToMat4()
+
+		c := e.color[idx]
+		aByte := byte(clampByte(e.alpha[idx] * 255))
+		uv := [4]float32{0, 0, 1, 1}
+		if hasFlipbook {
+			uv = e.Flipbook.UVRect(int(e.frameIdx[idx]))
+		}
+		for j, f := range m {
+			binary.LittleEndian.PutUint32(slot[j*4:], math.Float32bits(f))
+		}
+		slot[64] = byte(c >> 24)
+		slot[65] = byte(c >> 16)
+		slot[66] = byte(c >> 8)
+		slot[67] = aByte
+		binary.LittleEndian.PutUint32(slot[68:], math.Float32bits(uv[0]))
+		binary.LittleEndian.PutUint32(slot[72:], math.Float32bits(uv[1]))
+		binary.LittleEndian.PutUint32(slot[76:], math.Float32bits(uv[2]))
+		binary.LittleEndian.PutUint32(slot[80:], math.Float32bits(uv[3]))
+		dst[vi] = append(dst[vi], slot[:]...)
+	}
+	return dst
+}
+
 // AppendMeshInstances packs all live particles (including child sub-emitters) into dst in the little-endian 84-byte [ParticleMeshInstanceStride] layout matching render3d.InstanceStride:
 // column-major Mat4 model transform (64B) + RGBA8 color (4B) + Vec4 custom flipbook UV rect (16B).
 func (e *Emitter3D) AppendMeshInstances(dst []byte) []byte {
@@ -4131,6 +4296,15 @@ func (e *Emitter3D) hasSizeScale() bool {
 
 func (e *Emitter3D) hasMaxCurves() bool {
 	return len(e.SizeCurveMax) > 0 || len(e.AlphaCurveMax) > 0 || len(e.RotationCurveMax) > 0
+}
+
+func (e *Emitter3D) hasMultiMeshPass() bool {
+	for _, dp := range e.DrawPasses {
+		if dp.Kind == DrawPass3DMesh && len(dp.MeshPaths) > 1 {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Emitter3D) ensureSpawnSeq(want int) {
@@ -4329,6 +4503,9 @@ func (e *Emitter3D) ensureCap(want int) {
 	}
 	if e.hasMaxCurves() || len(e.curveFactor) > 0 {
 		e.curveFactor = growF32(e.curveFactor)
+	}
+	if e.hasMultiMeshPass() || len(e.meshRoll) > 0 {
+		e.meshRoll = growF32(e.meshRoll)
 	}
 	if e.Shape.pointUVs() != nil || len(e.pointUV) > 0 {
 		next := make([][2]float32, newCap)
@@ -4581,6 +4758,12 @@ func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anch
 	pointUVs := e.Shape.pointUVs()
 	hasSizeScale := e.hasSizeScale()
 	hasMaxCurves := hasSizeCurveMax || hasAlphaCurveMax || hasRotCurveMax
+	hasMultiMesh := e.hasMultiMeshPass()
+	if hasMultiMesh && len(e.meshRoll) < cap(e.pos) {
+		next := make([]float32, len(e.pos))
+		copy(next, e.meshRoll[:min(e.count, len(e.meshRoll))])
+		e.meshRoll = next
+	}
 
 	hasAngVel := e.hasAngularVelocity()
 	hasFlipbook := e.Flipbook.Active()
@@ -4793,6 +4976,10 @@ func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anch
 		if hasMaxCurves {
 			cf = e.rng.Float32()
 		}
+		var mr float32
+		if hasMultiMesh {
+			mr = e.rng.Float32()
+		}
 
 		szMult := sizeAt0
 		if hasSizeCurveMax {
@@ -4877,6 +5064,9 @@ func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anch
 		}
 		if len(e.curveFactor) > idx {
 			e.curveFactor[idx] = cf
+		}
+		if len(e.meshRoll) > idx {
+			e.meshRoll[idx] = mr
 		}
 
 		if len(e.anchorPos) > idx {

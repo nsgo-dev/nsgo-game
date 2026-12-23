@@ -215,6 +215,20 @@ func (a scene3DAssets) Particles3D(path string) (particles.Emitter3DConfig, erro
 	return a.files.Particles3D(path)
 }
 
+// Effect loads the composite particle effect definition at path through ModelResolver or Resolver when it is a scenemodel.EffectResolver, and from the project's files otherwise.
+func (a scene3DAssets) Effect(path string) (*particles.Effect, error) {
+	if r, ok := a.models.(scenemodel.EffectResolver); ok {
+		return r.Effect(path)
+	}
+	if r, ok := a.resolver.(scenemodel.EffectResolver); ok {
+		return r.Effect(path)
+	}
+	if a.files == nil {
+		return nil, errNoProjectFiles
+	}
+	return a.files.Effect(path)
+}
+
 // LUT loads a color lookup table (.cube or 2D strip) at path through ModelResolver or Resolver when it is a scenemodel.LUTResolver, and from the project's files otherwise.
 func (a scene3DAssets) LUT(path string) (*image.NRGBA, error) {
 	if r, ok := a.models.(scenemodel.LUTResolver); ok {

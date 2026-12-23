@@ -8538,20 +8538,28 @@
       "additionalProperties": false
     },
     "Particles3DRef": {
-      "description": "Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene model loads it through a Particles3DResolver, exposes its CPU emitter on Built.Emitters3D, and draws live billboard particles in scenemodel.Renderer.",
+      "description": "Particles3DRef places a 3D particle emitter or composite effect resource (ObjectDoc.Particles3D). Exactly one of File and Effect is set. The scene model loads it through a Particles3DResolver, exposes its CPU emitters on Built.Emitters3D (or Built.Effects3D for effects), and draws live billboard, mesh and trail passes in scenemodel.Renderer.",
       "type": "object",
       "properties": {
         "file": {
-          "description": "File is the slash-separated path from the project root to the particle emitter resource. Required.",
-          "type": "string",
-          "minLength": 1
+          "description": "File is the slash-separated path from the project root to a 3D particle emitter YAML file, such as \"fx/sparks.particles3d.yaml\". Exactly one of File and Effect is set.",
+          "type": "string"
+        },
+        "effect": {
+          "description": "Effect is the slash-separated path from the project root to a particle effect YAML file, such as \"fx/explosion.effect.yaml\". Exactly one of File and Effect is set.",
+          "type": "string"
+        },
+        "params": {
+          "description": "Params sets the effect's declared parameters for this object, keyed by parameter name; a value is a number, a quoted color such as \"#rrggbb\" or \"#rrggbbaa\", or a list of two numbers. It is only valid with Effect.",
+          "type": "object",
+          "additionalProperties": {}
         },
         "autostart": {
           "description": "Autostart starts emitting as soon as the object is built.",
           "type": "boolean"
         },
         "onFinished": {
-          "description": "OnFinished optionally selects what happens when the emitter finishes after stopping: \"\", \"none\", \"disable\", \"hide\" or \"destroy\".",
+          "description": "OnFinished optionally selects what happens when the emitter or finite effect finishes after stopping: \"\", \"none\", \"disable\", \"hide\" or \"destroy\".",
           "type": "string",
           "enum": [
             "none",
@@ -8587,9 +8595,6 @@
           ]
         }
       },
-      "required": [
-        "file"
-      ],
       "additionalProperties": false
     },
     "ParticlesCollisionRef": {

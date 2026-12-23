@@ -1524,21 +1524,25 @@ type Renderer struct {
 	ssrCamNear    float32
 	ssrCamFar     float32
 
-	particlePipes      map[particlePipeKey]*gpu.Pipeline
-	particleWhiteGroup *gpu.BindGroup
-	particleSceneDraws []particleDraw
-	particleDraws      []particleDraw
-	particleEmitters   []*particles.Emitter3D
-	particleExtBuffers []particleExtGPU
-	particleCamPos     math3d.Vec3
-	particleCamFwd     math3d.Vec3
-	particleCamRight   math3d.Vec3
-	particleCamUp      math3d.Vec3
-	particleFrustum    math3d.Frustum
-	hasParticleCam     bool
-	hasParticleFrustum bool
-	particlesDirty     bool
-	particleSyncErr    error
+	particlePipes       map[particlePipeKey]*gpu.Pipeline
+	particleMeshPipes   map[particleMeshPipeKey]*gpu.Pipeline
+	particleTrailPipes  map[particleTrailPipeKey]*gpu.Pipeline
+	particleLightLayout *gpu.BindGroupLayout
+	particleLightGroup  *gpu.BindGroup
+	particleWhiteGroup  *gpu.BindGroup
+	particleSceneDraws  []particleDraw
+	particleDraws       []particleDraw
+	particleEmitters    []*particles.Emitter3D
+	particleExtBuffers  []particleExtGPU
+	particleCamPos      math3d.Vec3
+	particleCamFwd      math3d.Vec3
+	particleCamRight    math3d.Vec3
+	particleCamUp       math3d.Vec3
+	particleFrustum     math3d.Frustum
+	hasParticleCam      bool
+	hasParticleFrustum  bool
+	particlesDirty      bool
+	particleSyncErr     error
 
 	spawnedDefs      map[string]*spawnedParticleDef
 	spawnedLive      []*spawnedParticle

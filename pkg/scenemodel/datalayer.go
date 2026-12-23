@@ -541,6 +541,7 @@ func (b *Built) newSegment(root *scene3d.Node, mark listMark) *dataLayerSegment 
 	view := &Built{
 		Drawables:   entriesUnder(b.Drawables, mark.lists[drawablesList], drawableNode, in),
 		Emitters3D:  entriesUnder(b.Emitters3D, mark.lists[emittersList], emitterNode, in),
+		Effects3D:   entriesUnder(b.Effects3D, mark.lists[effectsList], effectNode, in),
 		Furs:        entriesUnder(b.Furs, mark.lists[fursList], furNode, in),
 		Lines:       entriesUnder(b.Lines, mark.lists[linesList], lineNode, in),
 		PointClouds: entriesUnder(b.PointClouds, mark.lists[pointCloudsList], pointCloudNode, in),
@@ -633,6 +634,7 @@ const (
 	smokeDomainsList
 	decalsList
 	emittersList
+	effectsList
 	labelsList
 	spritesList
 	fursList
@@ -689,6 +691,13 @@ func drawableNode(d *Drawable) *scene3d.Node {
 }
 
 func emitterNode(e *Emitter3D) *scene3d.Node {
+	if e == nil {
+		return nil
+	}
+	return e.Node
+}
+
+func effectNode(e *Effect3D) *scene3d.Node {
 	if e == nil {
 		return nil
 	}
@@ -803,6 +812,7 @@ func (b *Built) lists() [listCount]builtList {
 			return d.Node
 		}},
 		nodeList[*Emitter3D]{emittersList, &b.Emitters3D, emitterNode},
+		nodeList[*Effect3D]{effectsList, &b.Effects3D, effectNode},
 		nodeList[*Label3D]{labelsList, &b.Labels3D, labelNode},
 		nodeList[*Sprite3D]{spritesList, &b.Sprites3D, spriteNode},
 		nodeList[*Fur]{fursList, &b.Furs, furNode},

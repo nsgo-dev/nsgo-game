@@ -1574,13 +1574,20 @@ func (a *ParticlesAttach2D) Clone() *ParticlesAttach2D {
 	return &cp
 }
 
-// Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene model loads it through a Particles3DResolver, exposes its CPU emitter on Built.Emitters3D, and draws live billboard particles in scenemodel.Renderer.
+// Particles3DRef places a 3D particle emitter or composite effect resource (ObjectDoc.Particles3D).
+// Exactly one of File and Effect is set. The scene model loads it through a Particles3DResolver,
+// exposes its CPU emitters on Built.Emitters3D (or Built.Effects3D for effects), and draws live
+// billboard, mesh and trail passes in scenemodel.Renderer.
 type Particles3DRef struct {
-	// File is the slash-separated path from the project root to the particle emitter resource. Required.
-	File string `yaml:"file" schema:"required,minLength=1"`
+	// File is the slash-separated path from the project root to a 3D particle emitter YAML file, such as "fx/sparks.particles3d.yaml". Exactly one of File and Effect is set.
+	File string `yaml:"file,omitempty"`
+	// Effect is the slash-separated path from the project root to a particle effect YAML file, such as "fx/explosion.effect.yaml". Exactly one of File and Effect is set.
+	Effect string `yaml:"effect,omitempty"`
+	// Params sets the effect's declared parameters for this object, keyed by parameter name; a value is a number, a quoted color such as "#rrggbb" or "#rrggbbaa", or a list of two numbers. It is only valid with Effect.
+	Params map[string]any `yaml:"params,omitempty"`
 	// Autostart starts emitting as soon as the object is built.
 	Autostart bool `yaml:"autostart,omitempty"`
-	// OnFinished optionally selects what happens when the emitter finishes after stopping: "", "none", "disable", "hide" or "destroy".
+	// OnFinished optionally selects what happens when the emitter or finite effect finishes after stopping: "", "none", "disable", "hide" or "destroy".
 	OnFinished string `yaml:"onFinished,omitempty" schema:"enum=none|disable|hide|destroy"`
 	// CullMargin pads the emitter's visibility bounding box on every side (in world units) before frustum culling; must be finite and non-negative.
 	CullMargin float32 `yaml:"cullMargin,omitempty" schema:"minimum=0"`
@@ -4642,8 +4649,19 @@ func validateScene3DAttachments(version int, path []string, where string, o *Obj
 		}
 	}
 	if p := o.Particles3D; p != nil {
-		if p.File == "" || !validFilePath(p.File) {
-			return fieldErr(at(path, "particles3d", "file"), "sceneformat: %s particles3d file %q must be a project-relative path", where, p.File)
+		if (p.File == "") == (p.Effect == "") {
+			return fieldErr(at(path, "particles3d"), "sceneformat: %s particles3d requires exactly one of file and effect", where)
+		}
+		file := p.File
+		field := "file"
+		if file == "" {
+			file, field = p.Effect, "effect"
+		}
+		if !validFilePath(file) {
+			return fieldErr(at(path, "particles3d", field), "sceneformat: %s particles3d %s %q must be a project-relative path", where, field, file)
+		}
+		if p.File != "" && len(p.Params) > 0 {
+			return fieldErr(at(path, "particles3d", "params"), "sceneformat: %s particles3d params need effect, not file", where)
 		}
 		if !validParticlesOnFinished(p.OnFinished) {
 			return fieldErr(at(path, "particles3d", "onFinished"), "sceneformat: %s particles3d onFinished %q must be none, disable, hide or destroy", where, p.OnFinished)

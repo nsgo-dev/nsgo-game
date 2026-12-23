@@ -341,8 +341,19 @@ func collectObjectDeps(
 			}
 		}
 	}
-	if o.Particles3D != nil && o.Particles3D.File != "" {
-		add(DependencyParticles3D, o.Particles3D.File)
+	if o.Particles3D != nil {
+		if o.Particles3D.File != "" {
+			add(DependencyParticles3D, o.Particles3D.File)
+		}
+		if o.Particles3D.Effect != "" {
+			add(DependencyEffect, o.Particles3D.Effect)
+			if hasFiles && !readEffects[o.Particles3D.Effect] {
+				readEffects[o.Particles3D.Effect] = true
+				if err := collectEffectDeps(o.Particles3D.Effect, fr, add); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	if o.Model != "" {
 		add(DependencyModel, o.Model)

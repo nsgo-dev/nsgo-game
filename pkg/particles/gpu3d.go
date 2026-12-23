@@ -357,6 +357,301 @@ fn fs_textured(in: VertexOut) -> @location(0) vec4<f32> {
 }
 `
 
+// ParticleMeshUnlitWGSL is an unlit WGSL shader module for untextured instanced 3D mesh particles.
+// It binds the standard camera uniform at @group(0) @binding(0). Entry points are "vs_main" and "fs_main".
+const ParticleMeshUnlitWGSL = `struct Camera {
+	view: mat4x4<f32>,
+	proj: mat4x4<f32>,
+	view_proj: mat4x4<f32>,
+	eye: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> camera: Camera;
+
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) model0: vec4<f32>,
+	@location(4) model1: vec4<f32>,
+	@location(5) model2: vec4<f32>,
+	@location(6) model3: vec4<f32>,
+	@location(7) color: vec4<f32>,
+	@location(8) custom: vec4<f32>,
+}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) uv: vec2<f32>,
+	@location(1) color: vec4<f32>,
+}
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	let model = mat4x4<f32>(in.model0, in.model1, in.model2, in.model3);
+	let world_pos = model * vec4<f32>(in.pos, 1.0);
+	out.clip = camera.view_proj * world_pos;
+	out.uv = in.custom.xy + in.uv * in.custom.zw;
+	out.color = in.color;
+	return out;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	return in.color;
+}
+`
+
+// ParticleMeshUnlitTexturedWGSL is an unlit WGSL shader module for textured instanced 3D mesh particles.
+// It binds the camera uniform at @group(0) @binding(0), texture at @group(1) @binding(0), and sampler at @group(1) @binding(1).
+const ParticleMeshUnlitTexturedWGSL = `struct Camera {
+	view: mat4x4<f32>,
+	proj: mat4x4<f32>,
+	view_proj: mat4x4<f32>,
+	eye: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> camera: Camera;
+@group(1) @binding(0) var particle_tex: texture_2d<f32>;
+@group(1) @binding(1) var particle_sampler: sampler;
+
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) model0: vec4<f32>,
+	@location(4) model1: vec4<f32>,
+	@location(5) model2: vec4<f32>,
+	@location(6) model3: vec4<f32>,
+	@location(7) color: vec4<f32>,
+	@location(8) custom: vec4<f32>,
+}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) uv: vec2<f32>,
+	@location(1) color: vec4<f32>,
+}
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	let model = mat4x4<f32>(in.model0, in.model1, in.model2, in.model3);
+	let world_pos = model * vec4<f32>(in.pos, 1.0);
+	out.clip = camera.view_proj * world_pos;
+	out.uv = in.custom.xy + in.uv * in.custom.zw;
+	out.color = in.color;
+	return out;
+}
+
+@fragment
+fn fs_textured(in: VertexOut) -> @location(0) vec4<f32> {
+	let tex = textureSample(particle_tex, particle_sampler, in.uv);
+	return vec4<f32>(tex.rgb * in.color.rgb, tex.a * in.color.a);
+}
+`
+
+const particleMeshLightBlockWGSL = `struct DirectionalLightUniform {
+	to_light: vec4<f32>,
+	color: vec4<f32>,
+}
+
+struct PointLightUniform {
+	position_range: vec4<f32>,
+	color: vec4<f32>,
+}
+
+struct SpotLightUniform {
+	position_range: vec4<f32>,
+	direction_scale: vec4<f32>,
+	color_offset: vec4<f32>,
+}
+
+struct LightRigUniform {
+	ambient: vec4<f32>,
+	counts: vec4<u32>,
+	directional: array<DirectionalLightUniform, 4>,
+	point: array<PointLightUniform, 16>,
+	spot: array<SpotLightUniform, 8>,
+	dir_masks: vec4<u32>,
+	point_masks: array<vec4<u32>, 4>,
+	spot_masks: array<vec4<u32>, 2>,
+	spot_cookie_vp: array<mat4x4<f32>, 8>,
+	spot_cookie_uv: array<vec4<f32>, 8>,
+	point_cookie_inv_rot: array<vec4<f32>, 16>,
+	point_cookie_uv: array<vec4<f32>, 16>,
+	hemi_sky: vec4<f32>,
+	hemi_ground: vec4<f32>,
+	hemi_up: vec4<f32>,
+}
+
+@group(1) @binding(0) var<uniform> lights: LightRigUniform;
+
+fn particle_mesh_shade(world_pos: vec3<f32>, normal_in: vec3<f32>) -> vec3<f32> {
+	let n = normalize(normal_in);
+	var lighting = lights.ambient.rgb;
+	if (lights.hemi_sky.w > 0.0) {
+		let up_len2 = dot(lights.hemi_up.xyz, lights.hemi_up.xyz);
+		var up = vec3<f32>(0.0, 1.0, 0.0);
+		if (up_len2 > 1e-12) {
+			up = lights.hemi_up.xyz / sqrt(up_len2);
+		}
+		let ht = clamp(0.5 * dot(n, up) + 0.5, 0.0, 1.0);
+		lighting = lighting + mix(lights.hemi_ground.xyz, lights.hemi_sky.xyz, ht);
+	}
+	let dir_count = min(lights.counts.x, 4u);
+	for (var i = 0u; i < dir_count; i = i + 1u) {
+		let l = lights.directional[i].to_light.xyz;
+		let llen = length(l);
+		if (llen > 1e-6) {
+			let ndl = max(dot(n, l / llen), 0.0);
+			lighting = lighting + lights.directional[i].color.rgb * ndl;
+		}
+	}
+	let pt_count = min(lights.counts.y, 16u);
+	for (var i = 0u; i < pt_count; i = i + 1u) {
+		let to_l = lights.point[i].position_range.xyz - world_pos;
+		let dist_sq = dot(to_l, to_l);
+		let rng = lights.point[i].position_range.w;
+		if (dist_sq > 1e-6 && (rng <= 0.0 || dist_sq < rng * rng)) {
+			let dist = sqrt(dist_sq);
+			let l = to_l / dist;
+			let ndl = max(dot(n, l), 0.0);
+			var atten = 1.0 / max(dist_sq, 1e-4);
+			if (rng > 0.0) {
+				let ratio = dist / rng;
+				let r2 = ratio * ratio;
+				let win = max(1.0 - r2 * r2, 0.0);
+				atten = atten * win * win;
+			}
+			lighting = lighting + lights.point[i].color.rgb * (ndl * atten);
+		}
+	}
+	return lighting;
+}
+`
+
+// ParticleMeshLitWGSL is a WGSL shader module for instanced 3D mesh particles lit by the scene's LightRig at @group(1) @binding(0).
+// It binds the camera uniform at @group(0) @binding(0) and lights at @group(1) @binding(0). Entry points are "vs_main" and "fs_main".
+const ParticleMeshLitWGSL = `struct Camera {
+	view: mat4x4<f32>,
+	proj: mat4x4<f32>,
+	view_proj: mat4x4<f32>,
+	eye: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> camera: Camera;
+` + particleMeshLightBlockWGSL + `
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) model0: vec4<f32>,
+	@location(4) model1: vec4<f32>,
+	@location(5) model2: vec4<f32>,
+	@location(6) model3: vec4<f32>,
+	@location(7) color: vec4<f32>,
+	@location(8) custom: vec4<f32>,
+}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) normal: vec3<f32>,
+	@location(1) uv: vec2<f32>,
+	@location(2) color: vec4<f32>,
+	@location(3) world_pos: vec3<f32>,
+}
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	let model = mat4x4<f32>(in.model0, in.model1, in.model2, in.model3);
+	let world_pos = model * vec4<f32>(in.pos, 1.0);
+	out.clip = camera.view_proj * world_pos;
+	out.world_pos = world_pos.xyz;
+	let nmat = mat3x3<f32>(in.model0.xyz, in.model1.xyz, in.model2.xyz);
+	let wn = nmat * in.normal;
+	let nlen = length(wn);
+	if (nlen > 1e-5) {
+		out.normal = wn / nlen;
+	} else {
+		out.normal = vec3<f32>(0.0, 1.0, 0.0);
+	}
+	out.uv = in.custom.xy + in.uv * in.custom.zw;
+	out.color = in.color;
+	return out;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	let lighting = particle_mesh_shade(in.world_pos, in.normal);
+	return vec4<f32>(in.color.rgb * lighting, in.color.a);
+}
+`
+
+// ParticleMeshLitTexturedWGSL is a WGSL shader module for textured instanced 3D mesh particles lit by the scene's LightRig.
+// It binds camera at @group(0), lights at @group(1), and base color texture/sampler at @group(2). Entry points are "vs_main" and "fs_textured".
+const ParticleMeshLitTexturedWGSL = `struct Camera {
+	view: mat4x4<f32>,
+	proj: mat4x4<f32>,
+	view_proj: mat4x4<f32>,
+	eye: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> camera: Camera;
+` + particleMeshLightBlockWGSL + `
+@group(2) @binding(0) var particle_tex: texture_2d<f32>;
+@group(2) @binding(1) var particle_sampler: sampler;
+
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) model0: vec4<f32>,
+	@location(4) model1: vec4<f32>,
+	@location(5) model2: vec4<f32>,
+	@location(6) model3: vec4<f32>,
+	@location(7) color: vec4<f32>,
+	@location(8) custom: vec4<f32>,
+}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) normal: vec3<f32>,
+	@location(1) uv: vec2<f32>,
+	@location(2) color: vec4<f32>,
+	@location(3) world_pos: vec3<f32>,
+}
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	let model = mat4x4<f32>(in.model0, in.model1, in.model2, in.model3);
+	let world_pos = model * vec4<f32>(in.pos, 1.0);
+	out.clip = camera.view_proj * world_pos;
+	out.world_pos = world_pos.xyz;
+	let nmat = mat3x3<f32>(in.model0.xyz, in.model1.xyz, in.model2.xyz);
+	let wn = nmat * in.normal;
+	let nlen = length(wn);
+	if (nlen > 1e-5) {
+		out.normal = wn / nlen;
+	} else {
+		out.normal = vec3<f32>(0.0, 1.0, 0.0);
+	}
+	out.uv = in.custom.xy + in.uv * in.custom.zw;
+	out.color = in.color;
+	return out;
+}
+
+@fragment
+fn fs_textured(in: VertexOut) -> @location(0) vec4<f32> {
+	let tex = textureSample(particle_tex, particle_sampler, in.uv);
+	let lighting = particle_mesh_shade(in.world_pos, in.normal);
+	return vec4<f32>(tex.rgb * in.color.rgb * lighting, tex.a * in.color.a);
+}
+`
+
 // ParticleVertexLayouts returns the two vertex buffer layouts (slot 0 = unit quad per-vertex, slot 1 = packed particle per-instance) expected by [ParticleWGSL], [ParticleTexturedWGSL] and [GPUParticles3D.Draw].
 func ParticleVertexLayouts() []gpu.VertexBufferLayout {
 	return []gpu.VertexBufferLayout{
@@ -766,7 +1061,9 @@ type MeshData3D struct {
 type MeshParticlePipelineOptions struct {
 	Label         string
 	CameraLayout  *gpu.BindGroupLayout
+	LightLayout   *gpu.BindGroupLayout
 	TextureLayout *gpu.BindGroupLayout
+	Unlit         bool
 	ColorFormat   gpu.TextureFormat
 	DepthFormat   gpu.TextureFormat
 	DepthWrite    bool
@@ -776,7 +1073,9 @@ type MeshParticlePipelineOptions struct {
 	Retained      bool
 }
 
-// NewMeshParticlePipeline compiles [ParticleMeshWGSL] (or [ParticleMeshTexturedWGSL] when TextureLayout is non-nil) and creates a [gpu.Pipeline] for [GPUMeshParticles3D.Draw].
+// NewMeshParticlePipeline compiles the mesh particle shader matching opts (unlit when Unlit is true,
+// LightRig-lit at @group(1) when LightLayout is non-nil, or the default fallback shader otherwise)
+// and creates a [gpu.Pipeline] for [GPUMeshParticles3D.Draw].
 func NewMeshParticlePipeline(cx *core.Scope, dev *gpu.Device, opts MeshParticlePipelineOptions) (*gpu.Pipeline, error) {
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "particles: nil device"}
@@ -784,13 +1083,36 @@ func NewMeshParticlePipeline(cx *core.Scope, dev *gpu.Device, opts MeshParticleP
 	if opts.CameraLayout == nil {
 		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "particles: nil CameraLayout"}
 	}
-	src := ParticleMeshWGSL
-	fragEntry := "fs_main"
+	var src, fragEntry string
 	layouts := []*gpu.BindGroupLayout{opts.CameraLayout}
-	if opts.TextureLayout != nil {
-		src = ParticleMeshTexturedWGSL
-		fragEntry = "fs_textured"
-		layouts = append(layouts, opts.TextureLayout)
+	switch {
+	case opts.Unlit:
+		if opts.TextureLayout != nil {
+			src = ParticleMeshUnlitTexturedWGSL
+			fragEntry = "fs_textured"
+			layouts = append(layouts, opts.TextureLayout)
+		} else {
+			src = ParticleMeshUnlitWGSL
+			fragEntry = "fs_main"
+		}
+	case opts.LightLayout != nil:
+		layouts = append(layouts, opts.LightLayout)
+		if opts.TextureLayout != nil {
+			src = ParticleMeshLitTexturedWGSL
+			fragEntry = "fs_textured"
+			layouts = append(layouts, opts.TextureLayout)
+		} else {
+			src = ParticleMeshLitWGSL
+			fragEntry = "fs_main"
+		}
+	default:
+		src = ParticleMeshWGSL
+		fragEntry = "fs_main"
+		if opts.TextureLayout != nil {
+			src = ParticleMeshTexturedWGSL
+			fragEntry = "fs_textured"
+			layouts = append(layouts, opts.TextureLayout)
+		}
 	}
 	mod, err := gpu.CompileWGSL(src)
 	if err != nil {
@@ -1072,6 +1394,25 @@ func (g *GPUMeshParticles3D) Count() uint32 {
 		return 0
 	}
 	return g.count
+}
+
+// TriangleCount returns the number of triangles in a single instance of the uploaded mesh.
+func (g *GPUMeshParticles3D) TriangleCount() uint64 {
+	if g == nil {
+		return 0
+	}
+	if g.meshIB != nil {
+		return uint64(g.idxCount) / 3
+	}
+	return uint64(g.vertCount) / 3
+}
+
+// VertexCount returns the number of vertices in a single instance of the uploaded mesh.
+func (g *GPUMeshParticles3D) VertexCount() uint64 {
+	if g == nil {
+		return 0
+	}
+	return uint64(g.vertCount)
 }
 
 // Capacity returns the maximum number of instances held before growing.

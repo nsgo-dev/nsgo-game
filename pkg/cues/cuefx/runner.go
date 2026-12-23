@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io/fs"
+	"maps"
 	"math"
 	"path"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
+	"github.com/nsgo-dev/nsgo-game/pkg/quality"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo-game/pkg/stats"
 	"github.com/nsgo-dev/nsgo/core"
@@ -79,6 +81,8 @@ type Config struct {
 	OnError func(ev cues.Event, err error)
 	// MaxPooledEmitters caps idle 2D and 3D emitters retained in the pool together (default 64 when <= 0).
 	MaxPooledEmitters int
+	// Quality optionally sets the quality level passed to EffectPlayer for effect files; nil defaults to quality.High.
+	Quality *quality.Level
 }
 
 // PoolStats reports particle emitter pool utilization on a Runner; each count includes 2D and 3D emitters.
@@ -102,22 +106,53 @@ type activeKey struct {
 	target string
 }
 
-// activeEmitter is one live 2D or 3D emitter: exactly one of emitter and emitter3D is set.
+// activeEmitter is one live 2D emitter, 3D emitter, or composite EffectPlayer.
 type activeEmitter struct {
-	emitter       *particles.Emitter
-	emitter3D     *particles.Emitter3D
-	target        string
-	attach        string
-	offsetX       float32
-	offsetY       float32
-	offset3D      math3d.Vec3
-	elapsed       time.Duration
-	stopEmitAfter time.Duration
+	emitter            *particles.Emitter
+	emitter3D          *particles.Emitter3D
+	player             *particles.EffectPlayer
+	effect             *particles.Effect
+	effectKey          effectPoolKey
+	effectCount        int
+	has2D              bool
+	has3D              bool
+	oneShotEffectBurst bool
+	target             string
+	attach             string
+	offsetX            float32
+	offsetY            float32
+	offset3D           math3d.Vec3
+	elapsed            time.Duration
+	stopEmitAfter      time.Duration
 	// window, when positive, is the stated emission duration of a one-shot: the emitter emits as authored until elapsed reaches window, then only ages its particles.
 	window time.Duration
 }
 
+type effectPoolKey struct {
+	file     string
+	oneShot  bool
+	duration time.Duration
+}
+
+type pooledEffect struct {
+	key    effectPoolKey
+	effect *particles.Effect
+	player *particles.EffectPlayer
+	count  int
+}
+
+func (ae *activeEmitter) emitterCount() int {
+	if ae.player != nil {
+		return ae.effectCount
+	}
+	return 1
+}
+
 func (ae *activeEmitter) update(dt time.Duration) {
+	if ae.player != nil {
+		ae.player.Update(dt)
+		return
+	}
 	if ae.emitter != nil {
 		ae.emitter.Update(dt)
 	} else {
@@ -126,6 +161,10 @@ func (ae *activeEmitter) update(dt time.Duration) {
 }
 
 func (ae *activeEmitter) advance(dt time.Duration) {
+	if ae.player != nil {
+		ae.player.Update(dt)
+		return
+	}
 	if ae.emitter != nil {
 		ae.emitter.Advance(dt)
 	} else {
@@ -135,6 +174,10 @@ func (ae *activeEmitter) advance(dt time.Duration) {
 
 // stopEmitting turns off continuous emission and scheduled bursts so the emitter only ages its live particles.
 func (ae *activeEmitter) stopEmitting() {
+	if ae.player != nil {
+		ae.player.Stop()
+		return
+	}
 	if ae.emitter != nil {
 		ae.emitter.Rate = 0
 		ae.emitter.Bursts = nil
@@ -145,6 +188,9 @@ func (ae *activeEmitter) stopEmitting() {
 
 // live reports whether the emitter still has particles (or, for 3D, fading trails) to show.
 func (ae *activeEmitter) live() bool {
+	if ae.player != nil {
+		return !ae.player.Finished()
+	}
 	if ae.emitter != nil {
 		return ae.emitter.Count() > 0
 	}
@@ -213,6 +259,7 @@ type Runner struct {
 	draining        []*activeEmitter
 	pool            []*particles.Emitter
 	pool3D          []*particles.Emitter3D
+	poolEffects     []pooledEffect
 	created         int
 	reused          int
 
@@ -407,7 +454,16 @@ func (r *Runner) Update(dt time.Duration) {
 	ow := 0
 	for _, ae := range r.oneShots {
 		r.syncEmitterPos(ae)
-		if ae.window > 0 {
+		if ae.player != nil {
+			ae.player.Update(dt)
+			if ae.oneShotEffectBurst {
+				ae.player.Stop()
+			}
+			if ae.player.Finished() {
+				r.releaseEmitter(ae)
+				continue
+			}
+		} else if ae.window > 0 {
 			ae.stepWindow(dt)
 			if ae.elapsed >= ae.window && !ae.live() {
 				r.releaseEmitter(ae)
@@ -468,8 +524,14 @@ func (r *Runner) Draw(d *core.Drawing) {
 	if r == nil || d == nil {
 		return
 	}
-	r.ForEachEmitter(func(e *particles.Emitter) {
-		e.Draw(d)
+	r.forEachActiveEmitter(func(ae *activeEmitter) {
+		if ae.player != nil {
+			ae.player.Draw(d)
+			return
+		}
+		if ae.emitter != nil {
+			ae.emitter.Draw(d)
+		}
 	})
 }
 
@@ -479,6 +541,14 @@ func (r *Runner) ForEachEmitter(fn func(*particles.Emitter)) {
 		return
 	}
 	r.forEachActiveEmitter(func(ae *activeEmitter) {
+		if ae.player != nil {
+			for _, em := range ae.player.Emitters() {
+				if em != nil {
+					fn(em)
+				}
+			}
+			return
+		}
 		if ae.emitter != nil {
 			fn(ae.emitter)
 		}
@@ -491,6 +561,14 @@ func (r *Runner) ForEachEmitter3D(fn func(*particles.Emitter3D)) {
 		return
 	}
 	r.forEachActiveEmitter(func(ae *activeEmitter) {
+		if ae.player != nil {
+			for _, em := range ae.player.Emitters3D() {
+				if em != nil {
+					fn(em)
+				}
+			}
+			return
+		}
 		if ae.emitter3D != nil {
 			fn(ae.emitter3D)
 		}
@@ -594,13 +672,27 @@ func (r *Runner) PoolStats() PoolStats {
 	}
 	active := 0
 	for _, st := range r.activeCues {
-		active += len(st.emitters)
+		for _, ae := range st.emitters {
+			active += ae.emitterCount()
+		}
+	}
+	oneShots := 0
+	for _, ae := range r.oneShots {
+		oneShots += ae.emitterCount()
+	}
+	draining := 0
+	for _, ae := range r.draining {
+		draining += ae.emitterCount()
+	}
+	pooled := len(r.pool) + len(r.pool3D)
+	for _, pe := range r.poolEffects {
+		pooled += pe.count
 	}
 	return PoolStats{
 		Active:   active,
-		OneShots: len(r.oneShots),
-		Draining: len(r.draining),
-		Pooled:   len(r.pool) + len(r.pool3D),
+		OneShots: oneShots,
+		Draining: draining,
+		Pooled:   pooled,
 		Created:  r.created,
 		Reused:   r.reused,
 	}
@@ -646,7 +738,7 @@ func (r *Runner) handleParticles(p cues.Particles, ev cues.Event) {
 		}
 		return
 	}
-	if len(specs.d2) == 0 && len(specs.d3) == 0 {
+	if specs.effect == nil && len(specs.d2) == 0 && len(specs.d3) == 0 {
 		return
 	}
 	var cueOff math3d.Vec3
@@ -662,6 +754,20 @@ func (r *Runner) handleParticles(p cues.Particles, ev cues.Event) {
 		}
 	}
 	oneShot := ev.Kind == cues.EventExecuted
+	add := func(ae *activeEmitter) {
+		if oneShot {
+			r.oneShots = append(r.oneShots, ae)
+		} else {
+			st := r.ensureActiveState(ev)
+			st.emitters = append(st.emitters, ae)
+		}
+	}
+
+	if specs.effect != nil {
+		r.spawnEffect(specs.effect, p, ev, cueOff, oneShot, add)
+		return
+	}
+
 	// window is the stated emission duration of a one-shot: the cue's own, else the emitter's.
 	window := func(spec time.Duration) time.Duration {
 		if !oneShot {
@@ -671,14 +777,6 @@ func (r *Runner) handleParticles(p cues.Particles, ev cues.Event) {
 			return time.Duration(p.Duration)
 		}
 		return spec
-	}
-	add := func(ae *activeEmitter) {
-		if oneShot {
-			r.oneShots = append(r.oneShots, ae)
-		} else {
-			st := r.ensureActiveState(ev)
-			st.emitters = append(st.emitters, ae)
-		}
 	}
 
 	if len(specs.d2) > 0 {
@@ -843,6 +941,19 @@ func (r *Runner) handleStop(c cues.Cue, ev cues.Event) {
 }
 
 func (r *Runner) syncEmitterPos(ae *activeEmitter) {
+	if ae.player != nil {
+		if ae.has2D && r.cfg.ResolveAttach != nil {
+			if x, y, ok := r.cfg.ResolveAttach(ae.target, ae.attach); ok {
+				ae.player.SetTransform(x+ae.offsetX, y+ae.offsetY, 0)
+			}
+		}
+		if ae.has3D && r.cfg.ResolveAttach3D != nil {
+			if pos, ok := r.cfg.ResolveAttach3D(ae.target, ae.attach); ok {
+				ae.player.SetTransform3D(pos.Add(ae.offset3D), math3d.QuatIdentity(), math3d.Vec3{X: 1, Y: 1, Z: 1})
+			}
+		}
+		return
+	}
 	if ae.emitter3D != nil {
 		if r.cfg.ResolveAttach3D == nil {
 			return
@@ -926,6 +1037,25 @@ func (r *Runner) acquireEmitter3D(cfg particles.Emitter3DConfig, pos math3d.Vec3
 }
 
 func (r *Runner) releaseEmitter(ae *activeEmitter) {
+	if ae.player != nil {
+		ae.player.Stop()
+		ae.player.Clear()
+		pooled := len(r.pool) + len(r.pool3D)
+		for _, pe := range r.poolEffects {
+			pooled += pe.count
+		}
+		if pooled+ae.effectCount <= r.maxPooled {
+			r.poolEffects = append(r.poolEffects, pooledEffect{
+				key:    ae.effectKey,
+				effect: ae.effect,
+				player: ae.player,
+				count:  ae.effectCount,
+			})
+		}
+		ae.player = nil
+		ae.effect = nil
+		return
+	}
 	if em := ae.emitter3D; em != nil {
 		em.Reset()
 		em.Rate = 0
@@ -951,10 +1081,11 @@ func (r *Runner) releaseEmitter(ae *activeEmitter) {
 	}
 }
 
-// particleSpecs are the 2D and 3D emitters one particles.file entry spawns.
+// particleSpecs are the 2D and 3D emitters (or a composite Effect) one particles.file entry spawns.
 type particleSpecs struct {
-	d2 []ParticleSpec
-	d3 []ParticleSpec3D
+	effect *particles.Effect
+	d2     []ParticleSpec
+	d3     []ParticleSpec3D
 }
 
 func (r *Runner) loadParticleSpecs(file string) (particleSpecs, error) {
@@ -1076,55 +1207,175 @@ func parseEffectSpecsFS(fsys fs.FS, name string, data []byte) (particleSpecs, er
 	if err != nil {
 		return particleSpecs{}, fmt.Errorf("cuefx: parse particle effect %q: %w", name, err)
 	}
-	specs := particleSpecs{
-		d2: make([]ParticleSpec, 0, len(eff.Emitters)),
-		d3: make([]ParticleSpec3D, 0, len(eff.Emitters3D)),
+	return particleSpecs{effect: &eff}, nil
+}
+
+func (r *Runner) effectFiles() particles.EffectFiles {
+	fsys := r.cfg.FS
+	if fsys == nil {
+		return particles.EffectFiles{}
 	}
-	for _, em := range eff.Emitters {
-		var cfg particles.Config
-		if em.Config != nil {
-			cfg = *em.Config
-		} else if em.File != "" {
-			c, err := particles.LoadConfigFS(fsys, path.Clean(em.File))
+	return particles.EffectFiles{
+		Particle2D: func(file string) (particles.Config, error) {
+			return particles.LoadConfigFS(fsys, path.Clean(file))
+		},
+		Particle3D: func(file string) (particles.Emitter3DConfig, error) {
+			cfg, err := particles.LoadConfig3DFSWith(fsys, path.Clean(file), particles.Config3DOptions{
+				ResolveMeshSurface: func(meshPath string) (*particles.MeshSurface3D, error) {
+					doc, err := gltf.LoadModelFS(fsys, meshPath)
+					if err != nil {
+						return nil, err
+					}
+					return particles.NewMeshSurface3D(doc.DrawableTriangles()), nil
+				},
+			})
 			if err != nil {
-				return particleSpecs{}, fmt.Errorf("cuefx: load effect emitter %q: %w", em.File, err)
+				return particles.Emitter3DConfig{}, err
 			}
-			cfg = c
-		}
-		specs.d2 = append(specs.d2, ParticleSpec{
-			Config:   cfg,
-			OffsetX:  em.OffsetX,
-			OffsetY:  em.OffsetY,
-			Duration: em.Duration,
-		})
-	}
-	for _, em := range eff.Emitters3D {
-		var cfg particles.Emitter3DConfig
-		if em.Config != nil {
-			cfg = *em.Config
 			if err := particles.LoadFieldFiles3D(fsys, &cfg); err != nil {
-				return particleSpecs{}, fmt.Errorf("cuefx: load effect %q 3D emitter config: %w", name, err)
+				return particles.Emitter3DConfig{}, err
 			}
-		} else if em.File != "" {
-			c, err := particles.LoadConfig3DFSWith(fsys, path.Clean(em.File), particles.Config3DOptions{ResolveMeshSurface: func(meshPath string) (*particles.MeshSurface3D, error) {
-				doc, err := gltf.LoadModelFS(fsys, meshPath)
-				if err != nil {
-					return nil, err
-				}
-				return particles.NewMeshSurface3D(doc.DrawableTriangles()), nil
-			}})
+			return cfg, nil
+		},
+		ReadFile: func(file string) ([]byte, error) {
+			return fs.ReadFile(fsys, path.Clean(file))
+		},
+		MeshSurface3D: func(meshPath string) (*particles.MeshSurface3D, error) {
+			doc, err := gltf.LoadModelFS(fsys, meshPath)
 			if err != nil {
-				return particleSpecs{}, fmt.Errorf("cuefx: load effect 3D emitter %q: %w", em.File, err)
+				return nil, err
 			}
-			cfg = c
-		}
-		specs.d3 = append(specs.d3, ParticleSpec3D{
-			Config:   cfg,
-			Offset:   math3d.Vec3{X: em.OffsetX, Y: em.OffsetY, Z: em.OffsetZ},
-			Duration: em.Duration,
-		})
+			return particles.NewMeshSurface3D(doc.DrawableTriangles()), nil
+		},
 	}
-	return specs, nil
+}
+
+func (r *Runner) spawnEffect(src *particles.Effect, p cues.Particles, ev cues.Event, cueOff math3d.Vec3, oneShot bool, add func(*activeEmitter)) {
+	eff := *src
+	eff.Params = maps.Clone(src.Params)
+	eff.Emitters = append([]particles.EffectEmitter(nil), src.Emitters...)
+	eff.Emitters3D = append([]particles.EffectEmitter3D(nil), src.Emitters3D...)
+	for _, name := range slices.Sorted(maps.Keys(p.Params)) {
+		if err := eff.SetParamValue(name, p.Params[name]); err != nil {
+			if r.cfg.OnError != nil {
+				r.cfg.OnError(ev, fmt.Errorf("cuefx: particles params: %w", err))
+			}
+			return
+		}
+	}
+	stopAfterOneBurst := false
+	if oneShot {
+		eff.Loop = false
+		if p.Duration > 0 {
+			dur := time.Duration(p.Duration)
+			eff.Duration = dur
+			for i := range eff.Emitters {
+				eff.Emitters[i].Duration = dur
+			}
+			for i := range eff.Emitters3D {
+				eff.Emitters3D[i].Duration = dur
+			}
+		} else if eff.Duration == 0 {
+			hasWindow := false
+			for _, em := range eff.Emitters {
+				if em.Duration > 0 || em.Delay > 0 {
+					hasWindow = true
+					break
+				}
+			}
+			if !hasWindow {
+				for _, em := range eff.Emitters3D {
+					if em.Duration > 0 || em.Delay > 0 {
+						hasWindow = true
+						break
+					}
+				}
+			}
+			if !hasWindow {
+				stopAfterOneBurst = true
+			}
+		}
+	}
+	key := effectPoolKey{file: path.Clean(strings.TrimSpace(p.File)), oneShot: oneShot, duration: time.Duration(p.Duration)}
+	var player *particles.EffectPlayer
+	var activeEff *particles.Effect
+	var emCount int
+	for i := len(r.poolEffects) - 1; i >= 0; i-- {
+		if r.poolEffects[i].key == key {
+			pe := r.poolEffects[i]
+			r.poolEffects = append(r.poolEffects[:i], r.poolEffects[i+1:]...)
+			activeEff = pe.effect
+			player = pe.player
+			emCount = pe.count
+			// Reset declared params to file defaults then apply p.Params via SetParamValue so Effect.Revision advances.
+			for name, def := range src.Params {
+				_ = activeEff.SetParam(name, def)
+			}
+			for _, name := range slices.Sorted(maps.Keys(p.Params)) {
+				if err := activeEff.SetParamValue(name, p.Params[name]); err != nil {
+					if r.cfg.OnError != nil {
+						r.cfg.OnError(ev, fmt.Errorf("cuefx: particles params: %w", err))
+					}
+					return
+				}
+			}
+			r.reused += emCount
+			break
+		}
+	}
+	if player == nil {
+		var err error
+		activeEff = &eff
+		player, err = particles.NewEffectPlayer(activeEff, r.effectFiles())
+		if err != nil {
+			if r.cfg.OnError != nil {
+				r.cfg.OnError(ev, fmt.Errorf("cuefx: effect %q: %w", p.File, err))
+			}
+			return
+		}
+		emCount = len(player.Emitters()) + len(player.Emitters3D())
+		r.created += emCount
+	}
+	if r.cfg.Atlas != nil {
+		if err := player.SetAtlas(r.cfg.Atlas); err != nil && r.cfg.OnError != nil {
+			r.cfg.OnError(ev, err)
+		}
+	}
+	if r.cfg.Quality != nil {
+		player.SetQuality(*r.cfg.Quality)
+	}
+	has2D := len(eff.Emitters) > 0
+	has3D := len(eff.Emitters3D) > 0
+	var baseX, baseY float32
+	if has2D && r.cfg.ResolveAttach != nil {
+		if x, y, ok := r.cfg.ResolveAttach(ev.Target, p.Attach); ok {
+			baseX, baseY = x, y
+		}
+	}
+	var base3D math3d.Vec3
+	if has3D && r.cfg.ResolveAttach3D != nil {
+		if pos, ok := r.cfg.ResolveAttach3D(ev.Target, p.Attach); ok {
+			base3D = pos
+		}
+	}
+	player.Play(baseX+cueOff.X, baseY+cueOff.Y)
+	if has3D {
+		player.SetTransform3D(base3D.Add(cueOff), math3d.QuatIdentity(), math3d.Vec3{X: 1, Y: 1, Z: 1})
+	}
+	add(&activeEmitter{
+		player:             player,
+		effect:             activeEff,
+		effectKey:          key,
+		effectCount:        emCount,
+		has2D:              has2D,
+		has3D:              has3D,
+		oneShotEffectBurst: stopAfterOneBurst,
+		target:             ev.Target,
+		attach:             p.Attach,
+		offsetX:            cueOff.X,
+		offsetY:            cueOff.Y,
+		offset3D:           cueOff,
+	})
 }
 
 var namedColors = map[string]uint32{

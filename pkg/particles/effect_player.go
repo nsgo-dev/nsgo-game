@@ -75,6 +75,10 @@ type EffectPlayer struct {
 	slots3D           []*effectSlot3D
 	quality           quality.Level
 	x, y, rotation    float32
+	hasTransform3D    bool
+	pos3D             math3d.Vec3
+	rot3D             math3d.Quat
+	scale3D           math3d.Vec3
 	elapsed           time.Duration
 	cycleElapsed      time.Duration
 	stepBefore        time.Duration
@@ -428,6 +432,23 @@ func (p *EffectPlayer) SetTransform(x, y, rotation float32) {
 		return
 	}
 	p.x, p.y, p.rotation = x, y, rotation
+	p.placeEmitters()
+}
+
+// SetTransform3D moves, rotates and scales the effect's 3D emitters in world space, scaling and rotating each slot's
+// local position and offset around pos and composing rot with the slot's own rotation. Non-finite values are ignored.
+func (p *EffectPlayer) SetTransform3D(pos math3d.Vec3, rot math3d.Quat, scale math3d.Vec3) {
+	if p == nil || !pos.IsFinite() || !scale.IsFinite() ||
+		!finite32(rot.X) || !finite32(rot.Y) || !finite32(rot.Z) || !finite32(rot.W) {
+		return
+	}
+	if rot == (math3d.Quat{}) {
+		rot = math3d.QuatIdentity()
+	}
+	p.hasTransform3D = true
+	p.pos3D = pos
+	p.rot3D = rot
+	p.scale3D = scale
 	p.placeEmitters()
 }
 
@@ -1131,6 +1152,20 @@ func (p *EffectPlayer) placeEmitters() {
 		s.emitter.Rotation = p.rotation + s.resolved.Rotation
 	}
 	for _, s := range p.slots3D {
+		if p.hasTransform3D {
+			local := math3d.Vec3{
+				X: (s.resolved.Position.X + s.offsetX) * p.scale3D.X,
+				Y: (s.resolved.Position.Y + s.offsetY) * p.scale3D.Y,
+				Z: (s.resolved.Position.Z + s.offsetZ) * p.scale3D.Z,
+			}
+			s.emitter.Position = p.pos3D.Add(p.rot3D.RotateVec3(local))
+			slotRot := s.resolved.Rotation
+			if slotRot == (math3d.Quat{}) {
+				slotRot = math3d.QuatIdentity()
+			}
+			s.emitter.Rotation = p.rot3D.Mul(slotRot)
+			continue
+		}
 		pos := s.resolved.Position
 		pos.X += p.x + s.offsetX
 		pos.Y += p.y + s.offsetY

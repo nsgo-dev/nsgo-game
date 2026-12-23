@@ -1186,6 +1186,7 @@
     "Particles.Duration": "Duration is how long a once cue's emitters emit, as a Go duration string such as 300ms; it overrides each effect emitter's own duration. It is only valid on a once cue.",
     "Particles.File": "File is the project-relative path to a 2D particle emitter (.particles.yaml), a 3D particle emitter (.particles3d.yaml) or an effect (.effect.yaml) file; an effect's emitters spawn at the 2D attach point and its emitters3d at the 3D attach point.",
     "Particles.Offset": "Offset shifts the emitter from the attach point in world units: points for 2D emitters, metres for 3D emitters.",
+    "Particles.Params": "Params optionally sets declared parameter overrides when File is a particle effect (.effect.yaml) file.",
     "Player": "Player dispatches cues on a client. It has no graphics or audio dependency, so a headless server can keep cue data loaded without constructing one.",
     "Set": "Set is a versioned cue mapping file.",
     "Set.Cues": "Cues maps unique gameplay cue tags to their client presentation handlers.",
@@ -9176,7 +9177,7 @@
     "DrawPass3DDoc": "DrawPass3DDoc describes one 3D rendering pass in YAML.",
     "DrawPass3DDoc.Kind": "Kind selects how particles render in this pass: \"quad\", \"mesh\" or \"trail\".",
     "DrawPass3DDoc.Material": "Material is an optional project-relative material asset path for this pass.",
-    "DrawPass3DDoc.MeshPath": "MeshPath is the project-relative mesh asset path when kind is \"mesh\".",
+    "DrawPass3DDoc.MeshPath": "MeshPath is the project-relative mesh asset path when kind is \"mesh\" and a single mesh is used.",
     "DrawPass3DKind": "DrawPass3DKind selects how one draw pass of an [Emitter3D] renders particles.",
     "Effect": "Effect is an effect file: several emitters that play as one effect, and the typed parameters the game sets on it.",
     "Effect.Delay": "Delay is how long after Play the effect waits before starting its emitters.",
@@ -9852,7 +9853,7 @@
     "bindSpec": "bindSpec describes the fields of one mapping in an inline emitter config that may be bound to a parameter.",
     "bindSpec.fields": "fields are the mapping's bindable scalar fields and composite children.",
     "bindSpec.items": "items describes each element of a sequence field such as bursts or a curve.",
-    "bindSpec.kind": "kind is the field's parameter type when this spec is a bindable scalar field, empty otherwise.",
+    "bindSpec.kind": "kind is the field's parameter type when this spec is a bindable leaf (float, int, color, or vec2), empty otherwise.",
     "deathHeap": "deathHeap is a min-heap of live slots by the simulated time they expire, typed so pushing and popping allocate nothing.",
     "docInt": "docInt is an integer field. The YAML decoder on its own truncates a float such as 1.9 to 1 when it fills an int, so docInt checks the value as written. Stored as int64 so values above 32-bit int range (such as 4000000000) still reach ceiling validation identically on 32-bit and 64-bit platforms.",
     "docUint64": "docUint64 is an unsigned 64-bit integer field, checked as written for the same reason as docInt.",
@@ -9957,7 +9958,11 @@
     "VelocityOverLifetime3DDoc.Space": "Space selects whether the velocity offset is in world (\"world\", default) or emitter-local (\"local\") coordinates.",
     "VelocityOverLifetime3DDoc.X": "X is the X velocity offset in world units per second over normalized age t in [0, 1].",
     "VelocityOverLifetime3DDoc.Y": "Y is the Y velocity offset in world units per second over normalized age t in [0, 1].",
-    "VelocityOverLifetime3DDoc.Z": "Z is the Z velocity offset in world units per second over normalized age t in [0, 1]."
+    "VelocityOverLifetime3DDoc.Z": "Z is the Z velocity offset in world units per second over normalized age t in [0, 1].",
+    "DrawPass3DDoc.MeshPaths": "MeshPaths lists project-relative mesh asset paths when kind is \"mesh\" and each particle chooses a variant from the emitter's seeded RNG; mutually exclusive with meshPath.",
+    "DrawPass3DDoc.MeshWeights": "MeshWeights optionally weights the per-particle selection across meshPaths; when set, its length must match meshPaths with non-negative finite weights summing to > 0.",
+    "Emitter3D.meshRoll": "meshRoll holds a deterministic [0, 1) draw per particle when any mesh draw pass lists multiple meshPaths.",
+    "bindSpec.duration": "duration is true when a float parameter drives a duration field (YAML duration string, Go time.Duration)."
   },
   "pathfind3d/navbake3d": {
     "AgentType": "AgentType is a named kind of agent a navigation mesh is baked for, such as a humanoid or a large creature. A level bakes one mesh per agent type.",
@@ -16708,10 +16713,10 @@
     "ParseOptions.PhysicsLayers": "PhysicsLayers, when non-nil, validates every named collision layer and mask in built-in physics components (collider2d, trigger2d, body3d, collider3d, trigger3d, ragdoll3d) against the table. An unknown or misspelled layer name fails the load with a *loaderr.Error carrying File and 1-based Line and Column.",
     "ParseOptions.Vars": "Vars, when non-nil, type-checks connection When conditions, expression-valued Args, and built-in game vars.set/vars.add handlers against the declared variables in Vars, reporting unknown names or type mismatches as a *ConnectionError carrying File, Line and Column.",
     "ParseOptions.VisibilityLayers": "VisibilityLayers, when non-nil, validates every named visibility layer in layers, layerOverrides, objects, and overrides against the table. An unknown or misspelled layer name fails the load with a *loaderr.Error carrying File and 1-based Line and Column.",
-    "Particles3DRef": "Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene model loads it through a Particles3DResolver, exposes its CPU emitter on Built.Emitters3D, and draws live billboard particles in scenemodel.Renderer.",
+    "Particles3DRef": "Particles3DRef places a 3D particle emitter or composite effect resource (ObjectDoc.Particles3D). Exactly one of File and Effect is set. The scene model loads it through a Particles3DResolver, exposes its CPU emitters on Built.Emitters3D (or Built.Effects3D for effects), and draws live billboard, mesh and trail passes in scenemodel.Renderer.",
     "Particles3DRef.Autostart": "Autostart starts emitting as soon as the object is built.",
-    "Particles3DRef.File": "File is the slash-separated path from the project root to the particle emitter resource. Required.",
-    "Particles3DRef.OnFinished": "OnFinished optionally selects what happens when the emitter finishes after stopping: \"\", \"none\", \"disable\", \"hide\" or \"destroy\".",
+    "Particles3DRef.File": "File is the slash-separated path from the project root to a 3D particle emitter YAML file, such as \"fx/sparks.particles3d.yaml\". Exactly one of File and Effect is set.",
+    "Particles3DRef.OnFinished": "OnFinished optionally selects what happens when the emitter or finite effect finishes after stopping: \"\", \"none\", \"disable\", \"hide\" or \"destroy\".",
     "ParticlesCollisionRef": "ParticlesCollisionRef opts a 2D particle emitter or effect object in to colliding with scene obstacles such as a tilemap layer's solid tiles.",
     "ParticlesCollisionRef.Tilemap": "Tilemap names a layer in the scene whose tilemap solid tiles particles collide against.",
     "ParticlesRef": "ParticlesRef binds an object to a versioned 2D particle emitter YAML file (particles.Config) or a versioned effect file (particles.Effect), with an optional sprite atlas for its frameNames and, for an effect, parameter values set per object.",
@@ -17462,7 +17467,9 @@
     "FogVolumeGridDoc.Grid": "Grid optionally selects a named scalar grid inside an OpenVDB (.vdb) archive; empty defaults to \"density\" (or \"temperature\"/\"flame\" for fire grids) and then the first scalar grid. Rejected on raw formats.",
     "FogVolumeGridDoc.Path": "Path is the slash-separated path relative to the project root of the 3D voxel grid asset (.vdb, raw, or gzip/zlib-compressed raw).",
     "FogVolumeGridDoc.Resolution": "Resolution is the explicit [X, Y, Z] voxel grid dimensions required for raw formats (X-fastest layout: x + X*(y + Y*z)). Must be omitted on vdb.",
-    "FogVolumeGridFormat": "FogVolumeGridFormat selects how a 3D voxel grid file referenced by FogVolumeGridDoc is encoded."
+    "FogVolumeGridFormat": "FogVolumeGridFormat selects how a 3D voxel grid file referenced by FogVolumeGridDoc is encoded.",
+    "Particles3DRef.Effect": "Effect is the slash-separated path from the project root to a particle effect YAML file, such as \"fx/explosion.effect.yaml\". Exactly one of File and Effect is set.",
+    "Particles3DRef.Params": "Params sets the effect's declared parameters for this object, keyed by parameter name; a value is a number, a quoted color such as \"#rrggbb\" or \"#rrggbbaa\", or a list of two numbers. It is only valid with Effect."
   },
   "skeletal": {
     "AimConstraint": "AimConstraint (LookAt) rotates a bone so its local aim axis (AxisX, AxisY) points toward a world-space target, optionally clamped within [MinAngle, MaxAngle] radians relative to bind pose and blended by Mix.\n\nWhen both AxisX and AxisY are 0, the aim axis defaults to +X (1, 0). When both MinAngle and MaxAngle are 0, rotation is unconstrained.",

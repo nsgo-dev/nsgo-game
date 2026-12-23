@@ -1169,7 +1169,16 @@ func inspectorExtendedObjectSections(
 
 	if obj.Particles3D != nil {
 		t := ed.T("inspectorExt.section.particles3d")
-		if !filtering || matchesInspectorFilter(q, t, "", "particles3d", "emitter", "vfx") {
+		if !filtering || matchesInspectorFilter(q, t, "", "particles3d", "emitter", "effect", "vfx") {
+			var effects3DKey string
+			var effect3DFiles []string
+			currentEffect3D := func() string {
+				_ = rev.Get()
+				if o, _ := ed.FindResolvedObject(objID); o != nil && o.Particles3D != nil {
+					return o.Particles3D.Effect
+				}
+				return ""
+			}
 			p3Rows := []core.Node{
 				fieldRow(ed.T("inspectorExt.file"), ui.Input{
 					TestID:      "inspector-particles3d-file",
@@ -1184,9 +1193,66 @@ func inspectorExtendedObjectSections(
 						return ""
 					},
 					OnSubmit: func(v string) {
+						trimmed := strings.TrimSpace(v)
 						ed.report(ed.EditObjectDoc(objID, "Set particles3d file", func(o *sceneformat.ObjectDoc) {
 							if o.Particles3D != nil {
-								o.Particles3D.File = strings.TrimSpace(v)
+								o.Particles3D.File = trimmed
+								if trimmed != "" {
+									o.Particles3D.Effect = ""
+									o.Particles3D.Params = nil
+								}
+							}
+						}))
+					},
+				}),
+				fieldRow(ed.T("inspectorEditExtra.effect"), ui.Select[string]{
+					TestID:      "inspector-particles3d-effect",
+					Label:       ed.T("inspectorEditExtra.particleEffect"),
+					Placeholder: ed.T("inspectorEditExtra.none"),
+					Searchable:  true,
+					Disabled: func() bool {
+						return editDisabled() || (!ed.canLoadEffects() && currentEffect3D() == "")
+					},
+					Style: core.Style{Width: core.Pct(100)},
+					OptionsFunc: func() []ui.Option[string] {
+						cur := currentEffect3D()
+						if key := ed.ProjectPath + "\x00" + strconv.FormatUint(ed.filesRev, 10); key != effects3DKey {
+							effects3DKey, effect3DFiles = key, ed.projectEffects()
+						}
+						var offered []string
+						if ed.canLoadEffects() {
+							offered = effect3DFiles
+						}
+						opts := make([]ui.Option[string], 0, len(offered)+1)
+						listed := false
+						for _, f := range offered {
+							listed = listed || f == cur
+							opts = append(opts, ui.Option[string]{Value: f, Label: f})
+						}
+						if cur != "" && !listed {
+							opts = append([]ui.Option[string]{{Value: cur, Label: cur}}, opts...)
+						}
+						return opts
+					},
+					Value: currentEffect3D,
+					OnChange: func(effect string) {
+						ed.report(ed.EditObjectDoc(objID, "Set particles3d effect", func(o *sceneformat.ObjectDoc) {
+							if o.Particles3D != nil {
+								if o.Particles3D.Effect != effect {
+									o.Particles3D.Params = nil
+								}
+								o.Particles3D.Effect = effect
+								if effect != "" {
+									o.Particles3D.File = ""
+								}
+							}
+						}))
+					},
+					OnClear: func() {
+						ed.report(ed.EditObjectDoc(objID, "Clear particles3d effect", func(o *sceneformat.ObjectDoc) {
+							if o.Particles3D != nil {
+								o.Particles3D.Effect = ""
+								o.Particles3D.Params = nil
 							}
 						}))
 					},
@@ -1208,23 +1274,58 @@ func inspectorExtendedObjectSections(
 						}))
 					},
 				}),
-				ui.Button{
-					TestID:   "inspector-particles3d-edit-vfx",
-					Text:     ed.T("particles3d.editVFX"),
-					Label:    ed.T("particles3d.editVFXLabel"),
-					Size:     ui.SizeSmall,
-					Variant:  ui.ButtonSecondary,
-					Disabled: editDisabled,
-					OnPress: func() {
-						o, _ := ed.FindResolvedObject(objID)
-						if o != nil && o.Particles3D != nil && strings.TrimSpace(o.Particles3D.File) != "" {
-							ed.report(ed.OpenParticles3DProjectFile(strings.TrimSpace(o.Particles3D.File)))
-							return
-						}
-						ed.report(ed.NewParticles3D())
-					},
-				},
 			}
+			if effPath := currentEffect3D(); effPath != "" {
+				p3Rows = append(p3Rows, effectParamsRows(
+					ed, rev, "inspector-particles3d", effPath,
+					func() map[string]any {
+						if o, _ := ed.FindResolvedObject(objID); o != nil && o.Particles3D != nil {
+							return o.Particles3D.Params
+						}
+						return nil
+					},
+					func(name string, val any) {
+						ed.report(ed.EditObjectDoc(objID, "Set particles3d param "+name, func(o *sceneformat.ObjectDoc) {
+							if o.Particles3D != nil && o.Particles3D.Effect != "" {
+								if o.Particles3D.Params == nil {
+									o.Particles3D.Params = make(map[string]any)
+								}
+								o.Particles3D.Params[name] = val
+							}
+						}))
+					},
+					func(name string) {
+						ed.report(ed.EditObjectDoc(objID, "Reset particles3d param "+name, func(o *sceneformat.ObjectDoc) {
+							if o.Particles3D != nil && len(o.Particles3D.Params) > 0 {
+								delete(o.Particles3D.Params, name)
+								if len(o.Particles3D.Params) == 0 {
+									o.Particles3D.Params = nil
+								}
+							}
+						}))
+					},
+					editDisabled,
+					func(_ string, label string, control core.Node) core.Node {
+						return fieldRow(label, control)
+					},
+				)...)
+			}
+			p3Rows = append(p3Rows, ui.Button{
+				TestID:   "inspector-particles3d-edit-vfx",
+				Text:     ed.T("particles3d.editVFX"),
+				Label:    ed.T("particles3d.editVFXLabel"),
+				Size:     ui.SizeSmall,
+				Variant:  ui.ButtonSecondary,
+				Disabled: editDisabled,
+				OnPress: func() {
+					o, _ := ed.FindResolvedObject(objID)
+					if o != nil && o.Particles3D != nil && strings.TrimSpace(o.Particles3D.File) != "" {
+						ed.report(ed.OpenParticles3DProjectFile(strings.TrimSpace(o.Particles3D.File)))
+						return
+					}
+					ed.report(ed.NewParticles3D())
+				},
+			})
 			sections = append(sections, inspectorTitledSection(cx, ed, rev, "particles3d", "", t, "", len(p3Rows), nil, nil, nil, filtering, p3Rows))
 		}
 	}
