@@ -116,7 +116,7 @@ type ExportSkipped struct {
 //
 // Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. A mesh's second UV set (render3d.Mesh.UV2s, such as a glTF TEXCOORD_1 lightmap unwrap) is written as TEXCOORD_1 when the mesh also has UVs, and recorded in opts.Report.Skipped as "texcoord_1" when it does not. Its further UV sets (render3d.Mesh.ExtraUVs) follow as TEXCOORD_2, TEXCOORD_3 and so on, each written only when every lower-numbered set is, as glTF requires; a set left out that way, or that a coarser LOD level lacks while its level 0 writes it, is recorded as "extra_uv_set". Its additional vertex color sets (render3d.Mesh.ExtraColors) follow COLOR_0 as COLOR_1, COLOR_2 and so on, each written only when COLOR_0 and every lower-numbered color set are; a set left out that way, or that a coarser LOD level lacks while its level 0 writes it, is recorded as "extra_color_set". Each application-specific attribute in render3d.Mesh.Custom is written as an accessor under its name, keeping its component type, and a coarser LOD level that lacks one its level 0 has is recorded as "custom_attribute". Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera, a light or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera, light or animation channels other than weights stay on a transform-only node named after it with a "_transform" suffix. With opts.KeepSkinnedInPlace neither split happens, and every skinned mesh node stays where it is. With opts.Flatten, a skinned node's camera or light is split off the same way, onto a node with its world transform. Only LOD level 0 is written unless opts.LODs is set.
 //
-// A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
+// A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas, and its TEXCOORD_n and COLOR_n deltas for the UV and color sets the primitive writes, as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
 // Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), KHR_materials_ior when the effective IOR is not glTF's default 1.5, KHR_materials_specular (specularFactor, specularColorFactor and their textures) when Specular.Enabled is set, KHR_materials_anisotropy (anisotropyStrength, anisotropyRotation and anisotropyTexture, a negative Strength written as the tangent turned a quarter turn, and TANGENT derived for its primitives that have normals but no tangents) when Anisotropy.Strength is not 0 or AnisotropyTexture is set, KHR_materials_iridescence (its factor, IOR, thickness range and textures) when Iridescence or one of its textures is set, and KHR_materials_dispersion when Dispersion is above 0. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface, thickness, specular, anisotropy and iridescence textures of the extensions it writes are embedded as deduplicated images with their glTF samplers and optional KHR_texture_transform for Material.UVTransform, Material.UVRotation, and Material.UVTexCoord: textures with Texture.KTX2 write KTX2 containers via KHR_texture_basisu, textures whose unmodified Texture.Encoded carries PNG, JPEG, or WebP write their original bytes unchanged (WebP via EXT_texture_webp), and modified, procedural, or other textures are encoded as PNG. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. A part's Variants are written as its primitive's KHR_materials_variants mappings, their materials exported and shared as the parts' own are, and Built.Variants as the root variants list when any exported primitive has mappings, so a file without them is unchanged. A variant Build left out of Part.Variants because its material reads other UVs than the part's mesh carries is recorded as "material_variant". Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
@@ -2758,6 +2758,9 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 	if err != nil {
 		return exportGeomKey{}, exportGeomAccessors{}, err
 	}
+	if morph {
+		colors = morphBaseSets(&m, mm, colors)
+	}
 	if err := validateExtraColors(&m, len(colors) == len(m.Positions)); err != nil {
 		return exportGeomKey{}, exportGeomAccessors{}, err
 	}
@@ -3053,7 +3056,7 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 
 	acc := exportGeomAccessors{attrs: attrs, indices: idxAccPtr}
 	if morph {
-		acc.targets = e.exportMorphTargets(mm, n)
+		acc.targets = e.exportMorphTargets(mm, n, attrs)
 	}
 	e.geomCache[key] = acc
 	return key, acc, nil
@@ -3101,72 +3104,87 @@ func partsMorphUnexportable(parts []Part, n int) string {
 	return ""
 }
 
-// exportMorphTargets writes each target of mm as POSITION (with the min and max glTF requires), NORMAL and, when mm morphs its base tangents (which exportPartGeometry then writes as the base TANGENT), TANGENT delta accessors for n vertices; a target with no deltas gets a zero POSITION delta, since a glTF target needs an attribute. An accessor is sparse when that form takes fewer bytes than the dense one (12 per vertex): it has no bufferView, so its other elements are zero, and lists the non-zero ones by vertex index, 12 value bytes plus a 2-byte index each (4 past 65,535 vertices) with the index view padded to 4 bytes, so a target moving up to about 6/7 of a small mesh, or 3/4 of a large one, is smaller sparse (#3886, #4110). Face rigs, where each target moves a small region, and smear ghosts, which move most but not all of a part, need it to stay small. A tie stays dense, which importers read more simply. Byte-identical delta arrays share one accessor across targets and primitives (addMorphDeltaAccessor).
-func (e *glbExporter) exportMorphTargets(mm *render3d.MorphMesh, n int) []map[string]int {
-	vec3Accessor := func(vs []math3d.Vec3, bounds bool) int {
+// exportMorphTargets writes each target of mm as POSITION (with the min and max glTF requires), NORMAL and, when mm morphs its base tangents (which exportPartGeometry then writes as the base TANGENT), TANGENT delta accessors for n vertices, and as TEXCOORD_n and COLOR_n delta accessors for each UV and color set it has deltas for that the primitive writes in attrs, since glTF lets a target displace only attributes its primitive has (#5003); a target with no deltas gets a zero POSITION delta, since a glTF target needs an attribute. An accessor is sparse when that form takes fewer bytes than the dense one (12 per vertex for a VEC3, 8 for a VEC2, 16 for a VEC4): it has no bufferView, so its other elements are zero, and lists the non-zero ones by vertex index, the value bytes plus a 2-byte index each (4 past 65,535 vertices) with the index view padded to 4 bytes, so a target moving up to about 6/7 of a small mesh, or 3/4 of a large one, is smaller sparse (#3886, #4110). Face rigs, where each target moves a small region, and smear ghosts, which move most but not all of a part, need it to stay small. A tie stays dense, which importers read more simply. Byte-identical delta arrays share one accessor across targets and primitives (addMorphDeltaAccessor).
+func (e *glbExporter) exportMorphTargets(mm *render3d.MorphMesh, n int, baseAttrs map[string]int) []map[string]int {
+	// deltaAccessor writes n elements of comps floats each, element i being vals[i*comps:(i+1)*comps].
+	deltaAccessor := func(vals []float32, comps int, typ gltf.AccessorType, bounds bool) int {
+		elemSize := comps * 4
 		var minV, maxV []float32
 		if bounds {
-			minV, maxV = make([]float32, 3), make([]float32, 3)
+			minV, maxV = make([]float32, comps), make([]float32, comps)
 		}
 		var moved []int
-		for i, v := range vs {
-			x, y, z := cleanFloat32(v.X), cleanFloat32(v.Y), cleanFloat32(v.Z)
-			if bounds {
-				if i == 0 {
-					copy(minV, []float32{x, y, z})
-					copy(maxV, []float32{x, y, z})
+		for i := range n {
+			elem := vals[i*comps : (i+1)*comps]
+			nonZero := false
+			for c, v := range elem {
+				v = cleanFloat32(v)
+				if bounds {
+					if i == 0 {
+						minV[c], maxV[c] = v, v
+					}
+					minV[c], maxV[c] = min(minV[c], v), max(maxV[c], v)
 				}
-				minV[0], minV[1], minV[2] = min(minV[0], x), min(minV[1], y), min(minV[2], z)
-				maxV[0], maxV[1], maxV[2] = max(maxV[0], x), max(maxV[1], y), max(maxV[2], z)
+				if v != 0 {
+					nonZero = true
+				}
 			}
-			if x != 0 || y != 0 || z != 0 {
+			if nonZero {
 				moved = append(moved, i)
 			}
 		}
-		putVec3 := func(buf []byte, v math3d.Vec3) {
-			binary.LittleEndian.PutUint32(buf[0:], math.Float32bits(cleanFloat32(v.X)))
-			binary.LittleEndian.PutUint32(buf[4:], math.Float32bits(cleanFloat32(v.Y)))
-			binary.LittleEndian.PutUint32(buf[8:], math.Float32bits(cleanFloat32(v.Z)))
+		putElem := func(buf []byte, i int) {
+			for c, v := range vals[i*comps : (i+1)*comps] {
+				binary.LittleEndian.PutUint32(buf[c*4:], math.Float32bits(cleanFloat32(v)))
+			}
 		}
 		acc := exportGLTFAccessor{
 			BufferView:    -1,
 			ComponentType: int(gltf.ComponentFloat),
 			Count:         n,
-			Type:          string(gltf.AccessorVec3),
+			Type:          string(typ),
 			Min:           minV,
 			Max:           maxV,
 		}
-		var dense, idx, vals []byte
+		var dense, idx, valBytes []byte
 		idxType, idxSize := gltf.ComponentUnsignedShort, 2
 		if n > math.MaxUint16 {
 			idxType, idxSize = gltf.ComponentUnsignedInt, 4
 		}
 		// Both forms start at a 4-byte boundary and the values end on one, so the only padding they differ by is after the sparse indices.
-		sparseBytes := (len(moved)*idxSize+3)&^3 + len(moved)*12
+		sparseBytes := (len(moved)*idxSize+3)&^3 + len(moved)*elemSize
 		switch {
-		case sparseBytes >= n*12:
-			dense = make([]byte, n*12)
-			for i, v := range vs {
-				putVec3(dense[i*12:], v)
+		case sparseBytes >= n*elemSize:
+			dense = make([]byte, n*elemSize)
+			for i := range n {
+				putElem(dense[i*elemSize:], i)
 			}
 		case len(moved) > 0:
 			// glTF requires a sparse accessor to list at least one element; an all-zero one lists none and has no sparse.
 			idx = make([]byte, len(moved)*idxSize)
-			vals = make([]byte, len(moved)*12)
+			valBytes = make([]byte, len(moved)*elemSize)
 			for k, i := range moved {
 				if idxSize == 2 {
 					binary.LittleEndian.PutUint16(idx[k*2:], uint16(i))
 				} else {
 					binary.LittleEndian.PutUint32(idx[k*4:], uint32(i))
 				}
-				putVec3(vals[k*12:], vs[i])
+				putElem(valBytes[k*elemSize:], i)
 			}
 			acc.Sparse = &exportGLTFAccessorSparse{Count: len(moved)}
 			acc.Sparse.Indices.ComponentType = int(idxType)
 		}
-		return e.addMorphDeltaAccessor(acc, dense, idx, vals)
+		return e.addMorphDeltaAccessor(acc, dense, idx, valBytes)
+	}
+	vec3Accessor := func(vs []math3d.Vec3, bounds bool) int {
+		vals := make([]float32, 0, 3*len(vs))
+		for _, v := range vs {
+			vals = append(vals, v.X, v.Y, v.Z)
+		}
+		return deltaAccessor(vals, 3, gltf.AccessorVec3, bounds)
 	}
 	tangents := hasTangentDeltas(mm)
+	uvSets, colorSets := morphUVSets(mm), morphColorSets(mm)
 	targets := make([]map[string]int, len(mm.Targets))
 	for ti, t := range mm.Targets {
 		attrs := make(map[string]int, 3)
@@ -3178,6 +3196,26 @@ func (e *glbExporter) exportMorphTargets(mm *render3d.MorphMesh, n int) []map[st
 		}
 		if tangents && len(t.Tangents) == n {
 			attrs["TANGENT"] = vec3Accessor(t.Tangents, false)
+		}
+		for set := range min(uvSets, len(t.TexCoords)) {
+			name := fmt.Sprintf("TEXCOORD_%d", set)
+			if _, ok := baseAttrs[name]; ok && len(t.TexCoords[set]) == n {
+				vals := make([]float32, 0, 2*n)
+				for _, v := range t.TexCoords[set] {
+					vals = append(vals, v.X, v.Y)
+				}
+				attrs[name] = deltaAccessor(vals, 2, gltf.AccessorVec2, false)
+			}
+		}
+		for set := range min(colorSets, len(t.Colors)) {
+			name := fmt.Sprintf("COLOR_%d", set)
+			if _, ok := baseAttrs[name]; ok && len(t.Colors[set]) == n {
+				vals := make([]float32, 0, 4*n)
+				for _, v := range t.Colors[set] {
+					vals = append(vals, v.X, v.Y, v.Z, v.W)
+				}
+				attrs[name] = deltaAccessor(vals, 4, gltf.AccessorVec4, false)
+			}
 		}
 		if len(attrs) == 0 {
 			attrs["POSITION"] = vec3Accessor(make([]math3d.Vec3, n), true)
@@ -3326,7 +3364,7 @@ func partColor0(p *Part) ([]math3d.Vec4, error) {
 	return nil, nil
 }
 
-// hashMorphMesh hashes the base positions and normals, the base tangents when targets morph them, and the target deltas of mm, the geometry ExportGLB writes for a part with morph targets.
+// hashMorphMesh hashes the base positions and normals, the base tangents when targets morph them, the base UV and color sets targets have deltas for, and the target deltas of mm, the geometry ExportGLB writes for a part with morph targets.
 func hashMorphMesh(mm *render3d.MorphMesh) [32]byte {
 	h := sha256.New()
 	var buf [12]byte
@@ -3360,6 +3398,55 @@ func hashMorphMesh(mm *render3d.MorphMesh) [32]byte {
 	for _, t := range mm.Targets {
 		vec3s('P', t.Positions)
 		vec3s('N', t.Normals)
+	}
+	// UV and color deltas, and the base sets exportPartGeometry writes for them, are hashed only when a target has some, so other morphs keep their keys.
+	floats := func(tag byte, set int, vs []float32) {
+		_, _ = h.Write([]byte{tag})
+		binary.LittleEndian.PutUint32(buf[0:4], uint32(set))
+		binary.LittleEndian.PutUint32(buf[4:8], uint32(len(vs)))
+		_, _ = h.Write(buf[:8])
+		for _, v := range vs {
+			binary.LittleEndian.PutUint32(buf[0:4], math.Float32bits(cleanFloat32(v)))
+			_, _ = h.Write(buf[:4])
+		}
+	}
+	vec2s := func(tag byte, set int, vs []math3d.Vec2) {
+		f := make([]float32, 0, 2*len(vs))
+		for _, v := range vs {
+			f = append(f, v.X, v.Y)
+		}
+		floats(tag, set, f)
+	}
+	vec4s := func(tag byte, set int, vs []math3d.Vec4) {
+		f := make([]float32, 0, 4*len(vs))
+		for _, v := range vs {
+			f = append(f, v.X, v.Y, v.Z, v.W)
+		}
+		floats(tag, set, f)
+	}
+	for set := range morphUVSets(mm) {
+		vec2s('u', set, meshUVSet(&mm.Base, set))
+		for _, t := range mm.Targets {
+			if set < len(t.TexCoords) {
+				vec2s('U', set, t.TexCoords[set])
+			} else {
+				vec2s('U', set, nil)
+			}
+		}
+	}
+	for set := range morphColorSets(mm) {
+		if set == 0 {
+			vec4s('c', set, mm.Base.LinearColors)
+		} else {
+			vec4s('c', set, meshExtraColorSet(&mm.Base, set))
+		}
+		for _, t := range mm.Targets {
+			if set < len(t.Colors) {
+				vec4s('C', set, t.Colors[set])
+			} else {
+				vec4s('C', set, nil)
+			}
+		}
 	}
 	var sum [32]byte
 	h.Sum(sum[:0])

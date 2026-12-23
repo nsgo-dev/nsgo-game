@@ -1144,7 +1144,8 @@ func (r *Renderer) acquireMorphMesh(obj string, mm render3d.MorphMesh, weights [
 	auxMesh := evalMesh
 	if !slices.Equal(weights, origWeights) || len(evalMesh.Positions) != len(mm.Base.Positions) {
 		pos, norm := evalMorphMeshCPU(&mm, weights, nil, nil)
-		auxMesh = render3d.Mesh{Positions: pos, Normals: norm, UVs: mm.Base.UVs, Indices: mm.Base.Indices}
+		auxMesh = render3d.Mesh{Positions: pos, Normals: norm, UVs: morphedUVs(&mm, weights), Indices: mm.Base.Indices}
+		colors = morphedColors(&mm, colors, weights)
 		if len(evalMesh.Tangents) == len(evalMesh.Positions) && mat != nil {
 			var written []math3d.Vec4
 			if hasTangentDeltas(&mm) {
@@ -2857,7 +2858,7 @@ func (r *Renderer) updateMorphAuxBuffers(sm *sharedMesh, mm *render3d.MorphMesh,
 	m := render3d.Mesh{
 		Positions: pos,
 		Normals:   norm,
-		UVs:       mm.Base.UVs,
+		UVs:       morphedUVs(mm, weights),
 		Indices:   mm.Base.Indices,
 	}
 	if sm.tangents != nil && hasTangentDeltas(mm) {
@@ -2867,8 +2868,8 @@ func (r *Renderer) updateMorphAuxBuffers(sm *sharedMesh, mm *render3d.MorphMesh,
 		cm := render3d.ColoredMesh{
 			Positions: pos,
 			Normals:   norm,
-			UVs:       mm.Base.UVs,
-			Colors:    colors,
+			UVs:       m.UVs,
+			Colors:    morphedColors(mm, colors, weights),
 			Indices:   mm.Base.Indices,
 		}
 		if data := cm.AppendVertexData(nil); len(data) > 0 {

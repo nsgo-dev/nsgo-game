@@ -820,6 +820,10 @@ type MorphTarget struct {
 	Normals []math3d.Vec3
 	// Tangents optionally holds one tangent xyz delta per vertex of the part's Mesh, added to Mesh.Tangents (the handedness in W is not morphed) and made orthogonal to the morphed normal, as a glTF target's TANGENT is; nil leaves a normal-mapped part to regenerate its tangents for the morphed shape. The deltas are ignored while the Mesh has no tangents.
 	Tangents []math3d.Vec3
+	// TexCoords optionally holds UV deltas for the part's UV sets, numbered as ExportGLB writes them as TEXCOORD_n: TexCoords[0] for Mesh.UVs, [1] for Mesh.UV2s and [k] for Mesh.ExtraUVs[k-2]. Each set is nil, leaving that set unchanged, or holds one delta per vertex of the Mesh, which must have the set. Renderer draws Mesh.UVs morphed, which scrolls or warps the textures they map.
+	TexCoords [][]math3d.Vec2
+	// Colors optionally holds linear RGBA deltas for the part's vertex color sets, numbered as glTF COLOR_n: Colors[0] for the part's VertexColors and [k] for Mesh.ExtraColors[k-1]. Each set is nil, leaving that set unchanged, or holds one delta per vertex of the Mesh, and the part must have the set. Each morphed color component is clamped to [0, 1]. Renderer draws VertexColors morphed.
+	Colors [][]math3d.Vec4
 }
 
 // SetMorphTargets gives part pi of d the morph targets targets, with the part's Mesh as the base shape, so the part renders, poses through SetMorphWeights and cutscene morph tracks, and exports through ExportGLB like a part built from a glTF model with targets; level 0 of the part's LODs, which is the part, takes the same targets, and SetLODMorphTargets gives its coarser levels theirs. Every part of d that has targets must use the same names in the same order; a nil or empty targets removes part pi's targets. Each call resets d's weights to 0. Call it before a Renderer prepares d: a Renderer that already holds d keeps the geometry it uploaded. It returns an error, leaving d unchanged, when pi is out of range, a target's delta count differs from the part's vertex count, a delta is not finite, two targets share a non-empty name, or the names differ from another part's.
@@ -831,7 +835,7 @@ func (d *Drawable) SetMorphTargets(pi int, targets []MorphTarget) error {
 		return fmt.Errorf("scenemodel: object %q: part %d out of range [0, %d)", d.Object, pi, len(d.Parts))
 	}
 	p := &d.Parts[pi]
-	mm, names, err := newMorphMesh(p.Mesh, targets, fmt.Sprintf("object %q part %d", d.Object, pi))
+	mm, names, err := newMorphMesh(p.Mesh, p.VertexColors, targets, fmt.Sprintf("object %q part %d", d.Object, pi))
 	if err != nil {
 		return err
 	}
@@ -864,7 +868,7 @@ func (d *Drawable) SetMorphTargets(pi int, targets []MorphTarget) error {
 	return nil
 }
 
-// MorphTargets returns part pi's morph targets in the form SetMorphTargets takes, so SetMorphTargets(pi, d.MorphTargets(pi)) keeps them: each target's name ("" when the model or SetMorphTargets left it unnamed, where MorphTargetNames shows the index), a copy of its position deltas, one per vertex of the part's base shape (zeros for a glTF target without POSITION), and copies of its normal and tangent deltas or nil. The deltas add to the part's Mesh, less the default weights' deltas when the part comes from a glTF mesh whose mesh.weights are not zero. It returns nil when d is nil, pi is out of range, or the part has no targets.
+// MorphTargets returns part pi's morph targets in the form SetMorphTargets takes, so SetMorphTargets(pi, d.MorphTargets(pi)) keeps them: each target's name ("" when the model or SetMorphTargets left it unnamed, where MorphTargetNames shows the index), a copy of its position deltas, one per vertex of the part's base shape (zeros for a glTF target without POSITION), and copies of its normal, tangent, UV and color deltas or nil. The deltas add to the part's Mesh and VertexColors, less the default weights' deltas when the part comes from a glTF mesh whose mesh.weights are not zero. It returns nil when d is nil, pi is out of range, or the part has no targets.
 func (d *Drawable) MorphTargets(pi int) []MorphTarget {
 	if d == nil || pi < 0 || pi >= len(d.Parts) || d.Parts[pi].morph == nil {
 		return nil
@@ -896,7 +900,7 @@ func (d *Drawable) SetLODMorphTargets(pi, level int, targets []MorphTarget) erro
 	if len(d.morphRawNames) == 0 {
 		return fmt.Errorf("%w: object %q part %d LOD %d: the drawable has no morph targets to drive the level's; give its parts targets with SetMorphTargets first", render3d.ErrInvalidMesh, d.Object, pi, level)
 	}
-	mm, names, err := newMorphMesh(lv.Mesh, targets, fmt.Sprintf("object %q part %d LOD %d", d.Object, pi, level))
+	mm, names, err := newMorphMesh(lv.Mesh, lv.VertexColors, targets, fmt.Sprintf("object %q part %d LOD %d", d.Object, pi, level))
 	if err != nil {
 		return err
 	}
@@ -923,8 +927,8 @@ func (d *Drawable) LODMorphTargets(pi, level int) []MorphTarget {
 	return morphTargetsOf(mm, names)
 }
 
-// newMorphMesh returns targets as a render3d.MorphMesh over base with zero initial weights, and their names, or nil and nil when targets is empty. It reports, prefixed with where, a target whose delta count differs from base's vertex count, a delta that is not finite or two targets sharing a non-empty name.
-func newMorphMesh(base render3d.Mesh, targets []MorphTarget, where string) (*render3d.MorphMesh, []string, error) {
+// newMorphMesh returns targets as a render3d.MorphMesh over base, whose COLOR_0 values are colors, with zero initial weights, and their names, or nil and nil when targets is empty. A target with COLOR_0 deltas makes colors the base's LinearColors, where the rest of the package reads the colors the deltas add to. It reports, prefixed with where, a target whose delta count differs from base's vertex count, a UV or color delta set base or colors lacks, a delta that is not finite or two targets sharing a non-empty name.
+func newMorphMesh(base render3d.Mesh, colors []math3d.Vec4, targets []MorphTarget, where string) (*render3d.MorphMesh, []string, error) {
 	if len(targets) == 0 {
 		return nil, nil, nil
 	}
@@ -941,11 +945,33 @@ func newMorphMesh(base render3d.Mesh, targets []MorphTarget, where string) (*ren
 		if len(t.Tangents) != 0 && len(t.Tangents) != n {
 			return nil, nil, fmt.Errorf("%w: %s: morph target %d (%q) has %d tangent deltas for %d vertices", render3d.ErrInvalidMesh, where, ti, t.Name, len(t.Tangents), n)
 		}
+		for set, uvs := range t.TexCoords {
+			if len(uvs) == 0 {
+				continue
+			}
+			if len(uvs) != n {
+				return nil, nil, fmt.Errorf("%w: %s: morph target %d (%q) has %d TEXCOORD_%d deltas for %d vertices", render3d.ErrInvalidMesh, where, ti, t.Name, len(uvs), set, n)
+			}
+			if len(meshUVSet(&base, set)) != n {
+				return nil, nil, fmt.Errorf("%w: %s: morph target %d (%q) has TEXCOORD_%d deltas, but the mesh has no such UV set", render3d.ErrInvalidMesh, where, ti, t.Name, set)
+			}
+		}
+		for set, cs := range t.Colors {
+			if len(cs) == 0 {
+				continue
+			}
+			if len(cs) != n {
+				return nil, nil, fmt.Errorf("%w: %s: morph target %d (%q) has %d COLOR_%d deltas for %d vertices", render3d.ErrInvalidMesh, where, ti, t.Name, len(cs), set, n)
+			}
+			if (set == 0 && len(colors) != n) || (set > 0 && len(meshExtraColorSet(&base, set)) != n) {
+				return nil, nil, fmt.Errorf("%w: %s: morph target %d (%q) has COLOR_%d deltas, but the part has no such color set", render3d.ErrInvalidMesh, where, ti, t.Name, set)
+			}
+		}
 		if t.Name != "" && slices.Contains(names[:ti], t.Name) {
 			return nil, nil, fmt.Errorf("%w: %s: morph target name %q is used twice", render3d.ErrInvalidMesh, where, t.Name)
 		}
 		names[ti] = t.Name
-		mm.Targets[ti] = render3d.MorphTarget{Positions: slices.Clone(t.Positions)}
+		mm.Targets[ti] = render3d.MorphTarget{Positions: slices.Clone(t.Positions), TexCoords: cloneSets(t.TexCoords), Colors: cloneSets(t.Colors)}
 		if len(t.Normals) != 0 {
 			mm.Targets[ti].Normals = slices.Clone(t.Normals)
 		}
@@ -953,13 +979,16 @@ func newMorphMesh(base render3d.Mesh, targets []MorphTarget, where string) (*ren
 			mm.Targets[ti].Tangents = slices.Clone(t.Tangents)
 		}
 	}
+	if hasColorDeltas(mm, 0) {
+		mm.Base.LinearColors = colors
+	}
 	if err := mm.Validate(); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", where, err)
 	}
 	return mm, names, nil
 }
 
-// morphTargetsOf returns copies of mm's targets as MorphTargets, named from names where it has an entry: position deltas one per vertex of mm's base (zeros for a target without them), and normal and tangent deltas or nil.
+// morphTargetsOf returns copies of mm's targets as MorphTargets, named from names where it has an entry: position deltas one per vertex of mm's base (zeros for a target without them), and normal and tangent deltas or nil, and copies of its UV and color delta sets or nil.
 func morphTargetsOf(mm *render3d.MorphMesh, names []string) []MorphTarget {
 	n := len(mm.Base.Positions)
 	out := make([]MorphTarget, len(mm.Targets))
@@ -978,11 +1007,12 @@ func morphTargetsOf(mm *render3d.MorphMesh, names []string) []MorphTarget {
 		if len(t.Tangents) != 0 {
 			out[ti].Tangents = slices.Clone(t.Tangents)
 		}
+		out[ti].TexCoords, out[ti].Colors = cloneSets(t.TexCoords), cloneSets(t.Colors)
 	}
 	return out
 }
 
-// partMorph returns p's morph targets over the base shape p.Mesh holds now, so an edit to Mesh that keeps its vertex count, such as a scale or a reshape, is what Renderer uploads, PosedMesh poses and ExportGLB writes, with the deltas unchanged. Mesh is the shape at the targets' initial weights: with all of them zero it is the base itself, and otherwise the base positions are Mesh's less the weighted deltas, or p.morph's own base while Mesh still matches it. With non-zero initial weights the built Mesh.Normals are the morphed normals renormalized, which subtracting the deltas cannot undo, so the base keeps p.morph's normals while Mesh.Normals are unchanged, and an edit to them is taken as the base normals as they are. Tangent deltas keep applying to p.morph's base tangents unless Mesh has its own and the initial weights are zero. It returns p.morph as is when p has no targets or Mesh's vertex count differs from the base's. It never writes p, so readers of a Built stay read-only.
+// partMorph returns p's morph targets over the base shape p.Mesh holds now, so an edit to Mesh that keeps its vertex count, such as a scale or a reshape, is what Renderer uploads, PosedMesh poses and ExportGLB writes, with the deltas unchanged. Mesh is the shape at the targets' initial weights: with all of them zero it is the base itself, and otherwise the base positions are Mesh's less the weighted deltas, or p.morph's own base while Mesh still matches it. With non-zero initial weights the built Mesh.Normals are the morphed normals renormalized, which subtracting the deltas cannot undo, so the base keeps p.morph's normals while Mesh.Normals are unchanged, and an edit to them is taken as the base normals as they are. Tangent deltas keep applying to p.morph's base tangents unless Mesh has its own and the initial weights are zero. A UV or color set with deltas is taken back to its base as the positions are, COLOR_0 from VertexColors into the base's LinearColors. It returns p.morph as is when p has no targets or Mesh's vertex count differs from the base's. It never writes p, so readers of a Built stay read-only.
 func partMorph(p *Part) *render3d.MorphMesh {
 	return partMorphCached(p, nil)
 }
@@ -1006,6 +1036,10 @@ func partMorphCached(p *Part, c *morphBaseCache) *render3d.MorphMesh {
 		if len(p.Mesh.Tangents) != n && hasTangentDeltas(mm) {
 			out.Base.Tangents = mm.Base.Tangents
 		}
+		// COLOR_0 deltas add to the colors the part draws with.
+		if len(p.VertexColors) == n && hasColorDeltas(mm, 0) {
+			out.Base.LinearColors = p.VertexColors
+		}
 		return &out
 	}
 	if c == nil {
@@ -1026,10 +1060,11 @@ func derivePartMorph(p *Part, mm *render3d.MorphMesh) *render3d.MorphMesh {
 	pos, nrm := evalMorphMeshCPU(mm, mm.Weights, nil, nil)
 	samePos := slices.Equal(pos, p.Mesh.Positions)
 	sameNrm := len(p.Mesh.Normals) == 0 || slices.Equal(nrm, p.Mesh.Normals)
-	if samePos && sameNrm {
+	base := p.Mesh
+	sameSets := deriveMorphBaseSets(&base, p, mm)
+	if samePos && sameNrm && sameSets {
 		return mm
 	}
-	base := p.Mesh
 	if sameNrm && len(p.Mesh.Normals) != 0 {
 		base.Normals = mm.Base.Normals
 	}
@@ -1055,6 +1090,62 @@ func derivePartMorph(p *Part, mm *render3d.MorphMesh) *render3d.MorphMesh {
 	out := *mm
 	out.Base = base
 	return &out
+}
+
+// deriveMorphBaseSets sets, in base, a copy of p.Mesh, each UV and color set a target of mm has deltas for, which p holds morphed at mm's non-zero initial weights as it holds its positions, to its base: mm's own base set while p's set is still what the deltas give, or p's set less the weighted deltas after an edit (COLOR_0 being p.VertexColors and the base's LinearColors). It reports whether every such set was unedited.
+func deriveMorphBaseSets(base *render3d.Mesh, p *Part, mm *render3d.MorphMesh) bool {
+	n := len(mm.Base.Positions)
+	same := true
+	for set := range morphUVSets(mm) {
+		cur, mb := meshUVSet(&p.Mesh, set), meshUVSet(&mm.Base, set)
+		if len(cur) != n || len(mb) != n || !hasUVDeltas(mm, set) {
+			continue
+		}
+		if slices.Equal(render3d.MorphTexCoords(nil, mb, set, mm.Targets, mm.Weights), cur) {
+			setMeshUVSet(base, set, mb)
+			continue
+		}
+		same = false
+		inv := slices.Clone(cur)
+		for ti, w := range mm.Weights {
+			if w != 0 && ti < len(mm.Targets) && set < len(mm.Targets[ti].TexCoords) && len(mm.Targets[ti].TexCoords[set]) == n {
+				for i, d := range mm.Targets[ti].TexCoords[set] {
+					inv[i] = inv[i].Sub(d.Scale(w))
+				}
+			}
+		}
+		setMeshUVSet(base, set, inv)
+	}
+	for set := range morphColorSets(mm) {
+		var cur, mb []math3d.Vec4
+		if set == 0 {
+			cur, mb = p.VertexColors, mm.Base.LinearColors
+		} else {
+			cur, mb = meshExtraColorSet(&p.Mesh, set), meshExtraColorSet(&mm.Base, set)
+		}
+		if len(cur) != n || len(mb) != n || !hasColorDeltas(mm, set) {
+			continue
+		}
+		baseSet := mb
+		if !slices.Equal(render3d.MorphColors(nil, mb, set, mm.Targets, mm.Weights), cur) {
+			same = false
+			baseSet = slices.Clone(cur)
+			for ti, w := range mm.Weights {
+				if w != 0 && ti < len(mm.Targets) && set < len(mm.Targets[ti].Colors) && len(mm.Targets[ti].Colors[set]) == n {
+					for i, d := range mm.Targets[ti].Colors[set] {
+						baseSet[i] = baseSet[i].Sub(d.Scale(w))
+					}
+				}
+			}
+		}
+		if set == 0 {
+			base.LinearColors = baseSet
+		} else {
+			base.ExtraColors = slices.Clone(base.ExtraColors)
+			base.ExtraColors[set-1] = baseSet
+		}
+	}
+	return same
 }
 
 // hasTangentDeltas reports whether mm morphs its base's tangents: the base has one tangent per vertex and a target has tangent deltas.
@@ -3371,19 +3462,27 @@ func (g *gltfObject) primitiveMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef,
 // primitiveMorphMesh converts a glTF triangle primitive with morph targets into both its runtime render3d.MorphMesh (base geometry, targets and initial weights) and its initially evaluated render3d.Mesh for bounds, picking and static inspection. It also returns the primitive's COLOR_0 values aligned with the mesh's vertices, or nil when it has none.
 func (g *gltfObject) primitiveMorphMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef, lmRef *gltf.LightmapRef, weights []float32) (render3d.Mesh, []math3d.Vec4, *render3d.MorphMesh, error) {
 	base := render3d.Mesh{Positions: prim.Positions, Normals: prim.Normals, UVs: prim.TexCoords0}
+	// uvSrc records the glTF set each of the mesh's first two UV sets comes from, and uvTransform the transform its UVs take.
+	uvSrc := [2]int{0, 1}
+	var uvTransform *gltf.TextureTransform
 	if uvRef != nil {
 		uvs, err := g.doc.TransformTexCoords(*prim, uvRef, nil)
 		if err != nil {
 			return render3d.Mesh{}, nil, nil, err
 		}
 		base.UVs = uvs
+		uvSrc[0], uvTransform = uvRef.EffectiveTexCoord(), uvRef.Transform
 	}
 	if lmRef != nil {
-		uv2, _, err := g.doc.LightmapTexCoords(*prim, lmRef)
+		uv2, fallback, err := g.doc.LightmapTexCoords(*prim, lmRef)
 		if err != nil {
 			return render3d.Mesh{}, nil, nil, err
 		}
 		base.UV2s = uv2
+		uvSrc[1] = lmRef.Texture.EffectiveTexCoord()
+		if fallback {
+			uvSrc[1] = 0
+		}
 	} else if len(prim.TexCoords1) == len(base.Positions) && len(prim.TexCoords1) > 0 {
 		base.UV2s = prim.TexCoords1
 	}
@@ -3413,6 +3512,12 @@ func (g *gltfObject) primitiveMorphMesh(prim *gltf.Primitive, uvRef *gltf.Textur
 	}
 
 	targets := make([]render3d.MorphTarget, len(prim.Targets))
+	// The UV and color deltas follow the sets the part's mesh takes from the primitive's.
+	uvSets := make([][][]math3d.Vec2, len(prim.Targets))
+	colorSets := make([][][]math3d.Vec4, len(prim.Targets))
+	for ti, rt := range prim.Targets {
+		uvSets[ti], colorSets[ti] = gltfMorphSets(rt, &base, uvSrc, uvTransform)
+	}
 	if len(base.Normals) == 0 {
 		origPosCount := len(base.Positions)
 		idx := base.Indices
@@ -3439,6 +3544,21 @@ func (g *gltfObject) primitiveMorphMesh(prim *gltf.Primitive, uvRef *gltf.Textur
 					targets[ti].Positions = expanded
 				}
 			}
+			// Flat shading gives each corner its own vertex, so the deltas are spread to the corners as the base sets are.
+			if len(base.Positions) == len(idx) {
+				for set, d := range uvSets[ti] {
+					if e := gatherDeltas(d, idx); e != nil {
+						targets[ti].TexCoords = append(targets[ti].TexCoords, make([][]math3d.Vec2, set+1-len(targets[ti].TexCoords))...)
+						targets[ti].TexCoords[set] = e
+					}
+				}
+				for set, d := range colorSets[ti] {
+					if e := gatherDeltas(d, idx); e != nil {
+						targets[ti].Colors = append(targets[ti].Colors, make([][]math3d.Vec4, set+1-len(targets[ti].Colors))...)
+						targets[ti].Colors[set] = e
+					}
+				}
+			}
 		}
 	} else {
 		// TANGENT deltas apply to the written TANGENT over TEXCOORD_0, so they are kept only where the base keeps it (see withNormalMapTangents' callers): a base color UV set or transform makes the part generate its tangents instead.
@@ -3450,6 +3570,8 @@ func (g *gltfObject) primitiveMorphMesh(prim *gltf.Primitive, uvRef *gltf.Textur
 			targets[ti] = render3d.MorphTarget{
 				Positions: rt.Positions,
 				Normals:   rt.Normals,
+				TexCoords: uvSets[ti],
+				Colors:    colorSets[ti],
 			}
 			if morphTangents {
 				targets[ti].Tangents = rt.Tangents
@@ -3478,6 +3600,11 @@ func (g *gltfObject) primitiveMorphMesh(prim *gltf.Primitive, uvRef *gltf.Textur
 		}
 		if len(base.Tangents) != 0 {
 			evalMesh.Tangents = render3d.MorphTangents(nil, base.Tangents, evalMesh.Normals, targets, weights)
+		}
+		morphMeshSets(&evalMesh, mm, weights)
+		// Part.VertexColors and Mesh.LinearColors are one slice.
+		if len(colors) != 0 && hasColorDeltas(mm, 0) {
+			colors = evalMesh.LinearColors
 		}
 	}
 	return evalMesh, colors, mm, nil
