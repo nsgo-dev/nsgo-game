@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
@@ -352,5 +353,73 @@ emitters:
 				t.Fatalf("one second advanced the placed effect by %v, want 1s", got)
 			}
 		})
+	}
+}
+
+// Issue #4566: size and kind edits rebuilt the shape from scratch, dropping its arc, emitFrom, offset, rotation, and scale, which the panel has no controls for.
+func TestParticlePanelSizeEditsKeepShapeSettings(t *testing.T) {
+	ed, app, saved := startParticlePanel(t, `version: 1
+shape:
+  kind: ring
+  radius: 40
+  innerRadius: 10
+  arc: 1.5
+  offset: {x: 4, y: -2}
+  rotation: 0.5
+  scale: {x: 2, y: 1}
+rate: 50
+`)
+	keep := func(sh particles.Shape) particles.Shape {
+		return sh.WithOffset(math2d.Vec2{X: 4, Y: -2}).WithRotation(0.5).WithScale(math2d.Vec2{X: 2, Y: 1})
+	}
+	typeParticleNumber(app, "id:particles-shape-radius", "45")
+	if want := keep(particles.Annulus(10, 45).Arc(1.5)); savedParticleShape(t, app, saved) != want {
+		t.Fatalf("saved ring after radius edit lost its settings:\n%s", *saved)
+	}
+	typeParticleNumber(app, "id:particles-shape-inner-radius", "12")
+	if want := keep(particles.Annulus(12, 45).Arc(1.5)); ed.ParticleEmitter().Shape != want {
+		t.Fatalf("ring after inner radius edit = %+v, want %+v", ed.ParticleEmitter().Shape, want)
+	}
+
+	app.Press("id:particles-shape-kind")
+	app.Press("role:option rect")
+	app.Settle()
+	if want := keep(particles.Rect(24, 16)); ed.ParticleEmitter().Shape != want {
+		t.Fatalf("rect from ring = %+v, want the default rect with the transform and no arc", ed.ParticleEmitter().Shape)
+	}
+	app.Post(func() {
+		if err := ed.SetParticleShape(keep(particles.Rect(24, 16).Outline())); err != nil {
+			t.Errorf("SetParticleShape: %v", err)
+		}
+	})
+	app.Settle()
+	typeParticleNumber(app, "id:particles-shape-width", "30")
+	typeParticleNumber(app, "id:particles-shape-height", "20")
+	if want := keep(particles.Rect(30, 20).Outline()); savedParticleShape(t, app, saved) != want {
+		t.Fatalf("saved rect after size edits lost its settings:\n%s", *saved)
+	}
+
+	app.Press("id:particles-shape-kind")
+	app.Press("role:option line")
+	app.Settle()
+	typeParticleNumber(app, "id:particles-shape-length", "50")
+	if want := keep(particles.Line(50)); savedParticleShape(t, app, saved) != want {
+		t.Fatalf("saved line from rect = %+v, want the transform and no emitFrom:\n%s", ed.ParticleEmitter().Shape, *saved)
+	}
+}
+
+// Issue #4566: the kind select showed nothing for a file whose shape the panel cannot build.
+func TestParticlePanelShowsPointsShapeKind(t *testing.T) {
+	ed, app, _ := startParticlePanel(t, `version: 1
+shape:
+  kind: points
+  points: [{x: 1, y: 2}, {x: -3, y: 4}]
+rate: 50
+`)
+	if got := allText(app.Find("id:particles-shape-kind")); !strings.Contains(got, "points") {
+		t.Fatalf("kind select shows %q for a points shape, want points", got)
+	}
+	if got := ed.ParticleEmitter().Shape; got.Kind() != "points" || len(got.Points()) != 2 {
+		t.Fatalf("opened shape = %+v, want the two points", got)
 	}
 }

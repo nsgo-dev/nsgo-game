@@ -1972,6 +1972,24 @@ func (e *Editor) stopSceneEmitterLoop() {
 }
 
 // drawParticleEmitterOverlays draws emitter origin markers and shape outlines in the 2D edit viewport so placed emitters are visible and easy to pick even when paused or empty.
+// particleShapeWorldPoint maps the shape-local point (x, y) of em's shape to scene coordinates the way the emitter places spawn offsets: the shape's Scale (zero meaning (1, 1)), Rotation, and Offset, then the emitter's Rotation and position.
+func particleShapeWorldPoint(em *particles.Emitter, x, y float32) math2d.Vec2 {
+	sh := em.Shape
+	if sh.Scale != (math2d.Vec2{}) {
+		x, y = x*sh.Scale.X, y*sh.Scale.Y
+	}
+	if sh.Rotation != 0 {
+		sin, cos := math.Sincos(float64(sh.Rotation))
+		x, y = float32(float64(x)*cos-float64(y)*sin), float32(float64(x)*sin+float64(y)*cos)
+	}
+	x, y = x+sh.Offset.X, y+sh.Offset.Y
+	if em.Rotation != 0 {
+		sin, cos := math.Sincos(float64(em.Rotation))
+		x, y = float32(float64(x)*cos-float64(y)*sin), float32(float64(x)*sin+float64(y)*cos)
+	}
+	return math2d.Vec2{X: em.X + x, Y: em.Y + y}
+}
+
 func (e *Editor) drawParticleEmitterOverlays(d *core.Drawing, scene *sceneformat.BuiltScene) {
 	if e == nil || d == nil || scene == nil || e.playing {
 		return
@@ -2016,12 +2034,9 @@ func (e *Editor) drawParticleEmitterOverlays(d *core.Drawing, scene *sceneformat
 					d.BeginPath().Rect(cx-w/2, cy-h/2, w, h).Stroke()
 				}
 			case "line":
-				// The emitter rotates shape offsets by its Rotation, so the segment runs along it.
 				half := sh.Length() / 2
-				sin, cos := math.Sincos(float64(bo.Emitter.Rotation))
-				hx, hy := half*float32(cos), half*float32(sin)
-				a := m.TransformPoint(math2d.Vec2{X: bo.Emitter.X - hx, Y: bo.Emitter.Y - hy})
-				b := m.TransformPoint(math2d.Vec2{X: bo.Emitter.X + hx, Y: bo.Emitter.Y + hy})
+				a := m.TransformPoint(particleShapeWorldPoint(bo.Emitter, -half, 0))
+				b := m.TransformPoint(particleShapeWorldPoint(bo.Emitter, half, 0))
 				if math.Hypot(float64(b.X-a.X), float64(b.Y-a.Y)) > 1 {
 					d.BeginPath().MoveTo(a.X, a.Y).LineTo(b.X, b.Y).Stroke()
 				}

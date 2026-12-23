@@ -480,9 +480,7 @@ type layerYSortEntry struct {
 	tileIdx    int
 }
 
-// rebuildZOrder refreshes every drawable's effective Z from its owner's WorldZ,
-// stably re-sorts drawables by effective Z and document tree order, and rebuilds
-// the layer's batched draw lists.
+// rebuildZOrder refreshes every drawable's effective Z from its owner's WorldZ (a 2D emitter's from its emitterZ, which falls back to the definition's z when the object has none, as Build places it), stably re-sorts drawables by effective Z and document tree order, and rebuilds the layer's batched draw lists.
 func (l *BuiltLayer) rebuildZOrder() {
 	if l == nil || len(l.drawables) == 0 {
 		return
@@ -490,7 +488,9 @@ func (l *BuiltLayer) rebuildZOrder() {
 	orderByObj := l.indexTreeOrder()
 	sortDrawables := func(list []layerDrawable) {
 		for i := range list {
-			if owner := list[i].owner(); owner != nil {
+			if em := list[i].emitter; em != nil {
+				list[i].z = em.emitterZ
+			} else if owner := list[i].owner(); owner != nil {
 				list[i].z = owner.WorldZ
 			}
 		}
