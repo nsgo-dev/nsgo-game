@@ -179,10 +179,15 @@ func (rt *rayTracer) shapedLightsAlong(r Ray, tMin, tMax, bsdfPdf float32, skipS
 	tMin = max(tMin, shadowTMin)
 	for i := range rt.lights {
 		l := &rt.lights[i]
+		var c math3d.Vec3
 		if l.isSphere() && !skipSpheres {
-			out = out.Add(rt.sphereLightAlong(i, r, tMin, tMax, bsdfPdf))
+			c = rt.sphereLightAlong(i, r, tMin, tMax, bsdfPdf)
 		} else if l.narrowed() {
-			out = out.Add(l.spreadLightAlong(r, tMin, tMax, bsdfPdf))
+			c = l.spreadLightAlong(r, tMin, tMax, bsdfPdf)
+		}
+		if c != (math3d.Vec3{}) {
+			out = out.Add(c)
+			rt.rec.reaches(i, c, 1)
 		}
 	}
 	return out
