@@ -1563,10 +1563,15 @@ func emitHookedPBRForwardWGSL(hooks PBRShaderHooks, opts HookedPBRCompileOptions
 	}
 
 	tail.WriteString("_r3d_lit = _r3d_lit + _r3d_emissive;\n")
-	if c.FogGroup >= 0 {
-		tail.WriteString("_r3d_lit = apply_fog(_r3d_lit, fog_camera_pos(world_pos), world_pos, fog);\n")
-	} else if opts.InlineFog {
-		tail.WriteString("_r3d_lit = apply_fog(_r3d_lit, fog_camera_pos(world_pos), world_pos, _r3d_pbr.inline_fog);\n")
+	if c.FogGroup >= 0 || opts.InlineFog {
+		// Material.NoFog is MaterialFlagNoFog in _r3d_pbr.visibility.z, as in MaterialFogWGSL.
+		tail.WriteString("if ((_r3d_pbr.visibility.z & 2u) == 0u) {\n")
+		if c.FogGroup >= 0 {
+			tail.WriteString("_r3d_lit = apply_fog(_r3d_lit, fog_camera_pos(world_pos), world_pos, fog);\n")
+		} else {
+			tail.WriteString("_r3d_lit = apply_fog(_r3d_lit, fog_camera_pos(world_pos), world_pos, _r3d_pbr.inline_fog);\n")
+		}
+		tail.WriteString("}\n")
 	}
 
 	switch {

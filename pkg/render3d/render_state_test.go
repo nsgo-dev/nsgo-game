@@ -1336,3 +1336,162 @@ func TestLitPBRIBLFlatShadingAndDitheringMatchCPUReference(t *testing.T) {
 		t.Errorf("IBL Dithering left every pixel unchanged")
 	}
 }
+
+// TestScalableSkinnedAndHookedPBRHonorNoFog draws a red emissive quad under full green fog through NewLitPBRScalableSkinnedPipeline and a hooked PBR material with inline fog, and checks that NoFog gives the same pixels as drawing without fog.
+func TestScalableSkinnedAndHookedPBRHonorNoFog(t *testing.T) {
+	const w, h = 32, 32
+	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatUndefined, gpu.FormatDepth32Float, 1)
+	defer sr.Close()
+	dev := sr.Device()
+	sc := core.NewRoot(core.RootOptions{})
+	defer sc.Dispose()
+
+	camBuf, err := render3d.NewCameraBuffer(sc, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	camBuf.Write(orthoTestCamera())
+	lightBuf, err := render3d.NewLightBuffer(sc, dev, render3d.LightRig{}, render3d.LightBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewLightBuffer: %v", err)
+	}
+	heavyFog := render3d.Fog{Mode: render3d.FogLinear, Color: math3d.Vec3{Y: 1}, Start: 0, End: 0.01, MaxOpacity: 1}
+	fogged, err := render3d.NewGPUFogBuffer(sc, dev, heavyFog, render3d.FogBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewGPUFogBuffer(fogged): %v", err)
+	}
+	clear, err := render3d.NewGPUFogBuffer(sc, dev, render3d.Fog{}, render3d.FogBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewGPUFogBuffer(clear): %v", err)
+	}
+	center := func(img *image.RGBA) color.RGBA { return img.RGBAAt(w/2, h/2) }
+	near := func(a, b color.RGBA) bool {
+		return absDiffU8(a.R, b.R) <= 1 && absDiffU8(a.G, b.G) <= 1 && absDiffU8(a.B, b.B) <= 1
+	}
+
+	t.Run("scalable skinned", func(t *testing.T) {
+		mesh, err := render3d.UploadFullSkinnedMesh(sc, dev, makeSkinnedQuad(0, 1, 0, 0.9, math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}), render3d.MeshUpload{})
+		if err != nil {
+			t.Fatalf("UploadFullSkinnedMesh: %v", err)
+		}
+		bones, err := render3d.NewGPUBoneTexture(sc, dev, render3d.BoneTextureOptions{JointCapacity: 4})
+		if err != nil {
+			t.Fatalf("NewGPUBoneTexture: %v", err)
+		}
+		drawBuf, err := render3d.NewPBRDrawBuffer(sc, dev, nil, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), render3d.PBRMaterial{Alpha: 1}), false)
+		if err != nil {
+			t.Fatalf("NewPBRDrawBuffer: %v", err)
+		}
+		skinDraw, err := render3d.NewGPUScalableSkinDraw(sc, dev, drawBuf, bones, render3d.ScalableSkinDrawOptions{})
+		if err != nil {
+			t.Fatalf("NewGPUScalableSkinDraw: %v", err)
+		}
+		foggedEnv, err := render3d.NewGPUScalableSkinEnv(sc, dev, render3d.ScalableSkinEnvOptions{Fog: fogged})
+		if err != nil {
+			t.Fatalf("NewGPUScalableSkinEnv(fogged): %v", err)
+		}
+		clearEnv, err := render3d.NewGPUScalableSkinEnv(sc, dev, render3d.ScalableSkinEnvOptions{Fog: clear})
+		if err != nil {
+			t.Fatalf("NewGPUScalableSkinEnv(clear): %v", err)
+		}
+		pipe, err := render3d.NewLitPBRScalableSkinnedPipeline(sc, dev, camBuf.Layout(), lightBuf.Layout(), skinDraw.Layout(), foggedEnv.Layout(), render3d.ScalableSkinPipelineOptions{
+			DepthFormat: gpu.FormatDepth32Float,
+			DoubleSided: true,
+		})
+		if err != nil {
+			t.Fatalf("NewLitPBRScalableSkinnedPipeline: %v", err)
+		}
+		render := func(env *render3d.GPUScalableSkinEnv, noFog bool) color.RGBA {
+			bones.BeginFrame()
+			skinDraw.BeginFrame()
+			if err := bones.Update(dev, []math3d.Mat4{math3d.Mat4Identity()}); err != nil {
+				t.Fatalf("bones.Update: %v", err)
+			}
+			drawBuf.Write(dev, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), render3d.PBRMaterial{Alpha: 1, Roughness: 1, Emissive: math3d.Vec3{X: 1}, NoFog: noFog}))
+			enc := dev.BeginEncoder()
+			pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+				ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0)}},
+				DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+			})
+			pass.SetPipeline(pipe)
+			pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+			lightBuf.Bind(pass)
+			skinDraw.Bind(pass, render3d.PBRDrawGroup)
+			env.Bind(pass, render3d.ScalableSkinEnvGroup)
+			mesh.Draw(pass)
+			pass.End()
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			if err := sr.LastError(); err != nil {
+				t.Fatalf("software renderer: %v", err)
+			}
+			return center(sr.Image())
+		}
+		withFog := render(foggedEnv, false)
+		if withFog.G < 200 || withFog.R > 50 {
+			t.Fatalf("fogged scalable skinned pixel = %v, want the green fog", withFog)
+		}
+		noFog, want := render(foggedEnv, true), render(clearEnv, false)
+		if !near(noFog, want) || noFog.R < 200 {
+			t.Errorf("NoFog scalable skinned pixel = %v, want the unfogged %v", noFog, want)
+		}
+	})
+
+	t.Run("hooked inline fog", func(t *testing.T) {
+		quad, err := render3d.UploadMesh(sc, dev, divergingNormalQuad(), render3d.MeshUpload{})
+		if err != nil {
+			t.Fatalf("UploadMesh: %v", err)
+		}
+		base := render3d.DefaultMaterial()
+		base.BaseColorFactor = [4]float32{0, 0, 0, 1}
+		base.EmissiveFactor = [3]float32{1, 0, 0}
+		base.DoubleSided = true
+		mat, err := base.WithHooks(sc, dev, nil, render3d.PBRShaderHooks{}, render3d.HookedPBRMaterialOptions{
+			CameraLayout: camBuf.Layout(),
+			LightLayout:  lightBuf.Layout(),
+			InlineFog:    true,
+			DepthFormat:  gpu.FormatDepth32Float,
+		})
+		if err != nil {
+			t.Fatalf("WithHooks: %v", err)
+		}
+		render := func(fog render3d.Fog, noFog bool) color.RGBA {
+			m := base
+			m.NoFog = noFog
+			if err := mat.SetMaterial(m); err != nil {
+				t.Fatalf("SetMaterial: %v", err)
+			}
+			mat.BeginFrame()
+			if err := mat.SetFog(fog); err != nil {
+				t.Fatalf("SetFog: %v", err)
+			}
+			mat.SetModelMatrix(math3d.Mat4Identity())
+			if err := mat.Sync(dev); err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			enc := dev.BeginEncoder()
+			pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+				ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0)}},
+				DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+			})
+			pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+			pass.SetBindGroup(2, lightBuf.BindGroup())
+			mat.Draw(pass, quad)
+			pass.End()
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			if err := sr.LastError(); err != nil {
+				t.Fatalf("software renderer: %v", err)
+			}
+			return center(sr.Image())
+		}
+		withFog := render(heavyFog, false)
+		if withFog.G < 150 || withFog.R > 50 {
+			t.Fatalf("fogged hooked PBR pixel = %v, want the green fog", withFog)
+		}
+		noFog, want := render(heavyFog, true), render(render3d.Fog{}, false)
+		if !near(noFog, want) || noFog.R < 100 {
+			t.Errorf("NoFog hooked PBR pixel = %v, want the unfogged %v", noFog, want)
+		}
+	})
+}

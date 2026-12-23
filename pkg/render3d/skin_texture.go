@@ -404,8 +404,7 @@ fn fs_main(in: ScalablePBRVertexOut, @builtin(front_facing) front_facing: bool) 
 	if (ibl.intensity > 0.0) {
 		lit = lit + evaluate_ibl(n, view_dir, base_rgba.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0);
 	}
-	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
-`
+` + litPBRApplyFogWGSL
 
 const litPBRScalableSkinnedPreludeWGSL = CameraWGSL + LightWGSL + pbrDepthLayerHelperWGSL + renderStateHelpersWGSL + "\n" +
 	litPBRScalableSkinDrawDeclWGSL + "\n" + scalableSkinEnvWGSL + fullSkinnedVertexInWGSL + litPBRScalableSkinVertexOutWGSL + `
