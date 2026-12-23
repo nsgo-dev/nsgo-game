@@ -456,14 +456,14 @@ func lobeMappedFeaturesWGSL(src string, normalMapped bool) (string, error) {
 	return strings.ReplaceAll(src, oldLobes, "lobe_sheen, lobe_subsurface, ss_wrap"), nil
 }
 
-// drawUniformTailWGSL closes the PBRDrawUniform struct every lit scene shader declares; tintDrawUniformTailWGSL adds the four tint colors of a lobe-mapped part after it, at render3d.PBRDrawUniformSize, where encodeTintDrawUniform writes them.
+// drawUniformTailWGSL closes the PBRDrawUniform struct every lit scene shader declares; tintDrawUniformTailWGSL adds the four tint colors of a lobe-mapped part after draw_ext, at sceneDrawUniformSize, where encodeTintDrawUniform writes them.
 const (
-	drawUniformTailWGSL     = "\tuv_transform: vec4<f32>,\n\text_params: vec4<f32>,\n}\n"
-	tintDrawUniformTailWGSL = "\tuv_transform: vec4<f32>,\n\text_params: vec4<f32>,\n\ttint: array<vec4<f32>, 4>,\n}\n"
+	drawUniformTailWGSL     = "\tuv_transform: vec4<f32>,\n\text_params: vec4<f32>,\n\tdraw_ext: vec4<f32>,\n}\n"
+	tintDrawUniformTailWGSL = "\tuv_transform: vec4<f32>,\n\text_params: vec4<f32>,\n\tdraw_ext: vec4<f32>,\n\ttint: array<vec4<f32>, 4>,\n}\n"
 )
 
-// tintDrawUniformSize is the byte size of a lobe-mapped part's draw uniform: the PBR draw uniform followed by its tint colors.
-const tintDrawUniformSize = render3d.PBRDrawUniformSize + render3d.MaterialTintUniformSize
+// tintDrawUniformSize is the byte size of a lobe-mapped part's draw uniform: the scene draw uniform (draw_ext included) followed by its tint colors.
+const tintDrawUniformSize = sceneDrawUniformSize + render3d.MaterialTintUniformSize
 
 // tintColors returns the tint colors Renderer draws m with: its TintMask colors when it has a TintMaskTexture, white otherwise.
 func tintColors(m *Material) [render3d.MaxTintColors][3]float32 {
@@ -475,7 +475,7 @@ func tintColors(m *Material) [render3d.MaxTintColors][3]float32 {
 
 // encodeTintDrawUniform encodes u into dst as encodePartDrawUniform does, followed by m's tint colors, and returns dst[:tintDrawUniformSize].
 func encodeTintDrawUniform(dst []byte, u *render3d.PBRDrawUniform, m *Material, faceNode *scene3d.Node) []byte {
-	encodePartDrawUniform(u, m, faceNode, dst[:render3d.PBRDrawUniformSize])
-	render3d.EncodeTintColors(dst[render3d.PBRDrawUniformSize:tintDrawUniformSize], tintColors(m))
+	encodePartDrawUniform(u, m, faceNode, dst[:sceneDrawUniformSize])
+	render3d.EncodeTintColors(dst[sceneDrawUniformSize:tintDrawUniformSize], tintColors(m))
 	return dst[:tintDrawUniformSize]
 }
