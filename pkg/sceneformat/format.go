@@ -4150,6 +4150,10 @@ func validateScene3DAttachments(version int, path []string, where string, o *Obj
 		if err := validateFur(version, at(path, "fur"), where, f); err != nil {
 			return err
 		}
+		// An object linked to an HLOD parent hands its end band to the parent, which would overwrite the fur's own end, so the fur follows the object's range there.
+		if f.VisibilityRange != (VisibilityRangeDoc{}) && o.VisibilityRange != nil && o.VisibilityRange.Parent != "" {
+			return fieldErr(at(path, "fur", "visibilityRange"), "sceneformat: %s fur visibilityRange cannot be set on an object whose visibilityRange names parent %q", where, o.VisibilityRange.Parent)
+		}
 	}
 	if p := o.Particles3D; p != nil {
 		if p.File == "" || !validFilePath(p.File) {
