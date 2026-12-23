@@ -3961,8 +3961,10 @@ func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRD
 	u.Layer = layer
 	u.Fade = fade
 	u.UVTransform = sanitizeUVTransform(m.UVTransform)
-	if isFinite32(m.UVRotation) {
+	if isFinite32(m.UVRotation) && m.UVRotation != 0 {
 		u.UVRotation = m.UVRotation
+	} else if isFinite32(m.UVTransform.Rotation) {
+		u.UVRotation = m.UVTransform.Rotation
 	}
 	u.ObjectID = objectIDHash(d.Object)
 	u.Triplanar = m.Triplanar
@@ -5298,7 +5300,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		if writeGPU {
 			r.dev.WriteBuffer(pd.probeBuf, 0, probeEncoded)
 		}
-		if r.shading == ShadingLit && !pr.trans && pr.draw.lm == nil && !drawsToon(&p.Material) && drawsSurfaceMaps(&p.Material) {
+		if r.shading == ShadingLit && !pr.trans && pr.draw.lm == nil && !drawsToon(&p.Material) && (pr.skin == nil || !pr.skin.gpuActive() || pr.isUnskinnedLOD(rd.LODIndex)) && drawsSurfaceMaps(&p.Material) {
 			if err := r.syncSurfaceMapPart(pr, rd, world, &u, &pu, skyCube, writeGPU); err != nil {
 				return fmt.Errorf("scenemodel: surface maps for %q: %w", d.Object, err)
 			}

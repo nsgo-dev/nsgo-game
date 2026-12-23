@@ -420,8 +420,10 @@ func (r *Renderer) batchCompatKeyFor(rd render3d.ResolvedDraw) (batchInstCompatK
 	}
 	uvT := sanitizeUVTransform(m.UVTransform)
 	var uvRot float32
-	if isFinite32(m.UVRotation) {
+	if isFinite32(m.UVRotation) && m.UVRotation != 0 {
 		uvRot = m.UVRotation
+	} else if isFinite32(m.UVTransform.Rotation) {
+		uvRot = m.UVTransform.Rotation
 	}
 	var decalOwner uint32
 	if r.litDecals && r.decalOwners != nil {

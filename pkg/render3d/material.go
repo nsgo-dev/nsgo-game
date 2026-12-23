@@ -171,6 +171,8 @@ type Material struct {
 	DisplacementBias       float32
 
 	// DetailNormalScale scales DetailFeature.Normal XY perturbation (0 defaults to 1.0 when DetailFeature.Normal is set).
+	// Note: DetailFeature.Albedo and DetailFeature.Normal sample SlotUVs.Detail (falling back to DetailFeature.UVSet),
+	// whereas DetailFeature.Mask always samples untransformed TEXCOORD_0 (in.uv0).
 	DetailNormalScale float32
 
 	// EnvMap overrides the scene environment cubemap for specular IBL reflections on this material.

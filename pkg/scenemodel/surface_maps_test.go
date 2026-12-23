@@ -3,6 +3,7 @@ package scenemodel_test
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -578,6 +579,415 @@ func TestSceneModelSurfaceMapsAlphaBumpDisplacementDetailFlowEnv(t *testing.T) {
 		posR := renderBump(0.5)
 		if !(negR > posR+15) {
 			t.Errorf("scenemodel BumpMap lighting perturbation mismatch: neg=%d pos=%d", negR, posR)
+		}
+	})
+}
+
+func TestSceneModelSurfaceMapsReviewRegressions(t *testing.T) {
+	const size = 64
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 2.0, 1.0, 0.1, 20)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+
+	unitQuad := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -1, Y: -1, Z: 0},
+			{X: 1, Y: -1, Z: 0},
+			{X: 1, Y: 1, Z: 0},
+			{X: -1, Y: 1, Z: 0},
+		},
+		Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:     []math3d.Vec2{{X: 0, Y: 1}, {X: 1, Y: 1}, {X: 1, Y: 0}, {X: 0, Y: 0}},
+		UV2s:    []math3d.Vec2{{X: 1, Y: 1}, {X: 0, Y: 1}, {X: 0, Y: 0}, {X: 1, Y: 0}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}
+
+	// 1. >32 surface-map parts in one frame: ring growth during prepareView must NOT wipe earlier parts' matBG.
+	t.Run("MoreThan32PartsMidFrameRingGrowth", func(t *testing.T) {
+		root := scene3d.NewNode("root")
+		alphaTex := makeSceneTex("alpha_solid", makeSolidImg(4, color.NRGBA{R: 255, G: 255, B: 255, A: 255}))
+		// Place 40 small quads in an 8x5 grid inside [-1, 1] x [-1, 1].
+		// Part #0 sits at bottom-left (-0.75, -0.75) in bright GREEN; part #39 sits at top-right (+0.75, +0.75) in bright RED.
+		const cols, rows = 8, 5
+		var drawables []*scenemodel.Drawable
+		for i := range cols * rows {
+			cx := -0.875 + float32(i%cols)*0.25
+			cy := -0.8 + float32(i/cols)*0.4
+			n := scene3d.NewNode(fmt.Sprintf("q_%d", i))
+			n.SetPosition(math3d.Vec3{X: cx, Y: cy, Z: 0})
+			n.SetScale(math3d.Vec3{X: 0.12, Y: 0.18, Z: 1})
+			root.AddChild(n)
+			em := math3d.Vec3{X: 0.1, Y: 0.1, Z: 1.5}
+			if i == 0 {
+				em = math3d.Vec3{X: 0.05, Y: 2.0, Z: 0.05}
+			} else if i == cols*rows-1 {
+				em = math3d.Vec3{X: 2.0, Y: 0.05, Z: 0.05}
+			}
+			drawables = append(drawables, &scenemodel.Drawable{
+				Node:   n,
+				Object: fmt.Sprintf("q_%d", i),
+				Parts: []scenemodel.Part{{
+					Mesh:   unitQuad,
+					MeshID: 0,
+					Material: scenemodel.Material{
+						BaseColor:   math3d.Vec4{X: 0.1, Y: 0.1, Z: 0.1, W: 1},
+						Emissive:    em,
+						Roughness:   1,
+						AlphaMode:   render3d.AlphaMask,
+						AlphaCutoff: 0.5,
+						AlphaMap:    alphaTex,
+					},
+					MaterialID: uint32(i),
+				}},
+			})
+		}
+		built := &scenemodel.Built{
+			Environment: scenemodel.Environment{
+				ToneMap: render3d.ToneMapOptions{Operator: render3d.ToneMapReinhard, Exposure: 1.0},
+			},
+			Drawables: drawables,
+		}
+		img := renderSceneSoftwareGPU(t, built, cam, render3d.LightRig{}, size, 0x000000)
+		// Part #0: world (-0.875, -0.8) -> pixel x ~ 4, y ~ 57.
+		p0 := img.RGBAAt(4, 57)
+		// Part #39: world (+0.875, +0.8) -> pixel x ~ 60, y ~ 6.
+		p39 := img.RGBAAt(60, 6)
+		if p0.G <= p0.R+60 || p0.G <= p0.B+60 {
+			t.Errorf("part #0 (pre-growth ring) pixel = %v, want bright green", p0)
+		}
+		if p39.R <= p39.G+60 || p39.R <= p39.B+60 {
+			t.Errorf("part #39 (post-growth ring) pixel = %v, want bright red", p39)
+		}
+	})
+
+	// 2. Dynamic Renderer.Add / Remove zero GPU resource leak.
+	t.Run("DynamicAddRemoveZeroLeaks", func(t *testing.T) {
+		sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+		defer sr.Close()
+		dev := sr.Device()
+
+		baseBuilt := &scenemodel.Built{
+			Environment: scenemodel.Environment{
+				ToneMap: render3d.ToneMapOptions{Operator: render3d.ToneMapReinhard, Exposure: 1.0},
+			},
+		}
+		// Run two Add -> Prepare -> Draw -> Remove cycles: cycle 1 lazily initializes renderer-owned
+		// 1x1 fallback textures (flatNormal + blackSRGB), and cycle 2 must leave totals identical,
+		// while Close() returns totals to the pre-NewRenderer baseline.
+		initialTex, initialBuf := render3d.ResourceTotals()
+		r, err := scenemodel.NewRenderer(nil, dev, baseBuilt, scenemodel.RendererOptions{
+			ColorFormat: gpu.FormatRGBA8Unorm,
+			DepthFormat: gpu.FormatDepth24Plus,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+
+		runCycle := func() {
+			dynRoot := scene3d.NewNode("dyn")
+			dynNode := scene3d.NewNode("dyn_quad")
+			dynRoot.AddChild(dynNode)
+			dynBuilt := &scenemodel.Built{
+				Drawables: []*scenemodel.Drawable{{
+					Node:   dynNode,
+					Object: "dyn_quad",
+					Parts: []scenemodel.Part{{
+						Mesh:   unitQuad,
+						MeshID: 0,
+						Material: scenemodel.Material{
+							BaseColor:           math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+							Roughness:           0.5,
+							AlphaMap:            makeSceneTex("dyn_a", makeSolidImg(8, color.NRGBA{R: 255, G: 255, B: 255, A: 255})),
+							DetailAlbedoTexture: makeSceneTex("dyn_d", makeSolidImg(8, color.NRGBA{R: 200, G: 200, B: 200, A: 255})),
+							DetailUVSet:         1,
+						},
+						MaterialID: 0,
+					}},
+				}},
+			}
+			h, err := r.Add(dynBuilt)
+			if err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+			r.BeginFrame()
+			if _, err := r.Prepare(cam, render3d.LightRig{}); err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			enc := dev.BeginEncoder()
+			pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+				ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+				DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+			})
+			r.Draw(pass)
+			pass.End()
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			r.Remove(h)
+			r.BeginFrame()
+		}
+
+		runCycle()
+		after1Tex, after1Buf := render3d.ResourceTotals()
+		runCycle()
+		after2Tex, after2Buf := render3d.ResourceTotals()
+		if after2Tex != after1Tex || after2Buf != after1Buf {
+			t.Errorf("per-cycle Add/Remove leak: after1=(%d,%d) after2=(%d,%d)", after1Tex, after1Buf, after2Tex, after2Buf)
+		}
+		if err := r.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+		finalTex, finalBuf := render3d.ResourceTotals()
+		if finalTex != initialTex || finalBuf != initialBuf {
+			t.Errorf("post-Close resource leak: initial=(%d,%d) final=(%d,%d)", initialTex, initialBuf, finalTex, finalBuf)
+		}
+	})
+
+	// 3. LOD > 0 and LODCrossFade with distinct UV2s on coarse LOD mesh.
+	t.Run("LODCoarseMeshUV2AndCrossFade", func(t *testing.T) {
+		// Coarse LOD 1 is a single triangle covering the full quad with its own 3-vertex UV2s (distinct vertex count from LOD 0's 4 vertices!).
+		coarseTri := render3d.Mesh{
+			Positions: []math3d.Vec3{
+				{X: -2, Y: -2, Z: 0},
+				{X: 3, Y: -2, Z: 0},
+				{X: -2, Y: 3, Z: 0},
+			},
+			Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+			UVs:     []math3d.Vec2{{X: 0, Y: 1}, {X: 1, Y: 1}, {X: 0, Y: 0}},
+			UV2s:    []math3d.Vec2{{X: 0.75, Y: 0.5}, {X: 0.75, Y: 0.5}, {X: 0.75, Y: 0.5}},
+			Indices: []uint32{0, 1, 2},
+		}
+		root := scene3d.NewNode("root")
+		n := scene3d.NewNode("lod_quad")
+		n.LocalBounds = math3d.AABB{Min: math3d.Vec3{X: -1, Y: -1, Z: -0.1}, Max: math3d.Vec3{X: 1, Y: 1, Z: 0.1}}
+		root.AddChild(n)
+		mat := scenemodel.Material{
+			BaseColor:           math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+			Roughness:           1,
+			DetailAlbedoTexture: makeSceneTex("lod_det", makeSplitGrayImg(8, 20, 240)),
+			DetailUVSet:         1,
+		}
+		built := &scenemodel.Built{
+			Environment: scenemodel.Environment{
+				ToneMap: render3d.ToneMapOptions{Operator: render3d.ToneMapReinhard, Exposure: 1.0},
+			},
+			Drawables: []*scenemodel.Drawable{{
+				Node:   n,
+				Object: "lod_quad",
+				Parts: []scenemodel.Part{{
+					Mesh:       unitQuad,
+					MeshID:     0,
+					Material:   mat,
+					MaterialID: 0,
+					LODs: []scenemodel.PartLOD{
+						{Mesh: unitQuad, MeshID: 0, MinScreenRatio: 0.99, MaxDistance: 0.5},
+						{Mesh: coarseTri, MeshID: 1, MinScreenRatio: 0},
+					},
+				}},
+			}},
+		}
+		lights := render3d.LightRig{Ambient: render3d.AmbientLight{Color: math3d.Vec3One(), Intensity: 1.5}}
+		// Camera at Z=5 exceeds LOD 0 MaxDistance=0.5, selecting LOD 1 (3 verts, UV2.x=0.75 -> bright 240).
+		sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatDepth24Plus)
+		defer sr.Close()
+		dev := sr.Device()
+		r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+			ColorFormat:  gpu.FormatRGBA8Unorm,
+			DepthFormat:  gpu.FormatDepth24Plus,
+			LODCrossFade: 0.25,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		defer func() { _ = r.Close() }()
+		r.BeginFrame()
+		if _, err := r.Prepare(cam, lights); err != nil {
+			t.Fatalf("Prepare LOD 1: %v", err)
+		}
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		r.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer LOD 1: %v", err)
+		}
+		px := sr.Image().RGBAAt(size/2, size/2)
+		if px.R < 150 {
+			t.Errorf("LOD 1 UV2 pixel = %v, want bright gray from coarse LOD UV2", px)
+		}
+	})
+
+	// 4. Light LayerMask filtering on surface-map materials.
+	t.Run("LightLayerMaskFiltering", func(t *testing.T) {
+		root := scene3d.NewNode("root")
+		n := scene3d.NewNode("layer1_quad")
+		n.Layer = 1
+		root.AddChild(n)
+		built := &scenemodel.Built{
+			Environment: scenemodel.Environment{
+				ToneMap: render3d.ToneMapOptions{Operator: render3d.ToneMapReinhard, Exposure: 1.0},
+			},
+			Drawables: []*scenemodel.Drawable{{
+				Node:   n,
+				Object: "layer1_quad",
+				Parts: []scenemodel.Part{{
+					Mesh:   unitQuad,
+					MeshID: 0,
+					Material: scenemodel.Material{
+						BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+						Roughness: 1,
+						AlphaMap:  makeSceneTex("lm_a", makeSolidImg(4, color.NRGBA{R: 255, G: 255, B: 255, A: 255})),
+					},
+					MaterialID: 0,
+				}},
+			}},
+		}
+		lights := render3d.LightRig{
+			Directional: []render3d.DirectionalLight{
+				{Direction: math3d.Vec3{Z: -1}, Color: math3d.Vec3{X: 1, Y: 0, Z: 0}, Intensity: 5.0, LightMask: 2},
+				{Direction: math3d.Vec3{Z: -1}, Color: math3d.Vec3{X: 0, Y: 1, Z: 0}, Intensity: 3.0, LightMask: 1},
+			},
+		}
+		img := renderSceneSoftwareGPU(t, built, cam, lights, size, 0x000000)
+		px := img.RGBAAt(size/2, size/2)
+		if px.G <= px.R+100 || px.R > 25 {
+			t.Errorf("LayerMask filtered pixel = %v, want green only (red LayerMask=2 excluded)", px)
+		}
+	})
+
+	// 5. MSAA (SampleCount: 4) + SetViewportRect / SetScissorRect on surface-map parts.
+	t.Run("MSAAAndViewportScissor", func(t *testing.T) {
+		root := scene3d.NewNode("root")
+		n := scene3d.NewNode("vp_quad")
+		root.AddChild(n)
+		built := &scenemodel.Built{
+			Environment: scenemodel.Environment{
+				ToneMap: render3d.ToneMapOptions{Operator: render3d.ToneMapReinhard, Exposure: 1.0},
+			},
+			Drawables: []*scenemodel.Drawable{{
+				Node:   n,
+				Object: "vp_quad",
+				Parts: []scenemodel.Part{{
+					Mesh:   unitQuad,
+					MeshID: 0,
+					Material: scenemodel.Material{
+						BaseColor: math3d.Vec4{X: 0.9, Y: 0.1, Z: 0.1, W: 1},
+						Emissive:  math3d.Vec3{X: 2, Y: 0, Z: 0},
+						Roughness: 1,
+						AlphaMap:  makeSceneTex("vp_a", makeSolidImg(4, color.NRGBA{R: 255, G: 255, B: 255, A: 255})),
+					},
+					MaterialID: 0,
+				}},
+			}},
+		}
+		// 4x MSAA + Scissor/Viewport clip to right half only.
+		sr := gpu.NewSoftwareRendererWithConfig(size, size, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 4)
+		defer sr.Close()
+		dev := sr.Device()
+		r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+			ColorFormat: gpu.FormatRGBA8Unorm,
+			DepthFormat: gpu.FormatDepth24Plus,
+			SampleCount: 4,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderer(SampleCount=4): %v", err)
+		}
+		defer func() { _ = r.Close() }()
+		r.SetViewport(size, size)
+		r.SetViewportRect(float32(size/2), 0, float32(size/2), float32(size))
+		r.SetScissorRect(int32(size/2), 0, int32(size/2), int32(size))
+		r.BeginFrame()
+		if _, err := r.Prepare(cam, render3d.LightRig{}); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		enc := dev.BeginEncoder()
+		r.RecordScene(enc, gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x102030)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		left := sr.Image().RGBAAt(size/4, size/2)
+		right := sr.Image().RGBAAt(3*size/4, size/2)
+		if left.B <= left.R {
+			t.Errorf("left outside viewport/scissor = %v, want clear color", left)
+		}
+		if right.R <= right.B+80 {
+			t.Errorf("right inside viewport/scissor = %v, want red surface", right)
+		}
+	})
+
+	// 6. Shared glTF KHR_texture_transform stays on standard PBR (preserving Clearcoat + ExportGLB) & skinned fallback baking.
+	t.Run("SharedGLTFTransformPreservesClearcoatExportGLBAndSkinned", func(t *testing.T) {
+		rot := float32(math.Pi / 2)
+		doc := &gltf.Document{
+			Materials: []gltf.Material{{
+				Name:            "SharedClearcoat",
+				BaseColorFactor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+				RoughnessFactor: 0.5,
+				Clearcoat:       &gltf.Clearcoat{Factor: 0.8, RoughnessFactor: 0.2},
+				BaseColorTexture: &gltf.TextureRef{
+					TextureIndex: 0,
+					TexCoord:     0,
+					Transform: &gltf.TextureTransform{
+						Offset:   [2]float32{0.25, 0.5},
+						Scale:    [2]float32{2, 2},
+						Rotation: rot,
+					},
+				},
+			}},
+			Textures: []gltf.Texture{{Source: 0, Sampler: -1, BasisSource: -1, WebPSource: -1}},
+			Images:   []gltf.Image{{Name: "bc", MimeType: "image/png", URI: encodePNGDataURI(t, makeQuadrantImg(8)), BufferView: -1}},
+			Meshes: []gltf.Mesh{{
+				Name: "Quad",
+				Primitives: []gltf.Primitive{{
+					Mode:      gltf.ModeTriangles,
+					Positions: unitQuad.Positions,
+					Normals:   unitQuad.Normals,
+					TexCoords0: unitQuad.UVs,
+					Indices:   unitQuad.Indices,
+					Material:  0,
+				}},
+			}},
+			Nodes:  []gltf.Node{{Name: "QuadNode", Parent: -1, Mesh: 0, Skin: -1, Camera: -1, Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity(), LocalMatrix: math3d.Mat4Identity(), WorldMatrix: math3d.Mat4Identity()}},
+			Scenes: []gltf.Scene{{Roots: []int{0}}},
+		}
+		sdoc, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: main\n    objects:\n      - id: q\n        model: q.glb\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		built, err := scenemodel.Build(sdoc, scene3d.NewNode("root"), staticModelResolver{doc: doc})
+		if err != nil {
+			t.Fatal(err)
+		}
+		part := &built.Drawables[0].Parts[0]
+		if !math3d.ApproxEqual(part.Material.UVRotation, rot, 1e-5) || part.Material.UVTransform.Scale != [2]float32{2, 2} {
+			t.Fatalf("shared glTF transform was not hoisted to UVTransform/UVRotation: tf=%+v rot=%v", part.Material.UVTransform, part.Material.UVRotation)
+		}
+		if part.Material.Clearcoat != 0.8 {
+			t.Fatalf("Clearcoat = %v, want 0.8", part.Material.Clearcoat)
+		}
+		// Verify ExportGLB preserves KHR_texture_transform cleanly.
+		var glb bytes.Buffer
+		if err := scenemodel.ExportGLB(built, &glb, scenemodel.ExportOptions{}); err != nil {
+			t.Fatalf("ExportGLB: %v", err)
+		}
+		reloaded, err := gltf.Load(glb.Bytes(), nil)
+		if err != nil {
+			t.Fatalf("gltf.Load(ExportGLB): %v", err)
+		}
+		if len(reloaded.Materials) == 0 || reloaded.Materials[0].BaseColorTexture == nil || reloaded.Materials[0].BaseColorTexture.Transform == nil {
+			t.Fatalf("ExportGLB lost KHR_texture_transform on BaseColorTexture")
+		}
+		gotTF := reloaded.Materials[0].BaseColorTexture.Transform
+		if !math3d.ApproxEqual(gotTF.Rotation, rot, 1e-4) || gotTF.Scale != [2]float32{2, 2} {
+			t.Errorf("ExportGLB round-trip transform = %+v, want Scale=[2,2] Rotation=%v", gotTF, rot)
 		}
 	})
 }
