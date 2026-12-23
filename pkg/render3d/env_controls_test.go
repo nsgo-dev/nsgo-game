@@ -908,4 +908,275 @@ func TestProbeIBLUniformSkyRotationLeavesLocalProbeUnrotated(t *testing.T) {
 			readF32(272), readF32(276), readF32(280),
 			readF32(288), readF32(292), readF32(296))
 	}
+
+	t.Run("gpu_sky_rotates_local_probe_unrotated", func(t *testing.T) {
+		const w, h = 32, 32
+		sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		dev := sr.Device()
+
+		cm := cardinalCubemap(16)
+		pref, err := render3d.PrefilterEnvironment(cm, render3d.PrefilterOptions{BaseSize: 16, MipLevels: 4, SampleCount: 16})
+		if err != nil {
+			t.Fatalf("PrefilterEnvironment: %v", err)
+		}
+		skyCube, err := render3d.UploadCubemap(nil, dev, pref, render3d.CubemapUpload{Label: "probe-sky"})
+		if err != nil {
+			t.Fatalf("UploadCubemap sky: %v", err)
+		}
+		t.Cleanup(func() { _ = skyCube.Close() })
+		localCube, err := render3d.UploadCubemap(nil, dev, pref, render3d.CubemapUpload{Label: "probe-local"})
+		if err != nil {
+			t.Fatalf("UploadCubemap local: %v", err)
+		}
+		t.Cleanup(func() { _ = localCube.Close() })
+
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 3}, math3d.DegToRad(50), 1, 0.1, 100)
+		cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+		camBuf, err := render3d.NewCameraBuffer(nil, dev)
+		if err != nil {
+			t.Fatalf("NewCameraBuffer: %v", err)
+		}
+		t.Cleanup(func() { _ = camBuf.Close() })
+		camBuf.WriteCamera(cam)
+
+		lightBuf, err := render3d.NewLightBuffer(nil, dev, render3d.LightRig{}, render3d.LightBufferOptions{})
+		if err != nil {
+			t.Fatalf("NewLightBuffer: %v", err)
+		}
+		t.Cleanup(func() { _ = lightBuf.Close() })
+
+		mat := render3d.PBRMaterial{
+			BaseColor: math3d.Vec3One(),
+			Metallic:  1.0,
+			Roughness: 0.05,
+		}
+		drawBuf, err := render3d.NewPBRDrawBuffer(nil, dev, nil, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), mat), false)
+		if err != nil {
+			t.Fatalf("NewPBRDrawBuffer: %v", err)
+		}
+		t.Cleanup(func() { _ = drawBuf.Close() })
+
+		probeIBL, err := render3d.NewGPUProbeIBLBuffer(nil, dev, render3d.ProbeIBLBufferOptions{Label: "probe-sky-rot"})
+		if err != nil {
+			t.Fatalf("NewGPUProbeIBLBuffer: %v", err)
+		}
+		t.Cleanup(func() { _ = probeIBL.Close() })
+
+		pipe, err := render3d.NewLitPBRProbeIBLPipeline(nil, dev, camBuf.Layout(), lightBuf.Layout(), drawBuf.Layout(), probeIBL.Layout(), gpu.FormatDepth24Plus)
+		if err != nil {
+			t.Fatalf("NewLitPBRProbeIBLPipeline: %v", err)
+		}
+		quad, err := render3d.UploadMesh(nil, dev, probeQuadMesh(3), render3d.MeshUpload{Label: "probe-quad"})
+		if err != nil {
+			t.Fatalf("UploadMesh: %v", err)
+		}
+		t.Cleanup(func() { _ = quad.Close() })
+
+		drawBuf.Write(dev, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), mat))
+
+		renderProbe := func(skyWeight float32, probe0 *render3d.GPUCubemap, probe0Weight float32, skyRot math3d.Quat) color.RGBA {
+			pu := render3d.ProbeIBLUniform{
+				Intensity:   1,
+				SkyMaxLOD:   skyCube.MaxLOD(),
+				SkyWeight:   skyWeight,
+				SkyRotation: skyRot,
+			}
+			if probe0 != nil {
+				pu.Probe0Weight = probe0Weight
+				pu.Probe0MaxLOD = probe0.MaxLOD()
+			}
+			if err := probeIBL.Update(dev, pu, probe0, nil, skyCube); err != nil {
+				t.Fatalf("probeIBL.Update: %v", err)
+			}
+			img := renderEnvSoftFrame(t, sr, 1.0, func(pass *gpu.RenderPass) {
+				pass.SetPipeline(pipe)
+				pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+				lightBuf.Bind(pass)
+				pass.SetBindGroup(render3d.PBRDrawGroup, drawBuf.BindGroup())
+				probeIBL.Bind(pass)
+				quad.Draw(pass)
+			})
+			return img.RGBAAt(w/2, h/2)
+		}
+
+		q90 := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, math.Pi/2)
+
+		// Sky-only: +Z reflection is Cyan unrotated, Green (-X rotated to +Z) under +90Y SkyRotation.
+		skyId := renderProbe(1, nil, 0, math3d.QuatIdentity())
+		skyRot := renderProbe(1, nil, 0, q90)
+		if !(skyId.G > 180 && skyId.B > 180 && skyId.R < 140) {
+			t.Fatalf("sky-only unrotated reflection = %v, want Cyan", skyId)
+		}
+		if !(skyRot.G > 180 && skyRot.R < 140 && skyRot.B < 140) {
+			t.Fatalf("sky-only +90Y SkyRotation reflection = %v, want Green", skyRot)
+		}
+
+		// Local probe-only: +Z reflection stays Cyan regardless of SkyRotation.
+		locId := renderProbe(0, localCube, 1, math3d.QuatIdentity())
+		locRot := renderProbe(0, localCube, 1, q90)
+		if !(locId.G > 180 && locId.B > 180 && locId.R < 140) {
+			t.Fatalf("local-probe unrotated reflection = %v, want Cyan", locId)
+		}
+		if locRot != locId {
+			t.Fatalf("SkyRotation altered local probe reflection: unrotated=%v rotated=%v", locId, locRot)
+		}
+	})
+}
+
+func TestEquirectangularSkyboxEnvControls(t *testing.T) {
+	const w, h = 64, 64
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	pipe, err := render3d.NewEquirectangularSkyboxPipeline(nil, dev, render3d.SkyboxPipelineDesc{
+		Label:       "equirect-env-ctrl",
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewEquirectangularSkyboxPipeline: %v", err)
+	}
+	t.Cleanup(func() { _ = pipe.Close() })
+
+	t.Run("blurriness_auto_maxlod", func(t *testing.T) {
+		const tw, th = 64, 32
+		img := image.NewRGBA(image.Rect(0, 0, tw, th))
+		for y := range th {
+			for x := range tw {
+				v := 130
+				if ((x/16)+(y/16))%2 == 0 {
+					v += 55
+				} else {
+					v -= 55
+				}
+				if ((x/2)+(y/2))%2 == 0 {
+					v += 55
+				} else {
+					v -= 55
+				}
+				c := uint8(v)
+				img.SetRGBA(x, y, color.RGBA{R: c, G: c, B: c, A: 255})
+			}
+		}
+		tex, err := render3d.UploadTexture(nil, dev, img, render3d.TextureUpload{
+			Label:   "equirect-checker",
+			Mipmaps: true,
+		})
+		if err != nil {
+			t.Fatalf("UploadTexture: %v", err)
+		}
+		t.Cleanup(func() { _ = tex.Close() })
+		bg, err := pipe.BindTexture(nil, tex)
+		if err != nil {
+			t.Fatalf("BindTexture: %v", err)
+		}
+		t.Cleanup(func() { _ = bg.Close() })
+
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(70), 1, 0.1, 100)
+		cam.LookAt(math3d.Vec3{Z: -1}, math3d.Vec3Up())
+
+		renderBlur := func(blur float32) *image.RGBA {
+			u := render3d.NewSkyboxUniform(cam)
+			u.BackgroundBlurriness = blur
+			// Leave u.MaxLOD = 0 to verify EquirectangularSkyboxPipeline.boundMaxLOD fallback.
+			pipe.Write(u)
+			return renderEnvSoftFrame(t, sr, 1.0, func(pass *gpu.RenderPass) {
+				pipe.Draw(pass, bg)
+			})
+		}
+		_, v0 := imageLumaVariance(renderBlur(0.0))
+		_, v5 := imageLumaVariance(renderBlur(0.5))
+		_, v1 := imageLumaVariance(renderBlur(1.0))
+		if !(v0 > v5 && v5 > v1) {
+			t.Fatalf("expected equirectangular blur variance to decrease monotonically: var(0)=%.2f var(0.5)=%.2f var(1.0)=%.2f", v0, v5, v1)
+		}
+		if v0 < 300 || v1 > 10 {
+			t.Fatalf("unexpected equirectangular blur variance bounds: var(0)=%.2f var(1.0)=%.2f", v0, v1)
+		}
+	})
+
+	t.Run("intensity_rotation_and_grounded", func(t *testing.T) {
+		const tw, th = 64, 32
+		img := image.NewRGBA(image.Rect(0, 0, tw, th))
+		for y := range th {
+			v := (float64(y) + 0.5) / float64(th)
+			theta := v * math.Pi
+			sinT, cosT := math.Sin(theta), math.Cos(theta)
+			for x := range tw {
+				u := (float64(x) + 0.5) / float64(tw)
+				phi := (u - 0.5) * 2 * math.Pi
+				dx := sinT * math.Cos(phi)
+				dy := cosT
+				dz := sinT * math.Sin(phi)
+				var c color.RGBA
+				switch {
+				case dy < -0.92:
+					c = color.RGBA{R: 240, G: 20, B: 20, A: 255} // Nadir red bullseye
+				case dy < -0.25 && dx > 0.25:
+					c = color.RGBA{R: 20, G: 230, B: 20, A: 255} // +X floor green
+				case math.Abs(dz) >= math.Abs(dx) && dz < 0:
+					c = color.RGBA{R: 230, G: 20, B: 230, A: 255} // -Z horizon magenta
+				case math.Abs(dx) >= math.Abs(dz) && dx > 0:
+					c = color.RGBA{R: 230, G: 20, B: 20, A: 255} // +X horizon red
+				default:
+					c = color.RGBA{R: 20, G: 40, B: 220, A: 255} // Blue elsewhere
+				}
+				img.SetRGBA(x, y, c)
+			}
+		}
+		tex, err := render3d.UploadTexture(nil, dev, img, render3d.TextureUpload{Label: "equirect-cardinal"})
+		if err != nil {
+			t.Fatalf("UploadTexture: %v", err)
+		}
+		t.Cleanup(func() { _ = tex.Close() })
+		bg, err := pipe.BindTexture(nil, tex)
+		if err != nil {
+			t.Fatalf("BindTexture: %v", err)
+		}
+		t.Cleanup(func() { _ = bg.Close() })
+
+		renderDir := func(pos, target, up math3d.Vec3, rot math3d.Quat, bgInt float32, grounded render3d.GroundedSkyboxParams) color.RGBA {
+			cam := scene3d.NewPerspectiveCamera(pos, math3d.DegToRad(60), 1, 0.1, 100)
+			cam.LookAt(target, up)
+			u := render3d.NewSkyboxUniform(cam)
+			u.Rotation = rot
+			u.BackgroundIntensity = bgInt
+			u.Grounded = grounded
+			pipe.Write(u)
+			frame := renderEnvSoftFrame(t, sr, 1.0, func(pass *gpu.RenderPass) {
+				pipe.Draw(pass, bg)
+			})
+			return frame.RGBAAt(w/2, h/2)
+		}
+
+		// BackgroundIntensity: 1.0 (Magenta) -> 0.25 (dim Magenta) -> 0.0 (black).
+		c1 := renderDir(math3d.Vec3Zero(), math3d.Vec3{Z: -1}, math3d.Vec3Up(), math3d.QuatIdentity(), 1.0, render3d.GroundedSkyboxParams{})
+		cQ := renderDir(math3d.Vec3Zero(), math3d.Vec3{Z: -1}, math3d.Vec3Up(), math3d.QuatIdentity(), 0.25, render3d.GroundedSkyboxParams{})
+		c0 := renderDir(math3d.Vec3Zero(), math3d.Vec3{Z: -1}, math3d.Vec3Up(), math3d.QuatIdentity(), 0.0, render3d.GroundedSkyboxParams{})
+		if !(c1.R > 180 && c1.B > 180 && c1.G < 80) {
+			t.Fatalf("equirect -Z intensity=1.0 = %v, want Magenta", c1)
+		}
+		if !(cQ.R > 25 && cQ.R < c1.R-80 && c0.R == 0 && c0.G == 0 && c0.B == 0) {
+			t.Fatalf("unexpected equirect BackgroundIntensity response: 1.0=%v 0.25=%v 0.0=%v", c1, cQ, c0)
+		}
+
+		// Rotation: +90Y maps +X (Red) to -Z.
+		q90 := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, math.Pi/2)
+		cRot := renderDir(math3d.Vec3Zero(), math3d.Vec3{Z: -1}, math3d.Vec3Up(), q90, 1.0, render3d.GroundedSkyboxParams{})
+		if !(cRot.R > 180 && cRot.G < 80 && cRot.B < 80) {
+			t.Fatalf("equirect -Z with +90Y rotation = %v, want Red (+X)", cRot)
+		}
+
+		// GroundedSkybox parallax: looking down at (0, 0, 0) sees Red nadir; shifting to X=4 sees Green +X floor.
+		g := render3d.GroundedSkyboxParams{Height: 2, Radius: 40}
+		cNadir := renderDir(math3d.Vec3{X: 0, Y: 2, Z: 0}, math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3{Z: -1}, math3d.QuatIdentity(), 1.0, g)
+		cFloor := renderDir(math3d.Vec3{X: 4, Y: 2, Z: 0}, math3d.Vec3{X: 4, Y: 0, Z: 0}, math3d.Vec3{Z: -1}, math3d.QuatIdentity(), 1.0, g)
+		if !(cNadir.R > 180 && cNadir.G < 80) {
+			t.Fatalf("equirect grounded nadir = %v, want Red", cNadir)
+		}
+		if !(cFloor.G > 160 && cFloor.R < 80) {
+			t.Fatalf("equirect grounded X=4 parallax = %v, want Green (+X floor)", cFloor)
+		}
+	})
 }

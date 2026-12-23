@@ -711,12 +711,13 @@ type SkyboxUniform struct {
 	Exposure             float32
 	LOD                  float32
 	BackgroundBlurriness float32
-	BackgroundIntensity  float32
-	MaxLOD               float32
-	Rotation             math3d.Quat
-	CameraPos            math3d.Vec3
-	Grounded             GroundedSkyboxParams
-	orthoFlag            float32
+	// BackgroundIntensity scales the skybox backdrop independently of Exposure and IBL (0 produces a black backdrop; [NewSkyboxUniform] and [NewSkyboxUniformFromMatrices] default it to 1).
+	BackgroundIntensity float32
+	MaxLOD              float32
+	Rotation            math3d.Quat
+	CameraPos           math3d.Vec3
+	Grounded            GroundedSkyboxParams
+	orthoFlag           float32
 }
 
 // NewSkyboxUniform builds a [SkyboxUniform] from cam's current rotation, position, and projection with Exposure = 1, BackgroundIntensity = 1, LOD = 0, and identity Rotation. Camera translation is removed from InvViewProj so an infinite skybox stays infinitely far away as the viewer moves, while CameraPos feeds optional [GroundedSkyboxParams].
