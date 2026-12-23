@@ -1520,6 +1520,7 @@ func TestMergeParticlesAutostartAndOnFinished(t *testing.T) {
 			}},
 		}},
 	}
+	oursSky := [3]float32{0.2, 0.4, 0.6}
 	swOurs := cloneDoc(t, cssBase)
 	swTheirs := cloneDoc(t, cssBase)
 	swTheirs.Environment.Hemisphere.SkyColor = ""

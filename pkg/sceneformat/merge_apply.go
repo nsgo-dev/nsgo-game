@@ -70,6 +70,24 @@ func ApplyObjectConflictField(dst, src *ObjectDoc, field string) error {
 	return applyFieldPath(reflect.ValueOf(dst).Elem(), reflect.ValueOf(src).Elem(), path, true, "object", field)
 }
 
+// ApplyConflictPath resolves a field conflict on a value of type T in favor of src: it copies the value at field, a MergeConflict.Field path that Merge reports below a T (such as "canvasGroup.alpha" or "limits.x.min" below an ObjectOverride, or "tilemap.width" below a LayerOverride), from src into dst and leaves the rest of dst as it is. An empty field copies all of src. A value absent from src is removed from dst, and the copied value shares no memory with src.
+//
+// It returns an error when T is not a struct type or field names no place below a T.
+func ApplyConflictPath[T any](dst, src *T, field string) error {
+	t := reflect.TypeFor[T]()
+	if dst == nil || src == nil {
+		return fmt.Errorf("sceneformat: apply conflict path: %s is nil", t)
+	}
+	if t.Kind() != reflect.Struct {
+		return fmt.Errorf("sceneformat: apply conflict path: %s is not a struct", t)
+	}
+	var path []string
+	if field != "" {
+		path = strings.Split(field, ".")
+	}
+	return applyFieldPath(reflect.ValueOf(dst).Elem(), reflect.ValueOf(src).Elem(), path, true, t.Name(), field)
+}
+
 func unknownConflictField(scope, field string) error {
 	return fmt.Errorf("sceneformat: apply conflict field: unknown %s field path %q", scope, field)
 }
@@ -100,7 +118,7 @@ func applyDataLayerFrom(dst, src *SceneDoc, name string) {
 	}
 }
 
-// applyFieldPath copies the value at path below src into the matching place below dst. Struct fields are matched by YAML name, map entries by key (the longest dotted key present on either side, so keys that contain dots resolve). A nil pointer on either side ends the walk by copying src's whole value at that level. nilEmpty clears a map left empty by a removal, as Merge does for map fields; maps nested inside map[string]any values keep their emptied map.
+// applyFieldPath copies the value at path below src into the matching place below dst. Struct fields are matched by YAML name (a CSS color field brings its <name>Linear partner along), map entries by key (the longest dotted key present on either side, so keys that contain dots resolve). A nil pointer on either side ends the walk by copying src's whole value at that level. nilEmpty clears a map left empty by a removal, as Merge does for map fields; maps nested inside map[string]any values keep their emptied map.
 func applyFieldPath(dst, src reflect.Value, path []string, nilEmpty bool, scope, field string) error {
 	if len(path) == 0 {
 		dst.Set(deepCopyValue(src))
@@ -121,7 +139,14 @@ func applyFieldPath(dst, src reflect.Value, path []string, nilEmpty bool, scope,
 		if !ok {
 			return unknownConflictField(scope, field)
 		}
-		return applyFieldPath(dst.Field(i), src.Field(i), path[1:], true, scope, field)
+		if err := applyFieldPath(dst.Field(i), src.Field(i), path[1:], true, scope, field); err != nil {
+			return err
+		}
+		// Merge reports a mutually exclusive color pair (color with colorLinear) as one conflict on the CSS field, so the linear half goes with it.
+		if j, ok := yamlFieldIndex(dst.Type(), path[0]+"Linear"); ok && len(path) == 1 {
+			dst.Field(j).Set(deepCopyValue(src.Field(j)))
+		}
+		return nil
 	case reflect.Map:
 		keyType := dst.Type().Key()
 		if keyType.Kind() != reflect.String {
