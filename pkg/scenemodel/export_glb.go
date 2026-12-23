@@ -65,6 +65,8 @@ type ExportOptions struct {
 	KeepSkeleton bool
 	// Physics writes KHR_physics_rigid_bodies and KHR_implicit_shapes for the scene's 3D physics components (body3d, collider3d, trigger3d, and joint3d) on their nodes, exporting those nodes and their ancestors. Physics features the extensions cannot express are recorded in Report.Skipped. Without it, physics components are not exported and output is unchanged.
 	Physics bool
+	// KeepSkinnedInPlace writes each skinned mesh node at its place in the hierarchy, under its own name and with its own transform, children, camera, light and animation channels, carrying its mesh and skin, as glTF 2.0 permits because it ignores a skinned mesh node's transform. No "_mesh" or "_transform" node is split off, so a converter reproducing another tool's node tree, such as Blender's glTF exporter, keeps its names and parents. Viewers that wrongly apply a skinned mesh node's transform draw the mesh moved by it, and the Khronos validator warns with NODE_SKINNED_MESH_NON_ROOT (or NODE_SKINNED_MESH_LOCAL_TRANSFORMS for a root) and, for a channel on the node, ANIMATION_CHANNEL_TARGET_NODE_SKIN. It cannot be combined with Flatten, which writes no hierarchy.
+	KeepSkinnedInPlace bool
 }
 
 // WeightFormat is the component type [ExportGLB] writes WEIGHTS_0 with.
@@ -106,7 +108,7 @@ type ExportSkipped struct {
 
 // ExportGLB writes the built scene b to w as a deterministic binary glTF 2.0 (.glb) document using each scene3d node's current live transform, so calling ExportGLB after cutscene.TimelinePlayer.Seek exports the posed scene.
 //
-// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. A mesh's second UV set (render3d.Mesh.UV2s, such as a glTF TEXCOORD_1 lightmap unwrap) is written as TEXCOORD_1 when the mesh also has UVs, and recorded in opts.Report.Skipped as "texcoord_1" when it does not. Its further UV sets (render3d.Mesh.ExtraUVs) follow as TEXCOORD_2, TEXCOORD_3 and so on, each written only when every lower-numbered set is, as glTF requires; a set left out that way, or that a coarser LOD level lacks while its level 0 writes it, is recorded as "extra_uv_set". Its additional vertex color sets (render3d.Mesh.ExtraColors) follow COLOR_0 as COLOR_1, COLOR_2 and so on, each written only when COLOR_0 and every lower-numbered color set are; a set left out that way, or that a coarser LOD level lacks while its level 0 writes it, is recorded as "extra_color_set". Each application-specific attribute in render3d.Mesh.Custom is written as an accessor under its name, keeping its component type, and a coarser LOD level that lacks one its level 0 has is recorded as "custom_attribute". Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera, a light or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera, light or animation channels stay on a transform-only node named after it with a "_transform" suffix. With opts.Flatten, a skinned node's camera or light is split off the same way, onto a node with its world transform. Only LOD level 0 is written unless opts.LODs is set.
+// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. A mesh's second UV set (render3d.Mesh.UV2s, such as a glTF TEXCOORD_1 lightmap unwrap) is written as TEXCOORD_1 when the mesh also has UVs, and recorded in opts.Report.Skipped as "texcoord_1" when it does not. Its further UV sets (render3d.Mesh.ExtraUVs) follow as TEXCOORD_2, TEXCOORD_3 and so on, each written only when every lower-numbered set is, as glTF requires; a set left out that way, or that a coarser LOD level lacks while its level 0 writes it, is recorded as "extra_uv_set". Its additional vertex color sets (render3d.Mesh.ExtraColors) follow COLOR_0 as COLOR_1, COLOR_2 and so on, each written only when COLOR_0 and every lower-numbered color set are; a set left out that way, or that a coarser LOD level lacks while its level 0 writes it, is recorded as "extra_color_set". Each application-specific attribute in render3d.Mesh.Custom is written as an accessor under its name, keeping its component type, and a coarser LOD level that lacks one its level 0 has is recorded as "custom_attribute". Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera, a light or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera, light or animation channels other than weights stay on a transform-only node named after it with a "_transform" suffix. With opts.KeepSkinnedInPlace neither split happens, and every skinned mesh node stays where it is. With opts.Flatten, a skinned node's camera or light is split off the same way, onto a node with its world transform. Only LOD level 0 is written unless opts.LODs is set.
 //
 // A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
@@ -636,6 +638,9 @@ func (e *glbExporter) build() error {
 	if e.opts.Flatten && len(e.opts.Animations) > 0 {
 		return errors.New("scenemodel: ExportOptions.Animations cannot be combined with Flatten, because animation channels hold local transforms")
 	}
+	if e.opts.Flatten && e.opts.KeepSkinnedInPlace {
+		return errors.New("scenemodel: ExportOptions.KeepSkinnedInPlace cannot be combined with Flatten, which writes no hierarchy to keep a skinned node in")
+	}
 	switch e.opts.WeightFormat {
 	case WeightFloat, WeightUnsignedByte, WeightUnsignedShort:
 	default:
@@ -1116,7 +1121,8 @@ func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.No
 				}
 				e.animatedNames[ch.NodeName] = true
 			}
-			if ch.Node != nil && e.nodeIncluded(ch.Node) && !e.requiredNodes[ch.Node] {
+			// A node drawing a glTF-sourced skin is exported anyway, and a weights channel on it alone must not keep it out of gltfSkinOnRoot.
+			if ch.Node != nil && e.nodeIncluded(ch.Node) && !e.requiredNodes[ch.Node] && (ch.Path != GLBPathWeights || !e.drawsGLTFSkin(ch.Node)) {
 				e.requiredNodes[ch.Node] = true
 				required = append(required, ch.Node)
 			}
@@ -1736,19 +1742,43 @@ func (e *glbExporter) nodeAnimated(n *scene3d.Node) bool {
 	return e.animatedNodes[n] || e.animatedNames[n.Name]
 }
 
-// gltfSkinOnRoot reports that n draws a glTF-sourced skin and has nothing else to export: no exported children, camera, animation channel, joint or ancestor role, and no place in a kept layer tree. Such a node leaves the hierarchy, and exportGLTFSkinRoots writes it as a root with no transform under its own name, which glTF 2.0 evaluates the same since it ignores a skinned mesh node's transform.
-func (e *glbExporter) gltfSkinOnRoot(n *scene3d.Node) bool {
-	if !e.nodeIncluded(n) {
-		return false
+// nodeTransformAnimated reports that an animation channel of opts.Animations other than a weights channel targets n, by node, by Built.Objects ID or by name, as nodeAnimated matches them.
+func (e *glbExporter) nodeTransformAnimated(n *scene3d.Node) bool {
+	for ai := range e.opts.Animations {
+		for _, ch := range e.opts.Animations[ai].Channels {
+			if ch.Path == GLBPathWeights {
+				continue
+			}
+			switch {
+			case ch.Node != nil:
+				if ch.Node == n {
+					return true
+				}
+			case ch.NodeName != "":
+				if ch.NodeName == n.Name || e.built.Objects[ch.NodeName] == n {
+					return true
+				}
+			}
+		}
 	}
+	return false
+}
+
+// drawsGLTFSkin reports that n draws a glTF-sourced skin, not a WorldSpace envelope skin.
+func (e *glbExporter) drawsGLTFSkin(n *scene3d.Node) bool {
 	d := e.drawableByNode[n]
-	if d == nil || len(d.Parts) == 0 || !drawableHasSkin(d) || d.Skin.WorldSpace {
+	return d != nil && len(d.Parts) > 0 && drawableHasSkin(d) && !d.Skin.WorldSpace
+}
+
+// gltfSkinOnRoot reports that n draws a glTF-sourced skin and has nothing else to export: no exported children, camera, animation channel other than weights, joint or ancestor role, and no place in a kept layer tree. Such a node leaves the hierarchy, and exportGLTFSkinRoots writes it as a root with no transform under its own name, which glTF 2.0 evaluates the same since it ignores a skinned mesh node's transform; its weights channels animate the mesh it carries. It is always false with opts.KeepSkinnedInPlace.
+func (e *glbExporter) gltfSkinOnRoot(n *scene3d.Node) bool {
+	if e.opts.KeepSkinnedInPlace || !e.nodeIncluded(n) || !e.drawsGLTFSkin(n) {
 		return false
 	}
 	if _, kept := e.layerTree[n]; kept {
 		return false
 	}
-	if e.requiredJoints[n] || e.requiredNodes[n] || e.requiredAncestors[n] || e.carriesCameraOrLight(n) || e.nodeAnimated(n) || len(e.pointCloudsByNode[n]) > 0 || len(e.linesByNode[n]) > 0 {
+	if e.requiredJoints[n] || e.requiredNodes[n] || e.requiredAncestors[n] || e.carriesCameraOrLight(n) || len(e.pointCloudsByNode[n]) > 0 || len(e.linesByNode[n]) > 0 {
 		return false
 	}
 	for _, c := range n.Children() {
@@ -1756,7 +1786,7 @@ func (e *glbExporter) gltfSkinOnRoot(n *scene3d.Node) bool {
 			return false
 		}
 	}
-	return true
+	return !e.nodeTransformAnimated(n)
 }
 
 // exportGLTFSkinRoots writes every node under export root r (r included) for which gltfSkinOnRoot holds as a root node with no transform carrying its mesh and skin under the node's name, adding it to skinnedMeshRoots.
@@ -1810,7 +1840,9 @@ func (e *glbExporter) subtreeNeeded(n *scene3d.Node) bool {
 //
 // A WorldSpace skin (ObjectDoc.Skin) draws its world-space vertices with an identity model matrix, which glTF matches because it ignores a skinned mesh node's transform. For viewers that apply that transform anyway, and to satisfy the Khronos validator, the skinned mesh must sit on a root node without a transform. A skinned node that is a root without exported children, camera, animation channels or joint role is written in place with an identity transform; any other one keeps its transform, children, camera and channels without the mesh, and its mesh and skin go on a new identity root node named after it with a "_mesh" suffix, listed in the scene right after the export root it came from.
 //
-// A glTF-sourced skin evaluates the same wherever its mesh node sits, since its joint matrices undo the node's world transform at run time. A glTF-sourced skinned node with nothing else to export leaves the hierarchy (see gltfSkinOnRoot); one with exported children, a camera, animation channels or a joint role is visited here and split the other way round: the mesh and skin go on a new identity root node under the source name, which name lookups and re-import expect, and the node keeping the transform, children, camera and channels is renamed with a "_transform" suffix.
+// A glTF-sourced skin evaluates the same wherever its mesh node sits, since its joint matrices undo the node's world transform at run time. A glTF-sourced skinned node with nothing else to export leaves the hierarchy (see gltfSkinOnRoot); one with exported children, a camera, animation channels other than weights or a joint role is visited here and split the other way round: the mesh and skin go on a new identity root node under the source name, which name lookups and re-import expect, and the node keeping the transform, children, camera and channels is renamed with a "_transform" suffix.
+//
+// With opts.KeepSkinnedInPlace neither split happens: every skinned node is written here with its own name and local transform, carrying its mesh and skin, and any point or line primitives go on a child node, so the skinned mesh's primitives all carry JOINTS_0 and WEIGHTS_0.
 func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, error) {
 	if !e.subtreeNeeded(n) {
 		return -1, false, nil
@@ -1841,6 +1873,7 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 	nodeName := e.exportNodeName(n)
 	meshName := nodeName
 	switch {
+	case hasSkin && e.opts.KeepSkinnedInPlace:
 	case hasSkin && drawable.Skin.WorldSpace:
 		if root && !hasExportedChild && !hasExtraPrims && !e.requiredJoints[n] && !e.carriesCameraOrLight(n) && !e.nodeAnimated(n) {
 			localTransform = math3d.TransformIdentity()
@@ -1899,7 +1932,7 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 		}
 		gn.Mesh = &meshIdx
 	case drawable != nil && hasExtraPrims:
-		if drawable.Instances != nil || (len(drawable.morphWeights) > 0 && partsMorphUnexportable(drawable.Parts, len(drawable.morphWeights)) == "") {
+		if hasSkin || drawable.Instances != nil || (len(drawable.morphWeights) > 0 && partsMorphUnexportable(drawable.Parts, len(drawable.morphWeights)) == "") {
 			meshIdx, err = e.exportDrawableMesh(drawable)
 			if err != nil {
 				return -1, false, err
@@ -1922,7 +1955,7 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 	idx := len(e.nodes)
 	e.nodes = append(e.nodes, gn)
 	e.nodeIndex[n] = idx
-	if hasSkin && !drawable.Skin.WorldSpace && n.Name != "" {
+	if splitMesh && !drawable.Skin.WorldSpace && n.Name != "" {
 		if _, ok := e.splitTransformNodes[n.Name]; !ok {
 			e.splitTransformNodes[n.Name] = idx
 		}
