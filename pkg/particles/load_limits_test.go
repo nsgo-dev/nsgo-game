@@ -675,8 +675,9 @@ emitters3d:
 	if len(ems) != 2 {
 		t.Fatalf("got %d 3D emitters, want 2", len(ems))
 	}
-	if got := ems[0].MaxParticles; got != particles.MaxGPUParticlesLimit {
-		t.Fatalf("GPU emitter bound maxParticles = %d, want %d", got, particles.MaxGPUParticlesLimit)
+	// An effect simulates on the CPU, so the gpu definition runs at its bound fallbackMaxParticles (CPUConfig3D), not at the bound maxParticles of up to MaxGPUParticlesLimit.
+	if got := ems[0].MaxParticles; got != particles.MaxParticlesLimit {
+		t.Fatalf("GPU emitter bound maxParticles = %d, want its bound fallback %d", got, particles.MaxParticlesLimit)
 	}
 	if got := ems[0].FallbackMaxParticles; got != particles.MaxParticlesLimit {
 		t.Fatalf("GPU emitter bound fallbackMaxParticles = %d, want %d", got, particles.MaxParticlesLimit)
