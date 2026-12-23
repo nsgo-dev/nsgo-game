@@ -124,7 +124,7 @@ type Assets struct {
 	terrains         map[string]*TerrainAsset
 	shaders          map[string][]byte
 	images           map[string]image.Image
-	encodedImages    map[string]*EncodedImage
+	encodedImages    map[string]cachedEncodedImage
 	ktx2s            map[string][]byte
 	sidecars         map[string]*importsettings.File
 	sidecarLoaded    map[string]bool
@@ -151,7 +151,7 @@ func NewAssets(fsys fs.FS) *Assets {
 		terrains:         make(map[string]*TerrainAsset),
 		shaders:          make(map[string][]byte),
 		images:           make(map[string]image.Image),
-		encodedImages:    make(map[string]*EncodedImage),
+		encodedImages:    make(map[string]cachedEncodedImage),
 		ktx2s:            make(map[string][]byte),
 		sidecars:         make(map[string]*importsettings.File),
 		sidecarLoaded:    make(map[string]bool),
@@ -354,9 +354,10 @@ func (a *Assets) Image(path string) (image.Image, error) {
 	a.images[path] = img
 	if enc != nil {
 		if a.encodedImages == nil {
-			a.encodedImages = make(map[string]*EncodedImage)
+			a.encodedImages = make(map[string]cachedEncodedImage)
 		}
-		a.encodedImages[path] = enc
+		h, ok := textureImageFingerprint(img)
+		a.encodedImages[path] = cachedEncodedImage{enc: enc, hash: h, hasHash: ok}
 	}
 	return img, nil
 }
@@ -385,49 +386,66 @@ func (a *Assets) KTX2(path string) ([]byte, error) {
 	return raw, nil
 }
 
-// textureDataResolver is an internal fast path implemented by *Assets so Build can detect KTX2 textures by magic bytes regardless of file extension and preserve encoded image bytes while keeping ImageResolver and KTX2Resolver simple for custom resolvers.
-type textureDataResolver interface {
-	loadTextureData(path string) (image.Image, []byte, *EncodedImage, error)
+type cachedEncodedImage struct {
+	enc     *EncodedImage
+	hash    uint64
+	hasHash bool
 }
 
-func (a *Assets) loadTextureData(path string) (image.Image, []byte, *EncodedImage, error) {
+func cloneEncodedImage(enc *EncodedImage) *EncodedImage {
+	if enc == nil {
+		return nil
+	}
+	return &EncodedImage{Bytes: bytes.Clone(enc.Bytes), MimeType: enc.MimeType}
+}
+
+// textureDataResolver is an internal fast path implemented by *Assets so Build can detect KTX2 textures by magic bytes regardless of file extension and preserve encoded image bytes while keeping ImageResolver and KTX2Resolver simple for custom resolvers.
+type textureDataResolver interface {
+	loadTextureData(path string) (image.Image, []byte, *EncodedImage, uint64, bool, error)
+}
+
+func (a *Assets) loadTextureData(path string) (image.Image, []byte, *EncodedImage, uint64, bool, error) {
 	if err := a.check(path); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, 0, false, err
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if raw, ok := a.ktx2s[path]; ok {
-		return nil, raw, nil, nil
+		return nil, raw, nil, 0, false, nil
 	}
 	if img, ok := a.images[path]; ok {
-		return img, nil, a.encodedImages[path], nil
+		ce := a.encodedImages[path]
+		return img, nil, cloneEncodedImage(ce.enc), ce.hash, ce.hasHash, nil
 	}
 	if err := a.lfsContentError(path); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, 0, false, err
 	}
 	raw, err := readBoundedFS(a.fsys, path, maxTextureFileBytes)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("scenemodel: image %s: %w", path, err)
+		return nil, nil, nil, 0, false, fmt.Errorf("scenemodel: image %s: %w", path, err)
 	}
 	if bytes.HasPrefix(raw, ktx2.Identifier[:]) {
 		if err := validateKTX2Container(raw); err != nil {
-			return nil, nil, nil, fmt.Errorf("scenemodel: ktx2 %s: %w", path, err)
+			return nil, nil, nil, 0, false, fmt.Errorf("scenemodel: ktx2 %s: %w", path, err)
 		}
 		a.ktx2s[path] = raw
-		return nil, raw, nil, nil
+		return nil, raw, nil, 0, false, nil
 	}
 	img, enc, err := decodeImageBytes(raw)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("scenemodel: image %s: %w", path, err)
+		return nil, nil, nil, 0, false, fmt.Errorf("scenemodel: image %s: %w", path, err)
 	}
 	a.images[path] = img
+	var ce cachedEncodedImage
 	if enc != nil {
 		if a.encodedImages == nil {
-			a.encodedImages = make(map[string]*EncodedImage)
+			a.encodedImages = make(map[string]cachedEncodedImage)
 		}
-		a.encodedImages[path] = enc
+		h, ok := textureImageFingerprint(img)
+		ce = cachedEncodedImage{enc: enc, hash: h, hasHash: ok}
+		a.encodedImages[path] = ce
 	}
-	return img, nil, enc, nil
+	return img, nil, cloneEncodedImage(ce.enc), ce.hash, ce.hasHash, nil
 }
 
 // exrMagic is the OpenEXR magic number an EXR file starts with.

@@ -451,3 +451,113 @@ func TestExportGLBEncodedTexturesDeterministic(t *testing.T) {
 		t.Fatal("ExportGLB with encoded textures was not deterministic")
 	}
 }
+
+func TestExportGLBEncodedTexturesReviewRegressions(t *testing.T) {
+	jpgBytes := encodeEncodedTextureTestJPEG(t, 4, 4, color.RGBA{R: 180, G: 90, B: 40, A: 255})
+	pngBytes := encodeTestUncompressedPNG(t, 4, 4, color.NRGBA{R: 10, G: 20, B: 30, A: 255})
+
+	t.Run("empty MIME and parameterized MIME", func(t *testing.T) {
+		built := makeEncodedTextureBuilt(t,
+			&scenemodel.Texture{Name: "empty_mime", Encoded: &scenemodel.EncodedImage{Bytes: jpgBytes, MimeType: ""}, Sampler: render3d.SamplerLinearRepeat()},
+			&scenemodel.Texture{Name: "param_mime", Encoded: &scenemodel.EncodedImage{Bytes: pngBytes, MimeType: "image/png; charset=binary"}, Sampler: render3d.SamplerLinearRepeat()},
+			nil,
+		)
+		out := exportBytes(t, built, scenemodel.ExportOptions{})
+		loaded, err := gltf.Load(out, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gm := loaded.Materials[0]
+		baseImg := loaded.Textures[gm.BaseColorTexture.TextureIndex].ImageIndex()
+		if loaded.Images[baseImg].MimeType != "image/jpeg" {
+			t.Fatalf("empty mime fallback = %q, want image/jpeg", loaded.Images[baseImg].MimeType)
+		}
+		if got, err := loaded.ImageBytes(baseImg); err != nil || !bytes.Equal(got, jpgBytes) {
+			t.Fatalf("empty mime bytes mismatch (err=%v)", err)
+		}
+		emImg := loaded.Textures[gm.EmissiveTexture.TextureIndex].ImageIndex()
+		if loaded.Images[emImg].MimeType != "image/png" {
+			t.Fatalf("param mime = %q, want image/png", loaded.Images[emImg].MimeType)
+		}
+		if got, err := loaded.ImageBytes(emImg); err != nil || !bytes.Equal(got, pngBytes) {
+			t.Fatalf("param mime bytes mismatch (err=%v)", err)
+		}
+	})
+
+	t.Run("deduplication separates encoded JPEG from raw PNG and merges identical encoded bytes", func(t *testing.T) {
+		decJPG, _, err := image.Decode(bytes.NewReader(jpgBytes))
+		if err != nil {
+			t.Fatal(err)
+		}
+		built := makeEncodedTextureBuilt(t,
+			&scenemodel.Texture{Name: "jpeg_enc_1", Image: decJPG, Encoded: &scenemodel.EncodedImage{Bytes: bytes.Clone(jpgBytes), MimeType: "image/jpeg"}, Sampler: render3d.SamplerLinearRepeat()},
+			&scenemodel.Texture{Name: "jpeg_enc_2", Image: decJPG, Encoded: &scenemodel.EncodedImage{Bytes: bytes.Clone(jpgBytes), MimeType: "image/jpeg"}, Sampler: render3d.SamplerLinearRepeat()},
+			&scenemodel.Texture{Name: "raw_pixels", Image: decJPG, Sampler: render3d.SamplerLinearRepeat()},
+		)
+		out := exportBytes(t, built, scenemodel.ExportOptions{})
+		loaded, err := gltf.Load(out, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(loaded.Images) != 2 {
+			t.Fatalf("images = %d, want 2 (1 deduplicated JPEG + 1 re-encoded PNG)", len(loaded.Images))
+		}
+		gm := loaded.Materials[0]
+		if loaded.Textures[gm.BaseColorTexture.TextureIndex].ImageIndex() != loaded.Textures[gm.EmissiveTexture.TextureIndex].ImageIndex() {
+			t.Fatal("identical encoded JPEG bytes did not deduplicate to one image")
+		}
+		normIdx := loaded.Textures[gm.NormalTexture.TextureIndex].ImageIndex()
+		if loaded.Images[normIdx].MimeType != "image/png" {
+			t.Fatalf("raw pixels image mime = %q, want image/png", loaded.Images[normIdx].MimeType)
+		}
+	})
+
+	t.Run("Assets reuse detects prior in-place pixel mutation", func(t *testing.T) {
+		doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: crate
+        mesh: box
+        material: materials/crate.material.yaml
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fsys := fstest.MapFS{
+			"materials/crate.material.yaml": {Data: []byte("type: material\nversion: 1\nname: Crate\nemissiveMap:\n  texture: textures/emissive.png\nemissive: '#ffffff'\n")},
+			"textures/emissive.png":         {Data: pngBytes},
+		}
+		assets := scenemodel.NewAssets(fsys)
+		built1, err := scenemodel.Build(doc, scene3d.NewScene().Root(), assets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tex1 := built1.Drawables[0].Parts[0].Material.EmissiveTexture
+		switch img := tex1.Image.(type) {
+		case *image.NRGBA:
+			img.SetNRGBA(0, 0, color.NRGBA{R: 250, G: 240, B: 230, A: 255})
+		case *image.RGBA:
+			img.SetRGBA(0, 0, color.RGBA{R: 250, G: 240, B: 230, A: 255})
+		default:
+			t.Fatalf("unexpected decoded image type %T", tex1.Image)
+		}
+		built2, err := scenemodel.Build(doc, scene3d.NewScene().Root(), assets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := exportBytes(t, built2, scenemodel.ExportOptions{})
+		loaded, err := gltf.Load(out, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		imgIdx := loaded.Textures[loaded.Materials[0].EmissiveTexture.TextureIndex].ImageIndex()
+		gotBytes, err := loaded.ImageBytes(imgIdx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Equal(gotBytes, pngBytes) {
+			t.Fatal("reused Assets wrote stale original PNG bytes after in-place pixel mutation")
+		}
+	})
+}
