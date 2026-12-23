@@ -312,12 +312,26 @@ type flipbook2DDoc struct {
 	FrameNames  []string `json:"frameNames,omitempty" yaml:"frameNames,omitempty"`
 }
 
+type collider2DDoc struct {
+	Kind   string     `json:"kind,omitempty" yaml:"kind,omitempty"`
+	Point  *[]float32 `json:"point,omitempty" yaml:"point,omitempty,flow"`
+	Normal *[]float32 `json:"normal,omitempty" yaml:"normal,omitempty,flow"`
+	X      float32    `json:"x,omitempty" yaml:"x,omitempty"`
+	Y      float32    `json:"y,omitempty" yaml:"y,omitempty"`
+	Width  float32    `json:"width,omitempty" yaml:"width,omitempty"`
+	Height float32    `json:"height,omitempty" yaml:"height,omitempty"`
+	Radius float32    `json:"radius,omitempty" yaml:"radius,omitempty"`
+}
+
 type collisionDoc struct {
-	Enabled  bool    `json:"enabled,omitempty" yaml:"enabled,omitempty"`
-	Mode     string  `json:"mode,omitempty" yaml:"mode,omitempty"`
-	Bounce   float32 `json:"bounce,omitempty" yaml:"bounce,omitempty"`
-	Friction float32 `json:"friction,omitempty" yaml:"friction,omitempty"`
-	Radius   float32 `json:"radius,omitempty" yaml:"radius,omitempty"`
+	Enabled      bool            `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	Mode         string          `json:"mode,omitempty" yaml:"mode,omitempty"`
+	Bounce       float32         `json:"bounce,omitempty" yaml:"bounce,omitempty"`
+	Friction     float32         `json:"friction,omitempty" yaml:"friction,omitempty"`
+	Radius       float32         `json:"radius,omitempty" yaml:"radius,omitempty"`
+	LifetimeLoss float32         `json:"lifetimeLoss,omitempty" yaml:"lifetimeLoss,omitempty"`
+	MinKillSpeed float32         `json:"minKillSpeed,omitempty" yaml:"minKillSpeed,omitempty"`
+	Colliders    []collider2DDoc `json:"colliders,omitempty" yaml:"colliders,omitempty"`
 }
 
 type trailDoc struct {
@@ -783,13 +797,27 @@ func configToDoc(cfg Config, includeVersion bool, depth int, at string) (*config
 	}
 
 	col := cfg.Collision
-	if col.Enabled || col.Mode != CollideNone || col.Bounce != 0 || col.Friction != 0 || col.Radius != 0 {
+	colAt := loaderr.Join(at, "collision")
+	if isBadFloat(col.LifetimeLoss) || col.LifetimeLoss < 0 || col.LifetimeLoss > 1 {
+		return nil, loaderr.Errorf(loaderr.Join(colAt, "lifetimeLoss"), "set lifetimeLoss to a finite number in [0, 1]", "particles: collision lifetimeLoss %g must be in [0, 1]", col.LifetimeLoss)
+	}
+	if isBadFloat(col.MinKillSpeed) || col.MinKillSpeed < 0 {
+		return nil, loaderr.Errorf(loaderr.Join(colAt, "minKillSpeed"), "set minKillSpeed to a finite number >= 0", "particles: collision minKillSpeed %g must be non-negative", col.MinKillSpeed)
+	}
+	colDocs, err := colliders2DToDoc(col.Collider, loaderr.Join(colAt, "colliders"))
+	if err != nil {
+		return nil, err
+	}
+	if col.Enabled || col.Mode != CollideNone || col.Bounce != 0 || col.Friction != 0 || col.Radius != 0 || col.LifetimeLoss != 0 || col.MinKillSpeed != 0 || len(colDocs) > 0 {
 		doc.Collision = &collisionDoc{
-			Enabled:  col.Enabled,
-			Mode:     col.Mode.String(),
-			Bounce:   col.Bounce,
-			Friction: col.Friction,
-			Radius:   col.Radius,
+			Enabled:      col.Enabled,
+			Mode:         col.Mode.String(),
+			Bounce:       col.Bounce,
+			Friction:     col.Friction,
+			Radius:       col.Radius,
+			LifetimeLoss: col.LifetimeLoss,
+			MinKillSpeed: col.MinKillSpeed,
+			Colliders:    colDocs,
 		}
 	}
 
@@ -1002,16 +1030,30 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 	}
 
 	if doc.Collision != nil {
+		colAt := loaderr.Join(at, "collision")
 		mode, err := parseCollisionMode(doc.Collision.Mode)
 		if err != nil {
-			return Config{}, &loaderr.Error{Field: loaderr.Join(at, "collision", "mode"), Problem: err.Error(), Expected: `"none", "stop", "bounce" or "kill"`, Fix: "use one of the collision modes, or remove mode for none", Err: err}
+			return Config{}, &loaderr.Error{Field: loaderr.Join(colAt, "mode"), Problem: err.Error(), Expected: `"none", "stop", "bounce", "kill" or "stick"`, Fix: "use one of the collision modes, or remove mode for none", Err: err}
+		}
+		if isBadFloat(doc.Collision.LifetimeLoss) || doc.Collision.LifetimeLoss < 0 || doc.Collision.LifetimeLoss > 1 {
+			return Config{}, loaderr.Errorf(loaderr.Join(colAt, "lifetimeLoss"), "set lifetimeLoss to a finite number in [0, 1]", "particles: collision lifetimeLoss %g must be in [0, 1]", doc.Collision.LifetimeLoss)
+		}
+		if isBadFloat(doc.Collision.MinKillSpeed) || doc.Collision.MinKillSpeed < 0 {
+			return Config{}, loaderr.Errorf(loaderr.Join(colAt, "minKillSpeed"), "set minKillSpeed to a finite number >= 0", "particles: collision minKillSpeed %g must be non-negative", doc.Collision.MinKillSpeed)
+		}
+		collider, err := colliders2DFromDoc(doc.Collision.Colliders, loaderr.Join(colAt, "colliders"))
+		if err != nil {
+			return Config{}, err
 		}
 		cfg.Collision = CollisionConfig{
-			Enabled:  doc.Collision.Enabled,
-			Mode:     mode,
-			Bounce:   doc.Collision.Bounce,
-			Friction: doc.Collision.Friction,
-			Radius:   doc.Collision.Radius,
+			Enabled:      doc.Collision.Enabled,
+			Mode:         mode,
+			Bounce:       doc.Collision.Bounce,
+			Friction:     doc.Collision.Friction,
+			Radius:       doc.Collision.Radius,
+			LifetimeLoss: doc.Collision.LifetimeLoss,
+			MinKillSpeed: doc.Collision.MinKillSpeed,
+			Collider:     collider,
 		}
 	}
 
@@ -1328,6 +1370,7 @@ func validateConfigFloats(cfg Config) error {
 		cfg.Shape.radius, cfg.Shape.innerRadius, cfg.Shape.width, cfg.Shape.height, cfg.Shape.length,
 		cfg.Shape.arc, cfg.Shape.Offset.X, cfg.Shape.Offset.Y, cfg.Shape.Rotation, cfg.Shape.Scale.X, cfg.Shape.Scale.Y,
 		cfg.Collision.Bounce, cfg.Collision.Friction, cfg.Collision.Radius,
+		cfg.Collision.LifetimeLoss, cfg.Collision.MinKillSpeed,
 	}
 	for _, v := range floats {
 		if isBadFloat(v) {
@@ -1680,9 +1723,193 @@ func parseCollisionMode(s string) (CollisionMode, error) {
 		return CollideBounce, nil
 	case "kill":
 		return CollideKill, nil
+	case "stick":
+		return CollideStick, nil
 	default:
 		return CollideNone, fmt.Errorf("particles: unknown collision mode %q", s)
 	}
+}
+
+func hasSerializableCollider2D(c Collider) bool {
+	if c == nil {
+		return false
+	}
+	switch v := c.(type) {
+	case *PlaneCollider:
+		return v != nil
+	case *RectCollider:
+		return v != nil
+	case *CircleCollider:
+		return v != nil
+	case MultiCollider:
+		for _, sub := range v {
+			if hasSerializableCollider2D(sub) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func colliders2DToDoc(c Collider, at string) ([]collider2DDoc, error) {
+	if c == nil {
+		return nil, nil
+	}
+	var out []collider2DDoc
+	var appendOne func(col Collider) error
+	appendOne = func(col Collider) error {
+		if col == nil {
+			return nil
+		}
+		switch v := col.(type) {
+		case MultiCollider:
+			for _, sub := range v {
+				if err := appendOne(sub); err != nil {
+					return err
+				}
+			}
+		case *PlaneCollider:
+			if v == nil {
+				return nil
+			}
+			colAt := loaderr.Join(at, len(out))
+			if isBadFloat(v.X) || isBadFloat(v.Y) {
+				return loaderr.Errorf(loaderr.Join(colAt, "point"), "use finite [x, y] coordinates for a plane collider", "particles: plane collider point contains NaN or Inf")
+			}
+			if isBadFloat(v.NX) || isBadFloat(v.NY) {
+				return loaderr.Errorf(loaderr.Join(colAt, "normal"), "use finite [nx, ny] normal components for a plane collider", "particles: plane collider normal contains NaN or Inf")
+			}
+			if v.NX*v.NX+v.NY*v.NY <= 1e-12 {
+				return loaderr.Errorf(loaderr.Join(colAt, "normal"), "set a non-zero outward normal such as [0, -1]", "particles: plane collider normal must be non-zero")
+			}
+			n := []float32{v.NX, v.NY}
+			d := collider2DDoc{
+				Kind:   "plane",
+				Normal: &n,
+			}
+			if v.X != 0 || v.Y != 0 {
+				p := []float32{v.X, v.Y}
+				d.Point = &p
+			}
+			out = append(out, d)
+		case *RectCollider:
+			if v == nil {
+				return nil
+			}
+			colAt := loaderr.Join(at, len(out))
+			if isBadFloat(v.X) || isBadFloat(v.Y) || isBadFloat(v.W) || isBadFloat(v.H) {
+				return loaderr.Errorf(colAt, "use finite numbers in rect collider", "particles: rect collider contains NaN or Inf")
+			}
+			if !(v.W > 0) {
+				return loaderr.Errorf(loaderr.Join(colAt, "width"), "set width to a finite number > 0", "particles: rect collider width must be positive")
+			}
+			if !(v.H > 0) {
+				return loaderr.Errorf(loaderr.Join(colAt, "height"), "set height to a finite number > 0", "particles: rect collider height must be positive")
+			}
+			out = append(out, collider2DDoc{
+				Kind:   "rect",
+				X:      v.X,
+				Y:      v.Y,
+				Width:  v.W,
+				Height: v.H,
+			})
+		case *CircleCollider:
+			if v == nil {
+				return nil
+			}
+			colAt := loaderr.Join(at, len(out))
+			if isBadFloat(v.X) || isBadFloat(v.Y) || isBadFloat(v.Radius) {
+				return loaderr.Errorf(colAt, "use finite numbers in circle collider", "particles: circle collider contains NaN or Inf")
+			}
+			if !(v.Radius > 0) {
+				return loaderr.Errorf(loaderr.Join(colAt, "radius"), "set radius to a finite number > 0", "particles: circle collider radius must be positive")
+			}
+			out = append(out, collider2DDoc{
+				Kind:   "circle",
+				X:      v.X,
+				Y:      v.Y,
+				Radius: v.Radius,
+			})
+		}
+		return nil
+	}
+	if err := appendOne(c); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func colliders2DFromDoc(docs []collider2DDoc, at string) (Collider, error) {
+	if len(docs) == 0 {
+		return nil, nil
+	}
+	out := make(MultiCollider, 0, len(docs))
+	for i := range docs {
+		d := &docs[i]
+		colAt := loaderr.Join(at, i)
+		switch d.Kind {
+		case "plane":
+			if d.X != 0 || d.Y != 0 || d.Width != 0 || d.Height != 0 || d.Radius != 0 {
+				return nil, loaderr.Errorf(colAt, "a plane collider accepts only point and normal", "particles: plane collider does not accept x, y, width, height or radius")
+			}
+			var px, py float32
+			if d.Point != nil {
+				if len(*d.Point) != 2 {
+					return nil, loaderr.Errorf(loaderr.Join(colAt, "point"), "write point as [x, y]", "particles: plane collider point must have 2 numbers")
+				}
+				px, py = (*d.Point)[0], (*d.Point)[1]
+				if isBadFloat(px) || isBadFloat(py) {
+					return nil, loaderr.Errorf(loaderr.Join(colAt, "point"), "use finite [x, y] coordinates for a plane collider", "particles: plane collider point contains NaN or Inf")
+				}
+			}
+			if d.Normal == nil || len(*d.Normal) != 2 {
+				return nil, loaderr.Errorf(loaderr.Join(colAt, "normal"), "write a non-zero outward normal as [nx, ny]", "particles: plane collider requires normal [nx, ny]")
+			}
+			nx, ny := (*d.Normal)[0], (*d.Normal)[1]
+			if isBadFloat(nx) || isBadFloat(ny) {
+				return nil, loaderr.Errorf(loaderr.Join(colAt, "normal"), "use finite [nx, ny] normal components for a plane collider", "particles: plane collider normal contains NaN or Inf")
+			}
+			if nx*nx+ny*ny <= 1e-12 {
+				return nil, loaderr.Errorf(loaderr.Join(colAt, "normal"), "set a non-zero outward normal such as [0, -1]", "particles: plane collider normal must be non-zero")
+			}
+			out = append(out, &PlaneCollider{X: px, Y: py, NX: nx, NY: ny})
+		case "rect":
+			if d.Point != nil || d.Normal != nil || d.Radius != 0 {
+				return nil, loaderr.Errorf(colAt, "a rect collider accepts only x, y, width and height", "particles: rect collider does not accept point, normal or radius")
+			}
+			if isBadFloat(d.X) || isBadFloat(d.Y) || isBadFloat(d.Width) || isBadFloat(d.Height) {
+				return nil, loaderr.Errorf(colAt, "use finite numbers in rect collider", "particles: rect collider contains NaN or Inf")
+			}
+			if !(d.Width > 0) {
+				return nil, loaderr.Errorf(loaderr.Join(colAt, "width"), "set width to a finite number > 0", "particles: rect collider width must be positive")
+			}
+			if !(d.Height > 0) {
+				return nil, loaderr.Errorf(loaderr.Join(colAt, "height"), "set height to a finite number > 0", "particles: rect collider height must be positive")
+			}
+			out = append(out, &RectCollider{X: d.X, Y: d.Y, W: d.Width, H: d.Height})
+		case "circle":
+			if d.Point != nil || d.Normal != nil || d.Width != 0 || d.Height != 0 {
+				return nil, loaderr.Errorf(colAt, "a circle collider accepts only x, y and radius", "particles: circle collider does not accept point, normal, width or height")
+			}
+			if isBadFloat(d.X) || isBadFloat(d.Y) || isBadFloat(d.Radius) {
+				return nil, loaderr.Errorf(colAt, "use finite numbers in circle collider", "particles: circle collider contains NaN or Inf")
+			}
+			if !(d.Radius > 0) {
+				return nil, loaderr.Errorf(loaderr.Join(colAt, "radius"), "set radius to a finite number > 0", "particles: circle collider radius must be positive")
+			}
+			out = append(out, &CircleCollider{X: d.X, Y: d.Y, Radius: d.Radius})
+		default:
+			return nil, &loaderr.Error{
+				Field:    loaderr.Join(colAt, "kind"),
+				Problem:  fmt.Sprintf("particles: unknown 2D collider kind %q", d.Kind),
+				Expected: `"plane", "rect" or "circle"`,
+				Fix:      "set collider kind to plane, rect or circle",
+			}
+		}
+	}
+	return out, nil
 }
 
 func parseSubEmitterTrigger(s string) (SubEmitterTrigger, error) {
@@ -1917,11 +2144,18 @@ func (e *Emitter) ReloadConfig(cfg Config) {
 		}
 	}
 
-	// Preserve the runtime Collider, which a loaded definition cannot carry.
+	// Replace file-authored colliders when cfg defines them; when cfg defines none,
+	// preserve a runtime-set Collider while clearing a collider that came from an earlier config.
 	prevCollider := e.Collision.Collider
+	wasLoaded := sameColliderRef(prevCollider, e.loadedCollider)
 	e.Collision = cloned.Collision
-	if e.Collision.Collider == nil {
+	if e.Collision.Collider != nil {
+		e.loadedCollider = e.Collision.Collider
+	} else if !wasLoaded && prevCollider != nil {
 		e.Collision.Collider = prevCollider
+		e.loadedCollider = nil
+	} else {
+		e.loadedCollider = nil
 	}
 
 	if cloned.Trail != nil {
@@ -2512,6 +2746,9 @@ func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent
 	}
 
 	col := cfg.Collision
+	if col.LifetimeLoss != 0 || col.MinKillSpeed != 0 || hasSerializableCollider2D(col.Collider) {
+		return nil, false, nil
+	}
 	if col.Enabled || col.Mode != CollideNone || col.Bounce != 0 || col.Friction != 0 || col.Radius != 0 {
 		dst = appendYAMLIndent(dst, indent)
 		dst = append(dst, "collision:\n"...)

@@ -196,18 +196,44 @@ type ColorStopDoc struct {
 	Ease string `yaml:"ease,omitempty" schema:"enum=linear|step|smooth|easeIn|easeOut"`
 }
 
+// Collider2DDoc describes one 2D particle collider in YAML.
+type Collider2DDoc struct {
+	// Kind selects the obstacle shape: "plane", "rect" or "circle".
+	Kind string `yaml:"kind" schema:"required,enum=plane|rect|circle"`
+	// Point is a point [x, y] on the line for a "plane" collider (defaults to [0, 0]).
+	Point *[2]float32 `yaml:"point,omitempty"`
+	// Normal is the non-zero outward normal [nx, ny] for a "plane" collider.
+	Normal *[2]float32 `yaml:"normal,omitempty"`
+	// X is the left edge of a "rect" collider or center X of a "circle" collider.
+	X float32 `yaml:"x,omitempty"`
+	// Y is the top edge of a "rect" collider or center Y of a "circle" collider.
+	Y float32 `yaml:"y,omitempty"`
+	// Width is the positive width in points of a "rect" collider.
+	Width float32 `yaml:"width,omitempty" schema:"exclusiveMinimum=0"`
+	// Height is the positive height in points of a "rect" collider.
+	Height float32 `yaml:"height,omitempty" schema:"exclusiveMinimum=0"`
+	// Radius is the positive radius in points of a "circle" collider.
+	Radius float32 `yaml:"radius,omitempty" schema:"exclusiveMinimum=0"`
+}
+
 // CollisionDoc describes particle collision settings in YAML.
 type CollisionDoc struct {
-	// Enabled turns particle collision checking on when a runtime Collider is attached.
+	// Enabled turns particle collision checking on when colliders or a runtime Collider are attached.
 	Enabled bool `yaml:"enabled,omitempty"`
-	// Mode selects the impact response: "none", "stop", "bounce" or "kill".
-	Mode string `yaml:"mode,omitempty" schema:"enum=none|stop|bounce|kill"`
+	// Mode selects the impact response: "none", "stop", "bounce", "kill" or "stick".
+	Mode string `yaml:"mode,omitempty" schema:"enum=none|stop|bounce|kill|stick"`
 	// Bounce is the restitution factor applied to normal velocity in "bounce" mode.
 	Bounce float32 `yaml:"bounce,omitempty"`
 	// Friction damps tangential velocity on impact in "bounce" mode, clamped to [0, 1].
 	Friction float32 `yaml:"friction,omitempty"`
 	// Radius is the particle collision radius in points.
 	Radius float32 `yaml:"radius,omitempty"`
+	// LifetimeLoss is the fraction of each particle's total lifetime in [0, 1] removed on each collision.
+	LifetimeLoss float32 `yaml:"lifetimeLoss,omitempty" schema:"minimum=0,maximum=1"`
+	// MinKillSpeed removes a particle on collision when its post-response speed is below this threshold (>= 0; 0 disables).
+	MinKillSpeed float32 `yaml:"minKillSpeed,omitempty" schema:"minimum=0"`
+	// Colliders lists 2D obstacles (plane, rect, circle) decoded into a MultiCollider on load.
+	Colliders []Collider2DDoc `yaml:"colliders,omitempty"`
 }
 
 // TrailDoc describes per-particle ribbon trail settings in YAML.

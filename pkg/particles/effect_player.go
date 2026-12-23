@@ -94,6 +94,7 @@ type EffectPlayer struct {
 	cull              EffectCull
 	zOverride         int
 	hasZOverride      bool
+	collider          Collider
 	err               error
 }
 
@@ -431,6 +432,19 @@ func (p *EffectPlayer) ClearZ() {
 	p.hasZOverride = false
 	for _, s := range p.slots {
 		s.emitter.Z = s.resolved.Z
+	}
+}
+
+// SetCollider attaches a runtime 2D collider to every 2D emitter in the effect,
+// combining it with any file-authored colliders on each emitter. Passing nil
+// restores each emitter's file-authored colliders only.
+func (p *EffectPlayer) SetCollider(c Collider) {
+	if p == nil {
+		return
+	}
+	p.collider = c
+	for _, s := range p.slots {
+		s.emitter.Collision.Collider = combineColliders(s.resolved.Collision.Collider, p.collider)
 	}
 }
 
@@ -1022,6 +1036,9 @@ func (p *EffectPlayer) applyParams(force bool) {
 		s.offsetX, s.offsetY = ox, oy
 		s.resolved = cfg
 		s.emitter.ReloadConfig(cfg)
+		if p.collider != nil {
+			s.emitter.Collision.Collider = combineColliders(s.resolved.Collision.Collider, p.collider)
+		}
 	}
 	for _, s := range p.slots3D {
 		cfg := s.cfg.clone()

@@ -2185,6 +2185,50 @@ func (m *sceneMerger) mergeParticles(st *sideTracker, ctx conflictCtx, prefix st
 		Params:     m.mergeAnyMap(st, ctx, prefix+".params", b.Params, ours.Params, theirs.Params),
 		Autostart:  mergePtr(m, st, ctx, prefix+".autostart", b.Autostart, ours.Autostart, theirs.Autostart),
 		OnFinished: mergeScalar(m, st, ctx, prefix+".onFinished", b.OnFinished, ours.OnFinished, theirs.OnFinished),
+		Collision:  m.mergeParticlesCollision(st, ctx, prefix+".collision", b.Collision, ours.Collision, theirs.Collision),
+	}
+}
+
+func (m *sceneMerger) mergeParticlesCollision(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *ParticlesCollisionRef) *ParticlesCollisionRef {
+	if ptrEqual(ours, theirs) {
+		if !ptrEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return clonePtr(ours)
+	}
+	if ptrEqual(ours, base) {
+		st.mark(false, true)
+		return clonePtr(theirs)
+	}
+	if ptrEqual(theirs, base) {
+		st.mark(true, false)
+		return clonePtr(ours)
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return clonePtr(ours)
+	}
+	b := base
+	if b == nil {
+		b = &ParticlesCollisionRef{}
+	}
+	return &ParticlesCollisionRef{
+		Tilemap: mergeScalar(m, st, ctx, prefix+".tilemap", b.Tilemap, ours.Tilemap, theirs.Tilemap),
 	}
 }
 
@@ -4872,7 +4916,8 @@ func particlesEqual(a, b *ParticlesRef) bool {
 	return a.File == b.File && a.Effect == b.Effect && a.Atlas == b.Atlas &&
 		reflect.DeepEqual(a.Params, b.Params) &&
 		ptrEqual(a.Autostart, b.Autostart) &&
-		a.OnFinished == b.OnFinished
+		a.OnFinished == b.OnFinished &&
+		ptrEqual(a.Collision, b.Collision)
 }
 
 func layerMetaEqual(a, b *LayerDoc) bool {
@@ -5182,6 +5227,7 @@ func cloneParticles(p *ParticlesRef) *ParticlesRef {
 	out := *p
 	out.Params = cloneAnyMap(p.Params)
 	out.Autostart = clonePtr(p.Autostart)
+	out.Collision = clonePtr(p.Collision)
 	return &out
 }
 func cloneLayerMeta(l *LayerDoc) *LayerDoc {

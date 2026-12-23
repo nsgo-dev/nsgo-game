@@ -1760,6 +1760,9 @@ func buildSubtreeObject(
 		bo.Emitter = em
 		bo.emitterBaseRot = cfg.Rotation
 		bo.emitterZ = em.Z
+		if err := bindOneParticleTilemapCollider(scene, bl, bo, nil); err != nil {
+			return nil, err
+		}
 		bo.syncEmitterAppearance()
 		*emitters = append(*emitters, bo)
 		*ownDrawables = append(*ownDrawables, layerDrawable{z: bo.emitterZ, emitter: bo})

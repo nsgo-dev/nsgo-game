@@ -377,10 +377,18 @@ type Collider3D struct {
 	Radius   float32
 	Rotation math3d.Quat
 	// Scale is the uniform scale of a Collider3DSDF's grid or function; 0 means 1. Other kinds ignore it.
-	Scale    float32
+	Scale float32
+	// Mode selects how particles respond on impact: CollideBounce (default when zero and Kill is false),
+	// CollideStop, CollideStick, or CollideKill. Setting Kill: true with zero Mode is equivalent to CollideKill.
+	Mode     CollisionMode
 	Bounce   float32
 	Friction float32
-	Kill     bool
+	// Kill is the legacy boolean shorthand for Mode: CollideKill.
+	Kill bool
+	// LifetimeLoss is the fraction of a particle's total lifetime in [0, 1] removed on each collision.
+	LifetimeLoss float32
+	// MinKillSpeed removes a particle on collision when its post-response speed is below this threshold (>= 0; 0 disables).
+	MinKillSpeed float32
 
 	// SDF is an optional serializable 3D signed distance grid for Collider3DSDF.
 	SDF *SDFGrid3D
@@ -399,6 +407,16 @@ func (c Collider3D) clone() Collider3D {
 	out.SDF = c.SDF.clone()
 	out.HeightGrid = c.HeightGrid.clone()
 	return out
+}
+
+func (c *Collider3D) effectiveMode() CollisionMode {
+	if c.Mode != CollideNone {
+		return c.Mode
+	}
+	if c.Kill {
+		return CollideKill
+	}
+	return CollideBounce
 }
 
 // PlaneCollider3D returns an infinite plane collider through point with outward normal.

@@ -1316,14 +1316,14 @@ func drawParticles3DAttractorsGizmos(d *core.Drawing, proj p3dCameraProj, pal th
 }
 
 type p3dProjectedParticle struct {
-	sx, sy     float32
-	sx2, sy2   float32
-	hasStreak  bool
-	depth      float32
-	radius     float32
-	color      core.Color
-	alpha      float32
-	additive   bool
+	sx, sy    float32
+	sx2, sy2  float32
+	hasStreak bool
+	depth     float32
+	radius    float32
+	color     core.Color
+	alpha     float32
+	additive  bool
 }
 
 func drawParticles3DLiveParticles(d *core.Drawing, proj p3dCameraProj, pal theme.Palette, root *particles.Emitter3D) {
@@ -2613,11 +2613,15 @@ func particles3DMotionSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 			),
 			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-init-rot-min", ed.T("particles.initRotMin"), 86,
 				func() float64 { return float64(activeCfg().InitialRotationMin) },
-				func(v float64) { ed.report(ed.SetParticles3DInitialRotation(float32(v), activeCfg().InitialRotationMax)) },
+				func(v float64) {
+					ed.report(ed.SetParticles3DInitialRotation(float32(v), activeCfg().InitialRotationMax))
+				},
 			),
 			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-init-rot-max", ed.T("particles.initRotMax"), 86,
 				func() float64 { return float64(activeCfg().InitialRotationMax) },
-				func(v float64) { ed.report(ed.SetParticles3DInitialRotation(activeCfg().InitialRotationMin, float32(v))) },
+				func(v float64) {
+					ed.report(ed.SetParticles3DInitialRotation(activeCfg().InitialRotationMin, float32(v)))
+				},
 			),
 			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-rot-spd-min", ed.T("particles.rotSpdMin"), 86,
 				func() float64 { return float64(activeCfg().RotationSpeedMin) },
@@ -2679,15 +2683,27 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 			),
 			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-turb-strength", ed.T("particles3d.turbStrength"), 84,
 				func() float64 { return float64(activeCfg().Turbulence.Strength) },
-				func(v float64) { t := activeCfg().Turbulence; t.Strength = float32(v); ed.report(ed.SetParticles3DTurbulence(t)) },
+				func(v float64) {
+					t := activeCfg().Turbulence
+					t.Strength = float32(v)
+					ed.report(ed.SetParticles3DTurbulence(t))
+				},
 			),
 			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-turb-scale", ed.T("particles3d.turbScale"), 78,
 				func() float64 { return float64(activeCfg().Turbulence.Scale) },
-				func(v float64) { t := activeCfg().Turbulence; t.Scale = float32(v); ed.report(ed.SetParticles3DTurbulence(t)) },
+				func(v float64) {
+					t := activeCfg().Turbulence
+					t.Scale = float32(v)
+					ed.report(ed.SetParticles3DTurbulence(t))
+				},
 			),
 			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-turb-speed", ed.T("particles3d.turbSpeed"), 78,
 				func() float64 { return float64(activeCfg().Turbulence.Speed) },
-				func(v float64) { t := activeCfg().Turbulence; t.Speed = float32(v); ed.report(ed.SetParticles3DTurbulence(t)) },
+				func(v float64) {
+					t := activeCfg().Turbulence
+					t.Speed = float32(v)
+					ed.report(ed.SetParticles3DTurbulence(t))
+				},
 			),
 		},
 	}
@@ -2892,26 +2908,86 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 						ed.report(ed.SetParticles3DCollider(idx, col))
 					},
 				),
-				ui.Checkbox{
-					TestID:   fmt.Sprintf("particles3d-col-kill-%d", idx),
-					Text:     ed.T("particles3d.kill"),
-					Label:    ed.T("particles3d.kill"),
-					Disabled: disabled,
-					Checked: func() bool {
-						_ = cfgRev.Get()
-						c := activeCfg()
-						return idx < len(c.Colliders) && c.Colliders[idx].Kill
+				p3dSelectField(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-col-mode-%d", idx), ed.T("particles.mode"), 88,
+					[]ui.Option[string]{
+						{Value: "bounce", Label: ed.T("particles.collideBounce")},
+						{Value: "stop", Label: ed.T("particles.collideStop")},
+						{Value: "stick", Label: ed.T("particles.collideStick")},
+						{Value: "kill", Label: ed.T("particles.collideKill")},
 					},
-					OnChange: func(on bool) {
+					func() string {
+						c := activeCfg()
+						if idx >= len(c.Colliders) {
+							return "bounce"
+						}
+						col := c.Colliders[idx]
+						if col.Mode != particles.CollideNone {
+							return col.Mode.String()
+						}
+						if col.Kill {
+							return "kill"
+						}
+						return "bounce"
+					},
+					func(v string) {
 						c := activeCfg()
 						if idx >= len(c.Colliders) {
 							return
 						}
 						col := c.Colliders[idx]
-						col.Kill = on
+						col.Kill = false
+						switch v {
+						case "stop":
+							col.Mode = particles.CollideStop
+						case "stick":
+							col.Mode = particles.CollideStick
+						case "kill":
+							col.Mode = particles.CollideKill
+						default:
+							col.Mode = particles.CollideBounce
+						}
 						ed.report(ed.SetParticles3DCollider(idx, col))
 					},
-				},
+				),
+				p3dFloatFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-col-lifetime-loss-%d", idx), ed.T("particles.lifetimeLoss"), 72,
+					func() float64 {
+						c := activeCfg()
+						if idx >= len(c.Colliders) {
+							return 0
+						}
+						return float64(c.Colliders[idx].LifetimeLoss)
+					},
+					func(v float64) {
+						c := activeCfg()
+						if idx >= len(c.Colliders) {
+							return
+						}
+						col := c.Colliders[idx]
+						col.LifetimeLoss = clamp01f32(float32(v))
+						ed.report(ed.SetParticles3DCollider(idx, col))
+					},
+				),
+				p3dFloatFieldCompact(cx, ed, cfgRev, disabled, fmt.Sprintf("particles3d-col-min-kill-speed-%d", idx), ed.T("particles.minKillSpeed"), 72,
+					func() float64 {
+						c := activeCfg()
+						if idx >= len(c.Colliders) {
+							return 0
+						}
+						return float64(c.Colliders[idx].MinKillSpeed)
+					},
+					func(v float64) {
+						c := activeCfg()
+						if idx >= len(c.Colliders) {
+							return
+						}
+						col := c.Colliders[idx]
+						if v < 0 {
+							v = 0
+						}
+						col.MinKillSpeed = float32(v)
+						ed.report(ed.SetParticles3DCollider(idx, col))
+					},
+				),
 				p3dButton(cx, ed, fmt.Sprintf("particles3d-col-remove-%d", idx), func() string { return ed.T("particles.remove") }, false, disabled, func() {
 					ed.report(ed.RemoveParticles3DCollider(idx))
 				}),
@@ -3029,7 +3105,11 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 			),
 			p3dFloatFieldCompact(cx, ed, cfgRev, disabled, "particles3d-fb-fps", "FPS", 68,
 				func() float64 { return float64(activeCfg().Flipbook.FPS) },
-				func(v float64) { fb := activeCfg().Flipbook; fb.FPS = float32(v); ed.report(ed.SetParticles3DFlipbook(fb)) },
+				func(v float64) {
+					fb := activeCfg().Flipbook
+					fb.FPS = float32(v)
+					ed.report(ed.SetParticles3DFlipbook(fb))
+				},
 			),
 			ui.Checkbox{
 				TestID:   "particles3d-fb-loop",
@@ -3045,7 +3125,11 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 				Label:    ed.T("particles3d.randomStart"),
 				Disabled: disabled,
 				Checked:  func() bool { _ = cfgRev.Get(); return activeCfg().Flipbook.RandomStart },
-				OnChange: func(on bool) { fb := activeCfg().Flipbook; fb.RandomStart = on; ed.report(ed.SetParticles3DFlipbook(fb)) },
+				OnChange: func(on bool) {
+					fb := activeCfg().Flipbook
+					fb.RandomStart = on
+					ed.report(ed.SetParticles3DFlipbook(fb))
+				},
 			},
 		},
 	}

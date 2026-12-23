@@ -211,6 +211,7 @@ func (c Config) clone() Config {
 		out.FrameNames = append([]string(nil), c.FrameNames...)
 	}
 	out.Flipbook = c.Flipbook.clone()
+	out.Collision.Collider = cloneCollider2D(c.Collision.Collider)
 	if len(c.Attractors) > 0 {
 		out.Attractors = make([]Attractor2D, len(c.Attractors))
 		for i := range c.Attractors {

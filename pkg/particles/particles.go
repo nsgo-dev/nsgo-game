@@ -61,6 +61,7 @@ type Particle struct {
 	anchorY         float32
 	hasAnchor       bool
 	inContact       bool
+	stuck           bool
 }
 
 // Burst schedules an automatic burst of particles during Emitter.Update.
@@ -227,6 +228,7 @@ type Emitter struct {
 	speedScale     float64
 	speedScaleSet  bool
 	suppressEvents bool
+	loadedCollider Collider
 }
 
 // Update advances live particles by dt, removes expired ones, resolves collisions, updates trails and sub-emitters, and emits new particles at Rate.
@@ -344,132 +346,164 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 		}
 
 		prevPX, prevPY := p.X, p.Y
-		p.VX += e.GravityX * dtSec
-		p.VY += e.GravityY * dtSec
-		if p.damping > 0 {
-			speed := float32(math.Hypot(float64(p.VX), float64(p.VY)))
-			if speed > 0 {
-				factor := float32(math.Max(0, float64(speed-p.damping*dtSec)) / float64(speed))
-				p.VX *= factor
-				p.VY *= factor
-			}
-		}
-		if p.radialAccel != 0 || p.tangentialAccel != 0 {
-			// The emitter's position is the origin of local space, and X, Y in world space.
-			dx, dy := p.X, p.Y
-			if !isLocal {
-				dx, dy = p.X-e.X, p.Y-e.Y
-			}
-			if dist := float32(math.Hypot(float64(dx), float64(dy))); dist > 0 {
-				nx, ny := dx/dist, dy/dist
-				p.VX += (nx*p.radialAccel - ny*p.tangentialAccel) * dtSec
-				p.VY += (ny*p.radialAccel + nx*p.tangentialAccel) * dtSec
-			}
-		}
-		if hasAttractors || hasTurbulence {
-			wx, wy := p.X, p.Y
-			if isLocal {
-				wx, wy = e.particleLocalToWorld(p, p.X, p.Y)
-			}
-			var extAX, extAY float32
-			if hasAttractors {
-				for ai := range e.Attractors {
-					ax, ay := e.Attractors[ai].accel(wx, wy)
-					extAX += ax
-					extAY += ay
+		if !p.stuck {
+			p.VX += e.GravityX * dtSec
+			p.VY += e.GravityY * dtSec
+			if p.damping > 0 {
+				speed := float32(math.Hypot(float64(p.VX), float64(p.VY)))
+				if speed > 0 {
+					factor := float32(math.Max(0, float64(speed-p.damping*dtSec)) / float64(speed))
+					p.VX *= factor
+					p.VY *= factor
 				}
 			}
-			if hasTurbulence {
-				tx, ty := e.Turbulence.accel(wx, wy, simTimeSec, e.Seed)
-				extAX += tx
-				extAY += ty
+			if p.radialAccel != 0 || p.tangentialAccel != 0 {
+				// The emitter's position is the origin of local space, and X, Y in world space.
+				dx, dy := p.X, p.Y
+				if !isLocal {
+					dx, dy = p.X-e.X, p.Y-e.Y
+				}
+				if dist := float32(math.Hypot(float64(dx), float64(dy))); dist > 0 {
+					nx, ny := dx/dist, dy/dist
+					p.VX += (nx*p.radialAccel - ny*p.tangentialAccel) * dtSec
+					p.VY += (ny*p.radialAccel + nx*p.tangentialAccel) * dtSec
+				}
 			}
-			if isLocal && e.Rotation != 0 {
-				extAX, extAY = e.worldDirToLocal(extAX, extAY)
+			if hasAttractors || hasTurbulence {
+				wx, wy := p.X, p.Y
+				if isLocal {
+					wx, wy = e.particleLocalToWorld(p, p.X, p.Y)
+				}
+				var extAX, extAY float32
+				if hasAttractors {
+					for ai := range e.Attractors {
+						ax, ay := e.Attractors[ai].accel(wx, wy)
+						extAX += ax
+						extAY += ay
+					}
+				}
+				if hasTurbulence {
+					tx, ty := e.Turbulence.accel(wx, wy, simTimeSec, e.Seed)
+					extAX += tx
+					extAY += ty
+				}
+				if isLocal && e.Rotation != 0 {
+					extAX, extAY = e.worldDirToLocal(extAX, extAY)
+				}
+				if !isBadFloat(extAX) && !isBadFloat(extAY) {
+					p.VX += extAX * dtSec
+					p.VY += extAY * dtSec
+				}
 			}
-			if !isBadFloat(extAX) && !isBadFloat(extAY) {
-				p.VX += extAX * dtSec
-				p.VY += extAY * dtSec
-			}
-		}
-		p.X += p.VX * dtSec
-		p.Y += p.VY * dtSec
+			p.X += p.VX * dtSec
+			p.Y += p.VY * dtSec
 
-		if collideActive {
-			wPrevX, wPrevY := prevPX, prevPY
-			wx, wy := p.X, p.Y
-			if isLocal {
-				wPrevX, wPrevY = e.particleLocalToWorld(p, prevPX, prevPY)
-				wx, wy = e.particleLocalToWorld(p, p.X, p.Y)
-			}
-			hit, hitX, hitY, nx, ny := e.Collision.Collider.ResolveParticle(wPrevX, wPrevY, wx, wy, e.Collision.Radius)
-			if hit {
-				wasInContact := p.inContact
-				p.inContact = true
-				var wvx, wvy float32
-				if (hasEvents || hasSubs) && (!wasInContact || e.Collision.Mode == CollideKill) {
-					wvx, wvy = e.localVelToWorld(p.VX, p.VY)
-					if hasEvents {
-						events = append(events, ParticleEvent{Kind: ParticleEventCollision, X: hitX, Y: hitY, VX: wvx, VY: wvy})
-					}
-					if hasSubs {
-						e.triggerSubEmitters(TriggerOnCollision, hitX, hitY, wvx, wvy)
-					}
+			if collideActive {
+				wPrevX, wPrevY := prevPX, prevPY
+				wx, wy := p.X, p.Y
+				if isLocal {
+					wPrevX, wPrevY = e.particleLocalToWorld(p, prevPX, prevPY)
+					wx, wy = e.particleLocalToWorld(p, p.X, p.Y)
 				}
-				switch e.Collision.Mode {
-				case CollideKill:
-					if tr != nil {
-						tr.Update(dtSec)
-						if tr.PointCount() > 0 {
-							e.fadingTrails = append(e.fadingTrails, tr)
+				hit, hitX, hitY, nx, ny := e.Collision.Collider.ResolveParticle(wPrevX, wPrevY, wx, wy, e.Collision.Radius)
+				if hit {
+					wasInContact := p.inContact
+					p.inContact = true
+					var wvx, wvy float32
+					if (hasEvents || hasSubs) && (!wasInContact || e.Collision.Mode == CollideKill) {
+						wvx, wvy = e.localVelToWorld(p.VX, p.VY)
+						if hasEvents {
+							events = append(events, ParticleEvent{Kind: ParticleEventCollision, X: hitX, Y: hitY, VX: wvx, VY: wvy})
+						}
+						if hasSubs {
+							e.triggerSubEmitters(TriggerOnCollision, hitX, hitY, wvx, wvy)
+						}
+					}
+					killed := false
+					switch e.Collision.Mode {
+					case CollideKill:
+						killed = true
+					case CollideStop:
+						if isLocal {
+							p.X, p.Y = e.particleWorldToLocal(p, hitX, hitY)
 						} else {
-							e.releaseTrail(tr)
+							p.X, p.Y = hitX, hitY
+						}
+						p.VX, p.VY = 0, 0
+					case CollideStick:
+						if isLocal {
+							p.X, p.Y = e.particleWorldToLocal(p, hitX, hitY)
+						} else {
+							p.X, p.Y = hitX, hitY
+						}
+						p.VX, p.VY = 0, 0
+						p.stuck = true
+					case CollideBounce:
+						lnx, lny := nx, ny
+						if isLocal {
+							p.X, p.Y = e.particleWorldToLocal(p, hitX, hitY)
+							lnx, lny = e.worldDirToLocal(nx, ny)
+						} else {
+							p.X, p.Y = hitX, hitY
+						}
+						vn := p.VX*lnx + p.VY*lny
+						if vn < 0 {
+							restitution := e.Collision.Bounce
+							if restitution < 0 {
+								restitution = 0
+							}
+							friction := clamp01(e.Collision.Friction)
+							tx := p.VX - vn*lnx
+							ty := p.VY - vn*lny
+							damp := 1 - friction
+							tx *= damp
+							ty *= damp
+							vnNew := -vn * restitution
+							p.VX = tx + vnNew*lnx
+							p.VY = ty + vnNew*lny
 						}
 					}
-					if hasEvents {
-						events = append(events, ParticleEvent{Kind: ParticleEventDeath, X: hitX, Y: hitY, VX: wvx, VY: wvy})
-					}
-					if hasSubs {
-						e.triggerSubEmitters(TriggerOnDeath, hitX, hitY, wvx, wvy)
-					}
-					continue
-				case CollideStop:
-					if isLocal {
-						p.X, p.Y = e.particleWorldToLocal(p, hitX, hitY)
-					} else {
-						p.X, p.Y = hitX, hitY
-					}
-					p.VX, p.VY = 0, 0
-				case CollideBounce:
-					lnx, lny := nx, ny
-					if isLocal {
-						p.X, p.Y = e.particleWorldToLocal(p, hitX, hitY)
-						lnx, lny = e.worldDirToLocal(nx, ny)
-					} else {
-						p.X, p.Y = hitX, hitY
-					}
-					vn := p.VX*lnx + p.VY*lny
-					if vn < 0 {
-						restitution := e.Collision.Bounce
-						if restitution < 0 {
-							restitution = 0
+					if !killed && !wasInContact && e.Collision.LifetimeLoss > 0 && !isBadFloat(e.Collision.LifetimeLoss) {
+						loss := clamp01(e.Collision.LifetimeLoss)
+						p.Age += time.Duration(float64(p.Lifetime) * float64(loss))
+						if p.Age >= p.Lifetime {
+							killed = true
 						}
-						friction := clamp01(e.Collision.Friction)
-						tx := p.VX - vn*lnx
-						ty := p.VY - vn*lny
-						damp := 1 - friction
-						tx *= damp
-						ty *= damp
-						vnNew := -vn * restitution
-						p.VX = tx + vnNew*lnx
-						p.VY = ty + vnNew*lny
 					}
+					if !killed && e.Collision.MinKillSpeed > 0 && !isBadFloat(e.Collision.MinKillSpeed) {
+						minSpd := e.Collision.MinKillSpeed
+						if p.VX*p.VX+p.VY*p.VY < minSpd*minSpd {
+							killed = true
+						}
+					}
+					if killed {
+						if tr != nil {
+							tr.Update(dtSec)
+							if tr.PointCount() > 0 {
+								e.fadingTrails = append(e.fadingTrails, tr)
+							} else {
+								e.releaseTrail(tr)
+							}
+						}
+						if hasEvents || hasSubs {
+							if wasInContact && e.Collision.Mode != CollideKill {
+								wvx, wvy = e.localVelToWorld(p.VX, p.VY)
+							}
+							if hasEvents {
+								events = append(events, ParticleEvent{Kind: ParticleEventDeath, X: hitX, Y: hitY, VX: wvx, VY: wvy})
+							}
+							if hasSubs {
+								e.triggerSubEmitters(TriggerOnDeath, hitX, hitY, wvx, wvy)
+							}
+						}
+						continue
+					}
+				} else {
+					p.inContact = false
 				}
 			} else {
 				p.inContact = false
 			}
-		} else {
-			p.inContact = false
 		}
 
 		e.evalCurves(&p)
