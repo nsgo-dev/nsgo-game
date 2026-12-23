@@ -44,6 +44,7 @@ type Emitter3DMeshPass struct {
 	Texture *Texture
 	Unlit   bool
 }
+
 // Emitter3D is a scene object's CPU-simulated 3D particle emitter. The Node's world transform is sampled before each step and before drawing: it moves the emitter origin and composes the node rotation with the file's `rotation`, so world-space particles keep their existing positions while new ones spawn from the new pose, and local-space particles follow the node.
 type Emitter3D struct {
 	Object         string
@@ -452,16 +453,16 @@ func (b *builder) resolveParticles3DPasses(cfg particles.Emitter3DConfig, objMat
 			}
 			var mpTex *Texture
 			var unlit bool
-			if dp.Material != "" {
+			if objMat != nil {
+				mpTex = objMat.BaseColorTexture
+				unlit = objMat.Unlit
+			} else if dp.Material != "" {
 				mat, _, _, err := b.fileMaterial(dp.Material)
 				if err != nil {
 					return nil, false, nil, &objectFieldError{field: "particles3d", path: []string{fieldKey}, err: err}
 				}
 				mpTex = mat.BaseColorTexture
 				unlit = mat.Unlit
-			} else if objMat != nil {
-				mpTex = objMat.BaseColorTexture
-				unlit = objMat.Unlit
 			}
 			meshPasses = append(meshPasses, Emitter3DMeshPass{
 				Pass:    dp,
@@ -496,6 +497,7 @@ func gltfDocToParticleMesh(doc *gltf.Document) particles.MeshData3D {
 				return uint32(i)
 			}
 			base := uint32(len(out.Positions))
+			idxStart := len(out.Indices)
 			n := uint32(len(prim.Positions))
 			added := false
 			emit := func(a, b, c uint32) {
@@ -545,14 +547,30 @@ func gltfDocToParticleMesh(doc *gltf.Document) particles.MeshData3D {
 					} else {
 						nrm = math3d.Vec3Up()
 					}
-				} else {
-					nrm = math3d.Vec3Up()
 				}
 				out.Normals = append(out.Normals, nrm)
 				if hasUVs {
 					out.UVs = append(out.UVs, prim.TexCoords0[i])
 				} else {
 					out.UVs = append(out.UVs, math3d.Vec2{})
+				}
+			}
+			if !hasNorms {
+				// Accumulate area-weighted face normals for vertices without authored normals.
+				for k := idxStart; k+2 < len(out.Indices); k += 3 {
+					ia, ib, ic := out.Indices[k], out.Indices[k+1], out.Indices[k+2]
+					pa, pb, pc := out.Positions[ia], out.Positions[ib], out.Positions[ic]
+					fn := pb.Sub(pa).Cross(pc.Sub(pa))
+					out.Normals[ia] = out.Normals[ia].Add(fn)
+					out.Normals[ib] = out.Normals[ib].Add(fn)
+					out.Normals[ic] = out.Normals[ic].Add(fn)
+				}
+				for vi := int(base); vi < len(out.Normals); vi++ {
+					if l := out.Normals[vi].Len(); l > 1e-6 {
+						out.Normals[vi] = out.Normals[vi].Scale(1 / l)
+					} else {
+						out.Normals[vi] = math3d.Vec3Up()
+					}
 				}
 			}
 		}

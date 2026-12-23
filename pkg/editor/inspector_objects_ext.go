@@ -1195,13 +1195,19 @@ func inspectorExtendedObjectSections(
 					OnSubmit: func(v string) {
 						trimmed := strings.TrimSpace(v)
 						ed.report(ed.EditObjectDoc(objID, "Set particles3d file", func(o *sceneformat.ObjectDoc) {
-							if o.Particles3D != nil {
-								o.Particles3D.File = trimmed
-								if trimmed != "" {
-									o.Particles3D.Effect = ""
-									o.Particles3D.Params = nil
-								}
+							if o.Particles3D == nil {
+								return
 							}
+							if trimmed == "" {
+								o.Particles3D.File = ""
+								if o.Particles3D.Effect == "" {
+									o.Particles3D = nil
+								}
+								return
+							}
+							o.Particles3D.File = trimmed
+							o.Particles3D.Effect = ""
+							o.Particles3D.Params = nil
 						}))
 					},
 				}),
@@ -1237,22 +1243,33 @@ func inspectorExtendedObjectSections(
 					Value: currentEffect3D,
 					OnChange: func(effect string) {
 						ed.report(ed.EditObjectDoc(objID, "Set particles3d effect", func(o *sceneformat.ObjectDoc) {
-							if o.Particles3D != nil {
-								if o.Particles3D.Effect != effect {
-									o.Particles3D.Params = nil
-								}
-								o.Particles3D.Effect = effect
-								if effect != "" {
-									o.Particles3D.File = ""
-								}
+							if o.Particles3D == nil {
+								return
 							}
+							if effect == "" {
+								o.Particles3D.Effect = ""
+								o.Particles3D.Params = nil
+								if o.Particles3D.File == "" {
+									o.Particles3D = nil
+								}
+								return
+							}
+							if o.Particles3D.Effect != effect {
+								o.Particles3D.Params = nil
+							}
+							o.Particles3D.Effect = effect
+							o.Particles3D.File = ""
 						}))
 					},
 					OnClear: func() {
 						ed.report(ed.EditObjectDoc(objID, "Clear particles3d effect", func(o *sceneformat.ObjectDoc) {
-							if o.Particles3D != nil {
-								o.Particles3D.Effect = ""
-								o.Particles3D.Params = nil
+							if o.Particles3D == nil {
+								return
+							}
+							o.Particles3D.Effect = ""
+							o.Particles3D.Params = nil
+							if o.Particles3D.File == "" {
+								o.Particles3D = nil
 							}
 						}))
 					},

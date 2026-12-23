@@ -154,6 +154,7 @@ const (
 	particleDrawMesh
 	particleDrawTrail
 )
+
 type particleDraw struct {
 	kind       particleDrawKind
 	gpu        *particles.GPUParticles3D
@@ -1144,7 +1145,7 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 		r.plan.Stats.Vertices += 4 * uint64(n)
 	}
 
-	extStats, err := r.prepareExternalParticles(writeGPU, frustum, true)
+	extStats, err := r.prepareExternalParticles(camPos, camRight, camUp, writeGPU, frustum, true)
 	if err != nil {
 		return err
 	}
@@ -1164,7 +1165,7 @@ func emitterDrawsQuadPass(e *particles.Emitter3D) bool {
 	return false
 }
 
-func (r *Renderer) prepareExternalParticles(writeGPU bool, frustum math3d.Frustum, hasFrustum bool) (render3d.RenderStats, error) {
+func (r *Renderer) prepareExternalParticles(camPos, camRight, camUp math3d.Vec3, writeGPU bool, frustum math3d.Frustum, hasFrustum bool) (render3d.RenderStats, error) {
 	var stats render3d.RenderStats
 	if !writeGPU {
 		for _, e := range r.particleEmitters {
@@ -1187,7 +1188,7 @@ func (r *Renderer) prepareExternalParticles(writeGPU bool, frustum math3d.Frustu
 				}
 			}
 			if e.Trail != nil {
-				raw := e.AppendTrailVertices(nil, r.particleCamPos, r.particleCamRight, r.particleCamUp)
+				raw := e.AppendTrailVertices(nil, camPos, camRight, camUp)
 				if verts := len(raw) / particles.Trail3DVertexStride; verts > 0 {
 					stats.TransparentDraws++
 					stats.TotalDrawCalls++
@@ -1323,7 +1324,7 @@ func (r *Renderer) trySyncDirtyParticles() error {
 	if r == nil || r.closed || !r.particlesDirty || !r.hasParticleCam {
 		return nil
 	}
-	if _, err := r.prepareExternalParticles(true, r.particleFrustum, r.hasParticleFrustum); err != nil {
+	if _, err := r.prepareExternalParticles(r.particleCamPos, r.particleCamRight, r.particleCamUp, true, r.particleFrustum, r.hasParticleFrustum); err != nil {
 		r.particlesDirty = false
 		return err
 	}

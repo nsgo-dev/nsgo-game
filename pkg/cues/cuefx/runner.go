@@ -458,6 +458,7 @@ func (r *Runner) Update(dt time.Duration) {
 			ae.player.Update(dt)
 			if ae.oneShotEffectBurst {
 				ae.player.Stop()
+				ae.oneShotEffectBurst = false
 			}
 			if ae.player.Finished() {
 				r.releaseEmitter(ae)
@@ -767,6 +768,9 @@ func (r *Runner) handleParticles(p cues.Particles, ev cues.Event) {
 		r.spawnEffect(specs.effect, p, ev, cueOff, oneShot, add)
 		return
 	}
+	if len(p.Params) > 0 && r.cfg.OnError != nil {
+		r.cfg.OnError(ev, fmt.Errorf("cuefx: particles %q sets params, which are only valid on effect (.effect.yaml) files", p.File))
+	}
 
 	// window is the stated emission duration of a one-shot: the cue's own, else the emitter's.
 	window := func(spec time.Duration) time.Duration {
@@ -1036,15 +1040,19 @@ func (r *Runner) acquireEmitter3D(cfg particles.Emitter3DConfig, pos math3d.Vec3
 	return em
 }
 
+func (r *Runner) pooledCount() int {
+	n := len(r.pool) + len(r.pool3D)
+	for _, pe := range r.poolEffects {
+		n += pe.count
+	}
+	return n
+}
+
 func (r *Runner) releaseEmitter(ae *activeEmitter) {
 	if ae.player != nil {
 		ae.player.Stop()
 		ae.player.Clear()
-		pooled := len(r.pool) + len(r.pool3D)
-		for _, pe := range r.poolEffects {
-			pooled += pe.count
-		}
-		if pooled+ae.effectCount <= r.maxPooled {
+		if r.pooledCount()+ae.effectCount <= r.maxPooled {
 			r.poolEffects = append(r.poolEffects, pooledEffect{
 				key:    ae.effectKey,
 				effect: ae.effect,
@@ -1060,7 +1068,7 @@ func (r *Runner) releaseEmitter(ae *activeEmitter) {
 		em.Reset()
 		em.Rate = 0
 		em.Position = math3d.Vec3{}
-		if len(r.pool)+len(r.pool3D) < r.maxPooled {
+		if r.pooledCount() < r.maxPooled {
 			r.pool3D = append(r.pool3D, em)
 		}
 		return
@@ -1076,7 +1084,7 @@ func (r *Runner) releaseEmitter(ae *activeEmitter) {
 	em.Bursts = nil
 	em.X = 0
 	em.Y = 0
-	if len(r.pool)+len(r.pool3D) < r.maxPooled {
+	if r.pooledCount() < r.maxPooled {
 		r.pool = append(r.pool, em)
 	}
 }
@@ -1361,6 +1369,23 @@ func (r *Runner) spawnEffect(src *particles.Effect, p cues.Particles, ev cues.Ev
 	player.Play(baseX+cueOff.X, baseY+cueOff.Y)
 	if has3D {
 		player.SetTransform3D(base3D.Add(cueOff), math3d.QuatIdentity(), math3d.Vec3{X: 1, Y: 1, Z: 1})
+	}
+	if stopAfterOneBurst {
+		// Match acquireEmitter/acquireEmitter3D: a continuous rate-only one-shot with no duration or bursts emits one burst of round(rate * 0.15) particles so a small first dt never yields 0.
+		for _, em := range player.Emitters() {
+			if em != nil && len(em.Bursts) == 0 && em.Rate > 0 {
+				count := max(1, int(math.Round(float64(em.Rate)*0.15)))
+				em.Rate = 0
+				em.Burst(count)
+			}
+		}
+		for _, em := range player.Emitters3D() {
+			if em != nil && len(em.Bursts) == 0 && em.Rate > 0 {
+				count := max(1, int(math.Round(float64(em.Rate)*0.15)))
+				em.Rate = 0
+				em.Burst(count)
+			}
+		}
 	}
 	add(&activeEmitter{
 		player:             player,

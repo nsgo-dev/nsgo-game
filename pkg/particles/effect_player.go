@@ -444,6 +444,11 @@ func (p *EffectPlayer) SetTransform3D(pos math3d.Vec3, rot math3d.Quat, scale ma
 	}
 	if rot == (math3d.Quat{}) {
 		rot = math3d.QuatIdentity()
+	} else {
+		rot = rot.Norm()
+		if rot == (math3d.Quat{}) {
+			rot = math3d.QuatIdentity()
+		}
 	}
 	p.hasTransform3D = true
 	p.pos3D = pos
