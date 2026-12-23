@@ -348,7 +348,7 @@ func clearcoatMappedWGSL(src string, normalMapped bool) (string, error) {
 	const fragAnchor = "\n@fragment\n"
 	const sampleAnchor = "\tlet emissive_texel = sample_emissive(in.uv, in.local_pos, in.local_normal);\n"
 	const oldShade = `	// The coat is not normal mapped (glTF KHR_materials_clearcoat without clearcoatNormalTexture), so its lobe and Fresnel use the geometric normal geom_n.
-	var lit = shade_pbr_clustered_clearcoat_layered_spots(in.world_pos, n, geom_n, view_dir, base.rgb, metallic, roughness, pbr_draw.ext_params.x, pbr_draw.ext_params.y, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao) + emissive;
+	var lit = shade_pbr_clustered_clearcoat_layered_shadows(in.world_pos, n, geom_n, view_dir, base.rgb, metallic, roughness, pbr_draw.ext_params.x, pbr_draw.ext_params.y, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao) + emissive;
 	if (probe_ibl.params.x > 0.0) {
 		lit = lit + evaluate_probe_ibl_clearcoat(in.world_pos, n, geom_n, view_dir, base.rgb, metallic, roughness, ao, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
 	}`
@@ -397,7 +397,7 @@ func clearcoatMappedWGSL(src string, normalMapped bool) (string, error) {
 	newShade := "\tlet cc_factor = clamp(pbr_draw.ext_params.x * cc_maps.factor.r, 0.0, 1.0);\n" +
 		"\tlet cc_roughness = clamp(pbr_draw.ext_params.y * cc_maps.factor.g, 0.0, 1.0);\n" +
 		coatNormalWGSL +
-		"\tvar lit = shade_pbr_clustered_clearcoat_layered_spots(in.world_pos, n, coat_n, view_dir, base.rgb, metallic, roughness, cc_factor, cc_roughness, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao) + emissive;\n" +
+		"\tvar lit = shade_pbr_clustered_clearcoat_layered_shadows(in.world_pos, n, coat_n, view_dir, base.rgb, metallic, roughness, cc_factor, cc_roughness, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao) + emissive;\n" +
 		"\tif (probe_ibl.params.x > 0.0) {\n" +
 		"\t\tlit = lit + evaluate_probe_ibl_clearcoat(in.world_pos, n, coat_n, view_dir, base.rgb, metallic, roughness, ao, cc_factor, cc_roughness);\n" +
 		"\t}"

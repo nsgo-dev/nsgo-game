@@ -128,7 +128,7 @@ var sceneDecalEnvFieldsWGSL = fmt.Sprintf("\n\tdecal_count: vec4<u32>,\n\tdecals
 const sceneDecalViewDirWGSL = "\tlet view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);\n"
 
 // sceneDecalTerrainLitWGSL is the start of the lit terrain tails' shading call, whose normal and base color withSceneDecalsTerrainWGSL replaces with the decals'.
-const sceneDecalTerrainLitWGSL = "\tlet lit = shade_pbr_clustered_layered_spots_ao(in.world_pos, n, view_dir, blend_albedo,"
+const sceneDecalTerrainLitWGSL = "\tlet lit = shade_pbr_clustered_layered_shadows_ao(in.world_pos, n, view_dir, blend_albedo,"
 
 // withSceneDecalEnvWGSL declares the decal types before src's SceneEnvUniform, appends the decal fields to that struct and declares the decal functions before src's fragment stage, since NSGo's WGSL resolves names in declaration order.
 func withSceneDecalEnvWGSL(src string) (string, error) {
@@ -180,17 +180,20 @@ func withSceneDecalsTerrainWGSL(src string) (string, error) {
 	if strings.Count(src, sceneDecalTerrainLitWGSL) != 1 {
 		return "", fmt.Errorf("scenemodel: lit decal terrain shader: want one %q", sceneDecalTerrainLitWGSL)
 	}
-	src = strings.Replace(src, sceneDecalTerrainLitWGSL, "\tlet sd = scene_decals(in.world_pos, n, geom_n, blend_albedo, 1u, 0u);\n\tlet lit = shade_pbr_clustered_layered_spots_ao(in.world_pos, sd.n, view_dir, sd.rgb,", 1)
+	src = strings.Replace(src, sceneDecalTerrainLitWGSL, "\tlet sd = scene_decals(in.world_pos, n, geom_n, blend_albedo, 1u, 0u);\n\tlet lit = shade_pbr_clustered_layered_shadows_ao(in.world_pos, sd.n, view_dir, sd.rgb,", 1)
 	return withSceneDecalEnvWGSL(src)
 }
 
-// litShaderModule compiles the lit part or toon shader src, as its lit decal variant when the renderer has lit decals.
+// litShaderModule compiles the lit part or toon shader src, as its lit decal and advanced shadow variant when enabled on r.
 func (r *Renderer) litShaderModule(src string) (*gpu.ShaderModule, error) {
+	var err error
 	if r.litDecals {
-		var err error
 		if src, err = withSceneDecalsWGSL(src); err != nil {
 			return nil, err
 		}
+	}
+	if src, err = r.applySceneShadowWGSL(src, true); err != nil {
+		return nil, err
 	}
 	return compileCachedWGSL(src)
 }

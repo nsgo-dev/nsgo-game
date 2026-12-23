@@ -227,7 +227,7 @@ func buildShaderPreludeWGSL(fallback, colored bool) string {
 	probeIBLWGSL := rebindProbeIBLDrawGroup(render3d.ProbeIBLWGSLForGroup(render3d.PBRDrawGroup))
 	dirShadowWGSL := sceneDirShadowWGSL()
 	spotShadowWGSL := rebindGroup1(render3d.SpotShadowAtlasWGSLForGroup(render3d.LightGroup), 8, 9, 10)
-	pointShadowWGSL := rebindGroup1(render3d.PointShadowWGSLForGroup(render3d.LightGroup), 11, 12, 13)
+	pointShadowWGSL := rebindGroup1(render3d.PointShadowAtlasWGSLForGroup(render3d.LightGroup), 11, 12, 13)
 	localLightsWGSL := render3d.ClusteredLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
 	if fallback {
 		localLightsWGSL = render3d.ClusteredFallbackLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
@@ -351,19 +351,25 @@ fn sm_transform_uv(uv: vec2<f32>, uv_transform: vec4<f32>, emissive_w: f32) -> v
 
 // sceneUnusedWGSLFunctions are the legacy non-clearcoat/unlayered convenience wrappers render3d's LightWGSL and clustered WGSL declare that scenemodel's shaders never call; stripping them keeps every shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
 var sceneUnusedWGSLFunctions = []string{
+	"shade_pbr_layered_spots_ao",
 	"shade_pbr_layered_spots",
 	"shade_pbr_layered_ao",
 	"shade_pbr_layered",
+	"shade_pbr_clearcoat_layered_spots",
 	"shade_pbr_clearcoat_layered",
 	"shade_pbr_visibility_spots",
 	"shade_pbr_visibility",
 	"shade_pbr_shadowed",
 	"shade_pbr",
+	"cluster_light_radiance_shadowed",
 	"cluster_light_radiance",
+	"cluster_light_radiance_clearcoat_shadowed",
 	"cluster_light_radiance_clearcoat",
+	"shade_pbr_clustered_layered_spots_ao",
 	"shade_pbr_clustered_layered_spots",
 	"shade_pbr_clustered_layered_ao",
 	"shade_pbr_clustered_layered",
+	"shade_pbr_clustered_clearcoat_layered_spots",
 	"shade_pbr_clustered_clearcoat_layered",
 	"shade_pbr_clustered_visibility_spots",
 	"shade_pbr_clustered_visibility",
@@ -479,15 +485,16 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	}
 	let geom_n = n;
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	var dir_vis: f32 = 1.0;
-	var pt_vis: f32 = 1.0;
+	var dir_vis = vec3<f32>(1.0, 1.0, 1.0);
+	var pt_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	if ((pbr_draw.visibility.y & 262144u) == 0u) {
 		if (scene_env.params.z > 0.5) {
-			dir_vis = scene_dir_shadow(in.world_pos, n);
+			let dv = scene_dir_shadow(in.world_pos, n);
+			dir_vis = vec3<f32>(dv, dv, dv);
 		}
 		if (scene_env.params.w > 0.5) {
-			pt_vis = sample_point_shadow(in.world_pos, n);
+			pt_vis = sample_point_shadow_atlas(in.world_pos, n);
 		}
 		if (scene_env.extra.x > 0.5) {
 			spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
@@ -497,7 +504,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
 	let ao = mat_ao * ssao;
 	// The coat is not normal mapped (glTF KHR_materials_clearcoat without clearcoatNormalTexture), so its lobe and Fresnel use the geometric normal geom_n.
-	var lit = shade_pbr_clustered_clearcoat_layered_spots(in.world_pos, n, geom_n, view_dir, base.rgb, metallic, roughness, pbr_draw.ext_params.x, pbr_draw.ext_params.y, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao) + emissive;
+	var lit = shade_pbr_clustered_clearcoat_layered_shadows(in.world_pos, n, geom_n, view_dir, base.rgb, metallic, roughness, pbr_draw.ext_params.x, pbr_draw.ext_params.y, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao) + emissive;
 	if (probe_ibl.params.x > 0.0) {
 		lit = lit + evaluate_probe_ibl_clearcoat(in.world_pos, n, geom_n, view_dir, base.rgb, metallic, roughness, ao, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
 	}
@@ -659,23 +666,26 @@ var ShaderWGSL = shaderPreludeWGSL(false, false) + litFragmentBodyWGSL + litFrag
 // featureUnusedWGSLFunctions are the remaining clearcoat helpers kept by buildShaderPreludeWGSL that the feature shader does not call; stripping them keeps every feature shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
 var featureUnusedWGSLFunctions = []string{
 	"pbr_brdf_clearcoat",
-	"shade_pbr_clearcoat_layered_spots",
-	"cluster_light_radiance_clearcoat_shadowed",
-	"shade_pbr_clustered_clearcoat_layered_spots",
+	"shade_pbr_clearcoat_layered_shadows",
+	"cluster_light_radiance_clearcoat_shadows",
+	"shade_pbr_clustered_clearcoat_layered_shadows",
 	"evaluate_probe_ibl_clearcoat",
-	"shade_pbr_clustered_layered_spots_ao",
-	"shade_pbr_layered_spots_ao",
-	"cluster_light_radiance_shadowed",
+	"shade_pbr_clustered_layered_shadows_ao",
+	"shade_pbr_layered_shadows_ao",
+	"cluster_light_radiance_shadows",
 	"pbr_brdf",
 }
 
 // featureWrapperWGSLFunctions are render3d's feature shading functions that call their _lobes variants with sheen and subsurface off; the feature shader calls the _lobes variants directly, and dropping the wrappers keeps it under the same 64 KiB limit.
 var featureWrapperWGSLFunctions = []string{
 	"pbr_brdf_features",
+	"shade_pbr_features_lobes_layered_spots_ao",
 	"shade_pbr_features_layered_spots_ao",
 	"shade_pbr_features_layered",
+	"cluster_light_radiance_features_lobes_shadowed",
 	"cluster_light_radiance_features_shadowed",
 	"cluster_light_radiance_features",
+	"shade_pbr_clustered_features_lobes_layered_spots_ao",
 	"shade_pbr_clustered_features_layered_spots_ao",
 	"shade_pbr_clustered_features_layered",
 }
@@ -747,15 +757,16 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let geom_n = n;
 	let t_vec = material_tangent_frame(n, dp1, dp2, duv1, duv2, mat_features.rim_aniso.w);
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	var dir_vis: f32 = 1.0;
-	var pt_vis: f32 = 1.0;
+	var dir_vis = vec3<f32>(1.0, 1.0, 1.0);
+	var pt_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	if ((pbr_draw.visibility.y & 262144u) == 0u) {
 		if (scene_env.params.z > 0.5) {
-			dir_vis = scene_dir_shadow(in.world_pos, n);
+			let dv = scene_dir_shadow(in.world_pos, n);
+			dir_vis = vec3<f32>(dv, dv, dv);
 		}
 		if (scene_env.params.w > 0.5) {
-			pt_vis = sample_point_shadow(in.world_pos, n);
+			pt_vis = sample_point_shadow_atlas(in.world_pos, n);
 		}
 		if (scene_env.extra.x > 0.5) {
 			spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
@@ -764,7 +775,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	// Occlusion (material occlusion map times SSAO) darkens ambient and image-based light, never direct light.
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
 	let ao = mat_ao * ssao;
-	var lit = shade_pbr_clustered_features_lobes_layered_spots_ao(in.world_pos, n, t_vec, view_dir, base.rgb, metallic, roughness, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao, mat_features.rim_aniso, mat_features.backlight.rgb, mat_features.sheen, mat_features.subsurface, ss_wrap) + emissive;
+	var lit = shade_pbr_clustered_features_lobes_layered_shadows_ao(in.world_pos, n, t_vec, view_dir, base.rgb, metallic, roughness, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao, mat_features.rim_aniso, mat_features.backlight.rgb, mat_features.sheen, mat_features.subsurface, ss_wrap) + emissive;
 	if (probe_ibl.params.x > 0.0) {
 		lit = lit + evaluate_probe_ibl_lobes(in.world_pos, n, view_dir, base.rgb, metallic, roughness, ao, mat_features.sheen, mat_features.subsurface, ss_wrap);
 	}
@@ -941,6 +952,8 @@ type RendererOptions struct {
 	FogVolumeShadowSamples int
 	// DisableGPUSkinning forces skinned meshes onto the CPU vertex-skinning fallback path instead of GPU bone-texture skinning (useful for diagnostics or when testing CPU skinning parity).
 	DisableGPUSkinning bool
+	// ColoredShadows enables an RGB transmittance shadow pass for transmissive and colored transparent casters on directional lights even when LightDoc.Shadow.Colored is false.
+	ColoredShadows bool
 }
 
 // ShadowMapInfo reports one shadow map's state after the most recent Renderer.Prepare or Renderer.PrepareScene call. Resolution is the width and height in texels of the directional map, of one directional cascade, of one spot atlas tile, or of one point cube face, and AtlasWidth and AtlasHeight are those of the depth texture holding the map's tiles (the cascade atlas when the directional map is cascaded). TileCount is the number of active spot shadow atlas tiles (0..render3d.MaxShadowedSpotLights) on Spot, the cascade count when a cascaded Directional map is active, 1 when a single Directional map or Point is active, and 0 when inactive. Dropped is the number of visible, enabled shadow-casting lights of that kind that exceeded the shadow budget and were lit without shadows. Extent and TexelSize are populated for an active directional map, from its nearest cascade when it is cascaded, and are zero for spot and point maps. Cascades describes the first TileCount cascades of an active cascaded directional map and is zero otherwise.
@@ -1104,21 +1117,25 @@ type Renderer struct {
 
 	dirShadow           *render3d.DirectionalShadowMap
 	csm                 *render3d.CascadedShadowMap // replaces dirShadow when the first shadow-casting directional light sets shadow.cascades
-	csmFrame            render3d.CSMFrame           // the cascades fitted by the most recent prepared frame
-	csmStrength         float32                     // scene_env.extra.w: the cascaded shadow's opacity while it is active, else 0
+	vsmShadow           *render3d.VSMShadowMap      // replaces dirShadow when the first shadow-casting directional light sets shadow.filter: vsm
+	transShadow         *render3d.TransmissiveShadowMap
+	sceneDropTex        uint8
+	csmFrame            render3d.CSMFrame // the cascades fitted by the most recent prepared frame
+	csmStrength         float32           // scene_env.extra.w: the cascaded shadow's opacity while it is active, else 0
 	spotShadow          *render3d.SpotShadowAtlas
-	pointShadow         *render3d.PointShadowMap
+	pointShadow         *render3d.PointShadowAtlas
 	dirShadowActive     bool
 	spotShadowActive    bool
 	ptShadowActive      bool
 	spotShadowTileCount int
+	ptShadowTileCount   int
 	dirShadowDropped    int
 	spotShadowDropped   int
 	ptShadowDropped     int
 	dirShadowExtent     float32
 	dirShadowMask       uint32
 	spotShadowMasks     [render3d.MaxShadowedSpotLights]uint32
-	ptShadowMask        uint32
+	ptShadowMasks       [render3d.MaxShadowedPointLights]uint32
 	dirLightLayerMask   uint32
 	ptLightLayerMask    uint32
 
@@ -1363,7 +1380,7 @@ type Renderer struct {
 	outlineViewportScratch [outlineViewportUniformSize]byte
 	dirShadowScratch       []byte
 	spotShadowScratch      [render3d.SpotShadowAtlasUniformSize]byte
-	ptShadowScratch        [render3d.PointShadowUniformSize]byte
+	ptShadowScratch        [render3d.PointShadowAtlasUniformSize]byte
 	skyScratch             [skyboxUniformSize]byte
 	clothVertexScratch     []byte
 	clothUploads           uint64
@@ -2405,12 +2422,19 @@ func (r *Renderer) sceneTextureBytes() uint64 {
 	if r.csm != nil {
 		total += depth32Bytes(r.csm.AtlasWidth(), r.csm.AtlasHeight())
 	}
+	if r.vsmShadow != nil {
+		res := uint64(r.vsmShadow.Resolution())
+		total += res*res*8*2 + depth32Bytes(r.vsmShadow.Resolution(), r.vsmShadow.Resolution())
+	}
+	if r.transShadow != nil {
+		res := uint64(r.transShadow.Resolution())
+		total += res * res * 8
+	}
 	if r.spotShadow != nil {
 		total += depth32Bytes(r.spotShadow.AtlasWidth(), r.spotShadow.AtlasHeight())
 	}
 	if r.pointShadow != nil {
-		res := r.pointShadow.Config().FaceResolution
-		total += uint64(render3d.PointShadowFaceCount) * depth32Bytes(res, res)
+		total += depth32Bytes(r.pointShadow.AtlasWidth(), r.pointShadow.AtlasHeight())
 	}
 	if r.clustered != nil {
 		total += r.clustered.CookieAtlasByteSize()
@@ -2469,8 +2493,14 @@ func DirectionalShadowRegion(bounds math3d.AABB, eye math3d.Vec3, maxDistance fl
 const cascadeNormalBiasTexels = 1.5
 
 // fitSceneCascades fits the cascades of cfg (a render3d.CascadedShadowMap's Config) to cam for a directional light whose rays travel along lightDir, applying the light's shadow settings s: maxDistance caps the shadowed view depth (0 keeps the camera's far plane), non-zero bias and normalBias replace cfg's (otherwise the normal bias is at least cascadeNormalBiasTexels of the nearest cascade), and softness spaces the PCF taps and scales both biases (shadowPCFSpacing, shadowBiasScale). Each cascade's depth range reaches toward the light far enough to hold every caster in bounds, the visible scene (cascadeCasterPadding).
-func fitSceneCascades(cam *scene3d.Camera, lightDir math3d.Vec3, cfg render3d.CSMConfig, s sceneformat.ShadowSettings, bounds math3d.AABB) render3d.CSMFrame {
+func fitSceneCascades(cam *scene3d.Camera, lightDir math3d.Vec3, cfg render3d.CSMConfig, s sceneformat.ShadowSettings, lightAngle float32, bounds math3d.AABB) render3d.CSMFrame {
 	cfg.MaxShadowDistance = s.MaxDistance
+	if f := sceneShadowFilter(s.Filter); f == render3d.ShadowFilterVSM {
+		cfg.Filter = render3d.ShadowFilterPCFSoft
+	} else {
+		cfg.Filter = f
+	}
+	cfg.LightAngle = lightAngle
 	if s.Bias > 0 {
 		cfg.DepthBias = s.Bias
 	}
@@ -2621,7 +2651,7 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 	if r.spotShadowBuf, err = newBuf("spot_shadow", render3d.SpotShadowAtlasUniformSize); err != nil {
 		return fmt.Errorf("scenemodel: spot shadow buffer: %w", err)
 	}
-	if r.ptShadowBuf, err = newBuf("point_shadow", render3d.PointShadowUniformSize); err != nil {
+	if r.ptShadowBuf, err = newBuf("point_shadow", render3d.PointShadowAtlasUniformSize); err != nil {
 		return fmt.Errorf("scenemodel: point shadow buffer: %w", err)
 	}
 
@@ -2679,9 +2709,12 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 	}
 
 	// Allocate shadow maps only for light kinds that have at least one shadow-casting light in the scene.
-	// The first shadow-casting directional light in document order decides whether the directional map is cascaded, since the atlas's cascade count is fixed when it is created.
-	var wantDirShadow, wantSpotShadow, wantPtShadow bool
+	// The first shadow-casting directional light in document order decides whether the directional map is cascaded, VSM, or colored.
+	var wantDirShadow, wantSpotShadow bool
+	wantPtCount := 0
 	dirCascades := 0
+	var dirFilter sceneformat.ShadowFilter
+	dirColored := false
 	for _, l := range r.built.Lights {
 		if l == nil || !l.Doc.Shadows {
 			continue
@@ -2690,14 +2723,19 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		case sceneformat.LightDirectional:
 			if !wantDirShadow {
 				dirCascades = l.Doc.Shadow.Cascades
+				dirFilter = l.Doc.Shadow.Filter
+				dirColored = l.Doc.Shadow.Colored
 			}
 			wantDirShadow = true
 		case sceneformat.LightSpot, sceneformat.LightArea:
 			wantSpotShadow = true
 		case sceneformat.LightPoint:
-			wantPtShadow = true
+			if wantPtCount < render3d.MaxShadowedPointLights {
+				wantPtCount++
+			}
 		}
 	}
+	wantPtShadow := wantPtCount > 0
 	maxCasters := uint32(max(256, len(r.built.Drawables)*2))
 	for _, t := range r.built.TerrainList {
 		if t != nil && t.LOD != nil {
@@ -2720,6 +2758,15 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		cfg.Retained = retained
 		if r.csm, err = render3d.NewCascadedShadowMap(cx, dev, cfg); err != nil {
 			return fmt.Errorf("scenemodel: cascaded directional shadow map: %w", err)
+		}
+	} else if wantDirShadow && dirFilter == sceneformat.ShadowFilterVSM {
+		vsmCfg := render3d.DefaultVSMShadowConfig()
+		vsmCfg.Label = label + ".vsm_shadow"
+		vsmCfg.Resolution = shadowRes
+		vsmCfg.MaxCasters = maxCasters
+		vsmCfg.Retained = retained
+		if r.vsmShadow, err = render3d.NewVSMShadowMap(cx, dev, vsmCfg); err != nil {
+			return fmt.Errorf("scenemodel: VSM directional shadow map: %w", err)
 		}
 	} else if wantDirShadow {
 		smOpts := render3d.DefaultShadowMapOptions()
@@ -2745,10 +2792,37 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		cfg := render3d.DefaultPointShadowConfig()
 		cfg.Label = label + ".point_shadow"
 		cfg.FaceResolution = pointShadowRes
+		cfg.MaxLights = uint32(wantPtCount)
 		cfg.MaxCasters = maxCasters
 		cfg.Retained = retained
-		if r.pointShadow, err = render3d.NewPointShadowMap(cx, dev, cfg); err != nil {
-			return fmt.Errorf("scenemodel: point shadow map: %w", err)
+		if r.pointShadow, err = render3d.NewPointShadowAtlas(cx, dev, cfg); err != nil {
+			return fmt.Errorf("scenemodel: point shadow atlas: %w", err)
+		}
+	}
+	if wantDirShadow && (dirColored || opts.ColoredShadows) {
+		// Keep Group 1 sampled textures <= 6 (total <= 16 across all pipeline families including 10-texture materials).
+		allowTrans := true
+		if r.decalAtlas != nil {
+			switch {
+			case !wantSpotShadow:
+				r.sceneDropTex = sceneDropSpotShadow
+			case !wantPtShadow:
+				r.sceneDropTex = sceneDropPointShadow
+			case !hasProjectors:
+				r.sceneDropTex = sceneDropCookieAtlas
+			default:
+				allowTrans = false
+			}
+		}
+		if allowTrans {
+			tCfg := render3d.DefaultTransmissiveShadowConfig()
+			tCfg.Label = label + ".trans_shadow"
+			tCfg.Resolution = shadowRes
+			tCfg.MaxCasters = maxCasters
+			tCfg.Retained = retained
+			if r.transShadow, err = render3d.NewTransmissiveShadowMap(cx, dev, tCfg); err != nil {
+				return fmt.Errorf("scenemodel: transmissive shadow map: %w", err)
+			}
 		}
 	}
 	if r.csm == nil {
@@ -2781,28 +2855,53 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		return fmt.Errorf("scenemodel: ssao sampler: %w", err)
 	}
 
-	sceneLayoutEntries := []gpu.BindGroupLayoutEntry{
-		{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-		{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-		{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
-		{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-		{Binding: 4, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-		{Binding: 5, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-		{Binding: 6, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-		{Binding: 7, Visibility: gpu.StageFragment, Type: gpu.BindingComparisonSampler},
-		{Binding: 8, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-		{Binding: 9, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-		{Binding: 10, Visibility: gpu.StageFragment, Type: gpu.BindingComparisonSampler},
-		{Binding: 11, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-		{Binding: 12, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-		{Binding: 13, Visibility: gpu.StageFragment, Type: gpu.BindingComparisonSampler},
-		{Binding: 14, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-		{Binding: 15, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+	dirSampType := gpu.BindingComparisonSampler
+	if r.vsmShadow != nil {
+		dirSampType = gpu.BindingSampler
 	}
+	sceneLayoutEntries := make([]gpu.BindGroupLayoutEntry, 0, 24)
+	sceneLayoutEntries = append(sceneLayoutEntries, gpu.BindGroupLayoutEntry{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform})
+	if r.sceneDropTex != sceneDropCookieAtlas {
+		sceneLayoutEntries = append(sceneLayoutEntries,
+			gpu.BindGroupLayoutEntry{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			gpu.BindGroupLayoutEntry{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+		)
+	}
+	sceneLayoutEntries = append(sceneLayoutEntries,
+		gpu.BindGroupLayoutEntry{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+		gpu.BindGroupLayoutEntry{Binding: 4, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+		gpu.BindGroupLayoutEntry{Binding: 5, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+		gpu.BindGroupLayoutEntry{Binding: 6, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+		gpu.BindGroupLayoutEntry{Binding: 7, Visibility: gpu.StageFragment, Type: dirSampType},
+		gpu.BindGroupLayoutEntry{Binding: 8, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+	)
+	if r.sceneDropTex != sceneDropSpotShadow {
+		sceneLayoutEntries = append(sceneLayoutEntries,
+			gpu.BindGroupLayoutEntry{Binding: 9, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			gpu.BindGroupLayoutEntry{Binding: 10, Visibility: gpu.StageFragment, Type: gpu.BindingComparisonSampler},
+		)
+	}
+	sceneLayoutEntries = append(sceneLayoutEntries, gpu.BindGroupLayoutEntry{Binding: 11, Visibility: gpu.StageFragment, Type: gpu.BindingUniform})
+	if r.sceneDropTex != sceneDropPointShadow {
+		sceneLayoutEntries = append(sceneLayoutEntries,
+			gpu.BindGroupLayoutEntry{Binding: 12, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			gpu.BindGroupLayoutEntry{Binding: 13, Visibility: gpu.StageFragment, Type: gpu.BindingComparisonSampler},
+		)
+	}
+	sceneLayoutEntries = append(sceneLayoutEntries,
+		gpu.BindGroupLayoutEntry{Binding: 14, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+		gpu.BindGroupLayoutEntry{Binding: 15, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+	)
 	sceneLayoutEntries = r.clustered.AppendLocalLayoutEntries(sceneLayoutEntries, sceneClusterBaseBinding)
 	sceneLayoutEntries = append(sceneLayoutEntries, gpu.BindGroupLayoutEntry{Binding: sceneCSMBinding, Visibility: gpu.StageFragment, Type: gpu.BindingUniform})
 	if r.decalAtlas != nil {
 		sceneLayoutEntries = append(sceneLayoutEntries, gpu.BindGroupLayoutEntry{Binding: sceneDecalAtlasBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture})
+	}
+	if r.transShadow != nil {
+		sceneLayoutEntries = append(sceneLayoutEntries,
+			gpu.BindGroupLayoutEntry{Binding: sceneTransShadowUniformBinding, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+			gpu.BindGroupLayoutEntry{Binding: sceneTransShadowMapBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+		)
 	}
 	if r.sceneLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
 		Label:   label + ".scene",
@@ -2824,9 +2923,14 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 }
 
 func (r *Renderer) buildSceneBindGroup(cx *core.Scope, label string, aoTex *gpu.Texture) (*gpu.BindGroup, error) {
-	dirTex, csmBuf := r.dummyDepth, r.csmDummyBuf
+	dirBuf, dirBufSize := r.dirShadowBuf, uint64(render3d.ShadowUniformSize)
+	dirTex, dirSamp, csmBuf := r.dummyDepth, r.shadowSampler, r.csmDummyBuf
 	if r.dirShadow != nil {
 		dirTex = r.dirShadow.DepthTexture()
+	}
+	if r.vsmShadow != nil {
+		dirBuf, dirBufSize = r.vsmShadow.UniformBuffer(), render3d.VSMShadowUniformSize
+		dirTex, dirSamp = r.vsmShadow.MomentTexture(), r.vsmShadow.Sampler()
 	}
 	if r.csm != nil {
 		dirTex, csmBuf = r.csm.DepthTexture(), r.csm.UniformBuffer()
@@ -2842,28 +2946,49 @@ func (r *Renderer) buildSceneBindGroup(cx *core.Scope, label string, aoTex *gpu.
 	if aoTex == nil {
 		aoTex = r.ssaoWhiteTex
 	}
-	sceneGroupEntries := []gpu.BindGroupEntry{
-		{Binding: 0, Buffer: r.clustered.RigBuffer(), Size: render3d.LightUniformSize},
-		{Binding: 1, Texture: r.clustered.CookieAtlasTexture()},
-		{Binding: 2, Sampler: r.clustered.CookieAtlasSampler()},
-		{Binding: 3, Buffer: r.fogBuf, Size: render3d.FogUniformSize},
-		{Binding: 4, Buffer: r.envBuf, Size: r.envUniformSize()},
-		{Binding: 5, Buffer: r.dirShadowBuf, Size: render3d.ShadowUniformSize},
-		{Binding: 6, Texture: dirTex},
-		{Binding: 7, Sampler: r.shadowSampler},
-		{Binding: 8, Buffer: r.spotShadowBuf, Size: render3d.SpotShadowAtlasUniformSize},
-		{Binding: 9, Texture: spotTex},
-		{Binding: 10, Sampler: spotSamp},
-		{Binding: 11, Buffer: r.ptShadowBuf, Size: render3d.PointShadowUniformSize},
-		{Binding: 12, Texture: ptTex},
-		{Binding: 13, Sampler: ptSamp},
-		{Binding: 14, Texture: aoTex},
-		{Binding: 15, Sampler: r.ssaoSampler},
+	sceneGroupEntries := make([]gpu.BindGroupEntry, 0, 24)
+	sceneGroupEntries = append(sceneGroupEntries, gpu.BindGroupEntry{Binding: 0, Buffer: r.clustered.RigBuffer(), Size: render3d.LightUniformSize})
+	if r.sceneDropTex != sceneDropCookieAtlas {
+		sceneGroupEntries = append(sceneGroupEntries,
+			gpu.BindGroupEntry{Binding: 1, Texture: r.clustered.CookieAtlasTexture()},
+			gpu.BindGroupEntry{Binding: 2, Sampler: r.clustered.CookieAtlasSampler()},
+		)
 	}
+	sceneGroupEntries = append(sceneGroupEntries,
+		gpu.BindGroupEntry{Binding: 3, Buffer: r.fogBuf, Size: render3d.FogUniformSize},
+		gpu.BindGroupEntry{Binding: 4, Buffer: r.envBuf, Size: r.envUniformSize()},
+		gpu.BindGroupEntry{Binding: 5, Buffer: dirBuf, Size: dirBufSize},
+		gpu.BindGroupEntry{Binding: 6, Texture: dirTex},
+		gpu.BindGroupEntry{Binding: 7, Sampler: dirSamp},
+		gpu.BindGroupEntry{Binding: 8, Buffer: r.spotShadowBuf, Size: render3d.SpotShadowAtlasUniformSize},
+	)
+	if r.sceneDropTex != sceneDropSpotShadow {
+		sceneGroupEntries = append(sceneGroupEntries,
+			gpu.BindGroupEntry{Binding: 9, Texture: spotTex},
+			gpu.BindGroupEntry{Binding: 10, Sampler: spotSamp},
+		)
+	}
+	sceneGroupEntries = append(sceneGroupEntries, gpu.BindGroupEntry{Binding: 11, Buffer: r.ptShadowBuf, Size: render3d.PointShadowAtlasUniformSize})
+	if r.sceneDropTex != sceneDropPointShadow {
+		sceneGroupEntries = append(sceneGroupEntries,
+			gpu.BindGroupEntry{Binding: 12, Texture: ptTex},
+			gpu.BindGroupEntry{Binding: 13, Sampler: ptSamp},
+		)
+	}
+	sceneGroupEntries = append(sceneGroupEntries,
+		gpu.BindGroupEntry{Binding: 14, Texture: aoTex},
+		gpu.BindGroupEntry{Binding: 15, Sampler: r.ssaoSampler},
+	)
 	sceneGroupEntries = r.clustered.AppendLocalBindGroupEntries(sceneGroupEntries, sceneClusterBaseBinding)
 	sceneGroupEntries = append(sceneGroupEntries, gpu.BindGroupEntry{Binding: sceneCSMBinding, Buffer: csmBuf, Size: render3d.CSMUniformSize})
 	if r.decalAtlas != nil {
 		sceneGroupEntries = append(sceneGroupEntries, gpu.BindGroupEntry{Binding: sceneDecalAtlasBinding, Texture: r.decalAtlas})
+	}
+	if r.transShadow != nil {
+		sceneGroupEntries = append(sceneGroupEntries,
+			gpu.BindGroupEntry{Binding: sceneTransShadowUniformBinding, Buffer: r.transShadow.UniformBuffer(), Size: render3d.TransmissiveShadowUniformSize},
+			gpu.BindGroupEntry{Binding: sceneTransShadowMapBinding, Texture: r.transShadow.Texture()},
+		)
 	}
 	return r.dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
 		Label:   label,
@@ -3519,7 +3644,7 @@ func (r *Renderer) createPipelineGroup(s Shading, g int, colored bool) error {
 	if s == ShadingLit {
 		litMod, err = r.litShaderModule(litSrc)
 	} else {
-		litMod, err = compileCachedWGSL(litSrc)
+		litMod, err = r.nonLitShaderModule(litSrc)
 	}
 	if err != nil {
 		return fmt.Errorf("scenemodel: compile %s shader: %w", s, err)
@@ -3612,7 +3737,7 @@ func (r *Renderer) ensureUnlitPipelineGroups(groups uint16, colored bool) error 
 	label, opts := r.label, r.opts
 	fallback := r.clustered != nil && r.clustered.IsFallback()
 	_, _, unlitSrc, unlitSuffix := sceneShaders(ShadingLit, fallback, opts.LinearOutput, colored)
-	unlitMod, err := compileCachedWGSL(unlitSrc)
+	unlitMod, err := r.nonLitShaderModule(unlitSrc)
 	if err != nil {
 		return fmt.Errorf("scenemodel: compile %s unlit-material shader: %w", ShadingLit, err)
 	}
@@ -4590,7 +4715,7 @@ func (r *Renderer) ShadowInfo() ShadowInfo {
 	}
 	ptTiles := 0
 	if r.ptShadowActive {
-		ptTiles = 1
+		ptTiles = r.ptShadowTileCount
 	}
 	info := ShadowInfo{
 		Directional: ShadowMapInfo{Active: r.dirShadowActive, TileCount: dirTiles, Dropped: r.dirShadowDropped, Extent: r.dirShadowExtent},
@@ -4599,6 +4724,13 @@ func (r *Renderer) ShadowInfo() ShadowInfo {
 	}
 	if r.dirShadow != nil {
 		info.Directional.Resolution = r.dirShadow.Resolution()
+		info.Directional.AtlasWidth, info.Directional.AtlasHeight = info.Directional.Resolution, info.Directional.Resolution
+		if info.Directional.Resolution > 0 {
+			info.Directional.TexelSize = r.dirShadowExtent / float32(info.Directional.Resolution)
+		}
+	}
+	if r.vsmShadow != nil {
+		info.Directional.Resolution = r.vsmShadow.Resolution()
 		info.Directional.AtlasWidth, info.Directional.AtlasHeight = info.Directional.Resolution, info.Directional.Resolution
 		if info.Directional.Resolution > 0 {
 			info.Directional.TexelSize = r.dirShadowExtent / float32(info.Directional.Resolution)
@@ -4680,31 +4812,38 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 	sceneShadows := useSceneShadows && r.shading == ShadingLit
 	var (
 		dirL           render3d.DirectionalLight
-		hasDir, hasPt  bool
-		ptL            render3d.PointLight
+		hasDir         bool
+		ptLs           [render3d.MaxShadowedPointLights]shadowedPoint
+		ptCount        int
 		spotLs         [render3d.MaxShadowedSpotLights]shadowedSpot
 		spotCount      int
 		shadowSettings shadowLightSettings
 	)
 	if sceneShadows {
-		dirL, hasDir, ptL, hasPt, spotLs, spotCount, shadowSettings = r.built.shadowLights(refPos)
+		dirL, hasDir, ptLs, ptCount, spotLs, spotCount, shadowSettings = r.built.shadowLights(refPos)
 	}
 	c := &r.skinCull
 	c.reset(eyes)
-	if hasDir && (r.csm != nil || r.dirShadow != nil) {
+	if hasDir && (r.csm != nil || r.dirShadow != nil || r.vsmShadow != nil) {
 		c.dir, c.hasDir = dirL.Direction, true
 		if r.csm != nil && csmCam != nil {
 			// The cascades follow the camera alone; the caster box only moves their near planes, so they are fitted here without it.
-			frame := fitSceneCascades(csmCam, dirL.Direction, r.csm.Config(), shadowSettings.dir, math3d.AABBEmpty())
+			frame := fitSceneCascades(csmCam, dirL.Direction, r.csm.Config(), shadowSettings.dir, dirL.Angle, math3d.AABBEmpty())
 			c.dirReach = csmShadowReach(&frame, shadowPCFSpacing(shadowSettings.dir))
 		}
 		if r.dirShadow != nil {
 			r.skinDirMap = dirShadowMapReach{dir: dirL.Direction, eye: refPos, settings: shadowSettings.dir, res: r.dirShadow.Resolution()}
 			c.dirMap = &r.skinDirMap
+		} else if r.vsmShadow != nil {
+			r.skinDirMap = dirShadowMapReach{dir: dirL.Direction, eye: refPos, settings: shadowSettings.dir, res: r.vsmShadow.Resolution()}
+			c.dirMap = &r.skinDirMap
 		}
 	}
-	if hasPt && r.pointShadow != nil {
-		c.addLocal(ptL.Position, ptL.Range, r.pointShadow.Config().Near, 0)
+	if ptCount > 0 && r.pointShadow != nil {
+		near := r.pointShadow.Config().Near
+		for _, pt := range ptLs[:ptCount] {
+			c.addLocal(pt.light.Position, pt.light.Range, near, 0)
+		}
 	}
 	if r.spotShadow != nil {
 		near := r.spotShadow.Config().Near
@@ -4750,19 +4889,23 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 
 	r.dirShadowActive, r.ptShadowActive, r.spotShadowActive = false, false, false
 	r.spotShadowTileCount = 0
+	r.ptShadowTileCount = 0
 	r.dirShadowDropped, r.ptShadowDropped, r.spotShadowDropped = 0, 0, 0
 	r.dirShadowExtent = 0
 	r.csmStrength = 0
-	r.dirShadowMask, r.ptShadowMask = 0, 0
+	r.dirShadowMask = 0
 	r.dirLightLayerMask, r.ptLightLayerMask = 0, 0
 	r.spotShadowMasks = [render3d.MaxShadowedSpotLights]uint32{}
+	r.ptShadowMasks = [render3d.MaxShadowedPointLights]uint32{}
 	if sceneShadows {
 		r.dirShadowDropped = shadowSettings.dirDropped
 		r.ptShadowDropped = shadowSettings.pointDropped
 		r.spotShadowDropped = shadowSettings.spotDropped
+		var transVP math3d.Mat4
+		var transStrength float32
 		if hasDir && r.csm != nil && csmCam != nil {
 			if bounds, ok := r.worldBounds(); ok {
-				frame := fitSceneCascades(csmCam, dirL.Direction, r.csm.Config(), shadowSettings.dir, bounds)
+				frame := fitSceneCascades(csmCam, dirL.Direction, r.csm.Config(), shadowSettings.dir, dirL.Angle, bounds)
 				uploaded := true
 				if writeGPU {
 					uploaded = r.csm.Update(r.dev, frame) == nil
@@ -4777,6 +4920,30 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 					r.dirShadowActive = true
 					r.dirShadowMask = dirL.ShadowMask
 					r.dirLightLayerMask = dirL.LightMask
+					transVP = frame.Cascades[0].LightViewProj
+					transStrength = r.csmStrength
+				}
+			}
+		}
+		if hasDir && r.vsmShadow != nil {
+			if bounds, padding, ok := r.dirShadowRegion(refPos, shadowSettings.dir.MaxDistance); ok {
+				cfg := render3d.DefaultDirectionalShadowConfig()
+				applyDirShadowSettings(&cfg, shadowSettings.dir)
+				cfg.CasterPadding = padding
+				cfg.Resolution = r.vsmShadow.Resolution()
+				cfg.Direction = dirL.Direction
+				if shadowSettings.dir.Softness > 0 {
+					r.vsmShadow.SetBlurRadius(writeDev, shadowSettings.dir.Softness)
+				}
+				if u, err := r.vsmShadow.UpdateBounds(writeDev, dirL, bounds, cfg); err == nil {
+					if extent, extentErr := cfg.FitExtent(cfg.Direction, bounds); extentErr == nil {
+						r.dirShadowExtent = extent
+					}
+					r.dirShadowActive = true
+					r.dirShadowMask = dirL.ShadowMask
+					r.dirLightLayerMask = dirL.LightMask
+					transVP = u.LightViewProj
+					transStrength = u.Strength
 				}
 			}
 		}
@@ -4784,6 +4951,8 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 			if bounds, padding, ok := r.dirShadowRegion(refPos, shadowSettings.dir.MaxDistance); ok {
 				cfg := render3d.DefaultDirectionalShadowConfig()
 				applyDirShadowSettings(&cfg, shadowSettings.dir)
+				cfg.PCFKernel = sceneShadowFilter(shadowSettings.dir.Filter)
+				cfg.LightAngle = dirL.Angle
 				cfg.CasterPadding = padding
 				cfg.Resolution = r.dirShadow.Resolution()
 				cfg.Direction = dirL.Direction
@@ -4806,8 +4975,13 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 					r.dirShadowActive = true
 					r.dirShadowMask = dirL.ShadowMask
 					r.dirLightLayerMask = dirL.LightMask
+					transVP = u.LightViewProj
+					transStrength = u.Strength
 				}
 			}
+		}
+		if r.dirShadowActive && r.transShadow != nil && writeGPU {
+			r.transShadow.Update(writeDev, transVP, transStrength)
 		}
 		if spotCount > 0 && r.spotShadow != nil {
 			cfg := r.spotShadow.Config()
@@ -4817,12 +4991,15 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 			for i := range spotCount {
 				var t render3d.SpotShadowAtlasTileUniform
 				var err error
+				tileCfg := cfg
+				tileCfg.Filter = sceneLocalShadowFilter(spotLs[i].settings.Filter)
+				tileCfg.LightRadius = spotLs[i].settings.Radius
 				if spotLs[i].isArea {
 					al := spotLs[i].area
 					if al.Range > 0 && al.Range <= near {
 						al.Range = near + 0.01
 					}
-					t, err = render3d.NewAreaShadowAtlasTile(al, cfg, i)
+					t, err = render3d.NewAreaShadowAtlasTile(al, tileCfg, i)
 				} else {
 					sl := spotLs[i].light
 					if sl.OuterConeAngle > render3d.MaxSpotShadowConeAngle {
@@ -4834,7 +5011,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 					if sl.Range > 0 && sl.Range <= near {
 						sl.Range = near + 0.01
 					}
-					t, err = render3d.NewSpotShadowAtlasTile(sl, cfg, i)
+					t, err = render3d.NewSpotShadowAtlasTile(sl, tileCfg, i)
 				}
 				if err != nil {
 					tileErr = err
@@ -4865,24 +5042,62 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				r.spotShadowActive = true
 			}
 		}
-		if hasPt && r.pointShadow != nil {
-			if err := r.pointShadow.Update(writeDev, ptL); err == nil {
-				u := r.pointShadow.Uniforms()
-				u.DepthBias, u.NormalBias = localShadowBias(u.DepthBias, u.NormalBias, shadowSettings.point)
-				u.InvFaceResolution *= shadowPCFSpacing(shadowSettings.point)
-				u.DepthBias *= shadowBiasScale(shadowSettings.point)
-				u.NormalBias *= shadowBiasScale(shadowSettings.point)
-				u.Strength = shadowSettings.pointFade
-				if shadowSettings.point.Opacity > 0 {
-					u.Strength *= shadowSettings.point.Opacity
+		if ptCount > 0 && r.pointShadow != nil {
+			cfg := r.pointShadow.Config()
+			near := cfg.Near
+			maxTiles := int(r.pointShadow.MaxLights())
+			activePts := min(ptCount, maxTiles)
+			if ptCount > activePts {
+				r.ptShadowDropped += ptCount - activePts
+			}
+			u := render3d.PointShadowAtlasUniform{TileCount: uint32(activePts)}
+			var tileErr error
+			for i := range activePts {
+				pl := ptLs[i].light
+				if pl.Range > 0 && pl.Range <= near {
+					pl.Range = near + 0.01
 				}
+				tileCfg := cfg
+				tileCfg.Filter = sceneLocalShadowFilter(ptLs[i].settings.Filter)
+				tileCfg.LightRadius = ptLs[i].settings.Radius
+				t, err := render3d.NewPointShadowAtlasTile(pl, tileCfg, i)
+				if err != nil {
+					tileErr = err
+					break
+				}
+				t.DepthBias, t.NormalBias = localShadowBias(t.DepthBias, t.NormalBias, ptLs[i].settings)
+				t.InvFaceResolution *= shadowPCFSpacing(ptLs[i].settings)
+				t.DepthBias *= shadowBiasScale(ptLs[i].settings)
+				t.NormalBias *= shadowBiasScale(ptLs[i].settings)
+				t.Strength = ptLs[i].fade
+				if ptLs[i].settings.Opacity > 0 {
+					t.Strength *= ptLs[i].settings.Opacity
+				}
+				u.Tiles[i] = t
+				r.ptShadowMasks[i] = pl.ShadowMask
+			}
+			if tileErr == nil && writeGPU {
+				tileErr = r.pointShadow.UpdateUniform(writeDev, u)
+			}
+			if tileErr == nil {
 				encoded := u.Encode(r.ptShadowScratch[:])
 				if writeGPU {
 					r.dev.WriteBuffer(r.ptShadowBuf, 0, encoded)
 				}
-				r.ptShadowActive = true
-				r.ptShadowMask = ptL.ShadowMask
-				r.ptLightLayerMask = ptL.LightMask
+				r.ptShadowTileCount = activePts
+				r.ptShadowActive = activePts > 0
+				var ptLayerUnion uint32
+				anyAllLayers := false
+				for i := range activePts {
+					if ptLs[i].light.LightMask == 0 {
+						anyAllLayers = true
+						break
+					}
+					ptLayerUnion |= ptLs[i].light.LightMask
+				}
+				if !anyAllLayers {
+					r.ptLightLayerMask = ptLayerUnion
+				}
 			}
 		}
 	}
@@ -5556,6 +5771,9 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 				}, r.dirShadow.DepthTexture(), true)
 			}
 			for i := range r.items {
+				if r.isItemColoredShadowCaster(i) {
+					continue
+				}
 				if skin := r.gpuSkinShadowCaster(i); skin != nil {
 					if !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
 						continue
@@ -5619,6 +5837,9 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 				}, r.csm.DepthTexture(), true)
 			}
 			for i := range r.items {
+				if r.isItemColoredShadowCaster(i) {
+					continue
+				}
 				if skin := r.gpuSkinShadowCaster(i); skin != nil {
 					if !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
 						continue
@@ -5659,6 +5880,8 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 		}
 		popDebugGroup(target)
 	}
+	r.recordVSMShadows(target, passTarget, fc, caster)
+	r.recordTransmissiveShadows(target, passTarget)
 	if r.spotShadowActive && r.spotShadow != nil && r.spotShadowTileCount > 0 {
 		pushDebugGroup(target, "render3d.shadow.spot")
 		for tile := range uint32(r.spotShadowTileCount) {
@@ -5716,58 +5939,61 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 		}
 		popDebugGroup(target)
 	}
-	if r.ptShadowActive && r.pointShadow != nil {
+	if r.ptShadowActive && r.pointShadow != nil && r.ptShadowTileCount > 0 {
 		pushDebugGroup(target, "render3d.shadow.point")
-		for face := range gpu.CubeFace(render3d.PointShadowFaceCount) {
-			if pass := r.pointShadow.BeginFacePass(r.dev, passTarget, face); pass != nil {
-				if fc != nil {
-					fc.BeginPass(fmt.Sprintf("shadows.point.face%d", face), "shadow", render3d.CapturedTarget{
-						Label:       fmt.Sprintf("shadows.point.face%d", face),
-						Width:       int(r.pointShadow.AtlasWidth()),
-						Height:      int(r.pointShadow.AtlasHeight()),
-						DepthFormat: gpu.FormatDepth32Float.String(),
-						SampleCount: 1,
-						LoadDepth:   loadOpName(face == 0),
-					}, r.pointShadow.DepthTexture(), true)
-				}
-				for i := range r.items {
-					if skin := r.gpuSkinShadowCaster(i); skin != nil {
-						if !render3d.ShouldCastShadow(r.items[i], r.ptShadowMask) {
+		for tile := range uint32(r.ptShadowTileCount) {
+			mask := r.ptShadowMasks[tile]
+			for face := range gpu.CubeFace(render3d.PointShadowFaceCount) {
+				if pass := r.pointShadow.BeginTileFacePass(r.dev, passTarget, tile, face); pass != nil {
+					if fc != nil {
+						fc.BeginPass(fmt.Sprintf("shadows.point.t%d.face%d", tile, face), "shadow", render3d.CapturedTarget{
+							Label:       fmt.Sprintf("shadows.point.t%d.face%d", tile, face),
+							Width:       int(r.pointShadow.AtlasWidth()),
+							Height:      int(r.pointShadow.AtlasHeight()),
+							DepthFormat: gpu.FormatDepth32Float.String(),
+							SampleCount: 1,
+							LoadDepth:   loadOpName(tile == 0 && face == 0),
+						}, r.pointShadow.DepthTexture(), true)
+					}
+					for i := range r.items {
+						if skin := r.gpuSkinShadowCaster(i); skin != nil {
+							if !render3d.ShouldCastShadow(r.items[i], mask) {
+								continue
+							}
+							if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.point.t%d.face%d", tile, face), false)) {
+								continue
+							}
+							it := &r.items[i]
+							r.drawGPUSkinnedPointShadow(pass, skin, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0)
 							continue
 						}
-						if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.point.face%d", face), false)) {
+						gm, cutMesh, cut := caster(i)
+						if (gm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], mask) {
+							continue
+						}
+						if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.point.t%d.face%d", tile, face), cutMesh != nil)) {
 							continue
 						}
 						it := &r.items[i]
-						r.drawGPUSkinnedPointShadow(pass, skin, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0)
-						continue
+						mirrored := it.PipelineID&mirroredPipeline != 0
+						if cutMesh != nil {
+							r.pointShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, mirrored, cut)
+							continue
+						}
+						r.pointShadow.DrawCasterWithWinding(pass, gm, it.Transform, it.Shadow, mirrored)
 					}
-					gm, cutMesh, cut := caster(i)
-					if (gm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.ptShadowMask) {
-						continue
+					for ti := range r.terrains {
+						gt := &r.terrains[ti]
+						for _, chMesh := range gt.visibleChunks {
+							r.pointShadow.DrawCaster(pass, chMesh, gt.worldMat)
+						}
 					}
-					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.point.face%d", face), cutMesh != nil)) {
-						continue
+					r.recordFurShadows(pass, mask, r.pointShadow.DrawCasterWithMode)
+					r.recordFoliageShadows(pass, r.pointShadow.TileFaceViewProj(tile, face), mask)
+					pass.End()
+					if fc != nil {
+						fc.EndPass()
 					}
-					it := &r.items[i]
-					mirrored := it.PipelineID&mirroredPipeline != 0
-					if cutMesh != nil {
-						r.pointShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, mirrored, cut)
-						continue
-					}
-					r.pointShadow.DrawCasterWithWinding(pass, gm, it.Transform, it.Shadow, mirrored)
-				}
-				for ti := range r.terrains {
-					gt := &r.terrains[ti]
-					for _, chMesh := range gt.visibleChunks {
-						r.pointShadow.DrawCaster(pass, chMesh, gt.worldMat)
-					}
-				}
-				r.recordFurShadows(pass, r.ptShadowMask, r.pointShadow.DrawCasterWithMode)
-				r.recordFoliageShadows(pass, r.pointShadow.FaceViewProj(face), r.ptShadowMask)
-				pass.End()
-				if fc != nil {
-					fc.EndPass()
 				}
 			}
 		}
@@ -6749,7 +6975,7 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 			}
 		}
 		if r.ptShadowActive && r.pointShadow != nil {
-			for range render3d.PointShadowFaceCount {
+			for range r.ptShadowTileCount * render3d.PointShadowFaceCount {
 				fc.CapturePassTarget(r.dev, passIdx, r.pointShadow.DepthTexture(), true)
 				passIdx++
 			}
@@ -7217,6 +7443,12 @@ func (r *Renderer) Close() error {
 	}
 	if r.csm != nil {
 		err = errors.Join(err, r.csm.Close())
+	}
+	if r.vsmShadow != nil {
+		err = errors.Join(err, r.vsmShadow.Close())
+	}
+	if r.transShadow != nil {
+		err = errors.Join(err, r.transShadow.Close())
 	}
 	if r.spotShadow != nil {
 		err = errors.Join(err, r.spotShadow.Close())

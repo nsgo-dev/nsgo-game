@@ -62,7 +62,15 @@ const (
 	LocalShadowFilterHard LocalShadowFilter = iota
 	// LocalShadowFilterPCF3x3 performs a 3x3 percentage-closer filter using linear comparison taps clamped inside the shadow map or cube face tile.
 	LocalShadowFilterPCF3x3
+	// LocalShadowFilterPCFSoft averages 16 rotated Vogel-disk comparison taps jittered by per-texel interleaved gradient noise for smooth wide softness.
+	LocalShadowFilterPCFSoft
+	// LocalShadowFilterPCSS performs contact-hardening perspective PCSS (stratified blocker search + penumbra estimation + 16-tap rotated Vogel disk) driven by LightRadius.
+	LocalShadowFilterPCSS
+	// LocalShadowFilterVSM selects variance shadow filtering (falls back to [LocalShadowFilterPCFSoft] on depth-only local maps).
+	LocalShadowFilterVSM
 )
+
+const defaultLocalPCSSRadius float32 = 0.25
 
 // String returns the canonical filter name.
 func (f LocalShadowFilter) String() string {
@@ -71,6 +79,12 @@ func (f LocalShadowFilter) String() string {
 		return "hard"
 	case LocalShadowFilterPCF3x3:
 		return "pcf3x3"
+	case LocalShadowFilterPCFSoft:
+		return "pcfSoft"
+	case LocalShadowFilterPCSS:
+		return "pcss"
+	case LocalShadowFilterVSM:
+		return "vsm"
 	default:
 		return fmt.Sprintf("LocalShadowFilter(%d)", f)
 	}
@@ -161,17 +175,77 @@ fn sample_spot_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
 	let pad = 0.51 * inv_res;
 	let uv_min = vec2<f32>(pad, pad);
 	let uv_max = vec2<f32>(1.0 - pad, 1.0 - pad);
-	if (spot_shadow.params.w < 0.5) {
+	let filter_mode = spot_shadow.params.w;
+	if (filter_mode < 0.5) {
 		return mix(1.0, textureSampleCompareLevel(spot_shadow_map, spot_shadow_sampler, clamp(uv, uv_min, uv_max), ref_depth), strength);
 	}
-	var sum: f32 = 0.0;
-	for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
-		for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
-			let off = vec2<f32>(f32(dx) * inv_res, f32(dy) * inv_res);
-			sum = sum + textureSampleCompareLevel(spot_shadow_map, spot_shadow_sampler, clamp(uv + off, uv_min, uv_max), ref_depth);
+	if (filter_mode < 1.5) {
+		var sum: f32 = 0.0;
+		for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+			for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+				let off = vec2<f32>(f32(dx) * inv_res, f32(dy) * inv_res);
+				sum = sum + textureSampleCompareLevel(spot_shadow_map, spot_shadow_sampler, clamp(uv + off, uv_min, uv_max), ref_depth);
+			}
 		}
+		return mix(1.0, sum / 9.0, strength);
 	}
-	return mix(1.0, sum / 9.0, strength);
+	let p_ign = floor(uv * 2048.0);
+	let rot = 6.2831853 * fract(52.9829189 * fract(dot(p_ign, vec2<f32>(0.06711056, 0.00583715))));
+	if (filter_mode < 2.5) {
+		let rad = inv_res * 1.5;
+		var sum: f32 = 0.0;
+		for (var i: i32 = 0; i < 16; i = i + 1) {
+			let r = sqrt((f32(i) + 0.5) * 0.0625) * rad;
+			let th = f32(i) * 2.39996323 + rot;
+			sum = sum + textureSampleCompareLevel(spot_shadow_map, spot_shadow_sampler, clamp(uv + vec2<f32>(cos(th), sin(th)) * r, uv_min, uv_max), ref_depth);
+		}
+		return mix(1.0, sum * 0.0625, strength);
+	}
+	let k = max(1.0 - spot_shadow.settings.z, 0.000001);
+	let inv_rho = max(1.0 - ndc.z * k, 0.000001);
+	let l_uv = max(spot_shadow.settings.y, inv_res * 2.0) * inv_rho;
+	let search_r = clamp(l_uv * 1.5, inv_res * 2.0, 0.14);
+	let z0 = clamp((1.0 - 1.087 * inv_rho) / k, 0.0, 1.0);
+	let z1 = clamp((1.0 - 1.282 * inv_rho) / k, 0.0, 1.0);
+	let z2 = clamp((1.0 - 1.724 * inv_rho) / k, 0.0, 1.0);
+	let z3 = clamp((1.0 - 2.857 * inv_rho) / k, 0.0, 1.0);
+	var lit_r: f32 = 0.0;
+	var lit0: f32 = 0.0;
+	var lit1: f32 = 0.0;
+	var lit2: f32 = 0.0;
+	var lit3: f32 = 0.0;
+	for (var bi: i32 = 0; bi < 8; bi = bi + 1) {
+		let br = sqrt((f32(bi) + 0.5) * 0.125) * search_r;
+		let bt = f32(bi) * 2.39996323 + rot;
+		let suv = clamp(uv + vec2<f32>(cos(bt), sin(bt)) * br, uv_min, uv_max);
+		lit_r = lit_r + textureSampleCompareLevel(spot_shadow_map, spot_shadow_sampler, suv, ref_depth);
+		lit0 = lit0 + textureSampleCompareLevel(spot_shadow_map, spot_shadow_sampler, suv, z0);
+		lit1 = lit1 + textureSampleCompareLevel(spot_shadow_map, spot_shadow_sampler, suv, z1);
+		lit2 = lit2 + textureSampleCompareLevel(spot_shadow_map, spot_shadow_sampler, suv, z2);
+		lit3 = lit3 + textureSampleCompareLevel(spot_shadow_map, spot_shadow_sampler, suv, z3);
+	}
+	let b_all = max(1.0 - lit_r * 0.125, 0.0);
+	if (b_all <= 0.001) {
+		return 1.0;
+	}
+	let b0 = max(1.0 - lit0 * 0.125, 0.0);
+	let b1 = max(1.0 - lit1 * 0.125, 0.0);
+	let b2 = max(1.0 - lit2 * 0.125, 0.0);
+	let b3 = max(1.0 - lit3 * 0.125, 0.0);
+	let w0 = max(b_all - b0, 0.0);
+	let w1 = max(b0 - b1, 0.0);
+	let w2 = max(b1 - b2, 0.0);
+	let w3 = max(b2 - b3, 0.0);
+	let w4 = b3;
+	let spread = (w0 * 0.03 + w1 * 0.17 + w2 * 0.48 + w3 * 1.15 + w4 * 2.2) / max(w0 + w1 + w2 + w3 + w4, 0.0001);
+	let pen = clamp(l_uv * spread, inv_res * 0.5, 0.12);
+	var sum: f32 = 0.0;
+	for (var fi: i32 = 0; fi < 16; fi = fi + 1) {
+		let fr = sqrt((f32(fi) + 0.5) * 0.0625) * pen;
+		let ft = f32(fi) * 2.39996323 + rot;
+		sum = sum + textureSampleCompareLevel(spot_shadow_map, spot_shadow_sampler, clamp(uv + vec2<f32>(cos(ft), sin(ft)) * fr, uv_min, uv_max), ref_depth);
+	}
+	return mix(1.0, sum * 0.0625, strength);
 }
 `
 
@@ -260,16 +334,76 @@ fn sample_point_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
 	let ref_depth = clamp(ndc_z - point_shadow.params.x, 0.0, 1.0);
 	let inv_res = point_shadow.params.z;
 	let pad = 0.51 * inv_res;
-	if (point_shadow.params.w < 0.5) {
+	let filter_mode = point_shadow.params.w;
+	if (filter_mode < 0.5) {
 		return mix(1.0, point_shadow_tile_tap(col, row, local_uv, vec2<f32>(0.0, 0.0), pad, ref_depth), strength);
 	}
-	var sum: f32 = 0.0;
-	for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
-		for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
-			sum = sum + point_shadow_tile_tap(col, row, local_uv, vec2<f32>(f32(dx) * inv_res, f32(dy) * inv_res), pad, ref_depth);
+	if (filter_mode < 1.5) {
+		var sum: f32 = 0.0;
+		for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+			for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+				sum = sum + point_shadow_tile_tap(col, row, local_uv, vec2<f32>(f32(dx) * inv_res, f32(dy) * inv_res), pad, ref_depth);
+			}
 		}
+		return mix(1.0, sum / 9.0, strength);
 	}
-	return mix(1.0, sum / 9.0, strength);
+	let p_ign = floor(local_uv * 2048.0);
+	let rot = 6.2831853 * fract(52.9829189 * fract(dot(p_ign, vec2<f32>(0.06711056, 0.00583715))));
+	if (filter_mode < 2.5) {
+		let rad = inv_res * 1.5;
+		var sum: f32 = 0.0;
+		for (var i: i32 = 0; i < 16; i = i + 1) {
+			let r = sqrt((f32(i) + 0.5) * 0.0625) * rad;
+			let th = f32(i) * 2.39996323 + rot;
+			sum = sum + point_shadow_tile_tap(col, row, local_uv, vec2<f32>(cos(th), sin(th)) * r, pad, ref_depth);
+		}
+		return mix(1.0, sum * 0.0625, strength);
+	}
+	let k = max(1.0 - near_p / far_p, 0.000001);
+	let inv_rho = max(near_p / axis_dist, 0.000001);
+	let l_uv = max(point_shadow.near_pad.y, inv_res * 2.0) * inv_rho;
+	let search_r = clamp(l_uv * 1.5, inv_res * 2.0, 0.14);
+	let z0 = clamp((1.0 - 1.087 * inv_rho) / k, 0.0, 1.0);
+	let z1 = clamp((1.0 - 1.282 * inv_rho) / k, 0.0, 1.0);
+	let z2 = clamp((1.0 - 1.724 * inv_rho) / k, 0.0, 1.0);
+	let z3 = clamp((1.0 - 2.857 * inv_rho) / k, 0.0, 1.0);
+	var lit_r: f32 = 0.0;
+	var lit0: f32 = 0.0;
+	var lit1: f32 = 0.0;
+	var lit2: f32 = 0.0;
+	var lit3: f32 = 0.0;
+	for (var bi: i32 = 0; bi < 8; bi = bi + 1) {
+		let br = sqrt((f32(bi) + 0.5) * 0.125) * search_r;
+		let bt = f32(bi) * 2.39996323 + rot;
+		let boff = vec2<f32>(cos(bt), sin(bt)) * br;
+		lit_r = lit_r + point_shadow_tile_tap(col, row, local_uv, boff, pad, ref_depth);
+		lit0 = lit0 + point_shadow_tile_tap(col, row, local_uv, boff, pad, z0);
+		lit1 = lit1 + point_shadow_tile_tap(col, row, local_uv, boff, pad, z1);
+		lit2 = lit2 + point_shadow_tile_tap(col, row, local_uv, boff, pad, z2);
+		lit3 = lit3 + point_shadow_tile_tap(col, row, local_uv, boff, pad, z3);
+	}
+	let b_all = max(1.0 - lit_r * 0.125, 0.0);
+	if (b_all <= 0.001) {
+		return 1.0;
+	}
+	let b0 = max(1.0 - lit0 * 0.125, 0.0);
+	let b1 = max(1.0 - lit1 * 0.125, 0.0);
+	let b2 = max(1.0 - lit2 * 0.125, 0.0);
+	let b3 = max(1.0 - lit3 * 0.125, 0.0);
+	let w0 = max(b_all - b0, 0.0);
+	let w1 = max(b0 - b1, 0.0);
+	let w2 = max(b1 - b2, 0.0);
+	let w3 = max(b2 - b3, 0.0);
+	let w4 = b3;
+	let spread = (w0 * 0.03 + w1 * 0.17 + w2 * 0.48 + w3 * 1.15 + w4 * 2.2) / max(w0 + w1 + w2 + w3 + w4, 0.0001);
+	let pen = clamp(l_uv * spread, inv_res * 0.5, 0.12);
+	var sum: f32 = 0.0;
+	for (var fi: i32 = 0; fi < 16; fi = fi + 1) {
+		let fr = sqrt((f32(fi) + 0.5) * 0.0625) * pen;
+		let ft = f32(fi) * 2.39996323 + rot;
+		sum = sum + point_shadow_tile_tap(col, row, local_uv, vec2<f32>(cos(ft), sin(ft)) * fr, pad, ref_depth);
+	}
+	return mix(1.0, sum * 0.0625, strength);
 }
 `
 
@@ -436,10 +570,23 @@ func localShadowFar(kind string, lightRange, near, cfgFar float32) (float32, err
 }
 
 func localShadowFilterMode(f LocalShadowFilter) float32 {
-	if f == LocalShadowFilterPCF3x3 {
+	switch f {
+	case LocalShadowFilterPCF3x3:
 		return 1
+	case LocalShadowFilterPCFSoft, LocalShadowFilterVSM:
+		return 2
+	case LocalShadowFilterPCSS:
+		return 3
+	default:
+		return 0
 	}
-	return 0
+}
+
+func localShadowEffectiveRadius(radius float32) float32 {
+	if !finite(radius) || radius <= 0 {
+		return defaultLocalPCSSRadius
+	}
+	return radius
 }
 
 // SpotShadowConfig configures a perspective 2D [SpotShadowMap].
@@ -454,8 +601,10 @@ type SpotShadowConfig struct {
 	DepthBias float32
 	// NormalBias offsets the shaded world position along its surface normal before projecting into light space.
 	NormalBias float32
-	// Filter selects hard single-tap or 3x3 PCF comparison sampling.
+	// Filter selects hard single-tap, 3x3 PCF, 16-tap rotated Vogel PCFSoft, or contact-hardening PCSS comparison sampling.
 	Filter LocalShadowFilter
+	// LightRadius is the world-space emitter radius used by [LocalShadowFilterPCSS] to size contact-hardening penumbras (non-negative; zero defaults to 0.25 world units when PCSS is selected).
+	LightRadius float32
 	// CullMode sets face culling for the shadow caster pass (default gpu.CullNone).
 	CullMode gpu.CullMode
 	// MaxCasters is the maximum number of [SpotShadowMap.DrawCaster] calls per shadow pass, at most [MaxLocalShadowCasters]. Zero defaults to [DefaultLocalShadowMaxCasters].
@@ -503,6 +652,9 @@ func (c SpotShadowConfig) Validate() error {
 	if err := localShadowPlanes("spot", n.Near, n.Far); err != nil {
 		return err
 	}
+	if !finite(n.LightRadius) || n.LightRadius < 0 {
+		return fmt.Errorf("%w: spot LightRadius %v must be finite and non-negative", ErrInvalidLocalShadow, n.LightRadius)
+	}
 	return validateLocalShadowCommon("spot", n.DepthBias, n.NormalBias, n.Filter, n.CullMode, n.MaxCasters)
 }
 
@@ -513,10 +665,14 @@ type SpotShadowUniform struct {
 	DepthBias     float32
 	NormalBias    float32
 	InvResolution float32
-	// FilterMode is 0 for [LocalShadowFilterHard] and 1 for [LocalShadowFilterPCF3x3].
+	// FilterMode is 0 for [LocalShadowFilterHard], 1 for [LocalShadowFilterPCF3x3], 2 for [LocalShadowFilterPCFSoft], and 3 for [LocalShadowFilterPCSS].
 	FilterMode float32
 	// Strength controls how dark the local shadow is, in [0, 1].
 	Strength float32
+	// LightRadiusUV is the spot light radius in shadow UV units at the near plane for [LocalShadowFilterPCSS].
+	LightRadiusUV float32
+	// NearFar is near / far for perspective depth reconstruction in [LocalShadowFilterPCSS].
+	NearFar float32
 }
 
 // SpotShadowViewProj returns the [0, 1]-depth perspective view-projection matrix a [SpotShadowMap] renders light with: looking from light.Position along light.Direction with a square field of view of 2 * light.OuterConeAngle, from near to far.
@@ -549,6 +705,13 @@ func NewSpotShadowUniform(light SpotLight, cfg SpotShadowConfig) (SpotShadowUnif
 	if err != nil {
 		return SpotShadowUniform{}, err
 	}
+	var lightRadiusUV float32
+	if n.Filter == LocalShadowFilterPCSS {
+		nearWidth := 2 * n.Near * float32(math.Tan(float64(light.OuterConeAngle)))
+		if nearWidth > 1e-6 {
+			lightRadiusUV = localShadowEffectiveRadius(n.LightRadius) / nearWidth
+		}
+	}
 	return SpotShadowUniform{
 		ViewProj:      SpotShadowViewProj(light, n.Near, far),
 		DepthBias:     n.DepthBias,
@@ -556,6 +719,8 @@ func NewSpotShadowUniform(light SpotLight, cfg SpotShadowConfig) (SpotShadowUnif
 		InvResolution: 1.0 / float32(n.Resolution),
 		FilterMode:    localShadowFilterMode(n.Filter),
 		Strength:      1,
+		LightRadiusUV: lightRadiusUV,
+		NearFar:       n.Near / far,
 	}, nil
 }
 
@@ -569,7 +734,7 @@ func (u *SpotShadowUniform) Encode(dst []byte) []byte {
 		binary.LittleEndian.PutUint32(dst[4*i:], math.Float32bits(f))
 	}
 	putVec4(dst[64:], math3d.Vec4{X: u.DepthBias, Y: u.NormalBias, Z: u.InvResolution, W: u.FilterMode})
-	putVec4(dst[80:], math3d.Vec4{X: localShadowStrength(u.Strength)})
+	putVec4(dst[80:], math3d.Vec4{X: localShadowStrength(u.Strength), Y: max(finiteOrZero(u.LightRadiusUV), 0), Z: clamp01f(finiteOrZero(u.NearFar))})
 	return dst
 }
 
@@ -585,8 +750,12 @@ type PointShadowConfig struct {
 	DepthBias float32
 	// NormalBias offsets the shaded world position along its surface normal before selecting the cube face and comparing depth.
 	NormalBias float32
-	// Filter selects hard single-tap or 3x3 PCF comparison sampling.
+	// Filter selects hard single-tap, 3x3 PCF, 16-tap rotated Vogel PCFSoft, or contact-hardening PCSS comparison sampling.
 	Filter LocalShadowFilter
+	// LightRadius is the world-space emitter radius used by [LocalShadowFilterPCSS] to size contact-hardening penumbras (non-negative; zero defaults to 0.25 world units when PCSS is selected).
+	LightRadius float32
+	// MaxLights caps the number of point lights packed into a [PointShadowAtlas] (in [1, MaxShadowedPointLights]; zero defaults to [MaxShadowedPointLights]). Ignored by single-light [PointShadowMap].
+	MaxLights uint32
 	// CullMode sets face culling for the shadow caster passes (default gpu.CullNone).
 	CullMode gpu.CullMode
 	// MaxCasters is the maximum number of [PointShadowMap.DrawCaster] calls per cube face pass, at most [MaxLocalShadowCasters]. Each face has its own slots, so faces can be recorded in any order or skipped. Zero defaults to [DefaultLocalShadowMaxCasters].
@@ -643,6 +812,12 @@ func (c PointShadowConfig) Validate() error {
 	if err := localShadowPlanes("point", n.Near, n.Far); err != nil {
 		return err
 	}
+	if !finite(n.LightRadius) || n.LightRadius < 0 {
+		return fmt.Errorf("%w: point LightRadius %v must be finite and non-negative", ErrInvalidLocalShadow, n.LightRadius)
+	}
+	if n.MaxLights > MaxShadowedPointLights {
+		return fmt.Errorf("%w: point MaxLights %d exceeds MaxShadowedPointLights (%d)", ErrInvalidLocalShadow, n.MaxLights, MaxShadowedPointLights)
+	}
 	return validateLocalShadowCommon("point", n.DepthBias, n.NormalBias, n.Filter, n.CullMode, n.MaxCasters)
 }
 
@@ -654,8 +829,10 @@ type PointShadowUniform struct {
 	DepthBias         float32
 	NormalBias        float32
 	InvFaceResolution float32
-	// FilterMode is 0 for [LocalShadowFilterHard] and 1 for [LocalShadowFilterPCF3x3].
+	// FilterMode is 0 for [LocalShadowFilterHard], 1 for [LocalShadowFilterPCF3x3], 2 for [LocalShadowFilterPCFSoft], and 3 for [LocalShadowFilterPCSS].
 	FilterMode float32
+	// LightRadiusUV is the point light radius in cube-face UV units at the near plane (radius / (2*near)) for [LocalShadowFilterPCSS].
+	LightRadiusUV float32
 	// Strength controls how dark the local shadow is, in [0, 1].
 	Strength float32
 }
@@ -673,6 +850,10 @@ func NewPointShadowUniform(light PointLight, cfg PointShadowConfig) (PointShadow
 	if err != nil {
 		return PointShadowUniform{}, err
 	}
+	var lightRadiusUV float32
+	if n.Filter == LocalShadowFilterPCSS && n.Near > 1e-6 {
+		lightRadiusUV = localShadowEffectiveRadius(n.LightRadius) / (2 * n.Near)
+	}
 	return PointShadowUniform{
 		Position:          light.Position,
 		Near:              n.Near,
@@ -681,6 +862,7 @@ func NewPointShadowUniform(light PointLight, cfg PointShadowConfig) (PointShadow
 		NormalBias:        n.NormalBias,
 		InvFaceResolution: 1.0 / float32(n.FaceResolution),
 		FilterMode:        localShadowFilterMode(n.Filter),
+		LightRadiusUV:     lightRadiusUV,
 		Strength:          1,
 	}, nil
 }
@@ -716,7 +898,7 @@ func (u *PointShadowUniform) Encode(dst []byte) []byte {
 	dst = dst[:PointShadowUniformSize]
 	putVec4(dst[0:], math3d.Vec4{X: u.Position.X, Y: u.Position.Y, Z: u.Position.Z, W: u.Far})
 	putVec4(dst[16:], math3d.Vec4{X: u.DepthBias, Y: u.NormalBias, Z: u.InvFaceResolution, W: u.FilterMode})
-	putVec4(dst[32:], math3d.Vec4{X: u.Near, W: localShadowStrength(u.Strength)})
+	putVec4(dst[32:], math3d.Vec4{X: u.Near, Y: max(finiteOrZero(u.LightRadiusUV), 0), W: localShadowStrength(u.Strength)})
 	return dst
 }
 
@@ -761,7 +943,7 @@ func newLocalShadowResources(cx *core.Scope, dev *gpu.Device, label string, widt
 		return fail(err)
 	}
 	filterMode := gpu.FilterNearest
-	if filter == LocalShadowFilterPCF3x3 {
+	if filter != LocalShadowFilterHard {
 		filterMode = gpu.FilterLinear
 	}
 	if r.sampler, err = dev.CreateSampler(cx, gpu.SamplerDesc{
@@ -1482,15 +1664,67 @@ func EvaluateSpotShadow(u SpotShadowUniform, depth []float32, res uint32, worldP
 		vis := localShadowCompareDepth2D(depth, w, h, cu, cv, refDepth, false)
 		return 1 + (vis-1)*strength
 	}
-	var sum float32
-	for dy := -1; dy <= 1; dy++ {
-		for dx := -1; dx <= 1; dx++ {
-			cu := localShadowClamp(uvX+float32(dx)*invRes, pad, 1-pad)
-			cv := localShadowClamp(uvY+float32(dy)*invRes, pad, 1-pad)
+	if u.FilterMode < 1.5 {
+		var sum float32
+		for dy := -1; dy <= 1; dy++ {
+			for dx := -1; dx <= 1; dx++ {
+				cu := localShadowClamp(uvX+float32(dx)*invRes, pad, 1-pad)
+				cv := localShadowClamp(uvY+float32(dy)*invRes, pad, 1-pad)
+				sum += localShadowCompareDepth2D(depth, w, h, cu, cv, refDepth, true)
+			}
+		}
+		return 1 + (sum/9.0-1)*strength
+	}
+	rot := float32(2*math.Pi) * shadowIGN(float32(math.Floor(float64(uvX*2048))), float32(math.Floor(float64(uvY*2048))))
+	if u.FilterMode < 2.5 {
+		rad := invRes * 1.5
+		var sum float32
+		for i := range 16 {
+			r := float32(math.Sqrt((float64(i)+0.5)*0.0625)) * rad
+			th := float64(i)*2.39996323 + float64(rot)
+			cu := localShadowClamp(uvX+float32(math.Cos(th))*r, pad, 1-pad)
+			cv := localShadowClamp(uvY+float32(math.Sin(th))*r, pad, 1-pad)
 			sum += localShadowCompareDepth2D(depth, w, h, cu, cv, refDepth, true)
 		}
+		return 1 + (sum*0.0625-1)*strength
 	}
-	return 1 + (sum/9.0-1)*strength
+	k := max(1-clamp01f(finiteOrZero(u.NearFar)), float32(1e-6))
+	invRho := max(1-ndcZ*k, float32(1e-6))
+	lUV := max(u.LightRadiusUV, invRes*2) * invRho
+	searchR := localShadowClamp(lUV*1.5, invRes*2, 0.14)
+	z0 := localShadowClamp((1-1.087*invRho)/k, 0, 1)
+	z1 := localShadowClamp((1-1.282*invRho)/k, 0, 1)
+	z2 := localShadowClamp((1-1.724*invRho)/k, 0, 1)
+	z3 := localShadowClamp((1-2.857*invRho)/k, 0, 1)
+	var litR, lit0, lit1, lit2, lit3 float32
+	for bi := range 8 {
+		br := float32(math.Sqrt((float64(bi)+0.5)*0.125)) * searchR
+		bt := float64(bi)*2.39996323 + float64(rot)
+		cu := localShadowClamp(uvX+float32(math.Cos(bt))*br, pad, 1-pad)
+		cv := localShadowClamp(uvY+float32(math.Sin(bt))*br, pad, 1-pad)
+		litR += localShadowCompareDepth2D(depth, w, h, cu, cv, refDepth, true)
+		lit0 += localShadowCompareDepth2D(depth, w, h, cu, cv, z0, true)
+		lit1 += localShadowCompareDepth2D(depth, w, h, cu, cv, z1, true)
+		lit2 += localShadowCompareDepth2D(depth, w, h, cu, cv, z2, true)
+		lit3 += localShadowCompareDepth2D(depth, w, h, cu, cv, z3, true)
+	}
+	bAll := max(1-litR*0.125, 0)
+	if bAll <= 0.001 {
+		return 1
+	}
+	b0, b1, b2, b3 := max(1-lit0*0.125, 0), max(1-lit1*0.125, 0), max(1-lit2*0.125, 0), max(1-lit3*0.125, 0)
+	w0, w1, w2, w3, w4 := max(bAll-b0, 0), max(b0-b1, 0), max(b1-b2, 0), max(b2-b3, 0), b3
+	spread := (w0*0.03 + w1*0.17 + w2*0.48 + w3*1.15 + w4*2.2) / max(w0+w1+w2+w3+w4, 0.0001)
+	pen := localShadowClamp(lUV*spread, invRes*0.5, 0.12)
+	var sum float32
+	for fi := range 16 {
+		fr := float32(math.Sqrt((float64(fi)+0.5)*0.0625)) * pen
+		ft := float64(fi)*2.39996323 + float64(rot)
+		cu := localShadowClamp(uvX+float32(math.Cos(ft))*fr, pad, 1-pad)
+		cv := localShadowClamp(uvY+float32(math.Sin(ft))*fr, pad, 1-pad)
+		sum += localShadowCompareDepth2D(depth, w, h, cu, cv, refDepth, true)
+	}
+	return 1 + (sum*0.0625-1)*strength
 }
 
 // PointShadowSelectFace projects light-to-fragment vector v onto the dominant cube face (0..5) and returns the face index, face-local UV in [0, 1]^2, and positive major-axis distance matching [PointShadowWGSL].
@@ -1570,13 +1804,67 @@ func EvaluatePointShadow(u PointShadowUniform, atlasDepth []float32, faceRes uin
 	if u.FilterMode < 0.5 {
 		return 1 + (tap(0, 0, false)-1)*strength
 	}
-	var sum float32
-	for dy := -1; dy <= 1; dy++ {
-		for dx := -1; dx <= 1; dx++ {
-			sum += tap(float32(dx)*invRes, float32(dy)*invRes, true)
+	if u.FilterMode < 1.5 {
+		var sum float32
+		for dy := -1; dy <= 1; dy++ {
+			for dx := -1; dx <= 1; dx++ {
+				sum += tap(float32(dx)*invRes, float32(dy)*invRes, true)
+			}
 		}
+		return 1 + (sum/9.0-1)*strength
 	}
-	return 1 + (sum/9.0-1)*strength
+	rot := float32(2*math.Pi) * shadowIGN(float32(math.Floor(float64(localU*2048))), float32(math.Floor(float64(localV*2048))))
+	if u.FilterMode < 2.5 {
+		rad := invRes * 1.5
+		var sum float32
+		for i := range 16 {
+			r := float32(math.Sqrt((float64(i)+0.5)*0.0625)) * rad
+			th := float64(i)*2.39996323 + float64(rot)
+			sum += tap(float32(math.Cos(th))*r, float32(math.Sin(th))*r, true)
+		}
+		return 1 + (sum*0.0625-1)*strength
+	}
+	tapAt := func(du, dv, ref float32) float32 {
+		cu := localShadowClamp(localU+du, pad, 1-pad)
+		cv := localShadowClamp(localV+dv, pad, 1-pad)
+		au := (col + cu) / float32(PointShadowAtlasCols)
+		av := (row + cv) / float32(PointShadowAtlasRows)
+		return localShadowCompareDepth2D(atlasDepth, atlasW, atlasH, au, av, ref, true)
+	}
+	k := max(1-u.Near/u.Far, float32(1e-6))
+	invRho := max(u.Near/axisDist, float32(1e-6))
+	lUV := max(u.LightRadiusUV, invRes*2) * invRho
+	searchR := localShadowClamp(lUV*1.5, invRes*2, 0.14)
+	z0 := localShadowClamp((1-1.087*invRho)/k, 0, 1)
+	z1 := localShadowClamp((1-1.282*invRho)/k, 0, 1)
+	z2 := localShadowClamp((1-1.724*invRho)/k, 0, 1)
+	z3 := localShadowClamp((1-2.857*invRho)/k, 0, 1)
+	var litR, lit0, lit1, lit2, lit3 float32
+	for bi := range 8 {
+		br := float32(math.Sqrt((float64(bi)+0.5)*0.125)) * searchR
+		bt := float64(bi)*2.39996323 + float64(rot)
+		du, dv := float32(math.Cos(bt))*br, float32(math.Sin(bt))*br
+		litR += tapAt(du, dv, refDepth)
+		lit0 += tapAt(du, dv, z0)
+		lit1 += tapAt(du, dv, z1)
+		lit2 += tapAt(du, dv, z2)
+		lit3 += tapAt(du, dv, z3)
+	}
+	bAll := max(1-litR*0.125, 0)
+	if bAll <= 0.001 {
+		return 1
+	}
+	b0, b1, b2, b3 := max(1-lit0*0.125, 0), max(1-lit1*0.125, 0), max(1-lit2*0.125, 0), max(1-lit3*0.125, 0)
+	w0, w1, w2, w3, w4 := max(bAll-b0, 0), max(b0-b1, 0), max(b1-b2, 0), max(b2-b3, 0), b3
+	spread := (w0*0.03 + w1*0.17 + w2*0.48 + w3*1.15 + w4*2.2) / max(w0+w1+w2+w3+w4, 0.0001)
+	pen := localShadowClamp(lUV*spread, invRes*0.5, 0.12)
+	var sum float32
+	for fi := range 16 {
+		fr := float32(math.Sqrt((float64(fi)+0.5)*0.0625)) * pen
+		ft := float64(fi)*2.39996323 + float64(rot)
+		sum += tapAt(float32(math.Cos(ft))*fr, float32(math.Sin(ft))*fr, refDepth)
+	}
+	return 1 + (sum*0.0625-1)*strength
 }
 
 func localShadowCompareDepth2D(depth []float32, w, h int, u, v, refDepth float32, linear bool) float32 {
@@ -1621,7 +1909,7 @@ func encodeLocalShadowCaster(dst []byte, lightVP, model math3d.Mat4) {
 }
 
 func localShadowValidFilter(f LocalShadowFilter) bool {
-	return f == LocalShadowFilterHard || f == LocalShadowFilterPCF3x3
+	return f == LocalShadowFilterHard || f == LocalShadowFilterPCF3x3 || f == LocalShadowFilterPCFSoft || f == LocalShadowFilterPCSS || f == LocalShadowFilterVSM
 }
 
 func localShadowValidCull(c gpu.CullMode) bool {

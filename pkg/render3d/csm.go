@@ -72,9 +72,11 @@ type CSMConfig struct {
 	CascadeBlendRange float32
 	// TexelSnap fits each cascade with a rotation-invariant bounding sphere and snaps its light-space projection origin to whole shadow-map texel increments, eliminating shadow-edge swimming as the camera moves.
 	TexelSnap bool
-	// Filter selects hard 1-tap shadows ([ShadowFilterHard]) or 3x3 PCF ([ShadowFilterPCF3x3]).
+	// Filter selects the shadow filter kernel ([ShadowFilterHard], [ShadowFilterPCF3x3], [ShadowFilterPCFSoft], [ShadowFilterPCSS], or [ShadowFilterVSM]).
 	Filter ShadowFilter
-	// PCFSpacing is the distance in texels between neighboring taps of the 3x3 PCF kernel, so a shadow edge blurs over about 2*PCFSpacing+1 texels of each cascade; above 2 the nine taps show as steps. Zero means 1, the adjacent texels. It also widens the margin that keeps taps inside a cascade's tile. Must be finite and >= 0, and may change from frame to frame.
+	// LightAngle is the directional light's angular diameter in radians in [0, pi] (matching [DirectionalLight.Angle]), driving contact-hardening penumbra width when Filter is [ShadowFilterPCSS]. Zero uses the sun's ~0.53 degree diameter.
+	LightAngle float32
+	// PCFSpacing is the distance in texels between neighboring taps of the PCF kernel, so a shadow edge blurs over about 2*PCFSpacing+1 texels of each cascade; above 2 the nine taps of [ShadowFilterPCF3x3] show as steps (use [ShadowFilterPCFSoft] for smooth wide softness). Zero means 1, the adjacent texels. It also widens the margin that keeps taps inside a cascade's tile. Must be finite and >= 0, and may change from frame to frame.
 	PCFSpacing float32
 	// CasterPadding extends each cascade's orthographic near plane backward along -lightDir by this many world units so tall or off-frustum casters behind the camera still cast shadows into view. Must be >= 0.
 	CasterPadding float32
@@ -127,6 +129,9 @@ func (c CSMConfig) Validate() error {
 	}
 	if !validShadowFilter(c.Filter) {
 		return fmt.Errorf("%w: unknown filter mode %d", ErrInvalidCSM, c.Filter)
+	}
+	if !finite(c.LightAngle) || c.LightAngle < 0 || c.LightAngle > math.Pi {
+		return fmt.Errorf("%w: LightAngle %v must be finite and in [0, pi]", ErrInvalidCSM, c.LightAngle)
 	}
 	if !finite(c.CasterPadding) || c.CasterPadding < 0 {
 		return fmt.Errorf("%w: CasterPadding %v must be finite and >= 0", ErrInvalidCSM, c.CasterPadding)
@@ -658,8 +663,14 @@ func (f *CSMFrame) EncodeUniforms(dst []byte) []byte {
 		invH = spacing / float32(f.AtlasHeight)
 	}
 	filterF := float32(0)
-	if f.Config.Filter == ShadowFilterPCF3x3 {
+	switch f.Config.Filter {
+	case ShadowFilterPCF3x3:
 		filterF = 1
+	case ShadowFilterPCFSoft, ShadowFilterVSM:
+		filterF = 2
+	case ShadowFilterPCSS:
+		pcssScale := pcssScaleFromAngle(f.Config.LightAngle, orthoDepthOverWidth(f.Cascades[0].LightViewProj))
+		filterF = 3 + pcssScale
 	}
 	debugF := float32(0)
 	if f.Config.DebugCascades {
@@ -804,21 +815,82 @@ fn csm_sample_cascade(idx: i32, world_pos: vec3<f32>, world_normal: vec3<f32>, n
 	let uv_min = rect.xy + texel * 0.501;
 	let uv_max = rect.xy + rect.zw - texel * 0.501;
 	let base_uv = rect.xy + local_uv * rect.zw;
+	let filter_mode = csm.atlas_params.z;
 
-	if (csm.atlas_params.z < 0.5) {
+	if (filter_mode < 0.5) {
 		let suv = clamp(base_uv, uv_min, uv_max);
 		return textureSampleCompareLevel(csm_shadow_map, csm_shadow_sampler, suv, cmp_depth);
 	}
-
-	var sum: f32 = 0.0;
-	for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
-		for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
-			let off = vec2<f32>(f32(dx) * texel.x, f32(dy) * texel.y);
-			let suv = clamp(base_uv + off, uv_min, uv_max);
+	if (filter_mode < 1.5) {
+		var sum: f32 = 0.0;
+		for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+			for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+				let off = vec2<f32>(f32(dx) * texel.x, f32(dy) * texel.y);
+				let suv = clamp(base_uv + off, uv_min, uv_max);
+				sum = sum + textureSampleCompareLevel(csm_shadow_map, csm_shadow_sampler, suv, cmp_depth);
+			}
+		}
+		return sum * (1.0 / 9.0);
+	}
+	let p_ign = floor(local_uv * 2048.0);
+	let rot = 6.2831853 * fract(52.9829189 * fract(dot(p_ign, vec2<f32>(0.06711056, 0.00583715))));
+	if (filter_mode < 2.5) {
+		let rad = texel * 1.5;
+		var sum: f32 = 0.0;
+		for (var i: i32 = 0; i < 16; i = i + 1) {
+			let r = sqrt((f32(i) + 0.5) * 0.0625);
+			let th = f32(i) * 2.39996323 + rot;
+			let suv = clamp(base_uv + vec2<f32>(cos(th), sin(th)) * (r * rad), uv_min, uv_max);
 			sum = sum + textureSampleCompareLevel(csm_shadow_map, csm_shadow_sampler, suv, cmp_depth);
 		}
+		return sum * 0.0625;
 	}
-	return sum * (1.0 / 9.0);
+	let pcss_scale = max(filter_mode - 3.0, 0.001) / max(nscale, 1.0);
+	let max_pen = min(pcss_scale * 0.35, 0.06);
+	let search_r = clamp(vec2<f32>(max_pen, max_pen) * rect.zw, texel * 2.0, rect.zw * 0.08);
+	let z0 = clamp(cmp_depth - 0.006, 0.0, 1.0);
+	let z1 = clamp(cmp_depth - 0.025, 0.0, 1.0);
+	let z2 = clamp(cmp_depth - 0.08, 0.0, 1.0);
+	let z3 = clamp(cmp_depth - 0.22, 0.0, 1.0);
+	var lit_r: f32 = 0.0;
+	var lit0: f32 = 0.0;
+	var lit1: f32 = 0.0;
+	var lit2: f32 = 0.0;
+	var lit3: f32 = 0.0;
+	for (var bi: i32 = 0; bi < 8; bi = bi + 1) {
+		let br = sqrt((f32(bi) + 0.5) * 0.125);
+		let bt = f32(bi) * 2.39996323 + rot;
+		let suv = clamp(base_uv + vec2<f32>(cos(bt), sin(bt)) * (br * search_r), uv_min, uv_max);
+		lit_r = lit_r + textureSampleCompareLevel(csm_shadow_map, csm_shadow_sampler, suv, cmp_depth);
+		lit0 = lit0 + textureSampleCompareLevel(csm_shadow_map, csm_shadow_sampler, suv, z0);
+		lit1 = lit1 + textureSampleCompareLevel(csm_shadow_map, csm_shadow_sampler, suv, z1);
+		lit2 = lit2 + textureSampleCompareLevel(csm_shadow_map, csm_shadow_sampler, suv, z2);
+		lit3 = lit3 + textureSampleCompareLevel(csm_shadow_map, csm_shadow_sampler, suv, z3);
+	}
+	let b_all = max(1.0 - lit_r * 0.125, 0.0);
+	if (b_all <= 0.001) {
+		return 1.0;
+	}
+	let b0 = max(1.0 - lit0 * 0.125, 0.0);
+	let b1 = max(1.0 - lit1 * 0.125, 0.0);
+	let b2 = max(1.0 - lit2 * 0.125, 0.0);
+	let b3 = max(1.0 - lit3 * 0.125, 0.0);
+	let w0 = max(b_all - b0, 0.0);
+	let w1 = max(b0 - b1, 0.0);
+	let w2 = max(b1 - b2, 0.0);
+	let w3 = max(b2 - b3, 0.0);
+	let w4 = b3;
+	let w_sum = max(w0 + w1 + w2 + w3 + w4, 0.0001);
+	let avg_dz = (w0 * 0.002 + w1 * 0.015 + w2 * 0.05 + w3 * 0.14 + w4 * 0.32) / w_sum;
+	let pen = clamp(vec2<f32>(avg_dz * pcss_scale, avg_dz * pcss_scale) * rect.zw, texel * 0.5, rect.zw * 0.06);
+	var sum: f32 = 0.0;
+	for (var fi: i32 = 0; fi < 16; fi = fi + 1) {
+		let fr = sqrt((f32(fi) + 0.5) * 0.0625);
+		let ft = f32(fi) * 2.39996323 + rot;
+		let suv = clamp(base_uv + vec2<f32>(cos(ft), sin(ft)) * (fr * pen), uv_min, uv_max);
+		sum = sum + textureSampleCompareLevel(csm_shadow_map, csm_shadow_sampler, suv, cmp_depth);
+	}
+	return sum * 0.0625;
 }
 
 fn csm_select_cascade(view_depth: f32) -> i32 {
@@ -1075,21 +1147,82 @@ func evaluateCSMCascade(frame *CSMFrame, atlas CSMDepthAtlas, idx int, worldPos,
 	baseU := rect.X + localU*rect.Z
 	baseV := rect.Y + localV*rect.W
 
-	if frame.Config.Filter == ShadowFilterHard {
+	switch frame.Config.Filter {
+	case ShadowFilterHard:
 		su := math3d.Clamp(baseU, uvMinU, uvMaxU)
 		sv := math3d.Clamp(baseV, uvMinV, uvMaxV)
 		return atlas.sampleCompare(su, sv, cmpDepth, false)
-	}
-
-	var sum float32
-	for dy := -1; dy <= 1; dy++ {
-		for dx := -1; dx <= 1; dx++ {
-			su := math3d.Clamp(baseU+float32(dx)*texelU, uvMinU, uvMaxU)
-			sv := math3d.Clamp(baseV+float32(dy)*texelV, uvMinV, uvMaxV)
+	case ShadowFilterPCF3x3:
+		var sum float32
+		for dy := -1; dy <= 1; dy++ {
+			for dx := -1; dx <= 1; dx++ {
+				su := math3d.Clamp(baseU+float32(dx)*texelU, uvMinU, uvMaxU)
+				sv := math3d.Clamp(baseV+float32(dy)*texelV, uvMinV, uvMaxV)
+				sum += atlas.sampleCompare(su, sv, cmpDepth, true)
+			}
+		}
+		return sum * (1.0 / 9.0)
+	case ShadowFilterPCFSoft, ShadowFilterVSM:
+		rot := float32(2*math.Pi) * shadowIGN(float32(math.Floor(float64(localU*2048))), float32(math.Floor(float64(localV*2048))))
+		radU, radV := texelU*1.5, texelV*1.5
+		var sum float32
+		for i := range 16 {
+			r := float32(math.Sqrt((float64(i) + 0.5) * 0.0625))
+			th := float64(i)*2.39996323 + float64(rot)
+			su := math3d.Clamp(baseU+float32(math.Cos(th))*r*radU, uvMinU, uvMaxU)
+			sv := math3d.Clamp(baseV+float32(math.Sin(th))*r*radV, uvMinV, uvMaxV)
 			sum += atlas.sampleCompare(su, sv, cmpDepth, true)
 		}
+		return sum * 0.0625
+	default: // ShadowFilterPCSS
+		pcssScale := pcssScaleFromAngle(frame.Config.LightAngle, orthoDepthOverWidth(frame.Cascades[0].LightViewProj)) / max(nscale, 1)
+		rot := float32(2*math.Pi) * shadowIGN(float32(math.Floor(float64(localU*2048))), float32(math.Floor(float64(localV*2048))))
+		maxPen := min(pcssScale*0.35, float32(0.06))
+		searchU := math3d.Clamp(maxPen*rect.Z, texelU*2, rect.Z*0.08)
+		searchV := math3d.Clamp(maxPen*rect.W, texelV*2, rect.W*0.08)
+		z0 := clamp01f(cmpDepth - 0.006)
+		z1 := clamp01f(cmpDepth - 0.025)
+		z2 := clamp01f(cmpDepth - 0.08)
+		z3 := clamp01f(cmpDepth - 0.22)
+		var litR, lit0, lit1, lit2, lit3 float32
+		for bi := range 8 {
+			br := float32(math.Sqrt((float64(bi) + 0.5) * 0.125))
+			bt := float64(bi)*2.39996323 + float64(rot)
+			su := math3d.Clamp(baseU+float32(math.Cos(bt))*br*searchU, uvMinU, uvMaxU)
+			sv := math3d.Clamp(baseV+float32(math.Sin(bt))*br*searchV, uvMinV, uvMaxV)
+			litR += atlas.sampleCompare(su, sv, cmpDepth, true)
+			lit0 += atlas.sampleCompare(su, sv, z0, true)
+			lit1 += atlas.sampleCompare(su, sv, z1, true)
+			lit2 += atlas.sampleCompare(su, sv, z2, true)
+			lit3 += atlas.sampleCompare(su, sv, z3, true)
+		}
+		bAll := max(1-litR*0.125, 0)
+		if bAll <= 0.001 {
+			return 1
+		}
+		b0 := max(1-lit0*0.125, 0)
+		b1 := max(1-lit1*0.125, 0)
+		b2 := max(1-lit2*0.125, 0)
+		b3 := max(1-lit3*0.125, 0)
+		w0 := max(bAll-b0, 0)
+		w1 := max(b0-b1, 0)
+		w2 := max(b1-b2, 0)
+		w3 := max(b2-b3, 0)
+		w4 := b3
+		wSum := max(w0+w1+w2+w3+w4, 0.0001)
+		avgDZ := (w0*0.002 + w1*0.015 + w2*0.05 + w3*0.14 + w4*0.32) / wSum
+		penU := math3d.Clamp(avgDZ*pcssScale*rect.Z, texelU*0.5, rect.Z*0.06)
+		penV := math3d.Clamp(avgDZ*pcssScale*rect.W, texelV*0.5, rect.W*0.06)
+		var sum float32
+		for fi := range 16 {
+			fr := float32(math.Sqrt((float64(fi) + 0.5) * 0.0625))
+			ft := float64(fi)*2.39996323 + float64(rot)
+			su := math3d.Clamp(baseU+float32(math.Cos(ft))*fr*penU, uvMinU, uvMaxU)
+			sv := math3d.Clamp(baseV+float32(math.Sin(ft))*fr*penV, uvMinV, uvMaxV)
+			sum += atlas.sampleCompare(su, sv, cmpDepth, true)
+		}
+		return sum * 0.0625
 	}
-	return sum * (1.0 / 9.0)
 }
 
 // EvaluateCSMShadow is the pure-Go CPU reference matching csm_shadow_factor in [CSMWGSL]. It returns the shadow visibility factor in [0, 1] (0 = fully in shadow, 1 = fully lit) for a world-space surface point, unit world normal, and positive camera view-space depth.
@@ -1255,7 +1388,7 @@ func NewCascadedShadowMap(cx *core.Scope, dev *gpu.Device, cfg CSMConfig) (*Casc
 	}
 
 	filter := gpu.FilterNearest
-	if nCfg.Filter == ShadowFilterPCF3x3 {
+	if nCfg.Filter != ShadowFilterHard {
 		filter = gpu.FilterLinear
 	}
 	c.sampler, err = dev.CreateSampler(cx, gpu.SamplerDesc{
@@ -1457,7 +1590,7 @@ func (c *CascadedShadowMap) Update(dev *gpu.Device, frame CSMFrame) error {
 	if frame.Config.Resolution != c.cfg.Resolution || frame.AtlasWidth != c.rt.Width || frame.AtlasHeight != c.rt.Height {
 		return fmt.Errorf("%w: frame resolution %d (atlas %dx%d) does not match the atlas resolution %d (%dx%d)", ErrInvalidCSM, frame.Config.Resolution, frame.AtlasWidth, frame.AtlasHeight, c.cfg.Resolution, c.rt.Width, c.rt.Height)
 	}
-	if frame.Config.Filter != c.cfg.Filter {
+	if (frame.Config.Filter == ShadowFilterHard) != (c.cfg.Filter == ShadowFilterHard) {
 		return fmt.Errorf("%w: frame filter %v does not match the atlas sampler's filter %v", ErrInvalidCSM, frame.Config.Filter, c.cfg.Filter)
 	}
 	c.dev = dev

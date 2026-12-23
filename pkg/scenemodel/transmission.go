@@ -188,6 +188,7 @@ fn sm_cluster_light_radiance_trans(
 	f0_dielectric: f32,
 	transmission: f32,
 	draw_layer: u32,
+	point_vis: vec4<f32>,
 	spot_vis: vec4<f32>,
 ) -> vec3<f32> {
 	if (!light_mask_matches(light.mask_pad.x, draw_layer)) {
@@ -218,8 +219,13 @@ fn sm_cluster_light_radiance_trans(
 		if (atten > 0.0) {
 			cookie = sample_spot_cookie(world_pos, light.cookie_view_proj, light.cookie_uv_rect);
 		}
-	} else if (atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
-		cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
+	} else {
+		if (light.mask_pad.y > 0u && light.mask_pad.y <= 4u) {
+			svis = point_vis_for_tile(point_vis, i32(light.mask_pad.y - 1u));
+		}
+		if (atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
+			cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
+		}
 	}
 	let ndotl = dot(n, l);
 	if (atten <= 0.0 || ndotl <= 0.0) {
@@ -237,8 +243,8 @@ fn sm_shade_pbr_rig_trans(
 	roughness: f32,
 	f0_dielectric: f32,
 	transmission: f32,
-	shadow_vis: f32,
-	point0_vis: f32,
+	shadow_vis: vec3<f32>,
+	point_vis: vec4<f32>,
 	spot_vis: vec4<f32>,
 	draw_layer: u32,
 ) -> vec3<f32> {
@@ -257,12 +263,12 @@ fn sm_shade_pbr_rig_trans(
 		let dl = lights.directional[di];
 		let l = dl.to_light.xyz;
 		let ndotl = max(dot(n, l), 0.0);
-		var vis = 1.0;
+		var vis = vec3<f32>(1.0, 1.0, 1.0);
 		if (di == 0u) {
 			vis = shadow_vis;
 		}
 		if (ndotl > 0.0) {
-			lo = lo + sm_pbr_brdf_trans(n, v, l, base_color, metallic, roughness, f0_dielectric, tr) * dl.color.xyz * (ndotl * vis);
+			lo = lo + sm_pbr_brdf_trans(n, v, l, base_color, metallic, roughness, f0_dielectric, tr) * (dl.color.xyz * vis) * ndotl;
 		}
 	}
 	let pt_count = lights.counts.y;
@@ -281,10 +287,7 @@ fn sm_shade_pbr_rig_trans(
 		if (atten > 0.0 && dist_sq > 1e-12) {
 			let l = to_light / sqrt(dist_sq);
 			let ndotl = max(dot(n, l), 0.0);
-			var pvis = 1.0;
-			if (pi_idx == 0u) {
-				pvis = point0_vis;
-			}
+			let pvis = point_vis_for_tile(point_vis, point_shadow_tile_for_slot(pi_idx));
 			if (ndotl > 0.0) {
 				if (lights.point_cookie_uv[pi_idx].z > 0.0) {
 					let cookie = sample_point_cookie(-l, lights.point_cookie_inv_rot[pi_idx], lights.point_cookie_uv[pi_idx]);
@@ -379,13 +382,13 @@ fn sm_shade_pbr_clustered_trans(
 	roughness: f32,
 	f0_dielectric: f32,
 	transmission: f32,
-	shadow_vis: f32,
-	point0_vis: f32,
+	shadow_vis: vec3<f32>,
+	point_vis: vec4<f32>,
 	spot_vis: vec4<f32>,
 	frag_pos: vec4<f32>,
 	draw_layer: u32,
 ) -> vec3<f32> {
-	var lo = sm_shade_pbr_rig_trans(world_pos, normal, view_dir, base_color, metallic, roughness, f0_dielectric, transmission, shadow_vis, point0_vis, spot_vis, draw_layer);
+	var lo = sm_shade_pbr_rig_trans(world_pos, normal, view_dir, base_color, metallic, roughness, f0_dielectric, transmission, shadow_vis, point_vis, spot_vis, draw_layer);
 	let tiles_x = cluster_params.grid_info.x;
 	let tiles_y = cluster_params.grid_info.y;
 	if (tiles_x == 0u || tiles_y == 0u) {
@@ -402,7 +405,7 @@ fn sm_shade_pbr_clustered_trans(
 	let cell = cluster_cells[(slice_z * tiles_y + ty) * tiles_x + tx];
 	for (var i: u32 = 0u; i < cell.y; i = i + 1u) {
 		let light_idx = cluster_indices[cell.x + i];
-		lo = lo + sm_cluster_light_radiance_trans(cluster_lights[light_idx], world_pos, n, v, base_color, metallic, roughness, f0_dielectric, transmission, draw_layer, spot_vis);
+		lo = lo + sm_cluster_light_radiance_trans(cluster_lights[light_idx], world_pos, n, v, base_color, metallic, roughness, f0_dielectric, transmission, draw_layer, point_vis, spot_vis);
 	}
 	return lo;
 }
@@ -418,18 +421,18 @@ fn sm_shade_pbr_clustered_trans(
 	roughness: f32,
 	f0_dielectric: f32,
 	transmission: f32,
-	shadow_vis: f32,
-	point0_vis: f32,
+	shadow_vis: vec3<f32>,
+	point_vis: vec4<f32>,
 	spot_vis: vec4<f32>,
 	frag_pos: vec4<f32>,
 	draw_layer: u32,
 ) -> vec3<f32> {
-	var lo = sm_shade_pbr_rig_trans(world_pos, normal, view_dir, base_color, metallic, roughness, f0_dielectric, transmission, shadow_vis, point0_vis, spot_vis, draw_layer);
+	var lo = sm_shade_pbr_rig_trans(world_pos, normal, view_dir, base_color, metallic, roughness, f0_dielectric, transmission, shadow_vis, point_vis, spot_vis, draw_layer);
 	let n = normalize(normal);
 	let v = normalize(view_dir);
 	let count = min(fallback_lights.info.x, 16u);
 	for (var i: u32 = 0u; i < count; i = i + 1u) {
-		lo = lo + sm_cluster_light_radiance_trans(fallback_lights.local[i], world_pos, n, v, base_color, metallic, roughness, f0_dielectric, transmission, draw_layer, spot_vis);
+		lo = lo + sm_cluster_light_radiance_trans(fallback_lights.local[i], world_pos, n, v, base_color, metallic, roughness, f0_dielectric, transmission, draw_layer, point_vis, spot_vis);
 	}
 	return lo;
 }
@@ -439,7 +442,7 @@ func buildTransmissiveShaderPreludeWGSL(fallback bool) string {
 	probeIBLWGSL := rebindProbeIBLDrawGroup(render3d.ProbeIBLWGSLForGroup(render3d.PBRDrawGroup))
 	dirShadowWGSL := sceneDirShadowWGSL()
 	spotShadowWGSL := rebindGroup1(render3d.SpotShadowAtlasWGSLForGroup(render3d.LightGroup), 8, 9, 10)
-	pointShadowWGSL := rebindGroup1(render3d.PointShadowWGSLForGroup(render3d.LightGroup), 11, 12, 13)
+	pointShadowWGSL := rebindGroup1(render3d.PointShadowAtlasWGSLForGroup(render3d.LightGroup), 11, 12, 13)
 	localLightsWGSL := render3d.ClusteredLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
 	clusteredTransShade := transmissiveClusteredShadeWGSL
 	if fallback {
@@ -538,13 +541,36 @@ fn sample_thickness(uv: vec2<f32>, local_pos: vec3<f32>, local_normal: vec3<f32>
 // transmissiveUnusedWGSLFunctions are the clearcoat helpers render3d's light, clustered and probe WGSL declare; the transmissive shader does not shade the coat, and dropping them keeps its source under the shader compiler's 64 KiB limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
 var transmissiveUnusedWGSLFunctions = []string{
 	"pbr_brdf_clearcoat",
+	"shade_pbr_clearcoat_layered_shadows",
 	"shade_pbr_clearcoat_layered_spots",
 	"shade_pbr_clearcoat_layered",
+	"cluster_light_radiance_clearcoat_shadows",
 	"cluster_light_radiance_clearcoat_shadowed",
 	"cluster_light_radiance_clearcoat",
+	"shade_pbr_clustered_clearcoat_layered_shadows",
 	"shade_pbr_clustered_clearcoat_layered_spots",
 	"shade_pbr_clustered_clearcoat_layered",
 	"evaluate_probe_ibl_clearcoat",
+	"shade_pbr_layered_shadows_ao",
+	"shade_pbr_layered_spots_ao",
+	"shade_pbr_layered_spots",
+	"shade_pbr_layered_ao",
+	"shade_pbr_layered",
+	"shade_pbr_visibility_spots",
+	"shade_pbr_visibility",
+	"shade_pbr_shadowed",
+	"shade_pbr",
+	"cluster_light_radiance_shadows",
+	"cluster_light_radiance_shadowed",
+	"cluster_light_radiance",
+	"shade_pbr_clustered_layered_shadows_ao",
+	"shade_pbr_clustered_layered_spots_ao",
+	"shade_pbr_clustered_layered_spots",
+	"shade_pbr_clustered_layered_ao",
+	"shade_pbr_clustered_layered",
+	"shade_pbr_clustered_visibility_spots",
+	"shade_pbr_clustered_visibility",
+	"shade_pbr_clustered",
 }
 
 // stripWGSLFunctions removes every top-level declaration of each named function from src, from its "fn name(" line through the closing brace at the start of a line. It panics when a name is not declared, so a renamed render3d helper fails instead of silently keeping its bytes. It exists to work around https://github.com/nsgo-dev/nsgo/issues/3308 (NSGo's 64 KiB WGSL source limit); remove it with its callers once that is fixed.
@@ -636,15 +662,16 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let emissive = pbr_draw.emissive.rgb * emissive_texel.rgb;
 	let transmission = clamp(pbr_draw.trans_params.x * tr_sample.r, 0.0, 1.0);
 	let f0_dielectric = sm_dielectric_f0(pbr_draw.trans_params.y);
-	var dir_vis: f32 = 1.0;
-	var pt_vis: f32 = 1.0;
+	var dir_vis = vec3<f32>(1.0, 1.0, 1.0);
+	var pt_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	if ((pbr_draw.visibility.y & 262144u) == 0u) {
 		if (scene_env.params.z > 0.5) {
-			dir_vis = scene_dir_shadow(in.world_pos, n);
+			let dv = scene_dir_shadow(in.world_pos, n);
+			dir_vis = vec3<f32>(dv, dv, dv);
 		}
 		if (scene_env.params.w > 0.5) {
-			pt_vis = sample_point_shadow(in.world_pos, n);
+			pt_vis = sample_point_shadow_atlas(in.world_pos, n);
 		}
 		if (scene_env.extra.x > 0.5) {
 			spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
@@ -793,6 +820,9 @@ func (r *Renderer) ensureTransmissionResources() error {
 			if src, err = withSceneDecalsWGSL(src); err != nil {
 				return err
 			}
+		}
+		if src, err = r.applySceneShadowWGSL(src, true); err != nil {
+			return err
 		}
 		if r.transMod, err = compileCachedWGSL(src); err != nil {
 			return fmt.Errorf("scenemodel: compile transmissive shader: %w", err)

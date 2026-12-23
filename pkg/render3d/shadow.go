@@ -51,7 +51,16 @@ const (
 	ShadowFilterHard ShadowFilter = iota
 	// ShadowFilterPCF3x3 averages a 3x3 grid of 9 percentage-closer comparison taps (using a linear comparison sampler for 2x2 hardware bilinear PCF per tap) for smooth penumbra transitions.
 	ShadowFilterPCF3x3
+	// ShadowFilterPCFSoft averages 16 rotated Vogel-disk comparison taps jittered by per-texel interleaved gradient noise, eliminating 9-tap stepping at wide softness radii.
+	ShadowFilterPCFSoft
+	// ShadowFilterPCSS performs contact-hardening percentage-closer soft shadows (stratified blocker search + penumbra estimation + 16-tap rotated Vogel disk) driven by light angular diameter (LightAngle / DirectionalLight.Angle).
+	ShadowFilterPCSS
+	// ShadowFilterVSM selects Variance Shadow Mapping (2-channel moment map + separable Gaussian blur + Chebyshev upper bound with light-bleed reduction); use with [VSMShadowMap].
+	ShadowFilterVSM
 )
+
+// defaultPCSSLightAngle is the default angular diameter in radians (~0.53 degrees, the real sun) used when [ShadowFilterPCSS] is enabled with a zero LightAngle.
+const defaultPCSSLightAngle float32 = 0.00925
 
 // String returns a human-readable name for f.
 func (f ShadowFilter) String() string {
@@ -60,13 +69,63 @@ func (f ShadowFilter) String() string {
 		return "hard"
 	case ShadowFilterPCF3x3:
 		return "pcf3x3"
+	case ShadowFilterPCFSoft:
+		return "pcfSoft"
+	case ShadowFilterPCSS:
+		return "pcss"
+	case ShadowFilterVSM:
+		return "vsm"
 	default:
 		return fmt.Sprintf("ShadowFilter(%d)", f)
 	}
 }
 
 func validShadowFilter(f ShadowFilter) bool {
-	return f == ShadowFilterHard || f == ShadowFilterPCF3x3
+	return f == ShadowFilterHard || f == ShadowFilterPCF3x3 || f == ShadowFilterPCFSoft || f == ShadowFilterPCSS || f == ShadowFilterVSM
+}
+
+// orthoDepthOverWidth extracts depthSpan / orthoWidth from an orthographic [0, 1]-depth view-projection matrix (falling back to 1 when degenerate).
+func orthoDepthOverWidth(lvp math3d.Mat4) float32 {
+	rx := float64(lvp[0])*float64(lvp[0]) + float64(lvp[4])*float64(lvp[4]) + float64(lvp[8])*float64(lvp[8])
+	rz := float64(lvp[2])*float64(lvp[2]) + float64(lvp[6])*float64(lvp[6]) + float64(lvp[10])*float64(lvp[10])
+	if rx <= 1e-12 || rz <= 1e-12 {
+		return 1
+	}
+	ratio := float32(math.Sqrt(rx) / (2.0 * math.Sqrt(rz)))
+	if !finite(ratio) || ratio < 0.05 {
+		return 0.05
+	}
+	if ratio > 100 {
+		return 100
+	}
+	return ratio
+}
+
+// pcssScaleFromAngle converts a directional light's angular diameter in radians and ortho depthSpan/orthoWidth into the dimensionless PCSS penumbra scale factor (penumbra_uv = dz_ndc * pcssScale).
+func pcssScaleFromAngle(angleRad, depthOverWidth float32) float32 {
+	if !finite(angleRad) || angleRad <= 0 {
+		angleRad = defaultPCSSLightAngle
+	}
+	if angleRad > math.Pi*0.49 {
+		angleRad = math.Pi * 0.49
+	}
+	if !finite(depthOverWidth) || depthOverWidth <= 0 {
+		depthOverWidth = 1
+	}
+	s := depthOverWidth * float32(math.Tan(float64(angleRad)*0.5))
+	if !finite(s) || s < 0.001 {
+		return 0.001
+	}
+	if s > 10 {
+		return 10
+	}
+	return s
+}
+
+// shadowIGN returns deterministic interleaved gradient noise in [0, 1) for a 2D coordinate, matching the WGSL Vogel-disk rotation.
+func shadowIGN(x, y float32) float32 {
+	fract := func(v float32) float32 { return v - float32(math.Floor(float64(v))) }
+	return fract(52.9829189 * fract(x*0.06711056+y*0.00583715))
 }
 
 func isPowerOfTwoU32(v uint32) bool {
@@ -99,8 +158,10 @@ type DirectionalShadowConfig struct {
 	DepthBias float32
 	// NormalBias is the world-space offset applied along the receiver's surface normal before projecting into light space (non-negative).
 	NormalBias float32
-	// PCFKernel selects [ShadowFilterHard] (1-tap) or [ShadowFilterPCF3x3] (9-tap 3x3 PCF).
+	// PCFKernel selects the shadow filter kernel ([ShadowFilterHard], [ShadowFilterPCF3x3], [ShadowFilterPCFSoft], [ShadowFilterPCSS], or [ShadowFilterVSM]).
 	PCFKernel ShadowFilter
+	// LightAngle is the directional light's angular diameter in radians in [0, pi] (matching [DirectionalLight.Angle]), driving contact-hardening penumbra width when PCFKernel is [ShadowFilterPCSS]. Zero uses the sun's ~0.53 degree diameter.
+	LightAngle float32
 	// Strength scales shadow darkness in [0, 1] (0 disables shadows; 1 fully occludes the directional light in shadow).
 	Strength float32
 	// TexelSnap keeps the shadow map's texel grid fixed in world space so shadow edges do not shimmer as the framing moves: the light-space XY center snaps to whole shadow-map texels, and [DirectionalShadowConfig.FitBounds] sizes the frustum from the bounds' bounding sphere, rounded up to a coarse step, instead of their exact light-space extent, so the texel size stays constant while the bounds move or the light turns.
@@ -155,6 +216,9 @@ func (c DirectionalShadowConfig) Validate() error {
 	}
 	if !validShadowFilter(c.PCFKernel) {
 		return fmt.Errorf("%w: invalid PCFKernel %d", ErrInvalidShadow, c.PCFKernel)
+	}
+	if !finite(c.LightAngle) || c.LightAngle < 0 || c.LightAngle > math.Pi {
+		return fmt.Errorf("%w: LightAngle %v must be finite and in [0, pi]", ErrInvalidShadow, c.LightAngle)
 	}
 	if !finite(c.Strength) || c.Strength < 0 || c.Strength > 1 {
 		return fmt.Errorf("%w: Strength %v must be finite and in [0, 1]", ErrInvalidShadow, c.Strength)
@@ -290,6 +354,10 @@ func (c DirectionalShadowConfig) Uniforms(lightViewProj math3d.Mat4) ShadowUnifo
 		dir = math3d.Vec3{Y: -1}
 	}
 	res := c.effectiveResolution()
+	var pcssScale float32
+	if c.PCFKernel == ShadowFilterPCSS {
+		pcssScale = pcssScaleFromAngle(c.LightAngle, orthoDepthOverWidth(lightViewProj))
+	}
 	return ShadowUniforms{
 		LightViewProj:  lightViewProj,
 		LightDirection: dir,
@@ -298,6 +366,7 @@ func (c DirectionalShadowConfig) Uniforms(lightViewProj math3d.Mat4) ShadowUnifo
 		NormalBias:     max(c.NormalBias, 0),
 		TexelSize:      1.0 / float32(res),
 		PCFKernel:      c.PCFKernel,
+		PCSSScale:      pcssScale,
 	}
 }
 
@@ -324,8 +393,10 @@ type ShadowUniforms struct {
 	NormalBias float32
 	// TexelSize is 1 / resolution in UV units, used for 3x3 PCF tap offsets.
 	TexelSize float32
-	// PCFKernel selects [ShadowFilterHard] or [ShadowFilterPCF3x3].
+	// PCFKernel selects the directional shadow filter ([ShadowFilterHard], [ShadowFilterPCF3x3], [ShadowFilterPCFSoft], [ShadowFilterPCSS], or [ShadowFilterVSM]).
 	PCFKernel ShadowFilter
+	// PCSSScale is the dimensionless PCSS penumbra scale (depthSpan * tan(angle/2) / orthoWidth) encoded into bias_params.w when PCFKernel is [ShadowFilterPCSS]. When zero, [DirectionalShadowConfig.Uniforms] or encoding derives it from [defaultPCSSLightAngle] and LightViewProj.
+	PCSSScale float32
 }
 
 // AppendShadowUniforms appends u to dst in the little-endian layout declared by [ShadowWGSL] ([ShadowUniformSize] bytes) and returns the extended slice. It allocates only when dst lacks capacity for [ShadowUniformSize] more bytes.
@@ -364,8 +435,17 @@ func sanitizeShadowUniforms(u ShadowUniforms) ShadowUniforms {
 	if !finite3(u.LightDirection) {
 		u.LightDirection = math3d.Vec3{}
 	}
-	if u.PCFKernel != ShadowFilterPCF3x3 {
+	if !validShadowFilter(u.PCFKernel) {
 		u.PCFKernel = ShadowFilterHard
+	}
+	if u.PCFKernel == ShadowFilterPCSS {
+		if !finite(u.PCSSScale) || u.PCSSScale <= 0 {
+			u.PCSSScale = pcssScaleFromAngle(defaultPCSSLightAngle, orthoDepthOverWidth(u.LightViewProj))
+		} else if u.PCSSScale > 10 {
+			u.PCSSScale = 10
+		}
+	} else {
+		u.PCSSScale = 0
 	}
 	return u
 }
@@ -387,8 +467,13 @@ func encodeShadowUniforms(out []byte, u ShadowUniforms) {
 	putF32(out[84:88], u.NormalBias)
 	putF32(out[88:92], u.TexelSize)
 	filterVal := float32(0.0)
-	if u.PCFKernel == ShadowFilterPCF3x3 {
+	switch u.PCFKernel {
+	case ShadowFilterPCF3x3:
 		filterVal = 1.0
+	case ShadowFilterPCFSoft, ShadowFilterVSM:
+		filterVal = 2.0
+	case ShadowFilterPCSS:
+		filterVal = 3.0 + max(u.PCSSScale, 0.001)
 	}
 	putF32(out[92:96], filterVal)
 }
@@ -488,9 +573,10 @@ fn sample_directional_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f
 	let slope_bias = shadow.bias_params.x * (1.0 + (1.0 - ndl) * 2.0);
 	let depth_ref = clamp(ndc.z - slope_bias, 0.0, 1.0);
 	var vis: f32 = 1.0;
-	if (shadow.bias_params.w < 0.5) {
+	let filter_mode = shadow.bias_params.w;
+	if (filter_mode < 0.5) {
 		vis = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, depth_ref);
-	} else {
+	} else if (filter_mode < 1.5) {
 		let texel = shadow.bias_params.z;
 		var sum: f32 = 0.0;
 		for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
@@ -500,6 +586,70 @@ fn sample_directional_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f
 			}
 		}
 		vis = sum / 9.0;
+	} else if (filter_mode < 2.5) {
+		let texel = shadow.bias_params.z;
+		let p_ign = floor(uv * 2048.0);
+		let rot = 6.2831853 * fract(52.9829189 * fract(dot(p_ign, vec2<f32>(0.06711056, 0.00583715))));
+		let radius = texel * 1.5;
+		var sum: f32 = 0.0;
+		for (var i: i32 = 0; i < 16; i = i + 1) {
+			let r = sqrt((f32(i) + 0.5) * 0.0625) * radius;
+			let theta = f32(i) * 2.39996323 + rot;
+			let off = vec2<f32>(cos(theta), sin(theta)) * r;
+			sum = sum + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + off, depth_ref);
+		}
+		vis = sum * 0.0625;
+	} else {
+		let texel = max(shadow.bias_params.z, 0.0001);
+		let pcss_scale = max(filter_mode - 3.0, 0.001);
+		let p_ign = floor(uv * 2048.0);
+		let rot = 6.2831853 * fract(52.9829189 * fract(dot(p_ign, vec2<f32>(0.06711056, 0.00583715))));
+		let max_pen = min(pcss_scale * 0.35, 0.06);
+		let search_r = clamp(max_pen, texel * 2.0, 0.08);
+		let z0 = clamp(depth_ref - 0.006, 0.0, 1.0);
+		let z1 = clamp(depth_ref - 0.025, 0.0, 1.0);
+		let z2 = clamp(depth_ref - 0.08, 0.0, 1.0);
+		let z3 = clamp(depth_ref - 0.22, 0.0, 1.0);
+		var lit_r: f32 = 0.0;
+		var lit0: f32 = 0.0;
+		var lit1: f32 = 0.0;
+		var lit2: f32 = 0.0;
+		var lit3: f32 = 0.0;
+		for (var bi: i32 = 0; bi < 8; bi = bi + 1) {
+			let br = sqrt((f32(bi) + 0.5) * 0.125) * search_r;
+			let bt = f32(bi) * 2.39996323 + rot;
+			let boff = vec2<f32>(cos(bt), sin(bt)) * br;
+			lit_r = lit_r + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + boff, depth_ref);
+			lit0 = lit0 + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + boff, z0);
+			lit1 = lit1 + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + boff, z1);
+			lit2 = lit2 + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + boff, z2);
+			lit3 = lit3 + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + boff, z3);
+		}
+		let b_all = max(1.0 - lit_r * 0.125, 0.0);
+		if (b_all <= 0.001) {
+			vis = 1.0;
+		} else {
+			let b0 = max(1.0 - lit0 * 0.125, 0.0);
+			let b1 = max(1.0 - lit1 * 0.125, 0.0);
+			let b2 = max(1.0 - lit2 * 0.125, 0.0);
+			let b3 = max(1.0 - lit3 * 0.125, 0.0);
+			let w0 = max(b_all - b0, 0.0);
+			let w1 = max(b0 - b1, 0.0);
+			let w2 = max(b1 - b2, 0.0);
+			let w3 = max(b2 - b3, 0.0);
+			let w4 = b3;
+			let w_sum = max(w0 + w1 + w2 + w3 + w4, 0.0001);
+			let avg_dz = (w0 * 0.002 + w1 * 0.015 + w2 * 0.05 + w3 * 0.14 + w4 * 0.32) / w_sum;
+			let penumbra = clamp(avg_dz * pcss_scale, texel * 0.5, 0.06);
+			var sum: f32 = 0.0;
+			for (var fi: i32 = 0; fi < 16; fi = fi + 1) {
+				let fr = sqrt((f32(fi) + 0.5) * 0.0625) * penumbra;
+				let ft = f32(fi) * 2.39996323 + rot;
+				let foff = vec2<f32>(cos(ft), sin(ft)) * fr;
+				sum = sum + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + foff, depth_ref);
+			}
+			vis = sum * 0.0625;
+		}
 	}
 	return mix(1.0, vis, strength);
 }
@@ -956,12 +1106,12 @@ func (s *DirectionalShadowMap) Layout() *gpu.BindGroupLayout {
 	return s.sampleLayout
 }
 
-// BindGroup returns the bind group for sampling the shadow map at [ShadowGroup], automatically selecting the nearest comparison sampler for [ShadowFilterHard] and the linear comparison sampler for [ShadowFilterPCF3x3].
+// BindGroup returns the bind group for sampling the shadow map at [ShadowGroup], automatically selecting the nearest comparison sampler for [ShadowFilterHard] and the linear comparison sampler for soft/PCF/PCSS filters.
 func (s *DirectionalShadowMap) BindGroup() *gpu.BindGroup {
 	if s == nil {
 		return nil
 	}
-	if s.activeFilter == ShadowFilterPCF3x3 {
+	if s.activeFilter != ShadowFilterHard {
 		return s.pcfBG
 	}
 	return s.hardBG
@@ -1323,13 +1473,14 @@ func EvaluateDirectionalShadow(worldPos, worldNormal math3d.Vec3, u ShadowUnifor
 	depthRef := clamp01f(ndcZ - slopeBias)
 
 	var vis float32
-	if u.PCFKernel != ShadowFilterPCF3x3 {
+	texel := u.TexelSize
+	if texel <= 0 {
+		texel = 1.0 / float32(grid.Width)
+	}
+	switch u.PCFKernel {
+	case ShadowFilterHard:
 		vis = sampleShadowGridCompareNearest(grid, uCoord, vCoord, depthRef)
-	} else {
-		texel := u.TexelSize
-		if texel <= 0 {
-			texel = 1.0 / float32(grid.Width)
-		}
+	case ShadowFilterPCF3x3:
 		var sum float32
 		for dy := -1; dy <= 1; dy++ {
 			for dx := -1; dx <= 1; dx++ {
@@ -1337,6 +1488,65 @@ func EvaluateDirectionalShadow(worldPos, worldNormal math3d.Vec3, u ShadowUnifor
 			}
 		}
 		vis = sum / 9.0
+	case ShadowFilterPCFSoft, ShadowFilterVSM:
+		rot := float32(2*math.Pi) * shadowIGN(float32(math.Floor(float64(uCoord*2048))), float32(math.Floor(float64(vCoord*2048))))
+		radius := texel * 1.5
+		var sum float32
+		for i := range 16 {
+			r := float32(math.Sqrt((float64(i)+0.5)*0.0625)) * radius
+			theta := float64(i)*2.39996323 + float64(rot)
+			du := float32(math.Cos(theta)) * r
+			dv := float32(math.Sin(theta)) * r
+			sum += sampleShadowGridCompareLinear(grid, uCoord+du, vCoord+dv, depthRef)
+		}
+		vis = sum * 0.0625
+	case ShadowFilterPCSS:
+		pcssScale := max(u.PCSSScale, 0.001)
+		rot := float32(2*math.Pi) * shadowIGN(float32(math.Floor(float64(uCoord*2048))), float32(math.Floor(float64(vCoord*2048))))
+		maxPen := min(pcssScale*0.35, float32(0.06))
+		searchR := math3d.Clamp(maxPen, max(texel, 0.0001)*2.0, 0.08)
+		z0 := clamp01f(depthRef - 0.006)
+		z1 := clamp01f(depthRef - 0.025)
+		z2 := clamp01f(depthRef - 0.08)
+		z3 := clamp01f(depthRef - 0.22)
+		var litR, lit0, lit1, lit2, lit3 float32
+		for bi := range 8 {
+			br := float32(math.Sqrt((float64(bi)+0.5)*0.125)) * searchR
+			bt := float64(bi)*2.39996323 + float64(rot)
+			du := float32(math.Cos(bt)) * br
+			dv := float32(math.Sin(bt)) * br
+			litR += sampleShadowGridCompareLinear(grid, uCoord+du, vCoord+dv, depthRef)
+			lit0 += sampleShadowGridCompareLinear(grid, uCoord+du, vCoord+dv, z0)
+			lit1 += sampleShadowGridCompareLinear(grid, uCoord+du, vCoord+dv, z1)
+			lit2 += sampleShadowGridCompareLinear(grid, uCoord+du, vCoord+dv, z2)
+			lit3 += sampleShadowGridCompareLinear(grid, uCoord+du, vCoord+dv, z3)
+		}
+		bAll := max(1.0-litR*0.125, 0)
+		if bAll <= 0.001 {
+			vis = 1.0
+		} else {
+			b0 := max(1.0-lit0*0.125, 0)
+			b1 := max(1.0-lit1*0.125, 0)
+			b2 := max(1.0-lit2*0.125, 0)
+			b3 := max(1.0-lit3*0.125, 0)
+			w0 := max(bAll-b0, 0)
+			w1 := max(b0-b1, 0)
+			w2 := max(b1-b2, 0)
+			w3 := max(b2-b3, 0)
+			w4 := b3
+			wSum := max(w0+w1+w2+w3+w4, 0.0001)
+			avgDZ := (w0*0.002 + w1*0.015 + w2*0.05 + w3*0.14 + w4*0.32) / wSum
+			penumbra := math3d.Clamp(avgDZ*pcssScale, max(texel, 0.0001)*0.5, 0.06)
+			var sum float32
+			for fi := range 16 {
+				fr := float32(math.Sqrt((float64(fi)+0.5)*0.0625)) * penumbra
+				ft := float64(fi)*2.39996323 + float64(rot)
+				du := float32(math.Cos(ft)) * fr
+				dv := float32(math.Sin(ft)) * fr
+				sum += sampleShadowGridCompareLinear(grid, uCoord+du, vCoord+dv, depthRef)
+			}
+			vis = sum * 0.0625
+		}
 	}
 	return 1.0 + (vis-1.0)*strength
 }

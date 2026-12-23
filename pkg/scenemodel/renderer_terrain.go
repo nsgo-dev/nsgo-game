@@ -139,59 +139,61 @@ func withFoliageFadeWGSL(body string) string {
 func buildTerrainShaderPreludeWGSL(fallback bool) string {
 	dirShadowWGSL := sceneDirShadowWGSL()
 	spotShadowWGSL := rebindGroup1(render3d.SpotShadowAtlasWGSLForGroup(render3d.LightGroup), 8, 9, 10)
-	pointShadowWGSL := rebindGroup1(render3d.PointShadowWGSLForGroup(render3d.LightGroup), 11, 12, 13)
+	pointShadowWGSL := rebindGroup1(render3d.PointShadowAtlasWGSLForGroup(render3d.LightGroup), 11, 12, 13)
 	localLightsWGSL := render3d.ClusteredLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
 	if fallback {
 		localLightsWGSL = render3d.ClusteredFallbackLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
 	}
-	return render3d.CameraWGSL +
-		render3d.LightWGSL + "\n" +
-		localLightsWGSL + "\n" +
-		render3d.FogWGSL + "\n" +
-		render3d.FogCameraWGSL + "\n" +
-		sceneEnvDeclWGSL + "\n" +
-		dirShadowWGSL + "\n" +
-		spotShadowWGSL + "\n" +
-		pointShadowWGSL + "\n" +
-		sceneTonemapWGSL + "\n" +
-		render3d.TerrainMaterialBindingsWGSL + "\n" +
-		render3d.TerrainVertexStageWGSL
+	return stripWGSLFunctions(render3d.CameraWGSL+
+		render3d.LightWGSL+"\n"+
+		localLightsWGSL+"\n"+
+		render3d.FogWGSL+"\n"+
+		render3d.FogCameraWGSL+"\n"+
+		sceneEnvDeclWGSL+"\n"+
+		dirShadowWGSL+"\n"+
+		spotShadowWGSL+"\n"+
+		pointShadowWGSL+"\n"+
+		sceneTonemapWGSL+"\n"+
+		render3d.TerrainMaterialBindingsWGSL+"\n"+
+		render3d.TerrainVertexStageWGSL, sceneUnusedWGSLFunctions...)
 }
 
 const (
-	terrainLitFragmentTailWGSL = `	var dir_vis: f32 = 1.0;
+	terrainLitFragmentTailWGSL = `	var dir_vis = vec3<f32>(1.0, 1.0, 1.0);
 	if (scene_env.params.z > 0.5) {
-		dir_vis = scene_dir_shadow(in.world_pos, geom_n);
+		let dv = scene_dir_shadow(in.world_pos, geom_n);
+		dir_vis = vec3<f32>(dv, dv, dv);
 	}
-	var pt_vis: f32 = 1.0;
+	var pt_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	if (scene_env.params.w > 0.5) {
-		pt_vis = sample_point_shadow(in.world_pos, geom_n);
+		pt_vis = sample_point_shadow_atlas(in.world_pos, geom_n);
 	}
 	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	if (scene_env.extra.x > 0.5) {
 		spot_vis = sample_spot_shadow_atlas(in.world_pos, geom_n);
 	}
 	let ao = textureSampleLevel(ssao_tex, ssao_samp, in.clip_pos.xy * scene_env.viewport.xy, 0.0).r;
-	let lit = shade_pbr_clustered_layered_spots_ao(in.world_pos, n, view_dir, blend_albedo, blend_metallic, blend_roughness, dir_vis, pt_vis, spot_vis, in.clip_pos, 1u, ao);
+	let lit = shade_pbr_clustered_layered_shadows_ao(in.world_pos, n, view_dir, blend_albedo, blend_metallic, blend_roughness, dir_vis, pt_vis, spot_vis, in.clip_pos, 1u, ao);
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 	let display = scene_tonemap_srgb(fogged, scene_env.params.x, scene_env.params.y);
 	return vec4<f32>(display, 1.0);
 }
 `
-	terrainLinearFragmentTailWGSL = `	var dir_vis: f32 = 1.0;
+	terrainLinearFragmentTailWGSL = `	var dir_vis = vec3<f32>(1.0, 1.0, 1.0);
 	if (scene_env.params.z > 0.5) {
-		dir_vis = scene_dir_shadow(in.world_pos, geom_n);
+		let dv = scene_dir_shadow(in.world_pos, geom_n);
+		dir_vis = vec3<f32>(dv, dv, dv);
 	}
-	var pt_vis: f32 = 1.0;
+	var pt_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	if (scene_env.params.w > 0.5) {
-		pt_vis = sample_point_shadow(in.world_pos, geom_n);
+		pt_vis = sample_point_shadow_atlas(in.world_pos, geom_n);
 	}
 	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	if (scene_env.extra.x > 0.5) {
 		spot_vis = sample_spot_shadow_atlas(in.world_pos, geom_n);
 	}
 	let ao = textureSampleLevel(ssao_tex, ssao_samp, in.clip_pos.xy * scene_env.viewport.xy, 0.0).r;
-	let lit = shade_pbr_clustered_layered_spots_ao(in.world_pos, n, view_dir, blend_albedo, blend_metallic, blend_roughness, dir_vis, pt_vis, spot_vis, in.clip_pos, 1u, ao);
+	let lit = shade_pbr_clustered_layered_shadows_ao(in.world_pos, n, view_dir, blend_albedo, blend_metallic, blend_roughness, dir_vis, pt_vis, spot_vis, in.clip_pos, 1u, ao);
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 	return vec4<f32>(fogged, 1.0);
 }
@@ -273,7 +275,7 @@ func buildFoliageShaderPreludeWGSL(fallback bool) string {
 	probeIBLWGSL := rebindProbeIBLDrawGroup(render3d.ProbeIBLWGSLForGroup(render3d.PBRDrawGroup))
 	dirShadowWGSL := sceneDirShadowWGSL()
 	spotShadowWGSL := rebindGroup1(render3d.SpotShadowAtlasWGSLForGroup(render3d.LightGroup), 8, 9, 10)
-	pointShadowWGSL := rebindGroup1(render3d.PointShadowWGSLForGroup(render3d.LightGroup), 11, 12, 13)
+	pointShadowWGSL := rebindGroup1(render3d.PointShadowAtlasWGSLForGroup(render3d.LightGroup), 11, 12, 13)
 	localLightsWGSL := render3d.ClusteredLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
 	if fallback {
 		localLightsWGSL = render3d.ClusteredFallbackLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
@@ -677,11 +679,14 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 	label, opts := r.label, r.opts
 	fallback := r.clustered != nil && r.clustered.IsFallback()
 	src, suffix := terrainShaderWGSLFor(s, fallback, opts.LinearOutput)
+	var err error
 	if s == ShadingLit && r.litDecals {
-		var err error
 		if src, err = withSceneDecalsTerrainWGSL(src); err != nil {
 			return err
 		}
+	}
+	if src, err = r.applySceneShadowWGSL(src, s == ShadingLit); err != nil {
+		return err
 	}
 	mod, err := gpu.CompileWGSL(src)
 	if err != nil {
@@ -757,12 +762,18 @@ func (r *Renderer) ensureFoliagePipelines(s Shading, ids ...int) error {
 		depthFormat = gpu.FormatDepth24Plus
 	}
 	fSrc, fSuffix, fUnlitSrc, fUnlitSuffix := foliageShadersFor(s, fallback, opts.LinearOutput)
+	if fSrc, err = r.applySceneShadowWGSL(fSrc, s == ShadingLit); err != nil {
+		return err
+	}
 	fMod, err := compileCachedWGSL(fSrc)
 	if err != nil {
 		return fmt.Errorf("scenemodel: compile %s foliage shader: %w", s, err)
 	}
 	fUnlitMod := fMod
 	if s == ShadingLit {
+		if fUnlitSrc, err = r.applySceneShadowWGSL(fUnlitSrc, false); err != nil {
+			return err
+		}
 		fUnlitMod, err = compileCachedWGSL(fUnlitSrc)
 		if err != nil {
 			return fmt.Errorf("scenemodel: compile %s unlit-material foliage shader: %w", s, err)

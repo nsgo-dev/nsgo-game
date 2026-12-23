@@ -153,7 +153,7 @@ func TestRendererReadsLightShadowBiasAndOpacity(t *testing.T) {
 	if db, nb, st := f32(r.spotShadowScratch[16+64:]), f32(r.spotShadowScratch[16+68:]), f32(r.spotShadowScratch[16+96:]); db != 0.003 || nb != 0.07 || st != 0.6 {
 		t.Fatalf("spot uniforms bias %v normalBias %v strength %v, want 0.003 0.07 0.6", db, nb, st)
 	}
-	if db, nb, st := f32(r.ptShadowScratch[16:]), f32(r.ptShadowScratch[20:]), f32(r.ptShadowScratch[44:]); db != 0.006 || nb != 0.09 || st != 0.5 {
+	if db, nb, st := f32(r.ptShadowScratch[16+16:]), f32(r.ptShadowScratch[16+20:]), f32(r.ptShadowScratch[16+44:]); db != 0.006 || nb != 0.09 || st != 0.5 {
 		t.Fatalf("point uniforms bias %v normalBias %v strength %v, want 0.006 0.09 0.5", db, nb, st)
 	}
 
@@ -168,7 +168,7 @@ func TestRendererReadsLightShadowBiasAndOpacity(t *testing.T) {
 	if st := f32(def.spotShadowScratch[16+96:]); st != 1 {
 		t.Fatalf("default spot shadow strength = %v, want 1", st)
 	}
-	if st := f32(def.ptShadowScratch[44:]); st != 1 {
+	if st := f32(def.ptShadowScratch[16+44:]); st != 1 {
 		t.Fatalf("default point shadow strength = %v, want 1", st)
 	}
 }
@@ -359,7 +359,7 @@ func TestRendererLocalShadowFadeStrengthAndFallback(t *testing.T) {
 	if got, want := tileStrength(r, 0), wantSpotFade*0.8; math.Abs(float64(got-want)) > 1e-5 {
 		t.Fatalf("spot shadow strength = %v, want %v", got, want)
 	}
-	if got, want := f32(r.ptShadowScratch[44:]), wantPtFade*0.5; math.Abs(float64(got-want)) > 1e-5 {
+	if got, want := f32(r.ptShadowScratch[16+44:]), wantPtFade*0.5; math.Abs(float64(got-want)) > 1e-5 {
 		t.Fatalf("point shadow strength = %v, want %v", got, want)
 	}
 

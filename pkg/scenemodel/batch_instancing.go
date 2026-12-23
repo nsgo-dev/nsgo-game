@@ -492,7 +492,7 @@ func (r *Renderer) instancedPipelineFor(s Shading, id uint32) *gpu.Pipeline {
 	if s == ShadingLit && !unlitMat {
 		mod, err = r.litShaderModule(src)
 	} else {
-		mod, err = compileCachedWGSL(src)
+		mod, err = r.nonLitShaderModule(src)
 	}
 	if err != nil {
 		return nil

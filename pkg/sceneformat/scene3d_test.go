@@ -1087,16 +1087,30 @@ func TestSSAOValidationAndSchema(t *testing.T) {
 }
 
 func TestLightShadowSettingsRoundTripAndValidation(t *testing.T) {
-	data := []byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: lamp\n        light:\n          kind: spot\n          shadows: true\n          shadow: {bias: 0.01, normalBias: 0.02, opacity: 0.8, softness: 2, cascades: 2, maxDistance: 80}\n          fade: {begin: 20, length: 30, shadow: 10}\n          projector: textures/window.png\n")
+	data := []byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: lamp\n        light:\n          kind: spot\n          shadows: true\n          shadow: {bias: 0.01, normalBias: 0.02, opacity: 0.8, softness: 2, filter: pcss, radius: 0.35, colored: true, cascades: 2, maxDistance: 80}\n          fade: {begin: 20, length: 30, shadow: 10}\n          projector: textures/window.png\n")
 	scene, err := sceneformat.Parse(data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if scene.Layers[0].Objects[0].Light.Shadow.Cascades != 2 {
-		t.Fatal("shadow fields not decoded")
+	sh := scene.Layers[0].Objects[0].Light.Shadow
+	if sh.Cascades != 2 || sh.Filter != sceneformat.ShadowFilterPCSS || sh.Radius != 0.35 || !sh.Colored {
+		t.Fatalf("shadow fields not decoded: %+v", sh)
 	}
-	if _, err := sceneformat.Encode(scene); err != nil {
+	enc, err := sceneformat.Encode(scene)
+	if err != nil {
 		t.Fatal(err)
+	}
+	rt, err := sceneformat.Parse(enc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.Layers[0].Objects[0].Light.Shadow != sh {
+		t.Fatalf("shadow round-trip mismatch: got %+v, want %+v", rt.Layers[0].Objects[0].Light.Shadow, sh)
+	}
+	for _, f := range []sceneformat.ShadowFilter{sceneformat.ShadowFilterHard, sceneformat.ShadowFilterPCF3x3, sceneformat.ShadowFilterPCFSoft, sceneformat.ShadowFilterPCSS, sceneformat.ShadowFilterVSM} {
+		if _, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: sun\n        light:\n          kind: directional\n          shadows: true\n          shadow: {filter: " + string(f) + "}\n")); err != nil {
+			t.Fatalf("valid shadow filter %q rejected: %v", f, err)
+		}
 	}
 	if _, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: lamp\n        light:\n          kind: point\n          shadow: {opacity: 2}\n")); err == nil {
 		t.Fatal("expected invalid shadow opacity")
@@ -1132,6 +1146,8 @@ func TestScene3DSettingsRefuseNonFiniteValuesAtTheirField(t *testing.T) {
 	}
 	for name, tc := range map[string]struct{ data, path string }{
 		"shadow bias":      {obj("light: {kind: point, shadow: {bias: .nan}}"), "layers.0.objects.0.light.shadow.bias"},
+		"shadow filter":    {obj("light: {kind: directional, shadow: {filter: bogus}}"), "layers.0.objects.0.light.shadow.filter"},
+		"shadow radius":    {obj("light: {kind: spot, shadow: {radius: -0.5}}"), "layers.0.objects.0.light.shadow.radius"},
 		"shadow cascades":  {obj("light: {kind: directional, shadow: {cascades: 5}}"), "layers.0.objects.0.light.shadow.cascades"},
 		"fade length":      {obj("light: {kind: point, fade: {length: .inf}}"), "layers.0.objects.0.light.fade.length"},
 		"fade dir begin":   {obj("light: {kind: directional, fade: {begin: 10}}"), "layers.0.objects.0.light.fade"},
