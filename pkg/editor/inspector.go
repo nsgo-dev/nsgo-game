@@ -581,8 +581,17 @@ func inspectorSchemaKey(ed *Editor) string {
 	if obj.Fur != nil {
 		b.WriteString("|FR")
 	}
+	// The effect paths decide which parameter rows the particles sections build.
+	if obj.Particles != nil && obj.Particles.Effect != "" {
+		b.WriteString("|PE:")
+		b.WriteString(obj.Particles.Effect)
+	}
 	if obj.Particles3D != nil {
 		b.WriteString("|P3")
+		if obj.Particles3D.Effect != "" {
+			b.WriteByte(':')
+			b.WriteString(obj.Particles3D.Effect)
+		}
 	}
 	if obj.Label3D != nil {
 		b.WriteString("|LB")

@@ -1292,7 +1292,12 @@ func inspectorExtendedObjectSections(
 					},
 				}),
 			}
-			if effPath := currentEffect3D(); effPath != "" {
+			// Read the effect without rev for the reason particlesFields gives: inspectorSchemaKey carries it.
+			effPath := ""
+			if o, _ := ed.FindResolvedObject(objID); o != nil && o.Particles3D != nil {
+				effPath = o.Particles3D.Effect
+			}
+			if effPath != "" {
 				p3Rows = append(p3Rows, effectParamsRows(
 					ed, rev, "inspector-particles3d", effPath,
 					func() map[string]any {
