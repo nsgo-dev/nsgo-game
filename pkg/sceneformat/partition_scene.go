@@ -184,6 +184,7 @@ func PartitionScene(doc *SceneDoc, opts PartitionOptions) (*PartitionResult, err
 		Camera:              cloneCamera(doc.Camera),
 		Environment:         doc.Environment.Clone(),
 		Render:              doc.Render.Clone(),
+		Physics3D:           doc.Physics3D.Clone(),
 		Tilemaps:            cloneTilemaps(doc.Tilemaps),
 		Parameters:          slices.Clone(doc.Parameters),
 		Partition:           part.Clone(),

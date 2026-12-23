@@ -1076,7 +1076,7 @@ func (ps *PhysicsScene) TriggerEvents() []PhysicsTriggerEvent {
 
 // BuildPhysics constructs 2D and 3D physics worlds from scene's built-in physics components
 // (body2d, collider2d, trigger2d, joint2d, body3d, collider3d, trigger3d, joint3d, collisionIgnore3d).
-// settings may be nil (using default gravity, default solver iterations, and no named layers).
+// settings may be nil (using default gravity, default solver iterations, and no named layers); any fields set on scene.Doc.Physics3D override the corresponding 3D project defaults in settings.
 // resolver may be nil unless a body component specifies a shared .physics.yaml material path.
 func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetResolver) (*PhysicsScene, error) {
 	if scene == nil || scene.Doc == nil {
@@ -1105,6 +1105,12 @@ func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetRe
 		if settings.SolverIterations3D > 0 {
 			w3.SolverIterations = settings.SolverIterations3D
 		}
+	}
+	if scene.Doc.Physics3D != nil {
+		if err := validatePhysics3D(scene.Doc.Physics3D); err != nil {
+			return nil, err
+		}
+		scene.Doc.Physics3D.ApplyWorld(w3)
 	}
 
 	ps := &PhysicsScene{

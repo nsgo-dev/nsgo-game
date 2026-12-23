@@ -90,6 +90,14 @@
         }
       ]
     },
+    "physics3d": {
+      "description": "Physics3D optionally configures per-scene 3D physics world settings (gravity, solver iterations, substeps and fixed step) that override project defaults from game.yaml when building a 3D physics world.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/Physics3DDoc"
+        }
+      ]
+    },
     "tilemaps": {
       "description": "Tilemaps defines reusable named tilemaps referenced by layers via TilemapDoc.Ref.",
       "type": "object",
@@ -9181,6 +9189,41 @@
           "type": "number",
           "minimum": 0,
           "maximum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "Physics3DDoc": {
+      "description": "Physics3DDoc configures optional per-scene 3D physics world settings (SceneDoc.Physics3D). Each set field overrides the corresponding project default from game.yaml (PhysicsSettings) and engine default when building a 3D physics world.",
+      "type": "object",
+      "properties": {
+        "gravity": {
+          "description": "Gravity is the 3D gravity acceleration [x, y, z] in units per second squared; nil falls back to the project or engine default (0, -9.81, 0), while [0, 0, 0] explicitly sets zero gravity. All components must be finite.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "solverIterations": {
+          "description": "SolverIterations is the number of velocity and positional solver passes per substep; nil falls back to the project or engine default (8). Must be positive when set.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854776000
+        },
+        "substeps": {
+          "description": "Substeps is the number of dynamics substeps per World.Step; nil falls back to physics3d.DefaultSubsteps (4). Must be positive when set.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854776000
+        },
+        "fixedStep": {
+          "description": "FixedStep is the fixed simulation step duration in seconds (for example 0.016666668 for 60 Hz); nil falls back to PhysicsSettings.FixedStep or scenemodel.DefaultPhysicsStep (1/60 s). Must be finite and positive when set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
         }
       },
       "additionalProperties": false

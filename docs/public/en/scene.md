@@ -574,6 +574,7 @@ render:
 
 - **Fields**: `resolution` is `[width, height]` in positive pixels; `pixelAspect` is the finite positive pixel width-to-height ratio (defaults to `1` for square pixels); `fps` is the finite positive frame rate; `frameRange` is an optional inclusive `[start, end]` frame range (`start <= end`). Unknown fields are rejected; `Clone` deep-copies `render`, `Resolve` inherits `render` from the base scene and replaces the block when overridden, and 3-way `Merge` merges each field individually.
 - **Headless defaults**: `scenemodel.RenderImage`, `scenemodel.NewImageRenderer`, and `go tool game render` default to `render.resolution` and `render.pixelAspect` (`EffectiveAspect = width * pixelAspect / height`) when no explicit `Width`/`Height`, `PixelAspect`, or `-size` override is given.
+
 ## Default glTF animations in scene files
 
 A 3D object with `model` accepts the built-in `gltfAnimation` component (`sceneformat.GLTFAnimationComponentName`) to name one or more glTF animation clips that pose the model at build time and advance in play mode:
@@ -618,3 +619,18 @@ Version 4 YAML scenes accept an optional `nodeMasks` map (`ObjectDoc.NodeMasks`,
 
 - **Linear tuple fields**: `light.colorLinear: [r, g, b]` (mutually exclusive with `color`), `light.groundColorLinear: [r, g, b]` on `hemisphere` lights (mutually exclusive with `groundColor`), and `environment.hemisphere.skyColorLinear` / `groundColorLinear` (mutually exclusive with `skyColor` / `groundColor`). Each channel must be finite and non-negative, and YAML sequences must have length 3.
 - **CSS `color(srgb-linear r g b)`**: light and hemisphere CSS color strings also parse `color(srgb-linear ...)` directly to `float32` linear channels, preserving precision through `scenemodel`, `lightbake`, and glTF `KHR_lights_punctual` exports.
+
+## Per-scene 3D physics settings
+
+YAML scene files accept an optional top-level `physics3d` block (`SceneDoc.Physics3D`, `*sceneformat.Physics3DDoc`) to override project-wide 3D physics defaults from `game.yaml` per level or imported scene:
+
+```yaml
+physics3d:
+  gravity: [0, -1.62, 0]
+  solverIterations: 12
+  substeps: 6
+  fixedStep: 0.016666668
+```
+
+- **Fields**: `gravity` is a 3-element finite vector `[x, y, z]` in units per second squared (`[0, 0, 0]` explicitly enables zero gravity); `solverIterations` and `substeps` are positive integers overriding `physics3d.World.SolverIterations` and `Substeps`; `fixedStep` is a finite positive duration in seconds overriding `scenemodel.Physics.SeekTo`'s fixed step. Unknown fields and non-3-element gravity lists are rejected; `Clone` deep-copies `physics3d`, `Resolve` inherits `physics3d` from the base scene and replaces the block when overridden, and 3-way `Merge` merges each field individually.
+- **Precedence**: `sceneformat.BuildPhysics`, `sceneformat.BuildPhysics3D`, and `scenemodel.BuildPhysics` apply each set field on `physics3d` over `game.yaml`'s `physics.gravity3D` / `physics.solverIterations3D` (`PhysicsSettings`) and engine defaults, while omitted fields fall back to `game.yaml` and then engine defaults. `sceneformat.Build` and `scenemodel.Build` also apply `physics3d.gravity` to 3D particle emitters' world gravity (overriding `game.yaml`, while `scenemodel.BuildOptions.WorldGravity3D` still takes precedence when set).

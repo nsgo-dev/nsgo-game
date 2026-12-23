@@ -105,7 +105,7 @@ type physicsCheckpoint struct {
 //
 // An object its data layers leave loaded but not active gets no body or collider. The world keeps the bodies of the objects active when BuildPhysics runs: build it again after Built.SetDataLayer.
 //
-// settings may be nil (using physics3d defaults, 1/60 s fixed step, and no named layers).
+// settings may be nil (using physics3d defaults, 1/60 s fixed step, and no named layers); any fields set on b.Physics3D (from SceneDoc.Physics3D) override the corresponding 3D project defaults in settings.
 // resolver may be nil; when non-nil it takes precedence for .physics.yaml materials, glTF models, and *.terrain.yaml heightfields, falling back to any terrains and ModelResolver (such as *Assets) retained on b.
 func BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver sceneformat.AssetResolver) (*Physics, error) {
 	if b == nil {
@@ -152,12 +152,17 @@ func BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver scen
 				active[id] = n
 			}
 		}
-		nodes = &sceneformat.Nodes3D{Layers: b.Layers, Objects: active}
+		nodes = &sceneformat.Nodes3D{Layers: b.Layers, Objects: active, Physics3D: b.Physics3D}
 		order = slices.DeleteFunc(slices.Clone(order), func(id string) bool { return inactive[id] })
 	}
 	built3D, err := sceneformat.BuildPhysics3D(nodes, order, settings, compResolver)
 	if err != nil {
 		return nil, err
+	}
+	if b.Physics3D != nil && b.Physics3D.FixedStep != nil {
+		if d := b.Physics3D.FixedStepDuration(); d > 0 {
+			fixedStep = d
+		}
 	}
 
 	// Register all CSG TriMeshColliders at their nodes' current pose, in deterministic object-ID order, without mutating b.CSGColliders entries.

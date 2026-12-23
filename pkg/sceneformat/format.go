@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/internal/csgpoly"
 	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
@@ -22,6 +23,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
@@ -130,6 +132,8 @@ type SceneDoc struct {
 	Environment *EnvironmentDoc `yaml:"environment,omitempty"`
 	// Render optionally configures the scene's default output render settings (resolution, pixel aspect ratio, frame rate and frame range) that tools and headless renderers use when no explicit size or aspect is given.
 	Render *RenderDoc `yaml:"render,omitempty"`
+	// Physics3D optionally configures per-scene 3D physics world settings (gravity, solver iterations, substeps and fixed step) that override project defaults from game.yaml when building a 3D physics world.
+	Physics3D *Physics3DDoc `yaml:"physics3d,omitempty"`
 	// Tilemaps defines reusable named tilemaps referenced by layers via TilemapDoc.Ref.
 	Tilemaps map[string]*TilemapDoc `yaml:"tilemaps,omitempty"`
 	// LayerOverrides changes the inherited layers named by its keys; it requires Inherits. Version 2.
@@ -257,6 +261,117 @@ func (r *RenderDoc) EffectiveAspect(width, height int) float32 {
 		}
 	}
 	return float32(float64(width) * float64(r.EffectivePixelAspect()) / float64(height))
+}
+
+// Physics3DDoc configures optional per-scene 3D physics world settings (SceneDoc.Physics3D).
+// Each set field overrides the corresponding project default from game.yaml (PhysicsSettings) and engine default when building a 3D physics world.
+type Physics3DDoc struct {
+	// Gravity is the 3D gravity acceleration [x, y, z] in units per second squared; nil falls back to the project or engine default (0, -9.81, 0), while [0, 0, 0] explicitly sets zero gravity. All components must be finite.
+	Gravity *[3]float32 `yaml:"gravity,omitempty,flow"`
+	// SolverIterations is the number of velocity and positional solver passes per substep; nil falls back to the project or engine default (8). Must be positive when set.
+	SolverIterations *int `yaml:"solverIterations,omitempty" schema:"minimum=1"`
+	// Substeps is the number of dynamics substeps per World.Step; nil falls back to physics3d.DefaultSubsteps (4). Must be positive when set.
+	Substeps *int `yaml:"substeps,omitempty" schema:"minimum=1"`
+	// FixedStep is the fixed simulation step duration in seconds (for example 0.016666668 for 60 Hz); nil falls back to PhysicsSettings.FixedStep or scenemodel.DefaultPhysicsStep (1/60 s). Must be finite and positive when set.
+	FixedStep *float32 `yaml:"fixedStep,omitempty" schema:"exclusiveMinimum=0"`
+}
+
+// Clone returns a deep copy of p, or nil when p is nil.
+func (p *Physics3DDoc) Clone() *Physics3DDoc {
+	if p == nil {
+		return nil
+	}
+	return &Physics3DDoc{
+		Gravity:          clonePtr(p.Gravity),
+		SolverIterations: clonePtr(p.SolverIterations),
+		Substeps:         clonePtr(p.Substeps),
+		FixedStep:        clonePtr(p.FixedStep),
+	}
+}
+
+// FixedStepDuration returns p.FixedStep converted to a time.Duration, or 0 when p or p.FixedStep is nil or invalid.
+func (p *Physics3DDoc) FixedStepDuration() time.Duration {
+	if p == nil || p.FixedStep == nil || !isFinite(*p.FixedStep) || *p.FixedStep <= 0 {
+		return 0
+	}
+	ns := math.Round(float64(*p.FixedStep) * float64(time.Second))
+	if ns > float64(math.MaxInt64/2) {
+		return 0
+	}
+	if ns < 1 {
+		return time.Nanosecond
+	}
+	return time.Duration(ns)
+}
+
+// ApplyWorld applies p's set Gravity, SolverIterations, and Substeps overrides to w.
+// It is a no-op when p or w is nil.
+func (p *Physics3DDoc) ApplyWorld(w *physics3d.World) {
+	if p == nil || w == nil {
+		return
+	}
+	if p.Gravity != nil {
+		w.Gravity = physics3d.Vec3{X: p.Gravity[0], Y: p.Gravity[1], Z: p.Gravity[2]}
+	}
+	if p.SolverIterations != nil && *p.SolverIterations > 0 {
+		w.SolverIterations = *p.SolverIterations
+	}
+	if p.Substeps != nil && *p.Substeps > 0 {
+		w.Substeps = *p.Substeps
+	}
+}
+
+// UnmarshalYAML decodes Physics3DDoc strictly, refusing unknown or duplicate keys and requiring gravity to be a 3-element YAML sequence rather than letting yaml/v3 zero-pad shorter lists.
+func (p *Physics3DDoc) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.MappingNode {
+		return fieldErr([]string{"physics3d"}, "sceneformat: physics3d must be a YAML mapping")
+	}
+	seen := make(map[string]bool, len(value.Content)/2)
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		k, v := value.Content[i], value.Content[i+1]
+		if k.Kind != yaml.ScalarNode {
+			return fieldErr([]string{"physics3d"}, "sceneformat: physics3d key must be a string")
+		}
+		if seen[k.Value] {
+			return fieldErr([]string{"physics3d", k.Value}, "sceneformat: duplicate physics3d field %q", k.Value)
+		}
+		seen[k.Value] = true
+		if v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
+			continue
+		}
+		switch k.Value {
+		case "gravity":
+			if v.Kind != yaml.SequenceNode || len(v.Content) != 3 {
+				return fieldErr([]string{"physics3d", "gravity"}, "sceneformat: physics3d gravity must be a 3-element [x, y, z] list")
+			}
+			var g [3]float32
+			if err := v.Decode(&g); err != nil {
+				return err
+			}
+			p.Gravity = &g
+		case "solverIterations":
+			var n int
+			if err := v.Decode(&n); err != nil {
+				return err
+			}
+			p.SolverIterations = &n
+		case "substeps":
+			var n int
+			if err := v.Decode(&n); err != nil {
+				return err
+			}
+			p.Substeps = &n
+		case "fixedStep":
+			var f float32
+			if err := v.Decode(&f); err != nil {
+				return err
+			}
+			p.FixedStep = &f
+		default:
+			return fieldErr([]string{"physics3d", k.Value}, "sceneformat: unknown field %q in physics3d", k.Value)
+		}
+	}
+	return nil
 }
 
 // Lighting2DMode selects how 2D lighting composites onto lit layers in a YAML scene (Lighting2DDoc.Mode).
@@ -2880,6 +2995,11 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 			return err
 		}
 	}
+	if doc.Physics3D != nil {
+		if err := validatePhysics3D(doc.Physics3D); err != nil {
+			return err
+		}
+	}
 	if len(doc.Tilemaps) > 0 {
 		for _, name := range slices.Sorted(maps.Keys(doc.Tilemaps)) {
 			if name == "" {
@@ -3220,6 +3340,33 @@ func validateRender(r *RenderDoc) error {
 	if r.FrameRange != nil {
 		if r.FrameRange[0] > r.FrameRange[1] {
 			return fieldErr(at(rp, "frameRange"), "sceneformat: render frameRange [%d, %d] must have start <= end", r.FrameRange[0], r.FrameRange[1])
+		}
+	}
+	return nil
+}
+
+func validatePhysics3D(p *Physics3DDoc) error {
+	pp := []string{"physics3d"}
+	if p.Gravity != nil {
+		g := *p.Gravity
+		if !isFinite(g[0]) || !isFinite(g[1]) || !isFinite(g[2]) {
+			return fieldErr(at(pp, "gravity"), "sceneformat: physics3d gravity [%v, %v, %v] must be finite", g[0], g[1], g[2])
+		}
+	}
+	if p.SolverIterations != nil {
+		if *p.SolverIterations <= 0 {
+			return fieldErr(at(pp, "solverIterations"), "sceneformat: physics3d solverIterations %d must be positive", *p.SolverIterations)
+		}
+	}
+	if p.Substeps != nil {
+		if *p.Substeps <= 0 {
+			return fieldErr(at(pp, "substeps"), "sceneformat: physics3d substeps %d must be positive", *p.Substeps)
+		}
+	}
+	if p.FixedStep != nil {
+		s := *p.FixedStep
+		if !isFinite(s) || s <= 0 || float64(s)*float64(time.Second) > float64(math.MaxInt64/2) {
+			return fieldErr(at(pp, "fixedStep"), "sceneformat: physics3d fixedStep %v must be finite and positive", s)
 		}
 	}
 	return nil

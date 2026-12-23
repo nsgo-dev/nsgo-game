@@ -166,6 +166,7 @@ func (r *sceneResolver) resolve(doc *SceneDoc, path string) (*SceneDoc, error) {
 		Camera:              cloneCamera(doc.Camera),
 		Environment:         doc.Environment.Clone(),
 		Render:              doc.Render.Clone(),
+		Physics3D:           doc.Physics3D.Clone(),
 		Tilemaps:            cloneTilemaps(doc.Tilemaps),
 		Parameters:          cloneSceneParameters(doc.Parameters),
 		Partition:           doc.Partition.Clone(),
@@ -390,6 +391,9 @@ func (r *sceneResolver) inherit(doc, own *SceneDoc) (*SceneDoc, error) {
 	}
 	if own.Render != nil {
 		out.Render = own.Render
+	}
+	if own.Physics3D != nil {
+		out.Physics3D = own.Physics3D
 	}
 	if len(own.Tilemaps) > 0 {
 		if out.Tilemaps == nil {
@@ -1158,6 +1162,7 @@ func (doc *SceneDoc) Clone() *SceneDoc {
 	out.Camera = cloneCamera(doc.Camera)
 	out.Environment = doc.Environment.Clone()
 	out.Render = doc.Render.Clone()
+	out.Physics3D = doc.Physics3D.Clone()
 	out.Tilemaps = cloneTilemaps(doc.Tilemaps)
 	out.Partition = doc.Partition.Clone()
 	out.DataLayers = cloneDataLayers(doc.DataLayers)

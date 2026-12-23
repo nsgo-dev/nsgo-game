@@ -574,6 +574,7 @@ render:
 
 - **字段**：`resolution` 为正整数像素尺寸 `[width, height]`；`pixelAspect` 为有限正数的像素宽高比（省略时默认为 `1`，即方形像素）；`fps` 为有限正数的帧率；`frameRange` 为可选的闭区间帧范围 `[start, end]`（要求 `start <= end`）。解析器拒绝未知字段；`Clone` 深拷贝 `render`，`Resolve` 从基类场景继承 `render` 并在子类覆盖时替换整块，三方 `Merge` 则逐字段合并。
 - **无头渲染默认值**：未显式覆盖 `Width`/`Height`、`PixelAspect` 或 `-size` 时，`scenemodel.RenderImage`、`scenemodel.NewImageRenderer` 与 `go tool game render` 默认采用场景的 `render.resolution` 与 `render.pixelAspect`（显示纵横比 `EffectiveAspect = width * pixelAspect / height`）。
+
 ## 场景文件中的默认 glTF 动画
 
 带有 `model` 的 3D 对象支持内置 `gltfAnimation` 组件（`sceneformat.GLTFAnimationComponentName`），用于指定一个或多个在构建场景时立即求值并在播放模式下自动推进的 glTF 动画片段：
@@ -618,3 +619,18 @@ render:
 
 - **线性三元组字段**：`light.colorLinear: [r, g, b]`（与 `color` 互斥）、`hemisphere` 灯光上的 `light.groundColorLinear: [r, g, b]`（与 `groundColor` 互斥），以及 `environment.hemisphere.skyColorLinear` / `groundColorLinear`（分别与 `skyColor` / `groundColor` 互斥）。每个通道必须为有限非负数，且 YAML 序列长度必须为 3。
 - **CSS `color(srgb-linear r g b)`**：灯光与半球光的 CSS 颜色字符串也直接将 `color(srgb-linear ...)` 解析为 `float32` 线性通道，在 `scenemodel`、`lightbake` 与 glTF `KHR_lights_punctual` 导出中保持完整精度。
+
+## 场景级 3D 物理设置
+
+YAML 场景文件支持可选的顶层 `physics3d` 块（`SceneDoc.Physics3D`、`*sceneformat.Physics3DDoc`），用于按关卡或导入场景覆盖 `game.yaml` 中的项目级 3D 物理默认值：
+
+```yaml
+physics3d:
+  gravity: [0, -1.62, 0]
+  solverIterations: 12
+  substeps: 6
+  fixedStep: 0.016666668
+```
+
+- **字段**：`gravity` 为有限三元向量 `[x, y, z]`（单位每平方秒，`[0, 0, 0]` 显式启用零重力）；`solverIterations` 与 `substeps` 为正整数，分别覆盖 `physics3d.World.SolverIterations` 与 `Substeps`；`fixedStep` 为有限正数秒，覆盖 `scenemodel.Physics.SeekTo` 的固定步长。解析器拒绝未知字段及非三元 `gravity` 列表；`Clone` 深拷贝 `physics3d`，`Resolve` 从基类场景继承 `physics3d` 并在子类覆盖时替换整块，三方 `Merge` 则逐字段合并。
+- **优先级**：`sceneformat.BuildPhysics`、`sceneformat.BuildPhysics3D` 与 `scenemodel.BuildPhysics` 会将 `physics3d` 中已设置的字段覆盖到 `game.yaml` 的 `physics.gravity3D` / `physics.solverIterations3D`（`PhysicsSettings`）与引擎默认值之上，未设置的字段继续回退到 `game.yaml` 与引擎默认值。`sceneformat.Build` 与 `scenemodel.Build` 也会将 `physics3d.gravity` 应用到 3D 粒子发射器的世界重力（覆盖 `game.yaml`，显式设置的 `scenemodel.BuildOptions.WorldGravity3D` 仍具有最高优先级）。

@@ -280,6 +280,8 @@ type Nodes3D struct {
 	Layers map[string]*scene3d.Node
 	// Objects maps each object ID, children included, to its node.
 	Objects map[string]*scene3d.Node
+	// Physics3D holds a copy of the scene's per-scene 3D physics settings from SceneDoc.Physics3D, or nil when unset.
+	Physics3D *Physics3DDoc
 }
 
 // BuildNodes3D validates doc and builds its layers and objects into a 3D node tree under parent, such as a scene3d.Scene's Root. Each layer becomes a group node named after the layer, in document order, and each object a node named by its ID under its layer's node or its parent object's node, children in document order. An object's local transform is its ObjectLocalTransform3D, and its node's UserData is the *ObjectDoc it came from (a pointer into doc).
@@ -296,8 +298,9 @@ func BuildNodes3D(doc *SceneDoc, parent *scene3d.Node) (*Nodes3D, error) {
 		return nil, scene3d.ErrNilNode
 	}
 	out := &Nodes3D{
-		Layers:  make(map[string]*scene3d.Node, len(doc.Layers)),
-		Objects: make(map[string]*scene3d.Node),
+		Layers:    make(map[string]*scene3d.Node, len(doc.Layers)),
+		Objects:   make(map[string]*scene3d.Node),
+		Physics3D: doc.Physics3D.Clone(),
 	}
 	layerNodes := make([]*scene3d.Node, 0, len(doc.Layers))
 	for li := range doc.Layers {
