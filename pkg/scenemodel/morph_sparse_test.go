@@ -260,3 +260,23 @@ func TestExportGLBMorphAccessorFormBreakEven(t *testing.T) {
 		}
 	}
 }
+
+// TestExportGLBSparseMorphTargetShrinksFile checks the whole file, JSON included, is smaller with a sphere target moving 70% of its vertices, which is sparse, than with the same delta on 90% of them, which is dense; both have the same bounds, so under the old one-third cutoff, which wrote both dense, the files were the same size (#4110).
+func TestExportGLBSparseMorphTargetShrinksFile(t *testing.T) {
+	export := func(every int) []byte {
+		built, _ := buildMorphTargetScene(t, render3d.Mesh{}, func(m render3d.Mesh) []scenemodel.MorphTarget {
+			d := make([]math3d.Vec3, len(m.Positions))
+			for i := range d {
+				if i%10 < every {
+					d[i] = math3d.Vec3{X: 0.375, Y: -0.0625}
+				}
+			}
+			return []scenemodel.MorphTarget{{Name: "smear", Positions: d}}
+		})
+		return exportBytes(t, built, scenemodel.ExportOptions{})
+	}
+	sparse, dense := export(7), export(9)
+	if len(sparse) >= len(dense) {
+		t.Fatalf("GLB with a 70%% target is %d bytes, want under the %d of a 90%% one", len(sparse), len(dense))
+	}
+}
