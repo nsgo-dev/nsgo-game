@@ -3118,7 +3118,18 @@ func (e *Emitter3D) Clear() {
 		clear(e.inContact[:min(e.count, len(e.inContact))])
 	}
 	if len(e.stuck) > 0 {
-		clear(e.stuck[:min(e.count, len(e.stuck))])
+		hasStickCollider := false
+		for ci := range e.Colliders {
+			if e.Colliders[ci].effectiveMode() == CollideStick {
+				hasStickCollider = true
+				break
+			}
+		}
+		if hasStickCollider {
+			clear(e.stuck[:min(e.count, len(e.stuck))])
+		} else {
+			e.stuck = nil
+		}
 	}
 	e.count = 0
 	e.nextSeq = 0

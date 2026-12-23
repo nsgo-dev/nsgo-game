@@ -232,3 +232,40 @@ layers:
 		}
 	})
 }
+
+func TestSceneResolveDeepClonesParticlesCollision(t *testing.T) {
+	base := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "Base",
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "fx",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "sparks",
+						Particles: &sceneformat.ParticlesRef{
+							File:      "fx/sparks.particles.yaml",
+							Collision: &sceneformat.ParticlesCollisionRef{Tilemap: "ground"},
+						},
+					},
+				},
+			},
+		},
+	}
+	child := &sceneformat.SceneDoc{
+		Version:  sceneformat.CurrentVersion,
+		Name:     "Child",
+		Inherits: "base.scene.yaml",
+	}
+	resolved, err := sceneformat.Resolve(child, docSceneResolver{"base.scene.yaml": base})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	got := resolved.Layers[0].Objects[0].Particles
+	if got == nil || got.Collision == nil || got.Collision.Tilemap != "ground" {
+		t.Fatalf("resolved particles = %+v, want collision.tilemap=ground", got)
+	}
+	if got.Collision == base.Layers[0].Objects[0].Particles.Collision {
+		t.Fatal("Resolve aliased ParticlesRef.Collision pointer with base scene")
+	}
+}

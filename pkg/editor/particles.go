@@ -677,7 +677,16 @@ func (e *Editor) syncParticlePreviewCollider() {
 		return
 	}
 	em := e.particles.preview
-	em.Collision.Collider = e.particles.cfg.Collision.Collider
+	col := e.particles.cfg.Collision.Collider
+	if e.particles.previewFloor {
+		floor := &particles.PlaneCollider{X: 0, Y: em.Y + 60, NX: 0, NY: -1}
+		if col != nil {
+			col = particles.MultiCollider{col, floor}
+		} else {
+			col = floor
+		}
+	}
+	em.Collision.Collider = col
 }
 
 // ParticlePreview returns the live preview particles.Emitter for the open emitter, or nil when closed.
@@ -779,32 +788,12 @@ func (e *Editor) ParticlePreviewFloor() bool {
 	return e != nil && e.particles != nil && e.particles.previewFloor
 }
 
-// SetParticlePreviewFloor toggles a horizontal floor plane collider on the open emitter config.
+// SetParticlePreviewFloor toggles the preview's horizontal test floor plane collider without mutating the open emitter config.
 func (e *Editor) SetParticlePreviewFloor(on bool) {
 	if e == nil || e.particles == nil || e.particles.previewFloor == on {
 		return
 	}
 	e.particles.previewFloor = on
-	floorY := float32(60)
-	if e.particles.preview != nil {
-		floorY = e.particles.preview.Y + 60
-	}
-	list := flattenParticleColliders(e.particles.cfg.Collision.Collider)
-	if on {
-		list = append(list, &particles.PlaneCollider{X: 0, Y: floorY, NX: 0, NY: -1})
-	} else if len(list) > 0 {
-		for i := len(list) - 1; i >= 0; i-- {
-			if p, ok := list[i].(*particles.PlaneCollider); ok && p.X == 0 && p.NX == 0 && p.NY == -1 {
-				list = slices.Delete(list, i, i+1)
-				break
-			}
-		}
-	}
-	if len(list) == 0 {
-		e.particles.cfg.Collision.Collider = nil
-	} else {
-		e.particles.cfg.Collision.Collider = particles.MultiCollider(list)
-	}
 	e.syncParticlePreviewCollider()
 	e.notify()
 }
@@ -842,8 +831,33 @@ func flattenParticleColliders(c particles.Collider) []particles.Collider {
 	return out
 }
 
+func validateSerializableParticleCollider(c particles.Collider) error {
+	switch v := c.(type) {
+	case *particles.PlaneCollider:
+		if v == nil {
+			return errors.New("editor: nil plane collider")
+		}
+		return nil
+	case *particles.RectCollider:
+		if v == nil {
+			return errors.New("editor: nil rect collider")
+		}
+		return nil
+	case *particles.CircleCollider:
+		if v == nil {
+			return errors.New("editor: nil circle collider")
+		}
+		return nil
+	default:
+		return errors.New("editor: 2D particle collider must be a non-nil *PlaneCollider, *RectCollider, or *CircleCollider")
+	}
+}
+
 // AddParticleCollider appends a serializable 2D collider (plane, rect or circle) to Config.Collision.Collider.
 func (e *Editor) AddParticleCollider(c particles.Collider) error {
+	if err := validateSerializableParticleCollider(c); err != nil {
+		return err
+	}
 	return e.EditParticleEmitter("Add particle collider", func(cfg *particles.Config) error {
 		list := flattenParticleColliders(cfg.Collision.Collider)
 		list = append(list, c)
@@ -854,6 +868,9 @@ func (e *Editor) AddParticleCollider(c particles.Collider) error {
 
 // SetParticleCollider updates the 2D collider at index in Config.Collision.Collider.
 func (e *Editor) SetParticleCollider(index int, c particles.Collider) error {
+	if err := validateSerializableParticleCollider(c); err != nil {
+		return err
+	}
 	return e.EditParticleEmitter("Edit particle collider", func(cfg *particles.Config) error {
 		list := flattenParticleColliders(cfg.Collision.Collider)
 		if index < 0 || index >= len(list) {

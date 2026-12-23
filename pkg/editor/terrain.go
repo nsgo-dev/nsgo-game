@@ -295,12 +295,12 @@ type terrainState struct {
 	curStateID    uint64
 	savedStateID  uint64
 	nextStateID   uint64
-	stroke      *terrainStroke
-	hoverOK     bool
-	hoverPos    math3d.Vec3
-	rampStartOK bool
-	rampStartX  float32
-	rampStartZ  float32
+	stroke        *terrainStroke
+	hoverOK       bool
+	hoverPos      math3d.Vec3
+	rampStartOK   bool
+	rampStartX    float32
+	rampStartZ    float32
 }
 
 type terrainStroke struct {
