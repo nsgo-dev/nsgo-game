@@ -3926,7 +3926,7 @@ func MaterialFromFile(rm *resource.Material) Material {
 		}
 		m.Toon.SpecularSize, m.Toon.SpecularSmoothness, m.Toon.SpecularStrands = rm.Toon.SpecularSize, rm.Toon.SpecularSmoothness, rm.Toon.SpecularStrands
 		if rm.Toon.RimColor != "" {
-			if c, err := core.ParseColor(rm.Toon.RimColor); err == nil {
+			if c, err := csscolor.Parse(rm.Toon.RimColor); err == nil {
 				cr, cg, cb, _ := c.Components()
 				m.Toon.CelRimColor = math3d.Vec3{X: srgbToLinear(cr), Y: srgbToLinear(cg), Z: srgbToLinear(cb)}
 			}

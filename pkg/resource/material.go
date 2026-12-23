@@ -1245,7 +1245,7 @@ func validateLayerMap(field string, m *TextureMap) error {
 // validateToonRim checks toon.rimColor, toon.rimThreshold in [0, 1] and toon.rimSmoothness in [0, 0.5].
 func validateToonRim(t *ToonSettings) error {
 	if t.RimColor != "" {
-		if _, err := core.ParseColor(t.RimColor); err != nil {
+		if _, err := csscolor.Parse(t.RimColor); err != nil {
 			return loaderr.Errorf("toon.rimColor", "set toon.rimColor to a valid CSS color such as #ff4040", "resource: material toon rimColor %q: %w", t.RimColor, err)
 		}
 	}
