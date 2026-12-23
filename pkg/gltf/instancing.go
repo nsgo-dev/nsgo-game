@@ -22,7 +22,7 @@ type NodeInstances struct {
 	Translations []math3d.Vec3
 	Rotations    []math3d.Quat
 	Scales       []math3d.Vec3
-	// Custom holds the application-specific per-instance attributes, those whose names start with an underscore (such as _COLOR or _ID), by name, decoded as Primitive.Custom decodes vertex attributes. Only SCALAR to VEC4 accessors are decoded; matrix ones stay in Attributes only. It is nil when the extension has none.
+	// Custom holds the application-specific per-instance attributes, those whose names start with an underscore (such as _COLOR or _ID), by name, decoded as Primitive.Custom decodes vertex attributes. SCALAR, VEC2, VEC3, VEC4 and MAT4 accessors are decoded (MAT4 as 16 column-major float32 values per element); MAT2 and MAT3 stay in Attributes only. It is nil when the extension has none.
 	Custom map[string]CustomAttribute
 	// Attributes maps each attribute name of the extension to its accessor index, including names that are neither standard nor underscore-prefixed, which are not decoded.
 	Attributes map[string]int

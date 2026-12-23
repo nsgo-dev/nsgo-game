@@ -196,7 +196,7 @@ const materialSkinnedLinearWGSL = materialSkinnedHeadWGSL + `	let srgb_rgb = lin
 
 // SkinnedMesh is indexed or non-indexed triangle-list geometry with up to four joint influences per vertex, ready to upload with [UploadSkinnedMesh].
 //
-// Positions, Joints, and Weights are required and must have equal length. Normals, UVs, Colors, LinearColors, Tangents, UV2s and each set of ExtraUVs are optional (empty or one entry per position). Indices is optional (empty for non-indexed triangle lists). JointCount optionally records the skin's joint count; when > 0, [SkinnedMesh.Validate] enforces that every joint index is strictly less than JointCount (and JointCount <= [MaxBoneTextureJoints]). When JointCount == 0, every joint index must be strictly less than [MaxBoneTextureJoints]. Meshes with more than [MaxSkinJoints] joints render via [GPUBoneTexture] (and [UploadFullSkinnedMesh] or [UploadSkinnedMesh]).
+// Positions, Joints, and Weights are required and must have equal length. Normals, UVs, Colors, LinearColors, Tangents, UV2s and each set of ExtraUVs and ExtraColors are optional (empty or one entry per position). Indices is optional (empty for non-indexed triangle lists). JointCount optionally records the skin's joint count; when > 0, [SkinnedMesh.Validate] enforces that every joint index is strictly less than JointCount (and JointCount <= [MaxBoneTextureJoints]). When JointCount == 0, every joint index must be strictly less than [MaxBoneTextureJoints]. Meshes with more than [MaxSkinJoints] joints render via [GPUBoneTexture] (and [UploadFullSkinnedMesh] or [UploadSkinnedMesh]).
 type SkinnedMesh struct {
 	Positions  []math3d.Vec3
 	Normals    []math3d.Vec3
@@ -333,7 +333,7 @@ func GLTFSkinInfluenceLoss(prim *gltf.Primitive) SkinInfluenceLoss {
 	return loss
 }
 
-// SkinnedMeshFromGLTF extracts and validates a [SkinnedMesh] from a glTF 2.0 triangle primitive and its associated skin, normalizing vertex weights so their four components sum to 1. A vertex with more than four influences across the primitive's JOINTS_n / WEIGHTS_n sets keeps its four largest, as [GLTFSkinInfluences] selects them. TEXCOORD_1 becomes UV2s, TEXCOORD_2 and up ExtraUVs, and COLOR_0 LinearColors. Geometry errors wrap [ErrInvalidMesh] and skinning errors wrap [ErrInvalidSkin].
+// SkinnedMeshFromGLTF extracts and validates a [SkinnedMesh] from a glTF 2.0 triangle primitive and its associated skin, normalizing vertex weights so their four components sum to 1. A vertex with more than four influences across the primitive's JOINTS_n / WEIGHTS_n sets keeps its four largest, as [GLTFSkinInfluences] selects them. TEXCOORD_1 becomes UV2s, TEXCOORD_2 and up ExtraUVs, COLOR_0 LinearColors, and COLOR_1 and up ExtraColors. Geometry errors wrap [ErrInvalidMesh] and skinning errors wrap [ErrInvalidSkin].
 func SkinnedMeshFromGLTF(prim gltf.Primitive, skin gltf.Skin) (SkinnedMesh, error) {
 	if prim.Mode != gltf.ModeTriangles {
 		return SkinnedMesh{}, fmt.Errorf("%w: glTF primitive mode %d is not triangles", ErrInvalidMesh, prim.Mode)

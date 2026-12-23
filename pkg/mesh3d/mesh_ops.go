@@ -11,7 +11,7 @@ import (
 )
 
 // MergeMeshes combines meshes into one [Mesh], preserving every per-vertex attribute
-// (Positions, Normals, UVs, UV2s, Colors, LinearColors, Tangents, ExtraUVs, and Custom).
+// (Positions, Normals, UVs, UV2s, Colors, LinearColors, Tangents, ExtraUVs, ExtraColors, and Custom).
 //
 // All inputs must pass [Mesh.Validate] and carry the same optional attribute presence and
 // Custom attribute schemas (name, format, and component count); mismatches return an error
@@ -298,7 +298,7 @@ func extraColorPresentMask(sets [][]math3d.Vec4) []bool {
 // Seam preservation contract:
 //   - When posTol == 0, vertices merge only when their cleaned positions (-0 normalized to +0)
 //     and every present attribute (Normals, UVs, UV2s, Colors, LinearColors, Tangents,
-//     ExtraUVs, Custom) are bit-identical.
+//     ExtraUVs, ExtraColors, Custom) are bit-identical.
 //   - When posTol > 0, vertices merge only when their Euclidean position distance is at most
 //     posTol, Colors match identically, and every present floating-point attribute component
 //     differs by at most 1e-5, keeping hard-edge normals, UV seams, and custom seams intact.

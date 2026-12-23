@@ -269,7 +269,7 @@ func validateExportPrimitive(doc *Document, meshIdx, primIdx int, prim Primitive
 		}
 	}
 	for name, ca := range prim.Custom {
-		if ca.Components < 1 || ca.Components > 4 {
+		if (ca.Components < 1 || ca.Components > 4) && ca.Components != 16 {
 			return fmt.Errorf("gltf: mesh %d primitive %d custom attribute %q has invalid component count %d", meshIdx, primIdx, name, ca.Components)
 		}
 		if len(ca.Data) != vcount*ca.Components {

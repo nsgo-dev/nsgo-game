@@ -179,4 +179,124 @@ func TestLoadDecodesMAT4CustomAttribute(t *testing.T) {
 	if _, err := gltf.Load([]byte(badCount), nil); err == nil || !strings.Contains(err.Error(), "_XFORM") {
 		t.Fatalf("MAT4 count mismatch error = %v, want error mentioning _XFORM", err)
 	}
+
+	// Exporting a MAT4-bearing Document (e.g. via ExportPLY) must pass validateExportPrimitive.
+	doc.Scenes = []gltf.Scene{{Roots: []int{0}}}
+	doc.Scene = 0
+	doc.Nodes = []gltf.Node{{Parent: -1, Mesh: 0, Skin: -1, Camera: -1, Scale: math3d.Vec3{X: 1, Y: 1, Z: 1}, Rotation: math3d.QuatIdentity(), WorldMatrix: math3d.Mat4Identity()}}
+	plyBytes, err := gltf.ExportPLY(doc, gltf.PLYExportOptions{Format: gltf.PLYASCII})
+	if err != nil {
+		t.Fatalf("ExportPLY with MAT4 custom attribute: %v", err)
+	}
+	if !strings.Contains(string(plyBytes), "property float XFORM_0") || !strings.Contains(string(plyBytes), "property float XFORM_15") {
+		t.Fatalf("ExportPLY output missing MAT4 columns:\n%s", string(plyBytes))
+	}
+}
+
+// TestLoadExtraColorsEdgeCases checks NaN/Inf rejection in COLOR_1, gap handling (COLOR_0 + COLOR_2 without COLOR_1), leading-zero suffix ignored (COLOR_01), and EXT_mesh_gpu_instancing MAT4 decoding (#4853).
+func TestLoadExtraColorsEdgeCases(t *testing.T) {
+	makeDoc := func(color1Vals []float32, attrsJSON string) ([]byte, error) {
+		var bin bytes.Buffer
+		putF32 := func(vs ...float32) {
+			for _, v := range vs {
+				_ = binary.Write(&bin, binary.LittleEndian, math.Float32bits(v))
+			}
+		}
+		putF32(0, 0, 0, 1, 0, 0, 0, 1, 0)          // 0: POSITION (36B, off 0)
+		putF32(1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1) // 1: COLOR_0 (48B, off 36)
+		putF32(color1Vals...)                      // 2: extra color (48B, off 84)
+		uri := "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString(bin.Bytes())
+		src := fmt.Sprintf(`{"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":%s}]}],
+"accessors":[
+  {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+  {"bufferView":1,"componentType":5126,"count":3,"type":"VEC4"},
+  {"bufferView":2,"componentType":5126,"count":3,"type":"VEC4"}
+],
+"bufferViews":[
+  {"buffer":0,"byteOffset":0,"byteLength":36},
+  {"buffer":0,"byteOffset":36,"byteLength":48},
+  {"buffer":0,"byteOffset":84,"byteLength":48}
+],
+"buffers":[{"byteLength":%d,"uri":%q}]}`, attrsJSON, bin.Len(), uri)
+		return []byte(src), nil
+	}
+
+	// NaN and +Inf in COLOR_1 must be rejected.
+	for _, tc := range []struct {
+		name string
+		bad  float32
+	}{
+		{"NaN", float32(math.NaN())},
+		{"Inf", float32(math.Inf(1))},
+	} {
+		vals := []float32{1, 0, 0, 1, tc.bad, 1, 0, 1, 0, 0, 1, 1}
+		src, _ := makeDoc(vals, `{"POSITION":0,"COLOR_0":1,"COLOR_1":2}`)
+		if _, err := gltf.Load(src, nil); err == nil || !strings.Contains(err.Error(), "COLOR_1") {
+			t.Fatalf("%s in COLOR_1: err = %v, want error mentioning COLOR_1", tc.name, err)
+		}
+	}
+
+	// Gap (COLOR_0 + COLOR_2 without COLOR_1) stops at COLOR_0.
+	validVals := []float32{0.1, 0.2, 0.3, 1, 0.4, 0.5, 0.6, 1, 0.7, 0.8, 0.9, 1}
+	gapSrc, _ := makeDoc(validVals, `{"POSITION":0,"COLOR_0":1,"COLOR_2":2}`)
+	gapDoc, err := gltf.Load(gapSrc, nil)
+	if err != nil {
+		t.Fatalf("gap load failed: %v", err)
+	}
+	if len(gapDoc.Meshes[0].Primitives[0].Colors) != 1 {
+		t.Fatalf("gap len(Colors) = %d, want 1", len(gapDoc.Meshes[0].Primitives[0].Colors))
+	}
+
+	// Leading-zero suffix COLOR_01 is ignored (not decoded as COLOR_1).
+	lzSrc, _ := makeDoc(validVals, `{"POSITION":0,"COLOR_0":1,"COLOR_01":2}`)
+	lzDoc, err := gltf.Load(lzSrc, nil)
+	if err != nil {
+		t.Fatalf("leading-zero load failed: %v", err)
+	}
+	if len(lzDoc.Meshes[0].Primitives[0].Colors) != 1 {
+		t.Fatalf("COLOR_01 len(Colors) = %d, want 1", len(lzDoc.Meshes[0].Primitives[0].Colors))
+	}
+
+	// EXT_mesh_gpu_instancing with MAT4 custom attribute decodes 16 floats per instance.
+	var ibin bytes.Buffer
+	putF32 := func(vs ...float32) {
+		for _, v := range vs {
+			_ = binary.Write(&ibin, binary.LittleEndian, math.Float32bits(v))
+		}
+	}
+	putF32(0, 0, 0, 1, 0, 0, 0, 1, 0) // 0: POSITION (36B, off 0)
+	putF32(1, 2, 3, 4, 5, 6)          // 1: TRANSLATION for 2 instances (24B, off 36)
+	instMats := make([]float32, 2*16)
+	for i := range instMats {
+		instMats[i] = float32(i+1) * 0.25
+	}
+	putF32(instMats...) // 2: _INST_XFORM MAT4 for 2 instances (128B, off 60)
+	iuri := "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString(ibin.Bytes())
+	isrc := fmt.Sprintf(`{"asset":{"version":"2.0"},"extensionsUsed":["EXT_mesh_gpu_instancing"],
+"scene":0,"scenes":[{"nodes":[0]}],
+"nodes":[{"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":1,"_INST_XFORM":2}}}}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+"accessors":[
+  {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+  {"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"},
+  {"bufferView":2,"componentType":5126,"count":2,"type":"MAT4"}
+],
+"bufferViews":[
+  {"buffer":0,"byteOffset":0,"byteLength":36},
+  {"buffer":0,"byteOffset":36,"byteLength":24},
+  {"buffer":0,"byteOffset":60,"byteLength":128}
+],
+"buffers":[{"byteLength":%d,"uri":%q}]}`, ibin.Len(), iuri)
+	idoc, err := gltf.Load([]byte(isrc), nil)
+	if err != nil {
+		t.Fatalf("instancing MAT4 load failed: %v", err)
+	}
+	in := idoc.Nodes[0].Instances
+	if in == nil {
+		t.Fatal("missing Node.Instances")
+	}
+	gotInst, ok := in.Custom["_INST_XFORM"]
+	if !ok || gotInst.Components != 16 || !slices.Equal(gotInst.Data, instMats) {
+		t.Fatalf("instance _INST_XFORM = %+v, want 16-component float matching instMats", gotInst)
+	}
 }

@@ -30,7 +30,7 @@ type TessellateOptions struct {
 //
 // Every inserted vertex lies strictly on the midpoint of its parent edge (zero deviation
 // from the original triangle planes), preserving sharp corners and all vertex attributes
-// (normals, UVs, UV2s, ExtraUVs, tangents, colors, linear colors, custom attributes) across
+// (normals, UVs, UV2s, ExtraUVs, tangents, colors, linear colors, ExtraColors, custom attributes) across
 // seams without welding across seam boundaries. Because the split predicate depends only on
 // geometric edge length and midpoint calculation is commutative, adjacent triangles sharing
 // either an indexed edge or a geometric seam edge split consistently without T-junction cracks.

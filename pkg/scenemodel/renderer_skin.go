@@ -863,14 +863,14 @@ func (d *Drawable) PartSkinnedMesh(partIndex int) (render3d.SkinnedMesh, bool) {
 		base = mm.Base
 	}
 	return render3d.SkinnedMesh{
-		Positions:  base.Positions,
-		Normals:    base.Normals,
-		UVs:        base.UVs,
-		Joints:     p.Skin.Joints,
-		Weights:    p.Skin.Weights,
-		Indices:    base.Indices,
-		JointCount: len(d.Skin.Joints),
-		Tangents:   base.Tangents,
+		Positions:   base.Positions,
+		Normals:     base.Normals,
+		UVs:         base.UVs,
+		Joints:      p.Skin.Joints,
+		Weights:     p.Skin.Weights,
+		Indices:     base.Indices,
+		JointCount:  len(d.Skin.Joints),
+		Tangents:    base.Tangents,
 		UV2s:        base.UV2s,
 		ExtraUVs:    base.ExtraUVs,
 		ExtraColors: base.ExtraColors,
