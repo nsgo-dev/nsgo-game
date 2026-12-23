@@ -72,6 +72,12 @@ func passCases(t *testing.T) []passCase {
 		StaticMesh{Object: "sign", Mesh: cameraQuad(0.4), World: at(0.9, 1.2, -0.8, 1), Material: Material{BaseColor: math3d.Vec3{X: 0.2, Y: 0.9, Z: 0.3}, Unlit: true, DoubleSided: true}},
 	)
 
+	// Neither light with an extent is blocked by the gold ball, so sampled rays find both past it.
+	masked := cornerScene()
+	masked.Meshes[3].Layer = 2
+	masked.Lights[1].ShadowMask = 1
+	masked.Lights = append(masked.Lights, StaticLight{Kind: LightPoint, Position: math3d.Vec3{X: 0.4, Y: 1.2, Z: 0.9}, Color: math3d.Vec3{X: 0.3, Y: 0.6, Z: 1}, Intensity: 3, Radius: 0.3, ShadowMask: 1})
+
 	inside := scene3d.NewPerspectiveCamera(math3d.Vec3{X: -0.4, Y: 0.3, Z: 0.6}, math3d.DegToRad(80), 4.0/3.0, 0.01, 50)
 	inside.LookAt(math3d.Vec3{X: 0.2, Y: 0.3, Z: 0.4}, math3d.Vec3Up())
 
@@ -106,6 +112,8 @@ func passCases(t *testing.T) []passCase {
 			o.RandomWalkSubsurface, o.Caustics = &RandomWalkSubsurfaceOptions{}, &CausticsOptions{Photons: 8000}
 		})},
 		{"effects", effects, cam, base},
+		{"shadow masks", masked, cam, base},
+		{"shadow masks, limited paths", masked, cam, with(func(o *CameraRenderOptions) { *o = allLightPaths(*o) })},
 		{"ray flags", flaggedScene(t), cam, with(func(o *CameraRenderOptions) { o.TransparentBounces = 3 })},
 		{"inside glass", cornerScene(), inside, with(func(o *CameraRenderOptions) { o.Bounces = 5 })},
 	}
