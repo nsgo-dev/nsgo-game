@@ -279,7 +279,7 @@ func (s *surface) evalMatte(n, v, l math3d.Vec3) math3d.Vec3 {
 	return math3d.Vec3{X: max(out.X, 0), Y: max(out.Y, 0), Z: max(out.Z, 0)}
 }
 
-// exhaustedEmitters returns the radiance of the area lights and of the emissive surface that r reaches, r being a reflection sampled with density bsdfPdf whose type has no bounces left. directLight gave up part of their light to such directions, so the path collects it before it ends; it takes nothing else, as at depth Bounces.
+// exhaustedEmitters returns the radiance of the area lights, the point and spot lights with a Radius and the emissive surface that r reaches, r being a reflection sampled with density bsdfPdf whose type has no bounces left. directLight gave up part of their light to such directions, so the path collects it before it ends; it takes nothing else, as at depth Bounces.
 func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery) (area, emitted math3d.Vec3) {
 	if !rt.paths.sampledEmitters {
 		return area, emitted
@@ -299,11 +299,26 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery) 
 	inf := float32(math.Inf(1))
 	for i := range rt.lights {
 		l := &rt.lights[i]
+		if l.isSphere() {
+			// areaLightsAlong leaves sphere and narrowed area lights to shapedLightsAlong, which emittersAlong adds on the other branch.
+			if t, ok := l.sphereDistance(r.Origin, r.Dir, false); ok {
+				if c := rt.sphereLightAlong(i, r, shadowTMin, inf, bsdfPdf); c != (math3d.Vec3{}) {
+					area = area.Add(mulVec3(c, seen(t)))
+				}
+			}
+			continue
+		}
 		if l.Kind != LightArea {
 			continue
 		}
-		one := rayTracer{lights: rt.lights[i : i+1]}
-		if c := one.areaLightsAlong(r, inf, bsdfPdf); c != (math3d.Vec3{}) {
+		var c math3d.Vec3
+		if l.narrowed() {
+			c = l.spreadLightAlong(r, shadowTMin, inf, bsdfPdf)
+		} else {
+			one := rayTracer{lights: rt.lights[i : i+1]}
+			c = one.areaLightsAlong(r, inf, bsdfPdf)
+		}
+		if c != (math3d.Vec3{}) {
 			dir, _ := areaLightAxes(l.Direction, l.Right)
 			vis := seen(l.Position.Sub(r.Origin).Dot(dir) / dir.Dot(r.Dir))
 			area = area.Add(mulVec3(c, vis))

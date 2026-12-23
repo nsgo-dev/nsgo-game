@@ -625,3 +625,30 @@ func TestLightPathsGPU(t *testing.T) {
 		}
 	}
 }
+
+// TestExhaustedEmittersSeeShapedLightsWithTransmissiveShadows aims an exhausted reflection straight at a sphere light and at an area light with a narrowed Spread in a scene with glass off to the side: the straight-through-glass gathering TransmissiveShadows switches to must collect them as emittersAlong does.
+func TestExhaustedEmittersSeeShapedLightsWithTransmissiveShadows(t *testing.T) {
+	scene := &Scene{
+		Meshes: []StaticMesh{
+			{Object: "floor", Mesh: cameraQuad(4), Material: matteWhite()},
+			{Object: "pane", Mesh: closedBoxMesh(0.5, 0.5, 0.05), World: math3d.Translate(math3d.Vec3{X: 3, Y: 3, Z: 0.7}), Material: Material{BaseColor: math3d.Vec3One(), Transmission: 1, IOR: 1.5}},
+		},
+		Lights: []StaticLight{
+			{Kind: LightPoint, Position: math3d.Vec3{X: -1.2, Z: 1.5}, Color: math3d.Vec3One(), Intensity: 4, Radius: 0.3},
+			{Kind: LightArea, Position: math3d.Vec3{X: 1.2, Z: 1.5}, Direction: math3d.Vec3{Z: -1}, Width: 1.5, Height: 1.5, Color: math3d.Vec3One(), Intensity: 4, Spread: math3d.DegToRad(100)},
+		},
+	}
+	rt := pathTracer(scene)
+	rt.paths = &lightPaths{sampledEmitters: true}
+	origin := math3d.Vec3{Z: 0.01}
+	for i, l := range scene.Lights {
+		r := Ray{Origin: origin, Dir: l.Position.Sub(origin).Norm()}
+		rt.transmissiveShadows = false
+		want, _ := rt.exhaustedEmitters(r, 0.3, nil)
+		rt.transmissiveShadows = true
+		got, _ := rt.exhaustedEmitters(r, 0.3, nil)
+		if !(luminance(want) > 0) || math.Abs(float64(luminance(got)/luminance(want))-1) > 1e-4 {
+			t.Errorf("light %d: with TransmissiveShadows %v, without %v", i, got, want)
+		}
+	}
+}
