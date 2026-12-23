@@ -117,7 +117,7 @@ func (rt *rayTracer) scatterLight(ctx lightTreeContext, eval func(math3d.Vec3) (
 		if !lit {
 			return
 		}
-		if mis && lightPdf > 0 && !rt.throughGlass(li, ray, shadowTMin, maxT) {
+		if mis && lightPdf > 0 {
 			f = f.Scale(powerHeuristic(lightPdf, pdf))
 		}
 		if clamp {

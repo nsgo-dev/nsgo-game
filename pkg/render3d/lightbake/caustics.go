@@ -102,11 +102,6 @@ func (rt *rayTracer) shadowVisibility(query *rayQuery, r Ray, tMin, tMax float32
 	return tr, true
 }
 
-// throughGlass reports whether shadow ray r, which found light i (-1 for an emissive surface) lit within [tMin, tMax], crossed glass on the way. A sampled direction refracts there and the path then leaves such emitters out (see cameraRadiance's shadowed), so light sampling carries all of their light instead of weighing it against that path. It holds for glass that takes nothing from the light too, with an IOR of 1.
-func (rt *rayTracer) throughGlass(i int, r Ray, tMin, tMax float32) bool {
-	return rt.transmissiveShadows && rt.hasTransmissive && rt.lightOccluded(i, r, tMin, tMax)
-}
-
 type shadowMedium struct {
 	matIdx int
 	entryT float32
