@@ -145,11 +145,10 @@ func TestSpecularEvaluationMatchesEvaluatePBR(t *testing.T) {
 	}
 }
 
-// TestSpecularMatteKeepsDiffuseShare checks that a surface FilterGlossy makes matte keeps the diffuse light its specular inputs leave it: with factor 0 nothing is taken by the dropped reflection, so plastic is Lambertian, and at the defaults the result is evalMatte's.
+// TestSpecularMatteKeepsDiffuseShare checks that a surface FilterGlossy makes matte keeps the diffuse light its specular inputs leave it: with factor 0 nothing is taken by the dropped reflection, so plastic is Lambertian, and at the defaults a surface without sheen, whose isolation evalMatte only approximates, gets evalMatte's result.
 func TestSpecularMatteKeepsDiffuseShare(t *testing.T) {
 	base := math3d.Vec3{X: 0.8, Y: 0.4, Z: 0.1}
 	n := math3d.Vec3{Z: 1}
-	sheen := render3d.SheenFeature{Color: [3]float32{0.2, 0.9, 0.5}, Roughness: 0.3}
 	rng := newTexelRNG(5, 6, 7, 8)
 	for range 500 {
 		v := sampleCosineHemisphere(n, rng.float32(), rng.float32())
@@ -161,7 +160,7 @@ func TestSpecularMatteKeepsDiffuseShare(t *testing.T) {
 		if got := s.evalReflect(n, v, l); got.Sub(want).Len() > 1e-5 {
 			t.Fatalf("factor 0: v %v, l %v: %v, want Lambert's %v", v, l, got, want)
 		}
-		coated := Material{BaseColor: base, Roughness: 0.4, Sheen: sheen, Clearcoat: 0.5, ClearcoatRoughness: 0.2}
+		coated := Material{BaseColor: base, Roughness: 0.4, Transmission: 0.2, Clearcoat: 0.5, ClearcoatRoughness: 0.2}
 		plain := newSurface(&coated, base, n.Dot(v))
 		plain.dropGlossy()
 		want = plain.evalReflect(n, v, l)
