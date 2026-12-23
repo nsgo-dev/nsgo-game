@@ -1172,6 +1172,8 @@ type Built struct {
 	shaderParamKinds map[*sceneformat.ObjectDoc]map[string]shaderParamKinds
 	// dataLayers holds the data-layer states of a scene that declares SceneDoc.DataLayers, or nil.
 	dataLayers *dataLayers
+	// onStepParticles is optionally set by a Renderer bound to this Built so Built.StepParticles also steps fire-and-forget spawned emitters.
+	onStepParticles func(time.Duration)
 }
 
 // Build builds doc's layers and objects into a 3D node tree under parent, as sceneformat.BuildNodes3D does, and gives every object that names a look its geometry and material:
@@ -1278,6 +1280,12 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 		clothDoc = dl.activeDoc(b.built)
 	}
 	if err := b.finalizeCloths(clothDoc); err != nil {
+		for _, moved := range layers {
+			parent.RemoveChild(moved)
+		}
+		return nil, err
+	}
+	if err := b.finalizeParticleAttachments(); err != nil {
 		for _, moved := range layers {
 			parent.RemoveChild(moved)
 		}
@@ -1404,6 +1412,12 @@ func buildObjectWithOptions(o *sceneformat.ObjectDoc, parent *scene3d.Node, mode
 	b.linkVisibilityParents()
 	b.finalizeCSGColliders()
 	if err := b.finalizeCloths(wrapper); err != nil {
+		for _, moved := range roots {
+			parent.RemoveChild(moved)
+		}
+		return nil, err
+	}
+	if err := b.finalizeParticleAttachments(); err != nil {
 		for _, moved := range roots {
 			parent.RemoveChild(moved)
 		}
@@ -1641,7 +1655,7 @@ type builder struct {
 // object gives the object o, built at node n, its geometry, optional occluder, light and 3D camera.
 func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, layer string, docPath []string) error {
 	if o.Particles3D != nil {
-		if err := b.particles3D(o, n); err != nil {
+		if err := b.particles3D(o, n, docPath); err != nil {
 			return err
 		}
 	}

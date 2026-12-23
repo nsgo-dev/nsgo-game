@@ -193,6 +193,11 @@ type drawPass3DDoc struct {
 	Material string `json:"material,omitempty" yaml:"material,omitempty"`
 }
 
+type bounds3DDoc struct {
+	Center *vec3Doc `json:"center,omitempty" yaml:"center,omitempty"`
+	Size   *vec3Doc `json:"size,omitempty" yaml:"size,omitempty"`
+}
+
 type subEmitter3DDoc struct {
 	Mode            string       `json:"mode,omitempty" yaml:"mode,omitempty"`
 	Amount          docInt       `json:"amount,omitempty" yaml:"amount,omitempty"`
@@ -265,6 +270,7 @@ type config3DDoc struct {
 	Trail                *trail3DDoc       `json:"trail,omitempty" yaml:"trail,omitempty"`
 	SubEmitters          []subEmitter3DDoc `json:"subEmitters,omitempty" yaml:"subEmitters,omitempty"`
 	DrawPasses           []drawPass3DDoc   `json:"drawPasses,omitempty" yaml:"drawPasses,omitempty"`
+	Bounds               *bounds3DDoc      `json:"bounds,omitempty" yaml:"bounds,omitempty"`
 	Seed                 docUint64         `json:"seed,omitempty" yaml:"seed,omitempty"`
 }
 
@@ -780,6 +786,15 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 			}
 		}
 	}
+	if cfg.Bounds != nil {
+		if err := validateBounds3D(*cfg.Bounds, loaderr.Join(at, "bounds")); err != nil {
+			return nil, err
+		}
+		doc.Bounds = &bounds3DDoc{
+			Center: vec3ToDoc(cfg.Bounds.Center),
+			Size:   vec3ToDoc(cfg.Bounds.Size),
+		}
+	}
 	return doc, nil
 }
 
@@ -1025,6 +1040,18 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 		}
 	}
 
+	var bounds *Bounds3D
+	if doc.Bounds != nil {
+		b := Bounds3D{
+			Center: vec3FromDoc(doc.Bounds.Center),
+			Size:   vec3FromDoc(doc.Bounds.Size),
+		}
+		if err := validateBounds3D(b, loaderr.Join(at, "bounds")); err != nil {
+			return Emitter3DConfig{}, err
+		}
+		bounds = &b
+	}
+
 	cfg := Emitter3DConfig{
 		Simulation:           doc.Simulation,
 		FallbackMaxParticles: int(doc.FallbackMaxParticles),
@@ -1087,6 +1114,7 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 		Trail:                trail,
 		SubEmitters:          subEmitters,
 		DrawPasses:           drawPasses,
+		Bounds:               bounds,
 		Seed:                 uint64(doc.Seed),
 	}
 	if doc.Color != nil {
@@ -1096,6 +1124,19 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 		return Emitter3DConfig{}, loaderr.Errorf(at, "use finite numbers throughout the 3D emitter definition", "%w", err)
 	}
 	return cfg, nil
+}
+
+func validateBounds3D(b Bounds3D, at string) error {
+	if !b.Center.IsFinite() {
+		return loaderr.Errorf(loaderr.Join(at, "center"), "use finite coordinates for bounds.center", "particles: bounds center contains NaN or Inf")
+	}
+	if !b.Size.IsFinite() {
+		return loaderr.Errorf(loaderr.Join(at, "size"), "use finite extents for bounds.size", "particles: bounds size contains NaN or Inf")
+	}
+	if b.Size.X < 0 || b.Size.Y < 0 || b.Size.Z < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "size"), "set bounds.size components to 0 or greater", "particles: bounds size must not be negative")
+	}
+	return nil
 }
 
 func validateSizeScale3D(lo, hi math3d.Vec3, at string) error {

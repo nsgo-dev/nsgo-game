@@ -147,6 +147,8 @@ type Emitter struct {
 	TangentialAccelMin, TangentialAccelMax float32
 	// ScaleMin and ScaleMax give each particle's per-particle scale multiplier applied on top of SizeCurve; both <= 0 defaults to 1.
 	ScaleMin, ScaleMax float32
+	// Scale is an optional uniform runtime scale multiplier applied to emission shape offsets and spawned particle sizes (0 or non-finite defaults to 1).
+	Scale float32
 	// InitialRotationMin and InitialRotationMax give each particle's starting rotation in radians.
 	InitialRotationMin, InitialRotationMax float32
 	// RotationSpeedMin and RotationSpeedMax give each particle's angular velocity in radians per second.
@@ -1442,6 +1444,14 @@ func (e *Emitter) spawnAtWithParams(originX, originY, ivx, ivy float32, params E
 	baseFrame = frame
 
 	dx, dy, outX, outY, hasOutDir := e.Shape.sampleWithDir(e.rng)
+	emScale := e.Scale
+	if !(emScale > 0) || isBadFloat(emScale) {
+		emScale = 1
+	}
+	if emScale != 1 {
+		dx *= emScale
+		dy *= emScale
+	}
 	hasVelOverride := params.HasVelocity && !isBadFloat(params.VX) && !isBadFloat(params.VY)
 	var speed, angle float32
 	if !hasVelOverride {
@@ -1513,6 +1523,9 @@ func (e *Emitter) spawnAtWithParams(originX, originY, ivx, ivy float32, params E
 		scale = params.Size
 	} else if e.ScaleMin > 0 || e.ScaleMax > 0 {
 		scale = nextAxisScale3D(e.rng, e.ScaleMin, e.ScaleMax)
+	}
+	if emScale != 1 {
+		scale *= emScale
 	}
 
 	var startColor core.Color

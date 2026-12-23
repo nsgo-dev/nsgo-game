@@ -2186,6 +2186,8 @@ func (m *sceneMerger) mergeParticles(st *sideTracker, ctx conflictCtx, prefix st
 		Autostart:  mergePtr(m, st, ctx, prefix+".autostart", b.Autostart, ours.Autostart, theirs.Autostart),
 		OnFinished: mergeScalar(m, st, ctx, prefix+".onFinished", b.OnFinished, ours.OnFinished, theirs.OnFinished),
 		Collision:  m.mergeParticlesCollision(st, ctx, prefix+".collision", b.Collision, ours.Collision, theirs.Collision),
+		Attach:     m.mergeParticlesAttach2D(st, ctx, prefix+".attach", b.Attach, ours.Attach, theirs.Attach),
+		Follow:     m.mergeParticlesFollow(st, ctx, prefix+".follow", b.Follow, ours.Follow, theirs.Follow),
 	}
 }
 
@@ -2229,6 +2231,95 @@ func (m *sceneMerger) mergeParticlesCollision(st *sideTracker, ctx conflictCtx, 
 	}
 	return &ParticlesCollisionRef{
 		Tilemap: mergeScalar(m, st, ctx, prefix+".tilemap", b.Tilemap, ours.Tilemap, theirs.Tilemap),
+	}
+}
+
+func (m *sceneMerger) mergeParticlesAttach2D(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *ParticlesAttach2D) *ParticlesAttach2D {
+	if particlesAttach2DEqual(ours, theirs) {
+		if !particlesAttach2DEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if particlesAttach2DEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if particlesAttach2DEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &ParticlesAttach2D{}
+	}
+	return &ParticlesAttach2D{
+		Object: mergeScalar(m, st, ctx, prefix+".object", b.Object, ours.Object, theirs.Object),
+		Bone:   mergeScalar(m, st, ctx, prefix+".bone", b.Bone, ours.Bone, theirs.Bone),
+	}
+}
+
+func (m *sceneMerger) mergeParticlesFollow(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *ParticlesFollowDoc) *ParticlesFollowDoc {
+	if particlesFollowEqual(ours, theirs) {
+		if !particlesFollowEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if particlesFollowEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if particlesFollowEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &ParticlesFollowDoc{}
+	}
+	return &ParticlesFollowDoc{
+		Position: mergePtr(m, st, ctx, prefix+".position", b.Position, ours.Position, theirs.Position),
+		Rotation: mergePtr(m, st, ctx, prefix+".rotation", b.Rotation, ours.Rotation, theirs.Rotation),
+		Scale:    mergePtr(m, st, ctx, prefix+".scale", b.Scale, ours.Scale, theirs.Scale),
 	}
 }
 
@@ -4909,6 +5000,20 @@ func spriteEqual(a, b *SpriteRef) bool {
 	return *a == *b
 }
 
+func particlesAttach2DEqual(a, b *ParticlesAttach2D) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Object == b.Object && a.Bone == b.Bone
+}
+
+func particlesFollowEqual(a, b *ParticlesFollowDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return ptrEqual(a.Position, b.Position) && ptrEqual(a.Rotation, b.Rotation) && ptrEqual(a.Scale, b.Scale)
+}
+
 func particlesEqual(a, b *ParticlesRef) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -4917,7 +5022,9 @@ func particlesEqual(a, b *ParticlesRef) bool {
 		reflect.DeepEqual(a.Params, b.Params) &&
 		ptrEqual(a.Autostart, b.Autostart) &&
 		a.OnFinished == b.OnFinished &&
-		ptrEqual(a.Collision, b.Collision)
+		ptrEqual(a.Collision, b.Collision) &&
+		particlesAttach2DEqual(a.Attach, b.Attach) &&
+		particlesFollowEqual(a.Follow, b.Follow)
 }
 
 func layerMetaEqual(a, b *LayerDoc) bool {
@@ -5228,6 +5335,8 @@ func cloneParticles(p *ParticlesRef) *ParticlesRef {
 	out.Params = cloneAnyMap(p.Params)
 	out.Autostart = clonePtr(p.Autostart)
 	out.Collision = clonePtr(p.Collision)
+	out.Attach = p.Attach.Clone()
+	out.Follow = p.Follow.Clone()
 	return &out
 }
 func cloneLayerMeta(l *LayerDoc) *LayerDoc {
@@ -5412,6 +5521,9 @@ func cloneScene3D[T any](v *T) *T {
 	if p, ok := any(out).(Path3DDoc); ok {
 		p.Points = slices.Clone(p.Points)
 		out = any(p).(T)
+	} else if p3, ok := any(out).(Particles3DRef); ok {
+		p3.Follow = p3.Follow.Clone()
+		out = any(p3).(T)
 	} else if c, ok := any(out).(CSGDoc); ok {
 		c.Points = slices.Clone(c.Points)
 		if len(c.Holes) > 0 {

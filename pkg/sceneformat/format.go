@@ -1510,6 +1510,70 @@ func (f *FurDoc) EffectiveTipColor() string {
 	return f.TipColor
 }
 
+// ParticlesFollowDoc selects which transform components an attached particle emitter inherits from its target node, socket, or bone.
+// Omitted Position and Rotation default to true; omitted Scale defaults to false.
+type ParticlesFollowDoc struct {
+	// Position inherits the target's world position (default true).
+	Position *bool `yaml:"position,omitempty"`
+	// Rotation inherits the target's world rotation (default true).
+	Rotation *bool `yaml:"rotation,omitempty"`
+	// Scale inherits the target's world scale, scaling emission shape and particle size (default false).
+	Scale *bool `yaml:"scale,omitempty"`
+}
+
+// EffectivePosition reports whether f inherits position (true when f or f.Position is nil).
+func (f *ParticlesFollowDoc) EffectivePosition() bool {
+	if f == nil || f.Position == nil {
+		return true
+	}
+	return *f.Position
+}
+
+// EffectiveRotation reports whether f inherits rotation (true when f or f.Rotation is nil).
+func (f *ParticlesFollowDoc) EffectiveRotation() bool {
+	if f == nil || f.Rotation == nil {
+		return true
+	}
+	return *f.Rotation
+}
+
+// EffectiveScale reports whether f inherits scale (false when f or f.Scale is nil).
+func (f *ParticlesFollowDoc) EffectiveScale() bool {
+	if f == nil || f.Scale == nil {
+		return false
+	}
+	return *f.Scale
+}
+
+// Clone returns a deep copy of f, or nil when f is nil.
+func (f *ParticlesFollowDoc) Clone() *ParticlesFollowDoc {
+	if f == nil {
+		return nil
+	}
+	return &ParticlesFollowDoc{
+		Position: clonePtr(f.Position),
+		Rotation: clonePtr(f.Rotation),
+		Scale:    clonePtr(f.Scale),
+	}
+}
+
+// ParticlesAttach2D attaches a 2D particle emitter or effect to a named bone of a skeletal object.
+type ParticlesAttach2D struct {
+	// Object is the ID of the scene object carrying a "skeletal" component. Required.
+	Object string `yaml:"object" schema:"required,minLength=1"`
+	// Bone is the name of the bone in that object's skeletal rig. Required.
+	Bone string `yaml:"bone" schema:"required,minLength=1"`
+}
+
+// Clone returns a copy of a, or nil when a is nil.
+func (a *ParticlesAttach2D) Clone() *ParticlesAttach2D {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	return &cp
+}
+
 // Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene model loads it through a Particles3DResolver, exposes its CPU emitter on Built.Emitters3D, and draws live billboard particles in scenemodel.Renderer.
 type Particles3DRef struct {
 	// File is the slash-separated path from the project root to the particle emitter resource. Required.
@@ -1518,6 +1582,22 @@ type Particles3DRef struct {
 	Autostart bool `yaml:"autostart,omitempty"`
 	// OnFinished optionally selects what happens when the emitter finishes after stopping: "", "none", "disable", "hide" or "destroy".
 	OnFinished string `yaml:"onFinished,omitempty" schema:"enum=none|disable|hide|destroy"`
+	// CullMargin pads the emitter's visibility bounding box on every side (in world units) before frustum culling; must be finite and non-negative.
+	CullMargin float32 `yaml:"cullMargin,omitempty" schema:"minimum=0"`
+	// Offscreen controls whether StepParticles keeps simulating while the emitter's bounds are outside the camera frustum: "simulate" (default) or "pause".
+	Offscreen string `yaml:"offscreen,omitempty" schema:"enum=simulate|pause"`
+	// Attach optionally attaches this emitter to a scene object, glTF model node ("<objectID>/<gltfNode>" or "<objectID>/#<index>"), or socket ("<path>@<socket>" or "<objectID>/<socket>").
+	Attach string `yaml:"attach,omitempty"`
+	// Follow selects which transform components the emitter inherits from its node or attach target (default position: true, rotation: true, scale: false).
+	Follow *ParticlesFollowDoc `yaml:"follow,omitempty"`
+}
+
+// EffectiveOffscreen returns p.Offscreen, defaulting to "simulate" when empty or p is nil.
+func (p *Particles3DRef) EffectiveOffscreen() string {
+	if p == nil || p.Offscreen == "" {
+		return "simulate"
+	}
+	return p.Offscreen
 }
 
 // Label3DDoc places world-space text (ObjectDoc.Label3D) at the object's node. Package scenemodel builds it into a scenemodel.Label3D that Renderer draws as signed-distance-field text, centered on the node, depth-tested against the scene and alpha-blended back to front with its transparent parts, in the object's modulate, selfModulate, tint and alpha.
@@ -2266,6 +2346,10 @@ type ParticlesRef struct {
 	OnFinished string `yaml:"onFinished,omitempty" schema:"enum=none|disable|hide|destroy"`
 	// Collision optionally binds the emitter (or 2D emitters in the effect) to scene colliders such as a tilemap layer's solid tiles.
 	Collision *ParticlesCollisionRef `yaml:"collision,omitempty"`
+	// Attach optionally attaches this 2D particle emitter or effect to a named bone of a skeletal object.
+	Attach *ParticlesAttach2D `yaml:"attach,omitempty"`
+	// Follow selects which transform components the attached emitter inherits from its target bone (default position: true, rotation: true, scale: false).
+	Follow *ParticlesFollowDoc `yaml:"follow,omitempty"`
 }
 
 // EffectiveAutostart reports whether p should start emitting when built (true when Autostart is nil).
@@ -2898,6 +2982,9 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 		return err
 	}
 	if err := validateVisibilityParents(doc); err != nil {
+		return err
+	}
+	if err := validateParticlesAttachRefs(doc, objectIDs); err != nil {
 		return err
 	}
 	return validateConnections(doc, objectIDs)
@@ -3715,6 +3802,14 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 		}
 		if !validParticlesOnFinished(o.Particles.OnFinished) {
 			return fieldErr(at(path, "particles", "onFinished"), "sceneformat: %s particles onFinished %q must be none, disable, hide or destroy", where, o.Particles.OnFinished)
+		}
+		if att := o.Particles.Attach; att != nil {
+			if strings.TrimSpace(att.Object) == "" {
+				return fieldErr(at(path, "particles", "attach", "object"), "sceneformat: %s particles attach object must not be empty", where)
+			}
+			if strings.TrimSpace(att.Bone) == "" {
+				return fieldErr(at(path, "particles", "attach", "bone"), "sceneformat: %s particles attach bone must not be empty", where)
+			}
 		}
 	}
 	if err := validateScene3DAttachments(version, path, where, o); err != nil {
@@ -4552,6 +4647,24 @@ func validateScene3DAttachments(version int, path []string, where string, o *Obj
 		}
 		if !validParticlesOnFinished(p.OnFinished) {
 			return fieldErr(at(path, "particles3d", "onFinished"), "sceneformat: %s particles3d onFinished %q must be none, disable, hide or destroy", where, p.OnFinished)
+		}
+		if !isFinite(p.CullMargin) || p.CullMargin < 0 {
+			return fieldErr(at(path, "particles3d", "cullMargin"), "sceneformat: %s particles3d cullMargin must be finite and non-negative", where)
+		}
+		switch p.Offscreen {
+		case "", "simulate", "pause":
+		default:
+			return fieldErr(at(path, "particles3d", "offscreen"), "sceneformat: %s particles3d offscreen %q must be simulate or pause", where, p.Offscreen)
+		}
+		if p.Attach != "" {
+			if strings.TrimSpace(p.Attach) != p.Attach || strings.HasPrefix(p.Attach, "/") || strings.HasSuffix(p.Attach, "/") {
+				return fieldErr(at(path, "particles3d", "attach"), "sceneformat: %s particles3d attach %q must be a valid node or socket path", where, p.Attach)
+			}
+			if idx := strings.LastIndexByte(p.Attach, '@'); idx >= 0 {
+				if idx == 0 || idx == len(p.Attach)-1 || strings.HasSuffix(p.Attach[:idx], "/") {
+					return fieldErr(at(path, "particles3d", "attach"), "sceneformat: %s particles3d attach %q must have a non-empty node path and socket name around '@'", where, p.Attach)
+				}
+			}
 		}
 	}
 	if l := o.Label3D; l != nil {

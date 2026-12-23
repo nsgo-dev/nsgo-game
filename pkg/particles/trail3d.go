@@ -143,6 +143,7 @@ type trail3DPoint struct {
 // particleTrail3D stores one particle's bounded 3D polyline history.
 type particleTrail3D struct {
 	points []trail3DPoint
+	bounds math3d.AABB
 }
 
 func (t *particleTrail3D) reset(capHint int) {
@@ -151,6 +152,15 @@ func (t *particleTrail3D) reset(capHint int) {
 	} else {
 		t.points = t.points[:0]
 	}
+	t.bounds = math3d.AABBEmpty()
+}
+
+func (t *particleTrail3D) recomputeBounds() {
+	b := math3d.AABBEmpty()
+	for i := range t.points {
+		b = b.ExpandPoint(t.points[i].pos)
+	}
+	t.bounds = b
 }
 
 func (t *particleTrail3D) addPoint(p math3d.Vec3, maxPts int, minDist float32) {
@@ -174,11 +184,13 @@ func (t *particleTrail3D) addPoint(p math3d.Vec3, maxPts int, minDist float32) {
 			return
 		}
 	}
+	dropped := false
 	if n >= maxPts {
 		drop := n - maxPts + 1
 		rem := copy(t.points, t.points[drop:])
 		t.points = t.points[:rem]
 		n = rem
+		dropped = true
 		if n > 0 {
 			base := t.points[0].length
 			if base != 0 {
@@ -193,6 +205,11 @@ func (t *particleTrail3D) addPoint(p math3d.Vec3, maxPts int, minDist float32) {
 		length = t.points[n-1].length + dist
 	}
 	t.points = append(t.points, trail3DPoint{pos: p, age: 0, length: length})
+	if dropped {
+		t.recomputeBounds()
+	} else {
+		t.bounds = t.bounds.ExpandPoint(p)
+	}
 }
 
 func (t *particleTrail3D) update(dtSec, lifeSec float32) {
@@ -211,6 +228,7 @@ func (t *particleTrail3D) update(dtSec, lifeSec float32) {
 	}
 	if firstAlive >= len(t.points) {
 		t.points = t.points[:0]
+		t.bounds = math3d.AABBEmpty()
 		return
 	}
 	rem := copy(t.points, t.points[firstAlive:])
@@ -221,6 +239,7 @@ func (t *particleTrail3D) update(dtSec, lifeSec float32) {
 			t.points[i].length -= base
 		}
 	}
+	t.recomputeBounds()
 }
 
 func (t *particleTrail3D) trimMax(maxPts int) {
@@ -235,6 +254,7 @@ func (t *particleTrail3D) trimMax(maxPts int) {
 				}
 			}
 		}
+		t.recomputeBounds()
 	}
 }
 

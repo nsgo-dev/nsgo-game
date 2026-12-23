@@ -1534,9 +1534,17 @@ type Renderer struct {
 	particleCamFwd     math3d.Vec3
 	particleCamRight   math3d.Vec3
 	particleCamUp      math3d.Vec3
+	particleFrustum    math3d.Frustum
 	hasParticleCam     bool
+	hasParticleFrustum bool
 	particlesDirty     bool
 	particleSyncErr    error
+
+	spawnedDefs      map[string]*spawnedParticleDef
+	spawnedLive      []*spawnedParticle
+	spawnedSlots     []spawnedParticleSlot
+	spawnedFreeSlots []int
+	nextSpawnGen     uint64
 
 	// billboardPipes, billboardTexLayout and sdfAtlasLayout are the shared pipelines and layouts of the label3d and sprite3d draws; billboardDraws are the ones the last Prepare left to draw, back to front.
 	billboardPipes     map[billboardPipeKey]*gpu.Pipeline
@@ -1721,6 +1729,9 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 	})
 	if initErr != nil {
 		return nil, initErr
+	}
+	if b != nil {
+		b.onStepParticles = r.stepSpawnedParticles
 	}
 	return r, nil
 }

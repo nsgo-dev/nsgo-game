@@ -6617,6 +6617,32 @@
             "hide",
             "destroy"
           ]
+        },
+        "cullMargin": {
+          "description": "CullMargin pads the emitter's visibility bounding box on every side (in world units) before frustum culling; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "offscreen": {
+          "description": "Offscreen controls whether StepParticles keeps simulating while the emitter's bounds are outside the camera frustum: \"simulate\" (default) or \"pause\".",
+          "type": "string",
+          "enum": [
+            "simulate",
+            "pause"
+          ]
+        },
+        "attach": {
+          "description": "Attach optionally attaches this emitter to a scene object, glTF model node (\"<objectID>/<gltfNode>\" or \"<objectID>/#<index>\"), or socket (\"<path>@<socket>\" or \"<objectID>/<socket>\").",
+          "type": "string"
+        },
+        "follow": {
+          "description": "Follow selects which transform components the emitter inherits from its node or attach target (default position: true, rotation: true, scale: false).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ParticlesFollowDoc"
+            }
+          ]
         }
       },
       "required": [
@@ -6675,6 +6701,22 @@
           "allOf": [
             {
               "$ref": "#/definitions/ParticlesCollisionRef"
+            }
+          ]
+        },
+        "attach": {
+          "description": "Attach optionally attaches this 2D particle emitter or effect to a named bone of a skeletal object.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ParticlesAttach2D"
+            }
+          ]
+        },
+        "follow": {
+          "description": "Follow selects which transform components the attached emitter inherits from its target bone (default position: true, rotation: true, scale: false).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ParticlesFollowDoc"
             }
           ]
         }
@@ -9095,6 +9137,46 @@
           "description": "When false, BuiltScene.Step pauses this behavior.",
           "type": "boolean",
           "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "ParticlesAttach2D": {
+      "description": "ParticlesAttach2D attaches a 2D particle emitter or effect to a named bone of a skeletal object.",
+      "type": "object",
+      "properties": {
+        "object": {
+          "description": "Object is the ID of the scene object carrying a \"skeletal\" component. Required.",
+          "type": "string",
+          "minLength": 1
+        },
+        "bone": {
+          "description": "Bone is the name of the bone in that object's skeletal rig. Required.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "object",
+        "bone"
+      ],
+      "additionalProperties": false
+    },
+    "ParticlesFollowDoc": {
+      "description": "ParticlesFollowDoc selects which transform components an attached particle emitter inherits from its target node, socket, or bone. Omitted Position and Rotation default to true; omitted Scale defaults to false.",
+      "type": "object",
+      "properties": {
+        "position": {
+          "description": "Position inherits the target's world position (default true).",
+          "type": "boolean"
+        },
+        "rotation": {
+          "description": "Rotation inherits the target's world rotation (default true).",
+          "type": "boolean"
+        },
+        "scale": {
+          "description": "Scale inherits the target's world scale, scaling emission shape and particle size (default false).",
+          "type": "boolean"
         }
       },
       "additionalProperties": false

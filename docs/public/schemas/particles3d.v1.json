@@ -430,6 +430,14 @@
         "$ref": "#/definitions/DrawPass3DDoc"
       }
     },
+    "bounds": {
+      "description": "Bounds optionally declares a fixed emitter-local visibility bounding box used instead of dynamic per-particle bounds.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/Bounds3DDoc"
+        }
+      ]
+    },
     "seed": {
       "description": "Seed seeds the emitter's deterministic PCG PRNG.",
       "type": "integer",
@@ -522,6 +530,29 @@
           "allOf": [
             {
               "$ref": "#/definitions/VectorField3DDoc"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Bounds3DDoc": {
+      "description": "Bounds3DDoc describes a fixed emitter-local visibility bounding box in YAML.",
+      "type": "object",
+      "properties": {
+        "center": {
+          "description": "Center is the emitter-local center of the bounding box.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Vec3Doc"
+            }
+          ]
+        },
+        "size": {
+          "description": "Size is the full width, height and depth of the bounding box (each component >= 0).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Vec3Doc"
             }
           ]
         }
@@ -1159,6 +1190,14 @@
           "items": {
             "$ref": "#/definitions/DrawPass3DDoc"
           }
+        },
+        "bounds": {
+          "description": "Bounds optionally declares a fixed emitter-local visibility bounding box used instead of dynamic per-particle bounds.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Bounds3DDoc"
+            }
+          ]
         },
         "seed": {
           "description": "Seed seeds the emitter's deterministic PCG PRNG.",
