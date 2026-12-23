@@ -706,13 +706,20 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 		lit = lit + sm_evaluate_probe_ibl_trans(in.world_pos, n, view_dir, base.rgb, metallic, roughness, ao, f0_dielectric, transmission);
 	}
 	// The background already carries the fog along its whole view ray (and, for display output, exposure and tone mapping), so the transmissive tails add the transmitted term after them, and the fog in front of the surface covers only the part of it the background does not show through: a clear pane adds no fog of its own.
-	let fog_f = fog_factor(fog_camera_pos(in.world_pos), in.world_pos, fog);
+	let fog_f = select(fog_factor(fog_camera_pos(in.world_pos), in.world_pos, fog), 0.0, (pbr_draw.visibility.y & 524288u) != 0u);
 	let fogged = lit * (1.0 - fog_f) + fog.color_opacity.xyz * (fog_f * (vec3<f32>(1.0, 1.0, 1.0) - trans_weight));
 `
 
 const (
 	// transmissiveDisplayTailWGSL ends the transmissive fragment for display output. The background holds display values (fogged, exposed and tone-mapped, then decoded from sRGB to linear), so the transmitted term is added after the surface's own light is tone-mapped and is never exposed, fogged or tone-mapped a second time.
-	transmissiveDisplayTailWGSL = `	let display = linear_to_srgb(scene_tonemap_display(fogged, scene_env.params.x, scene_env.params.y) + transmitted);
+	transmissiveDisplayTailWGSL = `	var surf_display = scene_tonemap_display(fogged, scene_env.params.x, scene_env.params.y);
+	if ((pbr_draw.visibility.y & 1048576u) != 0u) {
+		surf_display = fogged;
+	}
+	var display = linear_to_srgb(surf_display + transmitted);
+	if ((pbr_draw.visibility.y & 4194304u) != 0u) {
+		display = sm_dither_8bit(display, in.clip.xy);
+	}
 	var alpha = 1.0;
 	if (pbr_draw.emissive.w > 0.5) {
 		alpha = base.a;
@@ -827,6 +834,7 @@ func (r *Renderer) ensureTransmissionResources() error {
 		if r.transMod, err = compileCachedWGSL(src); err != nil {
 			return fmt.Errorf("scenemodel: compile transmissive shader: %w", err)
 		}
+		recordWGSLModuleSource(r.transMod, src)
 	}
 	return nil
 }
@@ -870,11 +878,10 @@ func (r *Renderer) ensureTransmissionPipeline(id uint32) error {
 		SampleCount:   r.opts.SampleCount,
 		Retained:      r.opts.Retained,
 	}
-	pipe, err := r.dev.CreatePipeline(nil, desc)
+	pipe, err := r.createPartPipeline(desc)
 	if err != nil {
 		return fmt.Errorf("scenemodel: transmissive pipeline %d: %w", id, err)
 	}
-	r.clip.recordDesc(pipe, desc)
 	r.transPipes[id] = pipe
 	return nil
 }
@@ -959,7 +966,7 @@ func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error
 	pass.SetBindGroup(render3d.CameraGroup, r.cam.BindGroup())
 	pass.SetBindGroup(render3d.LightGroup, r.sceneGroup)
 	r.transBG.Bind(pass)
-	var curPipe *gpu.Pipeline
+	var st drawState
 	for _, overlays := range []bool{false, true} {
 		for _, rd := range r.transmissive {
 			if isOverlay(rd) != overlays {
@@ -989,15 +996,12 @@ func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error
 				continue
 			}
 			pipe := r.transPipes[transPipelineID(rd.PipelineID)]
+			pipe = r.partPipeline(pipe, &pr.part.Material)
 			if clipped {
 				pipe = r.clippedPipeline(pipe)
 			}
-			if pipe == nil {
+			if !st.setPartPipeline(pass, pipe, &pr.part.Material) {
 				continue
-			}
-			if pipe != curPipe {
-				curPipe = pipe
-				pass.SetPipeline(pipe)
 			}
 			pass.SetBindGroup(render3d.PBRDrawGroup, drawGroup)
 			mesh.gpu.Draw(pass)

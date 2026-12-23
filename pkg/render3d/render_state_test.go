@@ -1,0 +1,909 @@
+package render3d_test
+
+import (
+	"encoding/binary"
+	"errors"
+	"image/color"
+	"math"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/gpu"
+)
+
+func TestPipelineRenderStateValidationAndDefaults(t *testing.T) {
+	var zero render3d.PipelineRenderState
+	if !zero.IsZero() {
+		t.Fatal("zero PipelineRenderState.IsZero() = false, want true")
+	}
+	if err := zero.Validate(); err != nil {
+		t.Fatalf("zero.Validate() = %v, want nil", err)
+	}
+	if got := zero.EffectiveColorWriteMask(); got != gpu.ColorWriteAll {
+		t.Fatalf("zero.EffectiveColorWriteMask() = %v, want ColorWriteAll", got)
+	}
+	if zero.UsesBlendConstant() {
+		t.Fatal("zero.UsesBlendConstant() = true, want false")
+	}
+
+	noColor := render3d.PipelineRenderState{NoColorWrite: true}
+	if noColor.IsZero() {
+		t.Fatal("NoColorWrite=true reported IsZero")
+	}
+	if got := noColor.EffectiveColorWriteMask(); got != gpu.ColorWriteNone {
+		t.Fatalf("NoColorWrite.EffectiveColorWriteMask() = %v, want ColorWriteNone", got)
+	}
+	explicitNone := render3d.PipelineRenderState{ColorWriteMask: gpu.ColorWriteNone}
+	if got := explicitNone.EffectiveColorWriteMask(); got != gpu.ColorWriteNone {
+		t.Fatalf("ColorWriteNone.EffectiveColorWriteMask() = %v, want ColorWriteNone", got)
+	}
+
+	// Blend presets and String()
+	for _, p := range []struct {
+		preset render3d.BlendPreset
+		name   string
+		nilBS  bool
+	}{
+		{render3d.BlendPresetDefault, "default", true},
+		{render3d.BlendPresetNormal, "normal", false},
+		{render3d.BlendPresetAdd, "add", false},
+		{render3d.BlendPresetMultiply, "multiply", false},
+		{render3d.BlendPresetScreen, "screen", false},
+		{render3d.BlendPresetPremultipliedAlpha, "premultiplied_alpha", false},
+		{render3d.BlendPresetSubtractive, "subtractive", false},
+	} {
+		if got := p.preset.String(); got != p.name {
+			t.Errorf("BlendPreset(%d).String() = %q, want %q", p.preset, got, p.name)
+		}
+		if !p.preset.Valid() {
+			t.Errorf("BlendPreset(%q).Valid() = false", p.name)
+		}
+		if (p.preset.BlendState() == nil) != p.nilBS {
+			t.Errorf("BlendPreset(%q).BlendState() nil=%v, want %v", p.name, p.preset.BlendState() == nil, p.nilBS)
+		}
+	}
+
+	// Invalid states
+	for _, tc := range []struct {
+		name string
+		rs   render3d.PipelineRenderState
+	}{
+		{"invalid ColorWriteMask bits", render3d.PipelineRenderState{ColorWriteMask: 0x80}},
+		{"invalid BlendPreset", render3d.PipelineRenderState{BlendPreset: 99}},
+		{"invalid Blend.Color.SrcFactor", render3d.PipelineRenderState{Blend: &gpu.BlendState{Color: gpu.BlendComponent{SrcFactor: 99}}}},
+		{"invalid Blend.Alpha.Operation", render3d.PipelineRenderState{Blend: &gpu.BlendState{Alpha: gpu.BlendComponent{Operation: 99}}}},
+		{"invalid DepthCompare", render3d.PipelineRenderState{DepthCompare: 99}},
+		{"NaN DepthBiasSlopeScale", render3d.PipelineRenderState{DepthBiasSlopeScale: float32(math.NaN())}},
+		{"Inf DepthBiasClamp", render3d.PipelineRenderState{DepthBiasClamp: float32(math.Inf(1))}},
+		{"NaN BlendConstant", render3d.PipelineRenderState{BlendConstant: [4]float32{float32(math.NaN()), 0, 0, 1}}},
+		{"invalid Stencil.Front.Compare", render3d.PipelineRenderState{Stencil: render3d.StencilState{Front: gpu.StencilFaceState{Compare: 99}}}},
+		{"invalid Stencil.Back.PassOp", render3d.PipelineRenderState{Stencil: render3d.StencilState{Back: gpu.StencilFaceState{PassOp: 99}}}},
+	} {
+		if err := tc.rs.Validate(); !errors.Is(err, render3d.ErrInvalidRenderState) {
+			t.Errorf("%s: Validate() = %v, want wrapping ErrInvalidRenderState", tc.name, err)
+		}
+	}
+
+	// Clone deep-copies Blend and DepthWrite
+	dw := false
+	orig := render3d.PipelineRenderState{
+		Blend:      gpu.BlendPremultipliedAlpha(),
+		DepthWrite: &dw,
+	}
+	cp := orig.Clone()
+	*cp.DepthWrite = true
+	cp.Blend.Color.Operation = gpu.BlendReverseSubtract
+	if *orig.DepthWrite {
+		t.Fatal("Clone shared DepthWrite pointer")
+	}
+	if orig.Blend.Color.Operation != gpu.BlendAdd {
+		t.Fatal("Clone shared Blend pointer")
+	}
+
+	// StencilFeature helpers
+	outline := render3d.StencilFeature{Mode: render3d.StencilOutline, Color: [4]float32{1, 1, 0, 1}, Thickness: 2}
+	maskRS := outline.MaskRenderState(0)
+	if maskRS.Stencil.Reference != 1 || maskRS.Stencil.Front.PassOp != gpu.StencilReplace {
+		t.Fatalf("MaskRenderState(0) = %+v", maskRS.Stencil)
+	}
+	passRS := outline.PassRenderState(3)
+	if passRS.Stencil.Reference != 3 || passRS.Stencil.Front.Compare != gpu.CompareNotEqual {
+		t.Fatalf("Outline PassRenderState(3) = %+v", passRS.Stencil)
+	}
+	xray := render3d.StencilFeature{Mode: render3d.StencilXRay, Color: [4]float32{0, 1, 1, 0.5}}
+	xrayRS := xray.PassRenderState(2)
+	if xrayRS.Stencil.Reference != 2 || xrayRS.Stencil.Front.Compare != gpu.CompareEqual || xrayRS.DepthCompare != gpu.CompareGreater || xrayRS.DepthWrite == nil || *xrayRS.DepthWrite {
+		t.Fatalf("XRay PassRenderState(2) = %+v", xrayRS)
+	}
+	xrayRevRS := xray.PassRenderStateForDepth(2, true)
+	if xrayRevRS.DepthCompare != gpu.CompareLess {
+		t.Fatalf("XRay PassRenderStateForDepth(2, true).DepthCompare = %v, want CompareLess", xrayRevRS.DepthCompare)
+	}
+	mat := render3d.DefaultMaterial()
+	if _, ok := mat.StencilMaskRenderState(1); ok {
+		t.Fatal("nil Stencil feature should return ok=false")
+	}
+	mat.Features.Stencil = &outline
+	if rs, ok := mat.StencilMaskRenderState(4); !ok || rs.Stencil.Reference != 4 {
+		t.Fatalf("Material.StencilMaskRenderState(4) = %+v, %v", rs, ok)
+	}
+	if rs, ok := mat.StencilPassRenderState(4); !ok || rs.Stencil.Reference != 4 {
+		t.Fatalf("Material.StencilPassRenderState(4) = %+v, %v", rs, ok)
+	}
+}
+
+func TestRenderStateUniformFlagEncoding(t *testing.T) {
+	mat := render3d.DefaultMaterial()
+	mat.NoFog = true
+	mat.NoToneMap = true
+	mat.FlatShading = true
+	mat.Dithering = true
+	mat.Features.AlphaHash = &render3d.AlphaHashFeature{Scale: 1}
+	var mBuf [render3d.MaterialUniformSize]byte
+	u := mat.Uniforms()
+	u.Encode(mBuf[:])
+	gotMatFlags := binary.LittleEndian.Uint32(mBuf[72:])
+	wantMatFlags := render3d.MaterialFlagAlphaHash | render3d.MaterialFlagNoFog | render3d.MaterialFlagNoToneMap | render3d.MaterialFlagFlatShading | render3d.MaterialFlagDithering
+	if gotMatFlags != wantMatFlags {
+		t.Fatalf("MaterialUniforms visibility.z = 0x%x, want 0x%x", gotMatFlags, wantMatFlags)
+	}
+
+	draw := render3d.NewPBRDrawUniform(math3d.Mat4Identity(), render3d.PBRMaterial{
+		BaseColor:   math3d.Vec3One(),
+		NoFog:       true,
+		NoToneMap:   true,
+		FlatShading: true,
+		Dithering:   true,
+	})
+	var pBuf [render3d.PBRDrawUniformSize]byte
+	draw.Encode(pBuf[:])
+	gotVisY := binary.LittleEndian.Uint32(pBuf[180:])
+	wantFlags := render3d.DrawFlagNoFog | render3d.DrawFlagNoToneMap | render3d.DrawFlagFlatShading | render3d.DrawFlagDithering
+	if wantFlags&render3d.VisibilityNoReceiveShadowBit != 0 {
+		t.Fatalf("DrawFlag bits (0x%x) collide with VisibilityNoReceiveShadowBit (0x%x)", wantFlags, render3d.VisibilityNoReceiveShadowBit)
+	}
+	if gotVisY&wantFlags != wantFlags {
+		t.Fatalf("PBRDrawUniform visibility.y = 0x%x, missing flags from 0x%x", gotVisY, wantFlags)
+	}
+	if gotVisY&render3d.VisibilityNoReceiveShadowBit != 0 {
+		t.Fatalf("PBRDrawUniform visibility.y = 0x%x unexpectedly set VisibilityNoReceiveShadowBit", gotVisY)
+	}
+}
+
+func makeQuadMeshAtZ(cx *core.Scope, dev *gpu.Device, halfW, halfH, z float32) (*render3d.GPUMesh, error) {
+	md := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -halfW, Y: -halfH, Z: z},
+			{X: halfW, Y: -halfH, Z: z},
+			{X: halfW, Y: halfH, Z: z},
+			{X: -halfW, Y: halfH, Z: z},
+		},
+		Normals: []math3d.Vec3{
+			{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1},
+		},
+		UVs: []math3d.Vec2{
+			{X: 0, Y: 1}, {X: 1, Y: 1}, {X: 1, Y: 0}, {X: 0, Y: 0},
+		},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}
+	return render3d.UploadMesh(cx, dev, md, render3d.MeshUpload{})
+}
+
+func orthoTestCamera() render3d.CameraUniform {
+	view := math3d.LookAt(math3d.Vec3{Z: 2}, math3d.Vec3{}, math3d.Vec3Up())
+	proj := math3d.Ortho(-1, 1, -1, 1, 0.1, 10)
+	return render3d.CameraUniform{
+		View:     view,
+		Proj:     proj,
+		ViewProj: proj.Mul(view),
+		Eye:      math3d.Vec4{Z: 1, W: 0},
+	}
+}
+
+// TestRenderStateStencilPortalRender3D verifies ColorWriteNone + StencilReplace mask pass
+// followed by CompareEqual draw on render3d (NewMaterialPipeline + CustomMaterial + StencilFeature).
+func TestRenderStateStencilPortalRender3D(t *testing.T) {
+	const w, h = 64, 64
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24PlusStencil8)
+	defer sr.Close()
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	camBuf.Write(orthoTestCamera())
+	defer camBuf.Close()
+	defaults, err := render3d.NewMaterialDefaults(nil, dev, render3d.MaterialDefaultsOptions{})
+	if err != nil {
+		t.Fatalf("NewMaterialDefaults: %v", err)
+	}
+	defer defaults.Close()
+
+	// Inner portal mask quad (covers center [-0.5, 0.5]) and full-screen quad ([-1, 1]).
+	maskQuad, err := makeQuadMeshAtZ(nil, dev, 0.5, 0.5, 0)
+	if err != nil {
+		t.Fatalf("maskQuad: %v", err)
+	}
+	defer maskQuad.Close()
+	fullQuad, err := makeQuadMeshAtZ(nil, dev, 1.0, 1.0, 0)
+	if err != nil {
+		t.Fatalf("fullQuad: %v", err)
+	}
+	defer fullQuad.Close()
+
+	// Mask material: bright green, but ColorWriteNone ensures it writes ONLY to stencil (ref=1).
+	maskMatCfg := render3d.DefaultMaterial()
+	maskMatCfg.EmissiveFactor = [3]float32{0, 1, 0}
+	maskMatCfg.BaseColorFactor = [4]float32{0, 0, 0, 1}
+	maskMatCfg.NoToneMap = true
+	maskMat, err := render3d.NewGPUMaterial(nil, dev, defaults, maskMatCfg, render3d.MaterialUpload{})
+	if err != nil {
+		t.Fatalf("maskMat: %v", err)
+	}
+	defer maskMat.Close()
+
+	// Portal content material: bright red, drawn full-screen but gated by stencil == 1.
+	portalMatCfg := render3d.DefaultMaterial()
+	portalMatCfg.EmissiveFactor = [3]float32{1, 0, 0}
+	portalMatCfg.BaseColorFactor = [4]float32{0, 0, 0, 1}
+	portalMatCfg.NoToneMap = true
+	portalMat, err := render3d.NewGPUMaterial(nil, dev, defaults, portalMatCfg, render3d.MaterialUpload{})
+	if err != nil {
+		t.Fatalf("portalMat: %v", err)
+	}
+	defer portalMat.Close()
+
+	dwFalse := false
+	maskFace := gpu.StencilFaceState{
+		Compare:     gpu.CompareAlways,
+		FailOp:      gpu.StencilKeep,
+		DepthFailOp: gpu.StencilKeep,
+		PassOp:      gpu.StencilReplace,
+	}
+	maskRS := render3d.PipelineRenderState{
+		NoColorWrite: true,
+		DepthWrite:   &dwFalse,
+		Stencil: render3d.StencilState{
+			Front:     maskFace,
+			Back:      maskFace,
+			ReadMask:  0xFF,
+			WriteMask: 0xFF,
+			Reference: 1,
+		},
+	}
+	portalFace := gpu.StencilFaceState{
+		Compare:     gpu.CompareEqual,
+		FailOp:      gpu.StencilKeep,
+		DepthFailOp: gpu.StencilKeep,
+		PassOp:      gpu.StencilKeep,
+	}
+	portalRS := render3d.PipelineRenderState{
+		DepthCompare: gpu.CompareAlways,
+		DepthWrite:   &dwFalse,
+		Stencil: render3d.StencilState{
+			Front:     portalFace,
+			Back:      portalFace,
+			ReadMask:  0xFF,
+			WriteMask: 0x00,
+			Reference: 1,
+		},
+	}
+
+	maskPipe, err := render3d.NewMaterialPipeline(nil, dev, camBuf.Layout(), defaults.Layout(), render3d.MaterialPipelineOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24PlusStencil8,
+		RenderState: maskRS,
+	})
+	if err != nil {
+		t.Fatalf("maskPipe: %v", err)
+	}
+	defer maskPipe.Close()
+
+	portalPipe, err := render3d.NewMaterialPipeline(nil, dev, camBuf.Layout(), defaults.Layout(), render3d.MaterialPipelineOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24PlusStencil8,
+		RenderState: portalRS,
+	})
+	if err != nil {
+		t.Fatalf("portalPipe: %v", err)
+	}
+	defer portalPipe.Close()
+
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x102030),
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:    gpu.LoadClear,
+			DepthStoreOp:   gpu.StoreDiscard,
+			ClearDepth:     1,
+			StencilLoadOp:  gpu.LoadClear,
+			StencilStoreOp: gpu.StoreDiscard,
+			ClearStencil:   0,
+		},
+	})
+	pass.SetPipeline(maskPipe)
+	maskRS.ApplyPassState(pass)
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	maskMat.Bind(pass)
+	maskQuad.Draw(pass)
+
+	pass.SetPipeline(portalPipe)
+	portalRS.ApplyPassState(pass)
+	portalMat.Bind(pass)
+	fullQuad.Draw(pass)
+
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+
+	img := sr.Image()
+	center := img.RGBAAt(w/2, h/2)
+	corner := img.RGBAAt(2, 2)
+	if center.R < 240 || center.G > 10 || center.B > 10 {
+		t.Fatalf("portal center = %v, want bright red (~255,0,0)", center)
+	}
+	if corner.R != 0x10 || corner.G != 0x20 || corner.B != 0x30 {
+		t.Fatalf("outside portal corner = %v, want clear color (16,32,48)", corner)
+	}
+
+	// Verify StencilFeature outline pass via CustomMaterial (auto ApplyPassState in Bind).
+	const solidWGSL = `
+struct VertexIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32> }
+@vertex fn vs_main(in: VertexIn) -> @builtin(position) vec4<f32> { return camera.view_proj * vec4<f32>(in.pos, 1.0); }
+@fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(0.0, 0.0, 1.0, 1.0); }
+`
+	feat := render3d.StencilFeature{Mode: render3d.StencilOutline, Color: [4]float32{0, 0, 1, 1}, Thickness: 2}
+	outlineMat, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label:        "stencil.outline",
+		Language:     render3d.ShaderWGSL,
+		Source:       solidWGSL,
+		CameraLayout: camBuf.Layout(),
+		ColorFormat:  gpu.FormatRGBA8Unorm,
+		DepthFormat:  gpu.FormatDepth24PlusStencil8,
+		RenderState:  feat.PassRenderState(1),
+	})
+	if err != nil {
+		t.Fatalf("outlineMat: %v", err)
+	}
+	defer outlineMat.Close()
+
+	enc2 := dev.BeginEncoder()
+	pass2 := enc2.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1,
+			StencilLoadOp: gpu.LoadClear, StencilStoreOp: gpu.StoreDiscard, ClearStencil: 0,
+		},
+	})
+	pass2.SetPipeline(maskPipe)
+	maskRS.ApplyPassState(pass2)
+	pass2.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	maskMat.Bind(pass2)
+	maskQuad.Draw(pass2)
+
+	outlineMat.Draw(pass2, fullQuad)
+	pass2.End()
+	dev.Submit(enc2.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("outline pass: %v", err)
+	}
+	img2 := sr.Image()
+	if c := img2.RGBAAt(w/2, h/2); c.R != 0 || c.G != 0 || c.B != 0 {
+		t.Fatalf("outline inside stencil mask = %v, want black (0,0,0)", c)
+	}
+	if c := img2.RGBAAt(2, 2); c.B < 240 || c.R > 10 {
+		t.Fatalf("outline outside stencil mask = %v, want bright blue", c)
+	}
+}
+
+// TestRenderStateBlendingDepthCompareAndBias verifies PremultipliedAlpha, Subtractive,
+// custom BlendState + BlendConstant, DepthCompare, and hardware DepthBias across
+// built-in and CustomMaterial pipelines.
+func TestRenderStateBlendingDepthCompareAndBias(t *testing.T) {
+	const w, h = 32, 32
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	camBuf.Write(orthoTestCamera())
+	defer camBuf.Close()
+	quad, err := makeQuadMeshAtZ(nil, dev, 1, 1, 0)
+	if err != nil {
+		t.Fatalf("quad: %v", err)
+	}
+	defer quad.Close()
+
+	const colorWGSL = `
+struct VertexIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32> }
+@vertex fn vs_main(in: VertexIn) -> @builtin(position) vec4<f32> { return camera.view_proj * vec4<f32>(in.pos, 1.0); }
+@fragment fn fs_main() -> @location(0) vec4<f32> { return material.tint; }
+`
+	drawCustomBlend := func(t *testing.T, rs render3d.PipelineRenderState, clearHex uint32, tint core.Color) color.RGBA {
+		t.Helper()
+		cm, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+			Label:        "blend.test",
+			Language:     render3d.ShaderWGSL,
+			Source:       colorWGSL,
+			CameraLayout: camBuf.Layout(),
+			Params:       []render3d.ShaderParamDesc{{Name: "tint", Kind: render3d.ParamColor, Default: tint}},
+			ColorFormat:  gpu.FormatRGBA8Unorm,
+			DepthFormat:  gpu.FormatDepth24Plus,
+			RenderState:  rs,
+		})
+		if err != nil {
+			t.Fatalf("NewCustomMaterial: %v", err)
+		}
+		defer cm.Close()
+
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(clearHex)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		cm.Draw(pass, quad)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		return sr.Image().RGBAAt(w/2, h/2)
+	}
+
+	// 1. PremultipliedAlpha: src=(0.5, 0, 0, 0.5) over dst=(0, 0.8, 0, 1) -> (0.5, 0.4, 0, 1)
+	pma := drawCustomBlend(t, render3d.PipelineRenderState{
+		BlendPreset: render3d.BlendPresetPremultipliedAlpha,
+	}, 0x00CC00, core.RGBA(0x800000, 0.5))
+	if absDiffU8(pma.R, 128) > 4 || absDiffU8(pma.G, 102) > 4 {
+		t.Errorf("PremultipliedAlpha = %v, want ~(128, 102, 0, 255)", pma)
+	}
+
+	// 2. Subtractive: dst=(0.8, 0.8, 0.8, 1) - src=(0.5, 0, 0)*1.0 -> ~(0.3, 0.8, 0.8, 1)
+	sub := drawCustomBlend(t, render3d.PipelineRenderState{
+		BlendPreset: render3d.BlendPresetSubtractive,
+	}, 0xCCCCCC, core.RGBA(0x800000, 1.0))
+	if absDiffU8(sub.R, 76) > 4 || absDiffU8(sub.G, 204) > 4 || sub.A < 250 {
+		t.Errorf("Subtractive = %v, want ~(76, 204, 204, 255)", sub)
+	}
+
+	// 3. Custom BlendState + BlendConstant: src*constant + dst*(1-constant) with constant=0.25
+	// dst=(0, 0, 200), src=(200, 0, 0) -> (50, 0, 150)
+	constBlend := drawCustomBlend(t, render3d.PipelineRenderState{
+		Blend: &gpu.BlendState{
+			Color: gpu.BlendComponent{SrcFactor: gpu.BlendConstant, DstFactor: gpu.BlendOneMinusConstant, Operation: gpu.BlendAdd},
+			Alpha: gpu.BlendComponent{SrcFactor: gpu.BlendOne, DstFactor: gpu.BlendZero, Operation: gpu.BlendAdd},
+		},
+		BlendConstant: [4]float32{0.25, 0.25, 0.25, 1},
+	}, 0x0000C8, core.RGBA(0xC80000, 1.0))
+	if absDiffU8(constBlend.R, 50) > 4 || absDiffU8(constBlend.B, 150) > 4 {
+		t.Errorf("Custom BlendConstant = %v, want ~(50, 0, 150, 255)", constBlend)
+	}
+
+	// 4. DepthCompare=CompareGreater + hardware DepthBias on coplanar quads:
+	// First quad at z=0 writes red; second coplanar quad at z=0 with negative DepthBias pulls closer and wins CompareLess.
+	redMat, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label: "bias.base", Language: render3d.ShaderWGSL, Source: colorWGSL,
+		CameraLayout: camBuf.Layout(),
+		Params:       []render3d.ShaderParamDesc{{Name: "tint", Kind: render3d.ParamColor, Default: core.RGB(0xFF0000)}},
+		ColorFormat:  gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("redMat: %v", err)
+	}
+	defer redMat.Close()
+
+	greenBiased, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label: "bias.decal", Language: render3d.ShaderWGSL, Source: colorWGSL,
+		CameraLayout: camBuf.Layout(),
+		Params:       []render3d.ShaderParamDesc{{Name: "tint", Kind: render3d.ParamColor, Default: core.RGB(0x00FF00)}},
+		ColorFormat:  gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus,
+		RenderState: render3d.PipelineRenderState{
+			DepthCompare:        gpu.CompareLessEqual,
+			DepthBias:           -2,
+			DepthBiasSlopeScale: -1,
+		},
+	})
+	if err != nil {
+		t.Fatalf("greenBiased: %v", err)
+	}
+	defer greenBiased.Close()
+
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	redMat.Draw(pass, quad)
+	greenBiased.Draw(pass, quad)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("depth bias pass: %v", err)
+	}
+	if c := sr.Image().RGBAAt(w/2, h/2); c.G < 240 || c.R > 10 {
+		t.Errorf("biased coplanar quad = %v, want green", c)
+	}
+
+	// Verify ExtendedMaterialPipelineOptions and LitPBRPipelineOptions accept RenderState cleanly.
+	extDefaults, err := render3d.NewExtendedMaterialDefaults(nil, dev, render3d.MaterialDefaultsOptions{})
+	if err != nil {
+		t.Fatalf("NewExtendedMaterialDefaults: %v", err)
+	}
+	defer extDefaults.Close()
+	extPipe, err := render3d.NewExtendedMaterialPipeline(nil, dev, camBuf.Layout(), extDefaults.Layout(), render3d.ExtendedMaterialPipelineOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+		RenderState: render3d.PipelineRenderState{
+			BlendPreset:         render3d.BlendPresetPremultipliedAlpha,
+			DepthCompare:        gpu.CompareLessEqual,
+			DepthBias:           -1,
+			DepthBiasSlopeScale: -1,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewExtendedMaterialPipeline with RenderState: %v", err)
+	}
+	defer extPipe.Close()
+
+	lightBuf, err := render3d.NewLightBuffer(nil, dev, render3d.LightRig{}, render3d.LightBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewGPULightBuffer: %v", err)
+	}
+	defer lightBuf.Close()
+	drawBuf, err := render3d.NewPBRDrawBuffer(nil, dev, nil, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), render3d.PBRMaterial{BaseColor: math3d.Vec3One()}), false)
+	if err != nil {
+		t.Fatalf("NewPBRDrawBuffer: %v", err)
+	}
+	defer drawBuf.Close()
+	litPipe, err := render3d.NewLitPBRPipelineWithOptions(nil, dev, camBuf.Layout(), lightBuf.Layout(), drawBuf.Layout(), render3d.LitPBRPipelineOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+		RenderState: render3d.PipelineRenderState{
+			BlendPreset:  render3d.BlendPresetSubtractive,
+			DepthCompare: gpu.CompareLessEqual,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewLitPBRPipelineWithOptions with RenderState: %v", err)
+	}
+	defer litPipe.Close()
+}
+
+// TestMaterialNoFogNoToneMapFlatShadingDitheringRender3D tests per-material NoFog,
+// NoToneMap, FlatShading, and Dithering on render3d's Material pipeline.
+func TestMaterialNoFogNoToneMapFlatShadingDitheringRender3D(t *testing.T) {
+	const w, h = 64, 64
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	camBuf.Write(orthoTestCamera())
+	defer camBuf.Close()
+	defaults, err := render3d.NewMaterialDefaults(nil, dev, render3d.MaterialDefaultsOptions{})
+	if err != nil {
+		t.Fatalf("NewMaterialDefaults: %v", err)
+	}
+	defer defaults.Close()
+	fogBuf, err := render3d.NewGPUFogBuffer(nil, dev, render3d.Fog{
+		Mode:       render3d.FogLinear,
+		Color:      math3d.Vec3{X: 0, Y: 1, Z: 0},
+		Start:      0,
+		End:        0.01,
+		MaxOpacity: 1,
+	}, render3d.FogBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewGPUFogBuffer: %v", err)
+	}
+	defer fogBuf.Close()
+
+	pipe, err := render3d.NewMaterialPipeline(nil, dev, camBuf.Layout(), defaults.Layout(), render3d.MaterialPipelineOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+		FogLayout:   fogBuf.Layout(),
+	})
+	if err != nil {
+		t.Fatalf("NewMaterialPipeline: %v", err)
+	}
+	defer pipe.Close()
+
+	quad, err := makeQuadMeshAtZ(nil, dev, 1, 1, 0)
+	if err != nil {
+		t.Fatalf("quad: %v", err)
+	}
+	defer quad.Close()
+
+	renderMat := func(m render3d.Material) color.RGBA {
+		gm, err := render3d.NewGPUMaterial(nil, dev, defaults, m, render3d.MaterialUpload{})
+		if err != nil {
+			t.Fatalf("NewGPUMaterial: %v", err)
+		}
+		defer gm.Close()
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		pass.SetPipeline(pipe)
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		gm.Bind(pass)
+		pass.SetBindGroup(render3d.MaterialFogGroup, fogBuf.BindGroup())
+		quad.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		return sr.Image().RGBAAt(w/2, h/2)
+	}
+
+	// 1. Fogged + tone-mapped red emissive -> becomes green fog (~0, 186, 0).
+	base := render3d.DefaultMaterial()
+	base.BaseColorFactor = [4]float32{0, 0, 0, 1}
+	base.EmissiveFactor = [3]float32{1, 0, 0}
+	fogged := renderMat(base)
+	if fogged.G < 150 || fogged.R > 20 {
+		t.Errorf("fogged material = %v, want green fog", fogged)
+	}
+
+	// 2. NoFog + tone-mapped red emissive -> Reinhard(1.0)=0.5 -> sRGB ~186 red, 0 green.
+	noFog := base
+	noFog.NoFog = true
+	gotNoFog := renderMat(noFog)
+	if absDiffU8(gotNoFog.R, 186) > 8 || gotNoFog.G > 5 {
+		t.Errorf("NoFog + tonemapped = %v, want ~(186, 0, 0)", gotNoFog)
+	}
+
+	// 3. NoFog + NoToneMap red emissive -> linear 1.0 -> sRGB 255 red!
+	noTone := noFog
+	noTone.NoToneMap = true
+	gotNoTone := renderMat(noTone)
+	if gotNoTone.R < 250 || gotNoTone.G > 5 {
+		t.Errorf("NoFog + NoToneMap = %v, want ~(255, 0, 0)", gotNoTone)
+	}
+
+	// 4. Dithering on a dark linear value renders cleanly without shifting average brightness.
+	dith := noTone
+	dith.EmissiveFactor = [3]float32{0.05, 0.05, 0.05}
+	dith.Dithering = true
+	gotDith := renderMat(dith)
+	if gotDith.R == 0 {
+		t.Errorf("Dithering dark gray = %v, want non-zero", gotDith)
+	}
+
+	// 5. FlatShading: quad with deliberately tilted/diverging vertex normals renders uniform face normal when FlatShading=true.
+	smoothMesh, err := render3d.UploadMesh(nil, dev, render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -1, Y: -1, Z: 0},
+			{X: 1, Y: -1, Z: 0},
+			{X: 1, Y: 1, Z: 0},
+			{X: -1, Y: 1, Z: 0},
+		},
+		Normals: []math3d.Vec3{
+			math3d.Vec3{X: -0.9, Y: 0, Z: 0.4}.Norm(),
+			math3d.Vec3{X: 0.9, Y: 0, Z: 0.4}.Norm(),
+			math3d.Vec3{X: 0.9, Y: 0, Z: 0.4}.Norm(),
+			math3d.Vec3{X: -0.9, Y: 0, Z: 0.4}.Norm(),
+		},
+		UVs: []math3d.Vec2{
+			{X: 0, Y: 1}, {X: 1, Y: 1}, {X: 1, Y: 0}, {X: 0, Y: 0},
+		},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}, render3d.MeshUpload{})
+	if err != nil {
+		t.Fatalf("smoothMesh: %v", err)
+	}
+	defer smoothMesh.Close()
+
+	renderSmooth := func(flat bool) (left, right color.RGBA) {
+		m := render3d.DefaultMaterial()
+		m.BaseColorFactor = [4]float32{1, 1, 1, 1}
+		m.MetallicFactor = 0
+		m.RoughnessFactor = 1
+		m.NoFog = true
+		m.FlatShading = flat
+		gm, err := render3d.NewGPUMaterial(nil, dev, defaults, m, render3d.MaterialUpload{})
+		if err != nil {
+			t.Fatalf("NewGPUMaterial: %v", err)
+		}
+		defer gm.Close()
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		pass.SetPipeline(pipe)
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		gm.Bind(pass)
+		pass.SetBindGroup(render3d.MaterialFogGroup, fogBuf.BindGroup())
+		smoothMesh.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		img := sr.Image()
+		return img.RGBAAt(w/4, h/2), img.RGBAAt(3*w/4, h/2)
+	}
+
+	sL, sR := renderSmooth(false)
+	fL, fR := renderSmooth(true)
+	if absDiffU8(sL.R, sR.R) < 15 {
+		t.Errorf("smooth normals should vary across quad: left=%v right=%v", sL, sR)
+	}
+	if absDiffU8(fL.R, fR.R) > 3 {
+		t.Errorf("FlatShading should be uniform across planar face: left=%v right=%v", fL, fR)
+	}
+}
+
+// TestRenderStateNoStaleVisibilityZAlphaHashChecks ensures no render3d shader still
+// tests `visibility.z > 0u` for AlphaHash (which would falsely trigger alpha-hash
+// discard when NoFog/NoToneMap/FlatShading/Dithering bits are set in visibility.z).
+func TestRenderStateNoStaleVisibilityZAlphaHashChecks(t *testing.T) {
+	for _, path := range []string{
+		"material.go",
+		"material_ext.go",
+		"ibl_hdr.go",
+		"material_optical.go",
+		"pbr_lightmap.go",
+		"pbr_hooks.go",
+	} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("ReadFile(%s): %v", path, err)
+		}
+		if strings.Contains(string(data), "visibility.z > 0u") {
+			t.Errorf("%s still contains stale `visibility.z > 0u` check; must mask bit 0 (`(visibility.z & 1u) != 0u`)", path)
+		}
+	}
+	for name, src := range map[string]string{
+		"MaterialWGSL":         render3d.MaterialWGSL,
+		"ExtendedMaterialWGSL": render3d.ExtendedMaterialWGSL,
+		"MaterialIBLWGSL":      render3d.MaterialIBLWGSL,
+	} {
+		if strings.Contains(src, "visibility.z > 0u") {
+			t.Errorf("%s contains stale `visibility.z > 0u` check", name)
+		}
+	}
+}
+
+// TestRenderStateCustomMaterialMRTAndBlendConstantReset verifies that:
+//  1. MRT ColorTargets receive non-zero PipelineRenderState write-mask/blend overrides.
+//  2. A CustomMaterial using legacy CustomShaderDesc.Blend with gpu.BlendConstant resets
+//     BlendConstant to {0,0,0,0} after a prior draw with a non-zero RenderState.BlendConstant.
+func TestRenderStateCustomMaterialMRTAndBlendConstantReset(t *testing.T) {
+	const w, h = 16, 16
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer camBuf.Close()
+	camBuf.Write(orthoTestCamera())
+
+	const mrtWGSL = `
+struct VertexIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32> }
+struct FragOut { @location(0) c0: vec4<f32>, @location(1) c1: vec4<f32> }
+@vertex fn vs_main(in: VertexIn) -> @builtin(position) vec4<f32> { return camera.view_proj * vec4<f32>(in.pos, 1.0); }
+@fragment fn fs_main() -> FragOut { var o: FragOut; o.c0 = vec4<f32>(1.0, 0.0, 0.0, 1.0); o.c1 = vec4<f32>(0.0, 1.0, 0.0, 1.0); return o; }
+`
+	mrtMat, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label:        "mrt.rs",
+		Language:     render3d.ShaderWGSL,
+		Source:       mrtWGSL,
+		CameraLayout: camBuf.Layout(),
+		ColorTargets: []gpu.ColorTargetState{
+			{Format: gpu.FormatRGBA8Unorm},
+			{Format: gpu.FormatRGBA8Unorm},
+		},
+		RenderState: render3d.PipelineRenderState{
+			NoColorWrite: true,
+			BlendPreset:  render3d.BlendPresetPremultipliedAlpha,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCustomMaterial MRT: %v", err)
+	}
+	defer mrtMat.Close()
+	targets := mrtMat.ColorTargets()
+	if len(targets) != 2 {
+		t.Fatalf("MRT ColorTargets len = %d, want 2", len(targets))
+	}
+	for i, ct := range targets {
+		if ct.WriteMask != gpu.ColorWriteNone {
+			t.Errorf("MRT target[%d].WriteMask = %v, want ColorWriteNone", i, ct.WriteMask)
+		}
+		if ct.Blend == nil || ct.Blend.Color.SrcFactor != gpu.BlendOne || ct.Blend.Color.DstFactor != gpu.BlendOneMinusSrcAlpha {
+			t.Errorf("MRT target[%d].Blend = %+v, want PremultipliedAlpha", i, ct.Blend)
+		}
+	}
+
+	// Draw 1 sets BlendConstant = 0.5; Draw 2 uses legacy CustomShaderDesc.Blend with gpu.BlendConstant
+	// and default zero BlendConstant -> must reset constant to 0 instead of inheriting 0.5.
+	const solidRedWGSL = `
+struct VertexIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32> }
+@vertex fn vs_main(in: VertexIn) -> @builtin(position) vec4<f32> { return camera.view_proj * vec4<f32>(in.pos, 1.0); }
+@fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }
+`
+	constBlend := &gpu.BlendState{
+		Color: gpu.BlendComponent{SrcFactor: gpu.BlendConstant, DstFactor: gpu.BlendOneMinusConstant, Operation: gpu.BlendAdd},
+		Alpha: gpu.BlendComponent{SrcFactor: gpu.BlendOne, DstFactor: gpu.BlendZero, Operation: gpu.BlendAdd},
+	}
+	mat1, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label: "bc.draw1", Language: render3d.ShaderWGSL, Source: solidRedWGSL,
+		CameraLayout: camBuf.Layout(), ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus,
+		RenderState: render3d.PipelineRenderState{
+			Blend:         constBlend,
+			BlendConstant: [4]float32{0.5, 0.5, 0.5, 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("mat1: %v", err)
+	}
+	defer mat1.Close()
+	mat2, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
+		Label: "bc.draw2", Language: render3d.ShaderWGSL, Source: solidRedWGSL,
+		CameraLayout: camBuf.Layout(), ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus,
+		Blend: constBlend,
+	})
+	if err != nil {
+		t.Fatalf("mat2: %v", err)
+	}
+	defer mat2.Close()
+
+	quad1, err := makeQuadMeshAtZ(nil, dev, 0.5, 0.5, 0.1)
+	if err != nil {
+		t.Fatalf("quad1: %v", err)
+	}
+	defer quad1.Close()
+	quad2, err := makeQuadMeshAtZ(nil, dev, 1.0, 1.0, 0.0)
+	if err != nil {
+		t.Fatalf("quad2: %v", err)
+	}
+	defer quad2.Close()
+
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x0000FF)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	mat1.Draw(pass, quad1)
+	mat2.Draw(pass, quad2)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+	// At corner (outside quad1), quad2 drew with BlendConstant=0 over blue (0,0,255) -> must remain blue (0,0,255), NOT purple!
+	corner := sr.Image().RGBAAt(1, 1)
+	if corner.R > 4 || corner.B < 250 {
+		t.Fatalf("Draw 2 inherited stale BlendConstant: corner = %v, want pure blue (0,0,255)", corner)
+	}
+}

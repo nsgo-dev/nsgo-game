@@ -89,7 +89,7 @@ fn fs_main(in: MaterialVertexOut, @builtin(front_facing) front_facing: bool) -> 
 	if (material.flags.x > 0.5 && material.flags.x < 1.5 && base_color.a < material.params.w) {
 		discard;
 	}
-	if (material.visibility.z > 0u && base_color.a <= mat_alpha_hash(in.clip_pos.xy)) {
+	if ((material.visibility.z & 1u) != 0u && base_color.a <= mat_alpha_hash(in.clip_pos.xy)) {
 		discard;
 	}
 	let vis_dissolve = material.visibility.y & 65535u;

@@ -51,6 +51,7 @@ func compileCachedWGSL(src string) (*gpu.ShaderModule, error) {
 	actual, _ := compiledWGSLCache.LoadOrStore(src, mod)
 	m := actual.(*gpu.ShaderModule)
 	compiledWGSLSource.Store(m, src)
+	recordWGSLModuleSource(m, src)
 	return m, nil
 }
 
@@ -207,6 +208,22 @@ fn scene_tonemap_display(rgb: vec3<f32>, exposure: f32, op: f32) -> vec3<f32> {
 
 fn scene_tonemap_srgb(rgb: vec3<f32>, exposure: f32, op: f32) -> vec3<f32> {
 	return linear_to_srgb(scene_tonemap_display(rgb, exposure, op));
+}
+
+fn sm_dither_8bit(rgb: vec3<f32>, frag_xy: vec2<f32>) -> vec3<f32> {
+	let noise = fract(52.9829189 * fract(dot(floor(frag_xy), vec2<f32>(0.06711056, 0.00583715))));
+	return clamp(rgb + vec3<f32>((noise - 0.5) / 255.0), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn sm_tonemap_output(rgb: vec3<f32>, exposure: f32, op: f32, frag_xy: vec2<f32>, vis_y: u32) -> vec3<f32> {
+	var out = scene_tonemap_srgb(rgb, exposure, op);
+	if ((vis_y & 1048576u) != 0u) {
+		out = linear_to_srgb(rgb);
+	}
+	if ((vis_y & 4194304u) != 0u) {
+		out = sm_dither_8bit(out, frag_xy);
+	}
+	return out;
 }
 `
 
@@ -508,7 +525,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	if (probe_ibl.params.x > 0.0) {
 		lit = lit + evaluate_probe_ibl_clearcoat(in.world_pos, n, geom_n, view_dir, base.rgb, metallic, roughness, ao, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
 	}
-	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
+	let fogged = select(apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog), lit, (pbr_draw.visibility.y & 524288u) != 0u);
 `
 
 // auxHelpersWGSL encodes the auxiliary passes' values, shared by the part, foliage and terrain shaders: aux_depth maps linear view depth through scene_env.extra.y (near) and .z (far) to white..black, aux_normal maps a unit normal from -1..1 to 0..1, and aux_object_id spreads the 24-bit ObjectIDColor value over red, green and blue. None of them is sRGB encoded, so an RGBA8 target stores exactly these values.
@@ -565,7 +582,7 @@ const (
 )
 
 const (
-	litFragmentTailWGSL = `	let display = scene_tonemap_srgb(fogged, scene_env.params.x, scene_env.params.y);
+	litFragmentTailWGSL = `	let display = sm_tonemap_output(fogged, scene_env.params.x, scene_env.params.y, in.clip.xy, pbr_draw.visibility.y);
 	var alpha = 1.0;
 	if (pbr_draw.emissive.w > 0.5) {
 		alpha = base.a;
@@ -598,7 +615,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 		discard;
 	}
 	let lit = base.rgb + pbr_draw.emissive.rgb * emissive_texel.rgb;
-	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
+	let fogged = select(apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog), lit, (pbr_draw.visibility.y & 524288u) != 0u);
 `
 	unlitFragmentBodyWGSL = `
 @fragment
@@ -621,7 +638,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	if (pbr_draw.emissive.w > 0.5) {
 		alpha = base.a;
 	}
-	return vec4<f32>(linear_to_srgb(base.rgb + pbr_draw.emissive.rgb * emissive_texel.rgb), alpha);
+	var out_srgb = linear_to_srgb(base.rgb + pbr_draw.emissive.rgb * emissive_texel.rgb);
+	if ((pbr_draw.visibility.y & 4194304u) != 0u) {
+		out_srgb = sm_dither_8bit(out_srgb, in.clip.xy);
+	}
+	return vec4<f32>(out_srgb, alpha);
 }
 `
 )
@@ -779,7 +800,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	if (probe_ibl.params.x > 0.0) {
 		lit = lit + evaluate_probe_ibl_lobes(in.world_pos, n, view_dir, base.rgb, metallic, roughness, ao, mat_features.sheen, mat_features.subsurface, ss_wrap);
 	}
-	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
+	let fogged = select(apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog), lit, (pbr_draw.visibility.y & 524288u) != 0u);
 `
 
 // Lit feature-enabled shaders (rim, backlight, anisotropy, sheen, subsurface) are assembled lazily in featureLitShader only for parts whose materials enable at least one feature, keeping ShaderWGSL and startup memory unchanged.
@@ -1301,10 +1322,11 @@ type Renderer struct {
 	normalTexLayout    *gpu.BindGroupLayout
 
 	// blendDescs holds the description of every alpha-blended part pipeline createPartPipeline made, and blendPipes the Material.Blend variants blendPipeline made from them, on the first part drawn with each.
-	blendDescs map[*gpu.Pipeline]gpu.PipelineDesc
-	blendPipes map[blendPipeKey]*gpu.Pipeline
-	perMat     perMaterialShadingState
-	contact    contactShadowState
+	blendDescs  map[*gpu.Pipeline]gpu.PipelineDesc
+	blendPipes  map[blendPipeKey]*gpu.Pipeline
+	renderState partRenderStateCache
+	perMat      perMaterialShadingState
+	contact     contactShadowState
 
 	// fixedTextureBytes is the GPU memory of the sky, IBL and probe cubemaps, shadow maps and lightmap fallback, which residentTextureBytes does not track.
 	fixedTextureBytes uint64
@@ -4175,6 +4197,10 @@ func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRD
 	u.ObjectID = objectIDHash(d.Object)
 	u.Triplanar = m.Triplanar
 	u.NoReceiveShadow = d.NoReceiveShadow || p.NoReceiveShadow || m.NoReceiveShadow
+	u.NoFog = m.NoFog
+	u.NoToneMap = m.NoToneMap
+	u.FlatShading = m.FlatShading
+	u.Dithering = m.Dithering
 	return u
 }
 
@@ -6221,8 +6247,12 @@ func (r *Renderer) partRecordFor(id uint64) *partRecord {
 
 // drawState is the pipeline and light bind group drawResolved last set on a pass, so consecutive draws skip redundant binds.
 type drawState struct {
-	pipe       *gpu.Pipeline
-	lightGroup *gpu.BindGroup
+	pipe          *gpu.Pipeline
+	lightGroup    *gpu.BindGroup
+	stencilRef    uint32
+	hasStencilRef bool
+	blendConst    [4]float32
+	hasBlendConst bool
 	// frameBound records that render3d.CameraGroup holds r.frame's camera and frame group, which custom shader materials read, rather than the camera group.
 	frameBound bool
 }
@@ -6291,8 +6321,10 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 				cm.Draw(pass, mesh.gpu)
 			}
 			st.pipe = cm.Pipeline()
-			// CustomMaterial.Draw binds @group(1) (CustomMaterialGroup == LightGroup), so the next PBR draw must rebind r.sceneGroup.
+			// CustomMaterial.Draw binds @group(1) (CustomMaterialGroup == LightGroup) and may mutate stencil reference / blend constant.
 			st.lightGroup = nil
+			st.hasStencilRef = false
+			st.hasBlendConst = false
 			return
 		}
 	}
@@ -6361,7 +6393,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			if isNormal && mat.featureNormalGroup != nil && mesh.tangents != nil {
 				if pipe := r.featurePipe(mat, true, true, litPipeIndex(id)); pipe != nil {
 					if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
-						st.setPipeline(pass, drawPipe)
+						st.setPartPipeline(pass, drawPipe, &pr.part.Material)
 						pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 						pass.SetBindGroup(BaseColorGroup, mat.featureNormalGroup)
 						pass.SetVertexBuffer(1, mesh.tangents, 0)
@@ -6373,7 +6405,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			if mat.featureGroup != nil {
 				if pipe := r.featurePipe(mat, true, false, litPipeIndex(id)); pipe != nil {
 					if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
-						st.setPipeline(pass, drawPipe)
+						st.setPartPipeline(pass, drawPipe, &pr.part.Material)
 						pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 						pass.SetBindGroup(BaseColorGroup, mat.featureGroup)
 						mesh.colored.Draw(pass)
@@ -6386,7 +6418,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			if isNormal && mat.clearcoatNormalGroup != nil && mesh.tangents != nil {
 				if pipe := r.clearcoatPipes[featurePipeVariant(true, true)][litPipeIndex(id)]; pipe != nil {
 					if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
-						st.setPipeline(pass, drawPipe)
+						st.setPartPipeline(pass, drawPipe, &pr.part.Material)
 						pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 						pass.SetBindGroup(BaseColorGroup, mat.clearcoatNormalGroup)
 						pass.SetVertexBuffer(1, mesh.tangents, 0)
@@ -6398,7 +6430,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			if mat.clearcoatGroup != nil {
 				if pipe := r.clearcoatPipes[featurePipeVariant(true, false)][litPipeIndex(id)]; pipe != nil {
 					if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
-						st.setPipeline(pass, drawPipe)
+						st.setPartPipeline(pass, drawPipe, &pr.part.Material)
 						pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 						pass.SetBindGroup(BaseColorGroup, mat.clearcoatGroup)
 						mesh.colored.Draw(pass)
@@ -6410,7 +6442,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if isNormal && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil && mesh.tangents != nil {
 			if pipe := r.normalColoredPipes[litPipeIndex(id)]; pipe != nil {
 				if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
-					st.setPipeline(pass, drawPipe)
+					st.setPartPipeline(pass, drawPipe, &pr.part.Material)
 					pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 					pass.SetBindGroup(BaseColorGroup, mat.normal.group)
 					pass.SetVertexBuffer(1, mesh.tangents, 0)
@@ -6432,7 +6464,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			}
 		}
 		if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
-			st.setPipeline(pass, drawPipe)
+			st.setPartPipeline(pass, drawPipe, &pr.part.Material)
 			pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 			pass.SetBindGroup(BaseColorGroup, matGroup)
 			mesh.colored.Draw(pass)
@@ -6447,7 +6479,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if isNormal && mat.featureNormalGroup != nil && mesh.tangents != nil {
 			if pipe := r.featurePipe(mat, false, true, litPipeIndex(id)); pipe != nil {
 				if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
-					st.setPipeline(pass, drawPipe)
+					st.setPartPipeline(pass, drawPipe, &pr.part.Material)
 					pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 					pass.SetBindGroup(BaseColorGroup, mat.featureNormalGroup)
 					pass.SetVertexBuffer(1, mesh.tangents, 0)
@@ -6459,7 +6491,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if mat.featureGroup != nil {
 			if pipe := r.featurePipe(mat, false, false, litPipeIndex(id)); pipe != nil {
 				if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
-					st.setPipeline(pass, drawPipe)
+					st.setPartPipeline(pass, drawPipe, &pr.part.Material)
 					pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 					pass.SetBindGroup(BaseColorGroup, mat.featureGroup)
 					mesh.gpu.Draw(pass)
@@ -6472,7 +6504,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if isNormal && mat.clearcoatNormalGroup != nil && mesh.tangents != nil {
 			if pipe := r.clearcoatPipes[featurePipeVariant(false, true)][litPipeIndex(id)]; pipe != nil {
 				if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
-					st.setPipeline(pass, drawPipe)
+					st.setPartPipeline(pass, drawPipe, &pr.part.Material)
 					pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 					pass.SetBindGroup(BaseColorGroup, mat.clearcoatNormalGroup)
 					pass.SetVertexBuffer(1, mesh.tangents, 0)
@@ -6484,7 +6516,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if mat.clearcoatGroup != nil {
 			if pipe := r.clearcoatPipes[featurePipeVariant(false, false)][litPipeIndex(id)]; pipe != nil {
 				if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
-					st.setPipeline(pass, drawPipe)
+					st.setPartPipeline(pass, drawPipe, &pr.part.Material)
 					pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 					pass.SetBindGroup(BaseColorGroup, mat.clearcoatGroup)
 					mesh.gpu.Draw(pass)
@@ -6496,7 +6528,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	if isNormal && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil && mesh.tangents != nil {
 		if pipe := r.normalPipes[litPipeIndex(id)]; pipe != nil {
 			if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
-				st.setPipeline(pass, drawPipe)
+				st.setPartPipeline(pass, drawPipe, &pr.part.Material)
 				pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 				pass.SetBindGroup(BaseColorGroup, mat.normal.group)
 				pass.SetVertexBuffer(1, mesh.tangents, 0)
@@ -6518,7 +6550,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		}
 	}
 	if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
-		st.setPipeline(pass, drawPipe)
+		st.setPartPipeline(pass, drawPipe, &pr.part.Material)
 		pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 		pass.SetBindGroup(BaseColorGroup, matGroup)
 		mesh.gpu.Draw(pass)
@@ -7305,6 +7337,7 @@ func (r *Renderer) Close() error {
 		err = errors.Join(err, p.Close())
 	}
 	r.blendPipes, r.blendDescs = nil, nil
+	err = errors.Join(err, r.renderState.close())
 	for _, set := range r.coloredPipes {
 		for _, p := range set {
 			if p != nil {

@@ -271,6 +271,22 @@
               "$ref": "#/definitions/AmbientOcclusionSettings"
             }
           ]
+        },
+        "noFog": {
+          "description": "NoFog skips scene fog attenuation on this material.",
+          "type": "boolean"
+        },
+        "noToneMap": {
+          "description": "NoToneMap skips tone mapping on this material while preserving sRGB/linear encoding.",
+          "type": "boolean"
+        },
+        "flatShading": {
+          "description": "FlatShading computes geometric face normals per fragment instead of interpolated vertex normals.",
+          "type": "boolean"
+        },
+        "dithering": {
+          "description": "Dithering applies 8-bit output debanding before final quantization.",
+          "type": "boolean"
         }
       },
       "required": [

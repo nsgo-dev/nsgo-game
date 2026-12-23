@@ -624,7 +624,7 @@ func (r *Renderer) clippedPipeline(base *gpu.Pipeline) *gpu.Pipeline {
 }
 
 func (r *Renderer) partDrawPipelineAndGroup(pr *partRecord, pd *partDraw, basePipe *gpu.Pipeline) (*gpu.Pipeline, *gpu.BindGroup) {
-	pipe := r.blendPipeline(basePipe, pr.part.Material.Blend)
+	pipe := r.partPipeline(basePipe, &pr.part.Material)
 	if !r.partDrawPreparedClip(pd) {
 		if pd == nil {
 			return pipe, nil

@@ -346,6 +346,7 @@ func customShaderDescFromMaterial(
 		DepthFormat:    depthFormat,
 		SampleCount:    sampleCount,
 		Retained:       retained,
+		RenderState:    m.RenderState.Clone(),
 	}
 }
 
@@ -385,6 +386,46 @@ func customShaderKeyHash(m *Material) [32]byte {
 	writeBool(cs.ManualBindings)
 	writeU32(uint32(m.AlphaMode))
 	writeU32(DrawPipeline(*m))
+	if !m.RenderState.IsZero() {
+		rs := &m.RenderState
+		writeBool(true)
+		writeU32(uint32(rs.EffectiveColorWriteMask()))
+		writeU32(uint32(rs.BlendPreset))
+		if rs.Blend != nil {
+			writeBool(true)
+			writeU32(uint32(rs.Blend.Color.SrcFactor))
+			writeU32(uint32(rs.Blend.Color.DstFactor))
+			writeU32(uint32(rs.Blend.Color.Operation))
+			writeU32(uint32(rs.Blend.Alpha.SrcFactor))
+			writeU32(uint32(rs.Blend.Alpha.DstFactor))
+			writeU32(uint32(rs.Blend.Alpha.Operation))
+		} else {
+			writeBool(false)
+		}
+		writeBool(rs.HasBlendConstant)
+		for _, c := range rs.BlendConstant {
+			writeF32(c)
+		}
+		writeU32(uint32(rs.DepthCompare))
+		if rs.DepthWrite != nil {
+			writeBool(true)
+			writeBool(*rs.DepthWrite)
+		} else {
+			writeBool(false)
+		}
+		writeU32(uint32(rs.DepthBias))
+		writeF32(rs.DepthBiasSlopeScale)
+		writeF32(rs.DepthBiasClamp)
+		for _, f := range [2]gpu.StencilFaceState{rs.Stencil.Front, rs.Stencil.Back} {
+			writeU32(uint32(f.Compare))
+			writeU32(uint32(f.FailOp))
+			writeU32(uint32(f.DepthFailOp))
+			writeU32(uint32(f.PassOp))
+		}
+		writeU32(rs.Stencil.ReadMask)
+		writeU32(rs.Stencil.WriteMask)
+		writeU32(rs.Stencil.Reference)
+	}
 	// Written only when set, so materials without a blend mode keep the hash they had before Material.Blend.
 	if m.Blend != MaterialBlendNormal {
 		writeU32(uint32(m.Blend))

@@ -587,6 +587,14 @@ type Material struct {
 	Bevel *BevelSettings `yaml:"bevel,omitempty"`
 	// AmbientOcclusion holds an optional ray-traced occlusion tint of the base color for path-traced 3D surfaces.
 	AmbientOcclusion *AmbientOcclusionSettings `yaml:"ambientOcclusion,omitempty"`
+	// NoFog skips scene fog attenuation on this material.
+	NoFog bool `yaml:"noFog,omitempty"`
+	// NoToneMap skips tone mapping on this material while preserving sRGB/linear encoding.
+	NoToneMap bool `yaml:"noToneMap,omitempty"`
+	// FlatShading computes geometric face normals per fragment instead of interpolated vertex normals.
+	FlatShading bool `yaml:"flatShading,omitempty"`
+	// Dithering applies 8-bit output debanding before final quantization.
+	Dithering bool `yaml:"dithering,omitempty"`
 }
 
 var blendModes = map[string]core.CompositeOp{

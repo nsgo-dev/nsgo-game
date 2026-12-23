@@ -154,6 +154,14 @@ type Material struct {
 	DepthLayer float32
 	// NoReceiveShadow skips shadow-map evaluation when true while keeping direct lighting, IBL, and shadow casting independent (zero value receives shadows, #4269).
 	NoReceiveShadow bool
+	// NoFog skips scene fog attenuation on this material when rendered with fog.
+	NoFog bool
+	// NoToneMap skips tone mapping on this material while preserving sRGB/linear output encoding.
+	NoToneMap bool
+	// FlatShading computes geometric face normals per fragment via screen-space derivatives (dpdx/dpdy on world position) instead of interpolated vertex normals, with a safe fallback when derivatives are degenerate.
+	FlatShading bool
+	// Dithering applies 8-bit output debanding before final quantization.
+	Dithering bool
 	// Features contains optional advanced PBR effects.
 	Features MaterialFeatures
 
@@ -384,6 +392,10 @@ type MaterialUniforms struct {
 	InvertDither      bool
 	AlphaHash         bool
 	NoReceiveShadow   bool
+	NoFog             bool
+	NoToneMap         bool
+	FlatShading       bool
+	Dithering         bool
 	DepthLayer        float32
 }
 
@@ -406,6 +418,10 @@ func (m Material) Uniforms() MaterialUniforms {
 		InvertDither:      m.InvertDither,
 		AlphaHash:         m.Features.AlphaHash != nil && m.AlphaMode != AlphaBlend,
 		NoReceiveShadow:   m.NoReceiveShadow,
+		NoFog:             m.NoFog,
+		NoToneMap:         m.NoToneMap,
+		FlatShading:       m.FlatShading,
+		Dithering:         m.Dithering,
 		DepthLayer:        ClampDepthLayer(m.DepthLayer),
 	}
 }
@@ -465,11 +481,23 @@ func (u *MaterialUniforms) Encode(dst []byte) []byte {
 		visY |= VisibilityNoReceiveShadowBit
 	}
 	binary.LittleEndian.PutUint32(dst[68:], visY)
-	var alphaHash uint32
+	var matFlags uint32
 	if u.AlphaHash {
-		alphaHash = 1
+		matFlags |= MaterialFlagAlphaHash
 	}
-	binary.LittleEndian.PutUint32(dst[72:], alphaHash)
+	if u.NoFog {
+		matFlags |= MaterialFlagNoFog
+	}
+	if u.NoToneMap {
+		matFlags |= MaterialFlagNoToneMap
+	}
+	if u.FlatShading {
+		matFlags |= MaterialFlagFlatShading
+	}
+	if u.Dithering {
+		matFlags |= MaterialFlagDithering
+	}
+	binary.LittleEndian.PutUint32(dst[72:], matFlags)
 	binary.LittleEndian.PutUint32(dst[76:], math.Float32bits(ClampDepthLayer(u.DepthLayer)))
 	return dst
 }
@@ -978,6 +1006,8 @@ type MaterialPipelineOptions struct {
 	ReversedZ bool
 	// ClipPlanesLayout, when set, appends a [GPUClipPlanes] bind group layout at the next free bind group slot (group 2 when FogLayout/SkinLayout/ShadowLayout are nil, or group 3 otherwise) and discards fragments clipped in world space. Zero overhead when nil.
 	ClipPlanesLayout *gpu.BindGroupLayout
+	// RenderState optionally overrides color write mask, blending, depth compare/write, hardware depth bias, and stencil state.
+	RenderState PipelineRenderState
 }
 
 // NewMaterialPipeline compiles [MaterialWGSL] and builds a render pipeline using [MeshVertexLayout] at vertex slot 0, camLayout at [CameraGroup] (group 0), and matLayout at [MaterialGroup] (group 1). With [MaterialPipelineOptions].VertexColors set it compiles [MaterialColoredWGSL] and takes [ColoredVertexLayout] vertices; with [MaterialPipelineOptions].FogLayout set it compiles [MaterialFogWGSL] (or its colored variant when VertexColors is also set) and adds the fog layout at [MaterialFogGroup] (group 2); with [MaterialPipelineOptions].SkinLayout set it compiles [MaterialSkinnedWGSL], takes [SkinnedVertexLayout] vertices and adds the skin layout at [MaterialSkinGroup] (group 2). Pass a non-nil cx so scope disposal untracks the pipeline from [ResourceSummary] and [Resources] (https://github.com/nsgo-dev/nsgo/issues/5334).
@@ -993,6 +1023,9 @@ func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *
 	}
 	if !validAlphaMode(opts.AlphaMode) {
 		return nil, fmt.Errorf("%w: invalid AlphaMode %d", ErrInvalidMaterial, opts.AlphaMode)
+	}
+	if err := opts.RenderState.Validate(); err != nil {
+		return nil, err
 	}
 	src := MaterialWGSL
 	if opts.LinearOutput {
@@ -1077,6 +1110,7 @@ func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *
 	if opts.AlphaMode == AlphaBlend {
 		target.Blend = gpu.BlendAlpha()
 	}
+	opts.RenderState.ApplyToTarget(&target)
 	cull := gpu.CullBack
 	if opts.DoubleSided {
 		cull = gpu.CullNone
@@ -1115,6 +1149,7 @@ func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *
 	}
 	if opts.DepthFormat != gpu.FormatUndefined {
 		desc.DepthStencil = DepthStencilState(opts.DepthFormat, opts.AlphaMode != AlphaBlend, opts.ReversedZ)
+		opts.RenderState.ApplyToDepthStencil(desc.DepthStencil)
 	}
 	pipe, err := dev.CreatePipeline(cx, desc)
 	if err != nil {
@@ -1325,10 +1360,26 @@ fn material_tonemap_srgb(linear_rgb: vec3<f32>) -> vec3<f32> {
 	let mapped = c / (c + vec3<f32>(1.0, 1.0, 1.0));
 	return pow(clamp(mapped, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)), vec3<f32>(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));
 }
+
+fn material_linear_to_srgb(linear_rgb: vec3<f32>) -> vec3<f32> {
+	let c = clamp(linear_rgb, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
+	return pow(c, vec3<f32>(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));
+}
+` + renderStateHelpersWGSL + `
+fn material_encode_output(linear_rgb: vec3<f32>, frag_xy: vec2<f32>, flags: u32) -> vec3<f32> {
+	var out = material_tonemap_srgb(linear_rgb);
+	if ((flags & 4u) != 0u) {
+		out = material_linear_to_srgb(linear_rgb);
+	}
+	if ((flags & 16u) != 0u) {
+		out = r3d_dither_8bit(out, frag_xy);
+	}
+	return out;
+}
 `
 
 // MaterialWGSL is the complete portable WGSL shader module compiled by [NewMaterialPipeline], combining [CameraWGSL] at [CameraGroup] (group 0), [MaterialBindingsWGSL] at [MaterialGroup] (group 1), [MeshVertexLayout] inputs, tangent-space normal mapping, glTF 2.0 metallic-roughness Cook-Torrance GGX shading under [DefaultMaterialLight], alpha masking/blending, and double-sided normal flipping.
-const MaterialWGSL = CameraWGSL + MaterialBindingsWGSL + materialStagesHeadWGSL + `	let srgb_rgb = material_tonemap_srgb(linear_rgb);
+const MaterialWGSL = CameraWGSL + MaterialBindingsWGSL + materialStagesHeadWGSL + `	let srgb_rgb = material_encode_output(linear_rgb, in.clip_pos.xy, material.visibility.z);
 ` + materialStagesTailWGSL
 
 // materialLinearWGSL is [MaterialWGSL] writing the linear radiance without tone mapping or gamma encoding, compiled by [NewMaterialPipeline] when [MaterialPipelineOptions].LinearOutput is set.
@@ -1336,7 +1387,7 @@ const materialLinearWGSL = CameraWGSL + MaterialBindingsWGSL + materialStagesHea
 ` + materialStagesTailWGSL
 
 // MaterialColoredWGSL is [MaterialWGSL] taking [ColoredVertexLayout] vertices (@location(3) linear RGBA color for glTF COLOR_0) and multiplying base_color (base_color_factor * base_sample) by in.color in linear space (both RGB and alpha) before alpha-mask discard and PBR shading. [NewMaterialPipeline] compiles it when [MaterialPipelineOptions].VertexColors is set.
-const MaterialColoredWGSL = CameraWGSL + MaterialBindingsWGSL + materialColoredStagesHeadWGSL + `	let srgb_rgb = material_tonemap_srgb(linear_rgb);
+const MaterialColoredWGSL = CameraWGSL + MaterialBindingsWGSL + materialColoredStagesHeadWGSL + `	let srgb_rgb = material_encode_output(linear_rgb, in.clip_pos.xy, material.visibility.z);
 ` + materialStagesTailWGSL
 
 // materialColoredLinearWGSL is [MaterialColoredWGSL] writing the linear radiance without tone mapping or gamma encoding, compiled by [NewMaterialPipeline] when [MaterialPipelineOptions].VertexColors and LinearOutput are set.
@@ -1440,7 +1491,7 @@ const materialFragmentSampleWGSL = `	// Sample every map and compute screen-spac
 const materialFragmentShadeWGSL = `	if (material.flags.x > 0.5 && material.flags.x < 1.5 && base_color.a < material.params.w) {
 		discard;
 	}
-	if (material.visibility.z > 0u && base_color.a <= mat_alpha_hash(in.clip_pos.xy)) {
+	if ((material.visibility.z & 1u) != 0u && base_color.a <= mat_alpha_hash(in.clip_pos.xy)) {
 		discard;
 	}
 	let vis_dissolve = material.visibility.y & 65535u;
@@ -1458,6 +1509,9 @@ const materialFragmentShadeWGSL = `	if (material.flags.x > 0.5 && material.flags
 	var geom_n = normalize(in.world_normal);
 	if (material.flags.y > 0.5 && !front_facing) {
 		geom_n = -geom_n;
+	}
+	if ((material.visibility.z & 8u) != 0u) {
+		geom_n = r3d_flat_normal(geom_n, dp1, dp2);
 	}
 
 	var n = geom_n;

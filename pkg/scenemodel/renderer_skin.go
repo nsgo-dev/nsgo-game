@@ -1927,7 +1927,7 @@ func (r *Renderer) drawGPUSkinnedResolved(pass *gpu.RenderPass, st *drawState, p
 	if isNormal {
 		matGroup = mat.normal.group
 	}
-	drawPipe := r.blendPipeline(pipe, pr.part.Material.Blend)
+	drawPipe := r.partPipeline(pipe, &pr.part.Material)
 	if clip {
 		drawPipe = r.clippedPipeline(drawPipe)
 	}
@@ -1935,7 +1935,9 @@ func (r *Renderer) drawGPUSkinnedResolved(pass *gpu.RenderPass, st *drawState, p
 		return
 	}
 	st.setLightGroup(pass, r.sceneGroup)
-	st.setPipeline(pass, drawPipe)
+	if !st.setPartPipeline(pass, drawPipe, &pr.part.Material) {
+		return
+	}
 	s.boneTex.MarkBound()
 	pass.SetBindGroup(render3d.PBRDrawGroup, drawBG, s.boneTex.DynamicOffset())
 	pass.SetBindGroup(BaseColorGroup, matGroup)
