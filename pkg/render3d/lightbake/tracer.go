@@ -424,7 +424,7 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 		return nil, err
 	}
 	if len(scene.Meshes) == 0 {
-		return &LowLevelBakeResult{}, nil
+		return &LowLevelBakeResult{Stats: Stats{Device: "cpu"}}, nil
 	}
 
 	// 1. Unwrap meshes lacking UV2 (or when ForceUnwrap is set) and compute object UV2 grid sizes.
