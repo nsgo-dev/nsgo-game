@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -61,9 +62,7 @@ type USDZExportOptions struct {
 	// Report, when non-nil, is populated with counts of exported entities and a
 	// deterministic list of omitted scene features.
 	Report *ExportReport
-	// Animations holds optional sampled transform clips (GLBPathTranslation,
-	// GLBPathRotation, GLBPathScale) written as USD timeSamples on the targeted
-	// prims. Cannot be combined with Flatten.
+	// Animations holds optional sampled transform clips (GLBPathTranslation, GLBPathRotation, GLBPathScale) written as USD timeSamples on the targeted prims at each channel's own Times or its clip's. USD timeSamples interpolate linearly, so a channel with STEP or CUBICSPLINE interpolation is left out and recorded as "animation_channel". Cannot be combined with Flatten.
 	Animations []GLBAnimation
 	// Generator overrides the stage doc metadata string when non-empty
 	// (defaults to "nsgo-dev/game scenemodel").
@@ -371,10 +370,6 @@ func (e *usdzExporter) prepareAnimations(roots *[]*scene3d.Node) error {
 		if err := validateGLBAnimationTimes(ai, anim); err != nil {
 			return err
 		}
-		timeCodes := make([]float64, len(anim.Times))
-		for i, ts := range anim.Times {
-			timeCodes[i] = float64(ts) * e.tps
-		}
 		wroteAny := false
 		for ci := range anim.Channels {
 			ch := &anim.Channels[ci]
@@ -395,6 +390,15 @@ func (e *usdzExporter) prepareAnimations(roots *[]*scene3d.Node) error {
 			if ch.Path == GLBPathWeights {
 				e.addSkip("animation_channel", target.Name, "morph target weight channels are not exported to USDZ")
 				continue
+			}
+			if ch.Interpolation != "" && ch.Interpolation != gltf.InterpolationLinear {
+				e.addSkip("animation_channel", target.Name, fmt.Sprintf("animation %q %s channel has %s interpolation, which USD timeSamples cannot hold", anim.Name, ch.Path, ch.Interpolation))
+				continue
+			}
+			times := glbKeyTimes(anim, ch.Times)
+			timeCodes := make([]float64, len(times))
+			for i, ts := range times {
+				timeCodes[i] = float64(ts) * e.tps
 			}
 			ad := e.nodeAnim[target]
 			if ad == nil {

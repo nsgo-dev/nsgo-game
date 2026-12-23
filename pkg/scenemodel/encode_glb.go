@@ -24,11 +24,10 @@ const (
 	GLBPathWeights GLBPath = "weights"
 )
 
-// GLBChannel is one sampled LINEAR glTF 2.0 animation track targeting a single node property.
+// GLBChannel is one sampled glTF 2.0 animation track targeting a single node property.
 // Node identifies a scene3d.Node inside the exported Built scene; when Node is nil, NodeName
 // selects a synthetic node (such as "cutscene_camera") or a built node by its exported name.
-// Exactly one of Translations, Rotations, Scales, or Weights must match Path and have length
-// equal to len(GLBAnimation.Times).
+// Exactly one of Translations, Rotations, Scales, or Weights must match Path and hold one entry per key time (len(Times), or len(GLBAnimation.Times) when Times is empty), three per key time with CUBICSPLINE.
 type GLBChannel struct {
 	Node         *scene3d.Node
 	NodeName     string
@@ -38,12 +37,20 @@ type GLBChannel struct {
 	Scales       []math3d.Vec3
 	// Weights holds, for a GLBPathWeights channel, one slice of morph target weights per key, each as long as the node's mesh has targets.
 	Weights [][]float32
+	// Times, when non-empty, holds the channel's own key times in seconds, which replace GLBAnimation.Times for it and follow the same rules, so a held channel can keep two keys beside channels keyed every frame. Channels and pointers of a clip with equal times share one input accessor.
+	Times []float32
+	// Interpolation is written to the channel's sampler: "" or gltf.InterpolationLinear for LINEAR, gltf.InterpolationStep, or gltf.InterpolationCubicSpline, which needs at least two keys and holds an in-tangent, the value and an out-tangent for each, in that order as glTF stores them. Only a rotation value is normalized; its tangents are written as given.
+	Interpolation gltf.Interpolation
 }
 
-// GLBPointerChannel is one sampled LINEAR KHR_animation_pointer track. Pointer is the JSON pointer of the animated property in the exported GLB, such as "/materials/0/emissiveFactor", so its index counts the materials, cameras or nodes ExportGLB writes. Values holds the property's components for each of GLBAnimation.Times, key after key: one to four per key, or any number for a morph weights array such as "/nodes/0/weights", which is written as a SCALAR output.
+// GLBPointerChannel is one sampled KHR_animation_pointer track. Pointer is the JSON pointer of the animated property in the exported GLB, such as "/materials/0/emissiveFactor", so its index counts the materials, cameras or nodes ExportGLB writes. Values holds the property's components for each key time (Times, or GLBAnimation.Times when Times is empty), key after key: one to four per key, or any number for a morph weights array such as "/nodes/0/weights", which is written as a SCALAR output. With CUBICSPLINE each key holds the in-tangent, value and out-tangent components in that order.
 type GLBPointerChannel struct {
 	Pointer string
 	Values  []float32
+	// Times, when non-empty, holds the track's own key times, as GLBChannel.Times does.
+	Times []float32
+	// Interpolation is written to the track's sampler, as GLBChannel.Interpolation is.
+	Interpolation gltf.Interpolation
 }
 
 // GLBCameraNode describes an extra root camera node emitted alongside the scene's own nodes,
@@ -55,12 +62,12 @@ type GLBCameraNode struct {
 	Projection  scene3d.Projection
 }
 
-// GLBAnimation is one sampled LINEAR glTF 2.0 animation clip embedded by ExportGLB.
+// GLBAnimation is one sampled glTF 2.0 animation clip embedded by ExportGLB.
 type GLBAnimation struct {
 	// Name is written to the glTF animation's name field.
 	Name string
 	// Times holds strictly increasing, finite, non-negative keyframe timestamps in seconds
-	// shared by every channel in the animation.
+	// shared by every channel and pointer in the animation that has no Times of its own. It may be empty when every one has.
 	Times []float32
 	// Channels lists the animated node TRS tracks in deterministic order.
 	Channels []GLBChannel
