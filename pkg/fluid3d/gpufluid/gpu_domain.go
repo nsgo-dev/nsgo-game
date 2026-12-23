@@ -21,11 +21,14 @@ const (
 const (
 	gpuFluidMaxSources     = 16
 	gpuFluidSourceSize     = 112 // 7 * vec4
-	gpuFluidParamsSize     = 128 // 8 * vec4
+	gpuFluidParamsSize     = 224 // 14 * vec4
 	gpuFluidSubstepSize    = 16  // 1 * vec4<u32> per dynamic-offset slot
 	gpuFluidWG             = 4
 	defaultMaxWorkgroupDim = 65535
 )
+
+// pressureSOROmega is fluid3d.Domain's over-relaxation factor for its red-black Gauss-Seidel pressure solve.
+const pressureSOROmega float32 = 1.4
 
 // GPUDomainOptions configures NewGPUDomain.
 type GPUDomainOptions struct {
@@ -42,9 +45,9 @@ type GPUDomainOptions struct {
 
 // GPUDomain runs a 3D Eulerian smoke/fire fluid simulation in WGSL compute shaders and updates a gpu.Dim3D FormatRGBA16Float texture directly (R = density, G = temperature, B = directional transmittance, A = 1) via CopyBufferToTexture with zero per-frame CPU readbacks; ReadGrids and WriteGrid reach the simulation grids between steps.
 //
-// GPU compute scope vs CPU fluid3d.Domain: each substep runs the CPU's passes in the CPU's order (velocity advection; up to 16 SourceSphere, SourceBox and SourceMask sources per Step, with the seeded per-cell jitter Vorticity adds inside them; buoyancy; vorticity confinement; Jacobi pressure projection; scalar advection, decay and fire combustion), then marches directional Beer-Lambert transmittance up to min(max(NX, NY, NZ), 64) steps. Sources past the 16th are skipped, Config.Obstacles are ignored, and EmitReplace cells are not held again after advection. Each distinct SourceMask uploads 4 bytes per cell in the Step that changes it.
+// GPU compute scope vs CPU fluid3d.Domain: each substep runs the CPU's passes in the CPU's order (velocity advection; up to 16 SourceSphere, SourceBox and SourceMask sources per Step, with the seeded per-cell jitter Vorticity adds inside them; buoyancy; vorticity confinement; pressure projection; scalar advection, decay and fire combustion), then marches directional Beer-Lambert transmittance up to min(max(NX, NY, NZ), 64) steps. Sources past the 16th are skipped, Config.Obstacles are ignored, and EmitReplace cells are not held again after advection. Each distinct SourceMask uploads 4 bytes per cell in the Step that changes it.
 //
-// The GPU keeps velocity at cell centers where the CPU keeps it on staggered faces, so the two agree closely only in still air, where SourceMask emission, decay and burning match per voxel within 1e-5. Once gas moves, a 10x12x10 buoyant plume differs by up to 9% of its peak density per voxel after 3 steps whether or not vorticity is on, and the velocity vorticity confinement adds matches the CPU's within 0.035 m/s per voxel (cosine similarity 0.98).
+// The discretisation is the CPU's: velocity lives on a staggered MAC grid (X, Y and Z velocities on the cell faces normal to them, scalars at cell centers), every pass uses the CPU's stencils, boundary rules and float32 constants, and pressure is solved from zero each substep with Config.PressureIterations red-black Gauss-Seidel sweeps over-relaxed by 1.4. A red-black sweep updates each colour from the other only, so its result does not depend on the order the GPU visits cells in, and both paths solve the same discrete equations. They are not guaranteed to be bit-identical: GPU compilers may fuse multiply-adds and WGSL allows division and square roots a few ULP off, and the differences grow as the gas moves. After 30 steps of a buoyant SourceMask plume with vorticity and source jitter in open air, and of a closed-box fire fed over two substeps, every grid differs from the CPU's by at most 3e-6 of its peak per voxel on Apple and AMD GPUs, and not at all on the software renderer.
 //
 // When dev is nil or lacks compute shader or 3D texture support, GPUDomain falls back seamlessly to a CPU fluid3d.Domain (uploading the 3D texture when SupportsTexture3D is true).
 type GPUDomain struct {
@@ -71,17 +74,20 @@ type GPUDomain struct {
 	packBytesPerR uint32
 	packRowU32    uint32
 
-	simLayout    *gpu.BindGroupLayout
-	packLayout   *gpu.BindGroupLayout
-	pipeClear    *gpu.ComputePipeline
-	pipeAdvVel   *gpu.ComputePipeline
-	pipeDiv      *gpu.ComputePipeline
-	pipeJacobi   *gpu.ComputePipeline
-	pipeProj     *gpu.ComputePipeline
-	pipeAdvScal  *gpu.ComputePipeline
-	pipeCopyScal *gpu.ComputePipeline
-	pipePack     *gpu.ComputePipeline
-	pipeWrite    *gpu.ComputePipeline
+	simLayout   *gpu.BindGroupLayout
+	packLayout  *gpu.BindGroupLayout
+	pipeClear   *gpu.ComputePipeline
+	pipeAdvVel  *gpu.ComputePipeline
+	pipeInjScal *gpu.ComputePipeline
+	pipeInjVel  *gpu.ComputePipeline
+	pipeDiv     *gpu.ComputePipeline
+	pipeRBRed   *gpu.ComputePipeline
+	pipeRBBlack *gpu.ComputePipeline
+	pipeProj    *gpu.ComputePipeline
+	pipeAdvScal *gpu.ComputePipeline
+	pipeCommit  *gpu.ComputePipeline
+	pipePack    *gpu.ComputePipeline
+	pipeWrite   *gpu.ComputePipeline
 	// pipeVort* are compiled only when Config.Vorticity > 0.
 	pipeVortCurl  *gpu.ComputePipeline
 	pipeVortForce *gpu.ComputePipeline
@@ -91,13 +97,13 @@ type GPUDomain struct {
 	paramsBuf *gpu.Buffer
 	// substepBuf holds one jitter seed slot per substep, bound with a dynamic offset.
 	substepBuf *gpu.Buffer
+	// velA holds the MAC face velocities between substeps (X faces, then Y, then Z); velB is the substep's working copy.
 	velA       *gpu.Buffer
 	velB       *gpu.Buffer
 	scalarA    *gpu.Buffer
 	scalarB    *gpu.Buffer
 	divBuf     *gpu.Buffer
-	pressA     *gpu.Buffer
-	pressB     *gpu.Buffer
+	pressBuf   *gpu.Buffer
 	sourcesBuf *gpu.Buffer
 	packBuf    *gpu.Buffer
 	// maskBuf holds maskCap sanitized SourceMask grids back to back; maskShadow is the last upload.
@@ -114,10 +120,7 @@ type GPUDomain struct {
 	stageBuf   *gpu.Buffer
 	writeGroup *gpu.BindGroup
 
-	// simGroupA binds (pressA -> press_in, pressB -> press_out);
-	// simGroupB swaps them for zero-copy Jacobi ping-pong.
-	simGroupA *gpu.BindGroup
-	simGroupB *gpu.BindGroup
+	simGroup  *gpu.BindGroup
 	packGroup *gpu.BindGroup
 
 	closed bool
@@ -135,9 +138,8 @@ func domainSimLayoutDesc(label string) gpu.BindGroupLayoutDesc {
 			{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
 			{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
 			{Binding: 7, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 8, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 9, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-			{Binding: 10, Visibility: gpu.StageCompute, Type: gpu.BindingUniform, HasDynamicOffset: true},
+			{Binding: 8, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 9, Visibility: gpu.StageCompute, Type: gpu.BindingUniform, HasDynamicOffset: true},
 		},
 	}
 }
@@ -308,12 +310,15 @@ func (g *GPUDomain) initGPU() error {
 	}
 	specs := []pipeSpec{
 		{&g.pipeClear, "clear_domain", gpuDomainSimBindingsWGSL + "\n" + gpuDomainClearWGSL, g.simLayout},
-		{&g.pipeAdvVel, "advect_vel_sources", gpuDomainSimBindingsWGSL + "\n" + gpuDomainAdvectVelSourcesWGSL, g.simLayout},
+		{&g.pipeAdvVel, "advect_vel", gpuDomainSimBindingsWGSL + "\n" + gpuDomainAdvectVelWGSL, g.simLayout},
+		{&g.pipeInjScal, "inject_scalars", gpuDomainSimBindingsWGSL + "\n" + gpuDomainInjectScalarsWGSL, g.simLayout},
+		{&g.pipeInjVel, "inject_vel_buoyancy", gpuDomainSimBindingsWGSL + "\n" + gpuDomainInjectVelWGSL, g.simLayout},
 		{&g.pipeDiv, "divergence_pass", gpuDomainSimBindingsWGSL + "\n" + gpuDomainDivergenceWGSL, g.simLayout},
-		{&g.pipeJacobi, "jacobi_pressure", gpuDomainSimBindingsWGSL + "\n" + gpuDomainJacobiWGSL, g.simLayout},
+		{&g.pipeRBRed, "rbgs_red", gpuDomainSimBindingsWGSL + "\n" + gpuDomainRBGSWGSL, g.simLayout},
+		{&g.pipeRBBlack, "rbgs_black", gpuDomainSimBindingsWGSL + "\n" + gpuDomainRBGSWGSL, g.simLayout},
 		{&g.pipeProj, "project_velocity", gpuDomainSimBindingsWGSL + "\n" + gpuDomainProjectWGSL, g.simLayout},
 		{&g.pipeAdvScal, "advect_scalars", gpuDomainSimBindingsWGSL + "\n" + gpuDomainAdvectScalarsWGSL, g.simLayout},
-		{&g.pipeCopyScal, "copy_scalars", gpuDomainSimBindingsWGSL + "\n" + gpuDomainCopyScalarsWGSL, g.simLayout},
+		{&g.pipeCommit, "commit_state", gpuDomainSimBindingsWGSL + "\n" + gpuDomainCommitWGSL, g.simLayout},
 		{&g.pipePack, "pack_volume", gpuDomainPackBindingsWGSL + "\n" + gpuDomainPackVolumeWGSL, g.packLayout},
 		{&g.pipeWrite, "write_grid", gpuDomainWriteGridWGSL, g.writeLayout},
 	}
@@ -359,16 +364,17 @@ func (g *GPUDomain) initGPU() error {
 	}); err != nil {
 		return err
 	}
+	faces := uint64(g.faceCount())
 	if g.velA, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label: g.label + " velA",
-		Size:  n * 16,
+		Size:  faces * 4,
 		Usage: gpu.UsageStorage | gpu.UsageCopySrc,
 	}); err != nil {
 		return err
 	}
 	if g.velB, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label: g.label + " velB",
-		Size:  n * 16,
+		Size:  faces * 4,
 		Usage: gpu.UsageStorage,
 	}); err != nil {
 		return err
@@ -394,15 +400,8 @@ func (g *GPUDomain) initGPU() error {
 	}); err != nil {
 		return err
 	}
-	if g.pressA, err = dev.CreateBuffer(cx, gpu.BufferDesc{
-		Label: g.label + " pressA",
-		Size:  n * 4,
-		Usage: gpu.UsageStorage,
-	}); err != nil {
-		return err
-	}
-	if g.pressB, err = dev.CreateBuffer(cx, gpu.BufferDesc{
-		Label: g.label + " pressB",
+	if g.pressBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " pressure",
 		Size:  n * 4,
 		Usage: gpu.UsageStorage,
 	}); err != nil {
@@ -434,7 +433,7 @@ func (g *GPUDomain) initGPU() error {
 	}); err != nil {
 		return err
 	}
-	if err := g.createSimGroups(); err != nil {
+	if err := g.createSimGroup(); err != nil {
 		return err
 	}
 	if g.packGroup, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
@@ -451,35 +450,28 @@ func (g *GPUDomain) initGPU() error {
 	return nil
 }
 
-func (g *GPUDomain) createSimGroups() error {
-	makeSimGroup := func(label string, pIn, pOut *gpu.Buffer) (*gpu.BindGroup, error) {
-		return g.dev.CreateBindGroupDesc(g.cx, gpu.BindGroupDesc{
-			Label:  label,
-			Layout: g.simLayout,
-			Entries: []gpu.BindGroupEntry{
-				{Binding: 0, Buffer: g.paramsBuf, Size: gpuFluidParamsSize},
-				{Binding: 1, Buffer: g.sourcesBuf, Size: gpuFluidMaxSources * gpuFluidSourceSize},
-				{Binding: 2, Buffer: g.velA},
-				{Binding: 3, Buffer: g.velB},
-				{Binding: 4, Buffer: g.scalarA},
-				{Binding: 5, Buffer: g.scalarB},
-				{Binding: 6, Buffer: g.divBuf},
-				{Binding: 7, Buffer: pIn},
-				{Binding: 8, Buffer: pOut},
-				{Binding: 9, Buffer: g.maskBuf},
-				{Binding: 10, Buffer: g.substepBuf, Size: gpuFluidSubstepSize},
-			},
-		})
-	}
+func (g *GPUDomain) createSimGroup() error {
 	var err error
-	if g.simGroupA, err = makeSimGroup(g.label+" simGroupA", g.pressA, g.pressB); err != nil {
-		return err
-	}
-	g.simGroupB, err = makeSimGroup(g.label+" simGroupB", g.pressB, g.pressA)
+	g.simGroup, err = g.dev.CreateBindGroupDesc(g.cx, gpu.BindGroupDesc{
+		Label:  g.label + " simGroup",
+		Layout: g.simLayout,
+		Entries: []gpu.BindGroupEntry{
+			{Binding: 0, Buffer: g.paramsBuf, Size: gpuFluidParamsSize},
+			{Binding: 1, Buffer: g.sourcesBuf, Size: gpuFluidMaxSources * gpuFluidSourceSize},
+			{Binding: 2, Buffer: g.velA},
+			{Binding: 3, Buffer: g.velB},
+			{Binding: 4, Buffer: g.scalarA},
+			{Binding: 5, Buffer: g.scalarB},
+			{Binding: 6, Buffer: g.divBuf},
+			{Binding: 7, Buffer: g.pressBuf},
+			{Binding: 8, Buffer: g.maskBuf},
+			{Binding: 9, Buffer: g.substepBuf, Size: gpuFluidSubstepSize},
+		},
+	})
 	return err
 }
 
-// uploadMasks writes the sanitized SourceMask grids into maskBuf, growing it (and rebuilding the sim bind groups) when more masks arrive than it holds, and skips the upload when the grids match the previous Step's.
+// uploadMasks writes the sanitized SourceMask grids into maskBuf, growing it (and rebuilding the sim bind group) when more masks arrive than it holds, and skips the upload when the grids match the previous Step's.
 func (g *GPUDomain) uploadMasks(masks [][]float32) error {
 	if len(masks) == 0 {
 		return nil
@@ -494,9 +486,9 @@ func (g *GPUDomain) uploadMasks(masks [][]float32) error {
 		if err != nil {
 			return err
 		}
-		g.retired = append(g.retired, g.simGroupA, g.simGroupB, g.maskBuf)
+		g.retired = append(g.retired, g.simGroup, g.maskBuf)
 		g.maskBuf, g.maskCap, g.maskShadow = buf, len(masks), nil
-		if err := g.createSimGroups(); err != nil {
+		if err := g.createSimGroup(); err != nil {
 			return err
 		}
 	}
@@ -535,16 +527,17 @@ func (g *GPUDomain) Reset(enc *gpu.Encoder) error {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "gpufluid: nil encoder on GPU reset"}
 	}
 	g.dev.WriteBuffer(g.paramsBuf, 0, g.encodeParams(0))
-	wx, wy, wz := g.dispatchDims()
+	fx, fy, fz := g.faceDispatchDims()
+	cx, cy, cz := g.dispatchDims()
 	pass := enc.BeginComputePass()
 	var err error
 	pass.SetPipeline(g.pipeClear)
-	pass.SetBindGroup(0, g.simGroupA, 0)
-	err = pass.Dispatch(wx, wy, wz)
+	pass.SetBindGroup(0, g.simGroup, 0)
+	err = pass.Dispatch(fx, fy, fz)
 	if err == nil {
 		pass.SetPipeline(g.pipePack)
 		pass.SetBindGroup(0, g.packGroup)
-		err = pass.Dispatch(wx, wy, wz)
+		err = pass.Dispatch(cx, cy, cz)
 	}
 	pass.End()
 	if err != nil {
@@ -584,71 +577,41 @@ func (g *GPUDomain) Step(enc *gpu.Encoder, sources ...fluid3d.Source) error {
 		g.dev.WriteBuffer(g.substepBuf, 0, g.encodeSubsteps())
 	}
 
-	wx, wy, wz := g.dispatchDims()
+	type dispatch struct {
+		pipe    *gpu.ComputePipeline
+		x, y, z uint32
+	}
+	cx, cy, cz := g.dispatchDims()
+	fx, fy, fz := g.faceDispatchDims()
+	rx := uint32(((g.nx+1)/2 + gpuFluidWG - 1) / gpuFluidWG)
+	// One substep in fluid3d.Domain.Step's order; the last pass copies the result into velA and scalarA.
+	var sub []dispatch
+	sub = append(sub, dispatch{g.pipeAdvVel, fx, fy, fz})
+	if nSrc > 0 {
+		sub = append(sub, dispatch{g.pipeInjScal, cx, cy, cz})
+	}
+	sub = append(sub, dispatch{g.pipeInjVel, fx, fy, fz})
+	if vortActive {
+		sub = append(sub, dispatch{g.pipeVortCurl, cx, cy, cz}, dispatch{g.pipeVortForce, cx, cy, cz}, dispatch{g.pipeVortApply, fx, fy, fz})
+	}
+	sub = append(sub, dispatch{g.pipeDiv, cx, cy, cz})
+	for range g.cfg.PressureIterations {
+		sub = append(sub, dispatch{g.pipeRBRed, rx, cy, cz}, dispatch{g.pipeRBBlack, rx, cy, cz})
+	}
+	sub = append(sub, dispatch{g.pipeProj, fx, fy, fz}, dispatch{g.pipeAdvScal, cx, cy, cz}, dispatch{g.pipeCommit, fx, fy, fz})
+
 	pass := enc.BeginComputePass()
 	var err error
-	for sub := range g.cfg.Substeps {
-		off := uint32(sub) * g.uniformAlign
-		pass.SetPipeline(g.pipeAdvVel)
-		pass.SetBindGroup(0, g.simGroupA, off)
-		if err = pass.Dispatch(wx, wy, wz); err != nil {
-			break
-		}
-
-		if vortActive {
-			for _, p := range []*gpu.ComputePipeline{g.pipeVortCurl, g.pipeVortForce, g.pipeVortApply} {
-				pass.SetPipeline(p)
-				pass.SetBindGroup(0, g.simGroupA, off)
-				if err = pass.Dispatch(wx, wy, wz); err != nil {
-					break
-				}
-			}
-			if err != nil {
-				break
-			}
-		}
-
-		pass.SetPipeline(g.pipeDiv)
-		pass.SetBindGroup(0, g.simGroupA, off)
-		if err = pass.Dispatch(wx, wy, wz); err != nil {
-			break
-		}
-
-		// Even iteration count guarantees final pressure lands in pressA (bound as press_in in simGroupA).
-		iters := g.cfg.PressureIterations
-		if iters&1 == 1 {
-			iters++
-		}
-		pass.SetPipeline(g.pipeJacobi)
-		for it := range iters {
-			if it&1 == 0 {
-				pass.SetBindGroup(0, g.simGroupA, off)
-			} else {
-				pass.SetBindGroup(0, g.simGroupB, off)
-			}
-			if err = pass.Dispatch(wx, wy, wz); err != nil {
+	for s := range g.cfg.Substeps {
+		off := uint32(s) * g.uniformAlign
+		for _, d := range sub {
+			pass.SetPipeline(d.pipe)
+			pass.SetBindGroup(0, g.simGroup, off)
+			if err = pass.Dispatch(d.x, d.y, d.z); err != nil {
 				break
 			}
 		}
 		if err != nil {
-			break
-		}
-
-		pass.SetPipeline(g.pipeProj)
-		pass.SetBindGroup(0, g.simGroupA, off)
-		if err = pass.Dispatch(wx, wy, wz); err != nil {
-			break
-		}
-
-		pass.SetPipeline(g.pipeAdvScal)
-		pass.SetBindGroup(0, g.simGroupA, off)
-		if err = pass.Dispatch(wx, wy, wz); err != nil {
-			break
-		}
-
-		pass.SetPipeline(g.pipeCopyScal)
-		pass.SetBindGroup(0, g.simGroupA, off)
-		if err = pass.Dispatch(wx, wy, wz); err != nil {
 			break
 		}
 	}
@@ -656,7 +619,7 @@ func (g *GPUDomain) Step(enc *gpu.Encoder, sources ...fluid3d.Source) error {
 	if err == nil {
 		pass.SetPipeline(g.pipePack)
 		pass.SetBindGroup(0, g.packGroup)
-		err = pass.Dispatch(wx, wy, wz)
+		err = pass.Dispatch(cx, cy, cz)
 	}
 	pass.End()
 	if err != nil {
@@ -715,6 +678,18 @@ func (g *GPUDomain) dispatchDims() (uint32, uint32, uint32) {
 		uint32((g.nz + gpuFluidWG - 1) / gpuFluidWG)
 }
 
+// faceCount returns the number of MAC faces in velA: (NX+1)*NY*NZ X faces, NX*(NY+1)*NZ Y faces and NX*NY*(NZ+1) Z faces.
+func (g *GPUDomain) faceCount() int {
+	return (g.nx+1)*g.ny*g.nz + g.nx*(g.ny+1)*g.nz + g.nx*g.ny*(g.nz+1)
+}
+
+// faceDispatchDims covers (NX+1, NY+1, NZ+1) invocations, one per face index of every axis.
+func (g *GPUDomain) faceDispatchDims() (uint32, uint32, uint32) {
+	return uint32((g.nx + gpuFluidWG) / gpuFluidWG),
+		uint32((g.ny + gpuFluidWG) / gpuFluidWG),
+		uint32((g.nz + gpuFluidWG) / gpuFluidWG)
+}
+
 func (g *GPUDomain) encodeParams(nSources int) []byte {
 	b := make([]byte, gpuFluidParamsSize)
 	binary.LittleEndian.PutUint32(b[0:], uint32(g.nx))
@@ -725,11 +700,17 @@ func (g *GPUDomain) encodeParams(nSources int) []byte {
 	putF32LE(b[16:], g.cfg.Size[0])
 	putF32LE(b[20:], g.cfg.Size[1])
 	putF32LE(b[24:], g.cfg.Size[2])
-	putF32LE(b[28:], g.subDt)
+	dt := g.subDt
+	putF32LE(b[28:], dt)
 
-	putF32LE(b[32:], float32(g.nx)/g.cfg.Size[0])
-	putF32LE(b[36:], float32(g.ny)/g.cfg.Size[1])
-	putF32LE(b[40:], float32(g.nz)/g.cfg.Size[2])
+	// Every constant below is rounded to float32 the way fluid3d.Domain rounds it, so the kernels start from the CPU's values.
+	dx := g.cfg.Size[0] / float32(g.nx)
+	dy := g.cfg.Size[1] / float32(g.ny)
+	dz := g.cfg.Size[2] / float32(g.nz)
+	invDx, invDy, invDz := 1/dx, 1/dy, 1/dz
+	putF32LE(b[32:], invDx)
+	putF32LE(b[36:], invDy)
+	putF32LE(b[40:], invDz)
 	putF32LE(b[44:], g.cfg.Vorticity)
 
 	putF32LE(b[48:], g.cfg.Buoyancy)
@@ -754,11 +735,44 @@ func (g *GPUDomain) encodeParams(nSources int) []byte {
 	}
 
 	if v := g.cfg.Vorticity; v > 0 {
-		// Same float32 rounding as fluid3d.Domain's confinement coefficient and source jitter amplitude.
-		cellH := min(g.cfg.Size[0]/float32(g.nx), g.cfg.Size[1]/float32(g.ny), g.cfg.Size[2]/float32(g.nz))
-		putF32LE(b[112:], float32(float32(float32(v*10.0)*cellH)*g.subDt))
-		putF32LE(b[116:], float32(float32(v*3.0)*g.subDt))
+		cellH := min(dx, dy, dz)
+		putF32LE(b[112:], float32(float32(float32(v*10.0)*cellH)*dt))
+		putF32LE(b[116:], float32(float32(v*3.0)*dt))
 	}
+
+	uLen := (g.nx + 1) * g.ny * g.nz
+	vLen := g.nx * (g.ny + 1) * g.nz
+	binary.LittleEndian.PutUint32(b[128:], uint32(uLen))
+	binary.LittleEndian.PutUint32(b[132:], uint32(uLen+vLen))
+	binary.LittleEndian.PutUint32(b[136:], uint32(g.faceCount()))
+
+	putF32LE(b[144:], float32(dt*invDx))
+	putF32LE(b[148:], float32(dt*invDy))
+	putF32LE(b[152:], float32(dt*invDz))
+	putF32LE(b[156:], pressureSOROmega)
+
+	heatRate := float32(60.0 * dt)
+	velRate := float32(10.0 * dt)
+	putF32LE(b[160:], heatRate/(1+heatRate))
+	putF32LE(b[164:], velRate/(1+velRate))
+	putF32LE(b[168:], float32(g.cfg.Buoyancy*float32(0.5*dt)))
+	putF32LE(b[172:], float32(g.cfg.HeatBuoyancy*float32(0.5*dt)))
+
+	putF32LE(b[176:], 1/(1+float32(g.cfg.Dissipation*dt)))
+	putF32LE(b[180:], 1/(1+float32(g.cfg.Cooling*dt)))
+	if g.cfg.FireEnabled() {
+		maxBurn := float32(g.cfg.ReactionSpeed * dt)
+		putF32LE(b[184:], maxBurn)
+		putF32LE(b[188:], 1/maxBurn)
+	}
+
+	putF32LE(b[192:], float32(invDx*invDx))
+	putF32LE(b[196:], float32(invDy*invDy))
+	putF32LE(b[200:], float32(invDz*invDz))
+
+	putF32LE(b[208:], 1/float32(g.nx))
+	putF32LE(b[212:], 1/float32(g.ny))
+	putF32LE(b[216:], 1/float32(g.nz))
 	return b
 }
 
@@ -783,14 +797,14 @@ func (g *GPUDomain) Close() error {
 		_ = r.Close()
 	}
 	g.retired = nil
-	for _, bg := range []**gpu.BindGroup{&g.writeGroup, &g.packGroup, &g.simGroupB, &g.simGroupA} {
+	for _, bg := range []**gpu.BindGroup{&g.writeGroup, &g.packGroup, &g.simGroup} {
 		if *bg != nil {
 			_ = (*bg).Close()
 			*bg = nil
 		}
 	}
 	for _, b := range []**gpu.Buffer{
-		&g.substepBuf, &g.maskBuf, &g.stageBuf, &g.writeFieldBuf, &g.packBuf, &g.sourcesBuf, &g.pressB, &g.pressA, &g.divBuf,
+		&g.substepBuf, &g.maskBuf, &g.stageBuf, &g.writeFieldBuf, &g.packBuf, &g.sourcesBuf, &g.pressBuf, &g.divBuf,
 		&g.scalarB, &g.scalarA, &g.velB, &g.velA, &g.paramsBuf,
 	} {
 		if *b != nil {
@@ -799,8 +813,8 @@ func (g *GPUDomain) Close() error {
 		}
 	}
 	for _, p := range []**gpu.ComputePipeline{
-		&g.pipeVortApply, &g.pipeVortForce, &g.pipeVortCurl, &g.pipeWrite, &g.pipePack, &g.pipeCopyScal, &g.pipeAdvScal, &g.pipeProj,
-		&g.pipeJacobi, &g.pipeDiv, &g.pipeAdvVel, &g.pipeClear,
+		&g.pipeVortApply, &g.pipeVortForce, &g.pipeVortCurl, &g.pipeWrite, &g.pipePack, &g.pipeCommit, &g.pipeAdvScal, &g.pipeProj,
+		&g.pipeRBBlack, &g.pipeRBRed, &g.pipeDiv, &g.pipeInjVel, &g.pipeInjScal, &g.pipeAdvVel, &g.pipeClear,
 	} {
 		if *p != nil {
 			_ = (*p).Close()

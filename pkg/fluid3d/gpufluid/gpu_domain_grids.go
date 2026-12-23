@@ -16,7 +16,7 @@ type Grids struct {
 	// Fuel and Flame are nil unless the domain's Config.FireEnabled.
 	Fuel  []float32
 	Flame []float32
-	// VelX, VelY and VelZ are cell-centered velocities in domain-local meters per second. The CPU fallback stores velocity on staggered faces and reports the average of each cell's two faces.
+	// VelX, VelY and VelZ are cell-centered velocities in domain-local meters per second: both paths store velocity on staggered faces, as fluid3d.Domain does, and report the average of each cell's two faces.
 	VelX []float32
 	VelY []float32
 	VelZ []float32
@@ -80,7 +80,7 @@ func domainWriteLayoutDesc(label string) gpu.BindGroupLayoutDesc {
 
 // ReadGrids copies every grid back to the CPU and passes them to fn. Grids reflect all work submitted before the call, so submit the encoder of the last Step or WriteGrid first.
 //
-// On the GPU path the copy is asynchronous, as gpu.Device.ReadBuffer is: fn runs on the engine goroutine, or, on a standalone renderer, during its WaitIdle. Each call reads 32 bytes per cell (8 MiB at 64^3) and waits for the GPU to finish the queued steps, so it stalls the pipeline; read every step only when the results are needed every step. On the CPU fallback fn runs before ReadGrids returns.
+// On the GPU path the copy is asynchronous, as gpu.Device.ReadBuffer is: fn runs on the engine goroutine, or, on a standalone renderer, during its WaitIdle. Each call reads about 28 bytes per cell (16 for the scalars, 4 per velocity face; 7 MiB at 64^3) and waits for the GPU to finish the queued steps, so it stalls the pipeline; read every step only when the results are needed every step. On the CPU fallback fn runs before ReadGrids returns.
 func (g *GPUDomain) ReadGrids(fn func(Grids, error)) {
 	if fn == nil {
 		return
@@ -93,7 +93,6 @@ func (g *GPUDomain) ReadGrids(fn func(Grids, error)) {
 		fn(g.cpuGrids(), nil)
 		return
 	}
-	size := uint64(g.nx*g.ny*g.nz) * 16
 	var scalars, vel []byte
 	var firstErr error
 	pending := 2
@@ -108,7 +107,7 @@ func (g *GPUDomain) ReadGrids(fn func(Grids, error)) {
 		}
 		fn(g.decodeGrids(scalars, vel), nil)
 	}
-	read := func(buf *gpu.Buffer, dst *[]byte) {
+	read := func(buf *gpu.Buffer, size uint64, dst *[]byte) {
 		g.dev.ReadBuffer(buf, 0, size, func(data []byte, err error) {
 			if err == nil && uint64(len(data)) != size {
 				err = fmt.Errorf("gpufluid: ReadBuffer returned %d bytes, want %d", len(data), size)
@@ -120,8 +119,8 @@ func (g *GPUDomain) ReadGrids(fn func(Grids, error)) {
 			done()
 		})
 	}
-	read(g.scalarA, &scalars)
-	read(g.velA, &vel)
+	read(g.scalarA, uint64(g.nx*g.ny*g.nz)*16, &scalars)
+	read(g.velA, uint64(g.faceCount())*4, &vel)
 }
 
 func (g *GPUDomain) decodeGrids(scalars, vel []byte) Grids {
@@ -129,9 +128,6 @@ func (g *GPUDomain) decodeGrids(scalars, vel []byte) Grids {
 	out := Grids{
 		Density:     make([]float32, n),
 		Temperature: make([]float32, n),
-		VelX:        make([]float32, n),
-		VelY:        make([]float32, n),
-		VelZ:        make([]float32, n),
 	}
 	fire := g.cfg.FireEnabled()
 	if fire {
@@ -149,45 +145,53 @@ func (g *GPUDomain) decodeGrids(scalars, vel []byte) Grids {
 			out.Fuel[i] = f32(scalars, off+8)
 			out.Flame[i] = f32(scalars, off+12)
 		}
-		out.VelX[i] = f32(vel, off)
-		out.VelY[i] = f32(vel, off+4)
-		out.VelZ[i] = f32(vel, off+8)
 	}
+	faces := make([]float32, g.faceCount())
+	for i := range faces {
+		faces[i] = f32(vel, i*4)
+	}
+	uLen := (g.nx + 1) * g.ny * g.nz
+	vLen := g.nx * (g.ny + 1) * g.nz
+	out.VelX, out.VelY, out.VelZ = cellVelocities(g.nx, g.ny, g.nz, faces[:uLen], faces[uLen:uLen+vLen], faces[uLen+vLen:])
 	return out
 }
 
 func (g *GPUDomain) cpuGrids() Grids {
 	d := g.cpuDomain
-	nx, ny, nz := g.nx, g.ny, g.nz
-	n := nx * ny * nz
 	out := Grids{
 		Density:     slices.Clone(d.Density()),
 		Temperature: slices.Clone(d.Temperature()),
 		Fuel:        slices.Clone(d.Fuel()),
 		Flame:       slices.Clone(d.Flame()),
-		VelX:        make([]float32, n),
-		VelY:        make([]float32, n),
-		VelZ:        make([]float32, n),
 	}
-	u, v, w := d.VelX(), d.VelY(), d.VelZ()
+	out.VelX, out.VelY, out.VelZ = cellVelocities(g.nx, g.ny, g.nz, d.VelX(), d.VelY(), d.VelZ())
+	return out
+}
+
+// cellVelocities averages fluid3d.Domain-layout MAC faces onto cell centers.
+func cellVelocities(nx, ny, nz int, u, v, w []float32) (vx, vy, vz []float32) {
+	n := nx * ny * nz
+	vx, vy, vz = make([]float32, n), make([]float32, n), make([]float32, n)
 	for k := range nz {
 		for j := range ny {
 			for i := range nx {
 				c := i + nx*(j+ny*k)
 				ui := i + (nx+1)*(j+ny*k)
 				vi := i + nx*(j+(ny+1)*k)
-				out.VelX[c] = 0.5 * (u[ui] + u[ui+1])
-				out.VelY[c] = 0.5 * (v[vi] + v[vi+nx])
-				out.VelZ[c] = 0.5 * (w[c] + w[c+nx*ny])
+				vx[c] = 0.5 * (u[ui] + u[ui+1])
+				vy[c] = 0.5 * (v[vi] + v[vi+nx])
+				vz[c] = 0.5 * (w[c] + w[c+nx*ny])
 			}
 		}
 	}
-	return out
+	return vx, vy, vz
 }
 
 // WriteGrid replaces one grid with data, which must hold NX*NY*NZ finite values indexed i + NX*(j + NY*k), so callers can inject a baked field or apply their own forces between steps. Texture() keeps showing the previous state until the next Step or Reset.
 //
-// On the GPU path WriteGrid uploads 4 bytes per cell and records one compute dispatch into enc; the upload happens when enc is submitted, so writing the same field twice before submitting keeps only the last data for both writes. On the CPU fallback enc may be nil and the write is immediate; a velocity grid is written to the staggered faces as the average of the two cells each face separates, so reading it back returns a smoothed field.
+// Velocity is stored on staggered faces, so a velocity grid is written to each face as the mean of the two cells it separates, and a wall face takes its one cell's value; reading it back returns that field averaged back onto the cells, which is smoother than data. Both paths convert the same way.
+//
+// On the GPU path WriteGrid uploads 4 bytes per cell and records one compute dispatch into enc; the upload happens when enc is submitted, so writing the same field twice before submitting keeps only the last data for both writes. On the CPU fallback enc may be nil and the write is immediate.
 func (g *GPUDomain) WriteGrid(enc *gpu.Encoder, field GridField, data []float32) error {
 	if g == nil || g.closed {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "gpufluid: GPUDomain is closed"}
@@ -222,7 +226,7 @@ func (g *GPUDomain) WriteGrid(enc *gpu.Encoder, field GridField, data []float32)
 		putF32LE(raw[i*4:], v)
 	}
 	g.dev.WriteBuffer(g.stageBuf, uint64(field)*uint64(n)*4, raw)
-	wx, wy, wz := g.dispatchDims()
+	wx, wy, wz := g.faceDispatchDims()
 	pass := enc.BeginComputePass()
 	pass.SetPipeline(g.pipeWrite)
 	pass.SetBindGroup(0, g.writeGroup, uint32(field)*g.uniformAlign)
