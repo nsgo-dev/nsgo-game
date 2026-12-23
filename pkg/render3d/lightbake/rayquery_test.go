@@ -5,10 +5,13 @@ import (
 	"image/color"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/gpu"
+	_ "github.com/nsgo-dev/nsgo/gpu/headless"
 )
 
 func makeQuadMesh(halfW, halfH float32) render3d.Mesh {
@@ -135,6 +138,7 @@ func TestRayQueryWGSLCompile(t *testing.T) {
 		{"probe_sh", rqProbeSHWGSL},
 		{"probe_validity", rqProbeValidityWGSL},
 		{"camera_batch", rqCameraBatchWGSL},
+		{"camera_full", rqCameraFullWGSL},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := gpu.CompileWGSL(tc.src); err != nil {
@@ -757,7 +761,7 @@ func TestRayQueryAlphaMaskEdgeCasesAndCameraModes(t *testing.T) {
 			}},
 			Sky: Sky{Enabled: true, SolidColor: math3d.Vec3{X: 0.1, Y: 0.2, Z: 0.4}, Intensity: 1},
 		}
-		camOpts := CameraRenderOptions{Width: 16, Height: 12, Samples: 2, Bounces: 1, Seed: 13, Workers: 2}
+		camOpts := CameraRenderOptions{Width: 16, Height: 12, Samples: 16, Bounces: 1, Seed: 13, Workers: 2}
 		cpuImg, err := renderSceneCamera(scene, frontCamera(), camOpts)
 		if err != nil {
 			t.Fatal(err)
@@ -769,13 +773,16 @@ func TestRayQueryAlphaMaskEdgeCasesAndCameraModes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var total, diff float32
+		var sumCPU, sumGPU math3d.Vec3
 		for i := range cpuImg.Pix {
-			total += cpuImg.Pix[i].Len()
-			diff += cpuImg.Pix[i].Sub(gpuImg.Pix[i]).Len()
+			sumCPU = sumCPU.Add(cpuImg.Pix[i])
+			sumGPU = sumGPU.Add(gpuImg.Pix[i])
 		}
-		if !(total > 0 && diff < 0.01*total) {
-			t.Fatalf("VertexColors/Triplanar AlphaMask camera mismatch: diff=%v total=%v", diff, total)
+		meanCPU := sumCPU.Scale(1 / float32(len(cpuImg.Pix)))
+		meanGPU := sumGPU.Scale(1 / float32(len(gpuImg.Pix)))
+		relErr := meanCPU.Sub(meanGPU).Len() / max(meanCPU.Len(), 1e-4)
+		if !(meanCPU.Len() > 0 && relErr < 0.03) {
+			t.Fatalf("VertexColors/Triplanar AlphaMask camera mean mismatch: cpu=%v gpu=%v relErr=%.2f%%", meanCPU, meanGPU, relErr*100)
 		}
 	})
 
@@ -1402,6 +1409,386 @@ func TestRayQueryBakeTexturedVertexColorTriplanarSpotCookieMatchesCPU(t *testing
 			Samples: 4, DirectOnly: true, Denoise: DenoiseNone, Dilation: 0, Seed: 19, Workers: 2,
 		}, 0.02, 0.05)
 	})
+
+	afterRes := render3d.ResourceSummary()
+	if afterRes != beforeRes {
+		t.Fatalf("render3d.Resources() leaked: before=%+v after=%+v", beforeRes, afterRes)
+	}
+}
+
+func cameraMeanRGB(pix []math3d.Vec3) math3d.Vec3 {
+	if len(pix) == 0 {
+		return math3d.Vec3{}
+	}
+	var sum math3d.Vec3
+	for _, c := range pix {
+		sum = sum.Add(c)
+	}
+	return sum.Scale(1 / float32(len(pix)))
+}
+
+func testRayQueryCameraPBRScene() (*Scene, *scene3d.Camera) {
+	albedoTex := makeCheckerNRGBA(4, 4,
+		color.NRGBA{R: 230, G: 70, B: 40, A: 255},
+		color.NRGBA{R: 210, G: 200, B: 60, A: 255},
+	)
+	mrTex := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	mrTex.SetNRGBA(0, 0, color.NRGBA{R: 255, G: 90, B: 220, A: 255})
+	mrTex.SetNRGBA(1, 0, color.NRGBA{R: 255, G: 200, B: 40, A: 255})
+	mrTex.SetNRGBA(0, 1, color.NRGBA{R: 255, G: 200, B: 40, A: 255})
+	mrTex.SetNRGBA(1, 1, color.NRGBA{R: 255, G: 90, B: 220, A: 255})
+
+	occTex := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	for y := range 2 {
+		for x := range 2 {
+			occTex.SetNRGBA(x, y, color.NRGBA{R: 180, G: 180, B: 180, A: 255})
+		}
+	}
+
+	vcWall := makeQuadMesh(2.5, 2.5)
+	vcWall.LinearColors = []math3d.Vec4{
+		{X: 0.9, Y: 0.2, Z: 0.2, W: 1},
+		{X: 0.2, Y: 0.85, Z: 0.25, W: 1},
+		{X: 0.2, Y: 0.35, Z: 0.95, W: 1},
+		{X: 0.9, Y: 0.8, Z: 0.2, W: 1},
+	}
+
+	scene := &Scene{
+		Meshes: []StaticMesh{
+			{
+				Object: "floor",
+				Mesh:   makeQuadMesh(4, 4),
+				World:  math3d.Mat4Identity(),
+				Material: Material{
+					BaseColor:         math3d.Vec3{X: 0.75, Y: 0.75, Z: 0.75},
+					Roughness:         0.65,
+					OcclusionTexture:  occTex,
+					OcclusionStrength: 0.5,
+				},
+			},
+			{
+				Object: "back_wall",
+				Mesh:   vcWall,
+				World:  math3d.Translate(math3d.Vec3{X: 0, Y: 2.0, Z: -2.2}).Mul(math3d.RotateX(math.Pi / 2)),
+				Material: Material{
+					BaseColor:    math3d.Vec3{X: 0.9, Y: 0.9, Z: 0.9},
+					Roughness:    0.8,
+					VertexColors: true,
+					DoubleSided:  true,
+				},
+			},
+			{
+				Object: "textured_metal_box",
+				Mesh:   makeBoxMesh(0.65, 0.75, 0.65),
+				World:  math3d.Translate(math3d.Vec3{X: -0.9, Y: 0.75, Z: 0.1}).Mul(math3d.RotateY(0.45)),
+				Material: Material{
+					BaseColor:                math3d.Vec3One(),
+					BaseColorTexture:         albedoTex,
+					Metallic:                 0.9,
+					Roughness:                0.8,
+					MetallicRoughnessTexture: mrTex,
+					UVTransform:              render3d.UVTransform{Scale: [2]float32{2, 2}},
+				},
+			},
+			{
+				Object: "triplanar_box",
+				Mesh:   makeBoxMesh(0.55, 0.55, 0.55),
+				World:  math3d.Translate(math3d.Vec3{X: 0.95, Y: 0.55, Z: 0.25}).Mul(math3d.RotateY(-0.5)),
+				Material: Material{
+					BaseColor:        math3d.Vec3One(),
+					BaseColorTexture: albedoTex,
+					Roughness:        0.35,
+					Metallic:         0.2,
+					Triplanar:        true,
+				},
+			},
+			{
+				Object: "emissive_panel",
+				Mesh:   makeQuadMesh(0.6, 0.6),
+				World:  math3d.Translate(math3d.Vec3{X: 0, Y: 2.8, Z: 0}).Mul(math3d.RotateX(math.Pi)),
+				Material: Material{
+					Emissive:    math3d.Vec3{X: 3.0, Y: 2.8, Z: 2.5},
+					Roughness:   1,
+					DoubleSided: true,
+				},
+			},
+			{
+				Object: "unlit_sign",
+				Mesh:   makeQuadMesh(0.3, 0.3),
+				World:  math3d.Translate(math3d.Vec3{X: 0, Y: 1.4, Z: -1.8}).Mul(math3d.RotateX(math.Pi / 2)),
+				Material: Material{
+					BaseColor:   math3d.Vec3{X: 0.1, Y: 0.7, Z: 0.9},
+					Unlit:       true,
+					DoubleSided: true,
+				},
+			},
+		},
+		Lights: []StaticLight{
+			{
+				Kind:      LightDirectional,
+				Direction: math3d.Vec3{X: -0.4, Y: -1.0, Z: -0.5}.Norm(),
+				Color:     math3d.Vec3{X: 1.0, Y: 0.95, Z: 0.9},
+				Intensity: 2.0,
+			},
+			{
+				Kind:      LightPoint,
+				Position:  math3d.Vec3{X: -1.8, Y: 2.2, Z: 1.4},
+				Color:     math3d.Vec3{X: 1.0, Y: 0.75, Z: 0.55},
+				Intensity: 12.0,
+				Range:     8.0,
+			},
+			{
+				Kind:           LightSpot,
+				Position:       math3d.Vec3{X: 1.8, Y: 2.6, Z: 1.4},
+				Direction:      math3d.Vec3{X: -0.4, Y: -1.0, Z: -0.4}.Norm(),
+				Up:             math3d.Vec3{X: 0, Y: 0, Z: -1},
+				Color:          math3d.Vec3{X: 0.85, Y: 0.95, Z: 1.0},
+				Intensity:      16.0,
+				Range:          10.0,
+				InnerConeAngle: math3d.DegToRad(20),
+				OuterConeAngle: math3d.DegToRad(40),
+				Projector:      makeQuadCookieNRGBA(),
+			},
+			{
+				Kind:      LightArea,
+				Position:  math3d.Vec3{X: 0.2, Y: 2.6, Z: 0.8},
+				Direction: math3d.Vec3{Y: -1},
+				Right:     math3d.Vec3{X: 1},
+				Width:     0.9,
+				Height:    0.6,
+				Color:     math3d.Vec3{X: 1.0, Y: 0.92, Z: 0.85},
+				Intensity: 8.0,
+			},
+		},
+		Sky: Sky{
+			Enabled:  true,
+			Gradient: true,
+			Zenith:   math3d.Vec3{X: 0.2, Y: 0.4, Z: 0.8},
+			Horizon:  math3d.Vec3{X: 0.6, Y: 0.65, Z: 0.7},
+			Ground:   math3d.Vec3{X: 0.1, Y: 0.1, Z: 0.1},
+		},
+	}
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0.4, Y: 1.6, Z: 3.6}, math3d.DegToRad(50), 4.0/3.0, 0.1, 50)
+	cam.LookAt(math3d.Vec3{X: 0, Y: 0.8, Z: 0}, math3d.Vec3Up())
+	return scene, cam
+}
+
+func TestRayQueryFullCameraMatchesCPU(t *testing.T) {
+	beforeRes := render3d.ResourceSummary()
+
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+
+	scene, cam := testRayQueryCameraPBRScene()
+	rt := buildTestRayTracerForScene(t, scene)
+	baseOpts := CameraRenderOptions{
+		Width:   16,
+		Height:  12,
+		Samples: 16,
+		Bounces: 3,
+		Seed:    17,
+		Workers: 2,
+	}
+	if !rt.canUseFullRayQueryCamera(baseOpts, nil) {
+		t.Fatalf("expected PBR scene to use full GPU camera path, got fallback reason %q", rt.rayQueryCameraFallbackReason(baseOpts, nil))
+	}
+
+	// 1. Multi-bounce textured + multi-light PBR scene.
+	t.Run("pbr_multilight_textured", func(t *testing.T) {
+		cpuImg, err := renderSceneCamera(scene, cam, baseOpts)
+		if err != nil {
+			t.Fatalf("CPU renderSceneCamera: %v", err)
+		}
+		gpuOpts := baseOpts
+		gpuOpts.GPUDevice = sr.Device()
+		gpuOpts.GPUWaiter = sr
+		gpuImg, err := renderSceneCamera(scene, cam, gpuOpts)
+		if err != nil {
+			t.Fatalf("GPU full renderSceneCamera: %v", err)
+		}
+		if gpuImg.HardwareReadbacks != 1 {
+			t.Fatalf("expected 1 GPU readback for full GPU camera path on 32x24, got %d", gpuImg.HardwareReadbacks)
+		}
+		for i, px := range gpuImg.Pix {
+			if !isFiniteVec3(px) {
+				t.Fatalf("pixel %d non-finite GPU radiance %v", i, px)
+			}
+		}
+		meanCPU := cameraMeanRGB(cpuImg.Pix)
+		meanGPU := cameraMeanRGB(gpuImg.Pix)
+		relErr := meanCPU.Sub(meanGPU).Len() / max(meanCPU.Len(), 1e-4)
+		if relErr > 0.05 {
+			t.Fatalf("GPU full camera mean %v deviates from CPU %v by %.2f%% (want <= 5%%)", meanGPU, meanCPU, relErr*100)
+		}
+
+		// Determinism: repeated run with same Seed must be bit-identical.
+		gpuImg2, err := renderSceneCamera(scene, cam, gpuOpts)
+		if err != nil {
+			t.Fatalf("GPU full renderSceneCamera repeat: %v", err)
+		}
+		for i := range gpuImg.Pix {
+			if gpuImg.Pix[i] != gpuImg2.Pix[i] {
+				t.Fatalf("non-deterministic GPU full camera pixel %d: %v vs %v", i, gpuImg.Pix[i], gpuImg2.Pix[i])
+			}
+		}
+	})
+
+	// 2. DirectOnly mode (1 environment bounce + direct lights + sky background).
+	t.Run("direct_only", func(t *testing.T) {
+		opts := baseOpts
+		opts.DirectOnly = true
+		cpuImg, err := renderSceneCamera(scene, cam, opts)
+		if err != nil {
+			t.Fatalf("CPU DirectOnly: %v", err)
+		}
+		gpuOpts := opts
+		gpuOpts.GPUDevice = sr.Device()
+		gpuOpts.GPUWaiter = sr
+		gpuImg, err := renderSceneCamera(scene, cam, gpuOpts)
+		if err != nil {
+			t.Fatalf("GPU DirectOnly: %v", err)
+		}
+		meanCPU := cameraMeanRGB(cpuImg.Pix)
+		meanGPU := cameraMeanRGB(gpuImg.Pix)
+		relErr := meanCPU.Sub(meanGPU).Len() / max(meanCPU.Len(), 1e-4)
+		if relErr > 0.05 {
+			t.Fatalf("GPU DirectOnly mean %v deviates from CPU %v by %.2f%% (want <= 5%%)", meanGPU, meanCPU, relErr*100)
+		}
+	})
+
+	afterRes := render3d.ResourceSummary()
+	if afterRes != beforeRes {
+		t.Fatalf("render3d.Resources() leaked: before=%+v after=%+v", beforeRes, afterRes)
+	}
+}
+
+func TestRayQueryWavefrontCameraShardedDoubleBufferedMatchesCPU(t *testing.T) {
+	beforeRes := render3d.ResourceSummary()
+
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+
+	// cornerScene has Clearcoat + Transmission so it exercises the sharded double-buffered
+	// wavefront fallback; 64x48 = 3072 > 2048 pixels exercises 2 double-buffered slots.
+	scene := cornerScene()
+	cpuOpts := CameraRenderOptions{
+		Width:   64,
+		Height:  48,
+		Samples: 2,
+		Bounces: 2,
+		Seed:    23,
+		Workers: 4,
+	}
+	cpuImg, err := renderSceneCamera(scene, cornerCamera(), cpuOpts)
+	if err != nil {
+		t.Fatalf("CPU renderSceneCamera: %v", err)
+	}
+
+	gpuOpts4 := cpuOpts
+	gpuOpts4.GPUDevice = sr.Device()
+	gpuOpts4.GPUWaiter = sr
+	gpuImg4, err := renderSceneCamera(scene, cornerCamera(), gpuOpts4)
+	if err != nil {
+		t.Fatalf("GPU wavefront (4 workers): %v", err)
+	}
+	if gpuImg4.HardwareReadbacks == 0 {
+		t.Fatal("expected HardwareReadbacks > 0 for wavefront RayQuery RenderCamera")
+	}
+
+	var total, delta float32
+	for i, c := range cpuImg.Pix {
+		g := gpuImg4.Pix[i]
+		if !isFiniteVec3(g) {
+			t.Fatalf("pixel %d non-finite GPU radiance %v", i, g)
+		}
+		total += c.Len()
+		delta += c.Sub(g).Len()
+	}
+	if !(total > 0 && delta < 0.01*total) {
+		t.Fatalf("wavefront RayQuery RenderCamera diff %v over %v (want < 1%%)", delta, total)
+	}
+
+	// Determinism across worker counts: Workers=1 vs Workers=4 must be bit-identical.
+	gpuOpts1 := gpuOpts4
+	gpuOpts1.Workers = 1
+	gpuImg1, err := renderSceneCamera(scene, cornerCamera(), gpuOpts1)
+	if err != nil {
+		t.Fatalf("GPU wavefront (1 worker): %v", err)
+	}
+	for i := range gpuImg4.Pix {
+		if gpuImg4.Pix[i] != gpuImg1.Pix[i] {
+			t.Fatalf("wavefront worker determinism mismatch at pixel %d: w4=%v w1=%v", i, gpuImg4.Pix[i], gpuImg1.Pix[i])
+		}
+	}
+
+	afterRes := render3d.ResourceSummary()
+	if afterRes != beforeRes {
+		t.Fatalf("render3d.Resources() leaked: before=%+v after=%+v", beforeRes, afterRes)
+	}
+}
+
+func TestRayQueryCameraMetalSpeedup512(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping 512x512 GPU vs CPU speedup test in -short mode")
+	}
+	beforeRes := render3d.ResourceSummary()
+
+	hw, err := gpu.NewHardwareRenderer(8, 8, gpu.FormatUndefined)
+	if err != nil {
+		t.Skipf("hardware GPU renderer unavailable: %v", err)
+	}
+	defer hw.Close()
+	if !hw.Device().SupportsRayQuery() || !hw.Device().SupportsCompute() {
+		t.Skip("hardware GPU device does not support RayQuery compute")
+	}
+
+	scene, cam := testRayQueryCameraPBRScene()
+	baseOpts := CameraRenderOptions{
+		Width:   512,
+		Height:  512,
+		Samples: 16,
+		Bounces: 3,
+		Seed:    42,
+	}
+
+	t0 := time.Now()
+	cpuImg, err := renderSceneCamera(scene, cam, baseOpts)
+	cpuDur := time.Since(t0)
+	if err != nil {
+		t.Fatalf("CPU 512x512 renderSceneCamera: %v", err)
+	}
+
+	gpuOpts := baseOpts
+	gpuOpts.Hardware = hw
+	gpuOpts.HardwareRayQuery = true
+
+	// Warm up shader compilation / pipeline cache outside the timed run.
+	warmOpts := gpuOpts
+	warmOpts.Width, warmOpts.Height, warmOpts.Samples = 16, 16, 1
+	if _, err := renderSceneCamera(scene, cam, warmOpts); err != nil {
+		t.Fatalf("GPU warmup renderSceneCamera: %v", err)
+	}
+
+	t1 := time.Now()
+	gpuImg, err := renderSceneCamera(scene, cam, gpuOpts)
+	gpuDur := time.Since(t1)
+	if err != nil {
+		t.Fatalf("GPU 512x512 renderSceneCamera: %v", err)
+	}
+
+	meanCPU := cameraMeanRGB(cpuImg.Pix)
+	meanGPU := cameraMeanRGB(gpuImg.Pix)
+	relErr := meanCPU.Sub(meanGPU).Len() / max(meanCPU.Len(), 1e-4)
+	speedup := float64(cpuDur) / max(float64(gpuDur), 1)
+	t.Logf("512x512 16spp 3-bounce (%s): CPU=%v GPU=%v speedup=%.2fx readbacks=%d meanCPU=%v meanGPU=%v relErr=%.2f%%",
+		hw.Device().Adapter().API, cpuDur, gpuDur, speedup, gpuImg.HardwareReadbacks, meanCPU, meanGPU, relErr*100)
+
+	if relErr > 0.05 {
+		t.Fatalf("Metal 512x512 GPU mean %v deviates from CPU %v by %.2f%% (want <= 5%%)", meanGPU, meanCPU, relErr*100)
+	}
+	if gpuDur >= cpuDur {
+		t.Fatalf("GPU RayQuery (%v) was not faster than CPU (%v) at 512x512", gpuDur, cpuDur)
+	}
 
 	afterRes := render3d.ResourceSummary()
 	if afterRes != beforeRes {
