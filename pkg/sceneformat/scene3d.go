@@ -2115,6 +2115,9 @@ func validateObjectVisibility(version int, p []string, where string, o *ObjectDo
 	if err := validateObjectRays(version, p, where, o); err != nil {
 		return err
 	}
+	if o.ReceiveShadow != nil && version < 4 {
+		return fieldErr(at(p, "receiveShadow"), "sceneformat: %s: receiveShadow needs version 4, not %d", where, version)
+	}
 	if o.Layers != 0 && version < 4 {
 		return fieldErr(at(p, "layers"), "sceneformat: %s: layers needs version 4, not %d", where, version)
 	}

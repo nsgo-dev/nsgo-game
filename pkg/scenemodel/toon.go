@@ -672,16 +672,18 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	}
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 	var dir_vis: f32 = 1.0;
-	if (scene_env.params.z > 0.5) {
-		dir_vis = scene_dir_shadow(in.world_pos, n);
-	}
 	var pt_vis: f32 = 1.0;
-	if (scene_env.params.w > 0.5) {
-		pt_vis = sample_point_shadow(in.world_pos, n);
-	}
 	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
-	if (scene_env.extra.x > 0.5) {
-		spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
+	if ((pbr_draw.visibility.y & 262144u) == 0u) {
+		if (scene_env.params.z > 0.5) {
+			dir_vis = scene_dir_shadow(in.world_pos, n);
+		}
+		if (scene_env.params.w > 0.5) {
+			pt_vis = sample_point_shadow(in.world_pos, n);
+		}
+		if (scene_env.extra.x > 0.5) {
+			spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
+		}
 	}
 	// visibility.w holds toonDrawParams: the band count minus 1 in its low 3 bits, ShadowColorKeyOnly in bit 3, the rim strength as a 12-bit unorm in bits 4-15 and the first band edge's N·L, mapped from [-1, 1], as a 16-bit unorm in its high 16 bits; ext_params holds toonExtParams: the shadow color and the smoothness.
 	var toon: SmToonParams;
@@ -1035,16 +1037,18 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 	var dir_vis: f32 = 1.0;
-	if (scene_env.params.z > 0.5) {
-		dir_vis = scene_dir_shadow(in.world_pos, n);
-	}
 	var pt_vis: f32 = 1.0;
-	if (scene_env.params.w > 0.5) {
-		pt_vis = sample_point_shadow(in.world_pos, n);
-	}
 	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
-	if (scene_env.extra.x > 0.5) {
-		spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
+	if ((pbr_draw.visibility.y & 262144u) == 0u) {
+		if (scene_env.params.z > 0.5) {
+			dir_vis = scene_dir_shadow(in.world_pos, n);
+		}
+		if (scene_env.params.w > 0.5) {
+			pt_vis = sample_point_shadow(in.world_pos, n);
+		}
+		if (scene_env.extra.x > 0.5) {
+			spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
+		}
 	}
 
 	var toon: SmToonParams;

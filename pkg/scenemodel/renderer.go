@@ -480,16 +480,18 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let geom_n = n;
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 	var dir_vis: f32 = 1.0;
-	if (scene_env.params.z > 0.5) {
-		dir_vis = scene_dir_shadow(in.world_pos, n);
-	}
 	var pt_vis: f32 = 1.0;
-	if (scene_env.params.w > 0.5) {
-		pt_vis = sample_point_shadow(in.world_pos, n);
-	}
 	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
-	if (scene_env.extra.x > 0.5) {
-		spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
+	if ((pbr_draw.visibility.y & 262144u) == 0u) {
+		if (scene_env.params.z > 0.5) {
+			dir_vis = scene_dir_shadow(in.world_pos, n);
+		}
+		if (scene_env.params.w > 0.5) {
+			pt_vis = sample_point_shadow(in.world_pos, n);
+		}
+		if (scene_env.extra.x > 0.5) {
+			spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
+		}
 	}
 	// Occlusion (material occlusion map times SSAO) darkens ambient and image-based light, never direct light.
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
@@ -746,16 +748,18 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let t_vec = material_tangent_frame(n, dp1, dp2, duv1, duv2, mat_features.rim_aniso.w);
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 	var dir_vis: f32 = 1.0;
-	if (scene_env.params.z > 0.5) {
-		dir_vis = scene_dir_shadow(in.world_pos, n);
-	}
 	var pt_vis: f32 = 1.0;
-	if (scene_env.params.w > 0.5) {
-		pt_vis = sample_point_shadow(in.world_pos, n);
-	}
 	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
-	if (scene_env.extra.x > 0.5) {
-		spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
+	if ((pbr_draw.visibility.y & 262144u) == 0u) {
+		if (scene_env.params.z > 0.5) {
+			dir_vis = scene_dir_shadow(in.world_pos, n);
+		}
+		if (scene_env.params.w > 0.5) {
+			pt_vis = sample_point_shadow(in.world_pos, n);
+		}
+		if (scene_env.extra.x > 0.5) {
+			spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
+		}
 	}
 	// Occlusion (material occlusion map times SSAO) darkens ambient and image-based light, never direct light.
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
@@ -1280,6 +1284,7 @@ type Renderer struct {
 	blendDescs map[*gpu.Pipeline]gpu.PipelineDesc
 	blendPipes map[blendPipeKey]*gpu.Pipeline
 	perMat     perMaterialShadingState
+	contact    contactShadowState
 
 	// fixedTextureBytes is the GPU memory of the sky, IBL and probe cubemaps, shadow maps and lightmap fallback, which residentTextureBytes does not track.
 	fixedTextureBytes uint64
@@ -1315,32 +1320,32 @@ type Renderer struct {
 	morphPasses      uint64
 	morphedParts     int
 
-	queue            render3d.Queue
+	queue                  render3d.Queue
 	beforeRenderSeen       map[*scene3d.Node]struct{}
 	beforeRenderChain      []*scene3d.Node
 	beforeRenderBatches    []render3d.InstanceBatch
 	beforeRenderTransforms []math3d.Mat4
-	occ              *render3d.OcclusionBuffer
-	occluders        []render3d.Occluder
-	items            []render3d.DrawItem
-	plan             render3d.RenderPlan
-	clusterLights    []render3d.ClusterLight
-	lightScratch     sceneLightScratch
-	probeScratchList []*render3d.ReflectionProbe
-	viewportW       float32
-	viewportH       float32
-	overrideMat          *render3d.CustomMaterial
-	lastPreparedOverride bool
-	hasViewportRect      bool
-	vpRectX         float32
-	vpRectY         float32
-	vpRectW         float32
-	vpRectH         float32
-	hasScissorRect  bool
-	scRectX         int32
-	scRectY         int32
-	scRectW         int32
-	scRectH         int32
+	occ                    *render3d.OcclusionBuffer
+	occluders              []render3d.Occluder
+	items                  []render3d.DrawItem
+	plan                   render3d.RenderPlan
+	clusterLights          []render3d.ClusterLight
+	lightScratch           sceneLightScratch
+	probeScratchList       []*render3d.ReflectionProbe
+	viewportW              float32
+	viewportH              float32
+	overrideMat            *render3d.CustomMaterial
+	lastPreparedOverride   bool
+	hasViewportRect        bool
+	vpRectX                float32
+	vpRectY                float32
+	vpRectW                float32
+	vpRectH                float32
+	hasScissorRect         bool
+	scRectX                int32
+	scRectY                int32
+	scRectW                int32
+	scRectH                int32
 
 	fogScratch []byte
 	// fogUploaded is the Built.Environment.Fog last written to fogBuf, so Prepare rewrites the buffer only after a game changes the fog.
@@ -4039,6 +4044,7 @@ func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRD
 	}
 	u.ObjectID = objectIDHash(d.Object)
 	u.Triplanar = m.Triplanar
+	u.NoReceiveShadow = d.NoReceiveShadow || p.NoReceiveShadow || m.NoReceiveShadow
 	return u
 }
 
@@ -5023,6 +5029,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				PipelineID:        pipeline,
 				Blend:             blend,
 				Shadow:            d.Shadow,
+				NoReceiveShadow:   d.NoReceiveShadow || p.NoReceiveShadow || p.Material.NoReceiveShadow,
 				Layer:             d.Node.Layer,
 				RenderOrder:       nodeEffectiveRenderOrder(d.Node),
 				ExtraCullMargin:   d.ExtraCullMargin,
@@ -5745,6 +5752,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 		}
 		popDebugGroup(target)
 	}
+	r.RecordContactShadows(passTarget)
 }
 
 // shadowCutout returns the mesh and alpha the alpha-masked or alpha-hashed part pr, drawn with mesh slot sm, is drawn with as a shadow cutout caster: its colored mesh when it draws vertex colors, and the base color texture, sampler, alpha, cutoff, hash and UV mapping its main pass discards fragments by.
@@ -6330,6 +6338,7 @@ func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	}
 	pass.PushDebugGroup("render3d.transparent")
 	defer pass.PopDebugGroup()
+	r.drawContactShadowsInPass(pass)
 	r.drawBlended(pass, r.blended, 0, true)
 	r.drawFoliage(pass, true)
 	r.drawParticles(pass)
@@ -6355,7 +6364,7 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	if len(r.transmissive) > 0 {
 		_ = r.DrawTransmissive(pass, nil)
 	}
-	if len(r.blended) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines() || r.hasVisibleTransparentPointClouds())) {
+	if len(r.blended) > 0 || (!overrideActive && (r.hasContactShadows() || r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines() || r.hasVisibleTransparentPointClouds())) {
 		r.DrawTransparent(pass)
 	}
 	if r.recordingManifest {
@@ -6615,7 +6624,7 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines() || r.hasVisibleTransparentPointClouds()))
+	hasTransparent := len(r.plan.Transparent) > 0 || (!overrideActive && (r.hasContactShadows() || r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines() || r.hasVisibleTransparentPointClouds()))
 	if r.HasSky() && !overrideActive {
 		if pass := target.BeginRenderPass(makeDesc("sky", preserve, true)); pass != nil {
 			if capturing {
@@ -6802,7 +6811,7 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || (!overrideActive && (r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines() || r.hasVisibleTransparentPointClouds()))
+	hasTransparent := len(r.plan.Transparent) > 0 || (!overrideActive && (r.hasContactShadows() || r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() || r.hasVisibleTransparentLines() || r.hasVisibleTransparentPointClouds()))
 	if r.HasSky() && !overrideActive {
 		runPass("sky", "sky", preserve, true, r.DrawSky)
 		preserve = true

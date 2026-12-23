@@ -76,9 +76,10 @@ type partMatcapImgBinding struct {
 
 type perMaterialShadingState struct {
 	frameStarted   bool
-	matcapPipes    map[perMatRendererPipeKey]*render3d.MatcapPipeline
-	wirePipes      map[perMatRendererPipeKey]*render3d.WireframePipeline
-	auxPipes       map[perMatAuxPipeKey]*gpu.Pipeline
+	matcapPipes        map[perMatRendererPipeKey]*render3d.MatcapPipeline
+	wirePipes          map[perMatRendererPipeKey]*render3d.WireframePipeline
+	shadowCatcherPipes map[perMatRendererPipeKey]*render3d.ShadowCatcherPipeline
+	auxPipes           map[perMatAuxPipeKey]*gpu.Pipeline
 	matcapImages   map[any]*cachedMatcapImage
 	partMatcapImgs map[*Part]partMatcapImgBinding
 	retiredTex     []*render3d.GPUTexture
@@ -91,6 +92,7 @@ func hasPerMaterialShading(m *Material) bool {
 		return false
 	}
 	return m.Wireframe ||
+		m.ShadowCatcher ||
 		m.Shading == MaterialShadingMatcap ||
 		m.Shading == MaterialShadingNormal ||
 		m.Shading == MaterialShadingDepth
@@ -671,6 +673,11 @@ func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, p
 		return
 	}
 
+	if m.ShadowCatcher {
+		r.drawShadowCatcherPart(pass, st, pr, rd, rKey, aKey)
+		return
+	}
+
 	if int(rd.MaterialID) >= len(r.materials) || int(rd.MeshID) >= len(r.meshes) {
 		return
 	}
@@ -804,6 +811,8 @@ func (r *Renderer) beginFramePerMaterialShading() {
 			p.BeginFrame()
 		}
 	}
+	r.beginFrameShadowCatcher()
+	r.beginFrameContactShadows()
 	for i, wf := range r.perMat.retiredWires {
 		if wf != nil {
 			_ = wf.Close()
@@ -834,6 +843,8 @@ func (r *Renderer) closePerMaterialShading() error {
 		}
 		delete(r.perMat.wirePipes, k)
 	}
+	err = errors.Join(err, r.closeShadowCatcher())
+	err = errors.Join(err, r.closeContactShadows())
 	for k, p := range r.perMat.auxPipes {
 		if p != nil {
 			err = errors.Join(err, p.Close())

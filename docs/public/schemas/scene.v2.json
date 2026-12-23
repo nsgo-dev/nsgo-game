@@ -4954,6 +4954,10 @@
             }
           ]
         },
+        "receiveShadow": {
+          "description": "ReceiveShadow controls whether this 3D object evaluates scene shadow maps; nil defaults to true. Version 4.",
+          "type": "boolean"
+        },
         "flipX": {
           "description": "FlipX and FlipY mirror the sprite inside its untrimmed frame box.",
           "type": "boolean"
@@ -5845,6 +5849,10 @@
               "$ref": "#/definitions/OccluderDoc"
             }
           ]
+        },
+        "receiveShadow": {
+          "description": "ReceiveShadow replaces whether this 3D object evaluates scene shadow maps. Version 4.",
+          "type": "boolean"
         },
         "flipX": {
           "description": "FlipX replaces whether the sprite is mirrored horizontally.",

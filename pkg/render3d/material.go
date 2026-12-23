@@ -149,6 +149,8 @@ type Material struct {
 	InvertDither bool
 	// DepthLayer shifts clip-space depth in [-MaxDepthLayer, MaxDepthLayer] without altering screen-space XY positions to resolve coplanar multi-material Z-fighting (positive pulls toward the camera, negative pushes away, 0 disables).
 	DepthLayer float32
+	// NoReceiveShadow skips shadow-map evaluation when true while keeping direct lighting, IBL, and shadow casting independent (zero value receives shadows, #4269).
+	NoReceiveShadow bool
 	// Features contains optional advanced PBR effects.
 	Features MaterialFeatures
 
@@ -183,6 +185,11 @@ type Material struct {
 	EnvMapIntensity float32
 	// ClipPlanes optionally attaches per-material world-space clipping planes. Held as a pointer so Material stays comparable.
 	ClipPlanes *ClipPlanes
+}
+
+// ReceivesShadow reports whether m evaluates scene shadow maps (true by default).
+func (m Material) ReceivesShadow() bool {
+	return !m.NoReceiveShadow
 }
 
 // MetallicRoughnessMaterial is an explicit alias for [Material] naming the glTF 2.0 metallic-roughness workflow.
@@ -373,6 +380,7 @@ type MaterialUniforms struct {
 	VisibilityFade    float32
 	InvertDither      bool
 	AlphaHash         bool
+	NoReceiveShadow   bool
 	DepthLayer        float32
 }
 
@@ -394,6 +402,7 @@ func (m Material) Uniforms() MaterialUniforms {
 		VisibilityFade:    m.VisibilityFade,
 		InvertDither:      m.InvertDither,
 		AlphaHash:         m.Features.AlphaHash != nil && m.AlphaMode != AlphaBlend,
+		NoReceiveShadow:   m.NoReceiveShadow,
 		DepthLayer:        ClampDepthLayer(m.DepthLayer),
 	}
 }
@@ -446,9 +455,13 @@ func (u *MaterialUniforms) Encode(dst []byte) []byte {
 	putF32(52, boolF32(u.DoubleSided))
 	putF32(56, boolF32(u.HasNormalMap))
 	putF32(60, boolF32(u.HasEmissiveMap))
-	// vec4<u32> visibility (offset 64..79): layer, dissolve_u16 | invert_bit31, alpha_hash, depth_layer (f32 bits)
+	// vec4<u32> visibility (offset 64..79): layer, dissolve_u16 | no_receive_shadow_bit18 | invert_bit31, alpha_hash, depth_layer (f32 bits)
 	binary.LittleEndian.PutUint32(dst[64:], EffectiveLayer(u.Layer))
-	binary.LittleEndian.PutUint32(dst[68:], encodeVisibilityDither(u.VisibilityFade, u.InvertDither))
+	visY := encodeVisibilityDither(u.VisibilityFade, u.InvertDither)
+	if u.NoReceiveShadow {
+		visY |= VisibilityNoReceiveShadowBit
+	}
+	binary.LittleEndian.PutUint32(dst[68:], visY)
 	var alphaHash uint32
 	if u.AlphaHash {
 		alphaHash = 1
@@ -1423,7 +1436,12 @@ func materialWithShadow(src string) (string, error) {
 		l = normalize(shadow.to_light.xyz);
 	}
 `, 1)
-	return strings.Replace(src, materialDirectWGSL, "\tlet direct = pbr_metallic_roughness_direct(n, v, l, light_color, base_color.rgb, metallic, roughness) * sample_directional_shadow(in.world_pos, geom_n);\n", 1), nil
+	return strings.Replace(src, materialDirectWGSL, `	var shadow_vis: f32 = 1.0;
+	if ((material.visibility.y & 262144u) == 0u) {
+		shadow_vis = sample_directional_shadow(in.world_pos, geom_n);
+	}
+	let direct = pbr_metallic_roughness_direct(n, v, l, light_color, base_color.rgb, metallic, roughness) * shadow_vis;
+`, 1), nil
 }
 
 // materialStagesTailWGSL closes the fs_main that [materialStagesHeadWGSL] opens, writing srgb_rgb with the material's alpha.

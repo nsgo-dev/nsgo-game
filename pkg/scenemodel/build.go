@@ -413,6 +413,14 @@ type MaterialIridescence struct {
 	IOR float32
 	// ThicknessMinimum and ThicknessMaximum are the film's thickness range in nanometers, each 0 or more; the film is ThicknessMaximum thick without IridescenceThicknessTexture.
 	ThicknessMinimum, ThicknessMaximum float32
+	// NoReceiveShadow skips shadow-map evaluation when true while keeping direct lighting, IBL, and shadow casting independent (zero value receives shadows, #4269).
+	NoReceiveShadow bool
+	// ShadowCatcher draws the part as a transparent shadow receiver (analogous to Three.js ShadowMaterial) outputting vec4(ShadowColor, (1 - combinedVisibility) * ShadowOpacity) from active directional/CSM, spot, and point shadow maps (#4269).
+	ShadowCatcher bool
+	// ShadowColor is the linear RGB color of cast shadows when ShadowCatcher is true (zero is black).
+	ShadowColor [3]float32
+	// ShadowOpacity is the maximum opacity in [0, 1] of cast shadows when ShadowCatcher is true; non-positive values default to 1.
+	ShadowOpacity float32
 }
 
 // MaterialVolume carries KHR_materials_volume parameters in their original units.
@@ -569,6 +577,8 @@ type Part struct {
 	LODs []PartLOD
 	// Skin holds the joint influences of each of Mesh's vertices when the part is skinned to its Drawable's Skin, or nil for a rigid part. A skinned part's LODs are skinned too (PartLOD.Skin), and Renderer poses the level it draws.
 	Skin *PartSkin
+	// NoReceiveShadow skips shadow-map evaluation for this part when true while keeping direct lighting, IBL, and shadow casting independent (#4269).
+	NoReceiveShadow bool
 
 	// lodLevels is the prebuilt render3d.LODLevel slice for AppendDrawItems so frame submission does not allocate.
 	lodLevels []render3d.LODLevel
@@ -617,6 +627,8 @@ type Drawable struct {
 	Shadow render3d.ShadowMode
 	// Rays is how the drawable takes part in a path-traced image.
 	Rays RayFlags
+	// NoReceiveShadow skips shadow-map evaluation for all parts of this drawable when true while keeping direct lighting, IBL, and shadow casting independent (#4269).
+	NoReceiveShadow bool
 	// VisibilityRange configures distance culling and optional screen-door dither fading (#1370).
 	VisibilityRange render3d.VisibilityRange
 	// ExtraCullMargin expands the world-space AABB for frustum and occlusion culling (#1370).
@@ -1624,12 +1636,14 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 	if hasCloth3DComponent(o) && o.CastShadow == "" {
 		shadow = render3d.ShadowDoubleSided
 	}
+	noReceiveShadow := o.ReceiveShadow != nil && !*o.ReceiveShadow
 	visRange := visibilityRangeFromDoc(o.VisibilityRange)
 	b.recordVisibilityParent(o, visRange)
 	rays := rayFlagsFromDoc(o)
 	for _, d := range b.built.Drawables[startDrawables:] {
 		d.Shadow = shadow
 		d.Rays = rays
+		d.NoReceiveShadow = noReceiveShadow
 		d.VisibilityRange = visRange
 		d.ExtraCullMargin = o.ExtraCullMargin
 		d.SkipOcclusion = o.SkipOcclusion
@@ -4335,6 +4349,7 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 				PipelineID:        DrawPipeline(p.Material),
 				Blend:             drawBlendMode(p.Material),
 				Shadow:            d.Shadow,
+				NoReceiveShadow:   d.NoReceiveShadow || p.NoReceiveShadow || p.Material.NoReceiveShadow,
 				Layer:             d.Node.Layer,
 				RenderOrder:       nodeEffectiveRenderOrder(d.Node),
 				ExtraCullMargin:   d.ExtraCullMargin,
@@ -4359,6 +4374,7 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 					PipelineID:        DrawPipeline(*lv.Material),
 					Blend:             drawBlendMode(*lv.Material),
 					Shadow:            d.Shadow,
+					NoReceiveShadow:   d.NoReceiveShadow || p.NoReceiveShadow || lv.Material.NoReceiveShadow,
 					Layer:             d.Node.Layer,
 					ExtraCullMargin:   d.ExtraCullMargin,
 					SkipOcclusion:     d.SkipOcclusion,
@@ -4425,7 +4441,7 @@ const (
 
 // drawBlendMode returns the render3d.BlendMode a part drawn with m uses in render3d.Queue: BlendAlphaBlend for blended surfaces, BlendAlphaMask for cutout and alpha-hashed surfaces (opaque, depth-writing pass sorted separately from solid opaque), and BlendOpaque for solid opaque surfaces.
 func drawBlendMode(m Material) render3d.BlendMode {
-	if m.AlphaMode == render3d.AlphaBlend {
+	if m.ShadowCatcher || m.AlphaMode == render3d.AlphaBlend {
 		return render3d.BlendAlphaBlend
 	}
 	if m.AlphaMode == render3d.AlphaMask || m.AlphaHash {

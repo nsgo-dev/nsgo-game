@@ -310,7 +310,10 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 		discard;
 	}
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	let spot_vis = sample_spot_shadow(in.world_pos, in.world_normal);
+	var spot_vis: f32 = 1.0;
+	if ((pbr_draw.visibility.y & 262144u) == 0u) {
+		spot_vis = sample_spot_shadow(in.world_pos, in.world_normal);
+	}
 	let lit = shade_pbr_clearcoat_layered(
 		in.world_pos,
 		in.world_normal,
@@ -348,7 +351,10 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 		discard;
 	}
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	let point_vis = sample_point_shadow(in.world_pos, in.world_normal);
+	var point_vis: f32 = 1.0;
+	if ((pbr_draw.visibility.y & 262144u) == 0u) {
+		point_vis = sample_point_shadow(in.world_pos, in.world_normal);
+	}
 	let lit = shade_pbr_clearcoat_layered(
 		in.world_pos,
 		in.world_normal,

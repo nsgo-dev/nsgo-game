@@ -384,6 +384,11 @@ fn visibility_dither_discard(vis_dissolve: u32, vis_y: u32, frag_xy: vec2<f32>) 
 }
 `
 
+// VisibilityNoReceiveShadowBit is bit 18 (0x40000 = 262144u) of visibility.y in
+// [PBRDrawUniform] and [MaterialUniforms], skipping shadow-map evaluation when
+// set while keeping direct lighting, IBL, and shadow casting independent (#4269).
+const VisibilityNoReceiveShadowBit uint32 = 1 << 18
+
 // encodeDissolveU16 encodes a visibility fade factor into the uint32 dissolve
 // lane written to PBRDrawUniform / MaterialUniforms (0 = fully visible, no
 // dither; 65535 = fully discarded). Zero and values >= 1 encode as 0 so

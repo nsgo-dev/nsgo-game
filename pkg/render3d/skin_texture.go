@@ -379,7 +379,7 @@ fn fs_main(in: ScalablePBRVertexOut, @builtin(front_facing) front_facing: bool) 
 		view_dir = normalize(view_vec);
 	}
 	var dir_vis: f32 = 1.0;
-	if (shadow.to_light.w > 0.0) {
+	if (shadow.to_light.w > 0.0 && (pbr_draw.visibility.y & 262144u) == 0u) {
 		dir_vis = sample_directional_shadow(in.world_pos, geom_n);
 	}
 	var lit = shade_pbr_clearcoat_layered_spots(
