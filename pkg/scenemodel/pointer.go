@@ -237,9 +237,9 @@ func (m *Model) cameraPointerState(ps *modelPointerState, camIdx int) *modelCame
 
 // ApplyPointers applies evaluated KHR_animation_pointer samples onto the live
 // materials (factors, emissive strength, normal scale, occlusion strength,
-// alpha cutoff, clearcoat/transmission/IOR, and KHR_texture_transform UV
-// offset/scale/rotation), lights, cameras, and nodes built for m without
-// mutating m.Doc.
+// alpha cutoff, clearcoat/transmission/IOR, the sheen, specular, anisotropy and
+// iridescence factors, and KHR_texture_transform UV offset/scale/rotation),
+// lights, cameras, and nodes built for m without mutating m.Doc.
 //
 // It returns the number of samples applied to at least one live target. Unknown
 // pointers, out-of-range indices, or mismatched value counts are ignored.
@@ -496,6 +496,8 @@ func (m *Model) applyMaterialPointer(ps *modelPointerState, matIdx int, seg []st
 			mat.ClearcoatRoughness = f
 		}
 		return true
+	case strings.HasPrefix(key, "extensions/KHR_materials_"):
+		return applyMaterialLobePointer(mats, key, v)
 	}
 
 	slot, prop, ok := strings.Cut(key, "/extensions/KHR_texture_transform/")
@@ -533,6 +535,61 @@ func (m *Model) applyMaterialPointer(ps *modelPointerState, matIdx int, seg []st
 			mat.UVRotation = v[0]
 		}
 		return true
+	}
+	return false
+}
+
+// applyMaterialLobePointer writes a KHR_materials_sheen, KHR_materials_specular, KHR_materials_anisotropy or KHR_materials_iridescence property sample v into mats, clamped to the range the extension gives the property, and reports whether key names one with len(v) components. A material without KHR_materials_specular or KHR_materials_iridescence first takes the extension's defaults, so the properties the animation leaves alone keep what glTF draws the material with.
+func applyMaterialLobePointer(mats []*Material, key string, v []float32) bool {
+	set := func(f func(*Material)) bool {
+		for _, mat := range mats {
+			f(mat)
+		}
+		return true
+	}
+	specular := func(mat *Material) *MaterialSpecular {
+		if !mat.Specular.Enabled {
+			mat.Specular = MaterialSpecular{Enabled: true, Factor: 1, Color: math3d.Vec3{X: 1, Y: 1, Z: 1}}
+		}
+		return &mat.Specular
+	}
+	iridescence := func(mat *Material) *MaterialIridescence {
+		if mat.Iridescence == (MaterialIridescence{}) {
+			mat.Iridescence = MaterialIridescence{IOR: 1.3, ThicknessMinimum: 100, ThicknessMaximum: 400}
+		}
+		return &mat.Iridescence
+	}
+	switch {
+	case key == "extensions/KHR_materials_sheen/sheenColorFactor" && len(v) == 3:
+		c := [3]float32{clampUnitF32(v[0]), clampUnitF32(v[1]), clampUnitF32(v[2])}
+		return set(func(mat *Material) { mat.Sheen.Color = c })
+	case key == "extensions/KHR_materials_sheen/sheenRoughnessFactor" && len(v) == 1:
+		f := clampUnitF32(v[0])
+		return set(func(mat *Material) { mat.Sheen.Roughness = f })
+	case key == "extensions/KHR_materials_specular/specularFactor" && len(v) == 1:
+		f := clampUnitF32(v[0])
+		return set(func(mat *Material) { specular(mat).Factor = f })
+	case key == "extensions/KHR_materials_specular/specularColorFactor" && len(v) == 3:
+		c := math3d.Vec3{X: max(v[0], 0), Y: max(v[1], 0), Z: max(v[2], 0)}
+		return set(func(mat *Material) { specular(mat).Color = c })
+	case key == "extensions/KHR_materials_anisotropy/anisotropyStrength" && len(v) == 1:
+		f := clampUnitF32(v[0])
+		return set(func(mat *Material) { mat.Anisotropy.Strength = f })
+	case key == "extensions/KHR_materials_anisotropy/anisotropyRotation" && len(v) == 1:
+		f := v[0]
+		return set(func(mat *Material) { mat.Anisotropy.Rotation = f })
+	case key == "extensions/KHR_materials_iridescence/iridescenceFactor" && len(v) == 1:
+		f := clampUnitF32(v[0])
+		return set(func(mat *Material) { iridescence(mat).Factor = f })
+	case key == "extensions/KHR_materials_iridescence/iridescenceIor" && len(v) == 1:
+		f := max(v[0], 1)
+		return set(func(mat *Material) { iridescence(mat).IOR = f })
+	case key == "extensions/KHR_materials_iridescence/iridescenceThicknessMinimum" && len(v) == 1:
+		f := max(v[0], 0)
+		return set(func(mat *Material) { iridescence(mat).ThicknessMinimum = f })
+	case key == "extensions/KHR_materials_iridescence/iridescenceThicknessMaximum" && len(v) == 1:
+		f := max(v[0], 0)
+		return set(func(mat *Material) { iridescence(mat).ThicknessMaximum = f })
 	}
 	return false
 }

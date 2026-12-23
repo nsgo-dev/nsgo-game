@@ -285,6 +285,8 @@ func readMaterialPointer(m *gltf.Material, seg []string, stride int) []float32 {
 			return []float32{m.Clearcoat.RoughnessFactor}
 		}
 		return []float32{0}
+	case strings.HasPrefix(key, "extensions/KHR_materials_"):
+		return readMaterialLobePointer(m, key, stride)
 	}
 	slot, prop, ok := strings.Cut(key, "/extensions/KHR_texture_transform/")
 	if !ok {
@@ -316,6 +318,50 @@ func readMaterialPointer(m *gltf.Material, seg []string, stride int) []float32 {
 		return []float32{tr.Scale[0], tr.Scale[1]}
 	case prop == "rotation" && stride == 1:
 		return []float32{tr.Rotation}
+	}
+	return nil
+}
+
+// readMaterialLobePointer returns the rest value of a KHR_materials_sheen, KHR_materials_specular, KHR_materials_anisotropy or KHR_materials_iridescence property key names, or the extension's default for it when m does not carry the extension, so a material without one blends from what glTF draws it with. It returns nil for any other key or a stride the property does not have.
+func readMaterialLobePointer(m *gltf.Material, key string, stride int) []float32 {
+	vec3 := func(v math3d.Vec3) []float32 { return []float32{v.X, v.Y, v.Z} }
+	sheen := gltf.Sheen{}
+	if m.Sheen != nil {
+		sheen = *m.Sheen
+	}
+	specular := gltf.Specular{Factor: 1, ColorFactor: math3d.Vec3{X: 1, Y: 1, Z: 1}}
+	if m.Specular != nil {
+		specular = *m.Specular
+	}
+	anisotropy := gltf.Anisotropy{}
+	if m.Anisotropy != nil {
+		anisotropy = *m.Anisotropy
+	}
+	iridescence := gltf.Iridescence{IOR: 1.3, ThicknessMinimum: 100, ThicknessMaximum: 400}
+	if m.Iridescence != nil {
+		iridescence = *m.Iridescence
+	}
+	switch {
+	case key == "extensions/KHR_materials_sheen/sheenColorFactor" && stride == 3:
+		return vec3(sheen.ColorFactor)
+	case key == "extensions/KHR_materials_sheen/sheenRoughnessFactor" && stride == 1:
+		return []float32{sheen.RoughnessFactor}
+	case key == "extensions/KHR_materials_specular/specularFactor" && stride == 1:
+		return []float32{specular.Factor}
+	case key == "extensions/KHR_materials_specular/specularColorFactor" && stride == 3:
+		return vec3(specular.ColorFactor)
+	case key == "extensions/KHR_materials_anisotropy/anisotropyStrength" && stride == 1:
+		return []float32{anisotropy.Strength}
+	case key == "extensions/KHR_materials_anisotropy/anisotropyRotation" && stride == 1:
+		return []float32{anisotropy.Rotation}
+	case key == "extensions/KHR_materials_iridescence/iridescenceFactor" && stride == 1:
+		return []float32{iridescence.Factor}
+	case key == "extensions/KHR_materials_iridescence/iridescenceIor" && stride == 1:
+		return []float32{iridescence.IOR}
+	case key == "extensions/KHR_materials_iridescence/iridescenceThicknessMinimum" && stride == 1:
+		return []float32{iridescence.ThicknessMinimum}
+	case key == "extensions/KHR_materials_iridescence/iridescenceThicknessMaximum" && stride == 1:
+		return []float32{iridescence.ThicknessMaximum}
 	}
 	return nil
 }
