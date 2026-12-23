@@ -1152,8 +1152,16 @@ type crossFadeDraw struct {
 type Renderer struct {
 	built *Built
 	// decals and reflectionProbes are the base Built's Decals and ReflectionProbes when the renderer was created, which its decal and probe resources follow by index while Built.SetDataLayer adds and removes entries of the Built's own lists.
-	decals           []*Decal
-	reflectionProbes []*ReflectionProbe
+	decals            []*Decal
+	reflectionProbes  []*ReflectionProbe
+	planarProbes      []*PlanarReflectionProbe
+	planarStates      []planarProbeState
+	planarMesh        *render3d.GPUMesh
+	planarOpaqueDraws []render3d.ResolvedDraw
+	planarReflectPass bool
+	planarSkipObject  string
+	preparedCam       scene3d.Camera
+	hasPreparedCam    bool
 	// dataLayerHandles maps each segment of objects Built.SetDataLayer loaded to the handle the renderer added for it, the zero Handle for one already in the Built when the renderer was created; dataLayerRevision is the Built's data-layer revision they reflect.
 	dataLayerHandles  map[*dataLayerSegment]Handle
 	dataLayerRevision uint64
@@ -1640,6 +1648,7 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 	r := &Renderer{built: b, dev: dev, cx: cx, opts: opts, callerColorFormat: opts.ColorFormat, callerSampleCount: opts.SampleCount, uploader: opts.Uploader}
 	r.decals = slices.Clone(b.Decals)
 	r.reflectionProbes = slices.Clone(b.ReflectionProbes)
+	r.planarProbes = slices.Clone(b.PlanarReflectionProbes)
 	if dl := b.dataLayers; dl != nil {
 		// The base registration already draws the segments loaded before now.
 		r.dataLayerHandles = make(map[*dataLayerSegment]Handle, len(dl.segments))
@@ -5313,6 +5322,9 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				bounds = syncBounds
 			}
 			gBit := uint16(1) << pipelineGroup(pipeline)
+			if r.hasActivePlanarReflections() {
+				gBit |= uint16(1) << pipelineGroup(pipeline^mirroredPipeline)
+			}
 			if pipeline&coloredPipelineBit != 0 {
 				coloredGroups |= gBit
 				if pipeline&unlitPipeline != 0 {
@@ -5516,6 +5528,8 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		}
 	}
 	if writeGPU {
+		r.preparedCam = *cam
+		r.hasPreparedCam = true
 		r.cam.WriteCamera(cam)
 		r.writeSkyUniform(cam)
 		near, far := r.depthRange(cam)
@@ -5771,6 +5785,38 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 	for _, rd := range r.plan.Opaque {
 		if err := uploadDraw(rd); err != nil {
 			return render3d.RenderStats{}, err
+		}
+	}
+	r.planarOpaqueDraws = r.planarOpaqueDraws[:0]
+	if r.hasActivePlanarReflections() {
+		uploadedOpaque := make(map[uint64]struct{}, len(r.plan.Opaque))
+		for _, rd := range r.plan.Opaque {
+			uploadedOpaque[rd.ID] = struct{}{}
+		}
+		for _, it := range r.items {
+			if it.Blend != render3d.BlendOpaque && it.Blend != render3d.BlendAlphaMask {
+				continue
+			}
+			rd := render3d.ResolvedDraw{
+				ID:              it.ID,
+				MeshID:          it.MeshID,
+				MaterialID:      it.MaterialID,
+				PipelineID:      it.PipelineID,
+				Blend:           it.Blend,
+				Shadow:          it.Shadow,
+				NoReceiveShadow: it.NoReceiveShadow,
+				Layer:           it.Layer,
+				RenderOrder:     it.RenderOrder,
+				Fade:            1,
+				LODIndex:        -1,
+				Transform:       it.Transform,
+			}
+			r.planarOpaqueDraws = append(r.planarOpaqueDraws, rd)
+			if _, ok := uploadedOpaque[it.ID]; !ok {
+				if err := uploadDraw(rd); err != nil {
+					return render3d.RenderStats{}, err
+				}
+			}
 		}
 	}
 	for _, rd := range r.plan.Transparent {
@@ -6359,6 +6405,12 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	if pr == nil {
 		return
 	}
+	if r.planarReflectPass {
+		if r.planarSkipObject != "" && pr.drawable != nil && pr.drawable.Object == r.planarSkipObject {
+			return
+		}
+		rd.PipelineID ^= mirroredPipeline
+	}
 	pd := r.partDrawFor(pr, rd)
 	if int(rd.MaterialID) < len(r.materials) && int(rd.MeshID) < len(r.meshes) {
 		mat := r.materials[rd.MaterialID]
@@ -6719,6 +6771,9 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	if len(r.plan.Opaque) > 0 || (!overrideActive && (len(r.terrains) > 0 || r.hasVisibleFur() || r.hasVisibleOpaqueLines() || r.hasVisibleOpaquePointClouds() || r.hasInstanced(false))) {
 		r.DrawOpaque(pass)
 	}
+	if !overrideActive && r.HasPlanarReflections() {
+		r.DrawPlanarReflections(pass)
+	}
 	if len(r.transmissive) > 0 {
 		_ = r.DrawTransmissive(pass, nil)
 	}
@@ -6879,6 +6934,9 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 	}
 	if !overrideActive {
 		r.RecordShadows(target)
+		if r.HasPlanarReflections() {
+			_ = r.RecordPlanarReflections(target, colorClear(desc), nil)
+		}
 	}
 	snapshot := false
 	if !overrideActive && r.HasTransmission() && r.shading == ShadingLit {
@@ -7004,6 +7062,9 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 		}
 		if r.applyPassViewportAndScissor(pass, desc) {
 			r.DrawOpaque(pass)
+			if !overrideActive && r.HasPlanarReflections() {
+				r.DrawPlanarReflections(pass)
+			}
 		}
 		pass.End()
 		if capturing {
@@ -7182,7 +7243,17 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 		runPass("sky", "sky", preserve, true, r.DrawSky)
 		preserve = true
 	}
-	runPass("opaque", "opaque", preserve, hasTransparent, r.DrawOpaque)
+	if !overrideActive && r.HasPlanarReflections() {
+		enc := r.dev.BeginEncoder()
+		_ = r.RecordPlanarReflections(enc, colorClear(desc), nil)
+		r.dev.Submit(enc.Finish())
+	}
+	runPass("opaque", "opaque", preserve, hasTransparent, func(pass *gpu.RenderPass) {
+		r.DrawOpaque(pass)
+		if !overrideActive && r.HasPlanarReflections() {
+			r.DrawPlanarReflections(pass)
+		}
+	})
 	preserve = true
 	if !overrideActive && r.HasTransmission() && r.shading == ShadingLit {
 		enc := r.dev.BeginEncoder()
@@ -7217,6 +7288,7 @@ func (r *Renderer) Close() error {
 	r.hasViewportRect = false
 	r.hasScissorRect = false
 	var err error
+	err = errors.Join(err, r.closePlanarReflections())
 	err = errors.Join(err, r.closeTerrains())
 	for slot := range r.handles {
 		if r.handles[slot].alive {

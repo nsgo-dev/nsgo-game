@@ -963,6 +963,9 @@ func localObjectSize3D(o *ObjectDoc) (width, depth float64) {
 	if o.ReflectionProbe != nil && o.ReflectionProbe.Size != nil {
 		return float64(o.ReflectionProbe.Size[0]), float64(o.ReflectionProbe.Size[2])
 	}
+	if o.PlanarReflectionProbe != nil && o.PlanarReflectionProbe.Size != nil {
+		return float64(o.PlanarReflectionProbe.Size[0]), float64(o.PlanarReflectionProbe.Size[1])
+	}
 	if o.LightProbeGrid != nil && o.LightProbeGrid.Size != nil {
 		return float64(o.LightProbeGrid.Size[0]), float64(o.LightProbeGrid.Size[2])
 	}

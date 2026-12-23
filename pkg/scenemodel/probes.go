@@ -26,7 +26,9 @@ type ReflectionProbe struct {
 	Prefiltered *render3d.HDRCubemap
 }
 
-// WorldBounds returns the probe's capture origin and world-space axis-aligned influence box [boxMin, boxMax].
+// WorldBounds returns the probe's capture origin and world-space axis-aligned influence bounds [boxMin, boxMax].
+// For sphere-shaped probes, the local center is transformed by the node's world matrix and the local half-extents
+// are scaled by the node's world scale so rotation does not inflate the sphere's radius.
 func (p *ReflectionProbe) WorldBounds() (pos, boxMin, boxMax math3d.Vec3) {
 	if p == nil {
 		return pos, boxMin, boxMax
@@ -39,8 +41,19 @@ func (p *ReflectionProbe) WorldBounds() (pos, boxMin, boxMax math3d.Vec3) {
 	if p.Node == nil {
 		return math3d.Vec3Zero(), localAABB.Min, localAABB.Max
 	}
+	wm := p.Node.WorldMatrix()
 	pos = p.Node.WorldTransform().Pos
-	world := localAABB.Transform(p.Node.WorldMatrix())
+	if p.Doc.EffectiveShape() == sceneformat.ReflectionProbeShapeSphere {
+		localCenter := localAABB.Min.Add(localAABB.Max).Scale(0.5)
+		localHalf := localAABB.Max.Sub(localAABB.Min).Scale(0.5)
+		worldCenter := wm.TransformPoint(localCenter)
+		sx := math3d.Vec3{X: wm[0], Y: wm[1], Z: wm[2]}.Len()
+		sy := math3d.Vec3{X: wm[4], Y: wm[5], Z: wm[6]}.Len()
+		sz := math3d.Vec3{X: wm[8], Y: wm[9], Z: wm[10]}.Len()
+		worldHalf := math3d.Vec3{X: localHalf.X * sx, Y: localHalf.Y * sy, Z: localHalf.Z * sz}
+		return pos, worldCenter.Sub(worldHalf), worldCenter.Add(worldHalf)
+	}
+	world := localAABB.Transform(wm)
 	return pos, world.Min, world.Max
 }
 
@@ -53,8 +66,13 @@ func (p *ReflectionProbe) RuntimeProbe(gpuCube *render3d.GPUCubemap) *render3d.R
 	pos, bmin, bmax := p.WorldBounds()
 	disabled := p.Node != nil && (!p.Node.EffectiveVisible() || !p.Node.EffectiveEnabled())
 	baked := p.Prefiltered != nil && (gpuCube == nil || gpuCube.Valid())
+	shape := render3d.ReflectionProbeBox
+	if p.Doc.EffectiveShape() == sceneformat.ReflectionProbeShapeSphere {
+		shape = render3d.ReflectionProbeSphere
+	}
 	return &render3d.ReflectionProbe{
 		ID:            p.Object,
+		Shape:         shape,
 		Position:      pos,
 		BoxMin:        bmin,
 		BoxMax:        bmax,
@@ -65,6 +83,65 @@ func (p *ReflectionProbe) RuntimeProbe(gpuCube *render3d.GPUCubemap) *render3d.R
 		GPUCubemap:    gpuCube,
 		Baked:         baked,
 		Disabled:      disabled,
+	}
+}
+
+// PlanarReflectionProbe is a 3D planar reflection probe built from a scene object (sceneformat.ObjectDoc.PlanarReflectionProbe), linked to its scene3d.Node.
+type PlanarReflectionProbe struct {
+	// Node is the scene3d node placing and orienting the reflector plane (local XZ plane with +Y normal).
+	Node *scene3d.Node
+	// Object is the ID of the scene object the planar reflection probe belongs to.
+	Object string
+	// Doc is a copy of the source planar reflection probe definition.
+	Doc sceneformat.PlanarReflectionProbeDoc
+}
+
+// WorldPlane returns the world-space mirror plane (origin at Node's world origin, unit normal transformed from local +Y).
+func (p *PlanarReflectionProbe) WorldPlane() math3d.Plane {
+	if p == nil || p.Node == nil {
+		return math3d.PlaneFromPointNormal(math3d.Vec3Zero(), math3d.Vec3{Y: 1})
+	}
+	wm := p.Node.WorldMatrix()
+	origin := wm.TransformPoint(math3d.Vec3Zero())
+	normal := math3d.Vec3{Y: 1}
+	if nm, ok := math3d.NormalMatrix(wm); ok {
+		n := nm.MulVec3(normal)
+		if n.LenSq() > 1e-12 {
+			normal = n.Norm()
+		}
+	}
+	return math3d.PlaneFromPointNormal(origin, normal)
+}
+
+// WorldMatrix returns the world transform matrix of a unit XZ plane mesh ([-0.5, 0.5] in X and Z, normal +Y) scaled to Doc.EffectiveSize() and placed at Node's world transform.
+func (p *PlanarReflectionProbe) WorldMatrix() math3d.Mat4 {
+	if p == nil {
+		return math3d.Mat4Identity()
+	}
+	sz := p.Doc.EffectiveSize()
+	local := math3d.Scale(math3d.Vec3{X: sz[0], Y: 1, Z: sz[1]})
+	if p.Node == nil {
+		return local
+	}
+	return p.Node.WorldMatrix().Mul(local)
+}
+
+// ReflectorOptions converts Doc into render3d.ReflectorOptions for PlanarReflectionPass.DrawReflector.
+func (p *PlanarReflectionProbe) ReflectorOptions() render3d.ReflectorOptions {
+	if p == nil {
+		return render3d.DefaultReflectorOptions()
+	}
+	tint := p.Doc.EffectiveTint()
+	base := p.Doc.EffectiveBaseColor()
+	return render3d.ReflectorOptions{
+		Tint:          math3d.Vec3{X: tint[0], Y: tint[1], Z: tint[2]},
+		BaseColor:     math3d.Vec3{X: base[0], Y: base[1], Z: base[2]},
+		Reflectivity:  p.Doc.EffectiveIntensity(),
+		Roughness:     p.Doc.Roughness,
+		RoughnessFade: p.Doc.RoughnessFade,
+		FresnelPower:  p.Doc.FresnelPower,
+		FresnelF0:     p.Doc.EffectiveFresnelF0(),
+		Opacity:       p.Doc.EffectiveOpacity(),
 	}
 }
 
@@ -237,6 +314,18 @@ func (b *builder) buildReflectionProbe(o *sceneformat.ObjectDoc, n *scene3d.Node
 		}
 	}
 	b.built.ReflectionProbes = append(b.built.ReflectionProbes, rp)
+	return nil
+}
+
+func (b *builder) buildPlanarReflectionProbe(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
+	if o.PlanarReflectionProbe == nil {
+		return nil
+	}
+	b.built.PlanarReflectionProbes = append(b.built.PlanarReflectionProbes, &PlanarReflectionProbe{
+		Node:   n,
+		Object: o.ID,
+		Doc:    *o.PlanarReflectionProbe.Clone(),
+	})
 	return nil
 }
 

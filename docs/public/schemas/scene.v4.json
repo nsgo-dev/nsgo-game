@@ -6797,10 +6797,18 @@
           ]
         },
         "reflectionProbe": {
-          "description": "ReflectionProbe optionally attaches a local 3D reflection probe volume to this object, capturing reflections from its world position over its influence box. Version 4.",
+          "description": "ReflectionProbe optionally attaches a local 3D reflection probe volume to this object, capturing reflections from its world position over its influence box or sphere. Version 4.",
           "allOf": [
             {
               "$ref": "#/definitions/ReflectionProbeDoc"
+            }
+          ]
+        },
+        "planarReflectionProbe": {
+          "description": "PlanarReflectionProbe optionally attaches a 3D planar reflection probe to this object, placing the reflector plane in local XZ with normal +Y at its world transform. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PlanarReflectionProbeDoc"
             }
           ]
         },
@@ -7906,6 +7914,14 @@
             }
           ]
         },
+        "planarReflectionProbe": {
+          "description": "PlanarReflectionProbe replaces the 3D planar reflection probe attached to the object. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PlanarReflectionProbeDoc"
+            }
+          ]
+        },
         "lightProbeGrid": {
           "description": "LightProbeGrid replaces the 3D light probe grid attached to the object. Version 4.",
           "allOf": [
@@ -8843,6 +8859,89 @@
       },
       "additionalProperties": false
     },
+    "PlanarReflectionProbeDoc": {
+      "description": "PlanarReflectionProbeDoc configures a local 3D planar reflection probe attached to an object (ObjectDoc.PlanarReflectionProbe). The object's 3D world transform places and orients the mirror plane (local XZ plane with +Y normal), Size sets its local width and depth, and ClipOffset biases the oblique near-plane clip along the plane normal. Version 4.",
+      "type": "object",
+      "properties": {
+        "size": {
+          "description": "Size is the local-space [width, depth] extents of the reflector plane along X and Z; nil defaults to [10, 10]. When set, both axes must be finite and positive.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "clipOffset": {
+          "description": "ClipOffset biases the oblique near-plane clip along the plane normal in world units (positive clips slightly into the visible side; negative adds margin behind the plane to suppress seams). Must be finite.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "resolutionScale": {
+          "description": "ResolutionScale scales the offscreen reflection render target relative to the main viewport in (0, 1]; nil defaults to 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "intensity": {
+          "description": "Intensity scales reflection reflectivity in [0, 1]; nil defaults to 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "roughness": {
+          "description": "Roughness in [0, 1] softens the sampled planar reflection and feeds RoughnessFade attenuation.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "roughnessFade": {
+          "description": "RoughnessFade scales how strongly Roughness attenuates reflection visibility; 0 disables fade. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "fresnelPower": {
+          "description": "FresnelPower sets the Schlick Fresnel exponent (> 0 enables grazing-angle boost, e.g. 5; 0 keeps flat-mirror uniform reflectance). Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "fresnelF0": {
+          "description": "FresnelF0 sets the normal-incidence reflectance in [0, 1] when FresnelPower > 0; nil defaults to 0.04.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "tint": {
+          "description": "Tint multiplies the reflected linear RGB color; nil defaults to [1, 1, 1]. Every channel must be finite and non-negative.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "baseColor": {
+          "description": "BaseColor is the linear RGB backing surface color blended when intensity, Fresnel, or roughness fade reduces reflection; nil defaults to [0, 0, 0]. Every channel must be finite and non-negative.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "opacity": {
+          "description": "Opacity sets the reflector's output alpha in [0, 1]; nil defaults to 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": false
+    },
     "PlatformComponent": {
       "description": "Side-view 2D platformer character controller wrapping platformer.Controller and physics.CharacterBody.",
       "type": "object",
@@ -9221,11 +9320,19 @@
       "additionalProperties": false
     },
     "ReflectionProbeDoc": {
-      "description": "ReflectionProbeDoc configures a local 3D reflection probe attached to an object (ObjectDoc.ReflectionProbe). Its cubemap is captured at the object's 3D world position and blended across the axis-aligned influence box defined by Center and Size in local space. Version 4.",
+      "description": "ReflectionProbeDoc configures a local 3D reflection probe attached to an object (ObjectDoc.ReflectionProbe). Its cubemap is captured at the object's 3D world position and blended across the influence volume (axis-aligned box or inscribed sphere) defined by Shape, Center, and Size in local space. Version 4.",
       "type": "object",
       "properties": {
+        "shape": {
+          "description": "Shape selects the influence volume geometry: \"box\" (default when empty) or \"sphere\".",
+          "type": "string",
+          "enum": [
+            "box",
+            "sphere"
+          ]
+        },
         "center": {
-          "description": "Center is the optional local-space center [x, y, z] of the influence box relative to the object's origin; nil centers it at [0, 0, 0].",
+          "description": "Center is the optional local-space center [x, y, z] of the influence volume relative to the object's origin; nil centers it at [0, 0, 0].",
           "type": "array",
           "items": {
             "type": "number",
@@ -9234,7 +9341,7 @@
           }
         },
         "size": {
-          "description": "Size is the local-space [width, height, depth] extents of the influence box; nil defaults to [10, 10, 10]. When set, every axis must be finite and positive.",
+          "description": "Size is the local-space [width, height, depth] extents of the influence volume; nil defaults to [10, 10, 10]. When set, every axis must be finite and positive.",
           "type": "array",
           "items": {
             "type": "number",
@@ -9243,7 +9350,7 @@
           }
         },
         "blendDistance": {
-          "description": "BlendDistance is the inward fade width in world units from the influence box faces; 0 gives a sharp boundary. Must be finite and non-negative.",
+          "description": "BlendDistance is the inward fade width in world units from the influence volume boundary; 0 gives a sharp boundary. Must be finite and non-negative.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
@@ -9261,7 +9368,7 @@
           "maximum": 9223372036854776000
         },
         "boxProjection": {
-          "description": "BoxProjection enables parallax-corrected ray-AABB reflection lookup when true; nil defaults to true.",
+          "description": "BoxProjection enables parallax-corrected ray-volume reflection lookup when true; nil defaults to true.",
           "type": "boolean"
         },
         "resolution": {
@@ -9269,6 +9376,20 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 1024
+        },
+        "clipNear": {
+          "description": "ClipNear is the near clip plane distance used when capturing the probe cubemap; nil defaults to 0.05. Must be finite and positive.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "clipFar": {
+          "description": "ClipFar is the far clip plane distance used when capturing the probe cubemap; nil defaults to 200 (or clipNear + 200 when clipNear >= 200). Must be finite and greater than clipNear.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
         },
         "cubemap": {
           "description": "Cubemap optionally names the baked cubemap file by its slash-separated path from the project root: a Radiance .hdr or .pic image such as \"probes/room_refl.hdr\", prefiltered into roughness mips when the scene loads, or a KTX2 RGBA16F or RGBA32F cubemap such as \"probes/room_refl.ktx2\", whose mip levels are already the prefiltered roughness levels.",

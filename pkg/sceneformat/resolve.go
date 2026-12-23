@@ -950,6 +950,9 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	if ov.ReflectionProbe != nil {
 		o.ReflectionProbe = ov.ReflectionProbe.Clone()
 	}
+	if ov.PlanarReflectionProbe != nil {
+		o.PlanarReflectionProbe = ov.PlanarReflectionProbe.Clone()
+	}
 	if ov.LightProbeGrid != nil {
 		o.LightProbeGrid = ov.LightProbeGrid.Clone()
 	}
@@ -1255,6 +1258,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.Light = o.Light.Clone()
 	out.Camera = o.Camera.Clone()
 	out.ReflectionProbe = o.ReflectionProbe.Clone()
+	out.PlanarReflectionProbe = o.PlanarReflectionProbe.Clone()
 	out.LightProbeGrid = o.LightProbeGrid.Clone()
 	out.FogVolume = o.FogVolume.Clone()
 	out.SmokeDomain = o.SmokeDomain.Clone()
@@ -1361,6 +1365,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.Light = ov.Light.Clone()
 		c.Camera = ov.Camera.Clone()
 		c.ReflectionProbe = ov.ReflectionProbe.Clone()
+		c.PlanarReflectionProbe = ov.PlanarReflectionProbe.Clone()
 		c.LightProbeGrid = ov.LightProbeGrid.Clone()
 		c.FogVolume = ov.FogVolume.Clone()
 		c.SmokeDomain = ov.SmokeDomain.Clone()
