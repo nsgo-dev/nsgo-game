@@ -264,6 +264,10 @@ type Stats struct {
 	StaticTriangles int
 	CoveredTexels   int
 	Probes          int
+	// Device names the tracing backend that ran the bake ("gpu-rayquery" or "cpu").
+	Device string
+	// FallbackReason explains why a bake that supplied GPUDevice or Hardware ran on the CPU instead, or is empty when it ran on GPU or no GPU device was requested.
+	FallbackReason string
 }
 
 // BakeResult holds the encoded files and metadata produced by [BakeScene].

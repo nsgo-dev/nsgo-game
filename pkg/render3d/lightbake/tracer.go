@@ -618,11 +618,24 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 	// Use GPU RayQuery compute baking when available and supported by the scene's materials;
 	// if BLAS/TLAS scene setup fails or the scene has no visible GPU triangles, fall back cleanly to CPU.
 	var rqSc *rqScene
-	if dev, wait, lastErr, ok := opts.rayQueryDevice(); ok && rt.canUseFullRayQueryBake() {
-		sc, rqErr := buildRayQueryScene(dev, wait, lastErr, rt, false)
-		if rqErr == nil && sc != nil {
-			rqSc = sc
-			defer rqSc.Close()
+	bakeDevice := "cpu"
+	var fallbackReason string
+	if opts.GPUDevice != nil || opts.Hardware != nil {
+		if dev, wait, lastErr, ok := opts.rayQueryDevice(); !ok {
+			fallbackReason = "device does not support RayQuery compute"
+		} else if reason := rt.rayQueryFallbackReason(); reason != "" {
+			fallbackReason = reason
+		} else {
+			sc, rqErr := buildRayQueryScene(dev, wait, lastErr, rt, false)
+			if rqErr != nil {
+				fallbackReason = fmt.Sprintf("rayquery scene build: %v", rqErr)
+			} else if sc == nil {
+				fallbackReason = "no visible GPU triangles"
+			} else {
+				rqSc = sc
+				defer rqSc.Close()
+				bakeDevice = "gpu-rayquery"
+			}
 		}
 	}
 
@@ -716,6 +729,8 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 			Objects:         len(bakedObjs),
 			StaticTriangles: len(bvhTris),
 			CoveredTexels:   totalCovered,
+			Device:          bakeDevice,
+			FallbackReason:  fallbackReason,
 		},
 	}, nil
 }

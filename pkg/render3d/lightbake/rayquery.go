@@ -4,8 +4,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"image/color"
 	"iter"
 	"math"
+	"reflect"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -18,15 +20,21 @@ const (
 
 	rqWorkgroupSize = 64
 
-	rqParamsSize         = 10 * 16 // 10 vec4s (160 bytes)
-	rqTriStride          = 9 * 16  // 9 vec4<f32>s (144 bytes)
-	rqLightStride        = 5 * 16  // 5 vec4<f32>s (80 bytes)
-	rqEmissiveStride     = 1 * 16  // 1 vec4<f32> (16 bytes)
-	rqTexelWorkStride    = 3 * 16  // 3 vec4<f32>s (48 bytes)
-	rqProbeWorkStride    = 1 * 16  // 1 vec4<f32> (16 bytes)
-	rqCamRayStride       = 3 * 16  // 3 vec4s (48 bytes)
-	rqCamHitStride       = 2 * 16  // 2 vec4<f32>s (32 bytes)
-	rqMaxAlphaMaskPixels = 1 << 22
+	rqParamsSize       = 10 * 16 // 10 vec4s (160 bytes)
+	rqTriStride        = 8 * 16  // 8 vec4s (128 bytes)
+	rqLightStride      = 9 * 16  // 9 vec4<f32>s (144 bytes)
+	rqEmissiveStride   = 1 * 16  // 1 vec4<f32> (16 bytes)
+	rqTexelWorkStride  = 3 * 16  // 3 vec4<f32>s (48 bytes)
+	rqProbeWorkStride  = 1 * 16  // 1 vec4<f32> (16 bytes)
+	rqCamRayStride     = 3 * 16  // 3 vec4s (48 bytes)
+	rqCamHitStride     = 2 * 16  // 2 vec4<f32>s (32 bytes)
+	rqMaxTexturePixels = 1 << 25 // 32M RGBA8 pixels (128 MiB)
+
+	rqNoneU32 uint32 = 0xffffffff
+
+	rqMatFlagAlphaMask    uint32 = 1 << 0
+	rqMatFlagVertexColors uint32 = 1 << 1
+	rqMatFlagTriplanar    uint32 = 1 << 2
 
 	rqFlagDirectional   uint32 = 1 << 0
 	rqFlagSkyEnabled    uint32 = 1 << 1
@@ -88,160 +96,195 @@ func (o CameraRenderOptions) rayQueryDevice() (dev *gpu.Device, wait func(), las
 }
 
 // canUseFullRayQueryBake reports whether rt's materials and lights are fully represented by
-// the GPU RayQuery lightmap/probe path-tracing compute shader. Scenes using diffuse/emissive
-// color textures, vertex colors, triplanar projection, spot or point projector cookies, point or spot
-// lights with a Radius, or area lights with a narrowed Spread fall back to
-// the exact CPU path tracer; scalar and textured AlphaMask cutouts run directly on GPU RayQuery.
+// the GPU RayQuery lightmap/probe path-tracing compute shader. Textured diffuse/emissive
+// materials (with UV transforms, wrap/filter modes, and sRGB decoding), vertex colors,
+// triplanar projection, scalar/textured/vertex-colored/triplanar AlphaMask cutouts, and spot
+// light projector cookies all run directly on GPU RayQuery. Scenes using non-effect AlphaBlend
+// materials, point light cubemap projector cookies, point or spot lights with a Radius, area
+// lights with a narrowed Spread, or textures exceeding the GPU storage budget fall back to the
+// exact CPU path tracer.
 func (rt *rayTracer) canUseFullRayQueryBake() bool {
+	return rt.rayQueryFallbackReason() == ""
+}
+
+// rayQueryFallbackReason returns an empty string when rt can run on the GPU RayQuery bake
+// shaders, or a human-readable explanation naming the material, light, or limit that forces a
+// CPU fallback.
+func (rt *rayTracer) rayQueryFallbackReason() string {
 	if rt == nil || len(rt.tris) == 0 {
-		return false
+		return "no geometry"
 	}
-	for _, sc := range rt.spotCookies {
-		if sc != nil {
-			return false
+	for i, sc := range rt.spotCookies {
+		if sc != nil && sc.point {
+			return fmt.Sprintf("light %d: point projector cookie", i)
 		}
 	}
 	for i := range rt.lights {
-		if l := &rt.lights[i]; l.isSphere() || l.narrowed() {
-			return false
+		l := &rt.lights[i]
+		if l.isSphere() {
+			return fmt.Sprintf("light %d: finite radius", i)
 		}
+		if l.narrowed() {
+			return fmt.Sprintf("light %d: narrowed area spread", i)
+		}
+	}
+	seenImgs := make(map[image.Image]struct{})
+	var totalPixels int64
+	countImg := func(img image.Image) bool {
+		if isNilImage(img) {
+			return true
+		}
+		if reflect.ValueOf(img).Comparable() {
+			if _, ok := seenImgs[img]; ok {
+				return true
+			}
+			seenImgs[img] = struct{}{}
+		}
+		b := img.Bounds()
+		w, h := b.Dx(), b.Dy()
+		if w <= 0 || h <= 0 {
+			return true
+		}
+		totalPixels += int64(w) * int64(h)
+		return totalPixels <= rqMaxTexturePixels
 	}
 	for i := range rt.materials {
 		m := &rt.materials[i]
-		if m.EmissiveTexture != nil || m.VertexColors || m.Triplanar {
-			return false
-		}
 		if m.AlphaMode == render3d.AlphaBlend && !m.isEffect() {
-			return false
+			return fmt.Sprintf("material %d: alpha blend", i)
 		}
-		if m.BaseColorTexture != nil {
-			// AlphaMask cutout blockers with uniform or zero albedo run on GPU RayQuery;
-			// textured diffuse albedo or oversized alpha masks fall back to CPU for exact sampling.
-			if m.AlphaMode != render3d.AlphaMask {
-				return false
-			}
-			b := m.BaseColorTexture.Bounds()
-			w, h := b.Dx(), b.Dy()
-			if w <= 0 || h <= 0 || w*h > rqMaxAlphaMaskPixels {
-				return false
-			}
-			if m.BaseColor != (math3d.Vec3{}) {
-				if _, ok := constantStraightLinearRGB(m.BaseColorTexture); !ok {
-					return false
-				}
-			}
+		if !countImg(m.BaseColorTexture) || !countImg(m.EmissiveTexture) {
+			return fmt.Sprintf("material %d: textures exceed GPU RayQuery storage budget", i)
 		}
 	}
-	return true
-}
-
-// constantStraightLinearRGB reports whether img has a uniform straight-alpha linear sRGB color across
-// all non-transparent pixels (within 1e-4) and returns that linear RGB multiplier. Huge textures (>65536 px)
-// return false so callers fall back to CPU without scanning megapixel images.
-func constantStraightLinearRGB(img image.Image) (math3d.Vec3, bool) {
-	if img == nil {
-		return math3d.Vec3One(), true
-	}
-	b := img.Bounds()
-	if b.Empty() {
-		return math3d.Vec3One(), true
-	}
-	if b.Dx()*b.Dy() > 65536 {
-		return math3d.Vec3{}, false
-	}
-	tex := decodeRGBATexture(img, true)
-	var ref math3d.Vec3
-	hasRef := false
-	for _, p := range tex.pix {
-		if p.W <= 0 {
+	for i, sc := range rt.spotCookies {
+		if sc == nil || sc.point || len(sc.pixels) == 0 || sc.w <= 0 || sc.h <= 0 {
 			continue
 		}
-		if !hasRef {
-			ref = math3d.Vec3{X: p.X, Y: p.Y, Z: p.Z}
-			hasRef = true
-			continue
-		}
-		if math.Abs(float64(p.X-ref.X)) > 1e-4 ||
-			math.Abs(float64(p.Y-ref.Y)) > 1e-4 ||
-			math.Abs(float64(p.Z-ref.Z)) > 1e-4 {
-			return math3d.Vec3{}, false
+		if i < len(rt.lights) && !isNilImage(rt.lights[i].Projector) {
+			if !countImg(rt.lights[i].Projector) {
+				return fmt.Sprintf("light %d: projector texture exceeds GPU RayQuery storage budget", i)
+			}
+		} else {
+			totalPixels += int64(sc.w) * int64(sc.h)
+			if totalPixels > rqMaxTexturePixels {
+				return fmt.Sprintf("light %d: projector texture exceeds GPU RayQuery storage budget", i)
+			}
 		}
 	}
-	if !hasRef {
-		return math3d.Vec3One(), true
-	}
-	return ref, true
+	return ""
 }
 
 // --- Shared BLAS/TLAS + Scene Buffer Builder ---
 
-type rqAlphaMaskTable struct {
-	headers []uint32 // 8 uint32s per mask: dataOffsetWords, width, height, alphaBits, addrU, addrV, nearest, cutoffBits
-	pixels  []uint32 // packed alpha bytes (4 bytes per uint32)
-	byMat   []int32  // material index -> mask index (-1 if none)
+// rqTextureTable packs straight-alpha RGBA8 textures (base color, emissive, and spot cookies)
+// into a single deduplicated u32 storage buffer.
+type rqTextureTable struct {
+	headers     []uint32 // 4 uint32s per texture: dataOffsetWords, width, height, 0
+	pixels      []uint32 // 1 uint32 per RGBA8 pixel (R | G<<8 | B<<16 | A<<24)
+	imgCache    map[image.Image]int32
+	cookieCache map[*byte]int32
+	maxPixels   int
 }
 
-func buildRQAlphaMaskTable(mats []Material, cameraMode bool) rqAlphaMaskTable {
-	t := rqAlphaMaskTable{byMat: make([]int32, len(mats))}
-	for i := range t.byMat {
-		t.byMat[i] = -1
+func newRQTextureTable(maxPixels int) *rqTextureTable {
+	if maxPixels <= 0 {
+		maxPixels = rqMaxTexturePixels
 	}
-	for mi := range mats {
-		m := &mats[mi]
-		if m.AlphaMode != render3d.AlphaMask || m.BaseColorTexture == nil {
-			continue
-		}
-		// In cameraMode, Triplanar and VertexColors alpha masks are resolved by the host retry path.
-		if cameraMode && (m.Triplanar || m.VertexColors) {
-			continue
-		}
-		// Match camera_maps.go: passes = (alpha * va * texAlpha) < alphaCutoff.
-		// Cutoff <= 0 (with non-negative alpha) is always opaque; alpha <= 0 with cutoff > 0 is always cut out.
-		if m.AlphaCutoff <= 0 || m.Alpha <= 0 {
-			continue
-		}
-		b := m.BaseColorTexture.Bounds()
-		w, h := b.Dx(), b.Dy()
-		if w <= 0 || h <= 0 || w*h > rqMaxAlphaMaskPixels {
-			continue
-		}
-		var addrU, addrV, nearest uint32
-		if s := m.Samplers.BaseColor; s != nil {
-			addrU = rqAddressMode(s.AddressU)
-			addrV = rqAddressMode(s.AddressV)
-			if s.MagFilter == gpu.FilterNearest {
-				nearest = 1
-			}
-		}
-		maskIdx := int32(len(t.headers) / 8)
-		dataWordOff := uint32(len(t.pixels))
-		t.headers = append(
-			t.headers,
-			dataWordOff,
-			uint32(w),
-			uint32(h),
-			math.Float32bits(m.Alpha),
-			addrU,
-			addrV,
-			nearest,
-			math.Float32bits(m.AlphaCutoff),
-		)
+	return &rqTextureTable{
+		imgCache:    make(map[image.Image]int32),
+		cookieCache: make(map[*byte]int32),
+		maxPixels:   maxPixels,
+	}
+}
 
-		totalPx := w * h
-		words := (totalPx + 3) / 4
-		start := len(t.pixels)
-		t.pixels = append(t.pixels, make([]uint32, words)...)
+func (t *rqTextureTable) addImage(img image.Image) (int32, bool) {
+	if isNilImage(img) {
+		return -1, true
+	}
+	comparable := reflect.ValueOf(img).Comparable()
+	if comparable {
+		if idx, ok := t.imgCache[img]; ok {
+			return idx, true
+		}
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return -1, true
+	}
+	totalPx := w * h
+	if len(t.pixels)+totalPx > t.maxPixels {
+		return -1, false
+	}
+	texIdx := int32(len(t.headers) / 4)
+	dataWordOff := uint32(len(t.pixels))
+	t.headers = append(t.headers, dataWordOff, uint32(w), uint32(h), 0)
+	start := len(t.pixels)
+	t.pixels = append(t.pixels, make([]uint32, totalPx)...)
+	if src, ok := img.(*image.NRGBA); ok {
 		for py := range h {
+			rowOff := start + py*w
 			for px := range w {
-				_, _, _, a16 := m.BaseColorTexture.At(b.Min.X+px, b.Min.Y+py).RGBA()
-				a8 := uint32(a16 >> 8)
-				idx := py*w + px
-				t.pixels[start+idx/4] |= a8 << (uint(idx%4) * 8)
+				off := src.PixOffset(b.Min.X+px, b.Min.Y+py)
+				t.pixels[rowOff+px] = uint32(src.Pix[off]) |
+					uint32(src.Pix[off+1])<<8 |
+					uint32(src.Pix[off+2])<<16 |
+					uint32(src.Pix[off+3])<<24
 			}
 		}
-		t.byMat[mi] = maskIdx
+	} else {
+		for py := range h {
+			rowOff := start + py*w
+			for px := range w {
+				c := color.NRGBAModel.Convert(img.At(b.Min.X+px, b.Min.Y+py)).(color.NRGBA)
+				t.pixels[rowOff+px] = uint32(c.R) |
+					uint32(c.G)<<8 |
+					uint32(c.B)<<16 |
+					uint32(c.A)<<24
+			}
+		}
 	}
-	return t
+	if comparable {
+		t.imgCache[img] = texIdx
+	}
+	return texIdx, true
+}
+
+func (t *rqTextureTable) addCookie(sc *spotCookie, img image.Image) (int32, bool) {
+	if sc == nil || len(sc.pixels) == 0 || sc.w <= 0 || sc.h <= 0 || len(sc.pixels) < sc.w*sc.h*4 {
+		return -1, true
+	}
+	if !isNilImage(img) && reflect.ValueOf(img).Comparable() {
+		if idx, ok := t.imgCache[img]; ok {
+			return idx, true
+		}
+	}
+	pixKey := &sc.pixels[0]
+	if idx, ok := t.cookieCache[pixKey]; ok {
+		return idx, true
+	}
+	totalPx := sc.w * sc.h
+	if len(t.pixels)+totalPx > t.maxPixels {
+		return -1, false
+	}
+	texIdx := int32(len(t.headers) / 4)
+	dataWordOff := uint32(len(t.pixels))
+	t.headers = append(t.headers, dataWordOff, uint32(sc.w), uint32(sc.h), 0)
+	start := len(t.pixels)
+	t.pixels = append(t.pixels, make([]uint32, totalPx)...)
+	for i := range totalPx {
+		off := i * 4
+		t.pixels[start+i] = uint32(sc.pixels[off+0]) |
+			uint32(sc.pixels[off+1])<<8 |
+			uint32(sc.pixels[off+2])<<16 |
+			uint32(sc.pixels[off+3])<<24
+	}
+	t.cookieCache[pixKey] = texIdx
+	if !isNilImage(img) && reflect.ValueOf(img).Comparable() {
+		t.imgCache[img] = texIdx
+	}
+	return texIdx, true
 }
 
 func rqAddressMode(a gpu.AddressMode) uint32 {
@@ -255,24 +298,35 @@ func rqAddressMode(a gpu.AddressMode) uint32 {
 	}
 }
 
-func (t *rqAlphaMaskTable) packBytes() []byte {
-	maskCount := uint32(len(t.headers) / 8)
-	if maskCount == 0 {
+func rqSamplerBits(s *render3d.SamplerOptions) uint32 {
+	if s == nil {
+		return 0
+	}
+	bits := rqAddressMode(s.AddressU) | (rqAddressMode(s.AddressV) << 2)
+	if s.MagFilter == gpu.FilterNearest {
+		bits |= 1 << 4
+	}
+	return bits
+}
+
+func (t *rqTextureTable) packBytes() []byte {
+	texCount := uint32(len(t.headers) / 4)
+	if texCount == 0 {
 		return make([]byte, 16)
 	}
-	// Layout: [0] = maskCount, [1..3] = pad, [4 .. 4+maskCount*8) = headers (with dataOffset adjusted to absolute word index), [4+maskCount*8 ..) = pixel words.
+	// Layout: [0] = texCount, [1..3] = pad, [4 .. 4+texCount*4) = headers (with dataOffset adjusted to absolute word index), [4+texCount*4 ..) = pixel words.
 	headerStart := uint32(4)
-	pixelStart := headerStart + maskCount*8
+	pixelStart := headerStart + texCount*4
 	totalWords := int(pixelStart) + len(t.pixels)
 	out := make([]byte, totalWords*4)
-	binary.LittleEndian.PutUint32(out[0:], maskCount)
-	for i := range int(maskCount) {
-		base := (int(headerStart) + i*8) * 4
-		h := t.headers[i*8 : (i+1)*8]
+	binary.LittleEndian.PutUint32(out[0:], texCount)
+	for i := range int(texCount) {
+		base := (int(headerStart) + i*4) * 4
+		h := t.headers[i*4 : (i+1)*4]
 		binary.LittleEndian.PutUint32(out[base+0:], pixelStart+h[0])
-		for k := 1; k < 8; k++ {
-			binary.LittleEndian.PutUint32(out[base+k*4:], h[k])
-		}
+		binary.LittleEndian.PutUint32(out[base+4:], h[1])
+		binary.LittleEndian.PutUint32(out[base+8:], h[2])
+		binary.LittleEndian.PutUint32(out[base+12:], h[3])
 	}
 	for i, w := range t.pixels {
 		binary.LittleEndian.PutUint32(out[(int(pixelStart)+i)*4:], w)
@@ -292,8 +346,9 @@ type rqScene struct {
 	triBuf      *gpu.Buffer
 	lightBuf    *gpu.Buffer
 	emissiveBuf *gpu.Buffer
-	alphaBuf    *gpu.Buffer
+	texBuf      *gpu.Buffer
 	skyCubeBuf  *gpu.Buffer
+	matAuxBuf   *gpu.Buffer
 
 	// origToGPU maps original bvhTriangle index -> contiguous GPU triangle index (-1 if excluded).
 	origToGPU []int32
@@ -326,12 +381,12 @@ func (s *rqScene) Close() {
 		}
 	}
 	s.vertBufs = nil
-	for _, buf := range []*gpu.Buffer{s.triBuf, s.lightBuf, s.emissiveBuf, s.alphaBuf, s.skyCubeBuf} {
+	for _, buf := range []*gpu.Buffer{s.triBuf, s.lightBuf, s.emissiveBuf, s.texBuf, s.skyCubeBuf, s.matAuxBuf} {
 		if buf != nil {
 			_ = buf.Close()
 		}
 	}
-	s.triBuf, s.lightBuf, s.emissiveBuf, s.alphaBuf, s.skyCubeBuf = nil, nil, nil, nil, nil
+	s.triBuf, s.lightBuf, s.emissiveBuf, s.texBuf, s.skyCubeBuf, s.matAuxBuf = nil, nil, nil, nil, nil, nil
 }
 
 type rqBucketKey struct {
@@ -360,15 +415,121 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 		sc.origToGPU[i] = -1
 	}
 
-	alphaTable := buildRQAlphaMaskTable(rt.materials, cameraMode)
-	matTexRGB := make([]math3d.Vec3, len(rt.materials))
+	maxTexPixels := rqMaxTexturePixels
+	if lim := dev.Limits(); lim.MaxStorageBufferBindingSize > 4096 {
+		if devMax := int((lim.MaxStorageBufferBindingSize - 4096) / 4); devMax < maxTexPixels {
+			maxTexPixels = devMax
+		}
+	}
+	texTable := newRQTextureTable(maxTexPixels)
+
+	baseTexIdx := make([]int32, len(rt.materials))
+	emissiveTexIdx := make([]int32, len(rt.materials))
+	matHasVColor := make([]bool, len(rt.materials))
+	matHasTriplanar := make([]bool, len(rt.materials))
+	matAuxBytes := make([]byte, 0, max(len(rt.materials), 1)*64)
+
+	appendF32 := func(dst []byte, vals ...float32) []byte {
+		for _, v := range vals {
+			dst = binary.LittleEndian.AppendUint32(dst, math.Float32bits(v))
+		}
+		return dst
+	}
+	appendU32 := func(dst []byte, vals ...uint32) []byte {
+		for _, v := range vals {
+			dst = binary.LittleEndian.AppendUint32(dst, v)
+		}
+		return dst
+	}
+
 	for mi := range rt.materials {
-		matTexRGB[mi] = math3d.Vec3One()
+		baseTexIdx[mi] = -1
+		emissiveTexIdx[mi] = -1
 		m := &rt.materials[mi]
-		if !cameraMode && m.AlphaMode == render3d.AlphaMask && m.BaseColorTexture != nil {
-			if rgb, ok := constantStraightLinearRGB(m.BaseColorTexture); ok {
-				matTexRGB[mi] = rgb
+		cm := rt.mapsFor(mi)
+		matHasVColor[mi] = cm != nil && cm.vertexColors
+		matHasTriplanar[mi] = cm != nil && cm.triplanar
+
+		if !isNilImage(m.BaseColorTexture) {
+			needBase := !cameraMode || (m.AlphaMode == render3d.AlphaMask && m.AlphaCutoff > 0 && (m.Alpha > 0 || matHasVColor[mi]))
+			if needBase {
+				idx, ok := texTable.addImage(m.BaseColorTexture)
+				if !ok && !cameraMode {
+					sc.Close()
+					return nil, fmt.Errorf("lightbake: rayquery material %d base texture exceeds GPU storage budget", mi)
+				}
+				if ok {
+					baseTexIdx[mi] = idx
+				}
 			}
+		}
+		if !cameraMode && !isNilImage(m.EmissiveTexture) {
+			idx, ok := texTable.addImage(m.EmissiveTexture)
+			if !ok {
+				sc.Close()
+				return nil, fmt.Errorf("lightbake: rayquery material %d emissive texture exceeds GPU storage budget", mi)
+			}
+			emissiveTexIdx[mi] = idx
+		}
+
+		kd := 1 - math3d.Clamp(m.Metallic, 0, 1)
+		albedo := math3d.Vec3{
+			X: nonNegativeOrZero(m.BaseColor.X) * kd,
+			Y: nonNegativeOrZero(m.BaseColor.Y) * kd,
+			Z: nonNegativeOrZero(m.BaseColor.Z) * kd,
+		}
+		uv := m.UVTransform.Normalized()
+		baseU32 := rqNoneU32
+		if baseTexIdx[mi] >= 0 {
+			baseU32 = uint32(baseTexIdx[mi])
+		}
+		emU32 := rqNoneU32
+		if emissiveTexIdx[mi] >= 0 {
+			emU32 = uint32(emissiveTexIdx[mi])
+		}
+		samplerBits := rqSamplerBits(m.Samplers.BaseColor) | (rqSamplerBits(m.Samplers.Emissive) << 8)
+		var matFlags uint32
+		if m.AlphaMode == render3d.AlphaMask {
+			matFlags |= rqMatFlagAlphaMask
+		}
+		if matHasVColor[mi] {
+			matFlags |= rqMatFlagVertexColors
+		}
+		if matHasTriplanar[mi] {
+			matFlags |= rqMatFlagTriplanar
+		}
+		matAuxBytes = appendF32(matAuxBytes,
+			albedo.X, albedo.Y, albedo.Z, m.Alpha,
+			m.Emissive.X, m.Emissive.Y, m.Emissive.Z, m.AlphaCutoff,
+			uv.Scale[0], uv.Scale[1], uv.Offset[0], uv.Offset[1],
+		)
+		matAuxBytes = appendU32(matAuxBytes, baseU32, emU32, samplerBits, matFlags)
+	}
+
+	var cookieTexIdx []int32
+	if !cameraMode && len(rt.spotCookies) > 0 {
+		cookieTexIdx = make([]int32, len(rt.lights))
+		for i := range cookieTexIdx {
+			cookieTexIdx[i] = -2
+		}
+		for i, c := range rt.spotCookies {
+			if i >= len(cookieTexIdx) || c == nil || c.point {
+				continue
+			}
+			if len(c.pixels) == 0 || c.w <= 0 || c.h <= 0 {
+				cookieTexIdx[i] = -1
+				continue
+			}
+			var img image.Image
+			if i < len(rt.lights) {
+				img = rt.lights[i].Projector
+			}
+			idx, ok := texTable.addCookie(c, img)
+			if !ok {
+				sc.Close()
+				return nil, fmt.Errorf("lightbake: rayquery light %d cookie exceeds GPU storage budget", i)
+			}
+			cookieTexIdx[i] = idx
 		}
 	}
 
@@ -403,14 +564,15 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 		if t.matIdx >= 0 && t.matIdx < len(rt.materials) {
 			m := &rt.materials[t.matIdx]
 			if m.AlphaMode == render3d.AlphaMask {
-				if m.AlphaCutoff <= 0 && m.Alpha >= 0 {
+				hasVC := matHasVColor[t.matIdx] && t.origIdx >= 0 && t.origIdx < len(rt.triData.colors)
+				if m.AlphaCutoff <= 0 && m.Alpha >= 0 && !hasVC {
 					opaque = true
-				} else if !m.VertexColors && m.Alpha <= 0 && m.AlphaCutoff > 0 {
+				} else if !hasVC && m.Alpha <= 0 && m.AlphaCutoff > 0 {
 					continue // completely cut out
-				} else if cameraMode && (m.Triplanar || m.VertexColors || (m.BaseColorTexture != nil && alphaTable.byMat[t.matIdx] < 0)) {
-					// Mark opaque in BLAS so GPU reports the hit and host retry resolves it accurately via rt.bvh.alpha.passes.
+				} else if cameraMode && !isNilImage(m.BaseColorTexture) && baseTexIdx[t.matIdx] < 0 {
+					// Texture did not fit GPU budget in camera mode: mark opaque so host retry resolves it accurately via rt.bvh.alpha.passes.
 					opaque = true
-				} else if alphaTable.byMat[t.matIdx] >= 0 {
+				} else if baseTexIdx[t.matIdx] >= 0 || hasVC {
 					opaque = false
 				} else if m.Alpha < m.AlphaCutoff {
 					continue // scalar cutout
@@ -444,13 +606,6 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 	triBytes := make([]byte, 0, totalGPUTriCount*rqTriStride)
 	instances := make([]gpu.TLASInstance, 0, len(bucketOrder))
 
-	appendF32 := func(dst []byte, vals ...float32) []byte {
-		for _, v := range vals {
-			dst = binary.LittleEndian.AppendUint32(dst, math.Float32bits(v))
-		}
-		return dst
-	}
-
 	for bi, key := range bucketOrder {
 		idxs := buckets[key]
 		baseTriIdx := uint32(len(sc.gpuToOrig))
@@ -466,45 +621,50 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 			sc.origToGPU[origIdx] = gpuIdx
 			sc.gpuToOrig = append(sc.gpuToOrig, int32(origIdx))
 
-			var albedo, emissive math3d.Vec3
-			var maskIdx int32 = -1
-			uv0, uv1, uv2 := t.uv0, t.uv1, t.uv2
+			matIdxU32 := rqNoneU32
+			vcOff := rqNoneU32
+			locOff := rqNoneU32
 			if t.matIdx >= 0 && t.matIdx < len(rt.materials) {
-				m := &rt.materials[t.matIdx]
-				kd := 1 - math3d.Clamp(m.Metallic, 0, 1)
-				texRGB := matTexRGB[t.matIdx]
-				albedo = math3d.Vec3{
-					X: max(m.BaseColor.X*texRGB.X*kd, 0),
-					Y: max(m.BaseColor.Y*texRGB.Y*kd, 0),
-					Z: max(m.BaseColor.Z*texRGB.Z*kd, 0),
+				matIdxU32 = uint32(t.matIdx)
+				if matHasVColor[t.matIdx] && t.origIdx >= 0 && t.origIdx < len(rt.triData.colors) {
+					vcOff = uint32(len(matAuxBytes) / 16)
+					c := &rt.triData.colors[t.origIdx]
+					matAuxBytes = appendF32(matAuxBytes,
+						c[0].X, c[0].Y, c[0].Z, c[0].W,
+						c[1].X, c[1].Y, c[1].Z, c[1].W,
+						c[2].X, c[2].Y, c[2].Z, c[2].W,
+					)
 				}
-				emissive = m.Emissive
-				maskIdx = alphaTable.byMat[t.matIdx]
-				if maskIdx >= 0 {
-					sc.hasAlphaMasks = true
-					uv0 = applyUVTransform2D(uv0, m.UVTransform)
-					uv1 = applyUVTransform2D(uv1, m.UVTransform)
-					uv2 = applyUVTransform2D(uv2, m.UVTransform)
+				if matHasTriplanar[t.matIdx] && t.origIdx >= 0 && t.origIdx < len(rt.triData.locals) {
+					locOff = uint32(len(matAuxBytes) / 16)
+					lc := &rt.triData.locals[t.origIdx]
+					matAuxBytes = appendF32(matAuxBytes,
+						lc[0].pos.X, lc[0].pos.Y, lc[0].pos.Z, 0,
+						lc[1].pos.X, lc[1].pos.Y, lc[1].pos.Z, 0,
+						lc[2].pos.X, lc[2].pos.Y, lc[2].pos.Z, 0,
+						lc[0].normal.X, lc[0].normal.Y, lc[0].normal.Z, 0,
+						lc[1].normal.X, lc[1].normal.Y, lc[1].normal.Z, 0,
+						lc[2].normal.X, lc[2].normal.Y, lc[2].normal.Z, 0,
+					)
 				}
 			}
-			var flags float32
+			var triFlags uint32
 			if t.doubleSided {
-				flags += 1
+				triFlags |= 1
 			}
-			if maskIdx >= 0 {
-				flags += 2
+			if !key.opaque {
+				sc.hasAlphaMasks = true
 			}
 			triBytes = appendF32(triBytes,
-				t.v0.X, t.v0.Y, t.v0.Z, flags,
-				t.e1.X, t.e1.Y, t.e1.Z, float32(maskIdx),
+				t.v0.X, t.v0.Y, t.v0.Z, t.uv0.X,
+				t.e1.X, t.e1.Y, t.e1.Z, t.uv0.Y,
 				t.e2.X, t.e2.Y, t.e2.Z, t.area,
-				t.n0.X, t.n0.Y, t.n0.Z, uv0.X,
-				t.n1.X, t.n1.Y, t.n1.Z, uv0.Y,
-				t.n2.X, t.n2.Y, t.n2.Z, uv1.X,
-				t.faceNormal.X, t.faceNormal.Y, t.faceNormal.Z, uv1.Y,
-				albedo.X, albedo.Y, albedo.Z, uv2.X,
-				emissive.X, emissive.Y, emissive.Z, uv2.Y,
+				t.n0.X, t.n0.Y, t.n0.Z, t.uv1.X,
+				t.n1.X, t.n1.Y, t.n1.Z, t.uv1.Y,
+				t.n2.X, t.n2.Y, t.n2.Z, t.uv2.X,
+				t.faceNormal.X, t.faceNormal.Y, t.faceNormal.Z, t.uv2.Y,
 			)
+			triBytes = appendU32(triBytes, triFlags, matIdxU32, vcOff, locOff)
 		}
 
 		vb, err := dev.CreateBuffer(nil, gpu.BufferDesc{
@@ -599,7 +759,7 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 	}
 
 	// Upload static lights buffer.
-	lightBytes := packRQLights(rt.lights)
+	lightBytes := packRQLights(rt.lights, rt.spotCookies, cookieTexIdx)
 	sc.numLights = uint32(len(rt.lights))
 	if len(lightBytes) == 0 {
 		lightBytes = make([]byte, rqLightStride)
@@ -630,11 +790,11 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 		return nil, err
 	}
 
-	// Upload alpha mask buffer.
-	sc.alphaBuf, err = dev.CreateBuffer(nil, gpu.BufferDesc{
-		Label: "lightbake.rq.alphamask",
+	// Upload packed RGBA8 texture table (base color, emissive, and spot cookies).
+	sc.texBuf, err = dev.CreateBuffer(nil, gpu.BufferDesc{
+		Label: "lightbake.rq.textures",
 		Usage: gpu.UsageStorage,
-		Data:  alphaTable.packBytes(),
+		Data:  texTable.packBytes(),
 	})
 	if err != nil {
 		sc.Close()
@@ -654,21 +814,24 @@ func buildRayQueryScene(dev *gpu.Device, wait func(), lastErr func() error, rt *
 		return nil, err
 	}
 
+	// Upload material table + per-triangle vertex color and triplanar local corner attributes.
+	if len(matAuxBytes) == 0 {
+		matAuxBytes = make([]byte, 16)
+	}
+	sc.matAuxBuf, err = dev.CreateBuffer(nil, gpu.BufferDesc{
+		Label: "lightbake.rq.mataux",
+		Usage: gpu.UsageStorage,
+		Data:  matAuxBytes,
+	})
+	if err != nil {
+		sc.Close()
+		return nil, err
+	}
+
 	return sc, nil
 }
 
-func applyUVTransform2D(uv math3d.Vec2, tr render3d.UVTransform) math3d.Vec2 {
-	sx, sy := tr.Scale[0], tr.Scale[1]
-	if sx == 0 && sy == 0 {
-		sx, sy = 1, 1
-	}
-	return math3d.Vec2{
-		X: uv.X*sx + tr.Offset[0],
-		Y: uv.Y*sy + tr.Offset[1],
-	}
-}
-
-func packRQLights(lights []StaticLight) []byte {
+func packRQLights(lights []StaticLight, cookies []*spotCookie, cookieTexIdx []int32) []byte {
 	if len(lights) == 0 {
 		return nil
 	}
@@ -766,12 +929,25 @@ func packRQLights(lights []StaticLight) []byte {
 		default:
 			intensity = 0
 		}
+		var cookieRX, cookieRY, cookieRW [4]float32
+		var cookieMeta float32 = -2
+		if l.Kind == LightSpot && i < len(cookies) && cookies[i] != nil && !cookies[i].point && i < len(cookieTexIdx) {
+			vp := cookies[i].vp
+			cookieRX = [4]float32{vp[0], vp[4], vp[8], vp[12]}
+			cookieRY = [4]float32{vp[1], vp[5], vp[9], vp[13]}
+			cookieRW = [4]float32{vp[3], vp[7], vp[11], vp[15]}
+			cookieMeta = float32(cookieTexIdx[i])
+		}
 		appendF32(
 			pos.X, pos.Y, pos.Z, float32(l.Kind),
 			dir.X, dir.Y, dir.Z, intensity,
 			color.X, color.Y, color.Z, rng,
 			coneScale, coneOffset, angleOrW, height,
 			right.X, right.Y, right.Z, shape,
+			cookieRX[0], cookieRX[1], cookieRX[2], cookieRX[3],
+			cookieRY[0], cookieRY[1], cookieRY[2], cookieRY[3],
+			cookieRW[0], cookieRW[1], cookieRW[2], cookieRW[3],
+			cookieMeta, 0, 0, 0,
 		)
 	}
 	return out
@@ -969,15 +1145,14 @@ struct RQParams {
 }
 
 struct RQTri {
-	v0_flags: vec4<f32>,    // v0.xyz, flags (bit0=doubleSided, bit1=alphaMask)
-	e1_mask: vec4<f32>,     // e1.xyz, maskIdx
-	e2_area: vec4<f32>,     // e2.xyz, area
-	n0_u0: vec4<f32>,       // n0.xyz, uv0.x
-	n1_v0: vec4<f32>,       // n1.xyz, uv0.y
-	n2_u1: vec4<f32>,       // n2.xyz, uv1.x
-	fn_v1: vec4<f32>,       // fn.xyz, uv1.y
-	albedo_u2: vec4<f32>,   // albedo.xyz, uv2.x
-	emissive_v2: vec4<f32>, // emissive.xyz, uv2.y
+	v0_u0: vec4<f32>,   // v0.xyz, uv0.x
+	e1_v0: vec4<f32>,   // e1.xyz, uv0.y
+	e2_area: vec4<f32>, // e2.xyz, area
+	n0_u1: vec4<f32>,   // n0.xyz, uv1.x
+	n1_v1: vec4<f32>,   // n1.xyz, uv1.y
+	n2_u2: vec4<f32>,   // n2.xyz, uv2.x
+	fn_v2: vec4<f32>,   // fn.xyz, uv2.y
+	meta: vec4<u32>,    // flags (bit0=doubleSided), mat_idx, vcolor_off, local_off (0xffffffff=none)
 }
 
 struct RQLight {
@@ -986,6 +1161,10 @@ struct RQLight {
 	color_range: vec4<f32>,   // color.xyz, range
 	spot_area: vec4<f32>,     // coneScale, coneOffset, angle_or_width, height
 	right_shape: vec4<f32>,   // right.xyz, shape (0=rect,1=disk)
+	cookie_rx: vec4<f32>,     // spot cookie VP row 0
+	cookie_ry: vec4<f32>,     // spot cookie VP row 1
+	cookie_rw: vec4<f32>,     // spot cookie VP row 3
+	cookie_meta: vec4<f32>,   // x: -2=none, -1=frustum white, >=0=tex_idx
 }
 
 @group(0) @binding(0) var rq_scene: acceleration_structure;
@@ -995,8 +1174,11 @@ struct RQLight {
 @group(0) @binding(4) var<storage, read> emissives: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> work: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> output: array<vec4<f32>>;
-@group(0) @binding(7) var<storage, read> alpha_masks: array<u32>;
+@group(0) @binding(7) var<storage, read> textures: array<u32>;
 @group(0) @binding(8) var<storage, read> sky_cube: array<vec4<f32>>;
+@group(0) @binding(9) var<storage, read> materials_aux: array<vec4<u32>>;
+
+const RQ_NONE_U32: u32 = 0xffffffffu;
 
 fn safe_norm(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 	let l2 = dot(v, v);
@@ -1058,77 +1240,305 @@ fn wrap_texel_idx(idx_f: f32, n_u: u32, mode: u32) -> u32 {
 	return u32(clamp(mi, 0, n_i - 1));
 }
 
-fn alpha_mask_texel(data_off: u32, w: u32, px: u32, py: u32) -> f32 {
-	let lin = py * w + px;
-	let word = alpha_masks[data_off + (lin >> 2u)];
-	let a8 = (word >> ((lin & 3u) * 8u)) & 255u;
-	return f32(a8) * (1.0 / 255.0);
+fn srgb_to_linear_ch(s: f32) -> f32 {
+	if (s <= 0.04045) {
+		return s * (1.0 / 12.92);
+	}
+	return pow((s + 0.055) * (1.0 / 1.055), 2.4);
 }
 
-fn alpha_mask_passes(tri_idx: u32, bary: vec2<f32>) -> bool {
-	let tri = tris[tri_idx];
-	let mask_idx_f = tri.e1_mask.w;
-	if (mask_idx_f < 0.0) {
-		return true;
+fn tex_fetch_srgb_rgba(data_off: u32, w: u32, px: u32, py: u32) -> vec4<f32> {
+	let word = textures[data_off + py * w + px];
+	let r = srgb_to_linear_ch(f32(word & 255u) * (1.0 / 255.0));
+	let g = srgb_to_linear_ch(f32((word >> 8u) & 255u) * (1.0 / 255.0));
+	let b = srgb_to_linear_ch(f32((word >> 16u) & 255u) * (1.0 / 255.0));
+	let a = f32((word >> 24u) & 255u) * (1.0 / 255.0);
+	return vec4<f32>(r, g, b, a);
+}
+
+fn tex_fetch_alpha(data_off: u32, w: u32, px: u32, py: u32) -> f32 {
+	let word = textures[data_off + py * w + px];
+	return f32((word >> 24u) & 255u) * (1.0 / 255.0);
+}
+
+fn sample_tex_srgb(tex_idx: u32, uv: vec2<f32>, sampler_bits: u32) -> vec4<f32> {
+	let tex_count = textures[0];
+	if (tex_idx >= tex_count) {
+		return vec4<f32>(1.0);
 	}
-	let mask_count = alpha_masks[0];
-	let mi = u32(mask_idx_f);
-	if (mi >= mask_count) {
-		return true;
+	let hb = 4u + tex_idx * 4u;
+	let data_off = textures[hb + 0u];
+	let w = textures[hb + 1u];
+	let h = textures[hb + 2u];
+	if (w == 0u || h == 0u) {
+		return vec4<f32>(1.0);
 	}
-	let hb = 4u + mi * 8u;
-	let data_off = alpha_masks[hb + 0u];
-	let w = alpha_masks[hb + 1u];
-	let h = alpha_masks[hb + 2u];
-	let base_alpha = bitcast<f32>(alpha_masks[hb + 3u]);
-	let addr_u = alpha_masks[hb + 4u];
-	let addr_v = alpha_masks[hb + 5u];
-	let nearest = alpha_masks[hb + 6u];
-	let cutoff = bitcast<f32>(alpha_masks[hb + 7u]);
-	if (cutoff <= 0.0 && base_alpha >= 0.0) {
-		return true;
-	}
-	if (base_alpha <= 0.0 || w == 0u || h == 0u) {
-		return false;
-	}
-	let bw = max(1.0 - bary.x - bary.y, 0.0);
-	let uv0 = vec2<f32>(tri.n0_u0.w, tri.n1_v0.w);
-	let uv1 = vec2<f32>(tri.n2_u1.w, tri.fn_v1.w);
-	let uv2 = vec2<f32>(tri.albedo_u2.w, tri.emissive_v2.w);
-	let uv = uv0 * bw + uv1 * bary.x + uv2 * bary.y;
-	var tex_alpha: f32 = 0.0;
+	let addr_u = sampler_bits & 3u;
+	let addr_v = (sampler_bits >> 2u) & 3u;
+	let nearest = (sampler_bits >> 4u) & 1u;
 	if (nearest != 0u) {
 		let fx = floor(uv.x * f32(w));
 		let fy = floor(uv.y * f32(h));
 		if (!(fx == fx) || !(fy == fy)) {
-			tex_alpha = alpha_mask_texel(data_off, w, 0u, 0u);
-		} else {
-			let px = wrap_texel_idx(fx, w, addr_u);
-			let py = wrap_texel_idx(fy, h, addr_v);
-			tex_alpha = alpha_mask_texel(data_off, w, px, py);
+			return tex_fetch_srgb_rgba(data_off, w, 0u, 0u);
 		}
-	} else {
-		let fx = uv.x * f32(w) - 0.5;
-		let fy = uv.y * f32(h) - 0.5;
-		if (!(fx == fx) || !(fy == fy)) {
-			tex_alpha = alpha_mask_texel(data_off, w, 0u, 0u);
-		} else {
-			let x0f = floor(fx);
-			let y0f = floor(fy);
-			let tx = fx - x0f;
-			let ty = fy - y0f;
-			let x0 = wrap_texel_idx(x0f, w, addr_u);
-			let y0 = wrap_texel_idx(y0f, h, addr_v);
-			let x1 = wrap_texel_idx(x0f + 1.0, w, addr_u);
-			let y1 = wrap_texel_idx(y0f + 1.0, h, addr_v);
-			let a00 = alpha_mask_texel(data_off, w, x0, y0);
-			let a10 = alpha_mask_texel(data_off, w, x1, y0);
-			let a01 = alpha_mask_texel(data_off, w, x0, y1);
-			let a11 = alpha_mask_texel(data_off, w, x1, y1);
-			tex_alpha = mix(mix(a00, a10, tx), mix(a01, a11, tx), ty);
-		}
+		let px = wrap_texel_idx(fx, w, addr_u);
+		let py = wrap_texel_idx(fy, h, addr_v);
+		return tex_fetch_srgb_rgba(data_off, w, px, py);
 	}
-	return base_alpha * tex_alpha >= cutoff;
+	let fx = uv.x * f32(w) - 0.5;
+	let fy = uv.y * f32(h) - 0.5;
+	if (!(fx == fx) || !(fy == fy)) {
+		return tex_fetch_srgb_rgba(data_off, w, 0u, 0u);
+	}
+	let x0f = floor(fx);
+	let y0f = floor(fy);
+	let tx = fx - x0f;
+	let ty = fy - y0f;
+	let x0 = wrap_texel_idx(x0f, w, addr_u);
+	let y0 = wrap_texel_idx(y0f, h, addr_v);
+	let x1 = wrap_texel_idx(x0f + 1.0, w, addr_u);
+	let y1 = wrap_texel_idx(y0f + 1.0, h, addr_v);
+	let c00 = tex_fetch_srgb_rgba(data_off, w, x0, y0);
+	let c10 = tex_fetch_srgb_rgba(data_off, w, x1, y0);
+	let c01 = tex_fetch_srgb_rgba(data_off, w, x0, y1);
+	let c11 = tex_fetch_srgb_rgba(data_off, w, x1, y1);
+	return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
+}
+
+fn sample_tex_alpha(tex_idx: u32, uv: vec2<f32>, sampler_bits: u32) -> f32 {
+	let tex_count = textures[0];
+	if (tex_idx >= tex_count) {
+		return 1.0;
+	}
+	let hb = 4u + tex_idx * 4u;
+	let data_off = textures[hb + 0u];
+	let w = textures[hb + 1u];
+	let h = textures[hb + 2u];
+	if (w == 0u || h == 0u) {
+		return 1.0;
+	}
+	let addr_u = sampler_bits & 3u;
+	let addr_v = (sampler_bits >> 2u) & 3u;
+	let nearest = (sampler_bits >> 4u) & 1u;
+	if (nearest != 0u) {
+		let fx = floor(uv.x * f32(w));
+		let fy = floor(uv.y * f32(h));
+		if (!(fx == fx) || !(fy == fy)) {
+			return tex_fetch_alpha(data_off, w, 0u, 0u);
+		}
+		let px = wrap_texel_idx(fx, w, addr_u);
+		let py = wrap_texel_idx(fy, h, addr_v);
+		return tex_fetch_alpha(data_off, w, px, py);
+	}
+	let fx = uv.x * f32(w) - 0.5;
+	let fy = uv.y * f32(h) - 0.5;
+	if (!(fx == fx) || !(fy == fy)) {
+		return tex_fetch_alpha(data_off, w, 0u, 0u);
+	}
+	let x0f = floor(fx);
+	let y0f = floor(fy);
+	let tx = fx - x0f;
+	let ty = fy - y0f;
+	let x0 = wrap_texel_idx(x0f, w, addr_u);
+	let y0 = wrap_texel_idx(y0f, h, addr_v);
+	let x1 = wrap_texel_idx(x0f + 1.0, w, addr_u);
+	let y1 = wrap_texel_idx(y0f + 1.0, h, addr_v);
+	let a00 = tex_fetch_alpha(data_off, w, x0, y0);
+	let a10 = tex_fetch_alpha(data_off, w, x1, y0);
+	let a01 = tex_fetch_alpha(data_off, w, x0, y1);
+	let a11 = tex_fetch_alpha(data_off, w, x1, y1);
+	return mix(mix(a00, a10, tx), mix(a01, a11, tx), ty);
+}
+
+fn non_neg_f32(v: f32) -> f32 {
+	if (v > 0.0) {
+		return v;
+	}
+	return 0.0;
+}
+
+fn eval_tri_vcolor(tri: RQTri, bary: vec2<f32>) -> vec4<f32> {
+	let vo = tri.meta.z;
+	if (vo == RQ_NONE_U32) {
+		return vec4<f32>(1.0);
+	}
+	let bw = max(1.0 - bary.x - bary.y, 0.0);
+	let c0 = bitcast<vec4<f32>>(materials_aux[vo + 0u]);
+	let c1 = bitcast<vec4<f32>>(materials_aux[vo + 1u]);
+	let c2 = bitcast<vec4<f32>>(materials_aux[vo + 2u]);
+	return c0 * bw + c1 * bary.x + c2 * bary.y;
+}
+
+fn sample_tri_srgb(tri: RQTri, bary: vec2<f32>, uv_tr: vec4<f32>, tex_idx: u32, sampler_bits: u32) -> vec4<f32> {
+	let bw = max(1.0 - bary.x - bary.y, 0.0);
+	let lo = tri.meta.w;
+	if (lo != RQ_NONE_U32) {
+		let p0 = bitcast<vec4<f32>>(materials_aux[lo + 0u]).xyz;
+		let p1 = bitcast<vec4<f32>>(materials_aux[lo + 1u]).xyz;
+		let p2 = bitcast<vec4<f32>>(materials_aux[lo + 2u]).xyz;
+		let ln0 = bitcast<vec4<f32>>(materials_aux[lo + 3u]).xyz;
+		let ln1 = bitcast<vec4<f32>>(materials_aux[lo + 4u]).xyz;
+		let ln2 = bitcast<vec4<f32>>(materials_aux[lo + 5u]).xyz;
+		let lp = p0 * bw + p1 * bary.x + p2 * bary.y;
+		let ln_raw = ln0 * bw + ln1 * bary.x + ln2 * bary.y;
+		let l2 = dot(ln_raw, ln_raw);
+		var ln = vec3<f32>(0.0, 1.0, 0.0);
+		if (l2 > 1e-12 && l2 < 1e30) {
+			ln = ln_raw / sqrt(l2);
+		}
+		let ax = max(abs(ln.x), 1e-4);
+		let ay = max(abs(ln.y), 1e-4);
+		let az = max(abs(ln.z), 1e-4);
+		let ax2 = ax * ax;
+		let ay2 = ay * ay;
+		let az2 = az * az;
+		let wx = ax2 * ax2;
+		let wy = ay2 * ay2;
+		let wz = az2 * az2;
+		let inv_w = 1.0 / max(wx + wy + wz, 1e-6);
+		let uv_x = vec2<f32>(lp.z, -lp.y) * uv_tr.xy + uv_tr.zw;
+		let uv_y = vec2<f32>(lp.x, lp.z) * uv_tr.xy + uv_tr.zw;
+		let uv_z = vec2<f32>(lp.x, -lp.y) * uv_tr.xy + uv_tr.zw;
+		let cx = sample_tex_srgb(tex_idx, uv_x, sampler_bits);
+		let cy = sample_tex_srgb(tex_idx, uv_y, sampler_bits);
+		let cz = sample_tex_srgb(tex_idx, uv_z, sampler_bits);
+		return cx * (wx * inv_w) + cy * (wy * inv_w) + cz * (wz * inv_w);
+	}
+	let uv0 = vec2<f32>(tri.v0_u0.w, tri.e1_v0.w);
+	let uv1 = vec2<f32>(tri.n0_u1.w, tri.n1_v1.w);
+	let uv2 = vec2<f32>(tri.n2_u2.w, tri.fn_v2.w);
+	let uv = (uv0 * bw + uv1 * bary.x + uv2 * bary.y) * uv_tr.xy + uv_tr.zw;
+	return sample_tex_srgb(tex_idx, uv, sampler_bits);
+}
+
+fn sample_tri_alpha(tri: RQTri, bary: vec2<f32>, uv_tr: vec4<f32>, tex_idx: u32, sampler_bits: u32) -> f32 {
+	let bw = max(1.0 - bary.x - bary.y, 0.0);
+	let lo = tri.meta.w;
+	if (lo != RQ_NONE_U32) {
+		let p0 = bitcast<vec4<f32>>(materials_aux[lo + 0u]).xyz;
+		let p1 = bitcast<vec4<f32>>(materials_aux[lo + 1u]).xyz;
+		let p2 = bitcast<vec4<f32>>(materials_aux[lo + 2u]).xyz;
+		let ln0 = bitcast<vec4<f32>>(materials_aux[lo + 3u]).xyz;
+		let ln1 = bitcast<vec4<f32>>(materials_aux[lo + 4u]).xyz;
+		let ln2 = bitcast<vec4<f32>>(materials_aux[lo + 5u]).xyz;
+		let lp = p0 * bw + p1 * bary.x + p2 * bary.y;
+		let ln_raw = ln0 * bw + ln1 * bary.x + ln2 * bary.y;
+		let l2 = dot(ln_raw, ln_raw);
+		var ln = vec3<f32>(0.0, 1.0, 0.0);
+		if (l2 > 1e-12 && l2 < 1e30) {
+			ln = ln_raw / sqrt(l2);
+		}
+		let ax = max(abs(ln.x), 1e-4);
+		let ay = max(abs(ln.y), 1e-4);
+		let az = max(abs(ln.z), 1e-4);
+		let ax2 = ax * ax;
+		let ay2 = ay * ay;
+		let az2 = az * az;
+		let wx = ax2 * ax2;
+		let wy = ay2 * ay2;
+		let wz = az2 * az2;
+		let inv_w = 1.0 / max(wx + wy + wz, 1e-6);
+		let uv_x = vec2<f32>(lp.z, -lp.y) * uv_tr.xy + uv_tr.zw;
+		let uv_y = vec2<f32>(lp.x, lp.z) * uv_tr.xy + uv_tr.zw;
+		let uv_z = vec2<f32>(lp.x, -lp.y) * uv_tr.xy + uv_tr.zw;
+		let ax_v = sample_tex_alpha(tex_idx, uv_x, sampler_bits);
+		let ay_v = sample_tex_alpha(tex_idx, uv_y, sampler_bits);
+		let az_v = sample_tex_alpha(tex_idx, uv_z, sampler_bits);
+		return ax_v * (wx * inv_w) + ay_v * (wy * inv_w) + az_v * (wz * inv_w);
+	}
+	let uv0 = vec2<f32>(tri.v0_u0.w, tri.e1_v0.w);
+	let uv1 = vec2<f32>(tri.n0_u1.w, tri.n1_v1.w);
+	let uv2 = vec2<f32>(tri.n2_u2.w, tri.fn_v2.w);
+	let uv = (uv0 * bw + uv1 * bary.x + uv2 * bary.y) * uv_tr.xy + uv_tr.zw;
+	return sample_tex_alpha(tex_idx, uv, sampler_bits);
+}
+
+fn eval_tri_albedo(tri: RQTri, bary: vec2<f32>) -> vec3<f32> {
+	let mi = tri.meta.y;
+	if (mi == RQ_NONE_U32) {
+		return vec3<f32>(0.0);
+	}
+	let mb = mi * 4u;
+	var col = bitcast<vec4<f32>>(materials_aux[mb + 0u]).xyz;
+	let uv_tr = bitcast<vec4<f32>>(materials_aux[mb + 2u]);
+	let info = materials_aux[mb + 3u];
+	if (info.x != RQ_NONE_U32) {
+		let s = sample_tri_srgb(tri, bary, uv_tr, info.x, info.z & 255u);
+		col = col * s.xyz;
+	}
+	if (tri.meta.z != RQ_NONE_U32) {
+		let vc = eval_tri_vcolor(tri, bary);
+		col = vec3<f32>(
+			non_neg_f32(col.x * non_neg_f32(vc.x)),
+			non_neg_f32(col.y * non_neg_f32(vc.y)),
+			non_neg_f32(col.z * non_neg_f32(vc.z)),
+		);
+	}
+	return vec3<f32>(non_neg_f32(col.x), non_neg_f32(col.y), non_neg_f32(col.z));
+}
+
+fn eval_tri_emissive(tri: RQTri, bary: vec2<f32>) -> vec3<f32> {
+	let mi = tri.meta.y;
+	if (mi == RQ_NONE_U32) {
+		return vec3<f32>(0.0);
+	}
+	let mb = mi * 4u;
+	var em = bitcast<vec4<f32>>(materials_aux[mb + 1u]).xyz;
+	let uv_tr = bitcast<vec4<f32>>(materials_aux[mb + 2u]);
+	let info = materials_aux[mb + 3u];
+	if (info.y != RQ_NONE_U32) {
+		let s = sample_tri_srgb(tri, bary, uv_tr, info.y, (info.z >> 8u) & 255u);
+		em = em * s.xyz;
+	}
+	return em;
+}
+
+fn alpha_mask_passes(tri_idx: u32, bary: vec2<f32>) -> bool {
+	let tri = tris[tri_idx];
+	let mi = tri.meta.y;
+	if (mi == RQ_NONE_U32) {
+		return true;
+	}
+	let mb = mi * 4u;
+	let info = materials_aux[mb + 3u];
+	if ((info.w & 1u) == 0u) {
+		return true;
+	}
+	let base_alpha = bitcast<vec4<f32>>(materials_aux[mb + 0u]).w;
+	let cutoff = bitcast<vec4<f32>>(materials_aux[mb + 1u]).w;
+	let uv_tr = bitcast<vec4<f32>>(materials_aux[mb + 2u]);
+	var opacity = base_alpha;
+	if (tri.meta.z != RQ_NONE_U32) {
+		opacity = opacity * eval_tri_vcolor(tri, bary).w;
+	}
+	if (info.x != RQ_NONE_U32) {
+		opacity = opacity * sample_tri_alpha(tri, bary, uv_tr, info.x, info.z & 255u);
+	}
+	return opacity >= cutoff;
+}
+
+fn eval_spot_cookie(l: RQLight, pos: vec3<f32>) -> vec3<f32> {
+	let cidx = l.cookie_meta.x;
+	if (cidx < -1.5) {
+		return vec3<f32>(1.0);
+	}
+	let p4 = vec4<f32>(pos, 1.0);
+	let cw = dot(l.cookie_rw, p4);
+	if (!(cw > 1e-6)) {
+		return vec3<f32>(0.0);
+	}
+	let inv_w = 1.0 / cw;
+	let u = dot(l.cookie_rx, p4) * inv_w * 0.5 + 0.5;
+	let v = 0.5 - dot(l.cookie_ry, p4) * inv_w * 0.5;
+	if (!(u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0)) {
+		return vec3<f32>(0.0);
+	}
+	if (cidx < -0.5) {
+		return vec3<f32>(1.0);
+	}
+	// Bilinear clamp-to-edge (addrU=1, addrV=1, nearest=0 -> sampler_bits = 5u).
+	return sample_tex_srgb(u32(cidx + 0.5), vec2<f32>(u, v), 5u).xyz;
 }
 
 fn trace_closest(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, cull_mask: u32) -> RayIntersection {
@@ -1317,10 +1727,17 @@ fn eval_direct_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, track_dir: 
 		if (ndotl <= 0.0) {
 			continue;
 		}
+		var cookie = vec3<f32>(1.0);
+		if (kind == 2u) {
+			cookie = eval_spot_cookie(l, pos);
+			if (!(cookie.x > 0.0 || cookie.y > 0.0 || cookie.z > 0.0)) {
+				continue;
+			}
+		}
 		if (trace_occluded(orig, to_light, RQ_SHADOW_TMIN, max_t)) {
 			continue;
 		}
-		let c = l.color_range.xyz * (intensity * atten * ndotl * RQ_INV_PI);
+		let c = l.color_range.xyz * cookie * (intensity * atten * ndotl * RQ_INV_PI);
 		res.rad = res.rad + c;
 		if (track_dir) {
 			let lum = luminance3(c);
@@ -1480,7 +1897,7 @@ fn sample_direct_emissive(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, rng: pt
 	let su0 = sqrt(rng_f32(rng));
 	let b1 = rng_f32(rng) * su0;
 	let b2 = su0 - b1;
-	let qpt = tri.v0_flags.xyz + tri.e1_mask.xyz * b1 + tri.e2_area.xyz * b2;
+	let qpt = tri.v0_u0.xyz + tri.e1_v0.xyz * b1 + tri.e2_area.xyz * b2;
 	let delta = qpt - pos;
 	let dist_sq = dot(delta, delta);
 	if (dist_sq < 1e-6) {
@@ -1492,8 +1909,8 @@ fn sample_direct_emissive(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, rng: pt
 	if (cos_surf <= 0.0) {
 		return res;
 	}
-	var cos_emit = dot(tri.fn_v1.xyz, -ldir);
-	let dbl = (u32(tri.v0_flags.w + 0.5) & 1u) != 0u;
+	var cos_emit = dot(tri.fn_v2.xyz, -ldir);
+	let dbl = (tri.meta.x & 1u) != 0u;
 	if (dbl) {
 		cos_emit = abs(cos_emit);
 	}
@@ -1507,7 +1924,7 @@ fn sample_direct_emissive(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, rng: pt
 	}
 	let geom = (cos_surf * cos_emit) / max(dist_sq, 1e-4);
 	let weight = geom * RQ_INV_PI / max(et.z, 1e-12);
-	let c = clamp_rad(tri.emissive_v2.xyz * weight, RQ_MAX_SAMPLE_CLAMP);
+	let c = clamp_rad(eval_tri_emissive(tri, vec2<f32>(b1, b2)) * weight, RQ_MAX_SAMPLE_CLAMP);
 	res.rad = c;
 	if (track_dir) {
 		let lum = luminance3(c);
@@ -1519,9 +1936,9 @@ fn sample_direct_emissive(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, rng: pt
 
 fn hit_normals(tri: RQTri, bary: vec2<f32>, ray_dir: vec3<f32>) -> array<vec3<f32>, 2> {
 	let bw = max(1.0 - bary.x - bary.y, 0.0);
-	var n = safe_norm(tri.n0_u0.xyz * bw + tri.n1_v0.xyz * bary.x + tri.n2_u1.xyz * bary.y, tri.fn_v1.xyz);
-	var fn_v = tri.fn_v1.xyz;
-	let dbl = (u32(tri.v0_flags.w + 0.5) & 1u) != 0u;
+	var n = safe_norm(tri.n0_u1.xyz * bw + tri.n1_v1.xyz * bary.x + tri.n2_u2.xyz * bary.y, tri.fn_v2.xyz);
+	var fn_v = tri.fn_v2.xyz;
+	let dbl = (tri.meta.x & 1u) != 0u;
 	if (dbl && dot(fn_v, ray_dir) > 0.0) {
 		n = -n;
 		fn_v = -fn_v;
@@ -1541,7 +1958,7 @@ fn trace_indirect_path(start_orig: vec3<f32>, start_dir: vec3<f32>, max_bounces:
 			break;
 		}
 		let tri = tris[h.instance_custom_data + h.primitive_index];
-		let albedo = tri.albedo_u2.xyz;
+		let albedo = eval_tri_albedo(tri, h.barycentrics);
 		throughput = throughput * albedo;
 		if (throughput.x < 1e-4 && throughput.y < 1e-4 && throughput.z < 1e-4) {
 			break;
@@ -1750,10 +2167,17 @@ fn bake_probes(@builtin(global_invocation_id) gid: vec3<u32>) {
 			}
 			max_t = max(dist - RQ_NORMAL_BIAS, RQ_SHADOW_TMIN);
 		}
+		var cookie = vec3<f32>(1.0);
+		if (kind == 2u) {
+			cookie = eval_spot_cookie(l, pos);
+			if (!(cookie.x > 0.0 || cookie.y > 0.0 || cookie.z > 0.0)) {
+				continue;
+			}
+		}
 		if (trace_occluded(pos, to_light, RQ_SHADOW_TMIN, max_t)) {
 			continue;
 		}
-		let e = l.color_range.xyz * (intensity * atten);
+		let e = l.color_range.xyz * cookie * (intensity * atten);
 		sh_add_dir(&sh, to_light, e, 1.0);
 	}
 
@@ -1772,8 +2196,8 @@ fn bake_probes(@builtin(global_invocation_id) gid: vec3<u32>) {
 			rad = eval_sky(dir);
 		} else {
 			let tri = tris[h.instance_custom_data + h.primitive_index];
-			rad = tri.emissive_v2.xyz;
-			let albedo = tri.albedo_u2.xyz;
+			rad = eval_tri_emissive(tri, h.barycentrics);
+			let albedo = eval_tri_albedo(tri, h.barycentrics);
 			if (albedo.x > 1e-4 || albedo.y > 1e-4 || albedo.z > 1e-4) {
 				let hit_pos = pos + dir * h.t;
 				let norms = hit_normals(tri, h.barycentrics, dir);
@@ -1850,7 +2274,7 @@ fn probe_validity(@builtin(global_invocation_id) gid: vec3<u32>) {
 			continue;
 		}
 		let tri = tris[h.instance_custom_data + h.primitive_index];
-		let dbl = (u32(tri.v0_flags.w + 0.5) & 1u) != 0u;
+		let dbl = (tri.meta.x & 1u) != 0u;
 		if (!dbl && !h.front_face) {
 			backface_hits = backface_hits + 1u;
 			let w = 1.0 / max(h.t, 0.05);
@@ -1860,7 +2284,7 @@ fn probe_validity(@builtin(global_invocation_id) gid: vec3<u32>) {
 				min_back_dir = dir;
 			}
 		} else {
-			var fn_v = tri.fn_v1.xyz;
+			var fn_v = tri.fn_v2.xyz;
 			if (dbl && dot(fn_v, dir) > 0.0) {
 				fn_v = -fn_v;
 			}
@@ -1963,6 +2387,7 @@ func (sc *rqScene) runCompute(spec rqDispatchSpec) ([]byte, error) {
 		{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
 		{Binding: 7, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
 		{Binding: 8, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+		{Binding: 9, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("lightbake: rayquery bind group layout %s: %w", spec.label, err)
@@ -2018,8 +2443,9 @@ func (sc *rqScene) runCompute(spec rqDispatchSpec) ([]byte, error) {
 		{Binding: 4, Buffer: sc.emissiveBuf},
 		{Binding: 5, Buffer: workBuf},
 		{Binding: 6, Buffer: outBuf},
-		{Binding: 7, Buffer: sc.alphaBuf},
+		{Binding: 7, Buffer: sc.texBuf},
 		{Binding: 8, Buffer: sc.skyCubeBuf},
+		{Binding: 9, Buffer: sc.matAuxBuf},
 	})
 	if err != nil {
 		return nil, err
@@ -2346,6 +2772,7 @@ func (rt *rayTracer) renderCameraRayQuery(
 		{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
 		{Binding: 7, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
 		{Binding: 8, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+		{Binding: 9, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
 	})
 	if err != nil {
 		return err
@@ -2406,8 +2833,9 @@ func (rt *rayTracer) renderCameraRayQuery(
 		{Binding: 4, Buffer: sc.emissiveBuf},
 		{Binding: 5, Buffer: rayBuf},
 		{Binding: 6, Buffer: hitBuf},
-		{Binding: 7, Buffer: sc.alphaBuf},
+		{Binding: 7, Buffer: sc.texBuf},
 		{Binding: 8, Buffer: sc.skyCubeBuf},
+		{Binding: 9, Buffer: sc.matAuxBuf},
 	})
 	if err != nil {
 		return err

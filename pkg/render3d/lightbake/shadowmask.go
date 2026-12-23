@@ -375,6 +375,10 @@ func BakeShadowmask(scene *Scene, mixedLights []ShadowmaskLight, opts Options) (
 		}
 	}
 
+	var fallbackReason string
+	if opts.GPUDevice != nil || opts.Hardware != nil {
+		fallbackReason = "mixed shadowmask bake"
+	}
 	return &LowLevelBakeResult{
 		Atlases: atlases,
 		Objects: bakedObjs,
@@ -384,6 +388,8 @@ func BakeShadowmask(scene *Scene, mixedLights []ShadowmaskLight, opts Options) (
 			Objects:         len(bakedObjs),
 			StaticTriangles: len(bvhTris),
 			CoveredTexels:   totalCovered,
+			Device:          "cpu",
+			FallbackReason:  fallbackReason,
 		},
 	}, smAtlases, nil
 }
