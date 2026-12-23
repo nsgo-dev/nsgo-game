@@ -641,3 +641,122 @@ func TestSpatial2DEdgeCasesInitialOcclusionAndBatchUpdate(t *testing.T) {
 	}
 	pbLoopOcc.Stop()
 }
+
+func TestListener2DFarModeClampAndCull(t *testing.T) {
+	// Inverse: near / (near + factor*(far-near))
+	// near=10, far=110, factor=1 => 10 / 110
+	invWantFar := float32(10.0 / 110.0)
+	// near=10, far=110, factor=2 => 10 / (10 + 200) = 10/210
+	invSteepWantFar := float32(10.0 / 210.0)
+	// Exponential: (near / far)^factor
+	// near=10, far=110, factor=2 => (10/110)^2
+	expWantFar := float32(math.Pow(10.0/110.0, 2))
+	// near=10, far=110, factor=1.5 => (10/110)^1.5
+	exp15WantFar := float32(math.Pow(10.0/110.0, 1.5))
+	// Linear: 1 - factor*(d-near)/(far-near), factor=0.5 => 0.5 at far and beyond
+	linHalfWantFar := float32(0.5)
+
+	cases := []struct {
+		name    string
+		l       sound.Listener2D
+		wantFar float32
+	}{
+		{
+			name:    "inverse default factor",
+			l:       sound.Listener2D{Near: 10, Far: 110, Rolloff: sound.RolloffInverse, FarMode: sound.FarModeClamp},
+			wantFar: invWantFar,
+		},
+		{
+			name:    "inverse factor 2",
+			l:       sound.Listener2D{Near: 10, Far: 110, Rolloff: sound.RolloffInverse, RolloffFactor: 2, FarMode: sound.FarModeClamp},
+			wantFar: invSteepWantFar,
+		},
+		{
+			name:    "exponential default factor",
+			l:       sound.Listener2D{Near: 10, Far: 110, Rolloff: sound.RolloffExponential, FarMode: sound.FarModeClamp},
+			wantFar: expWantFar,
+		},
+		{
+			name:    "exponential factor 1.5",
+			l:       sound.Listener2D{Near: 10, Far: 110, Rolloff: sound.RolloffExponential, RolloffFactor: 1.5, FarMode: sound.FarModeClamp},
+			wantFar: exp15WantFar,
+		},
+		{
+			name:    "linear factor 0.5",
+			l:       sound.Listener2D{Near: 10, Far: 110, Rolloff: sound.RolloffLinear, RolloffFactor: 0.5, FarMode: sound.FarModeClamp},
+			wantFar: linHalfWantFar,
+		},
+		{
+			name:    "linear default factor reaches 0",
+			l:       sound.Listener2D{Near: 10, Far: 110, Rolloff: sound.RolloffLinear, FarMode: sound.FarModeClamp},
+			wantFar: 0,
+		},
+		{
+			name:    "inverse near=0 falls back to linear with factor",
+			l:       sound.Listener2D{Near: 0, Far: 100, Rolloff: sound.RolloffInverse, RolloffFactor: 0.4, FarMode: sound.FarModeClamp},
+			wantFar: 0.6,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.l.Gain(math2d.V2(tc.l.Near*0.5, 0)); !near(got, 1) {
+				t.Errorf("within Near: Gain = %v, want 1", got)
+			}
+			atFar := tc.l.Gain(math2d.V2(tc.l.Far, 0))
+			if !near(atFar, tc.wantFar) {
+				t.Errorf("at Far: Gain = %v, want %v", atFar, tc.wantFar)
+			}
+			for _, d := range []float32{tc.l.Far + 1, tc.l.Far * 5, float32(math.Inf(1))} {
+				pos := math2d.V2(d, 0)
+				if got := tc.l.Gain(pos); !near(got, tc.wantFar) {
+					t.Errorf("d=%v: Gain = %v, want %v", d, got, tc.wantFar)
+				}
+				if sp := tc.l.Spatialize(pos, sound.Spatial2DOptions{}); !near(sp.Gain, tc.wantFar) {
+					t.Errorf("d=%v: Spatialize.Gain = %v, want %v", d, sp.Gain, tc.wantFar)
+				}
+			}
+			if got := tc.l.Gain(math2d.V2(float32(math.NaN()), 0)); got != 0 {
+				t.Errorf("NaN pos: Gain = %v, want 0", got)
+			}
+		})
+	}
+
+	// Per-source Spatial2DOptions FarMode override in both directions.
+	cullL := sound.Listener2D{Near: 10, Far: 110, Rolloff: sound.RolloffInverse, FarMode: sound.FarModeCull}
+	farPos := math2d.V2(500, 0)
+	if got := cullL.Spatialize(farPos, sound.Spatial2DOptions{}).Gain; got != 0 {
+		t.Fatalf("cull listener default beyond far = %v, want 0", got)
+	}
+	if got := cullL.Spatialize(farPos, sound.Spatial2DOptions{FarMode: sound.FarModeClamp}).Gain; !near(got, invWantFar) {
+		t.Fatalf("cull listener + Spatial2DOptions{FarMode: Clamp} = %v, want %v", got, invWantFar)
+	}
+	clampL := sound.Listener2D{Near: 10, Far: 110, Rolloff: sound.RolloffInverse, FarMode: sound.FarModeClamp}
+	if got := clampL.Spatialize(farPos, sound.Spatial2DOptions{HasFarMode: true, FarMode: sound.FarModeCull}).Gain; got != 0 {
+		t.Fatalf("clamp listener + HasFarMode: true, FarMode: Cull = %v, want 0", got)
+	}
+
+	// Live Playback2D keeps playing beyond far at the exact far attenuation volume.
+	m := startMixed(t)
+	pb := m.click.Play2DOptions(cullL, farPos, audio.Voice{Loop: true, Volume: 1}, sound.Spatial2DOptions{
+		FarMode: sound.FarModeClamp,
+	}, sound.PlayOptions{})
+	if !pb.Playing() {
+		t.Fatal("Play2DOptions with FarModeClamp beyond Far did not start")
+	}
+	if !near(pb.Gain(), invWantFar) {
+		t.Fatalf("Play2DOptions FarModeClamp beyond Far gain = %v, want %v", pb.Gain(), invWantFar)
+	}
+	// Moving even further keeps the exact same clamped gain.
+	pb.SetPosition(math2d.V2(2000, 0))
+	if !pb.Playing() || !near(pb.Gain(), invWantFar) {
+		t.Fatalf("after moving farther: playing=%v gain=%v, want true and %v", pb.Playing(), pb.Gain(), invWantFar)
+	}
+	pb.Stop()
+
+	// Default FarModeCull beyond Far does not start a voice.
+	pbCull := m.click.Play2DOptions(cullL, farPos, audio.Voice{Loop: true, Volume: 1}, sound.Spatial2DOptions{}, sound.PlayOptions{})
+	if pbCull.Playing() {
+		t.Fatal("Play2DOptions with default FarModeCull beyond Far should not play")
+	}
+}

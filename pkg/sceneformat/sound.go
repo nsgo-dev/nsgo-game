@@ -45,7 +45,8 @@ func SoundComponent() ComponentType {
 			{Name: "autoplay", Kind: FieldBool, Default: false, Doc: "Starts playing automatically while the listener is within far range."},
 			{Name: "loop", Kind: FieldBool, Default: false, Doc: "Repeats playback until stopped or culled beyond far range."},
 			{Name: "near", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Distance in world units up to which the emitter plays at full volume (0 uses resource or listener default)."},
-			{Name: "far", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 10, Doc: "Maximum distance in world units beyond which the emitter stops and holds no voice (0 disables culling)."},
+			{Name: "far", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 10, Doc: "Maximum distance in world units at which attenuation reaches its far limit (and beyond which the emitter stops and holds no voice when farMode is cull; 0 disables distance limit)."},
+			{Name: "farMode", Kind: FieldString, Default: "", Enum: soundFarModes, Doc: `Behavior at and beyond far: "cull" (default when empty) stops playback and releases the voice, while "clamp" keeps playing at the attenuation reached at far.`},
 			{Name: "rolloff", Kind: FieldString, Default: "", Enum: audioListener2DRolloffs, Doc: `Optional distance attenuation curve override: "linear", "inverse", or "exponential" (empty uses resource or listener default).`},
 			{Name: "rolloffFactor", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.1, Doc: "Optional rolloff steepness factor override (0 uses listener default)."},
 			{Name: "panWidth", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 10, Doc: "Optional 2D stereo pan width override in world units (0 uses listener default)."},
@@ -67,6 +68,8 @@ func SoundComponent() ComponentType {
 const AudioListener2DComponentName = "audio_listener2d"
 
 var audioListener2DRolloffs = []string{"", "linear", "inverse", "exponential"}
+
+var soundFarModes = []string{"", "cull", "clamp"}
 
 // IsAudioListener2DComponent reports whether name is the built-in "audio_listener2d" component type.
 func IsAudioListener2DComponent(name string) bool {
@@ -360,6 +363,7 @@ type SoundEmitterSpec struct {
 	Loop               bool
 	Near               float32
 	Far                float32
+	FarMode            string
 	Rolloff            string
 	RolloffFactor      float32
 	PanWidth           float32
@@ -518,6 +522,7 @@ func resolveSoundComponent(objID string, raw any) (SoundEmitterSpec, error) {
 		Loop:               resolved["loop"].(bool),
 		Near:               near,
 		Far:                far,
+		FarMode:            resolved["farMode"].(string),
 		Rolloff:            resolved["rolloff"].(string),
 		RolloffFactor:      float32(resolved["rolloffFactor"].(float64)),
 		PanWidth:           float32(resolved["panWidth"].(float64)),
@@ -567,6 +572,7 @@ func ExtractSoundEmitter(o *ObjectDoc) (SoundEmitterSpec, bool, error) {
 		Loop:             o.Sound.Loop,
 		Near:             o.Sound.Near,
 		Far:              o.Sound.Far,
+		FarMode:          o.Sound.FarMode,
 		Rolloff:          o.Sound.Rolloff,
 		RolloffFactor:    o.Sound.RolloffFactor,
 		PanWidth:         o.Sound.PanWidth,
@@ -601,6 +607,17 @@ func parseResourceRolloff(name string) (sound.Rolloff, bool) {
 		return sound.RolloffExponential, true
 	default:
 		return sound.RolloffLinear, false
+	}
+}
+
+func parseFarMode(name string) (sound.FarMode, bool) {
+	switch name {
+	case "cull":
+		return sound.FarModeCull, true
+	case "clamp":
+		return sound.FarModeClamp, true
+	default:
+		return sound.FarModeCull, false
 	}
 }
 
@@ -857,8 +874,13 @@ func (e *SoundEmitter2D) updateWithOcclusion(listener sound.Listener2D, dt time.
 	e.hasPrevPos = true
 
 	near, far, farCutoffHz, rolloff, hasRolloff, doppler := effectiveEmitterParams(e.Spec, e.Asset.Resource, listener.Near, listener.Far)
+	farMode, hasFarMode := parseFarMode(e.Spec.FarMode)
+	effFarMode := listener.FarMode
+	if hasFarMode {
+		effFarMode = farMode
+	}
 	d := math.Hypot(float64(pos.X)-float64(listener.Position.X), float64(pos.Y)-float64(listener.Position.Y))
-	if far > 0 && (math.IsNaN(d) || d >= float64(far)) {
+	if far > 0 && (math.IsNaN(d) || (effFarMode != sound.FarModeClamp && d >= float64(far))) {
 		e.culled = true
 		e.cutoffHz = farCutoffHz
 		if e.pb != nil {
@@ -909,6 +931,8 @@ func (e *SoundEmitter2D) updateWithOcclusion(listener sound.Listener2D, dt time.
 	spatial := sound.Spatial2DOptions{
 		Near:               near,
 		Far:                far,
+		HasFarMode:         hasFarMode,
+		FarMode:            farMode,
 		HasRolloff:         hasRolloff,
 		Rolloff:            rolloff,
 		RolloffFactor:      e.Spec.RolloffFactor,
@@ -1100,11 +1124,16 @@ func (e *SoundEmitter3D) Update(listener sound.Listener3D, dt time.Duration) {
 	e.hasPrevPos = true
 
 	near, far, farCutoffHz, rolloff, hasRolloff, doppler := effectiveEmitterParams(e.Spec, e.Asset.Resource, listener.Near, listener.Far)
+	farMode, hasFarMode := parseFarMode(e.Spec.FarMode)
+	effFarMode := listener.FarMode
+	if hasFarMode {
+		effFarMode = farMode
+	}
 	dx := float64(pos.X) - float64(listener.Position.X)
 	dy := float64(pos.Y) - float64(listener.Position.Y)
 	dz := float64(pos.Z) - float64(listener.Position.Z)
 	d := math.Sqrt(dx*dx + dy*dy + dz*dz)
-	if far > 0 && (math.IsNaN(d) || d >= float64(far)) {
+	if far > 0 && (math.IsNaN(d) || (effFarMode != sound.FarModeClamp && d >= float64(far))) {
 		e.culled = true
 		e.cutoffHz = farCutoffHz
 		if e.pb != nil {
@@ -1127,6 +1156,8 @@ func (e *SoundEmitter3D) Update(listener sound.Listener3D, dt time.Duration) {
 	spatial := sound.Spatial3DOptions{
 		Near:             near,
 		Far:              far,
+		HasFarMode:       hasFarMode,
+		FarMode:          farMode,
 		HasRolloff:       hasRolloff,
 		Rolloff:          rolloff,
 		RolloffFactor:    e.Spec.RolloffFactor,
