@@ -701,6 +701,58 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 				func() float64 { return float64(activeCfg().GravityY) },
 				func(v float64) { ed.report(ed.SetParticleGravity(activeCfg().GravityX, float32(v))) },
 			),
+			numField("particles-gravity-scale", ed.T("particles.gravityScale"), -100, 100, 0.1,
+				func() float64 { return float64(activeCfg().GravityScale) },
+				func(v float64) { ed.report(ed.SetParticleGravityScale(float32(v))) },
+			),
+			numField("particles-orbit-min", ed.T("particles.orbitVelMin"), -100, 100, 0.05,
+				func() float64 { return float64(activeCfg().OrbitVelocityMin) },
+				func(v float64) { ed.report(ed.SetParticleOrbitVelocity(float32(v), activeCfg().OrbitVelocityMax)) },
+			),
+			numField("particles-orbit-max", ed.T("particles.orbitVelMax"), -100, 100, 0.05,
+				func() float64 { return float64(activeCfg().OrbitVelocityMax) },
+				func(v float64) { ed.report(ed.SetParticleOrbitVelocity(activeCfg().OrbitVelocityMin, float32(v))) },
+			),
+			numField("particles-drag-quad", ed.T("particles.dragQuadratic"), 0, 100, 0.01,
+				func() float64 { return float64(activeCfg().DragQuadratic) },
+				func(v float64) { ed.report(ed.SetParticleDragQuadratic(float32(v), activeCfg().DragMultipliedBySize)) },
+			),
+			numField("particles-limit-dampen", ed.T("particles.limitVelDampen"), 0, 1, 0.05,
+				func() float64 { return float64(activeCfg().LimitVelocity.Dampen) },
+				func(v float64) { ed.report(ed.SetParticleLimitVelocityDampen(float32(v))) },
+			),
+			numField("particles-turb-strength", ed.T("particles.turbStrength"), 0, 10000, 5,
+				func() float64 { return float64(activeCfg().Turbulence.Strength) },
+				func(v float64) {
+					t := activeCfg().Turbulence
+					t.Strength = float32(v)
+					ed.report(ed.SetParticleTurbulence(t))
+				},
+			),
+			numField("particles-turb-octaves", ed.T("particles.turbOctaves"), 0, 8, 1,
+				func() float64 { return float64(activeCfg().Turbulence.Octaves) },
+				func(v float64) {
+					t := activeCfg().Turbulence
+					t.Octaves = int(v)
+					ed.report(ed.SetParticleTurbulence(t))
+				},
+			),
+			numField("particles-turb-scroll-x", ed.T("particles.turbScrollX"), -1000, 1000, 1,
+				func() float64 { return float64(activeCfg().Turbulence.Scroll.X) },
+				func(v float64) {
+					t := activeCfg().Turbulence
+					t.Scroll.X = float32(v)
+					ed.report(ed.SetParticleTurbulence(t))
+				},
+			),
+			numField("particles-turb-scroll-y", ed.T("particles.turbScrollY"), -1000, 1000, 1,
+				func() float64 { return float64(activeCfg().Turbulence.Scroll.Y) },
+				func(v float64) {
+					t := activeCfg().Turbulence
+					t.Scroll.Y = float32(v)
+					ed.report(ed.SetParticleTurbulence(t))
+				},
+			),
 			numField("particles-init-rot-min", ed.T("particles.initRotMin"), -100, 100, 0.1,
 				func() float64 { return float64(activeCfg().InitialRotationMin) },
 				func(v float64) { ed.report(ed.SetParticleInitialRotation(float32(v), activeCfg().InitialRotationMax)) },

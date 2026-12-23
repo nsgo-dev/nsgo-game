@@ -372,6 +372,31 @@ func (a *Attractor2D) accel(wx, wy float32) (ax, ay float32) {
 	}
 }
 
+// VelocityOverLifetime2D adds a per-axis velocity offset evaluated over normalized particle lifetime [0, 1].
+type VelocityOverLifetime2D struct {
+	// X is the horizontal velocity offset in points per second over normalized age [0, 1].
+	X FloatCurve
+	// Y is the vertical velocity offset in points per second over normalized age [0, 1].
+	Y FloatCurve
+	// Space selects whether the velocity offset is in world coordinates (SpaceWorld, default) or emitter-local coordinates (SpaceLocal).
+	Space SimulationSpace
+}
+
+func (v VelocityOverLifetime2D) active() bool {
+	return len(v.X) > 0 || len(v.Y) > 0
+}
+
+func (v VelocityOverLifetime2D) clone() VelocityOverLifetime2D {
+	out := v
+	if len(v.X) > 0 {
+		out.X = append(FloatCurve(nil), v.X...)
+	}
+	if len(v.Y) > 0 {
+		out.Y = append(FloatCurve(nil), v.Y...)
+	}
+	return out
+}
+
 // Turbulence2D applies deterministic seeded divergence-free 2D curl-of-value-noise turbulence to live particles.
 type Turbulence2D struct {
 	// Strength scales the turbulence acceleration in points per second squared; <= 0 disables turbulence.
@@ -382,10 +407,20 @@ type Turbulence2D struct {
 	Speed float32
 	// Seed mixes into Emitter.Seed for deterministic field variation.
 	Seed uint64
+	// Octaves is the number of fractal noise octaves summed (1..8; 0 or 1 uses a single octave).
+	Octaves int
+	// OctaveScale multiplies the spatial frequency of each successive octave; <= 0 defaults to 2.
+	OctaveScale float32
+	// OctaveMultiplier multiplies the amplitude of each successive octave; <= 0 defaults to 0.5.
+	OctaveMultiplier float32
+	// Scroll drifts the noise field in points per second along (X, Y) over elapsed time.
+	Scroll math2d.Vec2
 }
 
 func (t Turbulence2D) active() bool {
-	return t.Strength > 0 && !isBadFloat(t.Strength) && !isBadFloat(t.Scale) && !isBadFloat(t.Speed)
+	return t.Strength > 0 && !isBadFloat(t.Strength) && !isBadFloat(t.Scale) && !isBadFloat(t.Speed) &&
+		!isBadFloat(t.OctaveScale) && !isBadFloat(t.OctaveMultiplier) &&
+		!isBadFloat(t.Scroll.X) && !isBadFloat(t.Scroll.Y)
 }
 
 func (t Turbulence2D) accel(wx, wy, elapsed float32, emitterSeed uint64) (ax, ay float32) {
@@ -396,15 +431,58 @@ func (t Turbulence2D) accel(wx, wy, elapsed float32, emitterSeed uint64) (ax, ay
 	if !(scale > 0) {
 		scale = 1
 	}
+	octaves := t.Octaves
+	if octaves <= 1 {
+		octaves = 1
+	} else if octaves > 8 {
+		octaves = 8
+	}
+	hasScroll := t.Scroll.X != 0 || t.Scroll.Y != 0
+	phase := elapsed * t.Speed
+	seed := emitterSeed ^ t.Seed ^ pcgStream
+
+	if octaves == 1 && !hasScroll {
+		x := wx * scale
+		y := wy * scale
+		if isBadFloat(x) || isBadFloat(y) || isBadFloat(phase) {
+			return 0, 0
+		}
+		cx, cy := curlValueNoise2D(x, y, phase, seed)
+		return cx * t.Strength, cy * t.Strength
+	}
+
 	x := wx * scale
 	y := wy * scale
-	phase := elapsed * t.Speed
+	if hasScroll {
+		x = (wx + t.Scroll.X*elapsed) * scale
+		y = (wy + t.Scroll.Y*elapsed) * scale
+	}
 	if isBadFloat(x) || isBadFloat(y) || isBadFloat(phase) {
 		return 0, 0
 	}
-	seed := emitterSeed ^ t.Seed ^ pcgStream
-	cx, cy := curlValueNoise2D(x, y, phase, seed)
-	return cx * t.Strength, cy * t.Strength
+	octScale := t.OctaveScale
+	if !(octScale > 0) {
+		octScale = 2
+	}
+	octMult := t.OctaveMultiplier
+	if !(octMult > 0) {
+		octMult = 0.5
+	}
+	var sumX, sumY float32
+	freq := float32(1)
+	amp := float32(1)
+	for o := range octaves {
+		octSeed := seed
+		if o > 0 {
+			octSeed = seed ^ (uint64(o) * pcgStream)
+		}
+		cx, cy := curlValueNoise2D(x*freq, y*freq, phase*freq, octSeed)
+		sumX += cx * amp
+		sumY += cy * amp
+		freq *= octScale
+		amp *= octMult
+	}
+	return sumX * t.Strength, sumY * t.Strength
 }
 
 // curlValueNoise2D computes a divergence-free 2D curl field (dpsi/dy, -dpsi/dx) from a seeded quintic value-noise potential.

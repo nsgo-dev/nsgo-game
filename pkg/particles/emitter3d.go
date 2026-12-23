@@ -116,49 +116,63 @@ func (f fastColorCurve) eval(t float32) core.Color {
 }
 
 type step3DParams struct {
-	dtSec               float32
-	gx, gy, gz          float32
-	damp                float32
-	hasGravity          bool
-	hasDrag             bool
-	hasRadial           bool
-	hasTangential       bool
-	hasDamping          bool
-	hasOrbit            bool
-	hasAttractors       bool
-	hasTightFields      bool
-	hasTurbulence       bool
-	hasSizeCurve        bool
-	hasSizeCurveMax     bool
-	hasAlphaCurve       bool
-	hasAlphaCurveMax    bool
-	hasColorCurve       bool
-	hasRotCurve         bool
-	hasRotCurveMax      bool
-	hasPerParticleColor bool
-	hasOrientTrack      bool
-	alignVel            bool
-	hasFlipbook         bool
-	reduceFlashes       bool
-	isLocal             bool
-	hasLocalRot         bool
-	baseColor           core.Color
-	baseColorAlpha      float32
-	localMat            math3d.Mat3
-	invLocalMat         math3d.Mat3
-	curveOrigin         math3d.Vec3
-	curveAxis           math3d.Vec3
-	sizeC               fastFloatCurve
-	sizeCMax            fastFloatCurve
-	alphaC              fastFloatCurve
-	alphaCMax           fastFloatCurve
-	colorC              fastColorCurve
-	rotC                fastFloatCurve
-	rotCMax             fastFloatCurve
-	hasSizeScale        bool
-	stretched           bool
-	stretchFactor       float32
-	boundsLocal         bool
+	dtSec                 float32
+	gx, gy, gz            float32
+	worldGX               float32
+	worldGY               float32
+	worldGZ               float32
+	damp                  float32
+	dragRate              float32
+	dragQuad              float32
+	limitDampen           float32
+	hasGravity            bool
+	hasGravityScaleCurve  bool
+	hasDrag               bool
+	hasDragQuad           bool
+	dragBySize            bool
+	hasRadial             bool
+	hasTangential         bool
+	hasDamping            bool
+	hasOrbit              bool
+	hasVOL                bool
+	volRotateLocalToWorld bool
+	volRotateWorldToLocal bool
+	hasSpeedModifier      bool
+	hasLimitVel           bool
+	hasAttractors         bool
+	hasTightFields        bool
+	hasTurbulence         bool
+	hasSizeCurve          bool
+	hasSizeCurveMax       bool
+	hasAlphaCurve         bool
+	hasAlphaCurveMax      bool
+	hasColorCurve         bool
+	hasRotCurve           bool
+	hasRotCurveMax        bool
+	hasPerParticleColor   bool
+	hasOrientTrack        bool
+	alignVel              bool
+	hasFlipbook           bool
+	reduceFlashes         bool
+	isLocal               bool
+	hasLocalRot           bool
+	baseColor             core.Color
+	baseColorAlpha        float32
+	localMat              math3d.Mat3
+	invLocalMat           math3d.Mat3
+	curveOrigin           math3d.Vec3
+	curveAxis             math3d.Vec3
+	sizeC                 fastFloatCurve
+	sizeCMax              fastFloatCurve
+	alphaC                fastFloatCurve
+	alphaCMax             fastFloatCurve
+	colorC                fastColorCurve
+	rotC                  fastFloatCurve
+	rotCMax               fastFloatCurve
+	hasSizeScale          bool
+	stretched             bool
+	stretchFactor         float32
+	boundsLocal           bool
 }
 
 const invSqrt2 = float32(0.70710678)
@@ -390,6 +404,14 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AA
 			v.Y += gy
 			v.Z += gz
 		}
+		if sp.hasGravityScaleCurve {
+			gs := e.GravityScaleCurve.At(t)
+			if gs != 0 && !isBadFloat(gs) {
+				v.X += sp.worldGX * gs
+				v.Y += sp.worldGY * gs
+				v.Z += sp.worldGZ * gs
+			}
+		}
 
 		if sp.hasRadial || sp.hasTangential {
 			off := p.Sub(sp.curveOrigin)
@@ -444,13 +466,53 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AA
 		}
 
 		if sp.hasDrag {
-			v.X *= damp
-			v.Y *= damp
-			v.Z *= damp
+			if sp.dragBySize {
+				sz := size[i]
+				if sz > 0 && !isBadFloat(sz) {
+					d := float32(math.Exp(float64(-sp.dragRate * sz * dtSec)))
+					v.X *= d
+					v.Y *= d
+					v.Z *= d
+				}
+			} else {
+				v.X *= damp
+				v.Y *= damp
+				v.Z *= damp
+			}
+		}
+
+		if sp.hasDragQuad {
+			k := sp.dragQuad
+			if sp.dragBySize {
+				sz := size[i]
+				if sz > 0 && !isBadFloat(sz) {
+					k *= sz
+				} else {
+					k = 0
+				}
+			}
+			if k > 0 {
+				spdSq := v.X*v.X + v.Y*v.Y + v.Z*v.Z
+				if spdSq > 0 && !isBadFloat(spdSq) {
+					spd := float32(math.Sqrt(float64(spdSq)))
+					factor := 1 / (1 + k*spd*dtSec)
+					v.X *= factor
+					v.Y *= factor
+					v.Z *= factor
+				}
+			}
 		}
 
 		if sp.hasDamping {
 			dVal := e.Damping.At(t)
+			if sp.dragBySize {
+				sz := size[i]
+				if sz > 0 && !isBadFloat(sz) {
+					dVal *= sz
+				} else {
+					dVal = 0
+				}
+			}
 			if dVal > 0 && !isBadFloat(dVal) {
 				spdSq := v.X*v.X + v.Y*v.Y + v.Z*v.Z
 				if spdSq > 0 && !isBadFloat(spdSq) {
@@ -472,9 +534,65 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AA
 			v = e.applyFieldTightness(v, wp, sp.invLocalMat, sp.isLocal && sp.hasLocalRot)
 		}
 
-		p.X += v.X * dtSec
-		p.Y += v.Y * dtSec
-		p.Z += v.Z * dtSec
+		if sp.hasLimitVel {
+			limit := e.LimitVelocity.Speed.At(t)
+			if limit >= 0 && !isBadFloat(limit) {
+				spdSq := v.X*v.X + v.Y*v.Y + v.Z*v.Z
+				if spdSq > limit*limit && !isBadFloat(spdSq) {
+					spd := float32(math.Sqrt(float64(spdSq)))
+					newSpd := spd - (spd-limit)*sp.limitDampen
+					if newSpd <= 0 {
+						v = math3d.Vec3{}
+					} else {
+						scale := newSpd / spd
+						v.X *= scale
+						v.Y *= scale
+						v.Z *= scale
+					}
+				}
+			}
+		}
+
+		moveV := v
+		if sp.hasVOL {
+			var vol math3d.Vec3
+			if len(e.VelocityOverLifetime.X) > 0 {
+				if val := e.VelocityOverLifetime.X.At(t); !isBadFloat(val) {
+					vol.X = val
+				}
+			}
+			if len(e.VelocityOverLifetime.Y) > 0 {
+				if val := e.VelocityOverLifetime.Y.At(t); !isBadFloat(val) {
+					vol.Y = val
+				}
+			}
+			if len(e.VelocityOverLifetime.Z) > 0 {
+				if val := e.VelocityOverLifetime.Z.At(t); !isBadFloat(val) {
+					vol.Z = val
+				}
+			}
+			if vol != (math3d.Vec3{}) {
+				if sp.volRotateLocalToWorld {
+					vol = sp.localMat.MulVec3(vol)
+				} else if sp.volRotateWorldToLocal {
+					vol = sp.invLocalMat.MulVec3(vol)
+				}
+				moveV.X += vol.X
+				moveV.Y += vol.Y
+				moveV.Z += vol.Z
+			}
+		}
+		if sp.hasSpeedModifier {
+			if sm := e.SpeedModifier.At(t); !isBadFloat(sm) {
+				moveV.X *= sm
+				moveV.Y *= sm
+				moveV.Z *= sm
+			}
+		}
+
+		p.X += moveV.X * dtSec
+		p.Y += moveV.Y * dtSec
+		p.Z += moveV.Z * dtSec
 
 		if sp.hasOrbit {
 			omega := e.OrbitVelocity.At(t)
@@ -1206,46 +1324,53 @@ type Emitter3DConfig struct {
 	MaxParticles int
 	Overflow     OverflowPolicy
 	// MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters (0 uses a safe default hierarchy budget).
-	MaxTotalParticles  int
-	LifetimeMin        time.Duration
-	LifetimeMax        time.Duration
-	SpeedMin           float32
-	SpeedMax           float32
-	Spread             float32
-	Drag               float32
-	Gravity            math3d.Vec3
-	OrbitVelocity      FloatCurve
-	RadialAccel        FloatCurve
-	TangentialAccel    FloatCurve
-	Damping            FloatCurve
-	SizeMin            float32
-	SizeMax            float32
-	SizeScaleMin       math3d.Vec3
-	SizeScaleMax       math3d.Vec3
-	InitialRotationMin float32
-	InitialRotationMax float32
-	RotationSpeedMin   float32
-	RotationSpeedMax   float32
-	AngularVelocityMin math3d.Vec3
-	AngularVelocityMax math3d.Vec3
-	AlignToVelocity    bool
-	SizeCurve          FloatCurve
-	SizeCurveMax       FloatCurve
-	AlphaCurve         FloatCurve
-	AlphaCurveMax      FloatCurve
-	RotationCurve      FloatCurve
-	RotationCurveMax   FloatCurve
-	ColorCurve         ColorCurve
-	StartColor         ColorCurve
-	Color              core.Color
-	Flipbook           Flipbook3D
-	CollisionRadius    float32
-	Colliders          []Collider3D
-	Attractors         []Attractor3D
-	Turbulence         Turbulence3D
-	Trail              *Trail3DConfig
-	SubEmitters        []SubEmitterRule3D
-	DrawPasses         []DrawPass3D
+	MaxTotalParticles    int
+	LifetimeMin          time.Duration
+	LifetimeMax          time.Duration
+	SpeedMin             float32
+	SpeedMax             float32
+	Spread               float32
+	Drag                 float32
+	DragQuadratic        float32
+	DragMultipliedBySize bool
+	Gravity              math3d.Vec3
+	GravityScale         float32
+	GravityScaleCurve    FloatCurve
+	VelocityOverLifetime VelocityOverLifetime3D
+	SpeedModifier        FloatCurve
+	LimitVelocity        LimitVelocity
+	OrbitVelocity        FloatCurve
+	RadialAccel          FloatCurve
+	TangentialAccel      FloatCurve
+	Damping              FloatCurve
+	SizeMin              float32
+	SizeMax              float32
+	SizeScaleMin         math3d.Vec3
+	SizeScaleMax         math3d.Vec3
+	InitialRotationMin   float32
+	InitialRotationMax   float32
+	RotationSpeedMin     float32
+	RotationSpeedMax     float32
+	AngularVelocityMin   math3d.Vec3
+	AngularVelocityMax   math3d.Vec3
+	AlignToVelocity      bool
+	SizeCurve            FloatCurve
+	SizeCurveMax         FloatCurve
+	AlphaCurve           FloatCurve
+	AlphaCurveMax        FloatCurve
+	RotationCurve        FloatCurve
+	RotationCurveMax     FloatCurve
+	ColorCurve           ColorCurve
+	StartColor           ColorCurve
+	Color                core.Color
+	Flipbook             Flipbook3D
+	CollisionRadius      float32
+	Colliders            []Collider3D
+	Attractors           []Attractor3D
+	Turbulence           Turbulence3D
+	Trail                *Trail3DConfig
+	SubEmitters          []SubEmitterRule3D
+	DrawPasses           []DrawPass3D
 	// Bounds optionally specifies fixed emitter-local visibility bounds used instead of dynamic particle bounds.
 	Bounds *Bounds3D
 	Seed   uint64
@@ -1264,6 +1389,14 @@ func (c Emitter3DConfig) cloneWithDepth(depth int) Emitter3DConfig {
 	if len(c.Bursts) > 0 {
 		out.Bursts = append([]Burst(nil), c.Bursts...)
 	}
+	if len(c.GravityScaleCurve) > 0 {
+		out.GravityScaleCurve = append(FloatCurve(nil), c.GravityScaleCurve...)
+	}
+	out.VelocityOverLifetime = c.VelocityOverLifetime.clone()
+	if len(c.SpeedModifier) > 0 {
+		out.SpeedModifier = append(FloatCurve(nil), c.SpeedModifier...)
+	}
+	out.LimitVelocity = c.LimitVelocity.clone()
 	if len(c.OrbitVelocity) > 0 {
 		out.OrbitVelocity = append(FloatCurve(nil), c.OrbitVelocity...)
 	}
@@ -1396,8 +1529,22 @@ type Emitter3D struct {
 	Spread float32
 	// Drag is exponential linear velocity damping in 1/s (>= 0); zero disables drag.
 	Drag float32
+	// DragQuadratic applies quadratic velocity drag dv/dt = -DragQuadratic * v^2 (>= 0); zero disables quadratic drag.
+	DragQuadratic float32
+	// DragMultipliedBySize scales linear Drag, Damping, and DragQuadratic by each particle's current size when true.
+	DragMultipliedBySize bool
 	// Gravity is constant acceleration applied to live particles in world units per second squared.
 	Gravity math3d.Vec3
+	// GravityScale multiplies the external world gravity set via SetWorldGravity and adds it to Gravity; 0 leaves world gravity unused unless GravityScaleCurve is set.
+	GravityScale float32
+	// GravityScaleCurve optionally scales the external world gravity over normalized age t in [0, 1] (multiplying GravityScale when non-zero, or used directly when GravityScale is 0).
+	GravityScaleCurve FloatCurve
+	// VelocityOverLifetime adds a per-axis velocity offset evaluated over normalized age t in [0, 1].
+	VelocityOverLifetime VelocityOverLifetime3D
+	// SpeedModifier optionally multiplies each particle's effective movement speed over normalized age t in [0, 1].
+	SpeedModifier FloatCurve
+	// LimitVelocity caps particle speed over normalized age t in [0, 1] with configurable dampen in [0, 1].
+	LimitVelocity LimitVelocity
 	// OrbitVelocity rotates particles around the emitter's Direction axis at angular velocity (rad/s) evaluated over normalized age t.
 	OrbitVelocity FloatCurve
 	// RadialAccel accelerates particles away from the emitter origin (world units/s²) evaluated over normalized age t.
@@ -1504,6 +1651,9 @@ type Emitter3D struct {
 	subAcc         []float32
 	constSubStride int
 
+	// External world gravity acceleration (e.g. from game.yaml physics.gravity3D), scaled by GravityScale / GravityScaleCurve.
+	worldGravity math3d.Vec3
+
 	// Per-particle 3D trails and pool (only populated when Trail != nil).
 	particleTrails []*particleTrail3D
 	fadingTrails   []*particleTrail3D
@@ -1557,6 +1707,28 @@ func NewEmitter3D(cfg Emitter3DConfig) *Emitter3D {
 	return e
 }
 
+// SetWorldGravity sets the external world gravity acceleration (for example from game.yaml physics.gravity3D) scaled by GravityScale and GravityScaleCurve.
+// It also updates existing child sub-emitters.
+func (e *Emitter3D) SetWorldGravity(g math3d.Vec3) {
+	if e == nil {
+		return
+	}
+	e.worldGravity = g
+	for _, ch := range e.children {
+		if ch != nil {
+			ch.SetWorldGravity(g)
+		}
+	}
+}
+
+// WorldGravity returns the external world gravity acceleration last set with SetWorldGravity.
+func (e *Emitter3D) WorldGravity() math3d.Vec3 {
+	if e == nil {
+		return math3d.Vec3{}
+	}
+	return e.worldGravity
+}
+
 // Config returns a deep-copied [Emitter3DConfig] reflecting the emitter's current settings.
 func (e *Emitter3D) Config() Emitter3DConfig {
 	return Emitter3DConfig{
@@ -1589,7 +1761,14 @@ func (e *Emitter3D) Config() Emitter3DConfig {
 		SpeedMax:             e.SpeedMax,
 		Spread:               e.Spread,
 		Drag:                 e.Drag,
+		DragQuadratic:        e.DragQuadratic,
+		DragMultipliedBySize: e.DragMultipliedBySize,
 		Gravity:              e.Gravity,
+		GravityScale:         e.GravityScale,
+		GravityScaleCurve:    e.GravityScaleCurve,
+		VelocityOverLifetime: e.VelocityOverLifetime,
+		SpeedModifier:        e.SpeedModifier,
+		LimitVelocity:        e.LimitVelocity,
 		OrbitVelocity:        e.OrbitVelocity,
 		RadialAccel:          e.RadialAccel,
 		TangentialAccel:      e.TangentialAccel,
@@ -1661,7 +1840,14 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 	e.SpeedMax = c.SpeedMax
 	e.Spread = c.Spread
 	e.Drag = c.Drag
+	e.DragQuadratic = c.DragQuadratic
+	e.DragMultipliedBySize = c.DragMultipliedBySize
 	e.Gravity = c.Gravity
+	e.GravityScale = c.GravityScale
+	e.GravityScaleCurve = c.GravityScaleCurve
+	e.VelocityOverLifetime = c.VelocityOverLifetime
+	e.SpeedModifier = c.SpeedModifier
+	e.LimitVelocity = c.LimitVelocity
 	e.OrbitVelocity = c.OrbitVelocity
 	e.RadialAccel = c.RadialAccel
 	e.TangentialAccel = c.TangentialAccel
@@ -1856,6 +2042,21 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 		gy = e.Gravity.Y * dtSec
 		gz = e.Gravity.Z * dtSec
 	}
+	hasGravityScaleCurve := len(e.GravityScaleCurve) > 0 && e.worldGravity.IsFinite() && e.worldGravity != (math3d.Vec3{})
+	var worldGX, worldGY, worldGZ float32
+	if hasGravityScaleCurve {
+		baseScale := e.GravityScale
+		if baseScale == 0 || isBadFloat(baseScale) {
+			baseScale = 1
+		}
+		worldGX = e.worldGravity.X * baseScale * dtSec
+		worldGY = e.worldGravity.Y * baseScale * dtSec
+		worldGZ = e.worldGravity.Z * baseScale * dtSec
+	} else if e.GravityScale != 0 && !isBadFloat(e.GravityScale) && e.worldGravity.IsFinite() {
+		gx += e.worldGravity.X * e.GravityScale * dtSec
+		gy += e.worldGravity.Y * e.GravityScale * dtSec
+		gz += e.worldGravity.Z * e.GravityScale * dtSec
+	}
 	hasGravity := gx != 0 || gy != 0 || gz != 0
 
 	hasDrag := e.Drag > 0 && !isBadFloat(e.Drag)
@@ -1863,12 +2064,18 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 	if hasDrag {
 		damp = float32(math.Exp(float64(-e.Drag * dtSec)))
 	}
+	hasDragQuad := e.DragQuadratic > 0 && !isBadFloat(e.DragQuadratic)
+	dragBySize := e.DragMultipliedBySize && (hasDrag || hasDragQuad || len(e.Damping) > 0)
 
 	hasOrbit := len(e.OrbitVelocity) > 0
 	hasRadial := len(e.RadialAccel) > 0
 	hasTangential := len(e.TangentialAccel) > 0
 	hasDamping := len(e.Damping) > 0
 	hasVelCurves := hasOrbit || hasRadial || hasTangential || hasDamping
+	hasVOL := e.VelocityOverLifetime.active()
+	hasSpeedModifier := len(e.SpeedModifier) > 0
+	hasLimitVel := e.LimitVelocity.active()
+	limitDampen := clamp01(e.LimitVelocity.Dampen)
 
 	hasAttractors := len(e.Attractors) > 0
 	hasTightFields := e.prepareFieldBlend(dtSec)
@@ -1938,12 +2145,14 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 	isLocal := e.Space == SpaceLocal
 	var localMat, invLocalMat math3d.Mat3
 	hasLocalRot := false
-	if isLocal || hasVelCurves {
+	if isLocal || hasVelCurves || hasVOL {
 		localMat, hasLocalRot = quatRotationMatrix(e.Rotation)
 		if hasLocalRot {
 			invLocalMat = localMat.Transpose()
 		}
 	}
+	volRotateLocalToWorld := hasVOL && hasLocalRot && !isLocal && e.VelocityOverLifetime.Space == SpaceLocal
+	volRotateWorldToLocal := hasVOL && hasLocalRot && isLocal && e.VelocityOverLifetime.Space == SpaceWorld
 
 	// Axis and origin for radial, tangential, and orbit velocity curves.
 	var curveOrigin, curveAxis math3d.Vec3
@@ -2056,53 +2265,68 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 		// Phase 2: every surviving particle is independent; run fast specialized or parallel update.
 		if n > 0 {
 			sp := step3DParams{
-				dtSec:               dtSec,
-				gx:                  gx,
-				gy:                  gy,
-				gz:                  gz,
-				damp:                damp,
-				hasGravity:          hasGravity,
-				hasDrag:             hasDrag,
-				hasRadial:           hasRadial,
-				hasTangential:       hasTangential,
-				hasDamping:          hasDamping,
-				hasOrbit:            hasOrbit,
-				hasAttractors:       hasAttractors,
-				hasTightFields:      hasTightFields,
-				hasTurbulence:       hasTurbulence,
-				hasSizeCurve:        hasSizeCurve,
-				hasSizeCurveMax:     hasSizeCurveMax,
-				hasAlphaCurve:       hasAlphaCurve,
-				hasAlphaCurveMax:    hasAlphaCurveMax,
-				hasColorCurve:       hasColorCurve,
-				hasRotCurve:         hasRotCurve,
-				hasRotCurveMax:      hasRotCurveMax,
-				hasPerParticleColor: hasPerParticleColor,
-				hasOrientTrack:      hasOrientTrack,
-				alignVel:            alignVel,
-				hasFlipbook:         hasFlipbook,
-				reduceFlashes:       reduceFlashes,
-				isLocal:             isLocal,
-				hasLocalRot:         hasLocalRot,
-				baseColor:           baseColor,
-				baseColorAlpha:      baseColorAlpha,
-				localMat:            localMat,
-				invLocalMat:         invLocalMat,
-				curveOrigin:         curveOrigin,
-				curveAxis:           curveAxis,
-				sizeC:               prepFloatCurve(e.SizeCurve),
-				sizeCMax:            prepFloatCurve(e.SizeCurveMax),
-				alphaC:              prepFloatCurve(e.AlphaCurve),
-				alphaCMax:           prepFloatCurve(e.AlphaCurveMax),
-				colorC:              prepColorCurve(e.ColorCurve),
-				rotC:                prepFloatCurve(e.RotationCurve),
-				rotCMax:             prepFloatCurve(e.RotationCurveMax),
-				hasSizeScale:        hasSizeScale,
-				stretched:           stretched,
-				stretchFactor:       stretchFactor,
-				boundsLocal:         boundsLocal,
+				dtSec:                 dtSec,
+				gx:                    gx,
+				gy:                    gy,
+				gz:                    gz,
+				worldGX:               worldGX,
+				worldGY:               worldGY,
+				worldGZ:               worldGZ,
+				damp:                  damp,
+				dragRate:              e.Drag,
+				dragQuad:              e.DragQuadratic,
+				limitDampen:           limitDampen,
+				hasGravity:            hasGravity,
+				hasGravityScaleCurve:  hasGravityScaleCurve,
+				hasDrag:               hasDrag,
+				hasDragQuad:           hasDragQuad,
+				dragBySize:            dragBySize,
+				hasRadial:             hasRadial,
+				hasTangential:         hasTangential,
+				hasDamping:            hasDamping,
+				hasOrbit:              hasOrbit,
+				hasVOL:                hasVOL,
+				volRotateLocalToWorld: volRotateLocalToWorld,
+				volRotateWorldToLocal: volRotateWorldToLocal,
+				hasSpeedModifier:      hasSpeedModifier,
+				hasLimitVel:           hasLimitVel,
+				hasAttractors:         hasAttractors,
+				hasTightFields:        hasTightFields,
+				hasTurbulence:         hasTurbulence,
+				hasSizeCurve:          hasSizeCurve,
+				hasSizeCurveMax:       hasSizeCurveMax,
+				hasAlphaCurve:         hasAlphaCurve,
+				hasAlphaCurveMax:      hasAlphaCurveMax,
+				hasColorCurve:         hasColorCurve,
+				hasRotCurve:           hasRotCurve,
+				hasRotCurveMax:        hasRotCurveMax,
+				hasPerParticleColor:   hasPerParticleColor,
+				hasOrientTrack:        hasOrientTrack,
+				alignVel:              alignVel,
+				hasFlipbook:           hasFlipbook,
+				reduceFlashes:         reduceFlashes,
+				isLocal:               isLocal,
+				hasLocalRot:           hasLocalRot,
+				baseColor:             baseColor,
+				baseColorAlpha:        baseColorAlpha,
+				localMat:              localMat,
+				invLocalMat:           invLocalMat,
+				curveOrigin:           curveOrigin,
+				curveAxis:             curveAxis,
+				sizeC:                 prepFloatCurve(e.SizeCurve),
+				sizeCMax:              prepFloatCurve(e.SizeCurveMax),
+				alphaC:                prepFloatCurve(e.AlphaCurve),
+				alphaCMax:             prepFloatCurve(e.AlphaCurveMax),
+				colorC:                prepColorCurve(e.ColorCurve),
+				rotC:                  prepFloatCurve(e.RotationCurve),
+				rotCMax:               prepFloatCurve(e.RotationCurveMax),
+				hasSizeScale:          hasSizeScale,
+				stretched:             stretched,
+				stretchFactor:         stretchFactor,
+				boundsLocal:           boundsLocal,
 			}
-			if !hasVelCurves && !hasAttractors && !hasTurbulence && !hasOrientTrack && !hasFlipbook && !reduceFlashes && !hasMaxCurves && !hasPerParticleColor {
+			if !hasVelCurves && !hasAttractors && !hasTurbulence && !hasOrientTrack && !hasFlipbook && !reduceFlashes && !hasMaxCurves && !hasPerParticleColor &&
+				!hasGravityScaleCurve && !hasVOL && !hasSpeedModifier && !hasLimitVel && !hasDragQuad && !dragBySize {
 				if workers := particleWorkers(n, 16384); workers > 1 {
 					spHeap := sp
 					var wbBuf [64]math3d.AABB
@@ -2194,6 +2418,14 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 					v.Y += gy
 					v.Z += gz
 				}
+				if hasGravityScaleCurve {
+					gs := e.GravityScaleCurve.At(t)
+					if gs != 0 && !isBadFloat(gs) {
+						v.X += worldGX * gs
+						v.Y += worldGY * gs
+						v.Z += worldGZ * gs
+					}
+				}
 
 				if hasRadial || hasTangential {
 					off := p.Sub(curveOrigin)
@@ -2248,13 +2480,53 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 				}
 
 				if hasDrag {
-					v.X *= damp
-					v.Y *= damp
-					v.Z *= damp
+					if dragBySize {
+						sz := size[i]
+						if sz > 0 && !isBadFloat(sz) {
+							d := float32(math.Exp(float64(-e.Drag * sz * dtSec)))
+							v.X *= d
+							v.Y *= d
+							v.Z *= d
+						}
+					} else {
+						v.X *= damp
+						v.Y *= damp
+						v.Z *= damp
+					}
+				}
+
+				if hasDragQuad {
+					k := e.DragQuadratic
+					if dragBySize {
+						sz := size[i]
+						if sz > 0 && !isBadFloat(sz) {
+							k *= sz
+						} else {
+							k = 0
+						}
+					}
+					if k > 0 {
+						spdSq := v.X*v.X + v.Y*v.Y + v.Z*v.Z
+						if spdSq > 0 && !isBadFloat(spdSq) {
+							spd := float32(math.Sqrt(float64(spdSq)))
+							factor := 1 / (1 + k*spd*dtSec)
+							v.X *= factor
+							v.Y *= factor
+							v.Z *= factor
+						}
+					}
 				}
 
 				if hasDamping {
 					dVal := e.Damping.At(t)
+					if dragBySize {
+						sz := size[i]
+						if sz > 0 && !isBadFloat(sz) {
+							dVal *= sz
+						} else {
+							dVal = 0
+						}
+					}
 					if dVal > 0 && !isBadFloat(dVal) {
 						spdSq := v.X*v.X + v.Y*v.Y + v.Z*v.Z
 						if spdSq > 0 && !isBadFloat(spdSq) {
@@ -2276,9 +2548,65 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 					v = e.applyFieldTightness(v, wp, invLocalMat, isLocal && hasLocalRot)
 				}
 
-				p.X += v.X * dtSec
-				p.Y += v.Y * dtSec
-				p.Z += v.Z * dtSec
+				if hasLimitVel {
+					limit := e.LimitVelocity.Speed.At(t)
+					if limit >= 0 && !isBadFloat(limit) {
+						spdSq := v.X*v.X + v.Y*v.Y + v.Z*v.Z
+						if spdSq > limit*limit && !isBadFloat(spdSq) {
+							spd := float32(math.Sqrt(float64(spdSq)))
+							newSpd := spd - (spd-limit)*limitDampen
+							if newSpd <= 0 {
+								v = math3d.Vec3{}
+							} else {
+								scale := newSpd / spd
+								v.X *= scale
+								v.Y *= scale
+								v.Z *= scale
+							}
+						}
+					}
+				}
+
+				moveV := v
+				if hasVOL {
+					var vol math3d.Vec3
+					if len(e.VelocityOverLifetime.X) > 0 {
+						if val := e.VelocityOverLifetime.X.At(t); !isBadFloat(val) {
+							vol.X = val
+						}
+					}
+					if len(e.VelocityOverLifetime.Y) > 0 {
+						if val := e.VelocityOverLifetime.Y.At(t); !isBadFloat(val) {
+							vol.Y = val
+						}
+					}
+					if len(e.VelocityOverLifetime.Z) > 0 {
+						if val := e.VelocityOverLifetime.Z.At(t); !isBadFloat(val) {
+							vol.Z = val
+						}
+					}
+					if vol != (math3d.Vec3{}) {
+						if volRotateLocalToWorld {
+							vol = localMat.MulVec3(vol)
+						} else if volRotateWorldToLocal {
+							vol = invLocalMat.MulVec3(vol)
+						}
+						moveV.X += vol.X
+						moveV.Y += vol.Y
+						moveV.Z += vol.Z
+					}
+				}
+				if hasSpeedModifier {
+					if sm := e.SpeedModifier.At(t); !isBadFloat(sm) {
+						moveV.X *= sm
+						moveV.Y *= sm
+						moveV.Z *= sm
+					}
+				}
+
+				p.X += moveV.X * dtSec
+				p.Y += moveV.Y * dtSec
+				p.Z += moveV.Z * dtSec
 
 				if hasOrbit {
 					omega := e.OrbitVelocity.At(t)
@@ -4123,6 +4451,7 @@ func (e *Emitter3D) triggerOneSubEmitter3D(idx int, rule SubEmitterRule3D, amoun
 		return
 	}
 	ch := e.ensureChildEmitter3D(idx, rule)
+	ch.worldGravity = e.worldGravity
 	amount = ch.prepareEmitSlots(amount, ch.constSubStride, budget)
 	if amount <= 0 {
 		return

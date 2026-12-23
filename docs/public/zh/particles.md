@@ -392,9 +392,9 @@ sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
 
 ### 3D 力场、速度曲线、吸引子与湍流
 
-- **生命周期速度曲线（`FloatCurve`）**：`OrbitVelocity` 使用 Rodrigues 旋转绕 `Direction` 轴公转（严格保持轨道半径），`RadialAccel` 沿发射器原点径向加速，`TangentialAccel` 沿径向与 `Direction` 的垂直切线加速，`Damping` 线性降低速度并在零处停止而不反向。
+- **重力倍率与速度曲线**：`GravityScale`（及可选 `GravityScaleCurve`）将项目 `physics.gravity3D`（或 `Emitter3D.SetWorldGravity`）按倍率叠加到 `Gravity`；`VelocityOverLifetime`（`world` 或 `local` 空间的 `x`/`y`/`z` 曲线）叠加分轴速度偏移，`SpeedModifier` 缩放移动速率，`LimitVelocity`（`speed`、`dampen` ∈ `[0, 1]`）限制速率，`DragQuadratic`（`dv/dt = -k v²`，可选 `DragMultipliedBySize`）施加二次阻力。`OrbitVelocity` 使用 Rodrigues 旋转绕 `Direction` 轴公转，`RadialAccel` 沿发射器原点径向加速，`TangentialAccel` 沿径向与 `Direction` 的垂直切线加速，`Damping` 线性降低速度并在零处停止而不反向。
 - **吸引子（`Attractors []Attractor3D`）**：支持 `SphereAttractor3D`、`BoxAttractor3D` 与 `VectorFieldAttractor3D`（网格 `VectorField3D` 或运行时回调 `VectorFieldFn`），可配置 `Strength`（正吸引、负排斥）、距离衰减指数 `Attenuation` 以及朝向 `Direction`（默认 `-Z`）混合的 `Directionality`。旋转后的矢量场无论是否设置 `Size`，都在自身坐标系中（绕 `Position`）采样。`Tightness`（0 到 1）让矢量场直接设定速度而不是施加加速度：每 1/60 秒把粒子速度与场速度（采样值 × `Strength`）之差缩小这一比例，`1` 让粒子紧贴场运动，场外的粒子保持原速度。
-- **湍流（`Turbulence Turbulence3D`）**：基于确定性种子的五次值噪声无散度 3D 旋度场（`Strength`、`Scale`、`Speed`、`Seed`）。
+- **湍流（`Turbulence Turbulence3D`）**：基于确定性种子的五次值噪声无散度 3D 旋度场（`Strength`、`Scale`、`Speed`、`Seed`），可选分形倍频 `Octaves`（`1..8`）、`OctaveScale`（默认 `2`）、`OctaveMultiplier`（默认 `0.5`）及定向滚动 `Scroll`（`x`、`y`、`z`，设置后取代固定相位漂移方向）。
 
 ### 3D 碰撞与子发射器
 
@@ -533,7 +533,7 @@ rain.Draw(pass)
 - 在 GPU 上把存活实例压缩到实例缓冲头部并写入 20 字节的 `DrawIndexedIndirect` 参数缓冲，随后用单次 `DrawIndexedIndirect` 调用只绘制存活粒子，CPU 无需回读。
 - 每次 `Step` 都排入队列，直到 `Prepare` 把它录制下来，因此发射器步进的每一帧都要调用 `Prepare`，即使它在屏幕外、跳过了 `Draw`。
 - 仅用于视觉：不同厂商的 GPU 结果末几位不同，不要把它纳入回放状态校验。过场动画时间轴中的 `particles3d:` 片段无论是否设置了 `simulation: gpu`，都始终在 CPU 版 `Emitter3D` 上模拟，以保证 `Seek` 的确定性回放。
-- 以下情况会被拒绝并指出该字段（`ValidateGPUConfig3D`），而不是回退：设备容纳不下（或对需排序的特效而言排不下）的 `maxParticles`，以及只有 CPU 模拟器支持的字段 `maxTotalParticles`、`orbitVelocity`、`radialAccel`、`tangentialAccel`、`damping`、`angularVelocityMin`、`angularVelocityMax`、`alignToVelocity`、`flipbook`、`colliders`、`attractors`、`turbulence`、`trail`、`subEmitters` 与 `drawPasses`；用到这些字段的效果请设 `simulation: cpu`。
+- 以下情况会被拒绝并指出该字段（`ValidateGPUConfig3D`），而不是回退：设备容纳不下（或对需排序的特效而言排不下）的 `maxParticles`，以及只有 CPU 模拟器支持的字段 `maxTotalParticles`、`gravityScale`、`gravityScaleCurve`、`velocityOverLifetime`、`speedModifier`、`limitVelocity`、`dragQuadratic`、`dragMultipliedBySize`、`orbitVelocity`、`radialAccel`、`tangentialAccel`、`damping`、`angularVelocityMin`、`angularVelocityMax`、`alignToVelocity`、`flipbook`、`colliders`、`attractors`、`turbulence`、`trail`、`subEmitters` 与 `drawPasses`；用到这些字段的效果请设 `simulation: cpu`。
 
 ```sh
 go tool nsgo test ./pkg/particles -- -run '^$' -bench 200k
@@ -551,9 +551,10 @@ go tool nsgo test ./pkg/particles -- -run '^$' -bench 200k
 
 2D 发射器可以像 Godot 的 `CPUParticles2D` 一样给粒子加阻尼，并绕发射器位置推动粒子。每种力都是一个范围，每个粒子在生成时按发射器的种子从中取一个值，与 `speedMin`、`speedMax` 相同；默认全部为零，发射器保持原样：
 
-- `dampingMin`、`dampingMax`（`Emitter.DampingMin`、`DampingMax`）：粒子速度每秒减少多少，单位为点每平方秒。阻尼只会让粒子停下，不会让它反向；负值不产生阻尼。
-- `radialAccelMin`、`radialAccelMax`：远离发射器位置的加速度，单位为点每平方秒；负值把粒子往里拉，用于内爆。
-- `tangentialAccelMin`、`tangentialAccelMax`：与径向垂直的加速度，为正时在屏幕上顺时针，用于漩涡和涡流。
+- `gravityScale`（`Emitter.GravityScale`）：将项目 `physics.gravity2D`（或 `WorldGravityX`/`WorldGravityY`）按倍率叠加到 `gravityX`/`gravityY`，并可在特效中绑定参数。
+- `dampingMin`、`dampingMax`（`dampingCurve`）：每秒线性降速，`dampingCurve` 按生命周期乘以粒子生成时的阻尼值；`dragQuadratic`（`dv/dt = -k v²`）与 `dragMultipliedBySize` 提供与速度平方成正比的阻力。
+- `radialAccelMin`/`Max`（`radialAccelCurve`）、`tangentialAccelMin`/`Max`（`tangentialAccelCurve`）及 `orbitVelocityMin`/`Max`（`orbitVelocityCurve`，单位为圈/秒，正值顺时针绕发射器原点公转）。
+- `velocityOverLifetime`（`world` 或 `local` 空间的 `x`/`y` 曲线）、`speedCurve` 与 `limitVelocity`（`speed`、`dampen` ∈ `[0, 1]`）。
 
 发射器位置在世界空间中是 `X`、`Y`，在局部空间（`space: local`）中是局部原点。
 
@@ -571,7 +572,7 @@ tangentialAccelMax: 120
 2D 发射器还支持世界空间力场、无散度旋度噪声湍流、翻页图集动画、沿速度对齐拉伸和画布混合模式；这些能力在固定 `Seed` 与 `dt` 下完全确定，支持 YAML/JSON 往返序列化，并可在 `Effect` 文件中绑定参数：
 
 - **力场（`Attractors []Attractor2D`）**：`PointAttractor2D`（正值吸引、负值排斥，支持 `Attenuation` 衰减与可选 `Directionality`）、`VortexAttractor2D`（顺/逆时针漩涡与可选向心 `RadialStrength`）、`BoxWindAttractor2D`（沿 `DirectionX`/`DirectionY` 吹拂的定向矩形风区）以及 `VectorFieldAttractor2D`（双线性 `VectorField2D` 网格或运行时回调 `VectorFieldFn`）。
-- **旋度湍流（`Turbulence Turbulence2D`）**：基于确定性种子的五次值噪声无散度 2D 旋度场（`Strength`、`Scale`、`Speed`、`Seed`）。
+- **旋度湍流（`Turbulence Turbulence2D`）**：基于确定性种子的五次值噪声无散度 2D 旋度场（`Strength`、`Scale`、`Speed`、`Seed`），可选分形倍频 `Octaves`（`1..8`）、`OctaveScale`（默认 `2`）、`OctaveMultiplier`（默认 `0.5`）及定向滚动 `Scroll`（`x`、`y`）。
 - **翻页动画（`Flipbook Flipbook2D`）**：支持按 `Columns`/`Rows` 网格切分单帧图集或按顺序播放 `Flipbook.Frames`/`Emitter.Frames`（`Enabled: true` 或 `FPS > 0`），支持按帧率或按粒子生命周期推进、`Offset`、`Loop` 与确定性 `RandomStart`。
 - **速度对齐拉伸（`AlignToVelocity`、`VelocityStretch`、`StretchMin`、`StretchMax`）**：将粒子朝向对齐到速度方向 `atan2(VY, VX)`，并沿局部 X 轴按 `1 + speed * VelocityStretch` 拉伸，限制在 `[StretchMin, StretchMax]` 范围内。
 - **混合模式（`Blend core.CompositeOp`）**：支持 `alpha`（`core.CompositeSourceOver`）、`additive`（`core.CompositeLighter`）、`multiply`（`core.CompositeMultiply`）与 `screen`（`core.CompositeScreen`）。

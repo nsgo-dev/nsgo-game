@@ -1289,6 +1289,36 @@ func (a *Attractor3D) sampleField(worldPos math3d.Vec3, rotM math3d.Mat3, hasRot
 	return fv, att, true
 }
 
+// VelocityOverLifetime3D adds a per-axis velocity offset evaluated over normalized particle lifetime [0, 1].
+type VelocityOverLifetime3D struct {
+	// X is the X velocity offset in world units per second over normalized age [0, 1].
+	X FloatCurve
+	// Y is the Y velocity offset in world units per second over normalized age [0, 1].
+	Y FloatCurve
+	// Z is the Z velocity offset in world units per second over normalized age [0, 1].
+	Z FloatCurve
+	// Space selects whether the velocity offset is in world coordinates (SpaceWorld, default) or emitter-local coordinates (SpaceLocal).
+	Space SimulationSpace
+}
+
+func (v VelocityOverLifetime3D) active() bool {
+	return len(v.X) > 0 || len(v.Y) > 0 || len(v.Z) > 0
+}
+
+func (v VelocityOverLifetime3D) clone() VelocityOverLifetime3D {
+	out := v
+	if len(v.X) > 0 {
+		out.X = append(FloatCurve(nil), v.X...)
+	}
+	if len(v.Y) > 0 {
+		out.Y = append(FloatCurve(nil), v.Y...)
+	}
+	if len(v.Z) > 0 {
+		out.Z = append(FloatCurve(nil), v.Z...)
+	}
+	return out
+}
+
 // Turbulence3D applies deterministic seeded 3D curl-of-value-noise turbulence to live particles.
 type Turbulence3D struct {
 	// Strength scales the turbulence acceleration in world units per second squared; <= 0 disables turbulence.
@@ -1299,10 +1329,19 @@ type Turbulence3D struct {
 	Speed float32
 	// Seed mixes into Emitter3D.Seed for deterministic field variation.
 	Seed uint64
+	// Octaves is the number of fractal noise octaves summed (1..8; 0 or 1 uses a single octave).
+	Octaves int
+	// OctaveScale multiplies the spatial frequency of each successive octave; <= 0 defaults to 2.
+	OctaveScale float32
+	// OctaveMultiplier multiplies the amplitude of each successive octave; <= 0 defaults to 0.5.
+	OctaveMultiplier float32
+	// Scroll drifts the noise field in world units per second along (X, Y, Z), replacing the fixed phase direction when non-zero.
+	Scroll math3d.Vec3
 }
 
 func (t Turbulence3D) active() bool {
-	return t.Strength > 0 && !isBadFloat(t.Strength) && !isBadFloat(t.Scale) && !isBadFloat(t.Speed)
+	return t.Strength > 0 && !isBadFloat(t.Strength) && !isBadFloat(t.Scale) && !isBadFloat(t.Speed) &&
+		!isBadFloat(t.OctaveScale) && !isBadFloat(t.OctaveMultiplier) && t.Scroll.IsFinite()
 }
 
 func (t Turbulence3D) accel(p math3d.Vec3, elapsed float32, emitterSeed uint64) math3d.Vec3 {
@@ -1313,15 +1352,61 @@ func (t Turbulence3D) accel(p math3d.Vec3, elapsed float32, emitterSeed uint64) 
 	if !(scale > 0) {
 		scale = 1
 	}
-	phase := elapsed * t.Speed
-	x := p.X*scale + phase
-	y := p.Y*scale + phase*0.73
-	z := p.Z*scale - phase*0.59
+	octaves := t.Octaves
+	if octaves <= 1 {
+		octaves = 1
+	} else if octaves > 8 {
+		octaves = 8
+	}
+	hasScroll := t.Scroll != (math3d.Vec3{})
+	seed := emitterSeed ^ t.Seed ^ 0x9e3779b97f4a7c15
+
+	if octaves == 1 && !hasScroll {
+		phase := elapsed * t.Speed
+		x := p.X*scale + phase
+		y := p.Y*scale + phase*0.73
+		z := p.Z*scale - phase*0.59
+		if isBadFloat(x) || isBadFloat(y) || isBadFloat(z) {
+			return math3d.Vec3{}
+		}
+		return curlValueNoise3D(x, y, z, seed).Scale(t.Strength)
+	}
+
+	var x, y, z float32
+	if hasScroll {
+		x = (p.X + t.Scroll.X*elapsed) * scale
+		y = (p.Y + t.Scroll.Y*elapsed) * scale
+		z = (p.Z + t.Scroll.Z*elapsed) * scale
+	} else {
+		phase := elapsed * t.Speed
+		x = p.X*scale + phase
+		y = p.Y*scale + phase*0.73
+		z = p.Z*scale - phase*0.59
+	}
 	if isBadFloat(x) || isBadFloat(y) || isBadFloat(z) {
 		return math3d.Vec3{}
 	}
-	seed := emitterSeed ^ t.Seed ^ 0x9e3779b97f4a7c15
-	return curlValueNoise3D(x, y, z, seed).Scale(t.Strength)
+	octScale := t.OctaveScale
+	if !(octScale > 0) {
+		octScale = 2
+	}
+	octMult := t.OctaveMultiplier
+	if !(octMult > 0) {
+		octMult = 0.5
+	}
+	var sum math3d.Vec3
+	freq := float32(1)
+	amp := float32(1)
+	for o := range octaves {
+		octSeed := seed
+		if o > 0 {
+			octSeed = seed ^ (uint64(o) * 0x9e3779b97f4a7c15)
+		}
+		sum = sum.Add(curlValueNoise3D(x*freq, y*freq, z*freq, octSeed).Scale(amp))
+		freq *= octScale
+		amp *= octMult
+	}
+	return sum.Scale(t.Strength)
 }
 
 // curlValueNoise3D computes a divergence-free 3D curl vector field from three seeded quintic value-noise potentials.

@@ -21,6 +21,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
 	"github.com/nsgo-dev/nsgo-game/pkg/pathfind/navbake"
@@ -37,6 +38,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap/tileshape"
 	"github.com/nsgo-dev/nsgo-game/pkg/tween"
 	"github.com/nsgo-dev/nsgo/core"
+	"go.yaml.in/yaml/v3"
 )
 
 // AssetResolver resolves sprite atlases named in a SceneDoc when building a BuiltScene.
@@ -62,6 +64,62 @@ type ImageResolver interface {
 // MaterialResolver may optionally be implemented by an AssetResolver to load the shared material files objects name in ObjectDoc.Material. A resolver that returns the same pointer for the same path, as resource.Library does, lets every scene using one file see its edits.
 type MaterialResolver interface {
 	Material(path string) (*resource.Material, error)
+}
+
+// PhysicsGravityResolver may optionally be implemented by an AssetResolver to supply project physics gravity (from game.yaml physics.gravity2D and physics.gravity3D) to built particle emitters.
+type PhysicsGravityResolver interface {
+	PhysicsGravity2D() (math2d.Vec2, bool)
+	PhysicsGravity3D() (math3d.Vec3, bool)
+}
+
+type gameYAMLGravityDoc struct {
+	Physics *struct {
+		Gravity2D *struct {
+			X float32 `yaml:"x"`
+			Y float32 `yaml:"y"`
+		} `yaml:"gravity2D"`
+		Gravity3D *struct {
+			X float32 `yaml:"x"`
+			Y float32 `yaml:"y"`
+			Z float32 `yaml:"z"`
+		} `yaml:"gravity3D"`
+	} `yaml:"physics"`
+}
+
+// ParseProjectPhysicsGravity extracts physics.gravity2D and physics.gravity3D from raw game.yaml bytes.
+// Missing sections or invalid YAML return false for the unavailable vector without failing.
+func ParseProjectPhysicsGravity(data []byte) (g2 math2d.Vec2, has2 bool, g3 math3d.Vec3, has3 bool) {
+	if len(data) == 0 {
+		return math2d.Vec2{}, false, math3d.Vec3{}, false
+	}
+	var doc gameYAMLGravityDoc
+	if err := yaml.Unmarshal(data, &doc); err != nil || doc.Physics == nil {
+		return math2d.Vec2{}, false, math3d.Vec3{}, false
+	}
+	if doc.Physics.Gravity2D != nil {
+		g2 = math2d.Vec2{X: doc.Physics.Gravity2D.X, Y: doc.Physics.Gravity2D.Y}
+		has2 = true
+	}
+	if doc.Physics.Gravity3D != nil {
+		g3 = math3d.Vec3{X: doc.Physics.Gravity3D.X, Y: doc.Physics.Gravity3D.Y, Z: doc.Physics.Gravity3D.Z}
+		has3 = true
+	}
+	return g2, has2, g3, has3
+}
+
+func resolveProjectPhysicsGravity(resolver AssetResolver) (math2d.Vec2, math3d.Vec3) {
+	if gr, ok := resolver.(PhysicsGravityResolver); ok {
+		g2, _ := gr.PhysicsGravity2D()
+		g3, _ := gr.PhysicsGravity3D()
+		return g2, g3
+	}
+	if fr, ok := resolver.(FileResolver); ok {
+		if data, err := fr.ReadFile("game.yaml"); err == nil {
+			g2, _, g3, _ := ParseProjectPhysicsGravity(data)
+			return g2, g3
+		}
+	}
+	return math2d.Vec2{}, math3d.Vec3{}
 }
 
 // ParticlesResolver may optionally be implemented by an AssetResolver to load particle emitter definitions named by ObjectDoc.Particles. When not implemented, Build reads the file through FileResolver (such as FSAssets) and decodes it with particles.UnmarshalConfigYAML.
@@ -222,6 +280,8 @@ type BuiltScene struct {
 	// Runtime instancing, deferred free, and incremental subsystem ownership state.
 	groups                map[string][]*BuiltObject
 	visTable              *VisibilityLayerTable
+	worldGravity2D        math2d.Vec2
+	worldGravity3D        math3d.Vec3
 	prefixCounters        map[string]int
 	stepping              int
 	flushingFrees         bool
@@ -636,6 +696,7 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 	if vr, ok := resolver.(VisibilityLayerResolver); ok {
 		visTable = vr.VisibilityLayers()
 	}
+	worldGrav2D, worldGrav3D := resolveProjectPhysicsGravity(resolver)
 
 	totalObjs, totalSprites, totalChildRefs := countDocObjects(doc)
 	built := &BuiltScene{
@@ -645,6 +706,8 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 		Persistence:          persist,
 		PersistenceScenePath: persistScenePath,
 		visTable:             visTable,
+		worldGravity2D:       worldGrav2D,
+		worldGravity3D:       worldGrav3D,
 		resolver:             resolver,
 		sceneTileResolver:    resolver,
 	}
@@ -1301,6 +1364,8 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		}
 		bo.particlesOnFinished = onFin
 		bo.particlesRunning = od.Particles.EffectiveAutostart()
+		player.SetWorldGravity2D(built.worldGravity2D.X, built.worldGravity2D.Y)
+		player.SetWorldGravity3D(built.worldGravity3D)
 		player.SetTransform(wx, wy, wrot)
 		player.OnFinished(func() { built.handleParticlesFinished(bo) })
 		if bo.particlesRunning {
@@ -1332,6 +1397,8 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 			em.Atlas = atlas
 		}
 		em.ReloadConfig(cfg)
+		em.WorldGravityX = built.worldGravity2D.X
+		em.WorldGravityY = built.worldGravity2D.Y
 		wx, wy, wrot := emitterWorldTransform(parent, od, bo.World)
 		em.X, em.Y = wx, wy
 		em.Rotation = wrot + cfg.Rotation

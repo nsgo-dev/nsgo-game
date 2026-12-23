@@ -169,10 +169,21 @@ type attractor3DDoc struct {
 }
 
 type turbulence3DDoc struct {
-	Strength float32   `json:"strength,omitempty" yaml:"strength,omitempty"`
-	Scale    float32   `json:"scale,omitempty" yaml:"scale,omitempty"`
-	Speed    float32   `json:"speed,omitempty" yaml:"speed,omitempty"`
-	Seed     docUint64 `json:"seed,omitempty" yaml:"seed,omitempty"`
+	Strength         float32   `json:"strength,omitempty" yaml:"strength,omitempty"`
+	Scale            float32   `json:"scale,omitempty" yaml:"scale,omitempty"`
+	Speed            float32   `json:"speed,omitempty" yaml:"speed,omitempty"`
+	Seed             docUint64 `json:"seed,omitempty" yaml:"seed,omitempty"`
+	Octaves          docInt    `json:"octaves,omitempty" yaml:"octaves,omitempty"`
+	OctaveScale      float32   `json:"octaveScale,omitempty" yaml:"octaveScale,omitempty"`
+	OctaveMultiplier float32   `json:"octaveMultiplier,omitempty" yaml:"octaveMultiplier,omitempty"`
+	Scroll           *vec3Doc  `json:"scroll,omitempty" yaml:"scroll,omitempty"`
+}
+
+type velocityOverLifetime3DDoc struct {
+	X     []floatStopDoc `json:"x,omitempty" yaml:"x,omitempty"`
+	Y     []floatStopDoc `json:"y,omitempty" yaml:"y,omitempty"`
+	Z     []floatStopDoc `json:"z,omitempty" yaml:"z,omitempty"`
+	Space string         `json:"space,omitempty" yaml:"space,omitempty"`
 }
 
 type trail3DDoc struct {
@@ -207,71 +218,78 @@ type subEmitter3DDoc struct {
 }
 
 type config3DDoc struct {
-	Simulation           string            `json:"simulation,omitempty" yaml:"simulation,omitempty"`
-	FallbackMaxParticles docInt            `json:"fallbackMaxParticles,omitempty" yaml:"fallbackMaxParticles,omitempty"`
-	Version              docInt            `json:"version,omitempty" yaml:"version,omitempty"`
-	Position             *vec3Doc          `json:"position,omitempty" yaml:"position,omitempty"`
-	Direction            *vec3Doc          `json:"direction,omitempty" yaml:"direction,omitempty"`
-	DirectionMode        string            `json:"directionMode,omitempty" yaml:"directionMode,omitempty"`
-	Spherize             float32           `json:"spherize,omitempty" yaml:"spherize,omitempty"`
-	RandomizeDirection   float32           `json:"randomizeDirection,omitempty" yaml:"randomizeDirection,omitempty"`
-	Up                   *vec3Doc          `json:"up,omitempty" yaml:"up,omitempty"`
-	Rotation             *quatDoc          `json:"rotation,omitempty" yaml:"rotation,omitempty"`
-	Space                string            `json:"space,omitempty" yaml:"space,omitempty"`
-	Shape                *shape3DDoc       `json:"shape,omitempty" yaml:"shape,omitempty"`
-	Billboard            string            `json:"billboard,omitempty" yaml:"billboard,omitempty"`
-	Blend                string            `json:"blend,omitempty" yaml:"blend,omitempty"`
-	StretchFactor        float32           `json:"stretchFactor,omitempty" yaml:"stretchFactor,omitempty"`
-	Axis                 *vec3Doc          `json:"axis,omitempty" yaml:"axis,omitempty"`
-	Rate                 float32           `json:"rate,omitempty" yaml:"rate,omitempty"`
-	RateCurve            []floatStopDoc    `json:"rateCurve,omitempty" yaml:"rateCurve,omitempty"`
-	RateCurveDuration    docDuration       `json:"rateCurveDuration,omitempty" yaml:"rateCurveDuration,omitempty"`
-	Bursts               []burstDoc        `json:"bursts,omitempty" yaml:"bursts,omitempty"`
-	Prewarm              docDuration       `json:"prewarm,omitempty" yaml:"prewarm,omitempty"`
-	MaxParticles         docInt            `json:"maxParticles,omitempty" yaml:"maxParticles,omitempty"`
-	Overflow             string            `json:"overflow,omitempty" yaml:"overflow,omitempty"`
-	MaxTotalParticles    docInt            `json:"maxTotalParticles,omitempty" yaml:"maxTotalParticles,omitempty"`
-	LifetimeMin          docDuration       `json:"lifetimeMin,omitempty" yaml:"lifetimeMin,omitempty"`
-	LifetimeMax          docDuration       `json:"lifetimeMax,omitempty" yaml:"lifetimeMax,omitempty"`
-	SpeedMin             float32           `json:"speedMin,omitempty" yaml:"speedMin,omitempty"`
-	SpeedMax             float32           `json:"speedMax,omitempty" yaml:"speedMax,omitempty"`
-	Spread               float32           `json:"spread,omitempty" yaml:"spread,omitempty"`
-	Drag                 float32           `json:"drag,omitempty" yaml:"drag,omitempty"`
-	Gravity              *vec3Doc          `json:"gravity,omitempty" yaml:"gravity,omitempty"`
-	OrbitVelocity        []floatStopDoc    `json:"orbitVelocity,omitempty" yaml:"orbitVelocity,omitempty"`
-	RadialAccel          []floatStopDoc    `json:"radialAccel,omitempty" yaml:"radialAccel,omitempty"`
-	TangentialAccel      []floatStopDoc    `json:"tangentialAccel,omitempty" yaml:"tangentialAccel,omitempty"`
-	Damping              []floatStopDoc    `json:"damping,omitempty" yaml:"damping,omitempty"`
-	SizeMin              float32           `json:"sizeMin,omitempty" yaml:"sizeMin,omitempty"`
-	SizeMax              float32           `json:"sizeMax,omitempty" yaml:"sizeMax,omitempty"`
-	SizeScaleMin         *vec3Doc          `json:"sizeScaleMin,omitempty" yaml:"sizeScaleMin,omitempty"`
-	SizeScaleMax         *vec3Doc          `json:"sizeScaleMax,omitempty" yaml:"sizeScaleMax,omitempty"`
-	InitialRotationMin   float32           `json:"initialRotationMin,omitempty" yaml:"initialRotationMin,omitempty"`
-	InitialRotationMax   float32           `json:"initialRotationMax,omitempty" yaml:"initialRotationMax,omitempty"`
-	RotationSpeedMin     float32           `json:"rotationSpeedMin,omitempty" yaml:"rotationSpeedMin,omitempty"`
-	RotationSpeedMax     float32           `json:"rotationSpeedMax,omitempty" yaml:"rotationSpeedMax,omitempty"`
-	AngularVelocityMin   *vec3Doc          `json:"angularVelocityMin,omitempty" yaml:"angularVelocityMin,omitempty"`
-	AngularVelocityMax   *vec3Doc          `json:"angularVelocityMax,omitempty" yaml:"angularVelocityMax,omitempty"`
-	AlignToVelocity      bool              `json:"alignToVelocity,omitempty" yaml:"alignToVelocity,omitempty"`
-	SizeCurve            []floatStopDoc    `json:"sizeCurve,omitempty" yaml:"sizeCurve,omitempty"`
-	SizeCurveMax         []floatStopDoc    `json:"sizeCurveMax,omitempty" yaml:"sizeCurveMax,omitempty"`
-	AlphaCurve           []floatStopDoc    `json:"alphaCurve,omitempty" yaml:"alphaCurve,omitempty"`
-	AlphaCurveMax        []floatStopDoc    `json:"alphaCurveMax,omitempty" yaml:"alphaCurveMax,omitempty"`
-	RotationCurve        []floatStopDoc    `json:"rotationCurve,omitempty" yaml:"rotationCurve,omitempty"`
-	RotationCurveMax     []floatStopDoc    `json:"rotationCurveMax,omitempty" yaml:"rotationCurveMax,omitempty"`
-	ColorCurve           []colorStopDoc    `json:"colorCurve,omitempty" yaml:"colorCurve,omitempty"`
-	StartColor           []colorStopDoc    `json:"startColor,omitempty" yaml:"startColor,omitempty"`
-	Color                *docColor         `json:"color,omitempty" yaml:"color,omitempty"`
-	Flipbook             *flipbook3DDoc    `json:"flipbook,omitempty" yaml:"flipbook,omitempty"`
-	CollisionRadius      float32           `json:"collisionRadius,omitempty" yaml:"collisionRadius,omitempty"`
-	Colliders            []collider3DDoc   `json:"colliders,omitempty" yaml:"colliders,omitempty"`
-	Attractors           []attractor3DDoc  `json:"attractors,omitempty" yaml:"attractors,omitempty"`
-	Turbulence           *turbulence3DDoc  `json:"turbulence,omitempty" yaml:"turbulence,omitempty"`
-	Trail                *trail3DDoc       `json:"trail,omitempty" yaml:"trail,omitempty"`
-	SubEmitters          []subEmitter3DDoc `json:"subEmitters,omitempty" yaml:"subEmitters,omitempty"`
-	DrawPasses           []drawPass3DDoc   `json:"drawPasses,omitempty" yaml:"drawPasses,omitempty"`
-	Bounds               *bounds3DDoc      `json:"bounds,omitempty" yaml:"bounds,omitempty"`
-	Seed                 docUint64         `json:"seed,omitempty" yaml:"seed,omitempty"`
+	Simulation           string                     `json:"simulation,omitempty" yaml:"simulation,omitempty"`
+	FallbackMaxParticles docInt                     `json:"fallbackMaxParticles,omitempty" yaml:"fallbackMaxParticles,omitempty"`
+	Version              docInt                     `json:"version,omitempty" yaml:"version,omitempty"`
+	Position             *vec3Doc                   `json:"position,omitempty" yaml:"position,omitempty"`
+	Direction            *vec3Doc                   `json:"direction,omitempty" yaml:"direction,omitempty"`
+	DirectionMode        string                     `json:"directionMode,omitempty" yaml:"directionMode,omitempty"`
+	Spherize             float32                    `json:"spherize,omitempty" yaml:"spherize,omitempty"`
+	RandomizeDirection   float32                    `json:"randomizeDirection,omitempty" yaml:"randomizeDirection,omitempty"`
+	Up                   *vec3Doc                   `json:"up,omitempty" yaml:"up,omitempty"`
+	Rotation             *quatDoc                   `json:"rotation,omitempty" yaml:"rotation,omitempty"`
+	Space                string                     `json:"space,omitempty" yaml:"space,omitempty"`
+	Shape                *shape3DDoc                `json:"shape,omitempty" yaml:"shape,omitempty"`
+	Billboard            string                     `json:"billboard,omitempty" yaml:"billboard,omitempty"`
+	Blend                string                     `json:"blend,omitempty" yaml:"blend,omitempty"`
+	StretchFactor        float32                    `json:"stretchFactor,omitempty" yaml:"stretchFactor,omitempty"`
+	Axis                 *vec3Doc                   `json:"axis,omitempty" yaml:"axis,omitempty"`
+	Rate                 float32                    `json:"rate,omitempty" yaml:"rate,omitempty"`
+	RateCurve            []floatStopDoc             `json:"rateCurve,omitempty" yaml:"rateCurve,omitempty"`
+	RateCurveDuration    docDuration                `json:"rateCurveDuration,omitempty" yaml:"rateCurveDuration,omitempty"`
+	Bursts               []burstDoc                 `json:"bursts,omitempty" yaml:"bursts,omitempty"`
+	Prewarm              docDuration                `json:"prewarm,omitempty" yaml:"prewarm,omitempty"`
+	MaxParticles         docInt                     `json:"maxParticles,omitempty" yaml:"maxParticles,omitempty"`
+	Overflow             string                     `json:"overflow,omitempty" yaml:"overflow,omitempty"`
+	MaxTotalParticles    docInt                     `json:"maxTotalParticles,omitempty" yaml:"maxTotalParticles,omitempty"`
+	LifetimeMin          docDuration                `json:"lifetimeMin,omitempty" yaml:"lifetimeMin,omitempty"`
+	LifetimeMax          docDuration                `json:"lifetimeMax,omitempty" yaml:"lifetimeMax,omitempty"`
+	SpeedMin             float32                    `json:"speedMin,omitempty" yaml:"speedMin,omitempty"`
+	SpeedMax             float32                    `json:"speedMax,omitempty" yaml:"speedMax,omitempty"`
+	Spread               float32                    `json:"spread,omitempty" yaml:"spread,omitempty"`
+	Drag                 float32                    `json:"drag,omitempty" yaml:"drag,omitempty"`
+	DragQuadratic        float32                    `json:"dragQuadratic,omitempty" yaml:"dragQuadratic,omitempty"`
+	DragMultipliedBySize bool                       `json:"dragMultipliedBySize,omitempty" yaml:"dragMultipliedBySize,omitempty"`
+	Gravity              *vec3Doc                   `json:"gravity,omitempty" yaml:"gravity,omitempty"`
+	GravityScale         float32                    `json:"gravityScale,omitempty" yaml:"gravityScale,omitempty"`
+	GravityScaleCurve    []floatStopDoc             `json:"gravityScaleCurve,omitempty" yaml:"gravityScaleCurve,omitempty"`
+	VelocityOverLifetime *velocityOverLifetime3DDoc `json:"velocityOverLifetime,omitempty" yaml:"velocityOverLifetime,omitempty"`
+	SpeedModifier        []floatStopDoc             `json:"speedModifier,omitempty" yaml:"speedModifier,omitempty"`
+	LimitVelocity        *limitVelocityDoc          `json:"limitVelocity,omitempty" yaml:"limitVelocity,omitempty"`
+	OrbitVelocity        []floatStopDoc             `json:"orbitVelocity,omitempty" yaml:"orbitVelocity,omitempty"`
+	RadialAccel          []floatStopDoc             `json:"radialAccel,omitempty" yaml:"radialAccel,omitempty"`
+	TangentialAccel      []floatStopDoc             `json:"tangentialAccel,omitempty" yaml:"tangentialAccel,omitempty"`
+	Damping              []floatStopDoc             `json:"damping,omitempty" yaml:"damping,omitempty"`
+	SizeMin              float32                    `json:"sizeMin,omitempty" yaml:"sizeMin,omitempty"`
+	SizeMax              float32                    `json:"sizeMax,omitempty" yaml:"sizeMax,omitempty"`
+	SizeScaleMin         *vec3Doc                   `json:"sizeScaleMin,omitempty" yaml:"sizeScaleMin,omitempty"`
+	SizeScaleMax         *vec3Doc                   `json:"sizeScaleMax,omitempty" yaml:"sizeScaleMax,omitempty"`
+	InitialRotationMin   float32                    `json:"initialRotationMin,omitempty" yaml:"initialRotationMin,omitempty"`
+	InitialRotationMax   float32                    `json:"initialRotationMax,omitempty" yaml:"initialRotationMax,omitempty"`
+	RotationSpeedMin     float32                    `json:"rotationSpeedMin,omitempty" yaml:"rotationSpeedMin,omitempty"`
+	RotationSpeedMax     float32                    `json:"rotationSpeedMax,omitempty" yaml:"rotationSpeedMax,omitempty"`
+	AngularVelocityMin   *vec3Doc                   `json:"angularVelocityMin,omitempty" yaml:"angularVelocityMin,omitempty"`
+	AngularVelocityMax   *vec3Doc                   `json:"angularVelocityMax,omitempty" yaml:"angularVelocityMax,omitempty"`
+	AlignToVelocity      bool                       `json:"alignToVelocity,omitempty" yaml:"alignToVelocity,omitempty"`
+	SizeCurve            []floatStopDoc             `json:"sizeCurve,omitempty" yaml:"sizeCurve,omitempty"`
+	SizeCurveMax         []floatStopDoc             `json:"sizeCurveMax,omitempty" yaml:"sizeCurveMax,omitempty"`
+	AlphaCurve           []floatStopDoc             `json:"alphaCurve,omitempty" yaml:"alphaCurve,omitempty"`
+	AlphaCurveMax        []floatStopDoc             `json:"alphaCurveMax,omitempty" yaml:"alphaCurveMax,omitempty"`
+	RotationCurve        []floatStopDoc             `json:"rotationCurve,omitempty" yaml:"rotationCurve,omitempty"`
+	RotationCurveMax     []floatStopDoc             `json:"rotationCurveMax,omitempty" yaml:"rotationCurveMax,omitempty"`
+	ColorCurve           []colorStopDoc             `json:"colorCurve,omitempty" yaml:"colorCurve,omitempty"`
+	StartColor           []colorStopDoc             `json:"startColor,omitempty" yaml:"startColor,omitempty"`
+	Color                *docColor                  `json:"color,omitempty" yaml:"color,omitempty"`
+	Flipbook             *flipbook3DDoc             `json:"flipbook,omitempty" yaml:"flipbook,omitempty"`
+	CollisionRadius      float32                    `json:"collisionRadius,omitempty" yaml:"collisionRadius,omitempty"`
+	Colliders            []collider3DDoc            `json:"colliders,omitempty" yaml:"colliders,omitempty"`
+	Attractors           []attractor3DDoc           `json:"attractors,omitempty" yaml:"attractors,omitempty"`
+	Turbulence           *turbulence3DDoc           `json:"turbulence,omitempty" yaml:"turbulence,omitempty"`
+	Trail                *trail3DDoc                `json:"trail,omitempty" yaml:"trail,omitempty"`
+	SubEmitters          []subEmitter3DDoc          `json:"subEmitters,omitempty" yaml:"subEmitters,omitempty"`
+	DrawPasses           []drawPass3DDoc            `json:"drawPasses,omitempty" yaml:"drawPasses,omitempty"`
+	Bounds               *bounds3DDoc               `json:"bounds,omitempty" yaml:"bounds,omitempty"`
+	Seed                 docUint64                  `json:"seed,omitempty" yaml:"seed,omitempty"`
 }
 
 // MarshalConfig3DYAML encodes cfg as a versioned YAML 3D emitter definition (version: 1) with fixed key order and 2-space indentation, so saving the same Emitter3DConfig always yields the same bytes.
@@ -544,6 +562,12 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 	if err := validateConfig3DFloats(cfg); err != nil {
 		return nil, err
 	}
+	if cfg.DragQuadratic < 0 {
+		return nil, loaderr.Errorf(loaderr.Join(at, "dragQuadratic"), "set dragQuadratic to 0 or greater", "particles: dragQuadratic must not be negative")
+	}
+	if cfg.LimitVelocity.Dampen < 0 || cfg.LimitVelocity.Dampen > 1 {
+		return nil, loaderr.Errorf(loaderr.Join(at, "limitVelocity", "dampen"), "set limitVelocity.dampen to a finite number in [0, 1]", "particles: limitVelocity dampen %g must be in [0, 1]", cfg.LimitVelocity.Dampen)
+	}
 	dirModeStr := ""
 	switch cfg.DirectionMode {
 	case DirectionModeFixed:
@@ -586,6 +610,46 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 	bursts, err := burstsToDoc(cfg.Bursts, at)
 	if err != nil {
 		return nil, err
+	}
+	gravityScaleCurveDoc, err := floatCurveToDoc(cfg.GravityScaleCurve, loaderr.Join(at, "gravityScaleCurve"))
+	if err != nil {
+		return nil, err
+	}
+	var volDoc *velocityOverLifetime3DDoc
+	if cfg.VelocityOverLifetime.active() || cfg.VelocityOverLifetime.Space != SpaceWorld {
+		vxDoc, err := floatCurveToDoc(cfg.VelocityOverLifetime.X, loaderr.Join(at, "velocityOverLifetime", "x"))
+		if err != nil {
+			return nil, err
+		}
+		vyDoc, err := floatCurveToDoc(cfg.VelocityOverLifetime.Y, loaderr.Join(at, "velocityOverLifetime", "y"))
+		if err != nil {
+			return nil, err
+		}
+		vzDoc, err := floatCurveToDoc(cfg.VelocityOverLifetime.Z, loaderr.Join(at, "velocityOverLifetime", "z"))
+		if err != nil {
+			return nil, err
+		}
+		volDoc = &velocityOverLifetime3DDoc{
+			X:     vxDoc,
+			Y:     vyDoc,
+			Z:     vzDoc,
+			Space: cfg.VelocityOverLifetime.Space.String(),
+		}
+	}
+	speedModifierDoc, err := floatCurveToDoc(cfg.SpeedModifier, loaderr.Join(at, "speedModifier"))
+	if err != nil {
+		return nil, err
+	}
+	var limitVelDoc *limitVelocityDoc
+	if len(cfg.LimitVelocity.Speed) > 0 || cfg.LimitVelocity.Dampen != 0 {
+		lvSpeedDoc, err := floatCurveToDoc(cfg.LimitVelocity.Speed, loaderr.Join(at, "limitVelocity", "speed"))
+		if err != nil {
+			return nil, err
+		}
+		limitVelDoc = &limitVelocityDoc{
+			Speed:  lvSpeedDoc,
+			Dampen: cfg.LimitVelocity.Dampen,
+		}
 	}
 	orbitDoc, err := floatCurveToDoc(cfg.OrbitVelocity, loaderr.Join(at, "orbitVelocity"))
 	if err != nil {
@@ -665,7 +729,14 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 		SpeedMax:             cfg.SpeedMax,
 		Spread:               cfg.Spread,
 		Drag:                 cfg.Drag,
+		DragQuadratic:        cfg.DragQuadratic,
+		DragMultipliedBySize: cfg.DragMultipliedBySize,
 		Gravity:              vec3ToDoc(cfg.Gravity),
+		GravityScale:         cfg.GravityScale,
+		GravityScaleCurve:    gravityScaleCurveDoc,
+		VelocityOverLifetime: volDoc,
+		SpeedModifier:        speedModifierDoc,
+		LimitVelocity:        limitVelDoc,
 		OrbitVelocity:        orbitDoc,
 		RadialAccel:          radialDoc,
 		TangentialAccel:      tangentialDoc,
@@ -731,10 +802,14 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 	}
 	if cfg.Turbulence != (Turbulence3D{}) {
 		doc.Turbulence = &turbulence3DDoc{
-			Strength: cfg.Turbulence.Strength,
-			Scale:    cfg.Turbulence.Scale,
-			Speed:    cfg.Turbulence.Speed,
-			Seed:     docUint64(cfg.Turbulence.Seed),
+			Strength:         cfg.Turbulence.Strength,
+			Scale:            cfg.Turbulence.Scale,
+			Speed:            cfg.Turbulence.Speed,
+			Seed:             docUint64(cfg.Turbulence.Seed),
+			Octaves:          docInt(cfg.Turbulence.Octaves),
+			OctaveScale:      cfg.Turbulence.OctaveScale,
+			OctaveMultiplier: cfg.Turbulence.OctaveMultiplier,
+			Scroll:           vec3ToDoc(cfg.Turbulence.Scroll),
 		}
 	}
 	if cfg.Trail != nil {
@@ -854,6 +929,45 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 	if err != nil {
 		return Emitter3DConfig{}, err
 	}
+	gravityScaleCurve, err := floatCurveFromDoc(doc.GravityScaleCurve, loaderr.Join(at, "gravityScaleCurve"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	var vol VelocityOverLifetime3D
+	if doc.VelocityOverLifetime != nil {
+		vx, err := floatCurveFromDoc(doc.VelocityOverLifetime.X, loaderr.Join(at, "velocityOverLifetime", "x"))
+		if err != nil {
+			return Emitter3DConfig{}, err
+		}
+		vy, err := floatCurveFromDoc(doc.VelocityOverLifetime.Y, loaderr.Join(at, "velocityOverLifetime", "y"))
+		if err != nil {
+			return Emitter3DConfig{}, err
+		}
+		vz, err := floatCurveFromDoc(doc.VelocityOverLifetime.Z, loaderr.Join(at, "velocityOverLifetime", "z"))
+		if err != nil {
+			return Emitter3DConfig{}, err
+		}
+		vSpace, err := parseSimulationSpace(doc.VelocityOverLifetime.Space)
+		if err != nil {
+			return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "velocityOverLifetime", "space"), Problem: err.Error(), Expected: `"world" or "local"`, Fix: "set space to world or local, or remove it for world", Err: err}
+		}
+		vol = VelocityOverLifetime3D{X: vx, Y: vy, Z: vz, Space: vSpace}
+	}
+	speedModifier, err := floatCurveFromDoc(doc.SpeedModifier, loaderr.Join(at, "speedModifier"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	var limitVel LimitVelocity
+	if doc.LimitVelocity != nil {
+		lvSpeed, err := floatCurveFromDoc(doc.LimitVelocity.Speed, loaderr.Join(at, "limitVelocity", "speed"))
+		if err != nil {
+			return Emitter3DConfig{}, err
+		}
+		if doc.LimitVelocity.Dampen < 0 || doc.LimitVelocity.Dampen > 1 || isBadFloat(doc.LimitVelocity.Dampen) {
+			return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "limitVelocity", "dampen"), "set limitVelocity.dampen to a finite number in [0, 1]", "particles: limitVelocity dampen %g must be in [0, 1]", doc.LimitVelocity.Dampen)
+		}
+		limitVel = LimitVelocity{Speed: lvSpeed, Dampen: doc.LimitVelocity.Dampen}
+	}
 	orbitVelocity, err := floatCurveFromDoc(doc.OrbitVelocity, loaderr.Join(at, "orbitVelocity"))
 	if err != nil {
 		return Emitter3DConfig{}, err
@@ -908,6 +1022,9 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 	if doc.Drag < 0 {
 		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "drag"), "set drag to 0 or greater", "particles: drag must not be negative")
 	}
+	if doc.DragQuadratic < 0 {
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "dragQuadratic"), "set dragQuadratic to 0 or greater", "particles: dragQuadratic must not be negative")
+	}
 	if doc.Spread < 0 {
 		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "spread"), "set spread to 0 or greater (in radians)", "particles: spread must not be negative")
 	}
@@ -961,10 +1078,14 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 	var turb Turbulence3D
 	if doc.Turbulence != nil {
 		turb = Turbulence3D{
-			Strength: doc.Turbulence.Strength,
-			Scale:    doc.Turbulence.Scale,
-			Speed:    doc.Turbulence.Speed,
-			Seed:     uint64(doc.Turbulence.Seed),
+			Strength:         doc.Turbulence.Strength,
+			Scale:            doc.Turbulence.Scale,
+			Speed:            doc.Turbulence.Speed,
+			Seed:             uint64(doc.Turbulence.Seed),
+			Octaves:          int(doc.Turbulence.Octaves),
+			OctaveScale:      doc.Turbulence.OctaveScale,
+			OctaveMultiplier: doc.Turbulence.OctaveMultiplier,
+			Scroll:           vec3FromDoc(doc.Turbulence.Scroll),
 		}
 		if err := validateTurbulence3D(turb, loaderr.Join(at, "turbulence")); err != nil {
 			return Emitter3DConfig{}, err
@@ -1082,7 +1203,14 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 		SpeedMax:             doc.SpeedMax,
 		Spread:               doc.Spread,
 		Drag:                 doc.Drag,
+		DragQuadratic:        doc.DragQuadratic,
+		DragMultipliedBySize: doc.DragMultipliedBySize,
 		Gravity:              vec3FromDoc(doc.Gravity),
+		GravityScale:         doc.GravityScale,
+		GravityScaleCurve:    gravityScaleCurve,
+		VelocityOverLifetime: vol,
+		SpeedModifier:        speedModifier,
+		LimitVelocity:        limitVel,
 		OrbitVelocity:        orbitVelocity,
 		RadialAccel:          radialAccel,
 		TangentialAccel:      tangentialAccel,
@@ -1183,6 +1311,18 @@ func validateTurbulence3D(t Turbulence3D, at string) error {
 	}
 	if isBadFloat(t.Speed) {
 		return loaderr.Errorf(loaderr.Join(at, "speed"), "set speed to a finite number", "particles: turbulence speed must be finite")
+	}
+	if t.Octaves < 0 || t.Octaves > 8 {
+		return loaderr.Errorf(loaderr.Join(at, "octaves"), "set octaves to an integer in 1..8 (or omit for 1)", "particles: turbulence octaves %d must be in [0, 8]", t.Octaves)
+	}
+	if t.OctaveScale < 0 || isBadFloat(t.OctaveScale) {
+		return loaderr.Errorf(loaderr.Join(at, "octaveScale"), "set octaveScale to a finite number >= 0 (0 defaults to 2)", "particles: turbulence octaveScale must be finite and non-negative")
+	}
+	if t.OctaveMultiplier < 0 || isBadFloat(t.OctaveMultiplier) {
+		return loaderr.Errorf(loaderr.Join(at, "octaveMultiplier"), "set octaveMultiplier to a finite number >= 0 (0 defaults to 0.5)", "particles: turbulence octaveMultiplier must be finite and non-negative")
+	}
+	if !t.Scroll.IsFinite() {
+		return loaderr.Errorf(loaderr.Join(at, "scroll"), "set scroll components to finite numbers", "particles: turbulence scroll must be finite")
 	}
 	return nil
 }
@@ -1684,8 +1824,9 @@ func validateConfig3DFloats(cfg Emitter3DConfig) error {
 		cfg.Rotation.X, cfg.Rotation.Y, cfg.Rotation.Z, cfg.Rotation.W,
 		cfg.StretchFactor,
 		cfg.Axis.X, cfg.Axis.Y, cfg.Axis.Z,
-		cfg.Rate, cfg.SpeedMin, cfg.SpeedMax, cfg.Spread, cfg.Drag,
-		cfg.Gravity.X, cfg.Gravity.Y, cfg.Gravity.Z,
+		cfg.Rate, cfg.SpeedMin, cfg.SpeedMax, cfg.Spread, cfg.Drag, cfg.DragQuadratic,
+		cfg.Gravity.X, cfg.Gravity.Y, cfg.Gravity.Z, cfg.GravityScale,
+		cfg.LimitVelocity.Dampen,
 		cfg.SizeMin, cfg.SizeMax,
 		cfg.SizeScaleMin.X, cfg.SizeScaleMin.Y, cfg.SizeScaleMin.Z,
 		cfg.SizeScaleMax.X, cfg.SizeScaleMax.Y, cfg.SizeScaleMax.Z,
@@ -1706,7 +1847,10 @@ func validateConfig3DFloats(cfg Emitter3DConfig) error {
 		}
 	}
 	for _, curve := range []FloatCurve{
-		cfg.RateCurve, cfg.OrbitVelocity, cfg.RadialAccel, cfg.TangentialAccel, cfg.Damping,
+		cfg.RateCurve, cfg.GravityScaleCurve,
+		cfg.VelocityOverLifetime.X, cfg.VelocityOverLifetime.Y, cfg.VelocityOverLifetime.Z,
+		cfg.SpeedModifier, cfg.LimitVelocity.Speed,
+		cfg.OrbitVelocity, cfg.RadialAccel, cfg.TangentialAccel, cfg.Damping,
 		cfg.SizeCurve, cfg.SizeCurveMax, cfg.AlphaCurve, cfg.AlphaCurveMax, cfg.RotationCurve, cfg.RotationCurveMax,
 	} {
 		for _, s := range curve {

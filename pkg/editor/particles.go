@@ -98,6 +98,30 @@ func cloneParticleConfig(cfg particles.Config) particles.Config {
 	if len(cfg.Bursts) > 0 {
 		out.Bursts = slices.Clone(cfg.Bursts)
 	}
+	if len(cfg.DampingCurve) > 0 {
+		out.DampingCurve = slices.Clone(cfg.DampingCurve)
+	}
+	if len(cfg.RadialAccelCurve) > 0 {
+		out.RadialAccelCurve = slices.Clone(cfg.RadialAccelCurve)
+	}
+	if len(cfg.TangentialAccelCurve) > 0 {
+		out.TangentialAccelCurve = slices.Clone(cfg.TangentialAccelCurve)
+	}
+	if len(cfg.OrbitVelocityCurve) > 0 {
+		out.OrbitVelocityCurve = slices.Clone(cfg.OrbitVelocityCurve)
+	}
+	if len(cfg.VelocityOverLifetime.X) > 0 {
+		out.VelocityOverLifetime.X = slices.Clone(cfg.VelocityOverLifetime.X)
+	}
+	if len(cfg.VelocityOverLifetime.Y) > 0 {
+		out.VelocityOverLifetime.Y = slices.Clone(cfg.VelocityOverLifetime.Y)
+	}
+	if len(cfg.SpeedCurve) > 0 {
+		out.SpeedCurve = slices.Clone(cfg.SpeedCurve)
+	}
+	if len(cfg.LimitVelocity.Speed) > 0 {
+		out.LimitVelocity.Speed = slices.Clone(cfg.LimitVelocity.Speed)
+	}
 	if len(cfg.SizeCurve) > 0 {
 		out.SizeCurve = slices.Clone(cfg.SizeCurve)
 	}
@@ -1156,6 +1180,68 @@ func (e *Editor) SetParticleGravity(gx, gy float32) error {
 	}
 	return e.EditParticleEmitter("Set particle gravity", func(cfg *particles.Config) error {
 		cfg.GravityX, cfg.GravityY = gx, gy
+		return nil
+	})
+}
+
+// SetParticleGravityScale sets Config.GravityScale (multiplier for project physics.gravity2D); scale must be finite.
+func (e *Editor) SetParticleGravityScale(scale float32) error {
+	if !isFiniteFloat32(scale) {
+		return errors.New("editor: particle gravity scale must be finite")
+	}
+	return e.EditParticleEmitter("Set particle gravity scale", func(cfg *particles.Config) error {
+		cfg.GravityScale = scale
+		return nil
+	})
+}
+
+// SetParticleOrbitVelocity sets Config.OrbitVelocityMin and Config.OrbitVelocityMax in turns per second; both must be finite.
+func (e *Editor) SetParticleOrbitVelocity(minTurns, maxTurns float32) error {
+	if !isFiniteFloat32(minTurns) || !isFiniteFloat32(maxTurns) {
+		return errors.New("editor: particle orbit velocity must be finite")
+	}
+	return e.EditParticleEmitter("Set particle orbit velocity", func(cfg *particles.Config) error {
+		cfg.OrbitVelocityMin, cfg.OrbitVelocityMax = minTurns, maxTurns
+		return nil
+	})
+}
+
+// SetParticleDragQuadratic sets Config.DragQuadratic (>= 0) and Config.DragMultipliedBySize.
+func (e *Editor) SetParticleDragQuadratic(k float32, bySize bool) error {
+	if !isFiniteFloat32(k) || k < 0 {
+		return errors.New("editor: particle quadratic drag must be finite and >= 0")
+	}
+	return e.EditParticleEmitter("Set particle quadratic drag", func(cfg *particles.Config) error {
+		cfg.DragQuadratic = k
+		cfg.DragMultipliedBySize = bySize
+		return nil
+	})
+}
+
+// SetParticleLimitVelocityDampen sets Config.LimitVelocity.Dampen in [0, 1].
+func (e *Editor) SetParticleLimitVelocityDampen(dampen float32) error {
+	if !isFiniteFloat32(dampen) || dampen < 0 || dampen > 1 {
+		return errors.New("editor: particle limit velocity dampen must be in [0, 1]")
+	}
+	return e.EditParticleEmitter("Set particle limit velocity dampen", func(cfg *particles.Config) error {
+		cfg.LimitVelocity.Dampen = dampen
+		return nil
+	})
+}
+
+// SetParticleTurbulence sets Config.Turbulence after validating finite numbers and octave range [0, 8].
+func (e *Editor) SetParticleTurbulence(turb particles.Turbulence2D) error {
+	if !isFiniteFloat32(turb.Strength) || turb.Strength < 0 ||
+		!isFiniteFloat32(turb.Scale) || turb.Scale < 0 ||
+		!isFiniteFloat32(turb.Speed) ||
+		!isFiniteFloat32(turb.OctaveScale) || turb.OctaveScale < 0 ||
+		!isFiniteFloat32(turb.OctaveMultiplier) || turb.OctaveMultiplier < 0 ||
+		!isFiniteFloat32(turb.Scroll.X) || !isFiniteFloat32(turb.Scroll.Y) ||
+		turb.Octaves < 0 || turb.Octaves > 8 {
+		return errors.New("editor: invalid particle turbulence settings")
+	}
+	return e.EditParticleEmitter("Set particle turbulence", func(cfg *particles.Config) error {
+		cfg.Turbulence = turb
 		return nil
 	})
 }

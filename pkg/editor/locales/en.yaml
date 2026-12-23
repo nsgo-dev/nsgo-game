@@ -3780,6 +3780,15 @@ strings:
   particles.friction: Friction
   particles.gravityX: Gravity X
   particles.gravityY: Gravity Y
+  particles.gravityScale: Gravity Scale
+  particles.orbitVelMin: Orbit Min (turns/s)
+  particles.orbitVelMax: Orbit Max (turns/s)
+  particles.dragQuadratic: Quadratic Drag
+  particles.limitVelDampen: Limit Vel Dampen
+  particles.turbStrength: Turbulence Strength
+  particles.turbOctaves: Turbulence Octaves
+  particles.turbScrollX: Turbulence Scroll X
+  particles.turbScrollY: Turbulence Scroll Y
   particles.height: Height
   particles.initRotMax: Init Rot Max
   particles.initRotMin: Init Rot Min
