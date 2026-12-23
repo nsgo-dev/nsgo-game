@@ -13,6 +13,7 @@ const gpuDomainTypesWGSL = `struct FluidParams {
 	fire: vec4<f32>,            // x = reactionSpeed, y = flameSmoke, z = flameHeat, w = ignition
 	light: vec4<f32>,           // xyz = unit localToLight, w = extinction
 	pack: vec4<u32>,            // x = rowU32, y = nSources, z = fireEnabled, w = 0
+	vort: vec4<f32>,            // x = confinement coefficient (Vorticity * 10 * cellH * subDt), y = source jitter amplitude (Vorticity * 3 * subDt)
 }
 
 struct GPUSource {
@@ -22,7 +23,7 @@ struct GPUSource {
 	m3: vec4<f32>,              // DomainToSource column 3
 	vel_rate: vec4<f32>,        // xyz = velocity, w = rate (EmitAdd) or density (EmitReplace)
 	temp_fuel: vec4<f32>,       // x = temperature, y = fuel, z = shape (0=sphere, 1=box, 2=mask), w = mode (0=add, 1=replace)
-	extra: vec4<u32>,           // z = first mask weight in masks (SourceMask only)
+	extra: vec4<u32>,           // xy = source index * jitterSrcMul (u64 lo, hi), z = first mask weight in masks (SourceMask only)
 }
 
 struct SourceBlock {
@@ -34,7 +35,7 @@ fn cell_idx(x: u32, y: u32, z: u32) -> u32 {
 }
 `
 
-// Simulation stage bindings: 2 uniform buffers + 8 storage buffers (<= 8).
+// Simulation stage bindings: 3 uniform buffers + 8 storage buffers (<= 8).
 const gpuDomainSimBindingsWGSL = gpuDomainTypesWGSL + `
 @group(0) @binding(0) var<uniform> params: FluidParams;
 @group(0) @binding(1) var<uniform> sources: SourceBlock;
@@ -46,6 +47,12 @@ const gpuDomainSimBindingsWGSL = gpuDomainTypesWGSL + `
 @group(0) @binding(7) var<storage, read_write> press_in: array<f32>;
 @group(0) @binding(8) var<storage, read_write> press_out: array<f32>;
 @group(0) @binding(9) var<storage, read> masks: array<f32>;
+
+struct SubstepParams {
+	seed: vec4<u32>,            // xy = Seed ^ subIndex * jitterSubMul (u64 lo, hi)
+}
+
+@group(0) @binding(10) var<uniform> substep: SubstepParams;
 
 fn sample_vel_in(fx: f32, fy: f32, fz: f32) -> vec3<f32> {
 	let nx = params.dims.x;
@@ -142,6 +149,103 @@ fn source_falloff(shape: f32, q: vec3<f32>) -> f32 {
 	}
 	let t = clamp((1.0 - r2) * 1.5625, 0.0, 1.0);
 	return t * t * (3.0 - 2.0 * t);
+}
+
+fn source_weight(s: u32, x: u32, y: u32, z: u32) -> f32 {
+	let src = sources.items[s];
+	if (src.temp_fuel.z > 1.5) {
+		return masks[src.extra.z + cell_idx(x, y, z)];
+	}
+	let p = vec3<f32>(
+		(f32(x) + 0.5) / f32(params.dims.x) - 0.5,
+		(f32(y) + 0.5) / f32(params.dims.y) - 0.5,
+		(f32(z) + 0.5) / f32(params.dims.z) - 0.5,
+	);
+	let q = src.m0.xyz * p.x + src.m1.xyz * p.y + src.m2.xyz * p.z + src.m3.xyz;
+	return source_falloff(src.temp_fuel.z, q);
+}
+
+// u64 arithmetic on vec2<u32>(lo, hi) for fluid3d.Domain's splitmix64 jitter hash.
+fn mul32_wide(a: u32, b: u32) -> vec2<u32> {
+	let a0 = a & 0xffffu;
+	let a1 = a >> 16u;
+	let b0 = b & 0xffffu;
+	let b1 = b >> 16u;
+	let p00 = a0 * b0;
+	let p01 = a0 * b1;
+	let p10 = a1 * b0;
+	let p11 = a1 * b1;
+	let mid = (p00 >> 16u) + (p01 & 0xffffu) + (p10 & 0xffffu);
+	return vec2<u32>((p00 & 0xffffu) | (mid << 16u), p11 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u));
+}
+
+fn u64_mul(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+	let p = mul32_wide(a.x, b.x);
+	return vec2<u32>(p.x, p.y + a.x * b.y + a.y * b.x);
+}
+
+fn u64_add(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+	let lo = a.x + b.x;
+	return vec2<u32>(lo, a.y + b.y + select(0u, 1u, lo < a.x));
+}
+
+fn u64_xor_shr(a: vec2<u32>, s: u32) -> vec2<u32> {
+	return vec2<u32>(a.x ^ ((a.x >> s) | (a.y << (32u - s))), a.y ^ (a.y >> s));
+}
+
+fn splitmix64(x0: vec2<u32>) -> vec2<u32> {
+	var x = u64_add(x0, vec2<u32>(0x7f4a7c15u, 0x9e3779b9u));
+	x = u64_mul(u64_xor_shr(x, 30u), vec2<u32>(0x1ce4e5b9u, 0xbf58476du));
+	x = u64_mul(u64_xor_shr(x, 27u), vec2<u32>(0x133111ebu, 0x94d049bbu));
+	return u64_xor_shr(x, 31u);
+}
+
+fn jitter_base(s: u32, x: u32, y: u32, z: u32) -> vec2<u32> {
+	var b = substep.seed.xy ^ sources.items[s].extra.xy;
+	b = b ^ u64_mul(vec2<u32>(x, 0u), vec2<u32>(0x133111ebu, 0x94d049bbu));
+	b = b ^ u64_mul(vec2<u32>(y, 0u), vec2<u32>(0x6659fd93u, 0xd6e8feb8u));
+	b = b ^ u64_mul(vec2<u32>(z, 0u), vec2<u32>(0x27f8862du, 0xa5a3564eu));
+	return b;
+}
+
+// jitter_unit maps the top 24 bits of splitmix64(base + n) to [-1, 1].
+fn jitter_unit(base: vec2<u32>, n: u32) -> f32 {
+	let h = splitmix64(u64_add(base, vec2<u32>(n, 0u)));
+	return f32(h.y >> 8u) / 16777216.0 * 2.0 - 1.0;
+}
+
+// source_jitter returns the cell-centered velocity fluid3d.Domain's seeded jitter adds at cell c for source s: each source cell adds half its jitter to the two faces it shares along each axis, so a cell center gets half its own jitter and a quarter of each neighbor's.
+fn source_jitter(s: u32, c: vec3<u32>, w_c: f32) -> vec3<f32> {
+	var j = vec3<f32>(0.0, 0.0, 0.0);
+	if (w_c > 0.0) {
+		let b = jitter_base(s, c.x, c.y, c.z);
+		j = 0.5 * w_c * vec3<f32>(jitter_unit(b, 1u), 0.25 * jitter_unit(b, 2u), jitter_unit(b, 3u));
+	}
+	if (c.x > 0u) {
+		let w = source_weight(s, c.x - 1u, c.y, c.z);
+		if (w > 0.0) { j.x = j.x + 0.25 * w * jitter_unit(jitter_base(s, c.x - 1u, c.y, c.z), 1u); }
+	}
+	if (c.x + 1u < params.dims.x) {
+		let w = source_weight(s, c.x + 1u, c.y, c.z);
+		if (w > 0.0) { j.x = j.x + 0.25 * w * jitter_unit(jitter_base(s, c.x + 1u, c.y, c.z), 1u); }
+	}
+	if (c.y > 0u) {
+		let w = source_weight(s, c.x, c.y - 1u, c.z);
+		if (w > 0.0) { j.y = j.y + 0.0625 * w * jitter_unit(jitter_base(s, c.x, c.y - 1u, c.z), 2u); }
+	}
+	if (c.y + 1u < params.dims.y) {
+		let w = source_weight(s, c.x, c.y + 1u, c.z);
+		if (w > 0.0) { j.y = j.y + 0.0625 * w * jitter_unit(jitter_base(s, c.x, c.y + 1u, c.z), 2u); }
+	}
+	if (c.z > 0u) {
+		let w = source_weight(s, c.x, c.y, c.z - 1u);
+		if (w > 0.0) { j.z = j.z + 0.25 * w * jitter_unit(jitter_base(s, c.x, c.y, c.z - 1u), 3u); }
+	}
+	if (c.z + 1u < params.dims.z) {
+		let w = source_weight(s, c.x, c.y, c.z + 1u);
+		if (w > 0.0) { j.z = j.z + 0.25 * w * jitter_unit(jitter_base(s, c.x, c.y, c.z + 1u), 3u); }
+	}
+	return j * params.vort.y;
 }
 `
 
@@ -264,6 +368,9 @@ fn advect_vel_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
 			let q = src.m0.xyz * p_dom.x + src.m1.xyz * p_dom.y + src.m2.xyz * p_dom.z + src.m3.xyz;
 			falloff = source_falloff(src.temp_fuel.z, q);
 		}
+		if (params.vort.y > 0.0) {
+			v = v + source_jitter(s, gid, falloff);
+		}
 		if (falloff <= 0.0) {
 			continue;
 		}
@@ -306,6 +413,98 @@ fn advect_vel_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 	vel_out[idx] = vec4<f32>(v, 0.0);
 	scalar_in[idx] = sc;
+}
+`
+
+// Vorticity confinement runs between source injection and the divergence pass, as fluid3d.Domain's does, using vel_in and scalar_out as scratch: both are rewritten later in the substep. vort_curl stores the curl and its magnitude of vel_out in vel_in.
+const gpuDomainVortCurlWGSL = `@compute @workgroup_size(4, 4, 4)
+fn vort_curl(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let nx = params.dims.x;
+	let ny = params.dims.y;
+	let nz = params.dims.z;
+	if (gid.x >= nx || gid.y >= ny || gid.z >= nz) {
+		return;
+	}
+	let idx = cell_idx(gid.x, gid.y, gid.z);
+	if (gid.x == 0u || gid.y == 0u || gid.z == 0u || gid.x + 1u == nx || gid.y + 1u == ny || gid.z + 1u == nz) {
+		vel_in[idx] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+		return;
+	}
+	let h = 0.5 * params.inv_h.xyz;
+	let plane = nx * ny;
+	let xp = vel_out[idx + 1u].xyz;
+	let xm = vel_out[idx - 1u].xyz;
+	let yp = vel_out[idx + nx].xyz;
+	let ym = vel_out[idx - nx].xyz;
+	let zp = vel_out[idx + plane].xyz;
+	let zm = vel_out[idx - plane].xyz;
+	let w = vec3<f32>(
+		(yp.z - ym.z) * h.y - (zp.y - zm.y) * h.z,
+		(zp.x - zm.x) * h.z - (xp.z - xm.z) * h.x,
+		(xp.y - xm.y) * h.x - (yp.x - ym.x) * h.y,
+	);
+	vel_in[idx] = vec4<f32>(w, length(w));
+}
+`
+
+// vort_force stores the confinement force N x curl * coefficient in scalar_out, N being the normalized gradient of the curl magnitude.
+const gpuDomainVortForceWGSL = `@compute @workgroup_size(4, 4, 4)
+fn vort_force(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let nx = params.dims.x;
+	let ny = params.dims.y;
+	let nz = params.dims.z;
+	if (gid.x >= nx || gid.y >= ny || gid.z >= nz) {
+		return;
+	}
+	let idx = cell_idx(gid.x, gid.y, gid.z);
+	if (gid.x == 0u || gid.y == 0u || gid.z == 0u || gid.x + 1u == nx || gid.y + 1u == ny || gid.z + 1u == nz) {
+		scalar_out[idx] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+		return;
+	}
+	let h = 0.5 * params.inv_h.xyz;
+	let plane = nx * ny;
+	let g = vec3<f32>(
+		(vel_in[idx + 1u].w - vel_in[idx - 1u].w) * h.x,
+		(vel_in[idx + nx].w - vel_in[idx - nx].w) * h.y,
+		(vel_in[idx + plane].w - vel_in[idx - plane].w) * h.z,
+	);
+	if (g.x == 0.0 && g.y == 0.0 && g.z == 0.0) {
+		scalar_out[idx] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+		return;
+	}
+	let n = g / (length(g) + 1e-5);
+	scalar_out[idx] = vec4<f32>(cross(n, vel_in[idx].xyz) * params.vort.x, 0.0);
+}
+`
+
+// vort_apply adds the force to vel_out with the [1/4, 1/2, 1/4] weights fluid3d.Domain's face averaging gives a cell center along each axis.
+const gpuDomainVortApplyWGSL = `@compute @workgroup_size(4, 4, 4)
+fn vort_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let nx = params.dims.x;
+	let ny = params.dims.y;
+	let nz = params.dims.z;
+	if (gid.x >= nx || gid.y >= ny || gid.z >= nz) {
+		return;
+	}
+	let idx = cell_idx(gid.x, gid.y, gid.z);
+	let plane = nx * ny;
+	var f = 0.5 * scalar_out[idx].xyz;
+	if (gid.x > 0u) { f.x = f.x + 0.25 * scalar_out[idx - 1u].x; }
+	if (gid.x + 1u < nx) { f.x = f.x + 0.25 * scalar_out[idx + 1u].x; }
+	if (gid.y > 0u) { f.y = f.y + 0.25 * scalar_out[idx - nx].y; }
+	if (gid.y + 1u < ny) { f.y = f.y + 0.25 * scalar_out[idx + nx].y; }
+	if (gid.z > 0u) { f.z = f.z + 0.25 * scalar_out[idx - plane].z; }
+	if (gid.z + 1u < nz) { f.z = f.z + 0.25 * scalar_out[idx + plane].z; }
+	var v = vel_out[idx].xyz + f;
+	if (params.dims.w == 0u) {
+		if (gid.x == 0u && v.x < 0.0) { v.x = 0.0; }
+		if (gid.x == nx - 1u && v.x > 0.0) { v.x = 0.0; }
+		if (gid.y == 0u && v.y < 0.0) { v.y = 0.0; }
+		if (gid.y == ny - 1u && v.y > 0.0) { v.y = 0.0; }
+		if (gid.z == 0u && v.z < 0.0) { v.z = 0.0; }
+		if (gid.z == nz - 1u && v.z > 0.0) { v.z = 0.0; }
+	}
+	vel_out[idx] = vec4<f32>(v, 0.0);
 }
 `
 
