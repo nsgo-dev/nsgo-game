@@ -31,6 +31,15 @@ type LineDrawable struct {
 	Material Material
 	// LocalBounds is the object-space AABB enclosing Mesh.
 	LocalBounds math3d.AABB
+	// Custom holds application-specific per-vertex attributes (names starting
+	// with "_", such as _RADIUS). ExportGLB writes them back alongside
+	// POSITION, COLOR_0, and indices.
+	Custom map[string]render3d.VertexAttribute
+
+	hasMaterialID bool
+	materialID    uint32
+	materialKey   materialKey
+	materialName  string
 }
 
 // appendMeshLines ingests glTF ModeLines, ModeLineStrip, and ModeLineLoop
@@ -58,16 +67,21 @@ func (g *gltfObject) appendMeshLines(id string, at *scene3d.Node, mi int) error 
 		}
 
 		var (
-			mat    Material
-			matKey materialKey
-			err    error
+			mat     Material
+			matID   uint32
+			matKey  materialKey
+			matName string
+			err     error
 		)
 		if g.override != "" && !g.overlay {
-			mat, _, _, err = g.overrideMaterial()
+			mat, matID, matKey, err = g.overrideMaterial()
 		} else {
-			mat, _, matKey, err = g.gltfMaterial(prim.Material)
+			mat, matID, matKey, err = g.gltfMaterial(prim.Material)
+			if prim.Material >= 0 && prim.Material < len(g.doc.Materials) {
+				matName = g.doc.Materials[prim.Material].Name
+			}
 			if err == nil && g.override != "" {
-				mat, _, _, err = g.overlayMaterial(mat, matKey)
+				mat, matID, matKey, err = g.overlayMaterial(mat, matKey)
 			}
 		}
 		if err != nil {
@@ -89,12 +103,29 @@ func (g *gltfObject) appendMeshLines(id string, at *scene3d.Node, mi int) error 
 				at.SetLocalBounds(bounds)
 			}
 		}
+		custom := customFromGLTF(prim)
+		if len(custom) > 0 && len(lm.Positions) < len(prim.Positions) {
+			trimmed := make(map[string]render3d.VertexAttribute, len(custom))
+			for name, a := range custom {
+				n := len(lm.Positions) * a.Components
+				if n <= len(a.Data) {
+					a.Data = slices.Clone(a.Data[:n])
+				}
+				trimmed[name] = a
+			}
+			custom = trimmed
+		}
 		g.built.Lines = append(g.built.Lines, &LineDrawable{
-			Node:        at,
-			Object:      id,
-			Mesh:        lm,
-			Material:    mat,
-			LocalBounds: bounds,
+			Node:          at,
+			Object:        id,
+			Mesh:          lm,
+			Material:      mat,
+			LocalBounds:   bounds,
+			Custom:        custom,
+			hasMaterialID: true,
+			materialID:    matID,
+			materialKey:   matKey,
+			materialName:  matName,
 		})
 	}
 	return nil

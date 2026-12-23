@@ -41,6 +41,16 @@ type PointCloudDrawable struct {
 	CircleDisc bool
 	// LocalBounds is the object-space AABB enclosing Cloud.
 	LocalBounds math3d.AABB
+	// Custom holds additional application-specific per-point attributes (names
+	// starting with "_", other than _RADIUS and _SIZE which are represented by
+	// Cloud.Sizes and SizeAttenuation). ExportGLB writes them back alongside
+	// POSITION, COLOR_0, and _RADIUS/_SIZE.
+	Custom map[string]render3d.VertexAttribute
+
+	hasMaterialID bool
+	materialID    uint32
+	materialKey   materialKey
+	materialName  string
 }
 
 const (
@@ -70,16 +80,21 @@ func (g *gltfObject) appendMeshPoints(id string, at *scene3d.Node, mi int) error
 		}
 
 		var (
-			mat    Material
-			matKey materialKey
-			err    error
+			mat     Material
+			matID   uint32
+			matKey  materialKey
+			matName string
+			err     error
 		)
 		if g.override != "" && !g.overlay {
-			mat, _, _, err = g.overrideMaterial()
+			mat, matID, matKey, err = g.overrideMaterial()
 		} else {
-			mat, _, matKey, err = g.gltfMaterial(prim.Material)
+			mat, matID, matKey, err = g.gltfMaterial(prim.Material)
+			if prim.Material >= 0 && prim.Material < len(g.doc.Materials) {
+				matName = g.doc.Materials[prim.Material].Name
+			}
 			if err == nil && g.override != "" {
-				mat, _, _, err = g.overlayMaterial(mat, matKey)
+				mat, matID, matKey, err = g.overlayMaterial(mat, matKey)
 			}
 		}
 		if err != nil {
@@ -118,6 +133,16 @@ func (g *gltfObject) appendMeshPoints(id string, at *scene3d.Node, mi int) error
 			size = 1
 			sizeAttenuation = true
 		}
+		custom := customFromGLTF(prim)
+		if len(custom) > 0 {
+			delete(custom, gltfPointRadiusAttr)
+			delete(custom, gltfPointSizeAttr)
+			if len(custom) == 0 {
+				custom = nil
+			} else if len(prim.Indices) > 0 {
+				custom = gatherCustom(custom, prim.Indices)
+			}
+		}
 		g.built.PointClouds = append(g.built.PointClouds, &PointCloudDrawable{
 			Node:            at,
 			Object:          id,
@@ -126,6 +151,11 @@ func (g *gltfObject) appendMeshPoints(id string, at *scene3d.Node, mi int) error
 			Size:            size,
 			SizeAttenuation: sizeAttenuation,
 			LocalBounds:     bounds,
+			Custom:          custom,
+			hasMaterialID:   true,
+			materialID:      matID,
+			materialKey:     matKey,
+			materialName:    matName,
 		})
 	}
 	return nil
