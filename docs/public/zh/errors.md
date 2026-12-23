@@ -57,7 +57,7 @@ if err != nil {
 | `tooling/refs` | `ParseIndex` | 项目索引路径、排序、UID 和 SHA-256 摘要，按字段 |
 | `particles` | `UnmarshalConfigYAML`、`UnmarshalConfigJSON`、`LoadConfigFile`、`LoadConfigFS`、`HotConfig` | 解码错误、时长、颜色和枚举值，按字段或按值所在的行 |
 | `skeletal` | `Load` | 骨骼、插槽、皮肤和关键帧，按字段 |
-| `anim3d` | `LoadEventsSidecar`、`LoadEventsFromGLTFExtras` | 解码错误和伴随事件模式规则，按字段 |
+| `anim3d` | `LoadEventsSidecar`、`LoadEventsFromGLTFExtras`、`LoadPairsFromGLTFExtras` | 解码错误、伴随事件模式规则和 `nsgo_pair` 规则，按字段 |
 | `animclip` | `ParseStateMachine` | 状态机状态、转换和参数，按字段；`*StateMachineError` 仍在错误链中 |
 | `sprite` | `LoadAtlas` | 帧、帧标签和九宫格切片，按字段 |
 | `tilemap` | `LoadTiled`、`LoadLDtk`、`LoadLDtkAll` | 地图、图块集（外部图块集给出它自己的文件）、图层、对象和属性，按字段 |

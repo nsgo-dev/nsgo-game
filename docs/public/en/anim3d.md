@@ -5,7 +5,7 @@ group: 3D & Real-Time
 order: 102
 ---
 
-`game/anim3d` provides 3D skeletal animation driven on `gameloop.Loop`'s fixed steps: glTF 2.0 node and skin playback (`Player`, `ClipFromGLTF`), pose state machines with cross-fade transitions, 1D/2D blend spaces with foot-phase synchronization, bone-masked override and additive layers, timed and ranged clip events, two-bone and FABRIK inverse kinematics, and root motion extraction and warping.
+`game/anim3d` provides 3D skeletal animation driven on `gameloop.Loop`'s fixed steps: glTF 2.0 node and skin playback (`Player`, `ClipFromGLTF`), pose state machines with cross-fade transitions, 1D/2D blend spaces with foot-phase synchronization, bone-masked override and additive layers, timed and ranged clip events, paired two-character animations (`PairPlayer`), two-bone and FABRIK inverse kinematics, and root motion extraction and warping.
 
 ```go
 import "github.com/nsgo-dev/nsgo-game/pkg/anim3d"
@@ -134,6 +134,37 @@ A `StateMachine` delivers ranged notifies in pairs. When a state stops playing i
 During a crossfade each state fires its events at its crossfade weight at the midpoint of the part of the step inside the crossfade, so the step that completes the crossfade still fires the outgoing state's events.
 
 You can also pull fired events once per step with `sm.DrainEvents()` or drive standalone clips through `EventDispatcher`.
+
+## Paired animations
+
+Handshakes, hugs, takedowns, throws and lifts play two clips of one length together, with the second character standing at a fixed offset from the first. Mark each glTF animation of the pair with `extras.nsgo_pair`, next to its events:
+
+```json
+{"name": "handshake_a", "extras": {"nsgo_pair": {"role": "a", "partner": "handshake_b", "offset": {"translation": [0, 0, -1.2], "rotation": [0, 1, 0, 0]}}}}
+```
+
+`role` is `"a"` or `"b"`, `partner` names the other clip, and `offset` is B's root relative to A's root at frame 0: `translation` defaults to zero and `rotation`, a quaternion `[x, y, z, w]` normalized on load, to the identity. Write the offset on either clip or on both; two offsets must agree within 1e-4. `ClipFromGLTF` reads it into `Clip.Pair` and `LoadPairsFromGLTFExtras` reads a whole document; both refuse unknown or repeated keys, a missing role or partner, an array of the wrong length and a zero rotation with a located `*loaderr.Error`. `Retarget` keeps a clip's pairing, offset unchanged.
+
+`Library.Pair`, given either clip's name, or `NewClipPair` checks that the clips name each other, take opposite roles and last equally long (within a millisecond), and a `PairPlayer` plays them:
+
+```go
+pair, err := clips.Pair("handshake_a")
+if err != nil {
+	return err
+}
+pp, err := anim3d.NewPairPlayer(pair)
+if err != nil {
+	return err
+}
+if err := pp.BindPlayers(heroPlayer, guardPlayer); err != nil {
+	return err
+}
+pp.EventsB().OnEvent(func(ev anim3d.FiredEvent) { guardReact(ev.Event.Name) })
+pp.Start(heroTransform)
+guardTransform = pp.WorldB()
+```
+
+`Start` places B at A's transform times the offset and starts both clips on that step; `StartFrom(worldA, fromB, steps)` slides B there over `steps` updates instead. `Update(dt)` advances both clips on one clock, so `SetSpeed`, `Pause`, `Resume` and `Seek` keep them locked, and fires each clip's events once to its own dispatcher (`EventsA`, `EventsB`) on the step that crosses them, so contact events authored on one frame fire together. A ranged event fires `EventBegin` and `EventEnd` in pairs, as in a state machine: `Start` or `Seek` inside a range ends it at weight 0. Bound `Player`s are paused and seeked to the pair's time; without them, read `PoseA` and `PoseB`. The pair does not loop unless `SetLoop(true)`.
 
 ## Inverse kinematics and root motion
 

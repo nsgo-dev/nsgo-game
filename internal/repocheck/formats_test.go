@@ -142,6 +142,7 @@ var codeFormats = map[string]codeFormat{
 	"sessionstats":                        {decl: "ReadEvents", lang: "json", read: readSessionEvents},
 	"l10n#catalog":                        {decl: "Catalog.LoadJSON", lang: "json", read: readStringTable},
 	"anim3d":                              {decl: "LoadEventsSidecar", lang: "json", read: readClipEvents},
+	"anim3d#pair":                         {decl: "LoadPairsFromGLTFExtras", lang: "json", read: readClipPairs},
 	"assets/remote":                       {decl: "ParsePackManifest", lang: "json", read: readPackManifest},
 	"assets/remote#catalog":               {decl: "ParseCatalog", lang: "json", read: readCatalog},
 	"tooling/sizecheck":                   {decl: "LoadBudget", lang: "json", checkedBy: "TestBudgetExamplesOnFormatsPage"},
@@ -759,6 +760,25 @@ func readClipEvents(_ *testing.T, data []byte) error {
 				break
 			}
 		}
+	}
+	return nil
+}
+
+func readClipPairs(_ *testing.T, data []byte) error {
+	pairs, err := anim3d.LoadPairsFromGLTFExtras(data)
+	if err != nil {
+		return err
+	}
+	if len(pairs) == 0 {
+		return errors.New("the example carries no nsgo_pair")
+	}
+	// Verify the loader refuses an unknown field inside nsgo_pair.
+	mutated := bytes.Replace(data, []byte(`"nsgo_pair": {`), []byte(`"nsgo_pair": {"formattestUnknownField": true, `), 1)
+	if bytes.Equal(mutated, data) {
+		return errors.New(`the example has no "nsgo_pair": { to mutate`)
+	}
+	if _, err := anim3d.LoadPairsFromGLTFExtras(mutated); err == nil {
+		return errors.New("LoadPairsFromGLTFExtras accepted an unknown nsgo_pair field")
 	}
 	return nil
 }

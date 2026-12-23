@@ -5,7 +5,7 @@ group: 3D 与实时渲染
 order: 102
 ---
 
-`game/anim3d` 提供运行在 `gameloop.Loop` 固定步长上的 3D 骨骼动画系统：glTF 2.0 节点与蒙皮动画播放（`Player`、`ClipFromGLTF`）、带平滑交叉淡化的姿态状态机、支持脚步相位同步的 1D/2D 混合空间、骨骼遮罩分层与叠加片段、定时与区间动画事件、双骨骼/FABRIK 反向动力学（IK），以及根骨骼运动（root motion）的提取与扭曲。
+`game/anim3d` 提供运行在 `gameloop.Loop` 固定步长上的 3D 骨骼动画系统：glTF 2.0 节点与蒙皮动画播放（`Player`、`ClipFromGLTF`）、带平滑交叉淡化的姿态状态机、支持脚步相位同步的 1D/2D 混合空间、骨骼遮罩分层与叠加片段、定时与区间动画事件、双人配对动画（`PairPlayer`）、双骨骼/FABRIK 反向动力学（IK），以及根骨骼运动（root motion）的提取与扭曲。
 
 ```go
 import "github.com/nsgo-dev/nsgo-game/pkg/anim3d"
@@ -134,6 +134,37 @@ sm.OnEvent(func(ev anim3d.FiredEvent) {
 交叉淡化期间，每个状态以本步落在淡化区间内那一段中点处的淡化权重触发事件，因此完成淡化的那一步仍会触发淡出状态的事件。
 
 也可每帧调用 `sm.DrainEvents()` 拉取事件，或用 `EventDispatcher` 驱动独立片段。
+
+## 双人配对动画
+
+握手、拥抱、擒拿、摔投和托举由两段等长片段同时播放，第二个角色站在相对第一个角色的固定偏移处。在配对的每个 glTF 动画的 `extras.nsgo_pair` 中标记，与其事件并列：
+
+```json
+{"name": "handshake_a", "extras": {"nsgo_pair": {"role": "a", "partner": "handshake_b", "offset": {"translation": [0, 0, -1.2], "rotation": [0, 1, 0, 0]}}}}
+```
+
+`role` 为 `"a"` 或 `"b"`，`partner` 是另一段片段的名称，`offset` 是第 0 帧时 B 的根相对 A 的根的变换：`translation` 默认为零，`rotation` 是加载时归一化的四元数 `[x, y, z, w]`，默认为单位旋转。偏移可写在任一片段上或两段都写；两段都写时须在 1e-4 内一致。`ClipFromGLTF` 将其读入 `Clip.Pair`，`LoadPairsFromGLTFExtras` 读取整个文档；两者都会对未知或重复的键、缺失的 role 或 partner、长度错误的数组以及零长度旋转返回带位置的 `*loaderr.Error`。`Retarget` 保留片段的配对信息，偏移不变。
+
+`Library.Pair`（传入任一片段名）或 `NewClipPair` 会检查两段片段互为 partner、角色相反且长度相同（误差在一毫秒内），再由 `PairPlayer` 播放：
+
+```go
+pair, err := clips.Pair("handshake_a")
+if err != nil {
+	return err
+}
+pp, err := anim3d.NewPairPlayer(pair)
+if err != nil {
+	return err
+}
+if err := pp.BindPlayers(heroPlayer, guardPlayer); err != nil {
+	return err
+}
+pp.EventsB().OnEvent(func(ev anim3d.FiredEvent) { guardReact(ev.Event.Name) })
+pp.Start(heroTransform)
+guardTransform = pp.WorldB()
+```
+
+`Start` 将 B 放在 A 的变换乘以偏移处，并在同一步启动两段片段；`StartFrom(worldA, fromB, steps)` 则在 `steps` 次更新内把 B 平滑移到该处。`Update(dt)` 用同一时钟推进两段片段，因此 `SetSpeed`、`Pause`、`Resume` 和 `Seek` 都保持两者锁定；每段片段的事件在越过它的那一步向各自的分发器（`EventsA`、`EventsB`）各触发一次，同一帧上制作的接触事件会同时触发。区间事件与状态机一样成对触发 `EventBegin` 和 `EventEnd`：在区间内调用 `Start` 或 `Seek` 会以权重 0 结束该区间。绑定的 `Player` 会被暂停并定位到配对的时间；未绑定时读取 `PoseA` 与 `PoseB`。除非调用 `SetLoop(true)`，配对不循环。
 
 ## 反向动力学（IK）与根骨骼运动
 
