@@ -6,7 +6,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d/gpufluid"
-	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // sphereMask voxelises a sphere of radius r (in cells) centred at c as SourceMask weights 0.5 - d, with out-of-range weights the CPU clamps.
@@ -60,10 +59,8 @@ func cellCenteredCPU(d *fluid3d.Domain) gpufluid.Grids {
 	return out
 }
 
-func runGPUAndCPU(t *testing.T, cfg fluid3d.Config, steps int, sources ...fluid3d.Source) (gpuGrids, cpuGrids gpufluid.Grids) {
+func runGPUAndCPU(t *testing.T, sr testRenderer, cfg fluid3d.Config, steps int, sources ...fluid3d.Source) (gpuGrids, cpuGrids gpufluid.Grids) {
 	t.Helper()
-	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
-	defer sr.Close()
 	dev := sr.Device()
 	gd, err := gpufluid.NewGPUDomain(nil, dev, cfg, gpufluid.GPUDomainOptions{Label: "parity"})
 	if err != nil {
@@ -94,6 +91,10 @@ func runGPUAndCPU(t *testing.T, cfg fluid3d.Config, steps int, sources ...fluid3
 
 // TestGPUDomainSourceMaskMatchesCPU checks SourceMask emission, decay and burning cell by cell against fluid3d.Domain in still air, where the two solvers' different velocity discretisations play no part.
 func TestGPUDomainSourceMaskMatchesCPU(t *testing.T) {
+	forEachRenderer(t, testSourceMaskMatchesCPU)
+}
+
+func testSourceMaskMatchesCPU(t *testing.T, sr testRenderer) {
 	cfg := fluid3d.Config{
 		NX: 8, NY: 8, NZ: 6,
 		Size:               [3]float32{1, 1, 0.75},
@@ -111,7 +112,7 @@ func TestGPUDomainSourceMaskMatchesCPU(t *testing.T) {
 	mask := sphereMask(cfg.NX, cfg.NY, cfg.NZ, [3]float32{3.5, 3, 2.5}, 2)
 	emit := fluid3d.Source{Shape: fluid3d.SourceMask, Mask: mask, Rate: 1.5, Temperature: 1.2, Fuel: 0.8}
 	short := fluid3d.Source{Shape: fluid3d.SourceMask, Mask: mask[:10], Rate: 9, Temperature: 9}
-	gpuG, cpuG := runGPUAndCPU(t, cfg, 4, emit, short)
+	gpuG, cpuG := runGPUAndCPU(t, sr, cfg, 4, emit, short)
 
 	const tol = 1e-5
 	for _, f := range []struct {
@@ -154,6 +155,10 @@ func sub(a, b []float32) []float32 {
 
 // TestGPUDomainVorticityMaskMatchesCPU runs a buoyant, jittered SourceMask plume with vorticity confinement on both solvers for three steps. The GPU keeps velocity at cell centers and the CPU on staggered faces, so their densities differ by about 9% of the peak with or without vorticity; the test bounds that gap per voxel and checks that what vorticity adds (the run with Vorticity minus the run without) agrees cell by cell.
 func TestGPUDomainVorticityMaskMatchesCPU(t *testing.T) {
+	forEachRenderer(t, testVorticityMaskMatchesCPU)
+}
+
+func testVorticityMaskMatchesCPU(t *testing.T, sr testRenderer) {
 	cfg := fluid3d.Config{
 		NX: 10, NY: 12, NZ: 10,
 		Size:               [3]float32{1, 1.2, 1},
@@ -171,10 +176,10 @@ func TestGPUDomainVorticityMaskMatchesCPU(t *testing.T) {
 	mask := sphereMask(cfg.NX, cfg.NY, cfg.NZ, [3]float32{4.5, 3, 4.5}, 2.2)
 	emit := fluid3d.Source{Shape: fluid3d.SourceMask, Mask: mask, Rate: 2, Temperature: 1.5, Velocity: [3]float32{0.2, 0.8, 0}}
 	const steps = 3
-	gpuV, cpuV := runGPUAndCPU(t, cfg, steps, emit)
+	gpuV, cpuV := runGPUAndCPU(t, sr, cfg, steps, emit)
 	plain := cfg
 	plain.Vorticity = 0
-	gpu0, cpu0 := runGPUAndCPU(t, plain, steps, emit)
+	gpu0, cpu0 := runGPUAndCPU(t, sr, plain, steps, emit)
 
 	dens := diffGrid(gpuV.Density, cpuV.Density)
 	gpuEffect, cpuEffect := sub(gpuV.VelX, gpu0.VelX), sub(cpuV.VelX, cpu0.VelX)

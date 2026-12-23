@@ -8,9 +8,37 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d/gpufluid"
 	"github.com/nsgo-dev/nsgo/gpu"
+	_ "github.com/nsgo-dev/nsgo/gpu/headless"
 )
 
-func readGrids(t *testing.T, sr *gpu.SoftwareRenderer, gd *gpufluid.GPUDomain) gpufluid.Grids {
+// testRenderer is the part of gpu.SoftwareRenderer and gpu.HardwareRenderer the tests use.
+type testRenderer interface {
+	Device() *gpu.Device
+	WaitIdle()
+	LastError() error
+}
+
+// forEachRenderer runs fn on the software renderer and, where the host has a GPU with compute and 3D textures, on the hardware renderer.
+func forEachRenderer(t *testing.T, fn func(t *testing.T, r testRenderer)) {
+	t.Run("software", func(t *testing.T) {
+		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+		t.Cleanup(sr.Close)
+		fn(t, sr)
+	})
+	t.Run("hardware", func(t *testing.T) {
+		hw, err := gpu.NewHardwareRenderer(16, 16, gpu.FormatUndefined)
+		if err != nil {
+			t.Skipf("no hardware renderer: %v", err)
+		}
+		t.Cleanup(hw.Close)
+		if dev := hw.Device(); !dev.SupportsCompute() || !dev.SupportsTexture3D() {
+			t.Skip("hardware renderer lacks compute shaders or 3D textures")
+		}
+		fn(t, hw)
+	})
+}
+
+func readGrids(t *testing.T, sr testRenderer, gd *gpufluid.GPUDomain) gpufluid.Grids {
 	t.Helper()
 	var out gpufluid.Grids
 	var readErr error
@@ -72,10 +100,12 @@ func gridTestConfig() fluid3d.Config {
 }
 
 func TestGPUDomainWriteGridReadGridsRoundTrip(t *testing.T) {
+	forEachRenderer(t, testWriteGridReadGridsRoundTrip)
+}
+
+func testWriteGridReadGridsRoundTrip(t *testing.T, sr testRenderer) {
 	cfg := gridTestConfig()
 	n := cfg.NX * cfg.NY * cfg.NZ
-	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
-	defer sr.Close()
 	dev := sr.Device()
 	gd, err := gpufluid.NewGPUDomain(nil, dev, cfg, gpufluid.GPUDomainOptions{Label: "grids-roundtrip"})
 	if err != nil {
@@ -159,11 +189,13 @@ func TestGPUDomainWriteGridReadGridsRoundTrip(t *testing.T) {
 
 // TestGPUDomainGridsCarryStateBetweenSteps reads a domain's grids after one Step, writes them into a fresh domain, and checks that its next Step lands exactly where the original's second Step does.
 func TestGPUDomainGridsCarryStateBetweenSteps(t *testing.T) {
+	forEachRenderer(t, testGridsCarryStateBetweenSteps)
+}
+
+func testGridsCarryStateBetweenSteps(t *testing.T, sr testRenderer) {
 	cfg := gridTestConfig()
 	src := fluid3d.SourceFromLocalBounds(fluid3d.SourceSphere, [3]float32{0, -0.25, 0}, [3]float32{0.5, 0.35, 0.5}, 2, 1.5, [3]float32{0.1, 0.8, 0})
 	src.Fuel = 1.5
-	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
-	defer sr.Close()
 	dev := sr.Device()
 
 	step := func(gd *gpufluid.GPUDomain) {
