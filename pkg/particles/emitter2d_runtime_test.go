@@ -55,6 +55,13 @@ func TestSubEmitterZeroSeedSurvivesReloadAndReset(t *testing.T) {
 	if !reflect.DeepEqual(a0, b0) || !reflect.DeepEqual(a1, b1) {
 		t.Fatalf("child particles after Reset+ReloadConfig differ from first run:\nfirst  %+v\nsecond %+v", a0, b0)
 	}
+
+	reseeded := cfg
+	reseeded.Seed = 8
+	e.ReloadConfig(reseeded)
+	if got0, got1 := e.Children()[0].Seed, e.Children()[1].Seed; got0 == seed0 || got1 == seed1 || got0 == got1 || got0 == 0 || got1 == 0 {
+		t.Fatalf("child seeds after a parent seed change = %#x, %#x, want distinct non-zero seeds other than %#x, %#x", got0, got1, seed0, seed1)
+	}
 }
 
 func TestEffectPlayerReplaysSubEmittersIdentically(t *testing.T) {
@@ -114,7 +121,7 @@ func TestSubEmitterChildIgnoresOwnRateAndBursts(t *testing.T) {
 	}
 }
 
-func TestSubEmitter3DChildIgnoresOwnRate(t *testing.T) {
+func TestSubEmitter3DChildIgnoresOwnRateAndBursts(t *testing.T) {
 	e := particles.NewEmitter3D(particles.Emitter3DConfig{
 		MaxParticles: 4,
 		LifetimeMin:  100 * time.Millisecond,
@@ -123,7 +130,13 @@ func TestSubEmitter3DChildIgnoresOwnRate(t *testing.T) {
 		SubEmitters: []particles.SubEmitterRule3D{{
 			Mode:   particles.SubEmitterAtStart,
 			Amount: 1,
-			Config: particles.Emitter3DConfig{Rate: 100, MaxParticles: 256, LifetimeMin: 500 * time.Millisecond, LifetimeMax: 500 * time.Millisecond},
+			Config: particles.Emitter3DConfig{
+				Rate:         100,
+				Bursts:       []particles.Burst{{Time: 50 * time.Millisecond, Count: 5, Cycles: -1, Interval: 100 * time.Millisecond}},
+				MaxParticles: 256,
+				LifetimeMin:  500 * time.Millisecond,
+				LifetimeMax:  500 * time.Millisecond,
+			},
 		}},
 	})
 	e.Burst(1)

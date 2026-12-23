@@ -10,4 +10,3 @@
 
 - `pkg/particles`: a zero-seed 2D sub-emitter keeps its derived seed through `ReloadConfig`, so `Reset` and a second `EffectPlayer.Play` replay identical child particles (#4565).
 - `pkg/particles`: `Emitter.Tint` and scene modulate now reach gradient and textured trails (#4565).
-- `pkg/sceneformat`: a layer whose only drawables are particle effect objects is drawn instead of skipped (#4565).
