@@ -43,7 +43,7 @@ func TestHairBSDFWhiteFurnace(t *testing.T) {
 				white := newHairBSDF(m, [3]float64{}, sinO, h)
 				energy := integrateHair(240, func(s, p float64) float64 { f, _ := white.eval(s, p); return float64(f.Y) })
 				density := integrateHair(240, func(s, p float64) float64 { _, pdf := white.eval(s, p); return float64(pdf) })
-				if math.Abs(energy-1) > 3e-3 || math.Abs(density-1) > 3e-3 {
+				if !(math.Abs(energy-1) <= 3e-3) || !(math.Abs(density-1) <= 3e-3) {
 					t.Errorf("%+v sinO %v h %v: white fiber scatters %v of the light, density integrates to %v, want 1", o, sinO, h, energy, density)
 				}
 			}
@@ -77,7 +77,7 @@ func TestHairBSDFSampling(t *testing.T) {
 			for range n {
 				s, p := b.sample(rng.float32(), rng.float32(), rng.float32(), rng.float32())
 				f, pdf := b.eval(s, p)
-				if !(pdf > 0) || s < -1 || s > 1 {
+				if !(pdf > 0) || s < -1 || !(s <= 1) {
 					t.Fatalf("%+v %v: sampled sin %v phi %v with density %v", o, c, s, p, pdf)
 				}
 				for i := range sum {
@@ -99,7 +99,7 @@ func TestHairBSDFSampling(t *testing.T) {
 				})
 				mean := sum[i] / n
 				sigma := math.Sqrt(max(sum2[i]/n-mean*mean, 0) / n)
-				if math.Abs(mean-want) > 5*sigma+2e-3 {
+				if !(math.Abs(mean-want) <= 5*sigma+2e-3) {
 					t.Errorf("%+v %v moment %d: samples give %v, the density %v (sigma %v)", o, c, i, mean, want, sigma)
 				}
 			}
@@ -129,10 +129,10 @@ func TestHairBSDFLobeShift(t *testing.T) {
 		m := mustHairModel(t, HairOptions{Roughness: 0.2, CuticleTilt: &tilt})
 		const thetaO = 0.25
 		b := newHairBSDF(m, [3]float64{}, math.Sin(thetaO), 0.4)
-		if got, want := peak(&b, 0), -thetaO-2*float64(tilt); math.Abs(got-want) > 0.01 {
+		if got, want := peak(&b, 0), -thetaO-2*float64(tilt); !(math.Abs(got-want) <= 0.01) {
 			t.Errorf("tilt %v: primary highlight at %v, want %v", tilt, got, want)
 		}
-		if got, want := peak(&b, 2), -thetaO+4*float64(tilt); math.Abs(got-want) > 0.03 {
+		if got, want := peak(&b, 2), -thetaO+4*float64(tilt); !(math.Abs(got-want) <= 0.03) {
 			t.Errorf("tilt %v: secondary highlight at %v, want %v", tilt, got, want)
 		}
 	}
@@ -141,11 +141,11 @@ func TestHairBSDFLobeShift(t *testing.T) {
 func TestLogBesselI0(t *testing.T) {
 	// Reference values of ln I0.
 	for _, c := range [][2]float64{{0, 0}, {1, 0.2359143585}, {10, 7.942971940}, {20, 17.58961}, {100, 96.77984787}} {
-		if got := logBesselI0(c[0]); math.Abs(got-c[1]) > 2e-4 {
+		if got := logBesselI0(c[0]); !(math.Abs(got-c[1]) <= 2e-4) {
 			t.Errorf("ln I0(%v) = %v, want %v", c[0], got, c[1])
 		}
 	}
-	if d := logBesselI0(20.0000001) - logBesselI0(20); math.Abs(d) > 1e-6 {
+	if d := logBesselI0(20.0000001) - logBesselI0(20); !(math.Abs(d) <= 1e-6) {
 		t.Errorf("ln I0 jumps by %v at 20", d)
 	}
 }
@@ -201,7 +201,7 @@ func TestCurvePieceIntersection(t *testing.T) {
 		d = d.scale(1 / d.length())
 		if curvePieceDistance(&p, o) < 0 {
 			inside++
-			if dist, ok := p.intersectRound(o, d); ok && dist > 1e-9 {
+			if dist, ok := p.intersectRound(o, d); ok && !(dist <= 1e-9) {
 				t.Fatalf("case %d: a ray from inside hits at %v", i, dist)
 			}
 			continue
@@ -219,11 +219,11 @@ func TestCurvePieceIntersection(t *testing.T) {
 			}
 		}
 		got, ok := p.intersectRound(o, d)
-		if ok && got > 0 {
-			if e := curvePieceDistance(&p, o.add(d.scale(got))); math.Abs(e) > 1e-7 {
+		if ok && !(got <= 0) {
+			if e := curvePieceDistance(&p, o.add(d.scale(got))); !(math.Abs(e) <= 1e-7) {
 				t.Fatalf("case %d: hit is %v from the surface of %+v", i, e, p)
 			}
-			if got < s-1e-6 || (reached && got > s+1e-3) {
+			if got < s-1e-6 || (reached && !(got <= s+1e-3)) {
 				t.Fatalf("case %d: hit at %v, the distance field says %v", i, got, s)
 			}
 			hits++
@@ -254,7 +254,7 @@ func TestStrandPieces(t *testing.T) {
 		t.Fatalf("bent strand has only %d pieces", len(got))
 	}
 	for i := 1; i < len(got); i++ {
-		if got[i].p0 != got[i-1].p1 || absVec(got[i].t0.Sub(got[i-1].t1)) > 1e-5 || absDiff32(got[i].u0, got[i-1].u1) > 1e-6 || absDiff32(got[i].r0, got[i-1].r1) > 1e-6 {
+		if got[i].p0 != got[i-1].p1 || !(absVec(got[i].t0.Sub(got[i-1].t1)) <= 1e-5) || !(absDiff32(got[i].u0, got[i-1].u1) <= 1e-6) || !(absDiff32(got[i].r0, got[i-1].r1) <= 1e-6) {
 			t.Errorf("pieces %d and %d do not join: %+v, %+v", i-1, i, got[i-1], got[i])
 		}
 		if turn := got[i].p1.Sub(got[i].p0).Norm().Dot(got[i-1].p1.Sub(got[i-1].p0).Norm()); turn < 0.9 {
@@ -311,7 +311,7 @@ func TestFiberWhiteFurnace(t *testing.T) {
 		for _, o := range []CameraRenderOptions{{Bounces: 1}, {DirectOnly: true}} {
 			o.Width, o.Height, o.Samples, o.Hair = 24, 4, 16, &HairOptions{Shape: shape}
 			for i, p := range renderHair(t, scene, o).Pix {
-				if absVec(p.Sub(math3d.Vec3One())) > 1e-3 {
+				if !(absVec(p.Sub(math3d.Vec3One())) <= 1e-3) {
 					t.Fatalf("shape %d, DirectOnly %v: pixel %d is %v, want 1", shape, o.DirectOnly, i, p)
 				}
 			}
@@ -327,7 +327,7 @@ func TestFiberWhiteFurnace(t *testing.T) {
 		}
 		scene = &Scene{Sky: white, furs: []strandCurves{{strands: clump, world: math3d.Mat4Identity(), root: math3d.Vec3One(), tip: math3d.Vec3One()}}}
 		img := renderHair(t, scene, CameraRenderOptions{Width: 24, Height: 24, Samples: 16, Bounces: 64, Hair: &HairOptions{Shape: shape}})
-		if m := meanPix(img); absVec(m.Sub(math3d.Vec3One())) > 0.01 {
+		if m := meanPix(img); !(absVec(m.Sub(math3d.Vec3One())) <= 0.01) {
 			t.Errorf("shape %d: a clump of white strands averages %v, want 1", shape, m)
 		}
 	}
@@ -369,10 +369,10 @@ func TestFiberBacklitTransmission(t *testing.T) {
 	sky.Sky.Lighting = &zero
 	cover := 1 - meanPix(renderHair(t, sky, CameraRenderOptions{Width: 64, Height: 4, Samples: 64})).Y
 	back, front := render(toCamera, white, HairOptions{}), render(fromCamera, white, HairOptions{})
-	if want := float32(farField(math.Pi)) * cover; absDiff32(back, want) > 0.03*want {
+	if want := float32(farField(math.Pi)) * cover; !(absDiff32(back, want) <= 0.03*want) {
 		t.Errorf("back-lit fiber sends %v to the camera, the far field says %v", back, want)
 	}
-	if want := float32(farField(0)) * cover; absDiff32(front, want) > 0.03*want {
+	if want := float32(farField(0)) * cover; !(absDiff32(front, want) <= 0.03*want) {
 		t.Errorf("front-lit fiber sends %v to the camera, the far field says %v", front, want)
 	}
 	if tt, all := farField(math.Pi, 1), farField(math.Pi); tt < 0.8*all {
@@ -428,7 +428,7 @@ func TestFiberLightSamplingMatchesBSDFSampling(t *testing.T) {
 			}
 			noise := math.Sqrt(variance[0] + variance[1])
 			t.Logf("%s, roughness %v: light sampling %.5f, with BSDF sampling %.5f, noise %.5f", c.name, rough, mean[0], mean[1], noise)
-			if d := math.Abs(mean[0] - mean[1]); !(mean[0] > 0) || noise > 0.03*mean[0] || d > 4*noise+0.002*mean[0] {
+			if d := math.Abs(mean[0] - mean[1]); !(mean[0] > 0) || !(noise <= 0.03*mean[0]) || !(d <= 4*noise+0.002*mean[0]) {
 				t.Errorf("%s, roughness %v: light sampling gives %v, with BSDF sampling %v, noise %v", c.name, rough, mean[0], mean[1], noise)
 			}
 		}
@@ -486,7 +486,7 @@ func TestFurBallHighlightShift(t *testing.T) {
 	p0, s0 := centers(0)
 	p, s := centers(0.1)
 	t.Logf("highlight heights: %.3f and %.3f without tilt, %.3f and %.3f with", p0, s0, p, s)
-	if absDiff32(p0, s0) > 0.03 {
+	if !(absDiff32(p0, s0) <= 0.03) {
 		t.Errorf("without tilt the highlights sit at %v and %v, want them together", p0, s0)
 	}
 	if !(p < p0-0.03) || !(s > s0+0.04) {
@@ -579,7 +579,7 @@ func TestHairDeterminism(t *testing.T) {
 					t.Fatalf("pixel %d is %v", i, p)
 				}
 			}
-			if o.AdaptiveError > 0 {
+			if !(o.AdaptiveError <= 0) {
 				o.AdaptiveError, o.SamplePlan = 0, one.SamplePlan
 				if !slices.Equal(one.Pix, render(o, 3).Pix) {
 					t.Error("replaying the sample plan changes the render")
@@ -668,7 +668,7 @@ func TestFiberSeenWithRayFlags(t *testing.T) {
 		return meanPix(renderHair(t, scene, CameraRenderOptions{Width: 24, Height: 4, Samples: 16, Bounces: 2}))
 	}
 	plain, flagged := render(false), render(true)
-	if plain.Y > 0.99 || absVec(flagged.Sub(plain)) > 0.02 {
+	if !(plain.Y <= 0.99) || !(absVec(flagged.Sub(plain)) <= 0.02) {
 		t.Errorf("fiber averages %v alone and %v beside an object hidden from camera rays; want the same, below the white sky", plain, flagged)
 	}
 }
@@ -697,7 +697,7 @@ func TestFiberRayFlags(t *testing.T) {
 	cast := meanPix(render(scenemodel.RayFlags{}, render3d.ShadowOn, lit())).Y
 	off := meanPix(render(scenemodel.RayFlags{}, render3d.ShadowOff, lit())).Y
 	hidden := meanPix(render(scenemodel.RayFlags{Hidden: scenemodel.RayShadow}, render3d.ShadowOn, lit())).Y
-	if !(off > cast+0.02) || absDiff32(hidden, off) > 0.01 {
+	if !(off > cast+0.02) || !(absDiff32(hidden, off) <= 0.01) {
 		t.Errorf("the backdrop averages %v behind a fiber hidden from shadow rays, %v with castShadow off and %v with it on; want the first two the same and brighter", hidden, off, cast)
 	}
 	holdout := render(scenemodel.RayFlags{Holdout: true}, render3d.ShadowOn, lit())
@@ -736,7 +736,7 @@ func TestFiberLightAndShadowMasks(t *testing.T) {
 	if !(past > all+0.02) {
 		t.Errorf("a shadow mask that leaves the fur out averages %v, one with every caster %v; want the backdrop lit past the fiber", past, all)
 	}
-	if kept := meanPix(render(0, 1|furLayer, []StaticMesh{backdrop}, 0)).Y; absDiff32(kept, all) > 0.01 {
+	if kept := meanPix(render(0, 1|furLayer, []StaticMesh{backdrop}, 0)).Y; !(absDiff32(kept, all) <= 0.01) {
 		t.Errorf("a shadow mask that holds the fur's layer averages %v, one with every caster %v; want the same shadow", kept, all)
 	}
 }
@@ -757,7 +757,7 @@ func TestHairThroughGlass(t *testing.T) {
 	}
 	o.TransmissiveShadows = true
 	through := mean([]StaticMesh{pane}, o)
-	if through < 0.85*open || through > 0.99*open {
+	if through < 0.85*open || !(through <= 0.99*open) {
 		t.Errorf("a glass pane leaves %v of %v, want its transmittance of about 0.96", through, open)
 	}
 	o.Caustics = &CausticsOptions{Photons: 1000}

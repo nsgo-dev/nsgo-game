@@ -85,7 +85,7 @@ layers:
 			t.Errorf("%s: %v", tc.object, err)
 			continue
 		}
-		if got, want := img.Pix[0].X, atHeight(tc.height); !(want > 0) || math.Abs(float64(got/want-1)) > 1e-3 {
+		if got, want := img.Pix[0].X, atHeight(tc.height); !(want > 0) || !(math.Abs(float64(got/want-1)) <= 1e-3) {
 			t.Errorf("%s: radiance %v, want the %v of a wall at %v", tc.object, got, want, tc.height)
 		}
 		if diced := img.Displacement.Meshes == 1 && img.Displacement.Triangles > 100; diced != (tc.height != 0) {

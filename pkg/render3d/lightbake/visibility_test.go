@@ -34,7 +34,7 @@ func flag(t *testing.T, scene *Scene, object string, f scenemodel.RayFlags) *Sce
 func assertImagesClose(t *testing.T, what string, a, b *CameraImage, tol float32) {
 	t.Helper()
 	for i := range a.Pix {
-		if d := a.Pix[i].Sub(b.Pix[i]); max(d.X, -d.X, d.Y, -d.Y, d.Z, -d.Z) > tol {
+		if d := a.Pix[i].Sub(b.Pix[i]); !(max(d.X, -d.X, d.Y, -d.Y, d.Z, -d.Z) <= tol) {
 			t.Fatalf("%s: pixel %d is %v and %v", what, i, a.Pix[i], b.Pix[i])
 		}
 	}
@@ -62,13 +62,13 @@ func TestCameraHiddenPlaneLightsByBounce(t *testing.T) {
 	bare = renderPaths(t, scene(false, hidden), wideCamera(), o)
 	lit := renderPaths(t, scene(true, hidden), wideCamera(), o)
 	for i, c := range lit.Pix {
-		if b := bare.Pix[i]; !(c.X > 1.1*b.X) || relErr(c.Y, b.Y) > 1e-3 || relErr(c.Z, b.Z) > 1e-3 {
+		if b := bare.Pix[i]; !(c.X > 1.1*b.X) || !(relErr(c.Y, b.Y) <= 1e-3) || !(relErr(c.Z, b.Z) <= 1e-3) {
 			t.Fatalf("pixel %d is %v with the card and %v without, want more red alone", i, c, b)
 		}
 	}
 	// Hidden from diffuse rays as well, it gives nothing.
 	assertImagesClose(t, "card hidden from diffuse rays", renderPaths(t, scene(true, scenemodel.RayFlags{Hidden: scenemodel.RayCamera | scenemodel.RayDiffuse}), wideCamera(), o), bare, 1e-5)
-	if seen := renderPaths(t, scene(true, scenemodel.RayFlags{}), wideCamera(), o); seen.At(8, 4).Y > 0.01 {
+	if seen := renderPaths(t, scene(true, scenemodel.RayFlags{}), wideCamera(), o); !(seen.At(8, 4).Y <= 0.01) {
 		t.Errorf("a visible card shows %v, want red", seen.At(8, 4))
 	}
 }
@@ -102,7 +102,7 @@ func TestGlossyHiddenObjectLeavesMirror(t *testing.T) {
 				x    int
 				want math3d.Vec3
 			}{"directly": {25, tc.direct}, "in the mirror": {8, tc.mirror}} {
-				if got := img.At(p.x, 8); got.Sub(p.want).Len() > 0.05 {
+				if got := img.At(p.x, 8); !(got.Sub(p.want).Len() <= 0.05) {
 					t.Errorf("%s: %v %s, want %v", name, got, what, p.want)
 				}
 			}
@@ -158,7 +158,7 @@ func TestShadowCatcherAlpha(t *testing.T) {
 			switch cover := ballCoverage[i]; {
 			case cover == 0:
 				want := max(1-luminance(full.Pix[i])/luminance(bare.Pix[i]), 0)
-				if math.Abs(float64(a-want)) > 2e-4 || got.Pix[i] != (math3d.Vec3{}) {
+				if !(math.Abs(float64(a-want)) <= 2e-4) || got.Pix[i] != (math3d.Vec3{}) {
 					t.Fatalf("%s: pixel %d has alpha %v and color %v, want %v and black", name, i, a, got.Pix[i], want)
 				}
 				if a > 0.6 {
@@ -208,7 +208,7 @@ func TestShadowCatcherOptions(t *testing.T) {
 			}
 			n++
 			want := math3d.Clamp(1-luminance(full.Pix[i])/luminance(bare.Pix[i]), 0, 1)
-			if math.Abs(float64(a-want)) > 5e-3 {
+			if !(math.Abs(float64(a-want)) <= 5e-3) {
 				t.Errorf("%s: pixel %d has alpha %v, want %v", name, i, a, want)
 			}
 		}
@@ -273,7 +273,7 @@ func TestHoldoutOverlay(t *testing.T) {
 		red, alpha float32
 	}{{scenemodel.RayFlags{Holdout: true}, 0.8, 0.8}, {scenemodel.RayFlags{ShadowCatcher: true}, 1, 1}} {
 		img := renderPaths(t, scene(tc.f), wideCamera(), o)
-		if a, c := img.Alpha[2*8+6], img.At(6, 2); relErr(a, tc.alpha) > 1e-5 || relErr(c.X, tc.red) > 1e-5 || relErr(c.Y, tc.red) > 1e-5 {
+		if a, c := img.Alpha[2*8+6], img.At(6, 2); !(relErr(a, tc.alpha) <= 1e-5) || !(relErr(c.X, tc.red) <= 1e-5) || !(relErr(c.Y, tc.red) <= 1e-5) {
 			t.Errorf("%+v: the wall behind the card is %v with alpha %v, want %v and %v", tc.f, c, a, tc.red, tc.alpha)
 		}
 		if img.Alpha[2*8+1] != 1 {
@@ -291,7 +291,7 @@ func TestToneMapPremultipliesAlpha(t *testing.T) {
 		t.Fatalf("white maps to %v, which cannot tell the order of tone mapping and premultiplying", opaque)
 	}
 	half := out.RGBAAt(1, 0)
-	if out.RGBAAt(0, 0) != opaque || half.A != 128 || math.Abs(float64(half.R)-float64(opaque.R)/2) > 1 {
+	if out.RGBAAt(0, 0) != opaque || half.A != 128 || !(math.Abs(float64(half.R)-float64(opaque.R)/2) <= 1) {
 		t.Errorf("full and half coverage give %v and %v, want %v and half of it", out.RGBAAt(0, 0), half, opaque)
 	}
 	if got := out.RGBAAt(2, 0); got != (color.RGBA{A: 128}) {
@@ -438,7 +438,7 @@ func TestHiddenEmittersUnbiased(t *testing.T) {
 			want, variance := mean([bounceKinds]int{}, 1)
 			for _, limits := range [][bounceKinds]int{{1, 1, 1}, {1, 0, 1}} {
 				got, v := mean(limits, 2)
-				if math.Abs(got-want) > 4*math.Sqrt(v+variance)+1e-5 {
+				if !(math.Abs(got-want) <= 4*math.Sqrt(v+variance)+1e-5) {
 					t.Errorf("%s: panel hidden from %05b and card from %05b, limits %v: %.4f, light sampling alone %.4f", name, hidden, card, limits, got, want)
 				}
 			}
@@ -484,7 +484,7 @@ func TestDirectOnlySkyHonorsRayFlags(t *testing.T) {
 	}
 	reflected := scenemodel.RayCamera | scenemodel.RayDiffuse | scenemodel.RayGlossy
 	for name, o := range map[string]CameraRenderOptions{"direct": {DirectOnly: true}, "one bounce": {Bounces: 1}, "transparent": {DirectOnly: true, TransparentBounces: 1}} {
-		if open, shut := render(reflected, o), render(scenemodel.RayCamera|scenemodel.RayShadow, o); open < 0.7 || shut > 0.05 {
+		if open, shut := render(reflected, o), render(scenemodel.RayCamera|scenemodel.RayShadow, o); open < 0.7 || !(shut <= 0.05) {
 			t.Errorf("%s: %.3f under a roof the floor's rays do not see and %.3f under one they do", name, open, shut)
 		}
 	}
@@ -558,7 +558,7 @@ func TestShadowCatcherIgnoresLampsOwnBody(t *testing.T) {
 	for name, o := range map[string]CameraRenderOptions{"direct": {DirectOnly: true}, "bounced": {Bounces: 2}, "transparent": {Bounces: 1, TransparentBounces: 2}} {
 		o.Width, o.Height, o.Samples = 16, 8, 32
 		for i, a := range renderPaths(t, scene, wideCamera(), o).Alpha {
-			if a > 0.02 {
+			if !(a <= 0.02) {
 				t.Fatalf("%s: pixel %d has alpha %v under a lone lamp, want 0", name, i, a)
 			}
 		}

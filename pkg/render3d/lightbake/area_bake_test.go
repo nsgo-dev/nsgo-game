@@ -133,7 +133,7 @@ func TestBakeSceneAreaLight(t *testing.T) {
 		if !(tr > 0) {
 			t.Fatalf("floor at %v: path-traced radiance %v", p, tr)
 		}
-		if d := b/tr - 1; d > 0.04 || d < -0.04 {
+		if d := b/tr - 1; !(d <= 0.04) || d < -0.04 {
 			t.Errorf("floor at %v: baked %.4f, pathtrace %.4f: want within 4%%", p, b, tr)
 		}
 	}

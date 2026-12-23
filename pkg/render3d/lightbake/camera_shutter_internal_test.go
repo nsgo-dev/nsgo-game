@@ -84,7 +84,7 @@ func assertBlurMatchesFrames(t *testing.T, scene *Scene, cam *scene3d.Camera, op
 	n := float64(len(blur[0]))
 	t.Logf("rms difference %.4g, rms noise %.4g over %v blocks", math.Sqrt(diff/n), math.Sqrt(noise/n), n)
 	// Both sums have the same mean without bias; the frames' own spacing adds a little to the first.
-	if diff > 1.8*noise+n*1e-7 {
+	if !(diff <= 1.8*noise+n*1e-7) {
 		t.Errorf("the blur differs from the average of still frames by %.4g rms, against noise of %.4g", math.Sqrt(diff/n), math.Sqrt(noise/n))
 	}
 }
@@ -126,7 +126,7 @@ func TestShutterStreak(t *testing.T) {
 		if !(worst <= 0.035) {
 			t.Errorf("shutter %v: streak profile is off by up to %v", open, worst)
 		}
-		if math.Abs(length-float64(travel)) > 0.03*float64(travel) {
+		if !(math.Abs(length-float64(travel)) <= 0.03*float64(travel)) {
 			t.Errorf("shutter %v: streak is %v long, want %v", open, length, travel)
 		}
 	}
@@ -184,7 +184,7 @@ func TestShutterWeighsGrowingEmitters(t *testing.T) {
 		want += avgImageRadiance(mustRender(t, s, c, opts)).X / frames
 	}
 	t.Logf("mean %v, still frames average %v", got, want)
-	if !(want > 0.02) || math.Abs(float64(got/want-1)) > 0.015 {
+	if !(want > 0.02) || !(math.Abs(float64(got/want-1)) <= 0.015) {
 		t.Errorf("mean %v, want the still frames' %v", got, want)
 	}
 }
@@ -378,17 +378,17 @@ func TestShutterBlursPasses(t *testing.T) {
 	}
 	for i, c := range blur.Pix {
 		p := blur.Passes
-		if d := p.Depth[i] - depth[i]; math.Abs(float64(d)) > 0.12 {
+		if d := p.Depth[i] - depth[i]; !(math.Abs(float64(d)) <= 0.12) {
 			t.Fatalf("pixel %d: depth %v, the still frames' average is %v", i, p.Depth[i], depth[i])
 		}
-		if p.Albedo[i].Sub(albedo[i]).Len() > 0.15 {
+		if !(p.Albedo[i].Sub(albedo[i]).Len() <= 0.15) {
 			t.Fatalf("pixel %d: albedo %v, the still frames' average is %v", i, p.Albedo[i], albedo[i])
 		}
 		sum := p.Emission[i].Add(p.Environment[i])
 		for _, l := range []CameraLobePass{p.Diffuse, p.Glossy, p.Transmission} {
 			sum = sum.Add(mulVec3(l.Direct[i].Add(l.Indirect[i]), l.Color[i]))
 		}
-		if groups := p.LightGroups[0][i].Add(p.Ungrouped[i]); sum.Sub(c).Len() > 1e-3 || groups.Sub(c).Len() > 1e-3 {
+		if groups := p.LightGroups[0][i].Add(p.Ungrouped[i]); !(sum.Sub(c).Len() <= 1e-3) || !(groups.Sub(c).Len() <= 1e-3) {
 			t.Fatalf("pixel %d: the lobes add up to %v and the light groups to %v, not %v", i, sum, groups, c)
 		}
 	}
@@ -458,7 +458,7 @@ func TestShutterFindsGrowingLightWithoutBounces(t *testing.T) {
 		want += avgImageRadiance(mustRender(t, s, c, opts)).X / frames
 	}
 	t.Logf("mean %v, still frames average %v", got, want)
-	if !(want > 0.005) || abs32(got-want) > 0.012*want {
+	if !(want > 0.005) || !(abs32(got-want) <= 0.012*want) {
 		t.Errorf("mean %v, want the still frames' %v", got, want)
 	}
 }
@@ -710,7 +710,7 @@ func TestShutterWithAdaptiveSampling(t *testing.T) {
 	}
 	opts.AdaptiveError, opts.Seed = 0, 4
 	even := mustRender(t, scene, cam, opts)
-	if got, want := avgImageRadiance(adaptive), avgImageRadiance(even); got.Sub(want).Len() > 0.04*want.Len() {
+	if got, want := avgImageRadiance(adaptive), avgImageRadiance(even); !(got.Sub(want).Len() <= 0.04*want.Len()) {
 		t.Errorf("adaptive mean %v, want %v", got, want)
 	}
 }
@@ -742,7 +742,7 @@ func TestShutterSwitchesHalfway(t *testing.T) {
 		}
 		opts := CameraRenderOptions{Width: 4, Height: 4, Samples: 1024, DirectOnly: true}
 		scene, cam := shuttered(t, 5, pose(false))
-		if got := avgImageRadiance(mustRender(t, scene, cam, opts)).X; math.Abs(float64(got-tc.want)) > 0.005 {
+		if got := avgImageRadiance(mustRender(t, scene, cam, opts)).X; !(math.Abs(float64(got-tc.want)) <= 0.005) {
 			t.Errorf("mesh %s: lit %v of the shutter, want %v", name, got, tc.want)
 		}
 		full := mustRender(t, &Scene{
@@ -750,7 +750,7 @@ func TestShutterSwitchesHalfway(t *testing.T) {
 			Lights: []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{Z: -1}, Color: math3d.Vec3One(), Intensity: 1}},
 		}, frontCamera(), opts)
 		scene, cam = shuttered(t, 5, pose(true))
-		if got := avgImageRadiance(mustRender(t, scene, cam, opts)).X / avgImageRadiance(full).X; math.Abs(float64(got-tc.want)) > 0.005 {
+		if got := avgImageRadiance(mustRender(t, scene, cam, opts)).X / avgImageRadiance(full).X; !(math.Abs(float64(got-tc.want)) <= 0.005) {
 			t.Errorf("light %s: gives %v of its light, want %v", name, got, tc.want)
 		}
 	}
@@ -848,7 +848,7 @@ func TestMovingMeshTraversalMatchesBruteForce(t *testing.T) {
 					for i := range tris {
 						tri := rt.triangle(i)
 						for _, p := range [3]math3d.Vec3{tri.v0, tri.v0.Add(tri.e1), tri.v0.Add(tri.e2)} {
-							if d := p.Sub(mm.sweep.ClampPoint(p)).Len(); d > 1e-4 {
+							if d := p.Sub(mm.sweep.ClampPoint(p)).Len(); !(d <= 1e-4) {
 								t.Fatalf("vertex %v leaves the swept bounds %v by %v", p, mm.sweep, d)
 							}
 						}
@@ -885,7 +885,7 @@ func TestAffineFramesInterpolateRotation(t *testing.T) {
 	for _, f := range []float32{0, 0.25, 0.5, 1} {
 		got, want := frames[0].at(&frames[1], f), world(2*f)
 		for i := range got {
-			if math.Abs(float64(got[i]-want[i])) > 2e-5 {
+			if !(math.Abs(float64(got[i]-want[i])) <= 2e-5) {
 				t.Fatalf("at %v the transform is %v, want %v", f, got, want)
 			}
 		}

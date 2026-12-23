@@ -81,17 +81,17 @@ func TestTerrainShadingMatchesReferenceMacroAndStochastic(t *testing.T) {
 				CameraDistance:         dist,
 				SampleMaterialTextures: true,
 			})
-			if camY > 50 && want.MacroFactor == 0 {
+			if !(camY <= 50) && want.MacroFactor == 0 {
 				t.Fatalf("camera at distance %v: macro factor 0, want the far camera to blend macro samples", dist)
 			}
 			const eps = 2e-3
 			for c, pair := range [][2]float32{{sp.base.X, want.BaseColor.X}, {sp.base.Y, want.BaseColor.Y}, {sp.base.Z, want.BaseColor.Z}} {
-				if math.Abs(float64(pair[0]-pair[1])) > eps {
+				if !(math.Abs(float64(pair[0]-pair[1])) <= eps) {
 					t.Errorf("camY %v uv %v: base color channel %d = %v, want %v (base %v, want %v)", camY, uv, c, pair[0], pair[1], sp.base, want.BaseColor)
 				}
 			}
 			// shade keeps a blended normal only where it faces the ray.
-			if d := sp.n.Sub(want.Normal).Len(); want.Normal.Dot(r.Dir) < 0 && d > eps {
+			if d := sp.n.Sub(want.Normal).Len(); want.Normal.Dot(r.Dir) < 0 && !(d <= eps) {
 				t.Errorf("camY %v uv %v: normal = %v, want %v", camY, uv, sp.n, want.Normal)
 			}
 		}

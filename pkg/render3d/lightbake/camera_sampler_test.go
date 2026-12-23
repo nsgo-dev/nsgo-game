@@ -140,7 +140,7 @@ func TestSobolSamplerNumbersAreUniformAndIndependent(t *testing.T) {
 				var row []float64
 				for _, set := range openedSets(1, x, y, s) {
 					for _, u := range set {
-						if u < 0 || u >= 1 {
+						if u < 0 || !(u < 1) {
 							t.Fatalf("number %v outside [0, 1)", u)
 						}
 						// Unit variance and zero mean when u is uniform.
@@ -158,7 +158,7 @@ func TestSobolSamplerNumbersAreUniformAndIndependent(t *testing.T) {
 			for _, r := range rows {
 				mean += r[i] / n
 			}
-			if math.Abs(mean) > limit {
+			if !(math.Abs(mean) <= limit) {
 				t.Errorf("sample %d number %d: mean off by %v", s, i, mean)
 			}
 			for j := range i + 1 {
@@ -169,7 +169,7 @@ func TestSobolSamplerNumbersAreUniformAndIndependent(t *testing.T) {
 				if i == j {
 					want = 1
 				}
-				if math.Abs(c-want) > limit {
+				if !(math.Abs(c-want) <= limit) {
 					t.Errorf("sample %d numbers %d and %d: correlation %v, want %v", s, i, j, c, want)
 				}
 			}
@@ -283,7 +283,7 @@ func TestSobolSamplerLowersError(t *testing.T) {
 		mean, want := avgImageRadiance(sobol), avgImageRadiance(reference)
 		// 64 pixels average the per-pixel error down eightfold.
 		tolerance := 5 * math.Sqrt(a/float64(len(sobol.Pix)))
-		if d := float64(mean.Sub(want).Len()) / math.Sqrt(3); d > tolerance {
+		if d := float64(mean.Sub(want).Len()) / math.Sqrt(3); !(d <= tolerance) {
 			t.Errorf("%d spp: mean %v, want %v within %v", samples, mean, want, tolerance)
 		}
 	}
@@ -339,7 +339,7 @@ func TestSobolSamplerAgreesOnEveryPath(t *testing.T) {
 				}
 				z := pooledZ(images[0], images[1])
 				t.Logf("images differ by %.2f standard errors", z)
-				if math.Abs(z) > 4 {
+				if !(math.Abs(z) <= 4) {
 					t.Errorf("means %v and %v differ by %v standard errors", avgImageRadiance(images[0]), avgImageRadiance(images[1]), z)
 				}
 			})
@@ -376,7 +376,7 @@ func TestSobolSamplerAdaptive(t *testing.T) {
 	reference := o
 	reference.AdaptiveError, reference.Samples, reference.Sampler, reference.Seed = 0, 1024, CameraSamplerIndependent, 5
 	want := render(reference)
-	if z := pooledZ(adaptive, want); math.Abs(z) > 4 {
+	if z := pooledZ(adaptive, want); !(math.Abs(z) <= 4) {
 		t.Errorf("adaptive mean %v is %v standard errors from %v", avgImageRadiance(adaptive), z, avgImageRadiance(want))
 	}
 }
@@ -413,7 +413,7 @@ func TestCameraSamplerDefaultsAndDeterminism(t *testing.T) {
 				o.Workers = 7
 				b := render(o)
 				assertImagesBitIdentical(t, a, b)
-				if o.AdaptiveError > 0 {
+				if !(o.AdaptiveError <= 0) {
 					if !slices.Equal(a.SamplePlan.Counts, b.SamplePlan.Counts) {
 						t.Fatal("worker-dependent sample plan")
 					}

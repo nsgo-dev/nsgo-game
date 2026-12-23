@@ -28,12 +28,12 @@ func lightTreeFloorQuad(half float32) render3d.Mesh {
 func TestLightTreeConeUnionAndMeasure(t *testing.T) {
 	// Single hemisphere emitter: M_omega = pi.
 	hemi := lightCone{axis: math3d.Vec3{Y: -1}, thetaO: 0, thetaE: float32(math.Pi * 0.5)}
-	if got := coneMeasure(hemi); math.Abs(float64(got)-math.Pi) > 1e-4 {
+	if got := coneMeasure(hemi); !(math.Abs(float64(got)-math.Pi) <= 1e-4) {
 		t.Fatalf("coneMeasure(hemi) = %v, want pi", got)
 	}
 	// Isotropic emitter: M_omega = 4*pi.
 	iso := lightCone{axis: math3d.Vec3{Y: 1}, thetaO: float32(math.Pi), thetaE: float32(math.Pi * 0.5)}
-	if got := coneMeasure(iso); math.Abs(float64(got)-4*math.Pi) > 1e-4 {
+	if got := coneMeasure(iso); !(math.Abs(float64(got)-4*math.Pi) <= 1e-4) {
 		t.Fatalf("coneMeasure(iso) = %v, want 4*pi", got)
 	}
 	// Zero-aperture cone: M_omega = 0.
@@ -51,7 +51,7 @@ func TestLightTreeConeUnionAndMeasure(t *testing.T) {
 	}
 	angA := float32(math.Acos(float64(math3d.Clamp(u.axis.Dot(a.axis), -1, 1))))
 	angB := float32(math.Acos(float64(math3d.Clamp(u.axis.Dot(b.axis), -1, 1))))
-	if angA+a.thetaO > u.thetaO+1e-4 || angB+b.thetaO > u.thetaO+1e-4 {
+	if !(angA+a.thetaO <= u.thetaO+1e-4) || !(angB+b.thetaO <= u.thetaO+1e-4) {
 		t.Fatalf("union cone %+v does not enclose inputs: angA=%v angB=%v", u, angA, angB)
 	}
 
@@ -60,13 +60,13 @@ func TestLightTreeConeUnionAndMeasure(t *testing.T) {
 		lightCone{axis: math3d.Vec3{Y: 1}, thetaO: 0, thetaE: 0.5},
 		lightCone{axis: math3d.Vec3{Y: -1}, thetaO: 0, thetaE: 0.5},
 	)
-	if math.Abs(float64(opp.thetaO)-math.Pi*0.5) > 1e-4 {
+	if !(math.Abs(float64(opp.thetaO)-math.Pi*0.5) <= 1e-4) {
 		t.Fatalf("opposite axes thetaO = %v, want pi/2", opp.thetaO)
 	}
 
 	// Union with isotropic stays isotropic.
 	withIso := coneUnion(a, iso)
-	if math.Abs(float64(withIso.thetaO)-math.Pi) > 1e-4 {
+	if !(math.Abs(float64(withIso.thetaO)-math.Pi) <= 1e-4) {
 		t.Fatalf("union with iso thetaO = %v, want pi", withIso.thetaO)
 	}
 }
@@ -129,7 +129,7 @@ func TestLightTreeBuildAndInvariants(t *testing.T) {
 		}
 		if nd.right >= 0 {
 			l, r := &tree.nodes[nd.left], &tree.nodes[nd.right]
-			if math.Abs(float64(nd.energy-(l.energy+r.energy))) > 1e-3 {
+			if !(math.Abs(float64(nd.energy-(l.energy+r.energy))) <= 1e-3) {
 				t.Fatalf("node %d energy %v != left+right %v", idx, nd.energy, l.energy+r.energy)
 			}
 		} else {
@@ -201,7 +201,7 @@ func TestLightTreePMFSumAndMISParity(t *testing.T) {
 			}
 			sum += float64(p)
 		}
-		if math.Abs(sum-1.0) > 1e-5 {
+		if !(math.Abs(sum-1.0) <= 1e-5) {
 			t.Fatalf("ctx %d sum(pdf) = %.8f, want 1.0", ci, sum)
 		}
 
@@ -214,7 +214,7 @@ func TestLightTreePMFSumAndMISParity(t *testing.T) {
 				t.Fatalf("ctx %d sample %d returned ok=false", ci, s)
 			}
 			gotPDF := tree.pdf(idx, &ctx)
-			if math.Abs(float64(pmf-gotPDF)) > 1e-6 {
+			if !(math.Abs(float64(pmf-gotPDF)) <= 1e-6) {
 				t.Fatalf("ctx %d sample %d light %d: sampled pmf=%v != pdf=%v", ci, s, idx, pmf, gotPDF)
 			}
 		}
@@ -246,7 +246,7 @@ func TestLightTreePMFSumAndMISParity(t *testing.T) {
 		}
 		hits++
 		gotPDF := mt.pdf(idx, &ctx)
-		if math.Abs(float64(pmf-gotPDF)) > 1e-6 {
+		if !(math.Abs(float64(pmf-gotPDF)) <= 1e-6) {
 			t.Fatalf("mixed sample %d light %d: pmf=%v != pdf=%v", s, idx, pmf, gotPDF)
 		}
 	}
@@ -304,7 +304,7 @@ func TestLightTreeMasksUnbiasedAndNoZeroDiv(t *testing.T) {
 			sum0 += float64(p)
 		}
 	}
-	if math.Abs(sum0-1.0) > 1e-5 {
+	if !(math.Abs(sum0-1.0) <= 1e-5) {
 		t.Fatalf("layer 0 sum(pdf) = %.8f, want 1.0", sum0)
 	}
 	for s := range 500 {
@@ -315,7 +315,7 @@ func TestLightTreeMasksUnbiasedAndNoZeroDiv(t *testing.T) {
 		if lights[idx].LightMask&(1<<0) == 0 {
 			t.Fatalf("layer 0 sampled masked-out light %d", idx)
 		}
-		if math.Abs(float64(pmf-tree.pdf(idx, &ctx0))) > 1e-6 {
+		if !(math.Abs(float64(pmf-tree.pdf(idx, &ctx0))) <= 1e-6) {
 			t.Fatalf("layer 0 pmf=%v != pdf=%v", pmf, tree.pdf(idx, &ctx0))
 		}
 	}
@@ -427,7 +427,7 @@ func TestLightTreeUnbiasedness256LightsAndSpeedup(t *testing.T) {
 			t.Fatalf("channel %d reference mean too dark: %v", ch, pair[1])
 		}
 		rel := math.Abs(float64(pair[0]-pair[1])) / float64(pair[1])
-		if rel > 0.03 {
+		if !(rel <= 0.03) {
 			t.Fatalf("256-light channel %d mean mismatch: tree=%v ref=%v (rel=%.4f > 0.03)", ch, pair[0], pair[1], rel)
 		}
 	}
@@ -605,7 +605,7 @@ func TestLightTreeUnbiasedMISAreaAndSphereLights(t *testing.T) {
 	meanRef := meanRGB(gotRef)
 	for ch, pair := range [][2]float32{{meanTree.X, meanRef.X}, {meanTree.Y, meanRef.Y}, {meanTree.Z, meanRef.Z}} {
 		rel := math.Abs(float64(pair[0]-pair[1])) / float64(max(pair[1], 1e-4))
-		if rel > 0.04 {
+		if !(rel <= 0.04) {
 			t.Fatalf("MIS area+sphere channel %d mean mismatch: tree=%v ref=%v (rel=%.4f > 0.04)", ch, pair[0], pair[1], rel)
 		}
 	}

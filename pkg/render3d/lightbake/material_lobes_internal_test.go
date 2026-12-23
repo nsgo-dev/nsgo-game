@@ -47,7 +47,7 @@ func TestRenderCameraSheenAndSubsurfaceMatchShadePoint(t *testing.T) {
 			want := flatShadePoint(view, pbr, toLight, intensity)
 			if tc.dark {
 				for i, c := range img.Pix {
-					if c.Len() > 1e-6 {
+					if !(c.Len() <= 1e-6) {
 						t.Fatalf("pixel %d = %v, want dark", i, c)
 					}
 				}
@@ -57,7 +57,7 @@ func TestRenderCameraSheenAndSubsurfaceMatchShadePoint(t *testing.T) {
 				t.Fatalf("ShadePoint = %v, want a lit surface", want)
 			}
 			for i, c := range img.Pix {
-				if relErr(c.X, want.X) > 1e-4 || relErr(c.Y, want.Y) > 1e-4 || relErr(c.Z, want.Z) > 1e-4 {
+				if !(relErr(c.X, want.X) <= 1e-4) || !(relErr(c.Y, want.Y) <= 1e-4) || !(relErr(c.Z, want.Z) <= 1e-4) {
 					t.Fatalf("pixel %d = %v, want ShadePoint's %v", i, c, want)
 				}
 			}
@@ -95,7 +95,7 @@ func TestSubsurfaceScatterMatchesEvalCos(t *testing.T) {
 				uniform = uniform.Add(s.evalCos(n, fn, v, l).Scale(4 * math.Pi))
 			}
 			sampled, uniform = sampled.Scale(1.0/samples), uniform.Scale(1.0/samples)
-			if relErr(sampled.X, uniform.X) > 0.02 || relErr(sampled.Y, uniform.Y) > 0.02 || relErr(sampled.Z, uniform.Z) > 0.02 {
+			if !(relErr(sampled.X, uniform.X) <= 0.02) || !(relErr(sampled.Y, uniform.Y) <= 0.02) || !(relErr(sampled.Z, uniform.Z) <= 0.02) {
 				t.Fatalf("importance-sampled albedo %v, uniformly sampled %v, want within 2%%", sampled, uniform)
 			}
 		})
@@ -122,7 +122,7 @@ func TestTriangleCurvature(t *testing.T) {
 	const radius = 2
 	p := [3]math3d.Vec3{math3d.Vec3{X: 0.1, Y: 0, Z: 1}.Norm(), math3d.Vec3{X: -0.05, Y: 0.08, Z: 1}.Norm(), math3d.Vec3{X: -0.05, Y: -0.08, Z: 1}.Norm()}
 	tri := bvhTriangle{v0: p[0].Scale(radius), e1: p[1].Sub(p[0]).Scale(radius), e2: p[2].Sub(p[0]).Scale(radius), n0: p[0], n1: p[1], n2: p[2]}
-	if got := tri.curvature(); math.Abs(float64(got)-1.0/radius) > 1e-3 {
+	if got := tri.curvature(); !(math.Abs(float64(got)-1.0/radius) <= 1e-3) {
 		t.Errorf("sphere curvature = %v, want %v", got, 1.0/radius)
 	}
 	tri.n0, tri.n1, tri.n2 = p[0], p[0], p[0]
@@ -146,7 +146,7 @@ func TestTriangleCurvature(t *testing.T) {
 		for i, q := range [2][3]math3d.Vec3{{p00, p10, p11}, {p00, p11, p01}} {
 			nq := [2][3]math3d.Vec3{{n0, n1, n1}, {n0, n1, n0}}[i]
 			tri := bvhTriangle{v0: q[0], e1: q[1].Sub(q[0]), e2: q[2].Sub(q[0]), n0: nq[0], n1: nq[1], n2: nq[2]}
-			if got := tri.curvature(); math.Abs(float64(got)-want) > 1e-3 {
+			if got := tri.curvature(); !(math.Abs(float64(got)-want) <= 1e-3) {
 				t.Errorf("cylinder with %d height segments, triangle %d: curvature = %v, want %v", heightSegments, i, got, want)
 			}
 		}
@@ -185,7 +185,7 @@ func TestRenderCameraSolidSubsurfaceWrapsByCurvature(t *testing.T) {
 			}
 			c := img.Pix[0]
 			if !tc.lit {
-				if c.Len() > 1e-6 {
+				if !(c.Len() <= 1e-6) {
 					t.Fatalf("pixel = %v, want dark", c)
 				}
 				return
@@ -197,7 +197,7 @@ func TestRenderCameraSolidSubsurfaceWrapsByCurvature(t *testing.T) {
 			// The pixels lie within 0.01 of the middle, where the normal is +Z.
 			pbr := render3d.PBRMaterial{BaseColor: mat.BaseColor, Roughness: mat.Roughness, Subsurface: mat.Subsurface, Curvature: k}
 			want := flatShadePoint(math3d.Vec3{Z: 1}, pbr, toLight, intensity)
-			if !(want.X > 1e-3) || relErr(c.X, want.X) > 0.02 || relErr(c.Y, want.Y) > 0.02 || relErr(c.Z, want.Z) > 0.02 {
+			if !(want.X > 1e-3) || !(relErr(c.X, want.X) <= 0.02) || !(relErr(c.Y, want.Y) <= 0.02) || !(relErr(c.Z, want.Z) <= 0.02) {
 				t.Fatalf("pixel = %v, want %v (wrap %v)", c, want, wrap)
 			}
 		})

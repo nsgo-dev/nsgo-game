@@ -108,7 +108,7 @@ func TestSkyDistribution(t *testing.T) {
 				}
 			}
 		}
-		if math.Abs(total-1) > 1e-4 {
+		if !(math.Abs(total-1) <= 1e-4) {
 			t.Errorf("%s: density integrates to %v", name, total)
 		}
 		rng := newTexelRNG(3, 0, 0, 0)
@@ -122,7 +122,7 @@ func TestSkyDistribution(t *testing.T) {
 			got[quarter(face, min(int(u*float32(d.size)), d.size-1), min(int(v*float32(d.size)), d.size-1))] += 1.0 / n
 		}
 		for i := range want {
-			if math.Abs(got[i]-want[i]) > 5*math.Sqrt(want[i]*(1-min(want[i], 1))/n)+1e-3 {
+			if !(math.Abs(got[i]-want[i]) <= 5*math.Sqrt(want[i]*(1-min(want[i], 1))/n)+1e-3) {
 				t.Errorf("%s: %.4f of the samples fall in quarter %d, want %.4f", name, got[i], i, want[i])
 			}
 		}
@@ -150,7 +150,7 @@ func TestEnvironmentSamplingEvenSky(t *testing.T) {
 		if !slices.Equal(off.Pix, on.Pix) {
 			t.Errorf("%s: environment sampling changes a render under an even sky", name)
 		}
-		if mean, _, _ := greenStats(on); math.Abs(mean-0.7*radiance) > 0.01*radiance {
+		if mean, _, _ := greenStats(on); !(math.Abs(mean-0.7*radiance) <= 0.01*radiance) {
 			t.Errorf("%s: plane radiance %v, want %v", name, mean, 0.7*radiance)
 		}
 	}
@@ -158,7 +158,7 @@ func TestEnvironmentSamplingEvenSky(t *testing.T) {
 	scene := quadScene(grey, solid)
 	scene.Lights = []StaticLight{portalLight(1, 1)}
 	mean, _, se := greenStats(renderShape(t, scene, frontCamera(), CameraRenderOptions{Width: 32, Height: 32, Samples: 32, EnvironmentSampling: true}))
-	if math.Abs(mean-0.7*radiance) > 5*se {
+	if !(math.Abs(mean-0.7*radiance) <= 5*se) {
 		t.Errorf("plane radiance with a portal %v, want %v within %v", mean, 0.7*radiance, 5*se)
 	}
 }
@@ -175,7 +175,7 @@ func TestEnvironmentSamplingSun(t *testing.T) {
 			want := 0.7 * skyIrradiance(&scene.Sky, math3d.Vec3{Z: 1}) / math.Pi
 			t.Logf("DirectOnly %v, sun %v: mean %.5f +- %.5f, want %.5f; variance %.3g, without %.3g", direct, sun, mean, se, want, onVar, offVar)
 			// The reference integral samples each texel at 16 points, good to a few parts in 10^4.
-			if math.Abs(mean-want) > 5*se+1e-3*want {
+			if !(math.Abs(mean-want) <= 5*se+1e-3*want) {
 				t.Errorf("DirectOnly %v, sun %v: mean %v, want %v", direct, sun, mean, want)
 			}
 			// The previous sampler clamps the brighter sun, which takes most of its light away along with the noise, so the variances only compare against their own means.
@@ -185,7 +185,7 @@ func TestEnvironmentSamplingSun(t *testing.T) {
 			if sun == 15 {
 				opts.EnvironmentSampling, opts.Samples = false, 512
 				ref, _, refSE := greenStats(renderShape(t, scene, frontCamera(), opts))
-				if math.Abs(mean-ref) > 5*math.Hypot(se, refSE) {
+				if !(math.Abs(mean-ref) <= 5*math.Hypot(se, refSE)) {
 					t.Errorf("DirectOnly %v: mean %v, without environment sampling at 512 samples %v +- %v", direct, mean, ref, refSE)
 				}
 			}
@@ -224,7 +224,7 @@ func agree(t *testing.T, name string, scene *Scene, opts CameraRenderOptions) {
 	opts.EnvironmentSampling = true
 	on, onVar, onSE := greenStats(renderShape(t, scene, frontCamera(), opts))
 	t.Logf("%s: %.4f +- %.4f with, %.4f +- %.4f without, variance ratio %.2g", name, on, onSE, off, offSE, offVar/onVar)
-	if !(on > 0) || math.Abs(on-off) > 4.5*math.Hypot(onSE, offSE) {
+	if !(on > 0) || !(math.Abs(on-off) <= 4.5*math.Hypot(onSE, offSE)) {
 		t.Errorf("%s: mean %v with environment sampling, %v without, more than noise %v apart", name, on, off, math.Hypot(onSE, offSE))
 	}
 }
@@ -319,14 +319,14 @@ func TestEnvironmentSamplingPasses(t *testing.T) {
 					sum = sum.Add(mulVec3(l.Direct[i].Add(l.Indirect[i]), l.Color[i]))
 				}
 				sum = sum.Add(p.Emission[i]).Add(p.Environment[i])
-				if tol := 1e-4 * (1 + c.Len()); sum.Sub(c).Len() > tol || p.LightGroups[0][i].Sub(c).Len() > tol {
+				if tol := 1e-4 * (1 + c.Len()); !(sum.Sub(c).Len() <= tol) || !(p.LightGroups[0][i].Sub(c).Len() <= tol) {
 					t.Fatalf("%s/%s: pixel %d is %v, its passes add up to %v and its sky group is %v", mode, name, i, c, sum, p.LightGroups[0][i])
 				}
 			}
 			for lobe, pair := range map[string][2]CameraLobePass{"diffuse": {on.Passes.Diffuse, off.Passes.Diffuse}, "glossy": {on.Passes.Glossy, off.Passes.Glossy}} {
 				a, _, aSE := greenStats(&CameraImage{Pix: pair[0].Direct})
 				b, _, bSE := greenStats(&CameraImage{Pix: pair[1].Direct})
-				if !(a > 0) || math.Abs(a-b) > 4.5*math.Hypot(aSE, bSE)+1e-4 {
+				if !(a > 0) || !(math.Abs(a-b) <= 4.5*math.Hypot(aSE, bSE)+1e-4) {
 					t.Errorf("%s/%s: %s pass %v with environment sampling, %v without, errors %v and %v", mode, name, lobe, a, b, aSE, bSE)
 				}
 			}
@@ -374,7 +374,7 @@ func compareInterreflection(t *testing.T, opts CameraRenderOptions) {
 	off, offSE := render(false)
 	for b := range on {
 		// Twelve seeds estimate the error itself to about a fifth, so allow a little more than for a known one.
-		if d := math.Abs(on[b] - off[b]); d > 6*math.Hypot(onSE[b], offSE[b])+1e-4 {
+		if d := math.Abs(on[b] - off[b]); !(d <= 6*math.Hypot(onSE[b], offSE[b])+1e-4) {
 			t.Errorf("block %d: %v with environment sampling, %v without, errors %v and %v", b, on[b], off[b], onSE[b], offSE[b])
 		}
 	}
@@ -411,7 +411,7 @@ func TestPortalLowersNoise(t *testing.T) {
 			off, offVar, offSE := greenStats(renderShape(t, windowScene(sky, false), cam, opts))
 			on, onVar, onSE := greenStats(renderShape(t, windowScene(sky, true), cam, opts))
 			t.Logf("%s, DirectOnly %v: %.5f +- %.5f with a portal, %.5f +- %.5f without, variance ratio %.3g", name, direct, on, onSE, off, offSE, offVar/onVar)
-			if !(on > 0) || math.Abs(on-off) > 4.5*math.Hypot(onSE, offSE) {
+			if !(on > 0) || !(math.Abs(on-off) <= 4.5*math.Hypot(onSE, offSE)) {
 				t.Errorf("%s, DirectOnly %v: a portal changes the mean from %v to %v", name, direct, off, on)
 			}
 			if name == "even" && !(offVar > 10*onVar) {
@@ -445,7 +445,7 @@ func TestPortalMovesWithShutter(t *testing.T) {
 	many := renderShape(t, scene, cam, opts)
 	on, onVar, onSE := greenStats(many)
 	t.Logf("%.5f +- %.5f with a portal, %.5f +- %.5f without, variance ratio %.3g", on, onSE, off, offSE, offVar/onVar)
-	if !(on > 0) || math.Abs(on-off) > 4.5*math.Hypot(onSE, offSE) {
+	if !(on > 0) || !(math.Abs(on-off) <= 4.5*math.Hypot(onSE, offSE)) {
 		t.Errorf("a sliding portal changes the mean from %v to %v", off, on)
 	}
 	if !(offVar > 5*onVar) {
@@ -490,7 +490,7 @@ func TestEnvironmentSamplingWithShutter(t *testing.T) {
 	a, aSE := stats(blur)
 	b, bSE := stats(still)
 	t.Logf("%.5f +- %.5f blurred, %.5f +- %.5f from still frames", a, aSE, b, bSE)
-	if math.Abs(a-b) > 5*math.Hypot(aSE, bSE) {
+	if !(math.Abs(a-b) <= 5*math.Hypot(aSE, bSE)) {
 		t.Errorf("the blur averages %v, its still frames %v, more than noise %v apart", a, b, math.Hypot(aSE, bSE))
 	}
 }
@@ -505,7 +505,7 @@ func TestPortalFlushWithSurface(t *testing.T) {
 		scene.Lights = []StaticLight{portal}
 		for _, direct := range []bool{false, true} {
 			mean, _, se := greenStats(renderShape(t, scene, frontCamera(), CameraRenderOptions{Width: 32, Height: 32, Samples: 16, Bounces: 1, DirectOnly: direct, EnvironmentSampling: true}))
-			if math.Abs(mean-want) > 5*se+1e-3*want {
+			if !(math.Abs(mean-want) <= 5*se+1e-3*want) {
 				t.Errorf("portal at %v, DirectOnly %v: mean %v, want %v within %v", z, direct, mean, want, 5*se)
 			}
 		}
@@ -544,7 +544,7 @@ func TestPortalDensity(t *testing.T) {
 			}
 		}
 		tol := 5 * math.Hypot(math.Sqrt(covered*(4*math.Pi-covered)/n), math.Sqrt(max(sq-inv*inv, 0)/n))
-		if math.Abs(covered-inv) > tol {
+		if !(math.Abs(covered-inv) <= tol) {
 			t.Errorf("%s: samples cover %.4f sr, the portals %.4f, more than %.4f apart", name, inv, covered, tol)
 		}
 	}
@@ -630,7 +630,7 @@ func agreeOverSeeds(t *testing.T, opts CameraRenderOptions, render func(CameraRe
 		stderr[k] = math.Sqrt(stderr[k])
 	}
 	t.Logf("%.5f +- %.5f with, %.5f +- %.5f without", mean[1], stderr[1], mean[0], stderr[0])
-	if math.Abs(mean[1]-mean[0]) > 5*math.Hypot(stderr[0], stderr[1]) {
+	if !(math.Abs(mean[1]-mean[0]) <= 5*math.Hypot(stderr[0], stderr[1])) {
 		t.Errorf("mean %v with environment sampling, %v without, more than noise %v apart", mean[1], mean[0], math.Hypot(stderr[0], stderr[1]))
 	}
 	return stderr
@@ -671,7 +671,7 @@ func TestEnvironmentSamplingHair(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			stderr := agreeOverSeeds(t, c.opts, func(o CameraRenderOptions) *CameraImage { return renderHair(t, c.scene, o) })
-			if name == "fiber" && stderr[1] > 0.5*stderr[0] {
+			if name == "fiber" && !(stderr[1] <= 0.5*stderr[0]) {
 				t.Errorf("noise %v with environment sampling, %v without, want less than half", stderr[1], stderr[0])
 			}
 		})
@@ -696,7 +696,7 @@ func TestEnvironmentSamplingVolumes(t *testing.T) {
 		c.scene.volumes = floor.volumes
 		t.Run(name, func(t *testing.T) {
 			stderr := agreeOverSeeds(t, c.opts, func(o CameraRenderOptions) *CameraImage { return renderVolumes(t, c.scene, frontCamera(), o) })
-			if name == "fog" && stderr[1] > 0.7*stderr[0] {
+			if name == "fog" && !(stderr[1] <= 0.7*stderr[0]) {
 				t.Errorf("noise %v with environment sampling, %v without, want less than 0.7 times as much", stderr[1], stderr[0])
 			}
 		})
@@ -714,7 +714,7 @@ func TestEnvironmentSamplingWeighsGuidedDirections(t *testing.T) {
 	rt.guide.field.always = true
 	for pass := range uint64(4) {
 		got, w := meanPathLuminance(rt, eye, 2+pass, 40000)
-		if math.Abs(got-want) > 5*math.Sqrt(v+w) {
+		if !(math.Abs(got-want) <= 5*math.Sqrt(v+w)) {
 			t.Errorf("after %d passes: %.4f, want %.4f, standard error %.4f", pass, got, want, math.Sqrt(v+w))
 		}
 		rt.guide.field.learn([][]guideRecord{rt.guide.records}, 3)

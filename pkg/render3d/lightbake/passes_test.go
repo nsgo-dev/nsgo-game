@@ -393,16 +393,16 @@ func TestLobePassesMatchBSDF(t *testing.T) {
 		light := sun.Color.Scale(sun.Intensity * n.Dot(l))
 		p := img.Passes
 		for i := range img.Pix {
-			if d, g := lobeLight(&p.Diffuse, i), lobeLight(&p.Glossy, i); d.Sub(mulVec3(diffuse, light)).Len() > 1e-5 || g.Sub(mulVec3(glossy, light)).Len() > 1e-5 {
+			if d, g := lobeLight(&p.Diffuse, i), lobeLight(&p.Glossy, i); !(d.Sub(mulVec3(diffuse, light)).Len() <= 1e-5) || !(g.Sub(mulVec3(glossy, light)).Len() <= 1e-5) {
 				t.Fatalf("%s: diffuse %v glossy %v, want %v %v", name, d, g, mulVec3(diffuse, light), mulVec3(glossy, light))
 			}
 			if p.Diffuse.Indirect[i] != (math3d.Vec3{}) || p.Glossy.Indirect[i] != (math3d.Vec3{}) || lobeLight(&p.Transmission, i) != (math3d.Vec3{}) {
 				t.Fatalf("%s: a lone plane has indirect or transmitted light", name)
 			}
-			if want := base.Scale((1 - m.Metallic) * (1 - m.Transmission)); p.Diffuse.Color[i].Sub(want).Len() > 1e-6 {
+			if want := base.Scale((1 - m.Metallic) * (1 - m.Transmission)); !(p.Diffuse.Color[i].Sub(want).Len() <= 1e-6) {
 				t.Fatalf("%s: diffuse color %v, want %v", name, p.Diffuse.Color[i], want)
 			}
-			if want := base.Scale((1 - m.Metallic) * m.Transmission); p.Transmission.Color[i].Sub(want).Len() > 1e-6 {
+			if want := base.Scale((1 - m.Metallic) * m.Transmission); !(p.Transmission.Color[i].Sub(want).Len() <= 1e-6) {
 				t.Fatalf("%s: transmission color %v, want %v", name, p.Transmission.Color[i], want)
 			}
 		}
@@ -419,7 +419,7 @@ func TestEvalGlossyUnderSheen(t *testing.T) {
 		all, glossy := s.evalReflect(n, v, l), s.evalGlossy(n, v, l)
 		for ch := range 3 {
 			a, g := vec3Axis(all, ch), vec3Axis(glossy, ch)
-			if ch == hole && math.Abs(float64(a-g)) > 1e-6*float64(a) {
+			if ch == hole && !(math.Abs(float64(a-g)) <= 1e-6*float64(a)) {
 				t.Errorf("channel %d without sheen: glossy %v of %v", ch, g, a)
 			}
 			if ch != hole && !(g > 0 && g < a) {
@@ -455,7 +455,7 @@ func TestLobePassesUnbiased(t *testing.T) {
 		d, g := mean(CameraRenderOptions{Bounces: 1})
 		wantD, wantG := mean(CameraRenderOptions{DirectOnly: true, Seed: 2})
 		t.Logf("%s: diffuse %.4f of %.4f, glossy %.4f of %.4f", name, d, wantD, g, wantG)
-		if !(wantD > 0.05 && wantG > 0.005) || math.Abs(d/wantD-1) > 0.02 || math.Abs(g/wantG-1) > 0.04 {
+		if !(wantD > 0.05 && wantG > 0.005) || !(math.Abs(d/wantD-1) <= 0.02) || !(math.Abs(g/wantG-1) <= 0.04) {
 			t.Errorf("%s: diffuse %v glossy %v, want %v %v", name, d, g, wantD, wantG)
 		}
 	}
@@ -471,7 +471,7 @@ func TestIndirectPasses(t *testing.T) {
 	}
 	o := CameraRenderOptions{Width: 4, Height: 4, Samples: 16, Passes: PassLight}
 	p := renderPaths(t, &Scene{Meshes: []StaticMesh{mirror, behind(lamp)}}, frontCamera(), o).Passes
-	if d, i := meanLuminance(&CameraImage{Pix: p.Glossy.Direct}), meanLuminance(&CameraImage{Pix: p.Glossy.Indirect}); !(d > 0.9) || i > 0.01 {
+	if d, i := meanLuminance(&CameraImage{Pix: p.Glossy.Direct}), meanLuminance(&CameraImage{Pix: p.Glossy.Indirect}); !(d > 0.9) || !(i <= 0.01) {
 		t.Errorf("a lamp in a mirror gives direct %v and indirect %v glossy light", d, i)
 	}
 	lit := &Scene{Meshes: []StaticMesh{mirror, behind(matteWhite)}, Lights: []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{X: 1, Z: 1}.Norm(), Color: math3d.Vec3One(), Intensity: 3}}}
@@ -529,10 +529,10 @@ func TestDataPassesDescribeFirstSurface(t *testing.T) {
 		// A pixel's mean over 32 samples strays from its center by about 0.29 / sqrt(32) pixels; allow four times that.
 		const tol = 4 * 0.051 / 8
 		center := math3d.Vec3{X: (float32(x)+0.5)/8 - 1, Y: 1 - 6.5/8}
-		if p.Coverage[i] != 1 || p.ObjectIndex[i] != 0 || p.MaterialIndex[i] != 0 || math.Abs(float64(p.Depth[i]-5)) > 1e-4 || p.Normal[i].Sub(math3d.Vec3{Z: 1}).Len() > 1e-5 || p.Albedo[i].Sub(want).Len() > 1e-5 {
+		if p.Coverage[i] != 1 || p.ObjectIndex[i] != 0 || p.MaterialIndex[i] != 0 || !(math.Abs(float64(p.Depth[i]-5)) <= 1e-4) || !(p.Normal[i].Sub(math3d.Vec3{Z: 1}).Len() <= 1e-5) || !(p.Albedo[i].Sub(want).Len() <= 1e-5) {
 			t.Errorf("pixel %d: coverage %v object %v material %v depth %v normal %v albedo %v", x, p.Coverage[i], p.ObjectIndex[i], p.MaterialIndex[i], p.Depth[i], p.Normal[i], p.Albedo[i])
 		}
-		if p.Position[i].Sub(center).Len() > 2*tol || math.Abs(float64(p.UV[i].X-(center.X+0.5))) > tol || math.Abs(float64(p.UV[i].Y-(center.Y+0.5))) > tol {
+		if !(p.Position[i].Sub(center).Len() <= 2*tol) || !(math.Abs(float64(p.UV[i].X-(center.X+0.5))) <= tol) || !(math.Abs(float64(p.UV[i].Y-(center.Y+0.5))) <= tol) {
 			t.Errorf("pixel %d: position %v uv %v, want about %v", x, p.Position[i], p.UV[i], center)
 		}
 	}
@@ -546,7 +546,7 @@ func TestDataPassesAtEdges(t *testing.T) {
 	img := renderPaths(t, scene, frontCamera(), CameraRenderOptions{Width: 4, Height: 4, Samples: 256, Passes: PassDepth | PassNormal | PassObjectIndex})
 	p := img.Passes
 	// The quad ends at x = 0.1, a fifth into the third column.
-	if i := 1*4 + 2; math.Abs(float64(p.Coverage[i])-0.2) > 0.1 || math.Abs(float64(p.Depth[i]-4)) > 1e-4 || p.Normal[i].Sub(math3d.Vec3{Z: 1}).Len() > 1e-5 || p.ObjectIndex[i] != 0 {
+	if i := 1*4 + 2; !(math.Abs(float64(p.Coverage[i])-0.2) <= 0.1) || !(math.Abs(float64(p.Depth[i]-4)) <= 1e-4) || !(p.Normal[i].Sub(math3d.Vec3{Z: 1}).Len() <= 1e-5) || p.ObjectIndex[i] != 0 {
 		t.Fatalf("edge pixel has coverage %v depth %v normal %v object %v", p.Coverage[i], p.Depth[i], p.Normal[i], p.ObjectIndex[i])
 	}
 	if got := mostSeen([]idCount{{4, 2}, {3, 5}, {1, 5}, {0, 1}}); got != 1 {
@@ -581,10 +581,10 @@ func TestDepthAndNormalPassesMatchRasterizer(t *testing.T) {
 					continue
 				}
 				compared[p.ObjectIndex[i]]++
-				if d := math.Abs(float64(p.Depth[i] - depth[i])); d > 0.02 {
+				if d := math.Abs(float64(p.Depth[i] - depth[i])); !(d <= 0.02) {
 					t.Fatalf("%s: depth of pixel (%d, %d) is %v, rasterized %v", name, x, y, p.Depth[i], depth[i])
 				}
-				if d := p.Normal[i].Sub(normal[i]).Len(); d > 0.03 {
+				if d := p.Normal[i].Sub(normal[i]).Len(); !(d <= 0.03) {
 					t.Fatalf("%s: normal of pixel (%d, %d) is %v, rasterized %v", name, x, y, p.Normal[i], normal[i])
 				}
 			}
@@ -703,7 +703,7 @@ func TestPassesOnGPU(t *testing.T) {
 		assertImagesBitIdentical(t, plain, img)
 		c.opts.Hardware, c.opts.HardwareShadows, c.opts.HardwareShading = nil, false, false
 		want := meanCoverage(renderPaths(t, c.scene, c.cam, c.opts).Passes)
-		if got := meanCoverage(img.Passes); !(got > 0) || math.Abs(got-want) > 0.01 {
+		if got := meanCoverage(img.Passes); !(got > 0) || !(math.Abs(got-want) <= 0.01) {
 			t.Errorf("%s: coverage with GPU shading is %v, on the CPU %v", c.name, got, want)
 		}
 	}
@@ -786,7 +786,7 @@ func TestLobePassesInsideSolids(t *testing.T) {
 		d, g, _ := render(wax, frontCamera(), o)
 		_, want, _ := render(hard, frontCamera(), o)
 		t.Logf("DirectOnly %v: diffuse %.4f, glossy %.4f of %.4f", directOnly, d, g, want)
-		if !(d > 0.2) || !(want > 0.01) || math.Abs(g/want-1) > 0.15 {
+		if !(d > 0.2) || !(want > 0.01) || !(math.Abs(g/want-1) <= 0.15) {
 			t.Errorf("DirectOnly %v: a random walk leaves diffuse light %v and glossy light %v, without it %v", directOnly, d, g, want)
 		}
 	}

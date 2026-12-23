@@ -35,7 +35,7 @@ func TestRenderCameraSunAngleSoftensShadowEdge(t *testing.T) {
 		t.Errorf("sun without angle: shadowed floor radiance %v, want 0", got)
 	}
 	// The point sits 5 cm in from the edge of a disk 14 cm in radius, so about 28% of the cone clears the roof.
-	if got := render(math3d.DegToRad(8)) / lit; got < 0.2 || got > 0.45 {
+	if got := render(math3d.DegToRad(8)) / lit; got < 0.2 || !(got <= 0.45) {
 		t.Errorf("sun with an 8 degree angle: floor gets %.3f of full sun, want about 0.28", got)
 	}
 }

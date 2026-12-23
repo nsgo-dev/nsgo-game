@@ -113,7 +113,7 @@ func TestSpecularNearDefaultsMatchDefaults(t *testing.T) {
 	o := everyLobe()
 	plain := renderProbes(t, layeredCorner(), cornerCamera(), o)
 	near := renderProbes(t, allSpecular(layeredCorner(), specular(1-1e-6, 1, 1, 1)), cornerCamera(), o)
-	if d := imageDifference(t, plain, near); d > 0.01 {
+	if d := imageDifference(t, plain, near); !(d <= 0.01) {
 		t.Errorf("images differ by %v of their radiance", d)
 	}
 }
@@ -138,7 +138,7 @@ func TestSpecularEvaluationMatchesEvaluatePBR(t *testing.T) {
 			s := newSurface(&m, base, n.Dot(v))
 			want := s.evalReflect(n, v, l)
 			s.tintSpecular(specular(1, 1, 1, 1), m.IOR, n.Dot(v))
-			if got := s.evalReflect(n, v, l); got.Sub(want).Len() > 1e-4*want.Len()+1e-5 {
+			if got := s.evalReflect(n, v, l); !(got.Sub(want).Len() <= 1e-4*want.Len()+1e-5) {
 				t.Fatalf("%s: v %v, l %v: %v, want EvaluatePBR's %v", name, v, l, got, want)
 			}
 		}
@@ -157,7 +157,7 @@ func TestSpecularMatteKeepsDiffuseShare(t *testing.T) {
 		s := newSurface(&m, base, n.Dot(v))
 		s.dropGlossy()
 		want := base.Scale(invPi)
-		if got := s.evalReflect(n, v, l); got.Sub(want).Len() > 1e-5 {
+		if got := s.evalReflect(n, v, l); !(got.Sub(want).Len() <= 1e-5) {
 			t.Fatalf("factor 0: v %v, l %v: %v, want Lambert's %v", v, l, got, want)
 		}
 		coated := Material{BaseColor: base, Roughness: 0.4, Transmission: 0.2, Clearcoat: 0.5, ClearcoatRoughness: 0.2}
@@ -167,7 +167,7 @@ func TestSpecularMatteKeepsDiffuseShare(t *testing.T) {
 		tinted := newSurface(&coated, base, n.Dot(v))
 		tinted.tintSpecular(specular(1, 1, 1, 1), coated.IOR, n.Dot(v))
 		tinted.dropGlossy()
-		if got := tinted.evalReflect(n, v, l); got.Sub(want).Len() > 1e-4*want.Len()+1e-5 {
+		if got := tinted.evalReflect(n, v, l); !(got.Sub(want).Len() <= 1e-4*want.Len()+1e-5) {
 			t.Fatalf("defaults: v %v, l %v: %v, want evalMatte's %v", v, l, got, want)
 		}
 	}
@@ -179,7 +179,7 @@ func TestSpecularBoundary(t *testing.T) {
 	if p, tint := specular(0.5, 1, 0.5, 0).boundary(1, 1.5, 1.5); !near(p, 0.02) || !near(tint.X, 1) || !near(tint.Y, 0.5) || !near(tint.Z, 0) {
 		t.Errorf("normal incidence reflects %v of color %v, want 0.02 of (1, 0.5, 0)", p, tint)
 	}
-	if p, tint := specular(0.5, 1, 0.5, 0).boundary(1e-5, 1.5, 1.5); !near(p, 0.5) || tint.Sub(math3d.Vec3One()).Len() > 1e-3 {
+	if p, tint := specular(0.5, 1, 0.5, 0).boundary(1e-5, 1.5, 1.5); !near(p, 0.5) || !(tint.Sub(math3d.Vec3One()).Len() <= 1e-3) {
 		t.Errorf("grazing incidence reflects %v of color %v, want 0.5 of white", p, tint)
 	}
 	if p, tint := specular(1, 100, 100, 100).boundary(0.7, 1.5, 1.5); p != 1 || tint != math3d.Vec3One() {
@@ -219,12 +219,12 @@ func TestSpecularSphereHighlight(t *testing.T) {
 	if !(plain.Pix[highlight].Y > 1.5*lambert) {
 		t.Fatalf("the default highlight is %v, want well above the diffuse %v", plain.Pix[highlight].Y, lambert)
 	}
-	if top := none.Pix[peak(none)].Y; relErr(top, lambert) > 0.01 {
+	if top := none.Pix[peak(none)].Y; !(relErr(top, lambert) <= 0.01) {
 		t.Errorf("factor 0 peaks at %v, want the diffuse %v", top, lambert)
 	}
 	rough := render(gray, 1, specular(0, 1, 1, 1))
 	for i, c := range none.Pix {
-		if c.Sub(rough.Pix[i]).Len() > 1e-5 {
+		if !(c.Sub(rough.Pix[i]).Len() <= 1e-5) {
 			t.Fatalf("factor 0: pixel %d is %v at roughness 0.2 and %v at 1, want no trace of the specular lobe", i, c, rough.Pix[i])
 		}
 	}
@@ -232,14 +232,14 @@ func TestSpecularSphereHighlight(t *testing.T) {
 	// A black base shows the reflection alone.
 	tint := math3d.Vec3{X: 1, Y: 0.5, Z: 0.1}
 	white, tinted := render(math3d.Vec3{}, 0.2, MaterialSpecular{}).Pix[highlight], render(math3d.Vec3{}, 0.2, specular(1, tint.X, tint.Y, tint.Z)).Pix[highlight]
-	if want := mulVec3(white, tint); relErr(tinted.X, want.X) > 0.01 || relErr(tinted.Y, want.Y) > 0.01 || relErr(tinted.Z, want.Z) > 0.01 {
+	if want := mulVec3(white, tint); !(relErr(tinted.X, want.X) <= 0.01) || !(relErr(tinted.Y, want.Y) <= 0.01) || !(relErr(tinted.Z, want.Z) <= 0.01) {
 		t.Errorf("tinted highlight = %v, want %v", tinted, want)
 	}
 	// Away from the highlight the diffuse light stays gray: the base loses the largest channel's share on every channel.
 	img := render(gray, 0.2, specular(1, 1, 0, 0))
 	for y := range size {
 		for x := range size / 4 {
-			if c := img.At(x, y); math.Abs(float64(c.X-c.Z)) > 0.01*lambert {
+			if c := img.At(x, y); !(math.Abs(float64(c.X-c.Z)) <= 0.01*lambert) {
 				t.Fatalf("pixel (%d, %d) = %v, want gray diffuse light", x, y, c)
 			}
 		}
@@ -266,17 +266,17 @@ func TestSpecularWhiteFurnace(t *testing.T) {
 				mat.Specular = spec
 				s := newSurface(&mat, mat.BaseColor, view.Z)
 				want := reflectedAlbedo(&s, theta)
-				if maxChannel(want) > limit {
+				if !(maxChannel(want) <= limit) {
 					t.Errorf("roughness %v, %.0f degrees, %+v reflects %v of the light, want at most %v", roughness, theta*180/math.Pi, spec, want, limit)
 				}
-				if spec.Factor == 0 && want.Sub(math3d.Vec3One()).Len() > 5e-3 {
+				if spec.Factor == 0 && !(want.Sub(math3d.Vec3One()).Len() <= 5e-3) {
 					t.Errorf("roughness %v, factor 0 reflects %v, want all light back", roughness, want)
 				}
 				img := renderProbes(t, &Scene{
 					Meshes: []StaticMesh{{Object: "plane", Mesh: cameraQuad(10), World: math3d.Mat4Identity(), Material: mat}},
 					Sky:    Sky{Enabled: true, SolidColor: math3d.Vec3One()},
 				}, cam, CameraRenderOptions{Width: 1, Height: 1, Samples: 1 << 14, Bounces: 1, Seed: 3})
-				if got := img.Pix[0]; got.Sub(want).Len() > 0.03 {
+				if got := img.Pix[0]; !(got.Sub(want).Len() <= 0.03) {
 					t.Errorf("roughness %v, %.0f degrees, %+v: rendered %v, want the BSDF's integral %v", roughness, theta*180/math.Pi, spec, got, want)
 				}
 			}
@@ -295,7 +295,7 @@ func TestSpecularGlassFurnace(t *testing.T) {
 		for _, c := range img.Pix {
 			mean = mean.Add(c.Scale(1.0 / 64))
 		}
-		if maxChannel(mean) > 1.005 || !(min(mean.X, mean.Y, mean.Z) > 0.85) {
+		if !(maxChannel(mean) <= 1.005) || !(min(mean.X, mean.Y, mean.Z) > 0.85) {
 			t.Errorf("%+v returns %v, want nearly all of 1 and no more", spec, mean)
 		}
 		if spec.Enabled && spec.Factor == 0 && mean.X < 0.985 {
@@ -314,7 +314,7 @@ func TestSpecularGlassExit(t *testing.T) {
 			Sky:    Sky{Enabled: true, SolidColor: math3d.Vec3One()},
 		}, scene3d.NewOrthographicCamera(math3d.Vec3{}, 0.01, 1, 0.1, 10), CameraRenderOptions{Width: 1, Height: 1, Samples: 1 << 14, Bounces: bounces, Seed: 5})
 		// The share is a coin toss per sample, with a standard error of 0.004.
-		if got := img.Pix[0]; got.Sub(want).Len() > 0.025 {
+		if got := img.Pix[0]; !(got.Sub(want).Len() <= 0.025) {
 			t.Errorf("%d bounces see %v, want %v", bounces, got, want)
 		}
 	}
@@ -347,7 +347,7 @@ func TestSpecularLightSamplingMatchesBSDFSampling(t *testing.T) {
 			return c
 		}
 		light, both := mean(0), mean(1)
-		if !(light.X > 0.05) || relErr(both.X, light.X) > 0.03 || relErr(both.Y, light.Y) > 0.03 || relErr(both.Z, light.Z) > 0.03 {
+		if !(light.X > 0.05) || !(relErr(both.X, light.X) <= 0.03) || !(relErr(both.Y, light.Y) <= 0.03) || !(relErr(both.Z, light.Z) <= 0.03) {
 			t.Errorf("%s: light sampling gives %v, with BSDF sampling %v", name, light, both)
 		}
 	}
@@ -372,7 +372,7 @@ func TestSpecularTextures(t *testing.T) {
 			m.Specular, m.SpecularTexture, m.SpecularColorTexture = specular(1, 1, 1, 1), alpha, tint
 		})
 		scalar := render(func(m *Material) { m.Specular = specular(102.0/255, 1, srgb8ToLinearLUT[128], 0) })
-		if d := imageDifference(t, scalar, textured); d > 1e-3 {
+		if d := imageDifference(t, scalar, textured); !(d <= 1e-3) {
 			t.Errorf("transmission %v: textures and scalars differ by %v", transmission, d)
 		}
 		if d := imageDifference(t, scalar, render(func(*Material) {})); d < 1e-3 {
@@ -414,10 +414,10 @@ func TestSpecularGlassShadowsAndCaustics(t *testing.T) {
 		s    MaterialSpecular
 		face float32 // what one face lets through head-on
 	}{{MaterialSpecular{}, 0.96}, {specular(0, 1, 1, 1), 1}, {specular(0.5, 1, 1, 1), 0.98}, {specular(1, 1, 5, 0), 0.8}} {
-		if got := pane(tc.s); got.Sub(math3d.Vec3One().Scale(tc.face*tc.face)).Len() > 1e-4 {
+		if got := pane(tc.s); !(got.Sub(math3d.Vec3One().Scale(tc.face*tc.face)).Len() <= 1e-4) {
 			t.Errorf("%+v: the pane lets through %v, want %v", tc.s, got, tc.face*tc.face)
 		}
-		if f := flux(tc.s); maxChannel(f) > 1.03 || !(f.X > 0.5) {
+		if f := flux(tc.s); !(maxChannel(f) <= 1.03) || !(f.X > 0.5) {
 			t.Errorf("%+v: photons deposit %v of the arriving light, want most and at most all", tc.s, f)
 		}
 	}
@@ -429,7 +429,7 @@ func TestSpecularGlassShadowsAndCaustics(t *testing.T) {
 // TestSpecularSubsurfaceEntry checks that light the reflection gives up enters a random subsurface walk.
 func TestSpecularSubsurfaceEntry(t *testing.T) {
 	m := Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.6, Z: 0.5}, Roughness: 0.4, Specular: specular(0, 1, 1, 1), Subsurface: render3d.SubsurfaceFeature{Amount: 0.7, Color: [3]float32{1, 1, 1}, Radius: 0.1}}
-	if s := newSurfaceWithSubsurface(&m, m.BaseColor, 0.5, true); relErr(s.ssEntry, 0.7) > 1e-6 || s.pSpec != 0 {
+	if s := newSurfaceWithSubsurface(&m, m.BaseColor, 0.5, true); !(relErr(s.ssEntry, 0.7) <= 1e-6) || s.pSpec != 0 {
 		t.Errorf("entry share %v and specular probability %v, want 0.7 and 0", s.ssEntry, s.pSpec)
 	}
 }
@@ -464,7 +464,7 @@ func TestCameraGPUSpecular(t *testing.T) {
 		// The two traversals already differ this much for the default inputs at so few samples, so those set the tolerance.
 		tolerance := 1.5 * imageDifference(t, plain, renderProbes(t, layeredCorner(), cornerCamera(), o))
 		img := renderProbes(t, scene(), cornerCamera(), o)
-		if d := imageDifference(t, cpu, img); img.HardwareReadbacks == 0 || d > tolerance {
+		if d := imageDifference(t, cpu, img); img.HardwareReadbacks == 0 || !(d <= tolerance) {
 			t.Errorf("%d readbacks, difference %v, want at most %v", img.HardwareReadbacks, d, tolerance)
 		}
 	})
@@ -473,7 +473,7 @@ func TestCameraGPUSpecular(t *testing.T) {
 		o := o
 		o.Hardware, o.HardwareShadows, o.HardwareShading = hw, shadows, shadows
 		img := renderProbes(t, scene(), cornerCamera(), o)
-		if d := imageDifference(t, cpu, img); img.HardwareReadbacks == 0 || img.HardwareLightSamples != 0 || d > 0.005 {
+		if d := imageDifference(t, cpu, img); img.HardwareReadbacks == 0 || img.HardwareLightSamples != 0 || !(d <= 0.005) {
 			t.Errorf("shadows and shading %t: %d readbacks, %d GPU light samples, difference %v", shadows, img.HardwareReadbacks, img.HardwareLightSamples, d)
 		}
 	}

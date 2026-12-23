@@ -39,7 +39,7 @@ func TestMicrosurfaceEvalAndPdfMatchSampling(t *testing.T) {
 				for i := range n {
 					rng := newTexelRNG(7, uint64(i), 0, 0)
 					r, w, pdf, _, ok := ms.sample(math3d.Vec3{}, ms.ng, 1.5, 1, &rng)
-					if ok && pdf > 0 {
+					if ok && !(pdf <= 0) {
 						sampled = sampled.Add(w)
 						share++
 						if d := ms.pdf(r.Dir); d != pdf {
@@ -59,12 +59,12 @@ func TestMicrosurfaceEvalAndPdfMatchSampling(t *testing.T) {
 				share, pdfMass = share/n, pdfMass/n
 				t.Logf("weight: sampled %v, integrated %v; share: sampled %.4f, integrated %.4f", sampled, integrated, share, pdfMass)
 				for _, c := range [][2]float32{{sampled.X, integrated.X}, {sampled.Y, integrated.Y}, {sampled.Z, integrated.Z}} {
-					if math.Abs(float64(c[0]-c[1])) > 0.02*float64(max(c[1], 0.05)) {
+					if !(math.Abs(float64(c[0]-c[1])) <= 0.02*float64(max(c[1], 0.05))) {
 						t.Errorf("sampled weight %v, integral of evalCos %v, want within 2%%", sampled, integrated)
 						break
 					}
 				}
-				if math.Abs(share-pdfMass) > 0.02*max(pdfMass, 0.05) {
+				if !(math.Abs(share-pdfMass) <= 0.02*max(pdfMass, 0.05)) {
 					t.Errorf("share of upward-first samples %.4f, integral of pdf %.4f, want within 2%%", share, pdfMass)
 				}
 			})
@@ -107,7 +107,7 @@ func TestMicrosurfaceConservesEnergy(t *testing.T) {
 					return w, ok
 				})
 				t.Logf("roughness %.2f, tilt %.2f, view %.2f: flat %.4f, normal-mapped %.4f", roughness, tilt, view, flatAlbedo, mapped)
-				if math.Abs(mapped-flatAlbedo) > 0.02 {
+				if !(math.Abs(mapped-flatAlbedo) <= 0.02) {
 					t.Errorf("roughness %.2f, tilt %.2f, view %.2f: normal-mapped albedo %.4f, flat %.4f, want within 0.02", roughness, tilt, view, mapped, flatAlbedo)
 				}
 			}
@@ -140,7 +140,7 @@ func TestPBRLobesSumToEvaluatePBR(t *testing.T) {
 		want := s.evalReflect(n, v, l)
 		d, g := pbrLobes(n, v, l, &s.pbr)
 		got := d.Add(g)
-		if diff := got.Sub(want); math.Abs(float64(diff.X))+math.Abs(float64(diff.Y))+math.Abs(float64(diff.Z)) > 1e-4*(1+float64(want.X+want.Y+want.Z)) {
+		if diff := got.Sub(want); !(math.Abs(float64(diff.X))+math.Abs(float64(diff.Y))+math.Abs(float64(diff.Z)) <= 1e-4*(1+float64(want.X+want.Y+want.Z))) {
 			t.Fatalf("material %+v, n %v, v %v, l %v: diffuse %v + glossy %v = %v, EvaluatePBR %v", m, n, v, l, d, g, got, want)
 		}
 	}
@@ -177,7 +177,7 @@ func TestMicrosurfaceWalkCompletesLightSampling(t *testing.T) {
 				sampled, single, whole = sampled.Scale(1.0/n), single.Scale(1.0/n), whole.Scale(1.0/n)
 				t.Logf("sampled %v, evalCos %v, evalCos + walkEvalCos %v", sampled, single, whole)
 				for _, c := range [][2]float32{{sampled.X, whole.X}, {sampled.Y, whole.Y}, {sampled.Z, whole.Z}} {
-					if math.Abs(float64(c[0]-c[1])) > 0.015*float64(max(c[0], 0.05)) {
+					if !(math.Abs(float64(c[0]-c[1])) <= 0.015*float64(max(c[0], 0.05))) {
 						t.Errorf("sampled weight %v, integral of evalCos + walkEvalCos %v, want within 1.5%%", sampled, whole)
 						break
 					}

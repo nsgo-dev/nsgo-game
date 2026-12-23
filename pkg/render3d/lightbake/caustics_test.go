@@ -200,7 +200,7 @@ func TestTransmissiveShadowsGlassPane(t *testing.T) {
 			}
 			want := glassTint.Scale(wantFactorNormal)
 			t.Logf("ratio = %v, want %v (factor=%.4f)", ratio, want, wantFactorNormal)
-			if relErr(ratio.X, want.X) > 0.015 || relErr(ratio.Y, want.Y) > 0.015 || relErr(ratio.Z, want.Z) > 0.015 {
+			if !(relErr(ratio.X, want.X) <= 0.015) || !(relErr(ratio.Y, want.Y) <= 0.015) || !(relErr(ratio.Z, want.Z) <= 0.015) {
 				t.Errorf("tinted shadow ratio = %v, want %v within 1.5%%", ratio, want)
 			}
 		})
@@ -229,7 +229,7 @@ func TestTransmissiveShadowsGlassPane(t *testing.T) {
 		f := fresnelDielectric(float32(math.Cos(angle)), 1.5)
 		want := glassTint.Scale((1 - f) * (1 - f))
 		ratio := math3d.Vec3{X: tinted.X / unshadowed.X, Y: tinted.Y / unshadowed.Y, Z: tinted.Z / unshadowed.Z}
-		if relErr(ratio.X, want.X) > 0.02 || relErr(ratio.Y, want.Y) > 0.02 || relErr(ratio.Z, want.Z) > 0.02 {
+		if !(relErr(ratio.X, want.X) <= 0.02) || !(relErr(ratio.Y, want.Y) <= 0.02) || !(relErr(ratio.Z, want.Z) <= 0.02) {
 			t.Errorf("oblique shadow ratio = %v, want %v within 2%%", ratio, want)
 		}
 	})
@@ -262,7 +262,7 @@ func TestTransmissiveShadowsGlassPane(t *testing.T) {
 		tinted := renderCenter(withSlab, true)
 		want := attenCol.Scale(wantFactorNormal)
 		ratio := math3d.Vec3{X: tinted.X / unshadowed.X, Y: tinted.Y / unshadowed.Y, Z: tinted.Z / unshadowed.Z}
-		if relErr(ratio.X, want.X) > 0.02 || relErr(ratio.Y, want.Y) > 0.02 || relErr(ratio.Z, want.Z) > 0.02 {
+		if !(relErr(ratio.X, want.X) <= 0.02) || !(relErr(ratio.Y, want.Y) <= 0.02) || !(relErr(ratio.Z, want.Z) <= 0.02) {
 			t.Errorf("volume absorption ratio = %v, want %v within 2%%", ratio, want)
 		}
 	})
@@ -405,7 +405,7 @@ func TestCausticsGlassSphereFocalDistanceAndFlux(t *testing.T) {
 		}
 		// Due to spherical aberration of a full-aperture n=1.5 ball lens, the circle of least confusion
 		// sits just inside paraxial s_i (between ~0.72*s_i and 1.15*s_i, bracketing efl=0.75 and s_i=0.857).
-		if bestD < 0.70*paraxialSi || bestD > 1.15*paraxialSi {
+		if bestD < 0.70*paraxialSi || !(bestD <= 1.15*paraxialSi) {
 			t.Errorf("caustic peak distance %.3f outside tolerance [%.3f, %.3f] around ball lens focus %.3f (EFL=%.3f)",
 				bestD, 0.70*paraxialSi, 1.15*paraxialSi, paraxialSi, efl)
 		}
@@ -523,18 +523,18 @@ func TestCausticsGlassSphereFocalDistanceAndFlux(t *testing.T) {
 		t.Logf("floor flux: bare=%.4f opaque=%.4f ref=%.4f (avgDown=%.4f) caustic=%.4f both=%.4f (gotDelta=%.4f wantDelta=%.4f)",
 			bareFlux, opaqueFlux, refFlux, avgDownward, glassCausticFlux, bothFlux, glassCausticFlux-opaqueFlux, avgDownward*shadowedDelta)
 
-		if errFrac := math.Abs(glassCausticFlux-refFlux) / refFlux; errFrac > 0.02 {
+		if errFrac := math.Abs(glassCausticFlux-refFlux) / refFlux; !(errFrac <= 0.02) {
 			t.Errorf("caustic floor flux %.4f differs from physical reference %.4f by %.2f%% (want <= 2%%)",
 				glassCausticFlux, refFlux, errFrac*100)
 		}
 		gotDelta := glassCausticFlux - opaqueFlux
 		wantDelta := avgDownward * shadowedDelta
-		if errFrac := math.Abs(gotDelta-wantDelta) / wantDelta; errFrac > 0.05 {
+		if errFrac := math.Abs(gotDelta-wantDelta) / wantDelta; !(errFrac <= 0.05) {
 			t.Errorf("caustic floor delta %.4f differs from analytical %.4f by %.2f%% (want <= 5%%)",
 				gotDelta, wantDelta, errFrac*100)
 		}
 		// Combining TransmissiveShadows + Caustics must NOT double-count punctual light energy!
-		if errFrac := math.Abs(bothFlux-glassCausticFlux) / glassCausticFlux; errFrac > 0.01 {
+		if errFrac := math.Abs(bothFlux-glassCausticFlux) / glassCausticFlux; !(errFrac <= 0.01) {
 			t.Errorf("TransmissiveShadows+Caustics flux %.4f differs from Caustics-only %.4f (double-counting?)",
 				bothFlux, glassCausticFlux)
 		}
@@ -937,20 +937,18 @@ func TestCausticsRoughGlassEnergyConservation(t *testing.T) {
 					t.Fatalf("rough=%.1f deposited invalid flux %v", rough, p.flux)
 				}
 				totalFlux += f
-				if f > maxFlux {
-					maxFlux = f
-				}
+				maxFlux = max(maxFlux, f)
 			}
 			ratio := totalFlux / incidentPower
 			t.Logf("rough=%.1f: deposited=%d totalFlux=%.4f incident=%.4f ratio=%.4f maxPhoton/init=%.3f",
 				rough, len(cm.photons), totalFlux, incidentPower, ratio, maxFlux/initFlux)
-			if ratio > 1.03 {
+			if !(ratio <= 1.03) {
 				t.Errorf("rough=%.1f created energy: deposited/incident = %.4f (want <= 1.03)", rough, ratio)
 			}
 			if ratio < 0.45 {
 				t.Errorf("rough=%.1f lost excessive energy: deposited/incident = %.4f (want >= 0.45)", rough, ratio)
 			}
-			if maxFlux > initFlux*1.05 {
+			if !(maxFlux <= initFlux*1.05) {
 				t.Errorf("rough=%.1f firefly detected: max photon flux %.6f > 1.05 * initial %.6f", rough, maxFlux, initFlux)
 			}
 		})
@@ -977,7 +975,7 @@ func TestCausticsExtremeRadiusAndIOR(t *testing.T) {
 		for _, eta := range []float32{1e-38, 1e-20, 1e-6, 1, 1.5, 1e6, 1e20, 1e38, float32(math.NaN()), float32(math.Inf(1)), -1} {
 			for _, cosI := range []float32{0, 0.5, 1, float32(math.NaN())} {
 				f := fresnelDielectric(cosI, eta)
-				if !isFinite32(f) || f < 0 || f > 1 {
+				if !isFinite32(f) || f < 0 || !(f <= 1) {
 					t.Errorf("fresnelDielectric(%g, %g) = %v, want finite in [0, 1]", cosI, eta, f)
 				}
 			}
@@ -1221,7 +1219,7 @@ func TestCausticsRegressionScenarios(t *testing.T) {
 			Y: sImg.Pix[0].Y / bImg.Pix[0].Y,
 			Z: sImg.Pix[0].Z / bImg.Pix[0].Z,
 		}
-		if relErr(got.X, want.X) > 0.015 || relErr(got.Y, want.Y) > 0.015 || relErr(got.Z, want.Z) > 0.015 {
+		if !(relErr(got.X, want.X) <= 0.015) || !(relErr(got.Y, want.Y) <= 0.015) || !(relErr(got.Z, want.Z) <= 0.015) {
 			t.Errorf("two DoubleSided panes ratio=%v, want %v", got, want)
 		}
 
@@ -1283,7 +1281,7 @@ func TestCausticsRegressionScenarios(t *testing.T) {
 		ratio := stackL / bareL
 		want := float32(math.Pow(float64(1-fresnelDielectric(1, 1.5)), 4))
 		t.Logf("two stacked panes caustic ratio=%.4f want~%.4f", ratio, want)
-		if math.Abs(float64(ratio-want)) > 0.08 {
+		if !(math.Abs(float64(ratio-want)) <= 0.08) {
 			t.Errorf("overlapping stacked glass panes ratio=%.4f differs from %.4f (double-counting?)", ratio, want)
 		}
 	})
@@ -1418,7 +1416,7 @@ func TestCausticsRegressionScenarios(t *testing.T) {
 		if !(frontE[0] > 0.5) {
 			t.Errorf("probe inside spot cone irradiance = %v, want > 0.5", frontE)
 		}
-		if behindE[0] > 1e-5 || behindE[1] > 1e-5 || behindE[2] > 1e-5 {
+		if !(behindE[0] <= 1e-5) || !(behindE[1] <= 1e-5) || !(behindE[2] <= 1e-5) {
 			t.Errorf("probe behind spot light irradiance = %v, want 0", behindE)
 		}
 	})

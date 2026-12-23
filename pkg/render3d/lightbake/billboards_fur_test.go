@@ -190,7 +190,7 @@ func TestRenderCameraTracesFur(t *testing.T) {
 	meanT, meanD := sumT.Scale(1/float32(nt)), sumD.Scale(1/float32(nd))
 	t.Logf("mean fur color: pathtrace %.3f, raster %.3f", meanT, meanD)
 	// Dense strands shade each other exactly in the path tracer, while the rasterizer's biased shadow map lets most of that light through, so the path-traced fur is up to about 15% darker; with a fifth of the strands the two agree within 9%.
-	if !(meanT.Y > 0.3*meanT.X && meanT.Z < 0.2*meanT.X) || absDiff(meanT.X, meanD.X) > 0.2*meanD.X || absDiff(meanT.Y, meanD.Y) > 0.2*meanD.Y {
+	if !(meanT.Y > 0.3*meanT.X && meanT.Z < 0.2*meanT.X) || !(absDiff(meanT.X, meanD.X) <= 0.2*meanD.X) || !(absDiff(meanT.Y, meanD.Y) <= 0.2*meanD.Y) {
 		t.Errorf("mean fur color: pathtrace %.3f, want orange to yellow within 20%% of the rasterizer's %.3f", meanT, meanD)
 	}
 }
@@ -331,7 +331,7 @@ func TestRenderCameraFurLitThroughRootNormal(t *testing.T) {
 	if rs < 5 {
 		t.Fatalf("rasterizer lit fur past the silhouette with %.2f; the test scene is wrong", rs)
 	}
-	if d := ts/rs - 1; d > 0.2 || d < -0.2 {
+	if d := ts/rs - 1; !(d <= 0.2) || d < -0.2 {
 		t.Errorf("fur past the silhouette reflects %.2f path traced, %.2f rasterized, want within 20%%", ts, rs)
 	}
 }
@@ -381,10 +381,10 @@ func TestRenderCameraFurCastShadowAreaLightBounces(t *testing.T) {
 	if !(on < 0.95*none) {
 		t.Fatalf("floor at %v: %.3f with fur casting shadows, %.3f without fur; the test scene puts it outside the fur's shadow", p, on, none)
 	}
-	if absDiff(only, on) > 0.03*on {
+	if !(absDiff(only, on) <= 0.03*on) {
 		t.Errorf("floor at %v: %.3f under shadow-only fur, want the %.3f fur casting shadows gives within 3%%", p, only, on)
 	}
-	if absDiff(off, none) > 0.03*none {
+	if !(absDiff(off, none) <= 0.03*none) {
 		t.Errorf("floor at %v: %.3f under fur casting no shadow, want the %.3f without fur within 3%%", p, off, none)
 	}
 }

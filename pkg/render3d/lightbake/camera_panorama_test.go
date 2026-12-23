@@ -134,7 +134,7 @@ func TestPanoramaEquirectangularCube(t *testing.T) {
 		var d [3]float32
 		d[i/2] = float32(1 - 2*(i%2))
 		c := sampleHDRCubemapDir(cube, math3d.Vec3{X: d[0], Y: d[1], Z: d[2]})
-		if got := (math3d.Vec3{X: c[0], Y: c[1], Z: c[2]}); got.Sub(want).Len() > 1e-3 {
+		if got := (math3d.Vec3{X: c[0], Y: c[1], Z: c[2]}); !(got.Sub(want).Len() <= 1e-3) {
 			t.Errorf("the cubemap made from the panorama shows %v along %v, want %v", got, d, want)
 		}
 	}
@@ -156,7 +156,7 @@ func TestPanoramaEquirectangularSeam(t *testing.T) {
 					largest = max(largest, steps[x])
 				}
 			}
-			if wrap := steps[w-1]; wrap > largest*1.05+1e-3 {
+			if wrap := steps[w-1]; !(wrap <= largest*1.05+1e-3) {
 				t.Errorf("%v, row %d: the wrap jumps by %v, the largest step within the image is %v", filter, y, wrap, largest)
 			}
 			if y == h/2 && largest < 0.02 {
@@ -188,17 +188,17 @@ func TestPanoramaFisheyeCircle(t *testing.T) {
 		for i, a := range img.Alpha {
 			x, y := math.Abs(float64(i%w)+0.5-w/2), math.Abs(float64(i/w)+0.5-h/2)
 			area += float64(a)
-			if near := math.Hypot(max(x-0.5, 0), max(y-0.5, 0)); near > c.radius+1e-6 && (a != 0 || img.Pix[i] != (math3d.Vec3{})) {
+			if near := math.Hypot(max(x-0.5, 0), max(y-0.5, 0)); !(near <= c.radius+1e-6) && (a != 0 || img.Pix[i] != (math3d.Vec3{})) {
 				t.Fatalf("%v: pixel %d outside the circle is %v with alpha %v", c.p.Kind, i, img.Pix[i], a)
 			}
 			if far := math.Hypot(x+0.5, y+0.5); far < c.radius-1e-6 && a != 1 {
 				t.Fatalf("%v: pixel %d inside the circle has alpha %v", c.p.Kind, i, a)
 			}
-			if d := img.Pix[i].Sub(sky.Sky.SolidColor.Scale(a)).Len(); d > 1e-5 {
+			if d := img.Pix[i].Sub(sky.Sky.SolidColor.Scale(a)).Len(); !(d <= 1e-5) {
 				t.Fatalf("%v: pixel %d is %v at alpha %v, want premultiplied sky", c.p.Kind, i, img.Pix[i], a)
 			}
 		}
-		if got := math.Sqrt(area / math.Pi); math.Abs(got-c.radius) > 0.01*c.radius {
+		if got := math.Sqrt(area / math.Pi); !(math.Abs(got-c.radius) <= 0.01*c.radius) {
 			t.Errorf("%v: circle of radius %v pixels, want %v", c.p.Kind, got, c.radius)
 		}
 
@@ -213,7 +213,7 @@ func TestPanoramaFisheyeCircle(t *testing.T) {
 		}
 		for i, a := range img.Alpha {
 			got := out.RGBAAt(i%w, i/w)
-			if want := float64(opaque.G) * float64(a); math.Abs(float64(got.G)-want) > 1.01 || got.A != unorm8(a) {
+			if want := float64(opaque.G) * float64(a); !(math.Abs(float64(got.G)-want) <= 1.01) || got.A != unorm8(a) {
 				t.Fatalf("%v: tone-mapped pixel %d is %v at alpha %v, want green %v", c.p.Kind, i, got, a, want)
 			}
 		}
@@ -236,7 +236,7 @@ func TestPanoramaFisheyeKeepsRadialLinesStraight(t *testing.T) {
 			continue
 		}
 		along, across := x*c+y*s, y*c-x*s
-		if math.Abs(across) > 2 {
+		if !(math.Abs(across) <= 2) {
 			t.Fatalf("pixel (%v, %v) is lit %v pixels off the line", x, y, across)
 		}
 		bin := min(max(int(along+size/2), 0), size-1)
@@ -297,10 +297,10 @@ func TestPanoramaDirections(t *testing.T) {
 		}
 		ray, ok := newPanoramaCamera(cam, o).sample(float32(w/2+c.at[0]), float32(h/2-c.at[1]), nil)
 		want := cam.Right().Scale(float32(c.want[0])).Add(cam.Up().Scale(float32(c.want[1]))).Add(cam.Forward().Scale(float32(c.want[2])))
-		if !ok || ray.Dir.Sub(want).Len() > 2e-6 {
+		if !ok || !(ray.Dir.Sub(want).Len() <= 2e-6) {
 			t.Errorf("%+v at %v: direction %v, %v, want %v", c.p, c.at, ray.Dir, ok, want)
 		}
-		if d := ray.Origin.Sub(cam.Pos.Add(ray.Dir.Scale(0.1))).Len(); d > 2e-6 {
+		if d := ray.Origin.Sub(cam.Pos.Add(ray.Dir.Scale(0.1))).Len(); !(d <= 2e-6) {
 			t.Errorf("%+v: the ray starts %v away from the near distance", c.p, d)
 		}
 	}
@@ -328,12 +328,12 @@ func TestPanoramaRegionAndJitter(t *testing.T) {
 				sx, sy := float32(x)+0.5, float32(y)+0.5
 				want, seen := a.sample(sx+w/4, sy+h/2, nil)
 				got, ok := b.sample(sx, sy, nil)
-				if ok != seen || got.Dir.Sub(want.Dir).Len() > 1e-6 {
+				if ok != seen || !(got.Dir.Sub(want.Dir).Len() <= 1e-6) {
 					t.Fatalf("%v: region pixel (%d, %d) looks along %v, the full frame along %v", p.Kind, x, y, got.Dir, want.Dir)
 				}
 				// The jitter moves the image right by half a pixel and up by a quarter.
 				got, ok = j.sample(sx+w/4+0.5, sy+h/2-0.25, nil)
-				if ok != seen || got.Dir.Sub(want.Dir).Len() > 1e-6 {
+				if ok != seen || !(got.Dir.Sub(want.Dir).Len() <= 1e-6) {
 					t.Fatalf("%v: jittered pixel (%d, %d) looks along %v, want %v", p.Kind, x, y, got.Dir, want.Dir)
 				}
 				if ok {
@@ -397,7 +397,7 @@ func TestPanoramaMatchesPerspectiveAtSmallAngles(t *testing.T) {
 				delta += float64(c.Sub(got.Pix[i]).Len())
 			}
 			t.Logf("%v, %s: differs by %.4f of the radiance", p.Kind, name, delta/total)
-			if !(total > 20) || delta > 0.02*total {
+			if !(total > 20) || !(delta <= 0.02*total) {
 				t.Errorf("%v, %s: differs by %v of %v from the perspective render", p.Kind, name, delta, total)
 			}
 		}
@@ -441,17 +441,17 @@ func TestPanoramaLens(t *testing.T) {
 					if !ok {
 						t.Fatalf("%v: the lens lost a ray", p.Kind)
 					}
-					if miss := at.Sub(r.Origin).Cross(r.Dir).Len(); miss > 1e-5 {
+					if miss := at.Sub(r.Origin).Cross(r.Dir).Len(); !(miss <= 1e-5) {
 						t.Fatalf("%v at (%v, %v): a ray passes %v from the focus", p.Kind, x, y, miss)
 					}
 					offset := r.Origin.Sub(r.Dir.Scale(0.1)).Sub(cam.Pos)
-					if d := math.Abs(float64(offset.Dot(c.Dir))); d > 1e-5 {
+					if d := math.Abs(float64(offset.Dot(c.Dir))); !(d <= 1e-5) {
 						t.Fatalf("%v at (%v, %v): the lens is tilted by %v", p.Kind, x, y, d)
 					}
 					reach = max(reach, float64(offset.Len()))
 				}
 				// The ratio leaves the height, so the opening reaches as far as its vertical half axis.
-				if want := float64(blurred.lens.dy.Y); reach > want*1.0001 || reach < want*0.8 {
+				if want := float64(blurred.lens.dy.Y); !(reach <= want*1.0001) || reach < want*0.8 {
 					t.Errorf("%v at (%v, %v): the lens reaches %v, want about %v", p.Kind, x, y, reach, want)
 				}
 			}
@@ -514,7 +514,7 @@ func TestPanoramaDeterminismAndDefaults(t *testing.T) {
 				o.Workers = 7
 				b := renderPanorama(t, cornerScene(), cornerCamera(), o)
 				assertAlphaIdentical(t, a, b)
-				if o.AdaptiveError > 0 {
+				if !(o.AdaptiveError <= 0) {
 					if !slices.Equal(a.SamplePlan.Counts, b.SamplePlan.Counts) {
 						t.Fatal("worker-dependent sample plan")
 					}
@@ -569,7 +569,7 @@ func TestPanoramaFacesBillboardsToTheEye(t *testing.T) {
 	for _, to := range []math3d.Vec3{{X: 3}, {Z: 4}, {Y: 2}, {Y: -2}, {X: 1, Y: 2, Z: -3}} {
 		pos := cam.Pos.Add(to)
 		right, up, normal := billboardAxes(render3d.BillboardViewPlane, pos, 0, math3d.Vec3{}, math3d.Quat{}, p.facing(cam, pos))
-		if d := normal.Add(to.Norm()).Len(); d > 1e-5 || math.Abs(float64(right.Cross(up).Dot(normal)-1)) > 1e-5 {
+		if d := normal.Add(to.Norm()).Len(); !(d <= 1e-5) || !(math.Abs(float64(right.Cross(up).Dot(normal)-1)) <= 1e-5) {
 			t.Errorf("a sprite toward %v has normal %v", to, normal)
 		}
 	}

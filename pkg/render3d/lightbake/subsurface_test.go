@@ -134,12 +134,12 @@ func TestRandomWalkSubsurfaceSemiInfiniteSlabReflectance(t *testing.T) {
 			}
 			assertAllPixelsFiniteNonNegative(t, img)
 			got := avgImageRadiance(img)
-			if got.X > 1.001 || got.Y > 1.001 || got.Z > 1.001 {
+			if !(got.X <= 1.001) || !(got.Y <= 1.001) || !(got.Z <= 1.001) {
 				t.Fatalf("albedo %v created energy: got %v > 1", albedo, got)
 			}
 			switch albedo {
 			case 0:
-				if got.Len() > 1e-6 {
+				if !(got.Len() <= 1e-6) {
 					t.Fatalf("albedo 0 gave %v, want 0", got)
 				}
 			case 1:
@@ -148,7 +148,7 @@ func TestRandomWalkSubsurfaceSemiInfiniteSlabReflectance(t *testing.T) {
 				}
 			default:
 				const tol = 0.025
-				if math.Abs(float64(got.X-albedo)) > tol || math.Abs(float64(got.Y-albedo)) > tol || math.Abs(float64(got.Z-albedo)) > tol {
+				if !(math.Abs(float64(got.X-albedo)) <= tol) || !(math.Abs(float64(got.Y-albedo)) <= tol) || !(math.Abs(float64(got.Z-albedo)) <= tol) {
 					t.Fatalf("albedo %v: measured reflectance %v, want within %v of %v", albedo, got, tol, albedo)
 				}
 			}
@@ -178,7 +178,7 @@ func TestRandomWalkSubsurfaceSemiInfiniteSlabReflectance(t *testing.T) {
 			}
 			assertAllPixelsFiniteNonNegative(t, img)
 			got := avgImageRadiance(img)
-			if math.Abs(float64(got.X-albedo)) > 0.025 {
+			if !(math.Abs(float64(got.X-albedo)) <= 0.025) {
 				t.Fatalf("directOnly=%t: measured directional reflectance %v, want ~%v", directOnly, got, albedo)
 			}
 		}
@@ -206,7 +206,7 @@ func TestRandomWalkSubsurfaceSemiInfiniteSlabReflectance(t *testing.T) {
 		}
 		assertAllPixelsFiniteNonNegative(t, img)
 		got := avgImageRadiance(img)
-		if math.Abs(float64(got.X-want.X)) > 0.035 || math.Abs(float64(got.Y-want.Y)) > 0.035 || math.Abs(float64(got.Z-want.Z)) > 0.035 {
+		if !(math.Abs(float64(got.X-want.X)) <= 0.035) || !(math.Abs(float64(got.Y-want.Y)) <= 0.035) || !(math.Abs(float64(got.Z-want.Z)) <= 0.035) {
 			t.Fatalf("colored MFP semi-infinite slab got %v, want ~%v", got, want)
 		}
 	})
@@ -233,7 +233,7 @@ func TestRandomWalkSubsurfaceSemiInfiniteSlabReflectance(t *testing.T) {
 		}
 		assertAllPixelsFiniteNonNegative(t, img)
 		got := avgImageRadiance(img)
-		if got.X > 1.005 || got.Y > 1.005 || got.Z > 1.005 {
+		if !(got.X <= 1.005) || !(got.Y <= 1.005) || !(got.Z <= 1.005) {
 			t.Fatalf("white dielectric + clearcoat + SSS created energy: %v > 1", got)
 		}
 	})
@@ -330,13 +330,13 @@ func TestRandomWalkSubsurfaceAnisotropy(t *testing.T) {
 		var sumCos float64
 		for range n {
 			out := sampleHenyeyGreenstein(inDir, g, rng.float32(), rng.float32())
-			if !isFiniteVec3(out) || math.Abs(float64(out.Len()-1)) > 1e-3 {
+			if !isFiniteVec3(out) || !(math.Abs(float64(out.Len()-1)) <= 1e-3) {
 				t.Fatalf("g=%v produced non-unit direction %v", g, out)
 			}
 			sumCos += float64(inDir.Dot(out))
 		}
 		meanCos := sumCos / n
-		if math.Abs(meanCos-float64(g)) > 0.015 {
+		if !(math.Abs(meanCos-float64(g)) <= 0.015) {
 			t.Fatalf("HG g=%v: mean cosine = %.4f, want within 0.015 of %v", g, meanCos, g)
 		}
 	}
@@ -368,7 +368,7 @@ func TestRandomWalkSubsurfaceAnisotropy(t *testing.T) {
 		}
 		assertAllPixelsFiniteNonNegative(t, img)
 		got := avgImageRadiance(img)
-		if got.X > 1.001 || math.Abs(float64(got.X-target)) > 0.045 {
+		if !(got.X <= 1.001) || !(math.Abs(float64(got.X-target)) <= 0.045) {
 			t.Fatalf("anisotropy g=%v semi-infinite reflectance = %v, want ~%v", g, got, target)
 		}
 	}
@@ -507,7 +507,7 @@ func TestRandomWalkSubsurfaceDefaultOffParity(t *testing.T) {
 	}
 	assertImagesBitIdentical(t, off1, off2)
 	// With random walk OFF, a flat closed box lit strictly from behind has zero curvature wrap and zero back transmission.
-	if avg := avgImageRadiance(off1); avg.Len() > 1e-6 {
+	if avg := avgImageRadiance(off1); !(avg.Len() <= 1e-6) {
 		t.Fatalf("with RandomWalkSubsurface nil, flat back-lit solid slab = %v, want dark (default wrap parity)", avg)
 	}
 
@@ -650,7 +650,7 @@ func TestRandomWalkSubsurfaceEdgeCases(t *testing.T) {
 		}
 		assertAllPixelsFiniteNonNegative(t, img)
 		got := avgImageRadiance(img)
-		if math.Abs(float64(got.X-0.6)) > 0.02 || math.Abs(float64(got.Y-0.4)) > 0.02 || math.Abs(float64(got.Z-0.2)) > 0.02 {
+		if !(math.Abs(float64(got.X-0.6)) <= 0.02) || !(math.Abs(float64(got.Y-0.4)) <= 0.02) || !(math.Abs(float64(got.Z-0.2)) <= 0.02) {
 			t.Fatalf("tiny radius (1e-7) reflectance = %v, want ~(0.6, 0.4, 0.2)", got)
 		}
 	})
@@ -909,7 +909,7 @@ func TestRandomWalkSubsurfacePartialAmount(t *testing.T) {
 		}
 		assertAllPixelsFiniteNonNegative(t, img)
 		got := avgImageRadiance(img)
-		if math.Abs(float64(got.X-want.X)) > 0.025 || math.Abs(float64(got.Y-want.Y)) > 0.025 || math.Abs(float64(got.Z-want.Z)) > 0.025 {
+		if !(math.Abs(float64(got.X-want.X)) <= 0.025) || !(math.Abs(float64(got.Y-want.Y)) <= 0.025) || !(math.Abs(float64(got.Z-want.Z)) <= 0.025) {
 			t.Fatalf("partial Amount=0.5 white sky reflectance = %v, want ~%v", got, want)
 		}
 	})
@@ -933,7 +933,7 @@ func TestRandomWalkSubsurfacePartialAmount(t *testing.T) {
 			}
 			assertAllPixelsFiniteNonNegative(t, img)
 			got := avgImageRadiance(img)
-			if math.Abs(float64(got.X-want.X)) > 0.025 || math.Abs(float64(got.Y-want.Y)) > 0.025 || math.Abs(float64(got.Z-want.Z)) > 0.025 {
+			if !(math.Abs(float64(got.X-want.X)) <= 0.025) || !(math.Abs(float64(got.Y-want.Y)) <= 0.025) || !(math.Abs(float64(got.Z-want.Z)) <= 0.025) {
 				t.Fatalf("partial Amount=0.5 directOnly=%t reflectance = %v, want ~%v", directOnly, got, want)
 			}
 		})
@@ -977,7 +977,7 @@ func TestRandomWalkSubsurfaceZeroAndExtremeRatioMFP(t *testing.T) {
 			}
 			assertAllPixelsFiniteNonNegative(t, thickImg)
 			gotThick := avgImageRadiance(thickImg)
-			if math.Abs(float64(gotThick.X-want.X)) > 0.05 || math.Abs(float64(gotThick.Y-want.Y)) > 0.05 || math.Abs(float64(gotThick.Z-want.Z)) > 0.05 {
+			if !(math.Abs(float64(gotThick.X-want.X)) <= 0.05) || !(math.Abs(float64(gotThick.Y-want.Y)) <= 0.05) || !(math.Abs(float64(gotThick.Z-want.Z)) <= 0.05) {
 				t.Fatalf("thick slab = %v, want ~%v", gotThick, want)
 			}
 
@@ -1033,7 +1033,7 @@ func TestRandomWalkSubsurfaceSingleSidedCullingAndEmissive(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, c := range img.Pix {
-			if c.Sub(skyColor).Len() > 1e-5 {
+			if !(c.Sub(skyColor).Len() <= 1e-5) {
 				t.Fatalf("pixel %d = %v, want background sky %v (single-sided SSS back face must stay culled)", i, c, skyColor)
 			}
 		}
@@ -1072,7 +1072,7 @@ func TestRandomWalkSubsurfaceSingleSidedCullingAndEmissive(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if avg := avgImageRadiance(img); avg.Len() > 1e-5 {
+		if avg := avgImageRadiance(img); !(avg.Len() <= 1e-5) {
 			t.Fatalf("receiver behind single-sided emissive SSS quad = %v, want dark", avg)
 		}
 	})
@@ -1144,7 +1144,7 @@ func TestRandomWalkSubsurfaceMultiShellSameMesh(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertAllPixelsFiniteNonNegative(t, img)
-		if avg := avgImageRadiance(img); avg.Len() > 1e-5 {
+		if avg := avgImageRadiance(img); !(avg.Len() <= 1e-5) {
 			t.Fatalf("open front shell teleported across air to rear shell in same mesh: got %v, want 0", avg)
 		}
 	})
@@ -1173,7 +1173,7 @@ func TestRandomWalkSubsurfaceMultiShellSameMesh(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertAllPixelsFiniteNonNegative(t, img)
-		if avg := avgImageRadiance(img); avg.X > 1.005 || avg.Y > 1.005 || avg.Z > 1.005 {
+		if avg := avgImageRadiance(img); !(avg.X <= 1.005) || !(avg.Y <= 1.005) || !(avg.Z <= 1.005) {
 			t.Fatalf("overlapping same-mesh boxes created energy: %v > 1", avg)
 		}
 	})

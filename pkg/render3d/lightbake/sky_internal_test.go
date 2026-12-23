@@ -55,7 +55,7 @@ func TestBakeSkyFollowsGradientRotation(t *testing.T) {
 				t.Fatalf("rotation %v: bake sky at %v = %v, want the unrotated sky at rotation^-1 * d = %v", rotation, d, got, want)
 			}
 			c := env.SkyCubemap.Sample(d)
-			if math.Abs(float64(c[0]-c[2])) > 0.05 && redder(got) != (c[0] > c[2]) {
+			if !(math.Abs(float64(c[0]-c[2])) <= 0.05) && redder(got) != (c[0] > c[2]) {
 				t.Fatalf("rotation %v: bake sky at %v = %v disagrees with the runtime cubemap %v", rotation, d, got, c)
 			}
 		}

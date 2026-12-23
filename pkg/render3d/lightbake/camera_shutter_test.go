@@ -64,7 +64,7 @@ func assertBlurred(t *testing.T, what string, blur, average, middle *lightbake.C
 	t.Helper()
 	got, still := rmsBetween(blur, average, in), rmsBetween(middle, average, in)
 	t.Logf("%s: the blur is %.4f rms from the average of still frames, the middle frame %.4f", what, got, still)
-	if got > limit {
+	if !(got <= limit) {
 		t.Errorf("%s: the blur is %.4f rms from the average of still frames, want at most %v", what, got, limit)
 	}
 	if still < 3*got {

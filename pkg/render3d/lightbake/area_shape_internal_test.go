@@ -99,13 +99,13 @@ func TestBakeDiskAreaLightPoolIsRoundWithRectanglePower(t *testing.T) {
 		minR, maxR float64
 	}{{"disk", disk, 0.95, 1.05}, {"square", rect, 1.5, math.Inf(1)}} {
 		t.Logf("%s light annulus: axis %.4f, diagonal %.4f", c.name, c.pool.axis, c.pool.diagonal)
-		if ratio := c.pool.diagonal / c.pool.axis; !(c.pool.axis > 0) || ratio < c.minR || ratio > c.maxR {
+		if ratio := c.pool.diagonal / c.pool.axis; !(c.pool.axis > 0) || ratio < c.minR || !(ratio <= c.maxR) {
 			t.Errorf("%s light pool: diagonal / axis irradiance %.3f, want within [%g, %g]", c.name, ratio, c.minR, c.maxR)
 		}
 	}
 
 	t.Logf("total power on the plane: disk %.4f, square %.4f", disk.power, rect.power)
-	if !(rect.power > 0) || math.Abs(disk.power/rect.power-1) > 0.02 {
+	if !(rect.power > 0) || !(math.Abs(disk.power/rect.power-1) <= 0.02) {
 		t.Errorf("disk light power %.4f, square light of equal area %.4f: want within 2%%", disk.power, rect.power)
 	}
 
@@ -134,7 +134,7 @@ func TestAreaPointCoversShapeUniformly(t *testing.T) {
 			}
 		}
 	}
-	if got := float64(inner) / (n * n); math.Abs(got-0.25) > 0.01 {
+	if got := float64(inner) / (n * n); !(math.Abs(got-0.25) <= 0.01) {
 		t.Errorf("share of points inside the half-size ellipse = %.4f, want 0.25", got)
 	}
 	if a, b := l.areaClosest(4, 0); a != 2 || b != 0 {
@@ -143,7 +143,7 @@ func TestAreaPointCoversShapeUniformly(t *testing.T) {
 	if a, b := l.areaClosest(0.5, 0.2); a != 0.5 || b != 0.2 {
 		t.Errorf("areaClosest of a point inside = (%v, %v), want it unchanged", a, b)
 	}
-	if got, want := l.areaSize(), float32(2*math.Pi); math.Abs(float64(got-want)) > 1e-5 {
+	if got, want := l.areaSize(), float32(2*math.Pi); !(math.Abs(float64(got-want)) <= 1e-5) {
 		t.Errorf("areaSize = %v, want %v", got, want)
 	}
 	if l.areaContains(1.9, 0.9) {

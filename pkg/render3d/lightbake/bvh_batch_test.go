@@ -111,18 +111,18 @@ func TestNewBVHValidationAndIndexing(t *testing.T) {
 		}
 		// Front face hit on Tri 1
 		h, ok := bvh.Intersect(Ray{Origin: math3d.Vec3{Z: 0}, Dir: math3d.Vec3{Z: 1}}, 0, 10)
-		if !ok || h.TriIdx != 1 || math.Abs(float64(h.T-2)) > 1e-5 {
+		if !ok || h.TriIdx != 1 || !(math.Abs(float64(h.T-2)) <= 1e-5) {
 			t.Fatalf("front hit = %+v, ok=%v; want TriIdx=1 T=2", h, ok)
 		}
-		if h.FaceNormal.Dot(math3d.Vec3{Z: 1}) >= 0 {
+		if !(h.FaceNormal.Dot(math3d.Vec3{Z: 1}) < 0) {
 			t.Fatalf("front FaceNormal %v should oppose ray +Z", h.FaceNormal)
 		}
 		// Back face hit on Tri 2 (double-sided)
 		h2, ok := bvh.Intersect(Ray{Origin: math3d.Vec3{Z: 8}, Dir: math3d.Vec3{Z: -1}}, 0, 10)
-		if !ok || h2.TriIdx != 2 || math.Abs(float64(h2.T-3)) > 1e-5 {
+		if !ok || h2.TriIdx != 2 || !(math.Abs(float64(h2.T-3)) <= 1e-5) {
 			t.Fatalf("back hit = %+v, ok=%v; want TriIdx=2 T=3", h2, ok)
 		}
-		if h2.FaceNormal.Dot(math3d.Vec3{Z: -1}) >= 0 {
+		if !(h2.FaceNormal.Dot(math3d.Vec3{Z: -1}) < 0) {
 			t.Fatalf("back FaceNormal %v should oppose ray -Z", h2.FaceNormal)
 		}
 	})
@@ -218,14 +218,14 @@ func TestTraceBatchValidationAndEdgeCases(t *testing.T) {
 		}
 		if !anyHit {
 			// Negative range [-5, -1] from z=6 along +Z: tri 0 is at t=-4, tri 1 is at t=-2 -> closest is t=-4 (TriIdx=0)
-			if cpuOut[3].TriIdx != 0 || math.Abs(float64(cpuOut[3].T-(-4))) > 1e-5 {
+			if cpuOut[3].TriIdx != 0 || !(math.Abs(float64(cpuOut[3].T-(-4))) <= 1e-5) {
 				t.Fatalf("negative range hit = %+v, want TriIdx=0 T=-4", cpuOut[3])
 			}
 			// tMin == tMax == 0 on surface at z=2 -> TriIdx=0, T=0
-			if cpuOut[4].TriIdx != 0 || math.Abs(float64(cpuOut[4].T)) > 1e-5 {
+			if cpuOut[4].TriIdx != 0 || !(math.Abs(float64(cpuOut[4].T)) <= 1e-5) {
 				t.Fatalf("t=0 hit = %+v, want TriIdx=0 T=0", cpuOut[4])
 			}
-			if cpuOut[10].TriIdx != 0 || math.Abs(float64(cpuOut[10].T-2)) > 1e-5 {
+			if cpuOut[10].TriIdx != 0 || !(math.Abs(float64(cpuOut[10].T-2)) <= 1e-5) {
 				t.Fatalf("[-Inf,+Inf] hit = %+v, want TriIdx=0 T=2", cpuOut[10])
 			}
 		} else {

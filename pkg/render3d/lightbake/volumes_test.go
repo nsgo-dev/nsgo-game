@@ -60,15 +60,15 @@ layers:
 		return float64(blockMean(t, cam, w, h, 0, p, img.At).Y / blockMean(t, cam, w, h, 0, p, bare.At).Y)
 	}
 	black := renderVolumeScene(t, buildTestScene(t, scene+fmt.Sprintf(fog, "#000000"), nil), cam, o)
-	if got, want := light(black, 0), math.Exp(-0.8*1.5); math.Abs(got-want) > 0.01 {
+	if got, want := light(black, 0), math.Exp(-0.8*1.5); !(math.Abs(got-want) <= 0.01) {
 		t.Errorf("the ground under black fog keeps %.3f of the sunlight, want %.3f", got, want)
 	}
-	if got := light(black, 2.2); math.Abs(got-1) > 0.01 {
+	if got := light(black, 2.2); !(math.Abs(got-1) <= 0.01) {
 		t.Errorf("the ground beside the fog keeps %.3f of the sunlight, want all", got)
 	}
 	built := buildTestScene(t, scene+fmt.Sprintf(fog, "#ffffff"), nil)
 	o.DirectOnly = false
-	if got := light(renderVolumeScene(t, built, cam, o), 0); got < 0.3 || got > 0.9 {
+	if got := light(renderVolumeScene(t, built, cam, o), 0); got < 0.3 || !(got <= 0.9) {
 		t.Errorf("the ground under white fog keeps %.3f of the sunlight, want it darkened", got)
 	}
 	o.DirectOnly, o.Volumes = true, nil
@@ -162,7 +162,7 @@ func TestRenderCameraFireLightsGround(t *testing.T) {
 	if !(one.X > 1e-3) || !(one.X > 1.5*one.Z) {
 		t.Fatalf("fire lights the ground %v, want it orange", one)
 	}
-	if math.Abs(float64(two.X/one.X-2)) > 0.02 || math.Abs(float64(four.X/one.X-4)) > 0.08 {
+	if !(math.Abs(float64(two.X/one.X-2)) <= 0.02) || !(math.Abs(float64(four.X/one.X-4)) <= 0.08) {
 		t.Errorf("fires of intensity 1, 2 and 4 light the ground %v, %v and %v", one.X, two.X, four.X)
 	}
 	if got := light("2", 0, on); got != (math3d.Vec3{}) {

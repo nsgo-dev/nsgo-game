@@ -68,7 +68,7 @@ func TestRenderCameraLobeMapsMatchShadePoint(t *testing.T) {
 				t.Fatalf("the maps change ShadePoint only from %v to %v", unmapped, want)
 			}
 			for i, c := range img.Pix {
-				if relErr(c.X, want.X) > 1e-4 || relErr(c.Y, want.Y) > 1e-4 || relErr(c.Z, want.Z) > 1e-4 {
+				if !(relErr(c.X, want.X) <= 1e-4) || !(relErr(c.Y, want.Y) <= 1e-4) || !(relErr(c.Z, want.Z) <= 1e-4) {
 					t.Fatalf("pixel %d = %v, want ShadePoint's %v", i, c, want)
 				}
 			}

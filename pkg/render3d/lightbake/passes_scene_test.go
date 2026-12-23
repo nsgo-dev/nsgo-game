@@ -26,7 +26,7 @@ func TestScenePasses(t *testing.T) {
 	p := img.Passes
 	seen := map[string]bool{}
 	for i, want := range img.Pix {
-		if got := p.LightGroups[0][i].Add(p.LightGroups[1][i]); got.Sub(want).Len() > 1e-4*(1+want.Len()) || p.Ungrouped[i] != (math3d.Vec3{}) {
+		if got := p.LightGroups[0][i].Add(p.LightGroups[1][i]); !(got.Sub(want).Len() <= 1e-4*(1+want.Len())) || p.Ungrouped[i] != (math3d.Vec3{}) {
 			t.Fatalf("pixel %d: sun and sky give %v of %v, and %v is ungrouped", i, got, want, p.Ungrouped[i])
 		}
 		if (p.ObjectIndex[i] < 0) != math.IsInf(float64(p.Depth[i]), 1) {

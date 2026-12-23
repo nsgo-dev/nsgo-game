@@ -167,7 +167,7 @@ func TestSpotCookieBakeLightmapAndProbes(t *testing.T) {
 		atten := render3d.PointLightAttenuation(dist*dist, 0) * render3d.SpotConeAttenuation(spot.Direction, toLight, scale, offset)
 		wantIrr := spot.Color.Scale(spot.Intensity * atten * toLight.Y / math.Pi)
 		wantIrr = math3d.Vec3{X: wantIrr.X * cookieRef.X, Y: wantIrr.Y * cookieRef.Y, Z: wantIrr.Z * cookieRef.Z}
-		if diff := lit.Sub(wantIrr).Len(); diff > 0.08*wantIrr.Len() {
+		if diff := lit.Sub(wantIrr).Len(); !(diff <= 0.08*wantIrr.Len()) {
 			t.Errorf("lit half lightmap texel = %v, want ~%v (diff %.4f)", lit, wantIrr, diff)
 		}
 	})
@@ -285,7 +285,7 @@ func TestSpotCookieBakeLightmapAndProbes(t *testing.T) {
 		if got := gridRolled.Probes[1].Evaluate(math3d.Vec3Up()); got != ([3]float32{}) {
 			t.Errorf("rolled dark-half probe irradiance = %v, want 0", got)
 		}
-		if got := gridRolled.Probes[0].Evaluate(math3d.Vec3Up()); math.Abs(float64(got[0]-rightIrr[0])) > 1e-4 {
+		if got := gridRolled.Probes[0].Evaluate(math3d.Vec3Up()); !(math.Abs(float64(got[0]-rightIrr[0])) <= 1e-4) {
 			t.Errorf("rolled lit-half probe = %v, want symmetric match to %v", got, rightIrr)
 		}
 
@@ -307,10 +307,10 @@ func TestSpotCookieBakeLightmapAndProbes(t *testing.T) {
 		rightP := gridRGB.Probes[1].Evaluate(math3d.Vec3Up())
 		wantL := render3d.EvaluateSpotCookie(rSpot, math3d.Vec3{X: -1, Y: 0.5, Z: 0})
 		wantR := render3d.EvaluateSpotCookie(rSpot, math3d.Vec3{X: 1, Y: 0.5, Z: 0})
-		if math.Abs(float64(leftP[1]/leftP[0]-wantL.Y/wantL.X)) > 0.01 {
+		if !(math.Abs(float64(leftP[1]/leftP[0]-wantL.Y/wantL.X)) <= 0.01) {
 			t.Errorf("left probe G/R ratio = %.4f, want %.4f", leftP[1]/leftP[0], wantL.Y/wantL.X)
 		}
-		if math.Abs(float64(rightP[1]/rightP[2]-wantR.Y/wantR.Z)) > 0.01 {
+		if !(math.Abs(float64(rightP[1]/rightP[2]-wantR.Y/wantR.Z)) <= 0.01) {
 			t.Errorf("right probe G/B ratio = %.4f, want %.4f", rightP[1]/rightP[2], wantR.Y/wantR.Z)
 		}
 	})
@@ -584,7 +584,7 @@ layers:
 		if len(rig.Spot) != 1 {
 			t.Fatalf("expected 1 spot light in LightRig, got %d", len(rig.Spot))
 		}
-		if rig.Spot[0].Direction.Sub(math3d.Vec3{Y: -1}).Len() > 1e-4 {
+		if !(rig.Spot[0].Direction.Sub(math3d.Vec3{Y: -1}).Len() <= 1e-4) {
 			t.Fatalf("unexpected spot direction %v", rig.Spot[0].Direction)
 		}
 		img, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{

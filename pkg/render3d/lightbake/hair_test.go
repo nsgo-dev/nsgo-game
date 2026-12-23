@@ -37,7 +37,7 @@ func TestRenderCameraHairCoversRibbons(t *testing.T) {
 		}
 		diff, bias = diff/float32(partial), bias/float32(partial)
 		t.Logf("shape %d: %d partly covered pixels differ by %.4f on average, %.4f in sum", shape, partial, diff, bias)
-		if partial < 200 || diff > 0.05 || absDiff(bias, 0) > 0.01 {
+		if partial < 200 || !(diff <= 0.05) || !(absDiff(bias, 0) <= 0.01) {
 			t.Errorf("shape %d: %d partly covered pixels differ from the ribbons by %v on average, %v in sum", shape, partial, diff, bias)
 		}
 	}
@@ -129,7 +129,7 @@ func TestRenderCameraHairGlowsBacklit(t *testing.T) {
 	}
 	ribbons, round, flat := rim(nil), rim(&lightbake.HairOptions{}), rim(&lightbake.HairOptions{Shape: lightbake.HairRibbon})
 	t.Logf("light past the silhouette: %.2f from ribbons, %.2f from round fibers, %.2f from flat ones", ribbons, round, flat)
-	if round < 2*ribbons || absDiff(round, flat) > 0.15*round {
+	if round < 2*ribbons || !(absDiff(round, flat) <= 0.15*round) {
 		t.Errorf("light past the silhouette: %v from ribbons, %v from round fibers, %v from flat ones; want fibers to glow alike", ribbons, round, flat)
 	}
 }

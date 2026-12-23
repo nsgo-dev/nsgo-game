@@ -72,7 +72,7 @@ func TestPathGuidingFindsDoorGap(t *testing.T) {
 	n := float64(len(guided.Pix))
 	mean := sum / n
 	stderr := math.Sqrt((squares/n - mean*mean) / n)
-	if want := meanLuminance(reference); math.Abs(mean) > 4*stderr || stderr > 0.01*want {
+	if want := meanLuminance(reference); !(math.Abs(mean) <= 4*stderr) || !(stderr <= 0.01*want) {
 		t.Errorf("guided mean differs from %.5f by %.5f, standard error %.5f", want, mean, stderr)
 	}
 }
@@ -175,7 +175,7 @@ func TestPathGuidingUnbiased(t *testing.T) {
 			want, v := measure(1, nil)
 			got, w := measure(100, &PathGuidingOptions{Probability: 0.8, TrainingSamples: 7, always: true})
 			for k := range want {
-				if math.Abs(got[k]-want[k]) > 5*math.Sqrt(v[k]+w[k])+0.003*want[k] {
+				if !(math.Abs(got[k]-want[k]) <= 5*math.Sqrt(v[k]+w[k])+0.003*want[k]) {
 					t.Errorf("channel %d: guided mean %.5f, unguided %.5f, standard error %.5f", k, got[k], want[k], math.Sqrt(v[k]+w[k]))
 				}
 			}
@@ -273,7 +273,7 @@ func TestGuidedVertexUnbiased(t *testing.T) {
 		}
 		want, wantDiffuse, a := estimate(nil)
 		got, gotDiffuse, b := estimate(newPathGuide(field, false))
-		if limit := 5 * math.Hypot(a, b); !(want > 0) || math.Abs(got-want) > limit || math.Abs(gotDiffuse-wantDiffuse) > limit {
+		if limit := 5 * math.Hypot(a, b); !(want > 0) || !(math.Abs(got-want) <= limit) || !(math.Abs(gotDiffuse-wantDiffuse) <= limit) {
 			t.Errorf("%s: guided %.4f with %.4f diffuse, unguided %.4f with %.4f, limit %.4f", c.name, got, gotDiffuse, want, wantDiffuse, limit)
 		}
 	}
@@ -296,7 +296,7 @@ func TestPathGuidingWeighsLights(t *testing.T) {
 	rt.guide.field.always = true
 	for pass := range uint64(4) {
 		got, w := meanPathLuminance(rt, eye, 2+pass, 40000)
-		if math.Abs(got-want) > 5*math.Sqrt(v+w) {
+		if !(math.Abs(got-want) <= 5*math.Sqrt(v+w)) {
 			t.Errorf("after %d passes: %.4f, want %.4f", pass, got, want)
 		}
 		if len(rt.guide.records) == 0 {
@@ -326,7 +326,7 @@ func TestPathGuidingKeepsWalks(t *testing.T) {
 	n := float64(len(got.Pix))
 	mean := sum / n
 	stderr := math.Sqrt((squares/n - mean*mean) / n)
-	if all := meanLuminance(want); math.Abs(mean) > 5*stderr || !(stderr < 0.01*all) {
+	if all := meanLuminance(want); !(math.Abs(mean) <= 5*stderr) || !(stderr < 0.01*all) {
 		t.Errorf("guided mean differs from %.4f by %.4f, standard error %.4f", all, mean, stderr)
 	}
 }
@@ -354,10 +354,10 @@ func TestPathGuidingKeepsDimPaths(t *testing.T) {
 	rt.guide.learning = false
 	got, w := meanPathLuminance(rt, eye, 9, 100000)
 	t.Logf("guided %.4g with variance %.3g, unguided %.4g with %.3g", got, w, want, v)
-	if !(want > 0) || math.Abs(got-want) > 5*math.Sqrt(v+w) {
+	if !(want > 0) || !(math.Abs(got-want) <= 5*math.Sqrt(v+w)) {
 		t.Errorf("guided mean is %.4g, want %.4g, standard error %.2g", got, want, math.Sqrt(v+w))
 	}
-	if 4*w > v {
+	if !(4*w <= v) {
 		t.Errorf("a tenth of the paths leave a variance of %.3g with guiding, %.3g without", w, v)
 	}
 }
@@ -448,7 +448,7 @@ func TestPathGuidingWithOtherOptions(t *testing.T) {
 					t.Fatalf("a second render with %d workers differs", workers)
 				}
 			}
-			if o.AdaptiveError > 0 {
+			if !(o.AdaptiveError <= 0) {
 				o.AdaptiveError, o.SamplePlan = 0, img.SamplePlan
 				if replay := renderPaths(t, c.scene, c.cam, o); !reflect.DeepEqual(img, replay) {
 					t.Fatal("a replayed sample plan gives another image")
@@ -464,7 +464,7 @@ func TestPathGuidingKeepsClamps(t *testing.T) {
 	o := CameraRenderOptions{Width: 24, Height: 18, Samples: 4, Bounces: 3, ClampDirect: limit, ClampIndirect: limit, PathGuiding: &PathGuidingOptions{TrainingSamples: 7, always: true}}
 	img := renderPaths(t, doorGapScene(), doorGapCamera(), o)
 	// A path of three bounces adds at most light sampled at four surfaces and the emitters its three directions reach.
-	if got := maxLuminance(img); !(got > 0) || got > 7*limit*1.001 {
+	if got := maxLuminance(img); !(got > 0) || !(got <= 7*limit*1.001) {
 		t.Errorf("brightest pixel is %v with clamps of %v", got, limit)
 	}
 }
@@ -558,11 +558,11 @@ func TestGuideFieldLearns(t *testing.T) {
 		}
 		if s := lit.sample(&rng); s.Dot(spot) > 0.97 {
 			inSpot += 1.0 / count
-		} else if !(lit.pdf(s) > 0) || math.Abs(float64(s.Len())-1) > 1e-5 {
+		} else if !(lit.pdf(s) > 0) || !(math.Abs(float64(s.Len())-1) <= 1e-5) {
 			t.Fatalf("sampled %v with density %v", s, lit.pdf(s))
 		}
 	}
-	if math.Abs(integral-1) > 0.05 || math.Abs(inSpot-spotShare) > 0.05 || inSpot < 0.5 {
+	if !(math.Abs(integral-1) <= 0.05) || !(math.Abs(inSpot-spotShare) <= 0.05) || inSpot < 0.5 {
 		t.Errorf("density integrates to %.3f, %.3f of it in the spot, where %.3f of the samples fall", integral, spotShare, inSpot)
 	}
 }
@@ -576,7 +576,7 @@ func TestGuidePasses(t *testing.T) {
 	for d := range 200 {
 		rng := newTexelRNG(uint64(d), 0, 0, 0)
 		want := directionOf(rng.float32(), rng.float32())
-		if got := directionOf(squareOf(want)); got.Sub(want).Len() > 1e-5 {
+		if got := directionOf(squareOf(want)); !(got.Sub(want).Len() <= 1e-5) {
 			t.Fatalf("%v maps back to %v", want, got)
 		}
 	}

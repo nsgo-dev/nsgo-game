@@ -317,7 +317,7 @@ layers:
 			}
 		}
 		mean := sum / float64(count)
-		if mean > maxMeanDiff {
+		if !(mean <= maxMeanDiff) {
 			t.Fatalf("%s rasterizer vs RenderCamera mean channel diff = %.4f (limit %.4f); center rast=%v pt=%v",
 				name, mean, maxMeanDiff, rast.RGBAAt((x0+x1)/2, (y0+y1)/2), pt.RGBAAt((x0+x1)/2, (y0+y1)/2))
 		}
@@ -560,7 +560,7 @@ layers:
 	nodePx := img.RGBAAt(14, h/2)
 	refPx := img.RGBAAt(34, h/2)
 	diff := math.Abs(float64(nodePx.R)-float64(refPx.R)) / 255
-	if diff > 0.08 {
+	if !(diff <= 0.08) {
 		t.Fatalf("overbright PBR node material not clamped to [0,1]: node=%v ref=%v", nodePx, refPx)
 	}
 

@@ -77,7 +77,7 @@ func TestBakeShadowmaskDirectNoDoubleCountAndStaticOcclusion(t *testing.T) {
 	for _, c := range low.Atlases[0].Irradiance {
 		maxIrr = max(maxIrr, max(c.X, max(c.Y, c.Z)))
 	}
-	if maxIrr > 1e-4 {
+	if !(maxIrr <= 1e-4) {
 		t.Errorf("DirectOnly mixed light leaked direct irradiance into lightmap: maxIrr=%v (want 0)", maxIrr)
 	}
 

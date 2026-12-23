@@ -111,7 +111,7 @@ func TestFurnaceEnergyConservation(t *testing.T) {
 		}
 		c := sum.Scale(1 / float32(count))
 		avg := (c.X + c.Y + c.Z) / 3
-		if math.Abs(float64(avg-want)) > tol {
+		if !(math.Abs(float64(avg-want)) <= tol) {
 			t.Errorf("face %d (%s) mean interior irradiance = %v (avg %.4f), want %.4f ± %.2f", i, scene.Meshes[i].Object, c, avg, want, tol)
 		}
 	}
@@ -228,13 +228,13 @@ func TestCornellBoxEnergyColorBleedAndDeterminism(t *testing.T) {
 	}
 	for ch, pair := range [3][2]float32{{floorRaw.X, floorRef.X}, {floorRaw.Y, floorRef.Y}, {floorRaw.Z, floorRef.Z}} {
 		relErr := math.Abs(float64(pair[0]-pair[1])) / math.Max(float64(pair[1]), 1e-3)
-		if relErr > 0.08 {
+		if !(relErr <= 0.08) {
 			t.Errorf("undenoised floor mean channel %d = %.4f, reference = %.4f (relErr %.2f%% > 8%%)", ch, pair[0], pair[1], relErr*100)
 		}
 	}
 	for ch, pair := range [3][2]float32{{floorDenoised.X, floorRef.X}, {floorDenoised.Y, floorRef.Y}, {floorDenoised.Z, floorRef.Z}} {
 		relErr := math.Abs(float64(pair[0]-pair[1])) / math.Max(float64(pair[1]), 1e-3)
-		if relErr > 0.15 {
+		if !(relErr <= 0.15) {
 			t.Errorf("denoised floor mean channel %d = %.4f, reference = %.4f (relErr %.2f%% > 15%%)", ch, pair[0], pair[1], relErr*100)
 		}
 	}

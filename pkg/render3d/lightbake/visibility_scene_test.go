@@ -95,7 +95,7 @@ func TestSceneRayFlags(t *testing.T) {
 	for i, c := range shadow.Pix {
 		if c.X < 0.5*bare.Pix[i].X {
 			darker++
-		} else if math.Abs(float64(c.X-bare.Pix[i].X)) > 1e-3 && c.X > bare.Pix[i].X {
+		} else if !(math.Abs(float64(c.X-bare.Pix[i].X)) <= 1e-3) && !(c.X <= bare.Pix[i].X) {
 			t.Fatalf("pixel %d is brighter under the shadow alone: %v, %v without it", i, c, bare.Pix[i])
 		}
 	}

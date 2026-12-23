@@ -86,7 +86,7 @@ func TestVolumeTracking(t *testing.T) {
 				}
 				// Five standard errors of a yes-or-no draw, which varies the most.
 				tol := 5*math.Sqrt(want*(1-want)/n) + 1e-3
-				if math.Abs(passed/n-want) > tol || math.Abs(passing/n-want) > tol {
+				if !(math.Abs(passed/n-want) <= tol) || !(math.Abs(passing/n-want) <= tol) {
 					t.Errorf("%s: ray %d passes %.2f of the volume with probability %.4f and transmittance %.4f, want %.4f", c.name, i, part, passed/n, passing/n, want)
 				}
 			}
@@ -102,7 +102,7 @@ func TestVolumeDimsBackground(t *testing.T) {
 	scene := &Scene{Sky: Sky{Enabled: true, SolidColor: sky}, volumes: []render3d.FogVolume{box}}
 	img := renderVolumes(t, scene, frontCamera(), CameraRenderOptions{Width: 32, Height: 32, Samples: 64})
 	want := sky.Scale(float32(math.Exp(-0.9 * 1.5)))
-	if got := meanPix(img); relErr(got.X, want.X) > 0.02 || relErr(got.Z, want.Z) > 0.02 {
+	if got := meanPix(img); !(relErr(got.X, want.X) <= 0.02) || !(relErr(got.Z, want.Z) <= 0.02) {
 		t.Errorf("background through fog is %v, want %v", got, want)
 	}
 }
@@ -117,12 +117,12 @@ func TestVolumeWhiteFurnace(t *testing.T) {
 		scene := &Scene{Sky: white, volumes: []render3d.FogVolume{fog}}
 		o := CameraRenderOptions{Width: 16, Height: 16, Samples: 4, Volumes: &VolumeOptions{Bounces: MaxVolumeBounces}}
 		for i, p := range renderVolumes(t, scene, inside, o).Pix {
-			if absVec(p.Sub(math3d.Vec3One())) > 1e-3 {
+			if !(absVec(p.Sub(math3d.Vec3One())) <= 1e-3) {
 				t.Fatalf("g %v: pixel %d is %v under uniform light, want 1", g, i, p)
 			}
 		}
 		o.Volumes = &VolumeOptions{Bounces: 1}
-		if p := meanPix(renderVolumes(t, scene, inside, o)); p.X > 0.7 {
+		if p := meanPix(renderVolumes(t, scene, inside, o)); !(p.X <= 0.7) {
 			t.Errorf("g %v: one bounce already gives %v", g, p)
 		}
 	}
@@ -130,7 +130,7 @@ func TestVolumeWhiteFurnace(t *testing.T) {
 	o := CameraRenderOptions{Width: 24, Height: 24, Samples: 32, Bounces: MaxCameraBounces, Volumes: &VolumeOptions{Bounces: MaxVolumeBounces}}
 	bare := meanPix(renderVolumes(t, ball, frontCamera(), o)).Y
 	ball.volumes = []render3d.FogVolume{fogBox(4, 4, 4, 0.7)}
-	if fogged := meanPix(renderVolumes(t, ball, frontCamera(), o)).Y; relErr(fogged, bare) > 0.02 {
+	if fogged := meanPix(renderVolumes(t, ball, frontCamera(), o)).Y; !(relErr(fogged, bare) <= 0.02) {
 		t.Errorf("a white ball under uniform light is %v in fog, %v without", fogged, bare)
 	}
 }
@@ -141,7 +141,7 @@ func TestVolumeGlow(t *testing.T) {
 	deep.Color, deep.Emission = [3]float32{0.5, 0.2, 0}, [3]float32{0.3, 0.4, 0.5}
 	inside := scene3d.NewPerspectiveCamera(math3d.Vec3{}, math3d.DegToRad(60), 1, 0.01, 100)
 	got := meanPix(renderVolumes(t, &Scene{volumes: []render3d.FogVolume{deep}}, inside, CameraRenderOptions{Width: 32, Height: 32, Samples: 32, Volumes: &VolumeOptions{Bounces: 64}}))
-	if relErr(got.X, 0.6) > 0.02 || relErr(got.Y, 0.5) > 0.02 || relErr(got.Z, 0.5) > 0.02 {
+	if !(relErr(got.X, 0.6) <= 0.02) || !(relErr(got.Y, 0.5) <= 0.02) || !(relErr(got.Z, 0.5) <= 0.02) {
 		t.Errorf("deep inside glowing fog it is %v, want emission / (1 - albedo) = {0.6 0.5 0.5}", got)
 	}
 	red, blue := fogBox(4, 4, 1, 0.5), fogBox(4, 4, 1, 1.5)
@@ -149,7 +149,7 @@ func TestVolumeGlow(t *testing.T) {
 	blue.Color, blue.Emission = [3]float32{}, [3]float32{0, 0, 1}
 	got = meanPix(renderVolumes(t, &Scene{volumes: []render3d.FogVolume{red, blue}}, frontCamera(), CameraRenderOptions{Width: 32, Height: 32, Samples: 64}))
 	opacity := float32(1 - math.Exp(-2))
-	if relErr(got.X, opacity/4) > 0.03 || relErr(got.Z, opacity*3/4) > 0.02 {
+	if !(relErr(got.X, opacity/4) <= 0.03) || !(relErr(got.Z, opacity*3/4) <= 0.02) {
 		t.Errorf("overlapping fogs glow %v, want red %v and blue %v", got, opacity/4, opacity*3/4)
 	}
 }
@@ -190,7 +190,7 @@ func TestVolumeInTintedGlass(t *testing.T) {
 	got := meanPix(renderVolumes(t, scene, frontCamera(), CameraRenderOptions{Width: 32, Height: 32, Samples: 64, Bounces: 3}))
 	absorb := math.Log(4)
 	want := float32(sigma / (sigma + absorb) * (1 - math.Exp(-(sigma+absorb)*length)) / (1 - math.Exp(-sigma*length)))
-	if !(got.Y > 0.1) || relErr(got.X/got.Y, want) > 0.02 {
+	if !(got.Y > 0.1) || !(relErr(got.X/got.Y, want) <= 0.02) {
 		t.Errorf("glass passes %v of the light of fog of radiance %v inside it, want %v", got.X/got.Y, got.Y, want)
 	}
 }
@@ -207,7 +207,7 @@ func TestVolumeFireRadiance(t *testing.T) {
 		if density > 0 {
 			want = float32(2 * (1 - math.Exp(-density*1.5)) / density)
 		}
-		if relErr(got.X, want) > 0.02 || relErr(got.Y, want/2) > 0.02 {
+		if !(relErr(got.X, want) <= 0.02) || !(relErr(got.Y, want/2) <= 0.02) {
 			t.Errorf("density %v: fire of depth 1.5 shines %v, want %v in red", density, got, want)
 		}
 	}
@@ -232,7 +232,7 @@ func TestVolumeSingleScattering(t *testing.T) {
 			want := float32(intensity * phase * c.path)
 			for _, direct := range []bool{false, true} {
 				got := meanPix(renderVolumes(t, scene, frontCamera(), CameraRenderOptions{Width: 32, Height: 32, Samples: 64, DirectOnly: direct, Volumes: &VolumeOptions{Bounces: 1}}))
-				if relErr(got.Y, want) > 0.02 || relErr(got.X, want/2) > 0.02 {
+				if !(relErr(got.Y, want) <= 0.02) || !(relErr(got.X, want/2) <= 0.02) {
 					t.Errorf("sun along %v, g %v, direct %v: fog scatters %v, want %v", c.dir, g, direct, got, want)
 				}
 			}
@@ -273,7 +273,7 @@ func TestVolumeLightSamplingMatchesPhaseSampling(t *testing.T) {
 		o.DirectOnly = true
 		lights := meanPix(renderVolumes(t, &c.scene, frontCamera(), o)).Y
 		t.Logf("%s: %v with multiple importance sampling, %v from sampling lights alone", c.name, both, lights)
-		if !(lights > 0.01) || relErr(both, lights) > 0.03 {
+		if !(lights > 0.01) || !(relErr(both, lights) <= 0.03) {
 			t.Errorf("%s: %v with multiple importance sampling, %v from sampling lights alone", c.name, both, lights)
 		}
 	}
@@ -300,7 +300,7 @@ func TestVolumeShadowsSky(t *testing.T) {
 		scene.volumes = nil
 		clear := meanPix(renderVolumes(t, scene, frontCamera(), o)).Y
 		scene.volumes = []render3d.FogVolume{fog}
-		if got := meanPix(renderVolumes(t, scene, frontCamera(), o)).Y / clear; relErr(got, want) > 0.03 {
+		if got := meanPix(renderVolumes(t, scene, frontCamera(), o)).Y / clear; !(relErr(got, want) <= 0.03) {
 			t.Errorf("direct %v: fog leaves %v of the sky's light, want %v", direct, got, want)
 		}
 	}
@@ -326,7 +326,7 @@ func TestVolumeFilmBehindFog(t *testing.T) {
 	shaded := 0
 	for i, a := range bare.Alpha {
 		switch {
-		case a > 0.99:
+		case !(a <= 0.99):
 			// The ball, left of x = -0.3, or its shadow.
 			if foggy.Alpha[i] < 0.97 {
 				t.Errorf("pixel %d: alpha %v behind fog where the catcher gets no light, want 1", i, foggy.Alpha[i])
@@ -342,7 +342,7 @@ func TestVolumeFilmBehindFog(t *testing.T) {
 	if shaded < 4 || lit < 20 {
 		t.Fatalf("%d pixels of the ball's shadow and %v of lit catcher", shaded, lit)
 	}
-	if got := sum / lit; absDiff32(got, scattered) > 0.04 {
+	if got := sum / lit; !(absDiff32(got, scattered) <= 0.04) {
 		t.Errorf("lit catcher behind fog has alpha %v on average, want the %v the fog scatters", got, scattered)
 	}
 	hole := render(scenemodel.RayFlags{Holdout: true}, fog)
@@ -352,7 +352,7 @@ func TestVolumeFilmBehindFog(t *testing.T) {
 			sum += hole.Alpha[y*w+x]
 		}
 	}
-	if got := sum / float32(h*w/4); absDiff32(got, scattered) > 0.04 {
+	if got := sum / float32(h*w/4); !(absDiff32(got, scattered) <= 0.04) {
 		t.Errorf("holdout behind fog has alpha %v on average, want the %v the fog scatters", got, scattered)
 	}
 }
@@ -380,7 +380,7 @@ func TestVolumeDimsCaustics(t *testing.T) {
 	scene.volumes = []render3d.FogVolume{fog}
 	got := meanPix(renderVolumes(t, scene, cam, o)).Y / clear
 	want := float32(math.Exp(-0.5 * (4 + math.Sqrt(1.25))))
-	if !(clear > 0.1) || relErr(got, want) > 0.04 {
+	if !(clear > 0.1) || !(relErr(got, want) <= 0.04) {
 		t.Errorf("fog leaves %v of a caustic of radiance %v, want %v", got, clear, want)
 	}
 }
@@ -446,7 +446,7 @@ func TestVolumeDeterminism(t *testing.T) {
 					t.Fatalf("pixel %d is %v", i, p)
 				}
 			}
-			if o.AdaptiveError > 0 {
+			if !(o.AdaptiveError <= 0) {
 				o.AdaptiveError, o.SamplePlan = 0, one.SamplePlan
 				if !slices.Equal(one.Pix, render(o, 3).Pix) {
 					t.Error("replaying the sample plan changes the render")
@@ -519,7 +519,7 @@ func TestVolumeExtremeDensity(t *testing.T) {
 	smoke.Color = [3]float32{}
 	smoke.DensityVolume = &render3d.FogVolumeDensity{Grid: smokeGrid()}
 	scene := &Scene{Sky: Sky{Enabled: true, SolidColor: math3d.Vec3One()}, volumes: []render3d.FogVolume{smoke}}
-	if got := meanPix(renderVolumes(t, scene, frontCamera(), CameraRenderOptions{Width: 8, Height: 8, Samples: 4})); got.X > 0.05 {
+	if got := meanPix(renderVolumes(t, scene, frontCamera(), CameraRenderOptions{Width: 8, Height: 8, Samples: 4})); !(got.X <= 0.05) {
 		t.Errorf("%v of the sky shows through opaque smoke", got.X)
 	}
 }

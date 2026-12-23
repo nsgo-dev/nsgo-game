@@ -289,13 +289,13 @@ func TestRenderCameraAppliesDecals(t *testing.T) {
 	plain := at(math3d.Vec3{X: -1, Z: -2})
 	red := at(math3d.Vec3{X: -2})
 	t.Logf("plain plane %.3f, red decal %.3f", plain, red)
-	if !(red.X > 10*red.Y && red.X > 10*red.Z) || math.Abs(float64(red.X/plain.X-1)) > 0.05 {
+	if !(red.X > 10*red.Y && red.X > 10*red.Z) || !(math.Abs(float64(red.X/plain.X-1)) <= 0.05) {
 		t.Errorf("red decal path-traces %.3f, want red and lit like the plain plane's %.3f", red, plain)
 	}
 
 	bump := at(math3d.Vec3{X: -2.5, Z: 2})
 	t.Logf("tilted normal map %.3f", bump)
-	if !(bump.X < 0.8*plain.X) || math.Abs(float64(bump.X/bump.Z-1)) > 0.05 {
+	if !(bump.X < 0.8*plain.X) || !(math.Abs(float64(bump.X/bump.Z-1)) <= 0.05) {
 		t.Errorf("tilted normal map path-traces %.3f, want white and darker than the plain plane's %.3f", bump, plain)
 	}
 

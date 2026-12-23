@@ -93,7 +93,7 @@ func TestRenderCameraDirectLightMatchesEvaluatePBR(t *testing.T) {
 			pbr := render3d.PBRMaterial{BaseColor: mat.BaseColor, Metallic: mat.Metallic, Roughness: mat.Roughness, Clearcoat: mat.Clearcoat, ClearcoatRoughness: mat.ClearcoatRoughness, Transmission: mat.Transmission, IOR: mat.IOR}
 			want := render3d.EvaluatePBR(math3d.Vec3{Z: 1}, view, toLight, pbr).Scale(float32(intensity * math.Cos(theta)))
 			for i, c := range img.Pix {
-				if relErr(c.X, want.X) > 1e-4 || relErr(c.Y, want.Y) > 1e-4 || relErr(c.Z, want.Z) > 1e-4 {
+				if !(relErr(c.X, want.X) <= 1e-4) || !(relErr(c.Y, want.Y) <= 1e-4) || !(relErr(c.Z, want.Z) <= 1e-4) {
 					t.Fatalf("pixel %d = %v, want EvaluatePBR's %v", i, c, want)
 				}
 			}
@@ -246,7 +246,7 @@ func TestLensRaysConverge(t *testing.T) {
 				t.Fatal("no aperture offset")
 			}
 			point := s.Origin.Add(s.Dir.Scale(3.9 / s.Dir.Dot(cam.Forward())))
-			if point.Sub(cam.Forward().Scale(4)).Len() > 1e-5 {
+			if !(point.Sub(cam.Forward().Scale(4)).Len() <= 1e-5) {
 				t.Fatalf("focus point %v", point)
 			}
 		}
@@ -282,7 +282,7 @@ func TestLensBlurCalibratesThinLens(t *testing.T) {
 		hit := s.Origin.Add(s.Dir.Scale((z - s.Origin.Dot(fwd)) / s.Dir.Dot(fwd)))
 		widest = max(widest, hit.Sub(fwd.Scale(z)).Len()/pixel)
 	}
-	if want := d.LensBlur * float32(o.Height); widest < 0.9*want || widest > want*1.001 {
+	if want := d.LensBlur * float32(o.Height); widest < 0.9*want || !(widest <= want*1.001) {
 		t.Fatalf("widest blur at infinity = %v pixels, want just under %v", widest, want)
 	}
 	d.MaxBlurRadius = 0
