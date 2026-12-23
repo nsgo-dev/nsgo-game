@@ -26,7 +26,7 @@ Status: implemented
 
 ## Consequences
 
-- `RenderCamera` builds materials from `scenemodel.Material`, which carries no film until #4088 lands, so nothing outside the package can turn one on yet. That wiring is a copy in `partMaterial` and two entries in `decodeKTX2Textures`.
+- `RenderCamera` builds materials from `scenemodel.Material`, which carries the film since #4088 but is not read for it yet, so nothing outside the package can turn one on. That wiring is a copy in `partMaterial` and two entries in `decodeKTX2Textures`.
 - Without a film, or where one covers only part of the surface, glTF's layering still returns more light than arrives at grazing views of an opaque dielectric, as the note of #4619 records.
 - A film thinner than a few nanometers still reflects at grazing angles, since the extension applies Schlick's term to its upper face whatever its IOR; only thickness 0 means none.
 
