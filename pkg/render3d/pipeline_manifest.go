@@ -639,7 +639,7 @@ func isValidPipelineMaterialFeature(s string) bool {
 		"anisotropy", "rim", "backlight", "subsurface", "lobe_maps", "mtoon",
 		"alpha_mask", "alpha_blend", "alpha_hash", "double_sided", "triplanar",
 		"emissive", "ibl", "fog", "shadows", "csm", "clustered",
-		"textured", "flipbook", "text", "sprite", "unlit_material":
+		"textured", "flipbook", "hdr", "text", "sprite", "unlit_material":
 		return true
 	default:
 		return false

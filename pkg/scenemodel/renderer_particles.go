@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -668,7 +669,7 @@ func (r *Renderer) ensureParticlePipeline(blend particles.ParticleBlendMode, tex
 	if r.particlePipes == nil {
 		r.particlePipes = make(map[particlePipeKey]*gpu.Pipeline)
 	}
-	if !(alphaCutoff > 0) {
+	if !(alphaCutoff > 0) || math.IsInf(float64(alphaCutoff), 0) {
 		alphaCutoff = 0
 	}
 	colorFmt := r.colorFormatFor(r.shading)
@@ -1413,7 +1414,7 @@ func (r *Renderer) trySyncDirtyParticles() error {
 }
 
 func (r *Renderer) hasParticlesStage(opaque bool) bool {
-	if r == nil || r.closed {
+	if r == nil || r.closed || r.shading.auxiliary() {
 		return false
 	}
 	for i := range r.particleDraws {
@@ -1448,7 +1449,7 @@ func (r *Renderer) drawParticles(pass *gpu.RenderPass) {
 }
 
 func (r *Renderer) drawParticlesStage(pass *gpu.RenderPass, opaque bool) {
-	if r == nil || pass == nil || r.cam == nil || r.closed {
+	if r == nil || pass == nil || r.cam == nil || r.closed || r.shading.auxiliary() {
 		return
 	}
 	r.syncDirtyParticles()

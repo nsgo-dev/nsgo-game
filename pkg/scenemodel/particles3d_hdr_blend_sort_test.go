@@ -197,7 +197,11 @@ func TestRendererParticles3DMultiplyOpaqueAlphaClipAndDepthWrite(t *testing.T) {
 		}
 	})
 
-	t.Run("opaque writes depth and occludes mesh behind", func(t *testing.T) {
+	t.Run("opaque writes depth and occludes transparent mesh behind and is occluded by mesh in front", func(t *testing.T) {
+		// front_part (z=0, red, opaque, depthWrite=true) sits in front of back_trans (z=-1, blue, alpha-blended
+		// and therefore drawn AFTER DrawOpaque in DrawTransparent) and behind front_mesh (z=1, green, opaque,
+		// positioned on the left half so right half tests particle occluding back_trans while left half tests
+		// front_mesh occluding the particle).
 		sceneYAML := `version: 4
 name: opaque_depth
 layers:
@@ -206,20 +210,29 @@ layers:
       - id: cam
         posZ: 5
         camera: {fov: 60, near: 0.1, far: 50, current: true}
-      - id: back_mesh
+      - id: back_trans
         posZ: -1
-        scaleX: 4
+        scaleX: 6
+        scaleY: 6
+        scaleZ: 0.1
+        mesh: box
+        material: materials/blue_trans.material.yaml
+      - id: front_mesh
+        x: -0.6
+        posZ: 1
+        scaleX: 1.2
         scaleY: 4
         scaleZ: 0.1
         mesh: box
-        material: materials/blue.material.yaml
+        material: materials/green.material.yaml
       - id: front_part
-        posZ: 1
+        posZ: 0
         particles3d: {file: fx/solid.particles3d.yaml, autostart: false}
 `
 		fsys := fstest.MapFS{
-			"materials/blue.material.yaml": {Data: []byte("type: material\nversion: 1\nname: Blue\nbaseColor: \"#0000ff\"\nunlit: true\n")},
-			"fx/solid.particles3d.yaml":    {Data: []byte("version: 1\nblend: opaque\nmaxParticles: 1\nlifetimeMin: 10s\nlifetimeMax: 10s\nsizeMin: 2\nsizeMax: 2\ncolor: \"#ff0000\"\n")},
+			"materials/blue_trans.material.yaml": {Data: []byte("type: material\nversion: 1\nname: BlueTrans\nbaseColor: \"#0000ffcc\"\nalpha:\n  mode: blend\nunlit: true\n")},
+			"materials/green.material.yaml":      {Data: []byte("type: material\nversion: 1\nname: Green\nbaseColor: \"#00ff00\"\nunlit: true\n")},
+			"fx/solid.particles3d.yaml":          {Data: []byte("version: 1\nblend: opaque\nmaxParticles: 1\nlifetimeMin: 10s\nlifetimeMax: 10s\nsizeMin: 3\nsizeMax: 3\ncolor: \"#ff0000\"\n")},
 		}
 		doc, err := sceneformat.Parse([]byte(sceneYAML))
 		if err != nil {
@@ -245,11 +258,10 @@ layers:
 		if err != nil {
 			t.Fatalf("PrepareScene: %v", err)
 		}
-		if stats.OpaqueDraws < 2 || stats.TransparentDraws != 0 {
-			t.Fatalf("opaque particle stats = %+v, want OpaqueDraws >= 2 and TransparentDraws == 0", stats)
+		if stats.OpaqueDraws < 2 || stats.TransparentDraws != 1 {
+			t.Fatalf("opaque particle stats = %+v, want OpaqueDraws >= 2 and TransparentDraws == 1", stats)
 		}
 
-		// Draw opaque particles FIRST (via DrawOpaque) — center must show red particle occluding blue mesh behind.
 		enc := dev.BeginEncoder()
 		r.RecordScene(enc, gpu.RenderPassDesc{
 			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}},
@@ -257,9 +269,18 @@ layers:
 		})
 		dev.Submit(enc.Finish())
 		sr.WaitIdle()
-		center := sr.Image().RGBAAt(16, 16)
-		if center.R < 200 || center.B > 30 {
-			t.Fatalf("opaque particle center = %+v, want red occluding blue mesh behind", center)
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		// Right side (x=20, y=16): red opaque particle wrote depth in DrawOpaque, occluding later-drawn blue_trans behind it.
+		right := sr.Image().RGBAAt(20, 16)
+		if right.R < 200 || right.B > 30 {
+			t.Fatalf("right pixel = %+v, want red opaque particle occluding later-drawn transparent mesh behind", right)
+		}
+		// Left side (x=10, y=16): green opaque front_mesh in front occludes the red particle behind it.
+		left := sr.Image().RGBAAt(10, 16)
+		if left.G < 200 || left.R > 30 {
+			t.Fatalf("left pixel = %+v, want green front_mesh occluding opaque particle behind", left)
 		}
 	})
 
@@ -361,6 +382,118 @@ layers:
 		}
 		if p2 == p3 {
 			t.Fatal("pipeline cache key did not distinguish alphaCutoff=0 vs alphaCutoff=0.5")
+		}
+		pInf, err := r.ensureParticlePipeline(particles.BlendAlpha, false, false, false, false, float32(math.Inf(1)))
+		if err != nil {
+			t.Fatalf("pInf: %v", err)
+		}
+		if pInf != p1 {
+			t.Fatal("+Inf alphaCutoff should sanitize to 0 and hit the cutoff=0 cache entry")
+		}
+	})
+
+	t.Run("auxiliary shading passes skip opaque and alpha-clip particles", func(t *testing.T) {
+		e := particles.NewEmitter3D(particles.Emitter3DConfig{
+			Blend:       particles.BlendOpaque,
+			Color:       core.RGB(0xff0000),
+			SizeMin:     2,
+			SizeMax:     2,
+			LifetimeMin: 10 * time.Second,
+			LifetimeMax: 10 * time.Second,
+			Seed:        1,
+		})
+		e.Burst(1)
+
+		doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion}
+		built, err := Build(doc, scene3d.NewScene().Root(), nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		dev := sr.Device()
+		r, err := NewRenderer(nil, dev, built, RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		r.SetViewport(16, 16)
+		r.SetParticles3D(e)
+		cam := makeOrthoCam(math3d.Vec3{Z: 4}, math3d.Vec3{})
+		for _, sh := range []Shading{ShadingDepth, ShadingNormal, ShadingObjectID} {
+			if err := r.SetShading(sh); err != nil {
+				t.Fatalf("SetShading(%v): %v", sh, err)
+			}
+			if _, err := r.PrepareScene(cam); err != nil {
+				t.Fatalf("PrepareScene(%v): %v", sh, err)
+			}
+			if r.hasOpaqueParticles() || r.hasParticles() {
+				t.Fatalf("shading %v: expected hasOpaqueParticles/hasParticles to be false", sh)
+			}
+		}
+	})
+
+	t.Run("pipeline prewarmer records and prewarms multiply, opaque, hdr, and depthWrite", func(t *testing.T) {
+		sceneYAML := `version: 4
+name: prewarm_particles
+layers:
+  - name: world
+    objects:
+      - id: cam
+        posZ: 4
+        camera: {fov: 60, near: 0.1, far: 50, current: true}
+      - id: mul_part
+        particles3d: {file: fx/mul.particles3d.yaml, autostart: false}
+      - id: hdr_opaque
+        particles3d: {file: fx/hdr_opaque.particles3d.yaml, autostart: false}
+`
+		fsys := fstest.MapFS{
+			"fx/mul.particles3d.yaml":        {Data: []byte("version: 1\nblend: multiply\nmaxParticles: 1\nlifetimeMin: 5s\nlifetimeMax: 5s\n")},
+			"fx/hdr_opaque.particles3d.yaml": {Data: []byte("version: 1\nblend: opaque\nintensity: 3\nmaxParticles: 1\nlifetimeMin: 5s\nlifetimeMax: 5s\n")},
+		}
+		doc, err := sceneformat.Parse([]byte(sceneYAML))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		built, err := Build(doc, scene3d.NewScene().Root(), NewAssets(fsys))
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		manifest := DerivePipelineManifest([]*sceneformat.SceneDoc{doc}, nil, nil, PipelineDeriveOptions{
+			Assets:      NewAssets(fsys),
+			Built:       []*Built{built},
+			ColorFormat: gpu.FormatRGBA8Unorm,
+			DepthFormat: gpu.FormatDepth24Plus,
+		})
+		var sawMul, sawOpaqueHDR bool
+		for _, v := range manifest.Variants {
+			if v.Blend == "multiply" {
+				sawMul = true
+			}
+			if v.Blend == "opaque" && v.DepthWrite != nil && *v.DepthWrite {
+				for _, f := range v.MaterialFeatures {
+					if f == "hdr" {
+						sawOpaqueHDR = true
+					}
+				}
+			}
+		}
+		if !sawMul || !sawOpaqueHDR {
+			t.Fatalf("manifest variants missing expected particle variants: sawMul=%v sawOpaqueHDR=%v (variants=%+v)", sawMul, sawOpaqueHDR, manifest.Variants)
+		}
+		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		pw := r.NewPrewarmer(manifest)
+		for !pw.Done() {
+			pw.Step(0)
+		}
+		if err := pw.Err(); err != nil {
+			t.Fatalf("Prewarmer.Err() = %v", err)
 		}
 	})
 }

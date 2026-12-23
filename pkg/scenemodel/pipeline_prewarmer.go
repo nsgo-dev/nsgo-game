@@ -355,13 +355,16 @@ func (r *Renderer) captureCompiledVariants() {
 		if p == nil {
 			continue
 		}
-		dw := false
+		dw := key.depthWrite
 		var feats []string
 		if key.textured {
 			feats = append(feats, "textured")
 		}
 		if key.flipbook {
 			feats = append(feats, "flipbook")
+		}
+		if key.hdr {
+			feats = append(feats, "hdr")
 		}
 		r.addRecordedVariant(render3d.PipelineVariant{
 			Kind:             render3d.PipelineKindParticle,
@@ -707,14 +710,17 @@ func DerivePipelineManifest(scenes, prefabs []*sceneformat.SceneDoc, materials [
 		}
 	}
 
-	deriveParticleVariant := func(blend particles.ParticleBlendMode, textured, flipbook bool) {
-		dw := false
+	deriveParticleVariant := func(blend particles.ParticleBlendMode, textured, flipbook, hdr, depthWrite bool) {
+		dw := depthWrite
 		var feats []string
 		if textured || flipbook {
 			feats = append(feats, "textured")
 		}
 		if flipbook {
 			feats = append(feats, "flipbook")
+		}
+		if hdr {
+			feats = append(feats, "hdr")
 		}
 		for _, s := range shadings {
 			if s.auxiliary() {
@@ -747,7 +753,12 @@ func DerivePipelineManifest(scenes, prefabs []*sceneformat.SceneDoc, materials [
 				}
 			}
 		}
-		deriveParticleVariant(cfg.Blend, textured, flipbook)
+		hdr := (cfg.Intensity > 0 && cfg.Intensity != 1) || len(cfg.IntensityCurve) > 0
+		depthWrite := cfg.Blend == particles.BlendOpaque || (cfg.AlphaCutoff > 0 && cfg.AlphaCutoff == cfg.AlphaCutoff)
+		if cfg.DepthWrite != nil {
+			depthWrite = *cfg.DepthWrite
+		}
+		deriveParticleVariant(cfg.Blend, textured, flipbook, hdr, depthWrite)
 	}
 
 	deriveBillboardVariant := func(text bool) {
@@ -818,8 +829,8 @@ func DerivePipelineManifest(scenes, prefabs []*sceneformat.SceneDoc, materials [
 				}
 			}
 			if !derived {
-				deriveParticleVariant(particles.BlendAlpha, false, false)
-				deriveParticleVariant(particles.BlendAdditive, false, false)
+				deriveParticleVariant(particles.BlendAlpha, false, false, false, false)
+				deriveParticleVariant(particles.BlendAdditive, false, false, false, false)
 			}
 		}
 		if ov.Label3D != nil {
@@ -866,8 +877,8 @@ func DerivePipelineManifest(scenes, prefabs []*sceneformat.SceneDoc, materials [
 					}
 				}
 				if !derived {
-					deriveParticleVariant(particles.BlendAlpha, false, false)
-					deriveParticleVariant(particles.BlendAdditive, false, false)
+					deriveParticleVariant(particles.BlendAlpha, false, false, false, false)
+					deriveParticleVariant(particles.BlendAdditive, false, false, false, false)
 				}
 			}
 			if o.Label3D != nil {
@@ -959,7 +970,7 @@ func DerivePipelineManifest(scenes, prefabs []*sceneformat.SceneDoc, materials [
 			}
 			flipbook := em.Emitter.Flipbook.Active()
 			textured := em.Texture != nil || flipbook
-			deriveParticleVariant(em.Emitter.Blend, textured, flipbook)
+			deriveParticleVariant(em.Emitter.Blend, textured, flipbook, em.Emitter.HasHDRIntensity(), em.Emitter.EffectiveDepthWrite())
 		}
 		for _, l := range b.Labels3D {
 			if l != nil {
@@ -982,7 +993,7 @@ func DerivePipelineManifest(scenes, prefabs []*sceneformat.SceneDoc, materials [
 			continue
 		}
 		flipbook := em.Flipbook.Active()
-		deriveParticleVariant(em.Blend, flipbook, flipbook)
+		deriveParticleVariant(em.Blend, flipbook, flipbook, em.HasHDRIntensity(), em.EffectiveDepthWrite())
 	}
 
 	if hasSSAO {
@@ -1344,7 +1355,10 @@ func (r *Renderer) prewarmVariant(v render3d.PipelineVariant) error {
 		flipbook := slices.Contains(v.MaterialFeatures, "flipbook")
 		textured := slices.Contains(v.MaterialFeatures, "textured") || flipbook
 		hdr := slices.Contains(v.MaterialFeatures, "hdr")
-		depthWrite := slices.Contains(v.MaterialFeatures, "depth_write") || blend == particles.BlendOpaque
+		depthWrite := blend == particles.BlendOpaque
+		if v.DepthWrite != nil {
+			depthWrite = *v.DepthWrite
+		}
 		prev := r.shading
 		r.shading = s
 		_, err := r.ensureParticlePipeline(blend, textured, flipbook, hdr, depthWrite, 0)
@@ -1664,6 +1678,10 @@ func particleBlendManifestName(b particles.ParticleBlendMode) string {
 		return "additive"
 	case particles.BlendPremultiplied:
 		return "premultiplied"
+	case particles.BlendMultiply:
+		return "multiply"
+	case particles.BlendOpaque:
+		return "opaque"
 	default:
 		return "alpha"
 	}

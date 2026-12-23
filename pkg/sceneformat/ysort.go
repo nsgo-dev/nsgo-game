@@ -21,6 +21,7 @@ type ysortSegment struct {
 
 type ysortKey struct {
 	docOrder int
+	subOrder int
 	segCount int
 	segs     [6]ysortSegment
 	extra    []ysortSegment
@@ -89,7 +90,10 @@ func compareYSortKey(a, b ysortKey) int {
 	if a.segCount != b.segCount {
 		return cmp.Compare(a.segCount, b.segCount)
 	}
-	return cmp.Compare(a.docOrder, b.docOrder)
+	if c := cmp.Compare(a.docOrder, b.docOrder); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.subOrder, b.subOrder)
 }
 
 func (l *BuiltLayer) needsYSort() bool {
@@ -337,24 +341,51 @@ func appendScopeYSortSegments(
 	}
 }
 
-func (l *BuiltLayer) objectYSortKey(bo *BuiltObject, docOrder int, orderByObj map[*BuiltObject]int) ysortKey {
-	return objectYSortKeyFromRoot(l, nil, false, bo, docOrder, orderByObj)
+func drawableEffectiveZ(dr layerDrawable) int {
+	if dr.emitter != nil {
+		return dr.emitter.emitterZ
+	}
+	if dr.effect != nil && dr.effect.Effect != nil {
+		return dr.effect.emitterZ + dr.effect.Effect.SlotZ(dr.effectSlot)
+	}
+	if owner := dr.owner(); owner != nil {
+		return owner.WorldZ
+	}
+	return dr.z
 }
 
-// objectYSortKeyFromRoot builds a deterministic lexicographical sort key for bo
+func (l *BuiltLayer) objectYSortKey(bo *BuiltObject, docOrder int, orderByObj map[*BuiltObject]int) ysortKey {
+	z := 0
+	if bo != nil {
+		z = bo.WorldZ
+	}
+	return objectYSortKeyFromRootWithZ(l, nil, false, bo, z, docOrder, 0, orderByObj)
+}
+
+func (l *BuiltLayer) drawableYSortKey(dr layerDrawable, effectiveZ int, docOrder int, orderByObj map[*BuiltObject]int) ysortKey {
+	subOrder := 0
+	if dr.effect != nil {
+		subOrder = dr.effectSlot
+	}
+	return objectYSortKeyFromRootWithZ(l, nil, false, dr.owner(), effectiveZ, docOrder, subOrder, orderByObj)
+}
+
+// objectYSortKeyFromRootWithZ builds a deterministic lexicographical sort key for bo
 // within either the layer (root == nil) or an isolated CanvasGroup / ClipChildren
 // subtree (root != nil). CanvasGroup and ClipChildren objects act as isolation
 // boundaries so descendants sort inside their container's outer position/Z, and
 // ClipChildren parents always precede their clipped children.
-func objectYSortKeyFromRoot(
+func objectYSortKeyFromRootWithZ(
 	l *BuiltLayer,
 	root *BuiltObject,
 	clipChildRoot bool,
 	bo *BuiltObject,
+	effectiveZ int,
 	docOrder int,
+	subOrder int,
 	orderByObj map[*BuiltObject]int,
 ) ysortKey {
-	k := ysortKey{docOrder: docOrder}
+	k := ysortKey{docOrder: docOrder, subOrder: subOrder}
 	if bo == nil {
 		return k
 	}
@@ -412,7 +443,7 @@ func objectYSortKeyFromRoot(
 			}
 		}
 		if boundary < 0 {
-			appendScopeYSortSegments(&k, chain[idx:], bo.WorldZ, inYSort, curGroup, layerOrigin, allowTopLevelDetach, docOrder, orderByObj)
+			appendScopeYSortSegments(&k, chain[idx:], effectiveZ, inYSort, curGroup, layerOrigin, allowTopLevelDetach, docOrder, orderByObj)
 			break
 		}
 
@@ -488,13 +519,7 @@ func (l *BuiltLayer) rebuildZOrder() {
 	orderByObj := l.indexTreeOrder()
 	sortDrawables := func(list []layerDrawable) {
 		for i := range list {
-			if em := list[i].emitter; em != nil {
-				list[i].z = em.emitterZ
-			} else if eff := list[i].effect; eff != nil && eff.Effect != nil {
-				list[i].z = eff.emitterZ + eff.Effect.SlotZ(list[i].effectSlot)
-			} else if owner := list[i].owner(); owner != nil {
-				list[i].z = owner.WorldZ
-			}
+			list[i].z = drawableEffectiveZ(list[i])
 		}
 		slices.SortStableFunc(list, func(a, b layerDrawable) int {
 			if c := cmp.Compare(a.z, b.z); c != 0 {
@@ -502,6 +527,9 @@ func (l *BuiltLayer) rebuildZOrder() {
 			}
 			oa, ob := a.owner(), b.owner()
 			if oa == ob {
+				if a.effect != nil && a.effect == b.effect {
+					return cmp.Compare(a.effectSlot, b.effectSlot)
+				}
 				return 0
 			}
 			return cmp.Compare(orderByObj[oa], orderByObj[ob])
@@ -567,12 +595,17 @@ func (bo *BuiltObject) drawSubtreeDrawables(
 		if !owner.Active() {
 			continue
 		}
-		dr.z = owner.WorldZ
+		z := drawableEffectiveZ(dr)
+		dr.z = z
 		docOrd, ok := orderByObj[owner]
 		if !ok {
 			docOrd = len(orderByObj)
 		}
-		k := objectYSortKeyFromRoot(nil, bo, clipChildRoot, owner, docOrd, orderByObj)
+		subOrd := 0
+		if dr.effect != nil {
+			subOrd = dr.effectSlot
+		}
+		k := objectYSortKeyFromRootWithZ(nil, bo, clipChildRoot, owner, z, docOrd, subOrd, orderByObj)
 		entries = append(entries, layerYSortEntry{
 			kind:     ysortEntryDrawable,
 			key:      k,
@@ -758,7 +791,7 @@ func (l *BuiltLayer) buildYSortEntries(view *tilemap.Camera, interleaveMap, hasZ
 		if !owner.Active() {
 			continue
 		}
-		z := owner.WorldZ
+		z := drawableEffectiveZ(dr)
 		if hasZ && z != targetZ {
 			continue
 		}
@@ -767,7 +800,7 @@ func (l *BuiltLayer) buildYSortEntries(view *tilemap.Camera, interleaveMap, hasZ
 		if !ok {
 			docOrd = len(orderByObj)
 		}
-		k := l.objectYSortKey(owner, docOrd, orderByObj)
+		k := l.drawableYSortKey(dr, z, docOrd, orderByObj)
 		entries = append(entries, layerYSortEntry{
 			kind:     ysortEntryDrawable,
 			key:      k,

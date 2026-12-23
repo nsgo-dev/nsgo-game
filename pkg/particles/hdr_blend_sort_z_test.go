@@ -139,6 +139,57 @@ func TestBillboardHorizontalFixedVelocityAndStretchClamps(t *testing.T) {
 		if math.Abs(float64(upFast.Len()-2.0)) > 1e-4 {
 			t.Fatalf("fast stretched length = %v, want 2.0 (size 0.5 * stretchMax 4.0)", upFast.Len())
 		}
+
+		// Verify Bounds() respects StretchMin and StretchMax.
+		eSlow := particles.NewEmitter3D(particles.Emitter3DConfig{
+			Billboard:     particles.BillboardStretched,
+			StretchFactor: 0.01,
+			StretchMin:    10.0,
+			LifetimeMin:   time.Second,
+			LifetimeMax:   time.Second,
+			SizeMin:       1,
+			SizeMax:       1,
+			Seed:          19,
+		})
+		eSlow.Emit(1, particles.EmitParams3D{
+			HasPosition: true,
+			Position:    math3d.Vec3{},
+			HasVelocity: true,
+			Velocity:    math3d.Vec3{X: 0.1, Y: 0, Z: 0},
+		})
+		bSlow, ok := eSlow.Bounds()
+		if !ok {
+			t.Fatal("eSlow.Bounds() returned false")
+		}
+		// Unclamped radius would be ~0.5*(1+1.001)=1.0; StretchMin=10 gives 0.5*(1+10)=5.5.
+		if bSlow.Max.X < 5.0 {
+			t.Fatalf("eSlow.Bounds().Max.X = %v, want >= 5.0 with StretchMin=10", bSlow.Max.X)
+		}
+
+		eFast := particles.NewEmitter3D(particles.Emitter3DConfig{
+			Billboard:     particles.BillboardStretched,
+			StretchFactor: 1.0,
+			StretchMax:    2.0,
+			LifetimeMin:   time.Second,
+			LifetimeMax:   time.Second,
+			SizeMin:       1,
+			SizeMax:       1,
+			Seed:          21,
+		})
+		eFast.Emit(1, particles.EmitParams3D{
+			HasPosition: true,
+			Position:    math3d.Vec3{},
+			HasVelocity: true,
+			Velocity:    math3d.Vec3{X: 1000, Y: 0, Z: 0},
+		})
+		bFast, ok := eFast.Bounds()
+		if !ok {
+			t.Fatal("eFast.Bounds() returned false")
+		}
+		// Unclamped radius would be ~500; StretchMax=2 clamps radius to 0.5*(1+2)=1.5.
+		if bFast.Max.X > 2.0 {
+			t.Fatalf("eFast.Bounds().Max.X = %v, want <= 2.0 with StretchMax=2", bFast.Max.X)
+		}
 	})
 }
 
