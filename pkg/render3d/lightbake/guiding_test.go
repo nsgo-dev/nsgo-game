@@ -133,7 +133,10 @@ func TestPathGuidingUnbiased(t *testing.T) {
 	masked.scene.Meshes[3].Layer, masked.scene.Lights[1].ShadowMask = 4, 1
 	haired := passCase{"hair", hairRoom(), cases[0].cam, cases[0].opts}
 	haired.opts.Hair = &HairOptions{}
-	for _, c := range append(cases, masked, haired) {
+	// Paths scatter in volumes between the surfaces the guide learns at.
+	fogged := passCase{"volumes", fogRoom(cornerScene()), cases[0].cam, cases[0].opts}
+	fogged.opts.Volumes = &VolumeOptions{}
+	for _, c := range append(cases, masked, haired, fogged) {
 		if c.opts.DirectOnly || c.opts.AdaptiveError > 0 || c.name == "lens" {
 			continue
 		}
