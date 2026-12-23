@@ -2045,81 +2045,12 @@ func mergeCloneTilemapDoc(t *sceneformat.TilemapDoc) *sceneformat.TilemapDoc {
 	return &cp
 }
 
-func mergeCloneStringSlicePtr(p *[]string) *[]string {
-	if p == nil {
-		return nil
-	}
-	vl := make([]string, len(*p))
-	copy(vl, *p)
-	return &vl
-}
-
 func mergeCloneLayerOverride(lo sceneformat.LayerOverride) sceneformat.LayerOverride {
-	return sceneformat.LayerOverride{
-		Space:            lo.Space,
-		Order:            clonePtr(lo.Order),
-		Visible:          cloneBoolPtr(lo.Visible),
-		Tint:             clonePtr(lo.Tint),
-		Opacity:          cloneFloat32Ptr(lo.Opacity),
-		ParallaxX:        cloneFloat32Ptr(lo.ParallaxX),
-		ParallaxY:        cloneFloat32Ptr(lo.ParallaxY),
-		AutoscrollX:      cloneFloat32Ptr(lo.AutoscrollX),
-		AutoscrollY:      cloneFloat32Ptr(lo.AutoscrollY),
-		Scale:            cloneFloat32Ptr(lo.Scale),
-		Rotation:         cloneFloat32Ptr(lo.Rotation),
-		VisibilityLayers: mergeCloneStringSlicePtr(lo.VisibilityLayers),
-		LightMask:        clonePtr(lo.LightMask),
-		RepeatX:          cloneBoolPtr(lo.RepeatX),
-		RepeatY:          cloneBoolPtr(lo.RepeatY),
-		RepeatWidth:      cloneFloat32Ptr(lo.RepeatWidth),
-		RepeatHeight:     cloneFloat32Ptr(lo.RepeatHeight),
-		Tilemap:          mergeCloneTilemapDoc(lo.Tilemap),
-	}
+	return cloneLayerOverride(lo)
 }
 
 func mergeCloneObjectOverride(oo sceneformat.ObjectOverride) sceneformat.ObjectOverride {
-	return sceneformat.ObjectOverride{
-		Name:             clonePtr(oo.Name),
-		Prefab:           clonePtr(oo.Prefab),
-		X:                cloneFloat32Ptr(oo.X),
-		Y:                cloneFloat32Ptr(oo.Y),
-		PosZ:             cloneFloat32Ptr(oo.PosZ),
-		OriginX:          cloneFloat32Ptr(oo.OriginX),
-		OriginY:          cloneFloat32Ptr(oo.OriginY),
-		Rotation:         cloneFloat32Ptr(oo.Rotation),
-		RotX:             cloneFloat32Ptr(oo.RotX),
-		RotY:             cloneFloat32Ptr(oo.RotY),
-		RotZ:             cloneFloat32Ptr(oo.RotZ),
-		ScaleX:           cloneFloat32Ptr(oo.ScaleX),
-		ScaleY:           cloneFloat32Ptr(oo.ScaleY),
-		ScaleZ:           cloneFloat32Ptr(oo.ScaleZ),
-		Depth:            cloneFloat32Ptr(oo.Depth),
-		Mesh:             clonePtr(oo.Mesh),
-		Model:            clonePtr(oo.Model),
-		ModelNode:        clonePtr(oo.ModelNode),
-		ModelMesh:        clonePtr(oo.ModelMesh),
-		GridMap:          clonePtr(oo.GridMap),
-		Occluder:         cloneOccluderDoc(oo.Occluder),
-		FlipX:            cloneBoolPtr(oo.FlipX),
-		FlipY:            cloneBoolPtr(oo.FlipY),
-		Alpha:            cloneFloat32Ptr(oo.Alpha),
-		Modulate:         clonePtr(oo.Modulate),
-		SelfModulate:     clonePtr(oo.SelfModulate),
-		Visible:          cloneBoolPtr(oo.Visible),
-		VisibilityLayers: mergeCloneStringSlicePtr(oo.VisibilityLayers),
-		LightMask:        clonePtr(oo.LightMask),
-		Z:                clonePtr(oo.Z),
-		Sprite:           cloneSprite(oo.Sprite),
-		Material:         clonePtr(oo.Material),
-		Particles:        cloneParticlesRef(oo.Particles),
-		Light:            oo.Light.Clone(),
-		Camera:           oo.Camera.Clone(),
-		Components:       cloneMap(oo.Components),
-		Properties:       cloneMap(oo.Properties),
-
-		ModelLights:         clonePtr(oo.ModelLights),
-		ModelLightIntensity: cloneFloat32Ptr(oo.ModelLightIntensity),
-	}
+	return cloneResolvedObjectOverride(oo)
 }
 
 func applyTilemapFieldFrom(dst **sceneformat.TilemapDoc, src *sceneformat.TilemapDoc, field string) {
@@ -2364,109 +2295,349 @@ func applyCamera3DFieldFrom(dst **sceneformat.Camera3DDoc, src *sceneformat.Came
 	}
 }
 
+// applyLayerOverrideFieldFrom resolves the layer override conflict at field, a path Merge reports, in favor of src. Paths below tilemap copy just that part; any other path copies src's whole field.
+func applyLayerOverrideFieldFrom(dst, src *sceneformat.LayerOverride, field string) {
+	if field == "" {
+		*dst = mergeCloneLayerOverride(*src)
+		return
+	}
+	root, sub, nested := strings.Cut(field, ".")
+	if nested && root == "tilemap" {
+		applyTilemapFieldFrom(&dst.Tilemap, src.Tilemap, sub)
+		return
+	}
+	copyLayerOverrideField(dst, cloneLayerOverride(*src), root)
+}
+
+// copyLayerOverrideField sets the field of dst whose YAML name is key to src's, reporting whether key names a field; callers pass an src they own.
+func copyLayerOverrideField(dst *sceneformat.LayerOverride, src sceneformat.LayerOverride, key string) bool {
+	switch key {
+	case "space":
+		dst.Space = src.Space
+	case "order":
+		dst.Order = src.Order
+	case "visible":
+		dst.Visible = src.Visible
+	case "tint":
+		dst.Tint = src.Tint
+	case "opacity":
+		dst.Opacity = src.Opacity
+	case "parallaxX":
+		dst.ParallaxX = src.ParallaxX
+	case "parallaxY":
+		dst.ParallaxY = src.ParallaxY
+	case "autoscrollX":
+		dst.AutoscrollX = src.AutoscrollX
+	case "autoscrollY":
+		dst.AutoscrollY = src.AutoscrollY
+	case "scale":
+		dst.Scale = src.Scale
+	case "rotation":
+		dst.Rotation = src.Rotation
+	case "visibilityLayers":
+		dst.VisibilityLayers = src.VisibilityLayers
+	case "lightMask":
+		dst.LightMask = src.LightMask
+	case "repeatX":
+		dst.RepeatX = src.RepeatX
+	case "repeatY":
+		dst.RepeatY = src.RepeatY
+	case "repeatWidth":
+		dst.RepeatWidth = src.RepeatWidth
+	case "repeatHeight":
+		dst.RepeatHeight = src.RepeatHeight
+	case "ignoreCameraZoom":
+		dst.IgnoreCameraZoom = src.IgnoreCameraZoom
+	case "ignoreCameraRotation":
+		dst.IgnoreCameraRotation = src.IgnoreCameraRotation
+	case "limitBeginX":
+		dst.LimitBeginX = src.LimitBeginX
+	case "limitBeginY":
+		dst.LimitBeginY = src.LimitBeginY
+	case "limitEndX":
+		dst.LimitEndX = src.LimitEndX
+	case "limitEndY":
+		dst.LimitEndY = src.LimitEndY
+	case "followViewport":
+		dst.FollowViewport = src.FollowViewport
+	case "followViewportScale":
+		dst.FollowViewportScale = src.FollowViewportScale
+	case "isolate":
+		dst.Isolate = src.Isolate
+	case "cacheAsTexture":
+		dst.CacheAsTexture = src.CacheAsTexture
+	case "ySort":
+		dst.YSort = src.YSort
+	case "ySortOrigin":
+		dst.YSortOrigin = src.YSortOrigin
+	case "tilemap":
+		dst.Tilemap = src.Tilemap
+	default:
+		return false
+	}
+	return true
+}
+
+// applyObjectOverrideFieldFrom resolves the override conflict at field, a path Merge reports, in favor of src. Paths below occluder, sprite, particles, light, camera, components, properties, parameters and limits copy just that part; a path below any other field copies src's whole field.
 func applyObjectOverrideFieldFrom(dst, src *sceneformat.ObjectOverride, field string) {
 	if dst == nil || src == nil {
 		return
 	}
-	switch field {
-	case "":
+	if field == "" {
 		*dst = mergeCloneObjectOverride(*src)
-	case "name":
-		dst.Name = clonePtr(src.Name)
-	case "prefab":
-		dst.Prefab = clonePtr(src.Prefab)
-	case "x":
-		dst.X = cloneFloat32Ptr(src.X)
-	case "y":
-		dst.Y = cloneFloat32Ptr(src.Y)
-	case "posZ":
-		dst.PosZ = cloneFloat32Ptr(src.PosZ)
-	case "originX":
-		dst.OriginX = cloneFloat32Ptr(src.OriginX)
-	case "originY":
-		dst.OriginY = cloneFloat32Ptr(src.OriginY)
-	case "rotation":
-		dst.Rotation = cloneFloat32Ptr(src.Rotation)
-	case "rotX":
-		dst.RotX = cloneFloat32Ptr(src.RotX)
-	case "rotY":
-		dst.RotY = cloneFloat32Ptr(src.RotY)
-	case "rotZ":
-		dst.RotZ = cloneFloat32Ptr(src.RotZ)
-	case "scaleX":
-		dst.ScaleX = cloneFloat32Ptr(src.ScaleX)
-	case "scaleY":
-		dst.ScaleY = cloneFloat32Ptr(src.ScaleY)
-	case "scaleZ":
-		dst.ScaleZ = cloneFloat32Ptr(src.ScaleZ)
-	case "depth":
-		dst.Depth = cloneFloat32Ptr(src.Depth)
-	case "mesh":
-		dst.Mesh = clonePtr(src.Mesh)
-	case "model":
-		dst.Model = clonePtr(src.Model)
-	case "modelNode":
-		dst.ModelNode = clonePtr(src.ModelNode)
-	case "modelMesh":
-		dst.ModelMesh = clonePtr(src.ModelMesh)
-	case "modelLights":
-		dst.ModelLights = clonePtr(src.ModelLights)
-	case "modelLightIntensity":
-		dst.ModelLightIntensity = cloneFloat32Ptr(src.ModelLightIntensity)
-	case "gridMap":
-		dst.GridMap = clonePtr(src.GridMap)
-	case "occluder":
-		dst.Occluder = cloneOccluderDoc(src.Occluder)
-	case "flipX":
-		dst.FlipX = cloneBoolPtr(src.FlipX)
-	case "flipY":
-		dst.FlipY = cloneBoolPtr(src.FlipY)
-	case "alpha":
-		dst.Alpha = cloneFloat32Ptr(src.Alpha)
-	case "modulate":
-		dst.Modulate = clonePtr(src.Modulate)
-	case "selfModulate":
-		dst.SelfModulate = clonePtr(src.SelfModulate)
-	case "visible":
-		dst.Visible = cloneBoolPtr(src.Visible)
-	case "visibilityLayers":
-		dst.VisibilityLayers = mergeCloneStringSlicePtr(src.VisibilityLayers)
-	case "lightMask":
-		dst.LightMask = clonePtr(src.LightMask)
-	case "z":
-		dst.Z = clonePtr(src.Z)
-	case "sprite":
-		dst.Sprite = cloneSprite(src.Sprite)
-	case "material":
-		dst.Material = clonePtr(src.Material)
-	case "particles":
-		dst.Particles = cloneParticlesRef(src.Particles)
-	case "light":
-		dst.Light = src.Light.Clone()
-	case "camera":
-		dst.Camera = src.Camera.Clone()
-	case "components":
-		dst.Components = cloneMap(src.Components)
-	case "properties":
-		dst.Properties = cloneMap(src.Properties)
-	default:
-		switch {
-		case strings.HasPrefix(field, "occluder."):
-			applyOccluderFieldFrom(&dst.Occluder, src.Occluder, strings.TrimPrefix(field, "occluder."))
-		case strings.HasPrefix(field, "sprite."):
-			applySpriteFieldFrom(&dst.Sprite, src.Sprite, strings.TrimPrefix(field, "sprite."))
-		case strings.HasPrefix(field, "particles."):
-			applyParticlesFieldFrom(&dst.Particles, src.Particles, strings.TrimPrefix(field, "particles."))
-		case strings.HasPrefix(field, "light."):
-			applyLightFieldFrom(&dst.Light, src.Light, strings.TrimPrefix(field, "light."))
-		case strings.HasPrefix(field, "camera."):
-			applyCamera3DFieldFrom(&dst.Camera, src.Camera, strings.TrimPrefix(field, "camera."))
-		case strings.HasPrefix(field, "components."):
-			applyAnyMapPathFrom(&dst.Components, src.Components, strings.TrimPrefix(field, "components."))
-		case strings.HasPrefix(field, "properties."):
-			applyAnyMapPathFrom(&dst.Properties, src.Properties, strings.TrimPrefix(field, "properties."))
+		return
+	}
+	root, sub, nested := strings.Cut(field, ".")
+	if nested {
+		switch root {
+		case "occluder":
+			applyOccluderFieldFrom(&dst.Occluder, src.Occluder, sub)
+			return
+		case "sprite":
+			applySpriteFieldFrom(&dst.Sprite, src.Sprite, sub)
+			return
+		case "particles":
+			applyParticlesFieldFrom(&dst.Particles, src.Particles, sub)
+			return
+		case "light":
+			applyLightFieldFrom(&dst.Light, src.Light, sub)
+			return
+		case "camera":
+			applyCamera3DFieldFrom(&dst.Camera, src.Camera, sub)
+			return
+		case "components":
+			applyAnyMapPathFrom(&dst.Components, src.Components, sub)
+			return
+		case "properties":
+			applyAnyMapPathFrom(&dst.Properties, src.Properties, sub)
+			return
+		case "parameters":
+			applyAnyMapPathFrom(&dst.Parameters, src.Parameters, sub)
+			return
+		case "limits":
+			applyTransformLimitFrom(&dst.Limits, src.Limits, sub)
+			return
 		}
 	}
+	copyObjectOverrideField(dst, cloneResolvedObjectOverride(*src), root)
+}
+
+// applyTransformLimitFrom copies the limit of the property keyPath ("x", or "x.min" below it) names from src into *dst, removing it from *dst when src has none.
+func applyTransformLimitFrom(dst *map[string]sceneformat.TransformLimit, src map[string]sceneformat.TransformLimit, keyPath string) {
+	key, _, _ := strings.Cut(keyPath, ".")
+	lim, ok := src[key]
+	if !ok {
+		delete(*dst, key)
+		if len(*dst) == 0 {
+			*dst = nil
+		}
+		return
+	}
+	if *dst == nil {
+		*dst = make(map[string]sceneformat.TransformLimit)
+	}
+	(*dst)[key] = lim.Clone()
+}
+
+// copyObjectOverrideField sets the field of dst whose YAML name is key to src's, reporting whether key names a field; callers pass an src they own.
+func copyObjectOverrideField(dst *sceneformat.ObjectOverride, src sceneformat.ObjectOverride, key string) bool {
+	switch key {
+	case "name":
+		dst.Name = src.Name
+	case "prefab":
+		dst.Prefab = src.Prefab
+	case "groups":
+		dst.Groups = src.Groups
+	case "x":
+		dst.X = src.X
+	case "y":
+		dst.Y = src.Y
+	case "z":
+		dst.Z = src.Z
+	case "posZ":
+		dst.PosZ = src.PosZ
+	case "originX":
+		dst.OriginX = src.OriginX
+	case "originY":
+		dst.OriginY = src.OriginY
+	case "rotation":
+		dst.Rotation = src.Rotation
+	case "rotX":
+		dst.RotX = src.RotX
+	case "rotY":
+		dst.RotY = src.RotY
+	case "rotZ":
+		dst.RotZ = src.RotZ
+	case "scaleX":
+		dst.ScaleX = src.ScaleX
+	case "scaleY":
+		dst.ScaleY = src.ScaleY
+	case "scaleZ":
+		dst.ScaleZ = src.ScaleZ
+	case "skewX":
+		dst.SkewX = src.SkewX
+	case "skewY":
+		dst.SkewY = src.SkewY
+	case "topLevel":
+		dst.TopLevel = src.TopLevel
+	case "limits":
+		dst.Limits = src.Limits
+	case "depth":
+		dst.Depth = src.Depth
+	case "mesh":
+		dst.Mesh = src.Mesh
+	case "subdivide":
+		dst.Subdivide = src.Subdivide
+	case "model":
+		dst.Model = src.Model
+	case "modelNode":
+		dst.ModelNode = src.ModelNode
+	case "modelMesh":
+		dst.ModelMesh = src.ModelMesh
+	case "array":
+		dst.Array = src.Array
+	case "morphWeights":
+		dst.MorphWeights = src.MorphWeights
+	case "nodeMasks":
+		dst.NodeMasks = src.NodeMasks
+	case "modelLights":
+		dst.ModelLights = src.ModelLights
+	case "modelLightIntensity":
+		dst.ModelLightIntensity = src.ModelLightIntensity
+	case "gridMap":
+		dst.GridMap = src.GridMap
+	case "gridMapColliders":
+		dst.GridMapColliders = src.GridMapColliders
+	case "terrain":
+		dst.Terrain = src.Terrain
+	case "occluder":
+		dst.Occluder = src.Occluder
+	case "castShadow":
+		dst.CastShadow = src.CastShadow
+	case "rayVisibility":
+		dst.RayVisibility = src.RayVisibility
+	case "holdout":
+		dst.Holdout = src.Holdout
+	case "shadowCatcher":
+		dst.ShadowCatcher = src.ShadowCatcher
+	case "receiveShadow":
+		dst.ReceiveShadow = src.ReceiveShadow
+	case "layers":
+		dst.Layers = src.Layers
+	case "visibilityRange":
+		dst.VisibilityRange = src.VisibilityRange
+	case "skipOcclusion":
+		dst.SkipOcclusion = src.SkipOcclusion
+	case "deform":
+		dst.Deform = src.Deform
+	case "extraCullMargin":
+		dst.ExtraCullMargin = src.ExtraCullMargin
+	case "flipX":
+		dst.FlipX = src.FlipX
+	case "flipY":
+		dst.FlipY = src.FlipY
+	case "alpha":
+		dst.Alpha = src.Alpha
+	case "modulate":
+		dst.Modulate = src.Modulate
+	case "selfModulate":
+		dst.SelfModulate = src.SelfModulate
+	case "visible":
+		dst.Visible = src.Visible
+	case "visibilityLayers":
+		dst.VisibilityLayers = src.VisibilityLayers
+	case "tint":
+		dst.Tint = src.Tint
+	case "lightMask":
+		dst.LightMask = src.LightMask
+	case "clipChildren":
+		dst.ClipChildren = src.ClipChildren
+	case "canvasGroup":
+		dst.CanvasGroup = src.CanvasGroup
+	case "backBufferCopy":
+		dst.BackBufferCopy = src.BackBufferCopy
+	case "graphics2d":
+		dst.Graphics2D = src.Graphics2D
+	case "zAsRelative":
+		dst.ZAsRelative = src.ZAsRelative
+	case "ySort":
+		dst.YSort = src.YSort
+	case "ySortOrigin":
+		dst.YSortOrigin = src.YSortOrigin
+	case "sprite":
+		dst.Sprite = src.Sprite
+	case "material":
+		dst.Material = src.Material
+	case "localMaterial":
+		dst.LocalMaterial = src.LocalMaterial
+	case "materialOverlay":
+		dst.MaterialOverlay = src.MaterialOverlay
+	case "shaderParams":
+		dst.ShaderParams = src.ShaderParams
+	case "particles":
+		dst.Particles = src.Particles
+	case "light":
+		dst.Light = src.Light
+	case "camera":
+		dst.Camera = src.Camera
+	case "reflectionProbe":
+		dst.ReflectionProbe = src.ReflectionProbe
+	case "planarReflectionProbe":
+		dst.PlanarReflectionProbe = src.PlanarReflectionProbe
+	case "lightProbeGrid":
+		dst.LightProbeGrid = src.LightProbeGrid
+	case "fogVolume":
+		dst.FogVolume = src.FogVolume
+	case "smokeDomain":
+		dst.SmokeDomain = src.SmokeDomain
+	case "liquidDomain":
+		dst.LiquidDomain = src.LiquidDomain
+	case "softBody3d":
+		dst.SoftBody3D = src.SoftBody3D
+	case "csg":
+		dst.CSG = src.CSG
+	case "skin":
+		dst.Skin = src.Skin
+	case "sound":
+		dst.Sound = src.Sound
+	case "soundZone":
+		dst.SoundZone = src.SoundZone
+	case "soundPortal":
+		dst.SoundPortal = src.SoundPortal
+	case "acousticMaterial":
+		dst.AcousticMaterial = src.AcousticMaterial
+	case "lightmap":
+		dst.Lightmap = src.Lightmap
+	case "decal":
+		dst.Decal = src.Decal
+	case "fur":
+		dst.Fur = src.Fur
+	case "particles3d":
+		dst.Particles3D = src.Particles3D
+	case "label3d":
+		dst.Label3D = src.Label3D
+	case "sprite3d":
+		dst.Sprite3D = src.Sprite3D
+	case "path3d":
+		dst.Path3D = src.Path3D
+	case "script":
+		dst.Script = src.Script
+	case "components":
+		dst.Components = src.Components
+	case "properties":
+		dst.Properties = src.Properties
+	case "parameters":
+		dst.Parameters = src.Parameters
+	case "alwaysLoaded":
+		dst.AlwaysLoaded = src.AlwaysLoaded
+	case "grid":
+		dst.Grid = src.Grid
+	case "dataLayers":
+		dst.DataLayers = src.DataLayers
+	default:
+		return false
+	}
+	return true
 }
 
 func mergeConnectionLabels(conns []sceneformat.ConnectionDoc) []string {
@@ -2654,48 +2825,7 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 			return nil
 		}
 		for _, c := range item.Conflicts {
-			switch {
-			case c.Field == "":
-				cur = mergeCloneLayerOverride(srcLO)
-			case c.Field == "space":
-				cur.Space = srcLO.Space
-			case c.Field == "order":
-				cur.Order = clonePtr(srcLO.Order)
-			case c.Field == "visible":
-				cur.Visible = cloneBoolPtr(srcLO.Visible)
-			case c.Field == "tint":
-				cur.Tint = clonePtr(srcLO.Tint)
-			case c.Field == "opacity":
-				cur.Opacity = cloneFloat32Ptr(srcLO.Opacity)
-			case c.Field == "parallaxX":
-				cur.ParallaxX = cloneFloat32Ptr(srcLO.ParallaxX)
-			case c.Field == "parallaxY":
-				cur.ParallaxY = cloneFloat32Ptr(srcLO.ParallaxY)
-			case c.Field == "autoscrollX":
-				cur.AutoscrollX = cloneFloat32Ptr(srcLO.AutoscrollX)
-			case c.Field == "autoscrollY":
-				cur.AutoscrollY = cloneFloat32Ptr(srcLO.AutoscrollY)
-			case c.Field == "scale":
-				cur.Scale = cloneFloat32Ptr(srcLO.Scale)
-			case c.Field == "rotation":
-				cur.Rotation = cloneFloat32Ptr(srcLO.Rotation)
-			case c.Field == "visibilityLayers":
-				cur.VisibilityLayers = mergeCloneStringSlicePtr(srcLO.VisibilityLayers)
-			case c.Field == "lightMask":
-				cur.LightMask = clonePtr(srcLO.LightMask)
-			case c.Field == "repeatX":
-				cur.RepeatX = cloneBoolPtr(srcLO.RepeatX)
-			case c.Field == "repeatY":
-				cur.RepeatY = cloneBoolPtr(srcLO.RepeatY)
-			case c.Field == "repeatWidth":
-				cur.RepeatWidth = cloneFloat32Ptr(srcLO.RepeatWidth)
-			case c.Field == "repeatHeight":
-				cur.RepeatHeight = cloneFloat32Ptr(srcLO.RepeatHeight)
-			case c.Field == "tilemap":
-				cur.Tilemap = mergeCloneTilemapDoc(srcLO.Tilemap)
-			case strings.HasPrefix(c.Field, "tilemap."):
-				applyTilemapFieldFrom(&cur.Tilemap, srcLO.Tilemap, strings.TrimPrefix(c.Field, "tilemap."))
-			}
+			applyLayerOverrideFieldFrom(&cur, &srcLO, c.Field)
 		}
 		doc.LayerOverrides[key] = cur
 
