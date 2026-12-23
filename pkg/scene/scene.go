@@ -866,6 +866,7 @@ func (l *Layer) drawWithStatsAndTintZ(d *core.Drawing, cam *tilemap.Camera, stat
 							Shader:        it.Batch.Shader,
 							ColorMatrix:   it.Batch.ColorMatrix,
 							ReduceFlashes: it.Batch.ReduceFlashes,
+							Alpha:         it.Batch.Alpha,
 						}
 						for _, sp := range it.Batch.Sprites {
 							if sp != nil && sp.Z == targetZ {
