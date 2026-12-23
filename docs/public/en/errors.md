@@ -57,7 +57,7 @@ Values kept in `core.Storage`, such as input bindings, debug tunables and save s
 | `tooling/refs` | `ParseIndex` | Project index paths, ordering, UIDs and SHA-256 digests, by field |
 | `particles` | `UnmarshalConfigYAML`, `UnmarshalConfigJSON`, `LoadConfigFile`, `LoadConfigFS`, `HotConfig` | Decode errors, durations, colors and enumerations, by field or at the value's line |
 | `skeletal` | `Load` | Bones, slots, skins and keyframes, by field |
-| `anim3d` | `LoadEventsSidecar`, `LoadEventsFromGLTFExtras` | Decode errors and sidecar schema rules, by field |
+| `anim3d` | `LoadEventsSidecar`, `LoadEventsFromGLTFExtras`, `LoadPairsFromGLTFExtras` | Decode errors, sidecar schema rules and `nsgo_pair` rules, by field |
 | `animclip` | `ParseStateMachine` | State machine states, transitions and parameters, by field; `*StateMachineError` stays in the chain |
 | `sprite` | `LoadAtlas` | Frames, frame tags and nine-slices, by field |
 | `tilemap` | `LoadTiled`, `LoadLDtk`, `LoadLDtkAll` | Map, tilesets (an external tileset names its own file), layers, objects and properties, by field |

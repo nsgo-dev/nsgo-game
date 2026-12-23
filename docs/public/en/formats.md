@@ -6019,6 +6019,46 @@ JSON string tables use the same template syntax as YAML string tables (plain and
 }
 ```
 
+<!-- format: anim3d#pair -->
+### Paired clips
+
+| Files | Version | Read and written by | Fields |
+| --- | --- | --- | --- |
+| The `extras.nsgo_pair` object of each glTF animation of a pair | none; unknown fields and duplicate keys refused | `anim3d.LoadPairsFromGLTFExtras`, `anim3d.ClipFromGLTF`; paired by `anim3d.NewClipPair` and `anim3d.Library.Pair` | [anim3d](anim3d.md#paired-animations) |
+
+`role` (`a` or `b`) and `partner` (the other animation's name) are required. `offset` is B's root relative to A's root at frame 0, on either animation or both (then equal within 1e-4): `translation` is three numbers (default zero) and `rotation` an `[x, y, z, w]` quaternion (default identity, normalized on load, never zero). The two animations must name each other, take opposite roles and last equally long within a millisecond.
+
+```json
+{
+  "animations": [
+    {
+      "name": "handshake_a",
+      "extras": {
+        "nsgo_pair": {
+          "role": "a",
+          "partner": "handshake_b",
+          "offset": {
+            "translation": [0, 0, -1.2],
+            "rotation": [0, 1, 0, 0]
+          }
+        },
+        "nsgo_events": [{"time": 0.6, "name": "grab"}]
+      }
+    },
+    {
+      "name": "handshake_b",
+      "extras": {
+        "nsgo_pair": {
+          "role": "b",
+          "partner": "handshake_a"
+        },
+        "nsgo_events": [{"time": 0.6, "name": "grab"}]
+      }
+    }
+  ]
+}
+```
+
 <!-- format: anim3d#bonemap -->
 ### Bone map
 

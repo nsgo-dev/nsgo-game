@@ -108,6 +108,8 @@ type JointTrack struct {
 }
 
 // Clip is a keyframed 3D skeletal and property animation clip.
+//
+// Pair is the clip's side of a paired two-character animation (see NewClipPair), or nil for an ordinary clip; ClipFromGLTF reads it from the animation's extras.nsgo_pair.
 type Clip struct {
 	Name        string
 	Duration    time.Duration
@@ -116,6 +118,7 @@ type Clip struct {
 	JointCount  int
 	Tracks      []JointTrack
 	Events      []ClipEvent
+	Pair        *ClipPairing
 	Pointers    []gltf.PointerChannel
 	morphs      []morphTrack
 	curves      map[int][]gltf.AnimationChannel

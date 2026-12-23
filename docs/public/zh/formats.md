@@ -6019,6 +6019,46 @@ JSON 字符串表与 YAML 字符串表使用相同的模板语法（普通与带
 }
 ```
 
+<!-- format: anim3d#pair -->
+### 配对片段
+
+| 文件 | 版本 | 读写函数 | 字段 |
+| --- | --- | --- | --- |
+| 配对中每个 glTF 动画的 `extras.nsgo_pair` 对象 | 无；拒绝未知字段与重复键 | `anim3d.LoadPairsFromGLTFExtras`、`anim3d.ClipFromGLTF`；由 `anim3d.NewClipPair` 与 `anim3d.Library.Pair` 配对 | [anim3d](anim3d.md#双人配对动画) |
+
+`role`（`a` 或 `b`）与 `partner`（另一个动画的名称）必填。`offset` 是第 0 帧时 B 的根相对 A 的根的变换，可写在任一动画上或两者都写（此时须在 1e-4 内一致）：`translation` 为三个数（默认为零），`rotation` 为 `[x, y, z, w]` 四元数（默认为单位旋转，加载时归一化，不能为零）。两个动画须互为 partner、角色相反，且长度相同（误差在一毫秒内）。
+
+```json
+{
+  "animations": [
+    {
+      "name": "handshake_a",
+      "extras": {
+        "nsgo_pair": {
+          "role": "a",
+          "partner": "handshake_b",
+          "offset": {
+            "translation": [0, 0, -1.2],
+            "rotation": [0, 1, 0, 0]
+          }
+        },
+        "nsgo_events": [{"time": 0.6, "name": "grab"}]
+      }
+    },
+    {
+      "name": "handshake_b",
+      "extras": {
+        "nsgo_pair": {
+          "role": "b",
+          "partner": "handshake_a"
+        },
+        "nsgo_events": [{"time": 0.6, "name": "grab"}]
+      }
+    }
+  ]
+}
+```
+
 <!-- format: anim3d#bonemap -->
 ### 骨骼映射
 

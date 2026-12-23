@@ -290,3 +290,35 @@ func ExampleGuessProfileBoneMap() {
 	// hand_l thigh_l [tail_01 tail_02]
 	// 12 roles unmapped
 }
+
+// A PairPlayer stands B at A's transform times the pair's offset and plays both clips on one clock, so a contact event authored on one frame fires for both characters on the same step.
+func ExamplePairPlayer() {
+	a := slide("hug_a", time.Second, 1, false)
+	b := slide("hug_b", time.Second, -1, false)
+	a.Pair = &anim3d.ClipPairing{Role: anim3d.PairRoleA, Partner: "hug_b"}
+	b.Pair = &anim3d.ClipPairing{Role: anim3d.PairRoleB, Partner: "hug_a", HasOffset: true,
+		Offset: math3d.Transform{Pos: math3d.Vec3{Z: -1}, Rot: math3d.QuatIdentity(), Scale: math3d.Vec3One()}}
+	a.AddEvent(anim3d.ClipEvent{Time: 0.5, Name: "contact"})
+	b.AddEvent(anim3d.ClipEvent{Time: 0.5, Name: "contact"})
+
+	pair, err := anim3d.NewClipPair(a, b)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	pp, _ := anim3d.NewPairPlayer(pair)
+	pp.EventsA().OnEvent(func(ev anim3d.FiredEvent) { fmt.Println("A:", ev.Event.Name, "at", pp.Time()) })
+	pp.EventsB().OnEvent(func(ev anim3d.FiredEvent) { fmt.Println("B:", ev.Event.Name, "at", pp.Time()) })
+	pp.Start(math3d.Transform{Pos: math3d.Vec3{X: 2}, Rot: math3d.QuatIdentity(), Scale: math3d.Vec3One()})
+	b0 := pp.WorldB().Pos
+	fmt.Printf("B stands at (%.0f, %.0f, %.0f)\n", b0.X, b0.Y, b0.Z)
+	for range 6 {
+		pp.Update(100 * time.Millisecond)
+	}
+	fmt.Printf("roots at %.1f and %.1f\n", pp.PoseA().Joints[0].Pos.X, pp.PoseB().Joints[0].Pos.X)
+	// Output:
+	// B stands at (2, 0, -1)
+	// A: contact at 500ms
+	// B: contact at 500ms
+	// roots at 0.6 and -0.6
+}

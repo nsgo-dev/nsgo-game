@@ -40,12 +40,7 @@ var (
 // Pose.Morphs, overriding an ordinary channel on the same node and path as
 // Player does.
 //
-// CUBICSPLINE channels extract their keyframe values; use Player directly when
-// exact TRS STEP or CUBICSPLINE interpolation or per-node
-// world and skin joint matrices are needed. Any timed events stored in the
-// animation's glTF extras (see LoadEventsFromGLTFExtras) are attached to the
-// returned Clip; malformed "events" or "nsgo_events" entries return a
-// *loaderr.Error instead of being dropped. Loop defaults to false.
+// CUBICSPLINE channels extract their keyframe values; use Player directly when exact TRS STEP or CUBICSPLINE interpolation or per-node world and skin joint matrices are needed. Any timed events stored in the animation's glTF extras (see LoadEventsFromGLTFExtras) are attached to the returned Clip, and paired-animation metadata in extras.nsgo_pair (see LoadPairsFromGLTFExtras) becomes Clip.Pair; malformed "events", "nsgo_events" or "nsgo_pair" entries return a *loaderr.Error instead of being dropped. Loop defaults to false.
 func ClipFromGLTF(doc *gltf.Document, animIndex int) (*Clip, error) {
 	return clipFromGLTF(doc, animIndex, false)
 }
@@ -240,6 +235,11 @@ func clipFromGLTF(doc *gltf.Document, animIndex int, preserveCurves bool) (*Clip
 			return nil, err
 		}
 		clip.Events = events
+		pairing, err := parseGLTFAnimationPair(animIndex, anim.Extras, nil)
+		if err != nil {
+			return nil, err
+		}
+		clip.Pair = pairing
 	}
 
 	return clip, nil

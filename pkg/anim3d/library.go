@@ -91,3 +91,22 @@ func (l *Library) Retarget(srcRig, dstRig *Rig, srcMap, dstMap *BoneMap, opts Re
 	}
 	return out, nil
 }
+
+// Pair returns the paired animation that the clip named name plays a side of, with the partner its pairing metadata names (see NewClipPair). name may be either clip of the pair. A missing clip, a clip without pairing metadata or a partner the library lacks is an error wrapping ErrClipPair.
+func (l *Library) Pair(name string) (ClipPair, error) {
+	c, ok := l.Clip(name)
+	if !ok {
+		return ClipPair{}, fmt.Errorf("%w: no clip %q in the library", ErrClipPair, name)
+	}
+	if c.Pair == nil {
+		return ClipPair{}, fmt.Errorf("%w: clip %q has no pairing metadata", ErrClipPair, name)
+	}
+	partner, ok := l.Clip(c.Pair.Partner)
+	if !ok {
+		return ClipPair{}, fmt.Errorf("%w: clip %q names partner %q, which is not in the library", ErrClipPair, name, c.Pair.Partner)
+	}
+	if c.Pair.Role == PairRoleB {
+		return NewClipPair(partner, c)
+	}
+	return NewClipPair(c, partner)
+}
