@@ -180,19 +180,19 @@ type StreamTrackOptions struct {
 // wrap-around with zero clicks or gaps. It satisfies nsgo/audio/sequence.Reader
 // and runs with zero steady-state heap allocations in ReadFrames.
 type StreamTrack struct {
-	src        AudioStream
-	srcRate    int
-	srcCh      int
-	outRate    int
-	outCh      int
-	rate       float64
-	step       float64
-	loop       bool
-	loopStart  int64
-	loopEnd    int64
-	ringBytes  int
-	ringFrames int
-	ring       []float32 // interleaved outCh samples, length ringFrames*outCh
+	src         AudioStream
+	srcRate     int
+	srcCh       int
+	outRate     int
+	outCh       int
+	rate        float64
+	step        float64
+	loop        bool
+	loopStart   int64
+	loopEnd     int64
+	ringBytes   int
+	ringFrames  int
+	ring        []float32 // interleaved outCh samples, length ringFrames*outCh
 	readScratch []float32 // reusable decode buffer in srcCh
 	foldScratch []float32 // reusable channel-fold buffer in outCh
 
@@ -409,7 +409,7 @@ func (t *StreamTrack) readResampled(dst []float32, wantFrames int) (int, error) 
 		// Retire frames that are strictly before the left edge of the sinc window.
 		keepLeft := max(int64(0), center-int64(hw)+1)
 		if keepLeft > t.ringHead {
-			t.ringHead = keepLeft
+			t.ringHead = min(keepLeft, t.ringTail)
 		}
 
 		// Refill the ring buffer until we have enough lookahead for the right half of the sinc kernel.

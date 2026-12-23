@@ -8,7 +8,6 @@ import (
 	"math"
 	"runtime"
 	"testing"
-	"time"
 
 	"github.com/mewkiz/flac"
 	"github.com/mewkiz/flac/frame"
@@ -125,7 +124,6 @@ func makeFLACFixture(t *testing.T, sampleRate, channels, bps, frames int, freqHz
 	scale := float64(uint64(1) << (bps - 1))
 	maxVal := int32(scale) - 1
 	ref := make([]float32, frames*channels)
-	blockNum := uint64(0)
 	for start := 0; start < frames; start += blockSize {
 		n := min(blockSize, frames-start)
 		subframes := make([]*frame.Subframe, channels)
@@ -166,8 +164,6 @@ func makeFLACFixture(t *testing.T, sampleRate, channels, bps, frames int, freqHz
 			},
 			Subframes: subframes,
 		}
-		blockNum++
-		_ = blockNum
 		if err := enc.WriteFrame(f); err != nil {
 			t.Fatalf("flac WriteFrame: %v", err)
 		}
@@ -362,62 +358,93 @@ func TestFLACStreamAndSeek(t *testing.T) {
 }
 
 func TestOggOpusStreamAndSeek(t *testing.T) {
-	data := makeOggOpusFixture(t, 2, 48000, 440) // 1 second stereo 48 kHz
-	st, err := sound.OpenStream(bytes.NewReader(data))
-	if err != nil {
-		t.Fatalf("OpenStream Ogg Opus: %v", err)
-	}
-	defer st.Close()
+	// Verify both a short single-page clip (200 ms = 9600 frames) and a multi-page clip (1 s = 48000 frames)
+	// drain every packet on the EOS page and match st.Frames() exactly.
+	for _, tc := range []struct {
+		name   string
+		frames int
+	}{
+		{"single_page_200ms", 9600},
+		{"multi_page_1s", 48000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := makeOggOpusFixture(t, 2, tc.frames, 440)
+			st, err := sound.OpenStream(bytes.NewReader(data))
+			if err != nil {
+				t.Fatalf("OpenStream Ogg Opus: %v", err)
+			}
+			defer st.Close()
 
-	if st.SampleRate() != 48000 || st.Channels() != 2 {
-		t.Fatalf("Opus metadata = (%d Hz, %d ch), want (48000, 2)", st.SampleRate(), st.Channels())
-	}
-	if st.Frames() <= 0 {
-		t.Fatalf("Opus Frames() = %d, want > 0", st.Frames())
-	}
+			if st.SampleRate() != 48000 || st.Channels() != 2 {
+				t.Fatalf("Opus metadata = (%d Hz, %d ch), want (48000, 2)", st.SampleRate(), st.Channels())
+			}
+			wantFrames := st.Frames()
+			if wantFrames <= 0 {
+				t.Fatalf("Opus Frames() = %d, want > 0", wantFrames)
+			}
 
-	buf := make([]float32, 1024*2)
-	var all []float32
-	for {
-		n, err := st.ReadFrames(buf)
-		all = append(all, buf[:n*2]...)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			t.Fatalf("Opus ReadFrames: %v", err)
-		}
-	}
-	gotFrames := len(all) / 2
-	if gotFrames < 46000 || gotFrames > 49000 {
-		t.Fatalf("Opus decoded %d frames, want ~48000", gotFrames)
-	}
-	// Verify 440 Hz tone energy is strong in decoded audio.
-	var energy float64
-	for i := 4800 * 2; i < 24000*2; i += 2 {
-		energy += float64(all[i]) * float64(all[i])
-	}
-	rms := math.Sqrt(energy / 19200)
-	if rms < 0.2 {
-		t.Fatalf("Opus decoded RMS = %g, want > 0.2", rms)
-	}
+			buf := make([]float32, 1024*2)
+			var all []float32
+			for {
+				n, err := st.ReadFrames(buf)
+				all = append(all, buf[:n*2]...)
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatalf("Opus ReadFrames: %v", err)
+				}
+			}
+			gotFrames := int64(len(all) / 2)
+			if gotFrames != wantFrames {
+				t.Fatalf("Opus decoded %d frames, want exact st.Frames() = %d", gotFrames, wantFrames)
+			}
+			if gotFrames < int64(tc.frames-1000) || gotFrames > int64(tc.frames+1000) {
+				t.Fatalf("Opus decoded %d frames, want ~%d", gotFrames, tc.frames)
+			}
 
-	// Sample-accurate SeekFrame to frame 24000 (0.5 s).
-	if err := st.SeekFrame(24000); err != nil {
-		t.Fatalf("Opus SeekFrame(24000): %v", err)
-	}
-	seekBuf := make([]float32, 960*2)
-	n, err := st.ReadFrames(seekBuf)
-	if err != nil || n != 960 {
-		t.Fatalf("Opus ReadFrames after seek = (%d, %v)", n, err)
-	}
-	// Verify post-seek audio correlates with the original stream around frame 24000.
-	var seekEnergy float64
-	for i := 0; i < n*2; i += 2 {
-		seekEnergy += float64(seekBuf[i]) * float64(seekBuf[i])
-	}
-	if math.Sqrt(seekEnergy/float64(n)) < 0.2 {
-		t.Fatalf("Opus post-seek RMS too low")
+			if tc.frames < 48000 {
+				return
+			}
+
+			// Seek past the midpoint (frame 36000 of 48000) and verify exact remaining frame count
+			// and high waveform correlation against the reference full decode.
+			const seekTo = int64(36000)
+			if err := st.SeekFrame(seekTo); err != nil {
+				t.Fatalf("Opus SeekFrame(%d): %v", seekTo, err)
+			}
+			var after []float32
+			for {
+				n, err := st.ReadFrames(buf)
+				after = append(after, buf[:n*2]...)
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatalf("Opus ReadFrames after seek: %v", err)
+				}
+			}
+			gotAfter := int64(len(after) / 2)
+			wantAfter := wantFrames - seekTo
+			if gotAfter != wantAfter {
+				t.Fatalf("Opus remaining frames after SeekFrame(%d) = %d, want %d", seekTo, gotAfter, wantAfter)
+			}
+
+			// Compute normalized dot-product correlation on left channel over the first 4096 post-seek frames.
+			refSlice := all[seekTo*2 : (seekTo+4096)*2]
+			var dot, normRef, normGot float64
+			for f := range 4096 {
+				r := float64(refSlice[f*2])
+				g := float64(after[f*2])
+				dot += r * g
+				normRef += r * r
+				normGot += g * g
+			}
+			corr := dot / (math.Sqrt(normRef*normGot) + 1e-12)
+			if corr < 0.99 {
+				t.Fatalf("Opus post-seek correlation = %.4f, want >= 0.99", corr)
+			}
+		})
 	}
 }
 
@@ -770,7 +797,137 @@ func TestMusicAndInteractiveMultiStemSoftwareStreaming(t *testing.T) {
 	}
 	im.SetStemVolume("explore", 1, 0)
 	im.Stop(0)
-	_ = time.Second
+}
+
+func TestMultiStemMixedSampleRateSeekAndLoop(t *testing.T) {
+	// Mix a 44.1 kHz stem and a 48 kHz stem carrying the same 400 Hz sine wave at 48 kHz output.
+	// SeekFrame and LoopStart/LoopEnd are in output-rate (48 kHz) frames and must scale per stem
+	// so both stems stay phase-locked after seeking and across loop wraps.
+	const (
+		outRate   = 48000
+		freq      = 400.0
+		durSec    = 1
+		frames48k = outRate * durSec
+		frames44k = 44100 * durSec
+	)
+	s48 := &syntheticSineStream{sr: outRate, ch: 2, total: frames48k, freq: freq, amp: 0.25}
+	s44 := &syntheticSineStream{sr: 44100, ch: 2, total: frames44k, freq: freq, amp: 0.25}
+
+	// Loop over [0.25s, 0.75s) = [12000, 36000) in 48 kHz output frames (exact integer cycles of 400 Hz).
+	ms, err := sound.NewMultiStemStream([]sound.AudioStream{s48, s44}, sound.MultiStemOptions{
+		OutputSampleRate: outRate,
+		OutputChannels:   2,
+		RingBytes:        sound.MinStreamRingBytes,
+		Loop:             true,
+		LoopStart:        12000,
+		LoopEnd:          36000,
+		InitialVolumes:   []float32{1, 1},
+	})
+	if err != nil {
+		t.Fatalf("NewMultiStemStream: %v", err)
+	}
+	defer ms.Close()
+
+	// Seek to 0.5 s = 24000 output frames and render 16,000 frames (crossing the 36000 -> 12000 loop wrap).
+	if err := ms.SeekFrame(24000); err != nil {
+		t.Fatalf("SeekFrame(24000): %v", err)
+	}
+	buf := make([]float32, 256*2)
+	var last []float32
+	for rendered := 0; rendered < 16000; rendered += 256 {
+		n, err := ms.ReadFrames(buf)
+		if err != nil || n != 256 {
+			t.Fatalf("ReadFrames = (%d, %v)", n, err)
+		}
+		last = append(last[:0], buf...)
+	}
+	// If the two stems are phase-locked (0.25 + 0.25 = 0.50 amplitude), peak of last block is ~0.50.
+	// If they drifted out of phase, destructive interference drops the peak or distorts correlation.
+	p := peakAbs(last)
+	if p < 0.45 || p > 0.55 {
+		t.Fatalf("mixed-rate multi-stem peak after seek+loop = %v, want ~0.50", p)
+	}
+}
+
+func TestStreamTrackExtremeRateAndFLACUnknownLengthSeek(t *testing.T) {
+	// 1. Extreme playback rate (step > ringTail) must clamp ringHead safely without panicking.
+	src := &syntheticSineStream{sr: 48000, ch: 1, total: 2048, freq: 440}
+	tr, err := sound.NewStreamTrack(src, sound.StreamTrackOptions{
+		OutputSampleRate: 48000,
+		OutputChannels:   1,
+		RingBytes:        sound.MinStreamRingBytes,
+		Rate:             32.0,
+	})
+	if err != nil {
+		t.Fatalf("NewStreamTrack extreme rate: %v", err)
+	}
+	defer tr.Close()
+	buf := make([]float32, 128)
+	for {
+		_, err := tr.ReadFrames(buf)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("ReadFrames extreme rate: %v", err)
+		}
+	}
+
+	// 2. FLAC stream with NSamples == 0 (unknown total length) seeking past EOF returns ErrSeekOutOfRange.
+	flacData, _ := makeFLACFixture(t, 44100, 1, 16, 1024, 440)
+	// Zero out the 36-bit NSamples field in StreamInfo (bytes 21..25: low 4 bits of byte 21 + bytes 22..25).
+	unknownLen := append([]byte(nil), flacData...)
+	unknownLen[21] &= 0xF0
+	unknownLen[22], unknownLen[23], unknownLen[24], unknownLen[25] = 0, 0, 0, 0
+
+	fst, err := sound.NewFLACStream(bytes.NewReader(unknownLen))
+	if err != nil {
+		t.Fatalf("NewFLACStream unknown length: %v", err)
+	}
+	defer fst.Close()
+	if fst.Frames() != -1 {
+		t.Fatalf("unknown-length FLAC Frames() = %d, want -1", fst.Frames())
+	}
+	err = fst.SeekFrame(999999)
+	if !errors.Is(err, sound.ErrSeekOutOfRange) {
+		t.Fatalf("SeekFrame past EOF on unknown-length FLAC = %v, want ErrSeekOutOfRange", err)
+	}
+}
+
+func TestMultiStemShortChunkLinearVolumeRamp(t *testing.T) {
+	// Verify SetStemVolume completes linearly across short 32-frame ReadFrames chunks
+	// within smoothFrames (~5 ms = 240 frames at 48 kHz).
+	s0 := &syntheticSineStream{sr: 48000, ch: 1, total: 4096, freq: 1000, amp: 1.0}
+	ms, err := sound.NewMultiStemStream([]sound.AudioStream{s0}, sound.MultiStemOptions{
+		OutputSampleRate: 48000,
+		OutputChannels:   1,
+		InitialVolumes:   []float32{0},
+	})
+	if err != nil {
+		t.Fatalf("NewMultiStemStream: %v", err)
+	}
+	defer ms.Close()
+
+	buf := make([]float32, 32)
+	// Prime at 0 volume.
+	_, _ = ms.ReadFrames(buf)
+	if peakAbs(buf) != 0 {
+		t.Fatalf("primed silent stem peak = %v, want 0", peakAbs(buf))
+	}
+	// Ramp to 1.0 across 10 x 32 = 320 frames (> 240 smoothFrames).
+	ms.SetStemVolume(0, 1)
+	for range 10 {
+		if _, err := ms.ReadFrames(buf); err != nil {
+			t.Fatalf("ReadFrames during ramp: %v", err)
+		}
+	}
+	// Next block must be at full unity gain (~1.0 peak).
+	if _, err := ms.ReadFrames(buf); err != nil {
+		t.Fatalf("ReadFrames post-ramp: %v", err)
+	}
+	if p := peakAbs(buf); p < 0.95 {
+		t.Fatalf("post-ramp peak across 32-frame chunks = %v, want >= 0.95", p)
+	}
 }
 
 func TestMalformedAndTruncatedStreamsReturnTypedErrors(t *testing.T) {

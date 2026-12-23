@@ -1559,6 +1559,7 @@ func (t *track) apply(m *Mixer, group string, gain, duck float32) (started bool)
 				})
 				if err != nil {
 					_ = st.Close()
+					t.rtMultiStem = nil
 					if t.onStreamError != nil {
 						t.onStreamError(err)
 					}

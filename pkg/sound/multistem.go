@@ -19,20 +19,23 @@ type MultiStemOptions struct {
 	RingBytes int
 	// Loop enables sample-accurate synchronized looping across all stems.
 	Loop bool
-	// LoopStart is the 0-based source frame to wrap back to when looping.
+	// LoopStart is the 0-based output-rate frame to wrap back to when looping.
 	LoopStart int64
-	// LoopEnd is the exclusive 0-based source frame at which looping wraps back to LoopStart.
+	// LoopEnd is the exclusive 0-based output-rate frame at which looping wraps back to LoopStart.
 	LoopEnd int64
 	// InitialVolumes sets the initial per-stem linear gains in [0, 1] (missing entries default to 1).
 	InitialVolumes []float32
 }
 
 type stemChannel struct {
-	track      *StreamTrack
-	targetGain atomic.Uint32
-	curGain    float32
-	primed     bool
-	eof        bool
+	track         *StreamTrack
+	targetGain    atomic.Uint32
+	curGain       float32
+	rampStart     float32
+	rampTarget    float32
+	rampRemaining int
+	primed        bool
+	eof           bool
 }
 
 // MultiStemStream streams and mixes multiple AudioStreams in strict sample-locked
@@ -84,13 +87,16 @@ func NewMultiStemStream(stems []AudioStream, opts MultiStemOptions) (*MultiStemS
 
 	channels := make([]*stemChannel, len(stems))
 	for i, s := range stems {
+		stemRate := s.SampleRate()
+		stemLoopStart := scaleFrameRate(opts.LoopStart, outRate, stemRate)
+		stemLoopEnd := scaleFrameRate(opts.LoopEnd, outRate, stemRate)
 		tr, err := NewStreamTrack(s, StreamTrackOptions{
 			OutputSampleRate: outRate,
 			OutputChannels:   outCh,
 			RingBytes:        opts.RingBytes,
 			Loop:             opts.Loop,
-			LoopStart:        opts.LoopStart,
-			LoopEnd:          opts.LoopEnd,
+			LoopStart:        stemLoopStart,
+			LoopEnd:          stemLoopEnd,
 		})
 		if err != nil {
 			return nil, err
@@ -168,23 +174,40 @@ func (ms *MultiStemStream) StemVolume(index int) float32 {
 	return math.Float32frombits(ms.stems[index].targetGain.Load())
 }
 
-// SetLoop updates loop settings across all stems synchronously.
+// scaleFrameRate converts a frame index at fromRate to the corresponding frame
+// index at toRate, preserving non-positive values unchanged.
+func scaleFrameRate(frame int64, fromRate, toRate int) int64 {
+	if frame <= 0 || fromRate <= 0 || toRate <= 0 || fromRate == toRate {
+		return frame
+	}
+	return int64(math.Round(float64(frame) * float64(toRate) / float64(fromRate)))
+}
+
+// SetLoop updates loop settings across all stems synchronously, scaling
+// output-rate loopStart and loopEnd into each stem's native sample rate.
 func (ms *MultiStemStream) SetLoop(loop bool, loopStart, loopEnd int64) {
 	if ms == nil {
 		return
 	}
 	for _, sc := range ms.stems {
-		sc.track.SetLoop(loop, loopStart, loopEnd)
+		sStart := scaleFrameRate(loopStart, ms.outRate, sc.track.srcRate)
+		sEnd := scaleFrameRate(loopEnd, ms.outRate, sc.track.srcRate)
+		sc.track.SetLoop(loop, sStart, sEnd)
 	}
 }
 
-// SeekFrame seeks every stem atomically to the exact 0-based source frame.
+// SeekFrame seeks every stem atomically to the exact 0-based output-rate frame,
+// scaling into each stem's native sample rate to preserve phase lock.
 func (ms *MultiStemStream) SeekFrame(frame int64) error {
 	if ms.closed {
 		return &StreamError{Op: "seek", Err: io.ErrClosedPipe}
 	}
+	if frame < 0 {
+		return &StreamError{Op: "seek", Err: ErrSeekOutOfRange}
+	}
 	for _, sc := range ms.stems {
-		if err := sc.track.SeekFrame(frame); err != nil {
+		stemFrame := scaleFrameRate(frame, ms.outRate, sc.track.srcRate)
+		if err := sc.track.SeekFrame(stemFrame); err != nil {
 			return err
 		}
 		sc.eof = false
@@ -227,19 +250,26 @@ func (ms *MultiStemStream) ReadFrames(dst []float32) (int, error) {
 				target := math.Float32frombits(sc.targetGain.Load())
 				if !sc.primed {
 					sc.curGain = target
+					sc.rampTarget = target
+					sc.rampRemaining = 0
 					sc.primed = true
 				}
-				if sc.curGain == target {
+				if target != sc.rampTarget {
+					sc.rampStart = sc.curGain
+					sc.rampTarget = target
+					sc.rampRemaining = ms.smoothFrames
+				}
+				if sc.rampRemaining <= 0 {
+					sc.curGain = target
 					if target != 0 {
 						for i := range n * ch {
 							outSlice[i] += tmp[i] * target
 						}
 					}
 				} else {
-					ramp := min(n, ms.smoothFrames)
-					startG := sc.curGain
-					stepG := (target - startG) / float32(ms.smoothFrames)
-					g := startG
+					ramp := min(n, sc.rampRemaining)
+					stepG := (sc.rampTarget - sc.curGain) / float32(sc.rampRemaining)
+					g := sc.curGain
 					for f := range ramp {
 						g += stepG
 						base := f * ch
@@ -247,11 +277,12 @@ func (ms *MultiStemStream) ReadFrames(dst []float32) (int, error) {
 							outSlice[base+c] += tmp[base+c] * g
 						}
 					}
-					if n >= ms.smoothFrames {
-						sc.curGain = target
-						if target != 0 {
+					sc.rampRemaining -= ramp
+					if sc.rampRemaining <= 0 {
+						sc.curGain = sc.rampTarget
+						if sc.curGain != 0 {
 							for i := ramp * ch; i < n*ch; i++ {
-								outSlice[i] += tmp[i] * target
+								outSlice[i] += tmp[i] * sc.curGain
 							}
 						}
 					} else {

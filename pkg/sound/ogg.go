@@ -84,6 +84,9 @@ func (s *OggStream) ReadFrames(dst []float32) (int, error) {
 		return 0, io.ErrShortBuffer
 	}
 	n, err := s.r.Read(dst)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return n / ch, &StreamError{Format: "ogg", Op: "read", Err: err}
+	}
 	return n / ch, err
 }
 

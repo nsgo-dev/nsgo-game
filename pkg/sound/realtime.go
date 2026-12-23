@@ -1450,7 +1450,7 @@ func (rt *rtEngine) startAudioStreamVoice(st AudioStream, bus string, gain, pan 
 	p := rt.startSlot(rtCommand{kind: rtCmdStartVoice, oggStream: stream, loop: loop}, bus, gain, pan, 1, 0, SpatialModeStereo, 0, 0)
 	if p == nil {
 		_ = st.Close()
-		return nil, nil
+		return nil, errors.New("sound: software voice pool exhausted")
 	}
 	p.oggStream = stream
 	go stream.run(p.slot, p.gen, onError)

@@ -320,7 +320,7 @@ type activeClip struct {
 	// offset is where in its sources the clip started playing; the musical clock counts the clip's position from it.
 	offset time.Duration
 	// scheduled marks a clip whose stems play as *audio.Sound playbacks scheduled on audio.Now; audio.Playback cannot pause, so these keep running in silence while the group is silenced.
-	scheduled    bool
+	scheduled bool
 	// rtVoice and rtMultiStem back a sample-locked multi-stem software stream when Mixer.SoftwareOutputEnabled() is true.
 	rtVoice      *rtPlayback
 	rtMultiStem  *MultiStemStream
@@ -1752,9 +1752,9 @@ func (im *InteractiveMusic) launchStreamClip(c *MusicClip, loop bool, startTime 
 		closeAll()
 		return nil
 	}
-	if offset > 0 && streams[0].SampleRate() > 0 {
-		targetFrame := int64(math.Round(offset.Seconds() * float64(streams[0].SampleRate())))
-		if total := streams[0].Frames(); total > 0 && targetFrame >= total {
+	if offset > 0 && ms.SampleRate() > 0 {
+		targetFrame := int64(math.Round(offset.Seconds() * float64(ms.SampleRate())))
+		if total := ms.Frames(); total > 0 && targetFrame >= total {
 			targetFrame %= total
 		}
 		if targetFrame > 0 {
