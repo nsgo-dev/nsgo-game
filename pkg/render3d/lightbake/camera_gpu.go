@@ -190,7 +190,7 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 	// The shader neither counts alpha pass-throughs nor evaluates a surface without its glossy lobes, so those settings are lit on the host too.
 	hostLit := (opts.TransparentBounces > 0 && rt.bvh.alpha != nil) || (rt.paths != nil && rt.paths.noReflective)
 	// Bound the worst-case storage per pass. Fall back to CPU direct lighting when transmissive shadow rays or random-walk subsurface scattering are active on a matching scene, a material scales its specular reflection, or a light's shadow mask leaves out a mesh, which the shader's traversal cannot.
-	shade := !hostLit && opts.HardwareShading && opts.HardwareShadows && !(rt.transmissiveShadows && rt.hasTransmissive) && !(rt.randomWalkSubsurface != nil && rt.hasRandomWalkSubsurface) && !rt.hasSpecular() && !rt.links.masksShadows() && len(rt.lights) > 0 && len(rt.lights) <= 32 && dev.SupportsFormat(gpu.FormatRGBA16Float)
+	shade := !hostLit && opts.HardwareShading && opts.HardwareShadows && !(rt.transmissiveShadows && rt.hasTransmissive) && !(rt.randomWalkSubsurface != nil && rt.hasRandomWalkSubsurface) && !rt.hasSpecular() && !rt.hasShaderGraph() && !rt.links.masksShadows() && len(rt.lights) > 0 && len(rt.lights) <= 32 && dev.SupportsFormat(gpu.FormatRGBA16Float)
 	shader, format, stride, extra := traceWGSL, gpu.FormatRGBA8Unorm, 4, 0
 	if shade {
 		shader, format, stride, extra = lightingWGSL, gpu.FormatRGBA16Float, 8, 128+32*len(rt.lights)

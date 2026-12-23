@@ -26,6 +26,8 @@ type ShaderParams struct {
 	Vec4 map[string][4]float32 `yaml:"vec4,omitempty"`
 	// Colors holds color uniforms as CSS colors parsed with core.ParseColor.
 	Colors map[string]string `yaml:"color,omitempty"`
+	// Bools holds boolean uniforms for declarative shader graph materials (requires shaderGraph).
+	Bools map[string]bool `yaml:"bool,omitempty"`
 	// Textures holds texture uniforms: each an image path relative to the project root, or a mapping with path and colorSpace (srgb to sample the image decoded to linear light).
 	Textures map[string]ShaderTexture `yaml:"texture,omitempty"`
 	// TexturePrecision keeps more than 8 bits per channel for the texture parameters it names, so a 16-bit PNG or an OpenEXR data texture reaches the shader unquantised: half (TexturePrecisionHalf) or float (TexturePrecisionFloat). A texture it does not name is uploaded as 8-bit RGBA.
@@ -613,9 +615,11 @@ type Material struct {
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.
 	Unlit bool `yaml:"unlit,omitempty"`
-	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, clearcoatMap, clearcoatRoughnessMap, roughness, transmission, transmissionMap, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).
+	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set ShaderGraph or the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, clearcoatMap, clearcoatRoughnessMap, roughness, transmission, transmissionMap, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).
 	Shader string `yaml:"shader,omitempty"`
-	// Params contains typed values for Shader uniforms; it requires Shader.
+	// ShaderGraph is an optional slash-separated path, relative to the project root, to a declarative *.shadergraph.yaml file; a material that sets it may not set Shader or the built-in PBR fields listed on Shader, and may pass parameter overrides through Params.
+	ShaderGraph string `yaml:"shaderGraph,omitempty"`
+	// Params contains typed values for Shader or ShaderGraph uniforms; it requires Shader or ShaderGraph.
 	Params ShaderParams `yaml:"params,omitempty"`
 	// NormalMap is an optional tangent-space normal map.
 	NormalMap *TextureMap `yaml:"normalMap,omitempty"`
@@ -735,9 +739,25 @@ func (m *Material) Validate() error {
 			return err
 		}
 	}
-	if m.Shader != "" {
-		if !fs.ValidPath(m.Shader) || m.Shader == "." || filepath.Ext(m.Shader) != ".wgsl" && filepath.Ext(m.Shader) != ".kage" {
-			return loaderr.Errorf("shader", "set shader to a project-relative .wgsl or .kage path", "resource: material shader %q is invalid", m.Shader)
+	if m.Shader != "" && m.ShaderGraph != "" {
+		return loaderr.Errorf("shaderGraph", "remove shader or shaderGraph: a material uses one custom shader source", "resource: material shader and shaderGraph cannot both be set")
+	}
+	if m.Shader != "" || m.ShaderGraph != "" {
+		if m.Shader != "" {
+			if !fs.ValidPath(m.Shader) || m.Shader == "." || filepath.Ext(m.Shader) != ".wgsl" && filepath.Ext(m.Shader) != ".kage" {
+				return loaderr.Errorf("shader", "set shader to a project-relative .wgsl or .kage path", "resource: material shader %q is invalid", m.Shader)
+			}
+			if len(m.Params.Bools) > 0 {
+				return loaderr.Errorf("params.bool", "remove params.bool or use shaderGraph: bool parameters are only supported by shaderGraph materials", "resource: material params.bool requires shaderGraph")
+			}
+		} else {
+			if !fs.ValidPath(m.ShaderGraph) || m.ShaderGraph == "." || (!strings.HasSuffix(m.ShaderGraph, ".shadergraph.yaml") && !strings.HasSuffix(m.ShaderGraph, ".shadergraph.yml")) {
+				return loaderr.Errorf("shaderGraph", "set shaderGraph to a project-relative *.shadergraph.yaml path", "resource: material shaderGraph %q is invalid", m.ShaderGraph)
+			}
+		}
+		shaderField := "shader"
+		if m.ShaderGraph != "" {
+			shaderField = "shaderGraph"
 		}
 		for _, f := range []struct {
 			name string
@@ -751,11 +771,11 @@ func (m *Material) Validate() error {
 			{"bevel", m.Bevel != nil}, {"ambientOcclusion", m.AmbientOcclusion != nil},
 		} {
 			if f.set {
-				return loaderr.Errorf(f.name, "remove "+f.name+" or shader: a shader material passes its values through params", "resource: material shader cannot be combined with the built-in field %s", f.name)
+				return loaderr.Errorf(f.name, "remove "+f.name+" or "+shaderField+": a "+shaderField+" material passes its values through params", "resource: material %s cannot be combined with the built-in field %s", shaderField, f.name)
 			}
 		}
 	} else if !m.Params.isZero() {
-		return loaderr.Errorf("params", "set shader to the shader the params are for, or remove params", "resource: material params require shader")
+		return loaderr.Errorf("params", "set shader or shaderGraph to the shader the params are for, or remove params", "resource: material params require shader or shaderGraph")
 	}
 	if m.BaseColor != "" {
 		if _, err := csscolor.Parse(m.BaseColor); err != nil {
@@ -1025,7 +1045,7 @@ func checkProbeSamples(field, name string, v int) error {
 }
 
 func (p *ShaderParams) isZero() bool {
-	return len(p.Scalars) == 0 && len(p.Vec2) == 0 && len(p.Vec3) == 0 && len(p.Vec4) == 0 && len(p.Colors) == 0 && len(p.Textures) == 0 && len(p.TexturePrecision) == 0
+	return len(p.Scalars) == 0 && len(p.Vec2) == 0 && len(p.Vec3) == 0 && len(p.Vec4) == 0 && len(p.Colors) == 0 && len(p.Bools) == 0 && len(p.Textures) == 0 && len(p.TexturePrecision) == 0
 }
 
 // validate checks that every parameter has a name used by one map only, numbers are finite, colors parse, texture paths stay inside the project with a known color space and every texture precision names a texture parameter that is not srgb and a known precision. Names are checked in sorted order so the error is the same on every run.
@@ -1073,6 +1093,9 @@ func (p *ShaderParams) validate() error {
 		}
 		return nil
 	}); err != nil {
+		return err
+	}
+	if err := check("bool", slices.Sorted(maps.Keys(p.Bools)), func(string) error { return nil }); err != nil {
 		return err
 	}
 	if err := check("texture", slices.Sorted(maps.Keys(p.Textures)), func(n string) error {

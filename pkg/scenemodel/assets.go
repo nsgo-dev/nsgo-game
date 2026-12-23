@@ -105,6 +105,11 @@ type ShaderResolver interface {
 	Shader(path string) ([]byte, error)
 }
 
+// ShaderGraphResolver loads a validated *.shadergraph.yaml file at path, a slash-separated path from the project root, for a material file's declarative shader graph (resource.Material.ShaderGraph).
+type ShaderGraphResolver interface {
+	ShaderGraph(path string) (*render3d.ShaderGraph, error)
+}
+
 // BytesResolver reads raw binary asset bytes at path, a slash-separated path from the project root, such as a generated UV2 .bin buffer referenced by a lightmap sidecar or the .ttf or .otf font a CSG text shape names (sceneformat.CSGDoc.Font).
 type BytesResolver interface {
 	Bytes(path string) ([]byte, error)
@@ -123,6 +128,7 @@ type Assets struct {
 	gridMaps         map[string]*world3d.GridMapDoc
 	terrains         map[string]*TerrainAsset
 	shaders          map[string][]byte
+	shaderGraphs     map[string]*render3d.ShaderGraph
 	images           map[string]image.Image
 	encodedImages    map[string]cachedEncodedImage
 	ktx2s            map[string][]byte
@@ -668,6 +674,31 @@ func (a *Assets) Shader(path string) ([]byte, error) {
 	}
 	a.shaders[path] = b
 	return b, nil
+}
+
+// ShaderGraph loads, strictly parses, and validates the *.shadergraph.yaml file at path on first use and returns the same graph after that.
+func (a *Assets) ShaderGraph(path string) (*render3d.ShaderGraph, error) {
+	if err := a.check(path); err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if g, ok := a.shaderGraphs[path]; ok {
+		return g, nil
+	}
+	b, err := readBoundedFS(a.fsys, path, maxShaderFileBytes)
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: shaderGraph %s: %w", path, err)
+	}
+	g, err := render3d.ParseShaderGraph(b)
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: shaderGraph %s: %w", path, err)
+	}
+	if a.shaderGraphs == nil {
+		a.shaderGraphs = make(map[string]*render3d.ShaderGraph)
+	}
+	a.shaderGraphs[path] = g
+	return g, nil
 }
 
 // Bytes reads the raw bytes of the file at path on first use and returns the same slice after that.

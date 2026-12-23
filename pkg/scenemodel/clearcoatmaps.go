@@ -32,7 +32,7 @@ const clearcoatParamsSize = 16
 // clearcoatMapTextures returns the clearcoat factor, roughness, and normal textures Renderer samples for m, or all nils when m does not draw clearcoat maps.
 func clearcoatMapTextures(m *Material) [clearcoatTexCount]*Texture {
 	var ts [clearcoatTexCount]*Texture
-	if m == nil || m.Clearcoat <= 0 || m.Unlit || drawsToon(m) || drawsTransmission(m) || drawsFeatures(m) || m.Shader != nil {
+	if m == nil || m.Clearcoat <= 0 || m.Unlit || drawsToon(m) || drawsTransmission(m) || drawsFeatures(m) || m.Shader != nil || m.ShaderGraph != nil {
 		return ts
 	}
 	ts[clearcoatTexFactor] = m.ClearcoatTexture

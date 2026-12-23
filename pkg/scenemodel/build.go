@@ -310,6 +310,8 @@ type Material struct {
 	UVTexCoord int
 	// Shader is non-nil when the material comes from a material file with a custom .wgsl or .kage shader; Renderer draws it through render3d.CustomMaterial instead of the built-in PBR pipeline. It is a pointer so Material stays comparable.
 	Shader *CustomShader
+	// ShaderGraph is non-nil when the material comes from a material file referencing a declarative *.shadergraph.yaml file; Renderer draws it through render3d.NodeMaterial and lightbake.RenderCamera evaluates its graph IR on the CPU. It is a pointer so Material stays comparable.
+	ShaderGraph *NodeShader
 	// ClipPlanes optionally specifies per-material world-space clipping planes evaluated in addition to Renderer.ClipPlanes. It is a pointer so Material stays comparable.
 	ClipPlanes *render3d.ClipPlanes
 	// Triplanar projects the material's textures along the three object-space axes (YZ, XZ, XY) blended by normal weights instead of reading mesh UVs, using UVTransform as repeats per object-space meter and post-scale offset. Lightmapped parts do not use it.
@@ -523,7 +525,7 @@ func (m Material) HasFeatures() bool {
 
 // HasOutline reports whether m draws an inverted-hull outline: no custom Shader, opaque, cutout or alpha-hashed mode (not AlphaBlend), finite positive OutlineWidth, and positive finite OutlineColor alpha.
 func (m Material) HasOutline() bool {
-	return m.Shader == nil &&
+	return m.Shader == nil && m.ShaderGraph == nil &&
 		m.AlphaMode != render3d.AlphaBlend &&
 		m.OutlineWidth > 0 &&
 		!math.IsNaN(float64(m.OutlineWidth)) &&
@@ -555,7 +557,7 @@ func (m Material) EffectiveIOR() float32 {
 
 // drawsTransmission reports whether Renderer draws m as a transmissive surface: it transmits light, is lit, has no custom Shader, and has no per-material shading override.
 func drawsTransmission(m *Material) bool {
-	return m.Transmission > 0 && !m.Unlit && m.Shader == nil && !hasPerMaterialShading(m)
+	return m.Transmission > 0 && !m.Unlit && m.Shader == nil && m.ShaderGraph == nil && !hasPerMaterialShading(m)
 }
 
 // KTX2Data holds the encoded bytes of a KTX2 container shared across materials that sample it.
@@ -4109,6 +4111,9 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	if m.Shader != nil {
 		m.Shader = m.Shader.Clone()
 	}
+	if m.ShaderGraph != nil {
+		m.ShaderGraph = m.ShaderGraph.Clone()
+	}
 	b.nextLocalMat++
 	key.local = b.nextLocalMat
 	return m, b.materialID(key), key, nil
@@ -4352,6 +4357,15 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 	opts, mips, explicitFilter := materialSampler(rm)
 	if rm.Shader != "" {
 		if err := b.customShaderFromFile(rm, &m, opts, mips, explicitFilter); err != nil {
+			return Material{}, err
+		}
+		return m, nil
+	}
+	if rm.ShaderGraph != "" {
+		loadTex := func(texPath string, precision render3d.TexturePrecision) (*Texture, error) {
+			return b.cachedFileTexture(fileTexKey{path: texPath, sampler: opts, mipmaps: mips, explicitFilter: explicitFilter, precision: precision})
+		}
+		if err := b.nodeShaderFromFile(rm, &m, loadTex); err != nil {
 			return Material{}, err
 		}
 		return m, nil

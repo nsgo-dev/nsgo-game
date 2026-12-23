@@ -131,11 +131,15 @@
           "type": "boolean"
         },
         "shader": {
-          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, clearcoatMap, clearcoatRoughnessMap, roughness, transmission, transmissionMap, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).",
+          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set ShaderGraph or the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, clearcoatMap, clearcoatRoughnessMap, roughness, transmission, transmissionMap, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).",
+          "type": "string"
+        },
+        "shaderGraph": {
+          "description": "ShaderGraph is an optional slash-separated path, relative to the project root, to a declarative *.shadergraph.yaml file; a material that sets it may not set Shader or the built-in PBR fields listed on Shader, and may pass parameter overrides through Params.",
           "type": "string"
         },
         "params": {
-          "description": "Params contains typed values for Shader uniforms; it requires Shader.",
+          "description": "Params contains typed values for Shader or ShaderGraph uniforms; it requires Shader or ShaderGraph.",
           "allOf": [
             {
               "$ref": "#/definitions/ShaderParams"
@@ -670,6 +674,13 @@
               "type": "object",
               "additionalProperties": {
                 "type": "string"
+              }
+            },
+            "bool": {
+              "description": "Bools holds boolean uniforms for declarative shader graph materials (requires shaderGraph).",
+              "type": "object",
+              "additionalProperties": {
+                "type": "boolean"
               }
             },
             "texture": {
@@ -6172,6 +6183,13 @@
           "type": "object",
           "additionalProperties": {
             "type": "string"
+          }
+        },
+        "bool": {
+          "description": "Bools holds boolean uniforms for declarative shader graph materials (requires shaderGraph).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
           }
         },
         "texture": {

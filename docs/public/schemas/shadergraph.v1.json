@@ -138,10 +138,14 @@
             "time",
             "worldPosition",
             "viewPosition",
+            "objectPosition",
+            "generatedUV",
             "worldNormal",
             "viewNormal",
             "uv",
             "vertexColor",
+            "vertexAttribute",
+            "objectRandom",
             "cameraPosition",
             "viewDirection",
             "frontFacing",
@@ -201,6 +205,11 @@
           "type": "string",
           "minLength": 1
         },
+        "attribute": {
+          "description": "Attribute names the per-vertex attribute referenced by a vertexAttribute node (such as \"COLOR_0\", \"COLOR_1\", \"UV2\", \"TEXCOORD_1\", or a custom attribute like \"_MASK\").",
+          "type": "string",
+          "minLength": 1
+        },
         "value": {
           "description": "Value holds the constant components for constFloat (1), constVec2 (2), constVec3 (3), constVec4/constColor (4), or constMat4 (16).",
           "type": "array",
@@ -247,9 +256,10 @@
           "minLength": 1
         },
         "outputType": {
-          "description": "OutputType selects the vector type (vec2, vec3, vec4, or color) for a combine node.",
+          "description": "OutputType selects the output type for a combine node (vec2, vec3, vec4, or color) or a vertexAttribute node (float, vec2, vec3, vec4, or color; defaults to vec4).",
           "type": "string",
           "enum": [
+            "float",
             "vec2",
             "vec3",
             "vec4",

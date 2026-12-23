@@ -14,11 +14,11 @@ import (
 )
 
 const (
-	sceneSurfaceUniformSize       = 768
-	sceneSurfaceDefaultRingCap    = 32
+	sceneSurfaceUniformSize        = 768
+	sceneSurfaceDefaultRingCap     = 32
 	sceneSurfaceMaxUnframedRingCap = 1024
 	sceneSurfaceMaxUnframedRetired = 8
-	sceneSurfaceMaxWGSLBytes      = 65536
+	sceneSurfaceMaxWGSLBytes       = 65536
 )
 
 func textureUVEqual(a, b render3d.TextureUV) bool {
@@ -41,7 +41,7 @@ func textureUVEqual(a, b render3d.TextureUV) bool {
 // remain on the standard PBR path (preserving shadows, clearcoat, decals, SSAO,
 // depth, instancing, transmission, toon, and GPU skinning).
 func drawsSurfaceMaps(m *Material) bool {
-	if m == nil || m.Shader != nil || m.Triplanar {
+	if m == nil || m.Shader != nil || m.ShaderGraph != nil || m.Triplanar {
 		return false
 	}
 	if m.AlphaMap != nil ||
