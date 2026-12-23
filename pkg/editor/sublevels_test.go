@@ -304,3 +304,265 @@ func TestSubLevelViewportVisibilityLoadedLockAndPanel(t *testing.T) {
 		t.Fatal("WorldLayersPanelOpen should be true")
 	}
 }
+
+func TestSubLevelUniqueLayerNoPanicAndChildMoveBakesWorldTransform(t *testing.T) {
+	dir := t.TempDir()
+	gameYAML := []byte("version: 2\nname: UniqueLayer\nid: dev.example.uniquelayer\nappVersion: '1'\nwindow: {width: 640, height: 360}\n")
+	rootRaw := []byte(`version: 4
+name: Root
+dataLayers:
+  - name: extras
+    file: levels/extras.layer.yaml
+layers:
+  - name: main
+    objects:
+      - id: parent_box
+        x: 100
+        y: 50
+        children:
+          - id: child_box
+            x: 20
+            y: 10
+`)
+	extrasRaw := []byte(`version: 4
+layers:
+  - name: sub_only_layer
+    objects:
+      - id: sub_obj
+        x: 10
+        y: 20
+        mesh: box
+`)
+	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), gameYAML, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "levels"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "levels", "root.scene.yaml"), rootRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "levels", "extras.layer.yaml"), extrasRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ed, err := editor.New(nil, nil)
+	if err != nil {
+		t.Fatalf("editor.New: %v", err)
+	}
+	ed.ProjectAssets = true
+	if err := ed.OpenProject(filepath.Join(dir, "game.yaml")); err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	if err := ed.OpenScene("levels/root.scene.yaml"); err != nil {
+		t.Fatalf("OpenScene: %v", err)
+	}
+
+	// Regression #1: sub_obj lives on sub_only_layer which does not exist in e.Doc.Layers (li == -1).
+	// Selecting, snapping/dragging, and editing must not panic.
+	ed.SelectObject("sub_obj")
+	if err := ed.MoveObject("sub_obj", 42, 84); err != nil {
+		t.Fatalf("MoveObject on sub-level-only layer: %v", err)
+	}
+	if err := ed.EditObjectDoc("sub_obj", "Rename", func(o *sceneformat.ObjectDoc) {
+		o.Name = "RenamedSubObj"
+	}); err != nil {
+		t.Fatalf("EditObjectDoc on sub-level-only layer: %v", err)
+	}
+	if ed.SceneDirty() {
+		t.Fatal("EditObjectDoc on sub-level object must not dirty persistent root scene")
+	}
+
+	// Regression #16: moving child_box out of parent_box into extras bakes parent world transform (120, 60),
+	// and Undo restores exact local transform (20, 10) under parent_box.
+	if err := ed.MoveObjectsToSubLevel([]string{"child_box"}, "extras"); err != nil {
+		t.Fatalf("MoveObjectsToSubLevel(child_box): %v", err)
+	}
+	moved, _, _ := ed.FindObject("child_box")
+	if moved == nil {
+		t.Fatal("child_box missing after move to extras")
+	}
+	if moved.X != 120 || moved.Y != 60 {
+		t.Fatalf("moved child_box world pos = (%v, %v), want (120, 60)", moved.X, moved.Y)
+	}
+	if !ed.History.Undo() {
+		t.Fatal("Undo failed")
+	}
+	restored, _, _ := ed.FindObject("child_box")
+	if restored == nil || restored.X != 20 || restored.Y != 10 {
+		t.Fatalf("restored child_box local pos = (%v, %v), want (20, 10)", restored.X, restored.Y)
+	}
+}
+
+func TestSubLevelLockedRejectsInspectorAndAPIMutationsAndRebuilds3D(t *testing.T) {
+	_, _, _, _, ed := setupSubLevelProject(t)
+
+	// Verify 3D viewport rebuilds when a sub-level object is edited via MoveObject3D / EditObjectDoc.
+	s3dBefore, err := ed.Scene3D()
+	if err != nil {
+		t.Fatalf("Scene3D before: %v", err)
+	}
+	if s3dBefore.Objects["lamp"] == nil {
+		t.Fatal("lamp missing from initial Scene3D")
+	}
+	if err := ed.MoveObject3D("lamp", 99, 12, 5); err != nil {
+		t.Fatalf("MoveObject3D(lamp): %v", err)
+	}
+	s3dAfter, err := ed.Scene3D()
+	if err != nil {
+		t.Fatalf("Scene3D after edit: %v", err)
+	}
+	if got := s3dAfter.Objects["lamp"].Local.Pos.X; got != 99 {
+		t.Fatalf("3D lamp Pos.X after MoveObject3D = %v, want 99", got)
+	}
+
+	// SaveDirtySubLevels directly clears dirty state and notifies (bumps Revision).
+	revBefore := ed.Revision()
+	n, err := ed.SaveDirtySubLevels()
+	if err != nil {
+		t.Fatalf("SaveDirtySubLevels: %v", err)
+	}
+	if n != 1 || ed.Revision() <= revBefore {
+		t.Fatalf("SaveDirtySubLevels = (%d, rev=%d->%d), want (1, incremented)", n, revBefore, ed.Revision())
+	}
+
+	// Lock geo sub-level -> Inspector and API mutations must be rejected.
+	if err := ed.SetSubLevelLocked("geo", true); err != nil {
+		t.Fatalf("SetSubLevelLocked: %v", err)
+	}
+	if err := ed.EditObjectDoc("door", "Edit locked", func(o *sceneformat.ObjectDoc) { o.X = 500 }); err == nil {
+		t.Fatal("EditObjectDoc must reject locked sub-level object")
+	}
+	if err := ed.SetComponentField("door", "door", "open", true); err == nil {
+		t.Fatal("SetComponentField must reject locked sub-level object")
+	}
+	if err := ed.RemoveComponent("door", "door"); err == nil {
+		t.Fatal("RemoveComponent must reject locked sub-level object")
+	}
+	if err := ed.MoveObject("door", 500, 500); err == nil {
+		t.Fatal("MoveObject must reject locked sub-level object")
+	}
+	if err := ed.SetObjectName("door", "Blocked"); err == nil {
+		t.Fatal("SetObjectName must reject locked sub-level object")
+	}
+}
+
+func TestSubLevelUnloadedConnectionFieldObjectAndCollisionGuards(t *testing.T) {
+	dir := t.TempDir()
+	gameYAML := []byte("version: 2\nname: CrossRef\nid: dev.example.crossref\nappVersion: '1'\nwindow: {width: 640, height: 360}\n")
+	rootRaw := []byte(`version: 4
+name: Hub
+dataLayers:
+  - name: quest
+    state: unloaded
+    file: levels/quest.layer.yaml
+  - name: missing
+    file: levels/does_not_exist.layer.yaml
+layers:
+  - name: main
+    objects:
+      - id: lever
+        components:
+          switch: {}
+connections:
+  - from: lever
+    event: pull
+    to: gate
+    handler: open
+`)
+	questRaw := []byte(`version: 4
+layers:
+  - name: main
+    objects:
+      - id: gate
+        mesh: box
+        components:
+          gate:
+            linkedSwitch: lever
+`)
+	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), gameYAML, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "levels"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "levels", "root.scene.yaml"), rootRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "levels", "quest.layer.yaml"), questRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := sceneformat.NewComponentRegistry()
+	if err := reg.Register(sceneformat.ComponentType{
+		Name:   "switch",
+		Events: []sceneformat.Event{{Name: "pull"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register(sceneformat.ComponentType{
+		Name: "gate",
+		Fields: []sceneformat.Field{{
+			Name: "linkedSwitch",
+			Kind: sceneformat.FieldObject,
+		}},
+		Handlers: []sceneformat.Handler{{Name: "open"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ed, err := editor.New(nil, nil)
+	if err != nil {
+		t.Fatalf("editor.New: %v", err)
+	}
+	ed.ProjectAssets = true
+	if err := ed.SetComponentRegistry(reg); err != nil {
+		t.Fatalf("SetComponentRegistry: %v", err)
+	}
+	if err := ed.OpenProject(filepath.Join(dir, "game.yaml")); err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	if err := ed.OpenScene("levels/root.scene.yaml"); err != nil {
+		t.Fatalf("OpenScene: %v", err)
+	}
+
+	// Regression #4 & #11: quest loads cleanly despite cross-sublevel FieldObject ref; missing reports LoadErr.
+	var questInfo, missingInfo editor.SubLevelInfo
+	for _, sl := range ed.SubLevels() {
+		switch sl.Name {
+		case "quest":
+			questInfo = sl
+		case "missing":
+			missingInfo = sl
+		}
+	}
+	if questInfo.LoadErr != "" {
+		t.Fatalf("quest sub-level should load without error when ComponentRegistry is set, got %q", questInfo.LoadErr)
+	}
+	if missingInfo.LoadErr == "" {
+		t.Fatal("missing sub-level should report non-empty LoadErr")
+	}
+
+	// Regression #10: placing an object with ID "gate" (owned by unloaded quest) must be rejected.
+	if _, err := ed.PlaceObject("main", sceneformat.ObjectDoc{ID: "gate"}); err == nil {
+		t.Fatal("expected duplicate ID error when placing object colliding with unloaded sub-level")
+	}
+
+	// Remove missing layer to verify #3 cleanly: Rebuild and Scene3D succeed while quest is unloaded
+	// even though persistent root has a connection referencing gate in quest.
+	ed.Doc.DataLayers = ed.Doc.DataLayers[:1]
+	ed.Rebuild()
+	if ed.BuildErr != nil {
+		t.Fatalf("Rebuild with unloaded sub-level referenced by root connection failed: %v", ed.BuildErr)
+	}
+	if ed.Built == nil || ed.Built.Objects["gate"] != nil {
+		t.Fatal("gate should be absent from Built while quest sub-level is unloaded")
+	}
+	s3d, err := ed.Scene3D()
+	if err != nil {
+		t.Fatalf("Scene3D with unloaded sub-level referenced by root connection failed: %v", err)
+	}
+	if s3d.Objects["gate"] != nil {
+		t.Fatal("gate should be absent from Scene3D while quest sub-level is unloaded")
+	}
+}

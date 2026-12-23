@@ -354,6 +354,7 @@ func (e *Editor) build3D(s *scene3DState) {
 	if e.historyPanel.preview != nil && e.historyPanel.preview.doc != nil {
 		doc = e.historyPanel.preview.doc
 	}
+	doc = e.docForEditorBuild(doc)
 	if doc.RefersToScenes() {
 		var scenes sceneformat.SceneResolver
 		if lr := e.liveResolver(); lr != nil {

@@ -79,7 +79,7 @@ func (e *Editor) objectWorldTransform3D(o *sceneformat.ObjectDoc) math3d.Transfo
 			return world
 		}
 	}
-	path := objectPath(e.Doc, o.ID)
+	path := e.objectPathAny(o.ID)
 	if len(path) == 0 {
 		return sceneformat.ObjectLocalTransform3D(o)
 	}

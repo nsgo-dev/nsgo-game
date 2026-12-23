@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 
@@ -534,6 +535,46 @@ func (s *BuiltScene) rebindDataLayerConnections(batch []*stagedObject, committed
 	return nil
 }
 
+// syncDocDataLayerConnections updates s.Doc.Connections so every tracked
+// data-layer connection is present if and only if both of its endpoints are
+// currently live in s.Objects.
+func (s *BuiltScene) syncDocDataLayerConnections() {
+	if s == nil || s.Doc == nil || len(s.dataLayerConnections) == 0 {
+		return
+	}
+	_, hasGameObj := s.Objects[GameTargetID]
+	if hasGameObj && s.Objects[GameTargetID].isDead() {
+		hasGameObj = false
+	}
+	isLive := func(c ConnectionDoc) bool {
+		if s.Objects[c.From].isDead() {
+			return false
+		}
+		if !hasGameObj && c.To == GameTargetID {
+			return true
+		}
+		return !s.Objects[c.To].isDead()
+	}
+	for _, c := range s.dataLayerConnections {
+		if isLive(c) {
+			found := false
+			for i := range s.Doc.Connections {
+				if reflect.DeepEqual(s.Doc.Connections[i], c) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				s.Doc.Connections = append(s.Doc.Connections, cloneConnection(c))
+			}
+		} else {
+			s.Doc.Connections = slices.DeleteFunc(s.Doc.Connections, func(existing ConnectionDoc) bool {
+				return reflect.DeepEqual(existing, c)
+			})
+		}
+	}
+}
+
 func (s *BuiltScene) applyInitialDataLayerActivity(bo *BuiltObject, parentState DataLayerState) {
 	if bo == nil || bo.Doc == nil {
 		return
@@ -730,12 +771,16 @@ func (s *BuiltScene) reconcileDataLayers() error {
 		}
 	}
 
-	// 2. Reconcile active/inactive (loaded vs active) across all live objects.
+	// 2. Keep s.Doc.Connections in sync with live data-layer endpoints so
+	// Connect(built.Doc, ...) binds them even when SetDataLayer ran before Connect.
+	s.syncDocDataLayerConnections()
+
+	// 3. Reconcile active/inactive (loaded vs active) across all live objects.
 	if err := s.syncActiveStates(); err != nil {
 		return err
 	}
 
-	// 3. Notify attached Streamers so loaded cells also spawn/unload/toggle data-layer objects.
+	// 4. Notify attached Streamers so loaded cells also spawn/unload/toggle data-layer objects.
 	for _, hook := range s.dataLayerHooks {
 		if err := hook(); err != nil {
 			return err
@@ -904,24 +949,24 @@ func (s *BuiltScene) rebuildLights2DFromLive() error {
 // stagedObject holds a fully built (but not yet committed) unprefixed object
 // tree ready to be attached to BuiltScene atomically.
 type stagedObject struct {
-	layer        *BuiltLayer
-	parent       *BuiltObject
-	parentID     string
-	doc          ObjectDoc
-	rootBO       *BuiltObject
-	localObjs    map[string]*BuiltObject
-	drawables    []layerDrawable
-	emitters     []*BuiltObject
-	materialed   []*BuiltObject
-	stagedLights []stagedLightEntry
-	stagedOccs   []stagedOccEntry
-	stagedNavObs []stagedNavObstacle2D
-	hasNav       bool
+	layer            *BuiltLayer
+	parent           *BuiltObject
+	parentID         string
+	doc              ObjectDoc
+	rootBO           *BuiltObject
+	localObjs        map[string]*BuiltObject
+	drawables        []layerDrawable
+	emitters         []*BuiltObject
+	materialed       []*BuiltObject
+	stagedLights     []stagedLightEntry
+	stagedOccs       []stagedOccEntry
+	stagedNavObs     []stagedNavObstacle2D
+	hasNav           bool
 	notifiers        []*ScreenNotifier
 	remoteTransforms []*BuiltRemoteTransform2D
 	behaviors        []*objectBehaviors
-	compPlan     map[string][]resolvedSpawn
-	active       bool
+	compPlan         map[string][]resolvedSpawn
+	active           bool
 }
 
 type stagedLightEntry struct {
@@ -1110,24 +1155,24 @@ func (s *BuiltScene) stageUnprefixedObject(
 	}
 
 	return &stagedObject{
-		layer:        bl,
-		parent:       parent,
-		parentID:     parentID,
-		doc:          od,
-		rootBO:       rootBO,
-		localObjs:    localObjs,
-		drawables:    drawables,
-		emitters:     emitters,
-		materialed:   materialed,
-		stagedLights: stagedLights,
-		stagedOccs:   stagedOccs,
-		stagedNavObs: stagedNavObs,
-		hasNav:       hasNav,
+		layer:            bl,
+		parent:           parent,
+		parentID:         parentID,
+		doc:              od,
+		rootBO:           rootBO,
+		localObjs:        localObjs,
+		drawables:        drawables,
+		emitters:         emitters,
+		materialed:       materialed,
+		stagedLights:     stagedLights,
+		stagedOccs:       stagedOccs,
+		stagedNavObs:     stagedNavObs,
+		hasNav:           hasNav,
 		notifiers:        notifiers,
 		remoteTransforms: remoteTransforms,
 		behaviors:        behaviors,
-		compPlan:     compPlan,
-		active:       active,
+		compPlan:         compPlan,
+		active:           active,
 	}, nil
 }
 

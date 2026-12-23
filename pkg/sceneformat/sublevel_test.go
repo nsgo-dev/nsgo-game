@@ -399,6 +399,41 @@ layers:
 		t.Fatal("chest should be removed when unloaded")
 	}
 
+	// 1b. Calling SetDataLayer(active) before Connect must still bind the
+	// cross-sublevel connection via built.Doc.Connections.
+	openedBefore := 0
+	regBefore := sceneformat.NewComponentRegistry()
+	if err := regBefore.Register(sceneformat.ComponentType{
+		Name:   "hero",
+		Events: []sceneformat.Event{{Name: "interact"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := regBefore.Register(sceneformat.ComponentType{
+		Name: "chest",
+		Handlers: []sceneformat.Handler{{
+			Name: "open",
+			Func: func(sceneformat.Call) { openedBefore++ },
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	builtBefore, err := sceneformat.Build(root, resolver)
+	if err != nil {
+		t.Fatalf("Build (SetDataLayer before Connect): %v", err)
+	}
+	if err := builtBefore.SetDataLayer("quest", sceneformat.DataLayerActive); err != nil {
+		t.Fatalf("SetDataLayer(active) before Connect: %v", err)
+	}
+	sigBefore, err := sceneformat.Connect(builtBefore.Doc, regBefore, builtBefore)
+	if err != nil {
+		t.Fatalf("Connect after SetDataLayer(active): %v", err)
+	}
+	sigBefore.Emit("player", "interact", nil)
+	if openedBefore != 1 {
+		t.Fatalf("cross-sublevel handler calls when SetDataLayer ran before Connect = %d, want 1", openedBefore)
+	}
+
 	// 2. PartitionScene skips editorOnly sub-level cleanly and preserves runtime sub-levels.
 	partRes, err := sceneformat.PartitionScene(root, sceneformat.PartitionOptions{
 		Source: "levels/root.scene.yaml",

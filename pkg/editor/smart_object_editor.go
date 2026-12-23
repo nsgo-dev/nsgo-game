@@ -175,14 +175,14 @@ func (e *Editor) selectedSmartObjectGizmo() (smartSlotGizmo2D, bool) {
 	if e == nil || e.Doc == nil || e.SelectedID == "" || e.SelectionCount() != 1 || e.playing {
 		return smartSlotGizmo2D{}, false
 	}
-	obj, li, _ := e.FindObject(e.SelectedID)
+	obj, lname := e.findObjectWithLayer(e.SelectedID)
 	if obj == nil || e.viewportFrozen(e.SelectedID) {
 		return smartSlotGizmo2D{}, false
 	}
 	if _, has := obj.Components[sceneformat.SmartObjectComponentName]; !has {
 		return smartSlotGizmo2D{}, false
 	}
-	path := objectPath(e.Doc, e.SelectedID)
+	path := e.objectPathAny(e.SelectedID)
 	if len(path) == 0 {
 		return smartSlotGizmo2D{}, false
 	}
@@ -194,7 +194,7 @@ func (e *Editor) selectedSmartObjectGizmo() (smartSlotGizmo2D, bool) {
 	if err != nil || !ok || len(dbg.Slots) == 0 {
 		return smartSlotGizmo2D{}, false
 	}
-	space, px, py := e.layerSpaceAndParallax(e.Doc.Layers[li].Name)
+	space, px, py := e.layerSpaceAndParallax(lname)
 	toCanvas := e.layerAffineFor(space, px, py)
 	origin := toCanvas.TransformPoint(math2d.V2(float32(dbg.WorldOrigin.X), float32(dbg.WorldOrigin.Y)))
 	g := smartSlotGizmo2D{
@@ -233,7 +233,7 @@ func (e *Editor) pickSmartSlotHandle2D(x, y float32) (GizmoHandle2D, int) {
 }
 
 func (e *Editor) beginSmartSlotDrag2D(h GizmoHandle2D, idx int, x, y float32) GizmoHandle2D {
-	obj, li, _ := e.FindObject(e.SelectedID)
+	obj, lname := e.findObjectWithLayer(e.SelectedID)
 	if obj == nil || e.viewportFrozen(e.SelectedID) {
 		return Handle2DNone
 	}
@@ -245,12 +245,12 @@ func (e *Editor) beginSmartSlotDrag2D(h GizmoHandle2D, idx int, x, y float32) Gi
 	if !ok {
 		return Handle2DNone
 	}
-	path := objectPath(e.Doc, e.SelectedID)
+	path := e.objectPathAny(e.SelectedID)
 	toLocal, ok := chain2(path).invert()
 	if !ok {
 		return Handle2DNone
 	}
-	space, px, py := e.layerSpaceAndParallax(e.Doc.Layers[li].Name)
+	space, px, py := e.layerSpaceAndParallax(lname)
 	lx, ly := e.canvasToLayerFor(space, px, py, x, y)
 	gx, gy := toLocal.apply(float64(lx), float64(ly))
 

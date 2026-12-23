@@ -18,6 +18,9 @@ func (e *Editor) AddComponent(objectID, component string) error {
 	if err := e.checkAgentTouchLock(objectID); err != nil {
 		return err
 	}
+	if err := e.checkSubLevelLock(objectID); err != nil {
+		return err
+	}
 	if err := e.checkObjectNotPausedByPlan(objectID); err != nil {
 		return err
 	}
@@ -160,6 +163,9 @@ func (e *Editor) RemoveComponent(objectID, component string) error {
 		return ErrPlaying
 	}
 	if err := e.checkAgentTouchLock(objectID); err != nil {
+		return err
+	}
+	if err := e.checkSubLevelLock(objectID); err != nil {
 		return err
 	}
 	if err := e.checkObjectNotPausedByPlan(objectID); err != nil {

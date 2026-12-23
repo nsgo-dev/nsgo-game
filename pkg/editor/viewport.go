@@ -400,11 +400,11 @@ func (e *Editor) HandleCanvasPressWithModifiers(x, y float32, shift, mod, alt bo
 				var snappedLDX, snappedLDY float64
 				useSnappedDelta := false
 				if grid, pixel := e.positionSnapMode(); grid || pixel {
-					if aObj, aLI, _ := e.FindObject(anchorID); aObj != nil {
-						aPath := objectPath(e.Doc, anchorID)
+					if aObj, aLayer := e.findObjectWithLayer(anchorID); aObj != nil {
+						aPath := e.objectPathAny(anchorID)
 						aChain := chain2(aPath[:max(len(aPath)-1, 0)])
 						alx0, aly0 := aChain.apply(float64(aObj.X), float64(aObj.Y))
-						aSpace, apx, apy := e.layerSpaceAndParallax(e.Doc.Layers[aLI].Name)
+						aSpace, apx, apy := e.layerSpaceAndParallax(aLayer)
 						gx, gy := e.canvasToLayerFor(aSpace, apx, apy, g.origin.X, g.origin.Y)
 						dx, dy := e.canvasToLayerFor(aSpace, apx, apy, x, y)
 						nx, ny := e.SnapPosition2D(alx0+float64(dx-gx), aly0+float64(dy-gy))

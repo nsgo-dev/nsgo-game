@@ -814,17 +814,16 @@ func (e *Editor) beginMultiDrag2D(h GizmoHandle2D, ids []string, anchorID string
 	targetLayers := make([]string, 0, len(ids))
 	scene := e.ActiveScene()
 	for _, id := range ids {
-		obj, li, _ := e.FindObject(id)
+		obj, lname := e.findObjectWithLayer(id)
 		if obj == nil || e.viewportFrozen(id) {
 			continue
 		}
-		path := objectPath(e.Doc, id)
+		path := e.objectPathAny(id)
 		parentChain := chain2(path[:max(len(path)-1, 0)])
 		toParent, ok := parentChain.invert()
 		if !ok {
 			continue
 		}
-		lname := e.Doc.Layers[li].Name
 		space, px, py := e.layerSpaceAndParallax(lname)
 		lx, ly := parentChain.apply(float64(obj.X), float64(obj.Y))
 		detSign := 1.0
