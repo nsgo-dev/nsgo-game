@@ -66,6 +66,12 @@
       "byteLength": 7736,
       "numErrors": 0,
       "numWarnings": 0
+    },
+    "two_scenes.glb": {
+      "sha256": "3f76549eb51a727340162a75bc3fd9d28afa87654020bf716f5d8537320c2462",
+      "byteLength": 27360,
+      "numErrors": 0,
+      "numWarnings": 0
     }
   }
 }
