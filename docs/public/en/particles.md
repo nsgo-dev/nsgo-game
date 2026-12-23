@@ -485,7 +485,7 @@ Every 10k feature path fits well within a 16.6 ms (60 fps) desktop frame budget 
 
 ### GPU simulation for large 3D effects
 
-A 3D definition with `simulation: gpu` steps and packs its particles in compute shaders, so an effect of hundreds of thousands of particles costs the engine goroutine little more than emitting the new ones. On a device without compute (WebGL 2, OpenGL ES 3.0), and in scenes, effects and cutscene timelines, which always simulate on the CPU, the same file runs on the CPU with `fallbackMaxParticles`, when set, in place of `maxParticles` (the configuration `CPUConfig3D` returns):
+A 3D definition with `simulation: gpu` steps and packs its particles in compute shaders, so an effect of hundreds of thousands of particles costs the engine goroutine little more than emitting the new ones. On a device without compute (WebGL 2, OpenGL ES 3.0), and in scenes, effects and cutscene timelines, which always simulate on the CPU, the same file runs on the CPU with `fallbackMaxParticles`, when set, in place of `maxParticles`, and at most `MaxParticlesLimit` particles (the configuration `CPUConfig3D` returns):
 
 ```yaml
 version: 1

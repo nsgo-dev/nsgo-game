@@ -485,7 +485,7 @@ go tool nsgo test ./pkg/particles -- -run '^$' -bench BenchmarkEmitter3D10k
 
 ### 大型 3D 特效的 GPU 模拟
 
-写有 `simulation: gpu` 的 3D 定义在计算着色器中步进并打包粒子，因此数十万粒子的特效在引擎 goroutine 上几乎只剩发射新粒子的开销。在没有计算着色器的设备上（WebGL 2、OpenGL ES 3.0），以及始终在 CPU 上模拟的场景、特效与过场动画时间轴中，同一文件改在 CPU 上运行，设置了 `fallbackMaxParticles` 时以它代替 `maxParticles`（即 `CPUConfig3D` 返回的配置）：
+写有 `simulation: gpu` 的 3D 定义在计算着色器中步进并打包粒子，因此数十万粒子的特效在引擎 goroutine 上几乎只剩发射新粒子的开销。在没有计算着色器的设备上（WebGL 2、OpenGL ES 3.0），以及始终在 CPU 上模拟的场景、特效与过场动画时间轴中，同一文件改在 CPU 上运行，设置了 `fallbackMaxParticles` 时以它代替 `maxParticles`，且最多 `MaxParticlesLimit` 个粒子（即 `CPUConfig3D` 返回的配置）：
 
 ```yaml
 version: 1

@@ -39,6 +39,10 @@ func TestCPUConfig3D(t *testing.T) {
 	if got := particles.CPUConfig3D(noFallback).MaxParticles; got != 300 {
 		t.Fatalf("gpu definition without a fallback: MaxParticles = %d, want 300", got)
 	}
+	overLimit := particles.Emitter3DConfig{Simulation: particles.SimulationGPU, MaxParticles: particles.MaxGPUParticlesLimit}
+	if got := particles.CPUConfig3D(overLimit).MaxParticles; got != particles.MaxParticlesLimit {
+		t.Fatalf("gpu definition over the CPU limit without a fallback: MaxParticles = %d, want %d", got, particles.MaxParticlesLimit)
+	}
 	cpuDef := particles.Emitter3DConfig{MaxParticles: 300, FallbackMaxParticles: 20}
 	if got := particles.CPUConfig3D(cpuDef).MaxParticles; got != 300 {
 		t.Fatalf("cpu definition: MaxParticles = %d, want 300", got)
