@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/nsgo-dev/nsgo-game/internal/shaderref"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -276,6 +277,12 @@ type Batch struct {
 func (b *Batch) colorMatrixPaint(m ColorMatrix) (core.ShaderPaint, bool) {
 	scm := sanitizeColorMatrix(m)
 	if b.cmCacheValid && b.cmCacheMat == scm {
+		// The cached paint was registered when it was made, possibly many frames ago; the per-draw Effect paints registered since may have pushed its CPU reference out of shaderref, so keep it current for the drawing that uses it now.
+		if shaderref.Enabled() {
+			if _, ok := shaderref.Lookup(b.cmCachePaint); !ok {
+				registerColorMatrixReference(b.cmCachePaint, scm)
+			}
+		}
 		return b.cmCachePaint, true
 	}
 	paint, err := scm.Paint()

@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/internal/shaderref"
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/softraster"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -115,5 +116,33 @@ func TestRenderOpsReportsUnknownShader(t *testing.T) {
 	}
 	if rep.Unshaded["DrawImage"] != 1 || rep.Unshaded["DrawShader"] != 1 || len(rep.Unshaded) != 2 {
 		t.Errorf("Unshaded = %v, want DrawImage and DrawShader once each", rep.Unshaded)
+	}
+}
+
+// TestRenderOpsShadesCachedColorMatrixAfterManyPaints checks that a Batch's cached ColorMatrix paint still draws shaded after many other paints were registered since it was made, as per-draw Effect paints do over a long run of frames.
+func TestRenderOpsShadesCachedColorMatrixAfterManyPaints(t *testing.T) {
+	if !hasShaderCompiler {
+		t.Skip("needs the shader compiler")
+	}
+	prog, err := core.CompileShader("package main\n\nfunc Fragment(dst vec4, pos vec2) vec4 {\n\treturn vec4(0, 1, 0, 1)\n}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	atlas, f := whiteAtlas(1, 1)
+	s := sprite.NewSprite(f)
+	m := sprite.Invert()
+	b := &sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&s}, ColorMatrix: &m}
+	b.Draw(core.NewDrawing(nil))
+	for range 5000 {
+		shaderref.Register(prog.Paint(nil), func(src image.Image) *image.RGBA { return image.NewRGBA(src.Bounds()) })
+	}
+	d := core.NewDrawing(nil)
+	b.Draw(d)
+	img, rep := softraster.RenderOpsReport(1, 1, d, softraster.Options{})
+	if len(rep.Unshaded) != 0 {
+		t.Errorf("Unshaded = %v, want none", rep.Unshaded)
+	}
+	if got, want := img.RGBAAt(0, 0), (color.RGBA{0, 0, 0, 255}); got != want {
+		t.Errorf("pixel (0, 0) = %v, want %v", got, want)
 	}
 }
