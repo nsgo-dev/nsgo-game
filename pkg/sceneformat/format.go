@@ -1799,8 +1799,10 @@ type ObjectDoc struct {
 	Light *LightDoc `yaml:"light,omitempty"`
 	// Camera optionally attaches a perspective or orthographic 3D camera to this object, placed and oriented by its 3D transform (looking down local -Z). Version 4.
 	Camera *Camera3DDoc `yaml:"camera,omitempty"`
-	// ReflectionProbe optionally attaches a local 3D reflection probe volume to this object, capturing reflections from its world position over its influence box. Version 4.
+	// ReflectionProbe optionally attaches a local 3D reflection probe volume to this object, capturing reflections from its world position over its influence box or sphere. Version 4.
 	ReflectionProbe *ReflectionProbeDoc `yaml:"reflectionProbe,omitempty"`
+	// PlanarReflectionProbe optionally attaches a 3D planar reflection probe to this object, placing the reflector plane in local XZ with normal +Y at its world transform. Version 4.
+	PlanarReflectionProbe *PlanarReflectionProbeDoc `yaml:"planarReflectionProbe,omitempty"`
 	// LightProbeGrid optionally attaches a regular 3D lattice of diffuse L2 spherical harmonic irradiance probes to this object. Version 4.
 	LightProbeGrid *LightProbeGridDoc `yaml:"lightProbeGrid,omitempty"`
 	// FogVolume optionally attaches an analytic local 3D fog volume (box, ellipsoid or cylinder) sized by this object's 3D transform and scale. Version 4.
@@ -2002,6 +2004,8 @@ type ObjectOverride struct {
 	Camera *Camera3DDoc `yaml:"camera,omitempty"`
 	// ReflectionProbe replaces the 3D reflection probe attached to the object. Version 4.
 	ReflectionProbe *ReflectionProbeDoc `yaml:"reflectionProbe,omitempty"`
+	// PlanarReflectionProbe replaces the 3D planar reflection probe attached to the object. Version 4.
+	PlanarReflectionProbe *PlanarReflectionProbeDoc `yaml:"planarReflectionProbe,omitempty"`
 	// LightProbeGrid replaces the 3D light probe grid attached to the object. Version 4.
 	LightProbeGrid *LightProbeGridDoc `yaml:"lightProbeGrid,omitempty"`
 	// FogVolume replaces the local 3D fog volume attached to the object. Version 4.
@@ -2933,6 +2937,7 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		o.Light != nil ||
 		o.Camera != nil ||
 		o.ReflectionProbe != nil ||
+		o.PlanarReflectionProbe != nil ||
 		o.LightProbeGrid != nil ||
 		o.FogVolume != nil ||
 		o.SmokeDomain != nil ||
@@ -3731,6 +3736,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 		return err
 	}
 	if err := validateReflectionProbe(version, path, where, o.ReflectionProbe); err != nil {
+		return err
+	}
+	if err := validatePlanarReflectionProbe(version, path, where, o.PlanarReflectionProbe); err != nil {
 		return err
 	}
 	if err := validateLightProbeGrid(version, path, where, o.LightProbeGrid); err != nil {

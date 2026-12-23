@@ -741,6 +741,9 @@ func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, cam *scene3d.Camera, dof
 		if err := r.RecordDepthPrepass(enc); err != nil {
 			return err
 		}
+		if err := r.RecordPlanarReflections(enc, ir.clearColor(), nil); err != nil {
+			return err
+		}
 		if err := r.RecordTransmissionBackground(enc, ir.clearColor(), nil); err != nil {
 			return err
 		}

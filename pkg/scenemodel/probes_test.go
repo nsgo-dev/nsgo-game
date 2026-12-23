@@ -277,3 +277,175 @@ func TestBakeProbeFallbackLightingSurvivesRebakeAndNaNPlanes(t *testing.T) {
 		t.Fatalf("rebaked +X face under fallback lighting rendered black (sum=%v)", sum)
 	}
 }
+
+func TestPlanarReflectionProbeAndSphereProbeRender(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "materials"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	greenMat := "version: 1\ntype: material\nbaseColor: '#20ff40'\nemissive: '#20ff40'\nunlit: true\n"
+	redMat := "version: 1\ntype: material\nbaseColor: '#ff2020'\nemissive: '#ff2020'\nunlit: true\n"
+	blueMat := "version: 1\ntype: material\nbaseColor: '#2040ff'\nemissive: '#2040ff'\nunlit: true\n"
+	for name, body := range map[string]string{
+		"green.material.yaml": greenMat,
+		"red.material.yaml":   redMat,
+		"blue.material.yaml":  blueMat,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "materials", name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sceneYAML := `
+version: 4
+name: Planar And Sphere Probe Scene
+environment:
+  sky:
+    kind: color
+    color: "#050508"
+  ambientIntensity: 0
+layers:
+  - name: world
+    objects:
+      - id: mirror
+        x: 0
+        y: 0
+        posZ: 0
+        planarReflectionProbe:
+          size: [8, 8]
+          clipOffset: 0.02
+          resolutionScale: 1
+          intensity: 1
+      - id: green_above
+        x: 0
+        y: 1.5
+        posZ: 0
+        scaleX: 2.0
+        scaleY: 1.0
+        scaleZ: 2.0
+        mesh: box
+        material: materials/green.material.yaml
+      - id: red_below
+        x: 0
+        y: -1.5
+        posZ: 0
+        scaleX: 2.0
+        scaleY: 1.0
+        scaleZ: 2.0
+        mesh: box
+        material: materials/red.material.yaml
+      - id: far_blue_wall
+        x: 12
+        y: 1.5
+        posZ: 0
+        scaleX: 0.5
+        scaleY: 12
+        scaleZ: 12
+        mesh: box
+        material: materials/blue.material.yaml
+      - id: sphere_probe
+        x: 0
+        y: 1.5
+        posZ: 0
+        rotY: 0.785398
+        reflectionProbe:
+          shape: sphere
+          size: [6, 6, 6]
+          blendDistance: 0.5
+          clipNear: 0.1
+          clipFar: 6
+          resolution: 16
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if err := sceneformat.Validate(doc); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+
+	world := scene3d.NewScene()
+	built, err := scenemodel.Build(doc, world.Root(), scenemodel.NewAssets(os.DirFS(dir)))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(built.PlanarReflectionProbes) != 1 || len(built.ReflectionProbes) != 1 {
+		t.Fatalf("probes = (planar=%d, refl=%d), want (1, 1)", len(built.PlanarReflectionProbes), len(built.ReflectionProbes))
+	}
+
+	// Verify sphere probe runtime shape & un-inflated radius despite 45-degree Y rotation.
+	rp := built.ReflectionProbes[0].RuntimeProbe(nil)
+	if rp.Shape != render3d.ReflectionProbeSphere {
+		t.Fatalf("RuntimeProbe.Shape = %v, want ReflectionProbeSphere", rp.Shape)
+	}
+	// Radius is 3 around (0, 1.5, 0): (2.5, 1.5, 2.5) is at distance ~3.53 > 3 -> outside sphere.
+	if inf := rp.Influence(math3d.Vec3{X: 2.5, Y: 1.5, Z: 2.5}); inf != 0 {
+		t.Errorf("corner outside sphere influence = %v, want 0", inf)
+	}
+	if inf := rp.Influence(math3d.Vec3{X: 0, Y: 1.5, Z: 0}); inf != 1 {
+		t.Errorf("center inside sphere influence = %v, want 1", inf)
+	}
+
+	// Verify clipFar=6 clips far_blue_wall at x=12 during BakeReflectionProbe, while overriding Far=25 captures it.
+	cmClipped, err := scenemodel.BakeReflectionProbe(built, built.ReflectionProbes[0], scenemodel.ProbeBakeOptions{Size: 16})
+	if err != nil {
+		t.Fatalf("BakeReflectionProbe (clipped): %v", err)
+	}
+	pxClipped := cmClipped.At(gpu.CubeFacePosX, 8, 8)
+	cmFar, err := scenemodel.BakeReflectionProbe(built, built.ReflectionProbes[0], scenemodel.ProbeBakeOptions{Size: 16, Far: 25})
+	if err != nil {
+		t.Fatalf("BakeReflectionProbe (far): %v", err)
+	}
+	pxFar := cmFar.At(gpu.CubeFacePosX, 8, 8)
+	if pxFar[2] <= pxClipped[2]*2+0.1 {
+		t.Errorf("clipFar did not clip far_blue_wall: clipped +X=%v, far +X=%v", pxClipped, pxFar)
+	}
+
+	// Render the scene via RecordScene looking down at the mirror floor:
+	// the mirror center must reflect the green_above box and clip red_below.
+	sr := gpu.NewSoftwareRenderer(64, 64, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{DepthFormat: gpu.FormatDepth24Plus})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer r.Close()
+	if !r.HasPlanarReflections() {
+		t.Fatal("HasPlanarReflections = false, want true")
+	}
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 2.0, Z: 4.0}, math3d.DegToRad(50), 1, 0.1, 50)
+	cam.LookAt(math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3Up())
+	r.SetViewport(64, 64)
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene: %v", err)
+	}
+	enc := sr.Device().BeginEncoder()
+	r.RecordScene(enc, gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	sr.Device().Submit(enc.Finish())
+	img := sr.Image()
+
+	// Sample the lower-middle region where the floor mirror shows the reflection of green_above.
+	greenHits := 0
+	redHits := 0
+	for y := 34; y < 56; y++ {
+		for x := 22; x < 42; x++ {
+			c := img.RGBAAt(x, y)
+			if int(c.G) > int(c.R)+40 && int(c.G) > int(c.B)+40 {
+				greenHits++
+			}
+			if int(c.R) > int(c.G)+40 && int(c.R) > int(c.B)+40 {
+				redHits++
+			}
+		}
+	}
+	if greenHits < 10 {
+		t.Errorf("expected green reflection of above-plane box on mirror floor, got only %d green pixels", greenHits)
+	}
+	if redHits > 0 {
+		t.Errorf("expected below-plane red box to be clipped out of reflection, got %d red pixels", redHits)
+	}
+}

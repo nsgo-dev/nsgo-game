@@ -79,6 +79,37 @@ fn box_project_dir(world_pos: vec3<f32>, refl_dir: vec3<f32>, probe_pos: vec3<f3
 	return normalize(offset);
 }
 
+fn sphere_project_dir(world_pos: vec3<f32>, refl_dir: vec3<f32>, probe_pos: vec3<f32>, box_min: vec3<f32>, box_max: vec3<f32>) -> vec3<f32> {
+	let dir = normalize(refl_dir);
+	let half_ext = (box_max - box_min) * 0.5;
+	if (half_ext.x <= 1e-6 || half_ext.y <= 1e-6 || half_ext.z <= 1e-6) {
+		return dir;
+	}
+	let center = (box_min + box_max) * 0.5;
+	let p = (world_pos - center) / half_ext;
+	let d = dir / half_ext;
+	let a = dot(d, d);
+	if (a <= 1e-12) {
+		return dir;
+	}
+	let b = dot(p, d);
+	let c = dot(p, p) - 1.0;
+	let disc = b * b - a * c;
+	if (disc < 0.0) {
+		return dir;
+	}
+	let dist = (-b + sqrt(disc)) / a;
+	if (dist <= 0.0) {
+		return dir;
+	}
+	let hit_pos = world_pos + dir * dist;
+	let offset = hit_pos - probe_pos;
+	if (dot(offset, offset) < 1e-12) {
+		return dir;
+	}
+	return normalize(offset);
+}
+
 fn evaluate_probe_irradiance_sh(n: vec3<f32>) -> vec3<f32> {
 	let d = normalize(n);
 	var e = probe_ibl.sh[0].xyz * 0.28209479;
@@ -111,11 +142,15 @@ fn probe_fresnel_schlick_roughness(cos_theta: f32, f0: vec3<f32>, roughness: f32
 fn sample_probe_specular(world_pos: vec3<f32>, refl_dir: vec3<f32>, roughness: f32) -> vec3<f32> {
 	let r = normalize(refl_dir);
 	var d0 = r;
-	if (probe_ibl.probe0_min.w > 0.5) {
+	if (probe_ibl.probe0_min.w > 1.5) {
+		d0 = sphere_project_dir(world_pos, r, probe_ibl.probe0_pos.xyz, probe_ibl.probe0_min.xyz, probe_ibl.probe0_max.xyz);
+	} else if (probe_ibl.probe0_min.w > 0.5) {
 		d0 = box_project_dir(world_pos, r, probe_ibl.probe0_pos.xyz, probe_ibl.probe0_min.xyz, probe_ibl.probe0_max.xyz);
 	}
 	var d1 = r;
-	if (probe_ibl.probe1_min.w > 0.5) {
+	if (probe_ibl.probe1_min.w > 1.5) {
+		d1 = sphere_project_dir(world_pos, r, probe_ibl.probe1_pos.xyz, probe_ibl.probe1_min.xyz, probe_ibl.probe1_max.xyz);
+	} else if (probe_ibl.probe1_min.w > 0.5) {
 		d1 = box_project_dir(world_pos, r, probe_ibl.probe1_pos.xyz, probe_ibl.probe1_min.xyz, probe_ibl.probe1_max.xyz);
 	}
 	let c0 = textureSampleLevel(probe_ibl_cube0, probe_ibl_sampler, d0, roughness * probe_ibl.probe0_max.w).rgb;
@@ -399,17 +434,28 @@ func ProbeFaceCamera(pos math3d.Vec3, face gpu.CubeFace, near, far float32) Came
 
 // --- Reflection Probes, Box Projection & Selection ---
 
-// ReflectionProbe describes a local cubemap reflection volume with optional parallax-corrected box projection and smooth edge fade.
+// ReflectionProbeShape selects the influence volume geometry of a [ReflectionProbe].
+type ReflectionProbeShape uint8
+
+const (
+	// ReflectionProbeBox uses the axis-aligned box [BoxMin, BoxMax] (the zero value).
+	ReflectionProbeBox ReflectionProbeShape = iota
+	// ReflectionProbeSphere uses the sphere (or ellipsoid, when axes differ) inscribed in [BoxMin, BoxMax].
+	ReflectionProbeSphere
+)
+
+// ReflectionProbe describes a local cubemap reflection volume with optional parallax-corrected projection and smooth edge fade.
 //
 // Reflection probe bakes (Cubemap, Prefiltered, and GPUCubemap) are runtime-only data generated on load or on request rather than persisted in text scene files. Call [ReflectionProbe.Close] when releasing a probe whose GPUCubemap is manually scoped; re-baking via [BakeReflectionProbe] or [BakeReflectionProbeGPU] automatically closes the previous GPUCubemap before replacing it.
 type ReflectionProbe struct {
 	ID            string
+	Shape         ReflectionProbeShape
 	Position      math3d.Vec3
 	BoxMin        math3d.Vec3
 	BoxMax        math3d.Vec3
-	BlendDistance float32 // inward fade width from the box boundary; 0 = sharp box boundary
+	BlendDistance float32 // inward fade width from the volume boundary; 0 = sharp boundary
 	Priority      int     // higher priority takes precedence when probes overlap
-	BoxProjection bool    // apply parallax-corrected ray-AABB projection
+	BoxProjection bool    // apply parallax-corrected ray-volume projection
 	Intensity     float32 // reflection multiplier; 0 defaults to 1.0 (use Disabled to turn off)
 	Cubemap       *Cubemap
 	Prefiltered   *Cubemap
@@ -419,10 +465,13 @@ type ReflectionProbe struct {
 	Disabled      bool // exclude probe from selection without removing it
 }
 
-// Validate checks that p's position, bounding box, blend distance, and intensity are finite and well-formed. Every error wraps [ErrInvalidProbe].
+// Validate checks that p's shape, position, bounding box, blend distance, and intensity are finite and well-formed. Every error wraps [ErrInvalidProbe].
 func (p *ReflectionProbe) Validate() error {
 	if p == nil {
 		return fmt.Errorf("%w: nil reflection probe", ErrInvalidProbe)
+	}
+	if p.Shape != ReflectionProbeBox && p.Shape != ReflectionProbeSphere {
+		return fmt.Errorf("%w: probe %q invalid shape %d", ErrInvalidProbe, p.ID, p.Shape)
 	}
 	if !finite3(p.Position) {
 		return fmt.Errorf("%w: probe %q position is not finite", ErrInvalidProbe, p.ID)
@@ -475,7 +524,7 @@ func (p *ReflectionProbe) EffectiveIntensity() float32 {
 	return p.Intensity
 }
 
-// BoxVolume returns the volume of p's influence AABB, or 0 for a nil, inverted, or non-finite box.
+// BoxVolume returns the volume of p's influence volume (the AABB for [ReflectionProbeBox] or the inscribed ellipsoid for [ReflectionProbeSphere]), or 0 for a nil, inverted, or non-finite volume.
 func (p *ReflectionProbe) BoxVolume() float32 {
 	if p == nil || !finite3(p.BoxMin) || !finite3(p.BoxMax) {
 		return 0
@@ -487,13 +536,16 @@ func (p *ReflectionProbe) BoxVolume() float32 {
 		return 0
 	}
 	vol := dx * dy * dz
+	if p.Shape == ReflectionProbeSphere {
+		vol *= float32(math.Pi / 6.0)
+	}
 	if !finite(vol) {
 		return 0
 	}
 	return vol
 }
 
-// Influence returns the smooth influence weight in [0, 1] of p at worldPos. Points outside [BoxMin, BoxMax] or with non-finite coordinates return 0 (never NaN). Points farther than BlendDistance inside every face return 1; points within BlendDistance of a face fade with cubic smoothstep.
+// Influence returns the smooth influence weight in [0, 1] of p at worldPos. Points outside p's volume ([BoxMin, BoxMax] for [ReflectionProbeBox], or the inscribed sphere/ellipsoid for [ReflectionProbeSphere]) or with non-finite coordinates return 0 (never NaN). Points farther than BlendDistance inside the boundary return 1; points within BlendDistance fade with cubic smoothstep.
 func (p *ReflectionProbe) Influence(worldPos math3d.Vec3) float32 {
 	if p == nil || p.Disabled {
 		return 0
@@ -504,10 +556,36 @@ func (p *ReflectionProbe) Influence(worldPos math3d.Vec3) float32 {
 	if p.BoxMin.X > p.BoxMax.X || p.BoxMin.Y > p.BoxMax.Y || p.BoxMin.Z > p.BoxMax.Z {
 		return 0
 	}
-	dx := min(worldPos.X-p.BoxMin.X, p.BoxMax.X-worldPos.X)
-	dy := min(worldPos.Y-p.BoxMin.Y, p.BoxMax.Y-worldPos.Y)
-	dz := min(worldPos.Z-p.BoxMin.Z, p.BoxMax.Z-worldPos.Z)
-	minDist := min(dx, min(dy, dz))
+	var minDist float32
+	if p.Shape == ReflectionProbeSphere {
+		half := p.BoxMax.Sub(p.BoxMin).Scale(0.5)
+		if half.X <= 0 || half.Y <= 0 || half.Z <= 0 {
+			return 0
+		}
+		center := p.BoxMin.Add(p.BoxMax).Scale(0.5)
+		delta := worldPos.Sub(center)
+		qx := delta.X / half.X
+		qy := delta.Y / half.Y
+		qz := delta.Z / half.Z
+		qLen := float32(math.Sqrt(float64(qx*qx + qy*qy + qz*qz)))
+		if !finite(qLen) || qLen > 1 {
+			return 0
+		}
+		if p.BlendDistance <= 0 {
+			return 1
+		}
+		if qLen <= 1e-12 {
+			minDist = min(half.X, min(half.Y, half.Z))
+		} else {
+			d := delta.Len()
+			minDist = d * (1/qLen - 1)
+		}
+	} else {
+		dx := min(worldPos.X-p.BoxMin.X, p.BoxMax.X-worldPos.X)
+		dy := min(worldPos.Y-p.BoxMin.Y, p.BoxMax.Y-worldPos.Y)
+		dz := min(worldPos.Z-p.BoxMin.Z, p.BoxMax.Z-worldPos.Z)
+		minDist = min(dx, min(dy, dz))
+	}
 	if !finite(minDist) {
 		return 0
 	}
@@ -576,6 +654,48 @@ func BoxProjectDirection(worldPos, reflDir, probePos, boxMin, boxMax math3d.Vec3
 	return offset.Norm()
 }
 
+// SphereProjectDirection computes the parallax-corrected cubemap lookup direction for a reflection ray originating at worldPos along reflDir inside the sphere/ellipsoid inscribed in [boxMin, boxMax] around probePos. Non-finite inputs never produce NaN.
+func SphereProjectDirection(worldPos, reflDir, probePos, boxMin, boxMax math3d.Vec3) math3d.Vec3 {
+	if !finite3(reflDir) {
+		return math3d.Vec3Zero()
+	}
+	dir := reflDir.Norm()
+	if dir.LenSq() == 0 || !finite3(dir) {
+		return math3d.Vec3Zero()
+	}
+	if !finite3(worldPos) || !finite3(probePos) || !finite3(boxMin) || !finite3(boxMax) {
+		return dir
+	}
+	half := boxMax.Sub(boxMin).Scale(0.5)
+	if half.X <= 1e-6 || half.Y <= 1e-6 || half.Z <= 1e-6 {
+		return dir
+	}
+	center := boxMin.Add(boxMax).Scale(0.5)
+	delta := worldPos.Sub(center)
+	p := math3d.Vec3{X: delta.X / half.X, Y: delta.Y / half.Y, Z: delta.Z / half.Z}
+	d := math3d.Vec3{X: dir.X / half.X, Y: dir.Y / half.Y, Z: dir.Z / half.Z}
+	a := d.Dot(d)
+	if !finite(a) || a <= 1e-12 {
+		return dir
+	}
+	b := p.Dot(d)
+	c := p.Dot(p) - 1
+	disc := b*b - a*c
+	if !finite(disc) || disc < 0 {
+		return dir
+	}
+	dist := (-b + float32(math.Sqrt(float64(disc)))) / a
+	if !finite(dist) || dist <= 0 {
+		return dir
+	}
+	hitPos := worldPos.Add(dir.Scale(dist))
+	offset := hitPos.Sub(probePos)
+	if !finite3(offset) || offset.LenSq() < 1e-12 {
+		return dir
+	}
+	return offset.Norm()
+}
+
 // ProbeBlendResult holds up to two active local reflection probes selected for a world position together with normalized blend weights (Weight0 + Weight1 + SkyWeight == 1).
 type ProbeBlendResult struct {
 	Primary   *ReflectionProbe
@@ -596,7 +716,11 @@ func (r ProbeBlendResult) EvaluateSpecular(worldPos, reflDir math3d.Vec3, roughn
 	if cm0 := r.Primary.cpuCubemap(); cm0 != nil && finite(r.Weight0) && r.Weight0 > 0 {
 		d0 := dir
 		if r.Primary.BoxProjection {
-			d0 = BoxProjectDirection(worldPos, dir, r.Primary.Position, r.Primary.BoxMin, r.Primary.BoxMax)
+			if r.Primary.Shape == ReflectionProbeSphere {
+				d0 = SphereProjectDirection(worldPos, dir, r.Primary.Position, r.Primary.BoxMin, r.Primary.BoxMax)
+			} else {
+				d0 = BoxProjectDirection(worldPos, dir, r.Primary.Position, r.Primary.BoxMin, r.Primary.BoxMax)
+			}
 		}
 		maxLOD0 := float32(max(cm0.MipLevels()-1, 0))
 		c0 := cm0.SampleLOD(d0, rough*maxLOD0)
@@ -608,7 +732,11 @@ func (r ProbeBlendResult) EvaluateSpecular(worldPos, reflDir math3d.Vec3, roughn
 	if cm1 := r.Secondary.cpuCubemap(); cm1 != nil && finite(r.Weight1) && r.Weight1 > 0 {
 		d1 := dir
 		if r.Secondary.BoxProjection {
-			d1 = BoxProjectDirection(worldPos, dir, r.Secondary.Position, r.Secondary.BoxMin, r.Secondary.BoxMax)
+			if r.Secondary.Shape == ReflectionProbeSphere {
+				d1 = SphereProjectDirection(worldPos, dir, r.Secondary.Position, r.Secondary.BoxMin, r.Secondary.BoxMax)
+			} else {
+				d1 = BoxProjectDirection(worldPos, dir, r.Secondary.Position, r.Secondary.BoxMin, r.Secondary.BoxMax)
+			}
 		}
 		maxLOD1 := float32(max(cm1.MipLevels()-1, 0))
 		c1 := cm1.SampleLOD(d1, rough*maxLOD1)
@@ -1384,6 +1512,7 @@ type ProbeIBLUniform struct {
 	Probe0Weight        float32
 	Probe0MaxLOD        float32
 	Probe0BoxProjection bool
+	Probe0Shape         ReflectionProbeShape
 
 	Probe1Pos           math3d.Vec3
 	Probe1BoxMin        math3d.Vec3
@@ -1391,6 +1520,7 @@ type ProbeIBLUniform struct {
 	Probe1Weight        float32
 	Probe1MaxLOD        float32
 	Probe1BoxProjection bool
+	Probe1Shape         ReflectionProbeShape
 
 	Intensity float32
 	SkyWeight float32
@@ -1414,6 +1544,7 @@ func NewProbeIBLUniform(sh IrradianceSH, blend ProbeBlendResult, sky *GPUCubemap
 		u.Probe0Weight = blend.Weight0 * blend.Primary.EffectiveIntensity()
 		u.Probe0MaxLOD = g0.MaxLOD()
 		u.Probe0BoxProjection = blend.Primary.BoxProjection
+		u.Probe0Shape = blend.Primary.Shape
 	}
 	if g1 := blend.Secondary.gpuCubemap(); g1 != nil && blend.Weight1 > 0 {
 		u.Probe1Pos = blend.Secondary.Position
@@ -1422,6 +1553,7 @@ func NewProbeIBLUniform(sh IrradianceSH, blend ProbeBlendResult, sky *GPUCubemap
 		u.Probe1Weight = blend.Weight1 * blend.Secondary.EffectiveIntensity()
 		u.Probe1MaxLOD = g1.MaxLOD()
 		u.Probe1BoxProjection = blend.Secondary.BoxProjection
+		u.Probe1Shape = blend.Secondary.Shape
 	}
 	if sky != nil && sky.Valid() && blend.SkyWeight > 0 {
 		u.SkyWeight = blend.SkyWeight
@@ -1478,11 +1610,14 @@ func (u *ProbeIBLUniform) Encode(dst []byte) []byte {
 		binary.LittleEndian.PutUint32(dst[off:], math.Float32bits(f))
 		off += 4
 	}
-	boolF32 := func(b bool) float32 {
-		if b {
-			return 1
+	projMode := func(enabled bool, shape ReflectionProbeShape) float32 {
+		if !enabled {
+			return 0
 		}
-		return 0
+		if shape == ReflectionProbeSphere {
+			return 2
+		}
+		return 1
 	}
 	for k := range 9 {
 		put(u.SH.Coeff[k][0])
@@ -1497,7 +1632,7 @@ func (u *ProbeIBLUniform) Encode(dst []byte) []byte {
 	put(u.Probe0BoxMin.X)
 	put(u.Probe0BoxMin.Y)
 	put(u.Probe0BoxMin.Z)
-	put(boolF32(u.Probe0BoxProjection))
+	put(projMode(u.Probe0BoxProjection, u.Probe0Shape))
 	put(u.Probe0BoxMax.X)
 	put(u.Probe0BoxMax.Y)
 	put(u.Probe0BoxMax.Z)
@@ -1510,7 +1645,7 @@ func (u *ProbeIBLUniform) Encode(dst []byte) []byte {
 	put(u.Probe1BoxMin.X)
 	put(u.Probe1BoxMin.Y)
 	put(u.Probe1BoxMin.Z)
-	put(boolF32(u.Probe1BoxProjection))
+	put(projMode(u.Probe1BoxProjection, u.Probe1Shape))
 	put(u.Probe1BoxMax.X)
 	put(u.Probe1BoxMax.Y)
 	put(u.Probe1BoxMax.Z)

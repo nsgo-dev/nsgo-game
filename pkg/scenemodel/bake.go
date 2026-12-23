@@ -54,6 +54,12 @@ func BakeReflectionProbe(b *Built, probe *ReflectionProbe, opts ProbeBakeOptions
 		return nil, fmt.Errorf("scenemodel: reflection probe bake size %d out of range [1, %d]", size, sceneformat.MaxReflectionProbeResolution)
 	}
 	pos, _, _ := probe.WorldBounds()
+	if opts.Near <= 0 {
+		opts.Near = probe.Doc.EffectiveClipNear()
+	}
+	if opts.Far <= 0 {
+		opts.Far = probe.Doc.EffectiveClipFar()
+	}
 	baker, err := newProbeSceneBaker(b, size, opts)
 	if err != nil {
 		return nil, err
@@ -93,10 +99,13 @@ func BakeReflectionProbeGPU(cx *core.Scope, dev *gpu.Device, b *Built, probe *Re
 	}
 	near := opts.Near
 	if math.IsNaN(float64(near)) || math.IsInf(float64(near), 0) || near <= 0 {
-		near = defaultProbeBakeNear
+		near = probe.Doc.EffectiveClipNear()
 	}
 	far := opts.Far
-	if math.IsNaN(float64(far)) || math.IsInf(float64(far), 0) || far <= near {
+	if math.IsNaN(float64(far)) || math.IsInf(float64(far), 0) || far <= 0 {
+		far = probe.Doc.EffectiveClipFar()
+	}
+	if far <= near {
 		far = near + defaultProbeBakeFar
 	}
 

@@ -1265,6 +1265,79 @@ func TestProbeIBLUniformValidationAndLifecycle(t *testing.T) {
 	}
 }
 
+func TestReflectionProbeSphereInfluenceAndProjection(t *testing.T) {
+	probe := &render3d.ReflectionProbe{
+		ID:            "sphere_room",
+		Shape:         render3d.ReflectionProbeSphere,
+		Position:      math3d.Vec3{X: 0, Y: 0, Z: 0},
+		BoxMin:        math3d.Vec3{X: -4, Y: -4, Z: -4},
+		BoxMax:        math3d.Vec3{X: 4, Y: 4, Z: 4},
+		BlendDistance: 1.0,
+		BoxProjection: true,
+		Baked:         true,
+	}
+	if err := probe.Validate(); err != nil {
+		t.Fatalf("Validate sphere probe: %v", err)
+	}
+
+	// Sphere volume is (4/3)*pi*R^3 = (4/3)*pi*64.
+	wantVol := float32((4.0 / 3.0) * math.Pi * 64.0)
+	if got := probe.BoxVolume(); math.Abs(float64(got-wantVol)) > 1e-2 {
+		t.Errorf("sphere BoxVolume = %v, want %v", got, wantVol)
+	}
+
+	// Center has full influence.
+	if inf := probe.Influence(math3d.Vec3{X: 0, Y: 0, Z: 0}); inf != 1 {
+		t.Errorf("center influence = %v, want 1", inf)
+	}
+	// Inside AABB corner (3.5, 3.5, 0) has radius ~4.95 > 4 -> outside sphere!
+	if inf := probe.Influence(math3d.Vec3{X: 3.5, Y: 3.5, Z: 0}); inf != 0 {
+		t.Errorf("AABB corner outside sphere influence = %v, want 0", inf)
+	}
+	// Mid-fade at r = 3.5 (distance 0.5 inside R = 4 with BlendDistance = 1.0) -> smoothstep(0.5) = 0.5.
+	if inf := probe.Influence(math3d.Vec3{X: 3.5, Y: 0, Z: 0}); math.Abs(float64(inf-0.5)) > 1e-5 {
+		t.Errorf("mid-fade sphere influence = %v, want 0.5", inf)
+	}
+
+	// Sphere parallax projection from (0, -2, 0) along +X hits sphere at (sqrt(12), -2, 0).
+	dir := render3d.SphereProjectDirection(
+		math3d.Vec3{X: 0, Y: -2, Z: 0},
+		math3d.Vec3{X: 1, Y: 0, Z: 0},
+		math3d.Vec3Zero(),
+		probe.BoxMin,
+		probe.BoxMax,
+	)
+	wantDir := math3d.Vec3{X: float32(math.Sqrt(12)), Y: -2, Z: 0}.Norm()
+	if dir.Sub(wantDir).Len() > 1e-4 {
+		t.Errorf("SphereProjectDirection = %v, want %v", dir, wantDir)
+	}
+
+	// Invalid shape fails Validate.
+	bad := *probe
+	bad.Shape = render3d.ReflectionProbeShape(99)
+	if err := bad.Validate(); err == nil {
+		t.Error("expected error for invalid ReflectionProbeShape")
+	}
+
+	// ProbeIBLUniform encodes mode 2.0 in probe0_min.w for sphere projection.
+	u := render3d.ProbeIBLUniform{
+		Probe0Pos:           probe.Position,
+		Probe0BoxMin:        probe.BoxMin,
+		Probe0BoxMax:        probe.BoxMax,
+		Probe0Weight:        1,
+		Probe0BoxProjection: true,
+		Probe0Shape:         render3d.ReflectionProbeSphere,
+		Intensity:           1,
+	}
+	var raw [render3d.ProbeIBLUniformSize]byte
+	u.Encode(raw[:])
+	// Offset of probe0_min.w: 9*16 (SH) + 16 (probe0_pos) + 12 (probe0_min.xyz) = 172.
+	gotMode := math.Float32frombits(uint32(raw[172]) | uint32(raw[173])<<8 | uint32(raw[174])<<16 | uint32(raw[175])<<24)
+	if gotMode != 2 {
+		t.Errorf("encoded sphere projection mode = %v, want 2", gotMode)
+	}
+}
+
 func BenchmarkBakeReflectionProbeCPU(b *testing.B) {
 	probe := &render3d.ReflectionProbe{
 		ID:       "bench",

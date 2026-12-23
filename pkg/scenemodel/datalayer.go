@@ -627,6 +627,7 @@ const (
 	lightsList
 	camerasList
 	reflectionProbesList
+	planarReflectionProbesList
 	lightProbeGridsList
 	fogVolumesList
 	smokeDomainsList
@@ -766,6 +767,12 @@ func (b *Built) lists() [listCount]builtList {
 			return c.Node
 		}},
 		nodeList[*ReflectionProbe]{reflectionProbesList, &b.ReflectionProbes, func(p *ReflectionProbe) *scene3d.Node {
+			if p == nil {
+				return nil
+			}
+			return p.Node
+		}},
+		nodeList[*PlanarReflectionProbe]{planarReflectionProbesList, &b.PlanarReflectionProbes, func(p *PlanarReflectionProbe) *scene3d.Node {
 			if p == nil {
 				return nil
 			}
