@@ -2,11 +2,15 @@ package editor_test
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"image/color"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -189,5 +193,52 @@ func TestAssetGeneratorRefusesInvalidPlan(t *testing.T) {
 	_, err := ed.GenerateAsset(context.Background(), editor.GenerateAssetParams{TargetPath: "art/characters/slime_frost.png", Generator: "pixel-gen", Prompt: "frost slime", Count: 2})
 	if err == nil || !strings.Contains(err.Error(), project.AssetsPlanFileName) {
 		t.Fatalf("GenerateAsset with an invalid plan: err = %v", err)
+	}
+}
+
+func TestAssetGeneratorPlanMatchesNormalizedTextureTarget(t *testing.T) {
+	ed, dir := newAssetGenTestProject(t)
+	defer ed.DisconnectAllAssetGenerators()
+	const plan = `version: 1
+batches:
+  - id: walls
+    approval: ana
+    approvalState: pending
+    assets:
+      - id: brick
+        kind: texture
+        target: art/materials/brick.material.yaml
+        priority: normal
+        generator: editor tex-gen
+`
+	writeAssetGenPlan(t, dir, plan)
+
+	img := makeSolidPNG(t, 32, 32, color.RGBA{0x70, 0x80, 0x90, 0xFF})
+	texTr := startCustomGeneratorServer(t, "tex-gen", "generate_texture", func(_ context.Context, _ *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
+		body, _ := json.Marshal(map[string]any{
+			"model": "pbr-v1", "license": "CC0-1.0", "commercialUse": true,
+			"candidates": []map[string]any{{"seed": 3, "mimeType": "image/png", "data": base64.StdEncoding.EncodeToString(img)}},
+		})
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: string(body)}}}, nil
+	})
+	if err := ed.ConnectAssetGenerator(context.Background(), editor.GeneratorServerConfig{Name: "tex-gen", Kind: editor.AssetGenTextures}, texTr); err != nil {
+		t.Fatal(err)
+	}
+	params := editor.GenerateAssetParams{TargetPath: "art/materials/brick.material.yaml", Generator: "tex-gen", Prompt: "dungeon brick", Count: 1}
+	// The request normalizes to brick.png, but the pending batch plans the material file it also writes.
+	if _, err := ed.GenerateAsset(context.Background(), params); err == nil || !strings.Contains(err.Error(), `batch "walls", whose approval is pending`) {
+		t.Fatalf("GenerateAsset for a pending material target: err = %v", err)
+	}
+
+	writeAssetGenPlan(t, dir, strings.Replace(plan, "approvalState: pending", "approvalState: approved", 1))
+	req, err := ed.GenerateAsset(context.Background(), params)
+	if err != nil {
+		t.Fatalf("GenerateAsset for an approved batch: %v", err)
+	}
+	if err := ed.PickGeneratedCandidate(req.ID, "A"); err != nil {
+		t.Fatalf("PickGeneratedCandidate: %v", err)
+	}
+	if _, got := readAssetGenPlan(t, dir); got.Batches[0].Assets[0].Status != "picked" {
+		t.Fatalf("brick status = %q after picking its texture, want picked", got.Batches[0].Assets[0].Status)
 	}
 }
