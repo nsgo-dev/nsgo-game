@@ -832,13 +832,6 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		add(c)
 		veil, interreflected = was, inter
 	}
-	// seeThrough goes on with the view through the glass the path is at. What shows through brings the fog of its own distance, so the fog in front of the glass, added over all of it, gives way to the share throughput still carries.
-	seeThrough := func() {
-		if veiled {
-			veil = 1
-			addFog(rt.fog.Color.Scale(-fogged))
-		}
-	}
 	// unveil ends the view at that surface: its light goes on under the fog.
 	unveil := func() {
 		if veiled {
@@ -1061,7 +1054,9 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		if veiled {
 			fogged = rt.fogAt(hit.Pos, mat)
 			veil = 1 - fogged
-			addFog(rt.fog.Color.Scale(fogged))
+			if !(mat.Transmission > 0) || mat.Unlit {
+				addFog(rt.fog.Color.Scale(fogged))
+			}
 		}
 		if mat.Unlit {
 			// An unlit surface shows its color whatever lights it and ends the path. It lights nothing, as in the rasterizer: it is left out of the emissive table, and a path that has scattered diffusely gathers nothing from it.
@@ -1113,11 +1108,18 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			}
 			rt.rec.inside(rt, &hit, tri, dotRounded(n, v), throughput)
 			if depth >= bounces {
+				if veiled {
+					addFog(rt.fog.Color.Scale(fogged))
+				}
 				break
 			}
 			alpha := ggxAlpha(mat.Roughness)
 			if ps != nil {
 				alpha = max(alpha, ps.alphaFloor)
+			}
+			if veiled {
+				spec := rt.specularLayerAt(&hit, tri)
+				addFog(rt.fog.Color.Scale(fogged * (1 - leavesGlass(&spec, n, fn, v, alpha, effectiveIOR(mat.IOR), rng))))
 			}
 			rng.open(setBSDF, 2)
 			h := sampleGGXVisibleNormal(n, v, alpha, rng.float32(), rng.float32())
@@ -1156,7 +1158,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			}
 			throughput = throughput.Scale(smithG1Rounded(float32(math.Abs(float64(dotRounded(n, l)))), alpha))
 			bsdfPdf = 0
-			seeThrough()
+			veil = 1
 			continue
 		}
 
@@ -1208,6 +1210,14 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		rt.rec.surface(&hit, &sp, &s, dotRounded(n, v), throughput)
 		last := depth >= bounces || (ps != nil && ps.exhausted(&s, diffused))
 		interreflected = depth > 0
+		if veiled && mat.Transmission > 0 {
+			// What shows through the glass brings the fog of its own distance, so the fog in front covers the rest: at the last vertex all but the sky it gathers.
+			next, through := entersGlass(&s, &hit, n, fn, v, effectiveIOR(mat.IOR), rng)
+			if last && through != (math3d.Vec3{}) && (!environment || !rt.sky.lightsSurfaces() || shadows.hidesSky(rt.bvh, next, false, fn)) {
+				through = math3d.Vec3{}
+			}
+			addFog(mulVec3(rt.fog.Color, math3d.Vec3One().Sub(through)).Scale(fogged))
+		}
 		if rt.guide != nil {
 			rt.guide.arrive(hit.Pos, &s, ms, last)
 		}
@@ -1286,7 +1296,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 									w := s.transmissionWeight(v, h).Scale(smithG1Rounded(-n.Dot(t), s.alpha) / s.pTrans * rem)
 									throughput = mulVec3(throughput, w)
 									rt.rec.carries(transmissionPass)
-									seeThrough()
+									veil = 1
 									rt.rec.sky()
 									add(rt.throughMedia(rt.sky.eval(next.Dir), next, float32(math.Inf(1)), rng))
 								}
@@ -1318,7 +1328,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 						diffused = diffused || (diffuse && rt.environment == nil)
 						rt.rec.leaves(&s, ms, n, fn, v, next.Dir, diffuse, refracted)
 						if pdf == 0 && next.Dir.Dot(fn) < 0 {
-							seeThrough()
+							veil = 1
 						}
 						rt.rec.sky()
 						add(rt.throughMedia(rt.sky.eval(next.Dir).Scale(rt.environment.weight(hit.Pos, next.Dir, pdf)), next, float32(math.Inf(1)), rng))
@@ -1434,8 +1444,9 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		}
 		// Only a refraction goes on below the surface at no density; a microsurface's later bounces reflect at none.
 		shadowed = shadowed && bsdfPdf == 0 && r.Dir.Dot(fn) < 0
-		through := veiled && bsdfPdf == 0 && r.Dir.Dot(fn) < 0
-		if !through {
+		if veiled && bsdfPdf == 0 && r.Dir.Dot(fn) < 0 {
+			veil = 1
+		} else {
 			unveil()
 		}
 		if rt.guide != nil {
@@ -1464,9 +1475,6 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 				}
 				break
 			}
-		}
-		if through {
-			seeThrough()
 		}
 	}
 	return radiance
