@@ -3,6 +3,7 @@ package lightbake_test
 import (
 	"image"
 	"math"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -456,5 +457,139 @@ layers:
 	}
 	if rightPx.R <= rightPx.G {
 		t.Fatalf("expected red front_panel on opaque right half, got %v", rightPx)
+	}
+}
+
+func TestRenderCameraNodeMaterialPBRAlbedoClampedAndRangeErrors(t *testing.T) {
+	// PBR graph outputting Albedo = (10, 10, 10) must be clamped to [0, 1] in RenderCamera so energy conservation holds.
+	const overbrightPBR = `version: 1
+name: overbright-pbr
+outputMode: pbr
+params:
+  - name: gain
+    type: float
+    min: 0
+    max: 20
+    default: [10]
+nodes:
+  - id: p_gain
+    kind: param
+    param: gain
+  - id: alb
+    kind: combine
+    outputType: vec3
+  - id: c_rough
+    kind: constFloat
+    value: [1]
+  - id: out
+    kind: outputPBR
+edges:
+  - fromNode: p_gain
+    fromSocket: out
+    toNode: alb
+    toSocket: x
+  - fromNode: p_gain
+    fromSocket: out
+    toNode: alb
+    toSocket: y
+  - fromNode: p_gain
+    fromSocket: out
+    toNode: alb
+    toSocket: z
+  - fromNode: alb
+    fromSocket: out
+    toNode: out
+    toSocket: albedo
+  - fromNode: c_rough
+    fromSocket: out
+    toNode: out
+    toSocket: roughness
+`
+	mfs := fstest.MapFS{
+		"materials/overbright.shadergraph.yaml": {Data: []byte(overbrightPBR)},
+		"materials/overbright.material.yaml": {Data: []byte(`type: material
+version: 1
+shaderGraph: materials/overbright.shadergraph.yaml
+`)},
+		"materials/white.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#ffffff'\nroughness: 1\n")},
+	}
+	const sceneYAML = `version: 4
+environment:
+  tonemapping: none
+  exposure: 1
+layers:
+  - name: world
+    objects:
+      - id: node_box
+        mesh: box
+        x: -0.8
+        material: materials/overbright.material.yaml
+      - id: ref_box
+        mesh: box
+        x: 0.8
+        material: materials/white.material.yaml
+      - id: sun
+        rotX: -0.3
+        light:
+          kind: directional
+          color: "#ffffff"
+          intensity: 1.0
+      - id: cam
+        posZ: 4
+        camera:
+          fov: 45
+          current: true
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode(""), scenemodel.NewAssets(mfs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const w, h = 48, 32
+	cam, ok := built.ActiveCamera(float32(w) / float32(h))
+	if !ok {
+		t.Fatal("no active camera")
+	}
+	img, err := lightbake.RenderCameraImage(built, cam, lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 8, Bounces: 2, Seed: 3})
+	if err != nil {
+		t.Fatalf("RenderCameraImage: %v", err)
+	}
+	nodePx := img.RGBAAt(14, h/2)
+	refPx := img.RGBAAt(34, h/2)
+	diff := math.Abs(float64(nodePx.R)-float64(refPx.R)) / 255
+	if diff > 0.08 {
+		t.Fatalf("overbright PBR node material not clamped to [0,1]: node=%v ref=%v", nodePx, refPx)
+	}
+
+	// Out-of-range per-object shaderParams must fail RenderCameraImage instead of being silently ignored.
+	docBad, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: node_box
+        mesh: box
+        material: materials/overbright.material.yaml
+        shaderParams:
+          float:
+            gain: 99
+      - id: cam
+        posZ: 4
+        camera:
+          fov: 45
+          current: true
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	builtBad, err := scenemodel.Build(docBad, scene3d.NewNode(""), scenemodel.NewAssets(mfs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	camBad, _ := builtBad.ActiveCamera(1)
+	if _, err := lightbake.RenderCameraImage(builtBad, camBad, lightbake.CameraRenderOptions{Width: 16, Height: 16, Samples: 1, Bounces: 1}); err == nil || !strings.Contains(err.Error(), "shaderParams.float.gain") {
+		t.Fatalf("RenderCameraImage err = %v, want shaderParams.float.gain range error", err)
 	}
 }

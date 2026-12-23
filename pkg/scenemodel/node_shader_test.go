@@ -199,3 +199,113 @@ params:
 	}
 	_ = math3d.Vec3{}
 }
+
+func TestNodeMaterialColorBoundsAndPerObjectRangeErrors(t *testing.T) {
+	const boundedGraph = `version: 1
+name: bounded-node
+outputMode: unlit
+params:
+  - name: tint
+    type: color
+    min: 0
+    max: 0.5
+    default: [0.2, 0.2, 0.2, 0.5]
+  - name: gain
+    type: float
+    min: 0
+    max: 1
+    default: [0.5]
+nodes:
+  - id: p_tint
+    kind: param
+    param: tint
+  - id: p_gain
+    kind: param
+    param: gain
+  - id: mul
+    kind: mul
+  - id: out
+    kind: outputUnlit
+edges:
+  - fromNode: p_tint
+    fromSocket: rgb
+    toNode: mul
+    toSocket: a
+  - fromNode: p_gain
+    fromSocket: out
+    toNode: mul
+    toSocket: b
+  - fromNode: mul
+    fromSocket: out
+    toNode: out
+    toSocket: color
+`
+	t.Run("material_color_exceeds_max_rejected_at_build", func(t *testing.T) {
+		mfs := fstest.MapFS{
+			"materials/bounded.shadergraph.yaml": {Data: []byte(boundedGraph)},
+			"materials/too_bright.material.yaml": {Data: []byte(`type: material
+version: 1
+shaderGraph: materials/bounded.shadergraph.yaml
+params:
+  color:
+    tint: "#ffffff"
+`)},
+		}
+		doc, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: w\n    objects:\n      - id: a\n        mesh: box\n        material: materials/too_bright.material.yaml\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = scenemodel.Build(doc, scene3d.NewNode(""), scenemodel.NewAssets(mfs))
+		if err == nil || !strings.Contains(err.Error(), "exceeds max") {
+			t.Fatalf("Build err = %v, want exceeds max", err)
+		}
+	})
+
+	t.Run("per_object_shaderParams_range_error_reported_on_prepare", func(t *testing.T) {
+		mfs := fstest.MapFS{
+			"materials/bounded.shadergraph.yaml": {Data: []byte(boundedGraph)},
+			"materials/ok.material.yaml": {Data: []byte(`type: material
+version: 1
+shaderGraph: materials/bounded.shadergraph.yaml
+`)},
+		}
+		doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: w
+    objects:
+      - id: a
+        mesh: box
+        material: materials/ok.material.yaml
+        shaderParams:
+          float:
+            gain: 5.0
+      - id: cam
+        posZ: 4
+        camera:
+          fov: 45
+          current: true
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		built, err := scenemodel.Build(doc, scene3d.NewNode(""), scenemodel.NewAssets(mfs))
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		cam, ok := built.ActiveCamera(1)
+		if !ok {
+			t.Fatal("no active camera")
+		}
+		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+		defer sr.Close()
+		r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "range-err"})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		defer func() { _ = r.Close() }()
+		r.SetViewport(16, 16)
+		if _, err := r.PrepareScene(cam); err == nil || !strings.Contains(err.Error(), "shaderParams.float.gain") {
+			t.Fatalf("PrepareScene err = %v, want shaderParams.float.gain range error", err)
+		}
+	})
+}

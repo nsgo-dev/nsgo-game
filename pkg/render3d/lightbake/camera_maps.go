@@ -696,7 +696,11 @@ func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) sha
 	}
 	if cm.shaderGraph != nil {
 		res := rt.evalShaderGraph(hit, tri, r)
-		sp.base = res.Albedo
+		sp.base = math3d.Vec3{
+			X: math3d.Clamp(res.Albedo.X, 0, 1),
+			Y: math3d.Clamp(res.Albedo.Y, 0, 1),
+			Z: math3d.Clamp(res.Albedo.Z, 0, 1),
+		}
 		sp.metallic = res.Metallic
 		sp.roughness = res.Roughness
 		sp.clearcoat = res.Clearcoat
