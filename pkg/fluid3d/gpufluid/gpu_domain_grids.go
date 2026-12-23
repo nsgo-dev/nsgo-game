@@ -44,6 +44,7 @@ const (
 	gridFieldCount = int(GridVelZ) + 1
 )
 
+// String returns the field's name as error messages print it.
 func (f GridField) String() string {
 	switch f {
 	case GridDensity:
