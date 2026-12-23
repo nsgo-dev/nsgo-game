@@ -262,8 +262,10 @@ func (r *Renderer) rebakeDynamicSkySource(fp skyIBLFingerprint) (*render3d.HDRCu
 		return solidHDRCubemap(lin, sz)
 
 	case sceneformat.SkyGradient:
-		z := vec3ToArray(parseCSSLinearRGB(skyDoc.EffectiveZenith()))
-		h := vec3ToArray(parseCSSLinearRGB(skyDoc.EffectiveHorizon()))
+		// Environment.SetGradientSky's colors stand until the document's own zenith or horizon changes.
+		r.built.Environment.syncGradientSkyColors()
+		z := vec3ToArray(r.built.Environment.SkyZenith)
+		h := vec3ToArray(r.built.Environment.SkyHorizon)
 		g := vec3ToArray(parseCSSLinearRGB(skyDoc.EffectiveGround()))
 		sz := targetSize
 		if sz <= 0 {

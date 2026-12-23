@@ -276,6 +276,8 @@ type Environment struct {
 
 	bakedSkyFP    skyIBLFingerprint
 	hasBakedSkyFP bool
+	// skyZenithSrc and skyHorizonSrc are the sky document strings SkyZenith and SkyHorizon were parsed from, so a renderer re-baking a gradient sky for sky.update re-parses them only after the document changes and otherwise keeps the colors SetGradientSky set.
+	skyZenithSrc, skyHorizonSrc string
 }
 
 // RequiresToneMapPass reports whether this environment carries color adjustments, a LUT, bloom or auto exposure, which only a PostTarget applies: the in-shader tone map of a Renderer drawing straight to the screen leaves them out. RenderImage uses it to choose its HDR path, and a render loop can use it the same way to decide whether to draw through a PostTarget.
@@ -1367,8 +1369,7 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 				}
 			}
 		case sceneformat.SkyGradient:
-			env.SkyZenith = parseCSSLinearRGB(doc.Sky.EffectiveZenith())
-			env.SkyHorizon = parseCSSLinearRGB(doc.Sky.EffectiveHorizon())
+			env.syncGradientSkyColors()
 			cube, err := bakeGradientSky(doc.Sky, env.SkyZenith, env.SkyHorizon)
 			if err != nil {
 				return Environment{}, err
@@ -1670,7 +1671,7 @@ func bakeGradientSky(sky *sceneformat.SkyDoc, zenith, horizon math3d.Vec3) (*ren
 	return cube, nil
 }
 
-// SetGradientSky re-bakes a SkyGradient sky with new linear RGB zenith and horizon colors, keeping the scene's ground color and sky rotation, and points SkyCubemap at the new cubemap so a Renderer drawing the scene uploads it on the next prepared frame. Colors equal to the current ones change nothing. It returns an error when the environment has no gradient sky or a color has a negative or non-finite channel. Image-based lighting keeps the sky the scene was built with; IBLIntensity scales it.
+// SetGradientSky re-bakes a SkyGradient sky with new linear RGB zenith and horizon colors, keeping the scene's ground color and sky rotation, and points SkyCubemap at the new cubemap so a Renderer drawing the scene uploads it on the next prepared frame. Colors equal to the current ones change nothing. It returns an error when the environment has no gradient sky or a color has a negative or non-finite channel. Image-based lighting keeps the sky the scene was built with unless the sky sets update, whose re-bakes keep these colors until the document's own zenith or horizon changes; IBLIntensity scales it.
 func (e *Environment) SetGradientSky(zenith, horizon math3d.Vec3) error {
 	if e == nil || e.SkyKind != sceneformat.SkyGradient || e.Doc.Sky == nil {
 		return errors.New("scenemodel: SetGradientSky: environment has no gradient sky")
@@ -1692,6 +1693,17 @@ func (e *Environment) SetGradientSky(zenith, horizon math3d.Vec3) error {
 	}
 	e.SkyZenith, e.SkyHorizon, e.SkyCubemap = zenith, horizon, cube
 	return nil
+}
+
+// syncGradientSkyColors re-parses SkyZenith and SkyHorizon from the sky document when its zenith or horizon string differs from the one they were last parsed from.
+func (e *Environment) syncGradientSkyColors() {
+	sky := e.Doc.Sky
+	if z := sky.EffectiveZenith(); z != e.skyZenithSrc {
+		e.SkyZenith, e.skyZenithSrc = parseCSSLinearRGB(z), z
+	}
+	if h := sky.EffectiveHorizon(); h != e.skyHorizonSrc {
+		e.SkyHorizon, e.skyHorizonSrc = parseCSSLinearRGB(h), h
+	}
 }
 
 func validLinearRGB(v math3d.Vec3) bool {

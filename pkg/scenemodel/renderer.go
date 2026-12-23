@@ -4877,7 +4877,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 			r.fogUploaded = fog
 		}
 		if sky := r.built.Environment.SkyCubemap; sky != nil && sky != r.skyUploaded && r.skyCube != nil {
-			if err := render3d.WriteCubemapHDR(r.dev, r.skyCube, sky); err != nil {
+			if err := render3d.UpdateGPUCubemapHDR(r.dev, r.skyCube, sky); err != nil {
 				return fmt.Errorf("scenemodel: sky cubemap: %w", err)
 			}
 			r.skyUploaded = sky
