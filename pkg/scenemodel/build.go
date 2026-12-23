@@ -346,6 +346,39 @@ type Material struct {
 	IridescenceTexture, IridescenceThicknessTexture *Texture
 	// Dispersion is KHR_materials_dispersion's dispersion, 20 divided by the Abbe number of the volume's material, 0 or more; 0 means none. Renderer does not draw it.
 	Dispersion float32
+	// SlotUVs configures per-slot UV transforms (Scale, Offset, Rotation, Center) and UV channel indices (0 = TEXCOORD_0, 1 = TEXCOORD_1) for base color, metallic-roughness, normal, occlusion, emissive, alpha, bump, displacement, detail, and anisotropy flow maps.
+	SlotUVs render3d.MaterialSlotUVs
+	// AlphaMap is an optional separate grayscale alpha texture (red channel) multiplied into final alpha independently of BaseColorTexture.A.
+	AlphaMap *Texture
+	// BumpMap is an optional linear height map (red channel) perturbing the shading normal via screen-space derivatives scaled by BumpScale.
+	BumpMap *Texture
+	// BumpScale controls bump perturbation strength when BumpMap is set.
+	BumpScale float32
+	// DisplacementMap is an optional linear height map (red channel) displacing local vertex positions along local normals in the vertex shader by (h * DisplacementScale + DisplacementBias).
+	DisplacementMap *Texture
+	// DisplacementScale multiplies DisplacementMap height in local mesh units.
+	DisplacementScale float32
+	// DisplacementBias shifts DisplacementMap height in local mesh units.
+	DisplacementBias float32
+	// DetailAlbedoTexture, DetailNormalTexture, and DetailMaskTexture supply optional detail albedo, tangent-space detail normal, and mask maps blended onto the base surface.
+	// DetailAlbedoTexture and DetailNormalTexture sample SlotUVs.Detail (falling back to DetailUVSet), whereas DetailMaskTexture always samples untransformed TEXCOORD_0 (in.uv0).
+	DetailAlbedoTexture *Texture
+	DetailNormalTexture *Texture
+	DetailMaskTexture   *Texture
+	// DetailBlend selects how DetailAlbedoTexture blends with base color (Multiply, Add, Overlay).
+	DetailBlend render3d.DetailBlendMode
+	// DetailUVSet selects TEXCOORD_0 (0) or TEXCOORD_1 (1) for detail maps when SlotUVs.Detail.UVSet is 0.
+	DetailUVSet uint8
+	// DetailNormalScale scales DetailNormalTexture XY perturbation (0 defaults to 1.0).
+	DetailNormalScale float32
+	// AnisotropyFlowMap is an optional linear RG flow map rotating the tangent-space anisotropy direction ([0, 1] -> [-1, 1]).
+	AnisotropyFlowMap *Texture
+	// EnvMap overrides the scene environment cubemap for specular IBL reflections on this material.
+	EnvMap *render3d.GPUCubemap
+	// EnvMapRotation rotates the lookup direction for EnvMap (zero quaternion = identity).
+	EnvMapRotation math3d.Quat
+	// EnvMapIntensity scales per-material EnvMap reflections (0 defaults to 1.0 when EnvMap is set).
+	EnvMapIntensity float32
 }
 
 // MaterialBevel carries a material file's bevel block.
@@ -380,39 +413,6 @@ type MaterialIridescence struct {
 	IOR float32
 	// ThicknessMinimum and ThicknessMaximum are the film's thickness range in nanometers, each 0 or more; the film is ThicknessMaximum thick without IridescenceThicknessTexture.
 	ThicknessMinimum, ThicknessMaximum float32
-	// SlotUVs configures per-slot UV transforms (Scale, Offset, Rotation, Center) and UV channel indices (0 = TEXCOORD_0, 1 = TEXCOORD_1) for base color, metallic-roughness, normal, occlusion, emissive, alpha, bump, displacement, detail, and anisotropy flow maps.
-	SlotUVs render3d.MaterialSlotUVs
-	// AlphaMap is an optional separate grayscale alpha texture (red channel) multiplied into final alpha independently of BaseColorTexture.A.
-	AlphaMap *Texture
-	// BumpMap is an optional linear height map (red channel) perturbing the shading normal via screen-space derivatives scaled by BumpScale.
-	BumpMap *Texture
-	// BumpScale controls bump perturbation strength when BumpMap is set.
-	BumpScale float32
-	// DisplacementMap is an optional linear height map (red channel) displacing local vertex positions along local normals in the vertex shader by (h * DisplacementScale + DisplacementBias).
-	DisplacementMap *Texture
-	// DisplacementScale multiplies DisplacementMap height in local mesh units.
-	DisplacementScale float32
-	// DisplacementBias shifts DisplacementMap height in local mesh units.
-	DisplacementBias float32
-	// DetailAlbedoTexture, DetailNormalTexture, and DetailMaskTexture supply optional detail albedo, tangent-space detail normal, and mask maps blended onto the base surface.
-	// DetailAlbedoTexture and DetailNormalTexture sample SlotUVs.Detail (falling back to DetailUVSet), whereas DetailMaskTexture always samples untransformed TEXCOORD_0 (in.uv0).
-	DetailAlbedoTexture *Texture
-	DetailNormalTexture *Texture
-	DetailMaskTexture   *Texture
-	// DetailBlend selects how DetailAlbedoTexture blends with base color (Multiply, Add, Overlay).
-	DetailBlend render3d.DetailBlendMode
-	// DetailUVSet selects TEXCOORD_0 (0) or TEXCOORD_1 (1) for detail maps when SlotUVs.Detail.UVSet is 0.
-	DetailUVSet uint8
-	// DetailNormalScale scales DetailNormalTexture XY perturbation (0 defaults to 1.0).
-	DetailNormalScale float32
-	// AnisotropyFlowMap is an optional linear RG flow map rotating the tangent-space anisotropy direction ([0, 1] -> [-1, 1]).
-	AnisotropyFlowMap *Texture
-	// EnvMap overrides the scene environment cubemap for specular IBL reflections on this material.
-	EnvMap *render3d.GPUCubemap
-	// EnvMapRotation rotates the lookup direction for EnvMap (zero quaternion = identity).
-	EnvMapRotation math3d.Quat
-	// EnvMapIntensity scales per-material EnvMap reflections (0 defaults to 1.0 when EnvMap is set).
-	EnvMapIntensity float32
 }
 
 // MaterialVolume carries KHR_materials_volume parameters in their original units.
