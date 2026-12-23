@@ -420,7 +420,7 @@ func (r *Renderer) RecordDepthPrepass(target render3d.ShadowPassTarget) error {
 		return fmt.Errorf("scenemodel: ssao compute: %w", err)
 	}
 	if r.sceneGroupAO == nil || !r.sceneGroupAO.Valid() || r.ssaoBoundTex != aoTex {
-		bg, err := r.buildSceneBindGroup(nil, r.label+".scene.ssao", aoTex)
+		bg, err := r.buildSceneBindGroup(nil, r.label+".scene.ssao", aoTex, false)
 		if err != nil {
 			r.sceneGroup = r.sceneGroupWhite
 			return fmt.Errorf("scenemodel: ssao scene bind group: %w", err)

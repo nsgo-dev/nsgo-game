@@ -267,7 +267,46 @@ fn fs_main() -> @location(0) vec4<f32> {
 }
 `
 
-// TestCustomShaderShadowEntryCastsDisplacedShadow renders a quad displaced in its vertex stage over a lit floor and checks that with a vs_shadow entry its shadow follows the displacement, while without one it stays under the undisplaced quad as before (#4247). A shadow entry that reads frame.time and an offset the object sets in shaderParams casts the same moved shadow, so the shadow pass binds the frame block and the object's parameters as the main pass does.
+// vinSceneLitShader displaces as vinDisplaceShader(true) does and lights its surface with the scene include, so it binds the scene bind group, which holds the shadow maps, at group 3 in its main pass and its shadow entry's pipeline.
+const vinSceneLitShader = vinDrawWGSL + `
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) uv1: vec2<f32>,
+}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) world_pos: vec3<f32>,
+}
+
+fn displaced(in: VertexIn) -> vec4<f32> {
+	return pbr_draw.model * vec4<f32>(in.pos, 1.0) + vec4<f32>(material.offset.xyz * in.uv1.x, 0.0);
+}
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	let world = displaced(in);
+	out.clip = camera.view_proj * world;
+	out.world_pos = world.xyz;
+	return out;
+}
+
+@vertex
+fn vs_shadow(in: VertexIn) -> @builtin(position) vec4<f32> {
+	return camera.view_proj * displaced(in);
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	let rgb = scene_light_pbr(in.world_pos, vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.2, 0.4, 0.9), 0.0, 1.0, in.clip, pbr_draw.visibility);
+	return scene_output(rgb);
+}
+`
+
+// TestCustomShaderShadowEntryCastsDisplacedShadow renders a quad displaced in its vertex stage over a lit floor and checks that with a vs_shadow entry its shadow follows the displacement, while without one it stays under the undisplaced quad as before (#4247). A shadow entry that reads frame.time and an offset the object sets in shaderParams casts the same moved shadow, so the shadow pass binds the frame block and the object's parameters as the main pass does, and so does one whose shader lights itself with the scene include, whose shadow pass binds the scene bind group without the shadow map it renders into.
 func TestCustomShaderShadowEntryCastsDisplacedShadow(t *testing.T) {
 	material := func(shader string, offset float32) []byte {
 		return []byte(fmt.Sprintf(`type: material
@@ -285,9 +324,11 @@ params:
 		"shaders/moved.wgsl":            {Data: []byte(vinDisplaceShader(true))},
 		"shaders/rest.wgsl":             {Data: []byte(vinDisplaceShader(false))},
 		"shaders/timed.wgsl":            {Data: []byte(vinTimedShader)},
+		"shaders/lit.wgsl":              {Data: []byte(vinSceneLitShader)},
 		"materials/moved.material.yaml": {Data: material("moved", 1.5)},
 		"materials/rest.material.yaml":  {Data: material("rest", 1.5)},
 		"materials/timed.material.yaml": {Data: material("timed", 0)},
+		"materials/lit.material.yaml":   {Data: material("lit", 1.5)},
 		"materials/floor.material.yaml": {Data: []byte(`type: material
 version: 1
 baseColor: '#d0d0d0'
@@ -330,8 +371,8 @@ layers:
 ` + strings.Join(extra, "")
 	}
 	unshadowed := vinRender(t, fsys, scene("moved", false))
-	// shadowCentroid returns how many pixels img darkens against unshadowed and their mean x.
-	shadowCentroid := func(img *image.RGBA) (int, float64) {
+	// shadowCentroidOver returns how many pixels img darkens against unshadowed and their mean x.
+	shadowCentroidOver := func(img, unshadowed *image.RGBA) (int, float64) {
 		n, sum := 0, 0
 		for y := range 72 {
 			for x := range 96 {
@@ -347,6 +388,7 @@ layers:
 		}
 		return n, float64(sum) / float64(n)
 	}
+	shadowCentroid := func(img *image.RGBA) (int, float64) { return shadowCentroidOver(img, unshadowed) }
 	restN, restX := shadowCentroid(vinRender(t, fsys, scene("rest", true)))
 	movedN, movedX := shadowCentroid(vinRender(t, fsys, scene("moved", true)))
 	if restN < 20 || movedN < 20 {
@@ -359,5 +401,10 @@ layers:
 	timedN, timedX := shadowCentroid(vinRenderAt(t, fsys, scene("timed", true, "        shaderParams:\n          vec4:\n            offset: [0.75, 0, 0, 0]\n"), 2*time.Second))
 	if timedN < 20 || math.Abs(timedX-movedX) > 3 {
 		t.Fatalf("shadow of the frame.time and shaderParams displacement: %d pixels at x %.1f, want >= 20 at the %.1f of the constant displacement", timedN, timedX, movedX)
+	}
+	// The scene-lit quad draws in other colors than the unlit one, so its shadow is measured against its own unshadowed render.
+	litN, litX := shadowCentroidOver(vinRender(t, fsys, scene("lit", true)), vinRender(t, fsys, scene("lit", false)))
+	if litN < 20 || math.Abs(litX-movedX) > 3 {
+		t.Fatalf("shadow of the scene-lit displacement: %d pixels at x %.1f, want >= 20 at the %.1f of the unlit one", litN, litX, movedX)
 	}
 }

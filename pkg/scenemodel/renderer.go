@@ -1184,6 +1184,7 @@ type Renderer struct {
 	sceneGroup            *gpu.BindGroup
 	sceneGroupWhite       *gpu.BindGroup
 	sceneGroupAO          *gpu.BindGroup
+	sceneCasterGroup      *gpu.BindGroup // the scene bind group with dummyDepth in place of the shadow maps, which a custom caster whose shader calls the scene include binds at customSceneGroup in the shadow passes that render into those maps; built on first use and closed with sceneGroupWhite
 	fogBuf                *gpu.Buffer
 	envBuf                *gpu.Buffer
 	dirShadowBuf          *gpu.Buffer
@@ -3049,7 +3050,8 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 	return nil
 }
 
-func (r *Renderer) buildSceneBindGroup(cx *core.Scope, label string, aoTex *gpu.Texture) (*gpu.BindGroup, error) {
+// buildSceneBindGroup builds the scene bind group with aoTex as its ambient occlusion. caster builds it for a shadow pass, with stand-ins for the directional, cascaded, variance, spot and point shadow maps, which a pass rendering into one of them must not bind.
+func (r *Renderer) buildSceneBindGroup(cx *core.Scope, label string, aoTex *gpu.Texture, caster bool) (*gpu.BindGroup, error) {
 	dirBuf, dirBufSize := r.dirShadowBuf, uint64(render3d.ShadowUniformSize)
 	dirTex, dirSamp, csmBuf := r.dummyDepth, r.shadowSampler, r.csmDummyBuf
 	if r.dirShadow != nil {
@@ -3069,6 +3071,13 @@ func (r *Renderer) buildSceneBindGroup(cx *core.Scope, label string, aoTex *gpu.
 	ptTex, ptSamp := r.dummyDepth, r.shadowSampler
 	if r.pointShadow != nil {
 		ptTex, ptSamp = r.pointShadow.DepthTexture(), r.pointShadow.Sampler()
+	}
+	if caster {
+		dirTex, spotTex, ptTex = r.dummyDepth, r.dummyDepth, r.dummyDepth
+		if r.vsmShadow != nil && r.csm == nil {
+			// A variance map's moments are a filterable color texture, which the white AO fallback stands in for.
+			dirTex = r.ssaoWhiteTex
+		}
 	}
 	if aoTex == nil {
 		aoTex = r.ssaoWhiteTex
@@ -3125,13 +3134,15 @@ func (r *Renderer) buildSceneBindGroup(cx *core.Scope, label string, aoTex *gpu.
 }
 
 func (r *Renderer) rebuildSceneGroup(cx *core.Scope, label string) error {
-	bg, err := r.buildSceneBindGroup(cx, label+".scene", r.ssaoWhiteTex)
+	bg, err := r.buildSceneBindGroup(cx, label+".scene", r.ssaoWhiteTex, false)
 	if err != nil {
 		return err
 	}
 	oldWhite := r.sceneGroupWhite
 	oldAO := r.sceneGroupAO
+	oldCaster := r.sceneCasterGroup
 	r.sceneGroupWhite = bg
+	r.sceneCasterGroup = nil
 	r.sceneGroup = bg
 	r.sceneGroupAO = nil
 	r.ssaoBoundTex = nil
@@ -3141,6 +3152,9 @@ func (r *Renderer) rebuildSceneGroup(cx *core.Scope, label string) error {
 	}
 	if oldAO != nil {
 		_ = oldAO.Close()
+	}
+	if oldCaster != nil {
+		_ = oldCaster.Close()
 	}
 	return nil
 }
@@ -7623,7 +7637,7 @@ func (r *Renderer) Close() error {
 			err = errors.Join(err, p.Close())
 		}
 	}
-	for _, bg := range []*gpu.BindGroup{r.skyGroup, r.sceneGroupWhite, r.sceneGroupAO, r.outlineEnvGroup} {
+	for _, bg := range []*gpu.BindGroup{r.skyGroup, r.sceneGroupWhite, r.sceneGroupAO, r.sceneCasterGroup, r.outlineEnvGroup} {
 		if bg != nil {
 			err = errors.Join(err, bg.Close())
 		}
