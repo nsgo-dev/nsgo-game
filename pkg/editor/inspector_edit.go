@@ -474,7 +474,12 @@ func particlesFields(ed *Editor, rev *core.Signal[uint64], objID string, disable
 		fieldRow("particles.effect", ed.T("inspectorEditExtra.effect"), effectSelect),
 		fieldRow("", ed.T("inspectorEditExtra.atlas"), atlasSelect),
 	}
-	if effPath := currentEffect(); effPath != "" {
+	// Read the effect without rev: inspectorSchemaKey carries it, so the Inspector rebuilds when it changes, while reading rev here, where the Inspector builds its sections, would rebuild the whole Inspector on every edit and drop its open forms, menus and typed text.
+	effPath := ""
+	if o, _ := ed.FindResolvedObject(objID); o != nil && o.Particles != nil {
+		effPath = o.Particles.Effect
+	}
+	if effPath != "" {
 		rows = append(rows, effectParamsRows(
 			ed, rev, "inspector-particles", effPath,
 			func() map[string]any {

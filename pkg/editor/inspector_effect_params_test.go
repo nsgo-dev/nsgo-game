@@ -52,6 +52,18 @@ params:
 	if err := os.WriteFile(filepath.Join(fxDir, "boom.effect.yaml"), []byte(effYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	puffYAML := `version: 1
+emitters:
+  - config:
+      rate: {param: puffRate}
+params:
+  puffRate:
+    type: float
+    float: 5
+`
+	if err := os.WriteFile(filepath.Join(fxDir, "puff.effect.yaml"), []byte(puffYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	// 2D object with effect + params.
 	ed, err := editor.New(&sceneformat.SceneDoc{
@@ -95,6 +107,22 @@ params:
 		if app.Find(tid) == nil {
 			t.Fatalf("2D inspector missing control %s", tid)
 		}
+	}
+
+	// Switching the effect rebuilds the parameter rows for the new effect, and Undo brings the old ones back.
+	app.Post(func() {
+		if err := ed.SetObjectParticles(id2D, &sceneformat.ParticlesRef{Effect: "fx/puff.effect.yaml"}); err != nil {
+			t.Errorf("SetObjectParticles(puff): %v", err)
+		}
+	})
+	app.Settle()
+	if app.Find("id:inspector-particles-param-puffRate") == nil || app.Exists("id:inspector-particles-param-rate") {
+		t.Fatal("2D inspector did not rebuild the parameter rows after the effect changed")
+	}
+	app.Post(func() { ed.Undo() })
+	app.Settle()
+	if app.Find("id:inspector-particles-param-rate") == nil || app.Exists("id:inspector-particles-param-puffRate") {
+		t.Fatal("2D inspector did not rebuild the parameter rows after undoing the effect change")
 	}
 
 	// Edit color param via SetObjectParticles (same path as inspector OnSubmit), verify scene YAML, undo, and atlas preservation.
