@@ -1745,14 +1745,18 @@ func (e *Editor) tilesetPreviewNeedsLoop() bool {
 	return t != nil && len(t.Animation) > 0
 }
 
-// StepTileAnimations advances animated tiles in the edit viewport and the Tileset Editor's animation preview by dt.
+// StepTileAnimations advances animated tiles in the edit viewport and the Tileset Editor's animation preview by dt. It steps only each layer's tilemap, not the whole BuiltScene: StepSceneEmitters owns placed emitters and effects, and stepping them here too would run them at double speed.
 func (e *Editor) StepTileAnimations(dt time.Duration) {
 	if e == nil || dt <= 0 || e.playing {
 		return
 	}
 	changed := false
 	if e.hasAnimatedTiles() {
-		e.Built.Update(dt)
+		for _, l := range e.Built.Layers {
+			if l.Map != nil {
+				l.Map.Update(dt)
+			}
+		}
 		changed = true
 	}
 	if e.tilesetPreviewNeedsLoop() {
@@ -1861,20 +1865,19 @@ func (e *Editor) liveTilesetYAML(p string) ([]byte, bool, error) {
 	return data, true, err
 }
 
-// liveResolver wraps e.Resolver so sceneformat.Build and connection validation see live unsaved edits
-// made in the Tileset Editor or in open scene tabs immediately, while forwarding every optional
-// sceneformat resolver interface and preserving FileResolver fallbacks.
+// liveResolver wraps e.Resolver so sceneformat.Build and connection validation see live unsaved edits made in the Tileset Editor, the Particle Emitter panel, or open scene tabs immediately, while forwarding every optional sceneformat resolver interface and preserving FileResolver fallbacks.
 func (e *Editor) liveResolver() sceneformat.AssetResolver {
 	if e == nil {
 		return nil
 	}
 	hasOpenScene := e.hasOpenProjectSceneTab() || e.hasSubLevels()
-	if e.Resolver == nil && !e.TilesetOpen() && !hasOpenScene {
+	hasLiveParticles := e.liveParticlePath() != ""
+	if e.Resolver == nil && !e.TilesetOpen() && !hasOpenScene && !hasLiveParticles {
 		return nil
 	}
 	_, hasFile := e.Resolver.(sceneformat.FileResolver)
 	_, hasImage := e.Resolver.(sceneformat.ImageResolver)
-	if !e.TilesetOpen() && !hasOpenScene && (!hasFile || hasImage) {
+	if !e.TilesetOpen() && !hasOpenScene && !hasLiveParticles && (!hasFile || hasImage) {
 		return e.Resolver
 	}
 	base := &liveTilesetResolver{ed: e, inner: e.Resolver}
@@ -1946,6 +1949,9 @@ func (r *liveTilesetResolver) PhysicsMaterial(p string) (*resource.PhysicsMateri
 }
 
 func (r *liveTilesetResolver) Particles(p string) (particles.Config, error) {
+	if cfg, ok := r.ed.liveParticleConfig(p); ok {
+		return cfg, nil
+	}
 	if pr, ok := r.inner.(sceneformat.ParticlesResolver); ok {
 		return pr.Particles(p)
 	}

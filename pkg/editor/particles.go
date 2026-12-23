@@ -907,10 +907,18 @@ func (e *Editor) SetParticleSeed(seed uint64) error {
 	})
 }
 
-// SetParticleShape sets Config.Shape; its radius, width, and height in points must be finite and non-negative.
+// SetParticleShape sets Config.Shape; its radius, inner radius, width, height, and length in points must be finite and non-negative, and a nonzero inner radius needs a positive radius no smaller than it, as the YAML loader requires.
 func (e *Editor) SetParticleShape(shape particles.Shape) error {
 	if r := shape.Radius(); !isFiniteFloat32(r) || r < 0 {
 		return errors.New("editor: particle shape radius must be finite and non-negative")
+	}
+	if in := shape.InnerRadius(); !isFiniteFloat32(in) || in < 0 {
+		return errors.New("editor: particle shape innerRadius must be finite and non-negative")
+	} else if in > 0 && (shape.Radius() <= 0 || in > shape.Radius()) {
+		return fmt.Errorf("editor: particle shape innerRadius %g must not exceed radius %g", in, shape.Radius())
+	}
+	if l := shape.Length(); !isFiniteFloat32(l) || l < 0 {
+		return errors.New("editor: particle shape length must be finite and non-negative")
 	}
 	if w := shape.Width(); !isFiniteFloat32(w) || w < 0 {
 		return errors.New("editor: particle shape width must be finite and non-negative")
@@ -1861,6 +1869,26 @@ func (e *Editor) followParticlesMove(moveFile func(*string)) {
 	moveFile(&e.particles.path)
 }
 
+// liveParticlePath returns the project-relative path of the emitter file open in the Particle Emitter panel, or "" when the panel shows no project file.
+func (e *Editor) liveParticlePath() string {
+	if e == nil || e.particles == nil || e.particles.path == "" {
+		return ""
+	}
+	rel, ok := e.projectRel(e.particles.path)
+	if !ok {
+		return ""
+	}
+	return rel
+}
+
+// liveParticleConfig returns the panel's possibly unsaved config when it has the project file p open, so every scene Rebuild after a panel edit places p's emitters with what the panel shows rather than what is on disk.
+func (e *Editor) liveParticleConfig(p string) (particles.Config, bool) {
+	if rel := e.liveParticlePath(); rel == "" || rel != p {
+		return particles.Config{}, false
+	}
+	return cloneParticleConfig(e.particles.cfg), true
+}
+
 func (e *Editor) hotReloadSceneEmitters(relPath string, cfg particles.Config) {
 	if e == nil || e.Built == nil {
 		return
@@ -1868,27 +1896,26 @@ func (e *Editor) hotReloadSceneEmitters(relPath string, cfg particles.Config) {
 	for _, l := range e.Built.Layers {
 		for _, bo := range l.Emitters {
 			if bo.Doc != nil && bo.Doc.Particles != nil && bo.Doc.Particles.File == relPath && bo.Emitter != nil {
-				x, y, rot := bo.Emitter.X, bo.Emitter.Y, bo.Emitter.Rotation
-				bo.Emitter.ReloadConfig(cfg)
-				bo.Emitter.X, bo.Emitter.Y, bo.Emitter.Rotation = x, y, rot
+				e.Built.ReloadEmitterConfig(bo, cfg)
 			}
 		}
 	}
 }
 
+// sceneHasBuiltEmitters reports whether the edit BuiltScene has a placed particle emitter or effect for StepSceneEmitters to advance.
 func (e *Editor) sceneHasBuiltEmitters() bool {
 	if e == nil || e.Built == nil {
 		return false
 	}
 	for _, l := range e.Built.Layers {
-		if len(l.Emitters) > 0 {
+		if len(l.Emitters) > 0 || len(l.Effects) > 0 {
 			return true
 		}
 	}
 	return false
 }
 
-// StepSceneEmitters advances every placed particle emitter in the edit BuiltScene by dt so the editor viewport previews them live without entering Play mode.
+// StepSceneEmitters advances every placed particle emitter and effect in the edit BuiltScene by dt so the editor viewport previews them live without entering Play mode. It is the only edit-mode stepper of emitters and effects; StepTileAnimations advances tile animation alone, so each placed emitter moves at Play speed.
 func (e *Editor) StepSceneEmitters(dt time.Duration) {
 	if e == nil || e.playing || e.Built == nil || dt <= 0 {
 		return
@@ -1900,6 +1927,11 @@ func (e *Editor) StepSceneEmitters(dt time.Duration) {
 		for _, bo := range l.Emitters {
 			if bo.Emitter != nil {
 				bo.Emitter.Update(dt)
+			}
+		}
+		for _, bo := range l.Effects {
+			if bo.Effect != nil {
+				bo.Effect.Update(dt)
 			}
 		}
 	}
@@ -1975,10 +2007,23 @@ func (e *Editor) drawParticleEmitterOverlays(d *core.Drawing, scene *sceneformat
 				if rad := sh.Radius() * zoom; rad > 1 {
 					d.BeginPath().Arc(cx, cy, rad, 0, 2*math.Pi, false).Stroke()
 				}
+				if rad := sh.InnerRadius() * zoom; rad > 1 {
+					d.BeginPath().Arc(cx, cy, rad, 0, 2*math.Pi, false).Stroke()
+				}
 			case "rect":
 				w, h := sh.Width()*zoom, sh.Height()*zoom
 				if w > 1 || h > 1 {
 					d.BeginPath().Rect(cx-w/2, cy-h/2, w, h).Stroke()
+				}
+			case "line":
+				// The emitter rotates shape offsets by its Rotation, so the segment runs along it.
+				half := sh.Length() / 2
+				sin, cos := math.Sincos(float64(bo.Emitter.Rotation))
+				hx, hy := half*float32(cos), half*float32(sin)
+				a := m.TransformPoint(math2d.Vec2{X: bo.Emitter.X - hx, Y: bo.Emitter.Y - hy})
+				b := m.TransformPoint(math2d.Vec2{X: bo.Emitter.X + hx, Y: bo.Emitter.Y + hy})
+				if math.Hypot(float64(b.X-a.X), float64(b.Y-a.Y)) > 1 {
+					d.BeginPath().MoveTo(a.X, a.Y).LineTo(b.X, b.Y).Stroke()
 				}
 			}
 			d.Restore()

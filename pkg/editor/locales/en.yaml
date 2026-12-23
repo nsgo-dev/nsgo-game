@@ -3781,6 +3781,8 @@ strings:
   particles.height: Height
   particles.initRotMax: Init Rot Max
   particles.initRotMin: Init Rot Min
+  particles.innerRadius: Inner Radius
+  particles.length: Length
   particles.lifeMax: Life Max (s)
   particles.lifeMin: Life Min (s)
   particles.maxParticles: Max Particles
@@ -3812,6 +3814,7 @@ strings:
   particles.shape: Shape
   particles.shapeCircle: circle
   particles.shapeKindLabel: Shape Kind
+  particles.shapeLine: line
   particles.shapePoint: point
   particles.shapeRect: rect
   particles.shapeRing: ring

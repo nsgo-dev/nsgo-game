@@ -1061,3 +1061,53 @@ func TestRenderParticlesRespectsTransparentAlphaStop(t *testing.T) {
 		}
 	}
 }
+
+func hasRedSplat(img *image.RGBA) bool {
+	for i := 0; i+3 < len(img.Pix); i += 4 {
+		if img.Pix[i] > 150 && img.Pix[i+1] < 100 && img.Pix[i+2] < 100 {
+			return true
+		}
+	}
+	return false
+}
+
+// Issue #4566: thumbnails framed and drew only the root emitter's particles, so an effect whose visible part comes from an on-death sub-emitter rendered nearly empty.
+func TestRenderParticlesIncludesSubEmitterParticles(t *testing.T) {
+	invisible := particles.FloatCurve{{T: 0, Value: 0}, {T: 1, Value: 0}}
+	red := core.RGBA(0xff0000, 1)
+
+	cfg3d := particles.Emitter3DConfig{
+		LifetimeMin: 100 * time.Millisecond,
+		LifetimeMax: 100 * time.Millisecond,
+		AlphaCurve:  invisible,
+		Seed:        1,
+		SubEmitters: []particles.SubEmitterRule3D{{
+			Mode:   particles.SubEmitterAtEnd,
+			Amount: 4,
+			Config: particles.Emitter3DConfig{LifetimeMin: 5 * time.Second, LifetimeMax: 5 * time.Second, Color: red, Seed: 2},
+		}},
+	}
+	if img := thumbcache.RenderParticles3DAt(cfg3d, thumbcache.MidLifetime3D(cfg3d), 0.6, 0.4, 64); !hasRedSplat(img) {
+		t.Fatal("3D thumbnail left out the on-death sub-emitter's particles")
+	}
+
+	cfg2d := particles.Config{
+		LifetimeMin: 100 * time.Millisecond,
+		LifetimeMax: 100 * time.Millisecond,
+		AlphaCurve:  invisible,
+		Seed:        1,
+		SubEmitters: []particles.SubEmitterRule{{
+			Trigger:    particles.TriggerOnDeath,
+			BurstCount: 4,
+			Config: particles.Config{
+				LifetimeMin: 5 * time.Second,
+				LifetimeMax: 5 * time.Second,
+				ColorCurve:  particles.ColorCurve{{T: 0, Color: red}, {T: 1, Color: red}},
+				Seed:        2,
+			},
+		}},
+	}
+	if img := thumbcache.RenderParticles2DAt(cfg2d, thumbcache.MidLifetime2D(cfg2d), 64); !hasRedSplat(img) {
+		t.Fatal("2D thumbnail left out the on-death sub-emitter's particles")
+	}
+}

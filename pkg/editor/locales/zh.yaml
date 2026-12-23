@@ -3781,6 +3781,8 @@ strings:
   particles.height: 高度
   particles.initRotMax: 初始旋转最大
   particles.initRotMin: 初始旋转最小
+  particles.innerRadius: 内半径
+  particles.length: 长度
   particles.lifeMax: 最大寿命（秒）
   particles.lifeMin: 最小寿命（秒）
   particles.maxParticles: 最大粒子数
@@ -3812,6 +3814,7 @@ strings:
   particles.shape: 形状
   particles.shapeCircle: 圆形
   particles.shapeKindLabel: 形状类型
+  particles.shapeLine: 线段
   particles.shapePoint: 点
   particles.shapeRect: 矩形
   particles.shapeRing: 环形

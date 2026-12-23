@@ -77,7 +77,7 @@ fire.Draw(d)
 | `Points(points)` / `PointsWithNormals(points, normals)` | 从显式局部 2D 点集（及可选的径向外法线）中均匀选取出生位置。 |
 | `ImageMask(img, alphaThreshold)` / `ImageMaskOutline(img, alphaThreshold)` / `ImageMaskFromFS(fsys, path, alphaThreshold, outline)` | 将 PNG/JPEG/WebP 图像的不透明像素（`alpha >= alphaThreshold`，0 默认 0.5）或轮廓边界像素烘焙为居中的确定性点集。 |
 
-`Circle`、`Ring` 与 `Annulus` 支持从局部 `+X` 起计量的 `.Arc(radians)`（范围 `(0, 2π]`）。所有 2D `Shape` 均支持局部 `Offset`、`Rotation`（弧度，屏幕顺时针）与 `Scale`（零值表示 `(1, 1)`），在 `Emitter.Rotation` 与 `(X, Y)` 之前仅作用于出生位置与形状外法向。将 `Emitter.AngleMode` 设为 `AngleModeRadial`（`angleMode: radial`）可将 `[AngleMin, AngleMax]` 叠加到出生位置的径向外方向上。可通过 `Kind()`（`"point"`、`"circle"`、`"ring"`、`"rect"`、`"line"`、`"points"`、`"image"`）、`Radius()`、`InnerRadius()`、`Width()`、`Height()`、`Length()`、`ArcAngle()`、`Points()`、`PointNormals()`、`ImagePath()`、`AlphaThreshold()`、`IsOutline()` 与 `MaskPoints()` 读取已有 `Shape` 的参数。
+`Circle`、`Ring` 与 `Annulus` 支持从局部 `+X` 起计量的 `.Arc(radians)`（范围 `(0, 2π]`）。所有 2D `Shape` 均支持局部 `Offset`、`Rotation`（弧度，屏幕顺时针）与 `Scale`（零值表示 `(1, 1)`），在 `Emitter.Rotation` 与 `(X, Y)` 之前仅作用于出生位置与形状外法向。将 `Emitter.AngleMode` 设为 `AngleModeRadial`（`angleMode: radial`）可将 `[AngleMin, AngleMax]` 叠加到出生位置的径向外方向上。可通过 `Kind()`（`"point"`、`"circle"`、`"ring"`、`"rect"`、`"line"`、`"points"`、`"image"`）、`Radius()`、`InnerRadius()`、`Width()`、`Height()`、`Length()`、`ArcAngle()`、`Points()`、`PointNormals()`、`ImagePath()`、`AlphaThreshold()`、`IsOutline()` 与 `MaskPoints()` 读取已有 `Shape` 的参数。`WithInnerRadius(r)` 返回内半径改为 `r` 的圆形或环形，并保持原有类型，与 YAML 中带 `innerRadius` 的 `circle` 加载结果一致。
 
 ## 生命周期曲线
 

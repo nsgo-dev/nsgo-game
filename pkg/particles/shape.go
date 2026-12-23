@@ -211,6 +211,18 @@ func Annulus(innerRadius, outerRadius float32) Shape {
 	return Shape{kind: shapeRing, radius: outerRadius, innerRadius: innerRadius}
 }
 
+// WithInnerRadius returns s with its inner radius set to innerRadius when s is a circle or ring, keeping its kind, so either emits uniformly by area between innerRadius and Radius; an innerRadius <= 0 clears the inner radius. Other kinds come back unchanged.
+func (s Shape) WithInnerRadius(innerRadius float32) Shape {
+	if s.kind != shapeCircle && s.kind != shapeRing {
+		return s
+	}
+	if innerRadius <= 0 {
+		innerRadius = 0
+	}
+	s.innerRadius = innerRadius
+	return s
+}
+
 // Rect returns a shape that emits particles uniformly inside a width by height rectangle centered on X, Y.
 func Rect(width, height float32) Shape { return Shape{kind: shapeRect, width: width, height: height} }
 
