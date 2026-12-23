@@ -2312,7 +2312,7 @@ if err == nil {
 
 - **点云数据与 GPU 缓冲（`PointCloud`、`GPUPointCloud`）**：包含必填 `Positions`、可选 sRGB `Colors` 或线性 `LinearColors`、可选逐点尺寸倍率 `Sizes`，并提供 `Bounds()` 与 `Validate()`。`UploadPointCloud` 将每个点打包为 32 字节（`PointCloudStride`），在 `render3d.Resources()` 下以 `"point_cloud"` 登记并支持 `Retained` 设备丢失恢复；`GPUPointCloud.Update` 在新点数不超过当前容量时原地 `WriteBuffer` 更新，超出容量时按需重新分配。
 - **材质、尺寸衰减与渲染管线（`PointsMaterial`、`PointsPipeline`）**：通过实例化 4 顶点相机对齐四边形展开每个点（在 WebGPU、Metal、Vulkan、D3D12、GLES3 与 `SoftwareRenderer` 上表现一致），支持恒定屏幕像素尺寸（`SizeAttenuation: false`）与透视世界空间衰减（`SizeAttenuation: true`）、逐点颜色/尺寸相乘、硬边或柔边圆形 `CircleDisc` 裁剪、带纹理的 `AlphaOpaque` / `AlphaMask`（`AlphaCutoff`） / `AlphaBlend` 精灵、正向与 `ReversedZ` 深度测试、`colorFmt.IsSRGB()` 单次伽马处理、带 `BeginFrame()` 延迟回收的动态偏移 uniform 环，以及在关闭衰减、无纹理、非圆形且 `Size <= 1` 时的 1 px `gpu.TopologyPointList` 快速路径。
-- **glTF `ModePoints` 集成**：`scenemodel.Build` 将 glTF `ModePoints` 图元（`POSITION`、可选 VEC3/VEC4 `COLOR_0`、索引、`BaseColor`、`BaseColorTexture`、`AlphaMode` 与 `AlphaCutoff`）解析到 `Built.PointClouds`，`scenemodel.Renderer` 按节点变换、可见性、动态 `Add`/`Remove` 及 `BeginFrame()`/`Close()` 生命周期执行深度测试绘制。
+- **glTF `ModePoints` 集成**：`scenemodel.Build` 将 glTF `ModePoints` 图元（`POSITION`、可选 VEC3/VEC4 `COLOR_0`、可选标量 `_RADIUS` 或 `_SIZE`、索引、`BaseColor`、`BaseColorTexture`、`AlphaMode` 与 `AlphaCutoff`）解析到 `Built.PointClouds`，`scenemodel.Renderer` 按节点变换、可见性、动态 `Add`/`Remove` 及 `BeginFrame()`/`Close()` 生命周期执行深度测试绘制。其中 `_RADIUS`（Blender / headless-kiln 约定，与 `_SIZE` 同时存在时优先）表示物体空间半径，换算为直径（`2 * radius`）写入 `Cloud.Sizes` 并设置 `Size: 1` 与 `SizeAttenuation: true`；`_SIZE` 表示逐点尺寸倍率，沿用 `DefaultPointSize` 与 `SizeAttenuation: false`。非有限值或负值会被钳制为 `0`，非标量访问器或与 `POSITION` 数量不匹配时返回构建错误（#4868）。
 
 ## 逐槽位 UV 变换、`TEXCOORD_1` 与表面贴图（`MaterialSlotUVs`、`SurfaceMapRenderer`）
 

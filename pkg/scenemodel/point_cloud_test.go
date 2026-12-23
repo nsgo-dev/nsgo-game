@@ -8,6 +8,8 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
@@ -920,4 +922,513 @@ func TestGLTFModePointsNormalizedColorsControlsSanitizationAndFog(t *testing.T) 
 		t.Fatalf("SetViewportRect(0,0,sz/2,sz/2) leaked %d lit pixels into bottom-right quadrant", bottomRightLit)
 	}
 	renderer.ClearViewportRect()
+}
+
+func TestGLTFModePointsPerPointSizesRender(t *testing.T) {
+	var bin []byte
+	type bvDesc struct {
+		Buffer     int `json:"buffer"`
+		ByteOffset int `json:"byteOffset"`
+		ByteLength int `json:"byteLength"`
+	}
+	type accDesc struct {
+		BufferView    int       `json:"bufferView"`
+		ComponentType int       `json:"componentType"`
+		Count         int       `json:"count"`
+		Type          string    `json:"type"`
+		Min           []float32 `json:"min,omitempty"`
+		Max           []float32 `json:"max,omitempty"`
+	}
+	var bufferViews []bvDesc
+	var accessors []accDesc
+
+	appendVec3 := func(pts []math3d.Vec3) int {
+		for len(bin)%4 != 0 {
+			bin = append(bin, 0)
+		}
+		off := len(bin)
+		minV := [3]float32{pts[0].X, pts[0].Y, pts[0].Z}
+		maxV := minV
+		for _, p := range pts {
+			for _, f := range [3]float32{p.X, p.Y, p.Z} {
+				bin = binary.LittleEndian.AppendUint32(bin, math.Float32bits(f))
+			}
+			minV[0], maxV[0] = min(minV[0], p.X), max(maxV[0], p.X)
+			minV[1], maxV[1] = min(minV[1], p.Y), max(maxV[1], p.Y)
+			minV[2], maxV[2] = min(minV[2], p.Z), max(maxV[2], p.Z)
+		}
+		bv := len(bufferViews)
+		bufferViews = append(bufferViews, bvDesc{Buffer: 0, ByteOffset: off, ByteLength: len(bin) - off})
+		acc := len(accessors)
+		accessors = append(accessors, accDesc{
+			BufferView: bv, ComponentType: 5126, Count: len(pts), Type: "VEC3", Min: minV[:], Max: maxV[:],
+		})
+		return acc
+	}
+	appendVec4 := func(cols []math3d.Vec4) int {
+		for len(bin)%4 != 0 {
+			bin = append(bin, 0)
+		}
+		off := len(bin)
+		for _, c := range cols {
+			for _, f := range [4]float32{c.X, c.Y, c.Z, c.W} {
+				bin = binary.LittleEndian.AppendUint32(bin, math.Float32bits(f))
+			}
+		}
+		bv := len(bufferViews)
+		bufferViews = append(bufferViews, bvDesc{Buffer: 0, ByteOffset: off, ByteLength: len(bin) - off})
+		acc := len(accessors)
+		accessors = append(accessors, accDesc{
+			BufferView: bv, ComponentType: 5126, Count: len(cols), Type: "VEC4",
+		})
+		return acc
+	}
+	appendScalars := func(vals []float32) int {
+		for len(bin)%4 != 0 {
+			bin = append(bin, 0)
+		}
+		off := len(bin)
+		for _, f := range vals {
+			bin = binary.LittleEndian.AppendUint32(bin, math.Float32bits(f))
+		}
+		bv := len(bufferViews)
+		bufferViews = append(bufferViews, bvDesc{Buffer: 0, ByteOffset: off, ByteLength: len(bin) - off})
+		acc := len(accessors)
+		accessors = append(accessors, accDesc{
+			BufferView: bv, ComponentType: 5126, Count: len(vals), Type: "SCALAR",
+		})
+		return acc
+	}
+	appendIndices := func(idxs []uint16) int {
+		for len(bin)%4 != 0 {
+			bin = append(bin, 0)
+		}
+		off := len(bin)
+		for _, idx := range idxs {
+			bin = binary.LittleEndian.AppendUint16(bin, idx)
+		}
+		bv := len(bufferViews)
+		bufferViews = append(bufferViews, bvDesc{Buffer: 0, ByteOffset: off, ByteLength: len(bin) - off})
+		acc := len(accessors)
+		accessors = append(accessors, accDesc{
+			BufferView: bv, ComponentType: 5123, Count: len(idxs), Type: "SCALAR",
+		})
+		return acc
+	}
+
+	// Node 0: Non-indexed _RADIUS (small red on top-left, large green on top-right).
+	radPos := appendVec3([]math3d.Vec3{{X: -0.9, Y: 0.7, Z: 0}, {X: 0.9, Y: 0.7, Z: 0}})
+	radCol := appendVec4([]math3d.Vec4{{X: 1, Y: 0, Z: 0, W: 1}, {X: 0, Y: 1, Z: 0, W: 1}})
+	radVal := appendScalars([]float32{0.12, 0.45})
+
+	// Node 1: Indexed _SIZE (vertex 0 skipped, vertex 1 small blue on bottom-left, vertex 2 large yellow on bottom-right).
+	sizePos := appendVec3([]math3d.Vec3{{X: 99, Y: 99, Z: 99}, {X: -0.9, Y: -0.7, Z: 0}, {X: 0.9, Y: -0.7, Z: 0}})
+	sizeCol := appendVec4([]math3d.Vec4{{X: 1, Y: 1, Z: 1, W: 1}, {X: 0, Y: 0, Z: 1, W: 1}, {X: 1, Y: 1, Z: 0, W: 1}})
+	sizeVal := appendScalars([]float32{50.0, 1.0, 4.5})
+	sizeIdx := appendIndices([]uint16{1, 2})
+
+	// Node 2: Both _RADIUS and _SIZE present -> _RADIUS takes precedence.
+	bothPos := appendVec3([]math3d.Vec3{{X: 0, Y: 0, Z: -10}})
+	bothRad := appendScalars([]float32{0.25})
+	bothSize := appendScalars([]float32{9.0})
+
+	// Node 3: No size attribute -> defaults unchanged.
+	plainPos := appendVec3([]math3d.Vec3{{X: 0, Y: 0, Z: -12}})
+
+	for len(bin)%4 != 0 {
+		bin = append(bin, 0)
+	}
+	gltfJSON := map[string]any{
+		"asset":       map[string]any{"version": "2.0"},
+		"scene":       0,
+		"scenes":      []any{map[string]any{"name": "main", "nodes": []int{0, 1, 2, 3}}},
+		"buffers":     []any{map[string]any{"byteLength": len(bin)}},
+		"bufferViews": bufferViews,
+		"accessors":   accessors,
+		"meshes": []any{
+			map[string]any{"name": "radius_pts", "primitives": []any{map[string]any{
+				"mode": int(gltf.ModePoints),
+				"attributes": map[string]int{
+					"POSITION": radPos, "COLOR_0": radCol, "_RADIUS": radVal,
+				},
+			}}},
+			map[string]any{"name": "size_pts", "primitives": []any{map[string]any{
+				"mode":    int(gltf.ModePoints),
+				"indices": sizeIdx,
+				"attributes": map[string]int{
+					"POSITION": sizePos, "COLOR_0": sizeCol, "_SIZE": sizeVal,
+				},
+			}}},
+			map[string]any{"name": "both_pts", "primitives": []any{map[string]any{
+				"mode": int(gltf.ModePoints),
+				"attributes": map[string]int{
+					"POSITION": bothPos, "_RADIUS": bothRad, "_SIZE": bothSize,
+				},
+			}}},
+			map[string]any{"name": "plain_pts", "primitives": []any{map[string]any{
+				"mode":       int(gltf.ModePoints),
+				"attributes": map[string]int{"POSITION": plainPos},
+			}}},
+		},
+		"nodes": []any{
+			map[string]any{"name": "radius_node", "mesh": 0},
+			map[string]any{"name": "size_node", "mesh": 1},
+			map[string]any{"name": "both_node", "mesh": 2},
+			map[string]any{"name": "plain_node", "mesh": 3},
+		},
+	}
+
+	jsonBytes, err := json.Marshal(gltfJSON)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	for len(jsonBytes)%4 != 0 {
+		jsonBytes = append(jsonBytes, ' ')
+	}
+	totalLen := 12 + 8 + len(jsonBytes) + 8 + len(bin)
+	glb := make([]byte, 0, totalLen)
+	glb = binary.LittleEndian.AppendUint32(glb, 0x46546C67)
+	glb = binary.LittleEndian.AppendUint32(glb, 2)
+	glb = binary.LittleEndian.AppendUint32(glb, uint32(totalLen))
+	glb = binary.LittleEndian.AppendUint32(glb, uint32(len(jsonBytes)))
+	glb = binary.LittleEndian.AppendUint32(glb, 0x4E4F534A)
+	glb = append(glb, jsonBytes...)
+	glb = binary.LittleEndian.AppendUint32(glb, uint32(len(bin)))
+	glb = binary.LittleEndian.AppendUint32(glb, 0x004E4942)
+	glb = append(glb, bin...)
+
+	parsed, err := gltf.Load(glb, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+
+	sceneDoc := &sceneformat.SceneDoc{
+		Version: 2,
+		Name:    "gltf_point_sizes",
+		Layers: []sceneformat.LayerDoc{{
+			Name:    "main",
+			Objects: []sceneformat.ObjectDoc{{ID: "sized_points", Model: "sized.glb"}},
+		}},
+	}
+	root := scene3d.NewNode("root")
+	built, err := scenemodel.Build(sceneDoc, root, pointTestModelResolver{"sized.glb": parsed})
+	if err != nil {
+		t.Fatalf("scenemodel.Build: %v", err)
+	}
+	if len(built.PointClouds) != 4 {
+		t.Fatalf("len(built.PointClouds) = %d, want 4", len(built.PointClouds))
+	}
+
+	// Verify _RADIUS sets world-space diameter (2 * radius) with Size=1 and SizeAttenuation=true.
+	radCloud := built.PointClouds[0]
+	if radCloud.Size != 1 || !radCloud.SizeAttenuation {
+		t.Fatalf("_RADIUS cloud: Size=%v SizeAttenuation=%v, want 1 / true", radCloud.Size, radCloud.SizeAttenuation)
+	}
+	if !slices.Equal(radCloud.Cloud.Sizes, []float32{0.24, 0.90}) {
+		t.Fatalf("_RADIUS cloud Sizes = %v, want [0.24 0.9]", radCloud.Cloud.Sizes)
+	}
+
+	// Verify indexed _SIZE gathers through index buffer with Size=DefaultPointSize and SizeAttenuation=false.
+	sizeCloud := built.PointClouds[1]
+	if sizeCloud.Size != render3d.DefaultPointSize || sizeCloud.SizeAttenuation {
+		t.Fatalf("_SIZE cloud: Size=%v SizeAttenuation=%v, want %v / false", sizeCloud.Size, sizeCloud.SizeAttenuation, render3d.DefaultPointSize)
+	}
+	if !slices.Equal(sizeCloud.Cloud.Sizes, []float32{1.0, 4.5}) {
+		t.Fatalf("indexed _SIZE cloud Sizes = %v, want [1 4.5]", sizeCloud.Cloud.Sizes)
+	}
+
+	// Verify _RADIUS precedence over _SIZE.
+	bothCloud := built.PointClouds[2]
+	if bothCloud.Size != 1 || !bothCloud.SizeAttenuation || !slices.Equal(bothCloud.Cloud.Sizes, []float32{0.5}) {
+		t.Fatalf("_RADIUS+_SIZE precedence: Size=%v SizeAttenuation=%v Sizes=%v, want 1 / true / [0.5]",
+			bothCloud.Size, bothCloud.SizeAttenuation, bothCloud.Cloud.Sizes)
+	}
+
+	// Verify primitive without size attribute is unchanged.
+	plainCloud := built.PointClouds[3]
+	if plainCloud.Size != render3d.DefaultPointSize || plainCloud.SizeAttenuation || len(plainCloud.Cloud.Sizes) != 0 {
+		t.Fatalf("plain cloud: Size=%v SizeAttenuation=%v Sizes=%v, want %v / false / empty",
+			plainCloud.Size, plainCloud.SizeAttenuation, plainCloud.Cloud.Sizes, render3d.DefaultPointSize)
+	}
+
+	// Hide background helper clouds so GPU pixel counts measure only nodes 0 and 1.
+	bothCloud.Node.SetVisible(false)
+	plainCloud.Node.SetVisible(false)
+
+	const sz = 128
+	sr := gpu.NewSoftwareRenderer(sz, sz, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	renderer, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		Label:       "test.gltf_point_sizes",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("scenemodel.NewRenderer: %v", err)
+	}
+	defer renderer.Close()
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 4}, math3d.DegToRad(60), 1, 0.2, 50)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+
+	renderer.BeginFrame()
+	if _, err := renderer.Prepare(cam, render3d.LightRig{}); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	renderer.RecordScene(enc, gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x000000),
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreStore,
+			ClearDepth:   1.0,
+		},
+	})
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer error: %v", err)
+	}
+	img := sr.Image()
+
+	var redSmallRad, greenLargeRad, blueSmallSize, yellowLargeSize int
+	for y := range sz {
+		for x := range sz {
+			c := img.RGBAAt(x, y)
+			if y < sz/2 {
+				if x < sz/2 && c.R > 200 && c.G < 40 && c.B < 40 {
+					redSmallRad++
+				}
+				if x >= sz/2 && c.G > 200 && c.R < 40 && c.B < 40 {
+					greenLargeRad++
+				}
+			} else {
+				if x < sz/2 && c.B > 200 && c.R < 40 && c.G < 40 {
+					blueSmallSize++
+				}
+				if x >= sz/2 && c.R > 200 && c.G > 200 && c.B < 40 {
+					yellowLargeSize++
+				}
+			}
+		}
+	}
+
+	if redSmallRad < 9 || greenLargeRad < redSmallRad*4 {
+		t.Errorf("non-indexed _RADIUS pixel counts: small red=%d, large green=%d (want red>=9 and green>=4*red)",
+			redSmallRad, greenLargeRad)
+	}
+	if blueSmallSize < 9 || yellowLargeSize < blueSmallSize*4 {
+		t.Errorf("indexed _SIZE pixel counts: small blue=%d, large yellow=%d (want blue>=9 and yellow>=4*blue)",
+			blueSmallSize, yellowLargeSize)
+	}
+}
+
+func TestGLTFModePointsPerPointSizeErrorsAndSanitization(t *testing.T) {
+	buildSinglePrim := func(prim gltf.Primitive) (*scenemodel.Built, error) {
+		doc := &gltf.Document{
+			Scene:  0,
+			Scenes: []gltf.Scene{{Name: "main", Roots: []int{0}}},
+			Nodes: []gltf.Node{{
+				Name:     "pts",
+				Parent:   -1,
+				Mesh:     0,
+				Skin:     -1,
+				Camera:   -1,
+				Light:    -1,
+				Rotation: math3d.QuatIdentity(),
+				Scale:    math3d.Vec3One(),
+			}},
+			Meshes: []gltf.Mesh{{Name: "pts_mesh", Primitives: []gltf.Primitive{prim}}},
+		}
+		sceneDoc := &sceneformat.SceneDoc{
+			Version: 2,
+			Name:    "err_test",
+			Layers: []sceneformat.LayerDoc{{
+				Name:    "main",
+				Objects: []sceneformat.ObjectDoc{{ID: "pts_obj", Model: "pts.glb"}},
+			}},
+		}
+		return scenemodel.Build(sceneDoc, scene3d.NewNode("root"), pointTestModelResolver{"pts.glb": doc})
+	}
+
+	pos2 := []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}}
+
+	errCases := []struct {
+		name    string
+		prim    gltf.Primitive
+		wantSub string
+	}{
+		{
+			name: "radius_too_few",
+			prim: gltf.Primitive{
+				Mode:      gltf.ModePoints,
+				Material:  -1,
+				Positions: pos2,
+				Custom:    map[string]gltf.CustomAttribute{"_RADIUS": {Components: 1, Data: []float32{0.5}}},
+			},
+			wantSub: "1 _RADIUS values for 2 positions",
+		},
+		{
+			name: "radius_too_many",
+			prim: gltf.Primitive{
+				Mode:      gltf.ModePoints,
+				Material:  -1,
+				Positions: pos2,
+				Custom:    map[string]gltf.CustomAttribute{"_RADIUS": {Components: 1, Data: []float32{0.5, 0.5, 0.5}}},
+			},
+			wantSub: "3 _RADIUS values for 2 positions",
+		},
+		{
+			name: "size_mismatch",
+			prim: gltf.Primitive{
+				Mode:      gltf.ModePoints,
+				Material:  -1,
+				Positions: pos2,
+				Custom:    map[string]gltf.CustomAttribute{"_SIZE": {Components: 1, Data: []float32{1.0}}},
+			},
+			wantSub: "1 _SIZE values for 2 positions",
+		},
+		{
+			name: "radius_non_scalar_vec2",
+			prim: gltf.Primitive{
+				Mode:      gltf.ModePoints,
+				Material:  -1,
+				Positions: pos2,
+				Custom:    map[string]gltf.CustomAttribute{"_RADIUS": {Components: 2, Data: []float32{1, 2, 3, 4}}},
+			},
+			wantSub: "_RADIUS must be a SCALAR attribute",
+		},
+		{
+			name: "radius_matrix_in_attributes_only",
+			prim: gltf.Primitive{
+				Mode:       gltf.ModePoints,
+				Material:   -1,
+				Positions:  pos2,
+				Attributes: map[string]int{"POSITION": 0, "_RADIUS": 1},
+			},
+			wantSub: "_RADIUS must be a SCALAR attribute",
+		},
+		{
+			name: "size_non_scalar_vec3",
+			prim: gltf.Primitive{
+				Mode:      gltf.ModePoints,
+				Material:  -1,
+				Positions: pos2,
+				Custom:    map[string]gltf.CustomAttribute{"_SIZE": {Components: 3, Data: []float32{1, 2, 3, 4, 5, 6}}},
+			},
+			wantSub: "_SIZE must be a SCALAR attribute",
+		},
+	}
+
+	for _, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := buildSinglePrim(tc.prim)
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantSub)
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantSub)
+			}
+		})
+	}
+
+	// Non-finite, negative, and overflow values in _RADIUS are clamped to 0 safely.
+	nan := float32(math.NaN())
+	posInf := float32(math.Inf(1))
+	negInf := float32(math.Inf(-1))
+	built, err := buildSinglePrim(gltf.Primitive{
+		Mode:     gltf.ModePoints,
+		Material: -1,
+		Positions: []math3d.Vec3{
+			{X: -1.0, Y: 0, Z: 0},
+			{X: -0.5, Y: 0, Z: 0},
+			{X: 0.0, Y: 0, Z: 0},
+			{X: 0.5, Y: 0, Z: 0},
+			{X: 1.0, Y: 0, Z: 0},
+			{X: 0.0, Y: 0.6, Z: 0},
+		},
+		Colors0: []math3d.Vec4{
+			{X: 1, Y: 0, Z: 0, W: 1},
+			{X: 1, Y: 0, Z: 0, W: 1},
+			{X: 1, Y: 0, Z: 0, W: 1},
+			{X: 1, Y: 0, Z: 0, W: 1},
+			{X: 1, Y: 0, Z: 0, W: 1},
+			{X: 0, Y: 1, Z: 0, W: 1},
+		},
+		Custom: map[string]gltf.CustomAttribute{
+			"_RADIUS": {Components: 1, Data: []float32{-0.5, nan, posInf, negInf, math.MaxFloat32, 0.3}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error for sanitized _RADIUS values: %v", err)
+	}
+	if len(built.PointClouds) != 1 {
+		t.Fatalf("len(built.PointClouds) = %d, want 1", len(built.PointClouds))
+	}
+	wantSizes := []float32{0, 0, 0, 0, 0, 0.6}
+	if !slices.Equal(built.PointClouds[0].Cloud.Sizes, wantSizes) {
+		t.Fatalf("sanitized Sizes = %v, want %v", built.PointClouds[0].Cloud.Sizes, wantSizes)
+	}
+
+	// Render on software GPU: only the valid green point draws; all 5 sanitized red points draw 0 px.
+	const sz = 64
+	sr := gpu.NewSoftwareRenderer(sz, sz, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+	renderer, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		Label:       "test.gltf_point_sizes_sanitized",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("scenemodel.NewRenderer: %v", err)
+	}
+	defer renderer.Close()
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 4}, math3d.DegToRad(60), 1, 0.2, 50)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	renderer.BeginFrame()
+	if _, err := renderer.Prepare(cam, render3d.LightRig{}); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	renderer.RecordScene(enc, gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x000000),
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreStore,
+			ClearDepth:   1.0,
+		},
+	})
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer error: %v", err)
+	}
+	img := sr.Image()
+	var redPx, greenPx int
+	for y := range sz {
+		for x := range sz {
+			c := img.RGBAAt(x, y)
+			if c.R > 150 && c.G < 40 && c.B < 40 {
+				redPx++
+			}
+			if c.G > 150 && c.R < 40 && c.B < 40 {
+				greenPx++
+			}
+		}
+	}
+	if redPx != 0 || greenPx < 16 {
+		t.Fatalf("sanitized render: redPx=%d (want 0), greenPx=%d (want >= 16)", redPx, greenPx)
+	}
 }

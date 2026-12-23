@@ -43,8 +43,21 @@ type PointCloudDrawable struct {
 	LocalBounds math3d.AABB
 }
 
+const (
+	gltfPointRadiusAttr = "_RADIUS"
+	gltfPointSizeAttr   = "_SIZE"
+)
+
 // appendMeshPoints ingests glTF ModePoints primitives from mesh mi onto node at
 // and appends them to g.built.PointClouds.
+//
+// Optional per-point scalar custom attributes control point sizing:
+//   - _RADIUS (object-space radius, Blender / headless-kiln convention; takes
+//     precedence when both are present): sets Cloud.Sizes to 2*radius with
+//     Size=1 and SizeAttenuation=true so each point renders at its authored
+//     world-space diameter.
+//   - _SIZE (per-point size multiplier): sets Cloud.Sizes directly while
+//     keeping Size=render3d.DefaultPointSize and SizeAttenuation=false.
 func (g *gltfObject) appendMeshPoints(id string, at *scene3d.Node, mi int) error {
 	if mi < 0 || mi >= len(g.doc.Meshes) {
 		return nil
@@ -73,7 +86,7 @@ func (g *gltfObject) appendMeshPoints(id string, at *scene3d.Node, mi int) error
 			return fmt.Errorf("mesh %d (%q) point primitive %d: %w", mi, gm.Name, pi, err)
 		}
 
-		pc, ok, err := pointCloudFromGLTFPrimitive(prim, mat.AlphaMode)
+		pc, worldRadius, ok, err := pointCloudFromGLTFPrimitive(prim, mat.AlphaMode)
 		if err != nil {
 			return fmt.Errorf("mesh %d (%q) point primitive %d: %w", mi, gm.Name, pi, err)
 		}
@@ -88,37 +101,82 @@ func (g *gltfObject) appendMeshPoints(id string, at *scene3d.Node, mi int) error
 				at.SetLocalBounds(bounds)
 			}
 		}
+		size := render3d.DefaultPointSize
+		sizeAttenuation := false
+		if worldRadius {
+			size = 1
+			sizeAttenuation = true
+		}
 		g.built.PointClouds = append(g.built.PointClouds, &PointCloudDrawable{
-			Node:        at,
-			Object:      id,
-			Cloud:       pc,
-			Material:    mat,
-			Size:        render3d.DefaultPointSize,
-			LocalBounds: bounds,
+			Node:            at,
+			Object:          id,
+			Cloud:           pc,
+			Material:        mat,
+			Size:            size,
+			SizeAttenuation: sizeAttenuation,
+			LocalBounds:     bounds,
 		})
 	}
 	return nil
 }
 
-func pointCloudFromGLTFPrimitive(prim *gltf.Primitive, alphaMode render3d.AlphaMode) (render3d.PointCloud, bool, error) {
+func gltfPointSizeAttrValues(prim *gltf.Primitive) (values []float32, worldRadius bool, err error) {
+	check := func(name string) ([]float32, bool, error) {
+		if ca, ok := prim.Custom[name]; ok {
+			if ca.Components != 1 {
+				return nil, false, fmt.Errorf("%s must be a SCALAR attribute, got %d components", name, ca.Components)
+			}
+			if len(ca.Data) != len(prim.Positions) {
+				return nil, false, fmt.Errorf("%d %s values for %d positions", len(ca.Data), name, len(prim.Positions))
+			}
+			return ca.Data, true, nil
+		}
+		if _, ok := prim.Attributes[name]; ok {
+			return nil, false, fmt.Errorf("%s must be a SCALAR attribute", name)
+		}
+		return nil, false, nil
+	}
+	if vals, ok, err := check(gltfPointRadiusAttr); ok || err != nil {
+		return vals, true, err
+	}
+	if vals, ok, err := check(gltfPointSizeAttr); ok || err != nil {
+		return vals, false, err
+	}
+	return nil, false, nil
+}
+
+func pointCloudFromGLTFPrimitive(prim *gltf.Primitive, alphaMode render3d.AlphaMode) (render3d.PointCloud, bool, bool, error) {
 	if len(prim.Positions) == 0 {
-		return render3d.PointCloud{}, false, nil
+		return render3d.PointCloud{}, false, false, nil
 	}
 	hasColors := len(prim.Colors0) > 0
 	if hasColors && len(prim.Colors0) < len(prim.Positions) {
-		return render3d.PointCloud{}, false, fmt.Errorf("%d COLOR_0 values for %d positions", len(prim.Colors0), len(prim.Positions))
+		return render3d.PointCloud{}, false, false, fmt.Errorf("%d COLOR_0 values for %d positions", len(prim.Colors0), len(prim.Positions))
+	}
+	rawSizes, worldRadius, err := gltfPointSizeAttrValues(prim)
+	if err != nil {
+		return render3d.PointCloud{}, false, false, err
+	}
+	hasSizes := len(rawSizes) > 0
+	sizeScale := float32(1)
+	if worldRadius {
+		sizeScale = 2
 	}
 
 	var pos []math3d.Vec3
 	var linCols [][4]float32
+	var sizes []float32
 	if len(prim.Indices) > 0 {
 		pos = make([]math3d.Vec3, len(prim.Indices))
 		if hasColors {
 			linCols = make([][4]float32, len(prim.Indices))
 		}
+		if hasSizes {
+			sizes = make([]float32, len(prim.Indices))
+		}
 		for i, idx := range prim.Indices {
 			if uint64(idx) >= uint64(len(prim.Positions)) {
-				return render3d.PointCloud{}, false, fmt.Errorf("index %d is %d, out of range for %d positions", i, idx, len(prim.Positions))
+				return render3d.PointCloud{}, false, false, fmt.Errorf("index %d is %d, out of range for %d positions", i, idx, len(prim.Positions))
 			}
 			pos[i] = prim.Positions[idx]
 			if hasColors {
@@ -128,6 +186,9 @@ func pointCloudFromGLTFPrimitive(prim *gltf.Primitive, alphaMode render3d.AlphaM
 					a = 1
 				}
 				linCols[i] = [4]float32{c.X, c.Y, c.Z, a}
+			}
+			if hasSizes {
+				sizes[i] = sanitizePointSize(rawSizes[idx] * sizeScale)
 			}
 		}
 	} else {
@@ -143,16 +204,23 @@ func pointCloudFromGLTFPrimitive(prim *gltf.Primitive, alphaMode render3d.AlphaM
 				linCols[i] = [4]float32{c.X, c.Y, c.Z, a}
 			}
 		}
+		if hasSizes {
+			sizes = make([]float32, len(pos))
+			for i := range pos {
+				sizes[i] = sanitizePointSize(rawSizes[i] * sizeScale)
+			}
+		}
 	}
 
 	pc := render3d.PointCloud{
 		Positions:    pos,
 		LinearColors: linCols,
+		Sizes:        sizes,
 	}
 	if err := pc.Validate(); err != nil {
-		return render3d.PointCloud{}, false, err
+		return render3d.PointCloud{}, false, false, err
 	}
-	return pc, true, nil
+	return pc, worldRadius, true, nil
 }
 
 type gpuPointCloudItem struct {
