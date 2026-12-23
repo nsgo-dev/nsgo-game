@@ -2186,17 +2186,18 @@ func (v *VideoTexture) Close() error {
 // update the camera each frame with [EquirectangularSkyboxPipeline.WriteCamera] or
 // [EquirectangularSkyboxPipeline.Write], and record the draw with [EquirectangularSkyboxPipeline.Draw].
 type EquirectangularSkyboxPipeline struct {
-	cx        *core.Scope
-	baseScope *core.Scope
-	dev       *gpu.Device
-	devEpoch  uint32
-	pipe      *gpu.Pipeline
-	layout    *gpu.BindGroupLayout
-	uniform   *gpu.Buffer
-	sampler   *gpu.Sampler
-	trackID   uint64
-	scratch   [SkyboxUniformSize]byte
-	closed    bool
+	cx          *core.Scope
+	baseScope   *core.Scope
+	dev         *gpu.Device
+	devEpoch    uint32
+	pipe        *gpu.Pipeline
+	layout      *gpu.BindGroupLayout
+	uniform     *gpu.Buffer
+	sampler     *gpu.Sampler
+	trackID     uint64
+	boundMaxLOD float32
+	scratch     [SkyboxUniformSize]byte
+	closed      bool
 }
 
 // NewEquirectangularSkyboxPipeline compiles [EquirectangularSkyboxWGSL] (or
@@ -2318,6 +2319,11 @@ func (p *EquirectangularSkyboxPipeline) BindTexture(cx *core.Scope, tex *GPUText
 	if tex.Texture().Desc().Dimension != gpu.Dim2D {
 		return nil, fmt.Errorf("%w: equirectangular skybox requires Dim2D texture", ErrInvalidTexture)
 	}
+	if mips := tex.MipLevels(); mips > 1 {
+		p.boundMaxLOD = float32(mips - 1)
+	} else {
+		p.boundMaxLOD = 0
+	}
 	return p.dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
 		Label:  "render3d.equirect_skybox group",
 		Layout: p.layout,
@@ -2359,6 +2365,9 @@ func (p *EquirectangularSkyboxPipeline) Layout() *gpu.BindGroupLayout {
 func (p *EquirectangularSkyboxPipeline) Write(u SkyboxUniform) {
 	if !p.Valid() {
 		return
+	}
+	if u.BackgroundBlurriness > 0 && u.MaxLOD <= 0 && p.boundMaxLOD > 0 {
+		u.MaxLOD = p.boundMaxLOD
 	}
 	p.dev.WriteBuffer(p.uniform, 0, u.Encode(p.scratch[:]))
 }

@@ -573,3 +573,238 @@ func TestRendererEnvRotationWithSkyDocUpdate(t *testing.T) {
 		t.Fatal("runtime EnvironmentRotation was lost after automatic SkyDoc.Update rebake")
 	}
 }
+
+func TestRendererBackgroundIntensityEdgeCasesAndSkyColor(t *testing.T) {
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+	ninf := float32(math.Inf(-1))
+
+	t.Run("nil_and_closed_receiver_and_invalid_inputs", func(t *testing.T) {
+		var nilR *scenemodel.Renderer
+		if nilR.BackgroundBlurriness() != 0 {
+			t.Fatalf("nil BackgroundBlurriness = %v, want 0", nilR.BackgroundBlurriness())
+		}
+		if nilR.BackgroundIntensity() != 1 {
+			t.Fatalf("nil BackgroundIntensity = %v, want 1", nilR.BackgroundIntensity())
+		}
+		if nilR.EnvironmentRotation() != math3d.QuatIdentity() {
+			t.Fatalf("nil EnvironmentRotation = %v, want identity", nilR.EnvironmentRotation())
+		}
+		if nilR.SkyboxRotation() != math3d.QuatIdentity() {
+			t.Fatalf("nil SkyboxRotation = %v, want identity", nilR.SkyboxRotation())
+		}
+		if nilR.GroundedSkybox() != (render3d.GroundedSkyboxParams{}) {
+			t.Fatalf("nil GroundedSkybox = %+v, want zero", nilR.GroundedSkybox())
+		}
+		// Must not panic on nil receiver.
+		nilR.SetBackgroundBlurriness(0.5)
+		nilR.SetBackgroundIntensity(0.5)
+		nilR.SetEnvironmentRotation(math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.5))
+		nilR.SetSkyboxRotation(math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.5))
+		nilR.SetGroundedSkybox(render3d.GroundedSkyboxParams{Height: 2, Radius: 20})
+
+		doc := &sceneformat.SceneDoc{
+			Version: sceneformat.CurrentVersion,
+			Name:    "Edge Cases",
+			Layers: []sceneformat.LayerDoc{{
+				Name: "world",
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "cam", PosZ: 3, Camera: &sceneformat.Camera3DDoc{Current: true}},
+				},
+			}},
+		}
+		built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "edge"})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+
+		// Sanitization of NaN/Inf/negative/out-of-range inputs on live renderer.
+		for _, v := range []float32{nan, inf, ninf, -0.5} {
+			r.SetBackgroundBlurriness(v)
+			if got := r.BackgroundBlurriness(); got != 0 {
+				t.Fatalf("SetBackgroundBlurriness(%v) -> %v, want 0", v, got)
+			}
+		}
+		r.SetBackgroundBlurriness(2.5)
+		if got := r.BackgroundBlurriness(); got != 1 {
+			t.Fatalf("SetBackgroundBlurriness(2.5) -> %v, want 1", got)
+		}
+
+		for _, v := range []float32{nan, inf, ninf, -1} {
+			r.SetBackgroundIntensity(v)
+			if got := r.BackgroundIntensity(); got != 0 {
+				t.Fatalf("SetBackgroundIntensity(%v) -> %v, want 0", v, got)
+			}
+		}
+
+		for _, q := range []math3d.Quat{{}, {X: nan, W: 1}, {Y: inf, W: 1}, {Z: ninf, W: 1}} {
+			r.SetEnvironmentRotation(q)
+			if got := r.EnvironmentRotation(); got != math3d.QuatIdentity() {
+				t.Fatalf("SetEnvironmentRotation(%v) -> %v, want identity", q, got)
+			}
+			r.SetSkyboxRotation(q)
+			if got := r.SkyboxRotation(); got != math3d.QuatIdentity() {
+				t.Fatalf("SetSkyboxRotation(%v) -> %v, want identity", q, got)
+			}
+		}
+
+		for _, g := range []render3d.GroundedSkyboxParams{
+			{Height: 2, Radius: -10},
+			{Height: nan, Radius: 20},
+			{Height: 2, Radius: inf},
+			{Height: 2, Radius: 20, Center: math3d.Vec3{X: nan}},
+		} {
+			r.SetGroundedSkybox(g)
+			if got := r.GroundedSkybox(); got.Enabled() {
+				t.Fatalf("SetGroundedSkybox(%+v) unexpectedly enabled: %+v", g, got)
+			}
+		}
+
+		// Closed renderer resets to default getter values and ignores subsequent mutations.
+		if err := r.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		qRot := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.5)
+		gSet := render3d.GroundedSkyboxParams{Height: 2, Radius: 30}
+		r.SetBackgroundBlurriness(0.9)
+		r.SetBackgroundIntensity(0.1)
+		r.SetEnvironmentRotation(qRot)
+		r.SetSkyboxRotation(qRot)
+		r.SetGroundedSkybox(gSet)
+		if r.BackgroundBlurriness() != 0 || r.BackgroundIntensity() != 1 ||
+			r.EnvironmentRotation() != math3d.QuatIdentity() ||
+			r.SkyboxRotation() != math3d.QuatIdentity() ||
+			r.GroundedSkybox() != (render3d.GroundedSkyboxParams{}) {
+			t.Fatalf("closed renderer returned non-default/mutated state: blur=%v int=%v envRot=%v skyRot=%v grounded=%+v",
+				r.BackgroundBlurriness(), r.BackgroundIntensity(), r.EnvironmentRotation(), r.SkyboxRotation(), r.GroundedSkybox())
+		}
+	})
+
+	t.Run("yaml_zero_background_intensity_black_backdrop_preserves_ibl", func(t *testing.T) {
+		assets := scenemodel.NewAssets(fstest.MapFS{
+			"env/cardinal.hdr":              {Data: makeCardinalHDRBytes(t)},
+			"materials/matte.material.yaml": {Data: []byte("version: 1\ntype: material\nbaseColor: '#ffffff'\nmetallic: 0\nroughness: 1\n")},
+		})
+		doc := &sceneformat.SceneDoc{
+			Version: sceneformat.CurrentVersion,
+			Name:    "Zero BG Intensity YAML",
+			Environment: &sceneformat.EnvironmentDoc{
+				Sky:                 &sceneformat.SkyDoc{Kind: sceneformat.SkyHDR, HDR: "env/cardinal.hdr", RadianceSize: 32},
+				BackgroundIntensity: sceneformat.Float32(0),
+				AmbientIntensity:    sceneformat.Float32(0),
+				IBLIntensity:        sceneformat.Float32(1),
+				Tonemapping:         sceneformat.TonemapReinhard,
+				Exposure:            sceneformat.Float32(1),
+			},
+			Layers: []sceneformat.LayerDoc{{
+				Name: "world",
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "cam", PosZ: 3, Camera: &sceneformat.Camera3DDoc{Current: true}},
+					{ID: "ball", Mesh: sceneformat.MeshSphere, Material: "materials/matte.material.yaml"},
+				},
+			}},
+		}
+		built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), assets)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		const w, h = 48, 48
+		sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "yaml-bg0"})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+
+		if got := r.BackgroundIntensity(); got != 0 {
+			t.Fatalf("initial BackgroundIntensity from YAML 0 = %v, want 0", got)
+		}
+		cam, ok := built.ActiveCamera(1)
+		if !ok {
+			t.Fatal("missing active camera")
+		}
+		render := func() *image.RGBA {
+			if _, err := r.PrepareScene(cam); err != nil {
+				t.Fatalf("PrepareScene: %v", err)
+			}
+			return renderEnvControlSoftFrame(t, sr, nil, func(pass *gpu.RenderPass) {
+				r.Draw(pass)
+				r.DrawSky(pass)
+			})
+		}
+
+		img0 := render()
+		bg0 := img0.RGBAAt(2, 2)
+		ball0 := img0.RGBAAt(w/2, h/2)
+		if bg0.R != 0 || bg0.G != 0 || bg0.B != 0 {
+			t.Fatalf("YAML backgroundIntensity=0 backdrop = %v, want black", bg0)
+		}
+		if ball0.R == 0 && ball0.G == 0 && ball0.B == 0 {
+			t.Fatal("expected IBL-lit sphere at center under backgroundIntensity=0, got black")
+		}
+
+		// Restoring intensity to 1 lights up the backdrop while keeping IBL on the sphere identical.
+		r.SetBackgroundIntensity(1)
+		img1 := render()
+		if got := img1.RGBAAt(w/2, h/2); got != ball0 {
+			t.Fatalf("sphere IBL changed between backgroundIntensity 0 and 1: %v vs %v", ball0, got)
+		}
+		if bg1 := img1.RGBAAt(2, 2); bg1.R < 100 && bg1.G < 100 && bg1.B < 100 {
+			t.Fatalf("restored backgroundIntensity=1 backdrop = %v, want bright sky", bg1)
+		}
+		r.SetBackgroundIntensity(0)
+		imgBack0 := render()
+		if bgBack0 := imgBack0.RGBAAt(2, 2); bgBack0.R != 0 || bgBack0.G != 0 || bgBack0.B != 0 {
+			t.Fatalf("runtime SetBackgroundIntensity(0) backdrop = %v, want black", bgBack0)
+		}
+	})
+
+	t.Run("sky_color_clear_color_scales_with_background_intensity", func(t *testing.T) {
+		doc := &sceneformat.SceneDoc{
+			Version: sceneformat.CurrentVersion,
+			Name:    "SkyColor ClearColor",
+			Environment: &sceneformat.EnvironmentDoc{
+				Sky:         &sceneformat.SkyDoc{Kind: sceneformat.SkyColor, Color: "#cc6633"},
+				Tonemapping: sceneformat.TonemapNone,
+				Exposure:    sceneformat.Float32(1),
+			},
+			Layers: []sceneformat.LayerDoc{{
+				Name: "world",
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "cam", PosZ: 3, Camera: &sceneformat.Camera3DDoc{Current: true}},
+				},
+			}},
+		}
+		built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "sky-color"})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+
+		fallback := core.RGB(0x112233)
+		c1 := r.ClearColor(fallback)
+		r.SetBackgroundIntensity(0.25)
+		cQ := r.ClearColor(fallback)
+		r.SetBackgroundIntensity(0)
+		c0 := r.ClearColor(fallback)
+
+		redByte := func(c core.Color) uint8 { return uint8((c >> 24) & 0xff) }
+		r1, rQ, r0 := redByte(c1), redByte(cQ), redByte(c0)
+		if !(r1 > rQ+40 && rQ > 15 && c0 == core.RGB(0x000000)) {
+			t.Fatalf("unexpected SkyColor ClearColor scaling: 1.0=%#08x (R=%d) 0.25=%#08x (R=%d) 0.0=%#08x (R=%d)", uint32(c1), r1, uint32(cQ), rQ, uint32(c0), r0)
+		}
+	})
+}

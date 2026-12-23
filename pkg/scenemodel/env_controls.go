@@ -124,7 +124,7 @@ func (r *Renderer) SetBackgroundBlurriness(blurriness float32) {
 
 // BackgroundBlurriness returns the current runtime skybox backdrop blur factor in [0, 1].
 func (r *Renderer) BackgroundBlurriness() float32 {
-	if r == nil {
+	if r == nil || r.closed {
 		return 0
 	}
 	return r.envCtrl.bgBlurriness
@@ -141,7 +141,7 @@ func (r *Renderer) SetBackgroundIntensity(intensity float32) {
 
 // BackgroundIntensity returns the current independent skybox backdrop radiance multiplier (default 1).
 func (r *Renderer) BackgroundIntensity() float32 {
-	if r == nil {
+	if r == nil || r.closed {
 		return 1
 	}
 	return r.envCtrl.bgIntensity
@@ -160,7 +160,7 @@ func (r *Renderer) SetEnvironmentRotation(q math3d.Quat) {
 
 // EnvironmentRotation returns the current runtime environment rotation quaternion (identity by default).
 func (r *Renderer) EnvironmentRotation() math3d.Quat {
-	if r == nil {
+	if r == nil || r.closed {
 		return math3d.QuatIdentity()
 	}
 	return sanitizeEnvQuat(r.envCtrl.envRot)
@@ -179,7 +179,7 @@ func (r *Renderer) SetSkyboxRotation(q math3d.Quat) {
 // SkyboxRotation returns the active runtime rotation applied to the skybox backdrop:
 // the rotation set by [Renderer.SetSkyboxRotation] when set, otherwise [Renderer.EnvironmentRotation].
 func (r *Renderer) SkyboxRotation() math3d.Quat {
-	if r == nil {
+	if r == nil || r.closed {
 		return math3d.QuatIdentity()
 	}
 	if r.envCtrl.hasCustomSkyRot {
@@ -200,7 +200,7 @@ func (r *Renderer) SetGroundedSkybox(params render3d.GroundedSkyboxParams) {
 
 // GroundedSkybox returns the active ground-projected skybox dome parameters (zero when disabled).
 func (r *Renderer) GroundedSkybox() render3d.GroundedSkyboxParams {
-	if r == nil {
+	if r == nil || r.closed {
 		return render3d.GroundedSkyboxParams{}
 	}
 	return r.envCtrl.grounded
@@ -272,9 +272,16 @@ func (r *Renderer) encodeSceneSkyUniform(dst []byte, cam *scene3d.Camera) {
 	put(invRot[2][2])
 	put(orthoFlag)
 
-	put(cam.Pos.X)
-	put(cam.Pos.Y)
-	put(cam.Pos.Z)
+	camPos := cam.Pos
+	if math.IsNaN(float64(camPos.X)) || math.IsInf(float64(camPos.X), 0) ||
+		math.IsNaN(float64(camPos.Y)) || math.IsInf(float64(camPos.Y), 0) ||
+		math.IsNaN(float64(camPos.Z)) || math.IsInf(float64(camPos.Z), 0) {
+		camPos = math3d.Vec3Zero()
+	}
+
+	put(camPos.X)
+	put(camPos.Y)
+	put(camPos.Z)
 	put(0)
 
 	put(g.Center.X)
