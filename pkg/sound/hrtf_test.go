@@ -968,7 +968,8 @@ func TestHRTFRearGainConsistencyAndLiveMonoToggleClickFree(t *testing.T) {
 		for range 4 {
 			step()
 		}
-		if bvMaxJump > 0.10 {
+		// Negated so a NaN, which max propagates, fails the check instead of passing it.
+		if !(bvMaxJump <= 0.10) {
 			t.Fatalf("BinauralVoice live HRTF <-> mono max sample jump = %.4f, want <= 0.10", bvMaxJump)
 		}
 	}
@@ -1601,7 +1602,8 @@ func TestSoftwareVoiceAndPlayback3DLiveModeCrossfadeMuteAndSVFStability(t *testi
 					prevL, prevR = cl, cr
 				}
 			}
-			if maxJump > 0.12 {
+			// Negated so a NaN, which max propagates, fails the check instead of passing it.
+			if !(maxJump <= 0.12) {
 				t.Fatalf("%s max sample jump = %.4f, want <= 0.12", label, maxJump)
 			}
 		}
@@ -1740,7 +1742,8 @@ func TestSoftwareVoiceAndPlayback3DLiveModeCrossfadeMuteAndSVFStability(t *testi
 			maxMuteJump = max(maxMuteJump, math.Abs(float64(l-prevL)))
 			prevL = l
 		}
-		if maxMuteJump > 0.05 {
+		// Negated so a NaN, which max propagates, fails the check instead of passing it.
+		if !(maxMuteJump <= 0.05) {
 			t.Fatalf("EqualPower SetGain(0) clicked with max sample jump = %.4f, want <= 0.05", maxMuteJump)
 		}
 		// Tail of block after 2 ms ramp (~96 samples) and next block must be exact zero.

@@ -70,7 +70,12 @@ func airyReflectance(cosTheta, ior, thickness, f0 float64) math3d.Vec3 {
 
 func maxDifference(a, b math3d.Vec3) float32 {
 	d := a.Sub(b)
-	return max(d.X, -d.X, d.Y, -d.Y, d.Z, -d.Z)
+	m := max(d.X, -d.X, d.Y, -d.Y, d.Z, -d.Z)
+	if math.IsNaN(float64(m)) {
+		// max propagates a NaN, which would make every "maxDifference(...) > tol" check pass, so count it as an infinite difference.
+		return float32(math.Inf(1))
+	}
+	return m
 }
 
 // TestIridescenceOffRendersSameBits checks that a factor of 0 beside other values and textures, and a film 0 thick, render the bits of materials that never mention a film, on the CPU with every option and through the GPU lighting pass, which keeps running.

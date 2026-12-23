@@ -80,7 +80,8 @@ func TestLiquidDamBreakConservesParticlesAndVolume(t *testing.T) {
 	if front < 0.3 {
 		t.Fatalf("liquid front at x=%.3f after 0.5 s, want the column collapsed past 0.3", front)
 	}
-	if maxDev > 0.05 {
+	// Negated so a NaN, which max propagates, fails the check instead of passing it.
+	if !(maxDev <= 0.05) {
 		t.Fatalf("surface volume deviated %.2f%% from %.4f m^3, want at most 5%%", maxDev*100, v0)
 	}
 }

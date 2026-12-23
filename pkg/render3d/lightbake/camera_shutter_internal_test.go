@@ -122,7 +122,8 @@ func TestShutterStreak(t *testing.T) {
 		}
 		length := ends[1] - ends[0]
 		t.Logf("shutter %v: worst error %.3f of the profile, streak %.3f long, want %.3f", open, worst, length, travel)
-		if worst > 0.035 {
+		// Negated so a NaN, which max propagates, fails the check instead of passing it.
+		if !(worst <= 0.035) {
 			t.Errorf("shutter %v: streak profile is off by up to %v", open, worst)
 		}
 		if math.Abs(length-float64(travel)) > 0.03*float64(travel) {

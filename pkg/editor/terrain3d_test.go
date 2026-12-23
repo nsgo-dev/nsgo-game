@@ -398,11 +398,10 @@ func TestTerrainEditorSaveMatchesGameLoadAndRender(t *testing.T) {
 	maxErr := float64(0)
 	for i := range editorHM.Heights {
 		diff := math.Abs(float64(gameHM.Heights[i] - editorHM.Heights[i]))
-		if diff > maxErr {
-			maxErr = diff
-		}
+		maxErr = max(maxErr, diff)
 	}
-	if maxErr > 1.0/65535.0+1e-6 {
+	// Negated so a NaN, which max propagates, fails the check instead of passing it.
+	if !(maxErr <= 1.0/65535.0+1e-6) {
 		t.Fatalf("heightmap round-trip max normalized error = %v, exceeds 16-bit precision", maxErr)
 	}
 

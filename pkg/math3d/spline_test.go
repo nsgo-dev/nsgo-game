@@ -509,12 +509,11 @@ func TestConstantSpeedArcLengthSampling(t *testing.T) {
 				curr := tc.curve.PointAtDistance(d)
 				step := curr.Dist(prev)
 				relErr := float32(math.Abs(float64(step-expectedStep))) / expectedStep
-				if relErr > maxRelErr {
-					maxRelErr = relErr
-				}
+				maxRelErr = max(maxRelErr, relErr)
 				prev = curr
 			}
-			if maxRelErr >= 0.01 {
+			// Negated so a NaN, which max propagates, fails the check instead of passing it.
+			if !(maxRelErr < 0.01) {
 				t.Fatalf("constant-speed spacing max relative variance = %.4f%%, want < 1%%", maxRelErr*100)
 			}
 		})

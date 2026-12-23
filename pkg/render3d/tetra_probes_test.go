@@ -36,6 +36,10 @@ func maxSHDiff(a, b render3d.IrradianceSH) float32 {
 	for k := range 9 {
 		for ch := range 3 {
 			d := float32(math.Abs(float64(a.Coeff[k][ch] - b.Coeff[k][ch])))
+			if math.IsNaN(float64(d)) {
+				// "d > best" skips a NaN, which would make every "maxSHDiff(...) > tol" check pass, so count it as an infinite difference.
+				return float32(math.Inf(1))
+			}
 			if d > best {
 				best = d
 			}
