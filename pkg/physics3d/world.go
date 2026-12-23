@@ -940,10 +940,10 @@ func (w *World) clearSkippedStepImpulses() {
 			continue
 		}
 		ev.NormalImpulse, ev.TangentImpulse = 0, Vec3{}
-		if ev.BodyA == nil || ev.BodyB == nil {
+		k, ok := eventContactKey(ev)
+		if !ok {
 			continue
 		}
-		k, _ := canonicalContactKey(ev.BodyA.ID, ev.ChildIndexA, ev.BodyB.ID, ev.ChildIndexB)
 		if rec, ok := w.activeContacts[k]; ok {
 			rec.normalImpulse, rec.tangentImpulse = 0, Vec3{}
 			w.activeContacts[k] = rec
@@ -1481,26 +1481,30 @@ func (w *World) stepSubstep(dt time.Duration) {
 				continue
 			}
 			var layerB, maskB LayerMask
-			switch k.bKind {
-			case staticTriMesh:
-				if !slices.Contains(w.triMeshes, rec.triMesh) {
+			switch c := rec.collider.(type) {
+			case *TriMeshCollider:
+				if !slices.Contains(w.triMeshes, c) {
 					continue
 				}
-				layerB, maskB = rec.triMesh.Layer, rec.triMesh.Mask
-			case staticHeightfield:
-				if !slices.Contains(w.heightfields, rec.heightfield) {
+				layerB, maskB = c.Layer, c.Mask
+			case *HeightfieldCollider:
+				if !slices.Contains(w.heightfields, c) {
 					continue
 				}
-				layerB, maskB = rec.heightfield.Layer, rec.heightfield.Mask
-			case staticVoxel:
-				if !slices.Contains(w.voxels, rec.voxel) {
+				layerB, maskB = c.Layer, c.Mask
+			case *VoxelCollider:
+				if !slices.Contains(w.voxels, c) {
 					continue
 				}
-				layerB, maskB = rec.voxel.Layer, rec.voxel.Mask
-			}
-			if !canCollideMasks(layerA, maskA, layerB, maskB) {
+				layerB, maskB = c.Layer, c.Mask
+			default:
 				continue
 			}
+			if !canCollideMasks(layerA, maskA, layerB, maskB) || w.isStaticIgnored(a.ID, k.b) {
+				continue
+			}
+			// The solver does not run for a sleeping body, so it reports no impulse this Step.
+			rec.normalImpulse, rec.tangentImpulse = 0, Vec3{}
 			currentPairs[k] = rec
 		}
 	}
@@ -1508,7 +1512,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 
 	// 2b. Narrowphase against static triangle-mesh, heightfield, and voxel colliders.
 	if len(w.triMeshes) > 0 || len(w.heightfields) > 0 || len(w.voxels) > 0 {
-		// Each body (or compound child) and static collider is one tracked contact, keeping its deepest point; with PreSolve set it waits in staticCandidates until a manifold of it survives the hook, as body pairs do.
+		// Each body (or compound child) and static collider is one tracked contact, keeping its deepest point and the impulses of earlier substeps; with PreSolve set it waits in staticCandidates until a manifold of it survives the hook, as body pairs do.
 		staticPairs := currentPairs
 		if w.PreSolve != nil {
 			if w.staticCandidates == nil {
@@ -1597,8 +1601,10 @@ func (w *World) stepSubstep(dt time.Duration) {
 						}
 					})
 					if touched {
-						deepest.a, deepest.childA, deepest.childB, deepest.triMesh = a, ci, -1, tm
-						staticPairs[staticContactKey(a.ID, ci, staticTriMesh, tm.ID)] = deepest
+						key := staticContactKey(a.ID, ci, staticTriMesh, tm.ID)
+						deepest.a, deepest.childA, deepest.childB, deepest.collider = a, ci, -1, tm
+						deepest.normalImpulse, deepest.tangentImpulse = currentPairs[key].normalImpulse, currentPairs[key].tangentImpulse
+						staticPairs[key] = deepest
 					}
 				}
 				for _, hf := range hfs {
@@ -1666,8 +1672,10 @@ func (w *World) stepSubstep(dt time.Duration) {
 						}
 					})
 					if touched {
-						deepest.a, deepest.childA, deepest.childB, deepest.heightfield = a, ci, -1, hf
-						staticPairs[staticContactKey(a.ID, ci, staticHeightfield, hf.ID)] = deepest
+						key := staticContactKey(a.ID, ci, staticHeightfield, hf.ID)
+						deepest.a, deepest.childA, deepest.childB, deepest.collider = a, ci, -1, hf
+						deepest.normalImpulse, deepest.tangentImpulse = currentPairs[key].normalImpulse, currentPairs[key].tangentImpulse
+						staticPairs[key] = deepest
 					}
 				}
 				for _, vc := range w.voxels {
@@ -1711,8 +1719,10 @@ func (w *World) stepSubstep(dt time.Duration) {
 						})
 					})
 					if touched {
-						deepest.a, deepest.childA, deepest.childB, deepest.voxel = a, ci, -1, vc
-						staticPairs[staticContactKey(a.ID, ci, staticVoxel, vc.ID)] = deepest
+						key := staticContactKey(a.ID, ci, staticVoxel, vc.ID)
+						deepest.a, deepest.childA, deepest.childB, deepest.collider = a, ci, -1, vc
+						deepest.normalImpulse, deepest.tangentImpulse = currentPairs[key].normalImpulse, currentPairs[key].tangentImpulse
+						staticPairs[key] = deepest
 					}
 				}
 			}
@@ -2459,14 +2469,19 @@ func manifoldGroupEnd(contacts []solverContact, start int) int {
 	return end
 }
 
-// accumulateContactImpulses adds each body-body manifold's accumulated normal and friction impulses to the pair's contact record, summing the manifold points in span order so the result is deterministic. The tangent impulse is stored as the impulse on the record's body a, so it is negated when the solver's body order is the reverse of the event order.
+// accumulateContactImpulses adds each manifold's accumulated normal and friction impulses to its body pair's or static-collider contact's record, summing the manifold points in span order so the result is deterministic. The tangent impulse is stored as the impulse on the record's body a, so it is negated when the solver's body order is the reverse of the event order.
 func accumulateContactImpulses(contacts []solverContact, spans []manifoldSpan3D, currentPairs map[contactKey]activeContactRecord) {
 	for _, sp := range spans {
 		c0 := &contacts[sp.start]
-		if c0.isStaticTri || c0.isVoxel || c0.b == nil {
+		var key contactKey
+		var swapped bool
+		if k, ok := staticSolverContactKey(c0); ok {
+			key = k
+		} else if c0.isStaticTri || c0.isVoxel || c0.b == nil {
 			continue
+		} else {
+			key, swapped = canonicalContactKey(c0.a.ID, c0.childA, c0.b.ID, c0.childB)
 		}
-		key, swapped := canonicalContactKey(c0.a.ID, c0.childA, c0.b.ID, c0.childB)
 		rec, ok := currentPairs[key]
 		if !ok {
 			continue

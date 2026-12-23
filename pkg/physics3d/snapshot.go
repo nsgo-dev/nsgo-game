@@ -1441,13 +1441,13 @@ func (w *World) Save() WorldSnapshot {
 				IsTrigger:      rec.isTrigger,
 				Feature:        rec.feature,
 			}
-			switch {
-			case rec.triMesh != nil:
-				snap.ActiveContacts[i].TriMeshID = rec.triMesh.ID
-			case rec.heightfield != nil:
-				snap.ActiveContacts[i].HeightfieldID = rec.heightfield.ID
-			case rec.voxel != nil:
-				snap.ActiveContacts[i].VoxelID = rec.voxel.ID
+			switch rec.colliderKind() {
+			case staticTriMesh:
+				snap.ActiveContacts[i].TriMeshID = rec.colliderID()
+			case staticHeightfield:
+				snap.ActiveContacts[i].HeightfieldID = rec.colliderID()
+			case staticVoxel:
+				snap.ActiveContacts[i].VoxelID = rec.colliderID()
 			}
 		}
 	}
@@ -1877,6 +1877,9 @@ func (w *World) Restore(snap WorldSnapshot) error {
 				return fmt.Errorf("physics3d: heightfields[%d].materialIndices[%d] has out-of-range materialIndex %d (materials len %d)", i, j, idx, len(snap.Materials))
 			}
 		}
+	}
+	if err := validateStaticContactRefs(snap); err != nil {
+		return err
 	}
 	for i, js := range snap.Joints {
 		if err := validateJointSnapshot(fmt.Sprintf("joints[%d]", i), js); err != nil {
@@ -2332,10 +2335,14 @@ func (w *World) Restore(snap WorldSnapshot) error {
 			normalImpulse:  ac.NormalImpulse,
 			tangentImpulse: ac.TangentImpulse,
 			isTrigger:      ac.IsTrigger,
-			triMesh:        lookupTriMesh(ac.TriMeshID),
-			heightfield:    lookupHeightfield(ac.HeightfieldID),
-			voxel:          lookupVoxel(ac.VoxelID),
 			feature:        ac.Feature,
+		}
+		if tm := lookupTriMesh(ac.TriMeshID); tm != nil {
+			rec.collider = tm
+		} else if hf := lookupHeightfield(ac.HeightfieldID); hf != nil {
+			rec.collider = hf
+		} else if vc := lookupVoxel(ac.VoxelID); vc != nil {
+			rec.collider = vc
 		}
 		restoredActive[contactKey{a: ac.KeyA, b: ac.KeyB, childA: ac.KeyChildA, childB: ac.KeyChildB, bKind: rec.colliderKind()}] = rec
 	}
@@ -2707,6 +2714,53 @@ func hashMaterialTable(h *detmath.Hasher, mats []*PhysicsMaterial) {
 		h.WriteFloat32(m.AngularDamping)
 		hashSurfaceExtras(h, m.StaticFriction, m.FrictionCombine, m.RestitutionCombine)
 	}
+}
+
+// validateStaticContactRefs reports an error when an active contact or contact event in snap names more than one static collider, or one that snap does not contain, so Restore never mistakes it for a body pair.
+func validateStaticContactRefs(snap WorldSnapshot) error {
+	triMeshes := make(map[int]bool, len(snap.TriMeshes))
+	for _, tms := range snap.TriMeshes {
+		triMeshes[tms.ID] = true
+	}
+	heightfields := make(map[int]bool, len(snap.Heightfields))
+	for _, hfs := range snap.Heightfields {
+		heightfields[hfs.ID] = true
+	}
+	voxels := make(map[int]bool, len(snap.Voxels))
+	for _, vcs := range snap.Voxels {
+		voxels[vcs.ID] = true
+	}
+	check := func(where string, triMeshID, heightfieldID, voxelID int) error {
+		named := 0
+		for _, ref := range []struct {
+			id    int
+			known map[int]bool
+			kind  string
+		}{{triMeshID, triMeshes, "triMeshID"}, {heightfieldID, heightfields, "heightfieldID"}, {voxelID, voxels, "voxelID"}} {
+			if ref.id == 0 {
+				continue
+			}
+			named++
+			if !ref.known[ref.id] {
+				return fmt.Errorf("physics3d: %s has %s %d with no matching collider", where, ref.kind, ref.id)
+			}
+		}
+		if named > 1 {
+			return fmt.Errorf("physics3d: %s names %d static colliders, want at most 1", where, named)
+		}
+		return nil
+	}
+	for i, ac := range snap.ActiveContacts {
+		if err := check(fmt.Sprintf("activeContacts[%d]", i), ac.TriMeshID, ac.HeightfieldID, ac.VoxelID); err != nil {
+			return err
+		}
+	}
+	for i, ev := range snap.ContactEvents {
+		if err := check(fmt.Sprintf("contactEvents[%d]", i), ev.TriMeshID, ev.HeightfieldID, ev.VoxelID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // hashStaticContact hashes the static collider kind and touched feature of a contact with a static collider; body pairs skip it so their checksums match snapshots from before static contacts were tracked.

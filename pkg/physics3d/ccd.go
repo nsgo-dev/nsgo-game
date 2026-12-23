@@ -911,15 +911,15 @@ func (w *World) sweepFastBody(
 		switch {
 		case best.triMesh != nil:
 			kind, id = staticTriMesh, best.triMesh.ID
-			rec.triMesh = best.triMesh
+			rec.collider = best.triMesh
 			rec.feature = StaticFeature{Triangle: best.subIdx}
 		case best.heightfield != nil:
 			kind, id = staticHeightfield, best.heightfield.ID
-			rec.heightfield = best.heightfield
+			rec.collider = best.heightfield
 			rec.feature = StaticFeature{Triangle: best.subIdx % 2, X: best.cellX, Z: best.cellZ}
 		case best.voxel != nil:
 			kind, id = staticVoxel, best.voxel.ID
-			rec.voxel = best.voxel
+			rec.collider = best.voxel
 			rec.feature = StaticFeature{X: best.subIdx, Y: best.subY, Z: best.subZ}
 		}
 		if kind != staticNone {

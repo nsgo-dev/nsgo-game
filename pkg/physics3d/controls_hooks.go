@@ -524,15 +524,8 @@ func (w *World) runPreSolve(contacts []solverContact, currentPairs map[contactKe
 
 // keepStaticCandidate moves the static-collider contact that the enabled manifold c belongs to from w.staticCandidates into currentPairs, so a static contact whose every manifold PreSolve disables emits no events.
 func (w *World) keepStaticCandidate(c *solverContact, currentPairs map[contactKey]activeContactRecord) {
-	var k contactKey
-	switch {
-	case c.triMesh != nil:
-		k = staticContactKey(c.a.ID, c.childA, staticTriMesh, c.triMesh.ID)
-	case c.heightfield != nil:
-		k = staticContactKey(c.a.ID, c.childA, staticHeightfield, c.heightfield.ID)
-	case c.voxel != nil:
-		k = staticContactKey(c.a.ID, c.childA, staticVoxel, c.voxel.ID)
-	default:
+	k, ok := staticSolverContactKey(c)
+	if !ok {
 		return
 	}
 	if rec, ok := w.staticCandidates[k]; ok {
