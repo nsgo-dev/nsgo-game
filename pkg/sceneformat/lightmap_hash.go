@@ -321,6 +321,9 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 				writeTag(h, "spread")
 				writeFloat32(h, s)
 			}
+			if l.Portal {
+				writeTag(h, "portal")
+			}
 			if l.Projector != "" {
 				writeTag(h, "projector")
 				writeString(h, l.Projector)
