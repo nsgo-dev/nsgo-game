@@ -180,12 +180,13 @@ func TestWorldBoundsFollowsPosedSkinsAndMatchesRenderer(t *testing.T) {
 			for _, disableGPU := range []bool{true, false} {
 				sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
 				t.Cleanup(sr.Close)
-				var err error
-				r, err = NewRenderer(nil, sr.Device(), built, RendererOptions{DisableGPUSkinning: disableGPU})
+				pr, err := NewRenderer(nil, sr.Device(), built, RendererOptions{DisableGPUSkinning: disableGPU})
 				if err != nil {
 					t.Fatalf("NewRenderer: %v", err)
 				}
-				t.Cleanup(func() { _ = r.Close() })
+				// Close this iteration's renderer: a cleanup closing over r would close only the last one.
+				t.Cleanup(func() { _ = pr.Close() })
+				r = pr
 				if _, err := r.PrepareScene(cam); err != nil {
 					t.Fatalf("PrepareScene: %v", err)
 				}
