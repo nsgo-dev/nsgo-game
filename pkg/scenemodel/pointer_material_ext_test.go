@@ -199,3 +199,78 @@ func TestApplyPointersMaterialExtensionsRejectWrongShapes(t *testing.T) {
 		t.Fatalf("material changed: Sheen %+v Specular %+v Iridescence %+v", film.Sheen, film.Specular, film.Iridescence)
 	}
 }
+
+// TestApplyPointersIgnoresNonFiniteMaterialSamples checks that a NaN or infinite sample on a material property, which max-based clamping would otherwise pass through, leaves the live Material as it was, including on a material that lacks the extension and would otherwise take its defaults.
+func TestApplyPointersIgnoresNonFiniteMaterialSamples(t *testing.T) {
+	built, _ := buildMatExtScene(t, nil)
+	film, plain := &built.Drawables[0].Parts[0].Material, &built.Drawables[0].Parts[1].Material
+	if n := built.ApplyPointers("film", []gltf.PointerSample{
+		{Pointer: "/materials/0/extensions/KHR_materials_iridescence/iridescenceIor", Values: []float32{1.7}},
+		{Pointer: "/materials/0/alphaCutoff", Values: []float32{0.25}},
+	}); n != 2 {
+		t.Fatalf("ApplyPointers applied %d finite samples, want 2", n)
+	}
+	beforeFilm, beforePlain := *film, *plain
+	nan, inf := float32(math.NaN()), float32(math.Inf(1))
+	var samples []gltf.PointerSample
+	for _, mat := range []string{"0", "1"} {
+		for _, bad := range []float32{nan, inf, -inf} {
+			samples = append(samples,
+				gltf.PointerSample{Pointer: "/materials/" + mat + "/extensions/KHR_materials_specular/specularColorFactor", Values: []float32{0.5, bad, 0.5}},
+				gltf.PointerSample{Pointer: "/materials/" + mat + "/extensions/KHR_materials_iridescence/iridescenceIor", Values: []float32{bad}},
+				gltf.PointerSample{Pointer: "/materials/" + mat + "/extensions/KHR_materials_iridescence/iridescenceThicknessMinimum", Values: []float32{bad}},
+				gltf.PointerSample{Pointer: "/materials/" + mat + "/extensions/KHR_materials_iridescence/iridescenceThicknessMaximum", Values: []float32{bad}},
+				gltf.PointerSample{Pointer: "/materials/" + mat + "/extensions/KHR_materials_ior/ior", Values: []float32{bad}},
+				gltf.PointerSample{Pointer: "/materials/" + mat + "/alphaCutoff", Values: []float32{bad}},
+			)
+		}
+	}
+	if n := built.ApplyPointers("film", samples); n != 0 {
+		t.Fatalf("ApplyPointers applied %d non-finite samples, want 0", n)
+	}
+	if *film != beforeFilm {
+		t.Errorf("Film changed: Specular %+v Iridescence %+v IOR %v AlphaCutoff %v, want Specular %+v Iridescence %+v IOR %v AlphaCutoff %v", film.Specular, film.Iridescence, film.IOR, film.AlphaCutoff, beforeFilm.Specular, beforeFilm.Iridescence, beforeFilm.IOR, beforeFilm.AlphaCutoff)
+	}
+	if *plain != beforePlain {
+		t.Errorf("Plain changed: Specular %+v Iridescence %+v IOR %v AlphaCutoff %v, want it untouched", plain.Specular, plain.Iridescence, plain.IOR, plain.AlphaCutoff)
+	}
+}
+
+// TestApplyPointersNonFiniteKeyframesKeepMaterial plays tracks whose keyframes hold NaN, which glTF loading accepts, through anim3d and checks that only the finite track reaches the live Material.
+func TestApplyPointersNonFiniteKeyframesKeepMaterial(t *testing.T) {
+	nan := float32(math.NaN())
+	built, player := buildMatExtScene(t, []matExtTrack{
+		{"/materials/0/extensions/KHR_materials_specular/specularColorFactor", []float32{nan, 0.5, 0.5}, []float32{1, 1, 1}},
+		{"/materials/0/extensions/KHR_materials_iridescence/iridescenceThicknessMaximum", []float32{nan}, []float32{nan}},
+		{"/materials/1/extensions/KHR_materials_iridescence/iridescenceIor", []float32{1.5}, []float32{nan}},
+		{"/materials/0/extensions/KHR_materials_iridescence/iridescenceFactor", []float32{0}, []float32{1}},
+	})
+	film, plain := &built.Drawables[0].Parts[0].Material, &built.Drawables[0].Parts[1].Material
+	player.Seek(500 * time.Millisecond)
+	if n := built.ApplyPointers("film", player.PointerPose()); n != 1 {
+		t.Fatalf("ApplyPointers applied %d samples, want only the finite iridescenceFactor track", n)
+	}
+	if film.Specular.Color != (math3d.Vec3{X: 0.2, Y: 0.4, Z: 0.6}) {
+		t.Errorf("Film Specular.Color = %v, want the document's [0.2 0.4 0.6]", film.Specular.Color)
+	}
+	if want := (scenemodel.MaterialIridescence{Factor: 0.25, IOR: 1.5, ThicknessMinimum: 120, ThicknessMaximum: 380}); !approx32(film.Iridescence.Factor, want.Factor) || film.Iridescence.IOR != want.IOR || film.Iridescence.ThicknessMinimum != want.ThicknessMinimum || film.Iridescence.ThicknessMaximum != want.ThicknessMaximum {
+		t.Errorf("Film Iridescence = %+v, want %+v", film.Iridescence, want)
+	}
+	if plain.Iridescence != (scenemodel.MaterialIridescence{}) {
+		t.Errorf("Plain Iridescence = %+v, want none", plain.Iridescence)
+	}
+}
+
+// TestApplyPointersIridescenceThicknessMayCross checks that animating a material's thickness maximum below its minimum keeps both values as sampled rather than reordering them, since KHR_materials_iridescence allows the minimum to exceed the maximum.
+func TestApplyPointersIridescenceThicknessMayCross(t *testing.T) {
+	built, _ := buildMatExtScene(t, nil)
+	film := &built.Drawables[0].Parts[0].Material
+	if n := built.ApplyPointers("film", []gltf.PointerSample{
+		{Pointer: "/materials/0/extensions/KHR_materials_iridescence/iridescenceThicknessMaximum", Values: []float32{60}},
+	}); n != 1 {
+		t.Fatalf("ApplyPointers applied %d samples, want 1", n)
+	}
+	if ir := film.Iridescence; ir.ThicknessMinimum != 120 || ir.ThicknessMaximum != 60 {
+		t.Errorf("Film Iridescence thickness = %v-%v, want the document's minimum 120 and the sampled maximum 60", ir.ThicknessMinimum, ir.ThicknessMaximum)
+	}
+}
