@@ -76,7 +76,7 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 			return fail(err)
 		}
 		gp.matSlot, gp.hasMat = matSlot, true
-		meshSlot, _, err := r.acquireMesh(d.Object, makeMeshResKey(b, p.meshKey, p.MeshID, false), p.Mesh, nil, false, false, handleRef{}, false)
+		meshSlot, _, err := r.acquireMesh(d.Object, makeMeshResKey(b, p.meshKey, p.MeshID, false), p.Mesh, nil, false, false, needsTangents(&p.Material), handleRef{}, false)
 		if err != nil {
 			r.releaseMaterial(matSlot)
 			return fail(err)
