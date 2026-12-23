@@ -816,6 +816,12 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			}
 		}
 		if vol != nil {
+			if ok && !stopped && hit.curve == 0 {
+				// A volume can fill a tinted glass solid, which then absorbs along the way to the particle as it does along the way to its surface.
+				if mat, tri := &rt.materials[hit.MatIdx], &rt.tris[hit.TriIdx]; mat.Transmission > 0 && mat.AttenuationDistance > 0 && !mat.DoubleSided && tri.faceNormal.Dot(r.Dir) > 0 {
+					throughput = mulVec3(throughput, volumeAbsorption(mat, far))
+				}
+			}
 			pos := r.Origin.Add(r.Dir.Scale(far))
 			ctx := lightTreeContext{pos: pos, layer: rt.mediumLayer()}
 			next, pdf, ok := rt.scatterInMedium(vol, r, mediumBounces, environment, &throughput, add, rng, shadows, &ctx)

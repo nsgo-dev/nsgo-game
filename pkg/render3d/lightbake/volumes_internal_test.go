@@ -154,6 +154,47 @@ func TestVolumeGlow(t *testing.T) {
 	}
 }
 
+// TestVolumeSteepFalloff checks that light drawn to stop at once does so at the start of the ray, also down a falloff too steep for a float.
+func TestVolumeSteepFalloff(t *testing.T) {
+	fog := fogBox(2, 1, 2, 1)
+	fog.HeightFalloff = 2000
+	set, err := newMediaSet([]render3d.FogVolume{fog}, VolumeOptions{Bounces: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &set.media[0]
+	span, ok := m.span(Ray{Origin: math3d.Vec3{Y: 2}, Dir: math3d.Vec3{Y: -1}}, 100)
+	if !ok {
+		t.Fatal("the ray misses")
+	}
+	for _, target := range []float64{0, 1e-300, 1e-7} {
+		if depth, reach := m.closedDepth(&span, target); !(depth > target) || !(reach >= 0 && reach <= 1) {
+			t.Errorf("a depth of %v of %v is reached at %v, want it within 0..1", target, depth, reach)
+		}
+	}
+}
+
+// TestVolumeInTintedGlass checks that glass absorbs the light of fog inside it over the way from each particle.
+func TestVolumeInTintedGlass(t *testing.T) {
+	box, err := scenemodel.PrimitiveMesh("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sigma, length = 0.8, 1.5
+	fog := fogBox(4, 4, length-0.002, sigma)
+	fog.Color, fog.Emission = [3]float32{}, [3]float32{1, 1, 1}
+	scene := &Scene{
+		Meshes:  []StaticMesh{{Mesh: box, World: math3d.Scale(math3d.Vec3{X: 5, Y: 5, Z: length}), Material: Material{BaseColor: math3d.Vec3One(), Transmission: 1, IOR: 1, AttenuationDistance: 1, AttenuationColor: math3d.Vec3{X: 0.25, Y: 1, Z: 1}}}},
+		volumes: []render3d.FogVolume{fog},
+	}
+	got := meanPix(renderVolumes(t, scene, frontCamera(), CameraRenderOptions{Width: 32, Height: 32, Samples: 64, Bounces: 3}))
+	absorb := math.Log(4)
+	want := float32(sigma / (sigma + absorb) * (1 - math.Exp(-(sigma+absorb)*length)) / (1 - math.Exp(-sigma*length)))
+	if !(got.Y > 0.1) || relErr(got.X/got.Y, want) > 0.02 {
+		t.Errorf("glass passes %v of the light of fog of radiance %v inside it, want %v", got.X/got.Y, got.Y, want)
+	}
+}
+
 // TestVolumeFireRadiance checks the light of an evenly burning box, alone and dimmed by its own smoke.
 func TestVolumeFireRadiance(t *testing.T) {
 	grid := &render3d.FogVolumeDensityGrid{NX: 4, NY: 4, NZ: 4, Density: slices.Repeat([]float32{1}, 64), Temperature: slices.Repeat([]float32{1}, 64)}
