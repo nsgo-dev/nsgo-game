@@ -150,7 +150,7 @@ var (
 	wgslCallee = regexp.MustCompile(`\b([A-Za-z_]\w*)\s*\(`)
 )
 
-// pruneWGSLFunctions removes from prelude every top-level function that source, the shader placed after it, does not call directly or through other prelude functions, so the include stays under NSGo's 64 KiB WGSL source limit (https://github.com/nsgo-dev/nsgo/issues/3308) whatever the shader adds. A name source only mentions keeps its function, which is harmless.
+// pruneWGSLFunctions removes from prelude every top-level function that source, the shader placed after it, does not call directly or through other prelude functions, so the include stays well under the pinned NSGo's 256 KiB WGSL pipeline source limit (gpu compiles through wgsl.CompilePipeline, whose bound replaced the 64 KiB one of https://github.com/nsgo-dev/nsgo/issues/3308) whatever the shader adds, and compiles faster. A name source only mentions keeps its function, which is harmless.
 func pruneWGSLFunctions(prelude, source string) string {
 	bodies := map[string]string{}
 	var order []string
@@ -189,7 +189,7 @@ func pruneWGSLFunctions(prelude, source string) string {
 	return stripWGSLFunctions(prelude, drop...)
 }
 
-// compactWGSL drops src's comments, indentation, blank lines and the spaces squeezeWGSLLine drops, which NSGo's 64 KiB WGSL source limit counts (https://github.com/nsgo-dev/nsgo/issues/3308, still in the pinned NSGo). It joins nothing across lines, so every declaration keeps its own line.
+// compactWGSL drops src's comments, indentation, blank lines and the spaces squeezeWGSLLine drops, which NSGo's WGSL pipeline source limit counts (256 KiB in the pinned NSGo, 64 KiB before https://github.com/nsgo-dev/nsgo/issues/3308). It joins nothing across lines, so every declaration keeps its own line.
 func compactWGSL(src string) string {
 	var b strings.Builder
 	b.Grow(len(src))
