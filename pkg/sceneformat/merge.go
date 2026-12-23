@@ -2171,10 +2171,12 @@ func (m *sceneMerger) mergeParticles(st *sideTracker, ctx conflictCtx, prefix st
 		b = &ParticlesRef{}
 	}
 	return &ParticlesRef{
-		File:   mergeScalar(m, st, ctx, prefix+".file", b.File, ours.File, theirs.File),
-		Effect: mergeScalar(m, st, ctx, prefix+".effect", b.Effect, ours.Effect, theirs.Effect),
-		Atlas:  mergeScalar(m, st, ctx, prefix+".atlas", b.Atlas, ours.Atlas, theirs.Atlas),
-		Params: m.mergeAnyMap(st, ctx, prefix+".params", b.Params, ours.Params, theirs.Params),
+		File:       mergeScalar(m, st, ctx, prefix+".file", b.File, ours.File, theirs.File),
+		Effect:     mergeScalar(m, st, ctx, prefix+".effect", b.Effect, ours.Effect, theirs.Effect),
+		Atlas:      mergeScalar(m, st, ctx, prefix+".atlas", b.Atlas, ours.Atlas, theirs.Atlas),
+		Params:     m.mergeAnyMap(st, ctx, prefix+".params", b.Params, ours.Params, theirs.Params),
+		Autostart:  mergePtr(m, st, ctx, prefix+".autostart", b.Autostart, ours.Autostart, theirs.Autostart),
+		OnFinished: mergeScalar(m, st, ctx, prefix+".onFinished", b.OnFinished, ours.OnFinished, theirs.OnFinished),
 	}
 }
 
@@ -4773,7 +4775,10 @@ func particlesEqual(a, b *ParticlesRef) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.File == b.File && a.Effect == b.Effect && a.Atlas == b.Atlas && reflect.DeepEqual(a.Params, b.Params)
+	return a.File == b.File && a.Effect == b.Effect && a.Atlas == b.Atlas &&
+		reflect.DeepEqual(a.Params, b.Params) &&
+		ptrEqual(a.Autostart, b.Autostart) &&
+		a.OnFinished == b.OnFinished
 }
 
 func layerMetaEqual(a, b *LayerDoc) bool {
@@ -5078,6 +5083,7 @@ func cloneParticles(p *ParticlesRef) *ParticlesRef {
 	}
 	out := *p
 	out.Params = cloneAnyMap(p.Params)
+	out.Autostart = clonePtr(p.Autostart)
 	return &out
 }
 func cloneLayerMeta(l *LayerDoc) *LayerDoc {

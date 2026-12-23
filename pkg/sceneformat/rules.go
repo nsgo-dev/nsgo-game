@@ -544,6 +544,12 @@ func (d *builtinHandlerDef) execFunc() builtinHandlerFunc {
 		return execSceneHide
 	case &sceneHandlerEmit:
 		return execSceneEmit
+	case &particlesHandlerStart:
+		return execParticlesStart
+	case &particlesHandlerStop:
+		return execParticlesStop
+	case &particlesHandlerRestart:
+		return execParticlesRestart
 	case &gameHandlerVarsSet:
 		return execGameVarsSet
 	case &gameHandlerVarsAdd:
@@ -684,6 +690,28 @@ var (
 		},
 	}
 
+	particlesHandlerStart = builtinHandlerDef{
+		component: ParticlesHandlerSet,
+		handler: Handler{
+			Name: "start",
+			Doc:  "Starts emitting on this object's particles emitter or effect.",
+		},
+	}
+	particlesHandlerStop = builtinHandlerDef{
+		component: ParticlesHandlerSet,
+		handler: Handler{
+			Name: "stop",
+			Doc:  "Stops emitting on this object's particles emitter or effect, letting live particles expire.",
+		},
+	}
+	particlesHandlerRestart = builtinHandlerDef{
+		component: ParticlesHandlerSet,
+		handler: Handler{
+			Name: "restart",
+			Doc:  "Restarts this object's particles emitter or effect from the beginning.",
+		},
+	}
+
 	gameHandlerVarsSet = builtinHandlerDef{
 		component: "vars",
 		handler: Handler{
@@ -758,6 +786,26 @@ func builtinGameHandlerDefs() []builtinHandlerDef {
 		gameHandlerSceneChange,
 		gameHandlerSaveSlot,
 	}
+}
+
+// ParticlesHandlerSet is the built-in event and handler namespace on objects with a particles attachment.
+const ParticlesHandlerSet = "particles"
+
+func lookupBuiltinParticlesHandler(name string) (*builtinHandlerDef, bool) {
+	switch name {
+	case "start":
+		return &particlesHandlerStart, true
+	case "stop":
+		return &particlesHandlerStop, true
+	case "restart":
+		return &particlesHandlerRestart, true
+	default:
+		return nil, false
+	}
+}
+
+func builtinParticlesHandlerNames() string {
+	return "particles.start, particles.stop, particles.restart"
 }
 
 func lookupBuiltinSceneHandler(name string) (*builtinHandlerDef, bool) {
@@ -901,7 +949,8 @@ func checkBuiltinArgs(
 	}
 
 	switch def {
-	case &sceneHandlerDestroy, &sceneHandlerShow, &sceneHandlerHide:
+	case &sceneHandlerDestroy, &sceneHandlerShow, &sceneHandlerHide,
+		&particlesHandlerStart, &particlesHandlerStop, &particlesHandlerRestart:
 		return nil, nil, "", ""
 
 	case &sceneHandlerSpawn:
@@ -1616,6 +1665,36 @@ func toIntArg(v any) (int, bool) {
 
 func execSceneShow(c Call) error { return setObjectHidden(c, false) }
 func execSceneHide(c Call) error { return setObjectHidden(c, true) }
+
+func execParticlesStart(c Call) error {
+	if c.Target == nil {
+		return errors.New("particles.start: nil target object")
+	}
+	if built, _ := resolveBuiltSceneForCall(c); built != nil {
+		built.StartParticles(c.Target.ID)
+	}
+	return nil
+}
+
+func execParticlesStop(c Call) error {
+	if c.Target == nil {
+		return errors.New("particles.stop: nil target object")
+	}
+	if built, _ := resolveBuiltSceneForCall(c); built != nil {
+		built.StopParticles(c.Target.ID)
+	}
+	return nil
+}
+
+func execParticlesRestart(c Call) error {
+	if c.Target == nil {
+		return errors.New("particles.restart: nil target object")
+	}
+	if built, _ := resolveBuiltSceneForCall(c); built != nil {
+		built.RestartParticles(c.Target.ID)
+	}
+	return nil
+}
 
 func setObjectHidden(c Call, hidden bool) error {
 	if c.Target == nil {

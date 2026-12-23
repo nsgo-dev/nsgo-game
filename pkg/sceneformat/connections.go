@@ -493,6 +493,18 @@ func eventNames(o *ObjectDoc, reg *ComponentRegistry) map[string]memberRef {
 			}
 		}
 	}
+	if (o.Particles != nil || o.Particles3D != nil) && !hasComponent(o, ParticlesHandlerSet) {
+		if out == nil {
+			out = make(map[string]memberRef)
+		}
+		m := makeMemberRef(ParticlesHandlerSet, "finished")
+		out[m.key()] = m
+		if prev, dup := out["finished"]; dup && prev != m {
+			out["finished"] = memberRef{}
+		} else {
+			out["finished"] = m
+		}
+	}
 	return out
 }
 
@@ -1378,6 +1390,45 @@ func bindConnectionSlice(
 			}
 			builtinDef = def
 			hm = makeMemberRef(SceneHandlerSet, hName)
+		} else if comp, hName, qualified := strings.Cut(c.Handler, "."); qualified && comp == ParticlesHandlerSet && dst.Particles != nil && !hasComponent(dst, ParticlesHandlerSet) {
+			def, ok := lookupBuiltinParticlesHandler(hName)
+			if !ok {
+				return nil, fail("handler", "", fmt.Sprintf("built-in %q handler set declares no handler %q (it has: %s)", ParticlesHandlerSet, hName, builtinParticlesHandlerNames()))
+			}
+			builtinDef = def
+			hm = makeMemberRef(ParticlesHandlerSet, hName)
+		} else if !strings.Contains(c.Handler, ".") && dst.Particles != nil && !hasComponent(dst, ParticlesHandlerSet) {
+			if def, ok := lookupBuiltinParticlesHandler(c.Handler); ok {
+				var compMatches []memberRef
+				for _, comp := range slices.Sorted(maps.Keys(dst.Components)) {
+					if t := reg.lookup(comp); t != nil {
+						if _, has := t.Handler(c.Handler); has {
+							compMatches = append(compMatches, makeMemberRef(comp, c.Handler))
+						}
+					}
+				}
+				if len(compMatches) == 0 {
+					builtinDef = def
+					hm = makeMemberRef(ParticlesHandlerSet, c.Handler)
+				} else {
+					keys := make([]string, 0, len(compMatches)+1)
+					for _, m := range compMatches {
+						keys = append(keys, m.key())
+					}
+					keys = append(keys, ParticlesHandlerSet+"."+c.Handler)
+					return nil, fail("handler", "", fmt.Sprintf("several components of object %q declare handler %q; write one of %s", dst.ID, c.Handler, strings.Join(keys, ", ")))
+				}
+			} else {
+				hm, msg = findMember(dst, reg, c.Handler, true)
+				if msg != "" {
+					return nil, fail("handler", "", msg)
+				}
+				h, _ := reg.lookup(hm.component).Handler(hm.name)
+				if requireFunc && h.Func == nil {
+					return nil, fail("handler", "", fmt.Sprintf("handler %q of component type %q has no Func", hm.name, hm.component))
+				}
+				fn = h.Func
+			}
 		} else {
 			hm, msg = findMember(dst, reg, c.Handler, true)
 			if msg != "" {
@@ -1558,6 +1609,14 @@ func validateConnectionRulesSchema(doc *SceneDoc, vs *varSchema, funcs map[strin
 			if _, _, badArg, badMsg := checkBuiltinArgs(def, dst, c.Args, layers, nil, vs, funcs); badMsg != "" {
 				return fail("args", badArg, badMsg)
 			}
+		} else if comp, hName, qualified := strings.Cut(c.Handler, "."); qualified && comp == ParticlesHandlerSet && dst != nil && dst.Particles != nil && !hasComponent(dst, ParticlesHandlerSet) {
+			def, ok := lookupBuiltinParticlesHandler(hName)
+			if !ok {
+				return fail("handler", "", fmt.Sprintf("built-in %q handler set declares no handler %q (it has: %s)", ParticlesHandlerSet, hName, builtinParticlesHandlerNames()))
+			}
+			if _, _, badArg, badMsg := checkBuiltinArgs(def, dst, c.Args, layers, nil, vs, funcs); badMsg != "" {
+				return fail("args", badArg, badMsg)
+			}
 		}
 	}
 	return nil
@@ -1580,6 +1639,12 @@ func findMember(o *ObjectDoc, reg *ComponentRegistry, name string, handler bool)
 	if comp, n, qualified := strings.Cut(name, "."); qualified {
 		if !handler && comp == SceneHandlerSet && !hasComponent(o, SceneHandlerSet) {
 			return makeMemberRef(SceneHandlerSet, n), ""
+		}
+		if !handler && comp == ParticlesHandlerSet && (o.Particles != nil || o.Particles3D != nil) && !hasComponent(o, ParticlesHandlerSet) {
+			if n != "finished" {
+				return memberRef{}, fmt.Sprintf("built-in %q event set declares no event %q (it has: particles.finished)", ParticlesHandlerSet, n)
+			}
+			return makeMemberRef(ParticlesHandlerSet, n), ""
 		}
 		if _, has := o.Components[comp]; !has {
 			return memberRef{}, fmt.Sprintf("object %q has no component %q", o.ID, comp)
@@ -1612,6 +1677,12 @@ func findMember(o *ObjectDoc, reg *ComponentRegistry, name string, handler bool)
 				all = append(all, comp+"."+e.Name)
 			}
 		}
+	}
+	if !handler && (o.Particles != nil || o.Particles3D != nil) && !hasComponent(o, ParticlesHandlerSet) {
+		if name == "finished" {
+			found = append(found, makeMemberRef(ParticlesHandlerSet, "finished"))
+		}
+		all = append(all, ParticlesHandlerSet+".finished")
 	}
 	switch len(found) {
 	case 1:
@@ -1772,6 +1843,23 @@ func validateConnections(doc *SceneDoc, ids map[string]struct{}) error {
 				def, ok := lookupBuiltinSceneHandler(hName)
 				if !ok {
 					return fieldErr(at(cp, "handler"), "sceneformat: connection %d built-in %q handler set declares no handler %q (it has: %s)", i, SceneHandlerSet, hName, builtinSceneHandlerNames())
+				}
+				if _, _, badArg, badMsg := checkBuiltinArgs(def, dst, c.Args, layers, nil, nil, nil); badMsg != "" {
+					if badArg != "" {
+						return fieldErr(at(cp, "args", badArg), "sceneformat: connection %d argument %q: %s", i, badArg, badMsg)
+					}
+					return fieldErr(at(cp, "args"), "sceneformat: connection %d: %s", i, badMsg)
+				}
+			}
+		} else if comp, hName, qualified := strings.Cut(c.Handler, "."); qualified && comp == ParticlesHandlerSet {
+			var dst *ObjectDoc
+			if objects != nil {
+				dst = objects[c.To]
+			}
+			if dst != nil && dst.Particles != nil && !hasComponent(dst, ParticlesHandlerSet) {
+				def, ok := lookupBuiltinParticlesHandler(hName)
+				if !ok {
+					return fieldErr(at(cp, "handler"), "sceneformat: connection %d built-in %q handler set declares no handler %q (it has: %s)", i, ParticlesHandlerSet, hName, builtinParticlesHandlerNames())
 				}
 				if _, _, badArg, badMsg := checkBuiltinArgs(def, dst, c.Args, layers, nil, nil, nil); badMsg != "" {
 					if badArg != "" {

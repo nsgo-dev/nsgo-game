@@ -16,6 +16,9 @@ import (
 const (
 	defaultMaxParticles = 256
 	pcgStream           = 0x9e3779b97f4a7c15
+
+	// DefaultPrewarmStep is the fixed simulation step used by prewarm and by Seek/Simulate when no step is provided.
+	DefaultPrewarmStep = time.Second / 60
 )
 
 // Particle is the live state of one emitted particle.
@@ -119,6 +122,8 @@ type Emitter struct {
 	RateCurveDuration time.Duration
 	// Bursts schedules automatic bursts of particles at specific elapsed times during Update.
 	Bursts []Burst
+	// Prewarm is how long the emitter simulates in fixed steps before the first draw when constructed or started; zero disables prewarm.
+	Prewarm time.Duration
 	// MaxParticles caps how many particles may be live at once, 256 when 0 or less.
 	MaxParticles int
 	// Overflow controls what happens when emission reaches MaxParticles (OverflowDrop by default, or OverflowKillOldest).
@@ -217,6 +222,11 @@ type Emitter struct {
 
 	children []*Emitter
 	subDepth int
+
+	paused         bool
+	speedScale     float64
+	speedScaleSet  bool
+	suppressEvents bool
 }
 
 // Update advances live particles by dt, removes expired ones, resolves collisions, updates trails and sub-emitters, and emits new particles at Rate.
@@ -231,8 +241,16 @@ func (e *Emitter) Advance(dt time.Duration) {
 }
 
 func (e *Emitter) update(dt time.Duration, emit bool) {
-	if dt <= 0 {
+	if dt <= 0 || e.paused {
 		return
+	}
+	if scale := e.SpeedScale(); scale == 0 {
+		return
+	} else if scale != 1 {
+		dt = scaleDuration(dt, scale)
+		if dt <= 0 {
+			return
+		}
 	}
 
 	// Sync position/rotation from any attached target.
@@ -281,7 +299,7 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 
 	collideActive := e.Collision.Enabled && e.Collision.Mode != CollideNone && e.Collision.Collider != nil
 	hasSubs := len(e.SubEmitters) > 0 && e.subDepth < maxSubEmitterDepth
-	hasEvents := e.OnParticleEvent != nil
+	hasEvents := e.OnParticleEvent != nil && !e.suppressEvents
 	hasTrails := e.Trail != nil || len(e.particleTrails) > 0
 	hasAttractors := len(e.Attractors) > 0
 	hasTurbulence := e.Turbulence.active()
@@ -1087,6 +1105,154 @@ func multiplyColorRGBA(a, b core.Color) core.Color {
 
 // Count returns the number of currently live particles in this emitter (excluding child sub-emitters).
 func (e *Emitter) Count() int { return len(e.particles) }
+
+// Active reports whether the emitter or any of its child sub-emitters currently has at least one live particle or fading trail.
+func (e *Emitter) Active() bool {
+	if e == nil {
+		return false
+	}
+	if len(e.particles) > 0 || len(e.fadingTrails) > 0 {
+		return true
+	}
+	for _, ch := range e.children {
+		if ch != nil && ch.Active() {
+			return true
+		}
+	}
+	return false
+}
+
+// IsEmitting reports whether the emitter is unpaused with a positive speed scale and still has continuous emission or pending scheduled bursts.
+func (e *Emitter) IsEmitting() bool {
+	if e == nil || e.paused || e.SpeedScale() == 0 {
+		return false
+	}
+	if e.Rate > 0 && !isBadFloat(e.Rate) {
+		return true
+	}
+	for i, b := range e.Bursts {
+		if b.Count < 0 || (b.Count == 0 && b.CountMax <= 0) || b.Time < 0 {
+			continue
+		}
+		if b.Cycles < 0 {
+			return true
+		}
+		cycles := int64(b.Cycles)
+		if cycles == 0 {
+			cycles = 1
+		}
+		var fired int64
+		if i < len(e.burstFired) {
+			fired = e.burstFired[i]
+		}
+		if fired < cycles {
+			return true
+		}
+	}
+	return false
+}
+
+// SetPaused pauses or resumes simulation for e. While paused, Update and Advance do not move particles or advance elapsed time.
+func (e *Emitter) SetPaused(paused bool) {
+	if e == nil {
+		return
+	}
+	e.paused = paused
+}
+
+// Paused reports whether simulation for e is currently paused.
+func (e *Emitter) Paused() bool {
+	return e != nil && e.paused
+}
+
+// SetSpeedScale scales the dt passed to Update and Advance. Values <= 0 or non-finite clamp to 0, freezing simulation time.
+func (e *Emitter) SetSpeedScale(scale float64) {
+	if e == nil {
+		return
+	}
+	if math.IsNaN(scale) || math.IsInf(scale, 0) || scale < 0 {
+		scale = 0
+	}
+	e.speedScale = scale
+	e.speedScaleSet = true
+}
+
+// SpeedScale returns e's current simulation speed scale (1 by default).
+func (e *Emitter) SpeedScale() float64 {
+	if e == nil || !e.speedScaleSet {
+		return 1
+	}
+	return e.speedScale
+}
+
+// Seek resets e and replays fixed steps of size step (defaulting to DefaultPrewarmStep when step <= 0) up to t, with OnParticleEvent suppressed.
+func (e *Emitter) Seek(t, step time.Duration) {
+	if e == nil || t < 0 {
+		return
+	}
+	e.Reset()
+	if t > 0 {
+		e.simulateSilent(t, step)
+	}
+}
+
+// Simulate advances e from its current state by d in fixed steps of size step (defaulting to DefaultPrewarmStep when step <= 0), with OnParticleEvent suppressed.
+func (e *Emitter) Simulate(d, step time.Duration) {
+	if e == nil || d <= 0 {
+		return
+	}
+	e.simulateSilent(d, step)
+}
+
+func (e *Emitter) simulateSilent(d, step time.Duration) {
+	if d <= 0 {
+		return
+	}
+	if step <= 0 {
+		step = DefaultPrewarmStep
+	}
+	prevPaused := e.paused
+	prevSuppress := e.suppressEvents
+	e.paused = false
+	e.suppressEvents = true
+	defer func() {
+		e.paused = prevPaused
+		e.suppressEvents = prevSuppress
+	}()
+	for rem := d; rem > 0; {
+		dt := step
+		if rem < dt {
+			dt = rem
+		}
+		e.Update(dt)
+		rem -= dt
+	}
+}
+
+// restartCycle resets emission timing, scheduled bursts, and the PRNG for a new loop cycle while keeping existing live particles and trails alive.
+func (e *Emitter) restartCycle() {
+	e.rng = nil
+	e.seeded = false
+	e.emitAcc = 0
+	e.elapsed = 0
+	clear(e.burstFired)
+	e.burstFired = e.burstFired[:0]
+	e.burstTimes = e.burstTimes[:0]
+}
+
+func scaleDuration(dt time.Duration, scale float64) time.Duration {
+	if dt <= 0 || !(scale > 0) || math.IsNaN(scale) || math.IsInf(scale, 0) {
+		return 0
+	}
+	if scale == 1 {
+		return dt
+	}
+	scaled := float64(dt) * scale
+	if scaled >= float64(math.MaxInt64) {
+		return math.MaxInt64
+	}
+	return time.Duration(math.Round(scaled))
+}
 
 // Particles returns the live particles in spawn order.
 // The returned slice is backed by the emitter's storage and reused on subsequent updates; copy it to retain a snapshot.

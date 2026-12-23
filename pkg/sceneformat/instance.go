@@ -1318,7 +1318,7 @@ func (l *BuiltLayer) rebuildDrawablesFromSlice() {
 
 func (l *BuiltLayer) removeObjectDrawables(bo *BuiltObject) {
 	bo.ReleaseCache()
-	if bo.Sprite == nil && bo.Emitter == nil && bo.Skeleton == nil && bo.Line == nil && bo.Polygon == nil && bo.TilingSprite == nil && bo.NineSlice == nil && bo.Graphics == nil && !bo.clipActiveBuilt && bo.CanvasGroup == nil && bo.BackBufferCopy == nil && bo.customDraw == nil {
+	if bo.Sprite == nil && bo.Emitter == nil && bo.Effect == nil && bo.Skeleton == nil && bo.Line == nil && bo.Polygon == nil && bo.TilingSprite == nil && bo.NineSlice == nil && bo.Graphics == nil && !bo.clipActiveBuilt && bo.CanvasGroup == nil && bo.BackBufferCopy == nil && bo.customDraw == nil {
 		return
 	}
 	if len(l.drawables) > 0 {
@@ -1367,6 +1367,9 @@ func (l *BuiltLayer) removeObjectDrawables(bo *BuiltObject) {
 	}
 	if bo.Emitter != nil {
 		l.Emitters = removeBuiltObjectCompact(l.Emitters, bo)
+	}
+	if bo.Effect != nil {
+		l.Effects = removeBuiltObjectCompact(l.Effects, bo)
 	}
 	if bo.Skeleton != nil {
 		l.Skeletons = removeBuiltObjectCompact(l.Skeletons, bo)

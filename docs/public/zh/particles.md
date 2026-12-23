@@ -231,6 +231,7 @@ params:
     color: "#ff8800ff"
 ```
 
+- 效果级生命周期字段均可选且默认为零：`loop` 在 `duration`（默认取最长发射器窗口）结束后重启时间线，`delay` 延迟启动所有发射器，`prewarm` 在 `Play` 时按 `DefaultPrewarmStep` 固定步长确定性预热（期间不触发 `OnEvent`），`speedScale` 缩放模拟步长 `dt`（`0` 表示 `1`），`onFinished`（`none`、`disable`、`hide`、`destroy`）设置场景默认结束动作。独立的 2D 与 3D 发射器文件同样支持 `prewarm`。
 - 每个发射器恰好有 `file` 与 `config` 之一：`file` 是相对资源根目录、以斜杠分隔的发射器定义路径，`config` 是按发射器文件 schema 编写、不带 `version` 的内联定义。
 - `offsetX` 和 `offsetY` 让发射器偏离效果原点，`delay` 是效果开始后它多久开始，`duration` 是它发射多久（为零表示效果播放期间一直发射），`minQuality` 是它播放的最低画质等级（`low`、`medium` 或 `high`；省略表示所有等级）。`delay` 和 `duration` 是时长字符串，不能为负。
 - 参数的 `type` 是 `float`、`int`、`color` 或 `vec2`，默认值写在与类型同名的键下：数字、整数、带引号的 `"#rrggbb"` 或 `"#rrggbbaa"` 颜色，或两个数字组成的列表。写在其他类型键下的值、缺少的值以及非有限值都会被拒绝。
@@ -238,7 +239,7 @@ params:
 
 ### 播放效果
 
-`particles.NewEffectPlayer` 根据效果的内联配置和 `file` 发射器构建活动发射器，后者通过 `particles.EffectFiles`（`Particle2D` 读取发射器文件、`Particle3D` 读取 3D 发射器文件）加载。`Play(x, y)` 在某个世界位置启动，`SetTransform` 移动和旋转它，`Update` 在游戏的固定步中步进它，`Draw` 把它的 2D 发射器画进 `core.Drawing`。每个发射器在自己的 `delay` 时刻开始；在 `delay + duration` 到达时停止发射（`duration` 为零时一直发射到调用 `Stop`），停止发射后存活粒子继续老化。`SetQuality(level)` 用 `quality.Level` 与每个发射器的 `minQuality` 比较；播放器默认是 `High`，因此所有发射器都会播放，直到游戏另行设置。
+`particles.NewEffectPlayer` 根据效果的内联配置和 `file` 发射器构建活动发射器，后者通过 `particles.EffectFiles`（`Particle2D` 读取发射器文件、`Particle3D` 读取 3D 发射器文件）加载。`Play(x, y)` 在某个世界位置启动，`SetTransform` 移动和旋转它，`Update` 在游戏的固定步中步进它，`Draw` 把它的 2D 发射器画进 `core.Drawing`。每个发射器在自己的 `delay` 时刻开始；在 `delay + duration` 到达时停止发射（`duration` 为零时一直发射到调用 `Stop`），停止发射后存活粒子继续老化。当所有发射窗口结束（或已调用 `Stop`）且 `TotalCount()`（合并 2D 与 3D 粒子及子发射器）与拖尾全部归零时，`Playing()` 变为 `false`、`Finished()` 变为 `true`，每次 `Play` 恰好触发一次 `OnFinished`。`StopAndClear()` / `Clear()` 在同一帧清空所有 2D、3D、子发射器与拖尾状态；`SetPaused`、`SetSpeedScale`、`Seek(t, step)` 和 `Simulate(d, step)` 可在 `EffectPlayer`、`Emitter` 和 `Emitter3D` 上控制模拟时间（二者同时提供 `Active()` 与 `IsEmitting()`）。`SetQuality(level)` 用 `quality.Level` 与每个发射器的 `minQuality` 比较；播放器默认是 `High`，因此所有发射器都会播放，直到游戏另行设置。
 
 `Effect.SetParam`（以及用于 YAML 解码得到的数字、带引号颜色或列表的 `SetParamValue`）修改参数，播放器在下一个 `Update` 应用修改。内联配置中的任何数值或颜色字段都可以写成 `{param: name}` 或 `{param: name, scale: k}`，包括发射器的 `offsetX`、`offsetY`（3D 中还有 `offsetZ`）以及曲线、爆发、碰撞和拖尾设置里的字段：
 
@@ -310,7 +311,7 @@ emitters:
       rate: 120
 ```
 
-`sceneformat.Build` 为该对象构建 `EffectPlayer`，按名称顺序应用参数，在对象的世界位置启动它，`BuiltScene.Update` 步进它，`BuiltScene.Draw` 按 Z 顺序绘制它。`on_screen` 组件的 `particles` 暂停项会暂停整个效果。`BuiltScene.SetParticleQuality(level)` 把游戏的画质等级传给每个已构建的播放器，`BuiltObject.Sync` 让效果跟随移动对象的变换。`game check` 会报告无法解析的效果文件、缺失的以文件引用的发射器、场景设置而效果未声明的参数，以及缺少帧的图集。
+`sceneformat.Build` 为该对象构建 `EffectPlayer`，按名称顺序应用参数，在对象的世界位置启动它（若设为 `autostart: false` 则保持空闲直到 `start` / `particles.start` 处理器或 `BuiltScene.StartParticles` 运行），`BuiltScene.Update` 步进它，`BuiltScene.Draw` 按 Z 顺序绘制它。粒子对象内置 `start`、`stop`、`restart` 处理器与 `finished`（`particles.finished`）信号；`particles` 与 `particles3d` 上的 `onFinished`（`none`、`disable`、`hide`、`destroy`）可在结束后自动回收对象。`on_screen` 组件的 `particles` 暂停项会暂停整个效果。`BuiltScene.SetParticleQuality(level)` 把游戏的画质等级传给每个已构建的播放器，`BuiltObject.Sync` 让效果跟随移动对象的变换。`game check` 会报告无法解析的效果文件、缺失的以文件引用的发射器、场景设置而效果未声明的参数，以及缺少帧的图集。
 
 ## 性能
 

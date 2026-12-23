@@ -69,24 +69,32 @@ type effectSlot3D struct {
 //
 // Call Play once to start it, Update from the game's fixed step and Draw from the canvas callback. SetParam on the Effect it was built from changes a bound field on the player's next Update. The zero value is not usable; use NewEffectPlayer.
 type EffectPlayer struct {
-	effect          *Effect
-	slots           []*effectSlot
-	slots3D         []*effectSlot3D
-	quality         quality.Level
-	x, y, rotation  float32
-	elapsed         time.Duration
-	stepBefore      time.Duration
-	playing         bool
-	stopped         bool
-	stoppedAt       time.Duration
-	playGen         uint64
-	appliedRevision uint64
-	onEvent         func(Event)
-	pendingEvents   *[]Event
-	cull            EffectCull
-	zOverride       int
-	hasZOverride    bool
-	err             error
+	effect            *Effect
+	slots             []*effectSlot
+	slots3D           []*effectSlot3D
+	quality           quality.Level
+	x, y, rotation    float32
+	elapsed           time.Duration
+	cycleElapsed      time.Duration
+	stepBefore        time.Duration
+	playing           bool
+	stopped           bool
+	stoppedAt         time.Duration
+	finished          bool
+	finishedFired     bool
+	paused            bool
+	speedScale        float64
+	speedScaleSet     bool
+	suppressCallbacks bool
+	playGen           uint64
+	appliedRevision   uint64
+	onEvent           func(Event)
+	onFinished        func()
+	pendingEvents     *[]Event
+	cull              EffectCull
+	zOverride         int
+	hasZOverride      bool
+	err               error
 }
 
 // NewEffectPlayer builds a player for e, loading each file-backed emitter through files. It fails when e is invalid, a file-backed emitter has no loader or its definition fails to load, or the mesh shape of an inline 3D emitter config cannot load its surface through files.MeshSurface3D, and leaves e unchanged. The player reports events only after OnEvent is called, and starts at the High quality level so every emitter plays until SetQuality says otherwise.
@@ -98,6 +106,10 @@ func NewEffectPlayer(e *Effect, files EffectFiles) (*EffectPlayer, error) {
 		return nil, err
 	}
 	p := &EffectPlayer{effect: e, quality: quality.High, appliedRevision: e.Revision()}
+	if e.SpeedScale > 0 {
+		p.speedScale = e.SpeedScale
+		p.speedScaleSet = true
+	}
 	p.slots = make([]*effectSlot, len(e.Emitters))
 	for i := range e.Emitters {
 		em := &e.Emitters[i]
@@ -203,8 +215,12 @@ func probeMinQuality(name string) (quality.Level, bool, error) {
 	return l, true, nil
 }
 
-// Play starts or restarts the effect at (x, y), re-seeding every emitter so the same seed replays identically.
+// Play starts or restarts the effect at (x, y), re-seeding every emitter so the same seed replays identically. If the effect sets Prewarm > 0, Play simulates that duration in DefaultPrewarmStep increments with callbacks suppressed before returning.
 func (p *EffectPlayer) Play(x, y float32) {
+	p.startPlay(x, y, true)
+}
+
+func (p *EffectPlayer) startPlay(x, y float32, applyPrewarm bool) {
 	if p == nil {
 		return
 	}
@@ -216,10 +232,13 @@ func (p *EffectPlayer) Play(x, y float32) {
 	}
 	p.x, p.y = x, y
 	p.elapsed = 0
+	p.cycleElapsed = 0
 	p.stepBefore = 0
 	p.playing = true
 	p.stopped = false
 	p.stoppedAt = 0
+	p.finished = false
+	p.finishedFired = false
 	p.playGen++
 	for _, s := range p.slots {
 		s.emitter.Reset()
@@ -230,6 +249,22 @@ func (p *EffectPlayer) Play(x, y float32) {
 		s.emitter.Reset()
 	}
 	p.applyParams(true)
+	if applyPrewarm {
+		if p.effect.Prewarm > 0 {
+			p.simulateSilent(p.effect.Prewarm, DefaultPrewarmStep)
+		} else if p.effect.Delay == 0 {
+			for _, s := range p.slots {
+				if p.allows(s.min, s.hasMin) && s.delay == 0 && s.resolved.Prewarm > 0 {
+					s.emitter.simulateSilent(s.resolved.Prewarm, DefaultPrewarmStep)
+				}
+			}
+			for _, s := range p.slots3D {
+				if p.allows(s.min, s.hasMin) && s.delay == 0 && s.resolved.Prewarm > 0 {
+					s.emitter.simulateSilent(s.resolved.Prewarm, DefaultPrewarmStep)
+				}
+			}
+		}
+	}
 }
 
 // Stop stops all emission. Emitters with no duration stop at the player's current time, and live particles age out through their lifetimes.
@@ -240,6 +275,117 @@ func (p *EffectPlayer) Stop() {
 	if p.playing && !p.stopped {
 		p.stopped = true
 		p.stoppedAt = p.elapsed
+	}
+}
+
+// Clear removes all live particles, sub-emitter particles, and trails from every 2D and 3D emitter in the player.
+func (p *EffectPlayer) Clear() {
+	if p == nil {
+		return
+	}
+	for _, s := range p.slots {
+		s.emitter.Clear()
+	}
+	for _, s := range p.slots3D {
+		s.emitter.Clear()
+	}
+}
+
+// StopAndClear stops emission and immediately clears all live 2D, 3D, sub-emitter, and trail state in the same frame.
+func (p *EffectPlayer) StopAndClear() {
+	if p == nil {
+		return
+	}
+	p.stopped = true
+	p.stoppedAt = p.elapsed
+	p.playing = false
+	p.finished = true
+	p.finishedFired = true
+	p.Clear()
+}
+
+// OnFinished sets the callback invoked once per Play from Update after the step that makes Finished() true. Passing nil clears the callback.
+func (p *EffectPlayer) OnFinished(fn func()) {
+	if p == nil {
+		return
+	}
+	p.onFinished = fn
+}
+
+// SetPaused pauses or resumes simulation for the player. While paused, Update freezes particle positions and Elapsed.
+func (p *EffectPlayer) SetPaused(paused bool) {
+	if p == nil {
+		return
+	}
+	p.paused = paused
+}
+
+// Paused reports whether the player is currently paused.
+func (p *EffectPlayer) Paused() bool {
+	return p != nil && p.paused
+}
+
+// SetSpeedScale scales the dt passed to Update. Values <= 0 or non-finite clamp to 0, freezing simulation time.
+func (p *EffectPlayer) SetSpeedScale(scale float64) {
+	if p == nil {
+		return
+	}
+	if math.IsNaN(scale) || math.IsInf(scale, 0) || scale < 0 {
+		scale = 0
+	}
+	p.speedScale = scale
+	p.speedScaleSet = true
+}
+
+// SpeedScale returns the player's current simulation speed scale (1 by default, or Effect.SpeedScale when configured).
+func (p *EffectPlayer) SpeedScale() float64 {
+	if p == nil || !p.speedScaleSet {
+		return 1
+	}
+	return p.speedScale
+}
+
+// Seek resets the player to the start of the effect at its current transform and replays fixed steps of size step (defaulting to DefaultPrewarmStep when step <= 0) up to t, with OnEvent and OnFinished suppressed.
+func (p *EffectPlayer) Seek(t, step time.Duration) {
+	if p == nil || t < 0 {
+		return
+	}
+	p.startPlay(p.x, p.y, false)
+	if t > 0 {
+		p.simulateSilent(t, step)
+	}
+}
+
+// Simulate advances the player from its current state by d in fixed steps of size step (defaulting to DefaultPrewarmStep when step <= 0), with OnEvent and OnFinished suppressed.
+func (p *EffectPlayer) Simulate(d, step time.Duration) {
+	if p == nil || d <= 0 {
+		return
+	}
+	p.simulateSilent(d, step)
+}
+
+func (p *EffectPlayer) simulateSilent(d, step time.Duration) {
+	if d <= 0 {
+		return
+	}
+	if step <= 0 {
+		step = DefaultPrewarmStep
+	}
+	prevPaused := p.paused
+	prevSuppress := p.suppressCallbacks
+	p.paused = false
+	p.suppressCallbacks = true
+	defer func() {
+		p.paused = prevPaused
+		p.suppressCallbacks = prevSuppress
+	}()
+	for rem := d; rem > 0; {
+		dt := step
+		if rem < dt {
+			dt = rem
+		}
+		p.Update(dt)
+		rem -= dt
 	}
 }
 
@@ -395,9 +541,19 @@ func (p *EffectPlayer) Elapsed() time.Duration {
 	return p.elapsed
 }
 
-// Playing reports whether the effect has started and not been stopped.
+// Playing reports whether the effect is currently playing (started, not stopped, and not yet finished).
 func (p *EffectPlayer) Playing() bool {
 	return p != nil && p.playing && !p.stopped
+}
+
+// Finished reports whether the current play has completed: every emitter window has ended (or Stop was called) and no 2D or 3D particle, sub-emitter child, or trail remains alive.
+func (p *EffectPlayer) Finished() bool {
+	return p != nil && p.finished
+}
+
+// Emitting reports whether the effect is playing, not stopped, and at least one allowed emitter still has an open emission window.
+func (p *EffectPlayer) Emitting() bool {
+	return p != nil && p.playing && !p.stopped && !p.allWindowsEnded()
 }
 
 // Err returns the last parameter-resolution error, or nil. A player reports one only when a param was removed or retyped after load, or when a scaled binding value overflows.
@@ -408,13 +564,16 @@ func (p *EffectPlayer) Err() error {
 	return p.err
 }
 
-// TotalCount returns the live particles across every 2D emitter and its sub-emitters.
+// TotalCount returns the live particles across every 2D and 3D emitter and their sub-emitters.
 func (p *EffectPlayer) TotalCount() int {
 	if p == nil {
 		return 0
 	}
 	total := 0
 	for _, s := range p.slots {
+		total += s.emitter.TotalCount()
+	}
+	for _, s := range p.slots3D {
 		total += s.emitter.TotalCount()
 	}
 	return total
@@ -542,75 +701,238 @@ func (p *EffectPlayer) allows(minLevel quality.Level, has bool) bool {
 	return !has || p.quality >= minLevel
 }
 
-// Update advances the effect by dt, starting and stopping each emitter at its delay and duration, and applies any parameter change since the last step. A culled effect does not step, so it resumes where it stopped.
+// Update advances the effect by dt, starting and stopping each emitter at its delay and duration, looping when configured, and applying any parameter change since the last step. A paused or culled effect does not step, so it resumes where it stopped.
 func (p *EffectPlayer) Update(dt time.Duration) {
-	if p == nil || dt <= 0 || !p.playing {
+	if p == nil || dt <= 0 || !p.playing || p.paused {
 		return
 	}
 	p.applyParams(false)
-	if p.Culled() {
+	if !p.suppressCallbacks && p.Culled() {
 		return
 	}
-	before := p.elapsed
-	after := before
-	if math.MaxInt64-before < dt {
-		after = math.MaxInt64
-	} else {
-		after = before + dt
+	if scale := p.SpeedScale(); scale == 0 {
+		return
+	} else if scale != 1 {
+		dt = scaleDuration(dt, scale)
+		if dt <= 0 {
+			return
+		}
 	}
+
 	gen := p.playGen
 	var eventBuf [16]Event
 	events := eventBuf[:0]
 	prevPending := p.pendingEvents
 	prevStepBefore := p.stepBefore
-	p.pendingEvents = &events
-	p.stepBefore = before
+	if !p.suppressCallbacks {
+		p.pendingEvents = &events
+	}
 
+	loopDur := p.loopDuration()
+	if loopDur > 0 && !p.stopped {
+		rem := dt
+		if p.elapsed < p.effect.Delay {
+			wait := min(rem, p.effect.Delay-p.elapsed)
+			p.elapsed = addDurationClamped(p.elapsed, wait)
+			rem -= wait
+		}
+		for rem > 0 {
+			if p.cycleElapsed >= loopDur {
+				p.restartCycle()
+			}
+			chunk := min(rem, loopDur-p.cycleElapsed)
+			cBefore := p.cycleElapsed
+			cAfter := cBefore + chunk
+			p.stepBefore = p.elapsed
+			for _, s := range p.slots {
+				if !p.allows(s.min, s.hasMin) {
+					continue
+				}
+				p.stepSlotWindow(s, cBefore, cAfter, p.slotWindowEnd(s.delay, s.duration, loopDur))
+			}
+			for _, s := range p.slots3D {
+				if !p.allows(s.min, s.hasMin) {
+					continue
+				}
+				p.stepSlot3DWindow(s, cBefore, cAfter, p.slotWindowEnd(s.delay, s.duration, loopDur))
+			}
+			p.cycleElapsed = cAfter
+			p.elapsed = addDurationClamped(p.elapsed, chunk)
+			rem -= chunk
+		}
+	} else {
+		before := p.elapsed
+		after := addDurationClamped(before, dt)
+		p.stepBefore = before
+		if p.stopped {
+			for _, s := range p.slots {
+				if !p.allows(s.min, s.hasMin) {
+					continue
+				}
+				s.emitter.Advance(dt)
+			}
+			for _, s := range p.slots3D {
+				if !p.allows(s.min, s.hasMin) {
+					continue
+				}
+				s.emitter.Advance(dt)
+			}
+		} else {
+			tlBefore := max(time.Duration(0), before-p.effect.Delay)
+			tlAfter := max(time.Duration(0), after-p.effect.Delay)
+			if tlAfter > tlBefore {
+				capDur := p.effect.Duration
+				for _, s := range p.slots {
+					if !p.allows(s.min, s.hasMin) {
+						continue
+					}
+					p.stepSlotWindow(s, tlBefore, tlAfter, p.slotWindowEnd(s.delay, s.duration, capDur))
+				}
+				for _, s := range p.slots3D {
+					if !p.allows(s.min, s.hasMin) {
+						continue
+					}
+					p.stepSlot3DWindow(s, tlBefore, tlAfter, p.slotWindowEnd(s.delay, s.duration, capDur))
+				}
+			}
+		}
+		p.elapsed = after
+	}
+
+	p.pendingEvents = prevPending
+	p.stepBefore = prevStepBefore
+
+	if !p.suppressCallbacks {
+		for _, ev := range events {
+			if p.playGen != gen || p.onEvent == nil {
+				break
+			}
+			p.onEvent(ev)
+		}
+	}
+
+	if p.playing && p.allWindowsEnded() && !p.hasLiveState() {
+		p.playing = false
+		p.finished = true
+		if !p.finishedFired && !p.suppressCallbacks {
+			p.finishedFired = true
+			if p.onFinished != nil && p.playGen == gen {
+				p.onFinished()
+			}
+		}
+	}
+}
+
+func addDurationClamped(a, b time.Duration) time.Duration {
+	if math.MaxInt64-a < b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+func (p *EffectPlayer) loopDuration() time.Duration {
+	if !p.effect.Loop {
+		return 0
+	}
+	if p.effect.Duration > 0 {
+		return p.effect.Duration
+	}
+	var longest time.Duration
+	for _, s := range p.slots {
+		if s.duration > 0 {
+			if end := addDurationClamped(s.delay, s.duration); end > longest {
+				longest = end
+			}
+		}
+	}
+	for _, s := range p.slots3D {
+		if s.duration > 0 {
+			if end := addDurationClamped(s.delay, s.duration); end > longest {
+				longest = end
+			}
+		}
+	}
+	return longest
+}
+
+func (p *EffectPlayer) restartCycle() {
+	p.cycleElapsed = 0
+	for _, s := range p.slots {
+		s.emitter.restartCycle()
+	}
+	for _, s := range p.slots3D {
+		s.emitter.restartCycle()
+	}
+}
+
+func (p *EffectPlayer) slotWindowEnd(delay, duration, capDur time.Duration) time.Duration {
+	end := time.Duration(math.MaxInt64)
+	if duration > 0 {
+		end = addDurationClamped(delay, duration)
+	}
+	if capDur > 0 && capDur < end {
+		end = capDur
+	}
+	return end
+}
+
+func (p *EffectPlayer) allWindowsEnded() bool {
+	if p.stopped {
+		return true
+	}
+	if p.effect.Loop && p.loopDuration() > 0 {
+		return false
+	}
+	if p.elapsed < p.effect.Delay {
+		return false
+	}
+	tlElapsed := p.elapsed - p.effect.Delay
+	capDur := p.effect.Duration
 	for _, s := range p.slots {
 		if !p.allows(s.min, s.hasMin) {
 			continue
 		}
-		p.stepSlot(s, before, after)
+		end := p.slotWindowEnd(s.delay, s.duration, capDur)
+		if end == math.MaxInt64 || tlElapsed < end {
+			return false
+		}
 	}
 	for _, s := range p.slots3D {
 		if !p.allows(s.min, s.hasMin) {
 			continue
 		}
-		p.stepSlot3D(s, before, after)
-	}
-
-	p.pendingEvents = prevPending
-	p.stepBefore = prevStepBefore
-	p.elapsed = after
-
-	for _, ev := range events {
-		if p.playGen != gen || p.onEvent == nil {
-			break
-		}
-		p.onEvent(ev)
-	}
-}
-
-func windowEnd(delay, duration time.Duration, stopped bool, stoppedAt time.Duration) time.Duration {
-	end := time.Duration(math.MaxInt64)
-	if duration > 0 {
-		if math.MaxInt64-delay < duration {
-			end = math.MaxInt64
-		} else {
-			end = delay + duration
+		end := p.slotWindowEnd(s.delay, s.duration, capDur)
+		if end == math.MaxInt64 || tlElapsed < end {
+			return false
 		}
 	}
-	if stopped && stoppedAt < end {
-		end = stoppedAt
-	}
-	return end
+	return true
 }
 
-func (p *EffectPlayer) stepSlot(s *effectSlot, before, after time.Duration) {
+func (p *EffectPlayer) hasLiveState() bool {
+	for _, s := range p.slots {
+		if s.emitter.Active() {
+			return true
+		}
+	}
+	for _, s := range p.slots3D {
+		if s.emitter.Active() {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *EffectPlayer) stepSlotWindow(s *effectSlot, before, after, end time.Duration) {
 	if after <= s.delay {
+		if s.emitter.Active() {
+			s.emitter.Advance(after - before)
+		}
 		return
 	}
-	end := windowEnd(s.delay, s.duration, p.stopped, p.stoppedAt)
+	if before < s.delay && s.emitter.Active() {
+		s.emitter.Advance(s.delay - before)
+	}
 	emStart := max(before, s.delay)
 	emEnd := min(after, end)
 	if emEnd > emStart {
@@ -625,11 +947,16 @@ func (p *EffectPlayer) stepSlot(s *effectSlot, before, after time.Duration) {
 	}
 }
 
-func (p *EffectPlayer) stepSlot3D(s *effectSlot3D, before, after time.Duration) {
+func (p *EffectPlayer) stepSlot3DWindow(s *effectSlot3D, before, after, end time.Duration) {
 	if after <= s.delay {
+		if s.emitter.Active() {
+			s.emitter.Advance(after - before)
+		}
 		return
 	}
-	end := windowEnd(s.delay, s.duration, p.stopped, p.stoppedAt)
+	if before < s.delay && s.emitter.Active() {
+		s.emitter.Advance(s.delay - before)
+	}
 	emStart := max(before, s.delay)
 	emEnd := min(after, end)
 	if emEnd > emStart {
@@ -765,11 +1092,11 @@ func (p *EffectPlayer) placeEmitters() {
 
 // Draw draws every 2D emitter that has started and is allowed at the current quality level.
 func (p *EffectPlayer) Draw(d *core.Drawing) {
-	if p == nil || d == nil || !p.playing || p.Culled() {
+	if p == nil || d == nil || !p.playing || p.Culled() || p.elapsed < p.effect.Delay {
 		return
 	}
 	for _, s := range p.slots {
-		if !p.allows(s.min, s.hasMin) || p.elapsed < s.delay {
+		if !p.allows(s.min, s.hasMin) || p.elapsed < addDurationClamped(p.effect.Delay, s.delay) {
 			continue
 		}
 		s.emitter.Draw(d)
@@ -778,7 +1105,7 @@ func (p *EffectPlayer) Draw(d *core.Drawing) {
 
 // handleEvent filters one emitter's particle events by its opt-in flags and rate cap, then queues or reports it through OnEvent.
 func (p *EffectPlayer) handleEvent(index int, s *effectSlot, ev ParticleEvent) {
-	if p.onEvent == nil || !s.events.reports(ev.Kind) {
+	if p.suppressCallbacks || p.onEvent == nil || !s.events.reports(ev.Kind) {
 		return
 	}
 	if s.events.MaxPerSecond > 0 {

@@ -1036,6 +1036,7 @@ type Emitter3DConfig struct {
 	RateCurveDuration    time.Duration
 	// Bursts schedules automatic bursts of particles at elapsed emitter times during Step, as [Emitter.Bursts] does in 2D.
 	Bursts       []Burst
+	Prewarm      time.Duration
 	MaxParticles int
 	Overflow     OverflowPolicy
 	// MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters (0 uses a safe default hierarchy budget).
@@ -1205,6 +1206,8 @@ type Emitter3D struct {
 	RateCurveDuration time.Duration
 	// Bursts schedules automatic bursts during Step: each fires Count particles (or a random count up to CountMax, with chance Probability) when the emitter's elapsed time reaches Time, and again every Interval for Cycles firings in all, respecting MaxParticles and Overflow. Clear, Reset and RestartBursts restart the schedule, and while ReduceFlashes reports true the firings share the MaxReducedBurstsPerSecond limit with Burst. Advance fires none.
 	Bursts []Burst
+	// Prewarm is how long the emitter simulates in fixed steps before the first draw when constructed or started; zero disables prewarm.
+	Prewarm time.Duration
 	// MaxParticles caps how many particles may be live at once, 256 when 0 or less.
 	MaxParticles int
 	// Overflow controls what happens when emission reaches MaxParticles (OverflowDrop by default, or OverflowKillOldest).
@@ -1350,12 +1353,19 @@ type Emitter3D struct {
 	sortTmpK  []uint32
 	sortTmpO  []int32
 	sorted    bool
+
+	paused        bool
+	speedScale    float64
+	speedScaleSet bool
 }
 
-// NewEmitter3D constructs an [Emitter3D] initialized from cfg.
+// NewEmitter3D constructs an [Emitter3D] initialized from cfg. If cfg.Prewarm > 0, it prewarms the emitter deterministically in DefaultPrewarmStep increments before returning.
 func NewEmitter3D(cfg Emitter3DConfig) *Emitter3D {
 	e := &Emitter3D{}
 	e.ReloadConfig(cfg)
+	if cfg.Prewarm > 0 {
+		e.simulateSilent(cfg.Prewarm, DefaultPrewarmStep)
+	}
 	return e
 }
 
@@ -1381,6 +1391,7 @@ func (e *Emitter3D) Config() Emitter3DConfig {
 		RateCurve:            e.RateCurve,
 		RateCurveDuration:    e.RateCurveDuration,
 		Bursts:               e.Bursts,
+		Prewarm:              e.Prewarm,
 		MaxParticles:         e.MaxParticles,
 		Overflow:             e.Overflow,
 		MaxTotalParticles:    e.MaxTotalParticles,
@@ -1450,6 +1461,7 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 	e.RateCurve = c.RateCurve
 	e.RateCurveDuration = c.RateCurveDuration
 	e.Bursts = c.Bursts
+	e.Prewarm = c.Prewarm
 	e.burstFired = resizeBurstFired(e.burstFired, len(e.Bursts))
 	e.MaxParticles = c.MaxParticles
 	e.Overflow = c.Overflow
@@ -1572,8 +1584,16 @@ func (e *Emitter3D) Advance(dt time.Duration) {
 }
 
 func (e *Emitter3D) step(dt time.Duration, emit bool) {
-	if dt <= 0 {
+	if dt <= 0 || e.paused {
 		return
+	}
+	if scale := e.SpeedScale(); scale == 0 {
+		return
+	} else if scale != 1 {
+		dt = scaleDuration(dt, scale)
+		if dt <= 0 {
+			return
+		}
 	}
 	var budget *subEmitterBudget
 	var b subEmitterBudget
@@ -2642,9 +2662,12 @@ func (e *Emitter3D) Children() []*Emitter3D {
 	return e.children
 }
 
-// Active reports whether the emitter or any of its child sub-emitters currently has at least one live particle.
+// Active reports whether the emitter or any of its child sub-emitters currently has at least one live particle or fading trail.
 func (e *Emitter3D) Active() bool {
-	if e.count > 0 {
+	if e == nil {
+		return false
+	}
+	if e.count > 0 || len(e.fadingTrails) > 0 {
 		return true
 	}
 	for _, ch := range e.children {
@@ -2653,6 +2676,121 @@ func (e *Emitter3D) Active() bool {
 		}
 	}
 	return false
+}
+
+// IsEmitting reports whether the emitter is unpaused with a positive speed scale and still has continuous emission or pending scheduled bursts.
+func (e *Emitter3D) IsEmitting() bool {
+	if e == nil || e.paused || e.SpeedScale() == 0 {
+		return false
+	}
+	if e.Rate > 0 && !isBadFloat(e.Rate) {
+		return true
+	}
+	for i, b := range e.Bursts {
+		if b.Count < 0 || (b.Count == 0 && b.CountMax <= 0) || b.Time < 0 {
+			continue
+		}
+		if b.Cycles < 0 {
+			return true
+		}
+		cycles := int64(b.Cycles)
+		if cycles == 0 {
+			cycles = 1
+		}
+		var fired int64
+		if i < len(e.burstFired) {
+			fired = e.burstFired[i]
+		}
+		if fired < cycles {
+			return true
+		}
+	}
+	return false
+}
+
+// SetPaused pauses or resumes simulation for e. While paused, Step, Update and Advance do not move particles or advance elapsed time.
+func (e *Emitter3D) SetPaused(paused bool) {
+	if e == nil {
+		return
+	}
+	e.paused = paused
+}
+
+// Paused reports whether simulation for e is currently paused.
+func (e *Emitter3D) Paused() bool {
+	return e != nil && e.paused
+}
+
+// SetSpeedScale scales the dt passed to Step, Update and Advance. Values <= 0 or non-finite clamp to 0, freezing simulation time.
+func (e *Emitter3D) SetSpeedScale(scale float64) {
+	if e == nil {
+		return
+	}
+	if math.IsNaN(scale) || math.IsInf(scale, 0) || scale < 0 {
+		scale = 0
+	}
+	e.speedScale = scale
+	e.speedScaleSet = true
+}
+
+// SpeedScale returns e's current simulation speed scale (1 by default).
+func (e *Emitter3D) SpeedScale() float64 {
+	if e == nil || !e.speedScaleSet {
+		return 1
+	}
+	return e.speedScale
+}
+
+// Seek resets e and replays fixed steps of size step (defaulting to DefaultPrewarmStep when step <= 0) up to t.
+func (e *Emitter3D) Seek(t, step time.Duration) {
+	if e == nil || t < 0 {
+		return
+	}
+	e.Reset()
+	if t > 0 {
+		e.simulateSilent(t, step)
+	}
+}
+
+// Simulate advances e from its current state by d in fixed steps of size step (defaulting to DefaultPrewarmStep when step <= 0).
+func (e *Emitter3D) Simulate(d, step time.Duration) {
+	if e == nil || d <= 0 {
+		return
+	}
+	e.simulateSilent(d, step)
+}
+
+func (e *Emitter3D) simulateSilent(d, step time.Duration) {
+	if d <= 0 {
+		return
+	}
+	if step <= 0 {
+		step = DefaultPrewarmStep
+	}
+	prevPaused := e.paused
+	e.paused = false
+	defer func() {
+		e.paused = prevPaused
+	}()
+	for rem := d; rem > 0; {
+		dt := step
+		if rem < dt {
+			dt = rem
+		}
+		e.Step(dt)
+		rem -= dt
+	}
+}
+
+// restartCycle resets emission timing, scheduled bursts, and the PRNG for a new loop cycle while keeping existing live particles and trails alive.
+func (e *Emitter3D) restartCycle() {
+	e.rng = nil
+	e.seeded = false
+	e.emitAcc = 0
+	e.elapsed = 0
+	e.burstStart = 0
+	clear(e.burstFired)
+	e.burstTimes = e.burstTimes[:0]
 }
 
 // TrailCount returns the total number of active and fading 3D trails owned by e.

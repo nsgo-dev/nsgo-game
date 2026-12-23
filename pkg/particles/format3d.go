@@ -219,6 +219,7 @@ type config3DDoc struct {
 	RateCurve            []floatStopDoc    `json:"rateCurve,omitempty" yaml:"rateCurve,omitempty"`
 	RateCurveDuration    docDuration       `json:"rateCurveDuration,omitempty" yaml:"rateCurveDuration,omitempty"`
 	Bursts               []burstDoc        `json:"bursts,omitempty" yaml:"bursts,omitempty"`
+	Prewarm              docDuration       `json:"prewarm,omitempty" yaml:"prewarm,omitempty"`
 	MaxParticles         docInt            `json:"maxParticles,omitempty" yaml:"maxParticles,omitempty"`
 	Overflow             string            `json:"overflow,omitempty" yaml:"overflow,omitempty"`
 	MaxTotalParticles    docInt            `json:"maxTotalParticles,omitempty" yaml:"maxTotalParticles,omitempty"`
@@ -551,6 +552,9 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 	if cfg.RateCurveDuration < 0 {
 		return nil, loaderr.Errorf(loaderr.Join(at, "rateCurveDuration"), "set rateCurveDuration to a non-negative duration such as \"1s\"", "particles: rateCurveDuration %v must not be negative", cfg.RateCurveDuration)
 	}
+	if cfg.Prewarm < 0 {
+		return nil, loaderr.Errorf(loaderr.Join(at, "prewarm"), "set prewarm to a non-negative duration such as \"1.5s\"", "particles: prewarm %v must not be negative", cfg.Prewarm)
+	}
 	if err := validateSizeScale3D(cfg.SizeScaleMin, cfg.SizeScaleMax, at); err != nil {
 		return nil, err
 	}
@@ -642,6 +646,7 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 		RateCurve:            rateCurveDoc,
 		RateCurveDuration:    docDuration(cfg.RateCurveDuration),
 		Bursts:               bursts,
+		Prewarm:              docDuration(cfg.Prewarm),
 		MaxParticles:         docInt(cfg.MaxParticles),
 		Overflow:             overflowStr,
 		MaxTotalParticles:    docInt(cfg.MaxTotalParticles),
@@ -818,6 +823,9 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 	}
 	if time.Duration(doc.RateCurveDuration) < 0 {
 		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "rateCurveDuration"), "set rateCurveDuration to a non-negative duration such as \"1s\"", "particles: rateCurveDuration %v must not be negative", time.Duration(doc.RateCurveDuration))
+	}
+	if time.Duration(doc.Prewarm) < 0 {
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "prewarm"), "set prewarm to a non-negative duration such as \"1.5s\"", "particles: prewarm %v must not be negative", time.Duration(doc.Prewarm))
 	}
 	sizeScaleMin := vec3FromDoc(doc.SizeScaleMin)
 	sizeScaleMax := vec3FromDoc(doc.SizeScaleMax)
@@ -1034,6 +1042,7 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 		RateCurve:            rateCurve,
 		RateCurveDuration:    time.Duration(doc.RateCurveDuration),
 		Bursts:               bursts,
+		Prewarm:              time.Duration(doc.Prewarm),
 		MaxParticles:         int(doc.MaxParticles),
 		Overflow:             overflow,
 		MaxTotalParticles:    int(doc.MaxTotalParticles),
