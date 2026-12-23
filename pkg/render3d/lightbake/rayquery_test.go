@@ -853,3 +853,464 @@ func TestRayQueryDegenerateLightsSanitized(t *testing.T) {
 		t.Fatalf("render3d.Resources() leaked: before=%+v after=%+v", beforeRes, afterRes)
 	}
 }
+
+func makeCheckerNRGBA(w, h int, a, b color.NRGBA) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			if (x+y)%2 == 0 {
+				img.SetNRGBA(x, y, a)
+			} else {
+				img.SetNRGBA(x, y, b)
+			}
+		}
+	}
+	return img
+}
+
+func makeQuadCookieNRGBA() *image.NRGBA {
+	// 4x4 asymmetric projector cookie:
+	// top-left bright warm gold, bottom-right bright cyan, other quadrants dark.
+	img := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	for y := range 4 {
+		for x := range 4 {
+			switch {
+			case x < 2 && y < 2:
+				img.SetNRGBA(x, y, color.NRGBA{R: 255, G: 180, B: 40, A: 255})
+			case x >= 2 && y >= 2:
+				img.SetNRGBA(x, y, color.NRGBA{R: 40, G: 210, B: 255, A: 255})
+			default:
+				img.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: 255})
+			}
+		}
+	}
+	return img
+}
+
+func buildTestRayTracerForScene(t *testing.T, scene *Scene) *rayTracer {
+	t.Helper()
+	bvh, mats, err := buildSceneBVH(scene)
+	if err != nil {
+		t.Fatalf("buildSceneBVH: %v", err)
+	}
+	return &rayTracer{
+		bvh:         bvh,
+		tris:        bvh.tris,
+		materials:   mats,
+		maps:        bvh.maps,
+		triData:     bvh.triData,
+		lights:      scene.Lights,
+		spotCookies: buildSpotCookies(scene.Lights),
+	}
+}
+
+func TestCanUseFullRayQueryBakeFeatures(t *testing.T) {
+	tex := makeCheckerNRGBA(4, 4, color.NRGBA{R: 230, G: 80, B: 40, A: 255}, color.NRGBA{R: 40, G: 180, B: 220, A: 255})
+	vcQuad := makeQuadMesh(2, 2)
+	vcQuad.LinearColors = []math3d.Vec4{
+		{X: 1, Y: 0.2, Z: 0.2, W: 1},
+		{X: 0.2, Y: 1, Z: 0.2, W: 1},
+		{X: 0.2, Y: 0.2, Z: 1, W: 1},
+		{X: 1, Y: 1, Z: 0.2, W: 1},
+	}
+
+	supported := []struct {
+		name  string
+		scene *Scene
+	}{
+		{
+			name: "albedo_texture",
+			scene: &Scene{Meshes: []StaticMesh{{
+				Object: "floor", Mesh: makeQuadMesh(2, 2),
+				Material: Material{
+					BaseColor:        math3d.Vec3One(),
+					BaseColorTexture: tex,
+					UVTransform:      render3d.UVTransform{Scale: [2]float32{2, 2}, Offset: [2]float32{0.25, 0.5}},
+					Samplers: TextureSamplers{BaseColor: &render3d.SamplerOptions{
+						AddressU: gpu.AddressMirrorRepeat, AddressV: gpu.AddressClampToEdge,
+					}},
+				},
+			}}},
+		},
+		{
+			name: "emissive_texture",
+			scene: &Scene{Meshes: []StaticMesh{{
+				Object: "panel", Mesh: makeQuadMesh(2, 2),
+				Material: Material{
+					Emissive:        math3d.Vec3{X: 4, Y: 4, Z: 4},
+					EmissiveTexture: tex,
+					UVTransform:     render3d.UVTransform{Scale: [2]float32{1.5, 1.5}, Offset: [2]float32{0.1, 0.2}},
+					Samplers: TextureSamplers{Emissive: &render3d.SamplerOptions{
+						MagFilter: gpu.FilterNearest, AddressU: gpu.AddressRepeat, AddressV: gpu.AddressRepeat,
+					}},
+				},
+			}}},
+		},
+		{
+			name: "vertex_colors",
+			scene: &Scene{Meshes: []StaticMesh{{
+				Object: "vc", Mesh: vcQuad,
+				Material: Material{BaseColor: math3d.Vec3One(), VertexColors: true},
+			}}},
+		},
+		{
+			name: "triplanar",
+			scene: &Scene{Meshes: []StaticMesh{{
+				Object: "tri", Mesh: makeBoxMesh(1, 1, 1),
+				Material: Material{
+					BaseColor:        math3d.Vec3One(),
+					BaseColorTexture: tex,
+					Emissive:         math3d.Vec3{X: 1, Y: 1, Z: 1},
+					EmissiveTexture:  tex,
+					Triplanar:        true,
+					UVTransform:      render3d.UVTransform{Scale: [2]float32{0.5, 0.5}},
+				},
+			}}},
+		},
+		{
+			name: "spot_cookie",
+			scene: &Scene{
+				Meshes: []StaticMesh{{Object: "floor", Mesh: makeQuadMesh(2, 2), Material: Material{BaseColor: math3d.Vec3One()}}},
+				Lights: []StaticLight{{
+					Kind:           LightSpot,
+					Position:       math3d.Vec3{Y: 3},
+					Direction:      math3d.Vec3{Y: -1},
+					Color:          math3d.Vec3One(),
+					Intensity:      10,
+					OuterConeAngle: math3d.DegToRad(40),
+					Projector:      makeQuadCookieNRGBA(),
+				}},
+			},
+		},
+	}
+	for _, tc := range supported {
+		t.Run("supported/"+tc.name, func(t *testing.T) {
+			rt := buildTestRayTracerForScene(t, tc.scene)
+			if !rt.canUseFullRayQueryBake() {
+				t.Fatalf("expected canUseFullRayQueryBake() == true for %s, got fallback reason %q", tc.name, rt.rayQueryFallbackReason())
+			}
+		})
+	}
+
+	// Unsupported features must still fall back to CPU with a descriptive reason.
+	pointStrip := image.NewNRGBA(image.Rect(0, 0, 24, 4))
+	unsupported := []struct {
+		name  string
+		scene *Scene
+	}{
+		{
+			name: "alpha_blend",
+			scene: &Scene{Meshes: []StaticMesh{{
+				Object: "glass", Mesh: makeQuadMesh(2, 2),
+				Material: Material{BaseColor: math3d.Vec3One(), AlphaMode: render3d.AlphaBlend, Alpha: 0.5},
+			}}},
+		},
+		{
+			name: "point_cookie",
+			scene: &Scene{
+				Meshes: []StaticMesh{{Object: "floor", Mesh: makeQuadMesh(2, 2), Material: Material{BaseColor: math3d.Vec3One()}}},
+				Lights: []StaticLight{{
+					Kind: LightPoint, Position: math3d.Vec3{Y: 2}, Color: math3d.Vec3One(), Intensity: 5, Projector: pointStrip,
+				}},
+			},
+		},
+		{
+			name: "point_radius",
+			scene: &Scene{
+				Meshes: []StaticMesh{{Object: "floor", Mesh: makeQuadMesh(2, 2), Material: Material{BaseColor: math3d.Vec3One()}}},
+				Lights: []StaticLight{{
+					Kind: LightPoint, Position: math3d.Vec3{Y: 2}, Color: math3d.Vec3One(), Intensity: 5, Radius: 0.3,
+				}},
+			},
+		},
+		{
+			name: "area_spread",
+			scene: &Scene{
+				Meshes: []StaticMesh{{Object: "floor", Mesh: makeQuadMesh(2, 2), Material: Material{BaseColor: math3d.Vec3One()}}},
+				Lights: []StaticLight{{
+					Kind: LightArea, Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{Y: -1},
+					Width: 1, Height: 1, Color: math3d.Vec3One(), Intensity: 5, Spread: math3d.DegToRad(30),
+				}},
+			},
+		},
+	}
+	for _, tc := range unsupported {
+		t.Run("fallback/"+tc.name, func(t *testing.T) {
+			rt := buildTestRayTracerForScene(t, tc.scene)
+			if rt.canUseFullRayQueryBake() {
+				t.Fatalf("expected canUseFullRayQueryBake() == false for %s", tc.name)
+			}
+			if rt.rayQueryFallbackReason() == "" {
+				t.Fatalf("expected non-empty rayQueryFallbackReason() for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestRayQueryBakeTexturedVertexColorTriplanarSpotCookieMatchesCPU(t *testing.T) {
+	beforeRes := render3d.ResourceSummary()
+
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+	if !sr.Device().SupportsRayQuery() || !sr.Device().SupportsCompute() {
+		t.Fatal("software renderer is expected to support RayQuery and Compute")
+	}
+
+	compareLightmap := func(t *testing.T, scene *Scene, cpuOpts Options, maxRelMean, maxRelL2 float64) {
+		t.Helper()
+		cpuRes, err := Bake(scene, cpuOpts)
+		if err != nil {
+			t.Fatalf("CPU Bake: %v", err)
+		}
+		if cpuRes.Stats.Device != "cpu" {
+			t.Fatalf("CPU Bake reported Device=%q, want cpu", cpuRes.Stats.Device)
+		}
+		gpuOpts := cpuOpts
+		gpuOpts.GPUDevice = sr.Device()
+		gpuOpts.GPUWaiter = sr
+		gpuRes, err := Bake(scene, gpuOpts)
+		if err != nil {
+			t.Fatalf("GPU RayQuery Bake: %v", err)
+		}
+		if gpuRes.Stats.Device != "gpu-rayquery" || gpuRes.Stats.FallbackReason != "" {
+			t.Fatalf("expected GPU RayQuery bake, got Device=%q FallbackReason=%q", gpuRes.Stats.Device, gpuRes.Stats.FallbackReason)
+		}
+		if len(cpuRes.Atlases) != len(gpuRes.Atlases) || len(cpuRes.Atlases) == 0 {
+			t.Fatalf("atlas count mismatch: cpu=%d gpu=%d", len(cpuRes.Atlases), len(gpuRes.Atlases))
+		}
+		var sumCPU, sumGPU math3d.Vec3
+		var sumAbsDiff float64
+		covered := 0
+		for ai := range cpuRes.Atlases {
+			ca, ga := &cpuRes.Atlases[ai], &gpuRes.Atlases[ai]
+			for i, ok := range ca.Valid {
+				if !ok {
+					continue
+				}
+				if !ga.Valid[i] {
+					t.Fatalf("atlas %d texel %d valid on CPU but not GPU", ai, i)
+				}
+				c, g := ca.Irradiance[i], ga.Irradiance[i]
+				if !isFiniteVec3(g) {
+					t.Fatalf("atlas %d texel %d GPU irradiance is non-finite: %v", ai, i, g)
+				}
+				sumCPU = sumCPU.Add(c)
+				sumGPU = sumGPU.Add(g)
+				sumAbsDiff += float64(c.Sub(g).Len())
+				covered++
+			}
+		}
+		if covered == 0 {
+			t.Fatal("no covered texels baked")
+		}
+		meanCPU := sumCPU.Scale(1 / float32(covered))
+		meanGPU := sumGPU.Scale(1 / float32(covered))
+		relMeanErr := float64(meanCPU.Sub(meanGPU).Len()) / float64(max(meanCPU.Len(), 1e-4))
+		if relMeanErr > maxRelMean {
+			t.Fatalf("GPU mean irradiance %v deviates from CPU %v by %.2f%% (want <= %.1f%%)", meanGPU, meanCPU, relMeanErr*100, maxRelMean*100)
+		}
+		meanAbsDiff := sumAbsDiff / float64(covered)
+		if meanAbsDiff > float64(max(meanCPU.Len(), 1e-4))*maxRelL2 {
+			t.Fatalf("GPU per-texel mean L2 diff %v too large relative to mean %v (ratio %.2f%% > %.1f%%)",
+				meanAbsDiff, meanCPU.Len(), 100*meanAbsDiff/float64(max(meanCPU.Len(), 1e-4)), maxRelL2*100)
+		}
+	}
+
+	// 1. Direct-only spot cookie projection: deterministic (zero MC noise), verify tight agreement.
+	t.Run("spot_cookie_direct", func(t *testing.T) {
+		scene := &Scene{
+			Meshes: []StaticMesh{{
+				Object:   "floor",
+				Mesh:     makeQuadMesh(3, 3),
+				World:    math3d.Mat4Identity(),
+				Material: Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8}, Roughness: 1},
+			}},
+			Lights: []StaticLight{{
+				Kind:           LightSpot,
+				Position:       math3d.Vec3{X: 0, Y: 3.0, Z: 0},
+				Direction:      math3d.Vec3{X: 0, Y: -1, Z: 0},
+				Up:             math3d.Vec3{X: 0, Y: 0, Z: -1},
+				Color:          math3d.Vec3One(),
+				Intensity:      24,
+				Range:          12,
+				InnerConeAngle: math3d.DegToRad(30),
+				OuterConeAngle: math3d.DegToRad(45),
+				Projector:      makeQuadCookieNRGBA(),
+			}},
+		}
+		compareLightmap(t, scene, Options{
+			Resolution: 16, TexelsPerUnit: 2, Padding: 1,
+			Samples: 4, DirectOnly: true, Denoise: DenoiseNone, Dilation: 0, Seed: 11, Workers: 2,
+		}, 0.01, 0.02)
+	})
+
+	// 2. Combined scene: textured albedo (UVTransform + MirrorRepeat), textured emissive,
+	// vertex-colored bounce wall, triplanar-textured rotated box, and spot light projector cookie.
+	t.Run("combined_lightmap_and_probes", func(t *testing.T) {
+		albedoTex := makeCheckerNRGBA(4, 4,
+			color.NRGBA{R: 235, G: 60, B: 30, A: 255},
+			color.NRGBA{R: 200, G: 190, B: 40, A: 255},
+		)
+		emissiveTex := image.NewNRGBA(image.Rect(0, 0, 4, 2))
+		for y := range 2 {
+			for x := range 4 {
+				if x < 2 {
+					emissiveTex.SetNRGBA(x, y, color.NRGBA{R: 255, G: 120, B: 30, A: 255})
+				} else {
+					emissiveTex.SetNRGBA(x, y, color.NRGBA{R: 40, G: 160, B: 255, A: 255})
+				}
+			}
+		}
+		triTex := makeCheckerNRGBA(4, 4,
+			color.NRGBA{R: 50, G: 210, B: 90, A: 255},
+			color.NRGBA{R: 40, G: 90, B: 220, A: 255},
+		)
+
+		vcWall := makeQuadMesh(2, 3)
+		vcWall.LinearColors = []math3d.Vec4{
+			{X: 0.9, Y: 0.15, Z: 0.15, W: 1},
+			{X: 0.15, Y: 0.85, Z: 0.2, W: 1},
+			{X: 0.2, Y: 0.3, Z: 0.95, W: 1},
+			{X: 0.95, Y: 0.8, Z: 0.15, W: 1},
+		}
+
+		scene := &Scene{
+			Meshes: []StaticMesh{
+				{
+					Object:   "floor",
+					Mesh:     makeQuadMesh(4, 4),
+					World:    math3d.Mat4Identity(),
+					Material: Material{BaseColor: math3d.Vec3{X: 0.75, Y: 0.75, Z: 0.75}, Roughness: 1},
+				},
+				{
+					Object: "textured_wall",
+					Mesh:   makeQuadMesh(2, 4),
+					World:  math3d.Translate(math3d.Vec3{X: -3.5, Y: 2, Z: 0}).Mul(math3d.RotateZ(-math.Pi / 2)),
+					Material: Material{
+						BaseColor:        math3d.Vec3One(),
+						BaseColorTexture: albedoTex,
+						UVTransform:      render3d.UVTransform{Scale: [2]float32{2.0, 1.5}, Offset: [2]float32{0.25, 0.1}},
+						Samplers: TextureSamplers{BaseColor: &render3d.SamplerOptions{
+							AddressU: gpu.AddressMirrorRepeat,
+							AddressV: gpu.AddressClampToEdge,
+						}},
+						DoubleSided: true,
+						Roughness:   1,
+					},
+				},
+				{
+					Object: "vc_wall",
+					Mesh:   vcWall,
+					World:  math3d.Translate(math3d.Vec3{X: 0, Y: 2, Z: -3.5}).Mul(math3d.RotateX(math.Pi / 2)),
+					Material: Material{
+						BaseColor:    math3d.Vec3{X: 0.9, Y: 0.9, Z: 0.9},
+						VertexColors: true,
+						DoubleSided:  true,
+						Roughness:    1,
+					},
+				},
+				{
+					Object: "triplanar_box",
+					Mesh:   makeBoxMesh(0.7, 1.0, 0.7),
+					World:  math3d.Translate(math3d.Vec3{X: 1.0, Y: 1.0, Z: 0.5}).Mul(math3d.RotateY(0.6)),
+					Material: Material{
+						BaseColor:        math3d.Vec3One(),
+						BaseColorTexture: triTex,
+						Triplanar:        true,
+						UVTransform:      render3d.UVTransform{Scale: [2]float32{0.75, 0.75}, Offset: [2]float32{0.1, 0.2}},
+						Roughness:        1,
+					},
+				},
+				{
+					Object: "textured_emissive",
+					Mesh:   makeQuadMesh(1.0, 1.0),
+					World:  math3d.Translate(math3d.Vec3{X: -1.0, Y: 3.0, Z: 0.5}).Mul(math3d.RotateX(math.Pi)),
+					Material: Material{
+						Emissive:        math3d.Vec3{X: 3.5, Y: 3.5, Z: 3.5},
+						EmissiveTexture: emissiveTex,
+						UVTransform:     render3d.UVTransform{Scale: [2]float32{1.0, 1.0}, Offset: [2]float32{0.1, 0.0}},
+						Roughness:       1,
+					},
+				},
+			},
+			Lights: []StaticLight{
+				{
+					Kind:      LightDirectional,
+					Direction: math3d.Vec3{X: -0.4, Y: -1.0, Z: -0.3}.Norm(),
+					Color:     math3d.Vec3{X: 1.0, Y: 0.95, Z: 0.9},
+					Intensity: 2.5,
+				},
+				{
+					Kind:           LightSpot,
+					Position:       math3d.Vec3{X: 1.5, Y: 3.2, Z: 1.2},
+					Direction:      math3d.Vec3{X: -0.3, Y: -1.0, Z: -0.3}.Norm(),
+					Up:             math3d.Vec3{X: 0, Y: 0, Z: -1},
+					Color:          math3d.Vec3One(),
+					Intensity:      18.0,
+					Range:          10.0,
+					InnerConeAngle: math3d.DegToRad(20),
+					OuterConeAngle: math3d.DegToRad(40),
+					Projector:      makeQuadCookieNRGBA(),
+				},
+			},
+			Sky: Sky{
+				Enabled:    true,
+				SolidColor: math3d.Vec3{X: 0.15, Y: 0.2, Z: 0.3},
+				Intensity:  0.8,
+			},
+		}
+
+		compareLightmap(t, scene, Options{
+			Resolution: 16, TexelsPerUnit: 2, Padding: 1,
+			Samples: 16, Bounces: 2, Directional: true,
+			Denoise: DenoiseNone, Dilation: 0, Seed: 73, Workers: 2,
+		}, 0.08, 0.18)
+
+		// Verify BakeLightProbeGrid also runs on GPU RayQuery and matches CPU.
+		bvh, _, err := buildSceneBVH(scene)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bounds := math3d.AABB{
+			Min: math3d.Vec3{X: -2.0, Y: 0.6, Z: -2.0},
+			Max: math3d.Vec3{X: 2.0, Y: 2.2, Z: 2.0},
+		}
+		counts := [3]int{2, 2, 2}
+		probeCPUOpts := Options{ProbeSamples: 64, Bounces: 2, Seed: 73, Workers: 2}
+		cpuGrid, err := BakeLightProbeGrid(bvh, scene, bounds, counts, probeCPUOpts)
+		if err != nil {
+			t.Fatalf("CPU BakeLightProbeGrid: %v", err)
+		}
+		probeGPUOpts := probeCPUOpts
+		probeGPUOpts.GPUDevice = sr.Device()
+		probeGPUOpts.GPUWaiter = sr
+		gpuGrid, err := BakeLightProbeGrid(bvh, scene, bounds, counts, probeGPUOpts)
+		if err != nil {
+			t.Fatalf("GPU BakeLightProbeGrid: %v", err)
+		}
+		dirs := []math3d.Vec3{{X: 1}, {X: -1}, {Y: 1}, {Y: -1}, {Z: 1}, {Z: -1}}
+		var totalCPU, totalDiff float64
+		for i := range cpuGrid.Probes {
+			for _, d := range dirs {
+				c := cpuGrid.Probes[i].Evaluate(d)
+				g := gpuGrid.Probes[i].Evaluate(d)
+				for ch := range 3 {
+					if math.IsNaN(float64(g[ch])) || math.IsInf(float64(g[ch]), 0) {
+						t.Fatalf("probe %d dir %v non-finite GPU irradiance %v", i, d, g)
+					}
+					totalCPU += math.Abs(float64(c[ch]))
+					totalDiff += math.Abs(float64(c[ch] - g[ch]))
+				}
+			}
+		}
+		if totalCPU <= 0 || totalDiff > 0.12*totalCPU {
+			t.Fatalf("GPU RayQuery textured probe grid differed from CPU: diff=%v total=%v (%.2f%%)",
+				totalDiff, totalCPU, 100*totalDiff/max(totalCPU, 1e-6))
+		}
+	})
+
+	afterRes := render3d.ResourceSummary()
+	if afterRes != beforeRes {
+		t.Fatalf("render3d.Resources() leaked: before=%+v after=%+v", beforeRes, afterRes)
+	}
+}
