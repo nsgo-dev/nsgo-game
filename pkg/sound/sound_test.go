@@ -429,7 +429,7 @@ func TestACrossfadeEndsWithOnlyTheNewTrackAtFullGroupVolume(t *testing.T) {
 	expectPlayer(t, m.player(t, 0), true, 0.5)
 	m.app.Advance(500 * time.Millisecond)
 	a := m.player(t, 0)
-	if !a.Playing || !b.Playing || math.Abs(float64(a.Volume+b.Volume-0.5)) > 0.02 || a.Volume < 0.2 || a.Volume > 0.3 {
+	if !a.Playing || !b.Playing || !(math.Abs(float64(a.Volume+b.Volume-0.5)) <= 0.02) || a.Volume < 0.2 || !(a.Volume <= 0.3) {
 		t.Fatalf("halfway: a at %v playing %v, b at %v playing %v; want both near 0.25", a.Volume, a.Playing, b.Volume, b.Playing)
 	}
 

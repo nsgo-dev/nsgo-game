@@ -22,7 +22,7 @@ func onePlayer(t *testing.T, app *nsgotest.App, uri string) *nsgotest.AudioPlaye
 
 func nearBeat(t *testing.T, im *sound.InteractiveMusic, want float64) {
 	t.Helper()
-	if got := im.Beat(); math.Abs(got-want) > 1e-6 {
+	if got := im.Beat(); !(math.Abs(got-want) <= 1e-6) {
 		t.Fatalf("Beat() = %v, want %v", got, want)
 	}
 }
@@ -196,7 +196,7 @@ func TestInteractiveSameBarWrapsByWholeBars(t *testing.T) {
 	nearBeat(t, im, 12)
 	h.app.Advance(500 * time.Millisecond)
 	nearBeat(t, im, 14)
-	if bar, inBar := im.Bar(); bar != 3 || math.Abs(inBar-2) > 1e-6 {
+	if bar, inBar := im.Bar(); bar != 3 || !(math.Abs(inBar-2) <= 1e-6) {
 		t.Fatalf("Bar() = %d, %v, want 3, 2", bar, inBar)
 	}
 }

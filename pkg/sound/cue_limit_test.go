@@ -170,7 +170,7 @@ func TestCueSequentialPicksInOrder(t *testing.T) {
 	var got []int
 	for range 7 {
 		pick := cue.Pick()
-		if pick.Pitch < 0.9 || pick.Pitch > 1.1 {
+		if pick.Pitch < 0.9 || !(pick.Pitch <= 1.1) {
 			t.Fatalf("pitch %v outside [0.9, 1.1]", pick.Pitch)
 		}
 		got = append(got, pick.Index)

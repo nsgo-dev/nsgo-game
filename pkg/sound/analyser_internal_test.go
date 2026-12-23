@@ -31,7 +31,7 @@ func TestAnalyserFFTExactParseval(t *testing.T) {
 		}
 		freqEnergy /= float64(n)
 
-		if diff := math.Abs(timeEnergy - freqEnergy); diff > 1e-9*timeEnergy {
+		if diff := math.Abs(timeEnergy - freqEnergy); !(diff <= 1e-9*timeEnergy) {
 			t.Fatalf("FFTSize=%d Parseval mismatch: time=%.12f freq=%.12f diff=%g", n, timeEnergy, freqEnergy, diff)
 		}
 	}

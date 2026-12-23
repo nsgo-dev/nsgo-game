@@ -162,7 +162,7 @@ func TestRealtimeMixerLiveSetGroupEffectsWithoutRebaking(t *testing.T) {
 	mixer.SetGroupEffects("sfx", sound.LookaheadLimiter(-12, 50))
 	limited := renderBlocks(out, 12, 256, 2)
 	ceiling := math.Pow(10, -12.0/20)
-	if p := peakFloat32(limited[len(limited)/2:]); p > ceiling*1.03 {
+	if p := peakFloat32(limited[len(limited)/2:]); !(p <= ceiling*1.03) {
 		t.Fatalf("mid-playback LookaheadLimiter(-12) peak = %v, exceeds ceiling %v", p, ceiling)
 	}
 
@@ -298,12 +298,12 @@ func TestRealtimeMixerLivePlayback3DCutoffPanAndDoppler(t *testing.T) {
 		leftCh[i] = approachStereo[i*2]
 		rightCh[i] = approachStereo[i*2+1]
 	}
-	if rmsFloat32(leftCh) > 1e-4 || rmsFloat32(rightCh) < 0.3 {
+	if !(rmsFloat32(leftCh) <= 1e-4) || rmsFloat32(rightCh) < 0.3 {
 		t.Fatalf("full-right pan energy unexpected: left=%v right=%v", rmsFloat32(leftCh), rmsFloat32(rightCh))
 	}
 	approachHz := zeroCrossingHz32(rightCh, sr)
 	wantApproachHz := 440.0 * float64(pbDop.Rate())
-	if math.Abs(approachHz-wantApproachHz) > 25 {
+	if !(math.Abs(approachHz-wantApproachHz) <= 25) {
 		t.Fatalf("approaching Doppler pitch = %.1f Hz, want ~%.1f Hz (rate=%v)", approachHz, wantApproachHz, pbDop.Rate())
 	}
 
@@ -315,7 +315,7 @@ func TestRealtimeMixerLivePlayback3DCutoffPanAndDoppler(t *testing.T) {
 	}
 	recedeHz := zeroCrossingHz32(rightCh, sr)
 	wantRecedeHz := 440.0 * float64(pbDop.Rate())
-	if math.Abs(recedeHz-wantRecedeHz) > 25 || !(recedeHz < 400) {
+	if !(math.Abs(recedeHz-wantRecedeHz) <= 25) || !(recedeHz < 400) {
 		t.Fatalf("receding Doppler pitch = %.1f Hz, want ~%.1f Hz (< 400)", recedeHz, wantRecedeHz)
 	}
 	pbDop.Stop()
@@ -483,7 +483,7 @@ func TestRealtimeMixerLifecyclePauseSuspendInterruptMonoAndDecodeHook(t *testing
 	mixer.SetMono(true)
 	monoBuf := renderBlocks(out, 2, 256, 2)
 	for i := 0; i < len(monoBuf); i += 2 {
-		if math.Abs(float64(monoBuf[i]-monoBuf[i+1])) > 1e-6 {
+		if !(math.Abs(float64(monoBuf[i]-monoBuf[i+1])) <= 1e-6) {
 			t.Fatalf("mono frame %d L=%v != R=%v", i/2, monoBuf[i], monoBuf[i+1])
 		}
 	}
@@ -499,7 +499,7 @@ func TestRealtimeMixerLifecyclePauseSuspendInterruptMonoAndDecodeHook(t *testing
 	}
 	pausedBuf := renderBlocks(out, 2, 256, 2)
 	// First ~2 ms smoothly ramps to zero (no pause click); subsequent block must be completely silent.
-	if peakFloat32(pausedBuf[len(pausedBuf)/2:]) > 1e-6 {
+	if !(peakFloat32(pausedBuf[len(pausedBuf)/2:]) <= 1e-6) {
 		t.Fatalf("gameplay sfx was not silenced during SetPaused(true): peak=%v", peakFloat32(pausedBuf[len(pausedBuf)/2:]))
 	}
 	if !uiFX.Play(audio.Voice{Loop: true, Volume: 1}) {
@@ -725,7 +725,7 @@ func TestPlaySectionsSingleSectionAppliesBusDSPOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeWAV baked player source: %v", err)
 	}
-	if p := peak(gotSamples); math.Abs(p-0.4) > 0.02 {
+	if p := peak(gotSamples); !(math.Abs(p-0.4) <= 0.02) {
 		t.Fatalf("hardware PlaySections single-loop peak = %v, want ~0.4 (single Gain(0.5), not double-baked 0.2)", p)
 	}
 
@@ -738,12 +738,12 @@ func TestPlaySectionsSingleSectionAppliesBusDSPOnce(t *testing.T) {
 	rtMusic := rtMixer.Music("music")
 	rtMusic.PlaySections(audio.Source{}, audio.Source{Data: rawWAV}, 0)
 	rendered := renderBlocks(rtOut, 4, 256, 2)
-	if p := peakFloat32(rendered); math.Abs(p-0.4) > 0.02 {
+	if p := peakFloat32(rendered); !(math.Abs(p-0.4) <= 0.02) {
 		t.Fatalf("realtime PlaySections single-loop peak = %v, want ~0.4 (single live Gain(0.5), not double-processed 0.2)", p)
 	}
 	rtMusic.PlaySections(audio.Source{Data: rawWAV}, audio.Source{}, 0)
 	renderedIntro := renderBlocks(rtOut, 4, 256, 2)
-	if p := peakFloat32(renderedIntro); math.Abs(p-0.4) > 0.02 {
+	if p := peakFloat32(renderedIntro); !(math.Abs(p-0.4) <= 0.02) {
 		t.Fatalf("realtime PlaySections single-intro peak = %v, want ~0.4", p)
 	}
 }
@@ -776,7 +776,7 @@ func TestRealtimeMusicPlayLoopedRangeSkipsPaddingAfterLoopEnd(t *testing.T) {
 	if silent := countSilentFrames(rendered); silent != 0 {
 		t.Fatalf("PlayLoopedRange rendered %d silent frames, want 0 (padding after the loop end played)", silent)
 	}
-	if p := peakFloat32(rendered); math.Abs(p-0.5) > 0.02 {
+	if p := peakFloat32(rendered); !(math.Abs(p-0.5) <= 0.02) {
 		t.Fatalf("PlayLoopedRange peak = %v, want ~0.5", p)
 	}
 }

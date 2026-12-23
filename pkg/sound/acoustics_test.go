@@ -168,7 +168,7 @@ func TestPlayback3DWallOcclusionSmoothWithoutZipperClicks(t *testing.T) {
 				t.Fatalf("expected smooth intermediate gain after 1 step, got %v (open=%v)", g, openGain)
 			}
 		}
-		if g > prevGain+1e-4 {
+		if !(g <= prevGain+1e-4) {
 			t.Fatalf("gain increased unexpectedly during occlusion step %d: %v -> %v", step, prevGain, g)
 		}
 		prevGain = g
@@ -183,7 +183,7 @@ func TestPlayback3DWallOcclusionSmoothWithoutZipperClicks(t *testing.T) {
 		}
 	}
 	wantGain := openGain * sound.AcousticMaterialConcrete.Transmission
-	if math.Abs(float64(pb.Gain()-wantGain)) > 0.02 {
+	if !(math.Abs(float64(pb.Gain()-wantGain)) <= 0.02) {
 		t.Fatalf("occluded Gain = %v, want ~%v", pb.Gain(), wantGain)
 	}
 	if !(pb.CutoffHz() > 400 && pb.CutoffHz() < 650) {
@@ -451,10 +451,10 @@ func TestAcousticPortalRoutingPanShiftOpennessAndClosing(t *testing.T) {
 	if pb.AcousticState().ViaPortal {
 		t.Fatal("expected ViaPortal=false after re-closing door")
 	}
-	if math.Abs(float64(pb.AcousticState().DirectGain-closedGain)) > 0.02 {
+	if !(math.Abs(float64(pb.AcousticState().DirectGain-closedGain)) <= 0.02) {
 		t.Fatalf("re-closed DirectGain = %v, want ~%v", pb.AcousticState().DirectGain, closedGain)
 	}
-	if math.Abs(float64(pb.Pan()-closedPan)) > 0.05 {
+	if !(math.Abs(float64(pb.Pan()-closedPan)) <= 0.05) {
 		t.Fatalf("re-closed Pan = %v, want ~%v", pb.Pan(), closedPan)
 	}
 
@@ -473,7 +473,7 @@ func TestAcousticPortalRoutingPanShiftOpennessAndClosing(t *testing.T) {
 		Openness: 0.8,
 	})
 	stMulti := eng.Evaluate(listener, sound.V3(-2, 0, -20), sound.Spatial3DOptions{})
-	if !stMulti.ViaPortal || math.Abs(float64(stMulti.PortalOpenness-0.8)) > 0.02 {
+	if !stMulti.ViaPortal || !(math.Abs(float64(stMulti.PortalOpenness-0.8)) <= 0.02) {
 		t.Fatalf("multi-room portal path = %+v, want ViaPortal=true PortalOpenness~0.8", stMulti)
 	}
 	if !(stMulti.ApparentPosition.X > 1.0) {
@@ -521,7 +521,7 @@ func TestEarlyReflectionsDistanceAbsorptionImpulseAndZeroAllocs(t *testing.T) {
 	if len(rayTaps) < 4 || len(rayTaps) > 6 {
 		t.Fatalf("rayTaps len = %d, want in [4, 6]", len(rayTaps))
 	}
-	if math.Abs(rayTaps[0].Delay.Seconds()-0.020) > 0.002 {
+	if !(math.Abs(rayTaps[0].Delay.Seconds()-0.020) <= 0.002) {
 		t.Fatalf("closest ray reflection delay = %v, want ~20ms", rayTaps[0].Delay)
 	}
 
@@ -560,7 +560,7 @@ func TestEarlyReflectionsDistanceAbsorptionImpulseAndZeroAllocs(t *testing.T) {
 		t.Fatalf("40ms centered reflection: L=%v R=%v", l40, r40)
 	}
 	l5, r5 := energyAround(5)
-	if l5 > 1e-6 || r5 > 1e-6 {
+	if !(l5 <= 1e-6) || !(r5 <= 1e-6) {
 		t.Fatalf("unexpected energy at 5ms before first tap: L=%v R=%v", l5, r5)
 	}
 
@@ -677,7 +677,7 @@ func TestWetSendSyncOnPauseMuteAndBusSendChanges(t *testing.T) {
 
 	// 1. SetPaused(true) must immediately silence wet send (no full-volume reverb leak).
 	mixer.SetPaused(true)
-	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); rms > 1e-6 {
+	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); !(rms <= 1e-6) {
 		t.Fatalf("SetPaused(true) leaked wet reverb audio: RMS = %v, want 0", rms)
 	}
 	mixer.SetPaused(false)
@@ -687,7 +687,7 @@ func TestWetSendSyncOnPauseMuteAndBusSendChanges(t *testing.T) {
 
 	// 2. SetMaster(0) must immediately silence wet send.
 	mixer.SetMaster(0)
-	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); rms > 1e-6 {
+	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); !(rms <= 1e-6) {
 		t.Fatalf("SetMaster(0) leaked wet reverb audio: RMS = %v, want 0", rms)
 	}
 	mixer.SetMaster(1)
@@ -697,7 +697,7 @@ func TestWetSendSyncOnPauseMuteAndBusSendChanges(t *testing.T) {
 
 	// 3. SetVolume("sfx", 0) must immediately silence wet send.
 	mixer.SetVolume("sfx", 0)
-	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); rms > 1e-6 {
+	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); !(rms <= 1e-6) {
 		t.Fatalf("SetVolume(sfx, 0) leaked wet reverb audio: RMS = %v, want 0", rms)
 	}
 	mixer.SetVolume("sfx", 1)
@@ -707,7 +707,7 @@ func TestWetSendSyncOnPauseMuteAndBusSendChanges(t *testing.T) {
 
 	// 4. Clearing bus send via SetBusSend("sfx", "reverb", 0) while still playing must immediately silence wet send.
 	mixer.SetBusSend("sfx", "reverb", 0)
-	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); rms > 1e-6 {
+	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); !(rms <= 1e-6) {
 		t.Fatalf("SetBusSend(sfx, reverb, 0) leaked wet reverb audio while playing: RMS = %v, want 0", rms)
 	}
 	mixer.SetBusSend("sfx", "reverb", 0.8)
@@ -743,14 +743,14 @@ func TestEarlyReflectionFadeOutStaleRingAndNaNRecovery(t *testing.T) {
 		t.Fatalf("expected smooth crossfade-out on disable (first sample should carry fading reflection), got %v", fadeBlock[0])
 	}
 	// After fade completes (~240 frames at 48kHz), tail samples must be silent.
-	if math.Abs(float64(fadeBlock[len(fadeBlock)-2])) > 1e-4 {
+	if !(math.Abs(float64(fadeBlock[len(fadeBlock)-2])) <= 1e-4) {
 		t.Fatalf("expected fade-out to reach silence by end of 5.3ms block, got %v", fadeBlock[len(fadeBlock)-2])
 	}
 
 	// Now re-enable early reflections with silence input: stale old-room samples MUST NOT replay!
 	mixer.SetEarlyReflections(0.9, tap...)
 	reEnabled := renderBlocks(out, 4, 256, 2)
-	if rms := rmsFloat32(reEnabled); rms > 1e-6 {
+	if rms := rmsFloat32(reEnabled); !(rms <= 1e-6) {
 		t.Fatalf("re-enabling early reflections replayed stale old-room samples: RMS = %v, want 0", rms)
 	}
 

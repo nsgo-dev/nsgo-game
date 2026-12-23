@@ -172,7 +172,7 @@ transitions:
 
 	// Halfway through explore's 0.5s fadeOut.
 	h.app.Advance(250 * time.Millisecond)
-	if vol := exploreSound.Playbacks[0].Volume; vol <= 0.2 || vol >= 0.8 {
+	if vol := exploreSound.Playbacks[0].Volume; vol <= 0.2 || !(vol < 0.8) {
 		t.Fatalf("explore mid-fadeOut volume = %v, want near 0.5", vol)
 	}
 
@@ -194,7 +194,7 @@ transitions:
 	// Smoothly fade in the lead stem over 400ms.
 	im.FadeStemVolume("combat", 1, 0.8, 400*time.Millisecond)
 	h.app.Advance(200 * time.Millisecond)
-	if v := leadSound.Playbacks[0].Volume; v < 0.25 || v > 0.55 {
+	if v := leadSound.Playbacks[0].Volume; v < 0.25 || !(v <= 0.55) {
 		t.Fatalf("lead stem mid-fade volume = %v, want near 0.4", v)
 	}
 	h.app.Advance(250 * time.Millisecond)
@@ -495,7 +495,7 @@ func TestInteractivePlaylistDeterministicShuffleLinearAndCrossfade(t *testing.T)
 	if t1Sound.Playbacks[0].Ended {
 		t.Fatal("t1 ended before crossfade finished")
 	}
-	if v := t2Sound.Playbacks[0].Volume; v < 0.25 || v > 0.75 {
+	if v := t2Sound.Playbacks[0].Volume; v < 0.25 || !(v <= 0.75) {
 		t.Fatalf("t2 mid-crossfade volume = %v, want near 0.5", v)
 	}
 	h.app.Advance(250 * time.Millisecond)
@@ -731,10 +731,10 @@ func TestInteractiveBusDuckingStopCallbackAndCancelToCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.app.Advance(500 * time.Millisecond)
-	if beat := im.Beat(); math.Abs(beat-1) > 1e-2 {
+	if beat := im.Beat(); !(math.Abs(beat-1) <= 1e-2) {
 		t.Fatalf("Beat() = %v, want 1", beat)
 	}
-	if bar, inBar := im.Bar(); bar != 0 || math.Abs(inBar-1) > 1e-2 {
+	if bar, inBar := im.Bar(); bar != 0 || !(math.Abs(inBar-1) <= 1e-2) {
 		t.Fatalf("Bar() = (%d, %v), want (0, 1)", bar, inBar)
 	}
 
@@ -817,7 +817,7 @@ func TestInteractiveScheduledPauseKeepsBarAlignmentWithAudio(t *testing.T) {
 	h.app.Advance(500 * time.Millisecond)
 	h.mixer.SetPaused(true)
 	h.app.Advance(3 * time.Second)
-	if beat := im.Beat(); math.Abs(beat-7) > 1e-2 {
+	if beat := im.Beat(); !(math.Abs(beat-7) <= 1e-2) {
 		t.Fatalf("Beat() while paused = %v, want 7 (in step with the silent audio)", beat)
 	}
 	if !slices.Equal(beats, []int{0, 1}) {

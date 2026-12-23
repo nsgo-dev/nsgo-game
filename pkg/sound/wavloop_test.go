@@ -283,11 +283,11 @@ func TestRealtimePlayAuthoredLoopReturnsToTheAuthoredFrame(t *testing.T) {
 	}
 	played := left[first:]
 	introLevel, loopLevel := played[start/2], played[start+100]
-	if !(loopLevel > 0) || math.Abs(float64(introLevel/loopLevel)-0.5) > 1e-3 {
+	if !(loopLevel > 0) || !(math.Abs(float64(introLevel/loopLevel)-0.5) <= 1e-3) {
 		t.Fatalf("intro level %v and loop level %v, want the loop at twice the intro", introLevel, loopLevel)
 	}
 	for f := start; f < len(played); f++ {
-		if math.Abs(float64(played[f]-loopLevel)) > 1e-4 {
+		if !(math.Abs(float64(played[f]-loopLevel)) <= 1e-4) {
 			t.Fatalf("frame %d = %v, want the loop's level %v: playback left the loop (intro %v)", f, played[f], loopLevel, introLevel)
 		}
 	}

@@ -46,7 +46,7 @@ func TestPCMStreamSPSCRoundTripAndBounds(t *testing.T) {
 	if out[7] != 0 || out[8] != 0 {
 		t.Fatalf("non-finite samples were not sanitized: out[7]=%v out[8]=%v", out[7], out[8])
 	}
-	if math.Abs(float64(out[10]-0.05)) > 1e-6 {
+	if !(math.Abs(float64(out[10]-0.05)) <= 1e-6) {
 		t.Fatalf("out[10] = %v, want 0.05", out[10])
 	}
 	if n := st.Read(out[:16]); n != 0 {
@@ -363,7 +363,7 @@ func TestPCMStreamStereoWraparoundExtremeFloatClampAndCloseDrain(t *testing.T) {
 	mixer.RenderSoftware(buf)
 	// Mid-block check: L ≈ +0.6, R ≈ -0.3 (and finite).
 	midL, midR := buf[80*2], buf[80*2+1]
-	if math.Abs(float64(midL-0.6)) > 0.05 || math.Abs(float64(midR+0.3)) > 0.05 {
+	if !(math.Abs(float64(midL-0.6)) <= 0.05) || !(math.Abs(float64(midR+0.3)) <= 0.05) {
 		t.Fatalf("stereo resampled mid-block = (%v, %v), want (~0.6, ~-0.3)", midL, midR)
 	}
 	// Drain remaining frames -> playback finishes cleanly.

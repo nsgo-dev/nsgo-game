@@ -109,10 +109,10 @@ func TestHRTFAzimuth90ProducesMeasurableITDAndFrequencyDependentILD(t *testing.T
 	// 1. Theoretical Woodworth-Schlosberg ITD and measured impulse-response ITD at ±90° (~0.6-0.7 ms).
 	itdPlus90 := ds.ITDSeconds(90, 0) * 1000.0
 	itdMinus90 := ds.ITDSeconds(-90, 0) * 1000.0
-	if itdPlus90 < 0.60 || itdPlus90 > 0.70 {
+	if itdPlus90 < 0.60 || !(itdPlus90 <= 0.70) {
 		t.Fatalf("ITDSeconds(+90°, 0°) = %.4f ms, want in [0.60, 0.70] ms", itdPlus90)
 	}
-	if math.Abs(itdPlus90+itdMinus90) > 1e-6 {
+	if !(math.Abs(itdPlus90+itdMinus90) <= 1e-6) {
 		t.Fatalf("ITD symmetry broken: +90°=%.4f ms, -90°=%.4f ms", itdPlus90, itdMinus90)
 	}
 
@@ -120,10 +120,10 @@ func TestHRTFAzimuth90ProducesMeasurableITDAndFrequencyDependentILD(t *testing.T
 	irLeft := captureHRTFImpulse(sr, -90, 0, 256)
 	measRightMs := measureImpulseITDMs(irRight, sr)
 	measLeftMs := measureImpulseITDMs(irLeft, sr)
-	if measRightMs < 0.60 || measRightMs > 0.70 {
+	if measRightMs < 0.60 || !(measRightMs <= 0.70) {
 		t.Fatalf("measured ITD at +90° = %.4f ms, want in [0.60, 0.70] ms", measRightMs)
 	}
-	if measLeftMs > -0.60 || measLeftMs < -0.70 {
+	if !(measLeftMs <= -0.60) || measLeftMs < -0.70 {
 		t.Fatalf("measured ITD at -90° = %.4f ms, want in [-0.70, -0.60] ms", measLeftMs)
 	}
 
@@ -138,11 +138,11 @@ func TestHRTFAzimuth90ProducesMeasurableITDAndFrequencyDependentILD(t *testing.T
 		{"below", 0, -90},
 	} {
 		ir := captureHRTFImpulse(sr, tc.az, tc.el, 256)
-		if itd := math.Abs(measureImpulseITDMs(ir, sr)); itd > 0.02 {
+		if itd := math.Abs(measureImpulseITDMs(ir, sr)); !(itd <= 0.02) {
 			t.Fatalf("%s measured ITD = %.4f ms, want ~0 ms", tc.name, itd)
 		}
 		for n := range 256 {
-			if diff := math.Abs(float64(ir[n*2] - ir[n*2+1])); diff > 1e-5 {
+			if diff := math.Abs(float64(ir[n*2] - ir[n*2+1])); !(diff <= 1e-5) {
 				t.Fatalf("%s frame %d L=%v != R=%v (diff=%v)", tc.name, n, ir[n*2], ir[n*2+1], diff)
 			}
 		}
@@ -165,7 +165,7 @@ func TestHRTFAzimuth90ProducesMeasurableITDAndFrequencyDependentILD(t *testing.T
 		}
 		ildLeft[i] = 20.0 * math.Log10(lL/rL)
 
-		if math.Abs(ildRight[i]-ildLeft[i]) > 0.05 {
+		if !(math.Abs(ildRight[i]-ildLeft[i]) <= 0.05) {
 			t.Fatalf("ILD symmetry at %.0f Hz: +90°=%.2f dB vs -90°=%.2f dB", f, ildRight[i], ildLeft[i])
 		}
 	}
@@ -239,10 +239,10 @@ func TestHRTFFrontBackAndAboveBelowSpectralDistinction(t *testing.T) {
 
 	// Zenith (+90°) and nadir (-90°) poles must be azimuth-invariant (no singularity at poles).
 	for i := range irZenith0 {
-		if math.Abs(float64(irZenith0[i]-irZenith90[i])) > 1e-5 {
+		if !(math.Abs(float64(irZenith0[i]-irZenith90[i])) <= 1e-5) {
 			t.Fatalf("zenith pole not azimuth-invariant at sample %d: az=0 (%v) != az=90 (%v)", i, irZenith0[i], irZenith90[i])
 		}
-		if math.Abs(float64(irNadir0[i]-irNadir90[i])) > 1e-5 || math.Abs(float64(irNadir0[i]-irNadirM135[i])) > 1e-5 {
+		if !(math.Abs(float64(irNadir0[i]-irNadir90[i])) <= 1e-5) || !(math.Abs(float64(irNadir0[i]-irNadirM135[i])) <= 1e-5) {
 			t.Fatalf("nadir pole not azimuth-invariant at sample %d: az=0 (%v), az=90 (%v), az=-135 (%v)", i, irNadir0[i], irNadir90[i], irNadirM135[i])
 		}
 	}
@@ -294,7 +294,7 @@ func TestHRTFContinuous360AzimuthAndElevationSweepsClickFreeAndZeroAllocs(t *tes
 			}
 		}
 		// Click-free bound: smooth sweep step stays well under 0.15 (a click/discontinuity jumps >0.3-0.8).
-		if maxJump > max(0.15, naturalMaxStep*5.0) {
+		if !(maxJump <= max(0.15, naturalMaxStep*5.0)) {
 			t.Fatalf("%s max sample-to-sample jump = %.4f (natural sine step %.4f), indicates click/zipper noise",
 				name, maxJump, naturalMaxStep)
 		}
@@ -373,11 +373,11 @@ func TestHRTFMonoAccessibilityBypassAcrossVoicesMixerAndSystemEnv(t *testing.T) 
 	src[0] = 0.75
 	dst := make([]float32, 256)
 	bv.ProcessMono(dst, src)
-	if math.Abs(float64(dst[0]-0.75)) > 1e-6 || math.Abs(float64(dst[1]-0.75)) > 1e-6 {
+	if !(math.Abs(float64(dst[0]-0.75)) <= 1e-6) || !(math.Abs(float64(dst[1]-0.75)) <= 1e-6) {
 		t.Fatalf("mono bypass impulse sample 0 = (%v, %v), want (0.75, 0.75) with zero ITD/FIR coloring", dst[0], dst[1])
 	}
 	for i := 2; i < len(dst); i++ {
-		if math.Abs(float64(dst[i])) > 1e-6 {
+		if !(math.Abs(float64(dst[i])) <= 1e-6) {
 			t.Fatalf("mono bypass impulse left non-zero tail at %d: %v", i, dst[i])
 		}
 	}
@@ -399,7 +399,7 @@ func TestHRTFMonoAccessibilityBypassAcrossVoicesMixerAndSystemEnv(t *testing.T) 
 	impStereo[0], impStereo[1] = 0.8, 0.8
 	mixStereo := make([]float32, len(impStereo))
 	sm.MixVoice(mixStereo, impStereo, "sfx", voice)
-	if itd := measureImpulseITDMs(mixStereo, sr); itd < 0.60 || itd > 0.70 {
+	if itd := measureImpulseITDMs(mixStereo, sr); itd < 0.60 || !(itd <= 0.70) {
 		t.Fatalf("SoftwareMixer HRTF MixVoice ITD = %.4f ms, want in [0.60, 0.70] ms", itd)
 	}
 
@@ -407,17 +407,17 @@ func TestHRTFMonoAccessibilityBypassAcrossVoicesMixerAndSystemEnv(t *testing.T) 
 	voice.Reset()
 	mixMono := make([]float32, len(impStereo))
 	sm.MixVoice(mixMono, impStereo, "sfx", voice)
-	if math.Abs(float64(mixMono[0]-0.8)) > 1e-6 || math.Abs(float64(mixMono[1]-0.8)) > 1e-6 {
+	if !(math.Abs(float64(mixMono[0]-0.8)) <= 1e-6) || !(math.Abs(float64(mixMono[1]-0.8)) <= 1e-6) {
 		t.Fatalf("SoftwareMixer mono MixVoice impulse[0] = (%v, %v), want (0.8, 0.8)", mixMono[0], mixMono[1])
 	}
 	// Verify binauralBus mono bypass produces exact zero-delay impulse (no ITD lag, no FIR tail) without voice.Reset().
 	busMono := make([]float32, len(impStereo))
 	sm.Mix(busMono, impStereo, "binauralBus")
-	if math.Abs(float64(busMono[0]-0.8)) > 1e-6 || math.Abs(float64(busMono[1]-0.8)) > 1e-6 {
+	if !(math.Abs(float64(busMono[0]-0.8)) <= 1e-6) || !(math.Abs(float64(busMono[1]-0.8)) <= 1e-6) {
 		t.Fatalf("SoftwareMixer mono binaural bus impulse[0] = (%v, %v), want (0.8, 0.8) with zero ITD delay", busMono[0], busMono[1])
 	}
 	for i := 2; i < len(busMono); i++ {
-		if math.Abs(float64(busMono[i])) > 1e-6 {
+		if !(math.Abs(float64(busMono[i])) <= 1e-6) {
 			t.Fatalf("SoftwareMixer mono binaural bus left non-zero FIR tail at %d: %v", i, busMono[i])
 		}
 	}
@@ -447,11 +447,11 @@ func TestHRTFMonoAccessibilityBypassAcrossVoicesMixerAndSystemEnv(t *testing.T) 
 	liveVoice.SetDirection(-90, 45)
 	settledOut := make([]float32, len(impStereo))
 	sm2.MixVoice(settledOut, impStereo, "sfx", liveVoice)
-	if math.Abs(float64(settledOut[0]-0.8)) > 1e-6 || math.Abs(float64(settledOut[1]-0.8)) > 1e-6 {
+	if !(math.Abs(float64(settledOut[0]-0.8)) <= 1e-6) || !(math.Abs(float64(settledOut[1]-0.8)) <= 1e-6) {
 		t.Fatalf("settled MixVoice mono impulse[0] = (%v, %v), want (0.8, 0.8)", settledOut[0], settledOut[1])
 	}
 	for i := 2; i < len(settledOut); i++ {
-		if math.Abs(float64(settledOut[i])) > 1e-6 {
+		if !(math.Abs(float64(settledOut[i])) <= 1e-6) {
 			t.Fatalf("settled MixVoice mono left non-zero tail at %d: %v", i, settledOut[i])
 		}
 	}
@@ -478,7 +478,7 @@ func TestHRTFMonoAccessibilityBypassAcrossVoicesMixerAndSystemEnv(t *testing.T) 
 		t.Fatal("PlayAt3D failed")
 	}
 	bufHRTF := renderBlocks(out, 1, 256, 2)
-	if itd := measureImpulseITDMs(bufHRTF, sr); itd < 0.60 || itd > 0.70 {
+	if itd := measureImpulseITDMs(bufHRTF, sr); itd < 0.60 || !(itd <= 0.70) {
 		t.Fatalf("Realtime PlayAt3D HRTF ITD = %.4f ms, want in [0.60, 0.70] ms", itd)
 	}
 	renderBlocks(out, 2, 256, 2) // finish one-shot
@@ -493,11 +493,11 @@ func TestHRTFMonoAccessibilityBypassAcrossVoicesMixerAndSystemEnv(t *testing.T) 
 		t.Fatal("PlayAt3D under mono failed")
 	}
 	bufMono := renderBlocks(out, 1, 256, 2)
-	if math.Abs(float64(bufMono[0]-0.9)) > 1e-5 || math.Abs(float64(bufMono[1]-0.9)) > 1e-5 {
+	if !(math.Abs(float64(bufMono[0]-0.9)) <= 1e-5) || !(math.Abs(float64(bufMono[1]-0.9)) <= 1e-5) {
 		t.Fatalf("Realtime mono HRTF bypass sample 0 = (%v, %v), want (0.9, 0.9) without ITD delay", bufMono[0], bufMono[1])
 	}
 	for i := 2; i < len(bufMono); i++ {
-		if math.Abs(float64(bufMono[i])) > 1e-5 {
+		if !(math.Abs(float64(bufMono[i])) <= 1e-5) {
 			t.Fatalf("Realtime mono HRTF bypass left tail at %d: %v", i, bufMono[i])
 		}
 	}
@@ -514,7 +514,7 @@ func TestHRTFMonoAccessibilityBypassAcrossVoicesMixerAndSystemEnv(t *testing.T) 
 		t.Fatal("Play3D at -90° did not start")
 	}
 	bufLeft := renderBlocks(out, 1, 256, 2)
-	if itd := measureImpulseITDMs(bufLeft, sr); itd > -0.60 || itd < -0.70 {
+	if itd := measureImpulseITDMs(bufLeft, sr); !(itd <= -0.60) || itd < -0.70 {
 		t.Fatalf("Realtime Play3D at -90° HRTF ITD = %.4f ms, want in [-0.70, -0.60] ms", itd)
 	}
 
@@ -544,7 +544,7 @@ func TestHRTFMonoAccessibilityBypassAcrossVoicesMixerAndSystemEnv(t *testing.T) 
 	sysFX := sysMixer.PCMEffect(impulsePCM, "sfx", 4)
 	sysFX.Play3D(sound.V3(5, 0, 0), audio.Voice{Volume: 1}, sound.Spatial3DOptions{})
 	sysBuf := renderBlocks(sysOut, 1, 256, 2)
-	if math.Abs(float64(sysBuf[0]-0.9)) > 1e-5 || math.Abs(float64(sysBuf[1]-0.9)) > 1e-5 {
+	if !(math.Abs(float64(sysBuf[0]-0.9)) <= 1e-5) || !(math.Abs(float64(sysBuf[1]-0.9)) <= 1e-5) {
 		t.Fatalf("system MonoAudio HRTF bypass sample 0 = (%v, %v), want (0.9, 0.9)", sysBuf[0], sysBuf[1])
 	}
 }
@@ -662,11 +662,11 @@ func TestHRTFBusEffectCustomDatasetListenerAnglesAndEdgeCases(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: Direction returned ok=false", tc.name)
 		}
-		if math.Abs(float64(az-tc.wantAz)) > 0.1 || math.Abs(float64(el-tc.wantEl)) > 0.1 {
+		if !(math.Abs(float64(az-tc.wantAz)) <= 0.1) || !(math.Abs(float64(el-tc.wantEl)) <= 0.1) {
 			t.Fatalf("%s: Direction = (%.2f, %.2f), want (%.2f, %.2f)", tc.name, az, el, tc.wantAz, tc.wantEl)
 		}
 		sp := l.Spatialize(tc.pos, sound.Spatial3DOptions{})
-		if math.Abs(float64(sp.AzimuthDeg-tc.wantAz)) > 0.1 || math.Abs(float64(sp.ElevationDeg-tc.wantEl)) > 0.1 {
+		if !(math.Abs(float64(sp.AzimuthDeg-tc.wantAz)) <= 0.1) || !(math.Abs(float64(sp.ElevationDeg-tc.wantEl)) <= 0.1) {
 			t.Fatalf("%s: Spatialize angles = (%.2f, %.2f), want (%.2f, %.2f)", tc.name, sp.AzimuthDeg, sp.ElevationDeg, tc.wantAz, tc.wantEl)
 		}
 	}
@@ -692,7 +692,7 @@ func TestHRTFBusEffectCustomDatasetListenerAnglesAndEdgeCases(t *testing.T) {
 	for i, s := range samples {
 		f32[i] = float32(s)
 	}
-	if itd := measureImpulseITDMs(f32, 48000); itd < 0.60 || itd > 0.70 {
+	if itd := measureImpulseITDMs(f32, 48000); itd < 0.60 || !(itd <= 0.70) {
 		t.Fatalf("offline Binaural(90, 0).ProcessSamples ITD = %.4f ms, want in [0.60, 0.70] ms", itd)
 	}
 
@@ -700,7 +700,7 @@ func TestHRTFBusEffectCustomDatasetListenerAnglesAndEdgeCases(t *testing.T) {
 	for _, sr := range []int{8000, 22050, 44100, 48000, 96000} {
 		ir := captureHRTFImpulse(sr, 90, 0, 512)
 		itd := measureImpulseITDMs(ir, sr)
-		if itd < 0.55 || itd > 0.75 {
+		if itd < 0.55 || !(itd <= 0.75) {
 			t.Fatalf("sr=%d Hz +90° ITD = %.4f ms, want ~0.65 ms", sr, itd)
 		}
 	}
@@ -738,7 +738,7 @@ func TestHRTFBusEffectCustomDatasetListenerAnglesAndEdgeCases(t *testing.T) {
 		peakL = max(peakL, float32(math.Abs(float64(out[i]))))
 		peakR = max(peakR, float32(math.Abs(float64(out[i+1]))))
 	}
-	if math.Abs(float64(peakL-0.5)) > 0.05 || math.Abs(float64(peakR-1.0)) > 0.05 {
+	if !(math.Abs(float64(peakL-0.5)) <= 0.05) || !(math.Abs(float64(peakR-1.0)) <= 0.05) {
 		t.Fatalf("custom HRTFDataset peaks = (L=%v, R=%v), want ~(0.5, 1.0)", peakL, peakR)
 	}
 
@@ -767,7 +767,7 @@ func TestHRTFBusEffectCustomDatasetListenerAnglesAndEdgeCases(t *testing.T) {
 	// Regression: NaN elevation in ITDSeconds / Interpolate must return finite delays and taps.
 	ds := sound.DefaultHRTFDataset(48000)
 	nan32 := float32(math.NaN())
-	if itd := ds.ITDSeconds(90, nan32); math.IsNaN(itd) || math.IsInf(itd, 0) || itd < 0.60e-3 || itd > 0.70e-3 {
+	if itd := ds.ITDSeconds(90, nan32); math.IsNaN(itd) || math.IsInf(itd, 0) || itd < 0.60e-3 || !(itd <= 0.70e-3) {
 		t.Fatalf("ITDSeconds(90, NaN) = %v, want finite ~0.656ms", itd)
 	}
 	tapsL := make([]float32, ds.Taps())
@@ -923,7 +923,7 @@ func TestHRTFRearGainConsistencyAndLiveMonoToggleClickFree(t *testing.T) {
 		t.Fatal("mono PlayAt3D behind failed")
 	}
 	monoBehind := renderBlocks(out, 1, 256, 2)
-	if math.Abs(float64(monoBehind[0]-sound.DefaultRearGain)) > 1e-4 || math.Abs(float64(monoBehind[1]-sound.DefaultRearGain)) > 1e-4 {
+	if !(math.Abs(float64(monoBehind[0]-sound.DefaultRearGain)) <= 1e-4) || !(math.Abs(float64(monoBehind[1]-sound.DefaultRearGain)) <= 1e-4) {
 		t.Fatalf("mono PlayAt3D behind impulse[0] = (%v, %v), want DefaultRearGain=%v", monoBehind[0], monoBehind[1], sound.DefaultRearGain)
 	}
 	renderBlocks(out, 2, 256, 2)
@@ -999,7 +999,7 @@ func TestHRTFRearGainConsistencyAndLiveMonoToggleClickFree(t *testing.T) {
 			if math.IsNaN(float64(l)) || math.IsInf(float64(l), 0) || math.IsNaN(float64(r)) || math.IsInf(float64(r), 0) {
 				t.Fatalf("HRTF->mono block %d frame %d non-finite (%v, %v)", b, f, l, r)
 			}
-			if math.Abs(float64(l-r)) > 1e-5 {
+			if !(math.Abs(float64(l-r)) <= 1e-5) {
 				t.Fatalf("HRTF->mono block %d frame %d L=%v != R=%v", b, f, l, r)
 			}
 			if b > 0 || f > 0 {
@@ -1008,7 +1008,7 @@ func TestHRTFRearGainConsistencyAndLiveMonoToggleClickFree(t *testing.T) {
 			prevL, prevR = l, r
 		}
 	}
-	if monoTailJump > 0.10 {
+	if !(monoTailJump <= 0.10) {
 		t.Fatalf("rtEngine HRTF->mono transition max sample jump = %.4f, want <= 0.10", monoTailJump)
 	}
 
@@ -1026,7 +1026,7 @@ func TestHRTFRearGainConsistencyAndLiveMonoToggleClickFree(t *testing.T) {
 			prevL, prevR = l, r
 		}
 	}
-	if restoreJump > 0.10 {
+	if !(restoreJump <= 0.10) {
 		t.Fatalf("rtEngine mono->HRTF restore max sample jump = %.4f, want <= 0.10 (warm ring crossfade)", restoreJump)
 	}
 }
@@ -1066,7 +1066,7 @@ func TestPanningModelSoftwareVoiceHRTFAndDistanceLowPass(t *testing.T) {
 	impStereo := make([]float32, 256*2)
 	impStereo[0], impStereo[1] = 1.0, 1.0
 	sv.Process(impStereo)
-	if itd := measureImpulseITDMs(impStereo, sr); itd < 0.60 || itd > 0.70 {
+	if itd := measureImpulseITDMs(impStereo, sr); itd < 0.60 || !(itd <= 0.70) {
 		t.Fatalf("SoftwareVoice(PanningHRTF) +90° ITD = %.4f ms, want in [0.60, 0.70] ms", itd)
 	}
 
@@ -1165,7 +1165,7 @@ func TestPanningModelSoftwareVoiceHRTFAndDistanceLowPass(t *testing.T) {
 			prevL, prevR = l, r
 		}
 	}
-	if maxJump > 0.15 {
+	if !(maxJump <= 0.15) {
 		t.Fatalf("SoftwareVoice PanningHRTF + cutoff sweep max sample jump = %.4f, want <= 0.15", maxJump)
 	}
 
@@ -1267,7 +1267,7 @@ func TestPlayback3DPerSourcePanningHRTFAndLiveSetListener3DDistanceLowPass(t *te
 		t.Fatal("per-source PanningHRTF Play3D did not start")
 	}
 	hrtfBuf := renderBlocks(out, 1, 256, 2)
-	if itd := measureImpulseITDMs(hrtfBuf, sr); itd < 0.60 || itd > 0.70 {
+	if itd := measureImpulseITDMs(hrtfBuf, sr); itd < 0.60 || !(itd <= 0.70) {
 		t.Fatalf("per-source PanningHRTF +90° ITD = %.4f ms, want in [0.60, 0.70] ms", itd)
 	}
 	renderBlocks(out, 2, 256, 2) // drain one-shot
@@ -1279,7 +1279,7 @@ func TestPlayback3DPerSourcePanningHRTFAndLiveSetListener3DDistanceLowPass(t *te
 		t.Fatal("PanningEqualPower Play3D did not start")
 	}
 	eqBuf := renderBlocks(out, 1, 256, 2)
-	if math.Abs(float64(eqBuf[0])) > 1e-5 || eqBuf[1] < 0.8 {
+	if !(math.Abs(float64(eqBuf[0])) <= 1e-5) || eqBuf[1] < 0.8 {
 		t.Fatalf("PanningEqualPower +90° sample 0 = (%v, %v), want (0, ~0.9*sqrt2)", eqBuf[0], eqBuf[1])
 	}
 	renderBlocks(out, 2, 256, 2)
@@ -1525,7 +1525,7 @@ func TestSoftwareVoiceAndPlayback3DLiveModeCrossfadeMuteAndSVFStability(t *testi
 					prevL, prevR = l, r
 				}
 			}
-			if maxJump > 0.12 {
+			if !(maxJump <= 0.12) {
 				t.Fatalf("%s max sample-to-sample jump = %.4f, want <= 0.12", label, maxJump)
 			}
 		}
@@ -1544,7 +1544,7 @@ func TestSoftwareVoiceAndPlayback3DLiveModeCrossfadeMuteAndSVFStability(t *testi
 		sv.Process(blk[:32*2])
 		for f := range 32 {
 			l, r := blk[f*2], blk[f*2+1]
-			if jump := max(math.Abs(float64(l-prevL)), math.Abs(float64(r-prevR))); jump > 0.12 {
+			if jump := max(math.Abs(float64(l-prevL)), math.Abs(float64(r-prevR))); !(jump <= 0.12) {
 				t.Fatalf("mid-fade start frame %d jump = %.4f, want <= 0.12", f, jump)
 			}
 			prevL, prevR = l, r
@@ -1715,7 +1715,7 @@ func TestSoftwareVoiceAndPlayback3DLiveModeCrossfadeMuteAndSVFStability(t *testi
 		sv.SetGain(1)
 		clear(zeros)
 		sv.Process(zeros)
-		if p := peakFloat32(zeros); p > 1e-6 {
+		if p := peakFloat32(zeros); !(p <= 1e-6) {
 			t.Fatalf("HRTF mute->unmute leaked stale ring audio: peak = %v, want 0", p)
 		}
 
@@ -1747,14 +1747,14 @@ func TestSoftwareVoiceAndPlayback3DLiveModeCrossfadeMuteAndSVFStability(t *testi
 			t.Fatalf("EqualPower SetGain(0) clicked with max sample jump = %.4f, want <= 0.05", maxMuteJump)
 		}
 		// Tail of block after 2 ms ramp (~96 samples) and next block must be exact zero.
-		if p := peakFloat32(blk[128*2:]); p > 1e-6 {
+		if p := peakFloat32(blk[128*2:]); !(p <= 1e-6) {
 			t.Fatalf("EqualPower SetGain(0) tail peak = %v, want 0", p)
 		}
 		for f := range 256 {
 			blk[f*2], blk[f*2+1] = 0.8, 0.8
 		}
 		svEq.Process(blk)
-		if p := peakFloat32(blk); p > 1e-6 {
+		if p := peakFloat32(blk); !(p <= 1e-6) {
 			t.Fatalf("EqualPower subsequent muted block peak = %v, want 0", p)
 		}
 	}
@@ -1786,7 +1786,7 @@ func TestSoftwareVoiceAndPlayback3DLiveModeCrossfadeMuteAndSVFStability(t *testi
 			for range 2 {
 				fillSine()
 				sv.Process(blk)
-				if p := peakFloat32(blk); math.IsNaN(p) || math.IsInf(p, 0) || p > 1.25 {
+				if p := peakFloat32(blk); math.IsNaN(p) || math.IsInf(p, 0) || !(p <= 1.25) {
 					t.Fatalf("rapid SetCutoffHz(%v) overshot: peak = %.4f, want <= 1.25", nextCut, p)
 				}
 			}
@@ -1804,7 +1804,7 @@ func TestSoftwareVoiceAndPlayback3DLiveModeCrossfadeMuteAndSVFStability(t *testi
 		}
 		sv.Process(blk)
 		for i, s := range blk {
-			if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) || math.Abs(float64(s)) > 1.0 {
+			if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) || !(math.Abs(float64(s)) <= 1.0) {
 				t.Fatalf("SoftwareVoice.SetCutoffHz(1e-12) sample[%d] = %v, want finite in [-1, 1]", i, s)
 			}
 		}
@@ -1816,7 +1816,7 @@ func TestSoftwareVoiceAndPlayback3DLiveModeCrossfadeMuteAndSVFStability(t *testi
 		}
 		lp.ProcessSamples(samples64, sr, 2)
 		for i, s := range samples64 {
-			if math.IsNaN(s) || math.IsInf(s, 0) || math.Abs(s) > 1.0 {
+			if math.IsNaN(s) || math.IsInf(s, 0) || !(math.Abs(s) <= 1.0) {
 				t.Fatalf("LowPass(1e-12).ProcessSamples[%d] = %v, want finite in [-1, 1]", i, s)
 			}
 		}
@@ -1827,7 +1827,7 @@ func TestSoftwareVoiceAndPlayback3DLiveModeCrossfadeMuteAndSVFStability(t *testi
 		}
 		lpInst.Process(samples32)
 		for i, s := range samples32 {
-			if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) || math.Abs(float64(s)) > 1.0 {
+			if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) || !(math.Abs(float64(s)) <= 1.0) {
 				t.Fatalf("LowPass(1e-12) stateful sample[%d] = %v, want finite in [-1, 1]", i, s)
 			}
 		}

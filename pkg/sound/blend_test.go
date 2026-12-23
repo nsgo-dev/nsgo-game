@@ -170,13 +170,13 @@ func TestBlendSweepIsContinuousAndKeepsPower(t *testing.T) {
 				t.Fatalf("layer %d ended at %v RPM", i, rpm)
 			}
 			// The steepest slope of an equal-power fade over the narrowest crossfade (707 RPM) is π/2/707 per RPM.
-			if d := math.Abs(float64(pb.Volume - prev[i])); d > step*math.Pi/2/707+1e-4 {
+			if d := math.Abs(float64(pb.Volume - prev[i])); !(d <= step*math.Pi/2/707+1e-4) {
 				t.Fatalf("layer %d jumped by %v at %v RPM", i, d, rpm)
 			}
 			prev[i] = pb.Volume
 			power += float64(pb.Volume) * float64(pb.Volume)
 		}
-		if math.Abs(power-1) > 1e-3 {
+		if !(math.Abs(power-1) <= 1e-3) {
 			t.Fatalf("summed power at %v RPM = %v, want 1", rpm, power)
 		}
 	}
@@ -236,7 +236,7 @@ func TestBlendPlayAndStopFade(t *testing.T) {
 		t.Fatalf("volume as the fade-in starts = %v, want 0", pb.Volume)
 	}
 	h.app.Advance(500 * time.Millisecond)
-	if pb.Volume <= 0.3 || pb.Volume >= 0.7 {
+	if pb.Volume <= 0.3 || !(pb.Volume < 0.7) {
 		t.Fatalf("volume halfway through the fade-in = %v, want about 0.5", pb.Volume)
 	}
 	h.app.Advance(time.Second)
@@ -249,7 +249,7 @@ func TestBlendPlayAndStopFade(t *testing.T) {
 		t.Fatal("Playing = true after Stop")
 	}
 	h.app.Advance(500 * time.Millisecond)
-	if pb.Ended || pb.Volume <= 0.3 || pb.Volume >= 0.7 {
+	if pb.Ended || pb.Volume <= 0.3 || !(pb.Volume < 0.7) {
 		t.Fatalf("halfway through the fade-out: ended = %v, volume = %v, want playing at about 0.5", pb.Ended, pb.Volume)
 	}
 	h.app.Advance(time.Second)
