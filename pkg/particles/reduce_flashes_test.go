@@ -404,7 +404,7 @@ func TestEmitterReduceFlashesCoversTrails(t *testing.T) {
 	}
 }
 
-func TestEmitter3DReduceFlashesLimitsSubEmitterChildScheduledBursts(t *testing.T) {
+func TestEmitter3DSubEmitterChildScheduledBurstsStayOffUnderReduceFlashes(t *testing.T) {
 	childCount := func(reduce bool) int {
 		strobe := particles.Emitter3DConfig{
 			MaxParticles: 200, LifetimeMin: 5 * time.Second, LifetimeMax: 5 * time.Second, Color: reduceFlashesRed,
@@ -424,11 +424,10 @@ func TestEmitter3DReduceFlashesLimitsSubEmitterChildScheduledBursts(t *testing.T
 		}
 		return root.Children()[0].Count()
 	}
-	// One atStart spark plus at most MaxReducedBurstsPerSecond scheduled bursts of 4 within the simulated second.
-	if got, limit := childCount(true), 1+particles.MaxReducedBurstsPerSecond*4; got > limit {
-		t.Fatalf("child Count with the parent's ReduceFlashes on = %d, want <= %d", got, limit)
-	}
-	if got := childCount(false); got <= 1+particles.MaxReducedBurstsPerSecond*4 {
-		t.Fatalf("child Count with ReduceFlashes off = %d, want the unlimited schedule above %d", got, 1+particles.MaxReducedBurstsPerSecond*4)
+	// A sub-emitter child emits only the atStart spark its parent triggers; its own scheduled bursts never fire, with the parent's ReduceFlashes on or off (#4565).
+	for _, reduce := range []bool{true, false} {
+		if got := childCount(reduce); got != 1 {
+			t.Fatalf("child Count with the parent's ReduceFlashes %v = %d, want only the 1 triggered spark", reduce, got)
+		}
 	}
 }

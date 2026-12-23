@@ -2182,6 +2182,7 @@ func (bo *BuiltObject) syncMaterial() {
 	bo.syncGraphics()
 	bo.syncSkeleton()
 	bo.syncEmitterAppearance()
+	bo.syncEffectAppearance()
 }
 
 // Sync recomputes the object's World, WorldZ, WorldAlpha, WorldModulate and WorldVisible from its document and its parent's, copies its transform (including skew/shear), sprite frame (when found in Atlas), origin (ObjectDoc.SpriteOrigin), flip, alpha, modulate, Z and visibility onto its sprite, emitter, skeleton, tiling sprite, nine-slice and graphics, incrementally updates any dynamic nav_obstacle2d components on BuiltScene.TiledNavMesh2D, pushes any attached remote_transform2d components in the subtree, and does the same for its descendants, so an edit to the document fields of a built object, such as one an animation makes, shows on the next Draw.
