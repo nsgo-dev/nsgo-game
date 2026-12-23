@@ -146,10 +146,23 @@ func TestRenderCameraFogOptions(t *testing.T) {
 	if !slices.Equal(split.Pix, img.Pix) {
 		t.Error("passes change the image")
 	}
+	direct := func(passes lightbake.CameraPasses) []math3d.Vec3 {
+		return renderFog(t, built, cam, func(o *lightbake.CameraRenderOptions) { o.DirectOnly, o.Passes = true, passes }).Pix
+	}
+	if !slices.Equal(direct(0), direct(lightbake.PassLight)) {
+		t.Error("passes change the DirectOnly image")
+	}
 	for i, want := range split.Pix {
 		p := split.Passes
 		if got := p.LightGroups[0][i].Add(p.LightGroups[1][i]).Add(p.Ungrouped[i]); got.Sub(want).Len() > 1e-3*(1+want.Len()) {
 			t.Fatalf("pixel %d: light groups add up to %v, want %v", i, got, want)
+		}
+		sum := p.Emission[i].Add(p.Environment[i])
+		for _, l := range []lightbake.CameraLobePass{p.Diffuse, p.Glossy, p.Transmission} {
+			sum = sum.Add(mulColor(l.Direct[i].Add(l.Indirect[i]), l.Color[i]))
+		}
+		if sum.Sub(want).Len() > 1e-3*(1+want.Len()) {
+			t.Fatalf("pixel %d: light passes add up to %v, want %v", i, sum, want)
 		}
 	}
 	wall := math3d.Vec3{Y: 1, Z: -6}
@@ -166,4 +179,49 @@ func TestRenderCameraFogOptions(t *testing.T) {
 			t.Errorf("%s: wall %.4f, want %.4f", name, got, want)
 		}
 	}
+}
+
+// TestRenderCameraFogOnGlass checks what shows through glass and what the glass keeps: with DirectOnly the sky behind a pane stays clear, as in the rasterizer, and in fog too dense to see through, smooth and rough solid glass both take the fog's color.
+func TestRenderCameraFogOnGlass(t *testing.T) {
+	const scene = `version: 4
+environment:
+  sky: {kind: color, color: "#4080c0"}
+  ambientIntensity: 0
+  iblIntensity: 1
+  tonemapping: none
+  fog: {mode: exp, color: "#c08040", density: %s}
+layers:
+  - name: world
+    objects:
+      - {id: glass, mesh: %s, material: materials/glass.material.yaml}
+      - {id: wall, mesh: box, posZ: %s, scaleX: 9, scaleY: 9, material: materials/wall.material.yaml}
+`
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 5}, math3d.DegToRad(30), 1, 0.1, 100)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	for _, c := range []struct {
+		name, density, mesh, wallZ, glass string
+		directOnly                        bool
+	}{
+		{"pane before the sky", "0.08", "plane, rotX: 1.5707963", "50", "roughness: 0\nior: 1\ntransmission: 1\ndoubleSided: true\n", true},
+		{"smooth glass in dense fog", "20", "box", "-4", "roughness: 0\nior: 1.5\ntransmission: 1\n", false},
+		{"rough glass in dense fog", "20", "box", "-4", "roughness: 1\nior: 1.5\ntransmission: 1\n", false},
+	} {
+		built := buildTestScene(t, fmt.Sprintf(scene, c.density, c.mesh, c.wallZ), fstest.MapFS{
+			"materials/glass.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#ffffff'\n" + c.glass)},
+			"materials/wall.material.yaml":  {Data: []byte("type: material\nversion: 1\nbaseColor: '#90a060'\nunlit: true\n")},
+		})
+		img, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{Width: 40, Height: 40, Samples: 256, Bounces: 6, DirectOnly: c.directOnly, Seed: 3, Fog: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr, ra := blockMean(t, cam, 40, 40, 4, math3d.Vec3{}, img.At), blockMean(t, cam, 40, 40, 4, math3d.Vec3{}, rasterLinear(t, built, cam, 40, 40))
+		t.Logf("%s: pathtrace %.3f, raster %.3f", c.name, tr, ra)
+		if !channelsMatch(tr, ra) {
+			t.Errorf("%s: pathtrace %.3f, want the rasterizer's %.3f within 5%%", c.name, tr, ra)
+		}
+	}
+}
+
+func mulColor(a, b math3d.Vec3) math3d.Vec3 {
+	return math3d.Vec3{X: a.X * b.X, Y: a.Y * b.Y, Z: a.Z * b.Z}
 }

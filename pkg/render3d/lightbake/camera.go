@@ -821,16 +821,23 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		radiance = radiance.Add(c)
 		rt.rec.added(c, interreflected)
 	}
-	// addFog adds the fog over share of the surface the path is at.
-	addFog := func(share math3d.Vec3) {
-		if !veiled || !(fogged > 0) {
+	// addFog adds the light c of the fog itself, which is neither under the fog nor reflected.
+	addFog := func(c math3d.Vec3) {
+		if c == (math3d.Vec3{}) {
 			return
 		}
 		was, inter := veil, interreflected
 		veil, interreflected = 1, false
 		rt.rec.sky()
-		add(mulVec3(rt.fog.Color, share).Scale(fogged))
+		add(c)
 		veil, interreflected = was, inter
+	}
+	// seeThrough goes on with the view through the glass the path is at. What shows through brings the fog of its own distance, so the fog in front of the glass, added over all of it, gives way to the share throughput still carries.
+	seeThrough := func() {
+		if veiled {
+			veil = 1
+			addFog(rt.fog.Color.Scale(-fogged))
+		}
 	}
 	// unveil ends the view at that surface: its light goes on under the fog.
 	unveil := func() {
@@ -959,7 +966,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			if veiled {
 				fogged = rt.fogAt(hv.pos, &Material{})
 				veil = 1 - fogged
-				addFog(math3d.Vec3One())
+				addFog(rt.fog.Color.Scale(fogged))
 			}
 			add(rt.scatterLight(hv.lightContext(), hv.eval, hv.ray, depth < bounces, rng, shadows))
 			if rt.environment != nil && (depth < bounces || environment) {
@@ -1023,7 +1030,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			} else if !(mat.Unlit && (diffused || haired)) {
 				// An unlit one is seen as an emitter is; a lit one scatters the light once more.
 				interreflected = depth > 1 || (depth > 0 && !mat.Unlit)
-				rt.compositeEffect(&hit, tri, r, rng, &throughput, add, shadows, ps, diffused, veiled)
+				rt.compositeEffect(&hit, tri, r, rng, &throughput, add, addFog, veiled, shadows, ps, diffused)
 			}
 			r = Ray{Origin: hit.Pos.Add(r.Dir.Scale(rayNormalBias)), Dir: r.Dir}
 			passed += hit.T + rayNormalBias
@@ -1037,13 +1044,10 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			break
 		}
 		passed = 0
-		glass := mat.Transmission > 0 && !mat.Unlit
 		if veiled {
 			fogged = rt.fogAt(hit.Pos, mat)
 			veil = 1 - fogged
-			if !glass {
-				addFog(math3d.Vec3One())
-			}
+			addFog(rt.fog.Color.Scale(fogged))
 		}
 		if mat.Unlit {
 			// An unlit surface shows its color whatever lights it and ends the path. It lights nothing, as in the rasterizer: it is left out of the emissive table, and a path that has scattered diffusely gathers nothing from it.
@@ -1095,7 +1099,6 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			}
 			rt.rec.inside(rt, &hit, tri, dotRounded(n, v), throughput)
 			if depth >= bounces {
-				addFog(math3d.Vec3One())
 				break
 			}
 			alpha := ggxAlpha(mat.Roughness)
@@ -1122,7 +1125,6 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 				throughput = mulVec3(throughput, tint)
 				r = Ray{Origin: hit.Pos.Add(fn.Scale(rayNormalBias)), Dir: l}
 				shadowed = false
-				addFog(math3d.Vec3One())
 				unveil()
 			} else {
 				t, ok := refractDir(v, h, ior)
@@ -1132,7 +1134,6 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 				l = t
 				r = Ray{Origin: hit.Pos.Sub(fn.Scale(rayNormalBias)), Dir: l}
 				shadowed = shadowed || bsdfPdf > 0
-				veil = 1
 			}
 			query.leavesSolid(l, fn)
 			rt.rec.leavesSolid(l, fn)
@@ -1141,6 +1142,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			}
 			throughput = throughput.Scale(smithG1Rounded(float32(math.Abs(float64(dotRounded(n, l)))), alpha))
 			bsdfPdf = 0
+			seeThrough()
 			continue
 		}
 
@@ -1191,14 +1193,6 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		rt.rec.surface(&hit, &sp, &s, dotRounded(n, v), throughput)
 		last := depth >= bounces || (ps != nil && ps.exhausted(&s, diffused))
 		interreflected = depth > 0
-		if veiled && glass {
-			// What shows through the glass brings the fog of its own distance, so the fog in front covers the rest.
-			share := math3d.Vec3One()
-			if !last {
-				share = share.Sub(s.transmissionWeight(v, n))
-			}
-			addFog(share)
-		}
 		if rt.guide != nil {
 			rt.guide.arrive(hit.Pos, &s, ms, last)
 		}
@@ -1277,6 +1271,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 									w := s.transmissionWeight(v, h).Scale(smithG1Rounded(-n.Dot(t), s.alpha) / s.pTrans * rem)
 									throughput = mulVec3(throughput, w)
 									rt.rec.carries(transmissionPass)
+									seeThrough()
 									rt.rec.sky()
 									add(rt.throughMedia(rt.sky.eval(next.Dir), next, float32(math.Inf(1)), rng))
 								}
@@ -1307,6 +1302,9 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 						throughput = mulVec3(throughput, w)
 						diffused = diffused || (diffuse && rt.environment == nil)
 						rt.rec.leaves(&s, ms, n, fn, v, next.Dir, diffuse, refracted)
+						if pdf == 0 && next.Dir.Dot(fn) < 0 {
+							seeThrough()
+						}
 						rt.rec.sky()
 						add(rt.throughMedia(rt.sky.eval(next.Dir).Scale(rt.environment.weight(hit.Pos, next.Dir, pdf)), next, float32(math.Inf(1)), rng))
 					}
@@ -1421,9 +1419,8 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		}
 		// Only a refraction goes on below the surface at no density; a microsurface's later bounces reflect at none.
 		shadowed = shadowed && bsdfPdf == 0 && r.Dir.Dot(fn) < 0
-		if veiled && bsdfPdf == 0 && r.Dir.Dot(fn) < 0 {
-			veil = 1
-		} else {
+		through := veiled && bsdfPdf == 0 && r.Dir.Dot(fn) < 0
+		if !through {
 			unveil()
 		}
 		if rt.guide != nil {
@@ -1453,6 +1450,9 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 				break
 			}
 		}
+		if through {
+			seeThrough()
+		}
 	}
 	return radiance
 }
@@ -1460,8 +1460,8 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 // maxEffectLayers bounds how many effect surfaces one camera path composites through.
 const maxEffectLayers = 64
 
-// compositeEffect blends effect surface hit, on triangle tri, into the path through add and throughput: its color is the unlit color plus emission for an unlit material, and otherwise the lights and emissive surfaces it reflects toward the ray plus its emission. A lighter blend adds that color times its alpha, a multiply blend multiplies the throughput by it, and a screen blend adds it and multiplies the throughput by one minus it, as the rasterizer's blend states combine a fragment with what is beneath. With veiled set the camera sees it through the fog, which mixes into that color.
-func (rt *rayTracer) compositeEffect(hit *Hit, tri *bvhTriangle, r Ray, rng *texelRNG, throughput *math3d.Vec3, add func(math3d.Vec3), query *rayQuery, ps *pathState, diffused, veiled bool) {
+// compositeEffect blends effect surface hit, on triangle tri, into the path through add and throughput: its color is the unlit color plus emission for an unlit material, and otherwise the lights and emissive surfaces it reflects toward the ray plus its emission. A lighter blend adds that color times its alpha, a multiply blend multiplies the throughput by it, and a screen blend adds it and multiplies the throughput by one minus it, as the rasterizer's blend states combine a fragment with what is beneath. With veiled set the camera sees it through the fog, which mixes into that color and goes through addFog.
+func (rt *rayTracer) compositeEffect(hit *Hit, tri *bvhTriangle, r Ray, rng *texelRNG, throughput *math3d.Vec3, add, addFog func(math3d.Vec3), veiled bool, query *rayQuery, ps *pathState, diffused bool) {
 	mat := &rt.materials[hit.MatIdx]
 	tc := rt.hitTexCoord(hit, tri)
 	var c math3d.Vec3
@@ -1503,13 +1503,6 @@ func (rt *rayTracer) compositeEffect(hit *Hit, tri *bvhTriangle, r Ray, rng *tex
 		k := rt.fogAt(hit.Pos, mat)
 		c, fog = c.Scale(1-k), rt.fog.Color.Scale(k)
 	}
-	// addFog adds the fog's part of what a blend adds, after the surface's.
-	addFog := func(scale float32) {
-		if fog != (math3d.Vec3{}) {
-			rt.rec.sky()
-			add(fog.Scale(scale))
-		}
-	}
 	if mat.overlay {
 		// A label or sprite: over blending by its alpha.
 		a := mat.Alpha
@@ -1528,13 +1521,13 @@ func (rt *rayTracer) compositeEffect(hit *Hit, tri *bvhTriangle, r Ray, rng *tex
 			a = cm.opacity(&tc, cm.vertexColor(&rt.triData, tri.origIdx, 1-hit.U-hit.V, hit.U, hit.V).W)
 		}
 		add(c.Scale(math3d.Clamp(a, 0, 1)))
-		addFog(math3d.Clamp(a, 0, 1))
+		addFog(fog.Scale(math3d.Clamp(a, 0, 1)))
 	case scenemodel.MaterialBlendMultiply:
 		rt.rec.discard()
 		*throughput = mulVec3(*throughput, c.Add(fog))
 	case scenemodel.MaterialBlendScreen:
 		add(c)
-		addFog(1)
+		addFog(fog)
 		c = c.Add(fog)
 		*throughput = mulVec3(*throughput, math3d.Vec3{X: max(1-c.X, 0), Y: max(1-c.Y, 0), Z: max(1-c.Z, 0)})
 	}
