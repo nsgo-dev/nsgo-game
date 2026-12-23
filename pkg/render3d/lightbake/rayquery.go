@@ -2,6 +2,7 @@ package lightbake
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -52,6 +53,8 @@ const (
 )
 
 type rqSceneMode uint8
+
+var errRQStorageBudget = errors.New("GPU storage budget exceeded")
 
 const (
 	rqSceneBake rqSceneMode = iota
@@ -212,6 +215,9 @@ func (rt *rayTracer) rayQueryCameraFallbackReason(opts CameraRenderOptions, lens
 	}
 	if opts.AdaptiveError > 0 || opts.SamplePlan != nil {
 		return "adaptive sampling or sample plan"
+	}
+	if opts.Sampler == CameraSamplerSobol {
+		return "Sobol sampler"
 	}
 	if opts.Panorama.Kind != PanoramaNone || (lens != nil && (lens.enabled || lens.panorama != nil)) {
 		return "depth of field or panorama"
@@ -628,7 +634,7 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 				idx, ok := texTable.addImage(m.BaseColorTexture)
 				if !ok && fullShading {
 					sc.Close()
-					return nil, fmt.Errorf("lightbake: rayquery material %d base texture exceeds GPU storage budget", mi)
+					return nil, fmt.Errorf("lightbake: rayquery material %d base texture: %w", mi, errRQStorageBudget)
 				}
 				if ok {
 					baseTexIdx[mi] = idx
@@ -639,7 +645,7 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 			idx, ok := texTable.addImage(m.EmissiveTexture)
 			if !ok {
 				sc.Close()
-				return nil, fmt.Errorf("lightbake: rayquery material %d emissive texture exceeds GPU storage budget", mi)
+				return nil, fmt.Errorf("lightbake: rayquery material %d emissive texture: %w", mi, errRQStorageBudget)
 			}
 			emissiveTexIdx[mi] = idx
 		}
@@ -647,7 +653,7 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 			idx, ok := texTable.addImage(m.MetallicRoughnessTexture)
 			if !ok {
 				sc.Close()
-				return nil, fmt.Errorf("lightbake: rayquery material %d metallic-roughness texture exceeds GPU storage budget", mi)
+				return nil, fmt.Errorf("lightbake: rayquery material %d metallic-roughness texture: %w", mi, errRQStorageBudget)
 			}
 			mrTexIdx[mi] = idx
 		}
@@ -655,7 +661,7 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 			idx, ok := texTable.addImage(m.OcclusionTexture)
 			if !ok {
 				sc.Close()
-				return nil, fmt.Errorf("lightbake: rayquery material %d occlusion texture exceeds GPU storage budget", mi)
+				return nil, fmt.Errorf("lightbake: rayquery material %d occlusion texture: %w", mi, errRQStorageBudget)
 			}
 			occTexIdx[mi] = idx
 		}
@@ -665,13 +671,15 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 			Y: nonNegativeOrZero(m.BaseColor.Y),
 			Z: nonNegativeOrZero(m.BaseColor.Z),
 		}
-		metallic := unitOrZero(m.Metallic)
+		// Keep unclamped non-negative Metallic for GPU camera shading so MetallicRoughnessTexture
+		// multiplies before clamping to [0, 1], matching camera_maps.go.
+		metallicRaw := nonNegativeOrZero(m.Metallic)
 		roughness := m.Roughness
 		if !isFinite32(roughness) || roughness < 0 {
 			roughness = 0
 		}
 		occStrength := unitOrZero(m.OcclusionStrength)
-		kd := 1 - metallic
+		kd := 1 - unitOrZero(m.Metallic)
 		albedo := math3d.Vec3{
 			X: baseCol.X * kd,
 			Y: baseCol.Y * kd,
@@ -717,7 +725,7 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 			uv.Scale[0], uv.Scale[1], uv.Offset[0], uv.Offset[1],
 		)
 		matAuxBytes = appendU32(matAuxBytes, baseU32, emU32, samplerBits, matFlags)
-		matAuxBytes = appendF32(matAuxBytes, baseCol.X, baseCol.Y, baseCol.Z, metallic)
+		matAuxBytes = appendF32(matAuxBytes, baseCol.X, baseCol.Y, baseCol.Z, metallicRaw)
 		matAuxBytes = appendU32(matAuxBytes, math.Float32bits(roughness), math.Float32bits(occStrength), mrU32, occU32)
 	}
 
@@ -742,7 +750,7 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 			idx, ok := texTable.addCookie(c, img)
 			if !ok {
 				sc.Close()
-				return nil, fmt.Errorf("lightbake: rayquery light %d cookie exceeds GPU storage budget", i)
+				return nil, fmt.Errorf("lightbake: rayquery light %d cookie: %w", i, errRQStorageBudget)
 			}
 			cookieTexIdx[i] = idx
 		}
@@ -965,15 +973,15 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 	texBytes := texTable.packBytes()
 	if uint64(len(triBytes)) > maxBind {
 		sc.Close()
-		return nil, fmt.Errorf("lightbake: rayquery triangle buffer (%d bytes) exceeds device storage buffer limit (%d bytes)", len(triBytes), maxBind)
+		return nil, fmt.Errorf("lightbake: rayquery triangle buffer (%d bytes > %d bytes): %w", len(triBytes), maxBind, errRQStorageBudget)
 	}
 	if uint64(len(texBytes)) > maxBind {
 		sc.Close()
-		return nil, fmt.Errorf("lightbake: rayquery texture buffer (%d bytes) exceeds device storage buffer limit (%d bytes)", len(texBytes), maxBind)
+		return nil, fmt.Errorf("lightbake: rayquery texture buffer (%d bytes > %d bytes): %w", len(texBytes), maxBind, errRQStorageBudget)
 	}
 	if uint64(len(matAuxBytes)) > maxBind {
 		sc.Close()
-		return nil, fmt.Errorf("lightbake: rayquery material attribute buffer (%d bytes) exceeds device storage buffer limit (%d bytes)", len(matAuxBytes), maxBind)
+		return nil, fmt.Errorf("lightbake: rayquery material attribute buffer (%d bytes > %d bytes): %w", len(matAuxBytes), maxBind, errRQStorageBudget)
 	}
 
 	// Upload triangle metadata buffer.
@@ -3748,8 +3756,10 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 ) (bool, error) {
 	sc, err := buildRayQuerySceneWithMode(dev, wait, lastErr, rt, rqSceneCameraFull)
 	if err != nil {
-		// If full-mode textures/buffers exceed device limits, fall back cleanly to wavefront mode.
-		return false, nil
+		if errors.Is(err, errRQStorageBudget) {
+			return false, nil
+		}
+		return false, err
 	}
 	if sc == nil {
 		cpu := rt.recording()
@@ -3795,7 +3805,7 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 
 	totalPixels := len(out.Pix)
 	maxItems := rqMaxWorkItems(dev, 16, 16)
-	sampleChunk := max(rqCamFullSampleBudget/max(opts.Samples, 1), 4096)
+	sampleChunk := max(rqCamFullSampleBudget/max(opts.Samples, 1), rqWorkgroupSize)
 	chunkCap := min(totalPixels, maxItems, sampleChunk)
 	if chunkCap <= 0 {
 		chunkCap = 1
