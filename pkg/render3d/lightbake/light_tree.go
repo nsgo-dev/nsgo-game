@@ -619,12 +619,12 @@ func (t *lightTree) pdf(lightIdx int, ctx *lightTreeContext) float32 {
 }
 
 // lightTreePMF returns the light-tree selection probability of light i at ctx, or 1
-// when no light tree is active or i is a distant light outside the tree.
+// when no light tree is active or i moves while the shutter is open, which keeps it outside the tree.
 func (rt *rayTracer) lightTreePMF(i int, ctx *lightTreeContext) float32 {
 	if rt.lightTree == nil {
 		return 1
 	}
-	if ctx == nil {
+	if ctx == nil || rt.motion.movesLight(i) {
 		return 1
 	}
 	return rt.lightTree.pdf(i, ctx)

@@ -692,10 +692,11 @@ func (g *pathGuide) finish(radiance math3d.Vec3) {
 
 // learnGuide traces the training passes of opts on the CPU and returns the guide for the image's paths, nil for an empty scene. A pass follows what the passes before it learned, and its samples have random streams of their own, so the guide depends on the scene, the camera and the options but not on Workers.
 func (rt *rayTracer) learnGuide(inv math3d.Mat4, opts CameraRenderOptions, lens *cameraLens) *pathGuide {
-	if len(rt.bvh.nodes) == 0 {
+	bounds, ok := rt.sceneBounds()
+	if !ok {
 		return nil
 	}
-	guide := newPathGuide(newGuideField(rt.bvh.nodes[0].bounds, opts.PathGuiding.Probability), false)
+	guide := newPathGuide(newGuideField(bounds, opts.PathGuiding.Probability), false)
 	guide.field.always = opts.PathGuiding.always
 	learner := *rt
 	learner.passes, learner.rec = nil, nil
@@ -734,7 +735,7 @@ func (rt *rayTracer) traceGuideTiles(inv math3d.Mat4, o CameraRenderOptions, len
 	var wg sync.WaitGroup
 	for range min(o.Workers, len(batches)) {
 		wg.Go(func() {
-			rt := rt.recording()
+			rt := rt.forWorker().recording()
 			for i := range next {
 				rt.guide.records = batches[i][:0]
 				x0, y0 := (first+i)%tilesX*cameraTileSize, (first+i)/tilesX*cameraTileSize

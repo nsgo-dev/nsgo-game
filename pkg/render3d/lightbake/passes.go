@@ -361,6 +361,10 @@ type passPixel struct {
 	emission, environment   rgbSum
 	groups                  []rgbSum
 
+	// moved marks a camera that moves while the shutter is open, and eye and forward are its position and direction for the current path.
+	moved        bool
+	eye, forward math3d.Vec3
+
 	surfaces                 int
 	depth                    float64
 	uv                       [2]float64
@@ -679,7 +683,11 @@ func (p *passPixel) record(hit *Hit, n, base math3d.Vec3) {
 		return
 	}
 	p.surfaces++
-	p.depth += float64(hit.Pos.Sub(f.eye).Dot(f.forward))
+	eye, forward := f.eye, f.forward
+	if p.moved {
+		eye, forward = p.eye, p.forward
+	}
+	p.depth += float64(hit.Pos.Sub(eye).Dot(forward))
 	p.normal.add(n)
 	p.position.add(hit.Pos)
 	p.albedo.add(base)

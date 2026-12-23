@@ -18,7 +18,7 @@ import (
 )
 
 // cameraBillboards appends to scene what Renderer draws of built's labels, sprites and fur as cam sees them: each visible label and sprite as an unlit overlay quad turned toward cam, and each visible fur as its strands' ribbons turned toward cam, shadow-only fur included. panorama is the mapping that replaces cam's projection, if any. With hair set it collects the furs in scene.furs instead, to be traced as curves.
-func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, panorama CameraPanorama, hair bool) error {
+func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, panorama CameraPanorama, hair bool, caches *cameraCaches) error {
 	if cam == nil {
 		return nil
 	}
@@ -31,11 +31,10 @@ func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera
 			continue
 		}
 		if sm, ok := labelOverlay(lab, panorama.facing(cam, lab.Position)); ok {
-			sm.Object, sm.rays = l.Object, l.Rays
+			sm.Object, sm.rays, sm.source = l.Object, l.Rays, meshSource{owner: l}
 			scene.Meshes = append(scene.Meshes, sm)
 		}
 	}
-	ktx2Cache := make(map[*scenemodel.Texture]image.Image)
 	for _, s := range built.Sprites3D {
 		if s == nil || s.Node == nil || !s.Node.EffectiveVisible() || !s.Node.EffectiveEnabled() {
 			continue
@@ -46,13 +45,13 @@ func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera
 		}
 		img := s.Texture.Image
 		if img == nil && s.Texture.KTX2 != nil {
-			if img, ok = ktx2Cache[s.Texture]; !ok {
+			if img, ok = caches.ktx2[s.Texture]; !ok {
 				dec, err := ktx2.DecodeRGBA(s.Texture.KTX2.Bytes, 0)
 				if err != nil {
 					return fmt.Errorf("lightbake: object %q sprite3d texture %s: decode KTX2: %w", s.Object, s.Texture.Name, err)
 				}
 				img = dec
-				ktx2Cache[s.Texture] = img
+				caches.ktx2[s.Texture] = img
 			}
 		}
 		if img == nil {
@@ -84,7 +83,7 @@ func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera
 		if !ok {
 			continue
 		}
-		scene.Meshes = append(scene.Meshes, StaticMesh{Object: s.Object, Mesh: mesh, World: math3d.Mat4Identity(), Material: mat, rays: s.Rays})
+		scene.Meshes = append(scene.Meshes, StaticMesh{Object: s.Object, Mesh: mesh, World: math3d.Mat4Identity(), Material: mat, rays: s.Rays, source: meshSource{owner: s}})
 	}
 	for _, f := range built.Furs {
 		if f == nil || f.Node == nil || !f.Node.EffectiveVisible() || !f.Node.EffectiveEnabled() || f.Strands.Count() == 0 {
@@ -95,10 +94,16 @@ func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera
 				// A catcher is lit again in a scene of catchers alone, which only triangles can make up.
 				return fmt.Errorf("lightbake: fur %q cannot be a shadow catcher when traced as hair fibers; render it without Hair", f.Object)
 			}
-			scene.furs = append(scene.furs, furCurves(f))
+			fur := furCurves(f)
+			if caches.vertices != nil {
+				// A simulated fur writes its strands in place.
+				fur.strands.Points = freezeArray(caches.vertices, caches.pose, fur.strands.Points, fur.strands.Points)
+			}
+			scene.furs = append(scene.furs, fur)
 			continue
 		}
 		if sm, ok := furRibbons(f, cam); ok {
+			sm.source = meshSource{owner: f}
 			scene.Meshes = append(scene.Meshes, sm)
 		}
 	}

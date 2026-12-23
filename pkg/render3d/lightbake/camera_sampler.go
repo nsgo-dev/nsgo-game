@@ -2,6 +2,7 @@ package lightbake
 
 import (
 	"fmt"
+	"math"
 	"math/bits"
 )
 
@@ -59,6 +60,8 @@ const (
 	setLight
 	// setLightTree holds the light-tree selection draw; kept out of the sequential iota range so setLight's value never shifts.
 	setLightTree sampleSet = 1 << 30
+	// setTime holds the moment in the shutter, also at vertex 0. It stands apart from the sets above, so having one leaves all their numbers as they were.
+	setTime sampleSet = math.MaxUint32
 )
 
 // sobolState makes a texelRNG draw selected numbers from a Sobol sequence. The zero value draws none, and copying it copies the position, as copying the random stream does.
@@ -82,6 +85,13 @@ func newCameraRNG(sampler CameraSampler, seed uint64, x, y, s int) texelRNG {
 		rng.open(setPixel, 2)
 	}
 	return rng
+}
+
+// shutterTime returns the moment in the shutter, in [0, 1), of sample s of pixel (x, y). Both samplers spread a pixel's moments evenly by the Sobol sequence, and it draws nothing from the random stream, so a scene that stands still renders as it does without a shutter.
+func shutterTime(seed uint64, x, y, s int) float32 {
+	set := splitMix64(newTexelRNG(seed^0x9216d5d98979fb1b, uint64(x), uint64(y), 0).state ^ splitMix64(uint64(setTime)))
+	v := owenScramble(sobol(owenScramble(uint32(s), uint32(set)), 0), uint32(splitMix64(set+1)))
+	return float32(v>>8) * (1.0 / (1 << 24))
 }
 
 // nextVertex starts a new path vertex, whose sets are independent of all earlier ones, and drops what is left of the open set.

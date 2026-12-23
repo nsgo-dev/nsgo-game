@@ -84,7 +84,7 @@ func (rt *rayTracer) newLightPaths(o *CameraRenderOptions) *lightPaths {
 	if !p.limited && p.clampDirect == 0 && p.clampIndirect == 0 && p.filterGlossy == 0 && !p.noReflective && !p.noRefractive {
 		return nil
 	}
-	p.sampledEmitters = len(rt.emissives) > 0 || slices.ContainsFunc(rt.lights, func(l StaticLight) bool { return l.hasExtent() })
+	p.sampledEmitters = len(rt.emissives) > 0 || slices.ContainsFunc(rt.lights, func(l StaticLight) bool { return l.hasExtent() }) || rt.motion.growsLights()
 	return p
 }
 
@@ -347,7 +347,7 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery, 
 			break
 		}
 		mat := &rt.materials[hit.MatIdx]
-		tri := &rt.tris[hit.TriIdx]
+		tri := rt.triangle(hit.TriIdx)
 		if tri.hidden&query.seen() == 0 && !mat.Unlit && mat.Emissive != (math3d.Vec3{}) && (tri.faceNormal.Dot(r.Dir) <= 0 || mat.DoubleSided) {
 			tc := rt.hitTexCoord(&hit, tri)
 			e := rt.emission(hit.MatIdx, &tc).Scale(powerHeuristic(bsdfPdf, rt.emissiveHitPdf(tri, mat, r.Dir, hit.T)))
@@ -474,7 +474,23 @@ func (b *alphaBudget) cross(r Ray, tMin, tMax float32, left int, shadowView bool
 
 // alphaCrossings appends to out the distances within [tMin, tMax] at which ray passes through an alpha-masked or blended triangle, unordered. With shadowView set it looks at the triangles intersectShadow tests, otherwise at those Intersect does, less those hidden from the given kind of path ray.
 func (b *BVH) alphaCrossings(ray Ray, tMin, tMax float32, shadowView bool, kind scenemodel.RayKinds, out []float32) []float32 {
-	if b == nil || len(b.nodes) == 0 || b.alpha == nil {
+	if b == nil || b.alpha == nil {
+		return out
+	}
+	sees := func(t *bvhTriangle) bool {
+		return t.alphaTested && !t.effect && !(shadowView && t.noShadow) && !(!shadowView && t.shadowOnly) && t.hidden&kind == 0
+	}
+	if b.motion != nil {
+		out = b.motion.still.alphaCrossings(ray, tMin, tMax, shadowView, kind, out)
+		b.motion.visit(ray, tMin, tMax, false, sees, func(t *bvhTriangle, d, u, v float32) float32 {
+			if b.alpha.passes(t, ray, u, v) {
+				out = append(out, d)
+			}
+			return tMax
+		})
+		return out
+	}
+	if len(b.nodes) == 0 {
 		return out
 	}
 	invDir := invRayDir(ray.Dir)
@@ -493,7 +509,7 @@ func (b *BVH) alphaCrossings(ray Ray, tMin, tMax float32, shadowView bool, kind 
 		}
 		for i := n.leftFirst; i < n.leftFirst+n.triCount; i++ {
 			t := &b.leafTris[i]
-			if !t.alphaTested || t.effect || (shadowView && t.noShadow) || (!shadowView && t.shadowOnly) || t.hidden&kind != 0 {
+			if !sees(t) {
 				continue
 			}
 			if d, u, v, ok := intersectTriangle(t, ray, tMin, tMax); ok && b.alpha.passes(t, ray, u, v) {

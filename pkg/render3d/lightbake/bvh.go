@@ -94,6 +94,8 @@ type BVH struct {
 	triData cameraTriData
 	// curves are the strands Intersect, intersectShadow and Occluded see beside the triangles; nil without any (RenderCamera's hair mode only).
 	curves *curveSet
+	// motion adds the meshes that move while RenderCamera's shutter is open, nil for a scene that stands still.
+	motion *tracerMotion
 }
 
 // NewBVH builds a deterministic binned-SAH BVH over plain double-sided triangles
@@ -434,6 +436,13 @@ func (b *BVH) intersectShadow(ray Ray, tMin, tMax float32) (Hit, bool) {
 }
 
 func (b *BVH) intersect(ray Ray, tMin, tMax float32, shadowView bool) (Hit, bool) {
+	if b != nil && b.motion != nil {
+		view := viewCamera
+		if shadowView {
+			view = viewShadow
+		}
+		return b.motion.intersect(ray, tMin, tMax, view)
+	}
 	if b == nil || len(b.nodes) == 0 {
 		return Hit{}, false
 	}
@@ -537,6 +546,9 @@ func intersectTriangleDoubleSided(t *bvhTriangle, ray Ray, tMin, tMax float32) (
 // FaceNormal (never flipped by surfaceHit), and backFace reports whether the ray hit from
 // the inside (det < 0, ray.Dir . faceNormal > 0).
 func (b *BVH) intersectMat(ray Ray, tMin, tMax float32, matIdx, skipTriOrigIdx int, frontSkipEps float32) (hit Hit, backFace, ok bool) {
+	if b != nil && b.motion != nil {
+		return b.motion.intersectMesh(ray, tMin, tMax, matIdx, skipTriOrigIdx, frontSkipEps)
+	}
 	if b == nil || len(b.nodes) == 0 {
 		return Hit{}, false, false
 	}
@@ -662,6 +674,9 @@ func (t *bvhTriangle) surfaceHit(ray Ray, bestT, bestU, bestV float32) Hit {
 
 // Occluded reports whether any triangle blocks ray within [tMin, tMax], passing through effect triangles and those that cast no shadow.
 func (b *BVH) Occluded(ray Ray, tMin, tMax float32) bool {
+	if b != nil && b.motion != nil {
+		return b.motion.occluded(ray, tMin, tMax)
+	}
 	if b != nil && b.curves != nil {
 		if i, _ := b.curves.trace(ray, tMin, tMax, scenemodel.RayShadow, true, 0); i >= 0 {
 			return true

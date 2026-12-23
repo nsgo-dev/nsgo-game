@@ -118,6 +118,13 @@ func (vis *visibility) addCatchersOnly(rt *rayTracer, opts *CameraRenderOptions)
 	// Hair traced as fibers belongs to no catcher, so it neither blocks nor reflects light here either.
 	bvh.curves = nil
 	without.bvh, without.tris = &bvh, bvh.tris
+	if rt.motion != nil {
+		// The BVH holds only what stands still.
+		without.tris = hide(rt.tris)
+		motion := *rt.motion
+		motion.tris, motion.still = without.tris, &bvh
+		without.motion = &motion
+	}
 	without.vis = &visibility{meshes: vis.meshes, whole: rt.bvh, scene: vis.scene}
 	without.vis.scan(&without)
 	if opts.Caustics != nil {
@@ -147,6 +154,14 @@ func (rt *rayTracer) ownBody(r Ray, tMax float32, matIdx int) bool {
 
 // each calls visit for the triangles ray meets within [tMin, tMax], passes through alpha-masked and blended ones included, roughly nearest first. visit returns the distance to go on to.
 func (b *BVH) each(ray Ray, tMin, tMax float32, visit func(t *bvhTriangle, d, u, v float32) float32) {
+	if b != nil && b.motion != nil {
+		b.motion.still.each(ray, tMin, tMax, func(t *bvhTriangle, d, u, v float32) float32 {
+			tMax = visit(t, d, u, v)
+			return tMax
+		})
+		b.motion.visit(ray, tMin, tMax, false, nil, visit)
+		return
+	}
 	if b == nil || len(b.nodes) == 0 {
 		return
 	}
@@ -337,7 +352,7 @@ func (rt *rayTracer) seenEmitters(r Ray, far, bsdfPdf float32, query *rayQuery, 
 // emitterAt returns the emission of the surface at hit toward r, weighted against directLight's sampling of it by the power heuristic, or zero when it emits none to r's kind of ray.
 func (rt *rayTracer) emitterAt(hit *Hit, r Ray, bsdfPdf float32, kind scenemodel.RayKinds) math3d.Vec3 {
 	mat := &rt.materials[hit.MatIdx]
-	tri := &rt.tris[hit.TriIdx]
+	tri := rt.triangle(hit.TriIdx)
 	if tri.hidden&kind != 0 || mat.Unlit || mat.Emissive == (math3d.Vec3{}) || (tri.faceNormal.Dot(r.Dir) > 0 && !mat.DoubleSided) {
 		return math3d.Vec3{}
 	}
@@ -474,7 +489,7 @@ func (q *rayQuery) filmEffect(hit *Hit, throughput *math3d.Vec3) bool {
 	rt := q.view.rt
 	f := rt.vis.meshes[hit.MatIdx]
 	if f.Holdout {
-		tri := &rt.tris[hit.TriIdx]
+		tri := rt.triangle(hit.TriIdx)
 		a := rt.materials[hit.MatIdx].Alpha
 		if cm := rt.mapsFor(hit.MatIdx); cm != nil {
 			tc := rt.hitTexCoord(hit, tri)

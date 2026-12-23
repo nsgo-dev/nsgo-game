@@ -252,6 +252,17 @@ func (rt *rayTracer) occludedBase(hit *Hit, r Ray, n, fn, base math3d.Vec3, quer
 
 // visitObject calls visit for every triangle whose mesh is in group that ray crosses within maxT, from either side, in traversal order. It visits either the effect triangles alone or the others alone, so a glow blended over a surface does not round it, and passes through shadow-only triangles and through alpha-tested ones where they let the ray through.
 func (b *BVH) visitObject(ray Ray, maxT float32, groups []int, group int, effect bool, visit func(tri *bvhTriangle, dist, u, v float32)) {
+	if b != nil && b.motion != nil {
+		b.motion.still.visitObject(ray, maxT, groups, group, effect, visit)
+		wanted := func(t *bvhTriangle) bool { return groups[t.matIdx] == group && t.effect == effect && !t.shadowOnly }
+		b.motion.visit(ray, 0, maxT, true, wanted, func(t *bvhTriangle, d, u, v float32) float32 {
+			if !b.passes(t, ray, u, v) {
+				visit(t, d, u, v)
+			}
+			return maxT
+		})
+		return
+	}
 	if b == nil || len(b.nodes) == 0 {
 		return
 	}

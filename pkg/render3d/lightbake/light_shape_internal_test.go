@@ -461,7 +461,7 @@ func TestSceneLightShapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scene, err := cameraScene(built, frontCamera())
+	scene, err := cameraScene(built, frontCamera(), newCameraCaches())
 	if err != nil {
 		t.Fatal(err)
 	}

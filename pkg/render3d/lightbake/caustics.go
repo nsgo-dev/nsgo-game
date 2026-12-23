@@ -133,7 +133,7 @@ func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticR
 			return math3d.Vec3{}
 		}
 		mat := &rt.materials[hit.MatIdx]
-		tri := &rt.tris[hit.TriIdx]
+		tri := rt.triangle(hit.TriIdx)
 		if mat.Unlit || !(mat.Transmission > 0) {
 			return math3d.Vec3{}
 		}
