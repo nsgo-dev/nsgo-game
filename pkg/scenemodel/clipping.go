@@ -13,6 +13,8 @@ import (
 const (
 	// sceneClipDrawUniformSize is PBRDrawUniformSize plus global and local ClipPlanesUniform blocks.
 	sceneClipDrawUniformSize = render3d.PBRDrawUniformSize + 2*render3d.ClipPlanesUniformSize
+	// sceneClipToonDrawUniformSize is sceneClipDrawUniformSize plus the toon shader's toon_rim and toon_ext (toonDrawExt), which a clipped toon shader declares after the clip planes so they stay at PBRDrawUniformSize as in every other clipped shader.
+	sceneClipToonDrawUniformSize = sceneClipDrawUniformSize + (sceneToonDrawUniformSize - render3d.PBRDrawUniformSize)
 	// sceneClipTransDrawUniformSize is sceneTransDrawUniformSize plus global and local ClipPlanesUniform blocks.
 	sceneClipTransDrawUniformSize = sceneTransDrawUniformSize + 2*render3d.ClipPlanesUniformSize
 	// sceneClipUnframedRetireCap bounds retired clip GPU objects when callers do not call BeginFrame.
@@ -305,6 +307,12 @@ func withSceneClipPlanesWGSL(src string) (string, error) {
 		fields = "\n\text_params: vec4<f32>," + fields
 	}
 	out := src[:start] + render3d.ClipPlanesStructWGSL + "\n" + structBody + fields + src[end:]
+	// The toon shader's toon_rim and toon_ext follow ext_params (toonDrawUniformTailWGSL); the clip planes go before them, where syncPartClipDraw writes them for every part, and the toon fields after them at sceneClipDrawUniformSize.
+	const toonFields = "\n\ttoon_rim: vec4<f32>,\n\ttoon_ext: vec4<f32>,"
+	if structHeader == "struct PBRDrawUniform {" && strings.Contains(structBody, toonFields) {
+		structBody = strings.Replace(structBody, toonFields, "", 1)
+		out = src[:start] + render3d.ClipPlanesStructWGSL + "\n" + structBody + fields + toonFields + src[end:]
+	}
 
 	const clipCheck = "\tif (clip_planes_should_discard(pbr_draw.clip_global, in.world_pos) || clip_planes_should_discard(pbr_draw.clip_local, in.world_pos)) {\n\t\tdiscard;\n\t}\n"
 
@@ -461,14 +469,19 @@ func (r *Renderer) syncPartClipDraw(pr *partRecord, pd *partDraw, drawEncoded []
 			return err
 		}
 	} else {
-		if err := r.ensureClipUniformBuffer(&c.drawBuf, &c.drawBufSize, &c.group, sceneClipDrawUniformSize, ".draw.clip"); err != nil {
+		if err := r.ensureClipUniformBuffer(&c.drawBuf, &c.drawBufSize, &c.group, sceneClipToonDrawUniformSize, ".draw.clip"); err != nil {
 			return err
 		}
-		// The first PBRDrawUniformSize (224) bytes of both standard and transmissive
-		// drawEncoded hold PBRDrawUniform, keeping clip_global aligned at offset 224.
+		// The first PBRDrawUniformSize (224) bytes of both standard and transmissive drawEncoded hold PBRDrawUniform, keeping clip_global aligned at offset 224; a toon part's toon_rim and toon_ext follow the clip planes, where withSceneClipPlanesWGSL moves them.
 		copy(r.clip.scratch[:render3d.PBRDrawUniformSize], drawEncoded[:render3d.PBRDrawUniformSize])
 		r.encodeClipPairInto(r.clip.scratch[render3d.PBRDrawUniformSize:sceneClipDrawUniformSize], pr)
-		r.dev.WriteBuffer(c.drawBuf, 0, r.clip.scratch[:sceneClipDrawUniformSize])
+		toonExt := r.clip.scratch[sceneClipDrawUniformSize:sceneClipToonDrawUniformSize]
+		if drawsToon(&pr.part.Material) && len(drawEncoded) >= sceneToonDrawUniformSize {
+			copy(toonExt, drawEncoded[render3d.PBRDrawUniformSize:sceneToonDrawUniformSize])
+		} else {
+			clear(toonExt)
+		}
+		r.dev.WriteBuffer(c.drawBuf, 0, r.clip.scratch[:sceneClipToonDrawUniformSize])
 		if err := r.rebindPartClipDraw(pd, tex0, tex1, texSky); err != nil {
 			return err
 		}
@@ -494,7 +507,7 @@ func (r *Renderer) rebindPartClipDraw(pd *partDraw, tex0, tex1, texSky *gpu.Text
 			Label:  r.label + ".draw.clip.bg",
 			Layout: r.drawLayout,
 			Entries: []gpu.BindGroupEntry{
-				{Binding: 0, Buffer: c.drawBuf, Size: sceneClipDrawUniformSize},
+				{Binding: 0, Buffer: c.drawBuf, Size: sceneClipToonDrawUniformSize},
 				{Binding: 1, Buffer: pd.probeBuf, Size: render3d.ProbeIBLUniformSize},
 				{Binding: 2, Texture: tex0},
 				{Binding: 3, Texture: tex1},
