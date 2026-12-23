@@ -76,7 +76,7 @@ var uiStringFields = map[string]bool{
 
 var englishWordRe = regexp.MustCompile(`[A-Za-z]{2,}`)
 var fmtVerbRe = regexp.MustCompile(`%[-+# 0*]*(\d+|\*)?(\.(\d+|\*))?[vTtbcdoOqxXUeEfFgGsp%]`)
-var filePathLikeRe = regexp.MustCompile(`^[A-Za-z0-9_./-]+\.(yaml|yml|json|go|md|png|jpg|jpeg|webp|svg|glb|gltf|wav|ogg|mp3|ttf|otf|txt|csv|tsx|ts|js|html|css|scene\.yaml|prefab\.yaml|anim\.yaml|material\.yaml)$`)
+var filePathLikeRe = regexp.MustCompile(`^[A-Za-z0-9_./-]+\.(yaml|yml|json|go|md|png|jpg|jpeg|webp|svg|glb|gltf|wav|ogg|mp3|ttf|otf|txt|csv|tsx|ts|js|html|css|yarn|scene\.yaml|prefab\.yaml|anim\.yaml|material\.yaml)$`)
 var hexColorRe = regexp.MustCompile(`^#[0-9A-Fa-f]{3,8}$`)
 var snakeCaseIdentRe = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z0-9]+)+$`)
 

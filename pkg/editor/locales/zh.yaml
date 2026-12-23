@@ -1485,9 +1485,9 @@ strings:
   cmd.delete.desc: 从场景中移除当前选中的对象
   cmd.delete.label: 删除选中对象
   cmd.deleteBezierPoint.desc: 从当前选中对象的 2D 路径中移除所选贝塞尔锚点（至少保留 2 个点）
-  cmd.deleteBezierPoint.label: Path2D：删除选中锚点
+  cmd.deleteBezierPoint.label: 2D 路径：删除选中锚点
   cmd.deletePath3dPoint.desc: 从当前选中对象的 3D 路径中移除所选控制点（至少保留 2 个点）
-  cmd.deletePath3dPoint.label: Path3D：删除选中控制点
+  cmd.deletePath3dPoint.label: 3D 路径：删除选中控制点
   cmd.distributeHorizontal2d.desc: 在水平方向上等距分布三个或更多选中的 2D 对象
   cmd.distributeHorizontal2d.label: 水平均匀分布
   cmd.distributeVertical2d.desc: 在垂直方向上等距分布三个或更多选中的 2D 对象
@@ -1719,9 +1719,9 @@ strings:
   cmd.toggleAllShapes.desc: 切换是否在 2D 视口中绘制所有可见对象的组件形状字段
   cmd.toggleAllShapes.label: 显示全部组件形状
   cmd.togglePath2dClosed.desc: 切换当前选中对象的 2D 贝塞尔路径是否首尾闭合
-  cmd.togglePath2dClosed.label: Path2D：切换闭合回路
+  cmd.togglePath2dClosed.label: 2D 路径：切换闭合回路
   cmd.togglePath3dClosed.desc: 切换当前选中 3D 路径是否首尾闭合
-  cmd.togglePath3dClosed.label: Path3D：切换闭合回路
+  cmd.togglePath3dClosed.label: 3D 路径：切换闭合回路
   cmd.togglePivotMode2d.desc: 切换 2D 画布交互式枢轴编辑模式（默认保持精灵视觉位置不变，按住 Alt 可关闭位置补偿）
   cmd.togglePivotMode2d.label: 编辑 2D 枢轴
   cmd.toggleShowGrid.desc: 切换 2D 视口中的吸附网格叠加层
@@ -3747,8 +3747,8 @@ strings:
   parameters.reset: 将 {name} 还原为默认值
   parameters.section: 参数
   particles.addBurst: + 添加爆发
-  particles.addStop: + 控制点
   particles.addCollider: + 添加碰撞体
+  particles.addStop: + 控制点
   particles.addSubEmitter: + 添加子发射器
   particles.angleMax: 最大角度
   particles.angleMin: 最小角度
@@ -3778,6 +3778,10 @@ strings:
   particles.curveTrailWidth: 拖尾宽度
   particles.dragBySize: 阻力按尺寸倍率
   particles.dragQuadratic: 二次阻力
+  particles.drawOrder: 绘制顺序
+  particles.drawOrderLabel: 绘制顺序
+  particles.drawOrderOldestFirst: 最早优先
+  particles.drawOrderYoungestFirst: 最新优先
   particles.editChild: 编辑子发射器
   particles.enableTrails: 启用条带拖尾
   particles.enabled: 启用
@@ -3863,10 +3867,6 @@ strings:
   particles.turbScrollY: 湍流滚动 Y
   particles.turbStrength: 湍流强度
   particles.width: 宽度
-  particles.drawOrder: 绘制顺序
-  particles.drawOrderLabel: 绘制顺序
-  particles.drawOrderOldestFirst: 最早优先
-  particles.drawOrderYoungestFirst: 最新优先
   particles.zOrder: Z 序
   particles3d.addAttractor: + 添加引力场
   particles3d.addCollider: + 添加碰撞体
@@ -4632,6 +4632,7 @@ strings:
   remote.movieStopLabel: 停止远程视频录制并写入 movie.yaml
   remote.net.bandwidthLine: 发送 {tx} · 接收 {rx}
   remote.net.bandwidthTitle: 网络
+  remote.net.channelRate: '{bytes} · {packets} 包/秒'
   remote.net.channelsTitle: 通道（{count}）
   remote.net.disconnected: 连接到运行中的游戏以查看实时网络流量。
   remote.net.empty: 运行中的游戏未上报网络遥测数据。
