@@ -559,6 +559,7 @@ func (m *Model) applyLightPointer(ps *modelPointerState, lightIdx int, seg []str
 		eff := max(st.intensity, 0) * peak * intensityScale
 		for _, l := range lights {
 			l.Doc.Color = hex
+			l.Doc.ColorLinear = nil
 			val := eff
 			l.Doc.Intensity = &val
 		}

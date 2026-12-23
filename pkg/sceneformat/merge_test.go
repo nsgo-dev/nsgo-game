@@ -1496,4 +1496,69 @@ func TestMergeParticlesAutostartAndOnFinished(t *testing.T) {
 	if got == nil || got.Autostart == nil || *got.Autostart || got.OnFinished != "destroy" {
 		t.Fatalf("merged particles = %+v, want autostart=false onFinished=destroy", got)
 	}
+
+	// Cross-representation: one side switches CSS -> linear cleanly.
+	cssBase := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Environment: &sceneformat.EnvironmentDoc{
+			Hemisphere: &sceneformat.HemisphereDoc{
+				SkyColor:    "#ffffff",
+				GroundColor: "#222222",
+			},
+		},
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "hemi",
+				Light: &sceneformat.LightDoc{
+					Kind:        sceneformat.LightHemisphere,
+					Color:       "#ffffff",
+					GroundColor: "#222222",
+				},
+			}},
+		}},
+	}
+	swOurs := cloneDoc(t, cssBase)
+	swTheirs := cloneDoc(t, cssBase)
+	swTheirs.Environment.Hemisphere.SkyColor = ""
+	swTheirs.Environment.Hemisphere.SkyColorLinear = &oursSky
+	swTheirs.Layers[0].Objects[0].Light.Color = ""
+	swTheirs.Layers[0].Objects[0].Light.ColorLinear = &oursSky
+	res, err = sceneformat.Merge(cssBase, swOurs, swTheirs)
+	if err != nil {
+		t.Fatalf("cross-rep one-sided Merge: %v", err)
+	}
+	if res.HasConflicts() {
+		t.Fatalf("cross-rep one-sided unexpected conflicts: %+v", res.Conflicts)
+	}
+	if err := sceneformat.Validate(res.Doc); err != nil {
+		t.Fatalf("cross-rep one-sided merged doc invalid: %v", err)
+	}
+	if res.Doc.Layers[0].Objects[0].Light.Color != "" || *res.Doc.Layers[0].Objects[0].Light.ColorLinear != oursSky {
+		t.Fatalf("cross-rep one-sided light = %+v", res.Doc.Layers[0].Objects[0].Light)
+	}
+
+	// Cross-representation conflict: ours edits CSS, theirs switches to linear.
+	// Must produce one conflict per color pair and keep a valid SceneDoc.
+	cfOurs := cloneDoc(t, cssBase)
+	cfTheirs := cloneDoc(t, cssBase)
+	cfOurs.Environment.Hemisphere.SkyColor = "#ff0000"
+	cfTheirs.Environment.Hemisphere.SkyColor = ""
+	cfTheirs.Environment.Hemisphere.SkyColorLinear = &oursSky
+	cfOurs.Layers[0].Objects[0].Light.Color = "#00ff00"
+	cfTheirs.Layers[0].Objects[0].Light.Color = ""
+	cfTheirs.Layers[0].Objects[0].Light.ColorLinear = &oursSky
+	res, err = sceneformat.Merge(cssBase, cfOurs, cfTheirs)
+	if err != nil {
+		t.Fatalf("cross-rep conflict Merge: %v", err)
+	}
+	if len(res.Conflicts) != 2 {
+		t.Fatalf("cross-rep conflicts = %d (%+v), want 2", len(res.Conflicts), res.Conflicts)
+	}
+	if err := sceneformat.Validate(res.Doc); err != nil {
+		t.Fatalf("cross-rep conflict merged doc must stay valid, got: %v", err)
+	}
+	if res.Doc.Layers[0].Objects[0].Light.Color != "#00ff00" || res.Doc.Layers[0].Objects[0].Light.ColorLinear != nil {
+		t.Fatalf("cross-rep conflict light = %+v, want ours CSS only", res.Doc.Layers[0].Objects[0].Light)
+	}
 }

@@ -29,7 +29,7 @@ func Parse(s string) (core.Color, error) {
 func ParseLinearRGB(s string) ([3]float32, error) {
 	trimmed := strings.TrimSpace(s)
 	if open := strings.IndexByte(trimmed, '('); open > 0 && strings.HasSuffix(trimmed, ")") &&
-		strings.EqualFold(strings.TrimSpace(trimmed[:open]), "color") {
+		strings.EqualFold(trimmed[:open], "color") {
 		return parseColorLinearSRGB(s, trimmed[open+1:len(trimmed)-1])
 	}
 	c, err := Parse(s)
@@ -77,6 +77,9 @@ func parseLinearChannel(tok string) (float32, bool) {
 		return 0, true
 	}
 	num, pct := strings.CutSuffix(tok, "%")
+	if strings.ContainsAny(num, "_xXpP") {
+		return 0, false
+	}
 	n, err := strconv.ParseFloat(num, 64)
 	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
 		return 0, false
@@ -102,6 +105,9 @@ func validCSSAlpha(tok string) bool {
 		return true
 	}
 	num, _ := strings.CutSuffix(tok, "%")
+	if strings.ContainsAny(num, "_xXpP") {
+		return false
+	}
 	n, err := strconv.ParseFloat(num, 64)
 	return err == nil && !math.IsNaN(n) && !math.IsInf(n, 0)
 }

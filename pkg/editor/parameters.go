@@ -321,9 +321,18 @@ func inferObjectFieldParam(obj *sceneformat.ObjectDoc, field string) (sceneforma
 			return sceneformat.ParameterAsset, obj.Particles.Atlas, true
 		}
 	case "light.color":
-		if obj.Light != nil && obj.Light.Color != "" {
-			if _, err := csscolor.Parse(obj.Light.Color); err == nil {
-				return sceneformat.ParameterColor, obj.Light.Color, true
+		if obj.Light != nil {
+			if obj.Light.Color != "" {
+				if _, err := csscolor.ParseLinearRGB(obj.Light.Color); err == nil {
+					return sceneformat.ParameterColor, obj.Light.Color, true
+				}
+			} else if obj.Light.ColorLinear != nil {
+				c := obj.Light.ColorLinear
+				s := fmt.Sprintf("color(srgb-linear %s %s %s)",
+					strconv.FormatFloat(float64(c[0]), 'g', -1, 32),
+					strconv.FormatFloat(float64(c[1]), 'g', -1, 32),
+					strconv.FormatFloat(float64(c[2]), 'g', -1, 32))
+				return sceneformat.ParameterColor, s, true
 			}
 		}
 	case "light.intensity":
@@ -899,6 +908,9 @@ func applyEditorParamToObject(obj *sceneformat.ObjectDoc, pt sceneformat.Paramet
 		case "light.color":
 			if obj.Light != nil {
 				obj.Light.Color = val.(string)
+				if obj.Light.Color != "" {
+					obj.Light.ColorLinear = nil
+				}
 			}
 		case "light.intensity":
 			if obj.Light != nil {

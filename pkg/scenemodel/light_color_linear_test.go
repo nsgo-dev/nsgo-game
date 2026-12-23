@@ -2,9 +2,12 @@ package scenemodel_test
 
 import (
 	"testing"
+	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
@@ -109,5 +112,90 @@ layers:
 	}
 	if err := sceneformat.Validate(doc); err != nil {
 		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestLightLinearColorDarkAndHDRExportGLB(t *testing.T) {
+	const sceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: box
+        mesh: box
+      - id: dark_bulb
+        "y": 1
+        light:
+          kind: point
+          colorLinear: [0.001, 0.0005, 0.00025]
+          intensity: 1
+      - id: hdr_sun
+        light:
+          kind: directional
+          colorLinear: [2.0, 1.0, 0.5]
+          intensity: 3
+`
+	built := buildYAML(t, sceneYAML, nil)
+
+	rig := built.LightRig()
+	wantDark := math3d.Vec3{X: 0.001, Y: 0.0005, Z: 0.00025}
+	wantHDR := math3d.Vec3{X: 2.0, Y: 1.0, Z: 0.5}
+	if len(rig.Point) != 1 || rig.Point[0].Color != wantDark {
+		t.Fatalf("LightRig dark_bulb color = %+v, want %v", rig.Point, wantDark)
+	}
+	if len(rig.Directional) != 1 || rig.Directional[0].Color != wantHDR || rig.Directional[0].Intensity != 3 {
+		t.Fatalf("LightRig hdr_sun = %+v, want color %v intensity 3", rig.Directional, wantHDR)
+	}
+
+	glb := exportBytes(t, built, scenemodel.ExportOptions{Lights: true})
+	loaded, err := gltf.Load(glb, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	byName := map[string]gltf.Light{}
+	for _, l := range loaded.Lights {
+		byName[l.Name] = l
+	}
+	if gl := byName["dark_bulb"]; gl.Color != [3]float32{0.001, 0.0005, 0.00025} || gl.Intensity != 1 {
+		t.Fatalf("exported dark_bulb = %+v", gl)
+	}
+	// HDR color [2, 1, 0.5] * intensity 3 normalizes to color [1, 0.5, 0.25] * intensity 6.
+	if gl := byName["hdr_sun"]; gl.Color != [3]float32{1, 0.5, 0.25} || gl.Intensity != 6 {
+		t.Fatalf("exported hdr_sun = %+v, want color [1 0.5 0.25] intensity 6", gl)
+	}
+}
+
+func TestBindAnimClipLightColorClearsAndRestoresColorLinear(t *testing.T) {
+	const sceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: lamp
+        light:
+          kind: point
+          colorLinear: [0.8123, 0.4417, 0.1009]
+`
+	built := buildYAML(t, sceneYAML, nil)
+	clip := &resource.Animation{
+		Header: resource.NewHeader(resource.KindAnimation),
+		Length: 1,
+		Tracks: []resource.Track{{
+			Target:   "lamp",
+			Property: animclip.PropertyLightColor,
+			Colors:   []resource.ColorKey{{Time: 0, Color: "#000000"}, {Time: 1, Color: "#00ff00"}},
+		}},
+	}
+	p, err := animclip.NewPlayer(clip, nil, scenemodel.BindAnimClip(built, "lamp"))
+	if err != nil {
+		t.Fatalf("NewPlayer(BindAnimClip): %v", err)
+	}
+	p.CaptureBaseline()
+	p.Seek(time.Second)
+	if l := built.Lights[0]; l.Doc.Color != "#00ff00" || l.Doc.ColorLinear != nil {
+		t.Fatalf("after Seek: Color=%q ColorLinear=%v, want #00ff00 and nil", l.Doc.Color, l.Doc.ColorLinear)
+	}
+	p.RestoreBaseline()
+	want := [3]float32{0.8123, 0.4417, 0.1009}
+	if l := built.Lights[0]; l.Doc.Color != "" || l.Doc.ColorLinear == nil || *l.Doc.ColorLinear != want {
+		t.Fatalf("after RestoreBaseline: Color=%q ColorLinear=%v, want empty and %v", l.Doc.Color, l.Doc.ColorLinear, want)
 	}
 }
