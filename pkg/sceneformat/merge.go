@@ -2940,13 +2940,109 @@ func (m *sceneMerger) mergeFogVolume(st *sideTracker, ctx conflictCtx, prefix st
 		b = &FogVolumeDoc{}
 	}
 	return &FogVolumeDoc{
-		Shape:         mergeScalar(m, st, ctx, prefix+".shape", b.Shape, ours.Shape, theirs.Shape),
-		Density:       mergePtr(m, st, ctx, prefix+".density", b.Density, ours.Density, theirs.Density),
-		Color:         mergeScalar(m, st, ctx, prefix+".color", b.Color, ours.Color, theirs.Color),
-		Emission:      mergeScalar(m, st, ctx, prefix+".emission", b.Emission, ours.Emission, theirs.Emission),
-		HeightFalloff: mergeScalar(m, st, ctx, prefix+".heightFalloff", b.HeightFalloff, ours.HeightFalloff, theirs.HeightFalloff),
-		EdgeFade:      mergeScalar(m, st, ctx, prefix+".edgeFade", b.EdgeFade, ours.EdgeFade, theirs.EdgeFade),
-		Anisotropy:    mergeScalar(m, st, ctx, prefix+".anisotropy", b.Anisotropy, ours.Anisotropy, theirs.Anisotropy),
+		Shape:           mergeScalar(m, st, ctx, prefix+".shape", b.Shape, ours.Shape, theirs.Shape),
+		Density:         mergePtr(m, st, ctx, prefix+".density", b.Density, ours.Density, theirs.Density),
+		Color:           mergeScalar(m, st, ctx, prefix+".color", b.Color, ours.Color, theirs.Color),
+		Emission:        mergeScalar(m, st, ctx, prefix+".emission", b.Emission, ours.Emission, theirs.Emission),
+		HeightFalloff:   mergeScalar(m, st, ctx, prefix+".heightFalloff", b.HeightFalloff, ours.HeightFalloff, theirs.HeightFalloff),
+		EdgeFade:        mergeScalar(m, st, ctx, prefix+".edgeFade", b.EdgeFade, ours.EdgeFade, theirs.EdgeFade),
+		Anisotropy:      mergeScalar(m, st, ctx, prefix+".anisotropy", b.Anisotropy, ours.Anisotropy, theirs.Anisotropy),
+		DensityGrid:     m.mergeFogVolumeGrid(st, ctx, prefix+".densityGrid", b.DensityGrid, ours.DensityGrid, theirs.DensityGrid),
+		TemperatureGrid: m.mergeFogVolumeGrid(st, ctx, prefix+".temperatureGrid", b.TemperatureGrid, ours.TemperatureGrid, theirs.TemperatureGrid),
+		FlameGrid:       m.mergeFogVolumeGrid(st, ctx, prefix+".flameGrid", b.FlameGrid, ours.FlameGrid, theirs.FlameGrid),
+		Fire:            m.mergeFogVolumeFire(st, ctx, prefix+".fire", b.Fire, ours.Fire, theirs.Fire),
+	}
+}
+
+func (m *sceneMerger) mergeFogVolumeGrid(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *FogVolumeGridDoc) *FogVolumeGridDoc {
+	if fogVolumeGridEqual(ours, theirs) {
+		if !fogVolumeGridEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if fogVolumeGridEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if fogVolumeGridEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &FogVolumeGridDoc{}
+	}
+	return &FogVolumeGridDoc{
+		Path:        mergeScalar(m, st, ctx, prefix+".path", b.Path, ours.Path, theirs.Path),
+		Format:      mergeScalar(m, st, ctx, prefix+".format", b.Format, ours.Format, theirs.Format),
+		Compression: mergeScalar(m, st, ctx, prefix+".compression", b.Compression, ours.Compression, theirs.Compression),
+		Grid:        mergeScalar(m, st, ctx, prefix+".grid", b.Grid, ours.Grid, theirs.Grid),
+		Resolution:  mergeScalar(m, st, ctx, prefix+".resolution", b.Resolution, ours.Resolution, theirs.Resolution),
+	}
+}
+
+func (m *sceneMerger) mergeFogVolumeFire(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *FogVolumeFireDoc) *FogVolumeFireDoc {
+	if fogVolumeFireEqual(ours, theirs) {
+		if !fogVolumeFireEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if fogVolumeFireEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if fogVolumeFireEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &FogVolumeFireDoc{}
+	}
+	return &FogVolumeFireDoc{
+		Ignition:     mergeScalar(m, st, ctx, prefix+".ignition", b.Ignition, ours.Ignition, theirs.Ignition),
+		Intensity:    mergePtr(m, st, ctx, prefix+".intensity", b.Intensity, ours.Intensity, theirs.Intensity),
+		EmissionRamp: m.mergeStringSlice(st, ctx, prefix+".emissionRamp", b.EmissionRamp, ours.EmissionRamp, theirs.EmissionRamp),
 	}
 }
 
@@ -4821,7 +4917,31 @@ func fogVolumeEqual(a, b *FogVolumeDoc) bool {
 		a.Emission == b.Emission &&
 		a.HeightFalloff == b.HeightFalloff &&
 		a.EdgeFade == b.EdgeFade &&
-		a.Anisotropy == b.Anisotropy
+		a.Anisotropy == b.Anisotropy &&
+		fogVolumeGridEqual(a.DensityGrid, b.DensityGrid) &&
+		fogVolumeGridEqual(a.TemperatureGrid, b.TemperatureGrid) &&
+		fogVolumeGridEqual(a.FlameGrid, b.FlameGrid) &&
+		fogVolumeFireEqual(a.Fire, b.Fire)
+}
+
+func fogVolumeGridEqual(a, b *FogVolumeGridDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Path == b.Path &&
+		a.Format == b.Format &&
+		a.Compression == b.Compression &&
+		a.Grid == b.Grid &&
+		a.Resolution == b.Resolution
+}
+
+func fogVolumeFireEqual(a, b *FogVolumeFireDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Ignition == b.Ignition &&
+		ptrEqual(a.Intensity, b.Intensity) &&
+		slices.Equal(a.EmissionRamp, b.EmissionRamp)
 }
 
 func smokeFireEqual(a, b *SmokeFireDoc) bool {

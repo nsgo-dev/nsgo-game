@@ -1816,6 +1816,29 @@ if _, err := fvPass.Prepare(dev, cam, float32(w), float32(h), lights, dirShadow,
 
 `scenemodel.Build` 会把每个 `fogVolume` 关联到其 `scene3d.Node` 并收入 `Built.FogVolumes`（可通过 `Built.ActiveFogVolumes` 查询），`scenemodel.Renderer` 会通过 `render3d.Queue` 自动把可见雾体积与透明几何体按从后向前的顺序交错排序并在 `RecordScene` 中绘制（也可显式调用 `DrawFogVolumes` / `RecordFogVolumes`）；当场景不包含雾体积时零 GPU 开销。
 
+如需渲染外部制作或烘焙的 3D 密度场（如 OpenVDB `.vdb` 体积或原始/压缩体素网格），可在 `fogVolume` 上设置 `densityGrid`（并可选配 `temperatureGrid`、`flameGrid` 与 `fire` 驱动 `FogVolumeFire` 发光）：
+
+```yaml
+- id: baked-plume
+  scaleX: 4
+  scaleY: 6
+  scaleZ: 4
+  fogVolume:
+    density: 1.4
+    color: '#b8c4d0'
+    densityGrid:
+      path: volumes/campfire.vdb   # 或配合 resolution: [X, Y, Z] 使用 raw_f32 / raw_u16 / raw_u8（支持 gzip/zlib）
+      grid: density                # .vdb 可选；默认选 "density" 或首个标量网格
+    flameGrid:
+      path: volumes/campfire.vdb
+      grid: flame
+    fire:
+      ignition: 0.15
+      intensity: 2.2
+```
+
+`densityGrid` 将 3D 网格映射到对象的局部 `[-0.5, 0.5]^3` 盒体（`shape` 必须省略或为 `box`）。对于 `.vdb` 文件，`temperatureGrid` 与 `flameGrid` 会按 `densityGrid` 的有效边界做稠密化，使火焰与密度逐体素对齐；两者同时存在时取逐体素最大值驱动 `FogVolumeFire`。`scenemodel.Build` 通过 `BytesResolver` 将网格加载到 `FogVolume.DensityGrid`（文件缺失或格式损坏时直接报错），`scenemodel.Renderer` 将每个网格一次性上传为 `gpu.Dim3D` `FormatRGBA16Float` 纹理并通过 `FogVolumePass` 的密度纹理管线绘制（需要设备支持 `Device.SupportsTexture3D()`）。`refs` 与 `assetcheck` 会跟踪并校验所有被引用的网格文件。
+
 | 之前（仅全局雾） | 之后（盒体、椭球与圆柱局部雾体积） |
 | --- | --- |
 | ![添加局部雾体积前的庭院场景](../../screenshots/fog-volumes/before.png) | ![添加局部雾体积后的庭院场景](../../screenshots/fog-volumes/after.png) |

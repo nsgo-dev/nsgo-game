@@ -1718,7 +1718,11 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 		b.built.Cameras = append(b.built.Cameras, c)
 	}
 	if o.FogVolume != nil {
-		b.built.FogVolumes = append(b.built.FogVolumes, &FogVolume{Node: n, Object: o.ID, Doc: *o.FogVolume.Clone()})
+		fv, err := b.buildFogVolume(o, n)
+		if err != nil {
+			return err
+		}
+		b.built.FogVolumes = append(b.built.FogVolumes, fv)
 	}
 	if o.SmokeDomain != nil {
 		sd, err := newSmokeDomain(o, n, b.built.Objects)

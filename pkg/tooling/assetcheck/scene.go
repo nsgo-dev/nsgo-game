@@ -755,6 +755,9 @@ func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.Compo
 			if ov.light != nil && ov.light.Projector != "" {
 				s.lightProjector(ov.light, append(slices.Clip(ov.steps), "light", "projector")...)
 			}
+			if ov.fogVolume != nil && ov.fogVolume.DensityGrid != nil {
+				s.fogVolumeGrids(ov.fogVolume, append(slices.Clip(ov.steps), "fogVolume")...)
+			}
 			if ov.particles3D != nil && ov.particles3D.File != "" {
 				s.particles3DRef(ov.particles3D, append(slices.Clip(ov.steps), "particles3d")...)
 			}
@@ -932,6 +935,7 @@ type objectOverride struct {
 	reflectionProbe                               *sceneformat.ReflectionProbeDoc
 	lightProbeGrid                                *sceneformat.LightProbeGridDoc
 	light                                         *sceneformat.LightDoc
+	fogVolume                                     *sceneformat.FogVolumeDoc
 	particles3D                                   *sceneformat.Particles3DRef
 	steps                                         []string
 }
@@ -950,6 +954,7 @@ func newObjectOverride(id string, ov *sceneformat.ObjectOverride, steps []string
 		reflectionProbe: ov.ReflectionProbe,
 		lightProbeGrid:  ov.LightProbeGrid,
 		light:           ov.Light,
+		fogVolume:       ov.FogVolume,
 		particles3D:     ov.Particles3D,
 		steps:           steps,
 	}
@@ -1433,6 +1438,9 @@ func (s *sceneCheck) objectsInCSG(objs []sceneformat.ObjectDoc, inCSGCombiner bo
 			}
 			if o.Light != nil && o.Light.Projector != "" {
 				s.lightProjector(o.Light, append(slices.Clip(op), "light", "projector")...)
+			}
+			if o.FogVolume != nil && o.FogVolume.DensityGrid != nil {
+				s.fogVolumeGrids(o.FogVolume, append(slices.Clip(op), "fogVolume")...)
 			}
 			if o.CSG != nil {
 				s.csgObject(o, op)
@@ -2245,6 +2253,62 @@ func (s *sceneCheck) lightProjector(light *sceneformat.LightDoc, steps ...string
 		if err := render3d.ValidatePointCookieDimensions(img.width, img.height); err != nil {
 			s.problem(s.path, line, "light projector %q: %v", ref, err)
 		}
+	}
+}
+
+// fogVolumeGrids checks that every 3D voxel grid referenced by fv exists in the project and decodes cleanly into a render3d.FogVolumeDensityGrid.
+func (s *sceneCheck) fogVolumeGrids(fv *sceneformat.FogVolumeDoc, steps ...string) {
+	if fv == nil || fv.DensityGrid == nil {
+		return
+	}
+	type gridEntry struct {
+		field string
+		spec  *sceneformat.FogVolumeGridDoc
+	}
+	entries := []gridEntry{
+		{"densityGrid", fv.DensityGrid},
+		{"temperatureGrid", fv.TemperatureGrid},
+		{"flameGrid", fv.FlameGrid},
+	}
+	loaded := make(map[string][]byte, 3)
+	allOK := true
+	for _, e := range entries {
+		if e.spec == nil || e.spec.Path == "" {
+			continue
+		}
+		line := s.line(append(slices.Clip(steps), e.field, "path")...)
+		p, ok := s.fileRef(s.path, line, s.project, e.spec.Path, "fog volume "+e.field)
+		if !ok {
+			allOK = false
+			continue
+		}
+		if _, seen := loaded[e.spec.Path]; seen {
+			continue
+		}
+		data, ok := s.readFile(p)
+		if !ok {
+			allOK = false
+			continue
+		}
+		if err := lfs.ContentError(data); err != nil {
+			s.problem(p, 0, "%v", err)
+			allOK = false
+			continue
+		}
+		loaded[e.spec.Path] = data
+	}
+	if !allOK {
+		return
+	}
+	if _, err := scenemodel.LoadFogVolumeDensityGrid(fv, func(ref string) ([]byte, error) {
+		data, ok := loaded[ref]
+		if !ok {
+			return nil, fmt.Errorf("missing file %q", ref)
+		}
+		return data, nil
+	}); err != nil {
+		line := s.line(append(slices.Clip(steps), "densityGrid", "path")...)
+		s.problem(s.path, line, "%v", err)
 	}
 }
 

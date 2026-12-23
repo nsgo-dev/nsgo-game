@@ -16,7 +16,7 @@ import (
 // and local fog volumes sort back-to-front together without colliding with mesh pipeline IDs [0..3].
 const fogVolumePipelineID uint32 = math.MaxUint32
 
-// FogVolume is a local analytic 3D fog volume built from a scene object (sceneformat.ObjectDoc.FogVolume),
+// FogVolume is a local analytic or 3D-density-grid fog volume built from a scene object (sceneformat.ObjectDoc.FogVolume),
 // attached to its scene3d.Node so moving, rotating or scaling the node updates the volume's world transform.
 type FogVolume struct {
 	// Node is the scene3d node placing, orienting and sizing the fog volume.
@@ -25,6 +25,12 @@ type FogVolume struct {
 	Object string
 	// Doc is a copy of the source fog volume definition.
 	Doc sceneformat.FogVolumeDoc
+	// DensityGrid holds the decoded 3D density (and optional temperature/flame) voxel grid when Doc.DensityGrid is set.
+	DensityGrid *render3d.FogVolumeDensityGrid
+	// Fire holds the optional temperature/flame-driven emissive fire configuration when DensityGrid is set with temperature or flame data.
+	Fire *render3d.FogVolumeFire
+
+	cpuDensityVol render3d.FogVolumeDensity
 
 	cachedColorStr    string
 	cachedColorRGB    [3]float32
@@ -32,6 +38,59 @@ type FogVolume struct {
 	cachedEmissionStr string
 	cachedEmissionRGB [3]float32
 	cachedEmissionOK  bool
+}
+
+func (b *builder) buildFogVolume(o *sceneformat.ObjectDoc, n *scene3d.Node) (*FogVolume, error) {
+	doc := *o.FogVolume.Clone()
+	fv := &FogVolume{
+		Node:   n,
+		Object: o.ID,
+		Doc:    doc,
+	}
+	if doc.DensityGrid == nil {
+		return fv, nil
+	}
+	br, ok := b.models.(BytesResolver)
+	if !ok {
+		return nil, &objectFieldError{
+			field: "fogVolume",
+			path:  []string{"densityGrid", "path"},
+			err:   fmt.Errorf("fogVolume.densityGrid %q: %w", doc.DensityGrid.Path, errNoFogVolumeGridResolver),
+		}
+	}
+	grid, err := LoadFogVolumeDensityGrid(&doc, br.Bytes)
+	if err != nil {
+		return nil, &objectFieldError{
+			field: "fogVolume",
+			path:  []string{"densityGrid"},
+			err:   err,
+		}
+	}
+	fv.DensityGrid = grid
+	if doc.TemperatureGrid != nil || doc.FlameGrid != nil {
+		var fireDoc sceneformat.FogVolumeFireDoc
+		if doc.Fire != nil {
+			fireDoc = *doc.Fire
+		}
+		if fireDoc.EffectiveIntensity() > 0 {
+			rampStrs := fireDoc.EffectiveEmissionRamp()
+			ramp := make([][3]float32, len(rampStrs))
+			for i, s := range rampStrs {
+				c := parseCSSLinearRGB(s)
+				ramp[i] = [3]float32{c.X, c.Y, c.Z}
+			}
+			fv.Fire = &render3d.FogVolumeFire{
+				Ignition:     fireDoc.Ignition,
+				Intensity:    fireDoc.EffectiveIntensity(),
+				EmissionRamp: ramp,
+			}
+		}
+	}
+	fv.cpuDensityVol = render3d.FogVolumeDensity{
+		Grid: fv.DensityGrid,
+		Fire: fv.Fire,
+	}
+	return fv, nil
 }
 
 func (f *FogVolume) linearColor() [3]float32 {
@@ -57,21 +116,23 @@ func (f *FogVolume) linearEmission() [3]float32 {
 }
 
 // RuntimeVolume evaluates f at its node's current world transform, returning false when f is nil,
-// disabled, hidden, has zero density, or has a non-invertible transform.
+// disabled, hidden, has zero density (without fire emission), or has a non-invertible transform.
 func (f *FogVolume) RuntimeVolume() (render3d.FogVolume, bool) {
 	if f == nil || f.Node == nil || !f.Node.EffectiveVisible() || !f.Node.EffectiveEnabled() {
 		return render3d.FogVolume{}, false
 	}
 	density := f.Doc.EffectiveDensity()
-	if density <= 0 {
+	if density <= 0 && f.Fire == nil {
 		return render3d.FogVolume{}, false
 	}
 	shape := render3d.FogBox
-	switch f.Doc.EffectiveShape() {
-	case sceneformat.FogVolumeEllipsoid:
-		shape = render3d.FogEllipsoid
-	case sceneformat.FogVolumeCylinder:
-		shape = render3d.FogCylinder
+	if f.DensityGrid == nil {
+		switch f.Doc.EffectiveShape() {
+		case sceneformat.FogVolumeEllipsoid:
+			shape = render3d.FogEllipsoid
+		case sceneformat.FogVolumeCylinder:
+			shape = render3d.FogCylinder
+		}
 	}
 	world := f.Node.WorldMatrix()
 	if _, ok := world.Inverse(); !ok {
@@ -86,6 +147,11 @@ func (f *FogVolume) RuntimeVolume() (render3d.FogVolume, bool) {
 		HeightFalloff: f.Doc.HeightFalloff,
 		EdgeFade:      f.Doc.EdgeFade,
 		Anisotropy:    f.Doc.Anisotropy,
+	}
+	if f.DensityGrid != nil {
+		f.cpuDensityVol.Grid = f.DensityGrid
+		f.cpuDensityVol.Fire = f.Fire
+		v.DensityVolume = &f.cpuDensityVol
 	}
 	if err := v.Validate(); err != nil {
 		return render3d.FogVolume{}, false
@@ -119,12 +185,32 @@ type smokeDomainGPU struct {
 	uploadCount  uint64
 }
 
+type densityFogGPU struct {
+	vol        *FogVolume
+	tex        *gpu.Texture
+	densityVol render3d.FogVolumeDensity
+}
+
 type fogVolumeState struct {
-	pass           *render3d.FogVolumePass
-	volumes        []render3d.FogVolume
-	volumeSmokeIdx []int
-	ordered        []render3d.FogVolume
-	smoke          []smokeDomainGPU
+	pass             *render3d.FogVolumePass
+	volumes          []render3d.FogVolume
+	volumeSmokeIdx   []int
+	volumeDensityIdx []int
+	ordered          []render3d.FogVolume
+	smoke            []smokeDomainGPU
+	density          []densityFogGPU
+}
+
+func (s *fogVolumeState) findDensityIndex(fv *FogVolume) int {
+	if s == nil || fv == nil || fv.DensityGrid == nil {
+		return -1
+	}
+	for i := range s.density {
+		if s.density[i].vol == fv {
+			return i
+		}
+	}
+	return -1
 }
 
 func (s *fogVolumeState) activeCount() int {
@@ -149,6 +235,15 @@ func (s *fogVolumeState) close() error {
 		s.smoke[i].scratch = nil
 	}
 	s.smoke = nil
+	for i := range s.density {
+		if s.density[i].tex != nil {
+			if err := s.density[i].tex.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+			s.density[i].tex = nil
+		}
+	}
+	s.density = nil
 	if s.pass != nil {
 		if err := s.pass.Close(); err != nil && firstErr == nil {
 			firstErr = err
@@ -157,6 +252,7 @@ func (s *fogVolumeState) close() error {
 	}
 	s.volumes = nil
 	s.volumeSmokeIdx = nil
+	s.volumeDensityIdx = nil
 	s.ordered = nil
 	return firstErr
 }
@@ -166,8 +262,15 @@ func (r *Renderer) setupFogVolumes(cx *core.Scope, label string, opts RendererOp
 	if totalVols == 0 {
 		return nil
 	}
-	if len(r.built.SmokeDomains) > 0 && !r.dev.SupportsTexture3D() {
-		return fmt.Errorf("scenemodel: smoke domains require 3D texture support (Device.SupportsTexture3D is false)")
+	hasDensityVols := false
+	for _, fv := range r.built.FogVolumes {
+		if fv != nil && fv.DensityGrid != nil {
+			hasDensityVols = true
+			break
+		}
+	}
+	if (len(r.built.SmokeDomains) > 0 || hasDensityVols) && !r.dev.SupportsTexture3D() {
+		return fmt.Errorf("scenemodel: density-grid fog volumes and smoke domains require 3D texture support (Device.SupportsTexture3D is false)")
 	}
 	if opts.SampleCount > 1 {
 		return fmt.Errorf("scenemodel: fog volumes need a single-sampled renderer (SampleCount %d), because the fog volume pass samples the scene depth", opts.SampleCount)
@@ -195,6 +298,34 @@ func (r *Renderer) setupFogVolumes(cx *core.Scope, label string, opts RendererOp
 		return fmt.Errorf("scenemodel: fog volumes: %w", err)
 	}
 	r.fogVols.pass = pass
+
+	if hasDensityVols {
+		for i, fv := range r.built.FogVolumes {
+			if fv == nil || fv.DensityGrid == nil {
+				continue
+			}
+			tex, err := render3d.UploadFogVolumeDensityTexture(
+				cx,
+				r.dev,
+				fmt.Sprintf("%s.fog_density.%d", label, i),
+				fv.DensityGrid,
+				opts.Retained,
+			)
+			if err != nil {
+				_ = r.fogVols.close()
+				return fmt.Errorf("scenemodel: fog volume %q 3D density texture: %w", fv.Object, err)
+			}
+			r.fogVols.density = append(r.fogVols.density, densityFogGPU{
+				vol: fv,
+				tex: tex,
+				densityVol: render3d.FogVolumeDensity{
+					Texture: tex,
+					Grid:    fv.DensityGrid,
+					Fire:    fv.Fire,
+				},
+			})
+		}
+	}
 
 	if len(r.built.SmokeDomains) > 0 {
 		r.fogVols.smoke = make([]smokeDomainGPU, 0, len(r.built.SmokeDomains))
@@ -233,14 +364,21 @@ func (r *Renderer) appendFogVolumeItems() {
 	}
 	r.fogVols.volumes = r.fogVols.volumes[:0]
 	r.fogVols.volumeSmokeIdx = r.fogVols.volumeSmokeIdx[:0]
+	r.fogVols.volumeDensityIdx = r.fogVols.volumeDensityIdx[:0]
 	// The auxiliary passes write exact depth, normal and ID values, which a fog volume composited over them would change; on a bloom-enabled renderer, fog volumes target the HDR format and only run in ShadingLit.
 	if r.shading.auxiliary() || (r.bloomPost != nil && r.shading != ShadingLit) {
 		return
 	}
-	r.fogVols.volumes = r.built.ActiveFogVolumes(r.fogVols.volumes)
-	for i := range r.fogVols.volumes {
+	for _, fv := range r.built.FogVolumes {
+		rv, ok := fv.RuntimeVolume()
+		if !ok {
+			continue
+		}
+		idx := len(r.fogVols.volumes)
+		r.fogVols.volumes = append(r.fogVols.volumes, rv)
 		r.fogVols.volumeSmokeIdx = append(r.fogVols.volumeSmokeIdx, -1)
-		r.items = append(r.items, r.fogVols.volumes[i].DrawItem(uint64(i), fogVolumePipelineID))
+		r.fogVols.volumeDensityIdx = append(r.fogVols.volumeDensityIdx, r.fogVols.findDensityIndex(fv))
+		r.items = append(r.items, rv.DrawItem(uint64(idx), fogVolumePipelineID))
 	}
 	for si := range r.fogVols.smoke {
 		entry := &r.fogVols.smoke[si]
@@ -264,6 +402,7 @@ func (r *Renderer) appendFogVolumeItems() {
 		}
 		r.fogVols.volumes = append(r.fogVols.volumes, stub)
 		r.fogVols.volumeSmokeIdx = append(r.fogVols.volumeSmokeIdx, si)
+		r.fogVols.volumeDensityIdx = append(r.fogVols.volumeDensityIdx, -1)
 		r.items = append(r.items, stub.DrawItem(uint64(idx), fogVolumePipelineID))
 	}
 }
@@ -283,7 +422,15 @@ func (r *Renderer) uploadFogVolumes(cam *scene3d.Camera, vpW, vpH float32, light
 		}
 		smokeIdx := r.fogVols.volumeSmokeIdx[idx]
 		if smokeIdx < 0 {
-			r.fogVols.ordered = append(r.fogVols.ordered, r.fogVols.volumes[idx])
+			rv := r.fogVols.volumes[idx]
+			if dIdx := r.fogVols.volumeDensityIdx[idx]; dIdx >= 0 && dIdx < len(r.fogVols.density) {
+				entry := &r.fogVols.density[dIdx]
+				entry.densityVol.Texture = entry.tex
+				entry.densityVol.Grid = entry.vol.DensityGrid
+				entry.densityVol.Fire = entry.vol.Fire
+				rv.DensityVolume = &entry.densityVol
+			}
+			r.fogVols.ordered = append(r.fogVols.ordered, rv)
 			continue
 		}
 		entry := &r.fogVols.smoke[smokeIdx]

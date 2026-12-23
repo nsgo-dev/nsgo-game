@@ -97,6 +97,7 @@ const (
 	FieldReflectionProbe     = "reflection probe cubemap"
 	FieldLightProbeGrid      = "light probe grid"
 	FieldLightProjector      = "light projector"
+	FieldFogVolumeGrid       = "fog volume grid"
 	FieldCSGFont             = "csg text font"
 	FieldOccluderModel       = "occluder model"
 	FieldLabel3DFont         = "label3d font"
@@ -1071,6 +1072,7 @@ func (p *Project) prefabRefs(f *File, doc *yaml.Node) {
 	p.ref(f, field(field(doc, "label3d"), "font"), FieldLabel3DFont)
 	p.ref(f, field(field(doc, "sprite3d"), "texture"), FieldSprite3DTexture)
 	p.ref(f, field(field(doc, "light"), "projector"), FieldLightProjector)
+	p.fogVolumeRefs(f, doc)
 	p.skeletalComponentRef(f, doc)
 	p.soundEmitterRefs(f, doc)
 	p.componentFieldRefs(f, field(doc, "components"))
@@ -1688,6 +1690,7 @@ func (p *Project) sceneRefs(f *File, doc *yaml.Node) {
 		p.ref(f, field(field(kv[1], "label3d"), "font"), FieldLabel3DFont)
 		p.ref(f, field(field(kv[1], "sprite3d"), "texture"), FieldSprite3DTexture)
 		p.ref(f, field(field(kv[1], "light"), "projector"), FieldLightProjector)
+		p.fogVolumeRefs(f, kv[1])
 		p.skeletalComponentRef(f, kv[1])
 		p.soundEmitterRefs(f, kv[1])
 		p.componentFieldRefs(f, field(kv[1], "components"))
@@ -1776,6 +1779,7 @@ func (p *Project) objectRefs(f *File, objs *yaml.Node, depth int) {
 		p.ref(f, field(field(o, "label3d"), "font"), FieldLabel3DFont)
 		p.ref(f, field(field(o, "sprite3d"), "texture"), FieldSprite3DTexture)
 		p.ref(f, field(field(o, "light"), "projector"), FieldLightProjector)
+		p.fogVolumeRefs(f, o)
 		p.skeletalComponentRef(f, o)
 		p.soundEmitterRefs(f, o)
 		p.componentFieldRefs(f, field(o, "components"))
@@ -1798,12 +1802,20 @@ func (p *Project) objectRefs(f *File, objs *yaml.Node, depth int) {
 			p.ref(f, field(field(kv[1], "label3d"), "font"), FieldLabel3DFont)
 			p.ref(f, field(field(kv[1], "sprite3d"), "texture"), FieldSprite3DTexture)
 			p.ref(f, field(field(kv[1], "light"), "projector"), FieldLightProjector)
+			p.fogVolumeRefs(f, kv[1])
 			p.skeletalComponentRef(f, kv[1])
 			p.soundEmitterRefs(f, kv[1])
 			p.componentFieldRefs(f, field(kv[1], "components"))
 		}
 		p.objectRefs(f, field(o, "children"), depth+1)
 	}
+}
+
+func (p *Project) fogVolumeRefs(f *File, obj *yaml.Node) {
+	fv := field(obj, "fogVolume")
+	p.ref(f, field(field(fv, "densityGrid"), "path"), FieldFogVolumeGrid)
+	p.ref(f, field(field(fv, "temperatureGrid"), "path"), FieldFogVolumeGrid)
+	p.ref(f, field(field(fv, "flameGrid"), "path"), FieldFogVolumeGrid)
 }
 
 func (p *Project) skeletalComponentRef(f *File, obj *yaml.Node) {
