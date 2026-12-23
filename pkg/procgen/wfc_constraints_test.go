@@ -126,8 +126,8 @@ func TestWFCBorderClosesTheLevel(t *testing.T) {
 func TestWFCBorderAndFixedTogether(t *testing.T) {
 	rules := doorRules()
 	wall, door := uint32(rules.Index("wall")), uint32(rules.Index("door"))
-	// The border may be wall or door, and the pin puts a door in the top wall, so the level is closed but for its entrances.
-	cfg := procgen.WFCConfig{Width: 12, Height: 9, Rules: rules, Border: []string{"wall", "door"}, Fixed: map[procgen.Point][]string{{X: 5, Y: 0}: {"door"}, {X: 6, Y: 4}: {"floor"}}}
+	// The border is all wall but for the pinned door, which the pin opens in the top wall, so the level is closed but for that one entrance.
+	cfg := procgen.WFCConfig{Width: 12, Height: 9, Rules: rules, Border: []string{"wall"}, Fixed: map[procgen.Point][]string{{X: 5, Y: 0}: {"door"}, {X: 6, Y: 4}: {"floor"}}}
 	for seed := range uint64(constraintSeeds) {
 		g, err := procgen.WFC(random.New(seed), cfg)
 		if err != nil {
@@ -138,8 +138,8 @@ func TestWFCBorderAndFixedTogether(t *testing.T) {
 		}
 		for y := range g.Height {
 			for x := range g.Width {
-				if v := g.At(x, y); (x == 0 || y == 0 || x == g.Width-1 || y == g.Height-1) && v != wall && v != door {
-					t.Fatalf("seed %d: edge cell (%d,%d) = %d, want wall or door:\n%s", seed, x, y, v, g)
+				if v := g.At(x, y); (x == 0 || y == 0 || x == g.Width-1 || y == g.Height-1) && (x != 5 || y != 0) && v != wall {
+					t.Fatalf("seed %d: edge cell (%d,%d) = %d, want wall:\n%s", seed, x, y, v, g)
 				}
 			}
 		}
@@ -154,8 +154,8 @@ func TestWFCImpossibleConstraints(t *testing.T) {
 		"adjacent doors": {Width: 8, Height: 6, Rules: door, Fixed: map[procgen.Point][]string{{X: 3, Y: 3}: {"door"}, {X: 4, Y: 3}: {"door"}}},
 		// A door needs floor above it, but the whole top row is wall.
 		"door under wall border": {Width: 5, Height: 5, Rules: door, Border: []string{"wall"}, Fixed: map[procgen.Point][]string{{X: 2, Y: 1}: {"door"}}},
-		// The pin and the border share no tile.
-		"pin outside border tiles": {Width: 5, Height: 5, Rules: door, Border: []string{"wall"}, Fixed: map[procgen.Point][]string{{X: 0, Y: 2}: {"floor", "door"}}},
+		// The pin replaces the wall border on the left edge, but a door there needs floor above it, where the border is wall.
+		"door pinned into a side border": {Width: 5, Height: 5, Rules: door, Border: []string{"wall"}, Fixed: map[procgen.Point][]string{{X: 0, Y: 2}: {"door"}}},
 		// Pillars may not touch, so a border of pillars contradicts at once.
 		"pillar border": {Width: 6, Height: 6, Rules: loadRules(t), Border: []string{"pillar"}},
 	} {

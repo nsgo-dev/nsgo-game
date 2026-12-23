@@ -120,7 +120,7 @@ g, err := procgen.WFC(random.New(seed), procgen.WFCConfig{Width: 32, Height: 24,
 
 While the wave collapses, a path constraint keeps the walkable tiles connected: cells that can no longer reach the walkable area lose their walkable tiles, and a cell whose loss would split the walkable area loses its other tiles. A level WFC returns therefore has at least one walkable cell and passes `Connected(rules.Walkable)`. Set `AllowDisconnected` to turn the constraint off.
 
-`Fixed` pins cells before the solve: each cell lists the tiles it may take, so `{X: 0, Y: 5}: {"door"}` puts an entrance on the left edge. `Border` restricts every edge cell the same way, so `Border: []string{"wall"}` closes the level; a pinned edge cell takes only tiles both name. The pins propagate through the rules before the first collapse, so every level WFC returns honours them and follows the rules around them, and pins no level can satisfy return `ErrNoSolution`. Without them a seed gives the same level as before.
+`Fixed` pins cells before the solve: each cell lists the tiles it may take, so `{X: 0, Y: 5}: {"door"}` puts an entrance on the left edge. `Border` restricts every edge cell the same way, so `Border: []string{"wall"}` closes the level; a pin on an edge cell replaces the border tiles there, so the example below opens one door in a walled level. The pins propagate through the rules before the first collapse, so every level WFC returns honours them and follows the rules around them, and pins no level can satisfy return `ErrNoSolution`.
 
 ```go
 cfg := procgen.WFCConfig{Width: 32, Height: 24, Rules: rules, Border: []string{"wall"}, Fixed: map[procgen.Point][]string{{X: 16, Y: 0}: {"door"}}}

@@ -30,7 +30,7 @@ type WFCConfig struct {
 	AllowDisconnected bool
 	// Fixed pins cells before solving: each key is a cell inside the level, and its value names the tiles of Rules that cell may take, so a single name places that tile there. The solve starts from these restrictions and propagates them to the rest of the level before the first collapse, so every level WFC returns has one of the listed tiles in each pinned cell and follows the rules around it. A pinned walkable tile is joined to the other walkable cells by the connectivity constraint. Pins that no level can satisfy make WFC return ErrNoSolution.
 	Fixed map[Point][]string
-	// Border names the tiles every cell on the level's edge may take, such as a wall or empty tile that closes the level. A border cell that is also in Fixed may take only the tiles both lists name. Empty means no border constraint.
+	// Border names the tiles every cell on the level's edge may take, such as a wall or empty tile that closes the level. An edge cell that is also in Fixed takes its Fixed tiles instead, so a pinned door can open in a closed border. Empty means no border constraint.
 	Border []string
 }
 
@@ -380,7 +380,7 @@ func WFC(s *random.Stream, cfg WFCConfig) (*Grid, error) {
 	return nil, fmt.Errorf("%w after %d attempts", ErrNoSolution, cfg.Attempts)
 }
 
-// initialWave compiles cfg.Fixed and cfg.Border into the wave every attempt starts from, or returns nil when neither restricts a cell. It returns an error wrapping ErrInvalidConfig for a pin outside the level, a pin with no tile or an unknown tile name, and one wrapping ErrNoSolution when the two leave a cell with no tile, which no attempt could solve.
+// initialWave compiles cfg.Fixed and cfg.Border into the wave every attempt starts from, or returns nil when neither restricts a cell. A pinned cell takes exactly its listed tiles, even on the edge, and every other edge cell takes the border tiles. It returns an error wrapping ErrInvalidConfig for a pin outside the level, a pin with no tile or an unknown tile name.
 func initialWave(cfg WFCConfig, m *wfcModel) ([]uint64, error) {
 	if len(cfg.Fixed) == 0 && len(cfg.Border) == 0 {
 		return nil, nil
@@ -405,11 +405,6 @@ func initialWave(cfg WFCConfig, m *wfcModel) ([]uint64, error) {
 	for c := range w * h {
 		copy(wave[c*words:(c+1)*words], m.full)
 	}
-	restrict := func(c int, keep []uint64) {
-		for i, k := range keep {
-			wave[c*words+i] &= k
-		}
-	}
 	if len(cfg.Border) > 0 {
 		border, err := tileSet("Border", cfg.Border)
 		if err != nil {
@@ -417,7 +412,9 @@ func initialWave(cfg WFCConfig, m *wfcModel) ([]uint64, error) {
 		}
 		for c := range w * h {
 			if x, y := c%w, c/w; x == 0 || y == 0 || x == w-1 || y == h-1 {
-				restrict(c, border)
+				for i, k := range border {
+					wave[c*words+i] &= k
+				}
 			}
 		}
 	}
@@ -437,12 +434,9 @@ func initialWave(cfg WFCConfig, m *wfcModel) ([]uint64, error) {
 		if err != nil {
 			return nil, err
 		}
-		restrict(p.Y*w+p.X, set)
-	}
-	for c := range w * h {
-		if !slices.ContainsFunc(wave[c*words:(c+1)*words], func(word uint64) bool { return word != 0 }) {
-			return nil, fmt.Errorf("%w: Fixed and Border leave cell (%d, %d) no tile", ErrNoSolution, c%w, c/w)
-		}
+		// A pin replaces the border tiles of an edge cell, so an entrance can open in a closed border without letting the border take that tile anywhere else.
+		c := p.Y*w + p.X
+		copy(wave[c*words:(c+1)*words], set)
 	}
 	return wave, nil
 }
