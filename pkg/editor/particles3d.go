@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/thumbcache"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
@@ -455,7 +456,11 @@ func (e *Editor) openParticles3D(data []byte, filePath, relPath string) error {
 	if e.playing {
 		return ErrPlaying
 	}
-	cfg, err := particles.UnmarshalConfig3DYAML(data)
+	var root string
+	if e.ProjectPath != "" {
+		root = filepath.Dir(e.ProjectPath)
+	}
+	cfg, err := thumbcache.ParseParticles3D(root, data)
 	if err != nil {
 		if filePath != "" {
 			return fmt.Errorf("%s: %w", filePath, err)

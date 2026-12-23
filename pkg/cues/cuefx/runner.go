@@ -21,6 +21,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/ability"
 	"github.com/nsgo-dev/nsgo-game/pkg/camera"
 	"github.com/nsgo-dev/nsgo-game/pkg/cues"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -1035,8 +1036,15 @@ func loadParticleSpecsFS(fsys fs.FS, name string) (particleSpecs, error) {
 	if hasSuffixFold(name, ".effect.yaml", ".effect.yml") {
 		return parseEffectSpecsFS(fsys, name, data)
 	}
+	opts3D := particles.Config3DOptions{ResolveMeshSurface: func(meshPath string) (*particles.MeshSurface3D, error) {
+		doc, err := gltf.LoadModelFS(fsys, meshPath)
+		if err != nil {
+			return nil, err
+		}
+		return particles.NewMeshSurface3D(doc.DrawableTriangles()), nil
+	}}
 	if hasSuffixFold(name, ".particles3d.yaml", ".particles3d.yml") {
-		cfg, err := particles.UnmarshalConfig3DYAML(data)
+		cfg, err := particles.UnmarshalConfig3DYAMLWith(data, opts3D)
 		if err != nil {
 			return particleSpecs{}, fmt.Errorf("cuefx: parse 3D particles %q: %w", name, err)
 		}
@@ -1051,7 +1059,7 @@ func loadParticleSpecsFS(fsys fs.FS, name string) (particleSpecs, error) {
 			return specs, nil
 		}
 	}
-	if cfg3D, err3D := particles.UnmarshalConfig3DYAML(data); err3D == nil {
+	if cfg3D, err3D := particles.UnmarshalConfig3DYAMLWith(data, opts3D); err3D == nil {
 		return particleSpecs{d3: []ParticleSpec3D{{Config: cfg3D}}}, nil
 	}
 	return particleSpecs{}, fmt.Errorf("cuefx: parse particles %q: %w", name, err)
@@ -1089,7 +1097,13 @@ func parseEffectSpecsFS(fsys fs.FS, name string, data []byte) (particleSpecs, er
 		if em.Config != nil {
 			cfg = *em.Config
 		} else if em.File != "" {
-			c, err := particles.LoadConfig3DFS(fsys, path.Clean(em.File))
+			c, err := particles.LoadConfig3DFSWith(fsys, path.Clean(em.File), particles.Config3DOptions{ResolveMeshSurface: func(meshPath string) (*particles.MeshSurface3D, error) {
+				doc, err := gltf.LoadModelFS(fsys, meshPath)
+				if err != nil {
+					return nil, err
+				}
+				return particles.NewMeshSurface3D(doc.DrawableTriangles()), nil
+			}})
 			if err != nil {
 				return particleSpecs{}, fmt.Errorf("cuefx: load effect 3D emitter %q: %w", em.File, err)
 			}
