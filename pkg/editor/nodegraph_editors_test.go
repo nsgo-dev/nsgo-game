@@ -436,6 +436,21 @@ func TestAnimGraphEditorWorkflowAndRoundTrip(t *testing.T) {
 		t.Fatalf("expected diagnostics clear after undoing broken transition, got %+v", ed.AnimGraphDiagnostics())
 	}
 
+	// A negative exitTime is flagged on the transition's source state like a negative xfade.
+	if err := ed.AddAnimGraphTransition("locomotion", resource.AnimGraphTransition{From: "idle", To: "idle", ExitTime: -0.5}); err != nil {
+		t.Fatal(err)
+	}
+	hasExitTime := false
+	for _, dg := range ed.AnimGraphDiagnostics() {
+		if dg.Severity == editor.GraphDiagError && dg.NodeID == "state:locomotion:idle" && dg.Field == "transition.exitTime" {
+			hasExitTime = true
+		}
+	}
+	if !hasExitTime {
+		t.Fatalf("expected negative exitTime diagnostic on state:locomotion:idle, got %+v", ed.AnimGraphDiagnostics())
+	}
+	ed.Undo()
+
 	// Commit layout positions (persisted in sidecar, NOT in *.animgraph.yaml) and save.
 	ed.CommitAnimGraphNodePositions(map[string]editor.GraphPos{
 		"state:locomotion:idle": {X: 120, Y: 80},

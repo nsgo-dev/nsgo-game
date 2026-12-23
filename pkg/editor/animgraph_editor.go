@@ -1158,6 +1158,9 @@ func validateAnimGraphDiagnostics(ag *resource.AnimGraph) []GraphDiagnostic {
 				if tr.XFade < 0 || !isFiniteFloat32(tr.XFade) {
 					diags = append(diags, GraphDiagnostic{NodeID: srcNodeID, EdgeID: edgeID, Field: "transition.xfade", Severity: GraphDiagError, Message: "transition xfade must be non-negative"})
 				}
+				if tr.ExitTime < 0 || !isFiniteFloat32(tr.ExitTime) {
+					diags = append(diags, GraphDiagnostic{NodeID: srcNodeID, EdgeID: edgeID, Field: "transition.exitTime", Severity: GraphDiagError, Message: "transition exitTime must be finite and non-negative"})
+				}
 				if strings.TrimSpace(tr.When) != "" {
 					if _, err := animclip.CompileCondition(tr.When, paramTypes); err != nil {
 						diags = append(diags, GraphDiagnostic{NodeID: srcNodeID, EdgeID: edgeID, Field: "transition.when", Severity: GraphDiagError, Message: fmt.Sprintf("invalid condition %q: %v", tr.When, err)})
@@ -1388,6 +1391,14 @@ func (e *Editor) AnimGraphGraphModel() *NodeGraphModel {
 				}
 				toID := animGraphStateNodeID(l.Name, tr.To)
 				lbl := tr.When
+				if tr.ExitTime > 0 {
+					et := fmt.Sprintf("exit %.2f", tr.ExitTime)
+					if lbl != "" {
+						lbl += " · " + et
+					} else {
+						lbl = et
+					}
+				}
 				if tr.XFade > 0 {
 					xf := fmt.Sprintf("%.2fs", tr.XFade)
 					if lbl != "" {
