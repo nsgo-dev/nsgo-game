@@ -742,7 +742,7 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 		return nil, err
 	}
 	if depth == 0 && cfg.Simulation == SimulationGPU {
-		if err := refuseCPUOnlyFields3D(cfg); err != nil {
+		if err := refuseCPUOnlyFields3D(cfg, at); err != nil {
 			return nil, err
 		}
 	}
@@ -1363,7 +1363,7 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 	}
 	// Refused at load rather than when a device without compute falls back to the CPU, so whether a file loads never depends on the device.
 	if depth == 0 && cfg.Simulation == SimulationGPU {
-		if err := refuseCPUOnlyFields3D(cfg); err != nil {
+		if err := refuseCPUOnlyFields3D(cfg, at); err != nil {
 			return Emitter3DConfig{}, err
 		}
 	}

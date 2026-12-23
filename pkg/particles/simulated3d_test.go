@@ -3,6 +3,7 @@ package particles_test
 import (
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,6 +101,10 @@ func TestGPUDefinitionLoadRefusesCPUOnlyFields(t *testing.T) {
 				_, err := particles.NewSimulatedEmitter3D(nil, dev, cfg, particles.SimulatedEmitter3DOptions{})
 				wantFieldError(t, err, tc.field)
 			}
+			// An effect's inline definition is refused the same way, with the path naming where in the effect file the field is.
+			inline := "      " + strings.ReplaceAll(strings.TrimSuffix(tc.body, "\n"), "\n", "\n      ") + "\n"
+			_, err = particles.UnmarshalEffectYAML([]byte("version: 1\nemitters3d:\n  - config:\n      simulation: gpu\n" + inline))
+			wantFieldError(t, err, "emitters3d[0].config."+tc.field)
 		})
 	}
 }

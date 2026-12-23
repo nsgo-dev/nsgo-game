@@ -41,7 +41,7 @@ func NewSimulatedEmitter3D(cx *core.Scope, dev *gpu.Device, cfg Emitter3DConfig,
 	}
 	if cfg.Simulation == SimulationGPU {
 		// Refused before the device decides, so a definition valid on the web is valid on desktop too.
-		if err := refuseCPUOnlyFields3D(cfg); err != nil {
+		if err := refuseCPUOnlyFields3D(cfg, ""); err != nil {
 			return nil, err
 		}
 		if dev.SupportsCompute() {

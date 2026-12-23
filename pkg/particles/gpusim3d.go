@@ -190,16 +190,16 @@ func ValidateGPUConfig3D(dev *gpu.Device, cfg Emitter3DConfig) error {
 	if !dev.SupportsCompute() {
 		return gpu.Error{Code: gpu.ErrUnsupported, Message: "particles: GPU simulation needs compute shaders, which this device lacks"}
 	}
-	if err := refuseCPUOnlyFields3D(cfg); err != nil {
+	if err := refuseCPUOnlyFields3D(cfg, ""); err != nil {
 		return err
 	}
 	return validateGPULimits3D(dev.Limits(), cfg)
 }
 
-// refuseCPUOnlyFields3D returns an error naming the first field cfg sets that only the CPU simulator runs, or nil when the compute shaders run all of cfg.
-func refuseCPUOnlyFields3D(cfg Emitter3DConfig) error {
+// refuseCPUOnlyFields3D returns an error naming the first field cfg sets that only the CPU simulator runs, under the path at of the definition, or nil when the compute shaders run all of cfg.
+func refuseCPUOnlyFields3D(cfg Emitter3DConfig, at string) error {
 	if field := gpuUnsupportedField3D(cfg); field != "" {
-		return loaderr.Errorf(field, fmt.Sprintf("remove %s or set simulation: cpu", field),
+		return loaderr.Errorf(loaderr.Join(at, field), fmt.Sprintf("remove %s or set simulation: cpu", field),
 			"particles: GPU simulation does not run %s; the CPU simulator does", field)
 	}
 	return nil
