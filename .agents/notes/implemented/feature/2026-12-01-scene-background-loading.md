@@ -24,7 +24,7 @@ Adding `Group.AddScene` in `pkg/assets` (which imports `pkg/sceneformat`) and `M
 
 ### Deterministic scene dependency discovery (`pkg/sceneformat`)
 
-`sceneformat.Dependencies(doc, scenes)` validates and resolves `doc` through a recording `SceneResolver` wrapper so every transitively instanced or inherited scene path is captured as `Dependency{Kind: "scene", Path: ...}`, then walks the resolved scene's environment, layers, tilemaps, and objects to collect `"atlas"`, `"image"`, `"tilemap"`, `"tileset"`, `"material"`, `"particles"`, `"particles3d"`, `"effect"`, `"model"`, `"sound"`, and `"skeleton"` dependencies ([3D particle and effect kinds](../bug-fix/2026-12-21-scene-particle-deps-4562.md)).
+`sceneformat.Dependencies(doc, scenes)` validates and resolves `doc` through a recording `SceneResolver` wrapper so every transitively instanced or inherited scene path is captured as `Dependency{Kind: "scene", Path: ...}`, then walks the resolved scene's environment, layers, tilemaps, and objects to collect `"atlas"`, `"image"`, `"tilemap"`, `"tileset"`, `"material"`, `"particles"`, `"model"`, `"sound"`, and `"skeleton"` dependencies.
 
 When `scenes` also implements `FileResolver` (such as `FSAssets` or `project.Resolver`), `Dependencies` inspects referenced `.tileset.yaml`, `.tmj`, `.tmx`, `.ldtk`, and `.material.yaml` files using the same `tilemap.LoadTiled`, `tilemap.LoadLDtkWith`, `tilemap.ParseTileset`, and `resource.ParseAs[*resource.Material]` parsers that `Build` uses, validating relative paths against traversal outside the project root so transitive tilesets, atlases, and images match runtime loading safely. Results are deduplicated and sorted by `(Kind, Path)`.
 

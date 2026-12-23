@@ -1995,7 +1995,7 @@ func (l *Layer) drawSegmentedWithBackBufferCopies(
 		pcam = l.parallaxCamera(cam)
 		cc = l.contentCamera(pcam, scale)
 		tmCam = &cc
-		minCol, maxCol, minRow, maxRow, rx, ry = l.RepeatRanges(cc.VisibleBounds())
+		minCol, maxCol, minRow, maxRow, rx, ry = l.repeatRanges(cc.VisibleBounds())
 	}
 
 	allEntries := l.buildDrawEntries(nil, tmCam, true)

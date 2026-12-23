@@ -674,49 +674,18 @@ const (
 	degenerateVec3LenSq  = float32(1e-12)
 )
 
-// Shape3DKind identifies the emission geometry of a [Shape3D].
-type Shape3DKind uint8
+type shape3DKind uint8
 
 const (
-	// Shape3DPoint emits at the emitter's Position; built by [Point3D] and the zero [Shape3D] ("point").
-	Shape3DPoint Shape3DKind = iota
-	// Shape3DSphere emits within a sphere; built by [Sphere] ("sphere").
-	Shape3DSphere
-	// Shape3DHemisphere emits within the half of a sphere along Direction; built by [Hemisphere] ("hemisphere").
-	Shape3DHemisphere
-	// Shape3DBox emits within a box aligned with the emitter's basis; built by [Box] ("box").
-	Shape3DBox
-	// Shape3DCone emits from a disk and directs particles within a cone; built by [Cone] ("cone").
-	Shape3DCone
-	// Shape3DRing emits on a circle or annulus perpendicular to Direction; built by [Ring3D] and [RingThick3D] ("ring").
-	Shape3DRing
-	// Shape3DPoints picks from an explicit point set; built by [Points3D], [PointsWithNormals3D], [PointCloud3D] and [PointCacheShape3D] ("points").
-	Shape3DPoints
-	// Shape3DMesh emits across a triangle surface; built by [MeshSurface], [EmitFromTriangles] and [MeshShape3D] ("mesh").
-	Shape3DMesh
+	shape3DPoint shape3DKind = iota
+	shape3DSphere
+	shape3DHemisphere
+	shape3DBox
+	shape3DCone
+	shape3DRing
+	shape3DPoints
+	shape3DMesh
 )
-
-// String returns the canonical name of k, as written in the "kind" field of a serialized shape.
-func (k Shape3DKind) String() string {
-	switch k {
-	case Shape3DSphere:
-		return "sphere"
-	case Shape3DHemisphere:
-		return "hemisphere"
-	case Shape3DBox:
-		return "box"
-	case Shape3DCone:
-		return "cone"
-	case Shape3DRing:
-		return "ring"
-	case Shape3DPoints:
-		return "points"
-	case Shape3DMesh:
-		return "mesh"
-	default:
-		return "point"
-	}
-}
 
 // DirectionMode selects how [Emitter3D] chooses each particle's initial velocity direction before Spherize, Spread and RandomizeDirection.
 type DirectionMode uint8
@@ -761,7 +730,7 @@ type Shape3D struct {
 	// Scale scales spawn positions and shape outward directions before Rotation and Offset; zero means (1, 1, 1).
 	Scale math3d.Vec3
 
-	kind       Shape3DKind
+	kind       shape3DKind
 	radius     float32
 	angle      float32
 	coneLength float32
@@ -777,26 +746,26 @@ type Shape3D struct {
 }
 
 // Point3D returns a 3D shape that emits particles at the emitter's Position.
-func Point3D() Shape3D { return Shape3D{kind: Shape3DPoint} }
+func Point3D() Shape3D { return Shape3D{kind: shape3DPoint} }
 
 // Sphere returns a 3D shape that emits particles uniformly throughout a sphere of radius centered on Position.
-func Sphere(radius float32) Shape3D { return Shape3D{kind: Shape3DSphere, radius: radius} }
+func Sphere(radius float32) Shape3D { return Shape3D{kind: shape3DSphere, radius: radius} }
 
 // Hemisphere returns a 3D shape that emits particles uniformly throughout the upper hemisphere (along the emitter's Direction) of radius centered on Position.
-func Hemisphere(radius float32) Shape3D { return Shape3D{kind: Shape3DHemisphere, radius: radius} }
+func Hemisphere(radius float32) Shape3D { return Shape3D{kind: shape3DHemisphere, radius: radius} }
 
 // Box returns a 3D shape that emits particles uniformly inside a width × height × depth box centered on Position, aligned with the emitter's basis (width along side, height along Direction, depth along forward).
 func Box(width, height, depth float32) Shape3D {
-	return Shape3D{kind: Shape3DBox, width: width, height: height, depth: depth}
+	return Shape3D{kind: shape3DBox, width: width, height: height, depth: depth}
 }
 
 // Cone returns a 3D shape that emits particles from a disk of radius perpendicular to Direction and directs them outward within a cone of half-angle angle (in radians, clamped to [0, pi/2]).
 func Cone(radius, angle float32) Shape3D {
-	return Shape3D{kind: Shape3DCone, radius: radius, angle: angle}
+	return Shape3D{kind: shape3DCone, radius: radius, angle: angle}
 }
 
 // Ring3D returns a 3D shape that emits particles uniformly on the circumference of a circle of radius in the plane perpendicular to Direction.
-func Ring3D(radius float32) Shape3D { return Shape3D{kind: Shape3DRing, radius: radius} }
+func Ring3D(radius float32) Shape3D { return Shape3D{kind: shape3DRing, radius: radius} }
 
 // Shell returns a copy of s configured to emit on its outer shell (Sphere, Hemisphere).
 func (s Shape3D) Shell() Shape3D {
@@ -917,22 +886,30 @@ func (s Shape3D) ThicknessValue() float32 {
 
 // RingThick3D returns a 3D ring shape that emits particles uniformly over the annulus between inner and radius in the plane perpendicular to Direction: inner 0 fills a disc, and inner equal to radius emits on the circumference as [Ring3D] does. An inner radius at or above radius emits on the circumference, and a negative one is treated as 0; a definition file refuses both.
 func RingThick3D(radius, inner float32) Shape3D {
-	return Shape3D{kind: Shape3DRing, radius: radius, innerRadius: inner, hasInnerRadius: true}
-}
-
-// InnerRadius returns the inner radius of a ring built by [RingThick3D] as passed, before emission clamps it to [0, radius], and true; it returns 0 and false for a [Ring3D] circumference ring and for other kinds.
-func (s Shape3D) InnerRadius() (inner float32, ok bool) {
-	if s.kind != Shape3DRing || !s.hasInnerRadius {
-		return 0, false
-	}
-	return s.innerRadius, true
+	return Shape3D{kind: shape3DRing, radius: radius, innerRadius: inner, hasInnerRadius: true}
 }
 
 // String returns the canonical string name of the 3D shape kind.
-func (s Shape3D) String() string { return s.kind.String() }
-
-// Kind returns the emission geometry of s.
-func (s Shape3D) Kind() Shape3DKind { return s.kind }
+func (s Shape3D) String() string {
+	switch s.kind {
+	case shape3DSphere:
+		return "sphere"
+	case shape3DHemisphere:
+		return "hemisphere"
+	case shape3DBox:
+		return "box"
+	case shape3DCone:
+		return "cone"
+	case shape3DRing:
+		return "ring"
+	case shape3DPoints:
+		return "points"
+	case shape3DMesh:
+		return "mesh"
+	default:
+		return "point"
+	}
+}
 
 // BillboardMode3D selects how [Emitter3D] orients each particle quad toward the camera when packing GPU instances.
 type BillboardMode3D uint8
@@ -4140,7 +4117,7 @@ func sampleUnitSphereDirection(rng *rand.Rand) math3d.Vec3 {
 
 func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNormal bool) (offset, outDir, radialDir math3d.Vec3, hasDir, hasRadial bool) {
 	switch s.kind {
-	case Shape3DSphere:
+	case shape3DSphere:
 		if !isPositiveFinite(s.radius) {
 			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false, false)
 		}
@@ -4161,7 +4138,7 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 		}
 		return s.applyTransform(pos, outDir, radial, hasDir, true, true)
 
-	case Shape3DHemisphere:
+	case shape3DHemisphere:
 		if !isPositiveFinite(s.radius) {
 			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false, false)
 		}
@@ -4182,7 +4159,7 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 		}
 		return s.applyTransform(pos, outDir, radial, hasDir, true, true)
 
-	case Shape3DBox:
+	case shape3DBox:
 		var bw, bh, bd float32
 		if isPositiveFinite(s.width) {
 			bw = s.width
@@ -4329,7 +4306,7 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 			return s.applyTransform(pos, outDir, radial, hasDir, okR, true)
 		}
 
-	case Shape3DCone:
+	case shape3DCone:
 		halfAngle := float64(0)
 		if isPositiveFinite(s.angle) {
 			halfAngle = min(float64(s.angle), math.Pi*0.5)
@@ -4436,7 +4413,7 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 		}
 		return s.applyTransform(math3d.Vec3{}, dir, dir, true, true, false)
 
-	case Shape3DRing:
+	case shape3DRing:
 		if !isPositiveFinite(s.radius) {
 			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false, false)
 		}
@@ -4456,13 +4433,13 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 		}
 		return s.applyTransform(pos, outDir, radial, hasDir, true, false)
 
-	case Shape3DPoints:
+	case shape3DPoints:
 		if s.points == nil || len(s.points.points) == 0 {
 			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false, false)
 		}
 		return s.samplePointAt(rng.IntN(len(s.points.points)), useShapeNormal)
 
-	case Shape3DMesh:
+	case shape3DMesh:
 		if s.mesh == nil || s.mesh.surface == nil {
 			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false, false)
 		}
@@ -4477,7 +4454,7 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 
 // sampleWithPoint draws like sample and also reports the index of the chosen point for a non-empty points shape, or -1 for any other shape; it consumes the same random numbers as sample.
 func (s Shape3D) sampleWithPoint(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNormal bool) (offset, outDir, radialDir math3d.Vec3, hasDir, hasRadial bool, point int) {
-	if s.kind == Shape3DPoints && s.points != nil && len(s.points.points) > 0 {
+	if s.kind == shape3DPoints && s.points != nil && len(s.points.points) > 0 {
 		point = rng.IntN(len(s.points.points))
 		offset, outDir, radialDir, hasDir, hasRadial = s.samplePointAt(point, useShapeNormal)
 		return offset, outDir, radialDir, hasDir, hasRadial, point

@@ -80,7 +80,12 @@ func (g *Group) ensureSceneState() *groupSceneState {
 // AddScene registers a YAML scene file to be parsed, resolved, and built as part
 // of the group.
 //
-// During Load, the scene file and any scenes it instances or inherits are read and resolved off the engine goroutine, every resource the scene depends on (atlases, images, tilemaps, tilesets, materials, 2D and 3D particle emitters, particle effects and the emitter files they name, models, sounds, and skeletal rigs) is added to the group so progress counts it and loaded off the engine goroutine, and sceneformat.Build runs on the engine goroutine once all dependencies are ready without reading any file synchronously.
+// During Load, the scene file and any scenes it instances or inherits are read
+// and resolved off the engine goroutine, every resource the scene depends on
+// (atlases, images, tilemaps, tilesets, materials, particles, models, sounds,
+// and skeletal rigs) is added to the group so progress counts it and loaded off
+// the engine goroutine, and sceneformat.Build runs on the engine goroutine once
+// all dependencies are ready without reading any file synchronously.
 //
 // scenes may be nil to read scene files through the group's file system or
 // Manager.ReadAsset; when non-nil it resolves instanced and inherited scenes
@@ -498,7 +503,7 @@ func (s *groupSceneState) startSceneDep(gen uint64, loadCtx context.Context, rea
 	case sceneformat.DependencySkeleton:
 		s.startSceneSkeletonDep(gen, loadCtx, readFn, caps, spec, sd)
 	default:
-		// tilemap, tileset, model, particles3d, effect: load raw bytes off-thread and cache in files/bytes, which memSceneResolver.ReadFile serves to Build.
+		// tilemap, tileset, model: load raw bytes off-thread and cache in files/bytes.
 		s.startSceneFileDep(gen, loadCtx, readFn, caps, spec, sd)
 	}
 }

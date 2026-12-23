@@ -167,7 +167,7 @@ mgr.SwitchWhenLoaded(levelGroup, func() *scene.Controller {
 
 调用 `mgr.Reload(transition)` 可重启栈顶活动控制器：退出栈顶控制器（销毁其子 `*core.Scope`）并在新的子作用域中重新进入它，可选带过渡动画，同时不影响栈中位于其下方的场景。
 
-如需以确定性排序列表查看 YAML 场景文件所需的全部资源（包括实例化和继承的场景、瓦片地图、图块集、分块文件夹、图片、图集、材质、2D 与 3D 粒子发射器、粒子特效及其引用的发射器文件、模型、声音与骨骼），可调用 `sceneformat.Dependencies(doc, scenes)` 或运行 `go tool game deps <scene>`。对于使用 [`game/scenemodel`](scenemodel.md) 构建的 3D 场景，材质文件可直接引用 `.ktx2` 纹理，glTF 模型可使用 `KHR_texture_basisu`，使纹理经由 `render3d.LoadKTX2` 压缩上传，而无需在 CPU 上解码 PNG 或 JPEG。
+如需以确定性排序列表查看 YAML 场景文件所需的全部资源（包括实例化和继承的场景、瓦片地图、图块集、分块文件夹、图片、图集、材质、粒子、模型、声音与骨骼），可调用 `sceneformat.Dependencies(doc, scenes)` 或运行 `go tool game deps <scene>`。对于使用 [`game/scenemodel`](scenemodel.md) 构建的 3D 场景，材质文件可直接引用 `.ktx2` 纹理，glTF 模型可使用 `KHR_texture_basisu`，使纹理经由 `render3d.LoadKTX2` 压缩上传，而无需在 CPU 上解码 PNG 或 JPEG。
 
 ## 3D 视图上的 2D 图层（`Overlay3D`）
 

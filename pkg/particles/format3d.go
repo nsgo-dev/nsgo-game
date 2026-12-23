@@ -1514,7 +1514,7 @@ func validateConfig3DFloats(cfg Emitter3DConfig) error {
 			}
 		}
 	}
-	if cfg.Shape.kind == Shape3DPoints && cfg.Shape.points != nil {
+	if cfg.Shape.kind == shape3DPoints && cfg.Shape.points != nil {
 		for _, p := range cfg.Shape.points.points {
 			if !p.IsFinite() {
 				return errors.New("particles: points shape contains NaN or Inf")
@@ -1534,28 +1534,28 @@ func validateConfig3DFloats(cfg Emitter3DConfig) error {
 	return nil
 }
 
-func shape3DAllowsEmitFrom(kind Shape3DKind, mode EmitFrom) bool {
+func shape3DAllowsEmitFrom(kind shape3DKind, mode EmitFrom) bool {
 	if mode == EmitFromDefault {
 		return true
 	}
 	switch kind {
-	case Shape3DSphere, Shape3DHemisphere:
+	case shape3DSphere, shape3DHemisphere:
 		return mode == EmitFromVolume || mode == EmitFromShell
-	case Shape3DBox:
+	case shape3DBox:
 		return mode == EmitFromVolume || mode == EmitFromSurface || mode == EmitFromEdges
-	case Shape3DCone:
+	case shape3DCone:
 		return mode == EmitFromBase || mode == EmitFromVolume || mode == EmitFromSurface
 	default:
 		return false
 	}
 }
 
-func shape3DAllowsArc(kind Shape3DKind) bool {
-	return kind == Shape3DSphere || kind == Shape3DHemisphere || kind == Shape3DCone || kind == Shape3DRing
+func shape3DAllowsArc(kind shape3DKind) bool {
+	return kind == shape3DSphere || kind == shape3DHemisphere || kind == shape3DCone || kind == shape3DRing
 }
 
-func shape3DAllowsThickness(kind Shape3DKind) bool {
-	return kind == Shape3DSphere || kind == Shape3DHemisphere
+func shape3DAllowsThickness(kind shape3DKind) bool {
+	return kind == shape3DSphere || kind == shape3DHemisphere
 }
 
 // validateRingInner3D refuses a ring inner radius that is not finite, is negative, or exceeds the ring's radius, which sampling would otherwise clamp silently.
@@ -1616,7 +1616,7 @@ func shape3DToDoc(s Shape3D, at string) (*shape3DDoc, error) {
 	}
 
 	if s.coneLength != 0 {
-		if s.kind != Shape3DCone {
+		if s.kind != shape3DCone {
 			return nil, loaderr.Errorf(loaderr.Join(at, "length"), "length applies only to cone shapes", "particles: a %s shape takes no length", s.String())
 		}
 		if isBadFloat(s.coneLength) || s.coneLength < 0 {
@@ -1626,19 +1626,19 @@ func shape3DToDoc(s Shape3D, at string) (*shape3DDoc, error) {
 	}
 
 	switch s.kind {
-	case Shape3DSphere:
+	case shape3DSphere:
 		if s.radius < 0 {
 			return nil, loaderr.Errorf(loaderr.Join(at, "radius"), "set radius to 0 or greater", "particles: sphere radius must not be negative")
 		}
 		d.Kind = "sphere"
 		d.Radius = s.radius
-	case Shape3DHemisphere:
+	case shape3DHemisphere:
 		if s.radius < 0 {
 			return nil, loaderr.Errorf(loaderr.Join(at, "radius"), "set radius to 0 or greater", "particles: hemisphere radius must not be negative")
 		}
 		d.Kind = "hemisphere"
 		d.Radius = s.radius
-	case Shape3DBox:
+	case shape3DBox:
 		if s.width < 0 || s.height < 0 || s.depth < 0 {
 			return nil, loaderr.Errorf(at, "set box width, height and depth to 0 or greater", "particles: box dimensions must not be negative")
 		}
@@ -1646,14 +1646,14 @@ func shape3DToDoc(s Shape3D, at string) (*shape3DDoc, error) {
 		d.Width = s.width
 		d.Height = s.height
 		d.Depth = s.depth
-	case Shape3DCone:
+	case shape3DCone:
 		if s.radius < 0 || s.angle < 0 {
 			return nil, loaderr.Errorf(at, "set cone radius and angle to 0 or greater", "particles: cone radius and angle must not be negative")
 		}
 		d.Kind = "cone"
 		d.Radius = s.radius
 		d.Angle = s.angle
-	case Shape3DRing:
+	case shape3DRing:
 		if s.radius < 0 {
 			return nil, loaderr.Errorf(loaderr.Join(at, "radius"), "set radius to 0 or greater", "particles: ring radius must not be negative")
 		}
@@ -1666,7 +1666,7 @@ func shape3DToDoc(s Shape3D, at string) (*shape3DDoc, error) {
 			inner := normalizeZero32(s.innerRadius)
 			d.InnerRadius = &inner
 		}
-	case Shape3DPoints:
+	case shape3DPoints:
 		d.Kind = "points"
 		if s.points != nil && s.points.cachePath != "" {
 			if !validPointCachePath(s.points.cachePath) {
@@ -1701,7 +1701,7 @@ func shape3DToDoc(s Shape3D, at string) (*shape3DDoc, error) {
 				}
 			}
 		}
-	case Shape3DMesh:
+	case shape3DMesh:
 		if s.mesh == nil || s.mesh.meshPath == "" {
 			return nil, loaderr.Errorf(loaderr.Join(at, "meshPath"), "build the shape with MeshShape3D(path, surface) so the definition names the mesh it emits from", "particles: a mesh shape without meshPath cannot be saved")
 		}
@@ -2009,7 +2009,7 @@ func parseDrawPass3DKind(s string) (DrawPass3DKind, error) {
 
 // resolveMeshShapes3D loads the surface of every mesh shape in cfg and its sub-emitters that names a meshPath but has no surface yet, reporting problems at the shape's meshPath under the field path at.
 func resolveMeshShapes3D(cfg *Emitter3DConfig, resolve func(path string) (*MeshSurface3D, error), at string) error {
-	if s := cfg.Shape; s.kind == Shape3DMesh && s.mesh != nil && s.mesh.surface == nil && s.mesh.meshPath != "" {
+	if s := cfg.Shape; s.kind == shape3DMesh && s.mesh != nil && s.mesh.surface == nil && s.mesh.meshPath != "" {
 		field := loaderr.Join(at, "shape", "meshPath")
 		p := s.mesh.meshPath
 		if resolve == nil {

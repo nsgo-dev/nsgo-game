@@ -292,7 +292,7 @@ func TestExportGLBMorphTargetTangents(t *testing.T) {
 		})
 	}
 
-	// Without target tangents nothing changes: a part with no tangent-space map writes no TANGENT, and its targets none either.
+	// Without target tangents nothing changes: a part with no tangent-space map keeps its authored TANGENT as written (#4101), and its targets write none.
 	doc := tangentMorphDoc(t, nil, nil, false, false)
 	doc.Meshes[0].Primitives[0].Targets = []gltf.MorphTarget{{Positions: []math3d.Vec3{{Z: 0.1}, {Z: 0.1}, {Z: 0.1}, {Z: 0.1}}}}
 	loaded, err := gltf.Load(exportBytes(t, buildTangentMorph(t, doc, 0), scenemodel.ExportOptions{}), nil)
@@ -300,8 +300,8 @@ func TestExportGLBMorphTargetTangents(t *testing.T) {
 		t.Fatalf("gltf.Load(export): %v", err)
 	}
 	prim := loaded.Meshes[0].Primitives[0]
-	if len(prim.Tangents) != 0 || len(prim.Targets) != 1 || len(prim.Targets[0].Tangents) != 0 {
-		t.Fatalf("export without target tangents has TANGENT %v and targets %+v, want neither tangents", prim.Tangents, prim.Targets)
+	if want := []math3d.Vec4{{X: 1, W: 1}, {X: 1, W: 1}, {X: 1, W: 1}, {X: 1, W: 1}}; !slices.Equal(prim.Tangents, want) || len(prim.Targets) != 1 || len(prim.Targets[0].Tangents) != 0 {
+		t.Fatalf("export without target tangents has TANGENT %v and targets %+v, want the authored TANGENT %v and no target tangents", prim.Tangents, prim.Targets, want)
 	}
 }
 

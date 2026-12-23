@@ -1069,9 +1069,6 @@ func (b *Builder) audio(ctx context.Context, au project.AudioTarget) (prepared, 
 				return nil, nil, fmt.Errorf("%s: loop from frame %d to %d is not inside %s's %d frames", importsettings.Path(au.In), loop.Start, end, au.In, buf.Frames())
 			}
 			buf.Loop = &audioconv.Loop{Start: loop.Start, End: end}
-		} else if buf.Loop != nil && format != audioconv.FormatWAV {
-			// A loop authored in the source's smpl chunk needs WAV output as a sidecar loop does; converting would drop it without a word.
-			return nil, nil, fmt.Errorf("%s: its smpl loop from frame %d to %d needs wav output, but %s converts it to %s, which carries none; set format: wav in %s to keep the loop", au.In, buf.Loop.Start, buf.Loop.End, au.Out, format, importsettings.Path(au.In))
 		}
 		dest := under(root, au.Out)
 		if err := enc.ConvertBuffer(ctx, buf, dest, format, opts); err != nil {

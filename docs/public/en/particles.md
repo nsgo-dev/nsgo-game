@@ -387,8 +387,6 @@ sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
 
 Every `Shape3D` supports local `Offset`, `Rotation` (quaternion), and `Scale` (zero means `(1, 1, 1)`), applied before `Emitter3D.Rotation` and `Position` to spawn positions and shape directions without altering `Emitter3D.Direction`. Set `DirectionMode` to `DirectionModeShapeNormal` (`directionMode: shapeNormal`) to emit along the shape's outward normal/radial direction, `Spherize` (`[0, 1]`) to blend toward the outward spherical direction from the shape center (`0` reproduces legacy output bit for bit), and `RandomizeDirection` (`[0, 1]`) to blend with uniform random 3D directions. All 3D shape modes, transforms, arcs, and direction modes also work on `GPUEmitter3D`.
 
-Inspect a `Shape3D` with `Kind()` (a `Shape3DKind` such as `Shape3DCone`, whose `String()` is the serialized `kind`), `Radius()`, `InnerRadius()` (with whether a `RingThick3D` set one), `Angle()`, `Width()`, `Height()`, `Depth()`, `ConeLength()`, `ArcAngle()`, `ThicknessValue()`, `Points()`, `PointNormals()`, `PointColors()`, `PointUVs()`, `PointCachePath()`, `MeshPath()`, and `Surface()`.
-
 ### 3D forces, velocity curves, attractors, and turbulence
 
 - **Velocity-over-life curves (`FloatCurve`)**: `OrbitVelocity` rotates particles around `Direction` via Rodrigues rotation (preserving exact orbit radius), `RadialAccel` accelerates away from (or toward) the emitter origin, `TangentialAccel` accelerates perpendicular to radial direction and `Direction`, and `Damping` reduces speed linearly without reversing.
