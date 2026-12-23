@@ -13,6 +13,7 @@ func TestBindGroupLayoutsWithinStorageLimit(t *testing.T) {
 		constraintLayoutDesc("test"),
 		meshLayoutDesc("test"),
 		batchLayoutDesc("test"),
+		meshColliderLayoutDesc("test"),
 	}
 	for _, desc := range layouts {
 		totalStorage := 0
