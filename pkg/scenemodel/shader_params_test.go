@@ -312,6 +312,7 @@ layers:
 		{"left", "tint", "not a color", false},
 		{"left", "tint", "currentColor", false},
 		{"left", "tint", "color-mix(in srgb, currentColor 50%, red)", false},
+		{"left", "tint", core.CurrentColor, false},
 		{"left", "gain", float32(0) / zero(), false},
 		{"left", "gain", 1e300, false},
 	} {
