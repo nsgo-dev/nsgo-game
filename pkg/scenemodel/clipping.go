@@ -11,10 +11,10 @@ import (
 )
 
 const (
-	// sceneClipDrawUniformSize is PBRDrawUniformSize plus global and local ClipPlanesUniform blocks.
-	sceneClipDrawUniformSize = render3d.PBRDrawUniformSize + 2*render3d.ClipPlanesUniformSize
-	// sceneClipToonDrawUniformSize is sceneClipDrawUniformSize plus the toon shader's toon_rim and toon_ext (toonDrawExt), which a clipped toon shader declares after the clip planes so they stay at PBRDrawUniformSize as in every other clipped shader.
-	sceneClipToonDrawUniformSize = sceneClipDrawUniformSize + (sceneToonDrawUniformSize - render3d.PBRDrawUniformSize)
+	// sceneClipDrawUniformSize is sceneDrawUniformSize plus global and local ClipPlanesUniform blocks.
+	sceneClipDrawUniformSize = sceneDrawUniformSize + 2*render3d.ClipPlanesUniformSize
+	// sceneClipToonDrawUniformSize is sceneClipDrawUniformSize plus the toon shader's toon_rim and toon_ext (toonDrawExt), which a clipped toon shader declares after the clip planes so they stay at sceneDrawUniformSize as in every other clipped shader.
+	sceneClipToonDrawUniformSize = sceneClipDrawUniformSize + (sceneToonDrawUniformSize - sceneDrawUniformSize)
 	// sceneClipTransDrawUniformSize is sceneTransDrawUniformSize plus global and local ClipPlanesUniform blocks.
 	sceneClipTransDrawUniformSize = sceneTransDrawUniformSize + 2*render3d.ClipPlanesUniformSize
 	// sceneClipUnframedRetireCap bounds retired clip GPU objects when callers do not call BeginFrame.
@@ -30,9 +30,9 @@ var compiledWGSLSource sync.Map // map[*gpu.ShaderModule]string
 
 // partClipDraw holds the per-part uniform buffers and bind groups allocated
 // only when a part is prepared with active global or per-material clipping
-// planes. Standard (512 B) and transmissive (544 B) draw buffers are kept
+// planes. Standard (528 B) and transmissive (560 B) draw buffers are kept
 // separate so transmissive parts rendered in non-ShadingLit or auxiliary passes
-// read clip_global/clip_local at exact PBRDrawUniformSize (224 B) offsets.
+// read clip_global/clip_local right after draw_ext, at sceneDrawUniformSize (240 B).
 type partClipDraw struct {
 	drawBuf      *gpu.Buffer
 	drawBufSize  uint64
@@ -277,11 +277,7 @@ func (r *Renderer) closeClip() error {
 	return err
 }
 
-// withSceneClipPlanesWGSL appends clip_global and clip_local ClipPlanesUniform
-// blocks to PBRDrawUniform or TransPBRDrawUniform (inserting ext_params when a
-// compact auxiliary shader stops at uv_transform so byte offsets always match
-// PBRDrawUniformSize = 224) and inserts the world-space clip discard check
-// across standard, transmissive, outline, SSAO depth prepass, and SSR shaders.
+// withSceneClipPlanesWGSL appends clip_global and clip_local ClipPlanesUniform blocks to PBRDrawUniform or TransPBRDrawUniform (inserting ext_params and draw_ext when a compact shader stops before them so byte offsets always match sceneDrawUniformSize = 240) and inserts the world-space clip discard check across standard, transmissive, outline, SSAO depth prepass, and SSR shaders.
 func withSceneClipPlanesWGSL(src string) (string, error) {
 	if strings.Contains(src, "fn clip_planes_should_discard(") {
 		return src, nil
@@ -303,11 +299,14 @@ func withSceneClipPlanesWGSL(src string) (string, error) {
 	end := start + endRel
 	structBody := src[start:end]
 	fields := "\n\tclip_global: ClipPlanesUniform,\n\tclip_local: ClipPlanesUniform,"
-	if structHeader == "struct PBRDrawUniform {" && !strings.Contains(structBody, "ext_params:") {
-		fields = "\n\text_params: vec4<f32>," + fields
+	if structHeader == "struct PBRDrawUniform {" && !strings.Contains(structBody, "draw_ext:") {
+		fields = "\n\tdraw_ext: vec4<f32>," + fields
+		if !strings.Contains(structBody, "ext_params:") {
+			fields = "\n\text_params: vec4<f32>," + fields
+		}
 	}
 	out := src[:start] + render3d.ClipPlanesStructWGSL + "\n" + structBody + fields + src[end:]
-	// The toon shader's toon_rim and toon_ext follow ext_params (toonDrawUniformTailWGSL); the clip planes go before them, where syncPartClipDraw writes them for every part, and the toon fields after them at sceneClipDrawUniformSize.
+	// The toon shader's toon_rim and toon_ext follow draw_ext (toonDrawUniformTailWGSL); the clip planes go before them, where syncPartClipDraw writes them for every part, and the toon fields after them at sceneClipDrawUniformSize.
 	const toonFields = "\n\ttoon_rim: vec4<f32>,\n\ttoon_ext: vec4<f32>,"
 	if structHeader == "struct PBRDrawUniform {" && strings.Contains(structBody, toonFields) {
 		structBody = strings.Replace(structBody, toonFields, "", 1)
@@ -319,7 +318,7 @@ func withSceneClipPlanesWGSL(src string) (string, error) {
 	const stdAnchor = "\tlet vis_dissolve = pbr_draw.visibility.y & 65535u;\n\tif (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {\n\t\tdiscard;\n\t}\n"
 	const depthMaskAnchor = "\tlet vis_dissolve = pbr_draw.visibility.y & 65535u;\n\tif (vis_dissolve > 0u && depth_visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {\n\t\tdiscard;\n\t}\n"
 	const ssrAnchor = "\tlet vis_dissolve = pbr_draw.visibility.y & 65535u;\n\tif (vis_dissolve > 0u && ssr_visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {\n\t\tdiscard;\n\t}\n"
-	const solidDepthVS = "@vertex\nfn vs_depth(in: DepthVertexIn) -> @builtin(position) vec4<f32> {\n\treturn camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));\n}"
+	const solidDepthVS = "@vertex\nfn vs_depth(in: DepthVertexIn) -> @builtin(position) vec4<f32> {\n\treturn apply_depth_layer(camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0)), camera.proj, pbr_draw.draw_ext.x);\n}"
 
 	switch {
 	case strings.Contains(out, stdAnchor):
@@ -331,8 +330,8 @@ func withSceneClipPlanesWGSL(src string) (string, error) {
 			newMaskOut = "struct DepthMaskVertexOut {\n\t@builtin(position) clip: vec4<f32>,\n\t@location(0) uv: vec2<f32>,\n\t@location(1) local_pos: vec3<f32>,\n\t@location(2) local_normal: vec3<f32>,\n\t@location(3) world_pos: vec3<f32>,\n}"
 			oldColOut  = "struct DepthColoredMaskVertexOut {\n\t@builtin(position) clip: vec4<f32>,\n\t@location(0) uv: vec2<f32>,\n\t@location(1) color: vec4<f32>,\n\t@location(2) local_pos: vec3<f32>,\n\t@location(3) local_normal: vec3<f32>,\n}"
 			newColOut  = "struct DepthColoredMaskVertexOut {\n\t@builtin(position) clip: vec4<f32>,\n\t@location(0) uv: vec2<f32>,\n\t@location(1) color: vec4<f32>,\n\t@location(2) local_pos: vec3<f32>,\n\t@location(3) local_normal: vec3<f32>,\n\t@location(4) world_pos: vec3<f32>,\n}"
-			oldClip    = "\tout.clip = camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));\n"
-			newClip    = "\tlet world = pbr_draw.model * vec4<f32>(in.pos, 1.0);\n\tout.clip = camera.view_proj * world;\n\tout.world_pos = world.xyz;\n"
+			oldClip    = "\tout.clip = apply_depth_layer(camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0)), camera.proj, pbr_draw.draw_ext.x);\n"
+			newClip    = "\tlet world = pbr_draw.model * vec4<f32>(in.pos, 1.0);\n\tout.clip = apply_depth_layer(camera.view_proj * world, camera.proj, pbr_draw.draw_ext.x);\n\tout.world_pos = world.xyz;\n"
 		)
 		switch {
 		case strings.Contains(out, oldMaskOut):
@@ -358,7 +357,7 @@ func withSceneClipPlanesWGSL(src string) (string, error) {
 fn vs_depth(in: DepthVertexIn) -> DepthClipVertexOut {
 	var out: DepthClipVertexOut;
 	let world = pbr_draw.model * vec4<f32>(in.pos, 1.0);
-	out.clip = camera.view_proj * world;
+	out.clip = apply_depth_layer(camera.view_proj * world, camera.proj, pbr_draw.draw_ext.x);
 	out.world_pos = world.xyz;
 	return out;
 }
@@ -375,8 +374,8 @@ fn fs_depth_clip(in: DepthClipVertexOut) {
 		const (
 			oldSSROut = "struct VertexOut {\n\t@builtin(position) clip: vec4<f32>,\n\t@location(0) world_normal: vec3<f32>,\n\t@location(1) uv: vec2<f32>,\n\t@location(2) local_pos: vec3<f32>,\n\t@location(3) local_normal: vec3<f32>,\n}"
 			newSSROut = "struct VertexOut {\n\t@builtin(position) clip: vec4<f32>,\n\t@location(0) world_normal: vec3<f32>,\n\t@location(1) uv: vec2<f32>,\n\t@location(2) local_pos: vec3<f32>,\n\t@location(3) local_normal: vec3<f32>,\n\t@location(4) world_pos: vec3<f32>,\n}"
-			oldSSRVS  = "\tout.clip = camera.view_proj * world;\n"
-			newSSRVS  = "\tout.clip = camera.view_proj * world;\n\tout.world_pos = world.xyz;\n"
+			oldSSRVS  = "\tout.clip = apply_depth_layer(camera.view_proj * world, camera.proj, pbr_draw.draw_ext.x);\n"
+			newSSRVS  = oldSSRVS + "\tout.world_pos = world.xyz;\n"
 		)
 		if !strings.Contains(out, oldSSROut) || !strings.Contains(out, oldSSRVS) {
 			return "", errors.New("scenemodel: ssr shader missing VertexOut/vs_main anchor for clipping")
@@ -446,8 +445,8 @@ func (r *Renderer) syncPartClipDraw(pr *partRecord, pd *partDraw, drawEncoded []
 	if !writeGPU || r.dev == nil || r.dev.IsLost() || r.closed || (r.cx != nil && r.cx.Disposed()) {
 		return nil
 	}
-	if len(drawEncoded) < render3d.PBRDrawUniformSize {
-		return fmt.Errorf("scenemodel: draw uniform %d shorter than PBRDrawUniformSize (%d)", len(drawEncoded), render3d.PBRDrawUniformSize)
+	if len(drawEncoded) < sceneDrawUniformSize {
+		return fmt.Errorf("scenemodel: draw uniform %d shorter than sceneDrawUniformSize (%d)", len(drawEncoded), sceneDrawUniformSize)
 	}
 	if pd.clip == nil {
 		pd.clip = &partClipDraw{}
@@ -472,12 +471,12 @@ func (r *Renderer) syncPartClipDraw(pr *partRecord, pd *partDraw, drawEncoded []
 		if err := r.ensureClipUniformBuffer(&c.drawBuf, &c.drawBufSize, &c.group, sceneClipToonDrawUniformSize, ".draw.clip"); err != nil {
 			return err
 		}
-		// The first PBRDrawUniformSize (224) bytes of both standard and transmissive drawEncoded hold PBRDrawUniform, keeping clip_global aligned at offset 224; a toon part's toon_rim and toon_ext follow the clip planes, where withSceneClipPlanesWGSL moves them.
-		copy(r.clip.scratch[:render3d.PBRDrawUniformSize], drawEncoded[:render3d.PBRDrawUniformSize])
-		r.encodeClipPairInto(r.clip.scratch[render3d.PBRDrawUniformSize:sceneClipDrawUniformSize], pr)
+		// The first sceneDrawUniformSize (240) bytes of both standard and transmissive drawEncoded hold PBRDrawUniform and draw_ext, keeping clip_global aligned at offset 240; a toon part's toon_rim and toon_ext follow the clip planes, where withSceneClipPlanesWGSL moves them.
+		copy(r.clip.scratch[:sceneDrawUniformSize], drawEncoded[:sceneDrawUniformSize])
+		r.encodeClipPairInto(r.clip.scratch[sceneDrawUniformSize:sceneClipDrawUniformSize], pr)
 		toonExt := r.clip.scratch[sceneClipDrawUniformSize:sceneClipToonDrawUniformSize]
 		if drawsToon(&pr.part.Material) && len(drawEncoded) >= sceneToonDrawUniformSize {
-			copy(toonExt, drawEncoded[render3d.PBRDrawUniformSize:sceneToonDrawUniformSize])
+			copy(toonExt, drawEncoded[sceneDrawUniformSize:sceneToonDrawUniformSize])
 		} else {
 			clear(toonExt)
 		}

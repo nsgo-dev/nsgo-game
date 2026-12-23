@@ -103,3 +103,34 @@ func TestDrawUniformWGSLPlacesDrawExtAtDrawExtOffset(t *testing.T) {
 		}
 	}
 }
+
+// TestClippedDrawUniformWGSLPlacesClipPlanesAfterDrawExt checks that withSceneClipPlanesWGSL keeps each clipped shader's draw uniform in step with syncPartClipDraw, which writes clip_global right after the encoded draw uniform (sceneDrawUniformSize, or sceneTransDrawUniformSize for the transmissive shader), and that the clipped depth and SSR vertex stages still apply the depth layer.
+func TestClippedDrawUniformWGSLPlacesClipPlanesAfterDrawExt(t *testing.T) {
+	sources := map[string]string{
+		"depth prepass":              depthPrepassWGSL,
+		"depth mask prepass":         depthMaskPrepassWGSL,
+		"depth colored mask prepass": depthColoredMaskPrepassWGSL,
+		"ssr":                        ssrNormalRoughnessWGSL,
+		"outline":                    outlineLitWGSL,
+		"lit":                        shaderPreludeWGSL(false, false) + litFragmentBodyWGSL + litFragmentTailWGSL,
+	}
+	for name, src := range sources {
+		clipped, err := withSceneClipPlanesWGSL(src)
+		if err != nil {
+			t.Fatalf("%s: withSceneClipPlanesWGSL: %v", name, err)
+		}
+		if got := wgslFieldOffset(t, clipped, "PBRDrawUniform", "clip_global"); got != sceneDrawUniformSize {
+			t.Errorf("%s: clip_global at offset %d, syncPartClipDraw writes it at %d", name, got, sceneDrawUniformSize)
+		}
+		if strings.Contains(src, "pbr_draw.draw_ext.x)") && !strings.Contains(clipped, "camera.proj, pbr_draw.draw_ext.x)") {
+			t.Errorf("%s: clipped vertex stage no longer applies draw_ext.x", name)
+		}
+	}
+	clipped, err := withSceneClipPlanesWGSL(transmissiveShaderWGSLFor(false, false))
+	if err != nil {
+		t.Fatalf("transmissive: withSceneClipPlanesWGSL: %v", err)
+	}
+	if got := wgslFieldOffset(t, clipped, "TransPBRDrawUniform", "clip_global"); got != sceneTransDrawUniformSize {
+		t.Errorf("transmissive: clip_global at offset %d, syncPartClipDraw writes it at %d", got, sceneTransDrawUniformSize)
+	}
+}

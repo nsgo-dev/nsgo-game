@@ -201,6 +201,8 @@ func sceneSurfaceMapWGSL(flags render3d.SurfaceMapFeatureFlags) string {
 	sb.Grow(16 * 1024)
 
 	sb.WriteString(render3d.CameraWGSL)
+	sb.WriteString(render3d.DepthLayerWGSL)
+	sb.WriteString("\n")
 	sb.WriteString(render3d.FogWGSL)
 	sb.WriteString(render3d.FogCameraWGSL)
 	sb.WriteString(sceneTonemapWGSL)
@@ -637,7 +639,7 @@ fn sm_brdf_aniso(n: vec3<f32>, t_vec: vec3<f32>, v: vec3<f32>, l: vec3<f32>, bas
 	}
 `)
 	}
-	sb.WriteString("\tlet world = sm_draw.model * vec4<f32>(local_pos, 1.0);\n\tout.clip = camera.view_proj * world;\n\tout.world_pos = world.xyz;\n\tout.world_normal = (sm_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;\n\tout.uv0 = in.uv0;\n")
+	sb.WriteString("\tlet world = sm_draw.model * vec4<f32>(local_pos, 1.0);\n\tout.clip = apply_depth_layer(camera.view_proj * world, camera.proj, bitcast<f32>(sm_draw.layer_meta.y));\n\tout.world_pos = world.xyz;\n\tout.world_normal = (sm_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;\n\tout.uv0 = in.uv0;\n")
 	if flags&render3d.SurfaceMapFlagUV2 != 0 {
 		sb.WriteString("\tout.uv1 = in.uv1;\n")
 	}
@@ -2027,9 +2029,9 @@ func (r *Renderer) encodeSceneSurfaceUniform(
 	for i, s := range slots {
 		s.EncodeRows(dst[432+i*32 : 432+(i+1)*32])
 	}
-	// layer_meta (752..767)
+	// layer_meta (752..767): the effective render layer, then the f32 bits of the clamped Material.DepthLayer the vertex stage passes to apply_depth_layer.
 	binary.LittleEndian.PutUint32(dst[752:], render3d.EffectiveLayer(u.Layer))
-	binary.LittleEndian.PutUint32(dst[756:], 0)
+	binary.LittleEndian.PutUint32(dst[756:], math.Float32bits(render3d.ClampDepthLayer(m.DepthLayer)))
 	binary.LittleEndian.PutUint32(dst[760:], 0)
 	binary.LittleEndian.PutUint32(dst[764:], 0)
 	return dst
