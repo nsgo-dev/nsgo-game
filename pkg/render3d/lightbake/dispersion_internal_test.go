@@ -392,6 +392,32 @@ func TestDispersionDirectOnlySky(t *testing.T) {
 	}
 }
 
+// TestDispersionDirectOnlyPasses checks that DirectOnly files the sky a dispersive pane refracts under the transmission pass, as it does without dispersion: the pass is decided by the number scatter draws after the wavelength, not by the wavelength's own.
+func TestDispersionDirectOnlyPasses(t *testing.T) {
+	view := math3d.Vec3{Y: 0.9, Z: 0.436}.Norm()
+	cam := scene3d.NewOrthographicCamera(view.Scale(3), 0.01, 1, 0.1, 10)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	render := func(d float32) (glossy, transmission float64) {
+		img := renderProbes(t, &Scene{
+			Meshes: []StaticMesh{{Object: "pane", Mesh: cameraQuad(4), World: math3d.Mat4Identity(), Material: Material{BaseColor: math3d.Vec3One(), Transmission: 1, IOR: 1.5, Dispersion: d}}},
+			Sky:    Sky{Enabled: true, Gradient: true, Ground: math3d.Vec3{X: 4, Y: 4, Z: 4}},
+		}, cam, CameraRenderOptions{Width: 4, Height: 4, Samples: 1 << 10, Seed: 6, DirectOnly: true, Passes: PassLight})
+		for i := range img.Pix {
+			glossy += float64(luminance(lobeLight(&img.Passes.Glossy, i))) / 16
+			transmission += float64(luminance(lobeLight(&img.Passes.Transmission, i))) / 16
+		}
+		return glossy, transmission
+	}
+	plainGlossy, plainTransmission := render(0)
+	glossy, transmission := render(8)
+	if !(plainTransmission > 5*plainGlossy) {
+		t.Fatalf("without dispersion: glossy %v, transmission %v, want mostly transmission", plainGlossy, plainTransmission)
+	}
+	if math.Abs(glossy-plainGlossy) > 0.2*plainGlossy+0.01*plainTransmission {
+		t.Errorf("dispersive glossy pass %v, want about %v as without dispersion (transmission %v, %v)", glossy, plainGlossy, transmission, plainTransmission)
+	}
+}
+
 // TestDispersionOffRendersSameBits checks that dispersion 0, and any dispersion where nothing refracts or the index is air's, render the bits of materials that never mention it, with every option and through the GPU lighting pass.
 func TestDispersionOffRendersSameBits(t *testing.T) {
 	scene := func(d float32) *Scene {
