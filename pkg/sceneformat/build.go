@@ -480,6 +480,7 @@ type layerDrawItem struct {
 	batch        *sprite.Batch
 	emitter      *BuiltObject
 	effect       *BuiltObject
+	effectSlot   int
 	skel         *BuiltObject
 	line         *BuiltObject
 	poly         *BuiltObject
@@ -1183,6 +1184,7 @@ type layerDrawable struct {
 	sprite       *BuiltObject
 	emitter      *BuiltObject
 	effect       *BuiltObject
+	effectSlot   int
 	skel         *BuiltObject
 	line         *BuiltObject
 	poly         *BuiltObject
@@ -1354,9 +1356,6 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 				return nil, objectFieldErr(bl.Name, od.ID, err, "particles", "atlas")
 			}
 		}
-		if z != 0 {
-			player.SetZ(z)
-		}
 		wx, wy, wrot := emitterWorldTransform(parent, od, bo.World)
 		onFin := od.Particles.OnFinished
 		if onFin == "" {
@@ -1379,7 +1378,13 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		bo.Effect = player
 		bo.emitterZ = z
 		bl.Effects = append(bl.Effects, bo)
-		*ownDrawables = append(*ownDrawables, layerDrawable{z: bo.emitterZ, effect: bo})
+		for slotIdx := range player.SlotCount() {
+			*ownDrawables = append(*ownDrawables, layerDrawable{
+				z:          bo.emitterZ + player.SlotZ(slotIdx),
+				effect:     bo,
+				effectSlot: slotIdx,
+			})
+		}
 	} else if od.Particles != nil {
 		cfg, err := getParticles(od.Particles.File)
 		if err != nil {
@@ -1917,7 +1922,7 @@ func groupLayerDrawables(drawables []layerDrawable) ([]*sprite.Batch, []*BuiltOb
 			continue
 		}
 		if dr.effect != nil {
-			items = append(items, layerDrawItem{effect: dr.effect})
+			items = append(items, layerDrawItem{effect: dr.effect, effectSlot: dr.effectSlot})
 			continue
 		}
 		if dr.skel != nil {
@@ -2244,7 +2249,6 @@ func (bo *BuiltObject) syncNode(zChanged *bool) bool {
 			wx, wy, wrot := emitterWorldTransform(bo.Parent, od, bo.World)
 			bo.Effect.SetTransform(wx, wy, wrot)
 		}
-		bo.Effect.SetZ(newZ)
 		bo.emitterZ = newZ
 	}
 	bo.syncSkeleton()

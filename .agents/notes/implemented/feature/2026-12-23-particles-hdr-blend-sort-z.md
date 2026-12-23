@@ -1,0 +1,26 @@
+# Agent Note: HDR particle color, 3D blend/depth/billboard/sort modes, and 2D emitter Z order
+
+Status: implemented
+
+## Problem
+
+3D particles could not exceed 1.0 RGB radiance to drive scene bloom because instance and trail vertex colors are packed as `unorm8x4`. 3D emitters also lacked `multiply` and `opaque` blend modes, alpha-clipping (`alphaCutoff`), configurable `depthWrite` in `scenemodel`, `horizontal`/`fixed`/`velocity` billboard modes, `stretchMin`/`stretchMax` clamps, and per-particle/per-emitter sort controls (`sort`, `sortPriority`). In 2D, `Emitter.Z` was ignored by `System.Draw` and `EffectPlayer.Draw`, scenes flattened multi-emitter effects to one drawable at the object's `Z`, and emitters had no `youngestFirst` draw order.
+
+## Decision
+
+- **Per-instance/per-vertex HDR intensity via opt-in extended strides**: `Emitter3D` and `Trail3DConfig` add `Intensity` (default 1) and `IntensityCurve` (over normalized age/trail parameter) while keeping packed color `unorm8x4`. Existing `ParticleInstanceStride` (40B), `ParticleFlipbookInstanceStride` (56B), `ParticleMeshInstanceStride` (84B), and `Trail3DVertexStride` (36B) stay unchanged; opt-in `HDR: true` pipeline and GPU buffer options append a single `float32` intensity attribute (`44B`/`60B`/`88B`/`40B`), multiplied against RGB in the fragment shader so values > 1 reach HDR/`LinearOutput` targets unclamped and clamp on LDR targets. `scenemodel` enables `HDR: true` only when `HasHDRIntensity()` is true, keeping `intensity: 1` output and bandwidth identical to before.
+- **3D blend modes, alpha-clip, and opaque-stage depth write**: `ParticleBlendMode` adds `BlendMultiply` (`gpu.BlendMultiply()`) and `BlendOpaque` (`gpu.BlendOpaque()`). `AlphaCutoff` in `(0, 1]` emits a fragment `discard` in built-in particle, mesh, and trail shaders. `DepthWrite` is a `*bool` so omitted YAML defaults to `true` for `BlendOpaque` or `AlphaCutoff > 0` and `false` otherwise while preserving lossless round-tripping for explicit `depthWrite: false`. `scenemodel` includes `hdr`, `depthWrite`, and `alphaCutoff` in `particlePipeKey` and routes `IsOpaqueStage()` emitters through `DrawOpaque` (counted in `OpaqueDraws`) rather than `DrawTransparent`.
+- **Billboard facing modes and stretch clamps**: `BillboardMode3D` adds `BillboardHorizontal` (world plane normal to `Axis`, default `+Y`), `BillboardFixed` (`Axis` normal, default `+Z`, rotated by `Emitter3D.Rotation` in `SpaceLocal`), and `BillboardVelocity` (velocity-aligned without length stretch). `BillboardStretched` clamps length to `[sy*StretchMin, sy*StretchMax]` when set, matching 2D multiplier semantics.
+- **3D sort modes and priority**: `ParticleSortMode` adds `SortDefault`, `SortDepth`, `SortOldestFirst`, `SortYoungestFirst`, and `SortNone`. `EffectiveSort()` resolves `SortDefault` to `SortNone` for `BlendAdditive`/`BlendOpaque` and `SortDepth` otherwise. `SortOldestFirst`/`SortYoungestFirst` reuse `Emitter3D.spawnSeq` (allocated whenever `needsSpawnSeq()` holds) so spawn order survives swap-removals. `SortPriority` sorts emitters in `scenemodel` ascending before falling back to back-to-front origin depth.
+- **2D emitter Z order and `drawOrder`**: `System.Draw` and `EffectPlayer.Draw` stably sort emitters by ascending `Z` (zero-allocation fast path when already non-decreasing). `EffectPlayer` exposes `SlotCount()`, `SlotZ(i)`, and `DrawSlot(i, d)`, and `pkg/sceneformat` registers one `layerDrawable` per 2D effect slot at `bo.emitterZ + player.SlotZ(i)` without calling `player.SetZ` to overwrite slot Zs, allowing effect slots to interleave with sprites. 2D `Config`/`Emitter` adds `DrawOrder` (`oldestFirst` / `youngestFirst`), exposed in `pkg/editor/particles_ui.go`.
+
+## Alternatives considered
+
+- **Widening `ParticleInstanceStride` unconditionally to 44 bytes (or float16x4 color)**: Rejected because `ParticleInstanceStride = 40` is a public layout constant asserted by existing tests and GPU compute compaction (`gpusim3d`), and non-HDR emitters would pay extra vertex bandwidth and shader recompilation for no benefit.
+- **Passing `Intensity` as a per-emitter uniform instead of a vertex attribute**: Rejected because `IntensityCurve` varies per particle (and per vertex along 3D trails), which a single per-emitter uniform cannot represent.
+- **Adding a `zMode: relative | absolute` field for 2D scene effects**: Rejected in favor of always sorting each effect slot at `object z + slot z`, which matches standard parent-child Z offsetting without adding a redundant configuration axis.
+
+## Consequences
+
+- **Benefits**: 3D emitters and trails can drive bloom on HDR targets; opaque and alpha-clipped particles write depth and sort properly with solid geometry; smoke/decals can use multiply blending; ground rings and velocity-aligned sparks work without workarounds; 2D `Z` works consistently across `System`, `EffectPlayer`, scenes, and the editor.
+- **Costs**: `scenemodel`'s `particlePipeKey` has more dimensions (`hdr`, `depthWrite`, `alphaCutoff`), so scenes mixing many distinct cutoffs create more cached pipelines. `GPUEmitter3D` compute simulation currently rejects the new CPU-only fields (`intensity`, `intensityCurve`, new billboard modes, `stretchMin`/`stretchMax`, spawn-order `sort`) via `gpuUnsupportedField3D` so `NewSimulatedEmitter3D` falls back cleanly to CPU.

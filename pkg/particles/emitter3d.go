@@ -1,6 +1,7 @@
 package particles
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -734,17 +735,25 @@ func stepGeneralWorker(e *Emitter3D, start, end int, sp *step3DParams, out *math
 type packQuadParams struct {
 	cRight, cUp, cBack math3d.Vec3
 	cylRight, cylUp    math3d.Vec3
+	planeRight         math3d.Vec3
+	planeUp            math3d.Vec3
 	localMat           math3d.Mat3
 	epos               math3d.Vec3
 	stretchFactor      float32
+	stretchMin         float32
+	stretchMax         float32
+	baseIntensity      float32
+	intensityCurve     fastFloatCurve
 	stride             int
 	isLocal            bool
 	hasLocalRot        bool
 	useAnchors         bool
 	useOrder           bool
 	withFlipbook       bool
+	withHDR            bool
 	hasFlipbook        bool
 	hasSizeScale       bool
+	hasIntensityCurve  bool
 }
 
 func (e *Emitter3D) packQuadRange(out []byte, startK, endK int, pp *packQuadParams) {
@@ -757,11 +766,13 @@ func (e *Emitter3D) packQuadRange(out []byte, startK, endK int, pp *packQuadPara
 	alpha := e.alpha
 	col := e.color
 	frameIdx := e.frameIdx
+	age := e.age
+	invLife := e.invLife
 
 	cRight, cUp, cBack := pp.cRight, pp.cUp, pp.cBack
 	useOrder := pp.useOrder
 
-	if !pp.withFlipbook && !pp.isLocal && !pp.hasSizeScale && e.Billboard != BillboardCylindrical && e.Billboard != BillboardStretched {
+	if !pp.withFlipbook && !pp.withHDR && !pp.isLocal && !pp.hasSizeScale && e.Billboard == BillboardSpherical {
 		for k := startK; k < endK; k++ {
 			idx := k
 			if useOrder {
@@ -849,6 +860,45 @@ func (e *Emitter3D) packQuadRange(out []byte, startK, endK int, pp *packQuadPara
 		case BillboardCylindrical:
 			qRight = math3d.Vec3{X: pp.cylRight.X * sx, Y: pp.cylRight.Y * sx, Z: pp.cylRight.Z * sx}
 			qUp = math3d.Vec3{X: pp.cylUp.X * sy, Y: pp.cylUp.Y * sy, Z: pp.cylUp.Z * sy}
+		case BillboardHorizontal, BillboardFixed:
+			pRight, pUp := pp.planeRight, pp.planeUp
+			r := rot[idx]
+			if r != 0 {
+				sn, cs := math.Sincos(float64(r))
+				s, c := float32(sn), float32(cs)
+				qRight = math3d.Vec3{
+					X: (pRight.X*c + pUp.X*s) * sx,
+					Y: (pRight.Y*c + pUp.Y*s) * sx,
+					Z: (pRight.Z*c + pUp.Z*s) * sx,
+				}
+				qUp = math3d.Vec3{
+					X: (pUp.X*c - pRight.X*s) * sy,
+					Y: (pUp.Y*c - pRight.Y*s) * sy,
+					Z: (pUp.Z*c - pRight.Z*s) * sy,
+				}
+			} else {
+				qRight = math3d.Vec3{X: pRight.X * sx, Y: pRight.Y * sx, Z: pRight.Z * sx}
+				qUp = math3d.Vec3{X: pUp.X * sy, Y: pUp.Y * sy, Z: pUp.Z * sy}
+			}
+		case BillboardVelocity:
+			v := vel[idx]
+			if pp.isLocal && pp.hasLocalRot {
+				v = pp.localMat.MulVec3(v)
+			}
+			lenSq := v.X*v.X + v.Y*v.Y + v.Z*v.Z
+			if lenSq > degenerateVec3LenSq {
+				invSpd := 1 / float32(math.Sqrt(float64(lenSq)))
+				vDir := math3d.Vec3{X: v.X * invSpd, Y: v.Y * invSpd, Z: v.Z * invSpd}
+				side, ok := unitVec3(vDir.Cross(cBack))
+				if !ok {
+					side = cRight
+				}
+				qRight = math3d.Vec3{X: side.X * sx, Y: side.Y * sx, Z: side.Z * sx}
+				qUp = math3d.Vec3{X: vDir.X * sy, Y: vDir.Y * sy, Z: vDir.Z * sy}
+			} else {
+				qRight = math3d.Vec3{X: cRight.X * sx, Y: cRight.Y * sx, Z: cRight.Z * sx}
+				qUp = math3d.Vec3{X: cUp.X * sy, Y: cUp.Y * sy, Z: cUp.Z * sy}
+			}
 		case BillboardStretched:
 			v := vel[idx]
 			if pp.isLocal && pp.hasLocalRot {
@@ -864,6 +914,22 @@ func (e *Emitter3D) packQuadRange(out []byte, startK, endK int, pp *packQuadPara
 					side = cRight
 				}
 				length := sy + spd*pp.stretchFactor
+				if pp.stretchMin > 0 {
+					if minLen := sy * pp.stretchMin; length < minLen {
+						length = minLen
+					}
+				}
+				if pp.stretchMax > 0 {
+					maxLen := sy * pp.stretchMax
+					if pp.stretchMin > 0 {
+						if minLen := sy * pp.stretchMin; maxLen < minLen {
+							maxLen = minLen
+						}
+					}
+					if length > maxLen {
+						length = maxLen
+					}
+				}
 				qRight = math3d.Vec3{X: side.X * sx, Y: side.Y * sx, Z: side.Z * sx}
 				qUp = math3d.Vec3{X: vDir.X * length, Y: vDir.Y * length, Z: vDir.Z * length}
 			} else {
@@ -920,6 +986,21 @@ func (e *Emitter3D) packQuadRange(out []byte, startK, endK int, pp *packQuadPara
 			binary.LittleEndian.PutUint32(slot[44:], math.Float32bits(uv[1]))
 			binary.LittleEndian.PutUint32(slot[48:], math.Float32bits(uv[2]))
 			binary.LittleEndian.PutUint32(slot[52:], math.Float32bits(uv[3]))
+		}
+		if pp.withHDR {
+			inten := pp.baseIntensity
+			if pp.hasIntensityCurve {
+				t := clamp01(age[idx] * invLife[idx])
+				inten *= pp.intensityCurve.eval(t)
+				if inten < 0 || isBadFloat(inten) {
+					inten = 0
+				}
+			}
+			off := ParticleInstanceIntensityOffset
+			if pp.withFlipbook {
+				off = ParticleFlipbookIntensityOffset
+			}
+			binary.LittleEndian.PutUint32(slot[off:], math.Float32bits(inten))
 		}
 	}
 }
@@ -1204,6 +1285,12 @@ const (
 	BillboardCylindrical
 	// BillboardStretched aligns each quad's height axis with the particle's velocity vector and stretches its length proportionally to speed while facing the camera across the velocity axis.
 	BillboardStretched
+	// BillboardHorizontal lies in the world plane normal to [Emitter3D.Axis] (defaulting to +Y, i.e. the world XZ plane), applying per-particle roll around that normal regardless of camera angle.
+	BillboardHorizontal
+	// BillboardFixed faces the configured [Emitter3D.Axis] normal (defaulting to +Z; transformed by [Emitter3D.Rotation] in SpaceLocal), applying per-particle roll around that normal.
+	BillboardFixed
+	// BillboardVelocity aligns each quad's height axis with the particle's velocity vector while facing the camera across the velocity axis, without stretching its length.
+	BillboardVelocity
 )
 
 // String returns the canonical string name of the billboard mode.
@@ -1213,6 +1300,12 @@ func (m BillboardMode3D) String() string {
 		return "cylindrical"
 	case BillboardStretched:
 		return "stretched"
+	case BillboardHorizontal:
+		return "horizontal"
+	case BillboardFixed:
+		return "fixed"
+	case BillboardVelocity:
+		return "velocity"
 	default:
 		return "spherical"
 	}
@@ -1228,6 +1321,10 @@ const (
 	BlendAdditive
 	// BlendPremultiplied uses premultiplied alpha blending (1, 1-srcAlpha).
 	BlendPremultiplied
+	// BlendMultiply multiplies the destination color by the source color (dst, 0).
+	BlendMultiply
+	// BlendOpaque replaces the destination color with no blending and draws in the opaque stage by default.
+	BlendOpaque
 )
 
 // String returns the canonical string name of the blend mode.
@@ -1237,8 +1334,44 @@ func (m ParticleBlendMode) String() string {
 		return "additive"
 	case BlendPremultiplied:
 		return "premultiplied"
+	case BlendMultiply:
+		return "multiply"
+	case BlendOpaque:
+		return "opaque"
 	default:
 		return "alpha"
+	}
+}
+
+// ParticleSortMode selects how an [Emitter3D] orders its live particles before packing GPU instances.
+type ParticleSortMode uint8
+
+const (
+	// SortDefault uses SortDepth for alpha, premultiplied, and multiply blends, and SortNone for additive and opaque blends.
+	SortDefault ParticleSortMode = iota
+	// SortDepth sorts live particles back-to-front along camera forward.
+	SortDepth
+	// SortOldestFirst draws particles in ascending spawn order (oldest first, newest on top), preserved across swap-removals.
+	SortOldestFirst
+	// SortYoungestFirst draws particles in descending spawn order (newest first, oldest on top), preserved across swap-removals.
+	SortYoungestFirst
+	// SortNone skips per-particle sorting and packs live particles in storage order.
+	SortNone
+)
+
+// String returns the canonical string name of the sort mode ("" for SortDefault).
+func (m ParticleSortMode) String() string {
+	switch m {
+	case SortDepth:
+		return "depth"
+	case SortOldestFirst:
+		return "oldestFirst"
+	case SortYoungestFirst:
+		return "youngestFirst"
+	case SortNone:
+		return "none"
+	default:
+		return ""
 	}
 }
 
@@ -1262,6 +1395,8 @@ type Particle3D struct {
 	Rotation float32
 	// Color is the particle's RGB color evaluated from ColorCurve (or Emitter3D.Color when empty) with alpha in the low byte.
 	Color core.Color
+	// Intensity is the particle's HDR/emissive RGB multiplier evaluated from Emitter3D.Intensity and IntensityCurve (1 by default).
+	Intensity float32
 	// Orientation is the particle's 3D orientation quaternion used for mesh particle instances.
 	Orientation math3d.Quat
 	// Frame is the current flipbook frame index (0 when Flipbook is inactive).
@@ -1313,7 +1448,13 @@ type Emitter3DConfig struct {
 	Shape                Shape3D
 	Billboard            BillboardMode3D
 	Blend                ParticleBlendMode
+	AlphaCutoff          float32
+	DepthWrite           *bool
+	Sort                 ParticleSortMode
+	SortPriority         int
 	StretchFactor        float32
+	StretchMin           float32
+	StretchMax           float32
 	Axis                 math3d.Vec3
 	Rate                 float32
 	RateCurve            FloatCurve
@@ -1363,6 +1504,8 @@ type Emitter3DConfig struct {
 	ColorCurve           ColorCurve
 	StartColor           ColorCurve
 	Color                core.Color
+	Intensity            float32
+	IntensityCurve       FloatCurve
 	Flipbook             Flipbook3D
 	CollisionRadius      float32
 	Colliders            []Collider3D
@@ -1432,6 +1575,13 @@ func (c Emitter3DConfig) cloneWithDepth(depth int) Emitter3DConfig {
 	}
 	if len(c.StartColor) > 0 {
 		out.StartColor = append(ColorCurve(nil), c.StartColor...)
+	}
+	if len(c.IntensityCurve) > 0 {
+		out.IntensityCurve = append(FloatCurve(nil), c.IntensityCurve...)
+	}
+	if c.DepthWrite != nil {
+		dw := *c.DepthWrite
+		out.DepthWrite = &dw
 	}
 	if len(c.Colliders) > 0 {
 		out.Colliders = make([]Collider3D, len(c.Colliders))
@@ -1510,9 +1660,21 @@ type Emitter3D struct {
 	Billboard BillboardMode3D
 	// Blend records the preferred GPU blend mode for pipelines built for this emitter.
 	Blend ParticleBlendMode
+	// AlphaCutoff discards fragments whose final alpha is below this threshold in (0, 1]; 0 disables alpha clipping.
+	AlphaCutoff float32
+	// DepthWrite overrides whether the emitter writes to the depth buffer. When nil, defaults to true for BlendOpaque or AlphaCutoff > 0 and false otherwise.
+	DepthWrite *bool
+	// Sort selects how live particles are ordered before packing (SortDefault uses SortDepth for alpha/premultiplied/multiply and SortNone for additive/opaque).
+	Sort ParticleSortMode
+	// SortPriority biases emitter draw order in scenemodel before origin depth (higher draws later / on top).
+	SortPriority int
 	// StretchFactor scales velocity elongation in seconds for BillboardStretched (length = size + speed * StretchFactor); <= 0 defaults to 0.05.
 	StretchFactor float32
-	// Axis is the locked world up axis for BillboardCylindrical; zero defaults to +Y (0, 1, 0).
+	// StretchMin clamps the velocity-stretch length from below as a multiple of quad size when > 0.
+	StretchMin float32
+	// StretchMax clamps the velocity-stretch length from above as a multiple of quad size when > 0.
+	StretchMax float32
+	// Axis is the locked world up axis for BillboardCylindrical (default +Y), plane normal for BillboardHorizontal (default +Y), or facing normal for BillboardFixed (default +Z).
 	Axis math3d.Vec3
 	// Rate is how many particles emit per second during Step/Update; 0 or less disables continuous emission.
 	Rate float32
@@ -1592,6 +1754,10 @@ type Emitter3D struct {
 	StartColor ColorCurve
 	// Color is the base particle color used when ColorCurve is empty; zero means opaque white (0xffffffff).
 	Color core.Color
+	// Intensity scales particle RGB in the shader for HDR/emissive rendering while keeping packed color 8-bit; <= 0 defaults to 1.
+	Intensity float32
+	// IntensityCurve optionally scales Intensity over normalized particle age in [0, 1]; empty multiplies by 1.
+	IntensityCurve FloatCurve
 	// Flipbook configures animated grid-atlas UV playback for 3D particles.
 	Flipbook Flipbook3D
 	// CollisionRadius is each particle's collision sphere radius in world units (>= 0).
@@ -1756,7 +1922,13 @@ func (e *Emitter3D) Config() Emitter3DConfig {
 		Shape:                e.Shape,
 		Billboard:            e.Billboard,
 		Blend:                e.Blend,
+		AlphaCutoff:          e.AlphaCutoff,
+		DepthWrite:           e.DepthWrite,
+		Sort:                 e.Sort,
+		SortPriority:         e.SortPriority,
 		StretchFactor:        e.StretchFactor,
+		StretchMin:           e.StretchMin,
+		StretchMax:           e.StretchMax,
 		Axis:                 e.Axis,
 		Rate:                 e.Rate,
 		RateCurve:            e.RateCurve,
@@ -1804,6 +1976,8 @@ func (e *Emitter3D) Config() Emitter3DConfig {
 		ColorCurve:           e.ColorCurve,
 		StartColor:           e.StartColor,
 		Color:                e.Color,
+		Intensity:            e.Intensity,
+		IntensityCurve:       e.IntensityCurve,
 		Flipbook:             e.Flipbook,
 		CollisionRadius:      e.CollisionRadius,
 		Colliders:            e.Colliders,
@@ -1834,7 +2008,13 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 	e.Shape = c.Shape
 	e.Billboard = c.Billboard
 	e.Blend = c.Blend
+	e.AlphaCutoff = c.AlphaCutoff
+	e.DepthWrite = c.DepthWrite
+	e.Sort = c.Sort
+	e.SortPriority = c.SortPriority
 	e.StretchFactor = c.StretchFactor
+	e.StretchMin = c.StretchMin
+	e.StretchMax = c.StretchMax
 	e.Axis = c.Axis
 	e.Rate = c.Rate
 	e.RateCurve = c.RateCurve
@@ -1883,6 +2063,8 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 	e.ColorCurve = c.ColorCurve
 	e.StartColor = c.StartColor
 	e.Color = c.Color
+	e.Intensity = c.Intensity
+	e.IntensityCurve = c.IntensityCurve
 	e.Flipbook = c.Flipbook
 	e.CollisionRadius = c.CollisionRadius
 	e.Colliders = c.Colliders
@@ -1914,7 +2096,7 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 	if len(e.Colliders) > 0 && e.count > 0 {
 		e.ensureInContact(max(cap(e.pos), e.count))
 	}
-	if e.Overflow == OverflowKillOldest && e.count > 0 && len(e.spawnSeq) < e.count {
+	if e.needsSpawnSeq() && e.count > 0 && len(e.spawnSeq) < e.count {
 		e.ensureSpawnSeq(max(cap(e.pos), e.count))
 	}
 
@@ -3642,6 +3824,7 @@ func (e *Emitter3D) Particle(i int) Particle3D {
 		Alpha:       e.alpha[i],
 		Rotation:    e.rot[i],
 		Color:       (c & 0xffffff00) | core.Color(aByte),
+		Intensity:   e.particleIntensityAt(i),
 		Orientation: q,
 		Frame:       fIdx,
 		UVRect:      uv,
@@ -3812,6 +3995,156 @@ func (e *Emitter3D) Reset() {
 	}
 }
 
+// EffectiveSort returns the resolved [ParticleSortMode] for c.
+func (c Emitter3DConfig) EffectiveSort() ParticleSortMode {
+	if c.Sort != SortDefault {
+		return c.Sort
+	}
+	if c.Blend == BlendAdditive || c.Blend == BlendOpaque {
+		return SortNone
+	}
+	return SortDepth
+}
+
+// EffectiveIntensity returns the emitter's base HDR/emissive intensity multiplier, defaulting to 1 when <= 0 or non-finite.
+func (e *Emitter3D) EffectiveIntensity() float32 {
+	if e == nil || !(e.Intensity > 0) || isBadFloat(e.Intensity) {
+		return 1
+	}
+	return e.Intensity
+}
+
+// HasHDRIntensity reports whether e (or any child sub-emitter) uses a non-unit intensity or intensity curve.
+func (e *Emitter3D) HasHDRIntensity() bool {
+	if e == nil {
+		return false
+	}
+	if e.EffectiveIntensity() != 1 || len(e.IntensityCurve) > 0 {
+		return true
+	}
+	for _, ch := range e.children {
+		if ch != nil && ch.HasHDRIntensity() {
+			return true
+		}
+	}
+	return false
+}
+
+// EffectiveDepthWrite reports whether e should write depth, honoring DepthWrite when set and defaulting to true for BlendOpaque or AlphaCutoff > 0.
+func (e *Emitter3D) EffectiveDepthWrite() bool {
+	if e == nil {
+		return false
+	}
+	if e.DepthWrite != nil {
+		return *e.DepthWrite
+	}
+	return e.Blend == BlendOpaque || (e.AlphaCutoff > 0 && !isBadFloat(e.AlphaCutoff))
+}
+
+// IsOpaqueStage reports whether e draws in the opaque stage (BlendOpaque or AlphaCutoff > 0) rather than the transparent stage.
+func (e *Emitter3D) IsOpaqueStage() bool {
+	if e == nil {
+		return false
+	}
+	return e.Blend == BlendOpaque || (e.AlphaCutoff > 0 && !isBadFloat(e.AlphaCutoff))
+}
+
+// EffectiveSort returns the resolved [ParticleSortMode] for e (never SortDefault).
+func (e *Emitter3D) EffectiveSort() ParticleSortMode {
+	if e == nil {
+		return SortDepth
+	}
+	if e.Sort != SortDefault {
+		return e.Sort
+	}
+	if e.Blend == BlendAdditive || e.Blend == BlendOpaque {
+		return SortNone
+	}
+	return SortDepth
+}
+
+func (e *Emitter3D) needsSpawnSeq() bool {
+	return e.Overflow == OverflowKillOldest || e.Sort == SortOldestFirst || e.Sort == SortYoungestFirst
+}
+
+func (e *Emitter3D) particleIntensityAt(i int) float32 {
+	base := e.EffectiveIntensity()
+	if len(e.IntensityCurve) == 0 {
+		return base
+	}
+	t := clamp01(e.age[i] * e.invLife[i])
+	v := base * e.IntensityCurve.At(t)
+	if v < 0 || isBadFloat(v) {
+		return 0
+	}
+	return v
+}
+
+// SortParticles orders live particles (and child sub-emitters) according to each emitter's [Emitter3D.EffectiveSort] mode.
+func (e *Emitter3D) SortParticles(camPos, camForward math3d.Vec3) {
+	if e == nil {
+		return
+	}
+	for _, ch := range e.children {
+		if ch != nil {
+			ch.SortParticles(camPos, camForward)
+		}
+	}
+	switch e.EffectiveSort() {
+	case SortDepth:
+		e.sortOwnByDepth(camPos, camForward)
+	case SortOldestFirst:
+		e.sortOwnBySpawnOrder(false)
+	case SortYoungestFirst:
+		e.sortOwnBySpawnOrder(true)
+	default:
+		e.sorted = false
+	}
+}
+
+// SortBySpawnOrder orders live particles (and child sub-emitters) by their monotonic spawn sequence, preserved across swap-removals.
+// When youngestFirst is false, oldest particles pack first (newest on top); when true, youngest pack first (oldest on top).
+func (e *Emitter3D) SortBySpawnOrder(youngestFirst bool) {
+	if e == nil {
+		return
+	}
+	for _, ch := range e.children {
+		if ch != nil {
+			ch.SortBySpawnOrder(youngestFirst)
+		}
+	}
+	e.sortOwnBySpawnOrder(youngestFirst)
+}
+
+func (e *Emitter3D) sortOwnBySpawnOrder(youngestFirst bool) {
+	n := e.count
+	if n == 0 {
+		e.sorted = false
+		return
+	}
+	if len(e.spawnSeq) < n {
+		e.ensureSpawnSeq(max(cap(e.pos), n))
+	}
+	e.ensureSortScratch(n)
+	order := e.sortOrder[:n]
+	for i := range n {
+		order[i] = int32(i)
+	}
+	seq := e.spawnSeq
+	if n > 1 {
+		if youngestFirst {
+			slices.SortFunc(order, func(a, b int32) int {
+				return cmp.Compare(seq[b], seq[a])
+			})
+		} else {
+			slices.SortFunc(order, func(a, b int32) int {
+				return cmp.Compare(seq[a], seq[b])
+			})
+		}
+	}
+	e.sorted = true
+}
+
 // SortByDepth orders live particles back-to-front along camForward from camPos so alpha-blended particles pack farthest first in subsequent [Emitter3D.AppendInstances] calls.
 //
 // It uses a deterministic, zero-allocation 4-pass radix sort over IEEE-754 depth keys. The sorted order remains active until the next Step, Burst, Clear, or Reset.
@@ -3821,6 +4154,10 @@ func (e *Emitter3D) SortByDepth(camPos, camForward math3d.Vec3) {
 			ch.SortByDepth(camPos, camForward)
 		}
 	}
+	e.sortOwnByDepth(camPos, camForward)
+}
+
+func (e *Emitter3D) sortOwnByDepth(camPos, camForward math3d.Vec3) {
 	n := e.count
 	if n == 0 {
 		e.sorted = false
@@ -3882,7 +4219,7 @@ func (e *Emitter3D) SortByDepth(camPos, camForward math3d.Vec3) {
 //
 // If [Emitter3D.SortByDepth] was called since the last mutation, instances are written in back-to-front sorted order. It allocates only when dst lacks capacity for TotalCount() * ParticleInstanceStride more bytes.
 func (e *Emitter3D) AppendInstances(dst []byte, camRight, camUp math3d.Vec3) []byte {
-	dst = e.appendQuadInstances(dst, camRight, camUp, false)
+	dst = e.appendQuadInstances(dst, camRight, camUp, false, false)
 	for _, ch := range e.children {
 		if ch != nil {
 			dst = ch.AppendInstances(dst, camRight, camUp)
@@ -3891,9 +4228,20 @@ func (e *Emitter3D) AppendInstances(dst []byte, camRight, camUp math3d.Vec3) []b
 	return dst
 }
 
+// AppendHDRInstances packs all live particles (including child sub-emitters) into dst in the little-endian 44-byte [ParticleHDRInstanceStride] GPU layout (40-byte quad instance + float32 intensity) facing (camRight, camUp).
+func (e *Emitter3D) AppendHDRInstances(dst []byte, camRight, camUp math3d.Vec3) []byte {
+	dst = e.appendQuadInstances(dst, camRight, camUp, false, true)
+	for _, ch := range e.children {
+		if ch != nil {
+			dst = ch.AppendHDRInstances(dst, camRight, camUp)
+		}
+	}
+	return dst
+}
+
 // AppendFlipbookInstances packs all live particles (including child sub-emitters) into dst in the little-endian 56-byte [ParticleFlipbookInstanceStride] GPU layout (40-byte quad instance + 16-byte UV sub-rect) facing (camRight, camUp).
 func (e *Emitter3D) AppendFlipbookInstances(dst []byte, camRight, camUp math3d.Vec3) []byte {
-	dst = e.appendQuadInstances(dst, camRight, camUp, true)
+	dst = e.appendQuadInstances(dst, camRight, camUp, true, false)
 	for _, ch := range e.children {
 		if ch != nil {
 			dst = ch.AppendFlipbookInstances(dst, camRight, camUp)
@@ -3902,14 +4250,40 @@ func (e *Emitter3D) AppendFlipbookInstances(dst []byte, camRight, camUp math3d.V
 	return dst
 }
 
-func (e *Emitter3D) appendQuadInstances(dst []byte, camRight, camUp math3d.Vec3, withFlipbook bool) []byte {
+// AppendFlipbookHDRInstances packs all live particles (including child sub-emitters) into dst in the little-endian 60-byte [ParticleFlipbookHDRInstanceStride] GPU layout (56-byte flipbook instance + float32 intensity) facing (camRight, camUp).
+func (e *Emitter3D) AppendFlipbookHDRInstances(dst []byte, camRight, camUp math3d.Vec3) []byte {
+	dst = e.appendQuadInstances(dst, camRight, camUp, true, true)
+	for _, ch := range e.children {
+		if ch != nil {
+			dst = ch.AppendFlipbookHDRInstances(dst, camRight, camUp)
+		}
+	}
+	return dst
+}
+
+func planeBasis(normal math3d.Vec3) (right, up math3d.Vec3) {
+	ref := math3d.Vec3Right()
+	if math.Abs(float64(normal.Dot(ref))) > 0.9 {
+		ref = math3d.Vec3{X: 0, Y: 0, Z: 1}
+	}
+	up, _ = unitVec3(normal.Cross(ref))
+	right, _ = unitVec3(up.Cross(normal))
+	return right, up
+}
+
+func (e *Emitter3D) appendQuadInstances(dst []byte, camRight, camUp math3d.Vec3, withFlipbook, withHDR bool) []byte {
 	n := e.count
 	if n == 0 {
 		return dst
 	}
 	stride := ParticleInstanceStride
-	if withFlipbook {
+	switch {
+	case withFlipbook && withHDR:
+		stride = ParticleFlipbookHDRInstanceStride
+	case withFlipbook:
 		stride = ParticleFlipbookInstanceStride
+	case withHDR:
+		stride = ParticleHDRInstanceStride
 	}
 	need := n * stride
 	start := len(dst)
@@ -3934,35 +4308,75 @@ func (e *Emitter3D) appendQuadInstances(dst []byte, camRight, camUp math3d.Vec3,
 	useAnchors := isLocal && len(e.hasAnchor) >= n
 
 	var cylRight, cylUp math3d.Vec3
-	if e.Billboard == BillboardCylindrical {
+	var planeRight, planeUp math3d.Vec3
+	switch e.Billboard {
+	case BillboardCylindrical:
 		cylRight, cylUp = cylindricalAxes(e.Axis, cRight, cBack)
+	case BillboardHorizontal:
+		normal, ok := unitVec3(e.Axis)
+		if !ok {
+			normal = math3d.Vec3Up()
+		}
+		planeRight, planeUp = planeBasis(normal)
+	case BillboardFixed:
+		normal, ok := unitVec3(e.Axis)
+		if !ok {
+			normal = math3d.Vec3{X: 0, Y: 0, Z: 1}
+		}
+		if isLocal && hasLocalRot {
+			if rn, okR := unitVec3(localMat.MulVec3(normal)); okR {
+				normal = rn
+			}
+		}
+		planeRight, planeUp = planeBasis(normal)
 	}
 	stretchFactor := e.StretchFactor
 	if stretchFactor <= 0 || isBadFloat(stretchFactor) {
 		stretchFactor = defaultStretchFactor
 	}
+	stretchMin := e.StretchMin
+	if !(stretchMin > 0) || isBadFloat(stretchMin) {
+		stretchMin = 0
+	}
+	stretchMax := e.StretchMax
+	if !(stretchMax > 0) || isBadFloat(stretchMax) {
+		stretchMax = 0
+	}
 
 	useOrder := e.sorted && len(e.sortOrder) >= n
 	hasFlipbook := withFlipbook && e.Flipbook.Active()
 	hasSizeScale := len(e.sizeScale) >= n
+	var intenCurve fastFloatCurve
+	hasIntenCurve := withHDR && len(e.IntensityCurve) > 0
+	if hasIntenCurve {
+		intenCurve = prepFloatCurve(e.IntensityCurve)
+	}
 
 	pp := packQuadParams{
-		cRight:        cRight,
-		cUp:           cUp,
-		cBack:         cBack,
-		cylRight:      cylRight,
-		cylUp:         cylUp,
-		localMat:      localMat,
-		epos:          epos,
-		stretchFactor: stretchFactor,
-		stride:        stride,
-		isLocal:       isLocal,
-		hasLocalRot:   hasLocalRot,
-		useAnchors:    useAnchors,
-		useOrder:      useOrder,
-		withFlipbook:  withFlipbook,
-		hasFlipbook:   hasFlipbook,
-		hasSizeScale:  hasSizeScale,
+		cRight:            cRight,
+		cUp:               cUp,
+		cBack:             cBack,
+		cylRight:          cylRight,
+		cylUp:             cylUp,
+		planeRight:        planeRight,
+		planeUp:           planeUp,
+		localMat:          localMat,
+		epos:              epos,
+		stretchFactor:     stretchFactor,
+		stretchMin:        stretchMin,
+		stretchMax:        stretchMax,
+		baseIntensity:     e.EffectiveIntensity(),
+		intensityCurve:    intenCurve,
+		stride:            stride,
+		isLocal:           isLocal,
+		hasLocalRot:       hasLocalRot,
+		useAnchors:        useAnchors,
+		useOrder:          useOrder,
+		withFlipbook:      withFlipbook,
+		withHDR:           withHDR,
+		hasFlipbook:       hasFlipbook,
+		hasSizeScale:      hasSizeScale,
+		hasIntensityCurve: hasIntenCurve,
 	}
 	if workers := particleWorkers(n, 16384); workers > 1 {
 		ppHeap := pp
@@ -4130,7 +4544,7 @@ func (e *Emitter3D) appendOwnMeshInstancesByVariant(dst [][]byte, pass DrawPass3
 // AppendMeshInstances packs all live particles (including child sub-emitters) into dst in the little-endian 84-byte [ParticleMeshInstanceStride] layout matching render3d.InstanceStride:
 // column-major Mat4 model transform (64B) + RGBA8 color (4B) + Vec4 custom flipbook UV rect (16B).
 func (e *Emitter3D) AppendMeshInstances(dst []byte) []byte {
-	dst = e.appendOwnMeshInstances(dst)
+	dst = e.appendOwnMeshInstances(dst, false)
 	for _, ch := range e.children {
 		if ch != nil {
 			dst = ch.AppendMeshInstances(dst)
@@ -4139,12 +4553,27 @@ func (e *Emitter3D) AppendMeshInstances(dst []byte) []byte {
 	return dst
 }
 
-func (e *Emitter3D) appendOwnMeshInstances(dst []byte) []byte {
+// AppendMeshHDRInstances packs all live particles (including child sub-emitters) into dst in the little-endian 88-byte [ParticleMeshHDRInstanceStride] layout (84-byte mesh instance + float32 intensity).
+func (e *Emitter3D) AppendMeshHDRInstances(dst []byte) []byte {
+	dst = e.appendOwnMeshInstances(dst, true)
+	for _, ch := range e.children {
+		if ch != nil {
+			dst = ch.AppendMeshHDRInstances(dst)
+		}
+	}
+	return dst
+}
+
+func (e *Emitter3D) appendOwnMeshInstances(dst []byte, withHDR bool) []byte {
 	n := e.count
 	if n == 0 {
 		return dst
 	}
-	need := n * ParticleMeshInstanceStride
+	stride := ParticleMeshInstanceStride
+	if withHDR {
+		stride = ParticleMeshHDRInstanceStride
+	}
+	need := n * stride
 	start := len(dst)
 	if cap(dst)-start < need {
 		next := make([]byte, start+need)
@@ -4170,6 +4599,12 @@ func (e *Emitter3D) appendOwnMeshInstances(dst []byte) []byte {
 	useOrder := e.sorted && len(e.sortOrder) >= n
 	order := e.sortOrder
 	hasFlipbook := e.Flipbook.Active()
+	baseIntensity := e.EffectiveIntensity()
+	var intenCurve fastFloatCurve
+	hasIntenCurve := withHDR && len(e.IntensityCurve) > 0
+	if hasIntenCurve {
+		intenCurve = prepFloatCurve(e.IntensityCurve)
+	}
 
 	for k := range n {
 		idx := k
@@ -4215,7 +4650,7 @@ func (e *Emitter3D) appendOwnMeshInstances(dst []byte) []byte {
 			uv = e.Flipbook.UVRect(int(e.frameIdx[idx]))
 		}
 
-		slot := out[k*ParticleMeshInstanceStride : (k+1)*ParticleMeshInstanceStride]
+		slot := out[k*stride : (k+1)*stride]
 		for j, f := range m {
 			binary.LittleEndian.PutUint32(slot[j*4:], math.Float32bits(f))
 		}
@@ -4227,12 +4662,32 @@ func (e *Emitter3D) appendOwnMeshInstances(dst []byte) []byte {
 		binary.LittleEndian.PutUint32(slot[72:], math.Float32bits(uv[1]))
 		binary.LittleEndian.PutUint32(slot[76:], math.Float32bits(uv[2]))
 		binary.LittleEndian.PutUint32(slot[80:], math.Float32bits(uv[3]))
+		if withHDR {
+			inten := baseIntensity
+			if hasIntenCurve {
+				t := clamp01(e.age[idx] * e.invLife[idx])
+				inten *= intenCurve.eval(t)
+				if inten < 0 || isBadFloat(inten) {
+					inten = 0
+				}
+			}
+			binary.LittleEndian.PutUint32(slot[84:], math.Float32bits(inten))
+		}
 	}
 	return dst
 }
 
 // AppendTrailVertices builds triangle-list vertices of [Trail3DVertexStride] bytes for all active and fading 3D trails on e and its child sub-emitters.
 func (e *Emitter3D) AppendTrailVertices(dst []byte, camPos, camRight, camUp math3d.Vec3) []byte {
+	return e.appendTrailVertices(dst, camPos, camRight, camUp, false)
+}
+
+// AppendTrailHDRVertices builds triangle-list vertices of [Trail3DHDRVertexStride] bytes (36-byte trail vertex + float32 intensity) for all active and fading 3D trails on e and its child sub-emitters.
+func (e *Emitter3D) AppendTrailHDRVertices(dst []byte, camPos, camRight, camUp math3d.Vec3) []byte {
+	return e.appendTrailVertices(dst, camPos, camRight, camUp, true)
+}
+
+func (e *Emitter3D) appendTrailVertices(dst []byte, camPos, camRight, camUp math3d.Vec3, withHDR bool) []byte {
 	if e.Trail != nil || len(e.fadingTrails) > 0 {
 		var cfg Trail3DConfig
 		if e.Trail != nil {
@@ -4244,9 +4699,9 @@ func (e *Emitter3D) AppendTrailVertices(dst []byte, camPos, camRight, camUp math
 				return
 			}
 			if cfg.Mode == Trail3DTube {
-				dst = tr.appendTube(dst, cfg, reduceFlashes)
+				dst = tr.appendTube(dst, cfg, reduceFlashes, withHDR)
 			} else {
-				dst = tr.appendRibbon(dst, cfg, reduceFlashes, camPos, camRight, camUp)
+				dst = tr.appendRibbon(dst, cfg, reduceFlashes, camPos, camRight, camUp, withHDR)
 			}
 		}
 		for _, tr := range e.fadingTrails {
@@ -4259,7 +4714,7 @@ func (e *Emitter3D) AppendTrailVertices(dst []byte, camPos, camRight, camUp math
 	for _, ch := range e.children {
 		if ch != nil {
 			ch.inheritedReduceFlashes = e.reduceFlashesFunc()
-			dst = ch.AppendTrailVertices(dst, camPos, camRight, camUp)
+			dst = ch.appendTrailVertices(dst, camPos, camRight, camUp, withHDR)
 		}
 	}
 	return dst
@@ -4400,7 +4855,7 @@ func (e *Emitter3D) ensureCap(want int) {
 		if len(e.Colliders) > 0 && len(e.inContact) < cap(e.pos) {
 			e.ensureInContact(cap(e.pos))
 		}
-		if e.Overflow == OverflowKillOldest && len(e.spawnSeq) < cap(e.pos) {
+		if e.needsSpawnSeq() && len(e.spawnSeq) < cap(e.pos) {
 			e.ensureSpawnSeq(cap(e.pos))
 		}
 		if e.hasSizeScale() && len(e.sizeScale) < cap(e.pos) {
@@ -4483,7 +4938,7 @@ func (e *Emitter3D) ensureCap(want int) {
 		copy(next, e.stuck[:min(e.count, len(e.stuck))])
 		e.stuck = next
 	}
-	if e.Overflow == OverflowKillOldest || len(e.spawnSeq) > 0 {
+	if e.needsSpawnSeq() || len(e.spawnSeq) > 0 {
 		e.ensureSpawnSeq(newCap)
 	}
 	if e.hasSizeScale() || len(e.sizeScale) > 0 {

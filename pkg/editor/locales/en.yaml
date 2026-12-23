@@ -3863,6 +3863,10 @@ strings:
   particles.turbScrollY: Turbulence Scroll Y
   particles.turbStrength: Turbulence Strength
   particles.width: Width
+  particles.drawOrder: Draw Order
+  particles.drawOrderLabel: Draw Order
+  particles.drawOrderOldestFirst: Oldest First
+  particles.drawOrderYoungestFirst: Youngest First
   particles.zOrder: Z Order
   particles3d.addAttractor: + Add Attractor
   particles3d.addCollider: + Add Collider

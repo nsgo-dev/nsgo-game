@@ -19,6 +19,9 @@ type particlePipeKey struct {
 	blend       particles.ParticleBlendMode
 	textured    bool
 	flipbook    bool
+	hdr         bool
+	depthWrite  bool
+	alphaCutoff float32
 	colorFormat gpu.TextureFormat
 	sampleCount int
 }
@@ -52,6 +55,7 @@ type particleEmitterGPU struct {
 	effect     *Effect3D
 	gpu        *particles.GPUParticles3D
 	flipbook   bool
+	hdr        bool
 	tex        *render3d.GPUTexture
 	sampler    *render3d.GPUSampler
 	texGroup   *gpu.BindGroup
@@ -62,6 +66,7 @@ type particleEmitterGPU struct {
 type particleExtGPU struct {
 	gpu      *particles.GPUParticles3D
 	flipbook bool
+	hdr      bool
 	trailGPU *particles.GPUParticleTrails3D
 }
 
@@ -79,6 +84,7 @@ type spawnedParticle struct {
 	emitter   *particles.Emitter3D
 	gpu       *particles.GPUParticles3D
 	flipbook  bool
+	hdr       bool
 	slot      int
 	liveIdx   int
 	gen       uint64
@@ -156,19 +162,22 @@ const (
 )
 
 type particleDraw struct {
-	kind       particleDrawKind
-	gpu        *particles.GPUParticles3D
-	meshGPU    *particles.GPUMeshParticles3D
-	trailGPU   *particles.GPUParticleTrails3D
-	pipe       *gpu.Pipeline
-	lightGroup *gpu.BindGroup
-	texGroup   *gpu.BindGroup
-	name       string
-	blend      particles.ParticleBlendMode
-	count      int
-	triangles  uint64
-	vertices   uint64
-	depth      float32
+	kind         particleDrawKind
+	gpu          *particles.GPUParticles3D
+	meshGPU      *particles.GPUMeshParticles3D
+	trailGPU     *particles.GPUParticleTrails3D
+	pipe         *gpu.Pipeline
+	lightGroup   *gpu.BindGroup
+	texGroup     *gpu.BindGroup
+	name         string
+	blend        particles.ParticleBlendMode
+	depthWrite   bool
+	opaque       bool
+	sortPriority int
+	count        int
+	triangles    uint64
+	vertices     uint64
+	depth        float32
 }
 
 // SetParticles3D sets the external 3D particle emitters drawn after transparent geometry during Draw, DrawTransparent, RecordScene and CaptureFrame. Passing no emitters clears the list; nil entries are ignored.
@@ -231,11 +240,13 @@ func (r *Renderer) setupHandleParticles(slot uint32, b *Built) error {
 		}
 		if em.HasQuadPass {
 			flipbook := em.Emitter.Flipbook.Active()
+			hdr := em.Emitter.HasHDRIntensity()
 			capWant := initialParticleBufferCap(em.Emitter.MaxParticles, em.Emitter.TotalCount())
 			gp, err := particles.NewGPUParticles3D(nil, r.dev, particles.GPUParticles3DOptions{
 				Label:    fmt.Sprintf("%s.particles3d.%d.%d", r.label, slot, idx),
 				Capacity: capWant,
 				Flipbook: flipbook,
+				HDR:      hdr,
 				Retained: r.opts.Retained,
 			})
 			if err != nil {
@@ -244,6 +255,7 @@ func (r *Renderer) setupHandleParticles(slot uint32, b *Built) error {
 			}
 			pe.gpu = gp
 			pe.flipbook = flipbook
+			pe.hdr = hdr
 			if em.Texture != nil {
 				gt, gs, bg, err := r.uploadParticleTexture(fmt.Sprintf("%s.particles3d.%d.%d", r.label, slot, idx), em.Texture)
 				if err != nil {
@@ -255,7 +267,7 @@ func (r *Renderer) setupHandleParticles(slot uint32, b *Built) error {
 				pe.texGroup = bg
 			}
 			textured := pe.texGroup != nil || flipbook
-			if _, err := r.ensureParticlePipeline(em.Emitter.Blend, textured, flipbook); err != nil {
+			if _, err := r.ensureParticlePipeline(em.Emitter.Blend, textured, flipbook, hdr, em.Emitter.EffectiveDepthWrite(), em.Emitter.AlphaCutoff); err != nil {
 				cleanup()
 				return err
 			}
@@ -536,19 +548,24 @@ func (r *Renderer) closeParticles() error {
 	return err
 }
 
-func (r *Renderer) ensureExternalParticleBuffer(slot, capacity, maxParticles int, flipbook bool) (*particles.GPUParticles3D, error) {
+func (r *Renderer) ensureExternalParticleBuffer(slot, capacity, maxParticles int, flipbook, hdr bool) (*particles.GPUParticles3D, error) {
 	for len(r.particleExtBuffers) <= slot {
 		r.particleExtBuffers = append(r.particleExtBuffers, particleExtGPU{})
 	}
 	stride := uint64(particles.ParticleInstanceStride)
-	if flipbook {
+	switch {
+	case flipbook && hdr:
+		stride = uint64(particles.ParticleFlipbookHDRInstanceStride)
+	case flipbook:
 		stride = uint64(particles.ParticleFlipbookInstanceStride)
+	case hdr:
+		stride = uint64(particles.ParticleHDRInstanceStride)
 	}
 	if limit := r.dev.Limits().MaxBufferSize; limit > 0 && maxParticles > 0 && uint64(maxParticles) > limit/stride {
 		return nil, fmt.Errorf("maxParticles %d (%d bytes) exceeds device buffer size limit %d", maxParticles, uint64(maxParticles)*stride, limit)
 	}
 	cur := &r.particleExtBuffers[slot]
-	if cur.gpu != nil && cur.gpu.Valid() && cur.flipbook == flipbook {
+	if cur.gpu != nil && cur.gpu.Valid() && cur.flipbook == flipbook && cur.hdr == hdr {
 		return cur.gpu, nil
 	}
 	if cur.gpu != nil {
@@ -559,6 +576,7 @@ func (r *Renderer) ensureExternalParticleBuffer(slot, capacity, maxParticles int
 		Label:    fmt.Sprintf("%s.particles3d.ext.%d", r.label, slot),
 		Capacity: max(capacity, 1),
 		Flipbook: flipbook,
+		HDR:      hdr,
 		Retained: r.opts.Retained,
 	})
 	if err != nil {
@@ -566,6 +584,7 @@ func (r *Renderer) ensureExternalParticleBuffer(slot, capacity, maxParticles int
 	}
 	cur.gpu = buf
 	cur.flipbook = flipbook
+	cur.hdr = hdr
 	return buf, nil
 }
 
@@ -645,13 +664,25 @@ func (r *Renderer) ensureParticleLightBinding() (*gpu.BindGroupLayout, *gpu.Bind
 	return r.particleLightLayout, r.particleLightGroup, nil
 }
 
-func (r *Renderer) ensureParticlePipeline(blend particles.ParticleBlendMode, textured, flipbook bool) (*gpu.Pipeline, error) {
+func (r *Renderer) ensureParticlePipeline(blend particles.ParticleBlendMode, textured, flipbook, hdr, depthWrite bool, alphaCutoff float32) (*gpu.Pipeline, error) {
 	if r.particlePipes == nil {
 		r.particlePipes = make(map[particlePipeKey]*gpu.Pipeline)
 	}
+	if !(alphaCutoff > 0) {
+		alphaCutoff = 0
+	}
 	colorFmt := r.colorFormatFor(r.shading)
 	sampleCount := r.sampleCountFor(r.shading)
-	key := particlePipeKey{blend: blend, textured: textured, flipbook: flipbook, colorFormat: colorFmt, sampleCount: sampleCount}
+	key := particlePipeKey{
+		blend:       blend,
+		textured:    textured,
+		flipbook:    flipbook,
+		hdr:         hdr,
+		depthWrite:  depthWrite,
+		alphaCutoff: alphaCutoff,
+		colorFormat: colorFmt,
+		sampleCount: sampleCount,
+	}
 	if p, ok := r.particlePipes[key]; ok && p != nil {
 		return p, nil
 	}
@@ -669,14 +700,25 @@ func (r *Renderer) ensureParticlePipeline(blend particles.ParticleBlendMode, tex
 	} else if textured {
 		label += ".textured"
 	}
+	if hdr {
+		label += ".hdr"
+	}
+	if depthWrite {
+		label += ".dw"
+	}
+	if alphaCutoff > 0 {
+		label += ".clip"
+	}
 	pipe, err := particles.NewParticlePipeline(nil, r.dev, particles.ParticlePipelineOptions{
 		Label:         label,
 		CameraLayout:  r.cam.Layout(),
 		TextureLayout: texLayout,
 		ColorFormat:   colorFmt,
 		DepthFormat:   depthFmt,
-		DepthWrite:    false,
+		DepthWrite:    depthWrite,
 		Blend:         blend,
+		AlphaCutoff:   alphaCutoff,
+		HDR:           hdr,
 		Flipbook:      flipbook,
 		SampleCount:   sampleCount,
 		Retained:      r.opts.Retained,
@@ -850,19 +892,23 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 			depth := em.Emitter.Position.Sub(camPos).Dot(camFwd)
 			if n > 0 {
 				r.plan.Stats.Particles += n
-				if writeGPU && em.Emitter.Blend != particles.BlendAdditive {
-					em.Emitter.SortByDepth(camPos, camFwd)
+				if writeGPU {
+					em.Emitter.SortParticles(camPos, camFwd)
 				}
 				if em.HasQuadPass {
+					opaque := em.Emitter.IsOpaqueStage()
 					if writeGPU {
 						flipbook := em.Emitter.Flipbook.Active()
+						hdr := em.Emitter.HasHDRIntensity()
+						depthWrite := em.Emitter.EffectiveDepthWrite()
 						textured := pe.texGroup != nil || flipbook
-						if pe.gpu == nil || pe.flipbook != flipbook {
+						if pe.gpu == nil || pe.flipbook != flipbook || pe.hdr != hdr {
 							capWant := initialParticleBufferCap(em.Emitter.MaxParticles, n)
 							next, err := particles.NewGPUParticles3D(nil, r.dev, particles.GPUParticles3DOptions{
 								Label:    fmt.Sprintf("%s.particles3d.%d.%d", r.label, hSlot, i),
 								Capacity: capWant,
 								Flipbook: flipbook,
+								HDR:      hdr,
 								Retained: r.opts.Retained,
 							})
 							if err != nil {
@@ -873,8 +919,9 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 							}
 							pe.gpu = next
 							pe.flipbook = flipbook
+							pe.hdr = hdr
 						}
-						pipe, err := r.ensureParticlePipeline(em.Emitter.Blend, textured, flipbook)
+						pipe, err := r.ensureParticlePipeline(em.Emitter.Blend, textured, flipbook, hdr, depthWrite, em.Emitter.AlphaCutoff)
 						if err != nil {
 							return err
 						}
@@ -890,20 +937,27 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 						}
 						if cnt := int(pe.gpu.Count()); cnt > 0 {
 							r.particleSceneDraws = append(r.particleSceneDraws, particleDraw{
-								kind:      particleDrawQuad,
-								gpu:       pe.gpu,
-								pipe:      pipe,
-								texGroup:  texGroup,
-								name:      em.Object,
-								blend:     em.Emitter.Blend,
-								count:     cnt,
-								triangles: 2 * uint64(cnt),
-								vertices:  4 * uint64(cnt),
-								depth:     depth,
+								kind:         particleDrawQuad,
+								gpu:          pe.gpu,
+								pipe:         pipe,
+								texGroup:     texGroup,
+								name:         em.Object,
+								blend:        em.Emitter.Blend,
+								depthWrite:   depthWrite,
+								opaque:       opaque,
+								sortPriority: em.Emitter.SortPriority,
+								count:        cnt,
+								triangles:    2 * uint64(cnt),
+								vertices:     4 * uint64(cnt),
+								depth:        depth,
 							})
 						}
 					}
-					r.plan.Stats.TransparentDraws++
+					if opaque {
+						r.plan.Stats.OpaqueDraws++
+					} else {
+						r.plan.Stats.TransparentDraws++
+					}
 					r.plan.Stats.TotalDrawCalls++
 					r.plan.Stats.Triangles += 2 * uint64(n)
 					r.plan.Stats.Vertices += 4 * uint64(n)
@@ -1027,15 +1081,16 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 						}
 						tris := uint64(verts) / 3
 						r.particleSceneDraws = append(r.particleSceneDraws, particleDraw{
-							kind:      particleDrawTrail,
-							trailGPU:  pe.trailGPU,
-							pipe:      pipe,
-							name:      em.Object + ".trail",
-							blend:     em.Emitter.Blend,
-							count:     1,
-							triangles: tris,
-							vertices:  uint64(verts),
-							depth:     depth,
+							kind:         particleDrawTrail,
+							trailGPU:     pe.trailGPU,
+							pipe:         pipe,
+							name:         em.Object + ".trail",
+							blend:        em.Emitter.Blend,
+							sortPriority: em.Emitter.SortPriority,
+							count:        1,
+							triangles:    tris,
+							vertices:     uint64(verts),
+							depth:        depth,
 						})
 						r.plan.Stats.TransparentDraws++
 						r.plan.Stats.TotalDrawCalls++
@@ -1081,18 +1136,20 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 		if bounds, ok := sp.emitter.Bounds(); ok && !frustum.IntersectsAABB(bounds) {
 			continue
 		}
+		opaque := sp.emitter.IsOpaqueStage()
 		if writeGPU {
-			if sp.emitter.Blend != particles.BlendAdditive {
-				sp.emitter.SortByDepth(camPos, camFwd)
-			}
+			sp.emitter.SortParticles(camPos, camFwd)
 			flipbook := sp.emitter.Flipbook.Active()
+			hdr := sp.emitter.HasHDRIntensity()
+			depthWrite := sp.emitter.EffectiveDepthWrite()
 			textured := (sp.def != nil && sp.def.texGroup != nil) || flipbook
-			if sp.gpu == nil || !sp.gpu.Valid() || sp.flipbook != flipbook {
+			if sp.gpu == nil || !sp.gpu.Valid() || sp.flipbook != flipbook || sp.hdr != hdr {
 				capWant := initialParticleBufferCap(sp.emitter.MaxParticles, n)
 				next, err := particles.NewGPUParticles3D(nil, r.dev, particles.GPUParticles3DOptions{
 					Label:    fmt.Sprintf("%s.particles3d.spawn.%d", r.label, sp.slot),
 					Capacity: capWant,
 					Flipbook: flipbook,
+					HDR:      hdr,
 					Retained: r.opts.Retained,
 				})
 				if err != nil {
@@ -1103,8 +1160,9 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 				}
 				sp.gpu = next
 				sp.flipbook = flipbook
+				sp.hdr = hdr
 			}
-			pipe, err := r.ensureParticlePipeline(sp.emitter.Blend, textured, flipbook)
+			pipe, err := r.ensureParticlePipeline(sp.emitter.Blend, textured, flipbook, hdr, depthWrite, sp.emitter.AlphaCutoff)
 			if err != nil {
 				return err
 			}
@@ -1128,18 +1186,25 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 					name = sp.def.ref
 				}
 				r.particleSceneDraws = append(r.particleSceneDraws, particleDraw{
-					gpu:      sp.gpu,
-					pipe:     pipe,
-					texGroup: texGroup,
-					name:     name,
-					blend:    sp.emitter.Blend,
-					count:    cnt,
-					depth:    depth,
+					gpu:          sp.gpu,
+					pipe:         pipe,
+					texGroup:     texGroup,
+					name:         name,
+					blend:        sp.emitter.Blend,
+					depthWrite:   depthWrite,
+					opaque:       opaque,
+					sortPriority: sp.emitter.SortPriority,
+					count:        cnt,
+					depth:        depth,
 				})
 			}
 		}
 		r.plan.Stats.Particles += n
-		r.plan.Stats.TransparentDraws++
+		if opaque {
+			r.plan.Stats.OpaqueDraws++
+		} else {
+			r.plan.Stats.TransparentDraws++
+		}
 		r.plan.Stats.TotalDrawCalls++
 		r.plan.Stats.Triangles += 2 * uint64(n)
 		r.plan.Stats.Vertices += 4 * uint64(n)
@@ -1181,7 +1246,11 @@ func (r *Renderer) prepareExternalParticles(camPos, camRight, camUp math3d.Vec3,
 			if n > 0 {
 				stats.Particles += n
 				if emitterDrawsQuadPass(e) {
-					stats.TransparentDraws++
+					if e.IsOpaqueStage() {
+						stats.OpaqueDraws++
+					} else {
+						stats.TransparentDraws++
+					}
 					stats.TotalDrawCalls++
 					stats.Triangles += 2 * uint64(n)
 					stats.Vertices += 4 * uint64(n)
@@ -1219,16 +1288,21 @@ func (r *Renderer) prepareExternalParticles(camPos, camRight, camUp math3d.Vec3,
 		} else {
 			stats.Particles += n
 			if emitterDrawsQuadPass(e) {
-				stats.TransparentDraws++
+				opaque := e.IsOpaqueStage()
+				if opaque {
+					stats.OpaqueDraws++
+				} else {
+					stats.TransparentDraws++
+				}
 				stats.TotalDrawCalls++
 				stats.Triangles += 2 * uint64(n)
 				stats.Vertices += 4 * uint64(n)
 
-				if e.Blend != particles.BlendAdditive {
-					e.SortByDepth(r.particleCamPos, r.particleCamFwd)
-				}
+				e.SortParticles(r.particleCamPos, r.particleCamFwd)
 				flipbook := e.Flipbook.Active()
-				pipe, err := r.ensureParticlePipeline(e.Blend, flipbook, flipbook)
+				hdr := e.HasHDRIntensity()
+				depthWrite := e.EffectiveDepthWrite()
+				pipe, err := r.ensureParticlePipeline(e.Blend, flipbook, flipbook, hdr, depthWrite, e.AlphaCutoff)
 				if err != nil {
 					return render3d.RenderStats{}, err
 				}
@@ -1239,7 +1313,7 @@ func (r *Renderer) prepareExternalParticles(camPos, camRight, camUp math3d.Vec3,
 						return render3d.RenderStats{}, err
 					}
 				}
-				buf, err := r.ensureExternalParticleBuffer(i, initialParticleBufferCap(e.MaxParticles, n), e.MaxParticles, flipbook)
+				buf, err := r.ensureExternalParticleBuffer(i, initialParticleBufferCap(e.MaxParticles, n), e.MaxParticles, flipbook, hdr)
 				if err != nil {
 					return render3d.RenderStats{}, fmt.Errorf("scenemodel: particles3d buffer: %w", err)
 				}
@@ -1248,16 +1322,19 @@ func (r *Renderer) prepareExternalParticles(camPos, camRight, camUp math3d.Vec3,
 				}
 				if cnt := int(buf.Count()); cnt > 0 {
 					r.particleDraws = append(r.particleDraws, particleDraw{
-						kind:      particleDrawQuad,
-						gpu:       buf,
-						pipe:      pipe,
-						texGroup:  texGroup,
-						name:      fmt.Sprintf("particles3d[%d]", i),
-						blend:     e.Blend,
-						count:     cnt,
-						triangles: 2 * uint64(cnt),
-						vertices:  4 * uint64(cnt),
-						depth:     depth,
+						kind:         particleDrawQuad,
+						gpu:          buf,
+						pipe:         pipe,
+						texGroup:     texGroup,
+						name:         fmt.Sprintf("particles3d[%d]", i),
+						blend:        e.Blend,
+						depthWrite:   depthWrite,
+						opaque:       opaque,
+						sortPriority: e.SortPriority,
+						count:        cnt,
+						triangles:    2 * uint64(cnt),
+						vertices:     4 * uint64(cnt),
+						depth:        depth,
 					})
 				}
 			}
@@ -1282,15 +1359,16 @@ func (r *Renderer) prepareExternalParticles(camPos, camRight, camUp math3d.Vec3,
 				stats.Triangles += tris
 				stats.Vertices += uint64(verts)
 				r.particleDraws = append(r.particleDraws, particleDraw{
-					kind:      particleDrawTrail,
-					trailGPU:  tb,
-					pipe:      pipe,
-					name:      fmt.Sprintf("particles3d[%d].trail", i),
-					blend:     e.Blend,
-					count:     1,
-					triangles: tris,
-					vertices:  uint64(verts),
-					depth:     depth,
+					kind:         particleDrawTrail,
+					trailGPU:     tb,
+					pipe:         pipe,
+					name:         fmt.Sprintf("particles3d[%d].trail", i),
+					blend:        e.Blend,
+					sortPriority: e.SortPriority,
+					count:        1,
+					triangles:    tris,
+					vertices:     uint64(verts),
+					depth:        depth,
 				})
 			}
 		}
@@ -1305,6 +1383,9 @@ func (r *Renderer) prepareExternalParticles(camPos, camRight, camUp math3d.Vec3,
 	}
 	if len(r.particleDraws) > 1 {
 		slices.SortStableFunc(r.particleDraws, func(a, b particleDraw) int {
+			if c := cmp.Compare(a.sortPriority, b.sortPriority); c != 0 {
+				return c
+			}
 			return cmp.Compare(b.depth, a.depth)
 		})
 	}
@@ -1331,16 +1412,18 @@ func (r *Renderer) trySyncDirtyParticles() error {
 	return nil
 }
 
-func (r *Renderer) hasParticles() bool {
+func (r *Renderer) hasParticlesStage(opaque bool) bool {
 	if r == nil || r.closed {
 		return false
 	}
-	if len(r.particleDraws) > 0 {
-		return true
+	for i := range r.particleDraws {
+		if r.particleDraws[i].opaque == opaque {
+			return true
+		}
 	}
 	if r.particlesDirty && r.hasParticleCam {
 		for _, e := range r.particleEmitters {
-			if e != nil && (e.TotalCount() > 0 || e.Trail != nil) {
+			if e != nil && ((e.TotalCount() > 0 && e.IsOpaqueStage() == opaque) || (!opaque && e.Trail != nil)) {
 				return true
 			}
 		}
@@ -1348,7 +1431,23 @@ func (r *Renderer) hasParticles() bool {
 	return false
 }
 
+func (r *Renderer) hasOpaqueParticles() bool {
+	return r.hasParticlesStage(true)
+}
+
+func (r *Renderer) hasParticles() bool {
+	return r.hasParticlesStage(false)
+}
+
+func (r *Renderer) drawParticlesOpaque(pass *gpu.RenderPass) {
+	r.drawParticlesStage(pass, true)
+}
+
 func (r *Renderer) drawParticles(pass *gpu.RenderPass) {
+	r.drawParticlesStage(pass, false)
+}
+
+func (r *Renderer) drawParticlesStage(pass *gpu.RenderPass, opaque bool) {
 	if r == nil || pass == nil || r.cam == nil || r.closed {
 		return
 	}
@@ -1363,7 +1462,7 @@ func (r *Renderer) drawParticles(pass *gpu.RenderPass) {
 	var lastGroup2 *gpu.BindGroup
 	for i := range r.particleDraws {
 		d := &r.particleDraws[i]
-		if d.pipe == nil || d.count == 0 {
+		if d.opaque != opaque || d.pipe == nil || d.count == 0 {
 			continue
 		}
 		switch d.kind {
@@ -1394,6 +1493,10 @@ func (r *Renderer) drawParticles(pass *gpu.RenderPass) {
 				shaderName = "particles3d.trail"
 				pipeKey = "particles3d.trail." + d.blend.String()
 			}
+			depthState := "less_equal/read"
+			if d.depthWrite {
+				depthState = "less_equal/write"
+			}
 			if !fc.RecordDraw(render3d.CapturedDraw{
 				ObjectName:    d.name,
 				Mesh:          meshName,
@@ -1401,7 +1504,7 @@ func (r *Renderer) drawParticles(pass *gpu.RenderPass) {
 				Shader:        shaderName,
 				PipelineKey:   pipeKey,
 				BlendState:    d.blend.String(),
-				DepthState:    "less_equal/read",
+				DepthState:    depthState,
 				InstanceCount: d.count,
 				Triangles:     d.triangles,
 				Vertices:      d.vertices,

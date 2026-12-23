@@ -1343,9 +1343,11 @@ func (r *Renderer) prewarmVariant(v render3d.PipelineVariant) error {
 		blend := particleBlendFromManifestName(v.Blend)
 		flipbook := slices.Contains(v.MaterialFeatures, "flipbook")
 		textured := slices.Contains(v.MaterialFeatures, "textured") || flipbook
+		hdr := slices.Contains(v.MaterialFeatures, "hdr")
+		depthWrite := slices.Contains(v.MaterialFeatures, "depth_write") || blend == particles.BlendOpaque
 		prev := r.shading
 		r.shading = s
-		_, err := r.ensureParticlePipeline(blend, textured, flipbook)
+		_, err := r.ensureParticlePipeline(blend, textured, flipbook, hdr, depthWrite, 0)
 		r.shading = prev
 		return err
 
@@ -1673,6 +1675,10 @@ func particleBlendFromManifestName(s string) particles.ParticleBlendMode {
 		return particles.BlendAdditive
 	case "premultiplied":
 		return particles.BlendPremultiplied
+	case "multiply":
+		return particles.BlendMultiply
+	case "opaque":
+		return particles.BlendOpaque
 	default:
 		return particles.BlendAlpha
 	}

@@ -34,13 +34,25 @@ type Emitter3DFieldsDoc struct {
 	Space string `yaml:"space,omitempty" schema:"enum=world|local"`
 	// Shape controls where new particles spawn relative to the emitter's Position.
 	Shape *Shape3DDoc `yaml:"shape,omitempty"`
-	// Billboard selects how quads face the camera: "spherical", "cylindrical" or "stretched".
-	Billboard string `yaml:"billboard,omitempty" schema:"enum=spherical|cylindrical|stretched"`
-	// Blend selects GPU blending: "alpha", "additive" or "premultiplied".
-	Blend string `yaml:"blend,omitempty" schema:"enum=alpha|additive|premultiplied"`
+	// Billboard selects how quads face the camera: "spherical", "cylindrical", "stretched", "horizontal", "fixed" or "velocity".
+	Billboard string `yaml:"billboard,omitempty" schema:"enum=spherical|cylindrical|stretched|horizontal|fixed|velocity"`
+	// Blend selects GPU blending: "alpha", "additive", "premultiplied", "multiply" or "opaque".
+	Blend string `yaml:"blend,omitempty" schema:"enum=alpha|additive|premultiplied|multiply|opaque"`
+	// AlphaCutoff discards fragments whose final alpha is below this threshold in (0, 1]; 0 disables alpha clipping.
+	AlphaCutoff float32 `yaml:"alphaCutoff,omitempty" schema:"minimum=0,maximum=1"`
+	// DepthWrite controls whether particles write depth; defaults to true for opaque or alpha-clipped emitters and false otherwise.
+	DepthWrite *bool `yaml:"depthWrite,omitempty"`
+	// Sort selects per-particle draw order: "depth", "oldestFirst", "youngestFirst" or "none" (defaults to "depth" for alpha/premultiplied/multiply and "none" for additive/opaque).
+	Sort string `yaml:"sort,omitempty" schema:"enum=depth|oldestFirst|youngestFirst|none"`
+	// SortPriority biases emitter draw order in scenemodel before origin depth (higher draws later / on top).
+	SortPriority int `yaml:"sortPriority,omitempty"`
 	// StretchFactor scales velocity elongation in seconds for "stretched" billboards.
 	StretchFactor float32 `yaml:"stretchFactor,omitempty"`
-	// Axis is the locked world up axis for "cylindrical" billboards.
+	// StretchMin clamps velocity-stretch length from below as a multiple of quad size when > 0.
+	StretchMin float32 `yaml:"stretchMin,omitempty" schema:"minimum=0"`
+	// StretchMax clamps velocity-stretch length from above as a multiple of quad size when > 0.
+	StretchMax float32 `yaml:"stretchMax,omitempty" schema:"minimum=0"`
+	// Axis is the locked world up axis for "cylindrical" billboards, plane normal for "horizontal" billboards (default +Y), or facing normal for "fixed" billboards (default +Z).
 	Axis *Vec3Doc `yaml:"axis,omitempty"`
 	// Rate is how many particles emit per second during Step (0 disables continuous emission; at most 100000).
 	Rate float32 `yaml:"rate,omitempty" schema:"minimum=0,maximum=100000"`
@@ -134,6 +146,10 @@ type Emitter3DFieldsDoc struct {
 	StartColor []ColorStopDoc `yaml:"startColor,omitempty"`
 	// Color is the fallback solid hex color "#rrggbb" or "#rrggbbaa" when colorCurve is empty.
 	Color string `yaml:"color,omitempty"`
+	// Intensity scales particle RGB in the shader for HDR/emissive rendering (default 1 when omitted or 0).
+	Intensity float32 `yaml:"intensity,omitempty" schema:"minimum=0"`
+	// IntensityCurve optionally scales Intensity over normalized particle age in [0, 1].
+	IntensityCurve []FloatStopDoc `yaml:"intensityCurve,omitempty"`
 	// Flipbook configures animated grid-atlas UV playback for 3D particles.
 	Flipbook *Flipbook3DDoc `yaml:"flipbook,omitempty"`
 	// CollisionRadius is each particle's collision sphere radius in world units.
@@ -414,6 +430,10 @@ type Trail3DDoc struct {
 	ColorCurve []ColorStopDoc `yaml:"colorCurve,omitempty"`
 	// Color is the fallback solid hex color "#rrggbb" or "#rrggbbaa" when colorCurve is empty.
 	Color string `yaml:"color,omitempty"`
+	// Intensity scales trail RGB in the shader for HDR/emissive rendering (default 1 when omitted or 0).
+	Intensity float32 `yaml:"intensity,omitempty" schema:"minimum=0"`
+	// IntensityCurve optionally scales Intensity from head (t=0) to tail (t=1).
+	IntensityCurve []FloatStopDoc `yaml:"intensityCurve,omitempty"`
 }
 
 // SubEmitter3DDoc describes one 3D child sub-emitter rule in YAML.

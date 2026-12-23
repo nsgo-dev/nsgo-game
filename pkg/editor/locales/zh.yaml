@@ -3863,6 +3863,10 @@ strings:
   particles.turbScrollY: 湍流滚动 Y
   particles.turbStrength: 湍流强度
   particles.width: 宽度
+  particles.drawOrder: 绘制顺序
+  particles.drawOrderLabel: 绘制顺序
+  particles.drawOrderOldestFirst: 最早优先
+  particles.drawOrderYoungestFirst: 最新优先
   particles.zOrder: Z 序
   particles3d.addAttractor: + 添加引力场
   particles3d.addCollider: + 添加碰撞体

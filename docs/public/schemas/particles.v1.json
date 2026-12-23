@@ -357,6 +357,14 @@
       "minimum": -9223372036854776000,
       "maximum": 9223372036854776000
     },
+    "drawOrder": {
+      "description": "DrawOrder selects whether live particles draw \"oldestFirst\" (default, newest on top) or \"youngestFirst\" (oldest on top).",
+      "type": "string",
+      "enum": [
+        "oldestFirst",
+        "youngestFirst"
+      ]
+    },
     "blend": {
       "description": "Blend selects how particles composite onto the drawing: \"alpha\" (default), \"additive\", \"multiply\" or \"screen\".",
       "type": "string",
@@ -1091,6 +1099,14 @@
           "type": "integer",
           "minimum": -9223372036854776000,
           "maximum": 9223372036854776000
+        },
+        "drawOrder": {
+          "description": "DrawOrder selects whether live particles draw \"oldestFirst\" (default, newest on top) or \"youngestFirst\" (oldest on top).",
+          "type": "string",
+          "enum": [
+            "oldestFirst",
+            "youngestFirst"
+          ]
         },
         "blend": {
           "description": "Blend selects how particles composite onto the drawing: \"alpha\" (default), \"additive\", \"multiply\" or \"screen\".",

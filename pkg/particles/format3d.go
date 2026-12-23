@@ -196,6 +196,8 @@ type trail3DDoc struct {
 	WidthCurve     []floatStopDoc `json:"widthCurve,omitempty" yaml:"widthCurve,omitempty"`
 	ColorCurve     []colorStopDoc `json:"colorCurve,omitempty" yaml:"colorCurve,omitempty"`
 	Color          *docColor      `json:"color,omitempty" yaml:"color,omitempty"`
+	Intensity      float32        `json:"intensity,omitempty" yaml:"intensity,omitempty"`
+	IntensityCurve []floatStopDoc `json:"intensityCurve,omitempty" yaml:"intensityCurve,omitempty"`
 }
 
 type drawPass3DDoc struct {
@@ -234,7 +236,13 @@ type config3DDoc struct {
 	Shape                *shape3DDoc                `json:"shape,omitempty" yaml:"shape,omitempty"`
 	Billboard            string                     `json:"billboard,omitempty" yaml:"billboard,omitempty"`
 	Blend                string                     `json:"blend,omitempty" yaml:"blend,omitempty"`
+	AlphaCutoff          float32                    `json:"alphaCutoff,omitempty" yaml:"alphaCutoff,omitempty"`
+	DepthWrite           *bool                      `json:"depthWrite,omitempty" yaml:"depthWrite,omitempty"`
+	Sort                 string                     `json:"sort,omitempty" yaml:"sort,omitempty"`
+	SortPriority         docInt                     `json:"sortPriority,omitempty" yaml:"sortPriority,omitempty"`
 	StretchFactor        float32                    `json:"stretchFactor,omitempty" yaml:"stretchFactor,omitempty"`
+	StretchMin           float32                    `json:"stretchMin,omitempty" yaml:"stretchMin,omitempty"`
+	StretchMax           float32                    `json:"stretchMax,omitempty" yaml:"stretchMax,omitempty"`
 	Axis                 *vec3Doc                   `json:"axis,omitempty" yaml:"axis,omitempty"`
 	Rate                 float32                    `json:"rate,omitempty" yaml:"rate,omitempty"`
 	RateCurve            []floatStopDoc             `json:"rateCurve,omitempty" yaml:"rateCurve,omitempty"`
@@ -282,6 +290,8 @@ type config3DDoc struct {
 	ColorCurve           []colorStopDoc             `json:"colorCurve,omitempty" yaml:"colorCurve,omitempty"`
 	StartColor           []colorStopDoc             `json:"startColor,omitempty" yaml:"startColor,omitempty"`
 	Color                *docColor                  `json:"color,omitempty" yaml:"color,omitempty"`
+	Intensity            float32                    `json:"intensity,omitempty" yaml:"intensity,omitempty"`
+	IntensityCurve       []floatStopDoc             `json:"intensityCurve,omitempty" yaml:"intensityCurve,omitempty"`
 	Flipbook             *flipbook3DDoc             `json:"flipbook,omitempty" yaml:"flipbook,omitempty"`
 	CollisionRadius      float32                    `json:"collisionRadius,omitempty" yaml:"collisionRadius,omitempty"`
 	Colliders            []collider3DDoc            `json:"colliders,omitempty" yaml:"colliders,omitempty"`
@@ -555,6 +565,34 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 	if cfg.CollisionRadius < 0 {
 		return nil, loaderr.Errorf(loaderr.Join(at, "collisionRadius"), "set collisionRadius to 0 or greater", "particles: collisionRadius must not be negative")
 	}
+	if cfg.AlphaCutoff < 0 || cfg.AlphaCutoff > 1 || isBadFloat(cfg.AlphaCutoff) {
+		return nil, loaderr.Errorf(loaderr.Join(at, "alphaCutoff"), "set alphaCutoff to a finite number in [0, 1]", "particles: alphaCutoff %g must be in [0, 1]", cfg.AlphaCutoff)
+	}
+	if cfg.Intensity < 0 || isBadFloat(cfg.Intensity) {
+		return nil, loaderr.Errorf(loaderr.Join(at, "intensity"), "set intensity to a finite number >= 0 (1 = default)", "particles: intensity %g must be finite and non-negative", cfg.Intensity)
+	}
+	for _, s := range cfg.IntensityCurve {
+		if s.Value < 0 || isBadFloat(s.Value) || isBadFloat(s.T) {
+			return nil, loaderr.Errorf(loaderr.Join(at, "intensityCurve"), "use finite non-negative values in intensityCurve", "particles: intensityCurve values must be finite and non-negative")
+		}
+	}
+	if cfg.StretchMin < 0 || isBadFloat(cfg.StretchMin) {
+		return nil, loaderr.Errorf(loaderr.Join(at, "stretchMin"), "set stretchMin to a finite number >= 0", "particles: stretchMin %g must be finite and non-negative", cfg.StretchMin)
+	}
+	if cfg.StretchMax < 0 || isBadFloat(cfg.StretchMax) {
+		return nil, loaderr.Errorf(loaderr.Join(at, "stretchMax"), "set stretchMax to a finite number >= 0", "particles: stretchMax %g must be finite and non-negative", cfg.StretchMax)
+	}
+	if cfg.StretchMin > 0 && cfg.StretchMax > 0 && cfg.StretchMax < cfg.StretchMin {
+		return nil, loaderr.Errorf(loaderr.Join(at, "stretchMax"), "set stretchMax >= stretchMin", "particles: stretchMax %g is less than stretchMin %g", cfg.StretchMax, cfg.StretchMin)
+	}
+	sortStr := ""
+	switch cfg.Sort {
+	case SortDefault:
+	case SortDepth, SortOldestFirst, SortYoungestFirst, SortNone:
+		sortStr = cfg.Sort.String()
+	default:
+		return nil, loaderr.Errorf(loaderr.Join(at, "sort"), "set sort to depth, oldestFirst, youngestFirst or none", "particles: unknown 3D sort mode %d", cfg.Sort)
+	}
 	if err := validateFlipbook3D(cfg.Flipbook, loaderr.Join(at, "flipbook")); err != nil {
 		return nil, err
 	}
@@ -701,6 +739,10 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 	if err != nil {
 		return nil, err
 	}
+	intensityCurveDoc, err := floatCurveToDoc(cfg.IntensityCurve, loaderr.Join(at, "intensityCurve"))
+	if err != nil {
+		return nil, err
+	}
 	doc := &config3DDoc{
 		Simulation:           cfg.Simulation,
 		FallbackMaxParticles: docInt(cfg.FallbackMaxParticles),
@@ -715,7 +757,13 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 		Shape:                shapeDocVal,
 		Billboard:            cfg.Billboard.String(),
 		Blend:                cfg.Blend.String(),
+		AlphaCutoff:          cfg.AlphaCutoff,
+		DepthWrite:           cfg.DepthWrite,
+		Sort:                 sortStr,
+		SortPriority:         docInt(cfg.SortPriority),
 		StretchFactor:        cfg.StretchFactor,
+		StretchMin:           cfg.StretchMin,
+		StretchMax:           cfg.StretchMax,
 		Axis:                 vec3ToDoc(cfg.Axis),
 		Rate:                 cfg.Rate,
 		RateCurve:            rateCurveDoc,
@@ -762,6 +810,8 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 		RotationCurveMax:     rotCurveMaxDoc,
 		ColorCurve:           colorCurveDoc,
 		StartColor:           startColorDoc,
+		Intensity:            cfg.Intensity,
+		IntensityCurve:       intensityCurveDoc,
 		CollisionRadius:      cfg.CollisionRadius,
 		Seed:                 docUint64(cfg.Seed),
 	}
@@ -919,11 +969,30 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 	}
 	billboard, err := parseBillboardMode3D(doc.Billboard)
 	if err != nil {
-		return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "billboard"), Problem: err.Error(), Expected: `"spherical", "cylindrical" or "stretched"`, Fix: "set billboard to spherical, cylindrical or stretched, or remove it for spherical", Err: err}
+		return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "billboard"), Problem: err.Error(), Expected: `"spherical", "cylindrical", "stretched", "horizontal", "fixed" or "velocity"`, Fix: "set billboard to spherical, cylindrical, stretched, horizontal, fixed or velocity, or remove it for spherical", Err: err}
 	}
 	blend, err := parseParticleBlendMode(doc.Blend)
 	if err != nil {
-		return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "blend"), Problem: err.Error(), Expected: `"alpha", "additive" or "premultiplied"`, Fix: "set blend to alpha, additive or premultiplied, or remove it for alpha", Err: err}
+		return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "blend"), Problem: err.Error(), Expected: `"alpha", "additive", "premultiplied", "multiply" or "opaque"`, Fix: "set blend to alpha, additive, premultiplied, multiply or opaque, or remove it for alpha", Err: err}
+	}
+	sortMode, err := parseParticleSortMode(doc.Sort)
+	if err != nil {
+		return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "sort"), Problem: err.Error(), Expected: `"depth", "oldestFirst", "youngestFirst" or "none"`, Fix: "set sort to depth, oldestFirst, youngestFirst or none, or remove it for the blend default", Err: err}
+	}
+	if doc.AlphaCutoff < 0 || doc.AlphaCutoff > 1 || isBadFloat(doc.AlphaCutoff) {
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "alphaCutoff"), "set alphaCutoff to a finite number in [0, 1]", "particles: alphaCutoff %g must be in [0, 1]", doc.AlphaCutoff)
+	}
+	if doc.Intensity < 0 || isBadFloat(doc.Intensity) {
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "intensity"), "set intensity to a finite number >= 0 (1 = default)", "particles: intensity %g must be finite and non-negative", doc.Intensity)
+	}
+	if doc.StretchMin < 0 || isBadFloat(doc.StretchMin) {
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "stretchMin"), "set stretchMin to a finite number >= 0", "particles: stretchMin %g must be finite and non-negative", doc.StretchMin)
+	}
+	if doc.StretchMax < 0 || isBadFloat(doc.StretchMax) {
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "stretchMax"), "set stretchMax to a finite number >= 0", "particles: stretchMax %g must be finite and non-negative", doc.StretchMax)
+	}
+	if doc.StretchMin > 0 && doc.StretchMax > 0 && doc.StretchMax < doc.StretchMin {
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "stretchMax"), "set stretchMax >= stretchMin", "particles: stretchMax %g is less than stretchMin %g", doc.StretchMax, doc.StretchMin)
 	}
 	overflow, err := parseOverflowPolicy(doc.Overflow)
 	if err != nil {
@@ -1030,6 +1099,15 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 	startColor, err := colorCurveFromDoc(doc.StartColor, loaderr.Join(at, "startColor"))
 	if err != nil {
 		return Emitter3DConfig{}, err
+	}
+	intensityCurve, err := floatCurveFromDoc(doc.IntensityCurve, loaderr.Join(at, "intensityCurve"))
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
+	for _, s := range intensityCurve {
+		if s.Value < 0 || isBadFloat(s.Value) || isBadFloat(s.T) {
+			return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "intensityCurve"), "use finite non-negative values in intensityCurve", "particles: intensityCurve values must be finite and non-negative")
+		}
 	}
 	if err := validateConfig3DLimits(doc.Simulation, int64(doc.MaxParticles), int64(doc.FallbackMaxParticles), int64(doc.MaxTotalParticles), doc.Rate, time.Duration(doc.LifetimeMin), time.Duration(doc.LifetimeMax), at); err != nil {
 		return Emitter3DConfig{}, err
@@ -1208,7 +1286,13 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 		Shape:                shape,
 		Billboard:            billboard,
 		Blend:                blend,
+		AlphaCutoff:          doc.AlphaCutoff,
+		DepthWrite:           doc.DepthWrite,
+		Sort:                 sortMode,
+		SortPriority:         int(doc.SortPriority),
 		StretchFactor:        doc.StretchFactor,
+		StretchMin:           doc.StretchMin,
+		StretchMax:           doc.StretchMax,
 		Axis:                 vec3FromDoc(doc.Axis),
 		Rate:                 doc.Rate,
 		RateCurve:            rateCurve,
@@ -1255,6 +1339,8 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 		RotationCurveMax:     rotCurveMax,
 		ColorCurve:           colorCurve,
 		StartColor:           startColor,
+		Intensity:            doc.Intensity,
+		IntensityCurve:       intensityCurve,
 		Flipbook:             flipbook,
 		CollisionRadius:      doc.CollisionRadius,
 		Colliders:            colliders,
@@ -1763,6 +1849,14 @@ func trail3DToDoc(t Trail3DConfig, at string) (*trail3DDoc, error) {
 	if t.RadialSegments < 0 {
 		return nil, loaderr.Errorf(loaderr.Join(at, "radialSegments"), "set radialSegments to a non-negative integer", "particles: trail radialSegments must not be negative")
 	}
+	if t.Intensity < 0 || isBadFloat(t.Intensity) {
+		return nil, loaderr.Errorf(loaderr.Join(at, "intensity"), "set trail intensity to a finite number >= 0 (1 = default)", "particles: trail intensity must be finite and non-negative")
+	}
+	for _, s := range t.IntensityCurve {
+		if s.Value < 0 || isBadFloat(s.Value) || isBadFloat(s.T) {
+			return nil, loaderr.Errorf(loaderr.Join(at, "intensityCurve"), "use finite non-negative values in trail intensityCurve", "particles: trail intensityCurve values must be finite and non-negative")
+		}
+	}
 	for _, s := range t.WidthCurve {
 		if isBadFloat(s.T) || isBadFloat(s.Value) {
 			return nil, loaderr.Errorf(loaderr.Join(at, "widthCurve"), "use finite numbers in trail widthCurve", "particles: trail widthCurve contains NaN or Inf")
@@ -1781,6 +1875,10 @@ func trail3DToDoc(t Trail3DConfig, at string) (*trail3DDoc, error) {
 	if err != nil {
 		return nil, err
 	}
+	icDoc, err := floatCurveToDoc(t.IntensityCurve, loaderr.Join(at, "intensityCurve"))
+	if err != nil {
+		return nil, err
+	}
 	d := &trail3DDoc{
 		Mode:           t.Mode.String(),
 		MaxPoints:      docInt(t.MaxPoints),
@@ -1790,6 +1888,8 @@ func trail3DToDoc(t Trail3DConfig, at string) (*trail3DDoc, error) {
 		RadialSegments: docInt(t.RadialSegments),
 		WidthCurve:     wcDoc,
 		ColorCurve:     ccDoc,
+		Intensity:      t.Intensity,
+		IntensityCurve: icDoc,
 	}
 	if t.Color != 0 {
 		c := docColor(t.Color)
@@ -1817,6 +1917,10 @@ func trail3DFromDoc(d *trail3DDoc, at string) (Trail3DConfig, error) {
 	if err != nil {
 		return Trail3DConfig{}, err
 	}
+	ic, err := floatCurveFromDoc(d.IntensityCurve, loaderr.Join(at, "intensityCurve"))
+	if err != nil {
+		return Trail3DConfig{}, err
+	}
 	t := Trail3DConfig{
 		Mode:           mode,
 		MaxPoints:      int(d.MaxPoints),
@@ -1826,6 +1930,8 @@ func trail3DFromDoc(d *trail3DDoc, at string) (Trail3DConfig, error) {
 		RadialSegments: int(d.RadialSegments),
 		WidthCurve:     wc,
 		ColorCurve:     cc,
+		Intensity:      d.Intensity,
+		IntensityCurve: ic,
 	}
 	if d.Color != nil {
 		t.Color = core.Color(*d.Color)
@@ -1843,7 +1949,8 @@ func validateConfig3DFloats(cfg Emitter3DConfig) error {
 		cfg.Spherize, cfg.RandomizeDirection,
 		cfg.Up.X, cfg.Up.Y, cfg.Up.Z,
 		cfg.Rotation.X, cfg.Rotation.Y, cfg.Rotation.Z, cfg.Rotation.W,
-		cfg.StretchFactor,
+		cfg.StretchFactor, cfg.StretchMin, cfg.StretchMax,
+		cfg.AlphaCutoff, cfg.Intensity,
 		cfg.Axis.X, cfg.Axis.Y, cfg.Axis.Z,
 		cfg.Rate, cfg.SpeedMin, cfg.SpeedMax, cfg.Spread, cfg.Drag, cfg.DragQuadratic,
 		cfg.Gravity.X, cfg.Gravity.Y, cfg.Gravity.Z, cfg.GravityScale,
@@ -1872,7 +1979,7 @@ func validateConfig3DFloats(cfg Emitter3DConfig) error {
 		cfg.VelocityOverLifetime.X, cfg.VelocityOverLifetime.Y, cfg.VelocityOverLifetime.Z,
 		cfg.SpeedModifier, cfg.LimitVelocity.Speed,
 		cfg.OrbitVelocity, cfg.RadialAccel, cfg.TangentialAccel, cfg.Damping,
-		cfg.SizeCurve, cfg.SizeCurveMax, cfg.AlphaCurve, cfg.AlphaCurveMax, cfg.RotationCurve, cfg.RotationCurveMax,
+		cfg.SizeCurve, cfg.SizeCurveMax, cfg.AlphaCurve, cfg.AlphaCurveMax, cfg.RotationCurve, cfg.RotationCurveMax, cfg.IntensityCurve,
 	} {
 		for _, s := range curve {
 			if isBadFloat(s.T) || isBadFloat(s.Value) {
@@ -2291,6 +2398,12 @@ func parseBillboardMode3D(s string) (BillboardMode3D, error) {
 		return BillboardCylindrical, nil
 	case "stretched":
 		return BillboardStretched, nil
+	case "horizontal":
+		return BillboardHorizontal, nil
+	case "fixed":
+		return BillboardFixed, nil
+	case "velocity":
+		return BillboardVelocity, nil
 	default:
 		return BillboardSpherical, fmt.Errorf("particles: unknown billboard mode %q", s)
 	}
@@ -2304,8 +2417,29 @@ func parseParticleBlendMode(s string) (ParticleBlendMode, error) {
 		return BlendAdditive, nil
 	case "premultiplied":
 		return BlendPremultiplied, nil
+	case "multiply":
+		return BlendMultiply, nil
+	case "opaque":
+		return BlendOpaque, nil
 	default:
 		return BlendAlpha, fmt.Errorf("particles: unknown blend mode %q", s)
+	}
+}
+
+func parseParticleSortMode(s string) (ParticleSortMode, error) {
+	switch s {
+	case "":
+		return SortDefault, nil
+	case "depth":
+		return SortDepth, nil
+	case "oldestFirst":
+		return SortOldestFirst, nil
+	case "youngestFirst":
+		return SortYoungestFirst, nil
+	case "none":
+		return SortNone, nil
+	default:
+		return SortDefault, fmt.Errorf("particles: unknown sort mode %q", s)
 	}
 }
 

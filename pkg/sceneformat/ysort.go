@@ -490,6 +490,8 @@ func (l *BuiltLayer) rebuildZOrder() {
 		for i := range list {
 			if em := list[i].emitter; em != nil {
 				list[i].z = em.emitterZ
+			} else if eff := list[i].effect; eff != nil && eff.Effect != nil {
+				list[i].z = eff.emitterZ + eff.Effect.SlotZ(list[i].effectSlot)
 			} else if owner := list[i].owner(); owner != nil {
 				list[i].z = owner.WorldZ
 			}
@@ -1067,7 +1069,7 @@ func drawSingleDrawable(dr layerDrawable, d *core.Drawing, sceneScope *core.Scop
 	case dr.emitter != nil:
 		drawEmitterWithModulate(dr.emitter, d, cullMask, lightFilter, tintRGB, alpha, modActive)
 	case dr.effect != nil:
-		drawEffectWithMaterialBlend(dr.effect, d, cullMask, lightFilter)
+		drawEffectWithMaterialBlend(dr.effect, dr.effectSlot, d, cullMask, lightFilter)
 	case dr.skel != nil:
 		drawSkeletonWithModulate(dr.skel, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 	case dr.poly != nil:

@@ -23,6 +23,9 @@ const (
 	// position (float32x3, 12B) + normal (float32x3, 12B) + uv (float32x2, 8B) + color (unorm8x4, 4B) = 36 bytes.
 	// It matches render3d.TrailVertexStride byte for byte.
 	Trail3DVertexStride = 36
+	// Trail3DHDRVertexStride is the byte size of one packed HDR 3D trail vertex:
+	// the 36-byte [Trail3DVertexStride] record followed by intensity (float32, 4B) = 40 bytes.
+	Trail3DHDRVertexStride = 40
 )
 
 // Trail3DMode selects the cross-section geometry built for per-particle 3D trails.
@@ -65,6 +68,10 @@ type Trail3DConfig struct {
 	ColorCurve ColorCurve
 	// Color is the fallback solid color when ColorCurve is empty; zero uses opaque white.
 	Color core.Color
+	// Intensity scales trail RGB in the shader for HDR/emissive rendering while keeping packed color 8-bit; <= 0 defaults to 1.
+	Intensity float32
+	// IntensityCurve optionally scales Intensity from head (u=0) to tail (u=1); empty multiplies by 1.
+	IntensityCurve FloatCurve
 }
 
 func (c Trail3DConfig) maxPoints() int {
@@ -108,6 +115,19 @@ func (c Trail3DConfig) baseColor() core.Color {
 	return core.RGB(0xffffff)
 }
 
+// EffectiveIntensity returns the trail's base HDR/emissive intensity multiplier, defaulting to 1 when <= 0 or non-finite.
+func (c Trail3DConfig) EffectiveIntensity() float32 {
+	if !(c.Intensity > 0) || isBadFloat(c.Intensity) {
+		return 1
+	}
+	return c.Intensity
+}
+
+// HasHDRIntensity reports whether c uses a non-unit intensity or an intensity curve.
+func (c Trail3DConfig) HasHDRIntensity() bool {
+	return c.EffectiveIntensity() != 1 || len(c.IntensityCurve) > 0
+}
+
 func (c Trail3DConfig) clone() Trail3DConfig {
 	out := c
 	if len(c.WidthCurve) > 0 {
@@ -115,6 +135,9 @@ func (c Trail3DConfig) clone() Trail3DConfig {
 	}
 	if len(c.ColorCurve) > 0 {
 		out.ColorCurve = append(ColorCurve(nil), c.ColorCurve...)
+	}
+	if len(c.IntensityCurve) > 0 {
+		out.IntensityCurve = append(FloatCurve(nil), c.IntensityCurve...)
 	}
 	return out
 }
@@ -132,6 +155,18 @@ func (c Trail3DConfig) evaluateAt(u float32) (width float32, color core.Color) {
 		return w, c.ColorCurve.At(u)
 	}
 	return w, c.baseColor()
+}
+
+func (c Trail3DConfig) evaluateIntensityAt(u float32) float32 {
+	base := c.EffectiveIntensity()
+	if len(c.IntensityCurve) == 0 {
+		return base
+	}
+	v := base * c.IntensityCurve.At(clamp01(u))
+	if v < 0 || isBadFloat(v) {
+		return 0
+	}
+	return v
 }
 
 type trail3DPoint struct {
@@ -290,9 +325,28 @@ func Trail3DVertexLayout() gpu.VertexBufferLayout {
 	}
 }
 
-func appendTrail3DVert(dst []byte, pos, normal math3d.Vec3, u, v float32, col core.Color) []byte {
+// Trail3DHDRVertexLayout returns the slot-0 per-vertex layout matching [Emitter3D.AppendTrailHDRVertices] (36-byte trail vertex + float32 intensity at @location(4)).
+func Trail3DHDRVertexLayout() gpu.VertexBufferLayout {
+	return gpu.VertexBufferLayout{
+		Stride:   Trail3DHDRVertexStride,
+		StepMode: gpu.StepVertex,
+		Attributes: []gpu.VertexAttribute{
+			{Format: gpu.VertexFloat32x3, Offset: 0, Location: 0},
+			{Format: gpu.VertexFloat32x3, Offset: 12, Location: 1},
+			{Format: gpu.VertexFloat32x2, Offset: 24, Location: 2},
+			{Format: gpu.VertexUnorm8x4, Offset: 32, Location: 3},
+			{Format: gpu.VertexFloat32, Offset: 36, Location: 4},
+		},
+	}
+}
+
+func appendTrail3DVert(dst []byte, pos, normal math3d.Vec3, u, v float32, col core.Color, intensity float32, withHDR bool) []byte {
+	stride := Trail3DVertexStride
+	if withHDR {
+		stride = Trail3DHDRVertexStride
+	}
 	start := len(dst)
-	dst = growBytes(dst, Trail3DVertexStride)
+	dst = growBytes(dst, stride)
 	r := dst[start:]
 	binary.LittleEndian.PutUint32(r[0:], math.Float32bits(pos.X))
 	binary.LittleEndian.PutUint32(r[4:], math.Float32bits(pos.Y))
@@ -307,10 +361,13 @@ func appendTrail3DVert(dst []byte, pos, normal math3d.Vec3, u, v float32, col co
 	r[33] = byte(c >> 16)
 	r[34] = byte(c >> 8)
 	r[35] = byte(c)
+	if withHDR {
+		binary.LittleEndian.PutUint32(r[36:], math.Float32bits(intensity))
+	}
 	return dst
 }
 
-func (t *particleTrail3D) appendRibbon(dst []byte, cfg Trail3DConfig, reduceFlashes bool, camPos, camRight, camUp math3d.Vec3) []byte {
+func (t *particleTrail3D) appendRibbon(dst []byte, cfg Trail3DConfig, reduceFlashes bool, camPos, camRight, camUp math3d.Vec3, withHDR bool) []byte {
 	n := len(t.points)
 	if n < 2 {
 		return dst
@@ -322,7 +379,7 @@ func (t *particleTrail3D) appendRibbon(dst []byte, cfg Trail3DConfig, reduceFlas
 	var prevL, prevR, prevN math3d.Vec3
 	var prevU float32
 	var prevCol core.Color
-	var prevW float32
+	var prevW, prevInten float32
 	var prevSide math3d.Vec3
 
 	for i := range n {
@@ -356,6 +413,10 @@ func (t *particleTrail3D) appendRibbon(dst []byte, cfg Trail3DConfig, reduceFlas
 		}
 		u := max(clamp01(uLen), clamp01(p.age/lifeSec))
 		w, col := cfg.evaluateAt(u)
+		inten := float32(1)
+		if withHDR {
+			inten = cfg.evaluateIntensityAt(u)
+		}
 		if reduceFlashes {
 			col = reduceFlashColor(col)
 		}
@@ -365,21 +426,21 @@ func (t *particleTrail3D) appendRibbon(dst []byte, cfg Trail3DConfig, reduceFlas
 
 		if i > 0 && (prevW > 0 || w > 0) {
 			// CCW winding toward +normal: (prevL, curL, prevR) and (curL, curR, prevR).
-			dst = appendTrail3DVert(dst, prevL, prevN, prevU, 0, prevCol)
-			dst = appendTrail3DVert(dst, curL, normal, u, 0, col)
-			dst = appendTrail3DVert(dst, prevR, prevN, prevU, 1, prevCol)
-			dst = appendTrail3DVert(dst, curL, normal, u, 0, col)
-			dst = appendTrail3DVert(dst, curR, normal, u, 1, col)
-			dst = appendTrail3DVert(dst, prevR, prevN, prevU, 1, prevCol)
+			dst = appendTrail3DVert(dst, prevL, prevN, prevU, 0, prevCol, prevInten, withHDR)
+			dst = appendTrail3DVert(dst, curL, normal, u, 0, col, inten, withHDR)
+			dst = appendTrail3DVert(dst, prevR, prevN, prevU, 1, prevCol, prevInten, withHDR)
+			dst = appendTrail3DVert(dst, curL, normal, u, 0, col, inten, withHDR)
+			dst = appendTrail3DVert(dst, curR, normal, u, 1, col, inten, withHDR)
+			dst = appendTrail3DVert(dst, prevR, prevN, prevU, 1, prevCol, prevInten, withHDR)
 		}
 
 		prevL, prevR, prevN = curL, curR, normal
-		prevU, prevCol, prevW = u, col, w
+		prevU, prevCol, prevW, prevInten = u, col, w, inten
 	}
 	return dst
 }
 
-func (t *particleTrail3D) appendTube(dst []byte, cfg Trail3DConfig, reduceFlashes bool) []byte {
+func (t *particleTrail3D) appendTube(dst []byte, cfg Trail3DConfig, reduceFlashes bool, withHDR bool) []byte {
 	n := len(t.points)
 	if n < 2 {
 		return dst
@@ -401,7 +462,7 @@ func (t *particleTrail3D) appendTube(dst []byte, cfg Trail3DConfig, reduceFlashe
 	var frameN, frameB math3d.Vec3
 	var prevPos math3d.Vec3
 	var prevN, prevB math3d.Vec3
-	var prevR, prevU float32
+	var prevR, prevU, prevInten float32
 	var prevCol core.Color
 
 	for i := range n {
@@ -440,6 +501,10 @@ func (t *particleTrail3D) appendTube(dst []byte, cfg Trail3DConfig, reduceFlashe
 		}
 		u := max(clamp01(uLen), clamp01(p.age/lifeSec))
 		w, col := cfg.evaluateAt(u)
+		inten := float32(1)
+		if withHDR {
+			inten = cfg.evaluateIntensityAt(u)
+		}
 		if reduceFlashes {
 			col = reduceFlashColor(col)
 		}
@@ -464,18 +529,18 @@ func (t *particleTrail3D) appendTube(dst []byte, cfg Trail3DConfig, reduceFlashe
 				p11 := p.pos.Add(cn1.Scale(r))
 
 				// Outward CCW triangles: (p00, p10, p01) and (p10, p11, p01).
-				dst = appendTrail3DVert(dst, p00, pn0, prevU, v0, prevCol)
-				dst = appendTrail3DVert(dst, p10, cn0, u, v0, col)
-				dst = appendTrail3DVert(dst, p01, pn1, prevU, v1, prevCol)
-				dst = appendTrail3DVert(dst, p10, cn0, u, v0, col)
-				dst = appendTrail3DVert(dst, p11, cn1, u, v1, col)
-				dst = appendTrail3DVert(dst, p01, pn1, prevU, v1, prevCol)
+				dst = appendTrail3DVert(dst, p00, pn0, prevU, v0, prevCol, prevInten, withHDR)
+				dst = appendTrail3DVert(dst, p10, cn0, u, v0, col, inten, withHDR)
+				dst = appendTrail3DVert(dst, p01, pn1, prevU, v1, prevCol, prevInten, withHDR)
+				dst = appendTrail3DVert(dst, p10, cn0, u, v0, col, inten, withHDR)
+				dst = appendTrail3DVert(dst, p11, cn1, u, v1, col, inten, withHDR)
+				dst = appendTrail3DVert(dst, p01, pn1, prevU, v1, prevCol, prevInten, withHDR)
 			}
 		}
 
 		prevPos = p.pos
 		prevN, prevB = frameN, frameB
-		prevR, prevU, prevCol = r, u, col
+		prevR, prevU, prevCol, prevInten = r, u, col, inten
 	}
 	return dst
 }
@@ -527,8 +592,12 @@ type Trail3DPipelineOptions struct {
 	DepthFormat  gpu.TextureFormat
 	DepthWrite   bool
 	Blend        ParticleBlendMode
-	SampleCount  int
-	Retained     bool
+	// AlphaCutoff discards fragments whose final alpha is below this threshold in (0, 1]; 0 disables alpha clipping.
+	AlphaCutoff float32
+	// HDR enables per-vertex intensity multiplication via [Trail3DHDRVertexLayout].
+	HDR         bool
+	SampleCount int
+	Retained    bool
 }
 
 // NewTrail3DPipeline compiles [ParticleTrail3DWGSL] and creates a [gpu.Pipeline] for [GPUParticleTrails3D.Draw].
@@ -539,7 +608,12 @@ func NewTrail3DPipeline(cx *core.Scope, dev *gpu.Device, opts Trail3DPipelineOpt
 	if opts.CameraLayout == nil {
 		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "particles: nil CameraLayout"}
 	}
-	mod, err := gpu.CompileWGSL(ParticleTrail3DWGSL)
+	src := buildTrail3DWGSL(opts.HDR, opts.AlphaCutoff)
+	vbLayout := Trail3DVertexLayout()
+	if opts.HDR {
+		vbLayout = Trail3DHDRVertexLayout()
+	}
+	mod, err := gpu.CompileWGSL(src)
 	if err != nil {
 		return nil, fmt.Errorf("particles: compile trail3d shader: %w", err)
 	}
@@ -556,7 +630,7 @@ func NewTrail3DPipeline(cx *core.Scope, dev *gpu.Device, opts Trail3DPipelineOpt
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
 		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
 		Layouts:       []*gpu.BindGroupLayout{opts.CameraLayout},
-		VertexBuffers: []gpu.VertexBufferLayout{Trail3DVertexLayout()},
+		VertexBuffers: []gpu.VertexBufferLayout{vbLayout},
 		Primitive: gpu.PrimitiveState{
 			Topology:  gpu.TopologyTriangleList,
 			FrontFace: gpu.FrontCCW,
@@ -584,6 +658,8 @@ func NewTrail3DPipeline(cx *core.Scope, dev *gpu.Device, opts Trail3DPipelineOpt
 type GPUParticleTrails3DOptions struct {
 	Label    string
 	Capacity int
+	// HDR uses the 40-byte [Trail3DHDRVertexStride] layout with per-vertex intensity.
+	HDR      bool
 	Retained bool
 }
 
@@ -593,6 +669,8 @@ type GPUParticleTrails3D struct {
 	dev      *gpu.Device
 	vbuf     *gpu.Buffer
 	capacity int
+	stride   int
+	hdr      bool
 	verts    uint32
 	label    string
 	retained bool
@@ -612,9 +690,13 @@ func NewGPUParticleTrails3D(cx *core.Scope, dev *gpu.Device, opts GPUParticleTra
 	if label == "" {
 		label = "particles3d.trails"
 	}
+	stride := Trail3DVertexStride
+	if opts.HDR {
+		stride = Trail3DHDRVertexStride
+	}
 	vbuf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label:    label + " vertices",
-		Size:     uint64(capWant) * Trail3DVertexStride,
+		Size:     uint64(capWant) * uint64(stride),
 		Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
 		Retained: opts.Retained,
 	})
@@ -626,9 +708,11 @@ func NewGPUParticleTrails3D(cx *core.Scope, dev *gpu.Device, opts GPUParticleTra
 		dev:      dev,
 		vbuf:     vbuf,
 		capacity: capWant,
+		stride:   stride,
+		hdr:      opts.HDR,
 		label:    label,
 		retained: opts.Retained,
-		scratch:  make([]byte, 0, capWant*Trail3DVertexStride),
+		scratch:  make([]byte, 0, capWant*stride),
 	}, nil
 }
 
@@ -641,19 +725,27 @@ func (g *GPUParticleTrails3D) Upload(e *Emitter3D, camPos, camRight, camUp math3
 		g.verts = 0
 		return nil
 	}
-	g.scratch = e.AppendTrailVertices(g.scratch[:0], camPos, camRight, camUp)
+	if g.hdr {
+		g.scratch = e.AppendTrailHDRVertices(g.scratch[:0], camPos, camRight, camUp)
+	} else {
+		g.scratch = e.AppendTrailVertices(g.scratch[:0], camPos, camRight, camUp)
+	}
 	return g.UploadBytes(g.scratch)
 }
 
-// UploadBytes uploads pre-packed [Trail3DVertexStride] trail vertex bytes to the GPU vertex buffer.
+// UploadBytes uploads pre-packed [Trail3DVertexStride] (or [Trail3DHDRVertexStride] when HDR is enabled) trail vertex bytes to the GPU vertex buffer.
 func (g *GPUParticleTrails3D) UploadBytes(data []byte) error {
 	if !g.Valid() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "particles: GPUParticleTrails3D buffer is not valid"}
 	}
-	if len(data)%Trail3DVertexStride != 0 {
-		return fmt.Errorf("particles: trail vertex byte length %d is not a multiple of %d", len(data), Trail3DVertexStride)
+	stride := g.stride
+	if stride <= 0 {
+		stride = Trail3DVertexStride
 	}
-	n := len(data) / Trail3DVertexStride
+	if len(data)%stride != 0 {
+		return fmt.Errorf("particles: trail vertex byte length %d is not a multiple of %d", len(data), stride)
+	}
+	n := len(data) / stride
 	if n == 0 {
 		g.verts = 0
 		return nil
@@ -662,7 +754,7 @@ func (g *GPUParticleTrails3D) UploadBytes(data []byte) error {
 		newCap := max(n, g.capacity*2)
 		next, err := g.dev.CreateBuffer(g.cx, gpu.BufferDesc{
 			Label:    g.label + " vertices",
-			Size:     uint64(newCap) * Trail3DVertexStride,
+			Size:     uint64(newCap) * uint64(stride),
 			Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
 			Retained: g.retained,
 		})
