@@ -31,7 +31,7 @@ NSGo Game (`github.com/nsgo-dev/nsgo-game`) is a pure-Go 2D and 3D game engine a
 - **Release-build exclusion**: Packages under `pkg/tooling/` never ship dev-only code into release builds; runtime packages that release builds link sit flat under `pkg/`.
 - **Editor facade**: `pkg/editor` keeps `Editor` in one package because every MCP action is an exported `Editor` method; extract a feature to `pkg/editor/internal/<name>` only when its host callback surface is smaller than the feature itself.
 - **Internal scope**: Put helpers shared by two or more subtrees in root `internal/`; keep single-subtree helpers in that subtree's own `internal/` directory.
-- **Module zip exclusions**: Large non-Go trees (`docs/design`, `docs/screenshots`, `docs/public/schemas`, `.agents`) and heavy test fixtures carry stub `go.mod` files so the published zip stays within `TestRootModuleZipFitsBudget`.
+- **Module zip exclusions**: Large non-Go trees (`docs/public`, `docs/design`, `docs/screenshots`, `.agents`) and heavy test fixtures carry stub `go.mod` files so the published zip stays within `TestRootModuleZipFitsBudget`, which limits the zip's non-Go bytes tightly and its total size loosely.
 
 ## Core flows
 

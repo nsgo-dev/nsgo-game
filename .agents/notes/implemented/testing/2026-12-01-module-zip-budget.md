@@ -23,3 +23,4 @@ The budget holds `max_zip_bytes` and `max_files`. Its baseline was measured on 2
 - A pull request that adds enough files or bytes to the root module fails `go tool nsgo test ./internal/repocheck` and must update `benchmarks/module-zip-budget.json`; a tree that stops declaring its own `go.mod` also fails, and the message names the file that entered the zip.
 - The check adds about 1.3 seconds to the repocheck suite, which also runs in the light lane for documentation-only changes.
 - The measurement follows the Go tool's own module zip rules, which omit `.git`, nested modules and symbolic links, so a developer's other worktrees under `.claude/worktrees` (each with a root `go.mod`) do not count toward the budget.
+- Since 2026-12-24 the single total is split: a tight limit on the zip's compressed non-Go bytes and loose ceilings on its total bytes and files ([Module zip budget split by what it protects](../architecture/2026-12-24-module-zip-non-go-budget.md)).
