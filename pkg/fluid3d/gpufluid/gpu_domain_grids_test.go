@@ -264,7 +264,7 @@ func testGridsCarryStateBetweenSteps(t *testing.T, sr testRenderer) {
 		if f == gpufluid.GridDensity && d.peak <= 0.05 {
 			t.Fatal("source injected no density, so the comparison proves nothing")
 		}
-		if d.maxAbs > 1e-5*max(d.peak, 1) {
+		if !(d.maxAbs <= 1e-5*max(d.peak, 1)) {
 			t.Errorf("grid %s after restoring and stepping: max |GPU - CPU fallback| = %.3g (peak %.3g)", f, d.maxAbs, d.peak)
 		}
 	}
@@ -307,7 +307,7 @@ func TestGPUDomainGridsCPUFallback(t *testing.T) {
 		for j := range cfg.NY {
 			for i := 1; i < cfg.NX-1; i++ {
 				c := i + cfg.NX*(j+cfg.NY*k)
-				if math.Abs(float64(g.VelX[c]-velX[c])) > 1e-6 {
+				if !(math.Abs(float64(g.VelX[c]-velX[c])) <= 1e-6) {
 					t.Fatalf("fallback velX cell (%d,%d,%d) = %v, want %v", i, j, k, g.VelX[c], velX[c])
 				}
 			}

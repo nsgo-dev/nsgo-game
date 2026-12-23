@@ -134,7 +134,7 @@ func testSourceMaskMatchesCPU(t *testing.T, sr testRenderer) {
 		if d.peak <= 0.01 {
 			t.Fatalf("%s peak %.3g: the mask emitted nothing on the CPU", f.name, d.peak)
 		}
-		if d.maxAbs > tol {
+		if !(d.maxAbs <= tol) {
 			t.Errorf("%s: max |GPU - CPU| = %.3g, want <= %.0e", f.name, d.maxAbs, tol)
 		}
 	}
@@ -218,7 +218,7 @@ func testPlumeMatchesCPU(t *testing.T, sr testRenderer) {
 				if d.peak <= 0.01 {
 					t.Fatalf("%s peak %.3g: the plume never formed", f.name, d.peak)
 				}
-				if d.maxAbs > plumeTolerance*d.peak {
+				if !(d.maxAbs <= plumeTolerance*d.peak) {
 					t.Errorf("%s: max |GPU - CPU| = %.3g, want <= %.0e of the CPU peak %.3g", f.name, d.maxAbs, plumeTolerance, d.peak)
 				}
 			}

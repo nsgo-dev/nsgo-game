@@ -153,20 +153,14 @@ func TestGPUDomainComputeFireAndFallback(t *testing.T) {
 		d := float16ToFloat32(binary.LittleEndian.Uint16(sliceData[off+0:]))
 		tp := float16ToFloat32(binary.LittleEndian.Uint16(sliceData[off+2:]))
 		tr := float16ToFloat32(binary.LittleEndian.Uint16(sliceData[off+4:]))
-		if d > maxDens {
-			maxDens = d
-		}
-		if tp > maxTemp {
-			maxTemp = tp
-		}
-		if tr < minTrans {
-			minTrans = tr
-		}
+		maxDens = max(maxDens, d)
+		maxTemp = max(maxTemp, tp)
+		minTrans = min(minTrans, tr)
 	}
 	if maxDens <= 0.05 || maxTemp <= 0.05 {
 		t.Fatalf("expected positive smoke/fire temperature in 3D texture, got maxDens=%.4f maxTemp=%.4f", maxDens, maxTemp)
 	}
-	if minTrans >= 0.999 {
+	if !(minTrans < 0.999) {
 		t.Fatalf("expected directional self-shadowing transmittance < 1, got minTrans=%.4f", minTrans)
 	}
 
@@ -331,7 +325,7 @@ func TestGPULiquidDomainComputeObstacleResetAndFallback(t *testing.T) {
 			x := math.Float32frombits(binary.LittleEndian.Uint32(raw[i*32+0:]))
 			y := math.Float32frombits(binary.LittleEndian.Uint32(raw[i*32+4:]))
 			z := math.Float32frombits(binary.LittleEndian.Uint32(raw[i*32+8:]))
-			if math.IsNaN(float64(x)) || math.IsNaN(float64(y)) || math.IsNaN(float64(z)) || y < -0.51 || y > 0.51 {
+			if math.IsNaN(float64(x)) || math.IsNaN(float64(y)) || math.IsNaN(float64(z)) || y < -0.51 || !(y <= 0.51) {
 				t.Fatalf("particle %d out of bounds: (%v, %v, %v)", i, x, y, z)
 			}
 			sum += float64(y)
@@ -339,9 +333,7 @@ func TestGPULiquidDomainComputeObstacleResetAndFallback(t *testing.T) {
 			dy := float64(y - obsCenter[1])
 			dz := float64(z - obsCenter[2])
 			d := math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if d < minObsDist {
-				minObsDist = d
-			}
+			minObsDist = min(minObsDist, d)
 		}
 		return sum / float64(added), minObsDist
 	}
@@ -355,7 +347,7 @@ func TestGPULiquidDomainComputeObstacleResetAndFallback(t *testing.T) {
 		dev.Submit(enc.Finish())
 	}
 	y1, minObsDist := readParticles()
-	if y1 >= y0-0.02 {
+	if !(y1 < y0-0.02) {
 		t.Fatalf("GPU liquid did not fall under gravity: y0=%.4f y1=%.4f", y0, y1)
 	}
 	// Cell spacing is 1/8 = 0.125; sampled SDF push-out should keep particles out of the sphere core.
