@@ -96,7 +96,7 @@ type CameraRenderOptions struct {
 	Panorama CameraPanorama
 	// Hair traces fur as round fibers with a hair scattering model instead of as the rasterizer's ribbons. Nil keeps the ribbons, and scenes without fur render the same whatever it says. A render that traces fibers runs on the CPU and ignores Hardware and GPUDevice, whose shaders know only triangles, and is an error with Passes or LightGroups, which do not record it; every other option applies to it.
 	Hair *HairOptions
-	// PathGuiding learns where light comes from before rendering and sends part of the bounces there, which lowers the noise of scenes lit indirectly. Nil disables it. It works with every option but DirectOnly: training runs on the CPU when Hardware is set, adaptive sampling and sample plans count only the image's samples, and shadow catchers and light a random walk brings out of a surface are sampled as without it.
+	// PathGuiding learns where light comes from before rendering and sends part of the bounces there, which lowers the noise of scenes lit indirectly. Nil disables it. It works with every option but DirectOnly: training runs on the CPU when Hardware or GPUDevice is set, adaptive sampling and sample plans count only the image's samples, and shadow catchers and light a random walk brings out of a surface are sampled as without it.
 	PathGuiding *PathGuidingOptions
 }
 

@@ -97,10 +97,33 @@ func TestPathGuidingCostsLittleInTheOpen(t *testing.T) {
 	}
 }
 
+// guidingCases adds to passCases the camera, light and material options that bear on where paths go and how their emitters are weighed.
+func guidingCases(t *testing.T) []passCase {
+	t.Helper()
+	cases := passCases(t)
+	base := cases[0]
+	add := func(name string, set func(*Scene, *CameraRenderOptions)) {
+		c := passCase{name, cornerScene(), base.cam, base.opts}
+		set(c.scene, &c.opts)
+		cases = append(cases, c)
+	}
+	add("sobol", func(_ *Scene, o *CameraRenderOptions) { o.Sampler, o.Samples = CameraSamplerSobol, 8 })
+	add("shaped lights", func(s *Scene, _ *CameraRenderOptions) { s.Lights[0].Radius, s.Lights[1].Spread = 0.2, 1.5 })
+	add("linked lights", func(s *Scene, _ *CameraRenderOptions) {
+		s.Meshes[1].Layer, s.Lights[0].LightMask, s.Lights[1].LightMask = 2, 1, 2
+	})
+	add("fisheye", func(_ *Scene, o *CameraRenderOptions) { o.Panorama.Kind = PanoramaFisheyeEquidistant })
+	return cases
+}
+
 // TestPathGuidingUnbiased compares the mean of guided and unguided renders of scenes that cover the lobes, lights and path settings, without the clamps, which cut a noisier estimate more.
 func TestPathGuidingUnbiased(t *testing.T) {
 	inf := float32(math.Inf(1))
-	for _, c := range passCases(t) {
+	cases := guidingCases(t)
+	// Sampled directions find a light past the meshes its shadow mask leaves out, weighed like any other.
+	masked := passCase{"shadow mask", cornerScene(), cases[0].cam, cases[0].opts}
+	masked.scene.Meshes[3].Layer, masked.scene.Lights[1].ShadowMask = 4, 1
+	for _, c := range append(cases, masked) {
 		if c.opts.DirectOnly || c.opts.AdaptiveError > 0 || c.name == "lens" {
 			continue
 		}
@@ -153,7 +176,9 @@ func TestGuidedVertexUnbiased(t *testing.T) {
 	up := math3d.Vec3{Z: 1}
 	bright := func(l math3d.Vec3) float32 { return 1 + l.X + 0.5*l.Y*l.Z + 0.4*l.Z }
 	plastic := Material{BaseColor: math3d.Vec3{X: 0.6, Y: 0.6, Z: 0.6}, Roughness: 0.6, Clearcoat: 0.6, ClearcoatRoughness: 0.55, IOR: 1.5}
-	pane, soft, matte := plastic, plastic, plastic
+	pane, soft, matte, film := plastic, plastic, plastic, plastic
+	film.Specular = MaterialSpecular{Enabled: true, Factor: 1, Color: math3d.Vec3{X: 3, Y: 1, Z: 1}}
+	film.Iridescence = MaterialIridescence{Factor: 1, IOR: 2.2, ThicknessMaximum: 200}
 	pane.Transmission = 0.5
 	soft.Subsurface.Amount, soft.Subsurface.Color, soft.Subsurface.Radius = 0.7, [3]float32{1, 1, 1}, 0.4
 	soft.curvature = 1
@@ -176,7 +201,7 @@ func TestGuidedVertexUnbiased(t *testing.T) {
 		name   string
 		mat    Material
 		mapped bool
-	}{{"plastic", plastic, false}, {"transmissive", pane, false}, {"subsurface", soft, false}, {"thin subsurface", thin, false}, {"sheen", matte, false}, {"normal-mapped", plastic, true}, {"normal-mapped transmissive", pane, true}} {
+	}{{"plastic", plastic, false}, {"transmissive", pane, false}, {"subsurface", soft, false}, {"thin subsurface", thin, false}, {"sheen", matte, false}, {"normal-mapped", plastic, true}, {"film", film, false}, {"normal-mapped transmissive", pane, true}, {"normal-mapped film", film, true}} {
 		n := up
 		s := newSurface(&c.mat, c.mat.BaseColor, n.Dot(v))
 		var ms *microsurface
@@ -387,9 +412,9 @@ func TestPathGuidingDefaults(t *testing.T) {
 	assertImagesBitIdentical(t, off, renderPaths(t, doorGapScene(), doorGapCamera(), explicit))
 }
 
-// TestPathGuidingWithOtherOptions renders every pass case with guiding: the image must not depend on the workers, the run or the passes, the passes must add up to it, and a sample plan must replay an adaptive render.
+// TestPathGuidingWithOtherOptions renders every case with guiding: the image must not depend on the workers, the run or the passes, the passes must add up to it, and a sample plan must replay an adaptive render.
 func TestPathGuidingWithOtherOptions(t *testing.T) {
-	for _, c := range passCases(t) {
+	for _, c := range guidingCases(t) {
 		if c.opts.DirectOnly {
 			continue
 		}
@@ -565,5 +590,31 @@ func BenchmarkPathGuiding(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// TestPathGuidingOnRayQuery traces the image's rays with a ray-query device, which must follow the guide like the CPU does.
+func TestPathGuidingOnRayQuery(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+	if !sr.Device().SupportsRayQuery() || !sr.Device().SupportsCompute() {
+		t.Skip("software renderer lacks ray queries")
+	}
+	c := passCases(t)[0]
+	c.opts.Width, c.opts.Height, c.opts.Samples = 12, 9, 2
+	c.opts.PathGuiding = &PathGuidingOptions{TrainingSamples: 7, always: true}
+	cpu := renderPaths(t, c.scene, c.cam, c.opts)
+	c.opts.GPUDevice, c.opts.GPUWaiter = sr.Device(), sr
+	img := renderPaths(t, c.scene, c.cam, c.opts)
+	c.opts.PathGuiding = nil
+	plain := renderPaths(t, c.scene, c.cam, c.opts)
+	var total, delta, unguided float32
+	for i, p := range cpu.Pix {
+		total += p.Len()
+		delta += p.Sub(img.Pix[i]).Len()
+		unguided += p.Sub(plain.Pix[i]).Len()
+	}
+	if !(total > 0 && delta < 0.02*total && unguided > 5*delta) {
+		t.Errorf("radiance differs from the CPU's by %v of %v, by %v without guiding", delta, total, unguided)
 	}
 }

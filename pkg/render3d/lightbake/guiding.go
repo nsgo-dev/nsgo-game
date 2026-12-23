@@ -562,7 +562,13 @@ func (g *pathGuide) mixed(pdf float32, l math3d.Vec3) float32 {
 //go:noinline
 func (g *pathGuide) follows(throughput math3d.Vec3, rng *texelRNG) bool {
 	g.arrived = throughput
-	g.followed = g.chance > 0 && rng.float32() < g.chance
+	g.followed = false
+	if g.chance > 0 {
+		// The well spread numbers of the set opened for the direction are left to the direction: the choice comes from the independent stream, and the set, of which nothing was drawn yet, is opened again after it.
+		rng.open(setBSDF, 0)
+		g.followed = rng.float32() < g.chance
+		rng.open(setBSDF, 3)
+	}
 	return g.followed
 }
 
