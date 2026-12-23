@@ -10,6 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // halvesImage returns an 8x1 NRGBA image whose left four texels are left and right four are right.
@@ -140,15 +141,68 @@ func TestRenderCameraWithoutMapsKeepsMaterialsUntouched(t *testing.T) {
 
 // TestDecodeKTX2TexturesNamesTheTexture checks that a KTX2 texture the tracer cannot decode fails with an error naming its slot and texture, instead of rendering untextured.
 func TestDecodeKTX2TexturesNamesTheTexture(t *testing.T) {
-	var p scenemodel.Part
-	p.Material.EmissiveTexture = &scenemodel.Texture{Name: "textures/glow.ktx2", KTX2: &scenemodel.KTX2Data{Bytes: []byte("not a ktx2 file")}}
-	var mat Material
-	err := decodeKTX2Textures(&mat, &p, map[*scenemodel.Texture]image.Image{})
-	if err == nil || !strings.Contains(err.Error(), "emissive texture textures/glow.ktx2") {
-		t.Fatalf("decodeKTX2Textures error = %v, want one naming the emissive texture textures/glow.ktx2", err)
+	bad := func(name string) *scenemodel.Texture {
+		return &scenemodel.Texture{Name: name, KTX2: &scenemodel.KTX2Data{Bytes: []byte("not a ktx2 file")}}
 	}
-	if mat.EmissiveTexture != nil {
-		t.Fatal("an undecodable KTX2 texture left an image")
+	for _, tc := range []struct {
+		slot string
+		name string
+		set  func(*scenemodel.Part, *scenemodel.Texture)
+		get  func(*Material) image.Image
+	}{
+		{"emissive", "textures/glow.ktx2", func(p *scenemodel.Part, tex *scenemodel.Texture) { p.Material.EmissiveTexture = tex }, func(m *Material) image.Image { return m.EmissiveTexture }},
+		{"specular", "textures/spec.ktx2", func(p *scenemodel.Part, tex *scenemodel.Texture) { p.Material.SpecularTexture = tex }, func(m *Material) image.Image { return m.SpecularTexture }},
+		{"specular color", "textures/spec_color.ktx2", func(p *scenemodel.Part, tex *scenemodel.Texture) { p.Material.SpecularColorTexture = tex }, func(m *Material) image.Image { return m.SpecularColorTexture }},
+	} {
+		var p scenemodel.Part
+		tc.set(&p, bad(tc.name))
+		var mat Material
+		err := decodeKTX2Textures(&mat, &p, map[*scenemodel.Texture]image.Image{})
+		want := tc.slot + " texture " + tc.name
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("decodeKTX2Textures error = %v, want one naming %s", err, want)
+		}
+		if tc.get(&mat) != nil {
+			t.Fatalf("%s: an undecodable KTX2 texture left an image", tc.slot)
+		}
+	}
+}
+
+// TestPartMaterialSpecular checks that partMaterial copies KHR_materials_specular factors, textures and samplers from scenemodel.Material, for both opaque and transmissive parts, and leaves them zero when unset.
+func TestPartMaterialSpecular(t *testing.T) {
+	var plain scenemodel.Part
+	if m := partMaterial(&plain); m.Specular != (MaterialSpecular{}) || m.SpecularTexture != nil || m.SpecularColorTexture != nil || m.Samplers.Specular != nil || m.Samplers.SpecularColor != nil {
+		t.Fatalf("unset specular copied as %+v", m)
+	}
+	specImg := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	colImg := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	specSampler := render3d.SamplerOptions{MagFilter: gpu.FilterNearest, AddressU: gpu.AddressClampToEdge}
+	colSampler := render3d.SamplerOptions{MagFilter: gpu.FilterLinear, AddressV: gpu.AddressMirrorRepeat}
+	p := scenemodel.Part{
+		Material: scenemodel.Material{
+			Transmission: 1,
+			Specular: scenemodel.MaterialSpecular{
+				Enabled: true,
+				Factor:  0.4,
+				Color:   math3d.Vec3{X: 1, Y: 0.5, Z: 0.25},
+			},
+			SpecularTexture:      &scenemodel.Texture{Image: specImg, Sampler: specSampler},
+			SpecularColorTexture: &scenemodel.Texture{Image: colImg, Sampler: colSampler},
+		},
+	}
+	m := partMaterial(&p)
+	want := MaterialSpecular{Enabled: true, Factor: 0.4, Color: math3d.Vec3{X: 1, Y: 0.5, Z: 0.25}}
+	if m.Specular != want {
+		t.Fatalf("Specular = %+v, want %+v", m.Specular, want)
+	}
+	if m.SpecularTexture != specImg || m.SpecularColorTexture != colImg {
+		t.Fatalf("specular textures not copied")
+	}
+	if m.Samplers.Specular == nil || *m.Samplers.Specular != specSampler {
+		t.Fatalf("Samplers.Specular = %+v, want %+v", m.Samplers.Specular, specSampler)
+	}
+	if m.Samplers.SpecularColor == nil || *m.Samplers.SpecularColor != colSampler {
+		t.Fatalf("Samplers.SpecularColor = %+v, want %+v", m.Samplers.SpecularColor, colSampler)
 	}
 }
 

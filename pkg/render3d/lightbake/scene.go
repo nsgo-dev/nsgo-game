@@ -341,14 +341,19 @@ func partMaterial(p *scenemodel.Part) Material {
 		ClearcoatRoughness: p.Material.ClearcoatRoughness,
 		Transmission:       p.Material.Transmission,
 		IOR:                p.Material.IOR,
-		Emissive:           p.Material.Emissive,
-		DoubleSided:        p.Material.DoubleSided,
-		BevelRadius:        p.Material.Bevel.Radius,
-		BevelSamples:       p.Material.Bevel.Samples,
-		AORadius:           p.Material.AmbientOcclusion.Radius,
-		AOStrength:         p.Material.AmbientOcclusion.Strength,
-		AOSamples:          p.Material.AmbientOcclusion.Samples,
-		AOColor:            p.Material.AmbientOcclusion.Color,
+		Specular: MaterialSpecular{
+			Enabled: p.Material.Specular.Enabled,
+			Factor:  p.Material.Specular.Factor,
+			Color:   p.Material.Specular.Color,
+		},
+		Emissive:     p.Material.Emissive,
+		DoubleSided:  p.Material.DoubleSided,
+		BevelRadius:  p.Material.Bevel.Radius,
+		BevelSamples: p.Material.Bevel.Samples,
+		AORadius:     p.Material.AmbientOcclusion.Radius,
+		AOStrength:   p.Material.AmbientOcclusion.Strength,
+		AOSamples:    p.Material.AmbientOcclusion.Samples,
+		AOColor:      p.Material.AmbientOcclusion.Color,
 	}
 	sampler := func(t *scenemodel.Texture) *render3d.SamplerOptions {
 		s := t.Sampler
@@ -388,6 +393,14 @@ func partMaterial(p *scenemodel.Part) Material {
 	if t := p.Material.TransmissionTexture; t != nil {
 		mat.TransmissionTexture = t.Image
 		mat.Samplers.Transmission = sampler(t)
+	}
+	if t := p.Material.SpecularTexture; t != nil {
+		mat.SpecularTexture = t.Image
+		mat.Samplers.Specular = sampler(t)
+	}
+	if t := p.Material.SpecularColorTexture; t != nil {
+		mat.SpecularColorTexture = t.Image
+		mat.Samplers.SpecularColor = sampler(t)
 	}
 	mat.Triplanar = p.Material.Triplanar
 	if t := p.Material.DisplacementTexture; t != nil && p.Material.Shader == nil {
@@ -449,6 +462,8 @@ func decodeKTX2Textures(mat *Material, p *scenemodel.Part, cache map[*scenemodel
 		{"emissive", p.Material.EmissiveTexture, &mat.EmissiveTexture},
 		{"occlusion", p.Material.OcclusionTexture, &mat.OcclusionTexture},
 		{"transmission", p.Material.TransmissionTexture, &mat.TransmissionTexture},
+		{"specular", p.Material.SpecularTexture, &mat.SpecularTexture},
+		{"specular color", p.Material.SpecularColorTexture, &mat.SpecularColorTexture},
 		{"sheen color", p.Material.SheenColorTexture, &mat.SheenColorTexture},
 		{"sheen roughness", p.Material.SheenRoughnessTexture, &mat.SheenRoughnessTexture},
 		{"subsurface", p.Material.SubsurfaceTexture, &mat.SubsurfaceTexture},
