@@ -362,6 +362,14 @@ func TestWorldShiftOriginStaticCollidersAndSoftWorld(t *testing.T) {
 	sw.AddDistance(p0, p1, 1, 0)
 	sw.Attachments = append(sw.Attachments, RigidAttachment{Particle: p0, Body: nil, LocalAnchor: Vec3{X: ox, Y: 5, Z: oz}})
 	sw.Step(dt)
+	historyBefore := make(map[*Body]vec3d)
+	for _, b := range []*Body{tmBox, hfBox} {
+		h, ok := sw.findBodyHistory(b)
+		if !ok {
+			t.Fatalf("soft world has no pose history for body %d before shift", b.ID)
+		}
+		historyBefore[b] = h.pos
+	}
 
 	// Shift both rigid and soft worlds by (-100_000, 0, +100_000) in two cumulative steps.
 	delta1 := Vec3{X: -60_000, Y: 25, Z: 40_000}
@@ -370,6 +378,18 @@ func TestWorldShiftOriginStaticCollidersAndSoftWorld(t *testing.T) {
 	sw.ShiftOrigin(delta1)
 	w.ShiftOrigin(delta2)
 	sw.ShiftOrigin(delta2)
+
+	// The soft world's cached rigid-body poses move with the origin, so the next substep interpolation does not see a 100 km jump.
+	for b, before := range historyBefore {
+		h, ok := sw.findBodyHistory(b)
+		if !ok {
+			t.Fatalf("soft world lost pose history for body %d after shift", b.ID)
+		}
+		want := before.add(toVec3d(delta1)).add(toVec3d(delta2))
+		if d := h.pos.sub(want); math.Abs(d.x) > 1e-9 || math.Abs(d.y) > 1e-9 || math.Abs(d.z) > 1e-9 {
+			t.Fatalf("body %d history pos after shift = %+v, want %+v", b.ID, h.pos, want)
+		}
+	}
 
 	// Resting boxes must stay asleep across subsequent steps.
 	for step := range 20 {

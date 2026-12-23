@@ -343,8 +343,9 @@ func (sw *SoftWorld) ShiftOrigin(delta Vec3) {
 		sw.Particles[i].PrevPos = sw.Particles[i].PrevPos.Add(delta)
 	}
 	d64 := toVec3d(delta)
-	for i := range sw.bodyHistory {
-		sw.bodyHistory[i].pos = sw.bodyHistory[i].pos.add(d64)
+	for b, h := range sw.bodyHistory {
+		h.pos = h.pos.add(d64)
+		sw.bodyHistory[b] = h
 	}
 	for i := range sw.Attachments {
 		if sw.Attachments[i].Body == nil {
