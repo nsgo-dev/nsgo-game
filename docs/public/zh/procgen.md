@@ -120,7 +120,7 @@ g, err := procgen.WFC(random.New(seed), procgen.WFCConfig{Width: 32, Height: 24,
 
 坍缩过程中，路径约束保持可行走瓦片连通：已无法到达可行走区域的格子会去掉其可行走瓦片，而一旦失去就会把可行走区域分开的格子会去掉其他瓦片。因此 WFC 返回的关卡至少有一个可行走格子，并能通过 `Connected(rules.Walkable)`。设置 `AllowDisconnected` 可关闭该约束。
 
-`Fixed` 在求解前固定格子：每个格子列出它可取的瓦片，所以 `{X: 0, Y: 5}: {"door"}` 会在左边缘放一个入口。`Border` 以同样方式限制所有边缘格子，所以 `Border: []string{"wall"}` 会把关卡封闭起来；被固定的边缘格子只取两者都列出的瓦片。这些限制在第一次坍缩前就沿规则传播，所以 WFC 返回的每个关卡都满足它们，周围也符合规则；没有关卡能满足的限制返回 `ErrNoSolution`。不设置时，同一种子生成的关卡与以前相同。
+`Fixed` 在求解前固定格子：每个格子列出它可取的瓦片，所以 `{X: 0, Y: 5}: {"door"}` 会在左边缘放一个入口。`Border` 以同样方式限制所有边缘格子，所以 `Border: []string{"wall"}` 会把关卡封闭起来；边缘格子上的固定会替换那里的边界瓦片，所以下面的例子在四周是墙的关卡上开出一扇门。这些限制在第一次坍缩前就沿规则传播，所以 WFC 返回的每个关卡都满足它们，周围也符合规则；没有关卡能满足的限制返回 `ErrNoSolution`。
 
 ```go
 cfg := procgen.WFCConfig{Width: 32, Height: 24, Rules: rules, Border: []string{"wall"}, Fixed: map[procgen.Point][]string{{X: 16, Y: 0}: {"door"}}}
