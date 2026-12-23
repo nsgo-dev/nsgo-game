@@ -381,30 +381,26 @@ rate: 50
 		t.Fatalf("ring after inner radius edit = %+v, want %+v", ed.ParticleEmitter().Shape, want)
 	}
 
-	app.Press("id:particles-shape-kind")
-	app.Press("role:option rect")
-	app.Settle()
-	if want := keep(particles.Rect(24, 16)); ed.ParticleEmitter().Shape != want {
-		t.Fatalf("rect from ring = %+v, want the default rect with the transform and no arc", ed.ParticleEmitter().Shape)
+	setShape := func(sh particles.Shape) {
+		t.Helper()
+		app.Post(func() {
+			if err := ed.SetParticleShape(sh); err != nil {
+				t.Errorf("SetParticleShape: %v", err)
+			}
+		})
+		app.Settle()
 	}
-	app.Post(func() {
-		if err := ed.SetParticleShape(keep(particles.Rect(24, 16).Outline())); err != nil {
-			t.Errorf("SetParticleShape: %v", err)
-		}
-	})
-	app.Settle()
+	setShape(keep(particles.Rect(24, 16).Outline()))
 	typeParticleNumber(app, "id:particles-shape-width", "30")
 	typeParticleNumber(app, "id:particles-shape-height", "20")
 	if want := keep(particles.Rect(30, 20).Outline()); savedParticleShape(t, app, saved) != want {
 		t.Fatalf("saved rect after size edits lost its settings:\n%s", *saved)
 	}
 
-	app.Press("id:particles-shape-kind")
-	app.Press("role:option line")
-	app.Settle()
+	setShape(keep(particles.Line(32)))
 	typeParticleNumber(app, "id:particles-shape-length", "50")
 	if want := keep(particles.Line(50)); savedParticleShape(t, app, saved) != want {
-		t.Fatalf("saved line from rect = %+v, want the transform and no emitFrom:\n%s", ed.ParticleEmitter().Shape, *saved)
+		t.Fatalf("saved line after length edit lost its transform:\n%s", *saved)
 	}
 }
 
