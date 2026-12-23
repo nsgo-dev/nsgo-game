@@ -475,3 +475,39 @@ func TestCloth3DMeshKeepsGLTFMaterialPointers(t *testing.T) {
 		t.Fatalf("skirt cloth base color = %+v, want the animated red", got)
 	}
 }
+
+// TestCloth3DMeshAeroAndDamping checks that a mesh cloth blows its drag wind over its own triangles and keeps its damping, alone and as a contact group member.
+func TestCloth3DMeshAeroAndDamping(t *testing.T) {
+	built, err := buildSkirtScene(t, skirtCloth+"            wind: [3, 0, 0]\n            drag: 1.5\n            damping: 0.3\n", "")
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sw := built.Cloths["skirt"].SoftWorld
+	if sw.Wind != (physics3d.Vec3{}) || sw.Damping != 0.3 {
+		t.Fatalf("SoftWorld wind %v damping %v, want no constant wind and damping 0.3", sw.Wind, sw.Damping)
+	}
+	if len(sw.AeroSurfaces) != 1 || len(sw.AeroSurfaces[0].Triangles) == 0 || sw.AeroSurfaces[0].Drag != 1.5 || sw.AeroSurfaces[0].Wind != (physics3d.Vec3{X: 3}) {
+		t.Fatalf("AeroSurfaces = %+v, want one drag surface over the skirt", sw.AeroSurfaces)
+	}
+	for _, tri := range sw.AeroSurfaces[0].Triangles {
+		for _, i := range tri {
+			if i < 0 || i >= len(sw.Particles) {
+				t.Fatalf("aero triangle %v indexes past %d particles", tri, len(sw.Particles))
+			}
+		}
+	}
+
+	built, err = buildSkirtScene(t, skirtCloth+"            contactGroup: g\n            wind: [3, 0, 0]\n            damping: 0.3\n", "")
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sw = built.Cloths["skirt"].SoftWorld
+	if sw.Damping != 0 || len(sw.AeroSurfaces) != 0 {
+		t.Fatalf("group SoftWorld damping %v aero %d, want 0 and none", sw.Damping, len(sw.AeroSurfaces))
+	}
+	for i, p := range sw.Particles {
+		if p.Damping != 0.3 || p.Wind != (physics3d.Vec3{X: 3}) {
+			t.Fatalf("group particle %d damping %v wind %v, want 0.3 and [3 0 0]", i, p.Damping, p.Wind)
+		}
+	}
+}
