@@ -283,3 +283,34 @@ layers:
 		})
 	}
 }
+
+func TestPathAgent3DWalksOnFromWhereGameCodeMovesIt(t *testing.T) {
+	nav := bakeFloorNavMesh3D(t)
+	run := startPatrol(t, patrolScene3D(`          path_agent: {version: 1, maxSpeed: 3}
+`), nav)
+	if !run.built.PathAgentMoveTo3D("guard", math3d.Vec3{X: 4, Z: -4}) {
+		t.Fatal("PathAgentMoveTo3D returned false")
+	}
+	dt := time.Second / 60
+	for range 30 {
+		run.built.Step(dt)
+	}
+	// Teleport the guard the way game code would, then keep stepping.
+	teleport := math3d.Vec3{X: -4, Z: 4}
+	bo := run.built.Object("guard")
+	bo.Doc.X, bo.Doc.Y, bo.Doc.PosZ = teleport.X, teleport.Y, teleport.Z
+	bo.Sync()
+	run.built.Step(dt)
+	if got := guardPos(run.built); horizDist(got, teleport) > 0.2 {
+		t.Fatalf("guard at %v one step after the teleport, want near %v", got, teleport)
+	}
+	for range 60 * 10 {
+		run.built.Step(dt)
+		if len(run.arrived) > 0 {
+			break
+		}
+	}
+	if len(run.arrived) != 1 || horizDist(guardPos(run.built), math3d.Vec3{X: 4, Z: -4}) > 0.5 {
+		t.Fatalf("arrived events %+v at %v, want one at (4, 0, -4)", run.arrived, guardPos(run.built))
+	}
+}
