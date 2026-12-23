@@ -338,7 +338,7 @@ func UploadFogVolumeDensityTexture(cx *core.Scope, dev *gpu.Device, label string
 	return tex, nil
 }
 
-// fogDensityTrackIDs maps each texture UploadFogVolumeDensityTexture returned to its resource registry entry, so CloseFogVolumeDensityTexture can untrack it.
+// fogDensityTrackIDs maps each texture UploadFogVolumeDensityTexture returned to its resource registry entry, so CloseFogVolumeDensityTexture can untrack it: gpu.Texture has no close hook that could (https://github.com/nsgo-dev/nsgo/issues/5334); once it has one, the hook can untrack the texture and this map can go.
 var fogDensityTrackIDs sync.Map
 
 // CloseFogVolumeDensityTexture closes tex, a texture [UploadFogVolumeDensityTexture] returned, and removes it from [ResourceSummary] and [Resources]. It is a no-op for a nil tex and safe to call again after the first close.

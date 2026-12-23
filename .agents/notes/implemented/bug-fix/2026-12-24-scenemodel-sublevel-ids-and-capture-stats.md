@@ -22,5 +22,5 @@ Two `pkg/scenemodel` tests failed on main. `TestBuiltSubLevelRemapsMeshMaterialI
 ## Consequences
 
 - Closing a `Renderer` with density fog volumes, or closing a density texture with `CloseFogVolumeDensityTexture`, no longer inflates `RenderStats`, `ResourceSummary` and frame captures. A bare `gpu.Texture.Close` still leaves the entry until NSGo #5334 lands.
-- Objects that take a fresh MeshID on every build (skinned primitives, lightmap UV2, generated LODs, deformed geometry) still raise `Built.Meshes` on each data layer reload.
+- Objects that take a fresh MeshID on every build (skinned primitives, lightmap UV2, generated LODs, deformed geometry) still raise `Built.Meshes` on each data layer reload; a `Renderer` frees their GPU meshes on unload, so only the count grows ([2026-12-24-scenemodel-fresh-meshids-across-reloads.md](2026-12-24-scenemodel-fresh-meshids-across-reloads.md)).
 - `pkg/render3d/resources_counts_test.go` closes an unscoped density texture twice and checks the summary returns to its baseline.

@@ -499,3 +499,190 @@ func TestRendererFollowsDataLayers(t *testing.T) {
 		t.Fatalf("renderer made after the load draws %d items after the unload, want %d", stats.TotalItems, base.TotalItems)
 	}
 }
+
+const dataLayerFreshMeshYAML = `version: 4
+dataLayers:
+  - name: ruins
+    state: unloaded
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: box
+      - id: j_left
+        x: -1
+      - id: j_right
+        x: 1
+      - id: bent
+        dataLayers: [ruins]
+        mesh: box
+        x: 3
+        deform: [{kind: bend, angle: 90}]
+      - id: skinned
+        dataLayers: [ruins]
+        mesh: box
+        x: -3
+        skin:
+          joints: [j_left, j_right]
+      - id: crate
+        dataLayers: [ruins]
+        mesh: sphere
+        "y": 2
+`
+
+// TestRendererFreesFreshMeshIDsAcrossDataLayerReloads reloads a data layer whose deformed and envelope-skinned boxes take a fresh MeshID on every build: Built.Meshes rises with each load, while the Renderer frees their GPU meshes on each unload, so its live resources and RenderStats come back to the same totals every cycle.
+func TestRendererFreesFreshMeshIDsAcrossDataLayerReloads(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(dataLayerFreshMeshYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.BuildWith(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{}), scenemodel.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr := gpu.NewSoftwareRenderer(32, 24, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "fresh-ids"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 4, Z: 12}, math3d.DegToRad(60), 4.0/3.0, 0.1, 100)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	prepare := func() render3d.RenderStats {
+		t.Helper()
+		stats, err := r.PrepareScene(cam)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stats
+	}
+	meshID := func(id string) uint32 {
+		t.Helper()
+		for _, d := range built.Drawables {
+			if d.Object == id {
+				return d.Parts[0].MeshID
+			}
+		}
+		t.Fatalf("no drawable for %q", id)
+		return 0
+	}
+	prepare()
+
+	type frame struct {
+		res                       render3d.GPUResourceSummary
+		bufferBytes, textureBytes uint64
+	}
+	var firstLoaded, firstUnloaded frame
+	for cycle := range 4 {
+		meshes := built.Meshes
+		if err := built.SetDataLayer("ruins", sceneformat.DataLayerActive); err != nil {
+			t.Fatalf("cycle %d load: %v", cycle, err)
+		}
+		stats := prepare()
+		if r.DrawableCount() != 4 || len(built.Skins) != 1 {
+			t.Fatalf("cycle %d loaded: DrawableCount %d, %d skins, want 4 and 1", cycle, r.DrawableCount(), len(built.Skins))
+		}
+		loaded := frame{render3d.ResourceSummary(), stats.BufferBytes, stats.TextureBytes}
+		bent, skinned := meshID("bent"), meshID("skinned")
+		if int(bent) < meshes || int(skinned) < meshes || bent == skinned {
+			t.Fatalf("cycle %d: bent and skinned MeshIDs %d and %d, want two fresh ones from %d", cycle, bent, skinned, meshes)
+		}
+		if cycle > 0 && built.Meshes != meshes+2 {
+			t.Fatalf("cycle %d: Meshes %d after the reload, want %d (two fresh IDs, the sphere's kept)", cycle, built.Meshes, meshes+2)
+		}
+		if err := built.SetDataLayer("ruins", sceneformat.DataLayerUnloaded); err != nil {
+			t.Fatalf("cycle %d unload: %v", cycle, err)
+		}
+		stats = prepare()
+		if r.DrawableCount() != 1 || len(built.Skins) != 0 {
+			t.Fatalf("cycle %d unloaded: DrawableCount %d, %d skins, want 1 and 0", cycle, r.DrawableCount(), len(built.Skins))
+		}
+		unloaded := frame{render3d.ResourceSummary(), stats.BufferBytes, stats.TextureBytes}
+		if unloaded.res.BufferBytes >= loaded.res.BufferBytes || unloaded.bufferBytes >= loaded.bufferBytes {
+			t.Fatalf("cycle %d: buffer bytes %d (renderer %d) after the unload, want below the loaded %d (%d)", cycle, unloaded.res.BufferBytes, unloaded.bufferBytes, loaded.res.BufferBytes, loaded.bufferBytes)
+		}
+		// The first cycle also makes the pipelines and scratch buffers the layer's objects need, which stay.
+		if cycle == 0 {
+			firstLoaded, firstUnloaded = loaded, unloaded
+		} else if loaded != firstLoaded || unloaded != firstUnloaded {
+			t.Fatalf("cycle %d: loaded %+v and unloaded %+v, want the first cycle's %+v and %+v", cycle, loaded, unloaded, firstLoaded, firstUnloaded)
+		}
+	}
+}
+
+// TestSetDataLayerKeepsMeshIDsGeometryChangedAndSoftBodiesGaveOut checks that objects SetDataLayer loads never take a MeshID that GeometryChanged or BuildSoftBodies already gave a part, which raise Built.Meshes without the builder's own numbering.
+func TestSetDataLayerKeepsMeshIDsGeometryChangedAndSoftBodiesGaveOut(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+dataLayers:
+  - name: extra
+    state: unloaded
+layers:
+  - name: world
+    objects:
+      - id: plain
+        mesh: box
+      - id: edited
+        mesh: box
+        x: 2
+      - id: soft
+        mesh: box
+        x: 4
+        softBody3d: {mode: shapeMatching}
+      - id: crate
+        dataLayers: [extra]
+        mesh: sphere
+        x: -2
+      - id: bent
+        dataLayers: [extra]
+        mesh: box
+        x: -4
+        deform: [{kind: bend, angle: 90}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.BuildWith(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{}), scenemodel.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawable := func(id string) *scenemodel.Drawable {
+		t.Helper()
+		for _, d := range built.Drawables {
+			if d.Object == id {
+				return d
+			}
+		}
+		t.Fatalf("no drawable for %q", id)
+		return nil
+	}
+	edited := drawable("edited")
+	edited.Parts[0].Mesh.Positions = slices.Clone(edited.Parts[0].Mesh.Positions)
+	built.GeometryChanged(edited)
+	if _, err := scenemodel.BuildSoftBodies(built, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"edited", "soft"} {
+		if got := drawable(id).Parts[0].MeshID; int(got) >= built.Meshes {
+			t.Fatalf("%q MeshID %d is not below Meshes %d", id, got, built.Meshes)
+		}
+	}
+	if err := built.SetDataLayer("extra", sceneformat.DataLayerActive); err != nil {
+		t.Fatal(err)
+	}
+	meshOf := make(map[uint32]*math3d.Vec3)
+	for _, d := range built.Drawables {
+		p := &d.Parts[0]
+		if int(p.MeshID) >= built.Meshes {
+			t.Fatalf("%q MeshID %d is not below Meshes %d", d.Object, p.MeshID, built.Meshes)
+		}
+		geom := &p.Mesh.Positions[0]
+		if prev, ok := meshOf[p.MeshID]; ok && prev != geom {
+			t.Fatalf("MeshID %d names two meshes, one of them %q's", p.MeshID, d.Object)
+		}
+		meshOf[p.MeshID] = geom
+	}
+	if len(meshOf) != 5 {
+		t.Fatalf("%d distinct MeshIDs, want 5 (the shared box, edited, soft, crate and bent)", len(meshOf))
+	}
+}
