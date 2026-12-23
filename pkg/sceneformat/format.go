@@ -1715,6 +1715,8 @@ type ObjectDoc struct {
 	Array *ArrayDoc `yaml:"array,omitempty"`
 	// MorphWeights optionally sets the morph target weights of the meshes Model draws, keyed by target name (from the glTF mesh's extras.targetNames) or by target index ("0", "1", ...); a target it does not name keeps the weight the glTF file gives it. Each weight applies to every drawn mesh that has that target, and package scenemodel reports a key that no drawn mesh has. It requires Model, and every weight must be finite. Version 4.
 	MorphWeights map[string]float32 `yaml:"morphWeights,omitempty"`
+	// NodeMasks optionally overrides the 3D light and shadow render-layer bitmasks of named glTF nodes of Model, keyed by glTF node name. Each field (lightMask, shadowMask) is inherited independently by descendant nodes, falling back to the object's Layers (or layer 1 when 0) when unset. It requires Model, cannot be combined with ModelMesh, and package scenemodel reports a key that names no node in the model. Version 4.
+	NodeMasks map[string]NodeMasksDoc `yaml:"nodeMasks,omitempty"`
 	// ModelLights, when true, adds a 3D light for every node of Model that carries a KHR_lights_punctual light, attached to that node so it moves and turns with the object: with ModelNode only the lights in that node's subtree, and with ModelMesh none. Shadows stay off. It requires Model. Version 4.
 	ModelLights bool `yaml:"modelLights,omitempty"`
 	// ModelLightIntensity multiplies the intensity of every light ModelLights adds; nil means 1. glTF light intensities are photometric (candela for point and spot lights, lux for directional ones) while a scene light's intensity is a unitless scale, so this adapts an exporter's units to the scene. It requires Model and must be finite and non-negative. Version 4.
@@ -1913,6 +1915,8 @@ type ObjectOverride struct {
 	Array *ArrayDoc `yaml:"array,omitempty"`
 	// MorphWeights replaces the object's whole morph target weight map; an empty map clears it. Version 4.
 	MorphWeights *map[string]float32 `yaml:"morphWeights,omitempty"`
+	// NodeMasks replaces the object's whole per-node 3D light/shadow mask map; an empty map clears it. Version 4.
+	NodeMasks *map[string]NodeMasksDoc `yaml:"nodeMasks,omitempty"`
 	// ModelLights replaces whether the object adds the KHR_lights_punctual lights of its model.
 	ModelLights *bool `yaml:"modelLights,omitempty"`
 	// ModelLightIntensity replaces the multiplier of the object's model light intensities.
@@ -2948,6 +2952,7 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		o.Path3D != nil ||
 		o.Tint != "" ||
 		len(o.MorphWeights) > 0 ||
+		len(o.NodeMasks) > 0 ||
 		o.LightMask != nil ||
 		o.ClipChildren != "" ||
 		o.CanvasGroup != nil ||
@@ -3706,6 +3711,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 		return err
 	}
 	if err := validateMorphWeights(version, path, where, o.MorphWeights); err != nil {
+		return err
+	}
+	if err := validateNodeMasks(version, path, where, o.NodeMasks); err != nil {
 		return err
 	}
 	if err := validateShaderParams(version, path, where, o.ShaderParams); err != nil {
@@ -4855,11 +4863,16 @@ func checkModelRefs(p []string, where string, o *ObjectDoc) error {
 			return fieldErr(at(p, "modelMesh"), "sceneformat: %s modelMesh %q requires model", where, o.ModelMesh)
 		case len(o.MorphWeights) > 0:
 			return fieldErr(at(p, "morphWeights"), "sceneformat: %s morphWeights requires model", where)
+		case len(o.NodeMasks) > 0:
+			return fieldErr(at(p, "nodeMasks"), "sceneformat: %s nodeMasks requires model", where)
 		case o.ModelLights:
 			return fieldErr(at(p, "modelLights"), "sceneformat: %s modelLights requires model", where)
 		case o.ModelLightIntensity != nil:
 			return fieldErr(at(p, "modelLightIntensity"), "sceneformat: %s modelLightIntensity requires model", where)
 		}
+	}
+	if o.ModelMesh != "" && len(o.NodeMasks) > 0 {
+		return fieldErr(at(p, "nodeMasks"), "sceneformat: %s nodeMasks cannot be combined with modelMesh", where)
 	}
 	if o.Occluder != nil && o.Occluder.Mode == OccluderModel && o.Mesh == "" && o.Model == "" {
 		return fieldErr(at(p, "occluder", "mode"), "sceneformat: %s occluder mode %q requires mesh or model", where, OccluderModel)
@@ -4900,6 +4913,49 @@ func validateMorphWeights(version int, p []string, where string, weights map[str
 		}
 		if !isFinite(weights[name]) {
 			return fieldErr(at(mp, name), "sceneformat: %s morphWeights %q weight %v must be finite", where, name, weights[name])
+		}
+	}
+	return nil
+}
+
+// NodeMasksDoc overrides the 3D light and shadow render-layer bitmasks for a glTF node (and its descendants) of a model object (ObjectDoc.NodeMasks). Version 4.
+type NodeMasksDoc struct {
+	// LightMask overrides the 32-bit 3D render-layer bitmask matched against lights' LightMask for this node and its descendants; nil inherits the nearest ancestor's LightMask (falling back to the object's Layers, or layer 1 when 0). Must be non-zero when set.
+	LightMask *uint32 `yaml:"lightMask,omitempty" schema:"minimum=1"`
+	// ShadowMask overrides the 32-bit 3D render-layer bitmask matched against lights' ShadowMask for this node and its descendants; nil inherits the nearest ancestor's ShadowMask (falling back to the object's Layers, or layer 1 when 0). Must be non-zero when set.
+	ShadowMask *uint32 `yaml:"shadowMask,omitempty" schema:"minimum=1"`
+}
+
+// Clone returns a deep copy of n.
+func (n NodeMasksDoc) Clone() NodeMasksDoc {
+	return NodeMasksDoc{
+		LightMask:  clonePtr(n.LightMask),
+		ShadowMask: clonePtr(n.ShadowMask),
+	}
+}
+
+// validateNodeMasks checks an object's or override's per-node 3D light/shadow masks, found at path p: version 4, non-empty node names, and at least one non-zero mask per entry. Whether each key names a node in the model is checked by package scenemodel, which loads it.
+func validateNodeMasks(version int, p []string, where string, nodeMasks map[string]NodeMasksDoc) error {
+	if nodeMasks == nil {
+		return nil
+	}
+	mp := at(p, "nodeMasks")
+	if version < 4 {
+		return fieldErr(mp, "sceneformat: %s: nodeMasks needs version 4, not %d", where, version)
+	}
+	for _, name := range slices.Sorted(maps.Keys(nodeMasks)) {
+		if strings.TrimSpace(name) == "" {
+			return fieldErr(mp, "sceneformat: %s nodeMasks contains an empty node name", where)
+		}
+		entry := nodeMasks[name]
+		if entry.LightMask == nil && entry.ShadowMask == nil {
+			return fieldErr(at(mp, name), "sceneformat: %s nodeMasks %q must set lightMask or shadowMask", where, name)
+		}
+		if entry.LightMask != nil && *entry.LightMask == 0 {
+			return fieldErr(at(mp, name, "lightMask"), "sceneformat: %s nodeMasks %q lightMask must be non-zero", where, name)
+		}
+		if entry.ShadowMask != nil && *entry.ShadowMask == 0 {
+			return fieldErr(at(mp, name, "shadowMask"), "sceneformat: %s nodeMasks %q shadowMask must be non-zero", where, name)
 		}
 	}
 	return nil

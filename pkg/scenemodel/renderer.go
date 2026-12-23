@@ -4456,6 +4456,7 @@ func canInstanceTogetherDraw(a, b render3d.ResolvedDraw) bool {
 		a.MeshID == b.MeshID &&
 		a.Blend == b.Blend &&
 		a.Layer == b.Layer &&
+		a.EffectiveLightLayer() == b.EffectiveLightLayer() &&
 		a.Fade == b.Fade &&
 		a.InvertDither == b.InvertDither
 }
@@ -5364,6 +5365,8 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				Shadow:            d.Shadow,
 				NoReceiveShadow:   d.NoReceiveShadow || p.NoReceiveShadow || p.Material.NoReceiveShadow,
 				Layer:             d.Node.Layer,
+				LightMask:         d.LightMask,
+				ShadowMask:        d.ShadowMask,
 				RenderOrder:       nodeEffectiveRenderOrder(d.Node),
 				ExtraCullMargin:   d.ExtraCullMargin,
 				SkipOcclusion:     d.SkipOcclusion,
@@ -5662,7 +5665,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 			}
 		}
 		world := drawableWorldMatrix(d)
-		u := drawUniform(d, p, rd.Layer, rd.Fade)
+		u := drawUniform(d, p, rd.EffectiveLightLayer(), rd.Fade)
 		u.InvertDither = rd.InvertDither
 		var drawEncoded []byte
 		if pr.trans {

@@ -633,11 +633,22 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 						e.Set(reflect.ValueOf([]sceneformat.DeformDoc{{Kind: sceneformat.DeformTwist, Angle: 10}}))
 					}
 				case reflect.Map:
-					// MorphWeights requires a model, so only the variants that name one set it.
-					if look["model"] == "" {
-						continue
+					switch e.Type() {
+					case reflect.TypeFor[map[string]float32]():
+						// MorphWeights requires a model, so only the variants that name one set it.
+						if look["model"] == "" {
+							continue
+						}
+						e.Set(reflect.ValueOf(map[string]float32{"0": 0.5}))
+					case reflect.TypeFor[map[string]sceneformat.NodeMasksDoc]():
+						// NodeMasks requires a model without modelMesh.
+						if look["model"] == "" || look["modelMesh"] != "" {
+							continue
+						}
+						e.Set(reflect.ValueOf(map[string]sceneformat.NodeMasksDoc{
+							"Head": {LightMask: sceneformat.Uint32(2)},
+						}))
 					}
-					e.Set(reflect.ValueOf(map[string]float32{"0": 0.5}))
 				case reflect.Float32:
 					if v, ok := look[key]; ok && v == "" {
 						continue

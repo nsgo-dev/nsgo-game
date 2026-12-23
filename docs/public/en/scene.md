@@ -574,7 +574,6 @@ render:
 
 - **Fields**: `resolution` is `[width, height]` in positive pixels; `pixelAspect` is the finite positive pixel width-to-height ratio (defaults to `1` for square pixels); `fps` is the finite positive frame rate; `frameRange` is an optional inclusive `[start, end]` frame range (`start <= end`). Unknown fields are rejected; `Clone` deep-copies `render`, `Resolve` inherits `render` from the base scene and replaces the block when overridden, and 3-way `Merge` merges each field individually.
 - **Headless defaults**: `scenemodel.RenderImage`, `scenemodel.NewImageRenderer`, and `go tool game render` default to `render.resolution` and `render.pixelAspect` (`EffectiveAspect = width * pixelAspect / height`) when no explicit `Width`/`Height`, `PixelAspect`, or `-size` override is given.
-
 ## Default glTF animations in scene files
 
 A 3D object with `model` accepts the built-in `gltfAnimation` component (`sceneformat.GLTFAnimationComponentName`) to name one or more glTF animation clips that pose the model at build time and advance in play mode:
@@ -593,3 +592,22 @@ A 3D object with `model` accepts the built-in `gltfAnimation` component (`scenef
 
 - **Fields**: `clip` (required on scene objects) accepts either a single clip name (`Idle`) or a non-empty list of unique clip names (`[Idle, FaceBlink]`) played together; `loop` wraps each clip at its end (defaults to `true`); `speed` is a finite `float32`-range playback speed multiplier (defaults to `1`, negative plays in reverse); `autoPlay` starts playback automatically in play mode (defaults to `true`); `startTime` sets the initial clip time in seconds (`>= 0`, defaults to `0`, or each clip's duration when omitted with `loop: false` and `speed < 0`). Unknown fields, null/empty/duplicate clip names, non-finite or out-of-range values, and negative `startTime` are refused.
 - **Evaluation and validation**: `scenemodel.Build` validates every named clip against the loaded glTF model (failing with the list of available clip names when unknown), evaluates the clips on the model's skins, node transforms, morph weights, and animation pointers at `startTime` so still renders immediately show the initial pose, and keeps untouched targets intact so clips driving different targets (such as a skeleton clip plus a face morph clip) compose cleanly. Advance playback with `Built.StepAnimations(dt)` (called automatically in 3D editor play mode) or seek deterministically with `Built.SeekTime(t)`.
+
+## Per-node light and shadow masks on models
+
+Version 4 YAML scenes accept an optional `nodeMasks` map (`ObjectDoc.NodeMasks`, `map[string]sceneformat.NodeMasksDoc`) on model objects (with `model`, not `modelMesh`) to assign independent 32-bit 3D light and shadow render-layer bitmasks per glTF node without splitting an animated model into separate scene objects:
+
+```yaml
+- id: character
+  model: models/character.glb
+  layers: 1
+  nodeMasks:
+    Head:
+      lightMask: 2
+      shadowMask: 4
+    Hair:
+      shadowMask: 8
+```
+
+- **Inheritance**: each field (`lightMask`, `shadowMask`) is inherited independently by descendant glTF nodes, falling back to the object's `layers` (or layer 1 when `0`) when unset; camera visibility continues to follow `layers`.
+- **Validation and overrides**: requires scene version 4+ and `model` (incompatible with `modelMesh`), rejects unknown fields, empty node names, empty entries, and `0` masks, and fails `scenemodel.Build` with a `*sceneformat.FieldError` when a key names no node in the model. In an `ObjectOverride`, `nodeMasks` replaces the whole map and `{}` clears it.

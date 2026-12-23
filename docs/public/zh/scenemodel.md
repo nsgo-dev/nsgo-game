@@ -61,7 +61,7 @@ layers:
 | `holdout` | 版本 4。在路径追踪图像中把该对象抠除，摄像机看到它的地方为透明黑色，但它仍会照亮其余物体并向其投射阴影。 |
 | `shadowCatcher` | 版本 4。在路径追踪图像中只显示落在该对象上的阴影，以黑色加 alpha 表示。不能与 `holdout` 同时使用。 |
 | `castShadow` | 版本 4。逐对象阴影投射模式：`on`（省略时的默认值）、`off`（主通道绘制、不投射阴影）、`doubleSided`（阴影通道禁用背面剔除）或 `only`（仅投射阴影、主通道不绘制）。材质为混合的部件不投射阴影，`cutout` 与 `hash` 部件投射的阴影带有主通道丢弃的镂空。 |
-| `layers` | 版本 4。写入对象 `scene3d.Node.Layer` 及其可绘制节点的 32 位渲染图层位掩码（0 默认为图层 0 / `scene3d.LayerDefault`），用于与 `Renderer.SetLayerMask`、`light.lightMask` 和 `light.shadowMask` 匹配。 |
+| `layers` | 版本 4。写入对象 `scene3d.Node.Layer` 及其可绘制节点的 32 位渲染图层位掩码（0 默认为图层 0 / `scene3d.LayerDefault`），用于与 `Renderer.SetLayerMask`、`light.lightMask` 和 `light.shadowMask` 匹配。对于 `model` 对象（未设置 `modelMesh`），可选的 `nodeMasks` 可按 glTF 节点名独立覆盖 `lightMask` 与/或 `shadowMask`（非零 `uint32`，由后代节点各自继承），同时摄像机可见性仍保持在 `layers` 上。 |
 | `visibilityRange` | 版本 4。按距离剔除及可选的屏幕门抖动淡出（`begin`、`end`、`beginMargin`、`endMargin`、`fade`：`disabled` / `self` / `dependencies`）。`parent` 指定替换该对象的 HLOD 代理：两者都需要 `fade: dependencies`，代理的 `begin` 须大于 0，对象不能再写 `end` 或 `endMargin`。对象的淡出区间就是代理的淡入区间，两者都从代理包围盒中心量距离，因此在该区间外恰好只绘制其中之一，区间内两者抖动互补的像素。 |
 | `skipOcclusion` | 版本 4。设为 `true` 时豁免 CPU 软件遮挡剔除。 |
 | `extraCullMargin` | 版本 4。按该距离向外扩展世界空间 AABB 进行视锥与遮挡剔除（例如顶点偏移或骨骼动画包围盒）。 |

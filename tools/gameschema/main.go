@@ -131,6 +131,7 @@ var sceneV4Fields = map[string]bool{
 	"SkipOcclusion":       true,
 	"ExtraCullMargin":     true,
 	"MorphWeights":        true,
+	"NodeMasks":           true,
 	"Deform":              true,
 	"Subdivide":           true,
 	"ModelLights":         true,

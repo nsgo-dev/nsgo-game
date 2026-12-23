@@ -790,6 +790,8 @@ func validateOverrides(version int, path []string, where string, ovs map[string]
 				return fieldErr(at(op, "array"), "sceneformat: %s: array needs version 4, not %d", owhere, version)
 			case ov.MorphWeights != nil:
 				return fieldErr(at(op, "morphWeights"), "sceneformat: %s: morphWeights needs version 4, not %d", owhere, version)
+			case ov.NodeMasks != nil:
+				return fieldErr(at(op, "nodeMasks"), "sceneformat: %s: nodeMasks needs version 4, not %d", owhere, version)
 			case ov.Deform != nil:
 				return fieldErr(at(op, "deform"), "sceneformat: %s: deform needs version 4, not %d", owhere, version)
 			case ov.Subdivide != nil:
@@ -864,6 +866,13 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 			o.MorphWeights = nil
 		} else {
 			o.MorphWeights = maps.Clone(*ov.MorphWeights)
+		}
+	}
+	if ov.NodeMasks != nil {
+		if len(*ov.NodeMasks) == 0 {
+			o.NodeMasks = nil
+		} else {
+			o.NodeMasks = cloneNodeMasks(*ov.NodeMasks)
 		}
 	}
 	setValue(&o.ModelLights, ov.ModelLights)
@@ -1230,6 +1239,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.Visible = clonePtr(o.Visible)
 	out.ReceiveShadow = clonePtr(o.ReceiveShadow)
 	out.MorphWeights = maps.Clone(o.MorphWeights)
+	out.NodeMasks = cloneNodeMasks(o.NodeMasks)
 	out.ShaderParams = o.ShaderParams.Clone()
 	out.VisibilityLayers = slices.Clone(o.VisibilityLayers)
 	out.LightMask = clonePtr(o.LightMask)
@@ -1307,6 +1317,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.ModelMesh = clonePtr(ov.ModelMesh)
 		c.Array = clonePtr(ov.Array)
 		c.MorphWeights = cloneMorphWeightsPtr(ov.MorphWeights)
+		c.NodeMasks = cloneNodeMasksPtr(ov.NodeMasks)
 		c.ModelLights = clonePtr(ov.ModelLights)
 		c.ModelLightIntensity = clonePtr(ov.ModelLightIntensity)
 		c.GridMap = clonePtr(ov.GridMap)

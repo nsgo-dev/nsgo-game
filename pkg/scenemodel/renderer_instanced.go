@@ -84,7 +84,7 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 		gp.meshSlot, gp.hasMesh = meshSlot, true
 		gi.parts = append(gi.parts, gp)
 		last := &gi.parts[len(gi.parts)-1]
-		u := drawUniform(d, p, d.Node.Layer, 1)
+		u := drawUniform(d, p, d.EffectiveLightLayer(), 1)
 		drawBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 			Label:    fmt.Sprintf("%s.instanced.draw.%d.%d", r.label, slot, pi),
 			Size:     render3d.PBRDrawUniformSize,
@@ -322,7 +322,7 @@ func (r *Renderer) prepareInstanced(cam *scene3d.Camera, layerMask uint32, probe
 				if err := r.ensureFoliagePipelines(r.shading, gi.pipelineIDs(gp)...); err != nil {
 					return err
 				}
-				u := drawUniform(d, gp.part, layer, fade)
+				u := drawUniform(d, gp.part, d.EffectiveLightLayer(), fade)
 				drawEncoded := encodeDrawUniform(&u, &gp.part.Material, r.drawScratch[:])
 				r.tagDecalOwner(drawEncoded, d.Object, he.isBase)
 				if err := r.rebindFoliageDraw(&gp.draw, gp.animBuf, tex0, tex1, skyTex); err != nil {

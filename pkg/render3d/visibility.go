@@ -281,7 +281,7 @@ func ShouldCastShadow(item DrawItem, shadowMask uint32) bool {
 	if !item.Shadow.CastsShadow() || len(item.LODs) > 0 && item.LODs[0].Hidden {
 		return false
 	}
-	return LightMatchesLayer(shadowMask, item.Layer)
+	return LightMatchesLayer(shadowMask, item.EffectiveShadowLayer())
 }
 
 // bayer4x4 holds the 4x4 ordered Bayer matrix values in [0, 15], matching

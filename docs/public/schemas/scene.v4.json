@@ -6274,6 +6274,25 @@
       },
       "additionalProperties": false
     },
+    "NodeMasksDoc": {
+      "description": "NodeMasksDoc overrides the 3D light and shadow render-layer bitmasks for a glTF node (and its descendants) of a model object (ObjectDoc.NodeMasks). Version 4.",
+      "type": "object",
+      "properties": {
+        "lightMask": {
+          "description": "LightMask overrides the 32-bit 3D render-layer bitmask matched against lights' LightMask for this node and its descendants; nil inherits the nearest ancestor's LightMask (falling back to the object's Layers, or layer 1 when 0). Must be non-zero when set.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "shadowMask": {
+          "description": "ShadowMask overrides the 32-bit 3D render-layer bitmask matched against lights' ShadowMask for this node and its descendants; nil inherits the nearest ancestor's ShadowMask (falling back to the object's Layers, or layer 1 when 0). Must be non-zero when set.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      },
+      "additionalProperties": false
+    },
     "ObjectDoc": {
       "description": "ObjectDoc is one entity or visual object placed on a layer.",
       "type": "object",
@@ -6525,6 +6544,13 @@
             "type": "number",
             "minimum": -3.4028234663852886e+38,
             "maximum": 3.4028234663852886e+38
+          }
+        },
+        "nodeMasks": {
+          "description": "NodeMasks optionally overrides the 3D light and shadow render-layer bitmasks of named glTF nodes of Model, keyed by glTF node name. Each field (lightMask, shadowMask) is inherited independently by descendant nodes, falling back to the object's Layers (or layer 1 when 0) when unset. It requires Model, cannot be combined with ModelMesh, and package scenemodel reports a key that names no node in the model. Version 4.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/NodeMasksDoc"
           }
         },
         "modelLights": {
@@ -7617,6 +7643,13 @@
             "type": "number",
             "minimum": -3.4028234663852886e+38,
             "maximum": 3.4028234663852886e+38
+          }
+        },
+        "nodeMasks": {
+          "description": "NodeMasks replaces the object's whole per-node 3D light/shadow mask map; an empty map clears it. Version 4.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/NodeMasksDoc"
           }
         },
         "modelLights": {

@@ -11,9 +11,11 @@ import (
 //
 // A light reaches a surface when its light mask holds the surface's layer, whether light sampling, a caustic photon or a sampled ray connects the two; for a ray, the surface is the one it last scattered from. Between a light and such a surface only meshes in the light's shadow mask block it.
 type lightLinks struct {
-	// layers is each mesh's effective render layer, by material index.
+	// layers is each mesh's effective light-linking render layer, by material index.
 	layers []uint32
-	lights []lightLink
+	// shadowLayers is each mesh's effective shadow-linking render layer, by material index.
+	shadowLayers []uint32
+	lights       []lightLink
 	// shadows reports whether any light has blockers.
 	shadows bool
 }
@@ -26,9 +28,23 @@ type lightLink struct {
 }
 
 func newLightLinks(scene *Scene) *lightLinks {
-	k := &lightLinks{layers: make([]uint32, len(scene.Meshes)), lights: make([]lightLink, len(scene.Lights))}
+	k := &lightLinks{
+		layers:       make([]uint32, len(scene.Meshes)),
+		shadowLayers: make([]uint32, len(scene.Meshes)),
+		lights:       make([]lightLink, len(scene.Lights)),
+	}
 	for i := range scene.Meshes {
-		k.layers[i] = render3d.EffectiveLayer(scene.Meshes[i].Layer)
+		base := render3d.EffectiveLayer(scene.Meshes[i].Layer)
+		if m := scene.Meshes[i].LightMask; m != 0 {
+			k.layers[i] = m
+		} else {
+			k.layers[i] = base
+		}
+		if m := scene.Meshes[i].ShadowMask; m != 0 {
+			k.shadowLayers[i] = m
+		} else {
+			k.shadowLayers[i] = base
+		}
 	}
 	linked := false
 	for i := range scene.Lights {
@@ -36,6 +52,8 @@ func newLightLinks(scene *Scene) *lightLinks {
 		k.lights[i].lit = render3d.EffectiveLightMask(l.LightMask)
 		for _, layer := range k.layers {
 			linked = linked || !render3d.LightMatchesLayer(l.LightMask, layer)
+		}
+		for _, layer := range k.shadowLayers {
 			if !render3d.LightMatchesLayer(l.ShadowMask, layer) {
 				k.lights[i].blockers = l.ShadowMask
 				k.shadows = true
@@ -48,12 +66,20 @@ func newLightLinks(scene *Scene) *lightLinks {
 	return k
 }
 
-// layer returns the effective render layer of the mesh with material index mat, or 0 without links.
+// layer returns the effective light-linking render layer of the mesh with material index mat, or 0 without links.
 func (k *lightLinks) layer(mat int) uint32 {
 	if k == nil {
 		return 0
 	}
 	return k.layers[mat]
+}
+
+// shadowLayer returns the effective shadow-linking render layer of the mesh with material index mat, or 0 without links.
+func (k *lightLinks) shadowLayer(mat int) uint32 {
+	if k == nil {
+		return 0
+	}
+	return k.shadowLayers[mat]
 }
 
 // illuminates reports whether light i lights surfaces on layer.
@@ -80,7 +106,7 @@ func (k *lightLinks) carries(i int, glass, receiver uint32) bool {
 // nearestBlocker returns the closest triangle within [tMin, tMax] that blocks light i.
 func (rt *rayTracer) nearestBlocker(i int, r Ray, tMin, tMax float32) (Hit, bool) {
 	if b := rt.links.blockers(i); b != 0 {
-		return rt.bvh.intersectLayers(r, tMin, tMax, rt.links.layers, b, -1, false)
+		return rt.bvh.intersectLayers(r, tMin, tMax, rt.links.shadowLayers, b, -1, false)
 	}
 	return rt.bvh.intersectShadow(r, tMin, tMax)
 }
@@ -88,7 +114,7 @@ func (rt *rayTracer) nearestBlocker(i int, r Ray, tMin, tMax float32) (Hit, bool
 // lightOccluded reports whether any triangle within [tMin, tMax] blocks light i.
 func (rt *rayTracer) lightOccluded(i int, r Ray, tMin, tMax float32) bool {
 	if b := rt.links.blockers(i); b != 0 {
-		_, ok := rt.bvh.intersectLayers(r, tMin, tMax, rt.links.layers, b, -1, true)
+		_, ok := rt.bvh.intersectLayers(r, tMin, tMax, rt.links.shadowLayers, b, -1, true)
 		return ok
 	}
 	return rt.bvh.Occluded(r, tMin, tMax)
@@ -97,7 +123,7 @@ func (rt *rayTracer) lightOccluded(i int, r Ray, tMin, tMax float32) bool {
 // causticFirstHit returns what a photon light i sends toward the mesh with material index target hits first: that mesh, or a mesh that blocks the light.
 func (rt *rayTracer) causticFirstHit(i, target int, r Ray, tMin, tMax float32) (Hit, bool) {
 	if b := rt.links.blockers(i); b != 0 {
-		return rt.bvh.intersectLayers(r, tMin, tMax, rt.links.layers, b, target, false)
+		return rt.bvh.intersectLayers(r, tMin, tMax, rt.links.shadowLayers, b, target, false)
 	}
 	return rt.bvh.intersectShadow(r, tMin, tMax)
 }
@@ -155,11 +181,12 @@ func (b *BVH) intersectLayers(ray Ray, tMin, tMax float32, layers []uint32, mask
 // linkPath follows a camera path for light linking: which surface the emitters its current ray reaches would light, and which of them that ray must leave to another estimator.
 type linkPath struct {
 	links *lightLinks
-	// layer is the layer of the surface the path last scattered from, out that surface's face normal on the side the path came from, and inside whether it came from inside a transmissive solid.
-	layer  uint32
-	out    math3d.Vec3
-	inside bool
-	// refracted marks a current ray that refracted. source is the layer of the surface that sampled the last ray that did not, and past whether lightsPast sought that ray's lights. glass unites the layers of what the path has refracted through since.
+	// layer is the light layer of the surface the path last scattered from, shadowLayer its shadow layer, out its face normal on the side the path came from, and inside whether it came from inside a transmissive solid.
+	layer       uint32
+	shadowLayer uint32
+	out         math3d.Vec3
+	inside      bool
+	// refracted marks a current ray that refracted. source is the layer of the surface that sampled the last ray that did not, and past whether lightsPast sought that ray's lights. glass unites the shadow layers of what the path has refracted through since.
 	refracted, past bool
 	source, glass   uint32
 	// straight marks a path whose shadow rays carried the sphere lights through the same glass (see cameraRadiance's shadowed).
@@ -168,7 +195,7 @@ type linkPath struct {
 
 // scatter records the surface at hit, which the path is about to leave.
 func (p *linkPath) scatter(hit *Hit, inside bool) {
-	p.layer, p.out, p.inside = p.links.layer(hit.MatIdx), hit.FaceNormal, inside
+	p.layer, p.shadowLayer, p.out, p.inside = p.links.layer(hit.MatIdx), p.links.shadowLayer(hit.MatIdx), hit.FaceNormal, inside
 }
 
 // leave records the direction dir the path left that surface in, sampled at density pdf, or 0 when light sampling could not have produced it.
@@ -176,7 +203,7 @@ func (p *linkPath) leave(dir math3d.Vec3, pdf float32, straight bool) {
 	p.straight = straight
 	p.refracted = pdf == 0 && dir.Dot(p.out) < 0
 	if p.refracted {
-		p.glass |= p.layer
+		p.glass |= p.shadowLayer
 		return
 	}
 	// Inside a solid no light sampling is done, and a light sought past the solid's own far side would be found again when the path leaves it.
