@@ -416,7 +416,7 @@ func (u ShadowUniforms) Encode(dst []byte) []byte {
 	return dst[:ShadowUniformSize]
 }
 
-// sanitizeShadowUniforms returns u with every value the shader and [EvaluateDirectionalShadow] read made safe: a non-finite LightViewProj or Strength disables the shadow (Strength 0), Strength is clamped to [0, 1], non-finite or negative biases and TexelSize become 0, a non-finite LightDirection becomes zero (encoded as straight down), and a PCFKernel other than [ShadowFilterPCF3x3] becomes [ShadowFilterHard]. Encoding and the CPU reference both go through it, so they agree on any input.
+// sanitizeShadowUniforms returns u with every value the shader and [EvaluateDirectionalShadow] read made safe: a non-finite LightViewProj or Strength disables the shadow (Strength 0), Strength is clamped to [0, 1], non-finite or negative biases and TexelSize become 0, a non-finite LightDirection becomes zero (encoded as straight down), and a PCFKernel that is not a known [ShadowFilter] becomes [ShadowFilterHard]. Encoding and the CPU reference both go through it, so they agree on any input.
 func sanitizeShadowUniforms(u ShadowUniforms) ShadowUniforms {
 	matOK := true
 	for _, f := range u.LightViewProj {

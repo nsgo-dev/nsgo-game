@@ -144,9 +144,13 @@ func TestSpotCookieValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ClusterLightFromArea: %v", err)
 	}
-	clArea.Projector = validTex
+	clArea.Projector = plainTex
 	if err := clArea.Validate(); !errors.Is(err, render3d.ErrInvalidClusterLight) {
-		t.Fatalf("ClusterLight.Validate(area with projector) = %v, want ErrInvalidClusterLight", err)
+		t.Fatalf("ClusterLight.Validate(area projector uploaded without TextureUpload.Projector) = %v, want ErrInvalidClusterLight", err)
+	}
+	clArea.Projector = validTex
+	if err := clArea.Validate(); err != nil {
+		t.Fatalf("ClusterLight.Validate(area with projector texture) = %v", err)
 	}
 
 	for _, bad := range []uint32{8, 100, 2048} {

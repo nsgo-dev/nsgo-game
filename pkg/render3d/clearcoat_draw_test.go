@@ -45,6 +45,8 @@ func TestNewPBRDrawUniformEncodesEveryPBRMaterialField(t *testing.T) {
 			}
 		case reflect.TypeFor[math3d.Vec3]():
 			fv.Set(reflect.ValueOf(math3d.Vec3{X: 0.3, Y: 0.5, Z: 0.7}))
+		case reflect.TypeFor[bool]():
+			fv.SetBool(true)
 		default:
 			t.Fatalf("unhandled PBRMaterial field %s of type %s: update this test when adding new field types", f.Name, f.Type)
 		}

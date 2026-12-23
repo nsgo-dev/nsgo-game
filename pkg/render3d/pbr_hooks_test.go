@@ -1893,8 +1893,10 @@ sheen_color = vec3<f32>(0.2, 0.25, 0.3);
 	if err != nil {
 		t.Fatalf("CompileHookedPBRShaders: %v", err)
 	}
-	if len(compiled.WGSL) >= 60000 {
-		t.Fatalf("full feature stack forward WGSL length = %d bytes, want < 60000", len(compiled.WGSL))
+	// gpu.CompileWGSL accepts up to 256 KiB of pipeline source; the full library stack must leave at least half of it to the user's hooks.
+	const fullStackWGSLBudget = 128 << 10
+	if len(compiled.WGSL) >= fullStackWGSLBudget {
+		t.Fatalf("full feature stack forward WGSL length = %d bytes, want < %d", len(compiled.WGSL), fullStackWGSLBudget)
 	}
 	if err := render3d.CompileCheckPBRHooks(richHooks, opts); err != nil {
 		t.Fatalf("CompileCheckPBRHooks(full stack): %v", err)
