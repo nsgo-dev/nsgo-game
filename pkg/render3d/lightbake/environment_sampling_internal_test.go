@@ -575,6 +575,11 @@ func TestEnvironmentSamplingHair(t *testing.T) {
 	cover := StaticMesh{Object: "cover", Mesh: cameraQuad(30), World: math3d.Translate(math3d.Vec3{Z: 40}), Material: Material{Roughness: 1, IOR: 1, DoubleSided: true}, rays: scenemodel.RayFlags{Hidden: scenemodel.RayGlossy}}
 	far := cover
 	far.World = math3d.Translate(math3d.Vec3{Z: -40})
+	hidden := func(kinds scenemodel.RayKinds) *Scene {
+		s := fur(render3d.ShadowOn, far)
+		s.furs[0].rays.Hidden = kinds
+		return s
+	}
 	for name, c := range map[string]struct {
 		scene *Scene
 		opts  CameraRenderOptions
@@ -584,6 +589,8 @@ func TestEnvironmentSamplingHair(t *testing.T) {
 		"floor":              {fur(render3d.ShadowOn, far), CameraRenderOptions{Bounces: 2}},
 		"no shadow":          {fur(render3d.ShadowOff, far), CameraRenderOptions{Bounces: 2}},
 		"shadow only":        {fur(render3d.ShadowOnly, far), CameraRenderOptions{Bounces: 2}},
+		"unseen by diffuse":  {hidden(scenemodel.RayDiffuse), CameraRenderOptions{Bounces: 2}},
+		"unseen by shadow":   {hidden(scenemodel.RayShadow), CameraRenderOptions{Bounces: 2}},
 		"limits":             {fur(render3d.ShadowOn, far), CameraRenderOptions{Bounces: 4, GlossyBounces: 1, TransmissionBounces: 1}},
 		"unseen by glossy":   {fur(render3d.ShadowOn, cover), CameraRenderOptions{Bounces: 1}},
 		"unseen, DirectOnly": {fur(render3d.ShadowOn, cover), CameraRenderOptions{DirectOnly: true}},
