@@ -18,7 +18,9 @@ type diceTarget struct {
 	// pixels is the target length in pixels, and offscreen what multiplies it outside the view.
 	pixels, offscreen float32
 	perspective       bool
-	eye, forward      math3d.Vec3
+	// radial measures an edge's pixels by its distance from the eye, for a panorama, whose pixels span about the same angle wherever they look; perspective is then false and nothing is offscreen.
+	radial       bool
+	eye, forward math3d.Vec3
 	// pixel is the world size of a pixel: at unit depth in perspective, anywhere in an orthographic view.
 	pixel float32
 	// near is the least depth an edge is measured at, and corner the cosine between the view axis and the furthest image corner, which bounds a visible point's depth from below by its distance.
@@ -26,9 +28,17 @@ type diceTarget struct {
 	viewProj     math3d.Mat4
 }
 
-func newDiceTarget(cam *scene3d.Camera, width, height int, opts DisplacementOptions) (*diceTarget, error) {
+// newDiceTarget returns the target opts sets for cam's view at width by height pixels, or for pano's view when pano is not nil.
+func newDiceTarget(cam *scene3d.Camera, pano *panoramaCamera, width, height int, opts DisplacementOptions) (*diceTarget, error) {
 	if opts.EdgeLength > 0 {
 		return &diceTarget{uniform: opts.EdgeLength}, nil
+	}
+	if pano != nil {
+		t := &diceTarget{pixels: opts.PixelEdge, offscreen: 1, radial: true, eye: cam.Pos, near: pano.near, pixel: panoramaPixelAngle(pano)}
+		if !(t.pixel > 0) || !isFinite32(t.pixel) {
+			return nil, errors.New("lightbake: cannot dice displaced meshes adaptively for this panorama")
+		}
+		return t, nil
 	}
 	t := &diceTarget{
 		pixels:      opts.PixelEdge,
@@ -66,6 +76,9 @@ func newDiceTarget(cam *scene3d.Camera, width, height int, opts DisplacementOpti
 // targetAt returns the length an edge at p is diced to.
 func (t *diceTarget) targetAt(p math3d.Vec3) float32 {
 	size := t.pixel * t.pixels
+	if t.radial {
+		return size * max(p.Sub(t.eye).Len(), t.near)
+	}
 	if t.perspective {
 		d := p.Sub(t.eye)
 		size *= max(d.Dot(t.forward), d.Len()*t.corner, t.near)
@@ -80,6 +93,35 @@ func (t *diceTarget) targetAt(p math3d.Vec3) float32 {
 	return size
 }
 
+// panoramaPixelAngle returns the angle, in radians, a typical pixel of p spans across its narrower side: the median over a grid across the frame, so the pixels a mapping squeezes, as an equirectangular one does near its poles, neither set it nor are left far coarser than it.
+func panoramaPixelAngle(p *panoramaCamera) float32 {
+	const n = 16
+	angle := func(r0, u0, f0, r1, u1, f1 float64) float64 {
+		cr, cu, cf := u0*f1-f0*u1, f0*r1-r0*f1, r0*u1-u0*r1
+		return math.Atan2(math.Sqrt(cr*cr+cu*cu+cf*cf), r0*r1+u0*u1+f0*f1)
+	}
+	var sizes []float64
+	for i := range n {
+		for j := range n {
+			x, y := (float64(i)+0.5)/n*p.width-p.width/2, (float64(j)+0.5)/n*p.height-p.height/2
+			r, u, f, ok := p.direction(x, y)
+			rx, ux, fx, okX := p.direction(x+1, y)
+			ry, uy, fy, okY := p.direction(x, y+1)
+			if !ok || !okX || !okY {
+				continue
+			}
+			if a := min(angle(r, u, f, rx, ux, fx), angle(r, u, f, ry, uy, fy)); a > 0 {
+				sizes = append(sizes, a)
+			}
+		}
+	}
+	if len(sizes) == 0 {
+		return 0
+	}
+	slices.Sort(sizes)
+	return float32(sizes[len(sizes)/2])
+}
+
 // ratio returns how many times longer than its target the edge from a to b is. An adaptive target is the smallest of those at the edge's ends, its middle and its point nearest the camera, so an edge that starts far away and passes close by is split.
 func (t *diceTarget) ratio(a, b math3d.Vec3) float32 {
 	ab := b.Sub(a)
@@ -91,7 +133,7 @@ func (t *diceTarget) ratio(a, b math3d.Vec3) float32 {
 		return length / t.uniform
 	}
 	target := min(t.targetAt(a), t.targetAt(b), t.targetAt(a.Add(ab.Scale(0.5))))
-	if t.perspective {
+	if t.perspective || t.radial {
 		s := math3d.Clamp(t.eye.Sub(a).Dot(ab)/(length*length), 0, 1)
 		target = min(target, t.targetAt(a.Add(ab.Scale(s))))
 	}

@@ -35,7 +35,7 @@ type DisplacementOptions struct {
 	PixelEdge float32
 	// EdgeLength, when above 0, dices uniformly to this world-space edge length instead, wherever the camera is. Mutually exclusive with PixelEdge and OffscreenScale.
 	EdgeLength float32
-	// OffscreenScale multiplies PixelEdge for geometry outside the view, which shows only in shadows, reflections and bounced light (at least 1; 0 uses DefaultOffscreenDicing). It fades in over half a view's width beyond the edge of the image.
+	// OffscreenScale multiplies PixelEdge for geometry outside the view, which shows only in shadows, reflections and bounced light (at least 1; 0 uses DefaultOffscreenDicing). It fades in over half a view's width beyond the edge of the image. With CameraRenderOptions.Panorama every direction counts as in view and PixelEdge is measured in the panorama's typical pixel, by the distance from the camera.
 	OffscreenScale float32
 	// SubdivisionLevels smooths each displaced mesh by this many rounds of Loop subdivision ([mesh3d.Mesh.Subdivide]) before dicing it, from 0 (none) to [mesh3d.MaxSubdivideLevels], so a coarse control mesh displaces as a curved surface; without it the relief sits on the mesh's flat triangles, whose edges can show in the shading.
 	SubdivisionLevels int
@@ -103,7 +103,7 @@ func (m *Material) displaces() bool {
 }
 
 // displaceScene returns scene with every mesh whose material displaces it diced as opts says and displaced, and what that made. It returns scene itself when nothing is displaced, and never changes scene or its meshes. It draws no random numbers and runs on one goroutine, so its result depends on neither the seed nor the workers.
-func displaceScene(scene *Scene, cam *scene3d.Camera, width, height int, o *DisplacementOptions) (*Scene, DisplacementStats, error) {
+func displaceScene(scene *Scene, cam *scene3d.Camera, pano *panoramaCamera, width, height int, o *DisplacementOptions) (*Scene, DisplacementStats, error) {
 	var stats DisplacementStats
 	if !slices.ContainsFunc(scene.Meshes, func(sm StaticMesh) bool { return sm.Material.displaces() }) {
 		return scene, stats, nil
@@ -112,7 +112,7 @@ func displaceScene(scene *Scene, cam *scene3d.Camera, width, height int, o *Disp
 	if err != nil {
 		return nil, stats, err
 	}
-	target, err := newDiceTarget(cam, width, height, opts)
+	target, err := newDiceTarget(cam, pano, width, height, opts)
 	if err != nil {
 		return nil, stats, err
 	}
