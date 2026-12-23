@@ -10,6 +10,7 @@ func TestBindGroupLayoutsWithinStorageLimit(t *testing.T) {
 	layouts := []gpu.BindGroupLayoutDesc{
 		domainSimLayoutDesc("domain"),
 		domainPackLayoutDesc("domain"),
+		domainWriteLayoutDesc("domain"),
 		liquidP2GLayoutDesc("liquid"),
 		liquidExtrapolateLayoutDesc("liquid"),
 		liquidPressureLayoutDesc("liquid"),

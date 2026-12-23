@@ -545,3 +545,52 @@ fn pack_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
 	pack_out[base + 1u] = ba;
 }
 `
+
+// WriteGrid stage bindings: 2 uniform buffers (params, dynamic field slot) + 3 storage buffers (1 ro, 2 rw).
+const gpuDomainWriteGridWGSL = gpuDomainTypesWGSL + `
+struct WriteField {
+	field: vec4<u32>,           // x = GridField index
+}
+
+@group(0) @binding(0) var<uniform> params: FluidParams;
+@group(0) @binding(1) var<uniform> wfield: WriteField;
+@group(0) @binding(2) var<storage, read> stage: array<f32>;
+@group(0) @binding(3) var<storage, read_write> scalar_in: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read_write> vel_in: array<vec4<f32>>;
+
+@compute @workgroup_size(4, 4, 4)
+fn write_grid(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let nx = params.dims.x;
+	let ny = params.dims.y;
+	let nz = params.dims.z;
+	if (gid.x >= nx || gid.y >= ny || gid.z >= nz) {
+		return;
+	}
+	let idx = cell_idx(gid.x, gid.y, gid.z);
+	let f = wfield.field.x;
+	let val = stage[f * nx * ny * nz + idx];
+	if (f < 4u) {
+		var s = scalar_in[idx];
+		if (f == 0u) {
+			s.x = val;
+		} else if (f == 1u) {
+			s.y = val;
+		} else if (f == 2u) {
+			s.z = val;
+		} else {
+			s.w = val;
+		}
+		scalar_in[idx] = s;
+	} else {
+		var v = vel_in[idx];
+		if (f == 4u) {
+			v.x = val;
+		} else if (f == 5u) {
+			v.y = val;
+		} else {
+			v.z = val;
+		}
+		vel_in[idx] = v;
+	}
+}
+`
