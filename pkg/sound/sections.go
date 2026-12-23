@@ -128,7 +128,7 @@ func (mu *Music) PlaySections(intro, loop audio.Source, fade time.Duration) {
 
 func (mu *Music) playSingle(src audio.Source, loop bool, loopStart, loopEnd, fade time.Duration) {
 	if mu.m.rt != nil {
-		pcm, ogg, err := mu.m.softwareMusicSource(src)
+		pcm, ogg, opener, err := mu.m.softwareMusicSource(src)
 		if err == nil {
 			loopFrame := 0
 			if pcm != nil && loopStart > 0 {
@@ -142,14 +142,26 @@ func (mu *Music) playSingle(src audio.Source, loop bool, loopStart, loopEnd, fad
 				// A streamed track's length is unknown until it plays through; a loop point past its end loops the whole track.
 				loopFrame = max(0, int(math.Round(loopStart.Seconds()*float64(ogg.sampleRate))))
 			}
+			if opener != nil && loopStart > 0 {
+				loopFrame = max(0, int(math.Round(loopStart.Seconds()*float64(opener.sampleRate))))
+				if opener.frames > 0 && int64(loopFrame) >= opener.frames {
+					loopFrame = 0
+				}
+			}
 			// A loop end outside (loopFrame, frames) loops at the track's end, as audio.PlayerOptions.LoopEnd does; a streamed track's end is unknown, so a loop end past it is simply never reached.
 			endFrame := 0
 			if loopEnd > 0 {
-				rate, frames := 0, 0
-				if pcm != nil {
+				rate, frames := 0, math.MaxInt
+				switch {
+				case pcm != nil:
 					rate, frames = pcm.sampleRate, pcm.frames
-				} else {
-					rate, frames = ogg.sampleRate, math.MaxInt
+				case ogg != nil:
+					rate = ogg.sampleRate
+				case opener != nil:
+					rate = opener.sampleRate
+					if opener.frames > 0 {
+						frames = int(opener.frames)
+					}
 				}
 				endFrame = int(math.Round(loopEnd.Seconds() * float64(rate)))
 				if endFrame <= loopFrame || endFrame >= frames {
@@ -157,12 +169,13 @@ func (mu *Music) playSingle(src audio.Source, loop bool, loopStart, loopEnd, fad
 				}
 			}
 			t := &track{
-				source:      src,
-				rtPCM:       pcm,
-				rtOgg:       ogg,
-				rtLoop:      loop,
-				rtLoopStart: loopFrame,
-				rtLoopEnd:   endFrame,
+				source:         src,
+				rtPCM:          pcm,
+				rtOgg:          ogg,
+				rtStreamOpener: opener,
+				rtLoop:         loop,
+				rtLoopStart:    loopFrame,
+				rtLoopEnd:      endFrame,
 			}
 			t.onStreamError = func(err error) {
 				t.close()
@@ -198,6 +211,74 @@ func (mu *Music) playSingle(src audio.Source, loop bool, loopStart, loopEnd, fad
 	})
 	t.p.SetLoop(loop)
 	mu.fadeTo(t, fade)
+}
+
+// PlayStream plays an open AudioStream (such as WAVStream, FLACStream, OpusStream, OggStream, or MultiStemStream) through the mixer's real-time software output in bounded memory, crossfading over fade. Music takes ownership of st and closes it when playback ends or is replaced. Returns an error when real-time software output is not enabled or st is nil.
+func (mu *Music) PlayStream(st AudioStream, fade time.Duration) error {
+	return mu.PlayStreamLooped(st, mu.Loop, 0, 0, fade)
+}
+
+// PlayStreamLooped plays an open AudioStream with optional sample-accurate LoopStart/LoopEnd (in source frames) through the mixer's real-time software output in bounded memory, crossfading over fade. Music takes ownership of st and closes it when playback ends or is replaced.
+func (mu *Music) PlayStreamLooped(st AudioStream, loop bool, loopStart, loopEnd int64, fade time.Duration) error {
+	if mu == nil || mu.m == nil || mu.m.rt == nil {
+		return errors.New("sound: PlayStream requires real-time software output (Mixer.EnableSoftwareOutput)")
+	}
+	if st == nil {
+		mu.Stop(fade)
+		return nil
+	}
+	ms, _ := st.(*MultiStemStream)
+	t := &track{
+		rtStream:    st,
+		rtMultiStem: ms,
+		rtLoop:      loop,
+		rtLoopStart: int(max(loopStart, 0)),
+		rtLoopEnd:   int(max(loopEnd, 0)),
+	}
+	t.onStreamError = func(err error) {
+		t.close()
+		mu.handleError(t, err, false)
+	}
+	mu.fadeTo(t, fade)
+	return nil
+}
+
+// PlayStems plays multiple AudioStreams in strict sample-locked synchrony through the mixer's real-time software output in bounded memory, crossfading over fade. Individual stem volumes can be adjusted live with Music.SetStemVolume.
+func (mu *Music) PlayStems(stems []AudioStream, opts MultiStemOptions, fade time.Duration) error {
+	if mu == nil || mu.m == nil || mu.m.rt == nil {
+		return errors.New("sound: PlayStems requires real-time software output (Mixer.EnableSoftwareOutput)")
+	}
+	if len(stems) == 0 {
+		mu.Stop(fade)
+		return nil
+	}
+	if opts.OutputSampleRate <= 0 {
+		opts.OutputSampleRate = mu.m.rt.sampleRate
+	}
+	if opts.OutputChannels <= 0 {
+		opts.OutputChannels = mu.m.rt.channels
+	}
+	ms, err := NewMultiStemStream(stems, opts)
+	if err != nil {
+		return err
+	}
+	return mu.PlayStreamLooped(ms, opts.Loop, opts.LoopStart, opts.LoopEnd, fade)
+}
+
+// SetStemVolume adjusts stem index's linear gain in [0, 1] on the active multi-stem track, if any.
+func (mu *Music) SetStemVolume(index int, volume float32) {
+	if mu == nil || mu.current == nil || mu.current.rtMultiStem == nil {
+		return
+	}
+	mu.current.rtMultiStem.SetStemVolume(index, volume)
+}
+
+// StemVolume returns stem index's linear gain in [0, 1] on the active multi-stem track, or 0 if none is active.
+func (mu *Music) StemVolume(index int) float32 {
+	if mu == nil || mu.current == nil || mu.current.rtMultiStem == nil {
+		return 0
+	}
+	return mu.current.rtMultiStem.StemVolume(index)
 }
 
 // scheduleHandoff arms (or tightens) a timer to start intro's armed loop slightly ahead of intro's known end.

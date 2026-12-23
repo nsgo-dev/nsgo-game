@@ -1285,9 +1285,15 @@ func (e *MusicError) Unwrap() error {
 type track struct {
 	p       *audio.Player
 	rtVoice *rtPlayback
-	// rtPCM is a software track's decoded audio, or rtOgg the Ogg Vorbis file it streams; both are nil for a track an audio.Player plays.
-	rtPCM *rtPCM
-	rtOgg *oggSource
+	// rtPCM is a software track's decoded audio, rtOgg an Ogg Vorbis file it streams,
+	// rtStreamOpener a streaming decoder factory (FLAC, Ogg Opus, extended WAV, or MultiStemStream),
+	// and rtStream a pre-opened AudioStream (such as MultiStemStream).
+	rtPCM          *rtPCM
+	rtOgg          *oggSource
+	rtStreamOpener *streamSourceOpener
+	rtStream       AudioStream
+	rtMultiStem    *MultiStemStream
+	rtRingBytes    int
 	// onStreamError reports, on the engine goroutine, an error that ended a streamed track's decoding early.
 	onStreamError func(error)
 	rtLoop        bool
@@ -1315,14 +1321,20 @@ func (t *track) close() {
 	if t.rtVoice != nil {
 		t.rtVoice.Stop()
 		t.rtVoice = nil
+	} else if t.rtStream != nil {
+		_ = t.rtStream.Close()
+		t.rtStream = nil
 	}
+	t.rtMultiStem = nil
 	if t.p != nil {
 		t.p.Close()
 	}
 }
 
 // software reports whether the mixer's real-time software output plays t rather than an audio.Player.
-func (t *track) software() bool { return t.rtPCM != nil || t.rtOgg != nil }
+func (t *track) software() bool {
+	return t.rtPCM != nil || t.rtOgg != nil || t.rtStreamOpener != nil || t.rtStream != nil
+}
 
 func (t *track) isActive() bool {
 	if t == nil || !t.playing || t.done || t.blocked {
@@ -1524,7 +1536,36 @@ func (t *track) apply(m *Mixer, group string, gain, duck float32) (started bool)
 		v := gain * t.level * duck
 		pan := m.effectivePan(0)
 		if t.rtVoice == nil {
-			if t.rtOgg != nil {
+			if t.rtStream != nil || t.rtStreamOpener != nil {
+				st := t.rtStream
+				t.rtStream = nil
+				if st == nil && t.rtStreamOpener != nil {
+					var err error
+					st, err = t.rtStreamOpener.open()
+					if err != nil {
+						if t.onStreamError != nil {
+							t.onStreamError(err)
+						}
+						return false
+					}
+				}
+				var p *rtPlayback
+				p, err := m.rt.startAudioStreamVoice(st, group, v, pan, t.rtLoop, int64(t.rtLoopStart), int64(t.rtLoopEnd), t.rtRingBytes, func(err error) {
+					m.cx.Post(func() {
+						if t.rtVoice == p && t.onStreamError != nil {
+							t.onStreamError(err)
+						}
+					})
+				})
+				if err != nil {
+					_ = st.Close()
+					if t.onStreamError != nil {
+						t.onStreamError(err)
+					}
+					return false
+				}
+				t.rtVoice = p
+			} else if t.rtOgg != nil {
 				var p *rtPlayback
 				p, err := m.rt.startStreamVoice(t.rtOgg, group, v, pan, t.rtLoop, t.rtLoopStart, t.rtLoopEnd, func(err error) {
 					m.cx.Post(func() {

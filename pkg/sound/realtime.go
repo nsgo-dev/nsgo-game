@@ -1,6 +1,7 @@
 package sound
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -476,7 +477,7 @@ func (m *Mixer) setZoneDefaultSends(sends map[string]float32) {
 	m.syncBusWetSends("")
 }
 
-// decodeSourcePCM attempts to decode src into immutable float32 PCM for software mixing: through SoftwareOutputOptions.DecodeSource first, then in-memory Ogg Vorbis or WAV data. It returns audio.NotSupported when src cannot be decoded locally and should fall back to the platform decoder.
+// decodeSourcePCM attempts to decode src into immutable float32 PCM for software mixing: through SoftwareOutputOptions.DecodeSource first, then in-memory FLAC, Ogg Opus, Ogg Vorbis, or extended WAV data. It returns audio.NotSupported when src cannot be decoded locally and should fall back to the platform decoder.
 func (m *Mixer) decodeSourcePCM(src audio.Source) (*rtPCM, error) {
 	if m == nil || m.rt == nil || sourceEmpty(src) {
 		return nil, audio.NotSupported
@@ -484,26 +485,71 @@ func (m *Mixer) decodeSourcePCM(src audio.Source) (*rtPCM, error) {
 	if pcm, err := m.decodeSourceHook(src); !errors.Is(err, audio.NotSupported) {
 		return pcm, err
 	}
+	if isFLAC(src.Data) {
+		st, err := NewFLACStream(bytes.NewReader(src.Data))
+		if err != nil {
+			return nil, err
+		}
+		defer st.Close()
+		return decodeStreamToRTPCM(st)
+	}
+	if isOggOpus(src.Data) {
+		st, err := NewOpusStream(bytes.NewReader(src.Data))
+		if err != nil {
+			return nil, err
+		}
+		defer st.Close()
+		return decodeStreamToRTPCM(st)
+	}
 	if isOgg(src.Data) {
 		return decodeOggToRTPCM(src.Data)
 	}
 	return decodeWAVSourcePCM(src)
 }
 
-// softwareMusicSource resolves src for a software music track: PCM from SoftwareOutputOptions.DecodeSource, an Ogg Vorbis source to stream for in-memory Ogg data, or PCM decoded from in-memory WAV data. It returns audio.NotSupported when src needs the platform's player.
-func (m *Mixer) softwareMusicSource(src audio.Source) (*rtPCM, *oggSource, error) {
+// streamSourceOpener holds a validated factory for opening an AudioStream (FLAC, Ogg Opus, extended WAV, etc.) on demand.
+type streamSourceOpener struct {
+	open       func() (AudioStream, error)
+	sampleRate int
+	channels   int
+	frames     int64
+}
+
+func openDataStreamSource(data []byte) (*streamSourceOpener, error) {
+	st, err := OpenStream(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	sr, ch, frames := st.SampleRate(), st.Channels(), st.Frames()
+	_ = st.Close()
+	return &streamSourceOpener{
+		open: func() (AudioStream, error) {
+			return OpenStream(bytes.NewReader(data))
+		},
+		sampleRate: sr,
+		channels:   ch,
+		frames:     frames,
+	}, nil
+}
+
+// softwareMusicSource resolves src for a software music track: PCM from SoftwareOutputOptions.DecodeSource, an Ogg Vorbis source to stream for in-memory Ogg Vorbis data, a streaming AudioStream opener for FLAC or Ogg Opus, or PCM decoded from in-memory extended WAV data. It returns audio.NotSupported when src needs the platform's player.
+func (m *Mixer) softwareMusicSource(src audio.Source) (*rtPCM, *oggSource, *streamSourceOpener, error) {
 	if m == nil || m.rt == nil || sourceEmpty(src) {
-		return nil, nil, audio.NotSupported
+		return nil, nil, nil, audio.NotSupported
 	}
 	if pcm, err := m.decodeSourceHook(src); !errors.Is(err, audio.NotSupported) {
-		return pcm, nil, err
+		return pcm, nil, nil, err
+	}
+	if isOggOpus(src.Data) || isFLAC(src.Data) {
+		op, err := openDataStreamSource(src.Data)
+		return nil, nil, op, err
 	}
 	if isOgg(src.Data) {
 		ogg, err := newOggSource(src.Data)
-		return nil, ogg, err
+		return nil, ogg, nil, err
 	}
 	pcm, err := decodeWAVSourcePCM(src)
-	return pcm, nil, err
+	return pcm, nil, nil, err
 }
 
 // decodeSourceHook decodes src through SoftwareOutputOptions.DecodeSource, returning audio.NotSupported when there is none or it declines src.
@@ -1382,6 +1428,28 @@ func (rt *rtEngine) startStreamVoice(src *oggSource, bus string, gain, pan float
 	stream.fill(stream.capacity() / 2)
 	p := rt.startSlot(rtCommand{kind: rtCmdStartVoice, oggStream: stream, loop: loop}, bus, gain, pan, 1, 0, SpatialModeStereo, 0, 0)
 	if p == nil {
+		return nil, nil
+	}
+	p.oggStream = stream
+	go stream.run(p.slot, p.gen, onError)
+	return p, nil
+}
+
+// startAudioStreamVoice starts a software voice backed by any AudioStream (FLAC, Ogg Opus,
+// Ogg Vorbis, extended WAV, or MultiStemStream) using a bounded 16–64 KiB ring buffer and
+// band-limited windowed-sinc resampling to rt's sample rate and channel count.
+func (rt *rtEngine) startAudioStreamVoice(st AudioStream, bus string, gain, pan float32, loop bool, loopStartFrame, loopEndFrame int64, ringBytes int, onError func(error)) (*rtPlayback, error) {
+	if rt == nil || st == nil {
+		return nil, nil
+	}
+	stream, err := newRTStreamFromAudioStream(st, rt.sampleRate, rt.channels, loop, loopStartFrame, loopEndFrame, ringBytes)
+	if err != nil {
+		return nil, err
+	}
+	stream.fill(stream.capacity() / 2)
+	p := rt.startSlot(rtCommand{kind: rtCmdStartVoice, oggStream: stream, loop: loop}, bus, gain, pan, 1, 0, SpatialModeStereo, 0, 0)
+	if p == nil {
+		_ = st.Close()
 		return nil, nil
 	}
 	p.oggStream = stream

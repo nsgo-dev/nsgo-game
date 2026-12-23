@@ -2,6 +2,7 @@ package sound
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/internal/oggvorbis"
+	"github.com/nsgo-dev/nsgo/audio/sequence"
 )
 
 const (
@@ -60,11 +62,13 @@ type rtStream struct {
 	done   chan struct{}
 
 	// Producer-only decoding state; pass counts the frames of the current pass through the source, so a loop over a source with none ends instead of spinning, and at is the source frame rd reads next.
-	rd      *oggvorbis.Reader
-	scratch []float32
-	folded  []float32
-	pass    uint64
-	at      int64
+	rd         *oggvorbis.Reader
+	audioTrack sequence.Reader // when non-nil, streams pre-resampled frames (StreamTrack or MultiStemStream)
+	chunkFrames uint64
+	scratch    []float32
+	folded     []float32
+	pass       uint64
+	at         int64
 
 	// frac is the audio thread's position between the ring's read frame and the next.
 	frac float64
@@ -86,17 +90,18 @@ func newRTStream(src *oggSource, loop bool, loopStart, loopEnd int) (*rtStream, 
 		loopEnd = 0
 	}
 	s := &rtStream{
-		src:        src,
-		sampleRate: src.sampleRate,
-		channels:   ch,
-		loop:       loop,
-		loopStart:  int64(loopStart),
-		loopEnd:    int64(loopEnd),
-		ring:       make([]float32, int(frames)*ch),
-		mask:       frames - 1,
-		done:       make(chan struct{}),
-		rd:         rd,
-		scratch:    make([]float32, rtStreamChunkFrames*src.channels),
+		src:         src,
+		sampleRate:  src.sampleRate,
+		channels:    ch,
+		loop:        loop,
+		loopStart:   int64(loopStart),
+		loopEnd:     int64(loopEnd),
+		ring:        make([]float32, int(frames)*ch),
+		mask:        frames - 1,
+		done:        make(chan struct{}),
+		rd:          rd,
+		chunkFrames: rtStreamChunkFrames,
+		scratch:     make([]float32, rtStreamChunkFrames*src.channels),
 	}
 	if src.channels > 2 {
 		s.folded = make([]float32, rtStreamChunkFrames*2)
@@ -104,19 +109,96 @@ func newRTStream(src *oggSource, loop bool, loopStart, loopEnd int) (*rtStream, 
 	return s, nil
 }
 
+// newRTStreamFromAudioStream wraps st (a WAV, FLAC, Ogg Opus, Ogg Vorbis, or MultiStemStream)
+// in a bounded-memory StreamTrack (when not already a matching MultiStemStream) feeding a
+// lock-free SPSC ring sized to ringBytes (clamped to [16 KiB, 64 KiB]).
+func newRTStreamFromAudioStream(st AudioStream, outRate, outCh int, loop bool, loopStart, loopEnd int64, ringBytes int) (*rtStream, error) {
+	if st == nil {
+		return nil, &StreamError{Op: "stream", Err: ErrInvalidStream}
+	}
+	if ringBytes <= 0 {
+		ringBytes = DefaultStreamRingBytes
+	}
+	ringBytes = min(max(ringBytes, MinStreamRingBytes), MaxStreamRingBytes)
+
+	var reader sequence.Reader
+	if ms, ok := st.(*MultiStemStream); ok && ms.SampleRate() == outRate && ms.Channels() == outCh {
+		ms.SetLoop(loop, loopStart, loopEnd)
+		reader = ms
+	} else {
+		tr, err := NewStreamTrack(st, StreamTrackOptions{
+			OutputSampleRate: outRate,
+			OutputChannels:   outCh,
+			RingBytes:        ringBytes,
+			Loop:             loop,
+			LoopStart:        loopStart,
+			LoopEnd:          loopEnd,
+		})
+		if err != nil {
+			return nil, err
+		}
+		reader = tr
+	}
+
+	// Size the SPSC ring to a power of two within ringBytes (at least 1024 frames).
+	bytesPerFrame := outCh * 4
+	targetFrames := uint64(max(ringBytes/bytesPerFrame, 1024))
+	frames := uint64(1024)
+	for frames*2 <= targetFrames {
+		frames <<= 1
+	}
+	chunk := min(uint64(512), frames/4)
+	return &rtStream{
+		sampleRate:  outRate,
+		channels:    outCh,
+		loop:        loop,
+		loopStart:   max(loopStart, 0),
+		loopEnd:     loopEnd,
+		ring:        make([]float32, int(frames)*outCh),
+		mask:        frames - 1,
+		done:        make(chan struct{}),
+		audioTrack:  reader,
+		chunkFrames: chunk,
+		scratch:     make([]float32, int(chunk)*outCh),
+	}, nil
+}
+
 func (s *rtStream) capacity() uint64 { return s.mask + 1 }
 
 // fill decodes into the ring until it holds at least frames frames or the source ends, and reports whether decoding is over.
 func (s *rtStream) fill(frames uint64) bool {
 	ch := uint64(s.channels)
+	chunk := s.chunkFrames
+	if chunk == 0 {
+		chunk = rtStreamChunkFrames
+	}
 	for {
 		if s.eof.Load() {
 			return true
 		}
 		w := s.write.Load()
 		buffered := w - s.read.Load()
-		if buffered >= frames || s.capacity()-buffered < rtStreamChunkFrames {
+		if buffered >= frames || s.capacity()-buffered < chunk {
 			return false
+		}
+		if s.audioTrack != nil {
+			gotFrames, err := s.audioTrack.ReadFrames(s.scratch)
+			if gotFrames > 0 {
+				samples := s.scratch[:uint64(gotFrames)*ch]
+				at := (w & s.mask) * ch
+				k := copy(s.ring[at:], samples)
+				copy(s.ring, samples[k:])
+				s.write.Store(w + uint64(gotFrames))
+			}
+			if errors.Is(err, io.EOF) {
+				s.finish(nil)
+				return true
+			}
+			if err != nil {
+				s.finish(err)
+				return true
+			}
+			continue
 		}
 		n, err := s.rd.Read(s.scratch)
 		samples := s.scratch[:n]
@@ -185,8 +267,20 @@ func (s *rtStream) finish(err error) {
 
 // run keeps the ring filled until the stream ends, it is closed, or its voice slot moves on to another voice. It polls rather than waking on the audio thread's reads, so the audio thread never touches a channel or lock.
 func (s *rtStream) run(slot *rtVoiceSlot, gen uint64, onError func(error)) {
-	defer close(s.done)
-	poll := time.Duration(float64(rtStreamChunkFrames) / float64(s.sampleRate) / 2 * float64(time.Second))
+	defer func() {
+		if s.audioTrack != nil {
+			_ = s.audioTrack.Close()
+		}
+		close(s.done)
+	}()
+	chunk := s.chunkFrames
+	if chunk == 0 {
+		chunk = rtStreamChunkFrames
+	}
+	poll := time.Duration(float64(chunk) / float64(s.sampleRate) / 2 * float64(time.Second))
+	if poll < time.Millisecond {
+		poll = time.Millisecond
+	}
 	for {
 		if s.closed.Load() || slot.doneGen.Load() >= gen {
 			return

@@ -1,6 +1,7 @@
 package sound
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -179,6 +180,15 @@ type InteractiveOptions struct {
 	// ResolveSource converts a clip's source or stem path into an audio.Source.
 	// When nil, paths without a URI scheme default to audio.Source{URI: "asset:" + path}.
 	ResolveSource func(path string) audio.Source
+	// OpenStream optionally opens a clip's source or stem path as a streaming AudioStream
+	// (such as a WAVStream, FLACStream, OpusStream, or OggStream backed by disk or fs.FS).
+	// When Mixer.SoftwareOutputEnabled() is true, clips whose stems open via OpenStream
+	// (or hold in-memory WAV/FLAC/Opus/Vorbis data) stream sample-locked through a
+	// MultiStemStream in bounded RAM instead of falling back to audio.Player.
+	OpenStream func(path string) (AudioStream, error)
+	// RingBytes sets the per-stem lookahead ring buffer size in bytes for streamed multi-stem
+	// playback, clamped to [MinStreamRingBytes, MaxStreamRingBytes] (16–64 KiB, default 32 KiB).
+	RingBytes int
 	// Timing overrides the constant-tempo BeatTiming derived from the piece's BPM and BeatsPerBar.
 	// *rhythm.Timing implements BeatTiming directly.
 	Timing BeatTiming
@@ -201,11 +211,13 @@ type InteractiveMusic struct {
 	// OnError receives permanent playback or load errors as *MusicError (excluding audio.NotAllowed, which is surfaced via Blocked and retried via Mixer.Unblock).
 	OnError func(error)
 
-	m       *Mixer
-	piece   MusicPiece
-	clips   map[string]*MusicClip
-	resolve func(string) audio.Source
-	timing  BeatTiming
+	m          *Mixer
+	piece      MusicPiece
+	clips      map[string]*MusicClip
+	resolve    func(string) audio.Source
+	openStream func(string) (AudioStream, error)
+	ringBytes  int
+	timing     BeatTiming
 
 	// assets caches decoded *audio.Sound buffers (when CanSchedule) or player-fallback markers by clip source path.
 	assets map[string]*musicAsset
@@ -277,6 +289,7 @@ const (
 	assetLoading
 	assetSound
 	assetPlayer
+	assetStream
 	assetFailed
 )
 
@@ -308,6 +321,9 @@ type activeClip struct {
 	offset time.Duration
 	// scheduled marks a clip whose stems play as *audio.Sound playbacks scheduled on audio.Now; audio.Playback cannot pause, so these keep running in silence while the group is silenced.
 	scheduled    bool
+	// rtVoice and rtMultiStem back a sample-locked multi-stem software stream when Mixer.SoftwareOutputEnabled() is true.
+	rtVoice      *rtPlayback
+	rtMultiStem  *MultiStemStream
 	startTime    time.Time
 	level        float32
 	fadeFrom     float32
@@ -391,16 +407,18 @@ func (m *Mixer) InteractiveWith(group string, piece MusicPieceSource, opts Inter
 		mp = cloneMusicPiece(piece.MusicPiece())
 	}
 	im := &InteractiveMusic{
-		Group:     group,
-		m:         m,
-		piece:     mp,
-		clips:     make(map[string]*MusicClip, len(mp.Clips)),
-		resolve:   opts.ResolveSource,
-		assets:    make(map[string]*musicAsset),
-		stemVols:  make(map[string][]float32, len(mp.Clips)),
-		stemFades: make(map[stemKey]func()),
-		lastBeat:  -1,
-		blocked:   core.NewSignal(m.cx, false),
+		Group:      group,
+		m:          m,
+		piece:      mp,
+		clips:      make(map[string]*MusicClip, len(mp.Clips)),
+		resolve:    opts.ResolveSource,
+		openStream: opts.OpenStream,
+		ringBytes:  opts.RingBytes,
+		assets:     make(map[string]*musicAsset),
+		stemVols:   make(map[string][]float32, len(mp.Clips)),
+		stemFades:  make(map[stemKey]func()),
+		lastBeat:   -1,
+		blocked:    core.NewSignal(m.cx, false),
 	}
 	if opts.Timing != nil {
 		im.timing = opts.Timing
@@ -471,6 +489,17 @@ func (im *InteractiveMusic) SetSourceResolver(fn func(path string) audio.Source)
 	}
 	im.resolve = fn
 	// Release any cached sounds built under the previous resolver and reload.
+	im.closeAssets()
+	im.preloadAssets()
+}
+
+// SetStreamOpener sets a streaming AudioStream opener for clip sources and stems
+// (for disk/fs.FS streaming in bounded RAM when Mixer.SoftwareOutputEnabled() is true).
+func (im *InteractiveMusic) SetStreamOpener(fn func(path string) (AudioStream, error)) {
+	if im == nil || im.closed {
+		return
+	}
+	im.openStream = fn
 	im.closeAssets()
 	im.preloadAssets()
 }
@@ -567,6 +596,33 @@ func clipPaths(c *MusicClip) []string {
 	return nil
 }
 
+func (im *InteractiveMusic) canStreamPath(path string, rawSrc audio.Source) bool {
+	if im.m == nil || im.m.rt == nil {
+		return false
+	}
+	if im.openStream != nil {
+		return true
+	}
+	return len(rawSrc.Data) > 0 && (isWAV(rawSrc.Data) || isFLAC(rawSrc.Data) || isOgg(rawSrc.Data))
+}
+
+func (im *InteractiveMusic) openClipStemStream(path string, rawSrc audio.Source) (AudioStream, error) {
+	if im.openStream != nil {
+		return im.openStream(path)
+	}
+	if len(rawSrc.Data) > 0 {
+		return OpenStream(bytes.NewReader(rawSrc.Data))
+	}
+	return nil, audio.NotSupported
+}
+
+func (im *InteractiveMusic) rawResolveSource(path string) audio.Source {
+	if im.resolve != nil {
+		return im.resolve(path)
+	}
+	return defaultClipSource(path)
+}
+
 func (im *InteractiveMusic) preloadAssets() {
 	if im.m == nil || im.m.cx == nil || im.closed {
 		return
@@ -575,6 +631,11 @@ func (im *InteractiveMusic) preloadAssets() {
 	for i := range im.piece.Clips {
 		for _, p := range clipPaths(&im.piece.Clips[i]) {
 			if _, ok := im.assets[p]; ok {
+				continue
+			}
+			rawSrc := im.rawResolveSource(p)
+			if im.canStreamPath(p, rawSrc) {
+				im.assets[p] = &musicAsset{path: p, src: rawSrc, state: assetStream}
 				continue
 			}
 			src := im.resolveSource(p)
@@ -652,7 +713,7 @@ func (im *InteractiveMusic) clipAssetsReady(clipName string) (ready bool, useSou
 			if a.sound == nil {
 				allSounds = false
 			}
-		case assetPlayer:
+		case assetPlayer, assetStream:
 			allSounds = false
 		case assetFailed:
 			return true, false
@@ -1611,13 +1672,137 @@ func (im *InteractiveMusic) advancePlaylist(crossfade time.Duration, startAt tim
 	im.armBeatTimer()
 }
 
-// launchClip starts c at startTime, offset into its sources. A Sound can only play from its start, so a clip entered partway plays through audio.Player, seeking each stem to offset.
+func (im *InteractiveMusic) clipAllStreamable(c *MusicClip) bool {
+	if im.m == nil || im.m.rt == nil || c == nil {
+		return false
+	}
+	paths := clipPaths(c)
+	if len(paths) == 0 {
+		return false
+	}
+	for _, p := range paths {
+		a := im.assets[p]
+		if a != nil && a.state == assetStream {
+			continue
+		}
+		if im.canStreamPath(p, im.rawResolveSource(p)) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// launchClip starts c at startTime, offset into its sources. When software output is enabled and c's stems are streamable, they launch as a single sample-locked MultiStemStream voice in bounded RAM. Otherwise, a Sound plays from its start when CanSchedule is true, or falls back to audio.Player.
 func (im *InteractiveMusic) launchClip(c *MusicClip, loop bool, startTime time.Time, fadeIn, offset time.Duration) *activeClip {
+	if im.clipAllStreamable(c) {
+		if ac := im.launchStreamClip(c, loop, startTime, fadeIn, max(0, offset)); ac != nil {
+			return ac
+		}
+	}
 	_, useSounds := im.clipAssetsReady(c.Name)
 	if useSounds && offset <= 0 {
 		return im.launchSoundClip(c, loop, startTime, fadeIn)
 	}
 	return im.launchPlayerClip(c, loop, startTime, fadeIn, max(0, offset))
+}
+
+func (im *InteractiveMusic) launchStreamClip(c *MusicClip, loop bool, startTime time.Time, fadeIn, offset time.Duration) *activeClip {
+	paths := clipPaths(c)
+	streams := make([]AudioStream, 0, len(paths))
+	closeAll := func() {
+		for _, st := range streams {
+			_ = st.Close()
+		}
+	}
+	stems := make([]*activeStem, len(paths))
+	vols := make([]float32, len(paths))
+	for i, p := range paths {
+		var rawSrc audio.Source
+		if a := im.assets[p]; a != nil {
+			rawSrc = a.src
+		} else {
+			rawSrc = im.rawResolveSource(p)
+		}
+		st, err := im.openClipStemStream(p, rawSrc)
+		if err != nil {
+			closeAll()
+			return nil
+		}
+		streams = append(streams, st)
+		var dur time.Duration
+		if frames := st.Frames(); frames > 0 && st.SampleRate() > 0 {
+			dur = time.Duration(math.Round(float64(frames) / float64(st.SampleRate()) * float64(time.Second)))
+			if a := im.assets[p]; a != nil {
+				a.duration = dur
+			}
+		}
+		stems[i] = &activeStem{path: p, source: rawSrc, duration: dur}
+		vols[i] = im.stemVolumeOf(c.Name, i)
+	}
+
+	ms, err := NewMultiStemStream(streams, MultiStemOptions{
+		OutputSampleRate: im.m.rt.sampleRate,
+		OutputChannels:   im.m.rt.channels,
+		RingBytes:        im.ringBytes,
+		Loop:             loop,
+		InitialVolumes:   vols,
+	})
+	if err != nil {
+		closeAll()
+		return nil
+	}
+	if offset > 0 && streams[0].SampleRate() > 0 {
+		targetFrame := int64(math.Round(offset.Seconds() * float64(streams[0].SampleRate())))
+		if total := streams[0].Frames(); total > 0 && targetFrame >= total {
+			targetFrame %= total
+		}
+		if targetFrame > 0 {
+			_ = ms.SeekFrame(targetFrame)
+		}
+	}
+
+	level := float32(1)
+	if fadeIn > 0 {
+		level = 0
+	}
+	baseGain := im.m.baseGain(im.Group)
+	duck := im.m.busDuckGain(im.Group)
+	vol := baseGain * duck * level
+	pan := im.m.effectivePan(0)
+
+	ac := &activeClip{
+		name:        c.Name,
+		loop:        loop,
+		offset:      offset,
+		startTime:   startTime,
+		level:       level,
+		stems:       stems,
+		rtMultiStem: ms,
+	}
+	p, err := im.m.rt.startAudioStreamVoice(ms, im.Group, vol, pan, loop, 0, 0, im.ringBytes, func(streamErr error) {
+		im.m.cx.Post(func() {
+			if im.closed {
+				return
+			}
+			if im.OnError != nil {
+				im.OnError(&MusicError{Source: stems[0].source, Err: streamErr})
+			}
+		})
+	})
+	if err != nil || p == nil {
+		_ = ms.Close()
+		return nil
+	}
+	ac.rtVoice = p
+	if baseGain <= 0 {
+		p.SetPaused(true)
+	} else {
+		for _, st := range ac.stems {
+			st.playing = true
+		}
+	}
+	return ac
 }
 
 func (im *InteractiveMusic) launchSoundClip(c *MusicClip, loop bool, startTime time.Time, fadeIn time.Duration) *activeClip {
@@ -1934,6 +2119,11 @@ func (ac *activeClip) stopAndClose() {
 		ac.nextClip.stopAndClose()
 		ac.nextClip = nil
 	}
+	if ac.rtVoice != nil {
+		ac.rtVoice.Stop()
+		ac.rtVoice = nil
+	}
+	ac.rtMultiStem = nil
 	for _, st := range ac.stems {
 		st.done = true
 		st.playing = false
@@ -2244,6 +2434,9 @@ func (im *InteractiveMusic) activeForDucking() bool {
 		if ac == nil {
 			return false
 		}
+		if ac.rtVoice != nil && !ac.rtVoice.endedUntracked(nil) {
+			return true
+		}
 		for _, st := range ac.stems {
 			if st.playing && !st.done && !st.blocked {
 				return true
@@ -2388,6 +2581,35 @@ func (im *InteractiveMusic) apply() {
 
 func (im *InteractiveMusic) applyClip(ac *activeClip, baseGain, duck float32) {
 	if ac == nil {
+		return
+	}
+	if ac.rtVoice != nil {
+		if !ac.loop && ac.rtVoice.endedUntracked(nil) {
+			for _, st := range ac.stems {
+				st.playing = false
+				st.done = true
+			}
+			return
+		}
+		if ac.rtMultiStem != nil {
+			for i := range ac.stems {
+				ac.rtMultiStem.SetStemVolume(i, im.stemVolumeOf(ac.name, i))
+			}
+		}
+		if baseGain <= 0 {
+			ac.rtVoice.SetPaused(true)
+			ac.rtVoice.SetVolume(0)
+			for _, st := range ac.stems {
+				st.playing = false
+			}
+			return
+		}
+		ac.rtVoice.SetPaused(false)
+		ac.rtVoice.SetVolume(baseGain * duck * ac.level)
+		ac.rtVoice.SetPan(im.m.effectivePan(0))
+		for _, st := range ac.stems {
+			st.playing = true
+		}
 		return
 	}
 	for i, st := range ac.stems {
