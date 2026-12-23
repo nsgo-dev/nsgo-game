@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
@@ -233,7 +234,7 @@ func TestGuidedVertexUnbiased(t *testing.T) {
 			return all, diffuse, math.Sqrt(max(squares-all*all, 0) / count)
 		}
 		want, wantDiffuse, a := estimate(nil)
-		got, gotDiffuse, b := estimate(&pathGuide{field: field})
+		got, gotDiffuse, b := estimate(newPathGuide(field, false))
 		if limit := 5 * math.Hypot(a, b); !(want > 0) || math.Abs(got-want) > limit || math.Abs(gotDiffuse-wantDiffuse) > limit {
 			t.Errorf("%s: guided %.4f with %.4f diffuse, unguided %.4f with %.4f, limit %.4f", c.name, got, gotDiffuse, want, wantDiffuse, limit)
 		}
@@ -252,26 +253,11 @@ func TestPathGuidingWeighsLights(t *testing.T) {
 	}
 	rt := pathTracer(scene)
 	eye := Ray{Origin: math3d.Vec3{X: -0.3, Z: 0.5}, Dir: math3d.Vec3{X: 0.3, Z: -1}.Norm()}
-	measure := func(seed uint64, count int) (float64, float64) {
-		var sum, squares float64
-		for i := range count {
-			rng := newTexelRNG(seed, uint64(i), 0, 0)
-			c := rt.cameraRadiance(eye, 1, false, &rng, nil, nil)
-			if rt.guide != nil {
-				rt.guide.finish(c)
-			}
-			l := float64(luminance(c))
-			sum += l
-			squares += l * l
-		}
-		n := float64(count)
-		return sum / n, max(squares/n-sum*sum/n/n, 0) / n
-	}
-	want, v := measure(1, 40000)
-	rt.guide = &pathGuide{field: newGuideField(rt.bvh.nodes[0].bounds, 0.8), learning: true}
+	want, v := meanPathLuminance(rt, eye, 1, 40000)
+	rt.guide = newPathGuide(newGuideField(rt.bvh.nodes[0].bounds, 0.8), true)
 	rt.guide.field.always = true
 	for pass := range uint64(4) {
-		got, w := measure(2+pass, 40000)
+		got, w := meanPathLuminance(rt, eye, 2+pass, 40000)
 		if math.Abs(got-want) > 5*math.Sqrt(v+w) {
 			t.Errorf("after %d passes: %.4f, want %.4f", pass, got, want)
 		}
@@ -282,6 +268,77 @@ func TestPathGuidingWeighsLights(t *testing.T) {
 		rt.guide.field.endPass(20000, false)
 		rt.guide.records = rt.guide.records[:0]
 	}
+}
+
+// TestPathGuidingKeepsWalks renders a block that scatters light both in a random walk under its surface, which is never guided, and off its rough surface, which is: the walks must make up for the paths that follow the guide instead.
+func TestPathGuidingKeepsWalks(t *testing.T) {
+	scene := &Scene{Sky: cornerScene().Sky, Meshes: []StaticMesh{{Object: "block", Mesh: closedBoxMesh(1, 1, 1), Material: Material{BaseColor: math3d.Vec3One().Scale(0.8), Roughness: 0.9, Subsurface: render3d.SubsurfaceFeature{Amount: 0.5, Color: [3]float32{1, 1, 1}, Radius: 0.1}}}}}
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0.2, Y: 0.1, Z: 2}, math3d.DegToRad(50), 4.0/3.0, 0.05, 50)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	o := CameraRenderOptions{Width: 32, Height: 24, Samples: 64, RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{}}
+	want := renderPaths(t, scene, cam, o)
+	o.Seed, o.PathGuiding = 2, &PathGuidingOptions{Probability: 0.8, TrainingSamples: 7, always: true}
+	got := renderPaths(t, scene, cam, o)
+	var sum, squares float64
+	for i, c := range got.Pix {
+		d := float64(luminance(c) - luminance(want.Pix[i]))
+		sum += d
+		squares += d * d
+	}
+	n := float64(len(got.Pix))
+	mean := sum / n
+	stderr := math.Sqrt((squares/n - mean*mean) / n)
+	if all := meanLuminance(want); math.Abs(mean) > 5*stderr || !(stderr < 0.01*all) {
+		t.Errorf("guided mean differs from %.4f by %.4f, standard error %.4f", all, mean, stderr)
+	}
+}
+
+// TestPathGuidingKeepsDimPaths lights a dark floor only by way of a tiny, brightly lit patch. A guided direction toward the patch has a high density and leaves the path a small throughput, which must not end it as the throughput of a path that lost its light would.
+func TestPathGuidingKeepsDimPaths(t *testing.T) {
+	scene := &Scene{
+		Meshes: []StaticMesh{
+			{Object: "floor", Mesh: cameraQuad(4), Material: Material{BaseColor: math3d.Vec3One().Scale(0.02), Roughness: 0.9, IOR: 1}},
+			{Object: "patch", Mesh: cameraQuad(0.05), World: math3d.Translate(math3d.Vec3{X: 0.2, Y: 0.1, Z: 1}).Mul(math3d.RotateX(math.Pi)), Material: Material{BaseColor: math3d.Vec3One().Scale(0.8), Roughness: 0.9}},
+		},
+		Lights: []StaticLight{{Kind: LightSpot, Position: math3d.Vec3{X: 0.2, Y: 0.1, Z: 0.5}, Direction: math3d.Vec3{Z: 1}, Color: math3d.Vec3One(), Intensity: 5, InnerConeAngle: 0.2, OuterConeAngle: 0.3}},
+	}
+	rt := pathTracer(scene)
+	eye := Ray{Origin: math3d.Vec3{X: -0.3, Z: 0.5}, Dir: math3d.Vec3{X: 0.3, Z: -1}.Norm()}
+	want, v := meanPathLuminance(rt, eye, 1, 1000000)
+	rt.guide = newPathGuide(newGuideField(rt.bvh.nodes[0].bounds, 0.5), true)
+	rt.guide.field.always = true
+	for pass := range uint64(4) {
+		meanPathLuminance(rt, eye, 2+pass, 40000)
+		rt.guide.field.learn([][]guideRecord{rt.guide.records}, 1)
+		rt.guide.field.endPass(math.Inf(1), false)
+		rt.guide.records = rt.guide.records[:0]
+	}
+	rt.guide.learning = false
+	got, w := meanPathLuminance(rt, eye, 9, 100000)
+	t.Logf("guided %.4g with variance %.3g, unguided %.4g with %.3g", got, w, want, v)
+	if !(want > 0) || math.Abs(got-want) > 5*math.Sqrt(v+w) {
+		t.Errorf("guided mean is %.4g, want %.4g, standard error %.2g", got, want, math.Sqrt(v+w))
+	}
+	if 4*w > v {
+		t.Errorf("a tenth of the paths leave a variance of %.3g with guiding, %.3g without", w, v)
+	}
+}
+
+// meanPathLuminance traces count paths of one bounce along eye and returns the mean of their luminance and the variance of that mean.
+func meanPathLuminance(rt *rayTracer, eye Ray, seed uint64, count int) (mean, variance float64) {
+	var sum, squares float64
+	for i := range count {
+		rng := newTexelRNG(seed, uint64(i), 0, 0)
+		c := rt.cameraRadiance(eye, 1, false, &rng, nil, nil)
+		if rt.guide != nil {
+			rt.guide.finish(c)
+		}
+		l := float64(luminance(c))
+		sum += l
+		squares += l * l
+	}
+	n := float64(count)
+	return sum / n, max(squares/n-sum*sum/n/n, 0) / n
 }
 
 func TestPathGuidingValidation(t *testing.T) {
