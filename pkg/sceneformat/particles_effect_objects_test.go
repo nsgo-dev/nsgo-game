@@ -212,3 +212,44 @@ layers:
 	}
 	check(t, host, inst.Prefix+"/", 140, 100)
 }
+
+func TestInstantiateParticlesFollowAutostart(t *testing.T) {
+	assets := effectObjectAssets()
+	const prefab = `version: 4
+layers:
+  - name: root
+    objects:
+      - id: file
+        particles:
+          file: fx/spark.particles.yaml
+          atlas: fx
+      - id: idle
+        particles:
+          effect: fx/hit.effect.yaml
+          atlas: fx
+          autostart: false
+`
+	built, err := sceneformat.Build(parseScene(t, "version: 4\nlayers:\n  - name: fx\n"), assets)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	inst, err := built.Instantiate(parseScene(t, prefab), assets, sceneformat.InstanceOptions{Layer: "fx"})
+	if err != nil {
+		t.Fatalf("Instantiate: %v", err)
+	}
+	file, idle := built.Object(inst.Prefix+"/file"), built.Object(inst.Prefix+"/idle")
+	built.Update(100 * time.Millisecond)
+	if file.Emitter.Count() == 0 {
+		t.Fatal("an instanced emitter file that autostarts emitted nothing")
+	}
+	if n := idle.Effect.TotalCount(); n != 0 {
+		t.Fatalf("an instanced effect with autostart: false emitted %d particles before StartParticles", n)
+	}
+	if !built.StartParticles(idle.ID) {
+		t.Fatal("StartParticles of the instanced effect failed")
+	}
+	built.Update(100 * time.Millisecond)
+	if idle.Effect.TotalCount() == 0 {
+		t.Fatal("the instanced effect emitted nothing after StartParticles")
+	}
+}
