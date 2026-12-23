@@ -246,6 +246,15 @@ func TestVolumeLightSamplingMatchesPhaseSampling(t *testing.T) {
 	area := StaticLight{Kind: LightArea, Position: math3d.Vec3{Z: -1.2}, Direction: math3d.Vec3{Z: 1}, Right: math3d.Vec3{X: 1}, Width: 2, Height: 2, Color: math3d.Vec3One(), Intensity: 4}
 	panel := StaticMesh{Mesh: cameraQuad(3), World: math3d.Translate(math3d.Vec3{Y: 4.1, Z: -2}), Material: Material{Emissive: math3d.Vec3{X: 2, Y: 2, Z: 2}}}
 	flagged := StaticMesh{Mesh: cameraQuad(0.1), World: math3d.Translate(math3d.Vec3{X: 50}), Material: Material{shadow: render3d.ShadowOff}}
+	// A glowing sphere, which phase-sampled rays also hit, and more local lights than lightTreeThreshold, of which the light tree picks one per particle and weighs the ones phase-sampled rays reach by the particle's own context.
+	sphere := StaticLight{Kind: LightPoint, Position: math3d.Vec3{Y: 0.4, Z: -1.6}, Radius: 0.5, Color: math3d.Vec3One(), Intensity: 4}
+	var many []StaticLight
+	for i := range lightTreeThreshold + 4 {
+		l := area
+		l.Position.X += 0.3 * float32(i-6)
+		l.Width, l.Height, l.Intensity = 0.6, 0.6, 2
+		many = append(many, l)
+	}
 	for _, c := range []struct {
 		name  string
 		scene Scene
@@ -253,6 +262,8 @@ func TestVolumeLightSamplingMatchesPhaseSampling(t *testing.T) {
 		{"area light", Scene{Lights: []StaticLight{area}}},
 		{"emissive surface", Scene{Meshes: []StaticMesh{panel}}},
 		{"both, flagged", Scene{Lights: []StaticLight{area}, Meshes: []StaticMesh{panel, flagged}}},
+		{"sphere light", Scene{Lights: []StaticLight{sphere}}},
+		{"light tree", Scene{Lights: many}},
 	} {
 		fog := fogBox(4, 4, 1, 1)
 		fog.Anisotropy, fog.EdgeFade = 0.6, 0.3
@@ -434,6 +445,19 @@ func TestVolumeValidation(t *testing.T) {
 	_, err := renderSceneCamera(&Scene{volumes: []render3d.FogVolume{fogBox(1, 0, 1, 1)}}, frontCamera(), CameraRenderOptions{Width: 1, Height: 1, Samples: 1, Volumes: &VolumeOptions{}})
 	if err == nil {
 		t.Error("a flat volume is accepted")
+	}
+}
+
+// TestVolumesRejectPasses checks that Passes and LightGroups, which do not record the light volumes scatter, are an error with volumes to trace and only then.
+func TestVolumesRejectPasses(t *testing.T) {
+	for _, o := range []CameraRenderOptions{{Passes: PassDiffuse}, {LightGroups: &CameraLightGroups{{Name: "lamp", Objects: []string{"lamp"}}}}} {
+		o.Width, o.Height, o.Samples, o.Volumes = 4, 4, 1, &VolumeOptions{}
+		if _, err := renderSceneCamera(fogRoom(cornerScene()), cornerCamera(), o); err == nil || !strings.Contains(err.Error(), "Volumes") {
+			t.Errorf("passes %v, light groups %v with volumes: error %v", o.Passes, o.LightGroups != nil, err)
+		}
+		if _, err := renderSceneCamera(cornerScene(), cornerCamera(), o); err != nil {
+			t.Errorf("passes %v, light groups %v without volumes: %v", o.Passes, o.LightGroups != nil, err)
+		}
 	}
 }
 
