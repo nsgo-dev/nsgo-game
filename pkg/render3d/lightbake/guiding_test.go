@@ -297,7 +297,7 @@ func TestPathGuidingKeepsWalks(t *testing.T) {
 func TestPathGuidingKeepsDimPaths(t *testing.T) {
 	scene := &Scene{
 		Meshes: []StaticMesh{
-			{Object: "floor", Mesh: cameraQuad(4), Material: Material{BaseColor: math3d.Vec3One().Scale(0.02), Roughness: 0.9, IOR: 1}},
+			{Object: "floor", Mesh: cameraQuad(4), Material: Material{BaseColor: math3d.Vec3One().Scale(0.004), Roughness: 0.9, IOR: 1}},
 			{Object: "patch", Mesh: cameraQuad(0.05), World: math3d.Translate(math3d.Vec3{X: 0.2, Y: 0.1, Z: 1}).Mul(math3d.RotateX(math.Pi)), Material: Material{BaseColor: math3d.Vec3One().Scale(0.8), Roughness: 0.9}},
 		},
 		Lights: []StaticLight{{Kind: LightSpot, Position: math3d.Vec3{X: 0.2, Y: 0.1, Z: 0.5}, Direction: math3d.Vec3{Z: 1}, Color: math3d.Vec3One(), Intensity: 5, InnerConeAngle: 0.2, OuterConeAngle: 0.3}},
