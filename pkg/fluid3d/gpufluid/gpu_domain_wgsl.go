@@ -21,7 +21,8 @@ struct GPUSource {
 	m2: vec4<f32>,              // DomainToSource column 2
 	m3: vec4<f32>,              // DomainToSource column 3
 	vel_rate: vec4<f32>,        // xyz = velocity, w = rate (EmitAdd) or density (EmitReplace)
-	temp_fuel: vec4<f32>,       // x = temperature, y = fuel, z = shape (0=sphere, 1=box), w = mode (0=add, 1=replace)
+	temp_fuel: vec4<f32>,       // x = temperature, y = fuel, z = shape (0=sphere, 1=box, 2=mask), w = mode (0=add, 1=replace)
+	extra: vec4<u32>,           // z = first mask weight in masks (SourceMask only)
 }
 
 struct SourceBlock {
@@ -33,7 +34,7 @@ fn cell_idx(x: u32, y: u32, z: u32) -> u32 {
 }
 `
 
-// Simulation stage bindings: 2 uniform buffers + 7 storage buffers (<= 8).
+// Simulation stage bindings: 2 uniform buffers + 8 storage buffers (<= 8).
 const gpuDomainSimBindingsWGSL = gpuDomainTypesWGSL + `
 @group(0) @binding(0) var<uniform> params: FluidParams;
 @group(0) @binding(1) var<uniform> sources: SourceBlock;
@@ -44,6 +45,7 @@ const gpuDomainSimBindingsWGSL = gpuDomainTypesWGSL + `
 @group(0) @binding(6) var<storage, read_write> div_buf: array<f32>;
 @group(0) @binding(7) var<storage, read_write> press_in: array<f32>;
 @group(0) @binding(8) var<storage, read_write> press_out: array<f32>;
+@group(0) @binding(9) var<storage, read> masks: array<f32>;
 
 fn sample_vel_in(fx: f32, fy: f32, fz: f32) -> vec3<f32> {
 	let nx = params.dims.x;
@@ -255,8 +257,13 @@ fn advect_vel_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 	for (var s = 0u; s < params.pack.y; s = s + 1u) {
 		let src = sources.items[s];
-		let q = src.m0.xyz * p_dom.x + src.m1.xyz * p_dom.y + src.m2.xyz * p_dom.z + src.m3.xyz;
-		let falloff = source_falloff(src.temp_fuel.z, q);
+		var falloff = 0.0;
+		if (src.temp_fuel.z > 1.5) {
+			falloff = masks[src.extra.z + idx];
+		} else {
+			let q = src.m0.xyz * p_dom.x + src.m1.xyz * p_dom.y + src.m2.xyz * p_dom.z + src.m3.xyz;
+			falloff = source_falloff(src.temp_fuel.z, q);
+		}
 		if (falloff <= 0.0) {
 			continue;
 		}
