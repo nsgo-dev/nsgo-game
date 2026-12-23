@@ -2176,7 +2176,7 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 
 // keepRuntimeCallbacks copies into c, a private clone, the runtime callbacks of the old shape, colliders, attractors and sub-emitter rules that c's entries at the same index lack, when the kinds match; see [Emitter3D.ReloadConfig].
 func (c *Emitter3DConfig) keepRuntimeCallbacks(shape Shape3D, colliders []Collider3D, attractors []Attractor3D, subs []SubEmitterRule3D) {
-	if c.Shape.kind == shape3DMesh && shape.kind == shape3DMesh && c.Shape.Surface() == nil && shape.Surface() != nil && c.Shape.MeshPath() == shape.MeshPath() {
+	if c.Shape.kind == Shape3DMesh && shape.kind == Shape3DMesh && c.Shape.Surface() == nil && shape.Surface() != nil && c.Shape.MeshPath() == shape.MeshPath() {
 		// Replace only the mesh data so the reloaded EmitFrom, Offset, Rotation, and Scale stay.
 		c.Shape.mesh = &shape3DMeshData{meshPath: shape.MeshPath(), surface: shape.Surface()}
 	}
