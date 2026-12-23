@@ -4456,7 +4456,7 @@ func DrawPipeline(m Material) uint32 {
 	if m.DoubleSided {
 		id = 1
 	}
-	blend := m.AlphaMode == render3d.AlphaBlend
+	blend := m.ShadowCatcher || m.AlphaMode == render3d.AlphaBlend
 	if blend {
 		id += 2
 	}

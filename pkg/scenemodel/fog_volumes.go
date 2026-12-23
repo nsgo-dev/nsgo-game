@@ -460,7 +460,7 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 	volSlot := 0
 	maxSlots := r.fogVols.activeCount()
 	trans := r.blended
-	foliageDrawn, overlaysDrawn := false, false
+	foliageDrawn, overlaysDrawn, contactShadowsDrawn := false, false, false
 	// nextBillboard is the first prepared label or sprite not yet drawn: each transparent run draws the ones farther than its parts, and the last run the rest.
 	nextBillboard := 0
 	for i := 0; i < len(trans); {
@@ -493,6 +493,10 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 		moreAfter := j < len(trans)
 		if pass := target.BeginRenderPass(makeDesc("transparent", preserve, true, moreAfter)); pass != nil {
 			if r.applyPassViewportAndScissor(pass, desc) {
+				if !contactShadowsDrawn && r.hasContactShadows() {
+					r.drawContactShadowsInPass(pass)
+					contactShadowsDrawn = true
+				}
 				nextBillboard = r.drawBlended(pass, trans[i:j], nextBillboard, !moreAfter)
 				if !moreAfter {
 					if !foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles() || r.hasVisibleTransparentDepthLines() || r.hasVisibleTransparentDepthPointClouds()) {
@@ -513,9 +517,13 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 		}
 		i = j
 	}
-	if (!foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles() || r.hasVisibleTransparentDepthLines() || r.hasVisibleTransparentDepthPointClouds())) || (!overlaysDrawn && (slices.ContainsFunc(trans, isOverlay) || r.hasVisibleTransparentOverlayLines() || r.hasVisibleTransparentOverlayPointClouds())) || nextBillboard < len(r.billboardDraws) {
+	if (!contactShadowsDrawn && r.hasContactShadows()) || (!foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles() || r.hasVisibleTransparentDepthLines() || r.hasVisibleTransparentDepthPointClouds())) || (!overlaysDrawn && (slices.ContainsFunc(trans, isOverlay) || r.hasVisibleTransparentOverlayLines() || r.hasVisibleTransparentOverlayPointClouds())) || nextBillboard < len(r.billboardDraws) {
 		if pass := target.BeginRenderPass(makeDesc("transparent", preserve, true, false)); pass != nil {
 			if r.applyPassViewportAndScissor(pass, desc) {
+				if !contactShadowsDrawn && r.hasContactShadows() {
+					r.drawContactShadowsInPass(pass)
+					contactShadowsDrawn = true
+				}
 				r.drawBlended(pass, nil, nextBillboard, true)
 				if !foliageDrawn {
 					r.drawFoliage(pass, true)

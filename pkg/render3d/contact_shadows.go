@@ -437,13 +437,13 @@ type ContactShadowPass struct {
 	nearestSamp *gpu.Sampler
 	linearSamp  *gpu.Sampler
 
-	targetScope   *core.Scope
-	depthRT       *RenderTexture
-	pingRT        *gpu.RenderTarget
-	pongRT        *gpu.RenderTarget
-	pingTrackID   uint64
-	pongTrackID   uint64
-	targetRes     uint32
+	targetScope *core.Scope
+	depthRT     *RenderTexture
+	pingRT      *gpu.RenderTarget
+	pongRT      *gpu.RenderTarget
+	pingTrackID uint64
+	pongTrackID uint64
+	targetRes   uint32
 
 	casterRing  contactUniformRing
 	convertRing contactUniformRing
@@ -580,7 +580,8 @@ func NewContactShadowPass(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGr
 	var initErr error
 	runInScope(baseScope, func() {
 		p.casterLayout, initErr = dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
-			Label: label + ".caster.layout",
+			Label:    label + ".caster.layout",
+			Retained: opts.Retained,
 			Entries: []gpu.BindGroupLayoutEntry{{
 				Binding:          0,
 				Visibility:       gpu.StageVertex,
@@ -592,7 +593,8 @@ func NewContactShadowPass(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGr
 			return
 		}
 		p.convertLayout, initErr = dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
-			Label: label + ".convert.layout",
+			Label:    label + ".convert.layout",
+			Retained: opts.Retained,
 			Entries: []gpu.BindGroupLayoutEntry{
 				{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform, HasDynamicOffset: true},
 				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
@@ -603,7 +605,8 @@ func NewContactShadowPass(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGr
 			return
 		}
 		p.blurLayout, initErr = dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
-			Label: label + ".blur.layout",
+			Label:    label + ".blur.layout",
+			Retained: opts.Retained,
 			Entries: []gpu.BindGroupLayoutEntry{
 				{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform, HasDynamicOffset: true},
 				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
@@ -614,7 +617,8 @@ func NewContactShadowPass(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGr
 			return
 		}
 		p.quadLayout, initErr = dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
-			Label: label + ".quad.layout",
+			Label:    label + ".quad.layout",
+			Retained: opts.Retained,
 			Entries: []gpu.BindGroupLayoutEntry{
 				{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform, HasDynamicOffset: true},
 				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},

@@ -1118,6 +1118,8 @@ type Renderer struct {
 	dirShadowMask       uint32
 	spotShadowMasks     [render3d.MaxShadowedSpotLights]uint32
 	ptShadowMask        uint32
+	dirLightLayerMask   uint32
+	ptLightLayerMask    uint32
 
 	skyPipe    *gpu.Pipeline
 	skyLayout  *gpu.BindGroupLayout
@@ -4749,6 +4751,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 	r.dirShadowExtent = 0
 	r.csmStrength = 0
 	r.dirShadowMask, r.ptShadowMask = 0, 0
+	r.dirLightLayerMask, r.ptLightLayerMask = 0, 0
 	r.spotShadowMasks = [render3d.MaxShadowedSpotLights]uint32{}
 	if sceneShadows {
 		r.dirShadowDropped = shadowSettings.dirDropped
@@ -4770,6 +4773,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 					r.dirShadowExtent = frame.Cascades[0].TexelSize * float32(frame.Config.Resolution)
 					r.dirShadowActive = true
 					r.dirShadowMask = dirL.ShadowMask
+					r.dirLightLayerMask = dirL.LightMask
 				}
 			}
 		}
@@ -4798,6 +4802,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 					}
 					r.dirShadowActive = true
 					r.dirShadowMask = dirL.ShadowMask
+					r.dirLightLayerMask = dirL.LightMask
 				}
 			}
 		}
@@ -4874,6 +4879,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				}
 				r.ptShadowActive = true
 				r.ptShadowMask = ptL.ShadowMask
+				r.ptLightLayerMask = ptL.LightMask
 			}
 		}
 	}

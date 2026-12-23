@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -393,14 +394,14 @@ type ShadowCatcherPipeline struct {
 	dummyPtBuf        *gpu.Buffer
 	dummyTrackIDs     [6]uint64
 
-	ringScope   *core.Scope
-	ringBuf     *gpu.Buffer
-	ringBG      *gpu.BindGroup
-	ringTrackID uint64
-	ringAlign   uint64
-	ringCap     int
-	ringCursor  int
-	pinnedSlot  int
+	ringScope    *core.Scope
+	ringBuf      *gpu.Buffer
+	ringBG       *gpu.BindGroup
+	ringTrackID  uint64
+	ringAlign    uint64
+	ringCap      int
+	ringCursor   int
+	pinnedSlot   int
 	frameStarted bool
 
 	pipes        map[shadowCatcherPipeKey]*gpu.Pipeline
@@ -482,7 +483,8 @@ func NewShadowCatcherPipeline(cx *core.Scope, dev *gpu.Device, camLayout *gpu.Bi
 	var initErr error
 	runInScope(baseScope, func() {
 		p.drawLayout, initErr = dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
-			Label: label + ".draw.layout",
+			Label:    label + ".draw.layout",
+			Retained: opts.Retained,
 			Entries: []gpu.BindGroupLayoutEntry{{
 				Binding:          0,
 				Visibility:       gpu.StageVertex | gpu.StageFragment,
@@ -494,7 +496,8 @@ func NewShadowCatcherPipeline(cx *core.Scope, dev *gpu.Device, camLayout *gpu.Bi
 			return
 		}
 		p.shadowsLayout, initErr = dev.CreateBindGroupLayoutDesc(baseScope, gpu.BindGroupLayoutDesc{
-			Label: label + ".shadows.layout",
+			Label:    label + ".shadows.layout",
+			Retained: opts.Retained,
 			Entries: []gpu.BindGroupLayoutEntry{
 				{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
 				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
@@ -956,6 +959,7 @@ func (p *ShadowCatcherPipeline) shadowsBindGroup(s ShadowCatcherShadows) (*gpu.B
 				return entry.group, activeMask, csmStrength, nil
 			}
 			delete(p.bgCache, key)
+			p.bgOrder = slices.DeleteFunc(p.bgOrder, func(k shadowCatcherBGKey) bool { return k == key })
 			p.retire(shadowCatcherRetired{scope: entry.scope, group: entry.group})
 		}
 	}

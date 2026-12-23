@@ -71,6 +71,7 @@ type batchInstCompatKey struct {
 	occlusionStrength  uint32
 	alphaHash          bool
 	triplanar          bool
+	noReceiveShadow    bool
 	uvTransform        [4]uint32
 	uvRotation         uint32
 	renderQueueOffset  int
@@ -454,6 +455,7 @@ func (r *Renderer) batchCompatKeyFor(rd render3d.ResolvedDraw) (batchInstCompatK
 		occlusionStrength:  float32KeyBits(occStrength),
 		alphaHash:          m.AlphaHash && m.AlphaMode != render3d.AlphaBlend,
 		triplanar:          m.Triplanar,
+		noReceiveShadow:    rd.NoReceiveShadow,
 		uvTransform:        [4]uint32{float32KeyBits(uvT.Scale[0]), float32KeyBits(uvT.Scale[1]), float32KeyBits(uvT.Offset[0]), float32KeyBits(uvT.Offset[1])},
 		uvRotation:         float32KeyBits(uvRot),
 		renderQueueOffset:  m.RenderQueueOffset,
