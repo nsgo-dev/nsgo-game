@@ -3879,7 +3879,7 @@ func decodeGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, key text
 	}
 	var enc *EncodedImage
 	if mime := mimeTypeForImageFormat(format); mime != "" {
-		enc = &EncodedImage{Bytes: raw, MimeType: mime}
+		enc = &EncodedImage{Bytes: bytes.Clone(raw), MimeType: mime}
 	}
 	tex := &Texture{
 		Name:          name,
@@ -3902,7 +3902,8 @@ var imageFingerprintSeed = maphash.MakeSeed()
 // normalizeGLTFImageMIME returns the canonical MIME type glTF 2.0 (or
 // EXT_texture_webp) can carry, or "" for any other MIME type.
 func normalizeGLTFImageMIME(mime string) string {
-	switch strings.ToLower(strings.TrimSpace(mime)) {
+	base, _, _ := strings.Cut(mime, ";")
+	switch strings.ToLower(strings.TrimSpace(base)) {
 	case "image/png":
 		return "image/png"
 	case "image/jpeg", "image/jpg":
@@ -4575,7 +4576,7 @@ func loadFileTexture(models ModelResolver, key fileTexKey) (*Texture, error) {
 		return composeMetallicRoughness(models, key)
 	}
 	texPath := key.path
-	img, raw, enc, err := loadFileTextureData(models, texPath)
+	img, raw, enc, srcHash, hasSrcHash, err := loadFileTextureData(models, texPath)
 	if err != nil {
 		return nil, err
 	}
@@ -4595,32 +4596,42 @@ func loadFileTexture(models ModelResolver, key fileTexKey) (*Texture, error) {
 		}
 		return &Texture{Name: texPath, KTX2: &KTX2Data{Bytes: raw}, Sampler: samp, Mipmaps: h.LevelCount > 1, key: cacheKey}, nil
 	}
-	tex := &Texture{Name: texPath, Image: img, Encoded: enc, Sampler: key.sampler, Mipmaps: key.mipmaps, Precision: key.precision, key: cacheKey}
-	if enc != nil {
+	tex := &Texture{
+		Name:               texPath,
+		Image:              img,
+		Encoded:            enc,
+		Sampler:            key.sampler,
+		Mipmaps:            key.mipmaps,
+		Precision:          key.precision,
+		key:                cacheKey,
+		sourceImageHash:    srcHash,
+		hasSourceImageHash: hasSrcHash,
+	}
+	if enc != nil && !hasSrcHash {
 		tex.sourceImageHash, tex.hasSourceImageHash = textureImageFingerprint(img)
 	}
 	return tex, nil
 }
 
-// loadFileTextureData reads the material file texture texPath through models: its decoded image (and optional encoded source bytes), or its encoded KTX2 bytes when it is a KTX2 container.
-func loadFileTextureData(models ModelResolver, texPath string) (img image.Image, raw []byte, enc *EncodedImage, err error) {
+// loadFileTextureData reads the material file texture texPath through models: its decoded image (and optional encoded source bytes plus decode-time pixel fingerprint), or its encoded KTX2 bytes when it is a KTX2 container.
+func loadFileTextureData(models ModelResolver, texPath string) (img image.Image, raw []byte, enc *EncodedImage, srcHash uint64, hasSrcHash bool, err error) {
 	if tr, ok := models.(textureDataResolver); ok {
 		return tr.loadTextureData(texPath)
 	}
 	if strings.HasSuffix(strings.ToLower(texPath), ".ktx2") {
 		kr, ok := models.(KTX2Resolver)
 		if !ok {
-			return nil, nil, nil, fmt.Errorf("requires a ModelResolver that is also a KTX2Resolver")
+			return nil, nil, nil, 0, false, fmt.Errorf("requires a ModelResolver that is also a KTX2Resolver")
 		}
 		raw, err = kr.KTX2(texPath)
-		return nil, raw, nil, err
+		return nil, raw, nil, 0, false, err
 	}
 	ir, ok := models.(ImageResolver)
 	if !ok {
-		return nil, nil, nil, fmt.Errorf("requires a ModelResolver that is also an ImageResolver")
+		return nil, nil, nil, 0, false, fmt.Errorf("requires a ModelResolver that is also an ImageResolver")
 	}
 	img, err = ir.Image(texPath)
-	return img, nil, nil, err
+	return img, nil, nil, 0, false, err
 }
 
 // composeMetallicRoughness builds the linear glTF metallic-roughness image of a material file's metallicMap (key.path) and roughnessMap (key.roughness): roughness from the roughness image's red channel into green, metalness from the metallic image's red channel into blue, and 1 where a map is absent. Its errors are *sceneformat.FieldError values whose Path is the offending field of the material file.
@@ -4636,7 +4647,7 @@ func composeMetallicRoughness(models ModelResolver, key fileTexKey) (*Texture, e
 		if src.path == "" {
 			continue
 		}
-		img, raw, _, err := loadFileTextureData(models, src.path)
+		img, raw, _, _, _, err := loadFileTextureData(models, src.path)
 		if err != nil {
 			return nil, &sceneformat.FieldError{Path: []string{src.field}, Err: fmt.Errorf("%s %q: %w", src.field, src.path, err)}
 		}

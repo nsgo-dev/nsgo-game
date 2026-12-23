@@ -3458,6 +3458,28 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 				Index:      texIdx,
 				Extensions: makeUVExt(),
 			}
+		case rt.Encoded != nil && len(rt.Encoded.Bytes) > 0:
+			dec, _, err := image.Decode(bytes.NewReader(rt.Encoded.Bytes))
+			if err != nil {
+				return -1, fmt.Errorf("material %q roughness texture: decode encoded bytes: %w", name, err)
+			}
+			decoded := &Texture{
+				Name:          rt.Name,
+				Image:         dec,
+				Sampler:       rt.Sampler,
+				Mipmaps:       rt.Mipmaps,
+				gltfLabel:     rt.gltfLabel,
+				gltfImageName: rt.gltfImageName,
+			}
+			texIdx, err := e.exportTexture(e.roughnessAsMetallicRoughness(decoded))
+			if err != nil {
+				return -1, fmt.Errorf("material %q roughness texture: %w", name, err)
+			}
+			exportedAnyTex = true
+			gm.PBRMetallicRoughness.MetallicRoughnessTexture = &exportGLTFTextureInfo{
+				Index:      texIdx,
+				Extensions: makeUVExt(),
+			}
 		}
 	}
 
@@ -3999,13 +4021,18 @@ func exportableEncodedImage(tex *Texture) ([]byte, string, bool) {
 	if tex == nil || tex.Encoded == nil || len(tex.Encoded.Bytes) == 0 {
 		return nil, "", false
 	}
-	mime := normalizeGLTFImageMIME(tex.Encoded.MimeType)
-	if mime == "" {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(tex.Encoded.Bytes))
+	if err != nil {
 		return nil, "", false
 	}
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(tex.Encoded.Bytes))
-	if err != nil || format != imageFormatForGLTFMIME(mime) {
+	detected := mimeTypeForImageFormat(format)
+	if detected == "" {
 		return nil, "", false
+	}
+	if strings.TrimSpace(tex.Encoded.MimeType) != "" {
+		if normalizeGLTFImageMIME(tex.Encoded.MimeType) != detected {
+			return nil, "", false
+		}
 	}
 	if tex.Image != nil {
 		b := tex.Image.Bounds()
@@ -4019,7 +4046,7 @@ func exportableEncodedImage(tex *Texture) ([]byte, string, bool) {
 			}
 		}
 	}
-	return tex.Encoded.Bytes, mime, true
+	return tex.Encoded.Bytes, detected, true
 }
 
 func (e *glbExporter) exportImage(tex *Texture) (int, string, error) {
