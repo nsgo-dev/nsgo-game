@@ -166,7 +166,7 @@ func TestRetargetQuadrupedAcrossRigs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rep.Roles) != len(anim3d.QuadrupedBones) || !slices.Equal(rep.Chains, []string{"Tail"}) || !rep.RootMotion || math.Abs(float64(rep.RootScale-k)) > 1e-5 {
+	if len(rep.Roles) != len(anim3d.QuadrupedBones) || !slices.Equal(rep.Chains, []string{"Tail"}) || !rep.RootMotion || !(math.Abs(float64(rep.RootScale-k)) <= 1e-5) {
 		t.Fatalf("report = %+v", rep)
 	}
 	toes := []string{"FrontLeftToe", "FrontRightToe", "HindLeftToe", "HindRightToe"}
@@ -177,7 +177,7 @@ func TestRetargetQuadrupedAcrossRigs(t *testing.T) {
 		for _, role := range toes {
 			sj, _ := src.BoneIndex(srcMap.Bones[role])
 			dj, _ := dst.BoneIndex(dstMap.Bones[role])
-			if d := math.Abs(float64(dp[dj].Y - k*sp[sj].Y)); d > 1e-4 {
+			if d := math.Abs(float64(dp[dj].Y - k*sp[sj].Y)); !(d <= 1e-4) {
 				t.Errorf("%v: %s at height %v, want %v", at, role, dp[dj].Y, k*sp[sj].Y)
 			}
 		}
@@ -189,7 +189,7 @@ func TestRetargetQuadrupedAcrossRigs(t *testing.T) {
 	}
 	dp := modelSpacePositions(dst, rest, 0)
 	for _, role := range toes {
-		if dj, _ := dst.BoneIndex(dstMap.Bones[role]); math.Abs(float64(dp[dj].Y)) > 1e-4 {
+		if dj, _ := dst.BoneIndex(dstMap.Bones[role]); !(math.Abs(float64(dp[dj].Y)) <= 1e-4) {
 			t.Errorf("%s floats at %v at the source's rest", role, dp[dj].Y)
 		}
 	}
@@ -271,19 +271,19 @@ func TestRetargetTailChainAcrossBoneCounts(t *testing.T) {
 				sp := modelSpacePositions(src, walk, at)
 				dp := modelSpacePositions(dst, out, at)
 				if tc.exact {
-					if d := dp[dTip].Sub(sp[sTip].Scale(k)).Len(); d > 1e-4 {
+					if d := dp[dTip].Sub(sp[sTip].Scale(k)).Len(); !(d <= 1e-4) {
 						t.Errorf("%v: tail tip at %v, want %v", at, dp[dTip], sp[sTip].Scale(k))
 					}
 					continue
 				}
 				sDir := sp[sTip].Sub(sp[sBase]).Norm()
 				dDir := dp[dTip].Sub(dp[dBase]).Norm()
-				if a := math.Acos(math.Min(1, float64(sDir.Dot(dDir)))); a > tol {
+				if a := math.Acos(math.Min(1, float64(sDir.Dot(dDir)))); !(a <= tol) {
 					t.Errorf("%v: tail points %v, want %v (%.4f rad off)", at, dDir, sDir, a)
 				}
 				lh, _ := dst.BoneIndex("hand_l")
 				sh, _ := src.BoneIndex("mixamorig:LeftHand")
-				if d := dp[lh].Sub(sp[sh].Scale(k)).Len(); d > 1e-4 {
+				if d := dp[lh].Sub(sp[sh].Scale(k)).Len(); !(d <= 1e-4) {
 					t.Errorf("%v: left hand off by %v", at, d)
 				}
 			}
@@ -467,7 +467,7 @@ func TestRetargetCustomProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(rep.Roles, []string{"Body", "Neck", "Head"}) || !slices.Equal(rep.Chains, []string{"LeftWing"}) || !rep.RootMotion || math.Abs(float64(rep.RootScale-k)) > 1e-5 {
+	if !slices.Equal(rep.Roles, []string{"Body", "Neck", "Head"}) || !slices.Equal(rep.Chains, []string{"LeftWing"}) || !rep.RootMotion || !(math.Abs(float64(rep.RootScale-k)) <= 1e-5) {
 		t.Fatalf("report = %+v", rep)
 	}
 	angle := func(a, b math3d.Vec3) float64 { return math.Acos(math.Min(1, float64(a.Norm().Dot(b.Norm())))) }
@@ -476,13 +476,13 @@ func TestRetargetCustomProfile(t *testing.T) {
 		at := time.Duration(f) * 125 * time.Millisecond
 		sp := modelSpacePositions(src, flap, at)
 		dp := modelSpacePositions(dst, out, at)
-		if d := dp[idx(dst, "pelvis")].Sub(sp[idx(src, "body")].Scale(k)).Len(); d > 1e-4 {
+		if d := dp[idx(dst, "pelvis")].Sub(sp[idx(src, "body")].Scale(k)).Len(); !(d <= 1e-4) {
 			t.Errorf("%v: body at %v, want %v", at, dp[idx(dst, "pelvis")], sp[idx(src, "body")].Scale(k))
 		}
-		if a := angle(dp[idx(dst, "skull")].Sub(dp[idx(dst, "neck_01")]), sp[idx(src, "head")].Sub(sp[idx(src, "neck")])); a > 1e-3 {
+		if a := angle(dp[idx(dst, "skull")].Sub(dp[idx(dst, "neck_01")]), sp[idx(src, "head")].Sub(sp[idx(src, "neck")])); !(a <= 1e-3) {
 			t.Errorf("%v: neck aims %.4f rad off the source's", at, a)
 		}
-		if a := angle(dp[idx(dst, "wing_b")].Sub(dp[idx(dst, "wing_a")]), sp[idx(src, "wing3.L")].Sub(sp[idx(src, "wing1.L")])); a > 0.05 {
+		if a := angle(dp[idx(dst, "wing_b")].Sub(dp[idx(dst, "wing_a")]), sp[idx(src, "wing3.L")].Sub(sp[idx(src, "wing1.L")])); !(a <= 0.05) {
 			t.Errorf("%v: wing points %.4f rad off the source's", at, a)
 		}
 	}

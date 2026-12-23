@@ -128,15 +128,13 @@ func TestSpringBonesSwingsAndSettlesAfterRootMove(t *testing.T) {
 		// Verify bone segment lengths are preserved strictly.
 		for j := 2; j < 6; j++ {
 			d := pos[j+1].Dist(pos[j])
-			if math.Abs(float64(d-segLen)) > 1e-4 {
+			if !(math.Abs(float64(d-segLen)) <= 1e-4) {
 				t.Fatalf("step %d segment %d->%d length = %v, want %v", step, j, j+1, d, segLen)
 			}
 		}
 		// Hair5 should lag behind Hair1 in X (pos[6].X < pos[2].X).
 		lag := pos[2].X - pos[6].X
-		if lag > maxLag {
-			maxLag = lag
-		}
+		maxLag = max(maxLag, lag)
 	}
 	if maxLag < 0.05 {
 		t.Fatalf("expected noticeable trailing swing after root move, got maxLag=%v", maxLag)
@@ -190,7 +188,7 @@ func TestSpringBonesSphereCapsulePlaneColliders(t *testing.T) {
 				}
 			}
 			for j := 2; j < 6; j++ {
-				if d := pos[j+1].Dist(pos[j]); math.Abs(float64(d-segLen)) > 1e-4 {
+				if d := pos[j+1].Dist(pos[j]); !(math.Abs(float64(d-segLen)) <= 1e-4) {
 					t.Fatalf("step %d segment %d length=%v want %v", step, j, d, segLen)
 				}
 			}
@@ -218,7 +216,7 @@ func TestSpringBonesSphereCapsulePlaneColliders(t *testing.T) {
 			out := springs.Apply(rest, mw, 1.0/60.0)
 			pos := rigWorldPositions(rig, out, mw)
 			c := pos[1].Add(centerOff)
-			if dist := pos[3].Dist(c); dist > (r-0.02)+1e-3 {
+			if dist := pos[3].Dist(c); !(dist <= (r-0.02)+1e-3) {
 				t.Fatalf("step %d joint escaped inside sphere: dist=%v > %v", step, dist, r-0.02)
 			}
 		}
@@ -426,7 +424,7 @@ func TestSpringBonesRotationAxisConstraint(t *testing.T) {
 		t.Fatalf("expected hinge motion in Z, got tip=%v", pos[6])
 	}
 	for j := 2; j <= 6; j++ {
-		if math.Abs(float64(pos[j].X)) > 1e-4 {
+		if !(math.Abs(float64(pos[j].X)) <= 1e-4) {
 			t.Fatalf("joint %d violated X-axis hinge constraint: pos=%v", j, pos[j])
 		}
 	}
@@ -1098,7 +1096,7 @@ func TestSpringBonesHingeWithOffAxisColliderAndEdgeCases(t *testing.T) {
 			pos := rigWorldPositions(rig, out, mw)
 			sphereCenter := pos[1].Add(sphereOff)
 			for j := 3; j <= 6; j++ {
-				if math.Abs(float64(pos[j].X)) > 1e-4 {
+				if !(math.Abs(float64(pos[j].X)) <= 1e-4) {
 					t.Fatalf("step %d joint %d violated hinge plane: pos=%v", step, j, pos[j])
 				}
 				if dist := pos[j].Dist(sphereCenter); dist < minAllowed {
@@ -1122,7 +1120,7 @@ func TestSpringBonesHingeWithOffAxisColliderAndEdgeCases(t *testing.T) {
 			out := hinge.Apply(rest, mw, 1.0/60.0)
 			pos := rigWorldPositions(rig, out, mw)
 			for j := 2; j <= 4; j++ {
-				if !pos[j].IsFinite() || math.Abs(float64(pos[j].X)) > 1e-4 {
+				if !pos[j].IsFinite() || !(math.Abs(float64(pos[j].X)) <= 1e-4) {
 					t.Fatalf("180-flip hinge invalid pos[%d]=%v", j, pos[j])
 				}
 			}

@@ -144,7 +144,7 @@ func assertPosesEqual(t *testing.T, label string, got, want anim3d.Pose, tol flo
 		if dot < 0 {
 			dot = -dot
 		}
-		if 1-dot > tol {
+		if !(1-dot <= tol) {
 			t.Fatalf("%s joint[%d] Rot = %v, want %v (dot=%v)", label, i, g.Rot, w.Rot, dot)
 		}
 	}
@@ -268,7 +268,7 @@ root:
 		wp := stack.Update(dt)
 		assertPosesEqual(t, "oneshot step", gp, wp, 1e-5)
 		// Lower body joints (Hips=1, LeftLeg=5) must never pick up Slash's 99/88 values!
-		if gp.Joints[1].Pos.X > 10 || gp.Joints[5].Pos.X > 10 {
+		if !(gp.Joints[1].Pos.X <= 10) || !(gp.Joints[5].Pos.X <= 10) {
 			t.Fatalf("step %d: Spine mask leaked onto lower body: Hips=%v LeftLeg=%v", step, gp.Joints[1].Pos, gp.Joints[5].Pos)
 		}
 	}

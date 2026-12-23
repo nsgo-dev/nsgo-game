@@ -172,7 +172,7 @@ func TestWarpRootMotionSingleComponent(t *testing.T) {
 				t.Fatalf("tick %v: horizontal %v or rotation %v differ from authored %v, %v", ts[i], got[i].Pos, got[i].Rot, authored[i].Pos, authored[i].Rot)
 			}
 		}
-		if d := got[end].Pos.Y - target.Pos.Y; math.Abs(float64(d)) > 1e-4 {
+		if d := got[end].Pos.Y - target.Pos.Y; !(math.Abs(float64(d)) <= 1e-4) {
 			t.Fatalf("height at window end = %v, want %v", got[end].Pos.Y, target.Pos.Y)
 		}
 	})
@@ -183,7 +183,7 @@ func TestWarpRootMotionSingleComponent(t *testing.T) {
 				t.Fatalf("tick %v: height %v or rotation %v differ from authored %v, %v", ts[i], got[i].Pos.Y, got[i].Rot, authored[i].Pos.Y, authored[i].Rot)
 			}
 		}
-		if p := got[end].Pos; math.Abs(float64(p.X-target.Pos.X)) > 1e-4 || math.Abs(float64(p.Z-target.Pos.Z)) > 1e-4 {
+		if p := got[end].Pos; !(math.Abs(float64(p.X-target.Pos.X)) <= 1e-4) || !(math.Abs(float64(p.Z-target.Pos.Z)) <= 1e-4) {
 			t.Fatalf("horizontal position at window end = %v, want %v", p, target.Pos)
 		}
 	})
@@ -216,7 +216,7 @@ func TestWarpRootMotionFollowsAuthoredMotion(t *testing.T) {
 		t.Fatalf("horizontal correction applied while the authored root stood still: %v", p)
 	}
 	// Height has no authored motion, so its correction is spread over time.
-	if y := got[half].Pos.Y; math.Abs(float64(y-0.25)) > 1e-4 {
+	if y := got[half].Pos.Y; !(math.Abs(float64(y-0.25)) <= 1e-4) {
 		t.Fatalf("height at half the window = %v, want 0.25", y)
 	}
 	if p := got[len(got)-1].Pos; !near3(p, target.Pos, 1e-4) {

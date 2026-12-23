@@ -661,7 +661,7 @@ func TestBlendSpace1DAnd2DLoopPingPongAndEvents(t *testing.T) {
 
 	// BlendSpace1D: stepping past phase 1.0 must traverse the reverse pass [1.0, 2.0) rather than wrapping back to 0.
 	bs1 := anim3d.NewBlendSpace1D(anim3d.BlendSample1D{Param: 0, Clip: clip})
-	if p := bs1.Evaluate(0, 1.25); math.Abs(float64(p.Joints[0].Pos.X-7.5)) > 1e-3 {
+	if p := bs1.Evaluate(0, 1.25); !(math.Abs(float64(p.Joints[0].Pos.X-7.5)) <= 1e-3) {
 		t.Fatalf("BlendSpace1D.Evaluate(1.25) X = %v, want 7.5 (reverse pass)", p.Joints[0].Pos.X)
 	}
 	sm1 := anim3d.NewStateMachine("osc")
@@ -675,7 +675,7 @@ func TestBlendSpace1DAnd2DLoopPingPongAndEvents(t *testing.T) {
 	}
 	wantX := []float32{2.5, 5, 7.5, 10, 7.5, 5, 2.5, 0}
 	for i, want := range wantX {
-		if math.Abs(float64(xs1[i]-want)) > 1e-2 {
+		if !(math.Abs(float64(xs1[i]-want)) <= 1e-2) {
 			t.Fatalf("BlendSpace1D step %d X = %v, want %v (all: %v)", i, xs1[i], want, xs1)
 		}
 	}
@@ -691,7 +691,7 @@ func TestBlendSpace1DAnd2DLoopPingPongAndEvents(t *testing.T) {
 
 	// BlendSpace2D: same ping-pong trajectory and events.
 	bs2 := anim3d.NewBlendSpace2D(anim3d.BlendSample2D{X: 0, Y: 0, Clip: clip})
-	if p := bs2.Evaluate(0, 0, 1.25); math.Abs(float64(p.Joints[0].Pos.X-7.5)) > 1e-3 {
+	if p := bs2.Evaluate(0, 0, 1.25); !(math.Abs(float64(p.Joints[0].Pos.X-7.5)) <= 1e-3) {
 		t.Fatalf("BlendSpace2D.Evaluate(1.25) X = %v, want 7.5 (reverse pass)", p.Joints[0].Pos.X)
 	}
 	sm2 := anim3d.NewStateMachine("osc2")
@@ -700,7 +700,7 @@ func TestBlendSpace1DAnd2DLoopPingPongAndEvents(t *testing.T) {
 	sm2.OnEvent(func(ev anim3d.FiredEvent) { ev2 = append(ev2, ev.Event.Name) })
 	for i, want := range wantX {
 		pose := sm2.Update(250 * time.Millisecond)
-		if math.Abs(float64(pose.Joints[0].Pos.X-want)) > 1e-2 {
+		if !(math.Abs(float64(pose.Joints[0].Pos.X-want)) <= 1e-2) {
 			t.Fatalf("BlendSpace2D step %d X = %v, want %v", i, pose.Joints[0].Pos.X, want)
 		}
 	}
@@ -747,13 +747,13 @@ func TestSubclipCubicSplineClampedHoldsZeroUnusedEndpointTangents(t *testing.T) 
 	// Pre-hold [0, 1s] must stay flat at 0.2; post-hold [2s, 3s] must stay flat at 0.8.
 	for _, ts := range []float32{0.0, 0.25, 0.5, 0.75, 1.0} {
 		got := sub.Sample(time.Duration(ts * float32(time.Second))).Pointers["/materials/0/pbrMetallicRoughness/metallicFactor"].Values[0]
-		if math.Abs(float64(got-0.2)) > 1e-4 {
+		if !(math.Abs(float64(got-0.2)) <= 1e-4) {
 			t.Fatalf("subclip pre-hold @%.2fs = %v, want constant 0.2", ts, got)
 		}
 	}
 	for _, ts := range []float32{2.0, 2.25, 2.5, 2.75, 3.0} {
 		got := sub.Sample(time.Duration(ts * float32(time.Second))).Pointers["/materials/0/pbrMetallicRoughness/metallicFactor"].Values[0]
-		if math.Abs(float64(got-0.8)) > 1e-4 {
+		if !(math.Abs(float64(got-0.8)) <= 1e-4) {
 			t.Fatalf("subclip post-hold @%.2fs = %v, want constant 0.8", ts, got)
 		}
 	}
@@ -762,7 +762,7 @@ func TestSubclipCubicSplineClampedHoldsZeroUnusedEndpointTangents(t *testing.T) 
 		dur := time.Duration(ts * float32(time.Second))
 		want := clip.Sample(dur).Pointers["/materials/0/pbrMetallicRoughness/metallicFactor"].Values[0]
 		got := sub.Sample(dur).Pointers["/materials/0/pbrMetallicRoughness/metallicFactor"].Values[0]
-		if math.Abs(float64(got-want)) > 1e-4 {
+		if !(math.Abs(float64(got-want)) <= 1e-4) {
 			t.Fatalf("subclip interior @%.2fs = %v, want %v", ts, got, want)
 		}
 	}
@@ -809,11 +809,11 @@ func TestPlayerPointerPoseAgreesWithChannelsWhenAnotherAnimTargetsSameNode(t *te
 
 	// Playing ViaChannels must reflect Channels' translation & weights in PointerValue (not stale rest 0).
 	posPtr, ok := player.PointerValue("/nodes/0/translation")
-	if !ok || len(posPtr) != 3 || math.Abs(float64(posPtr[0]-10)) > 1e-4 {
+	if !ok || len(posPtr) != 3 || !(math.Abs(float64(posPtr[0]-10)) <= 1e-4) {
 		t.Fatalf("ViaChannels /nodes/0/translation = %v (ok=%v), want [10 0 0]", posPtr, ok)
 	}
 	wPtr, ok := player.PointerValue("/nodes/0/weights")
-	if !ok || len(wPtr) != 2 || math.Abs(float64(wPtr[0]-0.6)) > 1e-4 || math.Abs(float64(wPtr[1]-0.2)) > 1e-4 {
+	if !ok || len(wPtr) != 2 || !(math.Abs(float64(wPtr[0]-0.6)) <= 1e-4) || !(math.Abs(float64(wPtr[1]-0.2)) <= 1e-4) {
 		t.Fatalf("ViaChannels /nodes/0/weights = %v (ok=%v), want [0.6 0.2]", wPtr, ok)
 	}
 
@@ -823,11 +823,11 @@ func TestPlayerPointerPoseAgreesWithChannelsWhenAnotherAnimTargetsSameNode(t *te
 	}
 	player.Step(500 * time.Millisecond)
 	posPtr, _ = player.PointerValue("/nodes/0/translation")
-	if math.Abs(float64(posPtr[0]-15)) > 1e-3 || math.Abs(float64(player.LocalTransform(0).Pos.X-15)) > 1e-3 {
+	if !(math.Abs(float64(posPtr[0]-15)) <= 1e-3) || !(math.Abs(float64(player.LocalTransform(0).Pos.X-15)) <= 1e-3) {
 		t.Fatalf("crossfade halfway: ptr=%v local=%v, want X=15", posPtr, player.LocalTransform(0).Pos)
 	}
 	wPtr, _ = player.PointerValue("/nodes/0/weights")
-	if math.Abs(float64(wPtr[0]-0.4)) > 1e-3 || math.Abs(float64(wPtr[1]-0.5)) > 1e-3 {
+	if !(math.Abs(float64(wPtr[0]-0.4)) <= 1e-3) || !(math.Abs(float64(wPtr[1]-0.5)) <= 1e-3) {
 		t.Fatalf("crossfade halfway weights = %v, want [0.4 0.5]", wPtr)
 	}
 }
@@ -863,10 +863,10 @@ func TestMakeClipAdditivePreservesPointerRestAndMorphRest(t *testing.T) {
 		t.Fatalf("MakeClipAdditive: %v", err)
 	}
 	composed := anim3d.ApplyAdditivePose(anim3d.Pose{}, addClip.Sample(time.Second), 1, nil)
-	if got := composed.Morphs[0].Weights[0]; math.Abs(float64(got-0.8)) > 1e-4 {
+	if got := composed.Morphs[0].Weights[0]; !(math.Abs(float64(got-0.8)) <= 1e-4) {
 		t.Fatalf("composed morph = %v, want 0.8 (rest 0.3 + delta 0.5)", got)
 	}
-	if got := composed.Pointers["/materials/0/pbrMetallicRoughness/metallicFactor"].Values[0]; math.Abs(float64(got-0.9)) > 1e-4 {
+	if got := composed.Pointers["/materials/0/pbrMetallicRoughness/metallicFactor"].Values[0]; !(math.Abs(float64(got-0.9)) <= 1e-4) {
 		t.Fatalf("composed metallicFactor = %v, want 0.9 (rest 0.4 + delta 0.5)", got)
 	}
 }
@@ -912,17 +912,17 @@ func TestEffectiveLoopModeInRootMotionRetargetAndNodes(t *testing.T) {
 	}
 
 	rm := anim3d.ExtractRootMotion(clip, 800*time.Millisecond, 1200*time.Millisecond, anim3d.RootMotionOptions{RootJoint: 0})
-	if math.Abs(float64(rm.DeltaPos.X-4)) > 1e-3 {
+	if !(math.Abs(float64(rm.DeltaPos.X-4)) <= 1e-3) {
 		t.Fatalf("ExtractRootMotion(LoopMode=LoopRepeat, Loop=false) DeltaPos.X = %v, want 4", rm.DeltaPos.X)
 	}
 
 	ts := anim3d.NewTimeSeek(clip)
-	if p := ts.Update(1250 * time.Millisecond); math.Abs(float64(p.Joints[0].Pos.X-2.5)) > 1e-2 {
+	if p := ts.Update(1250 * time.Millisecond); !(math.Abs(float64(p.Joints[0].Pos.X-2.5)) <= 1e-2) {
 		t.Fatalf("TimeSeek(LoopMode=LoopRepeat) X = %v, want 2.5", p.Joints[0].Pos.X)
 	}
 
 	add := &anim3d.AddNode{Clip: clip, Amount: 1}
-	if p := add.Update(1250 * time.Millisecond); math.Abs(float64(p.Joints[0].Pos.X-2.5)) > 1e-2 {
+	if p := add.Update(1250 * time.Millisecond); !(math.Abs(float64(p.Joints[0].Pos.X-2.5)) <= 1e-2) {
 		t.Fatalf("AddNode(LoopMode=LoopRepeat) X = %v, want 2.5", p.Joints[0].Pos.X)
 	}
 

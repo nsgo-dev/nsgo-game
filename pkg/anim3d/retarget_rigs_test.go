@@ -94,7 +94,7 @@ func TestRetargetWithoutHips(t *testing.T) {
 			sj, _ := src.BoneIndex(mixamoMap.Bones[role])
 			dj, _ := dst.BoneIndex(dstMap.Bones[role])
 			want := sp[sj].Sub(sp[srcSpine]).Scale(k)
-			if got := dp[dj].Sub(dp[dstSpine]); got.Sub(want).Len() > 1e-4 {
+			if got := dp[dj].Sub(dp[dstSpine]); !(got.Sub(want).Len() <= 1e-4) {
 				t.Errorf("%v: %s at %v from the spine, want %v", at, role, got, want)
 			}
 		}
@@ -179,7 +179,7 @@ func TestNewRigAllSkins(t *testing.T) {
 		dp := modelSpacePositions(rig, out, at)
 		for _, name := range []string{"mixamorig:LeftHand", "mixamorig:RightForeArm", "mixamorig:Head", "mixamorig:LeftFoot"} {
 			sj, _ := src.BoneIndex(name)
-			if d := dp[idx(name)].Sub(sp[sj]).Len(); d > 1e-4 {
+			if d := dp[idx(name)].Sub(sp[sj]).Len(); !(d <= 1e-4) {
 				t.Errorf("%v: %s off by %v", at, name, d)
 			}
 		}
@@ -296,7 +296,7 @@ func TestRetargetSampleExactInterpolation(t *testing.T) {
 			t.Fatalf("track %d: joint %d with %d keys, reference joint %d with %d", ti, tr.JointIndex, len(tr.Rotations), wt.JointIndex, len(wt.Rotations))
 		}
 		for k := range tr.Rotations {
-			if d := quatOff(tr.Rotations[k].Value, wt.Rotations[k].Value); d > 1e-4 {
+			if d := quatOff(tr.Rotations[k].Value, wt.Rotations[k].Value); !(d <= 1e-4) {
 				t.Errorf("%s at %v: rotation %v, the Player's %v", dst.BoneName(tr.JointIndex), tr.Rotations[k].Time, tr.Rotations[k].Value, wt.Rotations[k].Value)
 			}
 			if tr.JointIndex == upperArm {
@@ -304,7 +304,7 @@ func TestRetargetSampleExactInterpolation(t *testing.T) {
 			}
 		}
 		for k := range tr.Translations {
-			if d := tr.Translations[k].Value.Sub(wt.Translations[k].Value).Len(); d > 1e-4 {
+			if d := tr.Translations[k].Value.Sub(wt.Translations[k].Value).Len(); !(d <= 1e-4) {
 				t.Errorf("%s at %v: translation %v, the Player's %v", dst.BoneName(tr.JointIndex), tr.Translations[k].Time, tr.Translations[k].Value, wt.Translations[k].Value)
 			}
 		}
@@ -329,7 +329,7 @@ func TestRetargetSampleExactInterpolation(t *testing.T) {
 		t.Fatalf("frames 5 and 15 at %v and %v, want 250ms and 750ms", ht.Rotations[5].Time, ht.Rotations[15].Time)
 	}
 	for _, k := range ht.Rotations {
-		if d := quatOff(k.Value, held(k.Time)); d > 1e-6 {
+		if d := quatOff(k.Value, held(k.Time)); !(d <= 1e-6) {
 			t.Errorf("head at %v = %v, want the held key %v", k.Time, k.Value, held(k.Time))
 		}
 	}
