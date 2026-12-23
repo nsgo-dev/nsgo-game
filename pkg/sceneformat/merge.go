@@ -5960,6 +5960,8 @@ func mergeStringSlice(m *sceneMerger, st *sideTracker, ctx conflictCtx, field st
 	m.addConflict(MergeConflict{
 		Kind:    ConflictField,
 		Scope:   ctx.scope,
+		Layer:   ctx.layer,
+		Object:  ctx.object,
 		Target:  ctx.target,
 		Field:   field,
 		Message: "both sides changed " + field,
@@ -5988,6 +5990,8 @@ func mergeStringSlicePtr(m *sceneMerger, st *sideTracker, ctx conflictCtx, field
 	m.addConflict(MergeConflict{
 		Kind:    ConflictField,
 		Scope:   ctx.scope,
+		Layer:   ctx.layer,
+		Object:  ctx.object,
 		Target:  ctx.target,
 		Field:   field,
 		Message: "both sides changed " + field,
@@ -6206,6 +6210,7 @@ func (m *sceneMerger) mergeStringSlice(st *sideTracker, ctx conflictCtx, field s
 		Scope:   ctx.scope,
 		Target:  ctx.target,
 		Layer:   ctx.layer,
+		Object:  ctx.object,
 		Field:   field,
 		Base:    toYAMLValue(base),
 		Ours:    toYAMLValue(ours),
