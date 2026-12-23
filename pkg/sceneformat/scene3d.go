@@ -2048,6 +2048,20 @@ func validateObjectVisibility(version int, p []string, where string, o *ObjectDo
 		if err := validateVisibilityRange(vp, where, vr); err != nil {
 			return err
 		}
+		if vr.Parent != "" {
+			if vr.Fade != VisibilityFadeDependencies {
+				return fieldErr(at(vp, "parent"), "sceneformat: %s visibilityRange parent %q needs fade %q", where, vr.Parent, VisibilityFadeDependencies)
+			}
+			if vr.Parent == o.ID {
+				return fieldErr(at(vp, "parent"), "sceneformat: %s visibilityRange parent cannot be the object itself", where)
+			}
+			if vr.End != 0 {
+				return fieldErr(at(vp, "end"), "sceneformat: %s visibilityRange end cannot be set with parent %q, whose begin band it takes", where, vr.Parent)
+			}
+			if vr.EndMargin != 0 {
+				return fieldErr(at(vp, "endMargin"), "sceneformat: %s visibilityRange endMargin cannot be set with parent %q, whose beginMargin it takes", where, vr.Parent)
+			}
+		}
 	}
 	return nil
 }
@@ -2062,20 +2076,6 @@ func validateVisibilityRange(vp []string, where string, vr *VisibilityRangeDoc) 
 	} {
 		if !isFinite(nv.value) || nv.value < 0 {
 			return fieldErr(at(vp, nv.name), "sceneformat: %s visibilityRange %s %v must be finite and non-negative", where, nv.name, nv.value)
-		}
-		if vr.Parent != "" {
-			if vr.Fade != VisibilityFadeDependencies {
-				return fieldErr(at(vp, "parent"), "sceneformat: %s visibilityRange parent %q needs fade %q", where, vr.Parent, VisibilityFadeDependencies)
-			}
-			if vr.Parent == o.ID {
-				return fieldErr(at(vp, "parent"), "sceneformat: %s visibilityRange parent cannot be the object itself", where)
-			}
-			if vr.End != 0 {
-				return fieldErr(at(vp, "end"), "sceneformat: %s visibilityRange end cannot be set with parent %q, whose begin band it takes", where, vr.Parent)
-			}
-			if vr.EndMargin != 0 {
-				return fieldErr(at(vp, "endMargin"), "sceneformat: %s visibilityRange endMargin cannot be set with parent %q, whose beginMargin it takes", where, vr.Parent)
-			}
 		}
 	}
 	if vr.End > 0 && vr.End < vr.Begin {
