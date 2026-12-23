@@ -342,6 +342,12 @@ func makeObjectSnapshot(o *sceneformat.ObjectDoc, prop Property, reg *sceneforma
 			if err != nil {
 				return nil, false
 			}
+			var origLinear *[3]float32
+			if prop.Name == PropertyLightColor && o.Light != nil && o.Light.ColorLinear != nil {
+				v := *o.Light.ColorLinear
+				origLinear = &v
+				origStr = o.Light.Color
+			}
 			return func() {
 				if prop.IsComponent() {
 					if o.Components == nil {
@@ -357,6 +363,7 @@ func makeObjectSnapshot(o *sceneformat.ObjectDoc, prop Property, reg *sceneforma
 					o.Tint = origStr
 				} else if prop.Name == PropertyLightColor && o.Light != nil {
 					o.Light.Color = origStr
+					o.Light.ColorLinear = origLinear
 				}
 				if afterSet != nil {
 					afterSet()

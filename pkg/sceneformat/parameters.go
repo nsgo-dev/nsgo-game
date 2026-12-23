@@ -626,7 +626,9 @@ func applyObjectFieldBinding(paramName string, pt ParameterType, field string, o
 	case "particles.atlas":
 		obj.Particles.Atlas = value.(string)
 	case "light.color":
+		// A parameter color replaces ColorLinear: the two are mutually exclusive and ColorLinear would otherwise take precedence.
 		obj.Light.Color = value.(string)
+		obj.Light.ColorLinear = nil
 	case "light.intensity":
 		obj.Light.Intensity = Float32(float32(value.(float64)))
 	case "light.range":
