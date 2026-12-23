@@ -2234,16 +2234,8 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 	return nil
 }
 
-// releaseHandleLightmaps closes the lightmap meshes, materials, textures, draw bind groups and samplers setupHandleLightmaps made for he.
+// releaseHandleLightmaps closes the lightmap meshes, materials, textures and samplers setupHandleLightmaps made for he; releasePart closes each part's lightmap draw bind group, and releaseHandle runs it before clearing he.parts.
 func (r *Renderer) releaseHandleLightmaps(he *handleEntry) {
-	for i := range he.parts {
-		pd := &he.parts[i].draw
-		if pd.lmDrawGroup != nil {
-			_ = pd.lmDrawGroup.Close()
-			pd.lmDrawGroup = nil
-			pd.lmTex0, pd.lmTex1, pd.lmTexSky = nil, nil, nil
-		}
-	}
 	for _, m := range he.lmMeshes {
 		_ = m.Close()
 	}

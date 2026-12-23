@@ -121,7 +121,7 @@ layers:
 		t.Fatalf("Parse: %v", err)
 	}
 	baseFS := fstest.MapFS{
-		"scenes/bump.scene.yaml":        {Data: []byte(sceneYAML)},
+		"scenes/bump.scene.yaml":         {Data: []byte(sceneYAML)},
 		"materials/bumped.material.yaml": {Data: []byte(matYAML)},
 		"textures/slopes_normal.png":     {Data: encodePNGBytes(t, normImg)},
 	}
@@ -264,7 +264,7 @@ layers:
 		t.Fatalf("Parse: %v", err)
 	}
 	baseFS := fstest.MapFS{
-		"scenes/mixed.scene.yaml":     {Data: []byte(sceneYAML)},
+		"scenes/mixed.scene.yaml":       {Data: []byte(sceneYAML)},
 		"materials/floor.material.yaml": {Data: []byte(floorMat)},
 	}
 
@@ -453,11 +453,11 @@ layers:
 	}
 
 	fsys := fstest.MapFS{
-		"scenes/ibl.scene.yaml":            {Data: []byte(sceneYAML)},
-		"scenes/ibl.lightmaps.yaml":        {Data: sidecarYAML},
-		"scenes/ibl.lightmap_0.png":        {Data: encodePNGBytes(t, rgbmImg)},
-		"scenes/ibl.uv2.bin":               {Data: uv2Bin},
-		"materials/metal.material.yaml":    {Data: []byte(metalMat)},
+		"scenes/ibl.scene.yaml":              {Data: []byte(sceneYAML)},
+		"scenes/ibl.lightmaps.yaml":          {Data: sidecarYAML},
+		"scenes/ibl.lightmap_0.png":          {Data: encodePNGBytes(t, rgbmImg)},
+		"scenes/ibl.uv2.bin":                 {Data: uv2Bin},
+		"materials/metal.material.yaml":      {Data: []byte(metalMat)},
 		"materials/dielectric.material.yaml": {Data: []byte(dielectricMat)},
 	}
 
