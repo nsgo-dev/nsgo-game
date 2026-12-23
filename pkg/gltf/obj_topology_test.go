@@ -1,6 +1,8 @@
 package gltf
 
 import (
+	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -461,5 +463,86 @@ f 1/1 2/2 3/3
 			len(topo.Objects[0].Faces[0].Corners),
 			len(topo.Objects[0].Faces[1].Corners),
 			len(topo.Objects[0].Faces[2].Corners))
+	}
+}
+
+func TestLoadOBJTopologyCommentTrailingBackslashAndCRLF(t *testing.T) {
+	// Comments ending with '\' (such as Windows paths) must not swallow the
+	// next statement, and CRLF line endings must parse cleanly.
+	src := strings.Join([]string{
+		`# Exported from C:\Users\artist\`,
+		`mtllib props.mtl`,
+		`  # Another comment ending in \`,
+		`o Crate`,
+		`v 0 0 0 1 # homogeneous w with trailing \`,
+		`v 1 0 0 2`,
+		`v 0 1 0`,
+		`vt 0.25`,
+		`vt 0.5 0.75 0.125`,
+		`f 1/1 2/2 3/1 # inline comment \`,
+		`f 3/1 2/2 1/1`,
+	}, "\r\n") + "\r\n"
+
+	topo, err := LoadOBJTopology([]byte(src))
+	if err != nil {
+		t.Fatalf("LoadOBJTopology: %v", err)
+	}
+	if !slices.Equal(topo.MTLLibs, []string{"props.mtl"}) {
+		t.Fatalf("MTLLibs = %v, want [props.mtl]", topo.MTLLibs)
+	}
+	if len(topo.Objects) != 1 || topo.Objects[0].Name != "Crate" {
+		t.Fatalf("Objects = %+v, want single object Crate", topo.Objects)
+	}
+	wantPos := []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}}
+	if !slices.Equal(topo.Positions, wantPos) {
+		t.Fatalf("Positions = %v, want %v", topo.Positions, wantPos)
+	}
+	if topo.Colors != nil {
+		t.Fatalf("Colors = %v, want nil for 4-float homogeneous v", topo.Colors)
+	}
+	wantUV := []math3d.Vec2{{X: 0.25, Y: 0}, {X: 0.5, Y: 0.75}}
+	if !slices.Equal(topo.TexCoords, wantUV) {
+		t.Fatalf("TexCoords = %v, want %v", topo.TexCoords, wantUV)
+	}
+	if len(topo.Objects[0].Faces) != 2 {
+		t.Fatalf("len(Faces) = %d, want 2", len(topo.Objects[0].Faces))
+	}
+}
+
+func TestLoadOBJTopologyNamedSmoothingOrderingAndMaxInt(t *testing.T) {
+	// Named smoothing group before numeric s 2, plus s <math.MaxInt> must not
+	// overflow or collide when allocating IDs for named groups.
+	src := fmt.Sprintf(`v 0 0 0
+v 1 0 0
+v 0 1 0
+s early_named
+f 1 2 3
+s 2
+f 1 2 3
+s %d
+f 1 2 3
+s late_named
+f 1 2 3
+`, math.MaxInt)
+
+	topo, err := LoadOBJTopology([]byte(src))
+	if err != nil {
+		t.Fatalf("LoadOBJTopology: %v", err)
+	}
+	faces := topo.Objects[0].Faces
+	if len(faces) != 4 {
+		t.Fatalf("len(Faces) = %d, want 4", len(faces))
+	}
+	// Numeric IDs 2 and math.MaxInt are reserved, so early_named gets 1 and late_named gets 3.
+	wantID := []int{1, 2, math.MaxInt, 3}
+	wantName := []string{"early_named", "2", fmt.Sprintf("%d", math.MaxInt), "late_named"}
+	for i := range faces {
+		if faces[i].SmoothingGroup != wantID[i] || faces[i].SmoothingGroupName != wantName[i] {
+			t.Fatalf("face %d smooth = (%d, %q), want (%d, %q)",
+				i, faces[i].SmoothingGroup, faces[i].SmoothingGroupName, wantID[i], wantName[i])
+		}
+		if faces[i].SmoothingGroup <= 0 {
+			t.Fatalf("face %d SmoothingGroup = %d, must be positive", i, faces[i].SmoothingGroup)
+		}
 	}
 }
