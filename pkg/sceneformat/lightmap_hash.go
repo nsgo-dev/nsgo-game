@@ -90,6 +90,18 @@ func hashEnvironment(h hash.Hash, env *EnvironmentDoc) {
 		writeFloat32(h, up[0])
 		writeFloat32(h, up[1])
 		writeFloat32(h, up[2])
+		if hm.SkyColorLinear != nil {
+			writeTag(h, "skyColorLinear")
+			writeFloat32(h, hm.SkyColorLinear[0])
+			writeFloat32(h, hm.SkyColorLinear[1])
+			writeFloat32(h, hm.SkyColorLinear[2])
+		}
+		if hm.GroundColorLinear != nil {
+			writeTag(h, "groundColorLinear")
+			writeFloat32(h, hm.GroundColorLinear[0])
+			writeFloat32(h, hm.GroundColorLinear[1])
+			writeFloat32(h, hm.GroundColorLinear[2])
+		}
 	}
 }
 
@@ -283,6 +295,18 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 			if l.GroundColor != "" {
 				writeTag(h, "groundColor")
 				writeString(h, l.GroundColor)
+			}
+			if l.ColorLinear != nil {
+				writeTag(h, "colorLinear")
+				writeFloat32(h, l.ColorLinear[0])
+				writeFloat32(h, l.ColorLinear[1])
+				writeFloat32(h, l.ColorLinear[2])
+			}
+			if l.GroundColorLinear != nil {
+				writeTag(h, "groundColorLinear")
+				writeFloat32(h, l.GroundColorLinear[0])
+				writeFloat32(h, l.GroundColorLinear[1])
+				writeFloat32(h, l.GroundColorLinear[2])
 			}
 			if l.Angle != 0 {
 				writeTag(h, "angle")

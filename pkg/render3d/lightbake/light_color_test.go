@@ -21,4 +21,13 @@ func TestLightLinearColorAppliesTemperature(t *testing.T) {
 	if want := render3d.BlackbodyColor(9000).X; red != (math3d.Vec3{X: want}) {
 		t.Fatalf("red light at 9000 K = %v, want (%v, 0, 0)", red, want)
 	}
+
+	lin := [3]float32{0.8123, 0.4417, 0.1009}
+	wantLin := math3d.Vec3{X: 0.8123, Y: 0.4417, Z: 0.1009}
+	if got := lightLinearColor(&sceneformat.LightDoc{Kind: sceneformat.LightPoint, ColorLinear: &lin}); got != wantLin {
+		t.Fatalf("ColorLinear light = %v, want %v", got, wantLin)
+	}
+	if got := lightLinearColor(&sceneformat.LightDoc{Kind: sceneformat.LightPoint, Color: "color(srgb-linear 0.8123 0.4417 0.1009)"}); got != wantLin {
+		t.Fatalf("color(srgb-linear) light = %v, want %v", got, wantLin)
+	}
 }

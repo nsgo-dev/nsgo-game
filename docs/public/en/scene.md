@@ -611,3 +611,10 @@ Version 4 YAML scenes accept an optional `nodeMasks` map (`ObjectDoc.NodeMasks`,
 
 - **Inheritance**: each field (`lightMask`, `shadowMask`) is inherited independently by descendant glTF nodes, falling back to the object's `layers` (or layer 1 when `0`) when unset; camera visibility continues to follow `layers`.
 - **Validation and overrides**: requires scene version 4+ and `model` (incompatible with `modelMesh`), rejects unknown fields, empty node names, empty entries, and `0` masks, and fails `scenemodel.Build` with a `*sceneformat.FieldError` when a key names no node in the model. In an `ObjectOverride`, `nodeMasks` replaces the whole map and `{}` clears it.
+
+## Full-precision linear 3D light colors
+
+3D lights (`LightDoc`) and `environment.hemisphere` (`HemisphereDoc`) keep CSS `color` / `skyColor` / `groundColor` strings for hand-authored scenes, and also accept full-precision `float32` linear RGB colors without 8-bit sRGB quantization:
+
+- **Linear tuple fields**: `light.colorLinear: [r, g, b]` (mutually exclusive with `color`), `light.groundColorLinear: [r, g, b]` on `hemisphere` lights (mutually exclusive with `groundColor`), and `environment.hemisphere.skyColorLinear` / `groundColorLinear` (mutually exclusive with `skyColor` / `groundColor`). Each channel must be finite and non-negative, and YAML sequences must have length 3.
+- **CSS `color(srgb-linear r g b)`**: light and hemisphere CSS color strings also parse `color(srgb-linear ...)` directly to `float32` linear channels, preserving precision through `scenemodel`, `lightbake`, and glTF `KHR_lights_punctual` exports.

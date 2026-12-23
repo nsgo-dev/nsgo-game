@@ -641,10 +641,15 @@ func buildBakeSky(env *scenemodel.Environment) Sky {
 	return s
 }
 
-// lightLinearColor returns a static light's linear RGB tint the way scenemodel shades it in real time: its CSS color converted to linear light, multiplied component-wise by render3d.BlackbodyColor of its temperature when one is set.
+// lightLinearColor returns a static light's linear RGB tint the way scenemodel shades it in real time: its ColorLinear when set or its CSS color converted to linear light, multiplied component-wise by render3d.BlackbodyColor of its temperature when one is set.
 func lightLinearColor(doc *sceneformat.LightDoc) math3d.Vec3 {
-	c := parseCSSLinearRGB(doc.EffectiveColor())
-	if doc.Temperature != nil {
+	var c math3d.Vec3
+	if doc != nil && doc.ColorLinear != nil {
+		c = math3d.Vec3{X: doc.ColorLinear[0], Y: doc.ColorLinear[1], Z: doc.ColorLinear[2]}
+	} else {
+		c = parseCSSLinearRGB(doc.EffectiveColor())
+	}
+	if doc != nil && doc.Temperature != nil {
 		t := render3d.BlackbodyColor(*doc.Temperature)
 		c.X *= t.X
 		c.Y *= t.Y
@@ -654,14 +659,9 @@ func lightLinearColor(doc *sceneformat.LightDoc) math3d.Vec3 {
 }
 
 func parseCSSLinearRGB(css string) math3d.Vec3 {
-	c, err := csscolor.Parse(css)
+	rgb, err := csscolor.ParseLinearRGB(css)
 	if err != nil {
 		return math3d.Vec3One()
 	}
-	r, g, b, _ := c.Components()
-	return math3d.Vec3{
-		X: render3d.SRGBToLinearChannel(float32(r)),
-		Y: render3d.SRGBToLinearChannel(float32(g)),
-		Z: render3d.SRGBToLinearChannel(float32(b)),
-	}
+	return math3d.Vec3{X: rgb[0], Y: rgb[1], Z: rgb[2]}
 }
