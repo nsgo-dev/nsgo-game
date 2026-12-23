@@ -112,7 +112,7 @@ func TestBodyApplyMaterialAndSharedDamping(t *testing.T) {
 	for range 30 {
 		w.Step(time.Second / 60)
 	}
-	if stored.Vel.X >= 3.0 || stored.AngVel.Y >= 2.0 {
+	if !(stored.Vel.X < 3.0) || !(stored.AngVel.Y < 2.0) {
 		t.Fatalf("expected shared material damping to slow body, got vel=%v angVel=%v", stored.Vel, stored.AngVel)
 	}
 }

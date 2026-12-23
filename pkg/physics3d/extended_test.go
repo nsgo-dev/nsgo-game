@@ -98,7 +98,7 @@ func TestLayersFilteringCollisionsTriggersAndRaycasts(t *testing.T) {
 	for range 60 {
 		w.Step(dt)
 	}
-	if b1.Pos.X < 2.0 || b2.Pos.X > -2.0 {
+	if b1.Pos.X < 2.0 || !(b2.Pos.X <= -2.0) {
 		t.Fatalf("layer-filtered bodies collided instead of passing through: b1=%v b2=%v", b1.Pos, b2.Pos)
 	}
 
@@ -733,7 +733,7 @@ func TestTriMeshColliderBVHRaycastAndCollisions(t *testing.T) {
 		w.Step(dt)
 	}
 	// Ball should rest on the mesh surface above Y = -0.5 and never fall through.
-	if ball.Pos.Y < -0.5 || ball.Pos.Y > 2.0 {
+	if ball.Pos.Y < -0.5 || !(ball.Pos.Y <= 2.0) {
 		t.Fatalf("ball fell through or exploded on TriMesh: pos=%v vel=%v", ball.Pos, ball.Vel)
 	}
 
@@ -843,17 +843,13 @@ func TestHeightfieldTerrainRaycastAndCharacterWalking(t *testing.T) {
 		if res.Grounded {
 			groundedFrames++
 		}
-		if res.Pos.Y < minY {
-			minY = res.Pos.Y
-		}
-		if res.Pos.Y > maxY {
-			maxY = res.Pos.Y
-		}
+		minY = min(minY, res.Pos.Y)
+		maxY = max(maxY, res.Pos.Y)
 		terrainY, ok := hf.HeightAt(res.Pos.X, res.Pos.Z)
 		if !ok {
 			t.Fatalf("character left terrain bounds unexpectedly: pos=%v", res.Pos)
 		}
-		if absErr := float32(math.Abs(float64(res.Pos.Y - terrainY))); absErr > 0.12 {
+		if absErr := float32(math.Abs(float64(res.Pos.Y - terrainY))); !(absErr <= 0.12) {
 			t.Fatalf("character feet diverged from heightfield: feetY=%v terrainY=%v at X=%v", res.Pos.Y, terrainY, res.Pos.X)
 		}
 	}
@@ -931,14 +927,14 @@ func TestJoints3DChainDoorAndAllTypes(t *testing.T) {
 			}
 			worldA := prevPos.Add(prevRot.RotateVec(localA))
 			worldB := b.Pos.Add(b.Rot.RotateVec(physics3d.Vec3{X: -linkLen * 0.5}))
-			if err := worldA.Dist(worldB); err > 0.03 {
+			if err := worldA.Dist(worldB); !(err <= 0.03) {
 				t.Fatalf("chain link %d joint separation = %v (want <= 0.03)", i, err)
 			}
 			prevPos = b.Pos
 			prevRot = b.Rot
 		}
 		// End of chain must have swung well below the anchor (Y = 6).
-		if bodies[links-1].Pos.Y > 4.0 {
+		if !(bodies[links-1].Pos.Y <= 4.0) {
 			t.Fatalf("hanging chain did not swing down under gravity: tailPos=%v", bodies[links-1].Pos)
 		}
 	})
@@ -978,7 +974,7 @@ func TestJoints3DChainDoorAndAllTypes(t *testing.T) {
 		for range 90 {
 			w.Step(dt)
 			ang := hinge.Angle()
-			if ang < -0.05 || ang > float32(math.Pi/2)+0.05 {
+			if ang < -0.05 || !(ang <= float32(math.Pi/2)+0.05) {
 				t.Fatalf("door angle exceeded limits during open: %v rad", ang)
 			}
 		}
@@ -988,7 +984,7 @@ func TestJoints3DChainDoorAndAllTypes(t *testing.T) {
 		}
 		// Hinge pivot on door must remain at origin.
 		pivot := door.Pos.Add(door.Rot.RotateVec(physics3d.Vec3{X: -doorHalfW}))
-		if pivot.Len() > 0.02 {
+		if !(pivot.Len() <= 0.02) {
 			t.Fatalf("door hinge pivot drifted from frame: %v", pivot)
 		}
 
@@ -997,7 +993,7 @@ func TestJoints3DChainDoorAndAllTypes(t *testing.T) {
 		for range 90 {
 			w.Step(dt)
 			ang := hinge.Angle()
-			if ang < -0.05 || ang > float32(math.Pi/2)+0.05 {
+			if ang < -0.05 || !(ang <= float32(math.Pi/2)+0.05) {
 				t.Fatalf("door angle exceeded limits during close: %v rad", ang)
 			}
 		}
@@ -1025,7 +1021,7 @@ func TestJoints3DChainDoorAndAllTypes(t *testing.T) {
 			w.Step(dt)
 		}
 		dist := anchor.Pos.Dist(bob.Pos)
-		if dist > 2.03 || dist < 1.9 {
+		if !(dist <= 2.03) || dist < 1.9 {
 			t.Fatalf("rope bob distance = %v, want ~2.0", dist)
 		}
 
@@ -1071,7 +1067,7 @@ func TestJoints3DChainDoorAndAllTypes(t *testing.T) {
 				dot = -1
 			}
 			swing := float32(math.Acos(dot))
-			if swing > bj.ConeLimit+0.08 {
+			if !(swing <= bj.ConeLimit+0.08) {
 				t.Fatalf("BallJoint swing angle %v exceeded ConeLimit %v", swing, bj.ConeLimit)
 			}
 		}
@@ -1096,7 +1092,7 @@ func TestJoints3DChainDoorAndAllTypes(t *testing.T) {
 
 		for range 90 {
 			w.Step(dt)
-			if absY := float32(math.Abs(float64(carriage.Pos.Y))); absY > 0.03 {
+			if absY := float32(math.Abs(float64(carriage.Pos.Y))); !(absY <= 0.03) {
 				t.Fatalf("slider sagged off axis under gravity: pos=%v", carriage.Pos)
 			}
 		}
@@ -1126,10 +1122,10 @@ func TestJoints3DChainDoorAndAllTypes(t *testing.T) {
 		}
 		worldAnchorA := bA.Pos.Add(bA.Rot.RotateVec(physics3d.Vec3{X: 0.5}))
 		worldAnchorB := bB.Pos.Add(bB.Rot.RotateVec(physics3d.Vec3{X: -0.5}))
-		if err := worldAnchorA.Dist(worldAnchorB); err > 0.02 {
+		if err := worldAnchorA.Dist(worldAnchorB); !(err <= 0.02) {
 			t.Fatalf("FixedJoint anchor drifted by %v", err)
 		}
-		if ang := bA.Rot.AngleTo(bB.Rot); ang > 0.02 {
+		if ang := bA.Rot.AngleTo(bB.Rot); !(ang <= 0.02) {
 			t.Fatalf("FixedJoint orientation drifted by %v rad", ang)
 		}
 	})
@@ -1208,7 +1204,7 @@ func TestRagdollSkeletonKinematicDynamicAndBlended(t *testing.T) {
 		if !approxVec(kinPos[i], animPos[i], 1e-4) {
 			t.Fatalf("kinematic bone %d pos = %v, want %v", i, kinPos[i], animPos[i])
 		}
-		if kinRot[i].AngleTo(animRot[i]) > 1e-4 {
+		if !(kinRot[i].AngleTo(animRot[i]) <= 1e-4) {
 			t.Fatalf("kinematic bone %d rot angle err = %v", i, kinRot[i].AngleTo(animRot[i]))
 		}
 	}
@@ -1221,7 +1217,7 @@ func TestRagdollSkeletonKinematicDynamicAndBlended(t *testing.T) {
 		w.Step(dt)
 	}
 	dynPos, dynRot := rd.WritePose()
-	if dynPos[0].Y >= animPos[0].Y-0.8 {
+	if !(dynPos[0].Y < animPos[0].Y-0.8) {
 		t.Fatalf("dynamic ragdoll did not fall under gravity: startY=%v endY=%v", animPos[0].Y, dynPos[0].Y)
 	}
 	for i, b := range rd.Bodies {
@@ -1245,7 +1241,7 @@ func TestRagdollSkeletonKinematicDynamicAndBlended(t *testing.T) {
 			t.Fatalf("blended(0.5) bone %d pos = %v, want ~%v", i, blendPos[i], wantPos)
 		}
 		wantRot := animRot[i].Slerp(dynRot[i], 0.5)
-		if blendRot[i].AngleTo(wantRot) > 0.02 {
+		if !(blendRot[i].AngleTo(wantRot) <= 0.02) {
 			t.Fatalf("blended(0.5) bone %d rot err = %v rad", i, blendRot[i].AngleTo(wantRot))
 		}
 	}

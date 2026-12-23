@@ -47,13 +47,13 @@ func FuzzNewConvexHull(f *testing.F) {
 		for i, f := range h.Faces() {
 			d := verts[f[0]].Dot(normals[i])
 			for k, vi := range f {
-				if math.Abs(float64(verts[vi].Dot(normals[i])-d)) > 1e-3 {
+				if !(math.Abs(float64(verts[vi].Dot(normals[i])-d)) <= 1e-3) {
 					t.Fatalf("face %d is not planar", i)
 				}
 				edges[[2]int{vi, f[(k+1)%len(f)]}]++
 			}
 			for _, p := range pts {
-				if p.Dot(normals[i])-d > 1e-3 {
+				if !(p.Dot(normals[i])-d <= 1e-3) {
 					t.Fatalf("point %v lies %v outside face %d", p, p.Dot(normals[i])-d, i)
 				}
 			}
@@ -94,15 +94,15 @@ func FuzzConvexContactSeparates(f *testing.F) {
 			if !c.Hit {
 				continue
 			}
-			if !(c.Depth > 0) || math.Abs(float64(c.Normal.Len()-1)) > 1e-3 {
+			if !(c.Depth > 0) || !(math.Abs(float64(c.Normal.Len()-1)) <= 1e-3) {
 				t.Fatalf("shape %d: bad contact %+v", i, c)
 			}
 			moved := physics3d.TestShapes(a.Translated(c.Normal.Scale(c.Depth)), b)
-			if moved.Hit && moved.Depth > 0.01 {
+			if moved.Hit && !(moved.Depth <= 0.01) {
 				t.Fatalf("shape %d: moving by %v*%v leaves depth %v", i, c.Normal, c.Depth, moved.Depth)
 			}
 			// The depth is not overstated: moving by most of it along the normal still leaves the shapes overlapping.
-			if c.Depth > 0.05 {
+			if !(c.Depth <= 0.05) {
 				if short := physics3d.TestShapes(a.Translated(c.Normal.Scale(c.Depth*0.9)), b); !short.Hit {
 					t.Fatalf("shape %d: moving by %v*0.9*%v already separates the shapes", i, c.Normal, c.Depth)
 				}

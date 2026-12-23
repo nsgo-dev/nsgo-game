@@ -52,38 +52,32 @@ func TestSoftWorld3DRopeAttachedToCrateSwingsWithoutStretch(t *testing.T) {
 		world.Step(dt)
 		sw.Step(dt)
 
-		if crate.Pos.X < minX {
-			minX = crate.Pos.X
-		}
-		if crate.Pos.Y < minY {
-			minY = crate.Pos.Y
-		}
+		minX = min(minX, crate.Pos.X)
+		minY = min(minY, crate.Pos.Y)
 		if ang := crate.Rot.AngleTo(physics3d.QuatIdentity()); ang > maxRotAngle {
 			maxRotAngle = ang
 		}
 
 		polyLen := sw.RopeLength(rope)
 		ratio := polyLen / restLen
-		if ratio > maxStretchRatio {
-			maxStretchRatio = ratio
-		}
-		if ratio > maxFactor {
+		maxStretchRatio = max(maxStretchRatio, ratio)
+		if !(ratio <= maxFactor) {
 			t.Fatalf("step %d: 3D rope stretched to %.4f (%.2f%% of rest length %.2f), exceeds 1%% limit",
 				step, polyLen, ratio*100, restLen)
 		}
 
 		anchorWorld := crate.Pos.Add(crate.Rot.RotateVec(anchorLocal))
 		directDist := anchorWorld.Dist(pinPos)
-		if directDist > restLen*maxFactor {
+		if !(directDist <= restLen*maxFactor) {
 			t.Fatalf("step %d: 3D pin-to-anchor distance %.4f exceeds 1%% of rest length %.2f",
 				step, directDist, restLen)
 		}
 	}
 
-	if minX > -1.2 {
+	if !(minX <= -1.2) {
 		t.Fatalf("3D crate did not swing across center: minX=%.2f, want < -1.2", minX)
 	}
-	if minY > pinPos.Y-restLen*0.8 {
+	if !(minY <= pinPos.Y-restLen*0.8) {
 		t.Fatalf("3D crate did not descend along swing arc: minY=%.2f", minY)
 	}
 	if maxRotAngle < 0.05 {
@@ -171,7 +165,7 @@ func TestSoftWorld3DClothDrapesOverSphereWithoutPassThrough(t *testing.T) {
 	br := sw.Particles[cloth.Index(cloth.Cols, cloth.Rows)].Pos
 	center := sw.Particles[cloth.Index(cloth.Cols/2, cloth.Rows/2)].Pos
 
-	if bl.Y > 1.8 || br.Y > 1.8 {
+	if !(bl.Y <= 1.8) || !(br.Y <= 1.8) {
 		t.Fatalf("unpinned cloth corners did not drape down: bl=%+v br=%+v", bl, br)
 	}
 	if center.Y < sphereCenter.Y+sphereRadius-0.05 {
@@ -180,8 +174,8 @@ func TestSoftWorld3DClothDrapesOverSphereWithoutPassThrough(t *testing.T) {
 	// Verify pinned corners stayed fixed.
 	tl := sw.Particles[cloth.Index(0, 0)].Pos
 	tr := sw.Particles[cloth.Index(cloth.Cols, 0)].Pos
-	if tl.Dist(physics3d.Vec3{X: -1.1, Y: 2.25, Z: -1.1}) > 1e-5 ||
-		tr.Dist(physics3d.Vec3{X: 1.1, Y: 2.25, Z: -1.1}) > 1e-5 {
+	if !(tl.Dist(physics3d.Vec3{X: -1.1, Y: 2.25, Z: -1.1}) <= 1e-5) ||
+		!(tr.Dist(physics3d.Vec3{X: 1.1, Y: 2.25, Z: -1.1}) <= 1e-5) {
 		t.Fatalf("pinned cloth corners drifted: tl=%+v tr=%+v", tl, tr)
 	}
 }
@@ -220,15 +214,11 @@ func TestSoftWorld3DSoftBoxPreservesVolumeOnFloor(t *testing.T) {
 		if y < -0.01 {
 			t.Fatalf("soft box particle %d penetrated ground: Y=%.4f", i, y)
 		}
-		if y < minY {
-			minY = y
-		}
-		if y > maxY {
-			maxY = y
-		}
+		minY = min(minY, y)
+		maxY = max(maxY, y)
 	}
 	height := maxY - minY
-	if height < 0.65 || height > 0.95 {
+	if height < 0.65 || !(height <= 0.95) {
 		t.Fatalf("soft box collapsed or exploded: height=%.3f, want ~0.8", height)
 	}
 }
@@ -283,13 +273,13 @@ func TestSoftWorld3DTriMeshHeightfieldAndLayerFiltering(t *testing.T) {
 		sw.Step(dt)
 	}
 
-	if y := sw.Particles[pMesh].Pos.Y; y < 2.05 || y > 2.2 {
+	if y := sw.Particles[pMesh].Pos.Y; y < 2.05 || !(y <= 2.2) {
 		t.Fatalf("pMesh should rest on TriMesh at Y~2.1: got %.3f", y)
 	}
-	if y := sw.Particles[pTerrain].Pos.Y; y < 0.55 || y > 0.7 {
+	if y := sw.Particles[pTerrain].Pos.Y; y < 0.55 || !(y <= 0.7) {
 		t.Fatalf("pTerrain should rest on Heightfield at Y~0.6: got %.3f", y)
 	}
-	if y := sw.Particles[pGhost].Pos.Y; y > -5 {
+	if y := sw.Particles[pGhost].Pos.Y; !(y <= -5) {
 		t.Fatalf("pGhost should pass through excluded layers: got Y=%.3f", y)
 	}
 }
@@ -400,7 +390,7 @@ func TestClothFoldSelfContact(t *testing.T) {
 	rest := append([]physics3d.Particle(nil), sw.Particles...)
 	sw.Step(time.Second / 60)
 	for i, p := range sw.Particles {
-		if p.Pos.Sub(rest[i].Pos).Len() > 1e-6 {
+		if !(p.Pos.Sub(rest[i].Pos).Len() <= 1e-6) {
 			t.Fatal("rest sheet expanded")
 		}
 	}
@@ -483,7 +473,7 @@ func TestSweptSelfContact(t *testing.T) {
 			}
 			if tc.want < 0 {
 				w.Step(20 * time.Millisecond)
-				if p := w.Particles[1]; math.Abs(float64(p.Pos.X-tc.want)) > 1e-5 || math.Abs(float64(p.Vel.X)) > 1e-4 {
+				if p := w.Particles[1]; !(math.Abs(float64(p.Pos.X-tc.want)) <= 1e-5) || !(math.Abs(float64(p.Vel.X)) <= 1e-4) {
 					t.Fatalf("lost contact on next frame: %+v", p)
 				}
 			}
@@ -521,7 +511,7 @@ func TestSweptGlancingContact(t *testing.T) {
 	w.Step(20 * time.Millisecond)
 	// Entry at (-.08,.06) has normal (-.8,.6) and tangent (.6,.8).
 	p := w.Particles[1].Pos
-	if w.Particles[0].Pos != (physics3d.Vec3{}) || math.Abs(float64(-.8*p.X+.6*p.Y-.1)) > 1e-5 || math.Abs(float64(.6*p.X+.8*p.Y-.168)) > 1e-5 {
+	if w.Particles[0].Pos != (physics3d.Vec3{}) || !(math.Abs(float64(-.8*p.X+.6*p.Y-.1)) <= 1e-5) || !(math.Abs(float64(.6*p.X+.8*p.Y-.168)) <= 1e-5) {
 		t.Fatalf("glancing contact: %v", w.Particles)
 	}
 }
@@ -550,7 +540,7 @@ func TestMeshSelfContactFace(t *testing.T) {
 			for step := 1; step <= 2; step++ {
 				w.Step(20 * time.Millisecond)
 				p := w.Particles[3].Pos
-				if math.Abs(float64(p.X)-.02*float64(step)) > 1e-5 || w.Particles[0].Pos.Z != 0 {
+				if !(math.Abs(float64(p.X)-.02*float64(step)) <= 1e-5) || w.Particles[0].Pos.Z != 0 {
 					t.Fatal(p)
 				}
 				if tc.filtered {

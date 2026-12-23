@@ -150,10 +150,10 @@ func TestGPUSoftSimClothComputeAndColliders(t *testing.T) {
 	// Pinned top corners must stay fixed at origin and (+2, 0, 0) offset.
 	tlPos, _, tlU, tlV := readVertex(raw, grid.Index(0, 0))
 	trPos, _, _, _ := readVertex(raw, grid.Index(grid.Cols, 0))
-	if tlPos.Dist(physics3d.Vec3{X: -1, Y: 2.2, Z: -1}) > 1e-4 {
+	if !(tlPos.Dist(physics3d.Vec3{X: -1, Y: 2.2, Z: -1}) <= 1e-4) {
 		t.Fatalf("pinned top-left drifted: %+v", tlPos)
 	}
-	if trPos.Dist(physics3d.Vec3{X: 1, Y: 2.2, Z: -1}) > 1e-4 {
+	if !(trPos.Dist(physics3d.Vec3{X: 1, Y: 2.2, Z: -1}) <= 1e-4) {
 		t.Fatalf("pinned top-right drifted: %+v", trPos)
 	}
 	if tlU != 0 || tlV != 0 {
@@ -162,7 +162,7 @@ func TestGPUSoftSimClothComputeAndColliders(t *testing.T) {
 
 	// Free bottom corners must drop under gravity while staying above raised floor & outside sphere.
 	blPos, _, _, _ := readVertex(raw, grid.Index(0, grid.Rows))
-	if blPos.Y >= 2.0 {
+	if !(blPos.Y < 2.0) {
 		t.Fatalf("unpinned bottom-left did not drape under gravity: %+v", blPos)
 	}
 	for i := range len(sw.Particles) {
@@ -177,7 +177,7 @@ func TestGPUSoftSimClothComputeAndColliders(t *testing.T) {
 			t.Fatalf("particle %d penetrated sphere collider: dist=%.4f < %.2f", i, d, sphereRadius)
 		}
 		nLen := norm.Len()
-		if math.Abs(float64(nLen-1.0)) > 1e-3 {
+		if !(math.Abs(float64(nLen-1.0)) <= 1e-3) {
 			t.Fatalf("particle %d normal not unit length: len=%.4f (%+v)", i, nLen, norm)
 		}
 	}
@@ -250,7 +250,7 @@ func TestGPUSoftSimCPUFallbackCollidersAndFriction(t *testing.T) {
 		if d := pos.Dist(sphereCenter); d < sphereRadius-0.02 {
 			t.Fatalf("CPU fallback particle %d penetrated sphere: dist=%.4f < %.2f", i, d, sphereRadius)
 		}
-		if math.Abs(float64(norm.Len()-1)) > 1e-3 {
+		if !(math.Abs(float64(norm.Len()-1)) <= 1e-3) {
 			t.Fatalf("CPU fallback normal %d not unit length: %+v", i, norm)
 		}
 	}

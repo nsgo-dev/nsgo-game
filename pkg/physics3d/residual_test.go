@@ -51,14 +51,14 @@ func TestStacksSleepWithoutResidualPenetration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			deepest, asleep, top := stackPenetration(t, tc.n, tc.topMass)
-			if deepest > 0.005 {
+			if !(deepest <= 0.005) {
 				t.Errorf("deepest contact = %v m, want at most 5 mm", deepest)
 			}
 			if !asleep {
 				t.Error("stack never fell asleep")
 			}
 			// Each resting contact keeps about a millimeter of overlap, so the stack may sink at most 2 mm per box.
-			if want := float32(tc.n) - 0.5; top.Pos.Y < want-0.002*float32(tc.n) || top.Pos.Y > want+0.001 {
+			if want := float32(tc.n) - 0.5; top.Pos.Y < want-0.002*float32(tc.n) || !(top.Pos.Y <= want+0.001) {
 				t.Errorf("top box rests at y = %v, want within %v below %v", top.Pos.Y, 0.002*float32(tc.n), want)
 			}
 		})
@@ -122,7 +122,7 @@ func TestStackSleepsUnderSidewaysGravity(t *testing.T) {
 		w.Step(step60)
 	}
 	for _, pair := range [][2]*physics3d.Body{{light, wall}, {heavy, light}} {
-		if c := physics3d.TestShapes(pair[0].WorldShape(), pair[1].WorldShape()); c.Hit && c.Depth > 0.005 {
+		if c := physics3d.TestShapes(pair[0].WorldShape(), pair[1].WorldShape()); c.Hit && !(c.Depth <= 0.005) {
 			t.Errorf("contact depth = %v m, want at most 5 mm", c.Depth)
 		}
 	}
@@ -209,11 +209,11 @@ func TestHeightfieldLedgeKeepsMeasuredDepth(t *testing.T) {
 	if !c.Hit {
 		t.Fatal("no contact with the slope")
 	}
-	if c.Depth > 0.2 {
+	if !(c.Depth <= 0.2) {
 		t.Fatalf("deepest contact = %v along %v, want the slope contact (about 0.08), not the 0.5 step height", c.Depth, c.Normal)
 	}
 	for _, cc := range hf.CollectContacts(sphere, nil) {
-		if cc.Depth > 0.2 {
+		if !(cc.Depth <= 0.2) {
 			t.Fatalf("CollectContacts reported %v along %v, want every contact below 0.2", cc.Depth, cc.Normal)
 		}
 	}

@@ -93,10 +93,10 @@ func TestClosestPointsSeparated(t *testing.T) {
 			if overlap {
 				t.Fatalf("overlap = true for separated shapes")
 			}
-			if math.Abs(float64(dist-tc.dist)) > closestTol {
+			if !(math.Abs(float64(dist-tc.dist)) <= closestTol) {
 				t.Fatalf("dist = %v, want %v", dist, tc.dist)
 			}
-			if got := pa.Sub(pb).Len(); math.Abs(float64(got-dist)) > closestTol {
+			if got := pa.Sub(pb).Len(); !(math.Abs(float64(got-dist)) <= closestTol) {
 				t.Fatalf("|pa-pb| = %v, want dist %v", got, dist)
 			}
 			if tc.pa != nil && !nearPt(pa, *tc.pa) {
@@ -110,7 +110,7 @@ func TestClosestPointsSeparated(t *testing.T) {
 			}
 			// Swapping the shapes swaps the points and keeps the distance.
 			qb, qa, d2, o2 := physics3d.ClosestPoints(tc.b, tc.a)
-			if o2 || math.Abs(float64(d2-dist)) > closestTol || !nearPt(qa, pa) || !nearPt(qb, pb) {
+			if o2 || !(math.Abs(float64(d2-dist)) <= closestTol) || !nearPt(qa, pa) || !nearPt(qb, pb) {
 				t.Fatalf("swapped = (%v, %v, %v, %v), want (%v, %v, %v, false)", qb, qa, d2, o2, pb, pa, dist)
 			}
 			// The same inputs always give the same answer.
@@ -200,11 +200,11 @@ func TestClosestPointsCompound(t *testing.T) {
 	)
 	target := physics3d.SphereShape(physics3d.Sphere{Center: vec(5, 0, 0), Radius: 1})
 	pa, pb, dist, overlap := physics3d.ClosestPoints(compound, target)
-	if overlap || math.Abs(float64(dist-1.5)) > closestTol || !nearPt(pa, vec(2.5, 0, 0)) || !nearPt(pb, vec(4, 0, 0)) {
+	if overlap || !(math.Abs(float64(dist-1.5)) <= closestTol) || !nearPt(pa, vec(2.5, 0, 0)) || !nearPt(pb, vec(4, 0, 0)) {
 		t.Fatalf("got (%v, %v, %v, %v), want ((2.5,0,0), (4,0,0), 1.5, false)", pa, pb, dist, overlap)
 	}
 	qa, qb, d2, _ := physics3d.ClosestPoints(target, compound)
-	if math.Abs(float64(d2-1.5)) > closestTol || !nearPt(qa, pb) || !nearPt(qb, pa) {
+	if !(math.Abs(float64(d2-1.5)) <= closestTol) || !nearPt(qa, pb) || !nearPt(qb, pa) {
 		t.Fatalf("swapped got (%v, %v, %v)", qa, qb, d2)
 	}
 

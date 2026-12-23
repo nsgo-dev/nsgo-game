@@ -76,11 +76,11 @@ func TestCCD3DSphereStopsAtThinStaticWall(t *testing.T) {
 				for i := range 30 {
 					w.Step(dt)
 					localPos := invWallRot.RotateVec(ball.Pos)
-					if math.Abs(float64(localPos.Y)) <= 5 && math.Abs(float64(localPos.Z)) <= 5 && localPos.X > 0 {
+					if math.Abs(float64(localPos.Y)) <= 5 && math.Abs(float64(localPos.Z)) <= 5 && !(localPos.X <= 0) {
 						t.Fatalf("speed %v m/s: sphere tunneled past 2 cm static wall at step %d: pos=%+v local=%+v", speed, i, ball.Pos, localPos)
 					}
 				}
-				if vn := ball.Vel.Dot(wallNormal); vn > 1 {
+				if vn := ball.Vel.Dot(wallNormal); !(vn <= 1) {
 					t.Fatalf("speed %v m/s: sphere kept approach velocity %v into wall", speed, vn)
 				}
 			})
@@ -108,10 +108,10 @@ func TestCCD3DSphereBouncesOffThinStaticWall(t *testing.T) {
 	for range 3 {
 		w.Step(dt)
 	}
-	if ball.Pos.X > -0.05 {
+	if !(ball.Pos.X <= -0.05) {
 		t.Fatalf("elastic sphere at X=%v, expected rebound to -X side of wall", ball.Pos.X)
 	}
-	if ball.Vel.X > -790 {
+	if !(ball.Vel.X <= -790) {
 		t.Fatalf("elastic sphere rebounded with Vel.X=%v, want near -800", ball.Vel.X)
 	}
 }
@@ -148,7 +148,7 @@ func TestCCD3DSpinningPlankDoesNotPassPillar(t *testing.T) {
 			t.Fatalf("spinning 2 m plank at 30 rad/s passed through pillar at step %d: tip=%+v angVel=%+v", i, tip, plank.AngVel)
 		}
 	}
-	if plank.AngVel.Y > 15 {
+	if !(plank.AngVel.Y <= 15) {
 		t.Fatalf("expected pillar impact to arrest plank spin: AngVel=%+v", plank.AngVel)
 	}
 }
@@ -214,7 +214,7 @@ func TestCCD3DBulletStopsAtThinDynamicWall(t *testing.T) {
 				// Check bullet center in wall's local frame (+X is through the wall, Y/Z span [-5, 5]).
 				invRot := wall.Rot.Conjugate()
 				localPos := invRot.RotateVec(bullet.Pos.Sub(wall.Pos))
-				if math.Abs(float64(localPos.Y)) <= 5 && math.Abs(float64(localPos.Z)) <= 5 && localPos.X > 0 {
+				if math.Abs(float64(localPos.Y)) <= 5 && math.Abs(float64(localPos.Z)) <= 5 && !(localPos.X <= 0) {
 					t.Fatalf("bullet tunneled past dynamic wall at step %d: bullet=%+v wall=%+v local=%+v",
 						i, bullet.Pos, wall.Pos, localPos)
 				}
@@ -225,7 +225,7 @@ func TestCCD3DBulletStopsAtThinDynamicWall(t *testing.T) {
 			if wall.Vel.X <= tc.wallVelX {
 				t.Fatalf("expected bullet impact to transfer +X momentum to dynamic wall: wall.Vel.X=%v initial=%v", wall.Vel.X, tc.wallVelX)
 			}
-			if tc.rest == 1 && bullet.Vel.X >= 0 {
+			if tc.rest == 1 && !(bullet.Vel.X < 0) {
 				t.Fatalf("expected elastic bullet to rebound: bullet.Vel.X=%v", bullet.Vel.X)
 			}
 		})
@@ -295,7 +295,7 @@ func TestCCD3DSlidingOverTiledFloorSeams(t *testing.T) {
 	crate.Vel = physics3d.Vec3{X: 40}
 	for i := range 60 {
 		w.Step(dt)
-		if crate.Pos.X > 30 {
+		if !(crate.Pos.X <= 30) {
 			t.Fatalf("sliding crate tunneled through wall at step %d: X=%v", i, crate.Pos.X)
 		}
 	}
@@ -399,7 +399,7 @@ func TestCCD3DHighSpeedNoNaNOrJitter(t *testing.T) {
 		if math.IsNaN(float64(ball.Pos.X)) || math.IsInf(float64(ball.Pos.X), 0) {
 			t.Fatalf("non-finite position after high-speed CCD: %+v", ball.Pos)
 		}
-		if ball.Pos.X > 10 {
+		if !(ball.Pos.X <= 10) {
 			t.Fatalf("5000 m/s bullet tunneled past thin wall: X=%v", ball.Pos.X)
 		}
 	}

@@ -152,9 +152,7 @@ func TestSoftWorldTwoWayTrampolineRebound(t *testing.T) {
 		assertBodyFinite(t, sphere)
 		assertAllParticlesFinite(t, sw)
 
-		if sphere.Pos.Y < minY {
-			minY = sphere.Pos.Y
-		}
+		minY = min(minY, sphere.Pos.Y)
 		if sphere.Pos.Y < clothY+sphereR {
 			hitBottom = true
 		}
@@ -164,7 +162,7 @@ func TestSoftWorldTwoWayTrampolineRebound(t *testing.T) {
 		if hitBottom && sphere.Vel.Y > 0 && sphere.Pos.Y > reboundedY {
 			reboundedY = sphere.Pos.Y
 		}
-		if sphere.Pos.Y > dropY+0.25 {
+		if !(sphere.Pos.Y <= dropY+0.25) {
 			t.Fatalf("step %d: sphere gained energy above drop height: Y=%.3f > %.3f", step, sphere.Pos.Y, dropY)
 		}
 		if sphere.Pos.Y < -0.5 {
@@ -172,7 +170,7 @@ func TestSoftWorldTwoWayTrampolineRebound(t *testing.T) {
 		}
 	}
 
-	if minY > clothY+sphereR-0.02 {
+	if !(minY <= clothY+sphereR-0.02) {
 		t.Fatalf("sphere never deflected the trampoline: minY=%.3f", minY)
 	}
 	if maxVelUp < 0.8 {
@@ -219,11 +217,11 @@ func TestSoftWorldTwoWayAngularFrictionDOFsAndWake(t *testing.T) {
 		if bar.Sleeping {
 			t.Fatal("sleeping rigid bar was not woken by soft-body impact")
 		}
-		if bar.Vel.Y >= -0.1 {
+		if !(bar.Vel.Y < -0.1) {
 			t.Fatalf("expected downward linear impulse on bar, got Vel=%+v", bar.Vel)
 		}
 		// Impact at +X downward should induce negative Z angular velocity (r x F = (+X) x (-Y) = -Z).
-		if bar.AngVel.Z >= -0.2 {
+		if !(bar.AngVel.Z < -0.2) {
 			t.Fatalf("expected negative Z torque on bar from +X impact, got AngVel=%+v", bar.AngVel)
 		}
 	})
@@ -264,13 +262,13 @@ func TestSoftWorldTwoWayAngularFrictionDOFsAndWake(t *testing.T) {
 		if lockedRot.AngVel != (physics3d.Vec3{}) {
 			t.Fatalf("LockRotation body acquired angular velocity: %+v", lockedRot.AngVel)
 		}
-		if lockedRot.Vel.Y >= -0.1 {
+		if !(lockedRot.Vel.Y < -0.1) {
 			t.Fatalf("LockRotation body should still translate linearly: Vel=%+v", lockedRot.Vel)
 		}
-		if math.Abs(float64(lockedY.Vel.Y)) > 1e-6 {
+		if !(math.Abs(float64(lockedY.Vel.Y)) <= 1e-6) {
 			t.Fatalf("LockLinearY body moved vertically: Vel=%+v", lockedY.Vel)
 		}
-		if math.Abs(float64(lockedY.AngVel.Z)) > 1e-6 {
+		if !(math.Abs(float64(lockedY.AngVel.Z)) <= 1e-6) {
 			t.Fatalf("LockAngularZ body rotated around Z: AngVel=%+v", lockedY.AngVel)
 		}
 	})
@@ -301,7 +299,7 @@ func TestSoftWorldTwoWayAngularFrictionDOFsAndWake(t *testing.T) {
 			sw.Step(dt)
 			assertBodyFinite(t, light)
 			assertAllParticlesFinite(t, sw)
-			if light.Pos.Y > 2.2 || light.Vel.Len() > 25 {
+			if !(light.Pos.Y <= 2.2) || !(light.Vel.Len() <= 25) {
 				t.Fatalf("step %d: light body exploded on stiff cloth: pos=%+v vel=%+v", step, light.Pos, light.Vel)
 			}
 		}
@@ -391,7 +389,7 @@ func TestSoftWorldAddTetMeshValidationAndSimulation(t *testing.T) {
 	}
 	restVol := signedMeshVolume(sw2, tm.SurfaceTriangles)
 	expectedVol := math.Pow(float64(2*he), 3)
-	if math.Abs(restVol-expectedVol) > 1e-3 {
+	if !(math.Abs(restVol-expectedVol) <= 1e-3) {
 		t.Fatalf("cube rest volume from outward SurfaceTriangles = %.4f, want %.4f", restVol, expectedVol)
 	}
 
@@ -401,7 +399,7 @@ func TestSoftWorldAddTetMeshValidationAndSimulation(t *testing.T) {
 		assertAllParticlesFinite(t, sw2)
 	}
 	finalVol := signedMeshVolume(sw2, tm.SurfaceTriangles)
-	if math.Abs(finalVol-restVol)/restVol > 0.08 {
+	if !(math.Abs(finalVol-restVol)/restVol <= 0.08) {
 		t.Fatalf("tet mesh failed to preserve volume: final=%.4f rest=%.4f", finalVol, restVol)
 	}
 }
@@ -474,7 +472,7 @@ func TestSoftWorldPressureMeshInflatableBall(t *testing.T) {
 	}
 
 	vol1 := signedMeshVolume(sw, ball.Triangles)
-	if math.Abs(vol1-restVol)/restVol > 0.06 {
+	if !(math.Abs(vol1-restVol)/restVol <= 0.06) {
 		t.Fatalf("pressure ball volume drifted: got %.4f want ~%.4f", vol1, restVol)
 	}
 	vol2 := signedMeshVolume(sw, inflated.Triangles)
@@ -518,14 +516,10 @@ func TestSoftWorldShapeMatchingRubberAndInversionRecovery(t *testing.T) {
 	minY, maxY := float32(math.MaxFloat32), float32(-math.MaxFloat32)
 	for _, id := range ids {
 		y := sw.Particles[id].Pos.Y
-		if y < minY {
-			minY = y
-		}
-		if y > maxY {
-			maxY = y
-		}
+		minY = min(minY, y)
+		maxY = max(maxY, y)
 	}
-	if h := maxY - minY; h < 0.65 || h > 0.95 {
+	if h := maxY - minY; h < 0.65 || !(h <= 0.95) {
 		t.Fatalf("shape-matching jelly collapsed or exploded: height=%.3f, want ~0.8", h)
 	}
 
@@ -589,7 +583,7 @@ func TestSoftWorldShapeMatchingRubberAndInversionRecovery(t *testing.T) {
 		avgVel = avgVel.Add(swMom.Particles[id].Vel)
 	}
 	avgVel = avgVel.Scale(1.0 / float32(len(momIDs)))
-	if avgVel.Dist(initVel) > 1e-3 {
+	if !(avgVel.Dist(initVel) <= 1e-3) {
 		t.Fatalf("shape-matching drifted linear momentum: avgVel=%+v want %+v", avgVel, initVel)
 	}
 }
@@ -632,7 +626,7 @@ func TestSoftWorldTearableRopeAndClothTopology(t *testing.T) {
 	if !snapped {
 		t.Fatal("expected tearable rope to snap under heavy crate load")
 	}
-	if crate.Pos.Y > 0.5 {
+	if !(crate.Pos.Y <= 0.5) {
 		t.Fatalf("crate did not fall after rope snapped: Y=%.2f", crate.Pos.Y)
 	}
 	if len(swRope.Edges()) >= len(swRope.Distances) {
@@ -711,7 +705,7 @@ func TestSoftWorldTearableRopeAndClothTopology(t *testing.T) {
 	if len(splits1) == 0 {
 		t.Fatal("expected pinch vertex (2,1) to split into a duplicate particle")
 	}
-	if got := swCut.Particles[splits1[0]].InvMass; math.Abs(float64(got-2*origInvMass)) > 1e-5 {
+	if got := swCut.Particles[splits1[0]].InvMass; !(math.Abs(float64(got-2*origInvMass)) <= 1e-5) {
 		t.Fatalf("expected split vertex mass to halve (InvMass doubled): got %v want %v", got, 2*origInvMass)
 	}
 	// Tear a second remaining edge (0,1)-(1,1) cleanly.
@@ -872,14 +866,14 @@ func TestSoftWorldTwoWayMomentumConservationAndSubstepIndependence(t *testing.T)
 		{"substeps=8 inelastic", p8Inel, b8Inel},
 	} {
 		mom := tc.pv + tc.bv
-		if math.Abs(float64(mom+10.0)) > 0.1 {
+		if !(math.Abs(float64(mom+10.0)) <= 0.1) {
 			t.Fatalf("%s momentum not conserved: p=%v b=%v sum=%v want -10", tc.name, tc.pv, tc.bv, mom)
 		}
-		if math.Abs(float64(tc.bv+5.0)) > 0.25 {
+		if !(math.Abs(float64(tc.bv+5.0)) <= 0.25) {
 			t.Fatalf("%s body vel = %v, want ~-5.0", tc.name, tc.bv)
 		}
 	}
-	if math.Abs(float64(b4Inel-b8Inel)) > 0.1 {
+	if !(math.Abs(float64(b4Inel-b8Inel)) <= 0.1) {
 		t.Fatalf("inelastic substep dependence: sub4=%v vs sub8=%v", b4Inel, b8Inel)
 	}
 
@@ -894,14 +888,14 @@ func TestSoftWorldTwoWayMomentumConservationAndSubstepIndependence(t *testing.T)
 		{"substeps=8 elastic", p8El, b8El},
 	} {
 		mom := tc.pv + tc.bv
-		if math.Abs(float64(mom+10.0)) > 0.15 {
+		if !(math.Abs(float64(mom+10.0)) <= 0.15) {
 			t.Fatalf("%s momentum not conserved: p=%v b=%v sum=%v want -10", tc.name, tc.pv, tc.bv, mom)
 		}
-		if math.Abs(float64(tc.bv+10.0)) > 0.5 {
+		if !(math.Abs(float64(tc.bv+10.0)) <= 0.5) {
 			t.Fatalf("%s body vel = %v, want ~-10.0", tc.name, tc.bv)
 		}
 	}
-	if math.Abs(float64(b4El-b8El)) > 0.2 {
+	if !(math.Abs(float64(b4El-b8El)) <= 0.2) {
 		t.Fatalf("elastic substep dependence: sub4=%v vs sub8=%v", b4El, b8El)
 	}
 }
@@ -942,7 +936,7 @@ func TestSoftWorldAttachedAndCollidingDynamicBody(t *testing.T) {
 		assertAllParticlesFinite(t, sw)
 
 		anchorWorld := box.Pos.Add(box.Rot.RotateVec(physics3d.Vec3{Y: 0.3}))
-		if d := anchorWorld.Dist(physics3d.Vec3{X: 0, Y: 4.3, Z: 0}); d > restLen*1.03 {
+		if d := anchorWorld.Dist(physics3d.Vec3{X: 0, Y: 4.3, Z: 0}); !(d <= restLen*1.03) {
 			t.Fatalf("step %d: attachment clobbered by collision: dist=%.4f > %.4f", step, d, restLen*1.03)
 		}
 	}
@@ -1060,7 +1054,7 @@ func TestSoftWorldShapeMatchingNonUniformMassAndSubstepConsistency(t *testing.T)
 				mom = mom.Add(sw.Particles[id].Vel.Scale(float32(i + 1)))
 			}
 			comVel := mom.Scale(float32(1.0 / totalMass))
-			if comVel.Dist(initVel) > 1e-3 {
+			if !(comVel.Dist(initVel) <= 1e-3) {
 				t.Fatalf("non-uniform mass momentum drifted: comVel=%+v want %+v", comVel, initVel)
 			}
 		})
@@ -1090,10 +1084,10 @@ func TestSoftWorldShapeMatchingNonUniformMassAndSubstepConsistency(t *testing.T)
 	w4 := measureResidual(4)
 	w8 := measureResidual(8)
 	// With Stiffness = 0.25 (not collapsed to rigid 0.8), 1 step should pull 1.2 toward 0.8 partially (~1.05..1.15).
-	if w8 < 0.9 || w8 > 1.18 {
+	if w8 < 0.9 || !(w8 <= 1.18) {
 		t.Fatalf("Stiffness=0.25 collapsed or did not relax: width=%v (rest=0.8, init=1.2)", w8)
 	}
-	if math.Abs(float64(w4-w8)) > 0.05 {
+	if !(math.Abs(float64(w4-w8)) <= 0.05) {
 		t.Fatalf("shape-matching stiffness depended strongly on Substeps: sub4=%v vs sub8=%v", w4, w8)
 	}
 }

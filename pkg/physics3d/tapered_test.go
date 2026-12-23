@@ -262,7 +262,7 @@ func TestTaperedShapesGJKContactsAndClosestPoints(t *testing.T) {
 		w.Step(time.Second / 60)
 	}
 	// Cone half-height is 1.0, floor top is Y=0 => cone center should rest around Y=1.0.
-	if coneBody.Pos.Y < 0.85 || coneBody.Pos.Y > 1.15 {
+	if coneBody.Pos.Y < 0.85 || !(coneBody.Pos.Y <= 1.15) {
 		t.Fatalf("resting cone Y = %v, want ~1.0", coneBody.Pos.Y)
 	}
 }
@@ -354,7 +354,7 @@ func TestTaperedShapesShapeCast(t *testing.T) {
 	w := physics3d.NewWorld()
 	targetBody := w.AddBody(physics3d.NewStaticBody(cone, physics3d.Vec3{X: 4}))
 	wh, ok := w.ShapeCast(tCap, physics3d.Vec3{}, physics3d.QuatIdentity(), physics3d.Vec3{X: 10})
-	if !ok || wh.Body != targetBody || wh.T <= 0 || wh.T >= 0.4 {
+	if !ok || wh.Body != targetBody || wh.T <= 0 || !(wh.T < 0.4) {
 		t.Fatalf("World.ShapeCast taperedCapsule vs cone = (%+v, %v)", wh, ok)
 	}
 
@@ -391,7 +391,7 @@ func TestTaperedShapesBuoyancyAndAreaContainment(t *testing.T) {
 	dt := time.Second / 10
 	w.Step(dt)
 	// Net accel on cone = -10 + 5 = -5 -> after 0.1s, vel.Y ~ -0.5.
-	if coneBody.Vel.Y > -0.35 || coneBody.Vel.Y < -0.65 {
+	if !(coneBody.Vel.Y <= -0.35) || coneBody.Vel.Y < -0.65 {
 		t.Fatalf("buoyant cone Vel.Y = %v, want ~ -0.5 (half gravity cancelled)", coneBody.Vel.Y)
 	}
 	// Net accel on neutrally buoyant tapered capsule = 0 -> Vel.Y ~ 0.
@@ -506,7 +506,7 @@ func TestTaperedShapesTiltedInertiaBoundsAndRaycasts(t *testing.T) {
 
 	propsCap := physics3d.ComputeCompoundMassProperties([]physics3d.CompoundChild{{Shape: tcShape}}, 5.0)
 	// Axis along (1,1,1)/sqrt(3) with I_perp > I_axis yields strictly negative equal off-diagonals XY == XZ == YZ < 0.
-	if propsCap.Inertia.XY >= -1e-3 || !approxF32(propsCap.Inertia.XY, propsCap.Inertia.XZ, 1e-4) || !approxF32(propsCap.Inertia.XY, propsCap.Inertia.YZ, 1e-4) {
+	if !(propsCap.Inertia.XY < -1e-3) || !approxF32(propsCap.Inertia.XY, propsCap.Inertia.XZ, 1e-4) || !approxF32(propsCap.Inertia.XY, propsCap.Inertia.YZ, 1e-4) {
 		t.Fatalf("tilted taperedCapsule off-diagonal inertia = (XY=%v, XZ=%v, YZ=%v), want equal negative", propsCap.Inertia.XY, propsCap.Inertia.XZ, propsCap.Inertia.YZ)
 	}
 	// Trace invariants: Tr(I) = I_axis + 2*I_perp must equal vertical counterpart's trace.
@@ -535,7 +535,7 @@ func TestTaperedShapesTiltedInertiaBoundsAndRaycasts(t *testing.T) {
 		t.Fatalf("tilted cone bounds = [%v, %v], want [%v, %v]", bCone.Min(), bCone.Max(), wantMinCone, wantMaxCone)
 	}
 	propsCone := physics3d.ComputeCompoundMassProperties([]physics3d.CompoundChild{{Shape: coneShape}}, 4.0)
-	if propsCone.Inertia.XY >= -1e-3 || !approxF32(propsCone.Inertia.XY, propsCone.Inertia.XZ, 1e-4) || !approxF32(propsCone.Inertia.XY, propsCone.Inertia.YZ, 1e-4) {
+	if !(propsCone.Inertia.XY < -1e-3) || !approxF32(propsCone.Inertia.XY, propsCone.Inertia.XZ, 1e-4) || !approxF32(propsCone.Inertia.XY, propsCone.Inertia.YZ, 1e-4) {
 		t.Fatalf("tilted cone off-diagonal inertia = (XY=%v, XZ=%v, YZ=%v), want equal negative", propsCone.Inertia.XY, propsCone.Inertia.XZ, propsCone.Inertia.YZ)
 	}
 
@@ -648,12 +648,12 @@ func TestShapeCastEdgeCasesAndConvexCylinder(t *testing.T) {
 	// 3. Oblique sweep of a sphere against a tapered capsule (margin-only overshoot bisection path).
 	sph := physics3d.SphereShape(physics3d.Sphere{Center: physics3d.Vec3{X: -3, Y: 0.4}, Radius: 0.4})
 	hObl, ok := physics3d.ShapeCastShape(sph, physics3d.Vec3{X: 6, Y: -0.3}, tCap)
-	if !ok || hObl.T <= 0 || hObl.T >= 1 {
+	if !ok || hObl.T <= 0 || !(hObl.T < 1) {
 		t.Fatalf("oblique sphere vs taperedCapsule ShapeCast = (%+v, %v), want T in (0, 1)", hObl, ok)
 	}
 	// Just before hObl.T, shapes must not deeply interpenetrate.
 	cAt := physics3d.TestShapes(sph.Translated(physics3d.Vec3{X: 6, Y: -0.3}.Scale(hObl.T)), tCap)
-	if cAt.Hit && cAt.Depth > 2e-2 {
+	if cAt.Hit && !(cAt.Depth <= 2e-2) {
 		t.Fatalf("ShapeCast hit T=%v penetrated too deeply (depth=%v)", hObl.T, cAt.Depth)
 	}
 }

@@ -258,7 +258,7 @@ func TestRaycastsAndWorldQueries(t *testing.T) {
 		if hits[i].Body.ID != wantIDs[i] || !approx(hits[i].T, wantTs[i], 1e-5) {
 			t.Fatalf("hit[%d] = (ID=%d, T=%v), want (ID=%d, T=%v)", i, hits[i].Body.ID, hits[i].T, wantIDs[i], wantTs[i])
 		}
-		if hits[i].T < 0 || hits[i].T > 1 {
+		if hits[i].T < 0 || !(hits[i].T <= 1) {
 			t.Fatalf("hit[%d].T = %v out of [0,1]", i, hits[i].T)
 		}
 	}
@@ -313,11 +313,11 @@ func TestRigidBodyBoxStackSettlesDeterministically(t *testing.T) {
 		// Verify zero penetration across floor and every adjacent box pair.
 		floor := w.Bodies()[0]
 		for i, b := range boxes {
-			if c := physics3d.TestShapes(b.WorldShape(), floor.WorldShape()); c.Hit && c.Depth > 0.002 {
+			if c := physics3d.TestShapes(b.WorldShape(), floor.WorldShape()); c.Hit && !(c.Depth <= 0.002) {
 				t.Fatalf("box %d penetrates floor by %v", i, c.Depth)
 			}
 			if i > 0 {
-				if c := physics3d.TestShapes(b.WorldShape(), boxes[i-1].WorldShape()); c.Hit && c.Depth > 0.002 {
+				if c := physics3d.TestShapes(b.WorldShape(), boxes[i-1].WorldShape()); c.Hit && !(c.Depth <= 0.002) {
 					t.Fatalf("box %d penetrates box %d by %v", i, i-1, c.Depth)
 				}
 			}
@@ -334,7 +334,7 @@ func TestRigidBodyBoxStackSettlesDeterministically(t *testing.T) {
 		if !approx(pos1[i].Y, wantY, 0.01) {
 			t.Fatalf("box %d settled Y = %v, want %v", i, pos1[i].Y, wantY)
 		}
-		if vel1[i].Len() > 0.02 {
+		if !(vel1[i].Len() <= 0.02) {
 			t.Fatalf("box %d residual speed = %v, want near zero", i, vel1[i].Len())
 		}
 		if !sleep1[i] {
@@ -386,7 +386,7 @@ func TestRigidBodyBounceAndFriction(t *testing.T) {
 	if !hitFloor || maxReboundY < 2.0 {
 		t.Fatalf("bouncy ball did not rebound as expected: hitFloor=%v maxReboundY=%v", hitFloor, maxReboundY)
 	}
-	if slider.Pos.X <= 5.5 || slider.Vel.Len() > 0.05 {
+	if slider.Pos.X <= 5.5 || !(slider.Vel.Len() <= 0.05) {
 		t.Fatalf("sliding box should slide and come to rest: pos=%v vel=%v", slider.Pos, slider.Vel)
 	}
 
@@ -405,7 +405,7 @@ func TestRigidBodyBounceAndFriction(t *testing.T) {
 	runLoop(t, 60, 500*time.Millisecond, func(dt time.Duration) {
 		w.Step(dt)
 	})
-	if slider.Pos.Y >= startY-0.5 {
+	if !(slider.Pos.Y < startY-0.5) {
 		t.Fatalf("body did not fall after floor removal: startY=%v endY=%v", startY, slider.Pos.Y)
 	}
 }
@@ -477,7 +477,7 @@ func TestCharacterControllerStairsSlopesAndWalls(t *testing.T) {
 			cc.Move(w, physics3d.Vec3{X: 2.5}, dt)
 		})
 
-		if cc.Pos.Y > 0.05 || cc.Pos.X > 0.75 {
+		if !(cc.Pos.Y <= 0.05) || !(cc.Pos.X <= 0.75) {
 			t.Fatalf("controller climbed stair despite low ceiling: pos=%v", cc.Pos)
 		}
 	})
@@ -530,7 +530,7 @@ func TestCharacterControllerStairsSlopesAndWalls(t *testing.T) {
 		if !allGrounded {
 			t.Fatalf("controller detached while walking down 30-degree ramp (pos=%v)", cc.Pos)
 		}
-		if cc.Pos.Y >= peakPos.Y-0.5 {
+		if !(cc.Pos.Y < peakPos.Y-0.5) {
 			t.Fatalf("controller did not descend 30-degree ramp: startY=%v endY=%v", peakPos.Y, cc.Pos.Y)
 		}
 	})
@@ -564,7 +564,7 @@ func TestCharacterControllerStairsSlopesAndWalls(t *testing.T) {
 				hitWall = true
 			}
 		})
-		if cc.Pos.Y > 0.05 {
+		if !(cc.Pos.Y <= 0.05) {
 			t.Fatalf("controller climbed 60-degree steep slope: pos=%v", cc.Pos)
 		}
 		if !hitWall {
@@ -577,7 +577,7 @@ func TestCharacterControllerStairsSlopesAndWalls(t *testing.T) {
 		runLoop(t, 60, 1500*time.Millisecond, func(dt time.Duration) {
 			slider.Move(w, physics3d.Vec3{X: 1.0}, dt)
 		})
-		if slider.Pos.Y > 0.2 || slider.Pos.X >= 2.0 {
+		if !(slider.Pos.Y <= 0.2) || !(slider.Pos.X < 2.0) {
 			t.Fatalf("controller did not slide down 60-degree slope: pos=%v grounded=%v", slider.Pos, slider.Grounded)
 		}
 	})
@@ -602,7 +602,7 @@ func TestCharacterControllerStairsSlopesAndWalls(t *testing.T) {
 		if !approx(cc.Pos.X, 1.7, 0.01) || !cc.OnWall || !cc.Grounded {
 			t.Fatalf("head-on wall stop failed: pos=%v onWall=%v grounded=%v", cc.Pos, cc.OnWall, cc.Grounded)
 		}
-		if c := physics3d.TestShapes(cc.Shape(), wall.WorldShape()); c.Hit && c.Depth > 1e-3 {
+		if c := physics3d.TestShapes(cc.Shape(), wall.WorldShape()); c.Hit && !(c.Depth <= 1e-3) {
 			t.Fatalf("controller penetrated wall by %v", c.Depth)
 		}
 
@@ -613,7 +613,7 @@ func TestCharacterControllerStairsSlopesAndWalls(t *testing.T) {
 		if !approx(cc.Pos.X, 1.7, 0.01) || cc.Pos.Z < 2.5 || !cc.OnWall {
 			t.Fatalf("tangential wall slide failed: pos=%v onWall=%v", cc.Pos, cc.OnWall)
 		}
-		if c := physics3d.TestShapes(cc.Shape(), wall.WorldShape()); c.Hit && c.Depth > 1e-3 {
+		if c := physics3d.TestShapes(cc.Shape(), wall.WorldShape()); c.Hit && !(c.Depth <= 1e-3) {
 			t.Fatalf("controller penetrated wall during slide by %v", c.Depth)
 		}
 	})
@@ -642,7 +642,7 @@ func TestCharacterControllerStairsSlopesAndWalls(t *testing.T) {
 			if res.OnCeiling {
 				hitCeiling = true
 			}
-			if cc.Pos.Y+cc.Height > 2.32 {
+			if !(cc.Pos.Y+cc.Height <= 2.32) {
 				t.Errorf("controller penetrated ceiling: top=%v", cc.Pos.Y+cc.Height)
 			}
 		})
@@ -664,7 +664,7 @@ func TestBoxInertiaAndLockRotation(t *testing.T) {
 		Shape: physics3d.Shape{Kind: physics3d.ShapeBox, Box: physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 1, Z: 1}}},
 	})
 	// A 2x2x2 cube of mass 2 has I = (1/12) m (2² + 2²) = 4/3 about every axis, so the inverse is 0.75.
-	if math.Abs(float64(box.InvInertia-0.75)) > 1e-5 {
+	if !(math.Abs(float64(box.InvInertia-0.75)) <= 1e-5) {
 		t.Fatalf("box InvInertia = %v, want 0.75", box.InvInertia)
 	}
 	// The same cube centered 1 unit from the body origin adds m d² = 2 (parallel-axis theorem): 1/(4/3 + 2) = 0.3.
@@ -672,7 +672,7 @@ func TestBoxInertiaAndLockRotation(t *testing.T) {
 		Mass:  2,
 		Shape: physics3d.Shape{Kind: physics3d.ShapeBox, Box: physics3d.Box{Center: physics3d.Vec3{X: 1}, HalfExtents: physics3d.Vec3{X: 1, Y: 1, Z: 1}}},
 	})
-	if math.Abs(float64(offset.InvInertia-0.3)) > 1e-5 {
+	if !(math.Abs(float64(offset.InvInertia-0.3)) <= 1e-5) {
 		t.Fatalf("offset box InvInertia = %v, want 0.3", offset.InvInertia)
 	}
 	locked := w.AddBody(physics3d.Body{

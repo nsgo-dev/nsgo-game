@@ -113,10 +113,10 @@ func TestPhysicsHingedDoorSwingsBetweenItsLimits(t *testing.T) {
 	checkHinge := func(phase string) {
 		t.Helper()
 		edge := door.Pos.Add(door.Rot.RotateVec(physics3d.Vec3{X: -0.6}))
-		if edge.Dist(hinge) > 0.02 {
+		if !(edge.Dist(hinge) <= 0.02) {
 			t.Fatalf("%s: hinge point %v drifted from %v", phase, edge, hinge)
 		}
-		if math.Abs(float64(door.Rot.X)) > 0.01 || math.Abs(float64(door.Rot.Z)) > 0.01 {
+		if !(math.Abs(float64(door.Rot.X)) <= 0.01) || !(math.Abs(float64(door.Rot.Z)) <= 0.01) {
 			t.Fatalf("%s: door rotation %v leaves the vertical hinge axis", phase, door.Rot)
 		}
 	}
@@ -126,7 +126,7 @@ func TestPhysicsHingedDoorSwingsBetweenItsLimits(t *testing.T) {
 		peak = max(peak, yawAngle(door.Rot))
 		checkHinge("opening")
 	}
-	if peak > maxAngle+0.05 || yawAngle(door.Rot) < maxAngle-0.1 {
+	if !(peak <= maxAngle+0.05) || yawAngle(door.Rot) < maxAngle-0.1 {
 		t.Fatalf("door opened to peak %.3f rad and rests at %.3f, want it stopped at the %.3f rad limit", peak, yawAngle(door.Rot), maxAngle)
 	}
 
@@ -139,7 +139,7 @@ func TestPhysicsHingedDoorSwingsBetweenItsLimits(t *testing.T) {
 		low = min(low, yawAngle(door.Rot))
 		checkHinge("closing")
 	}
-	if low < -0.05 || yawAngle(door.Rot) > 0.1 {
+	if low < -0.05 || !(yawAngle(door.Rot) <= 0.1) {
 		t.Fatalf("door closed to %.3f rad and rests at %.3f, want it stopped at the 0 rad limit", low, yawAngle(door.Rot))
 	}
 
@@ -199,7 +199,7 @@ func TestPhysicsStaticMeshAndHullCollideLikeExtrasCollider(t *testing.T) {
 			return err
 		})
 		for i, name := range []string{"sphere on the rock", "sphere on the ground"} {
-			if got[i].Dist(want[i]) > 1e-3 {
+			if !(got[i].Dist(want[i]) <= 1e-3) {
 				t.Fatalf("%s: %s rests at %v with KHR colliders, %v with the extras.collider setup", form.name, name, got[i], want[i])
 			}
 		}
@@ -302,7 +302,7 @@ func TestPhysicsBodiesMaterialsFiltersAndTriggers(t *testing.T) {
 	if box.Shape.Kind != physics3d.ShapeBox || box.Layer != physics3d.LayerBit(0) || box.Mask != physics3d.LayerAll&^physics3d.LayerBit(2) || box.Trigger {
 		t.Fatalf("box child %+v", box)
 	}
-	if handle.Shape.Kind != physics3d.ShapeSphere || handle.Offset.Dist(physics3d.Vec3{Y: 0.75}) > 1e-5 || handle.Layer != physics3d.LayerBit(1) || handle.Mask != physics3d.LayerBit(0) {
+	if handle.Shape.Kind != physics3d.ShapeSphere || !(handle.Offset.Dist(physics3d.Vec3{Y: 0.75}) <= 1e-5) || handle.Layer != physics3d.LayerBit(1) || handle.Mask != physics3d.LayerBit(0) {
 		t.Fatalf("handle child %+v", handle)
 	}
 	if !sensor.Trigger || sensor.Shape.Kind != physics3d.ShapeSphere {
@@ -312,7 +312,7 @@ func TestPhysicsBodiesMaterialsFiltersAndTriggers(t *testing.T) {
 	if !approx(crate.Mass, wantMass, 0.5) {
 		t.Fatalf("crate mass %v, want %v from the default density", crate.Mass, wantMass)
 	}
-	if crate.Vel.Dist(physics3d.Vec3{Z: -1}) > 1e-5 || crate.GravityScale != 0 || crate.Friction != 0.7 || crate.Restitution != 0.2 {
+	if !(crate.Vel.Dist(physics3d.Vec3{Z: -1}) <= 1e-5) || crate.GravityScale != 0 || crate.Friction != 0.7 || crate.Restitution != 0.2 {
 		t.Fatalf("crate vel %v gravity %v friction %v restitution %v", crate.Vel, crate.GravityScale, crate.Friction, crate.Restitution)
 	}
 	if crate.CenterOfMass.Y <= 0 {
@@ -340,7 +340,7 @@ func TestPhysicsBodiesMaterialsFiltersAndTriggers(t *testing.T) {
 	for range 30 {
 		w.Step(time.Second / 60)
 	}
-	if !isFiniteVec3(pivot.Pos) || pivot.Pos.Y >= 5 || p.Body(0).Pos.Y != 3 {
+	if !isFiniteVec3(pivot.Pos) || !(pivot.Pos.Y < 5) || p.Body(0).Pos.Y != 3 {
 		t.Fatalf("pivot %v (falls under gravity), crate y %v (gravity factor 0)", pivot.Pos, p.Body(0).Pos.Y)
 	}
 }
@@ -371,13 +371,13 @@ func TestPhysicsAccelerationDriveSpinsToTargetVelocity(t *testing.T) {
 		t.Fatalf("wheel shape %v, want the implicit cylinder", wheel.Shape.Kind)
 	}
 	cfg := p.Joints[0].Joint.Angular[1]
-	if cfg.Drive != physics3d.DriveVelocity || cfg.TargetVel != 4 || cfg.Damping <= 0 || cfg.Damping >= 30 {
+	if cfg.Drive != physics3d.DriveVelocity || cfg.TargetVel != 4 || cfg.Damping <= 0 || !(cfg.Damping < 30) {
 		t.Fatalf("drive %+v, want a velocity drive whose damping is scaled by the wheel's moment of inertia", cfg)
 	}
 	for range 120 {
 		w.Step(time.Second / 60)
 	}
-	if !approx(wheel.AngVel.Y, 4, 0.2) || wheel.Pos.Dist(physics3d.Vec3{Y: 2}) > 0.02 {
+	if !approx(wheel.AngVel.Y, 4, 0.2) || !(wheel.Pos.Dist(physics3d.Vec3{Y: 2}) <= 0.02) {
 		t.Fatalf("wheel spins at %v and sits at %v, want 4 rad/s about Y on the mount", wheel.AngVel, wheel.Pos)
 	}
 }

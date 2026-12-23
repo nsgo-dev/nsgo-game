@@ -49,19 +49,11 @@ func TestSwingTwistAsymmetricConeAndTwistLimits(t *testing.T) {
 			for range 120 {
 				w.Step(dt)
 				s1, s2 := st.SwingAngles()
-				if s1 < minS1 {
-					minS1 = s1
-				}
-				if s1 > maxS1 {
-					maxS1 = s1
-				}
-				if s2 < minS2 {
-					minS2 = s2
-				}
-				if s2 > maxS2 {
-					maxS2 = s2
-				}
-				if s1 < min1-0.08 || s1 > max1+0.08 || s2 < min2-0.08 || s2 > max2+0.08 {
+				minS1 = min(minS1, s1)
+				maxS1 = max(maxS1, s1)
+				minS2 = min(minS2, s2)
+				maxS2 = max(maxS2, s2)
+				if s1 < min1-0.08 || !(s1 <= max1+0.08) || s2 < min2-0.08 || !(s2 <= max2+0.08) {
 					t.Fatalf("swing (%v, %v) exceeded asymmetric bounds [%v,%v] x [%v,%v]", s1, s2, min1, max1, min2, max2)
 				}
 			}
@@ -77,13 +69,13 @@ func TestSwingTwistAsymmetricConeAndTwistLimits(t *testing.T) {
 		if pos1 < 0.70 {
 			t.Fatalf("positive swing1 reached only %v, want close to %v", pos1, max1)
 		}
-		if neg1 > -0.18 {
+		if !(neg1 <= -0.18) {
 			t.Fatalf("negative swing1 reached only %v, want close to %v", neg1, min1)
 		}
 		if pos2 < 0.55 {
 			t.Fatalf("positive swing2 reached only %v, want close to %v", pos2, max2)
 		}
-		if neg2 > -0.25 {
+		if !(neg2 <= -0.25) {
 			t.Fatalf("negative swing2 reached only %v, want close to %v", neg2, min2)
 		}
 		// Asymmetry check: positive travel must clearly exceed negative travel magnitude.
@@ -130,14 +122,14 @@ func TestSwingTwistAsymmetricConeAndTwistLimits(t *testing.T) {
 				if spin < 0 && tw < extreme {
 					extreme = tw
 				}
-				if tw < minTw-0.08 || tw > maxTw+0.08 {
+				if tw < minTw-0.08 || !(tw <= maxTw+0.08) {
 					t.Fatalf("twist angle %v exceeded [%v, %v] under spin=%v", tw, minTw, maxTw, spin)
 				}
 			}
-			if spin > 0 && extreme < maxTw-0.15 {
+			if !(spin <= 0) && extreme < maxTw-0.15 {
 				t.Fatalf("positive twist only reached %v, want near %v", extreme, maxTw)
 			}
-			if spin < 0 && extreme > minTw+0.15 {
+			if spin < 0 && !(extreme <= minTw+0.15) {
 				t.Fatalf("negative twist only reached %v, want near %v", extreme, minTw)
 			}
 		}
@@ -218,11 +210,11 @@ func TestRagdollArmUnderLoadStaysWithinTwistAndSwingRange(t *testing.T) {
 		w.Step(dt)
 
 		tw := shoulderJoint.TwistAngle()
-		if tw < minTwist-0.09 || tw > maxTwist+0.09 {
+		if tw < minTwist-0.09 || !(tw <= maxTwist+0.09) {
 			t.Fatalf("step %d: ragdoll arm twist %v rad outside [%v, %v]", step, tw, minTwist, maxTwist)
 		}
 		s1, s2 := shoulderJoint.SwingAngles()
-		if s1 < swingMin1-0.12 || s1 > swingMax1+0.12 || s2 < swingMin2-0.12 || s2 > swingMax2+0.12 {
+		if s1 < swingMin1-0.12 || !(s1 <= swingMax1+0.12) || s2 < swingMin2-0.12 || !(s2 <= swingMax2+0.12) {
 			t.Fatalf("step %d: ragdoll arm swing (%v, %v) outside [%v,%v] x [%v,%v]",
 				step, s1, s2, swingMin1, swingMax1, swingMin2, swingMax2)
 		}
@@ -279,7 +271,7 @@ func TestHingePositionDriveClosesDisplacedDoor(t *testing.T) {
 	if ang := hinge.Angle(); !approx(ang, 0, 0.02) {
 		t.Fatalf("position-driven door did not return to closed (0): got %v rad", ang)
 	}
-	if door.AngVel.Len() > 0.15 {
+	if !(door.AngVel.Len() <= 0.15) {
 		t.Fatalf("door still oscillating at end of close: angVel=%v", door.AngVel)
 	}
 	if maxTorqueSeen < 1.0 {
@@ -310,7 +302,7 @@ func TestSliderSpringAndPositionDrive(t *testing.T) {
 		if tr := slider.Translation(); !approx(tr, 0.25, 0.02) {
 			t.Fatalf("slider spring drive settled at %v, want 0.25", tr)
 		}
-		if carriage.Vel.Len() > 0.05 {
+		if !(carriage.Vel.Len() <= 0.05) {
 			t.Fatalf("slider carriage still moving: vel=%v", carriage.Vel)
 		}
 	})
@@ -395,7 +387,7 @@ func TestSixDOFPerAxisLockFreeLimitedSpringAndDrives(t *testing.T) {
 		if !approx(plat.Vel.Z, 2.5, 0.1) || lp.Z < 5.0 {
 			t.Fatalf("SixDOF velocity-driven Z: vel=%v pos=%v", plat.Vel.Z, lp.Z)
 		}
-		if ang := base.Rot.AngleTo(plat.Rot); ang > 0.03 {
+		if ang := base.Rot.AngleTo(plat.Rot); !(ang <= 0.03) {
 			t.Fatalf("SixDOF locked orientation drifted by %v rad", ang)
 		}
 	})
@@ -470,7 +462,7 @@ func TestSixDOFPerAxisLockFreeLimitedSpringAndDrives(t *testing.T) {
 		for range 180 {
 			w.Step(dt)
 			ap := j.AngularPosition()
-			if ap.Y < -0.50 || ap.Y > 0.50 {
+			if ap.Y < -0.50 || !(ap.Y <= 0.50) {
 				t.Fatalf("SixDOF limited angular Y exceeded [-0.4, 0.4]: got %v", ap.Y)
 			}
 		}
@@ -567,7 +559,7 @@ func TestJointReactionForceAndTorqueReadout(t *testing.T) {
 			t.Fatalf("cantilever ReactionForce().Y = %v N, want ~%v N", f.Y, wantForceY)
 		}
 		// m * g * 0.5m = 9.81 N*m around +Z.
-		if trq.Z < 6.0 || trq.Z > 13.0 {
+		if trq.Z < 6.0 || !(trq.Z <= 13.0) {
 			t.Fatalf("cantilever ReactionTorque().Z = %v N*m, want ~9.81 N*m (full=%v)", trq.Z, trq)
 		}
 	})
@@ -678,7 +670,7 @@ func TestBreakablePlankBridgeFallsApartAndReportsEvents(t *testing.T) {
 		}
 
 		// Center plank must have fallen well below the deck after the bridge gave way.
-		if planks[numPlanks/2].Pos.Y > deckY-1.5 {
+		if !(planks[numPlanks/2].Pos.Y <= deckY-1.5) {
 			t.Fatalf("bridge center plank did not fall after breaking: Y=%v (deckY=%v)", planks[numPlanks/2].Pos.Y, deckY)
 		}
 	})

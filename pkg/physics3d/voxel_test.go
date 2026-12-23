@@ -85,7 +85,7 @@ func TestVoxelColliderOverlapAndSeamFiltering(t *testing.T) {
 		t.Fatalf("expected >= 2 floor contacts across seam, got %d", len(contacts))
 	}
 	for i, c := range contacts {
-		if abs32(c.Normal.X) > 1e-4 || abs32(c.Normal.Z) > 1e-4 || c.Normal.Y < 0.999 {
+		if !(abs32(c.Normal.X) <= 1e-4) || !(abs32(c.Normal.Z) <= 1e-4) || c.Normal.Y < 0.999 {
 			t.Fatalf("box contact %d had phantom seam normal %+v (want +Y)", i, c.Normal)
 		}
 	}
@@ -93,7 +93,7 @@ func TestVoxelColliderOverlapAndSeamFiltering(t *testing.T) {
 	// Sphere straddling the seam x = 1.0 slightly sunk into the floor:
 	sph := SphereShape(Sphere{Center: Vec3{X: 0.99, Y: 1.298, Z: 0.5}, Radius: 0.3})
 	for i, c := range vc.CollectContacts(sph, nil) {
-		if abs32(c.Normal.X) > 1e-4 || abs32(c.Normal.Z) > 1e-4 || c.Normal.Y < 0.999 {
+		if !(abs32(c.Normal.X) <= 1e-4) || !(abs32(c.Normal.Z) <= 1e-4) || c.Normal.Y < 0.999 {
 			t.Fatalf("sphere contact %d had phantom seam normal %+v (want +Y)", i, c.Normal)
 		}
 	}
@@ -101,7 +101,7 @@ func TestVoxelColliderOverlapAndSeamFiltering(t *testing.T) {
 	// Capsule straddling the seam x = 1.0:
 	cap := CapsuleShape(VerticalCapsule(Vec3{X: 0.99, Y: 1.898, Z: 0.5}, 0.3, 1.8))
 	for i, c := range vc.CollectContacts(cap, nil) {
-		if abs32(c.Normal.X) > 1e-4 || abs32(c.Normal.Z) > 1e-4 || c.Normal.Y < 0.999 {
+		if !(abs32(c.Normal.X) <= 1e-4) || !(abs32(c.Normal.Z) <= 1e-4) || c.Normal.Y < 0.999 {
 			t.Fatalf("capsule contact %d had phantom seam normal %+v (want +Y)", i, c.Normal)
 		}
 	}
@@ -125,7 +125,7 @@ func TestVoxelColliderOverlapAndSeamFiltering(t *testing.T) {
 	if crate.Pos.X < 8.0 {
 		t.Fatalf("sliding crate snagged on flat voxel seams: final X = %.3f (want >= 8.0)", crate.Pos.X)
 	}
-	if abs32(crate.Pos.Y-1.4) > 0.02 {
+	if !(abs32(crate.Pos.Y-1.4) <= 0.02) {
 		t.Fatalf("sliding crate bounced or sank on flat floor: final Y = %.4f (want ~1.4)", crate.Pos.Y)
 	}
 }
@@ -142,7 +142,7 @@ func TestVoxelColliderRaycastAndSweep(t *testing.T) {
 	if !ok {
 		t.Fatal("expected downward raycast hit on floor")
 	}
-	if abs32(hit.Distance-4.0) > 1e-4 || abs32(hit.Point.Y-1.0) > 1e-4 || hit.Normal != (Vec3{Y: 1}) {
+	if !(abs32(hit.Distance-4.0) <= 1e-4) || !(abs32(hit.Point.Y-1.0) <= 1e-4) || hit.Normal != (Vec3{Y: 1}) {
 		t.Fatalf("unexpected downward hit: %+v", hit)
 	}
 
@@ -151,7 +151,7 @@ func TestVoxelColliderRaycastAndSweep(t *testing.T) {
 	if !ok {
 		t.Fatal("expected long raycast hit on negative-coordinate block")
 	}
-	if abs32(hit.Point.X-(-2.0)) > 1e-3 || hit.Normal != (Vec3{X: -1}) {
+	if !(abs32(hit.Point.X-(-2.0)) <= 1e-3) || hit.Normal != (Vec3{X: -1}) {
 		t.Fatalf("unexpected negative-coord hit: %+v", hit)
 	}
 
@@ -168,7 +168,7 @@ func TestVoxelColliderRaycastAndSweep(t *testing.T) {
 		t.Fatal("expected AABB sweep hit on block (3,1,0)")
 	}
 	// Front face starts at x=0.9, hits x=3.0 => distance = 2.1, T = 2.1/5.0 = 0.42.
-	if abs32(sh.Distance-2.1) > 1e-3 || sh.Normal != (Vec3{X: -1}) || sh.BlockX != 3 || sh.BlockY != 1 || sh.BlockZ != 0 {
+	if !(abs32(sh.Distance-2.1) <= 1e-3) || sh.Normal != (Vec3{X: -1}) || sh.BlockX != 3 || sh.BlockY != 1 || sh.BlockZ != 0 {
 		t.Fatalf("unexpected AABB sweep hit: %+v", sh)
 	}
 
@@ -185,7 +185,7 @@ func TestVoxelColliderRaycastAndSweep(t *testing.T) {
 		t.Fatal("expected sphere sweep hit")
 	}
 	// Distance should be 3.0 - 0.3 - 1.0 = 1.7.
-	if abs32(shS.Distance-1.7) > 0.01 || shS.Normal.X > -0.95 {
+	if !(abs32(shS.Distance-1.7) <= 0.01) || !(shS.Normal.X <= -0.95) {
 		t.Fatalf("unexpected sphere sweep hit: %+v", shS)
 	}
 
@@ -197,7 +197,7 @@ func TestVoxelColliderRaycastAndSweep(t *testing.T) {
 		t.Fatal("layer mask did not filter out voxel collider")
 	}
 	wh, ok := w.RaycastFirstLayer(Vec3{X: 1.5, Y: 5, Z: 0.5}, Vec3{X: 1.5, Y: -2, Z: 0.5}, LayerBit(2))
-	if !ok || wh.Voxel != vc || abs32(wh.Point.Y-1.0) > 1e-4 {
+	if !ok || wh.Voxel != vc || !(abs32(wh.Point.Y-1.0) <= 1e-4) {
 		t.Fatalf("World.RaycastFirstLayer unexpected result: ok=%v hit=%+v", ok, wh)
 	}
 	ov := w.OverlapLayer(BoxShape(Box{Center: Vec3{X: 3.5, Y: 1.5, Z: 0.5}, HalfExtents: Vec3{X: 0.2, Y: 0.2, Z: 0.2}}), LayerBit(2))
@@ -227,7 +227,7 @@ func TestVoxelColliderBodyRestWakeAndFallCustomGrid(t *testing.T) {
 	if !crate.Sleeping {
 		t.Fatalf("crate did not settle to sleep on voxel floor: pos=%+v vel=%+v", crate.Pos, crate.Vel)
 	}
-	if abs32(crate.Pos.Y-1.4) > 0.02 {
+	if !(abs32(crate.Pos.Y-1.4) <= 0.02) {
 		t.Fatalf("crate settled at wrong Y: %.4f (want ~1.4)", crate.Pos.Y)
 	}
 
@@ -241,7 +241,7 @@ func TestVoxelColliderBodyRestWakeAndFallCustomGrid(t *testing.T) {
 	if crate.Sleeping {
 		t.Fatal("crate stayed asleep after supporting voxel was removed")
 	}
-	if crate.Pos.Y >= 0.0 {
+	if !(crate.Pos.Y < 0.0) {
 		t.Fatalf("crate did not fall through removed voxel: Y=%.3f (want < 0)", crate.Pos.Y)
 	}
 }
@@ -267,7 +267,7 @@ func TestVoxelColliderCCDPreventsTunneling(t *testing.T) {
 	for range 10 {
 		w.Step(dt)
 	}
-	if ball.Pos.X > 5.0 {
+	if !(ball.Pos.X <= 5.0) {
 		t.Fatalf("fast ball tunneled through 1-block voxel wall: X=%.3f", ball.Pos.X)
 	}
 }
@@ -306,10 +306,10 @@ func TestVoxelColliderCharacterControllerStepUpAndJump(t *testing.T) {
 	if !stepped {
 		t.Fatalf("character failed to step up 1-block ledge: pos=%+v", cc.Pos)
 	}
-	if abs32(cc.Pos.Y-2.0) > 0.03 {
+	if !(abs32(cc.Pos.Y-2.0) <= 0.03) {
 		t.Fatalf("character should stand on y=2.0 ledge, got Y=%.4f (X=%.3f)", cc.Pos.Y, cc.Pos.X)
 	}
-	if cc.Pos.X < 4.5 || cc.Pos.X > 7.75 {
+	if cc.Pos.X < 4.5 || !(cc.Pos.X <= 7.75) {
 		t.Fatalf("character X out of expected ledge range [4.5, 7.75]: X=%.3f", cc.Pos.X)
 	}
 
@@ -321,14 +321,12 @@ func TestVoxelColliderCharacterControllerStepUpAndJump(t *testing.T) {
 	peakY := cc.Pos.Y
 	for range 120 {
 		cc.Move(w, Vec3{}, dt)
-		if cc.Pos.Y > peakY {
-			peakY = cc.Pos.Y
-		}
+		peakY = max(peakY, cc.Pos.Y)
 	}
 	if peakY < 3.0 {
 		t.Fatalf("jump apex too low: peakY=%.3f (want >= 3.0)", peakY)
 	}
-	if !cc.Grounded || abs32(cc.Pos.Y-2.0) > 0.03 {
+	if !cc.Grounded || !(abs32(cc.Pos.Y-2.0) <= 0.03) {
 		t.Fatalf("character did not land cleanly on ledge: grounded=%v pos=%+v", cc.Grounded, cc.Pos)
 	}
 }
@@ -393,14 +391,14 @@ func TestVoxelColliderOriginCapsuleSweepAndRemoval(t *testing.T) {
 
 	// Raycast honors Origin offset.
 	rh, ok := vc.Raycast(Ray{Origin: Vec3{X: 11.5, Y: 25, Z: 31.5}, Dir: Vec3{Y: -1}, MaxDist: 10})
-	if !ok || abs32(rh.Point.Y-21.0) > 1e-4 || rh.Normal != (Vec3{Y: 1}) {
+	if !ok || !(abs32(rh.Point.Y-21.0) <= 1e-4) || rh.Normal != (Vec3{Y: 1}) {
 		t.Fatalf("Origin-offset raycast failed: ok=%v hit=%+v", ok, rh)
 	}
 
 	// Capsule sweep into offset block (3, 1, 1) covering world X in [13, 14].
 	cap := CapsuleShape(VerticalCapsule(Vec3{X: 11.0, Y: 21.9, Z: 31.5}, 0.3, 1.8))
 	sh, ok := vc.Sweep(cap, Vec3{X: 4.0})
-	if !ok || sh.BlockX != 3 || sh.BlockY != 1 || sh.BlockZ != 1 || abs32(sh.Distance-1.7) > 0.02 || sh.Normal.X > -0.9 {
+	if !ok || sh.BlockX != 3 || sh.BlockY != 1 || sh.BlockZ != 1 || !(abs32(sh.Distance-1.7) <= 0.02) || !(sh.Normal.X <= -0.9) {
 		t.Fatalf("unexpected capsule sweep hit with Origin: ok=%v hit=%+v", ok, sh)
 	}
 
@@ -416,7 +414,7 @@ func TestVoxelColliderOriginCapsuleSweepAndRemoval(t *testing.T) {
 	for range 180 {
 		w.Step(dt)
 	}
-	if !crate.Sleeping || abs32(crate.Pos.Y-21.4) > 0.02 {
+	if !crate.Sleeping || !(abs32(crate.Pos.Y-21.4) <= 0.02) {
 		t.Fatalf("crate did not sleep on offset voxel floor: sleeping=%v pos=%+v", crate.Sleeping, crate.Pos)
 	}
 	if !w.RemoveVoxelCollider(vc.ID) {
@@ -428,7 +426,7 @@ func TestVoxelColliderOriginCapsuleSweepAndRemoval(t *testing.T) {
 	for range 60 {
 		w.Step(dt)
 	}
-	if crate.Pos.Y >= 20.5 {
+	if !(crate.Pos.Y < 20.5) {
 		t.Fatalf("crate did not fall after RemoveVoxelCollider: Y=%.3f", crate.Pos.Y)
 	}
 }
@@ -458,7 +456,7 @@ func TestVoxelColliderConvexBodiesRest(t *testing.T) {
 		w.Step(time.Second / 60)
 	}
 	for i, c := range bodies {
-		if !c.b.Sleeping || abs32(c.b.Pos.Y-c.restY) > 0.02 {
+		if !c.b.Sleeping || !(abs32(c.b.Pos.Y-c.restY) <= 0.02) {
 			t.Errorf("body %d at %v (sleeping %v), want resting at y = %v", i, c.b.Pos, c.b.Sleeping, c.restY)
 		}
 	}

@@ -47,7 +47,7 @@ func checkMomentum(t *testing.T, w *physics3d.World, ev physics3d.ContactEvent, 
 	dt := float32(impulseTestDt.Seconds())
 	applied := body.Vel.Sub(velBefore).Sub(w.Gravity.Scale(dt)).Scale(body.Mass)
 	reported := impulseOn(ev, body)
-	if d := applied.Sub(reported).Len(); d > 1e-3*max(applied.Len(), 1) {
+	if d := applied.Sub(reported).Len(); !(d <= 1e-3*max(applied.Len(), 1)) {
 		t.Fatalf("reported impulse on body %d = %+v, momentum change says %+v (diff %g)", body.ID, reported, applied, d)
 	}
 }
@@ -128,7 +128,7 @@ func TestContactImpulseOnDrop(t *testing.T) {
 			if !nearlyEqual(enter.NormalImpulse, want, 0.05) {
 				t.Fatalf("ContactEnter NormalImpulse = %g, want %g within 5%%", enter.NormalImpulse, want)
 			}
-			if tc.restitution > 0 && !sawExit {
+			if !(tc.restitution <= 0) && !sawExit {
 				t.Fatal("bouncing box never left the ground")
 			}
 		})
@@ -234,10 +234,10 @@ func TestContactImpulseFriction(t *testing.T) {
 		}
 		checkMomentum(t, w, ev, box, before)
 		onBox := impulseOn(ev, box)
-		if onBox.X >= 0 {
+		if !(onBox.X < 0) {
 			t.Fatalf("dynamicFirst=%v: friction impulse on the sliding box = %+v, want it against +X motion", dynamicFirst, onBox)
 		}
-		if tl := ev.TangentImpulse.Len(); tl > 0.5*ev.NormalImpulse*1.001 {
+		if tl := ev.TangentImpulse.Len(); !(tl <= 0.5*ev.NormalImpulse*1.001) {
 			t.Fatalf("dynamicFirst=%v: |TangentImpulse| = %g exceeds friction 0.5 * NormalImpulse %g", dynamicFirst, tl, ev.NormalImpulse)
 		}
 	}
@@ -263,7 +263,7 @@ func TestContactImpulseContinuousCollision(t *testing.T) {
 		if ev.Kind != physics3d.ContactEnter {
 			t.Fatalf("first event = %+v, want ContactEnter", ev)
 		}
-		if ball.Pos.X > 5 {
+		if !(ball.Pos.X <= 5) {
 			t.Fatalf("ball tunnelled through the wall to x=%g", ball.Pos.X)
 		}
 		checkMomentum(t, w, ev, ball, before)

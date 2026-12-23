@@ -67,7 +67,7 @@ func TestNormalizeAnglePi(t *testing.T) {
 	}
 	for _, tc := range cases {
 		got := normalizeAnglePi(tc.in)
-		if math.IsNaN(float64(got)) || math.Abs(float64(got-tc.want)) > 1e-5 {
+		if math.IsNaN(float64(got)) || !(math.Abs(float64(got-tc.want)) <= 1e-5) {
 			t.Errorf("normalizeAnglePi(%v) = %v, want %v", tc.in, got, tc.want)
 		}
 	}

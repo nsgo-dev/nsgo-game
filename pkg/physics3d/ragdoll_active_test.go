@@ -93,13 +93,13 @@ func TestRagdollActiveTracksAnimationAndRecoversFromHit(t *testing.T) {
 	if curPos[0].Y < 1.15 {
 		t.Fatalf("active ragdoll pelvis sagged under gravity: Y=%v, want >= 1.15", curPos[0].Y)
 	}
-	if err := curPos[0].Dist(animPos[0]); err > 0.15 {
+	if err := curPos[0].Dist(animPos[0]); !(err <= 0.15) {
 		t.Fatalf("active ragdoll pelvis did not follow walking root: dist=%v (got %v, want %v)", err, curPos[0], animPos[0])
 	}
 	// Verify SwingTwistJoint (upperArmL) and HingeJoint (elbowL, kneeL) tracked their target orientations.
 	for _, idx := range []int{1, 3, 4, 5, 6} {
 		angErr := curRot[idx].AngleTo(animRot[idx])
-		if angErr > 0.18 {
+		if !(angErr <= 0.18) {
 			t.Fatalf("active ragdoll bone %d (%s) angle err = %v rad, want <= 0.18", idx, skel[idx].Name, angErr)
 		}
 	}
@@ -158,7 +158,7 @@ func TestRagdollActiveTracksAnimationAndRecoversFromHit(t *testing.T) {
 		w.Step(dt)
 	}
 	_, recoveredRot := rd.WritePose()
-	if err := recoveredRot[3].AngleTo(animRot[3]); err > 0.15 {
+	if err := recoveredRot[3].AngleTo(animRot[3]); !(err <= 0.15) {
 		t.Fatalf("active ragdoll arm failed to recover after hit: err=%v rad (peak was %v)", err, peakDeflection)
 	}
 
@@ -184,7 +184,7 @@ func TestRagdollActiveTracksAnimationAndRecoversFromHit(t *testing.T) {
 	for range 120 {
 		w.Step(dt)
 	}
-	if rd.Bodies[0].Pos.Y >= startY-0.6 {
+	if !(rd.Bodies[0].Pos.Y < startY-0.6) {
 		t.Fatalf("ragdoll did not collapse after switching to RagdollDynamic: startY=%v endY=%v", startY, rd.Bodies[0].Pos.Y)
 	}
 
@@ -248,18 +248,18 @@ func TestRagdollPartialBodySubtreeAndGroupModes(t *testing.T) {
 	gotPos, gotRot := rd.WritePose()
 	// Kinematic bones must match locomotion animation exactly.
 	for _, idx := range []int{0, 1, 2, 5, 6} {
-		if gotPos[idx].Dist(animPos[idx]) > 1e-4 {
+		if !(gotPos[idx].Dist(animPos[idx]) <= 1e-4) {
 			t.Fatalf("kinematic bone %d (%s) drifted: got %v want %v", idx, skel[idx].Name, gotPos[idx], animPos[idx])
 		}
-		if gotRot[idx].AngleTo(animRot[idx]) > 1e-4 {
+		if !(gotRot[idx].AngleTo(animRot[idx]) <= 1e-4) {
 			t.Fatalf("kinematic bone %d (%s) rot drifted: err=%v", idx, skel[idx].Name, gotRot[idx].AngleTo(animRot[idx]))
 		}
 	}
 	// Dynamic arm subtree must have dropped under gravity while staying attached to the moving shoulder.
-	if gotPos[elbowIdx].Y >= animPos[elbowIdx].Y-0.08 {
+	if !(gotPos[elbowIdx].Y < animPos[elbowIdx].Y-0.08) {
 		t.Fatalf("dynamic arm did not droop under gravity: elbowY=%v animY=%v", gotPos[elbowIdx].Y, animPos[elbowIdx].Y)
 	}
-	if gotPos[armIdx].Dist(animPos[armIdx]) > 0.05 {
+	if !(gotPos[armIdx].Dist(animPos[armIdx]) <= 0.05) {
 		t.Fatalf("dynamic shoulder detached from kinematic torso: dist=%v", gotPos[armIdx].Dist(animPos[armIdx]))
 	}
 
@@ -284,7 +284,7 @@ func TestRagdollPartialBodySubtreeAndGroupModes(t *testing.T) {
 		w.Step(dt)
 	}
 	hitPos, hitRot := rd.WritePose()
-	if hitPos[0].Dist(animPos[0]) > 1e-4 {
+	if !(hitPos[0].Dist(animPos[0]) <= 1e-4) {
 		t.Fatalf("kinematic pelvis moved on torso hit: dist=%v", hitPos[0].Dist(animPos[0]))
 	}
 	if hitRot[1].AngleTo(animRot[1]) < 0.08 {
@@ -523,10 +523,10 @@ func TestRagdollIsSettledAndRecoveryRootPoseFaceUpVsFaceDown(t *testing.T) {
 		for i := range skel {
 			gotP := physics3d.Vec3{X: worldFromAnim0[i].Pos.X, Y: worldFromAnim0[i].Pos.Y, Z: worldFromAnim0[i].Pos.Z}
 			gotQ := physics3d.Quat{X: worldFromAnim0[i].Rot.X, Y: worldFromAnim0[i].Rot.Y, Z: worldFromAnim0[i].Rot.Z, W: worldFromAnim0[i].Rot.W}
-			if gotP.Dist(ragWorldPos[i]) > 1e-3 {
+			if !(gotP.Dist(ragWorldPos[i]) <= 1e-3) {
 				t.Fatalf("alpha=0 bone %d (%s) pos popped by %v (got %v, ragdoll %v)", i, skel[i].Name, gotP.Dist(ragWorldPos[i]), gotP, ragWorldPos[i])
 			}
-			if gotQ.AngleTo(ragWorldRot[i]) > 1e-3 {
+			if !(gotQ.AngleTo(ragWorldRot[i]) <= 1e-3) {
 				t.Fatalf("alpha=0 bone %d (%s) rot popped by %v rad", i, skel[i].Name, gotQ.AngleTo(ragWorldRot[i]))
 			}
 		}
@@ -537,10 +537,10 @@ func TestRagdollIsSettledAndRecoveryRootPoseFaceUpVsFaceDown(t *testing.T) {
 		localAtOne := rd.BlendIntoLocalPose(targetPose.Joints, rec.RootPos, rec.RootRot, 1.0)
 		animBlended := anim3d.BlendPoses(anim3d.Pose{Joints: rd.WriteLocalPose(rec.RootPos, rec.RootRot)}, targetPose, 0.5)
 		for i := range skel {
-			if localAtHalf[i].Pos.Sub(animBlended.Joints[i].Pos).Len() > 1e-4 {
+			if !(localAtHalf[i].Pos.Sub(animBlended.Joints[i].Pos).Len() <= 1e-4) {
 				t.Fatalf("bone %d BlendIntoLocalPose(0.5) diverged from anim3d.BlendPoses", i)
 			}
-			if localAtOne[i].Pos.Sub(targetPose.Joints[i].Pos).Len() > 1e-5 {
+			if !(localAtOne[i].Pos.Sub(targetPose.Joints[i].Pos).Len() <= 1e-5) {
 				t.Fatalf("bone %d BlendIntoLocalPose(1.0) did not match targetPose", i)
 			}
 		}
@@ -551,15 +551,15 @@ func TestRagdollIsSettledAndRecoveryRootPoseFaceUpVsFaceDown(t *testing.T) {
 		bpHalf, brHalf := rd.BlendIntoPose(targetWPos, targetWRot, 0.5)
 		bp1, br1 := rd.BlendIntoPose(targetWPos, targetWRot, 1.0)
 		for i := range skel {
-			if bp0[i].Dist(ragWorldPos[i]) > 1e-4 || br0[i].AngleTo(ragWorldRot[i]) > 1e-3 {
+			if !(bp0[i].Dist(ragWorldPos[i]) <= 1e-4) || !(br0[i].AngleTo(ragWorldRot[i]) <= 1e-3) {
 				t.Fatalf("BlendIntoPose(NaN) bone %d did not keep ragdoll pose: dPos=%v dRot=%v", i, bp0[i].Dist(ragWorldPos[i]), br0[i].AngleTo(ragWorldRot[i]))
 			}
 			wantMid := ragWorldPos[i].Add(targetWPos[i]).Scale(0.5)
 			wantRotMid := ragWorldRot[i].Slerp(targetWRot[i], 0.5)
-			if bpHalf[i].Dist(wantMid) > 1e-4 || brHalf[i].AngleTo(wantRotMid) > 1e-3 {
+			if !(bpHalf[i].Dist(wantMid) <= 1e-4) || !(brHalf[i].AngleTo(wantRotMid) <= 1e-3) {
 				t.Fatalf("BlendIntoPose(0.5) bone %d mismatch: dPos=%v dRot=%v", i, bpHalf[i].Dist(wantMid), brHalf[i].AngleTo(wantRotMid))
 			}
-			if bp1[i].Dist(targetWPos[i]) > 1e-4 || br1[i].AngleTo(targetWRot[i]) > 1e-3 {
+			if !(bp1[i].Dist(targetWPos[i]) <= 1e-4) || !(br1[i].AngleTo(targetWRot[i]) <= 1e-3) {
 				t.Fatalf("BlendIntoPose(1.0) bone %d did not match target: dPos=%v dRot=%v", i, bp1[i].Dist(targetWPos[i]), br1[i].AngleTo(targetWRot[i]))
 			}
 		}
@@ -641,7 +641,7 @@ func TestRagdollNonIdentityBindPoseActiveTrackingAndLocalPoseRoundTrip(t *testin
 		}
 		gotP := physics3d.Vec3{X: fk[i].Pos.X, Y: fk[i].Pos.Y, Z: fk[i].Pos.Z}
 		gotQ := physics3d.Quat{X: fk[i].Rot.X, Y: fk[i].Rot.Y, Z: fk[i].Rot.Z, W: fk[i].Rot.W}
-		if gotP.Dist(bindWorldPos[i]) > 1e-4 || gotQ.AngleTo(bindWorldRot[i]) > 1e-3 {
+		if !(gotP.Dist(bindWorldPos[i]) <= 1e-4) || !(gotQ.AngleTo(bindWorldRot[i]) <= 1e-3) {
 			t.Fatalf("bind WriteLocalPose FK bone %d mismatch: dPos=%v dRot=%v", i, gotP.Dist(bindWorldPos[i]), gotQ.AngleTo(bindWorldRot[i]))
 		}
 	}
@@ -662,7 +662,7 @@ func TestRagdollNonIdentityBindPoseActiveTrackingAndLocalPoseRoundTrip(t *testin
 	}
 	_, gotRot := rd.WritePose()
 	for i := 1; i < len(skel); i++ {
-		if err := gotRot[i].AngleTo(targetRot[i]); err > 0.08 {
+		if err := gotRot[i].AngleTo(targetRot[i]); !(err <= 0.08) {
 			t.Fatalf("non-identity bind active tracking bone %d (%s) angle err = %v rad, want <= 0.08", i, skel[i].Name, err)
 		}
 	}
@@ -845,7 +845,7 @@ func TestRagdollRecoveryEdgeCases(t *testing.T) {
 		if !rec.Grounded {
 			t.Fatal("expected raycast to hit floor below compound trigger child")
 		}
-		if math.Abs(float64(rec.RootPos.Y)) > 1e-3 {
+		if !(math.Abs(float64(rec.RootPos.Y)) <= 1e-3) {
 			t.Fatalf("raycast hit compound trigger child instead of floor: RootPos.Y=%v, want 0", rec.RootPos.Y)
 		}
 	})
@@ -953,7 +953,7 @@ func TestRagdollDestroyOffCenterImpulseInvalidModesAndHingeWrapClamp(t *testing.
 		if torso.Vel.Z <= 0 {
 			t.Fatalf("off-center impulse did not produce +Z linear velocity: %v", torso.Vel)
 		}
-		if torso.AngVel.Y >= -0.1 {
+		if !(torso.AngVel.Y < -0.1) {
 			t.Fatalf("off-center impulse did not produce expected -Y angular velocity: %v", torso.AngVel)
 		}
 	})
@@ -983,7 +983,7 @@ func TestRagdollDestroyOffCenterImpulseInvalidModesAndHingeWrapClamp(t *testing.
 			1: physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, 2.8),
 		})
 		rd.SyncFromPose(apTarget, arTarget)
-		if math.Abs(float64(hj.DriveTargetAngle-hj.MaxAngle)) > 1e-4 {
+		if !(math.Abs(float64(hj.DriveTargetAngle-hj.MaxAngle)) <= 1e-4) {
 			t.Fatalf("out-of-limit hinge target = %v, want MaxAngle (%v)", hj.DriveTargetAngle, hj.MaxAngle)
 		}
 	})
@@ -1020,7 +1020,7 @@ func TestRagdollDestroyOffCenterImpulseInvalidModesAndHingeWrapClamp(t *testing.
 			}
 		}
 		// Scale at bone 0 must blend halfway from (1,1,1) to (2,2,2) => (1.5,1.5,1.5).
-		if math.Abs(float64(blended[0].Scale.X-1.5)) > 1e-4 {
+		if !(math.Abs(float64(blended[0].Scale.X-1.5)) <= 1e-4) {
 			t.Fatalf("BlendIntoLocalPose non-unit scale = %v, want 1.5", blended[0].Scale)
 		}
 	})

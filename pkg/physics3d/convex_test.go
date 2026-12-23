@@ -159,7 +159,7 @@ func TestConvexHullVertexLimit(t *testing.T) {
 				t.Fatalf("limit %d: vertex %v is not an input point", limit, v)
 			}
 		}
-		if h.Volume() > full.Volume()*1.0001 || h.Volume() < full.Volume()*0.3 {
+		if !(h.Volume() <= full.Volume()*1.0001) || h.Volume() < full.Volume()*0.3 {
 			t.Fatalf("limit %d: volume %v against the full hull's %v", limit, h.Volume(), full.Volume())
 		}
 	}
@@ -359,7 +359,7 @@ func TestConvexShapePairs(t *testing.T) {
 			}
 			// The reversed test agrees with a flipped normal.
 			rev := physics3d.TestShapes(c.b, c.a)
-			if !rev.Hit || rev.Normal.Dot(c.normal) > -0.999 || !near(rev.Depth, c.depth, 2e-3) {
+			if !rev.Hit || !(rev.Normal.Dot(c.normal) <= -0.999) || !near(rev.Depth, c.depth, 2e-3) {
 				t.Fatalf("reversed: %+v", rev)
 			}
 		})
@@ -448,7 +448,7 @@ func TestConvexGrazesLedgeEdge(t *testing.T) {
 			t.Errorf("%s grazing a ledge mesh: %+v, want normal -X depth 0.01", name, c)
 		}
 		// Beside the plateau, overlapping its top by 0.01 and the cliff below it by a few centimetres, the shape is pushed back from the cliff, not lifted 0.3 onto the plateau.
-		if c := hf.TestShape(s.Translated(v3{X: 0.01})); !c.Hit || c.Normal.X > -0.9 || c.Depth > 0.1 {
+		if c := hf.TestShape(s.Translated(v3{X: 0.01})); !c.Hit || !(c.Normal.X <= -0.9) || !(c.Depth <= 0.1) {
 			t.Errorf("%s beside a plateau: %+v, want a sideways push of a few centimetres", name, c)
 		}
 		// Resting on the ledge with its centroid over it, the shape still gets the ledge's face normal.

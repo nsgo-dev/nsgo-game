@@ -61,9 +61,7 @@ func TestFluidBodyCouplerBuoyancySplashAndDeterminism(t *testing.T) {
 				t.Fatalf("step %d StepLiquid: %v", step, err)
 			}
 			for _, p := range liquid.Positions() {
-				if p[1] > maxLiquidY {
-					maxLiquidY = p[1]
-				}
+				maxLiquidY = max(maxLiquidY, p[1])
 			}
 			if body != nil && (math.IsNaN(float64(body.Pos.Y)) || math.IsInf(float64(body.Pos.Y), 0)) {
 				t.Fatalf("step %d: non-finite body position %v", step, body.Pos)
@@ -94,7 +92,7 @@ func TestFluidBodyCouplerBuoyancySplashAndDeterminism(t *testing.T) {
 	if lightY < -0.22 {
 		t.Fatalf("expected light body to stay near surface, got y=%.4f", lightY)
 	}
-	if heavyY > -0.28 {
+	if !(heavyY <= -0.28) {
 		t.Fatalf("expected heavy body to sink near floor, got y=%.4f", heavyY)
 	}
 }
@@ -201,7 +199,7 @@ func TestFluidBodyCouplerShapesAndSmokeTwoWay(t *testing.T) {
 	}
 	// At r = (0, 0.1, 0) above sphere center (-0.3, 0, 0), omega=(0,0,2) => omega x r = (-0.2, 0, 0), plus v=(1,0,0) => (0.8, 0, 0).
 	vel := mo.VelocityAt([3]float32{-0.3, 0.1, 0})
-	if math.Abs(float64(vel[0]-0.8)) > 1e-4 {
+	if !(math.Abs(float64(vel[0]-0.8)) <= 1e-4) {
 		t.Fatalf("VelocityAt = %v, want ~[0.8, 0, 0]", vel)
 	}
 
@@ -403,10 +401,10 @@ func TestFluidBodyCouplerCompoundShapeAndExtremeDtDrag(t *testing.T) {
 	if len(obs) != 1 {
 		t.Fatalf("BuildObstacles(compound) len = %d, want 1", len(obs))
 	}
-	if d := obs[0].SignedDistance([3]float32{-0.2, -0.2, 0}); d >= 0 {
+	if d := obs[0].SignedDistance([3]float32{-0.2, -0.2, 0}); !(d < 0) {
 		t.Fatalf("expected negative SDF inside compound child 0, got %v", d)
 	}
-	if d := obs[0].SignedDistance([3]float32{0.25, -0.1, 0}); d >= 0 {
+	if d := obs[0].SignedDistance([3]float32{0.25, -0.1, 0}); !(d < 0) {
 		t.Fatalf("expected negative SDF inside compound child 1, got %v", d)
 	}
 	if d := obs[0].SignedDistance([3]float32{0.05, 0.4, 0}); d <= 0 {
@@ -436,7 +434,7 @@ func TestFluidBodyCouplerCompoundShapeAndExtremeDtDrag(t *testing.T) {
 		math.IsNaN(float64(body.AngVel.Y)) || math.IsInf(float64(body.AngVel.Y), 0) {
 		t.Fatalf("extreme dt liquid drag produced non-finite velocity: vel=%v angVel=%v", body.Vel, body.AngVel)
 	}
-	if body.Vel.Len() >= 5.0 {
+	if !(body.Vel.Len() < 5.0) {
 		t.Fatalf("expected extreme dt liquid drag to damp velocity, got %v", body.Vel)
 	}
 
@@ -454,7 +452,7 @@ func TestFluidBodyCouplerCompoundShapeAndExtremeDtDrag(t *testing.T) {
 		math.IsNaN(float64(body.AngVel.Z)) || math.IsInf(float64(body.AngVel.Z), 0) {
 		t.Fatalf("extreme dt smoke drag produced non-finite velocity: vel=%v angVel=%v", body.Vel, body.AngVel)
 	}
-	if body.Vel.Len() >= 4.0 || body.AngVel.Len() >= 3.0 {
+	if !(body.Vel.Len() < 4.0) || !(body.AngVel.Len() < 3.0) {
 		t.Fatalf("expected extreme dt smoke drag to damp velocity, got vel=%v angVel=%v", body.Vel, body.AngVel)
 	}
 }

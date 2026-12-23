@@ -575,10 +575,10 @@ func TestTriMeshUpdateVerticesAndRefitWakesSleepingBodies(t *testing.T) {
 	for range 120 {
 		w.Step(dt)
 	}
-	if bottom.Pos.Y > -2.0 || bottom.Pos.Y < -2.7 {
+	if !(bottom.Pos.Y <= -2.0) || bottom.Pos.Y < -2.7 {
 		t.Fatalf("bottom box did not settle on dropped floor at Y=-3: Pos.Y=%v", bottom.Pos.Y)
 	}
-	if top.Pos.Y > -1.0 || top.Pos.Y < -1.7 {
+	if !(top.Pos.Y <= -1.0) || top.Pos.Y < -1.7 {
 		t.Fatalf("top box did not follow bottom box onto dropped floor: Pos.Y=%v", top.Pos.Y)
 	}
 	if !distant.Sleeping {
@@ -668,7 +668,7 @@ func TestTriMeshUpdateVerticesValidationAndEdgeCases(t *testing.T) {
 	// Raycast at new X = 10 must hit in both worlds.
 	for wi, w := range []*physics3d.World{w1, w2} {
 		h, ok := w.RaycastFirst(physics3d.Vec3{X: 10, Y: 5, Z: 0}, physics3d.Vec3{X: 10, Y: -5, Z: 0})
-		if !ok || h.TriMesh != tm || math.Abs(float64(h.Point.Y-(-2))) > 1e-4 {
+		if !ok || h.TriMesh != tm || !(math.Abs(float64(h.Point.Y-(-2))) <= 1e-4) {
 			t.Fatalf("world[%d] raycast after refit: ok=%v hit=%+v", wi, ok, h)
 		}
 	}
@@ -694,7 +694,7 @@ func TestTriMeshUpdateVerticesValidationAndEdgeCases(t *testing.T) {
 		t.Fatalf("second UpdateVertices: %v", err)
 	}
 	h2, ok := w2.RaycastFirst(physics3d.Vec3{X: -10, Y: 5, Z: 0}, physics3d.Vec3{X: -10, Y: -5, Z: 0})
-	if !ok || h2.TriMesh != tm || math.Abs(float64(h2.Point.Y-1)) > 1e-4 {
+	if !ok || h2.TriMesh != tm || !(math.Abs(float64(h2.Point.Y-1)) <= 1e-4) {
 		t.Fatalf("w2 raycast after second refit: ok=%v hit=%+v", ok, h2)
 	}
 }
@@ -786,7 +786,7 @@ func TestTriMeshRefitMatchesFreshBVHAcrossQueriesAndDynamics(t *testing.T) {
 		// Tight world bounds must match.
 		bMinR, bMaxR := refitTM.Bounds.Min(), refitTM.Bounds.Max()
 		bMinF, bMaxF := freshTM.Bounds.Min(), freshTM.Bounds.Max()
-		if bMinR.Sub(bMinF).Len() > 1e-4 || bMaxR.Sub(bMaxF).Len() > 1e-4 {
+		if !(bMinR.Sub(bMinF).Len() <= 1e-4) || !(bMaxR.Sub(bMaxF).Len() <= 1e-4) {
 			t.Fatalf("deform[%d] Bounds mismatch: refit=[%v,%v] fresh=[%v,%v]", di, bMinR, bMaxR, bMinF, bMaxF)
 		}
 
@@ -808,9 +808,9 @@ func TestTriMeshRefitMatchesFreshBVHAcrossQueriesAndDynamics(t *testing.T) {
 				t.Fatalf("deform[%d] ray[%d] hit mismatch: refit=%v fresh=%v", di, ri, okR, okF)
 			}
 			if okR {
-				if math.Abs(float64(hR.Distance-hF.Distance)) > 1e-4 ||
-					hR.Point.Sub(hF.Point).Len() > 1e-4 ||
-					hR.Normal.Sub(hF.Normal).Len() > 1e-4 ||
+				if !(math.Abs(float64(hR.Distance-hF.Distance)) <= 1e-4) ||
+					!(hR.Point.Sub(hF.Point).Len() <= 1e-4) ||
+					!(hR.Normal.Sub(hF.Normal).Len() <= 1e-4) ||
 					hR.MaterialIndex != hF.MaterialIndex {
 					t.Fatalf("deform[%d] ray[%d] mismatch:\nrefit=%+v\nfresh=%+v", di, ri, hR, hF)
 				}
@@ -837,8 +837,8 @@ func TestTriMeshRefitMatchesFreshBVHAcrossQueriesAndDynamics(t *testing.T) {
 				t.Fatalf("deform[%d] shapecast[%d] hit mismatch: refit=%v fresh=%v", di, si, okR, okF)
 			}
 			if okR {
-				if math.Abs(float64(hR.T-hF.T)) > 1e-4 ||
-					hR.Point.Sub(hF.Point).Len() > 1e-3 ||
+				if !(math.Abs(float64(hR.T-hF.T)) <= 1e-4) ||
+					!(hR.Point.Sub(hF.Point).Len() <= 1e-3) ||
 					hR.MaterialIndex != hF.MaterialIndex {
 					t.Fatalf("deform[%d] shapecast[%d] mismatch:\nrefit=%+v\nfresh=%+v", di, si, hR, hF)
 				}
@@ -858,10 +858,10 @@ func TestTriMeshRefitMatchesFreshBVHAcrossQueriesAndDynamics(t *testing.T) {
 				t.Fatalf("deform[%d] closest[%d] hit mismatch: refit=%v fresh=%v", di, ci, okR, okF)
 			}
 			if okR {
-				if math.Abs(float64(cR.Distance-cF.Distance)) > 1e-4 ||
+				if !(math.Abs(float64(cR.Distance-cF.Distance)) <= 1e-4) ||
 					cR.TriangleIndex != cF.TriangleIndex ||
 					cR.MaterialIndex != cF.MaterialIndex ||
-					cR.Point.Sub(cF.Point).Len() > 1e-4 {
+					!(cR.Point.Sub(cF.Point).Len() <= 1e-4) {
 					t.Fatalf("deform[%d] closest[%d] mismatch:\nrefit=%+v\nfresh=%+v", di, ci, cR, cF)
 				}
 			}

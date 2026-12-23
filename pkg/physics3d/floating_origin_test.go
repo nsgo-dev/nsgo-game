@@ -144,7 +144,7 @@ func TestWorldShiftOriginPreservesSleepingStackAndContacts(t *testing.T) {
 			t.Fatalf("expected ContactStay events on step %d", step)
 		}
 		for _, ev := range stayEvents {
-			if abs32(ev.Point.X) > 2 || abs32(ev.Point.Z) > 2 {
+			if !(abs32(ev.Point.X) <= 2) || !(abs32(ev.Point.Z) <= 2) {
 				t.Fatalf("ContactStay point not rebased: got %v, expected near (0, y, 0)", ev.Point)
 			}
 		}
@@ -270,13 +270,13 @@ func TestWorldShiftOriginJoints(t *testing.T) {
 	if !vec3Near(pj.WorldAnchorA, Vec3{X: 35, Y: 6, Z: 0}, 1e-4) || !vec3Near(pj.WorldAnchorB, Vec3{X: 38, Y: 6, Z: 0}, 1e-4) {
 		t.Fatalf("PulleyJoint world anchors = (%v, %v)", pj.WorldAnchorA, pj.WorldAnchorB)
 	}
-	if abs32(pj.CurrentLength()-prePulleyLen) > 1e-3 {
+	if !(abs32(pj.CurrentLength()-prePulleyLen) <= 1e-3) {
 		t.Fatalf("PulleyJoint length jumped across shift: before=%v after=%v", prePulleyLen, pj.CurrentLength())
 	}
-	if abs32(rpj.RackTranslation()-preRackTrans) > 1e-3 {
+	if !(abs32(rpj.RackTranslation()-preRackTrans) <= 1e-3) {
 		t.Fatalf("RackAndPinionJoint translation jumped across shift: before=%v after=%v", preRackTrans, rpj.RackTranslation())
 	}
-	if abs32(pathJ.pathDistance-prePathDist) > 1e-3 {
+	if !(abs32(pathJ.pathDistance-prePathDist) <= 1e-3) {
 		t.Fatalf("PathJoint distance jumped across shift: before=%v after=%v", prePathDist, pathJ.pathDistance)
 	}
 
@@ -287,16 +287,16 @@ func TestWorldShiftOriginJoints(t *testing.T) {
 	if !vec3Near(fixedBody.Pos, preFixedPos.Add(delta), 0.05) {
 		t.Fatalf("FixedJoint body jumped after ShiftOrigin: got %v, want near %v", fixedBody.Pos, preFixedPos.Add(delta))
 	}
-	if abs32(distBody.Pos.Dist(dj.LocalAnchorA)-2) > 0.1 {
+	if !(abs32(distBody.Pos.Dist(dj.LocalAnchorA)-2) <= 0.1) {
 		t.Fatalf("DistanceJoint drifted after ShiftOrigin: dist=%v, want ~2", distBody.Pos.Dist(dj.LocalAnchorA))
 	}
-	if abs32(pj.CurrentLength()-6) > 0.1 {
+	if !(abs32(pj.CurrentLength()-6) <= 0.1) {
 		t.Fatalf("PulleyJoint drifted after ShiftOrigin: len=%v, want ~6", pj.CurrentLength())
 	}
-	if abs32(rpj.PhaseError()) > 0.05 {
+	if !(abs32(rpj.PhaseError()) <= 0.05) {
 		t.Fatalf("RackAndPinionJoint phase error = %v, want ~0", rpj.PhaseError())
 	}
-	if abs32(pathBody.Pos.Y-3) > 0.1 || abs32(pathBody.Pos.Z) > 0.1 {
+	if !(abs32(pathBody.Pos.Y-3) <= 0.1) || !(abs32(pathBody.Pos.Z) <= 0.1) {
 		t.Fatalf("PathJoint body left rebased path: pos=%v", pathBody.Pos)
 	}
 }
@@ -386,7 +386,7 @@ func TestWorldShiftOriginStaticCollidersAndSoftWorld(t *testing.T) {
 			t.Fatalf("soft world lost pose history for body %d after shift", b.ID)
 		}
 		want := before.add(toVec3d(delta1)).add(toVec3d(delta2))
-		if d := h.pos.sub(want); math.Abs(d.x) > 1e-9 || math.Abs(d.y) > 1e-9 || math.Abs(d.z) > 1e-9 {
+		if d := h.pos.sub(want); !(math.Abs(d.x) <= 1e-9) || !(math.Abs(d.y) <= 1e-9) || !(math.Abs(d.z) <= 1e-9) {
 			t.Fatalf("body %d history pos after shift = %+v, want %+v", b.ID, h.pos, want)
 		}
 	}
@@ -401,7 +401,7 @@ func TestWorldShiftOriginStaticCollidersAndSoftWorld(t *testing.T) {
 
 	// Verify rebased Heightfield HeightAt & Raycast.
 	h, ok := hf.HeightAt(34, 4)
-	if !ok || abs32(h-1.0) > 1e-4 {
+	if !ok || !(abs32(h-1.0) <= 1e-4) {
 		t.Fatalf("rebased HeightAt(34, 4) = (%v, %v), want (1, true)", h, ok)
 	}
 	if _, oldOK := hf.HeightAt(ox+34, oz+4); oldOK {
@@ -410,15 +410,15 @@ func TestWorldShiftOriginStaticCollidersAndSoftWorld(t *testing.T) {
 
 	// Verify world raycasts hit TriMesh, Heightfield, and Voxel at rebased coords.
 	hitTM, okTM := w.RaycastFirst(Vec3{X: 3, Y: 5, Z: 3}, Vec3{X: 3, Y: -5, Z: 3})
-	if !okTM || hitTM.TriMesh != tm || abs32(hitTM.Point.Y) > 1e-3 {
+	if !okTM || hitTM.TriMesh != tm || !(abs32(hitTM.Point.Y) <= 1e-3) {
 		t.Fatalf("rebased trimesh raycast = (%+v, %v), want hit at y=0", hitTM, okTM)
 	}
 	hitHF, okHF := w.RaycastFirst(Vec3{X: 32, Y: 5, Z: 2}, Vec3{X: 32, Y: -5, Z: 2})
-	if !okHF || hitHF.Heightfield != hf || abs32(hitHF.Point.Y-1) > 1e-3 {
+	if !okHF || hitHF.Heightfield != hf || !(abs32(hitHF.Point.Y-1) <= 1e-3) {
 		t.Fatalf("rebased heightfield raycast = (%+v, %v), want hit at y=1", hitHF, okHF)
 	}
 	hitVC, okVC := w.RaycastFirst(Vec3{X: 60.5, Y: 5, Z: 0.5}, Vec3{X: 60.5, Y: -5, Z: 0.5})
-	if !okVC || hitVC.Voxel != vc || abs32(hitVC.Point.Y-1) > 1e-3 {
+	if !okVC || hitVC.Voxel != vc || !(abs32(hitVC.Point.Y-1) <= 1e-3) {
 		t.Fatalf("rebased voxel raycast = (%+v, %v), want hit at y=1", hitVC, okVC)
 	}
 
@@ -427,7 +427,7 @@ func TestWorldShiftOriginStaticCollidersAndSoftWorld(t *testing.T) {
 	for range 60 {
 		w.Step(dt)
 	}
-	if drop.Pos.Y < 1.15 || drop.Pos.Y > 1.4 {
+	if drop.Pos.Y < 1.15 || !(drop.Pos.Y <= 1.4) {
 		t.Fatalf("sphere dropped onto rebased voxel settled at y=%v, want ~1.25", drop.Pos.Y)
 	}
 
@@ -439,7 +439,7 @@ func TestWorldShiftOriginStaticCollidersAndSoftWorld(t *testing.T) {
 		t.Fatalf("soft world attachment = %v, want (0, 5, 0)", sw.Attachments[0].LocalAnchor)
 	}
 	sw.Step(dt)
-	if abs32(sw.Particles[p1].Pos.Dist(sw.Particles[p0].Pos)-1) > 0.1 {
+	if !(abs32(sw.Particles[p1].Pos.Dist(sw.Particles[p0].Pos)-1) <= 0.1) {
 		t.Fatalf("soft rope length drifted after ShiftOrigin: dist=%v", sw.Particles[p1].Pos.Dist(sw.Particles[p0].Pos))
 	}
 	_ = delta
@@ -471,7 +471,7 @@ func TestWorldShiftOriginPointGravityAreaCharacterRagdollAndLargePathJoint(t *te
 		t.Fatalf("planet Area.GravityPoint = %v, want (0, 0, 0)", planetBody.Area.GravityPoint)
 	}
 	g := w.GravityAt(probe.Pos)
-	if g.X >= -19 || abs32(g.Y) > 1e-3 || abs32(g.Z) > 1e-3 {
+	if !(g.X < -19) || !(abs32(g.Y) <= 1e-3) || !(abs32(g.Z) <= 1e-3) {
 		t.Fatalf("rebased point gravity at %v = %v, want (-20, 0, 0)", probe.Pos, g)
 	}
 
@@ -521,7 +521,7 @@ func TestWorldShiftOriginPointGravityAreaCharacterRagdollAndLargePathJoint(t *te
 	if !res.Grounded || res.GroundBody != plat {
 		t.Fatalf("character lost moving platform after ShiftOrigin: grounded=%v body=%v", res.Grounded, res.GroundBody)
 	}
-	if abs32(cc.Pos.X-(expectedPos.X+0.1)) > 0.05 || abs32(cc.Pos.Z-expectedPos.Z) > 0.05 {
+	if !(abs32(cc.Pos.X-(expectedPos.X+0.1)) <= 0.05) || !(abs32(cc.Pos.Z-expectedPos.Z) <= 0.05) {
 		t.Fatalf("character suffered bogus platform displacement after ShiftOrigin: pos=%v, want near (%v, %v, %v)", cc.Pos, expectedPos.X+0.1, expectedPos.Y, expectedPos.Z)
 	}
 
@@ -597,7 +597,7 @@ func TestWorldShiftOriginPointGravityAreaCharacterRagdollAndLargePathJoint(t *te
 	for range 10 {
 		pw.Step(dt)
 	}
-	if abs32(rider.Pos.Y-3) > 0.05 || abs32(rider.Pos.Z) > 0.05 {
+	if !(abs32(rider.Pos.Y-3) <= 0.05) || !(abs32(rider.Pos.Z) <= 0.05) {
 		t.Fatalf("PathJoint rider left rebased track: pos=%v", rider.Pos)
 	}
 }
