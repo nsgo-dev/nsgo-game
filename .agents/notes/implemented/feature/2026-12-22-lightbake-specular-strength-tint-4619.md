@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-- **`Material.Specular` is a `MaterialSpecular{Enabled, Factor, Color}`**, the fields and meaning of the struct of the same name that #4088 adds to `scenemodel`, so filling it from a scene is a conversion. `Enabled` lets the zero value mean glTF's defaults, factor 1 and white, instead of a surface without reflection. The two textures sit beside it, as every other lobe's do, and are refused without `Enabled`.
+- **`Material.Specular` is a `MaterialSpecular{Enabled, Factor, Color}`**, matching `scenemodel.MaterialSpecular` so `partMaterial` copies it directly and `decodeKTX2Textures` decodes `SpecularTexture` and `SpecularColorTexture`. `Enabled` lets the zero value mean glTF's defaults, factor 1 and white, instead of a surface without reflection. The two textures sit beside it, as every other lobe's do, and are refused without `Enabled`.
 - **Active inputs take their own code path.** `specular.go` holds the Fresnel term, evaluation and lobe weights; a surface whose textured inputs come out as the defaults runs the previous code unchanged, so it renders the same bits.
 - **The base loses the largest channel of the dielectric reflectance**, as the extension specifies, so a red highlight does not leave a cyan base. The metal share of a half-metallic surface keeps losing its own channel each, which makes the model continuous with the default one, whose three channels are equal for a dielectric.
 - **`specular.go` reads GGX and sheen off `render3d.EvaluatePBR`** by shading a white metal, whose Fresnel term is 1, rather than copying the formulas, so a change to the rasterizer's lobes reaches both paths.
@@ -26,9 +26,9 @@ Status: implemented
 
 ## Consequences
 
-- `RenderCamera` builds materials from `scenemodel.Material`, which gained the same struct with #4088, but `partMaterial` does not copy it yet, so nothing outside the package can turn them on. That wiring is a copy in `partMaterial` and two entries in `decodeKTX2Textures`.
+- `RenderCamera` reads `KHR_materials_specular` factors and textures (including KTX2) from `scenemodel.Material` via `partMaterial` and `decodeKTX2Textures` for both opaque and transmissive meshes; default values take the unchanged code path and render byte-identically.
 - An active surface evaluates `EvaluatePBR` once for GGX, once more for a clearcoat and twice more for sheen.
 
 ## Verification
 
-`specular_internal_test.go` covers the defaults' bits, a factor a millionth below 1 against the default through every option, `EvaluatePBR` layer by layer, the sphere highlight, white furnaces for an opaque plane and a glass ball, the reflection and tint on the way out of a glass box against their closed form, light against BSDF sampling with and without a normal map, textures, shadow rays and photons, worker counts, plan replay, the GPU modes and refusals.
+`specular_internal_test.go` covers the defaults' bits, a factor a millionth below 1 against the default through every option, `EvaluatePBR` layer by layer, the sphere highlight, white furnaces for an opaque plane and a glass ball, the reflection and tint on the way out of a glass box against their closed form, light against BSDF sampling with and without a normal map, textures, shadow rays and photons, worker counts, plan replay, the GPU modes and refusals. `camera_maps_internal_test.go` (`TestPartMaterialSpecular`, `TestDecodeKTX2TexturesNamesTheTexture`) and `material_inputs_test.go` (`TestRenderCameraGLTFSpecular`) verify `scenemodel.Material` and glTF `KHR_materials_specular` plumbing into `RenderCamera`.

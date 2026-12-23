@@ -349,3 +349,110 @@ layers:
 		}
 	}
 }
+
+// TestRenderCameraGLTFSpecular checks that RenderCamera reads KHR_materials_specular (factors and textures) from a glTF model through scenemodel.Build: default values match a material without the extension bit-for-bit, factor 0 removes the specular highlight while keeping full diffuse energy, colorFactor tints the highlight, and specularTexture/specularColorTexture match their scalar equivalents.
+func TestRenderCameraGLTFSpecular(t *testing.T) {
+	const w, h = 16, 16
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 3}, 1.2, 1, 0.1, 10)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	opts := lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 4, DirectOnly: true, Seed: 11}
+
+	renderQuad := func(base [4]float32, roughness float32, specExt map[string]any, images [][]byte) *lightbake.CameraImage {
+		t.Helper()
+		q := testQuad(2, 2)
+		mat := map[string]any{
+			"pbrMetallicRoughness": map[string]any{
+				"baseColorFactor": base,
+				"metallicFactor":  0,
+				"roughnessFactor": roughness,
+			},
+		}
+		if specExt != nil {
+			mat["extensions"] = map[string]any{"KHR_materials_specular": specExt}
+			q.extensions = []string{"KHR_materials_specular"}
+		}
+		q.material = mat
+		q.images = images
+		mfs := fstest.MapFS{"quad.gltf": {Data: gltfJSON(t, q)}}
+		built := buildTestScene(t, `version: 4
+layers:
+  - name: world
+    objects:
+      - {id: quad, model: quad.gltf}
+      - id: sun
+        light: {kind: directional, intensity: 3}
+`, mfs)
+		img, err := lightbake.RenderCamera(built, cam, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return img
+	}
+
+	// 1. Default extension values render byte-identically to no extension.
+	plain := renderQuad([4]float32{0.5, 0.5, 0.5, 1}, 0.2, nil, nil)
+	explicit := renderQuad([4]float32{0.5, 0.5, 0.5, 1}, 0.2, map[string]any{
+		"specularFactor":      1,
+		"specularColorFactor": []float32{1, 1, 1},
+	}, nil)
+	for i := range plain.Pix {
+		if plain.Pix[i] != explicit.Pix[i] {
+			t.Fatalf("explicit default KHR_materials_specular pixel %d = %v, want bit-identical %v", i, explicit.Pix[i], plain.Pix[i])
+		}
+	}
+
+	// 2. specularFactor 0 removes the specular highlight and keeps full Lambertian diffuse energy.
+	noSpec := renderQuad([4]float32{0.5, 0.5, 0.5, 1}, 0.2, map[string]any{"specularFactor": 0}, nil)
+	noSpecRough := renderQuad([4]float32{0.5, 0.5, 0.5, 1}, 1, map[string]any{"specularFactor": 0}, nil)
+	centerPlain := plain.At(w/2, h/2)
+	centerNone := noSpec.At(w/2, h/2)
+	centerNoneRough := noSpecRough.At(w/2, h/2)
+	const lambert = float32(0.5 * 3 / math.Pi)
+	if !(centerPlain.Y > 1.5*lambert) {
+		t.Fatalf("plain highlight %v, want well above diffuse %v", centerPlain.Y, lambert)
+	}
+	if math.Abs(float64(centerNone.Y-lambert))/float64(lambert) > 0.01 {
+		t.Errorf("specularFactor 0 center = %v, want Lambertian diffuse %v", centerNone.Y, lambert)
+	}
+	if centerNone.Sub(centerNoneRough).Len() > 1e-5 {
+		t.Errorf("specularFactor 0 differs with roughness: 0.2 gives %v, 1.0 gives %v", centerNone, centerNoneRough)
+	}
+
+	// 3. specularColorFactor tints the highlight on a black dielectric.
+	blackPlain := renderQuad([4]float32{0, 0, 0, 1}, 0.2, nil, nil).At(w/2, h/2)
+	blackTinted := renderQuad([4]float32{0, 0, 0, 1}, 0.2, map[string]any{
+		"specularFactor":      1,
+		"specularColorFactor": []float32{1, 0.4, 0.1},
+	}, nil).At(w/2, h/2)
+	wantTint := math3d.Vec3{X: blackPlain.X, Y: blackPlain.Y * 0.4, Z: blackPlain.Z * 0.1}
+	if blackTinted.Sub(wantTint).Len() > 1e-3*wantTint.Len()+1e-5 {
+		t.Errorf("tinted highlight = %v, want %v", blackTinted, wantTint)
+	}
+
+	// 4. specularTexture (alpha) and specularColorTexture (sRGB RGB) match scalar factors.
+	solidPNG := func(c color.NRGBA) []byte {
+		img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+		for i := range 4 {
+			img.SetNRGBA(i%2, i/2, c)
+		}
+		return encodePNG(t, img)
+	}
+	// sRGB 188 -> linear ~0.5029; alpha 128 -> 128/255.
+	specTex := solidPNG(color.NRGBA{R: 10, G: 20, B: 30, A: 128})
+	colTex := solidPNG(color.NRGBA{R: 255, G: 188, B: 0, A: 12})
+	textured := renderQuad([4]float32{0, 0, 0, 1}, 0.2, map[string]any{
+		"specularFactor":       1,
+		"specularColorFactor":  []float32{1, 1, 1},
+		"specularTexture":      map[string]any{"index": 0},
+		"specularColorTexture": map[string]any{"index": 1},
+	}, [][]byte{specTex, colTex}).At(w/2, h/2)
+	// sRGB 188/255 linear value via IEC 61966-2-1.
+	gLin := float32(math.Pow((188.0/255.0+0.055)/1.055, 2.4))
+	scalar := renderQuad([4]float32{0, 0, 0, 1}, 0.2, map[string]any{
+		"specularFactor":      float32(128.0 / 255.0),
+		"specularColorFactor": []float32{1, gLin, 0},
+	}, nil).At(w/2, h/2)
+	if textured.Sub(scalar).Len() > 1e-3*scalar.Len()+1e-5 {
+		t.Errorf("textured specular = %v, want scalar equivalent %v", textured, scalar)
+	}
+}
