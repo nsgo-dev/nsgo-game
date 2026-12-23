@@ -106,7 +106,7 @@ fn morph_position(base_pos: vec3<f32>, vertex_idx: u32) -> vec3<f32> {
 	}
 	let vcount = morph.meta.x;
 	let tex_w = max(morph.meta.y, 1u);
-	let stride = morph.meta.w & 3u;
+	let stride = morph.meta.w & 7u;
 	if (stride == 0u || vertex_idx >= vcount) {
 		return base_pos;
 	}
@@ -125,13 +125,13 @@ fn morph_position(base_pos: vec3<f32>, vertex_idx: u32) -> vec3<f32> {
 
 fn morph_normal(base_normal: vec3<f32>, vertex_idx: u32) -> vec3<f32> {
 	let active = morph.meta.z;
-	let norm_off = (morph.meta.w >> 2u) & 3u;
+	let norm_off = (morph.meta.w >> 3u) & 3u;
 	if (active == 0u || norm_off == 0u) {
 		return base_normal;
 	}
 	let vcount = morph.meta.x;
 	let tex_w = max(morph.meta.y, 1u);
-	let stride = morph.meta.w & 3u;
+	let stride = morph.meta.w & 7u;
 	if (stride == 0u || vertex_idx >= vcount) {
 		return base_normal;
 	}
@@ -154,13 +154,13 @@ fn morph_normal(base_normal: vec3<f32>, vertex_idx: u32) -> vec3<f32> {
 
 fn morph_tangent(base_tangent: vec4<f32>, vertex_idx: u32) -> vec4<f32> {
 	let active = morph.meta.z;
-	let tan_off = (morph.meta.w >> 4u) & 3u;
+	let tan_off = (morph.meta.w >> 5u) & 3u;
 	if (active == 0u || tan_off == 0u) {
 		return base_tangent;
 	}
 	let vcount = morph.meta.x;
 	let tex_w = max(morph.meta.y, 1u);
-	let stride = morph.meta.w & 3u;
+	let stride = morph.meta.w & 7u;
 	if (stride == 0u || vertex_idx >= vcount) {
 		return base_tangent;
 	}
@@ -180,10 +180,35 @@ fn morph_tangent(base_tangent: vec4<f32>, vertex_idx: u32) -> vec4<f32> {
 	}
 	return vec4<f32>(t, base_tangent.w);
 }
+
+fn morph_uv(base_uv: vec2<f32>, vertex_idx: u32) -> vec2<f32> {
+	let active = morph.meta.z;
+	let uv_off = (morph.meta.w >> 7u) & 3u;
+	if (active == 0u || uv_off == 0u) {
+		return base_uv;
+	}
+	let vcount = morph.meta.x;
+	let tex_w = max(morph.meta.y, 1u);
+	let stride = morph.meta.w & 7u;
+	if (stride == 0u || vertex_idx >= vcount) {
+		return base_uv;
+	}
+	var uv = base_uv;
+	for (var i: u32 = 0u; i < active; i = i + 1u) {
+		let g = i >> 2u;
+		let lane = i & 3u;
+		let ti = morph_u32_lane(morph.indices[g], lane);
+		let w = morph_f32_lane(morph.weights[g], lane);
+		let base_idx = (ti * vcount + vertex_idx) * stride + uv_off;
+		let d = textureLoad(morph_deltas, morph_texel_coord(base_idx, tex_w), 0).xy;
+		uv = uv + d * w;
+	}
+	return uv;
+}
 `
 
 // MorphWGSLForGroup returns the portable WGSL morph declarations and helpers
-// (`morph_position`, `morph_normal`, `morph_tangent`) bound at @group(group):
+// (`morph_position`, `morph_normal`, `morph_tangent`, and `morph_uv` for UV set 0) bound at @group(group):
 // @binding(0) dynamic uniform MorphUniforms and @binding(1) texture_2d<f32>
 // morph_deltas (sampled strictly via textureLoad).
 func MorphWGSLForGroup(group uint32) string {
@@ -248,7 +273,7 @@ fn instanced_morph_position(base_pos: vec3<f32>, vertex_idx: u32, inst_idx: u32)
 	let target_count = inst_morph.meta.z;
 	let vcount = inst_morph.meta.x;
 	let delta_tex_w = max(inst_morph.meta.y, 1u);
-	let stride = inst_morph.meta.w & 3u;
+	let stride = inst_morph.meta.w & 7u;
 	if (target_count == 0u || stride == 0u || vertex_idx >= vcount) {
 		return base_pos;
 	}
@@ -277,10 +302,10 @@ fn instanced_morph_position(base_pos: vec3<f32>, vertex_idx: u32, inst_idx: u32)
 
 fn instanced_morph_normal(base_normal: vec3<f32>, vertex_idx: u32, inst_idx: u32) -> vec3<f32> {
 	let target_count = inst_morph.meta.z;
-	let norm_off = (inst_morph.meta.w >> 2u) & 3u;
+	let norm_off = (inst_morph.meta.w >> 3u) & 3u;
 	let vcount = inst_morph.meta.x;
 	let delta_tex_w = max(inst_morph.meta.y, 1u);
-	let stride = inst_morph.meta.w & 3u;
+	let stride = inst_morph.meta.w & 7u;
 	if (target_count == 0u || norm_off == 0u || stride == 0u || vertex_idx >= vcount) {
 		return base_normal;
 	}
@@ -317,10 +342,10 @@ fn instanced_morph_normal(base_normal: vec3<f32>, vertex_idx: u32, inst_idx: u32
 
 fn instanced_morph_tangent(base_tangent: vec4<f32>, vertex_idx: u32, inst_idx: u32) -> vec4<f32> {
 	let target_count = inst_morph.meta.z;
-	let tan_off = (inst_morph.meta.w >> 4u) & 3u;
+	let tan_off = (inst_morph.meta.w >> 5u) & 3u;
 	let vcount = inst_morph.meta.x;
 	let delta_tex_w = max(inst_morph.meta.y, 1u);
-	let stride = inst_morph.meta.w & 3u;
+	let stride = inst_morph.meta.w & 7u;
 	if (target_count == 0u || tan_off == 0u || stride == 0u || vertex_idx >= vcount) {
 		return base_tangent;
 	}
@@ -353,6 +378,38 @@ fn instanced_morph_tangent(base_tangent: vec4<f32>, vertex_idx: u32, inst_idx: u
 		}
 	}
 	return vec4<f32>(t, base_tangent.w);
+}
+
+fn instanced_morph_uv(base_uv: vec2<f32>, vertex_idx: u32, inst_idx: u32) -> vec2<f32> {
+	let target_count = inst_morph.meta.z;
+	let uv_off = (inst_morph.meta.w >> 7u) & 3u;
+	let vcount = inst_morph.meta.x;
+	let delta_tex_w = max(inst_morph.meta.y, 1u);
+	let stride = inst_morph.meta.w & 7u;
+	if (target_count == 0u || uv_off == 0u || stride == 0u || vertex_idx >= vcount) {
+		return base_uv;
+	}
+	let weight_tex_w = max(inst_morph.inst_meta.x, 1u);
+	let texels_per_inst = inst_morph.inst_meta.y;
+	let base_weight_texel = inst_morph.inst_meta.z;
+	var uv = base_uv;
+	for (var g: u32 = 0u; g < texels_per_inst; g = g + 1u) {
+		let w_linear = base_weight_texel + inst_idx * texels_per_inst + g;
+		let w4 = textureLoad(inst_morph_weights, morph_texel_coord(w_linear, weight_tex_w), 0);
+		for (var lane: u32 = 0u; lane < 4u; lane = lane + 1u) {
+			let ti = (g << 2u) + lane;
+			if (ti >= target_count) {
+				break;
+			}
+			let w = morph_f32_lane(w4, lane);
+			if (w != 0.0) {
+				let d_idx = (ti * vcount + vertex_idx) * stride + uv_off;
+				let d = textureLoad(morph_deltas, morph_texel_coord(d_idx, delta_tex_w), 0).xy;
+				uv = uv + d * w;
+			}
+		}
+	}
+	return uv;
 }
 
 fn instanced_morph_transform_normal(model: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
@@ -489,7 +546,7 @@ fn vs_main(in: MorphMeshVertexIn) -> MorphVertexOut {
 	out.clip = camera.view_proj * vec4<f32>(world_pos, 1.0);
 	out.world = world_pos;
 	out.normal = world_nrm;
-	out.uv = in.uv;
+	out.uv = morph_uv(in.uv, in.vertex_idx);
 	return out;
 }
 ` + morphViewShadeFragmentWGSL
@@ -541,7 +598,7 @@ fn vs_main(in: MorphSkinnedVertexIn) -> MorphVertexOut {
 	out.clip = camera.view_proj * vec4<f32>(world_pos, 1.0);
 	out.world = world_pos;
 	out.normal = world_nrm;
-	out.uv = in.uv;
+	out.uv = morph_uv(in.uv, in.vertex_idx);
 	return out;
 }
 ` + morphViewShadeFragmentWGSL
@@ -912,7 +969,7 @@ func (r *retiredMorphRing) close() error {
 }
 
 // GPUMorphTable packs immutable per-vertex morph target deltas (positions,
-// optional normals, and optional tangents) into a 2D
+// optional normals, optional tangents, and optional UV set 0 deltas) into a 2D
 // [gpu.FormatRGBA32Float] texture sampled via WGSL textureLoad, paired with a
 // dynamic-offset active weight uniform ring buffer ([MorphUniformSize] = 528B).
 //
@@ -930,13 +987,16 @@ type GPUMorphTable struct {
 
 	vertexCount       uint32
 	targetCount       int
-	strideTexels      uint32 // 1, 2, or 3
+	strideTexels      uint32 // 1 to 4
 	normOffset        uint32 // 0 if absent, else 1
 	tanOffset         uint32 // 0 if absent, else 1 or 2
 	hasNormals        bool
 	hasTangents       bool
 	targetHasNormals  []bool
 	targetHasTangents []bool
+	// uvOffset is the texel of a vertex's UV set 0 delta, 0 when no target has one, and targetHasTexCoords which targets do.
+	uvOffset           uint32
+	targetHasTexCoords []bool
 
 	deltaTex     *gpu.Texture
 	deltaTexW    uint32
@@ -997,6 +1057,8 @@ func NewGPUMorphTable(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MorphTa
 
 	targetHasNormals := make([]bool, tCount)
 	targetHasTangents := make([]bool, tCount)
+	targetHasTexCoords := make([]bool, tCount)
+	anyTexCoords := false
 	anyNormals := false
 	anyTangents := false
 	for ti, tgt := range m.Targets {
@@ -1007,6 +1069,10 @@ func NewGPUMorphTable(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MorphTa
 		if len(tgt.Tangents) == vCount {
 			targetHasTangents[ti] = true
 			anyTangents = true
+		}
+		if len(m.Base.UVs) == vCount && len(tgt.TexCoords) > 0 && len(tgt.TexCoords[0]) == vCount {
+			targetHasTexCoords[ti] = true
+			anyTexCoords = true
 		}
 	}
 	_ = baseHasTangents
@@ -1019,6 +1085,11 @@ func NewGPUMorphTable(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MorphTa
 	}
 	if anyTangents {
 		tanOff = strideTexels
+		strideTexels++
+	}
+	var uvOff uint32
+	if anyTexCoords {
+		uvOff = strideTexels
 		strideTexels++
 	}
 
@@ -1053,6 +1124,7 @@ func NewGPUMorphTable(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MorphTa
 		weights:           make([]float32, tCount),
 	}
 	copy(t.weights, m.Weights)
+	t.uvOffset, t.targetHasTexCoords = uvOff, targetHasTexCoords
 
 	ok := false
 	defer func() {
@@ -1074,7 +1146,7 @@ func NewGPUMorphTable(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MorphTa
 	if err != nil {
 		return nil, err
 	}
-	deltaBytes := packMorphDeltaTexels(m.Targets, vCount, strideTexels, normOff, tanOff, texW, texH)
+	deltaBytes := packMorphDeltaTexels(m.Targets, vCount, strideTexels, normOff, tanOff, uvOff, texW, texH)
 	dev.WriteTexture(t.deltaTex, gpu.TextureCopy{Texture: t.deltaTex}, deltaBytes, gpu.DataLayout{
 		BytesPerRow:  texW * 16,
 		RowsPerImage: texH,
@@ -1127,7 +1199,7 @@ func chooseMorphDeltaDims(totalTexels uint64, maxDim uint32) (uint32, uint32, er
 	return texW, uint32(texH), nil
 }
 
-func packMorphDeltaTexels(targets []MorphTarget, vCount int, stride, normOff, tanOff, texW, texH uint32) []byte {
+func packMorphDeltaTexels(targets []MorphTarget, vCount int, stride, normOff, tanOff, uvOff, texW, texH uint32) []byte {
 	out := make([]byte, uint64(texW)*uint64(texH)*16)
 	putTexel := func(linear uint64, v math3d.Vec3) {
 		off := linear * 16
@@ -1150,6 +1222,11 @@ func packMorphDeltaTexels(targets []MorphTarget, vCount int, stride, normOff, ta
 		if tanOff != 0 && len(tgt.Tangents) == vCount {
 			for vi, d := range tgt.Tangents {
 				putTexel((baseTarget+uint64(vi))*uint64(stride)+uint64(tanOff), d)
+			}
+		}
+		if uvOff != 0 && len(tgt.TexCoords) > 0 && len(tgt.TexCoords[0]) == vCount {
+			for vi, d := range tgt.TexCoords[0] {
+				putTexel((baseTarget+uint64(vi))*uint64(stride)+uint64(uvOff), math3d.Vec3{X: d.X, Y: d.Y})
 			}
 		}
 	}
@@ -1275,7 +1352,7 @@ func (t *GPUMorphTable) encodeUniforms() {
 		active = all[:count]
 	}
 
-	var activeNorm, activeTan bool
+	var activeNorm, activeTan, activeUV bool
 	for _, e := range active {
 		if t.targetHasNormals[e.index] {
 			activeNorm = true
@@ -1283,13 +1360,19 @@ func (t *GPUMorphTable) encodeUniforms() {
 		if t.targetHasTangents[e.index] {
 			activeTan = true
 		}
+		if t.targetHasTexCoords[e.index] {
+			activeUV = true
+		}
 	}
-	flags := t.strideTexels & 3
+	flags := t.strideTexels & 7
 	if activeNorm && t.normOffset != 0 {
-		flags |= (t.normOffset & 3) << 2
+		flags |= (t.normOffset & 3) << 3
 	}
 	if activeTan && t.tanOffset != 0 {
-		flags |= (t.tanOffset & 3) << 4
+		flags |= (t.tanOffset & 3) << 5
+	}
+	if activeUV && t.uvOffset != 0 {
+		flags |= (t.uvOffset & 3) << 7
 	}
 
 	clear(t.scratch[:])
@@ -1515,6 +1598,9 @@ func (t *GPUMorphTable) HasNormals() bool { return t != nil && t.hasNormals }
 
 // HasTangents reports whether the delta texture carries per-vertex tangent deltas.
 func (t *GPUMorphTable) HasTangents() bool { return t != nil && t.hasTangents }
+
+// HasTexCoords reports whether the delta texture carries per-vertex UV set 0 deltas, which `morph_uv` adds.
+func (t *GPUMorphTable) HasTexCoords() bool { return t != nil && t.uvOffset != 0 }
 
 // Weights copies t's current weights into dst[:0] and returns the slice.
 func (t *GPUMorphTable) Weights(dst []float32) []float32 {
@@ -2429,12 +2515,16 @@ func (m *InstancedMorphMesh) commitBindGroup(s *stagedInstBindGroup) {
 }
 
 func (m *InstancedMorphMesh) encodeUniformsInto(dst []byte, wTexW, baseWTexel uint32, activeNorms, activeTans bool) {
-	flags := m.morphTable.strideTexels & 3
+	flags := m.morphTable.strideTexels & 7
 	if activeNorms && m.morphTable.normOffset != 0 {
-		flags |= (m.morphTable.normOffset & 3) << 2
+		flags |= (m.morphTable.normOffset & 3) << 3
 	}
 	if activeTans && m.morphTable.tanOffset != 0 {
-		flags |= (m.morphTable.tanOffset & 3) << 4
+		flags |= (m.morphTable.tanOffset & 3) << 5
+	}
+	// The shader skips targets at weight 0 itself, so UV deltas are on whenever a target has them.
+	if m.morphTable.uvOffset != 0 {
+		flags |= (m.morphTable.uvOffset & 3) << 7
 	}
 	binary.LittleEndian.PutUint32(dst[0:], m.morphTable.vertexCount)
 	binary.LittleEndian.PutUint32(dst[4:], m.morphTable.deltaTexW)

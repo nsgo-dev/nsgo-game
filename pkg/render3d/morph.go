@@ -15,11 +15,15 @@ type MorphTarget struct {
 	Normals   []math3d.Vec3
 	// Tangents holds xyz deltas for the base mesh's Tangents, as a glTF target's TANGENT does; the handedness in W is not morphed. [MorphTangents] applies them for a whole mesh against the morphed normals, and [EvalMorphVertexTangent] for one vertex.
 	Tangents []math3d.Vec3
+	// TexCoords holds deltas for the base mesh's UV sets, numbered as glTF TEXCOORD_n: TexCoords[0] for UVs, [1] for UV2s and [k] for ExtraUVs[k-2]. Each set is empty or holds one delta per base vertex, and adds nothing while the base lacks that set. [MorphTexCoords] applies them; [GPUMorphMesh] and [GPUMorphTable] draw set 0 morphed.
+	TexCoords [][]math3d.Vec2
+	// Colors holds linear RGBA deltas for the base mesh's vertex color sets, numbered as glTF COLOR_n: Colors[0] for the colors the mesh draws with (LinearColors, or scenemodel.Part.VertexColors) and [k] for ExtraColors[k-1]. Each set is empty or holds one delta per base vertex. [MorphColors] applies them.
+	Colors [][]math3d.Vec4
 }
 
 // MorphMesh pairs a base [Mesh] with zero or more [MorphTarget] displacement deltas and optional initial Weights, ready to upload with [UploadMorphMesh]. Tangent deltas apply to Base.Tangents; a target's Tangents are ignored when the base has none.
 //
-// Each target's Positions, Normals and Tangents must be empty or match len(Base.Positions) with finite values. When Weights is non-empty, its length must match len(Targets) and every weight must be finite.
+// Each target's Positions, Normals, Tangents and each of its TexCoords and Colors sets must be empty or match len(Base.Positions) with finite values. When Weights is non-empty, its length must match len(Targets) and every weight must be finite.
 type MorphMesh struct {
 	Base    Mesh
 	Targets []MorphTarget
@@ -58,6 +62,26 @@ func (m MorphMesh) Validate() error {
 		for i, v := range target.Tangents {
 			if !finite3(v) {
 				return fmt.Errorf("%w: morph target %d tangent delta %d is not finite", ErrInvalidMesh, ti, i)
+			}
+		}
+		for set, uvs := range target.TexCoords {
+			if len(uvs) != 0 && len(uvs) != n {
+				return fmt.Errorf("%w: morph target %d has %d TEXCOORD_%d deltas for %d vertices", ErrInvalidMesh, ti, len(uvs), set, n)
+			}
+			for i, v := range uvs {
+				if !finite(v.X) || !finite(v.Y) {
+					return fmt.Errorf("%w: morph target %d TEXCOORD_%d delta %d is not finite", ErrInvalidMesh, ti, set, i)
+				}
+			}
+		}
+		for set, colors := range target.Colors {
+			if len(colors) != 0 && len(colors) != n {
+				return fmt.Errorf("%w: morph target %d has %d COLOR_%d deltas for %d vertices", ErrInvalidMesh, ti, len(colors), set, n)
+			}
+			for i, v := range colors {
+				if !finite(v.X) || !finite(v.Y) || !finite(v.Z) || !finite(v.W) {
+					return fmt.Errorf("%w: morph target %d COLOR_%d delta %d is not finite", ErrInvalidMesh, ti, set, i)
+				}
 			}
 		}
 	}
@@ -100,6 +124,8 @@ type GPUMorphMesh struct {
 	bounds        math3d.AABB
 	cpuDirty      bool
 	gpuDirty      bool
+	// blendedUV holds UV set 0 morphed by the targets' TexCoords[0] deltas, or is nil while the vertex buffer takes baseUVs as they are.
+	blendedUV []math3d.Vec2
 }
 
 // UploadMorphMesh validates m, blends its initial weights, and uploads its
@@ -125,6 +151,10 @@ func UploadMorphMesh(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MeshUplo
 			Normals:   slices.Clone(t.Normals),
 			Tangents:  slices.Clone(t.Tangents),
 		}
+		// The vertex buffer carries UV set 0 only, so only its deltas are kept.
+		if len(t.TexCoords) > 0 && len(t.TexCoords[0]) != 0 {
+			targets[i].TexCoords = [][]math3d.Vec2{slices.Clone(t.TexCoords[0])}
+		}
 	}
 	weights := make([]float32, len(m.Targets))
 	copy(weights, m.Weights)
@@ -141,12 +171,15 @@ func UploadMorphMesh(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MeshUplo
 		vertexBytes:   make([]byte, 0, n*MeshVertexStride),
 		cpuDirty:      true,
 	}
+	if len(gm.baseUVs) > 0 && slices.ContainsFunc(targets, func(t MorphTarget) bool { return len(t.TexCoords) > 0 && len(t.TexCoords[0]) == len(gm.baseUVs) }) {
+		gm.blendedUV = make([]math3d.Vec2, 0, len(gm.baseUVs))
+	}
 	gm.blendCPU()
 
 	initial := Mesh{
 		Positions: gm.blendedPos,
 		Normals:   gm.blendedNorm,
-		UVs:       gm.baseUVs,
+		UVs:       gm.uvs(),
 		Indices:   m.Base.Indices,
 	}
 	uploaded, err := uploadMesh(initial, opts, func(desc gpu.BufferDesc) (*gpu.Buffer, error) {
@@ -241,7 +274,7 @@ func (m *GPUMorphMesh) Update(dev *gpu.Device) bool {
 	blended := Mesh{
 		Positions: m.blendedPos,
 		Normals:   m.blendedNorm,
-		UVs:       m.baseUVs,
+		UVs:       m.uvs(),
 	}
 	m.vertexBytes = blended.AppendVertexData(m.vertexBytes[:0])
 	dev.WriteBuffer(m.mesh.VertexBuffer(), 0, m.vertexBytes)
@@ -408,6 +441,9 @@ func (m *GPUMorphMesh) blendCPU() {
 			m.blendedNorm[i] = m.blendedNorm[i].Norm()
 		}
 	}
+	if m.blendedUV != nil {
+		m.blendedUV = MorphTexCoords(m.blendedUV, m.baseUVs, 0, m.targets, m.weights)
+	}
 
 	box := math3d.AABBEmpty()
 	for _, p := range m.blendedPos {
@@ -523,6 +559,50 @@ func MorphTangents(dst, base []math3d.Vec4, normals []math3d.Vec3, targets []Mor
 		}
 		t = t.Norm()
 		dst[i] = math3d.Vec4{X: t.X, Y: t.Y, Z: t.Z, W: base[i].W}
+	}
+	return dst
+}
+
+// uvs returns the UV set 0 the vertex buffer holds: the blended one when a target has TexCoords[0] deltas, else the base one.
+func (m *GPUMorphMesh) uvs() []math3d.Vec2 {
+	if m.blendedUV != nil {
+		return m.blendedUV
+	}
+	return m.baseUVs
+}
+
+// MorphTexCoords writes base, a mesh's UV set set as [MorphTarget].TexCoords numbers it, morphed by the targets' TexCoords[set] deltas at weights into dst[:0], reusing dst's backing array when it has enough capacity, and returns the slice: base[i] plus the sum of weights[k] * targets[k].TexCoords[set][i]. Weights beyond len(targets) and targets beyond len(weights) are ignored, and a target whose set does not hold one delta per base entry adds nothing. dst must not share base's backing array.
+func MorphTexCoords(dst, base []math3d.Vec2, set int, targets []MorphTarget, weights []float32) []math3d.Vec2 {
+	dst = append(dst[:0], base...)
+	for k, w := range weights {
+		if w == 0 || k >= len(targets) || set < 0 || set >= len(targets[k].TexCoords) || len(targets[k].TexCoords[set]) != len(base) {
+			continue
+		}
+		for i, d := range targets[k].TexCoords[set] {
+			dst[i].X += d.X * w
+			dst[i].Y += d.Y * w
+		}
+	}
+	return dst
+}
+
+// MorphColors writes base, a mesh's linear RGBA color set set as [MorphTarget].Colors numbers it, morphed by the targets' Colors[set] deltas at weights into dst[:0], reusing dst's backing array when it has enough capacity, and returns the slice: base[i] plus the sum of weights[k] * targets[k].Colors[set][i], each component clamped to [0, 1], the range of a glTF vertex color. When no target with a non-zero weight has deltas for the set, base is copied as it is. Weights beyond len(targets) and targets beyond len(weights) are ignored, and a target whose set does not hold one delta per base entry adds nothing. dst must not share base's backing array.
+func MorphColors(dst, base []math3d.Vec4, set int, targets []MorphTarget, weights []float32) []math3d.Vec4 {
+	dst = append(dst[:0], base...)
+	morphed := false
+	for k, w := range weights {
+		if w == 0 || k >= len(targets) || set < 0 || set >= len(targets[k].Colors) || len(targets[k].Colors[set]) != len(base) {
+			continue
+		}
+		morphed = true
+		for i, d := range targets[k].Colors[set] {
+			dst[i] = dst[i].Add(d.Scale(w))
+		}
+	}
+	if morphed {
+		for i, c := range dst {
+			dst[i] = math3d.Vec4{X: clamp01(c.X), Y: clamp01(c.Y), Z: clamp01(c.Z), W: clamp01(c.W)}
+		}
 	}
 	return dst
 }
