@@ -124,6 +124,7 @@ type Assets struct {
 	terrains         map[string]*TerrainAsset
 	shaders          map[string][]byte
 	images           map[string]image.Image
+	encodedImages    map[string]*EncodedImage
 	ktx2s            map[string][]byte
 	sidecars         map[string]*importsettings.File
 	sidecarLoaded    map[string]bool
@@ -150,6 +151,7 @@ func NewAssets(fsys fs.FS) *Assets {
 		terrains:         make(map[string]*TerrainAsset),
 		shaders:          make(map[string][]byte),
 		images:           make(map[string]image.Image),
+		encodedImages:    make(map[string]*EncodedImage),
 		ktx2s:            make(map[string][]byte),
 		sidecars:         make(map[string]*importsettings.File),
 		sidecarLoaded:    make(map[string]bool),
@@ -338,24 +340,24 @@ func (a *Assets) Image(path string) (image.Image, error) {
 	if err := a.lfsContentError(path); err != nil {
 		return nil, err
 	}
-	f, err := a.fsys.Open(path)
+	raw, err := readBoundedFS(a.fsys, path, maxTextureFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: image %s: %w", path, err)
 	}
-	defer f.Close()
-	var head [len(ktx2.Identifier)]byte
-	n, readErr := io.ReadFull(f, head[:])
-	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-		return nil, fmt.Errorf("scenemodel: image %s: %w", path, readErr)
-	}
-	if n == len(ktx2.Identifier) && bytes.Equal(head[:n], ktx2.Identifier[:]) {
+	if bytes.HasPrefix(raw, ktx2.Identifier[:]) {
 		return nil, fmt.Errorf("scenemodel: image %s: KTX2 texture; load it with KTX2 instead of Image", path)
 	}
-	img, err := decodeImage(head[:n], f)
+	img, enc, err := decodeImageBytes(raw)
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: image %s: %w", path, err)
 	}
 	a.images[path] = img
+	if enc != nil {
+		if a.encodedImages == nil {
+			a.encodedImages = make(map[string]*EncodedImage)
+		}
+		a.encodedImages[path] = enc
+	}
 	return img, nil
 }
 
@@ -383,72 +385,70 @@ func (a *Assets) KTX2(path string) ([]byte, error) {
 	return raw, nil
 }
 
-// textureDataResolver is an internal fast path implemented by *Assets so Build can detect KTX2 textures by magic bytes regardless of file extension while keeping ImageResolver and KTX2Resolver simple for custom resolvers.
+// textureDataResolver is an internal fast path implemented by *Assets so Build can detect KTX2 textures by magic bytes regardless of file extension and preserve encoded image bytes while keeping ImageResolver and KTX2Resolver simple for custom resolvers.
 type textureDataResolver interface {
-	loadTextureData(path string) (image.Image, []byte, error)
+	loadTextureData(path string) (image.Image, []byte, *EncodedImage, error)
 }
 
-func (a *Assets) loadTextureData(path string) (image.Image, []byte, error) {
+func (a *Assets) loadTextureData(path string) (image.Image, []byte, *EncodedImage, error) {
 	if err := a.check(path); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if raw, ok := a.ktx2s[path]; ok {
-		return nil, raw, nil
+		return nil, raw, nil, nil
 	}
 	if img, ok := a.images[path]; ok {
-		return img, nil, nil
+		return img, nil, a.encodedImages[path], nil
 	}
 	if err := a.lfsContentError(path); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	f, err := a.fsys.Open(path)
+	raw, err := readBoundedFS(a.fsys, path, maxTextureFileBytes)
 	if err != nil {
-		return nil, nil, fmt.Errorf("scenemodel: image %s: %w", path, err)
+		return nil, nil, nil, fmt.Errorf("scenemodel: image %s: %w", path, err)
 	}
-	defer f.Close()
-	var head [len(ktx2.Identifier)]byte
-	n, readErr := io.ReadFull(f, head[:])
-	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-		return nil, nil, fmt.Errorf("scenemodel: image %s: %w", path, readErr)
-	}
-	if n == len(ktx2.Identifier) && bytes.Equal(head[:n], ktx2.Identifier[:]) {
-		rest, err := io.ReadAll(io.LimitReader(f, int64(maxTextureFileBytes-n)+1))
-		if err != nil {
-			return nil, nil, fmt.Errorf("scenemodel: ktx2 %s: %w", path, err)
-		}
-		if n+len(rest) > maxTextureFileBytes {
-			return nil, nil, fmt.Errorf("scenemodel: ktx2 %s: exceeds %d byte limit", path, maxTextureFileBytes)
-		}
-		raw := make([]byte, n+len(rest))
-		copy(raw, head[:n])
-		copy(raw[n:], rest)
+	if bytes.HasPrefix(raw, ktx2.Identifier[:]) {
 		if err := validateKTX2Container(raw); err != nil {
-			return nil, nil, fmt.Errorf("scenemodel: ktx2 %s: %w", path, err)
+			return nil, nil, nil, fmt.Errorf("scenemodel: ktx2 %s: %w", path, err)
 		}
 		a.ktx2s[path] = raw
-		return nil, raw, nil
+		return nil, raw, nil, nil
 	}
-	img, err := decodeImage(head[:n], f)
+	img, enc, err := decodeImageBytes(raw)
 	if err != nil {
-		return nil, nil, fmt.Errorf("scenemodel: image %s: %w", path, err)
+		return nil, nil, nil, fmt.Errorf("scenemodel: image %s: %w", path, err)
 	}
 	a.images[path] = img
-	return img, nil, nil
+	if enc != nil {
+		if a.encodedImages == nil {
+			a.encodedImages = make(map[string]*EncodedImage)
+		}
+		a.encodedImages[path] = enc
+	}
+	return img, nil, enc, nil
 }
 
 // exrMagic is the OpenEXR magic number an EXR file starts with.
 var exrMagic = []byte{0x76, 0x2f, 0x31, 0x01}
 
-// decodeImage decodes the image whose first bytes are head and whose rest r holds: an OpenEXR file as a render3d.FloatImage that keeps its samples' sign and magnitude, and any format registered with package image otherwise.
-func decodeImage(head []byte, r io.Reader) (image.Image, error) {
-	src := io.MultiReader(bytes.NewReader(head), r)
-	if bytes.HasPrefix(head, exrMagic) {
-		return render3d.DecodeEXRImage(src)
+// decodeImageBytes decodes raw as an OpenEXR FloatImage or any format
+// registered with package image, returning an EncodedImage when the format is
+// one glTF can carry (PNG, JPEG, or WebP).
+func decodeImageBytes(raw []byte) (image.Image, *EncodedImage, error) {
+	if bytes.HasPrefix(raw, exrMagic) {
+		img, err := render3d.DecodeEXRImage(bytes.NewReader(raw))
+		return img, nil, err
 	}
-	img, _, err := image.Decode(src)
-	return img, err
+	img, format, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, nil, err
+	}
+	if mime := mimeTypeForImageFormat(format); mime != "" {
+		return img, &EncodedImage{Bytes: raw, MimeType: mime}, nil
+	}
+	return img, nil, nil
 }
 
 func readBoundedFS(fsys fs.FS, path string, limit int64) ([]byte, error) {

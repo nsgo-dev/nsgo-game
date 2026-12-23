@@ -110,7 +110,7 @@ type ExportSkipped struct {
 //
 // A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
-// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), KHR_materials_ior when the effective IOR is not glTF's default 1.5, KHR_materials_specular (specularFactor, specularColorFactor and their textures) when Specular.Enabled is set, KHR_materials_anisotropy (anisotropyStrength, anisotropyRotation and anisotropyTexture, a negative Strength written as the tangent turned a quarter turn, and TANGENT derived for its primitives that have normals but no tangents) when Anisotropy.Strength is not 0 or AnisotropyTexture is set, KHR_materials_iridescence (its factor, IOR, thickness range and textures) when Iridescence or one of its textures is set, and KHR_materials_dispersion when Dispersion is above 0. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface, thickness, specular, anisotropy and iridescence textures of the extensions it writes are embedded as deduplicated PNGs (or KTX2 containers via KHR_texture_basisu when Texture.KTX2 is set) with their glTF samplers and optional KHR_texture_transform for Material.UVTransform, Material.UVRotation, and Material.UVTexCoord. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. A part's Variants are written as its primitive's KHR_materials_variants mappings, their materials exported and shared as the parts' own are, and Built.Variants as the root variants list when any exported primitive has mappings, so a file without them is unchanged. A variant Build left out of Part.Variants because its material reads other UVs than the part's mesh carries is recorded as "material_variant". Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
+// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), KHR_materials_ior when the effective IOR is not glTF's default 1.5, KHR_materials_specular (specularFactor, specularColorFactor and their textures) when Specular.Enabled is set, KHR_materials_anisotropy (anisotropyStrength, anisotropyRotation and anisotropyTexture, a negative Strength written as the tangent turned a quarter turn, and TANGENT derived for its primitives that have normals but no tangents) when Anisotropy.Strength is not 0 or AnisotropyTexture is set, KHR_materials_iridescence (its factor, IOR, thickness range and textures) when Iridescence or one of its textures is set, and KHR_materials_dispersion when Dispersion is above 0. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface, thickness, specular, anisotropy and iridescence textures of the extensions it writes are embedded as deduplicated images with their glTF samplers and optional KHR_texture_transform for Material.UVTransform, Material.UVRotation, and Material.UVTexCoord: textures with Texture.KTX2 write KTX2 containers via KHR_texture_basisu, textures whose unmodified Texture.Encoded carries PNG, JPEG, or WebP write their original bytes unchanged (WebP via EXT_texture_webp), and modified, procedural, or other textures are encoded as PNG. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. A part's Variants are written as its primitive's KHR_materials_variants mappings, their materials exported and shared as the parts' own are, and Built.Variants as the root variants list when any exported primitive has mappings, so a file without them is unchanged. A variant Build left out of Part.Variants because its material reads other UVs than the part's mesh carries is recorded as "material_variant". Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
 // opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras, opts.Lights adds its lights, and opts.KeepNodes and opts.KeepSkeleton keep nodes that would otherwise be pruned, such as sockets and the skeleton joints a coarser skin dropped; with all of them unset the output is the same as without them. opts.NodeVisibility writes hidden nodes marked hidden with KHR_node_visibility and opts.NodeExtras writes each node's ExtrasAttachmentKey attachment as its extras, so a hidden part and node metadata survive export and load; with both unset the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
@@ -471,6 +471,12 @@ type exportTexKey struct {
 	imageIdx   int
 	samplerIdx int
 	basisU     bool
+	webp       bool
+}
+
+type exportImgKey struct {
+	mime string
+	hash [32]byte
 }
 
 type glbExporter struct {
@@ -505,7 +511,7 @@ type glbExporter struct {
 	meshCache           map[string]int
 	matCache            map[uint32]int
 	imgPtrCache         map[*Texture]int
-	imgHashCache        map[[32]byte]int
+	imgHashCache        map[exportImgKey]int
 	samplerCache        map[exportSamplerKey]int
 	texCache            map[exportTexKey]int
 	skinCache           map[*Skin]int
@@ -582,7 +588,7 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		matCache:            make(map[uint32]int),
 		materialNames:       make(map[string]bool),
 		imgPtrCache:         make(map[*Texture]int),
-		imgHashCache:        make(map[[32]byte]int),
+		imgHashCache:        make(map[exportImgKey]int),
 		samplerCache:        make(map[exportSamplerKey]int),
 		texCache:            make(map[exportTexKey]int),
 		skinCache:           make(map[*Skin]int),
@@ -3387,7 +3393,7 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 		if tex == nil {
 			return -1, false, nil
 		}
-		if tex.Image == nil && tex.KTX2 == nil {
+		if tex.Image == nil && tex.KTX2 == nil && tex.Encoded == nil {
 			return -1, false, nil
 		}
 		texIdx, err := e.exportTexture(tex)
@@ -3916,30 +3922,40 @@ func (e *glbExporter) exportTexture(tex *Texture) (int, error) {
 	isKTX2 := tex.Image == nil && tex.KTX2 != nil
 	var (
 		imgIdx int
+		isWebP bool
 		err    error
 	)
 	if isKTX2 {
 		imgIdx, err = e.exportKTX2Image(tex)
 	} else {
-		imgIdx, err = e.exportImage(tex)
+		var mime string
+		imgIdx, mime, err = e.exportImage(tex)
+		isWebP = mime == "image/webp"
 	}
 	if err != nil {
 		return -1, err
 	}
 	sampIdx := e.exportSampler(tex.Sampler, tex.Mipmaps)
-	key := exportTexKey{imageIdx: imgIdx, samplerIdx: sampIdx, basisU: isKTX2}
+	key := exportTexKey{imageIdx: imgIdx, samplerIdx: sampIdx, basisU: isKTX2, webp: isWebP}
 	if idx, ok := e.texCache[key]; ok {
 		return idx, nil
 	}
 	idx := len(e.textures)
 	gt := exportGLTFTexture{Sampler: sampIdx}
-	if isKTX2 {
+	switch {
+	case isKTX2:
 		gt.Extensions = map[string]any{
 			"KHR_texture_basisu": exportGLTFTextureSource{Source: imgIdx},
 		}
 		e.extUsed["KHR_texture_basisu"] = true
 		e.extRequired["KHR_texture_basisu"] = true
-	} else {
+	case isWebP:
+		gt.Extensions = map[string]any{
+			gltf.ExtTextureWebP: exportGLTFTextureSource{Source: imgIdx},
+		}
+		e.extUsed[gltf.ExtTextureWebP] = true
+		e.extRequired[gltf.ExtTextureWebP] = true
+	default:
 		src := imgIdx
 		gt.Source = &src
 	}
@@ -3958,8 +3974,8 @@ func (e *glbExporter) exportKTX2Image(tex *Texture) (int, error) {
 	if _, _, err := ktx2.DecodeHeader(tex.KTX2.Bytes); err != nil {
 		return -1, fmt.Errorf("invalid KTX2 texture: %w", err)
 	}
-	hash := sha256.Sum256(tex.KTX2.Bytes)
-	if idx, ok := e.imgHashCache[hash]; ok {
+	key := exportImgKey{mime: "image/ktx2", hash: sha256.Sum256(tex.KTX2.Bytes)}
+	if idx, ok := e.imgHashCache[key]; ok {
 		e.imgPtrCache[tex] = idx
 		return idx, nil
 	}
@@ -3972,18 +3988,66 @@ func (e *glbExporter) exportKTX2Image(tex *Texture) (int, error) {
 		MimeType:   "image/ktx2",
 	})
 	e.imgPtrCache[tex] = idx
-	e.imgHashCache[hash] = idx
+	e.imgHashCache[key] = idx
 	return idx, nil
 }
 
-func (e *glbExporter) exportImage(tex *Texture) (int, error) {
+// exportableEncodedImage returns tex's original encoded bytes and canonical glTF
+// MIME type when tex.Encoded carries a valid PNG, JPEG, or WebP image whose
+// decoded pixels in tex.Image have not been resized, replaced, or mutated.
+func exportableEncodedImage(tex *Texture) ([]byte, string, bool) {
+	if tex == nil || tex.Encoded == nil || len(tex.Encoded.Bytes) == 0 {
+		return nil, "", false
+	}
+	mime := normalizeGLTFImageMIME(tex.Encoded.MimeType)
+	if mime == "" {
+		return nil, "", false
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(tex.Encoded.Bytes))
+	if err != nil || format != imageFormatForGLTFMIME(mime) {
+		return nil, "", false
+	}
+	if tex.Image != nil {
+		b := tex.Image.Bounds()
+		if b.Dx() != cfg.Width || b.Dy() != cfg.Height {
+			return nil, "", false
+		}
+		if tex.hasSourceImageHash {
+			fp, ok := textureImageFingerprint(tex.Image)
+			if !ok || fp != tex.sourceImageHash {
+				return nil, "", false
+			}
+		}
+	}
+	return tex.Encoded.Bytes, mime, true
+}
+
+func (e *glbExporter) exportImage(tex *Texture) (int, string, error) {
 	if idx, ok := e.imgPtrCache[tex]; ok {
-		return idx, nil
+		return idx, e.images[idx].MimeType, nil
+	}
+	if raw, mime, ok := exportableEncodedImage(tex); ok {
+		key := exportImgKey{mime: mime, hash: sha256.Sum256(raw)}
+		if idx, ok := e.imgHashCache[key]; ok {
+			e.imgPtrCache[tex] = idx
+			return idx, mime, nil
+		}
+		// Per glTF 2.0 spec, bufferViews used for images must omit target.
+		bv := e.addBufferView(raw, 0)
+		idx := len(e.images)
+		e.images = append(e.images, exportGLTFImage{
+			Name:       textureExportName(tex),
+			BufferView: bv,
+			MimeType:   mime,
+		})
+		e.imgPtrCache[tex] = idx
+		e.imgHashCache[key] = idx
+		return idx, mime, nil
 	}
 	// Normalize through PixelBufferFromImageRGBA8 so PNG encoding matches the exact straight-alpha RGBA8 pixels Renderer uploads to the GPU (including JPEG and non-zero-origin sub-images).
 	pb, err := render3d.PixelBufferFromImageRGBA8(tex.Image)
 	if err != nil {
-		return -1, err
+		return -1, "", err
 	}
 	nrgba := &image.NRGBA{
 		Pix:    pb.Pixels,
@@ -3993,13 +4057,13 @@ func (e *glbExporter) exportImage(tex *Texture) (int, error) {
 	var pngBuf bytes.Buffer
 	enc := png.Encoder{CompressionLevel: png.DefaultCompression}
 	if err := enc.Encode(&pngBuf, nrgba); err != nil {
-		return -1, fmt.Errorf("encode PNG: %w", err)
+		return -1, "", fmt.Errorf("encode PNG: %w", err)
 	}
 	pngBytes := pngBuf.Bytes()
-	hash := sha256.Sum256(pngBytes)
-	if idx, ok := e.imgHashCache[hash]; ok {
+	key := exportImgKey{mime: "image/png", hash: sha256.Sum256(pngBytes)}
+	if idx, ok := e.imgHashCache[key]; ok {
 		e.imgPtrCache[tex] = idx
-		return idx, nil
+		return idx, "image/png", nil
 	}
 	// Per glTF 2.0 spec, bufferViews used for images must omit target.
 	bv := e.addBufferView(pngBytes, 0)
@@ -4010,8 +4074,8 @@ func (e *glbExporter) exportImage(tex *Texture) (int, error) {
 		MimeType:   "image/png",
 	})
 	e.imgPtrCache[tex] = idx
-	e.imgHashCache[hash] = idx
-	return idx, nil
+	e.imgHashCache[key] = idx
+	return idx, "image/png", nil
 }
 
 func (e *glbExporter) exportSampler(opts render3d.SamplerOptions, mipmaps bool) int {

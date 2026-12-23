@@ -1,10 +1,12 @@
 package scenemodel
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"image"
 	"image/color"
 	"maps"
@@ -562,12 +564,23 @@ type KTX2Data struct {
 	Bytes []byte
 }
 
+// EncodedImage holds the original encoded bytes and MIME type of a decoded
+// [Texture.Image], so [ExportGLB] can write them unchanged without re-encoding.
+type EncodedImage struct {
+	// Bytes are the original encoded image bytes (such as PNG, JPEG, or WebP).
+	Bytes []byte
+	// MimeType is the normalized MIME type of Bytes, such as "image/png", "image/jpeg", or "image/webp".
+	MimeType string
+}
+
 // Texture is an image or KTX2 container a Material samples. Build returns one *Texture per image and sampler, which every material that uses them shares, so a renderer uploads each once.
 type Texture struct {
 	// Name says where the image came from, such as "models/crate.glb image 0" or "textures/stone.png", for debug labels.
 	Name string
-	// Image is the decoded PNG or JPEG image: sRGB color for a base color or emissive texture, linear data for a metallic-roughness, normal or occlusion texture. Nil when KTX2 is set.
+	// Image is the decoded PNG, JPEG, or WebP image: sRGB color for a base color or emissive texture, linear data for a metallic-roughness, normal or occlusion texture. Nil when KTX2 is set.
 	Image image.Image
+	// Encoded holds the original encoded bytes and MIME type of Image when decoded without modifying its pixels. ExportGLB writes Bytes unchanged when non-nil, glTF can carry MimeType (image/png, image/jpeg, or image/webp via EXT_texture_webp), and Image was not replaced or mutated after import; otherwise it encodes Image as PNG. Nil for procedurally generated, channel-packed, or modified textures.
+	Encoded *EncodedImage
 	// KTX2 holds the encoded KTX2 container when the texture comes from a .ktx2 material texture or a glTF KHR_texture_basisu image, for render3d.LoadKTX2 at upload. Nil for PNG and JPEG textures.
 	KTX2 *KTX2Data
 	// Sampler is how the image is filtered and wrapped: the glTF texture's sampler, or the material file's sampler (with a KTX2 file's game.filter applied when present).
@@ -587,6 +600,10 @@ type Texture struct {
 	// images stay unnamed.
 	gltfLabel     string
 	gltfImageName string
+	// sourceImageHash records a fingerprint of Image when an importer attaches
+	// Encoded, so ExportGLB detects replacements or in-place pixel mutations.
+	sourceImageHash    uint64
+	hasSourceImageHash bool
 }
 
 // Part is one piece of geometry a node draws with one material.
@@ -3723,11 +3740,163 @@ func decodeGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, key text
 		}
 		return &Texture{Name: name, KTX2: &KTX2Data{Bytes: raw}, Sampler: opts, Mipmaps: h.LevelCount > 1, key: key, gltfLabel: name, gltfImageName: rawName}, nil
 	}
-	img, err := doc.DecodeImage(imgIdx)
+	raw, err := doc.ImageBytes(imgIdx)
 	if err != nil {
 		return nil, err
 	}
-	return &Texture{Name: name, Image: img, Sampler: opts, Mipmaps: mips, key: key, gltfLabel: name, gltfImageName: rawName}, nil
+	if bytes.HasPrefix(raw, ktx2.Identifier[:]) {
+		return nil, fmt.Errorf("gltf: image %d is a KTX2 texture (KHR_texture_basisu); use ImageKTX2 instead of DecodeImage", imgIdx)
+	}
+	img, format, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("gltf: decode image %d: %w", imgIdx, err)
+	}
+	var enc *EncodedImage
+	if mime := mimeTypeForImageFormat(format); mime != "" {
+		enc = &EncodedImage{Bytes: raw, MimeType: mime}
+	}
+	tex := &Texture{
+		Name:          name,
+		Image:         img,
+		Encoded:       enc,
+		Sampler:       opts,
+		Mipmaps:       mips,
+		key:           key,
+		gltfLabel:     name,
+		gltfImageName: rawName,
+	}
+	if enc != nil {
+		tex.sourceImageHash, tex.hasSourceImageHash = textureImageFingerprint(img)
+	}
+	return tex, nil
+}
+
+var imageFingerprintSeed = maphash.MakeSeed()
+
+// normalizeGLTFImageMIME returns the canonical MIME type glTF 2.0 (or
+// EXT_texture_webp) can carry, or "" for any other MIME type.
+func normalizeGLTFImageMIME(mime string) string {
+	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case "image/png":
+		return "image/png"
+	case "image/jpeg", "image/jpg":
+		return "image/jpeg"
+	case "image/webp":
+		return "image/webp"
+	default:
+		return ""
+	}
+}
+
+func mimeTypeForImageFormat(format string) string {
+	switch strings.ToLower(format) {
+	case "png":
+		return "image/png"
+	case "jpeg":
+		return "image/jpeg"
+	case "webp":
+		return "image/webp"
+	default:
+		return ""
+	}
+}
+
+func imageFormatForGLTFMIME(mime string) string {
+	switch mime {
+	case "image/png":
+		return "png"
+	case "image/jpeg":
+		return "jpeg"
+	case "image/webp":
+		return "webp"
+	default:
+		return ""
+	}
+}
+
+// textureImageFingerprint hashes img's concrete type, bounds, and pixel memory
+// without allocating for standard Go image types so ExportGLB can tell whether
+// an imported Texture.Image was replaced or mutated in place.
+func textureImageFingerprint(img image.Image) (uint64, bool) {
+	if img == nil {
+		return 0, false
+	}
+	var h maphash.Hash
+	h.SetSeed(imageFingerprintSeed)
+	var scratch [32]byte
+	writeRect := func(tag byte, r image.Rectangle, s0, s1 int) {
+		scratch[0] = tag
+		binary.LittleEndian.PutUint32(scratch[1:5], uint32(r.Min.X))
+		binary.LittleEndian.PutUint32(scratch[5:9], uint32(r.Min.Y))
+		binary.LittleEndian.PutUint32(scratch[9:13], uint32(r.Max.X))
+		binary.LittleEndian.PutUint32(scratch[13:17], uint32(r.Max.Y))
+		binary.LittleEndian.PutUint32(scratch[17:21], uint32(s0))
+		binary.LittleEndian.PutUint32(scratch[21:25], uint32(s1))
+		_, _ = h.Write(scratch[:25])
+	}
+	switch m := img.(type) {
+	case *image.NRGBA:
+		writeRect(1, m.Rect, m.Stride, 0)
+		_, _ = h.Write(m.Pix)
+	case *image.RGBA:
+		writeRect(2, m.Rect, m.Stride, 0)
+		_, _ = h.Write(m.Pix)
+	case *image.YCbCr:
+		writeRect(3, m.Rect, m.YStride, m.CStride)
+		_ = h.WriteByte(byte(m.SubsampleRatio))
+		_, _ = h.Write(m.Y)
+		_, _ = h.Write(m.Cb)
+		_, _ = h.Write(m.Cr)
+	case *image.NYCbCrA:
+		writeRect(4, m.Rect, m.YStride, m.CStride)
+		_ = h.WriteByte(byte(m.SubsampleRatio))
+		binary.LittleEndian.PutUint32(scratch[:4], uint32(m.AStride))
+		_, _ = h.Write(scratch[:4])
+		_, _ = h.Write(m.Y)
+		_, _ = h.Write(m.Cb)
+		_, _ = h.Write(m.Cr)
+		_, _ = h.Write(m.A)
+	case *image.Gray:
+		writeRect(5, m.Rect, m.Stride, 0)
+		_, _ = h.Write(m.Pix)
+	case *image.Gray16:
+		writeRect(6, m.Rect, m.Stride, 0)
+		_, _ = h.Write(m.Pix)
+	case *image.NRGBA64:
+		writeRect(7, m.Rect, m.Stride, 0)
+		_, _ = h.Write(m.Pix)
+	case *image.RGBA64:
+		writeRect(8, m.Rect, m.Stride, 0)
+		_, _ = h.Write(m.Pix)
+	case *image.Alpha:
+		writeRect(9, m.Rect, m.Stride, 0)
+		_, _ = h.Write(m.Pix)
+	case *image.Alpha16:
+		writeRect(10, m.Rect, m.Stride, 0)
+		_, _ = h.Write(m.Pix)
+	case *image.Paletted:
+		writeRect(11, m.Rect, m.Stride, len(m.Palette))
+		for _, c := range m.Palette {
+			r, g, b, a := c.RGBA()
+			binary.LittleEndian.PutUint32(scratch[0:4], r)
+			binary.LittleEndian.PutUint32(scratch[4:8], g)
+			binary.LittleEndian.PutUint32(scratch[8:12], b)
+			binary.LittleEndian.PutUint32(scratch[12:16], a)
+			_, _ = h.Write(scratch[:16])
+		}
+		_, _ = h.Write(m.Pix)
+	case *image.CMYK:
+		writeRect(12, m.Rect, m.Stride, 0)
+		_, _ = h.Write(m.Pix)
+	default:
+		pb, err := render3d.PixelBufferFromImageRGBA8(img)
+		if err != nil {
+			return 0, false
+		}
+		writeRect(255, image.Rect(0, 0, pb.Width, pb.Height), pb.Stride, 0)
+		_, _ = h.Write(pb.Pixels)
+	}
+	return h.Sum64(), true
 }
 
 // gltfTextureImage returns the glTF texture ti of doc and its image index, or a negative index for a texture without an image.
@@ -4280,7 +4449,7 @@ func loadFileTexture(models ModelResolver, key fileTexKey) (*Texture, error) {
 		return composeMetallicRoughness(models, key)
 	}
 	texPath := key.path
-	img, raw, err := loadFileTextureData(models, texPath)
+	img, raw, enc, err := loadFileTextureData(models, texPath)
 	if err != nil {
 		return nil, err
 	}
@@ -4300,28 +4469,32 @@ func loadFileTexture(models ModelResolver, key fileTexKey) (*Texture, error) {
 		}
 		return &Texture{Name: texPath, KTX2: &KTX2Data{Bytes: raw}, Sampler: samp, Mipmaps: h.LevelCount > 1, key: cacheKey}, nil
 	}
-	return &Texture{Name: texPath, Image: img, Sampler: key.sampler, Mipmaps: key.mipmaps, Precision: key.precision, key: cacheKey}, nil
+	tex := &Texture{Name: texPath, Image: img, Encoded: enc, Sampler: key.sampler, Mipmaps: key.mipmaps, Precision: key.precision, key: cacheKey}
+	if enc != nil {
+		tex.sourceImageHash, tex.hasSourceImageHash = textureImageFingerprint(img)
+	}
+	return tex, nil
 }
 
-// loadFileTextureData reads the material file texture texPath through models: its decoded image, or its encoded KTX2 bytes when it is a KTX2 container.
-func loadFileTextureData(models ModelResolver, texPath string) (img image.Image, raw []byte, err error) {
+// loadFileTextureData reads the material file texture texPath through models: its decoded image (and optional encoded source bytes), or its encoded KTX2 bytes when it is a KTX2 container.
+func loadFileTextureData(models ModelResolver, texPath string) (img image.Image, raw []byte, enc *EncodedImage, err error) {
 	if tr, ok := models.(textureDataResolver); ok {
 		return tr.loadTextureData(texPath)
 	}
 	if strings.HasSuffix(strings.ToLower(texPath), ".ktx2") {
 		kr, ok := models.(KTX2Resolver)
 		if !ok {
-			return nil, nil, fmt.Errorf("requires a ModelResolver that is also a KTX2Resolver")
+			return nil, nil, nil, fmt.Errorf("requires a ModelResolver that is also a KTX2Resolver")
 		}
 		raw, err = kr.KTX2(texPath)
-		return nil, raw, err
+		return nil, raw, nil, err
 	}
 	ir, ok := models.(ImageResolver)
 	if !ok {
-		return nil, nil, fmt.Errorf("requires a ModelResolver that is also an ImageResolver")
+		return nil, nil, nil, fmt.Errorf("requires a ModelResolver that is also an ImageResolver")
 	}
 	img, err = ir.Image(texPath)
-	return img, nil, err
+	return img, nil, nil, err
 }
 
 // composeMetallicRoughness builds the linear glTF metallic-roughness image of a material file's metallicMap (key.path) and roughnessMap (key.roughness): roughness from the roughness image's red channel into green, metalness from the metallic image's red channel into blue, and 1 where a map is absent. Its errors are *sceneformat.FieldError values whose Path is the offending field of the material file.
@@ -4337,7 +4510,7 @@ func composeMetallicRoughness(models ModelResolver, key fileTexKey) (*Texture, e
 		if src.path == "" {
 			continue
 		}
-		img, raw, err := loadFileTextureData(models, src.path)
+		img, raw, _, err := loadFileTextureData(models, src.path)
 		if err != nil {
 			return nil, &sceneformat.FieldError{Path: []string{src.field}, Err: fmt.Errorf("%s %q: %w", src.field, src.path, err)}
 		}
