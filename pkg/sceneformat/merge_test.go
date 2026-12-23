@@ -725,7 +725,8 @@ func TestMergeMeshOccluderFields(t *testing.T) {
 // SceneDoc or its sub-structs without updating Merge.
 func TestMergeCoversAllDocumentFields(t *testing.T) {
 	wantCounts := map[reflect.Type]int{
-		reflect.TypeFor[sceneformat.SceneDoc]():                  24,
+		reflect.TypeFor[sceneformat.SceneDoc]():                  25,
+		reflect.TypeFor[sceneformat.RenderDoc]():                 4,
 		reflect.TypeFor[sceneformat.CameraDoc]():                 7,
 		reflect.TypeFor[sceneformat.CameraFollowDoc]():           11,
 		reflect.TypeFor[sceneformat.CameraDeadZoneDoc]():         4,
@@ -746,7 +747,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.LayerDoc]():                  32,
 		reflect.TypeFor[sceneformat.TilemapDoc]():                14,
 		reflect.TypeFor[sceneformat.TileLayerDoc]():              4,
-		reflect.TypeFor[sceneformat.ObjectDoc]():                 97,
+		reflect.TypeFor[sceneformat.ObjectDoc]():                 98,
 		reflect.TypeFor[sceneformat.ScriptDoc]():                 3,
 		reflect.TypeFor[sceneformat.CanvasGroupDoc]():            7,
 		reflect.TypeFor[sceneformat.BackBufferCopyDoc]():         4,
@@ -776,7 +777,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.LiquidSourceDoc]():           6,
 		reflect.TypeFor[sceneformat.SoftBody3DDoc]():             22,
 		reflect.TypeFor[sceneformat.LayerOverride]():             30,
-		reflect.TypeFor[sceneformat.ObjectOverride]():            93,
+		reflect.TypeFor[sceneformat.ObjectOverride]():            94,
 		reflect.TypeFor[sceneformat.ShaderParamsDoc]():           5,
 		reflect.TypeFor[sceneformat.ConnectionDoc]():             7,
 		reflect.TypeFor[sceneformat.DataLayerDoc]():              5,

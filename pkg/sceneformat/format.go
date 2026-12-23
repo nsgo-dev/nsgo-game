@@ -128,6 +128,8 @@ type SceneDoc struct {
 	Camera *CameraDoc `yaml:"camera,omitempty"`
 	// Environment holds 3D sky, ambient/IBL lighting, fog, tone mapping and exposure settings. Version 4.
 	Environment *EnvironmentDoc `yaml:"environment,omitempty"`
+	// Render optionally configures the scene's default output render settings (resolution, pixel aspect ratio, frame rate and frame range) that tools and headless renderers use when no explicit size or aspect is given.
+	Render *RenderDoc `yaml:"render,omitempty"`
 	// Tilemaps defines reusable named tilemaps referenced by layers via TilemapDoc.Ref.
 	Tilemaps map[string]*TilemapDoc `yaml:"tilemaps,omitempty"`
 	// LayerOverrides changes the inherited layers named by its keys; it requires Inherits. Version 2.
@@ -146,6 +148,59 @@ type SceneDoc struct {
 	Layers []LayerDoc `yaml:"layers,omitempty"`
 	// Connections connect events of the scene's objects to handlers of its objects, so a button can open a door with no Go code that wires the two. Connect binds them to the handlers a ComponentRegistry declares, and Resolve carries the connections of instanced and inherited scenes into the scene that uses them.
 	Connections []ConnectionDoc `yaml:"connections,omitempty"`
+}
+
+// RenderDoc configures a scene's default output render settings (SceneDoc.Render): output resolution in pixels, pixel aspect ratio, frame rate and optional frame range. Headless renderers and tools default to these settings when no explicit size or aspect is overridden.
+type RenderDoc struct {
+	// Resolution is the default output image size [width, height] in pixels; both components must be positive when set.
+	Resolution *[2]int `yaml:"resolution,omitempty,flow"`
+	// PixelAspect is the width-to-height ratio of one output pixel (1.0 for square pixels, >1.0 for wide anamorphic pixels); nil defaults to 1. Must be finite and positive when set.
+	PixelAspect *float32 `yaml:"pixelAspect,omitempty" schema:"exclusiveMinimum=0"`
+	// FPS is the scene's nominal frame rate in frames per second (for example 24, 29.97, 30 or 60). Must be finite and positive when set.
+	FPS *float32 `yaml:"fps,omitempty" schema:"exclusiveMinimum=0"`
+	// FrameRange is the scene's optional inclusive [start, end] frame range, with start <= end.
+	FrameRange *[2]int `yaml:"frameRange,omitempty,flow"`
+}
+
+// Clone returns a deep copy of r, or nil when r is nil.
+func (r *RenderDoc) Clone() *RenderDoc {
+	if r == nil {
+		return nil
+	}
+	return &RenderDoc{
+		Resolution:  clonePtr(r.Resolution),
+		PixelAspect: clonePtr(r.PixelAspect),
+		FPS:         clonePtr(r.FPS),
+		FrameRange:  clonePtr(r.FrameRange),
+	}
+}
+
+// EffectiveResolution returns r.Resolution when set and positive, or (defaultWidth, defaultHeight) otherwise.
+func (r *RenderDoc) EffectiveResolution(defaultWidth, defaultHeight int) (width, height int) {
+	if r != nil && r.Resolution != nil && r.Resolution[0] > 0 && r.Resolution[1] > 0 {
+		return r.Resolution[0], r.Resolution[1]
+	}
+	return defaultWidth, defaultHeight
+}
+
+// EffectivePixelAspect returns r.PixelAspect when set, finite and positive, defaulting to 1 for square pixels.
+func (r *RenderDoc) EffectivePixelAspect() float32 {
+	if r == nil || r.PixelAspect == nil || !isFinite(*r.PixelAspect) || *r.PixelAspect <= 0 {
+		return 1
+	}
+	return *r.PixelAspect
+}
+
+// EffectiveAspect returns the display aspect ratio (float32(width) * pixelAspect / float32(height)) for the given output size. When width or height is non-positive, it falls back to r.Resolution if valid, or 1 otherwise.
+func (r *RenderDoc) EffectiveAspect(width, height int) float32 {
+	if width <= 0 || height <= 0 {
+		if r != nil && r.Resolution != nil && r.Resolution[0] > 0 && r.Resolution[1] > 0 {
+			width, height = r.Resolution[0], r.Resolution[1]
+		} else {
+			return 1
+		}
+	}
+	return float32(width) * r.EffectivePixelAspect() / float32(height)
 }
 
 // Lighting2DMode selects how 2D lighting composites onto lit layers in a YAML scene (Lighting2DDoc.Mode).
@@ -2614,6 +2669,11 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	if err := validateEnvironment(doc.Version, doc.Environment); err != nil {
 		return err
 	}
+	if doc.Render != nil {
+		if err := validateRender(doc.Render); err != nil {
+			return err
+		}
+	}
 	if len(doc.Tilemaps) > 0 {
 		for _, name := range slices.Sorted(maps.Keys(doc.Tilemaps)) {
 			if name == "" {
@@ -2921,6 +2981,31 @@ func validateObjects(version int, path []string, layer, parent string, inCSGComb
 			if err := validateObjects(version, append(op, "children"), layer, o.ID, childInCombiner, o.Children, depth+1, ids, currentCameraID, checkRefs, hasPartition, gridNames, dataLayerNames); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func validateRender(r *RenderDoc) error {
+	rp := []string{"render"}
+	if r.Resolution != nil {
+		if r.Resolution[0] <= 0 || r.Resolution[1] <= 0 {
+			return fieldErr(at(rp, "resolution"), "sceneformat: render resolution [%d, %d] must have positive width and height", r.Resolution[0], r.Resolution[1])
+		}
+	}
+	if r.PixelAspect != nil {
+		if !isFinite(*r.PixelAspect) || *r.PixelAspect <= 0 {
+			return fieldErr(at(rp, "pixelAspect"), "sceneformat: render pixelAspect %v must be finite and positive", *r.PixelAspect)
+		}
+	}
+	if r.FPS != nil {
+		if !isFinite(*r.FPS) || *r.FPS <= 0 {
+			return fieldErr(at(rp, "fps"), "sceneformat: render fps %v must be finite and positive", *r.FPS)
+		}
+	}
+	if r.FrameRange != nil {
+		if r.FrameRange[0] > r.FrameRange[1] {
+			return fieldErr(at(rp, "frameRange"), "sceneformat: render frameRange [%d, %d] must have start <= end", r.FrameRange[0], r.FrameRange[1])
 		}
 	}
 	return nil

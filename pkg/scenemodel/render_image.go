@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -17,7 +18,9 @@ import (
 // RenderImageOptions configures RenderImage and NewImageRenderer.
 type RenderImageOptions struct {
 	Width, Height int
-	CameraID      string
+	// PixelAspect is the width-to-height ratio of one output pixel; 0 defaults to the scene's render.pixelAspect (or 1 for square pixels). Must be finite and non-negative.
+	PixelAspect float32
+	CameraID    string
 	Shading       Shading
 	// MSAA is the number of samples per pixel. 0 takes the count from Antialiasing (4 for render3d.AAMSAA2x and render3d.AAMSAA4x, 1 otherwise); any other count overrides it.
 	MSAA int
@@ -52,13 +55,22 @@ func (m *LinearImage) At(x, y int) [4]float32 {
 	return m.RGBA[y*m.Width+x]
 }
 
-// normalize fills in the defaults and resolves a zero Region to the whole frame.
-func (opts *RenderImageOptions) normalize() error {
-	if opts.Width <= 0 {
-		opts.Width = 1280
+// normalize fills in the defaults from render (or 1280x720 with square pixels) and resolves a zero Region to the whole frame.
+func (opts *RenderImageOptions) normalize(render *sceneformat.RenderDoc) error {
+	if opts.Width <= 0 || opts.Height <= 0 {
+		defW, defH := render.EffectiveResolution(1280, 720)
+		if opts.Width <= 0 {
+			opts.Width = defW
+		}
+		if opts.Height <= 0 {
+			opts.Height = defH
+		}
 	}
-	if opts.Height <= 0 {
-		opts.Height = 720
+	if math.IsNaN(float64(opts.PixelAspect)) || math.IsInf(float64(opts.PixelAspect), 0) || opts.PixelAspect < 0 {
+		return fmt.Errorf("scenemodel: render pixelAspect %v must be finite and non-negative", opts.PixelAspect)
+	}
+	if opts.PixelAspect == 0 {
+		opts.PixelAspect = render.EffectivePixelAspect()
 	}
 	if opts.MSAA <= 0 {
 		opts.MSAA = 1
@@ -80,7 +92,7 @@ func RenderImage(doc *sceneformat.SceneDoc, assets ModelResolver, opts RenderIma
 	}
 	// Validate a copy: NewImageRenderer resolves an MSAA of 0 from the scene's antialiasing, which normalize would replace with 1.
 	check := opts
-	if err := check.normalize(); err != nil {
+	if err := check.normalize(doc.Render); err != nil {
 		return nil, err
 	}
 	scene := scene3d.NewScene()
@@ -155,7 +167,7 @@ func NewImageRenderer(built *Built, opts RenderImageOptions) (*ImageRenderer, er
 	if opts.MSAA <= 0 && aa.IsMSAA() && !built.Environment.HasSSR && !hasVolumes && !anyCameraHasDOF(built) {
 		opts.MSAA = 4
 	}
-	if err := opts.normalize(); err != nil {
+	if err := opts.normalize(built.Render); err != nil {
 		return nil, err
 	}
 	if opts.Time > 0 {
@@ -361,6 +373,11 @@ func imageCameraObject(built *Built, cameraID string) (*Camera, error) {
 	return c, nil
 }
 
+// displayAspect returns the camera's effective display aspect ratio, accounting for PixelAspect.
+func (ir *ImageRenderer) displayAspect() float32 {
+	return float32(ir.opts.Width) * ir.opts.PixelAspect / float32(ir.opts.Height)
+}
+
 // RenderSceneCamera draws the built scene's current pose from the camera object the options select, read from the built nodes now: the one named by CameraID, or the scene's active camera. The camera's authored depth of field applies, as in RenderImage, except in ShadingDepth, ShadingNormal and ShadingObjectID.
 func (ir *ImageRenderer) RenderSceneCamera() (*image.RGBA, error) {
 	if ir == nil || ir.r == nil {
@@ -370,7 +387,7 @@ func (ir *ImageRenderer) RenderSceneCamera() (*image.RGBA, error) {
 	if err != nil {
 		return nil, err
 	}
-	cam := c.SceneCamera(float32(ir.opts.Width) / float32(ir.opts.Height))
+	cam := c.SceneCamera(ir.displayAspect())
 	dof, hasDOF := c.DepthOfField(cam, 1)
 	return ir.render(cam, dof, hasDOF)
 }
@@ -384,7 +401,7 @@ func (ir *ImageRenderer) RenderSceneCameraLinear() (*LinearImage, error) {
 	if err != nil {
 		return nil, err
 	}
-	cam := c.SceneCamera(float32(ir.opts.Width) / float32(ir.opts.Height))
+	cam := c.SceneCamera(ir.displayAspect())
 	dof, hasDOF := c.DepthOfField(cam, 1)
 	_, lin, err := ir.draw(cam, dof, hasDOF, true)
 	return lin, err

@@ -82,6 +82,14 @@
         }
       ]
     },
+    "render": {
+      "description": "Render optionally configures the scene's default output render settings (resolution, pixel aspect ratio, frame rate and frame range) that tools and headless renderers use when no explicit size or aspect is given.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/RenderDoc"
+        }
+      ]
+    },
     "tilemaps": {
       "description": "Tilemaps defines reusable named tilemaps referenced by layers via TilemapDoc.Ref.",
       "type": "object",
@@ -6499,6 +6507,10 @@
           "description": "ShadowCatcher makes this 3D object invisible in a path-traced image except for the shadows the other objects cast on it, which the image keeps as alpha over black, so a render can be composited over a photographed ground. It cannot be combined with Holdout. Version 4.",
           "type": "boolean"
         },
+        "receiveShadow": {
+          "description": "ReceiveShadow controls whether this 3D object evaluates scene shadow maps; nil defaults to true. Version 4.",
+          "type": "boolean"
+        },
         "layers": {
           "description": "Layers is the 32-bit bitmask of 3D render layers this object belongs to (matching scene3d.Node.Layer); 0 defaults to layer 1 (scene3d.LayerDefault). Version 4.",
           "type": "integer",
@@ -7263,10 +7275,6 @@
           "items": {
             "$ref": "#/definitions/ObjectDoc"
           }
-        },
-        "receiveShadow": {
-          "description": "ReceiveShadow controls whether this 3D object evaluates scene shadow maps; nil defaults to true. Version 4.",
-          "type": "boolean"
         }
       },
       "required": [
@@ -7583,6 +7591,10 @@
         },
         "shadowCatcher": {
           "description": "ShadowCatcher replaces whether the object only catches shadows in a path-traced image. Version 4.",
+          "type": "boolean"
+        },
+        "receiveShadow": {
+          "description": "ReceiveShadow replaces whether this 3D object evaluates scene shadow maps. Version 4.",
           "type": "boolean"
         },
         "layers": {
@@ -7954,10 +7966,6 @@
           "items": {
             "type": "string"
           }
-        },
-        "receiveShadow": {
-          "description": "ReceiveShadow replaces whether this 3D object evaluates scene shadow maps. Version 4.",
-          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -9163,6 +9171,45 @@
           "description": "Enables pushing transforms to remotePath when true.",
           "type": "boolean",
           "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "RenderDoc": {
+      "description": "RenderDoc configures a scene's default output render settings (SceneDoc.Render): output resolution in pixels, pixel aspect ratio, frame rate and optional frame range. Headless renderers and tools default to these settings when no explicit size or aspect is overridden.",
+      "type": "object",
+      "properties": {
+        "resolution": {
+          "description": "Resolution is the default output image size [width, height] in pixels; both components must be positive when set.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -9223372036854776000,
+            "maximum": 9223372036854776000
+          }
+        },
+        "pixelAspect": {
+          "description": "PixelAspect is the width-to-height ratio of one output pixel (1.0 for square pixels, >1.0 for wide anamorphic pixels); nil defaults to 1. Must be finite and positive when set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "fps": {
+          "description": "FPS is the scene's nominal frame rate in frames per second (for example 24, 29.97, 30 or 60). Must be finite and positive when set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "frameRange": {
+          "description": "FrameRange is the scene's optional inclusive [start, end] frame range, with start <= end.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -9223372036854776000,
+            "maximum": 9223372036854776000
+          }
         }
       },
       "additionalProperties": false

@@ -1098,6 +1098,8 @@ type Built struct {
 	Sockets []Socket
 	// Environment holds the resolved sky, ambient/IBL lighting, fog, tone mapping and exposure from SceneDoc.Environment.
 	Environment Environment
+	// Render holds a copy of the scene's default output render settings from SceneDoc.Render, or nil when unset.
+	Render *sceneformat.RenderDoc
 	// Meshes and Materials count the distinct MeshID and MaterialID values the parts and their PartVariant entries use.
 	Meshes, Materials int
 	// Variants lists the KHR_materials_variants variants of the scene's glTF models that Part.Variants index, each model's in its own order. Models share an entry by name, the n-th variant of a name in a model being the n-th entry of that name, so team colors or skins named alike across models switch together. It is nil when no part has variant mappings, and always without BuildOptions.MaterialVariants.
@@ -1161,7 +1163,7 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 		dl = newDataLayers(doc, opts)
 		dl.prune(nodes)
 	}
-	b := newBuilder(&Built{Nodes3D: *nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, models: models, dataLayers: dl}, models)
+	b := newBuilder(&Built{Nodes3D: *nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, Render: doc.Render.Clone(), models: models, dataLayers: dl}, models)
 	b.physicsLayers = opts.PhysicsLayers
 	b.materialVariants = opts.MaterialVariants
 	b.initCSGIndex(doc)

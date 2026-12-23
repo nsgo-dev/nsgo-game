@@ -74,6 +74,14 @@
         }
       ]
     },
+    "render": {
+      "description": "Render optionally configures the scene's default output render settings (resolution, pixel aspect ratio, frame rate and frame range) that tools and headless renderers use when no explicit size or aspect is given.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/RenderDoc"
+        }
+      ]
+    },
     "tilemaps": {
       "description": "Tilemaps defines reusable named tilemaps referenced by layers via TilemapDoc.Ref.",
       "type": "object",
@@ -7326,6 +7334,45 @@
           "description": "Enables pushing transforms to remotePath when true.",
           "type": "boolean",
           "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "RenderDoc": {
+      "description": "RenderDoc configures a scene's default output render settings (SceneDoc.Render): output resolution in pixels, pixel aspect ratio, frame rate and optional frame range. Headless renderers and tools default to these settings when no explicit size or aspect is overridden.",
+      "type": "object",
+      "properties": {
+        "resolution": {
+          "description": "Resolution is the default output image size [width, height] in pixels; both components must be positive when set.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -9223372036854776000,
+            "maximum": 9223372036854776000
+          }
+        },
+        "pixelAspect": {
+          "description": "PixelAspect is the width-to-height ratio of one output pixel (1.0 for square pixels, >1.0 for wide anamorphic pixels); nil defaults to 1. Must be finite and positive when set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "fps": {
+          "description": "FPS is the scene's nominal frame rate in frames per second (for example 24, 29.97, 30 or 60). Must be finite and positive when set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "frameRange": {
+          "description": "FrameRange is the scene's optional inclusive [start, end] frame range, with start <= end.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -9223372036854776000,
+            "maximum": 9223372036854776000
+          }
         }
       },
       "additionalProperties": false

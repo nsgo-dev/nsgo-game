@@ -559,3 +559,18 @@ components:
 - **字段**：`joints` 按骨骼链顺序列出 1 到 128 个（`sceneformat.MaxSkinJoints`）不重复的场景对象 ID；可选 `radius` 指定米为单位的包络衰减距离（`0` 按网格静止包围盒自动选取）；可选 `subdivisions` 沿蒙皮内置基本体的 Y 轴插入 0 到 256 个（`sceneformat.MaxSkinSubdivisions`）额外环数（`0` 对 `capsule` 和 `cylinder` 默认插入 16 个额外环）。
 - **校验与实例化**：`sceneformat.Parse` / `Validate` 与 `go tool game check` 要求场景版本为 4+，禁止将 `skin` 与 `gridMap`、`terrain` 或 CSG 组合器子节点混用（同时 `scenemodel.Build` 与 `go tool game check` 会拒绝已包含 glTF 蒙皮的 `model`、`modelMesh` 或 `modelNode`），拒绝空、重复、未知、自身或后代关节 ID 以及负数/非有限参数，并返回带精确字段路径的 `*sceneformat.FieldError`。通过 `scene:` 实例化包含蒙皮骨骼的场景时，`sceneformat.Resolve` 会自动为该实例内的关节 ID 加上实例前缀。
 - **运行时变形**：`scenemodel.Build` 将蒙皮对象的静止变换烘焙到世界空间，计算确定性的骨骼线段包络权重与逆绑定矩阵并存入 `Built.Skins`，`scenemodel.Renderer` 在每次 `Prepare` / `PrepareScene` 时同步更新变形网格、阴影、剔除包围盒与拾取包围盒——详见 [`scenemodel`](scenemodel.md#自动包络蒙皮)。
+
+## 场景文件中的渲染设置
+
+YAML 场景文件支持可选的顶层 `render` 块（`SceneDoc.Render`、`*sceneformat.RenderDoc`），用于保存无头渲染器与 DCC 导入使用的默认输出设置：
+
+```yaml
+render:
+  resolution: [1920, 1080]
+  pixelAspect: 2
+  fps: 24
+  frameRange: [1, 250]
+```
+
+- **字段**：`resolution` 为正整数像素尺寸 `[width, height]`；`pixelAspect` 为有限正数的像素宽高比（省略时默认为 `1`，即方形像素）；`fps` 为有限正数的帧率；`frameRange` 为可选的闭区间帧范围 `[start, end]`（要求 `start <= end`）。解析器拒绝未知字段，`Resolve`、`Clone` 与三方 `Merge` 均保留并逐字段合并这些设置。
+- **无头渲染默认值**：未显式覆盖 `Width`/`Height`、`PixelAspect` 或 `-size` 时，`scenemodel.RenderImage`、`scenemodel.NewImageRenderer` 与 `go tool game render` 默认采用场景的 `render.resolution` 与 `render.pixelAspect`（显示纵横比 `EffectiveAspect = width * pixelAspect / height`）。

@@ -165,6 +165,7 @@ func (r *sceneResolver) resolve(doc *SceneDoc, path string) (*SceneDoc, error) {
 		SoundZoneDefaultBus: doc.SoundZoneDefaultBus,
 		Camera:              cloneCamera(doc.Camera),
 		Environment:         doc.Environment.Clone(),
+		Render:              doc.Render.Clone(),
 		Tilemaps:            cloneTilemaps(doc.Tilemaps),
 		Parameters:          cloneSceneParameters(doc.Parameters),
 		Partition:           doc.Partition.Clone(),
@@ -386,6 +387,9 @@ func (r *sceneResolver) inherit(doc, own *SceneDoc) (*SceneDoc, error) {
 	}
 	if own.Environment != nil {
 		out.Environment = own.Environment
+	}
+	if own.Render != nil {
+		out.Render = own.Render
 	}
 	if len(own.Tilemaps) > 0 {
 		if out.Tilemaps == nil {
@@ -1140,6 +1144,7 @@ func (doc *SceneDoc) Clone() *SceneDoc {
 	out.Lighting2D = doc.Lighting2D.Clone()
 	out.Camera = cloneCamera(doc.Camera)
 	out.Environment = doc.Environment.Clone()
+	out.Render = doc.Render.Clone()
 	out.Tilemaps = cloneTilemaps(doc.Tilemaps)
 	out.Partition = doc.Partition.Clone()
 	out.DataLayers = cloneDataLayers(doc.DataLayers)
