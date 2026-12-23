@@ -355,6 +355,32 @@ func TestParticleLivePreviewUpdatesWithoutRestart(t *testing.T) {
 	if !ed.ParticlePreviewFloor() || em.Collision.Collider == nil {
 		t.Fatal("SetParticlePreviewFloor(true) should bind preview floor collider")
 	}
+	// Preview floor must not mutate the open emitter config's Collision.Collider.
+	if cfg := ed.ParticleActiveConfig(); cfg.Collision.Collider != nil {
+		t.Fatalf("SetParticlePreviewFloor(true) mutated cfg.Collision.Collider: %#v", cfg.Collision.Collider)
+	}
+	// Adding a user-authored plane collider and toggling the preview floor must preserve it.
+	userPlane := &particles.PlaneCollider{X: 0, Y: 60, NX: 0, NY: -1}
+	if err := ed.AddParticleCollider(userPlane); err != nil {
+		t.Fatalf("AddParticleCollider: %v", err)
+	}
+	ed.SetParticlePreviewFloor(false)
+	if cfg := ed.ParticleActiveConfig(); cfg.Collision.Collider == nil {
+		t.Fatal("SetParticlePreviewFloor(false) deleted user-authored collider from cfg")
+	}
+	// AddParticleCollider and SetParticleCollider reject nil and non-serializable colliders.
+	if err := ed.AddParticleCollider(nil); err == nil {
+		t.Fatal("AddParticleCollider(nil) should fail")
+	}
+	if err := ed.AddParticleCollider((*particles.PlaneCollider)(nil)); err == nil {
+		t.Fatal("AddParticleCollider(typed nil) should fail")
+	}
+	if err := ed.AddParticleCollider(&particles.TileGridCollider{TileSize: 16}); err == nil {
+		t.Fatal("AddParticleCollider(TileGridCollider) should fail")
+	}
+	if err := ed.SetParticleCollider(0, &particles.TileGridCollider{TileSize: 16}); err == nil {
+		t.Fatal("SetParticleCollider(TileGridCollider) should fail")
+	}
 }
 
 func TestScenePlacedParticlesPlayInEditorAndGame(t *testing.T) {

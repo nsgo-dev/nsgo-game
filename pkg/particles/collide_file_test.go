@@ -709,3 +709,27 @@ func Test2DCollisionStickWorldAndLocal(t *testing.T) {
 		}
 	})
 }
+
+func TestPlaneColliderNonFiniteInputsReturnNoHit(t *testing.T) {
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+	cases := []struct {
+		name              string
+		c                 *particles.PlaneCollider
+		px, py, x, y, rad float32
+	}{
+		{"nan origin X", &particles.PlaneCollider{X: nan, Y: 0, NX: 0, NY: -1}, 0, 0, 0, 10, 0},
+		{"nan normal", &particles.PlaneCollider{X: 0, Y: 0, NX: nan, NY: -1}, 0, 0, 0, 10, 0},
+		{"inf normal", &particles.PlaneCollider{X: 0, Y: 0, NX: inf, NY: -1}, 0, 0, 0, 10, 0},
+		{"nan radius", &particles.PlaneCollider{X: 0, Y: 0, NX: 0, NY: -1}, 0, 0, 0, 10, nan},
+		{"nan particle y", &particles.PlaneCollider{X: 0, Y: 0, NX: 0, NY: -1}, 0, 0, 0, nan, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hit, _, _, _, _ := tc.c.ResolveParticle(tc.px, tc.py, tc.x, tc.y, tc.rad)
+			if hit {
+				t.Fatalf("expected hit=false for %s", tc.name)
+			}
+		})
+	}
+}

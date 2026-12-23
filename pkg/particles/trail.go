@@ -457,7 +457,7 @@ func (t *Trail) recomputeLengths() {
 
 func normDir(dx, dy float32) (float32, float32) {
 	lenSq := dx*dx + dy*dy
-	if lenSq <= 1e-12 {
+	if !(lenSq > 1e-12) || isBadFloat(lenSq) {
 		return 0, 0
 	}
 	inv := float32(1 / math.Sqrt(float64(lenSq)))

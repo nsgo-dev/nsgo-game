@@ -42,12 +42,13 @@ func particleEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 			return ""
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "path=%v|shape=%s|bursts=%d|trail=%v|subs=%d|curve=%s|stop=%d|atlas=%s|frames=%s",
+		fmt.Fprintf(&b, "path=%v|shape=%s|bursts=%d|trail=%v|subs=%d|colliders=%d|curve=%s|stop=%d|atlas=%s|frames=%s",
 			ed.ParticleTargetPath(),
 			cfg.Shape.Kind(),
 			len(cfg.Bursts),
 			cfg.Trail != nil,
 			len(cfg.SubEmitters),
+			len(flattenParticleColliders(cfg.Collision.Collider)),
 			ed.ParticleActiveCurve(),
 			ed.ParticleSelectedStop(),
 			ed.ParticlePreviewAtlas(),

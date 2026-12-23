@@ -16,7 +16,7 @@ Status: implemented
   - Add `Mode CollisionMode` to `Collider3D` (`bounce`, `stop`, `stick`, `kill`) while keeping legacy `Kill: true` accepted and byte-identically round-tripped when `Mode` is omitted; conflicting `mode` + `kill: true` is refused.
   - Stuck particles (`Particle.stuck` in 2D, lazily allocated `Emitter3D.stuck` in 3D) skip force/velocity/position integration and collision checks while continuing to age and evaluate lifetime curves, staying pinned at their contact point (or local contact point in `SpaceLocal`) and reporting one collision per contact.
   - Fatal impacts from `CollideKill`, `LifetimeLoss`, or `MinKillSpeed` expire the particle in the same step and fire collision and death events/sub-emitters once each.
-- **Editor (`pkg/editor/particles.go`, `particles_ui.go`, `particles3d_ui.go`)**: Expose `stick`, `lifetimeLoss`, `minKillSpeed`, 2D collider list controls, and 3D collider `mode`, and back `SetParticlePreviewFloor` with an ordinary file `PlaneCollider`.
+- **Editor (`pkg/editor/particles.go`, `particles_ui.go`, `particles3d_ui.go`)**: Expose `stick`, `lifetimeLoss`, `minKillSpeed`, 2D collider list controls, and 3D collider `mode`, and combine the temporary preview floor (`SetParticlePreviewFloor`) with any file-authored colliders on the preview emitter without mutating `cfg.Collision.Collider`.
 
 ## Alternatives considered
 

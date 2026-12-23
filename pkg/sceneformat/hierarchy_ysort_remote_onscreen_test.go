@@ -98,14 +98,14 @@ animations:
 		atlases: map[string]*sprite.Atlas{"sheet": atlas},
 		particles: map[string]particles.Config{
 			"fx/fire.particles.yaml": {
-				FrameNames:  []string{"a"},
-				Rate:        0,
+				FrameNames:   []string{"a"},
+				Rate:         0,
 				MaxParticles: 32,
-				LifetimeMin: 5 * time.Second,
-				LifetimeMax: 5 * time.Second,
-				SpeedMin:    10,
-				SpeedMax:    10,
-				Seed:        7,
+				LifetimeMin:  5 * time.Second,
+				LifetimeMax:  5 * time.Second,
+				SpeedMin:     10,
+				SpeedMax:     10,
+				Seed:         7,
 			},
 		},
 		skeletons: map[string]*skeletal.SkeletonData{
@@ -583,18 +583,18 @@ func TestYSortSubtreeGodotSemanticsAndHitTest(t *testing.T) {
 								YSort: true,
 								Children: []sceneformat.ObjectDoc{
 									{
-										ID:     "n_high",
-										X:      10,
-										Y:      10,
+										ID:          "n_high",
+										X:           10,
+										Y:           10,
 										YSortOrigin: 80, // baseline 90
-										Sprite: &sceneformat.SpriteRef{Atlas: "sheet", Frame: "d"},
+										Sprite:      &sceneformat.SpriteRef{Atlas: "sheet", Frame: "d"},
 									},
 									{
-										ID:     "n_low",
-										X:      10,
-										Y:      10,
+										ID:          "n_low",
+										X:           10,
+										Y:           10,
 										YSortOrigin: 0, // baseline 10
-										Sprite: &sceneformat.SpriteRef{Atlas: "sheet", Frame: "a"},
+										Sprite:      &sceneformat.SpriteRef{Atlas: "sheet", Frame: "a"},
 									},
 								},
 							},
@@ -687,7 +687,7 @@ func TestYSortOriginValidationRejectsNonFinite(t *testing.T) {
 		{
 			name: "layerOverride NaN",
 			doc: &sceneformat.SceneDoc{
-				Version: sceneformat.CurrentVersion,
+				Version:  sceneformat.CurrentVersion,
 				Inherits: "base.scene.yaml",
 				LayerOverrides: map[string]sceneformat.LayerOverride{
 					"l": {YSortOrigin: &nan},
@@ -698,7 +698,7 @@ func TestYSortOriginValidationRejectsNonFinite(t *testing.T) {
 		{
 			name: "objectOverride Inf",
 			doc: &sceneformat.SceneDoc{
-				Version: sceneformat.CurrentVersion,
+				Version:  sceneformat.CurrentVersion,
 				Inherits: "base.scene.yaml",
 				Overrides: map[string]sceneformat.ObjectOverride{
 					"o": {YSortOrigin: &inf},
@@ -746,7 +746,7 @@ func TestHierarchyFieldsOverrideResolveAndMerge(t *testing.T) {
 	layerOrigin := float32(8)
 	objOrigin := float32(-4)
 	child := &sceneformat.SceneDoc{
-		Version: sceneformat.CurrentVersion,
+		Version:  sceneformat.CurrentVersion,
 		Inherits: "base.scene.yaml",
 		LayerOverrides: map[string]sceneformat.LayerOverride{
 			"world": {YSort: &ySortTrue, YSortOrigin: &layerOrigin},

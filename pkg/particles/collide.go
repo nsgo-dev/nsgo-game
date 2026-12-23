@@ -289,7 +289,8 @@ type PlaneCollider struct {
 
 // ResolveParticle implements Collider with zero heap allocations.
 func (c *PlaneCollider) ResolveParticle(prevX, prevY, x, y, radius float32) (hit bool, hitX, hitY, nx, ny float32) {
-	if c == nil {
+	if c == nil || isBadFloat(c.X) || isBadFloat(c.Y) || isBadFloat(c.NX) || isBadFloat(c.NY) ||
+		isBadFloat(prevX) || isBadFloat(prevY) || isBadFloat(x) || isBadFloat(y) || isBadFloat(radius) {
 		return false, x, y, 0, 0
 	}
 	nx, ny = normDir(c.NX, c.NY)
@@ -301,7 +302,7 @@ func (c *PlaneCollider) ResolveParticle(prevX, prevY, x, y, radius float32) (hit
 	}
 	dPrev := (prevX-c.X)*nx + (prevY-c.Y)*ny - radius
 	dCur := (x-c.X)*nx + (y-c.Y)*ny - radius
-	if dCur > 0 {
+	if !(dCur <= 0) || isBadFloat(dCur) {
 		return false, x, y, 0, 0
 	}
 	if dPrev >= 0 && dPrev > dCur {
