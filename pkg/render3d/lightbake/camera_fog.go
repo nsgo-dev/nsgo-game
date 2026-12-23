@@ -1,0 +1,35 @@
+package lightbake
+
+import (
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+)
+
+// cameraFog lays the environment's distance and height fog over what the camera sees, as the rasterizer blends it into each fragment. It is no medium: it depends on the distance to the camera, and light on its way to a surface crosses it undimmed.
+type cameraFog struct {
+	render3d.Fog
+	// orthographic makes the view rays start on the camera's plane instead of at its eye.
+	orthographic bool
+}
+
+func newCameraFog(fog *render3d.Fog, cam *scene3d.Camera) *cameraFog {
+	if fog == nil {
+		return nil
+	}
+	return &cameraFog{Fog: fog.Sanitized(), orthographic: cam.Projection.Kind == scene3d.ProjectionOrthographic}
+}
+
+// fogAt returns the share of the fog's color in what the camera sees of a surface of mat at p.
+func (rt *rayTracer) fogAt(p math3d.Vec3, mat *Material) float32 {
+	if mat.NoFog || mat.overlay {
+		// The rasterizer draws labels and sprites without fog.
+		return 0
+	}
+	eye := rt.cameraPos
+	if rt.fog.orthographic {
+		m := &rt.viewMatrix
+		eye = p.Add(math3d.Vec3{X: m[2], Y: m[6], Z: m[10]}.Scale(max(-m.TransformPoint(p).Z, 0)))
+	}
+	return rt.fog.Factor(eye, p)
+}

@@ -21,7 +21,7 @@ Status: implemented
 
 ## Alternatives considered
 
-- **Environment fog as an unbounded homogeneous medium**: its transmittance to a sun or a sky at infinity is zero, so it would black out every outdoor scene, and linear and squared-exponential falloffs measure distance from the camera, which no medium can. It stays unmodeled.
+- **Environment fog as an unbounded homogeneous medium**: its transmittance to a sun or a sky at infinity is zero, so it would black out every outdoor scene, and linear and squared-exponential falloffs measure distance from the camera, which no medium can. `CameraRenderOptions.Fog` composites it over the view instead ([note](2026-12-24-lightbake-environment-fog-5022.md)).
 - **Sampling points in fires as light sources**: less noise from small distant fires, but surfaces, microsurfaces, hair and particles would each need another light-sampling branch. Sampled directions already give the right mean.
 - **Marching the grid cell by cell**: exact optical depth, but it visits every cell of mostly empty domains and does not generalize to faded edges.
 - **Failing when volumes meet a GPU option**: it would cost callers a render over a speed preference.
