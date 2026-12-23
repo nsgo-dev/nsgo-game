@@ -445,3 +445,40 @@ func TestShadowMaskCausticThroughGlassCountsOnce(t *testing.T) {
 		t.Errorf("caustic radiance %.5f with a second pane that casts no shadow above the first, want %.5f", got, want)
 	}
 }
+
+// TestExhaustedEmittersHonourLightMask checks that a reflection whose bounces run out collects no light from the lights that do not light the surface it left, with and without TransmissiveShadows, and still collects that of the lights that do.
+func TestExhaustedEmittersHonourLightMask(t *testing.T) {
+	scene := &Scene{
+		Meshes: []StaticMesh{
+			{Object: "floor", Mesh: cameraQuad(4), Material: matteWhite, Layer: 2},
+			{Object: "pane", Mesh: closedBoxMesh(0.5, 0.5, 0.05), World: math3d.Translate(math3d.Vec3{X: 3, Y: 3, Z: 0.7}), Material: Material{BaseColor: math3d.Vec3One(), Transmission: 1, IOR: 1.5}},
+		},
+		Lights: []StaticLight{
+			{Kind: LightPoint, Position: math3d.Vec3{X: -1.2, Z: 1.5}, Color: math3d.Vec3One(), Intensity: 4, Radius: 0.3},
+			{Kind: LightArea, Position: math3d.Vec3{X: 1.2, Z: 1.5}, Direction: math3d.Vec3{Z: -1}, Width: 1.5, Height: 1.5, Color: math3d.Vec3One(), Intensity: 4, Spread: math3d.DegToRad(100)},
+			{Kind: LightArea, Position: math3d.Vec3{Y: 1.2, Z: 1.5}, Direction: math3d.Vec3{Z: -1}, Width: 1.5, Height: 1.5, Color: math3d.Vec3One(), Intensity: 4},
+		},
+	}
+	origin := math3d.Vec3{Z: 0.01}
+	for _, transmissive := range []bool{false, true} {
+		for i, l := range scene.Lights {
+			r := Ray{Origin: origin, Dir: l.Position.Sub(origin).Norm()}
+			gather := func(mask uint32) math3d.Vec3 {
+				s := *scene
+				s.Lights = slices.Clone(scene.Lights)
+				s.Lights[i].LightMask = mask
+				rt := pathTracer(&s)
+				rt.paths = &lightPaths{sampledEmitters: true}
+				rt.transmissiveShadows = transmissive
+				rt.links = newLightLinks(&s)
+				link := linkPath{links: rt.links, layer: rt.links.layer(0), out: math3d.Vec3{Z: 1}}
+				link.leave(r.Dir, 0.3, false)
+				area, _ := rt.exhaustedEmitters(r, 0.3, nil, &link)
+				return area
+			}
+			if lit, unlit := gather(2), gather(1); !(luminance(lit) > 0) || unlit != (math3d.Vec3{}) {
+				t.Errorf("TransmissiveShadows %v, light %d: %v from a light masked to the floor's layer, %v from one masked off it", transmissive, i, lit, unlit)
+			}
+		}
+	}
+}
