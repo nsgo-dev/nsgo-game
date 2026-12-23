@@ -1055,8 +1055,10 @@ func makeBoundLightSnapshot(st *boundLightState, p animclip.Property) func() (fu
 		switch p.Name {
 		case animclip.PropertyLightColor:
 			orig := st.light.Doc.Color
+			origLinear := clonePtrVec3(st.light.Doc.ColorLinear)
 			return func() {
 				st.light.Doc.Color = orig
+				st.light.Doc.ColorLinear = origLinear
 				syncDoc()
 			}, true
 		case animclip.PropertyLightIntensity:
@@ -1310,7 +1312,9 @@ func applyBoundLight(st *boundLightState, p animclip.Property, v float64) {
 	l := st.light
 	switch p.Name {
 	case animclip.PropertyLightColor:
+		// The animated CSS color replaces a full-precision ColorLinear, which would otherwise take precedence and hide the animation.
 		l.Doc.Color = animclip.FormatColor(p.Color(v))
+		l.Doc.ColorLinear = nil
 	case animclip.PropertyLightIntensity:
 		val := max(float32(v), 0)
 		l.Doc.Intensity = &val
@@ -1458,4 +1462,12 @@ func collectMaterialsForTarget(built *Built, id string, node *scene3d.Node) []*M
 		}
 	}
 	return out
+}
+
+func clonePtrVec3(v *[3]float32) *[3]float32 {
+	if v == nil {
+		return nil
+	}
+	out := *v
+	return &out
 }

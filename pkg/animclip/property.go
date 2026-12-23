@@ -595,7 +595,9 @@ func (p Property) SetColor(o *sceneformat.ObjectDoc, c core.Color) {
 		o.Tint = formatted
 	case PropertyLightColor:
 		if o.Light != nil {
+			// The animated CSS color replaces a full-precision ColorLinear, which would otherwise take precedence and hide the animation.
 			o.Light.Color = formatted
+			o.Light.ColorLinear = nil
 		}
 	}
 }

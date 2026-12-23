@@ -1232,7 +1232,9 @@ func (p *TimelinePlayer) applyAnimColor(id, property string, color core.Color, w
 		if weight < 1 {
 			color = blendLinearColor(parseColorOrWhite(o.Light.EffectiveColor()), color, weight)
 		}
+		// The animated CSS color replaces a full-precision ColorLinear, which would otherwise take precedence and hide the track.
 		o.Light.Color = animclip.FormatColor(color)
+		o.Light.ColorLinear = nil
 		return true
 	case animclip.PropertyTint:
 		if weight < 1 {

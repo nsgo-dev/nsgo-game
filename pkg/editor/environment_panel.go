@@ -1788,7 +1788,11 @@ func light3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, 
 				return ""
 			},
 			OnSubmit: func(text string) {
-				mutate(func(l *sceneformat.LightDoc) { l.Color = strings.TrimSpace(text) })
+				mutate(func(l *sceneformat.LightDoc) {
+					// A typed CSS color replaces ColorLinear: the two are mutually exclusive and ColorLinear would otherwise take precedence.
+					l.Color = strings.TrimSpace(text)
+					l.ColorLinear = nil
+				})
 			},
 		}),
 		fieldRow(ed.T("envPanel.light.intensity"), ui.NumberInput{
