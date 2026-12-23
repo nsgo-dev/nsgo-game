@@ -23,7 +23,7 @@ const (
 
 	// minVoiceRate and maxVoiceRate mirror NSGo's audio.Voice.Rate bounds
 	// (internal/driver.MinSoundRate and internal/driver.MaxSoundRate in github.com/nsgo-dev/nsgo,
-	// which are not exported by package audio).
+	// which are not exported by package audio; tracked in https://github.com/nsgo-dev/nsgo/issues/5516).
 	minVoiceRate float32 = 0.25
 	maxVoiceRate float32 = 4.0
 

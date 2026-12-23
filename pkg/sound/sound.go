@@ -754,7 +754,7 @@ func (p *Playback) Rate() float32 {
 	return p.rate
 }
 
-// SetRate changes the playback's rate, clamped to 0.25 to 4, with 0 or NaN as 1, as audio.Voice.Rate is.
+// SetRate changes the playback's rate, clamped to 0.25 to 4, with <= 0 or non-finite as 1.
 func (p *Playback) SetRate(rate float32) {
 	if p == nil {
 		return

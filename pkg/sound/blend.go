@@ -21,7 +21,7 @@ const (
 	BlendLinear BlendCurve = "linear"
 )
 
-// The playback rates a pitched layer is held to: the range audio.Voice and audio.Playback.SetRate accept.
+// The playback rates a pitched layer is held to (±1 octave).
 const (
 	BlendMinRate = 0.5
 	BlendMaxRate = 2
