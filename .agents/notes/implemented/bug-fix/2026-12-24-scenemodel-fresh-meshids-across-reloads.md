@@ -15,7 +15,7 @@ Reading the numbering turned up a real reuse: `Built.GeometryChanged` gives out 
 - `Built.Meshes` documents that fresh IDs raise it on every reload and that it counts IDs, not memory, because a `Renderer` frees an unloaded object's GPU meshes.
 - `loadDataLayerObjects` moves the builder's `nextMeshID` up to `Built.Meshes` before it builds, so every ID source continues one numbering.
 - `BuildSoftBodies` starts its IDs at `Built.Meshes` (or above the largest part MeshID, for a `Built` assembled by hand) and raises `Built.Meshes` past each one.
-- `TestRendererFreesFreshMeshIDsAcrossDataLayerReloads` reloads a deformed box, an envelope-skinned box and a shared sphere four times on the software renderer and checks that `Built.Meshes` rises by two per reload while the live resource summary and the renderer's `RenderStats` byte totals match the first cycle's when loaded and when unloaded. `TestSetDataLayerKeepsMeshIDsGeometryChangedAndSoftBodiesGaveOut` checks that no MeshID names two meshes after `GeometryChanged`, `BuildSoftBodies` and a load.
+- `TestRendererFreesFreshMeshIDsAcrossDataLayerReloads` reloads a deformed box, an envelope-skinned box and a shared sphere four times on the software renderer and checks that `Built.Meshes` rises by the same amount on every reload while the live resource summary and the renderer's `RenderStats` byte totals match the first cycle's when loaded and when unloaded. `TestSetDataLayerKeepsMeshIDsGeometryChangedAndSoftBodiesGaveOut` checks that no MeshID names two meshes after `GeometryChanged`, `BuildSoftBodies` and a load.
 
 ## Alternatives considered
 
