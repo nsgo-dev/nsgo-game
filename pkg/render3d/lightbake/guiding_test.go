@@ -112,6 +112,7 @@ func guidingCases(t *testing.T) []passCase {
 	add("linked lights", func(s *Scene, _ *CameraRenderOptions) {
 		s.Meshes[1].Layer, s.Lights[0].LightMask, s.Lights[1].LightMask = 2, 1, 2
 	})
+	add("dispersion", func(s *Scene, _ *CameraRenderOptions) { s.Meshes[4].Material.Dispersion = 2 })
 	add("fisheye", func(_ *Scene, o *CameraRenderOptions) { o.Panorama.Kind = PanoramaFisheyeEquidistant })
 	return cases
 }
