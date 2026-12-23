@@ -154,6 +154,7 @@ params:
 		{"names no texture", "  texture:\n    a: textures/a.png\n  texturePrecision:\n    b: float\n", "params.texturePrecision.b"},
 		{"unknown precision", "  texture:\n    a: textures/a.png\n  texturePrecision:\n    a: double\n", "params.texturePrecision.a"},
 		{"names a float uniform", "  float:\n    a: 1\n  texturePrecision:\n    a: half\n", "params.texturePrecision.a"},
+		{"srgb texture", "  texture:\n    a: {path: textures/a.png, colorSpace: srgb}\n  texturePrecision:\n    a: half\n", "params.texturePrecision.a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := resource.Parse([]byte("type: material\nversion: 1\nshader: shaders/vat.wgsl\nparams:\n" + tc.params))
