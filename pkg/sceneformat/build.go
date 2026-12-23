@@ -698,6 +698,11 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 		visTable = vr.VisibilityLayers()
 	}
 	worldGrav2D, worldGrav3D := resolveProjectPhysicsGravity(resolver)
+	if doc.Physics3D != nil && doc.Physics3D.Gravity != nil {
+		// The scene's physics3d.gravity overrides game.yaml's physics.gravity3D for particle world gravity, as it does for the 3D physics world.
+		g := doc.Physics3D.Gravity
+		worldGrav3D = math3d.Vec3{X: g[0], Y: g[1], Z: g[2]}
+	}
 
 	totalObjs, totalSprites, totalChildRefs := countDocObjects(doc)
 	built := &BuiltScene{
