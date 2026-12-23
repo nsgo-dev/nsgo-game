@@ -1151,6 +1151,12 @@ func bindOneParticleTilemapCollider(built *BuiltScene, bl *BuiltLayer, bo *Built
 		if !(m.TileWidth > 0) {
 			return objectFieldErr(bl.Name, bo.ID, fmt.Errorf("particles collision tilemap layer %q has non-positive tile width", layerName), "particles", "collision", "tilemap")
 		}
+		if m.Orientation != tilemap.OrientationOrthogonal {
+			return objectFieldErr(bl.Name, bo.ID, fmt.Errorf("particles collision tilemap layer %q is not orthogonal; particle tile collision needs an orthogonal tilemap", layerName), "particles", "collision", "tilemap")
+		}
+		if m.TileHeight != m.TileWidth {
+			return objectFieldErr(bl.Name, bo.ID, fmt.Errorf("particles collision tilemap layer %q has %gx%g tiles; particle tile collision needs square tiles", layerName, m.TileWidth, m.TileHeight), "particles", "collision", "tilemap")
+		}
 		col = &particles.TileGridCollider{
 			TileSize: m.TileWidth,
 			OriginX:  float32(m.Origin.X),

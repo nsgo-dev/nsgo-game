@@ -1,6 +1,7 @@
 package sceneformat_test
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -184,10 +185,66 @@ collision:
   enabled: true
   mode: stop
 `
+	tilesetYAML := `version: 1
+name: floor
+tileWidth: %d
+tileHeight: %d
+image: tiles/floor.png
+columns: 1
+tileCount: 1
+tiles:
+  - id: 0
+    solid: true
+`
 	fsys := fstest.MapFS{
-		"fx/stop.particles.yaml": {Data: []byte(emitterYAML)},
+		"fx/stop.particles.yaml":       {Data: []byte(emitterYAML)},
+		"tilesets/square.tileset.yaml": {Data: fmt.Appendf(nil, tilesetYAML, 16, 16)},
+		"tilesets/wide.tileset.yaml":   {Data: fmt.Appendf(nil, tilesetYAML, 16, 8)},
 	}
 	assets := &imageAssets{FSAssets: sceneformat.FSAssets{FS: fsys}}
+
+	// gridScene is a 2 by 2 solid grid named ground; %s is the extra tilemap fields, %d the tile size, %s the tileset.
+	const gridScene = `version: 4
+name: Grid
+layers:
+  - name: ground
+    tilemap:
+%s      tileWidth: %d
+      tileHeight: %d
+      width: 2
+      height: 2
+      tilesetFile: tilesets/%s.tileset.yaml
+      data: [1, 1, 1, 1]
+  - name: fx
+    objects:
+      - id: p1
+        particles:
+          file: fx/stop.particles.yaml
+          collision:
+            tilemap: ground
+`
+	for _, tc := range []struct {
+		name, fields string
+		tw, th       int
+		tileset      string
+		want         string
+	}{
+		{"isometric", "      orientation: isometric\n", 16, 16, "square", `layer "ground" is not orthogonal`},
+		{"staggered", "      orientation: staggered\n", 16, 16, "square", `layer "ground" is not orthogonal`},
+		{"hexagonal", "      orientation: hexagonal\n", 16, 16, "square", `layer "ground" is not orthogonal`},
+		{"non-square tiles", "", 16, 8, "wide", `layer "ground" has 16x8 tiles`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := sceneformat.Parse(fmt.Appendf(nil, gridScene, tc.fields, tc.tw, tc.th, tc.tileset))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			_, err = sceneformat.Build(doc, assets)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Build error = %v, want error containing %q", err, tc.want)
+			}
+		})
+	}
 
 	t.Run("missing layer", func(t *testing.T) {
 		doc, err := sceneformat.Parse([]byte(`version: 2
