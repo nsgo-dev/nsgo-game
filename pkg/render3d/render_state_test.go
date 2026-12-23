@@ -3,6 +3,7 @@ package render3d_test
 import (
 	"encoding/binary"
 	"errors"
+	"image"
 	"image/color"
 	"math"
 	"os"
@@ -905,5 +906,158 @@ struct VertexIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @
 	corner := sr.Image().RGBAAt(1, 1)
 	if corner.R > 4 || corner.B < 250 {
 		t.Fatalf("Draw 2 inherited stale BlendConstant: corner = %v, want pure blue (0,0,255)", corner)
+	}
+}
+
+// TestLitPBRInstancedMorphFlatShadingAndDitheringMatchLitPBR draws the same quad through NewLitPBRInstancedMorphPipeline and NewLitPBRPipelineWithOptions and checks that PBRMaterial.FlatShading and PBRMaterial.Dithering change the instanced-morph output exactly as they change the shared lit PBR path's.
+func TestLitPBRInstancedMorphFlatShadingAndDitheringMatchLitPBR(t *testing.T) {
+	const w, h = 64, 64
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+	sc := core.NewRoot(core.RootOptions{})
+	defer sc.Dispose()
+
+	camBuf, err := render3d.NewCameraBuffer(sc, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	camBuf.Write(orthoTestCamera())
+	sideLight, err := render3d.NewLightBuffer(sc, dev, render3d.LightRig{
+		Directional: []render3d.DirectionalLight{{Direction: math3d.Vec3{X: -0.6, Z: -0.8}, Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 2}},
+	}, render3d.LightBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewLightBuffer(side): %v", err)
+	}
+	darkLight, err := render3d.NewLightBuffer(sc, dev, render3d.LightRig{}, render3d.LightBufferOptions{})
+	if err != nil {
+		t.Fatalf("NewLightBuffer(dark): %v", err)
+	}
+	drawBuf, err := render3d.NewPBRDrawBuffer(sc, dev, nil, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), render3d.PBRMaterial{Alpha: 1}), false)
+	if err != nil {
+		t.Fatalf("NewPBRDrawBuffer: %v", err)
+	}
+
+	// Vertex normals diverge across a planar quad, so smooth shading varies from left to right and flat shading does not.
+	quad := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: -1, Y: -1}, {X: 1, Y: -1}, {X: 1, Y: 1}, {X: -1, Y: 1}},
+		Normals: []math3d.Vec3{
+			math3d.Vec3{X: -0.9, Z: 0.4}.Norm(),
+			math3d.Vec3{X: 0.9, Z: 0.4}.Norm(),
+			math3d.Vec3{X: 0.9, Z: 0.4}.Norm(),
+			math3d.Vec3{X: -0.9, Z: 0.4}.Norm(),
+		},
+		UVs:     []math3d.Vec2{{Y: 1}, {X: 1, Y: 1}, {X: 1}, {}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}
+	refMesh, err := render3d.UploadMesh(sc, dev, quad, render3d.MeshUpload{})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	inst, err := render3d.NewInstancedMorphMesh(sc, dev, render3d.MorphMesh{Base: quad}, render3d.InstancedMorphOptions{})
+	if err != nil {
+		t.Fatalf("NewInstancedMorphMesh: %v", err)
+	}
+	if err := inst.SetInstances([]math3d.Mat4{math3d.Mat4Identity()}, []core.Color{core.RGB(0xffffff)}, nil, nil); err != nil {
+		t.Fatalf("SetInstances: %v", err)
+	}
+	if _, err := inst.Update(dev); err != nil {
+		t.Fatalf("inst.Update: %v", err)
+	}
+	instPipe, err := render3d.NewLitPBRInstancedMorphPipeline(sc, dev, camBuf.Layout(), sideLight.Layout(), drawBuf.Layout(), inst.Layout(), render3d.MorphPipelineOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewLitPBRInstancedMorphPipeline: %v", err)
+	}
+	refPipe, err := render3d.NewLitPBRPipelineWithOptions(sc, dev, camBuf.Layout(), sideLight.Layout(), drawBuf.Layout(), render3d.LitPBRPipelineOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewLitPBRPipelineWithOptions: %v", err)
+	}
+
+	render := func(instanced bool, lights *render3d.GPULightBuffer, mat render3d.PBRMaterial) *image.RGBA {
+		drawBuf.Write(dev, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), mat))
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		pass.SetBindGroup(render3d.LightGroup, lights.BindGroup())
+		pass.SetBindGroup(render3d.PBRDrawGroup, drawBuf.BindGroup())
+		if instanced {
+			pass.SetPipeline(instPipe)
+			inst.Draw(pass, render3d.LitPBRMorphGroup)
+		} else {
+			pass.SetPipeline(refPipe)
+			refMesh.Draw(pass)
+		}
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		return sr.Image()
+	}
+
+	lit := render3d.PBRMaterial{BaseColor: math3d.Vec3{X: 1, Y: 1, Z: 1}, Alpha: 1, Roughness: 1}
+	flat := lit
+	flat.FlatShading = true
+	for _, tc := range []struct {
+		name      string
+		instanced bool
+	}{{"lit_pbr", false}, {"lit_pbr_instanced_morph", true}} {
+		smooth := render(tc.instanced, sideLight, lit)
+		sL, sR := smooth.RGBAAt(w/4, h/2), smooth.RGBAAt(3*w/4, h/2)
+		if absDiffU8(sL.R, sR.R) < 15 {
+			t.Errorf("%s smooth shading should vary across the quad: left=%v right=%v", tc.name, sL, sR)
+		}
+		flatImg := render(tc.instanced, sideLight, flat)
+		fL, fR := flatImg.RGBAAt(w/4, h/2), flatImg.RGBAAt(3*w/4, h/2)
+		if absDiffU8(fL.R, fR.R) > 3 {
+			t.Errorf("%s FlatShading should be uniform across the planar quad: left=%v right=%v", tc.name, fL, fR)
+		}
+	}
+	refFlat := render(false, sideLight, flat).RGBAAt(w/2, h/2)
+	instFlat := render(true, sideLight, flat).RGBAAt(w/2, h/2)
+	if absDiffU8(refFlat.R, instFlat.R) > 3 || absDiffU8(refFlat.G, instFlat.G) > 3 || absDiffU8(refFlat.B, instFlat.B) > 3 {
+		t.Errorf("instanced morph FlatShading = %v, want lit PBR's %v", instFlat, refFlat)
+	}
+
+	// A dark emissive gray sits between two 8-bit levels, so the debanding noise moves some pixels to the next level.
+	dark := render3d.PBRMaterial{Alpha: 1, Roughness: 1, Emissive: math3d.Vec3{X: 0.05, Y: 0.05, Z: 0.05}}
+	dithered := dark
+	dithered.Dithering = true
+	pixels := func(img *image.RGBA) []color.RGBA {
+		out := make([]color.RGBA, 0, w*h)
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				out = append(out, img.RGBAAt(x, y))
+			}
+		}
+		return out
+	}
+	refDith := pixels(render(false, darkLight, dithered))
+	instPlain := pixels(render(true, darkLight, dark))
+	instDith := pixels(render(true, darkLight, dithered))
+	changed, mismatched := 0, 0
+	for i := range instDith {
+		if instDith[i] != instPlain[i] {
+			changed++
+		}
+		if absDiffU8(instDith[i].R, refDith[i].R) > 1 || absDiffU8(instDith[i].G, refDith[i].G) > 1 || absDiffU8(instDith[i].B, refDith[i].B) > 1 {
+			mismatched++
+		}
+	}
+	if changed == 0 {
+		t.Errorf("instanced morph Dithering left every pixel unchanged")
+	}
+	if mismatched != 0 {
+		t.Errorf("instanced morph Dithering differs from lit PBR's at %d of %d pixels", mismatched, len(instDith))
 	}
 }
