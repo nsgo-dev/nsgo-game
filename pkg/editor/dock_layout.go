@@ -41,6 +41,7 @@ const (
 	PanelViewport     = "viewport"
 	PanelSceneTree    = "scene_tree"
 	PanelLayers       = "layers"
+	PanelWorldLayers  = "world_layers"
 	PanelAssets       = "assets"
 	PanelFiles        = "files"
 	PanelLibrary      = "library"
@@ -167,6 +168,7 @@ var builtinPanelSpecs = []builtinPanelSpec{
 	{key: PanelViewport, title: "Viewport", titleKey: "panel.viewport", defaultDock: DockLeft, persistent: true, closable: false},
 	{key: PanelSceneTree, title: "Scene", titleKey: "panel.sceneTree", defaultDock: DockLeft, persistent: true, closable: true},
 	{key: PanelLayers, title: "Layers", titleKey: "panel.layers", defaultDock: DockLeft, persistent: false, closable: true},
+	{key: PanelWorldLayers, title: "World Layers", titleKey: "panel.worldLayers", defaultDock: DockLeft, persistent: false, closable: true},
 	{key: PanelAssets, title: "Assets", titleKey: "panel.assets", defaultDock: DockLeft, persistent: false, closable: true},
 	{key: PanelFiles, title: "Files", titleKey: "panel.files", defaultDock: DockLeft, persistent: false, closable: true},
 	{key: PanelLibrary, title: "Library", titleKey: "panel.library", defaultDock: DockLeft, persistent: false, closable: true},
@@ -1058,7 +1060,7 @@ type dockLayoutState struct {
 
 func isAuxiliaryPanel(key string) bool {
 	switch key {
-	case PanelLayers, PanelAssets, PanelFiles, PanelLibrary:
+	case PanelLayers, PanelWorldLayers, PanelAssets, PanelFiles, PanelLibrary:
 		return true
 	default:
 		return false
@@ -1069,6 +1071,8 @@ func (e *Editor) auxiliaryPanelOpen(key string) bool {
 	switch key {
 	case PanelLayers:
 		return e.LayersPanelOpen()
+	case PanelWorldLayers:
+		return e.WorldLayersPanelOpen()
 	case PanelAssets:
 		return e.AssetBrowserOpen()
 	case PanelFiles:
@@ -1088,7 +1092,7 @@ func preferredLeftColumnWidth(n dock.Node) core.Points {
 			}
 		}
 		for _, k := range n.Panels {
-			if k == PanelLayers {
+			if k == PanelLayers || k == PanelWorldLayers {
 				return defaultLayersSize
 			}
 		}
@@ -1265,6 +1269,7 @@ func (e *Editor) applyLoadedLayoutFile(f *LayoutFile) {
 		return open
 	}
 	e.layersPanelOpen = auxOpen(PanelLayers)
+	e.worldLayersPanelOpen = auxOpen(PanelWorldLayers)
 	e.assetBrowserOpen = auxOpen(PanelAssets)
 	e.fileBrowserOpen = auxOpen(PanelFiles)
 	e.libraryPanelOpen = auxOpen(PanelLibrary)
@@ -1354,6 +1359,7 @@ func (e *Editor) ResetLayout() {
 	e.dock.lastAvailable = nil
 	e.dock.lastSyncKey = ""
 	e.layersPanelOpen = false
+	e.worldLayersPanelOpen = false
 	e.assetBrowserOpen = false
 	e.fileBrowserOpen = false
 	e.libraryPanelOpen = false
@@ -1618,6 +1624,8 @@ func (e *Editor) setToggleablePanelOpen(key string, open bool) {
 	switch key {
 	case PanelLayers:
 		e.SetLayersPanelOpen(open)
+	case PanelWorldLayers:
+		e.SetWorldLayersPanelOpen(open)
 	case PanelAssets:
 		e.SetAssetBrowserOpen(open)
 	case PanelFiles:
@@ -1907,6 +1915,9 @@ func (e *Editor) availablePanels() map[string]bool {
 	if e.LayersPanelOpen() {
 		avail[PanelLayers] = true
 	}
+	if e.WorldLayersPanelOpen() {
+		avail[PanelWorldLayers] = true
+	}
 	if e.AssetBrowserOpen() {
 		avail[PanelAssets] = true
 	}
@@ -2124,7 +2135,7 @@ func (e *Editor) ensurePanelInBlueprint(key string) {
 		} else {
 			e.dock.blueprint.Left.Root = insertSplitOrTab(e.dock.blueprint.Left.Root, key, base.Horizontal, true, defaultSceneColSize)
 		}
-	case PanelLayers:
+	case PanelLayers, PanelWorldLayers:
 		if e.dock.blueprint.Left == nil {
 			e.dock.blueprint.Left = &dock.Region{Root: dock.Tabs(key), Size: defaultLayersSize}
 		} else {
@@ -2326,7 +2337,7 @@ func reinsertPreservedPanel(dst, old *dock.Layout, key string) {
 			if splitBesidePanel(&dst.Left.Root, PanelAssets, key, base.Vertical, 0) {
 				return
 			}
-		} else if key == PanelLayers {
+		} else if key == PanelLayers || key == PanelWorldLayers {
 			if splitBesidePanel(&dst.Left.Root, PanelSceneTree, key, base.Vertical, defaultLayersSize) {
 				return
 			}

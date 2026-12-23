@@ -78,6 +78,8 @@ type sceneTab struct {
 	locked               map[string]bool
 	layerLocked          map[string]bool
 	inspectLayer         bool
+	subLevels            *subLevelWorkspace
+	activeSubLevel       string
 	// placeholder is true only for a pristine untitled tab created automatically by New(nil, ...) or by closing the last open tab.
 	placeholder bool
 
@@ -203,6 +205,8 @@ func (e *Editor) syncActiveTab() {
 	t.locked = e.locked
 	t.layerLocked = e.layerLocked
 	t.inspectLayer = e.inspectLayer
+	t.subLevels = e.subLevels
+	t.activeSubLevel = e.activeSubLevel
 	t.liveYAMLValid = false
 	t.liveYAML = nil
 }
@@ -296,6 +300,8 @@ func (e *Editor) loadActiveTab() {
 	e.locked = t.locked
 	e.layerLocked = t.layerLocked
 	e.inspectLayer = t.inspectLayer
+	e.subLevels = t.subLevels
+	e.activeSubLevel = t.activeSubLevel
 }
 
 // resetTabsToActive discards all other tabs and makes the current Editor fields the sole open tab.
@@ -423,11 +429,14 @@ func (e *Editor) tabDirtyAt(index int) bool {
 		return false
 	}
 	if index == e.activeTab {
-		return e.SceneDirty()
+		return e.SceneDirty() || e.AnySubLevelDirty()
 	}
 	t := e.tabs[index]
 	if t.doc == nil {
 		return false
+	}
+	if t.subLevels.anyDirty() {
+		return true
 	}
 	data, err := sceneformat.Encode(t.doc)
 	return err != nil || !bytes.Equal(data, t.sceneSaved)
@@ -646,6 +655,9 @@ func (e *Editor) SaveTab(index int) error {
 		e.endGridMapStrokeForChange()
 		e.endTerrainStrokeForChange()
 		e.endScatter3DStrokeForChange()
+		if _, err := e.SaveDirtySubLevels(); err != nil {
+			return err
+		}
 		if !e.SceneDirty() && (e.OnSave != nil || e.FilePath == "" || fileExists(e.FilePath)) {
 			return nil
 		}
@@ -678,6 +690,9 @@ func (e *Editor) SaveTab(index int) error {
 	}
 
 	t := e.tabs[index]
+	if _, err := e.saveDirtySubLevelsIn(t.subLevels); err != nil {
+		return err
+	}
 	if !e.tabDirtyAt(index) && (t.onSave != nil || t.filePath == "" || fileExists(t.filePath)) {
 		return nil
 	}
@@ -1028,6 +1043,7 @@ func (e *Editor) activateNewTab(doc *sceneformat.SceneDoc, saved []byte, filePat
 	e.s3d.stale = true
 	e.keepTileInPalette()
 	e.syncScenePath()
+	e.syncSubLevels()
 	if e.Built == nil && e.BuildErr == nil {
 		e.Rebuild()
 	}

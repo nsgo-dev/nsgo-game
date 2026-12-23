@@ -182,6 +182,7 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 		varsByRoot:      make(map[string]*projectVars),
 		tagsByRoot:      make(map[string]*projectTags),
 		schedulesByRoot: make(map[string]*projectSchedules),
+		subLevelFiles:   make(map[string]bool),
 	}
 	var scenes, cutscenes, screens, goFiles, nonTestGoFiles, statesFiles, animGraphFiles, animFiles, particleFiles, particle3DFiles, effectFiles, soundFiles, musicFiles, labelStyleFiles, soundBlendFiles, varsFiles, eventFiles, tagsFiles, cuesFiles, scheduleFiles, wireFiles, spawnFiles, yarnFiles, gridMaps, terrains, foliages, voxelWorlds, lightmapFiles, tiledMaps, tilesets, yamlTilesets, ldtks, jsons, otherYAMLs, gameYAMLs []string
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
@@ -200,7 +201,7 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 		}
 		name := strings.ToLower(d.Name())
 		switch {
-		case strings.HasSuffix(name, ".scene.yaml"), strings.HasSuffix(name, ".scene.yml"):
+		case strings.HasSuffix(name, ".scene.yaml"), strings.HasSuffix(name, ".scene.yml"), strings.HasSuffix(name, ".layer.yaml"), strings.HasSuffix(name, ".layer.yml"):
 			scenes = append(scenes, p)
 		case strings.HasSuffix(name, ".tileset.yaml"), strings.HasSuffix(name, ".tileset.yml"):
 			yamlTilesets = append(yamlTilesets, p)
@@ -337,6 +338,7 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 	for _, p := range eventFiles {
 		c.checkMapEventFile(p)
 	}
+	c.collectSubLevelFiles(scenes)
 	for _, p := range scenes {
 		c.checkScene(p)
 	}
@@ -482,6 +484,8 @@ type checker struct {
 	schedulesByRoot map[string]*projectSchedules
 	// localeTables holds the parsed l10n YAML string tables discovered in each project root.
 	localeTables map[string]*projectLocales
+	// subLevelFiles marks scene files referenced as external World Layer / Sub-Level files (dataLayers[*].file) by another scene.
+	subLevelFiles map[string]bool
 	// curObjectFile and curObject tag scene-object problems recorded against curObjectFile with Object.
 	curObjectFile string
 	curObject     string

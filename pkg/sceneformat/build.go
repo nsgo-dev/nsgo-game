@@ -249,12 +249,13 @@ type BuiltScene struct {
 	// resolver is the AssetResolver Build received. Scene connection handlers use it when they spawn assets.
 	resolver AssetResolver
 	// Runtime data layer state and standalone blueprints.
-	dataLayerDecls      map[string]DataLayerDoc
-	dataLayerStates     map[string]DataLayerState
-	dataLayerOrder      []string
-	dataLayerBlueprints []dataLayerBlueprint
-	dataLayerOverrides  map[string]save.ObjectState
-	dataLayerHooks      []func() error
+	dataLayerDecls       map[string]DataLayerDoc
+	dataLayerStates      map[string]DataLayerState
+	dataLayerOrder       []string
+	dataLayerBlueprints  []dataLayerBlueprint
+	dataLayerOverrides   map[string]save.ObjectState
+	dataLayerConnections []ConnectionDoc
+	dataLayerHooks       []func() error
 
 	// Scene tile runtime instancing and SetTile synchronization state.
 	sceneTileResolver  AssetResolver
@@ -667,6 +668,7 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 			ld := &doc.Layers[i]
 			ld.Objects = built.prepareLayerDataLayerObjects(ld.Name, "", []string{"layers", smallItoa(i), "objects"}, ld.Objects, DataLayerActive)
 		}
+		built.prepareDataLayerConnections(doc)
 	}
 	if doc.BackgroundColor != "" {
 		c, err := csscolor.Parse(doc.BackgroundColor)

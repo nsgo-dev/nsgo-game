@@ -255,6 +255,22 @@ func (e *Editor) SetLayersPanelOpen(open bool) {
 	e.notify()
 }
 
+// WorldLayersPanelOpen reports whether the docked World Layers / Sub-Levels panel is open.
+func (e *Editor) WorldLayersPanelOpen() bool { return e != nil && e.worldLayersPanelOpen }
+
+// SetWorldLayersPanelOpen opens or closes the docked World Layers / Sub-Levels panel.
+func (e *Editor) SetWorldLayersPanelOpen(open bool) {
+	if e == nil || e.worldLayersPanelOpen == open {
+		return
+	}
+	e.worldLayersPanelOpen = open
+	if open {
+		delete(e.dock.hidden, PanelWorldLayers)
+		delete(e.dock.restoredAux, PanelWorldLayers)
+	}
+	e.notify()
+}
+
 // FileBrowserOpen reports whether the full Project Files browser panel is open.
 func (e *Editor) FileBrowserOpen() bool { return e != nil && e.fileBrowserOpen }
 

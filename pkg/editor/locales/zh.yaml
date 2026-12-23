@@ -3736,6 +3736,7 @@ strings:
   panel.terrain: 地形
   panel.tileset: 瓦片集
   panel.viewport: 视口
+  panel.worldLayers: 世界图层
   panel.yarn: Yarn 对话
   parameters.boundChip: 已绑定到参数 {name}；编辑将更新其默认值
   parameters.inheritedSection: 基础场景参数
@@ -6254,6 +6255,27 @@ strings:
   workspace.sceneErrorTitle: 无法打开场景
   workspace.searchFiles: 搜索文件
   workspace.startScreen: 开始界面
+  worldLayers.editorOnly: 仅编辑器
+  worldLayers.hide: 隐藏子关卡
+  worldLayers.hideNamed: 隐藏子关卡 {name}
+  worldLayers.load: 加载子关卡
+  worldLayers.loadNamed: 加载子关卡 {name}
+  worldLayers.lock: 锁定子关卡
+  worldLayers.lockNamed: 锁定子关卡 {name}
+  worldLayers.moveHere: 将选中项移至此处
+  worldLayers.moveToActive: 将选中项移至活动子关卡
+  worldLayers.persistent: 持久化根场景
+  worldLayers.rowLabel: 子关卡 {name}
+  worldLayers.save: 保存子关卡
+  worldLayers.saveDirty: 保存已修改的子关卡
+  worldLayers.setActive: 设为活动目标
+  worldLayers.show: 显示子关卡
+  worldLayers.showNamed: 显示子关卡 {name}
+  worldLayers.title: 世界图层
+  worldLayers.unload: 卸载子关卡
+  worldLayers.unloadNamed: 卸载子关卡 {name}
+  worldLayers.unlock: 解锁子关卡
+  worldLayers.unlockNamed: 解锁子关卡 {name}
   yarn.addPassage: + 段落
   yarn.body: 对话正文
   yarn.meta: · {passages} 个段落

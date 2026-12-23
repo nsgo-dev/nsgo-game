@@ -69,7 +69,7 @@ func (e *Editor) hasDirtyDocuments() bool {
 	if e == nil {
 		return false
 	}
-	return e.AnySceneDirty() || e.ProjectDirty() || e.GridMapDirty() || e.TerrainDirty() || e.RoomsDirty() || e.TilesetDirty() || e.LocalizationDirty() || e.ClipDirty() || e.CutsceneDirty() || e.DataTableDirty() || e.RigDirty() || e.MaterialDirty() || e.AnimGraphDirty() || e.BehaviorTreeDirty() || e.YarnDirty() || e.Particles3DDirty() || e.hasDirtyKeptStagedFiles()
+	return e.AnySceneDirty() || e.AnySubLevelDirty() || e.ProjectDirty() || e.GridMapDirty() || e.TerrainDirty() || e.RoomsDirty() || e.TilesetDirty() || e.LocalizationDirty() || e.ClipDirty() || e.CutsceneDirty() || e.DataTableDirty() || e.RigDirty() || e.MaterialDirty() || e.AnimGraphDirty() || e.BehaviorTreeDirty() || e.YarnDirty() || e.Particles3DDirty() || e.hasDirtyKeptStagedFiles()
 }
 
 // HasUnsavedChanges reports whether any open scene tab, the shared project, GridMap, terrain, room map, tileset, localization workspace, animation clip, cutscene, data table, skeletal rig, material, or kept multi-file agent turn file has edits that are not saved (or an active failed save), which switching projects or quitting would lose.
@@ -343,12 +343,16 @@ func (e *Editor) Save() error {
 	if err != nil {
 		return err
 	}
+	subLevelsSaved, err := e.SaveDirtySubLevels()
+	if err != nil {
+		return err
+	}
 	if !e.SceneDirty() && (e.OnSave != nil || e.FilePath == "" || fileExists(e.FilePath)) {
 		// Rewriting an unedited scene would only drop its comments and hand-kept layout.
 		if e.RoomsDirty() {
 			return ErrNoRoomsFile
 		}
-		if projectSaved || gridMapSaved || terrainSaved || roomsSaved || materialSaved || nodeGraphSaved || stagedSaved {
+		if projectSaved || gridMapSaved || terrainSaved || roomsSaved || materialSaved || nodeGraphSaved || stagedSaved || subLevelsSaved > 0 {
 			e.RefreshChangesCount()
 			e.recordSaveSucceeded()
 			e.notify()

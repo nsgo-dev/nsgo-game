@@ -1868,7 +1868,7 @@ func (e *Editor) liveResolver() sceneformat.AssetResolver {
 	if e == nil {
 		return nil
 	}
-	hasOpenScene := e.hasOpenProjectSceneTab()
+	hasOpenScene := e.hasOpenProjectSceneTab() || e.hasSubLevels()
 	if e.Resolver == nil && !e.TilesetOpen() && !hasOpenScene {
 		return nil
 	}
@@ -1919,6 +1919,9 @@ func (r *liveTilesetResolver) Image(p string) (core.ImageSource, error) {
 }
 
 func (r *liveTilesetResolver) Scene(p string) (*sceneformat.SceneDoc, error) {
+	if doc, ok := r.ed.subLevelDocForFile(p); ok {
+		return doc, nil
+	}
 	if doc := r.ed.liveOpenSceneDoc(p); doc != nil {
 		return doc, nil
 	}
