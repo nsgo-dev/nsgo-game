@@ -1,6 +1,7 @@
 package scenemodel_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -308,4 +309,32 @@ layers:
 			t.Fatalf("PrepareScene err = %v, want shaderParams.float.gain range error", err)
 		}
 	})
+}
+
+func TestNodeMaterialBoolParamErrorsNameBoolKind(t *testing.T) {
+	mfs := fstest.MapFS{
+		"materials/tint.shadergraph.yaml": {Data: []byte(testUnlitNodeGraphYAML)},
+		"materials/tint.material.yaml":    {Data: []byte("type: material\nversion: 1\nshaderGraph: materials/tint.shadergraph.yaml\n")},
+	}
+	scene := "version: 4\nlayers:\n  - name: w\n    objects:\n      - id: a\n        mesh: box\n        material: materials/tint.material.yaml\n"
+	doc, err := sceneformat.Parse([]byte(scene))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode(""), scenemodel.NewAssets(mfs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = built.SetShaderParam("a", "primary", true)
+	if !errors.Is(err, scenemodel.ErrUnknownShaderParam) || !strings.Contains(err.Error(), `a bool parameter "primary"`) {
+		t.Fatalf("SetShaderParam(primary, true) err = %v, want ErrUnknownShaderParam naming a bool parameter", err)
+	}
+	doc, err = sceneformat.Parse([]byte(scene + "        shaderParams:\n          bool:\n            primary: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = scenemodel.Build(doc, scene3d.NewNode(""), scenemodel.NewAssets(mfs))
+	if err == nil || !strings.Contains(err.Error(), `a bool parameter "primary"`) {
+		t.Fatalf("Build with shaderParams.bool.primary err = %v, want it to name a bool parameter", err)
+	}
 }

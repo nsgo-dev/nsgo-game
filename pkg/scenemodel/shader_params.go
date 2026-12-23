@@ -25,7 +25,16 @@ type partShaderInstance struct {
 // shaderParamKinds is a set of parameter kinds, one bit per kind.
 type shaderParamKinds uint32
 
+// shaderParamKindBool is the kind of a shaderParams.bool value, which only shader graph materials declare; it is kept apart from render3d.ParamBool so a custom shader's bool parameter is not overridden per object.
 const shaderParamKindBool render3d.ShaderParamKind = 30
+
+// shaderParamKindName names kind in error messages.
+func shaderParamKindName(kind render3d.ShaderParamKind) string {
+	if kind == shaderParamKindBool {
+		return "bool"
+	}
+	return kind.String()
+}
 
 func (k shaderParamKinds) has(kind render3d.ShaderParamKind) bool { return k&(1<<kind) != 0 }
 
@@ -202,7 +211,7 @@ func validateObjectShaderParams(o *sceneformat.ObjectDoc, ds []*Drawable) error 
 	addShaderParamKinds(kinds, ds)
 	for _, e := range shaderParamEntries(o.ShaderParams) {
 		if !kinds[e.name].has(e.kind) {
-			return &objectFieldError{field: "shaderParams", path: []string{e.key, e.name}, err: fmt.Errorf("shaderParams.%s.%s: no custom shader material of object %q declares a %s parameter %q", e.key, e.name, o.ID, e.kind, e.name)}
+			return &objectFieldError{field: "shaderParams", path: []string{e.key, e.name}, err: fmt.Errorf("shaderParams.%s.%s: no custom shader material of object %q declares a %s parameter %q", e.key, e.name, o.ID, shaderParamKindName(e.kind), e.name)}
 		}
 	}
 	return nil
@@ -289,7 +298,7 @@ func (b *Built) SetShaderParam(object, name string, v any) error {
 		return err
 	}
 	if !b.objectShaderParamKinds(doc)[name].has(kind) {
-		return fmt.Errorf("%w: no custom shader material of object %q declares a %s parameter %q", ErrUnknownShaderParam, object, kind, name)
+		return fmt.Errorf("%w: no custom shader material of object %q declares a %s parameter %q", ErrUnknownShaderParam, object, shaderParamKindName(kind), name)
 	}
 	if doc.ShaderParams == nil {
 		doc.ShaderParams = &sceneformat.ShaderParamsDoc{}
