@@ -63,6 +63,8 @@ type ExportOptions struct {
 	KeepNodes func(*scene3d.Node) bool
 	// KeepSkeleton exports every node of each exported skin's skeleton as KeepNodes exports a kept node, not only its joints, so a skin listing a subset of a skeleton's joints (a skeleton LOD that drops finger, face or twist joints) writes the same hierarchy as the full skin while the glTF skin still lists only the subset. The skeleton is the nearest common ancestor of the skin's joints and every node under it; when that ancestor is a Built.Layers node, the parent of an export root, or above either, it is each joint and every node under it instead. Hidden skeleton nodes are kept only with IncludeHidden or NodeVisibility, and disabled ones only with IncludeHidden, while the joints themselves are always exported.
 	KeepSkeleton bool
+	// Physics writes KHR_physics_rigid_bodies and KHR_implicit_shapes for the scene's 3D physics components (body3d, collider3d, trigger3d, and joint3d) on their nodes, exporting those nodes and their ancestors. Physics features the extensions cannot express are recorded in Report.Skipped. Without it, physics components are not exported and output is unchanged.
+	Physics bool
 }
 
 // WeightFormat is the component type [ExportGLB] writes WEIGHTS_0 with.
@@ -535,6 +537,7 @@ type glbExporter struct {
 	layerTree map[*scene3d.Node]layerTreeName
 	// instanceCache holds the EXT_mesh_gpu_instancing extension object written for each Instances, so a drawable's coarser LOD nodes share its accessors.
 	instanceCache map[*Instances]map[string]any
+	physics       *glbPhysicsExporter
 
 	report ExportReport
 }
@@ -647,6 +650,9 @@ func (e *glbExporter) build() error {
 	if err := e.exportAnimations(); err != nil {
 		return err
 	}
+	if err := e.exportPhysics(); err != nil {
+		return err
+	}
 
 	e.recordSkippedSceneObjects()
 	e.align4()
@@ -703,6 +709,14 @@ func (e *glbExporter) write(w io.Writer) error {
 			variants[i] = exportGLTFVariant{Name: v.Name, Extras: v.Extras}
 		}
 		root.Extensions = withExtension(root.Extensions, extMaterialsVariants, exportGLTFVariants{Variants: variants})
+	}
+	if e.physics != nil {
+		if len(e.physics.shapes) > 0 {
+			root.Extensions = withExtension(root.Extensions, gltf.ExtImplicitShapes, exportGLTFImplicitShapes{Shapes: e.physics.shapes})
+		}
+		if e.physics.hasRootData() {
+			root.Extensions = withExtension(root.Extensions, gltf.ExtPhysicsRigidBodies, e.physics.rootExtension())
+		}
 	}
 	if e.bin.Len() > 0 {
 		root.Buffers = []exportGLTFBuffer{{ByteLength: e.bin.Len()}}
@@ -1042,6 +1056,9 @@ func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.No
 				required = append(required, ch.Node)
 			}
 		}
+	}
+	if e.opts.Physics {
+		e.preparePhysicsNodes(&required)
 	}
 	required = e.keepNodes(roots, required)
 	if len(required) == 0 {

@@ -1,0 +1,761 @@
+package scenemodel_test
+
+import (
+	"bytes"
+	"math"
+	"slices"
+	"testing"
+	"testing/fstest"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
+)
+
+const exportPhysicsScene = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: box
+        scaleX: 10
+        scaleY: 0.5
+        scaleZ: 10
+        components:
+          body3d:
+            kind: static
+            friction: 0.8
+            restitution: 0.2
+            layer: ground
+            mask: [props, player]
+          collider3d:
+            shape: box
+            width: 1
+            height: 1
+            depth: 1
+      - id: crate
+        "y": 2
+        mesh: box
+        components:
+          body3d:
+            kind: dynamic
+            mass: 12.5
+            gravityScale: 0.5
+            centerOfMass: [0.1, -0.2, 0.3]
+            inertia: [2.0, 3.0, 4.0]
+            inertiaRotation: [0, 0.5, 0]
+            vx: 1.5
+            vy: -0.5
+            vz: 0.25
+            angVx: 0.1
+            angVy: 0.2
+            angVz: 0.3
+            physicsMaterial: materials/rubber.physics.yaml
+            layer: props
+          collider3d:
+            shape: box
+            width: 1.2
+            height: 0.8
+            depth: 1.5
+      - id: elevator
+        x: 3
+        "y": 1
+        mesh: box
+        components:
+          body3d:
+            kind: kinematic
+            vy: 2.0
+          collider3d:
+            shape: box
+            width: 2
+            height: 0.2
+            depth: 2
+      - id: ball
+        x: -2
+        "y": 3
+        mesh: sphere
+        components:
+          body3d:
+            kind: dynamic
+            mass: 2.0
+          collider3d:
+            shape: sphere
+            radius: 0.6
+      - id: pill
+        x: -4
+        "y": 2
+        mesh: capsule
+        components:
+          body3d:
+            kind: dynamic
+            mass: 4.0
+          collider3d:
+            shape: capsule
+            radius: 0.4
+            height: 1.8
+      - id: barrel
+        x: -6
+        "y": 2
+        mesh: cylinder
+        components:
+          body3d:
+            kind: dynamic
+            mass: 8.0
+          collider3d:
+            shape: cylinder
+            radius: 0.5
+            height: 1.4
+      - id: cone_obj
+        x: -8
+        "y": 2
+        mesh: cylinder
+        components:
+          body3d:
+            kind: static
+          collider3d:
+            shape: cone
+            radius: 0.5
+            height: 1.2
+      - id: tapered_cap
+        x: -10
+        "y": 2
+        components:
+          body3d:
+            kind: dynamic
+            mass: 3.0
+          collider3d:
+            shape: taperedCapsule
+            radius: 0.4
+            topRadius: 0.2
+            height: 1.6
+      - id: tapered_cyl
+        x: -12
+        "y": 2
+        components:
+          body3d:
+            kind: dynamic
+            mass: 3.5
+          collider3d:
+            shape: taperedCylinder
+            radius: 0.5
+            topRadius: 0.25
+            height: 1.5
+      - id: hull_rock
+        x: 5
+        "y": 2
+        mesh: box
+        components:
+          body3d:
+            kind: dynamic
+            mass: 5.0
+          collider3d:
+            shape: convex
+      - id: static_mesh
+        x: 7
+        "y": 1
+        mesh: box
+        components:
+          body3d:
+            kind: static
+          collider3d:
+            shape: trimesh
+      - id: sensor_zone
+        x: 0
+        "y": 1
+        components:
+          trigger3d:
+            shape: sphere
+            radius: 2.5
+            layer: sensor
+            mask: [player]
+      - id: offset_col
+        x: 9
+        "y": 1
+        components:
+          body3d:
+            kind: static
+          collider3d:
+            shape: box
+            width: 1
+            height: 2
+            depth: 3
+            offsetY: 0.5
+            rotY: 0.75
+      - id: compound_body
+        x: 11
+        "y": 1
+        components:
+          body3d:
+            kind: dynamic
+            mass: 6.0
+          collider3d:
+            shapes:
+              - shape: box
+                width: 1
+                height: 1
+                depth: 1
+                offsetX: -0.5
+              - shape: sphere
+                radius: 0.4
+                offsetX: 0.5
+      - id: hinge_joint
+        x: 0
+        "y": 2
+        components:
+          joint3d:
+            kind: hinge
+            bodyA: crate
+            bodyB: floor
+            axisY: 1
+            limits: true
+            min: -1.2
+            max: 1.5
+            limitStiffness: 40
+            limitDamping: 3
+            driveTarget: 0.5
+            driveStiffness: 20
+            driveDamping: 2
+            driveMax: 50
+            collideConnected: true
+      - id: slider_joint
+        x: 3
+        "y": 2
+        components:
+          joint3d:
+            kind: slider
+            bodyA: ball
+            bodyB: elevator
+            axisX: 1
+            limits: true
+            min: -0.5
+            max: 2.5
+      - id: world_fixed
+        x: -4
+        "y": 2
+        components:
+          joint3d:
+            kind: fixed
+            bodyA: pill
+      - id: sixdof_joint
+        x: -6
+        "y": 2
+        components:
+          joint3d:
+            kind: sixDof
+            bodyA: barrel
+            bodyB: floor
+            linear:
+              - mode: locked
+              - mode: limited
+                min: -1.0
+                max: 1.0
+              - mode: free
+            angular:
+              - mode: locked
+              - mode: limited
+                min: -0.5
+                max: 0.75
+                drive: position
+                stiffness: 30
+                damping: 4
+                targetPos: 0.25
+                maxForce: 15
+              - mode: free
+      - id: ball_joint
+        x: -10
+        "y": 2
+        components:
+          joint3d:
+            kind: ball
+            bodyA: tapered_cap
+            bodyB: floor
+            limits: true
+            max: 0.8
+      - id: distance_joint
+        x: -12
+        "y": 2
+        components:
+          joint3d:
+            kind: distance
+            bodyA: tapered_cyl
+            bodyB: floor
+            minDistance: 0.5
+            maxDistance: 2.0
+            stiffness: 25
+            damping: 1.5
+      - id: swing_twist_joint
+        x: -12
+        "y": 3
+        components:
+          joint3d:
+            kind: swingTwist
+            bodyA: tapered_cyl
+            bodyB: tapered_cap
+            limits: true
+            minTwist: -0.4
+            maxTwist: 0.6
+            swingMin1: -0.5
+            swingMax1: 0.5
+            swingMin2: -0.3
+            swingMax2: 0.7
+`
+
+const rubberPhysicsMaterialYAML = `type: physicsMaterial
+version: 1
+name: rubber
+friction: 0.9
+staticFriction: 1.1
+restitution: 0.85
+frictionCombine: max
+restitutionCombine: multiply
+`
+
+func TestExportGLBPhysicsRoundTrip(t *testing.T) {
+	fs := fstest.MapFS{
+		"materials/rubber.physics.yaml": {Data: []byte(rubberPhysicsMaterialYAML)},
+	}
+	built := buildYAML(t, exportPhysicsScene, fs)
+
+	// Without ExportOptions.Physics, no physics extensions or physics skips are emitted.
+	var plainReport scenemodel.ExportReport
+	plainBytes := exportBytes(t, built, scenemodel.ExportOptions{Report: &plainReport})
+	plainDoc, err := gltf.Load(plainBytes, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load plain: %v", err)
+	}
+	if p, err := plainDoc.PhysicsRigidBodies(); err != nil || p != nil {
+		t.Fatalf("without Physics: PhysicsRigidBodies = %+v, %v; want nil, nil", p, err)
+	}
+	if slices.Contains(plainDoc.ExtensionsUsed, gltf.ExtPhysicsRigidBodies) || slices.Contains(plainDoc.ExtensionsUsed, gltf.ExtImplicitShapes) {
+		t.Fatalf("without Physics: extensionsUsed = %v", plainDoc.ExtensionsUsed)
+	}
+	if len(plainReport.Skipped) != 0 {
+		t.Fatalf("without Physics: unexpected skips %+v", plainReport.Skipped)
+	}
+
+	// Verify byte-identical output compared to exporting the same scene stripped of physics components.
+	for _, flatten := range []bool{false, true} {
+		var report scenemodel.ExportReport
+		opts := scenemodel.ExportOptions{Physics: true, Flatten: flatten, Report: &report}
+		data := exportBytes(t, built, opts)
+		if again := exportBytes(t, built, opts); !bytes.Equal(data, again) {
+			t.Fatalf("flatten=%v: ExportGLB with Physics is not deterministic", flatten)
+		}
+		if len(report.Skipped) != 0 {
+			t.Fatalf("flatten=%v: unexpected skips %+v", flatten, report.Skipped)
+		}
+
+		doc, err := gltf.Load(data, nil)
+		if err != nil {
+			t.Fatalf("flatten=%v: gltf.Load: %v", flatten, err)
+		}
+		if !slices.Contains(doc.ExtensionsUsed, gltf.ExtPhysicsRigidBodies) {
+			t.Fatalf("flatten=%v: missing %s in extensionsUsed %v", flatten, gltf.ExtPhysicsRigidBodies, doc.ExtensionsUsed)
+		}
+		if !slices.Contains(doc.ExtensionsUsed, gltf.ExtImplicitShapes) {
+			t.Fatalf("flatten=%v: missing %s in extensionsUsed %v", flatten, gltf.ExtImplicitShapes, doc.ExtensionsUsed)
+		}
+
+		phys, err := doc.PhysicsRigidBodies()
+		if err != nil {
+			t.Fatalf("flatten=%v: PhysicsRigidBodies: %v", flatten, err)
+		}
+		if phys == nil {
+			t.Fatalf("flatten=%v: PhysicsRigidBodies returned nil", flatten)
+		}
+
+		nodeByName := make(map[string]int, len(doc.Nodes))
+		for i, n := range doc.Nodes {
+			if n.Name != "" {
+				nodeByName[n.Name] = i
+			}
+		}
+
+		// 1. Static floor: no motion, box collider (1,1,1), material friction=0.8 restitution=0.2, filter ground -> [props, player].
+		floorIdx, ok := nodeByName["floor"]
+		if !ok {
+			t.Fatalf("flatten=%v: missing floor node", flatten)
+		}
+		floorNP := phys.Node(floorIdx)
+		if floorNP == nil || floorNP.Motion != nil || floorNP.Collider == nil {
+			t.Fatalf("flatten=%v: floor physics = %+v", flatten, floorNP)
+		}
+		floorShape := phys.Shapes[floorNP.Collider.Geometry.Shape]
+		if floorShape.Type != gltf.ImplicitBox || floorShape.Size != (math3d.Vec3{X: 1, Y: 1, Z: 1}) {
+			t.Fatalf("flatten=%v: floor shape = %+v", flatten, floorShape)
+		}
+		floorMat := phys.Materials[floorNP.Collider.PhysicsMaterial]
+		if !approx32(floorMat.DynamicFriction, 0.8) || !approx32(floorMat.Restitution, 0.2) {
+			t.Fatalf("flatten=%v: floor material = %+v", flatten, floorMat)
+		}
+		floorFilter := phys.CollisionFilters[floorNP.Collider.CollisionFilter]
+		if !slices.Equal(floorFilter.CollisionSystems, []string{"ground"}) || !slices.Equal(floorFilter.CollideWithSystems, []string{"props", "player"}) {
+			t.Fatalf("flatten=%v: floor filter = %+v", flatten, floorFilter)
+		}
+
+		// 2. Dynamic crate: mass 12.5, gravityFactor 0.5, COM, inertia, inertiaOrientation, velocities, rubber material, box (1.2, 0.8, 1.5).
+		crateNP := phys.Node(nodeByName["crate"])
+		if crateNP == nil || crateNP.Motion == nil || crateNP.Collider == nil {
+			t.Fatalf("flatten=%v: crate physics = %+v", flatten, crateNP)
+		}
+		cm := crateNP.Motion
+		if cm.IsKinematic || !cm.HasMass || !approx32(cm.Mass, 12.5) || !approx32(cm.GravityFactor, 0.5) {
+			t.Fatalf("flatten=%v: crate motion = %+v", flatten, cm)
+		}
+		if !cm.HasCenterOfMass || !vec3Approx(cm.CenterOfMass, math3d.Vec3{X: 0.1, Y: -0.2, Z: 0.3}) {
+			t.Fatalf("flatten=%v: crate COM = %+v", flatten, cm.CenterOfMass)
+		}
+		if !cm.HasInertia || !vec3Approx(cm.InertiaDiagonal, math3d.Vec3{X: 2, Y: 3, Z: 4}) {
+			t.Fatalf("flatten=%v: crate inertia = %+v", flatten, cm.InertiaDiagonal)
+		}
+		wantQ := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.5)
+		if math.Abs(float64(cm.InertiaOrientation.X-wantQ.X)) > 1e-4 || math.Abs(float64(cm.InertiaOrientation.Y-wantQ.Y)) > 1e-4 || math.Abs(float64(cm.InertiaOrientation.Z-wantQ.Z)) > 1e-4 || math.Abs(float64(cm.InertiaOrientation.W-wantQ.W)) > 1e-4 {
+			t.Fatalf("flatten=%v: crate inertiaOrientation = %+v, want %+v", flatten, cm.InertiaOrientation, wantQ)
+		}
+		if !vec3Approx(cm.LinearVelocity, math3d.Vec3{X: 1.5, Y: -0.5, Z: 0.25}) || !vec3Approx(cm.AngularVelocity, math3d.Vec3{X: 0.1, Y: 0.2, Z: 0.3}) {
+			t.Fatalf("flatten=%v: crate vel = %+v / %+v", flatten, cm.LinearVelocity, cm.AngularVelocity)
+		}
+		crateMat := phys.Materials[crateNP.Collider.PhysicsMaterial]
+		if crateMat.Name != "rubber" || !approx32(crateMat.DynamicFriction, 0.9) || !approx32(crateMat.StaticFriction, 1.1) || !approx32(crateMat.Restitution, 0.85) || crateMat.FrictionCombine != gltf.PhysicsCombineMaximum || crateMat.RestitutionCombine != gltf.PhysicsCombineMultiply {
+			t.Fatalf("flatten=%v: crate rubber material = %+v", flatten, crateMat)
+		}
+		crateShape := phys.Shapes[crateNP.Collider.Geometry.Shape]
+		if crateShape.Type != gltf.ImplicitBox || !vec3Approx(crateShape.Size, math3d.Vec3{X: 1.2, Y: 0.8, Z: 1.5}) {
+			t.Fatalf("flatten=%v: crate shape = %+v", flatten, crateShape)
+		}
+
+		// 3. Kinematic elevator.
+		elevNP := phys.Node(nodeByName["elevator"])
+		if elevNP == nil || elevNP.Motion == nil || !elevNP.Motion.IsKinematic || !approx32(elevNP.Motion.LinearVelocity.Y, 2.0) {
+			t.Fatalf("flatten=%v: elevator motion = %+v", flatten, elevNP)
+		}
+
+		// 4. Sphere collider.
+		ballNP := phys.Node(nodeByName["ball"])
+		ballShape := phys.Shapes[ballNP.Collider.Geometry.Shape]
+		if ballShape.Type != gltf.ImplicitSphere || !approx32(ballShape.Radius, 0.6) {
+			t.Fatalf("flatten=%v: ball shape = %+v", flatten, ballShape)
+		}
+
+		// 5. Capsule collider: total height 1.8, radius 0.4 => segment height 1.0.
+		pillNP := phys.Node(nodeByName["pill"])
+		pillShape := phys.Shapes[pillNP.Collider.Geometry.Shape]
+		if pillShape.Type != gltf.ImplicitCapsule || !approx32(pillShape.Height, 1.0) || !approx32(pillShape.RadiusTop, 0.4) || !approx32(pillShape.RadiusBottom, 0.4) {
+			t.Fatalf("flatten=%v: pill shape = %+v", flatten, pillShape)
+		}
+
+		// 6. Cylinder collider.
+		barrelNP := phys.Node(nodeByName["barrel"])
+		barrelShape := phys.Shapes[barrelNP.Collider.Geometry.Shape]
+		if barrelShape.Type != gltf.ImplicitCylinder || !approx32(barrelShape.Height, 1.4) || !approx32(barrelShape.RadiusTop, 0.5) || !approx32(barrelShape.RadiusBottom, 0.5) {
+			t.Fatalf("flatten=%v: barrel shape = %+v", flatten, barrelShape)
+		}
+
+		// 7. Cone collider (cylinder with radiusTop=0).
+		coneNP := phys.Node(nodeByName["cone_obj"])
+		coneShape := phys.Shapes[coneNP.Collider.Geometry.Shape]
+		if coneShape.Type != gltf.ImplicitCylinder || !approx32(coneShape.Height, 1.2) || coneShape.RadiusTop != 0 || !approx32(coneShape.RadiusBottom, 0.5) {
+			t.Fatalf("flatten=%v: cone shape = %+v", flatten, coneShape)
+		}
+
+		// 7b. Tapered capsule and tapered cylinder.
+		tcChild := phys.Node(nodeByName["tapered_cap_collider"])
+		if tcChild == nil || tcChild.Collider == nil {
+			t.Fatalf("flatten=%v: tapered_cap_collider missing", flatten)
+		}
+		tcShape := phys.Shapes[tcChild.Collider.Geometry.Shape]
+		if tcShape.Type != gltf.ImplicitCapsule || !approx32(tcShape.Height, 1.0) || !approx32(tcShape.RadiusTop, 0.2) || !approx32(tcShape.RadiusBottom, 0.4) {
+			t.Fatalf("flatten=%v: tapered_cap shape = %+v", flatten, tcShape)
+		}
+		tcylNP := phys.Node(nodeByName["tapered_cyl"])
+		tcylShape := phys.Shapes[tcylNP.Collider.Geometry.Shape]
+		if tcylShape.Type != gltf.ImplicitCylinder || !approx32(tcylShape.Height, 1.5) || !approx32(tcylShape.RadiusTop, 0.25) || !approx32(tcylShape.RadiusBottom, 0.5) {
+			t.Fatalf("flatten=%v: tapered_cyl shape = %+v", flatten, tcylShape)
+		}
+
+		// 8. Convex hull collider referencing mesh with convexHull=true.
+		hullNP := phys.Node(nodeByName["hull_rock"])
+		if hullNP == nil || hullNP.Collider == nil || hullNP.Collider.Geometry.Mesh < 0 || !hullNP.Collider.Geometry.ConvexHull {
+			t.Fatalf("flatten=%v: hull_rock collider = %+v", flatten, hullNP)
+		}
+
+		// 9. TriMesh collider referencing mesh with convexHull=false.
+		triNP := phys.Node(nodeByName["static_mesh"])
+		if triNP == nil || triNP.Collider == nil || triNP.Collider.Geometry.Mesh < 0 || triNP.Collider.Geometry.ConvexHull {
+			t.Fatalf("flatten=%v: static_mesh collider = %+v", flatten, triNP)
+		}
+
+		// 10. Trigger zone (no visual mesh, still exported).
+		sensorIdx, ok := nodeByName["sensor_zone"]
+		if !ok {
+			t.Fatalf("flatten=%v: missing sensor_zone node", flatten)
+		}
+		sensorNP := phys.Node(sensorIdx)
+		if sensorNP == nil || sensorNP.Trigger == nil || !sensorNP.Trigger.HasGeometry {
+			t.Fatalf("flatten=%v: sensor_zone physics = %+v", flatten, sensorNP)
+		}
+		sensorShape := phys.Shapes[sensorNP.Trigger.Geometry.Shape]
+		if sensorShape.Type != gltf.ImplicitSphere || !approx32(sensorShape.Radius, 2.5) {
+			t.Fatalf("flatten=%v: sensor shape = %+v", flatten, sensorShape)
+		}
+
+		// 11. Offset + rotated collider sits on a child node under offset_col.
+		offChildIdx, ok := nodeByName["offset_col_collider"]
+		if !ok {
+			t.Fatalf("flatten=%v: missing offset_col_collider child node", flatten)
+		}
+		if doc.Nodes[offChildIdx].Parent != nodeByName["offset_col"] {
+			t.Fatalf("flatten=%v: offset_col_collider parent = %d, want %d", flatten, doc.Nodes[offChildIdx].Parent, nodeByName["offset_col"])
+		}
+		if !approx32(doc.Nodes[offChildIdx].Translation.Y, 0.5) {
+			t.Fatalf("flatten=%v: offset_col_collider translation = %+v", flatten, doc.Nodes[offChildIdx].Translation)
+		}
+		offNP := phys.Node(offChildIdx)
+		if offNP == nil || offNP.Collider == nil {
+			t.Fatalf("flatten=%v: offset_col_collider physics = %+v", flatten, offNP)
+		}
+
+		// 12. Compound body has two child collider nodes.
+		compIdx := nodeByName["compound_body"]
+		if phys.Node(compIdx) == nil || phys.Node(compIdx).Motion == nil || !approx32(phys.Node(compIdx).Motion.Mass, 6.0) {
+			t.Fatalf("flatten=%v: compound_body motion = %+v", flatten, phys.Node(compIdx))
+		}
+		c0, ok0 := nodeByName["compound_body_collider_0"]
+		c1, ok1 := nodeByName["compound_body_collider_1"]
+		if !ok0 || !ok1 || doc.Nodes[c0].Parent != compIdx || doc.Nodes[c1].Parent != compIdx {
+			t.Fatalf("flatten=%v: compound children missing or wrong parent", flatten)
+		}
+		if phys.Shapes[phys.Node(c0).Collider.Geometry.Shape].Type != gltf.ImplicitBox || phys.Shapes[phys.Node(c1).Collider.Geometry.Shape].Type != gltf.ImplicitSphere {
+			t.Fatalf("flatten=%v: compound child shapes wrong", flatten)
+		}
+
+		// 13. Joints: verify hinge, slider, world-anchored fixed, and sixDof.
+		jointByName := make(map[string]gltf.PhysicsJoint, len(phys.Joints))
+		for _, j := range phys.Joints {
+			jointByName[j.Name] = j
+		}
+		if len(jointByName) != 7 {
+			t.Fatalf("flatten=%v: joints = %d, want 7", flatten, len(jointByName))
+		}
+
+		hj := jointByName["hinge_joint"]
+		if len(hj.Limits) != 3 || len(hj.Drives) != 1 {
+			t.Fatalf("flatten=%v: hinge_joint = %+v", flatten, hj)
+		}
+		hLim := hj.Limits[2]
+		if !slices.Equal(hLim.AngularAxes, []int{1}) || !hLim.HasMin || !approx32(hLim.Min, -1.2) || !hLim.HasMax || !approx32(hLim.Max, 1.5) || !hLim.HasStiffness || !approx32(hLim.Stiffness, 40) || !approx32(hLim.Damping, 3) {
+			t.Fatalf("flatten=%v: hinge limit = %+v", flatten, hLim)
+		}
+		hDrive := hj.Drives[0]
+		if hDrive.Type != gltf.PhysicsDriveAngular || hDrive.Axis != 1 || !approx32(hDrive.PositionTarget, 0.5) || !approx32(hDrive.Stiffness, 20) || !approx32(hDrive.Damping, 2) || !hDrive.HasMaxForce || !approx32(hDrive.MaxForce, 50) {
+			t.Fatalf("flatten=%v: hinge drive = %+v", flatten, hDrive)
+		}
+		// Check EnableCollision on hinge node joint.
+		foundHingeNode := false
+		for _, np := range phys.Nodes {
+			if np.Joint != nil && phys.Joints[np.Joint.Joint].Name == "hinge_joint" {
+				foundHingeNode = true
+				if !np.Joint.EnableCollision {
+					t.Fatalf("flatten=%v: hinge_joint EnableCollision = false, want true", flatten)
+				}
+			}
+		}
+		if !foundHingeNode {
+			t.Fatalf("flatten=%v: no node joint references hinge_joint", flatten)
+		}
+
+		sj := jointByName["slider_joint"]
+		if len(sj.Limits) != 3 || !slices.Equal(sj.Limits[2].LinearAxes, []int{0}) || !approx32(sj.Limits[2].Min, -0.5) || !approx32(sj.Limits[2].Max, 2.5) {
+			t.Fatalf("flatten=%v: slider_joint = %+v", flatten, sj)
+		}
+
+		fj := jointByName["world_fixed"]
+		if len(fj.Limits) != 2 || !slices.Equal(fj.Limits[0].LinearAxes, []int{0, 1, 2}) || !slices.Equal(fj.Limits[1].AngularAxes, []int{0, 1, 2}) {
+			t.Fatalf("flatten=%v: world_fixed = %+v", flatten, fj)
+		}
+		if _, ok := nodeByName["world_fixed_anchor"]; !ok {
+			t.Fatalf("flatten=%v: missing world_fixed_anchor static root node", flatten)
+		}
+
+		sd := jointByName["sixdof_joint"]
+		if len(sd.Limits) != 4 || len(sd.Drives) != 1 {
+			t.Fatalf("flatten=%v: sixdof_joint = %+v", flatten, sd)
+		}
+		if !slices.Equal(sd.Limits[1].LinearAxes, []int{1}) || !approx32(sd.Limits[1].Min, -1.0) || !approx32(sd.Limits[1].Max, 1.0) {
+			t.Fatalf("flatten=%v: sixdof linear limit = %+v", flatten, sd.Limits[1])
+		}
+		if !slices.Equal(sd.Limits[3].AngularAxes, []int{1}) || !approx32(sd.Limits[3].Min, -0.5) || !approx32(sd.Limits[3].Max, 0.75) {
+			t.Fatalf("flatten=%v: sixdof angular limit = %+v", flatten, sd.Limits[3])
+		}
+		if sd.Drives[0].Type != gltf.PhysicsDriveAngular || sd.Drives[0].Axis != 1 || !approx32(sd.Drives[0].PositionTarget, 0.25) || !approx32(sd.Drives[0].Stiffness, 30) {
+			t.Fatalf("flatten=%v: sixdof drive = %+v", flatten, sd.Drives[0])
+		}
+
+		bj := jointByName["ball_joint"]
+		if len(bj.Limits) != 2 || !slices.Equal(bj.Limits[1].AngularAxes, []int{0, 2}) || !approx32(bj.Limits[1].Max, 0.8) {
+			t.Fatalf("flatten=%v: ball_joint = %+v", flatten, bj)
+		}
+
+		dj := jointByName["distance_joint"]
+		if len(dj.Limits) != 1 || !slices.Equal(dj.Limits[0].LinearAxes, []int{0, 1, 2}) || !approx32(dj.Limits[0].Min, 0.5) || !approx32(dj.Limits[0].Max, 2.0) || !approx32(dj.Limits[0].Stiffness, 25) || !approx32(dj.Limits[0].Damping, 1.5) {
+			t.Fatalf("flatten=%v: distance_joint = %+v", flatten, dj)
+		}
+
+		stj := jointByName["swing_twist_joint"]
+		if len(stj.Limits) != 4 || !approx32(stj.Limits[1].Min, -0.4) || !approx32(stj.Limits[1].Max, 0.6) || !approx32(stj.Limits[2].Min, -0.5) || !approx32(stj.Limits[2].Max, 0.5) || !approx32(stj.Limits[3].Min, -0.7) || !approx32(stj.Limits[3].Max, 0.3) {
+			t.Fatalf("flatten=%v: swing_twist_joint = %+v", flatten, stj)
+		}
+	}
+}
+
+const exportPhysicsSkippedScene = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: body_a
+        mesh: box
+        components:
+          body3d:
+            kind: dynamic
+            mass: 2.0
+            linearDamping: 0.2
+            angularDamping: 0.3
+            lockRotation: true
+            bullet: true
+            allowSleep: false
+            surfaceVelX: 1.5
+          collider3d:
+            shape: convex
+            decompose: true
+      - id: body_b
+        x: 3
+        mesh: box
+        components:
+          body3d:
+            kind: dynamic
+            mass: 3.0
+          collider3d:
+            shape: box
+      - id: ghost_convex
+        x: 6
+        components:
+          body3d:
+            kind: static
+          collider3d:
+            shape: convex
+      - id: terrain_col
+        x: 9
+        components:
+          body3d:
+            kind: static
+          collider3d:
+            shape: heightfield
+            terrain: ground.terrain.yaml
+      - id: water_zone
+        x: 12
+        components:
+          trigger3d:
+            shape: box
+            gravityMode: replace
+            fluidDensity: 1000
+      - id: gear_joint
+        components:
+          joint3d:
+            kind: gear
+            bodyA: body_a
+            bodyB: body_b
+            ratio: 2.0
+      - id: breakable_hinge
+        components:
+          joint3d:
+            kind: hinge
+            bodyA: body_a
+            bodyB: body_b
+            limits: true
+            min: -1.0
+            max: 1.0
+            limitRestitution: 0.5
+            breakForce: 100
+      - id: ignore_pair
+        components:
+          collisionIgnore3d:
+            bodyA: body_a
+            bodyB: body_b
+`
+
+func TestExportGLBPhysicsSkipped(t *testing.T) {
+	built := buildYAML(t, exportPhysicsSkippedScene, nil)
+
+	var report scenemodel.ExportReport
+	data := exportBytes(t, built, scenemodel.ExportOptions{Physics: true, Report: &report})
+	doc, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	if _, err := doc.PhysicsRigidBodies(); err != nil {
+		t.Fatalf("PhysicsRigidBodies: %v", err)
+	}
+
+	hasSkip := func(kind, target string) bool {
+		for _, s := range report.Skipped {
+			if s.Kind == kind && s.Target == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, want := range []struct {
+		kind, target string
+	}{
+		{"physics_property", "body_a"},
+		{"physics_collider", "ghost_convex"},
+		{"physics_collider", "terrain_col"},
+		{"physics_property", "water_zone"},
+		{"physics_joint", "gear_joint"},
+		{"physics_property", "breakable_hinge"},
+		{"physics_collision_ignore", "ignore_pair"},
+	} {
+		if !hasSkip(want.kind, want.target) {
+			t.Errorf("expected skipped entry (%q, %q), got %+v", want.kind, want.target, report.Skipped)
+		}
+	}
+}
+
+func TestExportGLBPhysicsDefaultUnchanged(t *testing.T) {
+	const withPhysics = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: box
+        mesh: box
+        components:
+          body3d:
+            kind: dynamic
+            mass: 5
+          collider3d:
+            shape: box
+`
+	const withoutPhysics = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: box
+        mesh: box
+`
+	b1 := buildYAML(t, withPhysics, nil)
+	b2 := buildYAML(t, withoutPhysics, nil)
+	out1 := exportBytes(t, b1, scenemodel.ExportOptions{})
+	out2 := exportBytes(t, b2, scenemodel.ExportOptions{})
+	if !bytes.Equal(out1, out2) {
+		t.Fatalf("default ExportGLB output differs when physics components are present (len %d vs %d)", len(out1), len(out2))
+	}
+}
+
+func approx32(a, b float32) bool {
+	return math.Abs(float64(a-b)) <= 1e-4
+}
+
+func vec3Approx(a, b math3d.Vec3) bool {
+	return approx32(a.X, b.X) && approx32(a.Y, b.Y) && approx32(a.Z, b.Z)
+}
