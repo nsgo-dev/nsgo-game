@@ -17,23 +17,25 @@ import (
 )
 
 // resourceExtrasSceneYAML holds an envelope-skinned body, a crate, a directional light and a camera.
-const resourceExtrasSceneYAML = `version: 2
-objects:
-  - id: hip
-    "y": 1
-    children: [{id: knee, "y": -0.38}]
-  - id: body
-    mesh: capsule
-    skin: {joints: [hip, knee]}
-  - id: crate
-    x: 3
-    mesh: box
-  - id: sun
-    "y": 5
-    light: {kind: directional, intensity: 2}
-  - id: cam
-    z: 6
-    camera: {projection: perspective, fov: 50}
+const resourceExtrasSceneYAML = `version: 4
+layers:
+  - name: main
+    objects:
+      - id: hip
+        "y": 1
+        children: [{id: knee, "y": -0.38}]
+      - id: body
+        mesh: capsule
+        skin: {joints: [hip, knee]}
+      - id: crate
+        x: 3
+        mesh: box
+      - id: sun
+        "y": 5
+        light: {kind: directional, intensity: 2}
+      - id: cam
+        z: 6
+        camera: {projection: perspective, fov: 50}
 `
 
 // buildResourceExtrasScene builds resourceExtrasSceneYAML with the crate drawing its own material at depth layer 1 and, when extras is set, extras on the crate's material and mesh, the body's mesh, the camera, the light and the skin.
@@ -177,28 +179,27 @@ func TestExportGLBMeshExtrasKeepTargetNamesAndSplitSharing(t *testing.T) {
 	doc, _ := exportAndLoad(t, built, scenemodel.ExportOptions{ResourceExtras: true})
 	var mesh *gltf.Mesh
 	for i := range doc.Meshes {
-		if len(doc.Meshes[i].Extras) > 0 {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(doc.Meshes[i].Extras, &obj) == nil && string(obj["blendshapes"]) == `"face"` {
 			mesh = &doc.Meshes[i]
 		}
 	}
 	if mesh == nil {
-		t.Fatal("no mesh with extras")
-	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(mesh.Extras, &obj); err != nil || string(obj["blendshapes"]) != `"face"` || obj["targetNames"] == nil {
-		t.Fatalf("morph mesh extras = %s, want blendshapes and targetNames", mesh.Extras)
+		t.Fatal("no mesh with the head's extras")
 	}
 	if names := mesh.TargetNames(); !slices.Equal(names, d.MorphTargetNames()) {
 		t.Fatalf("TargetNames() = %v, want %v", names, d.MorphTargetNames())
 	}
 
 	twins := buildKeepScene(t, `version: 2
-objects:
-  - id: a
-    mesh: box
-  - id: b
-    x: 2
-    mesh: box
+layers:
+  - name: main
+    objects:
+      - id: a
+        mesh: box
+      - id: b
+        x: 2
+        mesh: box
 `)
 	meshCount := func(opts scenemodel.ExportOptions) int {
 		doc, _ := exportAndLoad(t, twins, opts)
@@ -273,26 +274,28 @@ func TestExportGLBResourceExtrasErrors(t *testing.T) {
 }
 
 // twoScenesYAML holds two levels drawing the same box and a sky both levels show.
-const twoScenesYAML = `version: 2
-objects:
-  - id: level_a
-    children:
-      - id: crate_a
-        mesh: box
-  - id: level_b
-    x: 10
-    children:
-      - id: crate_b
-        mesh: box
-      - id: ball_b
-        "y": 2
-        mesh: sphere
-  - id: sky
-    "y": 20
-    mesh: plane
-  - id: cam
-    z: 8
-    camera: {projection: perspective, fov: 60}
+const twoScenesYAML = `version: 4
+layers:
+  - name: main
+    objects:
+      - id: level_a
+        children:
+          - id: crate_a
+            mesh: box
+      - id: level_b
+        x: 10
+        children:
+          - id: crate_b
+            mesh: box
+          - id: ball_b
+            "y": 2
+            mesh: sphere
+      - id: sky
+        "y": 20
+        mesh: plane
+      - id: cam
+        z: 8
+        camera: {projection: perspective, fov: 60}
 `
 
 func twoScenes(built *scenemodel.Built) []scenemodel.GLBScene {
