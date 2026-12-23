@@ -1887,7 +1887,7 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 		}
 		gn.Mesh = &meshIdx
 	case drawable != nil && hasExtraPrims:
-		if len(drawable.morphWeights) > 0 && partsMorphUnexportable(drawable.Parts, len(drawable.morphWeights)) == "" {
+		if drawable.Instances != nil || (len(drawable.morphWeights) > 0 && partsMorphUnexportable(drawable.Parts, len(drawable.morphWeights)) == "") {
 			meshIdx, err = e.exportDrawableMesh(drawable)
 			if err != nil {
 				return -1, false, err
@@ -2056,7 +2056,7 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 			}
 			gn.Mesh = &meshIdx
 		case drawable != nil && hasExtraPrims:
-			if len(drawable.morphWeights) > 0 && partsMorphUnexportable(drawable.Parts, len(drawable.morphWeights)) == "" {
+			if hasSkin || drawable.Instances != nil || (len(drawable.morphWeights) > 0 && partsMorphUnexportable(drawable.Parts, len(drawable.morphWeights)) == "") {
 				meshIdx, err = e.exportDrawableMesh(drawable)
 				if err != nil {
 					return err

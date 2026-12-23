@@ -843,3 +843,183 @@ func TestExportGLBCodeBuiltPointCloudAndLine(t *testing.T) {
 		t.Fatalf("code lines prim = %+v", lnPrim)
 	}
 }
+
+func TestExportGLBPointCloudShortCustomAttrErrorsWithoutPanic(t *testing.T) {
+	// Hand-construct an indexed ModePoints glTF document whose _ID custom
+	// attribute is shorter than Positions (1 float for 3 positions) so
+	// appendMeshPoints must return an error instead of panicking in Gather.
+	doc := &gltf.Document{
+		Scenes: []gltf.Scene{{Roots: []int{0}}},
+		Nodes:  []gltf.Node{{Name: "BadPoints", Mesh: 0, Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity()}},
+		Meshes: []gltf.Mesh{{
+			Name: "BadPointsMesh",
+			Primitives: []gltf.Primitive{{
+				Mode:      gltf.ModePoints,
+				Material:  -1,
+				Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 2, Y: 0, Z: 0}},
+				Indices:   []uint32{0, 2},
+				Custom: map[string]gltf.CustomAttribute{
+					"_ID": {ComponentType: gltf.ComponentFloat, Components: 1, Data: []float32{42}},
+				},
+			}},
+		}},
+	}
+	sceneDoc, err := sceneformat.Parse([]byte(`version: 2
+layers:
+  - name: world
+    objects:
+      - id: bad
+        model: models/bad.glb
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), pointTestModelResolver{"models/bad.glb": doc}); err == nil {
+		t.Fatal("Build succeeded with short custom attribute on indexed ModePoints, want error")
+	}
+}
+
+func TestExportGLBOddVertexModeLinesWithCustomAttr(t *testing.T) {
+	// Non-indexed ModeLines with 3 positions (odd count) trims the dangling
+	// vertex and its matching _RADIUS element, then round-trips through ExportGLB.
+	doc := &gltf.Document{
+		Scenes: []gltf.Scene{{Roots: []int{0}}},
+		Nodes:  []gltf.Node{{Name: "OddLines", Mesh: 0, Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity()}},
+		Meshes: []gltf.Mesh{{
+			Name: "OddLinesMesh",
+			Primitives: []gltf.Primitive{{
+				Mode:      gltf.ModeLines,
+				Material:  -1,
+				Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}, {X: 9, Y: 9, Z: 9}},
+				Custom: map[string]gltf.CustomAttribute{
+					"_RADIUS": {ComponentType: gltf.ComponentFloat, Components: 1, Data: []float32{0.04, 0.02, 0.99}},
+				},
+			}},
+		}},
+	}
+	sceneDoc, err := sceneformat.Parse([]byte(`version: 2
+layers:
+  - name: world
+    objects:
+      - id: odd
+        model: models/odd.glb
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), lineTestModelResolver{"models/odd.glb": doc})
+	if err != nil {
+		t.Fatalf("Build odd-vertex ModeLines: %v", err)
+	}
+	if len(built.Lines) != 1 || len(built.Lines[0].Mesh.Positions) != 2 {
+		t.Fatalf("built.Lines = %+v, want 1 line with 2 trimmed positions", built.Lines)
+	}
+	if !slices.Equal(built.Lines[0].Custom["_RADIUS"].Data, []float32{0.04, 0.02}) {
+		t.Fatalf("trimmed _RADIUS = %v, want [0.04 0.02]", built.Lines[0].Custom["_RADIUS"].Data)
+	}
+
+	data := exportBytes(t, built, scenemodel.ExportOptions{})
+	validateGLBSpec(t, data)
+	loaded, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prim := loaded.Meshes[0].Primitives[0]
+	if prim.Mode != gltf.ModeLines || len(prim.Positions) != 2 || !slices.Equal(prim.Custom["_RADIUS"].Data, []float32{0.04, 0.02}) {
+		t.Fatalf("exported odd ModeLines prim = %+v", prim)
+	}
+
+	// A short custom attribute on ModeLines must also return an error on Build.
+	badDoc := &gltf.Document{
+		Scenes: []gltf.Scene{{Roots: []int{0}}},
+		Nodes:  []gltf.Node{{Name: "BadLines", Mesh: 0, Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity()}},
+		Meshes: []gltf.Mesh{{
+			Name: "BadLinesMesh",
+			Primitives: []gltf.Primitive{{
+				Mode:      gltf.ModeLines,
+				Material:  -1,
+				Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+				Custom: map[string]gltf.CustomAttribute{
+					"_RADIUS": {ComponentType: gltf.ComponentFloat, Components: 1, Data: []float32{0.04}},
+				},
+			}},
+		}},
+	}
+	if _, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), lineTestModelResolver{"models/odd.glb": badDoc}); err == nil {
+		t.Fatal("Build succeeded with short custom attribute on ModeLines, want error")
+	}
+}
+
+func TestExportGLBFlattenSkinnedJointNodeSplitsPointCloud(t *testing.T) {
+	// A node that is both a skinned mesh node and a joint in its own skin
+	// (requiredJoints[n] == true) must not merge unskinned point cloud primitives
+	// onto the skinned mesh under Flatten: true.
+	jointNode := scene3d.NewNode("JointMesh")
+	jointNode.Local.Pos = math3d.Vec3{X: 1, Y: 2, Z: 3}
+	skin := &scenemodel.Skin{
+		Name:        "SelfSkin",
+		Joints:      []*scene3d.Node{jointNode},
+		InverseBind: []math3d.Mat4{math3d.Mat4Identity()},
+	}
+	triMesh := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+		Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+		Indices:   []uint32{0, 1, 2},
+	}
+	partSkin := &scenemodel.PartSkin{
+		Joints:  [][4]uint16{{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}},
+		Weights: []math3d.Vec4{{X: 1}, {X: 1}, {X: 1}},
+	}
+	built := &scenemodel.Built{
+		Drawables: []*scenemodel.Drawable{{
+			Node:   jointNode,
+			Object: "joint_mesh",
+			Skin:   skin,
+			Parts: []scenemodel.Part{{
+				Mesh:     triMesh,
+				Skin:     partSkin,
+				Material: scenemodel.Material{Name: "SkinMat", BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, Roughness: 1},
+			}},
+		}},
+		PointClouds: []*scenemodel.PointCloudDrawable{{
+			Node:   jointNode,
+			Object: "joint_pts",
+			Cloud: render3d.PointCloud{
+				Positions: []math3d.Vec3{{X: 0.5, Y: 0.5, Z: 0.5}},
+			},
+			Material: scenemodel.Material{Name: "PtMat", BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, Roughness: 1},
+		}},
+	}
+
+	data := exportBytes(t, built, scenemodel.ExportOptions{Flatten: true})
+	validateGLBSpec(t, data)
+	loaded, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var skinnedNodes, pointNodes int
+	for _, n := range loaded.Nodes {
+		if n.Mesh < 0 {
+			continue
+		}
+		prims := loaded.Meshes[n.Mesh].Primitives
+		if n.Skin >= 0 {
+			skinnedNodes++
+			for _, p := range prims {
+				if p.Mode == gltf.ModePoints {
+					t.Fatal("unskinned ModePoints primitive was merged onto a skinned mesh node")
+				}
+			}
+		} else {
+			for _, p := range prims {
+				if p.Mode == gltf.ModePoints {
+					pointNodes++
+					assertExportVec3Near(t, "split point cloud node pos", n.Translation, math3d.Vec3{X: 1, Y: 2, Z: 3}, 1e-5)
+				}
+			}
+		}
+	}
+	if skinnedNodes != 1 || pointNodes != 1 {
+		t.Fatalf("skinnedNodes=%d pointNodes=%d, want 1/1", skinnedNodes, pointNodes)
+	}
+}

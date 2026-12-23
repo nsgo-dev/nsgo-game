@@ -104,16 +104,19 @@ func (g *gltfObject) appendMeshLines(id string, at *scene3d.Node, mi int) error 
 			}
 		}
 		custom := customFromGLTF(prim)
-		if len(custom) > 0 && len(lm.Positions) < len(prim.Positions) {
-			trimmed := make(map[string]render3d.VertexAttribute, len(custom))
-			for name, a := range custom {
-				n := len(lm.Positions) * a.Components
-				if n <= len(a.Data) {
-					a.Data = slices.Clone(a.Data[:n])
-				}
-				trimmed[name] = a
+		if len(custom) > 0 {
+			if err := validateExtraCustomAttributes(custom, len(prim.Positions)); err != nil {
+				return fmt.Errorf("mesh %d (%q) line primitive %d: %w", mi, gm.Name, pi, err)
 			}
-			custom = trimmed
+			if len(lm.Positions) < len(prim.Positions) {
+				trimmed := make(map[string]render3d.VertexAttribute, len(custom))
+				for name, a := range custom {
+					n := len(lm.Positions) * a.Components
+					a.Data = slices.Clone(a.Data[:n])
+					trimmed[name] = a
+				}
+				custom = trimmed
+			}
 		}
 		g.built.Lines = append(g.built.Lines, &LineDrawable{
 			Node:          at,

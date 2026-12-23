@@ -139,8 +139,13 @@ func (g *gltfObject) appendMeshPoints(id string, at *scene3d.Node, mi int) error
 			delete(custom, gltfPointSizeAttr)
 			if len(custom) == 0 {
 				custom = nil
-			} else if len(prim.Indices) > 0 {
-				custom = gatherCustom(custom, prim.Indices)
+			} else {
+				if err := validateExtraCustomAttributes(custom, len(prim.Positions)); err != nil {
+					return fmt.Errorf("mesh %d (%q) point primitive %d: %w", mi, gm.Name, pi, err)
+				}
+				if len(prim.Indices) > 0 {
+					custom = gatherCustom(custom, prim.Indices)
+				}
 			}
 		}
 		g.built.PointClouds = append(g.built.PointClouds, &PointCloudDrawable{
