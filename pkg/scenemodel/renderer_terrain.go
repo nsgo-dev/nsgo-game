@@ -762,6 +762,7 @@ func (r *Renderer) ensureFoliagePipelines(s Shading, ids ...int) error {
 		depthFormat = gpu.FormatDepth24Plus
 	}
 	fSrc, fSuffix, fUnlitSrc, fUnlitSuffix := foliageShadersFor(s, fallback, opts.LinearOutput)
+	var err error
 	if fSrc, err = r.applySceneShadowWGSL(fSrc, s == ShadingLit); err != nil {
 		return err
 	}
