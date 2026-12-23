@@ -1712,22 +1712,37 @@ func NewSSAOPostPass(pass *SSAOPass) *SSAOPostPass {
 	return &SSAOPostPass{pass: pass, name: "ssao", enabled: true, owns: true}
 }
 
-func (a *SSAOPostPass) Pass() *SSAOPass       { return a.pass }
+// Pass returns the wrapped [*SSAOPass].
+func (a *SSAOPostPass) Pass() *SSAOPass { return a.pass }
+
+// SetOwnsPass sets whether Close also closes the wrapped pass; a new adapter owns it.
 func (a *SSAOPostPass) SetOwnsPass(owns bool) { a.owns = owns }
-func (a *SSAOPostPass) Name() string          { return a.name }
-func (a *SSAOPostPass) Enabled() bool         { return a != nil && a.enabled && a.pass != nil }
+
+// Name returns the identifier used for debug groups, GPU timing and frame capture.
+func (a *SSAOPostPass) Name() string { return a.name }
+
+// Enabled reports whether the pass is enabled and wraps a non-nil pass.
+func (a *SSAOPostPass) Enabled() bool { return a != nil && a.enabled && a.pass != nil }
+
+// SetEnabled toggles whether the pass executes without removing it from the composer.
 func (a *SSAOPostPass) SetEnabled(enabled bool) {
 	if a != nil {
 		a.enabled = enabled
 	}
 }
+
+// RequiredInputs declares the optional [PostContext] textures the pass reads.
 func (a *SSAOPostPass) RequiredInputs() PostInputMask { return PostInputDepth }
+
+// Resize resizes the wrapped pass's resolution-dependent GPU resources to w x h.
 func (a *SSAOPostPass) Resize(dev *gpu.Device, w, h uint32) error {
 	if a == nil || a.pass == nil {
 		return nil
 	}
 	return a.pass.Resize(dev, w, h)
 }
+
+// ApplyCamera copies cam's projection matrix into the wrapped pass's config.
 func (a *SSAOPostPass) ApplyCamera(cam *scene3d.Camera) error {
 	if a == nil || a.pass == nil || cam == nil {
 		return nil
@@ -1746,6 +1761,8 @@ func (a *SSAOPostPass) supportsOutputFormat(format gpu.TextureFormat) (bool, gpu
 	}
 	return false, a.pass.colorFormat
 }
+
+// Execute records the wrapped pass from ctx.SrcColor and ctx.Depth into ctx.DstColor; it fails when ctx.Depth is nil.
 func (a *SSAOPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil SSAO pass", ErrInvalidPostProcess)
@@ -1761,6 +1778,8 @@ func (a *SSAOPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	}
 	return a.pass.applyTo(ctx.Device, rec, ctx.SrcColor, ctx.Depth, ctx.DstColor, ctx.OutputFormat)
 }
+
+// Close closes the wrapped pass when the adapter owns it.
 func (a *SSAOPostPass) Close() error {
 	if a == nil || !a.owns || a.pass == nil {
 		return nil
@@ -1781,22 +1800,37 @@ func NewSSRPostPass(pass *SSRPass) *SSRPostPass {
 	return &SSRPostPass{pass: pass, name: "ssr", enabled: true, owns: true}
 }
 
-func (a *SSRPostPass) Pass() *SSRPass        { return a.pass }
+// Pass returns the wrapped [*SSRPass].
+func (a *SSRPostPass) Pass() *SSRPass { return a.pass }
+
+// SetOwnsPass sets whether Close also closes the wrapped pass; a new adapter owns it.
 func (a *SSRPostPass) SetOwnsPass(owns bool) { a.owns = owns }
-func (a *SSRPostPass) Name() string          { return a.name }
-func (a *SSRPostPass) Enabled() bool         { return a != nil && a.enabled && a.pass != nil }
+
+// Name returns the identifier used for debug groups, GPU timing and frame capture.
+func (a *SSRPostPass) Name() string { return a.name }
+
+// Enabled reports whether the pass is enabled and wraps a non-nil pass.
+func (a *SSRPostPass) Enabled() bool { return a != nil && a.enabled && a.pass != nil }
+
+// SetEnabled toggles whether the pass executes without removing it from the composer.
 func (a *SSRPostPass) SetEnabled(enabled bool) {
 	if a != nil {
 		a.enabled = enabled
 	}
 }
+
+// RequiredInputs declares the optional [PostContext] textures the pass reads.
 func (a *SSRPostPass) RequiredInputs() PostInputMask { return PostInputDepth | PostInputNormals }
+
+// Resize resizes the wrapped pass's resolution-dependent GPU resources to w x h.
 func (a *SSRPostPass) Resize(dev *gpu.Device, w, h uint32) error {
 	if a == nil || a.pass == nil {
 		return nil
 	}
 	return a.pass.Resize(dev, w, h)
 }
+
+// ApplyCamera copies cam's projection matrix into the wrapped pass's config.
 func (a *SSRPostPass) ApplyCamera(cam *scene3d.Camera) error {
 	if a == nil || a.pass == nil || cam == nil {
 		return nil
@@ -1815,6 +1849,8 @@ func (a *SSRPostPass) supportsOutputFormat(format gpu.TextureFormat) (bool, gpu.
 	}
 	return false, a.pass.colorFormat
 }
+
+// Execute records the wrapped pass from ctx.SrcColor, ctx.Depth and ctx.Normals into ctx.DstColor; it fails when ctx.Depth is nil.
 func (a *SSRPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil SSR pass", ErrInvalidPostProcess)
@@ -1830,6 +1866,8 @@ func (a *SSRPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	}
 	return a.pass.applyTo(ctx.Device, rec, ctx.SrcColor, ctx.Depth, ctx.Normals, ctx.DstColor, ctx.OutputFormat)
 }
+
+// Close closes the wrapped pass when the adapter owns it.
 func (a *SSRPostPass) Close() error {
 	if a == nil || !a.owns || a.pass == nil {
 		return nil
@@ -1850,22 +1888,37 @@ func NewDepthOfFieldPostPass(pass *DepthOfFieldPass) *DepthOfFieldPostPass {
 	return &DepthOfFieldPostPass{pass: pass, name: "dof", enabled: true, owns: true}
 }
 
+// Pass returns the wrapped [*DepthOfFieldPass].
 func (a *DepthOfFieldPostPass) Pass() *DepthOfFieldPass { return a.pass }
-func (a *DepthOfFieldPostPass) SetOwnsPass(owns bool)   { a.owns = owns }
-func (a *DepthOfFieldPostPass) Name() string            { return a.name }
-func (a *DepthOfFieldPostPass) Enabled() bool           { return a != nil && a.enabled && a.pass != nil }
+
+// SetOwnsPass sets whether Close also closes the wrapped pass; a new adapter owns it.
+func (a *DepthOfFieldPostPass) SetOwnsPass(owns bool) { a.owns = owns }
+
+// Name returns the identifier used for debug groups, GPU timing and frame capture.
+func (a *DepthOfFieldPostPass) Name() string { return a.name }
+
+// Enabled reports whether the pass is enabled and wraps a non-nil pass.
+func (a *DepthOfFieldPostPass) Enabled() bool { return a != nil && a.enabled && a.pass != nil }
+
+// SetEnabled toggles whether the pass executes without removing it from the composer.
 func (a *DepthOfFieldPostPass) SetEnabled(enabled bool) {
 	if a != nil {
 		a.enabled = enabled
 	}
 }
+
+// RequiredInputs declares the optional [PostContext] textures the pass reads.
 func (a *DepthOfFieldPostPass) RequiredInputs() PostInputMask { return PostInputDepth }
+
+// Resize resizes the wrapped pass's resolution-dependent GPU resources to w x h.
 func (a *DepthOfFieldPostPass) Resize(dev *gpu.Device, w, h uint32) error {
 	if a == nil || a.pass == nil {
 		return nil
 	}
 	return a.pass.Resize(dev, w, h)
 }
+
+// ApplyCamera copies cam's near and far planes, projection kind and depth direction into the wrapped pass's config.
 func (a *DepthOfFieldPostPass) ApplyCamera(cam *scene3d.Camera) error {
 	if a == nil || a.pass == nil || cam == nil {
 		return nil
@@ -1883,6 +1936,8 @@ func (a *DepthOfFieldPostPass) supportsOutputFormat(format gpu.TextureFormat) (b
 	}
 	return false, a.pass.colorFormat
 }
+
+// Execute records the wrapped pass from ctx.SrcColor and ctx.Depth into ctx.DstColor; it fails when ctx.Depth is nil.
 func (a *DepthOfFieldPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil DepthOfField pass", ErrInvalidPostProcess)
@@ -1898,6 +1953,8 @@ func (a *DepthOfFieldPostPass) Execute(rec RenderPassRecorder, ctx *PostContext)
 	}
 	return a.pass.applyTo(ctx.Device, rec, ctx.SrcColor, ctx.Depth, ctx.DstColor, ctx.OutputFormat)
 }
+
+// Close closes the wrapped pass when the adapter owns it.
 func (a *DepthOfFieldPostPass) Close() error {
 	if a == nil || !a.owns || a.pass == nil {
 		return nil
@@ -1918,22 +1975,37 @@ func NewBloomPostPass(pass *BloomPass) *BloomPostPass {
 	return &BloomPostPass{pass: pass, name: "bloom", enabled: true, owns: true}
 }
 
-func (a *BloomPostPass) Pass() *BloomPass      { return a.pass }
+// Pass returns the wrapped [*BloomPass].
+func (a *BloomPostPass) Pass() *BloomPass { return a.pass }
+
+// SetOwnsPass sets whether Close also closes the wrapped pass; a new adapter owns it.
 func (a *BloomPostPass) SetOwnsPass(owns bool) { a.owns = owns }
-func (a *BloomPostPass) Name() string          { return a.name }
-func (a *BloomPostPass) Enabled() bool         { return a != nil && a.enabled && a.pass != nil }
+
+// Name returns the identifier used for debug groups, GPU timing and frame capture.
+func (a *BloomPostPass) Name() string { return a.name }
+
+// Enabled reports whether the pass is enabled and wraps a non-nil pass.
+func (a *BloomPostPass) Enabled() bool { return a != nil && a.enabled && a.pass != nil }
+
+// SetEnabled toggles whether the pass executes without removing it from the composer.
 func (a *BloomPostPass) SetEnabled(enabled bool) {
 	if a != nil {
 		a.enabled = enabled
 	}
 }
+
+// RequiredInputs declares the optional [PostContext] textures the pass reads.
 func (a *BloomPostPass) RequiredInputs() PostInputMask { return PostInputNone }
+
+// Resize resizes the wrapped pass's resolution-dependent GPU resources to w x h.
 func (a *BloomPostPass) Resize(dev *gpu.Device, w, h uint32) error {
 	if a == nil || a.pass == nil {
 		return nil
 	}
 	return a.pass.Resize(dev, w, h)
 }
+
+// BeginFrame tells the wrapped pass a new frame has started.
 func (a *BloomPostPass) BeginFrame() {
 	if a == nil || a.pass == nil {
 		return
@@ -1949,6 +2021,8 @@ func (a *BloomPostPass) supportsOutputFormat(format gpu.TextureFormat) (bool, gp
 	}
 	return false, a.pass.colorFormat
 }
+
+// Execute records the wrapped pass from ctx.SrcColor into ctx.DstColor.
 func (a *BloomPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil Bloom pass", ErrInvalidPostProcess)
@@ -1961,6 +2035,8 @@ func (a *BloomPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error 
 	}
 	return a.pass.applyTo(ctx.Device, rec, ctx.SrcColor, ctx.DstColor, ctx.OutputFormat)
 }
+
+// Close closes the wrapped pass when the adapter owns it.
 func (a *BloomPostPass) Close() error {
 	if a == nil || !a.owns || a.pass == nil {
 		return nil
@@ -1981,22 +2057,37 @@ func NewAnimeComposerPass(pass *AnimePostPass) *AnimeComposerPass {
 	return &AnimeComposerPass{pass: pass, name: "anime", enabled: true, owns: true}
 }
 
-func (a *AnimeComposerPass) Pass() *AnimePostPass  { return a.pass }
+// Pass returns the wrapped [*AnimePostPass].
+func (a *AnimeComposerPass) Pass() *AnimePostPass { return a.pass }
+
+// SetOwnsPass sets whether Close also closes the wrapped pass; a new adapter owns it.
 func (a *AnimeComposerPass) SetOwnsPass(owns bool) { a.owns = owns }
-func (a *AnimeComposerPass) Name() string          { return a.name }
-func (a *AnimeComposerPass) Enabled() bool         { return a != nil && a.enabled && a.pass != nil }
+
+// Name returns the identifier used for debug groups, GPU timing and frame capture.
+func (a *AnimeComposerPass) Name() string { return a.name }
+
+// Enabled reports whether the pass is enabled and wraps a non-nil pass.
+func (a *AnimeComposerPass) Enabled() bool { return a != nil && a.enabled && a.pass != nil }
+
+// SetEnabled toggles whether the pass executes without removing it from the composer.
 func (a *AnimeComposerPass) SetEnabled(enabled bool) {
 	if a != nil {
 		a.enabled = enabled
 	}
 }
+
+// RequiredInputs declares the optional [PostContext] textures the pass reads.
 func (a *AnimeComposerPass) RequiredInputs() PostInputMask { return PostInputDepth | PostInputNormals }
+
+// Resize resizes the wrapped pass's resolution-dependent GPU resources to w x h.
 func (a *AnimeComposerPass) Resize(dev *gpu.Device, w, h uint32) error {
 	if a == nil || a.pass == nil {
 		return nil
 	}
 	return a.pass.Resize(dev, w, h)
 }
+
+// ApplyCamera copies cam's projection matrix, near and far planes and projection kind into the wrapped pass's config.
 func (a *AnimeComposerPass) ApplyCamera(cam *scene3d.Camera) error {
 	if a == nil || a.pass == nil || cam == nil {
 		return nil
@@ -2017,6 +2108,8 @@ func (a *AnimeComposerPass) supportsOutputFormat(format gpu.TextureFormat) (bool
 	}
 	return false, a.pass.colorFormat
 }
+
+// Execute records the wrapped pass from ctx.SrcColor, ctx.AnimeDepth (ctx.Depth when it is nil) and ctx.Normals into ctx.DstColor; it fails when both depth textures are nil.
 func (a *AnimeComposerPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil AnimePostPass", ErrInvalidPostProcess)
@@ -2036,6 +2129,8 @@ func (a *AnimeComposerPass) Execute(rec RenderPassRecorder, ctx *PostContext) er
 	}
 	return a.pass.applyTo(ctx.Device, rec, ctx.SrcColor, depth, ctx.Normals, ctx.DstColor, ctx.OutputFormat)
 }
+
+// Close closes the wrapped pass when the adapter owns it.
 func (a *AnimeComposerPass) Close() error {
 	if a == nil || !a.owns || a.pass == nil {
 		return nil
@@ -2058,26 +2153,47 @@ func NewAutoExposurePostPass(pass *AutoExposurePass) *AutoExposurePostPass {
 	return &AutoExposurePostPass{pass: pass, name: "auto_exposure", enabled: true, owns: true}
 }
 
+// Pass returns the wrapped [*AutoExposurePass].
 func (a *AutoExposurePostPass) Pass() *AutoExposurePass { return a.pass }
-func (a *AutoExposurePostPass) SetOwnsPass(owns bool)   { a.owns = owns }
+
+// SetOwnsPass sets whether Close also closes the wrapped pass; a new adapter owns it.
+func (a *AutoExposurePostPass) SetOwnsPass(owns bool) { a.owns = owns }
+
+// SetConverge sets whether Execute resets the exposure adaptation every frame instead of adapting over time.
 func (a *AutoExposurePostPass) SetConverge(converge bool) {
 	if a != nil {
 		a.converge = converge
 	}
 }
-func (a *AutoExposurePostPass) Converge() bool  { return a != nil && a.converge }
+
+// Converge reports whether Execute resets the exposure adaptation every frame.
+func (a *AutoExposurePostPass) Converge() bool { return a != nil && a.converge }
+
+// ReadsOnly reports true: the pass measures its input without writing an output, so [PostComposer] routes the same texture to the next stage.
 func (a *AutoExposurePostPass) ReadsOnly() bool { return true }
-func (a *AutoExposurePostPass) Name() string    { return a.name }
-func (a *AutoExposurePostPass) Enabled() bool   { return a != nil && a.enabled && a.pass != nil }
+
+// Name returns the identifier used for debug groups, GPU timing and frame capture.
+func (a *AutoExposurePostPass) Name() string { return a.name }
+
+// Enabled reports whether the pass is enabled and wraps a non-nil pass.
+func (a *AutoExposurePostPass) Enabled() bool { return a != nil && a.enabled && a.pass != nil }
+
+// SetEnabled toggles whether the pass executes without removing it from the composer.
 func (a *AutoExposurePostPass) SetEnabled(enabled bool) {
 	if a != nil {
 		a.enabled = enabled
 	}
 }
+
+// RequiredInputs declares the optional [PostContext] textures the pass reads.
 func (a *AutoExposurePostPass) RequiredInputs() PostInputMask { return PostInputNone }
+
+// Resize validates w x h; the adapter keeps no resolution-dependent resources.
 func (a *AutoExposurePostPass) Resize(_ *gpu.Device, w, h uint32) error {
 	return postValidateSize(w, h)
 }
+
+// Execute measures ctx.SrcColor and adapts the wrapped pass's exposure over ctx.DeltaTime, or resets it and measures with no elapsed time while Converge is true; it writes no output.
 func (a *AutoExposurePostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil AutoExposure pass", ErrInvalidPostProcess)
@@ -2092,6 +2208,8 @@ func (a *AutoExposurePostPass) Execute(rec RenderPassRecorder, ctx *PostContext)
 	}
 	return a.pass.Apply(ctx.Device, rec, ctx.SrcColor, dt)
 }
+
+// Close closes the wrapped pass when the adapter owns it.
 func (a *AutoExposurePostPass) Close() error {
 	if a == nil || !a.owns || a.pass == nil {
 		return nil
@@ -2116,26 +2234,47 @@ func NewToneMapPostPass(pass *ToneMapPass, opts ToneMapOptions) *ToneMapPostPass
 	return &ToneMapPostPass{pass: pass, opts: opts, name: "tonemap", passLabel: "render3d.post.tonemap", enabled: true, owns: true}
 }
 
-func (a *ToneMapPostPass) Pass() *ToneMapPass      { return a.pass }
-func (a *ToneMapPostPass) SetOwnsPass(owns bool)   { a.owns = owns }
+// Pass returns the wrapped [*ToneMapPass].
+func (a *ToneMapPostPass) Pass() *ToneMapPass { return a.pass }
+
+// SetOwnsPass sets whether Close also closes the wrapped pass; a new adapter owns it.
+func (a *ToneMapPostPass) SetOwnsPass(owns bool) { a.owns = owns }
+
+// Options returns the tone mapping options Execute applies.
 func (a *ToneMapPostPass) Options() ToneMapOptions { return a.opts }
+
+// SetOptions replaces the tone mapping options Execute applies.
 func (a *ToneMapPostPass) SetOptions(opts ToneMapOptions) {
 	if a != nil {
 		a.opts = opts
 	}
 }
+
+// OutputColorSpace reports [PostColorSpaceLDR]: the pass writes display-referred color.
 func (a *ToneMapPostPass) OutputColorSpace() PostColorSpace { return PostColorSpaceLDR }
-func (a *ToneMapPostPass) Name() string                     { return a.name }
-func (a *ToneMapPostPass) Enabled() bool                    { return a != nil && a.enabled && a.pass != nil }
+
+// Name returns the identifier used for debug groups, GPU timing and frame capture.
+func (a *ToneMapPostPass) Name() string { return a.name }
+
+// Enabled reports whether the pass is enabled and wraps a non-nil pass.
+func (a *ToneMapPostPass) Enabled() bool { return a != nil && a.enabled && a.pass != nil }
+
+// SetEnabled toggles whether the pass executes without removing it from the composer.
 func (a *ToneMapPostPass) SetEnabled(enabled bool) {
 	if a != nil {
 		a.enabled = enabled
 	}
 }
+
+// RequiredInputs declares the optional [PostContext] textures the pass reads.
 func (a *ToneMapPostPass) RequiredInputs() PostInputMask { return PostInputNone }
+
+// Resize validates w x h; the adapter keeps no resolution-dependent resources.
 func (a *ToneMapPostPass) Resize(_ *gpu.Device, w, h uint32) error {
 	return postValidateSize(w, h)
 }
+
+// Execute tone-maps ctx.SrcColor into ctx.DstColor with Options.
 func (a *ToneMapPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil ToneMap pass", ErrInvalidPostProcess)
@@ -2167,6 +2306,8 @@ func (a *ToneMapPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) erro
 	pass.End()
 	return err
 }
+
+// Close closes the wrapped pass when the adapter owns it.
 func (a *ToneMapPostPass) Close() error {
 	if a == nil || !a.owns || a.pass == nil {
 		return nil
@@ -2189,19 +2330,34 @@ func NewFXAAPostPass(pass *FXAAPass) *FXAAPostPass {
 	return &FXAAPostPass{pass: pass, name: "fxaa", passLabel: "render3d.post.fxaa", enabled: true, owns: true}
 }
 
-func (a *FXAAPostPass) Pass() *FXAAPass       { return a.pass }
+// Pass returns the wrapped [*FXAAPass].
+func (a *FXAAPostPass) Pass() *FXAAPass { return a.pass }
+
+// SetOwnsPass sets whether Close also closes the wrapped pass; a new adapter owns it.
 func (a *FXAAPostPass) SetOwnsPass(owns bool) { a.owns = owns }
-func (a *FXAAPostPass) Name() string          { return a.name }
-func (a *FXAAPostPass) Enabled() bool         { return a != nil && a.enabled && a.pass != nil }
+
+// Name returns the identifier used for debug groups, GPU timing and frame capture.
+func (a *FXAAPostPass) Name() string { return a.name }
+
+// Enabled reports whether the pass is enabled and wraps a non-nil pass.
+func (a *FXAAPostPass) Enabled() bool { return a != nil && a.enabled && a.pass != nil }
+
+// SetEnabled toggles whether the pass executes without removing it from the composer.
 func (a *FXAAPostPass) SetEnabled(enabled bool) {
 	if a != nil {
 		a.enabled = enabled
 	}
 }
+
+// RequiredInputs declares the optional [PostContext] textures the pass reads.
 func (a *FXAAPostPass) RequiredInputs() PostInputMask { return PostInputNone }
+
+// Resize validates w x h; the adapter keeps no resolution-dependent resources.
 func (a *FXAAPostPass) Resize(_ *gpu.Device, w, h uint32) error {
 	return postValidateSize(w, h)
 }
+
+// Execute anti-aliases ctx.SrcColor into ctx.DstColor.
 func (a *FXAAPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	if a == nil || a.pass == nil {
 		return fmt.Errorf("%w: nil FXAA pass", ErrInvalidPostProcess)
@@ -2226,6 +2382,8 @@ func (a *FXAAPostPass) Execute(rec RenderPassRecorder, ctx *PostContext) error {
 	pass.End()
 	return err
 }
+
+// Close closes the wrapped pass when the adapter owns it.
 func (a *FXAAPostPass) Close() error {
 	if a == nil || !a.owns || a.pass == nil {
 		return nil
@@ -2413,17 +2571,17 @@ fn fs_blit_encode(in: BlitOut) -> @location(0) vec4<f32> {
 }
 `
 
+type composerEntry struct {
+	pass       PostPass
+	timerLabel string
+}
+
 // PostComposer manages an extensible, ordered list of [PostPass] stages with lazy HDR and LDR
 // ping-pong render targets, lazy previous-frame history, [GPUTimer] and [FrameCapture]
 // instrumentation, resize handling, and zero steady-state allocations.
 //
 // Passes added via [PostComposer.AddPass] or [PostComposer.InsertPass] are closed when
 // [PostComposer.Close] runs; [PostComposer.RemovePass] detaches a pass without closing it.
-type composerEntry struct {
-	pass       PostPass
-	timerLabel string
-}
-
 type PostComposer struct {
 	cx           *core.Scope
 	baseScope    *core.Scope

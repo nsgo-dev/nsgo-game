@@ -120,9 +120,15 @@ func NewSplitContainer(orientation SplitOrientation, first, second Widget) *Spli
 }
 
 // Bounds returns the split container's laid-out rectangle.
-func (s *SplitContainer) Bounds() core.Bounds               { return s.bounds }
-func (s *SplitContainer) FirstBounds() core.Bounds          { return s.firstBounds }
-func (s *SplitContainer) SecondBounds() core.Bounds         { return s.secondBounds }
+func (s *SplitContainer) Bounds() core.Bounds { return s.bounds }
+
+// FirstBounds returns the laid-out rectangle of the first pane.
+func (s *SplitContainer) FirstBounds() core.Bounds { return s.firstBounds }
+
+// SecondBounds returns the laid-out rectangle of the second pane.
+func (s *SplitContainer) SecondBounds() core.Bounds { return s.secondBounds }
+
+// GrabberBounds returns the laid-out rectangle of the grabber between the panes.
 func (s *SplitContainer) GrabberBounds() core.Bounds        { return s.grabberBounds }
 func (s *SplitContainer) widgetTransform() *Transform       { return &s.Transform }
 func (s *SplitContainer) widgetBackdrop() *BackdropEffect   { return s.Backdrop }
