@@ -564,3 +564,25 @@ func TestShadowCatcherIgnoresLampsOwnBody(t *testing.T) {
 		}
 	}
 }
+
+// TestHoldoutPanoramaCircle renders a holdout through a fisheye, whose image is a circle, and checks that the film's alpha leaves the pixels outside the circle transparent as the panorama alone does.
+func TestHoldoutPanoramaCircle(t *testing.T) {
+	const size = 32
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 5}, 1, 1, 0.1, 100)
+	o := CameraRenderOptions{Width: size, Height: size, Samples: 8, DirectOnly: true, Panorama: CameraPanorama{Kind: PanoramaFisheyeEquidistant}}
+	img := renderPaths(t, flag(t, catcherScene(t, false), "ball", scenemodel.RayFlags{Holdout: true}), cam, o)
+	if img.Alpha == nil {
+		t.Fatal("no alpha")
+	}
+	for name, c := range map[string]struct {
+		x, y int
+		want float32
+	}{"corner": {0, 0, 0}, "ball": {13, 15, 0}, "ground": {22, 15, 1}} {
+		if got := img.Alpha[c.y*size+c.x]; got != c.want {
+			t.Errorf("%s alpha %v, want %v", name, got, c.want)
+		}
+	}
+	if c := img.Pix[0]; c != (math3d.Vec3{}) {
+		t.Errorf("corner outside the circle is %v", c)
+	}
+}
