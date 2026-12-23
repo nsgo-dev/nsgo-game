@@ -1728,7 +1728,7 @@ func (b *builder) buildDecal(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 		d.Value.Opacity = *doc.Opacity
 	}
 	if doc.Tint != "" {
-		tint, err := core.ParseColor(doc.Tint)
+		tint, err := csscolor.Parse(doc.Tint)
 		if err != nil {
 			return &objectFieldError{field: "decal.tint", err: err}
 		}
