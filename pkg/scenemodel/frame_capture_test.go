@@ -14,6 +14,7 @@ import (
 )
 
 func TestRendererCaptureFramePassesDrawsResourcesAndScrub(t *testing.T) {
+	// RenderStats and captures report every live render3d resource in the process, so the test measures what its renderer and target add to what earlier tests left alive.
 	baseTex, baseBuf := render3d.ResourceTotals()
 	_, built := buildLevel(t)
 
@@ -102,8 +103,11 @@ func TestRendererCaptureFramePassesDrawsResourcesAndScrub(t *testing.T) {
 
 	// Verify captured resource totals match RenderStats exactly.
 	texSum, bufSum := render3d.ResourceTotalsFromList(full.Resources)
-	if texSum-baseTex != stats.TextureBytes || bufSum-baseBuf != stats.BufferBytes {
-		t.Fatalf("Resources delta tex:%d buf:%d != RenderStats tex:%d buf:%d", texSum-baseTex, bufSum-baseBuf, stats.TextureBytes, stats.BufferBytes)
+	if texSum != stats.TextureBytes || bufSum != stats.BufferBytes {
+		t.Fatalf("Resources sum tex:%d buf:%d != RenderStats tex:%d buf:%d", texSum, bufSum, stats.TextureBytes, stats.BufferBytes)
+	}
+	if texSum <= baseTex || bufSum <= baseBuf {
+		t.Fatalf("Resources tex:%d buf:%d add nothing to the baseline tex:%d buf:%d", texSum, bufSum, baseTex, baseBuf)
 	}
 	if full.TextureBytes != stats.TextureBytes || full.BufferBytes != stats.BufferBytes {
 		t.Fatalf("CapturedFrame totals tex:%d buf:%d != RenderStats tex:%d buf:%d", full.TextureBytes, full.BufferBytes, stats.TextureBytes, stats.BufferBytes)
@@ -123,5 +127,16 @@ func TestRendererCaptureFramePassesDrawsResourcesAndScrub(t *testing.T) {
 	}
 	if bytes.Equal(full.Passes[opaqueIdx].Target.PNG, scrub2.Passes[opaqueIdx].Target.PNG) {
 		t.Error("expected MaxDraws=2 opaque pass image to differ from full opaque pass image")
+	}
+
+	// Closing the renderer and the target must release everything they added.
+	if err := r.Close(); err != nil {
+		t.Fatalf("Renderer.Close: %v", err)
+	}
+	if err := rt.Close(); err != nil {
+		t.Fatalf("RenderTexture.Close: %v", err)
+	}
+	if tex, buf := render3d.ResourceTotals(); tex != baseTex || buf != baseBuf {
+		t.Fatalf("live resources after Close tex:%d buf:%d, want the baseline tex:%d buf:%d", tex, buf, baseTex, baseBuf)
 	}
 }
