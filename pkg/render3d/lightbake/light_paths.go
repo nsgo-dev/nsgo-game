@@ -284,13 +284,11 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery, 
 	if !rt.paths.sampledEmitters {
 		return area, emitted
 	}
-	sampled := bsdfPdf > 0
-	if !sampled {
-		// Light sampling leaves such a direction's emitters to it entirely.
-		bsdfPdf = float32(math.Inf(1))
-	}
-	if sampled || !rt.transmissiveShadows || !rt.hasTransmissive {
-		// Light sampling carries all of what lies behind glass (see throughGlass), so a sampled direction ends there.
+	if !rt.transmissiveShadows || !rt.hasTransmissive {
+		if !(bsdfPdf > 0) {
+			// Light sampling leaves such a direction's emitters to it entirely.
+			bsdfPdf = float32(math.Inf(1))
+		}
 		// A particle of a volume stops the ray where it meets one, which on average dims what lies beyond by the volumes' transmittance, as shadowVisibility dims light sampling.
 		far := float32(math.Inf(1))
 		if rt.media != nil {
@@ -299,7 +297,15 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery, 
 		area, emitted = rt.emittersAlong(r, far, bsdfPdf, query, link, lightCtx)
 		return area.Add(rt.lightsPast(r, far, bsdfPdf, link, lightCtx)), emitted
 	}
-	// Light sampling did not evaluate this direction, and shadow rays go straight through glass, so this one does too, with their transmittance.
+	return rt.emittersThroughGlass(r, bsdfPdf, query, link, lightCtx, rng)
+}
+
+// emittersThroughGlass is emittersAlong with TransmissiveShadows: shadow rays go straight through glass, so r does too, with their transmittance, that of volumes included. It sees past the meshes a light's shadow mask leaves out, as lightsPast does.
+func (rt *rayTracer) emittersThroughGlass(r Ray, bsdfPdf float32, query *rayQuery, link *linkPath, lightCtx *lightTreeContext, rng *texelRNG) (area, emitted math3d.Vec3) {
+	if !(bsdfPdf > 0) {
+		// Light sampling leaves such a direction's emitters to it entirely.
+		bsdfPdf = float32(math.Inf(1))
+	}
 	// Each light's shadow mask picks the meshes that block it, as for directLight's shadow rays.
 	seen := func(i int, t float32) math3d.Vec3 {
 		vis, _ := rt.shadowVisibility(query, r, shadowTMin, max(t-2*rayNormalBias, shadowTMin), false, i, rng)

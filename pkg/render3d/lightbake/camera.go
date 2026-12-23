@@ -74,7 +74,7 @@ type CameraRenderOptions struct {
 	AdaptiveError float64
 	// SamplePlan replays the per-pixel counts of a previous render. Keep the seed, camera, pixel filter, sampler and dimensions identical for paired passes. Mutually exclusive with AdaptiveError.
 	SamplePlan *CameraSamplePlan
-	// TransmissiveShadows accumulates RGB transmittance through transmissive surfaces along direct-light shadow rays instead of treating them as opaque blockers. When Caustics is also enabled, punctual lights shadowed by caustic-eligible refractive surfaces are carried by the caustic map rather than straight-line shadow transmittance to avoid double-counting. Area lights, lights with a radius and emissive surfaces reach a surface straight through glass by these shadow rays alone, not by the paths that refract to them.
+	// TransmissiveShadows accumulates RGB transmittance through transmissive surfaces along direct-light shadow rays instead of treating them as opaque blockers. When Caustics is also enabled, punctual lights shadowed by caustic-eligible refractive surfaces are carried by the caustic map rather than straight-line shadow transmittance to avoid double-counting. The light of area lights, lights with a radius and emissive surfaces then reaches a surface straight through glass too, not by the paths that refract to them.
 	TransmissiveShadows bool
 	// Caustics configures deterministic caustic photon mapping from punctual lights (point, spot and directional). Point and spot lights with a radius emit no photons: like area lights, their caustics come from paths that reach them, or with TransmissiveShadows their light through glass comes from its straight shadow rays. Nil disables caustics.
 	Caustics *CausticsOptions
@@ -763,7 +763,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 	// vertex is the point environmentLight last sampled the sky from. A portal's density there is what r's share of the sky is weighed against, and r.Origin, moved off the surface, can lie on the other side of the portal's plane.
 	var vertex math3d.Vec3
 	diffused := false
-	// shadowed marks a path that has done nothing but refract since a surface sampled its direction at a density: with TransmissiveShadows that surface's shadow rays already carried the lights with an extent and the emissive surfaces straight through the same glass (see throughGlass). A reflection inside the glass, which no shadow ray follows, clears it.
+	// shadowed marks a path that has done nothing but refract since a surface sampled its direction at a density: with TransmissiveShadows the lights with an extent and the emissive surfaces were already sought straight through the same glass, by that surface's shadow rays and along the sampled direction (see emittersThroughGlass). A reflection inside the glass, which no shadow ray follows, clears it.
 	shadowed := false
 	// segment is the ray the last scattering sampled, and passed the distance r has already covered along it through effect surfaces, so that shaped lights are seen from the point whose light sampling they are weighted against.
 	var segment Ray
@@ -833,11 +833,22 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		}
 		// Area lights are invisible to camera rays, as in the rasterizer, but show in reflections and refractions.
 		if depth > 0 && !emittersFound {
+			straight := bsdfPdf > 0 && rt.transmissiveShadows && rt.hasTransmissive
 			if passed == 0 && rt.links != nil {
 				link.leave(r.Dir, bsdfPdf, rt.transmissiveShadows && shadowed)
+			}
+			if passed == 0 && rt.links != nil && !straight {
 				add(rt.lightsPast(r, far, bsdfPdf, &link, &lightCtx))
 			}
-			if bsdfPdf > 0 && rt.bvh.shadowFlagged {
+			if straight {
+				// Shadow rays pass straight through glass, where the path refracts, so the emitters a sampled direction is weighed against light sampling for are sought straight along it as well. The path then adds none of them until a surface samples its direction again.
+				if passed == 0 {
+					area, emitted := rt.emittersThroughGlass(r, bsdfPdf, shadows, &link, &lightCtx, rng)
+					add(area)
+					add(emitted)
+				}
+				emittersFound = true
+			} else if bsdfPdf > 0 && rt.bvh.shadowFlagged {
 				// Fur whose castShadow is off or only, and objects hidden from some kinds of rays, are seen differently by path rays and shadow rays. The emitters a sampled direction reaches are weighted against directLight's light sampling, so they must be the ones its shadow rays find unoccluded, or the two estimates would disagree and off fur would still shade what lies behind it while only fur let through much of its shadow. The path itself goes on to what the camera sees.
 				area, emitted := rt.emittersAlong(r, far, bsdfPdf, shadows, &link, &lightCtx)
 				add(area)
@@ -852,7 +863,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 					segment = r
 				}
 				if rt.links != nil || !(rt.transmissiveShadows && shadowed) {
-					// With links, link.skips tells which lights the shadow rays carried.
+					// With links, link.skips tells which lights were sought through the glass.
 					add(rt.areaLightsAlong(r, tMax, bsdfPdf, &link, &lightCtx))
 					add(rt.shapedLightsAlong(segment, passed-rayNormalBias, passed+tMax, bsdfPdf, &link, &lightCtx))
 				}
@@ -1013,7 +1024,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		if rt.links != nil {
 			link.scatter(&hit, backFace && mat.Transmission > 0 && !mat.DoubleSided)
 		}
-		if !counted && mat.Emissive != (math3d.Vec3{}) && (!backFace || mat.DoubleSided) && !(rt.transmissiveShadows && shadowed && rt.emissiveHitPdf(tri, mat, r.Dir, hit.T) > 0) {
+		if !counted && mat.Emissive != (math3d.Vec3{}) && (!backFace || mat.DoubleSided) && !(rt.transmissiveShadows && shadowed) {
 			tc := rt.hitTexCoord(&hit, tri)
 			e := rt.emission(hit.MatIdx, &tc)
 			rt.rec.emits(rt, hit.MatIdx, &tc)
@@ -1092,7 +1103,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		}
 
 		sp := rt.shade(&hit, tri, r, geomN)
-		if !counted && sp.hasEmissive && sp.emissive != (math3d.Vec3{}) && (!backFace || mat.DoubleSided) {
+		if (!counted || rt.transmissiveShadows && rt.hasTransmissive) && sp.hasEmissive && sp.emissive != (math3d.Vec3{}) && (!backFace || mat.DoubleSided) {
 			add(sp.emissive)
 		}
 		if mat.occludesBase() {
@@ -1660,9 +1671,6 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 				bsdfPdf, f = s.pdfReflect(n, v, as.toLight), s.evalReflect(n, v, as.toLight)
 			}
 			w := weight(lightPdf, bsdfPdf, as.toLight)
-			if rt.throughGlass(i, Ray{Origin: from, Dir: as.toLight}, shadowTMin, limit) {
-				w = 1
-			}
 			k := l.Intensity * as.window * ndotl * as.cosEmit / max(as.distSq, 1e-4) * w
 			if pmf != 1 {
 				k /= pmf
@@ -1776,14 +1784,13 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 		if !ok || cosEmit <= 0 {
 			return out
 		}
-		vis, glass := math3d.Vec3One(), false
+		vis := math3d.Vec3One()
 		if maxT := dist - rayNormalBias*2; maxT > shadowTMin {
 			var lit bool
 			vis, lit = rt.shadowVisibility(query, Ray{Origin: from, Dir: lDir}, shadowTMin, maxT, false, -1, rng)
 			if !lit || rt.ownBody(Ray{Origin: from, Dir: lDir}, maxT, tri.matIdx) {
 				return out
 			}
-			glass = rt.throughGlass(-1, Ray{Origin: from, Dir: lDir}, shadowTMin, maxT)
 		}
 		pdfA := max(et.pdfA, 1e-12)
 		lightPdf := pdfA * distSq / cosEmit
@@ -1800,9 +1807,6 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 			f = seenLobes(f, tri.hidden, n, v, lDir, s, ms, sub)
 		}
 		w := weight(lightPdf, bsdfPdf, lDir)
-		if glass {
-			w = 1
-		}
 		k := ndotl * cosEmit / max(distSq, 1e-4) / pdfA * w
 		em := rt.emissionOn(tri, b1, b2).Scale(k)
 		if vis != math3d.Vec3One() {

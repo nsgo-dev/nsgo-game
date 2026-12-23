@@ -611,22 +611,38 @@ func TestEmittersThroughGlassCountOnce(t *testing.T) {
 	}
 }
 
-// TestExhaustedRaysLeaveLightBehindGlass checks that a sampled ray whose type has no bounces left adds nothing it would meet behind glass, all of which light sampling carried, while a ray light sampling could not weigh still finds it.
-func TestExhaustedRaysLeaveLightBehindGlass(t *testing.T) {
+// TestEmittersBehindGlassInSmoothReflections checks that a smooth floor, whose few bright light samples are clamped, still reflects the emitters behind a pane: the directions it samples have to find them.
+func TestEmittersBehindGlassInSmoothReflections(t *testing.T) {
+	cam := stripCamera(0, 0.1, 0.1, 0.1)
+	for _, rough := range []float32{0.05, 0.1, 0.2} {
+		for name, scene := range glassEmitters(Material{BaseColor: math3d.Vec3One(), Metallic: 1, Roughness: rough}) {
+			opts := CameraRenderOptions{Width: 16, Height: 16, Samples: 256, Bounces: 1}
+			open := meanY(renderShape(t, scene, cam, opts))
+			scene.Meshes = append(scene.Meshes, glassPane(t))
+			opts.TransmissiveShadows = true
+			if got, want := meanY(renderShape(t, scene, cam, opts)), open*0.96*0.96; !(math.Abs(got/want-1) <= 0.04) {
+				t.Errorf("%s, roughness %v: radiance %.5f through glass, want %.5f", name, rough, got, want)
+			}
+		}
+	}
+}
+
+// TestSampledRaysFindLightBehindGlass checks that a ray weighs what it meets behind clear glass as it does without the glass, but for the glass's transmittance, whether or not light sampling could have drawn it.
+func TestSampledRaysFindLightBehindGlass(t *testing.T) {
 	for name, scene := range glassEmitters(matteWhite) {
-		scene.Meshes = append(scene.Meshes, glassPane(t))
-		rt := pathTracer(scene)
-		rt.paths, rt.transmissiveShadows = &lightPaths{sampledEmitters: true}, true
-		r := Ray{Origin: math3d.Vec3{X: 0.1, Y: 0.05, Z: 0.01}, Dir: math3d.Vec3{Z: 1}}
 		sum := func(pdf float32) float32 {
+			rt := pathTracer(scene)
+			rt.paths, rt.transmissiveShadows = &lightPaths{sampledEmitters: true}, true
+			r := Ray{Origin: math3d.Vec3{X: 0.1, Y: 0.05, Z: 0.01}, Dir: math3d.Vec3{Z: 1}}
 			area, emitted := rt.exhaustedEmitters(r, pdf, nil, &linkPath{}, nil, nil)
 			return luminance(area.Add(emitted))
 		}
-		if got := sum(0.3); got != 0 {
-			t.Errorf("%s: a sampled ray adds %v from behind glass, which light sampling already carried", name, got)
-		}
-		if got := sum(0); !(got > 0) {
-			t.Errorf("%s: a ray light sampling left out finds nothing behind glass", name)
+		sampled, unsampled := sum(0.3), sum(0)
+		scene.Meshes = append(scene.Meshes, glassPane(t))
+		for _, c := range [][2]float32{{sum(0.3), sampled}, {sum(0), unsampled}} {
+			if want := c[1] * 0.96 * 0.96; !(want > 0) || math.Abs(float64(c[0]/want)-1) > 0.01 {
+				t.Errorf("%s: %v behind glass, want %v", name, c[0], want)
+			}
 		}
 	}
 }

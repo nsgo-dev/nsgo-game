@@ -224,7 +224,7 @@ type linkPath struct {
 	// refracted marks a current ray that refracted. source is the layer of the surface that sampled the last ray that did not, and past whether lightsPast sought that ray's lights. glass unites the shadow layers of what the path has refracted through since.
 	refracted, past bool
 	source, glass   uint32
-	// straight marks a path whose shadow rays carried the lights with an extent through the same glass (see cameraRadiance's shadowed).
+	// straight marks a path the lights with an extent were already sought for straight through the same glass (see cameraRadiance's shadowed).
 	straight bool
 }
 
