@@ -2244,6 +2244,12 @@ func (o *OccluderDoc) LocalBounds() (lo, hi [3]float32) {
 	return [3]float32{c[0] - hx, c[1] - hy, c[2] - hz}, [3]float32{c[0] + hx, c[1] + hy, c[2] + hz}
 }
 
+// ParticlesCollisionRef opts a 2D particle emitter or effect object in to colliding with scene obstacles such as a tilemap layer's solid tiles.
+type ParticlesCollisionRef struct {
+	// Tilemap names a layer in the scene whose tilemap solid tiles particles collide against.
+	Tilemap string `yaml:"tilemap,omitempty"`
+}
+
 // ParticlesRef binds an object to a versioned 2D particle emitter YAML file (particles.Config) or a versioned effect file (particles.Effect), with an optional sprite atlas for its frameNames and, for an effect, parameter values set per object.
 type ParticlesRef struct {
 	// File is the slash-separated path from the project root to a particle emitter YAML file, such as "fx/fire.particles.yaml". Exactly one of File and Effect is set.
@@ -2258,6 +2264,8 @@ type ParticlesRef struct {
 	Autostart *bool `yaml:"autostart,omitempty"`
 	// OnFinished optionally selects what BuiltScene does when a finite effect or stopped emitter completes: "", "none", "disable", "hide" or "destroy".
 	OnFinished string `yaml:"onFinished,omitempty" schema:"enum=none|disable|hide|destroy"`
+	// Collision optionally binds the emitter (or 2D emitters in the effect) to scene colliders such as a tilemap layer's solid tiles.
+	Collision *ParticlesCollisionRef `yaml:"collision,omitempty"`
 }
 
 // EffectiveAutostart reports whether p should start emitting when built (true when Autostart is nil).

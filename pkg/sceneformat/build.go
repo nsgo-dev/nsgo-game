@@ -1031,7 +1031,79 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 	built.RemoteTransforms2D = remoteTransforms
 	built.remoteTransformByObject = remoteByObj
 	built.SyncRemoteTransforms2D()
+	if err := bindParticleTilemapColliders(built); err != nil {
+		return nil, err
+	}
 	return built, nil
+}
+
+func bindParticleTilemapColliders(built *BuiltScene) error {
+	var cache map[string]particles.Collider
+	for _, bl := range built.Layers {
+		for _, bo := range bl.Emitters {
+			if err := bindOneParticleTilemapCollider(built, bl, bo, &cache); err != nil {
+				return err
+			}
+		}
+		for _, bo := range bl.Effects {
+			if err := bindOneParticleTilemapCollider(built, bl, bo, &cache); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func bindOneParticleTilemapCollider(built *BuiltScene, bl *BuiltLayer, bo *BuiltObject, cache *map[string]particles.Collider) error {
+	if bo == nil || bo.Doc == nil || bo.Doc.Particles == nil || bo.Doc.Particles.Collision == nil {
+		return nil
+	}
+	layerName := bo.Doc.Particles.Collision.Tilemap
+	if layerName == "" {
+		return nil
+	}
+	var col particles.Collider
+	if cache != nil && *cache != nil {
+		col = (*cache)[layerName]
+	}
+	if col == nil {
+		target := built.Layer(layerName)
+		if target == nil {
+			return objectFieldErr(bl.Name, bo.ID, fmt.Errorf("particles collision tilemap layer %q not found", layerName), "particles", "collision", "tilemap")
+		}
+		if target.Map == nil {
+			return objectFieldErr(bl.Name, bo.ID, fmt.Errorf("particles collision tilemap layer %q has no tilemap with tile flags", layerName), "particles", "collision", "tilemap")
+		}
+		m := target.Map
+		if !(m.TileWidth > 0) {
+			return objectFieldErr(bl.Name, bo.ID, fmt.Errorf("particles collision tilemap layer %q has non-positive tile width", layerName), "particles", "collision", "tilemap")
+		}
+		col = &particles.TileGridCollider{
+			TileSize: m.TileWidth,
+			OriginX:  float32(m.Origin.X),
+			OriginY:  float32(m.Origin.Y),
+			SolidAt: func(col, row int) bool {
+				return m.FlagsAt(col, row)&tilemap.TileSolid != 0
+			},
+		}
+		if cache != nil {
+			if *cache == nil {
+				*cache = make(map[string]particles.Collider)
+			}
+			(*cache)[layerName] = col
+		}
+	}
+	if bo.Emitter != nil {
+		if bo.Emitter.Collision.Collider != nil {
+			bo.Emitter.Collision.Collider = particles.MultiCollider{bo.Emitter.Collision.Collider, col}
+		} else {
+			bo.Emitter.Collision.Collider = col
+		}
+	}
+	if bo.Effect != nil {
+		bo.Effect.SetCollider(col)
+	}
+	return nil
 }
 
 type layerDrawable struct {

@@ -126,18 +126,21 @@ type heightGrid3DDoc struct {
 }
 
 type collider3DDoc struct {
-	Kind       string           `json:"kind,omitempty" yaml:"kind,omitempty"`
-	Position   *vec3Doc         `json:"position,omitempty" yaml:"position,omitempty"`
-	Normal     *vec3Doc         `json:"normal,omitempty" yaml:"normal,omitempty"`
-	Size       *vec3Doc         `json:"size,omitempty" yaml:"size,omitempty"`
-	Radius     float32          `json:"radius,omitempty" yaml:"radius,omitempty"`
-	Rotation   *quatDoc         `json:"rotation,omitempty" yaml:"rotation,omitempty"`
-	Scale      float32          `json:"scale,omitempty" yaml:"scale,omitempty"`
-	Bounce     float32          `json:"bounce,omitempty" yaml:"bounce,omitempty"`
-	Friction   float32          `json:"friction,omitempty" yaml:"friction,omitempty"`
-	Kill       bool             `json:"kill,omitempty" yaml:"kill,omitempty"`
-	SDF        *sdfGrid3DDoc    `json:"sdf,omitempty" yaml:"sdf,omitempty"`
-	HeightGrid *heightGrid3DDoc `json:"heightGrid,omitempty" yaml:"heightGrid,omitempty"`
+	Kind         string           `json:"kind,omitempty" yaml:"kind,omitempty"`
+	Position     *vec3Doc         `json:"position,omitempty" yaml:"position,omitempty"`
+	Normal       *vec3Doc         `json:"normal,omitempty" yaml:"normal,omitempty"`
+	Size         *vec3Doc         `json:"size,omitempty" yaml:"size,omitempty"`
+	Radius       float32          `json:"radius,omitempty" yaml:"radius,omitempty"`
+	Rotation     *quatDoc         `json:"rotation,omitempty" yaml:"rotation,omitempty"`
+	Scale        float32          `json:"scale,omitempty" yaml:"scale,omitempty"`
+	Mode         string           `json:"mode,omitempty" yaml:"mode,omitempty"`
+	Bounce       float32          `json:"bounce,omitempty" yaml:"bounce,omitempty"`
+	Friction     float32          `json:"friction,omitempty" yaml:"friction,omitempty"`
+	Kill         bool             `json:"kill,omitempty" yaml:"kill,omitempty"`
+	LifetimeLoss float32          `json:"lifetimeLoss,omitempty" yaml:"lifetimeLoss,omitempty"`
+	MinKillSpeed float32          `json:"minKillSpeed,omitempty" yaml:"minKillSpeed,omitempty"`
+	SDF          *sdfGrid3DDoc    `json:"sdf,omitempty" yaml:"sdf,omitempty"`
+	HeightGrid   *heightGrid3DDoc `json:"heightGrid,omitempty" yaml:"heightGrid,omitempty"`
 }
 
 type vectorField3DDoc struct {
@@ -1166,17 +1169,37 @@ func collider3DToDoc(c Collider3D, at string) (collider3DDoc, error) {
 	if c.Scale != 0 && c.Kind != Collider3DSDF {
 		return collider3DDoc{}, loaderr.Errorf(loaderr.Join(at, "scale"), "remove scale; only an sdf collider takes it", "particles: %s collider has a scale", c.Kind)
 	}
+	if c.LifetimeLoss < 0 || c.LifetimeLoss > 1 || isBadFloat(c.LifetimeLoss) {
+		return collider3DDoc{}, loaderr.Errorf(loaderr.Join(at, "lifetimeLoss"), "set lifetimeLoss to a finite number in [0, 1]", "particles: collider lifetimeLoss must be in [0, 1]")
+	}
+	if c.MinKillSpeed < 0 || isBadFloat(c.MinKillSpeed) {
+		return collider3DDoc{}, loaderr.Errorf(loaderr.Join(at, "minKillSpeed"), "set minKillSpeed to a finite number >= 0", "particles: collider minKillSpeed must be finite and non-negative")
+	}
+	modeStr := ""
+	switch c.Mode {
+	case CollideNone:
+	case CollideBounce, CollideStop, CollideStick, CollideKill:
+		modeStr = c.Mode.String()
+	default:
+		return collider3DDoc{}, loaderr.Errorf(loaderr.Join(at, "mode"), "set mode to bounce, stop, stick or kill", "particles: unknown 3D collider mode %d", c.Mode)
+	}
+	if c.Kill && c.Mode != CollideNone && c.Mode != CollideKill {
+		return collider3DDoc{}, loaderr.Errorf(loaderr.Join(at, "kill"), "remove kill: true or set mode: kill", "particles: collider sets both kill: true and mode: %s", modeStr)
+	}
 	d := collider3DDoc{
-		Kind:     c.Kind.String(),
-		Position: vec3ToDoc(c.Position),
-		Normal:   vec3ToDoc(c.Normal),
-		Size:     vec3ToDoc(c.Size),
-		Radius:   c.Radius,
-		Rotation: quatToDoc(c.Rotation),
-		Scale:    c.Scale,
-		Bounce:   c.Bounce,
-		Friction: c.Friction,
-		Kill:     c.Kill,
+		Kind:         c.Kind.String(),
+		Position:     vec3ToDoc(c.Position),
+		Normal:       vec3ToDoc(c.Normal),
+		Size:         vec3ToDoc(c.Size),
+		Radius:       c.Radius,
+		Rotation:     quatToDoc(c.Rotation),
+		Scale:        c.Scale,
+		Mode:         modeStr,
+		Bounce:       c.Bounce,
+		Friction:     c.Friction,
+		Kill:         c.Kill,
+		LifetimeLoss: c.LifetimeLoss,
+		MinKillSpeed: c.MinKillSpeed,
 	}
 	if c.SDF != nil {
 		sdfAt := loaderr.Join(at, "sdf")
@@ -1225,17 +1248,40 @@ func collider3DFromDoc(d *collider3DDoc, at string) (Collider3D, error) {
 	if err != nil {
 		return Collider3D{}, &loaderr.Error{Field: loaderr.Join(at, "kind"), Problem: err.Error(), Expected: `"plane", "box", "sphere", "sdf", "heightfield" or "raycast"`, Fix: "set collider kind to plane, box, sphere, sdf, heightfield or raycast", Err: err}
 	}
+	var mode CollisionMode
+	if d.Mode != "" {
+		switch d.Mode {
+		case "bounce":
+			mode = CollideBounce
+		case "stop":
+			mode = CollideStop
+		case "stick":
+			mode = CollideStick
+		case "kill":
+			mode = CollideKill
+		default:
+			return Collider3D{}, &loaderr.Error{
+				Field:    loaderr.Join(at, "mode"),
+				Problem:  fmt.Sprintf("particles: unknown 3D collider mode %q", d.Mode),
+				Expected: `"bounce", "stop", "stick" or "kill"`,
+				Fix:      "set collider mode to bounce, stop, stick or kill",
+			}
+		}
+	}
 	c := Collider3D{
-		Kind:     k,
-		Position: vec3FromDoc(d.Position),
-		Normal:   vec3FromDoc(d.Normal),
-		Size:     vec3FromDoc(d.Size),
-		Radius:   d.Radius,
-		Rotation: quatFromDoc(d.Rotation),
-		Scale:    d.Scale,
-		Bounce:   d.Bounce,
-		Friction: d.Friction,
-		Kill:     d.Kill,
+		Kind:         k,
+		Position:     vec3FromDoc(d.Position),
+		Normal:       vec3FromDoc(d.Normal),
+		Size:         vec3FromDoc(d.Size),
+		Radius:       d.Radius,
+		Rotation:     quatFromDoc(d.Rotation),
+		Scale:        d.Scale,
+		Mode:         mode,
+		Bounce:       d.Bounce,
+		Friction:     d.Friction,
+		Kill:         d.Kill,
+		LifetimeLoss: d.LifetimeLoss,
+		MinKillSpeed: d.MinKillSpeed,
 	}
 	if d.SDF != nil {
 		enc, err := fieldEncodingFromDoc(d.SDF.File, d.SDF.Encoding, len(d.SDF.Distances) > 0, loaderr.Join(at, "sdf"), "distances")

@@ -14,6 +14,9 @@ const (
 	CollideBounce
 	// CollideKill immediately expires the particle upon impact.
 	CollideKill
+	// CollideStick places the particle at the contact point, zeroes its velocity,
+	// and stops integrating velocity and forces for the rest of its life.
+	CollideStick
 )
 
 // String returns the canonical string name of the collision mode.
@@ -25,6 +28,8 @@ func (m CollisionMode) String() string {
 		return "bounce"
 	case CollideKill:
 		return "kill"
+	case CollideStick:
+		return "stick"
 	default:
 		return "none"
 	}
@@ -48,7 +53,15 @@ type CollisionConfig struct {
 	Friction float32
 	// Radius is the particle's collision radius in points (>= 0).
 	Radius float32
-	// Collider tests and resolves particle contacts. Not serialized in JSON configs.
+	// LifetimeLoss is the fraction of a particle's total lifetime in [0, 1] removed on each collision.
+	LifetimeLoss float32
+	// MinKillSpeed removes a particle on collision when its outgoing speed is below this threshold (>= 0; 0 disables).
+	MinKillSpeed float32
+	// Collider tests and resolves particle contacts.
+	// File-authored colliders (plane, rect, circle) decode into a MultiCollider here and serialize back to YAML/JSON.
+	// Runtime-only colliders (such as *TileGridCollider or custom Collider implementations) are not serialized;
+	// setting Collider from Go code replaces the loaded collider, and ReloadConfig preserves a runtime-set
+	// collider whenever the reloaded config defines none.
 	Collider Collider
 }
 
@@ -263,6 +276,48 @@ func (c *TileGridCollider) resolveCircle(prevX, prevY, x, y, radius, invSize flo
 	}
 
 	return false, x, y, 0, 0
+}
+
+// PlaneCollider resolves particle collisions against an infinite half-plane
+// passing through (X, Y) with outward normal (NX, NY).
+// Points on the negative side of the line (dot(p - origin, normal) <= radius)
+// are pushed back to the surface along the unit normal.
+type PlaneCollider struct {
+	X, Y   float32
+	NX, NY float32
+}
+
+// ResolveParticle implements Collider with zero heap allocations.
+func (c *PlaneCollider) ResolveParticle(prevX, prevY, x, y, radius float32) (hit bool, hitX, hitY, nx, ny float32) {
+	if c == nil {
+		return false, x, y, 0, 0
+	}
+	nx, ny = normDir(c.NX, c.NY)
+	if nx == 0 && ny == 0 {
+		return false, x, y, 0, 0
+	}
+	if radius < 0 {
+		radius = 0
+	}
+	dPrev := (prevX-c.X)*nx + (prevY-c.Y)*ny - radius
+	dCur := (x-c.X)*nx + (y-c.Y)*ny - radius
+	if dCur > 0 {
+		return false, x, y, 0, 0
+	}
+	if dPrev >= 0 && dPrev > dCur {
+		denom := dPrev - dCur
+		t := float32(0)
+		if denom > 1e-12 {
+			t = clamp01(dPrev / denom)
+		}
+		hx := prevX + (x-prevX)*t
+		hy := prevY + (y-prevY)*t
+		corr := radius - ((hx-c.X)*nx + (hy-c.Y)*ny)
+		hx += nx * corr
+		hy += ny * corr
+		return true, hx, hy, nx, ny
+	}
+	return true, x - nx*dCur, y - ny*dCur, nx, ny
 }
 
 // RectCollider resolves particle collisions against an axis-aligned rectangle [X, X+W] x [Y, Y+H].
@@ -530,6 +585,101 @@ func (m MultiCollider) ResolveParticle(prevX, prevY, x, y, radius float32) (hit 
 		return false, x, y, 0, 0
 	}
 	return hit, hitX, hitY, nx, ny
+}
+
+func cloneCollider2D(c Collider) Collider {
+	if c == nil {
+		return nil
+	}
+	switch v := c.(type) {
+	case *PlaneCollider:
+		if v == nil {
+			return nil
+		}
+		cp := *v
+		return &cp
+	case *RectCollider:
+		if v == nil {
+			return nil
+		}
+		cp := *v
+		return &cp
+	case *CircleCollider:
+		if v == nil {
+			return nil
+		}
+		cp := *v
+		return &cp
+	case MultiCollider:
+		if len(v) == 0 {
+			return nil
+		}
+		out := make(MultiCollider, len(v))
+		for i, sub := range v {
+			out[i] = cloneCollider2D(sub)
+		}
+		return out
+	default:
+		// Runtime-only colliders (e.g. *TileGridCollider, custom Collider) are shared by reference.
+		return c
+	}
+}
+
+func sameColliderRef(a, b Collider) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	if ma, ok := a.(MultiCollider); ok {
+		mb, ok := b.(MultiCollider)
+		if !ok || len(ma) != len(mb) {
+			return false
+		}
+		if len(ma) == 0 {
+			return true
+		}
+		return &ma[0] == &mb[0]
+	}
+	if _, ok := b.(MultiCollider); ok {
+		return false
+	}
+	// Only compare known pointer types safely without risking panic on non-comparable custom structs.
+	switch va := a.(type) {
+	case *PlaneCollider:
+		vb, ok := b.(*PlaneCollider)
+		return ok && va == vb
+	case *RectCollider:
+		vb, ok := b.(*RectCollider)
+		return ok && va == vb
+	case *CircleCollider:
+		vb, ok := b.(*CircleCollider)
+		return ok && va == vb
+	case *TileGridCollider:
+		vb, ok := b.(*TileGridCollider)
+		return ok && va == vb
+	default:
+		return false
+	}
+}
+
+func combineColliders(a, b Collider) Collider {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	var out MultiCollider
+	if ma, ok := a.(MultiCollider); ok {
+		out = append(out, ma...)
+	} else {
+		out = append(out, a)
+	}
+	if mb, ok := b.(MultiCollider); ok {
+		out = append(out, mb...)
+	} else {
+		out = append(out, b)
+	}
+	return out
 }
 
 func fastFloor(v float32) int {

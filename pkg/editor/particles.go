@@ -677,16 +677,7 @@ func (e *Editor) syncParticlePreviewCollider() {
 		return
 	}
 	em := e.particles.preview
-	if e.particles.previewFloor {
-		em.Collision.Collider = &particles.RectCollider{
-			X: em.X - 400,
-			Y: em.Y + 60,
-			W: 800,
-			H: 40,
-		}
-	} else {
-		em.Collision.Collider = nil
-	}
+	em.Collision.Collider = e.particles.cfg.Collision.Collider
 }
 
 // ParticlePreview returns the live preview particles.Emitter for the open emitter, or nil when closed.
@@ -788,14 +779,107 @@ func (e *Editor) ParticlePreviewFloor() bool {
 	return e != nil && e.particles != nil && e.particles.previewFloor
 }
 
-// SetParticlePreviewFloor toggles the preview's horizontal test floor collider for inspecting collision response.
+// SetParticlePreviewFloor toggles a horizontal floor plane collider on the open emitter config.
 func (e *Editor) SetParticlePreviewFloor(on bool) {
 	if e == nil || e.particles == nil || e.particles.previewFloor == on {
 		return
 	}
 	e.particles.previewFloor = on
+	floorY := float32(60)
+	if e.particles.preview != nil {
+		floorY = e.particles.preview.Y + 60
+	}
+	list := flattenParticleColliders(e.particles.cfg.Collision.Collider)
+	if on {
+		list = append(list, &particles.PlaneCollider{X: 0, Y: floorY, NX: 0, NY: -1})
+	} else if len(list) > 0 {
+		for i := len(list) - 1; i >= 0; i-- {
+			if p, ok := list[i].(*particles.PlaneCollider); ok && p.X == 0 && p.NX == 0 && p.NY == -1 {
+				list = slices.Delete(list, i, i+1)
+				break
+			}
+		}
+	}
+	if len(list) == 0 {
+		e.particles.cfg.Collision.Collider = nil
+	} else {
+		e.particles.cfg.Collision.Collider = particles.MultiCollider(list)
+	}
 	e.syncParticlePreviewCollider()
 	e.notify()
+}
+
+func flattenParticleColliders(c particles.Collider) []particles.Collider {
+	if c == nil {
+		return nil
+	}
+	var out []particles.Collider
+	var walk func(col particles.Collider)
+	walk = func(col particles.Collider) {
+		switch v := col.(type) {
+		case particles.MultiCollider:
+			for _, sub := range v {
+				walk(sub)
+			}
+		case *particles.PlaneCollider:
+			if v != nil {
+				cp := *v
+				out = append(out, &cp)
+			}
+		case *particles.RectCollider:
+			if v != nil {
+				cp := *v
+				out = append(out, &cp)
+			}
+		case *particles.CircleCollider:
+			if v != nil {
+				cp := *v
+				out = append(out, &cp)
+			}
+		}
+	}
+	walk(c)
+	return out
+}
+
+// AddParticleCollider appends a serializable 2D collider (plane, rect or circle) to Config.Collision.Collider.
+func (e *Editor) AddParticleCollider(c particles.Collider) error {
+	return e.EditParticleEmitter("Add particle collider", func(cfg *particles.Config) error {
+		list := flattenParticleColliders(cfg.Collision.Collider)
+		list = append(list, c)
+		cfg.Collision.Collider = particles.MultiCollider(list)
+		return nil
+	})
+}
+
+// SetParticleCollider updates the 2D collider at index in Config.Collision.Collider.
+func (e *Editor) SetParticleCollider(index int, c particles.Collider) error {
+	return e.EditParticleEmitter("Edit particle collider", func(cfg *particles.Config) error {
+		list := flattenParticleColliders(cfg.Collision.Collider)
+		if index < 0 || index >= len(list) {
+			return fmt.Errorf("editor: 2D collider index %d out of range", index)
+		}
+		list[index] = c
+		cfg.Collision.Collider = particles.MultiCollider(list)
+		return nil
+	})
+}
+
+// RemoveParticleCollider removes the 2D collider at index from Config.Collision.Collider.
+func (e *Editor) RemoveParticleCollider(index int) error {
+	return e.EditParticleEmitter("Remove particle collider", func(cfg *particles.Config) error {
+		list := flattenParticleColliders(cfg.Collision.Collider)
+		if index < 0 || index >= len(list) {
+			return fmt.Errorf("editor: 2D collider index %d out of range", index)
+		}
+		list = slices.Delete(list, index, index+1)
+		if len(list) == 0 {
+			cfg.Collision.Collider = nil
+		} else {
+			cfg.Collision.Collider = particles.MultiCollider(list)
+		}
+		return nil
+	})
 }
 
 // ParticleAtlasNames returns all atlas names available through the editor's Resolver in sorted order.
@@ -1111,13 +1195,19 @@ func (e *Editor) ToggleParticleFrame(frameName string) error {
 	})
 }
 
-// SetParticleCollision sets Config.Collision with finite Bounce and Friction factors and a finite Radius in points; Friction clamps to [0, 1] during response and Collider is cleared.
+// SetParticleCollision sets Config.Collision with finite Bounce, Friction, Radius, LifetimeLoss in [0, 1] and MinKillSpeed >= 0.
 func (e *Editor) SetParticleCollision(col particles.CollisionConfig) error {
-	if !isFiniteFloat32(col.Bounce) || !isFiniteFloat32(col.Friction) || !isFiniteFloat32(col.Radius) {
+	if !isFiniteFloat32(col.Bounce) || !isFiniteFloat32(col.Friction) || !isFiniteFloat32(col.Radius) ||
+		!isFiniteFloat32(col.LifetimeLoss) || !isFiniteFloat32(col.MinKillSpeed) {
 		return errors.New("editor: particle collision values must be finite")
 	}
+	if col.LifetimeLoss < 0 || col.LifetimeLoss > 1 {
+		return errors.New("editor: particle collision lifetimeLoss must be in [0, 1]")
+	}
+	if col.MinKillSpeed < 0 {
+		return errors.New("editor: particle collision minKillSpeed must be non-negative")
+	}
 	return e.EditParticleEmitter("Set particle collision", func(cfg *particles.Config) error {
-		col.Collider = nil
 		cfg.Collision = col
 		return nil
 	})

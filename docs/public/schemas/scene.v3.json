@@ -6624,6 +6624,17 @@
       ],
       "additionalProperties": false
     },
+    "ParticlesCollisionRef": {
+      "description": "ParticlesCollisionRef opts a 2D particle emitter or effect object in to colliding with scene obstacles such as a tilemap layer's solid tiles.",
+      "type": "object",
+      "properties": {
+        "tilemap": {
+          "description": "Tilemap names a layer in the scene whose tilemap solid tiles particles collide against.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "ParticlesRef": {
       "description": "ParticlesRef binds an object to a versioned 2D particle emitter YAML file (particles.Config) or a versioned effect file (particles.Effect), with an optional sprite atlas for its frameNames and, for an effect, parameter values set per object.",
       "type": "object",
@@ -6657,6 +6668,14 @@
             "disable",
             "hide",
             "destroy"
+          ]
+        },
+        "collision": {
+          "description": "Collision optionally binds the emitter (or 2D emitters in the effect) to scene colliders such as a tilemap layer's solid tiles.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ParticlesCollisionRef"
+            }
           ]
         }
       },

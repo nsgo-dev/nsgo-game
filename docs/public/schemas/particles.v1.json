@@ -505,22 +505,93 @@
       },
       "additionalProperties": false
     },
+    "Collider2DDoc": {
+      "description": "Collider2DDoc describes one 2D particle collider in YAML.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Kind selects the obstacle shape: \"plane\", \"rect\" or \"circle\".",
+          "type": "string",
+          "enum": [
+            "plane",
+            "rect",
+            "circle"
+          ]
+        },
+        "point": {
+          "description": "Point is a point [x, y] on the line for a \"plane\" collider (defaults to [0, 0]).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "normal": {
+          "description": "Normal is the non-zero outward normal [nx, ny] for a \"plane\" collider.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "x": {
+          "description": "X is the left edge of a \"rect\" collider or center X of a \"circle\" collider.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "y": {
+          "description": "Y is the top edge of a \"rect\" collider or center Y of a \"circle\" collider.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "width": {
+          "description": "Width is the positive width in points of a \"rect\" collider.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "height": {
+          "description": "Height is the positive height in points of a \"rect\" collider.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "radius": {
+          "description": "Radius is the positive radius in points of a \"circle\" collider.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false
+    },
     "CollisionDoc": {
       "description": "CollisionDoc describes particle collision settings in YAML.",
       "type": "object",
       "properties": {
         "enabled": {
-          "description": "Enabled turns particle collision checking on when a runtime Collider is attached.",
+          "description": "Enabled turns particle collision checking on when colliders or a runtime Collider are attached.",
           "type": "boolean"
         },
         "mode": {
-          "description": "Mode selects the impact response: \"none\", \"stop\", \"bounce\" or \"kill\".",
+          "description": "Mode selects the impact response: \"none\", \"stop\", \"bounce\", \"kill\" or \"stick\".",
           "type": "string",
           "enum": [
             "none",
             "stop",
             "bounce",
-            "kill"
+            "kill",
+            "stick"
           ]
         },
         "bounce": {
@@ -540,6 +611,25 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        },
+        "lifetimeLoss": {
+          "description": "LifetimeLoss is the fraction of each particle's total lifetime in [0, 1] removed on each collision.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "minKillSpeed": {
+          "description": "MinKillSpeed removes a particle on collision when its post-response speed is below this threshold (>= 0; 0 disables).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "colliders": {
+          "description": "Colliders lists 2D obstacles (plane, rect, circle) decoded into a MultiCollider on load.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Collider2DDoc"
+          }
         }
       },
       "additionalProperties": false

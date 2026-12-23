@@ -282,12 +282,18 @@ type Collider3DDoc struct {
 	Rotation *QuatDoc `yaml:"rotation,omitempty"`
 	// Scale is the uniform scale of an sdf collider's grid (defaults to 1).
 	Scale float32 `yaml:"scale,omitempty" schema:"minimum=0"`
+	// Mode selects the impact response: "bounce" (default), "stop", "stick" or "kill".
+	Mode string `yaml:"mode,omitempty" schema:"enum=bounce|stop|stick|kill"`
 	// Bounce is the restitution factor applied to normal impact velocity (>= 0).
 	Bounce float32 `yaml:"bounce,omitempty" schema:"minimum=0"`
 	// Friction damps tangential velocity on impact, in [0, 1].
 	Friction float32 `yaml:"friction,omitempty" schema:"minimum=0"`
-	// Kill immediately expires particles upon impact.
+	// Kill immediately expires particles upon impact (legacy shorthand for mode: "kill").
 	Kill bool `yaml:"kill,omitempty"`
+	// LifetimeLoss is the fraction of each particle's total lifetime in [0, 1] removed on each collision.
+	LifetimeLoss float32 `yaml:"lifetimeLoss,omitempty" schema:"minimum=0,maximum=1"`
+	// MinKillSpeed removes a particle on collision when its post-response speed is below this threshold (>= 0; 0 disables).
+	MinKillSpeed float32 `yaml:"minKillSpeed,omitempty" schema:"minimum=0"`
 	// SDF is an optional 3D signed distance grid for kind "sdf", inline or in a binary file.
 	SDF *SDFGrid3DDoc `yaml:"sdf,omitempty"`
 	// HeightGrid is an optional inline height field grid for kind "heightfield".

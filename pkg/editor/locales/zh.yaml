@@ -3745,6 +3745,7 @@ strings:
   parameters.section: 参数
   particles.addBurst: + 添加爆发
   particles.addStop: + 控制点
+  particles.addCollider: + 添加碰撞体
   particles.addSubEmitter: + 添加子发射器
   particles.angleMax: 最大角度
   particles.angleMin: 最小角度
@@ -3759,6 +3760,7 @@ strings:
   particles.collideBounce: 反弹
   particles.collideKill: 销毁
   particles.collideNone: 无
+  particles.collideStick: 粘附
   particles.collideStop: 停止
   particles.collisionModeLabel: 碰撞模式
   particles.colorHex: 颜色（#rrggbbaa）
@@ -3785,7 +3787,9 @@ strings:
   particles.length: 长度
   particles.lifeMax: 最大寿命（秒）
   particles.lifeMin: 最小寿命（秒）
+  particles.lifetimeLoss: 寿命损耗
   particles.maxParticles: 最大粒子数
+  particles.minKillSpeed: 最小销毁速度
   particles.mode: 模式
   particles.noAtlasFrames: 无可用图集帧（请选择预览图集或在资源解析器中加载图集）
   particles.noAtlasPlaceholder: 无图集

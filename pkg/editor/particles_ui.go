@@ -790,6 +790,7 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 							{Value: "none", Label: ed.T("particles.collideNone")},
 							{Value: "stop", Label: ed.T("particles.collideStop")},
 							{Value: "bounce", Label: ed.T("particles.collideBounce")},
+							{Value: "stick", Label: ed.T("particles.collideStick")},
 							{Value: "kill", Label: ed.T("particles.collideKill")},
 						},
 						Value: func() string { return activeCfg().Collision.Mode.String() },
@@ -800,6 +801,8 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 								col.Mode = particles.CollideStop
 							case "bounce":
 								col.Mode = particles.CollideBounce
+							case "stick":
+								col.Mode = particles.CollideStick
 							case "kill":
 								col.Mode = particles.CollideKill
 							default:
@@ -834,7 +837,65 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 					ed.report(ed.SetParticleCollision(col))
 				},
 			),
+			numField("particles-collision-lifetime-loss", ed.T("particles.lifetimeLoss"), 0, 1, 0.05,
+				func() float64 { return float64(activeCfg().Collision.LifetimeLoss) },
+				func(v float64) {
+					col := activeCfg().Collision
+					col.LifetimeLoss = float32(v)
+					ed.report(ed.SetParticleCollision(col))
+				},
+			),
+			numField("particles-collision-min-kill-speed", ed.T("particles.minKillSpeed"), 0, 10000, 5,
+				func() float64 { return float64(activeCfg().Collision.MinKillSpeed) },
+				func(v float64) {
+					col := activeCfg().Collision
+					col.MinKillSpeed = float32(v)
+					ed.report(ed.SetParticleCollision(col))
+				},
+			),
 		},
+	}
+
+	colList := flattenParticleColliders(cfg.Collision.Collider)
+	colListChildren := make([]core.Node, 0, len(colList)+2)
+	colListChildren = append(colListChildren, collisionRow)
+	for i := range colList {
+		idx := i
+		kind := "plane"
+		switch colList[idx].(type) {
+		case *particles.RectCollider:
+			kind = "rect"
+		case *particles.CircleCollider:
+			kind = "circle"
+		}
+		colListChildren = append(colListChildren, core.View{
+			Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignCenter, Gap: 6},
+			Children: []core.Node{
+				core.Text{Content: fmt.Sprintf("#%d %s", idx+1, kind), Style: core.Style{FontSize: 11, Color: colors.Muted()}},
+				ui.Button{
+					TestID:   fmt.Sprintf("particles-collider-remove-%d", idx),
+					Text:     ed.T("particles.remove"),
+					Label:    ed.T("particles.remove"),
+					Size:     ui.SizeSmall,
+					Variant:  ui.ButtonSecondary,
+					Disabled: disabled,
+					OnPress:  func() { ed.report(ed.RemoveParticleCollider(idx)) },
+				},
+			},
+		})
+	}
+	colListChildren = append(colListChildren, ui.Button{
+		TestID:   "particles-collider-add",
+		Text:     ed.T("particles.addCollider"),
+		Label:    ed.T("particles.addCollider"),
+		Size:     ui.SizeSmall,
+		Variant:  ui.ButtonSecondary,
+		Disabled: disabled,
+		OnPress:  func() { ed.report(ed.AddParticleCollider(&particles.PlaneCollider{X: 0, Y: 100, NX: 0, NY: -1})) },
+	})
+	collisionRow = core.View{
+		Style:    core.Style{Direction: core.Column, Gap: 6},
+		Children: colListChildren,
 	}
 
 	// ---- Trails section ----
