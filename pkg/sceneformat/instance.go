@@ -2158,45 +2158,45 @@ type InstancePool struct {
 }
 
 type poolNodeTemplate struct {
-	parentIdx  int // -1 for root
-	origID     string
-	template   ObjectDoc // cloned template fields (without children)
-	atlas      *sprite.Atlas
-	frame      sprite.Frame
-	hasSprite  bool
-	material   *resource.Material
+	parentIdx        int // -1 for root
+	origID           string
+	template         ObjectDoc // cloned template fields (without children)
+	atlas            *sprite.Atlas
+	frame            sprite.Frame
+	hasSprite        bool
+	material         *resource.Material
 	hasLight2D       bool
 	hasNavObstacle2D bool
 	hasPathAgent     bool
 	pathAgentSpec    pathAgentSpec
 	lightTpl         lights2d.Light
-	lightOffX  float32
-	lightOffY  float32
-	lightDir   float32
+	lightOffX        float32
+	lightOffY        float32
+	lightDir         float32
 	// 2D physics templates (non-sprite simple shapes).
-	hasPhysBody2D bool
-	physKind      string
-	physShapeTpl  physics.Shape
-	physRigidTpl  physics.RigidBody
-	physOffX      float32
-	physOffY      float32
-	physLayer         physics.LayerMask
-	physMask          physics.LayerMask
-	physOneWay        bool
-	physVX            float32
-	physVY            float32
-	hasPhysTrig2D     bool
-	trigComp          string
-	trigShapeTpl      physics.Shape
-	trigArea          physics.AreaSettings
-	trigHasPointGrav  bool
-	trigLocalGravX    float32
-	trigLocalGravY    float32
-	trigBaseUnitDist  float32
-	trigOffX          float32
-	trigOffY          float32
-	trigLayer         physics.LayerMask
-	trigMask          physics.LayerMask
+	hasPhysBody2D    bool
+	physKind         string
+	physShapeTpl     physics.Shape
+	physRigidTpl     physics.RigidBody
+	physOffX         float32
+	physOffY         float32
+	physLayer        physics.LayerMask
+	physMask         physics.LayerMask
+	physOneWay       bool
+	physVX           float32
+	physVY           float32
+	hasPhysTrig2D    bool
+	trigComp         string
+	trigShapeTpl     physics.Shape
+	trigArea         physics.AreaSettings
+	trigHasPointGrav bool
+	trigLocalGravX   float32
+	trigLocalGravY   float32
+	trigBaseUnitDist float32
+	trigOffX         float32
+	trigOffY         float32
+	trigLayer        physics.LayerMask
+	trigMask         physics.LayerMask
 	// Pre-resolved ECS component spawns.
 	spawns []resolvedSpawn
 	// Pre-resolved gameplay script descriptor, if configured on the template object.
@@ -2227,25 +2227,25 @@ type poolConnTemplate struct {
 }
 
 type instancePoolSlot struct {
-	pool       *InstancePool
-	prefix     string
-	instance   Instance
-	ids        []string       // pre-formatted ID per node (0 = prefix, i = prefix+"/"+origID)
-	docs       []ObjectDoc    // working ObjectDoc per node (for re-seeding rootDoc & children slices)
-	childBufs  [][]ObjectDoc  // per-node pre-allocated Children slice backing arrays
-	bos        []*BuiltObject // pre-allocated BuiltObject per node
-	boChildBuf [][]*BuiltObject
+	pool        *InstancePool
+	prefix      string
+	instance    Instance
+	ids         []string       // pre-formatted ID per node (0 = prefix, i = prefix+"/"+origID)
+	docs        []ObjectDoc    // working ObjectDoc per node (for re-seeding rootDoc & children slices)
+	childBufs   [][]ObjectDoc  // per-node pre-allocated Children slice backing arrays
+	bos         []*BuiltObject // pre-allocated BuiltObject per node
+	boChildBuf  [][]*BuiltObject
 	sprites     []*sprite.Sprite
 	lights      []*lights2d.Light
 	controllers []*objectControllers
 	physBodies  []*physicsBinding2D
-	physTrigs  []*physicsBinding2D
-	conns      []ConnectionDoc
-	bindings   []*binding
-	timers     []*sceneTimer
-	evNames    []map[string]memberRef
-	entityVals []entities.Entity
-	allDocs    []*ObjectDoc
+	physTrigs   []*physicsBinding2D
+	conns       []ConnectionDoc
+	bindings    []*binding
+	timers      []*sceneTimer
+	evNames     []map[string]memberRef
+	entityVals  []entities.Entity
+	allDocs     []*ObjectDoc
 }
 
 // NewInstancePool validates and pre-compiles doc for repeated steady-state spawning on s under opts.Layer (and optional opts.Parent, opts.World, opts.Signals, opts.Components).
@@ -2778,12 +2778,12 @@ func (p *InstancePool) newSlot() *instancePoolSlot {
 		childBufs:  make([][]ObjectDoc, nNodes),
 		bos:        make([]*BuiltObject, nNodes),
 		boChildBuf: make([][]*BuiltObject, nNodes),
-		sprites:     make([]*sprite.Sprite, nNodes),
-		lights:      make([]*lights2d.Light, nNodes),
-		physBodies:  make([]*physicsBinding2D, nNodes),
-		physTrigs:   make([]*physicsBinding2D, nNodes),
-		evNames:     make([]map[string]memberRef, nNodes),
-		allDocs:     make([]*ObjectDoc, nNodes),
+		sprites:    make([]*sprite.Sprite, nNodes),
+		lights:     make([]*lights2d.Light, nNodes),
+		physBodies: make([]*physicsBinding2D, nNodes),
+		physTrigs:  make([]*physicsBinding2D, nNodes),
+		evNames:    make([]map[string]memberRef, nNodes),
+		allDocs:    make([]*ObjectDoc, nNodes),
 	}
 	if p.hasPathAgent {
 		slot.controllers = make([]*objectControllers, nNodes)

@@ -6,6 +6,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/flow"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/quality"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -338,7 +339,6 @@ func TestParticlesEffect3DEmittersLoadPointCaches(t *testing.T) {
 	}
 }
 
-
 func TestParticlesAutostartFalseStartStopRestartAndFinishedSignal(t *testing.T) {
 	const effectYAML = `version: 1
 emitters:
@@ -545,5 +545,163 @@ emitters:
 	hid := built.Object("hide_fx")
 	if hid == nil || hid.WorldVisible || hid.Doc.Visible == nil || *hid.Doc.Visible {
 		t.Fatalf("hide_fx should be hidden after completion, got visible=%v worldVisible=%v", hid.Doc.Visible, hid.WorldVisible)
+	}
+}
+
+func TestParticlesStopIdempotentAndUnstartedNoSpuriousFinished(t *testing.T) {
+	const emitterYAML = `version: 1
+rate: 60
+lifetimeMin: 50ms
+lifetimeMax: 50ms
+`
+	fsys := fstest.MapFS{
+		"fx/sparks.particles.yaml": &fstest.MapFile{Data: []byte(emitterYAML)},
+	}
+	reg := sceneformat.NewComponentRegistry()
+	finCount := 0
+	if err := reg.Register(sceneformat.ComponentType{
+		Name:     "obs",
+		Handlers: []sceneformat.Handler{{Name: "done", Func: func(sceneformat.Call) { finCount++ }}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "Stop Idempotent",
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "fx",
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "watcher", Components: map[string]any{"obs": map[string]any{}}},
+					{
+						ID: "sparks",
+						Particles: &sceneformat.ParticlesRef{
+							File:       "fx/sparks.particles.yaml",
+							Autostart:  sceneformat.Bool(false),
+							OnFinished: "destroy",
+						},
+					},
+				},
+			},
+		},
+		Connections: []sceneformat.ConnectionDoc{
+			{From: "sparks", Event: "finished", To: "watcher", Handler: "done"},
+		},
+	}
+
+	built, err := sceneformat.Build(doc, sceneformat.FSAssets{FS: fsys})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sigs, err := sceneformat.Connect(built.Doc, reg, built)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	built.Signals = sigs
+
+	// Stopping an unstarted emitter must not fire finished or destroy the object.
+	built.StopParticles("sparks")
+	built.StopParticles("sparks")
+	built.Update(20 * time.Millisecond)
+	if finCount != 0 || built.Object("sparks") == nil {
+		t.Fatalf("unstarted stop: finCount=%d obj=%v, want 0 non-nil", finCount, built.Object("sparks"))
+	}
+
+	// Start then stop immediately (before any particles spawn): fires finished once, and a second StopParticles does not fire again.
+	built.StartParticles("sparks")
+	built.StopParticles("sparks")
+	built.StopParticles("sparks")
+	if finCount != 1 {
+		t.Fatalf("after start+double stop: finCount=%d, want 1", finCount)
+	}
+}
+
+func TestParticlesReentrantRestartSkipsOnFinishedDestroy(t *testing.T) {
+	const effectYAML = `version: 1
+emitters:
+  - config:
+      rate: 100
+      lifetimeMin: 30ms
+      lifetimeMax: 30ms
+    duration: 50ms
+`
+	fsys := fstest.MapFS{
+		"fx/hit.effect.yaml": &fstest.MapFile{Data: []byte(effectYAML)},
+	}
+	reg := sceneformat.NewComponentRegistry()
+
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "Reentrant Restart",
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "fx",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "hit",
+						Particles: &sceneformat.ParticlesRef{
+							Effect:     "fx/hit.effect.yaml",
+							OnFinished: "destroy",
+						},
+					},
+				},
+			},
+		},
+		Connections: []sceneformat.ConnectionDoc{
+			{From: "hit", Event: "finished", To: "hit", Handler: "restart", Once: true},
+		},
+	}
+
+	built, err := sceneformat.Build(doc, sceneformat.FSAssets{FS: fsys})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sigs, err := sceneformat.Connect(built.Doc, reg, built)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	built.Signals = sigs
+
+	// First play finishes around 80ms; the once connection restarts it instead of destroying it.
+	for range 12 {
+		built.Update(10 * time.Millisecond)
+	}
+	hit := built.Object("hit")
+	if hit == nil || !hit.Effect.Playing() {
+		t.Fatalf("reentrant restart should keep object alive and playing, got %+v", hit)
+	}
+
+	// Second play completes with no restart connection left -> now destroyed.
+	for range 20 {
+		built.Update(10 * time.Millisecond)
+	}
+	if built.Object("hit") != nil {
+		t.Fatal("object should be destroyed after second play finishes")
+	}
+}
+
+func TestParticlesBareHandlerRuleValidation(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "Bare Handler Rules",
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "fx",
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "src"},
+					{ID: "fx1", Particles: &sceneformat.ParticlesRef{File: "fx/a.particles.yaml"}},
+				},
+			},
+		},
+		Connections: []sceneformat.ConnectionDoc{
+			{From: "src", Event: "scene.go", To: "fx1", Handler: "start", Args: map[string]any{"bogus": 1}},
+		},
+	}
+	err := sceneformat.ValidateConnectionsWith(doc, nil, sceneformat.ConnectOptions{
+		Vars: &flow.Vars{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "bogus") {
+		t.Fatalf("expected error rejecting bogus arg on bare particles start handler, got %v", err)
 	}
 }

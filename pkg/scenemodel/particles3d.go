@@ -59,10 +59,12 @@ func (b *builder) particles3D(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 			}
 		}
 	}
+	initCfg := cfg
+	initCfg.Prewarm = 0
 	em := &Emitter3D{
 		Object:     o.ID,
 		Node:       n,
-		Emitter:    particles.NewEmitter3D(cfg),
+		Emitter:    particles.NewEmitter3D(initCfg),
 		Texture:    tex,
 		Autostart:  o.Particles3D.Autostart,
 		Running:    o.Particles3D.Autostart,
@@ -71,13 +73,10 @@ func (b *builder) particles3D(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 		position:   cfg.Position,
 		rotation:   cfg.Rotation,
 	}
+	em.Emitter.Prewarm = cfg.Prewarm
 	em.applyTransform()
-	if cfg.Prewarm > 0 {
-		if em.Autostart {
-			em.Emitter.Seek(cfg.Prewarm, particles.DefaultPrewarmStep)
-		} else {
-			em.Emitter.Reset()
-		}
+	if cfg.Prewarm > 0 && em.Autostart {
+		em.Emitter.Seek(cfg.Prewarm, particles.DefaultPrewarmStep)
 	}
 	b.built.Emitters3D = append(b.built.Emitters3D, em)
 	return nil
@@ -111,6 +110,11 @@ func (b *Built) StepParticles(dt time.Duration) {
 				em.Finished = true
 				if em.OnFinishedFunc != nil {
 					em.OnFinishedFunc()
+				}
+				if !em.Finished {
+					b.Emitters3D[write] = em
+					write++
+					continue
 				}
 				switch em.OnFinished {
 				case "hide", "disable":

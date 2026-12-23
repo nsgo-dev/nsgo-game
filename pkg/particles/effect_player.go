@@ -132,7 +132,7 @@ func NewEffectPlayer(e *Effect, files EffectFiles) (*EffectPlayer, error) {
 			return nil, fmt.Errorf("particles: effect emitter %d: %w", i, err)
 		}
 		s := &effectSlot{
-			emitter:  NewEmitter(cfg),
+			emitter:  &Emitter{},
 			cfg:      cfg,
 			bindings: append([]EffectBinding(nil), em.Bindings...),
 			events:   em.Events,
@@ -185,7 +185,7 @@ func NewEffectPlayer(e *Effect, files EffectFiles) (*EffectPlayer, error) {
 			return nil, fmt.Errorf("particles: effect 3D emitter %d: %w", i, err)
 		}
 		p.slots3D[i] = &effectSlot3D{
-			emitter:  NewEmitter3D(cfg),
+			emitter:  &Emitter3D{},
 			cfg:      cfg,
 			bindings: append([]EffectBinding(nil), em.Bindings...),
 			delay:    em.Delay,
@@ -373,11 +373,17 @@ func (p *EffectPlayer) simulateSilent(d, step time.Duration) {
 	}
 	prevPaused := p.paused
 	prevSuppress := p.suppressCallbacks
+	prevScale := p.speedScale
+	prevScaleSet := p.speedScaleSet
 	p.paused = false
 	p.suppressCallbacks = true
+	p.speedScale = 1
+	p.speedScaleSet = true
 	defer func() {
 		p.paused = prevPaused
 		p.suppressCallbacks = prevSuppress
+		p.speedScale = prevScale
+		p.speedScaleSet = prevScaleSet
 	}()
 	for rem := d; rem > 0; {
 		dt := step
@@ -889,18 +895,12 @@ func (p *EffectPlayer) allWindowsEnded() bool {
 	tlElapsed := p.elapsed - p.effect.Delay
 	capDur := p.effect.Duration
 	for _, s := range p.slots {
-		if !p.allows(s.min, s.hasMin) {
-			continue
-		}
 		end := p.slotWindowEnd(s.delay, s.duration, capDur)
 		if end == math.MaxInt64 || tlElapsed < end {
 			return false
 		}
 	}
 	for _, s := range p.slots3D {
-		if !p.allows(s.min, s.hasMin) {
-			continue
-		}
 		end := p.slotWindowEnd(s.delay, s.duration, capDur)
 		if end == math.MaxInt64 || tlElapsed < end {
 			return false
@@ -911,11 +911,17 @@ func (p *EffectPlayer) allWindowsEnded() bool {
 
 func (p *EffectPlayer) hasLiveState() bool {
 	for _, s := range p.slots {
+		if !p.allows(s.min, s.hasMin) {
+			continue
+		}
 		if s.emitter.Active() {
 			return true
 		}
 	}
 	for _, s := range p.slots3D {
+		if !p.allows(s.min, s.hasMin) {
+			continue
+		}
 		if s.emitter.Active() {
 			return true
 		}

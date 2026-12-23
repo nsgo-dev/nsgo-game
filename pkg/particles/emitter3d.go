@@ -2768,9 +2768,15 @@ func (e *Emitter3D) simulateSilent(d, step time.Duration) {
 		step = DefaultPrewarmStep
 	}
 	prevPaused := e.paused
+	prevScale := e.speedScale
+	prevScaleSet := e.speedScaleSet
 	e.paused = false
+	e.speedScale = 1
+	e.speedScaleSet = true
 	defer func() {
 		e.paused = prevPaused
+		e.speedScale = prevScale
+		e.speedScaleSet = prevScaleSet
 	}()
 	for rem := d; rem > 0; {
 		dt := step
@@ -2783,6 +2789,7 @@ func (e *Emitter3D) simulateSilent(d, step time.Duration) {
 }
 
 // restartCycle resets emission timing, scheduled bursts, and the PRNG for a new loop cycle while keeping existing live particles and trails alive.
+// simTime is intentionally left continuous so noise/turbulence fields acting on overlapping particles from the previous cycle do not jump at the cycle boundary.
 func (e *Emitter3D) restartCycle() {
 	e.rng = nil
 	e.seeded = false
