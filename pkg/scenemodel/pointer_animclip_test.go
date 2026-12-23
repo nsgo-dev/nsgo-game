@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -258,7 +259,7 @@ func TestModelAndBuiltApplyPointersLiveWithoutMutatingGLTFDoc(t *testing.T) {
 	if doc.Materials[0].BaseColorFactor != origMat.BaseColorFactor ||
 		doc.Materials[0].MetallicFactor != origMat.MetallicFactor ||
 		doc.Materials[0].EmissiveFactor != origMat.EmissiveFactor ||
-		doc.Lights[0] != origLight ||
+		!reflect.DeepEqual(doc.Lights[0], origLight) ||
 		doc.Cameras[0].YFOV != origCam0.YFOV ||
 		doc.Cameras[0].ZNear != origCam0.ZNear ||
 		doc.Cameras[0].ZFar != origCam0.ZFar ||

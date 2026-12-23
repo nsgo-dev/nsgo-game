@@ -39,6 +39,12 @@ type ExportOptions struct {
 	NodeVisibility bool
 	// NodeExtras writes each exported node's ExtrasAttachmentKey attachment, a json.RawMessage, as the extras of its glTF node, which gltf.Load reads into gltf.Node.Extras and Build attaches to the scene node again. A node split in two (see ExportGLB) writes them on the half that keeps its name, and coarser LOD level nodes carry none. An attachment of another type or that is not valid JSON is an error.
 	NodeExtras bool
+	// ResourceExtras writes the extras the Built carries for other glTF objects: each exported material's Material.Extras, the Drawable.MeshExtras of each drawable's level 0 mesh, and, with Cameras, Lights and a skin to export, Camera.Extras, Light.Extras and Skin.Extras, which gltf.Load reads into the Extras of gltf.Material, gltf.Mesh, gltf.Camera, gltf.Light and gltf.Skin. Each must be valid JSON. A material with a DepthLayer, or a mesh with named morph targets, writes extras.depthLayer or extras.targetNames over its own extras, which must then be a JSON object. A material, mesh or skin written once for several parts or drawables (those sharing a MaterialID, the same mesh or *Skin) carries the extras of the first; drawables whose MeshExtras differ do not share a mesh.
+	ResourceExtras bool
+	// Scenes, when not empty, writes one glTF scene for each entry instead of the single scene "Scene" holding every export root (the nodes of Built.Layers, else of the topmost Built.Objects, else the topmost Built.Drawables). Each scene's root nodes are the glTF nodes exported for its Nodes, so scenes share the meshes, materials, accessors and buffer of the one GLB, and a node listed by several scenes is written once and listed by each. Nodes the export needs outside every scene's Nodes, such as skin joints, cameras, lights, kept, animated or physics nodes elsewhere and animation camera nodes, are roots of every scene. A nil node, a node listed twice in one scene, or a node under another listed node is an error.
+	Scenes []GLBScene
+	// DefaultScene is the index into Scenes of the scene viewers show first, written as the GLB's scene; it must be 0 without Scenes.
+	DefaultScene int
 	// Flatten bakes each exported drawable node's world transform into a single-level list of glTF scene root nodes instead of preserving the scene3d parent-child hierarchy. Returns an error wrapping scene3d.ErrNotDecomposable if an exported node has a sheared world matrix that cannot be represented as glTF TRS.
 	Flatten bool
 	// Report, when non-nil, is populated with counts of exported entities and a deterministic list of textures, material maps, and scene features that ExportGLB intentionally did not export.
@@ -114,7 +120,7 @@ type ExportSkipped struct {
 //
 // Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), KHR_materials_ior when the effective IOR is not glTF's default 1.5, KHR_materials_specular (specularFactor, specularColorFactor and their textures) when Specular.Enabled is set, KHR_materials_anisotropy (anisotropyStrength, anisotropyRotation and anisotropyTexture, a negative Strength written as the tangent turned a quarter turn, and TANGENT derived for its primitives that have normals but no tangents) when Anisotropy.Strength is not 0 or AnisotropyTexture is set, KHR_materials_iridescence (its factor, IOR, thickness range and textures) when Iridescence or one of its textures is set, and KHR_materials_dispersion when Dispersion is above 0. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface, thickness, specular, anisotropy and iridescence textures of the extensions it writes are embedded as deduplicated images with their glTF samplers and optional KHR_texture_transform for Material.UVTransform, Material.UVRotation, and Material.UVTexCoord: textures with Texture.KTX2 write KTX2 containers via KHR_texture_basisu, textures whose unmodified Texture.Encoded carries PNG, JPEG, or WebP write their original bytes unchanged (WebP via EXT_texture_webp), and modified, procedural, or other textures are encoded as PNG. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. A part's Variants are written as its primitive's KHR_materials_variants mappings, their materials exported and shared as the parts' own are, and Built.Variants as the root variants list when any exported primitive has mappings, so a file without them is unchanged. A variant Build left out of Part.Variants because its material reads other UVs than the part's mesh carries is recorded as "material_variant". Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
-// opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras, opts.Lights adds its lights, and opts.KeepNodes and opts.KeepSkeleton keep nodes that would otherwise be pruned, such as sockets and the skeleton joints a coarser skin dropped; with all of them unset the output is the same as without them. opts.NodeVisibility writes hidden nodes marked hidden with KHR_node_visibility and opts.NodeExtras writes each node's ExtrasAttachmentKey attachment as its extras, so a hidden part and node metadata survive export and load; with both unset the output is the same as without them.
+// opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras, opts.Lights adds its lights, and opts.KeepNodes and opts.KeepSkeleton keep nodes that would otherwise be pruned, such as sockets and the skeleton joints a coarser skin dropped; with all of them unset the output is the same as without them. opts.NodeVisibility writes hidden nodes marked hidden with KHR_node_visibility and opts.NodeExtras writes each node's ExtrasAttachmentKey attachment as its extras, so a hidden part and node metadata survive export and load; with both unset the output is the same as without them. opts.ResourceExtras writes the extras of materials, meshes, cameras, lights and skins, each GLBAnimation's Extras become its animation's, and opts.Scenes writes several glTF scenes sharing one set of meshes, materials and accessors; with ResourceExtras and Scenes unset and no animation Extras the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
 	if b == nil {
 		return errors.New("scenemodel: nil Built")
@@ -341,7 +347,8 @@ type exportGLTFMaterial struct {
 	AlphaCutoff          *float32                        `json:"alphaCutoff,omitempty"`
 	DoubleSided          bool                            `json:"doubleSided,omitempty"`
 	Extensions           map[string]any                  `json:"extensions,omitempty"`
-	Extras               *exportGLTFMaterialExtras       `json:"extras,omitempty"`
+	// Extras holds a *exportGLTFMaterialExtras, or the json.RawMessage ExportOptions.ResourceExtras writes.
+	Extras any `json:"extras,omitempty"`
 }
 
 // exportGLTFMaterialExtras is a material's extras object: depthLayer is the Material.DepthLayer that gltf.Material.DepthLayer and render3d read back.
@@ -384,14 +391,16 @@ type exportGLTFMesh struct {
 	Name       string                `json:"name,omitempty"`
 	Primitives []exportGLTFPrimitive `json:"primitives"`
 	Weights    []float32             `json:"weights,omitempty"`
-	Extras     *exportGLTFMeshExtras `json:"extras,omitempty"`
+	// Extras holds a *exportGLTFMeshExtras, or the json.RawMessage ExportOptions.ResourceExtras writes.
+	Extras any `json:"extras,omitempty"`
 }
 
 type exportGLTFSkin struct {
-	Name                string `json:"name,omitempty"`
-	InverseBindMatrices *int   `json:"inverseBindMatrices,omitempty"`
-	Skeleton            *int   `json:"skeleton,omitempty"`
-	Joints              []int  `json:"joints"`
+	Name                string          `json:"name,omitempty"`
+	InverseBindMatrices *int            `json:"inverseBindMatrices,omitempty"`
+	Skeleton            *int            `json:"skeleton,omitempty"`
+	Joints              []int           `json:"joints"`
+	Extras              json.RawMessage `json:"extras,omitempty"`
 }
 
 type exportGLTFNode struct {
@@ -408,8 +417,9 @@ type exportGLTFNode struct {
 }
 
 type exportGLTFScene struct {
-	Name  string `json:"name,omitempty"`
-	Nodes []int  `json:"nodes,omitempty"`
+	Name   string          `json:"name,omitempty"`
+	Nodes  []int           `json:"nodes,omitempty"`
+	Extras json.RawMessage `json:"extras,omitempty"`
 }
 
 type exportGLTFRoot struct {
@@ -509,6 +519,8 @@ type glbExporter struct {
 	animations  []exportGLTFAnimation
 	nodes       []exportGLTFNode
 	rootNodes   []int
+	// sceneRoots maps each node of ExportOptions.Scenes to the indices of the root nodes exported for it; it is nil without Scenes.
+	sceneRoots  map[*scene3d.Node][]int
 	extUsed     map[string]bool
 	extRequired map[string]bool
 
@@ -649,24 +661,32 @@ func (e *glbExporter) build() error {
 	if s := e.opts.LightIntensityScale; !isFinite(s) || s < 0 {
 		return fmt.Errorf("scenemodel: ExportOptions.LightIntensityScale %v must be finite and non-negative", s)
 	}
-	var roots []*scene3d.Node
-	if e.keepLayerTree {
+	roots, err := e.sceneExportRoots()
+	if err != nil {
+		return err
+	}
+	switch {
+	case roots != nil:
+	case e.keepLayerTree:
 		roots = e.prepareLayerTree()
-	} else {
+	default:
 		roots = e.orderedExportRoots()
 	}
-	roots, err := e.prepareRequiredNodes(roots)
+	roots, err = e.prepareRequiredNodes(roots)
 	if err != nil {
 		return err
 	}
 	if e.opts.Flatten {
 		for _, r := range roots {
+			start := len(e.rootNodes)
 			if err := e.visitFlattened(r); err != nil {
 				return err
 			}
+			e.recordRootSource(r, start)
 		}
 	} else {
 		for _, r := range roots {
+			start := len(e.rootNodes)
 			e.skinnedMeshRoots = e.skinnedMeshRoots[:0]
 			idx, ok, err := e.visitHierarchical(r, true)
 			if err != nil {
@@ -680,6 +700,7 @@ func (e *glbExporter) build() error {
 				e.rootNodes = append(e.rootNodes, e.lodSiblings[idx]...)
 			}
 			e.rootNodes = append(e.rootNodes, e.skinnedMeshRoots...)
+			e.recordRootSource(r, start)
 		}
 	}
 
@@ -722,22 +743,19 @@ func (e *glbExporter) write(w io.Writer) error {
 		},
 		ExtensionsUsed:     extUsed,
 		ExtensionsRequired: extRequired,
-		Scene:              0,
-		Scenes: []exportGLTFScene{{
-			Name:  "Scene",
-			Nodes: e.rootNodes,
-		}},
-		Nodes:       e.nodes,
-		Cameras:     e.cameras,
-		Meshes:      e.meshes,
-		Skins:       e.skins,
-		Materials:   e.materials,
-		Textures:    e.textures,
-		Samplers:    e.samplers,
-		Images:      e.images,
-		Animations:  e.animations,
-		Accessors:   e.accessors,
-		BufferViews: e.bufferViews,
+		Scene:              e.opts.DefaultScene,
+		Scenes:             e.exportScenes(),
+		Nodes:              e.nodes,
+		Cameras:            e.cameras,
+		Meshes:             e.meshes,
+		Skins:              e.skins,
+		Materials:          e.materials,
+		Textures:           e.textures,
+		Samplers:           e.samplers,
+		Images:             e.images,
+		Animations:         e.animations,
+		Accessors:          e.accessors,
+		BufferViews:        e.bufferViews,
 	}
 	if len(e.lights) > 0 {
 		root.Extensions = withExtension(root.Extensions, extLightsPunctual, exportGLTFLights{Lights: e.lights})
@@ -1361,6 +1379,12 @@ func (e *glbExporter) exportSkins() error {
 		}
 		if skelIdx, ok := e.skeletonRootIndex(s); ok {
 			gs.Skeleton = &skelIdx
+		}
+		if e.opts.ResourceExtras && len(s.Extras) > 0 {
+			var err error
+			if gs.Extras, err = exportExtras(fmt.Sprintf("skin %q", s.Name), s.Extras, nil); err != nil {
+				return err
+			}
 		}
 		skinIdx := len(e.skins)
 		e.skins = append(e.skins, gs)
@@ -2212,6 +2236,11 @@ func (e *glbExporter) attachCamera(gn *exportGLTFNode, n *scene3d.Node) error {
 	if err != nil {
 		return fmt.Errorf("scenemodel: node %q: %w", n.Name, err)
 	}
+	if e.opts.ResourceExtras && len(cam.Extras) > 0 {
+		if gc.Extras, err = exportExtras(fmt.Sprintf("camera %q", gc.Name), cam.Extras, nil); err != nil {
+			return err
+		}
+	}
 	idx := len(e.cameras)
 	e.cameras = append(e.cameras, gc)
 	gn.Camera = &idx
@@ -2232,6 +2261,11 @@ func (e *glbExporter) attachLight(gn *exportGLTFNode, n *scene3d.Node) error {
 	gl, err := sceneLightToGLTF(l, n.Name, cmp.Or(e.opts.LightIntensityScale, 1))
 	if err != nil {
 		return fmt.Errorf("scenemodel: node %q: %w", n.Name, err)
+	}
+	if e.opts.ResourceExtras && len(l.Extras) > 0 {
+		if gl.Extras, err = exportExtras(fmt.Sprintf("light %q", gl.Name), l.Extras, nil); err != nil {
+			return err
+		}
 	}
 	idx := len(e.lights)
 	e.lights = append(e.lights, gl)
@@ -2255,6 +2289,7 @@ type exportGLTFLight struct {
 	Intensity float32              `json:"intensity"`
 	Range     float32              `json:"range,omitempty"`
 	Spot      *exportGLTFLightSpot `json:"spot,omitempty"`
+	Extras    json.RawMessage      `json:"extras,omitempty"`
 }
 
 type exportGLTFLightSpot struct {
@@ -2634,6 +2669,19 @@ func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, 
 			extras = &exportGLTFMeshExtras{TargetNames: d.MorphTargetNames()}
 		}
 	}
+	var meshExtras any
+	if extras != nil {
+		meshExtras = extras
+	}
+	if e.opts.ResourceExtras && level == 0 && len(d.MeshExtras) > 0 {
+		var err error
+		if meshExtras, err = exportExtras(fmt.Sprintf("mesh of %q", d.Object), d.MeshExtras, meshExtras); err != nil {
+			return -1, err
+		}
+		// Drawables share a mesh only when their extras match.
+		sig.WriteString(":x")
+		sig.Write(d.MeshExtras)
+	}
 
 	key := sig.String()
 	if idx, ok := e.meshCache[key]; ok {
@@ -2657,7 +2705,7 @@ func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, 
 		Name:       name,
 		Primitives: prims,
 		Weights:    weights,
-		Extras:     extras,
+		Extras:     meshExtras,
 	})
 	e.meshCache[key] = meshIdx
 	return meshIdx, nil
@@ -3392,6 +3440,13 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 	}
 	if layer := render3d.ClampDepthLayer(m.DepthLayer); layer != 0 {
 		gm.Extras = &exportGLTFMaterialExtras{DepthLayer: layer}
+	}
+	if e.opts.ResourceExtras && m.Extras != "" {
+		extras, err := exportExtras(fmt.Sprintf("material %q", name), json.RawMessage(m.Extras), gm.Extras)
+		if err != nil {
+			return -1, err
+		}
+		gm.Extras = extras
 	}
 
 	em := [3]float32{cleanFloat32(m.Emissive.X), cleanFloat32(m.Emissive.Y), cleanFloat32(m.Emissive.Z)}

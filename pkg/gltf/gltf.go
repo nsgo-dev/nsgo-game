@@ -1781,7 +1781,7 @@ func (d *Document) loadLights(root map[string]json.RawMessage) error {
 				color[j] = c
 			}
 		}
-		light := Light{Name: rl.Name, Type: LightType(rl.Type), Color: color, Intensity: intensity}
+		light := Light{Name: rl.Name, Type: LightType(rl.Type), Color: color, Intensity: intensity, Extras: cloneRawMessage(rl.Extras)}
 		if rl.Range != nil {
 			light.Range = *rl.Range
 		}
@@ -2711,12 +2711,13 @@ type rawLightsExtension struct {
 }
 
 type rawLight struct {
-	Name      string        `json:"name"`
-	Type      string        `json:"type"`
-	Color     []float32     `json:"color"`
-	Intensity *float32      `json:"intensity"`
-	Range     *float32      `json:"range"`
-	Spot      *rawLightSpot `json:"spot"`
+	Name      string          `json:"name"`
+	Type      string          `json:"type"`
+	Color     []float32       `json:"color"`
+	Intensity *float32        `json:"intensity"`
+	Range     *float32        `json:"range"`
+	Spot      *rawLightSpot   `json:"spot"`
+	Extras    json.RawMessage `json:"extras"`
 }
 
 type rawLightSpot struct {
