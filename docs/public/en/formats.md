@@ -3026,36 +3026,6 @@ stops:
     moonDirection: [0.3, -0.9, -0.3]
     moonIntensity: 0
 ```
-
-<!-- format: farming -->
-### Crops
-
-| Files | Version | Read and written by | Fields |
-| --- | --- | --- | --- |
-| `*.crops.yaml`, or any `.yaml` file the game loads whose leading comment names the schema, such as `crops.yaml` (checked by `game check`) | `version: 1` | `farming.ParseCrops`, `farming.LoadCropsFS`, `farming.EncodeCrops` | [Farming rules](farming.md); schema `https://nsgo.games/schemas/crops.v1.json` |
-
-Each crop grows one stage every `daysPerStage` watered days and is ripe at its last stage. `frames`, when present, names one sprite frame per stage, so it has exactly `stages` entries.
-
-```yaml
-# yaml-language-server: $schema=https://nsgo.games/schemas/crops.v1.json
-version: 1
-crops:
-  - id: turnip
-    stages: 3
-    daysPerStage: 2
-    frames: [turnip_seed, turnip_sprout, turnip_ripe]
-    witheredFrame: turnip_withered
-    seasons: [spring]
-    yield: 1
-  - id: tomato
-    stages: 4
-    daysPerStage: 3
-    frames: [tomato_seed, tomato_sprout, tomato_growing1, tomato_ripe]
-    seasons: [summer, autumn]
-    regrows: 4
-    yield: 3
-```
-
 <!-- format: placement -->
 ### Placement footprints
 

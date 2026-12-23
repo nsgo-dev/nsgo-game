@@ -1523,7 +1523,7 @@ func Points3D(points []math3d.Vec3) Shape3D {
 		}
 	}
 	return Shape3D{
-		kind:   Shape3DPoints,
+		kind:   shape3DPoints,
 		points: &shape3DPointsData{points: pts},
 	}
 }
@@ -1551,7 +1551,7 @@ func PointsWithNormals3D(points, normals []math3d.Vec3) Shape3D {
 		}
 	}
 	return Shape3D{
-		kind:   Shape3DPoints,
+		kind:   shape3DPoints,
 		points: &shape3DPointsData{points: pts, normals: norms},
 	}
 }
@@ -1587,7 +1587,7 @@ func PointCloud3D(pc PointCache) Shape3D {
 			d.uvs = append(d.uvs, uv)
 		}
 	}
-	return Shape3D{kind: Shape3DPoints, points: d}
+	return Shape3D{kind: shape3DPoints, points: d}
 }
 
 // PointCacheShape3D returns [PointCloud3D] of pc that also carries path, the slash-separated asset path of the .pcache file pc was read from, so the shape saves as a pointCache reference rather than inline points.
@@ -1601,7 +1601,7 @@ func PointCacheShape3D(path string, pc PointCache) Shape3D {
 // MeshSurface returns a 3D emission shape that emits uniformly (area-weighted) across surf's triangles along their outward face normals, or their interpolated vertex normals for a surface from [NewMeshSurface3DWithNormals].
 func MeshSurface(surf *MeshSurface3D) Shape3D {
 	return Shape3D{
-		kind: Shape3DMesh,
+		kind: shape3DMesh,
 		mesh: &shape3DMeshData{surface: surf},
 	}
 }
@@ -1614,14 +1614,14 @@ func EmitFromTriangles(positions []math3d.Vec3, indices []uint32) Shape3D {
 // MeshShape3D returns a 3D mesh emission shape carrying an optional serializable meshPath alongside a runtime surface sampler.
 func MeshShape3D(meshPath string, surf *MeshSurface3D) Shape3D {
 	return Shape3D{
-		kind: Shape3DMesh,
+		kind: shape3DMesh,
 		mesh: &shape3DMeshData{meshPath: meshPath, surface: surf},
 	}
 }
 
 // Points returns a copy of the point set if s is a points shape, or nil otherwise.
 func (s Shape3D) Points() []math3d.Vec3 {
-	if s.kind != Shape3DPoints || s.points == nil || len(s.points.points) == 0 {
+	if s.kind != shape3DPoints || s.points == nil || len(s.points.points) == 0 {
 		return nil
 	}
 	return append([]math3d.Vec3(nil), s.points.points...)
@@ -1629,7 +1629,7 @@ func (s Shape3D) Points() []math3d.Vec3 {
 
 // PointNormals returns a copy of the point normals if s is a points shape with normals, or nil otherwise.
 func (s Shape3D) PointNormals() []math3d.Vec3 {
-	if s.kind != Shape3DPoints || s.points == nil || len(s.points.normals) == 0 {
+	if s.kind != shape3DPoints || s.points == nil || len(s.points.normals) == 0 {
 		return nil
 	}
 	return append([]math3d.Vec3(nil), s.points.normals...)
@@ -1637,7 +1637,7 @@ func (s Shape3D) PointNormals() []math3d.Vec3 {
 
 // PointColors returns a copy of the per-point colors if s is a points shape with colors, or nil otherwise.
 func (s Shape3D) PointColors() []core.Color {
-	if s.kind != Shape3DPoints || s.points == nil || len(s.points.colors) == 0 {
+	if s.kind != shape3DPoints || s.points == nil || len(s.points.colors) == 0 {
 		return nil
 	}
 	return append([]core.Color(nil), s.points.colors...)
@@ -1645,7 +1645,7 @@ func (s Shape3D) PointColors() []core.Color {
 
 // PointUVs returns a copy of the per-point UVs if s is a points shape with UVs, or nil otherwise.
 func (s Shape3D) PointUVs() [][2]float32 {
-	if s.kind != Shape3DPoints || s.points == nil || len(s.points.uvs) == 0 {
+	if s.kind != shape3DPoints || s.points == nil || len(s.points.uvs) == 0 {
 		return nil
 	}
 	return append([][2]float32(nil), s.points.uvs...)
@@ -1653,7 +1653,7 @@ func (s Shape3D) PointUVs() [][2]float32 {
 
 // pointColors returns the per-point colors of a points shape that has one for every point, without copying, or nil.
 func (s Shape3D) pointColors() []core.Color {
-	if s.kind != Shape3DPoints || s.points == nil || len(s.points.colors) == 0 || len(s.points.colors) != len(s.points.points) {
+	if s.kind != shape3DPoints || s.points == nil || len(s.points.colors) == 0 || len(s.points.colors) != len(s.points.points) {
 		return nil
 	}
 	return s.points.colors
@@ -1661,7 +1661,7 @@ func (s Shape3D) pointColors() []core.Color {
 
 // pointUVs returns the per-point UVs of a points shape that has one for every point, without copying, or nil.
 func (s Shape3D) pointUVs() [][2]float32 {
-	if s.kind != Shape3DPoints || s.points == nil || len(s.points.uvs) == 0 || len(s.points.uvs) != len(s.points.points) {
+	if s.kind != shape3DPoints || s.points == nil || len(s.points.uvs) == 0 || len(s.points.uvs) != len(s.points.points) {
 		return nil
 	}
 	return s.points.uvs
@@ -1669,7 +1669,7 @@ func (s Shape3D) pointUVs() [][2]float32 {
 
 // PointCachePath returns the asset path of the point cache s was built from by [PointCacheShape3D], or "" otherwise.
 func (s Shape3D) PointCachePath() string {
-	if s.kind != Shape3DPoints || s.points == nil {
+	if s.kind != shape3DPoints || s.points == nil {
 		return ""
 	}
 	return s.points.cachePath
@@ -1677,7 +1677,7 @@ func (s Shape3D) PointCachePath() string {
 
 // MeshPath returns the serialized mesh path if s is a mesh shape, or "" otherwise.
 func (s Shape3D) MeshPath() string {
-	if s.kind != Shape3DMesh || s.mesh == nil {
+	if s.kind != shape3DMesh || s.mesh == nil {
 		return ""
 	}
 	return s.mesh.meshPath
@@ -1685,7 +1685,7 @@ func (s Shape3D) MeshPath() string {
 
 // Surface returns the precomputed [MeshSurface3D] if s is a mesh shape, or nil otherwise.
 func (s Shape3D) Surface() *MeshSurface3D {
-	if s.kind != Shape3DMesh || s.mesh == nil {
+	if s.kind != shape3DMesh || s.mesh == nil {
 		return nil
 	}
 	return s.mesh.surface

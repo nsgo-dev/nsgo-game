@@ -3026,36 +3026,6 @@ stops:
     moonDirection: [0.3, -0.9, -0.3]
     moonIntensity: 0
 ```
-
-<!-- format: farming -->
-### 作物
-
-| 文件 | 版本 | 读写函数 | 字段 |
-| --- | --- | --- | --- |
-| `*.crops.yaml`，或开头注释指向该 schema 的游戏加载的任意 `.yaml` 文件，如 `crops.yaml`（由 `game check` 检查） | `version: 1` | `farming.ParseCrops`、`farming.LoadCropsFS`、`farming.EncodeCrops` | [农场规则](farming.md)；schema `https://nsgo.games/schemas/crops.v1.json` |
-
-每种作物每浇水 `daysPerStage` 天长一个阶段，到最后一个阶段成熟。给出 `frames` 时，它为每个阶段各指定一个精灵帧，因此条目数必须等于 `stages`。
-
-```yaml
-# yaml-language-server: $schema=https://nsgo.games/schemas/crops.v1.json
-version: 1
-crops:
-  - id: turnip
-    stages: 3
-    daysPerStage: 2
-    frames: [turnip_seed, turnip_sprout, turnip_ripe]
-    witheredFrame: turnip_withered
-    seasons: [spring]
-    yield: 1
-  - id: tomato
-    stages: 4
-    daysPerStage: 3
-    frames: [tomato_seed, tomato_sprout, tomato_growing1, tomato_ripe]
-    seasons: [summer, autumn]
-    regrows: 4
-    yield: 3
-```
-
 <!-- format: placement -->
 ### 建造足迹
 

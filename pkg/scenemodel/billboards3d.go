@@ -212,7 +212,7 @@ func (s *Sprite3D) Direction(cam *scene3d.Camera) int {
 	return d
 }
 
-// Value returns the render3d label Renderer lays out for l now: at its node's world transform, its size and box height scaled by the node's Y scale and its box width by its X scale, wrapped, aligned, spaced and shrunk to fit as Doc asks, in its object's tint, selfModulate, modulate and alpha. It reports false when l has no font or that color leaves it fully transparent.
+// Value returns the render3d label Renderer lays out for l now: at its node's world transform, its size scaled by the node's Y scale, in its object's tint, selfModulate, modulate and alpha. It reports false when l has no font or that color leaves it fully transparent.
 func (l *Label3D) Value() (render3d.Label3D, bool) {
 	if l == nil || l.Font == nil {
 		return render3d.Label3D{}, false
@@ -249,23 +249,6 @@ func (l *Label3D) Value() (render3d.Label3D, bool) {
 			lab.Options.Outline = Label3DOutlineWidth
 			lab.Options.OutlineColor = oc
 		}
-	}
-	switch l.Doc.Align {
-	case "left":
-		lab.Options.Align = text.AlignLeft
-	case "right":
-		lab.Options.Align = text.AlignRight
-	}
-	if l.Doc.Width > 0 {
-		lab.Options.MaxWidth = l.Doc.Width * absf(world.Scale.X)
-	}
-	if l.Doc.Fit == "shrink" {
-		lab.Options.FitToBox = true
-		lab.Options.MaxHeight = l.Doc.Height * absf(world.Scale.Y)
-	}
-	// text.SDFOptions.LineSpacing is extra space in ems on top of the font's line height, which lineSpacing multiplies.
-	if m := l.Doc.LineSpacing; m > 0 && m != 1 && l.Font.Size > 0 {
-		lab.Options.LineSpacing = (m - 1) * l.Font.LineHeight / l.Font.Size
 	}
 	return lab, true
 }

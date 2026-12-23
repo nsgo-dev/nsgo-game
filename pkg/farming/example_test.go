@@ -55,32 +55,3 @@ func ExampleCrop_WateredDay() {
 	// day 3: stage 1 ripe false
 	// day 4: stage 2 ripe true
 }
-
-func ExampleCrop_Frame() {
-	book, err := farming.ParseCrops([]byte(`version: 1
-crops:
-  - id: turnip
-    stages: 3
-    daysPerStage: 1
-    frames: [turnip_seed, turnip_sprout, turnip_ripe]
-`))
-	if err != nil {
-		fmt.Println(err)
-		return
-	}
-	turnip, _ := book.Kind("turnip")
-	crop := farming.Crop{Kind: "turnip"}
-	// Each watered day moves the crop to its next stage, and Frame names the sprite that draws it.
-	for day := 0; day <= 2; day++ {
-		frame, _ := crop.Frame(turnip)
-		fmt.Printf("day %d: %s\n", day, frame)
-		if _, err := crop.WateredDay(turnip); err != nil {
-			fmt.Println(err)
-			return
-		}
-	}
-	// Output:
-	// day 0: turnip_seed
-	// day 1: turnip_sprout
-	// day 2: turnip_ripe
-}

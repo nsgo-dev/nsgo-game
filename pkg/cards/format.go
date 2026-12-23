@@ -40,7 +40,7 @@ const FormatVersion = 1
 //	      x: 360
 //	      "y": 200
 //	      w: 63
-//	      h: 91
+//	      h: 88
 //	    layout:
 //	      stack:
 //	        offset:

@@ -288,3 +288,48 @@ func TestSkinnedPartPosesKeptTangentsOnlyForNormalMaps(t *testing.T) {
 		t.Fatal("no skinned part")
 	}
 }
+
+// TestGPUInstancedPartUploadsTangentsOnlyForNormalMaps checks that a drawable with Instances uploads its mesh's tangents for a normal-mapped part and none for a plain one, as the other paths through acquireMesh do (#4101).
+func TestGPUInstancedPartUploadsTangentsOnlyForNormalMaps(t *testing.T) {
+	fsys := tangentTriangleFS(t)
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	r, err := NewRenderer(nil, sr.Device(), buildTangentObjects(t, fsys), RendererOptions{Label: "instanced-tangents"})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	far := math3d.TransformIdentity()
+	far.Pos = math3d.Vec3{X: 3}
+	for _, tc := range []struct {
+		name, material string
+		want           bool
+	}{
+		{"plain", "", false},
+		{"bumpy", "materials/bricks.material.yaml", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			built, err := BuildObject(&sceneformat.ObjectDoc{ID: tc.name, Model: "models/tri.gltf", Material: tc.material}, scene3d.NewNode(tc.name), NewAssets(fsys))
+			if err != nil {
+				t.Fatalf("BuildObject: %v", err)
+			}
+			d := built.Drawables[0]
+			if drawsNormalMap(&d.Parts[0]) != tc.want {
+				t.Fatalf("part draws its normal map = %v, want %v", !tc.want, tc.want)
+			}
+			d.Instances = &Instances{Transforms: []math3d.Transform{math3d.TransformIdentity(), far}}
+			h, err := r.Add(built)
+			if err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+			he := &r.handles[h.slot]
+			if len(he.instanced) != 1 || len(he.instanced[0].parts) != 1 || !he.instanced[0].parts[0].hasMesh {
+				t.Fatalf("handle has %d instanced drawables, want one with one part holding a mesh slot", len(he.instanced))
+			}
+			if got := r.meshes[he.instanced[0].parts[0].meshSlot].tangents != nil; got != tc.want {
+				t.Fatalf("instanced part's mesh slot has a tangent buffer = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

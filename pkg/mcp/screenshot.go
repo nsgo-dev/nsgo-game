@@ -995,7 +995,7 @@ func drawLayerSpriteBounds(dst *image.RGBA, clip image.Rectangle, vpM affine2D, 
 		pcam.X -= l.OffsetX
 		pcam.Y -= l.OffsetY
 		baseM := vpM.mul(cameraAffine2D(&pcam))
-		minCol, maxCol, minRow, maxRow, rx, ry := l.RepeatRanges(pcam.VisibleBounds())
+		minCol, maxCol, minRow, maxRow, rx, ry := layerRepeatRanges(l, pcam.VisibleBounds())
 		if !rx && !ry {
 			drawItemsWith(baseM)
 			return
@@ -1040,6 +1040,32 @@ func spriteVisible(sp *sprite.Sprite) bool {
 		}
 	}
 	return true
+}
+
+func layerRepeatRanges(l *scene.Layer, vb core.Bounds) (minCol, maxCol, minRow, maxRow int, repeatX, repeatY bool) {
+	if l.RepeatX && l.RepeatWidth > 0 && vb.Size.Width > 0 {
+		w := float64(l.RepeatWidth)
+		minX := float64(vb.Origin.X)
+		maxX := minX + float64(vb.Size.Width)
+		minCol = int(math.Floor(minX / w))
+		maxCol = int(math.Ceil(maxX/w)) - 1
+		if maxCol < minCol {
+			maxCol = minCol
+		}
+		repeatX = true
+	}
+	if l.RepeatY && l.RepeatHeight > 0 && vb.Size.Height > 0 {
+		h := float64(l.RepeatHeight)
+		minY := float64(vb.Origin.Y)
+		maxY := minY + float64(vb.Size.Height)
+		minRow = int(math.Floor(minY / h))
+		maxRow = int(math.Ceil(maxY/h)) - 1
+		if maxRow < minRow {
+			maxRow = minRow
+		}
+		repeatY = true
+	}
+	return minCol, maxCol, minRow, maxRow, repeatX, repeatY
 }
 
 func (b *Bridge) drawPhysicsOverlays(dst *image.RGBA, clip image.Rectangle, worldM affine2D, cam *tilemap.Camera, style OverlayStyle, wantLabels bool, labels *[]overlayLabel, drawn *OverlaysDrawn) {

@@ -387,8 +387,6 @@ sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
 
 所有 `Shape3D` 均支持局部 `Offset`、`Rotation`（四元数）与 `Scale`（零值表示 `(1, 1, 1)`），在 `Emitter3D.Rotation` 与 `Position` 之前仅作用于出生位置和形状方向，不改变 `Emitter3D.Direction`。将 `DirectionMode` 设为 `DirectionModeShapeNormal`（`directionMode: shapeNormal`）可沿形状外法线/径向发射，`Spherize`（`[0, 1]`）向球心外径向混合（`0` 与既有输出逐比特一致），`RandomizeDirection`（`[0, 1]`）向均匀随机 3D 方向混合。所有 3D 形状模式、变换、扇区角与方向模式同样适用于 `GPUEmitter3D`。
 
-可通过 `Kind()`（`Shape3DKind`，如 `Shape3DCone`，其 `String()` 即序列化的 `kind`）、`Radius()`、`InnerRadius()`（同时报告是否由 `RingThick3D` 设置）、`Angle()`、`Width()`、`Height()`、`Depth()`、`ConeLength()`、`ArcAngle()`、`ThicknessValue()`、`Points()`、`PointNormals()`、`PointColors()`、`PointUVs()`、`PointCachePath()`、`MeshPath()` 与 `Surface()` 读取 `Shape3D` 的参数。
-
 ### 3D 力场、速度曲线、吸引子与湍流
 
 - **生命周期速度曲线（`FloatCurve`）**：`OrbitVelocity` 使用 Rodrigues 旋转绕 `Direction` 轴公转（严格保持轨道半径），`RadialAccel` 沿发射器原点径向加速，`TangentialAccel` 沿径向与 `Direction` 的垂直切线加速，`Damping` 线性降低速度并在零处停止而不反向。
