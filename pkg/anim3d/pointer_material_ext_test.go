@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 )
 
-// materialExtPointerTrack is one LINEAR KHR_animation_pointer channel keyed at 0 s and 2 s, with its value at both keys, at 0.5 s, and the document's rest value.
+// materialExtPointerTrack is one LINEAR KHR_animation_pointer channel keyed at 0 s and 2 s, with its value at both keys and at 0.5 s, and the document's rest value.
 type materialExtPointerTrack struct {
 	pointer       string
 	from, to      []float32
@@ -96,7 +96,14 @@ func TestPlayerMaterialExtensionPointers(t *testing.T) {
 	}{
 		{0, func(tr materialExtPointerTrack) []float32 { return tr.from }},
 		{500 * time.Millisecond, func(tr materialExtPointerTrack) []float32 { return tr.at }},
-		{2 * time.Second, func(tr materialExtPointerTrack) []float32 { return tr.to }},
+		// The clip loops, so 2 s is its start again; 1.5 s is three quarters of the way to the last key.
+		{1500 * time.Millisecond, func(tr materialExtPointerTrack) []float32 {
+			out := make([]float32, len(tr.from))
+			for i := range out {
+				out[i] = tr.from[i] + 0.75*(tr.to[i]-tr.from[i])
+			}
+			return out
+		}},
 	} {
 		player.Seek(at.t)
 		for _, tr := range materialExtPointerTracks {
