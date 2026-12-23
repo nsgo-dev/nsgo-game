@@ -434,8 +434,8 @@ func (s *GPUSoftSim) initGPU(sw *physics3d.SoftWorld) error {
 	dev, cx := s.dev, s.cx
 	var err error
 
-	distCol := physics3d.ColorDistanceConstraints(s.nParticles, sw.Distances)
-	bendCol := physics3d.ColorBendingConstraints(s.nParticles, sw.Bendings)
+	distCol := physics3d.ColorDistanceConstraintsSkipPinned(sw.Particles, sw.Distances)
+	bendCol := physics3d.ColorBendingConstraintsSkipPinned(sw.Particles, sw.Bendings)
 	s.distBatches = distCol.Batches
 	s.bendBatches = bendCol.Batches
 	s.nDist = len(distCol.Order)

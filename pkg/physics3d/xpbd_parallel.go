@@ -28,14 +28,54 @@ type ConstraintColoring struct {
 // constraints so no two constraints in the same color batch share a particle.
 // Constraints with out-of-range or identical endpoints are omitted.
 func ColorDistanceConstraints(numParticles int, constraints []DistanceConstraint) ConstraintColoring {
-	return colorDistancesWithBodies(numParticles, 0, constraints, nil, nil)
+	return colorDistancesWithBodies(numParticles, 0, constraints, nil, nil, nil)
+}
+
+// ColorDistanceConstraintsSkipPinned is ColorDistanceConstraints over particles, except that a pinned particle (Particle.IsPinned) does not count as shared: no constraint projection moves it, so constraints that share only pinned particles can land in one batch, and N tethers to one pin take one batch instead of N. The coloring stays valid only while those particles stay pinned.
+func ColorDistanceConstraintsSkipPinned(particles []Particle, constraints []DistanceConstraint) ConstraintColoring {
+	return colorDistancesWithBodies(len(particles), 0, constraints, nil, nil, pinnedMask(particles))
 }
 
 // ColorBendingConstraints builds a deterministic greedy graph coloring over
 // dihedral bending constraints so no two constraints in the same color batch
 // share any of their four particles.
 func ColorBendingConstraints(numParticles int, constraints []BendingConstraint) ConstraintColoring {
-	return buildConstraintColoring(numParticles, len(constraints), func(i int, out *[6]int) int {
+	return colorBendings(numParticles, constraints, nil)
+}
+
+// ColorBendingConstraintsSkipPinned is ColorBendingConstraints over particles, except that pinned particles do not count as shared, as in ColorDistanceConstraintsSkipPinned.
+func ColorBendingConstraintsSkipPinned(particles []Particle, constraints []BendingConstraint) ConstraintColoring {
+	return colorBendings(len(particles), constraints, pinnedMask(particles))
+}
+
+// ColorVolumeConstraints builds a deterministic greedy graph coloring over
+// tetrahedral volume constraints so no two constraints in the same color batch
+// share any of their four particles.
+func ColorVolumeConstraints(numParticles int, constraints []VolumeConstraint) ConstraintColoring {
+	return colorVolumes(numParticles, constraints, nil)
+}
+
+// ColorVolumeConstraintsSkipPinned is ColorVolumeConstraints over particles, except that pinned particles do not count as shared, as in ColorDistanceConstraintsSkipPinned.
+func ColorVolumeConstraintsSkipPinned(particles []Particle, constraints []VolumeConstraint) ConstraintColoring {
+	return colorVolumes(len(particles), constraints, pinnedMask(particles))
+}
+
+// pinnedMask reports Particle.IsPinned for each particle, or returns nil when none is pinned.
+func pinnedMask(particles []Particle) []bool {
+	var mask []bool
+	for i := range particles {
+		if particles[i].IsPinned() {
+			if mask == nil {
+				mask = make([]bool, len(particles))
+			}
+			mask[i] = true
+		}
+	}
+	return mask
+}
+
+func colorBendings(numParticles int, constraints []BendingConstraint, pinned []bool) ConstraintColoring {
+	return buildConstraintColoring(numParticles, len(constraints), pinned, func(i int, out *[6]int) int {
 		c := &constraints[i]
 		if c.A < 0 || c.A >= numParticles ||
 			c.B < 0 || c.B >= numParticles ||
@@ -48,11 +88,8 @@ func ColorBendingConstraints(numParticles int, constraints []BendingConstraint) 
 	})
 }
 
-// ColorVolumeConstraints builds a deterministic greedy graph coloring over
-// tetrahedral volume constraints so no two constraints in the same color batch
-// share any of their four particles.
-func ColorVolumeConstraints(numParticles int, constraints []VolumeConstraint) ConstraintColoring {
-	return buildConstraintColoring(numParticles, len(constraints), func(i int, out *[6]int) int {
+func colorVolumes(numParticles int, constraints []VolumeConstraint, pinned []bool) ConstraintColoring {
+	return buildConstraintColoring(numParticles, len(constraints), pinned, func(i int, out *[6]int) int {
 		c := &constraints[i]
 		if c.A < 0 || c.A >= numParticles ||
 			c.B < 0 || c.B >= numParticles ||
@@ -70,9 +107,10 @@ func colorDistancesWithBodies(
 	constraints []DistanceConstraint,
 	rigidAttachForParticle []int,
 	attachToTracked []int,
+	pinned []bool,
 ) ConstraintColoring {
 	totalNodes := numParticles + numTracked
-	return buildConstraintColoring(totalNodes, len(constraints), func(i int, out *[6]int) int {
+	return buildConstraintColoring(totalNodes, len(constraints), pinned, func(i int, out *[6]int) int {
 		c := &constraints[i]
 		if c.Broken || c.A < 0 || c.A >= numParticles || c.B < 0 || c.B >= numParticles || c.A == c.B {
 			return 0
@@ -97,10 +135,8 @@ func colorDistancesWithBodies(
 	})
 }
 
-// buildConstraintColoring assigns the smallest free color to each valid
-// constraint in ascending index order using per-node 64-bit fast bitsets with
-// overflow slices for high-degree nodes.
-func buildConstraintColoring(numNodes, numConstraints int, verticesOf func(i int, out *[6]int) int) ConstraintColoring {
+// buildConstraintColoring assigns the smallest free color to each valid constraint in ascending index order using per-node 64-bit fast bitsets with overflow slices for high-degree nodes. Nodes with skip[node] set are left out of the conflict test, so constraints that share only such nodes may share a color, and a constraint whose nodes are all skipped takes color 0. A nil skip leaves every node in.
+func buildConstraintColoring(numNodes, numConstraints int, skip []bool, verticesOf func(i int, out *[6]int) int) ConstraintColoring {
 	if numNodes <= 0 || numConstraints <= 0 {
 		return ConstraintColoring{}
 	}
@@ -150,6 +186,16 @@ func buildConstraintColoring(numNodes, numConstraints int, verticesOf func(i int
 		nv := verticesOf(ci, &verts)
 		if nv == 0 {
 			continue
+		}
+		if skip != nil {
+			kept := 0
+			for k := range nv {
+				if v := verts[k]; v >= len(skip) || !skip[v] {
+					verts[kept] = v
+					kept++
+				}
+			}
+			nv = kept
 		}
 		// Fast path: union the low 64-bit masks of all incident nodes.
 		var mask uint64
@@ -268,6 +314,12 @@ func (sw *SoftWorld) topologySignature(rigidAttachForParticle, attachToTracked [
 			h.WriteInt(-1)
 		}
 	}
+	// The coloring lets constraints share pinned particles, so pinning or releasing one must rebuild it.
+	for i := range sw.Particles {
+		if sw.Particles[i].IsPinned() {
+			h.WriteInt(i)
+		}
+	}
 	return h.Sum64()
 }
 
@@ -277,9 +329,10 @@ func (sw *SoftWorld) ensureColoring(rigidAttachForParticle, attachToTracked []in
 		return
 	}
 	n := len(sw.Particles)
-	sw.colorCache.dist = colorDistancesWithBodies(n, numTracked, sw.Distances, rigidAttachForParticle, attachToTracked)
-	sw.colorCache.bend = ColorBendingConstraints(n, sw.Bendings)
-	sw.colorCache.vol = ColorVolumeConstraints(n, sw.Volumes)
+	pinned := pinnedMask(sw.Particles)
+	sw.colorCache.dist = colorDistancesWithBodies(n, numTracked, sw.Distances, rigidAttachForParticle, attachToTracked, pinned)
+	sw.colorCache.bend = colorBendings(n, sw.Bendings, pinned)
+	sw.colorCache.vol = colorVolumes(n, sw.Volumes, pinned)
 	sw.colorCache.sig = sig
 	sw.colorCache.valid = true
 }
