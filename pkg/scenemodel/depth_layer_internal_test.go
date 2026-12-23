@@ -34,8 +34,8 @@ func TestEncodeDrawUniformWritesDepthLayer(t *testing.T) {
 	} {
 		pbr := Material{DepthLayer: tc.layer}
 		out := encodePartDrawUniform(&u, &pbr, nil, dst[:])
-		if len(out) != sceneDrawUniformSize {
-			t.Fatalf("PBR: encoded %d bytes, want %d", len(out), sceneDrawUniformSize)
+		if len(out) != sceneToonDrawUniformSize {
+			t.Fatalf("PBR: encoded %d bytes, want %d", len(out), sceneToonDrawUniformSize)
 		}
 		if got := vec4At(out, drawExtOffset); got != [4]float32{tc.want, 0, 0, 0} {
 			t.Errorf("PBR layer %v: draw_ext = %v, want x = %v", tc.layer, got, tc.want)
