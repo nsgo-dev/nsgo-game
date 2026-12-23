@@ -2189,11 +2189,22 @@ func (r *vdbReader) readData(vt OpenVDBValueType, count int, fromHalf bool, comp
 			// HalfReader::read returns immediately when count < 1 without reading a chunk header.
 			return nil, nil
 		}
-		// For non-half compressed streams, OpenVDB still writes an 8-byte int64(0) header.
+		// For non-half compressed streams, OpenVDB still writes an int64 chunk size. zipToStream falls back to raw storage for an empty buffer and writes -0; bloscToStream writes what blosc_compress returns, which for 0 bytes is a 16-byte header-only chunk (#4998), and -0 only if blosc fails.
 		if comp&(OpenVDBCompressBlosc|OpenVDBCompressZip) != 0 {
 			n, err := r.readInt64()
 			if err != nil {
 				return nil, err
+			}
+			if n == bloscHeaderSize && comp&OpenVDBCompressBlosc != 0 {
+				chunk, err := r.readBytes(bloscHeaderSize)
+				if err != nil {
+					return nil, fmt.Errorf("blosc chunk payload: %w", err)
+				}
+				// decompressBlosc with an empty dst accepts only a supported version, nbytes 0 and cbytes 16.
+				if err := decompressBlosc(chunk, nil); err != nil {
+					return nil, err
+				}
+				return nil, nil
 			}
 			if n != 0 {
 				return nil, fmt.Errorf("%w: expected 0-byte compressed chunk for empty buffer, got %d", ErrInvalidOpenVDB, n)

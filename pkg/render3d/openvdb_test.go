@@ -1538,6 +1538,99 @@ func TestOpenVDBBloscAndLZ4EdgeCases(t *testing.T) {
 	}
 }
 
+// testBloscEmptyHeader is the header-only chunk c-blosc produces for a 0-byte input with OpenVDB's bloscToStream settings (version 2, LZ4 v1, flags shuffle|memcpyed|nosplit|lz4 = 0x33, typesize 4, nbytes 0, blocksize 1, cbytes 16), as found in Blender's full-float VDB output (#4998).
+func testBloscEmptyHeader() []byte {
+	return []byte{0x02, 0x01, 0x33, 0x04, 0, 0, 0, 0, 1, 0, 0, 0, 16, 0, 0, 0}
+}
+
+// buildEmptyValueBufferVDB writes a Blosc|ActiveMask full-float grid with one leaf holding a 4x4x4 block of 1.0 at (1..4)^3; the empty internal2 value buffer is written as an int64 size followed by emptyChunk.
+func buildEmptyValueBufferVDB(comp render3d.OpenVDBCompression, emptyChunk []byte) []byte {
+	var bg [4]byte
+	var mask [8]uint64
+	active := make([]byte, 0, 64*4)
+	var one [4]byte
+	binary.LittleEndian.PutUint32(one[:], math.Float32bits(1))
+	for x := 1; x <= 4; x++ {
+		for y := 1; y <= 4; y++ {
+			for z := 1; z <= 4; z++ {
+				setBit(&mask, x, y, z)
+			}
+		}
+	}
+	for range 64 {
+		active = append(active, one[:]...)
+	}
+	values := testEncBlosc(1, 0x01, 4096)
+	if comp&render3d.OpenVDBCompressBlosc == 0 {
+		values = testEncZip
+	}
+	enc := func(raw []byte, elemSize int) []byte {
+		if len(raw) == 0 {
+			var b bytes.Buffer
+			_ = binary.Write(&b, binary.LittleEndian, int64(len(emptyChunk)))
+			b.Write(emptyChunk)
+			return b.Bytes()
+		}
+		return values(raw, elemSize)
+	}
+	return buildTestVDB(224, nil, []testVDBGridSpec{
+		{
+			uniqueName:    "density",
+			gridType:      "Tree_float_5_4_3",
+			compression:   comp | render3d.OpenVDBCompressActiveMask,
+			meta:          []testVDBMeta{vdbMetaString("class", "fog volume")},
+			backgroundRaw: bg[:],
+			elemSize:      4,
+			leaves:        []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: mask, rawValues: active, maskMeta: 0}},
+			encoder:       enc,
+		},
+	})
+}
+
+func TestOpenVDBBloscEmptyValueBufferHeaderOnlyChunk(t *testing.T) {
+	vdb, err := render3d.LoadOpenVDBBytes(buildEmptyValueBufferVDB(render3d.OpenVDBCompressBlosc, testBloscEmptyHeader()))
+	if err != nil {
+		t.Fatalf("LoadOpenVDBBytes: %v", err)
+	}
+	g := vdb.Grid("density")
+	if g == nil {
+		t.Fatalf("missing density grid; names=%v", vdb.GridNames())
+	}
+	if got := g.Value(2, 3, 4); got != 1 || !g.IsActive(2, 3, 4) {
+		t.Fatalf("density(2,3,4) = (%v, %v), want (1, true)", got, g.IsActive(2, 3, 4))
+	}
+	if got := g.Value(0, 0, 0); got != 0 || g.IsActive(0, 0, 0) {
+		t.Fatalf("density(0,0,0) = (%v, %v), want (0, false)", got, g.IsActive(0, 0, 0))
+	}
+	if st := g.Stats(); st.ActiveVoxels != 64 || st.LeafCount != 1 {
+		t.Fatalf("stats = %+v, want ActiveVoxels=64 LeafCount=1", st)
+	}
+
+	// The empty-buffer chunk is accepted only when it is exactly a 16-byte Blosc header declaring zero uncompressed bytes.
+	nonEmpty := testBloscEmptyHeader()
+	binary.LittleEndian.PutUint32(nonEmpty[4:8], 4)
+	badVersion := testBloscEmptyHeader()
+	badVersion[0] = 3
+	badCbytes := testBloscEmptyHeader()
+	binary.LittleEndian.PutUint32(badCbytes[12:16], 32)
+	for _, tc := range []struct {
+		name  string
+		comp  render3d.OpenVDBCompression
+		chunk []byte
+	}{
+		{"blosc nbytes != 0", render3d.OpenVDBCompressBlosc, nonEmpty},
+		{"blosc bad version", render3d.OpenVDBCompressBlosc, badVersion},
+		{"blosc cbytes != 16", render3d.OpenVDBCompressBlosc, badCbytes},
+		{"blosc 8-byte chunk", render3d.OpenVDBCompressBlosc, testBloscEmptyHeader()[:8]},
+		{"blosc header plus trailing bytes", render3d.OpenVDBCompressBlosc, append(testBloscEmptyHeader(), 0, 0, 0, 0)},
+		{"zip 16-byte chunk", render3d.OpenVDBCompressZip, testBloscEmptyHeader()},
+	} {
+		if _, err := render3d.LoadOpenVDBBytes(buildEmptyValueBufferVDB(tc.comp, tc.chunk)); !errors.Is(err, render3d.ErrInvalidOpenVDB) {
+			t.Fatalf("%s: err = %v, want ErrInvalidOpenVDB", tc.name, err)
+		}
+	}
+}
+
 func TestOpenVDBLegacyV221TilesTypesForwardInstanceAndMaskModes(t *testing.T) {
 	// 1. File version 221 (legacy header compression byte, leaf origin + numBuffers, no mask metadata byte).
 	var bg4 [4]byte
