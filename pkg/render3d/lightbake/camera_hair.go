@@ -95,29 +95,37 @@ func (hv *hairVertex) sample(rng *texelRNG) (Ray, math3d.Vec3, float32, bool) {
 // Hair gathers no caustic photons, whose density is measured on surfaces, so light through glass reaches it straight along the shadow ray (see CameraRenderOptions.TransmissiveShadows) even when caustics carry it to the surfaces around.
 func (rt *rayTracer) hairLight(hv *hairVertex, mis bool, rng *texelRNG, query *rayQuery) math3d.Vec3 {
 	var out math3d.Vec3
-	// light adds what radiance times solid angle c from light li (-1 for an emissive surface) in direction dir scatters, lightPdf being the density of choosing dir, or 0 for a light no sampled direction meets, and clamp bounds the result as directLight bounds an emissive sample.
-	light := func(li int, dir math3d.Vec3, maxT float32, c math3d.Vec3, lightPdf float32, clamp bool) {
+	// light adds what radiance times solid angle c from light li (-1 for an emissive surface) in direction dir scatters, lightPdf being the density of choosing dir, or 0 for a light no sampled direction meets, and clamp bounds the result as directLight bounds an emissive sample. sphere tells a sphere light, which a sampled direction that refracts in glass this shadow ray crossed no longer counts (see shapedLightsAlong), so this estimate carries it all, as in directLight.
+	light := func(li int, dir math3d.Vec3, maxT float32, c math3d.Vec3, lightPdf float32, clamp, sphere bool) {
 		f, pdf := hv.eval(dir)
-		if mis && lightPdf > 0 {
-			f = f.Scale(powerHeuristic(lightPdf, pdf))
-		}
 		f = mulVec3(f, c)
-		if clamp {
-			f = clampRadiance(f)
-		}
 		if !(f.X > 0 || f.Y > 0 || f.Z > 0) {
 			return
 		}
-		if vis, lit := rt.shadowVisibility(query, hv.ray(dir), shadowTMin, maxT, false, li); lit {
-			out = out.Add(mulVec3(f, vis))
+		ray := hv.ray(dir)
+		vis, lit := rt.shadowVisibility(query, ray, shadowTMin, maxT, false, li)
+		if !lit {
+			return
 		}
+		if mis && lightPdf > 0 && !(sphere && (vis != math3d.Vec3One() || rt.transmissiveShadows && rt.hasTransmissive && rt.bvh.Occluded(ray, shadowTMin, maxT))) {
+			f = f.Scale(powerHeuristic(lightPdf, pdf))
+		}
+		if clamp {
+			f = clampRadiance(f)
+		}
+		out = out.Add(mulVec3(f, vis))
 	}
 	for i := range rt.lights {
 		l := &rt.lights[i]
-		if l.Kind == LightArea {
-			if as, ok := sampleAreaLight(l, hv.pos, rng); ok {
-				lightPdf := as.distSq / (l.areaSize() * as.cosEmit)
-				light(i, as.toLight, max(as.dist-rayNormalBias, shadowTMin), l.Color.Scale(l.Intensity*as.window*as.cosEmit/max(as.distSq, 1e-4)), lightPdf, false)
+		if l.hasExtent() {
+			// Area lights, narrowed ones included, and point and spot lights with a Radius, sampled as directLight samples them.
+			if as, ok := rt.sampleExtentLight(i, hv.pos, rng); ok {
+				lightPdf := as.distSq / (as.area * as.cosEmit)
+				c := l.Color.Scale(l.Intensity * as.window * as.cosEmit / max(as.distSq, 1e-4))
+				if as.tinted {
+					c = mulVec3(c, as.tint)
+				}
+				light(i, as.toLight, max(as.dist-rayNormalBias, shadowTMin), c, lightPdf, false, l.isSphere())
 			}
 			continue
 		}
@@ -133,7 +141,7 @@ func (rt *rayTracer) hairLight(hv *hairVertex, mis bool, rng *texelRNG, query *r
 		if cookie, has := rt.evalSpotCookie(i, hv.pos); has {
 			c = mulVec3(c, cookie)
 		}
-		light(i, dir, maxT, c, 0, false)
+		light(i, dir, maxT, c, 0, false, false)
 	}
 	if len(rt.emissives) > 0 {
 		et, tri, q, b1, b2 := rt.pickEmissive(rng)
@@ -151,7 +159,7 @@ func (rt *rayTracer) hairLight(hv *hairVertex, mis bool, rng *texelRNG, query *r
 		if cosEmit > 0 {
 			lightPdf := max(et.pdfA, 1e-12) * distSq / cosEmit
 			// Only the last vertex needs the bound: elsewhere the weight keeps samples close to an emitter finite.
-			light(-1, dir, dist-rayNormalBias*2, rt.emissionOn(tri, b1, b2).Scale(1/lightPdf), lightPdf, !mis)
+			light(-1, dir, dist-rayNormalBias*2, rt.emissionOn(tri, b1, b2).Scale(1/lightPdf), lightPdf, !mis, false)
 		}
 	}
 	return out
