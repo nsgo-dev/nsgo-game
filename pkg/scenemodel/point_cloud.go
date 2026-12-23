@@ -94,11 +94,22 @@ func (g *gltfObject) appendMeshPoints(id string, at *scene3d.Node, mi int) error
 			continue
 		}
 		bounds := pc.Bounds()
-		if at != nil && !bounds.Empty() {
+		nodeBounds := bounds
+		if worldRadius && !nodeBounds.Empty() && len(pc.Sizes) > 0 {
+			pad := 0.5 * slices.Max(pc.Sizes)
+			if pad > 0 && !math.IsInf(float64(pad), 0) {
+				v := math3d.Vec3{X: pad, Y: pad, Z: pad}
+				nodeBounds = math3d.AABB{
+					Min: nodeBounds.Min.Sub(v),
+					Max: nodeBounds.Max.Add(v),
+				}
+			}
+		}
+		if at != nil && !nodeBounds.Empty() {
 			if existing := at.LocalBounds; !existing.Empty() {
-				at.SetLocalBounds(existing.Union(bounds))
+				at.SetLocalBounds(existing.Union(nodeBounds))
 			} else {
-				at.SetLocalBounds(bounds)
+				at.SetLocalBounds(nodeBounds)
 			}
 		}
 		size := render3d.DefaultPointSize
@@ -362,7 +373,7 @@ func (r *Renderer) preparePointClouds(cam *scene3d.Camera, layerMask uint32) {
 					sz = render3d.DefaultPointSize
 				}
 				pad := 0.5 * sz * it.gpuCloud.MaxPointSize()
-				if pad > 0 {
+				if pad > 0 && !math.IsInf(float64(pad), 0) {
 					v := math3d.Vec3{X: pad, Y: pad, Z: pad}
 					localBounds = math3d.AABB{
 						Min: localBounds.Min.Sub(v),

@@ -491,7 +491,7 @@ func TestGLTFModePointsBuildRenderAndDynamicLifecycle(t *testing.T) {
 	dynNode := scene3d.NewNode("dyn_pts")
 	dynBuilt := &scenemodel.Built{
 		PointClouds: []*scenemodel.PointCloudDrawable{{
-			Node: dynNode,
+			Node:   dynNode,
 			Object: "dyn_pts",
 			Cloud: render3d.PointCloud{
 				Positions:    []math3d.Vec3{{X: 0, Y: -1.3, Z: 0.6}},
@@ -1119,13 +1119,23 @@ func TestGLTFModePointsPerPointSizesRender(t *testing.T) {
 		t.Fatalf("len(built.PointClouds) = %d, want 4", len(built.PointClouds))
 	}
 
-	// Verify _RADIUS sets world-space diameter (2 * radius) with Size=1 and SizeAttenuation=true.
+	// Verify _RADIUS sets world-space diameter (2 * radius) with Size=1 and SizeAttenuation=true,
+	// expands Node.LocalBounds by maxRadius, and keeps PointCloudDrawable.LocalBounds unpadded.
 	radCloud := built.PointClouds[0]
 	if radCloud.Size != 1 || !radCloud.SizeAttenuation {
 		t.Fatalf("_RADIUS cloud: Size=%v SizeAttenuation=%v, want 1 / true", radCloud.Size, radCloud.SizeAttenuation)
 	}
 	if !slices.Equal(radCloud.Cloud.Sizes, []float32{0.24, 0.90}) {
 		t.Fatalf("_RADIUS cloud Sizes = %v, want [0.24 0.9]", radCloud.Cloud.Sizes)
+	}
+	if math.Abs(float64(radCloud.LocalBounds.Min.X-(-0.9))) > 1e-5 || math.Abs(float64(radCloud.LocalBounds.Max.X-0.9)) > 1e-5 {
+		t.Fatalf("_RADIUS drawable LocalBounds = %+v, want unpadded centers", radCloud.LocalBounds)
+	}
+	nb := radCloud.Node.LocalBounds
+	if math.Abs(float64(nb.Min.X-(-1.35))) > 1e-5 || math.Abs(float64(nb.Max.X-1.35)) > 1e-5 ||
+		math.Abs(float64(nb.Min.Y-0.25)) > 1e-5 || math.Abs(float64(nb.Max.Y-1.15)) > 1e-5 ||
+		math.Abs(float64(nb.Min.Z-(-0.45))) > 1e-5 || math.Abs(float64(nb.Max.Z-0.45)) > 1e-5 {
+		t.Fatalf("_RADIUS Node.LocalBounds = %+v, want padded by maxRadius 0.45", nb)
 	}
 
 	// Verify indexed _SIZE gathers through index buffer with Size=DefaultPointSize and SizeAttenuation=false.
@@ -1324,6 +1334,41 @@ func TestGLTFModePointsPerPointSizeErrorsAndSanitization(t *testing.T) {
 			},
 			wantSub: "_SIZE must be a SCALAR attribute",
 		},
+		{
+			name: "malformed_radius_with_valid_size",
+			prim: gltf.Primitive{
+				Mode:      gltf.ModePoints,
+				Material:  -1,
+				Positions: pos2,
+				Custom: map[string]gltf.CustomAttribute{
+					"_RADIUS": {Components: 1, Data: []float32{0.5}},
+					"_SIZE":   {Components: 1, Data: []float32{1.0, 2.0}},
+				},
+			},
+			wantSub: "1 _RADIUS values for 2 positions",
+		},
+		{
+			name: "out_of_range_indices_with_radius",
+			prim: gltf.Primitive{
+				Mode:      gltf.ModePoints,
+				Material:  -1,
+				Positions: pos2,
+				Indices:   []uint32{0, 5},
+				Custom:    map[string]gltf.CustomAttribute{"_RADIUS": {Components: 1, Data: []float32{0.2, 0.3}}},
+			},
+			wantSub: "out of range",
+		},
+		{
+			name: "out_of_range_indices_with_size",
+			prim: gltf.Primitive{
+				Mode:      gltf.ModePoints,
+				Material:  -1,
+				Positions: pos2,
+				Indices:   []uint32{3},
+				Custom:    map[string]gltf.CustomAttribute{"_SIZE": {Components: 1, Data: []float32{1.0, 2.0}}},
+			},
+			wantSub: "out of range",
+		},
 	}
 
 	for _, tc := range errCases {
@@ -1430,5 +1475,258 @@ func TestGLTFModePointsPerPointSizeErrorsAndSanitization(t *testing.T) {
 	}
 	if redPx != 0 || greenPx < 16 {
 		t.Fatalf("sanitized render: redPx=%d (want 0), greenPx=%d (want >= 16)", redPx, greenPx)
+	}
+}
+
+func TestGLTFModePointsNormalizedSizeAndFrustumEdge(t *testing.T) {
+	var bin []byte
+	type bvDesc struct {
+		Buffer     int `json:"buffer"`
+		ByteOffset int `json:"byteOffset"`
+		ByteLength int `json:"byteLength"`
+	}
+	type accDesc struct {
+		BufferView    int       `json:"bufferView"`
+		ComponentType int       `json:"componentType"`
+		Normalized    bool      `json:"normalized,omitempty"`
+		Count         int       `json:"count"`
+		Type          string    `json:"type"`
+		Min           []float32 `json:"min,omitempty"`
+		Max           []float32 `json:"max,omitempty"`
+	}
+	var bufferViews []bvDesc
+	var accessors []accDesc
+
+	appendVec3 := func(pts []math3d.Vec3) int {
+		for len(bin)%4 != 0 {
+			bin = append(bin, 0)
+		}
+		off := len(bin)
+		minV := [3]float32{pts[0].X, pts[0].Y, pts[0].Z}
+		maxV := minV
+		for _, p := range pts {
+			for _, f := range [3]float32{p.X, p.Y, p.Z} {
+				bin = binary.LittleEndian.AppendUint32(bin, math.Float32bits(f))
+			}
+			minV[0], maxV[0] = min(minV[0], p.X), max(maxV[0], p.X)
+			minV[1], maxV[1] = min(minV[1], p.Y), max(maxV[1], p.Y)
+			minV[2], maxV[2] = min(minV[2], p.Z), max(maxV[2], p.Z)
+		}
+		bv := len(bufferViews)
+		bufferViews = append(bufferViews, bvDesc{Buffer: 0, ByteOffset: off, ByteLength: len(bin) - off})
+		acc := len(accessors)
+		accessors = append(accessors, accDesc{
+			BufferView: bv, ComponentType: 5126, Count: len(pts), Type: "VEC3", Min: minV[:], Max: maxV[:],
+		})
+		return acc
+	}
+	appendVec4 := func(cols []math3d.Vec4) int {
+		for len(bin)%4 != 0 {
+			bin = append(bin, 0)
+		}
+		off := len(bin)
+		for _, c := range cols {
+			for _, f := range [4]float32{c.X, c.Y, c.Z, c.W} {
+				bin = binary.LittleEndian.AppendUint32(bin, math.Float32bits(f))
+			}
+		}
+		bv := len(bufferViews)
+		bufferViews = append(bufferViews, bvDesc{Buffer: 0, ByteOffset: off, ByteLength: len(bin) - off})
+		acc := len(accessors)
+		accessors = append(accessors, accDesc{
+			BufferView: bv, ComponentType: 5126, Count: len(cols), Type: "VEC4",
+		})
+		return acc
+	}
+
+	// Node 0: Normalized UNSIGNED_BYTE _RADIUS (51/255 = 0.2, 255/255 = 1.0 -> diameters 0.4, 2.0).
+	u8RadPos := appendVec3([]math3d.Vec3{{X: -1.0, Y: 0, Z: -10}, {X: 1.0, Y: 0, Z: -10}})
+	for len(bin)%4 != 0 {
+		bin = append(bin, 0)
+	}
+	u8Off := len(bin)
+	bin = append(bin, 51, 255)
+	u8BV := len(bufferViews)
+	bufferViews = append(bufferViews, bvDesc{Buffer: 0, ByteOffset: u8Off, ByteLength: 2})
+	u8Rad := len(accessors)
+	accessors = append(accessors, accDesc{
+		BufferView: u8BV, ComponentType: 5121, Normalized: true, Count: 2, Type: "SCALAR",
+	})
+
+	// Node 1: Normalized UNSIGNED_SHORT _SIZE (16384/65535, 65535/65535).
+	u16SizePos := appendVec3([]math3d.Vec3{{X: -1.0, Y: 0, Z: -12}, {X: 1.0, Y: 0, Z: -12}})
+	for len(bin)%4 != 0 {
+		bin = append(bin, 0)
+	}
+	u16Off := len(bin)
+	bin = binary.LittleEndian.AppendUint16(bin, 16384)
+	bin = binary.LittleEndian.AppendUint16(bin, 65535)
+	u16BV := len(bufferViews)
+	bufferViews = append(bufferViews, bvDesc{Buffer: 0, ByteOffset: u16Off, ByteLength: 4})
+	u16Size := len(accessors)
+	accessors = append(accessors, accDesc{
+		BufferView: u16BV, ComponentType: 5123, Normalized: true, Count: 2, Type: "SCALAR",
+	})
+
+	// Node 2: Frustum-edge _RADIUS point. Camera at z=4, fov=60deg -> half-width at z=0 is 4*tan(30deg) ~= 2.309.
+	// Point center at x=2.55 is outside frustum, but _RADIUS=0.6 (diameter 1.2) extends to x=1.95 (inside frustum).
+	edgePos := appendVec3([]math3d.Vec3{{X: 2.55, Y: 0, Z: 0}})
+	edgeCol := appendVec4([]math3d.Vec4{{X: 1, Y: 0.5, Z: 0, W: 1}})
+	for len(bin)%4 != 0 {
+		bin = append(bin, 0)
+	}
+	edgeRadOff := len(bin)
+	bin = binary.LittleEndian.AppendUint32(bin, math.Float32bits(0.6))
+	edgeRadBV := len(bufferViews)
+	bufferViews = append(bufferViews, bvDesc{Buffer: 0, ByteOffset: edgeRadOff, ByteLength: 4})
+	edgeRad := len(accessors)
+	accessors = append(accessors, accDesc{
+		BufferView: edgeRadBV, ComponentType: 5126, Count: 1, Type: "SCALAR",
+	})
+
+	for len(bin)%4 != 0 {
+		bin = append(bin, 0)
+	}
+	gltfJSON := map[string]any{
+		"asset":       map[string]any{"version": "2.0"},
+		"scene":       0,
+		"scenes":      []any{map[string]any{"name": "main", "nodes": []int{0, 1, 2}}},
+		"buffers":     []any{map[string]any{"byteLength": len(bin)}},
+		"bufferViews": bufferViews,
+		"accessors":   accessors,
+		"meshes": []any{
+			map[string]any{"name": "u8_rad", "primitives": []any{map[string]any{
+				"mode":       int(gltf.ModePoints),
+				"attributes": map[string]int{"POSITION": u8RadPos, "_RADIUS": u8Rad},
+			}}},
+			map[string]any{"name": "u16_size", "primitives": []any{map[string]any{
+				"mode":       int(gltf.ModePoints),
+				"attributes": map[string]int{"POSITION": u16SizePos, "_SIZE": u16Size},
+			}}},
+			map[string]any{"name": "edge_rad", "primitives": []any{map[string]any{
+				"mode":       int(gltf.ModePoints),
+				"attributes": map[string]int{"POSITION": edgePos, "COLOR_0": edgeCol, "_RADIUS": edgeRad},
+			}}},
+		},
+		"nodes": []any{
+			map[string]any{"name": "u8_rad_node", "mesh": 0},
+			map[string]any{"name": "u16_size_node", "mesh": 1},
+			map[string]any{"name": "edge_rad_node", "mesh": 2},
+		},
+	}
+	jsonBytes, err := json.Marshal(gltfJSON)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	for len(jsonBytes)%4 != 0 {
+		jsonBytes = append(jsonBytes, ' ')
+	}
+	totalLen := 12 + 8 + len(jsonBytes) + 8 + len(bin)
+	glb := make([]byte, 0, totalLen)
+	glb = binary.LittleEndian.AppendUint32(glb, 0x46546C67)
+	glb = binary.LittleEndian.AppendUint32(glb, 2)
+	glb = binary.LittleEndian.AppendUint32(glb, uint32(totalLen))
+	glb = binary.LittleEndian.AppendUint32(glb, uint32(len(jsonBytes)))
+	glb = binary.LittleEndian.AppendUint32(glb, 0x4E4F534A)
+	glb = append(glb, jsonBytes...)
+	glb = binary.LittleEndian.AppendUint32(glb, uint32(len(bin)))
+	glb = binary.LittleEndian.AppendUint32(glb, 0x004E4942)
+	glb = append(glb, bin...)
+
+	parsed, err := gltf.Load(glb, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	sceneDoc := &sceneformat.SceneDoc{
+		Version: 2,
+		Name:    "gltf_norm_edge",
+		Layers: []sceneformat.LayerDoc{{
+			Name:    "main",
+			Objects: []sceneformat.ObjectDoc{{ID: "norm_edge", Model: "norm_edge.glb"}},
+		}},
+	}
+	built, err := scenemodel.Build(sceneDoc, scene3d.NewNode("root"), pointTestModelResolver{"norm_edge.glb": parsed})
+	if err != nil {
+		t.Fatalf("scenemodel.Build: %v", err)
+	}
+	if len(built.PointClouds) != 3 {
+		t.Fatalf("len(built.PointClouds) = %d, want 3", len(built.PointClouds))
+	}
+
+	// Verify normalized UNSIGNED_BYTE _RADIUS decoded and scaled to diameters.
+	gotRad := built.PointClouds[0].Cloud.Sizes
+	if len(gotRad) != 2 || math.Abs(float64(gotRad[0]-0.4)) > 1e-5 || math.Abs(float64(gotRad[1]-2.0)) > 1e-5 {
+		t.Fatalf("normalized u8 _RADIUS Sizes = %v, want [0.4 2.0]", gotRad)
+	}
+	if built.PointClouds[0].Size != 1 || !built.PointClouds[0].SizeAttenuation {
+		t.Fatalf("normalized u8 _RADIUS: Size=%v SizeAttenuation=%v, want 1 / true",
+			built.PointClouds[0].Size, built.PointClouds[0].SizeAttenuation)
+	}
+
+	// Verify normalized UNSIGNED_SHORT _SIZE decoded as multipliers.
+	gotSize := built.PointClouds[1].Cloud.Sizes
+	wantFirst := float32(16384.0 / 65535.0)
+	if len(gotSize) != 2 || math.Abs(float64(gotSize[0]-wantFirst)) > 1e-5 || math.Abs(float64(gotSize[1]-1.0)) > 1e-5 {
+		t.Fatalf("normalized u16 _SIZE Sizes = %v, want [%v 1]", gotSize, wantFirst)
+	}
+	if built.PointClouds[1].Size != render3d.DefaultPointSize || built.PointClouds[1].SizeAttenuation {
+		t.Fatalf("normalized u16 _SIZE: Size=%v SizeAttenuation=%v, want %v / false",
+			built.PointClouds[1].Size, built.PointClouds[1].SizeAttenuation, render3d.DefaultPointSize)
+	}
+
+	// Hide helper clouds; render only the frustum-edge _RADIUS point cloud.
+	built.PointClouds[0].Node.SetVisible(false)
+	built.PointClouds[1].Node.SetVisible(false)
+
+	const sz = 128
+	sr := gpu.NewSoftwareRenderer(sz, sz, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+	renderer, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		Label:       "test.gltf_point_frustum_edge",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("scenemodel.NewRenderer: %v", err)
+	}
+	defer renderer.Close()
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 4}, math3d.DegToRad(60), 1, 0.2, 50)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	renderer.BeginFrame()
+	if _, err := renderer.Prepare(cam, render3d.LightRig{}); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	renderer.RecordScene(enc, gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x000000),
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreStore,
+			ClearDepth:   1.0,
+		},
+	})
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer error: %v", err)
+	}
+	img := sr.Image()
+	var orangeEdge int
+	for y := range sz {
+		for x := sz - 24; x < sz; x++ {
+			c := img.RGBAAt(x, y)
+			if c.R > 200 && c.G > 120 && c.G < 220 && c.B < 40 {
+				orangeEdge++
+			}
+		}
+	}
+	if orangeEdge < 20 {
+		t.Fatalf("glTF _RADIUS frustum-edge point was culled: orangeEdge=%d px, want >= 20", orangeEdge)
 	}
 }
