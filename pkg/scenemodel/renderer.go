@@ -5797,6 +5797,9 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 			if it.Blend != render3d.BlendOpaque && it.Blend != render3d.BlendAlphaMask {
 				continue
 			}
+			if !it.Shadow.DrawsMain() || it.EffectiveLayer()&viewMask == 0 {
+				continue
+			}
 			rd := render3d.ResolvedDraw{
 				ID:              it.ID,
 				MeshID:          it.MeshID,
@@ -6417,6 +6420,9 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		mesh := r.meshes[rd.MeshID]
 		// The auxiliary shadings write depth, normals or object IDs for custom parts too, so those fall through to the built-in pipelines below.
 		if mat != nil && mat.custom != nil && !r.shading.auxiliary() {
+			if r.planarReflectPass {
+				return
+			}
 			if mesh == nil || mesh.gpu == nil {
 				return
 			}

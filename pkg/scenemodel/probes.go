@@ -142,6 +142,7 @@ func (p *PlanarReflectionProbe) ReflectorOptions() render3d.ReflectorOptions {
 		FresnelPower:  p.Doc.FresnelPower,
 		FresnelF0:     p.Doc.EffectiveFresnelF0(),
 		Opacity:       p.Doc.EffectiveOpacity(),
+		PreserveZeros: true,
 	}
 }
 

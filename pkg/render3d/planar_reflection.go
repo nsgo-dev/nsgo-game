@@ -242,8 +242,11 @@ type ReflectorOptions struct {
 	NormalUVScale math3d.Vec2
 	// NormalUVOffset scrolls NormalMap UVs.
 	NormalUVOffset math3d.Vec2
-	// Opacity sets output alpha in [0, 1] (zero defaults to 1.0).
+	// Opacity sets output alpha in [0, 1] (zero defaults to 1.0 unless PreserveZeros is true).
 	Opacity float32
+	// PreserveZeros keeps explicit zero values for Tint, Reflectivity, FresnelF0, and Opacity
+	// instead of replacing them with flat-mirror defaults during normalization.
+	PreserveZeros bool
 }
 
 // DefaultReflectorOptions returns clean flat-mirror defaults for [PlanarReflectionPass.DrawReflector]:
@@ -358,20 +361,22 @@ func validateSampled2DDepthTexture(errSentinel error, name string, tex *gpu.Text
 }
 
 func (o ReflectorOptions) normalized() ReflectorOptions {
-	if o.Tint == (math3d.Vec3{}) {
-		o.Tint = math3d.Vec3One()
-	}
-	if o.Reflectivity == 0 && o.BaseColor == (math3d.Vec3{}) {
-		o.Reflectivity = 1.0
-	}
-	if o.FresnelPower > 0 && o.FresnelF0 == 0 {
-		o.FresnelF0 = 0.04
+	if !o.PreserveZeros {
+		if o.Tint == (math3d.Vec3{}) {
+			o.Tint = math3d.Vec3One()
+		}
+		if o.Reflectivity == 0 && o.BaseColor == (math3d.Vec3{}) {
+			o.Reflectivity = 1.0
+		}
+		if o.FresnelPower > 0 && o.FresnelF0 == 0 {
+			o.FresnelF0 = 0.04
+		}
+		if o.Opacity == 0 {
+			o.Opacity = 1.0
+		}
 	}
 	if o.NormalUVScale == (math3d.Vec2{}) {
 		o.NormalUVScale = math3d.Vec2One()
-	}
-	if o.Opacity == 0 {
-		o.Opacity = 1.0
 	}
 	return o
 }

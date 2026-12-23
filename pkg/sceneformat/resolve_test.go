@@ -679,6 +679,9 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 					case reflect.TypeFor[sceneformat.ReflectionProbeDoc]():
 						sz := [3]float32{8, 4, 8}
 						e.Set(reflect.ValueOf(sceneformat.ReflectionProbeDoc{Size: &sz, Cubemap: "probes/room.hdr"}))
+					case reflect.TypeFor[sceneformat.PlanarReflectionProbeDoc]():
+						sz := [2]float32{6, 4}
+						e.Set(reflect.ValueOf(sceneformat.PlanarReflectionProbeDoc{Size: &sz, ClipOffset: 0.02, Intensity: sceneformat.Float32(0.8)}))
 					case reflect.TypeFor[sceneformat.LightProbeGridDoc]():
 						sz := [3]float32{8, 4, 8}
 						cnt := [3]int{2, 2, 2}

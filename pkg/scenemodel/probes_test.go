@@ -449,3 +449,183 @@ layers:
 		t.Errorf("expected below-plane red box to be clipped out of reflection, got %d red pixels", redHits)
 	}
 }
+
+func TestPlanarReflectionExclusionsMultipleAndZeroValues(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "materials"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, hex := range map[string]string{
+		"green.material.yaml": "#20ff40",
+		"red.material.yaml":   "#ff2020",
+		"blue.material.yaml":  "#2040ff",
+	} {
+		body := "version: 1\ntype: material\nbaseColor: '" + hex + "'\nemissive: '" + hex + "'\nunlit: true\n"
+		if err := os.WriteFile(filepath.Join(dir, "materials", name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Two mirrors side-by-side:
+	// - left mirror (x=-2) also has a red mesh on itself (must not self-reflect) and sits under a green box.
+	// - right mirror (x=+2) sits under a blue box, plus a shadow-only red box and a layer-2 red box that must be excluded.
+	// - third mirror with opacity: 0 must be skipped, and a fourth with intensity: 0 must not override to 1.0.
+	sceneYAML := `
+version: 4
+name: Planar Exclusions And Multi Probe
+environment:
+  sky:
+    kind: color
+    color: "#050508"
+  ambientIntensity: 0
+layers:
+  - name: world
+    objects:
+      - id: mirror_left
+        x: -2
+        y: 0
+        posZ: 0
+        mesh: plane
+        material: materials/red.material.yaml
+        planarReflectionProbe:
+          size: [3.2, 6]
+          clipOffset: 0.02
+          intensity: 1
+      - id: green_left
+        x: -2
+        y: 1.5
+        posZ: 0
+        scaleX: 2.0
+        scaleY: 1.0
+        scaleZ: 2.0
+        mesh: box
+        material: materials/green.material.yaml
+      - id: mirror_right
+        x: 2
+        y: 0
+        posZ: 0
+        planarReflectionProbe:
+          size: [3.2, 6]
+          clipOffset: 0.02
+          intensity: 1
+      - id: blue_right
+        x: 2
+        y: 1.5
+        posZ: 0
+        scaleX: 2.0
+        scaleY: 1.0
+        scaleZ: 2.0
+        mesh: box
+        material: materials/blue.material.yaml
+      - id: shadow_only_red
+        x: 2
+        y: 0.8
+        posZ: 0
+        scaleX: 2.5
+        scaleY: 0.8
+        scaleZ: 2.5
+        castShadow: only
+        mesh: box
+        material: materials/red.material.yaml
+      - id: hidden_layer_red
+        x: 2
+        y: 0.8
+        posZ: 0
+        scaleX: 2.5
+        scaleY: 0.8
+        scaleZ: 2.5
+        layers: 2
+        mesh: box
+        material: materials/red.material.yaml
+      - id: invisible_mirror
+        x: 0
+        y: 0.05
+        posZ: 0
+        planarReflectionProbe:
+          size: [8, 8]
+          opacity: 0
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if err := sceneformat.Validate(doc); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	world := scene3d.NewScene()
+	built, err := scenemodel.Build(doc, world.Root(), scenemodel.NewAssets(os.DirFS(dir)))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(built.PlanarReflectionProbes) != 3 {
+		t.Fatalf("PlanarReflectionProbes = %d, want 3", len(built.PlanarReflectionProbes))
+	}
+
+	sr := gpu.NewSoftwareRenderer(80, 64, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{DepthFormat: gpu.FormatDepth24Plus})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer r.Close()
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 2.2, Z: 5.5}, math3d.DegToRad(50), 80.0/64.0, 0.1, 50)
+	cam.LayerMask = 1 // Exclude layer 2 (hidden_layer_red).
+	cam.LookAt(math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3Up())
+	r.SetViewport(80, 64)
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene: %v", err)
+	}
+	enc := sr.Device().BeginEncoder()
+	r.RecordScene(enc, gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	sr.Device().Submit(enc.Finish())
+	img := sr.Image()
+
+	// Left half of the mirror floor reflects green_left (not mirror_left's own red mesh).
+	// Right half reflects blue_right (not shadow_only_red or hidden_layer_red).
+	leftGreen, rightBlue, mirrorRed := 0, 0, 0
+	for y := 34; y < 56; y++ {
+		for x := 10; x < 36; x++ {
+			c := img.RGBAAt(x, y)
+			if int(c.G) > int(c.R)+40 && int(c.G) > int(c.B)+40 {
+				leftGreen++
+			}
+		}
+		for x := 44; x < 70; x++ {
+			c := img.RGBAAt(x, y)
+			if int(c.B) > int(c.R)+40 && int(c.B) > int(c.G)+40 {
+				rightBlue++
+			}
+			if int(c.R) > int(c.G)+40 && int(c.R) > int(c.B)+40 {
+				mirrorRed++
+			}
+		}
+	}
+	if leftGreen < 10 {
+		t.Errorf("left mirror expected green reflection, got %d green pixels", leftGreen)
+	}
+	if rightBlue < 10 {
+		t.Errorf("right mirror expected blue reflection, got %d blue pixels", rightBlue)
+	}
+	if mirrorRed > 0 {
+		t.Errorf("shadow-only or layer-masked red box leaked into right mirror (%d red pixels)", mirrorRed)
+	}
+
+	// Verify authored zero intensity/tint/fresnelF0 are preserved (not silently defaulted to 1.0).
+	zeroProbe := &scenemodel.PlanarReflectionProbe{
+		Doc: sceneformat.PlanarReflectionProbeDoc{
+			Intensity:    sceneformat.Float32(0),
+			Tint:         &[3]float32{0, 0, 0},
+			FresnelPower: 5,
+			FresnelF0:    sceneformat.Float32(0),
+			Opacity:      sceneformat.Float32(0),
+		},
+	}
+	ro := zeroProbe.ReflectorOptions()
+	if !ro.PreserveZeros || ro.Reflectivity != 0 || ro.Tint != (math3d.Vec3{}) || ro.FresnelF0 != 0 || ro.Opacity != 0 {
+		t.Errorf("ReflectorOptions did not preserve authored zeros: %+v", ro)
+	}
+}

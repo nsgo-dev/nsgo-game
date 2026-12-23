@@ -10,11 +10,13 @@ import (
 )
 
 type planarProbeState struct {
-	pass        *render3d.PlanarReflectionPass
-	captured    bool
-	scale       float32
-	clipBias    float32
-	sampleCount uint32
+	pass            *render3d.PlanarReflectionPass
+	captured        bool
+	scale           float32
+	clipBias        float32
+	colorFormat     gpu.TextureFormat
+	sampleCount     uint32
+	mainSampleCount uint32
 }
 
 func (s *planarProbeState) close() error {
@@ -35,7 +37,7 @@ func (r *Renderer) hasActivePlanarReflections() bool {
 		return false
 	}
 	for _, p := range r.planarProbes {
-		if p == nil {
+		if p == nil || p.Doc.EffectiveOpacity() <= 0 {
 			continue
 		}
 		if p.Node != nil && (!p.Node.EffectiveVisible() || !p.Node.EffectiveEnabled()) {
@@ -80,7 +82,8 @@ func (r *Renderer) ensurePlanarPass(idx int, w, h uint32, p *PlanarReflectionPro
 	st := &r.planarStates[idx]
 	scale := p.Doc.EffectiveResolutionScale()
 	clipBias := p.Doc.ClipOffset
-	samples := uint32(r.opts.SampleCount)
+	colorFmt := r.colorFormatFor(r.shading)
+	samples := uint32(r.sampleCountFor(r.shading))
 	if samples == 0 {
 		samples = 1
 	}
@@ -88,7 +91,7 @@ func (r *Renderer) ensurePlanarPass(idx int, w, h uint32, p *PlanarReflectionPro
 	if reflSamples != 1 && reflSamples != 4 {
 		reflSamples = 1
 	}
-	if st.pass != nil && st.pass.Valid() && st.scale == scale && st.clipBias == clipBias && st.sampleCount == reflSamples {
+	if st.pass != nil && st.pass.Valid() && st.scale == scale && st.clipBias == clipBias && st.colorFormat == colorFmt && st.sampleCount == reflSamples && st.mainSampleCount == samples {
 		if _, err := st.pass.Resize(r.dev, w, h); err != nil {
 			return nil, fmt.Errorf("scenemodel: resize planar reflection %q: %w", p.Object, err)
 		}
@@ -100,9 +103,9 @@ func (r *Renderer) ensurePlanarPass(idx int, w, h uint32, p *PlanarReflectionPro
 		Width:           w,
 		Height:          h,
 		Scale:           scale,
-		ColorFormat:     r.effectiveColorFormat(),
+		ColorFormat:     colorFmt,
 		DepthFormat:     r.effectiveDepthFormat(),
-		MainColorFormat: r.effectiveColorFormat(),
+		MainColorFormat: colorFmt,
 		MainDepthFormat: r.effectiveDepthFormat(),
 		SampleCount:     reflSamples,
 		MainSampleCount: samples,
@@ -115,7 +118,9 @@ func (r *Renderer) ensurePlanarPass(idx int, w, h uint32, p *PlanarReflectionPro
 	st.pass = pass
 	st.scale = scale
 	st.clipBias = clipBias
+	st.colorFormat = colorFmt
 	st.sampleCount = reflSamples
+	st.mainSampleCount = samples
 	return pass, nil
 }
 
@@ -133,7 +138,7 @@ func (r *Renderer) RecordPlanarReflections(target render3d.ShadowPassTarget, cle
 	vw, vh := r.effectiveViewport()
 	w, h := uint32(max(vw, 1)), uint32(max(vh, 1))
 	for i, p := range r.planarProbes {
-		if p == nil {
+		if p == nil || p.Doc.EffectiveOpacity() <= 0 {
 			continue
 		}
 		if p.Node != nil && (!p.Node.EffectiveVisible() || !p.Node.EffectiveEnabled()) {
@@ -180,7 +185,7 @@ func (r *Renderer) DrawPlanarReflections(pass *gpu.RenderPass) {
 	pass.PushDebugGroup("render3d.planar_reflections")
 	defer pass.PopDebugGroup()
 	for i, p := range r.planarProbes {
-		if p == nil || i >= len(r.planarStates) {
+		if p == nil || p.Doc.EffectiveOpacity() <= 0 || i >= len(r.planarStates) {
 			continue
 		}
 		st := &r.planarStates[i]
