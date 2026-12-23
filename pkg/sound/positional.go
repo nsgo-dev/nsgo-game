@@ -19,6 +19,18 @@ const (
 	RolloffExponential
 )
 
+// FarMode controls how distance attenuation behaves when a source is at or beyond Far.
+type FarMode uint8
+
+const (
+	// FarModeCull silences a source at and beyond Far (rescaling inverse and exponential rolloff
+	// curves to reach 0 at Far) so emitters beyond Far stop and hold no voice.
+	FarModeCull FarMode = iota
+	// FarModeClamp clamps the evaluated distance to Far so a source beyond Far keeps playing at
+	// the unrescaled attenuation reached at Far (matching OpenAL, Web Audio, and Blender speakers).
+	FarModeClamp
+)
+
 // Listener2D hears effects placed in a 2D world from where the camera looks, so an effect to the left of the camera plays panned left and an effect further away plays quieter. Its zero value hears every effect at full volume and centered.
 //
 // Distances are in world units, the same as the positions passed to Pan, Gain and Effect.PlayAt; the camera's zoom does not change them.
@@ -31,8 +43,11 @@ type Listener2D struct {
 	Rotation float32
 	// Near is the distance up to which an effect plays at full volume; a negative one or NaN counts as 0.
 	Near float32
-	// Far is the distance at and beyond which an effect is silent. A Far not greater than Near, infinite or NaN turns distance attenuation off, every effect playing at full volume.
+	// Far is the distance at which attenuation reaches its far limit (silent and culled when FarMode is FarModeCull; clamped when FarMode is FarModeClamp). A Far not greater than Near, infinite or NaN turns distance attenuation off, every effect playing at full volume.
 	Far float32
+	// FarMode controls behavior at and beyond Far: FarModeCull (default) silences beyond Far,
+	// while FarModeClamp keeps playing at the unrescaled attenuation reached at Far.
+	FarMode FarMode
 	// Rolloff is how the volume falls between Near and Far.
 	Rolloff Rolloff
 	// RolloffFactor shapes the steepness of RolloffInverse (default 1 when <= 0 or non-finite)
@@ -113,7 +128,7 @@ func (l Listener2D) effectivePanWidth(opts Spatial2DOptions, far float64, attenO
 // Spatialize computes distance attenuation, optional directional source cone attenuation,
 // stereo pan (scaled by PanningStrength), and Euclidean distance for a source at pos relative to l.
 func (l Listener2D) Spatialize(pos math2d.Vec2, opts Spatial2DOptions) Spatial2D {
-	near, far, rolloff, factor, attenOn := l.effectiveAttenuation(opts)
+	near, far, rolloff, factor, farMode, attenOn := l.effectiveAttenuation(opts)
 
 	dx := float64(pos.X) - float64(l.Position.X)
 	dy := float64(pos.Y) - float64(l.Position.Y)
@@ -131,6 +146,8 @@ func (l Listener2D) Spatialize(pos math2d.Vec2, opts Spatial2DOptions) Spatial2D
 		distGain = 0
 	case d <= near:
 		distGain = 1
+	case farMode == FarModeClamp:
+		distGain = rolloffGainClamped(d, near, far, rolloff, factor)
 	case d >= far:
 		distGain = 0
 	default:
@@ -280,7 +297,10 @@ func (l Listener2D) Pan(pos math2d.Vec2) float32 {
 	return float32(min(max(p, -1), 1))
 }
 
-// Gain returns the volume an effect at pos plays at, from 1 within Near to 0 at Far and beyond, falling by Rolloff (shaped by RolloffFactor) between them. Rotation does not change it. A pos with a NaN coordinate is silent, and one with an infinite coordinate too unless attenuation is off.
+// Gain returns the volume an effect at pos plays at, from 1 within Near to 0 at Far and beyond
+// (or clamped at Far's unrescaled attenuation when FarMode is FarModeClamp), falling by Rolloff
+// (shaped by RolloffFactor) between them. Rotation does not change it. A pos with a NaN coordinate
+// is silent, and one with an infinite coordinate too unless attenuation is off or FarMode is FarModeClamp.
 func (l Listener2D) Gain(pos math2d.Vec2) float32 {
 	near, far, ok := l.span()
 	if !ok {
@@ -293,10 +313,48 @@ func (l Listener2D) Gain(pos math2d.Vec2) float32 {
 		return 0
 	case d <= near:
 		return 1
+	case l.FarMode == FarModeClamp:
+		return float32(rolloffGainClamped(d, near, far, l.Rolloff, float64(l.RolloffFactor)))
 	case d >= far:
 		return 0
 	}
 	return float32(rolloffGain(d, near, far, l.Rolloff, float64(l.RolloffFactor)))
+}
+
+// rolloffGainClamped returns the unrescaled distance attenuation in [0, 1] for FarModeClamp,
+// clamping d to [near, far] so a source at or beyond far keeps the gain reached at far.
+func rolloffGainClamped(d, near, far float64, rolloff Rolloff, factor float64) float64 {
+	dc := min(max(d, near), far)
+	var g float64
+	switch rolloff {
+	case RolloffInverse:
+		if !(factor > 0) || math.IsNaN(factor) || math.IsInf(factor, 0) {
+			factor = 1
+		}
+		if near > 0 {
+			g = near / (near + factor*(dc-near))
+		} else {
+			g = 1 - factor*(dc-near)/(far-near)
+		}
+	case RolloffExponential:
+		if !(factor > 0) || math.IsNaN(factor) || math.IsInf(factor, 0) {
+			factor = 2
+		}
+		if near > 0 {
+			g = math.Pow(near/dc, factor)
+		} else {
+			g = math.Pow((far-dc)/far, factor)
+		}
+	default:
+		if !(factor > 0) || math.IsNaN(factor) || math.IsInf(factor, 0) {
+			factor = 1
+		}
+		g = 1 - factor*(dc-near)/(far-near)
+	}
+	if math.IsNaN(g) {
+		return 0
+	}
+	return min(max(g, 0), 1)
 }
 
 // rolloffGain returns the distance attenuation in [0, 1] for d strictly between near and far
@@ -432,6 +490,10 @@ type Spatial2DOptions struct {
 	Near float32
 	// Far overrides Listener2D.Far when > 0 and finite.
 	Far float32
+	// HasFarMode selects FarMode over Listener2D.FarMode even when FarMode is FarModeCull.
+	HasFarMode bool
+	// FarMode overrides Listener2D.FarMode when HasFarMode is true or FarMode != FarModeCull.
+	FarMode FarMode
 	// HasRolloff selects Rolloff over Listener2D.Rolloff when true.
 	HasRolloff bool
 	// Rolloff overrides Listener2D.Rolloff when HasRolloff is true.
@@ -645,7 +707,7 @@ func (c *Cue) Play2DOptions(l Listener2D, pos math2d.Vec2, spatial Spatial2DOpti
 	return pick, pick.Clip.Effect.Play2DOptions(l, pos, audio.Voice{Volume: vol, Rate: float32(pick.Pitch)}, spatial, c.mergePlayOptions(pick.Clip.Effect, opts))
 }
 
-func (l Listener2D) effectiveAttenuation(opts Spatial2DOptions) (near, far float64, rolloff Rolloff, factor float64, ok bool) {
+func (l Listener2D) effectiveAttenuation(opts Spatial2DOptions) (near, far float64, rolloff Rolloff, factor float64, farMode FarMode, ok bool) {
 	near = float64(l.Near)
 	if on := float64(opts.Near); on > 0 && !math.IsInf(on, 1) {
 		near = on
@@ -657,8 +719,12 @@ func (l Listener2D) effectiveAttenuation(opts Spatial2DOptions) (near, far float
 	if of := float64(opts.Far); of > 0 && !math.IsInf(of, 1) {
 		far = of
 	}
+	farMode = l.FarMode
+	if opts.HasFarMode || opts.FarMode != FarModeCull {
+		farMode = opts.FarMode
+	}
 	if !(far > near) || math.IsInf(far, 1) {
-		return 0, 0, l.Rolloff, 0, false
+		return 0, 0, l.Rolloff, 0, farMode, false
 	}
 	rolloff = l.Rolloff
 	if opts.HasRolloff {
@@ -668,12 +734,12 @@ func (l Listener2D) effectiveAttenuation(opts Spatial2DOptions) (near, far float
 	if of := float64(opts.RolloffFactor); of > 0 && !math.IsInf(of, 1) {
 		factor = of
 	}
-	return near, far, rolloff, factor, true
+	return near, far, rolloff, factor, farMode, true
 }
 
 func (p *Playback2D) recompute() {
 	l := p.listener
-	near, far, _, _, attenOn := l.effectiveAttenuation(p.opts)
+	near, far, _, _, _, attenOn := l.effectiveAttenuation(p.opts)
 
 	sp := l.Spatialize(p.pos, p.opts)
 	p.baseGain = sp.Gain

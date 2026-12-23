@@ -582,3 +582,94 @@ func BenchmarkListener3DVoice(b *testing.B) {
 		b.Fatalf("Voice = %+v, want audible", v)
 	}
 }
+
+func TestListener3DFarModeClampAndCull(t *testing.T) {
+	invWantFar := float32(2.0 / 22.0)            // near=2, far=22, factor=1
+	expWantFar := float32(math.Pow(2.0/22.0, 2)) // near=2, far=22, factor=2
+	linHalfWantFar := float32(0.5)               // near=2, far=22, factor=0.5
+
+	cases := []struct {
+		name    string
+		l       sound.Listener3D
+		wantFar float32
+	}{
+		{
+			name:    "inverse default",
+			l:       sound.Listener3D{Near: 2, Far: 22, Rolloff: sound.RolloffInverse, FarMode: sound.FarModeClamp, RearGain: 1},
+			wantFar: invWantFar,
+		},
+		{
+			name:    "exponential default",
+			l:       sound.Listener3D{Near: 2, Far: 22, Rolloff: sound.RolloffExponential, FarMode: sound.FarModeClamp, RearGain: 1},
+			wantFar: expWantFar,
+		},
+		{
+			name:    "linear factor 0.5",
+			l:       sound.Listener3D{Near: 2, Far: 22, Rolloff: sound.RolloffLinear, RolloffFactor: 0.5, FarMode: sound.FarModeClamp, RearGain: 1},
+			wantFar: linHalfWantFar,
+		},
+		{
+			name:    "linear default factor reaches 0",
+			l:       sound.Listener3D{Near: 2, Far: 22, Rolloff: sound.RolloffLinear, FarMode: sound.FarModeClamp, RearGain: 1},
+			wantFar: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.l.Gain(sound.V3(0, 0, -1)); !near(got, 1) {
+				t.Errorf("within Near: Gain = %v, want 1", got)
+			}
+			for _, z := range []float32{-22, -50, -500, float32(math.Inf(-1))} {
+				pos := sound.V3(0, 0, z)
+				if got := tc.l.Gain(pos); !near(got, tc.wantFar) {
+					t.Errorf("z=%v: Gain = %v, want %v", z, got, tc.wantFar)
+				}
+			}
+			if got := tc.l.Gain(sound.V3(0, 0, float32(math.NaN()))); got != 0 {
+				t.Errorf("NaN pos: Gain = %v, want 0", got)
+			}
+		})
+	}
+
+	// RearGain still multiplies clamped far gain when behind listener.
+	invBehind := sound.Listener3D{Near: 2, Far: 22, Rolloff: sound.RolloffInverse, FarMode: sound.FarModeClamp}
+	if got := invBehind.Gain(sound.V3(0, 0, 100)); !near(got, invWantFar*sound.DefaultRearGain) {
+		t.Fatalf("behind beyond Far: Gain = %v, want %v", got, invWantFar*sound.DefaultRearGain)
+	}
+
+	// Per-source Spatial3DOptions FarMode override in both directions.
+	cullL := sound.Listener3D{Near: 2, Far: 22, Rolloff: sound.RolloffInverse, FarMode: sound.FarModeCull, RearGain: 1}
+	farPos := sound.V3(0, 0, -200)
+	if got := cullL.Spatialize(farPos, sound.Spatial3DOptions{}).Gain; got != 0 {
+		t.Fatalf("cull listener beyond far = %v, want 0", got)
+	}
+	if got := cullL.Spatialize(farPos, sound.Spatial3DOptions{FarMode: sound.FarModeClamp}).Gain; !near(got, invWantFar) {
+		t.Fatalf("cull listener + Spatial3DOptions{FarMode: Clamp} = %v, want %v", got, invWantFar)
+	}
+	clampL := sound.Listener3D{Near: 2, Far: 22, Rolloff: sound.RolloffInverse, FarMode: sound.FarModeClamp, RearGain: 1}
+	if got := clampL.Spatialize(farPos, sound.Spatial3DOptions{HasFarMode: true, FarMode: sound.FarModeCull}).Gain; got != 0 {
+		t.Fatalf("clamp listener + HasFarMode: true, FarMode: Cull = %v, want 0", got)
+	}
+
+	// Live Playback3D with FarModeClamp stays playing beyond far at the exact far gain.
+	m := startMixed(t)
+	m.mixer.SetListener3D(cullL)
+	pb := m.click.Play3D(farPos, audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{
+		FarMode: sound.FarModeClamp,
+	})
+	if !pb.Playing() || !near(pb.Gain(), invWantFar) {
+		t.Fatalf("Play3D FarModeClamp beyond Far: playing=%v gain=%v, want true and %v", pb.Playing(), pb.Gain(), invWantFar)
+	}
+	pb.SetPosition(sound.V3(0, 0, -1000))
+	if !pb.Playing() || !near(pb.Gain(), invWantFar) {
+		t.Fatalf("Play3D FarModeClamp farther: playing=%v gain=%v, want true and %v", pb.Playing(), pb.Gain(), invWantFar)
+	}
+	pb.Stop()
+
+	// Default FarModeCull beyond Far does not start a voice.
+	pbCull := m.click.Play3D(farPos, audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{})
+	if pbCull.Playing() {
+		t.Fatal("Play3D with default FarModeCull beyond Far should not play")
+	}
+}

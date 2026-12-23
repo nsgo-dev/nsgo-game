@@ -39,9 +39,12 @@ type Listener3D struct {
 	Up Vec3
 	// Near is the distance up to which an effect plays at full distance gain; a negative value or NaN counts as 0.
 	Near float32
-	// Far is the distance at and beyond which an effect is silent. A Far not greater than Near,
+	// Far is the distance at which attenuation reaches its far limit (silent and culled when FarMode is FarModeCull; clamped when FarMode is FarModeClamp). A Far not greater than Near,
 	// infinite, or NaN turns distance attenuation off.
 	Far float32
+	// FarMode controls behavior at and beyond Far: FarModeCull (default) silences beyond Far,
+	// while FarModeClamp keeps playing at the unrescaled attenuation reached at Far.
+	FarMode FarMode
 	// Rolloff is how distance gain falls between Near and Far.
 	Rolloff Rolloff
 	// RolloffFactor shapes the steepness of RolloffInverse (default 1 when <= 0 or non-finite)
@@ -103,6 +106,10 @@ type Spatial3DOptions struct {
 	Near float32
 	// Far overrides Listener3D.Far when > 0 and finite.
 	Far float32
+	// HasFarMode selects FarMode over Listener3D.FarMode even when FarMode is FarModeCull.
+	HasFarMode bool
+	// FarMode overrides Listener3D.FarMode when HasFarMode is true or FarMode != FarModeCull.
+	FarMode FarMode
 	// HasRolloff selects Rolloff over Listener3D.Rolloff when true.
 	HasRolloff bool
 	// Rolloff overrides Listener3D.Rolloff when HasRolloff is true.
@@ -245,12 +252,14 @@ func (l Listener3D) Spatialize(pos Vec3, opts Spatial3DOptions) Spatial3D {
 	}
 
 	// Distance attenuation in [0, 1].
-	near, far, rolloff, factor, attenOn := l.effectiveAttenuation(opts)
+	near, far, rolloff, factor, farMode, attenOn := l.effectiveAttenuation(opts)
 	distGain := 1.0
 	if attenOn {
 		switch {
 		case d <= near:
 			distGain = 1
+		case farMode == FarModeClamp:
+			distGain = rolloffGainClamped(d, near, far, rolloff, factor)
 		case d >= far:
 			distGain = 0
 		default:
@@ -326,7 +335,7 @@ func (l Listener3D) effectiveRearGain() float64 {
 	return rg
 }
 
-func (l Listener3D) effectiveAttenuation(opts Spatial3DOptions) (near, far float64, rolloff Rolloff, factor float64, ok bool) {
+func (l Listener3D) effectiveAttenuation(opts Spatial3DOptions) (near, far float64, rolloff Rolloff, factor float64, farMode FarMode, ok bool) {
 	near = float64(l.Near)
 	if on := float64(opts.Near); on > 0 && !math.IsInf(on, 1) {
 		near = on
@@ -339,8 +348,12 @@ func (l Listener3D) effectiveAttenuation(opts Spatial3DOptions) (near, far float
 	if of := float64(opts.Far); of > 0 && !math.IsInf(of, 1) {
 		far = of
 	}
+	farMode = l.FarMode
+	if opts.HasFarMode || opts.FarMode != FarModeCull {
+		farMode = opts.FarMode
+	}
 	if !(far > near) || math.IsInf(far, 1) {
-		return 0, 0, l.Rolloff, 0, false
+		return 0, 0, l.Rolloff, 0, farMode, false
 	}
 
 	rolloff = l.Rolloff
@@ -352,7 +365,7 @@ func (l Listener3D) effectiveAttenuation(opts Spatial3DOptions) (near, far float
 	if of := float64(opts.RolloffFactor); of > 0 && !math.IsInf(of, 1) {
 		factor = of
 	}
-	return near, far, rolloff, factor, true
+	return near, far, rolloff, factor, farMode, true
 }
 
 // basis returns a guaranteed-finite, right-handed orthonormal frame (right, up, forward) for l.
@@ -953,7 +966,7 @@ func (p *Playback3D) recompute(l Listener3D) {
 	}
 	p.spatial.Gain = min(max(p.spatial.Gain*directGain, 0), 1)
 
-	near, far, _, _, attenOn := l.effectiveAttenuation(p.opts)
+	near, far, _, _, _, attenOn := l.effectiveAttenuation(p.opts)
 	var distCutoff float32
 	if attenOn {
 		distCutoff = DistanceCutoffHz(p.spatial.Distance, float32(near), float32(far), p.opts.FarCutoffHz)

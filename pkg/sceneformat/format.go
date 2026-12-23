@@ -1227,8 +1227,10 @@ type SoundEmitterDoc struct {
 	Loop bool `yaml:"loop,omitempty"`
 	// Near is the distance in world units up to which the emitter plays at full volume; 0 uses the sound resource or listener default.
 	Near float32 `yaml:"near,omitempty" schema:"minimum=0"`
-	// Far is the listener distance in world units beyond which the emitter is culled; 0 sets no limit.
+	// Far is the listener distance in world units at which attenuation reaches its far limit (and beyond which the emitter is culled when FarMode is "cull" or empty); 0 sets no limit.
 	Far float32 `yaml:"far,omitempty" schema:"minimum=0"`
+	// FarMode controls behavior at and beyond Far: "cull" (default when empty) stops playback and releases the voice, while "clamp" keeps playing at the attenuation reached at Far.
+	FarMode string `yaml:"farMode,omitempty" schema:"enum=cull|clamp"`
 	// Rolloff optionally overrides the distance attenuation curve ("linear", "inverse", or "exponential"); empty uses the sound resource or listener default.
 	Rolloff string `yaml:"rolloff,omitempty" schema:"enum=linear|inverse|exponential"`
 	// RolloffFactor overrides the listener's rolloff steepness factor when positive (0 uses listener default).
@@ -3647,6 +3649,9 @@ func validateSound(p []string, where string, o *ObjectDoc) error {
 		}
 		if s.Far > 0 && s.Near > s.Far {
 			return fieldErr(at(p, "sound", "near"), "sceneformat: %s sound near %v must not exceed far %v", where, s.Near, s.Far)
+		}
+		if s.FarMode != "" && s.FarMode != "cull" && s.FarMode != "clamp" {
+			return fieldErr(at(p, "sound", "farMode"), "sceneformat: %s sound farMode %q must be cull or clamp", where, s.FarMode)
 		}
 		if s.Rolloff != "" && s.Rolloff != "linear" && s.Rolloff != "inverse" && s.Rolloff != "exponential" {
 			return fieldErr(at(p, "sound", "rolloff"), "sceneformat: %s sound rolloff %q must be linear, inverse, or exponential", where, s.Rolloff)

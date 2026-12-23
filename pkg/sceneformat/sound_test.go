@@ -2202,3 +2202,212 @@ layers:
 	}
 	fx.Caption = sound.Caption{}
 }
+
+func TestSoundEmitterFarModeYAMLValidationMergeAndRuntime(t *testing.T) {
+	reg := sceneformat.SoundComponentRegistry()
+
+	// 1. YAML round-trip for farMode: clamp and farMode: cull on both SoundEmitterDoc and components.sound.
+	raw := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: clamp_doc
+        x: 500
+        y: 0
+        posZ: -500
+        sound:
+          sound: sounds/waterfall.sound.yaml
+          autoplay: true
+          loop: true
+          near: 10
+          far: 110
+          farMode: clamp
+          rolloff: inverse
+      - id: clamp_comp
+        x: 500
+        y: 0
+        posZ: -500
+        components:
+          sound:
+            sound: sounds/waterfall.sound.yaml
+            autoplay: true
+            loop: true
+            near: 10
+            far: 110
+            farMode: clamp
+            rolloff: exponential
+      - id: clamp_lin
+        x: 500
+        y: 0
+        posZ: -500
+        sound:
+          sound: sounds/waterfall.sound.yaml
+          autoplay: true
+          loop: true
+          near: 10
+          far: 110
+          farMode: clamp
+          rolloff: linear
+          rolloffFactor: 0.5
+      - id: cull_explicit
+        x: 500
+        y: 0
+        posZ: -500
+        sound:
+          sound: sounds/waterfall.sound.yaml
+          autoplay: true
+          loop: true
+          near: 10
+          far: 110
+          farMode: cull
+          rolloff: inverse
+`
+	doc, err := sceneformat.ParseWith([]byte(raw), sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith valid farMode: %v", err)
+	}
+	enc1, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode 1: %v", err)
+	}
+	doc2, err := sceneformat.ParseWith(enc1, sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith round-trip: %v", err)
+	}
+	enc2, err := sceneformat.Encode(doc2)
+	if err != nil {
+		t.Fatalf("Encode 2: %v", err)
+	}
+	if string(enc1) != string(enc2) {
+		t.Fatalf("farMode round-trip non-deterministic:\n%s\n---\n%s", enc1, enc2)
+	}
+	if doc2.Layers[0].Objects[0].Sound.FarMode != "clamp" || doc2.Layers[0].Objects[3].Sound.FarMode != "cull" {
+		t.Fatalf("unexpected round-tripped FarMode: %q, %q", doc2.Layers[0].Objects[0].Sound.FarMode, doc2.Layers[0].Objects[3].Sound.FarMode)
+	}
+
+	// Clone and Merge preserve FarMode.
+	cp := doc2.Layers[0].Objects[0].Sound.Clone()
+	if cp.FarMode != "clamp" {
+		t.Fatalf("Clone FarMode = %q, want clamp", cp.FarMode)
+	}
+	baseDoc, _ := sceneformat.Parse([]byte(raw))
+	oursDoc, _ := sceneformat.Parse([]byte(raw))
+	theirsDoc, _ := sceneformat.Parse([]byte(raw))
+	theirsDoc.Layers[0].Objects[3].Sound.FarMode = "clamp"
+	merged, err := sceneformat.Merge(baseDoc, oursDoc, theirsDoc)
+	if err != nil || merged.HasConflicts() {
+		t.Fatalf("Merge err=%v conflicts=%+v", err, merged.Conflicts)
+	}
+	if got := merged.Doc.Layers[0].Objects[3].Sound.FarMode; got != "clamp" {
+		t.Fatalf("merged FarMode = %q, want clamp", got)
+	}
+
+	// 2. Invalid farMode values are rejected on both SoundEmitterDoc and components.sound.
+	for _, tc := range []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "SoundEmitterDoc invalid farMode",
+			yaml: "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: a\n        sound:\n          sound: sounds/a.sound.yaml\n          farMode: hold\n",
+		},
+		{
+			name: "components.sound invalid farMode",
+			yaml: "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: a\n        components:\n          sound:\n            sound: sounds/a.sound.yaml\n            farMode: hold\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := sceneformat.ParseWith([]byte(tc.yaml), sceneformat.ParseOptions{Components: reg}); err == nil || !strings.Contains(err.Error(), "farMode") {
+				t.Fatalf("ParseWith err = %v, want farMode error", err)
+			}
+		})
+	}
+
+	// 3. 2D runtime: clamp emitters stay audible beyond far at exact far attenuation; cull emitter is culled.
+	app, mixer, fx := startTestSoundMixer(t)
+	resolver := soundAtlasResolver{
+		AtlasMap: sceneformat.AtlasMap{},
+		SoundMap: sceneformat.SoundMap{"sounds/waterfall.sound.yaml": {Effect: fx}},
+	}
+	built, err := sceneformat.Build(doc, resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	built.SoundMixer = mixer
+
+	wantInv := float32(10.0 / 110.0)
+	wantExp := float32(math.Pow(10.0/110.0, 2))
+	wantLin := float32(0.5)
+
+	listener2D := sound.Listener2D{Position: math2d.V2(0, 0), Near: 10, Far: 110, PanWidth: 200}
+	built.UpdateSounds(listener2D, 16*time.Millisecond)
+	app.Settle()
+
+	emInv2D := built.Objects["clamp_doc"].SoundEmitter
+	emExp2D := built.Objects["clamp_comp"].SoundEmitter
+	emLin2D := built.Objects["clamp_lin"].SoundEmitter
+	emCull2D := built.Objects["cull_explicit"].SoundEmitter
+
+	if !emInv2D.Playing() || emInv2D.Culled() || !near32(emInv2D.Playback().Gain(), wantInv) {
+		t.Fatalf("2D clamp inverse: playing=%v culled=%v gain=%v, want true/false/%v", emInv2D.Playing(), emInv2D.Culled(), emInv2D.Playback().Gain(), wantInv)
+	}
+	if !emExp2D.Playing() || emExp2D.Culled() || !near32(emExp2D.Playback().Gain(), wantExp) {
+		t.Fatalf("2D clamp exponential: playing=%v culled=%v gain=%v, want true/false/%v", emExp2D.Playing(), emExp2D.Culled(), emExp2D.Playback().Gain(), wantExp)
+	}
+	if !emLin2D.Playing() || emLin2D.Culled() || !near32(emLin2D.Playback().Gain(), wantLin) {
+		t.Fatalf("2D clamp linear: playing=%v culled=%v gain=%v, want true/false/%v", emLin2D.Playing(), emLin2D.Culled(), emLin2D.Playback().Gain(), wantLin)
+	}
+	if emCull2D.Playing() || !emCull2D.Culled() || emCull2D.Playback() != nil {
+		t.Fatalf("2D cull explicit: playing=%v culled=%v pb=%v, want false/true/nil", emCull2D.Playing(), emCull2D.Culled(), emCull2D.Playback())
+	}
+	if snap := mixer.DebugSnapshot(); snap.ActiveVoices != 3 {
+		t.Fatalf("2D ActiveVoices = %d, want 3", snap.ActiveVoices)
+	}
+	built.StopSounds()
+	app.Settle()
+
+	// 4. 3D runtime: clamp emitters stay audible beyond far at exact far attenuation; cull emitter is culled.
+	nodes, err := sceneformat.BuildNodes3D(doc, scene3d.NewScene().Root())
+	if err != nil {
+		t.Fatalf("BuildNodes3D: %v", err)
+	}
+	soundScene, err := sceneformat.BuildSoundEmitters3D(doc, nodes, resolver.SoundMap)
+	if err != nil {
+		t.Fatalf("BuildSoundEmitters3D: %v", err)
+	}
+	soundScene.Mixer = mixer
+
+	listener3D := sound.Listener3D{
+		Position: sound.V3(0, 0, 0),
+		Forward:  sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Near:     10,
+		Far:      110,
+		RearGain: 1,
+	}
+	soundScene.Update(listener3D, 16*time.Millisecond)
+	app.Settle()
+
+	emInv3D := soundScene.ByID["clamp_doc"]
+	emExp3D := soundScene.ByID["clamp_comp"]
+	emLin3D := soundScene.ByID["clamp_lin"]
+	emCull3D := soundScene.ByID["cull_explicit"]
+
+	if !emInv3D.Playing() || emInv3D.Culled() || !near32(emInv3D.Playback().Gain(), wantInv) {
+		t.Fatalf("3D clamp inverse: playing=%v culled=%v gain=%v, want true/false/%v", emInv3D.Playing(), emInv3D.Culled(), emInv3D.Playback().Gain(), wantInv)
+	}
+	if !emExp3D.Playing() || emExp3D.Culled() || !near32(emExp3D.Playback().Gain(), wantExp) {
+		t.Fatalf("3D clamp exponential: playing=%v culled=%v gain=%v, want true/false/%v", emExp3D.Playing(), emExp3D.Culled(), emExp3D.Playback().Gain(), wantExp)
+	}
+	if !emLin3D.Playing() || emLin3D.Culled() || !near32(emLin3D.Playback().Gain(), wantLin) {
+		t.Fatalf("3D clamp linear: playing=%v culled=%v gain=%v, want true/false/%v", emLin3D.Playing(), emLin3D.Culled(), emLin3D.Playback().Gain(), wantLin)
+	}
+	if emCull3D.Playing() || !emCull3D.Culled() || emCull3D.Playback() != nil {
+		t.Fatalf("3D cull explicit: playing=%v culled=%v pb=%v, want false/true/nil", emCull3D.Playing(), emCull3D.Culled(), emCull3D.Playback())
+	}
+	if snap := mixer.DebugSnapshot(); snap.ActiveVoices != 3 {
+		t.Fatalf("3D ActiveVoices = %d, want 3", snap.ActiveVoices)
+	}
+	soundScene.StopAll()
+	app.Settle()
+}

@@ -823,12 +823,12 @@ func (e *AcousticEngine) evaluateInternal(listener Listener3D, sourcePos Vec3, o
 	// 3. AcousticPortal shortest-path routing when the direct path is blocked.
 	if len(e.portals) > 0 && blockedRays > 0 {
 		if path, ok := e.findShortestPortalPath(sZoneName, lZoneName, sourcePos, listener.Position); ok {
-			near, far, rolloff, factor, attenOn := listener.effectiveAttenuation(opts)
+			near, far, rolloff, factor, farMode, attenOn := listener.effectiveAttenuation(opts)
 			directDistGain := 1.0
 			portalDistGain := 1.0
 			if attenOn {
-				directDistGain = acousticDistanceGain(directDist, near, far, rolloff, factor)
-				portalDistGain = acousticDistanceGain(path.totalLen, near, far, rolloff, factor)
+				directDistGain = acousticDistanceGain(directDist, near, far, rolloff, factor, farMode)
+				portalDistGain = acousticDistanceGain(path.totalLen, near, far, rolloff, factor, farMode)
 			} else if path.totalLen > directDist && directDist > 0 {
 				portalDistGain = directDist / path.totalLen
 			}
@@ -876,7 +876,7 @@ func (e *AcousticEngine) evaluateInternal(listener Listener3D, sourcePos Vec3, o
 				// opening a distant door never drops total audible gain below direct transmission.
 				combinedDirect := float64(directTrans) + portalRelGain*(1-float64(directTrans))
 				if attenOn {
-					appDistGain := acousticDistanceGain(appDist, near, far, rolloff, factor)
+					appDistGain := acousticDistanceGain(appDist, near, far, rolloff, factor, farMode)
 					wantAudible := directDistGain * combinedDirect
 					if appDistGain > 1e-6 {
 						combinedDirect = wantAudible / appDistGain
@@ -917,10 +917,12 @@ func (e *AcousticEngine) evaluateInternal(listener Listener3D, sourcePos Vec3, o
 	return st, raysCast
 }
 
-func acousticDistanceGain(d, near, far float64, rolloff Rolloff, factor float64) float64 {
+func acousticDistanceGain(d, near, far float64, rolloff Rolloff, factor float64, farMode FarMode) float64 {
 	switch {
 	case d <= near:
 		return 1
+	case farMode == FarModeClamp:
+		return rolloffGainClamped(d, near, far, rolloff, factor)
 	case d >= far:
 		return 0
 	default:

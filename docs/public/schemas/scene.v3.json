@@ -7588,10 +7588,20 @@
           "minimum": 0
         },
         "far": {
-          "description": "Maximum distance in world units beyond which the emitter stops and holds no voice (0 disables culling).",
+          "description": "Maximum distance in world units at which attenuation reaches its far limit (and beyond which the emitter stops and holds no voice when farMode is cull; 0 disables distance limit).",
           "type": "number",
           "default": 0,
           "minimum": 0
+        },
+        "farMode": {
+          "description": "Behavior at and beyond far: \"cull\" (default when empty) stops playback and releases the voice, while \"clamp\" keeps playing at the attenuation reached at far.",
+          "type": "string",
+          "default": "",
+          "enum": [
+            "",
+            "cull",
+            "clamp"
+          ]
         },
         "rolloff": {
           "description": "Optional distance attenuation curve override: \"linear\", \"inverse\", or \"exponential\" (empty uses resource or listener default).",
@@ -7729,10 +7739,18 @@
           "maximum": 3.4028234663852886e+38
         },
         "far": {
-          "description": "Far is the listener distance in world units beyond which the emitter is culled; 0 sets no limit.",
+          "description": "Far is the listener distance in world units at which attenuation reaches its far limit (and beyond which the emitter is culled when FarMode is \"cull\" or empty); 0 sets no limit.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
+        },
+        "farMode": {
+          "description": "FarMode controls behavior at and beyond Far: \"cull\" (default when empty) stops playback and releases the voice, while \"clamp\" keeps playing at the attenuation reached at Far.",
+          "type": "string",
+          "enum": [
+            "cull",
+            "clamp"
+          ]
         },
         "rolloff": {
           "description": "Rolloff optionally overrides the distance attenuation curve (\"linear\", \"inverse\", or \"exponential\"); empty uses the sound resource or listener default.",
