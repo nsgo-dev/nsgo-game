@@ -1556,12 +1556,14 @@ func (e *Editor) prepareAssetGenCall(params GenerateAssetParams) (*preparedAsset
 	epoch := e.assetGen.epoch
 	e.assetGen.mu.Unlock()
 
+	requested := target
 	target, err = normalizeAssetTargetForKind(target, kind)
 	if err != nil {
 		return nil, err
 	}
 	if projectDir != "" {
-		if err := checkAssetsPlanApproval(projectDir, target); err != nil {
+		// A plan may name the requested file (such as a .material.yaml) or the media file it normalizes to; both are spent on.
+		if err := checkAssetsPlanApproval(projectDir, requested, target); err != nil {
 			return nil, err
 		}
 	}
@@ -2476,7 +2478,13 @@ func (e *Editor) PickGeneratedCandidate(requestID, candidateID string) error {
 
 	// A pick fulfils the assets plan items that target the asset, in the same undoable step.
 	if !seenRel[project.AssetsPlanFileName] {
-		planChange, err := assetsPlanPickChange(root, assetRel)
+		written := []string{assetRel}
+		for _, pf := range planned {
+			if !pf.remove {
+				written = append(written, pf.rel)
+			}
+		}
+		planChange, err := assetsPlanPickChange(root, written...)
 		if err != nil {
 			return err
 		}

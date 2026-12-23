@@ -31,13 +31,13 @@ func readProjectAssetsPlan(root string) ([]byte, *project.AssetsPlan, error) {
 	return data, plan, nil
 }
 
-// assetsPlanTargets reports whether a plan item's target names the clean project-relative path target.
-func assetsPlanTargets(item project.AssetsPlanItem, target string) bool {
-	return path.Clean(item.Target) == target
+// assetsPlanTargets reports whether a plan item's target names one of the clean project-relative paths targets.
+func assetsPlanTargets(item project.AssetsPlanItem, targets ...string) bool {
+	return slices.Contains(targets, path.Clean(item.Target))
 }
 
-// checkAssetsPlanApproval refuses generating target when the project's assets.plan.yaml plans it in a batch whose spending is pending or rejected. A target the plan does not list, or a project without a plan, is not restricted.
-func checkAssetsPlanApproval(root, target string) error {
+// checkAssetsPlanApproval refuses generating targets, the paths one request writes, when the project's assets.plan.yaml plans any of them in a batch whose spending is pending or rejected. A target the plan does not list, or a project without a plan, is not restricted.
+func checkAssetsPlanApproval(root string, targets ...string) error {
 	_, plan, err := readProjectAssetsPlan(root)
 	if err != nil || plan == nil {
 		return err
@@ -47,16 +47,16 @@ func checkAssetsPlanApproval(root, target string) error {
 			continue
 		}
 		for _, it := range b.Assets {
-			if assetsPlanTargets(it, target) {
-				return fmt.Errorf("editor: %s plans %s in batch %q, whose approval is %s; ask %s to approve the batch (approvalState: approved) before generating it", project.AssetsPlanFileName, target, b.ID, b.ApprovalState, b.Approval)
+			if assetsPlanTargets(it, targets...) {
+				return fmt.Errorf("editor: %s plans %s in batch %q, whose approval is %s; ask %s to approve the batch (approvalState: approved) before generating it", project.AssetsPlanFileName, path.Clean(it.Target), b.ID, b.ApprovalState, b.Approval)
 			}
 		}
 	}
 	return nil
 }
 
-// assetsPlanPickChange returns the change to the project's assets.plan.yaml that marks every item targeting assetRel as picked, so the pick and the plan update are one undoable step. It returns nil when the project has no plan, no item targets assetRel, or every such item is already picked or imported.
-func assetsPlanPickChange(root, assetRel string) (*pickedFileChange, error) {
+// assetsPlanPickChange returns the change to the project's assets.plan.yaml that marks every item targeting one of written, the files the pick writes, as picked, so the pick and the plan update are one undoable step. It returns nil when the project has no plan, no item targets those files, or every such item is already picked or imported.
+func assetsPlanPickChange(root string, written ...string) (*pickedFileChange, error) {
 	data, plan, err := readProjectAssetsPlan(root)
 	if err != nil || plan == nil {
 		return nil, err
@@ -64,7 +64,7 @@ func assetsPlanPickChange(root, assetRel string) (*pickedFileChange, error) {
 	before := map[string]string{}
 	for _, b := range plan.Batches {
 		for _, it := range b.Assets {
-			if assetsPlanTargets(it, assetRel) && it.Status != assetsPlanPicked && it.Status != "imported" {
+			if assetsPlanTargets(it, written...) && it.Status != assetsPlanPicked && it.Status != "imported" {
 				before[it.ID] = it.Status
 			}
 		}
