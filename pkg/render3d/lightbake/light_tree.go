@@ -187,12 +187,15 @@ func makeLightTreeItem(i int, l *StaticLight, links *lightLinks) (lightTreeItem,
 	var cone lightCone
 	switch l.Kind {
 	case LightPoint:
-		r := max(l.Radius, 0)
+		if !isFinite32(l.Radius) || l.Radius < 0 {
+			return lightTreeItem{}, false
+		}
+		r := l.Radius
 		ext := math3d.Vec3{X: r, Y: r, Z: r}
 		bounds = math3d.AABB{Min: l.Position.Sub(ext), Max: l.Position.Add(ext)}
 		cone = lightCone{axis: math3d.Vec3{Y: 1}, thetaO: float32(math.Pi), thetaE: float32(math.Pi * 0.5)}
 	case LightSpot:
-		if !isFiniteVec3(l.Direction) || !isFinite32(l.OuterConeAngle) || !(l.OuterConeAngle > 0) {
+		if !isFinite32(l.Radius) || l.Radius < 0 || !isFiniteVec3(l.Direction) || !isFinite32(l.OuterConeAngle) || !(l.OuterConeAngle > 0) {
 			return lightTreeItem{}, false
 		}
 		sl := l.Direction.Len()
@@ -201,12 +204,13 @@ func makeLightTreeItem(i int, l *StaticLight, links *lightLinks) (lightTreeItem,
 		}
 		spotDir := l.Direction.Scale(1 / sl)
 		outer := min(l.OuterConeAngle, float32(math.Pi*0.5))
-		r := max(l.Radius, 0)
+		r := l.Radius
 		ext := math3d.Vec3{X: r, Y: r, Z: r}
 		bounds = math3d.AABB{Min: l.Position.Sub(ext), Max: l.Position.Add(ext)}
 		cone = lightCone{axis: spotDir, thetaO: 0, thetaE: outer}
 	case LightArea:
-		if !(l.Width > 0) || !(l.Height > 0) || !isFinite32(l.Width) || !isFinite32(l.Height) {
+		if !(l.Width > 0) || !(l.Height > 0) || !isFinite32(l.Width) || !isFinite32(l.Height) ||
+			!isFiniteVec3(l.Direction) || !isFiniteVec3(l.Right) || !isFinite32(l.Spread) {
 			return lightTreeItem{}, false
 		}
 		dir, right := areaLightAxes(l.Direction, l.Right)
@@ -226,10 +230,14 @@ func makeLightTreeItem(i int, l *StaticLight, links *lightLinks) (lightTreeItem,
 	default:
 		return lightTreeItem{}, false
 	}
+	centroid := bounds.Min.Add(bounds.Max).Scale(0.5)
+	if !isFiniteVec3(bounds.Min) || !isFiniteVec3(bounds.Max) || !isFiniteVec3(centroid) {
+		return lightTreeItem{}, false
+	}
 	return lightTreeItem{
 		lightIdx:  int32(i),
 		bounds:    bounds,
-		centroid:  bounds.Min.Add(bounds.Max).Scale(0.5),
+		centroid:  centroid,
 		cone:      cone,
 		energy:    energy,
 		lightMask: mask,
@@ -541,7 +549,11 @@ func (t *lightTree) sample(ctx *lightTreeContext, u float32) (lightIdx int, pmf 
 			if t.nodeImportance(nodeIdx, ctx) <= 0 {
 				return -1, 0, false
 			}
-			return int(nd.left), float32(pmf64), true
+			pmf := float32(pmf64)
+			if !(pmf > 0) || !isFinite32(pmf) {
+				return -1, 0, false
+			}
+			return int(nd.left), pmf, true
 		}
 		pLeft, valid := t.childProb(nd, ctx)
 		if !valid {
@@ -599,7 +611,11 @@ func (t *lightTree) pdf(lightIdx int, ctx *lightTreeContext) float32 {
 		}
 		nodeIdx = pIdx
 	}
-	return float32(pmf64)
+	pmf := float32(pmf64)
+	if !(pmf > 0) || !isFinite32(pmf) {
+		return 0
+	}
+	return pmf
 }
 
 // lightTreePMF returns the light-tree selection probability of light i at ctx, or 1
