@@ -33,6 +33,9 @@ func decompressBlosc(src, dst []byte) error {
 	if len(src) < bloscHeaderSize {
 		return fmt.Errorf("%w: blosc chunk truncated (%d bytes, need at least %d)", ErrInvalidOpenVDB, len(src), bloscHeaderSize)
 	}
+	if src[0] == 0 || src[0] > 2 {
+		return fmt.Errorf("%w: unsupported blosc format version %d", ErrInvalidOpenVDB, src[0])
+	}
 	flags := src[2]
 	typeSize := int(src[3])
 	nbytes := int(binary.LittleEndian.Uint32(src[4:8]))
@@ -133,7 +136,7 @@ func decompressBlosc(src, dst []byte) error {
 			}
 			scbytes := int(int32(binary.LittleEndian.Uint32(src[pos:])))
 			pos += 4
-			if scbytes < 0 || pos+scbytes > cbytes {
+			if scbytes < 0 || scbytes > cbytes-pos {
 				return fmt.Errorf("%w: blosc block %d split %d compressed size %d out of bounds", ErrInvalidOpenVDB, b, s, scbytes)
 			}
 			splitSrc := src[pos : pos+scbytes]
@@ -181,26 +184,30 @@ func bloscByteUnshuffle(src, dst []byte, typeSize int) {
 }
 
 // bloscBitUnshuffle reverses Blosc bit-shuffling for elements of width typeSize.
+// Matches c-blosc: bit-shuffling is only applied when totalElems is a multiple of 8;
+// otherwise the block is stored unshuffled verbatim.
 func bloscBitUnshuffle(src, dst []byte, typeSize int) {
 	totalElems := len(src) / typeSize
-	n := (totalElems / 8) * 8
-	if n > 0 {
-		nbyteRow := n / 8
-		clear(dst[:n*typeSize])
-		for b := range typeSize {
-			for k := range 8 {
-				planeOff := (b*8 + k) * nbyteRow
-				bitMask := byte(1 << k)
-				for byteIdx := range nbyteRow {
-					v := src[planeOff+byteIdx]
-					if v == 0 {
-						continue
-					}
-					elemBase := byteIdx * 8
-					for bit := range 8 {
-						if v&(1<<bit) != 0 {
-							dst[(elemBase+bit)*typeSize+b] |= bitMask
-						}
+	if totalElems == 0 || totalElems%8 != 0 {
+		copy(dst, src)
+		return
+	}
+	n := totalElems
+	nbyteRow := n / 8
+	clear(dst[:n*typeSize])
+	for b := range typeSize {
+		for k := range 8 {
+			planeOff := (b*8 + k) * nbyteRow
+			bitMask := byte(1 << k)
+			for byteIdx := range nbyteRow {
+				v := src[planeOff+byteIdx]
+				if v == 0 {
+					continue
+				}
+				elemBase := byteIdx * 8
+				for bit := range 8 {
+					if v&(1<<bit) != 0 {
+						dst[(elemBase+bit)*typeSize+b] |= bitMask
 					}
 				}
 			}
@@ -238,11 +245,11 @@ func decompressLZ4Block(src, dst []byte) error {
 				}
 			}
 		}
-		if si+litLen > sn {
+		if litLen > sn-si {
 			return fmt.Errorf("truncated literals (need %d, have %d)", litLen, sn-si)
 		}
-		if di+litLen > dn {
-			return fmt.Errorf("literals overflow output (%d > %d)", di+litLen, dn)
+		if litLen > dn-di {
+			return fmt.Errorf("literals overflow output (%d > %d)", litLen, dn-di)
 		}
 		copy(dst[di:di+litLen], src[si:si+litLen])
 		si += litLen
@@ -277,8 +284,8 @@ func decompressLZ4Block(src, dst []byte) error {
 				}
 			}
 		}
-		if di+matchLen > dn {
-			return fmt.Errorf("match overflows output (%d > %d)", di+matchLen, dn)
+		if matchLen > dn-di {
+			return fmt.Errorf("match overflows output (%d > %d)", matchLen, dn-di)
 		}
 		matchSrc := di - offset
 		if offset >= matchLen {

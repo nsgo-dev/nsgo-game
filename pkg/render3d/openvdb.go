@@ -23,35 +23,35 @@ var ErrInvalidOpenVDB = errors.New("render3d: invalid OpenVDB")
 
 const (
 	openVDBMagic                  = uint64(0x0000000056444220) // " BDV\0\0\0\0" LE
-	openVDBMinFileVersion         = 220
+	openVDBMinFileVersion         = 221
 	openVDBMaxFileVersion         = 225
 	openVDBVerNodeMaskCompression = 222
 
 	openVDBLeafLog2Dim      = 3
-	openVDBLeafDim          = 1 << openVDBLeafLog2Dim // 8
+	openVDBLeafDim          = 1 << openVDBLeafLog2Dim       // 8
 	openVDBLeafSize         = 1 << (3 * openVDBLeafLog2Dim) // 512
-	openVDBLeafMaskWords    = openVDBLeafSize / 64 // 8
+	openVDBLeafMaskWords    = openVDBLeafSize / 64          // 8
 	openVDBInternal1Log2Dim = 4
-	openVDBInternal1Dim     = 1 << openVDBInternal1Log2Dim // 16
+	openVDBInternal1Dim     = 1 << openVDBInternal1Log2Dim       // 16
 	openVDBInternal1Size    = 1 << (3 * openVDBInternal1Log2Dim) // 4096
-	openVDBInternal1Words   = openVDBInternal1Size / 64 // 64
+	openVDBInternal1Words   = openVDBInternal1Size / 64          // 64
 	openVDBInternal2Log2Dim = 5
-	openVDBInternal2Dim     = 1 << openVDBInternal2Log2Dim // 32
+	openVDBInternal2Dim     = 1 << openVDBInternal2Log2Dim       // 32
 	openVDBInternal2Size    = 1 << (3 * openVDBInternal2Log2Dim) // 32768
-	openVDBInternal2Words   = openVDBInternal2Size / 64 // 512
+	openVDBInternal2Words   = openVDBInternal2Size / 64          // 512
 
-	openVDBInternal1VoxelDim = openVDBLeafDim                           // 8
-	openVDBInternal2VoxelDim = openVDBLeafDim * openVDBInternal1Dim     // 128
+	openVDBInternal1VoxelDim = openVDBLeafDim                                 // 8
+	openVDBInternal2VoxelDim = openVDBLeafDim * openVDBInternal1Dim           // 128
 	openVDBRootTileVoxelDim  = openVDBInternal2VoxelDim * openVDBInternal2Dim // 4096
 
 	// Mask compression metadata byte values from openvdb/io/Compression.h.
-	vdbMaskNoMaskOrInactiveVals  = 0
-	vdbMaskNoMaskAndMinusBG      = 1
-	vdbMaskNoMaskAndOneInactive  = 2
-	vdbMaskMaskAndNoInactive     = 3
-	vdbMaskMaskAndOneInactive    = 4
-	vdbMaskMaskAndTwoInactive    = 5
-	vdbMaskNoMaskAndAllVals      = 6
+	vdbMaskNoMaskOrInactiveVals = 0
+	vdbMaskNoMaskAndMinusBG     = 1
+	vdbMaskNoMaskAndOneInactive = 2
+	vdbMaskMaskAndNoInactive    = 3
+	vdbMaskMaskAndOneInactive   = 4
+	vdbMaskMaskAndTwoInactive   = 5
+	vdbMaskNoMaskAndAllVals     = 6
 
 	// Memory and count safety caps against malformed or hostile inputs.
 	maxOpenVDBFileBytes       = 256 << 20 // 256 MiB
@@ -540,15 +540,37 @@ func (g *OpenVDBGrid) DensifyFloat32(bounds *OpenVDBBounds) ([]float32, [3]int, 
 	if err != nil {
 		return nil, [3]int{}, err
 	}
+	t := g.tree
+	isMask := t.valueType == OpenVDBMask
 	out := make([]float32, nx*ny*nz)
 	idx := 0
 	for z := range nz {
 		k := b.Min.Z + int32(z)
+		leafZ := k &^ (openVDBLeafDim - 1)
+		localZ := int(k & 7)
 		for y := range ny {
 			j := b.Min.Y + int32(y)
+			leafY := j &^ (openVDBLeafDim - 1)
+			localY := int(j&7) << 3
+			var (
+				cachedLeafX int32
+				cachedLeaf  *openvdbLeaf
+				hasCache    bool
+			)
 			for x := range nx {
 				i := b.Min.X + int32(x)
-				out[idx] = g.Value(i, j, k)
+				leafX := i &^ (openVDBLeafDim - 1)
+				if !hasCache || leafX != cachedLeafX {
+					cachedLeafX = leafX
+					cachedLeaf = t.leaves[OpenVDBCoord{X: leafX, Y: leafY, Z: leafZ}]
+					hasCache = true
+				}
+				if cachedLeaf != nil {
+					off := (int(i&7) << 6) | localY | localZ
+					out[idx] = cachedLeaf.value(off, isMask)[0]
+				} else {
+					out[idx] = g.probeTileOrBackground(i, j, k)[0]
+				}
 				idx++
 			}
 		}
@@ -564,20 +586,73 @@ func (g *OpenVDBGrid) DensifyVec3(bounds *OpenVDBBounds) ([][3]float32, [3]int, 
 	if err != nil {
 		return nil, [3]int{}, err
 	}
+	t := g.tree
+	isMask := t.valueType == OpenVDBMask
 	out := make([][3]float32, nx*ny*nz)
 	idx := 0
 	for z := range nz {
 		k := b.Min.Z + int32(z)
+		leafZ := k &^ (openVDBLeafDim - 1)
+		localZ := int(k & 7)
 		for y := range ny {
 			j := b.Min.Y + int32(y)
+			leafY := j &^ (openVDBLeafDim - 1)
+			localY := int(j&7) << 3
+			var (
+				cachedLeafX int32
+				cachedLeaf  *openvdbLeaf
+				hasCache    bool
+			)
 			for x := range nx {
 				i := b.Min.X + int32(x)
-				out[idx] = g.ValueVec3(i, j, k)
+				leafX := i &^ (openVDBLeafDim - 1)
+				if !hasCache || leafX != cachedLeafX {
+					cachedLeafX = leafX
+					cachedLeaf = t.leaves[OpenVDBCoord{X: leafX, Y: leafY, Z: leafZ}]
+					hasCache = true
+				}
+				if cachedLeaf != nil {
+					off := (int(i&7) << 6) | localY | localZ
+					out[idx] = cachedLeaf.value(off, isMask)
+				} else {
+					out[idx] = g.probeTileOrBackground(i, j, k)
+				}
 				idx++
 			}
 		}
 	}
 	return out, [3]int{nx, ny, nz}, nil
+}
+
+func (g *OpenVDBGrid) probeTileOrBackground(i, j, k int32) [3]float32 {
+	t := g.tree
+	if len(t.tiles8) > 0 {
+		o8 := OpenVDBCoord{X: i &^ (openVDBLeafDim - 1), Y: j &^ (openVDBLeafDim - 1), Z: k &^ (openVDBLeafDim - 1)}
+		if tile, ok := t.tiles8[o8]; ok {
+			return tile.val
+		}
+	}
+	if len(t.tiles128) > 0 {
+		o128 := OpenVDBCoord{
+			X: i &^ (openVDBInternal2VoxelDim - 1),
+			Y: j &^ (openVDBInternal2VoxelDim - 1),
+			Z: k &^ (openVDBInternal2VoxelDim - 1),
+		}
+		if tile, ok := t.tiles128[o128]; ok {
+			return tile.val
+		}
+	}
+	if len(t.tiles4096) > 0 {
+		o4096 := OpenVDBCoord{
+			X: i &^ (openVDBRootTileVoxelDim - 1),
+			Y: j &^ (openVDBRootTileVoxelDim - 1),
+			Z: k &^ (openVDBRootTileVoxelDim - 1),
+		}
+		if tile, ok := t.tiles4096[o4096]; ok {
+			return tile.val
+		}
+	}
+	return t.background
 }
 
 // DensifyR16F packs g's scalar voxels over bounds (or g.Bounds() when nil) into
@@ -1069,7 +1144,7 @@ func (r *vdbReader) readFile() (*OpenVDBFile, error) {
 
 	byUnique := make(map[string]*OpenVDBGrid, gridCount)
 	for gi := range gridCount {
-		grid, err := r.readGrid(byUnique)
+		grid, err := r.readGrid()
 		if err != nil {
 			return nil, fmt.Errorf("grid %d: %w", gi, err)
 		}
@@ -1078,6 +1153,22 @@ func (r *vdbReader) readFile() (*OpenVDBFile, error) {
 		}
 		out.Grids = append(out.Grids, grid)
 		byUnique[grid.UniqueName] = grid
+	}
+
+	// Resolve grid instancing in a second pass so forward references work,
+	// rejecting missing parents or cyclic/unresolved chains.
+	for _, grid := range out.Grids {
+		if grid.InstanceParent == "" {
+			continue
+		}
+		parent, ok := byUnique[grid.InstanceParent]
+		if !ok || parent == nil {
+			return nil, fmt.Errorf("%w: grid %q references missing instance parent %q", ErrInvalidOpenVDB, grid.UniqueName, grid.InstanceParent)
+		}
+		if parent.tree == nil {
+			return nil, fmt.Errorf("%w: grid %q references unresolved instance parent %q", ErrInvalidOpenVDB, grid.UniqueName, grid.InstanceParent)
+		}
+		grid.tree = parent.tree
 	}
 	return out, nil
 }
@@ -1238,35 +1329,47 @@ func stripUniqueGridName(unique string) string {
 }
 
 func parseGridType(gridType string) (valType OpenVDBValueType, fromHalf bool, err error) {
-	switch gridType {
+	base, hasHalfSuffix := strings.CutSuffix(gridType, "_HalfFloat")
+	switch base {
 	case "Tree_float_5_4_3":
-		return OpenVDBFloat, false, nil
-	case "Tree_float_5_4_3_HalfFloat":
-		return OpenVDBFloat, true, nil
+		return OpenVDBFloat, hasHalfSuffix, nil
 	case "Tree_HalfFloat_5_4_3", "Tree_half_5_4_3":
+		if hasHalfSuffix {
+			return "", false, fmt.Errorf("%w: unsupported grid type %q", ErrInvalidOpenVDB, gridType)
+		}
 		return OpenVDBHalfFloat, false, nil
 	case "Tree_double_5_4_3":
-		return OpenVDBDouble, false, nil
+		return OpenVDBDouble, hasHalfSuffix, nil
 	case "Tree_vec3s_5_4_3":
-		return OpenVDBVec3S, false, nil
-	case "Tree_vec3s_5_4_3_HalfFloat":
-		return OpenVDBVec3S, true, nil
+		return OpenVDBVec3S, hasHalfSuffix, nil
 	case "Tree_vec3d_5_4_3":
-		return OpenVDBVec3D, false, nil
+		return OpenVDBVec3D, hasHalfSuffix, nil
 	case "Tree_bool_5_4_3":
+		if hasHalfSuffix {
+			return "", false, fmt.Errorf("%w: unsupported grid type %q", ErrInvalidOpenVDB, gridType)
+		}
 		return OpenVDBBool, false, nil
 	case "Tree_mask_5_4_3":
+		if hasHalfSuffix {
+			return "", false, fmt.Errorf("%w: unsupported grid type %q", ErrInvalidOpenVDB, gridType)
+		}
 		return OpenVDBMask, false, nil
 	case "Tree_int32_5_4_3":
+		if hasHalfSuffix {
+			return "", false, fmt.Errorf("%w: unsupported grid type %q", ErrInvalidOpenVDB, gridType)
+		}
 		return OpenVDBInt32, false, nil
 	case "Tree_int64_5_4_3":
+		if hasHalfSuffix {
+			return "", false, fmt.Errorf("%w: unsupported grid type %q", ErrInvalidOpenVDB, gridType)
+		}
 		return OpenVDBInt64, false, nil
 	default:
 		return "", false, fmt.Errorf("%w: unsupported grid type %q", ErrInvalidOpenVDB, gridType)
 	}
 }
 
-func (r *vdbReader) readGrid(byUnique map[string]*OpenVDBGrid) (*OpenVDBGrid, error) {
+func (r *vdbReader) readGrid() (*OpenVDBGrid, error) {
 	uniqueName, err := r.readString()
 	if err != nil {
 		return nil, fmt.Errorf("unique name: %w", err)
@@ -1344,11 +1447,9 @@ func (r *vdbReader) readGrid(byUnique map[string]*OpenVDBGrid) (*OpenVDBGrid, er
 	}
 
 	if instanceParent != "" {
-		parent, ok := byUnique[instanceParent]
-		if !ok {
-			return nil, fmt.Errorf("%w: grid %q references missing instance parent %q", ErrInvalidOpenVDB, uniqueName, instanceParent)
+		if endPos > 0 && int(endPos) > r.pos {
+			r.pos = int(endPos)
 		}
-		grid.tree = parent.tree
 		return grid, nil
 	}
 
@@ -1387,15 +1488,24 @@ func (r *vdbReader) readMapByType(mapType string) (OpenVDBTransform, error) {
 		}
 		return OpenVDBTransform{Type: mapType, Matrix: m, VoxelSize: vs}, nil
 	case "ScaleMap", "UniformScaleMap":
+		// OpenVDB ScaleMap::read serializes 5 Vec3d values (120 bytes):
+		// mScaleValues, mVoxelSize, mScaleValuesInverse, mInvScaleSqr, mInvTwiceScale.
 		s, err := r.readVec3d()
 		if err != nil {
+			return OpenVDBTransform{}, err
+		}
+		vs, err := r.readVec3d()
+		if err != nil {
+			return OpenVDBTransform{}, err
+		}
+		if _, err := r.readBytes(3 * 24); err != nil {
 			return OpenVDBTransform{}, err
 		}
 		m := math3d.Scale(math3d.Vec3{X: float32(s[0]), Y: float32(s[1]), Z: float32(s[2])})
 		return OpenVDBTransform{
 			Type:      mapType,
 			Matrix:    m,
-			VoxelSize: [3]float64{math.Abs(s[0]), math.Abs(s[1]), math.Abs(s[2])},
+			VoxelSize: vs,
 		}, nil
 	case "TranslationMap":
 		t, err := r.readVec3d()
@@ -1409,12 +1519,22 @@ func (r *vdbReader) readMapByType(mapType string) (OpenVDBTransform, error) {
 			VoxelSize: [3]float64{1, 1, 1},
 		}, nil
 	case "ScaleTranslateMap", "UniformScaleTranslateMap":
+		// OpenVDB ScaleTranslateMap::read serializes 6 Vec3d values (144 bytes):
+		// mTranslation first, then mScaleValues, mVoxelSize, mScaleValuesInverse,
+		// mInvScaleSqr, mInvTwiceScale.
+		t, err := r.readVec3d()
+		if err != nil {
+			return OpenVDBTransform{}, err
+		}
 		s, err := r.readVec3d()
 		if err != nil {
 			return OpenVDBTransform{}, err
 		}
-		t, err := r.readVec3d()
+		vs, err := r.readVec3d()
 		if err != nil {
+			return OpenVDBTransform{}, err
+		}
+		if _, err := r.readBytes(3 * 24); err != nil {
 			return OpenVDBTransform{}, err
 		}
 		// Scale first, then translate: p_world = scale * p_index + translation.
@@ -1429,7 +1549,7 @@ func (r *vdbReader) readMapByType(mapType string) (OpenVDBTransform, error) {
 		return OpenVDBTransform{
 			Type:      mapType,
 			Matrix:    m,
-			VoxelSize: [3]float64{math.Abs(s[0]), math.Abs(s[1]), math.Abs(s[2])},
+			VoxelSize: vs,
 		}, nil
 	case "NonlinearFrustumMap":
 		bMin, err := r.readVec3d()
@@ -1992,6 +2112,9 @@ func (r *vdbReader) readCompressedValues(vt OpenVDBValueType, destCount int, val
 		}
 		if metadata > vdbMaskNoMaskAndAllVals {
 			return nil, fmt.Errorf("%w: invalid mask compression metadata %d", ErrInvalidOpenVDB, metadata)
+		}
+		if !maskCompressed && metadata != vdbMaskNoMaskAndAllVals {
+			return nil, fmt.Errorf("%w: mask compression metadata %d set without COMPRESS_ACTIVE_MASK", ErrInvalidOpenVDB, metadata)
 		}
 	}
 

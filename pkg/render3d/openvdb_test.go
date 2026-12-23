@@ -234,16 +234,18 @@ func testBloscByteShuffle(src []byte, typeSize int) []byte {
 func testBloscBitShuffle(src []byte, typeSize int) []byte {
 	dst := make([]byte, len(src))
 	totalElems := len(src) / typeSize
-	n := (totalElems / 8) * 8
-	if n > 0 {
-		nbyteRow := n / 8
-		for i := range n {
-			for b := range typeSize {
-				v := src[i*typeSize+b]
-				for k := range 8 {
-					if v&(1<<k) != 0 {
-						dst[(b*8+k)*nbyteRow+i/8] |= 1 << (i & 7)
-					}
+	if totalElems == 0 || totalElems%8 != 0 {
+		copy(dst, src)
+		return dst
+	}
+	n := totalElems
+	nbyteRow := n / 8
+	for i := range n {
+		for b := range typeSize {
+			v := src[i*typeSize+b]
+			for k := range 8 {
+				if v&(1<<k) != 0 {
+					dst[(b*8+k)*nbyteRow+i/8] |= 1 << (i & 7)
 				}
 			}
 		}
@@ -405,8 +407,13 @@ type testVDBGridSpec struct {
 		active bool
 	}
 	internal2Origin render3d.OpenVDBCoord
-	internal1Index  int // 0..32767 inside internal2
-	internal1Tile   *struct {
+	internal2Tile   *struct {
+		idx    int // 0..32767 inside internal2
+		rawVal []byte
+		active bool
+	}
+	internal1Index int // 0..32767 inside internal2
+	internal1Tile  *struct {
 		idx    int // 0..4095 inside internal1
 		rawVal []byte
 		active bool
@@ -415,16 +422,37 @@ type testVDBGridSpec struct {
 	encoder testVDBDataEncoder
 }
 
-func testTransformUniformScaleTranslate(s float64, t [3]float64) []byte {
+func writeScaleDerivedVecs(w *testVDBWriter, s [3]float64) {
+	vs := [3]float64{math.Abs(s[0]), math.Abs(s[1]), math.Abs(s[2])}
+	inv := [3]float64{1 / s[0], 1 / s[1], 1 / s[2]}
+	invSqr := [3]float64{inv[0] * inv[0], inv[1] * inv[1], inv[2] * inv[2]}
+	invTwice := [3]float64{inv[0] / 2, inv[1] / 2, inv[2] / 2}
+	for _, v := range [][3]float64{s, vs, inv, invSqr, invTwice} {
+		w.f64(v[0])
+		w.f64(v[1])
+		w.f64(v[2])
+	}
+}
+
+func testTransformScale(mapType string, s [3]float64) []byte {
 	var w testVDBWriter
-	w.str("UniformScaleTranslateMap")
-	w.f64(s)
-	w.f64(s)
-	w.f64(s)
+	w.str(mapType)
+	writeScaleDerivedVecs(&w, s)
+	return w.buf.Bytes()
+}
+
+func testTransformScaleTranslate(mapType string, s [3]float64, t [3]float64) []byte {
+	var w testVDBWriter
+	w.str(mapType)
 	w.f64(t[0])
 	w.f64(t[1])
 	w.f64(t[2])
+	writeScaleDerivedVecs(&w, s)
 	return w.buf.Bytes()
+}
+
+func testTransformUniformScaleTranslate(s float64, t [3]float64) []byte {
+	return testTransformScaleTranslate("UniformScaleTranslateMap", [3]float64{s, s, s}, t)
 }
 
 func testTransformAffine(m [16]float64) []byte {
@@ -488,7 +516,7 @@ func buildTestVDB(fileVer uint32, fileMeta []testVDBMeta, grids []testVDBGridSpe
 			w.u32(1) // bufferCount
 			w.buf.Write(gs.backgroundRaw)
 			w.u32(uint32(len(gs.rootTiles)))
-			hasChild := len(gs.leaves) > 0 || gs.internal1Tile != nil
+			hasChild := len(gs.leaves) > 0 || gs.internal1Tile != nil || gs.internal2Tile != nil
 			if hasChild {
 				w.u32(1)
 			} else {
@@ -509,11 +537,17 @@ func buildTestVDB(fileVer uint32, fileMeta []testVDBMeta, grids []testVDBGridSpe
 				// InternalNode2 (32^3 = 32768)
 				var i2ChildMask [512]uint64
 				var i2ValMask [512]uint64
-				i2ChildMask[gs.internal1Index>>6] |= 1 << (gs.internal1Index & 63)
+				hasI1 := len(gs.leaves) > 0 || gs.internal1Tile != nil
+				if hasI1 {
+					i2ChildMask[gs.internal1Index>>6] |= 1 << (gs.internal1Index & 63)
+				}
+				if gs.internal2Tile != nil && gs.internal2Tile.active {
+					i2ValMask[gs.internal2Tile.idx>>6] |= 1 << (gs.internal2Tile.idx & 63)
+				}
 				w.mask(i2ChildMask[:])
 				w.mask(i2ValMask[:])
 				if fileVer >= 222 {
-					if gs.compression&render3d.OpenVDBCompressActiveMask != 0 {
+					if gs.compression&render3d.OpenVDBCompressActiveMask != 0 && gs.internal2Tile == nil {
 						w.u8(0) // NO_MASK_OR_INACTIVE_VALS -> 0 active values
 						if dataElem == gs.elemSize {
 							w.buf.Write(enc(nil, dataElem))
@@ -521,98 +555,109 @@ func buildTestVDB(fileVer uint32, fileMeta []testVDBMeta, grids []testVDBGridSpe
 					} else {
 						w.u8(6) // NO_MASK_AND_ALL_VALS
 						raw := bytes.Repeat(gs.backgroundRaw[:dataElem], 32768)
+						if gs.internal2Tile != nil {
+							copy(raw[gs.internal2Tile.idx*dataElem:], gs.internal2Tile.rawVal[:dataElem])
+						}
 						w.buf.Write(enc(raw, dataElem))
 					}
 				} else {
-					raw := bytes.Repeat(gs.backgroundRaw[:dataElem], 32768-1)
+					nOff := 32768
+					if hasI1 {
+						nOff--
+					}
+					raw := bytes.Repeat(gs.backgroundRaw[:dataElem], nOff)
 					w.buf.Write(enc(raw, dataElem))
 				}
 
-				// InternalNode1 (16^3 = 4096)
-				i1Origin := render3d.OpenVDBCoord{
-					X: gs.internal2Origin.X + int32((gs.internal1Index>>10)&31)*128,
-					Y: gs.internal2Origin.Y + int32((gs.internal1Index>>5)&31)*128,
-					Z: gs.internal2Origin.Z + int32(gs.internal1Index&31)*128,
-				}
-				var i1ChildMask [64]uint64
-				var i1ValMask [64]uint64
-				leafBySlot := make(map[int]testVDBLeafSpec, len(gs.leaves))
-				for _, lf := range gs.leaves {
-					lx := int((lf.origin.X - i1Origin.X) / 8)
-					ly := int((lf.origin.Y - i1Origin.Y) / 8)
-					lz := int((lf.origin.Z - i1Origin.Z) / 8)
-					slot := (lx << 8) | (ly << 4) | lz
-					i1ChildMask[slot>>6] |= 1 << (slot & 63)
-					leafBySlot[slot] = lf
-				}
-				if gs.internal1Tile != nil && gs.internal1Tile.active {
-					i1ValMask[gs.internal1Tile.idx>>6] |= 1 << (gs.internal1Tile.idx & 63)
-				}
-				w.mask(i1ChildMask[:])
-				w.mask(i1ValMask[:])
-				if fileVer >= 222 {
-					w.u8(6) // NO_MASK_AND_ALL_VALS
-					i1Raw := make([]byte, 4096*dataElem)
-					for k := range 4096 {
-						copy(i1Raw[k*dataElem:], gs.backgroundRaw[:dataElem])
-					}
-					if gs.internal1Tile != nil {
-						copy(i1Raw[gs.internal1Tile.idx*dataElem:], gs.internal1Tile.rawVal[:dataElem])
-					}
-					w.buf.Write(enc(i1Raw, dataElem))
+				if !hasI1 {
+					blockPos = int64(w.buf.Len())
 				} else {
-					nOff := 4096 - len(gs.leaves)
-					i1Raw := make([]byte, nOff*dataElem)
-					cursor := 0
-					for k := range 4096 {
-						if i1ChildMask[k>>6]&(1<<(k&63)) != 0 {
-							continue
-						}
-						if gs.internal1Tile != nil && k == gs.internal1Tile.idx {
-							copy(i1Raw[cursor*dataElem:], gs.internal1Tile.rawVal[:dataElem])
-						} else {
-							copy(i1Raw[cursor*dataElem:], gs.backgroundRaw[:dataElem])
-						}
-						cursor++
+					// InternalNode1 (16^3 = 4096)
+					i1Origin := render3d.OpenVDBCoord{
+						X: gs.internal2Origin.X + int32((gs.internal1Index>>10)&31)*128,
+						Y: gs.internal2Origin.Y + int32((gs.internal1Index>>5)&31)*128,
+						Z: gs.internal2Origin.Z + int32(gs.internal1Index&31)*128,
 					}
-					w.buf.Write(enc(i1Raw, dataElem))
-				}
-
-				// Leaf topology masks in ascending slot order
-				var orderedLeaves []testVDBLeafSpec
-				for slot := range 4096 {
-					if lf, ok := leafBySlot[slot]; ok {
-						w.mask(lf.valueMask[:])
-						orderedLeaves = append(orderedLeaves, lf)
+					var i1ChildMask [64]uint64
+					var i1ValMask [64]uint64
+					leafBySlot := make(map[int]testVDBLeafSpec, len(gs.leaves))
+					for _, lf := range gs.leaves {
+						lx := int((lf.origin.X - i1Origin.X) / 8)
+						ly := int((lf.origin.Y - i1Origin.Y) / 8)
+						lz := int((lf.origin.Z - i1Origin.Z) / 8)
+						slot := (lx << 8) | (ly << 4) | lz
+						i1ChildMask[slot>>6] |= 1 << (slot & 63)
+						leafBySlot[slot] = lf
 					}
-				}
-
-				blockPos = int64(w.buf.Len())
-				// Leaf buffers in ascending slot order
-				for _, lf := range orderedLeaves {
-					w.mask(lf.valueMask[:])
-					if gs.isMask {
-						w.coord(lf.origin)
-					} else if gs.isBool {
-						w.coord(lf.origin)
-						w.mask(lf.boolBits[:])
+					if gs.internal1Tile != nil && gs.internal1Tile.active {
+						i1ValMask[gs.internal1Tile.idx>>6] |= 1 << (gs.internal1Tile.idx & 63)
+					}
+					w.mask(i1ChildMask[:])
+					w.mask(i1ValMask[:])
+					if fileVer >= 222 {
+						w.u8(6) // NO_MASK_AND_ALL_VALS
+						i1Raw := make([]byte, 4096*dataElem)
+						for k := range 4096 {
+							copy(i1Raw[k*dataElem:], gs.backgroundRaw[:dataElem])
+						}
+						if gs.internal1Tile != nil {
+							copy(i1Raw[gs.internal1Tile.idx*dataElem:], gs.internal1Tile.rawVal[:dataElem])
+						}
+						w.buf.Write(enc(i1Raw, dataElem))
 					} else {
-						if fileVer < 222 {
-							w.coord(lf.origin)
-							w.u8(1) // numBuffers
-						} else {
-							w.u8(lf.maskMeta)
-							if len(lf.inactive0) > 0 {
-								w.buf.Write(lf.inactive0)
+						nOff := 4096 - len(gs.leaves)
+						i1Raw := make([]byte, nOff*dataElem)
+						cursor := 0
+						for k := range 4096 {
+							if i1ChildMask[k>>6]&(1<<(k&63)) != 0 {
+								continue
 							}
-							if len(lf.inactive1) > 0 {
-								w.buf.Write(lf.inactive1)
+							if gs.internal1Tile != nil && k == gs.internal1Tile.idx {
+								copy(i1Raw[cursor*dataElem:], gs.internal1Tile.rawVal[:dataElem])
+							} else {
+								copy(i1Raw[cursor*dataElem:], gs.backgroundRaw[:dataElem])
 							}
-							if lf.hasSelMask {
-								w.mask(lf.selMask[:])
-							}
+							cursor++
 						}
-						w.buf.Write(enc(lf.rawValues, dataElem))
+						w.buf.Write(enc(i1Raw, dataElem))
+					}
+
+					// Leaf topology masks in ascending slot order
+					var orderedLeaves []testVDBLeafSpec
+					for slot := range 4096 {
+						if lf, ok := leafBySlot[slot]; ok {
+							w.mask(lf.valueMask[:])
+							orderedLeaves = append(orderedLeaves, lf)
+						}
+					}
+
+					blockPos = int64(w.buf.Len())
+					// Leaf buffers in ascending slot order
+					for _, lf := range orderedLeaves {
+						w.mask(lf.valueMask[:])
+						if gs.isMask {
+							w.coord(lf.origin)
+						} else if gs.isBool {
+							w.coord(lf.origin)
+							w.mask(lf.boolBits[:])
+						} else {
+							if fileVer < 222 {
+								w.coord(lf.origin)
+								w.u8(1) // numBuffers
+							} else {
+								w.u8(lf.maskMeta)
+								if len(lf.inactive0) > 0 {
+									w.buf.Write(lf.inactive0)
+								}
+								if len(lf.inactive1) > 0 {
+									w.buf.Write(lf.inactive1)
+								}
+								if lf.hasSelMask {
+									w.mask(lf.selMask[:])
+								}
+							}
+							w.buf.Write(enc(lf.rawValues, dataElem))
+						}
 					}
 				}
 			}
@@ -899,10 +944,7 @@ func TestOpenVDBTreeTypesCompressionsTransformsAndInstancing(t *testing.T) {
 	}
 	frustumW.f64(0.5)  // taper
 	frustumW.f64(10.0) // depth
-	frustumW.str("ScaleMap")
-	frustumW.f64(2)
-	frustumW.f64(3)
-	frustumW.f64(4)
+	frustumW.buf.Write(testTransformScale("ScaleMap", [3]float64{2, 3, 4}))
 
 	// 5. Mask grid + TranslationMap
 	var maskLeafMask [8]uint64
@@ -1150,7 +1192,7 @@ func TestOpenVDBMalformedTruncatedAndSecurityBounds(t *testing.T) {
 		t.Fatalf("bad magic err = %v", err)
 	}
 
-	for _, badVer := range []uint32{210, 219, 226, 999} {
+	for _, badVer := range []uint32{210, 219, 220, 226, 999} {
 		var w testVDBWriter
 		w.u64(0x0000000056444220)
 		w.u32(badVer)
@@ -1237,5 +1279,503 @@ func TestOpenVDBMalformedTruncatedAndSecurityBounds(t *testing.T) {
 		Max: render3d.OpenVDBCoord{X: 1000, Y: 1000, Z: 1000},
 	}); !errors.Is(err, render3d.ErrInvalidOpenVDB) {
 		t.Fatalf("oversized bounds err = %v", err)
+	}
+}
+
+func TestOpenVDBScaleAndScaleTranslateWireLayout(t *testing.T) {
+	var bg [4]byte
+	var mask [8]uint64
+	setBit(&mask, 0, 0, 0)
+	var vals [512]float32
+	vals[0] = 1.0
+
+	raw := buildTestVDB(224, nil, []testVDBGridSpec{
+		{
+			uniqueName:     "scale_nonuniform",
+			gridType:       "Tree_float_5_4_3",
+			compression:    render3d.OpenVDBCompressNone,
+			transformBytes: testTransformScale("ScaleMap", [3]float64{2, 3, 4}),
+			backgroundRaw:  bg[:],
+			elemSize:       4,
+			leaves:         []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: mask, rawValues: makeFloatLeafRaw(vals), maskMeta: 6}},
+		},
+		{
+			uniqueName:     "scale_uniform",
+			gridType:       "Tree_float_5_4_3",
+			compression:    render3d.OpenVDBCompressNone,
+			transformBytes: testTransformScale("UniformScaleMap", [3]float64{0.25, 0.25, 0.25}),
+			backgroundRaw:  bg[:],
+			elemSize:       4,
+			leaves:         []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: mask, rawValues: makeFloatLeafRaw(vals), maskMeta: 6}},
+		},
+		{
+			uniqueName:     "scale_translate",
+			gridType:       "Tree_float_5_4_3",
+			compression:    render3d.OpenVDBCompressNone,
+			transformBytes: testTransformScaleTranslate("ScaleTranslateMap", [3]float64{2, 0.5, 4}, [3]float64{10, -20, 30}),
+			backgroundRaw:  bg[:],
+			elemSize:       4,
+			leaves:         []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: mask, rawValues: makeFloatLeafRaw(vals), maskMeta: 6}},
+		},
+		{
+			uniqueName:     "uniform_scale_translate",
+			gridType:       "Tree_float_5_4_3",
+			compression:    render3d.OpenVDBCompressNone,
+			transformBytes: testTransformScaleTranslate("UniformScaleTranslateMap", [3]float64{0.5, 0.5, 0.5}, [3]float64{-3, 7, 11}),
+			backgroundRaw:  bg[:],
+			elemSize:       4,
+			leaves:         []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: mask, rawValues: makeFloatLeafRaw(vals), maskMeta: 6}},
+		},
+	})
+
+	vdb, err := render3d.LoadOpenVDBBytes(raw)
+	if err != nil {
+		t.Fatalf("LoadOpenVDBBytes: %v", err)
+	}
+
+	p := vdb.Grid("scale_nonuniform").Transform().TransformPoint(math3d.Vec3{X: 1, Y: 2, Z: 3})
+	if p != (math3d.Vec3{X: 2, Y: 6, Z: 12}) {
+		t.Fatalf("ScaleMap(1,2,3) = %v, want (2,6,12)", p)
+	}
+	if vs := vdb.Grid("scale_nonuniform").TransformInfo.VoxelSize; vs != [3]float64{2, 3, 4} {
+		t.Fatalf("ScaleMap VoxelSize = %v, want [2 3 4]", vs)
+	}
+
+	p = vdb.Grid("scale_uniform").Transform().TransformPoint(math3d.Vec3{X: 4, Y: 8, Z: 12})
+	if p != (math3d.Vec3{X: 1, Y: 2, Z: 3}) {
+		t.Fatalf("UniformScaleMap(4,8,12) = %v, want (1,2,3)", p)
+	}
+
+	p = vdb.Grid("scale_translate").Transform().TransformPoint(math3d.Vec3{X: 3, Y: 4, Z: 5})
+	if p != (math3d.Vec3{X: 16, Y: -18, Z: 50}) {
+		t.Fatalf("ScaleTranslateMap(3,4,5) = %v, want (16,-18,50)", p)
+	}
+	if vs := vdb.Grid("scale_translate").TransformInfo.VoxelSize; vs != [3]float64{2, 0.5, 4} {
+		t.Fatalf("ScaleTranslateMap VoxelSize = %v, want [2 0.5 4]", vs)
+	}
+
+	p = vdb.Grid("uniform_scale_translate").Transform().TransformPoint(math3d.Vec3{X: 6, Y: 2, Z: 4})
+	if p != (math3d.Vec3{X: 0, Y: 8, Z: 13}) {
+		t.Fatalf("UniformScaleTranslateMap(6,2,4) = %v, want (0,8,13)", p)
+	}
+}
+
+func TestOpenVDBBloscAndLZ4EdgeCases(t *testing.T) {
+	var bg [4]byte
+
+	// 1. Blosc bit-unshuffle with totalElems % 8 != 0 (5 active float32 values = 20 bytes).
+	var mask5 [8]uint64
+	want5 := []float32{1.25, -2.5, 3.75, 4.5, 5.125}
+	raw5 := make([]byte, len(want5)*4)
+	for i, v := range want5 {
+		setBit(&mask5, 0, 0, i)
+		binary.LittleEndian.PutUint32(raw5[i*4:], math.Float32bits(v))
+	}
+
+	// 2. Multi-block Blosc with leftover block (2048 bytes with blockSize=1000 -> 1000, 1000, 48).
+	var maskMB [8]uint64
+	var valsMB [512]float32
+	for i := range 512 {
+		valsMB[i] = float32(i%13) * 0.25
+	}
+	setBit(&maskMB, 7, 7, 7)
+
+	// 3. LZ4 overlapping match (offset < matchLen: offset=2, matchLen=10 repeating [0x3F, 0x80]).
+	var maskLZ4 [8]uint64
+	setBit(&maskLZ4, 0, 0, 0)
+	setBit(&maskLZ4, 0, 0, 1)
+	setBit(&maskLZ4, 0, 0, 2)
+	// 3 float32 = 12 bytes: first 2 bytes literal [0x00, 0x00], then match offset=2, matchLen=10 -> all zeros,
+	// or literal [0x00, 0x00, 0x80, 0x3F] (1.0f) + match offset=4, matchLen=8 -> [1.0, 1.0, 1.0];
+	// use offset=2, matchLen=10 on pattern [0xAA, 0x55] -> 6 pairs of [0xAA, 0x55].
+	lz4OverlapBlock := []byte{
+		(2 << 4) | (10 - 4), // token: litLen=2, matchLen=10 (stored as 6)
+		0xAA, 0x55,          // 2 literal bytes
+		0x02, 0x00, // offset = 2 (< matchLen 10!)
+	}
+	bloscOverlap := func(raw []byte, elemSize int) []byte {
+		if len(raw) == 0 {
+			var z [8]byte
+			return z[:]
+		}
+		if len(raw) == 12 {
+			// Single-block LZ4 Blosc chunk containing lz4OverlapBlock.
+			hdr := make([]byte, 16+4+4+len(lz4OverlapBlock))
+			hdr[0] = 2
+			hdr[1] = 1
+			hdr[2] = (1 << 5) | 0x10 // LZ4, NOSPLIT, no shuffle
+			hdr[3] = 4
+			binary.LittleEndian.PutUint32(hdr[4:8], 12)
+			binary.LittleEndian.PutUint32(hdr[8:12], 12)
+			binary.LittleEndian.PutUint32(hdr[12:16], uint32(len(hdr)))
+			binary.LittleEndian.PutUint32(hdr[16:20], 20) // bstarts[0]
+			binary.LittleEndian.PutUint32(hdr[20:24], uint32(len(lz4OverlapBlock)))
+			copy(hdr[24:], lz4OverlapBlock)
+			var b bytes.Buffer
+			_ = binary.Write(&b, binary.LittleEndian, int64(len(hdr)))
+			b.Write(hdr)
+			return b.Bytes()
+		}
+		return testEncBlosc(1, 0x02, len(raw))(raw, elemSize)
+	}
+
+	raw := buildTestVDB(224, nil, []testVDBGridSpec{
+		{
+			uniqueName:    "bitshuf_mod8",
+			gridType:      "Tree_float_5_4_3",
+			compression:   render3d.OpenVDBCompressBlosc | render3d.OpenVDBCompressActiveMask,
+			backgroundRaw: bg[:],
+			elemSize:      4,
+			leaves:        []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: mask5, rawValues: raw5, maskMeta: 0}},
+			encoder:       testEncBlosc(1, 0x04, 256), // LZ4 + BitShuffle
+		},
+		{
+			uniqueName:    "multiblock_leftover",
+			gridType:      "Tree_float_5_4_3",
+			compression:   render3d.OpenVDBCompressBlosc,
+			backgroundRaw: bg[:],
+			elemSize:      4,
+			leaves:        []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: maskMB, rawValues: makeFloatLeafRaw(valsMB), maskMeta: 6}},
+			encoder:       testEncBlosc(1, 0x01, 1000), // LZ4 + ByteShuffle, 1000-byte blocks -> leftover 48 bytes
+		},
+		{
+			uniqueName:    "lz4_overlap",
+			gridType:      "Tree_float_5_4_3",
+			compression:   render3d.OpenVDBCompressBlosc | render3d.OpenVDBCompressActiveMask,
+			backgroundRaw: bg[:],
+			elemSize:      4,
+			leaves:        []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: maskLZ4, rawValues: make([]byte, 12), maskMeta: 0}},
+			encoder:       bloscOverlap,
+		},
+	})
+
+	vdb, err := render3d.LoadOpenVDBBytes(raw)
+	if err != nil {
+		t.Fatalf("LoadOpenVDBBytes: %v", err)
+	}
+	g5 := vdb.Grid("bitshuf_mod8")
+	for i, wv := range want5 {
+		if got := g5.Value(0, 0, int32(i)); got != wv {
+			t.Fatalf("bitshuf_mod8(0,0,%d) = %v, want %v", i, got, wv)
+		}
+	}
+	gMB := vdb.Grid("multiblock_leftover")
+	if got := gMB.Value(7, 7, 7); got != valsMB[511] {
+		t.Fatalf("multiblock_leftover(7,7,7) = %v, want %v", got, valsMB[511])
+	}
+	wantPattern := math.Float32frombits(0x55AA55AA)
+	gLZ := vdb.Grid("lz4_overlap")
+	for i := range int32(3) {
+		if got := gLZ.Value(0, 0, i); math.Float32bits(got) != math.Float32bits(wantPattern) {
+			t.Fatalf("lz4_overlap(0,0,%d) = 0x%08x, want 0x%08x", i, math.Float32bits(got), math.Float32bits(wantPattern))
+		}
+	}
+
+	// Negative Blosc/LZ4 security & validation cases.
+	makeSingleLeafBloscVDB := func(customBlosc []byte) []byte {
+		enc := func(raw []byte, elemSize int) []byte {
+			if len(raw) == 0 {
+				var z [8]byte
+				return z[:]
+			}
+			if len(raw) == 12 {
+				var b bytes.Buffer
+				_ = binary.Write(&b, binary.LittleEndian, int64(len(customBlosc)))
+				b.Write(customBlosc)
+				return b.Bytes()
+			}
+			return testEncBlosc(1, 0x02, len(raw))(raw, elemSize)
+		}
+		return buildTestVDB(224, nil, []testVDBGridSpec{
+			{
+				uniqueName:    "bad",
+				gridType:      "Tree_float_5_4_3",
+				compression:   render3d.OpenVDBCompressBlosc | render3d.OpenVDBCompressActiveMask,
+				backgroundRaw: bg[:],
+				elemSize:      4,
+				leaves:        []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: maskLZ4, rawValues: make([]byte, 12), maskMeta: 0}},
+				encoder:       enc,
+			},
+		})
+	}
+
+	// 4a. Invalid LZ4 offset == 0
+	badLZ4ZeroOff := []byte{2 << 4, 0x01, 0x02, 0x00, 0x00}
+	hdrZeroOff := make([]byte, 24+len(badLZ4ZeroOff))
+	hdrZeroOff[0], hdrZeroOff[1], hdrZeroOff[2], hdrZeroOff[3] = 2, 1, (1<<5)|0x10, 4
+	binary.LittleEndian.PutUint32(hdrZeroOff[4:8], 12)
+	binary.LittleEndian.PutUint32(hdrZeroOff[8:12], 12)
+	binary.LittleEndian.PutUint32(hdrZeroOff[12:16], uint32(len(hdrZeroOff)))
+	binary.LittleEndian.PutUint32(hdrZeroOff[16:20], 20)
+	binary.LittleEndian.PutUint32(hdrZeroOff[20:24], uint32(len(badLZ4ZeroOff)))
+	copy(hdrZeroOff[24:], badLZ4ZeroOff)
+	if _, err := render3d.LoadOpenVDBBytes(makeSingleLeafBloscVDB(hdrZeroOff)); !errors.Is(err, render3d.ErrInvalidOpenVDB) {
+		t.Fatalf("LZ4 offset==0 err = %v, want ErrInvalidOpenVDB", err)
+	}
+
+	// 4b. Hostile Blosc scbytes = 0x7FFFFFFF (signed 32-bit overflow guard)
+	hdrHugeSc := make([]byte, 24)
+	hdrHugeSc[0], hdrHugeSc[1], hdrHugeSc[2], hdrHugeSc[3] = 2, 1, (1<<5)|0x10, 4
+	binary.LittleEndian.PutUint32(hdrHugeSc[4:8], 12)
+	binary.LittleEndian.PutUint32(hdrHugeSc[8:12], 12)
+	binary.LittleEndian.PutUint32(hdrHugeSc[12:16], 24)
+	binary.LittleEndian.PutUint32(hdrHugeSc[16:20], 20)
+	binary.LittleEndian.PutUint32(hdrHugeSc[20:24], 0x7FFFFFFF)
+	if _, err := render3d.LoadOpenVDBBytes(makeSingleLeafBloscVDB(hdrHugeSc)); !errors.Is(err, render3d.ErrInvalidOpenVDB) {
+		t.Fatalf("Blosc scbytes=0x7FFFFFFF err = %v, want ErrInvalidOpenVDB", err)
+	}
+
+	// 4c. Unsupported Blosc format version (0 and 3)
+	for _, badBloscVer := range []byte{0, 3} {
+		hdrBadVer := make([]byte, 28)
+		hdrBadVer[0], hdrBadVer[1], hdrBadVer[2], hdrBadVer[3] = badBloscVer, 1, 0x02, 4
+		binary.LittleEndian.PutUint32(hdrBadVer[4:8], 12)
+		binary.LittleEndian.PutUint32(hdrBadVer[8:12], 12)
+		binary.LittleEndian.PutUint32(hdrBadVer[12:16], 28)
+		if _, err := render3d.LoadOpenVDBBytes(makeSingleLeafBloscVDB(hdrBadVer)); !errors.Is(err, render3d.ErrInvalidOpenVDB) {
+			t.Fatalf("Blosc version %d err = %v, want ErrInvalidOpenVDB", badBloscVer, err)
+		}
+	}
+}
+
+func TestOpenVDBLegacyV221TilesTypesForwardInstanceAndMaskModes(t *testing.T) {
+	// 1. File version 221 (legacy header compression byte, leaf origin + numBuffers, no mask metadata byte).
+	var bg4 [4]byte
+	var mask221 [8]uint64
+	var vals221 [512]float32
+	vals221[setBit(&mask221, 1, 2, 3)] = 7.5
+	raw221 := buildTestVDB(221, nil, []testVDBGridSpec{
+		{
+			uniqueName:    "legacy",
+			gridType:      "Tree_float_5_4_3",
+			compression:   render3d.OpenVDBCompressZip,
+			backgroundRaw: bg4[:],
+			elemSize:      4,
+			leaves:        []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: mask221, rawValues: makeFloatLeafRaw(vals221)}},
+			encoder:       testEncZip,
+		},
+	})
+	v221, err := render3d.LoadOpenVDBBytes(raw221)
+	if err != nil {
+		t.Fatalf("v221 LoadOpenVDBBytes: %v", err)
+	}
+	if v221.FileVersion != 221 || v221.Grid("legacy").Value(1, 2, 3) != 7.5 {
+		t.Fatalf("v221 mismatch: ver=%d val=%v", v221.FileVersion, v221.Grid("legacy").Value(1, 2, 3))
+	}
+
+	// 2. RootNode active tile (4096^3), InternalNode2 active tile (128^3),
+	// double / vec3d / Tree_double_5_4_3_HalfFloat / Tree_vec3d_5_4_3_HalfFloat / int32 / int64,
+	// forward-referenced InstanceParent, and active-mask metadata modes 1, 2, 4, 5.
+	var rtVal, i2Val [4]byte
+	binary.LittleEndian.PutUint32(rtVal[:], math.Float32bits(9.0))
+	binary.LittleEndian.PutUint32(i2Val[:], math.Float32bits(4.5))
+
+	var bgDouble [8]byte
+	var mD [8]uint64
+	offD := setBit(&mD, 2, 1, 0)
+	rawDouble := make([]byte, 512*8)
+	binary.LittleEndian.PutUint64(rawDouble[offD*8:], math.Float64bits(3.125))
+
+	rawDoubleHalf := make([]byte, 512*2)
+	binary.LittleEndian.PutUint16(rawDoubleHalf[offD*2:], testFloat32ToHalf(2.5))
+
+	var bgVec3d [24]byte
+	rawVec3d := make([]byte, 512*24)
+	binary.LittleEndian.PutUint64(rawVec3d[offD*24+0:], math.Float64bits(1.5))
+	binary.LittleEndian.PutUint64(rawVec3d[offD*24+8:], math.Float64bits(-2.25))
+	binary.LittleEndian.PutUint64(rawVec3d[offD*24+16:], math.Float64bits(4.0))
+
+	rawVec3dHalf := make([]byte, 512*6)
+	binary.LittleEndian.PutUint16(rawVec3dHalf[offD*6+0:], testFloat32ToHalf(0.5))
+	binary.LittleEndian.PutUint16(rawVec3dHalf[offD*6+2:], testFloat32ToHalf(-1.0))
+	binary.LittleEndian.PutUint16(rawVec3dHalf[offD*6+4:], testFloat32ToHalf(1.5))
+
+	var bgI32 [4]byte
+	rawI32 := make([]byte, 512*4)
+	neg42 := int32(-42)
+	binary.LittleEndian.PutUint32(rawI32[offD*4:], uint32(neg42))
+
+	var bgI64 [8]byte
+	rawI64 := make([]byte, 512*8)
+	binary.LittleEndian.PutUint64(rawI64[offD*8:], uint64(int64(123456)))
+
+	// Active-mask metadata modes 1, 2, 4, 5 with background = 2.0
+	var bgTwo, valAct, inactA, inactB [4]byte
+	binary.LittleEndian.PutUint32(bgTwo[:], math.Float32bits(2.0))
+	binary.LittleEndian.PutUint32(valAct[:], math.Float32bits(8.0))
+	binary.LittleEndian.PutUint32(inactA[:], math.Float32bits(-5.0))
+	binary.LittleEndian.PutUint32(inactB[:], math.Float32bits(11.0))
+	var maskOne [8]uint64
+	setBit(&maskOne, 0, 0, 0)
+	var selBit1 [8]uint64
+	setBit(&selBit1, 0, 0, 1) // (0,0,1) selects inactiveVal1; (0,0,2) selects inactiveVal0
+
+	rawAll := buildTestVDB(224, nil, []testVDBGridSpec{
+		// Forward-referenced instance BEFORE its parent "tiles_parent"!
+		{
+			uniqueName:     "forward_inst",
+			gridType:       "Tree_float_5_4_3",
+			instanceParent: "tiles_parent",
+			compression:    render3d.OpenVDBCompressNone,
+		},
+		{
+			uniqueName:    "tiles_parent",
+			gridType:      "Tree_float_5_4_3",
+			compression:   render3d.OpenVDBCompressNone,
+			backgroundRaw: bg4[:],
+			elemSize:      4,
+			rootTiles: []struct {
+				origin render3d.OpenVDBCoord
+				rawVal []byte
+				active bool
+			}{{origin: render3d.OpenVDBCoord{X: 4096, Y: 0, Z: 0}, rawVal: rtVal[:], active: true}},
+			internal2Origin: render3d.OpenVDBCoord{X: 0, Y: 0, Z: 0},
+			internal2Tile: &struct {
+				idx    int
+				rawVal []byte
+				active bool
+			}{idx: (1 << 10) | (2 << 5) | 3, rawVal: i2Val[:], active: true}, // (128, 256, 384)
+		},
+		{
+			uniqueName:    "dbl",
+			gridType:      "Tree_double_5_4_3",
+			compression:   render3d.OpenVDBCompressNone,
+			backgroundRaw: bgDouble[:],
+			elemSize:      8,
+			leaves:        []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: mD, rawValues: rawDouble, maskMeta: 6}},
+		},
+		{
+			uniqueName:    "dbl_half",
+			gridType:      "Tree_double_5_4_3_HalfFloat",
+			compression:   render3d.OpenVDBCompressNone,
+			backgroundRaw: bgDouble[:],
+			elemSize:      8,
+			dataElemSize:  2,
+			leaves:        []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: mD, rawValues: rawDoubleHalf, maskMeta: 6}},
+		},
+		{
+			uniqueName:    "v3d",
+			gridType:      "Tree_vec3d_5_4_3",
+			compression:   render3d.OpenVDBCompressNone,
+			backgroundRaw: bgVec3d[:],
+			elemSize:      24,
+			leaves:        []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: mD, rawValues: rawVec3d, maskMeta: 6}},
+		},
+		{
+			uniqueName:    "v3d_half",
+			gridType:      "Tree_vec3d_5_4_3_HalfFloat",
+			compression:   render3d.OpenVDBCompressNone,
+			backgroundRaw: bgVec3d[:],
+			elemSize:      24,
+			dataElemSize:  6,
+			leaves:        []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: mD, rawValues: rawVec3dHalf, maskMeta: 6}},
+		},
+		{
+			uniqueName:    "i32",
+			gridType:      "Tree_int32_5_4_3",
+			compression:   render3d.OpenVDBCompressNone,
+			backgroundRaw: bgI32[:],
+			elemSize:      4,
+			leaves:        []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: mD, rawValues: rawI32, maskMeta: 6}},
+		},
+		{
+			uniqueName:    "i64",
+			gridType:      "Tree_int64_5_4_3",
+			compression:   render3d.OpenVDBCompressNone,
+			backgroundRaw: bgI64[:],
+			elemSize:      8,
+			leaves:        []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: mD, rawValues: rawI64, maskMeta: 6}},
+		},
+		{
+			uniqueName:    "mask_modes",
+			gridType:      "Tree_float_5_4_3",
+			compression:   render3d.OpenVDBCompressActiveMask,
+			backgroundRaw: bgTwo[:],
+			elemSize:      4,
+			leaves: []testVDBLeafSpec{
+				// mode 1: NO_MASK_AND_MINUS_BG -> inactive = -2.0
+				{origin: render3d.OpenVDBCoord{X: 0, Y: 0, Z: 0}, valueMask: maskOne, rawValues: valAct[:], maskMeta: 1},
+				// mode 2: NO_MASK_AND_ONE_INACTIVE_VAL -> inactive = -5.0
+				{origin: render3d.OpenVDBCoord{X: 8, Y: 0, Z: 0}, valueMask: maskOne, rawValues: valAct[:], maskMeta: 2, inactive0: inactA[:]},
+				// mode 4: MASK_AND_ONE_INACTIVE_VAL -> sel=0 -> -5.0, sel=1 -> +2.0 (bg)
+				{origin: render3d.OpenVDBCoord{X: 16, Y: 0, Z: 0}, valueMask: maskOne, rawValues: valAct[:], maskMeta: 4, inactive0: inactA[:], selMask: selBit1, hasSelMask: true},
+				// mode 5: MASK_AND_TWO_INACTIVE_VALS -> sel=0 -> -5.0, sel=1 -> +11.0
+				{origin: render3d.OpenVDBCoord{X: 24, Y: 0, Z: 0}, valueMask: maskOne, rawValues: valAct[:], maskMeta: 5, inactive0: inactA[:], inactive1: inactB[:], selMask: selBit1, hasSelMask: true},
+			},
+		},
+	})
+
+	vdb, err := render3d.LoadOpenVDBBytes(rawAll)
+	if err != nil {
+		t.Fatalf("rawAll LoadOpenVDBBytes: %v", err)
+	}
+
+	tp := vdb.Grid("tiles_parent")
+	fi := vdb.Grid("forward_inst")
+	if tp.Value(4100, 10, 20) != 9.0 || !tp.IsActive(4100, 10, 20) {
+		t.Fatalf("root tile mismatch: %v %v", tp.Value(4100, 10, 20), tp.IsActive(4100, 10, 20))
+	}
+	if tp.Value(130, 260, 390) != 4.5 || !tp.IsActive(130, 260, 390) {
+		t.Fatalf("internal2 tile mismatch: %v %v", tp.Value(130, 260, 390), tp.IsActive(130, 260, 390))
+	}
+	if fi.Value(4100, 10, 20) != 9.0 || fi.Value(130, 260, 390) != 4.5 {
+		t.Fatalf("forward instance mismatch")
+	}
+	if vdb.Grid("dbl").Value(2, 1, 0) != 3.125 {
+		t.Fatalf("double grid mismatch: %v", vdb.Grid("dbl").Value(2, 1, 0))
+	}
+	if vdb.Grid("dbl_half").Value(2, 1, 0) != 2.5 {
+		t.Fatalf("double_HalfFloat grid mismatch: %v", vdb.Grid("dbl_half").Value(2, 1, 0))
+	}
+	if vdb.Grid("v3d").ValueVec3(2, 1, 0) != [3]float32{1.5, -2.25, 4.0} {
+		t.Fatalf("vec3d grid mismatch: %v", vdb.Grid("v3d").ValueVec3(2, 1, 0))
+	}
+	if vdb.Grid("v3d_half").ValueVec3(2, 1, 0) != [3]float32{0.5, -1.0, 1.5} {
+		t.Fatalf("vec3d_HalfFloat grid mismatch: %v", vdb.Grid("v3d_half").ValueVec3(2, 1, 0))
+	}
+	if vdb.Grid("i32").Value(2, 1, 0) != -42 || vdb.Grid("i64").Value(2, 1, 0) != 123456 {
+		t.Fatalf("int grids mismatch: i32=%v i64=%v", vdb.Grid("i32").Value(2, 1, 0), vdb.Grid("i64").Value(2, 1, 0))
+	}
+
+	mm := vdb.Grid("mask_modes")
+	if mm.Value(0, 0, 0) != 8.0 || mm.Value(0, 0, 1) != -2.0 {
+		t.Fatalf("mask mode 1 mismatch: act=%v inact=%v", mm.Value(0, 0, 0), mm.Value(0, 0, 1))
+	}
+	if mm.Value(8, 0, 0) != 8.0 || mm.Value(8, 0, 1) != -5.0 {
+		t.Fatalf("mask mode 2 mismatch: act=%v inact=%v", mm.Value(8, 0, 0), mm.Value(8, 0, 1))
+	}
+	if mm.Value(16, 0, 0) != 8.0 || mm.Value(16, 0, 1) != 2.0 || mm.Value(16, 0, 2) != -5.0 {
+		t.Fatalf("mask mode 4 mismatch: act=%v sel1=%v sel0=%v", mm.Value(16, 0, 0), mm.Value(16, 0, 1), mm.Value(16, 0, 2))
+	}
+	if mm.Value(24, 0, 0) != 8.0 || mm.Value(24, 0, 1) != 11.0 || mm.Value(24, 0, 2) != -5.0 {
+		t.Fatalf("mask mode 5 mismatch: act=%v sel1=%v sel0=%v", mm.Value(24, 0, 0), mm.Value(24, 0, 1), mm.Value(24, 0, 2))
+	}
+
+	// Reject mask metadata != 6 when COMPRESS_ACTIVE_MASK is not set.
+	badMaskFlag := buildTestVDB(224, nil, []testVDBGridSpec{
+		{
+			uniqueName:    "bad_mask_meta",
+			gridType:      "Tree_float_5_4_3",
+			compression:   render3d.OpenVDBCompressNone,
+			backgroundRaw: bgTwo[:],
+			elemSize:      4,
+			leaves:        []testVDBLeafSpec{{origin: render3d.OpenVDBCoord{}, valueMask: maskOne, rawValues: valAct[:], maskMeta: 1}},
+		},
+	})
+	if _, err := render3d.LoadOpenVDBBytes(badMaskFlag); !errors.Is(err, render3d.ErrInvalidOpenVDB) {
+		t.Fatalf("metadata!=6 without COMPRESS_ACTIVE_MASK err = %v, want ErrInvalidOpenVDB", err)
+	}
+
+	// Reject unresolved / missing instance parent.
+	badInst := buildTestVDB(224, nil, []testVDBGridSpec{
+		{
+			uniqueName:     "orphan",
+			gridType:       "Tree_float_5_4_3",
+			instanceParent: "nonexistent",
+			compression:    render3d.OpenVDBCompressNone,
+		},
+	})
+	if _, err := render3d.LoadOpenVDBBytes(badInst); !errors.Is(err, render3d.ErrInvalidOpenVDB) {
+		t.Fatalf("missing instance parent err = %v, want ErrInvalidOpenVDB", err)
 	}
 }
