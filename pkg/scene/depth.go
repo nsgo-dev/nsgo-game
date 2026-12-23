@@ -716,6 +716,7 @@ func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap
 	var runShader core.ShaderPaint
 	var runColorMatrix *sprite.ColorMatrix
 	var runReduceFlashes func() bool
+	var runAlpha float32
 	var runPrevZ int
 	l.scratchSprites = l.scratchSprites[:0]
 
@@ -735,6 +736,7 @@ func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap
 		l.scratchBatch.Shader = runShader
 		l.scratchBatch.ColorMatrix = runColorMatrix
 		l.scratchBatch.ReduceFlashes = runReduceFlashes
+		l.scratchBatch.Alpha = runAlpha
 		drawScratchBatchWithStats(&l.scratchBatch, d, runBatchStats, stats)
 		if mod.active {
 			for i := len(l.savedSprites) - 1; i >= 0; i-- {
@@ -752,6 +754,7 @@ func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap
 		l.scratchBatch.Shader = core.ShaderPaint{}
 		l.scratchBatch.ColorMatrix = nil
 		l.scratchBatch.ReduceFlashes = nil
+		l.scratchBatch.Alpha = 0
 		runBatch = nil
 		runAtlas = nil
 		runBatchStats = nil
@@ -759,6 +762,7 @@ func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap
 		runShader = core.ShaderPaint{}
 		runColorMatrix = nil
 		runReduceFlashes = nil
+		runAlpha = 0
 	}
 
 	for i := range entries {
@@ -782,7 +786,7 @@ func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap
 			sameCM := (e.batch.ColorMatrix == nil && runColorMatrix == nil) ||
 				(e.batch.ColorMatrix != nil && runColorMatrix != nil && *e.batch.ColorMatrix == *runColorMatrix)
 			sameReduceFlashes := (e.batch.ReduceFlashes == nil && runReduceFlashes == nil) || e.batch == runBatch
-			if len(l.scratchSprites) > 0 && (e.batch.Atlas != runAtlas || effStats != runEffStats || e.batch.Shader != runShader || !sameCM || !sameReduceFlashes || e.sprite.Z < runPrevZ || (mod.active && slices.Contains(l.scratchSprites, e.sprite))) {
+			if len(l.scratchSprites) > 0 && (e.batch.Atlas != runAtlas || effStats != runEffStats || e.batch.Shader != runShader || !sameCM || !sameReduceFlashes || e.batch.Alpha != runAlpha || e.sprite.Z < runPrevZ || (mod.active && slices.Contains(l.scratchSprites, e.sprite))) {
 				flushSprites()
 			}
 			if len(l.scratchSprites) == 0 {
@@ -793,6 +797,7 @@ func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap
 				runShader = e.batch.Shader
 				runColorMatrix = e.batch.ColorMatrix
 				runReduceFlashes = e.batch.ReduceFlashes
+				runAlpha = e.batch.Alpha
 			}
 			runPrevZ = e.sprite.Z
 			l.scratchSprites = append(l.scratchSprites, e.sprite)
@@ -860,6 +865,7 @@ func (l *Layer) drawFilteredBatchSorted(b *sprite.Batch, d *core.Drawing, stats 
 		l.scratchBatch.ReduceFlashes = nil
 		l.scratchBatch.Filters = nil
 		l.scratchBatch.Mask = nil
+		l.scratchBatch.Alpha = 0
 	}()
 	if mod.active {
 		l.savedSprites = l.savedSprites[:0]
@@ -887,6 +893,7 @@ func (l *Layer) drawFilteredBatchSorted(b *sprite.Batch, d *core.Drawing, stats 
 		l.scratchBatch.Shader = b.Shader
 		l.scratchBatch.ColorMatrix = b.ColorMatrix
 		l.scratchBatch.ReduceFlashes = b.ReduceFlashes
+		l.scratchBatch.Alpha = b.Alpha
 		l.scratchBatch.Filters = nil
 		l.scratchBatch.Mask = nil
 		// Emit maximal non-decreasing Z runs so Batch.Draw never re-orders a
