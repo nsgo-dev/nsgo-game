@@ -22,6 +22,7 @@ Status: implemented
 ## Consequences
 
 - Reflections show surfaces without fog.
+- The drawn refraction judges a normal-mapped surface by its shading normal, not by the microsurface the path refracts through, so a steep normal map on smooth glass makes dense fog a few percent too bright.
 - Holdouts and shadow catchers have no fog, since they stand for a photographed background.
 - A `Shutter` whose `Pose` changes the fog uses the last pose's fog for the whole exposure.
 - The full GPU path tracer does not know the fog, so such renders use the wavefront path, which shades on the CPU.

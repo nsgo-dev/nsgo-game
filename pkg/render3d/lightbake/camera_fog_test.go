@@ -201,16 +201,18 @@ layers:
 	for _, c := range []struct {
 		name, density, mesh, wallZ, glass string
 		directOnly                        bool
+		refractions                       int
 	}{
-		{"pane before the sky", "0.08", "plane, rotX: 1.5707963", "50", "roughness: 0\nior: 1\ntransmission: 1\ndoubleSided: true\n", true},
-		{"smooth glass in dense fog", "20", "box", "-4", "roughness: 0\nior: 1.5\ntransmission: 1\n", false},
-		{"rough glass in dense fog", "20", "box", "-4", "roughness: 1\nior: 1.5\ntransmission: 1\n", false},
+		{"pane before the sky", "0.08", "plane, rotX: 1.5707963", "50", "roughness: 0\nior: 1\ntransmission: 1\ndoubleSided: true\n", true, 0},
+		{"smooth glass in dense fog", "20", "box", "-4", "roughness: 0\nior: 1.5\ntransmission: 1\n", false, 0},
+		{"solid glass past its last refraction", "20", "box", "-4", "roughness: 0\nior: 1.5\ntransmission: 1\n", false, 1},
+		{"rough glass in dense fog", "20", "box", "-4", "roughness: 1\nior: 1.5\ntransmission: 1\n", false, 0},
 	} {
 		built := buildTestScene(t, fmt.Sprintf(scene, c.density, c.mesh, c.wallZ), fstest.MapFS{
 			"materials/glass.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#ffffff'\n" + c.glass)},
 			"materials/wall.material.yaml":  {Data: []byte("type: material\nversion: 1\nbaseColor: '#90a060'\nunlit: true\n")},
 		})
-		img, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{Width: 40, Height: 40, Samples: 256, Bounces: 6, DirectOnly: c.directOnly, Seed: 3, Fog: true})
+		img, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{Width: 40, Height: 40, Samples: 256, Bounces: 6, DirectOnly: c.directOnly, TransmissionBounces: c.refractions, Seed: 3, Fog: true})
 		if err != nil {
 			t.Fatal(err)
 		}
