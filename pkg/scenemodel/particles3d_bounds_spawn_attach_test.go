@@ -332,6 +332,72 @@ seed: 11
 	}
 }
 
+func TestSpawnParticles3DGPUDefinitionRunsFallbackCap(t *testing.T) {
+	const ref = "fx/gpu_spark.particles3d.yaml"
+	fsys := fstest.MapFS{
+		ref: {Data: []byte(`version: 1
+simulation: gpu
+fallbackMaxParticles: 8
+rate: 0
+maxParticles: 64
+lifetimeMin: 100ms
+lifetimeMax: 100ms
+speedMin: 1
+speedMax: 2
+sizeMin: 0.2
+sizeMax: 0.2
+bursts:
+  - time: 0s
+    count: 32
+seed: 5
+`)},
+	}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers:  []sceneformat.LayerDoc{{Name: "world"}},
+	}
+	built, err := Build(doc, scene3d.NewNode("root"), NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	r, _ := newTestSoftwareRenderer(t, built)
+	const dt = 20 * time.Millisecond
+
+	spawn := func(label string) *spawnedParticle {
+		t.Helper()
+		h, err := r.SpawnParticles3D(ref, math3d.TransformIdentity())
+		if err != nil {
+			t.Fatalf("%s SpawnParticles3D: %v", label, err)
+		}
+		sp := h.resolve()
+		if sp == nil {
+			t.Fatalf("%s handle does not resolve", label)
+		}
+		if sp.emitter.MaxParticles != 8 {
+			t.Fatalf("%s emitter MaxParticles = %d, want fallbackMaxParticles 8", label, sp.emitter.MaxParticles)
+		}
+		r.StepParticles(dt)
+		if n := sp.emitter.Count(); n == 0 || n > 8 {
+			t.Fatalf("%s alive particles = %d, want 1..8", label, n)
+		}
+		return sp
+	}
+
+	first := spawn("fresh")
+	for range 10 {
+		r.StepParticles(dt)
+	}
+	if len(r.spawnedLive) != 0 {
+		t.Fatalf("live spawns after drain = %d, want 0", len(r.spawnedLive))
+	}
+	if n := len(r.spawnedDefs[ref].pool); n != 1 {
+		t.Fatalf("pooled spawns after drain = %d, want 1", n)
+	}
+	if again := spawn("pooled"); again != first {
+		t.Fatal("second spawn did not reuse the pooled emitter")
+	}
+}
+
 func testHeroHandGLTF(t *testing.T) []byte {
 	t.Helper()
 	doc := map[string]any{

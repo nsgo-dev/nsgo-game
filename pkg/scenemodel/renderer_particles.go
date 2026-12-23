@@ -1633,7 +1633,7 @@ func (r *Renderer) spawnParticles3D(ref string, attached bool, node *scene3d.Nod
 	if err != nil {
 		return ParticleHandle{}, err
 	}
-	initCfg := def.cfg
+	initCfg := particles.CPUConfig3D(def.cfg)
 	initCfg.Prewarm = 0
 
 	var sp *spawnedParticle
