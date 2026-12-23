@@ -236,7 +236,7 @@ func (ts *terrainShading) shade(sp *shadingPoint, hit *Hit, tri *bvhTriangle, r 
 }
 
 // cameraTerrains appends every visible, enabled terrain of built to scene at full detail, each shaded by its terrain material, and the foliage instances each draws within its draw distance of cam. Foliage is not culled to the view, so instances outside it still cast shadows and show in reflections.
-func cameraTerrains(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, cache map[cameraTexKey]*rgbaTexture, ktx2Cache map[*scenemodel.Texture]image.Image) error {
+func cameraTerrains(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, caches *cameraCaches) error {
 	for _, t := range built.TerrainList {
 		if t == nil || t.Node == nil || t.Heightmap == nil || !t.Node.EffectiveVisible() || !t.Node.EffectiveEnabled() {
 			continue
@@ -245,17 +245,26 @@ func cameraTerrains(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, 
 		if !mat4IsFinite(world) {
 			continue
 		}
-		tm := t.Heightmap.BuildMesh(0, 0, 0, 0)
-		if len(tm.Indices) > 0 {
+		var mesh render3d.Mesh
+		if tm := t.Heightmap.BuildMesh(0, 0, 0, 0); len(tm.Indices) > 0 {
+			mesh = render3d.MeshFromTerrainMesh(tm)
+			// The poses of a shutter share the mesh until the terrain is edited.
+			if last := caches.terrains[t.Heightmap]; sameSlice(last.Positions, mesh.Positions) && sameSlice(last.Indices, mesh.Indices) {
+				mesh = last
+			}
+			caches.terrains[t.Heightmap] = mesh
+		}
+		if len(mesh.Indices) > 0 {
 			mat := Material{BaseColor: math3d.Vec3One(), Roughness: render3d.DefaultTerrainRoughness}
 			scene.Meshes = append(scene.Meshes, StaticMesh{
 				Object:   t.Object,
-				Mesh:     render3d.MeshFromTerrainMesh(tm),
+				Mesh:     mesh,
 				World:    world,
 				Material: mat,
 				Layer:    t.Node.Layer,
-				terrain:  newTerrainShading(t.Material, cam, cache),
+				terrain:  newTerrainShading(t.Material, cam, caches.textures),
 				rays:     t.Rays,
+				source:   meshSource{owner: t},
 			})
 		}
 		localCam := cam.Pos
@@ -281,7 +290,7 @@ func cameraTerrains(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, 
 			for pi := range fl.Parts {
 				fp := &fl.Parts[pi]
 				mat := partMaterial(&fp.Part)
-				if err := decodeKTX2Textures(&mat, &fp.Part, ktx2Cache); err != nil {
+				if err := decodeKTX2Textures(&mat, &fp.Part, caches.ktx2); err != nil {
 					return fmt.Errorf("lightbake: terrain %q foliage %q part %d: %w", t.Object, fl.Name, pi, err)
 				}
 				for ii, inst := range insts {
@@ -295,6 +304,7 @@ func cameraTerrains(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, 
 						instance: firstInstance + ii,
 						rays:     t.Rays,
 						material: int(fp.MaterialID) + 1,
+						source:   meshSource{owner: fp, inst: inst.Transform},
 					})
 				}
 			}

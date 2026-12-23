@@ -358,6 +358,8 @@ type StaticMesh struct {
 	rays scenemodel.RayFlags
 	// material is one more than the scenemodel.Part.MaterialID the mesh is drawn with, or 0 for a material of its own (RenderCamera only).
 	material int
+	// source names what RenderCamera made the mesh from, to find it again in another pose.
+	source meshSource
 }
 
 // Scene holds the static geometry, static lights, and sky baked by [Bake].
@@ -369,6 +371,11 @@ type Scene struct {
 	furs []strandCurves
 	// volumes are the fog volumes and smoke domains RenderCamera traces light through (see CameraRenderOptions.Volumes).
 	volumes []render3d.FogVolume
+	// lightSources are what Lights were made from, and decals all of its decals (RenderCamera only).
+	lightSources []lightSource
+	decals       []*cameraDecal
+	// motion is how the scene moves while RenderCamera's shutter is open, nil when it stands still.
+	motion *sceneMotion
 }
 
 // AtlasData holds the baked floating-point irradiance and optional L1 SH direction buffers for one atlas.
@@ -1077,6 +1084,8 @@ type rayTracer struct {
 	guide *pathGuide
 	// media holds the volumes light is traced through, nil without any or when CameraRenderOptions.Volumes is nil.
 	media *mediaSet
+	// motion moves the scene to each camera path's moment in the shutter, nil when nothing moves.
+	motion *tracerMotion
 }
 
 const (
@@ -1585,7 +1594,10 @@ func (rt *rayTracer) pickEmissive(rng *texelRNG) (et emissiveTri, tri *bvhTriang
 		}
 	}
 	et = rt.emissives[lo]
-	tri = &rt.tris[et.triIdx]
+	tri = rt.triangle(et.triIdx)
+	if rt.motion != nil && tri.area > 0 {
+		et.pdfA *= rt.motion.emitterScale(tri)
+	}
 
 	// Uniform point on emissive triangle.
 	su0 := float32(math.Sqrt(float64(rng.float32())))

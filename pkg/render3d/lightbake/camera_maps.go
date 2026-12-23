@@ -761,7 +761,7 @@ func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) sha
 		if tc.triplanar {
 			p = cm.triplanarNormal(hit.Normal, flipped, tc)
 		} else {
-			ts := &rt.triData.tangents[hit.TriIdx]
+			ts := rt.cornerTangents(hit.TriIdx)
 			w := 1 - hit.U - hit.V
 			tan := math3d.Vec4{
 				X: ts[0].X*w + ts[1].X*hit.U + ts[2].X*hit.V,
@@ -859,7 +859,7 @@ func (rt *rayTracer) hitTangent(h *Hit) math3d.Vec3 {
 	if h.TriIdx >= len(rt.triData.tangents) {
 		return math3d.Vec3{}
 	}
-	t := rt.triData.tangents[h.TriIdx]
+	t := rt.cornerTangents(h.TriIdx)
 	w := 1 - h.U - h.V
 	return math3d.Vec3{X: t[0].X*w + t[1].X*h.U + t[2].X*h.V, Y: t[0].Y*w + t[1].Y*h.U + t[2].Y*h.V, Z: t[0].Z*w + t[1].Z*h.U + t[2].Z*h.V}
 }

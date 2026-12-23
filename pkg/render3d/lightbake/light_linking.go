@@ -145,13 +145,32 @@ func (rt *rayTracer) causticCarried(i, target int, hit *Hit, straight bool, glas
 
 // intersectLayers is intersectShadow restricted to the meshes whose entry in layers, indexed by material, shares a bit with mask, and to the mesh with material index also (-1 for none). With first set it returns the first triangle it finds instead of the closest.
 func (b *BVH) intersectLayers(ray Ray, tMin, tMax float32, layers []uint32, mask uint32, also int, first bool) (Hit, bool) {
-	if b == nil || len(b.nodes) == 0 {
+	if b != nil && b.motion != nil {
+		hit, ok := b.motion.still.intersectLayers(ray, tMin, tMax, layers, mask, also, first)
+		if ok && first {
+			return hit, true
+		}
+		if ok {
+			tMax = hit.T
+		}
+		blocks := func(t *bvhTriangle) bool {
+			return !t.effect && !t.noShadow && (t.matIdx == also || layers[t.matIdx]&mask != 0)
+		}
+		b.motion.visit(ray, tMin, tMax, false, blocks, func(t *bvhTriangle, d, u, v float32) float32 {
+			if !b.passes(t, ray, u, v) {
+				hit, ok, tMax = t.surfaceHit(ray, d, u, v), true, d
+			}
+			return tMax
+		})
+		return hit, ok
+	}
+	if b == nil || len(b.nodes) == 0 && b.curves == nil {
 		return Hit{}, false
 	}
 	invDir := invRayDir(ray.Dir)
 	// The builder stops at bvhMaxDepth, and each level leaves at most one node waiting.
 	var stack [64]int
-	sp := 1
+	sp := min(len(b.nodes), 1)
 	bestT, bestTri := tMax, -1
 	var bestU, bestV float32
 	for sp > 0 {
