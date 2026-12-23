@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/maphash"
@@ -230,6 +231,8 @@ type ToonFaceShadow struct {
 type Material struct {
 	// Name is the name ExportGLB gives the material, ahead of its material file's path, source glTF material name and the material_<MaterialID> fallback; Build leaves it empty, so it is for parts built in code. Renderer ignores it.
 	Name string
+	// Extras, when not empty, is the JSON text ExportGLB with ExportOptions.ResourceExtras writes as the glTF material's extras, which gltf.Load reads into gltf.Material.Extras. It is a string so Material stays comparable; Build leaves it empty, and Renderer ignores it.
+	Extras string
 	// BaseColor is the linear RGBA base color, multiplied by BaseColorTexture's texels.
 	BaseColor math3d.Vec4
 	// Metallic and Roughness are the metalness and perceptual roughness, from 0 to 1.
@@ -696,6 +699,8 @@ type Drawable struct {
 	Skin *Skin
 	// Instances holds the copies of the parts the drawable draws, from its glTF node's EXT_mesh_gpu_instancing extension, or nil when it draws them once at its node. The node's LocalBounds hold the parts at every instance.
 	Instances *Instances
+	// MeshExtras, when not empty, is the JSON ExportGLB with ExportOptions.ResourceExtras writes as the extras of the glTF mesh of the drawable's LOD level 0, which gltf.Load reads into gltf.Mesh.Extras; Build leaves it empty. Node extras are the ExtrasAttachmentKey attachment of Node instead.
+	MeshExtras json.RawMessage
 
 	// visObject is the drawable's object when it takes part in an HLOD hand-off, and visParent the HLOD parent the object names; both nil otherwise (#4086).
 	visObject, visParent *visibilityObject

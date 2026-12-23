@@ -12,10 +12,13 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
-// glbAnimationExtras returns the extras of animation ai, its Events sorted by time as "nsgo_events", or nil when it has no events; an event with a non-finite or negative time or duration or an empty name is an error.
+// glbAnimationExtras returns the extras of animation ai: its Extras with its Events sorted by time set as "nsgo_events", or nil when it has neither; an event with a non-finite or negative time or duration or an empty name is an error.
 func glbAnimationExtras(ai int, anim *GLBAnimation) (json.RawMessage, error) {
 	if len(anim.Events) == 0 {
-		return nil, nil
+		if len(anim.Extras) == 0 {
+			return nil, nil
+		}
+		return exportExtras(fmt.Sprintf("animation %d (%q)", ai, anim.Name), anim.Extras, nil)
 	}
 	events := slices.Clone(anim.Events)
 	for i, ev := range events {
@@ -36,9 +39,13 @@ func glbAnimationExtras(ai int, anim *GLBAnimation) (json.RawMessage, error) {
 		}
 	}
 	anim3d.SortClipEvents(events)
-	data, err := json.Marshal(struct {
+	generated := struct {
 		Events []anim3d.ClipEvent `json:"nsgo_events"`
-	}{events})
+	}{events}
+	if len(anim.Extras) > 0 {
+		return exportExtras(fmt.Sprintf("animation %d (%q)", ai, anim.Name), anim.Extras, generated)
+	}
+	data, err := json.Marshal(generated)
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: animation %d (%q) events: %w", ai, anim.Name, err)
 	}

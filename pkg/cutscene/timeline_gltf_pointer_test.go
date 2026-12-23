@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -197,7 +198,7 @@ func TestTimelineGLTFClipAppliesAnimationPointersWithoutMutatingDoc(t *testing.T
 	// Verify *gltf.Document was never mutated.
 	if gltfDoc.Materials[0].BaseColorFactor != origMat.BaseColorFactor ||
 		gltfDoc.Materials[0].EmissiveFactor != origMat.EmissiveFactor ||
-		gltfDoc.Lights[0] != origLight ||
+		!reflect.DeepEqual(gltfDoc.Lights[0], origLight) ||
 		gltfDoc.Cameras[0].YFOV != origCam.YFOV ||
 		gltfDoc.Cameras[0].ZNear != origCam.ZNear ||
 		gltfDoc.Cameras[0].ZFar != origCam.ZFar {

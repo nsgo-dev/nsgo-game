@@ -1,6 +1,8 @@
 package scenemodel
 
 import (
+	"encoding/json"
+
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -25,6 +27,7 @@ type exportGLTFCamera struct {
 	Type         string                  `json:"type"`
 	Perspective  *exportGLTFPerspective  `json:"perspective,omitempty"`
 	Orthographic *exportGLTFOrthographic `json:"orthographic,omitempty"`
+	Extras       json.RawMessage         `json:"extras,omitempty"`
 }
 
 // sceneCameraToGLTF converts a scene camera object into a glTF camera named after its object, or fallbackName when it has none: an orthographic camera with half its orthoHeight as xmag and ymag, or a perspective camera with its field of view, defaulting a non-positive size or field of view and a far plane not past the near plane.

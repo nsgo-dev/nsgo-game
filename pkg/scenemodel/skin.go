@@ -1,6 +1,7 @@
 package scenemodel
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -34,6 +35,8 @@ type Skin struct {
 	Radius float32
 	// WorldSpace reports that each skinned part's Mesh holds rest-pose vertices baked in world space and deforms directly in world space (model matrix = identity), rather than in Drawable.Node's local space. True for ObjectDoc.Skin.
 	WorldSpace bool
+	// Extras, when not empty, is the JSON ExportGLB with ExportOptions.ResourceExtras writes as the glTF skin's extras, which gltf.Load reads into gltf.Skin.Extras; Build leaves it empty.
+	Extras json.RawMessage
 
 	// restWorld holds each joint's exact rest world matrix for WorldSpace skins so rest pose evaluates to exact identity without floating-point inverse drift.
 	restWorld  []math3d.Mat4

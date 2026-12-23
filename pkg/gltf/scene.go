@@ -70,6 +70,7 @@ type Light struct {
 	Range     float32
 	InnerCone float32
 	OuterCone float32
+	Extras    json.RawMessage
 }
 
 // Transform returns the node's local TRS transform.
