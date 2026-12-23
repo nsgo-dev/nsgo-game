@@ -96,7 +96,7 @@ type ExportReport struct {
 
 // ExportSkipped records one texture, material map, material property, or scene feature that [ExportGLB] did not write into the GLB.
 type ExportSkipped struct {
-	// Kind identifies the category of omitted data, such as "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "extra_uv_set", "extra_color_set", "custom_attribute", "material_variant", "morph_targets", "lod_morph_targets", "animation_channel", "animation_events", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
+	// Kind identifies the category of omitted data, such as "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "extra_uv_set", "extra_color_set", "custom_attribute", "material_variant", "morph_targets", "lod_morph_targets", "animation_channel", "animation_events", "point_cloud", "line", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
 	Kind string
 	// Target names the affected material or scene object.
 	Target string
@@ -477,7 +477,9 @@ type glbExporter struct {
 	built *Built
 	opts  ExportOptions
 
-	drawableByNode map[*scene3d.Node]*Drawable
+	drawableByNode    map[*scene3d.Node]*Drawable
+	pointCloudsByNode map[*scene3d.Node][]*PointCloudDrawable
+	linesByNode       map[*scene3d.Node][]*LineDrawable
 
 	bin         bytes.Buffer
 	bufferViews []exportGLTFBufferView
@@ -496,15 +498,18 @@ type glbExporter struct {
 	extUsed     map[string]bool
 	extRequired map[string]bool
 
-	geomCache    map[exportGeomKey]exportGeomAccessors
-	meshCache    map[string]int
-	matCache     map[uint32]int
-	imgPtrCache  map[*Texture]int
-	imgHashCache map[[32]byte]int
-	samplerCache map[exportSamplerKey]int
-	texCache     map[exportTexKey]int
-	skinCache    map[*Skin]int
-	roughMRCache map[*Texture]*Texture
+	geomCache           map[exportGeomKey]exportGeomAccessors
+	extraGeomCache      map[[32]byte]exportGeomAccessors
+	exportedPointClouds map[*PointCloudDrawable]bool
+	exportedLines       map[*LineDrawable]bool
+	meshCache           map[string]int
+	matCache            map[uint32]int
+	imgPtrCache         map[*Texture]int
+	imgHashCache        map[[32]byte]int
+	samplerCache        map[exportSamplerKey]int
+	texCache            map[exportTexKey]int
+	skinCache           map[*Skin]int
+	roughMRCache        map[*Texture]*Texture
 	// morphDeltaCache maps a morphDeltaHash sum of a morph delta accessor's content to the accessors written with that sum, in the order they were added.
 	morphDeltaCache map[uint64][]int
 	morphDeltaHash  maphash.Hash
@@ -549,13 +554,30 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 			drawableByNode[d.Node] = d
 		}
 	}
+	pointCloudsByNode := make(map[*scene3d.Node][]*PointCloudDrawable, len(b.PointClouds))
+	for _, pd := range b.PointClouds {
+		if pd != nil && pd.Node != nil && len(pd.Cloud.Positions) > 0 {
+			pointCloudsByNode[pd.Node] = append(pointCloudsByNode[pd.Node], pd)
+		}
+	}
+	linesByNode := make(map[*scene3d.Node][]*LineDrawable, len(b.Lines))
+	for _, ld := range b.Lines {
+		if ld != nil && ld.Node != nil && len(ld.Mesh.Positions) > 0 {
+			linesByNode[ld.Node] = append(linesByNode[ld.Node], ld)
+		}
+	}
 	return &glbExporter{
 		built:               b,
 		opts:                opts,
 		drawableByNode:      drawableByNode,
+		pointCloudsByNode:   pointCloudsByNode,
+		linesByNode:         linesByNode,
 		extUsed:             make(map[string]bool),
 		extRequired:         make(map[string]bool),
 		geomCache:           make(map[exportGeomKey]exportGeomAccessors),
+		extraGeomCache:      make(map[[32]byte]exportGeomAccessors),
+		exportedPointClouds: make(map[*PointCloudDrawable]bool),
+		exportedLines:       make(map[*LineDrawable]bool),
 		meshCache:           make(map[string]int),
 		matCache:            make(map[uint32]int),
 		materialNames:       make(map[string]bool),
@@ -755,7 +777,7 @@ func (e *glbExporter) orderedExportRoots() []*scene3d.Node {
 			if !e.nodeIncluded(ln) {
 				continue
 			}
-			if e.drawableByNode[ln] == nil && isIdentityTransform(ln.Local) {
+			if !e.nodeHasGeometry(ln) && isIdentityTransform(ln.Local) {
 				roots = append(roots, ln.Children()...)
 			} else {
 				roots = append(roots, ln)
@@ -778,18 +800,43 @@ func (e *glbExporter) orderedExportRoots() []*scene3d.Node {
 		}
 		return orderedMapNodes(topObjects)
 	}
-	inDrawables := make(map[*scene3d.Node]bool, len(e.built.Drawables))
+	inDrawables := make(map[*scene3d.Node]bool, len(e.built.Drawables)+len(e.built.PointClouds)+len(e.built.Lines))
 	for _, d := range e.built.Drawables {
 		if d != nil && d.Node != nil {
 			inDrawables[d.Node] = true
 		}
 	}
-	seen := make(map[*scene3d.Node]bool, len(e.built.Drawables))
+	for _, pd := range e.built.PointClouds {
+		if pd != nil && pd.Node != nil && len(pd.Cloud.Positions) > 0 {
+			inDrawables[pd.Node] = true
+		}
+	}
+	for _, ld := range e.built.Lines {
+		if ld != nil && ld.Node != nil && len(ld.Mesh.Positions) > 0 {
+			inDrawables[ld.Node] = true
+		}
+	}
+	seen := make(map[*scene3d.Node]bool, len(inDrawables))
 	var roots []*scene3d.Node
+	addRoot := func(n *scene3d.Node) {
+		if n != nil && !seen[n] && !hasAncestorIn(n, inDrawables) {
+			seen[n] = true
+			roots = append(roots, n)
+		}
+	}
 	for _, d := range e.built.Drawables {
-		if d != nil && d.Node != nil && !seen[d.Node] && !hasAncestorIn(d.Node, inDrawables) {
-			seen[d.Node] = true
-			roots = append(roots, d.Node)
+		if d != nil {
+			addRoot(d.Node)
+		}
+	}
+	for _, pd := range e.built.PointClouds {
+		if pd != nil && len(pd.Cloud.Positions) > 0 {
+			addRoot(pd.Node)
+		}
+	}
+	for _, ld := range e.built.Lines {
+		if ld != nil && len(ld.Mesh.Positions) > 0 {
+			addRoot(ld.Node)
 		}
 	}
 	return roots
@@ -880,8 +927,14 @@ func (e *glbExporter) prepareLayerTree() []*scene3d.Node {
 		} else if layer {
 			entry.name, owner = layerNames[n], ""
 		} else {
-			if d := e.drawableByNode[n]; owner == "" && d != nil {
-				owner = d.Object
+			if owner == "" {
+				if d := e.drawableByNode[n]; d != nil {
+					owner = d.Object
+				} else if pcs := e.pointCloudsByNode[n]; len(pcs) > 0 {
+					owner = pcs[0].Object
+				} else if lds := e.linesByNode[n]; len(lds) > 0 {
+					owner = lds[0].Object
+				}
 			}
 			switch {
 			case owner == "":
@@ -1099,7 +1152,7 @@ func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.No
 			if p == nil || rootAncestors[p] {
 				addRoot := cur
 				markEnd := len(path)
-				if isLayerNode[cur] && e.drawableByNode[cur] == nil && isIdentityTransform(cur.Local) && len(path) >= 2 {
+				if isLayerNode[cur] && !e.nodeHasGeometry(cur) && isIdentityTransform(cur.Local) && len(path) >= 2 {
 					addRoot = path[len(path)-2]
 					markEnd = len(path) - 1
 				}
@@ -1123,7 +1176,7 @@ func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.No
 func (e *glbExporter) keepNodes(roots, required []*scene3d.Node) []*scene3d.Node {
 	// A node that draws is exported anyway, and marking it would change how a skinned one is laid out.
 	keep := func(n *scene3d.Node) {
-		if d := e.drawableByNode[n]; d != nil && len(d.Parts) > 0 {
+		if e.nodeHasGeometry(n) {
 			return
 		}
 		if !e.requiredJoints[n] && !e.requiredNodes[n] {
@@ -1655,6 +1708,9 @@ func (e *glbExporter) subtreeHasDrawable(n *scene3d.Node) bool {
 	if d := e.drawableByNode[n]; d != nil && len(d.Parts) > 0 && !e.gltfSkinOnRoot(n) {
 		return true
 	}
+	if len(e.pointCloudsByNode[n]) > 0 || len(e.linesByNode[n]) > 0 {
+		return true
+	}
 	for _, c := range n.Children() {
 		if e.subtreeHasDrawable(c) {
 			return true
@@ -1680,7 +1736,7 @@ func (e *glbExporter) gltfSkinOnRoot(n *scene3d.Node) bool {
 	if _, kept := e.layerTree[n]; kept {
 		return false
 	}
-	if e.requiredJoints[n] || e.requiredNodes[n] || e.requiredAncestors[n] || e.carriesCameraOrLight(n) || e.nodeAnimated(n) {
+	if e.requiredJoints[n] || e.requiredNodes[n] || e.requiredAncestors[n] || e.carriesCameraOrLight(n) || e.nodeAnimated(n) || len(e.pointCloudsByNode[n]) > 0 || len(e.linesByNode[n]) > 0 {
 		return false
 	}
 	for _, c := range n.Children() {
@@ -1748,12 +1804,17 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 		return -1, false, nil
 	}
 	var drawable *Drawable
+	var pointClouds []*PointCloudDrawable
+	var lines []*LineDrawable
 	if e.nodeIncluded(n) {
 		if d := e.drawableByNode[n]; d != nil && len(d.Parts) > 0 {
 			drawable = d
 		}
+		pointClouds = e.pointCloudsByNode[n]
+		lines = e.linesByNode[n]
 	}
 	hasSkin := drawableHasSkin(drawable)
+	hasExtraPrims := len(pointClouds) > 0 || len(lines) > 0
 
 	hasExportedChild := false
 	for _, c := range n.Children() {
@@ -1769,7 +1830,7 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 	meshName := nodeName
 	switch {
 	case hasSkin && drawable.Skin.WorldSpace:
-		if root && !hasExportedChild && !e.requiredJoints[n] && !e.carriesCameraOrLight(n) && !e.nodeAnimated(n) {
+		if root && !hasExportedChild && !hasExtraPrims && !e.requiredJoints[n] && !e.carriesCameraOrLight(n) && !e.nodeAnimated(n) {
 			localTransform = math3d.TransformIdentity()
 		} else {
 			splitMesh = true
@@ -1799,12 +1860,48 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 		return -1, false, err
 	}
 	meshIdx := -1
-	if drawable != nil {
+	extraChildMeshIdx := -1
+	switch {
+	case drawable != nil && splitMesh:
 		meshIdx, err = e.exportDrawableMesh(drawable)
 		if err != nil {
 			return -1, false, err
 		}
-		if !splitMesh {
+		if hasExtraPrims {
+			extraMeshIdx, err := e.exportExtraPrimitivesMesh(n, pointClouds, lines)
+			if err != nil {
+				return -1, false, err
+			}
+			gn.Mesh = &extraMeshIdx
+		}
+	case drawable != nil && !hasExtraPrims:
+		meshIdx, err = e.exportDrawableMesh(drawable)
+		if err != nil {
+			return -1, false, err
+		}
+		gn.Mesh = &meshIdx
+	case drawable == nil && hasExtraPrims:
+		meshIdx, err = e.exportExtraPrimitivesMesh(n, pointClouds, lines)
+		if err != nil {
+			return -1, false, err
+		}
+		gn.Mesh = &meshIdx
+	case drawable != nil && hasExtraPrims:
+		if len(drawable.morphWeights) > 0 && partsMorphUnexportable(drawable.Parts, len(drawable.morphWeights)) == "" {
+			meshIdx, err = e.exportDrawableMesh(drawable)
+			if err != nil {
+				return -1, false, err
+			}
+			gn.Mesh = &meshIdx
+			extraChildMeshIdx, err = e.exportExtraPrimitivesMesh(n, pointClouds, lines)
+			if err != nil {
+				return -1, false, err
+			}
+		} else {
+			meshIdx, err = e.exportDrawableLevelMeshWithExtras(drawable, 0, pointClouds, lines)
+			if err != nil {
+				return -1, false, err
+			}
 			gn.Mesh = &meshIdx
 		}
 	}
@@ -1823,6 +1920,12 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 	}
 
 	var childIndices []int
+	if extraChildMeshIdx >= 0 {
+		childNode := exportGLTFNode{Name: nodeName, Mesh: &extraChildMeshIdx}
+		childIdx := len(e.nodes)
+		e.nodes = append(e.nodes, childNode)
+		childIndices = append(childIndices, childIdx)
+	}
 	for _, c := range n.Children() {
 		ci, ok, err := e.visitHierarchical(c, false)
 		if err != nil {
@@ -1879,16 +1982,21 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 		return nil
 	}
 	var drawable *Drawable
+	var pointClouds []*PointCloudDrawable
+	var lines []*LineDrawable
 	if included {
 		if d := e.drawableByNode[n]; d != nil && len(d.Parts) > 0 {
 			drawable = d
 		}
+		pointClouds = e.pointCloudsByNode[n]
+		lines = e.linesByNode[n]
 	}
 	hasSkin := drawableHasSkin(drawable)
-	if drawable != nil || e.requiredJoints[n] || e.carriesCameraOrLight(n) || e.requiredNodes[n] {
+	hasExtraPrims := len(pointClouds) > 0 || len(lines) > 0
+	if drawable != nil || hasExtraPrims || e.requiredJoints[n] || e.carriesCameraOrLight(n) || e.requiredNodes[n] {
 		identitySkin := hasSkin && !e.requiredJoints[n]
-		// A skinned mesh node sits at the identity, so a camera or light on the same node keeps the world transform on its own node, named as visitHierarchical names the split.
-		splitMesh := identitySkin && e.carriesCameraOrLight(n)
+		// A skinned mesh node sits at the identity, so a camera, light, or unskinned point/line primitive on the same node keeps the world transform on its own node, named as visitHierarchical names the split.
+		splitMesh := identitySkin && (e.carriesCameraOrLight(n) || hasExtraPrims)
 		nodeName, meshName := n.Name, n.Name
 		if splitMesh && n.Name != "" {
 			if drawable.Skin.WorldSpace {
@@ -1921,12 +2029,48 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 			return err
 		}
 		meshIdx := -1
-		if drawable != nil {
+		extraSiblingMeshIdx := -1
+		switch {
+		case drawable != nil && splitMesh:
 			meshIdx, err = e.exportDrawableMesh(drawable)
 			if err != nil {
 				return err
 			}
-			if !splitMesh {
+			if hasExtraPrims {
+				extraMeshIdx, err := e.exportExtraPrimitivesMesh(n, pointClouds, lines)
+				if err != nil {
+					return err
+				}
+				gn.Mesh = &extraMeshIdx
+			}
+		case drawable != nil && !hasExtraPrims:
+			meshIdx, err = e.exportDrawableMesh(drawable)
+			if err != nil {
+				return err
+			}
+			gn.Mesh = &meshIdx
+		case drawable == nil && hasExtraPrims:
+			meshIdx, err = e.exportExtraPrimitivesMesh(n, pointClouds, lines)
+			if err != nil {
+				return err
+			}
+			gn.Mesh = &meshIdx
+		case drawable != nil && hasExtraPrims:
+			if len(drawable.morphWeights) > 0 && partsMorphUnexportable(drawable.Parts, len(drawable.morphWeights)) == "" {
+				meshIdx, err = e.exportDrawableMesh(drawable)
+				if err != nil {
+					return err
+				}
+				gn.Mesh = &meshIdx
+				extraSiblingMeshIdx, err = e.exportExtraPrimitivesMesh(n, pointClouds, lines)
+				if err != nil {
+					return err
+				}
+			} else {
+				meshIdx, err = e.exportDrawableLevelMeshWithExtras(drawable, 0, pointClouds, lines)
+				if err != nil {
+					return err
+				}
 				gn.Mesh = &meshIdx
 			}
 		}
@@ -1934,6 +2078,19 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 		e.nodes = append(e.nodes, gn)
 		e.nodeIndex[n] = idx
 		e.rootNodes = append(e.rootNodes, idx)
+		if extraSiblingMeshIdx >= 0 {
+			extraNode, err := makeGLTFNode(nodeName, world)
+			if err != nil {
+				return err
+			}
+			extraNode.Mesh = &extraSiblingMeshIdx
+			if err := e.decorateNode(&extraNode, n, true, false); err != nil {
+				return err
+			}
+			extraIdx := len(e.nodes)
+			e.nodes = append(e.nodes, extraNode)
+			e.rootNodes = append(e.rootNodes, extraIdx)
+		}
 		meshNodeIdx, meshTransform := idx, world
 		if splitMesh {
 			meshNode := exportGLTFNode{Name: meshName, Mesh: &meshIdx}
@@ -2197,6 +2354,10 @@ func lodLevelParts(d *Drawable, level int) []Part {
 
 // exportDrawableLevelMesh writes the glTF mesh of LOD level level of d, level 0 being its parts themselves, shared with other drawables that have the same geometry and materials, and returns its index, or -1 when no part has the level.
 func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, error) {
+	return e.exportDrawableLevelMeshWithExtras(d, level, nil, nil)
+}
+
+func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, pointClouds []*PointCloudDrawable, lines []*LineDrawable) (int, error) {
 	var sig strings.Builder
 	parts := d.Parts
 	var skin *Skin
@@ -2350,6 +2511,29 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 			Targets:    acc.targets,
 			Extensions: exts,
 		})
+	}
+
+	for _, pd := range pointClouds {
+		prim, primSig, err := e.exportPointCloudPrimitive(pd)
+		if err != nil {
+			return -1, err
+		}
+		if len(prims) > 0 {
+			sig.WriteByte(';')
+		}
+		sig.WriteString(primSig)
+		prims = append(prims, prim)
+	}
+	for _, ld := range lines {
+		prim, primSig, err := e.exportLinePrimitive(ld)
+		if err != nil {
+			return -1, err
+		}
+		if len(prims) > 0 {
+			sig.WriteByte(';')
+		}
+		sig.WriteString(primSig)
+		prims = append(prims, prim)
 	}
 
 	var weights []float32
@@ -3097,6 +3281,15 @@ func (e *glbExporter) exportMaterial(id uint32, m Material, baseName string) (in
 	if idx, ok := e.matCache[id]; ok {
 		return idx, nil
 	}
+	idx, err := e.writeMaterial(m, baseName)
+	if err != nil {
+		return -1, err
+	}
+	e.matCache[id] = idx
+	return idx, nil
+}
+
+func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 	name := e.uniqueMaterialName(baseName)
 	if err := validateExportMaterial(m, name); err != nil {
 		return -1, err
@@ -3469,7 +3662,6 @@ func (e *glbExporter) exportMaterial(id uint32, m Material, baseName string) (in
 
 	idx := len(e.materials)
 	e.materials = append(e.materials, gm)
-	e.matCache[id] = idx
 	return idx, nil
 }
 
@@ -3931,6 +4123,7 @@ func (e *glbExporter) recordSkippedSceneObjects() {
 			e.addSkip("light_probe_grid", lp.Object, "light probe grids are not exported")
 		}
 	}
+	e.recordSkippedPointsAndLines()
 }
 
 func (e *glbExporter) addSkip(kind, target, detail string) {
