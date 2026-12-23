@@ -60,13 +60,14 @@ func sceneShaderVariants(t *testing.T) map[string]string {
 		"lightmap linear":            render3d.PBRLightmapLinearWGSL(),
 		"lightmap colored":           render3d.PBRLightmapColoredWGSL(),
 		"lightmap colored linear":    render3d.PBRLightmapColoredLinearWGSL(),
+		"ssr normal roughness":       ssrNormalRoughnessWGSL,
 	}
 	// add records src as name, its clipped variant when src carries PBRDrawUniform/TransPBRDrawUniform, and when decals edits it for lit decals, its lit decal (and clipped lit decal) variants.
 	addClip := func(name, src string) {
 		if !strings.Contains(src, "struct PBRDrawUniform {") && !strings.Contains(src, "struct TransPBRDrawUniform {") {
 			return
 		}
-		if !strings.Contains(src, "let vis_dissolve = pbr_draw.visibility.y & 65535u;") {
+		if !strings.Contains(src, "let vis_dissolve = pbr_draw.visibility.y & 65535u;") && !strings.Contains(src, "fn vs_depth(in: DepthVertexIn) -> @builtin(position) vec4<f32> {") {
 			return
 		}
 		clipped, err := withSceneClipPlanesWGSL(src)
@@ -74,6 +75,9 @@ func sceneShaderVariants(t *testing.T) map[string]string {
 			t.Fatalf("clip %s: %v", name, err)
 		}
 		srcs["clip "+name] = clipped
+	}
+	for _, name := range []string{"outline", "outline linear", "outline unlit", "depth prepass", "depth mask prepass", "depth colored mask prepass", "ssr normal roughness"} {
+		addClip(name, srcs[name])
 	}
 	add := func(name, src string, decals func(string) (string, error)) {
 		srcs[name] = src
@@ -167,7 +171,19 @@ func sceneShaderVariants(t *testing.T) map[string]string {
 // TestShaderFunctionsAreDeclaredBeforeUse checks that no function in any shader variant Renderer compiles calls a function declared after it (#3940).
 func TestShaderFunctionsAreDeclaredBeforeUse(t *testing.T) {
 	srcs := sceneShaderVariants(t)
-	for _, name := range []string{"lit fallback=false linear=false colored=false", "toon fallback=true linear=true colored=true", "lit decal toon fallback=false linear=false colored=false", "transmissive fallback=false linear=false", "lit decal lightmap"} {
+	for _, name := range []string{
+		"lit fallback=false linear=false colored=false",
+		"toon fallback=true linear=true colored=true",
+		"lit decal toon fallback=false linear=false colored=false",
+		"transmissive fallback=false linear=false",
+		"lit decal lightmap",
+		"clip outline",
+		"clip depth prepass",
+		"clip depth mask prepass",
+		"clip depth colored mask prepass",
+		"clip ssr normal roughness",
+		"clip transmissive fallback=false linear=false",
+	} {
 		if _, ok := srcs[name]; !ok {
 			t.Fatalf("no %q shader variant", name)
 		}

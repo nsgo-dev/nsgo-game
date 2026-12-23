@@ -938,8 +938,9 @@ func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error
 				continue
 			}
 			pd := r.partDrawFor(pr, rd)
+			clipped := r.partDrawPreparedClip(pd)
 			drawGroup := pd.transGroup
-			if r.partNeedsClip(pr) {
+			if clipped {
 				if pd.clip == nil || pd.clip.transGroup == nil {
 					continue
 				}
@@ -953,7 +954,7 @@ func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error
 				continue
 			}
 			pipe := r.transPipes[transPipelineID(rd.PipelineID)]
-			if r.partNeedsClip(pr) {
+			if clipped {
 				pipe = r.clippedPipeline(pipe)
 			}
 			if pipe == nil {

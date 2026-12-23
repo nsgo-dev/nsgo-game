@@ -1913,7 +1913,7 @@ func (r *Renderer) drawGPUSkinnedResolved(pass *gpu.RenderPass, st *drawState, p
 	if rd.LODSecondary {
 		drawSlot = 1
 	}
-	clip := r.partNeedsClip(pr)
+	clip := r.partDrawPreparedClip(pd)
 	drawBG, err := r.ensurePartGPUSkinDrawGroupWithClip(s, pd, drawSlot, clip)
 	if err != nil || drawBG == nil {
 		return

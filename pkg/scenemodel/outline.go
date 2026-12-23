@@ -496,7 +496,7 @@ func (r *Renderer) ensureOutlinePipelines(s Shading, mirrored bool) error {
 	} else if s == ShadingUnlit {
 		src, suffix = outlineUnlitWGSL, ".unlit"
 	}
-	mod, err := gpu.CompileWGSL(src)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return fmt.Errorf("scenemodel: compile %s outline shader: %w", s, err)
 	}
@@ -527,7 +527,7 @@ func (r *Renderer) ensureOutlinePipelines(s Shading, mirrored bool) error {
 			frontFace = gpu.FrontCW
 			varSuffix = ".mirrored"
 		}
-		pipe, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
+		desc := gpu.PipelineDesc{
 			Label:         fmt.Sprintf("%s.outline.pipeline%s%s", r.label, suffix, varSuffix),
 			Layouts:       layouts,
 			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_outline"},
@@ -538,10 +538,12 @@ func (r *Renderer) ensureOutlinePipelines(s Shading, mirrored bool) error {
 			Targets:       []gpu.ColorTargetState{{Format: colorFormat, WriteMask: gpu.ColorWriteAll}},
 			SampleCount:   r.opts.SampleCount,
 			Retained:      r.opts.Retained,
-		})
+		}
+		pipe, err := r.dev.CreatePipeline(nil, desc)
 		if err != nil {
 			return fmt.Errorf("scenemodel: %s outline pipeline%s: %w", s, varSuffix, err)
 		}
+		r.clip.recordDesc(pipe, desc)
 		r.outlinePipes[s][variant] = pipe
 	}
 	return nil
@@ -605,6 +607,11 @@ func (r *Renderer) drawOutlines(pass *gpu.RenderPass) {
 		if pipe == nil {
 			continue
 		}
+		pd := r.partDrawFor(pr, rd)
+		drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe)
+		if drawPipe == nil || drawBG == nil {
+			continue
+		}
 		if fc != nil && !fc.RecordDraw(r.capturedOutlineDraw(rd)) {
 			continue
 		}
@@ -614,15 +621,11 @@ func (r *Renderer) drawOutlines(pass *gpu.RenderPass) {
 			pass.SetBindGroup(render3d.LightGroup, r.outlineEnvGroup)
 			boundCommon = true
 		}
-		if pipe != lastPipe {
-			pass.SetPipeline(pipe)
-			lastPipe = pipe
+		if drawPipe != lastPipe {
+			pass.SetPipeline(drawPipe)
+			lastPipe = drawPipe
 		}
-		pd := r.partDrawFor(pr, rd)
-		if pd.group == nil {
-			continue
-		}
-		pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
+		pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 		pass.SetBindGroup(BaseColorGroup, mat.outlineGroup)
 		mesh.outlineGPU.Draw(pass)
 	}

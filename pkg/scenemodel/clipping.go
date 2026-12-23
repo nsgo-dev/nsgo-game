@@ -26,30 +26,37 @@ const (
 // draw without changing the unclipped pipeline creation path.
 var compiledWGSLSource sync.Map // map[*gpu.ShaderModule]string
 
-// partClipDraw holds the per-part uniform buffer and bind groups allocated only
-// when a part is drawn with active global or per-material clipping planes.
+// partClipDraw holds the per-part uniform buffers and bind groups allocated
+// only when a part is prepared with active global or per-material clipping
+// planes. Standard (512 B) and transmissive (544 B) draw buffers are kept
+// separate so transmissive parts rendered in non-ShadingLit or auxiliary passes
+// read clip_global/clip_local at exact PBRDrawUniformSize (224 B) offsets.
 type partClipDraw struct {
-	drawBuf     *gpu.Buffer
-	bufSize     uint64
-	group       *gpu.BindGroup
-	tex0        *gpu.Texture
-	tex1        *gpu.Texture
-	texSky      *gpu.Texture
-	transGroup  *gpu.BindGroup
-	transTex0   *gpu.Texture
-	transTex1   *gpu.Texture
-	transTexSky *gpu.Texture
-	transMat    *gpu.BindGroup
+	drawBuf      *gpu.Buffer
+	drawBufSize  uint64
+	group        *gpu.BindGroup
+	tex0         *gpu.Texture
+	tex1         *gpu.Texture
+	texSky       *gpu.Texture
+	transDrawBuf *gpu.Buffer
+	transBufSize uint64
+	transGroup   *gpu.BindGroup
+	transTex0    *gpu.Texture
+	transTex1    *gpu.Texture
+	transTexSky  *gpu.Texture
+	transMat     *gpu.BindGroup
+	preparedSeq  uint64
 }
 
 type sceneClipState struct {
-	planes        render3d.ClipPlanes
-	descs         map[*gpu.Pipeline]gpu.PipelineDesc
-	pipes         map[*gpu.Pipeline]*gpu.Pipeline
-	retiredGroups []*gpu.BindGroup
-	retiredBufs   []*gpu.Buffer
-	frameStarted  bool
-	scratch       [sceneClipTransDrawUniformSize]byte
+	planes         render3d.ClipPlanes
+	preparedPlanes render3d.ClipPlanes
+	descs          map[*gpu.Pipeline]gpu.PipelineDesc
+	pipes          map[*gpu.Pipeline]*gpu.Pipeline
+	retiredGroups  []*gpu.BindGroup
+	retiredBufs    []*gpu.Buffer
+	frameStarted   bool
+	scratch        [sceneClipTransDrawUniformSize]byte
 }
 
 // SetClipPlanes sets the renderer's global world-space clipping planes.
@@ -57,6 +64,16 @@ type sceneClipState struct {
 // remaining normals are normalized, and at most render3d.MaxClipPlanes planes
 // are kept. Passing zero active planes disables global clipping with zero extra
 // shader or draw overhead.
+//
+// Updates take effect on the next [Renderer.Prepare] or [Renderer.PrepareScene]
+// call; calling SetClipPlanes between Prepare and Draw does not disturb the
+// prepared frame. Clipping applies to PBR, normal-mapped, feature/lobe,
+// clearcoat, unlit, toon, MToon, transmissive, GPU-skinned, inverted-hull
+// outline, SSAO depth prepass, SSR G-buffer, and auxiliary
+// (ShadingNormal/ShadingDepth/ShadingObjectID) passes, as well as static and
+// CPU-skinned shadow casters when ClipShadows is true. Baked-lightmap parts,
+// MaterialShadingMatcap, Wireframe, custom .wgsl/.kage shaders, terrain/foliage,
+// and GPU-skinned shadow casters do not evaluate clipping planes.
 func (r *Renderer) SetClipPlanes(planes render3d.ClipPlanes) {
 	if r == nil || r.closed {
 		return
@@ -64,7 +81,7 @@ func (r *Renderer) SetClipPlanes(planes render3d.ClipPlanes) {
 	r.clip.planes = planes.Sanitized()
 }
 
-// ClipPlanes returns a copy of the renderer's active global clipping planes.
+// ClipPlanes returns a copy of the renderer's configured global clipping planes.
 func (r *Renderer) ClipPlanes() render3d.ClipPlanes {
 	if r == nil || r.closed {
 		return render3d.ClipPlanes{}
@@ -82,48 +99,63 @@ func (s *sceneClipState) recordDesc(pipe *gpu.Pipeline, desc gpu.PipelineDesc) {
 	s.descs[pipe] = desc
 }
 
-func (r *Renderer) partLocalClip(pr *partRecord) render3d.ClipPlanes {
-	if pr == nil || pr.part == nil || pr.part.Material.ClipPlanes == nil {
-		return render3d.ClipPlanes{}
+// prune removes a closed or invalidated base pipeline and closes any lazily
+// compiled clipped variant derived from it.
+func (s *sceneClipState) prune(base *gpu.Pipeline) {
+	if base == nil {
+		return
 	}
-	return pr.part.Material.ClipPlanes.Sanitized()
+	delete(s.descs, base)
+	if cp := s.pipes[base]; cp != nil {
+		_ = cp.Close()
+		delete(s.pipes, base)
+	}
 }
 
+func partHasLocalClip(pr *partRecord) bool {
+	return pr != nil && pr.part != nil && pr.part.Material.ClipPlanes != nil && pr.part.Material.ClipPlanes.Active()
+}
+
+// partNeedsClip reports whether pr requires clip-plane uniform upload during
+// Prepare using the snapshotted preparedPlanes (zero heap allocations).
 func (r *Renderer) partNeedsClip(pr *partRecord) bool {
 	if r == nil || r.closed {
 		return false
 	}
-	if r.clip.planes.Active() {
+	if r.clip.preparedPlanes.Active() {
 		return true
 	}
-	return r.partLocalClip(pr).Active()
+	return partHasLocalClip(pr)
+}
+
+// partDrawPreparedClip reports whether pd was prepared with clipping planes for
+// the current planSeq (zero heap allocations, immune to mid-frame SetClipPlanes).
+func (r *Renderer) partDrawPreparedClip(pd *partDraw) bool {
+	return r != nil && !r.closed && pd != nil && pd.clip != nil && pd.clip.preparedSeq == r.planSeq
 }
 
 // partShadowClip returns the active shadow-clipping plane sets (global and/or
-// per-material) for pr. When neither global nor local clipping has ClipShadows
-// enabled with at least one valid plane, active is false and the shadow caster
-// retains its full unclipped shadow on the vertex-only path.
+// per-material) for pr from the prepared frame snapshot without allocating.
+// When neither global nor local clipping has ClipShadows enabled with at least
+// one valid plane, active is false and the shadow caster retains its full
+// unclipped shadow on the vertex-only path.
 func (r *Renderer) partShadowClip(pr *partRecord) (primary, secondary *render3d.ClipPlanes, active bool) {
 	if r == nil || r.closed {
 		return nil, nil, false
 	}
-	var g, l render3d.ClipPlanes
-	gActive := r.clip.planes.ClipShadows && r.clip.planes.Active()
-	if gActive {
-		g = r.clip.planes
+	gActive := r.clip.preparedPlanes.ClipShadows && r.clip.preparedPlanes.Active()
+	var local *render3d.ClipPlanes
+	if pr != nil && pr.part != nil {
+		local = pr.part.Material.ClipPlanes
 	}
-	local := r.partLocalClip(pr)
-	lActive := local.ClipShadows && local.Active()
-	if lActive {
-		l = local
-	}
+	lActive := local != nil && local.ClipShadows && local.Active()
 	switch {
 	case gActive && lActive:
-		return &g, &l, true
+		return &r.clip.preparedPlanes, local, true
 	case gActive:
-		return &g, nil, true
+		return &r.clip.preparedPlanes, nil, true
 	case lActive:
-		return &l, nil, true
+		return local, nil, true
 	default:
 		return nil, nil, false
 	}
@@ -206,8 +238,17 @@ func (r *Renderer) closePartClipDraw(pd *partDraw) error {
 	if c.drawBuf != nil {
 		err = errors.Join(err, c.drawBuf.Close())
 		c.drawBuf = nil
-		if r.residentBufferBytes >= c.bufSize {
-			r.residentBufferBytes -= c.bufSize
+		if r.residentBufferBytes >= c.drawBufSize {
+			r.residentBufferBytes -= c.drawBufSize
+		} else {
+			r.residentBufferBytes = 0
+		}
+	}
+	if c.transDrawBuf != nil {
+		err = errors.Join(err, c.transDrawBuf.Close())
+		c.transDrawBuf = nil
+		if r.residentBufferBytes >= c.transBufSize {
+			r.residentBufferBytes -= c.transBufSize
 		} else {
 			r.residentBufferBytes = 0
 		}
@@ -230,12 +271,15 @@ func (r *Renderer) closeClip() error {
 	r.clip.retiredBufs = nil
 	r.clip.frameStarted = false
 	r.clip.planes = render3d.ClipPlanes{}
+	r.clip.preparedPlanes = render3d.ClipPlanes{}
 	return err
 }
 
 // withSceneClipPlanesWGSL appends clip_global and clip_local ClipPlanesUniform
-// blocks to PBRDrawUniform or TransPBRDrawUniform and inserts the world-space
-// clip discard check immediately after the visibility-dither discard block.
+// blocks to PBRDrawUniform or TransPBRDrawUniform (inserting ext_params when a
+// compact auxiliary shader stops at uv_transform so byte offsets always match
+// PBRDrawUniformSize = 224) and inserts the world-space clip discard check
+// across standard, transmissive, outline, SSAO depth prepass, and SSR shaders.
 func withSceneClipPlanesWGSL(src string) (string, error) {
 	if strings.Contains(src, "fn clip_planes_should_discard(") {
 		return src, nil
@@ -255,88 +299,181 @@ func withSceneClipPlanesWGSL(src string) (string, error) {
 		return "", fmt.Errorf("scenemodel: malformed %s", structHeader)
 	}
 	end := start + endRel
-	const fields = "\n\tclip_global: ClipPlanesUniform,\n\tclip_local: ClipPlanesUniform,"
-	out := src[:start] + render3d.ClipPlanesStructWGSL + "\n" + src[start:end] + fields + src[end:]
-
-	const anchor = "\tlet vis_dissolve = pbr_draw.visibility.y & 65535u;\n\tif (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {\n\t\tdiscard;\n\t}\n"
-	if !strings.Contains(out, anchor) {
-		return "", errors.New("scenemodel: shader missing visibility dither anchor for clipping planes")
+	structBody := src[start:end]
+	fields := "\n\tclip_global: ClipPlanesUniform,\n\tclip_local: ClipPlanesUniform,"
+	if structHeader == "struct PBRDrawUniform {" && !strings.Contains(structBody, "ext_params:") {
+		fields = "\n\text_params: vec4<f32>," + fields
 	}
+	out := src[:start] + render3d.ClipPlanesStructWGSL + "\n" + structBody + fields + src[end:]
+
 	const clipCheck = "\tif (clip_planes_should_discard(pbr_draw.clip_global, in.world_pos) || clip_planes_should_discard(pbr_draw.clip_local, in.world_pos)) {\n\t\tdiscard;\n\t}\n"
-	out = strings.Replace(out, anchor, anchor+clipCheck, 1)
+
+	const stdAnchor = "\tlet vis_dissolve = pbr_draw.visibility.y & 65535u;\n\tif (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {\n\t\tdiscard;\n\t}\n"
+	const depthMaskAnchor = "\tlet vis_dissolve = pbr_draw.visibility.y & 65535u;\n\tif (vis_dissolve > 0u && depth_visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {\n\t\tdiscard;\n\t}\n"
+	const ssrAnchor = "\tlet vis_dissolve = pbr_draw.visibility.y & 65535u;\n\tif (vis_dissolve > 0u && ssr_visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {\n\t\tdiscard;\n\t}\n"
+	const solidDepthVS = "@vertex\nfn vs_depth(in: DepthVertexIn) -> @builtin(position) vec4<f32> {\n\treturn camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));\n}"
+
+	switch {
+	case strings.Contains(out, stdAnchor):
+		out = strings.Replace(out, stdAnchor, stdAnchor+clipCheck, 1)
+
+	case strings.Contains(out, depthMaskAnchor):
+		const (
+			oldMaskOut = "struct DepthMaskVertexOut {\n\t@builtin(position) clip: vec4<f32>,\n\t@location(0) uv: vec2<f32>,\n\t@location(1) local_pos: vec3<f32>,\n\t@location(2) local_normal: vec3<f32>,\n}"
+			newMaskOut = "struct DepthMaskVertexOut {\n\t@builtin(position) clip: vec4<f32>,\n\t@location(0) uv: vec2<f32>,\n\t@location(1) local_pos: vec3<f32>,\n\t@location(2) local_normal: vec3<f32>,\n\t@location(3) world_pos: vec3<f32>,\n}"
+			oldColOut  = "struct DepthColoredMaskVertexOut {\n\t@builtin(position) clip: vec4<f32>,\n\t@location(0) uv: vec2<f32>,\n\t@location(1) color: vec4<f32>,\n\t@location(2) local_pos: vec3<f32>,\n\t@location(3) local_normal: vec3<f32>,\n}"
+			newColOut  = "struct DepthColoredMaskVertexOut {\n\t@builtin(position) clip: vec4<f32>,\n\t@location(0) uv: vec2<f32>,\n\t@location(1) color: vec4<f32>,\n\t@location(2) local_pos: vec3<f32>,\n\t@location(3) local_normal: vec3<f32>,\n\t@location(4) world_pos: vec3<f32>,\n}"
+			oldClip    = "\tout.clip = camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));\n"
+			newClip    = "\tlet world = pbr_draw.model * vec4<f32>(in.pos, 1.0);\n\tout.clip = camera.view_proj * world;\n\tout.world_pos = world.xyz;\n"
+		)
+		switch {
+		case strings.Contains(out, oldMaskOut):
+			out = strings.Replace(out, oldMaskOut, newMaskOut, 1)
+		case strings.Contains(out, oldColOut):
+			out = strings.Replace(out, oldColOut, newColOut, 1)
+		default:
+			return "", errors.New("scenemodel: depth mask shader missing vertex out struct for clipping")
+		}
+		if !strings.Contains(out, oldClip) {
+			return "", errors.New("scenemodel: depth mask shader missing clip assignment for clipping")
+		}
+		out = strings.Replace(out, oldClip, newClip, 1)
+		out = strings.Replace(out, depthMaskAnchor, depthMaskAnchor+clipCheck, 1)
+
+	case strings.Contains(out, solidDepthVS):
+		const clippedSolidDepth = `struct DepthClipVertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) world_pos: vec3<f32>,
+}
+
+@vertex
+fn vs_depth(in: DepthVertexIn) -> DepthClipVertexOut {
+	var out: DepthClipVertexOut;
+	let world = pbr_draw.model * vec4<f32>(in.pos, 1.0);
+	out.clip = camera.view_proj * world;
+	out.world_pos = world.xyz;
+	return out;
+}
+
+@fragment
+fn fs_depth_clip(in: DepthClipVertexOut) {
+	if (clip_planes_should_discard(pbr_draw.clip_global, in.world_pos) || clip_planes_should_discard(pbr_draw.clip_local, in.world_pos)) {
+		discard;
+	}
+}`
+		out = strings.Replace(out, solidDepthVS, clippedSolidDepth, 1)
+
+	case strings.Contains(out, ssrAnchor):
+		const (
+			oldSSROut = "struct VertexOut {\n\t@builtin(position) clip: vec4<f32>,\n\t@location(0) world_normal: vec3<f32>,\n\t@location(1) uv: vec2<f32>,\n\t@location(2) local_pos: vec3<f32>,\n\t@location(3) local_normal: vec3<f32>,\n}"
+			newSSROut = "struct VertexOut {\n\t@builtin(position) clip: vec4<f32>,\n\t@location(0) world_normal: vec3<f32>,\n\t@location(1) uv: vec2<f32>,\n\t@location(2) local_pos: vec3<f32>,\n\t@location(3) local_normal: vec3<f32>,\n\t@location(4) world_pos: vec3<f32>,\n}"
+			oldSSRVS  = "\tout.clip = camera.view_proj * world;\n"
+			newSSRVS  = "\tout.clip = camera.view_proj * world;\n\tout.world_pos = world.xyz;\n"
+		)
+		if !strings.Contains(out, oldSSROut) || !strings.Contains(out, oldSSRVS) {
+			return "", errors.New("scenemodel: ssr shader missing VertexOut/vs_main anchor for clipping")
+		}
+		out = strings.Replace(out, oldSSROut, newSSROut, 1)
+		out = strings.Replace(out, oldSSRVS, newSSRVS, 1)
+		out = strings.Replace(out, ssrAnchor, ssrAnchor+clipCheck, 1)
+
+	default:
+		return "", errors.New("scenemodel: shader missing anchor for clipping planes")
+	}
+
 	if len(out) > sceneClipMaxWGSLBytes {
 		return "", fmt.Errorf("scenemodel: clipped shader size %d exceeds %d byte budget", len(out), sceneClipMaxWGSLBytes)
 	}
 	return out, nil
 }
 
+func (r *Renderer) ensureClipUniformBuffer(buf **gpu.Buffer, sizePtr *uint64, group **gpu.BindGroup, needSize uint64, labelSuffix string) error {
+	if *buf != nil && (*buf).Valid() && (*buf).Size() >= needSize {
+		return nil
+	}
+	var (
+		next *gpu.Buffer
+		err  error
+	)
+	runInScopeScenemodel(r.cx, func() {
+		next, err = r.dev.CreateBuffer(nil, gpu.BufferDesc{
+			Label:    r.label + labelSuffix,
+			Size:     needSize,
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Retained: r.opts.Retained,
+		})
+	})
+	if err != nil {
+		return err
+	}
+	if *buf != nil {
+		r.retireClipBuf(*buf)
+		if r.residentBufferBytes >= *sizePtr {
+			r.residentBufferBytes -= *sizePtr
+		} else {
+			r.residentBufferBytes = 0
+		}
+	}
+	if *group != nil {
+		r.retireClipGroup(*group)
+		*group = nil
+	}
+	*buf = next
+	*sizePtr = needSize
+	r.residentBufferBytes += needSize
+	return nil
+}
+
+func (r *Renderer) encodeClipPairInto(dst []byte, pr *partRecord) {
+	r.clip.preparedPlanes.Encode(dst[:render3d.ClipPlanesUniformSize])
+	localDst := dst[render3d.ClipPlanesUniformSize : 2*render3d.ClipPlanesUniformSize]
+	if pr != nil && pr.part != nil && pr.part.Material.ClipPlanes != nil {
+		pr.part.Material.ClipPlanes.Encode(localDst)
+	} else {
+		clear(localDst)
+	}
+}
+
 func (r *Renderer) syncPartClipDraw(pr *partRecord, pd *partDraw, drawEncoded []byte, sm *sharedMaterial, tex0, tex1, texSky *gpu.Texture, writeGPU bool) error {
 	if !writeGPU || r.dev == nil || r.dev.IsLost() || r.closed || (r.cx != nil && r.cx.Disposed()) {
 		return nil
 	}
-	needSize := uint64(sceneClipDrawUniformSize)
-	if pr.trans {
-		needSize = uint64(sceneClipTransDrawUniformSize)
-	}
-	if len(drawEncoded)+2*render3d.ClipPlanesUniformSize != int(needSize) {
-		return fmt.Errorf("scenemodel: unexpected clip draw uniform size %d (base %d)", needSize, len(drawEncoded))
+	if len(drawEncoded) < render3d.PBRDrawUniformSize {
+		return fmt.Errorf("scenemodel: draw uniform %d shorter than PBRDrawUniformSize (%d)", len(drawEncoded), render3d.PBRDrawUniformSize)
 	}
 	if pd.clip == nil {
 		pd.clip = &partClipDraw{}
 	}
 	c := pd.clip
-	if c.drawBuf == nil || !c.drawBuf.Valid() || c.drawBuf.Size() < needSize {
-		var (
-			buf *gpu.Buffer
-			err error
-		)
-		runInScopeScenemodel(r.cx, func() {
-			buf, err = r.dev.CreateBuffer(nil, gpu.BufferDesc{
-				Label:    r.label + ".draw.clip",
-				Size:     needSize,
-				Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-				Retained: r.opts.Retained,
-			})
-		})
-		if err != nil {
+
+	needTrans := pr.trans && r.shading == ShadingLit && sm != nil && r.transDrawLayout != nil && !hasPerMaterialShading(&pr.part.Material)
+	if needTrans {
+		if len(drawEncoded) != sceneTransDrawUniformSize {
+			return fmt.Errorf("scenemodel: unexpected transmissive clip draw uniform base size %d", len(drawEncoded))
+		}
+		if err := r.ensureClipUniformBuffer(&c.transDrawBuf, &c.transBufSize, &c.transGroup, sceneClipTransDrawUniformSize, ".trans.draw.clip"); err != nil {
 			return err
 		}
-		if c.drawBuf != nil {
-			r.retireClipBuf(c.drawBuf)
-			if r.residentBufferBytes >= c.bufSize {
-				r.residentBufferBytes -= c.bufSize
-			} else {
-				r.residentBufferBytes = 0
-			}
-		}
-		if c.group != nil {
-			r.retireClipGroup(c.group)
-			c.group = nil
-		}
-		if c.transGroup != nil {
-			r.retireClipGroup(c.transGroup)
-			c.transGroup = nil
-		}
-		c.drawBuf = buf
-		c.bufSize = needSize
-		r.residentBufferBytes += needSize
-	}
-
-	baseLen := len(drawEncoded)
-	copy(r.clip.scratch[:baseLen], drawEncoded)
-	r.clip.planes.Encode(r.clip.scratch[baseLen : baseLen+render3d.ClipPlanesUniformSize])
-	local := r.partLocalClip(pr)
-	local.Encode(r.clip.scratch[baseLen+render3d.ClipPlanesUniformSize : needSize])
-	r.dev.WriteBuffer(c.drawBuf, 0, r.clip.scratch[:needSize])
-
-	if err := r.rebindPartClipDraw(pd, tex0, tex1, texSky); err != nil {
-		return err
-	}
-	if pr.trans && r.shading == ShadingLit && sm != nil && r.transDrawLayout != nil {
+		copy(r.clip.scratch[:sceneTransDrawUniformSize], drawEncoded)
+		r.encodeClipPairInto(r.clip.scratch[sceneTransDrawUniformSize:sceneClipTransDrawUniformSize], pr)
+		r.dev.WriteBuffer(c.transDrawBuf, 0, r.clip.scratch[:sceneClipTransDrawUniformSize])
 		if err := r.rebindTransPartClipDraw(pd, sm, tex0, tex1, texSky); err != nil {
 			return err
 		}
+	} else {
+		if err := r.ensureClipUniformBuffer(&c.drawBuf, &c.drawBufSize, &c.group, sceneClipDrawUniformSize, ".draw.clip"); err != nil {
+			return err
+		}
+		// The first PBRDrawUniformSize (224) bytes of both standard and transmissive
+		// drawEncoded hold PBRDrawUniform, keeping clip_global aligned at offset 224.
+		copy(r.clip.scratch[:render3d.PBRDrawUniformSize], drawEncoded[:render3d.PBRDrawUniformSize])
+		r.encodeClipPairInto(r.clip.scratch[render3d.PBRDrawUniformSize:sceneClipDrawUniformSize], pr)
+		r.dev.WriteBuffer(c.drawBuf, 0, r.clip.scratch[:sceneClipDrawUniformSize])
+		if err := r.rebindPartClipDraw(pd, tex0, tex1, texSky); err != nil {
+			return err
+		}
 	}
+	c.preparedSeq = r.planSeq
 	return nil
 }
 
@@ -379,14 +516,14 @@ func (r *Renderer) rebindPartClipDraw(pd *partDraw, tex0, tex1, texSky *gpu.Text
 
 func (r *Renderer) rebindTransPartClipDraw(pd *partDraw, sm *sharedMaterial, tex0, tex1, texSky *gpu.Texture) error {
 	c := pd.clip
-	if c == nil || c.drawBuf == nil || pd.probeBuf == nil || r.transDrawLayout == nil || sm == nil {
+	if c == nil || c.transDrawBuf == nil || pd.probeBuf == nil || r.transDrawLayout == nil || sm == nil {
 		return nil
 	}
 	if c.transGroup != nil && c.transGroup.Valid() && c.transTex0 == tex0 && c.transTex1 == tex1 && c.transTexSky == texSky && c.transMat == sm.group {
 		return nil
 	}
 	entries := []gpu.BindGroupEntry{
-		{Binding: 0, Buffer: c.drawBuf, Size: sceneClipTransDrawUniformSize},
+		{Binding: 0, Buffer: c.transDrawBuf, Size: sceneClipTransDrawUniformSize},
 		{Binding: 1, Buffer: pd.probeBuf, Size: render3d.ProbeIBLUniformSize},
 		{Binding: 2, Texture: tex0},
 		{Binding: 3, Texture: tex1},
@@ -440,15 +577,20 @@ func (r *Renderer) clippedPipeline(base *gpu.Pipeline) *gpu.Pipeline {
 		if p.Valid() {
 			return p
 		}
+		_ = p.Close()
 		delete(r.clip.pipes, base)
 	}
 	desc, ok := r.clip.descs[base]
 	if !ok {
-		return base
+		return nil
 	}
-	srcAny, ok := compiledWGSLSource.Load(desc.Fragment.Module)
+	srcMod := desc.Fragment.Module
+	if srcMod == nil {
+		srcMod = desc.Vertex.Module
+	}
+	srcAny, ok := compiledWGSLSource.Load(srcMod)
 	if !ok {
-		return base
+		return nil
 	}
 	clipSrc, err := withSceneClipPlanesWGSL(srcAny.(string))
 	if err != nil {
@@ -458,10 +600,14 @@ func (r *Renderer) clippedPipeline(base *gpu.Pipeline) *gpu.Pipeline {
 	if err != nil {
 		return nil
 	}
-	if desc.Vertex.Module == desc.Fragment.Module {
+	if desc.Vertex.Module == srcMod {
 		desc.Vertex.Module = mod
 	}
-	desc.Fragment.Module = mod
+	if desc.Fragment.Module != nil {
+		desc.Fragment.Module = mod
+	} else if strings.Contains(clipSrc, "fn fs_depth_clip(") {
+		desc.Fragment = gpu.ShaderStage{Module: mod, EntryPoint: "fs_depth_clip"}
+	}
 	desc.Label += ".clip"
 	var p *gpu.Pipeline
 	runInScopeScenemodel(r.cx, func() {
@@ -479,7 +625,7 @@ func (r *Renderer) clippedPipeline(base *gpu.Pipeline) *gpu.Pipeline {
 
 func (r *Renderer) partDrawPipelineAndGroup(pr *partRecord, pd *partDraw, basePipe *gpu.Pipeline) (*gpu.Pipeline, *gpu.BindGroup) {
 	pipe := r.blendPipeline(basePipe, pr.part.Material.Blend)
-	if !r.partNeedsClip(pr) {
+	if !r.partDrawPreparedClip(pd) {
 		if pd == nil {
 			return pipe, nil
 		}

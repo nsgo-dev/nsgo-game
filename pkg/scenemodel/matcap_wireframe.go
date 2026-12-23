@@ -292,6 +292,7 @@ func (r *Renderer) perMatAuxPipelineFor(key perMatAuxPipeKey) *gpu.Pipeline {
 		}
 		_ = p.Close()
 		delete(r.perMat.auxPipes, key)
+		r.clip.prune(p)
 	}
 	fallback := r.clustered != nil && r.clustered.IsFallback()
 	src, suffix, _, _ := sceneShaders(key.shading, fallback, key.pipe.linearOutput, key.colored)
@@ -770,7 +771,7 @@ func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, p
 			return
 		}
 		drawPipe, drawBG := pipe, pd.group
-		if r.partNeedsClip(pr) {
+		if r.partDrawPreparedClip(pd) {
 			if pd.clip == nil || pd.clip.group == nil {
 				return
 			}
