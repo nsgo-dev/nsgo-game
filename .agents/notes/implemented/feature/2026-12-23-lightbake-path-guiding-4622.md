@@ -18,7 +18,7 @@ Status: implemented
 - **Few records are the normal case**: a room behind a gap gives a region only a handful of bright records. Quadrants are therefore divided only with enough effectively bright records, weights are drawn toward the average of their node, and records are kept across passes instead of discarded as in the paper.
 - **Determinism**: tracing reads a frozen field. Each tile stores its records, and every worker adds up some regions in tile order, so sums do not depend on `Workers`. Training samples have random streams of their own.
 - **What is guided**: diffuse, sheen, wrapped subsurface and glossy lobes from a GGX alpha of 0.25. Sharp lobes and refraction are not, nor the exit of a random walk, which lies elsewhere than the vertex that was looked up.
-- **Other options**: with `Hardware` the training runs on the CPU and the image's rays on the GPU, in every shading mode, since directions and light weights are computed on the host. Shadow catchers are lit twice with the same random numbers and stay unguided. `DirectOnly` is an error, because it traces nothing to learn from.
+- **Other options**: with `Hardware` or `GPUDevice` the training runs on the CPU and the image's rays on the GPU, in every shading mode, since directions and light weights are computed on the host. Shadow catchers are lit twice with the same random numbers and stay unguided. `DirectOnly` is an error, because it traces nothing to learn from.
 
 ## Alternatives considered
 
