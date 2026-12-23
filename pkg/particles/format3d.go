@@ -1633,6 +1633,9 @@ func shape3DToDoc(s Shape3D, at string) (*shape3DDoc, error) {
 	case shape3DPoints:
 		d.Kind = "points"
 		if s.points != nil && s.points.cachePath != "" {
+			if !validPointCachePath(s.points.cachePath) {
+				return nil, loaderr.Errorf(loaderr.Join(at, "pointCache"), "use a slash-separated path relative to the asset root", "particles: pointCache %q must be a slash-separated path relative to the asset root", s.points.cachePath)
+			}
 			d.PointCache = s.points.cachePath
 			break
 		}
