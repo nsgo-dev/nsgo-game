@@ -105,8 +105,8 @@ func (hv *hairVertex) sample(rng *texelRNG) (Ray, math3d.Vec3, float32, bool) {
 // Neither hair nor a volume gathers caustic photons, whose density is measured on surfaces, so light through glass reaches them straight along the shadow ray (see CameraRenderOptions.TransmissiveShadows) even when caustics carry it to the surfaces around.
 func (rt *rayTracer) scatterLight(ctx lightTreeContext, eval func(math3d.Vec3) (math3d.Vec3, float32), leave func(math3d.Vec3) Ray, mis bool, rng *texelRNG, query *rayQuery) math3d.Vec3 {
 	var out math3d.Vec3
-	// light adds what radiance times solid angle c from light li (-1 for an emissive surface) in direction dir scatters, lightPdf being the density of choosing dir, or 0 for a light no sampled direction meets, and clamp bounds the result as directLight bounds an emissive sample. sphere tells a sphere light, which a sampled direction that refracts in glass this shadow ray crossed no longer counts (see shapedLightsAlong), so this estimate carries it all, as in directLight.
-	light := func(li int, dir math3d.Vec3, maxT float32, c math3d.Vec3, lightPdf float32, clamp, sphere bool) {
+	// light adds what radiance times solid angle c from light li (-1 for an emissive surface) in direction dir scatters, lightPdf being the density of choosing dir, or 0 for a light no sampled direction meets, and clamp bounds the result as directLight bounds an emissive sample.
+	light := func(li int, dir math3d.Vec3, maxT float32, c math3d.Vec3, lightPdf float32, clamp bool) {
 		f, pdf := eval(dir)
 		f = mulVec3(f, c)
 		if !(f.X > 0 || f.Y > 0 || f.Z > 0) {
@@ -117,7 +117,7 @@ func (rt *rayTracer) scatterLight(ctx lightTreeContext, eval func(math3d.Vec3) (
 		if !lit {
 			return
 		}
-		if mis && lightPdf > 0 && !(sphere && (vis != math3d.Vec3One() || rt.transmissiveShadows && rt.hasTransmissive && rt.bvh.Occluded(ray, shadowTMin, maxT))) {
+		if mis && lightPdf > 0 && !rt.throughGlass(li, ray, shadowTMin, maxT) {
 			f = f.Scale(powerHeuristic(lightPdf, pdf))
 		}
 		if clamp {
@@ -139,7 +139,7 @@ func (rt *rayTracer) scatterLight(ctx lightTreeContext, eval func(math3d.Vec3) (
 				if as.tinted {
 					c = mulVec3(c, as.tint)
 				}
-				light(i, as.toLight, max(as.dist-rayNormalBias, shadowTMin), c, lightPdf, false, l.isSphere())
+				light(i, as.toLight, max(as.dist-rayNormalBias, shadowTMin), c, lightPdf, false)
 			}
 			return
 		}
@@ -155,7 +155,7 @@ func (rt *rayTracer) scatterLight(ctx lightTreeContext, eval func(math3d.Vec3) (
 		if cookie, has := rt.evalSpotCookie(i, ctx.pos); has {
 			c = mulVec3(c, cookie)
 		}
-		light(i, dir, maxT, c, 0, false, false)
+		light(i, dir, maxT, c, 0, false)
 	}
 	if rt.lightTree != nil {
 		for _, i := range rt.lightTree.distant {
@@ -185,7 +185,7 @@ func (rt *rayTracer) scatterLight(ctx lightTreeContext, eval func(math3d.Vec3) (
 		if cosEmit > 0 {
 			lightPdf := max(et.pdfA, 1e-12) * distSq / cosEmit
 			// Only the last vertex needs the bound: elsewhere the weight keeps samples close to an emitter finite.
-			light(-1, dir, dist-rayNormalBias*2, rt.emissionOn(tri, b1, b2).Scale(1/lightPdf), lightPdf, !mis, false)
+			light(-1, dir, dist-rayNormalBias*2, rt.emissionOn(tri, b1, b2).Scale(1/lightPdf), lightPdf, !mis)
 		}
 	}
 	return out

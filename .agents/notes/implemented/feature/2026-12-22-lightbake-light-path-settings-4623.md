@@ -28,5 +28,5 @@ The settings live in `pkg/render3d/lightbake/light_paths.go`. `rayTracer.paths` 
 ## Consequences
 
 - **Benefits**: glass depth, alpha depth and diffuse depth cost separately, and fireflies can be clamped, blurred or dropped at their source.
-- **Costs**: limits, clamps, the filter and the toggles lose energy by design. A limited `TransparentBounces` adds a traversal per ray. Light sampled from emissive surfaces keeps its fixed limit of 32 per channel before the path's throughput. With `TransmissiveShadows`, paths that go on through glass still count emitters that light sampling also reached, as before.
+- **Costs**: limits, clamps, the filter and the toggles lose energy by design. A limited `TransparentBounces` adds a traversal per ray. Light sampled from emissive surfaces keeps its fixed limit of 32 per channel before the path's throughput.
 - **Testing**: `light_paths_test.go` checks validation, that explicit defaults and an unreachable alpha limit are bit-identical to the zero values, 20 cutout cards, shadow and emitter rays under a limit, ten panes of glass, a room with one diffuse bounce, exhausted lobes against light sampling alone (within 2%), each clamp on its own term, the refraction density against sampling, variance under `FilterGlossy`, both toggles, independence from `Workers` with adaptive sampling and plan replay, and GPU against CPU.
