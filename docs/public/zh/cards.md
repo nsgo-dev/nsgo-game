@@ -121,7 +121,7 @@ slots:
       x: 620
       "y": 400
       w: 63
-      h: 88
+      h: 92
     layout:
       stack:
         offset:
