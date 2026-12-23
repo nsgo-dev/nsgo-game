@@ -173,6 +173,8 @@ type step3DParams struct {
 	hasSizeScale          bool
 	stretched             bool
 	stretchFactor         float32
+	stretchMin            float32
+	stretchMax            float32
 	boundsLocal           bool
 }
 
@@ -185,6 +187,17 @@ func (e *Emitter3D) effectiveStretchFactor() float32 {
 	return defaultStretchFactor
 }
 
+func (e *Emitter3D) effectiveStretchClamps() (float32, float32) {
+	lo, hi := e.StretchMin, e.StretchMax
+	if !(lo > 0) || isBadFloat(lo) {
+		lo = 0
+	}
+	if !(hi > 0) || isBadFloat(hi) {
+		hi = 0
+	}
+	return lo, hi
+}
+
 func (e *Emitter3D) effectiveScale() math3d.Vec3 {
 	s := e.Scale
 	if !s.IsFinite() || (s.X == 0 && s.Y == 0 && s.Z == 0) {
@@ -193,7 +206,7 @@ func (e *Emitter3D) effectiveScale() math3d.Vec3 {
 	return s
 }
 
-func particleBoundRadius(sz float32, v math3d.Vec3, hasSizeScale bool, ss math3d.Vec3, stretched bool, stretchFactor float32) float32 {
+func particleBoundRadius(sz float32, v math3d.Vec3, hasSizeScale bool, ss math3d.Vec3, stretched bool, stretchFactor, stretchMin, stretchMax float32) float32 {
 	if !(sz > 0) || isBadFloat(sz) {
 		return 0
 	}
@@ -219,7 +232,24 @@ func particleBoundRadius(sz float32, v math3d.Vec3, hasSizeScale bool, ss math3d
 	if stretched {
 		lenSq := v.X*v.X + v.Y*v.Y + v.Z*v.Z
 		if lenSq > degenerateVec3LenSq && !isBadFloat(lenSq) {
+			baseY := sy
 			sy += float32(math.Sqrt(float64(lenSq))) * stretchFactor
+			if stretchMin > 0 {
+				if minLen := baseY * stretchMin; sy < minLen {
+					sy = minLen
+				}
+			}
+			if stretchMax > 0 {
+				maxLen := baseY * stretchMax
+				if stretchMin > 0 {
+					if minLen := baseY * stretchMin; maxLen < minLen {
+						maxLen = minLen
+					}
+				}
+				if sy > maxLen {
+					sy = maxLen
+				}
+			}
 		}
 	}
 	return 0.5 * (sx + sy + szZ)
@@ -345,7 +375,7 @@ func (e *Emitter3D) stepFastRange(start, end int, sp *step3DParams) math3d.AABB 
 		if hasSizeScale && i < len(sizeScale) {
 			ss = sizeScale[i]
 		}
-		bounds = expandAABB(bounds, bp, particleBoundRadius(sz, v, hasSizeScale, ss, stretched, stretchFactor))
+		bounds = expandAABB(bounds, bp, particleBoundRadius(sz, v, hasSizeScale, ss, stretched, stretchFactor, sp.stretchMin, sp.stretchMax))
 
 		al := float32(1)
 		if hasAlphaCurve {
@@ -642,7 +672,7 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AA
 		if sp.hasSizeScale && i < len(sizeScale) {
 			ss = sizeScale[i]
 		}
-		bounds = expandAABB(bounds, bp, particleBoundRadius(sz, v, sp.hasSizeScale, ss, sp.stretched, sp.stretchFactor))
+		bounds = expandAABB(bounds, bp, particleBoundRadius(sz, v, sp.hasSizeScale, ss, sp.stretched, sp.stretchFactor, sp.stretchMin, sp.stretchMax))
 
 		al := float32(1)
 		if sp.hasAlphaCurve {
@@ -2400,6 +2430,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 	hasSizeScale := len(e.sizeScale) > 0
 	stretched := e.Billboard == BillboardStretched
 	stretchFactor := e.effectiveStretchFactor()
+	stretchMin, stretchMax := e.effectiveStretchClamps()
 	boundsLocal := isLocal && len(e.anchorPos) == 0
 	dynBounds := math3d.AABBEmpty()
 	if !hasTrails && !hasSubs && !hasColliders && !hasStick {
@@ -2524,6 +2555,8 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 				hasSizeScale:          hasSizeScale,
 				stretched:             stretched,
 				stretchFactor:         stretchFactor,
+				stretchMin:            stretchMin,
+				stretchMax:            stretchMax,
 				boundsLocal:           boundsLocal,
 			}
 			if !hasVelCurves && !hasAttractors && !hasTurbulence && !hasOrientTrack && !hasFlipbook && !reduceFlashes && !hasMaxCurves && !hasPerParticleColor &&
@@ -3019,7 +3052,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 			if hasSizeScale && i < len(e.sizeScale) {
 				ss = e.sizeScale[i]
 			}
-			dynBounds = expandAABB(dynBounds, bp, particleBoundRadius(sz, vel[i], hasSizeScale, ss, stretched, stretchFactor))
+			dynBounds = expandAABB(dynBounds, bp, particleBoundRadius(sz, vel[i], hasSizeScale, ss, stretched, stretchFactor, stretchMin, stretchMax))
 
 			al := float32(1)
 			if hasAlphaCurve {
@@ -5258,6 +5291,7 @@ func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anch
 	uniformScale := (float32(math.Abs(float64(emScale.X))) + float32(math.Abs(float64(emScale.Y))) + float32(math.Abs(float64(emScale.Z)))) / 3
 	stretched := e.Billboard == BillboardStretched
 	stretchFactor := e.effectiveStretchFactor()
+	stretchMin, stretchMax := e.effectiveStretchClamps()
 	trailHalfW := e.trailHalfWidth()
 	if e.count == 0 {
 		e.dynBounds = math3d.AABBEmpty()
@@ -5544,7 +5578,7 @@ func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anch
 		if isLocal && !e.dynBoundsLocal {
 			bp = e.particleWorldPosAt(idx, rotM, hasRot)
 		}
-		e.dynBounds = expandAABB(e.dynBounds, bp, particleBoundRadius(e.size[idx], vel, hasSizeScale, ss, stretched, stretchFactor))
+		e.dynBounds = expandAABB(e.dynBounds, bp, particleBoundRadius(e.size[idx], vel, hasSizeScale, ss, stretched, stretchFactor, stretchMin, stretchMax))
 	}
 
 	if hasSubs {
