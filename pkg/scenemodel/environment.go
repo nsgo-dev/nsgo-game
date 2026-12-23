@@ -539,7 +539,7 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 			if !hasHemiObj {
 				rig.Hemisphere = render3d.HemisphereLight{
 					SkyColor:    col,
-					GroundColor: parseCSSLinearRGB(l.Doc.EffectiveGroundColor()),
+					GroundColor: lightGroundLinearColor(&l.Doc),
 					Up:          lightNodeUp(rot),
 					Intensity:   intensity,
 				}
@@ -806,7 +806,7 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 			if !hasHemiObj {
 				rig.Hemisphere = render3d.HemisphereLight{
 					SkyColor:    col,
-					GroundColor: parseCSSLinearRGB(l.Doc.EffectiveGroundColor()),
+					GroundColor: lightGroundLinearColor(&l.Doc),
 					Up:          lightNodeUp(rot),
 					Intensity:   intensity,
 				}
@@ -1281,8 +1281,8 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 	if doc.Hemisphere != nil {
 		up := doc.Hemisphere.EffectiveUp()
 		h := render3d.HemisphereLight{
-			SkyColor:    parseCSSLinearRGB(doc.Hemisphere.EffectiveSkyColor()),
-			GroundColor: parseCSSLinearRGB(doc.Hemisphere.EffectiveGroundColor()),
+			SkyColor:    hemisphereSkyLinearColor(doc.Hemisphere),
+			GroundColor: hemisphereGroundLinearColor(doc.Hemisphere),
 			Up:          math3d.Vec3{X: up[0], Y: up[1], Z: up[2]},
 			Intensity:   doc.Hemisphere.EffectiveIntensity(),
 		}
@@ -1963,28 +1963,49 @@ func solidHDRCubemap(rgb math3d.Vec3, size int) (*render3d.HDRCubemap, error) {
 }
 
 func parseCSSLinearRGB(css string) math3d.Vec3 {
-	c, err := csscolor.Parse(css)
+	rgb, err := csscolor.ParseLinearRGB(css)
 	if err != nil {
 		return math3d.Vec3{X: 1, Y: 1, Z: 1}
 	}
-	r, g, b, _ := c.Components()
-	return math3d.Vec3{
-		X: srgbToLinear(r),
-		Y: srgbToLinear(g),
-		Z: srgbToLinear(b),
-	}
+	return math3d.Vec3{X: rgb[0], Y: rgb[1], Z: rgb[2]}
 }
 
-// lightLinearColor returns a scene light's linear RGB tint: its CSS color converted to linear light, multiplied component-wise by render3d.BlackbodyColor of its temperature when one is set. Intensity stays separate.
+// lightLinearColor returns a scene light's linear RGB tint: its ColorLinear when set or its CSS color converted to linear light, multiplied component-wise by render3d.BlackbodyColor of its temperature when one is set. Intensity stays separate.
 func lightLinearColor(doc *sceneformat.LightDoc) math3d.Vec3 {
-	c := parseCSSLinearRGB(doc.EffectiveColor())
-	if doc.Temperature != nil {
+	var c math3d.Vec3
+	if doc != nil && doc.ColorLinear != nil {
+		c = math3d.Vec3{X: doc.ColorLinear[0], Y: doc.ColorLinear[1], Z: doc.ColorLinear[2]}
+	} else {
+		c = parseCSSLinearRGB(doc.EffectiveColor())
+	}
+	if doc != nil && doc.Temperature != nil {
 		t := render3d.BlackbodyColor(*doc.Temperature)
 		c.X *= t.X
 		c.Y *= t.Y
 		c.Z *= t.Z
 	}
 	return c
+}
+
+func lightGroundLinearColor(doc *sceneformat.LightDoc) math3d.Vec3 {
+	if doc != nil && doc.GroundColorLinear != nil {
+		return math3d.Vec3{X: doc.GroundColorLinear[0], Y: doc.GroundColorLinear[1], Z: doc.GroundColorLinear[2]}
+	}
+	return parseCSSLinearRGB(doc.EffectiveGroundColor())
+}
+
+func hemisphereSkyLinearColor(doc *sceneformat.HemisphereDoc) math3d.Vec3 {
+	if doc != nil && doc.SkyColorLinear != nil {
+		return math3d.Vec3{X: doc.SkyColorLinear[0], Y: doc.SkyColorLinear[1], Z: doc.SkyColorLinear[2]}
+	}
+	return parseCSSLinearRGB(doc.EffectiveSkyColor())
+}
+
+func hemisphereGroundLinearColor(doc *sceneformat.HemisphereDoc) math3d.Vec3 {
+	if doc != nil && doc.GroundColorLinear != nil {
+		return math3d.Vec3{X: doc.GroundColorLinear[0], Y: doc.GroundColorLinear[1], Z: doc.GroundColorLinear[2]}
+	}
+	return parseCSSLinearRGB(doc.EffectiveGroundColor())
 }
 
 func vec3ToArray(v math3d.Vec3) [3]float32 {

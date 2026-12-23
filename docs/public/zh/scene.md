@@ -611,3 +611,10 @@ render:
 
 - **继承规则**：`lightMask` 与 `shadowMask` 各自独立地由后代 glTF 节点继承，未设置时回退到对象的 `layers`（为 `0` 时默认为图层 1）；摄像机可见性仍遵循对象的 `layers`。
 - **校验与覆盖**：要求场景版本为 4+ 且设置了 `model`（不可与 `modelMesh` 同用），拒绝未知字段、空节点名、空条目与 `0` 掩码，若键名在模型中不存在则 `scenemodel.Build` 返回 `*sceneformat.FieldError`。在 `ObjectOverride` 中 `nodeMasks` 替换整个映射，`{}` 会清空它。
+
+## 3D 灯光的全精度线性颜色
+
+3D 灯光（`LightDoc`）与 `environment.hemisphere`（`HemisphereDoc`）在保留手写 CSS 颜色字符串（`color` / `skyColor` / `groundColor`）的同时，支持无 8 位 sRGB 量化的全精度 `float32` 线性 RGB 颜色：
+
+- **线性三元组字段**：`light.colorLinear: [r, g, b]`（与 `color` 互斥）、`hemisphere` 灯光上的 `light.groundColorLinear: [r, g, b]`（与 `groundColor` 互斥），以及 `environment.hemisphere.skyColorLinear` / `groundColorLinear`（分别与 `skyColor` / `groundColor` 互斥）。每个通道必须为有限非负数，且 YAML 序列长度必须为 3。
+- **CSS `color(srgb-linear r g b)`**：灯光与半球光的 CSS 颜色字符串也直接将 `color(srgb-linear ...)` 解析为 `float32` 线性通道，在 `scenemodel`、`lightbake` 与 glTF `KHR_lights_punctual` 导出中保持完整精度。

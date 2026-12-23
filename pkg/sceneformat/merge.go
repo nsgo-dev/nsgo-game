@@ -793,10 +793,12 @@ func (m *sceneMerger) mergeHemisphere(st *sideTracker, base, ours, theirs *Hemis
 	}
 	ctx := conflictCtx{scope: "scene"}
 	return &HemisphereDoc{
-		SkyColor:    mergeScalar(m, st, ctx, "environment.hemisphere.skyColor", b.SkyColor, ours.SkyColor, theirs.SkyColor),
-		GroundColor: mergeScalar(m, st, ctx, "environment.hemisphere.groundColor", b.GroundColor, ours.GroundColor, theirs.GroundColor),
-		Intensity:   mergePtr(m, st, ctx, "environment.hemisphere.intensity", b.Intensity, ours.Intensity, theirs.Intensity),
-		Up:          mergeScalar(m, st, ctx, "environment.hemisphere.up", b.Up, ours.Up, theirs.Up),
+		SkyColor:          mergeScalar(m, st, ctx, "environment.hemisphere.skyColor", b.SkyColor, ours.SkyColor, theirs.SkyColor),
+		SkyColorLinear:    mergePtr(m, st, ctx, "environment.hemisphere.skyColorLinear", b.SkyColorLinear, ours.SkyColorLinear, theirs.SkyColorLinear),
+		GroundColor:       mergeScalar(m, st, ctx, "environment.hemisphere.groundColor", b.GroundColor, ours.GroundColor, theirs.GroundColor),
+		GroundColorLinear: mergePtr(m, st, ctx, "environment.hemisphere.groundColorLinear", b.GroundColorLinear, ours.GroundColorLinear, theirs.GroundColorLinear),
+		Intensity:         mergePtr(m, st, ctx, "environment.hemisphere.intensity", b.Intensity, ours.Intensity, theirs.Intensity),
+		Up:                mergeScalar(m, st, ctx, "environment.hemisphere.up", b.Up, ours.Up, theirs.Up),
 	}
 }
 
@@ -2240,27 +2242,29 @@ func (m *sceneMerger) mergeLight(st *sideTracker, ctx conflictCtx, prefix string
 		b = &LightDoc{Kind: ours.Kind}
 	}
 	return &LightDoc{
-		Kind:        ours.Kind,
-		Color:       mergeScalar(m, st, ctx, prefix+".color", b.Color, ours.Color, theirs.Color),
-		GroundColor: mergeScalar(m, st, ctx, prefix+".groundColor", b.GroundColor, ours.GroundColor, theirs.GroundColor),
-		Temperature: mergePtr(m, st, ctx, prefix+".temperature", b.Temperature, ours.Temperature, theirs.Temperature),
-		Intensity:   mergePtr(m, st, ctx, prefix+".intensity", b.Intensity, ours.Intensity, theirs.Intensity),
-		Range:       mergeScalar(m, st, ctx, prefix+".range", b.Range, ours.Range, theirs.Range),
-		Size:        mergeScalar(m, st, ctx, prefix+".size", b.Size, ours.Size, theirs.Size),
-		Shape:       mergeScalar(m, st, ctx, prefix+".shape", b.Shape, ours.Shape, theirs.Shape),
-		TwoSided:    mergeScalar(m, st, ctx, prefix+".twoSided", b.TwoSided, ours.TwoSided, theirs.TwoSided),
-		Angle:       mergeScalar(m, st, ctx, prefix+".angle", b.Angle, ours.Angle, theirs.Angle),
-		Radius:      mergeScalar(m, st, ctx, prefix+".radius", b.Radius, ours.Radius, theirs.Radius),
-		Spread:      mergePtr(m, st, ctx, prefix+".spread", b.Spread, ours.Spread, theirs.Spread),
-		InnerCone:   mergeScalar(m, st, ctx, prefix+".innerCone", b.InnerCone, ours.InnerCone, theirs.InnerCone),
-		OuterCone:   mergePtr(m, st, ctx, prefix+".outerCone", b.OuterCone, ours.OuterCone, theirs.OuterCone),
-		Shadows:     mergeScalar(m, st, ctx, prefix+".shadows", b.Shadows, ours.Shadows, theirs.Shadows),
-		LightMask:   mergeScalar(m, st, ctx, prefix+".lightMask", b.LightMask, ours.LightMask, theirs.LightMask),
-		ShadowMask:  mergeScalar(m, st, ctx, prefix+".shadowMask", b.ShadowMask, ours.ShadowMask, theirs.ShadowMask),
-		Bake:        mergeScalar(m, st, ctx, prefix+".bake", b.Bake, ours.Bake, theirs.Bake),
-		Shadow:      mergeScalar(m, st, ctx, prefix+".shadow", b.Shadow, ours.Shadow, theirs.Shadow),
-		Fade:        mergeScalar(m, st, ctx, prefix+".fade", b.Fade, ours.Fade, theirs.Fade),
-		Projector:   mergeScalar(m, st, ctx, prefix+".projector", b.Projector, ours.Projector, theirs.Projector),
+		Kind:              ours.Kind,
+		Color:             mergeScalar(m, st, ctx, prefix+".color", b.Color, ours.Color, theirs.Color),
+		ColorLinear:       mergePtr(m, st, ctx, prefix+".colorLinear", b.ColorLinear, ours.ColorLinear, theirs.ColorLinear),
+		GroundColor:       mergeScalar(m, st, ctx, prefix+".groundColor", b.GroundColor, ours.GroundColor, theirs.GroundColor),
+		GroundColorLinear: mergePtr(m, st, ctx, prefix+".groundColorLinear", b.GroundColorLinear, ours.GroundColorLinear, theirs.GroundColorLinear),
+		Temperature:       mergePtr(m, st, ctx, prefix+".temperature", b.Temperature, ours.Temperature, theirs.Temperature),
+		Intensity:         mergePtr(m, st, ctx, prefix+".intensity", b.Intensity, ours.Intensity, theirs.Intensity),
+		Range:             mergeScalar(m, st, ctx, prefix+".range", b.Range, ours.Range, theirs.Range),
+		Size:              mergeScalar(m, st, ctx, prefix+".size", b.Size, ours.Size, theirs.Size),
+		Shape:             mergeScalar(m, st, ctx, prefix+".shape", b.Shape, ours.Shape, theirs.Shape),
+		TwoSided:          mergeScalar(m, st, ctx, prefix+".twoSided", b.TwoSided, ours.TwoSided, theirs.TwoSided),
+		Angle:             mergeScalar(m, st, ctx, prefix+".angle", b.Angle, ours.Angle, theirs.Angle),
+		Radius:            mergeScalar(m, st, ctx, prefix+".radius", b.Radius, ours.Radius, theirs.Radius),
+		Spread:            mergePtr(m, st, ctx, prefix+".spread", b.Spread, ours.Spread, theirs.Spread),
+		InnerCone:         mergeScalar(m, st, ctx, prefix+".innerCone", b.InnerCone, ours.InnerCone, theirs.InnerCone),
+		OuterCone:         mergePtr(m, st, ctx, prefix+".outerCone", b.OuterCone, ours.OuterCone, theirs.OuterCone),
+		Shadows:           mergeScalar(m, st, ctx, prefix+".shadows", b.Shadows, ours.Shadows, theirs.Shadows),
+		LightMask:         mergeScalar(m, st, ctx, prefix+".lightMask", b.LightMask, ours.LightMask, theirs.LightMask),
+		ShadowMask:        mergeScalar(m, st, ctx, prefix+".shadowMask", b.ShadowMask, ours.ShadowMask, theirs.ShadowMask),
+		Bake:              mergeScalar(m, st, ctx, prefix+".bake", b.Bake, ours.Bake, theirs.Bake),
+		Shadow:            mergeScalar(m, st, ctx, prefix+".shadow", b.Shadow, ours.Shadow, theirs.Shadow),
+		Fade:              mergeScalar(m, st, ctx, prefix+".fade", b.Fade, ours.Fade, theirs.Fade),
+		Projector:         mergeScalar(m, st, ctx, prefix+".projector", b.Projector, ours.Projector, theirs.Projector),
 	}
 }
 
@@ -4455,7 +4459,9 @@ func hemisphereEqual(a, b *HemisphereDoc) bool {
 		return a == b
 	}
 	return a.SkyColor == b.SkyColor &&
+		ptrEqual(a.SkyColorLinear, b.SkyColorLinear) &&
 		a.GroundColor == b.GroundColor &&
+		ptrEqual(a.GroundColorLinear, b.GroundColorLinear) &&
 		ptrEqual(a.Intensity, b.Intensity) &&
 		a.Up == b.Up
 }
@@ -4514,7 +4520,9 @@ func lightEqual(a, b *LightDoc) bool {
 	}
 	return a.Kind == b.Kind &&
 		a.Color == b.Color &&
+		ptrEqual(a.ColorLinear, b.ColorLinear) &&
 		a.GroundColor == b.GroundColor &&
+		ptrEqual(a.GroundColorLinear, b.GroundColorLinear) &&
 		ptrEqual(a.Temperature, b.Temperature) &&
 		ptrEqual(a.Intensity, b.Intensity) &&
 		a.Range == b.Range &&

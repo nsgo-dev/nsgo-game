@@ -39,3 +39,44 @@ func TestParseRefusesCurrentColor(t *testing.T) {
 		}
 	}
 }
+
+func TestParseLinearRGB(t *testing.T) {
+	got, err := csscolor.ParseLinearRGB("color(srgb-linear 0.8123 0.4417 0.1009)")
+	if err != nil {
+		t.Fatalf("ParseLinearRGB srgb-linear error = %v", err)
+	}
+	want := [3]float32{0.8123, 0.4417, 0.1009}
+	if got != want {
+		t.Fatalf("ParseLinearRGB srgb-linear = %v, want %v", got, want)
+	}
+
+	gotHDR, err := csscolor.ParseLinearRGB("  COLOR(SRGB-LINEAR 1.5 50% none / 0.8)  ")
+	if err != nil {
+		t.Fatalf("ParseLinearRGB HDR/percent/none error = %v", err)
+	}
+	if wantHDR := [3]float32{1.5, 0.5, 0}; gotHDR != wantHDR {
+		t.Fatalf("ParseLinearRGB HDR = %v, want %v", gotHDR, wantHDR)
+	}
+
+	gotWhite, err := csscolor.ParseLinearRGB("#ffffff")
+	if err != nil || gotWhite != [3]float32{1, 1, 1} {
+		t.Fatalf("ParseLinearRGB(#ffffff) = %v, %v; want [1 1 1], nil", gotWhite, err)
+	}
+
+	for _, bad := range []string{
+		"color(srgb-linear -0.1 0.5 0.5)",
+		"color(srgb-linear NaN 0.5 0.5)",
+		"color(srgb-linear Inf 0.5 0.5)",
+		"color(srgb-linear 0.5 0.5)",
+		"color(srgb-linear 0.5 0.5 0.5 0.5)",
+		"color(srgb-linear 0.5 0.5 0.5 / )",
+		"color(srgb-linear 0.5 0.5 0.5 / 1 / 1)",
+		"color(display-p3 0.5 0.5 0.5)",
+		"currentColor",
+		"not-a-color",
+	} {
+		if v, err := csscolor.ParseLinearRGB(bad); err == nil {
+			t.Fatalf("ParseLinearRGB(%q) = %v, nil; want error", bad, v)
+		}
+	}
+}

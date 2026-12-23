@@ -3308,12 +3308,30 @@
       "type": "object",
       "properties": {
         "skyColor": {
-          "description": "SkyColor is the CSS color for surfaces facing +Up (sRGB, converted to linear light when shaded); empty defaults to \"#ffffff\".",
+          "description": "SkyColor is the CSS color for surfaces facing +Up (sRGB converted to linear light when shaded, or color(srgb-linear r g b) for float32 linear precision); empty defaults to \"#ffffff\". Mutually exclusive with SkyColorLinear.",
           "type": "string"
         },
+        "skyColorLinear": {
+          "description": "SkyColorLinear is an optional full-precision linear RGB sky color [r, g, b], each channel finite and non-negative; mutually exclusive with SkyColor.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
         "groundColor": {
-          "description": "GroundColor is the CSS color for surfaces facing -Up (sRGB, converted to linear light when shaded); empty defaults to \"#2b2b2e\".",
+          "description": "GroundColor is the CSS color for surfaces facing -Up (sRGB converted to linear light when shaded, or color(srgb-linear r g b) for float32 linear precision); empty defaults to \"#2b2b2e\". Mutually exclusive with GroundColorLinear.",
           "type": "string"
+        },
+        "groundColorLinear": {
+          "description": "GroundColorLinear is an optional full-precision linear RGB ground color [r, g, b], each channel finite and non-negative; mutually exclusive with GroundColor.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
         },
         "intensity": {
           "description": "Intensity scales the hemisphere fill light; nil defaults to 1 when the hemisphere block is present. Must be finite and non-negative.",
@@ -4738,12 +4756,30 @@
           ]
         },
         "color": {
-          "description": "Color is an optional CSS color string parsed with core.ParseColor (sRGB, converted to linear light when shaded); empty defaults to white. On LightHemisphere it is the sky color.",
+          "description": "Color is an optional CSS color string (sRGB converted to linear light when shaded, or color(srgb-linear r g b) for float32 linear precision); empty defaults to white. Mutually exclusive with ColorLinear. On LightHemisphere it is the sky color.",
           "type": "string"
         },
+        "colorLinear": {
+          "description": "ColorLinear is an optional full-precision linear RGB light color [r, g, b], each channel finite and non-negative; mutually exclusive with Color. On LightHemisphere it is the sky color.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
         "groundColor": {
-          "description": "GroundColor is an optional CSS color string for the lower hemisphere of a LightHemisphere light; empty defaults to \"#2b2b2e\". Refused on other kinds.",
+          "description": "GroundColor is an optional CSS color string for the lower hemisphere of a LightHemisphere light (sRGB or color(srgb-linear r g b)); empty defaults to \"#2b2b2e\". Mutually exclusive with GroundColorLinear and refused on other kinds.",
           "type": "string"
+        },
+        "groundColorLinear": {
+          "description": "GroundColorLinear is an optional full-precision linear RGB lower-hemisphere color [r, g, b] for a LightHemisphere light, each channel finite and non-negative; mutually exclusive with GroundColor and refused on other kinds.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
         },
         "temperature": {
           "description": "Temperature is an optional blackbody color temperature in Kelvin, from 1000 to 40000, whose linear tint (render3d.BlackbodyColor, largest channel 1) multiplies Color; nil leaves the light untinted. Must be finite.",

@@ -114,10 +114,14 @@ const (
 type LightDoc struct {
 	// Kind selects LightDirectional ("directional"), LightPoint ("point"), LightSpot ("spot"), LightArea ("area") or LightHemisphere ("hemisphere").
 	Kind LightKind `yaml:"kind" schema:"required,enum=directional|point|spot|area|hemisphere"`
-	// Color is an optional CSS color string parsed with core.ParseColor (sRGB, converted to linear light when shaded); empty defaults to white. On LightHemisphere it is the sky color.
+	// Color is an optional CSS color string (sRGB converted to linear light when shaded, or color(srgb-linear r g b) for float32 linear precision); empty defaults to white. Mutually exclusive with ColorLinear. On LightHemisphere it is the sky color.
 	Color string `yaml:"color,omitempty"`
-	// GroundColor is an optional CSS color string for the lower hemisphere of a LightHemisphere light; empty defaults to "#2b2b2e". Refused on other kinds.
+	// ColorLinear is an optional full-precision linear RGB light color [r, g, b], each channel finite and non-negative; mutually exclusive with Color. On LightHemisphere it is the sky color.
+	ColorLinear *[3]float32 `yaml:"colorLinear,omitempty,flow"`
+	// GroundColor is an optional CSS color string for the lower hemisphere of a LightHemisphere light (sRGB or color(srgb-linear r g b)); empty defaults to "#2b2b2e". Mutually exclusive with GroundColorLinear and refused on other kinds.
 	GroundColor string `yaml:"groundColor,omitempty"`
+	// GroundColorLinear is an optional full-precision linear RGB lower-hemisphere color [r, g, b] for a LightHemisphere light, each channel finite and non-negative; mutually exclusive with GroundColor and refused on other kinds.
+	GroundColorLinear *[3]float32 `yaml:"groundColorLinear,omitempty,flow"`
 	// Temperature is an optional blackbody color temperature in Kelvin, from 1000 to 40000, whose linear tint (render3d.BlackbodyColor, largest channel 1) multiplies Color; nil leaves the light untinted. Must be finite.
 	Temperature *float32 `yaml:"temperature,omitempty" schema:"minimum=1000,maximum=40000"`
 	// Intensity scales the light's color; nil defaults to 1. Must be finite and non-negative. On area lights, intensity is the same total quantity as a point light's spread over the shape (radiance = intensity / area).
@@ -162,49 +166,53 @@ type LightDoc struct {
 // keep byte-identical YAML output.
 func (l LightDoc) MarshalYAML() (any, error) {
 	type lightDocYAML struct {
-		Kind        LightKind      `yaml:"kind"`
-		Color       string         `yaml:"color,omitempty"`
-		GroundColor string         `yaml:"groundColor,omitempty"`
-		Temperature *float32       `yaml:"temperature,omitempty"`
-		Intensity   *float32       `yaml:"intensity,omitempty"`
-		Range       float32        `yaml:"range,omitempty"`
-		Size        *[2]float32    `yaml:"size,omitempty,flow"`
-		Shape       AreaShape      `yaml:"shape,omitempty"`
-		TwoSided    bool           `yaml:"twoSided,omitempty"`
-		Angle       float32        `yaml:"angle,omitempty"`
-		Radius      float32        `yaml:"radius,omitempty"`
-		Spread      *float32       `yaml:"spread,omitempty"`
-		InnerCone   float32        `yaml:"innerCone,omitempty"`
-		OuterCone   *float32       `yaml:"outerCone,omitempty"`
-		Shadows     bool           `yaml:"shadows,omitempty"`
-		LightMask   uint32         `yaml:"lightMask,omitempty"`
-		ShadowMask  uint32         `yaml:"shadowMask,omitempty"`
-		Bake        string         `yaml:"bake,omitempty"`
-		Shadow      ShadowSettings `yaml:"shadow,omitempty"`
-		Fade        FadeSettings   `yaml:"fade,omitempty"`
-		Projector   string         `yaml:"projector,omitempty"`
+		Kind              LightKind      `yaml:"kind"`
+		Color             string         `yaml:"color,omitempty"`
+		ColorLinear       *[3]float32    `yaml:"colorLinear,omitempty,flow"`
+		GroundColor       string         `yaml:"groundColor,omitempty"`
+		GroundColorLinear *[3]float32    `yaml:"groundColorLinear,omitempty,flow"`
+		Temperature       *float32       `yaml:"temperature,omitempty"`
+		Intensity         *float32       `yaml:"intensity,omitempty"`
+		Range             float32        `yaml:"range,omitempty"`
+		Size              *[2]float32    `yaml:"size,omitempty,flow"`
+		Shape             AreaShape      `yaml:"shape,omitempty"`
+		TwoSided          bool           `yaml:"twoSided,omitempty"`
+		Angle             float32        `yaml:"angle,omitempty"`
+		Radius            float32        `yaml:"radius,omitempty"`
+		Spread            *float32       `yaml:"spread,omitempty"`
+		InnerCone         float32        `yaml:"innerCone,omitempty"`
+		OuterCone         *float32       `yaml:"outerCone,omitempty"`
+		Shadows           bool           `yaml:"shadows,omitempty"`
+		LightMask         uint32         `yaml:"lightMask,omitempty"`
+		ShadowMask        uint32         `yaml:"shadowMask,omitempty"`
+		Bake              string         `yaml:"bake,omitempty"`
+		Shadow            ShadowSettings `yaml:"shadow,omitempty"`
+		Fade              FadeSettings   `yaml:"fade,omitempty"`
+		Projector         string         `yaml:"projector,omitempty"`
 	}
 	out := lightDocYAML{
-		Kind:        l.Kind,
-		Color:       l.Color,
-		GroundColor: l.GroundColor,
-		Temperature: l.Temperature,
-		Intensity:   l.Intensity,
-		Range:       l.Range,
-		Shape:       l.Shape,
-		TwoSided:    l.TwoSided,
-		Angle:       l.Angle,
-		Radius:      l.Radius,
-		Spread:      l.Spread,
-		InnerCone:   l.InnerCone,
-		OuterCone:   l.OuterCone,
-		Shadows:     l.Shadows,
-		LightMask:   l.LightMask,
-		ShadowMask:  l.ShadowMask,
-		Bake:        l.Bake,
-		Shadow:      l.Shadow,
-		Fade:        l.Fade,
-		Projector:   l.Projector,
+		Kind:              l.Kind,
+		Color:             l.Color,
+		ColorLinear:       l.ColorLinear,
+		GroundColor:       l.GroundColor,
+		GroundColorLinear: l.GroundColorLinear,
+		Temperature:       l.Temperature,
+		Intensity:         l.Intensity,
+		Range:             l.Range,
+		Shape:             l.Shape,
+		TwoSided:          l.TwoSided,
+		Angle:             l.Angle,
+		Radius:            l.Radius,
+		Spread:            l.Spread,
+		InnerCone:         l.InnerCone,
+		OuterCone:         l.OuterCone,
+		Shadows:           l.Shadows,
+		LightMask:         l.LightMask,
+		ShadowMask:        l.ShadowMask,
+		Bake:              l.Bake,
+		Shadow:            l.Shadow,
+		Fade:              l.Fade,
+		Projector:         l.Projector,
 	}
 	if l.Size != ([2]float32{}) {
 		sz := l.Size
@@ -334,6 +342,8 @@ func (l *LightDoc) Clone() *LightDoc {
 		return nil
 	}
 	out := *l
+	out.ColorLinear = clonePtr(l.ColorLinear)
+	out.GroundColorLinear = clonePtr(l.GroundColorLinear)
 	out.Temperature = clonePtr(l.Temperature)
 	out.Intensity = clonePtr(l.Intensity)
 	out.OuterCone = clonePtr(l.OuterCone)
@@ -1106,10 +1116,14 @@ type ScreenEffectDoc struct {
 
 // HemisphereDoc configures a two-color sky/ground ambient fill light (EnvironmentDoc.Hemisphere).
 type HemisphereDoc struct {
-	// SkyColor is the CSS color for surfaces facing +Up (sRGB, converted to linear light when shaded); empty defaults to "#ffffff".
+	// SkyColor is the CSS color for surfaces facing +Up (sRGB converted to linear light when shaded, or color(srgb-linear r g b) for float32 linear precision); empty defaults to "#ffffff". Mutually exclusive with SkyColorLinear.
 	SkyColor string `yaml:"skyColor,omitempty"`
-	// GroundColor is the CSS color for surfaces facing -Up (sRGB, converted to linear light when shaded); empty defaults to "#2b2b2e".
+	// SkyColorLinear is an optional full-precision linear RGB sky color [r, g, b], each channel finite and non-negative; mutually exclusive with SkyColor.
+	SkyColorLinear *[3]float32 `yaml:"skyColorLinear,omitempty,flow"`
+	// GroundColor is the CSS color for surfaces facing -Up (sRGB converted to linear light when shaded, or color(srgb-linear r g b) for float32 linear precision); empty defaults to "#2b2b2e". Mutually exclusive with GroundColorLinear.
 	GroundColor string `yaml:"groundColor,omitempty"`
+	// GroundColorLinear is an optional full-precision linear RGB ground color [r, g, b], each channel finite and non-negative; mutually exclusive with GroundColor.
+	GroundColorLinear *[3]float32 `yaml:"groundColorLinear,omitempty,flow"`
 	// Intensity scales the hemisphere fill light; nil defaults to 1 when the hemisphere block is present. Must be finite and non-negative.
 	Intensity *float32 `yaml:"intensity,omitempty" schema:"minimum=0"`
 	// Up is the hemisphere sky axis; zero defaults to [0, 1, 0]. All components must be finite.
@@ -1119,15 +1133,19 @@ type HemisphereDoc struct {
 // MarshalYAML omits Up when zero and writes a non-zero Up in compact flow style ([x, y, z]).
 func (h HemisphereDoc) MarshalYAML() (any, error) {
 	type hemisphereDocYAML struct {
-		SkyColor    string      `yaml:"skyColor,omitempty"`
-		GroundColor string      `yaml:"groundColor,omitempty"`
-		Intensity   *float32    `yaml:"intensity,omitempty"`
-		Up          *[3]float32 `yaml:"up,omitempty,flow"`
+		SkyColor          string      `yaml:"skyColor,omitempty"`
+		SkyColorLinear    *[3]float32 `yaml:"skyColorLinear,omitempty,flow"`
+		GroundColor       string      `yaml:"groundColor,omitempty"`
+		GroundColorLinear *[3]float32 `yaml:"groundColorLinear,omitempty,flow"`
+		Intensity         *float32    `yaml:"intensity,omitempty"`
+		Up                *[3]float32 `yaml:"up,omitempty,flow"`
 	}
 	out := hemisphereDocYAML{
-		SkyColor:    h.SkyColor,
-		GroundColor: h.GroundColor,
-		Intensity:   h.Intensity,
+		SkyColor:          h.SkyColor,
+		SkyColorLinear:    h.SkyColorLinear,
+		GroundColor:       h.GroundColor,
+		GroundColorLinear: h.GroundColorLinear,
+		Intensity:         h.Intensity,
 	}
 	if h.Up != ([3]float32{}) {
 		v := h.Up
@@ -1177,6 +1195,8 @@ func (h *HemisphereDoc) Clone() *HemisphereDoc {
 		return nil
 	}
 	out := *h
+	out.SkyColorLinear = clonePtr(h.SkyColorLinear)
+	out.GroundColorLinear = clonePtr(h.GroundColorLinear)
 	out.Intensity = clonePtr(h.Intensity)
 	return &out
 }
@@ -1488,14 +1508,34 @@ func validateEnvironment(version int, env *EnvironmentDoc) error {
 	}
 	if env.Hemisphere != nil {
 		hp := at(ep, "hemisphere")
+		if env.Hemisphere.SkyColor != "" && env.Hemisphere.SkyColorLinear != nil {
+			return fieldErr(at(hp, "skyColorLinear"), "sceneformat: environment hemisphere cannot set both skyColor and skyColorLinear")
+		}
 		if env.Hemisphere.SkyColor != "" {
-			if _, err := csscolor.Parse(env.Hemisphere.SkyColor); err != nil {
+			if _, err := csscolor.ParseLinearRGB(env.Hemisphere.SkyColor); err != nil {
 				return fieldErr(at(hp, "skyColor"), "sceneformat: environment hemisphere skyColor %q: %w", env.Hemisphere.SkyColor, err)
 			}
 		}
+		if env.Hemisphere.SkyColorLinear != nil {
+			for i, v := range env.Hemisphere.SkyColorLinear {
+				if !isFinite(v) || v < 0 {
+					return fieldErr(at(hp, "skyColorLinear", strconv.Itoa(i)), "sceneformat: environment hemisphere skyColorLinear[%d] %v must be finite and non-negative", i, v)
+				}
+			}
+		}
+		if env.Hemisphere.GroundColor != "" && env.Hemisphere.GroundColorLinear != nil {
+			return fieldErr(at(hp, "groundColorLinear"), "sceneformat: environment hemisphere cannot set both groundColor and groundColorLinear")
+		}
 		if env.Hemisphere.GroundColor != "" {
-			if _, err := csscolor.Parse(env.Hemisphere.GroundColor); err != nil {
+			if _, err := csscolor.ParseLinearRGB(env.Hemisphere.GroundColor); err != nil {
 				return fieldErr(at(hp, "groundColor"), "sceneformat: environment hemisphere groundColor %q: %w", env.Hemisphere.GroundColor, err)
+			}
+		}
+		if env.Hemisphere.GroundColorLinear != nil {
+			for i, v := range env.Hemisphere.GroundColorLinear {
+				if !isFinite(v) || v < 0 {
+					return fieldErr(at(hp, "groundColorLinear", strconv.Itoa(i)), "sceneformat: environment hemisphere groundColorLinear[%d] %v must be finite and non-negative", i, v)
+				}
 			}
 		}
 		if env.Hemisphere.Intensity != nil && (!isFinite(*env.Hemisphere.Intensity) || *env.Hemisphere.Intensity < 0) {
@@ -1902,17 +1942,40 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 	default:
 		return fieldErr(at(lp, "kind"), "sceneformat: %s light kind %q is invalid (want directional, point, spot, area or hemisphere)", where, l.Kind)
 	}
+	if l.Color != "" && l.ColorLinear != nil {
+		return fieldErr(at(lp, "colorLinear"), "sceneformat: %s light cannot set both color and colorLinear", where)
+	}
 	if l.Color != "" {
-		if _, err := csscolor.Parse(l.Color); err != nil {
+		if _, err := csscolor.ParseLinearRGB(l.Color); err != nil {
 			return fieldErr(at(lp, "color"), "sceneformat: %s light color %q: %w", where, l.Color, err)
 		}
+	}
+	if l.ColorLinear != nil {
+		for i, v := range l.ColorLinear {
+			if !isFinite(v) || v < 0 {
+				return fieldErr(at(lp, "colorLinear", strconv.Itoa(i)), "sceneformat: %s light colorLinear[%d] %v must be finite and non-negative", where, i, v)
+			}
+		}
+	}
+	if l.GroundColor != "" && l.GroundColorLinear != nil {
+		return fieldErr(at(lp, "groundColorLinear"), "sceneformat: %s light cannot set both groundColor and groundColorLinear", where)
 	}
 	if l.GroundColor != "" {
 		if l.Kind != LightHemisphere {
 			return fieldErr(at(lp, "groundColor"), "sceneformat: %s %s light cannot set groundColor", where, l.Kind)
 		}
-		if _, err := csscolor.Parse(l.GroundColor); err != nil {
+		if _, err := csscolor.ParseLinearRGB(l.GroundColor); err != nil {
 			return fieldErr(at(lp, "groundColor"), "sceneformat: %s light groundColor %q: %w", where, l.GroundColor, err)
+		}
+	}
+	if l.GroundColorLinear != nil {
+		if l.Kind != LightHemisphere {
+			return fieldErr(at(lp, "groundColorLinear"), "sceneformat: %s %s light cannot set groundColorLinear", where, l.Kind)
+		}
+		for i, v := range l.GroundColorLinear {
+			if !isFinite(v) || v < 0 {
+				return fieldErr(at(lp, "groundColorLinear", strconv.Itoa(i)), "sceneformat: %s light groundColorLinear[%d] %v must be finite and non-negative", where, i, v)
+			}
 		}
 	}
 	if l.Temperature != nil && (!isFinite(*l.Temperature) || *l.Temperature < 1000 || *l.Temperature > 40000) {
