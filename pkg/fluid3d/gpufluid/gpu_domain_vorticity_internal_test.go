@@ -376,7 +376,8 @@ func testVorticityConfinementKernelMatchesReference(t *testing.T, sr probeRender
 	if maxDelta < 1e-3 {
 		t.Fatalf("confinement moved velocity by only %.3g, so the comparison proves nothing", maxDelta)
 	}
-	if maxErr > 1e-5 {
+	// Negated so a NaN, which max propagates, fails the check instead of passing it.
+	if !(maxErr <= 1e-5) {
 		t.Fatalf("max |GPU - reference| = %.3g, want <= 1e-5", maxErr)
 	}
 }

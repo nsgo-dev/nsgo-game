@@ -115,7 +115,8 @@ func TestSphereLightPenumbraMatchesGeometry(t *testing.T) {
 			}
 		}
 		// A share's standard error is at most 0.5 / sqrt(samples) = 0.016, and the reference render adds little to it.
-		if worst > 0.07 || math.Abs(sum/pixels) > 0.01 {
+		// Negated so a NaN, which max propagates, fails the check instead of passing it.
+		if !(worst <= 0.07) || math.Abs(sum/pixels) > 0.01 {
 			t.Errorf("radius %v, sheet %v: lit share is off by up to %.3f and by %.4f on average", c.radius, c.h, worst, sum/pixels)
 		}
 		// The 10%-90% width: the disk's share is 0.9 at 0.687 radii from the center.

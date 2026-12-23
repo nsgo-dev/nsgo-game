@@ -290,7 +290,8 @@ func TestBeatTimesStayWithinAMillisecondOfTheMap(t *testing.T) {
 		}
 	}
 	// The float64 error stays far inside the millisecond the acceptance allows, after hours of music.
-	if worst > 1e-6 {
+	// Negated so a NaN, which max propagates, fails the check instead of passing it.
+	if !(worst <= 1e-6) {
 		t.Fatalf("worst error %v s over %v s of music", worst, tm.Seconds(last))
 	}
 	t.Logf("worst error %.3g s over %.0f s of music", worst, tm.Seconds(last))

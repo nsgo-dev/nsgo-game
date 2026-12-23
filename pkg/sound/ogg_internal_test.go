@@ -72,7 +72,8 @@ func compareStreamToPCM(t *testing.T, data []byte, loop bool, loopStart, loopEnd
 			maxDiff = max(maxDiff, math.Abs(float64(got[i]-want[i])))
 		}
 	}
-	if maxDiff > 1e-6 {
+	// Negated so a NaN, which max propagates, fails the check instead of passing it.
+	if !(maxDiff <= 1e-6) {
 		t.Fatalf("streamed output differs from fully decoded output by %g", maxDiff)
 	}
 	if !loop && (!sp.endedUntracked(nil) || !pp.endedUntracked(nil)) {

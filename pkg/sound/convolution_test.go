@@ -549,7 +549,8 @@ func TestConvolutionZonesCrossfadeWithoutClicks(t *testing.T) {
 		if steadyHall == 0 || steadyCave == 0 {
 			t.Fatalf("channel %d is silent in a room", c)
 		}
-		if limit := 2 * max(steadyHall, steadyCave); crossfade > limit {
+		// Negated so a NaN, which max propagates, fails the check instead of passing it.
+		if limit := 2 * max(steadyHall, steadyCave); !(crossfade <= limit) {
 			t.Fatalf("channel %d crossfade peak second difference %.3g exceeds %.3g (hall %.3g, cave %.3g): the send stepped and clicked", c, crossfade, limit, steadyHall, steadyCave)
 		}
 	}

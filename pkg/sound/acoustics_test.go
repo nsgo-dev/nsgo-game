@@ -178,12 +178,7 @@ func TestPlayback3DWallOcclusionSmoothWithoutZipperClicks(t *testing.T) {
 		for f := 0; f < len(blockBuf); f += 2 {
 			dL := float32(math.Abs(float64(blockBuf[f] - prevL)))
 			dR := float32(math.Abs(float64(blockBuf[f+1] - prevR)))
-			if dL > maxStepJump {
-				maxStepJump = dL
-			}
-			if dR > maxStepJump {
-				maxStepJump = dR
-			}
+			maxStepJump = max(maxStepJump, dL, dR)
 			prevL, prevR = blockBuf[f], blockBuf[f+1]
 		}
 	}
@@ -194,7 +189,8 @@ func TestPlayback3DWallOcclusionSmoothWithoutZipperClicks(t *testing.T) {
 	if !(pb.CutoffHz() > 400 && pb.CutoffHz() < 650) {
 		t.Fatalf("occluded CutoffHz = %v, want ~500 Hz", pb.CutoffHz())
 	}
-	if maxStepJump > 0.45 {
+	// Negated so a NaN, which max propagates, fails the check instead of passing it.
+	if !(maxStepJump <= 0.45) {
 		t.Fatalf("detected potential zipper discontinuity during occlusion transition: max sample delta = %v", maxStepJump)
 	}
 	occludedBuf := renderBlocks(out, 8, 256, 2)
