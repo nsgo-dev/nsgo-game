@@ -24,6 +24,10 @@ type MorphTarget struct {
 	Positions []math3d.Vec3
 	Normals   []math3d.Vec3
 	Tangents  []math3d.Vec3
+	// TexCoords holds the target's TEXCOORD_n deltas at index n, with a nil entry for each lower set it does not move; it is nil when the target has no TEXCOORD_n.
+	TexCoords [][]math3d.Vec2
+	// Colors holds the target's COLOR_n deltas at index n as RGBA, a VEC3 delta leaving alpha unchanged (W 0), with a nil entry for each lower set it does not change; it is nil when the target has no COLOR_n.
+	Colors [][]math3d.Vec4
 }
 
 // Primitive holds decoded geometry attributes, indices, bounding volume,
