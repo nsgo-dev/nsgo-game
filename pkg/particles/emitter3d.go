@@ -3027,7 +3027,10 @@ func (e *Emitter3D) Bounds() (math3d.AABB, bool) {
 	}
 	if e.FixedBounds != nil {
 		fb := *e.FixedBounds
-		if !fb.Center.IsFinite() || !fb.Size.IsFinite() {
+		if !e.Position.IsFinite() || !fb.Center.IsFinite() || !fb.Size.IsFinite() {
+			return math3d.AABBEmpty(), false
+		}
+		if isBadFloat(e.Rotation.X) || isBadFloat(e.Rotation.Y) || isBadFloat(e.Rotation.Z) || isBadFloat(e.Rotation.W) {
 			return math3d.AABBEmpty(), false
 		}
 		half := math3d.Vec3{
@@ -3042,13 +3045,22 @@ func (e *Emitter3D) Bounds() (math3d.AABB, bool) {
 		rot := e.Rotation
 		if rot == (math3d.Quat{}) || rot.LenSq() < degenerateVec3LenSq {
 			rot = math3d.QuatIdentity()
+		} else {
+			rot = rot.Norm()
+		}
+		if isBadFloat(rot.X) || isBadFloat(rot.Y) || isBadFloat(rot.Z) || isBadFloat(rot.W) {
+			return math3d.AABBEmpty(), false
 		}
 		tr := math3d.Transform{
 			Pos:   e.Position,
-			Rot:   rot.Norm(),
+			Rot:   rot,
 			Scale: e.effectiveScale(),
 		}
-		return local.Transform(tr.ToMat4()), true
+		out := local.Transform(tr.ToMat4())
+		if !out.Min.IsFinite() || !out.Max.IsFinite() {
+			return math3d.AABBEmpty(), false
+		}
+		return out, true
 	}
 	out := math3d.AABBEmpty()
 	if e.count > 0 && !e.dynBounds.Empty() {
@@ -4278,6 +4290,9 @@ func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anch
 	if e.count == 0 {
 		e.dynBounds = math3d.AABBEmpty()
 		e.dynBoundsLocal = isLocal && !anchorLocal && len(e.anchorPos) == 0
+		if len(e.fadingTrails) == 0 {
+			e.trailBounds = math3d.AABBEmpty()
+		}
 	} else if isLocal && e.dynBoundsLocal && (anchorLocal || len(e.anchorPos) > 0) {
 		// Transition from pure-local bounds to world bounds when an anchored particle is added.
 		rot := e.Rotation

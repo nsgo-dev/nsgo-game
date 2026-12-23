@@ -304,3 +304,52 @@ func TestEmitter3DScaleDoublesShapeAndSize(t *testing.T) {
 		}
 	}
 }
+
+func TestEmitter3DZeroValueTrailBoundsAndNonFiniteFixedBounds(t *testing.T) {
+	// Zero-value &Emitter3D{} with Trail != nil must not pollute trailBounds with (0,0,0) on Emit before Step.
+	em := &particles.Emitter3D{
+		Position:     math3d.Vec3{X: 100, Y: 0, Z: 0},
+		MaxParticles: 4,
+		LifetimeMin:  time.Second,
+		LifetimeMax:  time.Second,
+		SizeMin:      0.2,
+		SizeMax:      0.2,
+		Trail: &particles.Trail3DConfig{
+			Mode:        particles.Trail3DRibbon,
+			MaxPoints:   8,
+			Lifetime:    time.Second,
+			MinDistance: 0.01,
+			Width:       0.2,
+		},
+		Seed: 5,
+	}
+	em.Emit(1, particles.EmitParams3D{})
+	b, ok := em.Bounds()
+	if !ok {
+		t.Fatal("expected valid bounds after Emit")
+	}
+	if b.Min.X < 90 {
+		t.Fatalf("zero-value Emitter3D trailBounds polluted with origin: bounds=[%v .. %v]", b.Min, b.Max)
+	}
+
+	// Non-finite Position or Rotation with FixedBounds must return (AABBEmpty, false).
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+	fb := &particles.Bounds3D{Center: math3d.Vec3Zero(), Size: math3d.Vec3{X: 2, Y: 2, Z: 2}}
+
+	eBadPos := particles.NewEmitter3D(particles.Emitter3DConfig{Bounds: fb})
+	eBadPos.Position = math3d.Vec3{X: nan}
+	if got, ok := eBadPos.Bounds(); ok || !got.Empty() {
+		t.Fatalf("NaN Position FixedBounds = (%v, %v), want empty/false", got, ok)
+	}
+	eBadPos.Position = math3d.Vec3{Y: inf}
+	if got, ok := eBadPos.Bounds(); ok || !got.Empty() {
+		t.Fatalf("Inf Position FixedBounds = (%v, %v), want empty/false", got, ok)
+	}
+
+	eBadRot := particles.NewEmitter3D(particles.Emitter3DConfig{Bounds: fb})
+	eBadRot.Rotation = math3d.Quat{X: nan, W: 1}
+	if got, ok := eBadRot.Bounds(); ok || !got.Empty() {
+		t.Fatalf("NaN Rotation FixedBounds = (%v, %v), want empty/false", got, ok)
+	}
+}

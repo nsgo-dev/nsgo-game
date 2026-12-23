@@ -1732,6 +1732,7 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 	}
 	if b != nil {
 		b.onStepParticles = r.stepSpawnedParticles
+		b.onStepParticlesOwner = r
 	}
 	return r, nil
 }
@@ -5501,6 +5502,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 	}
 	r.frameLights = lights
 	r.frameLocalLights = localLights
+	r.beginParticleFrame()
 	r.framePrepared = true
 	return nil
 }

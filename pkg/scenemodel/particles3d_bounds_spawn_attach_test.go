@@ -11,6 +11,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -521,5 +522,185 @@ seed: 77
 	var fe *sceneformat.FieldError
 	if !errors.As(err, &fe) || !strings.HasSuffix(strings.Join(fe.Path, "."), "particles3d.attach") {
 		t.Fatalf("unknown bone err = %v (fe=%v), want FieldError ending in particles3d.attach", err, fe)
+	}
+}
+
+func TestParticles3DMultiEyeOffscreenPause(t *testing.T) {
+	fsys := fstest.MapFS{
+		"fx/plume.particles3d.yaml": {Data: []byte(`version: 1
+rate: 100
+maxParticles: 128
+lifetimeMin: 2s
+lifetimeMax: 2s
+sizeMin: 0.5
+sizeMax: 0.5
+seed: 99
+`)},
+	}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{{
+				ID:   "plume",
+				PosZ: 50,
+				Particles3D: &sceneformat.Particles3DRef{
+					File:      "fx/plume.particles3d.yaml",
+					Autostart: true,
+					Offscreen: "pause",
+				},
+			}},
+		}},
+	}
+	built, err := Build(doc, scene3d.NewNode("root"), NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	r, _ := newTestSoftwareRenderer(t, built)
+	r.StepParticles(100 * time.Millisecond)
+
+	eyeVisible := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(60), 1, 0.1, 200)
+	eyeVisible.LookAt(math3d.Vec3{Z: 50}, math3d.Vec3Up())
+	eyeAway := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(60), 1, 0.1, 200)
+	eyeAway.LookAt(math3d.Vec3{Z: -50}, math3d.Vec3Up())
+
+	if err := r.PrepareSceneFrame(eyeVisible, eyeAway); err != nil {
+		t.Fatalf("PrepareSceneFrame: %v", err)
+	}
+	if _, err := r.PrepareEye(eyeVisible); err != nil {
+		t.Fatalf("PrepareEye(visible): %v", err)
+	}
+	if _, err := r.PrepareEye(eyeAway); err != nil {
+		t.Fatalf("PrepareEye(away): %v", err)
+	}
+	em := built.Emitter3D("plume")
+	if em.OffscreenCulled() {
+		t.Fatal("emitter visible in eye 1 must not be marked offscreen after eye 2")
+	}
+	before := em.Emitter.TotalCount()
+	r.StepParticles(100 * time.Millisecond)
+	if em.Emitter.TotalCount() <= before {
+		t.Fatalf("emitter visible in eye 1 should keep simulating (before=%d after=%d)", before, em.Emitter.TotalCount())
+	}
+}
+
+func TestParticles3DExternalNoWriteGPUFrustumCull(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers:  []sceneformat.LayerDoc{{Name: "world"}},
+	}
+	built, err := Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	r, _ := newTestSoftwareRenderer(t, built)
+
+	ext := particles.NewEmitter3D(particles.Emitter3DConfig{
+		Position:     math3d.Vec3{Z: 50},
+		MaxParticles: 16,
+		LifetimeMin:  time.Second,
+		SizeMin:      0.5,
+		SizeMax:      0.5,
+		Seed:         13,
+	})
+	ext.Emit(5, particles.EmitParams3D{})
+	r.SetParticles3D(ext)
+
+	// Prepare without writeGPU before any writeGPU Prepare (r.hasParticleFrustum == false): must still cull.
+	camAway := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(60), 1, 0.1, 200)
+	camAway.LookAt(math3d.Vec3{Z: -50}, math3d.Vec3Up())
+	r.plan.Stats = render3d.RenderStats{}
+	if err := r.prepareParticles(camAway, scene3d.LayerAll, false); err != nil {
+		t.Fatalf("prepareParticles(writeGPU=false): %v", err)
+	}
+	if r.plan.Stats.Particles != 0 {
+		t.Fatalf("writeGPU=false should frustum-cull behind-camera external emitter, got stats.Particles=%d", r.plan.Stats.Particles)
+	}
+
+	// Now prime r.particleFrustum facing +Z, then call writeGPU=false with camAway: must use camAway, not stale frustum.
+	camFacing := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(60), 1, 0.1, 200)
+	camFacing.LookAt(math3d.Vec3{Z: 50}, math3d.Vec3Up())
+	if _, err := r.PrepareScene(camFacing); err != nil {
+		t.Fatalf("PrepareScene(facing): %v", err)
+	}
+	r.plan.Stats = render3d.RenderStats{}
+	if err := r.prepareParticles(camAway, scene3d.LayerAll, false); err != nil {
+		t.Fatalf("prepareParticles(writeGPU=false after facing): %v", err)
+	}
+	if r.plan.Stats.Particles != 0 {
+		t.Fatalf("writeGPU=false used stale frustum: got stats.Particles=%d, want 0", r.plan.Stats.Particles)
+	}
+}
+
+func TestParticles3DCullMarginClampingAndNonBaseHandleFinish(t *testing.T) {
+	fsys := fstest.MapFS{
+		"fx/short.particles3d.yaml": {Data: []byte(`version: 1
+rate: 0
+maxParticles: 8
+lifetimeMin: 50ms
+lifetimeMax: 50ms
+sizeMin: 0.5
+sizeMax: 0.5
+bursts:
+  - time: 0s
+    count: 2
+seed: 3
+`)},
+	}
+
+	// 1) Negative / NaN / Inf CullMargin must clamp to 0 without producing NaN/empty AABB on empty-bounds fallback.
+	em := &Emitter3D{
+		Emitter: particles.NewEmitter3D(particles.Emitter3DConfig{Position: math3d.Vec3{Z: -5}}),
+	}
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(60), 1, 0.1, 100)
+	cam.LookAt(math3d.Vec3{Z: -10}, math3d.Vec3Up())
+	frustum := cam.Frustum()
+	for _, bad := range []float32{-10, float32(math.NaN()), float32(math.Inf(1))} {
+		em.CullMargin = bad
+		if !em.testVisibility(frustum) {
+			t.Fatalf("CullMargin=%v caused visible point at Z=-5 to fail testVisibility", bad)
+		}
+	}
+
+	// 2) Non-base handle added via Renderer.Add must run finish handling (Finished, OnFinishedFunc, OnFinished: hide).
+	baseDoc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "world"}}}
+	baseBuilt, err := Build(baseDoc, scene3d.NewNode("base"), NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build base: %v", err)
+	}
+	r, _ := newTestSoftwareRenderer(t, baseBuilt)
+
+	extraDoc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "extra_fx",
+				Particles3D: &sceneformat.Particles3DRef{
+					File:       "fx/short.particles3d.yaml",
+					Autostart:  true,
+					OnFinished: "hide",
+				},
+			}},
+		}},
+	}
+	extraBuilt, err := Build(extraDoc, scene3d.NewNode("extra"), NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build extra: %v", err)
+	}
+	if _, err := r.Add(extraBuilt); err != nil {
+		t.Fatalf("Renderer.Add: %v", err)
+	}
+	extraEm := extraBuilt.Emitter3D("extra_fx")
+	called := false
+	extraEm.OnFinishedFunc = func() { called = true }
+
+	r.StepParticles(10 * time.Millisecond)
+	_ = extraBuilt.StopEmitter("extra_fx")
+	for range 5 {
+		r.StepParticles(30 * time.Millisecond)
+	}
+	if !extraEm.Finished || !called || extraEm.Node.Visible {
+		t.Fatalf("non-base handle finish not run: finished=%v called=%v visible=%v", extraEm.Finished, called, extraEm.Node.Visible)
 	}
 }

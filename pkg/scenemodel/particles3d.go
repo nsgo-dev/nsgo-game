@@ -3,6 +3,7 @@ package scenemodel
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -193,6 +194,17 @@ func (b *builder) finalizeParticleAttachments() error {
 	return nil
 }
 
+func (em *Emitter3D) effectiveCullMargin() float32 {
+	if em == nil {
+		return 0
+	}
+	m := em.CullMargin
+	if !(m > 0) || math.IsInf(float64(m), 0) {
+		return 0
+	}
+	return m
+}
+
 // Bounds returns the emitter's world-space visibility bounding box expanded by CullMargin,
 // or (AABBEmpty, false) when the emitter has no fixed bounds and no live particles, trails, or child particles.
 func (em *Emitter3D) Bounds() (math3d.AABB, bool) {
@@ -203,8 +215,8 @@ func (em *Emitter3D) Bounds() (math3d.AABB, bool) {
 	if !ok {
 		return math3d.AABBEmpty(), false
 	}
-	if em.CullMargin > 0 {
-		pad := math3d.Vec3{X: em.CullMargin, Y: em.CullMargin, Z: em.CullMargin}
+	if m := em.effectiveCullMargin(); m > 0 {
+		pad := math3d.Vec3{X: m, Y: m, Z: m}
 		b.Min = b.Min.Sub(pad)
 		b.Max = b.Max.Add(pad)
 	}
@@ -233,7 +245,8 @@ func (em *Emitter3D) testVisibility(frustum math3d.Frustum) bool {
 	b, ok := em.Bounds()
 	if !ok {
 		p := em.Emitter.Position
-		pad := math3d.Vec3{X: em.CullMargin, Y: em.CullMargin, Z: em.CullMargin}
+		m := em.effectiveCullMargin()
+		pad := math3d.Vec3{X: m, Y: m, Z: m}
 		b = math3d.AABB{Min: p.Sub(pad), Max: p.Add(pad)}
 	}
 	return frustum.IntersectsAABB(b)
@@ -271,56 +284,52 @@ func (b *Built) StepParticles(dt time.Duration) {
 	}
 }
 
+func stepEmitter3D(em *Emitter3D, dt time.Duration) (keep bool) {
+	if em == nil || em.Emitter == nil || em.Finished {
+		return true
+	}
+	em.applyTransform()
+	if em.Offscreen == "pause" && em.offscreen {
+		return true
+	}
+	if em.Running {
+		em.Emitter.Step(dt)
+		return true
+	}
+	if em.Emitter.Active() {
+		em.Emitter.Advance(dt)
+	}
+	if em.started && !em.Emitter.Active() {
+		em.Finished = true
+		if em.OnFinishedFunc != nil {
+			em.OnFinishedFunc()
+		}
+		if !em.Finished {
+			return true
+		}
+		switch em.OnFinished {
+		case "hide", "disable":
+			if em.Node != nil {
+				em.Node.Visible = false
+			}
+		case "destroy":
+			if em.Node != nil {
+				em.Node.Visible = false
+			}
+			return false
+		}
+	}
+	return true
+}
+
 func (b *Built) stepSceneParticles(dt time.Duration) {
 	if b == nil || dt <= 0 {
 		return
 	}
 	write := 0
 	for _, em := range b.Emitters3D {
-		if em == nil || em.Emitter == nil {
-			b.Emitters3D[write] = em
-			write++
+		if !stepEmitter3D(em, dt) {
 			continue
-		}
-		if em.Finished {
-			b.Emitters3D[write] = em
-			write++
-			continue
-		}
-		em.applyTransform()
-		if em.Offscreen == "pause" && em.offscreen {
-			b.Emitters3D[write] = em
-			write++
-			continue
-		}
-		if em.Running {
-			em.Emitter.Step(dt)
-		} else {
-			if em.Emitter.Active() {
-				em.Emitter.Advance(dt)
-			}
-			if em.started && !em.Emitter.Active() {
-				em.Finished = true
-				if em.OnFinishedFunc != nil {
-					em.OnFinishedFunc()
-				}
-				if !em.Finished {
-					b.Emitters3D[write] = em
-					write++
-					continue
-				}
-				switch em.OnFinished {
-				case "hide", "disable":
-					if em.Node != nil {
-						em.Node.Visible = false
-					}
-				case "destroy":
-					if em.Node != nil {
-						em.Node.Visible = false
-					}
-					continue
-				}
-			}
 		}
 		b.Emitters3D[write] = em
 		write++

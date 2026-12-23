@@ -1173,7 +1173,8 @@ type Built struct {
 	// dataLayers holds the data-layer states of a scene that declares SceneDoc.DataLayers, or nil.
 	dataLayers *dataLayers
 	// onStepParticles is optionally set by a Renderer bound to this Built so Built.StepParticles also steps fire-and-forget spawned emitters.
-	onStepParticles func(time.Duration)
+	onStepParticles      func(time.Duration)
+	onStepParticlesOwner *Renderer
 }
 
 // Build builds doc's layers and objects into a 3D node tree under parent, as sceneformat.BuildNodes3D does, and gives every object that names a look its geometry and material:
