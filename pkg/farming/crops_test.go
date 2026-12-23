@@ -112,6 +112,19 @@ func TestParseCropsRefusesInvalidDocuments(t *testing.T) {
 	}
 }
 
+func TestParseCropsReportsDocumentWithoutContentAsEmpty(t *testing.T) {
+	for _, doc := range []string{"", "\n  \n", farming.CropsSchemaComment + "\n", "# Crops of the valley.\n\n# More to come.\n"} {
+		_, err := farming.ParseCrops([]byte(doc))
+		if !errors.Is(err, farming.ErrInvalidCrop) {
+			t.Fatalf("ParseCrops(%q) = %v, want ErrInvalidCrop", doc, err)
+		}
+		le, ok := loaderr.As(err)
+		if !ok || le.Line != 1 || !strings.Contains(le.Problem, "empty crops document") {
+			t.Fatalf("ParseCrops(%q) = %v, want an empty-document error at line 1", doc, err)
+		}
+	}
+}
+
 func TestEncodeCropsRoundTripsAndRefusesInvalidBooks(t *testing.T) {
 	book, err := farming.ParseCrops([]byte(twoCrops))
 	if err != nil {

@@ -35,15 +35,16 @@ type CropBook struct {
 
 // ParseCrops decodes and validates one versioned crops YAML document. Unknown fields and trailing YAML documents are refused. Errors are *loaderr.Error values naming the field and line at fault; validation errors wrap [ErrInvalidCrop].
 func ParseCrops(data []byte) (*CropBook, error) {
-	if len(bytes.TrimSpace(data)) == 0 {
-		e := loaderr.Errorf("", fixCrops, "%w: empty crops document", ErrInvalidCrop)
-		e.Line = 1
-		return nil, e
-	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	var b CropBook
 	if err := dec.Decode(&b); err != nil {
+		if err == io.EOF {
+			// A file of only blank lines and comments, such as just the schema modeline, holds no document.
+			e := loaderr.Errorf("", fixCrops, "%w: empty crops document", ErrInvalidCrop)
+			e.Line = 1
+			return nil, e
+		}
 		return nil, loaderr.Locate(err, "", data, fixCrops)
 	}
 	var extra any
