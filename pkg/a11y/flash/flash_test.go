@@ -366,6 +366,28 @@ func TestLoopingCountsAcrossTheSeam(t *testing.T) {
 	}
 }
 
+func TestLoopingFrameStatsMarkEveryFrameOfARunCoveringThePlay(t *testing.T) {
+	// two frames at 10 fps, looped: the failing run covers both frames and ends back at frame 0
+	a, err := New(Options{Loop: true, FrameStats: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []color.NRGBA{black, white} {
+		if err := a.AddFor(flashFrame(8, 8, c, c, image.Rectangle{}), 0.1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := a.Report()
+	if r.OK() || len(r.FrameStats) != 2 {
+		t.Fatalf("looped: %+v", r)
+	}
+	for i, st := range r.FrameStats {
+		if !st.FlashFail {
+			t.Errorf("frame %d not marked failing: %+v", i, st)
+		}
+	}
+}
+
 func TestTransparentPixelsShowTheBackground(t *testing.T) {
 	clear := color.NRGBA{}
 	frames := strobe(5, 2, black, clear, full)
