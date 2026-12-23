@@ -792,6 +792,9 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			// The fiber scatters glossily, toward the viewer's side of it or through it, for the ray flags and the light-path limits; the new ray starts its own segment, sampled at a density.
 			passed, shadowed = 0, false
 			fn := hv.front.vec3()
+			if rt.links != nil {
+				link.scatterFiber(hv.layer, fn)
+			}
 			query.leaves(false, next.Dir, fn)
 			if ps != nil {
 				kind := scatterKind(false, next.Dir, fn)

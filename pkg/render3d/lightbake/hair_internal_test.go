@@ -664,6 +664,33 @@ func TestFiberSeenWithRayFlags(t *testing.T) {
 	}
 }
 
+// TestFiberLightAndShadowMasks checks that a light's LightMask and ShadowMask match a fur traced as fibers by its layer: a light that leaves the fur's layer out does not light the fiber, and a shadow mask that leaves it out lets the light past the fiber onto the backdrop, while one that holds it keeps the shadow.
+func TestFiberLightAndShadowMasks(t *testing.T) {
+	const furLayer = 1 << 1
+	backdrop := StaticMesh{Object: "backdrop", Mesh: cameraQuad(3), World: math3d.Translate(math3d.Vec3{Z: -1}), Material: Material{BaseColor: math3d.Vec3One()}}
+	render := func(lightMask, shadowMask uint32, meshes []StaticMesh, bounces int) *CameraImage {
+		scene := fiberScene(math3d.Vec3One())
+		scene.furs[0].layer = furLayer
+		scene.Meshes = meshes
+		scene.Lights = []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{X: -1, Z: -1}.Norm(), Color: math3d.Vec3One(), Intensity: 1, LightMask: lightMask, ShadowMask: shadowMask}}
+		return renderHair(t, scene, CameraRenderOptions{Width: 32, Height: 4, Samples: 16, Bounces: bounces})
+	}
+	if lit := meanPix(render(0, 0, nil, 0)).Y; !(lit > 1e-3) {
+		t.Fatalf("an unmasked light gives the fiber %v", lit)
+	}
+	if m := meanPix(render(1, 0, nil, 0)).Y; m != 0 {
+		t.Errorf("a light that leaves the fur's layer out gives the fiber %v, want 0", m)
+	}
+	// The slanted light throws the fiber's shadow onto the backdrop beside it, where the camera sees it.
+	all, past := meanPix(render(0, 0, []StaticMesh{backdrop}, 0)).Y, meanPix(render(0, 1, []StaticMesh{backdrop}, 0)).Y
+	if !(past > all+0.02) {
+		t.Errorf("a shadow mask that leaves the fur out averages %v, one with every caster %v; want the backdrop lit past the fiber", past, all)
+	}
+	if kept := meanPix(render(0, 1|furLayer, []StaticMesh{backdrop}, 0)).Y; absDiff32(kept, all) > 0.01 {
+		t.Errorf("a shadow mask that holds the fur's layer averages %v, one with every caster %v; want the same shadow", kept, all)
+	}
+}
+
 // TestHairThroughGlass checks that a strand behind a pane gets the light the pane lets through, with and without caustics, which hair does not gather, and that hair stops shadow rays on their way through glass.
 func TestHairThroughGlass(t *testing.T) {
 	pane := StaticMesh{Object: "pane", Mesh: cameraQuad(3), World: math3d.Translate(math3d.Vec3{Z: -2}), Material: Material{BaseColor: math3d.Vec3One(), Transmission: 1, IOR: 1.5, DoubleSided: true}}

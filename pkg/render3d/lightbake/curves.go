@@ -14,11 +14,13 @@ type strandCurves struct {
 	world     math3d.Mat4
 	root, tip math3d.Vec3
 	shadow    render3d.ShadowMode
+	// layer is the fur's effective render layer, which light and shadow masks match as they match a mesh's.
+	layer uint32
 }
 
 // furCurves returns f's strands as curves, colored like furRibbons colors the ribbons: from f.RootColor to f.TipColor, times the object's color.
 func furCurves(f *scenemodel.Fur) strandCurves {
-	c := strandCurves{strands: f.Strands, world: f.Node.WorldMatrix(), root: f.RootColor, tip: f.TipColor, shadow: f.Shadow}
+	c := strandCurves{strands: f.Strands, world: f.Node.WorldMatrix(), root: f.RootColor, tip: f.TipColor, shadow: f.Shadow, layer: render3d.EffectiveLayer(f.Node.Layer)}
 	if oc, ok := f.ObjectColor(); ok {
 		c.root, c.tip = mulVec3(c.root, oc), mulVec3(c.tip, oc)
 	}
@@ -229,8 +231,8 @@ func (p *curvePiece) intersectRibbon(o, d vec3d) (float64, bool) {
 	return pa.add(ba.scale(u)).dot(d), true
 }
 
-// trace returns the index of the first piece ray meets within [tMin, tMax] and its distance, or -1; with anyHit the first found will do. shadowView sees the fur shadow rays see, and otherwise what camera and bounce rays see. The strand the ray says it leaves is passed through for the distance it says.
-func (s *curveSet) trace(ray Ray, tMin, tMax float32, shadowView, anyHit bool) (int, float32) {
+// trace returns the index of the first piece ray meets within [tMin, tMax] and its distance, or -1; with anyHit the first found will do. shadowView sees the fur shadow rays see, and otherwise what camera and bounce rays see; a nonzero layers sees only the furs on those layers. The strand the ray says it leaves is passed through for the distance it says.
+func (s *curveSet) trace(ray Ray, tMin, tMax float32, shadowView, anyHit bool, layers uint32) (int, float32) {
 	length := toVec3d(ray.Dir).length()
 	if !(length > 0) {
 		return -1, 0
@@ -249,7 +251,7 @@ func (s *curveSet) trace(ray Ray, tMin, tMax float32, shadowView, anyHit bool) (
 		if n.triCount > 0 {
 			for i := int(n.leftFirst); i < int(n.leftFirst+n.triCount); i++ {
 				p := &s.pieces[i]
-				if shadow := s.furs[p.fur].shadow; shadowView && !shadow.CastsShadow() || !shadowView && !shadow.DrawsMain() {
+				if f := &s.furs[p.fur]; shadowView && !f.shadow.CastsShadow() || !shadowView && !f.shadow.DrawsMain() || layers != 0 && f.layer&layers == 0 {
 					continue
 				}
 				var dist float64
@@ -295,11 +297,16 @@ func (s *curveSet) nearest(ray Ray, tMin, tMax float32, shadowView bool, hit Hit
 	if ok {
 		tMax = hit.T
 	}
-	i, t := s.trace(ray, tMin, tMax, shadowView, false)
+	i, t := s.trace(ray, tMin, tMax, shadowView, false, 0)
 	if i < 0 {
 		return hit, ok
 	}
-	return Hit{T: t, TriIdx: -1, MatIdx: -1, Pos: ray.Origin.Add(ray.Dir.Scale(t)), curve: int32(i) + 1}, true
+	return s.hit(ray, i, t), true
+}
+
+// hit is the Hit of ray on piece i at distance t.
+func (s *curveSet) hit(ray Ray, i int, t float32) Hit {
+	return Hit{T: t, TriIdx: -1, MatIdx: -1, Pos: ray.Origin.Add(ray.Dir.Scale(t)), curve: int32(i) + 1}
 }
 
 // shadowFlagged reports whether camera and shadow rays see s differently (see BVH.shadowFlagged).

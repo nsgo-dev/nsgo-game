@@ -59,6 +59,15 @@ func newLightLinks(scene *Scene) *lightLinks {
 				k.shadows = true
 			}
 		}
+		for f := range scene.furs {
+			// Furs traced as fibers are lit and cast shadows by their layer too.
+			layer := scene.furs[f].layer
+			linked = linked || !render3d.LightMatchesLayer(l.LightMask, layer)
+			if !render3d.LightMatchesLayer(l.ShadowMask, layer) {
+				k.lights[i].blockers = l.ShadowMask
+				k.shadows = true
+			}
+		}
 	}
 	if !linked && !k.shadows {
 		return nil
@@ -172,6 +181,12 @@ func (b *BVH) intersectLayers(ray Ray, tMin, tMax float32, layers []uint32, mask
 			}
 		}
 	}
+	if b.curves != nil && !(first && bestTri >= 0) {
+		// Furs traced as fibers block the light when their layer is in mask, as meshes do.
+		if i, t := b.curves.trace(ray, tMin, bestT, true, first, mask); i >= 0 {
+			return b.curves.hit(ray, i, t), true
+		}
+	}
 	if bestTri < 0 {
 		return Hit{}, false
 	}
@@ -196,6 +211,11 @@ type linkPath struct {
 // scatter records the surface at hit, which the path is about to leave.
 func (p *linkPath) scatter(hit *Hit, inside bool) {
 	p.layer, p.shadowLayer, p.out, p.inside = p.links.layer(hit.MatIdx), p.links.shadowLayer(hit.MatIdx), hit.FaceNormal, inside
+}
+
+// scatterFiber records a hair fiber on layer, which the path is about to leave, out being the side of it the path came from.
+func (p *linkPath) scatterFiber(layer uint32, out math3d.Vec3) {
+	p.layer, p.out, p.inside = layer, out, false
 }
 
 // leave records the direction dir the path left that surface in, sampled at density pdf, or 0 when light sampling could not have produced it.
