@@ -812,8 +812,10 @@ fn csm_sample_cascade(idx: i32, world_pos: vec3<f32>, world_normal: vec3<f32>, n
 	let cmp_depth = clamp(ndc.z - bias, 0.0, 1.0);
 
 	let texel = csm.atlas_params.xy;
-	let uv_min = rect.xy + texel * 0.501;
-	let uv_max = rect.xy + rect.zw - texel * 0.501;
+	let atlas_dim = max(vec2<f32>(textureDimensions(csm_shadow_map)), vec2<f32>(1.0, 1.0));
+	let pad = min(max(texel, vec2<f32>(1.0, 1.0) / atlas_dim) * 0.501, rect.zw * 0.5);
+	let uv_min = rect.xy + pad;
+	let uv_max = rect.xy + rect.zw - pad;
 	let base_uv = rect.xy + local_uv * rect.zw;
 	let filter_mode = csm.atlas_params.z;
 
@@ -1137,13 +1139,17 @@ func evaluateCSMCascade(frame *CSMFrame, atlas CSMDepthAtlas, idx int, worldPos,
 	cmpDepth := math3d.Clamp(ndcZ-bias, 0, 1)
 
 	spacing := frame.Config.pcfSpacing()
-	texelU := spacing / float32(max(int(frame.AtlasWidth), 1))
-	texelV := spacing / float32(max(int(frame.AtlasHeight), 1))
+	invAtlasW := 1.0 / float32(max(int(frame.AtlasWidth), 1))
+	invAtlasH := 1.0 / float32(max(int(frame.AtlasHeight), 1))
+	texelU := spacing * invAtlasW
+	texelV := spacing * invAtlasH
 	rect := c.AtlasRect
-	uvMinU := rect.X + texelU*0.501
-	uvMinV := rect.Y + texelV*0.501
-	uvMaxU := rect.X + rect.Z - texelU*0.501
-	uvMaxV := rect.Y + rect.W - texelV*0.501
+	padU := min(max(texelU, invAtlasW)*0.501, rect.Z*0.5)
+	padV := min(max(texelV, invAtlasH)*0.501, rect.W*0.5)
+	uvMinU := rect.X + padU
+	uvMinV := rect.Y + padV
+	uvMaxU := rect.X + rect.Z - padU
+	uvMaxV := rect.Y + rect.W - padV
 	baseU := rect.X + localU*rect.Z
 	baseV := rect.Y + localV*rect.W
 

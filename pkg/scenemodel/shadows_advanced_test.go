@@ -7,6 +7,7 @@ import (
 	"testing/fstest"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
@@ -477,8 +478,107 @@ func TestAdvancedShadowShadersRespectWebGPUBudgetsAndOrder(t *testing.T) {
 		transSrc := transmissiveShaderWGSLFor(false, false)
 		checkVariant(t, "transmissive/"+m.label, transSrc, m.vsm, m.colored, m.decals, m.drop)
 
-		// 4. Toon.
+		// 4. Toon & MToon.
 		toonSrc := toonShaderWGSL(false, false, false)
 		checkVariant(t, "toon/"+m.label, toonSrc, m.vsm, m.colored, m.decals, m.drop)
+		mtoonSrc := mtoonShaderWGSL(false, false, true)
+		checkVariant(t, "mtoon/"+m.label, mtoonSrc, m.vsm, m.colored, m.decals, m.drop)
+
+		// 5. Terrain (lit).
+		terrSrc, _ := terrainShaderWGSLFor(ShadingLit, false, false)
+		if m.decals {
+			if terrSrc, err = withSceneDecalsTerrainWGSL(terrSrc); err != nil {
+				t.Fatalf("withSceneDecalsTerrainWGSL: %v", err)
+			}
+		}
+		checkVariant(t, "terrain/"+m.label, terrSrc, m.vsm, m.colored, false, m.drop)
+
+		// 6. Per-material aux (lit & unlit).
+		auxLitSrc, _, _, _ := sceneShaders(ShadingLit, false, false, true)
+		checkVariant(t, "perMatAux-lit/"+m.label, auxLitSrc, m.vsm, m.colored, m.decals, m.drop)
+		auxUnlitSrc, _, _, _ := sceneShaders(ShadingUnlit, false, false, true)
+		checkVariant(t, "perMatAux-unlit/"+m.label, auxUnlitSrc, m.vsm, m.colored, false, m.drop)
+	}
+}
+
+func TestRendererVSMDryRunSoftnessResetAndPerMatAux(t *testing.T) {
+	const sceneYAML = `version: 4
+name: VSMDryRun
+layers:
+  - name: world
+    objects:
+      - id: sun
+        rotX: -1.5707963
+        light:
+          kind: directional
+          intensity: 3
+          shadows: true
+          shadow: {filter: vsm, softness: 3, colored: true}
+      - id: floor
+        scaleX: 10
+        scaleZ: 10
+        mesh: plane
+      - id: box
+        "y": 1
+        mesh: box
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sr := gpu.NewSoftwareRenderer(64, 64, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	r, err := NewRenderer(nil, dev, built, RendererOptions{ShadowResolution: 64})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 7, Z: 0.01}, math3d.DegToRad(50), 1, 0.5, 25)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3{Z: -1})
+
+	// Dry run must report Directional shadow active with positive extent without GPU writes.
+	if _, err := r.prepareScene(cam, false); err != nil {
+		t.Fatalf("prepareScene(dry): %v", err)
+	}
+	dryInfo := r.ShadowInfo()
+	if !dryInfo.Directional.Active || dryInfo.Directional.Extent <= 0 {
+		t.Fatalf("prepareScene(dry) ShadowInfo.Directional = %+v, want Active=true Extent>0", dryInfo.Directional)
+	}
+
+	// Real prepare sets blur radius to Softness=3, then resetting Softness=0 must restore default (1.5).
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene(softness=3): %v", err)
+	}
+	if got := r.vsmShadow.BlurRadius(); got != 3 {
+		t.Fatalf("vsmShadow.BlurRadius() = %v, want 3", got)
+	}
+	built.Lights[0].Doc.Shadow.Softness = 0
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene(softness=0): %v", err)
+	}
+	wantDefault := render3d.DefaultVSMShadowConfig().BlurRadius
+	if got := r.vsmShadow.BlurRadius(); got != wantDefault {
+		t.Fatalf("vsmShadow.BlurRadius() after reset to 0 = %v, want default %v", got, wantDefault)
+	}
+
+	// perMatAuxPipelineFor must compile lit and unlit pipelines compatible with VSM + colored shadows Group 1 layout.
+	for _, sh := range []Shading{ShadingLit, ShadingUnlit} {
+		p := r.perMatAuxPipelineFor(perMatAuxPipeKey{
+			shading: sh,
+			pipe: perMatPipeKey{
+				colorFmt: gpu.FormatRGBA8Unorm,
+				depthFmt: gpu.FormatDepth24Plus,
+			},
+		})
+		if p == nil || !p.Valid() {
+			t.Fatalf("perMatAuxPipelineFor(%v) returned invalid pipeline under VSM+colored shadows", sh)
+		}
 	}
 }

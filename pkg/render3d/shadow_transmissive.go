@@ -544,7 +544,9 @@ func (m *TransmissiveShadowMap) BeginPass(dev *gpu.Device, target ShadowPassTarg
 			ClearColor: core.RGBA(0xffffff, 1.0),
 		}},
 	}
-	useDepth := opaqueDepth != nil && opaqueDepth.Valid() && opaqueDepth.Desc().Width == m.resolution && opaqueDepth.Desc().Height == m.resolution
+	useDepth := opaqueDepth != nil && opaqueDepth.Valid() &&
+		opaqueDepth.Desc().Format == gpu.FormatDepth32Float &&
+		opaqueDepth.Desc().Width == m.resolution && opaqueDepth.Desc().Height == m.resolution
 	if useDepth {
 		desc.DepthStencil = &gpu.DepthStencilAttachment{
 			Texture:      opaqueDepth,

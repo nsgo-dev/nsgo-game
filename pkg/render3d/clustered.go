@@ -2799,12 +2799,12 @@ type ClusteredLightSystem struct {
 	rigBuf        *gpu.Buffer // binding 0: LightRig uniform
 	cookies       *spotCookieAtlas
 	paramsBuf     *gpu.Buffer // binding 3: clustered ClusterParams uniform, or fallback FallbackLightUniform
-	lightsBuf   *gpu.Buffer // clustered only, binding 4: storage array<ClusterLightGPU>
-	cellsBuf    *gpu.Buffer // clustered only, binding 5: storage array<vec4<u32>>
-	indicesBuf  *gpu.Buffer // clustered only, binding 6: storage array<u32>
-	fallbackDst []ClusterLight
-	fallbackTmp []scoredClusterLight
-	lastStats   ClusterStats
+	lightsBuf     *gpu.Buffer // clustered only, binding 4: storage array<ClusterLightGPU>
+	cellsBuf      *gpu.Buffer // clustered only, binding 5: storage array<vec4<u32>>
+	indicesBuf    *gpu.Buffer // clustered only, binding 6: storage array<u32>
+	fallbackDst   []ClusterLight
+	fallbackTmp   []scoredClusterLight
+	lastStats     ClusterStats
 
 	// Reusable CPU upload scratch buffers (zero steady-state allocations).
 	rigBytes     [LightUniformSize]byte

@@ -510,3 +510,92 @@ func TestTransmissiveShadowMapColoredGlassAndLifecycle(t *testing.T) {
 		t.Fatalf("NewTransmissiveShadowMap(nil dev) = %v, want gpu.ErrDeviceLost", err)
 	}
 }
+
+func TestTransmissiveShadowMapBeginPassRejectsNonDepth32Float(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(64, 64, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	cfg := render3d.DefaultTransmissiveShadowConfig()
+	cfg.Resolution = 64
+	tsm, err := render3d.NewTransmissiveShadowMap(nil, dev, cfg)
+	if err != nil {
+		t.Fatalf("NewTransmissiveShadowMap: %v", err)
+	}
+	defer func() { _ = tsm.Close() }()
+
+	depth24RT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "depth24",
+		Width:       64,
+		Height:      64,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderTarget(Depth24Plus): %v", err)
+	}
+	defer func() { _ = depth24RT.Close() }()
+
+	dCfg := render3d.DefaultDirectionalShadowConfig()
+	dCfg.Direction = math3d.Vec3{Y: -1}
+	lvp, err := dCfg.LightViewProj()
+	if err != nil {
+		t.Fatalf("LightViewProj: %v", err)
+	}
+	tsm.Update(dev, lvp, 1.0)
+	paneMesh := localShadowUpload(t, nil, dev, "pane", localShadowTestBoxMesh(math3d.Vec3Zero(), math3d.Vec3{X: 1, Y: 0.05, Z: 1}), false)
+
+	// Passing a FormatDepth24Plus texture must fall back to the no-depth pipeline instead of failing render-pass format validation.
+	enc := dev.BeginEncoder()
+	pass := tsm.BeginPass(dev, enc, depth24RT.Depth)
+	if pass == nil {
+		t.Fatal("BeginPass returned nil")
+	}
+	if !tsm.DrawCaster(pass, paneMesh, math3d.Translate(math3d.Vec3{Y: 2}), render3d.TransmissiveShadowCaster{
+		Color: math3d.Vec3{X: 1, Y: 0.2, Z: 0.2}, Alpha: 0.9, Transmission: 0.85,
+	}, render3d.ShadowOn) {
+		t.Fatal("DrawCaster returned false")
+	}
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer failed when Depth24Plus passed to TransmissiveShadowMap.BeginPass: %v", err)
+	}
+}
+
+func TestCSMShadowBorderPadSmallAndLargeSpacing(t *testing.T) {
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 5, Z: 10}, math3d.DegToRad(50), 1, 0.5, 40)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+
+	for _, spacing := range []float32{0.25, 1024} {
+		cfg := render3d.DefaultCSMConfig()
+		cfg.CascadeCount = 2
+		cfg.Resolution = 32
+		cfg.Filter = render3d.ShadowFilterPCF3x3
+		cfg.PCFSpacing = spacing
+		frame := render3d.FitCascadesFromCamera(cam, math3d.Vec3{Y: -1}, cfg)
+
+		// Fill cascade 0 (left half of 64x32 atlas) with 1.0 (unoccluded) and cascade 1 (right half) with 0.0 (fully occluded).
+		depth := make([]float32, frame.AtlasWidth*frame.AtlasHeight)
+		for y := range frame.AtlasHeight {
+			for x := range frame.AtlasWidth {
+				if x < 32 {
+					depth[y*frame.AtlasWidth+x] = 1.0
+				} else {
+					depth[y*frame.AtlasWidth+x] = 0.0
+				}
+			}
+		}
+		atlas := render3d.CSMDepthAtlas{Width: int(frame.AtlasWidth), Height: int(frame.AtlasHeight), Depth: depth}
+		// Point inside cascade 0 should stay in [0, 1], finite, and never bleed from cascade 1's 0.0 half.
+		pos := math3d.Vec3{X: 0, Y: 0, Z: 6}
+		viewDepth := -cam.ViewMatrix().MulVec4(pos.Vec4(1)).Z
+		vis := render3d.EvaluateCSMShadow(frame, atlas, pos, math3d.Vec3Up(), viewDepth)
+		if math.IsNaN(float64(vis)) || vis < 0 || vis > 1 {
+			t.Fatalf("spacing=%v: EvaluateCSMShadow returned invalid %v", spacing, vis)
+		}
+		if vis < 0.99 {
+			t.Errorf("spacing=%v: cascade 0 bled into cascade 1: vis=%v, want ~1.0", spacing, vis)
+		}
+	}
+}

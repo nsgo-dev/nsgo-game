@@ -298,7 +298,15 @@ func (r *Renderer) perMatAuxPipelineFor(key perMatAuxPipeKey) *gpu.Pipeline {
 	}
 	fallback := r.clustered != nil && r.clustered.IsFallback()
 	src, suffix, _, _ := sceneShaders(key.shading, fallback, key.pipe.linearOutput, key.colored)
-	mod, err := compileCachedWGSL(src)
+	var (
+		mod *gpu.ShaderModule
+		err error
+	)
+	if key.shading == ShadingLit {
+		mod, err = r.litShaderModule(src)
+	} else {
+		mod, err = r.nonLitShaderModule(src)
+	}
 	if err != nil {
 		return nil
 	}
