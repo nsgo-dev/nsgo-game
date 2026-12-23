@@ -131,7 +131,7 @@ func TestAreaLightEnergyMatchesPointLightAndBackfaceZero(t *testing.T) {
 			g, w float32
 		}{{"R", got.X, want.X}, {"G", got.Y, want.Y}, {"B", got.Z, want.Z}} {
 			relErr := math.Abs(float64(ch.g-ch.w)) / math.Max(float64(ch.w), 1e-6)
-			if relErr > 0.01 {
+			if !(relErr <= 0.01) {
 				t.Errorf("%s %s: area=%v point=%v relErr=%.4f > 1%%", tc.name, ch.name, ch.g, ch.w, relErr)
 			}
 		}
@@ -142,7 +142,7 @@ func TestAreaLightEnergyMatchesPointLightAndBackfaceZero(t *testing.T) {
 	toLight := math3d.Vec3{Y: dist}.Sub(offPos).Norm()
 	ptOff := render3d.ShadeClusteredPoint(offPos, toLight, toLight, mat, render3d.LightRig{}, []render3d.ClusterLight{pt})
 	areaOff := render3d.ShadeClusteredPoint(offPos, toLight, toLight, mat, render3d.LightRig{}, []render3d.ClusterLight{area})
-	if relErr := math.Abs(float64(areaOff.X-0.5*ptOff.X)) / float64(ptOff.X); relErr > 0.02 {
+	if relErr := math.Abs(float64(areaOff.X-0.5*ptOff.X)) / float64(ptOff.X); !(relErr <= 0.02) {
 		t.Errorf("60-deg emitter cosine: area=%v, 0.5*point=%v (relErr=%.4f)", areaOff.X, 0.5*ptOff.X, relErr)
 	}
 
@@ -523,7 +523,7 @@ func TestAreaLightFallbackNoGPUCompute(t *testing.T) {
 // TestAreaLightDiskShape checks a disk's area and that ClusterLightFromArea preserves its true
 // half-extents and AreaShapeDisk tag for analytical elliptical GPU shading.
 func TestAreaLightDiskShape(t *testing.T) {
-	if got, want := render3d.AreaShapeDisk.Area(2, 1), float32(math.Pi/2); math.Abs(float64(got-want)) > 1e-6 {
+	if got, want := render3d.AreaShapeDisk.Area(2, 1), float32(math.Pi/2); !(math.Abs(float64(got-want)) <= 1e-6) {
 		t.Errorf("disk Area(2, 1) = %v, want %v", got, want)
 	}
 	if got := render3d.AreaShapeRect.Area(2, 1); got != 2 {
@@ -537,7 +537,7 @@ func TestAreaLightDiskShape(t *testing.T) {
 	if cl.Shape != render3d.AreaShapeDisk {
 		t.Errorf("disk cluster light shape = %v, want AreaShapeDisk", cl.Shape)
 	}
-	if math.Abs(float64(cl.HalfWidth-1.0)) > 1e-5 || math.Abs(float64(cl.HalfHeight-0.5)) > 1e-5 {
+	if !(math.Abs(float64(cl.HalfWidth-1.0)) <= 1e-5) || !(math.Abs(float64(cl.HalfHeight-0.5)) <= 1e-5) {
 		t.Errorf("disk cluster light half extents (%v, %v): want (1, 0.5)", cl.HalfWidth, cl.HalfHeight)
 	}
 	if cl.Intensity != l.Intensity {

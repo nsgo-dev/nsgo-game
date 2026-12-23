@@ -180,7 +180,7 @@ func TestHiddenLODLevelCrossFadesWithItsPair(t *testing.T) {
 	if coarse.ID != 2 || coarse.LODIndex != 1 || coarse.MeshID != 2 || !coarse.InvertDither {
 		t.Errorf("item 2 draw = %+v, want level 1 with inverted dither", coarse)
 	}
-	if fine.Fade <= 0 || coarse.Fade <= 0 || math.Abs(float64(fine.Fade+coarse.Fade-1)) > 1e-5 {
+	if fine.Fade <= 0 || coarse.Fade <= 0 || !(math.Abs(float64(fine.Fade+coarse.Fade-1)) <= 1e-5) {
 		t.Errorf("fades %v and %v, want complementary shares inside the band", fine.Fade, coarse.Fade)
 	}
 }

@@ -116,7 +116,7 @@ func TestShaderGraphDCCInputNodesAndValidation(t *testing.T) {
 		r1 := render3d.ShaderGraphObjectRandom("crate_01")
 		r2 := render3d.ShaderGraphObjectRandom("crate_01")
 		r3 := render3d.ShaderGraphObjectRandom("crate_02")
-		if r1 != r2 || r1 < 0 || r1 >= 1 || r3 < 0 || r3 >= 1 || r1 == r3 {
+		if r1 != r2 || r1 < 0 || !(r1 < 1) || r3 < 0 || !(r3 < 1) || r1 == r3 {
 			t.Fatalf("ObjectRandom unexpected: r1=%v r2=%v r3=%v", r1, r2, r3)
 		}
 		if render3d.ShaderGraphObjectRandom("") != 0 {
@@ -191,13 +191,13 @@ func TestShaderGraphEvaluatorCoreAndConcurrency(t *testing.T) {
 	}
 
 	res := eval.Evaluate(&ctx)
-	if math.Abs(float64(res.Albedo.X-0.25)) > 0.01 || math.Abs(float64(res.Albedo.Y-0.5)) > 0.01 || math.Abs(float64(res.Albedo.Z)) > 0.01 {
+	if !(math.Abs(float64(res.Albedo.X-0.25)) <= 0.01) || !(math.Abs(float64(res.Albedo.Y-0.5)) <= 0.01) || !(math.Abs(float64(res.Albedo.Z)) <= 0.01) {
 		t.Fatalf("texture branch Albedo = %v, want ~(0.25, 0.5, 0)", res.Albedo)
 	}
-	if math.Abs(float64(res.Roughness-0.35)) > 1e-4 {
+	if !(math.Abs(float64(res.Roughness-0.35)) <= 1e-4) {
 		t.Fatalf("Roughness = %v, want 0.35", res.Roughness)
 	}
-	if res.Emissive.X > 0.01 {
+	if !(res.Emissive.X <= 0.01) {
 		t.Fatalf("head-on Fresnel Emissive = %v, want ~0", res.Emissive)
 	}
 
@@ -214,7 +214,7 @@ func TestShaderGraphEvaluatorCoreAndConcurrency(t *testing.T) {
 			c := ctx
 			r := eval.Evaluate(&c)
 			// ObjectPos (0.5, 0, -0.5) in [-1, 1]^3 -> GeneratedUV = (0.75, 0.5, 0.25), multiplied by tint (0.5, 0.5, 1) -> (0.375, 0.25, 0.25)
-			if math.Abs(float64(r.Albedo.X-0.375)) > 1e-4 || math.Abs(float64(r.Albedo.Y-0.25)) > 1e-4 || math.Abs(float64(r.Albedo.Z-0.25)) > 1e-4 {
+			if !(math.Abs(float64(r.Albedo.X-0.375)) <= 1e-4) || !(math.Abs(float64(r.Albedo.Y-0.25)) <= 1e-4) || !(math.Abs(float64(r.Albedo.Z-0.25)) <= 1e-4) {
 				t.Errorf("concurrent GeneratedUV Albedo = %v, want (0.375, 0.25, 0.25)", r.Albedo)
 			}
 		}()
@@ -368,9 +368,9 @@ func TestNodeMaterialGPUVsCPUEvaluatorParity(t *testing.T) {
 		},
 	})
 	const tol = 0.04
-	if math.Abs(float64(gpuRGB.X-cpuRes.Albedo.X)) > tol ||
-		math.Abs(float64(gpuRGB.Y-cpuRes.Albedo.Y)) > tol ||
-		math.Abs(float64(gpuRGB.Z-cpuRes.Albedo.Z)) > tol {
+	if !(math.Abs(float64(gpuRGB.X-cpuRes.Albedo.X)) <= tol) ||
+		!(math.Abs(float64(gpuRGB.Y-cpuRes.Albedo.Y)) <= tol) ||
+		!(math.Abs(float64(gpuRGB.Z-cpuRes.Albedo.Z)) <= tol) {
 		t.Fatalf("GPU vs CPU parity mismatch at center: gpu=%v cpu=%v (tol=%v)", gpuRGB, cpuRes.Albedo, tol)
 	}
 }

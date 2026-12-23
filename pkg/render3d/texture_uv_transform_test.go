@@ -97,7 +97,7 @@ func TestPBRDrawUniformEncodesUVRotation(t *testing.T) {
 	u.Emissive.W = 0
 	u.UVRotation = rot
 	ew := readVec4(t, u.Encode(buf[:]), 160)[3]
-	if ew > 0.5 || math.Abs(float64(-ew-rot)) > 1e-5 {
+	if !(ew <= 0.5) || !(math.Abs(float64(-ew-rot)) <= 1e-5) {
 		t.Fatalf("opaque UVRotation pi/2 emissive.w = %v, want -pi/2", ew)
 	}
 
@@ -105,7 +105,7 @@ func TestPBRDrawUniformEncodesUVRotation(t *testing.T) {
 	u.UVRotation = -rot
 	ew = readVec4(t, u.Encode(buf[:]), 160)[3]
 	wantWrapped := float32(3 * math.Pi / 2)
-	if ew <= 0.5 || math.Abs(float64((ew-1)-wantWrapped)) > 1e-5 {
+	if ew <= 0.5 || !(math.Abs(float64((ew-1)-wantWrapped)) <= 1e-5) {
 		t.Fatalf("blend UVRotation -pi/2 emissive.w = %v, want 1+3pi/2", ew)
 	}
 

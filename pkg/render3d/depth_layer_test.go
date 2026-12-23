@@ -80,7 +80,7 @@ func TestDepthLayerValidationAndEncoding(t *testing.T) {
 	render3d.EncodeStaticPaletteSlot(slotBuf[:], render3d.StaticPaletteSlot{
 		Material: render3d.PBRMaterial{IOR: 2.42},
 	})
-	if got := math.Float32frombits(binary.LittleEndian.Uint32(slotBuf[60:])); math.Abs(float64(got-2.42)) > 1e-6 {
+	if got := math.Float32frombits(binary.LittleEndian.Uint32(slotBuf[60:])); !(math.Abs(float64(got-2.42)) <= 1e-6) {
 		t.Fatalf("EncodeStaticPaletteSlot(DepthLayer=0) extra_params.w = %v, want 2.42", got)
 	}
 }
@@ -109,7 +109,7 @@ func TestApplyDepthLayerProjectionsAndScreenInvariance(t *testing.T) {
 			t.Fatalf("layer %v mutated XY/W: got %v, base %v", layer, c, baseClip)
 		}
 		ndcZ := c.Z / c.W
-		if ndcZ >= prevNDCZ {
+		if !(ndcZ < prevNDCZ) {
 			t.Fatalf("layer %v NDC Z = %.9f did not strictly decrease from previous %.9f", layer, ndcZ, prevNDCZ)
 		}
 		prevNDCZ = ndcZ
@@ -119,7 +119,7 @@ func TestApplyDepthLayerProjectionsAndScreenInvariance(t *testing.T) {
 	nearClip := persp.MulVec4(math3d.Vec4{X: 0, Y: 0, Z: -0.6, W: 1})
 	nearBiased := render3d.ApplyDepthLayer(nearClip, persp, 1)
 	nearDeltaNDC := (nearClip.Z - nearBiased.Z) / nearClip.W
-	if nearDeltaNDC <= 0 || nearDeltaNDC > 4.01e-6 {
+	if nearDeltaNDC <= 0 || !(nearDeltaNDC <= 4.01e-6) {
 		t.Fatalf("close-up NDC delta = %g, want in (0, 4.01e-6]", nearDeltaNDC)
 	}
 

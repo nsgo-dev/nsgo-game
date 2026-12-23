@@ -373,7 +373,7 @@ func TestVirtualTextureSVTEndToEndStreamingFallbackEvictionAndBorders(t *testing
 			if px.R < 30 || px.G < 30 || px.B < 100 {
 				t.Fatalf("Frame 0 fallback produced dark/black pixel at (%d,%d): %v", x, y, px)
 			}
-			if math.Abs(float64(px.B)-135.0) > 4 {
+			if !(math.Abs(float64(px.B)-135.0) <= 4) {
 				t.Fatalf("Frame 0 expected root fallback blue ~135 at (%d,%d), got %v", x, y, px)
 			}
 		}
@@ -396,7 +396,7 @@ func TestVirtualTextureSVTEndToEndStreamingFallbackEvictionAndBorders(t *testing
 	// Re-render camTile00: now mip-0 tile (0,0) is resident -> blue channel jumps to 230!
 	frame1 := renderView(camTile00)
 	centerPx := frame1.RGBAAt(vpW/2, vpH/2)
-	if math.Abs(float64(centerPx.B)-230.0) > 3 {
+	if !(math.Abs(float64(centerPx.B)-230.0) <= 3) {
 		t.Fatalf("Frame 1 expected streamed mip-0 blue ~230 at center, got %v", centerPx)
 	}
 
@@ -413,7 +413,7 @@ func TestVirtualTextureSVTEndToEndStreamingFallbackEvictionAndBorders(t *testing
 		if (tx+ty)%2 != 0 {
 			wantBlue = 45.0
 		}
-		if math.Abs(float64(px.B)-wantBlue) > 4 {
+		if !(math.Abs(float64(px.B)-wantBlue) <= 4) {
 			t.Fatalf("pan step %d tile (%d,%d): center pixel %v, want B≈%.0f", step, tx, ty, px, wantBlue)
 		}
 		if cache.Stats().UsedSlots > 16 {
@@ -442,7 +442,7 @@ func TestVirtualTextureSVTEndToEndStreamingFallbackEvictionAndBorders(t *testing
 	}
 	fallbackAfterEvict := renderView(camTile00)
 	evictPx := fallbackAfterEvict.RGBAAt(vpW/2, vpH/2)
-	if math.Abs(float64(evictPx.B)-135.0) > 4 {
+	if !(math.Abs(float64(evictPx.B)-135.0) <= 4) {
 		t.Fatalf("evicted tile did not fall back smoothly to root mip: got %v, want B≈135", evictPx)
 	}
 
@@ -505,7 +505,7 @@ func TestVirtualTextureSVTEndToEndStreamingFallbackEvictionAndBorders(t *testing
 	for x := vpW/2 - 6; x <= vpW/2+6; x++ {
 		left := seamImg.RGBAAt(x-1, seamY)
 		cur := seamImg.RGBAAt(x, seamY)
-		if math.Abs(float64(cur.B)-180.0) > 2 {
+		if !(math.Abs(float64(cur.B)-180.0) <= 2) {
 			t.Fatalf("border bleed at seam pixel (%d,%d): %v (want B≈180)", x, seamY, cur)
 		}
 		if diff := int(cur.R) - int(left.R); diff < 0 || diff > 3 {
@@ -978,13 +978,13 @@ func TestRVTBakingMatchesDirectTerrainAndIncrementalDecalInvalidation(t *testing
 	wantR := int(math.Round(float64(litRef.X) * 255))
 	wantG := int(math.Round(float64(litRef.Y) * 255))
 	wantB := int(math.Round(float64(litRef.Z) * 255))
-	if math.Abs(float64(int(decalPx.R)-wantR)) > 5 || math.Abs(float64(int(decalPx.G)-wantG)) > 5 || math.Abs(float64(int(decalPx.B)-wantB)) > 5 {
+	if !(math.Abs(float64(int(decalPx.R)-wantR)) <= 5) || !(math.Abs(float64(int(decalPx.G)-wantG)) <= 5) || !(math.Abs(float64(int(decalPx.B)-wantB)) <= 5) {
 		t.Fatalf("RVT decal pixel %v does not match analytical reference (%d,%d,%d)", decalPx, wantR, wantG, wantB)
 	}
 	// Verify bottom-right snow quadrant was unaffected by the top-left decal.
 	snowPx := rvtWithDecal.RGBAAt(3*vpW/4, 3*vpH/4)
 	snowRef := directImg.RGBAAt(3*vpW/4, 3*vpH/4)
-	if math.Abs(float64(int(snowPx.R)-int(snowRef.R))) > 4 {
+	if !(math.Abs(float64(int(snowPx.R)-int(snowRef.R))) <= 4) {
 		t.Fatalf("unaffected snow quadrant changed after top-left decal: got %v want %v", snowPx, snowRef)
 	}
 
@@ -998,7 +998,7 @@ func TestRVTBakingMatchesDirectTerrainAndIncrementalDecalInvalidation(t *testing
 	rvtAfterRemove := renderRVT(camFull)
 	restoredPx := rvtAfterRemove.RGBAAt(vpW/4, vpH/4)
 	grassRef := directImg.RGBAAt(vpW/4, vpH/4)
-	if math.Abs(float64(int(restoredPx.R)-int(grassRef.R))) > 4 || math.Abs(float64(int(restoredPx.G)-int(grassRef.G))) > 4 {
+	if !(math.Abs(float64(int(restoredPx.R)-int(grassRef.R))) <= 4) || !(math.Abs(float64(int(restoredPx.G)-int(grassRef.G))) <= 4) {
 		t.Fatalf("after RemoveDecal, grass pixel did not revert: got %v want %v", restoredPx, grassRef)
 	}
 

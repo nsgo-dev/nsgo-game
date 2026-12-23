@@ -1941,7 +1941,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 		for row := range 3 {
 			got := readF32(col*16 + row*4)
 			want := basis[col*3+row]
-			if math.Abs(float64(got-want)) > 1e-6 {
+			if !(math.Abs(float64(got-want)) <= 1e-6) {
 				t.Fatalf("mat3 std140 byte[%d,%d] = %g, want %g", col, row, got, want)
 			}
 		}
@@ -1988,7 +1988,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 		t.Helper()
 		c := img.RGBAAt(x, y)
 		gotR, gotG, gotB := float32(c.R)/255, float32(c.G)/255, float32(c.B)/255
-		if math.Abs(float64(gotR-wantR)) > 0.04 || math.Abs(float64(gotG-wantG)) > 0.04 || math.Abs(float64(gotB-wantB)) > 0.04 {
+		if !(math.Abs(float64(gotR-wantR)) <= 0.04) || !(math.Abs(float64(gotG-wantG)) <= 0.04) || !(math.Abs(float64(gotB-wantB)) <= 0.04) {
 			t.Fatalf("%s at (%d,%d) = rgba(%d,%d,%d) [%.3f,%.3f,%.3f], want [%.3f,%.3f,%.3f]",
 				label, x, y, c.R, c.G, c.B, gotR, gotG, gotB, wantR, wantG, wantB)
 		}

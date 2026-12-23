@@ -114,7 +114,7 @@ func TestProbeIBLLobesWGSLMatchesCPU(t *testing.T) {
 			want := EvaluateProbeIBLLobes(sh, ProbeBlendResult{}, nil, 1, math3d.Vec3Zero(), math3d.Vec3{Z: 1}, math3d.Vec3{Z: 1}, [3]float32{mat.BaseColor.X, mat.BaseColor.Y, mat.BaseColor.Z}, mat.Metallic, mat.Roughness, 1, tc.lobes)
 			srgb := LinearToSRGB(math3d.Vec3{X: want[0], Y: want[1], Z: want[2]})
 			for i, pair := range [3][2]float32{{float32(got.R), srgb.X}, {float32(got.G), srgb.Y}, {float32(got.B), srgb.Z}} {
-				if d := math.Abs(float64(pair[0]) - math.Round(float64(math3d.Clamp(pair[1], 0, 1))*255)); d > 2 {
+				if d := math.Abs(float64(pair[0]) - math.Round(float64(math3d.Clamp(pair[1], 0, 1))*255)); !(d <= 2) {
 					t.Fatalf("channel %d: GPU pixel %v, CPU EvaluateProbeIBLLobes %v (sRGB %v)", i, got, want, srgb)
 				}
 			}

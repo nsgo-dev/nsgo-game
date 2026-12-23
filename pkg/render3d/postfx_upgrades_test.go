@@ -315,7 +315,7 @@ func TestBloomPyramidKarisFireflySuppression(t *testing.T) {
 	if ffNo <= 1.0 {
 		t.Fatalf("expected strong firefly halo without Karis, got %.3f", ffNo)
 	}
-	if ffYes >= ffNo*0.45 {
+	if !(ffYes < ffNo*0.45) {
 		t.Errorf("KarisAverage did not sufficiently suppress firefly halo: withKaris=%.3f vs noKaris=%.3f", ffYes, ffNo)
 	}
 
@@ -962,7 +962,7 @@ func TestGTAONormalAwareRemovesDepthDerivativeFaceting(t *testing.T) {
 
 	depthGrad := rowGradMean(depthOnlyImg)
 	normGrad := rowGradMean(normalAwareImg)
-	if normGrad >= depthGrad {
+	if !(normGrad < depthGrad) {
 		t.Errorf("normal-aware GTAO did not reduce depth-derivative faceting: normalGrad=%.4f >= depthGrad=%.4f", normGrad, depthGrad)
 	}
 }
@@ -1152,7 +1152,7 @@ func TestGTAOCreaseMultiBounceHalfResAndDepthModes(t *testing.T) {
 			ox, oy := int(openPt.X), int(openPt.Y)
 			creaseL := post3dRegionLumaMean(monoImg, max(0, cx-2), max(0, cy-2), min(w, cx+3), min(h, cy+3))
 			openL := post3dRegionLumaMean(monoImg, max(0, ox-3), max(0, oy-3), min(w, ox+4), min(h, oy+4))
-			if creaseL >= openL-0.04 {
+			if !(creaseL < openL-0.04) {
 				t.Errorf("%s: GTAO crease luma %.4f not darker than open floor %.4f", tc.name, creaseL, openL)
 			}
 
@@ -1469,7 +1469,7 @@ func TestGTAOOrthographicAndNegativeNear(t *testing.T) {
 	ox, oy := project(math3d.Vec3{X: -2.0, Y: 0.02, Z: 1.5})
 	creaseL := post3dRegionLumaMean(img, max(0, cx-2), max(0, cy-2), min(w, cx+3), min(h, cy+3))
 	openL := post3dRegionLumaMean(img, max(0, ox-3), max(0, oy-3), min(w, ox+4), min(h, oy+4))
-	if creaseL >= openL-0.04 {
+	if !(creaseL < openL-0.04) {
 		t.Errorf("ortho GTAO crease luma %.4f not darker than open floor %.4f", creaseL, openL)
 	}
 	if openL < 0.55 {
@@ -1548,7 +1548,7 @@ func TestSMAALUTDeterminismAndGeometry(t *testing.T) {
 
 	// Z-shape (e1=1, e2=3) at (left=0, right=0): exact triangle coverage (0.125, 0.125) -> ~32/255.
 	zIdx := ((3*16+0)*render3d.SMAAAreaLUTWidth + (1*16 + 0)) * 2
-	if math.Abs(float64(area1[zIdx+0])-32) > 1 || math.Abs(float64(area1[zIdx+1])-32) > 1 {
+	if !(math.Abs(float64(area1[zIdx+0])-32) <= 1) || !(math.Abs(float64(area1[zIdx+1])-32) <= 1) {
 		t.Errorf("Z-shape (1,3) at (0,0) = (%d, %d), want (~32, ~32)", area1[zIdx+0], area1[zIdx+1])
 	}
 
@@ -1769,7 +1769,7 @@ func TestSMAAEdgeColorAlphaSRGBComposerAndLeaks(t *testing.T) {
 	if greenPx.A < 126 || greenPx.A > 130 {
 		t.Errorf("SMAA did not preserve alpha: got %d, want 128", greenPx.A)
 	}
-	if math.Abs(float64(greenPx.G)-76.0) > 6.0 {
+	if !(math.Abs(float64(greenPx.G)-76.0) <= 6.0) {
 		t.Errorf("SMAA sRGB target double-gamma detected: green=%d, want ~76", greenPx.G)
 	}
 

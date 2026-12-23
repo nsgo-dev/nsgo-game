@@ -377,7 +377,7 @@ func TestLocalShadowUniformsFromLightRigLights(t *testing.T) {
 	// The cone apex maps to the shadow map center and the cone edge to its border.
 	dir := localShadowTestSpot.Direction.Norm()
 	center := u.ViewProj.MulVec4(localShadowTestSpot.Position.Add(dir.Scale(5)).Vec4(1))
-	if math.Abs(float64(center.X/center.W)) > 1e-4 || math.Abs(float64(center.Y/center.W)) > 1e-4 {
+	if !(math.Abs(float64(center.X/center.W)) <= 1e-4) || !(math.Abs(float64(center.Y/center.W)) <= 1e-4) {
 		t.Fatalf("cone axis projects to (%v, %v), want (0, 0)", center.X/center.W, center.Y/center.W)
 	}
 
@@ -534,10 +534,10 @@ func TestPointShadowFaceProjectionConsistency(t *testing.T) {
 		gotU := clip.X/clip.W*0.5 + 0.5
 		gotV := 0.5 - clip.Y/clip.W*0.5
 		wantZ := (u.Far / (u.Far - u.Near)) * (1.0 - u.Near/axisDist)
-		if math.Abs(float64(fu-gotU)) > 1e-5 || math.Abs(float64(fv-gotV)) > 1e-5 {
+		if !(math.Abs(float64(fu-gotU)) <= 1e-5) || !(math.Abs(float64(fv-gotV)) <= 1e-5) {
 			t.Errorf("face %d UV mismatch: select=(%f,%f), proj=(%f,%f)", face, fu, fv, gotU, gotV)
 		}
-		if math.Abs(float64(clip.Z/clip.W-wantZ)) > 1e-5 {
+		if !(math.Abs(float64(clip.Z/clip.W-wantZ)) <= 1e-5) {
 			t.Errorf("face %d depth mismatch: analytic=%f, proj=%f", face, wantZ, clip.Z/clip.W)
 		}
 	}
@@ -663,7 +663,7 @@ func TestSpotShadowMatchesReferenceAndGolden(t *testing.T) {
 	}{{"pcf", pcf}, {"hard", hard}} {
 		for _, tc := range probes {
 			vis := render3d.EvaluateSpotShadow(r.res.uniform, r.res.depth, 128, tc.world, up)
-			if vis < tc.wantVisLo || vis > tc.wantVisHi {
+			if vis < tc.wantVisLo || !(vis <= tc.wantVisHi) {
 				t.Errorf("%s %s: CPU visibility = %.3f, want in [%.2f, %.2f]", r.name, tc.name, vis, tc.wantVisLo, tc.wantVisHi)
 			}
 			want := localShadowExpected(r.res.cam, tc.world, up, localShadowFloorMat, r.res.rig, render3d.LightVisibility{Directional0: 1, Point0: 1, Spot0: vis})
@@ -837,7 +837,7 @@ func TestPointShadowMatchesReferenceAndGolden(t *testing.T) {
 				t.Errorf("%s: cube face = %d, want %d", tc.name, gotFace, tc.wantFace)
 			}
 			vis := render3d.EvaluatePointShadow(r.res.uniform, r.res.depth, 64, tc.world, tc.normal)
-			if vis < tc.wantVisLo || vis > tc.wantVisHi {
+			if vis < tc.wantVisLo || !(vis <= tc.wantVisHi) {
 				t.Errorf("%s %s: CPU visibility = %.3f, want in [%.2f, %.2f]", r.name, tc.name, vis, tc.wantVisLo, tc.wantVisHi)
 			}
 			want := localShadowExpected(r.res.cam, tc.world, tc.normal, localShadowFloorMat, r.res.rig, render3d.LightVisibility{Directional0: 1, Point0: vis, Spot0: 1})
@@ -1464,12 +1464,12 @@ func TestEvaluateLocalShadowStrength(t *testing.T) {
 		} {
 			s := su
 			s.Strength = tc.strength
-			if got := render3d.EvaluateSpotShadow(s, spotDepth, 32, spotPos, normal); math.Abs(float64(got-tc.wantVis)) > 1e-5 {
+			if got := render3d.EvaluateSpotShadow(s, spotDepth, 32, spotPos, normal); !(math.Abs(float64(got-tc.wantVis)) <= 1e-5) {
 				t.Fatalf("EvaluateSpotShadow(%s, %s) = %v, want %v", filter, tc.name, got, tc.wantVis)
 			}
 			p := pu
 			p.Strength = tc.strength
-			if got := render3d.EvaluatePointShadow(p, pointDepth, 16, pointPos, normal); math.Abs(float64(got-tc.wantVis)) > 1e-5 {
+			if got := render3d.EvaluatePointShadow(p, pointDepth, 16, pointPos, normal); !(math.Abs(float64(got-tc.wantVis)) <= 1e-5) {
 				t.Fatalf("EvaluatePointShadow(%s, %s) = %v, want %v", filter, tc.name, got, tc.wantVis)
 			}
 		}

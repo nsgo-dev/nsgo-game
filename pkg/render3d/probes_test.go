@@ -302,13 +302,13 @@ func TestProbeLightGridAndVolumeSafetyAndInterpolation(t *testing.T) {
 	midIrr := grid.Sample(math3d.Vec3{X: 0}).Evaluate(n)
 	rightIrr := grid.Sample(math3d.Vec3{X: 2}).Evaluate(n)
 	const pi = float32(math.Pi)
-	if !math3d.ApproxEqual(leftIrr[0], pi, 0.02) || leftIrr[2] > 0.02 {
+	if !math3d.ApproxEqual(leftIrr[0], pi, 0.02) || !(leftIrr[2] <= 0.02) {
 		t.Fatalf("left grid sample = %v, want (~pi, 0, 0)", leftIrr)
 	}
 	if !math3d.ApproxEqual(midIrr[0], pi/2, 0.02) || !math3d.ApproxEqual(midIrr[2], pi/2, 0.02) {
 		t.Fatalf("mid grid sample = %v, want (~pi/2, 0, ~pi/2)", midIrr)
 	}
-	if rightIrr[0] > 0.02 || !math3d.ApproxEqual(rightIrr[2], pi, 0.02) {
+	if !(rightIrr[0] <= 0.02) || !math3d.ApproxEqual(rightIrr[2], pi, 0.02) {
 		t.Fatalf("right grid sample = %v, want (0, 0, ~pi)", rightIrr)
 	}
 
@@ -338,12 +338,12 @@ func TestProbeLightGridAndVolumeSafetyAndInterpolation(t *testing.T) {
 	}
 	// Right on the scattered green probe: picks up greenSH.
 	atAccent := vol.SampleLightProbes(math3d.Vec3Zero()).Evaluate(n)
-	if !math3d.ApproxEqual(atAccent[1], pi, 0.02) || atAccent[0] > 0.02 {
+	if !math3d.ApproxEqual(atAccent[1], pi, 0.02) || !(atAccent[0] <= 0.02) {
 		t.Fatalf("at scattered probe = %v, want (~0, ~pi, 0)", atAccent)
 	}
 	// Far outside scattered radius: falls back to grid (right side = blue).
 	farRight := vol.SampleLightProbes(math3d.Vec3{X: 2}).Evaluate(n)
-	if !math3d.ApproxEqual(farRight[2], pi, 0.02) || farRight[1] > 0.02 {
+	if !math3d.ApproxEqual(farRight[2], pi, 0.02) || !(farRight[1] <= 0.02) {
 		t.Fatalf("outside scattered probe = %v, want (~0, 0, ~pi)", farRight)
 	}
 }
@@ -1282,7 +1282,7 @@ func TestReflectionProbeSphereInfluenceAndProjection(t *testing.T) {
 
 	// Sphere volume is (4/3)*pi*R^3 = (4/3)*pi*64.
 	wantVol := float32((4.0 / 3.0) * math.Pi * 64.0)
-	if got := probe.BoxVolume(); math.Abs(float64(got-wantVol)) > 1e-2 {
+	if got := probe.BoxVolume(); !(math.Abs(float64(got-wantVol)) <= 1e-2) {
 		t.Errorf("sphere BoxVolume = %v, want %v", got, wantVol)
 	}
 
@@ -1295,7 +1295,7 @@ func TestReflectionProbeSphereInfluenceAndProjection(t *testing.T) {
 		t.Errorf("AABB corner outside sphere influence = %v, want 0", inf)
 	}
 	// Mid-fade at r = 3.5 (distance 0.5 inside R = 4 with BlendDistance = 1.0) -> smoothstep(0.5) = 0.5.
-	if inf := probe.Influence(math3d.Vec3{X: 3.5, Y: 0, Z: 0}); math.Abs(float64(inf-0.5)) > 1e-5 {
+	if inf := probe.Influence(math3d.Vec3{X: 3.5, Y: 0, Z: 0}); !(math.Abs(float64(inf-0.5)) <= 1e-5) {
 		t.Errorf("mid-fade sphere influence = %v, want 0.5", inf)
 	}
 
@@ -1308,7 +1308,7 @@ func TestReflectionProbeSphereInfluenceAndProjection(t *testing.T) {
 		probe.BoxMax,
 	)
 	wantDir := math3d.Vec3{X: float32(math.Sqrt(12)), Y: -2, Z: 0}.Norm()
-	if dir.Sub(wantDir).Len() > 1e-4 {
+	if !(dir.Sub(wantDir).Len() <= 1e-4) {
 		t.Errorf("SphereProjectDirection = %v, want %v", dir, wantDir)
 	}
 

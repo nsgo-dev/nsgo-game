@@ -439,7 +439,7 @@ func TestSimplifyMeshParallelQualityParity(t *testing.T) {
 		wantTris := int(math.Round(float64(srcTris) * float64(ratio)))
 		parTris := len(par.Indices) / 3
 		baseTris := len(base.indices) / 3
-		if math.Abs(float64(parTris-wantTris))/float64(wantTris) > 0.01 {
+		if !(math.Abs(float64(parTris-wantTris))/float64(wantTris) <= 0.01) {
 			t.Errorf("ratio=%v: parallel tri count %d deviates >1%% from target %d (baseline=%d)", ratio, parTris, wantTris, baseTris)
 		}
 
@@ -448,9 +448,7 @@ func TestSimplifyMeshParallelQualityParity(t *testing.T) {
 			for _, p := range ps {
 				r := math.Sqrt(float64(p.X)*float64(p.X) + float64(p.Y)*float64(p.Y) + float64(p.Z)*float64(p.Z))
 				e := math.Abs(r - 1.0)
-				if e > maxErr {
-					maxErr = e
-				}
+				maxErr = max(maxErr, e)
 				sumSq += e * e
 			}
 			return maxErr, math.Sqrt(sumSq / float64(len(ps)))
@@ -458,10 +456,10 @@ func TestSimplifyMeshParallelQualityParity(t *testing.T) {
 
 		parMax, parRMS := radialStats(par.Positions)
 		baseMax, baseRMS := radialStats(base.positions)
-		if parMax > max(baseMax*2.5, 0.01) {
+		if !(parMax <= max(baseMax*2.5, 0.01)) {
 			t.Errorf("ratio=%v: parallel max radial error %.6f too far above baseline %.6f", ratio, parMax, baseMax)
 		}
-		if parRMS > max(baseRMS*2.5, 0.005) {
+		if !(parRMS <= max(baseRMS*2.5, 0.005)) {
 			t.Errorf("ratio=%v: parallel RMS radial error %.6f too far above baseline %.6f", ratio, parRMS, baseRMS)
 		}
 		t.Logf("ratio=%v: tris par=%d base=%d; maxErr par=%.6f base=%.6f; rmsErr par=%.6f base=%.6f",

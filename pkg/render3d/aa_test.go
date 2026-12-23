@@ -1295,7 +1295,7 @@ func assertFXAAParity(t *testing.T, label string, got, ref *image.RGBA) {
 	}
 	limit := total / 200
 	meanDelta := float64(sumDelta) / float64(total)
-	if far > limit || maxDelta > 20 || meanDelta > 0.1 {
+	if far > limit || maxDelta > 20 || !(meanDelta <= 0.1) {
 		t.Fatalf("%s: GPU vs CPU FXAA mismatch: far=%d (limit %d), maxDelta=%d, meanDelta=%.4f", label, far, limit, maxDelta, meanDelta)
 	}
 }

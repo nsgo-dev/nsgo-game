@@ -695,7 +695,7 @@ func TestAutoExposureDarkRoomAdaptationAndGolden(t *testing.T) {
 
 	// Step 1: snap in the bright room.
 	_, brightState := renderFrame(brightVB, brightCount, core.RGB(0xFFFFFF), 1.0/30.0)
-	if brightState.EV >= -1.0 {
+	if !(brightState.EV < -1.0) {
 		t.Fatalf("bright room EV = %.3f, want < -1.0", brightState.EV)
 	}
 

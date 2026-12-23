@@ -65,7 +65,7 @@ func TestMeshGenerateTangentsDegenerateUVAndInvalidMesh(t *testing.T) {
 	}
 	for i, tg := range m.Tangents {
 		n := m.Normals[i]
-		if d := tg.X*n.X + tg.Y*n.Y + tg.Z*n.Z; d > 1e-5 || d < -1e-5 || tg.W != 1 {
+		if d := tg.X*n.X + tg.Y*n.Y + tg.Z*n.Z; !(d <= 1e-5) || d < -1e-5 || tg.W != 1 {
 			t.Fatalf("fallback tangent %d = %v is not orthogonal to %v with W = 1", i, tg, n)
 		}
 	}
@@ -127,7 +127,7 @@ func TestGenerateNormalsCreaseSplittingOnCube(t *testing.T) {
 		ax := math.Abs(float64(n.X))
 		ay := math.Abs(float64(n.Y))
 		az := math.Abs(float64(n.Z))
-		if math.Abs(max(ax, max(ay, az))-1) > 1e-5 {
+		if !(math.Abs(max(ax, max(ay, az))-1) <= 1e-5) {
 			t.Errorf("sharp normal[%d] = %v, want unit axis vector", i, n)
 		}
 	}
@@ -152,7 +152,7 @@ func TestGenerateNormalsCreaseSplittingOnCube(t *testing.T) {
 	}
 	for i, p := range smooth.Positions {
 		n := smooth.Normals[i]
-		if math.Abs(float64(n.Len()-1)) > 1e-5 {
+		if !(math.Abs(float64(n.Len()-1)) <= 1e-5) {
 			t.Errorf("smooth normal[%d] = %v is not unit length", i, n)
 		}
 		if n.X*p.X <= 0 || n.Y*p.Y <= 0 || n.Z*p.Z <= 0 {
@@ -341,7 +341,7 @@ func TestGenerateNormalsSliverDoesNotDoubleWeight(t *testing.T) {
 	}
 	n := m.Normals[m.Indices[0]]
 	want := float32(math.Sqrt2 / 2)
-	if math.Abs(float64(n.Y-want)) > 1e-4 || math.Abs(float64(n.Z-want)) > 1e-4 {
+	if !(math.Abs(float64(n.Y-want)) <= 1e-4) || !(math.Abs(float64(n.Z-want)) <= 1e-4) {
 		t.Fatalf("sliver-shared origin normal = %v, want ~(0, %.4f, %.4f)", n, want, want)
 	}
 }

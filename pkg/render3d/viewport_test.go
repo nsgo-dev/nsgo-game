@@ -1252,7 +1252,7 @@ func TestViewportRectSplitHelpersAndSeamTiling(t *testing.T) {
 	if !ok || pv.X != 20 || pv.Y != 10 || pv.Width != 60 || pv.Height != 30 {
 		t.Fatalf("ViewportFromPixels resolve = %+v ok=%v", pv, ok)
 	}
-	if math.Abs(float64(fromPx.Aspect(100, 50)-2.0)) > 1e-6 {
+	if !(math.Abs(float64(fromPx.Aspect(100, 50)-2.0)) <= 1e-6) {
 		t.Fatalf("Aspect = %g, want 2.0", fromPx.Aspect(100, 50))
 	}
 

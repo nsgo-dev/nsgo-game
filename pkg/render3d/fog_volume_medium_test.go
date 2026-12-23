@@ -51,14 +51,14 @@ func TestFogVolumeMediumMatchesEvaluateRay(t *testing.T) {
 			for i := range steps {
 				q := o.Add(d.Scale(t0 + (float32(i)+0.5)*dt))
 				sigma := m.Extinction(q)
-				if sigma < 0 || sigma > m.MaxExtinction()*1.0001 {
+				if sigma < 0 || !(sigma <= m.MaxExtinction()*1.0001) {
 					t.Fatalf("%s: extinction %v at %v is outside 0..%v", name, sigma, q, m.MaxExtinction())
 				}
 				depth += sigma * dt
 				glow += m.Fire(q).X * dt
 			}
 			// The reference takes 4 points across a faded edge and 48 across a grid.
-			if math.Abs(float64(depth-want.OpticalDepth)) > 0.03*float64(want.OpticalDepth)+1e-4 || math.Abs(float64(glow-want.Radiance.X)) > 0.05*float64(want.Radiance.X)+1e-4 {
+			if !(math.Abs(float64(depth-want.OpticalDepth)) <= 0.03*float64(want.OpticalDepth)+1e-4) || !(math.Abs(float64(glow-want.Radiance.X)) <= 0.05*float64(want.Radiance.X)+1e-4) {
 				t.Errorf("%s: toward %v depth %v and glow %v, the reference has %v and %v", name, target, depth, glow, want.OpticalDepth, want.Radiance.X)
 			}
 		}

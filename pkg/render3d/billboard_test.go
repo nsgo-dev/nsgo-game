@@ -39,7 +39,7 @@ func checkFrame(t *testing.T, label string, q render3d.BillboardQuad, w, h float
 			t.Fatalf("%s: %s = %+v, want a finite unit vector", label, name, v)
 		}
 	}
-	if math.Abs(float64(q.Right.Dot(q.Up))) > tol || math.Abs(float64(q.Right.Dot(q.Normal))) > tol || math.Abs(float64(q.Up.Dot(q.Normal))) > tol {
+	if !(math.Abs(float64(q.Right.Dot(q.Up))) <= tol) || !(math.Abs(float64(q.Right.Dot(q.Normal))) <= tol) || !(math.Abs(float64(q.Up.Dot(q.Normal))) <= tol) {
 		t.Fatalf("%s: axes not orthogonal: %+v", label, q)
 	}
 	if !approxVec(q.Right.Cross(q.Up), q.Normal, tol) {
@@ -125,7 +125,7 @@ func TestBillboardAxialStaysOnItsAxis(t *testing.T) {
 				}
 				toCam := cam.ToCamera(q.Center)
 				proj := toCam.Sub(want.Scale(toCam.Dot(want)))
-				if proj.Len() > 1e-3 {
+				if !(proj.Len() <= 1e-3) {
 					// Away from the axis the quad must face the camera as far as the axis allows.
 					if dot := q.Normal.Dot(proj.Norm()); !math3d.ApproxEqual(dot, 1, 1e-4) {
 						t.Fatalf("axial normal %+v does not face projected view %+v (axis %+v, yaw %v, pitch %v)", q.Normal, proj, axis, yawDeg, pitchDeg)
@@ -342,7 +342,7 @@ func TestBillboardRendererDraw(t *testing.T) {
 		t.Fatalf("straddling quad drawn = %d, want 1", drawnStraddle)
 	}
 	for _, op := range app.Find("straddle").Ops {
-		if (op.Kind == core.DrawMoveTo || op.Kind == core.DrawLineTo) && (op.Y < 89 || op.Y > 1e5 || isNaN(op.X)) {
+		if (op.Kind == core.DrawMoveTo || op.Kind == core.DrawLineTo) && (op.Y < 89 || !(op.Y <= 1e5) || isNaN(op.X)) {
 			t.Fatalf("clipped quad vertex escaped below the horizon: %+v", op)
 		}
 	}

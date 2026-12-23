@@ -460,7 +460,7 @@ func TestPost3DDepthOfFieldOrthographic(t *testing.T) {
 	if focusRaw < 0.05 || focusDoF < focusRaw*0.9 {
 		t.Errorf("in-focus orthographic panel blurred: %.4f vs %.4f", focusDoF, focusRaw)
 	}
-	if farRaw < 0.05 || farDoF > farRaw*0.6 {
+	if farRaw < 0.05 || !(farDoF <= farRaw*0.6) {
 		t.Errorf("far orthographic panel not blurred: %.4f vs %.4f", farDoF, farRaw)
 	}
 }

@@ -237,7 +237,7 @@ func TestDynamicResolutionScalerConvergence(t *testing.T) {
 	for range 40 {
 		scaler.RecordFrameTime(simFrameTime(5.0, 55.0, scaler.Scale()))
 	}
-	if got := scaler.Scale(); got >= settledScale-0.05 {
+	if got := scaler.Scale(); !(got < settledScale-0.05) {
 		t.Fatalf("scale did not drop under spike: got %.4f, previously %.4f", got, settledScale)
 	}
 	if got := scaler.Scale(); got < cfg.MinScale {
@@ -248,7 +248,7 @@ func TestDynamicResolutionScalerConvergence(t *testing.T) {
 	for range 250 {
 		scaler.RecordFrameTime(simFrameTime(2.0, 8.0, scaler.Scale()))
 	}
-	if got := scaler.Scale(); math.Abs(float64(got-cfg.MaxScale)) > 1e-4 {
+	if got := scaler.Scale(); !(math.Abs(float64(got-cfg.MaxScale)) <= 1e-4) {
 		t.Fatalf("scale did not recover to MaxScale %.2f: got %.4f", cfg.MaxScale, got)
 	}
 	if scaler.Stats().ScaleUps == 0 || scaler.Stats().ScaleDowns == 0 {
@@ -290,7 +290,7 @@ func TestDynamicResolutionScalerHitchesControlsAndPassTimings(t *testing.T) {
 			{Label: "ui-debug", Duration: 2 * time.Millisecond},
 		}, "scene-3d")
 	}
-	if got := scaler.Scale(); got >= 0.95 {
+	if got := scaler.Scale(); !(got < 0.95) {
 		t.Fatalf("RecordPassTimings did not lower scale under 28ms 3D pass: got %.4f", got)
 	}
 
@@ -319,7 +319,7 @@ func TestDynamicResolutionScalerHitchesControlsAndPassTimings(t *testing.T) {
 	if err := scaler.SetScaleBounds(0.5, 0.75); err != nil {
 		t.Fatalf("SetScaleBounds: %v", err)
 	}
-	if got := scaler.Scale(); got > 0.75 {
+	if got := scaler.Scale(); !(got <= 0.75) {
 		t.Fatalf("scale %v exceeded updated max bound 0.75", got)
 	}
 	if err := scaler.SetScaleBounds(0.8, 0.6); !errors.Is(err, render3d.ErrInvalidDynamicResolution) {

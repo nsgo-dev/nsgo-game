@@ -45,7 +45,7 @@ DATA ascii
 	if cloud.Bounds.Min != (math3d.Vec3{X: -1, Y: 0, Z: 3}) || cloud.Bounds.Max != (math3d.Vec3{X: 1, Y: 2, Z: 4}) {
 		t.Errorf("Bounds = %+v", cloud.Bounds)
 	}
-	if math.Abs(float64(cloud.Colors[0].X-1)) > 1e-4 || math.Abs(float64(cloud.Colors[1].Z-1)) > 1e-4 {
+	if !(math.Abs(float64(cloud.Colors[0].X-1)) <= 1e-4) || !(math.Abs(float64(cloud.Colors[1].Z-1)) <= 1e-4) {
 		t.Errorf("Colors = %+v", cloud.Colors)
 	}
 

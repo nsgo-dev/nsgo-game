@@ -32,7 +32,7 @@ func TestMaterialLobeUniformEncodeAndSanitize(t *testing.T) {
 	f := func(i int) float32 { return math.Float32frombits(binary.LittleEndian.Uint32(got[4*i:])) }
 	want := []float32{0.3, 0.2, 0.1, 0.6, 1, 0.4, 0.3, 0.25, 0.05, 0, 0, 0}
 	for i, w := range want {
-		if math.Abs(float64(f(i)-w)) > 1e-6 {
+		if !(math.Abs(float64(f(i)-w)) <= 1e-6) {
 			t.Errorf("lane %d = %v, want %v", i, f(i), w)
 		}
 	}
@@ -103,15 +103,15 @@ func TestEvaluatePBRAndShadePointLobes(t *testing.T) {
 	behind := render3d.LightRig{Directional: []render3d.DirectionalLight{{Direction: math3d.Vec3{Z: 1}, Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 3}}}
 	thin := base
 	thin.Subsurface = render3d.SubsurfaceFeature{Amount: 0.5, Color: [3]float32{1, 1, 1}}
-	if got := render3d.ShadePoint(math3d.Vec3{}, n, vCenter, base, behind); got.Len() > 1e-6 {
+	if got := render3d.ShadePoint(math3d.Vec3{}, n, vCenter, base, behind); !(got.Len() <= 1e-6) {
 		t.Fatalf("plain surface lit from behind = %v, want 0", got)
 	}
 	got := render3d.ShadePoint(math3d.Vec3{}, n, vCenter, thin, behind)
 	want := 0.5 * 0.6 / 3.14159265 * 3
-	if math.Abs(float64(got.X)-want) > 1e-4 {
+	if !(math.Abs(float64(got.X)-want) <= 1e-4) {
 		t.Fatalf("thin subsurface lit from behind = %v, want %v per channel", got, want)
 	}
-	if got := render3d.ShadePoint(math3d.Vec3{}, n, vCenter, thin, rig); got.Sub(render3d.ShadePoint(math3d.Vec3{}, n, vCenter, base, rig)).Len() > 1e-6 {
+	if got := render3d.ShadePoint(math3d.Vec3{}, n, vCenter, thin, rig); !(got.Sub(render3d.ShadePoint(math3d.Vec3{}, n, vCenter, base, rig)).Len() <= 1e-6) {
 		t.Fatalf("thin subsurface at the terminator = %v, want the plain surface's light", got)
 	}
 
@@ -119,7 +119,7 @@ func TestEvaluatePBRAndShadePointLobes(t *testing.T) {
 	front := render3d.LightRig{Directional: []render3d.DirectionalLight{{Direction: math3d.Vec3{Z: -1}, Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 1}}}
 	lit := render3d.ShadePoint(math3d.Vec3{}, n, vCenter, base, front)
 	for _, m := range []render3d.PBRMaterial{solid, thin} {
-		if got := render3d.ShadePoint(math3d.Vec3{}, n, vCenter, m, front); got.X > lit.X+1e-4 {
+		if got := render3d.ShadePoint(math3d.Vec3{}, n, vCenter, m, front); !(got.X <= lit.X+1e-4) {
 			t.Fatalf("subsurface %+v front-lit = %v, brighter than plain %v", m.Subsurface, got, lit)
 		}
 	}
@@ -204,7 +204,7 @@ func TestCPUReferencesWrapSolidSubsurfaceByCurvature(t *testing.T) {
 	}
 	for _, ref := range refs {
 		t.Run(ref.name, func(t *testing.T) {
-			if got := ref.shade(at(0)); got.Len() > 1e-6 {
+			if got := ref.shade(at(0)); !(got.Len() <= 1e-6) {
 				t.Fatalf("flat surface = %v, want dark", got)
 			}
 			half, unknown := ref.shade(at(10)), ref.shade(at(render3d.UnknownCurvature))
@@ -232,7 +232,7 @@ func TestSubsurfaceWrapScalesByCurvature(t *testing.T) {
 		{0.1, -1, 0.5},
 		{0.1, nan, 0.5},
 	} {
-		if got := render3d.SubsurfaceWrap(tc.radius, tc.curvature); math.Abs(float64(got-tc.want)) > 1e-6 {
+		if got := render3d.SubsurfaceWrap(tc.radius, tc.curvature); !(math.Abs(float64(got-tc.want)) <= 1e-6) {
 			t.Errorf("SubsurfaceWrap(%v, %v) = %v, want %v", tc.radius, tc.curvature, got, tc.want)
 		}
 	}
@@ -289,7 +289,7 @@ fn fs_main() -> @location(0) vec4<f32> {
 		}
 		_ = pipe.Close()
 		want := render3d.SubsurfaceWrap(tc[0], tc[1])
-		if got := sr.Image().RGBAAt(0, 0).R; math.Abs(float64(got)-math.Round(float64(want+1)/2*255)) > 1 {
+		if got := sr.Image().RGBAAt(0, 0).R; !(math.Abs(float64(got)-math.Round(float64(want+1)/2*255)) <= 1) {
 			t.Errorf("material_subsurface_wrap_curved(%v, %v) wrote %d, want SubsurfaceWrap %v", tc[0], tc[1], got, want)
 		}
 	}

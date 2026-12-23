@@ -35,7 +35,7 @@ func sampleNearestHDRCubemap(cm *render3d.HDRCubemap, dir math3d.Vec3) [3]float3
 func assertRGBNear(t *testing.T, label string, got, want [3]float32, tol float32) {
 	t.Helper()
 	for ch := range 3 {
-		if diff := float32(math.Abs(float64(got[ch] - want[ch]))); diff > tol {
+		if diff := float32(math.Abs(float64(got[ch] - want[ch]))); !(diff <= tol) {
 			t.Errorf("%s channel %d = %v, want %v (diff %v > %v)", label, ch, got[ch], want[ch], diff, tol)
 		}
 	}
@@ -168,7 +168,7 @@ func TestProceduralSkyHDRCubemapSunDiskAndRotation(t *testing.T) {
 	if rotSunTexel[0] <= 4.0 {
 		t.Errorf("rotated sun disk not found at rotated direction %v: got %v", rotatedSunTo, rotSunTexel)
 	}
-	if oldPosTexel[0] > 1.5 {
+	if !(oldPosTexel[0] <= 1.5) {
 		t.Errorf("unrotated sun direction still bright after Y rotation: got %v", oldPosTexel)
 	}
 	// Check vertical gradient away from the sun (opposite hemisphere +Z) is unchanged by Y rotation.

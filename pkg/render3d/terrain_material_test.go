@@ -1094,7 +1094,7 @@ func TestTerrainMaterialStochasticAntiTilingBreaksGridPeriodicityAndMatchesCPU(t
 
 	tiledDiff := meanTileShiftDiff(tiledImg)
 	stochDiff := meanTileShiftDiff(stochImg)
-	if tiledDiff > 2.0 {
+	if !(tiledDiff <= 2.0) {
 		t.Fatalf("expected standard tiled render to repeat identically every %d px, got mean RGB diff %.2f", period, tiledDiff)
 	}
 	if stochDiff < 12.0 {
@@ -1362,7 +1362,7 @@ func TestTerrainMaterialStochasticNormalAnalyticSign(t *testing.T) {
 			ViewDir:                math3d.Vec3Up(),
 			SampleMaterialTextures: true,
 		})
-		if ev.Normal.Dist(wantN) > 0.03 {
+		if !(ev.Normal.Dist(wantN) <= 0.03) {
 			t.Fatalf("hex vertex (%v,%v) angle=%.2f rad: got normal %v, want analytical %v (dist=%.4f)",
 				m, nv, ang, ev.Normal, wantN, ev.Normal.Dist(wantN))
 		}

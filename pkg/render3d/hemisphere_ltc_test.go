@@ -443,7 +443,7 @@ func TestLTCRectAreaLightMatchesMonteCarloGGXAndGPU(t *testing.T) {
 				t.Fatalf("reference radiance too dim (%v) for meaningful comparison", mc)
 			}
 			relErr := math.Abs(cpuLuma-mcLuma) / mcLuma
-			if relErr > tc.maxRelErr {
+			if !(relErr <= tc.maxRelErr) {
 				t.Errorf("LTC CPU luma=%.4f vs MC GGX ref=%.4f (relErr=%.3f > %.3f)", cpuLuma, mcLuma, relErr, tc.maxRelErr)
 			}
 
@@ -552,10 +552,10 @@ func TestAreaLightDiskCircularSymmetryAndGPUParity(t *testing.T) {
 	rectAxis := probePixel(rectImg, math3d.Vec3{X: ringR})
 	rectDiag := probePixel(rectImg, math3d.Vec3{X: diag, Z: diag})
 
-	if diff := math.Abs(float64(diskAxis) - float64(diskDiag)); diff > 8 {
+	if diff := math.Abs(float64(diskAxis) - float64(diskDiag)); !(diff <= 8) {
 		t.Errorf("disk highlight not rotationally symmetric at r=%v: axisX=%d axisZ=%d diag=%d", ringR, diskAxis, diskAxisZ, diskDiag)
 	}
-	if diff := math.Abs(float64(diskAxis) - float64(diskAxisZ)); diff > 6 {
+	if diff := math.Abs(float64(diskAxis) - float64(diskAxisZ)); !(diff <= 6) {
 		t.Errorf("disk highlight X vs Z asymmetry: axisX=%d axisZ=%d", diskAxis, diskAxisZ)
 	}
 	// Rect corner is significantly brighter along the diagonal than the circular disk at the same radius.
@@ -643,7 +643,7 @@ func TestAreaLightTubeAndSphereGPUParityAndShapes(t *testing.T) {
 	} {
 		got := render3d.ShadeClusteredPoint(probe.pos, probe.n, probe.n, diffMat, render3d.LightRig{}, []render3d.ClusterLight{tinySphere})
 		want := render3d.ShadeClusteredPoint(probe.pos, probe.n, probe.n, diffMat, render3d.LightRig{}, []render3d.ClusterLight{pt})
-		if rel := math.Abs(float64(got.X-want.X)) / math.Max(float64(want.X), 1e-6); rel > 0.02 {
+		if rel := math.Abs(float64(got.X-want.X)) / math.Max(float64(want.X), 1e-6); !(rel <= 0.02) {
 			t.Errorf("tinySphere %s: got=%v want=%v (relErr=%.4f)", probe.name, got, want, rel)
 		}
 	}
@@ -754,7 +754,7 @@ func TestAreaLightTubeAndSphereGPUParityAndShapes(t *testing.T) {
 				if lc.name == "tube" && aspect < 1.8 {
 					t.Errorf("tube highlight aspect = %.2f (span %dx%d), want >= 1.8", aspect, maxX-minX+1, maxY-minY+1)
 				}
-				if lc.name == "sphere" && (aspect < 0.8 || aspect > 1.25) {
+				if lc.name == "sphere" && (aspect < 0.8 || !(aspect <= 1.25)) {
 					t.Errorf("sphere highlight aspect = %.2f (span %dx%d), want near 1.0", aspect, maxX-minX+1, maxY-minY+1)
 				}
 			}

@@ -100,14 +100,14 @@ func TestTessellateMeshPreservesFlatPlanesSharpCornersAndEdgeBound(t *testing.T)
 	}
 
 	// All output edge lengths must be <= maxEdgeLength.
-	if longest := maxMeshEdgeLength(got); longest > float64(maxEdge)+1e-5 {
+	if longest := maxMeshEdgeLength(got); !(longest <= float64(maxEdge)+1e-5) {
 		t.Fatalf("max edge length = %v, want <= %v", longest, maxEdge)
 	}
 
 	// Every vertex must lie strictly on the flat faces of the [-0.5, 0.5]^3 box (NO Loop rounding!).
 	for i, p := range got.Positions {
 		m := max(math.Abs(float64(p.X)), math.Abs(float64(p.Y)), math.Abs(float64(p.Z)))
-		if math.Abs(m-0.5) > 1e-5 {
+		if !(math.Abs(m-0.5) <= 1e-5) {
 			t.Fatalf("vertex %d %v deviated from flat cube surface (max abs=%v, want 0.5)", i, p, m)
 		}
 	}
@@ -203,15 +203,15 @@ func TestTessellateMeshMixedSplitsWatertightAndSeamPreservation(t *testing.T) {
 	if err := full.Validate(); err != nil {
 		t.Fatalf("full Validate: %v", err)
 	}
-	if longest := maxMeshEdgeLength(full); longest > 0.6+1e-5 {
+	if longest := maxMeshEdgeLength(full); !(longest <= 0.6+1e-5) {
 		t.Fatalf("max edge length = %v, want <= 0.6", longest)
 	}
 	assertNoTJunctions(t, full)
 
 	// Verify UV/color/normal/custom seam was NEVER blended across the two faces!
 	for i, n := range full.Normals {
-		if n.Z > 0 {
-			if full.UVs[i].X > 0.45 || full.LinearColors[i].X < 0.99 || full.Custom["_ID"].Data[i] > 0.01 {
+		if !(n.Z <= 0) {
+			if !(full.UVs[i].X <= 0.45) || full.LinearColors[i].X < 0.99 || !(full.Custom["_ID"].Data[i] <= 0.01) {
 				t.Fatalf("face 0 vertex %d leaked face 1 seam attributes: uv=%v col=%v _ID=%v", i, full.UVs[i], full.LinearColors[i], full.Custom["_ID"].Data[i])
 			}
 		} else {

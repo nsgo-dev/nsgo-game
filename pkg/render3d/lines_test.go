@@ -114,11 +114,11 @@ func TestLineMeshValidationAndDistances(t *testing.T) {
 	dists := seg.ComputeLineDistances()
 	wantSeg := []float32{0, 3, 3, 7}
 	for i, w := range wantSeg {
-		if math.Abs(float64(dists[i]-w)) > 1e-5 {
+		if !(math.Abs(float64(dists[i]-w)) <= 1e-5) {
 			t.Fatalf("seg dist[%d] = %v, want %v", i, dists[i], w)
 		}
 	}
-	if seg.SegmentCount() != 2 || math.Abs(float64(seg.TotalLength()-7)) > 1e-5 {
+	if seg.SegmentCount() != 2 || !(math.Abs(float64(seg.TotalLength()-7)) <= 1e-5) {
 		t.Fatalf("seg count=%d total=%v, want 2 and 7", seg.SegmentCount(), seg.TotalLength())
 	}
 
@@ -134,11 +134,11 @@ func TestLineMeshValidationAndDistances(t *testing.T) {
 	ld := loop.ComputeLineDistances()
 	wantLoop := []float32{0, 1, 2, 3}
 	for i, w := range wantLoop {
-		if math.Abs(float64(ld[i]-w)) > 1e-5 {
+		if !(math.Abs(float64(ld[i]-w)) <= 1e-5) {
 			t.Fatalf("loop dist[%d] = %v, want %v", i, ld[i], w)
 		}
 	}
-	if loop.SegmentCount() != 4 || math.Abs(float64(loop.TotalLength()-4)) > 1e-5 {
+	if loop.SegmentCount() != 4 || !(math.Abs(float64(loop.TotalLength()-4)) <= 1e-5) {
 		t.Fatalf("loop count=%d total=%v, want 4 and 4", loop.SegmentCount(), loop.TotalLength())
 	}
 	b := loop.Bounds()
@@ -168,7 +168,7 @@ func TestExtractEdgesAndWireframe(t *testing.T) {
 		t.Fatalf("ExtractEdges(box, 15deg) segments = %d, want 12 (no coplanar diagonals)", got)
 	}
 	// Every edge of a 2x2x2 cube has length 2, so total length is 24.
-	if math.Abs(float64(edges.TotalLength()-24)) > 1e-3 {
+	if !(math.Abs(float64(edges.TotalLength()-24)) <= 1e-3) {
 		t.Fatalf("ExtractEdges(box) total length = %v, want 24", edges.TotalLength())
 	}
 

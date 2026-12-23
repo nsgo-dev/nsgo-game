@@ -166,7 +166,7 @@ func TestResolveIntraMeshCrossingCoplanarBeamsAndButtingTiles(t *testing.T) {
 	slashZ := rWorld.TransformPoint(resolved[0].Mesh.Positions[0]).Z
 	backslashZ := rWorld.TransformPoint(resolved[0].Mesh.Positions[6]).Z
 	sep := math.Abs(float64(slashZ - backslashZ))
-	if math.Abs(sep-0.012) > 1e-4 {
+	if !(math.Abs(sep-0.012) <= 1e-4) {
 		t.Fatalf("crossing diagrid Z separation = %.6f, want 0.012000 (slashZ=%.4f backslashZ=%.4f)", sep, slashZ, backslashZ)
 	}
 

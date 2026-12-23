@@ -44,12 +44,12 @@ func TestContactShadowConfigValidationAndMath(t *testing.T) {
 		t.Fatalf("LightViewProj ground clip W = 0")
 	}
 	groundZ := groundClip.Z / groundClip.W
-	if groundZ < -0.01 || groundZ > 0.05 {
+	if groundZ < -0.01 || !(groundZ <= 0.05) {
 		t.Fatalf("ground plane depth = %v, want near 0", groundZ)
 	}
 	midClip := vp.MulVec4(math3d.Vec4{X: 0, Y: cfg.Far * 0.5, Z: 0, W: 1})
 	midZ := midClip.Z / midClip.W
-	if math.Abs(float64(midZ-0.5)) > 0.02 {
+	if !(math.Abs(float64(midZ-0.5)) <= 0.02) {
 		t.Fatalf("mid-height depth = %v, want ~0.5", midZ)
 	}
 }

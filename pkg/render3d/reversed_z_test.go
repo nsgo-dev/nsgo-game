@@ -15,10 +15,10 @@ func TestReversedZProjectionAndPostClipPlanes(t *testing.T) {
 	// Near plane maps to NDC z = 1.0; far plane maps to NDC z = 0.0.
 	cNear := proj.MulVec4(math3d.Vec4{X: 0, Y: 0, Z: -near, W: 1})
 	cFar := proj.MulVec4(math3d.Vec4{X: 0, Y: 0, Z: -far, W: 1})
-	if got := cNear.Z / cNear.W; math.Abs(float64(got-1.0)) > 1e-5 {
+	if got := cNear.Z / cNear.W; !(math.Abs(float64(got-1.0)) <= 1e-5) {
 		t.Fatalf("near NDC z = %v, want 1.0", got)
 	}
-	if got := cFar.Z / cFar.W; math.Abs(float64(got)) > 1e-5 {
+	if got := cFar.Z / cFar.W; !(math.Abs(float64(got)) <= 1e-5) {
 		t.Fatalf("far NDC z = %v, want 0.0", got)
 	}
 
@@ -26,18 +26,18 @@ func TestReversedZProjectionAndPostClipPlanes(t *testing.T) {
 	if ortho || !revZ {
 		t.Fatalf("postClipPlanes(persp rev) = (%v, %v, ortho=%v, revZ=%v), want ortho=false revZ=true", gotNear, gotFar, ortho, revZ)
 	}
-	if math.Abs(float64(gotNear-near)) > 1e-4 || math.Abs(float64(gotFar-far)) > 1.0 {
+	if !(math.Abs(float64(gotNear-near)) <= 1e-4) || !(math.Abs(float64(gotFar-far)) <= 1.0) {
 		t.Fatalf("postClipPlanes(persp rev) planes = (%v, %v), want (%v, %v)", gotNear, gotFar, near, far)
 	}
 
 	// Infinite far reversed-Z perspective.
 	projInf := math3d.PerspectiveReversedZO(math3d.DegToRad(52), 1.5, near, float32(math.Inf(1)))
 	cNearInf := projInf.MulVec4(math3d.Vec4{X: 0, Y: 0, Z: -near, W: 1})
-	if got := cNearInf.Z / cNearInf.W; math.Abs(float64(got-1.0)) > 1e-5 {
+	if got := cNearInf.Z / cNearInf.W; !(math.Abs(float64(got-1.0)) <= 1e-5) {
 		t.Fatalf("inf near NDC z = %v, want 1.0", got)
 	}
 	infNear, _, infOrtho, infRevZ := postClipPlanes(projInf)
-	if infOrtho || !infRevZ || math.Abs(float64(infNear-near)) > 1e-4 {
+	if infOrtho || !infRevZ || !(math.Abs(float64(infNear-near)) <= 1e-4) {
 		t.Fatalf("postClipPlanes(persp inf rev) = (%v, ortho=%v, revZ=%v)", infNear, infOrtho, infRevZ)
 	}
 
@@ -45,7 +45,7 @@ func TestReversedZProjectionAndPostClipPlanes(t *testing.T) {
 	oNear, oFar := float32(0.5), float32(250.0)
 	oProj := math3d.OrthoReversedZO(-10, 10, -10, 10, oNear, oFar)
 	gotONear, gotOFar, oOrtho, oRevZ := postClipPlanes(oProj)
-	if !oOrtho || !oRevZ || math.Abs(float64(gotONear-oNear)) > 1e-4 || math.Abs(float64(gotOFar-oFar)) > 1e-3 {
+	if !oOrtho || !oRevZ || !(math.Abs(float64(gotONear-oNear)) <= 1e-4) || !(math.Abs(float64(gotOFar-oFar)) <= 1e-3) {
 		t.Fatalf("postClipPlanes(ortho rev) = (%v, %v, ortho=%v, revZ=%v)", gotONear, gotOFar, oOrtho, oRevZ)
 	}
 
@@ -93,7 +93,7 @@ func TestApplyDepthLayerReversedZ(t *testing.T) {
 	if pulled.Z <= clip.Z {
 		t.Fatalf("expected positive DepthLayer to increase clip.Z in reversed-Z (clip=%v, pulled=%v)", clip.Z, pulled.Z)
 	}
-	if pushed.Z >= clip.Z {
+	if !(pushed.Z < clip.Z) {
 		t.Fatalf("expected negative DepthLayer to decrease clip.Z in reversed-Z (clip=%v, pushed=%v)", clip.Z, pushed.Z)
 	}
 	farClip := proj.MulVec4(math3d.Vec4{X: 0, Y: 0, Z: -4000, W: 1})
@@ -103,7 +103,7 @@ func TestApplyDepthLayerReversedZ(t *testing.T) {
 	}
 	// Under reversed-Z, ULP-proportional step keeps distant overlays well below 1cm-equivalent pull rather than jumping meters forward.
 	farNDCShift := (farPulled.Z - farClip.Z) / farClip.W
-	if farNDCShift > 1e-7 {
+	if !(farNDCShift <= 1e-7) {
 		t.Fatalf("reversed-Z 4km DepthLayer shift %g too large (would pull meters forward)", farNDCShift)
 	}
 
@@ -164,7 +164,7 @@ func TestReversedZCameraScreenRayAndFrustum(t *testing.T) {
 				Projection: tc.proj,
 			}
 			scr, depth, vis := cam.WorldToScreen(target, viewW, viewH)
-			if !vis || depth <= 0 || depth >= 1 {
+			if !vis || depth <= 0 || !(depth < 1) {
 				t.Fatalf("WorldToScreen(%v) = (%v, depth=%v, vis=%v), want visible in (0, 1)", target, scr, depth, vis)
 			}
 			ray := cam.ScreenRay(scr.X, scr.Y, viewW, viewH)
@@ -175,7 +175,7 @@ func TestReversedZCameraScreenRayAndFrustum(t *testing.T) {
 				t.Fatalf("ScreenRay points away from camera forward: dir=%v fwd=%v", ray.Dir, cam.Forward())
 			}
 			// Origin must sit on the near plane (distance ~0.5 from camera), not the far plane.
-			if math.Abs(float64(-ray.Origin.Z-0.5)) > 0.1 {
+			if !(math.Abs(float64(-ray.Origin.Z-0.5)) <= 0.1) {
 				t.Fatalf("ScreenRay origin Z = %v, want near plane -0.5", ray.Origin.Z)
 			}
 			tHit := target.Sub(ray.Origin).Dot(ray.Dir)
@@ -183,7 +183,7 @@ func TestReversedZCameraScreenRayAndFrustum(t *testing.T) {
 				t.Fatalf("expected target in front of ScreenRay origin, got t=%v", tHit)
 			}
 			closest := ray.At(tHit)
-			if d := closest.Dist(target); d > 1e-3 {
+			if d := closest.Dist(target); !(d <= 1e-3) {
 				t.Fatalf("ScreenRay round-trip error = %v (closest=%v target=%v)", d, closest, target)
 			}
 
@@ -192,10 +192,10 @@ func TestReversedZCameraScreenRayAndFrustum(t *testing.T) {
 			if !fr.ContainsPoint(target) {
 				t.Fatalf("Frustum does not contain visible target %v", target)
 			}
-			if fr.Planes[math3d.FrustumNear].SignedDist(math3d.Vec3{Z: -0.1}) >= 0 {
+			if !(fr.Planes[math3d.FrustumNear].SignedDist(math3d.Vec3{Z: -0.1}) < 0) {
 				t.Fatalf("FrustumNear failed to reject point in front of near plane: %+v", fr.Planes[math3d.FrustumNear])
 			}
-			if !tc.inf && fr.Planes[math3d.FrustumFar].SignedDist(math3d.Vec3{Z: -2000}) >= 0 {
+			if !tc.inf && !(fr.Planes[math3d.FrustumFar].SignedDist(math3d.Vec3{Z: -2000}) < 0) {
 				t.Fatalf("FrustumFar failed to reject point beyond far plane: %+v", fr.Planes[math3d.FrustumFar])
 			}
 		})
@@ -232,17 +232,17 @@ func TestReversedZFitCascades(t *testing.T) {
 		for i := range cfg.CascadeCount {
 			fc := fwdFrame.Cascades[i]
 			rc := pair.frame.Cascades[i]
-			if math.Abs(float64(fc.TexelSize-rc.TexelSize)) > 1e-2 {
+			if !(math.Abs(float64(fc.TexelSize-rc.TexelSize)) <= 1e-2) {
 				t.Fatalf("%s cascade %d TexelSize = %v, want ~%v", pair.name, i, rc.TexelSize, fc.TexelSize)
 			}
-			if fc.Center.Dist(rc.Center) > 1e-2 || math.Abs(float64(fc.Radius-rc.Radius)) > 1e-2 {
+			if !(fc.Center.Dist(rc.Center) <= 1e-2) || !(math.Abs(float64(fc.Radius-rc.Radius)) <= 1e-2) {
 				t.Fatalf("%s cascade %d sphere = (%v, r=%v), want ~(%v, r=%v)", pair.name, i, rc.Center, rc.Radius, fc.Center, fc.Radius)
 			}
 			for m := range 16 {
 				if !finite(rc.LightViewProj[m]) {
 					t.Fatalf("%s cascade %d LightViewProj[%d] is non-finite", pair.name, i, m)
 				}
-				if math.Abs(float64(fc.LightViewProj[m]-rc.LightViewProj[m])) > 1e-2 {
+				if !(math.Abs(float64(fc.LightViewProj[m]-rc.LightViewProj[m])) <= 1e-2) {
 					t.Fatalf("%s cascade %d LightViewProj[%d] = %v, want ~%v", pair.name, i, m, rc.LightViewProj[m], fc.LightViewProj[m])
 				}
 			}

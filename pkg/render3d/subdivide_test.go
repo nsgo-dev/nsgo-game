@@ -152,12 +152,12 @@ func TestSubdivideSplitBoxIsWatertightAndSmooth(t *testing.T) {
 		}
 	}
 	for i, uv := range out.UVs {
-		if uv.X < 0 || uv.X > 1 || uv.Y < 0 || uv.Y > 1 {
+		if uv.X < 0 || !(uv.X <= 1) || uv.Y < 0 || !(uv.Y <= 1) {
 			t.Fatalf("UV %d = %v is outside the input range [0, 1]", i, uv)
 		}
 	}
 	for i, n := range out.Normals {
-		if l := n.Len(); math.Abs(float64(l)-1) > 1e-4 {
+		if l := n.Len(); !(math.Abs(float64(l)-1) <= 1e-4) {
 			t.Fatalf("normal %d has length %v", i, l)
 		}
 		if n.Dot(out.Positions[i]) <= 0 {
@@ -198,7 +198,7 @@ func TestSubdividePlaneKeepsCornersAndStraightBorder(t *testing.T) {
 		}
 	}
 	for _, p := range out.Positions {
-		if p.Y != 0 || abs(p.X) > 0.5+1e-6 || abs(p.Z) > 0.5+1e-6 {
+		if p.Y != 0 || !(abs(p.X) <= 0.5+1e-6) || !(abs(p.Z) <= 0.5+1e-6) {
 			t.Fatalf("vertex %v left the plane's square", p)
 		}
 	}
@@ -208,7 +208,7 @@ func TestSubdividePlaneKeepsCornersAndStraightBorder(t *testing.T) {
 			continue
 		}
 		for _, p := range e {
-			if abs(abs(p.X)-0.5) > 1e-6 && abs(abs(p.Z)-0.5) > 1e-6 {
+			if !(abs(abs(p.X)-0.5) <= 1e-6) && !(abs(abs(p.Z)-0.5) <= 1e-6) {
 				t.Fatalf("border vertex %v is off the square's outline", p)
 			}
 		}
@@ -549,7 +549,7 @@ func checkCustomCarried(t *testing.T, in, out render3d.Mesh) {
 		}
 		lo, hi := customRange(a)
 		for i, x := range got.Data {
-			if c := i % a.Components; x < lo[c] || x > hi[c] {
+			if c := i % a.Components; x < lo[c] || !(x <= hi[c]) {
 				t.Fatalf("%s value %d = %v, outside the input range [%v, %v]", name, i, x, lo[c], hi[c])
 			}
 		}

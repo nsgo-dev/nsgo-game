@@ -135,7 +135,7 @@ func TestTetrahedralProbeVolumeRegularAndIrregularClouds(t *testing.T) {
 			e3 := p3.Sub(p0)
 			totalVol += math.Abs(float64(e1.Cross(e2).Dot(e3))) / 6.0
 		}
-		if math.Abs(totalVol-64.0) > 1e-3 {
+		if !(math.Abs(totalVol-64.0) <= 1e-3) {
 			t.Fatalf("total tetrahedral volume = %v, want 64.0", totalVol)
 		}
 
@@ -153,12 +153,12 @@ func TestTetrahedralProbeVolumeRegularAndIrregularClouds(t *testing.T) {
 						t.Fatalf("interior point %v reported Exterior=true", qPos)
 					}
 					wSum := res.Weights[0] + res.Weights[1] + res.Weights[2] + res.Weights[3]
-					if math.Abs(float64(wSum-1)) > 1e-4 {
+					if !(math.Abs(float64(wSum-1)) <= 1e-4) {
 						t.Fatalf("point %v weight sum = %v, want 1", qPos, wSum)
 					}
 					got := vol.SampleSH(qPos)
 					want := linearFieldSH(qPos)
-					if diff := maxSHDiff(got, want); diff > 1e-4 {
+					if diff := maxSHDiff(got, want); !(diff <= 1e-4) {
 						t.Fatalf("linear field reproduction error at %v: %v", qPos, diff)
 					}
 				}
@@ -208,7 +208,7 @@ func TestTetrahedralProbeVolumeRegularAndIrregularClouds(t *testing.T) {
 			}
 			got := vol.SampleSH(p)
 			want := linearFieldSH(p)
-			if diff := maxSHDiff(got, want); diff > 2e-4 {
+			if diff := maxSHDiff(got, want); !(diff <= 2e-4) {
 				t.Fatalf("irregular cloud linear reproduction error at %v: %v", p, diff)
 			}
 		}
@@ -237,7 +237,7 @@ func TestTetrahedralProbeVolumeRegularAndIrregularClouds(t *testing.T) {
 		} {
 			got := vol.SampleSH(p)
 			want := linearFieldSH(p)
-			if diff := maxSHDiff(got, want); diff > 5e-4 {
+			if diff := maxSHDiff(got, want); !(diff <= 5e-4) {
 				t.Fatalf("hallway linear reproduction error at %v: %v", p, diff)
 			}
 		}
@@ -281,7 +281,7 @@ func TestTetrahedralProbeVolumeC0ContinuityAndExteriorProjection(t *testing.T) {
 			pc := vol.Probes[tet.Vertices[fv[2]]]
 			cent := pa.Position.Add(pb.Position).Add(pc.Position).Scale(1.0 / 3.0)
 			wantFace := pa.SH.Add(pb.SH).Add(pc.SH).Scale(1.0 / 3.0)
-			if diff := maxSHDiff(vol.SampleSH(cent), wantFace); diff > 1e-4 {
+			if diff := maxSHDiff(vol.SampleSH(cent), wantFace); !(diff <= 1e-4) {
 				t.Fatalf("face centroid SH mismatch on tet %d face %d: diff=%v", ti, f, diff)
 			}
 			n := pb.Position.Sub(pa.Position).Cross(pc.Position.Sub(pa.Position)).Norm()
@@ -289,7 +289,7 @@ func TestTetrahedralProbeVolumeC0ContinuityAndExteriorProjection(t *testing.T) {
 			outPt := cent.Add(n.Scale(1e-5))
 			shIn := vol.SampleSH(inPt)
 			shOut := vol.SampleSH(outPt)
-			if diff := maxSHDiff(shIn, shOut); diff > 5e-3 {
+			if diff := maxSHDiff(shIn, shOut); !(diff <= 5e-3) {
 				t.Fatalf("C0 discontinuity across tet %d face %d (neighbor %d): diff=%v", ti, f, tet.Neighbors[f], diff)
 			}
 			if tet.Neighbors[f] < 0 {
@@ -299,7 +299,7 @@ func TestTetrahedralProbeVolumeC0ContinuityAndExteriorProjection(t *testing.T) {
 					t.Fatalf("point outside hull face of tet %d reported Exterior=false", ti)
 				}
 				wSum := resOut.Weights[0] + resOut.Weights[1] + resOut.Weights[2] + resOut.Weights[3]
-				if math.Abs(float64(wSum-1)) > 1e-4 {
+				if !(math.Abs(float64(wSum-1)) <= 1e-4) {
 					t.Fatalf("exterior projection weight sum = %v, want 1", wSum)
 				}
 			}
@@ -313,7 +313,7 @@ func TestTetrahedralProbeVolumeC0ContinuityAndExteriorProjection(t *testing.T) {
 		u := float32(s) / float32(steps)
 		p := math3d.Vec3{X: -6 + 12*u, Y: -3 + 9*u, Z: -4 + 9*u}
 		cur := vol.SampleSH(p)
-		if diff := maxSHDiff(prev, cur); diff > 0.12 {
+		if diff := maxSHDiff(prev, cur); !(diff <= 0.12) {
 			t.Fatalf("C0 jump along exterior-interior-exterior sweep at step %d (%v): diff=%v", s, p, diff)
 		}
 		prev = cur
@@ -328,7 +328,7 @@ func TestTetrahedralProbeVolumeDegenerateClouds(t *testing.T) {
 			t.Fatalf("BuildTetrahedralProbeVolume(nil): %v", err)
 		}
 		got := vol.SampleSH(math3d.Vec3{X: 1, Y: 2, Z: 3})
-		if maxSHDiff(got, fb) > 1e-6 {
+		if !(maxSHDiff(got, fb) <= 1e-6) {
 			t.Fatalf("empty volume did not return FallbackSH")
 		}
 	})
@@ -344,7 +344,7 @@ func TestTetrahedralProbeVolumeDegenerateClouds(t *testing.T) {
 		if len(vol.Tetrahedra) != 0 {
 			t.Fatalf("single probe should produce 0 tetrahedra, got %d", len(vol.Tetrahedra))
 		}
-		if maxSHDiff(vol.SampleSH(math3d.Vec3{X: 10, Y: -5, Z: 2}), pSH) > 1e-6 {
+		if !(maxSHDiff(vol.SampleSH(math3d.Vec3{X: 10, Y: -5, Z: 2}), pSH) <= 1e-6) {
 			t.Fatal("single probe volume did not return probe SH")
 		}
 	})
@@ -364,7 +364,7 @@ func TestTetrahedralProbeVolumeDegenerateClouds(t *testing.T) {
 		}
 		mid := vol.SampleSH(math3d.Vec3{X: 3, Y: 1, Z: -2})
 		want := shFromRGB(3, 0, 0)
-		if diff := maxSHDiff(mid, want); diff > 1e-4 {
+		if diff := maxSHDiff(mid, want); !(diff <= 1e-4) {
 			t.Fatalf("collinear midpoint diff = %v", diff)
 		}
 	})
@@ -385,7 +385,7 @@ func TestTetrahedralProbeVolumeDegenerateClouds(t *testing.T) {
 			t.Fatalf("coplanar cloud should produce 0 tetrahedra, got %d", len(vol.Tetrahedra))
 		}
 		p := math3d.Vec3{X: 1.5, Y: 1.0, Z: 2.5}
-		if diff := maxSHDiff(vol.SampleSH(p), linearFieldSH(p)); diff > 1e-4 {
+		if diff := maxSHDiff(vol.SampleSH(p), linearFieldSH(p)); !(diff <= 1e-4) {
 			t.Fatalf("coplanar sheet interpolation error = %v", diff)
 		}
 	})
@@ -431,14 +431,14 @@ func TestTetrahedralProbeVolumeThinWallAntiLeak(t *testing.T) {
 	// Query inside the dark room very close to the thin wall with normal facing into the dark room (-X).
 	darkPos := math3d.Vec3{X: -0.15, Y: 1.0, Z: 0.0}
 	darkIrr := vol.SampleIrradiance(darkPos, math3d.Vec3{X: -1})
-	if darkIrr[0] > 1e-4 || darkIrr[1] > 1e-4 || darkIrr[2] > 1e-4 {
+	if !(darkIrr[0] <= 1e-4) || !(darkIrr[1] <= 1e-4) || !(darkIrr[2] <= 1e-4) {
 		t.Fatalf("light leaked across thin wall into dark room (facing -X): got %v, want ~0", darkIrr)
 	}
 
 	// Regression: receiver surface inside the dark room whose normal points TOWARD the thin wall (+X)
 	// must STILL not receive light from the bright room across the wall!
 	darkFacingWallIrr := vol.SampleIrradiance(darkPos, math3d.Vec3{X: 1})
-	if darkFacingWallIrr[0] > 1e-4 || darkFacingWallIrr[1] > 1e-4 || darkFacingWallIrr[2] > 1e-4 {
+	if !(darkFacingWallIrr[0] <= 1e-4) || !(darkFacingWallIrr[1] <= 1e-4) || !(darkFacingWallIrr[2] <= 1e-4) {
 		t.Fatalf("light leaked across thin wall onto dark-room surface facing wall (+X): got %v, want ~0", darkFacingWallIrr)
 	}
 
@@ -454,7 +454,7 @@ func TestTetrahedralProbeVolumeThinWallAntiLeak(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTetrahedralProbeVolume(withDist): %v", err)
 	}
-	if irr := volDist.SampleIrradiance(darkPos, math3d.Vec3{X: 1}); irr[0] > 1e-4 || irr[1] > 1e-4 || irr[2] > 1e-4 {
+	if irr := volDist.SampleIrradiance(darkPos, math3d.Vec3{X: 1}); !(irr[0] <= 1e-4) || !(irr[1] <= 1e-4) || !(irr[2] <= 1e-4) {
 		t.Fatalf("with WallDistance: light leaked onto dark-room surface facing wall (+X): got %v, want ~0", irr)
 	}
 	if irr := volDist.SampleIrradiance(math3d.Vec3{X: 0.15, Y: 1.0, Z: 0}, math3d.Vec3{X: -1}); irr[0] < bright.Evaluate(math3d.Vec3{X: -1})[0]*0.8 {
@@ -468,7 +468,7 @@ func TestTetrahedralProbeVolumeThinWallAntiLeak(t *testing.T) {
 	if litIrr[0] < wantLit[0]*0.8 {
 		t.Fatalf("lit room irradiance near wall = %v, want near %v (embedded invalid probe must not corrupt)", litIrr, wantLit)
 	}
-	if litIrr[0] > wantLit[0]*1.2 {
+	if !(litIrr[0] <= wantLit[0]*1.2) {
 		t.Fatalf("invalid wall probe leaked into lit room: got %v, want near %v", litIrr, wantLit)
 	}
 }
@@ -517,7 +517,7 @@ func TestTetrahedralProbeVolumeYAMLRoundTripAndValidation(t *testing.T) {
 		t.Fatalf("yaml.Unmarshal: %v", err)
 	}
 	qPt := math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}
-	if diff := maxSHDiff(vol.SampleSH(qPt), viaYAML.SampleSH(qPt)); diff > 1e-6 {
+	if diff := maxSHDiff(vol.SampleSH(qPt), viaYAML.SampleSH(qPt)); !(diff <= 1e-6) {
 		t.Fatalf("round-tripped volume SH diff = %v", diff)
 	}
 
@@ -580,7 +580,7 @@ func TestTetrahedralProbeVolumeYAMLRoundTripAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("empty LoadTetrahedralProbeVolumeYAML: %v", err)
 	}
-	if len(emptyLoaded.Probes) != 0 || maxSHDiff(emptyLoaded.FallbackSH, fb) > 1e-6 {
+	if len(emptyLoaded.Probes) != 0 || !(maxSHDiff(emptyLoaded.FallbackSH, fb) <= 1e-6) {
 		t.Fatalf("empty round-trip mismatch: probes=%d fallback=%v", len(emptyLoaded.Probes), emptyLoaded.FallbackSH)
 	}
 	qEmpty := emptyLoaded.Query(math3d.Vec3{X: 1, Y: 2, Z: 3})
@@ -622,7 +622,7 @@ func TestTetrahedralProbeVolumeDocRebuildNormalizeAndNeighborValidation(t *testi
 		t.Fatal("expected ToVolume() with empty Tetrahedra to rebuild Delaunay tetrahedra")
 	}
 	assertValidDelaunayTopology(t, vol)
-	if math.Abs(float64(vol.Probes[0].Normal.Len()-1)) > 1e-5 {
+	if !(math.Abs(float64(vol.Probes[0].Normal.Len()-1)) <= 1e-5) {
 		t.Fatalf("expected ToVolume() to normalize Normal, got %v (len=%v)", vol.Probes[0].Normal, vol.Probes[0].Normal.Len())
 	}
 	if vol.Probes[4].Validity != 0 {
@@ -732,7 +732,7 @@ func TestTetrahedralProbeVolumeConcurrentQueriesRaceFree(t *testing.T) {
 					return
 				}
 				sh := fresh.SampleSH(p)
-				if diff := maxSHDiff(sh, linearFieldSH(p)); diff > 2e-3 {
+				if diff := maxSHDiff(sh, linearFieldSH(p)); !(diff <= 2e-3) {
 					t.Errorf("concurrent SampleSH(%v) diff=%v", p, diff)
 					return
 				}

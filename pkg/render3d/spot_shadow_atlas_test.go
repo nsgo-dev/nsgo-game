@@ -267,7 +267,7 @@ func TestSpotShadowAtlasMatchesCPUReferenceForFourSpots(t *testing.T) {
 				litPt := math3d.Vec3{X: c.X - ray.X*0.85, Y: 0, Z: c.Z - ray.Z*0.85}
 
 				shVis := render3d.EvaluateSpotShadowAtlas(atlasU, depth, tileRes, shadowPt, up)
-				if shVis[i] > 0.15 {
+				if !(shVis[i] <= 0.15) {
 					t.Errorf("spot %d shadowed probe %v: CPU vis[%d] = %.3f, want <= 0.15", i, shadowPt, i, shVis[i])
 				}
 				litVis := render3d.EvaluateSpotShadowAtlas(atlasU, depth, tileRes, litPt, up)
@@ -537,7 +537,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 				litPt := math3d.Vec3{X: c.X - ray.X*0.75, Y: 0, Z: c.Z - ray.Z*0.75}
 
 				shVis := render3d.EvaluateSpotShadowAtlas(atlasU, depth, tileRes, shadowPt, up)
-				if shVis[i] > 0.15 {
+				if !(shVis[i] <= 0.15) {
 					t.Errorf("%s spot %d shadow probe %v: CPU vis[%d]=%.3f, want <= 0.15", tc.name, i, shadowPt, i, shVis[i])
 				}
 				shPx, _, _, ok := localShadowTestSamplePixel(sr.Image(), cam, shadowPt)
@@ -843,7 +843,7 @@ func TestSpotShadowAtlasPerTileStrengthAndAlphaHash(t *testing.T) {
 			ray0 := math3d.Vec3{X: pillarCenters[0].X - lights[0].Position.X, Z: pillarCenters[0].Z - lights[0].Position.Z}.Norm()
 			sh0 := math3d.Vec3{X: pillarCenters[0].X + ray0.X*0.75, Y: 0, Z: pillarCenters[0].Z + ray0.Z*0.75}
 			vis0 := render3d.EvaluateSpotShadowTile(u, atlasDepth, tileRes, 0, sh0, up)
-			if math.Abs(float64(vis0-0.5)) > 0.1 {
+			if !(math.Abs(float64(vis0-0.5)) <= 0.1) {
 				t.Errorf("tile 0 shadow vis = %v, want ~0.5", vis0)
 			}
 			px0, x0, y0, ok0 := localShadowTestSamplePixel(sr.Image(), cam, sh0)
@@ -932,17 +932,17 @@ func TestAreaShadowAtlasTilePenumbraWidensWithSize(t *testing.T) {
 				lo, hi = min(lo, x), max(hi, x)
 			}
 		}
-		if lo > hi {
+		if !(lo <= hi) {
 			t.Fatalf("size %g: no penumbra on the floor", size)
 		}
-		if mid := (lo + hi) / 2; mid < -0.15 || mid > 0.15 {
+		if mid := (lo + hi) / 2; mid < -0.15 || !(mid <= 0.15) {
 			t.Errorf("size %g: penumbra spans [%.2f, %.2f], want it centered on x = 0", size, lo, hi)
 		}
 		// A uniform rectangle's penumbra is size / 3 wide with a linear ramp, so its 10-90% span is 0.8 of that.
 		want := size * 0.8 / 3
 		widths[size] = hi - lo
 		t.Logf("size %g: 10-90%% penumbra [%.2f, %.2f], %.2f m wide, want %.2f m", size, lo, hi, hi-lo, want)
-		if r := (hi - lo) / want; r < 0.7 || r > 1.3 {
+		if r := (hi - lo) / want; r < 0.7 || !(r <= 1.3) {
 			t.Errorf("size %g: penumbra %.2f m wide, want within 30%% of %.2f m", size, hi-lo, want)
 		}
 	}

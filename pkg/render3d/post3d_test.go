@@ -484,7 +484,7 @@ func TestPost3DSSAOMatchesReference(t *testing.T) {
 	creaseLuma := post3dRegionLumaMean(ssaoImg, max(0, cx-2), max(0, cy-2), min(post3dWidth, cx+3), min(post3dHeight, cy+3))
 	openLuma := post3dRegionLumaMean(ssaoImg, max(0, ox-3), max(0, oy-3), min(post3dWidth, ox+4), min(post3dHeight, oy+4))
 
-	if creaseLuma >= openLuma-0.08 {
+	if !(creaseLuma < openLuma-0.08) {
 		t.Errorf("SSAO crease luma %.3f not meaningfully darker than open floor luma %.3f", creaseLuma, openLuma)
 	}
 
@@ -698,10 +698,10 @@ func TestPost3DDepthOfFieldMatchesReference(t *testing.T) {
 		t.Errorf("in-focus panel blurred unexpectedly: focusDoF=%.4f vs focusRaw=%.4f", focusDoF, focusRaw)
 	}
 	// Near and far out-of-focus panels lose substantial high-frequency contrast (< 60% of unblurred contrast).
-	if nearRaw < 0.05 || nearDoF > nearRaw*0.60 {
+	if nearRaw < 0.05 || !(nearDoF <= nearRaw*0.60) {
 		t.Errorf("near out-of-focus panel did not blur enough: nearDoF=%.4f vs nearRaw=%.4f", nearDoF, nearRaw)
 	}
-	if farRaw < 0.05 || farDoF > farRaw*0.60 {
+	if farRaw < 0.05 || !(farDoF <= farRaw*0.60) {
 		t.Errorf("far out-of-focus panel did not blur enough: farDoF=%.4f vs farRaw=%.4f", farDoF, farRaw)
 	}
 }

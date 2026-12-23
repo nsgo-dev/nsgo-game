@@ -601,7 +601,7 @@ func TestMRTMSAAResolveAndVRAM(t *testing.T) {
 	}
 
 	p0 := mrtReadRGBA16FloatPixel(t, dev, rt.ColorTextureAt(0), 8, 8)
-	if math.Abs(float64(p0[0]-2.0)) > 0.05 || math.Abs(float64(p0[1]-0.5)) > 0.05 || math.Abs(float64(p0[2]-0.25)) > 0.05 {
+	if !(math.Abs(float64(p0[0]-2.0)) <= 0.05) || !(math.Abs(float64(p0[1]-0.5)) <= 0.05) || !(math.Abs(float64(p0[2]-0.25)) <= 0.05) {
 		t.Fatalf("resolved MSAA att0 HDR pixel = %v, want ~(2.0, 0.5, 0.25, 1.0)", p0)
 	}
 	p1 := mrtReadRGBA8Pixel(t, dev, rt.ColorTextureAt(1), 8, 8)
@@ -834,7 +834,7 @@ func TestMRTCustomMaterialEndToEndSoftwareRenderer(t *testing.T) {
 
 	// Verify each attachment directly.
 	hdrPx := mrtReadRGBA16FloatPixel(t, dev, rt.ColorTextureAt(0), 16, 16)
-	if math.Abs(float64(hdrPx[0]-3.2)) > 0.05 || math.Abs(float64(hdrPx[1]-0.25)) > 0.05 {
+	if !(math.Abs(float64(hdrPx[0]-3.2)) <= 0.05) || !(math.Abs(float64(hdrPx[1]-0.25)) <= 0.05) {
 		t.Fatalf("att0 HDR pixel = %v, want ~(3.2, 0.25, 0.1, 1.0)", hdrPx)
 	}
 	normPx := mrtReadRGBA8Pixel(t, dev, rt.ColorTextureAt(1), 16, 16)
@@ -842,7 +842,7 @@ func TestMRTCustomMaterialEndToEndSoftwareRenderer(t *testing.T) {
 	mrtAssertCloseU8(t, "att1.G", normPx.G, 153, 3)
 	mrtAssertCloseU8(t, "att1.B", normPx.B, 230, 3)
 	scalarVal := mrtReadR32FloatPixel(t, dev, rt.ColorTextureAt(2), 16, 16)
-	if math.Abs(float64(scalarVal-0.4)) > 0.01 {
+	if !(math.Abs(float64(scalarVal-0.4)) <= 0.01) {
 		t.Fatalf("att2 R32Float pixel = %v, want ~0.4", scalarVal)
 	}
 
@@ -1664,7 +1664,7 @@ func TestMRTViewportRendererAndGenerateMipmaps(t *testing.T) {
 	}
 
 	m2HDR := readMip2HDR()
-	if math.Abs(float64(m2HDR[0]-1.5)) > 0.05 || math.Abs(float64(m2HDR[1]-0.5)) > 0.05 {
+	if !(math.Abs(float64(m2HDR[0]-1.5)) <= 0.05) || !(math.Abs(float64(m2HDR[1]-0.5)) <= 0.05) {
 		t.Fatalf("att0 mip 2 HDR = %v, want ~(1.5, 0.5, 0.25, 1.0)", m2HDR)
 	}
 	m2Albedo := readMip2RGBA8()

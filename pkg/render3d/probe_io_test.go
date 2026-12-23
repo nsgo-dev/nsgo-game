@@ -58,7 +58,7 @@ func TestCubemapHDRStripRoundTripAndEquirectFallback(t *testing.T) {
 		want := faceColors[face]
 		for ch := range 3 {
 			tol := float32(math.Max(0.05, float64(want[ch])*0.02))
-			if diff := float32(math.Abs(float64(got[ch] - want[ch]))); diff > tol {
+			if diff := float32(math.Abs(float64(got[ch] - want[ch]))); !(diff <= tol) {
 				t.Errorf("face %d ch %d = %v, want %v (diff %v > %v)", face, ch, got[ch], want[ch], diff, tol)
 			}
 		}
@@ -121,7 +121,7 @@ func TestLightProbeGridYAMLCodecAndFS(t *testing.T) {
 	for i := range grid.Probes {
 		for k := range 9 {
 			for ch := range 3 {
-				if diff := math.Abs(float64(loaded.Probes[i].Coeff[k][ch] - grid.Probes[i].Coeff[k][ch])); diff > 1e-5 {
+				if diff := math.Abs(float64(loaded.Probes[i].Coeff[k][ch] - grid.Probes[i].Coeff[k][ch])); !(diff <= 1e-5) {
 					t.Fatalf("probe %d coeff %d ch %d = %v, want %v", i, k, ch, loaded.Probes[i].Coeff[k][ch], grid.Probes[i].Coeff[k][ch])
 				}
 			}

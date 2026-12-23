@@ -79,7 +79,7 @@ func TestLoadNRRDTypesEncodingsAndGPUUpload(t *testing.T) {
 		// Trilinear sample at volume center should average all 8 corners.
 		mid := vol.SampleTrilinear(0.5, 0.5, 0.5)
 		wantMid := float32(0+32+64+96+128+160+192+255) / 8.0
-		if math.Abs(float64(mid-wantMid)) > 1e-3 {
+		if !(math.Abs(float64(mid-wantMid)) <= 1e-3) {
 			t.Errorf("SampleTrilinear(0.5,0.5,0.5) = %v, want %v", mid, wantMid)
 		}
 		r8, err := vol.ToR8(0, 0)

@@ -159,7 +159,7 @@ func TestToonQuantizeBandAndSmoothness(t *testing.T) {
 			// Each discrete level must be k/(bands-1) for integer k in [0, bands-1].
 			scaled := got * float32(bands-1)
 			rounded := math.Round(float64(scaled))
-			if math.Abs(float64(scaled)-rounded) > 1e-5 {
+			if !(math.Abs(float64(scaled)-rounded) <= 1e-5) {
 				t.Fatalf("bands=%d ndl=%g: got=%g not a discrete step of 1/%d", bands, ndl, got, bands-1)
 			}
 			seen[int(rounded)] = true
@@ -197,7 +197,7 @@ func TestToonQuantizeBandAndSmoothness(t *testing.T) {
 		}
 		// Right at threshold 1/3, smoothstep evaluates to 0.5 -> (1 - 1 + 0.5)/2 = 0.25.
 		mid := render3d.ToonQuantizeBand(1.0/3.0, 3, smooth)
-		if math.Abs(float64(mid-0.25)) > 1e-4 {
+		if !(math.Abs(float64(mid-0.25)) <= 1e-4) {
 			t.Errorf("smooth=%g at ndl=1/3: got %g, want 0.25", smooth, mid)
 		}
 	}
@@ -227,7 +227,7 @@ func TestEvaluateToonDiffuseSpecularRimAndRamp(t *testing.T) {
 	})
 	wantShadow := [4]float32{0.8 * 0.2, 0.4 * 0.25, 0.2 * 0.4, 1}
 	for c := range 4 {
-		if math.Abs(float64(shadow[c]-wantShadow[c])) > 1e-5 {
+		if !(math.Abs(float64(shadow[c]-wantShadow[c])) <= 1e-5) {
 			t.Errorf("shadow[%d] = %g, want %g", c, shadow[c], wantShadow[c])
 		}
 	}
@@ -243,7 +243,7 @@ func TestEvaluateToonDiffuseSpecularRimAndRamp(t *testing.T) {
 	for c := range 3 {
 		tint := mat.ShadowColor[c] + (1-mat.ShadowColor[c])*0.5
 		want := mat.BaseColorFactor[c] * tint
-		if math.Abs(float64(mid[c]-want)) > 1e-4 {
+		if !(math.Abs(float64(mid[c]-want)) <= 1e-4) {
 			t.Errorf("mid[%d] = %g, want %g", c, mid[c], want)
 		}
 	}
@@ -257,7 +257,7 @@ func TestEvaluateToonDiffuseSpecularRimAndRamp(t *testing.T) {
 	})
 	for c := range 3 {
 		want := min(float32(1), mat.BaseColorFactor[c]+mat.SpecularColor[c])
-		if math.Abs(float64(litSpec[c]-want)) > 1e-5 {
+		if !(math.Abs(float64(litSpec[c]-want)) <= 1e-5) {
 			t.Errorf("litSpec[%d] = %g, want %g", c, litSpec[c], want)
 		}
 	}
@@ -271,7 +271,7 @@ func TestEvaluateToonDiffuseSpecularRimAndRamp(t *testing.T) {
 	})
 	for c := range 3 {
 		want := min(float32(1), mat.BaseColorFactor[c]*mat.ShadowColor[c]+mat.RimColor[c])
-		if math.Abs(float64(rim[c]-want)) > 1e-5 {
+		if !(math.Abs(float64(rim[c]-want)) <= 1e-5) {
 			t.Errorf("rim[%d] = %g, want %g", c, rim[c], want)
 		}
 	}
@@ -289,7 +289,7 @@ func TestEvaluateToonDiffuseSpecularRimAndRamp(t *testing.T) {
 	})
 	wantRamp := [4]float32{0.8 * 0.5 * 0.9, 0.4 * 1.0 * 0.5, 0.2 * 0.5 * 0.1, 0.75}
 	for c := range 4 {
-		if math.Abs(float64(rampOut[c]-wantRamp[c])) > 1e-5 {
+		if !(math.Abs(float64(rampOut[c]-wantRamp[c])) <= 1e-5) {
 			t.Errorf("ramp[%d] = %g, want %g", c, rampOut[c], wantRamp[c])
 		}
 	}
@@ -437,7 +437,7 @@ func TestToonSmoothOutlineNormals(t *testing.T) {
 
 	// Source normals must stay axis-aligned (unmutated).
 	for i, n := range box.Normals {
-		if math.Abs(float64(n.X))+math.Abs(float64(n.Y))+math.Abs(float64(n.Z)) > 1.001 {
+		if !(math.Abs(float64(n.X))+math.Abs(float64(n.Y))+math.Abs(float64(n.Z)) <= 1.001) {
 			t.Fatalf("source box normal %d was mutated: %v", i, n)
 		}
 	}

@@ -137,7 +137,7 @@ func TestBillboardBatch5kZeroAllocs(t *testing.T) {
 		if err := batch.UploadSorted(instances, basis); err != nil {
 			t.Fatal(err)
 		}
-	}); allocs > 1 {
+	}); !(allocs <= 1) {
 		t.Fatalf("steady-state GPUBillboardBatch.UploadSorted(5k) allocs = %.2f, want <= 1 (WriteBuffer copy)", allocs)
 	}
 

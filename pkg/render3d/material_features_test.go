@@ -86,7 +86,7 @@ func TestMaterialFeatureUniformEncodeAndPBRDrawUniformSizeUnchanged(t *testing.T
 	}
 	wants := []float32{0.8, 0.3, -0.9, 0.75, 0.5, 1.0, 0.25, 0}
 	for i, want := range wants {
-		if got := readF32(i * 4); math.Abs(float64(got-want)) > 1e-6 {
+		if got := readF32(i * 4); !(math.Abs(float64(got-want)) <= 1e-6) {
 			t.Errorf("lane %d = %v, want %v", i, got, want)
 		}
 	}
@@ -110,7 +110,7 @@ func TestEvaluatePBRAndShadePointFeatures(t *testing.T) {
 	withRimWhite.Rim = render3d.RimFeature{Amount: 0.8, Tint: 0}
 	withRimTinted := base
 	withRimTinted.Rim = render3d.RimFeature{Amount: 0.8, Tint: 1}
-	if got, want := render3d.EvaluatePBR(n, vCenter, lFront, withRimWhite), render3d.EvaluatePBR(n, vCenter, lFront, base); got.Sub(want).Len() > 1e-6 {
+	if got, want := render3d.EvaluatePBR(n, vCenter, lFront, withRimWhite), render3d.EvaluatePBR(n, vCenter, lFront, base); !(got.Sub(want).Len() <= 1e-6) {
 		t.Fatalf("rim at N·V=1 altered BRDF: got %v, want %v", got, want)
 	}
 	baseEdge := render3d.EvaluatePBR(n, vEdge, lFront, base)
@@ -119,7 +119,7 @@ func TestEvaluatePBRAndShadePointFeatures(t *testing.T) {
 	if whiteEdge.X <= baseEdge.X+0.05 || whiteEdge.Y <= baseEdge.Y+0.05 {
 		t.Fatalf("white rim did not brighten grazing edge: base=%v rim=%v", baseEdge, whiteEdge)
 	}
-	if tintedEdge.Y >= whiteEdge.Y-0.05 {
+	if !(tintedEdge.Y < whiteEdge.Y-0.05) {
 		t.Fatalf("tinted rim did not tint toward dark-green baseColor: white=%v tinted=%v", whiteEdge, tintedEdge)
 	}
 
@@ -135,11 +135,11 @@ func TestEvaluatePBRAndShadePointFeatures(t *testing.T) {
 	}
 	noBl := render3d.ShadePoint(math3d.Vec3{}, n, vCenter, base, rigBack)
 	withBl := render3d.ShadePoint(math3d.Vec3{}, n, vCenter, blMat, rigBack)
-	if noBl.Len() > 1e-6 {
+	if !(noBl.Len() <= 1e-6) {
 		t.Fatalf("front-only surface lit from behind = %v, want 0", noBl)
 	}
 	wantBl := math3d.Vec3{X: 0.5 * 3 / math.Pi, Y: 1.0 * 3 / math.Pi, Z: 0.2 * 3 / math.Pi}
-	if withBl.Sub(wantBl).Len() > 1e-4 {
+	if !(withBl.Sub(wantBl).Len() <= 1e-4) {
 		t.Fatalf("backlight radiance = %v, want %v", withBl, wantBl)
 	}
 	rigFront := render3d.LightRig{
@@ -149,7 +149,7 @@ func TestEvaluatePBRAndShadePointFeatures(t *testing.T) {
 			Intensity: 3,
 		}},
 	}
-	if got, want := render3d.ShadePoint(math3d.Vec3{}, n, vCenter, blMat, rigFront), render3d.ShadePoint(math3d.Vec3{}, n, vCenter, base, rigFront); got.Sub(want).Len() > 1e-6 {
+	if got, want := render3d.ShadePoint(math3d.Vec3{}, n, vCenter, blMat, rigFront), render3d.ShadePoint(math3d.Vec3{}, n, vCenter, base, rigFront); !(got.Sub(want).Len() <= 1e-6) {
 		t.Fatalf("backlight altered front-lit pixel: got %v, want %v", got, want)
 	}
 
@@ -178,13 +178,13 @@ func TestEvaluatePBRAndShadePointFeatures(t *testing.T) {
 	if resPos.Sub(iso).Len() < 0.01 {
 		t.Fatalf("anisotropy +0.9 (%v) did not differ from isotropic (%v)", resPos, iso)
 	}
-	if resRot.Sub(resNeg).Len() > 1e-4 {
+	if !(resRot.Sub(resNeg).Len() <= 1e-4) {
 		t.Fatalf("rotating +0.9 anisotropy by pi/2 (%v) did not match -0.9 (%v)", resRot, resNeg)
 	}
 
 	// Fallback tangent when normal is parallel to +X falls back to +Z without NaN.
 	tX := render3d.FallbackTangent(math3d.Vec3{X: 1})
-	if math.Abs(float64(tX.Len()-1)) > 1e-5 || math.Abs(float64(tX.X)) > 1e-5 {
+	if !(math.Abs(float64(tX.Len()-1)) <= 1e-5) || !(math.Abs(float64(tX.X)) <= 1e-5) {
 		t.Fatalf("FallbackTangent(+X) = %v, want unit vector orthogonal to +X", tX)
 	}
 }

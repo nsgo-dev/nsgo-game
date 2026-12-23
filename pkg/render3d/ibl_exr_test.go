@@ -47,7 +47,7 @@ func TestDecodeEXRFixtures(t *testing.T) {
 					want := exrTestRadiance(x, y)
 					got := img.At(x, y)
 					for c := range 3 {
-						if d := math.Abs(float64(got[c]) - want[c]); d > tol*math.Max(want[c], 1e-2) {
+						if d := math.Abs(float64(got[c]) - want[c]); !(d <= tol*math.Max(want[c], 1e-2)) {
 							t.Fatalf("pixel (%d, %d) channel %d = %v, want %v", x, y, c, got[c], want[c])
 						}
 					}

@@ -50,7 +50,7 @@ func TestDecodeReadback256ByteRowStrideAndFormats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeReadbackFloat32 R8 packed: %v", err)
 	}
-	if math.Abs(float64(r8F32[4]-128.0/255.0)) > 1e-5 || r8F32[7] != 1 {
+	if !(math.Abs(float64(r8F32[4]-128.0/255.0)) <= 1e-5) || r8F32[7] != 1 {
 		t.Fatalf("R8 packed float pixel (1,0) = %v", r8F32[4:8])
 	}
 	r8PadFull := make([]byte, 512)
@@ -121,7 +121,7 @@ func TestDecodeReadback256ByteRowStrideAndFormats(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decodeReadbackFloat32 %s: %v", srgbFmt, err)
 		}
-		if math.Abs(float64(fLin[0]-0.5029)) > 0.01 || math.Abs(float64(fLin[1]-0.2159)) > 0.01 || fLin[2] != 0 || math.Abs(float64(fLin[3]-128.0/255.0)) > 1e-4 {
+		if !(math.Abs(float64(fLin[0]-0.5029)) <= 0.01) || !(math.Abs(float64(fLin[1]-0.2159)) <= 0.01) || fLin[2] != 0 || !(math.Abs(float64(fLin[3]-128.0/255.0)) <= 1e-4) {
 			t.Fatalf("decodeReadbackFloat32 %s = %v, want linear ~[0.503 0.216 0 0.502]", srgbFmt, fLin)
 		}
 	}
@@ -162,7 +162,7 @@ func TestDecodeReadback256ByteRowStrideAndFormats(t *testing.T) {
 	// R=1023, G=512, B=0, A=3
 	binary.LittleEndian.PutUint32(rgb10Raw, 1023|(512<<10)|(3<<30))
 	rgb10F, err := decodeReadbackFloat32(rgb10Raw, 1, 1, gpu.FormatRGB10A2Unorm)
-	if err != nil || math.Abs(float64(rgb10F[0]-1)) > 1e-4 || math.Abs(float64(rgb10F[1]-512.0/1023.0)) > 1e-4 || rgb10F[2] != 0 || rgb10F[3] != 1 {
+	if err != nil || !(math.Abs(float64(rgb10F[0]-1)) <= 1e-4) || !(math.Abs(float64(rgb10F[1]-512.0/1023.0)) <= 1e-4) || rgb10F[2] != 0 || rgb10F[3] != 1 {
 		t.Fatalf("RGB10A2Unorm = %v, err=%v", rgb10F, err)
 	}
 

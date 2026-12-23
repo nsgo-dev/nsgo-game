@@ -633,7 +633,7 @@ func TestNodeMaterialPBRSnowSwayLightsShadowFogIBL(t *testing.T) {
 	imgShadow := renderFrame(true)
 	shadowLeft := imgShadow.RGBAAt(width*3/8, height/4)
 	litRight := imgShadow.RGBAAt(width*5/8, height/4)
-	if sgLuma(shadowLeft)+30 >= sgLuma(litRight) {
+	if !(sgLuma(shadowLeft)+30 < sgLuma(litRight)) {
 		t.Fatalf("shadow did not darken left side: left=%v (luma %.1f) vs right=%v (luma %.1f)", shadowLeft, sgLuma(shadowLeft), litRight, sgLuma(litRight))
 	}
 
@@ -681,7 +681,7 @@ func TestNodeMaterialPBRSnowSwayLightsShadowFogIBL(t *testing.T) {
 	}
 	imgDark := renderFrame(false)
 	darkTop := imgDark.RGBAAt(width*5/8, height/4)
-	if sgLuma(darkTop)+40 >= sgLuma(topPx) {
+	if !(sgLuma(darkTop)+40 < sgLuma(topPx)) {
 		t.Fatalf("turning off directional light did not darken PBR NodeMaterial: lit=%v dark=%v", topPx, darkTop)
 	}
 

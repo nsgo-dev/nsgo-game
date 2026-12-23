@@ -292,10 +292,10 @@ func TestProgressiveLightMapConvergenceSoftShadowsAndStableInitPBRBinding(t *tes
 	outerLuma, _ := plmRegionLumaVariance(finalPx, 64, 64, 8, 8, 16, 16)
 	t.Logf("PLM floor luma: center=%.4f penumbra=%.4f outer=%.4f", centerLuma, penumbraLuma, outerLuma)
 
-	if centerLuma >= outerLuma*0.65 {
+	if !(centerLuma < outerLuma*0.65) {
 		t.Errorf("expected shadowed center (%.4f) to be significantly darker than sunlit outer floor (%.4f)", centerLuma, outerLuma)
 	}
-	if penumbraLuma <= centerLuma+0.05 || penumbraLuma >= outerLuma-0.05 {
+	if penumbraLuma <= centerLuma+0.05 || !(penumbraLuma < outerLuma-0.05) {
 		t.Errorf("expected smooth soft-shadow penumbra (%.4f) strictly between center (%.4f) and outer (%.4f)", penumbraLuma, centerLuma, outerLuma)
 	}
 
@@ -510,10 +510,10 @@ func TestProgressiveLightMapMultiBounceOffsetWorldAndSkyGroundHemisphere(t *test
 	floorRGB := ssgiRegionMean(skyPx, sw, sh, 4, 8, 12, 24)
 	ceilRGB := ssgiRegionMean(skyPx, sw, sh, 20, 8, 28, 24)
 	t.Logf("Sky/Ground separation: floor=%v ceiling=%v", floorRGB, ceilRGB)
-	if floorRGB[2] < 0.6 || floorRGB[1] > 0.01 {
+	if floorRGB[2] < 0.6 || !(floorRGB[1] <= 0.01) {
 		t.Errorf("expected floor to receive pure blue SkyColor with zero GroundColor pollution, got %v", floorRGB)
 	}
-	if ceilRGB[1] < 0.6 || ceilRGB[2] > 0.01 {
+	if ceilRGB[1] < 0.6 || !(ceilRGB[2] <= 0.01) {
 		t.Errorf("expected downward-facing ceiling to receive pure green GroundColor, got %v", ceilRGB)
 	}
 }
@@ -599,14 +599,14 @@ func TestProgressiveLightMapResetMaxSamplesReversedZSameEncoderAndZeroAllocs(t *
 			t.Fatalf("converged Step: %v", err)
 		}
 	})
-	if convAllocs > 0 {
+	if !(convAllocs <= 0) {
 		t.Errorf("converged ProgressiveLightMap.Step allocated %.1f allocs/frame, want 0", convAllocs)
 	}
 
 	_, _, revPx := ssgiReadRGBA16F(t, dev, plm.Texture())
 	centerLuma, _ := plmRegionLumaVariance(revPx, 32, 32, 13, 13, 19, 19)
 	outerLuma, _ := plmRegionLumaVariance(revPx, 32, 32, 3, 3, 8, 8)
-	if centerLuma >= outerLuma*0.75 {
+	if !(centerLuma < outerLuma*0.75) {
 		t.Errorf("reversed-Z shadow failed: centerLuma=%.4f outerLuma=%.4f", centerLuma, outerLuma)
 	}
 
@@ -666,7 +666,7 @@ func TestProgressiveLightMapResetMaxSamplesReversedZSameEncoderAndZeroAllocs(t *
 		t.Errorf("steady-state 35-frame loop churned GPU resources: before=%+v after=%+v", summaryBefore, summaryAfter)
 	}
 	// Step batches all caster/receiver/dilation uniforms into 1 WriteBuffer call.
-	if allocs > wbAllocs {
+	if !(allocs <= wbAllocs) {
 		t.Errorf("steady-state ProgressiveLightMap.Step allocated %.1f allocs/frame (Device.WriteBuffer baseline=%.1f), want <= %.1f", allocs, wbAllocs, wbAllocs)
 	}
 }

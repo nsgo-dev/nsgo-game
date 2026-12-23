@@ -53,10 +53,10 @@ func TestSelectLODCrossFadeDistanceAndScreenRatio(t *testing.T) {
 	if s0Mid.PrimaryIndex != 0 || s0Mid.SecondaryIndex != 1 || !s0Mid.CrossFading() {
 		t.Fatalf("dist=18 (band 0->1 mid) = %+v, want cross-fade 0->1", s0Mid)
 	}
-	if math.Abs(float64(s0Mid.PrimaryFade-0.5)) > 1e-5 || math.Abs(float64(s0Mid.SecondaryFade-0.5)) > 1e-5 {
+	if !(math.Abs(float64(s0Mid.PrimaryFade-0.5)) <= 1e-5) || !(math.Abs(float64(s0Mid.SecondaryFade-0.5)) <= 1e-5) {
 		t.Fatalf("dist=18 weights = (%v, %v), want (0.5, 0.5)", s0Mid.PrimaryFade, s0Mid.SecondaryFade)
 	}
-	if math.Abs(float64(s0Mid.PrimaryFade+s0Mid.SecondaryFade-1)) > 1e-6 {
+	if !(math.Abs(float64(s0Mid.PrimaryFade+s0Mid.SecondaryFade-1)) <= 1e-6) {
 		t.Fatalf("dist=18 weight sum = %v, want 1", s0Mid.PrimaryFade+s0Mid.SecondaryFade)
 	}
 	s0End := render3d.SelectLODCrossFade(levels, 20, -1, 0, 0.2, -1)
@@ -64,7 +64,7 @@ func TestSelectLODCrossFadeDistanceAndScreenRatio(t *testing.T) {
 		t.Fatalf("dist=20 (band end) = %+v, want pure LOD1", s0End)
 	}
 	s1Mid := render3d.SelectLODCrossFade(levels, 42.5, -1, 0, 0.2, -1)
-	if s1Mid.PrimaryIndex != 1 || s1Mid.SecondaryIndex != 2 || math.Abs(float64(s1Mid.PrimaryFade-0.75)) > 1e-5 || math.Abs(float64(s1Mid.SecondaryFade-0.25)) > 1e-5 {
+	if s1Mid.PrimaryIndex != 1 || s1Mid.SecondaryIndex != 2 || !(math.Abs(float64(s1Mid.PrimaryFade-0.75)) <= 1e-5) || !(math.Abs(float64(s1Mid.SecondaryFade-0.25)) <= 1e-5) {
 		t.Fatalf("dist=42.5 (band 1->2 25%%) = %+v, want (1:0.75, 2:0.25)", s1Mid)
 	}
 	sLast := render3d.SelectLODCrossFade(levels, 90, -1, 0, 0.2, -1)
@@ -84,11 +84,11 @@ func TestSelectLODCrossFadeDistanceAndScreenRatio(t *testing.T) {
 		t.Fatalf("ratio=0.8 = %+v, want pure LOD0", srHigh)
 	}
 	srMid := render3d.SelectLODCrossFade(ratioLevels, -1, 0.55, 0, 0.2, -1)
-	if srMid.PrimaryIndex != 0 || srMid.SecondaryIndex != 1 || math.Abs(float64(srMid.PrimaryFade-0.5)) > 1e-5 || math.Abs(float64(srMid.SecondaryFade-0.5)) > 1e-5 {
+	if srMid.PrimaryIndex != 0 || srMid.SecondaryIndex != 1 || !(math.Abs(float64(srMid.PrimaryFade-0.5)) <= 1e-5) || !(math.Abs(float64(srMid.SecondaryFade-0.5)) <= 1e-5) {
 		t.Fatalf("ratio=0.55 = %+v, want 0->1 50/50", srMid)
 	}
 	srLow := render3d.SelectLODCrossFade(ratioLevels, -1, 0.21, 0, 0.2, -1)
-	if srLow.PrimaryIndex != 1 || srLow.SecondaryIndex != 2 || math.Abs(float64(srLow.PrimaryFade-0.25)) > 1e-5 || math.Abs(float64(srLow.SecondaryFade-0.75)) > 1e-5 {
+	if srLow.PrimaryIndex != 1 || srLow.SecondaryIndex != 2 || !(math.Abs(float64(srLow.PrimaryFade-0.25)) <= 1e-5) || !(math.Abs(float64(srLow.SecondaryFade-0.75)) <= 1e-5) {
 		t.Fatalf("ratio=0.21 = %+v, want 1->2 25/75", srLow)
 	}
 
@@ -99,7 +99,7 @@ func TestSelectLODCrossFadeDistanceAndScreenRatio(t *testing.T) {
 	}
 	// Distance at 17 (tDist = 0.25 in [16,20]), screenRatio at 0.525 (tRatio = 0.75 in [0.5,0.6]) -> t = 0.75.
 	sb := render3d.SelectLODCrossFade(both, 17, 0.525, 0, 0.2, -1)
-	if sb.PrimaryIndex != 0 || sb.SecondaryIndex != 1 || math.Abs(float64(sb.PrimaryFade-0.25)) > 1e-5 || math.Abs(float64(sb.SecondaryFade-0.75)) > 1e-5 {
+	if sb.PrimaryIndex != 0 || sb.SecondaryIndex != 1 || !(math.Abs(float64(sb.PrimaryFade-0.25)) <= 1e-5) || !(math.Abs(float64(sb.SecondaryFade-0.75)) <= 1e-5) {
 		t.Fatalf("combined thresholds = %+v, want (0:0.25, 1:0.75)", sb)
 	}
 
@@ -112,7 +112,7 @@ func TestSelectLODCrossFadeDistanceAndScreenRatio(t *testing.T) {
 	}
 	// crossFade=2.0 clamps to 0.5 -> band 0->1 is [10, 20], dist=15 -> 0.5/0.5.
 	sClamped := render3d.SelectLODCrossFade(levels, 15, -1, 0, 2.0, -1)
-	if sClamped.PrimaryIndex != 0 || sClamped.SecondaryIndex != 1 || math.Abs(float64(sClamped.PrimaryFade-0.5)) > 1e-5 {
+	if sClamped.PrimaryIndex != 0 || sClamped.SecondaryIndex != 1 || !(math.Abs(float64(sClamped.PrimaryFade-0.5)) <= 1e-5) {
 		t.Fatalf("crossFade=2.0 should clamp to 0.5 (dist=15 -> 0.5/0.5), got %+v", sClamped)
 	}
 
@@ -124,7 +124,7 @@ func TestSelectLODCrossFadeDistanceAndScreenRatio(t *testing.T) {
 	}
 	// With w=0.5: band 0->1 is [5, 10], band 1->2 is clamped from [6, 12] to [10, 12].
 	snBefore := render3d.SelectLODCrossFade(narrow, 9.5, -1, 0, 0.5, -1)
-	if snBefore.PrimaryIndex != 0 || snBefore.SecondaryIndex != 1 || math.Abs(float64(snBefore.PrimaryFade-0.1)) > 1e-5 {
+	if snBefore.PrimaryIndex != 0 || snBefore.SecondaryIndex != 1 || !(math.Abs(float64(snBefore.PrimaryFade-0.1)) <= 1e-5) {
 		t.Fatalf("narrow dist=9.5 = %+v, want 0->1 (0.1/0.9)", snBefore)
 	}
 	snBoundary := render3d.SelectLODCrossFade(narrow, 10, -1, 0, 0.5, -1)
@@ -132,7 +132,7 @@ func TestSelectLODCrossFadeDistanceAndScreenRatio(t *testing.T) {
 		t.Fatalf("narrow dist=10 = %+v, want pure LOD1", snBoundary)
 	}
 	snAfter := render3d.SelectLODCrossFade(narrow, 11, -1, 0, 0.5, -1)
-	if snAfter.PrimaryIndex != 1 || snAfter.SecondaryIndex != 2 || math.Abs(float64(snAfter.PrimaryFade-0.5)) > 1e-5 {
+	if snAfter.PrimaryIndex != 1 || snAfter.SecondaryIndex != 2 || !(math.Abs(float64(snAfter.PrimaryFade-0.5)) <= 1e-5) {
 		t.Fatalf("narrow dist=11 = %+v, want 1->2 (0.5/0.5)", snAfter)
 	}
 
@@ -143,7 +143,7 @@ func TestSelectLODCrossFadeDistanceAndScreenRatio(t *testing.T) {
 		{MeshID: 3},
 	}
 	sp0 := render3d.SelectLODCrossFade(perLevel, 17.5, -1, 0.1, 0, 0)
-	if sp0.PrimaryIndex != 0 || sp0.SecondaryIndex != 1 || math.Abs(float64(sp0.PrimaryFade-0.5)) > 1e-5 {
+	if sp0.PrimaryIndex != 0 || sp0.SecondaryIndex != 1 || !(math.Abs(float64(sp0.PrimaryFade-0.5)) <= 1e-5) {
 		t.Fatalf("per-level crossFade dist=17.5 = %+v, want 0->1 50/50", sp0)
 	}
 	sp1 := render3d.SelectLODCrossFade(perLevel, 52, -1, 0.1, 0, 1)
@@ -175,7 +175,7 @@ func TestSelectLODCrossFadeMixedHysteresisAndNonMonotonic(t *testing.T) {
 	}
 	// Entering cross-fade level from coarser prevIndex=3 -> dist=45 enters LOD2->LOD3 cross-fade smoothly.
 	sXF := render3d.SelectLODCrossFade(mixed, 45, -1, 0.1, 0, 3)
-	if sXF.PrimaryIndex != 2 || sXF.SecondaryIndex != 3 || math.Abs(float64(sXF.PrimaryFade-0.5)) > 1e-5 {
+	if sXF.PrimaryIndex != 2 || sXF.SecondaryIndex != 3 || !(math.Abs(float64(sXF.PrimaryFade-0.5)) <= 1e-5) {
 		t.Fatalf("upgrade into cross-fade band prev=3 dist=45 = %+v, want 2->3 50/50", sXF)
 	}
 
@@ -187,7 +187,7 @@ func TestSelectLODCrossFadeMixedHysteresisAndNonMonotonic(t *testing.T) {
 		{MeshID: 3, MaxDistance: 50},
 	}
 	sNM := render3d.SelectLODCrossFade(nonMono, 18, -1, 0, 0.2, -1)
-	if sNM.PrimaryIndex != 0 || sNM.SecondaryIndex != 2 || math.Abs(float64(sNM.PrimaryFade-0.5)) > 1e-5 {
+	if sNM.PrimaryIndex != 0 || sNM.SecondaryIndex != 2 || !(math.Abs(float64(sNM.PrimaryFade-0.5)) <= 1e-5) {
 		t.Fatalf("non-monotonic in-band dist=18 = %+v, want 0->2 50/50", sNM)
 	}
 	sNMEnd := render3d.SelectLODCrossFade(nonMono, 20, -1, 0, 0.2, -1)
@@ -257,10 +257,10 @@ func TestQueueBuildLODCrossFadeAndVisibilityComposition(t *testing.T) {
 		t.Fatalf("cross-fade stats OpaqueDraws = %d, want 2", plan.Stats.OpaqueDraws)
 	}
 	d0, d1 := plan.Opaque[0], plan.Opaque[1]
-	if d0.MeshID != 100 || d0.LODIndex != 0 || d0.InvertDither || math.Abs(float64(d0.Fade-0.5)) > 1e-5 {
+	if d0.MeshID != 100 || d0.LODIndex != 0 || d0.InvertDither || !(math.Abs(float64(d0.Fade-0.5)) <= 1e-5) {
 		t.Fatalf("primary cross-fade draw = %+v, want MeshID=100 LOD=0 Fade=0.5 Invert=false", d0)
 	}
-	if d1.MeshID != 200 || d1.LODIndex != 1 || !d1.InvertDither || math.Abs(float64(d1.Fade-0.5)) > 1e-5 {
+	if d1.MeshID != 200 || d1.LODIndex != 1 || !d1.InvertDither || !(math.Abs(float64(d1.Fade-0.5)) <= 1e-5) {
 		t.Fatalf("secondary cross-fade draw = %+v, want MeshID=200 LOD=1 Fade=0.5 Invert=true", d1)
 	}
 	if plan.Stats.Triangles != 1300 || plan.Stats.Vertices != 800 {
@@ -301,10 +301,10 @@ func TestQueueBuildLODCrossFadeAndVisibilityComposition(t *testing.T) {
 		t.Fatalf("vis+crossfade opaque count = %d, want 2", len(planVis.Opaque))
 	}
 	// visFade = 0.5, LOD split = 0.5/0.5 -> draws get 0.25 (!invert) and 0.25 (invert).
-	if math.Abs(float64(planVis.Opaque[0].Fade-0.25)) > 1e-5 || planVis.Opaque[0].InvertDither {
+	if !(math.Abs(float64(planVis.Opaque[0].Fade-0.25)) <= 1e-5) || planVis.Opaque[0].InvertDither {
 		t.Fatalf("vis+crossfade draw0 = %+v, want Fade=0.25 Invert=false", planVis.Opaque[0])
 	}
-	if math.Abs(float64(planVis.Opaque[1].Fade-0.25)) > 1e-5 || !planVis.Opaque[1].InvertDither {
+	if !(math.Abs(float64(planVis.Opaque[1].Fade-0.25)) <= 1e-5) || !planVis.Opaque[1].InvertDither {
 		t.Fatalf("vis+crossfade draw1 = %+v, want Fade=0.25 Invert=true", planVis.Opaque[1])
 	}
 

@@ -261,10 +261,10 @@ func TestShadowCutoutCasters(t *testing.T) {
 			clearN, _ := cutoutCount(clearCard, ShadowCutout{Alpha: 1, Cutoff: 0.5})
 			solidN, _ := cutoutCount(solidCard, ShadowCutout{Alpha: 1, Cutoff: 0.5})
 			t.Logf("depth texels written: opaque %d, half-transparent cutout %d, alpha hash 0.5 %d, vertex alpha 0.25 %d, vertex alpha 1 %d", opaque, halfN, hashN, clearN, solidN)
-			if r := float64(halfN) / float64(opaque); math.Abs(r-0.5) > 0.06 {
+			if r := float64(halfN) / float64(opaque); !(math.Abs(r-0.5) <= 0.06) {
 				t.Errorf("half-transparent cutout wrote %d of the opaque card's %d texels (%.3f), want half", halfN, opaque, r)
 			}
-			if r := float64(hashN) / float64(opaque); math.Abs(r-0.5) > 0.1 {
+			if r := float64(hashN) / float64(opaque); !(math.Abs(r-0.5) <= 0.1) {
 				t.Errorf("alpha hash 0.5 wrote %d of the opaque card's %d texels (%.3f), want about half", hashN, opaque, r)
 			}
 			if hashN != hashN2 || !slices.Equal(hashDepth, hashDepth2) {

@@ -75,7 +75,7 @@ func TestPhysicalSkySunDiskStandsOutOnlyWhenScaled(t *testing.T) {
 				if f == face && i == py*size+px {
 					continue
 				}
-				if l := luminance(c); l >= sunLum {
+				if l := luminance(c); !(l < sunLum) {
 					t.Fatalf("size %d: texel %d on face %d luminance %v not below the sun texel's %v", size, i, f, l, sunLum)
 				}
 			}
@@ -87,10 +87,10 @@ func TestPhysicalSkySunDiskStandsOutOnlyWhenScaled(t *testing.T) {
 		for _, d := range [][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}} {
 			neighbors = max(neighbors, luminance(noDisk.Faces[face][(py+d[1])*size+px+d[0]]))
 		}
-		if center > 1.5*neighbors {
+		if !(center <= 1.5*neighbors) {
 			t.Fatalf("size %d: without a disk the sun texel %v stands out over its neighbors %v", size, center, neighbors)
 		}
-		if center*4 > sunLum {
+		if !(center*4 <= sunLum) {
 			t.Fatalf("size %d: disk texel %v is not much brighter than the sky there %v", size, sunLum, center)
 		}
 	}
@@ -148,7 +148,7 @@ func TestPhysicalSkySmallPlanetFromAboveGolden(t *testing.T) {
 	planet := bakePhysicalSky(t, p, 32)
 
 	zenith := math3d.Vec3{Y: 1}
-	if got, earthZenith := luminance(cubeSample(planet, zenith)), luminance(cubeSample(earth, zenith)); got >= earthZenith/10 {
+	if got, earthZenith := luminance(cubeSample(planet, zenith)), luminance(cubeSample(earth, zenith)); !(got < earthZenith/10) {
 		t.Errorf("zenith luminance %v is not much darker than Earth's %v", got, earthZenith)
 	}
 	// Five degrees below the horizontal Earth's ground already shows, while the small planet's horizon is still far below.
@@ -173,7 +173,7 @@ func TestPhysicalSkySmallPlanetFromAboveGolden(t *testing.T) {
 	for _, g := range golden {
 		got := cubeSample(planet, physicalSkySun(g.elevation, g.azimuth))
 		for c := range 3 {
-			if math.Abs(float64(got[c]-g.want[c])) > 1e-7+1e-4*float64(g.want[c]) {
+			if !(math.Abs(float64(got[c]-g.want[c])) <= 1e-7+1e-4*float64(g.want[c])) {
 				t.Errorf("elevation %v, azimuth %v: got %v, golden %v", g.elevation, g.azimuth, got, g.want)
 				break
 			}
@@ -190,7 +190,7 @@ func TestPhysicalSkyAltitudeDarkensZenithAndShowsLimb(t *testing.T) {
 	p.Atmosphere = &high
 	climbed := bakePhysicalSky(t, p, 32)
 	zenith := math3d.Vec3{Y: 1}
-	if a, b := luminance(cubeSample(climbed, zenith)), luminance(cubeSample(ground, zenith)); a >= b/10 {
+	if a, b := luminance(cubeSample(climbed, zenith)), luminance(cubeSample(ground, zenith)); !(a < b/10) {
 		t.Errorf("zenith luminance at 30 km %v is not much darker than at 1 m %v", a, b)
 	}
 	// With a black ground, the view 3 degrees down from 1 m is only the thin air in front of the ground, while from 30 km, where the horizon dips 5.6 degrees, it grazes the atmosphere's limb.
@@ -285,7 +285,7 @@ func TestPhysicalSkyEdgeCases(t *testing.T) {
 	east := cubeSample(zenithSun, physicalSkySun(20, 0))
 	north := cubeSample(zenithSun, physicalSkySun(20, 90))
 	for c := range 3 {
-		if math.Abs(float64(east[c]-north[c])) > 1e-4 {
+		if !(math.Abs(float64(east[c]-north[c])) <= 1e-4) {
 			t.Fatalf("zenith sun broke azimuthal symmetry: east %v vs north %v", east, north)
 		}
 	}

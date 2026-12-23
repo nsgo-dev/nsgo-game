@@ -261,7 +261,7 @@ func TestPointCookieLayoutsAndExplicitFaces(t *testing.T) {
 			pt := basePt
 			pt.Projector = v.tex
 			got := render3d.EvaluatePointCookie(pt, p)
-			if math.Abs(float64(got.X-want.X)) > 1e-5 || math.Abs(float64(got.Y-want.Y)) > 1e-5 || math.Abs(float64(got.Z-want.Z)) > 1e-5 {
+			if !(math.Abs(float64(got.X-want.X)) <= 1e-5) || !(math.Abs(float64(got.Y-want.Y)) <= 1e-5) || !(math.Abs(float64(got.Z-want.Z)) <= 1e-5) {
 				t.Errorf("layout %s probe %v: got %v, want %v", v.name, p, got, want)
 			}
 		}
@@ -482,7 +482,7 @@ func TestPointCookieAtlasOverflowCoexistenceAndZeroAllocs(t *testing.T) {
 			t.Fatalf("steady-state cookie UpdateCamera(dev): %v", err)
 		}
 	})
-	if cookieAllocs > plainAllocs {
+	if !(cookieAllocs <= plainAllocs) {
 		t.Errorf("steady-state UpdateCamera(dev) with point+spot cookies allocs = %v, plain = %v (want 0 extra allocs)", cookieAllocs, plainAllocs)
 	}
 
@@ -948,11 +948,11 @@ func TestPointCookieIESParseBakeAndRender(t *testing.T) {
 		t.Fatalf("ParseIES(downlight): %v", err)
 	}
 	// Nadir (-Y) is 0 deg -> 1.0; 30 deg -> 0.7; horizon (90 deg) and zenith (+Y) -> 0.0.
-	if got := prof.Evaluate(math3d.Vec3{Y: -1}); math.Abs(float64(got-1.0)) > 1e-4 {
+	if got := prof.Evaluate(math3d.Vec3{Y: -1}); !(math.Abs(float64(got-1.0)) <= 1e-4) {
 		t.Errorf("IES Evaluate(-Y) = %v, want 1.0", got)
 	}
 	dir30 := math3d.Vec3{X: float32(math.Sin(math.Pi / 6)), Y: -float32(math.Cos(math.Pi / 6))}
-	if got := prof.Evaluate(dir30); math.Abs(float64(got-0.7)) > 1e-3 {
+	if got := prof.Evaluate(dir30); !(math.Abs(float64(got-0.7)) <= 1e-3) {
 		t.Errorf("IES Evaluate(30 deg) = %v, want 0.7", got)
 	}
 	if got := prof.Evaluate(math3d.Vec3{X: 1}); got != 0 {
@@ -968,16 +968,16 @@ func TestPointCookieIESParseBakeAndRender(t *testing.T) {
 		t.Fatalf("ParseIES(bilateral): %v", err)
 	}
 	c45 := float32(math.Sqrt2 * 0.5)
-	if got := bi.Evaluate(math3d.Vec3{X: c45, Y: -c45, Z: 0}); math.Abs(float64(got-1.0)) > 1e-3 {
+	if got := bi.Evaluate(math3d.Vec3{X: c45, Y: -c45, Z: 0}); !(math.Abs(float64(got-1.0)) <= 1e-3) {
 		t.Errorf("bilateral phi=0 = %v, want 1.0", got)
 	}
-	if got := bi.Evaluate(math3d.Vec3{X: 0, Y: -c45, Z: c45}); math.Abs(float64(got-0.5)) > 1e-3 {
+	if got := bi.Evaluate(math3d.Vec3{X: 0, Y: -c45, Z: c45}); !(math.Abs(float64(got-0.5)) <= 1e-3) {
 		t.Errorf("bilateral phi=90 = %v, want 0.5", got)
 	}
-	if got := bi.Evaluate(math3d.Vec3{X: 0, Y: -c45, Z: -c45}); math.Abs(float64(got-0.5)) > 1e-3 {
+	if got := bi.Evaluate(math3d.Vec3{X: 0, Y: -c45, Z: -c45}); !(math.Abs(float64(got-0.5)) <= 1e-3) {
 		t.Errorf("bilateral phi=270 (mirrored to 90) = %v, want 0.5", got)
 	}
-	if got := bi.Evaluate(math3d.Vec3{X: -c45, Y: -c45, Z: 0}); math.Abs(float64(got-0.1)) > 1e-3 {
+	if got := bi.Evaluate(math3d.Vec3{X: -c45, Y: -c45, Z: 0}); !(math.Abs(float64(got-0.1)) <= 1e-3) {
 		t.Errorf("bilateral phi=180 = %v, want 0.1", got)
 	}
 
@@ -1018,7 +1018,7 @@ func TestPointCookieIESParseBakeAndRender(t *testing.T) {
 	if cFloor := render3d.EvaluatePointCookie(pt, math3d.Vec3{Y: -2}); cFloor.X < 0.95 {
 		t.Errorf("IES cookie at floor (-Y) = %v, want near 1", cFloor)
 	}
-	if cCeil := render3d.EvaluatePointCookie(pt, math3d.Vec3{Y: 2}); cCeil.X > 0.01 {
+	if cCeil := render3d.EvaluatePointCookie(pt, math3d.Vec3{Y: 2}); !(cCeil.X <= 0.01) {
 		t.Errorf("IES cookie at ceiling (+Y) = %v, want 0", cCeil)
 	}
 
@@ -1137,16 +1137,16 @@ TILT=NONE
 		rad := math3d.DegToRad(float32(deg))
 		return math3d.Vec3{X: float32(math.Cos(float64(rad))), Z: float32(math.Sin(float64(rad)))}
 	}
-	if a, b := prof90.Evaluate(dirForPhi(30)), prof90.Evaluate(dirForPhi(150)); math.Abs(float64(a-b)) > 1e-4 {
+	if a, b := prof90.Evaluate(dirForPhi(30)), prof90.Evaluate(dirForPhi(150)); !(math.Abs(float64(a-b)) <= 1e-4) {
 		t.Errorf("90-270 bilateral symmetry: phi=30 (%v) != phi=150 (%v)", a, b)
 	}
-	if a, b := prof90.Evaluate(dirForPhi(330)), prof90.Evaluate(dirForPhi(210)); math.Abs(float64(a-b)) > 1e-4 {
+	if a, b := prof90.Evaluate(dirForPhi(330)), prof90.Evaluate(dirForPhi(210)); !(math.Abs(float64(a-b)) <= 1e-4) {
 		t.Errorf("90-270 bilateral symmetry: phi=330 (%v) != phi=210 (%v)", a, b)
 	}
-	if got := prof90.Evaluate(dirForPhi(90)); math.Abs(float64(got-1.0)) > 1e-4 {
+	if got := prof90.Evaluate(dirForPhi(90)); !(math.Abs(float64(got-1.0)) <= 1e-4) {
 		t.Errorf("90-270 phi=90 = %v, want 1.0", got)
 	}
-	if got := prof90.Evaluate(dirForPhi(270)); got > 1e-4 {
+	if got := prof90.Evaluate(dirForPhi(270)); !(got <= 1e-4) {
 		t.Errorf("90-270 phi=270 = %v, want 0.0", got)
 	}
 

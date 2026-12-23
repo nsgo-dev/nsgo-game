@@ -141,7 +141,7 @@ func TestUVTransformRotationCenterAndAffine2x3(t *testing.T) {
 	mat3 := uvt.Matrix3()
 	wantMat3 := gt.Matrix()
 	for i := range 9 {
-		if math.Abs(float64(mat3[i]-wantMat3[i])) > 1e-5 {
+		if !(math.Abs(float64(mat3[i]-wantMat3[i])) <= 1e-5) {
 			t.Fatalf("Matrix3[%d] = %v, want %v", i, mat3[i], wantMat3[i])
 		}
 	}
@@ -252,7 +252,7 @@ func TestSurfaceMapCPUReferenceMath(t *testing.T) {
 	dp1 := math3d.Vec3{X: 0.1}
 	dp2 := math3d.Vec3{Y: -0.1}
 	bumped := render3d.PerturbBumpNormal(geomN, dp1, dp2, 0.1, 0, 1.0)
-	if bumped.X >= -0.5 || bumped.Z <= 0.5 {
+	if !(bumped.X < -0.5) || bumped.Z <= 0.5 {
 		t.Fatalf("PerturbBumpNormal(+X ramp) = %v, want tilt toward -X", bumped)
 	}
 	// Degenerate zero derivatives guard -> exact geomN, no NaN.

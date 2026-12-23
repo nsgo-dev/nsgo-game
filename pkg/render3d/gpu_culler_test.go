@@ -399,10 +399,10 @@ func TestHiZPyramidMatchesCPUReference(t *testing.T) {
 					gotMip := readFloat32TextureSync(t, dev, hiz.MipTexture(lvl), 0, mw, mh)
 					gotPyr := readFloat32TextureSync(t, dev, hiz.Texture(), lvl, mw, mh)
 					for i := range refData {
-						if math.Abs(float64(gotMip[i]-refData[i])) > 1e-6 {
+						if !(math.Abs(float64(gotMip[i]-refData[i])) <= 1e-6) {
 							t.Fatalf("mip %d MipTexture[%d] = %g, want %g", lvl, i, gotMip[i], refData[i])
 						}
-						if math.Abs(float64(gotPyr[i]-refData[i])) > 1e-6 {
+						if !(math.Abs(float64(gotPyr[i]-refData[i])) <= 1e-6) {
 							t.Fatalf("mip %d PyramidTex[%d] = %g, want %g", lvl, i, gotPyr[i], refData[i])
 						}
 					}
@@ -1636,7 +1636,7 @@ func TestHiZPyramidSameEncoderToggleAndBareTarget(t *testing.T) {
 	for lvl := range hizCompute.MipCount() {
 		got := readFloat32TextureSync(t, dev, hizCompute.Texture(), lvl, rw, rh)
 		for i := range ref {
-			if math.Abs(float64(got[i]-ref[i])) > 1e-6 {
+			if !(math.Abs(float64(got[i]-ref[i])) <= 1e-6) {
 				t.Fatalf("same-encoder toggled reversed-Z mip %d[%d] = %g, want %g", lvl, i, got[i], ref[i])
 			}
 		}
@@ -1685,7 +1685,7 @@ func TestHiZPyramidSameEncoderToggleAndBareTarget(t *testing.T) {
 	for lvl := range hizFrag.MipCount() {
 		got := readFloat32TextureSync(t, dev, hizFrag.Texture(), lvl, rw, rh)
 		for i := range refA {
-			if math.Abs(float64(got[i]-refA[i])) > 1e-6 {
+			if !(math.Abs(float64(got[i]-refA[i])) <= 1e-6) {
 				t.Fatalf("bare-target frag blit mip %d[%d] = %g, want %g", lvl, i, got[i], refA[i])
 			}
 		}

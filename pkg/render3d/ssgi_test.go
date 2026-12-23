@@ -580,7 +580,7 @@ func TestSSGIColoredWallBounceAndComposite(t *testing.T) {
 	dev.Submit(preEnc.Finish())
 	pw, ph, prePx := ssgiReadRGBA16F(t, dev, compDst)
 	preFloor := ssgiRegionMean(prePx, pw, ph, 15, 31, 26, 42)
-	if math.Abs(float64(preFloor[0]-0.05)) > 0.01 || math.Abs(float64(preFloor[2]-0.05)) > 0.01 {
+	if !(math.Abs(float64(preFloor[0]-0.05)) <= 0.01) || !(math.Abs(float64(preFloor[2]-0.05)) <= 0.01) {
 		t.Errorf("Composite before Execute should pass scene floor (0.05) unchanged, got %v", preFloor)
 	}
 
@@ -713,7 +713,7 @@ func TestSSGITemporalStabilizationHighIntensityAndNormalModes(t *testing.T) {
 	}
 
 	t.Logf("Temporal frame delta: frame 1=%.5f -> frame 9=%.5f", earlyDelta, lateDelta)
-	if lateDelta > earlyDelta*0.9+1e-4 {
+	if !(lateDelta <= earlyDelta*0.9+1e-4) {
 		t.Errorf("expected temporal accumulation to stabilize: earlyDelta=%.5f, lateDelta=%.5f", earlyDelta, lateDelta)
 	}
 
@@ -981,7 +981,7 @@ func TestSSGIReversedZInfiniteSkyNaNScrubSameEncoderAndZeroAllocs(t *testing.T) 
 		t.Errorf("steady-state 35-frame loop churned GPU resources: before=%+v after=%+v", summaryBefore, summaryAfter)
 	}
 	// Execute flushes its uniform batch in 1 WriteBuffer; Composite skips WriteBuffer when unchanged.
-	if allocs > wbAllocs {
+	if !(allocs <= wbAllocs) {
 		t.Errorf("steady-state SSGIPass Execute+Composite allocated %.1f allocs/frame (Device.WriteBuffer baseline=%.1f), want <= %.1f", allocs, wbAllocs, wbAllocs)
 	}
 
@@ -992,7 +992,7 @@ func TestSSGIReversedZInfiniteSkyNaNScrubSameEncoderAndZeroAllocs(t *testing.T) 
 			t.Fatalf("Composite-only alloc check: %v", err)
 		}
 	})
-	if compAllocs > 0 {
+	if !(compAllocs <= 0) {
 		t.Errorf("steady-state SSGIPass.Composite allocated %.1f allocs/frame, want 0", compAllocs)
 	}
 

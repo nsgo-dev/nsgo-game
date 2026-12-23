@@ -145,7 +145,7 @@ func TestAlphaCoverageMipsKeepThinLines(t *testing.T) {
 	masked := upload(render3d.TextureUpload{SRGB: true, Mipmaps: true, AlphaCoverageCutoff: cutoff})
 
 	level0 := renderedCoverage(t, sr, masked, 0, cutoff)
-	if level0 < 0.05 || level0 > 0.15 {
+	if level0 < 0.05 || !(level0 <= 0.15) {
 		t.Fatalf("level 0 coverage = %.4f, want a sparse line pattern", level0)
 	}
 	// Levels down to 8x8 still have enough texels to show the base level's share; 4x4 and smaller cannot draw lines that thin.
@@ -153,11 +153,11 @@ func TestAlphaCoverageMipsKeepThinLines(t *testing.T) {
 	for mip := 1; mip < resolvedLevels; mip++ {
 		got, plain := renderedCoverage(t, sr, masked, mip, cutoff), renderedCoverage(t, sr, box, mip, cutoff)
 		t.Logf("mip %d coverage: %.4f preserved, %.4f box-filtered, %.4f at level 0", mip, got, plain, level0)
-		if math.Abs(got-level0) > 0.1*level0 {
+		if !(math.Abs(got-level0) <= 0.1*level0) {
 			t.Errorf("coverage-preserving mip %d coverage = %.4f, want within 10%% of level 0's %.4f", mip, got, level0)
 		}
 		// The plain box filter erodes the lines below the cutoff.
-		if mip >= 2 && plain > level0/4 {
+		if mip >= 2 && !(plain <= level0/4) {
 			t.Errorf("box-filtered mip %d coverage = %.4f, want it to fall toward 0 from %.4f", mip, plain, level0)
 		}
 	}

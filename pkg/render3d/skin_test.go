@@ -647,7 +647,7 @@ func TestSkinVertexMultiInfluenceAndNormalization(t *testing.T) {
 	} {
 		got := render3d.NormalizeSkinWeights(w)
 		sum := got.X + got.Y + got.Z + got.W
-		if math.Abs(float64(sum)-1) > 1e-6 {
+		if !(math.Abs(float64(sum)-1) <= 1e-6) {
 			t.Errorf("NormalizeSkinWeights(%v) = %v, sum %v, want 1", w, got, sum)
 		}
 		if got.Y == 0 {

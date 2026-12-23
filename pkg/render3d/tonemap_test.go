@@ -57,7 +57,7 @@ func TestExposureFromEV(t *testing.T) {
 	}
 	for _, tc := range cases {
 		got := render3d.ExposureFromEV(tc.ev)
-		if math.Abs(float64(got-tc.want)) > 1e-6 || got <= 0 {
+		if !(math.Abs(float64(got-tc.want)) <= 1e-6) || got <= 0 {
 			t.Errorf("ExposureFromEV(%v) = %v, want %v", tc.ev, got, tc.want)
 		}
 	}
@@ -89,14 +89,14 @@ func TestSRGBRoundTrip(t *testing.T) {
 	}
 
 	// Known IEC 61966-2-1 reference values: linear 0.5 -> sRGB ~0.735357, linear 0.18 -> sRGB ~0.461356.
-	if got := render3d.LinearToSRGBChannel(0.5); math.Abs(float64(got)-0.7353569) > 1e-5 {
+	if got := render3d.LinearToSRGBChannel(0.5); !(math.Abs(float64(got)-0.7353569) <= 1e-5) {
 		t.Errorf("LinearToSRGBChannel(0.5) = %v, want ~0.735357", got)
 	}
-	if got := render3d.LinearToSRGBChannel(0.18); math.Abs(float64(got)-0.4613561) > 1e-5 {
+	if got := render3d.LinearToSRGBChannel(0.18); !(math.Abs(float64(got)-0.4613561) <= 1e-5) {
 		t.Errorf("LinearToSRGBChannel(0.18) = %v, want ~0.461356", got)
 	}
 	// Linear segment below 0.0031308.
-	if got := render3d.LinearToSRGBChannel(0.002); math.Abs(float64(got)-0.02584) > 1e-6 {
+	if got := render3d.LinearToSRGBChannel(0.002); !(math.Abs(float64(got)-0.02584) <= 1e-6) {
 		t.Errorf("LinearToSRGBChannel(0.002) = %v, want 0.02584", got)
 	}
 
@@ -105,7 +105,7 @@ func TestSRGBRoundTrip(t *testing.T) {
 		lin := float32(i) / 1000.0
 		srgb := render3d.LinearToSRGBChannel(lin)
 		back := render3d.SRGBToLinearChannel(srgb)
-		if math.Abs(float64(back-lin)) > 1e-5 {
+		if !(math.Abs(float64(back-lin)) <= 1e-5) {
 			t.Fatalf("round-trip failed at %v: srgb=%v back=%v", lin, srgb, back)
 		}
 	}
@@ -169,7 +169,7 @@ func TestApplyToneMapExposureZeroIsBlack(t *testing.T) {
 				t.Errorf("%s: ApplyToneMap(%v, Exposure 0) = %v, want black", op, in, got)
 			}
 			dark := render3d.ApplyToneMap(math3d.Vec3{X: 0.5, Y: 2, Z: 10}, render3d.ToneMapOptions{Operator: op, Exposure: render3d.ExposureFromEV(-200)})
-			if dark.X > 0.01 || dark.Y > 0.01 || dark.Z > 0.01 {
+			if !(dark.X <= 0.01) || !(dark.Y <= 0.01) || !(dark.Z <= 0.01) {
 				t.Errorf("%s: ApplyToneMap at EV -200 = %v, want near black", op, dark)
 			}
 		}
@@ -202,7 +202,7 @@ func TestApplyToneMapHDRCompressionAndCurves(t *testing.T) {
 			} {
 				out := render3d.ApplyToneMap(v, opts)
 				for _, ch := range []float32{out.X, out.Y, out.Z} {
-					if math.IsNaN(float64(ch)) || math.IsInf(float64(ch), 0) || ch < 0 || ch > 1 {
+					if math.IsNaN(float64(ch)) || math.IsInf(float64(ch), 0) || ch < 0 || !(ch <= 1) {
 						t.Errorf("input %v -> out-of-range %v", v, out)
 					}
 				}
@@ -217,7 +217,7 @@ func TestApplyToneMapHDRCompressionAndCurves(t *testing.T) {
 					t.Errorf("non-monotonic at lum=%v: %v < %v", lum, out.X, prev)
 				}
 				// Neutral gray should stay close to neutral gray (R == G == B).
-				if math.Abs(float64(out.X-out.Y)) > 1e-3 || math.Abs(float64(out.Y-out.Z)) > 1e-3 {
+				if !(math.Abs(float64(out.X-out.Y)) <= 1e-3) || !(math.Abs(float64(out.Y-out.Z)) <= 1e-3) {
 					t.Errorf("neutral gray %v skewed to %v", lum, out)
 				}
 				prev = out.X
@@ -255,7 +255,7 @@ func TestApplyToneMapHDRCompressionAndCurves(t *testing.T) {
 	neutHigh := render3d.ApplyToneMap(math3d.Vec3{X: 10, Y: 0.5, Z: 0.5}, render3d.ToneMapOptions{
 		Operator: render3d.ToneMapNeutral, Exposure: 1, LinearOutput: true,
 	})
-	if neutHigh.Y <= 0.4 || neutHigh.X > 1.0 {
+	if neutHigh.Y <= 0.4 || !(neutHigh.X <= 1.0) {
 		t.Errorf("Neutral(10,0.5,0.5) = %v, want smooth highlight desaturation", neutHigh)
 	}
 
@@ -272,7 +272,7 @@ func TestApplyToneMapHDRCompressionAndCurves(t *testing.T) {
 	lin := render3d.ApplyToneMap(mid, render3d.ToneMapOptions{Operator: render3d.ToneMapACES, Exposure: 1, LinearOutput: true})
 	pow22 := render3d.ApplyToneMap(mid, render3d.ToneMapOptions{Operator: render3d.ToneMapACES, Exposure: 1, Gamma: 2.2})
 	wantPow := float32(math.Pow(float64(lin.X), 1.0/2.2))
-	if math.Abs(float64(pow22.X-wantPow)) > 1e-5 {
+	if !(math.Abs(float64(pow22.X-wantPow)) <= 1e-5) {
 		t.Errorf("Gamma 2.2 = %v, want %v", pow22.X, wantPow)
 	}
 }
@@ -297,7 +297,7 @@ func TestAppendToneMapUniformsLayoutAndZeroAlloc(t *testing.T) {
 	if f32(0) != 2.5 {
 		t.Errorf("exposure = %v, want 2.5", f32(0))
 	}
-	if math.Abs(float64(f32(1)-float32(1.0/2.2))) > 1e-6 {
+	if !(math.Abs(float64(f32(1)-float32(1.0/2.2))) <= 1e-6) {
 		t.Errorf("inv_gamma = %v, want %v", f32(1), float32(1.0/2.2))
 	}
 	if f32(2) != float32(render3d.ToneMapAgX) {
@@ -1092,7 +1092,7 @@ func FuzzApplyToneMapFiniteAndBounded(f *testing.F) {
 		}
 		out := render3d.ApplyToneMap(math3d.Vec3{X: r, Y: g, Z: b}, opts)
 		for _, ch := range []float32{out.X, out.Y, out.Z} {
-			if math.IsNaN(float64(ch)) || math.IsInf(float64(ch), 0) || ch < 0 || ch > 1 {
+			if math.IsNaN(float64(ch)) || math.IsInf(float64(ch), 0) || ch < 0 || !(ch <= 1) {
 				t.Fatalf("ApplyToneMap((%v,%v,%v), %+v) = %v (out of [0,1])", r, g, b, opts, out)
 			}
 		}

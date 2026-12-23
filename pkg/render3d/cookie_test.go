@@ -222,7 +222,7 @@ func TestSpotCookieViewProjAndCPUReference(t *testing.T) {
 	gotVP := render3d.SpotCookieViewProj(spot)
 	wantVP := render3d.SpotShadowViewProj(spot, render3d.DefaultLocalShadowNear, spot.Range)
 	for i := range 16 {
-		if math.Abs(float64(gotVP[i]-wantVP[i])) > 1e-6 {
+		if !(math.Abs(float64(gotVP[i]-wantVP[i])) <= 1e-6) {
 			t.Fatalf("SpotCookieViewProj[%d] = %v, want %v", i, gotVP[i], wantVP[i])
 		}
 	}
@@ -653,9 +653,9 @@ func TestSpotCookieRollCPUAndGPU(t *testing.T) {
 		baseSamples[i] = render3d.EvaluateSpotCookie(baseSpot, p)
 	}
 	// Confirm canonical quadrant assignment at 0 degrees: red at (-X,-Z), green at (+X,-Z), blue at (-X,+Z), white at (+X,+Z).
-	if baseSamples[0].X < 0.8 || baseSamples[0].Y > 0.05 ||
-		baseSamples[1].Y < 0.8 || baseSamples[1].X > 0.05 ||
-		baseSamples[2].Z < 0.8 || baseSamples[2].X > 0.05 ||
+	if baseSamples[0].X < 0.8 || !(baseSamples[0].Y <= 0.05) ||
+		baseSamples[1].Y < 0.8 || !(baseSamples[1].X <= 0.05) ||
+		baseSamples[2].Z < 0.8 || !(baseSamples[2].X <= 0.05) ||
 		baseSamples[3].X < 0.7 || baseSamples[3].Y < 0.7 || baseSamples[3].Z < 0.7 {
 		t.Fatalf("unexpected 0-deg quadrant samples: %v", baseSamples)
 	}
@@ -671,7 +671,7 @@ func TestSpotCookieRollCPUAndGPU(t *testing.T) {
 			pRot := qRoll.RotateVec3(p0)
 			got := render3d.EvaluateSpotCookie(spot, pRot)
 			want := baseSamples[i]
-			if math.Abs(float64(got.X-want.X)) > 1e-4 || math.Abs(float64(got.Y-want.Y)) > 1e-4 || math.Abs(float64(got.Z-want.Z)) > 1e-4 {
+			if !(math.Abs(float64(got.X-want.X)) <= 1e-4) || !(math.Abs(float64(got.Y-want.Y)) <= 1e-4) || !(math.Abs(float64(got.Z-want.Z)) <= 1e-4) {
 				t.Errorf("roll %v deg probe %d at %v: EvaluateSpotCookie = %v, want %v", deg, i, pRot, got, want)
 			}
 		}
@@ -718,7 +718,7 @@ func TestSpotCookieRollCPUAndGPU(t *testing.T) {
 			centerW := math3d.Vec3{X: ndcX * 3, Y: 0, Z: -ndcY * 3}
 			wantRig := render3d.ShadePoint(centerW, math3d.Vec3{Y: 1}, math3d.Vec3{Y: 1}, mat, rig)
 			wantCl := render3d.ShadeClusteredPoint(centerW, math3d.Vec3{Y: 1}, math3d.Vec3{Y: 1}, mat, render3d.LightRig{}, []render3d.ClusterLight{cl})
-			if math.Abs(float64(wantRig.X-wantCl.X)) > 1e-4 || math.Abs(float64(wantRig.Y-wantCl.Y)) > 1e-4 || math.Abs(float64(wantRig.Z-wantCl.Z)) > 1e-4 {
+			if !(math.Abs(float64(wantRig.X-wantCl.X)) <= 1e-4) || !(math.Abs(float64(wantRig.Y-wantCl.Y)) <= 1e-4) || !(math.Abs(float64(wantRig.Z-wantCl.Z)) <= 1e-4) {
 				t.Errorf("roll %v deg at %v: ShadePoint=%v != ShadeClusteredPoint=%v", deg, centerW, wantRig, wantCl)
 			}
 			wantSRGB := render3d.LinearToSRGB(wantRig)
@@ -897,11 +897,9 @@ func TestSpotCookieVerticalSweepNoFlip(t *testing.T) {
 			maxDelta := float32(0)
 			for k := range 16 {
 				d := float32(math.Abs(float64(vp[k] - prevVP[k])))
-				if d > maxDelta {
-					maxDelta = d
-				}
+				maxDelta = max(maxDelta, d)
 			}
-			if maxDelta > 0.25 {
+			if !(maxDelta <= 0.25) {
 				t.Fatalf("step %d (rotX=%v, dir.Y=%v): discontinuous jump in SpotCookieViewProj (maxDelta=%v)", i, rotX, dir.Y, maxDelta)
 			}
 		}
@@ -914,7 +912,7 @@ func TestSpotCookieVerticalSweepNoFlip(t *testing.T) {
 		if lit.X < 0.9 || lit.Y < 0.9 || lit.Z < 0.9 {
 			t.Errorf("step %d (rotX=%v, dir.Y=%v): +X half = %v, want bright white", i, rotX, dir.Y, lit)
 		}
-		if dark.X > 0.05 || dark.Y > 0.05 || dark.Z > 0.05 {
+		if !(dark.X <= 0.05) || !(dark.Y <= 0.05) || !(dark.Z <= 0.05) {
 			t.Errorf("step %d (rotX=%v, dir.Y=%v): -X half = %v, want dark black", i, rotX, dir.Y, dark)
 		}
 	}
@@ -951,7 +949,7 @@ func TestSpotCookieUpFallbacksAndUnchangedPaths(t *testing.T) {
 		wantFallback := render3d.SpotCookieViewProj(base)
 		wantShadow := render3d.SpotShadowViewProj(base, render3d.DefaultLocalShadowNear, base.Range)
 		for i := range 16 {
-			if math.Abs(float64(wantFallback[i]-wantShadow[i])) > 1e-6 {
+			if !(math.Abs(float64(wantFallback[i]-wantShadow[i])) <= 1e-6) {
 				t.Fatalf("dir %v: zero-Up SpotCookieViewProj[%d] = %v, want SpotShadowViewProj %v", dir, i, wantFallback[i], wantShadow[i])
 			}
 		}
@@ -977,7 +975,7 @@ func TestSpotCookieUpFallbacksAndUnchangedPaths(t *testing.T) {
 				if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) {
 					t.Fatalf("dir %v fallback[%d] (Up=%v): element %d is %v", dir, idx, badUp, i, f)
 				}
-				if math.Abs(float64(f-wantFallback[i])) > 1e-6 {
+				if !(math.Abs(float64(f-wantFallback[i])) <= 1e-6) {
 					t.Errorf("dir %v fallback[%d] (Up=%v): VP[%d] = %v, want fallback %v", dir, idx, badUp, i, f, wantFallback[i])
 					break
 				}
@@ -1012,7 +1010,7 @@ func TestSpotCookieUpFallbacksAndUnchangedPaths(t *testing.T) {
 		s.Up = scaledUp
 		got := render3d.SpotCookieViewProj(s)
 		for i := range 16 {
-			if math.Abs(float64(got[i]-wantUnit[i])) > 1e-5 {
+			if !(math.Abs(float64(got[i]-wantUnit[i])) <= 1e-5) {
 				t.Errorf("Up=%v: VP[%d] = %v, want %v", scaledUp, i, got[i], wantUnit[i])
 				break
 			}
@@ -1024,7 +1022,7 @@ func TestSpotCookieUpFallbacksAndUnchangedPaths(t *testing.T) {
 	negSpot.Up = unitSpot.Up.Neg()
 	posSample := render3d.EvaluateSpotCookie(unitSpot, math3d.Vec3{X: 0.8, Y: 0, Z: -0.8})
 	negSample := render3d.EvaluateSpotCookie(negSpot, math3d.Vec3{X: -0.8, Y: 0, Z: 0.8})
-	if math.Abs(float64(posSample.X-negSample.X)) > 1e-4 || math.Abs(float64(posSample.Y-negSample.Y)) > 1e-4 || math.Abs(float64(posSample.Z-negSample.Z)) > 1e-4 {
+	if !(math.Abs(float64(posSample.X-negSample.X)) <= 1e-4) || !(math.Abs(float64(posSample.Y-negSample.Y)) <= 1e-4) || !(math.Abs(float64(posSample.Z-negSample.Z)) <= 1e-4) {
 		t.Errorf("negative Up 180-deg sample = %v, want %v", negSample, posSample)
 	}
 
@@ -1063,7 +1061,7 @@ func TestSpotCookieUpFallbacksAndUnchangedPaths(t *testing.T) {
 			if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) {
 				t.Fatalf("dirCase[%d] (Direction=%v): VP[%d] = %v, want finite", idx, testDir, i, f)
 			}
-			if math.Abs(float64(f-downFallback[i])) > 1e-5 {
+			if !(math.Abs(float64(f-downFallback[i])) <= 1e-5) {
 				t.Errorf("dirCase[%d] (Direction=%v): VP[%d] = %v, want (0,-1,0) VP %v", idx, testDir, i, f, downFallback[i])
 				break
 			}

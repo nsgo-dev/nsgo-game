@@ -35,17 +35,17 @@ func TestOctahedralEncodeDecodeRoundTrip(t *testing.T) {
 	for i, raw := range dirs {
 		d := raw.Norm()
 		uv := render3d.OctahedralEncode(d, render3d.ImpostorHemiOctahedral)
-		if uv.X < 0 || uv.X > 1 || uv.Y < 0 || uv.Y > 1 {
+		if uv.X < 0 || !(uv.X <= 1) || uv.Y < 0 || !(uv.Y <= 1) {
 			t.Fatalf("hemi dir[%d] %v encoded out of [0,1]^2: %v", i, d, uv)
 		}
 		dec := render3d.OctahedralDecode(uv, render3d.ImpostorHemiOctahedral)
-		if math.Abs(float64(dec.Len()-1)) > 1e-5 {
+		if !(math.Abs(float64(dec.Len()-1)) <= 1e-5) {
 			t.Fatalf("hemi decoded dir[%d] not unit: %v (len=%v)", i, dec, dec.Len())
 		}
 		if dec.Y < -1e-6 {
 			t.Fatalf("hemi decoded dir[%d] has negative Y: %v", i, dec)
 		}
-		if d.Y >= 0 {
+		if !(d.Y < 0) {
 			if dot := d.Dot(dec); dot < 0.99999 {
 				t.Errorf("hemi round-trip dir[%d] %v -> uv=%v -> %v (dot=%v)", i, d, uv, dec, dot)
 			}
@@ -56,11 +56,11 @@ func TestOctahedralEncodeDecodeRoundTrip(t *testing.T) {
 	for i, raw := range dirs {
 		d := raw.Norm()
 		uv := render3d.OctahedralEncode(d, render3d.ImpostorFullOctahedral)
-		if uv.X < 0 || uv.X > 1 || uv.Y < 0 || uv.Y > 1 {
+		if uv.X < 0 || !(uv.X <= 1) || uv.Y < 0 || !(uv.Y <= 1) {
 			t.Fatalf("full dir[%d] %v encoded out of [0,1]^2: %v", i, d, uv)
 		}
 		dec := render3d.OctahedralDecode(uv, render3d.ImpostorFullOctahedral)
-		if math.Abs(float64(dec.Len()-1)) > 1e-5 {
+		if !(math.Abs(float64(dec.Len()-1)) <= 1e-5) {
 			t.Fatalf("full decoded dir[%d] not unit: %v (len=%v)", i, dec, dec.Len())
 		}
 		if dot := d.Dot(dec); dot < 0.99999 {
@@ -115,11 +115,11 @@ func TestOctahedralBarycentricWeightsAndBasis(t *testing.T) {
 					d := render3d.OctahedralDecode(uv, mode)
 					s := render3d.OctahedralBarycentric(d, grid, mode)
 					sum := s.Weights[0] + s.Weights[1] + s.Weights[2]
-					if math.Abs(float64(sum-1)) > 1e-5 {
+					if !(math.Abs(float64(sum-1)) <= 1e-5) {
 						t.Fatalf("mode=%s grid=%d cell=(%d,%d) weight sum=%v != 1", mode, grid, col, row, sum)
 					}
 					for k := range 3 {
-						if s.Weights[k] < -1e-6 || s.Weights[k] > 1+1e-6 {
+						if s.Weights[k] < -1e-6 || !(s.Weights[k] <= 1+1e-6) {
 							t.Fatalf("mode=%s grid=%d out-of-range weight %v", mode, grid, s.Weights[k])
 						}
 						c := s.Cells[k]
@@ -145,7 +145,7 @@ func TestOctahedralBarycentricWeightsAndBasis(t *testing.T) {
 					}.Norm()
 					s := render3d.OctahedralBarycentric(d, grid, mode)
 					sum := s.Weights[0] + s.Weights[1] + s.Weights[2]
-					if math.Abs(float64(sum-1)) > 1e-5 {
+					if !(math.Abs(float64(sum-1)) <= 1e-5) {
 						t.Fatalf("mode=%s grid=%d el=%d az=%d weight sum=%v != 1", mode, grid, el, az, sum)
 					}
 					// Barycentric interpolation of grid coordinates must exactly recover s.GridUV.
@@ -154,15 +154,15 @@ func TestOctahedralBarycentricWeightsAndBasis(t *testing.T) {
 						recU += s.Weights[k] * (float32(s.Cells[k][0]) / maxIdx)
 						recV += s.Weights[k] * (float32(s.Cells[k][1]) / maxIdx)
 					}
-					if math.Abs(float64(recU-s.GridUV.X)) > 1e-4 || math.Abs(float64(recV-s.GridUV.Y)) > 1e-4 {
+					if !(math.Abs(float64(recU-s.GridUV.X)) <= 1e-4) || !(math.Abs(float64(recV-s.GridUV.Y)) <= 1e-4) {
 						t.Fatalf("mode=%s grid=%d barycentric UV mismatch: got (%v,%v) want %v", mode, grid, recU, recV, s.GridUV)
 					}
 
 					r, u, f := render3d.OctahedralViewBasis(d)
-					if math.Abs(float64(r.Len()-1)) > 1e-5 || math.Abs(float64(u.Len()-1)) > 1e-5 || math.Abs(float64(f.Len()-1)) > 1e-5 {
+					if !(math.Abs(float64(r.Len()-1)) <= 1e-5) || !(math.Abs(float64(u.Len()-1)) <= 1e-5) || !(math.Abs(float64(f.Len()-1)) <= 1e-5) {
 						t.Fatalf("non-unit basis for %v: r=%v u=%v f=%v", d, r, u, f)
 					}
-					if math.Abs(float64(r.Dot(u))) > 1e-4 || math.Abs(float64(r.Dot(f))) > 1e-4 || math.Abs(float64(u.Dot(f))) > 1e-4 {
+					if !(math.Abs(float64(r.Dot(u))) <= 1e-4) || !(math.Abs(float64(r.Dot(f))) <= 1e-4) || !(math.Abs(float64(u.Dot(f))) <= 1e-4) {
 						t.Fatalf("non-orthogonal basis for %v: r=%v u=%v f=%v", d, r, u, f)
 					}
 					if !r.Cross(u).ApproxEqual(f, 1e-4) {

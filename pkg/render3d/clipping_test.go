@@ -18,10 +18,10 @@ func TestClipPlaneValidationAndMath(t *testing.T) {
 	if err := p.Validate(); err != nil {
 		t.Fatalf("NewClipPlane.Validate: %v", err)
 	}
-	if math.Abs(float64(p.Normal.X-0.6)) > 1e-6 || math.Abs(float64(p.Normal.Y-0.8)) > 1e-6 {
+	if !(math.Abs(float64(p.Normal.X-0.6)) <= 1e-6) || !(math.Abs(float64(p.Normal.Y-0.8)) <= 1e-6) {
 		t.Fatalf("normalized normal = %v, want (0.6, 0.8, 0)", p.Normal)
 	}
-	if math.Abs(float64(p.Distance-1)) > 1e-6 {
+	if !(math.Abs(float64(p.Distance-1)) <= 1e-6) {
 		t.Fatalf("distance = %v, want 1", p.Distance)
 	}
 
@@ -29,7 +29,7 @@ func TestClipPlaneValidationAndMath(t *testing.T) {
 	if err := pt.Validate(); err != nil {
 		t.Fatalf("ClipPlaneFromPointNormal.Validate: %v", err)
 	}
-	if math.Abs(float64(pt.SignedDistance(math3d.Vec3{X: 2}))) > 1e-6 {
+	if !(math.Abs(float64(pt.SignedDistance(math3d.Vec3{X: 2}))) <= 1e-6) {
 		t.Fatalf("SignedDistance on plane = %v, want 0", pt.SignedDistance(math3d.Vec3{X: 2}))
 	}
 	if pt.Clips(math3d.Vec3{X: 2}) {
@@ -147,10 +147,10 @@ func TestClipPlanesModesAndSanitization(t *testing.T) {
 	if got := binary.LittleEndian.Uint32(out[4:8]); got != 1 {
 		t.Fatalf("encoded intersection = %d, want 1", got)
 	}
-	if nx := math.Float32frombits(binary.LittleEndian.Uint32(out[16:20])); math.Abs(float64(nx-1)) > 1e-6 {
+	if nx := math.Float32frombits(binary.LittleEndian.Uint32(out[16:20])); !(math.Abs(float64(nx-1)) <= 1e-6) {
 		t.Fatalf("encoded plane[0].x = %v, want 1", nx)
 	}
-	if d0 := math.Float32frombits(binary.LittleEndian.Uint32(out[28:32])); math.Abs(float64(d0-0.5)) > 1e-6 {
+	if d0 := math.Float32frombits(binary.LittleEndian.Uint32(out[28:32])); !(math.Abs(float64(d0-0.5)) <= 1e-6) {
 		t.Fatalf("encoded plane[0].d = %v, want 0.5", d0)
 	}
 
@@ -217,7 +217,7 @@ func TestGPUClipPlanesLifecycleAndGuards(t *testing.T) {
 		t.Fatalf("invalid GPUClipPlanes state: valid=%v size=%d", cp.Valid(), cp.ByteSize())
 	}
 	got := cp.Planes()
-	if len(got.Planes) != 1 || math.Abs(float64(got.Planes[0].Normal.X-1)) > 1e-6 {
+	if len(got.Planes) != 1 || !(math.Abs(float64(got.Planes[0].Normal.X-1)) <= 1e-6) {
 		t.Fatalf("Planes() = %+v, want normalized (1,0,0)", got)
 	}
 	// Mutating returned slice must not affect cp.

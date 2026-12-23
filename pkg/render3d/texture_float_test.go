@@ -193,7 +193,7 @@ func TestSixteenBitGradientReachesShaderWithMoreThan256Levels(t *testing.T) {
 				if x > 0 && px[0] <= got[x-1][0] {
 					t.Fatalf("level %d = %v does not increase from %v", x, px[0], got[x-1][0])
 				}
-				if want := float32(x) / (w - 1); math.Abs(float64(px[0]-want)) > 1.0/2048 {
+				if want := float32(x) / (w - 1); !(math.Abs(float64(px[0]-want)) <= 1.0/2048) {
 					t.Fatalf("texel %d red = %v, want %v", x, px[0], want)
 				}
 			}
@@ -566,7 +566,7 @@ func TestTexturePrecisionSelectsImageUpload(t *testing.T) {
 	px := readTextureSync(t, dev, sr, half.Texture(), 0)[(2*4+1)*8:]
 	for c, v := range []uint16{0x0102, 0xfffe, 0x8001, 0xffff} {
 		got := render3d.HalfToFloat32(binary.LittleEndian.Uint16(px[c*2:]))
-		if want := float64(v) / 0xffff; math.Abs(float64(got)-want) > want/2048 {
+		if want := float64(v) / 0xffff; !(math.Abs(float64(got)-want) <= want/2048) {
 			t.Errorf("half channel %d = %v, want %v within half precision", c, got, want)
 		}
 	}

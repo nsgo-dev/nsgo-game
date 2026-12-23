@@ -130,7 +130,7 @@ func TestIrradianceSHRotateMatchesRotatedCubemap(t *testing.T) {
 				got := rotSH.Evaluate(n)
 				want := baseSH.Evaluate(invQ.RotateVec3(n))
 				for ch := range 3 {
-					if diff := math.Abs(float64(got[ch] - want[ch])); diff > 1e-4 {
+					if diff := math.Abs(float64(got[ch] - want[ch])); !(diff <= 1e-4) {
 						t.Fatalf("Evaluate(%v) ch %d = %v, want %v (diff %v)", n, ch, got[ch], want[ch], diff)
 					}
 				}
@@ -144,7 +144,7 @@ func TestIrradianceSHRotateMatchesRotatedCubemap(t *testing.T) {
 			}
 			for k := range 9 {
 				for ch := range 3 {
-					if diff := math.Abs(float64(rotSH.Coeff[k][ch] - refSH.Coeff[k][ch])); diff > 0.03 {
+					if diff := math.Abs(float64(rotSH.Coeff[k][ch] - refSH.Coeff[k][ch])); !(diff <= 0.03) {
 						t.Errorf("coeff[%d][%d] = %v, ref rotated cubemap = %v (diff %v)", k, ch, rotSH.Coeff[k][ch], refSH.Coeff[k][ch], diff)
 					}
 				}
@@ -160,10 +160,10 @@ func TestIrradianceSHRotateMatchesRotatedCubemap(t *testing.T) {
 	roundTrip := baseSH.Rotate(q1).Rotate(q1.Inverse())
 	for k := range 9 {
 		for ch := range 3 {
-			if diff := math.Abs(float64(composed.Coeff[k][ch] - sequential.Coeff[k][ch])); diff > 1e-4 {
+			if diff := math.Abs(float64(composed.Coeff[k][ch] - sequential.Coeff[k][ch])); !(diff <= 1e-4) {
 				t.Errorf("composition mismatch coeff[%d][%d]: %v vs %v", k, ch, composed.Coeff[k][ch], sequential.Coeff[k][ch])
 			}
-			if diff := math.Abs(float64(roundTrip.Coeff[k][ch] - baseSH.Coeff[k][ch])); diff > 1e-4 {
+			if diff := math.Abs(float64(roundTrip.Coeff[k][ch] - baseSH.Coeff[k][ch])); !(diff <= 1e-4) {
 				t.Errorf("inverse round-trip mismatch coeff[%d][%d]: %v vs %v", k, ch, roundTrip.Coeff[k][ch], baseSH.Coeff[k][ch])
 			}
 		}
@@ -175,7 +175,7 @@ func TestIrradianceSHRotateMatchesRotatedCubemap(t *testing.T) {
 	wantQ1 := baseSH.Rotate(q1)
 	for k := range 9 {
 		for ch := range 3 {
-			if diff := math.Abs(float64(gotScaled.Coeff[k][ch] - wantQ1.Coeff[k][ch])); diff > 1e-4 {
+			if diff := math.Abs(float64(gotScaled.Coeff[k][ch] - wantQ1.Coeff[k][ch])); !(diff <= 1e-4) {
 				t.Errorf("non-unit quat coeff[%d][%d]: %v vs %v", k, ch, gotScaled.Coeff[k][ch], wantQ1.Coeff[k][ch])
 			}
 		}
@@ -300,10 +300,10 @@ func TestBackgroundBlurrinessMonotonicSmoothing(t *testing.T) {
 	if !(var0 > var5 && var5 > var1) {
 		t.Fatalf("expected variance to decrease monotonically with blurriness: var(0)=%.2f var(0.5)=%.2f var(1.0)=%.2f", var0, var5, var1)
 	}
-	if var0 < 500 || var1 > 10 {
+	if var0 < 500 || !(var1 <= 10) {
 		t.Fatalf("unexpected blur variance bounds: var(0)=%.2f (want >500), var(1.0)=%.2f (want <10)", var0, var1)
 	}
-	if math.Abs(mean0-mean1) > 15 {
+	if !(math.Abs(mean0-mean1) <= 15) {
 		t.Fatalf("mean luminance drifted under blur: mean(0)=%.2f mean(1.0)=%.2f (mean0.5=%.2f)", mean0, mean1, mean5)
 	}
 }
@@ -697,7 +697,7 @@ func TestGroundedSkyboxParamsAndDirectionReference(t *testing.T) {
 		math3d.Vec3{X: -0.6, Y: 0.5, Z: 0.2}.Norm(),
 	} {
 		got := render3d.ProjectGroundedSkyboxDirection(captureOrigin, d, valid)
-		if got.Sub(d).Len() > 1e-4 {
+		if !(got.Sub(d).Len() <= 1e-4) {
 			t.Errorf("at capture origin, dir %v projected to %v", d, got)
 		}
 	}
@@ -902,7 +902,7 @@ func TestProbeIBLUniformSkyRotationLeavesLocalProbeUnrotated(t *testing.T) {
 		return math.Float32frombits(binary.LittleEndian.Uint32(dst[off:]))
 	}
 	// +90 deg around Y -> R = [[0,0,1],[0,1,0],[-1,0,0]], R^-1 = [[0,0,-1],[0,1,0],[1,0,0]].
-	if math.Abs(float64(readF32(256+8)+1)) > 1e-4 || math.Abs(float64(readF32(272+4)-1)) > 1e-4 || math.Abs(float64(readF32(288)-1)) > 1e-4 {
+	if !(math.Abs(float64(readF32(256+8)+1)) <= 1e-4) || !(math.Abs(float64(readF32(272+4)-1)) <= 1e-4) || !(math.Abs(float64(readF32(288)-1)) <= 1e-4) {
 		t.Fatalf("unexpected encoded sky_inv_rot rows: [%v,%v,%v] [%v,%v,%v] [%v,%v,%v]",
 			readF32(256), readF32(260), readF32(264),
 			readF32(272), readF32(276), readF32(280),
@@ -1091,7 +1091,7 @@ func TestEquirectangularSkyboxEnvControls(t *testing.T) {
 		if !(v0 > v5 && v5 > v1) {
 			t.Fatalf("expected equirectangular blur variance to decrease monotonically: var(0)=%.2f var(0.5)=%.2f var(1.0)=%.2f", v0, v5, v1)
 		}
-		if v0 < 300 || v1 > 10 {
+		if v0 < 300 || !(v1 <= 10) {
 			t.Fatalf("unexpected equirectangular blur variance bounds: var(0)=%.2f var(1.0)=%.2f", v0, v1)
 		}
 	})

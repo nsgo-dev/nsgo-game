@@ -181,7 +181,7 @@ func TestBatchedMeshValidationAndLifecycle(t *testing.T) {
 		t.Fatalf("SetMatrixAt(i1): %v", err)
 	}
 	bounds := bm.Bounds()
-	if math.Abs(float64(bounds.Min.X-1.8)) > 1e-4 || math.Abs(float64(bounds.Max.X-2.2)) > 1e-4 {
+	if !(math.Abs(float64(bounds.Min.X-1.8)) <= 1e-4) || !(math.Abs(float64(bounds.Max.X-2.2)) <= 1e-4) {
 		t.Fatalf("Bounds = %+v, want Min.X=1.8 Max.X=2.2", bounds)
 	}
 

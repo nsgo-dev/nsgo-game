@@ -179,7 +179,7 @@ func TestPixelatedTexelSnappingHelpers(t *testing.T) {
 	// Fractional translation inside one texel keeps snappedPos identical and advances subTexelOffset in [0, 1).
 	basePos := math3d.Vec3{X: 10, Y: 10, Z: 10}
 	s0, sx0, sy0 := render3d.SnapOrthoCameraToTexels(basePos, right, up, fwd, orthoW, orthoH, lowW, lowH)
-	if sx0 < 0 || sx0 >= 1 || sy0 < 0 || sy0 >= 1 {
+	if sx0 < 0 || !(sx0 < 1) || sy0 < 0 || !(sy0 < 1) {
 		t.Fatalf("sub-texel offsets out of [0,1): (%v, %v)", sx0, sy0)
 	}
 	// Shift from snapped origin by 0.25 and 0.75 texels along right and 0.4 texels along up.
@@ -187,10 +187,10 @@ func TestPixelatedTexelSnappingHelpers(t *testing.T) {
 	pB := s0.Add(right.Scale(0.75 * texelW)).Add(up.Scale(0.4 * texelH))
 	sA, sxA, syA := render3d.SnapOrthoCameraToTexels(pA, right, up, fwd, orthoW, orthoH, lowW, lowH)
 	sB, sxB, syB := render3d.SnapOrthoCameraToTexels(pB, right, up, fwd, orthoW, orthoH, lowW, lowH)
-	if sA.Sub(s0).Len() > 1e-4 || sB.Sub(s0).Len() > 1e-4 {
+	if !(sA.Sub(s0).Len() <= 1e-4) || !(sB.Sub(s0).Len() <= 1e-4) {
 		t.Fatalf("sub-texel motion moved snappedPos: s0=%v sA=%v sB=%v", s0, sA, sB)
 	}
-	if math.Abs(float64(sxA-0.25)) > 1e-3 || math.Abs(float64(sxB-0.75)) > 1e-3 || math.Abs(float64(syA-0.4)) > 1e-3 {
+	if !(math.Abs(float64(sxA-0.25)) <= 1e-3) || !(math.Abs(float64(sxB-0.75)) <= 1e-3) || !(math.Abs(float64(syA-0.4)) <= 1e-3) {
 		t.Fatalf("unexpected sub-texel offsets: A=(%v,%v) B=(%v,%v)", sxA, syA, sxB, syB)
 	}
 
@@ -198,10 +198,10 @@ func TestPixelatedTexelSnappingHelpers(t *testing.T) {
 	pStep := s0.Add(right.Scale(3 * texelW)).Add(up.Scale(-2 * texelH)).Add(fwd.Scale(5.0))
 	sStep, sxStep, syStep := render3d.SnapOrthoCameraToTexels(pStep, right, up, fwd, orthoW, orthoH, lowW, lowH)
 	wantDelta := right.Scale(3 * texelW).Add(up.Scale(-2 * texelH)).Add(fwd.Scale(5.0))
-	if gotDelta := sStep.Sub(s0); gotDelta.Sub(wantDelta).Len() > 1e-4 {
+	if gotDelta := sStep.Sub(s0); !(gotDelta.Sub(wantDelta).Len() <= 1e-4) {
 		t.Fatalf("integer texel step delta = %v, want %v", gotDelta, wantDelta)
 	}
-	if sxStep > 1e-3 || syStep > 1e-3 {
+	if !(sxStep <= 1e-3) || !(syStep <= 1e-3) {
 		t.Fatalf("integer texel step had non-zero fractional offset: (%v, %v)", sxStep, syStep)
 	}
 
@@ -213,7 +213,7 @@ func TestPixelatedTexelSnappingHelpers(t *testing.T) {
 	spPos, spTgt := render3d.SnapPerspectiveCameraToTexels(pPos, pTarget, pCam.Right(), pCam.Up(), math3d.DegToRad(50), lowW, lowH)
 	origDir := pTarget.Sub(pPos)
 	snapDir := spTgt.Sub(spPos)
-	if snapDir.Sub(origDir).Len() > 1e-4 {
+	if !(snapDir.Sub(origDir).Len() <= 1e-4) {
 		t.Fatalf("SnapPerspectiveCameraToTexels altered view vector: orig=%v snapped=%v", origDir, snapDir)
 	}
 
@@ -680,7 +680,7 @@ func TestPixelatedPassConcaveCornerNotHighlighted(t *testing.T) {
 	img := snapshotSwapchain(sr)
 	// Inspect center strip across the concave corner: no pixel should be brightened above ~0.55.
 	for x := dispW/2 - 8; x <= dispW/2+8; x++ {
-		if luma := pixMeanLuma(img, x, dispH/2); luma > 0.56 {
+		if luma := pixMeanLuma(img, x, dispH/2); !(luma <= 0.56) {
 			t.Fatalf("concave corner pixel (%d,%d) was falsely highlighted: luma=%.3f", x, dispH/2, luma)
 		}
 	}
@@ -1869,16 +1869,16 @@ func TestPixelatedReviewRegressions(t *testing.T) {
 			moved := baseSnapped
 			moved.Pos = baseSnapped.Pos.Add(baseSnapped.Right().Scale(frac * texelW))
 			got, ox, _ := render3d.TexelSnappedCamera(&moved, lowW, lowH)
-			if got.Pos.Sub(baseSnapped.Pos).Len() > 1e-4 {
+			if !(got.Pos.Sub(baseSnapped.Pos).Len() <= 1e-4) {
 				t.Fatalf("perspective lateral sub-texel shift frac=%v drifted snappedPos: base=%v got=%v", frac, baseSnapped.Pos, got.Pos)
 			}
-			if math.Abs(float64(ox-frac)) > 1e-3 {
+			if !(math.Abs(float64(ox-frac)) <= 1e-3) {
 				t.Fatalf("perspective lateral sub-texel offset=%v, want %v", ox, frac)
 			}
 		}
 		// TexelSnappedCameraAt matches explicit focusDist.
 		atCam, atX, atY := render3d.TexelSnappedCameraAt(cam, focusDist, lowW, lowH)
-		if atCam.Pos.Sub(baseSnapped.Pos).Len() > 1e-4 || atX < 0 || atX >= 1 || atY < 0 || atY >= 1 {
+		if !(atCam.Pos.Sub(baseSnapped.Pos).Len() <= 1e-4) || atX < 0 || !(atX < 1) || atY < 0 || !(atY < 1) {
 			t.Fatalf("TexelSnappedCameraAt mismatch: at=%v base=%v (%v,%v)", atCam.Pos, baseSnapped.Pos, atX, atY)
 		}
 
@@ -1887,7 +1887,7 @@ func TestPixelatedReviewRegressions(t *testing.T) {
 		pos := math3d.Vec3{X: 0.37, Y: 0.61, Z: 2.0}
 		spOrtho, sxO, syO := render3d.SnapOrthoCameraToTexels(pos, math3d.Vec3Right(), math3d.Vec3Up(), math3d.Vec3Forward(), 4, 4, 16, 16)
 		spTilt, sxT, syT := render3d.SnapOrthoCameraToTexels(pos, math3d.Vec3Right(), nonOrthoUp, math3d.Vec3Forward(), 4, 4, 16, 16)
-		if spTilt.Sub(spOrtho).Len() > 1e-4 || math.Abs(float64(sxT-sxO)) > 1e-4 || math.Abs(float64(syT-syO)) > 1e-4 {
+		if !(spTilt.Sub(spOrtho).Len() <= 1e-4) || !(math.Abs(float64(sxT-sxO)) <= 1e-4) || !(math.Abs(float64(syT-syO)) <= 1e-4) {
 			t.Fatalf("Gram-Schmidt failed for tilted up: ortho=%v(%v,%v) tilted=%v(%v,%v)", spOrtho, sxO, syO, spTilt, sxT, syT)
 		}
 		collinear, cx, cy := render3d.SnapOrthoCameraToTexels(pos, math3d.Vec3Right(), math3d.Vec3Right().Scale(2), math3d.Vec3Forward(), 4, 4, 16, 16)
@@ -2053,7 +2053,7 @@ func TestPixelatedReviewRegressions(t *testing.T) {
 		if err := farPass.SetConfig(negOrthoCfg); err != nil {
 			t.Fatalf("SetConfig(negative ortho Near): %v", err)
 		}
-		if gotCfg := farPass.Config(); gotCfg.Near >= 0 {
+		if gotCfg := farPass.Config(); !(gotCfg.Near < 0) {
 			t.Errorf("negative ortho Near was overwritten to %v", gotCfg.Near)
 		}
 

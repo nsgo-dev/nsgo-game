@@ -872,7 +872,7 @@ func TestUploadGLTFMaterialsSamplerSemantics(t *testing.T) {
 		t.Fatalf("shared image: textures %p/%p with %d mip levels, want one 16x16 texture with 5 levels", nearest.BaseColor.Texture, mipmapped.BaseColor.Texture, nearest.BaseColor.Texture.MipLevels())
 	}
 	// The NEAREST sampler must stay on the base level although the texture it samples has mips.
-	if got := nearest.BaseColor.Sampler.Options(); got.MaxLOD >= 0.5 || got.MipmapFilter != gpu.FilterNearest {
+	if got := nearest.BaseColor.Sampler.Options(); !(got.MaxLOD < 0.5) || got.MipmapFilter != gpu.FilterNearest {
 		t.Errorf("NEAREST sampler options = %+v, want MaxLOD < 0.5 with nearest mip selection", got)
 	}
 	if got := mipmapped.BaseColor.Sampler.Options(); got.MaxLOD != 32 || got.MaxAnisotropy != 8 {
@@ -1252,7 +1252,7 @@ func TestDamagedHelmetSamplesTexturesAtGLTFUVs(t *testing.T) {
 		t.Logf("%s: mean error %.2f of 255 over %d pixels", hypotheses[h].name, meanErr[h], pixels)
 	}
 	// Measured with the software renderer: 0.3 for glTF's convention, 9 to 30 for the others.
-	if meanErr[0] > 1.5 {
+	if !(meanErr[0] <= 1.5) {
 		t.Errorf("render differs from the base color image by %.2f of 255 on average, want <= 1.5", meanErr[0])
 	}
 	for h := 1; h < len(hypotheses); h++ {

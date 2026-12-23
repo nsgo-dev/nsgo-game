@@ -206,7 +206,7 @@ func TestHDRImageCodecAndEquirectangular(t *testing.T) {
 			got := decoded.At(x, y)
 			for ch := range 3 {
 				tol := max(float64(want[ch])*0.02, 1e-4)
-				if math.Abs(float64(got[ch]-want[ch])) > tol {
+				if !(math.Abs(float64(got[ch]-want[ch])) <= tol) {
 					t.Fatalf("RLE pixel (%d,%d) ch %d = %v, want %v (tol %v)", x, y, ch, got[ch], want[ch], tol)
 				}
 			}
@@ -233,7 +233,7 @@ func TestHDRImageCodecAndEquirectangular(t *testing.T) {
 		g := smallDec.At(pt[0], pt[1])
 		for ch := range 3 {
 			tol := max(float64(w[ch])*0.02, 1e-4)
-			if math.Abs(float64(g[ch]-w[ch])) > tol {
+			if !(math.Abs(float64(g[ch]-w[ch])) <= tol) {
 				t.Fatalf("uncompressed pixel %v ch %d = %v, want %v", pt, ch, g[ch], w[ch])
 			}
 		}
@@ -528,7 +528,7 @@ func TestHDRCubemapValidationAndBaking(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HDRCubemapFromCubemap: %v", err)
 	}
-	if s := promoted.Sample(math3d.Vec3{X: 1}); math.Abs(float64(s[0])-0.2158) > 0.01 {
+	if s := promoted.Sample(math3d.Vec3{X: 1}); !(math.Abs(float64(s[0])-0.2158) <= 0.01) {
 		t.Errorf("promoted sRGB mid-gray = %v, want ~0.2158 linear", s)
 	}
 }
@@ -677,9 +677,7 @@ func TestUploadCubemapHDRAndSpecularBrightness(t *testing.T) {
 			for x := range size {
 				c := img.RGBAAt(x, y)
 				l := 0.2126*float64(c.R) + 0.7152*float64(c.G) + 0.0722*float64(c.B)
-				if l > best {
-					best = l
-				}
+				best = max(best, l)
 			}
 		}
 		return best
@@ -1091,12 +1089,8 @@ func TestDamagedHelmetHDRIBLReference(t *testing.T) {
 			}
 			hl := 0.2126*float64(hc.R) + 0.7152*float64(hc.G) + 0.0722*float64(hc.B)
 			ll := 0.2126*float64(lc.R) + 0.7152*float64(lc.G) + 0.0722*float64(lc.B)
-			if hl > hdrMaxLuma {
-				hdrMaxLuma = hl
-			}
-			if ll > ldrMaxLuma {
-				ldrMaxLuma = ll
-			}
+			hdrMaxLuma = max(hdrMaxLuma, hl)
+			ldrMaxLuma = max(ldrMaxLuma, ll)
 			if hl >= 190 {
 				hdrBright++
 			}

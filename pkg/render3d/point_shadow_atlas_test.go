@@ -208,7 +208,7 @@ func TestPointShadowAtlasFourLightsGPUAndCPUReference(t *testing.T) {
 	for i, bp := range blockerPos {
 		under := math3d.Vec3{X: bp.X, Y: 0, Z: bp.Z}
 		vis := render3d.EvaluatePointShadowAtlas(atlas.Uniforms(), depth, atlas.AtlasWidth(), atlas.AtlasHeight(), under, up)
-		if vis[i] > 0.1 {
+		if !(vis[i] <= 0.1) {
 			t.Errorf("tile %d under blocker %v: vis=%v, want shadowed (< 0.1)", i, under, vis)
 		}
 		unblocked := math3d.Vec3{X: bp.X * 0.4, Y: 0, Z: bp.Z * 0.4}
@@ -256,7 +256,7 @@ func TestPointShadowAtlasFourLightsGPUAndCPUReference(t *testing.T) {
 	visOpen := render3d.LightVisibility{Directional0: 1, PointTiles: []float32{1, 1, 1, 1}}
 	cBlocked := render3d.ShadeClusteredPointVisibility(math3d.Vec3{X: -3, Y: 0, Z: 3}, up, up, localShadowFloorMat, render3d.LightRig{}, []render3d.ClusterLight{cl}, visBlocked, 0)
 	cOpen := render3d.ShadeClusteredPointVisibility(math3d.Vec3{X: -3, Y: 0, Z: 3}, up, up, localShadowFloorMat, render3d.LightRig{}, []render3d.ClusterLight{cl}, visOpen, 0)
-	if cBlocked.Z >= cOpen.Z*0.1 || cOpen.Z <= 0.1 {
+	if !(cBlocked.Z < cOpen.Z*0.1) || cOpen.Z <= 0.1 {
 		t.Errorf("clustered point ShadowTile=2 mismatch: blocked=%v open=%v", cBlocked, cOpen)
 	}
 }

@@ -1458,7 +1458,7 @@ emissive = tex.rgb * mcol + sbuf;
 
 	c := sr.Image().RGBAAt(size/2, size/2)
 	gotR, gotG, gotB := float32(c.R)/255, float32(c.G)/255, float32(c.B)/255
-	if math.Abs(float64(gotR-0.5)) > 0.04 || math.Abs(float64(gotG-0.25)) > 0.04 || math.Abs(float64(gotB-0.5)) > 0.04 {
+	if !(math.Abs(float64(gotR-0.5)) <= 0.04) || !(math.Abs(float64(gotG-0.25)) <= 0.04) || !(math.Abs(float64(gotB-0.5)) <= 0.04) {
 		t.Fatalf("center pixel = %v [%.3f,%.3f,%.3f], want ~[0.50, 0.25, 0.50]", c, gotR, gotG, gotB)
 	}
 }

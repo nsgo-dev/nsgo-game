@@ -213,7 +213,7 @@ func TestMeshOpsPreserveExtraColorsAndMAT4(t *testing.T) {
 	for i, p := range sliced.Positions {
 		if math.Abs(float64(p.Y-1)) < 1e-5 {
 			foundMid = true
-			if math.Abs(float64(sliced.ExtraColors[0][i].Y-0.5)) > 1e-5 {
+			if !(math.Abs(float64(sliced.ExtraColors[0][i].Y-0.5)) <= 1e-5) {
 				t.Fatalf("SliceMesh cut vertex %d ExtraColors = %v, want Y=0.5", i, sliced.ExtraColors[0][i])
 			}
 		}
@@ -232,7 +232,7 @@ func TestMeshOpsPreserveExtraColorsAndMAT4(t *testing.T) {
 	}
 	for i, p := range tess.Positions {
 		if math.Abs(float64(p.X-1)) < 1e-5 && math.Abs(float64(p.Y)) < 1e-5 {
-			if math.Abs(float64(tess.ExtraColors[0][i].X-0.5)) > 1e-5 {
+			if !(math.Abs(float64(tess.ExtraColors[0][i].X-0.5)) <= 1e-5) {
 				t.Fatalf("TessellateMesh midpoint ExtraColors = %v, want X=0.5", tess.ExtraColors[0][i])
 			}
 		}

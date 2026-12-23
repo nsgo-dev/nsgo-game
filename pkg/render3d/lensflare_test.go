@@ -163,7 +163,7 @@ func TestProjectLensflarePointAndSun(t *testing.T) {
 			if p.NDC.X <= 0 || p.NDC.Y <= 0 {
 				t.Fatalf("expected upper-right NDC (+X,+Y), got %+v", p.NDC)
 			}
-			if p.Depth <= 0 || p.Depth >= 1 {
+			if p.Depth <= 0 || !(p.Depth < 1) {
 				t.Fatalf("expected interior depth in (0,1), got %v", p.Depth)
 			}
 			// Verify ghosts at Distance = -0.5, 0, 0.5, 1.0, 1.5, 2.0 lie strictly on the light-to-center line.
@@ -171,17 +171,17 @@ func TestProjectLensflarePointAndSun(t *testing.T) {
 				eNDC := render3d.LensflareElementNDC(p.NDC, dist)
 				wantX := p.NDC.X * (1 - dist)
 				wantY := p.NDC.Y * (1 - dist)
-				if math.Abs(float64(eNDC.X-wantX)) > 1e-6 || math.Abs(float64(eNDC.Y-wantY)) > 1e-6 {
+				if !(math.Abs(float64(eNDC.X-wantX)) <= 1e-6) || !(math.Abs(float64(eNDC.Y-wantY)) <= 1e-6) {
 					t.Fatalf("distance=%v: got NDC %+v, want (%v, %v)", dist, eNDC, wantX, wantY)
 				}
 				// 2D cross product with lightNDC must be 0 (strictly collinear through origin).
 				cross := eNDC.X*p.NDC.Y - eNDC.Y*p.NDC.X
-				if math.Abs(float64(cross)) > 1e-6 {
+				if !(math.Abs(float64(cross)) <= 1e-6) {
 					t.Fatalf("distance=%v: element %+v not collinear with light %+v (cross=%v)", dist, eNDC, p.NDC, cross)
 				}
 			}
 			centerPx := render3d.LensflareElementScreen(p.NDC, 1.0, lfTestWidth, lfTestHeight)
-			if math.Abs(float64(centerPx.X-lfTestWidth*0.5)) > 1e-4 || math.Abs(float64(centerPx.Y-lfTestHeight*0.5)) > 1e-4 {
+			if !(math.Abs(float64(centerPx.X-lfTestWidth*0.5)) <= 1e-4) || !(math.Abs(float64(centerPx.Y-lfTestHeight*0.5)) <= 1e-4) {
 				t.Fatalf("Distance=1.0 screen pos = %+v, want exact viewport center", centerPx)
 			}
 
@@ -206,7 +206,7 @@ func TestProjectLensflarePointAndSun(t *testing.T) {
 			if !sp2.Visible {
 				t.Fatalf("expected directional sun visible at large world offset")
 			}
-			if math.Abs(float64(sp1.NDC.X-sp2.NDC.X)) > 1e-5 || math.Abs(float64(sp1.NDC.Y-sp2.NDC.Y)) > 1e-5 {
+			if !(math.Abs(float64(sp1.NDC.X-sp2.NDC.X)) <= 1e-5) || !(math.Abs(float64(sp1.NDC.Y-sp2.NDC.Y)) <= 1e-5) {
 				t.Fatalf("directional sun NDC drifted with camera translation: %+v vs %+v", sp1.NDC, sp2.NDC)
 			}
 
@@ -243,10 +243,10 @@ func TestProjectLensflareEdgeFade(t *testing.T) {
 	if !center.Visible || center.EdgeFade != 1 {
 		t.Fatalf("center fade = %v (vis=%v), want 1", center.EdgeFade, center.Visible)
 	}
-	if !nearEdge.Visible || nearEdge.EdgeFade <= 0 || nearEdge.EdgeFade >= 1 {
+	if !nearEdge.Visible || nearEdge.EdgeFade <= 0 || !(nearEdge.EdgeFade < 1) {
 		t.Fatalf("nearEdge fade = %v (vis=%v), want strictly in (0, 1)", nearEdge.EdgeFade, nearEdge.Visible)
 	}
-	if !closerEdge.Visible || closerEdge.EdgeFade >= nearEdge.EdgeFade || closerEdge.EdgeFade <= 0 {
+	if !closerEdge.Visible || !(closerEdge.EdgeFade < nearEdge.EdgeFade) || closerEdge.EdgeFade <= 0 {
 		t.Fatalf("closerEdge fade = %v should be in (0, %v)", closerEdge.EdgeFade, nearEdge.EdgeFade)
 	}
 	if outside.Visible {
@@ -470,7 +470,7 @@ func TestLensflareGPUOcclusionFadeStandardAndReversedZ(t *testing.T) {
 			blkSrc := samplePatchMeanLuma(imgBlocked, srcX, srcY, 3)
 			blkCtr := samplePatchMeanLuma(imgBlocked, ctrX, ctrY, 3)
 			blkOpp := samplePatchMeanLuma(imgBlocked, oppX, oppY, 3)
-			if blkSrc > 0.01 || blkCtr > 0.01 || blkOpp > 0.01 {
+			if !(blkSrc <= 0.01) || !(blkCtr <= 0.01) || !(blkOpp <= 0.01) {
 				t.Fatalf("fully occluded flare should fade to 0: src=%.4f ctr=%.4f opp=%.4f", blkSrc, blkCtr, blkOpp)
 			}
 
@@ -592,7 +592,7 @@ func TestLensflareGPUDirectionalSunOcclusion(t *testing.T) {
 
 			occImg := renderSun(true)
 			ctrOcc := samplePatchMeanLuma(occImg, lfTestWidth/2, lfTestHeight/2, 3)
-			if ctrOcc > 0.01 {
+			if !(ctrOcc <= 0.01) {
 				t.Fatalf("occluded directional sun ghost should fade to 0, got %.4f", ctrOcc)
 			}
 		})
@@ -924,7 +924,7 @@ func TestLensflareRotateToCenterNonSquareAspect(t *testing.T) {
 	if onAxisA < 0.5 || onAxisB < 0.5 {
 		t.Fatalf("RotateToCenter bar did not align along 2:1 pixel axis: onAxis=(%.3f, %.3f)", onAxisA, onAxisB)
 	}
-	if wrongDiagA > 0.1 || wrongDiagB > 0.1 {
+	if !(wrongDiagA <= 0.1) || !(wrongDiagB <= 0.1) {
 		t.Fatalf("RotateToCenter bar leaked onto 1:1 NDC diagonal: wrongDiag=(%.3f, %.3f)", wrongDiagA, wrongDiagB)
 	}
 }
@@ -1003,7 +1003,7 @@ func TestLensflareDistantStandardZSunAndInfiniteReversedZPoint(t *testing.T) {
 		dev.Submit(enc.Finish())
 
 		img := readbackRenderTexture(t, dev, rt)
-		if got := samplePatchMeanLuma(img, lfTestWidth/2, lfTestHeight/2, 3); got > 0.01 {
+		if got := samplePatchMeanLuma(img, lfTestWidth/2, lfTestHeight/2, 3); !(got <= 0.01) {
 			t.Fatalf("distant standard-Z wall at z=-550 failed to occlude directional sun (luma=%.4f)", got)
 		}
 	})
@@ -1052,7 +1052,7 @@ func TestLensflareDistantStandardZSunAndInfiniteReversedZPoint(t *testing.T) {
 		// Verify projection for both z=-500 and z=-2000 under infinite reversed-Z.
 		for _, distZ := range []float32{-500, -2000} {
 			pr := render3d.ProjectLensflare(render3d.NewPointLensflare(math3d.Vec3{X: 10, Y: 5, Z: distZ}, math3d.Vec3{X: 1, Y: 1, Z: 1}), cam.ViewProj(), lfTestWidth, lfTestHeight, true)
-			if !pr.Visible || pr.Depth <= 0 || pr.Depth >= 1 {
+			if !pr.Visible || pr.Depth <= 0 || !(pr.Depth < 1) {
 				t.Fatalf("infinite reversed-Z projection at z=%v failed: %+v", distZ, pr)
 			}
 		}
@@ -1099,7 +1099,7 @@ func TestLensflareDistantStandardZSunAndInfiniteReversedZPoint(t *testing.T) {
 		if clearLuma < 0.25 {
 			t.Fatalf("unoccluded distant reversed-Z point light too dim: %.3f", clearLuma)
 		}
-		if frontLuma > 0.01 {
+		if !(frontLuma <= 0.01) {
 			t.Fatalf("foreground wall at z=-500 failed to occlude point light at z=-800: %.4f", frontLuma)
 		}
 		if backLuma < 0.95*clearLuma {
@@ -1181,7 +1181,7 @@ func TestLensflareCameraReversedZSelection(t *testing.T) {
 	}
 	dev.Submit(enc.Finish())
 
-	if got := samplePatchMeanLuma(readbackRenderTexture(t, dev, rt), lfTestWidth/2, lfTestHeight/2, 3); got > 0.01 {
+	if got := samplePatchMeanLuma(readbackRenderTexture(t, dev, rt), lfTestWidth/2, lfTestHeight/2, 3); !(got <= 0.01) {
 		t.Fatalf("standard-Z camera on ReversedZ:true pass inverted occlusion (luma=%.4f, want ~0)", got)
 	}
 }
