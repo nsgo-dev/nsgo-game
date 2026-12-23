@@ -746,3 +746,12 @@ func FuzzParsePointCache(f *testing.F) {
 		e.Burst(8)
 	})
 }
+
+func TestMarshalConfig3DRefusesInvalidPointCachePath(t *testing.T) {
+	for _, path := range []string{"../fx/embers.pcache", "/fx/embers.pcache", `fx\embers.pcache`, "."} {
+		cfg := particles.Emitter3DConfig{Shape: particles.PointCacheShape3D(path, particles.PointCache{})}
+		if _, err := particles.MarshalConfig3DYAML(cfg); err == nil || !strings.Contains(err.Error(), "pointCache") {
+			t.Fatalf("pointCache %q: err = %v, want a pointCache path error instead of a file the loader refuses", path, err)
+		}
+	}
+}
