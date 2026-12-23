@@ -16,6 +16,8 @@ type hairVertex struct {
 	offset vec3d
 	radius float64
 	strand int32
+	// layer is the fur's render layer for light linking, 0 without links (see lightLinks.layer).
+	layer uint32
 }
 
 // hairAt works out the shading of r's curve hit.
@@ -53,6 +55,9 @@ func (rt *rayTracer) hairAt(r Ray, hit *Hit) hairVertex {
 		hv.front, hv.side = toVec3d(t), toVec3d(b)
 	}
 	f := &set.furs[p.fur]
+	if rt.links != nil {
+		hv.layer = f.layer
+	}
 	u := p.u0 + (p.u1-p.u0)*float32(k)
 	hv.bsdf = newHairBSDF(&set.model, set.model.absorption(f.root.Add(f.tip.Sub(f.root).Scale(u))), sinO, h)
 	return hv
@@ -116,6 +121,9 @@ func (rt *rayTracer) hairLight(hv *hairVertex, mis bool, rng *texelRNG, query *r
 		out = out.Add(mulVec3(f, vis))
 	}
 	for i := range rt.lights {
+		if !rt.links.illuminates(i, hv.layer) {
+			continue
+		}
 		l := &rt.lights[i]
 		if l.hasExtent() {
 			// Area lights, narrowed ones included, and point and spot lights with a Radius, sampled as directLight samples them.

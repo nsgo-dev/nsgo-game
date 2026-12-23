@@ -400,7 +400,7 @@ func TestSceneLightMasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cameraBillboards(scene, built, frontCamera(), CameraPanorama{}); err != nil {
+	if err := cameraBillboards(scene, built, frontCamera(), CameraPanorama{}, false); err != nil {
 		t.Fatal(err)
 	}
 	if l := scene.Lights[0]; l.LightMask != 2 || l.ShadowMask != 5 {
