@@ -2034,6 +2034,9 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 	if l.Kind != LightArea && l.Portal {
 		return fieldErr(at(lp, "portal"), "sceneformat: %s %s light cannot set portal", where, l.Kind)
 	}
+	if l.Portal && (l.Shape == AreaTube || l.Shape == AreaSphere) {
+		return fieldErr(at(lp, "portal"), "sceneformat: %s area light of shape %s cannot set portal, which marks a flat opening", where, l.Shape)
+	}
 	if !isFinite(l.InnerCone) || l.InnerCone < 0 || l.InnerCone > 90 {
 		return fieldErr(at(lp, "innerCone"), "sceneformat: %s light innerCone %v must be finite and in [0, 90]", where, l.InnerCone)
 	}

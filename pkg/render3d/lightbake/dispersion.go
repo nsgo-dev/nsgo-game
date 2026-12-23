@@ -76,11 +76,11 @@ func (ms *microsurface) sampleDispersed(w *wavelength, mat *Material, pos, fn ma
 }
 
 // scatterDispersed is rt.scatter for a path at wavelength wave, and also returns rt.rec.willRefract for the draw scatter makes, which comes after the wavelength's. scatter stays unaware of dispersion because a change to it can move the last bits of its results where the compiler fuses products into sums (arm64).
-func (rt *rayTracer) scatterDispersed(s *surface, ms *microsurface, hit *Hit, mat *Material, wave wavelength, n, fn, v math3d.Vec3, occlusion float32, rng *texelRNG) (Ray, math3d.Vec3, bool, bool, bool) {
+func (rt *rayTracer) scatterDispersed(s *surface, ms *microsurface, hit *Hit, mat *Material, wave wavelength, n, fn, v math3d.Vec3, occlusion float32, rng *texelRNG) (Ray, math3d.Vec3, float32, bool, bool, bool) {
 	if mat.Dispersion == 0 {
 		refracted := rt.rec.willRefract(s, ms, rng)
-		next, weight, diffuse, ok := rt.scatter(s, ms, hit, mat, n, fn, v, occlusion, rng)
-		return next, weight, diffuse, refracted, ok
+		next, weight, pdf, diffuse, ok := rt.scatter(s, ms, hit, mat, n, fn, v, occlusion, rng)
+		return next, weight, pdf, diffuse, refracted, ok
 	}
 	bent := *mat
 	var tint math3d.Vec3
@@ -89,14 +89,14 @@ func (rt *rayTracer) scatterDispersed(s *surface, ms *microsurface, hit *Hit, ma
 	// Without a microsurface, scatter refracts when its first random number falls below pTrans.
 	peek := *rng
 	refracts := peek.float32() < s.pTrans
-	next, weight, diffuse, ok := rt.scatter(s, ms, hit, &bent, n, fn, v, occlusion, rng)
+	next, weight, pdf, diffuse, ok := rt.scatter(s, ms, hit, &bent, n, fn, v, occlusion, rng)
 	if ms != nil {
 		refracts = ok && next.Dir.Dot(fn) < 0
 	}
 	if refracts {
 		weight = mulVec3(weight, tint)
 	}
-	return next, weight, diffuse, refracted, ok
+	return next, weight, pdf, diffuse, refracted, ok
 }
 
 const (

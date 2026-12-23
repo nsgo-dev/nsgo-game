@@ -580,6 +580,9 @@ func staticLightFromScene(l *scenemodel.Light, ktx2Cache map[*scenemodel.Texture
 		if spread := l.Doc.EffectiveSpread(); spread < 180 {
 			sl.Spread = math3d.DegToRad(spread)
 		}
+		if l.Doc.Portal {
+			sl.Portal, sl.Intensity = true, 0
+		}
 	}
 	if kind == LightDirectional {
 		sl.Angle = math3d.DegToRad(l.Doc.Angle)

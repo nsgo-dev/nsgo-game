@@ -60,6 +60,8 @@ const (
 	setLight
 	// setLightTree holds the light-tree selection draw; kept out of the sequential iota range so setLight's value never shifts.
 	setLightTree sampleSet = 1 << 30
+	// setEnvironment holds the choice between the sky and its portals and the direction toward the one chosen. It lies beyond every setLight.
+	setEnvironment sampleSet = 1 << 31
 	// setTime holds the moment in the shutter, also at vertex 0. It stands apart from the sets above, so having one leaves all their numbers as they were.
 	setTime sampleSet = math.MaxUint32
 )

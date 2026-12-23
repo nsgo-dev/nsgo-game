@@ -407,6 +407,7 @@ func (rt *rayTracer) forWorker() *rayTracer {
 			w.spotCookies[l.light] = &sc
 		}
 	}
+	w.environment = rt.environment.forWorker()
 	tm.decalsNow = make([]cameraDecal, len(tm.decals))
 	now := make(map[*cameraDecal]*cameraDecal, len(tm.decals))
 	for i := range tm.decals {
@@ -524,6 +525,7 @@ func (tm *tracerMotion) moveTo(rt *rayTracer, time float32, inv math3d.Mat4, len
 		l := &tm.lights[i]
 		at := lerpLight(&l.steps[a], &l.steps[b], f)
 		rt.lights[l.light] = at
+		rt.environment.movePortal(rt.lights, l.light)
 		if l.light < len(rt.spotCookies) && rt.spotCookies[l.light] != nil {
 			rt.spotCookies[l.light].vp = render3d.SpotCookieViewProj(render3d.SpotLight{Position: at.Position, Direction: at.Direction, Up: at.Up, OuterConeAngle: at.OuterConeAngle, Range: at.Range})
 			rt.spotCookies[l.light].pos, rt.spotCookies[l.light].invRot = at.Position, pointCookieInvRot(at.Rotation)

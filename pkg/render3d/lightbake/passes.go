@@ -524,6 +524,15 @@ func (p *passPixel) sampledEmitter(tri *bvhTriangle, f, em, n, fn, v, l math3d.V
 	}
 }
 
+// sampledSky is sampled for light c of the environment, which the lobes in hidden do not scatter.
+//
+//go:noinline
+func (p *passPixel) sampledSky(f, c math3d.Vec3, hidden scenemodel.RayKinds, n, fn, v, l math3d.Vec3, s *surface, ms *microsurface) {
+	if p != nil && p.light {
+		p.scatters(p.film.skyGroup, c, f, hidden, n, fn, v, l, s, ms)
+	}
+}
+
 // photon reports the light that caustic photon idx of cm, weighted by kernel, scatters toward v with BSDF f.
 //
 //go:noinline
