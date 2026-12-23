@@ -9732,6 +9732,7 @@
 		"ParticlePipelineOptions.Flipbook": "Flipbook enables per-instance flipbook UV sub-rect sampling ([ParticleFlipbookVertexLayouts] and [ParticleFlipbookTexturedWGSL]) when TextureLayout is non-nil.",
 		"ParticlePipelineOptions.HDR": "HDR enables per-instance intensity multiplication via [ParticleHDRVertexLayouts] or [ParticleFlipbookHDRVertexLayouts].",
 		"ParticlePipelineOptions.Label": "Label names the pipeline in GPU capture tools.",
+		"ParticlePipelineOptions.LinearOutput": "LinearOutput writes linear RGB for a linear HDR target, such as the FormatRGBA16Float target of a bloom or tone-mapping pass. Without it the shader encodes its output to sRGB, unless ColorFormat is an sRGB format, which encodes on store.",
 		"ParticlePipelineOptions.Retained": "Retained opts into automatic pipeline recreation across GPU device loss.",
 		"ParticlePipelineOptions.SampleCount": "SampleCount sets the MSAA sample count (0 or 1 for non-MSAA).",
 		"ParticlePipelineOptions.SoftCircle": "SoftCircle selects [ParticleSoftCircleWGSL] (smooth radial falloff) when TextureLayout is nil.",
