@@ -383,6 +383,14 @@ type Material struct {
 	EnvMapRotation math3d.Quat
 	// EnvMapIntensity scales per-material EnvMap reflections (0 defaults to 1.0 when EnvMap is set).
 	EnvMapIntensity float32
+	// NoReceiveShadow skips shadow-map evaluation when true while keeping direct lighting, IBL, and shadow casting independent (zero value receives shadows, #4269).
+	NoReceiveShadow bool
+	// ShadowCatcher draws the part as a transparent shadow receiver (analogous to Three.js ShadowMaterial) outputting vec4(ShadowColor, (1 - combinedVisibility) * ShadowOpacity) from active directional/CSM, spot, and point shadow maps (#4269).
+	ShadowCatcher bool
+	// ShadowColor is the linear RGB color of cast shadows when ShadowCatcher is true (zero is black).
+	ShadowColor [3]float32
+	// ShadowOpacity is the maximum opacity in [0, 1] of cast shadows when ShadowCatcher is true; non-positive values default to 1.
+	ShadowOpacity float32
 }
 
 // MaterialBevel carries a material file's bevel block.
@@ -417,14 +425,6 @@ type MaterialIridescence struct {
 	IOR float32
 	// ThicknessMinimum and ThicknessMaximum are the film's thickness range in nanometers, each 0 or more; the film is ThicknessMaximum thick without IridescenceThicknessTexture.
 	ThicknessMinimum, ThicknessMaximum float32
-	// NoReceiveShadow skips shadow-map evaluation when true while keeping direct lighting, IBL, and shadow casting independent (zero value receives shadows, #4269).
-	NoReceiveShadow bool
-	// ShadowCatcher draws the part as a transparent shadow receiver (analogous to Three.js ShadowMaterial) outputting vec4(ShadowColor, (1 - combinedVisibility) * ShadowOpacity) from active directional/CSM, spot, and point shadow maps (#4269).
-	ShadowCatcher bool
-	// ShadowColor is the linear RGB color of cast shadows when ShadowCatcher is true (zero is black).
-	ShadowColor [3]float32
-	// ShadowOpacity is the maximum opacity in [0, 1] of cast shadows when ShadowCatcher is true; non-positive values default to 1.
-	ShadowOpacity float32
 }
 
 // MaterialVolume carries KHR_materials_volume parameters in their original units.

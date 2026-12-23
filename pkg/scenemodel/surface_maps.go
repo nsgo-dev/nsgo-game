@@ -1346,7 +1346,7 @@ func (r *Renderer) syncSurfaceMapTexSlot(obj string, slot *surfaceMapTexSlot, de
 	if desired == nil {
 		return true, nil
 	}
-	st, ss, err := r.acquireMaterialTexture(obj, desired, srgb, false)
+	st, ss, err := r.acquireMaterialTexture(obj, desired, srgb, 0, false)
 	if err != nil {
 		return false, err
 	}
