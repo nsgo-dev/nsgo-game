@@ -202,7 +202,7 @@ type SubViewport3DRenderConfig struct {
 	TransparentBackground bool
 	// ClearColor is used when TransparentBackground is false (zero lets the scene's sky or default clear apply).
 	ClearColor core.Color
-	// MSAA is the requested sample count (0 or 1 = single-sampled; 2 or 4 = MSAA).
+	// MSAA is the requested sample count (0 or 1 = single-sampled; 2 or 4 = MSAA). A GPU renderer draws into the swapchain, so it uses gpu.Device.SurfaceSampleCount instead.
 	MSAA int
 }
 
@@ -1942,10 +1942,7 @@ func mountSubViewport3DGPUView(cx *core.Scope, id string, entry *subViewport3DEn
 		},
 		OnReady: func(d *gpu.Device) {
 			dev = d
-			devSampleCount = sampleCount
-			if devSampleCount > 1 && !d.Features().MSAA4x {
-				devSampleCount = 1
-			}
+			devSampleCount = d.SurfaceSampleCount()
 			hasDrawn = false
 			reg := entry.region.GetUntracked()
 			if reg.Viewport != nil {
