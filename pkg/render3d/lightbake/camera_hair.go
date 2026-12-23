@@ -63,6 +63,11 @@ func (rt *rayTracer) hairAt(r Ray, hit *Hit) hairVertex {
 	return hv
 }
 
+// lightContext is where the light tree picks the lights hv samples, and weighs those its sampled rays reach: a fiber takes light from every side, so it has no normal.
+func (hv *hairVertex) lightContext() lightTreeContext {
+	return lightTreeContext{pos: hv.pos, layer: hv.layer}
+}
+
 // ray returns the ray leaving the vertex in direction dir. The BSDF already carried light through the fiber, so the ray passes through the vertex's own strand for as long as it needs to leave it; the margin covers a strand that bends along with the ray.
 func (hv *hairVertex) ray(dir math3d.Vec3) Ray {
 	r := Ray{Origin: hv.pos, Dir: dir, skipStrand: hv.strand, skipDist: math.MaxFloat32}
@@ -120,22 +125,23 @@ func (rt *rayTracer) hairLight(hv *hairVertex, mis bool, rng *texelRNG, query *r
 		}
 		out = out.Add(mulVec3(f, vis))
 	}
-	for i := range rt.lights {
+	// evalLight adds light i, chosen with probability pmf, as directLight's evalLight does.
+	evalLight := func(i int, pmf float32) {
 		if !rt.links.illuminates(i, hv.layer) {
-			continue
+			return
 		}
 		l := &rt.lights[i]
 		if l.hasExtent() {
 			// Area lights, narrowed ones included, and point and spot lights with a Radius, sampled as directLight samples them.
 			if as, ok := rt.sampleExtentLight(i, hv.pos, rng); ok {
-				lightPdf := as.distSq / (as.area * as.cosEmit)
-				c := l.Color.Scale(l.Intensity * as.window * as.cosEmit / max(as.distSq, 1e-4))
+				lightPdf := pmf * as.distSq / (as.area * as.cosEmit)
+				c := l.Color.Scale(l.Intensity * as.window * as.cosEmit / max(as.distSq, 1e-4) / pmf)
 				if as.tinted {
 					c = mulVec3(c, as.tint)
 				}
 				light(i, as.toLight, max(as.dist-rayNormalBias, shadowTMin), c, lightPdf, false, l.isSphere())
 			}
-			continue
+			return
 		}
 		dir, atten, maxT, ok := punctualLight(l, hv.pos)
 		if l.Kind == LightDirectional && l.Angle > 0 {
@@ -143,13 +149,26 @@ func (rt *rayTracer) hairLight(hv *hairVertex, mis bool, rng *texelRNG, query *r
 			atten, maxT = 1, float32(math.Inf(1))
 		}
 		if !ok {
-			continue
+			return
 		}
-		c := l.Color.Scale(l.Intensity * atten)
+		c := l.Color.Scale(l.Intensity * atten / pmf)
 		if cookie, has := rt.evalSpotCookie(i, hv.pos); has {
 			c = mulVec3(c, cookie)
 		}
 		light(i, dir, maxT, c, 0, false, false)
+	}
+	if rt.lightTree != nil {
+		for _, i := range rt.lightTree.distant {
+			evalLight(i, 1)
+		}
+		ctx := hv.lightContext()
+		if i, pmf, ok := rt.lightTree.sample(&ctx, rng.float32()); ok {
+			evalLight(i, pmf)
+		}
+	} else {
+		for i := range rt.lights {
+			evalLight(i, 1)
+		}
 	}
 	if len(rt.emissives) > 0 {
 		et, tri, q, b1, b2 := rt.pickEmissive(rng)
