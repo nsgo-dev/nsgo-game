@@ -596,6 +596,7 @@ type BuiltObject struct {
 	particlesAttachBone     string
 	particlesFollow         *ParticlesFollowDoc
 	particlesPendingPrewarm time.Duration
+	particlesPendingPlay    bool
 	world                   *entities.World
 	entity                  entities.Entity
 	signals                 *Signals
@@ -1303,8 +1304,12 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		player.SetTransform(wx, wy, wrot)
 		player.OnFinished(func() { built.handleParticlesFinished(bo) })
 		if bo.particlesRunning {
-			player.Play(wx, wy)
-			player.SetTransform(wx, wy, wrot)
+			if od.Particles.Attach != nil {
+				bo.particlesPendingPlay = true
+			} else {
+				player.Play(wx, wy)
+				player.SetTransform(wx, wy, wrot)
+			}
 		}
 		bo.Effect = player
 		bo.emitterZ = z
@@ -3321,6 +3326,12 @@ func (s *BuiltScene) bindParticlesAttach(pathDoc *SceneDoc, layerIdx int, bl *Bu
 	bo.particlesAttachBone = att.Bone
 	bo.particlesFollow = bo.Doc.Particles.Follow.Clone()
 	bo.syncParticlesAttachment(true)
+	if bo.particlesPendingPlay && bo.Effect != nil && bo.particlesRunning {
+		wx, wy, _ := bo.attachedParticlesTransform2D()
+		bo.Effect.Play(wx, wy)
+		bo.syncParticlesAttachment(true)
+		bo.particlesPendingPlay = false
+	}
 	if bo.particlesPendingPrewarm > 0 && bo.Emitter != nil && bo.particlesRunning {
 		bo.Emitter.Seek(bo.particlesPendingPrewarm, particles.DefaultPrewarmStep)
 		bo.particlesPendingPrewarm = 0

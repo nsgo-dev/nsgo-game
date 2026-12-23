@@ -48,6 +48,7 @@ func testSkeletalRigData() *skeletal.SkeletonData {
 type attach2DResolver struct {
 	rig      *skeletal.SkeletonData
 	particle particles.Config
+	effect   *particles.Effect
 }
 
 func (r *attach2DResolver) Atlas(string) (*sprite.Atlas, error) { return nil, errors.New("no atlas") }
@@ -56,6 +57,12 @@ func (r *attach2DResolver) Skeleton(string) (*skeletal.SkeletonData, error) {
 }
 func (r *attach2DResolver) Particles(string) (particles.Config, error) {
 	return r.particle, nil
+}
+func (r *attach2DResolver) ReadFile(name string) ([]byte, error) {
+	if r.effect != nil && name == "fx/burst.effect.yaml" {
+		return particles.MarshalEffectYAML(*r.effect)
+	}
+	return nil, errors.New("file not found: " + name)
 }
 
 func TestParticles2DBoneAttachmentAndFollowRules(t *testing.T) {
@@ -252,5 +259,80 @@ func TestParticlesAttachValidationAndRoundTrip(t *testing.T) {
 	fe = nil
 	if !errors.As(err, &fe) || !strings.HasSuffix(strings.Join(fe.Path, "."), "particles3d.attach") {
 		t.Fatalf("unknown 3D attach object err = %v (fe=%v), want FieldError ending in particles3d.attach", err, fe)
+	}
+}
+
+func TestParticles2DAttachedEffectDefersPlayUntilBound(t *testing.T) {
+	eff := &particles.Effect{
+		Emitters: []particles.EffectEmitter{
+			{
+				Config: &particles.Config{
+					Rate:         0,
+					MaxParticles: 16,
+					LifetimeMin:  time.Second,
+					LifetimeMax:  time.Second,
+					SpeedMin:     0,
+					SpeedMax:     0,
+					Bursts:       []particles.Burst{{Time: 0, Count: 4}},
+					Seed:         9,
+				},
+			},
+		},
+	}
+	res := &attach2DResolver{
+		rig:    testSkeletalRigData(),
+		effect: eff,
+	}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "main",
+				Objects: []sceneformat.ObjectDoc{
+					// Placed BEFORE hero so forward attachment + autostart Play is exercised.
+					{
+						ID: "fx_effect",
+						Particles: &sceneformat.ParticlesRef{
+							Effect: "fx/burst.effect.yaml",
+							Attach: &sceneformat.ParticlesAttach2D{Object: "hero", Bone: "hand"},
+						},
+					},
+					{
+						ID: "hero",
+						X:  200,
+						Y:  150,
+						Components: map[string]any{
+							"skeletal": map[string]any{
+								"version": 1,
+								"rig":     "rigs/hero.skel.yaml",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	built, err := sceneformat.Build(doc, res)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	hero := built.Object("hero")
+	bt, ok := hero.Skeleton.WorldBone("hand")
+	if !ok {
+		t.Fatal("hand bone missing")
+	}
+	// Step 1ms so Time:0 burst fires at the bound bone position (240, 170), not unattached (0, 0).
+	built.Update(time.Millisecond)
+	fxObj := built.Object("fx_effect")
+	em := fxObj.Effect.Emitters()[0]
+	ps := em.Particles()
+	if len(ps) == 0 {
+		t.Fatal("expected burst particles from attached effect")
+	}
+	for i, p := range ps {
+		if math.Abs(float64(p.X-bt.X)) > 1e-2 || math.Abs(float64(p.Y-bt.Y)) > 1e-2 {
+			t.Fatalf("particle %d spawned at (%v,%v), want bone (%v,%v)", i, p.X, p.Y, bt.X, bt.Y)
+		}
 	}
 }

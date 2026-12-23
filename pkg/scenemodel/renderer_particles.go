@@ -296,8 +296,9 @@ func (r *Renderer) closeParticles() error {
 	r.hasParticleFrustum = false
 	r.particlesDirty = false
 	r.particleSyncErr = nil
-	if r.built != nil {
+	if r.built != nil && r.built.onStepParticlesOwner == r {
 		r.built.onStepParticles = nil
+		r.built.onStepParticlesOwner = nil
 	}
 	for _, sp := range r.spawnedLive {
 		if sp != nil && sp.gpu != nil {
@@ -423,6 +424,22 @@ func (r *Renderer) ensureParticlePipeline(blend particles.ParticleBlendMode, tex
 	return pipe, nil
 }
 
+func (r *Renderer) beginParticleFrame() {
+	if r == nil || r.closed {
+		return
+	}
+	for _, hSlot := range r.activeHandles {
+		he := &r.handles[hSlot]
+		for i := range he.emitters {
+			em := he.emitters[i].emitter
+			if em == nil {
+				continue
+			}
+			em.offscreen = em.Offscreen == "pause"
+		}
+	}
+}
+
 func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, writeGPU bool) error {
 	camPos := cam.Pos
 	camFwd := cam.Forward()
@@ -464,9 +481,9 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 			}
 			em.applyTransform()
 			visible := em.testVisibility(frustum)
-			if em.Offscreen == "pause" {
-				em.offscreen = !visible
-			} else {
+			if em.Offscreen != "pause" {
+				em.offscreen = false
+			} else if visible {
 				em.offscreen = false
 			}
 			n := em.Emitter.TotalCount()
@@ -621,7 +638,7 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 		r.plan.Stats.Vertices += 4 * uint64(n)
 	}
 
-	extStats, err := r.prepareExternalParticles(writeGPU)
+	extStats, err := r.prepareExternalParticles(writeGPU, frustum, true)
 	if err != nil {
 		return err
 	}
@@ -629,7 +646,7 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 	return nil
 }
 
-func (r *Renderer) prepareExternalParticles(writeGPU bool) (render3d.RenderStats, error) {
+func (r *Renderer) prepareExternalParticles(writeGPU bool, frustum math3d.Frustum, hasFrustum bool) (render3d.RenderStats, error) {
 	var stats render3d.RenderStats
 	if !writeGPU {
 		for _, e := range r.particleEmitters {
@@ -640,8 +657,8 @@ func (r *Renderer) prepareExternalParticles(writeGPU bool) (render3d.RenderStats
 			if n == 0 {
 				continue
 			}
-			if r.hasParticleFrustum {
-				if bounds, ok := e.Bounds(); ok && !r.particleFrustum.IntersectsAABB(bounds) {
+			if hasFrustum {
+				if bounds, ok := e.Bounds(); ok && !frustum.IntersectsAABB(bounds) {
 					continue
 				}
 			}
@@ -666,8 +683,8 @@ func (r *Renderer) prepareExternalParticles(writeGPU bool) (render3d.RenderStats
 			}
 			continue
 		}
-		if r.hasParticleFrustum {
-			if bounds, ok := e.Bounds(); ok && !r.particleFrustum.IntersectsAABB(bounds) {
+		if hasFrustum {
+			if bounds, ok := e.Bounds(); ok && !frustum.IntersectsAABB(bounds) {
 				continue
 			}
 		}
@@ -738,7 +755,7 @@ func (r *Renderer) trySyncDirtyParticles() error {
 	if r == nil || r.closed || !r.particlesDirty || !r.hasParticleCam {
 		return nil
 	}
-	if _, err := r.prepareExternalParticles(true); err != nil {
+	if _, err := r.prepareExternalParticles(true, r.particleFrustum, r.hasParticleFrustum); err != nil {
 		r.particlesDirty = false
 		return err
 	}
@@ -851,19 +868,7 @@ func (r *Renderer) StepParticles(dt time.Duration) {
 			continue
 		}
 		for i := range he.emitters {
-			em := he.emitters[i].emitter
-			if em == nil || em.Emitter == nil || em.Finished {
-				continue
-			}
-			em.applyTransform()
-			if em.Offscreen == "pause" && em.offscreen {
-				continue
-			}
-			if em.Running {
-				em.Emitter.Step(dt)
-			} else if em.Emitter.Active() {
-				em.Emitter.Advance(dt)
-			}
+			stepEmitter3D(he.emitters[i].emitter, dt)
 		}
 	}
 	r.stepSpawnedParticles(dt)
