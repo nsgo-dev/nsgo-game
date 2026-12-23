@@ -8,6 +8,8 @@ Kiln's `smokesim` could not move from `fluid3d.Domain` to `gpufluid.GPUDomain` (
 
 ## Decision
 
+The cell-centered velocity layout these passes were written for is replaced by the staggered MAC grid in [GPUDomain on the staggered MAC grid](2026-12-24-gpufluid-staggered-mac-5004.md), which moves confinement, jitter and grid access onto faces; the decisions below about what runs on the GPU still hold.
+
 - **Vorticity confinement** runs as three passes between `advect_vel_sources` and the divergence pass, the CPU's position in the substep. `vort_curl` writes the curl and its magnitude of `vel_out` into `vel_in`, `vort_force` writes `N x curl * Vorticity * 10 * cellH * dt` into `scalar_out`, and `vort_apply` adds it to `vel_out` with weights `[1/4, 1/2, 1/4]` per axis. Those weights are what the CPU's averaging of cell forces onto faces gives a cell center, and they zero the Nyquist mode that the collocated projection cannot remove. `vel_in` and `scalar_out` are free at that point because projection and scalar advection rewrite them, so the sim layout gains no scratch buffer. The passes are compiled only when `Vorticity > 0`.
 - **Source jitter**: `fluid3d.Domain` also adds a seeded per-cell velocity jitter inside sources when vorticity is on. The GPU reproduces the same splitmix64 hash with `vec2<u32>` 64-bit arithmetic, bit for bit. The substep-dependent part of the seed sits in a 256-byte-stride uniform bound with a dynamic offset per substep, because `WriteBuffer` lands before the whole encoder runs and cannot change a uniform between dispatches. The source index multiplier is part of each source record. The jitter is gathered from neighbors with the same face-averaging weights.
 - **SourceMask**: distinct mask slices, deduplicated by backing array, are clamped to `[0, 1]` on the CPU, as `maskWeight` does, and uploaded back to back into a read-only storage buffer, the sim layout's eighth storage binding. The upload is skipped when the bytes match the previous Step's. Growing the buffer rebuilds the sim bind groups and keeps the old ones until `Close`, because an unsubmitted encoder may still reference them. `encodeGPUSources` now applies the CPU's skip rules, so no-op sources no longer take one of the 16 slots.
@@ -30,9 +32,9 @@ Strongest argument: simpler to call. Rejected because NSGo delivers readbacks th
 ## Consequences
 
 - Benefit: smoke and fire with vorticity and mesh emitters run on `GPUDomain`, and callers can read or edit every grid between steps.
-- Cost: `ReadGrids` moves 32 bytes per cell and waits for the GPU; `WriteGrid` allocates 28 bytes per cell on first use; each changed mask uploads 4 bytes per cell.
+- Cost: `ReadGrids` moves about 28 bytes per cell and waits for the GPU; `WriteGrid` allocates 28 bytes per cell on first use; each changed mask uploads 4 bytes per cell.
 - Cost: `Step` must be submitted before the next `Step`, since its uploads go through the queue; this was already true for params and sources and is now documented.
-- Limitation: once gas moves, the GPU and CPU paths agree only approximately (see the type doc's numbers); `Config.Obstacles` and the `EmitReplace` hold pass remain CPU-only.
+- Limitation: `Config.Obstacles` and the `EmitReplace` hold pass remain CPU-only.
 
 ## Verification
 

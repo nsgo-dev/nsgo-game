@@ -133,10 +133,26 @@ func testWriteGridReadGridsRoundTrip(t *testing.T, sr testRenderer) {
 	}
 	dev.Submit(enc.Finish())
 	got := gridsByField(readGrids(t, sr, gd))
+	// Velocity goes onto staggered faces and comes back averaged, as on the CPU fallback, so the fallback's round trip is the reference.
+	fb, err := gpufluid.NewGPUDomain(nil, nil, cfg, gpufluid.GPUDomainOptions{})
+	if err != nil {
+		t.Fatalf("NewGPUDomain(nil): %v", err)
+	}
 	for f, data := range want {
+		if err := fb.WriteGrid(nil, f, data); err != nil {
+			t.Fatalf("fallback WriteGrid(%s): %v", f, err)
+		}
+	}
+	ref := gridsByField(readGrids(t, nil, fb))
+	_ = fb.Close()
+	for f, data := range want {
+		exact := f < gpufluid.GridVelX
 		for i := range data {
-			if got[f][i] != data[i] {
+			if exact && got[f][i] != data[i] {
 				t.Fatalf("grid %s cell %d = %v after WriteGrid, want %v", f, i, got[f][i], data[i])
+			}
+			if got[f][i] != ref[f][i] {
+				t.Fatalf("grid %s cell %d = %v after WriteGrid, CPU fallback reads %v", f, i, got[f][i], ref[f][i])
 			}
 		}
 	}
@@ -187,7 +203,7 @@ func testWriteGridReadGridsRoundTrip(t *testing.T, sr testRenderer) {
 	}
 }
 
-// TestGPUDomainGridsCarryStateBetweenSteps reads a domain's grids after one Step, writes them into a fresh domain, and checks that its next Step lands exactly where the original's second Step does.
+// TestGPUDomainGridsCarryStateBetweenSteps reads a domain's grids after one Step and writes them into a fresh GPU domain and a fresh CPU fallback. Velocity goes back onto staggered faces from cell averages, so neither copy reproduces the original exactly, but both must take the same next Step, which checks that WriteGrid places velocity where the CPU fallback does.
 func TestGPUDomainGridsCarryStateBetweenSteps(t *testing.T) {
 	forEachRenderer(t, testGridsCarryStateBetweenSteps)
 }
@@ -198,51 +214,59 @@ func testGridsCarryStateBetweenSteps(t *testing.T, sr testRenderer) {
 	src.Fuel = 1.5
 	dev := sr.Device()
 
-	step := func(gd *gpufluid.GPUDomain) {
+	newDomain := func(label string, d *gpu.Device) *gpufluid.GPUDomain {
 		t.Helper()
-		enc := dev.BeginEncoder()
-		if err := gd.Step(enc, src); err != nil {
-			t.Fatalf("Step: %v", err)
+		gd, err := gpufluid.NewGPUDomain(nil, d, cfg, gpufluid.GPUDomainOptions{Label: label})
+		if err != nil {
+			t.Fatalf("NewGPUDomain(%s): %v", label, err)
 		}
+		t.Cleanup(func() { _ = gd.Close() })
+		return gd
+	}
+	withEncoder := func(gd *gpufluid.GPUDomain, fn func(enc *gpu.Encoder)) {
+		t.Helper()
+		if !gd.UsesGPU() {
+			fn(nil)
+			return
+		}
+		enc := dev.BeginEncoder()
+		fn(enc)
 		dev.Submit(enc.Finish())
 	}
-	orig, err := gpufluid.NewGPUDomain(nil, dev, cfg, gpufluid.GPUDomainOptions{Label: "grids-orig"})
-	if err != nil {
-		t.Fatalf("NewGPUDomain: %v", err)
+	step := func(gd *gpufluid.GPUDomain) {
+		t.Helper()
+		withEncoder(gd, func(enc *gpu.Encoder) {
+			if err := gd.Step(enc, src); err != nil {
+				t.Fatalf("Step: %v", err)
+			}
+		})
 	}
-	defer orig.Close()
+	orig := newDomain("grids-orig", dev)
 	step(orig)
 	mid := readGrids(t, sr, orig)
-	step(orig)
-	want := readGrids(t, sr, orig)
 
-	copyDom, err := gpufluid.NewGPUDomain(nil, dev, cfg, gpufluid.GPUDomainOptions{Label: "grids-copy"})
-	if err != nil {
-		t.Fatalf("NewGPUDomain(copy): %v", err)
-	}
-	defer copyDom.Close()
-	enc := dev.BeginEncoder()
-	for f, data := range gridsByField(mid) {
-		if err := copyDom.WriteGrid(enc, f, data); err != nil {
-			t.Fatalf("WriteGrid(%s): %v", f, err)
-		}
-	}
-	dev.Submit(enc.Finish())
-	step(copyDom)
-	got := gridsByField(readGrids(t, sr, copyDom))
-	var maxDens float32
-	for f, data := range gridsByField(want) {
-		for i := range data {
-			if got[f][i] != data[i] {
-				t.Fatalf("grid %s cell %d = %v after restoring grids and stepping, want %v", f, i, got[f][i], data[i])
+	restored := map[string]gpufluid.Grids{}
+	for name, d := range map[string]*gpu.Device{"gpu": dev, "cpu": nil} {
+		gd := newDomain("grids-"+name, d)
+		withEncoder(gd, func(enc *gpu.Encoder) {
+			for f, data := range gridsByField(mid) {
+				if err := gd.WriteGrid(enc, f, data); err != nil {
+					t.Fatalf("WriteGrid(%s): %v", f, err)
+				}
 			}
-			if f == gpufluid.GridDensity {
-				maxDens = max(maxDens, data[i])
-			}
-		}
+		})
+		step(gd)
+		restored[name] = readGrids(t, sr, gd)
 	}
-	if maxDens <= 0 {
-		t.Fatal("source injected no density, so the comparison proves nothing")
+	want := gridsByField(restored["cpu"])
+	for f, got := range gridsByField(restored["gpu"]) {
+		d := diffGrid(got, want[f])
+		if f == gpufluid.GridDensity && d.peak <= 0.05 {
+			t.Fatal("source injected no density, so the comparison proves nothing")
+		}
+		if d.maxAbs > 1e-5*max(d.peak, 1) {
+			t.Errorf("grid %s after restoring and stepping: max |GPU - CPU fallback| = %.3g (peak %.3g)", f, d.maxAbs, d.peak)
+		}
 	}
 	if err := sr.LastError(); err != nil {
 		t.Fatalf("software renderer error: %v", err)

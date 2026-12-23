@@ -135,33 +135,15 @@ func testSourceMaskMatchesCPU(t *testing.T, sr testRenderer) {
 	}
 }
 
-func cosine(a, b []float32) float64 {
-	var ab, aa, bb float64
-	for i := range a {
-		ab += float64(a[i]) * float64(b[i])
-		aa += float64(a[i]) * float64(a[i])
-		bb += float64(b[i]) * float64(b[i])
-	}
-	return ab / math.Sqrt(aa*bb)
+// TestGPUDomainPlumeMatchesCPU runs flowing plumes on both solvers for 30 steps and compares every grid voxel by voxel: an open-boundary buoyant SourceMask plume with vorticity confinement and source jitter, and a closed-box fire fed by a sphere and a box source over two substeps. Both paths solve the same discrete equations on the same staggered grid, so they differ only by float rounding.
+func TestGPUDomainPlumeMatchesCPU(t *testing.T) {
+	forEachRenderer(t, testPlumeMatchesCPU)
 }
 
-func sub(a, b []float32) []float32 {
-	out := make([]float32, len(a))
-	for i := range a {
-		out[i] = a[i] - b[i]
-	}
-	return out
-}
-
-// TestGPUDomainVorticityMaskMatchesCPU runs a buoyant, jittered SourceMask plume with vorticity confinement on both solvers for three steps. The GPU keeps velocity at cell centers and the CPU on staggered faces, so their densities differ by about 9% of the peak with or without vorticity; the test bounds that gap per voxel and checks that what vorticity adds (the run with Vorticity minus the run without) agrees cell by cell.
-func TestGPUDomainVorticityMaskMatchesCPU(t *testing.T) {
-	forEachRenderer(t, testVorticityMaskMatchesCPU)
-}
-
-func testVorticityMaskMatchesCPU(t *testing.T, sr testRenderer) {
-	cfg := fluid3d.Config{
-		NX: 10, NY: 12, NZ: 10,
-		Size:               [3]float32{1, 1.2, 1},
+func testPlumeMatchesCPU(t *testing.T, sr testRenderer) {
+	open := fluid3d.Config{
+		NX: 6, NY: 8, NZ: 6,
+		Size:               [3]float32{0.6, 0.8, 0.6},
 		StepRate:           24,
 		Substeps:           1,
 		Seed:               7,
@@ -171,32 +153,73 @@ func testVorticityMaskMatchesCPU(t *testing.T, sr testRenderer) {
 		Vorticity:          0.6,
 		Dissipation:        0.1,
 		Cooling:            0.3,
-		PressureIterations: 24,
+		PressureIterations: 8,
 	}
-	mask := sphereMask(cfg.NX, cfg.NY, cfg.NZ, [3]float32{4.5, 3, 4.5}, 2.2)
-	emit := fluid3d.Source{Shape: fluid3d.SourceMask, Mask: mask, Rate: 2, Temperature: 1.5, Velocity: [3]float32{0.2, 0.8, 0}}
-	const steps = 3
-	gpuV, cpuV := runGPUAndCPU(t, sr, cfg, steps, emit)
-	plain := cfg
-	plain.Vorticity = 0
-	gpu0, cpu0 := runGPUAndCPU(t, sr, plain, steps, emit)
+	mask := sphereMask(open.NX, open.NY, open.NZ, [3]float32{2.5, 2, 2.5}, 1.6)
+	plume := fluid3d.Source{Shape: fluid3d.SourceMask, Mask: mask, Rate: 2, Temperature: 1.5, Velocity: [3]float32{0.2, 0.8, 0}}
 
-	dens := diffGrid(gpuV.Density, cpuV.Density)
-	gpuEffect, cpuEffect := sub(gpuV.VelX, gpu0.VelX), sub(cpuV.VelX, cpu0.VelX)
-	effect := diffGrid(gpuEffect, cpuEffect)
-	cos := cosine(gpuEffect, cpuEffect)
-	t.Logf("density: max |GPU - CPU| = %.4g (peak %.4g), %.4g without vorticity", dens.maxAbs, dens.peak, diffGrid(gpu0.Density, cpu0.Density).maxAbs)
-	t.Logf("vorticity's velX contribution: max |GPU - CPU| = %.4g (CPU peak %.4g), cosine %.3f", effect.maxAbs, effect.peak, cos)
-	if dens.peak <= 0.1 || effect.peak <= 0.05 {
-		t.Fatalf("density peak %.3g, vorticity contribution peak %.3g: the plume never formed", dens.peak, effect.peak)
+	closed := fluid3d.Config{
+		NX: 5, NY: 7, NZ: 5,
+		Size:               [3]float32{1, 1.4, 1},
+		StepRate:           30,
+		Substeps:           2,
+		Seed:               3,
+		Boundary:           fluid3d.BoundaryClosed,
+		Buoyancy:           0.8,
+		HeatBuoyancy:       1.5,
+		Vorticity:          0.4,
+		Dissipation:        0.2,
+		Cooling:            0.4,
+		ReactionSpeed:      1.5,
+		FlameSmoke:         0.8,
+		FlameHeat:          1.2,
+		Ignition:           0.3,
+		PressureIterations: 6,
 	}
-	if dens.maxAbs > 0.03 {
-		t.Errorf("density: max |GPU - CPU| = %.4g, want <= 0.03", dens.maxAbs)
-	}
-	if effect.maxAbs > 0.035 {
-		t.Errorf("vorticity's velX contribution: max |GPU - CPU| = %.4g, want <= 0.035", effect.maxAbs)
-	}
-	if cos < 0.95 {
-		t.Errorf("vorticity's velX contribution: cosine %.3f between GPU and CPU, want >= 0.95", cos)
+	burner := fluid3d.SourceFromLocalBounds(fluid3d.SourceSphere, [3]float32{0, -0.3, 0}, [3]float32{0.45, 0.3, 0.45}, 1.5, 1.4, [3]float32{0, 0.6, 0})
+	burner.Fuel = 1.5
+	draft := fluid3d.SourceFromLocalBounds(fluid3d.SourceBox, [3]float32{-0.25, 0.1, 0}, [3]float32{0.2, 0.3, 0.3}, 0, 0, [3]float32{0.9, 0, -0.3})
+
+	const steps = 30
+	for _, tc := range []struct {
+		name    string
+		cfg     fluid3d.Config
+		sources []fluid3d.Source
+	}{
+		{"open-vorticity-mask", open, []fluid3d.Source{plume}},
+		{"closed-fire-substeps", closed, []fluid3d.Source{burner, draft}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gpuG, cpuG := runGPUAndCPU(t, sr, tc.cfg, steps, tc.sources...)
+			fields := []struct {
+				name      string
+				got, want []float32
+			}{
+				{"density", gpuG.Density, cpuG.Density},
+				{"temperature", gpuG.Temperature, cpuG.Temperature},
+				{"velX", gpuG.VelX, cpuG.VelX},
+				{"velY", gpuG.VelY, cpuG.VelY},
+				{"velZ", gpuG.VelZ, cpuG.VelZ},
+			}
+			if tc.cfg.FireEnabled() {
+				fields = append(fields, struct {
+					name      string
+					got, want []float32
+				}{"fuel", gpuG.Fuel, cpuG.Fuel})
+			}
+			for _, f := range fields {
+				d := diffGrid(f.got, f.want)
+				t.Logf("%s after %d steps: max |GPU - CPU| = %.3g (CPU peak %.3g, %.2g of it)", f.name, steps, d.maxAbs, d.peak, d.maxAbs/d.peak)
+				if d.peak <= 0.01 {
+					t.Fatalf("%s peak %.3g: the plume never formed", f.name, d.peak)
+				}
+				if d.maxAbs > plumeTolerance*d.peak {
+					t.Errorf("%s: max |GPU - CPU| = %.3g, want <= %.0e of the CPU peak %.3g", f.name, d.maxAbs, plumeTolerance, d.peak)
+				}
+			}
+		})
 	}
 }
+
+// plumeTolerance bounds the per-voxel difference after 30 steps as a fraction of the CPU grid's peak magnitude.
+const plumeTolerance = 1e-4

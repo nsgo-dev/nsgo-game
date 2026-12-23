@@ -2,6 +2,7 @@ package gpufluid
 
 import (
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d"
@@ -37,21 +38,25 @@ fn jitter_probe(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 @compute @workgroup_size(4, 4, 4)
-fn copy_vel_in_out(@builtin(global_invocation_id) gid: vec3<u32>) {
-	if (gid.x >= params.dims.x || gid.y >= params.dims.y || gid.z >= params.dims.z) {
+fn copy_faces_a_to_b(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let nx = params.dims.x;
+	let ny = params.dims.y;
+	let nz = params.dims.z;
+	if (gid.x > nx || gid.y > ny || gid.z > nz) {
 		return;
 	}
-	let idx = cell_idx(gid.x, gid.y, gid.z);
-	vel_out[idx] = vel_in[idx];
-}
-
-@compute @workgroup_size(4, 4, 4)
-fn copy_vel_out_in(@builtin(global_invocation_id) gid: vec3<u32>) {
-	if (gid.x >= params.dims.x || gid.y >= params.dims.y || gid.z >= params.dims.z) {
-		return;
+	if (gid.y < ny && gid.z < nz) {
+		let f = u_idx(gid.x, gid.y, gid.z);
+		vel_b[f] = vel_a[f];
 	}
-	let idx = cell_idx(gid.x, gid.y, gid.z);
-	vel_in[idx] = vel_out[idx];
+	if (gid.x < nx && gid.z < nz) {
+		let f = v_idx(gid.x, gid.y, gid.z);
+		vel_b[f] = vel_a[f];
+	}
+	if (gid.x < nx && gid.y < ny) {
+		let f = w_idx(gid.x, gid.y, gid.z);
+		vel_b[f] = vel_a[f];
+	}
 }
 `
 
@@ -155,7 +160,7 @@ func testJitterHashMatchesCPU(t *testing.T, sr probeRenderer) {
 	enc := g.dev.BeginEncoder()
 	pass := enc.BeginComputePass()
 	pass.SetPipeline(g.probePipeline(t, "jitter_probe"))
-	pass.SetBindGroup(0, g.simGroupA, 0)
+	pass.SetBindGroup(0, g.simGroup, 0)
 	wx, wy, wz := g.dispatchDims()
 	if err := pass.Dispatch(wx, wy, wz); err != nil {
 		t.Fatalf("Dispatch: %v", err)
@@ -177,29 +182,71 @@ func testJitterHashMatchesCPU(t *testing.T, sr probeRenderer) {
 	}
 }
 
-// refConfinement is a Go transcription of the collocated vorticity confinement the GPU applies, written from fluid3d.Domain's staggered version: curl and its magnitude at interior cells, force N x curl * coeff at interior cells, and the [1/4, 1/2, 1/4] face-averaging weights per axis.
-func refConfinement(nx, ny, nz int, invH [3]float32, coeff float32, vel [][3]float32) [][3]float32 {
+// cellsToFaces writes cell-centered velocities onto MAC faces as WriteGrid does: the mean of the two cells a face separates, and the one cell's value on a wall face.
+func cellsToFaces(nx, ny, nz int, vel [][3]float32) (u, v, w []float32) {
+	u = make([]float32, (nx+1)*ny*nz)
+	v = make([]float32, nx*(ny+1)*nz)
+	w = make([]float32, nx*ny*(nz+1))
+	c := func(i, j, k, a int) float32 { return vel[i+nx*(j+ny*k)][a] }
+	for k := range nz {
+		for j := range ny {
+			for i := 0; i <= nx; i++ {
+				u[i+(nx+1)*(j+ny*k)] = faceMean(c(max(i, 1)-1, j, k, 0), c(min(i, nx-1), j, k, 0), i, nx)
+			}
+		}
+	}
+	for k := range nz {
+		for j := 0; j <= ny; j++ {
+			for i := range nx {
+				v[i+nx*(j+(ny+1)*k)] = faceMean(c(i, max(j, 1)-1, k, 1), c(i, min(j, ny-1), k, 1), j, ny)
+			}
+		}
+	}
+	for k := 0; k <= nz; k++ {
+		for j := range ny {
+			for i := range nx {
+				w[i+nx*(j+ny*k)] = faceMean(c(i, j, max(k, 1)-1, 2), c(i, j, min(k, nz-1), 2), k, nz)
+			}
+		}
+	}
+	return u, v, w
+}
+
+func faceMean(lo, hi float32, pos, n int) float32 {
+	switch pos {
+	case 0:
+		return hi
+	case n:
+		return lo
+	}
+	return 0.5 * (lo + hi)
+}
+
+// refConfinement is a float64 transcription of fluid3d.Domain's staggered vorticity confinement: curl of the face velocities averaged onto cells and its magnitude at interior cells, force N x curl * coeff at interior cells, and each interior face moved by the mean force of the two cells it separates.
+func refConfinement(nx, ny, nz int, invH [3]float32, coeff float32, u, v, w []float32) (uo, vo, wo []float32) {
 	n := nx * ny * nz
 	plane := nx * ny
 	interior := func(i, j, k int) bool { return i > 0 && j > 0 && k > 0 && i < nx-1 && j < ny-1 && k < nz-1 }
 	h := [3]float64{0.5 * float64(invH[0]), 0.5 * float64(invH[1]), 0.5 * float64(invH[2])}
+	cu := func(i, j, k int) float64 { f := i + (nx+1)*(j+ny*k); return 0.5 * (float64(u[f]) + float64(u[f+1])) }
+	cv := func(i, j, k int) float64 { f := i + nx*(j+(ny+1)*k); return 0.5 * (float64(v[f]) + float64(v[f+nx])) }
+	cw := func(i, j, k int) float64 { f := i + nx*(j+ny*k); return 0.5 * (float64(w[f]) + float64(w[f+plane])) }
 	curl := make([][3]float64, n)
 	mag := make([]float64, n)
 	for k := range nz {
 		for j := range ny {
 			for i := range nx {
-				c := i + nx*(j+ny*k)
 				if !interior(i, j, k) {
 					continue
 				}
-				at := func(o, a int) float64 { return float64(vel[c+o][a]) }
-				w := [3]float64{
-					(at(nx, 2)-at(-nx, 2))*h[1] - (at(plane, 1)-at(-plane, 1))*h[2],
-					(at(plane, 0)-at(-plane, 0))*h[2] - (at(1, 2)-at(-1, 2))*h[0],
-					(at(1, 1)-at(-1, 1))*h[0] - (at(nx, 0)-at(-nx, 0))*h[1],
+				c := i + nx*(j+ny*k)
+				wv := [3]float64{
+					(cw(i, j+1, k)-cw(i, j-1, k))*h[1] - (cv(i, j, k+1)-cv(i, j, k-1))*h[2],
+					(cu(i, j, k+1)-cu(i, j, k-1))*h[2] - (cw(i+1, j, k)-cw(i-1, j, k))*h[0],
+					(cv(i+1, j, k)-cv(i-1, j, k))*h[0] - (cu(i, j+1, k)-cu(i, j-1, k))*h[1],
 				}
-				curl[c] = w
-				mag[c] = math.Sqrt(w[0]*w[0] + w[1]*w[1] + w[2]*w[2])
+				curl[c] = wv
+				mag[c] = math.Sqrt(wv[0]*wv[0] + wv[1]*wv[1] + wv[2]*wv[2])
 			}
 		}
 	}
@@ -207,44 +254,48 @@ func refConfinement(nx, ny, nz int, invH [3]float32, coeff float32, vel [][3]flo
 	for k := range nz {
 		for j := range ny {
 			for i := range nx {
-				c := i + nx*(j+ny*k)
 				if !interior(i, j, k) {
 					continue
 				}
+				c := i + nx*(j+ny*k)
 				g := [3]float64{(mag[c+1] - mag[c-1]) * h[0], (mag[c+nx] - mag[c-nx]) * h[1], (mag[c+plane] - mag[c-plane]) * h[2]}
 				gl := math.Sqrt(g[0]*g[0]+g[1]*g[1]+g[2]*g[2]) + 1e-5
 				nv := [3]float64{g[0] / gl, g[1] / gl, g[2] / gl}
-				w := curl[c]
+				wv := curl[c]
 				force[c] = [3]float64{
-					(nv[1]*w[2] - nv[2]*w[1]) * float64(coeff),
-					(nv[2]*w[0] - nv[0]*w[2]) * float64(coeff),
-					(nv[0]*w[1] - nv[1]*w[0]) * float64(coeff),
+					(nv[1]*wv[2] - nv[2]*wv[1]) * float64(coeff),
+					(nv[2]*wv[0] - nv[0]*wv[2]) * float64(coeff),
+					(nv[0]*wv[1] - nv[1]*wv[0]) * float64(coeff),
 				}
 			}
 		}
 	}
-	out := make([][3]float32, n)
+	uo, vo, wo = slices.Clone(u), slices.Clone(v), slices.Clone(w)
 	for k := range nz {
+		for j := range ny {
+			for i := 1; i < nx; i++ {
+				c := i + nx*(j+ny*k)
+				uo[i+(nx+1)*(j+ny*k)] += float32(0.5 * (force[c-1][0] + force[c][0]))
+			}
+		}
+	}
+	for k := range nz {
+		for j := 1; j < ny; j++ {
+			for i := range nx {
+				c := i + nx*(j+ny*k)
+				vo[i+nx*(j+(ny+1)*k)] += float32(0.5 * (force[c-nx][1] + force[c][1]))
+			}
+		}
+	}
+	for k := 1; k < nz; k++ {
 		for j := range ny {
 			for i := range nx {
 				c := i + nx*(j+ny*k)
-				pos := [3]int{i, j, k}
-				dims := [3]int{nx, ny, nz}
-				stride := [3]int{1, nx, plane}
-				for a := range 3 {
-					f := 0.5 * force[c][a]
-					if pos[a] > 0 {
-						f += 0.25 * force[c-stride[a]][a]
-					}
-					if pos[a] < dims[a]-1 {
-						f += 0.25 * force[c+stride[a]][a]
-					}
-					out[c][a] = vel[c][a] + float32(f)
-				}
+				wo[c] += float32(0.5 * (force[c-plane][2] + force[c][2]))
 			}
 		}
 	}
-	return out
+	return uo, vo, wo
 }
 
 func TestVorticityConfinementKernelMatchesReference(t *testing.T) {
@@ -282,11 +333,21 @@ func testVorticityConfinementKernelMatchesReference(t *testing.T, sr probeRender
 		}
 	}
 	pass := enc.BeginComputePass()
-	wx, wy, wz := g.dispatchDims()
-	for _, p := range []*gpu.ComputePipeline{g.probePipeline(t, "copy_vel_in_out"), g.pipeVortCurl, g.pipeVortForce, g.pipeVortApply, g.probePipeline(t, "copy_vel_out_in")} {
-		pass.SetPipeline(p)
-		pass.SetBindGroup(0, g.simGroupA, 0)
-		if err := pass.Dispatch(wx, wy, wz); err != nil {
+	cx, cy, cz := g.dispatchDims()
+	fx, fy, fz := g.faceDispatchDims()
+	for _, d := range []struct {
+		p       *gpu.ComputePipeline
+		x, y, z uint32
+	}{
+		{g.probePipeline(t, "copy_faces_a_to_b"), fx, fy, fz},
+		{g.pipeVortCurl, cx, cy, cz},
+		{g.pipeVortForce, cx, cy, cz},
+		{g.pipeVortApply, fx, fy, fz},
+		{g.pipeCommit, fx, fy, fz},
+	} {
+		pass.SetPipeline(d.p)
+		pass.SetBindGroup(0, g.simGroup, 0)
+		if err := pass.Dispatch(d.x, d.y, d.z); err != nil {
 			t.Fatalf("Dispatch: %v", err)
 		}
 	}
@@ -297,13 +358,18 @@ func testVorticityConfinementKernelMatchesReference(t *testing.T, sr probeRender
 	f32 := func(off int) float32 {
 		return math.Float32frombits(uint32(params[off]) | uint32(params[off+1])<<8 | uint32(params[off+2])<<16 | uint32(params[off+3])<<24)
 	}
-	want := refConfinement(cfg.NX, cfg.NY, cfg.NZ, [3]float32{f32(32), f32(36), f32(40)}, f32(112), vel)
+	u, v, w := cellsToFaces(cfg.NX, cfg.NY, cfg.NZ, vel)
+	before := [3][]float32{}
+	before[0], before[1], before[2] = cellVelocities(cfg.NX, cfg.NY, cfg.NZ, u, v, w)
+	wu, wv, ww := refConfinement(cfg.NX, cfg.NY, cfg.NZ, [3]float32{f32(32), f32(36), f32(40)}, f32(112), u, v, w)
+	want := [3][]float32{}
+	want[0], want[1], want[2] = cellVelocities(cfg.NX, cfg.NY, cfg.NZ, wu, wv, ww)
+	have := [3][]float32{got.VelX, got.VelY, got.VelZ}
 	var maxDelta, maxErr float64
-	for c := range n {
-		have := [3]float32{got.VelX[c], got.VelY[c], got.VelZ[c]}
-		for a := range 3 {
-			maxDelta = max(maxDelta, math.Abs(float64(want[c][a]-vel[c][a])))
-			maxErr = max(maxErr, math.Abs(float64(have[a]-want[c][a])))
+	for a := range 3 {
+		for c := range n {
+			maxDelta = max(maxDelta, math.Abs(float64(want[a][c]-before[a][c])))
+			maxErr = max(maxErr, math.Abs(float64(have[a][c]-want[a][c])))
 		}
 	}
 	t.Logf("confinement moved velocity by up to %.4g; max |GPU - reference| = %.3g", maxDelta, maxErr)
