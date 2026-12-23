@@ -235,6 +235,12 @@ type Environment struct {
 	IBLPrefilter *render3d.HDRCubemap
 	// IBLIntensity is the effective IBL multiplier (>= 0).
 	IBLIntensity float32
+	// BackgroundBlurriness blurs the rendered skybox backdrop in [0, 1] by sampling higher cubemap mip levels without affecting IBL lighting.
+	BackgroundBlurriness float32
+	// BackgroundIntensity scales the rendered skybox backdrop radiance independently of IBL lighting and scene exposure (default 1).
+	BackgroundIntensity float32
+	// GroundedSkybox holds optional ground-projected skybox dome parameters resolved from Doc.Sky.GroundProjection (zero when disabled).
+	GroundedSkybox render3d.GroundedSkyboxParams
 	// Fog is the resolved render3d.Fog configuration.
 	Fog render3d.Fog
 	// HasFog reports whether distance or height fog is active.
@@ -274,8 +280,9 @@ type Environment struct {
 	// ScreenEffectUniforms holds the per-effect uniforms matching ScreenEffects.
 	ScreenEffectUniforms []core.Uniforms
 
-	bakedSkyFP    skyIBLFingerprint
-	hasBakedSkyFP bool
+	bakedSkyFP             skyIBLFingerprint
+	hasBakedSkyFP          bool
+	hasBackgroundIntensity bool
 	// skyZenithSrc and skyHorizonSrc are the sky document strings SkyZenith and SkyHorizon were parsed from, so a renderer re-baking a gradient sky for sky.update re-parses them only after the document changes and otherwise keeps the colors SetGradientSky set.
 	skyZenithSrc, skyHorizonSrc string
 }
@@ -1246,6 +1253,8 @@ func antialiasingMode(s string) render3d.AAMode {
 func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (Environment, error) {
 	if doc == nil {
 		return Environment{
+			BackgroundIntensity:    1,
+			hasBackgroundIntensity: true,
 			ToneMap: render3d.ToneMapOptions{
 				Operator: render3d.ToneMapNone,
 				Exposure: 1,
@@ -1259,7 +1268,10 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 			Color:     parseCSSLinearRGB(doc.EffectiveAmbientColor()),
 			Intensity: doc.EffectiveAmbientIntensity(),
 		},
-		IBLIntensity: doc.EffectiveIBLIntensity(),
+		IBLIntensity:           doc.EffectiveIBLIntensity(),
+		BackgroundBlurriness:   doc.BackgroundBlurriness,
+		BackgroundIntensity:    doc.EffectiveBackgroundIntensity(),
+		hasBackgroundIntensity: true,
 		ToneMap: render3d.ToneMapOptions{
 			Operator: tonemapOperator(doc.EffectiveTonemapping()),
 			Exposure: doc.EffectiveExposure(),
@@ -1400,13 +1412,24 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 
 	if doc.Sky != nil {
 		env.SkyKind = doc.Sky.Kind
+		if doc.Sky.GroundProjection != nil {
+			env.GroundedSkybox = render3d.GroundedSkyboxParams{
+				Height: doc.Sky.GroundProjection.Height,
+				Radius: doc.Sky.GroundProjection.Radius,
+				Center: math3d.Vec3{
+					X: doc.Sky.GroundProjection.Center[0],
+					Y: doc.Sky.GroundProjection.Center[1],
+					Z: doc.Sky.GroundProjection.Center[2],
+				},
+			}.Sanitize()
+		}
 		skyRotation, hasSkyRotation := SkyRotationMatrix(doc.Sky.Rotation)
 		switch doc.Sky.Kind {
 		case sceneformat.SkyColor:
 			lin := parseCSSLinearRGB(doc.Sky.EffectiveColor())
 			env.SkyColor = lin
 			// The in-shader tone map applies only exposure and the operator to geometry, so the display clear color leaves out ColorAdjust to keep the background and meshes graded alike. A PostTarget grades both instead: under LinearOutput, Renderer.ClearColor and DrawSky use the linear SkyColor.
-			env.SkyClearColor = skyClearColor(lin, env.ToneMap)
+			env.SkyClearColor = skyClearColor(lin.Scale(env.BackgroundIntensity), env.ToneMap)
 			if env.IBLIntensity > 0 {
 				cube, err := solidHDRCubemap(lin, 4)
 				if err != nil {

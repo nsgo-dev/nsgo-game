@@ -948,7 +948,15 @@ fn _r3d_hook_inline_ibl_clearcoat(normal: vec3<f32>, view_dir: vec3<f32>, base_c
 	let k_d = (vec3<f32>(1.0, 1.0, 1.0) - f) * (1.0 - m);
 	let irradiance = _r3d_hook_inline_irradiance_sh(n);
 	let diffuse = k_d * base_color * (irradiance * 0.31830989);
-	let r = reflect(-v, n);
+	let r0 = reflect(-v, n);
+	var r = vec3<f32>(
+		dot(_r3d_pbr.inline_ibl.inv_rot0.xyz, r0),
+		dot(_r3d_pbr.inline_ibl.inv_rot1.xyz, r0),
+		dot(_r3d_pbr.inline_ibl.inv_rot2.xyz, r0),
+	);
+	if (dot(r, r) < 1e-12) {
+		r = r0;
+	}
 	let prefiltered = textureSampleLevel(_r3d_ibl_prefilter, _r3d_ibl_sampler, r, rough * _r3d_pbr.inline_ibl.max_lod).rgb;
 	let brdf = _r3d_hook_inline_env_brdf(f0, rough, n_dot_v);
 	var base_ibl = (diffuse + prefiltered * brdf) * (ao * _r3d_pbr.inline_ibl.intensity);

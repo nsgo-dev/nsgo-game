@@ -690,22 +690,24 @@ func (m *sceneMerger) mergeEnvironment(st *sideTracker, base, ours, theirs *Envi
 	}
 	ctx := conflictCtx{scope: "scene"}
 	return &EnvironmentDoc{
-		Sky:              m.mergeSky(st, b.Sky, ours.Sky, theirs.Sky),
-		AmbientColor:     mergeScalar(m, st, ctx, "environment.ambientColor", b.AmbientColor, ours.AmbientColor, theirs.AmbientColor),
-		AmbientIntensity: mergePtr(m, st, ctx, "environment.ambientIntensity", b.AmbientIntensity, ours.AmbientIntensity, theirs.AmbientIntensity),
-		Hemisphere:       m.mergeHemisphere(st, b.Hemisphere, ours.Hemisphere, theirs.Hemisphere),
-		IBLIntensity:     mergePtr(m, st, ctx, "environment.iblIntensity", b.IBLIntensity, ours.IBLIntensity, theirs.IBLIntensity),
-		Fog:              m.mergeFog(st, b.Fog, ours.Fog, theirs.Fog),
-		Tonemapping:      mergeScalar(m, st, ctx, "environment.tonemapping", b.Tonemapping, ours.Tonemapping, theirs.Tonemapping),
-		Exposure:         mergePtr(m, st, ctx, "environment.exposure", b.Exposure, ours.Exposure, theirs.Exposure),
-		Adjustments:      m.mergeColorAdjust(st, b.Adjustments, ours.Adjustments, theirs.Adjustments),
-		AutoExposure:     m.mergeAutoExposure(st, b.AutoExposure, ours.AutoExposure, theirs.AutoExposure),
-		SSR:              m.mergeSSR(st, b.SSR, ours.SSR, theirs.SSR),
-		Glow:             m.mergeGlow(st, b.Glow, ours.Glow, theirs.Glow),
-		SSAO:             mergePtr(m, st, ctx, "environment.ssao", b.SSAO, ours.SSAO, theirs.SSAO),
-		Antialiasing:     mergeScalar(m, st, ctx, "environment.antialiasing", b.Antialiasing, ours.Antialiasing, theirs.Antialiasing),
-		Lens:             m.mergeLens(st, b.Lens, ours.Lens, theirs.Lens),
-		ScreenEffects:    mergeScreenEffects(m, st, ctx, b.ScreenEffects, ours.ScreenEffects, theirs.ScreenEffects),
+		Sky:                  m.mergeSky(st, b.Sky, ours.Sky, theirs.Sky),
+		AmbientColor:         mergeScalar(m, st, ctx, "environment.ambientColor", b.AmbientColor, ours.AmbientColor, theirs.AmbientColor),
+		AmbientIntensity:     mergePtr(m, st, ctx, "environment.ambientIntensity", b.AmbientIntensity, ours.AmbientIntensity, theirs.AmbientIntensity),
+		Hemisphere:           m.mergeHemisphere(st, b.Hemisphere, ours.Hemisphere, theirs.Hemisphere),
+		IBLIntensity:         mergePtr(m, st, ctx, "environment.iblIntensity", b.IBLIntensity, ours.IBLIntensity, theirs.IBLIntensity),
+		BackgroundBlurriness: mergeScalar(m, st, ctx, "environment.backgroundBlurriness", b.BackgroundBlurriness, ours.BackgroundBlurriness, theirs.BackgroundBlurriness),
+		BackgroundIntensity:  mergePtr(m, st, ctx, "environment.backgroundIntensity", b.BackgroundIntensity, ours.BackgroundIntensity, theirs.BackgroundIntensity),
+		Fog:                  m.mergeFog(st, b.Fog, ours.Fog, theirs.Fog),
+		Tonemapping:          mergeScalar(m, st, ctx, "environment.tonemapping", b.Tonemapping, ours.Tonemapping, theirs.Tonemapping),
+		Exposure:             mergePtr(m, st, ctx, "environment.exposure", b.Exposure, ours.Exposure, theirs.Exposure),
+		Adjustments:          m.mergeColorAdjust(st, b.Adjustments, ours.Adjustments, theirs.Adjustments),
+		AutoExposure:         m.mergeAutoExposure(st, b.AutoExposure, ours.AutoExposure, theirs.AutoExposure),
+		SSR:                  m.mergeSSR(st, b.SSR, ours.SSR, theirs.SSR),
+		Glow:                 m.mergeGlow(st, b.Glow, ours.Glow, theirs.Glow),
+		SSAO:                 mergePtr(m, st, ctx, "environment.ssao", b.SSAO, ours.SSAO, theirs.SSAO),
+		Antialiasing:         mergeScalar(m, st, ctx, "environment.antialiasing", b.Antialiasing, ours.Antialiasing, theirs.Antialiasing),
+		Lens:                 m.mergeLens(st, b.Lens, ours.Lens, theirs.Lens),
+		ScreenEffects:        mergeScreenEffects(m, st, ctx, b.ScreenEffects, ours.ScreenEffects, theirs.ScreenEffects),
 	}
 }
 
@@ -802,19 +804,20 @@ func (m *sceneMerger) mergeSky(st *sideTracker, base, ours, theirs *SkyDoc) *Sky
 	}
 	ctx := conflictCtx{scope: "scene"}
 	return &SkyDoc{
-		Kind:         ours.Kind,
-		Color:        mergeScalar(m, st, ctx, "environment.sky.color", b.Color, ours.Color, theirs.Color),
-		Zenith:       mergeScalar(m, st, ctx, "environment.sky.zenith", b.Zenith, ours.Zenith, theirs.Zenith),
-		Horizon:      mergeScalar(m, st, ctx, "environment.sky.horizon", b.Horizon, ours.Horizon, theirs.Horizon),
-		Ground:       mergeScalar(m, st, ctx, "environment.sky.ground", b.Ground, ours.Ground, theirs.Ground),
-		HDR:          mergeScalar(m, st, ctx, "environment.sky.hdr", b.HDR, ours.HDR, theirs.HDR),
-		Top:          mergeScalar(m, st, ctx, "environment.sky.top", b.Top, ours.Top, theirs.Top),
-		HorizonCurve: mergeScalar(m, st, ctx, "environment.sky.horizonCurve", b.HorizonCurve, ours.HorizonCurve, theirs.HorizonCurve),
-		Rotation:     mergeScalar(m, st, ctx, "environment.sky.rotation", b.Rotation, ours.Rotation, theirs.Rotation),
-		Update:       mergeScalar(m, st, ctx, "environment.sky.update", b.Update, ours.Update, theirs.Update),
-		RadianceSize: mergeScalar(m, st, ctx, "environment.sky.radianceSize", b.RadianceSize, ours.RadianceSize, theirs.RadianceSize),
-		SunDiskScale: mergeScalar(m, st, ctx, "environment.sky.sunDiskScale", b.SunDiskScale, ours.SunDiskScale, theirs.SunDiskScale),
-		Atmosphere:   m.mergeSkyAtmosphere(st, b.Atmosphere, ours.Atmosphere, theirs.Atmosphere),
+		Kind:             ours.Kind,
+		Color:            mergeScalar(m, st, ctx, "environment.sky.color", b.Color, ours.Color, theirs.Color),
+		Zenith:           mergeScalar(m, st, ctx, "environment.sky.zenith", b.Zenith, ours.Zenith, theirs.Zenith),
+		Horizon:          mergeScalar(m, st, ctx, "environment.sky.horizon", b.Horizon, ours.Horizon, theirs.Horizon),
+		Ground:           mergeScalar(m, st, ctx, "environment.sky.ground", b.Ground, ours.Ground, theirs.Ground),
+		HDR:              mergeScalar(m, st, ctx, "environment.sky.hdr", b.HDR, ours.HDR, theirs.HDR),
+		Top:              mergeScalar(m, st, ctx, "environment.sky.top", b.Top, ours.Top, theirs.Top),
+		HorizonCurve:     mergeScalar(m, st, ctx, "environment.sky.horizonCurve", b.HorizonCurve, ours.HorizonCurve, theirs.HorizonCurve),
+		Rotation:         mergeScalar(m, st, ctx, "environment.sky.rotation", b.Rotation, ours.Rotation, theirs.Rotation),
+		Update:           mergeScalar(m, st, ctx, "environment.sky.update", b.Update, ours.Update, theirs.Update),
+		RadianceSize:     mergeScalar(m, st, ctx, "environment.sky.radianceSize", b.RadianceSize, ours.RadianceSize, theirs.RadianceSize),
+		SunDiskScale:     mergeScalar(m, st, ctx, "environment.sky.sunDiskScale", b.SunDiskScale, ours.SunDiskScale, theirs.SunDiskScale),
+		Atmosphere:       m.mergeSkyAtmosphere(st, b.Atmosphere, ours.Atmosphere, theirs.Atmosphere),
+		GroundProjection: m.mergeGroundProjection(st, b.GroundProjection, ours.GroundProjection, theirs.GroundProjection),
 	}
 }
 
@@ -867,6 +870,49 @@ func (m *sceneMerger) mergeSkyAtmosphere(st *sideTracker, base, ours, theirs *Sk
 		MieScaleHeight:      mergePtr(m, st, ctx, prefix+"mieScaleHeight", b.MieScaleHeight, o.MieScaleHeight, t.MieScaleHeight),
 		MieG:                mergePtr(m, st, ctx, prefix+"mieG", b.MieG, o.MieG, t.MieG),
 		OzoneAbsorption:     mergePtr(m, st, ctx, prefix+"ozoneAbsorption", b.OzoneAbsorption, o.OzoneAbsorption, t.OzoneAbsorption),
+	}
+}
+
+func (m *sceneMerger) mergeGroundProjection(st *sideTracker, base, ours, theirs *GroundProjectionDoc) *GroundProjectionDoc {
+	if groundProjectionEqual(ours, theirs) {
+		if !groundProjectionEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if groundProjectionEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if groundProjectionEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   "scene",
+			Field:   "environment.sky.groundProjection",
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &GroundProjectionDoc{}
+	}
+	ctx := conflictCtx{scope: "scene"}
+	return &GroundProjectionDoc{
+		Height: mergeScalar(m, st, ctx, "environment.sky.groundProjection.height", b.Height, ours.Height, theirs.Height),
+		Radius: mergeScalar(m, st, ctx, "environment.sky.groundProjection.radius", b.Radius, ours.Radius, theirs.Radius),
+		Center: mergeScalar(m, st, ctx, "environment.sky.groundProjection.center", b.Center, ours.Center, theirs.Center),
 	}
 }
 
@@ -4147,6 +4193,8 @@ func environmentEqual(a, b *EnvironmentDoc) bool {
 		ptrEqual(a.AmbientIntensity, b.AmbientIntensity) &&
 		hemisphereEqual(a.Hemisphere, b.Hemisphere) &&
 		ptrEqual(a.IBLIntensity, b.IBLIntensity) &&
+		a.BackgroundBlurriness == b.BackgroundBlurriness &&
+		ptrEqual(a.BackgroundIntensity, b.BackgroundIntensity) &&
 		fogEqual(a.Fog, b.Fog) &&
 		a.Tonemapping == b.Tonemapping &&
 		ptrEqual(a.Exposure, b.Exposure) &&
@@ -4296,7 +4344,8 @@ func skyEqual(a, b *SkyDoc) bool {
 	}
 	x, y := *a, *b
 	x.Atmosphere, y.Atmosphere = nil, nil
-	return x == y && skyAtmosphereEqual(a.Atmosphere, b.Atmosphere)
+	x.GroundProjection, y.GroundProjection = nil, nil
+	return x == y && skyAtmosphereEqual(a.Atmosphere, b.Atmosphere) && groundProjectionEqual(a.GroundProjection, b.GroundProjection)
 }
 
 func skyAtmosphereEqual(a, b *SkyAtmosphereDoc) bool {
@@ -4312,6 +4361,13 @@ func skyAtmosphereEqual(a, b *SkyAtmosphereDoc) bool {
 		ptrEqual(a.MieScaleHeight, b.MieScaleHeight) &&
 		ptrEqual(a.MieG, b.MieG) &&
 		ptrEqual(a.OzoneAbsorption, b.OzoneAbsorption)
+}
+
+func groundProjectionEqual(a, b *GroundProjectionDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func fogEqual(a, b *FogDoc) bool {

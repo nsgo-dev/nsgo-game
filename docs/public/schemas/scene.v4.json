@@ -2123,6 +2123,18 @@
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
+        "backgroundBlurriness": {
+          "description": "BackgroundBlurriness blurs the rendered skybox backdrop in [0, 1] by sampling higher cubemap mip levels without affecting IBL lighting; 0 keeps mip 0 sharp.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "backgroundIntensity": {
+          "description": "BackgroundIntensity scales the rendered skybox backdrop radiance independently of IBL lighting and scene exposure; nil defaults to 1. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
         "fog": {
           "description": "Fog configures 3D distance and analytical height fog; nil leaves fog disabled.",
           "allOf": [
@@ -3202,6 +3214,40 @@
           "type": "string"
         }
       },
+      "additionalProperties": false
+    },
+    "GroundProjectionDoc": {
+      "description": "GroundProjectionDoc configures ground-projected skybox dome rendering (SkyDoc.GroundProjection). Lower-hemisphere rays intersect the virtual floor plane y = Center[1] relative to virtual capture Height and re-project onto a dome of Radius centered at (Center[0], Center[1] + Height, Center[2]).",
+      "type": "object",
+      "properties": {
+        "height": {
+          "description": "Height is the virtual panorama capture height above the floor plane in world units; must be finite and positive.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "radius": {
+          "description": "Radius is the skybox dome radius in world units; must be finite and positive.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "center": {
+          "description": "Center is the world-space ground anchor [x, y, z] on the virtual floor plane; zero defaults to [0, 0, 0].",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        }
+      },
+      "required": [
+        "height",
+        "radius"
+      ],
       "additionalProperties": false
     },
     "HemisphereDoc": {
@@ -9714,6 +9760,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/SkyAtmosphereDoc"
+            }
+          ]
+        },
+        "groundProjection": {
+          "description": "GroundProjection optionally projects lower-hemisphere skybox rays onto a virtual ground plane for parallax-consistent backdrop grounding; nil keeps an infinite skybox.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/GroundProjectionDoc"
             }
           ]
         }

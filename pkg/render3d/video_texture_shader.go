@@ -121,23 +121,16 @@ fn fs_video_i420(in: VideoVertexOut) -> @location(0) vec4<f32> {
 `
 
 // EquirectangularSkyboxWGSL renders a 2D equirectangular (latitude-longitude) panorama—such
-// as a 360-degree [VideoTexture]—as an infinitely distant skybox using the same [SkyboxUniform]
-// block and depth-plane conventions as [SkyboxWGSL].
-const EquirectangularSkyboxWGSL = `struct SkyboxParams {
-	inv_view_proj: mat4x4<f32>,
-	exposure: f32,
-	lod: f32,
-	_pad0: f32,
-	_pad1: f32,
-}
-
-@group(0) @binding(0) var<uniform> skybox: SkyboxParams;
+// as a 360-degree [VideoTexture]—as an infinitely distant or ground-projected skybox using the
+// same [SkyboxUniform] block and depth-plane conventions as [SkyboxWGSL].
+const EquirectangularSkyboxWGSL = skyboxParamsWGSL + `@group(0) @binding(0) var<uniform> skybox: SkyboxParams;
 @group(0) @binding(1) var equirect_tex: texture_2d<f32>;
 @group(0) @binding(2) var equirect_sampler: sampler;
 
-struct EquirectSkyboxVertexOut {
+` + skyboxHelpersWGSL + `struct EquirectSkyboxVertexOut {
 	@builtin(position) pos: vec4<f32>,
 	@location(0) dir: vec3<f32>,
+	@location(1) origin: vec3<f32>,
 }
 
 @vertex
@@ -148,42 +141,50 @@ fn vs_equirect_skybox(@builtin(vertex_index) vid: u32) -> EquirectSkyboxVertexOu
 	} else if (vid == 2u) {
 		ndc = vec2<f32>(-1.0, 3.0);
 	}
-	let world = skybox.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
 	var out: EquirectSkyboxVertexOut;
 	out.pos = vec4<f32>(ndc, 1.0, 1.0);
-	out.dir = world.xyz;
+	if (skybox.ortho_flag > 0.5) {
+		let p0 = (skybox.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0)).xyz;
+		let p1 = (skybox.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0)).xyz;
+		out.origin = skybox.cam_pos.xyz + p0;
+		out.dir = p1 - p0;
+	} else if (skybox.ortho_flag < -0.5) {
+		let p0 = (skybox.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0)).xyz;
+		let p1 = (skybox.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0)).xyz;
+		out.origin = skybox.cam_pos.xyz + p1;
+		out.dir = p0 - p1;
+	} else {
+		let world = skybox.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
+		out.origin = skybox.cam_pos.xyz;
+		out.dir = world.xyz;
+	}
 	return out;
 }
 
 @fragment
 fn fs_equirect_skybox(in: EquirectSkyboxVertexOut) -> @location(0) vec4<f32> {
-	let d = normalize(in.dir);
+	let world_dir = normalize(in.dir);
+	let proj_dir = skybox_project_grounded(in.origin, world_dir, skybox.ground_center.xyz, skybox.inv_rot0.w, skybox.inv_rot1.w);
+	let d = skybox_rotate_dir(proj_dir);
 	let phi = atan2(d.z, d.x);
 	let theta = acos(clamp(d.y, -1.0, 1.0));
 	let u = 0.5 + phi * 0.15915494309189535;
 	let v = theta * 0.3183098861837907;
 	let sampled = textureSampleLevel(equirect_tex, equirect_sampler, vec2<f32>(u, v), skybox.lod);
-	return vec4<f32>(sampled.rgb * skybox.exposure, 1.0);
+	return vec4<f32>(sampled.rgb * (skybox.exposure * skybox.bg_intensity), 1.0);
 }
 `
 
 // EquirectangularSkyboxToneMapWGSL is [EquirectangularSkyboxWGSL] with Reinhard tone mapping
 // and gamma 2.2 encoding applied after exposure, matching [SkyboxToneMapWGSL].
-const EquirectangularSkyboxToneMapWGSL = `struct SkyboxParams {
-	inv_view_proj: mat4x4<f32>,
-	exposure: f32,
-	lod: f32,
-	_pad0: f32,
-	_pad1: f32,
-}
-
-@group(0) @binding(0) var<uniform> skybox: SkyboxParams;
+const EquirectangularSkyboxToneMapWGSL = skyboxParamsWGSL + `@group(0) @binding(0) var<uniform> skybox: SkyboxParams;
 @group(0) @binding(1) var equirect_tex: texture_2d<f32>;
 @group(0) @binding(2) var equirect_sampler: sampler;
 
-struct EquirectSkyboxVertexOut {
+` + skyboxHelpersWGSL + `struct EquirectSkyboxVertexOut {
 	@builtin(position) pos: vec4<f32>,
 	@location(0) dir: vec3<f32>,
+	@location(1) origin: vec3<f32>,
 }
 
 @vertex
@@ -194,22 +195,37 @@ fn vs_equirect_skybox(@builtin(vertex_index) vid: u32) -> EquirectSkyboxVertexOu
 	} else if (vid == 2u) {
 		ndc = vec2<f32>(-1.0, 3.0);
 	}
-	let world = skybox.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
 	var out: EquirectSkyboxVertexOut;
 	out.pos = vec4<f32>(ndc, 1.0, 1.0);
-	out.dir = world.xyz;
+	if (skybox.ortho_flag > 0.5) {
+		let p0 = (skybox.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0)).xyz;
+		let p1 = (skybox.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0)).xyz;
+		out.origin = skybox.cam_pos.xyz + p0;
+		out.dir = p1 - p0;
+	} else if (skybox.ortho_flag < -0.5) {
+		let p0 = (skybox.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0)).xyz;
+		let p1 = (skybox.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0)).xyz;
+		out.origin = skybox.cam_pos.xyz + p1;
+		out.dir = p0 - p1;
+	} else {
+		let world = skybox.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
+		out.origin = skybox.cam_pos.xyz;
+		out.dir = world.xyz;
+	}
 	return out;
 }
 
 @fragment
 fn fs_equirect_skybox(in: EquirectSkyboxVertexOut) -> @location(0) vec4<f32> {
-	let d = normalize(in.dir);
+	let world_dir = normalize(in.dir);
+	let proj_dir = skybox_project_grounded(in.origin, world_dir, skybox.ground_center.xyz, skybox.inv_rot0.w, skybox.inv_rot1.w);
+	let d = skybox_rotate_dir(proj_dir);
 	let phi = atan2(d.z, d.x);
 	let theta = acos(clamp(d.y, -1.0, 1.0));
 	let u = 0.5 + phi * 0.15915494309189535;
 	let v = theta * 0.3183098861837907;
 	let sampled = textureSampleLevel(equirect_tex, equirect_sampler, vec2<f32>(u, v), skybox.lod);
-	let c = max(sampled.rgb * skybox.exposure, vec3<f32>(0.0, 0.0, 0.0));
+	let c = max(sampled.rgb * (skybox.exposure * skybox.bg_intensity), vec3<f32>(0.0, 0.0, 0.0));
 	let mapped = c / (c + vec3<f32>(1.0, 1.0, 1.0));
 	let srgb = pow(clamp(mapped, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)), vec3<f32>(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));
 	return vec4<f32>(srgb, 1.0);
