@@ -1861,6 +1861,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		ModelNode:        mergePtr(m, st, ctx, fn("modelNode"), b.ModelNode, o.ModelNode, t.ModelNode),
 		ModelMesh:        mergePtr(m, st, ctx, fn("modelMesh"), b.ModelMesh, o.ModelMesh, t.ModelMesh),
 		MorphWeights:     mergeMorphWeightsPtr(m, st, ctx, fn("morphWeights"), b.MorphWeights, o.MorphWeights, t.MorphWeights),
+		NodeMasks:        mergeNodeMasksPtr(m, st, ctx, fn("nodeMasks"), b.NodeMasks, o.NodeMasks, t.NodeMasks),
 		GridMap:          mergePtr(m, st, ctx, fn("gridMap"), b.GridMap, o.GridMap, t.GridMap),
 		GridMapColliders: mergePtr(m, st, ctx, fn("gridMapColliders"), b.GridMapColliders, o.GridMapColliders, t.GridMapColliders),
 		Array:            mergePtr(m, st, ctx, fn("array"), b.Array, o.Array, t.Array),
@@ -3835,6 +3836,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		ModelNode:        mergeScalar(m, st, ctx, "modelNode", b.ModelNode, o.ModelNode, t.ModelNode),
 		ModelMesh:        mergeScalar(m, st, ctx, "modelMesh", b.ModelMesh, o.ModelMesh, t.ModelMesh),
 		MorphWeights:     mergeMorphWeights(m, st, ctx, "morphWeights", b.MorphWeights, o.MorphWeights, t.MorphWeights),
+		NodeMasks:        mergeNodeMasks(m, st, ctx, "nodeMasks", b.NodeMasks, o.NodeMasks, t.NodeMasks),
 		GridMap:          mergeScalar(m, st, ctx, "gridMap", b.GridMap, o.GridMap, t.GridMap),
 		GridMapColliders: mergeScalar(m, st, ctx, "gridMapColliders", b.GridMapColliders, o.GridMapColliders, t.GridMapColliders),
 		Array:            mergePtr(m, st, ctx, "array", b.Array, o.Array, t.Array),
@@ -4857,6 +4859,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		ptrEqual(a.ModelNode, b.ModelNode) &&
 		ptrEqual(a.ModelMesh, b.ModelMesh) &&
 		morphWeightsPtrEqual(a.MorphWeights, b.MorphWeights) &&
+		nodeMasksPtrEqual(a.NodeMasks, b.NodeMasks) &&
 		ptrEqual(a.ModelLights, b.ModelLights) &&
 		ptrEqual(a.ModelLightIntensity, b.ModelLightIntensity) &&
 		ptrEqual(a.GridMap, b.GridMap) &&
@@ -4957,6 +4960,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		a.ModelNode == b.ModelNode &&
 		a.ModelMesh == b.ModelMesh &&
 		maps.Equal(a.MorphWeights, b.MorphWeights) &&
+		nodeMasksEqual(a.NodeMasks, b.NodeMasks) &&
 		a.ModelLights == b.ModelLights &&
 		ptrEqual(a.ModelLightIntensity, b.ModelLightIntensity) &&
 		a.GridMap == b.GridMap &&
@@ -5194,6 +5198,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		ModelNode:        clonePtr(o.ModelNode),
 		ModelMesh:        clonePtr(o.ModelMesh),
 		MorphWeights:     cloneMorphWeightsPtr(o.MorphWeights),
+		NodeMasks:        cloneNodeMasksPtr(o.NodeMasks),
 		GridMap:          clonePtr(o.GridMap),
 		GridMapColliders: clonePtr(o.GridMapColliders),
 		Array:            clonePtr(o.Array),
@@ -5330,6 +5335,7 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.Visible = clonePtr(o.Visible)
 	cp.ReceiveShadow = clonePtr(o.ReceiveShadow)
 	cp.MorphWeights = maps.Clone(o.MorphWeights)
+	cp.NodeMasks = cloneNodeMasks(o.NodeMasks)
 	cp.ShaderParams = o.ShaderParams.Clone()
 	cp.VisibilityLayers = slices.Clone(o.VisibilityLayers)
 	cp.LightMask = clonePtr(o.LightMask)
@@ -5735,6 +5741,97 @@ func mergeMorphWeightsPtr(m *sceneMerger, st *sideTracker, ctx conflictCtx, fiel
 	}
 	m.addConflict(MergeConflict{Kind: ConflictField, Scope: ctx.scope, Layer: ctx.layer, Object: ctx.object, Target: ctx.target, Field: field, Base: toYAMLValue(baseVal), Ours: toYAMLValue(oursVal), Theirs: toYAMLValue(theirsVal)})
 	return cloneMorphWeightsPtr(ours)
+}
+
+func nodeMasksDocEqual(a, b NodeMasksDoc) bool {
+	return ptrEqual(a.LightMask, b.LightMask) && ptrEqual(a.ShadowMask, b.ShadowMask)
+}
+
+func nodeMasksEqual(a, b map[string]NodeMasksDoc) bool {
+	return maps.EqualFunc(a, b, nodeMasksDocEqual)
+}
+
+func nodeMasksPtrEqual(a, b *map[string]NodeMasksDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return nodeMasksEqual(*a, *b)
+}
+
+func cloneNodeMasks(m map[string]NodeMasksDoc) map[string]NodeMasksDoc {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]NodeMasksDoc, len(m))
+	for k, v := range m {
+		out[k] = v.Clone()
+	}
+	return out
+}
+
+func cloneNodeMasksPtr(p *map[string]NodeMasksDoc) *map[string]NodeMasksDoc {
+	if p == nil {
+		return nil
+	}
+	c := cloneNodeMasks(*p)
+	if c == nil {
+		c = map[string]NodeMasksDoc{}
+	}
+	return &c
+}
+
+// mergeNodeMasks merges an object's whole NodeMasks map as one value: a side that left it as base takes the other's, and two different changes conflict.
+func mergeNodeMasks(m *sceneMerger, st *sideTracker, ctx conflictCtx, field string, base, ours, theirs map[string]NodeMasksDoc) map[string]NodeMasksDoc {
+	if nodeMasksEqual(ours, theirs) {
+		if !nodeMasksEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return cloneNodeMasks(ours)
+	}
+	if nodeMasksEqual(ours, base) {
+		st.mark(false, true)
+		return cloneNodeMasks(theirs)
+	}
+	if nodeMasksEqual(theirs, base) {
+		st.mark(true, false)
+		return cloneNodeMasks(ours)
+	}
+	var baseVal any
+	if m.hasBase && len(base) > 0 {
+		baseVal = base
+	}
+	m.addConflict(MergeConflict{Kind: ConflictField, Scope: ctx.scope, Layer: ctx.layer, Object: ctx.object, Target: ctx.target, Field: field, Base: toYAMLValue(baseVal), Ours: toYAMLValue(ours), Theirs: toYAMLValue(theirs)})
+	return cloneNodeMasks(ours)
+}
+
+// mergeNodeMasksPtr merges an override's NodeMasks the way mergeNodeMasks merges an object's, with nil (unset) distinct from an empty map (cleared).
+func mergeNodeMasksPtr(m *sceneMerger, st *sideTracker, ctx conflictCtx, field string, base, ours, theirs *map[string]NodeMasksDoc) *map[string]NodeMasksDoc {
+	if nodeMasksPtrEqual(ours, theirs) {
+		if !nodeMasksPtrEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return cloneNodeMasksPtr(ours)
+	}
+	if nodeMasksPtrEqual(ours, base) {
+		st.mark(false, true)
+		return cloneNodeMasksPtr(theirs)
+	}
+	if nodeMasksPtrEqual(theirs, base) {
+		st.mark(true, false)
+		return cloneNodeMasksPtr(ours)
+	}
+	var baseVal, oursVal, theirsVal any
+	if m.hasBase && base != nil {
+		baseVal = *base
+	}
+	if ours != nil {
+		oursVal = *ours
+	}
+	if theirs != nil {
+		theirsVal = *theirs
+	}
+	m.addConflict(MergeConflict{Kind: ConflictField, Scope: ctx.scope, Layer: ctx.layer, Object: ctx.object, Target: ctx.target, Field: field, Base: toYAMLValue(baseVal), Ours: toYAMLValue(oursVal), Theirs: toYAMLValue(theirsVal)})
+	return cloneNodeMasksPtr(ours)
 }
 
 // mergeDeforms merges an object's deform list as one value: a side that changed it wins, and both sides changing it differently is a conflict that keeps ours.

@@ -860,7 +860,8 @@ func (g *gltfObject) buildExplicitSidecarLODs(o *sceneformat.ObjectDoc, n *scene
 		if ni < 0 {
 			return &objectFieldError{field: "modelNode", err: fmt.Errorf("model %q has no node %q", o.Model, o.ModelNode)}
 		}
-		if err := g.nodeWithConsumed(ni, n, isJoint(g.doc, ni), consumed, nil); err != nil {
+		inhLight, inhShadow := ancestorNodeMasks(g.doc, ni, g.nodeMasks)
+		if err := g.nodeWithConsumedMasks(ni, n, isJoint(g.doc, ni), consumed, nil, inhLight, inhShadow); err != nil {
 			return err
 		}
 		fallbackBase = g.doc.Nodes[ni].Name
@@ -873,7 +874,12 @@ func (g *gltfObject) buildExplicitSidecarLODs(o *sceneformat.ObjectDoc, n *scene
 		for i := range parts {
 			parts[i].Skin = nil
 		}
-		g.attachDrawable(o.ID, n, parts)
+		if d := g.attachDrawable(o.ID, n, parts); d != nil && lod0.Model == "" && lod0.Node != "" {
+			if ni := FindNode(g.doc, lod0.Node); ni >= 0 {
+				inhLight, inhShadow := ancestorNodeMasks(g.doc, ni, g.nodeMasks)
+				d.LightMask, d.ShadowMask = resolveNodeMasks(g.nodeMasks, g.doc.Nodes[ni].Name, inhLight, inhShadow)
+			}
+		}
 		if lod0.Node != "" {
 			fallbackBase = lod0.Node
 		} else if lod0.Mesh != "" {

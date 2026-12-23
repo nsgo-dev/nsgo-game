@@ -482,3 +482,37 @@ func TestExhaustedEmittersHonourLightMask(t *testing.T) {
 		}
 	}
 }
+
+// TestSplitLightAndShadowMasks checks that StaticMesh.LightMask and StaticMesh.ShadowMask override Layer independently in RenderCamera (#4864).
+func TestSplitLightAndShadowMasks(t *testing.T) {
+	// Two tiles on layer 1: left has LightMask=2, right has LightMask=4.
+	// An occluder sheet above the left tile has Layer=1, LightMask=1, ShadowMask=8.
+	// A light with LightMask=2, ShadowMask=4 must light the left tile unshadowed (since sheet's ShadowMask=8 doesn't match 4)
+	// and leave the right tile unlit (since right's LightMask=4 doesn't match 2).
+	scene := &Scene{
+		Meshes: []StaticMesh{
+			{Object: "left", Mesh: cameraQuad(1), World: math3d.Translate(math3d.Vec3{X: -0.6}), Material: matteWhite, Layer: 1, LightMask: 2},
+			{Object: "right", Mesh: cameraQuad(1), World: math3d.Translate(math3d.Vec3{X: 0.6}), Material: matteWhite, Layer: 1, LightMask: 4},
+			{Object: "sheet", Mesh: cameraQuad(1), World: math3d.Translate(math3d.Vec3{X: -0.6, Z: 0.5}), Material: Material{BaseColor: math3d.Vec3{}}, Layer: 1, LightMask: 1, ShadowMask: 8},
+		},
+		Lights: []StaticLight{
+			{Kind: LightPoint, Position: math3d.Vec3{X: -0.6, Z: 2}, Color: math3d.Vec3One(), Intensity: 8, LightMask: 2, ShadowMask: 4},
+		},
+	}
+	links := newLightLinks(scene)
+	if links == nil {
+		t.Fatal("newLightLinks = nil, want non-nil")
+	}
+	if !links.illuminates(0, links.layer(0)) {
+		t.Error("light should illuminate left tile (LightMask=2)")
+	}
+	if links.illuminates(0, links.layer(1)) {
+		t.Error("light must not illuminate right tile (LightMask=4)")
+	}
+	if links.blockers(0) != 4 {
+		t.Errorf("light blockers = %d, want 4", links.blockers(0))
+	}
+	if links.shadowLayer(2)&links.blockers(0) != 0 {
+		t.Errorf("sheet shadowLayer %d unexpectedly matches light blockers %d", links.shadowLayer(2), links.blockers(0))
+	}
+}

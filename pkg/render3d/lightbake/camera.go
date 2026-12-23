@@ -305,12 +305,14 @@ func cameraScene(built *scenemodel.Built, cam *scene3d.Camera) (*Scene, error) {
 				mesh.LinearColors = p.VertexColors
 			}
 			sm := StaticMesh{
-				Object:   d.Object,
-				Part:     partIdx,
-				Mesh:     mesh,
-				World:    world,
-				Material: mat,
-				Layer:    d.Node.Layer,
+				Object:     d.Object,
+				Part:       partIdx,
+				Mesh:       mesh,
+				World:      world,
+				Material:   mat,
+				Layer:      d.Node.Layer,
+				LightMask:  d.LightMask,
+				ShadowMask: d.ShadowMask,
 				// A skin whose joints mirror the part puts the mirror in the posed vertices, where world's determinant cannot see it.
 				skinMirrored: d.PartMirrored(pi) != (world.Mat3().Det() < 0),
 				decals:       onto,

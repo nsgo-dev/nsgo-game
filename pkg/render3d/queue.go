@@ -48,6 +48,8 @@ type DrawItem struct {
 	Shadow          ShadowMode // shadow casting mode; zero value is ShadowOn (#1370)
 	NoReceiveShadow bool       // skips shadow-map evaluation when true; zero value receives shadows (#4269)
 	Layer           uint32     // render layer bitmask; zero defaults to scene3d.LayerDefault (#1370)
+	LightMask       uint32     // optional 3D light-linking layer bitmask; zero falls back to Layer (#4864)
+	ShadowMask      uint32     // optional 3D shadow-linking layer bitmask; zero falls back to Layer (#4864)
 	RenderOrder     int        // primary ascending draw-order tier for both opaque and transparent queues (0 by default)
 	Transform       math3d.Mat4
 	WorldBounds     math3d.AABB
@@ -67,6 +69,22 @@ func (d DrawItem) EffectiveLayer() uint32 {
 	return EffectiveLayer(d.Layer)
 }
 
+// EffectiveLightLayer returns d.LightMask when non-zero, otherwise d.EffectiveLayer().
+func (d DrawItem) EffectiveLightLayer() uint32 {
+	if d.LightMask != 0 {
+		return d.LightMask
+	}
+	return d.EffectiveLayer()
+}
+
+// EffectiveShadowLayer returns d.ShadowMask when non-zero, otherwise d.EffectiveLayer().
+func (d DrawItem) EffectiveShadowLayer() uint32 {
+	if d.ShadowMask != 0 {
+		return d.ShadowMask
+	}
+	return d.EffectiveLayer()
+}
+
 // ReceivesShadow reports whether d evaluates scene shadow maps (true by default).
 func (d DrawItem) ReceivesShadow() bool {
 	return !d.NoReceiveShadow
@@ -82,6 +100,8 @@ type ResolvedDraw struct {
 	Shadow          ShadowMode
 	NoReceiveShadow bool
 	Layer           uint32  // effective render layer bitmask (never zero)
+	LightMask       uint32  // effective light-linking layer bitmask; zero falls back to Layer
+	ShadowMask      uint32  // effective shadow-linking layer bitmask; zero falls back to Layer
 	RenderOrder     int     // primary ascending draw-order tier copied from DrawItem.RenderOrder
 	Fade            float32 // screen-door visibility fade factor in (0, 1]; 1 when not fading
 	InvertDither    bool    // inverts 4x4 Bayer screen-door test for complementary LOD cross-fading (#4290) and for a VisibilityFadeDependencies item fading in over its Begin band (#4086)
@@ -96,6 +116,22 @@ type ResolvedDraw struct {
 	SortDepth float32
 	Triangles uint32
 	Vertices  uint32
+}
+
+// EffectiveLightLayer returns d.LightMask when non-zero, otherwise EffectiveLayer(d.Layer).
+func (d ResolvedDraw) EffectiveLightLayer() uint32 {
+	if d.LightMask != 0 {
+		return d.LightMask
+	}
+	return EffectiveLayer(d.Layer)
+}
+
+// EffectiveShadowLayer returns d.ShadowMask when non-zero, otherwise EffectiveLayer(d.Layer).
+func (d ResolvedDraw) EffectiveShadowLayer() uint32 {
+	if d.ShadowMask != 0 {
+		return d.ShadowMask
+	}
+	return EffectiveLayer(d.Layer)
 }
 
 // InstanceBatch groups consecutive opaque/alpha-mask draws sharing an identical
@@ -251,7 +287,8 @@ func (q *Queue) BuildShadowCasters(lightViewProj math3d.Mat4, shadowMask uint32,
 			continue
 		}
 		layer := item.EffectiveLayer()
-		if layer&effMask == 0 {
+		shadowLayer := item.EffectiveShadowLayer()
+		if shadowLayer&effMask == 0 {
 			continue
 		}
 		bounds := expandedCullBounds(item.WorldBounds, item.ExtraCullMargin)
@@ -267,6 +304,8 @@ func (q *Queue) BuildShadowCasters(lightViewProj math3d.Mat4, shadowMask uint32,
 			Shadow:          item.Shadow,
 			NoReceiveShadow: item.NoReceiveShadow,
 			Layer:           layer,
+			LightMask:       item.EffectiveLightLayer(),
+			ShadowMask:      shadowLayer,
 			RenderOrder:     item.RenderOrder,
 			Fade:            1,
 			LODIndex:        -1,
@@ -495,6 +534,8 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 				Shadow:          item.Shadow,
 				NoReceiveShadow: item.NoReceiveShadow,
 				Layer:           layer,
+				LightMask:       item.EffectiveLightLayer(),
+				ShadowMask:      item.EffectiveShadowLayer(),
 				RenderOrder:     item.RenderOrder,
 				Fade:            dFade,
 				InvertDither:    dInvert,
@@ -753,6 +794,7 @@ func canInstanceTogether(a, b ResolvedDraw) bool {
 		a.MeshID == b.MeshID &&
 		a.Blend == b.Blend &&
 		a.Layer == b.Layer &&
+		a.EffectiveLightLayer() == b.EffectiveLightLayer() &&
 		a.NoReceiveShadow == b.NoReceiveShadow &&
 		a.Fade == b.Fade &&
 		a.InvertDither == b.InvertDither

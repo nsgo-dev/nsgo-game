@@ -143,6 +143,21 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 					writeFloat32(h, o.MorphWeights[key])
 				}
 			}
+			if len(o.NodeMasks) > 0 {
+				writeTag(h, "nodeMasks")
+				for _, key := range slices.Sorted(maps.Keys(o.NodeMasks)) {
+					entry := o.NodeMasks[key]
+					writeString(h, key)
+					writeBool(h, entry.LightMask != nil)
+					if entry.LightMask != nil {
+						writeUint64(h, uint64(*entry.LightMask))
+					}
+					writeBool(h, entry.ShadowMask != nil)
+					if entry.ShadowMask != nil {
+						writeUint64(h, uint64(*entry.ShadowMask))
+					}
+				}
+			}
 			writeString(h, o.Material)
 			writeString(h, o.GridMap)
 			if a := o.Array; a != nil {

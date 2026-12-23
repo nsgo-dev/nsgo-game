@@ -332,7 +332,11 @@ type StaticMesh struct {
 	World    math3d.Mat4
 	Material Material
 	// Layer is the bitmask of render layers the mesh is on, matched against the lights' LightMask and ShadowMask; 0 means scene3d.LayerDefault. RenderCamera only.
-	Layer      uint32
+	Layer uint32
+	// LightMask optionally overrides Layer when matched against lights' LightMask; 0 falls back to Layer. RenderCamera only.
+	LightMask uint32
+	// ShadowMask optionally overrides Layer when matched against lights' ShadowMask; 0 falls back to Layer. RenderCamera only.
+	ShadowMask uint32
 	TexelScale float32
 	// HasUV2 indicates Mesh.UV2s already holds authored non-overlapping UV2 coordinates (e.g. glTF TEXCOORD_1).
 	HasUV2 bool

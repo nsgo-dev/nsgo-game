@@ -337,6 +337,7 @@ func (r *Renderer) hasMultiInstanceBatch() bool {
 			a.MeshID == b.MeshID &&
 			a.Blend == b.Blend &&
 			a.Layer == b.Layer &&
+			a.EffectiveLightLayer() == b.EffectiveLightLayer() &&
 			a.Fade == b.Fade &&
 			a.InvertDither == b.InvertDither {
 			return true
@@ -441,7 +442,7 @@ func (r *Renderer) batchCompatKeyFor(rd render3d.ResolvedDraw) (batchInstCompatK
 		materialID:         rd.MaterialID,
 		meshID:             rd.MeshID,
 		blend:              rd.Blend,
-		layer:              rd.Layer,
+		layer:              rd.EffectiveLightLayer(),
 		fadeBits:           float32KeyBits(rd.Fade),
 		invertDither:       rd.InvertDither,
 		baseColor:          [4]uint32{float32KeyBits(bc.X), float32KeyBits(bc.Y), float32KeyBits(bc.Z), float32KeyBits(bc.W)},

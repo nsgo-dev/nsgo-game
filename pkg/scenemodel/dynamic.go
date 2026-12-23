@@ -845,7 +845,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				}
 			}
 
-			u := drawUniform(d, p, d.Node.Layer, 1)
+			u := drawUniform(d, p, d.EffectiveLightLayer(), 1)
 			trans := drawsTransmission(&p.Material)
 			// A lobe-mapped part's feature pipeline reads the tint colors after its draw uniform, so its buffer carries them whether or not it has a tint mask.
 			tinted := drawsLobeMaps(&p.Material)

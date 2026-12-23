@@ -661,6 +661,10 @@ type Drawable struct {
 	Rays RayFlags
 	// NoReceiveShadow skips shadow-map evaluation for all parts of this drawable when true while keeping direct lighting, IBL, and shadow casting independent (#4269).
 	NoReceiveShadow bool
+	// LightMask overrides the 32-bit 3D render-layer bitmask matched against lights' LightMask; 0 falls back to Node.Layer (#4864).
+	LightMask uint32
+	// ShadowMask overrides the 32-bit 3D render-layer bitmask matched against lights' ShadowMask; 0 falls back to Node.Layer (#4864).
+	ShadowMask uint32
 	// VisibilityRange configures distance culling and optional screen-door dither fading (#1370).
 	VisibilityRange render3d.VisibilityRange
 	// ExtraCullMargin expands the world-space AABB for frustum and occlusion culling (#1370).
@@ -681,6 +685,28 @@ type Drawable struct {
 	morphWeights []float32
 	// morphGen increments whenever morphWeights changes so any Renderer holding this drawable syncs its GPUMorphMesh.
 	morphGen uint64
+}
+
+// EffectiveLightLayer returns d.LightMask when non-zero, otherwise render3d.EffectiveLayer(d.Node.Layer).
+func (d *Drawable) EffectiveLightLayer() uint32 {
+	if d != nil && d.LightMask != 0 {
+		return d.LightMask
+	}
+	if d != nil && d.Node != nil {
+		return render3d.EffectiveLayer(d.Node.Layer)
+	}
+	return scene3d.LayerDefault
+}
+
+// EffectiveShadowLayer returns d.ShadowMask when non-zero, otherwise render3d.EffectiveLayer(d.Node.Layer).
+func (d *Drawable) EffectiveShadowLayer() uint32 {
+	if d != nil && d.ShadowMask != 0 {
+		return d.ShadowMask
+	}
+	if d != nil && d.Node != nil {
+		return render3d.EffectiveLayer(d.Node.Layer)
+	}
+	return scene3d.LayerDefault
 }
 
 // MorphTargetNames returns the morph target names of d in target index order, or nil when d is nil or has no morph targets. Each unnamed target falls back to its decimal index ("0", "1", ...).
@@ -2092,6 +2118,26 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 	if err != nil {
 		return err
 	}
+	if len(o.NodeMasks) > 0 {
+		for _, name := range slices.Sorted(maps.Keys(o.NodeMasks)) {
+			if strings.TrimSpace(name) == "" {
+				return &objectFieldError{field: "nodeMasks", err: errors.New("nodeMasks contains an empty node name")}
+			}
+			entry := o.NodeMasks[name]
+			if entry.LightMask == nil && entry.ShadowMask == nil {
+				return &objectFieldError{field: "nodeMasks", path: []string{name}, err: fmt.Errorf("nodeMasks[%q] must set lightMask or shadowMask", name)}
+			}
+			if entry.LightMask != nil && *entry.LightMask == 0 {
+				return &objectFieldError{field: "nodeMasks", path: []string{name, "lightMask"}, err: fmt.Errorf("nodeMasks[%q].lightMask must be non-zero", name)}
+			}
+			if entry.ShadowMask != nil && *entry.ShadowMask == 0 {
+				return &objectFieldError{field: "nodeMasks", path: []string{name, "shadowMask"}, err: fmt.Errorf("nodeMasks[%q].shadowMask must be non-zero", name)}
+			}
+			if FindNode(doc, name) < 0 {
+				return &objectFieldError{field: "nodeMasks", path: []string{name}, err: fmt.Errorf("model %q has no node %q", o.Model, name)}
+			}
+		}
+	}
 	sidecar, err := b.loadImportSettings(o.Model)
 	if err != nil {
 		return err
@@ -2122,6 +2168,7 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 		sidecarLODs:         sidecarLODs,
 		morphWeights:        o.MorphWeights,
 		matchedMorphKeys:    matchedMorph,
+		nodeMasks:           o.NodeMasks,
 		modelLights:         o.ModelLights,
 		modelLightIntensity: modelLightIntensity,
 	}
@@ -2203,7 +2250,8 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 				primary = map[int][]int{ni: coarse}
 			}
 		}
-		return g.nodeWithConsumed(ni, n, isJoint(doc, ni), consumed, primary)
+		inhLight, inhShadow := ancestorNodeMasks(doc, ni, g.nodeMasks)
+		return g.nodeWithConsumedMasks(ni, n, isJoint(doc, ni), consumed, primary, inhLight, inhShadow)
 	}
 	roots := sceneRoots(doc)
 	consumed := msftLODConsumed(doc)
@@ -2412,6 +2460,8 @@ type gltfObject struct {
 	morphWeights map[string]float32
 	// matchedMorphKeys records which keys of morphWeights matched at least one mesh built for this object.
 	matchedMorphKeys map[string]bool
+	// nodeMasks holds per-glTF-node 3D light and shadow mask overrides from ObjectDoc.NodeMasks.
+	nodeMasks map[string]sceneformat.NodeMasksDoc
 	// nodes maps each glTF node index built so far to its scene3d node, and skinned lists the drawables of skinned nodes, both for bindSkins.
 	nodes   map[int]*scene3d.Node
 	skinned []pendingSkin
@@ -2538,14 +2588,65 @@ func (g *gltfObject) appendModelCamera(ni int, at *scene3d.Node) error {
 
 // nodeWithConsumed builds glTF node ni: under n as a new child node with the glTF node's transform when child is true, and on n itself otherwise. Any coarser _LOD sibling nodes listed in primary[ni] are attached as Part.LODs instead of being emitted as separate nodes, and nodes in consumed are skipped, as is the object's own "mesh" occluder node with its subtree.
 func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consumed map[int]bool, primary map[int][]int) error {
-	return g.nodeWithConsumedInSocket(ni, n, child, consumed, primary, false)
+	return g.nodeWithConsumedInSocket(ni, n, child, consumed, primary, false, 0, 0)
 }
 
-func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child bool, consumed map[int]bool, primary map[int][]int, inSocket bool) error {
+func (g *gltfObject) nodeWithConsumedMasks(ni int, n *scene3d.Node, child bool, consumed map[int]bool, primary map[int][]int, inheritedLightMask, inheritedShadowMask uint32) error {
+	return g.nodeWithConsumedInSocket(ni, n, child, consumed, primary, false, inheritedLightMask, inheritedShadowMask)
+}
+
+func resolveNodeMasks(nodeMasks map[string]sceneformat.NodeMasksDoc, name string, inheritedLight, inheritedShadow uint32) (uint32, uint32) {
+	lightMask, shadowMask := inheritedLight, inheritedShadow
+	if len(nodeMasks) == 0 {
+		return lightMask, shadowMask
+	}
+	if entry, ok := nodeMasks[name]; ok {
+		if entry.LightMask != nil {
+			lightMask = *entry.LightMask
+		}
+		if entry.ShadowMask != nil {
+			shadowMask = *entry.ShadowMask
+		}
+	}
+	return lightMask, shadowMask
+}
+
+// ancestorNodeMasks resolves the inherited light and shadow masks from the glTF ancestors strictly above target in doc, from root down to target's parent.
+func ancestorNodeMasks(doc *gltf.Document, target int, nodeMasks map[string]sceneformat.NodeMasksDoc) (uint32, uint32) {
+	if len(nodeMasks) == 0 || doc == nil || target < 0 || target >= len(doc.Nodes) {
+		return 0, 0
+	}
+	parent := make([]int, len(doc.Nodes))
+	for i := range parent {
+		parent[i] = -1
+	}
+	for i := range doc.Nodes {
+		for _, c := range doc.Nodes[i].Children {
+			if c >= 0 && c < len(parent) {
+				parent[c] = i
+			}
+		}
+	}
+	var chain []int
+	for cur := parent[target]; cur >= 0; cur = parent[cur] {
+		chain = append(chain, cur)
+		if len(chain) > len(doc.Nodes) {
+			break
+		}
+	}
+	var lightMask, shadowMask uint32
+	for i := len(chain) - 1; i >= 0; i-- {
+		lightMask, shadowMask = resolveNodeMasks(nodeMasks, doc.Nodes[chain[i]].Name, lightMask, shadowMask)
+	}
+	return lightMask, shadowMask
+}
+
+func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child bool, consumed map[int]bool, primary map[int][]int, inSocket bool, inheritedLightMask, inheritedShadowMask uint32) error {
 	if g.hasOccluderNode && ni == g.occluderNode {
 		return nil
 	}
 	gn := &g.doc.Nodes[ni]
+	lightMask, shadowMask := resolveNodeMasks(g.nodeMasks, gn.Name, inheritedLightMask, inheritedShadowMask)
 	isSocket := inSocket || gn.IsSocket()
 	at := n
 	if child {
@@ -2624,6 +2725,8 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 			attachPartLODs(parts, coarseParts, ratios, dists)
 		}
 		if d := g.attachDrawable(g.object, at, parts); d != nil {
+			d.LightMask = lightMask
+			d.ShadowMask = shadowMask
 			g.skinned = append(g.skinned, pendingSkin{drawable: d, skin: gn.Skin})
 		}
 		if err := g.appendMeshLines(g.object, at, gn.Mesh); err != nil {
@@ -2653,8 +2756,12 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 			ratios, dists := resolveThresholds(1+len(coarseNodes), thresholdSidecar, screenCoverage)
 			attachPartLODs(parts, coarseParts, ratios, dists)
 		}
-		if d := g.attachDrawable(g.object, at, parts); d != nil && gn.Instances != nil {
-			d.setInstances(instancesFromGLTF(gn.Instances))
+		if d := g.attachDrawable(g.object, at, parts); d != nil {
+			d.LightMask = lightMask
+			d.ShadowMask = shadowMask
+			if gn.Instances != nil {
+				d.setInstances(instancesFromGLTF(gn.Instances))
+			}
 		}
 		if err := g.appendMeshLines(g.object, at, gn.Mesh); err != nil {
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
@@ -2671,7 +2778,7 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 		if consumed[c] || childConsumed[c] {
 			continue
 		}
-		if err := g.nodeWithConsumedInSocket(c, at, true, consumed, childPrimary, isSocket); err != nil {
+		if err := g.nodeWithConsumedInSocket(c, at, true, consumed, childPrimary, isSocket, lightMask, shadowMask); err != nil {
 			return err
 		}
 	}
@@ -4503,6 +4610,8 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 				Shadow:            d.Shadow,
 				NoReceiveShadow:   d.NoReceiveShadow || p.NoReceiveShadow || p.Material.NoReceiveShadow,
 				Layer:             d.Node.Layer,
+				LightMask:         d.LightMask,
+				ShadowMask:        d.ShadowMask,
 				RenderOrder:       nodeEffectiveRenderOrder(d.Node),
 				ExtraCullMargin:   d.ExtraCullMargin,
 				SkipOcclusion:     d.SkipOcclusion,
@@ -4528,6 +4637,8 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 					Shadow:            d.Shadow,
 					NoReceiveShadow:   d.NoReceiveShadow || p.NoReceiveShadow || lv.Material.NoReceiveShadow,
 					Layer:             d.Node.Layer,
+					LightMask:         d.LightMask,
+					ShadowMask:        d.ShadowMask,
 					ExtraCullMargin:   d.ExtraCullMargin,
 					SkipOcclusion:     d.SkipOcclusion,
 					Visibility:        d.VisibilityRange,
