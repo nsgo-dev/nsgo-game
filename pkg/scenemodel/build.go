@@ -1228,6 +1228,11 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	b := newBuilder(&Built{Nodes3D: *nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, Render: doc.Render.Clone(), models: models, dataLayers: dl}, models)
 	b.physicsLayers = opts.PhysicsLayers
 	b.materialVariants = opts.MaterialVariants
+	if doc.Physics3D != nil && doc.Physics3D.Gravity != nil {
+		// The scene's physics3d.gravity overrides game.yaml's physics.gravity3D for particle world gravity, as it does for the 3D physics world; opts.WorldGravity3D still wins.
+		g := doc.Physics3D.Gravity
+		b.worldGravity3D = math3d.Vec3{X: g[0], Y: g[1], Z: g[2]}
+	}
 	if opts.WorldGravity3D != nil {
 		b.worldGravity3D = *opts.WorldGravity3D
 	}
