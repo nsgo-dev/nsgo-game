@@ -1,0 +1,5 @@
+# Runner labels actionlint does not know, which ci.yml's workflow check would otherwise reject.
+self-hosted-runner:
+  labels:
+    # GetMac's macOS images (https://getmac.io/docs/runner-images/workflow-labels).
+    - getmac-sequoia

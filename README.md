@@ -141,6 +141,7 @@ Track bugs, proposals, and planned work in [GitHub Issues](https://github.com/ns
 ## Sponsors
 
 <a href="https://blacksmith.sh"><img src=".github/sponsors/blacksmith-powered-wob.png" alt="CI powered by Blacksmith" width="300"></a>
+<a href="https://getmac.io"><img alt="Builds Powered by GetMac" src="https://getmac.io/badge.svg"></a>
 
 ## License
 

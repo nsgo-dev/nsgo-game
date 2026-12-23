@@ -919,7 +919,8 @@ jobs:
 
   mobile-smoke-ios:
     name: Smoke-run examples (iOS simulator)
-    runs-on: macos-15
+    # GetMac's macOS 15 image, an Apple M4 outside the organization's five shared macOS runners; to go back, use macos-15.
+    runs-on: getmac-sequoia
     timeout-minutes: 30
     steps:
       - name: Check out
