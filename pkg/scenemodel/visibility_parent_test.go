@@ -1,6 +1,7 @@
 package scenemodel_test
 
 import (
+	"image/color"
 	"math"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
@@ -132,5 +134,50 @@ layers:
 	}
 	if proxyPx != 192 || housePx != 64 {
 		t.Fatalf("proxy %d house %d pixels, want 192 and 64", proxyPx, housePx)
+	}
+}
+
+// TestSceneModelVisibilityFadeInDrawsMatcapAndWireframe checks that a fade "dependencies" item fading in over its begin band, whose only draw inverts the dither, is still drawn by the matcap and wireframe pipelines, which skip only the second draw of an LOD cross-fade (#4086).
+func TestSceneModelVisibilityFadeInDrawsMatcapAndWireframe(t *testing.T) {
+	const width, height = 250, 75
+	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	built, cam, lights := smMakeFiveModeScene(nil, smSolidMatcapImage(color.NRGBA{R: 20, G: 235, B: 40, A: 255}), false)
+	for _, d := range built.Drawables {
+		// The camera is 5 to 5.4 units from the matcap and wireframe quads, inside the begin band [3, 7].
+		d.VisibilityRange = render3d.VisibilityRange{Begin: 3, BeginMargin: 4, Fade: render3d.VisibilityFadeDependencies}
+	}
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		Label:       "test.hlod.fadein.permat",
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer r.Close()
+	r.SetViewport(width, height)
+	r.SetDepthRange(1, 11)
+
+	r.BeginFrame()
+	if _, err := r.Prepare(cam, lights); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	r.RecordScene(enc, smSoftwarePassDesc(core.RGB(0x101840)))
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+	img := sr.Image()
+	cy := height / 2
+	if px := img.RGBAAt(width*30/100, cy); px.G < 210 || px.R > 45 || px.B > 65 {
+		t.Errorf("matcap pixel = %v, want the green matcap drawn while fading in", px)
+	}
+	if px := img.RGBAAt(width*50/100, cy); px.G < 180 || px.B < 180 || px.R > 40 {
+		t.Errorf("wireframe edge pixel = %v, want the cyan wireframe drawn while fading in", px)
 	}
 }

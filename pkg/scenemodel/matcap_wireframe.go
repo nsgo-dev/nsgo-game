@@ -624,7 +624,7 @@ func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, p
 
 	if m.Wireframe {
 		// WireframePipeline does not implement LOD cross-fade dither discard; skip the secondary draw.
-		if rd.InvertDither {
+		if rd.LODSecondary {
 			return
 		}
 		wfMesh := r.wireframeMeshFor(pr, rd.LODIndex)
@@ -681,7 +681,7 @@ func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, p
 	switch m.Shading {
 	case MaterialShadingMatcap:
 		// MatcapPipeline does not implement LOD cross-fade dither discard; skip the secondary draw.
-		if rd.InvertDither {
+		if rd.LODSecondary {
 			return
 		}
 		mp := r.matcapPipelineFor(rKey)
