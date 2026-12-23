@@ -340,7 +340,8 @@ func (rt *rayTracer) seenEmitters(r Ray, far, bsdfPdf float32, query *rayQuery, 
 	hit, ok := query.trace(r, shadowTMin, min(far, math.MaxFloat32), emitterRay)
 	if ok {
 		tMax = hit.T
-		if !query.stopped() {
+		// A strand traced as a fiber blocks the ray and emits nothing.
+		if !query.stopped() && hit.curve == 0 {
 			emitted = rt.emitterAt(&hit, r, bsdfPdf, query.seen())
 			rt.rec.reachesEmitter(hit.MatIdx, emitted, math3d.Vec3One())
 		}
