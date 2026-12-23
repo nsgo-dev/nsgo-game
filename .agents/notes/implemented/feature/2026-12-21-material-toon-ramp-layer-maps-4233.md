@@ -19,8 +19,8 @@ Material files could not express several things the renderer or the import pipel
 
 ## Alternatives considered
 
-- **A per-map `uv` override as well as `repeat`**: every pipeline applies the material UV transform once per draw, in the vertex stage. A per-map transform needs a per-material uniform in every material bind group layout and changes at each sampling site, in about ten pipeline families plus the CPU paths. That is a renderer change of its own, so this note leaves it out.
-- **An anisotropy texture**: the renderer has no anisotropy map path even for glTF (`render3d.AnisotropyFeature.FlowMap` is unused). A material-file field with nothing to drive would be a promise the renderer cannot keep.
+- **A per-map `uv` override as well as `repeat`**: `scenemodel.Material.SlotUVs` (#4836) now holds per-slot UV transforms for glTF materials, but only the surface-map pipeline reads them. The toon, transmissive and lightmapped paths bake or drop them, and the clearcoat, sheen and transmission maps this note adds have no slot. Mapping a material file's per-map `uv` onto `SlotUVs` is a change of its own, so this note leaves it out.
+- **An anisotropy texture**: the renderer's only anisotropy map is `scenemodel.Material.AnisotropyFlowMap`, a direction-only RG flow map drawn through the surface-map pipeline, while glTF's `anisotropyTexture` also carries strength in blue and the toon and transmissive paths skip surface maps. A material-file field needs that mapping decided first, so this note leaves it out.
 - **A colour on the PBR `rim` block**: the PBR rim lobe takes a tint scalar inside `render3d`'s shared lobe function. A colour changes that function's signature in every lit shader. The issue's own follow-up asks for the toon rim, which this note covers.
 - **Packing the rim and ramp into the existing 224-byte uniform**: the free lanes were already shared by bands, rim strength, edge, shadow colour, specular, and face shadow, so a colour and two more scalars would not fit without losing precision.
 
