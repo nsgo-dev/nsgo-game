@@ -446,3 +446,178 @@ func TestTriMeshEdgeCasesAndSnapshot(t *testing.T) {
 		}
 	})
 }
+
+func TestTriMeshReviewRegressions(t *testing.T) {
+	t.Run("open 5-sided box falls back to shell inertia with zero volume", func(t *testing.T) {
+		verts := []physics3d.Vec3{
+			{X: -1, Y: -1, Z: -1}, {X: 1, Y: -1, Z: -1}, {X: 1, Y: 1, Z: -1}, {X: -1, Y: 1, Z: -1},
+			{X: -1, Y: -1, Z: 1}, {X: 1, Y: -1, Z: 1}, {X: 1, Y: 1, Z: 1}, {X: -1, Y: 1, Z: 1},
+		}
+		// 5 faces (10 triangles), missing +Y top face -> open mesh.
+		indices := []uint32{
+			4, 5, 6, 4, 6, 7, // +Z
+			1, 0, 3, 1, 3, 2, // -Z
+			5, 1, 2, 5, 2, 6, // +X
+			0, 4, 7, 0, 7, 3, // -X
+			0, 1, 5, 0, 5, 4, // -Y
+		}
+		openBox, err := physics3d.NewTriMesh(verts, indices)
+		if err != nil {
+			t.Fatalf("NewTriMesh(open 5-sided box) failed: %v", err)
+		}
+		if openBox.Volume() != 0 {
+			t.Fatalf("open 5-sided box Volume() = %v, want 0", openBox.Volume())
+		}
+		it := openBox.InertiaTensor(6)
+		if it[0].X <= 0 || it[1].Y <= 0 || it[2].Z <= 0 {
+			t.Fatalf("open 5-sided box InertiaTensor(6) = %+v, want positive diagonal", it)
+		}
+	})
+
+	t.Run("inside-out and non-welded closed boxes match analytical volume and inertia", func(t *testing.T) {
+		outward := makeBoxTriMesh(t, 1, 2, 3)
+		verts := outward.Vertices()
+		origIdx := outward.Indices()
+
+		// Reverse winding on every triangle (inside-out closed box).
+		revIdx := make([]uint32, len(origIdx))
+		for i := 0; i < len(origIdx); i += 3 {
+			revIdx[i] = origIdx[i]
+			revIdx[i+1] = origIdx[i+2]
+			revIdx[i+2] = origIdx[i+1]
+		}
+		inward, err := physics3d.NewTriMesh(verts, revIdx)
+		if err != nil {
+			t.Fatalf("NewTriMesh(inside-out box) failed: %v", err)
+		}
+		if math.Abs(float64(inward.Volume()-outward.Volume())) > 1e-3 {
+			t.Fatalf("inside-out Volume() = %v, want %v", inward.Volume(), outward.Volume())
+		}
+		itOut := outward.InertiaTensor(12)
+		itIn := inward.InertiaTensor(12)
+		if math.Abs(float64(itIn[0].X-itOut[0].X)) > 1e-2 ||
+			math.Abs(float64(itIn[1].Y-itOut[1].Y)) > 1e-2 ||
+			math.Abs(float64(itIn[2].Z-itOut[2].Z)) > 1e-2 {
+			t.Fatalf("inside-out InertiaTensor = %+v, want %+v", itIn, itOut)
+		}
+
+		// Non-welded flat-shaded cube (separate vertices per triangle).
+		flatVerts := make([]physics3d.Vec3, len(origIdx))
+		flatIdx := make([]uint32, len(origIdx))
+		for i, ix := range origIdx {
+			flatVerts[i] = verts[ix]
+			flatIdx[i] = uint32(i)
+		}
+		flatBox, err := physics3d.NewTriMesh(flatVerts, flatIdx)
+		if err != nil {
+			t.Fatalf("NewTriMesh(non-welded box) failed: %v", err)
+		}
+		if math.Abs(float64(flatBox.Volume()-outward.Volume())) > 1e-3 {
+			t.Fatalf("non-welded box Volume() = %v, want %v", flatBox.Volume(), outward.Volume())
+		}
+	})
+
+	t.Run("slightly tilted dynamic trimesh lands on static trimesh and flat heightfield", func(t *testing.T) {
+		boxMesh := makeBoxTriMesh(t, 0.5, 0.5, 0.5)
+		tilt := physics3d.QuatFromAxisAngle(physics3d.Vec3{Z: 1}, 0.08)
+
+		// 1. Static TriMeshCollider floor.
+		w1 := physics3d.NewWorld()
+		floorVerts := []physics3d.Vec3{
+			{X: -10, Y: 0, Z: -10}, {X: -10, Y: 0, Z: 10},
+			{X: 10, Y: 0, Z: 10}, {X: 10, Y: 0, Z: -10},
+		}
+		w1.AddTriMesh(physics3d.NewTriMeshCollider(floorVerts, []uint32{0, 1, 2, 0, 2, 3}))
+		b1Def := physics3d.NewDynamicBody(physics3d.TriMeshShape(boxMesh), physics3d.Vec3{Y: 1.2}, 2)
+		b1Def.Rot = tilt
+		b1 := w1.AddBody(b1Def)
+		for range 150 {
+			w1.Step(time.Second / 60)
+		}
+		if b1.Pos.Y < 0.4 || b1.Pos.Y > 0.65 {
+			t.Fatalf("tilted trimesh on static trimesh floor Y = %v, want ~0.5", b1.Pos.Y)
+		}
+
+		// 2. Flat HeightfieldCollider floor at Y=0.
+		w2 := physics3d.NewWorld()
+		heights := make([]float32, 9*9)
+		hf := physics3d.NewHeightfieldCollider(9, 9, 2.0, physics3d.Vec3{X: -8, Y: 0, Z: -8}, heights)
+		w2.AddHeightfield(hf)
+		b2Def := physics3d.NewDynamicBody(physics3d.TriMeshShape(boxMesh), physics3d.Vec3{Y: 1.2}, 2)
+		b2Def.Rot = tilt
+		b2 := w2.AddBody(b2Def)
+		for range 150 {
+			w2.Step(time.Second / 60)
+		}
+		if b2.Pos.Y < 0.4 || b2.Pos.Y > 0.65 {
+			t.Fatalf("tilted trimesh on flat heightfield Y = %v, want ~0.5", b2.Pos.Y)
+		}
+	})
+
+	t.Run("World.OverlapShape with ShapeTriMesh against static trimesh and heightfield", func(t *testing.T) {
+		boxMesh := makeBoxTriMesh(t, 0.5, 0.5, 0.5)
+		w := physics3d.NewWorld()
+		floorVerts := []physics3d.Vec3{
+			{X: -5, Y: 0, Z: -5}, {X: -5, Y: 0, Z: 5},
+			{X: 5, Y: 0, Z: 5}, {X: 5, Y: 0, Z: -5},
+		}
+		tm := w.AddTriMesh(physics3d.NewTriMeshCollider(floorVerts, []uint32{0, 1, 2, 0, 2, 3}))
+		heights := make([]float32, 5*5)
+		hf := w.AddHeightfield(physics3d.NewHeightfieldCollider(5, 5, 2.0, physics3d.Vec3{X: 10, Y: 0, Z: -4}, heights))
+
+		hitsTM := w.QueryOverlap(physics3d.TriMeshShape(boxMesh).Transformed(physics3d.Vec3{Y: 0.2}, physics3d.QuatIdentity()))
+		foundTM := false
+		for _, h := range hitsTM {
+			if h.TriMesh == tm {
+				foundTM = true
+			}
+		}
+		if !foundTM {
+			t.Fatalf("QueryOverlap(ShapeTriMesh) did not hit static TriMeshCollider: %+v", hitsTM)
+		}
+
+		hitsHF := w.QueryOverlap(physics3d.TriMeshShape(boxMesh).Transformed(physics3d.Vec3{X: 14, Y: 0.2, Z: 0}, physics3d.QuatIdentity()))
+		foundHF := false
+		for _, h := range hitsHF {
+			if h.Heightfield == hf {
+				foundHF = true
+			}
+		}
+		if !foundHF {
+			t.Fatalf("QueryOverlap(ShapeTriMesh) did not hit static HeightfieldCollider: %+v", hitsHF)
+		}
+	})
+
+	t.Run("ContactEvent.NormalImpulse is populated for ShapeTriMesh body-body collision", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 5, Y: 0.5, Z: 5}}),
+			physics3d.Vec3{Y: -0.5},
+		))
+		boxMesh := makeBoxTriMesh(t, 0.5, 0.5, 0.5)
+		w.AddBody(physics3d.NewDynamicBody(physics3d.TriMeshShape(boxMesh), physics3d.Vec3{Y: 1.5}, 2.0))
+
+		var maxImpulse float32
+		for range 60 {
+			w.Step(time.Second / 60)
+			for _, ev := range w.ContactEvents() {
+				if ev.NormalImpulse > maxImpulse {
+					maxImpulse = ev.NormalImpulse
+				}
+			}
+		}
+		if maxImpulse <= 0 {
+			t.Fatalf("expected positive ContactEvent.NormalImpulse for ShapeTriMesh body-body collision, got %v", maxImpulse)
+		}
+	})
+
+	t.Run("NewTriMesh rejects trailing non-multiple-of-3 indices", func(t *testing.T) {
+		verts := []physics3d.Vec3{{}, {X: 1}, {Y: 1}, {Z: 1}}
+		if _, err := physics3d.NewTriMesh(verts, []uint32{0, 1, 2, 3}); !errors.Is(err, physics3d.ErrDegenerateTriMesh) {
+			t.Fatalf("len(indices)=4 err = %v, want ErrDegenerateTriMesh", err)
+		}
+		if _, err := physics3d.NewTriMesh(verts, []uint32{0, 1, 2, 0, 1}); !errors.Is(err, physics3d.ErrDegenerateTriMesh) {
+			t.Fatalf("len(indices)=5 err = %v, want ErrDegenerateTriMesh", err)
+		}
+	})
+}

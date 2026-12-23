@@ -389,6 +389,31 @@ func TestShapeTriangle(s Shape, tri Triangle) Contact {
 		return TestBoxTriangle(s.Box, tri)
 	case ShapeConvexHull, ShapeCylinder, ShapeTaperedCapsule, ShapeTaperedCylinder:
 		return testConvexTriangle(toCvx(s), tri)
+	case ShapeTriMesh:
+		if s.TriMesh.geom == nil {
+			return Contact{}
+		}
+		f := newBoxFrame(s.TriMesh.Center, normalizedQuat(s.Rot))
+		localTri := Triangle{A: f.toLocal(tri.A), B: f.toLocal(tri.B), C: f.toLocal(tri.C)}
+		tb := localTri.Bounds()
+		lb := expandBox(tb, triOpposingMargin)
+		var best Contact
+		bestIdx := -1
+		queryShapeTriMeshLocal(s, lb, func(triIdx int, meshTri Triangle) {
+			if !aabbOverlapMargin(meshTri.Bounds(), tb, triOpposingMargin) {
+				return
+			}
+			if c := TestTriangleTriangle(meshTri, localTri); c.Hit {
+				if !best.Hit || c.Depth > best.Depth || (c.Depth == best.Depth && triIdx < bestIdx) {
+					best = c
+					bestIdx = triIdx
+				}
+			}
+		})
+		if !best.Hit {
+			return Contact{}
+		}
+		return f.contactToWorld(best)
 	case ShapeCompound:
 		var best Contact
 		for _, child := range s.Children {
@@ -1780,6 +1805,11 @@ func shapeUnderTriangle(s Shape, tri Triangle, n Vec3, solidOnly bool) bool {
 	case ShapeTaperedCylinder:
 		a, b := s.TaperedCylinder.A, s.TaperedCylinder.B
 		return under(a) || under(b) || under(a.Add(b).Scale(0.5))
+	case ShapeTriMesh:
+		if s.TriMesh.geom == nil {
+			return false
+		}
+		return under(primitiveCentroid(s))
 	case ShapeCompound:
 		for _, child := range s.Children {
 			if solidOnly && child.Trigger {
@@ -1838,6 +1868,22 @@ func shapeMinAlongOpt(s Shape, n Vec3, solidOnly bool) float32 {
 		}
 		nd := toDV(n)
 		return float32(c.support(nd.neg()).dot(nd) - c.margin)
+	case ShapeTriMesh:
+		g := s.TriMesh.geom
+		if g == nil || len(g.vertices) == 0 {
+			return 0
+		}
+		localN := n
+		if !s.Rot.IsIdentity() {
+			localN = normalizedQuat(s.Rot).Conjugate().RotateVec(n)
+		}
+		minDot := g.vertices[0].Dot(localN)
+		for _, v := range g.vertices[1:] {
+			if d := v.Dot(localN); d < minDot {
+				minDot = d
+			}
+		}
+		return s.TriMesh.Center.Dot(n) + minDot
 	case ShapeCompound:
 		hasAny := false
 		var minV float32

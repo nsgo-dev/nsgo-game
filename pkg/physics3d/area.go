@@ -313,6 +313,12 @@ func shapeContainsPoint(s Shape, p Vec3) bool {
 		return taperedCapsuleContainsPoint(s.TaperedCapsule, p)
 	case ShapeTaperedCylinder:
 		return taperedCylinderContainsPoint(s.TaperedCylinder, p)
+	case ShapeTriMesh:
+		if s.TriMesh.geom == nil || !s.TriMesh.geom.isClosed {
+			return false
+		}
+		f := newBoxFrame(s.TriMesh.Center, normalizedQuat(s.Rot))
+		return s.TriMesh.geom.containsLocalPoint(f.toLocal(p))
 	case ShapeCompound:
 		for _, child := range s.Children {
 			if shapeContainsPoint(child.LocalShape(), p) {

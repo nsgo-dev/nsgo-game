@@ -1885,12 +1885,12 @@ func (w *World) stepSubstep(dt time.Duration) {
 					if !canCollideMasks(layerA, maskA, hf.Layer, hf.Mask) || w.isStaticIgnored(a.ID, hf.ID) {
 						continue
 					}
-					if !aabbOverlap(childBounds, hf.Bounds) {
-						continue
-					}
 					var deepest activeContactRecord
 					touched := false
 					if childShape.Kind == ShapeTriMesh {
+						if !aabbOverlapMargin(childBounds, hf.Bounds, triOpposingMargin) {
+							continue
+						}
 						ca := p.triMeshCache
 						if ci >= 0 || !ca.valid() {
 							var tmp triMeshWorldCache
@@ -1901,12 +1901,13 @@ func (w *World) stepSubstep(dt time.Duration) {
 							ca = &tmp
 						}
 						invRotA := normalizedQuat(a.Rot).Conjugate()
-						hf.queryCellTriangles(childBounds, func(cx, cz, half int, triHF Triangle) {
-							hfBounds := triHF.Bounds()
-							if !aabbOverlap(childBounds, hfBounds) {
+						paddedChild := expandBox(childBounds, triOpposingMargin)
+						hf.queryCellTriangles(paddedChild, func(cx, cz, half int, triHF Triangle) {
+							paddedHF := expandBox(triHF.Bounds(), triOpposingMargin)
+							if !aabbOverlap(childBounds, paddedHF) {
 								return
 							}
-							ca.queryTrianglesIndexed(hfBounds, func(triIdxA int, triA Triangle) {
+							ca.queryTrianglesIndexed(paddedHF, func(triIdxA int, triA Triangle) {
 								c := TestTriangleTriangle(triA, triHF)
 								if !c.Hit {
 									return
@@ -1953,6 +1954,9 @@ func (w *World) stepSubstep(dt time.Duration) {
 							})
 						})
 					} else {
+						if !aabbOverlap(childBounds, hf.Bounds) {
+							continue
+						}
 						hf.queryCellTriangles(childBounds, func(cx, cz, half int, tri Triangle) {
 							if !aabbOverlap(childBounds, tri.Bounds()) {
 								return
