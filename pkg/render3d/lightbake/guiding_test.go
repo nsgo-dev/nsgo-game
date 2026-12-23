@@ -113,6 +113,13 @@ func guidingCases(t *testing.T) []passCase {
 		s.Meshes[1].Layer, s.Lights[0].LightMask, s.Lights[1].LightMask = 2, 1, 2
 	})
 	add("dispersion", func(s *Scene, _ *CameraRenderOptions) { s.Meshes[4].Material.Dispersion = 2 })
+	add("light tree", func(s *Scene, _ *CameraRenderOptions) {
+		for i := range lightTreeThreshold {
+			l := s.Lights[1]
+			l.Position.X, l.Intensity = float32(i)*0.4-1.2, 1
+			s.Lights = append(s.Lights, l)
+		}
+	})
 	add("fisheye", func(_ *Scene, o *CameraRenderOptions) { o.Panorama.Kind = PanoramaFisheyeEquidistant })
 	return cases
 }
