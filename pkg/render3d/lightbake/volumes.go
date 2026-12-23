@@ -293,6 +293,10 @@ func (rt *rayTracer) scatterInMedium(m *medium, r Ray, bounces int, directOnly b
 	}
 	*throughput = mulVec3(*throughput, m.albedo)
 	brightest := max(throughput.X, throughput.Y, throughput.Z)
+	if rt.guide != nil {
+		// A guided bounce leaves a small throughput toward the light it favors; judge the path as pathGuide.spent does.
+		brightest *= rt.guide.lift
+	}
 	if brightest < 1e-4 {
 		return Ray{}, 0, false
 	}
