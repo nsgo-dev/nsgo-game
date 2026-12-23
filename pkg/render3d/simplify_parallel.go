@@ -402,23 +402,24 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		if len(triIDs) == 0 {
 			return
 		}
-		g2lPos := make(map[int32]int32, len(triIDs))
-		g2lWedge := make(map[int32]int32, len(triIDs))
-		l2gPos := make([]int32, 0, len(triIDs))
-		l2gWedge := make([]int32, 0, len(triIDs))
+		estVerts := len(triIDs)/2 + 32
+		g2lPos := make(map[int32]int32, estVerts)
+		g2lWedge := make(map[int32]int32, estVerts)
+		l2gPos := make([]int32, 0, estVerts)
+		l2gWedge := make([]int32, 0, estVerts)
 
-		localPositions := make([]vec3d, 0, len(triIDs))
-		localPositions32 := make([]math3d.Vec3, 0, len(triIDs))
-		localWedges := make([]simpWedge, 0, len(triIDs))
+		localPositions := make([]vec3d, 0, estVerts)
+		localPositions32 := make([]math3d.Vec3, 0, estVerts)
+		localWedges := make([]simpWedge, 0, estVerts)
 		var localWedgeCustom []float64
 		if s.flags.hasCustom {
-			localWedgeCustom = make([]float64, 0, len(triIDs)*s.flags.customStride)
+			localWedgeCustom = make([]float64, 0, estVerts*s.flags.customStride)
 		}
-		localFaceQ := make([]symQuadric, 0, len(triIDs))
-		localFaceArea := make([]float64, 0, len(triIDs))
-		localBorderQ := make([]symQuadric, 0, len(triIDs))
-		localKinds := make([]vtxKind, 0, len(triIDs))
-		localBorder := make([]bool, 0, len(triIDs))
+		localFaceQ := make([]symQuadric, 0, estVerts)
+		localFaceArea := make([]float64, 0, estVerts)
+		localBorderQ := make([]symQuadric, 0, estVerts)
+		localKinds := make([]vtxKind, 0, estVerts)
+		localBorder := make([]bool, 0, estVerts)
 		localTris := make([]simpTri, len(triIDs))
 
 		for li, ti := range triIDs {
@@ -495,6 +496,12 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 			h := ls.populateInitialHeap(1)
 			ls.decimate(clusterTargets[c], h)
 		}
+		// Release transient decimation buffers before storing the cluster result for merge.
+		ls.posTris = nil
+		ls.triArena = nil
+		ls.deadPos = nil
+		ls.ver = nil
+		ls.kinds = nil
 		results[c] = clusterResult{
 			state:              ls,
 			localToGlobalPos:   l2gPos,
