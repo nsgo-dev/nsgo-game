@@ -15859,6 +15859,7 @@
 		"GLTFAnimationConfig": "GLTFAnimationConfig holds the resolved fields of an object's built-in \"gltfAnimation\" component.",
 		"GLTFAnimationConfig.AutoPlay": "AutoPlay reports whether playback advances automatically in play mode (default true).",
 		"GLTFAnimationConfig.Clips": "Clips lists the glTF animation clip names to play together, in declaration order.",
+		"GLTFAnimationConfig.HasStartTime": "HasStartTime reports whether startTime was explicitly set in the component mapping. When false with Loop=false and Speed<0, playback starts at each clip's duration.",
 		"GLTFAnimationConfig.Loop": "Loop reports whether clips wrap when they reach their end (default true).",
 		"GLTFAnimationConfig.Speed": "Speed is the finite playback speed multiplier (default 1).",
 		"GLTFAnimationConfig.StartTime": "StartTime is the initial clip time in seconds (>= 0, default 0) evaluated when the scene is built.",

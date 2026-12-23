@@ -22,13 +22,15 @@ func ComponentTypeSchema(t ComponentType) *jsonschema.Schema {
 		}
 		if t.Name == GLTFAnimationComponentName && f.Name == "clip" {
 			minLen := 1
+			minItems := 1
 			fs = &jsonschema.Schema{
 				Description: f.Doc,
 				OneOf: []*jsonschema.Schema{
 					{Types: []jsonschema.Type{jsonschema.TypeString}, MinLength: &minLen},
 					{
-						Types: []jsonschema.Type{jsonschema.TypeArray},
-						Items: &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeString}, MinLength: &minLen},
+						Types:    []jsonschema.Type{jsonschema.TypeArray},
+						MinItems: &minItems,
+						Items:    &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeString}, MinLength: &minLen},
 					},
 				},
 			}
