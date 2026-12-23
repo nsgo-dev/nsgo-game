@@ -10,7 +10,6 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
-	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
@@ -40,16 +39,9 @@ type lmRuntimeState struct {
 	dirFallbackTex *render3d.GPUTexture
 	smFallbackTex  *render3d.GPUTexture
 
-	retiredBGs []*gpu.BindGroup
-	lightSlots map[string]render3d.ShadowmaskChannel
-}
-
-func runInLMScope(sc *core.Scope, fn func()) {
-	if sc == nil {
-		fn()
-		return
-	}
-	sc.Run(fn)
+	retiredBGs         []*gpu.BindGroup
+	lightSlots         map[string]render3d.ShadowmaskChannel
+	dirShadowMatchesLM bool
 }
 
 // lmSceneDirShadowWGSL declares the lightmap scene bind group's dynamic shadow bindings at @group(1)
@@ -84,7 +76,7 @@ func lmSceneDirShadowWGSL() string {
 
 	shadowFn := `
 fn lm_dir_shadow_vis(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
-	if (lm_scene_env.params.z < 0.5) {
+	if (lm_scene_env.params.z < 0.5 || pbr_lm.dir_params.w > 0.5) {
 		return 1.0;
 	}
 	let csm_strength = lm_scene_env.extra.w;
@@ -303,7 +295,7 @@ func (r *Renderer) ensureLightmapRuntime() error {
 		return errors.New("scenemodel: owning scope is disposed")
 	}
 	var err error
-	runInLMScope(nil, func() {
+	runInScope(r.cx, func() {
 		if r.lmRuntime.dirFallbackTex == nil {
 			r.lmRuntime.dirFallbackTex, err = render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
 				Width:  1,
@@ -398,13 +390,16 @@ func (r *Renderer) ensureLightmapRuntime() error {
 
 // ensureLightmapSceneGroup builds or refreshes the group-1 bind group for lightmapped PBR draws whenever
 // the cookie atlas epoch or directional/CSM shadow resources change, retiring replaced bind groups safely
-// until the next PrepareFrame or Close.
+// until the next BeginFrame or Close.
 func (r *Renderer) ensureLightmapSceneGroup() error {
 	if r.lmLightBuf == nil || r.lmRuntime.sceneLayout == nil {
 		return nil
 	}
 	if r.dev == nil || r.dev.IsLost() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "scenemodel: nil or lost device"}
+	}
+	if r.cx != nil && r.cx.Disposed() {
+		return errors.New("scenemodel: owning scope is disposed")
 	}
 	dirTex, csmBuf := r.dummyDepth, r.csmDummyBuf
 	if r.dirShadow != nil {
@@ -413,7 +408,7 @@ func (r *Renderer) ensureLightmapSceneGroup() error {
 	if r.csm != nil {
 		dirTex, csmBuf = r.csm.DepthTexture(), r.csm.UniformBuffer()
 	}
-	epoch := r.clustered.CookieAtlasEpoch()
+	epoch := r.lmLightBuf.CookieAtlasEpoch()
 	if r.lmRuntime.sceneGroup != nil && r.lmRuntime.sceneGroup.Valid() &&
 		r.lmRuntime.sceneCookieEpoch == epoch &&
 		r.lmRuntime.sceneDirTex == dirTex &&
@@ -424,14 +419,14 @@ func (r *Renderer) ensureLightmapSceneGroup() error {
 		bg  *gpu.BindGroup
 		err error
 	)
-	runInLMScope(nil, func() {
+	runInScope(r.cx, func() {
 		bg, err = r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
 			Label:  r.label + ".lm.scene",
 			Layout: r.lmRuntime.sceneLayout,
 			Entries: []gpu.BindGroupEntry{
 				{Binding: 0, Buffer: r.lmLightBuf.Buffer(), Size: render3d.LightUniformSize},
-				{Binding: 1, Texture: r.clustered.CookieAtlasTexture()},
-				{Binding: 2, Sampler: r.clustered.CookieAtlasSampler()},
+				{Binding: 1, Texture: r.lmLightBuf.CookieAtlasTexture()},
+				{Binding: 2, Sampler: r.lmLightBuf.CookieAtlasSampler()},
 				{Binding: lmSceneEnvBinding, Buffer: r.envBuf, Size: r.envUniformSize()},
 				{Binding: lmSceneDirShadowBinding, Buffer: r.dirShadowBuf, Size: render3d.ShadowUniformSize},
 				{Binding: lmSceneCSMBinding, Buffer: csmBuf, Size: render3d.CSMUniformSize},
@@ -467,6 +462,9 @@ func (r *Renderer) rebindPartLightmapDraw(pd *partDraw, label string, tex0, tex1
 	if r.dev == nil || r.dev.IsLost() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "scenemodel: nil or lost device"}
 	}
+	if r.cx != nil && r.cx.Disposed() {
+		return errors.New("scenemodel: owning scope is disposed")
+	}
 	lmTex := pd.lm.LightmapTexture()
 	lmSamp := pd.lm.LightmapSampler()
 	dirTex := pd.lm.DirectionalTexture()
@@ -500,7 +498,7 @@ func (r *Renderer) rebindPartLightmapDraw(pd *partDraw, label string, tex0, tex1
 		bg  *gpu.BindGroup
 		err error
 	)
-	runInLMScope(nil, func() {
+	runInScope(r.cx, func() {
 		bg, err = r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
 			Label:   label + ".lm.draw",
 			Layout:  r.lmRuntime.drawLayout,
@@ -523,6 +521,9 @@ func (r *Renderer) rebindPartLightmapDraw(pd *partDraw, label string, tex0, tex1
 func (r *Renderer) newSceneLightmapPipeline(opts render3d.PBRLightmapPipelineOptions) (*gpu.Pipeline, error) {
 	if r.dev == nil || r.dev.IsLost() {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "scenemodel: nil or lost device"}
+	}
+	if r.cx != nil && r.cx.Disposed() {
+		return nil, errors.New("scenemodel: owning scope is disposed")
 	}
 	colorFmt := opts.ColorFormat
 	if colorFmt == gpu.FormatUndefined {
@@ -592,10 +593,28 @@ func (r *Renderer) newSceneLightmapPipeline(opts render3d.PBRLightmapPipelineOpt
 		}
 	}
 	var pipe *gpu.Pipeline
-	runInLMScope(nil, func() {
+	runInScope(r.cx, func() {
 		pipe, err = r.dev.CreatePipeline(nil, desc)
 	})
 	return pipe, err
+}
+
+// trimRetiredLightmapBindGroups bounds retired bind groups for callers that do not call BeginFrame
+// between frames, while leaving BindFrame-delimited multi-pass encoders untouched until BeginFrame.
+func (r *Renderer) trimRetiredLightmapBindGroups() {
+	if r.batchInst.frameStarted || len(r.lmRuntime.retiredBGs) <= batchInstUnframedRetireCap {
+		return
+	}
+	drop := len(r.lmRuntime.retiredBGs) - batchInstUnframedRetireCap
+	for i := range drop {
+		if bg := r.lmRuntime.retiredBGs[i]; bg != nil {
+			_ = bg.Close()
+		}
+		r.lmRuntime.retiredBGs[i] = nil
+	}
+	n := copy(r.lmRuntime.retiredBGs, r.lmRuntime.retiredBGs[drop:])
+	clear(r.lmRuntime.retiredBGs[n:])
+	r.lmRuntime.retiredBGs = r.lmRuntime.retiredBGs[:n]
 }
 
 // flushRetiredLightmapBindGroups releases bind groups retired during previous frames once their commands have been submitted.
@@ -649,6 +668,7 @@ func (r *Renderer) updateLightmapLightSlots(cameraPos math3d.Vec3, useSceneLight
 	} else {
 		clear(r.lmRuntime.lightSlots)
 	}
+	r.lmRuntime.dirShadowMatchesLM = false
 	if !useSceneLights || r.built == nil {
 		return
 	}
@@ -663,10 +683,15 @@ func (r *Renderer) updateLightmapLightSlots(cameraPos math3d.Vec3, useSceneLight
 	var ptShadow, ptOther []rankedID
 	var spotShadow, spotOther []rankedID
 	shadowTileCount := 0
+	seenFirstShadowDir := false
 
 	for idx, l := range r.built.Lights {
 		if l == nil || l.Node == nil || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() {
 			continue
+		}
+		if l.Doc.Kind == sceneformat.LightDirectional && l.Doc.Shadows && !seenFirstShadowDir {
+			seenFirstShadowDir = true
+			r.lmRuntime.dirShadowMatchesLM = l.Doc.Bake != sceneformat.LightBakeStatic
 		}
 		wt := l.Node.WorldTransform()
 		lightFade, shadowFade := float32(1), float32(1)
@@ -802,6 +827,7 @@ func (r *Renderer) syncPartLightmapUniform(pd *partDraw, p *Part, world math3d.M
 	}
 	next := pd.lm.Config()
 	next.Model = world
+	next.DisableDynamicDirectionalShadow = !r.lmRuntime.dirShadowMatchesLM
 	if p != nil && p.Lightmap != nil {
 		next.ShadowmaskChannels = r.resolvePartShadowmaskChannels(p.Lightmap)
 	}

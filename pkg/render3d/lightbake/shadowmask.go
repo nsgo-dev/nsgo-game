@@ -41,9 +41,11 @@ type ShadowmaskAtlas struct {
 
 // BakeShadowmask bakes lightmaps for scene together with 4-channel static shadowmask atlases for mixedLights.
 // Static lights in scene.Lights contribute both direct lighting and indirect bounces to the irradiance lightmap.
-// Mixed lights in mixedLights contribute ONLY indirect bounces to the irradiance lightmap (avoiding direct diffuse
-// double-counting because mixed lights remain active in real time) and have their static shadow occlusion baked
-// into the R/G/B/A channels of the returned shadowmask atlases (up to MaxShadowmaskChannels lights).
+// Mixed lights in mixedLights (directional, point, or spot; area lights are refused because real-time lightmap
+// pipelines only evaluate directional, point, and spot lights) contribute ONLY indirect bounces to the irradiance
+// lightmap (avoiding direct diffuse double-counting because mixed lights remain active in real time) and have
+// their static shadow occlusion baked into the R/G/B/A channels of the returned shadowmask atlases (up to
+// MaxShadowmaskChannels lights).
 func BakeShadowmask(scene *Scene, mixedLights []ShadowmaskLight, opts Options) (*LowLevelBakeResult, []ShadowmaskAtlas, error) {
 	if scene == nil {
 		return nil, nil, fmt.Errorf("lightbake: nil scene")
@@ -51,6 +53,20 @@ func BakeShadowmask(scene *Scene, mixedLights []ShadowmaskLight, opts Options) (
 	opts, err := opts.normalized()
 	if err != nil {
 		return nil, nil, err
+	}
+	seenMixed := make(map[string]bool, len(mixedLights))
+	for i, ml := range mixedLights {
+		id := strings.TrimSpace(ml.ID)
+		if id == "" {
+			return nil, nil, fmt.Errorf("lightbake: mixedLights[%d] has empty ID", i)
+		}
+		if seenMixed[ml.ID] {
+			return nil, nil, fmt.Errorf("lightbake: duplicate mixed light ID %q", ml.ID)
+		}
+		seenMixed[ml.ID] = true
+		if ml.Light.Kind == LightArea {
+			return nil, nil, fmt.Errorf("lightbake: mixed light %q has kind area; shadowmask baking supports directional, point, and spot lights", ml.ID)
+		}
 	}
 	if len(scene.Meshes) == 0 {
 		return &LowLevelBakeResult{}, nil, nil
@@ -522,11 +538,13 @@ func traceMixedLightVisibility(bvh *BVH, origin, pos, fn math3d.Vec3, l *StaticL
 		if l.Angle > 0 {
 			n := max(softSamples, 1)
 			vis := 0
+			valid := 0
 			for range n {
 				toLight, ok := sampleSunLight(l, rng)
 				if !ok {
 					continue
 				}
+				valid++
 				if fn.Dot(toLight) <= 0 {
 					continue
 				}
@@ -534,7 +552,10 @@ func traceMixedLightVisibility(bvh *BVH, origin, pos, fn math3d.Vec3, l *StaticL
 					vis++
 				}
 			}
-			return float32(vis) / float32(n)
+			if valid == 0 {
+				return 1
+			}
+			return float32(vis) / float32(valid)
 		}
 		toLight, _, maxT, ok := punctualLight(l, pos)
 		if !ok {
@@ -594,23 +615,28 @@ func sceneHasMixedLights(doc *sceneformat.SceneDoc) bool {
 	if doc == nil {
 		return false
 	}
-	found := false
 	for li := range doc.Layers {
 		l := &doc.Layers[li]
 		if l.Visible != nil && !*l.Visible {
 			continue
 		}
-		sceneformat.WalkObjects(l.Objects, func(o, _ *sceneformat.ObjectDoc) bool {
-			if o.Visible != nil && !*o.Visible {
-				return false
-			}
-			if o.Light != nil && o.Light.Bake == sceneformat.LightBakeMixed {
-				found = true
-				return false
-			}
+		if objectsHaveMixedLight(l.Objects) {
 			return true
-		})
-		if found {
+		}
+	}
+	return false
+}
+
+func objectsHaveMixedLight(objs []sceneformat.ObjectDoc) bool {
+	for i := range objs {
+		o := &objs[i]
+		if o.Visible != nil && !*o.Visible {
+			continue
+		}
+		if o.Light != nil && o.Light.Bake == sceneformat.LightBakeMixed {
+			return true
+		}
+		if len(o.Children) > 0 && objectsHaveMixedLight(o.Children) {
 			return true
 		}
 	}
@@ -752,6 +778,9 @@ func bakeSceneMixed(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver
 				staticLights = append(staticLights, sl)
 			}
 		case sceneformat.LightBakeMixed:
+			if l.Doc.Kind == sceneformat.LightArea {
+				return nil, fmt.Errorf("lightbake: light %q is an area light with bake: mixed (supported for directional, point, and spot lights)", l.Object)
+			}
 			sl, ok, err := staticLightFromScene(l, ktx2Cache)
 			if err != nil {
 				return nil, err

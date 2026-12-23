@@ -941,10 +941,11 @@ func (r *Renderer) releasePart(pr *partRecord) {
 		_ = r.closeCrossFadeEntry(pr.crossFade)
 		pr.crossFade = nil
 	}
-	if pr.draw.lmDecals != nil {
-		_ = pr.draw.lmDecals.Close()
-		pr.draw.lmDecals = nil
+	if pr.draw.lmDrawGroup != nil {
+		_ = pr.draw.lmDrawGroup.Close()
+		pr.draw.lmDrawGroup = nil
 	}
+	pr.draw.lmTex0, pr.draw.lmTex1, pr.draw.lmTexSky = nil, nil, nil
 	if pr.draw.lm != nil {
 		_ = pr.draw.lm.Close()
 		pr.draw.lm = nil

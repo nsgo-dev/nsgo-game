@@ -1435,6 +1435,30 @@ func (b *GPULightBuffer) CookieAtlasByteSize() uint64 {
 	return b.cookies.byteSize()
 }
 
+// CookieAtlasTexture returns the 2D sRGB projector cookie atlas texture owned by b, for composite scene bind groups that bind [LightWGSL] alongside other scene resources.
+func (b *GPULightBuffer) CookieAtlasTexture() *gpu.Texture {
+	if b == nil || b.cookies == nil {
+		return nil
+	}
+	return b.cookies.texture()
+}
+
+// CookieAtlasSampler returns the linear clamp-to-edge sampler for [GPULightBuffer.CookieAtlasTexture].
+func (b *GPULightBuffer) CookieAtlasSampler() *gpu.Sampler {
+	if b == nil || b.cookies == nil {
+		return nil
+	}
+	return b.cookies.samplerHandle()
+}
+
+// CookieAtlasEpoch increments whenever [GPULightBuffer.CookieAtlasTexture] changes (such as lazy promotion from its 1x1 placeholder to the full or cubemap atlas on the first projector), so a composite bind group knows when to rebind.
+func (b *GPULightBuffer) CookieAtlasEpoch() uint64 {
+	if b == nil || b.cookies == nil {
+		return 0
+	}
+	return b.cookies.epoch
+}
+
 // Buffer returns the underlying uniform buffer.
 func (b *GPULightBuffer) Buffer() *gpu.Buffer {
 	if b == nil {

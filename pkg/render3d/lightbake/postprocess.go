@@ -380,6 +380,9 @@ func dilateAtlas(irr []math3d.Vec3, dirBuf []math3d.Vec3, dirCoh []float32, vali
 func encodeDirectionalImage(dir []math3d.Vec3, coh []float32, w, h int) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	toByte := func(v float32) uint8 {
+		if !isFinite32(v) {
+			return 0
+		}
 		v = math3d.Clamp(v, 0, 1)
 		return uint8(math.Round(float64(v) * 255))
 	}
@@ -533,6 +536,9 @@ func dilateShadowmask(mask [][4]float32, valid []bool, w, h, passes int) {
 func encodeShadowmaskImage(mask [][4]float32, w, h int) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	toByte := func(v float32) uint8 {
+		if !isFinite32(v) {
+			return 255
+		}
 		v = math3d.Clamp(v, 0, 1)
 		return uint8(math.Round(float64(v) * 255))
 	}

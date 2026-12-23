@@ -110,7 +110,7 @@ type LightDoc struct {
 	LightMask uint32 `yaml:"lightMask,omitempty"`
 	// ShadowMask is the 32-bit bitmask of 3D render layers that cast shadows for this light; 0 includes all layers.
 	ShadowMask uint32 `yaml:"shadowMask,omitempty"`
-	// Bake selects how lightmap baking treats this light: "static" bakes direct and indirect lighting, "mixed" bakes indirect bounce into lightmaps and static occlusion into a shadowmask while keeping the light active in real time, "dynamic" leaves it real-time, "off" excludes it from bakes; empty leaves the renderer default.
+	// Bake selects how lightmap baking treats this light: "static" bakes direct and indirect lighting, "mixed" (directional, point, and spot lights only) bakes indirect bounce into lightmaps and static occlusion into a shadowmask while keeping the light active in real time, "dynamic" leaves it real-time, "off" excludes it from bakes; empty leaves the renderer default.
 	Bake string `yaml:"bake,omitempty" schema:"enum=static|mixed|dynamic|off"`
 
 	// Shadow contains optional bias, opacity, softness, cascade and distance settings (ShadowSettings says which ones the renderer reads).
@@ -1651,6 +1651,9 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 	}
 	if l.Bake != "" && !slices.Contains([]string{LightBakeStatic, LightBakeMixed, LightBakeDynamic, LightBakeOff}, l.Bake) {
 		return fieldErr(at(lp, "bake"), "sceneformat: light bake mode %q is unknown", l.Bake)
+	}
+	if l.Bake == LightBakeMixed && l.Kind == LightArea {
+		return fieldErr(at(lp, "bake"), "sceneformat: %s area light cannot use bake: mixed (supported for directional, point, and spot lights)", where)
 	}
 	return nil
 }

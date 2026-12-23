@@ -102,6 +102,14 @@ func (c *checker) checkLightmapSidecar(p string, resolvedScene *sceneformat.Scen
 				}
 			}
 		}
+		if a.ShadowmaskPath != "" {
+			smLine := yamlLine(&root, []string{"atlases", ai, "shadowmaskPath"})
+			if img := c.imageRef(p, smLine, proj, a.ShadowmaskPath, "lightmap shadowmask atlas"); img != nil && img.sized {
+				if img.width != a.Width || img.height != a.Height {
+					c.problem(p, smLine, "lightmap shadowmask atlas %q is %dx%d, does not match declared %dx%d", a.ShadowmaskPath, img.width, img.height, a.Width, a.Height)
+				}
+			}
+		}
 	}
 
 	uv2Cache := make(map[string][]byte)

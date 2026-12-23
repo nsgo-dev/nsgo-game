@@ -12,6 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func encodeDirTexel(dir math3d.Vec3, coherence float32) color.NRGBA {
@@ -445,5 +446,166 @@ func TestLightmapSidecarShadowmaskRoundTripAndValidation(t *testing.T) {
 		if _, err := render3d.ParseLightmapSidecar([]byte(src)); !errors.Is(err, render3d.ErrInvalidLightmap) {
 			t.Errorf("bad case %d err = %v, want ErrInvalidLightmap", i, err)
 		}
+	}
+}
+
+func TestGPUPBRLightmapNilGuardsLostDeviceAndChannelValidation(t *testing.T) {
+	// Nil receiver guards on *GPUPBRLightmap must never panic.
+	var nilLM *render3d.GPUPBRLightmap
+	nilLM.Bind(nil)
+	nilLM.BindAt(nil, render3d.PBRLightmapGroup)
+	if nilLM.BindGroup() != nil || nilLM.Layout() != nil || nilLM.UniformBuffer() != nil ||
+		nilLM.DirectionalTexture() != nil || nilLM.ShadowmaskTexture() != nil ||
+		nilLM.LightmapTexture() != nil || nilLM.LightmapSampler() != nil ||
+		nilLM.ByteSize() != 0 || nilLM.Valid() {
+		t.Fatal("nil *GPUPBRLightmap returned non-zero state")
+	}
+	if cfg := nilLM.Config(); cfg != (render3d.PBRLightmap{}) {
+		t.Fatalf("nil Config() = %+v, want zero", cfg)
+	}
+	if err := nilLM.Close(); err != nil {
+		t.Errorf("nil Close() = %v, want nil", err)
+	}
+	if err := nilLM.SetModel(nil, math3d.Mat4Identity()); !errors.Is(err, render3d.ErrInvalidLightmap) {
+		t.Errorf("nil SetModel err = %v, want ErrInvalidLightmap", err)
+	}
+	if err := nilLM.Update(nil, render3d.DefaultPBRLightmap()); !errors.Is(err, render3d.ErrInvalidLightmap) {
+		t.Errorf("nil Update err = %v, want ErrInvalidLightmap", err)
+	}
+
+	// Nil device errors.
+	if _, err := render3d.PBRLightmapBindGroupLayout(nil, nil); !errors.Is(err, gpu.ErrDeviceLost) {
+		t.Errorf("PBRLightmapBindGroupLayout(nil dev) = %v, want ErrDeviceLost", err)
+	}
+	if _, err := render3d.NewGPUPBRLightmap(nil, nil, render3d.DefaultPBRLightmap(), render3d.PBRLightmapOptions{}); !errors.Is(err, gpu.ErrDeviceLost) {
+		t.Errorf("NewGPUPBRLightmap(nil dev) = %v, want ErrDeviceLost", err)
+	}
+
+	// Lost device errors via simulated GPU context loss.
+	var (
+		capturedScope *core.Scope
+		capturedDev   *gpu.Device
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		capturedScope = cx
+		return gpu.View(cx, gpu.ViewProps{
+			TestID:      "pbr-lm-lost-view",
+			Style:       core.Style{Width: core.Pt(8), Height: core.Pt(8)},
+			DepthFormat: gpu.FormatDepth24Plus,
+			OnReady: func(dev *gpu.Device) {
+				capturedDev = dev
+			},
+			OnFrame: func(*gpu.Frame) {},
+		})
+	}, nsgotest.Size(8, 8), nsgotest.ManualFrames())
+	app.TriggerGPUDeviceLost("id:pbr-lm-lost-view", nsgotest.GPULostContextLost, "context lost")
+	app.Settle()
+	app.Post(func() {
+		if _, err := render3d.PBRLightmapBindGroupLayout(capturedScope, capturedDev); !errors.Is(err, gpu.ErrDeviceLost) {
+			t.Errorf("PBRLightmapBindGroupLayout(lost dev) = %v, want ErrDeviceLost", err)
+		}
+		if _, err := render3d.NewGPUPBRLightmap(capturedScope, capturedDev, render3d.DefaultPBRLightmap(), render3d.PBRLightmapOptions{}); !errors.Is(err, gpu.ErrDeviceLost) {
+			t.Errorf("NewGPUPBRLightmap(lost dev) = %v, want ErrDeviceLost", err)
+		}
+	})
+	app.Settle()
+
+	// Invalid ShadowmaskChannel configurations must fail Validate.
+	badChannels := []render3d.ShadowmaskChannel{
+		{Kind: render3d.ShadowmaskDirectional, Index: -1},
+		{Kind: render3d.ShadowmaskDirectional, Index: render3d.MaxDirectionalLights},
+		{Kind: render3d.ShadowmaskPoint, Index: -1},
+		{Kind: render3d.ShadowmaskPoint, Index: render3d.MaxPointLights},
+		{Kind: render3d.ShadowmaskSpot, Index: -1},
+		{Kind: render3d.ShadowmaskSpot, Index: render3d.MaxSpotLights},
+		{Kind: render3d.ShadowmaskLightKind(99), Index: 0},
+	}
+	for i, ch := range badChannels {
+		cfg := render3d.DefaultPBRLightmap()
+		cfg.ShadowmaskChannels[0] = ch
+		if err := cfg.Validate(); !errors.Is(err, render3d.ErrInvalidLightmap) {
+			t.Errorf("bad shadowmask channel %d (%+v): err = %v, want ErrInvalidLightmap", i, ch, err)
+		}
+	}
+}
+
+func TestEvaluatePBRLightmapPointSpotShadowmaskAndDegenerateDirection(t *testing.T) {
+	mat := render3d.DefaultMaterial()
+	mat.BaseColorFactor = [4]float32{0.8, 0.8, 0.8, 1}
+	mat.MetallicFactor = 0.0
+	mat.RoughnessFactor = 0.7
+
+	rig := render3d.LightRig{
+		Point: []render3d.PointLight{{
+			Position:  math3d.Vec3{X: 0, Y: 2, Z: 0},
+			Color:     math3d.Vec3{X: 1, Y: 0, Z: 0},
+			Intensity: 6,
+			Range:     10,
+		}},
+		Spot: []render3d.SpotLight{{
+			Position:       math3d.Vec3{X: 0, Y: 2, Z: 0},
+			Direction:      math3d.Vec3{X: 0, Y: -1, Z: 0},
+			Color:          math3d.Vec3{X: 0, Y: 0, Z: 1},
+			Intensity:      6,
+			Range:          10,
+			InnerConeAngle: 0.4,
+			OuterConeAngle: 0.8,
+		}},
+	}
+	channels := [render3d.MaxShadowmaskChannels]render3d.ShadowmaskChannel{
+		1: {Kind: render3d.ShadowmaskPoint, Index: 0}, // G channel -> point 0 (red)
+		2: {Kind: render3d.ShadowmaskSpot, Index: 0},  // B channel -> spot 0 (blue)
+	}
+	evalMask := func(g, b float32) render3d.PBRLightmapEvalResult {
+		return render3d.EvaluatePBRLightmap(render3d.PBRLightmapEvalInput{
+			Material:           mat,
+			Rig:                rig,
+			HasLightmap:        true,
+			LightmapSample:     [4]float32{0.05, 0.05, 0.05, 1},
+			Encoding:           render3d.LightmapLinear,
+			Intensity:          1,
+			HasShadowmask:      true,
+			ShadowmaskSample:   [4]float32{1, g, b, 1},
+			ShadowmaskChannels: channels,
+			WorldPos:           math3d.Vec3Zero(),
+			Normal:             math3d.Vec3Up(),
+			ViewDir:            math3d.Vec3Up(),
+			FrontFacing:        true,
+		})
+	}
+	bothLit := evalMask(1, 1)
+	pointMasked := evalMask(0, 1)
+	spotMasked := evalMask(1, 0)
+	if pointMasked.Direct.X > 1e-5 || pointMasked.Direct.Z <= 0.1 {
+		t.Errorf("point shadowmask G=0 should zero red point light while preserving blue spot: %+v", pointMasked.Direct)
+	}
+	if spotMasked.Direct.Z > 1e-5 || spotMasked.Direct.X <= 0.1 {
+		t.Errorf("spot shadowmask B=0 should zero blue spot light while preserving red point: %+v", spotMasked.Direct)
+	}
+	if math.Abs(float64(bothLit.Direct.X-spotMasked.Direct.X)) > 1e-4 || math.Abs(float64(bothLit.Direct.Z-pointMasked.Direct.Z)) > 1e-4 {
+		t.Errorf("shadowmask channels must act independently: both=%+v ptMasked=%+v spMasked=%+v", bothLit.Direct, pointMasked.Direct, spotMasked.Direct)
+	}
+
+	// Degenerate directional texel {0.5, 0.5, 0.5, 1.0} decodes to zero vector; must fall back cleanly to geomN without NaN/Inf.
+	degen := render3d.EvaluatePBRLightmap(render3d.PBRLightmapEvalInput{
+		Material:               mat,
+		HasLightmap:            true,
+		LightmapSample:         [4]float32{0.4, 0.4, 0.4, 1},
+		Encoding:               render3d.LightmapLinear,
+		Intensity:              1,
+		HasDirectionalLightmap: true,
+		DirectionalSample:      [4]float32{0.5, 0.5, 0.5, 1.0},
+		WorldPos:               math3d.Vec3Zero(),
+		Normal:                 math3d.Vec3Up(),
+		ViewDir:                math3d.Vec3Up(),
+		FrontFacing:            true,
+	})
+	for _, v := range []float32{degen.Indirect.X, degen.Indirect.Y, degen.Indirect.Z, degen.Linear.X, degen.Linear.Y, degen.Linear.Z} {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			t.Fatalf("degenerate directional texel produced non-finite output: %+v", degen)
+		}
+	}
+	if degen.Indirect.X <= 0.1 {
+		t.Errorf("degenerate directional texel collapsed indirect irradiance: %+v", degen.Indirect)
 	}
 }

@@ -1404,7 +1404,7 @@ lmMesh.Draw(pass)
 
 ### 场景光照贴图烘焙（`render3d/lightbake` 与 `game bake lightmaps`）
 
-要在不往返 Blender 的情况下直接从场景 YAML 烘焙光照贴图，可为静态几何体设置 `lightmap: {static: true, texelScale: 1}`、为光源设置 `bake: static`（烘焙直接与间接光）、`bake: mixed`（间接反弹写入光照贴图、最多 4 通道静态遮挡写入线性 `RGBA8` 阴影遮罩，同时保留实时直接光与高光）、`dynamic`（仅实时）或 `off`（排除在烘焙之外），然后运行：
+要在不往返 Blender 的情况下直接从场景 YAML 烘焙光照贴图，可为静态几何体设置 `lightmap: {static: true, texelScale: 1}`、为光源设置 `bake: static`（烘焙直接与间接光）、`bake: mixed`（仅支持方向光、点光源与聚光灯；间接反弹写入光照贴图、最多 4 通道静态遮挡写入线性 `RGBA8` 阴影遮罩，同时保留实时直接光与高光）、`dynamic`（仅实时）或 `off`（排除在烘焙之外），然后运行：
 
 ```sh
 go tool game bake lightmaps scenes/level.scene.yaml

@@ -648,6 +648,8 @@ type PBRLightmap struct {
 	Shadowmask *GPUTexture
 	// ShadowmaskChannels maps the R, G, B, and A channels of Shadowmask to active [LightRig] light slots.
 	ShadowmaskChannels [MaxShadowmaskChannels]ShadowmaskChannel
+	// DisableDynamicDirectionalShadow suppresses real-time directional / CSM shadow sampling on directional light 0 in composite lightmap pipelines (for example when the scene's directional shadow map belongs to a bake: static light omitted from the lightmap LightRig).
+	DisableDynamicDirectionalShadow bool
 }
 
 // DefaultPBRLightmap returns a [PBRLightmap] with an identity model matrix, [LightmapLinear] encoding, unit intensity, default RGBM range, and identity atlas UV transform.
@@ -818,10 +820,14 @@ func (m PBRLightmap) EncodeUniform(dst []byte) []byte {
 			}
 		}
 	}
+	var disableDynDirShadow float32
+	if m.DisableDynamicDirectionalShadow {
+		disableDynDirShadow = 1
+	}
 	put(hasDir)
 	put(dirSpecScale)
 	put(hasSM)
-	put(0)
+	put(disableDynDirShadow)
 
 	for _, code := range encodedSM {
 		binary.LittleEndian.PutUint32(dst[off:], code)

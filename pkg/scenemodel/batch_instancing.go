@@ -264,7 +264,11 @@ func (r *Renderer) BeginFrame() {
 	if r.batchInst.buf != nil {
 		r.batchInst.buf.BeginFrame()
 	}
+	if r.lmLightBuf != nil {
+		r.lmLightBuf.BeginFrame()
+	}
 	_ = r.flushRetiredBatchBuffers()
+	_ = r.flushRetiredLightmapBindGroups()
 	r.beginFrameLines()
 }
 

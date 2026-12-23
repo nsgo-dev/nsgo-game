@@ -5,7 +5,6 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"math"
 	"testing"
 	"testing/fstest"
 
@@ -62,6 +61,26 @@ layers:
 	}
 	if !bytes.Equal(enc1, enc2) {
 		t.Fatalf("sceneformat YAML round-trip mismatch")
+	}
+}
+
+func TestSceneFormatLightBakeMixedRefusesAreaLight(t *testing.T) {
+	src := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: panel
+        y: 3
+        rotX: -1.57
+        light:
+          kind: area
+          width: 2
+          height: 1
+          intensity: 4
+          bake: mixed
+`
+	if _, err := sceneformat.Parse([]byte(src)); err == nil {
+		t.Fatal("expected sceneformat.Parse to refuse kind: area with bake: mixed")
 	}
 }
 
@@ -579,5 +598,775 @@ layers:
 	if after.TextureCount != before.TextureCount || after.BufferCount != before.BufferCount {
 		t.Errorf("GPU resource leak after Renderer.Close: before=%+v after=%+v", before, after)
 	}
-	_ = math.Abs(0)
+}
+
+// TestLightmappedDynamicAddRemoveZeroLeaks verifies Renderer.Add / Renderer.Remove of a lightmapped
+// Built cleanly releases pr.draw.lmDrawGroup and all lightmap textures/buffers with zero leaks.
+func TestLightmappedDynamicAddRemoveZeroLeaks(t *testing.T) {
+	const w, h = 32, 32
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	baseYAML := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: sun
+        rotX: -0.9
+        light:
+          kind: directional
+          intensity: 2
+          shadows: true
+          bake: mixed
+`
+	baseDoc, err := sceneformat.Parse([]byte(baseYAML))
+	if err != nil {
+		t.Fatalf("Parse base: %v", err)
+	}
+	baseBuilt, err := scenemodel.Build(baseDoc, scene3d.NewNode("root"), scenemodel.NewAssets(fstest.MapFS{}))
+	if err != nil {
+		t.Fatalf("Build base: %v", err)
+	}
+
+	chunkYAML := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: plane
+        scaleX: 4
+        scaleZ: 4
+        lightmap:
+          static: true
+      - id: sun
+        rotX: -0.9
+        light:
+          kind: directional
+          intensity: 2
+          shadows: true
+          bake: mixed
+`
+	chunkDoc, err := sceneformat.Parse([]byte(chunkYAML))
+	if err != nil {
+		t.Fatalf("Parse chunk: %v", err)
+	}
+	opts := lightbake.DefaultOptions()
+	opts.Resolution = 16
+	opts.Samples = 4
+	opts.DirectOnly = true
+	opts.Directional = true
+	opts.GenerateProbeGrid = false
+	bakeRes, err := lightbake.BakeScene(chunkDoc, scenemodel.NewAssets(fstest.MapFS{}), "scenes/chunk.scene.yaml", opts)
+	if err != nil {
+		t.Fatalf("BakeScene chunk: %v", err)
+	}
+	chunkFS := fstest.MapFS{"scenes/chunk.scene.yaml": {Data: []byte(chunkYAML)}}
+	for k, v := range bakeRes.Files {
+		chunkFS[k] = &fstest.MapFile{Data: v}
+	}
+	chunkBuilt, err := scenemodel.BuildWith(chunkDoc, scene3d.NewNode("chunk"), scenemodel.NewAssets(chunkFS), scenemodel.BuildOptions{
+		ScenePath: "scenes/chunk.scene.yaml",
+	})
+	if err != nil {
+		t.Fatalf("BuildWith chunk: %v", err)
+	}
+
+	r, err := scenemodel.NewRenderer(nil, dev, baseBuilt, scenemodel.RendererOptions{Label: "dyn-lm", Retained: true})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	r.SetViewport(w, h)
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 2, Z: 3}, math3d.DegToRad(50), 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+
+	drawOnce := func() {
+		r.BeginFrame()
+		if _, err := r.PrepareScene(cam); err != nil {
+			t.Fatalf("PrepareScene: %v", err)
+		}
+		enc := dev.BeginEncoder()
+		r.RecordShadows(enc)
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		r.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+	}
+
+	// First Add+Remove warms shared lightmap pipelines/fallbacks on the renderer.
+	h1, err := r.Add(chunkBuilt)
+	if err != nil {
+		t.Fatalf("Add #1: %v", err)
+	}
+	drawOnce()
+	r.Remove(h1)
+	drawOnce()
+
+	baseline := render3d.ResourceSummary()
+	h2, err := r.Add(chunkBuilt)
+	if err != nil {
+		t.Fatalf("Add #2: %v", err)
+	}
+	drawOnce()
+	r.Remove(h2)
+	drawOnce()
+
+	after := render3d.ResourceSummary()
+	if after.TextureCount != baseline.TextureCount || after.BufferCount != baseline.BufferCount {
+		t.Errorf("Add/Remove leaked GPU resources: baseline=%+v after=%+v", baseline, after)
+	}
+}
+
+// TestLightmappedMultiPassSingleEncoderBeginFrame verifies BeginFrame -> Prepare(cam1) -> Draw(pass1) ->
+// Prepare(cam2) -> Draw(pass2) -> Submit -> BeginFrame does not close retired bind groups mid-encoder.
+func TestLightmappedMultiPassSingleEncoderBeginFrame(t *testing.T) {
+	const w, h = 32, 32
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	sceneYAML := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: plane
+        scaleX: 4
+        scaleZ: 4
+        lightmap:
+          static: true
+      - id: sun
+        rotX: -0.9
+        light:
+          kind: directional
+          intensity: 2
+          shadows: true
+          bake: mixed
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	opts := lightbake.DefaultOptions()
+	opts.Resolution = 16
+	opts.Samples = 4
+	opts.DirectOnly = true
+	opts.Directional = true
+	opts.GenerateProbeGrid = false
+	bakeRes, err := lightbake.BakeScene(doc, scenemodel.NewAssets(fstest.MapFS{}), "scenes/multi.scene.yaml", opts)
+	if err != nil {
+		t.Fatalf("BakeScene: %v", err)
+	}
+	fsys := fstest.MapFS{"scenes/multi.scene.yaml": {Data: []byte(sceneYAML)}}
+	for k, v := range bakeRes.Files {
+		fsys[k] = &fstest.MapFile{Data: v}
+	}
+	built, err := scenemodel.BuildWith(doc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys), scenemodel.BuildOptions{
+		ScenePath: "scenes/multi.scene.yaml",
+	})
+	if err != nil {
+		t.Fatalf("BuildWith: %v", err)
+	}
+
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{Label: "multi-pass", Retained: true})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	r.SetViewport(w, h)
+
+	cam1 := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 2, Z: 3}, math3d.DegToRad(50), 1, 0.1, 20)
+	cam1.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	cam2 := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 2, Y: 2.5, Z: 2}, math3d.DegToRad(50), 1, 0.1, 20)
+	cam2.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+
+	for range 2 {
+		r.BeginFrame()
+		enc := dev.BeginEncoder()
+
+		// Pass 1 (view 1)
+		if _, err := r.PrepareScene(cam1); err != nil {
+			t.Fatalf("PrepareScene cam1: %v", err)
+		}
+		r.RecordShadows(enc)
+		p1 := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		r.Draw(p1)
+		p1.End()
+
+		// Pass 2 (view 2) in the SAME encoder after a second PrepareScene!
+		if _, err := r.PrepareScene(cam2); err != nil {
+			t.Fatalf("PrepareScene cam2: %v", err)
+		}
+		p2 := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		r.Draw(p2)
+		p2.End()
+
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("multi-pass single-encoder software renderer error: %v", err)
+		}
+	}
+	r.BeginFrame()
+}
+
+// TestLightmappedLitDecalsWithDirectionalShadowmaskAndIBL verifies lit decals (r.litDecals=true)
+// render cleanly on a lightmapped mesh alongside directional lightmaps, mixed shadowmask, and sky specular IBL.
+func TestLightmappedLitDecalsWithDirectionalShadowmaskAndIBL(t *testing.T) {
+	floorMat := `type: material
+version: 1
+baseColor: "#808080"
+roughness: 0.4
+metallic: 0.2
+`
+	sceneYAML := `version: 4
+environment:
+  ambientIntensity: 0
+  iblIntensity: 1.0
+  sky:
+    kind: color
+    color: "#5090ff"
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: plane
+        scaleX: 6
+        scaleZ: 6
+        material: materials/floor.material.yaml
+        lightmap:
+          static: true
+      - id: sun_mixed
+        rotX: -1.1
+        light:
+          kind: directional
+          color: "#ffffff"
+          intensity: 2.5
+          shadows: true
+          bake: mixed
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	baseFS := fstest.MapFS{
+		"scenes/decal_lm.scene.yaml":   {Data: []byte(sceneYAML)},
+		"materials/floor.material.yaml": {Data: []byte(floorMat)},
+	}
+	opts := lightbake.DefaultOptions()
+	opts.Resolution = 32
+	opts.Samples = 4
+	opts.DirectOnly = true
+	opts.Directional = true
+	opts.GenerateProbeGrid = false
+	bakeRes, err := lightbake.BakeScene(doc, scenemodel.NewAssets(baseFS), "scenes/decal_lm.scene.yaml", opts)
+	if err != nil {
+		t.Fatalf("BakeScene: %v", err)
+	}
+	fsys := fstest.MapFS{}
+	for k, v := range baseFS {
+		fsys[k] = v
+	}
+	for k, v := range bakeRes.Files {
+		fsys[k] = &fstest.MapFile{Data: v}
+	}
+	built, err := scenemodel.BuildWith(doc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys), scenemodel.BuildOptions{
+		ScenePath: "scenes/decal_lm.scene.yaml",
+	})
+	if err != nil {
+		t.Fatalf("BuildWith: %v", err)
+	}
+
+	// Attach a bright red lit decal centered at the origin on the lightmapped floor.
+	decalNode := scene3d.NewNode("red_decal")
+	decalNode.SetPosition(math3d.Vec3{X: 0, Y: 0, Z: 0})
+	decalNode.SetRotation(math3d.QuatFromEuler(-1.5707963, 0, 0))
+	decalImg := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	for y := range 4 {
+		for x := range 4 {
+			decalImg.SetNRGBA(x, y, color.NRGBA{R: 255, G: 20, B: 20, A: 255})
+		}
+	}
+	decalVal := scene3d.NewDecal()
+	decalVal.HalfExtents = math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8}
+	built.Decals = []*scenemodel.Decal{{
+		Node:    decalNode,
+		Object:  "red_decal",
+		Doc:     sceneformat.DecalDoc{Unlit: false},
+		Value:   decalVal,
+		Texture: decalImg,
+	}}
+
+	const w, h = 64, 64
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 3.5, Z: 0.01}, math3d.DegToRad(50), 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3{X: 0, Y: 0, Z: -1})
+
+	img := renderSceneCamera(t, built, cam, w, h)
+	center := img.RGBAAt(w/2, h/2)
+	corner := img.RGBAAt(w/6, h/6)
+	if int(center.R)-int(center.B) < 60 {
+		t.Errorf("expected red lit decal on lightmapped floor center: center=%v corner=%v", center, corner)
+	}
+	if int(corner.R)-int(corner.B) > 25 {
+		t.Errorf("expected neutral/sky-tinted floor outside decal: center=%v corner=%v", center, corner)
+	}
+}
+
+// TestMixedPointAndSpotShadowmaskChannelsAndVisibilityToggle verifies point and spot mixed lights
+// mapped into shadowmask channels G and B independently modulate their lights and adapt cleanly
+// when light visibility toggles across frames.
+func TestMixedPointAndSpotShadowmaskChannelsAndVisibilityToggle(t *testing.T) {
+	const lmSize = 4
+	irr := make([]math3d.Vec3, lmSize*lmSize)
+	for i := range irr {
+		irr[i] = math3d.Vec3{X: 0.02, Y: 0.02, Z: 0.02}
+	}
+	rgbmImg, err := render3d.EncodeRGBMImage(irr, lmSize, lmSize, 8)
+	if err != nil {
+		t.Fatalf("EncodeRGBMImage: %v", err)
+	}
+	// Shadowmask: left half (x<2) occludes point_red (R=0, G=255), right half (x>=2) occludes spot_blue (R=255, G=0).
+	smImg := image.NewNRGBA(image.Rect(0, 0, lmSize, lmSize))
+	for y := range lmSize {
+		for x := range lmSize {
+			if x < 2 {
+				smImg.SetNRGBA(x, y, color.NRGBA{R: 0, G: 255, B: 255, A: 255})
+			} else {
+				smImg.SetNRGBA(x, y, color.NRGBA{R: 255, G: 0, B: 255, A: 255})
+			}
+		}
+	}
+	planeMesh, err := scenemodel.PrimitiveMesh("plane")
+	if err != nil {
+		t.Fatalf("PrimitiveMesh(plane): %v", err)
+	}
+	uv2Bin, err := render3d.EncodeUV2Buffer(planeMesh.UVs)
+	if err != nil {
+		t.Fatalf("EncodeUV2Buffer: %v", err)
+	}
+	sceneYAML := `version: 4
+environment:
+  ambientIntensity: 0
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: plane
+        scaleX: 4
+        scaleZ: 4
+        lightmap:
+          static: true
+      - id: point_red
+        y: 2.0
+        light:
+          kind: point
+          color: "#ff0000"
+          intensity: 10
+          range: 10
+          bake: mixed
+      - id: spot_blue
+        y: 2.0
+        rotX: -1.5707963
+        light:
+          kind: spot
+          color: "#0000ff"
+          intensity: 10
+          range: 10
+          outerCone: 60
+          bake: mixed
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	sidecar := &render3d.LightmapSidecarDoc{
+		Version:   render3d.LightmapSidecarVersion,
+		SceneHash: sceneformat.LightmapSceneHash(doc),
+		Atlases: []render3d.LightmapAtlasDoc{{
+			ID:               "atlas0",
+			Path:             "scenes/ps.lightmap_0.png",
+			ShadowmaskPath:   "scenes/ps.lightmap_0_shadowmask.png",
+			ShadowmaskLights: []string{"point_red", "spot_blue"},
+			Width:            lmSize,
+			Height:           lmSize,
+			Encoding:         "rgbm",
+			RGBMMaxRange:     8,
+		}},
+		Objects: []render3d.LightmapObjectDoc{{
+			Object:    "floor",
+			Atlas:     "atlas0",
+			Scale:     render3d.LightmapVec2{1, 1},
+			Offset:    render3d.LightmapVec2{0, 0},
+			Intensity: 1,
+			UV2: render3d.LightmapUV2Doc{
+				Source:      render3d.LightmapUV2Bin,
+				Buffer:      "scenes/ps.uv2.bin",
+				VertexCount: len(planeMesh.UVs),
+			},
+		}},
+	}
+	sidecarYAML, err := render3d.EncodeLightmapSidecar(sidecar)
+	if err != nil {
+		t.Fatalf("EncodeLightmapSidecar: %v", err)
+	}
+	fsys := fstest.MapFS{
+		"scenes/ps.scene.yaml":               {Data: []byte(sceneYAML)},
+		"scenes/ps.lightmaps.yaml":           {Data: sidecarYAML},
+		"scenes/ps.lightmap_0.png":           {Data: encodePNGBytes(t, rgbmImg)},
+		"scenes/ps.lightmap_0_shadowmask.png": {Data: encodePNGBytes(t, smImg)},
+		"scenes/ps.uv2.bin":                  {Data: uv2Bin},
+	}
+	built, err := scenemodel.BuildWith(doc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys), scenemodel.BuildOptions{
+		ScenePath: "scenes/ps.scene.yaml",
+	})
+	if err != nil {
+		t.Fatalf("BuildWith: %v", err)
+	}
+
+	const w, h = 64, 64
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{Label: "ps-sm"})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	r.SetViewport(w, h)
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 3.5, Z: 0.01}, math3d.DegToRad(50), 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3{X: 0, Y: 0, Z: -1})
+
+	renderFrame := func() *image.RGBA {
+		r.BeginFrame()
+		if _, err := r.PrepareScene(cam); err != nil {
+			t.Fatalf("PrepareScene: %v", err)
+		}
+		enc := dev.BeginEncoder()
+		r.RecordShadows(enc)
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		r.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		src := sr.Image()
+		out := image.NewRGBA(src.Bounds())
+		copy(out.Pix, src.Pix)
+		return out
+	}
+
+	// Frame 1: both lights visible -> left half receives blue spot (R=0 masked), right half receives red point (G=0 masked).
+	img1 := renderFrame()
+	left1 := img1.RGBAAt(w/4, h/2)
+	right1 := img1.RGBAAt(3*w/4, h/2)
+	if int(left1.B)-int(left1.R) < 60 {
+		t.Errorf("frame 1 left half should be blue-lit (point_red masked): left=%v right=%v", left1, right1)
+	}
+	if int(right1.R)-int(right1.B) < 60 {
+		t.Errorf("frame 1 right half should be red-lit (spot_blue masked): left=%v right=%v", left1, right1)
+	}
+
+	// Frame 2: hide point_red -> right half must go dark while left half stays blue.
+	for _, l := range built.Lights {
+		if l.Object == "point_red" {
+			l.Node.SetVisible(false)
+		}
+	}
+	img2 := renderFrame()
+	left2 := img2.RGBAAt(w/4, h/2)
+	right2 := img2.RGBAAt(3*w/4, h/2)
+	if left2.B < 80 {
+		t.Errorf("frame 2 left half should stay blue after hiding point_red: left=%v", left2)
+	}
+	if right2.R > 60 {
+		t.Errorf("frame 2 right half should go dark after hiding point_red: right=%v", right2)
+	}
+}
+
+// TestStaticShadowedSunDoesNotProjectOntoMixedDirectionalLight verifies MUST FIX #5:
+// when a bake: static directional light with shadows: true precedes a dynamic/mixed directional light
+// in document order, the static sun's shadow map must NOT be wrongly applied to lights.directional[0]
+// on lightmapped surfaces.
+func TestStaticShadowedSunDoesNotProjectOntoMixedDirectionalLight(t *testing.T) {
+	// Static sun shines straight down from +Y (casts a shadow directly under floating_box at (0, 0, 0)).
+	// Dynamic/mixed sun shines horizontally-angled from +X so (0, 0, 0) is NOT shadowed by floating_box under it!
+	// Wait: put floating_box at (0, 1.5, 0) (dynamic, not static) so static lightmap has no shadow,
+	// static sun's dynamic shadow map puts a shadow at (0, 0, 0), while mixed sun shines from -X/+Y
+	// casting shadows at (+1.5, 0, 0), leaving (-0.2, 0, 0) completely lit!
+	floorMat := `type: material
+version: 1
+baseColor: "#d0d0d0"
+roughness: 0.9
+metallic: 0.0
+`
+	sceneYAML := `version: 4
+environment:
+  ambientIntensity: 0
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: plane
+        scaleX: 8
+        scaleZ: 8
+        material: materials/floor.material.yaml
+        lightmap:
+          static: true
+      - id: blocker
+        x: 0
+        y: 1.5
+        z: 0
+        mesh: box
+        scaleX: 1.5
+        scaleY: 0.5
+        scaleZ: 1.5
+      - id: static_sun
+        y: 6
+        rotX: -1.5707963
+        light:
+          kind: directional
+          color: "#ffffff"
+          intensity: 0.5
+          shadows: true
+          bake: static
+      - id: dynamic_sun
+        y: 6
+        rotX: -0.75
+        rotY: -1.5707963
+        light:
+          kind: directional
+          color: "#ffffff"
+          intensity: 3.0
+          shadows: false
+          bake: dynamic
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	const lmSize = 4
+	irr := make([]math3d.Vec3, lmSize*lmSize)
+	for i := range irr {
+		irr[i] = math3d.Vec3{X: 0.02, Y: 0.02, Z: 0.02}
+	}
+	rgbmImg, err := render3d.EncodeRGBMImage(irr, lmSize, lmSize, 8)
+	if err != nil {
+		t.Fatalf("EncodeRGBMImage: %v", err)
+	}
+	planeMesh, err := scenemodel.PrimitiveMesh("plane")
+	if err != nil {
+		t.Fatalf("PrimitiveMesh(plane): %v", err)
+	}
+	uv2Bin, err := render3d.EncodeUV2Buffer(planeMesh.UVs)
+	if err != nil {
+		t.Fatalf("EncodeUV2Buffer: %v", err)
+	}
+	sidecar := &render3d.LightmapSidecarDoc{
+		Version:   render3d.LightmapSidecarVersion,
+		SceneHash: sceneformat.LightmapSceneHash(doc),
+		Atlases: []render3d.LightmapAtlasDoc{{
+			ID:           "atlas0",
+			Path:         "scenes/sun_mismatch.lightmap_0.png",
+			Width:        lmSize,
+			Height:       lmSize,
+			Encoding:     "rgbm",
+			RGBMMaxRange: 8,
+		}},
+		Objects: []render3d.LightmapObjectDoc{{
+			Object:    "floor",
+			Atlas:     "atlas0",
+			Scale:     render3d.LightmapVec2{1, 1},
+			Offset:    render3d.LightmapVec2{0, 0},
+			Intensity: 1,
+			UV2: render3d.LightmapUV2Doc{
+				Source:      render3d.LightmapUV2Bin,
+				Buffer:      "scenes/sun_mismatch.uv2.bin",
+				VertexCount: len(planeMesh.UVs),
+			},
+		}},
+	}
+	sidecarYAML, err := render3d.EncodeLightmapSidecar(sidecar)
+	if err != nil {
+		t.Fatalf("EncodeLightmapSidecar: %v", err)
+	}
+	fsys := fstest.MapFS{
+		"scenes/sun_mismatch.scene.yaml":     {Data: []byte(sceneYAML)},
+		"scenes/sun_mismatch.lightmaps.yaml": {Data: sidecarYAML},
+		"scenes/sun_mismatch.lightmap_0.png": {Data: encodePNGBytes(t, rgbmImg)},
+		"scenes/sun_mismatch.uv2.bin":        {Data: uv2Bin},
+		"materials/floor.material.yaml":      {Data: []byte(floorMat)},
+	}
+	built, err := scenemodel.BuildWith(doc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys), scenemodel.BuildOptions{
+		ScenePath: "scenes/sun_mismatch.scene.yaml",
+	})
+	if err != nil {
+		t.Fatalf("BuildWith: %v", err)
+	}
+
+	const w, h = 64, 64
+	// Look sideways at the floor directly under blocker (0, 0, 0) so blocker does not occlude the camera view.
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0.7, Z: 3.5}, math3d.DegToRad(50), 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3Up())
+
+	img := renderSceneCamera(t, built, cam, w, h)
+	proj := func(p math3d.Vec3) color.RGBA {
+		clip := cam.ViewProj().MulVec4(p.Vec4(1))
+		x := int((clip.X/clip.W + 1) * 0.5 * w)
+		y := int((1 - clip.Y/clip.W) * 0.5 * h)
+		return img.RGBAAt(x, y)
+	}
+	underBlocker := proj(math3d.Vec3{X: 0, Y: 0, Z: 0})
+	openFloor := proj(math3d.Vec3{X: -1.2, Y: 0, Z: 0})
+	diff := int(openFloor.R) - int(underBlocker.R)
+	if diff < 0 {
+		diff = -diff
+	}
+	if underBlocker.R < 120 || diff > 25 {
+		t.Errorf("static_sun shadow map leaked onto unrelated dynamic_sun on lightmapped floor: underBlocker=%v openFloor=%v", underBlocker, openFloor)
+	}
+}
+
+// TestDynamicMixedSpotProjectorCookieOnLightmappedFloor verifies MUST FIX #3:
+// a mixed/dynamic spot light with a projector cookie projects its cookie pattern onto a lightmapped
+// surface using r.lmLightBuf's own cookie atlas and CookieAtlasEpoch.
+func TestDynamicMixedSpotProjectorCookieOnLightmappedFloor(t *testing.T) {
+	// Build a crisp 32x32 window-mullion cookie: dark cross at center, bright panes in quadrants.
+	const n = 32
+	cookieImg := image.NewNRGBA(image.Rect(0, 0, n, n))
+	for y := range n {
+		for x := range n {
+			mullion := (x >= n/2-3 && x < n/2+3) || (y >= n/2-3 && y < n/2+3) || x < 2 || x >= n-2 || y < 2 || y >= n-2
+			if mullion {
+				cookieImg.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: 255})
+			} else {
+				cookieImg.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			}
+		}
+	}
+
+	const lmSize = 4
+	irr := make([]math3d.Vec3, lmSize*lmSize)
+	for i := range irr {
+		irr[i] = math3d.Vec3{X: 0.01, Y: 0.01, Z: 0.01}
+	}
+	rgbmImg, err := render3d.EncodeRGBMImage(irr, lmSize, lmSize, 8)
+	if err != nil {
+		t.Fatalf("EncodeRGBMImage: %v", err)
+	}
+	planeMesh, err := scenemodel.PrimitiveMesh("plane")
+	if err != nil {
+		t.Fatalf("PrimitiveMesh(plane): %v", err)
+	}
+	uv2Bin, err := render3d.EncodeUV2Buffer(planeMesh.UVs)
+	if err != nil {
+		t.Fatalf("EncodeUV2Buffer: %v", err)
+	}
+	sceneYAML := `version: 4
+environment:
+  ambientIntensity: 0
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: plane
+        scaleX: 8
+        scaleZ: 8
+        lightmap:
+          static: true
+      - id: spot_cookie
+        y: 4
+        rotX: -1.5707964
+        light:
+          kind: spot
+          color: "#ffffff"
+          intensity: 14
+          range: 12
+          outerCone: 35
+          bake: mixed
+          projector: textures/window.png
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	sidecar := &render3d.LightmapSidecarDoc{
+		Version:   render3d.LightmapSidecarVersion,
+		SceneHash: sceneformat.LightmapSceneHash(doc),
+		Atlases: []render3d.LightmapAtlasDoc{{
+			ID:           "atlas0",
+			Path:         "scenes/cookie_lm.lightmap_0.png",
+			Width:        lmSize,
+			Height:       lmSize,
+			Encoding:     "rgbm",
+			RGBMMaxRange: 8,
+		}},
+		Objects: []render3d.LightmapObjectDoc{{
+			Object:    "floor",
+			Atlas:     "atlas0",
+			Scale:     render3d.LightmapVec2{1, 1},
+			Offset:    render3d.LightmapVec2{0, 0},
+			Intensity: 1,
+			UV2: render3d.LightmapUV2Doc{
+				Source:      render3d.LightmapUV2Bin,
+				Buffer:      "scenes/cookie_lm.uv2.bin",
+				VertexCount: len(planeMesh.UVs),
+			},
+		}},
+	}
+	sidecarYAML, err := render3d.EncodeLightmapSidecar(sidecar)
+	if err != nil {
+		t.Fatalf("EncodeLightmapSidecar: %v", err)
+	}
+	fsys := fstest.MapFS{
+		"scenes/cookie_lm.scene.yaml":     {Data: []byte(sceneYAML)},
+		"scenes/cookie_lm.lightmaps.yaml": {Data: sidecarYAML},
+		"scenes/cookie_lm.lightmap_0.png": {Data: encodePNGBytes(t, rgbmImg)},
+		"scenes/cookie_lm.uv2.bin":        {Data: uv2Bin},
+		"textures/window.png":             {Data: encodePNGBytes(t, cookieImg)},
+	}
+	built, err := scenemodel.BuildWith(doc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys), scenemodel.BuildOptions{
+		ScenePath: "scenes/cookie_lm.scene.yaml",
+	})
+	if err != nil {
+		t.Fatalf("BuildWith: %v", err)
+	}
+
+	const w, h = 96, 96
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 5.0, Z: 0.01}, math3d.DegToRad(50), 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3{X: 0, Y: 0, Z: -1})
+
+	img := renderSceneCamera(t, built, cam, w, h)
+	proj := func(p math3d.Vec3) color.RGBA {
+		clip := cam.ViewProj().MulVec4(p.Vec4(1))
+		x := int((clip.X/clip.W + 1) * 0.5 * w)
+		y := int((1 - clip.Y/clip.W) * 0.5 * h)
+		return img.RGBAAt(x, y)
+	}
+	center := proj(math3d.Vec3{X: 0, Y: 0, Z: 0})
+	pane := proj(math3d.Vec3{X: 0.9, Y: 0, Z: 0.9})
+	if center.R > 45 {
+		t.Errorf("cookie mullion center on lightmapped floor = %v, want dark (< 45)", center)
+	}
+	if pane.R < 100 {
+		t.Errorf("cookie bright pane on lightmapped floor = %v, want bright (>= 100)", pane)
+	}
 }

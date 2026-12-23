@@ -1010,9 +1010,7 @@ type partDraw struct {
 	tex0     *gpu.Texture
 	tex1     *gpu.Texture
 	texSky   *gpu.Texture
-	lm       *render3d.GPUPBRLightmap
-	// lmDecals is the lit decal lightmap pipelines' render3d.PBRLightmapGroup bind group, which they bind instead of lm's (newLightmapDecalGroup).
-	lmDecals *gpu.BindGroup
+	lm *render3d.GPUPBRLightmap
 	// lmDrawGroup is the extended PBRLightmapGroup bind group binding lightmap, directional lightmap, shadowmask, optional lit decals, and reflection-probe/sky specular IBL (lightmap_shadowmask.go).
 	lmDrawGroup *gpu.BindGroup
 	lmTex0      *gpu.Texture
@@ -1230,8 +1228,6 @@ type Renderer struct {
 	lmDefaultSamp  *render3d.GPUSampler
 	lmPipes        [litPipelineIDs]*gpu.Pipeline
 	lmColoredPipes [litPipelineIDs]*gpu.Pipeline
-	// lmDecalLayout is lmLayout with the decal bindings, which the lightmap pipelines take instead on a renderer with lit decals (ensureLightmapDecalLayout).
-	lmDecalLayout *gpu.BindGroupLayout
 	// lmRuntime holds the extended lightmap scene/draw layouts, bind groups, directional/shadowmask fallbacks, and light-slot mapping (lightmap_shadowmask.go).
 	lmRuntime lmRuntimeState
 	// customDecalLayout is the customDecalGroup layout of the custom materials whose shaders call scene_decals on a renderer with lit decals, customDecalGroup binds the decals for ShadingLit, and customDecalOffGroup binds customDecalOffBuf, which holds none, for the other shadings (customDecalLayoutFor).
@@ -2042,7 +2038,7 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 		}
 		return gt, samp, nil
 	}
-	uploadLMTex := func(lt *LightmapTexture) (*render3d.GPUTexture, *render3d.GPUSampler, error) {
+	uploadLMTexOnly := func(lt *LightmapTexture) (*render3d.GPUTexture, error) {
 		gt, ok := uploadedLM[lt]
 		if !ok {
 			if lt.HDR != nil {
@@ -2061,13 +2057,20 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 					Retained: retained,
 				})
 			} else {
-				return nil, nil, fmt.Errorf("lightmap texture %q has neither image nor HDR data", lt.Name)
+				return nil, fmt.Errorf("lightmap texture %q has neither image nor HDR data", lt.Name)
 			}
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			uploadedLM[lt] = gt
 			keepTexture(gt)
+		}
+		return gt, nil
+	}
+	uploadLMTex := func(lt *LightmapTexture) (*render3d.GPUTexture, *render3d.GPUSampler, error) {
+		gt, err := uploadLMTexOnly(lt)
+		if err != nil {
+			return nil, nil, err
 		}
 		so := lt.Sampler
 		if so == (render3d.SamplerOptions{}) {
@@ -2163,27 +2166,28 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 		}
 		var dirTex *render3d.GPUTexture
 		if p.Lightmap.DirectionalTexture != nil {
-			if dirTex, _, err = uploadLMTex(p.Lightmap.DirectionalTexture); err != nil {
+			if dirTex, err = uploadLMTexOnly(p.Lightmap.DirectionalTexture); err != nil {
 				return fmt.Errorf("scenemodel: object %q directional lightmap texture: %w", d.Object, err)
 			}
 		}
 		var smTex *render3d.GPUTexture
 		if p.Lightmap.ShadowmaskTexture != nil {
-			if smTex, _, err = uploadLMTex(p.Lightmap.ShadowmaskTexture); err != nil {
+			if smTex, err = uploadLMTexOnly(p.Lightmap.ShadowmaskTexture); err != nil {
 				return fmt.Errorf("scenemodel: object %q shadowmask texture: %w", d.Object, err)
 			}
 		}
 		cfg := render3d.PBRLightmap{
-			Model:               d.Node.WorldMatrix(),
-			Lightmap:            lmTex,
-			LightmapSampler:     lmSamp,
-			Encoding:            p.Lightmap.Encoding,
-			Intensity:           p.Lightmap.Intensity,
-			RGBMMaxRange:        p.Lightmap.RGBMMaxRange,
-			UVTransform:         p.Lightmap.UVTransform.Normalized(),
-			DirectionalLightmap: dirTex,
-			Shadowmask:          smTex,
-			ShadowmaskChannels:  r.resolvePartShadowmaskChannels(p.Lightmap),
+			Model:                           d.Node.WorldMatrix(),
+			Lightmap:                        lmTex,
+			LightmapSampler:                 lmSamp,
+			Encoding:                        p.Lightmap.Encoding,
+			Intensity:                       p.Lightmap.Intensity,
+			RGBMMaxRange:                    p.Lightmap.RGBMMaxRange,
+			UVTransform:                     p.Lightmap.UVTransform.Normalized(),
+			DirectionalLightmap:             dirTex,
+			Shadowmask:                      smTex,
+			ShadowmaskChannels:              r.resolvePartShadowmaskChannels(p.Lightmap),
+			DisableDynamicDirectionalShadow: !r.lmRuntime.dirShadowMatchesLM,
 			// The material's own UV transform, apart from the lightmap atlas transform above.
 			TextureUVTransform: p.Material.UVTransform,
 		}
@@ -2218,16 +2222,8 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 	return nil
 }
 
-// releaseHandleLightmaps closes the lightmap meshes, materials, textures, draw bind groups and samplers setupHandleLightmaps made for he.
+// releaseHandleLightmaps closes the lightmap meshes, materials, textures and samplers setupHandleLightmaps made for he.
 func (r *Renderer) releaseHandleLightmaps(he *handleEntry) {
-	for i := range he.parts {
-		pd := &he.parts[i].draw
-		if pd.lmDrawGroup != nil {
-			_ = pd.lmDrawGroup.Close()
-			pd.lmDrawGroup = nil
-			pd.lmTex0, pd.lmTex1, pd.lmTexSky = nil, nil, nil
-		}
-	}
 	for _, m := range he.lmMeshes {
 		_ = m.Close()
 	}
@@ -4589,7 +4585,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 		return errors.New("scenemodel: Prepare on a closed renderer")
 	}
 	r.framePrepared = false
-	_ = r.flushRetiredLightmapBindGroups()
+	r.trimRetiredLightmapBindGroups()
 	if err := lights.Validate(); err != nil {
 		return fmt.Errorf("scenemodel: lights: %w", err)
 	}
@@ -5919,8 +5915,6 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		pass.SetBindGroup(render3d.PBRLightmapMaterialGroup, pr.lmMat.BindGroup())
 		if pr.draw.lmDrawGroup != nil {
 			pass.SetBindGroup(render3d.PBRLightmapGroup, pr.draw.lmDrawGroup)
-		} else if pr.draw.lmDecals != nil {
-			pass.SetBindGroup(render3d.PBRLightmapGroup, pr.draw.lmDecals)
 		} else {
 			pr.draw.lm.Bind(pass)
 		}
@@ -6720,10 +6714,6 @@ func (r *Renderer) Close() error {
 	}
 	if r.lmDefaultSamp != nil {
 		err = errors.Join(err, r.lmDefaultSamp.Close())
-	}
-	if r.lmDecalLayout != nil {
-		err = errors.Join(err, r.lmDecalLayout.Close())
-		r.lmDecalLayout = nil
 	}
 	if r.lmLayout != nil {
 		err = errors.Join(err, r.lmLayout.Close())

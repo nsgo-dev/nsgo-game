@@ -1404,7 +1404,7 @@ lmMesh.Draw(pass)
 
 ### Baking scene lightmaps (`render3d/lightbake` and `game bake lightmaps`)
 
-To bake lightmaps directly from a scene YAML file without a round trip through Blender, mark static geometry with `lightmap: {static: true, texelScale: 1}`, mark lights with `bake: static` (direct + indirect baked), `bake: mixed` (indirect bounce baked into lightmaps + up to 4 static occlusion channels baked into a linear `RGBA8` shadowmask atlas while keeping the light active in real time), `dynamic` (real-time only), or `off` (excluded from bakes), and run:
+To bake lightmaps directly from a scene YAML file without a round trip through Blender, mark static geometry with `lightmap: {static: true, texelScale: 1}`, mark lights with `bake: static` (direct + indirect baked), `bake: mixed` (directional, point, and spot lights only; indirect bounce baked into lightmaps + up to 4 static occlusion channels baked into a linear `RGBA8` shadowmask atlas while keeping the light active in real time), `dynamic` (real-time only), or `off` (excluded from bakes), and run:
 
 ```sh
 go tool game bake lightmaps scenes/level.scene.yaml
