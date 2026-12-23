@@ -1223,6 +1223,10 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 //
 // Unlike Build, BuildObject attaches o's node directly as a child of parent without a wrapper layer node; Built.Objects maps o.ID and each descendant object ID to its node. On any error, BuildObject leaves parent unchanged.
 func BuildObject(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelResolver) (*Built, error) {
+	return buildObjectWithOptions(o, parent, models, BuildOptions{})
+}
+
+func buildObjectWithOptions(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelResolver, opts BuildOptions) (*Built, error) {
 	if parent == nil {
 		return nil, scene3d.ErrNilNode
 	}
@@ -1282,6 +1286,8 @@ func BuildObject(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelRes
 		return nil, linkErr
 	}
 	b := newBuilder(&Built{Nodes3D: nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), models: models}, models)
+	b.physicsLayers = opts.PhysicsLayers
+	b.materialVariants = opts.MaterialVariants
 	b.initCSGIndex(wrapper)
 	var objErr error
 	sceneformat.WalkObjects(wrapper.Layers[0].Objects, func(obj, po *sceneformat.ObjectDoc) bool {

@@ -259,19 +259,25 @@ func worldLayerRow(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], subLeve
 						Style: core.Style{FontSize: 12, Color: colors.Text()},
 						StyleFunc: func() core.Style {
 							sl := info()
-							if !sl.Loaded || !sl.Visible || sl.Locked {
-								return core.Style{Color: colors.Muted()}
+							st := core.Style{}
+							if sl.LoadErr != "" {
+								st.Color = colors.Danger()
+							} else if !sl.Loaded || !sl.Visible || sl.Locked {
+								st.Color = colors.Muted()
 							}
 							if sl.Active {
-								return core.Style{FontWeight: 700}
+								st.FontWeight = 700
 							}
-							return core.Style{}
+							return st
 						},
 					},
 					core.Text{
 						TestID: "world-layers-meta-" + name,
 						ContentFunc: func() string {
 							sl := info()
+							if sl.LoadErr != "" {
+								return sl.LoadErr
+							}
 							meta := subLevelShortFile(sl.File)
 							if sl.EditorOnly {
 								if meta != "" {
@@ -282,6 +288,12 @@ func worldLayerRow(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], subLeve
 							return meta
 						},
 						Style: core.Style{FontSize: 10, Color: colors.Muted()},
+						StyleFunc: func() core.Style {
+							if info().LoadErr != "" {
+								return core.Style{Color: colors.Danger()}
+							}
+							return core.Style{}
+						},
 					},
 				},
 			},

@@ -26,6 +26,9 @@ func (e *Editor) EditObjectDoc(id, label string, fn func(*sceneformat.ObjectDoc)
 	if err := e.checkAgentTouchLock(id); err != nil {
 		return err
 	}
+	if err := e.checkSubLevelLock(id); err != nil {
+		return err
+	}
 	if fn == nil {
 		return nil
 	}
@@ -48,18 +51,28 @@ func (e *Editor) EditObjectDoc(id, label string, fn func(*sceneformat.ObjectDoc)
 	if reflect.DeepEqual(before, after) {
 		return nil
 	}
-	prevVersion := e.Doc.Version
+	ownerDoc := e.findObjectOwnerDoc(id)
+	if ownerDoc == nil {
+		ownerDoc = e.Doc
+	}
+	prevVersion := ownerDoc.Version
 	nextVersion := prevVersion
 	if nextVersion < sceneformat.CurrentVersion && (usesScene3DFeatures(&after) || hasFur(&after) || hasParticles(&after) || drawsModel(&after) || hasOccluder(&after)) {
 		nextVersion = sceneformat.CurrentVersion
 	}
-	candidate := e.Doc.Clone()
+	candidate := ownerDoc.Clone()
 	if loc := locateObject(candidate, id); loc.obj != nil {
 		*loc.obj = after.Clone()
 	}
 	candidate.Version = nextVersion
-	if _, err := e.checkCandidateScene(candidate); err != nil {
-		return fmt.Errorf("editor: %s: %w", label, err)
+	if ownerDoc == e.Doc {
+		if _, err := e.checkCandidateScene(candidate); err != nil {
+			return fmt.Errorf("editor: %s: %w", label, err)
+		}
+	} else {
+		if err := sceneformat.Validate(candidate); err != nil {
+			return fmt.Errorf("editor: %s: %w", label, err)
+		}
 	}
 	cmd := &editObjectDocCmd{
 		ed:          e,
@@ -195,7 +208,9 @@ func (c *editObjectDocCmd) Label() string { return c.label }
 func (c *editObjectDocCmd) Do() {
 	if obj, _, _ := c.ed.FindObject(c.id); obj != nil {
 		*obj = c.after.Clone()
-		c.ed.Doc.Version = c.nextVersion
+		if owner := c.ed.findObjectOwnerDoc(c.id); owner != nil {
+			owner.Version = c.nextVersion
+		}
 		c.ed.Status = c.label
 	}
 }
@@ -203,7 +218,9 @@ func (c *editObjectDocCmd) Do() {
 func (c *editObjectDocCmd) Undo() {
 	if obj, _, _ := c.ed.FindObject(c.id); obj != nil {
 		*obj = c.before.Clone()
-		c.ed.Doc.Version = c.prevVersion
+		if owner := c.ed.findObjectOwnerDoc(c.id); owner != nil {
+			owner.Version = c.prevVersion
+		}
 		c.ed.Status = "Undo " + c.label
 	}
 }

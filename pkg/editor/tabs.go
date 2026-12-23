@@ -690,7 +690,7 @@ func (e *Editor) SaveTab(index int) error {
 	}
 
 	t := e.tabs[index]
-	if _, err := e.saveDirtySubLevelsIn(t.subLevels); err != nil {
+	if _, err := e.saveDirtySubLevelsIn(t.subLevels, t.filePath); err != nil {
 		return err
 	}
 	if !e.tabDirtyAt(index) && (t.onSave != nil || t.filePath == "" || fileExists(t.filePath)) {

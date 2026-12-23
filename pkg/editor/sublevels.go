@@ -105,15 +105,22 @@ func (e *Editor) hasSubLevels() bool {
 }
 
 func (e *Editor) subLevelPathToAbs(rel string) string {
+	if e == nil {
+		return ""
+	}
+	return e.subLevelPathToAbsFor(rel, e.FilePath)
+}
+
+func (e *Editor) subLevelPathToAbsFor(rel, scenePath string) string {
 	if e == nil || rel == "" {
 		return ""
 	}
 	if abs, err := e.projectFile(rel); err == nil {
 		return abs
 	}
-	if e.FilePath != "" {
+	if scenePath != "" {
 		// Standalone scene opened without a game.yaml project: resolve relative to the scene's directory or parent if rel already includes the scene's directory.
-		sceneDir := filepath.Dir(e.FilePath)
+		sceneDir := filepath.Dir(scenePath)
 		cand := filepath.Join(sceneDir, filepath.FromSlash(rel))
 		if _, err := os.Stat(cand); err == nil {
 			return cand
@@ -139,9 +146,10 @@ func (e *Editor) loadSubLevelEntry(sl *subLevelEntry) {
 	if sl.absPath != "" {
 		data, err := os.ReadFile(sl.absPath)
 		if err == nil {
+			// Parse standalone sub-levels without Components so cross-sublevel
+			// FieldObject references defer validation to the composed scene.
 			doc, perr := sceneformat.ParseWith(data, sceneformat.ParseOptions{
 				File:          sl.file,
-				Components:    e.components,
 				PhysicsLayers: e.PhysicsLayers(),
 			})
 			if perr != nil {
@@ -225,7 +233,7 @@ func (e *Editor) syncSubLevels() {
 				if entry.absPath == "" {
 					entry.absPath = e.subLevelPathToAbs(dl.File)
 				}
-				if entry.loaded && entry.doc == nil {
+				if entry.doc == nil {
 					e.loadSubLevelEntry(entry)
 				}
 			}
@@ -241,9 +249,10 @@ func (e *Editor) syncSubLevels() {
 				loaded:     dl.EffectiveState() != sceneformat.DataLayerUnloaded,
 				visible:    true,
 			}
-			if entry.loaded {
-				e.loadSubLevelEntry(entry)
-			}
+			// Always parse the sub-level document even when initially unloaded
+			// so liveResolver can validate cross-sublevel connections and
+			// subLevelHoldsID prevents ID collisions against unloaded files.
+			e.loadSubLevelEntry(entry)
 		}
 		next.order = append(next.order, dl.Name)
 		next.byName[dl.Name] = entry
@@ -442,14 +451,67 @@ func (e *Editor) subLevelDocForFile(relPath string) (*sceneformat.SceneDoc, bool
 	if sl == nil {
 		return nil, false
 	}
-	if !sl.loaded || sl.doc == nil {
+	if sl.doc != nil {
+		return sl.doc, true
+	}
+	if !sl.loaded {
 		ver := sceneformat.CurrentVersion
 		if e.Doc != nil && e.Doc.Version > 0 {
 			ver = e.Doc.Version
 		}
 		return &sceneformat.SceneDoc{Version: ver}, true
 	}
-	return sl.doc, true
+	return nil, false
+}
+
+// docForEditorBuild returns a copy of doc whose DataLayerDoc.State values
+// reflect the editor's current per-sub-level loaded/unloaded toggles so
+// BuiltScene and scenemodel.Build honor editor load state while keeping
+// cross-sublevel connections valid during Resolve.
+func (e *Editor) docForEditorBuild(doc *sceneformat.SceneDoc) *sceneformat.SceneDoc {
+	if e == nil || doc == nil || !e.hasSubLevels() || len(doc.DataLayers) == 0 {
+		return doc
+	}
+	needsOverride := false
+	for i := range doc.DataLayers {
+		dl := &doc.DataLayers[i]
+		if dl.File == "" {
+			continue
+		}
+		sl := e.subLevels.byName[dl.Name]
+		if sl == nil {
+			continue
+		}
+		eff := dl.EffectiveState()
+		if !sl.loaded && eff != sceneformat.DataLayerUnloaded {
+			needsOverride = true
+			break
+		}
+		if sl.loaded && eff == sceneformat.DataLayerUnloaded {
+			needsOverride = true
+			break
+		}
+	}
+	if !needsOverride {
+		return doc
+	}
+	cloned := doc.Clone()
+	for i := range cloned.DataLayers {
+		dl := &cloned.DataLayers[i]
+		if dl.File == "" {
+			continue
+		}
+		sl := e.subLevels.byName[dl.Name]
+		if sl == nil {
+			continue
+		}
+		if !sl.loaded {
+			dl.State = sceneformat.DataLayerUnloaded
+		} else if dl.EffectiveState() == sceneformat.DataLayerUnloaded {
+			dl.State = sceneformat.DataLayerActive
+		}
+	}
+	return cloned
 }
 
 func (e *Editor) locateSubLevelObject(id string) (*subLevelEntry, objectLoc, string) {
@@ -481,6 +543,38 @@ func (e *Editor) findObjectWithLayer(id string) (*sceneformat.ObjectDoc, string)
 		return loc.obj, layerName
 	}
 	return nil, ""
+}
+
+// findObjectOwnerDoc returns e.Doc when id lives in the persistent root scene,
+// or the owning loaded sub-level's *sceneformat.SceneDoc, or nil when not found.
+func (e *Editor) findObjectOwnerDoc(id string) *sceneformat.SceneDoc {
+	if e == nil || id == "" {
+		return nil
+	}
+	if locateObject(e.Doc, id).obj != nil {
+		return e.Doc
+	}
+	if sl, loc, _ := e.locateSubLevelObject(id); sl != nil && loc.obj != nil {
+		return sl.doc
+	}
+	return nil
+}
+
+// objectPathAny returns the ancestor path (root-first, ending with id) inside
+// whichever document (persistent root or loaded sub-level) owns id.
+func (e *Editor) objectPathAny(id string) []*sceneformat.ObjectDoc {
+	owner := e.findObjectOwnerDoc(id)
+	if owner == nil {
+		return nil
+	}
+	return objectPath(owner, id)
+}
+
+func (e *Editor) checkSubLevelLock(id string) error {
+	if e.objectSubLevelLocked(id) {
+		return fmt.Errorf("editor: object %q belongs to a locked sub-level", id)
+	}
+	return nil
 }
 
 func (e *Editor) subLevelHoldsID(id string) bool {
@@ -610,10 +704,19 @@ func (e *Editor) SaveDirtySubLevels() (int, error) {
 	if e == nil || e.subLevels == nil {
 		return 0, nil
 	}
-	return e.saveDirtySubLevelsIn(e.subLevels)
+	n, err := e.saveDirtySubLevelsIn(e.subLevels, e.FilePath)
+	if err != nil {
+		return n, err
+	}
+	if n > 0 {
+		e.RefreshChangesCount()
+		e.recordSaveSucceeded()
+		e.notify()
+	}
+	return n, nil
 }
 
-func (e *Editor) saveDirtySubLevelsIn(w *subLevelWorkspace) (int, error) {
+func (e *Editor) saveDirtySubLevelsIn(w *subLevelWorkspace, scenePath string) (int, error) {
 	if e == nil || w == nil {
 		return 0, nil
 	}
@@ -624,7 +727,7 @@ func (e *Editor) saveDirtySubLevelsIn(w *subLevelWorkspace) (int, error) {
 			continue
 		}
 		if sl.absPath == "" {
-			sl.absPath = e.subLevelPathToAbs(sl.file)
+			sl.absPath = e.subLevelPathToAbsFor(sl.file, scenePath)
 		}
 		if sl.absPath == "" {
 			return savedCount, fmt.Errorf("editor: sub-level %q (%q) has no file path to save to", name, sl.file)
@@ -957,15 +1060,15 @@ func insertSubLevelObjectIntoDoc(doc *sceneformat.SceneDoc, layerName, parentID 
 }
 
 type subLevelMoveItem struct {
-	objID            string
-	fromSubLevel     string
-	fromLayer        string
-	fromParent       string
-	fromIndex        int
-	toLayer          string
-	obj              sceneformat.ObjectDoc
-	createdToLayer   bool
-	removedFromLayer bool
+	objID          string
+	fromSubLevel   string
+	fromLayer      string
+	fromParent     string
+	fromIndex      int
+	toLayer        string
+	origObj        sceneformat.ObjectDoc
+	movedObj       sceneformat.ObjectDoc
+	createdToLayer bool
 }
 
 type moveObjectsSubLevelCmd struct {
@@ -991,7 +1094,7 @@ func (c *moveObjectsSubLevelCmd) Do() {
 			continue
 		}
 		removeSubLevelObjectFromDoc(src, it.fromLayer, it.fromParent, it.objID)
-		it.createdToLayer = insertSubLevelObjectIntoDoc(dst, it.toLayer, "", -1, cloneObjectDoc(it.obj))
+		it.createdToLayer = insertSubLevelObjectIntoDoc(dst, it.toLayer, "", -1, cloneObjectDoc(it.movedObj))
 	}
 	if c.ed.subLevels != nil {
 		c.ed.subLevels.version++
@@ -1018,7 +1121,7 @@ func (c *moveObjectsSubLevelCmd) Undo() {
 			}
 		}
 		if src := c.ed.subLevelDocUnchecked(it.fromSubLevel); src != nil {
-			insertSubLevelObjectIntoDoc(src, it.fromLayer, it.fromParent, it.fromIndex, cloneObjectDoc(it.obj))
+			insertSubLevelObjectIntoDoc(src, it.fromLayer, it.fromParent, it.fromIndex, cloneObjectDoc(it.origObj))
 		}
 	}
 	if c.ed.subLevels != nil {
@@ -1091,6 +1194,8 @@ func (e *Editor) MoveObjectsToSubLevel(ids []string, targetSubLevel string) erro
 			continue
 		}
 		// Skip objects whose ancestor is already included in uniqueIDs so subtrees move intact once.
+		origObj := cloneObjectDoc(*loc.obj)
+		movedObj := cloneObjectDoc(*loc.obj)
 		if loc.parent != nil {
 			srcDoc := e.subLevelDocUnchecked(fromSub)
 			ancPath := objectPath(srcDoc, id)
@@ -1104,6 +1209,14 @@ func (e *Editor) MoveObjectsToSubLevel(ids []string, targetSubLevel string) erro
 			if ancSelected {
 				continue
 			}
+			// Bake parent world transform into the moved top-level copy so it keeps its world position.
+			if len(ancPath) > 1 {
+				kept, err := keepWorldTransform(ancPath[:len(ancPath)-1], nil, loc.obj)
+				if err != nil {
+					return fmt.Errorf("editor: cannot move child object %q to sub-level: %w", id, err)
+				}
+				kept.apply(&movedObj)
+			}
 		}
 		parentID := ""
 		if loc.parent != nil {
@@ -1116,7 +1229,8 @@ func (e *Editor) MoveObjectsToSubLevel(ids []string, targetSubLevel string) erro
 			fromParent:   parentID,
 			fromIndex:    loc.index,
 			toLayer:      layerName,
-			obj:          cloneObjectDoc(*loc.obj),
+			origObj:      origObj,
+			movedObj:     movedObj,
 		})
 	}
 	if len(items) == 0 {

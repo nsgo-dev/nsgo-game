@@ -476,7 +476,7 @@ func (e *Editor) pickNavRegionHandle2D(x, y float32) (GizmoHandle2D, int) {
 }
 
 func (e *Editor) beginNavRegionDrag2D(h GizmoHandle2D, idx int, x, y float32) GizmoHandle2D {
-	obj, li, _ := e.FindObject(e.SelectedID)
+	obj, lname := e.findObjectWithLayer(e.SelectedID)
 	if obj == nil || e.viewportFrozen(e.SelectedID) {
 		return Handle2DNone
 	}
@@ -488,12 +488,12 @@ func (e *Editor) beginNavRegionDrag2D(h GizmoHandle2D, idx int, x, y float32) Gi
 	if !ok {
 		return Handle2DNone
 	}
-	path := objectPath(e.Doc, e.SelectedID)
+	path := e.objectPathAny(e.SelectedID)
 	toLocal, ok := chain2(path).invert()
 	if !ok {
 		return Handle2DNone
 	}
-	space, px, py := e.layerSpaceAndParallax(e.Doc.Layers[li].Name)
+	space, px, py := e.layerSpaceAndParallax(lname)
 	lx, ly := e.canvasToLayerFor(space, px, py, x, y)
 	gx, gy := toLocal.apply(float64(lx), float64(ly))
 

@@ -26,6 +26,9 @@ func (e *Editor) SetProperty(objectID, key string, value any) error {
 	if err := e.checkAgentTouchLock(objectID); err != nil {
 		return err
 	}
+	if err := e.checkSubLevelLock(objectID); err != nil {
+		return err
+	}
 	if err := e.checkObjectNotPausedByPlan(objectID); err != nil {
 		return err
 	}
@@ -74,6 +77,9 @@ func (e *Editor) DeleteProperty(objectID, key string) error {
 	if err := e.checkAgentTouchLock(objectID); err != nil {
 		return err
 	}
+	if err := e.checkSubLevelLock(objectID); err != nil {
+		return err
+	}
 	if err := e.checkObjectNotPausedByPlan(objectID); err != nil {
 		return err
 	}
@@ -113,6 +119,9 @@ func (e *Editor) SetComponentField(objectID, componentName, field string, value 
 		return ErrPlaying
 	}
 	if err := e.checkAgentTouchLock(objectID); err != nil {
+		return err
+	}
+	if err := e.checkSubLevelLock(objectID); err != nil {
 		return err
 	}
 	if err := e.checkObjectNotPausedByPlan(objectID); err != nil {

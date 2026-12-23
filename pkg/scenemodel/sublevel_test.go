@@ -178,3 +178,160 @@ func TestBuiltSetDataLayerParentInheritance(t *testing.T) {
 		t.Fatal("child prop should be unloaded when parent data layer is unloaded")
 	}
 }
+
+func TestBuiltSubLevelRemapsMeshMaterialIDsAndCountsWithoutLeaking(t *testing.T) {
+	fsys := fstest.MapFS{
+		"levels/extra.layer.yaml": {Data: []byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: crate_a
+        mesh: box
+        x: 2
+      - id: crate_b
+        mesh: sphere
+        x: 4
+`)},
+	}
+	rootDoc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		DataLayers: []sceneformat.DataLayerDoc{
+			{Name: "extra", State: sceneformat.DataLayerUnloaded, File: "levels/extra.layer.yaml"},
+		},
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "world",
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "base_box", Mesh: sceneformat.MeshBox},
+				},
+			},
+		},
+	}
+
+	built, err := scenemodel.BuildWith(rootDoc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys), scenemodel.BuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildWith: %v", err)
+	}
+	baseMeshes, baseMats := built.Meshes, built.Materials
+	if baseMeshes != 1 || baseMats != 1 {
+		t.Fatalf("initial counts = (%d, %d), want (1, 1)", baseMeshes, baseMats)
+	}
+
+	for cycle := range 3 {
+		if err := built.SetDataLayer("extra", sceneformat.DataLayerActive); err != nil {
+			t.Fatalf("cycle %d load: %v", cycle, err)
+		}
+		seenMesh := make(map[uint32]string)
+		seenMat := make(map[uint32]string)
+		for _, d := range built.Drawables {
+			for _, p := range d.Parts {
+				if prev, dup := seenMesh[p.MeshID]; dup && prev != d.Object {
+					t.Fatalf("cycle %d: MeshID %d collided between %q and %q", cycle, p.MeshID, prev, d.Object)
+				}
+				seenMesh[p.MeshID] = d.Object
+				if prev, dup := seenMat[p.MaterialID]; dup && prev != d.Object {
+					t.Fatalf("cycle %d: MaterialID %d collided between %q and %q", cycle, p.MaterialID, prev, d.Object)
+				}
+				seenMat[p.MaterialID] = d.Object
+			}
+		}
+		if built.Meshes != len(seenMesh) || built.Materials != len(seenMat) {
+			t.Fatalf("cycle %d: counts (%d,%d) != distinct (%d,%d)", cycle, built.Meshes, built.Materials, len(seenMesh), len(seenMat))
+		}
+		if err := built.SetDataLayer("extra", sceneformat.DataLayerUnloaded); err != nil {
+			t.Fatalf("cycle %d unload: %v", cycle, err)
+		}
+		if built.Meshes != baseMeshes || built.Materials != baseMats {
+			t.Fatalf("cycle %d after unload: counts = (%d, %d), want (%d, %d)", cycle, built.Meshes, built.Materials, baseMeshes, baseMats)
+		}
+	}
+}
+
+func TestBuiltWithCombinesFileDataLayerWithInheritsAndObjectScene(t *testing.T) {
+	fsys := fstest.MapFS{
+		"levels/base.scene.yaml": {Data: []byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: base_floor
+        mesh: box
+`)},
+		"prefabs/pillar.scene.yaml": {Data: []byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: shaft
+        mesh: cylinder
+`)},
+		"levels/decor.layer.yaml": {Data: []byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: lantern
+        mesh: sphere
+`)},
+	}
+	rootDoc := &sceneformat.SceneDoc{
+		Version:  sceneformat.CurrentVersion,
+		Inherits: "levels/base.scene.yaml",
+		DataLayers: []sceneformat.DataLayerDoc{
+			{Name: "decor", State: sceneformat.DataLayerActive, File: "levels/decor.layer.yaml"},
+		},
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "world",
+				Objects: []sceneformat.ObjectDoc{
+					{ID: "pillar_1", Scene: "prefabs/pillar.scene.yaml"},
+				},
+			},
+		},
+	}
+	built, err := scenemodel.BuildWith(rootDoc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys), scenemodel.BuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildWith combined Inherits + ObjectDoc.Scene + DataLayer.File: %v", err)
+	}
+	for _, id := range []string{"base_floor", "pillar_1/shaft", "lantern"} {
+		if built.Objects[id] == nil {
+			t.Fatalf("expected %q in Built.Objects", id)
+		}
+	}
+}
+
+func TestBuiltSetDataLayerRestoresStateOnReconcileError(t *testing.T) {
+	fsys := fstest.MapFS{
+		"levels/broken.layer.yaml": {Data: []byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: bad_model
+        model: models/does_not_exist.glb
+`)},
+	}
+	rootDoc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		DataLayers: []sceneformat.DataLayerDoc{
+			{Name: "broken", State: sceneformat.DataLayerUnloaded, File: "levels/broken.layer.yaml"},
+		},
+		Layers: []sceneformat.LayerDoc{{Name: "world"}},
+	}
+	built, err := scenemodel.BuildWith(rootDoc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys), scenemodel.BuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildWith: %v", err)
+	}
+	if err := built.SetDataLayer("broken", sceneformat.DataLayerActive); err == nil {
+		t.Fatal("expected error loading missing model in sub-level")
+	}
+	if got := built.DataLayerState("broken"); got != sceneformat.DataLayerUnloaded {
+		t.Fatalf("DataLayerState after failed SetDataLayer = %q, want unloaded", got)
+	}
+	// Retry must not hit the early-return no-op.
+	if err := built.SetDataLayer("broken", sceneformat.DataLayerActive); err == nil {
+		t.Fatal("expected retry SetDataLayer to return error again")
+	}
+	if err := built.ApplyDataLayerStates(map[string]sceneformat.DataLayerState{"broken": sceneformat.DataLayerActive}); err == nil {
+		t.Fatal("expected ApplyDataLayerStates to return error")
+	}
+	if got := built.DataLayerState("broken"); got != sceneformat.DataLayerUnloaded {
+		t.Fatalf("DataLayerState after failed ApplyDataLayerStates = %q, want unloaded", got)
+	}
+}

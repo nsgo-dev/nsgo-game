@@ -831,7 +831,7 @@ type Editor struct {
 	particles3DStepRev   uint64
 	particles3DOpenGen   uint64
 	particles3DConfigRev uint64
-	sceneEmitterStop   func()
+	sceneEmitterStop     func()
 	// rig holds the open 2D skeletal rig edited by the Rig Editor panel, or nil when closed.
 	rig *rigState
 	// rigStepRev records the revision emitted by a pure StepRig playback tick so unsavedMemo skips full YAML re-encoding at 60 Hz.
@@ -1285,32 +1285,32 @@ func New(doc *sceneformat.SceneDoc, resolver sceneformat.AssetResolver) (*Editor
 		return nil, err
 	}
 	ed := &Editor{
-		Doc:                 doc,
-		Resolver:            resolver,
-		Prefabs:             make(map[string]Prefab),
-		Tool:                ToolSelect,
-		ViewMode:            ViewMode2D,
-		GizmoMode:           Gizmo3DTranslate,
-		Camera3D:            DefaultOrbitCamera3D(),
-		ActiveTileID:        1,
-		randomSeed:          1,
-		Status:              "Ready",
-		ShowPhysicsDebug:    true,
-		ShowLightingPreview: true,
-		ShowNavMesh2D:       true,
-		ShowNavMesh3D:       true,
-		navMesh3D:           navMesh3DState{config: DefaultNavMeshBakeConfig()},
-		ShowLODOverlay:      true,
-		ShowOccluders:       true,
-		ShowRenderStats:     true,
-		RotationSnapDeg:     defaultRotationStepDeg,
-		ScaleSnapStep:       defaultScaleStep,
+		Doc:                   doc,
+		Resolver:              resolver,
+		Prefabs:               make(map[string]Prefab),
+		Tool:                  ToolSelect,
+		ViewMode:              ViewMode2D,
+		GizmoMode:             Gizmo3DTranslate,
+		Camera3D:              DefaultOrbitCamera3D(),
+		ActiveTileID:          1,
+		randomSeed:            1,
+		Status:                "Ready",
+		ShowPhysicsDebug:      true,
+		ShowLightingPreview:   true,
+		ShowNavMesh2D:         true,
+		ShowNavMesh3D:         true,
+		navMesh3D:             navMesh3DState{config: DefaultNavMeshBakeConfig()},
+		ShowLODOverlay:        true,
+		ShowOccluders:         true,
+		ShowRenderStats:       true,
+		RotationSnapDeg:       defaultRotationStepDeg,
+		ScaleSnapStep:         defaultScaleStep,
 		terrainBrush:          DefaultTerrainBrush(),
 		scatter3D:             scatter3DState{brush: DefaultScatterBrush3D()},
 		LightmapTexelTarget3D: DefaultLightmapTexelTarget3D,
-		selKey:              clipKeyRef{-1, -1},
-		cutscene:            cutsceneEditorState{selTrack: -1, selClip: -1, selMarker: -1, fcurveTrackIdx: -1, fcurveClipIdx: -1},
-		listeners:           make(map[uint64]func()),
+		selKey:                clipKeyRef{-1, -1},
+		cutscene:              cutsceneEditorState{selTrack: -1, selClip: -1, selMarker: -1, fcurveTrackIdx: -1, fcurveClipIdx: -1},
+		listeners:             make(map[uint64]func()),
 		output: outputPanelState{
 			open:       false,
 			lastStatus: "Ready",
@@ -1500,6 +1500,9 @@ func (e *Editor) afterMutate() {
 	e.syncAgentTurnAfterMutate()
 	e.syncReviewAfterMutate()
 	e.syncSubLevels()
+	if e.subLevels != nil {
+		e.subLevels.version++
+	}
 	e.Rebuild()
 	// Ensure SelectedID and selectedIDs still point to existing local, instanced, or inherited objects.
 	e.pruneSelection()
@@ -1549,14 +1552,15 @@ func (e *Editor) Rebuild() {
 	}
 	e.syncProjectAssets()
 	resolver := e.liveResolver()
-	built, err := e.buildSceneForEdit(e.Doc, resolver)
+	buildDoc := e.docForEditorBuild(e.Doc)
+	built, err := e.buildSceneForEdit(buildDoc, resolver)
 	if err != nil {
 		e.BuildErr = err
 		// When a scene fails to build solely because of a broken connection (for example an
 		// object renamed in an unsaved base/instanced scene), keep rendering the live scene
 		// objects so the viewport draws the Spec Problem overlay directly on them.
-		if len(e.Doc.Connections) > 0 {
-			noConns := e.Doc.Clone()
+		if len(buildDoc.Connections) > 0 {
+			noConns := buildDoc.Clone()
 			noConns.Connections = nil
 			if fallback, ferr := e.buildSceneForEdit(noConns, resolver); ferr == nil {
 				fallback.DrawAllTiles = true
@@ -2782,6 +2786,9 @@ func (e *Editor) MoveObject(id string, x, y float32) error {
 	if err := e.checkAgentTouchLock(id); err != nil {
 		return err
 	}
+	if err := e.checkSubLevelLock(id); err != nil {
+		return err
+	}
 	if e.IsObjectPausedByPlan(id) {
 		return fmt.Errorf("editor: manual edits to %q are paused while the agent runs its plan", id)
 	}
@@ -2826,6 +2833,9 @@ func (e *Editor) RotateObject(id string, radians float32) error {
 	if err := e.checkAgentTouchLock(id); err != nil {
 		return err
 	}
+	if err := e.checkSubLevelLock(id); err != nil {
+		return err
+	}
 	if !isFiniteFloat32(radians) {
 		return errors.New("editor: rotation must be finite")
 	}
@@ -2864,6 +2874,9 @@ func (e *Editor) ScaleObject(id string, sx, sy float32) error {
 		return ErrPlaying
 	}
 	if err := e.checkAgentTouchLock(id); err != nil {
+		return err
+	}
+	if err := e.checkSubLevelLock(id); err != nil {
 		return err
 	}
 	if !isFiniteFloat32(sx) || !isFiniteFloat32(sy) {
@@ -2910,6 +2923,9 @@ func (e *Editor) SetObjectAlpha(id string, alpha float32) error {
 	if err := e.checkAgentTouchLock(id); err != nil {
 		return err
 	}
+	if err := e.checkSubLevelLock(id); err != nil {
+		return err
+	}
 	if err := e.checkObjectNotPausedByPlan(id); err != nil {
 		return err
 	}
@@ -2950,6 +2966,9 @@ func (e *Editor) SetObjectZ(id string, z int) error {
 	if err := e.checkAgentTouchLock(id); err != nil {
 		return err
 	}
+	if err := e.checkSubLevelLock(id); err != nil {
+		return err
+	}
 	if err := e.checkObjectNotPausedByPlan(id); err != nil {
 		return err
 	}
@@ -2985,6 +3004,9 @@ func (e *Editor) SetObjectName(id, name string) error {
 		return ErrPlaying
 	}
 	if err := e.checkAgentTouchLock(id); err != nil {
+		return err
+	}
+	if err := e.checkSubLevelLock(id); err != nil {
 		return err
 	}
 	if err := e.checkObjectNotPausedByPlan(id); err != nil {
@@ -3080,6 +3102,9 @@ func (e *Editor) MoveObject3D(id string, x, y, posZ float32) error {
 	if err := e.checkAgentTouchLock(id); err != nil {
 		return err
 	}
+	if err := e.checkSubLevelLock(id); err != nil {
+		return err
+	}
 	if !isFiniteFloat32(x) || !isFiniteFloat32(y) || !isFiniteFloat32(posZ) {
 		return errors.New("editor: 3D position must be finite")
 	}
@@ -3125,6 +3150,9 @@ func (e *Editor) RotateObject3D(id string, rotX, rotY, rotZ float32) error {
 	if err := e.checkAgentTouchLock(id); err != nil {
 		return err
 	}
+	if err := e.checkSubLevelLock(id); err != nil {
+		return err
+	}
 	if !isFiniteFloat32(rotX) || !isFiniteFloat32(rotY) || !isFiniteFloat32(rotZ) {
 		return errors.New("editor: 3D rotation must be finite")
 	}
@@ -3168,6 +3196,9 @@ func (e *Editor) ScaleObject3D(id string, sx, sy, sz float32) error {
 		return ErrPlaying
 	}
 	if err := e.checkAgentTouchLock(id); err != nil {
+		return err
+	}
+	if err := e.checkSubLevelLock(id); err != nil {
 		return err
 	}
 	if !isFiniteFloat32(sx) || !isFiniteFloat32(sy) || !isFiniteFloat32(sz) {
@@ -3220,6 +3251,9 @@ func (e *Editor) SetObjectDepth(id string, depth float32) error {
 	if err := e.checkAgentTouchLock(id); err != nil {
 		return err
 	}
+	if err := e.checkSubLevelLock(id); err != nil {
+		return err
+	}
 	if !isFiniteFloat32(depth) || depth < 0 {
 		return fmt.Errorf("editor: depth %v must be finite and non-negative", depth)
 	}
@@ -3254,6 +3288,9 @@ func (e *Editor) SetObjectMesh(id, mesh string) error {
 		return ErrPlaying
 	}
 	if err := e.checkAgentTouchLock(id); err != nil {
+		return err
+	}
+	if err := e.checkSubLevelLock(id); err != nil {
 		return err
 	}
 	if mesh != "" && !slices.Contains(sceneformat.MeshPrimitives(), mesh) {
