@@ -2,6 +2,7 @@ package sceneformat
 
 import (
 	"fmt"
+	"maps"
 	"math"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/camera"
@@ -283,6 +284,11 @@ func confinerHullPoints3D(vcamID string, co *ObjectDoc, world math3d.Transform, 
 		}
 		if shapes, _ := res["shapes"].([]map[string]any); len(shapes) > 0 {
 			continue
+		}
+		if decompose, _ := res["decompose"].(bool); decompose {
+			// The confiner is one convex volume: hull the whole mesh rather than its convex decomposition, whose compound shape has no single hull.
+			res = maps.Clone(res)
+			res["decompose"] = false
 		}
 		absScale := func(v float32) float32 {
 			if a := float32(math.Abs(float64(v))); a > 0 {

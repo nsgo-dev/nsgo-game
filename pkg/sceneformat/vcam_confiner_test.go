@@ -321,6 +321,16 @@ layers:
         components:
           trigger3d:
             shape: convex
+      - id: silo_parts
+        mesh: cylinder
+        visible: false
+        scaleX: 10
+        scaleY: 4
+        scaleZ: 10
+        components:
+          collider3d:
+            shape: convex
+            decompose: true
       - id: wedge_cam
         x: 8
         y: 2
@@ -341,6 +351,16 @@ layers:
             kind: fixed
             priority: 5
             confiner: silo
+      - id: silo_parts_cam
+        x: 5
+        y: 0
+        posZ: 5
+        components:
+          vcam:
+            version: 1
+            kind: fixed
+            priority: 1
+            confiner: silo_parts
 `
 	doc, err := sceneformat.Parse([]byte(src))
 	if err != nil {
@@ -350,7 +370,7 @@ layers:
 	if err != nil {
 		t.Fatalf("BuildVCamDirector: %v", err)
 	}
-	for _, id := range []string{"wedge_cam", "silo_cam"} {
+	for _, id := range []string{"wedge_cam", "silo_cam", "silo_parts_cam"} {
 		if c := sys.VCams[id].Confiner; c == nil || c.Kind != camera.ConfinerConvex {
 			t.Fatalf("%s Confiner = %+v, want a convex hull", id, c)
 		}
