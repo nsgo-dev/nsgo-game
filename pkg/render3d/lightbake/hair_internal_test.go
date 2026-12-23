@@ -560,7 +560,8 @@ func TestHairDeterminism(t *testing.T) {
 		"glass": func(o *CameraRenderOptions) {
 			o.TransmissiveShadows, o.Caustics = true, &CausticsOptions{Photons: 5000}
 		},
-		"skin": func(o *CameraRenderOptions) { o.RandomWalkSubsurface = &RandomWalkSubsurfaceOptions{} },
+		"skin":   func(o *CameraRenderOptions) { o.RandomWalkSubsurface = &RandomWalkSubsurfaceOptions{} },
+		"guided": func(o *CameraRenderOptions) { o.PathGuiding = &PathGuidingOptions{always: true} },
 		"lens": func(o *CameraRenderOptions) {
 			dof := render3d.DepthOfFieldConfigFromCamera(cornerCamera(), 3, 0.5, 6)
 			o.DepthOfField, o.Filter = &dof, PixelFilterGaussian
