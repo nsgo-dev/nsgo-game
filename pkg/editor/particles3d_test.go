@@ -18,48 +18,47 @@ import (
 )
 
 func fullFeaturedEmitter3DConfig() particles.Emitter3DConfig {
+	// The top-level emitter simulates on the CPU because a top-level gpu definition refuses CPU-only fields (colliders, trails, sub-emitters...); the nested sub-emitter carries the gpu simulation fields instead, which a nested definition may set because it always runs on the CPU.
 	return particles.Emitter3DConfig{
-		Simulation:           particles.SimulationGPU,
-		FallbackMaxParticles: 512,
-		Position:             math3d.Vec3{X: 1, Y: 2, Z: -0.5},
-		Direction:            math3d.Vec3{X: 0, Y: 1, Z: 0},
-		DirectionMode:        particles.DirectionModeShapeNormal,
-		Spherize:             0.35,
-		RandomizeDirection:   0.15,
-		Up:                   math3d.Vec3{X: 0, Y: 0, Z: 1},
-		Rotation:             math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.5).Norm(),
-		Space:                particles.SpaceLocal,
+		Position:           math3d.Vec3{X: 1, Y: 2, Z: -0.5},
+		Direction:          math3d.Vec3{X: 0, Y: 1, Z: 0},
+		DirectionMode:      particles.DirectionModeShapeNormal,
+		Spherize:           0.35,
+		RandomizeDirection: 0.15,
+		Up:                 math3d.Vec3{X: 0, Y: 0, Z: 1},
+		Rotation:           math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.5).Norm(),
+		Space:              particles.SpaceLocal,
 		Shape: particles.Cone(0.8, 0.45).
 			Length(1.6).
 			EmitSurface().
 			Arc(3.14).
 			WithOffset(math3d.Vec3{X: 0.1, Y: 0.2, Z: 0.3}).
 			WithScale(math3d.Vec3{X: 1.2, Y: 1.0, Z: 1.2}),
-		Billboard:         particles.BillboardStretched,
-		Blend:             particles.BlendAdditive,
-		StretchFactor:     0.12,
-		Axis:              math3d.Vec3{X: 0, Y: 1, Z: 0},
-		Rate:              48,
-		RateCurve:         particles.FloatCurve{{T: 0, Value: 1}, {T: 1, Value: 0.5}},
-		RateCurveDuration: 2 * time.Second,
-		MaxParticles:      4096,
-		Overflow:          particles.OverflowKillOldest,
-		MaxTotalParticles: 8192,
-		LifetimeMin:       400 * time.Millisecond,
-		LifetimeMax:       900 * time.Millisecond,
-		SpeedMin:          1.5,
-		SpeedMax:          4.5,
-		Spread:            0.3,
-		Drag:              0.25,
-		Gravity:           math3d.Vec3{X: 0, Y: -3.2, Z: 0},
-		OrbitVelocity:     particles.FloatCurve{{T: 0, Value: 0.5}, {T: 1, Value: 1.5}},
-		RadialAccel:       particles.FloatCurve{{T: 0, Value: 0.2}, {T: 1, Value: -0.2}},
-		TangentialAccel:   particles.FloatCurve{{T: 0, Value: 0.4}, {T: 1, Value: 0.8}},
-		Damping:           particles.FloatCurve{{T: 0, Value: 0.1}, {T: 1, Value: 0.6}},
-		SizeMin:           0.15,
-		SizeMax:           0.4,
-		SizeScaleMin:      math3d.Vec3{X: 0.8, Y: 1.0, Z: 0.8},
-		SizeScaleMax:      math3d.Vec3{X: 1.2, Y: 1.5, Z: 1.2},
+		Billboard:          particles.BillboardStretched,
+		Blend:              particles.BlendAdditive,
+		StretchFactor:      0.12,
+		Axis:               math3d.Vec3{X: 0, Y: 1, Z: 0},
+		Rate:               48,
+		RateCurve:          particles.FloatCurve{{T: 0, Value: 1}, {T: 1, Value: 0.5}},
+		RateCurveDuration:  2 * time.Second,
+		MaxParticles:       4096,
+		Overflow:           particles.OverflowKillOldest,
+		MaxTotalParticles:  8192,
+		LifetimeMin:        400 * time.Millisecond,
+		LifetimeMax:        900 * time.Millisecond,
+		SpeedMin:           1.5,
+		SpeedMax:           4.5,
+		Spread:             0.3,
+		Drag:               0.25,
+		Gravity:            math3d.Vec3{X: 0, Y: -3.2, Z: 0},
+		OrbitVelocity:      particles.FloatCurve{{T: 0, Value: 0.5}, {T: 1, Value: 1.5}},
+		RadialAccel:        particles.FloatCurve{{T: 0, Value: 0.2}, {T: 1, Value: -0.2}},
+		TangentialAccel:    particles.FloatCurve{{T: 0, Value: 0.4}, {T: 1, Value: 0.8}},
+		Damping:            particles.FloatCurve{{T: 0, Value: 0.1}, {T: 1, Value: 0.6}},
+		SizeMin:            0.15,
+		SizeMax:            0.4,
+		SizeScaleMin:       math3d.Vec3{X: 0.8, Y: 1.0, Z: 0.8},
+		SizeScaleMax:       math3d.Vec3{X: 1.2, Y: 1.5, Z: 1.2},
 		InitialRotationMin: -0.5,
 		InitialRotationMax: 0.5,
 		RotationSpeedMin:   -1.0,
@@ -154,15 +153,17 @@ func fullFeaturedEmitter3DConfig() particles.Emitter3DConfig {
 				Amount:          4,
 				InheritVelocity: 0.4,
 				Config: particles.Emitter3DConfig{
-					Shape:        particles.Sphere(0.2),
-					MaxParticles: 64,
-					LifetimeMin:  200 * time.Millisecond,
-					LifetimeMax:  400 * time.Millisecond,
-					SpeedMin:     0.8,
-					SpeedMax:     1.8,
-					SizeMin:      0.06,
-					SizeMax:      0.12,
-					Seed:         17,
+					Simulation:           particles.SimulationGPU,
+					FallbackMaxParticles: 32,
+					Shape:                particles.Sphere(0.2),
+					MaxParticles:         64,
+					LifetimeMin:          200 * time.Millisecond,
+					LifetimeMax:          400 * time.Millisecond,
+					SpeedMin:             0.8,
+					SpeedMax:             1.8,
+					SizeMin:              0.06,
+					SizeMax:              0.12,
+					Seed:                 17,
 				},
 			},
 		},
@@ -271,8 +272,13 @@ func TestParticles3DOpenEditUndoRedoDirtyAndLosslessRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UnmarshalConfig3DYAML after save: %v", err)
 	}
-	if reloaded.Simulation != particles.SimulationGPU || reloaded.FallbackMaxParticles != 512 || reloaded.MaxParticles != 4096 {
-		t.Fatalf("GPU simulation fields lost: sim=%q fallback=%d max=%d", reloaded.Simulation, reloaded.FallbackMaxParticles, reloaded.MaxParticles)
+	if reloaded.MaxParticles != 4096 || reloaded.MaxTotalParticles != 8192 {
+		t.Fatalf("particle caps lost: max=%d maxTotal=%d", reloaded.MaxParticles, reloaded.MaxTotalParticles)
+	}
+	if len(reloaded.SubEmitters) == 1 {
+		if sub := reloaded.SubEmitters[0].Config; sub.Simulation != particles.SimulationGPU || sub.FallbackMaxParticles != 32 || sub.MaxParticles != 64 {
+			t.Fatalf("GPU simulation fields lost: sim=%q fallback=%d max=%d", sub.Simulation, sub.FallbackMaxParticles, sub.MaxParticles)
+		}
 	}
 	if reloaded.Rate != 72 || reloaded.Gravity != (math3d.Vec3{X: 0.5, Y: -6.0, Z: -0.2}) || reloaded.Turbulence.Strength != 2.4 {
 		t.Fatalf("edited fields mismatch: rate=%v grav=%v turb=%+v", reloaded.Rate, reloaded.Gravity, reloaded.Turbulence)
