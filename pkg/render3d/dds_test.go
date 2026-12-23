@@ -717,6 +717,142 @@ func TestDecodeAndUploadDDSCubemap(t *testing.T) {
 	}
 }
 
+// bc6hMode11Solid returns a BC6H mode 11 block (10-bit endpoints, no transform) whose first endpoint is (r, g, b) and whose indices are all zero, so all 16 texels decode to that endpoint.
+func bc6hMode11Solid(r, g, b uint32) []byte {
+	var blk [16]byte
+	put := func(pos, n int, v uint32) {
+		for i := range n {
+			if v>>i&1 != 0 {
+				blk[(pos+i)/8] |= 1 << ((pos + i) % 8)
+			}
+		}
+	}
+	put(0, 5, 0x03)
+	put(5, 10, r)
+	put(15, 10, g)
+	put(25, 10, b)
+	return blk[:]
+}
+
+func TestDecodeAndUploadDDSBC6H(t *testing.T) {
+	// UF16 endpoint (464, 1023, 0) unquantizes to the halves 0x383F (0.53076171875), 0x7BFF (65504) and 0.
+	uf16Block := bc6hMode11Solid(464, 0x3FF, 0)
+	// SF16 endpoint (-512, 511, 256) unquantizes to the halves 0xFBFF (-65504), 0x7BFF (65504) and 0x3E1F (1.5302734375).
+	sf16Block := bc6hMode11Solid(0x200, 0x1FF, 0x100)
+
+	for _, tc := range []struct {
+		name    string
+		dxgi    uint32
+		block   []byte
+		format  render3d.DDSFormat
+		str     string
+		wantHDR [3]float32
+		wantLDR color.NRGBA
+	}{
+		{"uf16", 95, uf16Block, render3d.DDSFormatBC6HUF16, "BC6H_UF16", [3]float32{0.53076171875, 65504, 0}, color.NRGBA{135, 255, 0, 255}},
+		{"sf16", 96, sf16Block, render3d.DDSFormatBC6HSF16, "BC6H_SF16", [3]float32{0, 65504, 1.5302734375}, color.NRGBA{0, 255, 255, 255}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tc.format
+			if f.String() != tc.str || !f.IsCompressed() || !f.IsFloat() || f.IsSRGB() || f.BytesPerBlock() != 16 || f.LevelByteSize(6, 5) != 64 {
+				t.Fatalf("%s metadata: %q compressed=%v float=%v srgb=%v bpb=%d level=%d", tc.str, f.String(), f.IsCompressed(), f.IsFloat(), f.IsSRGB(), f.BytesPerBlock(), f.LevelByteSize(6, 5))
+			}
+			if gf, ok := f.GPUFormat(); ok || gf != gpu.FormatUndefined {
+				t.Fatalf("%s GPUFormat = %s %v, want CPU decoding", tc.str, gf, ok)
+			}
+			data := buildDDS(ddsBuildSpec{width: 4, height: 4, mipCount: 1, dx10: true, dxgiFmt: tc.dxgi, payload: tc.block})
+			d, err := render3d.DecodeDDSBytes(data)
+			if err != nil || d.Format != tc.format || !d.DX10 {
+				t.Fatalf("DecodeDDSBytes: d=%+v err=%v", d, err)
+			}
+			hdr, err := d.ToHDRImage(0, 0)
+			if err != nil || hdr.Validate() != nil {
+				t.Fatalf("ToHDRImage: err=%v", err)
+			}
+			if got := hdr.At(3, 3); got != tc.wantHDR {
+				t.Fatalf("ToHDRImage texel = %v, want %v", got, tc.wantHDR)
+			}
+			ldr, err := d.DecodeRGBA(0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := ldr.NRGBAAt(2, 1); got != tc.wantLDR {
+				t.Fatalf("DecodeRGBA texel = %v, want clamped %v", got, tc.wantLDR)
+			}
+
+			for _, up := range []struct {
+				name    string
+				opts    render3d.DDSUpload
+				wantFmt gpu.TextureFormat
+			}{
+				{"default", render3d.DDSUpload{}, gpu.FormatRGBA16Float},
+				{"srgb override stays linear", render3d.DDSUpload{ColorSpace: render3d.DDSColorSpaceSRGB}, gpu.FormatRGBA16Float},
+				{"force rgba8", render3d.DDSUpload{ForceRGBA8: true}, gpu.FormatRGBA8Unorm},
+			} {
+				t.Run(up.name, func(t *testing.T) {
+					sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, features(true, false, false))
+					t.Cleanup(sr.Close)
+					tex, img := drawDDSTexture(t, sr, data, up.opts)
+					defer tex.Close()
+					if tex.Format() != up.wantFmt || tex.MipLevels() != 1 {
+						t.Fatalf("tex = %s %d mips, want %s 1 mip", tex.Format(), tex.MipLevels(), up.wantFmt)
+					}
+					px := img.RGBAAt(4, 4)
+					want := tc.wantLDR
+					if absDiffU8(px.R, want.R) > 2 || absDiffU8(px.G, want.G) > 2 || absDiffU8(px.B, want.B) > 2 {
+						t.Fatalf("drawn pixel = %v, want ~%v", px, want)
+					}
+				})
+			}
+		})
+	}
+
+	t.Run("cubemap", func(t *testing.T) {
+		// 6-face 4x4 cubemap with 3 mips (4x4, 2x2, 1x1), one block per level; face i holds red endpoint 100*(i+1).
+		var payload bytes.Buffer
+		for face := range 6 {
+			for range 3 {
+				payload.Write(bc6hMode11Solid(uint32(100*(face+1)), 0, 0x3FF))
+			}
+		}
+		data := buildDDS(ddsBuildSpec{width: 4, height: 4, mipCount: 3, cubemap: true, dx10: true, dxgiFmt: 95, payload: payload.Bytes()})
+		d, err := render3d.DecodeDDSBytes(data)
+		if err != nil || !d.IsCubemap || d.MipCount != 3 || d.Format != render3d.DDSFormatBC6HUF16 {
+			t.Fatalf("DecodeDDSBytes cubemap: d=%+v err=%v", d, err)
+		}
+		hdrCube, err := d.ToHDRCubemap()
+		if err != nil {
+			t.Fatalf("ToHDRCubemap: %v", err)
+		}
+		// Red endpoint 100 unquantizes to ((100<<16)+0x8000)>>10 = 6432 and finishes to the half (6432*31)>>6 = 0x0C2B.
+		if got := hdrCube.At(gpu.CubeFacePosX, 1, 1); got[0] != 0.0002543926239013672 || got[1] != 0 || got[2] != 65504 {
+			t.Fatalf("HDRCubemap +X texel = %v", got)
+		}
+		if hdrCube.At(gpu.CubeFaceNegZ, 0, 0)[0] <= hdrCube.At(gpu.CubeFacePosX, 0, 0)[0] {
+			t.Fatalf("HDRCubemap faces are not distinct: %v vs %v", hdrCube.At(gpu.CubeFaceNegZ, 0, 0), hdrCube.At(gpu.CubeFacePosX, 0, 0))
+		}
+
+		sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, features(true, false, false))
+		t.Cleanup(sr.Close)
+		cube, err := render3d.LoadDDSCubeTexture(nil, sr.Device(), bytes.NewReader(data), render3d.DDSUpload{Label: "bc6h-cube"})
+		if err != nil {
+			t.Fatalf("LoadDDSCubeTexture: %v", err)
+		}
+		defer cube.Close()
+		if cube.Size() != 4 || cube.MipLevels() != 3 || cube.Format() != gpu.FormatRGBA16Float {
+			t.Fatalf("GPUCubemap = %d %d mips %s, want 4 3 mips RGBA16Float", cube.Size(), cube.MipLevels(), cube.Format())
+		}
+		cube8, err := render3d.LoadDDSCubeTexture(nil, sr.Device(), bytes.NewReader(data), render3d.DDSUpload{ForceRGBA8: true})
+		if err != nil {
+			t.Fatalf("LoadDDSCubeTexture(ForceRGBA8): %v", err)
+		}
+		defer cube8.Close()
+		if cube8.Format() != gpu.FormatRGBA8Unorm {
+			t.Fatalf("ForceRGBA8 GPUCubemap format = %s, want RGBA8Unorm", cube8.Format())
+		}
+	})
+}
+
 func TestDecodeDDSRejectsMalformedAndOversized(t *testing.T) {
 	if _, err := render3d.DecodeDDS(nil); !errors.Is(err, render3d.ErrInvalidTexture) {
 		t.Fatalf("nil reader: err = %v", err)
@@ -741,6 +877,7 @@ func TestDecodeDDSRejectsMalformedAndOversized(t *testing.T) {
 		"unknown dxgi":       buildDDS(ddsBuildSpec{width: 4, height: 4, mipCount: 1, dx10: true, dxgiFmt: 999, payload: make([]byte, 64)}),
 		"unknown fourcc":     buildDDS(ddsBuildSpec{width: 4, height: 4, mipCount: 1, pfFlags: 0x4, fourCC: makeFourCC("ZZZZ"), payload: make([]byte, 64)}),
 		"truncated payload":  buildDDS(ddsBuildSpec{width: 8, height: 8, mipCount: 1, dx10: true, dxgiFmt: 28, payload: make([]byte, 16)}),
+		"truncated bc6h":     buildDDS(ddsBuildSpec{width: 8, height: 8, mipCount: 1, dx10: true, dxgiFmt: 96, payload: make([]byte, 48)}),
 		"exceeds byte limit": buildDDS(ddsBuildSpec{width: 16384, height: 16384, mipCount: 1, dx10: true, dxgiFmt: 28}),
 	}
 	for name, data := range cases {

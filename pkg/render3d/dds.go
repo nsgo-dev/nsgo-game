@@ -53,6 +53,8 @@ const (
 	ddsDXGI_BC5Unorm        = 83
 	ddsDXGI_B8G8R8A8Unorm   = 87
 	ddsDXGI_B8G8R8A8SRGB    = 91
+	ddsDXGI_BC6HUF16        = 95
+	ddsDXGI_BC6HSF16        = 96
 	ddsDXGI_BC7Unorm        = 98
 	ddsDXGI_BC7SRGB         = 99
 )
@@ -84,6 +86,8 @@ const (
 	DDSFormatBC5
 	DDSFormatBC7
 	DDSFormatBC7SRGB
+	DDSFormatBC6HUF16
+	DDSFormatBC6HSF16
 )
 
 // String returns the canonical name of f.
@@ -125,6 +129,10 @@ func (f DDSFormat) String() string {
 		return "BC7"
 	case DDSFormatBC7SRGB:
 		return "BC7_SRGB"
+	case DDSFormatBC6HUF16:
+		return "BC6H_UF16"
+	case DDSFormatBC6HSF16:
+		return "BC6H_SF16"
 	default:
 		return "Unknown"
 	}
@@ -143,16 +151,21 @@ func (f DDSFormat) IsSRGB() bool {
 // IsCompressed reports whether f stores 4x4 BCn texel blocks.
 func (f DDSFormat) IsCompressed() bool {
 	switch f {
-	case DDSFormatBC1, DDSFormatBC1SRGB, DDSFormatBC2, DDSFormatBC2SRGB, DDSFormatBC3, DDSFormatBC3SRGB, DDSFormatBC4, DDSFormatBC5, DDSFormatBC7, DDSFormatBC7SRGB:
+	case DDSFormatBC1, DDSFormatBC1SRGB, DDSFormatBC2, DDSFormatBC2SRGB, DDSFormatBC3, DDSFormatBC3SRGB, DDSFormatBC4, DDSFormatBC5, DDSFormatBC7, DDSFormatBC7SRGB, DDSFormatBC6HUF16, DDSFormatBC6HSF16:
 		return true
 	default:
 		return false
 	}
 }
 
-// IsFloat reports whether f stores floating-point HDR channels.
+// IsFloat reports whether f stores floating-point HDR channels (RGBA16F, RGBA32F, and the half-float BC6H blocks).
 func (f DDSFormat) IsFloat() bool {
-	return f == DDSFormatRGBA16F || f == DDSFormatRGBA32F
+	switch f {
+	case DDSFormatRGBA16F, DDSFormatRGBA32F, DDSFormatBC6HUF16, DDSFormatBC6HSF16:
+		return true
+	default:
+		return false
+	}
 }
 
 // BlockSize returns the texel block dimensions for f (4x4 for BC formats, 1x1 for uncompressed formats).
@@ -174,7 +187,7 @@ func (f DDSFormat) BytesPerBlock() int {
 		return 4
 	case DDSFormatRGBA16F, DDSFormatBC1, DDSFormatBC1SRGB, DDSFormatBC4:
 		return 8
-	case DDSFormatRGBA32F, DDSFormatBC2, DDSFormatBC2SRGB, DDSFormatBC3, DDSFormatBC3SRGB, DDSFormatBC5, DDSFormatBC7, DDSFormatBC7SRGB:
+	case DDSFormatRGBA32F, DDSFormatBC2, DDSFormatBC2SRGB, DDSFormatBC3, DDSFormatBC3SRGB, DDSFormatBC5, DDSFormatBC7, DDSFormatBC7SRGB, DDSFormatBC6HUF16, DDSFormatBC6HSF16:
 		return 16
 	default:
 		return 0
@@ -193,7 +206,7 @@ func (f DDSFormat) LevelByteSize(w, h int) uint64 {
 	return blocksW * blocksH * uint64(bpb)
 }
 
-// GPUFormat returns the native NSGo [gpu.TextureFormat] matching f, or ([gpu.FormatUndefined], false) when f requires CPU decoding before GPU upload (such as BC2, BC4, and BC5).
+// GPUFormat returns the native NSGo [gpu.TextureFormat] matching f, or ([gpu.FormatUndefined], false) when f requires CPU decoding before GPU upload (such as BC2, BC4, BC5, and BC6H, which NSGo has no GPU format for).
 func (f DDSFormat) GPUFormat() (gpu.TextureFormat, bool) {
 	switch f {
 	case DDSFormatRGBA8:
@@ -311,6 +324,8 @@ type DDSUpload struct {
 	// Retained keeps a CPU copy of every uploaded face and mip level so NSGo recreates the resource after a device loss.
 	Retained bool
 	// ForceRGBA8 decodes block-compressed or extended formats to RGBA8 on the CPU before uploading.
+	//
+	// HDR formats (RGBA16F, RGBA32F, BC6H) are clamped to [0, 1] per channel without tonemapping, and negative values become 0.
 	ForceRGBA8 bool
 	// ColorSpace overrides the DDS container's sRGB/linear flag when non-zero; [DDSColorSpaceAuto] uses the header's own format (useful for DX9 DDS files which carry no sRGB bit).
 	ColorSpace DDSColorSpace
@@ -322,11 +337,7 @@ func DecodeDDSBytes(data []byte) (*DDSImage, error) {
 	return DecodeDDS(bytes.NewReader(data))
 }
 
-// DecodeDDS decodes a DX9 or DX10 DDS container from r. It supports 2D textures,
-// partial or full mipmap chains, and complete 6-face cubemaps across RGBA8,
-// BGRA8, R8, RG8, RGBA16F, RGBA32F, BC1, BC2, BC3, BC4, BC5, and BC7 formats.
-// Malformed, truncated, or oversized streams fail before allocating mip buffers
-// and return an error wrapping [ErrInvalidTexture].
+// DecodeDDS decodes a DX9 or DX10 DDS container from r. It supports 2D textures, partial or full mipmap chains, and complete 6-face cubemaps across RGBA8, BGRA8, R8, RG8, RGBA16F, RGBA32F, BC1, BC2, BC3, BC4, BC5, BC6H (unsigned and signed), and BC7 formats. Malformed, truncated, or oversized streams fail before allocating mip buffers and return an error wrapping [ErrInvalidTexture].
 func DecodeDDS(r io.Reader) (*DDSImage, error) {
 	if r == nil {
 		return nil, fmt.Errorf("%w: nil DDS reader", ErrInvalidTexture)
@@ -629,6 +640,10 @@ func ddsFormatFromDXGI(dxgi uint32) (DDSFormat, bool) {
 		return DDSFormatBC7, true
 	case ddsDXGI_BC7SRGB:
 		return DDSFormatBC7SRGB, true
+	case ddsDXGI_BC6HUF16:
+		return DDSFormatBC6HUF16, true
+	case ddsDXGI_BC6HSF16:
+		return DDSFormatBC6HSF16, true
 	default:
 		return DDSFormatUnknown, false
 	}
@@ -726,11 +741,7 @@ func (d *DDSImage) validateLevel(face, mip int) (DDSMip, error) {
 	return m, nil
 }
 
-// DecodeRGBA decodes the specified face and mip level of d into a straight-alpha
-// [*image.NRGBA]. Block-compressed BC1, BC3, and BC7 levels reuse pkg/ktx2's
-// pure-Go block decoders; BC2, BC4, BC5, BGRA8, R8, RG8, and float HDR levels
-// are decoded directly in pure Go. Legacy DXT2/DXT4 premultiplied-alpha surfaces
-// are unpremultiplied to straight alpha.
+// DecodeRGBA decodes the specified face and mip level of d into a straight-alpha [*image.NRGBA]. Block-compressed BC1, BC3, and BC7 levels reuse pkg/ktx2's pure-Go block decoders; BC2, BC4, BC5, BC6H, BGRA8, R8, RG8, and float HDR levels are decoded directly in pure Go, float channels clamped to [0, 1] without tonemapping. Legacy DXT2/DXT4 premultiplied-alpha surfaces are unpremultiplied to straight alpha.
 func (d *DDSImage) DecodeRGBA(face, mip int) (*image.NRGBA, error) {
 	m, err := d.validateLevel(face, mip)
 	if err != nil {
@@ -780,6 +791,8 @@ func decodeDDSLevelRGBA(format DDSFormat, premultiplied bool, m DDSMip) (*image.
 			dst.Pix[off+2] = 0
 			dst.Pix[off+3] = 255
 		}
+	case DDSFormatBC6HUF16, DDSFormatBC6HSF16:
+		return decodeDDSLevelRGBA(DDSFormatRGBA16F, false, DDSMip{Width: w, Height: h, Data: decodeDDSBC6H(m.Data, w, h, format == DDSFormatBC6HSF16)})
 	case DDSFormatRGBA16F:
 		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
 		n := w * h
@@ -858,10 +871,7 @@ func decodeKTX2BlockLevel(f ktx2.Format, srgb bool, m DDSMip) (*image.NRGBA, err
 	return img, nil
 }
 
-// ToHDRImage converts the specified face and mip level of d into a linear
-// floating-point [*HDRImage] suitable for IBL. RGBA16F and RGBA32F levels
-// preserve full floating-point radiance above 1.0 (clamping NaN/negative to 0
-// and +Inf to 65504); 8-bit and BCn levels decode to linear [0, 1] RGB.
+// ToHDRImage converts the specified face and mip level of d into a linear floating-point [*HDRImage] suitable for IBL. RGBA16F, RGBA32F, and BC6H levels preserve full floating-point radiance above 1.0 (clamping NaN/negative to 0 and +Inf to 65504); 8-bit and other BCn levels decode to linear [0, 1] RGB.
 func (d *DDSImage) ToHDRImage(face, mip int) (*HDRImage, error) {
 	m, err := d.validateLevel(face, mip)
 	if err != nil {
@@ -873,13 +883,17 @@ func (d *DDSImage) ToHDRImage(face, mip int) (*HDRImage, error) {
 	n := m.Width * m.Height
 	rgb := make([][3]float32, n)
 	switch d.Format {
-	case DDSFormatRGBA16F:
+	case DDSFormatRGBA16F, DDSFormatBC6HUF16, DDSFormatBC6HSF16:
+		half := m.Data
+		if d.Format != DDSFormatRGBA16F {
+			half = decodeDDSBC6H(m.Data, m.Width, m.Height, d.Format == DDSFormatBC6HSF16)
+		}
 		for i := range n {
 			off := i * 8
 			rgb[i] = [3]float32{
-				exrRadiance(float16ToFloat32(binary.LittleEndian.Uint16(m.Data[off+0:]))),
-				exrRadiance(float16ToFloat32(binary.LittleEndian.Uint16(m.Data[off+2:]))),
-				exrRadiance(float16ToFloat32(binary.LittleEndian.Uint16(m.Data[off+4:]))),
+				exrRadiance(float16ToFloat32(binary.LittleEndian.Uint16(half[off+0:]))),
+				exrRadiance(float16ToFloat32(binary.LittleEndian.Uint16(half[off+2:]))),
+				exrRadiance(float16ToFloat32(binary.LittleEndian.Uint16(half[off+4:]))),
 			}
 		}
 	case DDSFormatRGBA32F:
@@ -943,9 +957,7 @@ func (d *DDSImage) validateFaceMipChain(face int) error {
 	return nil
 }
 
-// ToHDRCubemap converts a 6-face cubemap DDSImage (including all mip levels)
-// into a linear floating-point [*HDRCubemap], preserving HDR radiance above 1.0
-// for RGBA16F and RGBA32F containers.
+// ToHDRCubemap converts a 6-face cubemap DDSImage (including all mip levels) into a linear floating-point [*HDRCubemap], preserving HDR radiance above 1.0 for RGBA16F, RGBA32F, and BC6H containers.
 func (d *DDSImage) ToHDRCubemap() (*HDRCubemap, error) {
 	if d == nil || !d.IsCubemap || len(d.Faces) != 6 || len(d.Faces[0]) == 0 {
 		return nil, fmt.Errorf("%w: DDS image is not a 6-face cubemap", ErrInvalidCubemap)
@@ -1055,11 +1067,12 @@ type ddsUploadPlan struct {
 type ddsUploadMode uint8
 
 const (
-	ddsUploadRaw          ddsUploadMode = iota // write DDSMip.Data verbatim
-	ddsUploadDecodeRGBA8                       // decode to RGBA8
-	ddsUploadDecodeR8                          // decode BC4 to R8Unorm
-	ddsUploadDecodeRG8                         // decode BC5 to RG8Unorm
-	ddsUploadFloat32To16F                      // downcast RGBA32F to RGBA16Float
+	ddsUploadRaw           ddsUploadMode = iota // write DDSMip.Data verbatim
+	ddsUploadDecodeRGBA8                        // decode to RGBA8
+	ddsUploadDecodeR8                           // decode BC4 to R8Unorm
+	ddsUploadDecodeRG8                          // decode BC5 to RG8Unorm
+	ddsUploadFloat32To16F                       // downcast RGBA32F to RGBA16Float
+	ddsUploadDecodeRGBA16F                      // decode BC6H to RGBA16Float
 )
 
 func (p ddsUploadPlan) decodedBytesPerPixel() uint64 {
@@ -1070,7 +1083,7 @@ func (p ddsUploadPlan) decodedBytesPerPixel() uint64 {
 		return 1
 	case ddsUploadDecodeRG8:
 		return 2
-	case ddsUploadFloat32To16F:
+	case ddsUploadFloat32To16F, ddsUploadDecodeRGBA16F:
 		return 8
 	default:
 		return 0
@@ -1133,6 +1146,12 @@ func planDDSUpload(dev *gpu.Device, srcFormat DDSFormat, premultiplied bool, wid
 			return ddsUploadPlan{gpuFmt: gpu.FormatRGBA16Float, mode: ddsUploadFloat32To16F, effective: eff}, nil
 		}
 		return ddsUploadPlan{gpuFmt: gpu.FormatRGBA8Unorm, mode: ddsUploadDecodeRGBA8, effective: eff}, nil
+	case DDSFormatBC6HUF16, DDSFormatBC6HSF16:
+		// NSGo has no BC6H GPU format, so BC6H always decodes on the CPU, keeping its half floats where the device has RGBA16Float.
+		if dev.SupportsFormat(gpu.FormatRGBA16Float) {
+			return ddsUploadPlan{gpuFmt: gpu.FormatRGBA16Float, mode: ddsUploadDecodeRGBA16F, effective: eff}, nil
+		}
+		return ddsUploadPlan{gpuFmt: gpu.FormatRGBA8Unorm, mode: ddsUploadDecodeRGBA8, effective: eff}, nil
 	case DDSFormatRGBA16F:
 		if dev.SupportsFormat(gpu.FormatRGBA16Float) {
 			return ddsUploadPlan{gpuFmt: gpu.FormatRGBA16Float, mode: ddsUploadRaw, effective: eff}, nil
@@ -1175,6 +1194,8 @@ func prepareDDSMipBytes(plan ddsUploadPlan, m DDSMip) ([]byte, uint32, error) {
 		return decodeDDSBC4R8(m.Data, m.Width, m.Height), uint32(m.Width), nil
 	case ddsUploadDecodeRG8:
 		return decodeDDSBC5RG8(m.Data, m.Width, m.Height), uint32(m.Width * 2), nil
+	case ddsUploadDecodeRGBA16F:
+		return decodeDDSBC6H(m.Data, m.Width, m.Height, plan.effective == DDSFormatBC6HSF16), uint32(m.Width * 8), nil
 	case ddsUploadFloat32To16F:
 		n := m.Width * m.Height
 		out := make([]byte, n*8)
@@ -1196,12 +1217,7 @@ func prepareDDSMipBytes(plan ddsUploadPlan, m DDSMip) ([]byte, uint32, error) {
 	}
 }
 
-// UploadDDS uploads a decoded 2D [*DDSImage] (with every mip level it holds) to
-// dev, scoped to cx. Block-compressed formats supported by dev (BC1, BC3, BC7
-// with 4-aligned base dimensions) and float HDR formats (RGBA16F, RGBA32F)
-// upload natively; unsupported formats decode on the CPU so every DDS loads on
-// every backend. Passing a cubemap returns an error wrapping [ErrInvalidTexture]
-// (use [UploadDDSCubemap] for cubemaps).
+// UploadDDS uploads a decoded 2D [*DDSImage] (with every mip level it holds) to dev, scoped to cx. Block-compressed formats supported by dev (BC1, BC3, BC7 with 4-aligned base dimensions) and float HDR formats (RGBA16F, RGBA32F) upload natively; BC6H decodes on the CPU to RGBA16Float, and other unsupported formats decode on the CPU, so every DDS loads on every backend. Passing a cubemap returns an error wrapping [ErrInvalidTexture] (use [UploadDDSCubemap] for cubemaps).
 func UploadDDS(cx *core.Scope, dev *gpu.Device, img *DDSImage, opts DDSUpload) (*GPUTexture, error) {
 	if img == nil || len(img.Faces) == 0 || len(img.Faces[0]) == 0 {
 		return nil, fmt.Errorf("%w: invalid DDS image", ErrInvalidTexture)
