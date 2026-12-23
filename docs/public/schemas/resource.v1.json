@@ -95,7 +95,7 @@
         "emissiveStrength": {
           "description": "EmissiveStrength multiplies Emissive and the emission map's output, 0 or more, as glTF's KHR_materials_emissive_strength does, so a surface can glow brighter than 1 per channel without a texture; nil is 1.",
           "type": "number",
-          "minimum": -3.4028234663852886e+38,
+          "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "doubleSided": {
