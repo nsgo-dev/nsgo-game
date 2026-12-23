@@ -3,6 +3,7 @@ package particles_test
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -582,5 +583,28 @@ func TestFieldFloat16Encoding(t *testing.T) {
 	g.Distances[2] = 70000
 	if _, err := g.MarshalBinary(); err == nil {
 		t.Fatal("70000 was encoded as float16")
+	}
+}
+
+func TestEffectPlayerLoadsFieldFilesOfInline3DConfigs(t *testing.T) {
+	cfg, err := particles.UnmarshalConfig3DYAML([]byte(fieldFileYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx := particles.Effect{Emitters3D: []particles.EffectEmitter3D{{Config: &cfg}}}
+	if _, err := particles.NewEffectPlayer(&fx, particles.EffectFiles{}); err == nil {
+		t.Fatal("NewEffectPlayer without ReadFile accepted an inline config that names a field file")
+	}
+	files := fieldFiles(t)
+	player, err := particles.NewEffectPlayer(&fx, particles.EffectFiles{ReadFile: func(name string) ([]byte, error) { return fs.ReadFile(files, name) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	em := player.Emitters3D()[0]
+	if len(em.Attractors[0].VectorField.Vectors) != 8 || len(em.Colliders[0].SDF.Distances) != 8 {
+		t.Fatal("NewEffectPlayer did not load the field files of an inline 3D config")
+	}
+	if cfg.Attractors[0].VectorField.Vectors != nil {
+		t.Fatal("NewEffectPlayer changed the effect's inline config")
 	}
 }

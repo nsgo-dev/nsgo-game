@@ -18,7 +18,7 @@ type EffectFiles struct {
 	Particle2D func(path string) (Config, error)
 	// Particle3D loads a 3D emitter definition, required when the effect has a file-backed 3D emitter.
 	Particle3D func(path string) (Emitter3DConfig, error)
-	// ReadFile reads an asset by its slash-separated path from the asset root, required when a 3D emitter's points shape names a point cache that Particle3D did not already load ([ResolvePointCaches3D]).
+	// ReadFile reads an asset by its slash-separated path from the asset root, required when a 3D emitter's points shape names a point cache that Particle3D did not already load ([ResolvePointCaches3D]) or an inline 3D emitter config's vector field or SDF grid names a binary field file ([LoadFieldFiles3D]).
 	ReadFile func(path string) ([]byte, error)
 	// MeshSurface3D loads the surface of a mesh asset by its project-relative path, required when an inline 3D emitter config has a "mesh" shape that names a meshPath without a surface, as UnmarshalEffectYAML leaves it.
 	MeshSurface3D func(path string) (*MeshSurface3D, error)
@@ -155,6 +155,14 @@ func NewEffectPlayer(e *Effect, files EffectFiles) (*EffectPlayer, error) {
 			cfg = em.Config.clone()
 			if err := resolveMeshShapes3D(&cfg, files.MeshSurface3D, loaderr.Path("emitters3d", i, "config")); err != nil {
 				return nil, fmt.Errorf("particles: effect 3D emitter %d: %w", i, err)
+			}
+			if hasFieldFiles3D(cfg) {
+				if files.ReadFile == nil {
+					return nil, fmt.Errorf("particles: effect 3D emitter %d names a binary field file but no ReadFile is set", i)
+				}
+				if err := loadFieldFilesRead3D(files.ReadFile, &cfg, loaderr.Path("emitters3d", i, "config")); err != nil {
+					return nil, fmt.Errorf("particles: effect 3D emitter %d: %w", i, err)
+				}
 			}
 		}
 		if err := ResolvePointCaches3D(&cfg, files.ReadFile); err != nil {

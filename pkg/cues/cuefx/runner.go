@@ -1048,6 +1048,9 @@ func loadParticleSpecsFS(fsys fs.FS, name string) (particleSpecs, error) {
 		if err != nil {
 			return particleSpecs{}, fmt.Errorf("cuefx: parse 3D particles %q: %w", name, err)
 		}
+		if err := particles.LoadFieldFiles3D(fsys, &cfg); err != nil {
+			return particleSpecs{}, fmt.Errorf("cuefx: parse 3D particles %q: %w", name, err)
+		}
 		return particleSpecs{d3: []ParticleSpec3D{{Config: cfg}}}, nil
 	}
 	cfg, err := particles.UnmarshalConfigYAML(data)
@@ -1060,6 +1063,9 @@ func loadParticleSpecsFS(fsys fs.FS, name string) (particleSpecs, error) {
 		}
 	}
 	if cfg3D, err3D := particles.UnmarshalConfig3DYAMLWith(data, opts3D); err3D == nil {
+		if err := particles.LoadFieldFiles3D(fsys, &cfg3D); err != nil {
+			return particleSpecs{}, fmt.Errorf("cuefx: parse 3D particles %q: %w", name, err)
+		}
 		return particleSpecs{d3: []ParticleSpec3D{{Config: cfg3D}}}, nil
 	}
 	return particleSpecs{}, fmt.Errorf("cuefx: parse particles %q: %w", name, err)
@@ -1096,6 +1102,9 @@ func parseEffectSpecsFS(fsys fs.FS, name string, data []byte) (particleSpecs, er
 		var cfg particles.Emitter3DConfig
 		if em.Config != nil {
 			cfg = *em.Config
+			if err := particles.LoadFieldFiles3D(fsys, &cfg); err != nil {
+				return particleSpecs{}, fmt.Errorf("cuefx: load effect %q 3D emitter config: %w", name, err)
+			}
 		} else if em.File != "" {
 			c, err := particles.LoadConfig3DFSWith(fsys, path.Clean(em.File), particles.Config3DOptions{ResolveMeshSurface: func(meshPath string) (*particles.MeshSurface3D, error) {
 				doc, err := gltf.LoadModelFS(fsys, meshPath)
