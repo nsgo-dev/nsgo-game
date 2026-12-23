@@ -3099,7 +3099,7 @@ func linearRGBHex(c [3]float32) string {
 	return fmt.Sprintf("#%02x%02x%02x", toSRGB(c[0]), toSRGB(c[1]), toSRGB(c[2]))
 }
 
-// primitiveMesh converts a static glTF triangle primitive into a triangle list, with UVs from uvRef's UV set and transform when it is not nil, UV2s from lmRef (or TEXCOORD_1 when present), ExtraUVs from TEXCOORD_2 and up and Custom from its underscore-prefixed attributes. It also returns the primitive's COLOR_0 values, one per vertex of the returned mesh, or nil when it has none.
+// primitiveMesh converts a static glTF triangle primitive into a triangle list, with UVs from uvRef's UV set and transform when it is not nil, UV2s from lmRef (or TEXCOORD_1 when present), ExtraUVs from TEXCOORD_2 and up, ExtraColors from COLOR_1 and up, and Custom from its underscore-prefixed attributes. It also returns the primitive's COLOR_0 values, one per vertex of the returned mesh, or nil when it has none.
 func (g *gltfObject) primitiveMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef, lmRef *gltf.LightmapRef) (render3d.Mesh, []math3d.Vec4, error) {
 	m := render3d.Mesh{Positions: prim.Positions, Normals: prim.Normals, UVs: prim.TexCoords0}
 	if uvRef != nil {

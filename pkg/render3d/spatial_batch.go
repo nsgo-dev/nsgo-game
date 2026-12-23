@@ -38,7 +38,7 @@ type SpatialMeshChunk struct {
 // SplitMeshSpatialXZ splits a large world-spanning [Mesh] into XZ grid cells of cellSize world units
 // so each chunk receives a tight AABB for view-frustum and shadow-cascade culling.
 // Meshes with fewer than minTriangles triangles or smaller horizontal extent than 1.25*cellSize
-// are returned intact as a single chunk. Each chunk keeps its vertices' per-vertex attributes, Mesh.ExtraUVs and Mesh.Custom included.
+// are returned intact as a single chunk. Each chunk keeps its vertices' per-vertex attributes, Mesh.ExtraUVs, Mesh.ExtraColors and Mesh.Custom included.
 func SplitMeshSpatialXZ(mesh Mesh, lmin, lmax math3d.Vec3, cellSize float32, minTriangles int) []SpatialMeshChunk {
 	if !finite(cellSize) || cellSize <= 0 {
 		return []SpatialMeshChunk{{Mesh: mesh, LocalMin: lmin, LocalMax: lmax}}

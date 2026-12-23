@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
@@ -172,5 +173,87 @@ func TestMeshOpsPreserveExtraColorsAndMAT4(t *testing.T) {
 	}
 	if !slices.Equal(gotColors, splitMesh.ExtraColors[0]) {
 		t.Fatalf("SplitMeshSpatialXZ ExtraColors = %v, want %v", gotColors, splitMesh.ExtraColors[0])
+	}
+
+	// WeldVertices(posTol > 0) welds matching ExtraColors within tolerance and keeps seams apart.
+	tolMesh := quad()
+	tolMesh.Positions[4] = math3d.Vec3{X: 1e-4}
+	tolMesh.ExtraColors[0][4] = tolMesh.ExtraColors[0][0]
+	tolMesh.ExtraColors[0][5] = math3d.Vec4{X: 0.99, Y: 0.99, Z: 0.99, W: 1} // distinct seam on vertex 5 vs 2
+	copy(tolMesh.Custom["_XFORM"].Data[4*16:5*16], tolMesh.Custom["_XFORM"].Data[0:16])
+	copy(tolMesh.Custom["_XFORM"].Data[5*16:6*16], tolMesh.Custom["_XFORM"].Data[2*16:3*16])
+	if err := tolMesh.WeldVertices(1e-3); err != nil {
+		t.Fatal(err)
+	}
+	if len(tolMesh.Positions) != 5 || len(tolMesh.ExtraColors[0]) != 5 {
+		t.Fatalf("WeldVertices(1e-3) kept %d verts and %d extra colors, want 5 (v4 welded to v0, v5 kept apart)",
+			len(tolMesh.Positions), len(tolMesh.ExtraColors[0]))
+	}
+
+	// MergeMeshes returns ErrInvalidMesh when ExtraColors presence mismatches.
+	noExtra := same
+	noExtra.ExtraColors = nil
+	if _, err := render3d.MergeMeshes([]render3d.Mesh{same, noExtra}, false); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Fatalf("MergeMeshes mismatched ExtraColors = %v, want ErrInvalidMesh", err)
+	}
+
+	// SliceMesh interpolates ExtraColors at the cut plane.
+	sliceSrc := render3d.Mesh{
+		Positions:   []math3d.Vec3{{X: 0, Y: 0}, {X: 2, Y: 0}, {X: 0, Y: 2}},
+		ExtraColors: [][]math3d.Vec4{{{X: 0, Y: 0, Z: 0, W: 1}, {X: 1, Y: 0, Z: 0, W: 1}, {X: 0, Y: 1, Z: 0, W: 1}}},
+	}
+	sliced, err := render3d.SliceMesh(sliceSrc, render3d.DeformAxisY, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sliced.ExtraColors) != 1 || len(sliced.ExtraColors[0]) != len(sliced.Positions) {
+		t.Fatalf("SliceMesh ExtraColors len = %d, want %d", len(sliced.ExtraColors[0]), len(sliced.Positions))
+	}
+	foundMid := false
+	for i, p := range sliced.Positions {
+		if math.Abs(float64(p.Y-1)) < 1e-5 {
+			foundMid = true
+			if math.Abs(float64(sliced.ExtraColors[0][i].Y-0.5)) > 1e-5 {
+				t.Fatalf("SliceMesh cut vertex %d ExtraColors = %v, want Y=0.5", i, sliced.ExtraColors[0][i])
+			}
+		}
+	}
+	if !foundMid {
+		t.Fatal("SliceMesh did not insert cut vertices at Y=1")
+	}
+
+	// TessellateMesh interpolates ExtraColors at inserted edge midpoints.
+	tess, err := render3d.TessellateMesh(sliceSrc, 1.5, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tess.ExtraColors) != 1 || len(tess.ExtraColors[0]) != len(tess.Positions) || len(tess.Positions) <= len(sliceSrc.Positions) {
+		t.Fatalf("TessellateMesh verts=%d extraColors=%v", len(tess.Positions), len(tess.ExtraColors[0]))
+	}
+	for i, p := range tess.Positions {
+		if math.Abs(float64(p.X-1)) < 1e-5 && math.Abs(float64(p.Y)) < 1e-5 {
+			if math.Abs(float64(tess.ExtraColors[0][i].X-0.5)) > 1e-5 {
+				t.Fatalf("TessellateMesh midpoint ExtraColors = %v, want X=0.5", tess.ExtraColors[0][i])
+			}
+		}
+	}
+
+	// SkinnedMeshFromGLTF forwards COLOR_1 into SkinnedMesh.ExtraColors.
+	c0 := []math3d.Vec4{{X: 1, W: 1}, {Y: 1, W: 1}, {Z: 1, W: 1}}
+	c1Set := []math3d.Vec4{{X: 0.2, Y: 0.3, Z: 0.4, W: 1}, {X: 0.5, Y: 0.6, Z: 0.7, W: 1}, {X: 0.8, Y: 0.9, Z: 0.1, W: 1}}
+	prim := gltf.Primitive{
+		Mode:      gltf.ModeTriangles,
+		Positions: []math3d.Vec3{{}, {X: 1}, {Y: 1}},
+		Joints0:   [][4]uint16{{}, {}, {}},
+		Weights0:  []math3d.Vec4{{X: 1}, {X: 1}, {X: 1}},
+		Colors0:   c0,
+		Colors:    [][]math3d.Vec4{c0, c1Set},
+	}
+	sm, err := render3d.SkinnedMeshFromGLTF(prim, gltf.Skin{Joints: []int{0}})
+	if err != nil {
+		t.Fatalf("SkinnedMeshFromGLTF with COLOR_1: %v", err)
+	}
+	if len(sm.ExtraColors) != 1 || !slices.Equal(sm.ExtraColors[0], c1Set) {
+		t.Fatalf("SkinnedMeshFromGLTF ExtraColors = %v, want [%v]", sm.ExtraColors, c1Set)
 	}
 }

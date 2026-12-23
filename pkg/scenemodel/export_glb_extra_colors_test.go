@@ -283,4 +283,85 @@ func TestExportGLBExtraColorsGapsAndSharing(t *testing.T) {
 		t.Fatalf("shared MeshID ExtraColors collided: mesh0=%v, mesh1=%v",
 			loaded.Meshes[0].Primitives[0].Colors[1], loaded.Meshes[1].Primitives[0].Colors[1])
 	}
+
+	// Coarser LOD missing COLOR_1 that level 0 carries is reported as "extra_color_set".
+	lodReport := scenemodel.ExportReport{}
+	lodBuilt := uvSetsBuilt("lod_tri", mA,
+		scenemodel.PartLOD{Mesh: mA, MaxDistance: 10},
+		scenemodel.PartLOD{Mesh: single, MaxDistance: 50},
+	)
+	_ = exportBytes(t, lodBuilt, scenemodel.ExportOptions{LODs: true, Report: &lodReport})
+	if !slices.ContainsFunc(lodReport.Skipped, func(s scenemodel.ExportSkipped) bool {
+		return s.Kind == "extra_color_set" && s.Target == "lod_tri" && strings.Contains(s.Detail, "LOD level 1 has no COLOR_1")
+	}) {
+		t.Fatalf("LOD skipped = %+v, want extra_color_set for LOD level 1 missing COLOR_1", lodReport.Skipped)
+	}
+
+	// Negative and NaN ExtraColors are rejected by ExportGLB.
+	for _, tc := range []struct {
+		name string
+		bad  math3d.Vec4
+	}{
+		{"negative", math3d.Vec4{X: -0.1, Y: 0, Z: 0, W: 1}},
+		{"NaN", math3d.Vec4{X: float32(math.NaN()), Y: 0, Z: 0, W: 1}},
+	} {
+		badMesh := render3d.Mesh{
+			Positions:    []math3d.Vec3{{}, {X: 1}, {Y: 1}},
+			Normals:      []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+			LinearColors: c0,
+			ExtraColors:  [][]math3d.Vec4{{tc.bad, {W: 1}, {W: 1}}},
+		}
+		var buf bytes.Buffer
+		if err := scenemodel.ExportGLB(uvSetsBuilt("bad", badMesh), &buf, scenemodel.ExportOptions{}); err == nil {
+			t.Fatalf("ExportGLB accepted %s ExtraColors, want error", tc.name)
+		}
+	}
+
+	// Skinned and morphed drawables preserve ExtraColors through ExportGLB.
+	joint := scene3d.NewNode("Joint0")
+	skinnedNode := scene3d.NewNode("skinned")
+	skinnedDrawable := &scenemodel.Drawable{
+		Node:   skinnedNode,
+		Object: "skinned",
+		Skin: &scenemodel.Skin{
+			Joints:      []*scene3d.Node{joint},
+			InverseBind: []math3d.Mat4{math3d.Mat4Identity()},
+		},
+		Parts: []scenemodel.Part{{
+			Mesh:         mA,
+			VertexColors: c0,
+			MeshID:       10,
+			Material:     mat,
+			Skin: &scenemodel.PartSkin{
+				Joints:  [][4]uint16{{}, {}, {}},
+				Weights: []math3d.Vec4{{X: 1}, {X: 1}, {X: 1}},
+			},
+		}},
+	}
+	if err := skinnedDrawable.SetMorphTargets(0, []scenemodel.MorphTarget{{
+		Name:      "bump",
+		Positions: []math3d.Vec3{{Y: 0.1}, {Y: 0.1}, {Y: 0.1}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := skinnedDrawable.SetMorphWeights([]float32{0.5}); err != nil {
+		t.Fatal(err)
+	}
+	smBuilt := &scenemodel.Built{
+		Drawables: []*scenemodel.Drawable{skinnedDrawable},
+		Skins:     []*scenemodel.Skin{skinnedDrawable.Skin},
+	}
+	smGLB := exportBytes(t, smBuilt, scenemodel.ExportOptions{})
+	validateGLBSpec(t, smGLB)
+	smLoaded, err := gltf.Load(smGLB, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	smPrim := smLoaded.Meshes[0].Primitives[0]
+	if len(smPrim.Colors) != 2 || !slices.Equal(smPrim.Colors[1], c1) {
+		t.Fatalf("skinned+morphed ExportGLB Colors = %v, want COLOR_1=%v", smPrim.Colors, c1)
+	}
+	if len(smPrim.Targets) != 1 || len(smPrim.Joints0) != 3 {
+		t.Fatalf("skinned+morphed ExportGLB lost targets=%d or joints=%d", len(smPrim.Targets), len(smPrim.Joints0))
+	}
 }

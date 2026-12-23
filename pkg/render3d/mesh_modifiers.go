@@ -159,7 +159,7 @@ type CurveDeformOptions struct {
 // SliceMesh returns a copy of m with every triangle crossing the axis-aligned plane
 // coord(axis) == plane split along it. Shared triangle edges produce one shared new vertex
 // with all attributes (positions, normals, UVs, UV2s, ExtraUVs, tangents, colors, linear
-// colors, custom attributes) linearly interpolated and winding preserved. m is never mutated.
+// colors, ExtraColors, custom attributes) linearly interpolated and winding preserved. m is never mutated.
 func SliceMesh(m Mesh, axis DeformAxis, plane float32) (Mesh, error) {
 	if err := m.Validate(); err != nil {
 		return Mesh{}, err
