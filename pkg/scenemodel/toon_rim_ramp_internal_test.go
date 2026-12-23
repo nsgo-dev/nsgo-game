@@ -112,6 +112,27 @@ func TestToonShaderDeclaresDrawExtension(t *testing.T) {
 	}
 }
 
+// TestClippedToonShaderKeepsClipPlanesAfterExtParams checks that the clipped variant of every toon and extended MToon shader declares clip_global and clip_local right after ext_params, where syncPartClipDraw writes them for every part, and toon_rim and toon_ext after them at sceneClipDrawUniformSize, and compiles.
+func TestClippedToonShaderKeepsClipPlanesAfterExtParams(t *testing.T) {
+	const want = "\text_params: vec4<f32>,\n\tclip_global: ClipPlanesUniform,\n\tclip_local: ClipPlanesUniform,\n\ttoon_rim: vec4<f32>,\n\ttoon_ext: vec4<f32>,\n}"
+	for _, fallback := range []bool{false, true} {
+		for _, colored := range []bool{false, true} {
+			for name, src := range map[string]string{"toonShaderWGSL": toonShaderWGSL(fallback, false, colored), "mtoonShaderWGSL": mtoonShaderWGSL(fallback, false, colored)} {
+				clipped, err := withSceneClipPlanesWGSL(src)
+				if err != nil {
+					t.Fatalf("%s(%v, false, %v): %v", name, fallback, colored, err)
+				}
+				if strings.Count(clipped, want) != 1 || strings.Count(clipped, "toon_rim: vec4<f32>,") != 1 {
+					t.Fatalf("clipped %s(%v, false, %v) does not declare the clip planes before the toon extension", name, fallback, colored)
+				}
+				if _, err := gpu.CompileWGSL(clipped); err != nil {
+					t.Fatalf("clipped %s(%v, false, %v): %v", name, fallback, colored, err)
+				}
+			}
+		}
+	}
+}
+
 // TestToonRampCoord checks that the ramp is read at clamped N·L, moved to its left end by a cast shadow.
 func TestToonRampCoord(t *testing.T) {
 	ts := ToonShading{}
