@@ -639,15 +639,15 @@ type NodeGraphCanvas struct {
 	SelectedNodes []string
 	SelectedEdge  string
 
-	NodeDrag     NodeDragState
-	WireDrag     WireDragState
-	BoxSelectOp  BoxSelectState
-	Panning      bool
-	MinimapDrag  bool
-	minimapSnap  minimapDragSnapshot
-	panLastSX    float32
-	panLastSY    float32
-	fittedOnce   bool
+	NodeDrag    NodeDragState
+	WireDrag    WireDragState
+	BoxSelectOp BoxSelectState
+	Panning     bool
+	MinimapDrag bool
+	minimapSnap minimapDragSnapshot
+	panLastSX   float32
+	panLastSY   float32
+	fittedOnce  bool
 }
 
 type minimapDragSnapshot struct {

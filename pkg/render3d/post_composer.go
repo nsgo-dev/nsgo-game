@@ -1712,11 +1712,15 @@ func NewSSAOPostPass(pass *SSAOPass) *SSAOPostPass {
 	return &SSAOPostPass{pass: pass, name: "ssao", enabled: true, owns: true}
 }
 
-func (a *SSAOPostPass) Pass() *SSAOPass               { return a.pass }
-func (a *SSAOPostPass) SetOwnsPass(owns bool)         { a.owns = owns }
-func (a *SSAOPostPass) Name() string                  { return a.name }
-func (a *SSAOPostPass) Enabled() bool                 { return a != nil && a.enabled && a.pass != nil }
-func (a *SSAOPostPass) SetEnabled(enabled bool)       { if a != nil { a.enabled = enabled } }
+func (a *SSAOPostPass) Pass() *SSAOPass       { return a.pass }
+func (a *SSAOPostPass) SetOwnsPass(owns bool) { a.owns = owns }
+func (a *SSAOPostPass) Name() string          { return a.name }
+func (a *SSAOPostPass) Enabled() bool         { return a != nil && a.enabled && a.pass != nil }
+func (a *SSAOPostPass) SetEnabled(enabled bool) {
+	if a != nil {
+		a.enabled = enabled
+	}
+}
 func (a *SSAOPostPass) RequiredInputs() PostInputMask { return PostInputDepth }
 func (a *SSAOPostPass) Resize(dev *gpu.Device, w, h uint32) error {
 	if a == nil || a.pass == nil {
@@ -1777,11 +1781,15 @@ func NewSSRPostPass(pass *SSRPass) *SSRPostPass {
 	return &SSRPostPass{pass: pass, name: "ssr", enabled: true, owns: true}
 }
 
-func (a *SSRPostPass) Pass() *SSRPass                { return a.pass }
-func (a *SSRPostPass) SetOwnsPass(owns bool)         { a.owns = owns }
-func (a *SSRPostPass) Name() string                  { return a.name }
-func (a *SSRPostPass) Enabled() bool                 { return a != nil && a.enabled && a.pass != nil }
-func (a *SSRPostPass) SetEnabled(enabled bool)       { if a != nil { a.enabled = enabled } }
+func (a *SSRPostPass) Pass() *SSRPass        { return a.pass }
+func (a *SSRPostPass) SetOwnsPass(owns bool) { a.owns = owns }
+func (a *SSRPostPass) Name() string          { return a.name }
+func (a *SSRPostPass) Enabled() bool         { return a != nil && a.enabled && a.pass != nil }
+func (a *SSRPostPass) SetEnabled(enabled bool) {
+	if a != nil {
+		a.enabled = enabled
+	}
+}
 func (a *SSRPostPass) RequiredInputs() PostInputMask { return PostInputDepth | PostInputNormals }
 func (a *SSRPostPass) Resize(dev *gpu.Device, w, h uint32) error {
 	if a == nil || a.pass == nil {
@@ -1842,11 +1850,15 @@ func NewDepthOfFieldPostPass(pass *DepthOfFieldPass) *DepthOfFieldPostPass {
 	return &DepthOfFieldPostPass{pass: pass, name: "dof", enabled: true, owns: true}
 }
 
-func (a *DepthOfFieldPostPass) Pass() *DepthOfFieldPass       { return a.pass }
-func (a *DepthOfFieldPostPass) SetOwnsPass(owns bool)         { a.owns = owns }
-func (a *DepthOfFieldPostPass) Name() string                  { return a.name }
-func (a *DepthOfFieldPostPass) Enabled() bool                 { return a != nil && a.enabled && a.pass != nil }
-func (a *DepthOfFieldPostPass) SetEnabled(enabled bool)       { if a != nil { a.enabled = enabled } }
+func (a *DepthOfFieldPostPass) Pass() *DepthOfFieldPass { return a.pass }
+func (a *DepthOfFieldPostPass) SetOwnsPass(owns bool)   { a.owns = owns }
+func (a *DepthOfFieldPostPass) Name() string            { return a.name }
+func (a *DepthOfFieldPostPass) Enabled() bool           { return a != nil && a.enabled && a.pass != nil }
+func (a *DepthOfFieldPostPass) SetEnabled(enabled bool) {
+	if a != nil {
+		a.enabled = enabled
+	}
+}
 func (a *DepthOfFieldPostPass) RequiredInputs() PostInputMask { return PostInputDepth }
 func (a *DepthOfFieldPostPass) Resize(dev *gpu.Device, w, h uint32) error {
 	if a == nil || a.pass == nil {
@@ -1906,11 +1918,15 @@ func NewBloomPostPass(pass *BloomPass) *BloomPostPass {
 	return &BloomPostPass{pass: pass, name: "bloom", enabled: true, owns: true}
 }
 
-func (a *BloomPostPass) Pass() *BloomPass              { return a.pass }
-func (a *BloomPostPass) SetOwnsPass(owns bool)         { a.owns = owns }
-func (a *BloomPostPass) Name() string                  { return a.name }
-func (a *BloomPostPass) Enabled() bool                 { return a != nil && a.enabled && a.pass != nil }
-func (a *BloomPostPass) SetEnabled(enabled bool)       { if a != nil { a.enabled = enabled } }
+func (a *BloomPostPass) Pass() *BloomPass      { return a.pass }
+func (a *BloomPostPass) SetOwnsPass(owns bool) { a.owns = owns }
+func (a *BloomPostPass) Name() string          { return a.name }
+func (a *BloomPostPass) Enabled() bool         { return a != nil && a.enabled && a.pass != nil }
+func (a *BloomPostPass) SetEnabled(enabled bool) {
+	if a != nil {
+		a.enabled = enabled
+	}
+}
 func (a *BloomPostPass) RequiredInputs() PostInputMask { return PostInputNone }
 func (a *BloomPostPass) Resize(dev *gpu.Device, w, h uint32) error {
 	if a == nil || a.pass == nil {
@@ -1965,11 +1981,15 @@ func NewAnimeComposerPass(pass *AnimePostPass) *AnimeComposerPass {
 	return &AnimeComposerPass{pass: pass, name: "anime", enabled: true, owns: true}
 }
 
-func (a *AnimeComposerPass) Pass() *AnimePostPass          { return a.pass }
-func (a *AnimeComposerPass) SetOwnsPass(owns bool)         { a.owns = owns }
-func (a *AnimeComposerPass) Name() string                  { return a.name }
-func (a *AnimeComposerPass) Enabled() bool                 { return a != nil && a.enabled && a.pass != nil }
-func (a *AnimeComposerPass) SetEnabled(enabled bool)       { if a != nil { a.enabled = enabled } }
+func (a *AnimeComposerPass) Pass() *AnimePostPass  { return a.pass }
+func (a *AnimeComposerPass) SetOwnsPass(owns bool) { a.owns = owns }
+func (a *AnimeComposerPass) Name() string          { return a.name }
+func (a *AnimeComposerPass) Enabled() bool         { return a != nil && a.enabled && a.pass != nil }
+func (a *AnimeComposerPass) SetEnabled(enabled bool) {
+	if a != nil {
+		a.enabled = enabled
+	}
+}
 func (a *AnimeComposerPass) RequiredInputs() PostInputMask { return PostInputDepth | PostInputNormals }
 func (a *AnimeComposerPass) Resize(dev *gpu.Device, w, h uint32) error {
 	if a == nil || a.pass == nil {
@@ -2038,14 +2058,22 @@ func NewAutoExposurePostPass(pass *AutoExposurePass) *AutoExposurePostPass {
 	return &AutoExposurePostPass{pass: pass, name: "auto_exposure", enabled: true, owns: true}
 }
 
-func (a *AutoExposurePostPass) Pass() *AutoExposurePass       { return a.pass }
-func (a *AutoExposurePostPass) SetOwnsPass(owns bool)         { a.owns = owns }
-func (a *AutoExposurePostPass) SetConverge(converge bool)     { if a != nil { a.converge = converge } }
-func (a *AutoExposurePostPass) Converge() bool                { return a != nil && a.converge }
-func (a *AutoExposurePostPass) ReadsOnly() bool               { return true }
-func (a *AutoExposurePostPass) Name() string                  { return a.name }
-func (a *AutoExposurePostPass) Enabled() bool                 { return a != nil && a.enabled && a.pass != nil }
-func (a *AutoExposurePostPass) SetEnabled(enabled bool)       { if a != nil { a.enabled = enabled } }
+func (a *AutoExposurePostPass) Pass() *AutoExposurePass { return a.pass }
+func (a *AutoExposurePostPass) SetOwnsPass(owns bool)   { a.owns = owns }
+func (a *AutoExposurePostPass) SetConverge(converge bool) {
+	if a != nil {
+		a.converge = converge
+	}
+}
+func (a *AutoExposurePostPass) Converge() bool  { return a != nil && a.converge }
+func (a *AutoExposurePostPass) ReadsOnly() bool { return true }
+func (a *AutoExposurePostPass) Name() string    { return a.name }
+func (a *AutoExposurePostPass) Enabled() bool   { return a != nil && a.enabled && a.pass != nil }
+func (a *AutoExposurePostPass) SetEnabled(enabled bool) {
+	if a != nil {
+		a.enabled = enabled
+	}
+}
 func (a *AutoExposurePostPass) RequiredInputs() PostInputMask { return PostInputNone }
 func (a *AutoExposurePostPass) Resize(_ *gpu.Device, w, h uint32) error {
 	return postValidateSize(w, h)
@@ -2088,15 +2116,23 @@ func NewToneMapPostPass(pass *ToneMapPass, opts ToneMapOptions) *ToneMapPostPass
 	return &ToneMapPostPass{pass: pass, opts: opts, name: "tonemap", passLabel: "render3d.post.tonemap", enabled: true, owns: true}
 }
 
-func (a *ToneMapPostPass) Pass() *ToneMapPass                { return a.pass }
-func (a *ToneMapPostPass) SetOwnsPass(owns bool)             { a.owns = owns }
-func (a *ToneMapPostPass) Options() ToneMapOptions           { return a.opts }
-func (a *ToneMapPostPass) SetOptions(opts ToneMapOptions)    { if a != nil { a.opts = opts } }
-func (a *ToneMapPostPass) OutputColorSpace() PostColorSpace  { return PostColorSpaceLDR }
-func (a *ToneMapPostPass) Name() string                      { return a.name }
-func (a *ToneMapPostPass) Enabled() bool                     { return a != nil && a.enabled && a.pass != nil }
-func (a *ToneMapPostPass) SetEnabled(enabled bool)           { if a != nil { a.enabled = enabled } }
-func (a *ToneMapPostPass) RequiredInputs() PostInputMask     { return PostInputNone }
+func (a *ToneMapPostPass) Pass() *ToneMapPass      { return a.pass }
+func (a *ToneMapPostPass) SetOwnsPass(owns bool)   { a.owns = owns }
+func (a *ToneMapPostPass) Options() ToneMapOptions { return a.opts }
+func (a *ToneMapPostPass) SetOptions(opts ToneMapOptions) {
+	if a != nil {
+		a.opts = opts
+	}
+}
+func (a *ToneMapPostPass) OutputColorSpace() PostColorSpace { return PostColorSpaceLDR }
+func (a *ToneMapPostPass) Name() string                     { return a.name }
+func (a *ToneMapPostPass) Enabled() bool                    { return a != nil && a.enabled && a.pass != nil }
+func (a *ToneMapPostPass) SetEnabled(enabled bool) {
+	if a != nil {
+		a.enabled = enabled
+	}
+}
+func (a *ToneMapPostPass) RequiredInputs() PostInputMask { return PostInputNone }
 func (a *ToneMapPostPass) Resize(_ *gpu.Device, w, h uint32) error {
 	return postValidateSize(w, h)
 }
@@ -2153,11 +2189,15 @@ func NewFXAAPostPass(pass *FXAAPass) *FXAAPostPass {
 	return &FXAAPostPass{pass: pass, name: "fxaa", passLabel: "render3d.post.fxaa", enabled: true, owns: true}
 }
 
-func (a *FXAAPostPass) Pass() *FXAAPass               { return a.pass }
-func (a *FXAAPostPass) SetOwnsPass(owns bool)         { a.owns = owns }
-func (a *FXAAPostPass) Name() string                  { return a.name }
-func (a *FXAAPostPass) Enabled() bool                 { return a != nil && a.enabled && a.pass != nil }
-func (a *FXAAPostPass) SetEnabled(enabled bool)       { if a != nil { a.enabled = enabled } }
+func (a *FXAAPostPass) Pass() *FXAAPass       { return a.pass }
+func (a *FXAAPostPass) SetOwnsPass(owns bool) { a.owns = owns }
+func (a *FXAAPostPass) Name() string          { return a.name }
+func (a *FXAAPostPass) Enabled() bool         { return a != nil && a.enabled && a.pass != nil }
+func (a *FXAAPostPass) SetEnabled(enabled bool) {
+	if a != nil {
+		a.enabled = enabled
+	}
+}
 func (a *FXAAPostPass) RequiredInputs() PostInputMask { return PostInputNone }
 func (a *FXAAPostPass) Resize(_ *gpu.Device, w, h uint32) error {
 	return postValidateSize(w, h)

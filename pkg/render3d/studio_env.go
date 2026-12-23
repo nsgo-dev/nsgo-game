@@ -25,11 +25,11 @@ type studioSoftbox struct {
 // camera/probe origin slightly below center so the floor bounce and overhead
 // key softbox frame PBR subjects naturally (inspired by Three.js RoomEnvironment).
 const (
-	studioRoomHalfX  = 5.0
-	studioRoomMinY   = 0.0
-	studioRoomMaxY   = 6.0
-	studioRoomHalfZ  = 5.0
-	studioOriginY    = 2.2
+	studioRoomHalfX = 5.0
+	studioRoomMinY  = 0.0
+	studioRoomMaxY  = 6.0
+	studioRoomHalfZ = 5.0
+	studioOriginY   = 2.2
 )
 
 var studioRoomSoftboxes = [...]studioSoftbox{

@@ -2844,8 +2844,8 @@ func (s clipPaintState) emitSetup(dst *[]core.DrawOp) {
 		core.DrawOp{
 			Kind: core.DrawSetTransform,
 			X1:   float32(s.m.a), Y1: float32(s.m.b),
-			X2:   float32(s.m.c), Y2: float32(s.m.d),
-			X:    float32(s.m.e), Y: float32(s.m.f),
+			X2: float32(s.m.c), Y2: float32(s.m.d),
+			X: float32(s.m.e), Y: float32(s.m.f),
 		},
 		core.DrawOp{Kind: core.DrawAlpha, A: s.alpha},
 		core.DrawOp{Kind: core.DrawFillColor, Color: s.fillColor},

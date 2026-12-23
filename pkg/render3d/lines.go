@@ -961,12 +961,12 @@ type lineRetiredRing struct {
 // LinePipeline transparently routes draws through an internal 1 px screen-space
 // quad fallback with identical depth, blending, color, and dash semantics.
 type LinePipeline struct {
-	cx          *core.Scope
-	baseScope   *core.Scope
-	dev         *gpu.Device
-	label       string
-	retained    bool
-	alphaBlend  bool
+	cx           *core.Scope
+	baseScope    *core.Scope
+	dev          *gpu.Device
+	label        string
+	retained     bool
+	alphaBlend   bool
 	listPipe     *gpu.Pipeline
 	stripPipe    *gpu.Pipeline
 	listTrackID  uint64

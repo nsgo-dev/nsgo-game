@@ -154,6 +154,7 @@ func (s *SimulatedEmitter3D) Emit(count int, p EmitParams3D) {
 	}
 	s.cpu.Emit(count, p)
 }
+
 // Count returns the number of live particles, on the CPU including those of the definition's sub-emitters.
 func (s *SimulatedEmitter3D) Count() int {
 	if s.gpuEmit != nil {

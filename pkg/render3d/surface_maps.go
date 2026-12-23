@@ -36,11 +36,11 @@ const (
 	// [SurfaceMapRenderer], bound only when at least one extended flag is active.
 	SurfaceMapExtraGroup = 2
 
-	surfaceMapResourceOwner     = "surface_maps"
-	surfaceMapDefaultRingCap    = 32
+	surfaceMapResourceOwner      = "surface_maps"
+	surfaceMapDefaultRingCap     = 32
 	surfaceMapMaxUnframedRingCap = 1024
 	surfaceMapMaxUnframedRetired = 8
-	surfaceMapMaxWGSLBytes      = 65536
+	surfaceMapMaxWGSLBytes       = 65536
 )
 
 // Canonical slot indices inside [SurfaceMapUniforms].uv_rows (2 vec4s per slot).

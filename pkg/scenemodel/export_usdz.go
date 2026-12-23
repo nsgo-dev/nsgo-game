@@ -1432,7 +1432,7 @@ func writeUSDZAlignedZip(w io.Writer, entries []usdzZipEntry) error {
 		var lh [30]byte
 		binary.LittleEndian.PutUint32(lh[0:4], localFileHeaderSig)
 		binary.LittleEndian.PutUint16(lh[4:6], zipVersion20)
-		binary.LittleEndian.PutUint16(lh[6:8], 0) // flags: no data descriptor
+		binary.LittleEndian.PutUint16(lh[6:8], 0)  // flags: no data descriptor
 		binary.LittleEndian.PutUint16(lh[8:10], 0) // method: 0 (Store)
 		binary.LittleEndian.PutUint16(lh[10:12], fixedDOSTime)
 		binary.LittleEndian.PutUint16(lh[12:14], fixedDOSDate)
@@ -1459,7 +1459,7 @@ func writeUSDZAlignedZip(w io.Writer, entries []usdzZipEntry) error {
 		binary.LittleEndian.PutUint32(ch[0:4], centralDirSig)
 		binary.LittleEndian.PutUint16(ch[4:6], zipVersion20)
 		binary.LittleEndian.PutUint16(ch[6:8], zipVersion20)
-		binary.LittleEndian.PutUint16(ch[8:10], 0) // flags
+		binary.LittleEndian.PutUint16(ch[8:10], 0)  // flags
 		binary.LittleEndian.PutUint16(ch[10:12], 0) // method: 0 (Store)
 		binary.LittleEndian.PutUint16(ch[12:14], fixedDOSTime)
 		binary.LittleEndian.PutUint16(ch[14:16], fixedDOSDate)

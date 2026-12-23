@@ -1010,9 +1010,9 @@ func flushRetiredCookieGroups(retired *[]retiredCookieGroup) error {
 
 // spotCookieAtlas packs up to MaxSpotLights distinct spot projector textures (in a 4x2 top grid) and up to MaxPointCookieSlots distinct point cubemap projector textures (in 6x1 horizontal strips below the spot grid, allocated lazily on the first point projector) into one shared sRGB RGBA8 atlas texture, caching packed tiles across frames so steady-state updates perform zero texture uploads and zero heap allocations.
 type spotCookieAtlas struct {
-	cx            *core.Scope
-	texScope      *core.Scope
-	label         string
+	cx             *core.Scope
+	texScope       *core.Scope
+	label          string
 	tileSize       uint32
 	atlasW         uint32
 	atlasH         uint32

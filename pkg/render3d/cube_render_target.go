@@ -80,15 +80,15 @@ type cubeRTRetired struct {
 // released safely. Use CubeRenderTarget from the engine goroutine, like the
 // [gpu.Device] it came from.
 type CubeRenderTarget struct {
-	cx          *core.Scope
-	baseScope   *core.Scope
-	dev         *gpu.Device
-	label       string
-	colorFormat gpu.TextureFormat
-	depthFormat gpu.TextureFormat
-	size        uint32
-	reqMips     uint32
-	mipLevels   uint32
+	cx           *core.Scope
+	baseScope    *core.Scope
+	dev          *gpu.Device
+	label        string
+	colorFormat  gpu.TextureFormat
+	depthFormat  gpu.TextureFormat
+	size         uint32
+	reqMips      uint32
+	mipLevels    uint32
 	reversedZ    bool
 	retained     bool
 	frameStarted bool
