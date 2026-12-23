@@ -6,5 +6,5 @@
 
 ### Changed
 
-- `game/physics3d`: `SnapshotVersion` is 11, storing the new surface fields and ignored body-static collider pairs; version 1 to 10 snapshots still restore (#4207).
+- `game/physics3d`: `SnapshotVersion` is 12, storing the new surface fields and ignored body-static collider pairs; version 1 to 11 snapshots still restore (#4207).
 - `game/physics3d`: a `PreSolve` hook that changes `Friction` sets the contact's static friction to the same value (#4207).
