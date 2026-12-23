@@ -157,3 +157,56 @@ func TestRendererDrawsEachSubEmitterWithItsOwnMaterial(t *testing.T) {
 		}
 	})
 }
+
+func TestRendererDirtyParticleStagesIncludeSubEmitterChildren(t *testing.T) {
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 10}, 4, 1, 0.1, 50)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	for _, tc := range []struct {
+		name          string
+		parent, child particles.ParticleBlendMode
+	}{
+		{"opaque_child_of_alpha_root", particles.BlendAlpha, particles.BlendOpaque},
+		{"alpha_child_of_opaque_root", particles.BlendOpaque, particles.BlendAlpha},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			built, err := Build(&sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "main"}}}, scene3d.NewNode("root"), nil)
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+			t.Cleanup(sr.Close)
+			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{DepthFormat: gpu.FormatDepth24Plus})
+			if err != nil {
+				t.Fatalf("NewRenderer: %v", err)
+			}
+			t.Cleanup(func() { _ = r.Close() })
+			r.SetViewport(32, 32)
+			if _, err := r.PrepareScene(cam); err != nil {
+				t.Fatalf("PrepareScene: %v", err)
+			}
+
+			// Set after Prepare, so the stage checks answer from the dirty emitters before the sync uploads them.
+			e := particles.NewEmitter3D(subEmitterHierarchy(tc.parent, tc.child, particles.Flipbook3D{}))
+			e.Burst(4)
+			r.SetParticles3D(e)
+			if !r.particlesDirty {
+				t.Fatal("SetParticles3D after Prepare did not mark the particles dirty")
+			}
+			dirtyOpaque, dirtyTransparent := r.hasOpaqueParticles(), r.hasParticles()
+			r.syncDirtyParticles()
+			if err := r.particleSyncErr; err != nil {
+				t.Fatalf("sync: %v", err)
+			}
+			if r.particlesDirty || len(r.particleDraws) != 2 {
+				t.Fatalf("after sync dirty=%v with %d draws, want clean with the root and child draws", r.particlesDirty, len(r.particleDraws))
+			}
+			syncedOpaque, syncedTransparent := r.hasOpaqueParticles(), r.hasParticles()
+			if !syncedOpaque || !syncedTransparent {
+				t.Fatalf("synced stages opaque=%v transparent=%v, want both", syncedOpaque, syncedTransparent)
+			}
+			if dirtyOpaque != syncedOpaque || dirtyTransparent != syncedTransparent {
+				t.Fatalf("dirty stages opaque=%v transparent=%v, want the synced opaque=%v transparent=%v", dirtyOpaque, dirtyTransparent, syncedOpaque, syncedTransparent)
+			}
+		})
+	}
+}
