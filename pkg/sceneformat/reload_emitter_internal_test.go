@@ -28,6 +28,12 @@ func TestReloadEmitterConfigKeepsObjectTransformAndReordersOnZ(t *testing.T) {
 				{ID: "b", Particles: &ParticlesRef{File: "fx/b.particles.yaml"}},
 				{ID: "c", Z: 5, Particles: &ParticlesRef{File: "fx/a.particles.yaml"}},
 			},
+		}, {
+			Name: "nested",
+			Objects: []ObjectDoc{{
+				ID: "parent", Z: 4,
+				Children: []ObjectDoc{{ID: "child", Z: 1, ZAsRelative: true, Particles: &ParticlesRef{File: "fx/a.particles.yaml"}}},
+			}},
 		}},
 	}
 	built, err := Build(doc, FSAssets{FS: fsys})
@@ -73,6 +79,14 @@ func TestReloadEmitterConfigKeepsObjectTransformAndReordersOnZ(t *testing.T) {
 	if got := order(); !slices.Equal(got, []string{"b", "a", "c"}) {
 		t.Fatalf("draw order after reloading c = %v, want [b a c]", got)
 	}
+	child := built.Object("child")
+	if child.Emitter.Z != 5 {
+		t.Fatalf("built child Z = %d, want parent z 4 plus relative z 1", child.Emitter.Z)
+	}
+	if !built.ReloadEmitterConfig(child, particles.Config{Z: 2, MaxParticles: 1}) || child.Emitter.Z != 5 {
+		t.Fatalf("reloaded child Z = %d, want its relative world z 5", child.Emitter.Z)
+	}
+
 	if built.ReloadEmitterConfig(&BuiltObject{}, particles.Config{}) {
 		t.Fatal("ReloadEmitterConfig on an object without an emitter = true")
 	}

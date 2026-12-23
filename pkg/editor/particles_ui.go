@@ -423,6 +423,20 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 	cfg := activeCfg()
 
 	// ---- Shape controls ----
+	shapeKinds := []ui.Option[string]{
+		{Value: "point", Label: ed.T("particles.shapePoint")},
+		{Value: "circle", Label: ed.T("particles.shapeCircle")},
+		{Value: "ring", Label: ed.T("particles.shapeRing")},
+		{Value: "rect", Label: ed.T("particles.shapeRect")},
+		{Value: "line", Label: ed.T("particles.shapeLine")},
+	}
+	// The panel cannot build points or image shapes, so their option is listed only to show the kind of a file that has one.
+	switch cfg.Shape.Kind() {
+	case "points":
+		shapeKinds = append(shapeKinds, ui.Option[string]{Value: "points", Label: ed.T("particles.shapePoints")})
+	case "image":
+		shapeKinds = append(shapeKinds, ui.Option[string]{Value: "image", Label: ed.T("particles.shapeImage")})
+	}
 	shapeNodes := []core.Node{
 		core.View{
 			Style: core.Style{Width: core.Pt(118), Gap: 2},
@@ -432,14 +446,8 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 					TestID:   "particles-shape-kind",
 					Label:    ed.T("particles.shapeKindLabel"),
 					Disabled: disabled,
-					Options: []ui.Option[string]{
-						{Value: "point", Label: ed.T("particles.shapePoint")},
-						{Value: "circle", Label: ed.T("particles.shapeCircle")},
-						{Value: "ring", Label: ed.T("particles.shapeRing")},
-						{Value: "rect", Label: ed.T("particles.shapeRect")},
-						{Value: "line", Label: ed.T("particles.shapeLine")},
-					},
-					Value: func() string { return activeCfg().Shape.Kind() },
+					Options:  shapeKinds,
+					Value:    func() string { return activeCfg().Shape.Kind() },
 					OnChange: func(kind string) {
 						ed.report(ed.SetParticleShape(particleShapeOfKind(kind, activeCfg().Shape)))
 					},
@@ -454,14 +462,14 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 				func() float64 { return float64(activeCfg().Shape.Radius()) },
 				func(v float64) {
 					sh := activeCfg().Shape
-					ed.report(ed.SetParticleShape(particleRoundShape(sh.Kind(), float32(v), sh.InnerRadius())))
+					ed.report(ed.SetParticleShape(particleShapeKeeping(particleRoundShape(sh.Kind(), float32(v), sh.InnerRadius()), sh)))
 				},
 			),
 			numField("particles-shape-inner-radius", ed.T("particles.innerRadius"), 0, 10000, 1,
 				func() float64 { return float64(activeCfg().Shape.InnerRadius()) },
 				func(v float64) {
 					sh := activeCfg().Shape
-					ed.report(ed.SetParticleShape(particleRoundShape(sh.Kind(), sh.Radius(), float32(v))))
+					ed.report(ed.SetParticleShape(particleShapeKeeping(particleRoundShape(sh.Kind(), sh.Radius(), float32(v)), sh)))
 				},
 			),
 		)
@@ -470,18 +478,25 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 			numField("particles-shape-width", ed.T("particles.width"), 0, 10000, 1,
 				func() float64 { return float64(activeCfg().Shape.Width()) },
 				func(v float64) {
-					ed.report(ed.SetParticleShape(particles.Rect(float32(v), activeCfg().Shape.Height())))
+					sh := activeCfg().Shape
+					ed.report(ed.SetParticleShape(particleShapeKeeping(particles.Rect(float32(v), sh.Height()), sh)))
 				},
 			),
 			numField("particles-shape-height", ed.T("particles.height"), 0, 10000, 1,
 				func() float64 { return float64(activeCfg().Shape.Height()) },
-				func(v float64) { ed.report(ed.SetParticleShape(particles.Rect(activeCfg().Shape.Width(), float32(v)))) },
+				func(v float64) {
+					sh := activeCfg().Shape
+					ed.report(ed.SetParticleShape(particleShapeKeeping(particles.Rect(sh.Width(), float32(v)), sh)))
+				},
 			),
 		)
 	case "line":
 		shapeNodes = append(shapeNodes, numField("particles-shape-length", ed.T("particles.length"), 0, 10000, 1,
 			func() float64 { return float64(activeCfg().Shape.Length()) },
-			func(v float64) { ed.report(ed.SetParticleShape(particles.Line(float32(v)))) },
+			func(v float64) {
+				sh := activeCfg().Shape
+				ed.report(ed.SetParticleShape(particleShapeKeeping(particles.Line(float32(v)), sh)))
+			},
 		))
 	}
 
@@ -1596,8 +1611,9 @@ func particleCurveWidgetView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64
 	}
 }
 
-// particleShapeOfKind converts cur to kind for the shape kind select, keeping the sizes the two kinds share (a circle's or ring's radius and inner radius) and starting the others from a visible default.
+// particleShapeOfKind converts cur to kind for the shape kind select, keeping the sizes the two kinds share (a circle's or ring's radius and inner radius) and the settings the panel has no controls for (see particleShapeKeeping), and starting the other sizes from a visible default. A points or image shape, which the panel cannot build, comes back unchanged when kind is its own kind.
 func particleShapeOfKind(kind string, cur particles.Shape) particles.Shape {
+	var next particles.Shape
 	switch kind {
 	case "circle", "ring":
 		r := cur.Radius()
@@ -1607,7 +1623,7 @@ func particleShapeOfKind(kind string, cur particles.Shape) particles.Shape {
 				r = 16
 			}
 		}
-		return particleRoundShape(kind, r, cur.InnerRadius())
+		next = particleRoundShape(kind, r, cur.InnerRadius())
 	case "rect":
 		w, h := cur.Width(), cur.Height()
 		if w <= 0 {
@@ -1616,16 +1632,35 @@ func particleShapeOfKind(kind string, cur particles.Shape) particles.Shape {
 		if h <= 0 {
 			h = 16
 		}
-		return particles.Rect(w, h)
+		next = particles.Rect(w, h)
 	case "line":
 		l := cur.Length()
 		if l <= 0 {
 			l = 32
 		}
-		return particles.Line(l)
+		next = particles.Line(l)
+	case "points", "image":
+		if cur.Kind() == kind {
+			return cur
+		}
+		next = particles.Point()
 	default:
-		return particles.Point()
+		next = particles.Point()
 	}
+	return particleShapeKeeping(next, cur)
+}
+
+// particleShapeKeeping returns next with cur's local offset, rotation, and scale, plus cur's arc when both are circles or rings and cur's emitFrom when both are rects, so editing a size or switching kind keeps the shape settings the panel has no controls for and that next's kind accepts.
+func particleShapeKeeping(next, cur particles.Shape) particles.Shape {
+	next = next.WithOffset(cur.Offset).WithRotation(cur.Rotation).WithScale(cur.Scale)
+	round := func(k string) bool { return k == "circle" || k == "ring" }
+	switch {
+	case round(next.Kind()) && round(cur.Kind()):
+		next = next.Arc(cur.ArcAngle())
+	case next.Kind() == "rect" && cur.Kind() == "rect":
+		next = next.WithEmitFrom(cur.EmitFrom)
+	}
+	return next
 }
 
 // particleRoundShape builds a circle or ring of radius whose inner radius is clamped to [0, radius], so editing either size keeps an annulus authored on either kind.

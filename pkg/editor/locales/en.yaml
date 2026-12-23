@@ -3813,9 +3813,11 @@ strings:
   particles.seed: Seed
   particles.shape: Shape
   particles.shapeCircle: circle
+  particles.shapeImage: image
   particles.shapeKindLabel: Shape Kind
   particles.shapeLine: line
   particles.shapePoint: point
+  particles.shapePoints: points
   particles.shapeRect: rect
   particles.shapeRing: ring
   particles.space: Space

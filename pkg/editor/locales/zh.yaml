@@ -3813,9 +3813,11 @@ strings:
   particles.seed: 随机种子
   particles.shape: 形状
   particles.shapeCircle: 圆形
+  particles.shapeImage: 图像遮罩
   particles.shapeKindLabel: 形状类型
   particles.shapeLine: 线段
   particles.shapePoint: 点
+  particles.shapePoints: 点集
   particles.shapeRect: 矩形
   particles.shapeRing: 环形
   particles.space: 空间
