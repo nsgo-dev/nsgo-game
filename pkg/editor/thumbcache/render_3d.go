@@ -395,7 +395,7 @@ func renderPrefabThumbnail(sr *gpu.SoftwareRenderer, size int, rootDir, rel stri
 		if pBytes, err := readConfinedFileLimited(rootDir, particlesPath, maxYAMLFileBytes); err == nil {
 			lower := strings.ToLower(particlesPath)
 			if strings.HasSuffix(lower, ".particles3d.yaml") || strings.HasSuffix(lower, ".particles3d.yml") {
-				if cfg3d, uerr := particles.UnmarshalConfig3DYAML(pBytes); uerr == nil {
+				if cfg3d, uerr := ParseParticles3D(rootDir, pBytes); uerr == nil {
 					return RenderParticles3DAt(cfg3d, MidLifetime3D(cfg3d), defaultOrbitYaw, defaultOrbitPitch, size), false, nil
 				}
 			} else if cfg2d, uerr := particles.UnmarshalConfigYAML(pBytes); uerr == nil {

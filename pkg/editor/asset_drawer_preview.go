@@ -710,7 +710,7 @@ func renderLiveParticlesOffThread(job *livePreviewJob, cache *livePreviewWorkerC
 		cache.cfg2DOK = false
 		cache.cfg3DOK = false
 		if is3D {
-			cfg, err := particles.UnmarshalConfig3DYAML(raw)
+			cfg, err := thumbcache.ParseParticles3D(job.projectRoot, raw)
 			if err != nil {
 				return nil
 			}

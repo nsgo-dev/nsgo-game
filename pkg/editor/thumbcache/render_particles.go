@@ -68,12 +68,21 @@ func renderParticles2DThumbnail(data []byte, size int) (*image.RGBA, error) {
 	return RenderParticles2DAt(cfg, MidLifetime2D(cfg), size), nil
 }
 
-func renderParticles3DThumbnail(data []byte, size int) (*image.RGBA, error) {
-	cfg, err := particles.UnmarshalConfig3DYAML(data)
+func renderParticles3DThumbnail(rootDir string, data []byte, size int) (*image.RGBA, error) {
+	cfg, err := ParseParticles3D(rootDir, data)
 	if err != nil {
 		return nil, fmt.Errorf("thumbcache: parse 3D particles: %w", err)
 	}
 	return RenderParticles3DAt(cfg, MidLifetime3D(cfg), defaultOrbitYaw, defaultOrbitPitch, size), nil
+}
+
+// ParseParticles3D decodes a 3D emitter definition from a project rooted at rootDir, loading the surface of a "mesh" emission shape from the project model its meshPath names. With an empty rootDir a mesh shape fails to load.
+func ParseParticles3D(rootDir string, data []byte) (particles.Emitter3DConfig, error) {
+	var opts particles.Config3DOptions
+	if a := buildAssetsForRoot(rootDir); a.files != nil {
+		opts.ResolveMeshSurface = a.files.ParticleMeshSurface
+	}
+	return particles.UnmarshalConfig3DYAMLWith(data, opts)
 }
 
 // RenderParticles2DAt steps a deterministic 2D emitter to elapsed and renders a framed
