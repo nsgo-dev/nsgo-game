@@ -8,14 +8,14 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// TestCustomScenePreludeFitsWGSLLimit checks that the scene include for a shader calling every include function and scene_decals_draw, pruned and compacted, leaves at least 8 KiB of NSGo's 64 KiB WGSL source limit to the shader on every kind of renderer, and that pruning drops the lighting functions a shader calling only scene_output does not reach.
+// TestCustomScenePreludeFitsWGSLLimit checks that the scene include for a shader calling every include function and scene_decals_draw, pruned and compacted, leaves at least 64 KiB of the pinned NSGo's 256 KiB WGSL pipeline source limit to the shader on every kind of renderer, and that pruning drops the lighting functions a shader calling only scene_output does not reach.
 func TestCustomScenePreludeFitsWGSLLimit(t *testing.T) {
 	const all = "scene_light_pbr(p, n, c, m, r, f, v); scene_lighting(p, n, c, m, r, f, v); scene_fog(c, p); scene_output(c); scene_output_linear(); scene_srgb_to_linear(c); scene_decals_draw(p, n, c, v);"
 	for _, fallback := range []bool{false, true} {
 		for _, litDecals := range []bool{false, true} {
 			src := pruneWGSLFunctions(customScenePreludeWGSL(fallback, true, litDecals), all)
-			if n := len(compactWGSL(src)); n > 56<<10 {
-				t.Errorf("fallback=%v litDecals=%v: the include is %d bytes, want at most 56 KiB", fallback, litDecals, n)
+			if n := len(compactWGSL(src)); n > 192<<10 {
+				t.Errorf("fallback=%v litDecals=%v: the include is %d bytes, want at most 192 KiB", fallback, litDecals, n)
 			}
 			for _, fn := range []string{"scene_light_pbr", "scene_lighting", "scene_output", "scene_decals", "shade_pbr_clustered_layered_spots_ao", "scene_tonemap_display"} {
 				if !strings.Contains(src, "\nfn "+fn+"(") {
