@@ -629,3 +629,90 @@ func TestAssetsParticles3DLoadsPointCache(t *testing.T) {
 		t.Fatalf("missing cache: err = %v, want fs.ErrNotExist", err)
 	}
 }
+
+
+func TestParticles3DLifecyclePrewarmStopAndClearOnFinished(t *testing.T) {
+	const emitterYAML = `version: 1
+rate: 60
+prewarm: 200ms
+lifetimeMin: 100ms
+lifetimeMax: 100ms
+speedMin: 1
+speedMax: 1
+seed: 5
+`
+	fsys := fstest.MapFS{
+		"fx/smoke.particles3d.yaml": &fstest.MapFile{Data: []byte(emitterYAML)},
+	}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "3D Particles Lifecycle",
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "main",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "auto_destroy",
+						Particles3D: &sceneformat.Particles3DRef{
+							File:       "fx/smoke.particles3d.yaml",
+							Autostart:  true,
+							OnFinished: "destroy",
+						},
+					},
+					{
+						ID: "manual_clear",
+						Particles3D: &sceneformat.Particles3DRef{
+							File:      "fx/smoke.particles3d.yaml",
+							Autostart: false,
+						},
+					},
+				},
+			},
+		},
+	}
+
+	built, err := Build(doc, scene3d.NewNode("root"), NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	// Autostart emitter is prewarmed immediately; non-autostart emitter starts empty.
+	autoEm := built.Emitter3D("auto_destroy")
+	if autoEm == nil || autoEm.Emitter.Count() == 0 {
+		t.Fatalf("autostart emitter should be prewarmed, got %+v", autoEm)
+	}
+	manEm := built.Emitter3D("manual_clear")
+	if manEm == nil || manEm.Emitter.Count() != 0 {
+		t.Fatalf("non-autostart emitter should start empty, got count=%d", manEm.Emitter.Count())
+	}
+
+	// StopEmitter + StepParticles drains and triggers OnFinishedFunc + destroy.
+	finCalled := 0
+	autoEm.OnFinishedFunc = func() { finCalled++ }
+	if err := built.StopEmitter("auto_destroy"); err != nil {
+		t.Fatalf("StopEmitter: %v", err)
+	}
+	for range 20 {
+		built.StepParticles(20 * time.Millisecond)
+	}
+	if finCalled != 1 {
+		t.Fatalf("OnFinishedFunc called %d times, want 1", finCalled)
+	}
+	if built.Emitter3D("auto_destroy") != nil {
+		t.Fatal("onFinished:destroy should remove emitter from Built.Emitters3D")
+	}
+
+	// StartEmitter prewarms manual emitter; StopAndClearEmitter clears in the same frame.
+	if err := built.StartEmitter("manual_clear"); err != nil {
+		t.Fatalf("StartEmitter: %v", err)
+	}
+	if manEm.Emitter.Count() == 0 {
+		t.Fatal("StartEmitter should prewarm emitter with Prewarm > 0")
+	}
+	if err := built.StopAndClearEmitter("manual_clear"); err != nil {
+		t.Fatalf("StopAndClearEmitter: %v", err)
+	}
+	if manEm.Emitter.Count() != 0 || manEm.Running || !manEm.Finished {
+		t.Fatalf("after StopAndClearEmitter: count=%d running=%v finished=%v, want 0 false true", manEm.Emitter.Count(), manEm.Running, manEm.Finished)
+	}
+}

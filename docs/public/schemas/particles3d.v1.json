@@ -148,6 +148,10 @@
         "$ref": "#/definitions/BurstDoc"
       }
     },
+    "prewarm": {
+      "description": "Prewarm is how long the emitter simulates in fixed steps before the first draw as a Go duration string such as \"1.5s\".",
+      "type": "string"
+    },
     "maxParticles": {
       "description": "MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted; at most 100000 for CPU and 1000000 for simulation: gpu).",
       "type": "integer",
@@ -851,6 +855,10 @@
           "items": {
             "$ref": "#/definitions/BurstDoc"
           }
+        },
+        "prewarm": {
+          "description": "Prewarm is how long the emitter simulates in fixed steps before the first draw as a Go duration string such as \"1.5s\".",
+          "type": "string"
         },
         "maxParticles": {
           "description": "MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted; at most 100000 for CPU and 1000000 for simulation: gpu).",

@@ -337,3 +337,213 @@ func TestParticlesEffect3DEmittersLoadPointCaches(t *testing.T) {
 		t.Fatalf("Build without the cache: err = %v, want one naming fx/embers.pcache", err)
 	}
 }
+
+
+func TestParticlesAutostartFalseStartStopRestartAndFinishedSignal(t *testing.T) {
+	const effectYAML = `version: 1
+emitters:
+  - config:
+      rate: 100
+      lifetimeMin: 40ms
+      lifetimeMax: 40ms
+    duration: 100ms
+`
+	fsys := fstest.MapFS{
+		"fx/hit.effect.yaml": &fstest.MapFile{Data: []byte(effectYAML)},
+	}
+	reg := sceneformat.NewComponentRegistry()
+	finishedCalls := 0
+	if err := reg.Register(sceneformat.ComponentType{
+		Name: "trigger",
+		Events: []sceneformat.Event{
+			{Name: "go"},
+		},
+		Handlers: []sceneformat.Handler{
+			{Name: "on_done", Func: func(sceneformat.Call) { finishedCalls++ }},
+		},
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "Particles Lifecycle",
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "fx",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID:         "btn",
+						Components: map[string]any{"trigger": map[string]any{}},
+					},
+					{
+						ID: "hit",
+						Particles: &sceneformat.ParticlesRef{
+							Effect:    "fx/hit.effect.yaml",
+							Autostart: sceneformat.Bool(false),
+						},
+					},
+				},
+			},
+		},
+		Connections: []sceneformat.ConnectionDoc{
+			{From: "btn", Event: "go", To: "hit", Handler: "start"},
+			{From: "hit", Event: "finished", To: "btn", Handler: "on_done"},
+		},
+	}
+
+	// Round-trip check for autostart: false.
+	encoded, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	parsed, err := sceneformat.ParseWith(encoded, sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith: %v\n%s", err, encoded)
+	}
+	again, err := sceneformat.Encode(parsed)
+	if err != nil || string(again) != string(encoded) {
+		t.Fatalf("round-trip mismatch (%v)", err)
+	}
+
+	built, err := sceneformat.Build(parsed, sceneformat.FSAssets{FS: fsys})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sigs, err := sceneformat.Connect(built.Doc, reg, built)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	built.Signals = sigs
+
+	hit := built.Object("hit")
+	if hit == nil || hit.Effect == nil {
+		t.Fatal("missing built hit effect")
+	}
+
+	// With autostart: false, stepping leaves it empty.
+	built.Update(100 * time.Millisecond)
+	if hit.Effect.TotalCount() != 0 || hit.Effect.Playing() {
+		t.Fatalf("autostart:false should stay empty: count=%d playing=%v", hit.Effect.TotalCount(), hit.Effect.Playing())
+	}
+
+	// Emitting trigger.go invokes hit's start handler.
+	if err := sigs.Emit("btn", "go", nil); err != nil {
+		t.Fatalf("Emit go: %v", err)
+	}
+	built.Update(30 * time.Millisecond)
+	if hit.Effect.TotalCount() == 0 || !hit.Effect.Playing() {
+		t.Fatalf("after start: count=%d playing=%v, want >0 true", hit.Effect.TotalCount(), hit.Effect.Playing())
+	}
+
+	// Step past duration + lifetime: finished signal fires once.
+	for range 30 {
+		built.Update(10 * time.Millisecond)
+	}
+	if !hit.Effect.Finished() || finishedCalls != 1 {
+		t.Fatalf("after completion: Finished=%v finishedCalls=%d, want true 1", hit.Effect.Finished(), finishedCalls)
+	}
+
+	// Extra updates do not re-fire finished.
+	built.Update(50 * time.Millisecond)
+	if finishedCalls != 1 {
+		t.Fatalf("finishedCalls = %d after extra Update, want 1", finishedCalls)
+	}
+
+	// Triggering again plays a second time and fires finished once more.
+	if err := sigs.Emit("btn", "go", nil); err != nil {
+		t.Fatalf("second Emit go: %v", err)
+	}
+	for range 30 {
+		built.Update(10 * time.Millisecond)
+	}
+	if finishedCalls != 2 {
+		t.Fatalf("finishedCalls after second play = %d, want 2", finishedCalls)
+	}
+}
+
+func TestParticlesOnFinishedDestroyDisableHide(t *testing.T) {
+	const effectYAML = `version: 1
+emitters:
+  - config:
+      rate: 100
+      lifetimeMin: 30ms
+      lifetimeMax: 30ms
+    duration: 50ms
+`
+	fsys := fstest.MapFS{
+		"fx/oneshot.effect.yaml": &fstest.MapFile{Data: []byte(effectYAML)},
+	}
+
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "OnFinished Actions",
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "fx",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "destroy_fx",
+						Particles: &sceneformat.ParticlesRef{
+							Effect:     "fx/oneshot.effect.yaml",
+							OnFinished: "destroy",
+						},
+					},
+					{
+						ID: "disable_fx",
+						Particles: &sceneformat.ParticlesRef{
+							Effect:     "fx/oneshot.effect.yaml",
+							OnFinished: "disable",
+						},
+					},
+					{
+						ID: "hide_fx",
+						Particles: &sceneformat.ParticlesRef{
+							Effect:     "fx/oneshot.effect.yaml",
+							OnFinished: "hide",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	encoded, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	parsed, err := sceneformat.Parse(encoded)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := sceneformat.Build(parsed, sceneformat.FSAssets{FS: fsys})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	for range 20 {
+		built.Update(10 * time.Millisecond)
+	}
+
+	// destroy_fx was freed and removed from the layer.
+	if built.Object("destroy_fx") != nil {
+		t.Fatal("destroy_fx should be removed after completion")
+	}
+	for _, bo := range built.Layers[0].Effects {
+		if bo.ID == "destroy_fx" {
+			t.Fatal("destroy_fx should be removed from BuiltLayer.Effects")
+		}
+	}
+
+	// disable_fx is inactive.
+	dis := built.Object("disable_fx")
+	if dis == nil || dis.Active() {
+		t.Fatalf("disable_fx should remain present and inactive, got %+v", dis)
+	}
+
+	// hide_fx is hidden.
+	hid := built.Object("hide_fx")
+	if hid == nil || hid.WorldVisible || hid.Doc.Visible == nil || *hid.Doc.Visible {
+		t.Fatalf("hide_fx should be hidden after completion, got visible=%v worldVisible=%v", hid.Doc.Visible, hid.WorldVisible)
+	}
+}

@@ -8275,6 +8275,16 @@
         "autostart": {
           "description": "Autostart starts emitting as soon as the object is built.",
           "type": "boolean"
+        },
+        "onFinished": {
+          "description": "OnFinished optionally selects what happens when the emitter finishes after stopping: \"\", \"none\", \"disable\", \"hide\" or \"destroy\".",
+          "type": "string",
+          "enum": [
+            "none",
+            "disable",
+            "hide",
+            "destroy"
+          ]
         }
       },
       "required": [
@@ -8302,6 +8312,20 @@
           "description": "Params sets the effect's declared parameters for this object, keyed by parameter name; a value is a number, a quoted color such as \"#rrggbb\" or \"#rrggbbaa\", or a list of two numbers. It is only valid with Effect.",
           "type": "object",
           "additionalProperties": {}
+        },
+        "autostart": {
+          "description": "Autostart starts emitting as soon as the scene is built; omitted defaults to true.",
+          "type": "boolean"
+        },
+        "onFinished": {
+          "description": "OnFinished optionally selects what BuiltScene does when a finite effect or stopped emitter completes: \"\", \"none\", \"disable\", \"hide\" or \"destroy\".",
+          "type": "string",
+          "enum": [
+            "none",
+            "disable",
+            "hide",
+            "destroy"
+          ]
         }
       },
       "additionalProperties": false

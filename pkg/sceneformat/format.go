@@ -1508,6 +1508,8 @@ type Particles3DRef struct {
 	File string `yaml:"file" schema:"required,minLength=1"`
 	// Autostart starts emitting as soon as the object is built.
 	Autostart bool `yaml:"autostart,omitempty"`
+	// OnFinished optionally selects what happens when the emitter finishes after stopping: "", "none", "disable", "hide" or "destroy".
+	OnFinished string `yaml:"onFinished,omitempty" schema:"enum=none|disable|hide|destroy"`
 }
 
 // Label3DDoc places world-space text (ObjectDoc.Label3D) at the object's node. Package scenemodel builds it into a scenemodel.Label3D that Renderer draws as signed-distance-field text, centered on the node, depth-tested against the scene and alpha-blended back to front with its transparent parts, in the object's modulate, selfModulate, tint and alpha.
@@ -2226,6 +2228,27 @@ type ParticlesRef struct {
 	Atlas string `yaml:"atlas,omitempty"`
 	// Params sets the effect's declared parameters for this object, keyed by parameter name; a value is a number, a quoted color such as "#rrggbb" or "#rrggbbaa", or a list of two numbers. It is only valid with Effect.
 	Params map[string]any `yaml:"params,omitempty"`
+	// Autostart starts emitting as soon as the scene is built; omitted defaults to true.
+	Autostart *bool `yaml:"autostart,omitempty"`
+	// OnFinished optionally selects what BuiltScene does when a finite effect or stopped emitter completes: "", "none", "disable", "hide" or "destroy".
+	OnFinished string `yaml:"onFinished,omitempty" schema:"enum=none|disable|hide|destroy"`
+}
+
+// EffectiveAutostart reports whether p should start emitting when built (true when Autostart is nil).
+func (p *ParticlesRef) EffectiveAutostart() bool {
+	if p == nil || p.Autostart == nil {
+		return true
+	}
+	return *p.Autostart
+}
+
+func validParticlesOnFinished(v string) bool {
+	switch v {
+	case "", "none", "disable", "hide", "destroy":
+		return true
+	default:
+		return false
+	}
 }
 
 // MaxObjectDepth is how many levels of objects a layer may nest: a top-level object is at depth 1, its children at depth 2, and so on. Validate refuses a deeper tree.
@@ -3564,6 +3587,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 		if o.Particles.File != "" && len(o.Particles.Params) > 0 {
 			return fieldErr(at(path, "particles", "params"), "sceneformat: %s particles params need effect, not file", where)
 		}
+		if !validParticlesOnFinished(o.Particles.OnFinished) {
+			return fieldErr(at(path, "particles", "onFinished"), "sceneformat: %s particles onFinished %q must be none, disable, hide or destroy", where, o.Particles.OnFinished)
+		}
 	}
 	if err := validateScene3DAttachments(version, path, where, o); err != nil {
 		return err
@@ -4391,6 +4417,9 @@ func validateScene3DAttachments(version int, path []string, where string, o *Obj
 	if p := o.Particles3D; p != nil {
 		if p.File == "" || !validFilePath(p.File) {
 			return fieldErr(at(path, "particles3d", "file"), "sceneformat: %s particles3d file %q must be a project-relative path", where, p.File)
+		}
+		if !validParticlesOnFinished(p.OnFinished) {
+			return fieldErr(at(path, "particles3d", "onFinished"), "sceneformat: %s particles3d onFinished %q must be none, disable, hide or destroy", where, p.OnFinished)
 		}
 	}
 	if l := o.Label3D; l != nil {

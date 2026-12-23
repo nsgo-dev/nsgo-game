@@ -762,7 +762,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.SkinDoc]():                   3,
 		reflect.TypeFor[sceneformat.OccluderDoc]():               6,
 		reflect.TypeFor[sceneformat.SpriteRef]():                 3,
-		reflect.TypeFor[sceneformat.ParticlesRef]():              4,
+		reflect.TypeFor[sceneformat.ParticlesRef]():              6,
 		reflect.TypeFor[sceneformat.LightDoc]():                  21,
 		reflect.TypeFor[sceneformat.Camera3DDoc]():               19,
 		reflect.TypeFor[sceneformat.ReflectionProbeDoc]():        8,
@@ -1452,5 +1452,42 @@ func TestMergeHemisphereAndAreaLightUpgrades(t *testing.T) {
 	}
 	if got := res.Doc.Layers[0].Objects[1].Light; !got.TwoSided || got.Projector != "tex/gobo.png" {
 		t.Fatalf("merged area light = %+v", got)
+	}
+}
+
+
+func TestMergeParticlesAutostartAndOnFinished(t *testing.T) {
+	base := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "Particles Merge",
+		Layers: []sceneformat.LayerDoc{
+			{
+				Name: "fx",
+				Objects: []sceneformat.ObjectDoc{
+					{
+						ID: "boom",
+						Particles: &sceneformat.ParticlesRef{
+							Effect: "fx/boom.effect.yaml",
+						},
+					},
+				},
+			},
+		},
+	}
+	ours := base.Clone()
+	theirs := base.Clone()
+	ours.Layers[0].Objects[0].Particles.Autostart = sceneformat.Bool(false)
+	theirs.Layers[0].Objects[0].Particles.OnFinished = "destroy"
+
+	res, err := sceneformat.Merge(base, ours, theirs)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if res.HasConflicts() {
+		t.Fatalf("unexpected conflicts: %+v", res.Conflicts)
+	}
+	got := res.Doc.Layers[0].Objects[0].Particles
+	if got == nil || got.Autostart == nil || *got.Autostart || got.OnFinished != "destroy" {
+		t.Fatalf("merged particles = %+v, want autostart=false onFinished=destroy", got)
 	}
 }

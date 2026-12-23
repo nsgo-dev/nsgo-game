@@ -13,13 +13,17 @@ import (
 
 // Emitter3D is a scene object's CPU-simulated 3D particle emitter. The Node's world transform is sampled before each step and before drawing: it moves the emitter origin and composes the node rotation with the file's `rotation`, so world-space particles keep their existing positions while new ones spawn from the new pose, and local-space particles follow the node.
 type Emitter3D struct {
-	Object    string
-	Node      *scene3d.Node
-	Emitter   *particles.Emitter3D
-	Texture   *Texture
-	Autostart bool
-	Running   bool
+	Object         string
+	Node           *scene3d.Node
+	Emitter        *particles.Emitter3D
+	Texture        *Texture
+	Autostart      bool
+	Running        bool
+	OnFinished     string
+	Finished       bool
+	OnFinishedFunc func()
 
+	started  bool
 	position math3d.Vec3
 	rotation math3d.Quat
 }
@@ -56,14 +60,24 @@ func (b *builder) particles3D(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 		}
 	}
 	em := &Emitter3D{
-		Object:    o.ID,
-		Node:      n,
-		Emitter:   particles.NewEmitter3D(cfg),
-		Texture:   tex,
-		Autostart: o.Particles3D.Autostart,
-		Running:   o.Particles3D.Autostart,
-		position:  cfg.Position,
-		rotation:  cfg.Rotation,
+		Object:     o.ID,
+		Node:       n,
+		Emitter:    particles.NewEmitter3D(cfg),
+		Texture:    tex,
+		Autostart:  o.Particles3D.Autostart,
+		Running:    o.Particles3D.Autostart,
+		OnFinished: o.Particles3D.OnFinished,
+		started:    o.Particles3D.Autostart,
+		position:   cfg.Position,
+		rotation:   cfg.Rotation,
+	}
+	em.applyTransform()
+	if cfg.Prewarm > 0 {
+		if em.Autostart {
+			em.Emitter.Seek(cfg.Prewarm, particles.DefaultPrewarmStep)
+		} else {
+			em.Emitter.Reset()
+		}
 	}
 	b.built.Emitters3D = append(b.built.Emitters3D, em)
 	return nil
@@ -74,17 +88,48 @@ func (b *Built) StepParticles(dt time.Duration) {
 	if b == nil || dt <= 0 {
 		return
 	}
+	write := 0
 	for _, em := range b.Emitters3D {
 		if em == nil || em.Emitter == nil {
+			b.Emitters3D[write] = em
+			write++
+			continue
+		}
+		if em.Finished {
+			b.Emitters3D[write] = em
+			write++
 			continue
 		}
 		em.applyTransform()
 		if em.Running {
 			em.Emitter.Step(dt)
 		} else {
-			em.Emitter.Advance(dt)
+			if em.Emitter.Active() {
+				em.Emitter.Advance(dt)
+			}
+			if em.started && !em.Emitter.Active() {
+				em.Finished = true
+				if em.OnFinishedFunc != nil {
+					em.OnFinishedFunc()
+				}
+				switch em.OnFinished {
+				case "hide", "disable":
+					if em.Node != nil {
+						em.Node.Visible = false
+					}
+				case "destroy":
+					if em.Node != nil {
+						em.Node.Visible = false
+					}
+					continue
+				}
+			}
 		}
+		b.Emitters3D[write] = em
+		write++
 	}
+	clear(b.Emitters3D[write:])
+	b.Emitters3D = b.Emitters3D[:write]
 }
 
 // SeekParticles resets every emitter, restores its run state to Autostart, and replays fixed steps up to t, so the same scene seeked to the same t and step always reaches the same pose. Emitters without autostart stay empty; call StartEmitter after the seek to resume them.
@@ -98,6 +143,8 @@ func (b *Built) SeekParticles(t, step time.Duration) {
 		}
 		em.Emitter.Reset()
 		em.Running = em.Autostart
+		em.started = em.Autostart
+		em.Finished = false
 		em.applyTransform()
 	}
 	for elapsed := time.Duration(0); elapsed < t; {
@@ -131,8 +178,14 @@ func (b *Built) StartEmitter(objectID string) error {
 	}
 	if !em.Running && em.Emitter != nil {
 		em.Emitter.RestartBursts()
+		if em.Emitter.Prewarm > 0 && !em.Emitter.Active() {
+			em.applyTransform()
+			em.Emitter.Seek(em.Emitter.Prewarm, particles.DefaultPrewarmStep)
+		}
 	}
 	em.Running = true
+	em.started = true
+	em.Finished = false
 	return nil
 }
 
@@ -143,6 +196,32 @@ func (b *Built) StopEmitter(objectID string) error {
 		return fmt.Errorf("%w: %q", errEmitterNotFound, objectID)
 	}
 	em.Running = false
+	return nil
+}
+
+// ClearEmitter clears all live particles, sub-emitters, and trails for objectID without changing its Running state.
+func (b *Built) ClearEmitter(objectID string) error {
+	em := b.Emitter3D(objectID)
+	if em == nil {
+		return fmt.Errorf("%w: %q", errEmitterNotFound, objectID)
+	}
+	if em.Emitter != nil {
+		em.Emitter.Clear()
+	}
+	return nil
+}
+
+// StopAndClearEmitter stops emission and immediately clears all live particles, sub-emitters, and trails for objectID.
+func (b *Built) StopAndClearEmitter(objectID string) error {
+	em := b.Emitter3D(objectID)
+	if em == nil {
+		return fmt.Errorf("%w: %q", errEmitterNotFound, objectID)
+	}
+	em.Running = false
+	em.Finished = true
+	if em.Emitter != nil {
+		em.Emitter.Clear()
+	}
 	return nil
 }
 

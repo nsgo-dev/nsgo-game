@@ -37,7 +37,19 @@ const (
 
 // Effect is an effect file: several emitters that play as one effect, and the typed parameters the game sets on it.
 type Effect struct {
-	Emitters []EffectEmitter
+	// Loop restarts the effect's timeline when its duration (or longest emitter window) ends.
+	Loop bool
+	// Duration is the effect's timeline length: when Loop is true it is the cycle length (defaulting to the longest emitter window); when Loop is false and positive it caps every emitter's emission window.
+	Duration time.Duration
+	// Delay is how long after Play the effect waits before starting its emitters.
+	Delay time.Duration
+	// Prewarm is how long Play simulates in fixed steps before the first draw; zero disables prewarm.
+	Prewarm time.Duration
+	// SpeedScale scales the player's simulation dt; zero means 1 (normal speed).
+	SpeedScale float64
+	// OnFinished optionally names what a scene does when a finite effect finishes: "", "none", "disable", "hide" or "destroy".
+	OnFinished string
+	Emitters   []EffectEmitter
 	// Emitters3D are the effect's 3D emitters, in the same file shape as Emitters.
 	Emitters3D []EffectEmitter3D
 	// Params maps a parameter's name to its type and current value; the file holds the defaults.
@@ -96,6 +108,12 @@ type EffectParam struct {
 
 type effectDoc struct {
 	Version    docInt                    `yaml:"version"`
+	Loop       bool                      `yaml:"loop,omitempty"`
+	Duration   docDuration               `yaml:"duration,omitempty"`
+	Delay      docDuration               `yaml:"delay,omitempty"`
+	Prewarm    docDuration               `yaml:"prewarm,omitempty"`
+	SpeedScale float64                   `yaml:"speedScale,omitempty"`
+	OnFinished string                    `yaml:"onFinished,omitempty"`
 	Emitters   []effectEmitterDoc        `yaml:"emitters,omitempty"`
 	Emitters3D []effectEmitter3DDoc      `yaml:"emitters3d,omitempty"`
 	Params     map[string]effectParamDoc `yaml:"params,omitempty"`
@@ -143,7 +161,17 @@ func MarshalEffectYAML(e Effect) ([]byte, error) {
 	if err := e.Validate(); err != nil {
 		return nil, err
 	}
-	doc := effectDoc{Version: EffectFormatVersion, Emitters: make([]effectEmitterDoc, len(e.Emitters)), Emitters3D: make([]effectEmitter3DDoc, len(e.Emitters3D))}
+	doc := effectDoc{
+		Version:    EffectFormatVersion,
+		Loop:       e.Loop,
+		Duration:   docDuration(e.Duration),
+		Delay:      docDuration(e.Delay),
+		Prewarm:    docDuration(e.Prewarm),
+		SpeedScale: e.SpeedScale,
+		OnFinished: e.OnFinished,
+		Emitters:   make([]effectEmitterDoc, len(e.Emitters)),
+		Emitters3D: make([]effectEmitter3DDoc, len(e.Emitters3D)),
+	}
 	for i, em := range e.Emitters {
 		d := effectEmitterDoc{File: em.File, OffsetX: em.OffsetX, OffsetY: em.OffsetY, Delay: docDuration(em.Delay), Duration: docDuration(em.Duration), MinQuality: em.MinQuality}
 		if em.Events != (EffectEvents{}) {
@@ -333,7 +361,17 @@ func unmarshalEffectYAML(data []byte) (Effect, error) {
 	if doc.Version != EffectFormatVersion {
 		return Effect{}, &loaderr.Error{Field: "version", Problem: fmt.Sprintf("particles: unsupported effect version %d (want %d)", doc.Version, EffectFormatVersion), Fix: fmt.Sprintf("set version: %d", EffectFormatVersion)}
 	}
-	e := Effect{Emitters: make([]EffectEmitter, len(doc.Emitters)), Emitters3D: make([]EffectEmitter3D, len(doc.Emitters3D)), Params: params}
+	e := Effect{
+		Loop:       doc.Loop,
+		Duration:   time.Duration(doc.Duration),
+		Delay:      time.Duration(doc.Delay),
+		Prewarm:    time.Duration(doc.Prewarm),
+		SpeedScale: doc.SpeedScale,
+		OnFinished: doc.OnFinished,
+		Emitters:   make([]EffectEmitter, len(doc.Emitters)),
+		Emitters3D: make([]EffectEmitter3D, len(doc.Emitters3D)),
+		Params:     params,
+	}
 	for i, d := range doc.Emitters {
 		at := loaderr.Path("emitters", i)
 		em := EffectEmitter{File: d.File, OffsetX: d.OffsetX, OffsetY: d.OffsetY, Delay: time.Duration(d.Delay), Duration: time.Duration(d.Duration), MinQuality: d.MinQuality}
@@ -471,6 +509,23 @@ func paramFromDoc(d effectParamDoc) (EffectParam, error) {
 
 // Validate reports the first problem that would make e an invalid effect file.
 func (e Effect) Validate() error {
+	if e.Duration < 0 {
+		return loaderr.Errorf("duration", "use a duration of zero or more", "particles: effect duration %v must not be negative", e.Duration)
+	}
+	if e.Delay < 0 {
+		return loaderr.Errorf("delay", "use a delay of zero or more", "particles: effect delay %v must not be negative", e.Delay)
+	}
+	if e.Prewarm < 0 {
+		return loaderr.Errorf("prewarm", "use a prewarm of zero or more", "particles: effect prewarm %v must not be negative", e.Prewarm)
+	}
+	if math.IsNaN(e.SpeedScale) || math.IsInf(e.SpeedScale, 0) || e.SpeedScale < 0 {
+		return loaderr.Errorf("speedScale", "use a finite speedScale of zero or more", "particles: effect speedScale %v must be finite and non-negative", e.SpeedScale)
+	}
+	switch e.OnFinished {
+	case "", "none", "disable", "hide", "destroy":
+	default:
+		return loaderr.Errorf("onFinished", "set onFinished to none, disable, hide or destroy", "particles: unknown effect onFinished %q", e.OnFinished)
+	}
 	if len(e.Emitters) == 0 && len(e.Emitters3D) == 0 {
 		return loaderr.Errorf("emitters", "list at least one emitter", "particles: effect has no emitters")
 	}

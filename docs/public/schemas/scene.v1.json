@@ -5553,6 +5553,16 @@
         "autostart": {
           "description": "Autostart starts emitting as soon as the object is built.",
           "type": "boolean"
+        },
+        "onFinished": {
+          "description": "OnFinished optionally selects what happens when the emitter finishes after stopping: \"\", \"none\", \"disable\", \"hide\" or \"destroy\".",
+          "type": "string",
+          "enum": [
+            "none",
+            "disable",
+            "hide",
+            "destroy"
+          ]
         }
       },
       "required": [

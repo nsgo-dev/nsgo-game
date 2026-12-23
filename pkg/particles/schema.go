@@ -30,6 +30,8 @@ type EmitterFieldsDoc struct {
 	RateCurveDuration time.Duration `yaml:"rateCurveDuration,omitempty"`
 	// Bursts schedules automatic bursts of particles at specific elapsed times during Update.
 	Bursts []BurstDoc `yaml:"bursts,omitempty"`
+	// Prewarm is how long the emitter simulates in fixed steps before the first draw as a Go duration string such as "1.5s".
+	Prewarm time.Duration `yaml:"prewarm,omitempty"`
 	// MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted; at most 100000).
 	MaxParticles int `yaml:"maxParticles,omitempty" schema:"minimum=0,maximum=100000"`
 	// Overflow controls what happens when emission reaches maxParticles: "drop" (default) or "killOldest".

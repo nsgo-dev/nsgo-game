@@ -585,11 +585,14 @@ type BuiltObject struct {
 	bbcCapSlots        []uint64
 	bbcPassSlots       []uint64
 	customDraw         func(d *core.Drawing)
-	freed              bool
-	pendingFree        bool
-	freeing            bool
-	inactive           bool
-	world              *entities.World
+	freed               bool
+	pendingFree         bool
+	freeing             bool
+	inactive            bool
+	particlesRunning    bool
+	particlesOnFinished string
+	particlesFinished   bool
+	world               *entities.World
 	entity             entities.Entity
 	signals            *Signals
 	scripts            ScriptBinder
@@ -1211,8 +1214,18 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 			player.SetZ(z)
 		}
 		wx, wy, wrot := emitterWorldTransform(parent, od, bo.World)
-		player.Play(wx, wy)
+		onFin := od.Particles.OnFinished
+		if onFin == "" {
+			onFin = objectEffect.OnFinished
+		}
+		bo.particlesOnFinished = onFin
+		bo.particlesRunning = od.Particles.EffectiveAutostart()
 		player.SetTransform(wx, wy, wrot)
+		player.OnFinished(func() { built.handleParticlesFinished(bo) })
+		if bo.particlesRunning {
+			player.Play(wx, wy)
+			player.SetTransform(wx, wy, wrot)
+		}
 		bo.Effect = player
 		bo.emitterZ = z
 		bl.Effects = append(bl.Effects, bo)
@@ -1239,6 +1252,11 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		em.Rotation = wrot + cfg.Rotation
 		if z != 0 {
 			em.Z = z
+		}
+		bo.particlesRunning = od.Particles.EffectiveAutostart()
+		bo.particlesOnFinished = od.Particles.OnFinished
+		if bo.particlesRunning && cfg.Prewarm > 0 {
+			em.Seek(cfg.Prewarm, particles.DefaultPrewarmStep)
 		}
 		bo.Emitter = em
 		bo.emitterBaseRot = cfg.Rotation
@@ -2510,20 +2528,24 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 			l.Map.Update(dt)
 		}
 		for _, bo := range l.Emitters {
-			if !bo.Active() {
+			if !bo.Active() || bo.Emitter == nil || s.onScreenPaused(bo, onScreenPauseParticles) {
 				continue
 			}
-			if bo.Emitter != nil && !s.onScreenPaused(bo, onScreenPauseParticles) {
+			if bo.particlesRunning {
 				bo.Emitter.Update(dt)
+			} else if bo.Emitter.Active() {
+				bo.Emitter.Advance(dt)
+				if !bo.Emitter.Active() && !bo.particlesFinished {
+					bo.particlesFinished = true
+					s.handleParticlesFinished(bo)
+				}
 			}
 		}
 		for _, bo := range l.Effects {
-			if !bo.Active() {
+			if !bo.Active() || bo.Effect == nil || bo.Effect.Finished() || s.onScreenPaused(bo, onScreenPauseParticles) {
 				continue
 			}
-			if bo.Effect != nil && !s.onScreenPaused(bo, onScreenPauseParticles) {
-				bo.Effect.Update(dt)
-			}
+			bo.Effect.Update(dt)
 		}
 		for _, bo := range l.Skeletons {
 			if !bo.Active() {
@@ -2894,4 +2916,155 @@ func (s *BuiltScene) DrawLayerPart(d *core.Drawing, layer *BuiltLayer, view *til
 		mask = s.CullMask
 	}
 	layer.drawWithModulateFiltered(d, view, mod, mask, part)
+}
+
+// StartParticles starts emitting on the particle emitter or effect attached to object id.
+// It returns false when id is unknown, freed, or has no particle attachment.
+func (s *BuiltScene) StartParticles(id string) bool {
+	bo := s.Object(id)
+	if bo == nil || bo.isDead() {
+		return false
+	}
+	switch {
+	case bo.Effect != nil:
+		bo.particlesRunning = true
+		bo.particlesFinished = false
+		wx, wy, wrot := emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
+		bo.Effect.Play(wx, wy)
+		bo.Effect.SetTransform(wx, wy, wrot)
+		return true
+	case bo.Emitter != nil:
+		wasRunning := bo.particlesRunning
+		bo.particlesRunning = true
+		bo.particlesFinished = false
+		if !wasRunning && bo.Emitter.Prewarm > 0 && !bo.Emitter.Active() {
+			bo.Emitter.Seek(bo.Emitter.Prewarm, particles.DefaultPrewarmStep)
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// StopParticles stops new emission on the particle emitter or effect attached to object id while allowing live particles to expire.
+// It returns false when id is unknown, freed, or has no particle attachment.
+func (s *BuiltScene) StopParticles(id string) bool {
+	bo := s.Object(id)
+	if bo == nil || bo.isDead() {
+		return false
+	}
+	switch {
+	case bo.Effect != nil:
+		bo.particlesRunning = false
+		bo.Effect.Stop()
+		return true
+	case bo.Emitter != nil:
+		bo.particlesRunning = false
+		bo.particlesFinished = false
+		if !bo.Emitter.Active() {
+			bo.particlesFinished = true
+			s.handleParticlesFinished(bo)
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// StopAndClearParticles stops emission and clears all live particles, sub-emitters, and trails on object id immediately.
+// It returns false when id is unknown, freed, or has no particle attachment.
+func (s *BuiltScene) StopAndClearParticles(id string) bool {
+	bo := s.Object(id)
+	if bo == nil || bo.isDead() {
+		return false
+	}
+	switch {
+	case bo.Effect != nil:
+		bo.particlesRunning = false
+		bo.particlesFinished = true
+		bo.Effect.StopAndClear()
+		return true
+	case bo.Emitter != nil:
+		bo.particlesRunning = false
+		bo.particlesFinished = true
+		bo.Emitter.Clear()
+		return true
+	default:
+		return false
+	}
+}
+
+// RestartParticles resets and restarts the particle emitter or effect attached to object id from the beginning.
+// It returns false when id is unknown, freed, or has no particle attachment.
+func (s *BuiltScene) RestartParticles(id string) bool {
+	bo := s.Object(id)
+	if bo == nil || bo.isDead() {
+		return false
+	}
+	switch {
+	case bo.Effect != nil:
+		bo.particlesRunning = true
+		bo.particlesFinished = false
+		wx, wy, wrot := emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
+		bo.Effect.Play(wx, wy)
+		bo.Effect.SetTransform(wx, wy, wrot)
+		return true
+	case bo.Emitter != nil:
+		bo.particlesRunning = true
+		bo.particlesFinished = false
+		bo.Emitter.Reset()
+		if bo.Emitter.Prewarm > 0 {
+			bo.Emitter.Seek(bo.Emitter.Prewarm, particles.DefaultPrewarmStep)
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *BuiltScene) handleParticlesFinished(bo *BuiltObject) {
+	if s == nil || bo == nil || bo.isDead() {
+		return
+	}
+	s.emitParticlesFinished(bo)
+	if bo.isDead() {
+		return
+	}
+	switch bo.particlesOnFinished {
+	case "destroy":
+		s.QueueFree(bo.ID)
+	case "disable":
+		bo.inactive = true
+	case "hide":
+		if bo.Doc != nil {
+			bo.Doc.Visible = Bool(false)
+			bo.Sync()
+		}
+	}
+}
+
+func (s *BuiltScene) emitParticlesFinished(bo *BuiltObject) {
+	var seen [4]*Signals
+	n := 0
+	emitOnce := func(sig *Signals) {
+		if sig == nil {
+			return
+		}
+		for i := range n {
+			if seen[i] == sig {
+				return
+			}
+		}
+		if n < len(seen) {
+			seen[n] = sig
+			n++
+		}
+		_ = sig.Emit(bo.ID, ParticlesHandlerSet+".finished", nil)
+	}
+	emitOnce(bo.signals)
+	emitOnce(s.Signals)
+	emitOnce(s.ScreenSignals)
+	for _, sig := range s.boundSignals {
+		emitOnce(sig)
+	}
 }

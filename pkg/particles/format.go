@@ -358,6 +358,7 @@ type configDoc struct {
 	RateCurve          []floatStopDoc   `json:"rateCurve,omitempty" yaml:"rateCurve,omitempty"`
 	RateCurveDuration  docDuration      `json:"rateCurveDuration,omitempty" yaml:"rateCurveDuration,omitempty"`
 	Bursts             []burstDoc       `json:"bursts,omitempty" yaml:"bursts,omitempty"`
+	Prewarm            docDuration      `json:"prewarm,omitempty" yaml:"prewarm,omitempty"`
 	MaxParticles       docInt           `json:"maxParticles,omitempty" yaml:"maxParticles,omitempty"`
 	Overflow           string           `json:"overflow,omitempty" yaml:"overflow,omitempty"`
 	LifetimeMin        docDuration      `json:"lifetimeMin,omitempty" yaml:"lifetimeMin,omitempty"`
@@ -693,6 +694,9 @@ func configToDoc(cfg Config, includeVersion bool, depth int, at string) (*config
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Prewarm < 0 {
+		return nil, loaderr.Errorf(loaderr.Join(at, "prewarm"), "use a non-negative duration such as 1.5s", "particles: prewarm %v must be non-negative", cfg.Prewarm)
+	}
 	doc := &configDoc{
 		X:                  cfg.X,
 		Y:                  cfg.Y,
@@ -703,6 +707,7 @@ func configToDoc(cfg Config, includeVersion bool, depth int, at string) (*config
 		RateCurve:          rateCurveDoc,
 		RateCurveDuration:  docDuration(cfg.RateCurveDuration),
 		Bursts:             bursts,
+		Prewarm:            docDuration(cfg.Prewarm),
 		MaxParticles:       docInt(cfg.MaxParticles),
 		Overflow:           overflowStr,
 		LifetimeMin:        docDuration(cfg.LifetimeMin),
@@ -845,6 +850,9 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 	if err := validateConfigLimits2D(int64(doc.MaxParticles), doc.Rate, time.Duration(doc.LifetimeMin), time.Duration(doc.LifetimeMax), at); err != nil {
 		return Config{}, err
 	}
+	if time.Duration(doc.Prewarm) < 0 {
+		return Config{}, loaderr.Errorf(loaderr.Join(at, "prewarm"), "use a non-negative duration such as 1.5s", "particles: prewarm %v must be non-negative", time.Duration(doc.Prewarm))
+	}
 	space, err := parseSimulationSpace(doc.Space)
 	if err != nil {
 		return Config{}, &loaderr.Error{Field: loaderr.Join(at, "space"), Problem: err.Error(), Expected: `"world" or "local"`, Fix: "set space to world or local, or remove it for world", Err: err}
@@ -948,6 +956,7 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 		RateCurve:          rateCurve,
 		RateCurveDuration:  time.Duration(doc.RateCurveDuration),
 		Bursts:             bursts,
+		Prewarm:            time.Duration(doc.Prewarm),
 		MaxParticles:       int(doc.MaxParticles),
 		Overflow:           overflow,
 		LifetimeMin:        time.Duration(doc.LifetimeMin),
@@ -1850,6 +1859,7 @@ func (e *Emitter) ReloadConfig(cfg Config) {
 	e.RateCurve = cloned.RateCurve
 	e.RateCurveDuration = cloned.RateCurveDuration
 	e.Bursts = cloned.Bursts
+	e.Prewarm = cloned.Prewarm
 	if len(e.burstFired) > len(e.Bursts) {
 		clear(e.burstFired[len(e.Bursts):])
 		e.burstFired = e.burstFired[:len(e.Bursts)]
@@ -2277,7 +2287,7 @@ func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent
 	}
 	if cfg.Blend != core.CompositeSourceOver || cfg.AngleMode != AngleModeFixed || cfg.AlignToVelocity || cfg.VelocityStretch != 0 ||
 		cfg.StretchMin != 0 || cfg.StretchMax != 0 ||
-		len(cfg.RateCurve) > 0 || cfg.RateCurveDuration != 0 || cfg.Overflow != OverflowDrop ||
+		len(cfg.RateCurve) > 0 || cfg.RateCurveDuration != 0 || cfg.Prewarm != 0 || cfg.Overflow != OverflowDrop ||
 		cfg.ScaleMin != 0 || cfg.ScaleMax != 0 ||
 		len(cfg.SizeCurveMax) > 0 || len(cfg.AlphaCurveMax) > 0 || len(cfg.RotationCurveMax) > 0 || len(cfg.StartColor) > 0 ||
 		cfg.Flipbook.Active() || cfg.Flipbook.Columns != 0 || cfg.Flipbook.Rows != 0 || cfg.Flipbook.FPS != 0 || cfg.Flipbook.Offset != 0 ||

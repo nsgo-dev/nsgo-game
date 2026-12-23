@@ -126,6 +126,7 @@ type Config struct {
 	RateCurve          FloatCurve
 	RateCurveDuration  time.Duration
 	Bursts             []Burst
+	Prewarm            time.Duration
 	MaxParticles       int
 	Overflow           OverflowPolicy
 	LifetimeMin        time.Duration
@@ -229,10 +230,13 @@ func (c Config) clone() Config {
 	return out
 }
 
-// NewEmitter constructs an Emitter initialized from cfg.
+// NewEmitter constructs an Emitter initialized from cfg. If cfg.Prewarm > 0, it prewarms the emitter deterministically in DefaultPrewarmStep increments before returning.
 func NewEmitter(cfg Config) *Emitter {
 	e := &Emitter{}
 	e.ReloadConfig(cfg)
+	if cfg.Prewarm > 0 {
+		e.simulateSilent(cfg.Prewarm, DefaultPrewarmStep)
+	}
 	return e
 }
 
@@ -248,6 +252,7 @@ func (e *Emitter) Config() Config {
 		RateCurve:          e.RateCurve,
 		RateCurveDuration:  e.RateCurveDuration,
 		Bursts:             e.Bursts,
+		Prewarm:            e.Prewarm,
 		MaxParticles:       e.MaxParticles,
 		Overflow:           e.Overflow,
 		LifetimeMin:        e.LifetimeMin,
