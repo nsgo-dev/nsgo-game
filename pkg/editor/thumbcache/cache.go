@@ -530,7 +530,7 @@ func (s *Service) processJob(job queuedJob, ensureSR func() *gpu.SoftwareRendere
 			srcW, srcH = img.Bounds().Dx(), img.Bounds().Dy()
 		}
 	case KindParticles3D:
-		img, err = renderParticles3DThumbnail(primary, s.size)
+		img, err = renderParticles3DThumbnail(s.projectRoot, primary, s.size)
 		if err == nil && img != nil {
 			srcW, srcH = img.Bounds().Dx(), img.Bounds().Dy()
 		}
