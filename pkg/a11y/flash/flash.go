@@ -580,6 +580,8 @@ func (a *Analyzer) Report() Report {
 		}
 		for _, w := range eng.out[k] {
 			w.Kind, w.Viewing = kind, a.opts.Viewing
+			// a looping run may cover every frame of a play, and more, before its frames are folded into one play
+			everyFrame := w.LastFrame-w.FirstFrame+1 >= n
 			if a.opts.Loop {
 				w.FirstFrame, w.LastFrame = w.FirstFrame%n, w.LastFrame%n
 				w.Start, w.End = w.Start-offset, w.End-offset
@@ -592,7 +594,7 @@ func (a *Analyzer) Report() Report {
 					} else {
 						stats[i].RedFlashFail = true
 					}
-					if i == w.LastFrame {
+					if i == w.LastFrame && !everyFrame || (i+1)%n == w.FirstFrame {
 						break
 					}
 				}
