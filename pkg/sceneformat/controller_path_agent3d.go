@@ -117,6 +117,10 @@ func (s *BuiltScene) stepPathAgent3D(oc *objectControllers, dt time.Duration) bo
 	if agent == nil {
 		return false
 	}
+	if cur := builtObjectWorldTransform3D(bo).Pos; pa.hasSynced3D && cur != pa.lastSynced3D {
+		// Game code moved the object since the last step, so walk on from where it now stands instead of pulling it back.
+		agent.SetPosition(cur)
+	}
 	if pa.follow != "" && pa.followPending {
 		s.sendPathAgentToWaypoint(oc, agent)
 	}
@@ -149,6 +153,8 @@ func (s *BuiltScene) stepPathAgent3D(oc *objectControllers, dt time.Duration) bo
 	if changed && s.Physics != nil {
 		s.Physics.syncMovedObject3D(bo)
 	}
+	pa.lastSynced3D = builtObjectWorldTransform3D(bo).Pos
+	pa.hasSynced3D = true
 
 	if state == pathfind3d.NavAgentArrived && pa.awaitArrival {
 		pa.awaitArrival = false

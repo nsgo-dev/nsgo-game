@@ -718,6 +718,10 @@ type pathAgentRuntime struct {
 	// awaitArrival is set while agent3D walks toward a target whose arrival has not been handled yet, so a target the agent already stands on still counts as reached.
 	awaitArrival bool
 
+	// lastSynced3D is the object's 3D world position after the last step that moved it (valid when hasSynced3D), so a step can tell that game code moved the object since and move agent3D there.
+	lastSynced3D math3d.Vec3
+	hasSynced3D  bool
+
 	// follow is the ID of the path3d object the agent patrols, or empty; waypoint indexes its route (see pathRouteLen), and followPending asks the next step to send the agent toward it.
 	follow        string
 	loop          bool
