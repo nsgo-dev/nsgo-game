@@ -1493,6 +1493,10 @@ type Renderer struct {
 	// softBodyUploads counts in-place vertex rewrites of softBody3d parts and softBodyReuploads the new meshes uploaded after tearing changed a part's topology.
 	softBodyUploads   uint64
 	softBodyReuploads uint64
+	// materialSync is syncMaterialFeatures' scratch list of stale part records. materialFeatureUploads counts the feature uniforms it rewrote in place and materialRebinds the records it moved to another GPU material.
+	materialSync           []materialSyncEntry
+	materialFeatureUploads uint64
+	materialRebinds        uint64
 
 	gpuTimer      *render3d.GPUTimer
 	frameCapture  *render3d.FrameCapture
@@ -4960,6 +4964,11 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 	}
 	r.transFrameBG = nil
 	r.syncMorphMeshes(writeGPU)
+	if writeGPU {
+		if err := r.syncMaterialFeatures(); err != nil {
+			return err
+		}
+	}
 
 	refPos := stereoReferencePos(eyes)
 	csmCam := r.stereoUnionCamera(eyes)

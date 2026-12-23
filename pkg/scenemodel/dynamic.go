@@ -210,14 +210,21 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 	if t := transThicknessTexture(mat); t != nil {
 		k.thickness = makeTextureResKey(t, false)
 	}
-	if drawsFeatures(mat) {
-		k.features = makeMaterialFeatureKey(*mat)
-	}
+	setMaterialFeatureResKey(&k, mat)
+	return k
+}
+
+// setMaterialFeatureResKey sets the fields of k that follow mat's rim, backlight, anisotropy, sheen and subsurface settings: features and lobeMaps, and clearcoatMaps and clearcoatNormalScale, which a material drawn on the feature pipelines leaves empty. Renderer.syncMaterialFeatures re-keys and re-uploads a part's GPU material from these fields when they change after Renderer.Add, so a lobe whose values the feature uniform carries belongs in materialFeatureKey, and one whose maps the feature pipelines sample belongs in lobeTextures.
+func setMaterialFeatureResKey(k *materialResKey, mat *Material) {
+	k.features = liveFeatureKey(mat)
+	k.lobeMaps = [lobeTexCount]textureResKey{}
 	for i, t := range lobeTextures(mat) {
 		if t != nil {
 			k.lobeMaps[i] = makeTextureResKey(t, false)
 		}
 	}
+	k.clearcoatMaps = [clearcoatTexCount]textureResKey{}
+	k.clearcoatNormalScale = 0
 	ccTex := clearcoatMapTextures(mat)
 	for i, t := range ccTex {
 		if t != nil {
@@ -227,7 +234,14 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 	if ccTex[clearcoatTexNormal] != nil {
 		k.clearcoatNormalScale = math.Float32bits(effectiveNormalScale(mat.ClearcoatNormalScale))
 	}
-	return k
+}
+
+// liveFeatureKey returns the materialFeatureKey of mat's feature uniform when Renderer draws mat on the feature pipelines (drawsFeatures), and the zero key otherwise.
+func liveFeatureKey(mat *Material) materialFeatureKey {
+	if !drawsFeatures(mat) {
+		return materialFeatureKey{}
+	}
+	return makeMaterialFeatureKey(*mat)
 }
 
 // transmissionTexture returns the transmission map Renderer samples for m: its TransmissionTexture when Renderer draws m as transmissive, otherwise nil.
