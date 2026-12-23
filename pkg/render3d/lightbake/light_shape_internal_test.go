@@ -780,3 +780,16 @@ func TestLightGroupsHoldShapedLights(t *testing.T) {
 		t.Fatalf("%v of the image's %v is ungrouped", stray, lit)
 	}
 }
+
+// TestFibersBesideGlassWithTransmissiveShadows checks that sampled rays that meet a fiber end there: glass out of the way changes no light on fur or the wall behind it.
+func TestFibersBesideGlassWithTransmissiveShadows(t *testing.T) {
+	scene := fiberScene(math3d.Vec3One())
+	scene.Meshes = append(scene.Meshes, StaticMesh{Object: "back", Mesh: cameraQuad(20), World: math3d.Translate(math3d.Vec3{Z: -1}), Material: matteWhite})
+	scene.Lights = []StaticLight{linkLights()["area"]}
+	opts := CameraRenderOptions{Width: 8, Height: 8, Samples: 256, Bounces: 3, TransmissiveShadows: true}
+	want := luminance(meanPix(renderHair(t, scene, opts)))
+	scene.Meshes = append(scene.Meshes, StaticMesh{Object: "glass", Mesh: unitCube(t), World: math3d.Translate(math3d.Vec3{X: 30}), Material: Material{BaseColor: math3d.Vec3One(), Transmission: 1, IOR: 1.5}})
+	if got := luminance(meanPix(renderHair(t, scene, opts))); !(want > 0) || math.Abs(float64(got/want)-1) > 0.02 {
+		t.Errorf("radiance %v beside glass, want %v", got, want)
+	}
+}

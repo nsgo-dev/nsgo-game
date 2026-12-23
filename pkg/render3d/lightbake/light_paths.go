@@ -351,7 +351,8 @@ func (rt *rayTracer) emittersThroughGlass(r Ray, bsdfPdf float32, query *rayQuer
 	tMin := float32(shadowTMin)
 	for range maxShadowTransmissiveCrossings {
 		hit, ok := rt.bvh.intersectShadow(r, tMin, inf)
-		if !ok {
+		if !ok || hit.curve != 0 {
+			// Fibers emit nothing and let nothing through.
 			break
 		}
 		mat := &rt.materials[hit.MatIdx]

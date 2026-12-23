@@ -1103,7 +1103,8 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		}
 
 		sp := rt.shade(&hit, tri, r, geomN)
-		if (!counted || rt.transmissiveShadows && rt.hasTransmissive) && sp.hasEmissive && sp.emissive != (math3d.Vec3{}) && (!backFace || mat.DoubleSided) {
+		// emittersThroughGlass leaves out what a shader graph emits, but a shadow catcher's own light never includes it.
+		if (!counted || rt.transmissiveShadows && rt.hasTransmissive && !(depth == 0 && query.lightsOnly())) && sp.hasEmissive && sp.emissive != (math3d.Vec3{}) && (!backFace || mat.DoubleSided) {
 			add(sp.emissive)
 		}
 		if mat.occludesBase() {
