@@ -1056,6 +1056,8 @@ type Built struct {
 	Skins []*Skin
 	// Models maps each object ID that named ObjectDoc.Model to its parsed glTF document and glTF node-index-to-scene3d.Node mapping.
 	Models map[string]*Model
+	// GLTFAnimations holds the built default glTF animations (from the built-in gltfAnimation component) in depth-first document order. Nil when no object declares gltfAnimation.
+	GLTFAnimations []*GLTFAnimation
 	// GridMaps maps each object ID that named ObjectDoc.GridMap to its constructed runtime *world3d.GridMap, for collision queries, raycasting, or custom instancing.
 	GridMaps map[string]*world3d.GridMap
 	// Terrains maps each object ID that named ObjectDoc.Terrain to its built *Terrain (heightmap, TerrainLOD, TerrainMaterial and foliage).
@@ -1241,6 +1243,9 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	if opts.PickColliders {
 		b.built.AttachMeshColliders()
 	}
+	if len(b.built.GLTFAnimations) > 0 {
+		b.built.UpdateSkinBounds()
+	}
 	if dl != nil && len(dl.blueprints) > 0 {
 		dl.builder = b
 	}
@@ -1359,6 +1364,9 @@ func buildObjectWithOptions(o *sceneformat.ObjectDoc, parent *scene3d.Node, mode
 	}
 	for _, em := range b.built.Emitters3D {
 		em.applyTransform()
+	}
+	if len(b.built.GLTFAnimations) > 0 {
+		b.built.UpdateSkinBounds()
 	}
 	b.built.Meshes, b.built.Materials = int(b.nextMeshID), len(b.matIDs)
 	return b.built, nil
@@ -1703,6 +1711,9 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 	}
 	if o.Skin != nil {
 		b.queueEnvelopeSkins(o, n, startDrawables, layer, docPath)
+	}
+	if err := b.buildGLTFAnimation(o, n); err != nil {
+		return err
 	}
 	return b.buildObjectOccluders(o, n, startDrawables, copies)
 }

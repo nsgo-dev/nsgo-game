@@ -609,11 +609,12 @@ func (e *Editor) runPlayStep(dt time.Duration, playProf *gamedebug.Profiler) {
 	e.playScene.Step(dt)
 	// Animated tiles of the scene's tilemaps advance as they do in the game.
 	e.playScene.Update(dt)
-	// Step 3D particle emitters and smoke/fire fluid domains in 3D play mode.
+	// Step 3D particle emitters, glTF default animations, and smoke/fire fluid domains in 3D play mode.
 	if e.ViewMode == ViewMode3D {
 		e.playElapsed3D += dt
 		if s3 := e.scene3D(); s3 != nil && s3.built != nil {
 			s3.built.StepParticles(dt)
+			s3.built.StepAnimations(dt)
 			for _, sd := range s3.built.SmokeDomains {
 				if sd != nil {
 					sd.SeekTime(e.playElapsed3D)

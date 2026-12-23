@@ -20,6 +20,19 @@ func ComponentTypeSchema(t ComponentType) *jsonschema.Schema {
 				Minimum: Float64(0),
 			}
 		}
+		if t.Name == GLTFAnimationComponentName && f.Name == "clip" {
+			minLen := 1
+			fs = &jsonschema.Schema{
+				Description: f.Doc,
+				OneOf: []*jsonschema.Schema{
+					{Types: []jsonschema.Type{jsonschema.TypeString}, MinLength: &minLen},
+					{
+						Types: []jsonschema.Type{jsonschema.TypeArray},
+						Items: &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeString}, MinLength: &minLen},
+					},
+				},
+			}
+		}
 		props = append(props, jsonschema.Property{Name: f.Name, Schema: fs})
 	}
 	return &jsonschema.Schema{
@@ -133,6 +146,7 @@ func builtinComponentsSchema() *jsonschema.Schema {
 	_ = RegisterScriptComponent(reg)
 	_ = RegisterOnScreen(reg)
 	_ = RegisterRemoteTransform2DComponent(reg)
+	_ = RegisterGLTFAnimationComponent(reg)
 	s := reg.JSONSchema()
 	s.AdditionalProperties = &jsonschema.Schema{}
 	return s

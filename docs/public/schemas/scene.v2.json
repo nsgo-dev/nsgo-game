@@ -1978,6 +1978,50 @@
       },
       "additionalProperties": false
     },
+    "GLTFAnimationComponent": {
+      "description": "Default glTF animation clip(s) evaluated on a 3D model's skins, node transforms, morph weights, and animation pointers at build time and in play mode.",
+      "type": "object",
+      "properties": {
+        "clip": {
+          "description": "glTF animation clip name, or a list of clip names to play together (for example a skeleton clip and a face morph clip).",
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ]
+        },
+        "loop": {
+          "description": "When true, clips wrap cleanly back to the start after reaching their end.",
+          "type": "boolean",
+          "default": true
+        },
+        "speed": {
+          "description": "Playback speed multiplier applied to the clips (finite; negative plays in reverse, 0 freezes at startTime).",
+          "type": "number",
+          "default": 1
+        },
+        "autoPlay": {
+          "description": "When true, playback advances automatically in play mode; when false, the model stays posed at startTime until played.",
+          "type": "boolean",
+          "default": true
+        },
+        "startTime": {
+          "description": "Initial clip time in seconds (>= 0) evaluated when the scene is built.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "Graphics2DDoc": {
       "description": "Graphics2DDoc declares a retained 2D vector graphic on an ObjectDoc (ObjectDoc.Graphics2D) built into BuiltObject.Graphics (*sprite.Graphics).",
       "type": "object",
@@ -5661,6 +5705,14 @@
               "allOf": [
                 {
                   "$ref": "#/definitions/RemoteTransform2DComponent"
+                }
+              ]
+            },
+            "gltfAnimation": {
+              "description": "Default glTF animation clip(s) evaluated on a 3D model's skins, node transforms, morph weights, and animation pointers at build time and in play mode.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/GLTFAnimationComponent"
                 }
               ]
             }

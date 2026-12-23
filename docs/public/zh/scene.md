@@ -574,3 +574,22 @@ render:
 
 - **字段**：`resolution` 为正整数像素尺寸 `[width, height]`；`pixelAspect` 为有限正数的像素宽高比（省略时默认为 `1`，即方形像素）；`fps` 为有限正数的帧率；`frameRange` 为可选的闭区间帧范围 `[start, end]`（要求 `start <= end`）。解析器拒绝未知字段；`Clone` 深拷贝 `render`，`Resolve` 从基类场景继承 `render` 并在子类覆盖时替换整块，三方 `Merge` 则逐字段合并。
 - **无头渲染默认值**：未显式覆盖 `Width`/`Height`、`PixelAspect` 或 `-size` 时，`scenemodel.RenderImage`、`scenemodel.NewImageRenderer` 与 `go tool game render` 默认采用场景的 `render.resolution` 与 `render.pixelAspect`（显示纵横比 `EffectiveAspect = width * pixelAspect / height`）。
+
+## 场景文件中的默认 glTF 动画
+
+带有 `model` 的 3D 对象支持内置 `gltfAnimation` 组件（`sceneformat.GLTFAnimationComponentName`），用于指定一个或多个在构建场景时立即求值并在播放模式下自动推进的 glTF 动画片段：
+
+```yaml
+- id: hero
+  model: models/hero.glb
+  components:
+    gltfAnimation:
+      clip: [Idle, FaceBlink]
+      loop: true
+      speed: 1
+      autoPlay: true
+      startTime: 0
+```
+
+- **字段**：`clip` 接受单个片段名（`Idle`）或同时播放的片段名列表（`[Idle, FaceBlink]`）；`loop` 控制片段到达末尾时是否循环（默认 `true`）；`speed` 为有限的播放倍率（默认 `1`，负值反向播放）；`autoPlay` 控制进入播放模式时是否自动推进（默认 `true`）；`startTime` 指定构建时求值的初始片段时间（单位秒，`>= 0`，默认 `0`）。解析器拒绝未知字段、空片段名、非有限数值以及负数 `startTime`。
+- **求值与校验**：`scenemodel.Build` 校验每个片段名是否存在于已加载的 glTF 模型中（找不到时报错并列出模型可用的片段名），在构建时即按 `startTime` 将片段应用到模型的骨骼、节点变换、变形目标权重与动画指针以保证静帧渲染直接呈现初始姿态，并只写入各片段驱动的目标通道使不同目标的片段（例如骨骼片段与面部表情变形片段）互不覆盖。运行时通过 `Built.StepAnimations(dt)` 推进播放（3D 编辑器播放模式自动调用），或通过 `Built.SeekTime(t)` 确定性定位到指定时间。

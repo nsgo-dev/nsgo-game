@@ -2867,6 +2867,9 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	if err := validateCloth3D(doc); err != nil {
 		return err
 	}
+	if err := validateGLTFAnimations(doc); err != nil {
+		return err
+	}
 	if err := validateSkins(doc, objectIDs); err != nil {
 		return err
 	}

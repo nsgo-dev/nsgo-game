@@ -446,7 +446,7 @@ func (r *ComponentRegistry) CheckField(component, field string, value any) (any,
 	if !ok {
 		return nil, &ComponentError{Component: component, Field: field, Msg: unknownFieldMsg(t, field)}
 	}
-	norm, msg := f.check(value)
+	norm, msg := checkComponentField(component, f, value)
 	if msg != "" {
 		return nil, &ComponentError{Component: component, Field: field, Msg: msg}
 	}
@@ -488,7 +488,7 @@ func (r *ComponentRegistry) Resolve(component string, data map[string]any) (map[
 	out := make(map[string]any, len(t.Fields))
 	for _, f := range t.Fields {
 		if v, ok := data[f.Name]; ok {
-			norm, _ := f.check(v)
+			norm, _ := checkComponentField(component, f, v)
 			out[f.Name] = f.decode(norm)
 			continue
 		}
@@ -844,6 +844,15 @@ func zeroValue(k FieldKind) any {
 	default:
 		return ""
 	}
+}
+
+// checkComponentField validates a component field value, applying component-specific
+// decoding rules such as gltfAnimation.clip accepting either a string or a string list.
+func checkComponentField(component string, f Field, v any) (any, string) {
+	if component == GLTFAnimationComponentName && f.Name == "clip" {
+		return checkGLTFAnimationClip(v)
+	}
+	return f.check(v)
 }
 
 // check normalizes v to the field's Go type and returns a non-empty message when it is the wrong kind or out of range.
@@ -1277,7 +1286,7 @@ func checkComponentsNode(comps *yaml.Node, obj *ObjectDoc, reg *ComponentRegistr
 			if !ok {
 				return at(fk, name, fk.Value, unknownFieldMsg(t, fk.Value))
 			}
-			norm, msg := f.check(fields[fk.Value])
+			norm, msg := checkComponentField(name, f, fields[fk.Value])
 			if msg != "" {
 				return at(fv, name, fk.Value, msg)
 			}
