@@ -1110,11 +1110,15 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 			}
 			let dl = lights.directional[di];
 			var vis: f32 = 1.0;
+			var rad = dl.color.xyz;
 			if (di == 0u) {
-				vis = dir_vis;
+				vis = max(dir_vis.r, max(dir_vis.g, dir_vis.b));
+				if (vis > 1e-4) {
+					rad = rad * (dir_vis / vis);
+				}
 			}
 			let dl_band = sm_toon_band(dot(n, dl.to_light.xyz), vis, toon);
-			rim_light = rim_light + dl.color.xyz * dl_band;
+			rim_light = rim_light + rad * dl_band;
 		}
 		let rim_mix = mix(vec3<f32>(1.0, 1.0, 1.0), rim_light, mtoon.layers2.y);
 		lit = lit + mtoon.rim_params.xyz * rim_lin * rim_fresnel * rim_mix;

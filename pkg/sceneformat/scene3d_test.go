@@ -858,19 +858,19 @@ func TestColorAdjustExtendedGradingYAML(t *testing.T) {
 		yaml string
 		path string
 	}{
-		"temperature > 1":    {"version: 4\nenvironment: {adjustments: {temperature: 1.5}}\n", "environment.adjustments.temperature"},
-		"temperature < -1":   {"version: 4\nenvironment: {adjustments: {temperature: -1.2}}\n", "environment.adjustments.temperature"},
-		"temperature nan":    {"version: 4\nenvironment: {adjustments: {temperature: .nan}}\n", "environment.adjustments.temperature"},
-		"tint > 1":           {"version: 4\nenvironment: {adjustments: {tint: 1.1}}\n", "environment.adjustments.tint"},
-		"tint inf":           {"version: 4\nenvironment: {adjustments: {tint: .inf}}\n", "environment.adjustments.tint"},
-		"lift > 1":           {"version: 4\nenvironment: {adjustments: {lift: [0, 1.2, 0]}}\n", "environment.adjustments.lift.1"},
-		"lift nan":           {"version: 4\nenvironment: {adjustments: {lift: [.nan, 0, 0]}}\n", "environment.adjustments.lift.0"},
-		"gamma < -1":         {"version: 4\nenvironment: {adjustments: {gamma: [0, 0, -1.5]}}\n", "environment.adjustments.gamma.2"},
-		"gain < -1":          {"version: 4\nenvironment: {adjustments: {gain: [-1.1, 0, 0]}}\n", "environment.adjustments.gain.0"},
-		"gain > 4":           {"version: 4\nenvironment: {adjustments: {gain: [0, 4.5, 0]}}\n", "environment.adjustments.gain.1"},
-		"hueShift > 180":     {"version: 4\nenvironment: {adjustments: {hueShift: 200}}\n", "environment.adjustments.hueShift"},
-		"hueShift < -180":    {"version: 4\nenvironment: {adjustments: {hueShift: -190}}\n", "environment.adjustments.hueShift"},
-		"hueShift nan":       {"version: 4\nenvironment: {adjustments: {hueShift: .nan}}\n", "environment.adjustments.hueShift"},
+		"temperature > 1":  {"version: 4\nenvironment: {adjustments: {temperature: 1.5}}\n", "environment.adjustments.temperature"},
+		"temperature < -1": {"version: 4\nenvironment: {adjustments: {temperature: -1.2}}\n", "environment.adjustments.temperature"},
+		"temperature nan":  {"version: 4\nenvironment: {adjustments: {temperature: .nan}}\n", "environment.adjustments.temperature"},
+		"tint > 1":         {"version: 4\nenvironment: {adjustments: {tint: 1.1}}\n", "environment.adjustments.tint"},
+		"tint inf":         {"version: 4\nenvironment: {adjustments: {tint: .inf}}\n", "environment.adjustments.tint"},
+		"lift > 1":         {"version: 4\nenvironment: {adjustments: {lift: [0, 1.2, 0]}}\n", "environment.adjustments.lift.1"},
+		"lift nan":         {"version: 4\nenvironment: {adjustments: {lift: [.nan, 0, 0]}}\n", "environment.adjustments.lift.0"},
+		"gamma < -1":       {"version: 4\nenvironment: {adjustments: {gamma: [0, 0, -1.5]}}\n", "environment.adjustments.gamma.2"},
+		"gain < -1":        {"version: 4\nenvironment: {adjustments: {gain: [-1.1, 0, 0]}}\n", "environment.adjustments.gain.0"},
+		"gain > 4":         {"version: 4\nenvironment: {adjustments: {gain: [0, 4.5, 0]}}\n", "environment.adjustments.gain.1"},
+		"hueShift > 180":   {"version: 4\nenvironment: {adjustments: {hueShift: 200}}\n", "environment.adjustments.hueShift"},
+		"hueShift < -180":  {"version: 4\nenvironment: {adjustments: {hueShift: -190}}\n", "environment.adjustments.hueShift"},
+		"hueShift nan":     {"version: 4\nenvironment: {adjustments: {hueShift: .nan}}\n", "environment.adjustments.hueShift"},
 	}
 	for name, tc := range invalidCases {
 		t.Run(name, func(t *testing.T) {
@@ -1145,24 +1145,24 @@ func TestScene3DSettingsRefuseNonFiniteValuesAtTheirField(t *testing.T) {
 		return "version: 4\nlayers: [{name: world, objects: [{id: o, " + body + "}]}]\n"
 	}
 	for name, tc := range map[string]struct{ data, path string }{
-		"shadow bias":      {obj("light: {kind: point, shadow: {bias: .nan}}"), "layers.0.objects.0.light.shadow.bias"},
-		"shadow filter":    {obj("light: {kind: directional, shadow: {filter: bogus}}"), "layers.0.objects.0.light.shadow.filter"},
-		"shadow radius":    {obj("light: {kind: spot, shadow: {radius: -0.5}}"), "layers.0.objects.0.light.shadow.radius"},
-		"shadow cascades":  {obj("light: {kind: directional, shadow: {cascades: 5}}"), "layers.0.objects.0.light.shadow.cascades"},
-		"fade length":      {obj("light: {kind: point, fade: {length: .inf}}"), "layers.0.objects.0.light.fade.length"},
-		"fade dir begin":   {obj("light: {kind: directional, fade: {begin: 10}}"), "layers.0.objects.0.light.fade"},
-		"fade dir length":  {obj("light: {kind: directional, fade: {length: 5}}"), "layers.0.objects.0.light.fade"},
-		"fade dir shadow":  {obj("light: {kind: directional, fade: {shadow: 8}}"), "layers.0.objects.0.light.fade"},
+		"shadow bias":          {obj("light: {kind: point, shadow: {bias: .nan}}"), "layers.0.objects.0.light.shadow.bias"},
+		"shadow filter":        {obj("light: {kind: directional, shadow: {filter: bogus}}"), "layers.0.objects.0.light.shadow.filter"},
+		"shadow radius":        {obj("light: {kind: spot, shadow: {radius: -0.5}}"), "layers.0.objects.0.light.shadow.radius"},
+		"shadow cascades":      {obj("light: {kind: directional, shadow: {cascades: 5}}"), "layers.0.objects.0.light.shadow.cascades"},
+		"fade length":          {obj("light: {kind: point, fade: {length: .inf}}"), "layers.0.objects.0.light.fade.length"},
+		"fade dir begin":       {obj("light: {kind: directional, fade: {begin: 10}}"), "layers.0.objects.0.light.fade"},
+		"fade dir length":      {obj("light: {kind: directional, fade: {length: 5}}"), "layers.0.objects.0.light.fade"},
+		"fade dir shadow":      {obj("light: {kind: directional, fade: {shadow: 8}}"), "layers.0.objects.0.light.fade"},
 		"projector path":       {obj("light: {kind: spot, projector: ../cookie.png}"), "layers.0.objects.0.light.projector"},
 		"projector point path": {obj("light: {kind: point, projector: ../cookie.png}"), "layers.0.objects.0.light.projector"},
 		"projector sun":        {obj("light: {kind: directional, projector: cookie.png}"), "layers.0.objects.0.light.projector"},
-		"dof":              {obj("camera: {dof: {maxBlur: .nan}}"), "layers.0.objects.0.camera.dof.maxBlur"},
-		"sky rotation":     {"version: 4\nenvironment: {sky: {kind: procedural, rotation: [0, .nan, 0]}}\n", "environment.sky.rotation.1"},
-		"sky horizonCurve": {"version: 4\nenvironment: {sky: {kind: physical, horizonCurve: .nan}}\n", "environment.sky.horizonCurve"},
-		"sky top color":    {"version: 4\nenvironment: {sky: {kind: procedural, top: notacolor}}\n", "environment.sky.top"},
-		"sky top kind":     {"version: 4\nenvironment: {sky: {kind: color, top: \"#ffffff\"}}\n", "environment.sky.top"},
-		"sky update":       {"version: 4\nenvironment: {sky: {kind: procedural, update: never}}\n", "environment.sky.update"},
-		"antialiasing":     {"version: 4\nenvironment: {antialiasing: unknown_aa}\n", "environment.antialiasing"},
+		"dof":                  {obj("camera: {dof: {maxBlur: .nan}}"), "layers.0.objects.0.camera.dof.maxBlur"},
+		"sky rotation":         {"version: 4\nenvironment: {sky: {kind: procedural, rotation: [0, .nan, 0]}}\n", "environment.sky.rotation.1"},
+		"sky horizonCurve":     {"version: 4\nenvironment: {sky: {kind: physical, horizonCurve: .nan}}\n", "environment.sky.horizonCurve"},
+		"sky top color":        {"version: 4\nenvironment: {sky: {kind: procedural, top: notacolor}}\n", "environment.sky.top"},
+		"sky top kind":         {"version: 4\nenvironment: {sky: {kind: color, top: \"#ffffff\"}}\n", "environment.sky.top"},
+		"sky update":           {"version: 4\nenvironment: {sky: {kind: procedural, update: never}}\n", "environment.sky.update"},
+		"antialiasing":         {"version: 4\nenvironment: {antialiasing: unknown_aa}\n", "environment.antialiasing"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := sceneformat.Parse([]byte(tc.data))

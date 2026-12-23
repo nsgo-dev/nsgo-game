@@ -692,10 +692,21 @@ func (m *VSMShadowMap) SetBlurRadius(dev *gpu.Device, radius float32) {
 	if radius < 0 {
 		radius = 0
 	}
+	if m.blurRadius == radius {
+		return
+	}
 	m.blurRadius = radius
 	if dev != nil && !dev.IsLost() && m.Valid() {
 		m.writeBlurSteps(dev)
 	}
+}
+
+// BlurRadius returns the current separable Gaussian blur step scale in texels.
+func (m *VSMShadowMap) BlurRadius() float32 {
+	if m == nil {
+		return 0
+	}
+	return m.blurRadius
 }
 
 // Update computes the directional light orthographic projection from light and cfg and uploads [VSMShadowUniforms] to dev.

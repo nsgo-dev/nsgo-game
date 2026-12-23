@@ -230,19 +230,34 @@ func replaceWGSLFuncBody(src, name, body string) string {
 	return src[:bodyStart] + body + src[bodyEnd:]
 }
 
-// recordVSMShadows records opaque casters into r.vsmShadow and runs its separable Gaussian blur passes.
+// recordVSMShadows records opaque mesh, terrain, and fur casters into r.vsmShadow and runs its separable Gaussian blur passes (GPU-skinned, cutout, and foliage VSM moment casters are not yet wired).
 func (r *Renderer) recordVSMShadows(target render3d.ShadowPassTarget, passTarget render3d.ShadowPassTarget, fc *render3d.FrameCapture, caster func(int) (*render3d.GPUMesh, render3d.ShadowCutoutMesh, render3d.ShadowCutout)) {
 	if !r.dirShadowActive || r.vsmShadow == nil {
 		return
 	}
 	pushDebugGroup(target, "render3d.shadow.vsm")
 	if pass := r.vsmShadow.BeginShadowPass(r.dev, passTarget); pass != nil {
+		if fc != nil {
+			fc.BeginPass("shadows.vsm", "shadow", render3d.CapturedTarget{
+				Label:       "shadows.vsm",
+				Width:       int(r.vsmShadow.Resolution()),
+				Height:      int(r.vsmShadow.Resolution()),
+				ColorFormat: gpu.FormatRGBA16Float.String(),
+				DepthFormat: gpu.FormatDepth32Float.String(),
+				SampleCount: 1,
+				LoadColor:   "clear",
+				LoadDepth:   "clear",
+			}, r.vsmShadow.DepthTexture(), true)
+		}
 		for i := range r.items {
 			if r.isItemColoredShadowCaster(i) {
 				continue
 			}
 			gm, _, _ := caster(i)
 			if gm == nil || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
+				continue
+			}
+			if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], "shadow.vsm", false)) {
 				continue
 			}
 			it := &r.items[i]
@@ -257,13 +272,16 @@ func (r *Renderer) recordVSMShadows(target render3d.ShadowPassTarget, passTarget
 		}
 		r.recordFurShadows(pass, r.dirShadowMask, r.vsmShadow.DrawCasterWithMode)
 		pass.End()
+		if fc != nil {
+			fc.EndPass()
+		}
 	}
 	r.vsmShadow.RecordBlur(r.dev, passTarget)
 	popDebugGroup(target)
 }
 
 // recordTransmissiveShadows records transmissive and colored transparent casters into r.transShadow.
-func (r *Renderer) recordTransmissiveShadows(target render3d.ShadowPassTarget, passTarget render3d.ShadowPassTarget) {
+func (r *Renderer) recordTransmissiveShadows(target render3d.ShadowPassTarget, passTarget render3d.ShadowPassTarget, fc *render3d.FrameCapture) {
 	if !r.dirShadowActive || r.transShadow == nil {
 		return
 	}
@@ -275,6 +293,16 @@ func (r *Renderer) recordTransmissiveShadows(target render3d.ShadowPassTarget, p
 	}
 	pushDebugGroup(target, "render3d.shadow.transmissive")
 	if pass := r.transShadow.BeginPass(r.dev, passTarget, opaqueDepth); pass != nil {
+		if fc != nil {
+			fc.BeginPass("shadows.transmissive", "shadow", render3d.CapturedTarget{
+				Label:       "shadows.transmissive",
+				Width:       int(r.transShadow.Resolution()),
+				Height:      int(r.transShadow.Resolution()),
+				ColorFormat: gpu.FormatRGBA16Float.String(),
+				SampleCount: 1,
+				LoadColor:   "clear",
+			}, r.transShadow.Texture(), false)
+		}
 		for i := range r.items {
 			if !r.isItemColoredShadowCaster(i) || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
 				continue
@@ -288,9 +316,15 @@ func (r *Renderer) recordTransmissiveShadows(target render3d.ShadowPassTarget, p
 			if sm == nil || sm.gpu == nil {
 				continue
 			}
+			if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], "shadow.transmissive", false)) {
+				continue
+			}
 			r.transShadow.DrawCaster(pass, sm.gpu, it.Transform, transmissiveCasterFromMaterial(&pr.part.Material), it.Shadow)
 		}
 		pass.End()
+		if fc != nil {
+			fc.EndPass()
+		}
 	}
 	popDebugGroup(target)
 }

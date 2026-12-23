@@ -4932,18 +4932,31 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				cfg.CasterPadding = padding
 				cfg.Resolution = r.vsmShadow.Resolution()
 				cfg.Direction = dirL.Direction
+				blurRadius := render3d.DefaultVSMShadowConfig().BlurRadius
 				if shadowSettings.dir.Softness > 0 {
-					r.vsmShadow.SetBlurRadius(writeDev, shadowSettings.dir.Softness)
+					blurRadius = shadowSettings.dir.Softness
 				}
-				if u, err := r.vsmShadow.UpdateBounds(writeDev, dirL, bounds, cfg); err == nil {
+				if writeGPU {
+					r.vsmShadow.SetBlurRadius(writeDev, blurRadius)
+					if u, err := r.vsmShadow.UpdateBounds(writeDev, dirL, bounds, cfg); err == nil {
+						if extent, extentErr := cfg.FitExtent(cfg.Direction, bounds); extentErr == nil {
+							r.dirShadowExtent = extent
+						}
+						r.dirShadowActive = true
+						r.dirShadowMask = dirL.ShadowMask
+						r.dirLightLayerMask = dirL.LightMask
+						transVP = u.LightViewProj
+						transStrength = u.Strength
+					}
+				} else if su, err := cfg.UniformsForBounds(bounds); err == nil {
 					if extent, extentErr := cfg.FitExtent(cfg.Direction, bounds); extentErr == nil {
 						r.dirShadowExtent = extent
 					}
 					r.dirShadowActive = true
 					r.dirShadowMask = dirL.ShadowMask
 					r.dirLightLayerMask = dirL.LightMask
-					transVP = u.LightViewProj
-					transStrength = u.Strength
+					transVP = su.LightViewProj
+					transStrength = su.Strength
 				}
 			}
 		}
@@ -5881,7 +5894,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 		popDebugGroup(target)
 	}
 	r.recordVSMShadows(target, passTarget, fc, caster)
-	r.recordTransmissiveShadows(target, passTarget)
+	r.recordTransmissiveShadows(target, passTarget, fc)
 	if r.spotShadowActive && r.spotShadow != nil && r.spotShadowTileCount > 0 {
 		pushDebugGroup(target, "render3d.shadow.spot")
 		for tile := range uint32(r.spotShadowTileCount) {
@@ -6967,6 +6980,14 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 				fc.CapturePassTarget(r.dev, passIdx, r.csm.DepthTexture(), true)
 				passIdx++
 			}
+		}
+		if r.dirShadowActive && r.vsmShadow != nil {
+			fc.CapturePassTarget(r.dev, passIdx, r.vsmShadow.DepthTexture(), true)
+			passIdx++
+		}
+		if r.dirShadowActive && r.transShadow != nil {
+			fc.CapturePassTarget(r.dev, passIdx, r.transShadow.Texture(), false)
+			passIdx++
 		}
 		if r.spotShadowActive && r.spotShadow != nil {
 			for range r.spotShadowTileCount {
