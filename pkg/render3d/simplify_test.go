@@ -1184,3 +1184,210 @@ func TestSimplifyMeshCarriesCustomAttributes(t *testing.T) {
 		}
 	}
 }
+
+type borderPosKey [3]uint32
+
+func makeBorderPosKey(p math3d.Vec3) borderPosKey {
+	norm := func(f float32) uint32 {
+		if f == 0 {
+			return 0
+		}
+		return math.Float32bits(f)
+	}
+	return borderPosKey{norm(p.X), norm(p.Y), norm(p.Z)}
+}
+
+type borderEdgeKey struct {
+	a, b borderPosKey
+}
+
+func makeBorderEdgeKey(a, b borderPosKey) borderEdgeKey {
+	for i := range 3 {
+		if a[i] < b[i] {
+			return borderEdgeKey{a: a, b: b}
+		}
+		if a[i] > b[i] {
+			return borderEdgeKey{a: b, b: a}
+		}
+	}
+	return borderEdgeKey{a: a, b: b}
+}
+
+func collectOpenBorders(m render3d.Mesh) (map[borderPosKey]struct{}, map[borderEdgeKey]struct{}) {
+	edgeCounts := make(map[borderEdgeKey]int, len(m.Indices))
+	for i := 0; i+2 < len(m.Indices); i += 3 {
+		tri := [3]borderPosKey{
+			makeBorderPosKey(m.Positions[m.Indices[i]]),
+			makeBorderPosKey(m.Positions[m.Indices[i+1]]),
+			makeBorderPosKey(m.Positions[m.Indices[i+2]]),
+		}
+		for k := range 3 {
+			edgeCounts[makeBorderEdgeKey(tri[k], tri[(k+1)%3])]++
+		}
+	}
+	verts := make(map[borderPosKey]struct{})
+	edges := make(map[borderEdgeKey]struct{})
+	for e, c := range edgeCounts {
+		if c == 1 {
+			edges[e] = struct{}{}
+			verts[e.a] = struct{}{}
+			verts[e.b] = struct{}{}
+		}
+	}
+	return verts, edges
+}
+
+func makeSubdividedPlaneWithHole(subdiv, holeMin, holeMax int) render3d.Mesh {
+	var m render3d.Mesh
+	stride := subdiv + 1
+	up := math3d.Vec3{Y: 1}
+	for iz := 0; iz <= subdiv; iz++ {
+		fz := float32(iz) / float32(subdiv)
+		for ix := 0; ix <= subdiv; ix++ {
+			fx := float32(ix) / float32(subdiv)
+			m.Positions = append(m.Positions, math3d.Vec3{X: fx - 0.5, Z: fz - 0.5})
+			m.Normals = append(m.Normals, up)
+			m.UVs = append(m.UVs, math3d.Vec2{X: fx, Y: fz})
+		}
+	}
+	for iz := 0; iz < subdiv; iz++ {
+		for ix := 0; ix < subdiv; ix++ {
+			if ix >= holeMin && ix < holeMax && iz >= holeMin && iz < holeMax {
+				continue
+			}
+			tl := uint32(iz*stride + ix)
+			tr := uint32(iz*stride + ix + 1)
+			bl := uint32((iz+1)*stride + ix)
+			br := uint32((iz+1)*stride + ix + 1)
+			m.Indices = append(m.Indices, tl, bl, br, tl, br, tr)
+		}
+	}
+	return m
+}
+
+func assertOpenBordersUnchanged(t *testing.T, label string, src, out render3d.Mesh) {
+	t.Helper()
+	srcVerts, srcEdges := collectOpenBorders(src)
+	outVerts, outEdges := collectOpenBorders(out)
+	if len(outVerts) != len(srcVerts) {
+		t.Fatalf("%s: open-border vertex count = %d, want %d", label, len(outVerts), len(srcVerts))
+	}
+	for v := range srcVerts {
+		if _, ok := outVerts[v]; !ok {
+			t.Fatalf("%s: input open-border vertex %v missing or moved in output", label, v)
+		}
+	}
+	if len(outEdges) != len(srcEdges) {
+		t.Fatalf("%s: open-border edge count = %d, want %d", label, len(outEdges), len(srcEdges))
+	}
+	for e := range srcEdges {
+		if _, ok := outEdges[e]; !ok {
+			t.Fatalf("%s: input open-border edge %v missing or split in output", label, e)
+		}
+	}
+}
+
+// TestSimplifyMeshLockBorder verifies that LockBorder keeps every open-border vertex and edge intact on a grid patch and a mesh with an interior hole, preserves byte-identical default behavior when false, and validates cleanly with Ratio, TargetTriangles, and MaxError.
+func TestSimplifyMeshLockBorder(t *testing.T) {
+	t.Run("grid_patch_ratios", func(t *testing.T) {
+		src := makeSubdividedPlane(16)
+		for _, ratio := range []float32{0.5, 0.25, 0.1, 0.01} {
+			out, err := render3d.SimplifyMesh(src, render3d.SimplifyOptions{
+				Ratio:      ratio,
+				LockBorder: true,
+			})
+			if err != nil {
+				t.Fatalf("ratio=%v: SimplifyMesh: %v", ratio, err)
+			}
+			if triCount(out) >= triCount(src) {
+				t.Fatalf("ratio=%v: expected interior simplification, got %d from %d", ratio, triCount(out), triCount(src))
+			}
+			assertOpenBordersUnchanged(t, "grid_patch", src, out)
+		}
+	})
+
+	t.Run("mesh_with_hole", func(t *testing.T) {
+		src := makeSubdividedPlaneWithHole(16, 6, 10)
+		// Outer perimeter has 64 edges and inner 4x4 hole perimeter has 16 edges (80 total).
+		srcVerts, srcEdges := collectOpenBorders(src)
+		if len(srcVerts) != 80 || len(srcEdges) != 80 {
+			t.Fatalf("setup: expected 80 border verts/edges, got %d/%d", len(srcVerts), len(srcEdges))
+		}
+		for _, ratio := range []float32{0.5, 0.2, 0.05} {
+			out, err := render3d.SimplifyMesh(src, render3d.SimplifyOptions{
+				Ratio:      ratio,
+				LockBorder: true,
+			})
+			if err != nil {
+				t.Fatalf("ratio=%v: SimplifyMesh: %v", ratio, err)
+			}
+			if triCount(out) >= triCount(src) {
+				t.Fatalf("ratio=%v: expected interior simplification, got %d from %d", ratio, triCount(out), triCount(src))
+			}
+			assertOpenBordersUnchanged(t, "mesh_with_hole", src, out)
+		}
+	})
+
+	t.Run("lock_border_false_regression", func(t *testing.T) {
+		src := makeSubdividedPlane(16)
+		a, err := render3d.SimplifyMesh(src, render3d.SimplifyOptions{Ratio: 0.05})
+		if err != nil {
+			t.Fatalf("default SimplifyMesh: %v", err)
+		}
+		b, err := render3d.SimplifyMesh(src, render3d.SimplifyOptions{Ratio: 0.05, LockBorder: false})
+		if err != nil {
+			t.Fatalf("LockBorder=false SimplifyMesh: %v", err)
+		}
+		if !bytes.Equal(a.AppendVertexData(nil), b.AppendVertexData(nil)) {
+			t.Fatal("LockBorder=false vertex data differs from default")
+		}
+		if !bytes.Equal(a.AppendIndexData(nil), b.AppendIndexData(nil)) {
+			t.Fatal("LockBorder=false index data differs from default")
+		}
+		srcVerts, _ := collectOpenBorders(src)
+		unlockedVerts, _ := collectOpenBorders(a)
+		if len(unlockedVerts) >= len(srcVerts) {
+			t.Fatalf("expected LockBorder=false to collapse along border, got %d border verts from %d", len(unlockedVerts), len(srcVerts))
+		}
+	})
+
+	t.Run("validate_and_option_combinations", func(t *testing.T) {
+		valid := []render3d.SimplifyOptions{
+			{Ratio: 0.5, LockBorder: true},
+			{TargetTriangles: 100, LockBorder: true},
+			{Ratio: 0.5, MaxError: 0.01, LockBorder: true},
+			{TargetTriangles: 100, MaxError: 0.01, LockBorder: true},
+		}
+		for _, opts := range valid {
+			if err := opts.Validate(); err != nil {
+				t.Errorf("Validate(%+v) = %v, want nil", opts, err)
+			}
+		}
+		invalid := []render3d.SimplifyOptions{
+			{LockBorder: true},
+			{Ratio: -0.1, LockBorder: true},
+			{Ratio: 0.5, MaxError: -0.1, LockBorder: true},
+		}
+		for _, opts := range invalid {
+			if err := opts.Validate(); !errors.Is(err, render3d.ErrInvalidSimplifyOptions) {
+				t.Errorf("Validate(%+v) = %v, want ErrInvalidSimplifyOptions", opts, err)
+			}
+		}
+
+		// End-to-end check with TargetTriangles and MaxError on a wavy patch.
+		wavy := makeSubdividedPlane(16)
+		for i, p := range wavy.Positions {
+			wavy.Positions[i].Y = 0.05 * float32(math.Sin(float64(p.X)*math.Pi)*math.Cos(float64(p.Z)*math.Pi))
+		}
+		for _, opts := range []render3d.SimplifyOptions{
+			{TargetTriangles: 120, LockBorder: true},
+			{Ratio: 0.25, MaxError: 0.01, LockBorder: true},
+		} {
+			out, err := render3d.SimplifyMesh(wavy, opts)
+			if err != nil {
+				t.Fatalf("SimplifyMesh(%+v): %v", opts, err)
+			}
+			assertOpenBordersUnchanged(t, "wavy", wavy, out)
+		}
+	})
+}

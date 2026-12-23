@@ -490,6 +490,7 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 			bvh:           s.bvh,
 			maxError:      s.maxError,
 			maxErrSq:      s.maxErrSq,
+			lockBorder:    s.lockBorder,
 		}
 		ls.buildAdjacency()
 		if ls.liveTris > clusterTargets[c] {
@@ -713,6 +714,7 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		bvh:         s.bvh,
 		maxError:    s.maxError,
 		maxErrSq:    s.maxErrSq,
+		lockBorder:  s.lockBorder,
 	}
 
 	// Pass 2: Unlock cluster boundaries and finish globally to targetTris.

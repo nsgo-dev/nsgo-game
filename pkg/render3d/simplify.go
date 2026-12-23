@@ -24,6 +24,8 @@ type SimplifyOptions struct {
 	TargetTriangles int
 	// MaxError bounds the object-space geometric error allowed for each collapse; 0 means no error limit. When positive, simplification stops before executing any collapse whose quadric plane error or vertex distance to the source surface would exceed MaxError.
 	MaxError float32
+	// LockBorder locks every vertex touching an open-border edge (an undirected edge shared by only one triangle) in place instead of allowing collapses along the border. Interior vertices and attribute seam handling stay unchanged. When many vertices are locked, the reached triangle count may stay above the target, as it already can for locked corners.
+	LockBorder bool
 }
 
 // Validate checks opts. Every error wraps [ErrInvalidSimplifyOptions].
@@ -48,7 +50,7 @@ func (opts SimplifyOptions) Validate() error {
 
 // SimplifyMesh simplifies m using deterministic Garland-Heckbert quadric error metric edge collapse.
 //
-// Attribute seams (UV, UV2, normal, color, linear color, tangent, and [Mesh.Custom] attribute splits) and open mesh borders are preserved: vertices sharing a 3D position with distinct attributes remain separate wedges, seam edges collapse synchronously per seam side, and open borders preserve their outer hull. UVs, UV2s, vertex colors, linear vertex colors, and every custom attribute whatever its [VertexAttributeFormat] (the last two interpolated directly in floating-point space without 8-bit quantization) are interpolated along collapsed edges, values that agree at both ends of a collapse being kept exactly, normals are interpolated and renormalized per seam side without overwriting authored hard edges, and tangents are regenerated via [Mesh.GenerateTangents] when the source mesh carries tangents and UVs.
+// Attribute seams (UV, UV2, normal, color, linear color, tangent, and [Mesh.Custom] attribute splits) and open mesh borders are preserved: vertices sharing a 3D position with distinct attributes remain separate wedges, seam edges collapse synchronously per seam side, and open borders preserve their outer hull (or stay locked in place when [SimplifyOptions.LockBorder] is true). UVs, UV2s, vertex colors, linear vertex colors, and every custom attribute whatever its [VertexAttributeFormat] (the last two interpolated directly in floating-point space without 8-bit quantization) are interpolated along collapsed edges, values that agree at both ends of a collapse being kept exactly, normals are interpolated and renormalized per seam side without overwriting authored hard edges, and tangents are regenerated via [Mesh.GenerateTangents] when the source mesh carries tangents and UVs.
 //
 // Collapses that would invert triangle winding or create degenerate zero-area triangles are rejected. Dense meshes are partitioned into deterministic spatial clusters and decimated in parallel across available CPU cores before a deterministic seam pass finishes to the target count; output is identical for the same input regardless of GOMAXPROCS.
 func SimplifyMesh(m Mesh, opts SimplifyOptions) (Mesh, error) {
@@ -932,6 +934,7 @@ func simplifyCoreWithWorkers(in simplifyInput, opts SimplifyOptions, workers int
 		bvh:         bvh,
 		maxError:    opts.MaxError,
 		maxErrSq:    maxErrSq,
+		lockBorder:  opts.LockBorder,
 	}
 	if targetTris < liveTris {
 		state.faceQ = make([]symQuadric, numPos)
@@ -993,9 +996,10 @@ type simplifyMeshState struct {
 	deltaBorderQ  []symQuadric
 
 	// Optional MaxError enforcement.
-	bvh      *sourceTriBVH
-	maxError float32
-	maxErrSq float64
+	bvh        *sourceTriBVH
+	maxError   float32
+	maxErrSq   float64
+	lockBorder bool
 }
 
 type nbInfo struct {
@@ -1188,7 +1192,7 @@ func (s *simplifyMeshState) classifyVertex(p int32, addBorderQuadrics bool, nbBu
 	}
 	liveWedgeCount := len(seenWedges)
 	if borderCount > 0 {
-		if borderCount != 2 || liveWedgeCount > 1 {
+		if s.lockBorder || borderCount != 2 || liveWedgeCount > 1 {
 			return vtxLocked, bqSum, nbBuf
 		}
 		d1 := s.positions[borderNbs[0]].sub(s.positions[p])
