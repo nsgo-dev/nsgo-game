@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"strings"
 	"testing"
 	"time"
 
@@ -360,4 +361,55 @@ func TestMeshAndTrailPipelinesPremultiplyStraightColor(t *testing.T) {
 			t.Errorf("premultiplied trail = %+v, want the alpha-blended %+v", premul, alpha)
 		}
 	})
+}
+
+// TestParticlePipelineVariantsHaveEntryPoints checks that every billboard, mesh and trail pipeline variant, including the generated HDR and alpha-cutoff modules and the unlit and lit mesh modules, compiles with the premultiplied and linear fragment entry points the constructors select (#4558).
+func TestParticlePipelineVariantsHaveEntryPoints(t *testing.T) {
+	r := newColorTestRig(t)
+	for _, blend := range []particles.ParticleBlendMode{particles.BlendAlpha, particles.BlendPremultiplied} {
+		for _, hdr := range []bool{false, true} {
+			for _, cutoff := range []float32{0, 0.5} {
+				for _, linear := range []bool{false, true} {
+					for _, kind := range []string{"solid", "soft", "textured", "flipbook"} {
+						opts := particles.ParticlePipelineOptions{CameraLayout: r.cam.layout, ColorFormat: gpu.FormatRGBA8Unorm, Blend: blend, HDR: hdr, AlphaCutoff: cutoff, LinearOutput: linear, SoftCircle: kind == "soft", Flipbook: kind == "flipbook"}
+						if kind == "textured" || kind == "flipbook" {
+							opts.TextureLayout = r.texLayout
+						}
+						pipe, err := particles.NewParticlePipeline(nil, r.dev, opts)
+						if err != nil {
+							t.Fatalf("NewParticlePipeline(%s blend=%v hdr=%v cutoff=%v linear=%v): %v", kind, blend, hdr, cutoff, linear, err)
+						}
+						_ = pipe.Close()
+					}
+				}
+				for _, unlit := range []bool{false, true} {
+					for _, textured := range []bool{false, true} {
+						opts := particles.MeshParticlePipelineOptions{CameraLayout: r.cam.layout, ColorFormat: gpu.FormatRGBA8Unorm, Blend: blend, HDR: hdr, AlphaCutoff: cutoff, Unlit: unlit}
+						if textured {
+							opts.TextureLayout = r.texLayout
+						}
+						pipe, err := particles.NewMeshParticlePipeline(nil, r.dev, opts)
+						if err != nil {
+							t.Fatalf("NewMeshParticlePipeline(textured=%v unlit=%v blend=%v hdr=%v cutoff=%v): %v", textured, unlit, blend, hdr, cutoff, err)
+						}
+						_ = pipe.Close()
+					}
+				}
+				pipe, err := particles.NewTrail3DPipeline(nil, r.dev, particles.Trail3DPipelineOptions{CameraLayout: r.cam.layout, ColorFormat: gpu.FormatRGBA8Unorm, Blend: blend, HDR: hdr, AlphaCutoff: cutoff})
+				if err != nil {
+					t.Fatalf("NewTrail3DPipeline(blend=%v hdr=%v cutoff=%v): %v", blend, hdr, cutoff, err)
+				}
+				_ = pipe.Close()
+			}
+		}
+	}
+	for name, src := range map[string]string{"lit": particles.ParticleMeshLitWGSL, "lit textured": particles.ParticleMeshLitTexturedWGSL} {
+		entry := "fn fs_main_premul("
+		if name == "lit textured" {
+			entry = "fn fs_textured_premul("
+		}
+		if !strings.Contains(src, entry) {
+			t.Errorf("%s mesh module lacks %q", name, entry)
+		}
+	}
 }
