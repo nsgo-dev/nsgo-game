@@ -22,4 +22,5 @@ Add `ObjectDoc.NodeMasks` (`map[string]NodeMasksDoc`, YAML key `nodeMasks`, scen
 ## Consequences
 
 - **Benefits**: a single animated glTF model can carry per-node light and shadow linking across the rasterizer (static, skinned, instanced, and shadow passes) and `lightbake.RenderCamera` without splitting the model or losing its animation tracks. Existing scenes without `nodeMasks` have zero overhead and byte-identical YAML and rendering.
+- **Editor**: `pkg/editor` treats `nodeMasks` as a version 4 feature, keeps a `nodeMasks`-only override (`isEmptyObjectOverride`), records `nodeMasks` edits of inherited objects in their override (an empty map clears them), and hashes `ObjectDoc.NodeMasks` into `lookKey3D` so the viewport rebuilds the model, since masks are applied at build time and nothing syncs them in place.
 - **Costs**: `DrawItem`, `ResolvedDraw`, `Drawable`, and `lightbake.StaticMesh` each gain two `uint32` fields, and opaque batch instancing splits batches whose `EffectiveLightLayer()` differs.

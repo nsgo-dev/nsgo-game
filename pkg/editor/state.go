@@ -3409,6 +3409,7 @@ func usesScene3DFeatures(o *sceneformat.ObjectDoc) bool {
 			c.Skin != nil ||
 			c.Array != nil ||
 			len(c.MorphWeights) > 0 ||
+			len(c.NodeMasks) > 0 ||
 			c.ShaderParams != nil ||
 			c.ModelLights ||
 			c.ModelLightIntensity != nil ||

@@ -2344,6 +2344,9 @@ func isEmptyObjectOverride(ov sceneformat.ObjectOverride) bool {
 		ov.ScaleX == nil &&
 		ov.ScaleY == nil &&
 		ov.ScaleZ == nil &&
+		ov.SkewX == nil &&
+		ov.SkewY == nil &&
+		ov.TopLevel == nil &&
 		len(ov.Limits) == 0 &&
 		ov.Depth == nil &&
 		ov.Mesh == nil &&
@@ -2353,12 +2356,14 @@ func isEmptyObjectOverride(ov sceneformat.ObjectOverride) bool {
 		ov.ModelMesh == nil &&
 		ov.Array == nil &&
 		ov.MorphWeights == nil &&
+		ov.NodeMasks == nil &&
 		ov.ModelLights == nil &&
 		ov.ModelLightIntensity == nil &&
 		ov.GridMap == nil &&
 		ov.Terrain == nil &&
 		ov.Occluder == nil &&
 		ov.CastShadow == nil &&
+		ov.ReceiveShadow == nil &&
 		ov.RayVisibility == nil &&
 		ov.Holdout == nil &&
 		ov.ShadowCatcher == nil &&
@@ -2377,6 +2382,13 @@ func isEmptyObjectOverride(ov sceneformat.ObjectOverride) bool {
 		ov.Tint == nil &&
 		ov.LightMask == nil &&
 		ov.Z == nil &&
+		ov.ZAsRelative == nil &&
+		ov.YSort == nil &&
+		ov.YSortOrigin == nil &&
+		ov.ClipChildren == nil &&
+		ov.CanvasGroup == nil &&
+		ov.BackBufferCopy == nil &&
+		ov.Graphics2D == nil &&
 		ov.Sprite == nil &&
 		ov.Material == nil &&
 		ov.LocalMaterial == nil &&
@@ -2387,13 +2399,18 @@ func isEmptyObjectOverride(ov sceneformat.ObjectOverride) bool {
 		ov.Light == nil &&
 		ov.Camera == nil &&
 		ov.ReflectionProbe == nil &&
+		ov.PlanarReflectionProbe == nil &&
 		ov.LightProbeGrid == nil &&
 		ov.FogVolume == nil &&
 		ov.SmokeDomain == nil &&
+		ov.LiquidDomain == nil &&
+		ov.SoftBody3D == nil &&
 		ov.CSG == nil &&
 		ov.Skin == nil &&
 		ov.Sound == nil &&
 		ov.SoundZone == nil &&
+		ov.SoundPortal == nil &&
+		ov.AcousticMaterial == nil &&
 		ov.Lightmap == nil &&
 		ov.Decal == nil &&
 		ov.Fur == nil &&
