@@ -814,6 +814,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 	specularBounces := 0
 	// straight and glass follow a photon that has only refracted, and the layers it refracted through, to drop it where shadow rays or photons that ignore that glass already carry its light.
 	straight, glass := true, uint32(0)
+	var wave wavelength
 
 	for {
 		tri := &rt.tris[hit.TriIdx]
@@ -856,7 +857,8 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 				alpha = rough * rough
 				h = sampleGGXVisibleNormal(n, wi, alpha, rng.float32(), rng.float32())
 			}
-			ior := effectiveIOR(mat.IOR)
+			var ior float32
+			ior, flux = wave.refractPhoton(mat, flux, rng)
 			invIOR := float32(1.0 / float64(ior))
 			var nextDir math3d.Vec3
 			spec := rt.specularLayerAt(&hit, tri)
@@ -1019,6 +1021,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 			u := rng.float32()
 			switch {
 			case u < pTrans:
+				ior, flux = wave.refractPhoton(mat, flux, rng)
 				invIOR := float32(1.0 / float64(ior))
 				tDir, ok := refractDir(wi, hBase, invIOR)
 				if !ok || tDir.Dot(fn) >= 0 {

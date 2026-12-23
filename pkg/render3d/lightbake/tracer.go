@@ -25,6 +25,8 @@ type Material struct {
 	Transmission float32
 	// IOR is the dielectric index of refraction; 0 uses render3d.DefaultMaterialIOR (1.5).
 	IOR float32
+	// Dispersion splits the light the surface refracts into its colors, as KHR_materials_dispersion does: 20 divided by the material's Abbe number, so 0 turns it off and diamond has 0.36, flint glass 0.55 and rutile 2.04; it takes an IOR of at least 1. IOR is then the index at 587.6 nm. A path the surface refracts carries on at one random wavelength, bent by the index there and colored so that all wavelengths together stay white, and so does a caustic photon, which adds color noise that more samples and photons average out. Reflection off the outside and straight TransmissiveShadows rays, which do not bend, keep using IOR. RenderCamera only.
+	Dispersion float32
 	// Specular scales and tints the dielectric reflection IOR gives, as KHR_materials_specular does, and the diffuse and transmitted light keeps what the reflection no longer takes; the zero value leaves both as they are. SpecularTexture is an optional linear image whose alpha multiplies Specular.Factor, and SpecularColorTexture an optional sRGB image whose RGB multiplies Specular.Color, as glTF's specularTexture and specularColorTexture; they need Specular.Enabled. Metals ignore all three. RenderCamera only.
 	Specular                              MaterialSpecular
 	SpecularTexture, SpecularColorTexture image.Image
