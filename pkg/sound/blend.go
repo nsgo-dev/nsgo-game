@@ -360,7 +360,7 @@ func (bc *BlendContainer) resolveSource(path string) audio.Source {
 	} else {
 		src = defaultClipSource(path)
 	}
-	return bc.m.process(bc.Group, src)
+	return bc.m.platformSource(bc.Group, src)
 }
 
 // load starts loading each distinct layer source.

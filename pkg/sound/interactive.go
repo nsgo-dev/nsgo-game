@@ -495,7 +495,7 @@ func (im *InteractiveMusic) resolveSource(path string) audio.Source {
 	} else {
 		src = defaultClipSource(path)
 	}
-	return im.m.process(im.Group, src)
+	return im.m.platformSource(im.Group, src)
 }
 
 func defaultClipSource(p string) audio.Source {
