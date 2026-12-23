@@ -145,6 +145,14 @@ func applyObjectDocDiffToOverride(ov *sceneformat.ObjectOverride, before, after 
 		}
 		ov.MorphWeights = &cp
 	}
+	if !reflect.DeepEqual(before.NodeMasks, after.NodeMasks) {
+		// An empty map clears the object's node masks, so a removed map is recorded as one.
+		cp := make(map[string]sceneformat.NodeMasksDoc, len(cloned.NodeMasks))
+		for k, v := range cloned.NodeMasks {
+			cp[k] = v.Clone()
+		}
+		ov.NodeMasks = &cp
+	}
 	if !reflect.DeepEqual(before.Lightmap, after.Lightmap) {
 		ov.Lightmap = cloned.Lightmap
 	}

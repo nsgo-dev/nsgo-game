@@ -709,6 +709,7 @@ func lookKey3D(doc *sceneformat.SceneDoc) (key uint64, comparable bool) {
 				str(o.ModelMesh)
 				writeJSON(o.Array)
 				writeJSON(o.MorphWeights)
+				writeJSON(o.NodeMasks)
 				writeJSON(o.ModelLights)
 				writeJSON(o.ModelLightIntensity)
 				str(o.GridMap)
