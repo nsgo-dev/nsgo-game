@@ -164,3 +164,43 @@ func TestEnvironmentSetGradientSky(t *testing.T) {
 		t.Error("SetGradientSky on a nil environment = nil, want an error")
 	}
 }
+
+// TestSetGradientSkyWithSkyUpdate checks that a gradient sky with sky.update, whose renderer uploads the sky with a generated mip chain and re-bakes it for image-based lighting, keeps the colors SetGradientSky set and prepares frames without error.
+func TestSetGradientSkyWithSkyUpdate(t *testing.T) {
+	const day = "{kind: gradient, zenith: '#3a6fd8', horizon: '#bcd6f2', ground: '#30302a', update: automatic}"
+	const night = "{kind: gradient, zenith: '#050a1a', horizon: '#c06040', ground: '#30302a', update: automatic}"
+	withIBL := func(doc *sceneformat.SceneDoc) *sceneformat.SceneDoc {
+		one := float32(1)
+		doc.Environment.IBLIntensity = &one
+		return doc
+	}
+	built := buildDoc(t, withIBL(runtimeEnvDoc(t, day, "#b8c8d8", "0.02", "1")), nil)
+	want := buildDoc(t, withIBL(runtimeEnvDoc(t, night, "#b8c8d8", "0.02", "1")), nil).Environment
+	if built.Environment.IBLIntensity <= 0 {
+		t.Fatalf("IBLIntensity = %v, want > 0 so sky.update re-bakes the sky", built.Environment.IBLIntensity)
+	}
+
+	ir, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{Width: 32, Height: 24})
+	if err != nil {
+		t.Fatalf("NewImageRenderer: %v", err)
+	}
+	defer ir.Close()
+	if _, err := ir.RenderSceneCamera(); err != nil {
+		t.Fatalf("RenderSceneCamera: %v", err)
+	}
+	env := &built.Environment
+	if err := env.SetGradientSky(want.SkyZenith, want.SkyHorizon); err != nil {
+		t.Fatalf("SetGradientSky: %v", err)
+	}
+	for i := range 2 {
+		if _, err := ir.RenderSceneCamera(); err != nil {
+			t.Fatalf("RenderSceneCamera %d after SetGradientSky: %v", i, err)
+		}
+	}
+	if env.SkyZenith != want.SkyZenith || env.SkyHorizon != want.SkyHorizon {
+		t.Fatalf("after re-baking the sky, zenith %+v horizon %+v, want %+v %+v", env.SkyZenith, env.SkyHorizon, want.SkyZenith, want.SkyHorizon)
+	}
+	if !reflect.DeepEqual(env.SkyCubemap.Faces, want.SkyCubemap.Faces) {
+		t.Fatal("sky.update re-baked the sky with the document's colors instead of SetGradientSky's")
+	}
+}
