@@ -997,3 +997,55 @@ func TestPlayback3DSetPositionUpdatesApparentPositionImmediately(t *testing.T) {
 		t.Fatalf("Pan after SetPosition = %v, want > 0.5", pb.Pan())
 	}
 }
+
+func TestAcousticPortalRoutingBeyondFarWithFarModeClamp(t *testing.T) {
+	occ := &boxWorldOccluder{}
+	occ.addBox(sound.V3(0, 0, -5), sound.V3(12, 4, 0.25), sound.AcousticMaterialConcrete)
+
+	roomA := sound.Zone{Name: "roomA", Shape: sound.BoxZone{Min: sound.V3(-12, -4, -5), Max: sound.V3(12, 4, 5)}, Bus: "roomA"}
+	roomB := sound.Zone{Name: "roomB", Shape: sound.BoxZone{Min: sound.V3(-12, -4, -15), Max: sound.V3(12, 4, -5)}, Bus: "roomB"}
+
+	eng := sound.NewAcousticEngine(sound.AcousticConfig{
+		Occluder:   occ,
+		SmoothTime: -1,
+	})
+	eng.SetZoneRouter(sound.NewZoneRouter("outdoor", roomA, roomB))
+	eng.AddPortal(sound.AcousticPortal{
+		ID:       "door_right",
+		ZoneA:    "roomA",
+		ZoneB:    "roomB",
+		Position: sound.V3(6, 0, -5),
+		Normal:   sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Width:    2,
+		Height:   3,
+		Openness: 1,
+	})
+
+	// Direct distance from (0,0,0) to (-4,0,-8) is ~8.94 (< Far=12).
+	// Portal path through (6,0,-5) is hypot(6,5) + hypot(10,3) ≈ 7.81 + 10.44 = 18.25 (> Far=12).
+	baseListener := sound.Listener3D{
+		Position: sound.V3(0, 0, 0),
+		Forward:  sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Near:     2,
+		Far:      12,
+		Rolloff:  sound.RolloffInverse,
+	}
+	src := sound.V3(-4, 0, -8)
+
+	// In FarModeCull, portal path exceeds Far so portal distance gain is 0 and portal routing does not engage.
+	cullState := eng.Evaluate(baseListener, src, sound.Spatial3DOptions{})
+	if cullState.ViaPortal {
+		t.Fatalf("FarModeCull with portal path > Far unexpectedly routed via portal: %+v", cullState)
+	}
+
+	// In FarModeClamp, portal path clamps at Far with non-zero gain, engaging portal routing and raising DirectGain.
+	clampState := eng.Evaluate(baseListener, src, sound.Spatial3DOptions{FarMode: sound.FarModeClamp})
+	if !clampState.ViaPortal {
+		t.Fatalf("FarModeClamp with portal path > Far should route via portal: %+v", clampState)
+	}
+	if !(clampState.DirectGain > cullState.DirectGain) {
+		t.Fatalf("FarModeClamp portal DirectGain (%v) should exceed FarModeCull direct wall gain (%v)", clampState.DirectGain, cullState.DirectGain)
+	}
+}

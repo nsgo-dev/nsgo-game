@@ -48,7 +48,8 @@ type Listener3D struct {
 	// Rolloff is how distance gain falls between Near and Far.
 	Rolloff Rolloff
 	// RolloffFactor shapes the steepness of RolloffInverse (default 1 when <= 0 or non-finite)
-	// and RolloffExponential (default 2 when <= 0 or non-finite). Ignored by RolloffLinear.
+	// and RolloffExponential (default 2 when <= 0 or non-finite). Ignored by RolloffLinear in
+	// FarModeCull; scales the linear slope (default 1) in FarModeClamp.
 	RolloffFactor float32
 	// RearGain is the gain multiplier for a sound directly behind the listener (dot(dir, forward) == -1),
 	// modeling head-shadow attenuation. Effects in front or at the sides receive a multiplier of 1,
