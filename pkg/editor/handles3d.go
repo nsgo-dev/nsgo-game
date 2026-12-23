@@ -1216,7 +1216,7 @@ func lightIconColor(pal theme.Palette, l *sceneformat.LightDoc) core.Color {
 }
 
 func linearRGBToSRGBCoreColor(rgb [3]float32) core.Color {
-	clampByte := func(lin float32) uint32 {
+	clampByte := func(lin float32) uint8 {
 		s := render3d.LinearToSRGBChannel(lin)
 		if s <= 0 || math.IsNaN(float64(s)) {
 			return 0
@@ -1224,10 +1224,9 @@ func linearRGBToSRGBCoreColor(rgb [3]float32) core.Color {
 		if s >= 1 {
 			return 255
 		}
-		return uint32(math.Round(float64(s) * 255))
+		return uint8(math.Round(float64(s) * 255))
 	}
-	hex := (clampByte(rgb[0]) << 16) | (clampByte(rgb[1]) << 8) | clampByte(rgb[2])
-	return core.RGBA(hex, 1)
+	return colorFromRGBA8(clampByte(rgb[0]), clampByte(rgb[1]), clampByte(rgb[2]), 255)
 }
 
 func drawLightIcon2D(d *core.Drawing, pal theme.Palette, x, y float32, l *sceneformat.LightDoc, selected bool) {
