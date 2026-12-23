@@ -2349,20 +2349,18 @@ func (bo *BuiltObject) SetSpriteFrame(frame sprite.Frame) {
 	bo.Sprite.OriginX, bo.Sprite.OriginY = bo.Doc.SpriteOrigin(frame)
 }
 
-// ReloadEmitterConfig applies a reloaded definition cfg to the live 2D emitter of bo, an object of s, the way Build places it: live particles are kept, the emitter sits at the object's world transform (or its attachment bone's) with cfg's x, y and rotation as an offset in that frame (which BuiltObject.Sync keeps applying), and a nonzero object world z still overrides cfg.Z. When the effective z changes, the emitter's layer re-sorts its draw order. It reports false when bo carries no 2D emitter.
+// ReloadEmitterConfig applies a reloaded definition cfg to the live 2D emitter of bo, an object of s, the way Build places it: live particles and the emitter's position are kept, its rotation becomes the object's world rotation plus cfg.Rotation, cfg's x, y and rotation become the offset BuiltObject.Sync applies in the object's frame from then on, and a nonzero object world z still overrides cfg.Z. When the effective z changes, the emitter's layer re-sorts its draw order. It reports false when bo carries no 2D emitter.
 func (s *BuiltScene) ReloadEmitterConfig(bo *BuiltObject, cfg particles.Config) bool {
 	if s == nil || bo == nil || bo.Emitter == nil || bo.Doc == nil {
 		return false
 	}
 	em := bo.Emitter
+	x, y := em.X, em.Y
 	em.ReloadConfig(cfg)
+	em.X, em.Y = x, y
+	_, _, wrot := emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
+	em.Rotation = wrot + cfg.Rotation
 	bo.emitterBaseX, bo.emitterBaseY, bo.emitterBaseRot = cfg.X, cfg.Y, cfg.Rotation
-	if bo.particlesAttachTarget != nil {
-		bo.syncParticlesAttachment(true)
-	} else {
-		wx, wy, wrot := emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
-		em.X, em.Y, em.Rotation = bo.emitterPlacement(wx, wy, wrot)
-	}
 	if bo.WorldZ != 0 {
 		em.Z = bo.WorldZ
 	}
@@ -2381,8 +2379,13 @@ func (bo *BuiltObject) ReloadParticlesFile(path string, cfg particles.Config) bo
 		return false
 	}
 	found := false
-	if od := bo.Doc; bo.Emitter != nil && od != nil && od.Particles != nil && od.Particles.File == path {
-		bo.scene.ReloadEmitterConfig(bo, cfg)
+	if od := bo.Doc; bo.Emitter != nil && od != nil && od.Particles != nil && od.Particles.File == path && bo.scene.ReloadEmitterConfig(bo, cfg) {
+		if bo.particlesAttachTarget != nil {
+			bo.syncParticlesAttachment(true)
+		} else {
+			wx, wy, wrot := emitterWorldTransform(bo.Parent, od, bo.World)
+			bo.Emitter.X, bo.Emitter.Y, bo.Emitter.Rotation = bo.emitterPlacement(wx, wy, wrot)
+		}
 		found = true
 	}
 	if bo.Effect != nil && bo.Effect.ReloadFile(path, cfg) {

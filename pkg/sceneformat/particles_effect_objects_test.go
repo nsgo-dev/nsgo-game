@@ -253,3 +253,46 @@ layers:
 		t.Fatal("the instanced effect emitted nothing after StartParticles")
 	}
 }
+
+func TestReloadParticlesFileMovesEmitterToNewOffsetAndKeepsIt(t *testing.T) {
+	built, err := sceneformat.Build(parseScene(t, `version: 4
+layers:
+  - name: fx
+    objects:
+      - id: file
+        x: 100
+        y: 100
+        rotation: 1.5707963
+        particles:
+          file: fx/spark.particles.yaml
+      - id: effect
+        x: 100
+        y: 100
+        rotation: 1.5707963
+        particles:
+          effect: fx/spark.effect.yaml
+`), effectObjectAssets())
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cfg := built.Object("file").Emitter.Config()
+	cfg.X, cfg.Y, cfg.Z = 0, 10, 3
+	for _, id := range []string{"file", "effect"} {
+		if !built.Object(id).ReloadParticlesFile("fx/spark.particles.yaml", cfg) {
+			t.Fatalf("ReloadParticlesFile(%s) = false", id)
+		}
+	}
+	near := func(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-3 }
+	fe, ee := built.Object("file").Emitter, built.Object("effect").Effect.Emitters()[0]
+	// The object turns the file's (0, 10) offset by 90 degrees to (-10, 0).
+	if !near(fe.X, 90) || !near(fe.Y, 100) || fe.Z != 3 {
+		t.Fatalf("reloaded file emitter at (%v, %v) z %d, want (90, 100) z 3", fe.X, fe.Y, fe.Z)
+	}
+	if !near(ee.X, fe.X) || !near(ee.Y, fe.Y) {
+		t.Fatalf("reloaded effect emitter at (%v, %v), file emitter at (%v, %v)", ee.X, ee.Y, fe.X, fe.Y)
+	}
+	built.Object("file").Sync()
+	if !near(fe.X, 90) || !near(fe.Y, 100) {
+		t.Fatalf("file emitter after Sync at (%v, %v), want the reloaded offset (90, 100)", fe.X, fe.Y)
+	}
+}
