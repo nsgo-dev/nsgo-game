@@ -17,7 +17,7 @@ Status: implemented
 - **A particle is lit by the code that lights hair** (`scatterLight`): both scatter to every side and have no surface to offset from.
 - **Volume scatterings have their own budget** and do not use up surface bounces; light scattered up to `Bounces` times is complete. `DirectOnly` scatters once.
 - **Scattering is normalized to conserve energy.** The rasterizer's phase function is 1 for isotropic fog, which makes its sunlit fog 4 pi times brighter; keeping that would break the white furnace and the weights against emissive surfaces.
-- **Other options**: adaptive sampling, sample plans, filters, depth of field, hair, displacement and random-walk subsurface work unchanged. GPU options fall back to the CPU, since their shaders cast shadow rays through empty space. Caustic photons are dimmed by the volumes they cross, from the sun on, but not scattered, and volumes gather none, as hair does not.
+- **Other options**: adaptive sampling, sample plans, filters, depth of field, hair, displacement and random-walk subsurface work unchanged. GPU options fall back to the CPU, since their shaders cast shadow rays through empty space. A particle samples lights as a hair fiber does, the light tree picking one per particle and weighing the ones its phase-sampled ray reaches by the particle's context; it is lit on the default layer for light links and sends diffuse rays for ray flags, and its scatterings count only against the volume budget. `Passes` and `LightGroups` do not record light scattered in volumes, so they are an error with volumes to trace. Caustic photons are dimmed by the volumes they cross, from the sun on, but not scattered, and volumes gather none, as hair does not.
 
 ## Alternatives considered
 
