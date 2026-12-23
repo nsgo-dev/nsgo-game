@@ -757,6 +757,26 @@ func TestRayQueryShapedLightsMatchCPU(t *testing.T) {
 	}
 }
 
+// TestLightGroupsHoldShadowMaskedLights lights a glossy floor under a sheet by two lights that leave the sheet out of their shadow masks, each in a group of its own. What sampled rays find on them past the sheet must land in the group of the light it came from, so each group equals a render of its light alone.
+func TestLightGroupsHoldShadowMaskedLights(t *testing.T) {
+	inf := float32(math.Inf(1))
+	cam := stripCamera(0, 0.4, 0.1, 0.1)
+	for _, name := range []string{"sphere", "area", "disk", "narrow"} {
+		warm, cold := linkLights()[name], linkLights()["sphere"]
+		warm.object, warm.ShadowMask, warm.Color = "warm", 1, math3d.Vec3{X: 1}
+		cold.object, cold.ShadowMask, cold.Color = "cold", 1, math3d.Vec3{Z: 1}
+		scene := shapeFloor(glossy(), warm, cold)
+		scene.Meshes = append(scene.Meshes, sheet(20, 0.5, 2))
+		img := renderShape(t, scene, cam, CameraRenderOptions{Width: 16, Height: 16, Samples: 32, Bounces: 1, ClampDirect: inf, ClampIndirect: inf, Passes: PassLight,
+			LightGroups: &CameraLightGroups{{Name: "warm", Objects: []string{"warm"}}, {Name: "cold", Objects: []string{"cold"}}}})
+		assertPassesAddUp(t, img)
+		for i, c := range img.Pix {
+			assertSum(t, name+" light's group", i, img.Passes.LightGroups[0][i], math3d.Vec3{X: c.X})
+			assertSum(t, "sphere light's group", i, img.Passes.LightGroups[1][i], math3d.Vec3{Z: c.Z})
+		}
+	}
+}
+
 // TestLightGroupsHoldShapedLights lights a scene with no other source by a sphere light and an area light with a narrowed Spread, each in a group of its own: the light that sampled rays reach on them, not only their light sampling, must land in their groups, leaving nothing ungrouped.
 func TestLightGroupsHoldShapedLights(t *testing.T) {
 	inf := float32(math.Inf(1))

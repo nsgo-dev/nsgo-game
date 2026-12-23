@@ -298,6 +298,7 @@ func (rt *rayTracer) lightsPast(r Ray, far, bsdfPdf float32, p *linkPath, lightC
 		}
 		if c != (math3d.Vec3{}) && !rt.lightOccluded(i, r, shadowTMin, max(t-rayNormalBias, shadowTMin)) {
 			out = out.Add(c)
+			rt.rec.reaches(i, c, 1)
 		}
 	}
 	return out
