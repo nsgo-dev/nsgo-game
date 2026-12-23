@@ -275,3 +275,26 @@ func TestPlatformSourceTranscodesOggToWAV(t *testing.T) {
 		t.Fatal("undecodable Ogg data was changed")
 	}
 }
+
+func TestInteractiveAndBlendTranscodeResolvedOggToWAV(t *testing.T) {
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+
+	data := readOggFixture(t, "chime.ogg")
+	m := NewMixer(root, "ogg_interactive")
+	im := m.InteractiveWith("music", MusicPiece{}, InteractiveOptions{ResolveSource: func(path string) audio.Source {
+		return audio.Source{URI: path, Data: data}
+	}})
+	src := im.resolveSource("chime.ogg")
+	if _, rate, channels, err := DecodeWAV(src.Data); err != nil || rate != 22050 || channels != 2 {
+		t.Fatalf("resolved stem decodes as WAV %d Hz %d channels, %v; want 22050 Hz stereo", rate, channels, err)
+	}
+
+	bc := &BlendContainer{Group: "sfx", m: m, resolve: func(path string) audio.Source {
+		return audio.Source{URI: path, Data: data}
+	}}
+	src = bc.resolveSource("chime.ogg")
+	if _, rate, channels, err := DecodeWAV(src.Data); err != nil || rate != 22050 || channels != 2 {
+		t.Fatalf("resolved blend layer decodes as WAV %d Hz %d channels, %v; want 22050 Hz stereo", rate, channels, err)
+	}
+}
