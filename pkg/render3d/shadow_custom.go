@@ -71,7 +71,7 @@ func customShadowCheckBase() gpu.PipelineDesc {
 	}
 }
 
-// customShadowFragmentWGSL holds the fragment stages of custom shadow pipelines: fs_custom_shadow writes nothing, for depth maps, and fs_custom_vsm writes the depth moments a [VSMShadowMap] stores, from the fragment depth, which equals the clip z / w its own caster passes on. A depth-only pipeline needs no fragment stage, but NSGo's renderPipelineIR dereferences a nil fragment module when a pipeline without a fragment stage selects a module's second @vertex entry (gpu/device.go:3065 in the pinned nightly), as a shadow entry next to the main vertex entry is, so depth pipelines carry the empty one, from a module of its own.
+// customShadowFragmentWGSL holds the fragment stages of custom shadow pipelines: fs_custom_shadow writes nothing, for depth maps, and fs_custom_vsm writes the depth moments a [VSMShadowMap] stores, from the fragment depth, which equals the clip z / w its own caster passes on. A depth-only pipeline needs no fragment stage, but NSGo's renderPipelineIR dereferences a nil fragment module when a pipeline without a fragment stage selects a module's second @vertex entry (gpu/device.go:3065 in the pinned nightly; https://github.com/nsgo-dev/nsgo/issues/5532), as a shadow entry next to the main vertex entry is, so depth pipelines carry the empty one, from a module of its own.
 const customShadowFragmentWGSL = `@fragment
 fn fs_custom_shadow() {
 }
