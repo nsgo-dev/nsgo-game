@@ -795,6 +795,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			if rt.links != nil {
 				link.scatterFiber(hv.layer, fn)
 			}
+			lightCtx = hv.lightContext()
 			query.leaves(false, next.Dir, fn)
 			if ps != nil {
 				kind := scatterKind(false, next.Dir, fn)
@@ -803,7 +804,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 						if rt.links != nil {
 							link.leave(next.Dir, pdf, false)
 						}
-						area, emitted := rt.exhaustedEmitters(next, pdf, shadows, &link)
+						area, emitted := rt.exhaustedEmitters(next, pdf, shadows, &link, &lightCtx)
 						add(area)
 						add(emitted)
 					}

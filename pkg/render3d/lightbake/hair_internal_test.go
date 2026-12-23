@@ -395,12 +395,20 @@ func TestFiberLightSamplingMatchesBSDFSampling(t *testing.T) {
 	sphere := []StaticLight{{Kind: LightPoint, Position: math3d.Vec3{X: 0.6, Y: 0.4, Z: 1.2}, Radius: 0.5, Color: math3d.Vec3One(), Intensity: 3}}
 	narrowed := []StaticLight{area[0]}
 	narrowed[0].Spread = 0.8
+	// More local lights than lightTreeThreshold, which the light tree picks one of per vertex.
+	var many []StaticLight
+	for i := range lightTreeThreshold + 4 {
+		l := area[0]
+		l.Position.X += 0.3 * float32(i-6)
+		l.Width, l.Height, l.Intensity = 0.4, 0.4, 2
+		many = append(many, l)
+	}
 	for _, c := range []struct {
 		name   string
 		meshes []StaticMesh
 		lights []StaticLight
 		shadow render3d.ShadowMode
-	}{{"area", nil, area, render3d.ShadowOn}, {"emissive", lamp, nil, render3d.ShadowOn}, {"unshadowed area", nil, area, render3d.ShadowOff}, {"unshadowed emissive", lamp, nil, render3d.ShadowOff}, {"sphere", nil, sphere, render3d.ShadowOn}, {"narrowed area", nil, narrowed, render3d.ShadowOn}} {
+	}{{"area", nil, area, render3d.ShadowOn}, {"emissive", lamp, nil, render3d.ShadowOn}, {"unshadowed area", nil, area, render3d.ShadowOff}, {"unshadowed emissive", lamp, nil, render3d.ShadowOff}, {"sphere", nil, sphere, render3d.ShadowOn}, {"narrowed area", nil, narrowed, render3d.ShadowOn}, {"light tree", nil, many, render3d.ShadowOn}} {
 		for _, rough := range []float32{0.2, 0.6} {
 			// The spread of independent renders gives the noise the comparison has to allow for.
 			const runs = 8
