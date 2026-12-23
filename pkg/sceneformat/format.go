@@ -191,7 +191,63 @@ func (r *RenderDoc) EffectivePixelAspect() float32 {
 	return *r.PixelAspect
 }
 
-// EffectiveAspect returns the display aspect ratio (float32(width) * pixelAspect / float32(height)) for the given output size. When width or height is non-positive, it falls back to r.Resolution if valid, or 1 otherwise.
+// UnmarshalYAML decodes RenderDoc strictly, refusing unknown or duplicate keys and requiring resolution and frameRange to be 2-element YAML sequences rather than letting yaml/v3 zero-pad shorter lists.
+func (r *RenderDoc) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.MappingNode {
+		return fieldErr([]string{"render"}, "sceneformat: render must be a YAML mapping")
+	}
+	seen := make(map[string]bool, len(value.Content)/2)
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		k, v := value.Content[i], value.Content[i+1]
+		if k.Kind != yaml.ScalarNode {
+			return fieldErr([]string{"render"}, "sceneformat: render key must be a string")
+		}
+		if seen[k.Value] {
+			return fieldErr([]string{"render", k.Value}, "sceneformat: duplicate render field %q", k.Value)
+		}
+		seen[k.Value] = true
+		if v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
+			continue
+		}
+		switch k.Value {
+		case "resolution":
+			if v.Kind != yaml.SequenceNode || len(v.Content) != 2 {
+				return fieldErr([]string{"render", "resolution"}, "sceneformat: render resolution must be a 2-element [width, height] list")
+			}
+			var pair [2]int
+			if err := v.Decode(&pair); err != nil {
+				return err
+			}
+			r.Resolution = &pair
+		case "pixelAspect":
+			var f float32
+			if err := v.Decode(&f); err != nil {
+				return err
+			}
+			r.PixelAspect = &f
+		case "fps":
+			var f float32
+			if err := v.Decode(&f); err != nil {
+				return err
+			}
+			r.FPS = &f
+		case "frameRange":
+			if v.Kind != yaml.SequenceNode || len(v.Content) != 2 {
+				return fieldErr([]string{"render", "frameRange"}, "sceneformat: render frameRange must be a 2-element [start, end] list")
+			}
+			var pair [2]int
+			if err := v.Decode(&pair); err != nil {
+				return err
+			}
+			r.FrameRange = &pair
+		default:
+			return fieldErr([]string{"render", k.Value}, "sceneformat: unknown field %q in render", k.Value)
+		}
+	}
+	return nil
+}
+
+// EffectiveAspect returns the display aspect ratio (float32(float64(width) * float64(pixelAspect) / float64(height))) for the given output size. When width or height is non-positive, it falls back to r.Resolution if valid, or 1 otherwise.
 func (r *RenderDoc) EffectiveAspect(width, height int) float32 {
 	if width <= 0 || height <= 0 {
 		if r != nil && r.Resolution != nil && r.Resolution[0] > 0 && r.Resolution[1] > 0 {
@@ -200,7 +256,7 @@ func (r *RenderDoc) EffectiveAspect(width, height int) float32 {
 			return 1
 		}
 	}
-	return float32(width) * r.EffectivePixelAspect() / float32(height)
+	return float32(float64(width) * float64(r.EffectivePixelAspect()) / float64(height))
 }
 
 // Lighting2DMode selects how 2D lighting composites onto lit layers in a YAML scene (Lighting2DDoc.Mode).

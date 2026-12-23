@@ -21,7 +21,7 @@ type RenderImageOptions struct {
 	// PixelAspect is the width-to-height ratio of one output pixel; 0 defaults to the scene's render.pixelAspect (or 1 for square pixels). Must be finite and non-negative.
 	PixelAspect float32
 	CameraID    string
-	Shading       Shading
+	Shading     Shading
 	// MSAA is the number of samples per pixel. 0 takes the count from Antialiasing (4 for render3d.AAMSAA2x and render3d.AAMSAA4x, 1 otherwise); any other count overrides it.
 	MSAA int
 	// HDR renders the scene into a linear HDR target and resolves it with a PostTarget, which applies environment.glow bloom, environment.autoExposure, color adjustments and LUT. RenderImage and NewImageRenderer take this path by themselves when the scene's environment needs a tone map pass (Environment.RequiresToneMapPass, including environment.adjustments, environment.glow and environment.autoExposure) or declares fog volumes / smoke domains; without one it stays within 2/255 per channel of the default in-shader tone map. It needs ShadingLit.
