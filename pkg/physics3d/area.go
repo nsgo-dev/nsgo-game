@@ -340,6 +340,11 @@ func shapeOuterRadius3D(s Shape) float64 {
 			return 0
 		}
 		return s.Hull.geom.radius
+	case ShapeTriMesh:
+		if s.TriMesh.geom == nil {
+			return 0
+		}
+		return s.TriMesh.geom.radius
 	case ShapeCylinder:
 		h := 0.5 * float64(s.Cylinder.Height())
 		r := float64(s.Cylinder.Radius)
@@ -392,6 +397,8 @@ func shapeVolume3D(s Shape) float64 {
 		return float64(math.Pi*r*r*segLen) + float64((4.0/3.0)*math.Pi*r*r*r)
 	case ShapeConvexHull:
 		return float64(s.Hull.Volume())
+	case ShapeTriMesh:
+		return float64(s.TriMesh.Volume())
 	case ShapeCylinder:
 		r := float64(s.Cylinder.Radius)
 		if r <= 0 {

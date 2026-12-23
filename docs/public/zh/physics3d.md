@@ -31,7 +31,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 
 ## 形状、重叠查询与射线检测
 
-七种基本形状和复合形状通过带标签的 `Shape` 封装（`BoxShape`、`SphereShape`、`CapsuleShape`、`ConvexHullShape`、`CylinderShape`、`TaperedCapsuleShape`、`TaperedCylinderShape`、`CompoundShape`）：
+八种基本形状和复合形状通过带标签的 `Shape` 封装（`BoxShape`、`SphereShape`、`CapsuleShape`、`ConvexHullShape`、`CylinderShape`、`TaperedCapsuleShape`、`TaperedCylinderShape`、`TriMeshShape`、`CompoundShape`）：
 
 - `Box`：由 `Center` 和 `HalfExtents` 定义的盒体（也可用 `BoxFromMinMax(min, max)` 构造）。默认轴对齐；外层 `Shape` 设置 `Rot` 后，盒体绕自身 `Center` 旋转。`Shape.Transformed(pos, rot)` 与 `Body.WorldShape()` 会保留旋转刚体的盒体朝向，重叠检测、射线检测和调试绘制都按真实的角点计算；`Shape.Bounds()` 返回用于宽相的外接轴对齐包围盒。
 - `Sphere`：由 `Center` 和 `Radius` 定义的球体。
@@ -40,7 +40,8 @@ import "github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 - `Cylinder`：两端为平面端盖的实心圆柱体，轴线从 `A` 到 `B`，半径为 `Radius`（也可用 `VerticalCylinder(center, radius, height)` 构造），用于木桶、车轮和柱子。`A` 与 `B` 重合或 `Radius` 不为正的圆柱体没有体积，碰撞、射线检测和区域都会忽略它。
 - `TaperedCapsule`：`A` 处半径 `RadiusA` 的球与 `B` 处半径 `RadiusB` 的球的凸包（也可用 `VerticalTaperedCapsule(center, radiusA, radiusB, height)` 构造），用于肢体和锥形投射物。
 - `TaperedCylinder`：两端为平面端盖的圆台，`A` 端半径 `RadiusA`、`B` 端半径 `RadiusB`（也可用 `VerticalTaperedCylinder(center, radiusA, radiusB, height)` 构造）；一端半径为 0 时即为精确的圆锥（`VerticalCone(center, radius, height)`）。
-- `ShapeCompound`：挂在单个刚体上的多个 `CompoundChild` 子碰撞体（支持 `Box`、`Sphere`、`Capsule`、`ConvexHull`、`Cylinder`、`TaperedCapsule`、`TaperedCylinder` 以及嵌套 `ShapeCompound`），每个子形状有独立的局部 `Offset` 与 `Rot`、可选 `Mass` 或 `Density`，以及可选的子级 `Trigger`、`Layer` 与 `Mask`。
+- `TriMesh`：带 BVH 加速的凹三角网格，用于运动学和动态刚体，由 `NewTriMesh(vertices, indices)` 或 `TriMeshFromMesh(positions, indices)` 构造一次并以 `TriMeshShape` 封装。运动学三角网格开销很低（按 O(log N + k) 对凸体查询 BVH，并精确传递线速度与角速度带来的表面速度）。动态凹三角网格采用 GImpact 风格方案：刚体移动或旋转时按 O(N) 原地重拟合世界空间 BVH，重叠对生成确定性的逐三角形接触（含通过双 BVH 遍历与其他动态或静态网格生成的三角形对三角形接触），未显式调用 `SetInertia`/`SetInertiaTensor` 覆盖时按闭合网格有符号体积或开放网格面积加权薄壳自动计算惯量。由于动态凹网格每次移动需 O(N) 重拟合且生成逐三角形接触，建议将动态网格三角形数量控制在较小规模（几十至几百个），大型高模运动物体优先使用凸包或凸分解。
+- `ShapeCompound`：挂在单个刚体上的多个 `CompoundChild` 子碰撞体（支持 `Box`、`Sphere`、`Capsule`、`ConvexHull`、`Cylinder`、`TaperedCapsule`、`TaperedCylinder`、`TriMesh` 以及嵌套 `ShapeCompound`），每个子形状有独立的局部 `Offset` 与 `Rot`、可选 `Mass` 或 `Density`，以及可选的子级 `Trigger`、`Layer` 与 `Mask`。
 
 ### 凸包
 

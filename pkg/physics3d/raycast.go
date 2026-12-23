@@ -122,6 +122,8 @@ func raycastShapeOpt(ray Ray, s Shape, hitFromInside, ignoreTriggers bool) (Rayc
 		return raycastTaperedCapsuleOpt(ray, s.TaperedCapsule, hitFromInside)
 	case ShapeTaperedCylinder:
 		return raycastTaperedCylinderOpt(ray, s.TaperedCylinder, hitFromInside)
+	case ShapeTriMesh:
+		return raycastTriMeshShape(ray, s, false)
 	case ShapeCompound:
 		return raycastCompoundOpt(ray, s.Children, hitFromInside, ignoreTriggers)
 	default:

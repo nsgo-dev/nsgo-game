@@ -398,6 +398,11 @@ func computeDefaultInvInertia(shape Shape, mass float32) float32 {
 			c := toCvx(shape)
 			center = c.centroid().vec3()
 		}
+	case ShapeTriMesh:
+		if g := shape.TriMesh.geom; g != nil {
+			inertia = mass * float32((g.inertia[0][0]+g.inertia[1][1]+g.inertia[2][2])/3)
+			center = primitiveCentroid(shape)
+		}
 	case ShapeCylinder:
 		// The mean of a solid cylinder's moments: m(3r²+h²)/12 about the two axes across it and mr²/2 about its own, which averages to m(6r²+h²)/18 (#808).
 		r := shape.Cylinder.Radius
@@ -493,24 +498,30 @@ type solverContact struct {
 	isVoxel        bool
 	tri            Triangle
 	triIdx         int
-	triMesh        *TriMeshCollider
-	heightfield    *HeightfieldCollider
-	voxel          *VoxelCollider
-	voxelX         int
-	voxelY         int
-	voxelZ         int
-	staticID       int
+	// triIdxA1 and triIdxB1 are 1-based triangle indices when a or b has a
+	// ShapeTriMesh collider (0 means not a body triangle).
+	triIdxA1    int
+	triIdxB1    int
+	triMesh     *TriMeshCollider
+	heightfield *HeightfieldCollider
+	voxel       *VoxelCollider
+	voxelX      int
+	voxelY      int
+	voxelZ      int
+	staticID    int
 }
 
 type contactSortKey struct {
-	pairY  float32
-	aID    int
-	bID    int
-	childA int
-	childB int
-	triIdx int
-	start  int32
-	end    int32
+	pairY    float32
+	aID      int
+	bID      int
+	childA   int
+	childB   int
+	triIdx   int
+	triIdxA1 int
+	triIdxB1 int
+	start    int32
+	end      int32
 }
 
 // World holds static, kinematic, and dynamic bodies, static triangle meshes,
@@ -1294,6 +1305,198 @@ func (w *World) stepSubstep(dt time.Duration) {
 		}
 	}
 
+	recordTriMeshPair := func(a, b *Body, ci, cj int, shapeA, shapeB Shape, cacheA, cacheB *triMeshWorldCache, isTrig bool) {
+		bothInactive := (a.Static || a.Kinematic || a.Sleeping) && (b.Static || b.Kinematic || b.Sleeping)
+		if isTrig || bothInactive {
+			var c Contact
+			if isTrig {
+				c = TestShapes(shapeA, shapeB)
+			} else {
+				c = testShapesSolid(shapeA, shapeB)
+			}
+			if !c.Hit {
+				return
+			}
+			key, swapped := canonicalContactKey(a.ID, ci, b.ID, cj)
+			evA, evB, evChildA, evChildB, evNorm := a, b, ci, cj, c.Normal
+			if swapped {
+				evA, evB, evChildA, evChildB, evNorm = b, a, cj, ci, c.Normal.Neg()
+			}
+			prev := currentPairs[key]
+			currentPairs[key] = activeContactRecord{
+				a:              evA,
+				b:              evB,
+				childA:         evChildA,
+				childB:         evChildB,
+				point:          c.Point,
+				normal:         evNorm,
+				depth:          c.Depth,
+				normalImpulse:  prev.normalImpulse,
+				tangentImpulse: prev.tangentImpulse,
+				isTrigger:      isTrig,
+			}
+			return
+		}
+
+		friction, staticFriction, restitution := combineSurfaces(a.childSurfaceProps(ci), b.childSurfaceProps(cj))
+		comA, comB := a.WorldCenterOfMass(), b.WorldCenterOfMass()
+		invRotA := normalizedQuat(a.Rot).Conjugate()
+		invRotB := normalizedQuat(b.Rot).Conjugate()
+		var best Contact
+
+		emit := func(triIdxA1, triIdxB1 int, c Contact, mps []manifoldPoint) {
+			if !best.Hit || c.Depth > best.Depth {
+				best = c
+			}
+			for _, mp := range mps {
+				rA, rB := mp.point.Sub(comA), mp.point.Sub(comB)
+				localA := invRotA.RotateVec(mp.point.Sub(a.Pos))
+				localB := invRotB.RotateVec(mp.point.Sub(b.Pos))
+				rv := pointVel(a, rA).Sub(pointVel(b, rB))
+				vn := rv.Dot(c.Normal)
+				var bias float32
+				if vn < -restitutionVelThreshold {
+					bias = -restitution * vn
+				}
+				sc := solverContact{
+					a:              a,
+					b:              b,
+					childA:         ci,
+					childB:         cj,
+					pairPoint:      c.Point,
+					pairDepth:      c.Depth,
+					normal:         c.Normal,
+					depth:          mp.depth,
+					point:          mp.point,
+					rA:             rA,
+					rB:             rB,
+					localA:         localA,
+					localB:         localB,
+					featureID:      mp.featureID,
+					hasPlane:       mp.hasPlane,
+					refIsA:         mp.refIsA,
+					incRadius:      mp.incRadius,
+					restitution:    restitution,
+					friction:       friction,
+					staticFriction: staticFriction,
+					bias:           bias,
+					triIdxA1:       triIdxA1,
+					triIdxB1:       triIdxB1,
+				}
+				if mp.hasPlane {
+					if mp.refIsA {
+						sc.localRefPoint = invRotA.RotateVec(mp.refPoint.Sub(a.Pos))
+						sc.localRefNormal = invRotA.RotateVec(mp.refNormal).Norm()
+						sc.localIncPoint = invRotB.RotateVec(mp.incPoint.Sub(b.Pos))
+					} else {
+						sc.localRefPoint = invRotB.RotateVec(mp.refPoint.Sub(b.Pos))
+						sc.localRefNormal = invRotB.RotateVec(mp.refNormal).Norm()
+						sc.localIncPoint = invRotA.RotateVec(mp.incPoint.Sub(a.Pos))
+					}
+				}
+				contacts = append(contacts, sc)
+			}
+		}
+
+		ensureCache := func(s Shape, existing *triMeshWorldCache) *triMeshWorldCache {
+			if existing.valid() {
+				return existing
+			}
+			var tmp triMeshWorldCache
+			tmp.refit(s)
+			if !tmp.valid() {
+				return nil
+			}
+			return &tmp
+		}
+
+		switch {
+		case shapeA.Kind != ShapeTriMesh && shapeB.Kind == ShapeTriMesh:
+			cb := ensureCache(shapeB, cacheB)
+			if cb == nil {
+				return
+			}
+			boundsA := shapeA.Bounds()
+			cb.queryTrianglesIndexed(boundsA, func(triIdxB int, triB Triangle) {
+				if !aabbOverlap(boundsA, triB.Bounds()) {
+					return
+				}
+				c := testShapeTriangleSolid(shapeA, triB)
+				if !c.Hit {
+					return
+				}
+				w.manifoldBuf = buildTriangleManifold(shapeA, triB, c, false, w.manifoldBuf[:0])
+				emit(0, triIdxB+1, c, w.manifoldBuf)
+			})
+		case shapeA.Kind == ShapeTriMesh && shapeB.Kind != ShapeTriMesh:
+			ca := ensureCache(shapeA, cacheA)
+			if ca == nil {
+				return
+			}
+			boundsB := shapeB.Bounds()
+			ca.queryTrianglesIndexed(boundsB, func(triIdxA int, triA Triangle) {
+				if !aabbOverlap(boundsB, triA.Bounds()) {
+					return
+				}
+				c := testShapeTriangleSolid(shapeB, triA)
+				if !c.Hit {
+					return
+				}
+				w.manifoldBuf = buildTriangleManifold(shapeB, triA, c, false, w.manifoldBuf[:0])
+				for i := range w.manifoldBuf {
+					w.manifoldBuf[i].refIsA = true
+				}
+				c.Normal = c.Normal.Neg()
+				emit(triIdxA+1, 0, c, w.manifoldBuf)
+			})
+		default: // both ShapeTriMesh
+			ca := ensureCache(shapeA, cacheA)
+			cb := ensureCache(shapeB, cacheB)
+			if ca == nil || cb == nil {
+				return
+			}
+			var single [1]manifoldPoint
+			queryDualBVH(ca.nodes, ca.triOrder, ca.triangles, cb.nodes, cb.triOrder, cb.triangles,
+				func(triIdxA int, triA Triangle, triIdxB int, triB Triangle) {
+					c := TestTriangleTriangle(triA, triB)
+					if !c.Hit {
+						return
+					}
+					single[0] = manifoldPoint{
+						point:     c.Point,
+						depth:     c.Depth,
+						hasPlane:  true,
+						refIsA:    false,
+						refPoint:  c.Point,
+						refNormal: c.Normal,
+						incPoint:  c.Point.Sub(c.Normal.Scale(c.Depth)),
+					}
+					emit(triIdxA+1, triIdxB+1, c, single[:])
+				})
+		}
+
+		if best.Hit && w.PreSolve == nil {
+			key, swapped := canonicalContactKey(a.ID, ci, b.ID, cj)
+			evA, evB, evChildA, evChildB, evNorm := a, b, ci, cj, best.Normal
+			if swapped {
+				evA, evB, evChildA, evChildB, evNorm = b, a, cj, ci, best.Normal.Neg()
+			}
+			prev := currentPairs[key]
+			currentPairs[key] = activeContactRecord{
+				a:              evA,
+				b:              evB,
+				childA:         evChildA,
+				childB:         evChildB,
+				point:          best.Point,
+				normal:         evNorm,
+				depth:          best.Depth,
+				normalImpulse:  prev.normalImpulse,
+				tangentImpulse: prev.tangentImpulse,
+				isTrigger:      false,
+			}
+		}
+	}
+
 	for _, pair := range pairs {
 		pA := &w.bp.proxies[w.bp.bodyProxies[pair.i]]
 		pB := &w.bp.proxies[w.bp.bodyProxies[pair.j]]
@@ -1318,6 +1521,10 @@ func (w *World) stepSubstep(dt time.Duration) {
 				continue
 			}
 			if !w.shouldCollidePair(a, b) {
+				continue
+			}
+			if pA.worldShape.Kind == ShapeTriMesh || pB.worldShape.Kind == ShapeTriMesh {
+				recordTriMeshPair(a, b, -1, -1, pA.worldShape, pB.worldShape, pA.triMeshCache, pB.triMeshCache, isTrig)
 				continue
 			}
 			c := TestShapes(pA.worldShape, pB.worldShape)
@@ -1388,6 +1595,17 @@ func (w *World) stepSubstep(dt time.Duration) {
 					continue
 				}
 				if !aabbOverlap(boundsA, shapeB.Bounds()) {
+					continue
+				}
+				if shapeA.Kind == ShapeTriMesh || shapeB.Kind == ShapeTriMesh {
+					var ca, cb *triMeshWorldCache
+					if ci < 0 {
+						ca = pA.triMeshCache
+					}
+					if cj < 0 {
+						cb = pB.triMeshCache
+					}
+					recordTriMeshPair(a, b, ci, cj, shapeA, shapeB, ca, cb, isTrig)
 					continue
 				}
 				var c Contact
@@ -1547,59 +1765,115 @@ func (w *World) stepSubstep(dt time.Duration) {
 					}
 					var deepest activeContactRecord
 					touched := false
-					tm.queryTrianglesIndexed(childBounds, func(triIdx int, tri Triangle) {
-						if !aabbOverlap(childBounds, tri.Bounds()) {
-							return
-						}
-						c := testShapeTriangleSolid(childShape, tri)
-						if !c.Hit {
-							return
-						}
-						if !touched || c.Depth > deepest.depth {
-							touched = true
-							deepest = activeContactRecord{point: c.Point, normal: c.Normal, depth: c.Depth, feature: StaticFeature{Triangle: triIdx}}
+					if childShape.Kind == ShapeTriMesh {
+						ca := p.triMeshCache
+						if ci >= 0 || !ca.valid() {
+							var tmp triMeshWorldCache
+							tmp.refit(childShape)
+							if !tmp.valid() {
+								continue
+							}
+							ca = &tmp
 						}
 						invRotA := normalizedQuat(a.Rot).Conjugate()
-						w.manifoldBuf = buildTriangleManifold(childShape, tri, c, false, w.manifoldBuf[:0])
-						friction, staticFriction, restitution := combineSurfaces(childSurface, tm.triangleSurfaceProps(triIdx))
-						for _, mp := range w.manifoldBuf {
-							rA := mp.point.Sub(comA)
-							vn := pointVel(a, rA).Dot(c.Normal)
-							var bias float32
-							if vn < -restitutionVelThreshold {
-								bias = -restitution * vn
+						queryDualBVH(ca.nodes, ca.triOrder, ca.triangles, tm.nodes, tm.triOrder, tm.Triangles,
+							func(triIdxA int, triA Triangle, triIdxB int, triB Triangle) {
+								c := TestTriangleTriangle(triA, triB)
+								if !c.Hit {
+									return
+								}
+								if !touched || c.Depth > deepest.depth {
+									touched = true
+									deepest = activeContactRecord{point: c.Point, normal: c.Normal, depth: c.Depth, feature: StaticFeature{Triangle: triIdxB}}
+								}
+								friction, staticFriction, restitution := combineSurfaces(childSurface, tm.triangleSurfaceProps(triIdxB))
+								rA := c.Point.Sub(comA)
+								vn := pointVel(a, rA).Dot(c.Normal)
+								var bias float32
+								if vn < -restitutionVelThreshold {
+									bias = -restitution * vn
+								}
+								contacts = append(contacts, solverContact{
+									a:              a,
+									childA:         ci,
+									childB:         -1,
+									pairPoint:      c.Point,
+									normal:         c.Normal,
+									depth:          c.Depth,
+									point:          c.Point,
+									rA:             rA,
+									hasPlane:       true,
+									refIsA:         false,
+									localRefPoint:  c.Point,
+									localRefNormal: c.Normal,
+									localIncPoint:  invRotA.RotateVec(c.Point.Sub(c.Normal.Scale(c.Depth)).Sub(a.Pos)),
+									restitution:    restitution,
+									friction:       friction,
+									staticFriction: staticFriction,
+									bias:           bias,
+									isStaticTri:    true,
+									tri:            triB,
+									triIdx:         triIdxB,
+									triIdxA1:       triIdxA + 1,
+									triMesh:        tm,
+									staticID:       tm.ID,
+								})
+							})
+					} else {
+						tm.queryTrianglesIndexed(childBounds, func(triIdx int, tri Triangle) {
+							if !aabbOverlap(childBounds, tri.Bounds()) {
+								return
 							}
-							sc := solverContact{
-								a:              a,
-								childA:         ci,
-								childB:         -1,
-								pairPoint:      c.Point,
-								normal:         c.Normal,
-								depth:          mp.depth,
-								point:          mp.point,
-								rA:             rA,
-								featureID:      mp.featureID,
-								hasPlane:       mp.hasPlane,
-								refIsA:         false,
-								incRadius:      mp.incRadius,
-								restitution:    restitution,
-								friction:       friction,
-								staticFriction: staticFriction,
-								bias:           bias,
-								isStaticTri:    true,
-								tri:            tri,
-								triIdx:         triIdx,
-								triMesh:        tm,
-								staticID:       tm.ID,
+							c := testShapeTriangleSolid(childShape, tri)
+							if !c.Hit {
+								return
 							}
-							if mp.hasPlane {
-								sc.localRefPoint = mp.refPoint
-								sc.localRefNormal = mp.refNormal
-								sc.localIncPoint = invRotA.RotateVec(mp.incPoint.Sub(a.Pos))
+							if !touched || c.Depth > deepest.depth {
+								touched = true
+								deepest = activeContactRecord{point: c.Point, normal: c.Normal, depth: c.Depth, feature: StaticFeature{Triangle: triIdx}}
 							}
-							contacts = append(contacts, sc)
-						}
-					})
+							invRotA := normalizedQuat(a.Rot).Conjugate()
+							w.manifoldBuf = buildTriangleManifold(childShape, tri, c, false, w.manifoldBuf[:0])
+							friction, staticFriction, restitution := combineSurfaces(childSurface, tm.triangleSurfaceProps(triIdx))
+							for _, mp := range w.manifoldBuf {
+								rA := mp.point.Sub(comA)
+								vn := pointVel(a, rA).Dot(c.Normal)
+								var bias float32
+								if vn < -restitutionVelThreshold {
+									bias = -restitution * vn
+								}
+								sc := solverContact{
+									a:              a,
+									childA:         ci,
+									childB:         -1,
+									pairPoint:      c.Point,
+									normal:         c.Normal,
+									depth:          mp.depth,
+									point:          mp.point,
+									rA:             rA,
+									featureID:      mp.featureID,
+									hasPlane:       mp.hasPlane,
+									refIsA:         false,
+									incRadius:      mp.incRadius,
+									restitution:    restitution,
+									friction:       friction,
+									staticFriction: staticFriction,
+									bias:           bias,
+									isStaticTri:    true,
+									tri:            tri,
+									triIdx:         triIdx,
+									triMesh:        tm,
+									staticID:       tm.ID,
+								}
+								if mp.hasPlane {
+									sc.localRefPoint = mp.refPoint
+									sc.localRefNormal = mp.refNormal
+									sc.localIncPoint = invRotA.RotateVec(mp.incPoint.Sub(a.Pos))
+								}
+								contacts = append(contacts, sc)
+							}
+						})
+					}
 					if touched {
 						key := staticContactKey(a.ID, ci, staticTriMesh, tm.ID)
 						deepest.a, deepest.childA, deepest.childB, deepest.collider = a, ci, -1, tm
@@ -1616,61 +1890,125 @@ func (w *World) stepSubstep(dt time.Duration) {
 					}
 					var deepest activeContactRecord
 					touched := false
-					hf.queryCellTriangles(childBounds, func(cx, cz, half int, tri Triangle) {
-						if !aabbOverlap(childBounds, tri.Bounds()) {
-							return
+					if childShape.Kind == ShapeTriMesh {
+						ca := p.triMeshCache
+						if ci >= 0 || !ca.valid() {
+							var tmp triMeshWorldCache
+							tmp.refit(childShape)
+							if !tmp.valid() {
+								continue
+							}
+							ca = &tmp
 						}
-						rawC := testShapeTriangleSolid(childShape, tri)
-						c := testShapeHeightfieldTriangleSolid(childShape, tri)
-						if !c.Hit {
-							return
-						}
-						if !touched || c.Depth > deepest.depth {
-							touched = true
-							deepest = activeContactRecord{point: c.Point, normal: c.Normal, depth: c.Depth, feature: StaticFeature{Triangle: half, X: cx, Z: cz}}
-						}
-						flipped := rawC.Hit && rawC.Normal.Y < 0
 						invRotA := normalizedQuat(a.Rot).Conjugate()
-						w.manifoldBuf = buildTriangleManifold(childShape, tri, c, flipped, w.manifoldBuf[:0])
-						friction, staticFriction, restitution := combineSurfaces(childSurface, hf.cellSurfaceProps(cx, cz))
-						for _, mp := range w.manifoldBuf {
-							rA := mp.point.Sub(comA)
-							vn := pointVel(a, rA).Dot(c.Normal)
-							var bias float32
-							if vn < -restitutionVelThreshold {
-								bias = -restitution * vn
+						hf.queryCellTriangles(childBounds, func(cx, cz, half int, triHF Triangle) {
+							hfBounds := triHF.Bounds()
+							if !aabbOverlap(childBounds, hfBounds) {
+								return
 							}
-							sc := solverContact{
-								a:              a,
-								childA:         ci,
-								childB:         -1,
-								pairPoint:      c.Point,
-								normal:         c.Normal,
-								depth:          mp.depth,
-								point:          mp.point,
-								rA:             rA,
-								featureID:      mp.featureID,
-								hasPlane:       mp.hasPlane,
-								refIsA:         false,
-								incRadius:      mp.incRadius,
-								restitution:    restitution,
-								friction:       friction,
-								staticFriction: staticFriction,
-								bias:           bias,
-								isStaticTri:    true,
-								isHeightfield:  true,
-								tri:            tri,
-								heightfield:    hf,
-								staticID:       hf.ID,
+							ca.queryTrianglesIndexed(hfBounds, func(triIdxA int, triA Triangle) {
+								c := TestTriangleTriangle(triA, triHF)
+								if !c.Hit {
+									return
+								}
+								if c.Normal.Y < 0 {
+									c.Normal = c.Normal.Neg()
+								}
+								if !touched || c.Depth > deepest.depth {
+									touched = true
+									deepest = activeContactRecord{point: c.Point, normal: c.Normal, depth: c.Depth, feature: StaticFeature{Triangle: half, X: cx, Z: cz}}
+								}
+								friction, staticFriction, restitution := combineSurfaces(childSurface, hf.cellSurfaceProps(cx, cz))
+								rA := c.Point.Sub(comA)
+								vn := pointVel(a, rA).Dot(c.Normal)
+								var bias float32
+								if vn < -restitutionVelThreshold {
+									bias = -restitution * vn
+								}
+								contacts = append(contacts, solverContact{
+									a:              a,
+									childA:         ci,
+									childB:         -1,
+									pairPoint:      c.Point,
+									normal:         c.Normal,
+									depth:          c.Depth,
+									point:          c.Point,
+									rA:             rA,
+									hasPlane:       true,
+									refIsA:         false,
+									localRefPoint:  c.Point,
+									localRefNormal: c.Normal,
+									localIncPoint:  invRotA.RotateVec(c.Point.Sub(c.Normal.Scale(c.Depth)).Sub(a.Pos)),
+									restitution:    restitution,
+									friction:       friction,
+									staticFriction: staticFriction,
+									bias:           bias,
+									isStaticTri:    true,
+									isHeightfield:  true,
+									tri:            triHF,
+									triIdxA1:       triIdxA + 1,
+									heightfield:    hf,
+									staticID:       hf.ID,
+								})
+							})
+						})
+					} else {
+						hf.queryCellTriangles(childBounds, func(cx, cz, half int, tri Triangle) {
+							if !aabbOverlap(childBounds, tri.Bounds()) {
+								return
 							}
-							if mp.hasPlane {
-								sc.localRefPoint = mp.refPoint
-								sc.localRefNormal = mp.refNormal
-								sc.localIncPoint = invRotA.RotateVec(mp.incPoint.Sub(a.Pos))
+							rawC := testShapeTriangleSolid(childShape, tri)
+							c := testShapeHeightfieldTriangleSolid(childShape, tri)
+							if !c.Hit {
+								return
 							}
-							contacts = append(contacts, sc)
-						}
-					})
+							if !touched || c.Depth > deepest.depth {
+								touched = true
+								deepest = activeContactRecord{point: c.Point, normal: c.Normal, depth: c.Depth, feature: StaticFeature{Triangle: half, X: cx, Z: cz}}
+							}
+							flipped := rawC.Hit && rawC.Normal.Y < 0
+							invRotA := normalizedQuat(a.Rot).Conjugate()
+							w.manifoldBuf = buildTriangleManifold(childShape, tri, c, flipped, w.manifoldBuf[:0])
+							friction, staticFriction, restitution := combineSurfaces(childSurface, hf.cellSurfaceProps(cx, cz))
+							for _, mp := range w.manifoldBuf {
+								rA := mp.point.Sub(comA)
+								vn := pointVel(a, rA).Dot(c.Normal)
+								var bias float32
+								if vn < -restitutionVelThreshold {
+									bias = -restitution * vn
+								}
+								sc := solverContact{
+									a:              a,
+									childA:         ci,
+									childB:         -1,
+									pairPoint:      c.Point,
+									normal:         c.Normal,
+									depth:          mp.depth,
+									point:          mp.point,
+									rA:             rA,
+									featureID:      mp.featureID,
+									hasPlane:       mp.hasPlane,
+									refIsA:         false,
+									incRadius:      mp.incRadius,
+									restitution:    restitution,
+									friction:       friction,
+									staticFriction: staticFriction,
+									bias:           bias,
+									isStaticTri:    true,
+									isHeightfield:  true,
+									tri:            tri,
+									heightfield:    hf,
+									staticID:       hf.ID,
+								}
+								if mp.hasPlane {
+									sc.localRefPoint = mp.refPoint
+									sc.localRefNormal = mp.refNormal
+									sc.localIncPoint = invRotA.RotateVec(mp.incPoint.Sub(a.Pos))
+								}
+								contacts = append(contacts, sc)
+							}
+						})
+					}
 					if touched {
 						key := staticContactKey(a.ID, ci, staticHeightfield, hf.ID)
 						deepest.a, deepest.childA, deepest.childB, deepest.collider = a, ci, -1, hf
@@ -1760,14 +2098,16 @@ func (w *World) stepSubstep(dt time.Duration) {
 				triIdx = c0.triIdx
 			}
 			keys = append(keys, contactSortKey{
-				pairY:  c0.pairPoint.Y,
-				aID:    c0.a.ID,
-				bID:    bID,
-				childA: c0.childA,
-				childB: c0.childB,
-				triIdx: triIdx,
-				start:  int32(start),
-				end:    int32(end),
+				pairY:    c0.pairPoint.Y,
+				aID:      c0.a.ID,
+				bID:      bID,
+				childA:   c0.childA,
+				childB:   c0.childB,
+				triIdx:   triIdx,
+				triIdxA1: c0.triIdxA1,
+				triIdxB1: c0.triIdxB1,
+				start:    int32(start),
+				end:      int32(end),
 			})
 			start = end
 		}
@@ -1788,7 +2128,13 @@ func (w *World) stepSubstep(dt time.Duration) {
 				if c := cmp.Compare(x.childB, y.childB); c != 0 {
 					return c
 				}
-				return cmp.Compare(x.triIdx, y.triIdx)
+				if c := cmp.Compare(x.triIdx, y.triIdx); c != 0 {
+					return c
+				}
+				if c := cmp.Compare(x.triIdxA1, y.triIdxA1); c != 0 {
+					return c
+				}
+				return cmp.Compare(x.triIdxB1, y.triIdxB1)
 			})
 			scratch := w.contactsScratch[:0]
 			if cap(scratch) < len(contacts) {
@@ -1826,7 +2172,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 	// 3. Apply warm-start impulses.
 	for i := range contacts {
 		c := &contacts[i]
-		if c.isStaticTri || c.isVoxel {
+		if c.isStaticTri || c.isVoxel || c.triIdxA1 > 0 || c.triIdxB1 > 0 {
 			continue
 		}
 		total := c.normal.Scale(c.normalImpulse).Add(c.tangentImpulse)
@@ -1910,7 +2256,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 	}
 	for _, sp := range spans {
 		c0 := &contacts[sp.start]
-		if c0.isStaticTri || c0.isVoxel || c0.b == nil {
+		if c0.isStaticTri || c0.isVoxel || c0.b == nil || c0.triIdxA1 > 0 || c0.triIdxB1 > 0 {
 			continue
 		}
 		k := contactKey{a: c0.a.ID, b: c0.b.ID, childA: c0.childA, childB: c0.childB}
@@ -2455,7 +2801,8 @@ func manifoldGroupEnd(contacts []solverContact, start int) int {
 	for end < len(contacts) {
 		b := &contacts[end]
 		if b.a != a.a || b.b != a.b || b.childA != a.childA || b.childB != a.childB ||
-			b.staticID != a.staticID || b.isStaticTri != a.isStaticTri || b.isVoxel != a.isVoxel {
+			b.staticID != a.staticID || b.isStaticTri != a.isStaticTri || b.isVoxel != a.isVoxel ||
+			b.triIdxA1 != a.triIdxA1 || b.triIdxB1 != a.triIdxB1 {
 			break
 		}
 		if a.isStaticTri && (b.tri != a.tri || b.triIdx != a.triIdx) {
@@ -2864,9 +3211,46 @@ func (c *solverContact) current() Contact {
 	case c.isVoxel:
 		return c.voxel.testVoxel(c.a.worldChildShape(c.childA), c.voxelX, c.voxelY, c.voxelZ)
 	case c.isHeightfield:
+		if c.triIdxA1 > 0 {
+			triA, ok := worldTriangleForShape(c.a.worldChildShape(c.childA), c.triIdxA1-1)
+			if !ok {
+				return Contact{}
+			}
+			hit := TestTriangleTriangle(triA, c.tri)
+			if hit.Hit && hit.Normal.Y < 0 {
+				hit.Normal = hit.Normal.Neg()
+			}
+			return hit
+		}
 		return testShapeHeightfieldTriangleSolid(c.a.worldChildShape(c.childA), c.tri)
 	case c.isStaticTri:
+		if c.triIdxA1 > 0 {
+			triA, ok := worldTriangleForShape(c.a.worldChildShape(c.childA), c.triIdxA1-1)
+			if !ok {
+				return Contact{}
+			}
+			return TestTriangleTriangle(triA, c.tri)
+		}
 		return testShapeTriangleSolid(c.a.worldChildShape(c.childA), c.tri)
+	case c.triIdxA1 > 0 && c.triIdxB1 > 0:
+		triA, okA := worldTriangleForShape(c.a.worldChildShape(c.childA), c.triIdxA1-1)
+		triB, okB := worldTriangleForShape(c.b.worldChildShape(c.childB), c.triIdxB1-1)
+		if !okA || !okB {
+			return Contact{}
+		}
+		return TestTriangleTriangle(triA, triB)
+	case c.triIdxB1 > 0:
+		triB, ok := worldTriangleForShape(c.b.worldChildShape(c.childB), c.triIdxB1-1)
+		if !ok {
+			return Contact{}
+		}
+		return testShapeTriangleSolid(c.a.worldChildShape(c.childA), triB)
+	case c.triIdxA1 > 0:
+		triA, ok := worldTriangleForShape(c.a.worldChildShape(c.childA), c.triIdxA1-1)
+		if !ok {
+			return Contact{}
+		}
+		return testShapeTriangleSolid(c.b.worldChildShape(c.childB), triA).flipped()
 	default:
 		return testShapesSolid(c.a.worldChildShape(c.childA), c.b.worldChildShape(c.childB))
 	}

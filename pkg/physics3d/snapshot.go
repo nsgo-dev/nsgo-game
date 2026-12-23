@@ -2829,6 +2829,22 @@ func hashShape3D(h *detmath.Hasher, s Shape) {
 		hashVec3(h, s.TaperedCylinder.B)
 		h.WriteFloat32(s.TaperedCylinder.RadiusA)
 		h.WriteFloat32(s.TaperedCylinder.RadiusB)
+	case ShapeTriMesh:
+		hashVec3(h, s.TriMesh.Center)
+		hashQuat(h, s.Rot)
+		g := s.TriMesh.geom
+		if g == nil {
+			h.WriteInt(0)
+			return
+		}
+		h.WriteInt(len(g.vertices))
+		for _, v := range g.vertices {
+			hashVec3(h, v)
+		}
+		h.WriteInt(len(g.indices))
+		for _, ix := range g.indices {
+			h.WriteUint32(ix)
+		}
 	case ShapeCompound:
 		h.WriteInt(len(s.Children))
 		for _, c := range s.Children {

@@ -1506,6 +1506,75 @@ func closestPointShapeOpt(p Vec3, s Shape, ignoreTriggers bool) (point, normal V
 		}
 		return pt.vec3(), n.vec3().Norm(), float32(surfDist), false, true
 
+	case ShapeTriMesh:
+		g := s.TriMesh.geom
+		if g == nil || len(g.nodes) == 0 || len(g.triangles) == 0 {
+			return Vec3{}, Vec3{}, 0, false, false
+		}
+		f := newBoxFrame(s.TriMesh.Center, normalizedQuat(s.Rot))
+		lp := f.toLocal(p)
+		lpd := toDV(lp)
+		bestDistSq := math.Inf(1)
+		var bestPt, bestN Vec3
+		bestTriIdx := -1
+		found := false
+
+		var buf [64]int
+		stack := append(buf[:0], 0)
+		for len(stack) > 0 {
+			node := &g.nodes[stack[len(stack)-1]]
+			stack = stack[:len(stack)-1]
+			if pointAABBDistSq64(lpd, toDV(node.bounds.Min()), toDV(node.bounds.Max())) > bestDistSq {
+				continue
+			}
+			if node.triCount > 0 {
+				for i := 0; i < node.triCount; i++ {
+					triIdx := g.triOrder[node.firstTri+i]
+					tri := g.triangles[triIdx]
+					q := closestPointOnTriangle(lp, tri.A, tri.B, tri.C)
+					diff := lp.Sub(q)
+					ds := float64(diff.LenSq())
+					if !found || ds < bestDistSq || (ds == bestDistSq && triIdx < bestTriIdx) {
+						bestDistSq = ds
+						bestPt = q
+						if ds > 1e-12 {
+							bestN = diff.Norm()
+						} else {
+							n := tri.Normal()
+							if n.LenSq() == 0 {
+								n = Vec3{Y: 1}
+							}
+							bestN = n
+						}
+						bestTriIdx = triIdx
+						found = true
+					}
+				}
+				continue
+			}
+			dL := pointAABBDistSq64(lpd, toDV(g.nodes[node.left].bounds.Min()), toDV(g.nodes[node.left].bounds.Max()))
+			dR := pointAABBDistSq64(lpd, toDV(g.nodes[node.right].bounds.Min()), toDV(g.nodes[node.right].bounds.Max()))
+			if dL <= dR {
+				if dR <= bestDistSq {
+					stack = append(stack, node.right)
+				}
+				if dL <= bestDistSq {
+					stack = append(stack, node.left)
+				}
+			} else {
+				if dL <= bestDistSq {
+					stack = append(stack, node.left)
+				}
+				if dR <= bestDistSq {
+					stack = append(stack, node.right)
+				}
+			}
+		}
+		if !found {
+			return Vec3{}, Vec3{}, 0, false, false
+		}
+		return f.toWorld(bestPt), f.dirToWorld(bestN).Norm(), float32(math.Sqrt(bestDistSq)), false, true
+
 	case ShapeCompound:
 		bestDist := float32(math.Inf(1))
 		var bestPt, bestN Vec3

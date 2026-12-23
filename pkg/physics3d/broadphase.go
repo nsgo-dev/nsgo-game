@@ -966,6 +966,7 @@ type bpProxy struct {
 	cachedShape     Shape
 	worldShape      Shape
 	worldBounds     Box
+	triMeshCache    *triMeshWorldCache
 	prevPos         Vec3
 	prevRot         Quat
 }
@@ -1040,6 +1041,8 @@ func shapesEqual(a, b Shape) bool {
 		return a.TaperedCapsule == b.TaperedCapsule
 	case ShapeTaperedCylinder:
 		return a.TaperedCylinder == b.TaperedCylinder
+	case ShapeTriMesh:
+		return a.TriMesh == b.TriMesh && a.Rot == b.Rot
 	case ShapeCompound:
 		if len(a.Children) != len(b.Children) {
 			return false
@@ -1183,10 +1186,23 @@ func (bp *broadphase3D) ensureStaticTree() {
 	bp.staticEdits = 0
 }
 
+func refitProxyTriMesh(cache **triMeshWorldCache, ws Shape) Box {
+	if ws.Kind != ShapeTriMesh || ws.TriMesh.geom == nil {
+		*cache = nil
+		return ws.Bounds()
+	}
+	if *cache == nil {
+		*cache = &triMeshWorldCache{}
+	}
+	(*cache).refit(ws)
+	return (*cache).bounds
+}
+
 func (bp *broadphase3D) insertBodyEntry(b *Body, order int) {
 	pid := bp.allocProxy()
 	ws := b.WorldShape()
-	wb := ws.Bounds()
+	var tmCache *triMeshWorldCache
+	wb := refitProxyTriMesh(&tmCache, ws)
 	isDyn := bodyIsBroadphaseDynamic(b)
 	nodeID := aabbNullNode
 	if boxIsFinite(wb) {
@@ -1215,6 +1231,7 @@ func (bp *broadphase3D) insertBodyEntry(b *Body, order int) {
 		cachedShape:     cloneShape(b.Shape),
 		worldShape:      ws,
 		worldBounds:     wb,
+		triMeshCache:    tmCache,
 	}
 	bp.bodyProxies = append(bp.bodyProxies, pid)
 	if isDyn {
@@ -1446,7 +1463,7 @@ func (bp *broadphase3D) updateBodyProxy(pid int32, disp Vec3) {
 	b := p.body
 	wantDyn := bodyIsBroadphaseDynamic(b)
 	ws := b.WorldShape()
-	wb := ws.Bounds()
+	wb := refitProxyTriMesh(&p.triMeshCache, ws)
 	p.cachedPos = b.Pos
 	p.cachedRot = b.Rot
 	p.cachedLayer = b.Layer
@@ -1568,7 +1585,7 @@ func (bp *broadphase3D) syncDynamicBodies(w *World, prevPos []Vec3) {
 				p.cachedPos = b.Pos
 				p.cachedRot = b.Rot
 				p.worldShape = ws
-				p.worldBounds = ws.Bounds()
+				p.worldBounds = refitProxyTriMesh(&p.triMeshCache, ws)
 			}
 			di++
 			continue

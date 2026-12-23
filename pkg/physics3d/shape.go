@@ -88,6 +88,8 @@ const (
 	ShapeTaperedCapsule
 	// ShapeTaperedCylinder selects Shape.TaperedCylinder.
 	ShapeTaperedCylinder
+	// ShapeTriMesh selects Shape.TriMesh.
+	ShapeTriMesh
 )
 
 // Shape is a tagged wrapper holding one 3D collision primitive or a compound
@@ -109,6 +111,8 @@ type Shape struct {
 	TaperedCapsule TaperedCapsule `json:"TaperedCapsule,omitzero"`
 	// TaperedCylinder is the tapered cylinder or cone of a ShapeTaperedCylinder shape.
 	TaperedCylinder TaperedCylinder `json:"TaperedCylinder,omitzero"`
+	// TriMesh is the triangle mesh of a ShapeTriMesh shape.
+	TriMesh TriMesh `json:"TriMesh,omitzero"`
 }
 
 // BoxShape wraps b in a Shape.
@@ -146,6 +150,11 @@ func TaperedCylinderShape(c TaperedCylinder) Shape {
 	return Shape{Kind: ShapeTaperedCylinder, TaperedCylinder: c}
 }
 
+// TriMeshShape wraps tm in a Shape.
+func TriMeshShape(tm TriMesh) Shape {
+	return Shape{Kind: ShapeTriMesh, TriMesh: tm}
+}
+
 // Translated returns a copy of s shifted by offset.
 func (s Shape) Translated(offset Vec3) Shape {
 	switch s.Kind {
@@ -163,6 +172,8 @@ func (s Shape) Translated(offset Vec3) Shape {
 		return TaperedCapsuleShape(s.TaperedCapsule.Translated(offset))
 	case ShapeTaperedCylinder:
 		return TaperedCylinderShape(s.TaperedCylinder.Translated(offset))
+	case ShapeTriMesh:
+		return Shape{Kind: ShapeTriMesh, TriMesh: s.TriMesh.Translated(offset), Rot: s.Rot}
 	case ShapeCompound:
 		if len(s.Children) == 0 {
 			return Shape{Kind: ShapeCompound}
@@ -236,6 +247,14 @@ func (s Shape) Transformed(pos Vec3, rot Quat) Shape {
 			RadiusA: s.TaperedCylinder.RadiusA,
 			RadiusB: s.TaperedCylinder.RadiusB,
 		})
+	case ShapeTriMesh:
+		combined := rot.Mul(normalizedQuat(s.Rot)).Norm()
+		if combined.IsIdentity() {
+			combined = Quat{}
+		}
+		tm := s.TriMesh
+		tm.Center = rot.RotateVec(tm.Center).Add(pos)
+		return Shape{Kind: ShapeTriMesh, TriMesh: tm, Rot: combined}
 	case ShapeCompound:
 		if len(s.Children) == 0 {
 			return Shape{Kind: ShapeCompound}
@@ -287,6 +306,11 @@ func (s Shape) Bounds() Box {
 		return s.TaperedCapsule.bounds()
 	case ShapeTaperedCylinder:
 		return s.TaperedCylinder.bounds()
+	case ShapeTriMesh:
+		if s.TriMesh.geom == nil {
+			return Box{Center: s.TriMesh.Center}
+		}
+		return s.TriMesh.geom.bounds(s.TriMesh.Center, s.Rot)
 	case ShapeCompound:
 		return compoundBounds(s.Children)
 	default:
@@ -324,6 +348,9 @@ func (c Contact) flipped() Contact {
 func TestShapes(a, b Shape) Contact {
 	if a.Kind == ShapeCompound || b.Kind == ShapeCompound {
 		return testCompoundShapes(a, b)
+	}
+	if a.Kind == ShapeTriMesh || b.Kind == ShapeTriMesh {
+		return testTriMeshShapes(a, b)
 	}
 	if isConvexKind(a) || isConvexKind(b) {
 		return testConvex(toCvx(a), toCvx(b))
@@ -378,6 +405,9 @@ func TestShapes(a, b Shape) Contact {
 func ClosestPoints(a, b Shape) (pa, pb Vec3, dist float32, overlap bool) {
 	if a.Kind == ShapeCompound || b.Kind == ShapeCompound {
 		return closestCompound(a, b)
+	}
+	if a.Kind == ShapeTriMesh || b.Kind == ShapeTriMesh {
+		return Vec3{}, Vec3{}, float32(math.Inf(1)), false
 	}
 	qa, qb, gap, tol, ok := closestConvex(toCvx(a), toCvx(b))
 	if !ok {

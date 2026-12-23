@@ -485,7 +485,45 @@ layers:
 		t.Fatalf("ball_terrain Y = %v, expected resting on heightfield (~2.41)", y)
 	}
 
-	// Dynamic trimesh and dynamic heightfield must be refused cleanly.
+	// Kinematic and dynamic trimesh bodies build as ShapeTriMesh bodies;
+	// trigger trimesh and dynamic heightfield are still refused cleanly.
+	movingTri := &sceneformat.SceneDoc{
+		Version: 3,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{
+					ID: "dyn_tri", Mesh: "box",
+					Components: map[string]any{
+						"body3d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 2.0},
+						"collider3d": map[string]any{"version": 1, "shape": "trimesh"},
+					},
+				},
+				{
+					ID: "kin_tri", Mesh: "box", X: 3,
+					Components: map[string]any{
+						"body3d":     map[string]any{"version": 1, "kind": "kinematic"},
+						"collider3d": map[string]any{"version": 1, "shape": "trimesh"},
+					},
+				},
+			},
+		}},
+	}
+	builtMoving, err := sceneformat.Build(movingTri, resolver)
+	if err != nil {
+		t.Fatalf("Build moving trimesh failed: %v", err)
+	}
+	psMoving, err := sceneformat.BuildPhysics(builtMoving, nil, resolver)
+	if err != nil {
+		t.Fatalf("BuildPhysics moving trimesh failed: %v", err)
+	}
+	if b := psMoving.Bodies3D["dyn_tri"]; b == nil || b.Static || b.Kinematic || b.Shape.Kind != physics3d.ShapeTriMesh || b.Shape.TriMesh.NumTriangles() == 0 {
+		t.Fatalf("dyn_tri body = %+v, want dynamic ShapeTriMesh", b)
+	}
+	if b := psMoving.Bodies3D["kin_tri"]; b == nil || !b.Kinematic || b.Shape.Kind != physics3d.ShapeTriMesh || b.Shape.TriMesh.NumTriangles() == 0 {
+		t.Fatalf("kin_tri body = %+v, want kinematic ShapeTriMesh", b)
+	}
+
 	badTri := &sceneformat.SceneDoc{
 		Version: 3,
 		Layers: []sceneformat.LayerDoc{{
@@ -493,15 +531,36 @@ layers:
 			Objects: []sceneformat.ObjectDoc{{
 				ID: "bad", Mesh: "box",
 				Components: map[string]any{
-					"body3d":     map[string]any{"version": 1, "kind": "dynamic"},
+					"body3d":     map[string]any{"version": 1, "kind": "trigger"},
 					"collider3d": map[string]any{"version": 1, "shape": "trimesh"},
 				},
 			}},
 		}},
 	}
 	builtBad, _ := sceneformat.Build(badTri, resolver)
-	if _, err := sceneformat.BuildPhysics(builtBad, nil, resolver); err == nil || !strings.Contains(err.Error(), "static") {
-		t.Fatalf("dynamic trimesh err = %v, want static-only error", err)
+	if _, err := sceneformat.BuildPhysics(builtBad, nil, resolver); err == nil || !strings.Contains(err.Error(), "non-trigger") {
+		t.Fatalf("trigger trimesh err = %v, want non-trigger error", err)
+	}
+
+	badHF := &sceneformat.SceneDoc{
+		Version: 3,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "bad_hf",
+				Components: map[string]any{
+					"body3d":     map[string]any{"version": 1, "kind": "dynamic"},
+					"collider3d": map[string]any{"version": 1, "shape": "heightfield", "terrain": "terrain/meadow.terrain.yaml"},
+				},
+			}},
+		}},
+	}
+	builtBadHF, err := sceneformat.Build(badHF, resolver)
+	if err != nil {
+		t.Fatalf("Build badHF failed: %v", err)
+	}
+	if _, err := sceneformat.BuildPhysics(builtBadHF, nil, resolver); err == nil || !strings.Contains(err.Error(), "static") {
+		t.Fatalf("dynamic heightfield err = %v, want static-only error", err)
 	}
 
 	// Custom ModelResolver and TerrainResolver interfaces also work directly.

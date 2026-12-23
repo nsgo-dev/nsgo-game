@@ -362,6 +362,10 @@ func (vc *VoxelCollider) testVoxelWithMask(s Shape, vb Box, occluded voxelFaceMa
 		deepInside = pointInsideBox(s.TaperedCapsule.Centroid(), bMin, bMax)
 	case ShapeTaperedCylinder:
 		deepInside = pointInsideBox(s.TaperedCylinder.Centroid(), bMin, bMax)
+	case ShapeTriMesh:
+		if s.TriMesh.geom != nil {
+			deepInside = pointInsideBox(primitiveCentroid(s), bMin, bMax)
+		}
 	}
 
 	if exposed, ok := bestExposedFaceContact(s, vb, bMin, bMax, occluded, deepInside, raw.Point); ok {
