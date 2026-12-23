@@ -2274,6 +2274,77 @@ func validateCameraFocusRefsInList(objs []ObjectDoc, listPath []string, layer st
 	return nil
 }
 
+// validateParticlesAttachRefs checks that every 2D particles.attach.object and 3D particles3d.attach target names an object of doc; a scene that instances others is checked once Resolve has expanded it.
+func validateParticlesAttachRefs(doc *SceneDoc, ids map[string]struct{}) error {
+	if doc == nil || doc.RefersToScenes() {
+		return nil
+	}
+	for li := range doc.Layers {
+		l := &doc.Layers[li]
+		if err := validateParticlesAttachRefsInList(l.Objects, []string{"layers", strconv.Itoa(li), "objects"}, l.Name, ids); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func attachPathMatchesObject(attach string, ids map[string]struct{}) bool {
+	nodePart := attach
+	if idx := strings.LastIndexByte(nodePart, '@'); idx >= 0 {
+		nodePart = nodePart[:idx]
+	}
+	if _, ok := ids[nodePart]; ok {
+		return true
+	}
+	for i := len(nodePart) - 1; i > 0; i-- {
+		if nodePart[i] != '/' {
+			continue
+		}
+		if _, ok := ids[nodePart[:i]]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func validateParticlesAttachRefsInList(objs []ObjectDoc, listPath []string, layer string, ids map[string]struct{}) error {
+	for i := range objs {
+		o := &objs[i]
+		op := append(slices.Clip(listPath), strconv.Itoa(i))
+		if o.Particles != nil && o.Particles.Attach != nil && o.Particles.Attach.Object != "" {
+			if _, ok := ids[o.Particles.Attach.Object]; !ok {
+				return fieldErr(at(op, "particles", "attach", "object"), "sceneformat: layer %q object %q particles attach object %q names no object of the scene", layer, o.ID, o.Particles.Attach.Object)
+			}
+		}
+		if o.Particles3D != nil && o.Particles3D.Attach != "" {
+			if !attachPathMatchesObject(o.Particles3D.Attach, ids) {
+				return fieldErr(at(op, "particles3d", "attach"), "sceneformat: layer %q object %q particles3d attach %q names no object of the scene", layer, o.ID, o.Particles3D.Attach)
+			}
+		}
+		if err := validateParticlesAttachRefsInList(o.Children, append(op, "children"), layer, ids); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// prefixParticlesAttachRefs prefixes particle attach target object IDs that name objects of an instanced scene when Resolve expands it.
+func prefixParticlesAttachRefs(objs []ObjectDoc, prefix string, instIDs map[string]struct{}) {
+	WalkObjects(objs, func(o, _ *ObjectDoc) bool {
+		if o.Particles != nil && o.Particles.Attach != nil {
+			if _, ok := instIDs[o.Particles.Attach.Object]; ok {
+				o.Particles.Attach.Object = prefix + "/" + o.Particles.Attach.Object
+			}
+		}
+		if o.Particles3D != nil && o.Particles3D.Attach != "" {
+			if attachPathMatchesObject(o.Particles3D.Attach, instIDs) {
+				o.Particles3D.Attach = prefix + "/" + o.Particles3D.Attach
+			}
+		}
+		return true
+	})
+}
+
 // prefixCameraFocusRefs prefixes camera focusObject IDs that name objects of an instanced scene when Resolve expands it.
 func prefixCameraFocusRefs(objs []ObjectDoc, prefix string, instIDs map[string]struct{}) {
 	WalkObjects(objs, func(o, _ *ObjectDoc) bool {

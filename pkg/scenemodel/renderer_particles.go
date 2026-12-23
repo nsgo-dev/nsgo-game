@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
@@ -33,6 +35,88 @@ type particleEmitterGPU struct {
 type particleExtGPU struct {
 	gpu      *particles.GPUParticles3D
 	flipbook bool
+}
+
+type spawnedParticleDef struct {
+	ref      string
+	cfg      particles.Emitter3DConfig
+	tex      *render3d.GPUTexture
+	sampler  *render3d.GPUSampler
+	texGroup *gpu.BindGroup
+	pool     []*spawnedParticle
+}
+
+type spawnedParticle struct {
+	def       *spawnedParticleDef
+	emitter   *particles.Emitter3D
+	gpu       *particles.GPUParticles3D
+	flipbook  bool
+	slot      int
+	liveIdx   int
+	gen       uint64
+	running   bool
+	attached  bool
+	node      *scene3d.Node
+	offset    math3d.Transform
+	follow    FollowRule
+	transform math3d.Transform
+}
+
+type spawnedParticleSlot struct {
+	gen uint64
+	sp  *spawnedParticle
+}
+
+// ParticleHandle references a live fire-and-forget 3D particle spawn created by
+// [Renderer.SpawnParticles3D] or [Renderer.SpawnParticles3DAttached].
+// A zero handle is inert and reports Alive() == false.
+type ParticleHandle struct {
+	r    *Renderer
+	slot int
+	gen  uint64
+}
+
+func (h ParticleHandle) resolve() *spawnedParticle {
+	if h.r == nil || h.r.closed || h.gen == 0 || h.slot < 0 || h.slot >= len(h.r.spawnedSlots) {
+		return nil
+	}
+	s := h.r.spawnedSlots[h.slot]
+	if s.gen != h.gen || s.sp == nil {
+		return nil
+	}
+	return s.sp
+}
+
+// Alive reports whether the spawned particle effect is still live and has not been recycled.
+func (h ParticleHandle) Alive() bool {
+	return h.resolve() != nil
+}
+
+// Stop stops new emission on the spawned effect while allowing existing live particles,
+// trails, and child sub-emitters to expire before recycling.
+func (h ParticleHandle) Stop() {
+	sp := h.resolve()
+	if sp == nil {
+		return
+	}
+	sp.running = false
+	if sp.emitter == nil || !sp.emitter.Active() {
+		h.r.recycleSpawnedParticle(sp)
+	}
+}
+
+// StopAndClear immediately stops emission, clears all live particles, trails, and
+// child sub-emitters, and recycles the spawned emitter back to its pool.
+func (h ParticleHandle) StopAndClear() {
+	sp := h.resolve()
+	if sp == nil {
+		return
+	}
+	sp.running = false
+	if sp.emitter != nil {
+		sp.emitter.Clear()
+	}
+	h.r.recycleSpawnedParticle(sp)
 }
 
 type particleDraw struct {
@@ -209,8 +293,45 @@ func (r *Renderer) closeParticles() error {
 	r.particleSceneDraws = nil
 	r.particleDraws = nil
 	r.hasParticleCam = false
+	r.hasParticleFrustum = false
 	r.particlesDirty = false
 	r.particleSyncErr = nil
+	if r.built != nil {
+		r.built.onStepParticles = nil
+	}
+	for _, sp := range r.spawnedLive {
+		if sp != nil && sp.gpu != nil {
+			err = errors.Join(err, sp.gpu.Close())
+			sp.gpu = nil
+		}
+	}
+	r.spawnedLive = nil
+	r.spawnedSlots = nil
+	r.spawnedFreeSlots = nil
+	for ref, def := range r.spawnedDefs {
+		if def != nil {
+			for _, sp := range def.pool {
+				if sp != nil && sp.gpu != nil {
+					err = errors.Join(err, sp.gpu.Close())
+					sp.gpu = nil
+				}
+			}
+			def.pool = nil
+			if def.texGroup != nil {
+				err = errors.Join(err, def.texGroup.Close())
+				def.texGroup = nil
+			}
+			if def.sampler != nil {
+				err = errors.Join(err, def.sampler.Close())
+				def.sampler = nil
+			}
+			if def.tex != nil {
+				err = errors.Join(err, def.tex.Close())
+				def.tex = nil
+			}
+		}
+		delete(r.spawnedDefs, ref)
+	}
 	return err
 }
 
@@ -307,12 +428,15 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 	camFwd := cam.Forward()
 	camRight := cam.Right()
 	camUp := cam.Up()
+	frustum := cam.Frustum()
 	if writeGPU {
 		r.particleCamPos = camPos
 		r.particleCamFwd = camFwd
 		r.particleCamRight = camRight
 		r.particleCamUp = camUp
+		r.particleFrustum = frustum
 		r.hasParticleCam = true
+		r.hasParticleFrustum = true
 		r.particleSceneDraws = r.particleSceneDraws[:0]
 	}
 
@@ -339,8 +463,14 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 				continue
 			}
 			em.applyTransform()
+			visible := em.testVisibility(frustum)
+			if em.Offscreen == "pause" {
+				em.offscreen = !visible
+			} else {
+				em.offscreen = false
+			}
 			n := em.Emitter.TotalCount()
-			if n == 0 {
+			if n == 0 || !visible {
 				continue
 			}
 			if writeGPU {
@@ -401,6 +531,96 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, layerMask uint32, write
 		}
 	}
 
+	for _, sp := range r.spawnedLive {
+		if sp == nil || sp.emitter == nil {
+			continue
+		}
+		if sp.attached && sp.node != nil {
+			if !sp.node.EffectiveVisible() || !sp.node.EffectiveEnabled() {
+				continue
+			}
+			layer := sp.node.Layer
+			if layer == 0 {
+				layer = scene3d.LayerDefault
+			}
+			if layer&layerMask == 0 {
+				continue
+			}
+		} else if layerMask == 0 {
+			continue
+		}
+		sp.applyTransform()
+		n := sp.emitter.TotalCount()
+		if n == 0 {
+			continue
+		}
+		if bounds, ok := sp.emitter.Bounds(); ok && !frustum.IntersectsAABB(bounds) {
+			continue
+		}
+		if writeGPU {
+			if sp.emitter.Blend != particles.BlendAdditive {
+				sp.emitter.SortByDepth(camPos, camFwd)
+			}
+			flipbook := sp.emitter.Flipbook.Active()
+			textured := (sp.def != nil && sp.def.texGroup != nil) || flipbook
+			if sp.gpu == nil || !sp.gpu.Valid() || sp.flipbook != flipbook {
+				capWant := initialParticleBufferCap(sp.emitter.MaxParticles, n)
+				next, err := particles.NewGPUParticles3D(nil, r.dev, particles.GPUParticles3DOptions{
+					Label:    fmt.Sprintf("%s.particles3d.spawn.%d", r.label, sp.slot),
+					Capacity: capWant,
+					Flipbook: flipbook,
+					Retained: r.opts.Retained,
+				})
+				if err != nil {
+					return fmt.Errorf("scenemodel: spawned particles3d GPU buffer: %w", err)
+				}
+				if sp.gpu != nil {
+					_ = sp.gpu.Close()
+				}
+				sp.gpu = next
+				sp.flipbook = flipbook
+			}
+			pipe, err := r.ensureParticlePipeline(sp.emitter.Blend, textured, flipbook)
+			if err != nil {
+				return err
+			}
+			var texGroup *gpu.BindGroup
+			if sp.def != nil {
+				texGroup = sp.def.texGroup
+			}
+			if textured && texGroup == nil {
+				texGroup, err = r.ensureParticleWhiteGroup()
+				if err != nil {
+					return err
+				}
+			}
+			if err := sp.gpu.Upload(sp.emitter, camRight, camUp); err != nil {
+				return fmt.Errorf("scenemodel: spawned particles3d upload: %w", err)
+			}
+			if cnt := int(sp.gpu.Count()); cnt > 0 {
+				depth := sp.emitter.Position.Sub(camPos).Dot(camFwd)
+				name := "spawned_particles3d"
+				if sp.def != nil && sp.def.ref != "" {
+					name = sp.def.ref
+				}
+				r.particleSceneDraws = append(r.particleSceneDraws, particleDraw{
+					gpu:      sp.gpu,
+					pipe:     pipe,
+					texGroup: texGroup,
+					name:     name,
+					blend:    sp.emitter.Blend,
+					count:    cnt,
+					depth:    depth,
+				})
+			}
+		}
+		r.plan.Stats.Particles += n
+		r.plan.Stats.TransparentDraws++
+		r.plan.Stats.TotalDrawCalls++
+		r.plan.Stats.Triangles += 2 * uint64(n)
+		r.plan.Stats.Vertices += 4 * uint64(n)
+	}
+
 	extStats, err := r.prepareExternalParticles(writeGPU)
 	if err != nil {
 		return err
@@ -419,6 +639,11 @@ func (r *Renderer) prepareExternalParticles(writeGPU bool) (render3d.RenderStats
 			n := e.TotalCount()
 			if n == 0 {
 				continue
+			}
+			if r.hasParticleFrustum {
+				if bounds, ok := e.Bounds(); ok && !r.particleFrustum.IntersectsAABB(bounds) {
+					continue
+				}
 			}
 			stats.Particles += n
 			stats.TransparentDraws++
@@ -440,6 +665,11 @@ func (r *Renderer) prepareExternalParticles(writeGPU bool) (render3d.RenderStats
 				_ = r.particleExtBuffers[i].gpu.Upload(nil, r.particleCamRight, r.particleCamUp)
 			}
 			continue
+		}
+		if r.hasParticleFrustum {
+			if bounds, ok := e.Bounds(); ok && !r.particleFrustum.IntersectsAABB(bounds) {
+				continue
+			}
 		}
 		stats.Particles += n
 		stats.TransparentDraws++
@@ -581,5 +811,274 @@ func (r *Renderer) drawParticles(pass *gpu.RenderPass) {
 			lastTex = d.texGroup
 		}
 		d.gpu.Draw(pass)
+	}
+}
+
+// SpawnParticles3D spawns a fire-and-forget 3D particle emitter defined by the
+// .particles3d.yaml file at ref (resolved through the scene's ModelResolver /
+// Particles3DResolver) placed at world transform at. Emitters and GPU buffers
+// are pooled per definition, stepped by StepParticles (or Built.StepParticles),
+// and automatically recycled once emission ends and no particles, trails, or
+// sub-emitter children remain alive.
+func (r *Renderer) SpawnParticles3D(ref string, at math3d.Transform) (ParticleHandle, error) {
+	return r.spawnParticles3D(ref, false, nil, at, DefaultFollowRule())
+}
+
+// SpawnParticles3DAttached spawns a fire-and-forget 3D particle emitter defined
+// by ref attached to node with local offset and follow rules. Emitters and GPU
+// buffers are pooled per definition, follow node on every step and prepare, and
+// recycle automatically once emission ends and nothing remains alive.
+func (r *Renderer) SpawnParticles3DAttached(ref string, node *scene3d.Node, offset math3d.Transform, follow FollowRule) (ParticleHandle, error) {
+	if node == nil {
+		return ParticleHandle{}, scene3d.ErrNilNode
+	}
+	return r.spawnParticles3D(ref, true, node, offset, follow)
+}
+
+// StepParticles advances every scene 3D particle emitter across active handles
+// and every fire-and-forget 3D particle spawn, recycling finished spawns back
+// to their per-definition pools.
+func (r *Renderer) StepParticles(dt time.Duration) {
+	if r == nil || r.closed || dt <= 0 {
+		return
+	}
+	if r.built != nil {
+		r.built.stepSceneParticles(dt)
+	}
+	for _, hSlot := range r.activeHandles {
+		he := &r.handles[hSlot]
+		if he.isBase {
+			continue
+		}
+		for i := range he.emitters {
+			em := he.emitters[i].emitter
+			if em == nil || em.Emitter == nil || em.Finished {
+				continue
+			}
+			em.applyTransform()
+			if em.Offscreen == "pause" && em.offscreen {
+				continue
+			}
+			if em.Running {
+				em.Emitter.Step(dt)
+			} else if em.Emitter.Active() {
+				em.Emitter.Advance(dt)
+			}
+		}
+	}
+	r.stepSpawnedParticles(dt)
+}
+
+func (r *Renderer) spawnParticles3D(ref string, attached bool, node *scene3d.Node, atOrOffset math3d.Transform, follow FollowRule) (ParticleHandle, error) {
+	if r == nil || r.closed {
+		return ParticleHandle{}, errors.New("scenemodel: SpawnParticles3D on a nil or closed renderer")
+	}
+	if ref == "" {
+		return ParticleHandle{}, errors.New("scenemodel: SpawnParticles3D ref must not be empty")
+	}
+	def, err := r.loadSpawnedParticleDef(ref)
+	if err != nil {
+		return ParticleHandle{}, err
+	}
+	initCfg := def.cfg
+	initCfg.Prewarm = 0
+
+	var sp *spawnedParticle
+	if n := len(def.pool); n > 0 {
+		sp = def.pool[n-1]
+		def.pool[n-1] = nil
+		def.pool = def.pool[:n-1]
+		sp.emitter.ReloadConfig(initCfg)
+		sp.emitter.Reset()
+		sp.emitter.Prewarm = def.cfg.Prewarm
+	} else {
+		em := particles.NewEmitter3D(initCfg)
+		em.Prewarm = def.cfg.Prewarm
+		sp = &spawnedParticle{
+			def:     def,
+			emitter: em,
+		}
+	}
+
+	var slot int
+	if n := len(r.spawnedFreeSlots); n > 0 {
+		slot = r.spawnedFreeSlots[n-1]
+		r.spawnedFreeSlots = r.spawnedFreeSlots[:n-1]
+	} else {
+		slot = len(r.spawnedSlots)
+		r.spawnedSlots = append(r.spawnedSlots, spawnedParticleSlot{})
+	}
+	r.nextSpawnGen++
+	gen := r.nextSpawnGen
+
+	sp.slot = slot
+	sp.gen = gen
+	sp.running = true
+	sp.attached = attached
+	sp.node = node
+	if attached {
+		sp.offset = atOrOffset
+		sp.follow = follow
+		sp.transform = math3d.TransformIdentity()
+	} else {
+		sp.transform = atOrOffset
+		sp.offset = math3d.TransformIdentity()
+		sp.follow = DefaultFollowRule()
+	}
+	sp.applyTransform()
+	if def.cfg.Prewarm > 0 {
+		sp.emitter.Seek(def.cfg.Prewarm, particles.DefaultPrewarmStep)
+	}
+	sp.liveIdx = len(r.spawnedLive)
+	r.spawnedLive = append(r.spawnedLive, sp)
+	r.spawnedSlots[slot] = spawnedParticleSlot{gen: gen, sp: sp}
+	return ParticleHandle{r: r, slot: slot, gen: gen}, nil
+}
+
+func (r *Renderer) loadSpawnedParticleDef(ref string) (*spawnedParticleDef, error) {
+	if r.spawnedDefs == nil {
+		r.spawnedDefs = make(map[string]*spawnedParticleDef)
+	}
+	if def, ok := r.spawnedDefs[ref]; ok && def != nil {
+		return def, nil
+	}
+	var models ModelResolver
+	if r.built != nil {
+		models = r.built.models
+	}
+	resolver, ok := models.(Particles3DResolver)
+	if !ok {
+		return nil, fmt.Errorf("scenemodel: SpawnParticles3D %q requires a Built built with a Particles3DResolver", ref)
+	}
+	cfg, err := resolver.Particles3D(ref)
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: SpawnParticles3D %q: %w", ref, err)
+	}
+	def := &spawnedParticleDef{
+		ref: ref,
+		cfg: cfg,
+	}
+	var tex *Texture
+	for _, dp := range cfg.DrawPasses {
+		if dp.Kind == particles.DrawPass3DQuad && dp.Material != "" {
+			if _, ok := models.(sceneformat.MaterialResolver); ok {
+				b := newBuilder(r.built, models)
+				mat, _, _, err := b.fileMaterial(dp.Material)
+				if err != nil {
+					return nil, fmt.Errorf("scenemodel: SpawnParticles3D %q material %q: %w", ref, dp.Material, err)
+				}
+				tex = mat.BaseColorTexture
+			}
+			break
+		}
+	}
+	if tex != nil && r.dev != nil {
+		gt, err := r.uploadTextureSync(fmt.Sprintf("%s.particles3d.spawn.%s.tex", r.label, ref), tex, true, 0)
+		if err != nil {
+			return nil, fmt.Errorf("scenemodel: SpawnParticles3D %q texture: %w", ref, err)
+		}
+		def.tex = gt
+		samp := r.defaultSampler
+		if tex.Sampler != (render3d.SamplerOptions{}) {
+			sopts := tex.Sampler
+			sopts.Label = fmt.Sprintf("%s.particles3d.spawn.%s.samp", r.label, ref)
+			sopts.Retained = r.opts.Retained
+			gs, err := render3d.NewGPUSampler(nil, r.dev, sopts)
+			if err != nil {
+				_ = gt.Close()
+				return nil, fmt.Errorf("scenemodel: SpawnParticles3D %q sampler: %w", ref, err)
+			}
+			def.sampler = gs
+			samp = gs
+		}
+		bg, err := render3d.BindTexture(nil, r.dev, r.texLayout, gt, samp)
+		if err != nil {
+			if def.sampler != nil {
+				_ = def.sampler.Close()
+			}
+			_ = gt.Close()
+			return nil, fmt.Errorf("scenemodel: SpawnParticles3D %q bind group: %w", ref, err)
+		}
+		def.texGroup = bg
+	}
+	r.spawnedDefs[ref] = def
+	return def, nil
+}
+
+func (sp *spawnedParticle) applyTransform() {
+	if sp == nil || sp.emitter == nil || sp.def == nil {
+		return
+	}
+	if sp.attached {
+		if sp.node == nil {
+			return
+		}
+		applyEmitterTransform(sp.emitter, sp.node.WorldTransform(), sp.offset, sp.def.cfg.Position, sp.def.cfg.Rotation, sp.follow)
+		return
+	}
+	applyEmitterTransform(sp.emitter, sp.transform, math3d.TransformIdentity(), sp.def.cfg.Position, sp.def.cfg.Rotation, FollowRule{Position: true, Rotation: true, Scale: true})
+}
+
+func (r *Renderer) recycleSpawnedParticle(sp *spawnedParticle) {
+	if r == nil || sp == nil {
+		return
+	}
+	if sp.slot >= 0 && sp.slot < len(r.spawnedSlots) && r.spawnedSlots[sp.slot].sp == sp {
+		r.spawnedSlots[sp.slot].sp = nil
+		r.spawnedFreeSlots = append(r.spawnedFreeSlots, sp.slot)
+	}
+	if idx := sp.liveIdx; idx >= 0 && idx < len(r.spawnedLive) && r.spawnedLive[idx] == sp {
+		last := len(r.spawnedLive) - 1
+		if idx != last {
+			moved := r.spawnedLive[last]
+			r.spawnedLive[idx] = moved
+			if moved != nil {
+				moved.liveIdx = idx
+			}
+		}
+		r.spawnedLive[last] = nil
+		r.spawnedLive = r.spawnedLive[:last]
+	}
+	sp.liveIdx = -1
+	sp.slot = -1
+	sp.gen = 0
+	sp.running = false
+	sp.attached = false
+	sp.node = nil
+	if sp.emitter != nil {
+		sp.emitter.Clear()
+	}
+	if sp.def != nil {
+		sp.def.pool = append(sp.def.pool, sp)
+	}
+}
+
+func (r *Renderer) stepSpawnedParticles(dt time.Duration) {
+	if r == nil || r.closed || dt <= 0 || len(r.spawnedLive) == 0 {
+		return
+	}
+	for i := 0; i < len(r.spawnedLive); {
+		sp := r.spawnedLive[i]
+		if sp == nil || sp.emitter == nil {
+			r.recycleSpawnedParticle(sp)
+			continue
+		}
+		sp.applyTransform()
+		if sp.running {
+			sp.emitter.Step(dt)
+			if !sp.emitter.IsEmitting() && !sp.emitter.Active() {
+				r.recycleSpawnedParticle(sp)
+				continue
+			}
+		} else {
+			if sp.emitter.Active() {
+				sp.emitter.Advance(dt)
+			}
+			if !sp.emitter.Active() {
+				r.recycleSpawnedParticle(sp)
+				continue
+			}
+		}
+		i++
 	}
 }

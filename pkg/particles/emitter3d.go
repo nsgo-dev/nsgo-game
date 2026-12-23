@@ -155,9 +155,108 @@ type step3DParams struct {
 	colorC              fastColorCurve
 	rotC                fastFloatCurve
 	rotCMax             fastFloatCurve
+	hasSizeScale        bool
+	stretched           bool
+	stretchFactor       float32
+	boundsLocal         bool
 }
 
-func (e *Emitter3D) stepFastRange(start, end int, sp *step3DParams) {
+const invSqrt2 = float32(0.70710678)
+
+func (e *Emitter3D) effectiveStretchFactor() float32 {
+	if e.StretchFactor > 0 && !isBadFloat(e.StretchFactor) {
+		return e.StretchFactor
+	}
+	return defaultStretchFactor
+}
+
+func (e *Emitter3D) effectiveScale() math3d.Vec3 {
+	s := e.Scale
+	if !s.IsFinite() || (s.X == 0 && s.Y == 0 && s.Z == 0) {
+		return math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
+	return s
+}
+
+func particleBoundRadius(sz float32, v math3d.Vec3, hasSizeScale bool, ss math3d.Vec3, stretched bool, stretchFactor float32) float32 {
+	if !(sz > 0) || isBadFloat(sz) {
+		return 0
+	}
+	if !hasSizeScale && !stretched {
+		return sz * invSqrt2
+	}
+	sx, sy := sz, sz
+	var szZ float32
+	if hasSizeScale {
+		ax := float32(math.Abs(float64(ss.X)))
+		ay := float32(math.Abs(float64(ss.Y)))
+		az := float32(math.Abs(float64(ss.Z)))
+		if !isBadFloat(ax) {
+			sx = sz * ax
+		}
+		if !isBadFloat(ay) {
+			sy = sz * ay
+		}
+		if !isBadFloat(az) {
+			szZ = sz * az
+		}
+	}
+	if stretched {
+		lenSq := v.X*v.X + v.Y*v.Y + v.Z*v.Z
+		if lenSq > degenerateVec3LenSq && !isBadFloat(lenSq) {
+			sy += float32(math.Sqrt(float64(lenSq))) * stretchFactor
+		}
+	}
+	return 0.5 * (sx + sy + szZ)
+}
+
+func expandAABB(b math3d.AABB, p math3d.Vec3, r float32) math3d.AABB {
+	if !p.IsFinite() {
+		return b
+	}
+	if !(r >= 0) || isBadFloat(r) {
+		r = 0
+	}
+	lo := math3d.Vec3{X: p.X - r, Y: p.Y - r, Z: p.Z - r}
+	hi := math3d.Vec3{X: p.X + r, Y: p.Y + r, Z: p.Z + r}
+	if b.Empty() {
+		return math3d.AABB{Min: lo, Max: hi}
+	}
+	return math3d.AABB{Min: b.Min.Min(lo), Max: b.Max.Max(hi)}
+}
+
+func (e *Emitter3D) trailHalfWidth() float32 {
+	if e.Trail == nil {
+		return 0.5 * defaultTrail3DWidth
+	}
+	w := e.Trail.Width
+	if !(w > 0) || isBadFloat(w) {
+		w = defaultTrail3DWidth
+	}
+	maxMul := float32(1)
+	if len(e.Trail.WidthCurve) > 0 {
+		maxMul = 0
+		for _, s := range e.Trail.WidthCurve {
+			if !isBadFloat(s.Value) && s.Value > maxMul {
+				maxMul = s.Value
+			}
+		}
+	}
+	return 0.5 * w * maxMul
+}
+
+func expandTrailAABB(b, tb math3d.AABB, halfW float32) math3d.AABB {
+	if tb.Empty() {
+		return b
+	}
+	if !(halfW >= 0) || isBadFloat(halfW) {
+		halfW = 0
+	}
+	pad := math3d.Vec3{X: halfW, Y: halfW, Z: halfW}
+	return b.Union(math3d.AABB{Min: tb.Min.Sub(pad), Max: tb.Max.Add(pad)})
+}
+
+func (e *Emitter3D) stepFastRange(start, end int, sp *step3DParams) math3d.AABB {
 	pos := e.pos
 	vel := e.vel
 	age := e.age
@@ -166,6 +265,7 @@ func (e *Emitter3D) stepFastRange(start, end int, sp *step3DParams) {
 	initRot := e.initRot
 	rotSpeed := e.rotSpeed
 	size := e.size
+	sizeScale := e.sizeScale
 	rot := e.rot
 	alpha := e.alpha
 	col := e.color
@@ -185,7 +285,14 @@ func (e *Emitter3D) stepFastRange(start, end int, sp *step3DParams) {
 	alphaC := sp.alphaC
 	colorC := sp.colorC
 	rotC := sp.rotC
+	hasSizeScale := sp.hasSizeScale
+	stretched := sp.stretched
+	stretchFactor := sp.stretchFactor
+	needWorld := sp.isLocal && !sp.boundsLocal
+	localMat := sp.localMat
+	hasLocalRot := sp.hasLocalRot
 
+	bounds := math3d.AABBEmpty()
 	for i := start; i < end; i++ {
 		a := age[i]
 		t := clamp01(a * invLife[i])
@@ -207,11 +314,23 @@ func (e *Emitter3D) stepFastRange(start, end int, sp *step3DParams) {
 		p.Z += v.Z * dtSec
 		pos[i] = p
 
+		var sz float32
 		if hasSizeCurve {
-			size[i] = baseSize[i] * sizeC.eval(t)
+			sz = baseSize[i] * sizeC.eval(t)
 		} else {
-			size[i] = baseSize[i]
+			sz = baseSize[i]
 		}
+		size[i] = sz
+
+		bp := p
+		if needWorld {
+			bp = e.particleWorldPosAt(i, localMat, hasLocalRot)
+		}
+		var ss math3d.Vec3
+		if hasSizeScale && i < len(sizeScale) {
+			ss = sizeScale[i]
+		}
+		bounds = expandAABB(bounds, bp, particleBoundRadius(sz, v, hasSizeScale, ss, stretched, stretchFactor))
 
 		al := float32(1)
 		if hasAlphaCurve {
@@ -233,9 +352,10 @@ func (e *Emitter3D) stepFastRange(start, end int, sp *step3DParams) {
 		}
 		rot[i] = r
 	}
+	return bounds
 }
 
-func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) {
+func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AABB {
 	pos := e.pos
 	vel := e.vel
 	age := e.age
@@ -244,6 +364,7 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) {
 	initRot := e.initRot
 	rotSpeed := e.rotSpeed
 	size := e.size
+	sizeScale := e.sizeScale
 	rot := e.rot
 	alpha := e.alpha
 	col := e.color
@@ -255,6 +376,8 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) {
 	dtSec := sp.dtSec
 	gx, gy, gz := sp.gx, sp.gy, sp.gz
 	damp := sp.damp
+	needWorld := sp.isLocal && !sp.boundsLocal
+	bounds := math3d.AABBEmpty()
 
 	for i := start; i < end; i++ {
 		a := age[i]
@@ -376,6 +499,7 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) {
 		if len(e.curveFactor) > i {
 			cf = e.curveFactor[i]
 		}
+		var sz float32
 		if sp.hasSizeCurve || sp.hasSizeCurveMax {
 			szLo := float32(1)
 			if sp.hasSizeCurve {
@@ -385,10 +509,21 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) {
 				szHi := sp.sizeCMax.eval(t)
 				szLo += (szHi - szLo) * cf
 			}
-			size[i] = baseSize[i] * szLo
+			sz = baseSize[i] * szLo
 		} else {
-			size[i] = baseSize[i]
+			sz = baseSize[i]
 		}
+		size[i] = sz
+
+		bp := p
+		if needWorld {
+			bp = e.particleWorldPosAt(i, sp.localMat, sp.hasLocalRot)
+		}
+		var ss math3d.Vec3
+		if sp.hasSizeScale && i < len(sizeScale) {
+			ss = sizeScale[i]
+		}
+		bounds = expandAABB(bounds, bp, particleBoundRadius(sz, v, sp.hasSizeScale, ss, sp.stretched, sp.stretchFactor))
 
 		al := float32(1)
 		if sp.hasAlphaCurve {
@@ -465,16 +600,17 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) {
 			frameIdx[i] = int32(e.Flipbook.FrameIndex(a, t, int(frameStart[i])))
 		}
 	}
+	return bounds
 }
 
-func stepFastWorker(e *Emitter3D, start, end int, sp *step3DParams, wg *sync.WaitGroup) {
+func stepFastWorker(e *Emitter3D, start, end int, sp *step3DParams, out *math3d.AABB, wg *sync.WaitGroup) {
 	defer wg.Done()
-	e.stepFastRange(start, end, sp)
+	*out = e.stepFastRange(start, end, sp)
 }
 
-func stepGeneralWorker(e *Emitter3D, start, end int, sp *step3DParams, wg *sync.WaitGroup) {
+func stepGeneralWorker(e *Emitter3D, start, end int, sp *step3DParams, out *math3d.AABB, wg *sync.WaitGroup) {
 	defer wg.Done()
-	e.stepGeneralRange(start, end, sp)
+	*out = e.stepGeneralRange(start, end, sp)
 }
 
 type packQuadParams struct {
@@ -1035,6 +1171,13 @@ type EmitParams3D struct {
 	Lifetime time.Duration
 }
 
+// Bounds3D is an emitter-local visibility bounding box defined by its center and full size (width, height, depth).
+// When set on Emitter3DConfig or Emitter3D.FixedBounds, Emitter3D.Bounds transforms this box instead of computing dynamic bounds over live particles.
+type Bounds3D struct {
+	Center math3d.Vec3
+	Size   math3d.Vec3
+}
+
 // Emitter3DConfig is a serializable, reloadable snapshot of an [Emitter3D]'s configuration.
 type Emitter3DConfig struct {
 	// Simulation selects the simulator [NewSimulatedEmitter3D] runs: empty and "cpu" an [Emitter3D], "gpu" a [GPUEmitter3D] on devices with compute shaders.
@@ -1103,7 +1246,9 @@ type Emitter3DConfig struct {
 	Trail              *Trail3DConfig
 	SubEmitters        []SubEmitterRule3D
 	DrawPasses         []DrawPass3D
-	Seed               uint64
+	// Bounds optionally specifies fixed emitter-local visibility bounds used instead of dynamic particle bounds.
+	Bounds *Bounds3D
+	Seed   uint64
 }
 
 func (c Emitter3DConfig) clone() Emitter3DConfig {
@@ -1182,6 +1327,10 @@ func (c Emitter3DConfig) cloneWithDepth(depth int) Emitter3DConfig {
 	if len(c.DrawPasses) > 0 {
 		out.DrawPasses = append([]DrawPass3D(nil), c.DrawPasses...)
 	}
+	if c.Bounds != nil {
+		b := *c.Bounds
+		out.Bounds = &b
+	}
 	return out
 }
 
@@ -1209,6 +1358,8 @@ type Emitter3D struct {
 	Up math3d.Vec3
 	// Rotation is an optional emitter orientation quaternion; zero is treated as identity. In SpaceLocal it rotates all live particles when packing; in SpaceWorld it rotates spawned offsets and velocities.
 	Rotation math3d.Quat
+	// Scale is an optional runtime emitter scale multiplier applied to emission shape offsets, spawned particle sizes, and FixedBounds; zero means (1, 1, 1).
+	Scale math3d.Vec3
 	// Space controls whether particles simulate in world coordinates (SpaceWorld, default) or emitter-local coordinates (SpaceLocal).
 	Space SimulationSpace
 	// Shape controls where new particles spawn relative to Position; its zero value is Point3D.
@@ -1301,6 +1452,8 @@ type Emitter3D struct {
 	SubEmitters []SubEmitterRule3D
 	// DrawPasses optionally declares one or more quad, mesh, or trail draw passes for serialized 3D particle definitions.
 	DrawPasses []DrawPass3D
+	// FixedBounds optionally specifies emitter-local visibility bounds returned (transformed by the emitter) by Bounds instead of dynamic per-particle bounds.
+	FixedBounds *Bounds3D
 	// Seed seeds the emitter's PCG PRNG for deterministic emission and motion.
 	Seed uint64
 	// ReduceFlashes, when set, is asked during Step and Burst; while it reports true, Burst calls are rate-limited to at most MaxReducedBurstsPerSecond (3) per simulated second, particle and trail opacity is capped at ReducedFlashAlpha (0.25), and saturated-red particle and trail colors are desaturated. Child sub-emitters that set no ReduceFlashes of their own follow it, nested children included. Pass an a11y.Assist's ReduceFlashes.
@@ -1384,11 +1537,19 @@ type Emitter3D struct {
 	paused        bool
 	speedScale    float64
 	speedScaleSet bool
+
+	// Conservative visibility bounds updated during Step/Advance/Emit without a second pass.
+	dynBounds      math3d.AABB
+	dynBoundsLocal bool
+	trailBounds    math3d.AABB
 }
 
 // NewEmitter3D constructs an [Emitter3D] initialized from cfg. If cfg.Prewarm > 0, it prewarms the emitter deterministically in DefaultPrewarmStep increments before returning.
 func NewEmitter3D(cfg Emitter3DConfig) *Emitter3D {
-	e := &Emitter3D{}
+	e := &Emitter3D{
+		dynBounds:   math3d.AABBEmpty(),
+		trailBounds: math3d.AABBEmpty(),
+	}
 	e.ReloadConfig(cfg)
 	if cfg.Prewarm > 0 {
 		e.simulateSilent(cfg.Prewarm, DefaultPrewarmStep)
@@ -1461,6 +1622,7 @@ func (e *Emitter3D) Config() Emitter3DConfig {
 		Trail:                e.Trail,
 		SubEmitters:          e.SubEmitters,
 		DrawPasses:           e.DrawPasses,
+		Bounds:               e.FixedBounds,
 		Seed:                 e.Seed,
 	}.clone()
 }
@@ -1532,6 +1694,7 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 	e.Trail = c.Trail
 	e.SubEmitters = c.SubEmitters
 	e.DrawPasses = c.DrawPasses
+	e.FixedBounds = c.Bounds
 	e.Seed = c.Seed
 
 	if capMax := e.maxParticles(); e.count > capMax {
@@ -1665,6 +1828,8 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 	e.simTime += dtSec
 
 	// Update fading 3D trails from previously expired particles.
+	trailHalfW := e.trailHalfWidth()
+	trailBounds := math3d.AABBEmpty()
 	if len(e.fadingTrails) > 0 {
 		lifeSec := float32(defaultTrail3DLifetime.Seconds())
 		if e.Trail != nil {
@@ -1676,6 +1841,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 			if len(tr.points) > 0 {
 				e.fadingTrails[fw] = tr
 				fw++
+				trailBounds = expandTrailAABB(trailBounds, tr.bounds, trailHalfW)
 			} else {
 				e.releaseTrail3D(tr)
 			}
@@ -1824,6 +1990,11 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 	hasStick := len(stuck) > 0
 
 	n := e.count
+	hasSizeScale := len(e.sizeScale) > 0
+	stretched := e.Billboard == BillboardStretched
+	stretchFactor := e.effectiveStretchFactor()
+	boundsLocal := isLocal && len(e.anchorPos) == 0
+	dynBounds := math3d.AABBEmpty()
 	if !hasTrails && !hasSubs && !hasColliders && !hasStick {
 		// Phase 1: compact expired particles in identical swap-remove order and advance ages.
 		hasAnchors := len(e.anchorPos) > 0
@@ -1926,30 +2097,54 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 				colorC:              prepColorCurve(e.ColorCurve),
 				rotC:                prepFloatCurve(e.RotationCurve),
 				rotCMax:             prepFloatCurve(e.RotationCurveMax),
+				hasSizeScale:        hasSizeScale,
+				stretched:           stretched,
+				stretchFactor:       stretchFactor,
+				boundsLocal:         boundsLocal,
 			}
 			if !hasVelCurves && !hasAttractors && !hasTurbulence && !hasOrientTrack && !hasFlipbook && !reduceFlashes && !hasMaxCurves && !hasPerParticleColor {
 				if workers := particleWorkers(n, 16384); workers > 1 {
 					spHeap := sp
+					var wbBuf [64]math3d.AABB
+					var wb []math3d.AABB
+					if workers <= len(wbBuf) {
+						wb = wbBuf[:workers]
+					} else {
+						wb = make([]math3d.AABB, workers)
+					}
 					var wg sync.WaitGroup
 					wg.Add(workers)
 					for wi := range workers {
-						go stepFastWorker(e, (wi*n)/workers, ((wi+1)*n)/workers, &spHeap, &wg)
+						go stepFastWorker(e, (wi*n)/workers, ((wi+1)*n)/workers, &spHeap, &wb[wi], &wg)
 					}
 					wg.Wait()
+					for wi := range workers {
+						dynBounds = dynBounds.Union(wb[wi])
+					}
 				} else {
-					e.stepFastRange(0, n, &sp)
+					dynBounds = e.stepFastRange(0, n, &sp)
 				}
 			} else {
 				if workers := particleWorkers(n, 16384); workers > 1 {
 					spHeap := sp
+					var wbBuf [64]math3d.AABB
+					var wb []math3d.AABB
+					if workers <= len(wbBuf) {
+						wb = wbBuf[:workers]
+					} else {
+						wb = make([]math3d.AABB, workers)
+					}
 					var wg sync.WaitGroup
 					wg.Add(workers)
 					for wi := range workers {
-						go stepGeneralWorker(e, (wi*n)/workers, ((wi+1)*n)/workers, &spHeap, &wg)
+						go stepGeneralWorker(e, (wi*n)/workers, ((wi+1)*n)/workers, &spHeap, &wb[wi], &wg)
 					}
 					wg.Wait()
+					for wi := range workers {
+						dynBounds = dynBounds.Union(wb[wi])
+					}
 				} else {
-					e.stepGeneralRange(0, n, &sp)
+					dynBounds = e.stepGeneralRange(0, n, &sp)
 				}
 			}
 		}
@@ -1963,6 +2158,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 						tr.update(dtSec, trailLifeSec)
 						if len(tr.points) >= 2 {
 							e.fadingTrails = append(e.fadingTrails, tr)
+							trailBounds = expandTrailAABB(trailBounds, tr.bounds, trailHalfW)
 						} else {
 							e.releaseTrail3D(tr)
 						}
@@ -2140,6 +2336,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 									tr.update(dtSec, trailLifeSec)
 									if len(tr.points) >= 2 {
 										e.fadingTrails = append(e.fadingTrails, tr)
+										trailBounds = expandTrailAABB(trailBounds, tr.bounds, trailHalfW)
 									} else {
 										e.releaseTrail3D(tr)
 									}
@@ -2234,6 +2431,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 									tr.update(dtSec, trailLifeSec)
 									if len(tr.points) >= 2 {
 										e.fadingTrails = append(e.fadingTrails, tr)
+										trailBounds = expandTrailAABB(trailBounds, tr.bounds, trailHalfW)
 									} else {
 										e.releaseTrail3D(tr)
 									}
@@ -2268,6 +2466,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 			if len(e.curveFactor) > i {
 				cf = e.curveFactor[i]
 			}
+			var sz float32
 			if hasSizeCurve || hasSizeCurveMax {
 				szLo := float32(1)
 				if hasSizeCurve {
@@ -2277,10 +2476,21 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 					szHi := e.SizeCurveMax.At(t)
 					szLo += (szHi - szLo) * cf
 				}
-				size[i] = baseSize[i] * szLo
+				sz = baseSize[i] * szLo
 			} else {
-				size[i] = baseSize[i]
+				sz = baseSize[i]
 			}
+			size[i] = sz
+
+			bp := pos[i]
+			if isLocal && !boundsLocal {
+				bp = e.particleWorldPosAt(i, localMat, hasLocalRot)
+			}
+			var ss math3d.Vec3
+			if hasSizeScale && i < len(e.sizeScale) {
+				ss = e.sizeScale[i]
+			}
+			dynBounds = expandAABB(dynBounds, bp, particleBoundRadius(sz, vel[i], hasSizeScale, ss, stretched, stretchFactor))
 
 			al := float32(1)
 			if hasAlphaCurve {
@@ -2367,6 +2577,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 				}
 				tr.update(dtSec, trailLifeSec)
 				tr.addPoint(wp, trailMaxPts, trailMinDist)
+				trailBounds = expandTrailAABB(trailBounds, tr.bounds, trailHalfW)
 			}
 
 			if constCount > 0 {
@@ -2407,6 +2618,9 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 			clear(e.inContact[:min(n, len(e.inContact))])
 		}
 	}
+	e.dynBounds = dynBounds
+	e.dynBoundsLocal = boundsLocal
+	e.trailBounds = trailBounds
 
 	if emit {
 		if rate := effectiveRate(e.Rate, e.RateCurve, e.RateCurveDuration, e.elapsed, dt); rate > 0 {
@@ -2802,6 +3016,74 @@ func (e *Emitter3D) Active() bool {
 	return false
 }
 
+// Bounds returns a conservative world-space AABB enclosing all live particles
+// (including quad size and stretch), trails, and child sub-emitter particles,
+// or (AABBEmpty, false) when nothing is alive. When FixedBounds is set, it
+// returns that emitter-local box transformed by the emitter's Position,
+// Rotation, and Scale instead of dynamic particle bounds.
+func (e *Emitter3D) Bounds() (math3d.AABB, bool) {
+	if e == nil {
+		return math3d.AABBEmpty(), false
+	}
+	if e.FixedBounds != nil {
+		fb := *e.FixedBounds
+		if !fb.Center.IsFinite() || !fb.Size.IsFinite() {
+			return math3d.AABBEmpty(), false
+		}
+		half := math3d.Vec3{
+			X: max(fb.Size.X, 0) * 0.5,
+			Y: max(fb.Size.Y, 0) * 0.5,
+			Z: max(fb.Size.Z, 0) * 0.5,
+		}
+		local := math3d.AABB{
+			Min: fb.Center.Sub(half),
+			Max: fb.Center.Add(half),
+		}
+		rot := e.Rotation
+		if rot == (math3d.Quat{}) || rot.LenSq() < degenerateVec3LenSq {
+			rot = math3d.QuatIdentity()
+		}
+		tr := math3d.Transform{
+			Pos:   e.Position,
+			Rot:   rot.Norm(),
+			Scale: e.effectiveScale(),
+		}
+		return local.Transform(tr.ToMat4()), true
+	}
+	out := math3d.AABBEmpty()
+	if e.count > 0 && !e.dynBounds.Empty() {
+		b := e.dynBounds
+		if e.dynBoundsLocal {
+			rot := e.Rotation
+			if rot == (math3d.Quat{}) || rot.LenSq() < degenerateVec3LenSq {
+				rot = math3d.QuatIdentity()
+			}
+			tr := math3d.Transform{
+				Pos:   e.Position,
+				Rot:   rot.Norm(),
+				Scale: math3d.Vec3{X: 1, Y: 1, Z: 1},
+			}
+			b = b.Transform(tr.ToMat4())
+		}
+		out = out.Union(b)
+	}
+	if (len(e.fadingTrails) > 0 || (e.count > 0 && len(e.particleTrails) > 0)) && !e.trailBounds.Empty() {
+		out = out.Union(e.trailBounds)
+	}
+	for _, ch := range e.children {
+		if ch == nil {
+			continue
+		}
+		if cb, ok := ch.Bounds(); ok {
+			out = out.Union(cb)
+		}
+	}
+	if out.Empty() {
+		return math3d.AABBEmpty(), false
+	}
+	return out, true
+}
+
 // IsEmitting reports whether the emitter is unpaused with a positive speed scale and still has continuous emission or pending scheduled bursts.
 func (e *Emitter3D) IsEmitting() bool {
 	if e == nil || e.paused || e.SpeedScale() == 0 {
@@ -3139,6 +3421,9 @@ func (e *Emitter3D) Clear() {
 	e.burstStart = 0
 	clear(e.burstFired)
 	e.sorted = false
+	e.dynBounds = math3d.AABBEmpty()
+	e.dynBoundsLocal = false
+	e.trailBounds = math3d.AABBEmpty()
 	for _, ch := range e.children {
 		if ch != nil {
 			ch.Clear()
@@ -3984,9 +4269,34 @@ func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anch
 		spawnOrigin = params.Position
 	}
 
+	emScale := e.effectiveScale()
+	hasEmScale := emScale != (math3d.Vec3{X: 1, Y: 1, Z: 1})
+	uniformScale := (float32(math.Abs(float64(emScale.X))) + float32(math.Abs(float64(emScale.Y))) + float32(math.Abs(float64(emScale.Z)))) / 3
+	stretched := e.Billboard == BillboardStretched
+	stretchFactor := e.effectiveStretchFactor()
+	trailHalfW := e.trailHalfWidth()
+	if e.count == 0 {
+		e.dynBounds = math3d.AABBEmpty()
+		e.dynBoundsLocal = isLocal && !anchorLocal && len(e.anchorPos) == 0
+	} else if isLocal && e.dynBoundsLocal && (anchorLocal || len(e.anchorPos) > 0) {
+		// Transition from pure-local bounds to world bounds when an anchored particle is added.
+		rot := e.Rotation
+		if rot == (math3d.Quat{}) || rot.LenSq() < degenerateVec3LenSq {
+			rot = math3d.QuatIdentity()
+		}
+		tr := math3d.Transform{Pos: e.Position, Rot: rot.Norm(), Scale: math3d.Vec3{X: 1, Y: 1, Z: 1}}
+		e.dynBounds = e.dynBounds.Transform(tr.ToMat4())
+		e.dynBoundsLocal = false
+	}
+
 	startIdx := e.count
 	for range n {
 		localOffset, shapeDir, radialDir, hasShapeDir, hasRadialDir, point := e.Shape.sampleWithPoint(e.rng, side, dir, fwd, useShapeNormal)
+		if hasEmScale {
+			localOffset.X *= emScale.X
+			localOffset.Y *= emScale.Y
+			localOffset.Z *= emScale.Z
+		}
 
 		var vel math3d.Vec3
 		if !hasVelOverride {
@@ -4078,6 +4388,9 @@ func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anch
 			bSize = params.Size
 		} else {
 			bSize = randFloat32(e.rng, sizeLo, sizeHi)
+			if hasEmScale {
+				bSize *= uniformScale
+			}
 		}
 		iRot := randFloat32(e.rng, e.InitialRotationMin, e.InitialRotationMax)
 		rSpd := randFloat32(e.rng, e.RotationSpeedMin, e.RotationSpeedMax)
@@ -4231,7 +4544,13 @@ func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anch
 			tr := e.acquireTrail3D(trailMaxPts)
 			tr.addPoint(e.particleWorldPosAt(idx, rotM, hasRot), trailMaxPts, trailMinDist)
 			e.particleTrails[idx] = tr
+			e.trailBounds = expandTrailAABB(e.trailBounds, tr.bounds, trailHalfW)
 		}
+		bp := pos
+		if isLocal && !e.dynBoundsLocal {
+			bp = e.particleWorldPosAt(idx, rotM, hasRot)
+		}
+		e.dynBounds = expandAABB(e.dynBounds, bp, particleBoundRadius(e.size[idx], vel, hasSizeScale, ss, stretched, stretchFactor))
 	}
 
 	if hasSubs {

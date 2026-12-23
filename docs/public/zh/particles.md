@@ -575,3 +575,9 @@ tangentialAccelMax: 120
 - **翻页动画（`Flipbook Flipbook2D`）**：支持按 `Columns`/`Rows` 网格切分单帧图集或按顺序播放 `Flipbook.Frames`/`Emitter.Frames`（`Enabled: true` 或 `FPS > 0`），支持按帧率或按粒子生命周期推进、`Offset`、`Loop` 与确定性 `RandomStart`。
 - **速度对齐拉伸（`AlignToVelocity`、`VelocityStretch`、`StretchMin`、`StretchMax`）**：将粒子朝向对齐到速度方向 `atan2(VY, VX)`，并沿局部 X 轴按 `1 + speed * VelocityStretch` 拉伸，限制在 `[StretchMin, StretchMax]` 范围内。
 - **混合模式（`Blend core.CompositeOp`）**：支持 `alpha`（`core.CompositeSourceOver`）、`additive`（`core.CompositeLighter`）、`multiply`（`core.CompositeMultiply`）与 `screen`（`core.CompositeScreen`）。
+
+## 3D 可见性包围盒、视锥剔除、即发即忘生成与骨骼/挂点附着
+
+- **3D 可见性包围盒与视锥剔除**：`Emitter3D.Bounds()` 返回包裹全部存活粒子（含公告板尺寸与速度拉伸）、拖尾及子发射器的保守世界空间 `math3d.AABB`，在 `Step`/`Advance`/`Emit` 同一次遍历中更新而无需二次扫描。`.particles3d.yaml` 支持可选的发射器局部固定包围盒 `bounds: {center, size}`（`Emitter3DConfig.Bounds` / `Emitter3D.FixedBounds`），`Particles3DRef.cullMargin` 在剔除前向各方向扩展包围盒。`scenemodel.Renderer` 对包围盒落在相机视锥外的场景发射器、即发即忘发射器和 `SetParticles3D` 外部发射器直接跳过深度排序、GPU 上传与绘制。设置 `Particles3DRef.offscreen: pause`（默认 `simulate`）可在离屏时暂停 `StepParticles`，保持粒子数量与 PRNG 状态不变。
+- **即发即忘 3D 特效生成**：`scenemodel.Renderer.SpawnParticles3D(ref, at)` 与 `SpawnParticles3DAttached(ref, node, offset, follow)` 通过场景资源解析器加载 `.particles3d.yaml`，按定义池化发射器与 GPU 实例缓冲，在 `Renderer.StepParticles`（或 `Built.StepParticles`）中步进，并在发射结束且所有粒子、拖尾和子发射器归零后自动回收。返回的 `ParticleHandle` 提供 `Stop()`、`StopAndClear()` 与 `Alive()`。
+- **骨骼/挂点附着与跟随规则**：3D 场景中 `Particles3DRef.attach` 支持 `<objectID>`、`<objectID>/<gltfNode>`、`<objectID>/#<index>` 或挂点（`<objectID>/<socket>`、`<path>@<socket>`），配合 `follow: {position: true, rotation: true, scale: false}`；启用 `follow.scale: true` 时会同步缩放发射形状与粒子尺寸，`follow.rotation: false` 则在骨骼旋转时保持发射方向与世界对齐。2D 场景中 `ParticlesRef.attach: {object, bone}` 将粒子发射器或效果附着到 `skeletal` 对象的骨骼（`Skeleton.WorldBone`）上并支持相同的 `follow` 开关。未知对象、骨骼或挂点会在校验或构建阶段返回带字段路径的 `*sceneformat.FieldError`。

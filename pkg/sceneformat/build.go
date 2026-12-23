@@ -537,67 +537,71 @@ type BuiltObject struct {
 	// OnWheel runs during target/bubble for PointerWheel events.
 	OnWheel func(ev *BuiltPointerEvent)
 
-	syncLocalMat        func()
-	inheritedModulate   core.Color
-	hasInheritedMod     bool
-	worldHidden         bool
-	emitterBaseRot      float32
-	emitterZ            int
-	tilingBaseAlpha     float32
-	tilingBaseTint      core.Color
-	tilingBaseBlend     core.CompositeOp
-	nineSliceBaseAlpha  float32
-	nineSliceBaseTint   core.Color
-	nineSliceBaseBlend  core.CompositeOp
-	graphicsBaseAlpha   float32
-	graphicsBaseTint    core.Color
-	graphicsBaseBlend   core.CompositeOp
-	graphicsSheared     bool
-	skeletonSheared     bool
-	tilingSheared       bool
-	lineBaseBlend       core.CompositeOp
-	polyBaseBlend       core.CompositeOp
-	clipActiveBuilt     bool
-	clipSelfDrawables   []layerDrawable
-	clipChildDrawables  []layerDrawable
-	clipSelfItems       []layerDrawItem
-	clipChildItems      []layerDrawItem
-	clipMaskSlots       []uint64
-	clipChildSlots      []uint64
-	clipDepth           int
-	clipLastTarget      *core.Drawing
-	clipLastTargetOps   int
-	clipTargetUses      int
-	clipOwner           *BuiltObject
-	cgAlpha             float32
-	cgModulate          core.Color
-	cgDrawables         []layerDrawable
-	cgDrawItems         []layerDrawItem
-	cgSlots             []uint64
-	cgDepth             int
-	cgLastTarget        *core.Drawing
-	cgLastTargetOps     int
-	cgTargetUses        int
-	cgOwner             *BuiltObject
-	cgCache             *retainedTextureCache
-	backBufferImage     core.ImageSource
-	backBufferBounds    core.Bounds
-	bbcCapSlots         []uint64
-	bbcPassSlots        []uint64
-	customDraw          func(d *core.Drawing)
-	freed               bool
-	pendingFree         bool
-	freeing             bool
-	inactive            bool
-	particlesRunning    bool
-	particlesOnFinished string
-	particlesFinished   bool
-	world               *entities.World
-	entity              entities.Entity
-	signals             *Signals
-	scripts             ScriptBinder
-	scene               *BuiltScene
-	poolSlot            *instancePoolSlot
+	syncLocalMat            func()
+	inheritedModulate       core.Color
+	hasInheritedMod         bool
+	worldHidden             bool
+	emitterBaseRot          float32
+	emitterZ                int
+	tilingBaseAlpha         float32
+	tilingBaseTint          core.Color
+	tilingBaseBlend         core.CompositeOp
+	nineSliceBaseAlpha      float32
+	nineSliceBaseTint       core.Color
+	nineSliceBaseBlend      core.CompositeOp
+	graphicsBaseAlpha       float32
+	graphicsBaseTint        core.Color
+	graphicsBaseBlend       core.CompositeOp
+	graphicsSheared         bool
+	skeletonSheared         bool
+	tilingSheared           bool
+	lineBaseBlend           core.CompositeOp
+	polyBaseBlend           core.CompositeOp
+	clipActiveBuilt         bool
+	clipSelfDrawables       []layerDrawable
+	clipChildDrawables      []layerDrawable
+	clipSelfItems           []layerDrawItem
+	clipChildItems          []layerDrawItem
+	clipMaskSlots           []uint64
+	clipChildSlots          []uint64
+	clipDepth               int
+	clipLastTarget          *core.Drawing
+	clipLastTargetOps       int
+	clipTargetUses          int
+	clipOwner               *BuiltObject
+	cgAlpha                 float32
+	cgModulate              core.Color
+	cgDrawables             []layerDrawable
+	cgDrawItems             []layerDrawItem
+	cgSlots                 []uint64
+	cgDepth                 int
+	cgLastTarget            *core.Drawing
+	cgLastTargetOps         int
+	cgTargetUses            int
+	cgOwner                 *BuiltObject
+	cgCache                 *retainedTextureCache
+	backBufferImage         core.ImageSource
+	backBufferBounds        core.Bounds
+	bbcCapSlots             []uint64
+	bbcPassSlots            []uint64
+	customDraw              func(d *core.Drawing)
+	freed                   bool
+	pendingFree             bool
+	freeing                 bool
+	inactive                bool
+	particlesRunning        bool
+	particlesOnFinished     string
+	particlesFinished       bool
+	particlesAttachTarget   *BuiltObject
+	particlesAttachBone     string
+	particlesFollow         *ParticlesFollowDoc
+	particlesPendingPrewarm time.Duration
+	world                   *entities.World
+	entity                  entities.Entity
+	signals                 *Signals
+	scripts                 ScriptBinder
+	scene                   *BuiltScene
+	poolSlot                *instancePoolSlot
 }
 
 func (bo *BuiltObject) isDead() bool {
@@ -943,6 +947,10 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 			bl.appendSubtreeSkeletons(bo)
 		}
 		built.Layers = append(built.Layers, bl)
+	}
+
+	if err := built.finalizeParticlesAttach(pathDoc); err != nil {
+		return nil, err
 	}
 
 	built.lightResolver = resolver
@@ -1328,7 +1336,11 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		bo.particlesRunning = od.Particles.EffectiveAutostart()
 		bo.particlesOnFinished = od.Particles.OnFinished
 		if bo.particlesRunning && cfg.Prewarm > 0 {
-			em.Seek(cfg.Prewarm, particles.DefaultPrewarmStep)
+			if od.Particles.Attach != nil {
+				bo.particlesPendingPrewarm = cfg.Prewarm
+			} else {
+				em.Seek(cfg.Prewarm, particles.DefaultPrewarmStep)
+			}
 		}
 		bo.Emitter = em
 		bo.emitterBaseRot = cfg.Rotation
@@ -2142,16 +2154,24 @@ func (bo *BuiltObject) syncNode(zChanged *bool) bool {
 		bo.syncSpriteAppearance()
 	}
 	if bo.Emitter != nil {
-		wx, wy, wrot := emitterWorldTransform(bo.Parent, od, bo.World)
-		bo.Emitter.Follow(wx, wy)
-		bo.Emitter.Rotation = wrot + bo.emitterBaseRot
+		if bo.particlesAttachTarget != nil {
+			bo.syncParticlesAttachment(false)
+		} else {
+			wx, wy, wrot := emitterWorldTransform(bo.Parent, od, bo.World)
+			bo.Emitter.Follow(wx, wy)
+			bo.Emitter.Rotation = wrot + bo.emitterBaseRot
+		}
 		bo.Emitter.Z = newZ
 		bo.emitterZ = newZ
 		bo.syncEmitterAppearance()
 	}
 	if bo.Effect != nil {
-		wx, wy, wrot := emitterWorldTransform(bo.Parent, od, bo.World)
-		bo.Effect.SetTransform(wx, wy, wrot)
+		if bo.particlesAttachTarget != nil {
+			bo.syncParticlesAttachment(false)
+		} else {
+			wx, wy, wrot := emitterWorldTransform(bo.Parent, od, bo.World)
+			bo.Effect.SetTransform(wx, wy, wrot)
+		}
 		bo.Effect.SetZ(newZ)
 		bo.emitterZ = newZ
 	}
@@ -2616,6 +2636,16 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 		s.SyncRemoteTransforms2D()
 	}
 	for _, l := range s.Layers {
+		for _, bo := range l.Skeletons {
+			if !bo.Active() {
+				continue
+			}
+			if bo.Skeleton != nil && !s.onScreenPaused(bo, onScreenPauseSkeleton) {
+				bo.Skeleton.Update(dt)
+			}
+		}
+	}
+	for _, l := range s.Layers {
 		l.Step(dt)
 		if l.chunks != nil {
 			if err := s.streamChunks(l); err != nil {
@@ -2628,6 +2658,9 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 		for _, bo := range l.Emitters {
 			if !bo.Active() || bo.Emitter == nil || s.onScreenPaused(bo, onScreenPauseParticles) {
 				continue
+			}
+			if bo.particlesAttachTarget != nil {
+				bo.syncParticlesAttachment(false)
 			}
 			if bo.particlesRunning {
 				bo.Emitter.Update(dt)
@@ -2643,15 +2676,10 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 			if !bo.Active() || bo.Effect == nil || bo.Effect.Finished() || s.onScreenPaused(bo, onScreenPauseParticles) {
 				continue
 			}
+			if bo.particlesAttachTarget != nil {
+				bo.syncParticlesAttachment(false)
+			}
 			bo.Effect.Update(dt)
-		}
-		for _, bo := range l.Skeletons {
-			if !bo.Active() {
-				continue
-			}
-			if bo.Skeleton != nil && !s.onScreenPaused(bo, onScreenPauseSkeleton) {
-				bo.Skeleton.Update(dt)
-			}
 		}
 	}
 	if len(s.SoundEmitters) > 0 || s.SoundZones != nil || len(s.AudioListeners2D) > 0 || (s.SoundMixer != nil && (s.Camera != nil || s.SoundListener2D != nil)) {
@@ -3104,14 +3132,24 @@ func (s *BuiltScene) StartParticles(id string) bool {
 	case bo.Effect != nil:
 		bo.particlesRunning = true
 		bo.particlesFinished = false
-		wx, wy, wrot := emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
-		bo.Effect.SetTransform(wx, wy, wrot)
-		bo.Effect.Play(wx, wy)
+		if bo.particlesAttachTarget != nil {
+			bo.syncParticlesAttachment(false)
+			wx, wy, _ := bo.attachedParticlesTransform2D()
+			bo.Effect.Play(wx, wy)
+			bo.syncParticlesAttachment(false)
+		} else {
+			wx, wy, wrot := emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
+			bo.Effect.SetTransform(wx, wy, wrot)
+			bo.Effect.Play(wx, wy)
+		}
 		return true
 	case bo.Emitter != nil:
 		wasRunning := bo.particlesRunning
 		bo.particlesRunning = true
 		bo.particlesFinished = false
+		if bo.particlesAttachTarget != nil {
+			bo.syncParticlesAttachment(false)
+		}
 		if !wasRunning && bo.Emitter.Prewarm > 0 && !bo.Emitter.Active() {
 			bo.Emitter.Seek(bo.Emitter.Prewarm, particles.DefaultPrewarmStep)
 		}
@@ -3183,14 +3221,24 @@ func (s *BuiltScene) RestartParticles(id string) bool {
 	case bo.Effect != nil:
 		bo.particlesRunning = true
 		bo.particlesFinished = false
-		wx, wy, wrot := emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
-		bo.Effect.SetTransform(wx, wy, wrot)
-		bo.Effect.Play(wx, wy)
+		if bo.particlesAttachTarget != nil {
+			bo.syncParticlesAttachment(false)
+			wx, wy, _ := bo.attachedParticlesTransform2D()
+			bo.Effect.Play(wx, wy)
+			bo.syncParticlesAttachment(false)
+		} else {
+			wx, wy, wrot := emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
+			bo.Effect.SetTransform(wx, wy, wrot)
+			bo.Effect.Play(wx, wy)
+		}
 		return true
 	case bo.Emitter != nil:
 		bo.particlesRunning = true
 		bo.particlesFinished = false
 		bo.Emitter.Reset()
+		if bo.particlesAttachTarget != nil {
+			bo.syncParticlesAttachment(true)
+		}
 		if bo.Emitter.Prewarm > 0 {
 			bo.Emitter.Seek(bo.Emitter.Prewarm, particles.DefaultPrewarmStep)
 		}
@@ -3236,5 +3284,114 @@ func (s *BuiltScene) emitParticlesFinished(bo *BuiltObject) {
 	emitOnce(s.ScreenSignals)
 	for _, sig := range s.boundSignals {
 		emitOnce(sig)
+	}
+}
+
+func (s *BuiltScene) finalizeParticlesAttach(pathDoc *SceneDoc) error {
+	for li, bl := range s.Layers {
+		for _, bo := range bl.Emitters {
+			if err := s.bindParticlesAttach(pathDoc, li, bl, bo); err != nil {
+				return err
+			}
+		}
+		for _, bo := range bl.Effects {
+			if err := s.bindParticlesAttach(pathDoc, li, bl, bo); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *BuiltScene) bindParticlesAttach(pathDoc *SceneDoc, layerIdx int, bl *BuiltLayer, bo *BuiltObject) error {
+	if bo == nil || bo.Doc == nil || bo.Doc.Particles == nil || bo.Doc.Particles.Attach == nil {
+		return nil
+	}
+	att := bo.Doc.Particles.Attach
+	target := s.Object(att.Object)
+	if target == nil || target.Skeleton == nil {
+		err := objectFieldErr(bl.Name, bo.ID, fmt.Errorf("particles attach object %q has no skeletal component", att.Object), "particles", "attach", "object")
+		return locateObjectField(err, func(id string) []string { return docObjectPath(pathDoc, layerIdx, id) })
+	}
+	if _, ok := target.Skeleton.WorldBone(att.Bone); !ok {
+		err := objectFieldErr(bl.Name, bo.ID, fmt.Errorf("particles attach bone %q not found on skeletal object %q", att.Bone, att.Object), "particles", "attach", "bone")
+		return locateObjectField(err, func(id string) []string { return docObjectPath(pathDoc, layerIdx, id) })
+	}
+	bo.particlesAttachTarget = target
+	bo.particlesAttachBone = att.Bone
+	bo.particlesFollow = bo.Doc.Particles.Follow.Clone()
+	bo.syncParticlesAttachment(true)
+	if bo.particlesPendingPrewarm > 0 && bo.Emitter != nil && bo.particlesRunning {
+		bo.Emitter.Seek(bo.particlesPendingPrewarm, particles.DefaultPrewarmStep)
+		bo.particlesPendingPrewarm = 0
+	}
+	return nil
+}
+
+func (bo *BuiltObject) attachedParticlesTransform2D() (wx, wy, wrot float32) {
+	if bo == nil || bo.particlesAttachTarget == nil || bo.particlesAttachTarget.Skeleton == nil {
+		return emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
+	}
+	bt, ok := bo.particlesAttachTarget.Skeleton.WorldBone(bo.particlesAttachBone)
+	if !ok {
+		return emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
+	}
+	followPos := bo.particlesFollow.EffectivePosition()
+	followRot := bo.particlesFollow.EffectiveRotation()
+	followScale := bo.particlesFollow.EffectiveScale()
+	var ox, oy, orot float32
+	if bo.Doc != nil {
+		ox, oy, orot = bo.Doc.X, bo.Doc.Y, bo.Doc.Rotation
+	}
+	if followPos {
+		dx, dy := ox, oy
+		if followScale {
+			dx *= bt.ScaleX
+			dy *= bt.ScaleY
+		}
+		if followRot && bt.Rotation != 0 {
+			sn, cs := math.Sincos(float64(bt.Rotation))
+			dx, dy = float32(float64(dx)*cs-float64(dy)*sn), float32(float64(dx)*sn+float64(dy)*cs)
+		}
+		wx = bt.X + dx
+		wy = bt.Y + dy
+	} else {
+		wx, wy, _ = emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
+	}
+	if followRot {
+		wrot = bt.Rotation + orot
+	} else {
+		wrot = orot
+	}
+	return wx, wy, wrot
+}
+
+func (bo *BuiltObject) syncParticlesAttachment(initial bool) {
+	if bo == nil || bo.particlesAttachTarget == nil || bo.particlesAttachTarget.Skeleton == nil {
+		return
+	}
+	bt, ok := bo.particlesAttachTarget.Skeleton.WorldBone(bo.particlesAttachBone)
+	if !ok {
+		return
+	}
+	wx, wy, wrot := bo.attachedParticlesTransform2D()
+	var emScale float32 = 1
+	if bo.particlesFollow.EffectiveScale() {
+		s := (float32(math.Abs(float64(bt.ScaleX))) + float32(math.Abs(float64(bt.ScaleY)))) * 0.5
+		if s > 0 && !math.IsNaN(float64(s)) && !math.IsInf(float64(s), 0) {
+			emScale = s
+		}
+	}
+	if bo.Emitter != nil {
+		if initial {
+			bo.Emitter.X, bo.Emitter.Y = wx, wy
+		} else {
+			bo.Emitter.Follow(wx, wy)
+		}
+		bo.Emitter.Rotation = wrot + bo.emitterBaseRot
+		bo.Emitter.Scale = emScale
+	}
+	if bo.Effect != nil {
+		bo.Effect.SetTransform(wx, wy, wrot)
 	}
 }

@@ -136,6 +136,8 @@ type Emitter3DFieldsDoc struct {
 	SubEmitters []SubEmitter3DDoc `yaml:"subEmitters,omitempty"`
 	// DrawPasses optionally declares quad, mesh or trail draw passes for this 3D emitter.
 	DrawPasses []DrawPass3DDoc `yaml:"drawPasses,omitempty"`
+	// Bounds optionally declares a fixed emitter-local visibility bounding box used instead of dynamic per-particle bounds.
+	Bounds *Bounds3DDoc `yaml:"bounds,omitempty"`
 	// Seed seeds the emitter's deterministic PCG PRNG.
 	Seed uint64 `yaml:"seed,omitempty"`
 }
@@ -402,4 +404,12 @@ type DrawPass3DDoc struct {
 	MeshPath string `yaml:"meshPath,omitempty"`
 	// Material is an optional project-relative material asset path for this pass.
 	Material string `yaml:"material,omitempty"`
+}
+
+// Bounds3DDoc describes a fixed emitter-local visibility bounding box in YAML.
+type Bounds3DDoc struct {
+	// Center is the emitter-local center of the bounding box.
+	Center *Vec3Doc `yaml:"center,omitempty"`
+	// Size is the full width, height and depth of the bounding box (each component >= 0).
+	Size *Vec3Doc `yaml:"size,omitempty"`
 }
