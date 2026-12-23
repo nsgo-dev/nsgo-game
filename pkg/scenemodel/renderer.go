@@ -2847,7 +2847,7 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 	var dirFilter sceneformat.ShadowFilter
 	dirColored := false
 	for _, l := range r.built.Lights {
-		if l == nil || !l.Doc.Shadows {
+		if l == nil || !l.Doc.Shadows || l.Doc.Portal {
 			continue
 		}
 		switch l.Doc.Kind {
