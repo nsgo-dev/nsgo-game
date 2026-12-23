@@ -1209,6 +1209,66 @@ func (d *Document) chargeDecodedBytes(acc *uint64, n uint64) error {
 	return nil
 }
 
+// readTargetSets decodes the TEXCOORD_n and COLOR_n deltas of morph target attributes rt into t.TexCoords and t.Colors, at index n. A set is read only when the primitive, whose attributes are base, has it too, as glTF 2.0 §3.7.2.2 requires, so a stray set number cannot make the slices long. Names that are not exactly TEXCOORD_ or COLOR_ followed by a decimal set number are left to other readers.
+func (d *Document) readTargetSets(rt, base map[string]int, t *MorphTarget, decodedBytes *uint64) error {
+	for _, name := range slices.Sorted(maps.Keys(rt)) {
+		accIdx := rt[name]
+		isUV := strings.HasPrefix(name, "TEXCOORD_")
+		if !isUV && !strings.HasPrefix(name, "COLOR_") {
+			continue
+		}
+		digits := name[strings.IndexByte(name, '_')+1:]
+		set, err := strconv.Atoi(digits)
+		if _, inBase := base[name]; err != nil || set < 0 || set >= len(base) || strconv.Itoa(set) != digits || !inBase {
+			continue
+		}
+		if accIdx < 0 || accIdx >= len(d.Accessors) {
+			return fmt.Errorf("invalid %s accessor %d", name, accIdx)
+		}
+		acc := d.Accessors[accIdx]
+		if isUV {
+			if err := d.chargeDecodedBytes(decodedBytes, uint64(acc.Count)*8); err != nil {
+				return err
+			}
+			uv, err := d.ReadVec2(accIdx)
+			if err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			for len(t.TexCoords) <= set {
+				t.TexCoords = append(t.TexCoords, nil)
+			}
+			t.TexCoords[set] = uv
+			continue
+		}
+		if err := d.chargeDecodedBytes(decodedBytes, uint64(acc.Count)*16); err != nil {
+			return err
+		}
+		var colors []math3d.Vec4
+		switch acc.Type {
+		case AccessorVec4:
+			if colors, err = d.ReadVec4(accIdx); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		case AccessorVec3:
+			rgb, err := d.ReadVec3(accIdx)
+			if err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			colors = make([]math3d.Vec4, len(rgb))
+			for i, c := range rgb {
+				colors[i] = math3d.Vec4{X: c.X, Y: c.Y, Z: c.Z}
+			}
+		default:
+			return fmt.Errorf("%s must be VEC3 or VEC4, got %s", name, acc.Type)
+		}
+		for len(t.Colors) <= set {
+			t.Colors = append(t.Colors, nil)
+		}
+		t.Colors[set] = colors
+	}
+	return nil
+}
+
 func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (err error) {
 	at := -1
 	defer func() { err = itemError(err, "meshes", at) }()
@@ -1484,6 +1544,9 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (err error) 
 						}
 						target.Tangents = tans
 					}
+					if err := d.readTargetSets(rt, rp.Attributes, &target, decodedBytes); err != nil {
+						return fmt.Errorf("gltf: mesh %d primitive %d target %d %w", mi, pi, ti, err)
+					}
 					prim.Targets[ti] = target
 				}
 			}
@@ -1620,6 +1683,18 @@ func (d *Document) validatePrimitive(rp rawPrimitive, prim *Primitive) error {
 	for ti, t := range prim.Targets {
 		for _, part := range [][]math3d.Vec3{t.Positions, t.Normals, t.Tangents} {
 			if err := finite3(fmt.Sprintf("target %d", ti), part); err != nil {
+				return err
+			}
+		}
+		for set, uv := range t.TexCoords {
+			for i, v := range uv {
+				if !finite32(v.X) || !finite32(v.Y) {
+					return fmt.Errorf("target %d TEXCOORD_%d element %d is not finite", ti, set, i)
+				}
+			}
+		}
+		for set, colors := range t.Colors {
+			if err := finite4(fmt.Sprintf("target %d COLOR_%d", ti, set), colors); err != nil {
 				return err
 			}
 		}
