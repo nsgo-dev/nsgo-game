@@ -1,6 +1,12 @@
 {
   "validatorVersion": "2.0.0-dev.3.10",
   "files": {
+    "anim_shared.glb": {
+      "sha256": "94aeafdf12c13547e933c91d3056479024bd78e39417c63aeedba9f61ace5a43",
+      "byteLength": 2612,
+      "numErrors": 0,
+      "numWarnings": 0
+    },
     "repro.glb": {
       "sha256": "d41ce69d1235ec19042d9e17e64ba144e6022f4302ce12355ccebf3afad7cfa0",
       "byteLength": 27240,
