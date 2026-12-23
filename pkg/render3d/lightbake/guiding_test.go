@@ -131,7 +131,9 @@ func TestPathGuidingUnbiased(t *testing.T) {
 	// Sampled directions find a light past the meshes its shadow mask leaves out, weighed like any other.
 	masked := passCase{"shadow mask", cornerScene(), cases[0].cam, cases[0].opts}
 	masked.scene.Meshes[3].Layer, masked.scene.Lights[1].ShadowMask = 4, 1
-	for _, c := range append(cases, masked) {
+	haired := passCase{"hair", hairRoom(), cases[0].cam, cases[0].opts}
+	haired.opts.Hair = &HairOptions{}
+	for _, c := range append(cases, masked, haired) {
 		if c.opts.DirectOnly || c.opts.AdaptiveError > 0 || c.name == "lens" {
 			continue
 		}

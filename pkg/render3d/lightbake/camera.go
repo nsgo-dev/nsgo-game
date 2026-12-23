@@ -812,7 +812,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 				}
 				break
 			}
-			if throughput.X < 1e-4 && throughput.Y < 1e-4 && throughput.Z < 1e-4 {
+			if throughput.X < 1e-4 && throughput.Y < 1e-4 && throughput.Z < 1e-4 && (rt.guide == nil || rt.guide.spent(throughput)) {
 				break
 			}
 			// The fiber scatters glossily, toward the viewer's side of it or through it, for the ray flags and the light-path limits; the new ray starts its own segment, sampled at a density.
