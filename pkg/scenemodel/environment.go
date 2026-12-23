@@ -871,6 +871,10 @@ func holdsShadowTile(l *Light, wt math3d.Transform, dir, col math3d.Vec3, intens
 
 // areaLightAt returns area light l at world transform wt facing dir, or false when the transform's scale flattens it to nothing.
 func areaLightAt(l *Light, wt math3d.Transform, dir, col math3d.Vec3, intensity float32) (render3d.AreaLight, bool) {
+	if l.Doc.Portal {
+		// A portal emits nothing; it only guides path-traced renders to the sky.
+		return render3d.AreaLight{}, false
+	}
 	right := wt.Rot.Norm().RotateVec3(math3d.Vec3Right())
 	if right.LenSq() <= 1e-12 {
 		right = math3d.Vec3Right()

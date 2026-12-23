@@ -1192,6 +1192,10 @@ func countSceneLights(doc *sceneformat.SceneDoc) sceneLightSummary {
 						sum.firstExcessLocO = o.ID
 					}
 				case sceneformat.LightArea:
+					if o.Light.Portal {
+						// It emits nothing, so the renderer gives it neither a light slot nor a shadow tile.
+						break
+					}
 					if o.Light.Shadows {
 						sum.shadowSpots++
 						sum.shadowAreas++

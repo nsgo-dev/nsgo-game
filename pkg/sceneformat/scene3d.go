@@ -140,6 +140,8 @@ type LightDoc struct {
 	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
 	// Spread is the full angle in degrees, in (0, 180], of the cone around an area light's normal that each point of it emits into in lightmap bakes and path-traced renders, like a grid on a softbox; nil defaults to 180, the whole half-space in front of the light. The light inside the cone keeps its brightness, so a narrower spread shrinks the lit area and lowers the total power. Rasterized lights ignore it. Refused on other kinds.
 	Spread *float32 `yaml:"spread,omitempty" schema:"exclusiveMinimum=0,maximum=180"`
+	// Portal makes an area light emit nothing, whatever its intensity, and mark instead an opening, such as a window, the sky comes in through toward the light's front (local -Z). Path-traced renders with environment sampling look for the sky through the portals a surface is in front of, which lowers the noise of rooms lit from outside without changing their light. Rasterized renders and lightmap bakes ignore it. Refused on other kinds.
+	Portal bool `yaml:"portal,omitempty"`
 	// InnerCone is a spot light's inner cone half-angle in degrees, in [0, outerCone); defaults to 0. Refused on non-spot lights when non-zero.
 	InnerCone float32 `yaml:"innerCone,omitempty" schema:"minimum=0,maximum=90"`
 	// OuterCone is a spot light's outer cone half-angle in degrees, in (0, 90]; nil defaults to 45 for spot lights. On an area light with shadows it is instead the half-angle of the cone its shadow covers (nil defaults to 60), and surfaces outside it are lit unshadowed. Refused on other lights.
@@ -180,6 +182,7 @@ func (l LightDoc) MarshalYAML() (any, error) {
 		Angle             float32        `yaml:"angle,omitempty"`
 		Radius            float32        `yaml:"radius,omitempty"`
 		Spread            *float32       `yaml:"spread,omitempty"`
+		Portal            bool           `yaml:"portal,omitempty"`
 		InnerCone         float32        `yaml:"innerCone,omitempty"`
 		OuterCone         *float32       `yaml:"outerCone,omitempty"`
 		Shadows           bool           `yaml:"shadows,omitempty"`
@@ -204,6 +207,7 @@ func (l LightDoc) MarshalYAML() (any, error) {
 		Angle:             l.Angle,
 		Radius:            l.Radius,
 		Spread:            l.Spread,
+		Portal:            l.Portal,
 		InnerCone:         l.InnerCone,
 		OuterCone:         l.OuterCone,
 		Shadows:           l.Shadows,
@@ -2026,6 +2030,9 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 	}
 	if l.Kind != LightArea && l.Spread != nil {
 		return fieldErr(at(lp, "spread"), "sceneformat: %s %s light cannot set spread", where, l.Kind)
+	}
+	if l.Kind != LightArea && l.Portal {
+		return fieldErr(at(lp, "portal"), "sceneformat: %s %s light cannot set portal", where, l.Kind)
 	}
 	if !isFinite(l.InnerCone) || l.InnerCone < 0 || l.InnerCone > 90 {
 		return fieldErr(at(lp, "innerCone"), "sceneformat: %s light innerCone %v must be finite and in [0, 90]", where, l.InnerCone)

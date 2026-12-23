@@ -215,3 +215,17 @@ layers:
 		t.Fatalf("expected 17-local-light warning, got %+v", repMany.Problems)
 	}
 }
+
+// TestCheckScenePortalLightTakesNoSlot checks that an area light marked as a portal, which emits nothing, does not count toward the caps the lamps already reach.
+func TestCheckScenePortalLightTakesNoSlot(t *testing.T) {
+	scene := buildPointLightsSceneYAML(render3d.DefaultFallbackMaxLights, false) + "      - {id: window, light: {kind: area, size: [1, 1]%s}}\n"
+	for field, ok := range map[string]bool{", portal: true": true, "": false} {
+		rep, err := assetcheck.Check(fstest.MapFS{"scenes/room.scene.yaml": {Data: []byte(fmt.Sprintf(scene, field))}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.OK() != ok {
+			t.Errorf("area light%s beside a full set of lamps: problems %+v", field, rep.Problems)
+		}
+	}
+}
