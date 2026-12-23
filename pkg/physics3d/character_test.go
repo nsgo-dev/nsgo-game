@@ -212,9 +212,7 @@ func TestCharacterControllerPlatformOnLeaveModes(t *testing.T) {
 		for i := 0; i < 29; i++ {
 			plat.Pos = plat.Pos.Add(platVel.Scale(dtSec))
 			res = cc.Move(w, physics3d.Vec3{}, step60)
-			if res.Pos.Y > peakY {
-				peakY = res.Pos.Y
-			}
+			peakY = max(peakY, res.Pos.Y)
 		}
 		return physics3d.Vec3{X: cc.Pos.X - startX, Y: cc.Pos.Y, Z: cc.Pos.Z}, peakY, velAfterJump
 	}
@@ -316,7 +314,7 @@ func TestCharacterControllerPlatformOnLeaveModes(t *testing.T) {
 		if dzAdd < 1.5 || !approx(vzAdd, 5.0, 0.2) {
 			t.Fatalf("AddVelocity walk-off failed: dz=%v vz=%v, want dz>1.5 vz~5.0", dzAdd, vzAdd)
 		}
-		if math.Abs(float64(dzNone)) > 0.1 || math.Abs(float64(vzNone)) > 0.1 {
+		if !(math.Abs(float64(dzNone)) <= 0.1) || !(math.Abs(float64(vzNone)) <= 0.1) {
 			t.Fatalf("DoNothing walk-off kept velocity: dz=%v vz=%v, want ~0", dzNone, vzNone)
 		}
 	})
@@ -357,9 +355,7 @@ func TestCharacterControllerPlatformOnLeaveModes(t *testing.T) {
 			for i := 0; i < 29; i++ {
 				plat.Pos = plat.Pos.Add(platVel.Scale(dtSec))
 				res = cc.Move(w, physics3d.Vec3{}, step60)
-				if res.Pos.Y > peakDirect {
-					peakDirect = res.Pos.Y
-				}
+				peakDirect = max(peakDirect, res.Pos.Y)
 			}
 			dispDirect := physics3d.Vec3{X: cc.Pos.X - startX, Y: cc.Pos.Y, Z: cc.Pos.Z}
 
@@ -413,7 +409,7 @@ func TestCharacterControllerKinematicWallPush(t *testing.T) {
 				t.Fatalf("step %d: door passed through character: charX=%v doorFront=%v (want >= %v)",
 					step, cc.Pos.X, doorFront, doorFront+cc.Radius)
 			}
-			if ct := physics3d.TestShapes(cc.Shape(), door.WorldShape()); ct.Hit && ct.Depth > 2e-3 {
+			if ct := physics3d.TestShapes(cc.Shape(), door.WorldShape()); ct.Hit && !(ct.Depth <= 2e-3) {
 				t.Fatalf("step %d: capsule penetrated sliding door by %v", step, ct.Depth)
 			}
 		}
@@ -491,7 +487,7 @@ func TestCharacterControllerCrusher(t *testing.T) {
 			rightWall.Pos.X -= 1.5 * dtSec
 			res := cc.Move(w, physics3d.Vec3{}, step60)
 			gap := (rightWall.Pos.X - 0.5) - (leftWall.Pos.X + 0.5)
-			if gap > 2*cc.Radius+0.02 && res.Crushed {
+			if !(gap <= 2*cc.Radius+0.02) && res.Crushed {
 				t.Fatalf("step %d: crushed prematurely at gap=%v (diameter=%v)", step, gap, 2*cc.Radius)
 			}
 			if res.Crushed && crushedAtStep < 0 {
@@ -818,11 +814,11 @@ func TestCharacterControllerMassAwarePushAndDynamicFloorWeight(t *testing.T) {
 		}
 
 		loadedAngle, loadedDrop := runSeesaw(70)
-		if loadedAngle >= -0.15 || loadedDrop < 0.2 {
+		if !(loadedAngle < -0.15) || loadedDrop < 0.2 {
 			t.Fatalf("expected 70 kg character to tilt seesaw right arm downward: angle=%v rad drop=%v m", loadedAngle, loadedDrop)
 		}
 		masslessAngle, _ := runSeesaw(0)
-		if math.Abs(float64(masslessAngle)) > 0.02 {
+		if !(math.Abs(float64(masslessAngle)) <= 0.02) {
 			t.Fatalf("expected massless character to leave balanced seesaw level, got angle=%v", masslessAngle)
 		}
 	})
@@ -871,7 +867,7 @@ func TestCharacterControllerMassAwarePushAndDynamicFloorWeight(t *testing.T) {
 			t.Fatalf("expected character to stay grounded on buoyant raft: grounded=%v body=%v", cc.Grounded, cc.GroundBody)
 		}
 		sink := emptyY - raft.Pos.Y
-		if sink < 0.035 || sink > 0.075 {
+		if sink < 0.035 || !(sink <= 0.075) {
 			t.Fatalf("raft sank by %v m under 200 kg rider, want ~0.05 m (emptyY=%v loadedY=%v)", sink, emptyY, raft.Pos.Y)
 		}
 	})
@@ -935,9 +931,7 @@ func TestCharacterControllerMassAwarePushAndDynamicFloorWeight(t *testing.T) {
 			for range 60 {
 				c.Move(pw, physics3d.Vec3{X: 2.0}, step60)
 				pw.Step(step60)
-				if b.Vel.X > maxVelX {
-					maxVelX = b.Vel.X
-				}
+				maxVelX = max(maxVelX, b.Vel.X)
 			}
 			return b.Pos.X - 1.5, maxVelX
 		}
@@ -946,7 +940,7 @@ func TestCharacterControllerMassAwarePushAndDynamicFloorWeight(t *testing.T) {
 		if lightDisp <= heavyDisp*4 || lightDisp < 0.4 {
 			t.Fatalf("expected light crate (%v m) to move far more than heavy crate (%v m)", lightDisp, heavyDisp)
 		}
-		if lightMaxV > 2.6 {
+		if !(lightMaxV <= 2.6) {
 			t.Fatalf("expected approach-velocity-aware push to avoid launching light crate past walk speed (2 m/s), got maxVelX=%v", lightMaxV)
 		}
 	})
@@ -999,7 +993,7 @@ func TestCharacterControllerFluidBuoyancyAndSwimmingState(t *testing.T) {
 		if !approxVec(res.FluidVelocity, physics3d.Vec3{X: 2.0, Z: -1.0}, 1e-4) {
 			t.Fatalf("FluidVelocity = %v, want (2, 0, -1)", res.FluidVelocity)
 		}
-		if res.Pos.X < 3.0 || res.Pos.Z > -1.5 {
+		if res.Pos.X < 3.0 || !(res.Pos.Z <= -1.5) {
 			t.Fatalf("expected water current to carry floating character in (+X, -Z), got Pos=%v", res.Pos)
 		}
 	})
@@ -1248,11 +1242,11 @@ func TestCharacterControllerSlopeCeilingOptionsAndSlideCollisions(t *testing.T) 
 		}
 
 		sStop, eStop := run(true)
-		if sStop.Dist(eStop) > 0.02 {
+		if !(sStop.Dist(eStop) <= 0.02) {
 			t.Fatalf("FloorStopOnSlope=true drifted on 30-degree ramp: start=%v end=%v", sStop, eStop)
 		}
 		sSlide, eSlide := run(false)
-		if eSlide.X >= sSlide.X-0.5 || eSlide.Y >= sSlide.Y-0.25 {
+		if !(eSlide.X < sSlide.X-0.5) || !(eSlide.Y < sSlide.Y-0.25) {
 			t.Fatalf("FloorStopOnSlope=false did not slide down 30-degree ramp: start=%v end=%v", sSlide, eSlide)
 		}
 	})
@@ -1294,7 +1288,7 @@ func TestCharacterControllerSlopeCeilingOptionsAndSlideCollisions(t *testing.T) 
 		if !approx(upConst, 3.0, 0.1) || !approx(downConst, 3.0, 0.1) {
 			t.Fatalf("FloorConstantSpeed=true surface distances: up=%v down=%v, want ~3.0 each", upConst, downConst)
 		}
-		if upVar >= upConst-0.25 {
+		if !(upVar < upConst-0.25) {
 			t.Fatalf("FloorConstantSpeed=false uphill (%v) should be slower than constant speed (%v)", upVar, upConst)
 		}
 		if downVar <= downConst+0.25 {
@@ -1340,7 +1334,7 @@ func TestCharacterControllerSlopeCeilingOptionsAndSlideCollisions(t *testing.T) 
 		if xSlide < 0.25 {
 			t.Fatalf("SlideOnCeiling=true should slide laterally along sloped ceiling, got Pos.X=%v", xSlide)
 		}
-		if math.Abs(float64(xStop)) > 0.02 {
+		if !(math.Abs(float64(xStop)) <= 0.02) {
 			t.Fatalf("SlideOnCeiling=false should stop without lateral slide, got Pos.X=%v", xStop)
 		}
 	})
@@ -1432,7 +1426,7 @@ func TestCharacterControllerReviewRegressions(t *testing.T) {
 			if math.IsNaN(float64(box.Vel.Y)) || math.IsInf(float64(box.Vel.Y), 0) {
 				t.Fatalf("stepFirst=%v: non-finite box Vel=%v", stepFirst, box.Vel)
 			}
-			if box.Vel.Y < -12.0 || box.Vel.Y > -8.0 {
+			if box.Vel.Y < -12.0 || !(box.Vel.Y <= -8.0) {
 				t.Fatalf("stepFirst=%v: 1 kg free-falling box Vel.Y=%v after 1s, want near -9.81 (no runaway)", stepFirst, box.Vel.Y)
 			}
 		}
@@ -1468,11 +1462,11 @@ func TestCharacterControllerReviewRegressions(t *testing.T) {
 				maxAbsOmega = av
 			}
 		}
-		if hinge.Angle() >= -0.2 {
+		if !(hinge.Angle() < -0.2) {
 			t.Fatalf("expected 2 kg seesaw to tilt downward under 70 kg character, angle=%v", hinge.Angle())
 		}
 		// Maximum gravity-driven tip speed at r=1.8 m over 1 s is bounded (~g/r ~ 5.5 rad/s).
-		if maxAbsOmega > 15.0 {
+		if !(maxAbsOmega <= 15.0) {
 			t.Fatalf("light 2 kg seesaw exploded with max |AngVel.Z|=%v rad/s", maxAbsOmega)
 		}
 	})
@@ -1515,7 +1509,7 @@ func TestCharacterControllerReviewRegressions(t *testing.T) {
 			t.Fatalf("cancelled horizontal wishMove leaked into airCarryVel: wish=0 -> vx=%v, wish=-10 -> vx=%v, wish=-20 -> vx=%v",
 				vxFromZero, vxFromNeg10, vxFromNeg20)
 		}
-		if vxFromNeg20 > 1.0 {
+		if !(vxFromNeg20 <= 1.0) {
 			t.Fatalf("airborne ceiling drift too large (%v) for jump Y=1.5", vxFromNeg20)
 		}
 
@@ -1595,7 +1589,7 @@ func TestCharacterControllerReviewRegressions(t *testing.T) {
 			return crate.Pos.X - 1.5
 		}
 
-		if disp := runPush(0, 200, 0); disp > 0.05 {
+		if disp := runPush(0, 200, 0); !(disp <= 0.05) {
 			t.Fatalf("Mass=0 with MaxPushForce-only should not push crate, moved %v m", disp)
 		}
 		if disp := runPush(0, 0, 400); disp < 0.3 {
@@ -1793,7 +1787,7 @@ func TestCharacterControllerReviewRegressions(t *testing.T) {
 		))
 		cc := &physics3d.CharacterController{Pos: physics3d.Vec3{Y: 5}, Radius: 0.5, StepHeight: 0.35}
 		res := cc.Move(w, physics3d.Vec3{X: 1}, step60)
-		if res.Pos.X <= 0 || res.Pos.Y >= 5 {
+		if res.Pos.X <= 0 || !(res.Pos.Y < 5) {
 			t.Fatalf("expected a zero-Height controller to move and fall, got Pos=%v", res.Pos)
 		}
 		for range 240 {

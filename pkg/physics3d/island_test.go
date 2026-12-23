@@ -70,7 +70,7 @@ func TestSlowPushWakesSleepingBodyAndConservesMomentum(t *testing.T) {
 			}
 			finalMomentum := float64(pusher.Mass)*float64(pusher.Vel.X) + float64(target.Mass)*float64(target.Vel.X)
 			relErr := math.Abs(finalMomentum-initialMomentum) / initialMomentum
-			if relErr > 0.01 {
+			if !(relErr <= 0.01) {
 				t.Fatalf("speed=%v: momentum not conserved within 1%%: got %.6f, want %.6f (relErr=%.4f%%, pusherVel=%v, targetVel=%v)",
 					speed, finalMomentum, initialMomentum, relErr*100, pusher.Vel.X, target.Vel.X)
 			}
@@ -126,7 +126,7 @@ func TestSlowPushWakesSleepingBodyAndConservesMomentum(t *testing.T) {
 		}
 		finalMomentum := float64(pusher.Mass)*float64(pusher.Vel.X) + float64(target.Mass)*float64(target.Vel.X)
 		relErr := math.Abs(finalMomentum-initialMomentum) / initialMomentum
-		if relErr > 0.01 {
+		if !(relErr <= 0.01) {
 			t.Fatalf("0.01 m/s collision momentum relErr=%.4f%% > 1%% (got=%.6f want=%.6f)", relErr*100, finalMomentum, initialMomentum)
 		}
 	})

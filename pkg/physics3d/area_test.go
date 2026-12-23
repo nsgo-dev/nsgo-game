@@ -222,7 +222,7 @@ func TestAreaPointGravityFallAndOrbit3D(t *testing.T) {
 	for range 90 {
 		fallWorld.Step(dt)
 	}
-	if probe.Pos.Len() >= 5.0 {
+	if !(probe.Pos.Len() < 5.0) {
 		t.Fatalf("expected body to fall toward center, dist=%v (started at 10)", probe.Pos.Len())
 	}
 	if !near32(probe.Pos.Z, 0, 1e-4) {
@@ -260,12 +260,8 @@ func TestAreaPointGravityFallAndOrbit3D(t *testing.T) {
 	for range 800 {
 		orbitWorld.Step(dt)
 		r := sat.Pos.Len()
-		if r < minR {
-			minR = r
-		}
-		if r > maxR {
-			maxR = r
-		}
+		minR = min(minR, r)
+		maxR = max(maxR, r)
 		switch {
 		case sat.Pos.X >= 0 && sat.Pos.Z >= 0:
 			seenQ[0] = true
@@ -282,7 +278,7 @@ func TestAreaPointGravityFallAndOrbit3D(t *testing.T) {
 			t.Fatalf("orbiting body never visited XZ quadrant %d (minR=%v maxR=%v)", q, minR, maxR)
 		}
 	}
-	if minR < 9.0 || maxR > 11.0 {
+	if minR < 9.0 || !(maxR <= 11.0) {
 		t.Fatalf("3D orbit drifted outside [9, 11]: minR=%v maxR=%v", minR, maxR)
 	}
 }
@@ -334,7 +330,7 @@ func TestAreaDampingOverrides3D(t *testing.T) {
 		w.Step(dt)
 	}
 
-	if bMud.Vel.X >= bFree.Vel.X*0.2 || bMud.AngVel.Y >= bFree.AngVel.Y*0.2 {
+	if !(bMud.Vel.X < bFree.Vel.X*0.2) || !(bMud.AngVel.Y < bFree.AngVel.Y*0.2) {
 		t.Fatalf("expected mud area to strongly damp body: mud=(vx=%v wy=%v) free=(vx=%v wy=%v)", bMud.Vel.X, bMud.AngVel.Y, bFree.Vel.X, bFree.AngVel.Y)
 	}
 	if !near32(bVac.Vel.X, 10, 1e-3) || !near32(bVac.AngVel.Y, 6, 1e-3) {
@@ -396,7 +392,7 @@ func TestAreaBuoyancyFloatingCrateAndSinking3D(t *testing.T) {
 		if !near32(b.Pos.Y, wantY, 0.03) {
 			t.Fatalf("%s crate Pos.Y=%v, want ~%v (submerged frac %v)", name, b.Pos.Y, wantY, wantFrac)
 		}
-		if math.Abs(float64(b.Vel.Y)) > 0.05 {
+		if !(math.Abs(float64(b.Vel.Y)) <= 0.05) {
 			t.Fatalf("%s crate not settled: Vel.Y=%v", name, b.Vel.Y)
 		}
 	}
@@ -404,7 +400,7 @@ func TestAreaBuoyancyFloatingCrateAndSinking3D(t *testing.T) {
 	checkFloat("half(0.50)", half, 0.50)
 	checkFloat("heavy(0.75)", heavy, 0.75)
 
-	if half.AngVel.Len() > 0.05 {
+	if !(half.AngVel.Len() <= 0.05) {
 		t.Fatalf("expected fluid angular drag to damp spin, got AngVel=%v", half.AngVel)
 	}
 	if !near32(sinker.Pos.Y, poolFloorY+0.5, 0.05) {
@@ -529,7 +525,7 @@ func TestCharacterControllerRespectsAreaGravity3D(t *testing.T) {
 		ccPoint.Move(w, physics3d.Vec3{}, dt)
 	}
 
-	if ccNormal.Pos.Y >= ccLow.Pos.Y-0.5 {
+	if !(ccNormal.Pos.Y < ccLow.Pos.Y-0.5) {
 		t.Fatalf("expected ccNormal (%v) to fall further than ccLow (%v)", ccNormal.Pos.Y, ccLow.Pos.Y)
 	}
 	if ccAnti.Pos.Y <= 0.5 || ccAnti.Grounded {

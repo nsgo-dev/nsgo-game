@@ -65,12 +65,12 @@ func TestGearJointCouplingRatioReactionAndBreak(t *testing.T) {
 					t.Fatalf("gear A barely rotated: angleA=%v", angA)
 				}
 				wantB := -angA / tc.ratio
-				if diff := math.Abs(float64(angB - wantB)); diff > 0.05 {
+				if diff := math.Abs(float64(angB - wantB)); !(diff <= 0.05) {
 					t.Fatalf("gear angleB=%v, want %v (angleA=%v, ratio=%v, phaseErr=%v)", angB, wantB, angA, tc.ratio, gear.PhaseError())
 				}
 				wA := gA.AngVel.Dot(tc.axisA.Norm())
 				wB := gB.AngVel.Dot(tc.axisB.Norm())
-				if errVel := math.Abs(float64(wA + tc.ratio*wB)); errVel > 0.05 {
+				if errVel := math.Abs(float64(wA + tc.ratio*wB)); !(errVel <= 0.05) {
 					t.Fatalf("gear velocity coupling err=%v (wA=%v, wB=%v, ratio=%v)", errVel, wA, wB, tc.ratio)
 				}
 			})
@@ -206,10 +206,10 @@ func TestRackAndPinionJointCouplingReactionAndBreak(t *testing.T) {
 				if math.Abs(float64(ang)) < 1.0 || math.Abs(float64(tr)) < 0.4 {
 					t.Fatalf("insufficient motion: angle=%v, translation=%v", ang, tr)
 				}
-				if errPos := math.Abs(float64(tr - tc.ratio*ang)); errPos > 0.03 {
+				if errPos := math.Abs(float64(tr - tc.ratio*ang)); !(errPos <= 0.03) {
 					t.Fatalf("rack-and-pinion phase mismatch: tr=%v, ratio*ang=%v (err=%v)", tr, tc.ratio*ang, errPos)
 				}
-				if errVel := math.Abs(float64(rack.Vel.X - tc.ratio*pinion.AngVel.Z)); errVel > 0.05 {
+				if errVel := math.Abs(float64(rack.Vel.X - tc.ratio*pinion.AngVel.Z)); !(errVel <= 0.05) {
 					t.Fatalf("rack-and-pinion velocity mismatch: vRack=%v, ratio*wPinion=%v", rack.Vel.X, tc.ratio*pinion.AngVel.Z)
 				}
 			})
@@ -276,13 +276,13 @@ func TestPulleyJointMechanicalAdvantageLimitsAndBreak(t *testing.T) {
 
 		w.Step(dt)
 		// Reaction force on B while awake should equal B's weight (20 N).
-		if rf := pj.ReactionForce().Len(); math.Abs(float64(rf-20.0)) > 1.0 {
+		if rf := pj.ReactionForce().Len(); !(math.Abs(float64(rf-20.0)) <= 1.0) {
 			t.Fatalf("pulley reaction force on B = %v N, want ~20 N", rf)
 		}
 		for range 119 {
 			w.Step(dt)
 		}
-		if math.Abs(float64(a.Pos.Y-5.0)) > 0.03 || math.Abs(float64(b.Pos.Y-5.0)) > 0.03 {
+		if !(math.Abs(float64(a.Pos.Y-5.0)) <= 0.03) || !(math.Abs(float64(b.Pos.Y-5.0)) <= 0.03) {
 			t.Fatalf("2:1 pulley equilibrium drifted: a.Y=%v, b.Y=%v, want 5.0", a.Pos.Y, b.Pos.Y)
 		}
 	})
@@ -313,10 +313,10 @@ func TestPulleyJointMechanicalAdvantageLimitsAndBreak(t *testing.T) {
 		}
 		dyA := a.Pos.Y - 6.0
 		dyB := b.Pos.Y - 4.0
-		if math.Abs(float64(dyA-(-0.5))) > 0.05 || math.Abs(float64(dyB-0.25)) > 0.05 {
+		if !(math.Abs(float64(dyA-(-0.5))) <= 0.05) || !(math.Abs(float64(dyB-0.25)) <= 0.05) {
 			t.Fatalf("2:1 pulley dynamics: dyA=%v (want -0.5), dyB=%v (want +0.25)", dyA, dyB)
 		}
-		if errLen := math.Abs(float64(pj.CurrentLength() - 16.0)); errLen > 0.02 {
+		if errLen := math.Abs(float64(pj.CurrentLength() - 16.0)); !(errLen <= 0.02) {
 			t.Fatalf("pulley weighted length drifted to %v, want 16.0", pj.CurrentLength())
 		}
 	})
@@ -394,7 +394,7 @@ func TestPathJointPolylineAndCurvePath3D(t *testing.T) {
 			w.Step(dt)
 			// Rider must stay strictly on the radius-3 circle in the XZ plane.
 			rad := float32(math.Hypot(float64(rider.Pos.X), float64(rider.Pos.Z)))
-			if math.Abs(float64(rad-3.0)) > 0.08 || math.Abs(float64(rider.Pos.Y)) > 0.05 {
+			if !(math.Abs(float64(rad-3.0)) <= 0.08) || !(math.Abs(float64(rider.Pos.Y)) <= 0.05) {
 				t.Fatalf("step %d: rider drifted off curve: pos=%+v (rad=%v, want 3.0)", step, rider.Pos, rad)
 			}
 			// After initial orientation snap, rider's local -Z forward must align with the curve tangent!
@@ -445,7 +445,7 @@ func TestPathJointPolylineAndCurvePath3D(t *testing.T) {
 		for range 180 {
 			w.Step(dt)
 		}
-		if math.Abs(float64(pj.PathPosition()-4.0)) > 0.1 {
+		if !(math.Abs(float64(pj.PathPosition()-4.0)) <= 0.1) {
 			t.Fatalf("path drive settled at %v, want ~4.0", pj.PathPosition())
 		}
 		// At s = 4.0 (1 m along the second segment toward +Z), tangent is +Z.
@@ -459,7 +459,7 @@ func TestPathJointPolylineAndCurvePath3D(t *testing.T) {
 		for range 90 {
 			w.Step(dt)
 		}
-		if pos := pj.PathPosition(); pos > 4.58 {
+		if pos := pj.PathPosition(); !(pos <= 4.58) {
 			t.Fatalf("path limit exceeded: pos=%v, max=4.5", pos)
 		}
 
@@ -533,13 +533,13 @@ func TestSwingTwistJointDrivesAndMotors(t *testing.T) {
 		rotPos, peakPos := runDrive(targetQ)
 		rotNeg, peakNeg := runDrive(antipodalQ)
 
-		if errAng := rotPos.AngleTo(targetQ); errAng > 0.04 {
+		if errAng := rotPos.AngleTo(targetQ); !(errAng <= 0.04) {
 			t.Fatalf("SwingTwist orientation drive error = %v rad, want < 0.04", errAng)
 		}
-		if errAnti := rotPos.AngleTo(rotNeg); errAnti > 1e-4 {
+		if errAnti := rotPos.AngleTo(rotNeg); !(errAnti <= 1e-4) {
 			t.Fatalf("antipodal target quaternion diverged by %v rad", errAnti)
 		}
-		if peakPos > 15.5 || peakNeg > 15.5 {
+		if !(peakPos <= 15.5) || !(peakNeg <= 15.5) {
 			t.Fatalf("SwingTwist drive torque exceeded DriveMaxTorque=15: peakPos=%v, peakNeg=%v", peakPos, peakNeg)
 		}
 	})
@@ -574,10 +574,10 @@ func TestSwingTwistJointDrivesAndMotors(t *testing.T) {
 			w.Step(dt)
 			s1, s2 := st.SwingAngles()
 			tw := st.TwistAngle()
-			if s1 < -0.38 || s1 > 0.58 || s2 < -0.38 || s2 > 0.48 {
+			if s1 < -0.38 || !(s1 <= 0.58) || s2 < -0.38 || !(s2 <= 0.48) {
 				t.Fatalf("driven swing (%v, %v) violated asymmetric limits", s1, s2)
 			}
-			if tw < -0.43 || tw > 0.53 {
+			if tw < -0.43 || !(tw <= 0.53) {
 				t.Fatalf("driven twist %v violated twist limits [-0.35, 0.45]", tw)
 			}
 		}
@@ -607,7 +607,7 @@ func TestSwingTwistJointDrivesAndMotors(t *testing.T) {
 		for range 60 {
 			w.Step(dt)
 		}
-		if errV := rod.AngVel.Sub(st.MotorTargetVel).Len(); errV > 0.05 {
+		if errV := rod.AngVel.Sub(st.MotorTargetVel).Len(); !(errV <= 0.05) {
 			t.Fatalf("SwingTwist motor AngVel = %+v, want %+v", rod.AngVel, st.MotorTargetVel)
 		}
 	})
@@ -638,15 +638,13 @@ func TestSoftAndBouncyJointLimits(t *testing.T) {
 			minVel := float32(4.0)
 			for range 30 {
 				w.Step(dt)
-				if arm.AngVel.Y < minVel {
-					minVel = arm.AngVel.Y
-				}
+				minVel = min(minVel, arm.AngVel.Y)
 			}
 			return minVel
 		}
 		hardVel := runHinge(0)
 		bouncyVel := runHinge(0.85)
-		if bouncyVel > -2.0 || bouncyVel >= hardVel-1.5 {
+		if !(bouncyVel <= -2.0) || !(bouncyVel < hardVel-1.5) {
 			t.Fatalf("hinge bouncy limit did not rebound: hardVel=%v, bouncyVel=%v", hardVel, bouncyVel)
 		}
 
@@ -679,7 +677,7 @@ func TestSoftAndBouncyJointLimits(t *testing.T) {
 		for range 90 {
 			w.Step(dt)
 		}
-		if finalAng := h.Angle(); finalAng > 0.23 {
+		if finalAng := h.Angle(); !(finalAng <= 0.23) {
 			t.Fatalf("hinge soft limit did not rebound back to <= 0.2: finalAng=%v", finalAng)
 		}
 	})
@@ -700,15 +698,13 @@ func TestSoftAndBouncyJointLimits(t *testing.T) {
 			minVel := float32(5.0)
 			for range 30 {
 				w.Step(dt)
-				if b.Vel.X < minVel {
-					minVel = b.Vel.X
-				}
+				minVel = min(minVel, b.Vel.X)
 			}
 			return minVel
 		}
 		hardVel := runSlider(0)
 		bouncyVel := runSlider(0.85)
-		if bouncyVel > -3.0 || bouncyVel >= hardVel-2.0 {
+		if !(bouncyVel <= -3.0) || !(bouncyVel < hardVel-2.0) {
 			t.Fatalf("slider bouncy limit did not rebound: hardVel=%v, bouncyVel=%v", hardVel, bouncyVel)
 		}
 
@@ -737,7 +733,7 @@ func TestSoftAndBouncyJointLimits(t *testing.T) {
 		for range 90 {
 			w.Step(dt)
 		}
-		if tr := s.Translation(); tr > 0.23 {
+		if tr := s.Translation(); !(tr <= 0.23) {
 			t.Fatalf("slider soft limit did not rebound back: final=%v", tr)
 		}
 	})
@@ -757,15 +753,13 @@ func TestSoftAndBouncyJointLimits(t *testing.T) {
 			minVel := float32(5.0)
 			for range 30 {
 				w.Step(dt)
-				if rod.AngVel.X < minVel {
-					minVel = rod.AngVel.X
-				}
+				minVel = min(minVel, rod.AngVel.X)
 			}
 			return minVel
 		}
 		hardVel := runBall(0)
 		bouncyVel := runBall(0.85)
-		if bouncyVel > -2.0 || bouncyVel >= hardVel-1.5 {
+		if !(bouncyVel <= -2.0) || !(bouncyVel < hardVel-1.5) {
 			t.Fatalf("ball cone bouncy limit did not rebound: hardVel=%v, bouncyVel=%v", hardVel, bouncyVel)
 		}
 
@@ -784,9 +778,7 @@ func TestSoftAndBouncyJointLimits(t *testing.T) {
 			w.Step(dt)
 			wB := rod.Rot.RotateVec(physics3d.Vec3{Y: 1})
 			th := float32(math.Acos(math.Max(-1, math.Min(1, float64(wB.Y)))))
-			if th > maxTheta {
-				maxTheta = th
-			}
+			maxTheta = max(maxTheta, th)
 		}
 		if maxTheta <= 0.30 {
 			t.Fatalf("ball soft cone did not deform past ConeLimit=0.2: maxTheta=%v", maxTheta)
@@ -808,11 +800,9 @@ func TestSoftAndBouncyJointLimits(t *testing.T) {
 		minTwVel := float32(5.0)
 		for range 30 {
 			w.Step(dt)
-			if b.AngVel.Y < minTwVel {
-				minTwVel = b.AngVel.Y
-			}
+			minTwVel = min(minTwVel, b.AngVel.Y)
 		}
-		if minTwVel > -2.5 {
+		if !(minTwVel <= -2.5) {
 			t.Fatalf("SwingTwist bouncy twist limit did not rebound: minVel=%v", minTwVel)
 		}
 
@@ -839,14 +829,12 @@ func TestSoftAndBouncyJointLimits(t *testing.T) {
 			if x := six.LinearPosition().X; x > maxLin {
 				maxLin = x
 			}
-			if b2.AngVel.Y < minAngVel {
-				minAngVel = b2.AngVel.Y
-			}
+			minAngVel = min(minAngVel, b2.AngVel.Y)
 		}
 		if maxLin <= 0.35 {
 			t.Fatalf("SixDOF soft linear limit did not deform past 0.2: maxLin=%v", maxLin)
 		}
-		if minAngVel > -2.5 {
+		if !(minAngVel <= -2.5) {
 			t.Fatalf("SixDOF bouncy angular limit did not rebound: minAngVel=%v", minAngVel)
 		}
 	})
@@ -871,15 +859,13 @@ func TestSoftAndBouncyJointLimits(t *testing.T) {
 			for range 30 {
 				w.Step(dt)
 				lDot := -a.Vel.Y - b.Vel.Y
-				if lDot < minLDot {
-					minLDot = lDot
-				}
+				minLDot = min(minLDot, lDot)
 			}
 			return minLDot
 		}
 		hardLDot := runPulley(0)
 		bouncyLDot := runPulley(0.85)
-		if bouncyLDot > -3.5 || bouncyLDot >= hardLDot-3.0 {
+		if !(bouncyLDot <= -3.5) || !(bouncyLDot < hardLDot-3.0) {
 			t.Fatalf("pulley bouncy limit did not rebound length rate: hardLDot=%v, bouncyLDot=%v", hardLDot, bouncyLDot)
 		}
 
@@ -1089,7 +1075,7 @@ func TestGearAndRackMultiRevolutionUnwrapAndMidSpinRestore(t *testing.T) {
 		if gear.AngleA() < 3*2*math.Pi*0.85 {
 			t.Fatalf("expected > 3 turns on gear A, got AngleA=%v rad", gear.AngleA())
 		}
-		if math.Abs(float64(gear.PhaseError())) > 0.05 {
+		if !(math.Abs(float64(gear.PhaseError())) <= 0.05) {
 			t.Fatalf("gear multi-turn phase error = %v, want <= 0.05", gear.PhaseError())
 		}
 		snap := w.Save()
@@ -1140,7 +1126,7 @@ func TestGearAndRackMultiRevolutionUnwrapAndMidSpinRestore(t *testing.T) {
 		if rp.PinionAngle() < 3*2*math.Pi*0.85 {
 			t.Fatalf("expected > 3 turns on pinion, got PinionAngle=%v rad", rp.PinionAngle())
 		}
-		if math.Abs(float64(rp.PhaseError())) > 0.05 {
+		if !(math.Abs(float64(rp.PhaseError())) <= 0.05) {
 			t.Fatalf("rack-and-pinion multi-turn phase error = %v, want <= 0.05", rp.PhaseError())
 		}
 		snap := w.Save()
@@ -1201,7 +1187,7 @@ func TestPathJointCornerReverseOvershootDuplicatesAndNonFiniteQueries(t *testing
 					}
 				}
 				// Previously spiked to ~942 rad/s at sharp 90-deg corners; capped cleanly now.
-				if maxAngSpeed > 40.0 {
+				if !(maxAngSpeed <= 40.0) {
 					t.Fatalf("mode=%d speed=%v: angular speed spike = %v rad/s, want <= 40", mode, speed, maxAngSpeed)
 				}
 			}
@@ -1224,7 +1210,7 @@ func TestPathJointCornerReverseOvershootDuplicatesAndNonFiniteQueries(t *testing
 		pj.RotationMode = physics3d.PathRotationTangent
 		w.AddJoint(pj)
 		w.Step(dt)
-		if rider.AngVel.Len() > 1.0 {
+		if !(rider.AngVel.Len() <= 1.0) {
 			t.Fatalf("reverse travel away from corner got spurious AngVel=%v", rider.AngVel)
 		}
 	})
@@ -1251,20 +1237,20 @@ func TestPathJointCornerReverseOvershootDuplicatesAndNonFiniteQueries(t *testing
 				w.AddJoint(pj)
 
 				// Before stepping, Distance reports signed overshoot (< 0 or > 3).
-				if startX < 0 && pj.Distance() >= -0.5 {
+				if startX < 0 && !(pj.Distance() < -0.5) {
 					t.Fatalf("stiffness=%v startX=%v: expected negative Distance, got %v", stiffness, startX, pj.Distance())
 				}
-				if startX > 3 && pj.Distance() <= 3.5 {
+				if !(startX <= 3) && pj.Distance() <= 3.5 {
 					t.Fatalf("stiffness=%v startX=%v: expected Distance > 3.5, got %v", stiffness, startX, pj.Distance())
 				}
 
 				// Step 1: soft spring must accelerate an overshot rider inward toward [0, 3].
 				w.Step(dt)
-				if stiffness > 0 {
+				if !(stiffness <= 0) {
 					if startX < 0 && rider.Vel.X <= 0 {
 						t.Fatalf("stiffness=%v startX=%v: soft limit did not accelerate inward (+X), Vel.X=%v", stiffness, startX, rider.Vel.X)
 					}
-					if startX > 3 && rider.Vel.X >= 0 {
+					if !(startX <= 3) && !(rider.Vel.X < 0) {
 						t.Fatalf("stiffness=%v startX=%v: soft limit did not accelerate inward (-X), Vel.X=%v", stiffness, startX, rider.Vel.X)
 					}
 				}
@@ -1276,11 +1262,11 @@ func TestPathJointCornerReverseOvershootDuplicatesAndNonFiniteQueries(t *testing
 					if startX > 3 {
 						wantX = 3
 					}
-					if math.Abs(float64(rider.Pos.X-wantX)) > 0.08 {
+					if !(math.Abs(float64(rider.Pos.X-wantX)) <= 0.08) {
 						t.Fatalf("rigid startX=%v: rider stranded at X=%v, want near %v", startX, rider.Pos.X, wantX)
 					}
 				} else {
-					if rider.Pos.X < -0.05 || rider.Pos.X > 3.05 {
+					if rider.Pos.X < -0.05 || !(rider.Pos.X <= 3.05) {
 						t.Fatalf("soft startX=%v: rider remained outside [0, 3] at X=%v", startX, rider.Pos.X)
 					}
 				}
@@ -1312,10 +1298,10 @@ func TestPathJointCornerReverseOvershootDuplicatesAndNonFiniteQueries(t *testing
 				t.Fatalf("open query s=%v produced invalid point=%v tan=%v", s, p, tan)
 			}
 		}
-		if p := pj.PointAtDistance(negInf); p.Sub(physics3d.Vec3{X: 0}).Len() > 1e-4 {
+		if p := pj.PointAtDistance(negInf); !(p.Sub(physics3d.Vec3{X: 0}).Len() <= 1e-4) {
 			t.Fatalf("open PointAtDistance(-Inf) = %v, want start (0,0,0)", p)
 		}
-		if p := pj.PointAtDistance(posInf); p.Sub(physics3d.Vec3{X: 3, Z: 3}).Len() > 1e-4 {
+		if p := pj.PointAtDistance(posInf); !(p.Sub(physics3d.Vec3{X: 3, Z: 3}).Len() <= 1e-4) {
 			t.Fatalf("open PointAtDistance(+Inf) = %v, want end (3,0,3)", p)
 		}
 
@@ -1402,7 +1388,7 @@ func TestPulleyZeroLengthSheaveAndMinLengthLimits(t *testing.T) {
 				minSeen = cur
 			}
 		}
-		if minSeen >= 3.85 {
+		if !(minSeen < 3.85) {
 			t.Fatalf("pulley soft MinLength did not compress below 4.0: minSeen=%v", minSeen)
 		}
 		for range 90 {
@@ -1440,7 +1426,7 @@ func TestSwingTwistEdgeCasesSoftSwingAndLockedAxis(t *testing.T) {
 			errQ = physics3d.Quat{X: -errQ.X, Y: -errQ.Y, Z: -errQ.Z, W: -errQ.W}
 		}
 		_, angErr := errQ.ToAxisAngle()
-		if angErr > 0.05 {
+		if !(angErr <= 0.05) {
 			t.Fatalf("high-stiffness drive did not converge: angErr=%v rad", angErr)
 		}
 	})
@@ -1514,7 +1500,7 @@ func TestSwingTwistEdgeCasesSoftSwingAndLockedAxis(t *testing.T) {
 		}
 		hardW := runSwingBounce(0)
 		bouncyW := runSwingBounce(0.85)
-		if bouncyW > -2.5 || bouncyW >= hardW-2.0 {
+		if !(bouncyW <= -2.5) || !(bouncyW < hardW-2.0) {
 			t.Fatalf("SwingTwist bouncy swing cone failed: hardW=%v bouncyW=%v", hardW, bouncyW)
 		}
 
@@ -1540,15 +1526,13 @@ func TestSwingTwistEdgeCasesSoftSwingAndLockedAxis(t *testing.T) {
 		for range 30 {
 			w.Step(dt)
 			_, s2 := st.SwingAngles()
-			if s2 > peakS2 {
-				peakS2 = s2
-			}
+			peakS2 = max(peakS2, s2)
 		}
 		s1End, _ := st.SwingAngles()
 		if peakS2 <= 0.38 {
 			t.Fatalf("soft swing cone did not deform past 0.3: peakS2=%v", peakS2)
 		}
-		if math.Abs(float64(s1End)) > 0.03 {
+		if !(math.Abs(float64(s1End)) <= 0.03) {
 			t.Fatalf("locked swing axis 1 was not rigidly corrected when LimitStiffness > 0: s1End=%v", s1End)
 		}
 	})
@@ -1760,7 +1744,7 @@ func TestPathJointMotorStopsAtOpenEnd(t *testing.T) {
 		}
 		for i := range 120 {
 			w.Step(dt)
-			if i >= 30 && math.Abs(float64(rider.Pos.X-wantX)) > 0.005 {
+			if i >= 30 && !(math.Abs(float64(rider.Pos.X-wantX)) <= 0.005) {
 				t.Fatalf("speed=%v step %d: rider at X=%v, Distance=%v, want X within 0.005 of %v", speed, i, rider.Pos.X, pj.Distance(), wantX)
 			}
 		}

@@ -50,9 +50,7 @@ func TestDzhanibekovIntermediateAxisFlipVsTumblingBox(t *testing.T) {
 			w.Step(testStep60)
 			axisNow := normalizedQuat(body.Rot).RotateVec(initLocal)
 			align := float64(axisNow.Dot(spinAxisWorld))
-			if align < minAlign {
-				minAlign = align
-			}
+			minAlign = min(minAlign, align)
 			ke, lMag := energyAndMom()
 			if err := math.Abs(ke-ke0) / ke0; err > maxEnergyErr {
 				maxEnergyErr = err
@@ -66,13 +64,13 @@ func TestDzhanibekovIntermediateAxisFlipVsTumblingBox(t *testing.T) {
 
 	// 1. Plank spinning about its intermediate axis (+Y) with tiny perturbation flips 180°.
 	minAlign, keErr, lErr := runFreeSpin(plankShape, Vec3{X: 0.05, Y: 10, Z: 0}, 300)
-	if minAlign > -0.85 {
+	if !(minAlign <= -0.85) {
 		t.Fatalf("intermediate-axis plank did not flip: min alignment = %.4f, want < -0.85", minAlign)
 	}
-	if keErr > 1e-3 {
+	if !(keErr <= 1e-3) {
 		t.Fatalf("rotational kinetic energy drift = %.6f, want <= 1e-3", keErr)
 	}
-	if lErr > 1e-3 {
+	if !(lErr <= 1e-3) {
 		t.Fatalf("angular momentum magnitude drift = %.6f, want <= 1e-3", lErr)
 	}
 
@@ -147,18 +145,18 @@ func TestTenBoxTowerStands60SecondsWithoutShock(t *testing.T) {
 		if b.Pos != posAt5s[i] {
 			t.Fatalf("box %d drifted between 5 s and 60 s: %v -> %v", i, posAt5s[i], b.Pos)
 		}
-		if abs32(b.Pos.X) > 1e-4 || abs32(b.Pos.Z) > 1e-4 {
+		if !(abs32(b.Pos.X) <= 1e-4) || !(abs32(b.Pos.Z) <= 1e-4) {
 			t.Fatalf("box %d drifted laterally to (%v, %v)", i, b.Pos.X, b.Pos.Z)
 		}
 		below := floor
 		if i > 0 {
 			below = boxes[i-1]
 		}
-		if c := TestShapes(b.WorldShape(), below.WorldShape()); c.Hit && c.Depth > 0.005 {
+		if c := TestShapes(b.WorldShape(), below.WorldShape()); c.Hit && !(c.Depth <= 0.005) {
 			t.Fatalf("box %d residual penetration = %v m, want <= 5 mm", i, c.Depth)
 		}
 	}
-	if top := boxes[len(boxes)-1]; top.Pos.Y < 9.5-0.03 || top.Pos.Y > 9.5+0.001 {
+	if top := boxes[len(boxes)-1]; top.Pos.Y < 9.5-0.03 || !(top.Pos.Y <= 9.5+0.001) {
 		t.Fatalf("top box rests at y = %v, want within 0.03 below 9.5", top.Pos.Y)
 	}
 
@@ -192,7 +190,7 @@ func TestMultiPointManifoldsBoxHullAndCapsule(t *testing.T) {
 				t.Fatalf("duplicate featureID %#x in box-box manifold", p.featureID)
 			}
 			seenIDs[p.featureID] = true
-			if math.Abs(float64(p.depth-0.01)) > 1e-4 {
+			if !(math.Abs(float64(p.depth-0.01)) <= 1e-4) {
 				t.Fatalf("aligned box-box point depth = %v, want 0.01", p.depth)
 			}
 		}
@@ -284,7 +282,7 @@ func TestMultiPointManifoldsBoxHullAndCapsule(t *testing.T) {
 			t.Fatalf("horizontal capsule did not sleep: vel=%v ang=%v", capBody.Vel, capBody.AngVel)
 		}
 		axis := normalizedQuat(capBody.Rot).RotateVec(Vec3{X: 1})
-		if abs32(axis.Y) > 0.01 {
+		if !(abs32(axis.Y) <= 0.01) {
 			t.Fatalf("horizontal capsule tilted to axis %v, want flat", axis)
 		}
 	})
@@ -323,7 +321,7 @@ func TestMultiPointManifoldsBoxHullAndCapsule(t *testing.T) {
 		if b.Pos.X <= 0.2 {
 			t.Fatalf("box failed to slide under initial velocity: x=%v", b.Pos.X)
 		}
-		if abs32(b.Pos.Z) > 1e-4 {
+		if !(abs32(b.Pos.Z) <= 1e-4) {
 			t.Fatalf("symmetric sliding box drifted laterally to z=%v", b.Pos.Z)
 		}
 	})
@@ -344,17 +342,17 @@ func TestPerBodyInertiaAndCenterOfMassOverrides(t *testing.T) {
 	// Iz = m/3*(hx^2+hy^2) = 2*(4+0.25) = 8.5 -> invIz = 1/8.5
 	wantInv := Vec3{X: 1 / 0.625, Y: 1 / 8.125, Z: 1 / 8.5}
 	gotLocal := b.InvInertiaTensor
-	if abs32(gotLocal.XX-wantInv.X) > 1e-4 || abs32(gotLocal.YY-wantInv.Y) > 1e-4 || abs32(gotLocal.ZZ-wantInv.Z) > 1e-4 {
+	if !(abs32(gotLocal.XX-wantInv.X) <= 1e-4) || !(abs32(gotLocal.YY-wantInv.Y) <= 1e-4) || !(abs32(gotLocal.ZZ-wantInv.Z) <= 1e-4) {
 		t.Fatalf("box InvInertiaTensor = %+v, want diagonal %+v", gotLocal, wantInv)
 	}
-	if abs32(gotLocal.XY) > 1e-6 || abs32(gotLocal.XZ) > 1e-6 || abs32(gotLocal.YZ) > 1e-6 {
+	if !(abs32(gotLocal.XY) <= 1e-6) || !(abs32(gotLocal.XZ) <= 1e-6) || !(abs32(gotLocal.YZ) <= 1e-6) {
 		t.Fatalf("axis-aligned box has non-zero off-diagonal inertia: %+v", gotLocal)
 	}
 
 	// Rotate 90° around Y: local X becomes world -Z, so WorldInvInertiaTensor().ZZ == local XX.
 	b.Rot = QuatFromAxisAngle(Vec3{Y: 1}, float32(math.Pi/2))
 	wInv := b.WorldInvInertiaTensor()
-	if abs32(wInv.ZZ-wantInv.X) > 1e-4 || abs32(wInv.XX-wantInv.Z) > 1e-4 {
+	if !(abs32(wInv.ZZ-wantInv.X) <= 1e-4) || !(abs32(wInv.XX-wantInv.Z) <= 1e-4) {
 		t.Fatalf("rotated WorldInvInertiaTensor = %+v, want XX=%v ZZ=%v", wInv, wantInv.Z, wantInv.X)
 	}
 
@@ -365,14 +363,14 @@ func TestPerBodyInertiaAndCenterOfMassOverrides(t *testing.T) {
 	b.AngVel = Vec3{}
 	b.ApplyAngularImpulse(Vec3{X: 1})
 	wx := b.AngVel.X
-	if abs32(wz-wantInv.X) > 1e-4 || abs32(wx-wantInv.Z) > 1e-4 {
+	if !(abs32(wz-wantInv.X) <= 1e-4) || !(abs32(wx-wantInv.Z) <= 1e-4) {
 		t.Fatalf("anisotropic angular impulse response: wx=%v wz=%v, want %v %v", wx, wz, wantInv.Z, wantInv.X)
 	}
 
 	// 2. Per-body overrides: SetInertia, SetInertiaTensor, SetCenterOfMass.
 	b.Rot = QuatIdentity()
 	b.SetInertia(Vec3{X: 2, Y: 4, Z: 8})
-	if abs32(b.InvInertiaTensor.XX-0.5) > 1e-5 || abs32(b.InvInertiaTensor.YY-0.25) > 1e-5 || abs32(b.InvInertiaTensor.ZZ-0.125) > 1e-5 {
+	if !(abs32(b.InvInertiaTensor.XX-0.5) <= 1e-5) || !(abs32(b.InvInertiaTensor.YY-0.25) <= 1e-5) || !(abs32(b.InvInertiaTensor.ZZ-0.125) <= 1e-5) {
 		t.Fatalf("SetInertia produced %+v, want diag(0.5, 0.25, 0.125)", b.InvInertiaTensor)
 	}
 	b.SetCenterOfMass(Vec3{X: 1.5, Y: 0, Z: 0})
@@ -382,13 +380,13 @@ func TestPerBodyInertiaAndCenterOfMassOverrides(t *testing.T) {
 	// Impulse directly through custom COM imparts zero angular velocity.
 	b.Vel, b.AngVel = Vec3{}, Vec3{}
 	b.ApplyImpulseAtPoint(Vec3{Y: 6}, Vec3{X: 1.5})
-	if b.AngVel.Len() > 1e-5 {
+	if !(b.AngVel.Len() <= 1e-5) {
 		t.Fatalf("impulse through custom COM imparted AngVel = %v", b.AngVel)
 	}
 	// Impulse at body origin (offset -1.5 from COM) imparts torque (-1.5,0,0) x (0,6,0) = (0,0,-9) -> wz = -9 / 8 = -1.125.
 	b.Vel, b.AngVel = Vec3{}, Vec3{}
 	b.ApplyImpulseAtPoint(Vec3{Y: 6}, Vec3{})
-	if abs32(b.AngVel.Z-(-9.0/8.0)) > 1e-4 {
+	if !(abs32(b.AngVel.Z-(-9.0/8.0)) <= 1e-4) {
 		t.Fatalf("impulse at origin with custom COM gave AngVel.Z = %v, want -1.125", b.AngVel.Z)
 	}
 
@@ -398,7 +396,7 @@ func TestPerBodyInertiaAndCenterOfMassOverrides(t *testing.T) {
 	// Verify I * InvI == identity.
 	invCustom := b.InvInertiaTensor
 	prodX := customI.MulVec(Vec3{X: invCustom.XX, Y: invCustom.XY, Z: invCustom.XZ})
-	if prodX.Dist(Vec3{X: 1}) > 1e-4 {
+	if !(prodX.Dist(Vec3{X: 1}) <= 1e-4) {
 		t.Fatalf("I * InvI column 0 = %v, want (1,0,0)", prodX)
 	}
 
@@ -418,7 +416,7 @@ func TestPerBodyInertiaAndCenterOfMassOverrides(t *testing.T) {
 
 	// RecomputeMassProperties clears overrides and restores shape-derived values.
 	b.RecomputeMassProperties()
-	if b.CenterOfMass != (Vec3{}) || abs32(b.InvInertiaTensor.XX-wantInv.X) > 1e-4 {
+	if b.CenterOfMass != (Vec3{}) || !(abs32(b.InvInertiaTensor.XX-wantInv.X) <= 1e-4) {
 		t.Fatalf("RecomputeMassProperties did not restore defaults: com=%v inv=%+v", b.CenterOfMass, b.InvInertiaTensor)
 	}
 
@@ -486,7 +484,7 @@ func TestInertiaSettersRejectNonSPDAndSubnormalOverflow(t *testing.T) {
 		t.Fatalf("SetInertia(subnormal/neg/NaN) = tensor %+v scalar %v, want zero", b.InvInertiaTensor, b.InvInertia)
 	}
 	b.SetInertia(Vec3{X: 1e-40, Y: 4, Z: 0})
-	if !isFiniteSymMat3(b.InvInertiaTensor) || b.InvInertiaTensor.XX != 0 || math.Abs(float64(b.InvInertiaTensor.YY)-0.25) > 1e-6 || b.InvInertiaTensor.ZZ != 0 {
+	if !isFiniteSymMat3(b.InvInertiaTensor) || b.InvInertiaTensor.XX != 0 || !(math.Abs(float64(b.InvInertiaTensor.YY)-0.25) <= 1e-6) || b.InvInertiaTensor.ZZ != 0 {
 		t.Fatalf("SetInertia(mixed subnormal/valid/zero) = %+v, want {YY:0.25}", b.InvInertiaTensor)
 	}
 

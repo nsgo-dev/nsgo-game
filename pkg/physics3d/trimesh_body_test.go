@@ -186,7 +186,7 @@ func TestTriMeshKinematicPushesDynamicConvexBodies(t *testing.T) {
 			w.Step(dt)
 		}
 
-		if ball.Pos.Z >= -0.8 || ball.Vel.Z >= -0.5 {
+		if !(ball.Pos.Z < -0.8) || !(ball.Vel.Z < -0.5) {
 			t.Fatalf("rotating kinematic trimesh did not sweep ball toward -Z: Pos=%+v Vel=%+v", ball.Pos, ball.Vel)
 		}
 	})
@@ -262,7 +262,7 @@ func TestTriMeshDynamicConcaveBowlHoldsSphereDeterministically(t *testing.T) {
 			}
 
 			// Bowl rests stably on the Y=0 plane.
-			if bPos1.Y < -0.05 || bPos1.Y > 0.12 {
+			if bPos1.Y < -0.05 || !(bPos1.Y <= 0.12) {
 				t.Fatalf("bowl did not rest stably on plane: Pos=%+v Rot=%+v", bPos1, bRot1)
 			}
 
@@ -270,13 +270,13 @@ func TestTriMeshDynamicConcaveBowlHoldsSphereDeterministically(t *testing.T) {
 			// sphere radius 0.2 => center Y≈0.35; rim at Y≈0.7; inner radius 0.8).
 			rel := sPos1.Sub(bPos1)
 			horizDist := float32(math.Hypot(float64(rel.X), float64(rel.Z)))
-			if horizDist > 0.75 {
+			if !(horizDist <= 0.75) {
 				t.Fatalf("sphere escaped bowl horizontally: rel=%+v (dist=%v)", rel, horizDist)
 			}
-			if rel.Y < 0.25 || rel.Y > 0.55 {
+			if rel.Y < 0.25 || !(rel.Y <= 0.55) {
 				t.Fatalf("sphere not resting on bowl inner floor: rel=%+v (bowl=%+v, sphere=%+v)", rel, bPos1, sPos1)
 			}
-			if sVel1.Len() > 0.5 {
+			if !(sVel1.Len() <= 0.5) {
 				t.Fatalf("sphere did not settle inside bowl: Vel=%+v", sVel1)
 			}
 		})
@@ -300,10 +300,10 @@ func TestTriMeshVsTriMeshDynamicCollision(t *testing.T) {
 		w.Step(dt)
 	}
 
-	if lower.Pos.Y < 0.4 || lower.Pos.Y > 0.6 {
+	if lower.Pos.Y < 0.4 || !(lower.Pos.Y <= 0.6) {
 		t.Fatalf("lower trimesh box Y = %v, want ~0.5", lower.Pos.Y)
 	}
-	if upper.Pos.Y < 1.35 || upper.Pos.Y > 1.65 {
+	if upper.Pos.Y < 1.35 || !(upper.Pos.Y <= 1.65) {
 		t.Fatalf("upper trimesh box Y = %v, want resting atop lower (~1.5)", upper.Pos.Y)
 	}
 }
@@ -313,11 +313,11 @@ func TestTriMeshMassPropertiesAndExplicitInertia(t *testing.T) {
 	// Volume = 48.
 	// Ixx = m*(4^2 + 6^2)/12 = 52, Iyy = m*(2^2 + 6^2)/12 = 40, Izz = m*(2^2 + 4^2)/12 = 20.
 	boxMesh := makeBoxTriMesh(t, 1, 2, 3)
-	if math.Abs(float64(boxMesh.Volume()-48)) > 1e-3 {
+	if !(math.Abs(float64(boxMesh.Volume()-48)) <= 1e-3) {
 		t.Fatalf("boxMesh.Volume() = %v, want 48", boxMesh.Volume())
 	}
 	it := boxMesh.InertiaTensor(12)
-	if math.Abs(float64(it[0].X-52)) > 1e-2 || math.Abs(float64(it[1].Y-40)) > 1e-2 || math.Abs(float64(it[2].Z-20)) > 1e-2 {
+	if !(math.Abs(float64(it[0].X-52)) <= 1e-2) || !(math.Abs(float64(it[1].Y-40)) <= 1e-2) || !(math.Abs(float64(it[2].Z-20)) <= 1e-2) {
 		t.Fatalf("boxMesh.InertiaTensor(12) = %+v, want diag(52, 40, 20)", it)
 	}
 
@@ -342,9 +342,9 @@ func TestTriMeshMassPropertiesAndExplicitInertia(t *testing.T) {
 	w := physics3d.NewWorld()
 	b := w.AddBody(physics3d.NewDynamicBody(physics3d.TriMeshShape(boxMesh), physics3d.Vec3{}, 2))
 	b.SetInertia(physics3d.Vec3{X: 4, Y: 5, Z: 10})
-	if math.Abs(float64(b.InvInertiaTensor.XX-0.25)) > 1e-5 ||
-		math.Abs(float64(b.InvInertiaTensor.YY-0.2)) > 1e-5 ||
-		math.Abs(float64(b.InvInertiaTensor.ZZ-0.1)) > 1e-5 {
+	if !(math.Abs(float64(b.InvInertiaTensor.XX-0.25)) <= 1e-5) ||
+		!(math.Abs(float64(b.InvInertiaTensor.YY-0.2)) <= 1e-5) ||
+		!(math.Abs(float64(b.InvInertiaTensor.ZZ-0.1)) <= 1e-5) {
 		t.Fatalf("SetInertia InvInertiaTensor = %+v, want diag(0.25, 0.2, 0.1)", b.InvInertiaTensor)
 	}
 	// Invalid/non-positive inertia locks that axis safely without NaN.
@@ -490,14 +490,14 @@ func TestTriMeshReviewRegressions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewTriMesh(inside-out box) failed: %v", err)
 		}
-		if math.Abs(float64(inward.Volume()-outward.Volume())) > 1e-3 {
+		if !(math.Abs(float64(inward.Volume()-outward.Volume())) <= 1e-3) {
 			t.Fatalf("inside-out Volume() = %v, want %v", inward.Volume(), outward.Volume())
 		}
 		itOut := outward.InertiaTensor(12)
 		itIn := inward.InertiaTensor(12)
-		if math.Abs(float64(itIn[0].X-itOut[0].X)) > 1e-2 ||
-			math.Abs(float64(itIn[1].Y-itOut[1].Y)) > 1e-2 ||
-			math.Abs(float64(itIn[2].Z-itOut[2].Z)) > 1e-2 {
+		if !(math.Abs(float64(itIn[0].X-itOut[0].X)) <= 1e-2) ||
+			!(math.Abs(float64(itIn[1].Y-itOut[1].Y)) <= 1e-2) ||
+			!(math.Abs(float64(itIn[2].Z-itOut[2].Z)) <= 1e-2) {
 			t.Fatalf("inside-out InertiaTensor = %+v, want %+v", itIn, itOut)
 		}
 
@@ -512,7 +512,7 @@ func TestTriMeshReviewRegressions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewTriMesh(non-welded box) failed: %v", err)
 		}
-		if math.Abs(float64(flatBox.Volume()-outward.Volume())) > 1e-3 {
+		if !(math.Abs(float64(flatBox.Volume()-outward.Volume())) <= 1e-3) {
 			t.Fatalf("non-welded box Volume() = %v, want %v", flatBox.Volume(), outward.Volume())
 		}
 	})
@@ -534,7 +534,7 @@ func TestTriMeshReviewRegressions(t *testing.T) {
 		for range 150 {
 			w1.Step(time.Second / 60)
 		}
-		if b1.Pos.Y < 0.4 || b1.Pos.Y > 0.65 {
+		if b1.Pos.Y < 0.4 || !(b1.Pos.Y <= 0.65) {
 			t.Fatalf("tilted trimesh on static trimesh floor Y = %v, want ~0.5", b1.Pos.Y)
 		}
 
@@ -549,7 +549,7 @@ func TestTriMeshReviewRegressions(t *testing.T) {
 		for range 150 {
 			w2.Step(time.Second / 60)
 		}
-		if b2.Pos.Y < 0.4 || b2.Pos.Y > 0.65 {
+		if b2.Pos.Y < 0.4 || !(b2.Pos.Y <= 0.65) {
 			t.Fatalf("tilted trimesh on flat heightfield Y = %v, want ~0.5", b2.Pos.Y)
 		}
 	})
@@ -601,9 +601,7 @@ func TestTriMeshReviewRegressions(t *testing.T) {
 		for range 60 {
 			w.Step(time.Second / 60)
 			for _, ev := range w.ContactEvents() {
-				if ev.NormalImpulse > maxImpulse {
-					maxImpulse = ev.NormalImpulse
-				}
+				maxImpulse = max(maxImpulse, ev.NormalImpulse)
 			}
 		}
 		if maxImpulse <= 0 {

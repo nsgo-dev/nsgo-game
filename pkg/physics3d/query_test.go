@@ -149,7 +149,7 @@ func TestShapeCastAllConvexAndTaperedAgainstAllTargets(t *testing.T) {
 				if hit.Body != body {
 					t.Fatalf("hit.Body = %v, want %v", hit.Body, body)
 				}
-				if hit.T <= 0 || hit.T >= 1 {
+				if hit.T <= 0 || !(hit.T < 1) {
 					t.Fatalf("hit.T = %v, want in (0, 1)", hit.T)
 				}
 				if !scNear32(hit.Distance, hit.T*12, 1e-3) {
@@ -160,7 +160,7 @@ func TestShapeCastAllConvexAndTaperedAgainstAllTargets(t *testing.T) {
 					t.Fatalf("hit.Normal not unit length: %v (len=%v)", hit.Normal, nLen)
 				}
 				// Normal must point from target back toward moving (-X direction).
-				if hit.Normal.Dot(delta) >= 0 {
+				if !(hit.Normal.Dot(delta) < 0) {
 					t.Fatalf("hit.Normal %v does not oppose delta %v", hit.Normal, delta)
 				}
 				// Just before TOI must NOT overlap; slightly past TOI MUST overlap.
@@ -352,7 +352,7 @@ func TestWorldTestMotionNonMutatingAndRecovery(t *testing.T) {
 	if !scNear32(res.UnsafeFraction, 0.45, 2e-3) {
 		t.Fatalf("UnsafeFraction = %v, want 0.45", res.UnsafeFraction)
 	}
-	if !scNear32(res.SafeFraction, 0.445, 2e-3) || res.SafeFraction > res.UnsafeFraction {
+	if !scNear32(res.SafeFraction, 0.445, 2e-3) || !(res.SafeFraction <= res.UnsafeFraction) {
 		t.Fatalf("SafeFraction = %v, want ~0.445 <= %v", res.SafeFraction, res.UnsafeFraction)
 	}
 	if !scNearVec3(res.Travel, physics3d.Vec3{X: 10 * res.SafeFraction}, 1e-4) ||
@@ -385,7 +385,7 @@ func TestWorldTestMotionNonMutatingAndRecovery(t *testing.T) {
 	if resRec.Hit || !resRec.Recovered || resRec.SafeFraction != 1 || resRec.UnsafeFraction != 1 {
 		t.Fatalf("embedded recovery away = %+v, want Hit=false Recovered=true Safe=1", resRec)
 	}
-	if resRec.Recovery.X >= -0.25 {
+	if !(resRec.Recovery.X < -0.25) {
 		t.Fatalf("Recovery = %v, want X <= -0.25", resRec.Recovery)
 	}
 	if c := physics3d.TestShapes(cyl.Translated(embStart.Add(resRec.Recovery)), wall.WorldShape()); c.Hit {
@@ -571,7 +571,7 @@ func TestTriMeshClosestPointMatchesBruteForce(t *testing.T) {
 	}
 	mid := tri0.Centroid()
 	got, ok = tm.ClosestPoint(mid, 1e-4)
-	if !ok || got.Distance > 1e-5 || !scNearVec3(got.Point, mid, 1e-4) {
+	if !ok || !(got.Distance <= 1e-5) || !scNearVec3(got.Point, mid, 1e-4) {
 		t.Fatalf("on-triangle centroid: got=(%+v, %v)", got, ok)
 	}
 }
@@ -1142,10 +1142,10 @@ func TestShapeCastTouchingAtZeroShortDelta(t *testing.T) {
 				if !ok {
 					t.Fatalf("short touching inward sweep missed")
 				}
-				if h.T > 1e-3 {
+				if !(h.T <= 1e-3) {
 					t.Fatalf("T = %v, want ~0", h.T)
 				}
-				if h.Normal.X > -0.9 {
+				if !(h.Normal.X <= -0.9) {
 					t.Fatalf("Normal = %v, want (-1,0,0)", h.Normal)
 				}
 				// Short outward sweep separating from the touching surface must NOT hit.
@@ -1232,7 +1232,7 @@ func TestWorldTestMotionReviewRegressions(t *testing.T) {
 		if !scNear32(res.UnsafeFraction, 0.6, 5e-3) {
 			t.Fatalf("UnsafeFraction = %v, want ~0.6", res.UnsafeFraction)
 		}
-		if res.SafeFraction > res.UnsafeFraction || res.SafeFraction < 0.55 {
+		if !(res.SafeFraction <= res.UnsafeFraction) || res.SafeFraction < 0.55 {
 			t.Fatalf("SafeFraction = %v, UnsafeFraction = %v", res.SafeFraction, res.UnsafeFraction)
 		}
 	})

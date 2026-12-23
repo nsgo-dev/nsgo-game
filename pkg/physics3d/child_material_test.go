@@ -52,16 +52,16 @@ func TestCompoundChildMaterialFriction(t *testing.T) {
 
 	// Without child materials both halves use the floor body's friction, so the crate stops on the left half.
 	_, _, endX, endVX := slideCrate(t, func(w *physics3d.World) { w.AddBody(twoPartFloor(nil, nil)) })
-	if endX > -2 || !approx(endVX, 0, 0.05) {
+	if !(endX <= -2) || !approx(endVX, 0, 0.05) {
 		t.Fatalf("crate on a plain floor ends at x %v moving %v, want it stopped on the left half", endX, endVX)
 	}
 
 	// On ice the crate keeps its speed, then stops shortly after reaching the gravel.
 	midX, midVX, endX, endVX := slideCrate(t, func(w *physics3d.World) { w.AddBody(twoPartFloor(ice, gravel)) })
-	if midX > -2 || midVX < 3.9 {
+	if !(midX <= -2) || midVX < 3.9 {
 		t.Fatalf("crate on ice is at x %v moving %v after 0.5 s, want it still on the ice at about 4 m/s", midX, midVX)
 	}
-	if endX < 0.3 || endX > 3 || !approx(endVX, 0, 0.05) {
+	if endX < 0.3 || !(endX <= 3) || !approx(endVX, 0, 0.05) {
 		t.Fatalf("crate ends at x %v moving %v, want it stopped on the gravel near the seam", endX, endVX)
 	}
 
@@ -135,7 +135,7 @@ func TestCompoundChildMaterialRestitutionOnFastImpact(t *testing.T) {
 		}
 		return b.Vel.Y
 	}
-	if vy := drop(nil); vy > 1 {
+	if vy := drop(nil); !(vy <= 1) {
 		t.Fatalf("ball dropped on a plain floor moves up at %v, want no bounce", vy)
 	}
 	if vy := drop(&physics3d.PhysicsMaterial{Friction: 0.5, Restitution: 0.9}); vy < 20 {
@@ -166,14 +166,14 @@ func TestNewTriMeshColliderWithMaterials(t *testing.T) {
 	}
 
 	_, _, endX, _ := slideCrate(t, func(w *physics3d.World) { w.AddTriMesh(twoPartTriMesh(nil, nil)) })
-	if endX > -2 {
+	if !(endX <= -2) {
 		t.Fatalf("crate on a plain mesh ends at x %v, want it stopped on the left half", endX)
 	}
 	midX, midVX, endX, endVX := slideCrate(t, func(w *physics3d.World) { w.AddTriMesh(twoPartTriMesh(ice, gravel)) })
-	if midX > -2 || midVX < 3.9 {
+	if !(midX <= -2) || midVX < 3.9 {
 		t.Fatalf("crate on icy triangles is at x %v moving %v after 0.5 s, want about 4 m/s", midX, midVX)
 	}
-	if endX < 0.3 || endX > 3 || !approx(endVX, 0, 0.05) {
+	if endX < 0.3 || !(endX <= 3) || !approx(endVX, 0, 0.05) {
 		t.Fatalf("crate ends at x %v moving %v, want it stopped on the gravel triangles", endX, endVX)
 	}
 

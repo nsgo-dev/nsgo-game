@@ -70,7 +70,7 @@ func TestAeroSurfaceFlagKeepsMovingWhereConstantWindSettles(t *testing.T) {
 	a := flutter(7)
 	moving := meanSpeed(a, 10*time.Second)
 	t.Logf("mean speed over 9-10 s: constant acceleration %.4f m/s, aerodynamic %.4f m/s", settled, moving)
-	if settled > 0.02 {
+	if !(settled <= 0.02) {
 		t.Fatalf("constant-acceleration flag mean speed %.4f m/s after 10 s, want it settled", settled)
 	}
 	if moving < 0.2 {
@@ -165,10 +165,10 @@ func TestAeroSurfaceEdgeOnGetsLessForceThanFacing(t *testing.T) {
 	t.Logf("momentum after one step: facing %+v, tilted %+v, edge-on %+v", facing, tilted, edgeOn)
 	// ½·ρ·Cd·A·|v|² over 1/60 s for A = 0.125 m², |v| = 6, less the few percent the triangle loses as it speeds up with the air.
 	want := 0.5 * physics3d.AirDensity * 1.2 * 0.125 * 36 / 60
-	if math.Abs(float64(facing.Z)-want) > 0.05*want {
+	if !(math.Abs(float64(facing.Z)-want) <= 0.05*want) {
 		t.Fatalf("facing triangle momentum Z = %v, want about %v", facing.Z, want)
 	}
-	if edgeOn.Len() > 1e-6 {
+	if !(edgeOn.Len() <= 1e-6) {
 		t.Fatalf("edge-on triangle momentum = %+v, want none", edgeOn)
 	}
 	if !(tilted.Len() > edgeOn.Len() && tilted.Len() < facing.Len()) {
@@ -179,14 +179,14 @@ func TestAeroSurfaceEdgeOnGetsLessForceThanFacing(t *testing.T) {
 		t.Fatalf("tilted drag %+v, want along the downwind normal", tilted)
 	}
 	lifted := aeroTriangleImpulse(t, physics3d.Vec3{X: 1, Z: 1}.Norm(), physics3d.AeroSurface{Wind: physics3d.Vec3{Z: 6}, Lift: 1})
-	if lifted.X <= 0 || math.Abs(float64(lifted.Z)) > 0.02*float64(lifted.X) {
+	if lifted.X <= 0 || !(math.Abs(float64(lifted.Z)) <= 0.02*float64(lifted.X)) {
 		t.Fatalf("lift on a 45° plate = %+v, want purely across the flow (+X)", lifted)
 	}
 
 	// Without drag or lift, Wind is a plain acceleration that ignores orientation.
 	accelFacing := aeroTriangleImpulse(t, physics3d.Vec3{Z: 1}, physics3d.AeroSurface{Wind: physics3d.Vec3{Z: 6}})
 	accelEdge := aeroTriangleImpulse(t, physics3d.Vec3{X: 1}, physics3d.AeroSurface{Wind: physics3d.Vec3{Z: 6}})
-	if accelFacing != accelEdge || math.Abs(float64(accelFacing.Z)-0.3*6.0/60) > 1e-5 {
+	if accelFacing != accelEdge || !(math.Abs(float64(accelFacing.Z)-0.3*6.0/60) <= 1e-5) {
 		t.Fatalf("acceleration wind momentum facing %+v edge-on %+v, want both 0.3 kg × 6 m/s² × 1/60 s along Z", accelFacing, accelEdge)
 	}
 }
@@ -199,7 +199,7 @@ func TestAeroSurfaceDragCapKeepsVeryLightClothStable(t *testing.T) {
 		sw.Step(time.Second / 60)
 	}
 	for i, p := range sw.Particles {
-		if !isFiniteVec3(p.Pos) || p.Vel.Len() > 200 {
+		if !isFiniteVec3(p.Pos) || !(p.Vel.Len() <= 200) {
 			t.Fatalf("particle %d blew up: %+v", i, p)
 		}
 	}

@@ -197,19 +197,19 @@ func TestHeightfieldHolesRigidBodyCharacterAndSoftBodyFallThrough(t *testing.T) 
 		sw.Step(dt)
 	}
 
-	if ballHole.Pos.Y > 0.0 {
+	if !(ballHole.Pos.Y <= 0.0) {
 		t.Fatalf("dynamic body over carved hole did not fall through: Y=%v", ballHole.Pos.Y)
 	}
 	if !approx(ballSolid.Pos.Y, 5.4, 0.08) {
 		t.Fatalf("dynamic body on solid terrain settled at Y=%v, want ~5.4", ballSolid.Pos.Y)
 	}
-	if ccHole.Pos.Y > 0.0 || ccHole.Grounded {
+	if !(ccHole.Pos.Y <= 0.0) || ccHole.Grounded {
 		t.Fatalf("CharacterController over carved hole did not fall through: Y=%v grounded=%v", ccHole.Pos.Y, ccHole.Grounded)
 	}
 	if !ccSolid.Grounded || !approx(ccSolid.Pos.Y, 5.0, 0.08) {
 		t.Fatalf("CharacterController on solid terrain: Y=%v grounded=%v, want ~5.0 grounded", ccSolid.Pos.Y, ccSolid.Grounded)
 	}
-	if sw.Particles[pHole].Pos.Y > 0.0 {
+	if !(sw.Particles[pHole].Pos.Y <= 0.0) {
 		t.Fatalf("soft-body particle over carved hole did not fall through: Y=%v", sw.Particles[pHole].Pos.Y)
 	}
 	if sw.Particles[pSolid].Pos.Y < 4.9 {
@@ -371,7 +371,7 @@ func TestHeightfieldUpdateRegionBoundsWakeAndCrater(t *testing.T) {
 	for range 120 {
 		w.Step(dt)
 	}
-	if boxHole.Pos.Y > 0.0 {
+	if !(boxHole.Pos.Y <= 0.0) {
 		t.Fatalf("woken body did not fall through carved hole: Y=%v", boxHole.Pos.Y)
 	}
 	if !boxFar.Sleeping {
@@ -428,7 +428,7 @@ func TestHeightfieldUpdateRegionBoundsWakeAndCrater(t *testing.T) {
 	if err := hf.UpdateRegionData(3, 3, 5, 5, lower, nil); err != nil {
 		t.Fatalf("UpdateRegionData lower plateau: %v", err)
 	}
-	if hf.Bounds.Max().Y > 5.1 {
+	if !(hf.Bounds.Max().Y <= 5.1) {
 		t.Fatalf("Bounds.Max().Y = %v after lowering peak, want ~5.01", hf.Bounds.Max().Y)
 	}
 
@@ -531,14 +531,14 @@ func TestHeightfieldUpdateRegionLowerPlateauToCraterWakesSleepingBody(t *testing
 	if !boxFar.Sleeping {
 		t.Fatal("UpdateRegion woke distant sleeping body outside crater")
 	}
-	if hf.Bounds.Min().Y > 2.05 {
+	if !(hf.Bounds.Min().Y <= 2.05) {
 		t.Fatalf("Bounds.Min().Y = %v after carving crater to Y=2.0, want <= 2.0", hf.Bounds.Min().Y)
 	}
 
 	for range 120 {
 		w.Step(dt)
 	}
-	if boxCrater.Pos.Y > 3.0 {
+	if !(boxCrater.Pos.Y <= 3.0) {
 		t.Fatalf("woken body did not drop into lowered crater: Y=%v, want ~2.4", boxCrater.Pos.Y)
 	}
 }

@@ -69,7 +69,7 @@ func TestConvexRocksAndBarrelsSettleAndSleepOnHeightfield(t *testing.T) {
 	}
 	for i, b := range rocks {
 		ground, _ := hf.HeightAt(b.Pos.X, b.Pos.Z)
-		if !b.Sleeping || b.Pos.Y < ground-0.05 || b.Pos.Y > 2 {
+		if !b.Sleeping || b.Pos.Y < ground-0.05 || !(b.Pos.Y <= 2) {
 			t.Errorf("rock %d at %v (ground %v) sleeping=%v after %d steps", i, b.Pos, ground, b.Sleeping, steps)
 		}
 	}
@@ -111,14 +111,14 @@ func TestBarrelRollsOnItsSide(t *testing.T) {
 				w.Step(step60)
 			}
 			axis := barrel.Rot.RotateVec(v3{Z: 1})
-			if math.Abs(float64(axis.Y)) > 0.02 || !near(barrel.Pos.Y, r, 0.01) || math.Abs(float64(barrel.Pos.Z)) > 0.05 {
+			if !(math.Abs(float64(axis.Y)) <= 0.02) || !near(barrel.Pos.Y, r, 0.01) || !(math.Abs(float64(barrel.Pos.Z)) <= 0.05) {
 				t.Fatalf("barrel left its side: pos %v axis %v", barrel.Pos, axis)
 			}
 			if barrel.Pos.X < -1.5 {
 				t.Fatalf("barrel only reached x %v", barrel.Pos.X)
 			}
 			// Rolling without slipping: the bottom of the barrel is at rest, so ω_z·r = -v_x.
-			if spin := -barrel.AngVel.Z * r; barrel.Vel.X < 0.5 || math.Abs(float64(spin-barrel.Vel.X)) > 0.05*float64(barrel.Vel.X) {
+			if spin := -barrel.AngVel.Z * r; barrel.Vel.X < 0.5 || !(math.Abs(float64(spin-barrel.Vel.X)) <= 0.05*float64(barrel.Vel.X)) {
 				t.Fatalf("barrel slides instead of rolling: vel %v, angvel %v", barrel.Vel, barrel.AngVel)
 			}
 		})
@@ -287,7 +287,7 @@ func TestCharacterControllerAgainstConvexBodies(t *testing.T) {
 	runLoop(t, 60, 3*time.Second, func(dt time.Duration) {
 		cc.Move(w, v3{X: 2}, dt)
 	})
-	if cc.Pos.X < 2.1 || cc.Pos.X > 2.21 || !near(cc.Pos.Y, 0, 0.02) || !cc.Grounded {
+	if cc.Pos.X < 2.1 || !(cc.Pos.X <= 2.21) || !near(cc.Pos.Y, 0, 0.02) || !cc.Grounded {
 		t.Fatalf("walking into a pillar: pos %v grounded %v, want stopped at x 2.2 on the floor", cc.Pos, cc.Grounded)
 	}
 

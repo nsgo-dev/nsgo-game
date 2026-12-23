@@ -28,7 +28,7 @@ func slideDistance(t *testing.T, floorFriction, boxFriction float32, boxCombine 
 	for range 600 {
 		w.Step(surfaceStep)
 	}
-	if v := b.Vel.Len(); v > 0.05 {
+	if v := b.Vel.Len(); !(v <= 0.05) {
 		t.Fatalf("box still moving at %v m/s after 10 s", v)
 	}
 	return b.Pos.X
@@ -43,14 +43,14 @@ func TestFrictionCombineModes(t *testing.T) {
 	maxDist := slideDistance(t, 1.0, 0.1, physics3d.CombineMax)
 
 	// min slides with the smaller coefficient, 0.1.
-	if w := want(0.1); math.Abs(float64(minDist-w)) > 0.15*float64(w) {
+	if w := want(0.1); !(math.Abs(float64(minDist-w)) <= 0.15*float64(w)) {
 		t.Fatalf("frictionCombine min slid %v m, want about %v m (mu 0.1)", minDist, w)
 	}
 	// The default geometric mean is sqrt(0.1) ~ 0.316.
-	if w := want(math.Sqrt(0.1)); math.Abs(float64(defaultDist-w)) > 0.15*float64(w) {
+	if w := want(math.Sqrt(0.1)); !(math.Abs(float64(defaultDist-w)) <= 0.15*float64(w)) {
 		t.Fatalf("default combine slid %v m, want about %v m (mu sqrt(0.1))", defaultDist, w)
 	}
-	if w := want(1.0); math.Abs(float64(maxDist-w)) > 0.2*float64(w) {
+	if w := want(1.0); !(math.Abs(float64(maxDist-w)) <= 0.2*float64(w)) {
 		t.Fatalf("frictionCombine max slid %v m, want about %v m (mu 1)", maxDist, w)
 	}
 }
@@ -70,7 +70,7 @@ func TestFrictionCombinePriorityAndMaterial(t *testing.T) {
 	for range 600 {
 		w.Step(surfaceStep)
 	}
-	if want := float32(16 / (2 * 0.1 * 9.81)); math.Abs(float64(b.Pos.X-want)) > 0.15*float64(want) {
+	if want := float32(16 / (2 * 0.1 * 9.81)); !(math.Abs(float64(b.Pos.X-want)) <= 0.15*float64(want)) {
 		t.Fatalf("min over average slid %v m, want about %v m", b.Pos.X, want)
 	}
 }
@@ -99,7 +99,7 @@ func TestRestitutionCombineMin(t *testing.T) {
 	}
 	high := bounce(physics3d.CombineDefault)
 	low := bounce(physics3d.CombineMin)
-	if high < 3 || low > 1 {
+	if high < 3 || !(low <= 1) {
 		t.Fatalf("rebound peak default (max) = %v, min = %v; want a high bounce and almost none", high, low)
 	}
 }
@@ -128,7 +128,7 @@ func restOnTiltedGravity(friction, staticFriction float32, step time.Duration) f
 func TestStaticFrictionHoldsBelowItsLimit(t *testing.T) {
 	// tan(25 deg) ~ 0.47 lies between the dynamic coefficient 0.3 and the static 0.6.
 	for _, step := range []time.Duration{time.Second / 120, surfaceStep, time.Second / 30} {
-		if moved := restOnTiltedGravity(0.3, 0.6, step); math.Abs(float64(moved)) > 0.01 {
+		if moved := restOnTiltedGravity(0.3, 0.6, step); !(math.Abs(float64(moved)) <= 0.01) {
 			t.Fatalf("box with static friction 0.6 slid %v m on a 25 degree slope with %v steps, want it held", moved, step)
 		}
 	}
@@ -136,7 +136,7 @@ func TestStaticFrictionHoldsBelowItsLimit(t *testing.T) {
 		t.Fatalf("box with friction 0.3 and no static friction slid %v m on a 25 degree slope, want it to slide", moved)
 	}
 	// Once the slope beats static friction the box slides with the dynamic coefficient: compare with a box whose single coefficient is 0.3.
-	if steep, plain := restOnTiltedGravity(0.3, 0.4, surfaceStep), restOnTiltedGravity(0.3, 0, surfaceStep); math.Abs(float64(steep-plain)) > 0.05*float64(plain) {
+	if steep, plain := restOnTiltedGravity(0.3, 0.4, surfaceStep), restOnTiltedGravity(0.3, 0, surfaceStep); !(math.Abs(float64(steep-plain)) <= 0.05*float64(plain)) {
 		t.Fatalf("box past its static limit slid %v m, want about the %v m of dynamic friction alone", steep, plain)
 	}
 }
@@ -174,7 +174,7 @@ func TestIgnoreStaticCollision(t *testing.T) {
 	for range 60 {
 		w.Step(surfaceStep)
 	}
-	if box.Pos.Y > -1 {
+	if !(box.Pos.Y <= -1) {
 		t.Fatalf("box ignoring the floor mesh stopped at y=%v, want it to fall through", box.Pos.Y)
 	}
 
@@ -184,7 +184,7 @@ func TestIgnoreStaticCollision(t *testing.T) {
 	for range 120 {
 		w.Step(surfaceStep)
 	}
-	if box.Pos.Y < 0.4 || box.Pos.Y > 0.6 {
+	if box.Pos.Y < 0.4 || !(box.Pos.Y <= 0.6) {
 		t.Fatalf("box allowed to hit the floor mesh rests at y=%v, want 0.5", box.Pos.Y)
 	}
 
@@ -292,7 +292,7 @@ func TestTriangleMaterialCombineMode(t *testing.T) {
 	for range 600 {
 		w.Step(surfaceStep)
 	}
-	if want := float32(16 / (2 * 0.1 * 9.81)); math.Abs(float64(b.Pos.X-want)) > 0.15*float64(want) {
+	if want := float32(16 / (2 * 0.1 * 9.81)); !(math.Abs(float64(b.Pos.X-want)) <= 0.15*float64(want)) {
 		t.Fatalf("box on a min-combine triangle material slid %v m, want about %v m", b.Pos.X, want)
 	}
 }

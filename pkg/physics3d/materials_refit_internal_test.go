@@ -102,7 +102,7 @@ func TestTriMeshRefitPreservesTopologyAndZeroAllocs(t *testing.T) {
 				tb := tm.Triangles[tm.triOrder[n.firstTri+k]].Bounds()
 				tMin, tMax := tb.Min(), tb.Max()
 				if tMin.X < nMin.X-1e-5 || tMin.Y < nMin.Y-1e-5 || tMin.Z < nMin.Z-1e-5 ||
-					tMax.X > nMax.X+1e-5 || tMax.Y > nMax.Y+1e-5 || tMax.Z > nMax.Z+1e-5 {
+					!(tMax.X <= nMax.X+1e-5) || !(tMax.Y <= nMax.Y+1e-5) || !(tMax.Z <= nMax.Z+1e-5) {
 					t.Fatalf("leaf[%d] bounds [%v,%v] do not contain tri bounds [%v,%v]", i, nMin, nMax, tMin, tMax)
 				}
 			}
@@ -111,7 +111,7 @@ func TestTriMeshRefitPreservesTopologyAndZeroAllocs(t *testing.T) {
 				cb := tm.nodes[childIdx].bounds
 				cMin, cMax := cb.Min(), cb.Max()
 				if cMin.X < nMin.X-1e-5 || cMin.Y < nMin.Y-1e-5 || cMin.Z < nMin.Z-1e-5 ||
-					cMax.X > nMax.X+1e-5 || cMax.Y > nMax.Y+1e-5 || cMax.Z > nMax.Z+1e-5 {
+					!(cMax.X <= nMax.X+1e-5) || !(cMax.Y <= nMax.Y+1e-5) || !(cMax.Z <= nMax.Z+1e-5) {
 					t.Fatalf("node[%d] bounds [%v,%v] do not contain child[%d] [%v,%v]", i, nMin, nMax, childIdx, cMin, cMax)
 				}
 			}

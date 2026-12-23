@@ -92,12 +92,10 @@ func TestJointChainsDefaultSettings(t *testing.T) {
 			for step := 0; step < 600; step++ {
 				w.Step(time.Second / 60)
 				stretch := float32(math.Abs(float64(measure()-rest))) / rest
-				if stretch > maxStretch {
-					maxStretch = stretch
-				}
+				maxStretch = max(maxStretch, stretch)
 			}
 			length := measure()
-			if stretch := float32(math.Abs(float64(length-rest))) / rest; stretch >= tc.tolerance || maxStretch >= tc.tolerance {
+			if stretch := float32(math.Abs(float64(length-rest))) / rest; !(stretch < tc.tolerance) || !(maxStretch < tc.tolerance) {
 				t.Fatalf("chain length = %.5f, rest = %.2f, final stretch = %.3f%%, max stretch = %.3f%% (want < %.1f%%)", length, rest, stretch*100, maxStretch*100, tc.tolerance*100)
 			}
 		})
@@ -140,7 +138,7 @@ func TestRagdollDroppedOnSlopeKeepsJoints(t *testing.T) {
 	for step := range 300 {
 		w.Step(time.Second / 60)
 		for i, joint := range ragdoll.Joints {
-			if separation := jointAnchorDistance3D(joint); separation > 0.01 {
+			if separation := jointAnchorDistance3D(joint); !(separation <= 0.01) {
 				t.Fatalf("step %d joint %d separation = %.5f m (want <= 0.01)", step, i, separation)
 			}
 		}
@@ -159,7 +157,7 @@ func TestJointReactionForgetsEarlierSubstepPeaks(t *testing.T) {
 		w.Step(time.Second / 60)
 	}
 	rest := joint.ReactionForce().Len()
-	if math.Abs(float64(rest)-9.81) > 1 {
+	if !(math.Abs(float64(rest)-9.81) <= 1) {
 		t.Fatalf("resting ReactionForce = %.3f N, want ~9.81 N", rest)
 	}
 
@@ -176,7 +174,7 @@ func TestJointReactionForgetsEarlierSubstepPeaks(t *testing.T) {
 	for range 30 {
 		w.Step(time.Second / 60)
 	}
-	if got := joint.ReactionForce().Len(); math.Abs(float64(got)-9.81) > 1 {
+	if got := joint.ReactionForce().Len(); !(math.Abs(float64(got)-9.81) <= 1) {
 		t.Fatalf("ReactionForce after the spike = %.3f N, want back to ~9.81 N (spike %.3f N)", got, spike)
 	}
 }

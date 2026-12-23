@@ -110,7 +110,7 @@ func checkGap(t *testing.T, what string, got, want []physics3d.Vec3, tol float32
 	t.Helper()
 	gap := maxGap(t, got, want)
 	t.Logf("%s: max gap %.3g m", what, gap)
-	if gap > tol {
+	if !(gap <= tol) {
 		t.Fatalf("%s: max gap %.4g m exceeds %.4g m", what, gap, tol)
 	}
 }
@@ -415,7 +415,7 @@ func TestGPUSoftSimMeshColliderMatchesSoftWorld(t *testing.T) {
 	for _, p := range g.positions() {
 		lowest = min(lowest, p.Y)
 	}
-	if lowest > top {
+	if !(lowest <= top) {
 		t.Fatalf("with no mesh the cloth still rests at y=%.3f", lowest)
 	}
 }

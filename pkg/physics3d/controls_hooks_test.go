@@ -45,7 +45,7 @@ func TestAllowedDOFsLinearAndAngularLocks(t *testing.T) {
 
 		for range 90 {
 			w.Step(dt)
-			if math.Abs(float64(box.Pos.Z-3.25)) > 1e-5 {
+			if !(math.Abs(float64(box.Pos.Z-3.25)) <= 1e-5) {
 				t.Fatalf("Z position drifted from 3.25 to %v", box.Pos.Z)
 			}
 			if box.Vel.Z != 0 || box.AngVel.X != 0 || box.AngVel.Y != 0 {
@@ -78,7 +78,7 @@ func TestAllowedDOFsLinearAndAngularLocks(t *testing.T) {
 			t.Fatalf("expected non-zero yaw angular velocity, got %+v", b.AngVel)
 		}
 		up := b.Rot.RotateVec(physics3d.Vec3{Y: 1})
-		if math.Abs(float64(up.Y-1)) > 1e-4 {
+		if !(math.Abs(float64(up.Y-1)) <= 1e-4) {
 			t.Fatalf("upright body tilted: local +Y -> %+v", up)
 		}
 	})
@@ -163,7 +163,7 @@ func TestAllowedDOFsLinearAndAngularLocks(t *testing.T) {
 		for range 30 {
 			w.Step(dt)
 		}
-		if math.Abs(float64(bob.Pos.Y-4.0)) > 1e-5 || bob.Vel.Y != 0 || bob.AngVel != (physics3d.Vec3{}) {
+		if !(math.Abs(float64(bob.Pos.Y-4.0)) <= 1e-5) || bob.Vel.Y != 0 || bob.AngVel != (physics3d.Vec3{}) {
 			t.Fatalf("joint violated AllowedDOFs: Pos=%+v Vel=%+v AngVel=%+v", bob.Pos, bob.Vel, bob.AngVel)
 		}
 
@@ -178,7 +178,7 @@ func TestAllowedDOFsLinearAndAngularLocks(t *testing.T) {
 		bulletDef.Vel = physics3d.Vec3{X: 240, Z: 40}
 		w2.AddBody(bulletDef)
 		w2.Step(dt)
-		if math.Abs(float64(target.Pos.Z-1.5)) > 1e-5 || target.Vel.Z != 0 || target.AngVel.X != 0 || target.AngVel.Y != 0 {
+		if !(math.Abs(float64(target.Pos.Z-1.5)) <= 1e-5) || target.Vel.Z != 0 || target.AngVel.X != 0 || target.AngVel.Y != 0 {
 			t.Fatalf("CCD violated target AllowedDOFs: Pos=%+v Vel=%+v AngVel=%+v", target.Pos, target.Vel, target.AngVel)
 		}
 	})
@@ -309,7 +309,7 @@ func TestSurfaceVelConveyorAndTurntable(t *testing.T) {
 			t.Fatalf("static turntable rotated: Rot=%+v AngVel=%+v", table.Rot, table.AngVel)
 		}
 		// (0, 2, 0) x (2, 0, 0) = (0, 0, -4): box moves toward -Z.
-		if box.Vel.Z >= -0.5 || box.Pos.Z >= -0.05 {
+		if !(box.Vel.Z < -0.5) || !(box.Pos.Z < -0.05) {
 			t.Fatalf("box not driven tangentially by turntable: Pos=%+v Vel=%+v", box.Pos, box.Vel)
 		}
 	})
@@ -467,7 +467,7 @@ func TestApplyForceTorqueSubstepSafe(t *testing.T) {
 				t.Fatalf("forces not auto-cleared after Step: F=%+v T=%+v", b.Force(), b.Torque())
 			}
 		}
-		if math.Abs(float64(b.Pos.Y-5.0)) > 1e-4 || math.Abs(float64(b.Vel.Y)) > 1e-4 {
+		if !(math.Abs(float64(b.Pos.Y-5.0)) <= 1e-4) || !(math.Abs(float64(b.Vel.Y)) <= 1e-4) {
 			t.Fatalf("substep-balanced hover drifted: Pos=%+v Vel=%+v", b.Pos, b.Vel)
 		}
 		if b.Sleeping {
@@ -515,7 +515,7 @@ func TestApplyForceTorqueSubstepSafe(t *testing.T) {
 			b.ApplyForceAtPoint(physics3d.Vec3{X: 6}, b.Pos.Add(physics3d.Vec3{Y: 0.5}))
 			w.Step(dt)
 		}
-		if b.Vel.X <= 0.4 || b.AngVel.Z >= -0.5 {
+		if b.Vel.X <= 0.4 || !(b.AngVel.Z < -0.5) {
 			t.Fatalf("ApplyForceAtPoint did not accelerate linearly and angularly: Vel=%+v AngVel=%+v", b.Vel, b.AngVel)
 		}
 
@@ -677,14 +677,12 @@ func TestPreSolveDisableAndOverrides(t *testing.T) {
 		peakY := ball.Pos.Y
 		for range 180 {
 			w.Step(dt)
-			if ball.Pos.Y > peakY {
-				peakY = ball.Pos.Y
-			}
+			peakY = max(peakY, ball.Pos.Y)
 		}
 		if peakY < 4.0 {
 			t.Fatalf("ball did not pass upward through one-way platform: peakY=%v", peakY)
 		}
-		if ball.Pos.Y < 2.1 || ball.Pos.Y > 2.6 {
+		if ball.Pos.Y < 2.1 || !(ball.Pos.Y <= 2.6) {
 			t.Fatalf("ball did not land on top of one-way platform: final Pos.Y=%v", ball.Pos.Y)
 		}
 	})
@@ -951,14 +949,14 @@ func TestAllowedDOFsPartialLocksAllSevenJointTypes(t *testing.T) {
 		for range 45 {
 			w.Step(dt)
 		}
-		if math.Abs(float64(bob.Pos.Z)) > 1e-4 {
+		if !(math.Abs(float64(bob.Pos.Z)) <= 1e-4) {
 			t.Fatalf("BallJoint bob drifted in locked Z: %v", bob.Pos.Z)
 		}
 		dist := bob.Pos.Sub(anchor.Pos).Len()
-		if math.Abs(float64(dist-2.0)) > 0.12 {
+		if !(math.Abs(float64(dist-2.0)) <= 0.12) {
 			t.Fatalf("BallJoint did not hold anchor distance on partial lock: dist=%v pos=%+v", dist, bob.Pos)
 		}
-		if bob.Pos.Y > 4.6 {
+		if !(bob.Pos.Y <= 4.6) {
 			t.Fatalf("BallJoint bob failed to swing under gravity: pos=%+v", bob.Pos)
 		}
 	})
@@ -977,7 +975,7 @@ func TestAllowedDOFsPartialLocksAllSevenJointTypes(t *testing.T) {
 		}
 		// Orientation must stay tightly aligned on unlocked Y/Z axes (rank-deficient SymMat3.Solve).
 		fwd := arm.Rot.RotateVec(physics3d.Vec3{X: 1})
-		if fwd.X < 0.98 || math.Abs(float64(arm.Pos.X-1.5)) > 0.08 {
+		if fwd.X < 0.98 || !(math.Abs(float64(arm.Pos.X-1.5)) <= 0.08) {
 			t.Fatalf("FixedJoint broke under partial angular lock: fwd=%+v pos=%+v angVel=%+v", fwd, arm.Pos, arm.AngVel)
 		}
 	})
@@ -995,7 +993,7 @@ func TestAllowedDOFsPartialLocksAllSevenJointTypes(t *testing.T) {
 		for range 20 {
 			w.Step(dt)
 		}
-		if math.Abs(float64(door.AngVel.Y)) > 0.25 {
+		if !(math.Abs(float64(door.AngVel.Y)) <= 0.25) {
 			t.Fatalf("HingeJoint failed to kill perpendicular AngVel.Y when X was locked: AngVel=%+v", door.AngVel)
 		}
 		if math.Abs(float64(door.AngVel.Z)) < 0.5 {
@@ -1014,7 +1012,7 @@ func TestAllowedDOFsPartialLocksAllSevenJointTypes(t *testing.T) {
 		for range 30 {
 			w.Step(dt)
 		}
-		if car.Pos.X < 0.4 || math.Abs(float64(car.Pos.Y)) > 0.08 || math.Abs(float64(car.Pos.Z)) > 1e-4 {
+		if car.Pos.X < 0.4 || !(math.Abs(float64(car.Pos.Y)) <= 0.08) || !(math.Abs(float64(car.Pos.Z)) <= 1e-4) {
 			t.Fatalf("SliderJoint misbehaved under partial locks: pos=%+v", car.Pos)
 		}
 	})
@@ -1036,7 +1034,7 @@ func TestAllowedDOFsPartialLocksAllSevenJointTypes(t *testing.T) {
 		for range 30 {
 			w.Step(dt)
 		}
-		if math.Abs(float64(part.Pos.Y)) > 0.1 || math.Abs(float64(part.Pos.Z)) > 1e-4 {
+		if !(math.Abs(float64(part.Pos.Y)) <= 0.1) || !(math.Abs(float64(part.Pos.Z)) <= 1e-4) {
 			t.Fatalf("SixDOFJoint drifted under partial locks: pos=%+v", part.Pos)
 		}
 	})
@@ -1059,7 +1057,7 @@ func TestAllowedDOFsPartialLocksAllSevenJointTypes(t *testing.T) {
 			w.Step(dt)
 		}
 		dist := limb.Pos.Sub(anchor.Pos).Len()
-		if math.Abs(float64(dist-1.0)) > 0.12 || math.Abs(float64(limb.Pos.Z)) > 1e-4 {
+		if !(math.Abs(float64(dist-1.0)) <= 0.12) || !(math.Abs(float64(limb.Pos.Z)) <= 1e-4) {
 			t.Fatalf("SwingTwistJoint anchor broke under partial lock: dist=%v pos=%+v", dist, limb.Pos)
 		}
 	})
@@ -1079,7 +1077,7 @@ func TestAllowedDOFsPartialLocksAllSevenJointTypes(t *testing.T) {
 		for range 30 {
 			w.Step(dt)
 		}
-		if cart.Pos.X < 1.3 || math.Abs(float64(cart.Pos.Y)) > 0.1 || math.Abs(float64(cart.Pos.Z)) > 1e-4 {
+		if cart.Pos.X < 1.3 || !(math.Abs(float64(cart.Pos.Y)) <= 0.1) || !(math.Abs(float64(cart.Pos.Z)) <= 1e-4) {
 			t.Fatalf("PathJoint failed under partial locks: pos=%+v", cart.Pos)
 		}
 	})
@@ -1119,7 +1117,7 @@ func TestShouldCollideSleepWakeAndAreaFilter(t *testing.T) {
 		if box.Sleeping {
 			t.Fatal("box stayed asleep on step 1 after ShouldCollide flipped false")
 		}
-		if box.Pos.Y >= restY {
+		if !(box.Pos.Y < restY) {
 			t.Fatalf("box did not begin falling on step 1: restY=%v nowY=%v", restY, box.Pos.Y)
 		}
 	})
@@ -1148,7 +1146,7 @@ func TestShouldCollideSleepWakeAndAreaFilter(t *testing.T) {
 		for range 20 {
 			w.Step(dt)
 		}
-		if ball.Pos.Y >= 2.0 || ball.Vel.Y >= 0 {
+		if !(ball.Pos.Y < 2.0) || !(ball.Vel.Y < 0) {
 			t.Fatalf("filtered Area trigger still pushed ball upward: Pos=%+v Vel=%+v", ball.Pos, ball.Vel)
 		}
 	})
@@ -1182,7 +1180,7 @@ func TestRuntimeAllowedDOFsAndLockRotationUnlockWakesAllSleepingStable(t *testin
 		if box.Sleeping {
 			t.Fatal("box stayed asleep after AllowedDOFs was unlocked")
 		}
-		if box.Pos.Y >= 5.0 {
+		if !(box.Pos.Y < 5.0) {
 			t.Fatalf("box did not fall after unlocking AllowedDOFs: Pos=%+v", box.Pos)
 		}
 	})
@@ -1248,7 +1246,7 @@ func TestPreSolveWarmStartFrictionZeroCCDBehindDisabledAndSurfaceVelSymmetry(t *
 			c.Friction = 0
 		}
 		w.Step(dt)
-		if math.Abs(float64(box.Vel.X)) > 1e-4 {
+		if !(math.Abs(float64(box.Vel.X)) <= 1e-4) {
 			t.Fatalf("stale warm-start tangentImpulse accelerated zero-friction body: Vel=%+v", box.Vel)
 		}
 	})
@@ -1289,7 +1287,7 @@ func TestPreSolveWarmStartFrictionZeroCCDBehindDisabledAndSurfaceVelSymmetry(t *
 		if !hitShield || !hitWall {
 			t.Fatalf("expected CCD PreSolve on both shield and wall: hitShield=%v hitWall=%v pos=%+v", hitShield, hitWall, bullet.Pos)
 		}
-		if bullet.Pos.X <= 0 || bullet.Pos.X >= 1.5 {
+		if bullet.Pos.X <= 0 || !(bullet.Pos.X < 1.5) {
 			t.Fatalf("bullet did not pass shield and stop at wall behind it: Pos.X=%v", bullet.Pos.X)
 		}
 	})
@@ -1325,7 +1323,7 @@ func TestPreSolveWarmStartFrictionZeroCCDBehindDisabledAndSurfaceVelSymmetry(t *
 		}
 		pos1, vel1 := run(true)
 		pos2, vel2 := run(false)
-		if pos1 < 2.0 || pos2 < 2.0 || math.Abs(float64(pos1-pos2)) > 1e-3 || math.Abs(float64(vel1-vel2)) > 1e-3 {
+		if pos1 < 2.0 || pos2 < 2.0 || !(math.Abs(float64(pos1-pos2)) <= 1e-3) || !(math.Abs(float64(vel1-vel2)) <= 1e-3) {
 			t.Fatalf("SurfaceVel asymmetric between BodyA/BodyB order: first=(%v,%v) second=(%v,%v)", pos1, vel1, pos2, vel2)
 		}
 	})

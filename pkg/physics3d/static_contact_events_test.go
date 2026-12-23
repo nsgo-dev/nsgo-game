@@ -139,7 +139,7 @@ func TestStaticColliderContactEventsLifecycle(t *testing.T) {
 			if !box.Sleeping {
 				t.Fatalf("box did not fall asleep on the %s (pos %+v, vel %+v)", tc.name, box.Pos, box.Vel)
 			}
-			if box.Pos.Y < 0.2 || box.Pos.Y > 0.3 {
+			if box.Pos.Y < 0.2 || !(box.Pos.Y <= 0.3) {
 				t.Fatalf("box rests at y = %v, want about 0.25", box.Pos.Y)
 			}
 			active := w.ActiveContacts()

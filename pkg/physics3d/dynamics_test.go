@@ -84,7 +84,7 @@ func TestRotatedBodyCornerDoesNotCatchFallingSphere(t *testing.T) {
 	for range 240 {
 		w.Step(step60)
 	}
-	if ball.Pos.Y > 0.2 {
+	if !(ball.Pos.Y <= 0.2) {
 		t.Fatalf("ball stopped at y = %v on the pillar's empty AABB corner, want it on the floor", ball.Pos.Y)
 	}
 }
@@ -99,10 +99,10 @@ func TestContactFrictionMakesSphereRoll(t *testing.T) {
 		w.Step(step60)
 	}
 	// Rolling without slipping along +X spins about -Z with |ω| r = v.
-	if ball.AngVel.Z >= 0 {
+	if !(ball.AngVel.Z < 0) {
 		t.Fatalf("ball sliding along +X spins %v, want negative Z (rolling)", ball.AngVel)
 	}
-	if slip := ball.Vel.X + ball.AngVel.Z*0.5; math.Abs(float64(slip)) > 0.05 {
+	if slip := ball.Vel.X + ball.AngVel.Z*0.5; !(math.Abs(float64(slip)) <= 0.05) {
 		t.Fatalf("contact slip v + ωr = %v after 1 s, want rolling without slipping", slip)
 	}
 	if ball.Vel.X <= 0 {
@@ -126,7 +126,7 @@ func TestBoxOnItsEdgeTipsOver(t *testing.T) {
 	if flat < 0.99 {
 		t.Fatalf("box still tilted after 5 s (up %v, right %v), want it to tip onto a face", up, right)
 	}
-	if b.Pos.Y < 0.45 || b.Pos.Y > 0.6 {
+	if b.Pos.Y < 0.45 || !(b.Pos.Y <= 0.6) {
 		t.Fatalf("box rests at y = %v, want about 0.5", b.Pos.Y)
 	}
 }
@@ -169,7 +169,7 @@ func TestSleepingBodyFallsWhenSupportLeaves(t *testing.T) {
 	for range 30 {
 		w.Step(step60)
 	}
-	if box.Sleeping || box.Pos.Y > 0 {
+	if box.Sleeping || !(box.Pos.Y <= 0) {
 		t.Fatalf("box hangs at y = %v (sleeping %v) after its support vanished", box.Pos.Y, box.Sleeping)
 	}
 }
@@ -187,7 +187,7 @@ func TestJointWakesSleepingPartner(t *testing.T) {
 	for range 30 {
 		w.Step(step60)
 	}
-	if b.Sleeping || b.Pos.X > 0.9 {
+	if b.Sleeping || !(b.Pos.X <= 0.9) {
 		t.Fatalf("jointed partner stayed asleep at x = %v while a moved to %v", b.Pos.X, a.Pos.X)
 	}
 }
@@ -284,7 +284,7 @@ func TestFastBodySlidingOnFloorStillStopsAtThinWall(t *testing.T) {
 	for range 60 {
 		w.Step(step60)
 	}
-	if ball.Pos.X > 10 {
+	if !(ball.Pos.X <= 10) {
 		t.Fatalf("sphere sliding at 60 m/s ended at x = %v, past the wall at x = 10", ball.Pos.X)
 	}
 }
@@ -369,7 +369,7 @@ func TestCoincidentCapsuleContactsUsePerpendicularNormals(t *testing.T) {
 	// A sphere centered on a vertical capsule's axis is pushed out sideways, perpendicular to the axis.
 	vert := physics3d.Capsule{A: physics3d.Vec3{Y: -1}, B: physics3d.Vec3{Y: 1}, Radius: 0.3}
 	c = physics3d.TestSphereCapsule(physics3d.Sphere{Radius: 0.2}, vert)
-	if !c.Hit || math.Abs(float64(c.Normal.Y)) > 1e-6 {
+	if !c.Hit || !(math.Abs(float64(c.Normal.Y)) <= 1e-6) {
 		t.Fatalf("sphere on vertical capsule axis normal = %+v, want perpendicular to Y", c)
 	}
 }
@@ -418,7 +418,7 @@ func TestHingeAngleContinuesPastPi(t *testing.T) {
 	if prev < 2*math.Pi {
 		t.Fatalf("motor turning for 4 s at 3 rad/s reached only %v rad", prev)
 	}
-	if prev > 3*math.Pi+0.1 {
+	if !(prev <= 3*math.Pi+0.1) {
 		t.Fatalf("hinge passed its 3*pi limit: %v rad", prev)
 	}
 }
@@ -498,7 +498,7 @@ func TestCharacterPushesDynamicBody(t *testing.T) {
 		return crate.Pos.X, cc.Pos.X
 	}
 	blockedCrate, blockedChar := run(0)
-	if blockedCrate > 1.55 || blockedChar > 0.75 {
+	if !(blockedCrate <= 1.55) || !(blockedChar <= 0.75) {
 		t.Fatalf("without PushForce the crate moved to %v and the character reached %v", blockedCrate, blockedChar)
 	}
 	pushedCrate, pushedChar := run(400)
@@ -527,7 +527,7 @@ func TestCharacterSteppingOntoLowCrateDoesNotShoveIt(t *testing.T) {
 	if !stepped {
 		t.Fatalf("character never stepped onto the 0.2 m crate; it reached %v", cc.Pos)
 	}
-	if d := crate.Pos.X - startX; d > 0.05 {
+	if d := crate.Pos.X - startX; !(d <= 0.05) {
 		t.Fatalf("stepping onto the crate shoved it %v m", d)
 	}
 }

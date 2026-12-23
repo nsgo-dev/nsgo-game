@@ -23,7 +23,7 @@ func TestAnchorPinnedParticleFollowsAcrossSubsteps(t *testing.T) {
 	if got := sw.Particles[p].Pos; got != (physics3d.Vec3{X: 1}) {
 		t.Fatalf("pinned particle at %+v after its anchor moved to x=1, want on the anchor", got)
 	}
-	if got := sw.Particles[p].PrevPos.X; math.Abs(float64(got)-7.0/8) > 1e-6 {
+	if got := sw.Particles[p].PrevPos.X; !(math.Abs(float64(got)-7.0/8) <= 1e-6) {
 		t.Fatalf("last substep started at x=%v, want 7/8 of the way to the anchor", got)
 	}
 
@@ -55,20 +55,20 @@ func TestAnchorMaxDistanceAndBackstop(t *testing.T) {
 		sw.Anchors[heldA].Anchor = physics3d.Vec3{X: 3, Z: float32(i+1) * 0.01}
 		sw.Step(time.Second / 60)
 		anchor := sw.Anchors[heldA].Anchor
-		if d := sw.Particles[held].Pos.Dist(anchor); d > maxDist+1e-5 {
+		if d := sw.Particles[held].Pos.Dist(anchor); !(d <= maxDist+1e-5) {
 			t.Fatalf("step %d: held particle %v from its anchor, past max distance %v", i, d, maxDist)
 		}
 		if y := sw.Particles[backed].Pos.Y; y < -backstop-1e-5 {
 			t.Fatalf("step %d: backed particle at y=%v, behind its backstop at %v", i, y, -backstop)
 		}
 	}
-	if y := sw.Particles[free].Pos.Y; y > -1 {
+	if y := sw.Particles[free].Pos.Y; !(y <= -1) {
 		t.Fatalf("free particle at y=%v after 2 s, want it to have fallen", y)
 	}
 	if d := sw.Particles[held].Pos.Dist(sw.Anchors[heldA].Anchor); d < maxDist*0.99 {
 		t.Fatalf("held particle %v from its anchor, want it hanging at the max distance %v", d, maxDist)
 	}
-	if y := sw.Particles[backed].Pos.Y; math.Abs(float64(y+backstop)) > 1e-4 {
+	if y := sw.Particles[backed].Pos.Y; !(math.Abs(float64(y+backstop)) <= 1e-4) {
 		t.Fatalf("backed particle at y=%v, want it resting on its backstop at %v", y, -backstop)
 	}
 }
@@ -110,7 +110,7 @@ func TestAnchorsWorkersMatchSequential(t *testing.T) {
 			sw.Step(time.Second / 60)
 			for k, a := range sw.Anchors {
 				p := sw.Particles[a.Particle].Pos
-				if d := p.Dist(a.Anchor); d > a.MaxDistance+1e-5 {
+				if d := p.Dist(a.Anchor); !(d <= a.MaxDistance+1e-5) {
 					t.Fatalf("workers %d step %d: anchor %d particle %v from its anchor, past max distance %v", workers, s, k, d, a.MaxDistance)
 				}
 				if back := p.Y - a.Anchor.Y; back < -a.BackstopDistance-1e-5 {

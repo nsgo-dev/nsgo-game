@@ -318,7 +318,7 @@ func TestGLTFLevelColOnlyWalkableAndExcludedFromDrawables(t *testing.T) {
 		t.Fatalf("character Y = %v, want ~1.0 (Floor-colonly top)", cc.Pos.Y)
 	}
 	// Wall-boxcolonly left face is at X=4.5, character radius is 0.35 -> stops around X <= 4.16.
-	if cc.Pos.X < 3.8 || cc.Pos.X > 4.2 {
+	if cc.Pos.X < 3.8 || !(cc.Pos.X <= 4.2) {
 		t.Fatalf("character X = %v, want stopped against Wall-boxcolonly near 4.15", cc.Pos.X)
 	}
 	if !cc.OnWall {

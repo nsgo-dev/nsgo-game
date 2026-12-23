@@ -141,7 +141,7 @@ func TestDecomposeMeshLBracketAdmitsBodyIntoConcaveCorner(t *testing.T) {
 	for range 90 {
 		w.Step(time.Second / 60)
 	}
-	if ball.Pos.Y < 0.65 || ball.Pos.Y > 0.90 {
+	if ball.Pos.Y < 0.65 || !(ball.Pos.Y <= 0.90) {
 		t.Fatalf("ball resting in L-bracket corner Y = %v, want ~0.75", ball.Pos.Y)
 	}
 }
@@ -184,7 +184,7 @@ func TestDecomposeMeshArchwayAdmitsBodyThroughOpening(t *testing.T) {
 	if through.Pos.Z < 2.0 {
 		t.Fatalf("ball through archway Z = %v, want > 2.0", through.Pos.Z)
 	}
-	if blocked.Pos.Z > -0.5 {
+	if !(blocked.Pos.Z <= -0.5) {
 		t.Fatalf("ball hitting archway pillar Z = %v, want < -0.5 (blocked)", blocked.Pos.Z)
 	}
 }
@@ -226,10 +226,10 @@ func TestDecomposeMeshHollowBowlAdmitsAndHoldsBall(t *testing.T) {
 	for range 120 {
 		w.Step(time.Second / 60)
 	}
-	if ball.Pos.Y < 0.40 || ball.Pos.Y > 0.85 {
+	if ball.Pos.Y < 0.40 || !(ball.Pos.Y <= 0.85) {
 		t.Fatalf("ball dropped into hollow bowl Y = %v, want in [0.40, 0.85] (inside cavity resting on floor)", ball.Pos.Y)
 	}
-	if horiz := float32(math.Hypot(float64(ball.Pos.X), float64(ball.Pos.Z))); horiz > 0.9 {
+	if horiz := float32(math.Hypot(float64(ball.Pos.X), float64(ball.Pos.Z))); !(horiz <= 0.9) {
 		t.Fatalf("ball escaped hollow bowl walls: radial dist = %v", horiz)
 	}
 }
