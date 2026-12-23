@@ -625,6 +625,7 @@ if err := built.SetDataLayer("destroyed", sceneformat.DataLayerActive); err != n
 - **强度约定**：`intensity` 采用与 `point` 光源相同的总光量约定并均匀分布在整个形状上（`radiance = intensity / area`），因此小面积面光源在远处沿法线观察时与同 `intensity` 的点光源乘以发射面余弦一致。`color`、`temperature`、`range` 和 `lightMask` 的行为与点光源相同。
 - **路由与当前限制**：`Built.SceneLights()` 与 `Renderer` 将面光源统一送入集群 `[]render3d.ClusterLight` 切片（不会进入 `LightRig`），在存储缓冲集群路径与 16 光源 uniform 回退路径上均可着色。面光源拒绝 `innerCone` 和 `projector`。
 - **阴影**：`shadows: true` 把光源的阴影渲染到聚光阴影图集的一个瓦片中，与投射阴影的聚光灯共用同样的 4 个瓦片，并用百分比渐近软阴影（PCSS）过滤，因此半影随 `size` 以及遮挡体到受光面的距离变宽，并与 `lightbake.RenderCamera` 的路径追踪结果一致。瓦片沿光源法线方向覆盖两倍 `outerCone` 的视场（默认 60°，最大略小于 90°），该锥体之外的受光面照常受光而没有阴影；未开启阴影的面光源拒绝 `outerCone`。背向矩形中心但朝向其边缘的表面，以及宽度远小于光源的细长遮挡体，会比路径追踪结果更暗或出现条带。`bake: static` 会像其他静态光源一样把面光源烘焙进光照贴图并移出实时光照，`lightbake.RenderCamera` 也会路径追踪面光源；两者都带柔和阴影（[路径追踪摄像机渲染](render3d.md#路径追踪摄像机渲染)）。
+- **入口（portal）**：`portal: true` 使光源不论 `intensity` 为何都不发光，只标记天空光朝光源正面方向进入的开口，例如窗户或天窗。光栅化器和 `BakeScene` 忽略它；启用 `EnvironmentSampling` 的 `lightbake.RenderCamera` 用它降低由室外照亮的房间的噪点（[路径追踪摄像机渲染](render3d.md#路径追踪摄像机渲染)）。其他种类的光源禁止设置该字段。
 
 ### 各目标平台光源上限
 
