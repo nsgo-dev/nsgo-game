@@ -1,0 +1,263 @@
+package gpufluid_test
+
+import (
+	"errors"
+	"math"
+	"testing"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d/gpufluid"
+	"github.com/nsgo-dev/nsgo/gpu"
+)
+
+func readGrids(t *testing.T, sr *gpu.SoftwareRenderer, gd *gpufluid.GPUDomain) gpufluid.Grids {
+	t.Helper()
+	var out gpufluid.Grids
+	var readErr error
+	done := false
+	gd.ReadGrids(func(g gpufluid.Grids, err error) {
+		out, readErr, done = g, err, true
+	})
+	if !done && sr != nil {
+		sr.WaitIdle()
+	}
+	if !done {
+		t.Fatal("ReadGrids did not deliver its callback")
+	}
+	if readErr != nil {
+		t.Fatalf("ReadGrids: %v", readErr)
+	}
+	return out
+}
+
+func gridPattern(n int, scale, offset float32) []float32 {
+	out := make([]float32, n)
+	for i := range out {
+		out[i] = offset + scale*float32((i*7)%13)/13
+	}
+	return out
+}
+
+func gridsByField(g gpufluid.Grids) map[gpufluid.GridField][]float32 {
+	return map[gpufluid.GridField][]float32{
+		gpufluid.GridDensity:     g.Density,
+		gpufluid.GridTemperature: g.Temperature,
+		gpufluid.GridFuel:        g.Fuel,
+		gpufluid.GridFlame:       g.Flame,
+		gpufluid.GridVelX:        g.VelX,
+		gpufluid.GridVelY:        g.VelY,
+		gpufluid.GridVelZ:        g.VelZ,
+	}
+}
+
+func gridTestConfig() fluid3d.Config {
+	return fluid3d.Config{
+		NX:                 6,
+		NY:                 7,
+		NZ:                 5,
+		Size:               [3]float32{1.2, 1.4, 1},
+		StepRate:           24,
+		Substeps:           1,
+		Boundary:           fluid3d.BoundaryOpen,
+		Buoyancy:           0.8,
+		HeatBuoyancy:       1.5,
+		Dissipation:        0.2,
+		Cooling:            0.4,
+		ReactionSpeed:      1.5,
+		FlameSmoke:         0.8,
+		FlameHeat:          1.2,
+		Ignition:           0.3,
+		PressureIterations: 6,
+	}
+}
+
+func TestGPUDomainWriteGridReadGridsRoundTrip(t *testing.T) {
+	cfg := gridTestConfig()
+	n := cfg.NX * cfg.NY * cfg.NZ
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	defer sr.Close()
+	dev := sr.Device()
+	gd, err := gpufluid.NewGPUDomain(nil, dev, cfg, gpufluid.GPUDomainOptions{Label: "grids-roundtrip"})
+	if err != nil {
+		t.Fatalf("NewGPUDomain: %v", err)
+	}
+	defer gd.Close()
+	if !gd.UsesGPU() {
+		t.Fatal("expected the GPU compute path")
+	}
+
+	want := map[gpufluid.GridField][]float32{
+		gpufluid.GridDensity:     gridPattern(n, 1.5, 0),
+		gpufluid.GridTemperature: gridPattern(n, 2, 0.1),
+		gpufluid.GridFuel:        gridPattern(n, 0.7, 0),
+		gpufluid.GridFlame:       gridPattern(n, 1, 0),
+		gpufluid.GridVelX:        gridPattern(n, 0.6, -0.3),
+		gpufluid.GridVelY:        gridPattern(n, 0.9, -0.2),
+		gpufluid.GridVelZ:        gridPattern(n, 0.4, -0.1),
+	}
+	enc := dev.BeginEncoder()
+	for f, data := range want {
+		if err := gd.WriteGrid(enc, f, data); err != nil {
+			t.Fatalf("WriteGrid(%s): %v", f, err)
+		}
+	}
+	dev.Submit(enc.Finish())
+	got := gridsByField(readGrids(t, sr, gd))
+	for f, data := range want {
+		for i := range data {
+			if got[f][i] != data[i] {
+				t.Fatalf("grid %s cell %d = %v after WriteGrid, want %v", f, i, got[f][i], data[i])
+			}
+		}
+	}
+
+	enc = dev.BeginEncoder()
+	for _, tc := range []struct {
+		name  string
+		field gpufluid.GridField
+		data  []float32
+	}{
+		{"short", gpufluid.GridDensity, make([]float32, n-1)},
+		{"nan", gpufluid.GridVelX, append(make([]float32, n-1), float32(math.NaN()))},
+		{"unknown field", gpufluid.GridField(99), make([]float32, n)},
+	} {
+		if err := gd.WriteGrid(enc, tc.field, tc.data); !errors.Is(err, gpu.ErrInvalidDescriptor) {
+			t.Fatalf("WriteGrid(%s) = %v, want ErrInvalidDescriptor", tc.name, err)
+		}
+	}
+	_ = enc.Finish()
+	if err := gd.WriteGrid(nil, gpufluid.GridDensity, make([]float32, n)); !errors.Is(err, gpu.ErrInvalidDescriptor) {
+		t.Fatalf("WriteGrid(nil encoder) = %v, want ErrInvalidDescriptor", err)
+	}
+
+	smoke := cfg
+	smoke.ReactionSpeed = 0
+	noFire, err := gpufluid.NewGPUDomain(nil, dev, smoke, gpufluid.GPUDomainOptions{Label: "grids-no-fire"})
+	if err != nil {
+		t.Fatalf("NewGPUDomain(no fire): %v", err)
+	}
+	enc = dev.BeginEncoder()
+	if err := noFire.WriteGrid(enc, gpufluid.GridFuel, make([]float32, n)); !errors.Is(err, gpu.ErrInvalidDescriptor) {
+		t.Fatalf("WriteGrid(fuel without fire) = %v, want ErrInvalidDescriptor", err)
+	}
+	_ = enc.Finish()
+	if g := readGrids(t, sr, noFire); g.Fuel != nil || g.Flame != nil || len(g.Density) != n {
+		t.Fatalf("no-fire grids: fuel=%v flame=%v density=%d, want nil, nil, %d", g.Fuel != nil, g.Flame != nil, len(g.Density), n)
+	}
+	_ = noFire.Close()
+
+	_ = gd.Close()
+	var closedErr error
+	gd.ReadGrids(func(_ gpufluid.Grids, err error) { closedErr = err })
+	if !errors.Is(closedErr, gpu.ErrDeviceLost) {
+		t.Fatalf("ReadGrids after Close = %v, want ErrDeviceLost", closedErr)
+	}
+	if err := gd.WriteGrid(nil, gpufluid.GridDensity, make([]float32, n)); !errors.Is(err, gpu.ErrDeviceLost) {
+		t.Fatalf("WriteGrid after Close = %v, want ErrDeviceLost", err)
+	}
+}
+
+// TestGPUDomainGridsCarryStateBetweenSteps reads a domain's grids after one Step, writes them into a fresh domain, and checks that its next Step lands exactly where the original's second Step does.
+func TestGPUDomainGridsCarryStateBetweenSteps(t *testing.T) {
+	cfg := gridTestConfig()
+	src := fluid3d.SourceFromLocalBounds(fluid3d.SourceSphere, [3]float32{0, -0.25, 0}, [3]float32{0.5, 0.35, 0.5}, 2, 1.5, [3]float32{0.1, 0.8, 0})
+	src.Fuel = 1.5
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+	defer sr.Close()
+	dev := sr.Device()
+
+	step := func(gd *gpufluid.GPUDomain) {
+		t.Helper()
+		enc := dev.BeginEncoder()
+		if err := gd.Step(enc, src); err != nil {
+			t.Fatalf("Step: %v", err)
+		}
+		dev.Submit(enc.Finish())
+	}
+	orig, err := gpufluid.NewGPUDomain(nil, dev, cfg, gpufluid.GPUDomainOptions{Label: "grids-orig"})
+	if err != nil {
+		t.Fatalf("NewGPUDomain: %v", err)
+	}
+	defer orig.Close()
+	step(orig)
+	mid := readGrids(t, sr, orig)
+	step(orig)
+	want := readGrids(t, sr, orig)
+
+	copyDom, err := gpufluid.NewGPUDomain(nil, dev, cfg, gpufluid.GPUDomainOptions{Label: "grids-copy"})
+	if err != nil {
+		t.Fatalf("NewGPUDomain(copy): %v", err)
+	}
+	defer copyDom.Close()
+	enc := dev.BeginEncoder()
+	for f, data := range gridsByField(mid) {
+		if err := copyDom.WriteGrid(enc, f, data); err != nil {
+			t.Fatalf("WriteGrid(%s): %v", f, err)
+		}
+	}
+	dev.Submit(enc.Finish())
+	step(copyDom)
+	got := gridsByField(readGrids(t, sr, copyDom))
+	var maxDens float32
+	for f, data := range gridsByField(want) {
+		for i := range data {
+			if got[f][i] != data[i] {
+				t.Fatalf("grid %s cell %d = %v after restoring grids and stepping, want %v", f, i, got[f][i], data[i])
+			}
+			if f == gpufluid.GridDensity {
+				maxDens = max(maxDens, data[i])
+			}
+		}
+	}
+	if maxDens <= 0 {
+		t.Fatal("source injected no density, so the comparison proves nothing")
+	}
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer error: %v", err)
+	}
+}
+
+func TestGPUDomainGridsCPUFallback(t *testing.T) {
+	cfg := gridTestConfig()
+	n := cfg.NX * cfg.NY * cfg.NZ
+	fb, err := gpufluid.NewGPUDomain(nil, nil, cfg, gpufluid.GPUDomainOptions{})
+	if err != nil {
+		t.Fatalf("NewGPUDomain(nil): %v", err)
+	}
+	defer fb.Close()
+	dens := gridPattern(n, 1, 0)
+	if err := fb.WriteGrid(nil, gpufluid.GridDensity, dens); err != nil {
+		t.Fatalf("fallback WriteGrid(density): %v", err)
+	}
+	// A velocity linear in x survives the face interpolation exactly at interior cells.
+	velX := make([]float32, n)
+	for k := range cfg.NZ {
+		for j := range cfg.NY {
+			for i := range cfg.NX {
+				velX[i+cfg.NX*(j+cfg.NY*k)] = float32(i) * 0.25
+			}
+		}
+	}
+	if err := fb.WriteGrid(nil, gpufluid.GridVelX, velX); err != nil {
+		t.Fatalf("fallback WriteGrid(velX): %v", err)
+	}
+	g := readGrids(t, nil, fb)
+	for i := range dens {
+		if g.Density[i] != dens[i] {
+			t.Fatalf("fallback density cell %d = %v, want %v", i, g.Density[i], dens[i])
+		}
+	}
+	for k := range cfg.NZ {
+		for j := range cfg.NY {
+			for i := 1; i < cfg.NX-1; i++ {
+				c := i + cfg.NX*(j+cfg.NY*k)
+				if math.Abs(float64(g.VelX[c]-velX[c])) > 1e-6 {
+					t.Fatalf("fallback velX cell (%d,%d,%d) = %v, want %v", i, j, k, g.VelX[c], velX[c])
+				}
+			}
+		}
+	}
+	if g.Fuel == nil || g.Flame == nil {
+		t.Fatal("fallback fire grids are nil with ReactionSpeed > 0")
+	}
+}

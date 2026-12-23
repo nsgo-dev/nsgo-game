@@ -80,6 +80,8 @@ type GPUDomain struct {
 	pipeAdvScal  *gpu.ComputePipeline
 	pipeCopyScal *gpu.ComputePipeline
 	pipePack     *gpu.ComputePipeline
+	pipeWrite    *gpu.ComputePipeline
+	writeLayout  *gpu.BindGroupLayout
 
 	paramsBuf  *gpu.Buffer
 	velA       *gpu.Buffer
@@ -91,6 +93,13 @@ type GPUDomain struct {
 	pressB     *gpu.Buffer
 	sourcesBuf *gpu.Buffer
 	packBuf    *gpu.Buffer
+
+	// uniformAlign is the dynamic uniform offset stride; writeFieldBuf holds one GridField index per slot.
+	uniformAlign  uint32
+	writeFieldBuf *gpu.Buffer
+	// stageBuf and writeGroup are allocated by the first WriteGrid.
+	stageBuf   *gpu.Buffer
+	writeGroup *gpu.BindGroup
 
 	// simGroupA binds (pressA -> press_in, pressB -> press_out);
 	// simGroupB swaps them for zero-copy Jacobi ping-pong.
@@ -271,6 +280,10 @@ func (g *GPUDomain) initGPU() error {
 	if g.packLayout, err = dev.CreateBindGroupLayoutDesc(cx, domainPackLayoutDesc(g.label)); err != nil {
 		return err
 	}
+	if g.writeLayout, err = dev.CreateBindGroupLayoutDesc(cx, domainWriteLayoutDesc(g.label)); err != nil {
+		return err
+	}
+	g.uniformAlign = max(256, dev.Limits().MinUniformBufferAlignment)
 
 	type pipeSpec struct {
 		dst    **gpu.ComputePipeline
@@ -287,6 +300,7 @@ func (g *GPUDomain) initGPU() error {
 		{&g.pipeAdvScal, "advect_scalars", gpuDomainSimBindingsWGSL + "\n" + gpuDomainAdvectScalarsWGSL, g.simLayout},
 		{&g.pipeCopyScal, "copy_scalars", gpuDomainSimBindingsWGSL + "\n" + gpuDomainCopyScalarsWGSL, g.simLayout},
 		{&g.pipePack, "pack_volume", gpuDomainPackBindingsWGSL + "\n" + gpuDomainPackVolumeWGSL, g.packLayout},
+		{&g.pipeWrite, "write_grid", gpuDomainWriteGridWGSL, g.writeLayout},
 	}
 	for _, sp := range specs {
 		mod, err := gpu.CompileWGSL(sp.src)
@@ -319,7 +333,7 @@ func (g *GPUDomain) initGPU() error {
 	if g.velA, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label: g.label + " velA",
 		Size:  n * 16,
-		Usage: gpu.UsageStorage,
+		Usage: gpu.UsageStorage | gpu.UsageCopySrc,
 	}); err != nil {
 		return err
 	}
@@ -365,6 +379,16 @@ func (g *GPUDomain) initGPU() error {
 	}); err != nil {
 		return err
 	}
+	if g.writeFieldBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " write fields",
+		Size:  uint64(gridFieldCount) * uint64(g.uniformAlign),
+		Usage: gpu.UsageUniform | gpu.UsageCopyDst,
+	}); err != nil {
+		return err
+	}
+	dev.WriteBuffer(g.writeFieldBuf, 0, encodeWriteFields(g.uniformAlign))
+	// WriteGrid can run before the first Step or Reset, and its kernel reads the grid dimensions from params.
+	dev.WriteBuffer(g.paramsBuf, 0, g.encodeParams(0))
 	packBytes := uint64(g.packBytesPerR) * uint64(g.ny) * uint64(g.nz)
 	if g.packBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label: g.label + " pack",
@@ -639,14 +663,14 @@ func (g *GPUDomain) Close() error {
 		return nil
 	}
 	g.closed = true
-	for _, bg := range []**gpu.BindGroup{&g.packGroup, &g.simGroupB, &g.simGroupA} {
+	for _, bg := range []**gpu.BindGroup{&g.writeGroup, &g.packGroup, &g.simGroupB, &g.simGroupA} {
 		if *bg != nil {
 			_ = (*bg).Close()
 			*bg = nil
 		}
 	}
 	for _, b := range []**gpu.Buffer{
-		&g.packBuf, &g.sourcesBuf, &g.pressB, &g.pressA, &g.divBuf,
+		&g.stageBuf, &g.writeFieldBuf, &g.packBuf, &g.sourcesBuf, &g.pressB, &g.pressA, &g.divBuf,
 		&g.scalarB, &g.scalarA, &g.velB, &g.velA, &g.paramsBuf,
 	} {
 		if *b != nil {
@@ -655,7 +679,7 @@ func (g *GPUDomain) Close() error {
 		}
 	}
 	for _, p := range []**gpu.ComputePipeline{
-		&g.pipePack, &g.pipeCopyScal, &g.pipeAdvScal, &g.pipeProj,
+		&g.pipeWrite, &g.pipePack, &g.pipeCopyScal, &g.pipeAdvScal, &g.pipeProj,
 		&g.pipeJacobi, &g.pipeDiv, &g.pipeAdvVel, &g.pipeClear,
 	} {
 		if *p != nil {
@@ -663,7 +687,7 @@ func (g *GPUDomain) Close() error {
 			*p = nil
 		}
 	}
-	for _, l := range []**gpu.BindGroupLayout{&g.packLayout, &g.simLayout} {
+	for _, l := range []**gpu.BindGroupLayout{&g.writeLayout, &g.packLayout, &g.simLayout} {
 		if *l != nil {
 			_ = (*l).Close()
 			*l = nil
