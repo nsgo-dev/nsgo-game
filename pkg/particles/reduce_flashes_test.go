@@ -403,3 +403,32 @@ func TestEmitterReduceFlashesCoversTrails(t *testing.T) {
 		})
 	}
 }
+
+func TestEmitter3DReduceFlashesLimitsSubEmitterChildScheduledBursts(t *testing.T) {
+	childCount := func(reduce bool) int {
+		strobe := particles.Emitter3DConfig{
+			MaxParticles: 200, LifetimeMin: 5 * time.Second, LifetimeMax: 5 * time.Second, Color: reduceFlashesRed,
+			Bursts: []particles.Burst{{Count: 4, Cycles: -1, Interval: 50 * time.Millisecond}},
+		}
+		root := particles.NewEmitter3D(particles.Emitter3DConfig{
+			MaxParticles: 1, LifetimeMin: 5 * time.Second, LifetimeMax: 5 * time.Second, Seed: 41,
+			SubEmitters: []particles.SubEmitterRule3D{{Mode: particles.SubEmitterAtStart, Amount: 1, Config: strobe}},
+		})
+		root.ReduceFlashes = func() bool { return reduce }
+		root.Burst(1)
+		for range 100 {
+			root.Step(10 * time.Millisecond)
+		}
+		if len(root.Children()) != 1 || root.Children()[0] == nil {
+			t.Fatalf("root has %d children, want 1", len(root.Children()))
+		}
+		return root.Children()[0].Count()
+	}
+	// One atStart spark plus at most MaxReducedBurstsPerSecond scheduled bursts of 4 within the simulated second.
+	if got, limit := childCount(true), 1+particles.MaxReducedBurstsPerSecond*4; got > limit {
+		t.Fatalf("child Count with the parent's ReduceFlashes on = %d, want <= %d", got, limit)
+	}
+	if got := childCount(false); got <= 1+particles.MaxReducedBurstsPerSecond*4 {
+		t.Fatalf("child Count with ReduceFlashes off = %d, want the unlimited schedule above %d", got, 1+particles.MaxReducedBurstsPerSecond*4)
+	}
+}

@@ -2346,7 +2346,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 // fireScheduledBursts emits the particles of every scheduled burst firing that has come due by the emitter's elapsed time, as [Emitter] does in 2D, within MaxParticles, Overflow and the hierarchy budget.
 func (e *Emitter3D) fireScheduledBursts(budget *subEmitterBudget, constCount int) {
 	e.burstFired = resizeBurstFired(e.burstFired, len(e.Bursts))
-	reduce := e.ReduceFlashes != nil && e.ReduceFlashes()
+	reduce := e.reducingFlashes()
 	for i, b := range e.Bursts {
 		due := takeDueBurstFirings(b, e.elapsed-e.burstStart, &e.burstFired[i])
 		if due == 0 || e.burstRoom(budget) <= 0 {
