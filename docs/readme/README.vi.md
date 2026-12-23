@@ -141,6 +141,7 @@ Theo dõi lỗi, đề xuất và kế hoạch tại [GitHub Issues](https://git
 ## Nhà tài trợ
 
 <a href="https://blacksmith.sh"><img src="../../.github/sponsors/blacksmith-powered-wob.png" alt="CI powered by Blacksmith" width="300"></a>
+<a href="https://getmac.io"><img alt="Builds Powered by GetMac" src="https://getmac.io/badge.svg"></a>
 
 ## Giấy phép
 
