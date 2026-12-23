@@ -2237,7 +2237,7 @@ func (e *glbExporter) attachCamera(gn *exportGLTFNode, n *scene3d.Node) error {
 		return fmt.Errorf("scenemodel: node %q: %w", n.Name, err)
 	}
 	if e.opts.ResourceExtras && len(cam.Extras) > 0 {
-		if gc.Extras, err = exportExtras(fmt.Sprintf("camera %q", gc.Name), cam.Extras, nil); err != nil {
+		if gc.Extras, err = exportExtras(fmt.Sprintf("camera %q", gc.Name), json.RawMessage(cam.Extras), nil); err != nil {
 			return err
 		}
 	}
@@ -2263,7 +2263,7 @@ func (e *glbExporter) attachLight(gn *exportGLTFNode, n *scene3d.Node) error {
 		return fmt.Errorf("scenemodel: node %q: %w", n.Name, err)
 	}
 	if e.opts.ResourceExtras && len(l.Extras) > 0 {
-		if gl.Extras, err = exportExtras(fmt.Sprintf("light %q", gl.Name), l.Extras, nil); err != nil {
+		if gl.Extras, err = exportExtras(fmt.Sprintf("light %q", gl.Name), json.RawMessage(l.Extras), nil); err != nil {
 			return err
 		}
 	}

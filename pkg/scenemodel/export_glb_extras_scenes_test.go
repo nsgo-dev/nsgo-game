@@ -64,8 +64,8 @@ func buildResourceExtrasScene(t *testing.T, extras bool) *scenemodel.Built {
 		}
 		crate.MeshExtras = json.RawMessage(`{"collision":"box"}`)
 		body.MeshExtras = json.RawMessage(`["cloth"]`)
-		built.Cameras[0].Extras = json.RawMessage(`{"shot":"wide"}`)
-		built.Lights[0].Extras = json.RawMessage(`{"bake":true}`)
+		built.Cameras[0].Extras = `{"shot":"wide"}`
+		built.Lights[0].Extras = `{"bake":true}`
 		built.Skins[0].Extras = json.RawMessage(`{"rig":"biped"}`)
 	}
 	return built
@@ -244,10 +244,10 @@ func TestExportGLBResourceExtrasErrors(t *testing.T) {
 			b.Drawables[0].MeshExtras = json.RawMessage(`nope`)
 		}, "not valid JSON"},
 		{"camera not JSON", func(b *scenemodel.Built, _ *scenemodel.GLBAnimation) {
-			b.Cameras[0].Extras = json.RawMessage(`{`)
+			b.Cameras[0].Extras = `{`
 		}, "not valid JSON"},
 		{"light not JSON", func(b *scenemodel.Built, _ *scenemodel.GLBAnimation) {
-			b.Lights[0].Extras = json.RawMessage(`{`)
+			b.Lights[0].Extras = `{`
 		}, "not valid JSON"},
 		{"skin not JSON", func(b *scenemodel.Built, _ *scenemodel.GLBAnimation) {
 			b.Skins[0].Extras = json.RawMessage(`{`)

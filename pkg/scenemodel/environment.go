@@ -2,7 +2,6 @@ package scenemodel
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -34,8 +33,8 @@ type Light struct {
 	Doc sceneformat.LightDoc
 	// Projector is the decoded cookie texture loaded for a spot or point light that set Doc.Projector, or nil.
 	Projector *Texture
-	// Extras, when not empty, is the JSON ExportGLB with ExportOptions.Lights and ExportOptions.ResourceExtras writes as the KHR_lights_punctual light's extras, which gltf.Load reads into gltf.Light.Extras; Build leaves it empty.
-	Extras json.RawMessage
+	// Extras, when not empty, is the JSON text ExportGLB with ExportOptions.Lights and ExportOptions.ResourceExtras writes as the KHR_lights_punctual light's extras, which gltf.Load reads into gltf.Light.Extras. It is a string so Light stays comparable; Build leaves it empty.
+	Extras string
 }
 
 // LightFade returns the light and shadow contribution in [0, 1] for a point or spot light at camera distance d. A zero Begin and Length leave the light at full strength; Length zero cuts off at Begin; Shadow zero follows Begin; and the shadow factor never exceeds the light factor.
@@ -100,8 +99,8 @@ type Camera struct {
 	LayerMask uint32
 	// FocusNode is the node of Doc.DOF.FocusObject, whose world position sets the focus distance; nil when the camera names none.
 	FocusNode *scene3d.Node
-	// Extras, when not empty, is the JSON ExportGLB with ExportOptions.Cameras and ExportOptions.ResourceExtras writes as the glTF camera's extras, which gltf.Load reads into gltf.Camera.Extras; Build leaves it empty.
-	Extras json.RawMessage
+	// Extras, when not empty, is the JSON text ExportGLB with ExportOptions.Cameras and ExportOptions.ResourceExtras writes as the glTF camera's extras, which gltf.Load reads into gltf.Camera.Extras. It is a string so Camera stays comparable; Build leaves it empty.
+	Extras string
 }
 
 // EffectiveLayerMask returns c.LayerMask when non-zero, otherwise c.Doc.EffectiveLayerMask() (which defaults zero to scene3d.LayerAll).
