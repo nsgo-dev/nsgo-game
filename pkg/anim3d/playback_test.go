@@ -67,12 +67,8 @@ func (b *gltfBinBuilder) addFloatAccessor(accType string, count int, vals []floa
 		for i := 1; i < count; i++ {
 			for c := range comps {
 				v := vals[i*comps+c]
-				if v < minV[c] {
-					minV[c] = v
-				}
-				if v > maxV[c] {
-					maxV[c] = v
-				}
+				minV[c] = min(minV[c], v)
+				maxV[c] = max(maxV[c], v)
 			}
 		}
 		acc["min"] = minV

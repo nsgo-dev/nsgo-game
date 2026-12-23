@@ -70,7 +70,7 @@ func TestRootMotionWrapYawOnlyMatchesSteppedYaw(t *testing.T) {
 	if !one.DeltaRot.ApproxEqual(want, 1e-5) {
 		t.Fatalf("yaw-only wrapped DeltaRot = %v, want %v", one.DeltaRot, want)
 	}
-	if math.Abs(float64(one.DeltaRot.X)) > 1e-6 || math.Abs(float64(one.DeltaRot.Z)) > 1e-6 {
+	if !(math.Abs(float64(one.DeltaRot.X)) <= 1e-6) || !(math.Abs(float64(one.DeltaRot.Z)) <= 1e-6) {
 		t.Fatalf("yaw-only DeltaRot has pitch or roll: %v", one.DeltaRot)
 	}
 }

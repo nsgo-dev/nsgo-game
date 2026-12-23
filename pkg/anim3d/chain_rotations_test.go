@@ -47,11 +47,11 @@ func TestSolveChainRotationsPlacesJointsOnTheSolvedPoints(t *testing.T) {
 		posed[i].Rot = rotations[i]
 	}
 	for i, p := range chainFK(posed) {
-		if d := p.Dist(solved[i]); d > 1e-4 {
+		if d := p.Dist(solved[i]); !(d <= 1e-4) {
 			t.Fatalf("joint %d at %v, %v from its solved point %v", i, p, d, solved[i])
 		}
 	}
-	if d := chainFK(posed)[len(posed)-1].Dist(goal); d > 1e-3 {
+	if d := chainFK(posed)[len(posed)-1].Dist(goal); !(d <= 1e-3) {
 		t.Fatalf("tip is %v from the goal", d)
 	}
 }
@@ -64,7 +64,7 @@ func TestSolveChainRotationsKeepsAnUnmovedChain(t *testing.T) {
 	}
 	rotations := anim3d.SolveChainRotations(local, chainFK(local))
 	for i, q := range rotations {
-		if q.Dot(local[i].Rot) < 1-1e-6 && q.Dot(local[i].Rot) > -1+1e-6 {
+		if q.Dot(local[i].Rot) < 1-1e-6 && !(q.Dot(local[i].Rot) <= -1+1e-6) {
 			t.Fatalf("rotation %d = %v, want the unchanged %v", i, q, local[i].Rot)
 		}
 	}

@@ -35,7 +35,7 @@ root:
 	check := func(p anim3d.Pose, want float32) {
 		t.Helper()
 		w := p.Morphs[0].Weights
-		if len(w) != 1 || math.Abs(float64(w[0]-want)) > 1e-5 {
+		if len(w) != 1 || !(math.Abs(float64(w[0]-want)) <= 1e-5) {
 			t.Fatalf("morph %v, want %v", w, want)
 		}
 	}
@@ -103,7 +103,7 @@ func TestMorphClipSampling(t *testing.T) {
 		tc.values[0] = 5
 		p := c.Sample(time.Second / 2)
 		w := p.Morphs[0].Weights
-		if len(w) != 1 || math.Abs(float64(w[0]-tc.want)) > 1e-5 {
+		if len(w) != 1 || !(math.Abs(float64(w[0]-tc.want)) <= 1e-5) {
 			t.Fatalf("%v: %v", tc.mode, w)
 		}
 	}

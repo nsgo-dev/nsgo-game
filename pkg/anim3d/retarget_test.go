@@ -242,7 +242,7 @@ func TestRetargetMatchesEndEffectorsAcrossRigs(t *testing.T) {
 			sj, _ := src.BoneIndex(mixamoMap.Bones[role])
 			dj, _ := dst.BoneIndex(mannequinMap.Bones[role])
 			want := sp[sj].Scale(k)
-			if d := dp[dj].Sub(want).Len(); d > 1e-4 {
+			if d := dp[dj].Sub(want).Len(); !(d <= 1e-4) {
 				t.Errorf("%v: %s at %v, want %v (off by %v)", at, role, dp[dj], want, d)
 			}
 		}
@@ -255,7 +255,7 @@ func TestRetargetMatchesEndEffectorsAcrossRigs(t *testing.T) {
 	}
 	dp := modelSpacePositions(dst, rest, 0)
 	hand, _ := dst.BoneIndex("hand_l")
-	if want := v3(0.75, 1.45, 0).Scale(k); dp[hand].Sub(want).Len() > 1e-4 {
+	if want := v3(0.75, 1.45, 0).Scale(k); !(dp[hand].Sub(want).Len() <= 1e-4) {
 		t.Fatalf("left hand at the source rest = %v, want the T-pose's %v", dp[hand], want)
 	}
 }

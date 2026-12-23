@@ -229,7 +229,7 @@ func TestStateMachineCrossfadeOnGameLoop(t *testing.T) {
 		t.Fatalf("interrupted state=%q blending=%v, want idle blending", sm.CurrentState(), sm.IsBlending())
 	}
 	// Y was ~1.5 before interrupt; after ~1/6 of a 100ms blend toward 0 it should be ~1.25 (smooth, not snapped to 2 or 0).
-	if lastPose.Joints[0].Pos.Y > poseBeforeInterrupt.Joints[0].Pos.Y+0.05 || lastPose.Joints[0].Pos.Y < 0.8 {
+	if !(lastPose.Joints[0].Pos.Y <= poseBeforeInterrupt.Joints[0].Pos.Y+0.05) || lastPose.Joints[0].Pos.Y < 0.8 {
 		t.Fatalf("interrupted blend popped: before=%v after=%v", poseBeforeInterrupt.Joints[0].Pos.Y, lastPose.Joints[0].Pos.Y)
 	}
 
@@ -372,7 +372,7 @@ func TestSolveFABRIK(t *testing.T) {
 
 		solved := anim3d.SolveFABRIK(joints, target, 32, 1e-4)
 		checkLengths(t, solved)
-		if dist := solved[len(solved)-1].Dist(target); dist > 1e-3 {
+		if dist := solved[len(solved)-1].Dist(target); !(dist <= 1e-3) {
 			t.Fatalf("end effector distance to target = %v, want <= 1e-3", dist)
 		}
 		// Ensure caller slice was not mutated.
@@ -387,7 +387,7 @@ func TestSolveFABRIK(t *testing.T) {
 		target := math3d.Vec3{X: 1.25, Y: 0, Z: 0}
 		solved := anim3d.SolveFABRIK(joints, target, 40, 1e-4)
 		checkLengths(t, solved)
-		if dist := solved[len(solved)-1].Dist(target); dist > 1e-3 {
+		if dist := solved[len(solved)-1].Dist(target); !(dist <= 1e-3) {
 			t.Fatalf("collinear end effector dist = %v, want <= 1e-3", dist)
 		}
 	})
@@ -539,7 +539,7 @@ func TestBlendPosesWeightCrossingZeroIsContinuous(t *testing.T) {
 	if dot < 0 {
 		dot = -dot
 	}
-	if angle := 2 * math.Acos(float64(dot)); angle > 0.5 {
+	if angle := 2 * math.Acos(float64(dot)); !(angle <= 0.5) {
 		t.Fatalf("blend changed by %.1f degrees when pose 0's weight crossed zero", angle*180/math.Pi)
 	}
 }

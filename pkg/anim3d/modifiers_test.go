@@ -298,10 +298,10 @@ func TestLookAtLimitsClampYawAndPitch(t *testing.T) {
 			gotYaw := float32(math.Atan2(float64(fwd.X), float64(-fwd.Z)))
 			gotPitch := float32(math.Atan2(float64(fwd.Y), math.Hypot(float64(fwd.X), float64(-fwd.Z))))
 
-			if math.Abs(float64(gotYaw)) > maxYaw+1e-4 {
+			if !(math.Abs(float64(gotYaw)) <= maxYaw+1e-4) {
 				t.Errorf("yaw = %v exceeds MaxYaw %v", gotYaw, maxYaw)
 			}
-			if math.Abs(float64(gotPitch)) > maxPitch+1e-4 {
+			if !(math.Abs(float64(gotPitch)) <= maxPitch+1e-4) {
 				t.Errorf("pitch = %v exceeds MaxPitch %v", gotPitch, maxPitch)
 			}
 			if !math3d.ApproxEqual(gotYaw, tc.wantYaw, 1e-3) {
@@ -313,7 +313,7 @@ func TestLookAtLimitsClampYawAndPitch(t *testing.T) {
 
 			// Verify zero roll/twist introduced: local right axis stays horizontal (Y == 0).
 			right := rots[headIdx].RotateVec3(math3d.Vec3Right()).Norm()
-			if math.Abs(float64(right.Y)) > 1e-4 {
+			if !(math.Abs(float64(right.Y)) <= 1e-4) {
 				t.Errorf("spurious roll introduced: world right.Y = %v, want 0", right.Y)
 			}
 		})
@@ -435,7 +435,7 @@ func TestTwoBoneIKOnGLTFTestRig(t *testing.T) {
 	// Place a reachable foot target slightly raised and forward in character space.
 	localTarget := math3d.Vec3{X: -0.15, Y: 0.25, Z: -0.25}
 	targetWorld := model.TransformPoint(localTarget)
-	if hipPos.Dist(targetWorld) >= 1.0 {
+	if !(hipPos.Dist(targetWorld) < 1.0) {
 		t.Fatalf("test setup error: target %v not strictly inside reach from hip %v", targetWorld, hipPos)
 	}
 
@@ -447,7 +447,7 @@ func TestTwoBoneIKOnGLTFTestRig(t *testing.T) {
 	gotKnee := worldPosOf(mats, lowerIdx)
 	gotFoot := worldPosOf(mats, footIdx)
 
-	if dist := gotFoot.Dist(targetWorld); dist > 1e-3 {
+	if dist := gotFoot.Dist(targetWorld); !(dist <= 1e-3) {
 		t.Fatalf("Foot.L missed target: got %v, want %v (err=%v)", gotFoot, targetWorld, dist)
 	}
 	if !math3d.ApproxEqual(gotHip.Dist(gotKnee), 0.5, 1e-4) {
@@ -479,7 +479,7 @@ func TestTwoBoneIKOnGLTFTestRig(t *testing.T) {
 	stack.SetPoleTarget("Foot.L", targetWorld)
 	colPole := stack.Apply(base, model).Clone()
 	cpMats, _ := evalWorldTransforms(rig, colPole, model)
-	if d := worldPosOf(cpMats, footIdx).Dist(targetWorld); d > 1e-3 {
+	if d := worldPosOf(cpMats, footIdx).Dist(targetWorld); !(d <= 1e-3) {
 		t.Fatalf("collinear pole TwoBoneIK missed target: dist=%v", d)
 	}
 	stack.ClearPoleTarget("Foot.L")
@@ -531,7 +531,7 @@ func TestSolveCCD(t *testing.T) {
 	if !solved[0].ApproxEqual(joints[0], 1e-5) {
 		t.Fatalf("root moved: %v", solved[0])
 	}
-	if d := solved[len(solved)-1].Dist(target); d > 1e-3 {
+	if d := solved[len(solved)-1].Dist(target); !(d <= 1e-3) {
 		t.Fatalf("CCD missed target: dist=%v, end=%v, target=%v", d, solved[len(solved)-1], target)
 	}
 	for i := range len(solved) - 1 {
@@ -542,7 +542,7 @@ func TestSolveCCD(t *testing.T) {
 
 	// Collinear target inside reach still converges.
 	collinear := anim3d.SolveCCD(joints, math3d.Vec3{X: 1.0, Y: 0, Z: 0}, 30, 1e-3)
-	if d := collinear[len(collinear)-1].Dist(math3d.Vec3{X: 1, Y: 0, Z: 0}); d > 1e-2 {
+	if d := collinear[len(collinear)-1].Dist(math3d.Vec3{X: 1, Y: 0, Z: 0}); !(d <= 1e-2) {
 		t.Fatalf("collinear CCD missed target: dist=%v", d)
 	}
 
@@ -599,11 +599,11 @@ func TestChainIKCCDWithJointLimits(t *testing.T) {
 		solved := stack.Apply(base, model)
 
 		forearmAngle := quatAngleBetween(rig.RestTransform(forearmIdx).Rot, solved.Joints[forearmIdx].Rot)
-		if forearmAngle > maxA+1e-4 {
+		if !(forearmAngle <= maxA+1e-4) {
 			t.Errorf("target %v: Forearm.R angle = %v exceeds MaxAngle %v", target, forearmAngle, maxA)
 		}
 		upperAngle := quatAngleBetween(rig.RestTransform(upperArmIdx).Rot, solved.Joints[upperArmIdx].Rot)
-		if upperAngle > 1.0+1e-4 {
+		if !(upperAngle <= 1.0+1e-4) {
 			t.Errorf("target %v: UpperArm.R angle = %v exceeds MaxAngle 1.0", target, upperAngle)
 		}
 	}
@@ -627,11 +627,11 @@ func TestChainIKCCDWithJointLimits(t *testing.T) {
 			rel = math3d.Quat{X: -rel.X, Y: -rel.Y, Z: -rel.Z, W: -rel.W}
 		}
 		// Must be a pure Z rotation (X and Y imaginary parts ~ 0) with signed angle in [0, 1.2].
-		if math.Abs(float64(rel.X)) > 1e-4 || math.Abs(float64(rel.Y)) > 1e-4 {
+		if !(math.Abs(float64(rel.X)) <= 1e-4) || !(math.Abs(float64(rel.Y)) <= 1e-4) {
 			t.Errorf("hinge limit leaked off-axis rotation: rel=%+v", rel)
 		}
 		signedAngle := 2 * float32(math.Atan2(float64(rel.Z), float64(rel.W)))
-		if signedAngle < -1e-4 || signedAngle > 1.2+1e-4 {
+		if signedAngle < -1e-4 || !(signedAngle <= 1.2+1e-4) {
 			t.Errorf("target %v: hinge angle = %v outside [0, 1.2]", target, signedAngle)
 		}
 	}
@@ -672,7 +672,7 @@ func TestChainIKCCDWithJointLimits(t *testing.T) {
 	for _, target := range targets {
 		stack.SetTarget("Hand.R", target)
 		blended := stack.Apply(base, model)
-		if a := quatAngleBetween(rig.RestTransform(forearmIdx).Rot, blended.Joints[forearmIdx].Rot); a > maxA+1e-4 {
+		if a := quatAngleBetween(rig.RestTransform(forearmIdx).Rot, blended.Joints[forearmIdx].Rot); !(a <= maxA+1e-4) {
 			t.Errorf("blended cone limit exceeded: %v > %v", a, maxA)
 		}
 		hingeStack.SetTarget("Hand.R", target)
@@ -681,11 +681,11 @@ func TestChainIKCCDWithJointLimits(t *testing.T) {
 		if relH.W < 0 {
 			relH = math3d.Quat{X: -relH.X, Y: -relH.Y, Z: -relH.Z, W: -relH.W}
 		}
-		if math.Abs(float64(relH.X)) > 1e-4 || math.Abs(float64(relH.Y)) > 1e-4 {
+		if !(math.Abs(float64(relH.X)) <= 1e-4) || !(math.Abs(float64(relH.Y)) <= 1e-4) {
 			t.Errorf("blended hinge limit leaked off-axis rotation: %+v", relH)
 		}
 		sa := 2 * float32(math.Atan2(float64(relH.Z), float64(relH.W)))
-		if sa < -1e-4 || sa > 1.2+1e-4 {
+		if sa < -1e-4 || !(sa <= 1.2+1e-4) {
 			t.Errorf("blended hinge angle %v outside [0, 1.2]", sa)
 		}
 	}
@@ -704,7 +704,7 @@ func TestChainIKCCDWithJointLimits(t *testing.T) {
 	fabrikStack.SetTarget("Hand.R", reachTarget)
 	fabPose := fabrikStack.Apply(base, model)
 	fabMats, _ := evalWorldTransforms(rig, fabPose, model)
-	if d := worldPosOf(fabMats, handIdx).Dist(reachTarget); d > 1e-2 {
+	if d := worldPosOf(fabMats, handIdx).Dist(reachTarget); !(d <= 1e-2) {
 		t.Fatalf("ChainIK FABRIK missed reachable target: dist=%v", d)
 	}
 
@@ -721,7 +721,7 @@ func TestChainIKCCDWithJointLimits(t *testing.T) {
 	overBent.Joints[forearmIdx].Rot = math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 2.0)
 	fabLimStack.SetTarget("Hand.R", reachTarget)
 	fabLimPose := fabLimStack.Apply(overBent, model)
-	if a := quatAngleBetween(rig.RestTransform(forearmIdx).Rot, fabLimPose.Joints[forearmIdx].Rot); a < 0.4-1e-3 || a > 0.9+1e-3 {
+	if a := quatAngleBetween(rig.RestTransform(forearmIdx).Rot, fabLimPose.Joints[forearmIdx].Rot); a < 0.4-1e-3 || !(a <= 0.9+1e-3) {
 		t.Fatalf("FABRIK limit angle = %v, want in [0.4, 0.9]", a)
 	}
 }
@@ -1010,7 +1010,7 @@ func TestClampJointLimit(t *testing.T) {
 		if rel.W < 0 {
 			rel = math3d.Quat{X: -rel.X, Y: -rel.Y, Z: -rel.Z, W: -rel.W}
 		}
-		if math.Abs(float64(rel.Y)) > 1e-4 || math.Abs(float64(rel.Z)) > 1e-4 {
+		if !(math.Abs(float64(rel.Y)) <= 1e-4) || !(math.Abs(float64(rel.Z)) <= 1e-4) {
 			t.Fatalf("off-axis leaked: rel=%+v", rel)
 		}
 		angle := 2 * float32(math.Atan2(float64(rel.X), float64(rel.W)))

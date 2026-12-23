@@ -223,7 +223,7 @@ func assertTransformMat(t *testing.T, label string, got math3d.Transform, want m
 	t.Helper()
 	m := got.ToMat4()
 	for i := range m {
-		if math.Abs(float64(m[i]-want[i])) > 1e-4 {
+		if !(math.Abs(float64(m[i]-want[i])) <= 1e-4) {
 			t.Fatalf("%s = %v, want %v", label, m, want)
 		}
 	}
@@ -264,7 +264,7 @@ func TestPairPlayerPlacesAndLocksBothCharacters(t *testing.T) {
 		na := float64(playerA.Time()) / float64(playerA.Duration())
 		nb := float64(playerB.Time()) / float64(playerB.Duration())
 		np := float64(pp.NormalizedTime())
-		if math.Abs(na-nb) > 1e-6 || math.Abs(na-np) > 1e-6 {
+		if !(math.Abs(na-nb) <= 1e-6) || !(math.Abs(na-np) <= 1e-6) {
 			t.Fatalf("step %d (speed %v): normalized time A %v, B %v, pair %v", i, speed, na, nb, np)
 		}
 		wantA := pair.A().Sample(pp.Time()).Joints[1].Pos

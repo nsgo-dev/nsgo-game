@@ -104,7 +104,7 @@ func TestGraphPlaysLibraryClipRetargetedOntoItsModel(t *testing.T) {
 	pose := g.Update(300 * time.Millisecond)
 	thigh, _ := mannequinRig.BoneIndex("thigh_l")
 	want := walk.SampleJoint(thigh, 300*time.Millisecond)
-	if got := pose.Joints[thigh]; 1-math.Abs(float64(got.Rot.Dot(want.Rot))) > 1e-6 {
+	if got := pose.Joints[thigh]; !(1-math.Abs(float64(got.Rot.Dot(want.Rot))) <= 1e-6) {
 		t.Fatalf("thigh_l at 300ms = %v, want the retargeted walk's %v", got.Rot, want.Rot)
 	}
 }

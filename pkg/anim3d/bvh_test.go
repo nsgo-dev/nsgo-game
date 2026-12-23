@@ -153,10 +153,10 @@ Frame Time: 0.04
 
 			for fi, ex := range expect {
 				pose := clip.Sample(ex.time)
-				if d := pose.Joints[0].Pos.Sub(ex.hipsPos).Len(); d > 1e-5 {
+				if d := pose.Joints[0].Pos.Sub(ex.hipsPos).Len(); !(d <= 1e-5) {
 					t.Errorf("frame %d Hips pos = %v, want %v", fi, pose.Joints[0].Pos, ex.hipsPos)
 				}
-				if d := pose.Joints[1].Pos.Sub(ex.spinePos).Len(); d > 1e-5 {
+				if d := pose.Joints[1].Pos.Sub(ex.spinePos).Len(); !(d <= 1e-5) {
 					t.Errorf("frame %d Spine pos = %v, want %v", fi, pose.Joints[1].Pos, ex.spinePos)
 				}
 
@@ -170,7 +170,7 @@ Frame Time: 0.04
 					for _, tv := range testVecs {
 						got := q.RotateVec3(tv)
 						want := mulMat3Vec3f64(m, tv)
-						if d := got.Sub(want).Len(); d > 1e-5 {
+						if d := got.Sub(want).Len(); !(d <= 1e-5) {
 							t.Errorf("frame %d joint %d rotate(%v) = %v, want %v (diff %v)", fi, ji, tv, got, want, d)
 						}
 					}
@@ -230,7 +230,7 @@ Frame Time: 0.1
 		wantDeg := float64(step) * 25.0
 		wantRad := wantDeg * math.Pi / 180.0
 		wantDir := math3d.Vec3{X: float32(math.Sin(wantRad)), Y: 0, Z: float32(math.Cos(wantRad))}
-		if d := dir.Sub(wantDir).Len(); d > 1e-4 {
+		if d := dir.Sub(wantDir).Len(); !(d <= 1e-4) {
 			t.Errorf("step %d (%.0f deg): dir = %v, want %v (diff %v)", step, wantDeg, dir, wantDir, d)
 		}
 		if wantDeg <= prevDeg {
@@ -305,16 +305,16 @@ func TestLoadBVHSyntaxFeaturesAndOptions(t *testing.T) {
 		t.Fatalf("len(Tracks) = %d, want 3 (omitting 0-channel Static Mount)", len(clip.Tracks))
 	}
 	pose1 := clip.Sample(50 * time.Millisecond)
-	if d := pose1.Joints[0].Pos.Sub(v3(0, 1.1, 0)).Len(); d > 1e-5 {
+	if d := pose1.Joints[0].Pos.Sub(v3(0, 1.1, 0)).Len(); !(d <= 1e-5) {
 		t.Errorf("Actor Root pos = %v, want (0, 1.1, 0)", pose1.Joints[0].Pos)
 	}
-	if d := pose1.Joints[1].Pos.Sub(v3(0.1, 0.2, 0.3)).Len(); d > 1e-5 {
+	if d := pose1.Joints[1].Pos.Sub(v3(0.1, 0.2, 0.3)).Len(); !(d <= 1e-5) {
 		t.Errorf("Static Mount rest pos = %v, want (0.1, 0.2, 0.3)", pose1.Joints[1].Pos)
 	}
-	if d := pose1.Joints[2].Pos.Sub(v3(0.25, 0, 0)).Len(); d > 1e-5 {
+	if d := pose1.Joints[2].Pos.Sub(v3(0.25, 0, 0)).Len(); !(d <= 1e-5) {
 		t.Errorf("Left Arm pos = %v, want (0.25, 0, 0)", pose1.Joints[2].Pos)
 	}
-	if d := pose1.Joints[3].Pos.Sub(v3(0.9, 0.5, 0.6)).Len(); d > 1e-5 {
+	if d := pose1.Joints[3].Pos.Sub(v3(0.9, 0.5, 0.6)).Len(); !(d <= 1e-5) {
 		t.Errorf("Prop Root pos = %v, want (0.9, 0.5, 0.6)", pose1.Joints[3].Pos)
 	}
 }
@@ -631,7 +631,7 @@ func TestLoadBVHRetargetToHumanoidGLTF(t *testing.T) {
 			if bvhRig.JointCount() != 17 {
 				t.Fatalf("bvhRig.JointCount = %d, want 17", bvhRig.JointCount())
 			}
-			if gotY := bvhRig.RestTransform(0).Pos.Y; math.Abs(float64(gotY-1.0)) > 1e-5 {
+			if gotY := bvhRig.RestTransform(0).Pos.Y; !(math.Abs(float64(gotY-1.0)) <= 1e-5) {
 				t.Fatalf("Hips rest Y = %v, want grounded 1.0", gotY)
 			}
 
@@ -656,7 +656,7 @@ func TestLoadBVHRetargetToHumanoidGLTF(t *testing.T) {
 			if err != nil {
 				t.Fatalf("RetargetWithReport: %v", err)
 			}
-			if len(rep.Roles) != 17 || !rep.RootMotion || math.Abs(float64(rep.RootScale-k)) > 1e-4 {
+			if len(rep.Roles) != 17 || !rep.RootMotion || !(math.Abs(float64(rep.RootScale-k)) <= 1e-4) {
 				t.Fatalf("report = %+v, want 17 roles, RootMotion=true, RootScale=%.2f", rep, k)
 			}
 			if retargeted.Name != "mocap_walk" || retargeted.Duration != time.Second || retargeted.JointCount != dstRig.JointCount() {
@@ -673,7 +673,7 @@ func TestLoadBVHRetargetToHumanoidGLTF(t *testing.T) {
 					sj, _ := bvhRig.BoneIndex(bvhMap.Bones[role])
 					dj, _ := dstRig.BoneIndex(dstMap.Bones[role])
 					want := sp[sj].Scale(k)
-					if d := dp[dj].Sub(want).Len(); d > 2e-3 {
+					if d := dp[dj].Sub(want).Len(); !(d <= 2e-3) {
 						t.Errorf("%v: %s at %v, want %v (off by %v)", at, role, dp[dj], want, d)
 					}
 				}
@@ -823,18 +823,18 @@ func TestLoadBVHDegreeReductionPartialPosAndEdgeSyntax(t *testing.T) {
 	}
 	// Frame 0: Yposition=5 adds to OFFSET (10,20,30) -> (10,25,30); 3.6e12° == 0° (identity).
 	p0 := clip.Sample(0)
-	if d := p0.Joints[0].Pos.Sub(v3(10, 25, 30)).Len(); d > 1e-5 {
+	if d := p0.Joints[0].Pos.Sub(v3(10, 25, 30)).Len(); !(d <= 1e-5) {
 		t.Errorf("frame 0 pos = %v, want (10, 25, 30)", p0.Joints[0].Pos)
 	}
-	if d := p0.Joints[0].Rot.RotateVec3(v3(1, 0, 0)).Sub(v3(1, 0, 0)).Len(); d > 1e-5 {
+	if d := p0.Joints[0].Rot.RotateVec3(v3(1, 0, 0)).Sub(v3(1, 0, 0)).Len(); !(d <= 1e-5) {
 		t.Errorf("frame 0 extreme 3.6e12° rot moved +X to %v, want (1, 0, 0)", p0.Joints[0].Rot.RotateVec3(v3(1, 0, 0)))
 	}
 	// Frame 1: Yposition=-2.5 -> (10, 17.5, 30); 3.6e12+90° == +90° around +Y (+X -> -Z).
 	p1 := clip.Sample(clip.Duration)
-	if d := p1.Joints[0].Pos.Sub(v3(10, 17.5, 30)).Len(); d > 1e-5 {
+	if d := p1.Joints[0].Pos.Sub(v3(10, 17.5, 30)).Len(); !(d <= 1e-5) {
 		t.Errorf("frame 1 pos = %v, want (10, 17.5, 30)", p1.Joints[0].Pos)
 	}
-	if d := p1.Joints[0].Rot.RotateVec3(v3(1, 0, 0)).Sub(v3(0, 0, -1)).Len(); d > 1e-5 {
+	if d := p1.Joints[0].Rot.RotateVec3(v3(1, 0, 0)).Sub(v3(0, 0, -1)).Len(); !(d <= 1e-5) {
 		t.Errorf("frame 1 extreme 3.6e12+90° rot moved +X to %v, want (0, 0, -1)", p1.Joints[0].Rot.RotateVec3(v3(1, 0, 0)))
 	}
 }

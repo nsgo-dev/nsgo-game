@@ -46,7 +46,7 @@ func checkBoneLengths(t *testing.T, in, out []math3d.Vec3, tol float32) {
 	}
 	for i := 1; i < len(out); i++ {
 		want := in[i].Sub(in[i-1]).Len()
-		if got := out[i].Sub(out[i-1]).Len(); math.Abs(float64(got-want)) > float64(tol) {
+		if got := out[i].Sub(out[i-1]).Len(); !(math.Abs(float64(got-want)) <= float64(tol)) {
 			t.Fatalf("bone %d length %g, want %g (joints %+v)", i, got, want, out)
 		}
 	}
@@ -96,7 +96,7 @@ func TestSolveSplineIKOpenCurveReturningToItsStart(t *testing.T) {
 	out := SolveSplineIK(in, circleSpline{}, 0)
 	checkBoneLengths(t, in, out, 1e-4)
 	// Past the end the joint lies on the tangent line x = 1.
-	if math.Abs(float64(out[1].X-1)) > 1e-4 || out[1].Y <= 0 {
+	if !(math.Abs(float64(out[1].X-1)) <= 1e-4) || out[1].Y <= 0 {
 		t.Fatalf("joint 1 = %+v, want on the end tangent x = 1, y > 0", out[1])
 	}
 }
@@ -107,7 +107,7 @@ func TestSolveSplineIKClosedCurveWraps(t *testing.T) {
 	out := SolveSplineIK(in, circleSpline{closed: true}, 0)
 	checkBoneLengths(t, in, out, 1e-4)
 	for i, p := range out {
-		if math.Abs(float64(p.Len()-1)) > 1e-4 {
+		if !(math.Abs(float64(p.Len()-1)) <= 1e-4) {
 			t.Fatalf("joint %d = %+v is off the circle", i, p)
 		}
 	}
@@ -143,7 +143,7 @@ func TestSolveSplineIKCurvedBezierAndCatmullRom(t *testing.T) {
 			out := SolveSplineIK(in, tc.curve, 0.2)
 			checkBoneLengths(t, in, out, 1e-4)
 			for i, p := range out {
-				if d := distanceToCurve(tc.curve, p); d > 1e-4 {
+				if d := distanceToCurve(tc.curve, p); !(d <= 1e-4) {
 					t.Fatalf("joint %d = %+v is %g off the curve", i, p, d)
 				}
 			}

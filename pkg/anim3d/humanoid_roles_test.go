@@ -88,15 +88,15 @@ func TestRetargetShoulderRestsApart(t *testing.T) {
 				dp := modelSpacePositions(dst, out, at)
 				sDir := sp[idx(src, "upperarm_l")].Sub(sp[idx(src, "clavicle_l")])
 				dDir := dp[idx(dst, "upperarm_l")].Sub(dp[idx(dst, "clavicle_l")])
-				if d := math.Abs(angleBetween(dDir, restDir) - angleBetween(sDir, restDir)); d > 1e-3 {
+				if d := math.Abs(angleBetween(dDir, restDir) - angleBetween(sDir, restDir)); !(d <= 1e-3) {
 					t.Errorf("%v: clavicle lifted %.4f rad from the source's rest, want the source's %.4f", at, angleBetween(dDir, restDir), angleBetween(sDir, restDir))
 				}
-				if a := angleBetween(dDir, sDir); a > 1e-3 {
+				if a := angleBetween(dDir, sDir); !(a <= 1e-3) {
 					t.Errorf("%v: clavicle points %v, want %v (%.4f rad off)", at, dDir.Norm(), sDir.Norm(), a)
 				}
 				sArm := sp[idx(src, "hand_l")].Sub(sp[idx(src, "upperarm_l")])
 				dArm := dp[idx(dst, "hand_l")].Sub(dp[idx(dst, "upperarm_l")])
-				if a := angleBetween(dArm, sArm); a > 1e-3 {
+				if a := angleBetween(dArm, sArm); !(a <= 1e-3) {
 					t.Errorf("%v: arm points %v, want %v (%.4f rad off)", at, dArm.Norm(), sArm.Norm(), a)
 				}
 			}
@@ -173,14 +173,14 @@ func TestRetargetHumanoidBranchRolesDoNotAim(t *testing.T) {
 		at := time.Duration(f) * 250 * time.Millisecond
 		sr, dr := modelSpaceRotations(src, clip, at), modelSpaceRotations(dst, out, at)
 		for _, name := range []string{"head", "jaw", "eye_l", "hand_l", "middle_01_l"} {
-			if a := 2 * math.Acos(math.Min(1, math.Abs(float64(sr[idx(src, name)].Dot(dr[idx(dst, name)]))))); a > 1e-3 {
+			if a := 2 * math.Acos(math.Min(1, math.Abs(float64(sr[idx(src, name)].Dot(dr[idx(dst, name)]))))); !(a <= 1e-3) {
 				t.Errorf("%v: %s is %.4f rad from the source's rotation", at, name, a)
 			}
 		}
 		sp, dp := modelSpacePositions(src, clip, at), modelSpacePositions(dst, out, at)
 		sDir := sp[idx(src, "thumb_02_l")].Sub(sp[idx(src, "thumb_01_l")])
 		dDir := dp[idx(dst, "thumb_02_l")].Sub(dp[idx(dst, "thumb_01_l")])
-		if a := angleBetween(dDir, sDir); a > 1e-3 {
+		if a := angleBetween(dDir, sDir); !(a <= 1e-3) {
 			t.Errorf("%v: thumb points %v, want %v (%.4f rad off)", at, dDir.Norm(), sDir.Norm(), a)
 		}
 	}
@@ -235,7 +235,7 @@ func TestRetargetOneBoneChainAimsAtBonesOnly(t *testing.T) {
 		at := time.Duration(f) * 250 * time.Millisecond
 		sp, dp := modelSpacePositions(src, clip, at), modelSpacePositions(dst, out, at)
 		sDir, dDir := sp[upper].Sub(sp[clav]), dp[upper].Sub(dp[clav])
-		if a := angleBetween(dDir, sDir); a > 1e-3 {
+		if a := angleBetween(dDir, sDir); !(a <= 1e-3) {
 			t.Errorf("%v: clavicle points %v, want %v (%.4f rad off)", at, dDir.Norm(), sDir.Norm(), a)
 		}
 	}
