@@ -845,6 +845,17 @@ func appendLerpMeshVertex(mesh *Mesh, a, b uint32, f float32) uint32 {
 			W: lerp(ca.W, cb.W),
 		})
 	}
+	for k, set := range mesh.ExtraColors {
+		if len(set) > 0 {
+			ca, cb := set[a], set[b]
+			mesh.ExtraColors[k] = append(set, math3d.Vec4{
+				X: lerp(ca.X, cb.X),
+				Y: lerp(ca.Y, cb.Y),
+				Z: lerp(ca.Z, cb.Z),
+				W: lerp(ca.W, cb.W),
+			})
+		}
+	}
 	for name, attr := range mesh.Custom {
 		c := attr.Components
 		for k := range c {
@@ -863,6 +874,15 @@ func cloneMeshFull(m Mesh) Mesh {
 		for i, set := range m.ExtraUVs {
 			if len(set) > 0 {
 				extraUVs[i] = append([]math3d.Vec2(nil), set...)
+			}
+		}
+	}
+	var extraColors [][]math3d.Vec4
+	if len(m.ExtraColors) > 0 {
+		extraColors = make([][]math3d.Vec4, len(m.ExtraColors))
+		for i, set := range m.ExtraColors {
+			if len(set) > 0 {
+				extraColors[i] = append([]math3d.Vec4(nil), set...)
 			}
 		}
 	}
@@ -887,6 +907,7 @@ func cloneMeshFull(m Mesh) Mesh {
 		Tangents:     append([]math3d.Vec4(nil), m.Tangents...),
 		UV2s:         append([]math3d.Vec2(nil), m.UV2s...),
 		ExtraUVs:     extraUVs,
+		ExtraColors:  extraColors,
 		Custom:       custom,
 	}
 }

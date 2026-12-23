@@ -140,7 +140,7 @@ func SplitMeshSpatialXZ(mesh Mesh, lmin, lmax math3d.Vec3, cellSize float32, min
 			cUV2 = make([]math3d.Vec2, 0, cap(cPos))
 		}
 		var cSrc []uint32
-		if len(mesh.Custom) > 0 || len(mesh.ExtraUVs) > 0 {
+		if len(mesh.Custom) > 0 || len(mesh.ExtraUVs) > 0 || len(mesh.ExtraColors) > 0 {
 			cSrc = make([]uint32, 0, cap(cPos))
 		}
 		cIdx := make([]uint32, len(triIdx))
@@ -207,6 +207,7 @@ func SplitMeshSpatialXZ(mesh Mesh, lmin, lmax math3d.Vec3, cellSize float32, min
 				Tangents:     cTangent,
 				UV2s:         cUV2,
 				ExtraUVs:     gatherExtraUVs(mesh.ExtraUVs, len(pos), cSrc),
+				ExtraColors:  gatherExtraColors(mesh.ExtraColors, len(pos), cSrc),
 				Custom:       gatherCustom(mesh.Custom, len(pos), cSrc),
 			},
 			LocalMin: cmin,

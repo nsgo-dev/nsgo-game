@@ -212,6 +212,8 @@ type SkinnedMesh struct {
 	UV2s         []math3d.Vec2
 	// ExtraUVs holds the UV sets after UVs and UV2s, ExtraUVs[i] being glTF TEXCOORD_(i+2), as in [Mesh]. [SimplifySkinnedMesh] and [SubdivideSkinned] drop them.
 	ExtraUVs [][]math3d.Vec2
+	// ExtraColors holds the linear RGBA vertex color sets after LinearColors (COLOR_0), ExtraColors[i] being glTF COLOR_(i+1), as in [Mesh]. [SimplifySkinnedMesh] and [SubdivideSkinned] drop them.
+	ExtraColors [][]math3d.Vec4
 }
 
 // NormalizeSkinWeights normalizes non-negative joint weights so their sum equals 1. The weights are divided by their largest component before summing, so large finite weights such as 4 x 3e38 normalize to (0.25, 0.25, 0.25, 0.25) instead of overflowing. If a weight is not finite or the sum is zero or negative, it falls back to (1, 0, 0, 0) so vertices stay rigidly attached to their first joint instead of collapsing to the origin.
@@ -383,6 +385,7 @@ func SkinnedMeshFromGLTF(prim gltf.Primitive, skin gltf.Skin) (SkinnedMesh, erro
 		UV2s:         prim.TexCoords1,
 		ExtraUVs:     gltfExtraUVs(prim),
 		LinearColors: prim.Colors0,
+		ExtraColors:  gltfExtraColors(prim),
 	}
 	if err := sm.Validate(); err != nil {
 		return SkinnedMesh{}, err
@@ -433,6 +436,7 @@ func (m SkinnedMesh) Validate() error {
 		Tangents:     m.Tangents,
 		UV2s:         m.UV2s,
 		ExtraUVs:     m.ExtraUVs,
+		ExtraColors:  m.ExtraColors,
 	}
 	if err := base.Validate(); err != nil {
 		return err

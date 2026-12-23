@@ -96,7 +96,7 @@ func (m *Mesh) generateFlatNormals() {
 		outUV2 = make([]math3d.Vec2, 0, cornerCount)
 	}
 	var src []uint32
-	if len(m.Custom) > 0 || len(m.ExtraUVs) > 0 {
+	if len(m.Custom) > 0 || len(m.ExtraUVs) > 0 || len(m.ExtraColors) > 0 {
 		src = make([]uint32, 0, cornerCount)
 	}
 	m.eachTriangle(func(a, b, c uint32) {
@@ -131,6 +131,7 @@ func (m *Mesh) generateFlatNormals() {
 	if src != nil {
 		m.Custom = gatherCustom(m.Custom, len(m.Positions), src)
 		m.ExtraUVs = gatherExtraUVs(m.ExtraUVs, len(m.Positions), src)
+		m.ExtraColors = gatherExtraColors(m.ExtraColors, len(m.Positions), src)
 	}
 	m.Positions = outPos
 	m.Normals = outNrm
@@ -235,6 +236,7 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 	hasUV2 := len(m.UV2s) == len(m.Positions)
 	customKeys := customVertexKeys(m.Custom, len(m.Positions))
 	extraUVKeys := extraUVVertexKeys(m.ExtraUVs, len(m.Positions))
+	extraColorKeys := extraColorVertexKeys(m.ExtraColors, len(m.Positions))
 
 	type vertKey struct {
 		px, py, pz         uint32
@@ -246,6 +248,7 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 		u2, v2             uint32
 		custom             uint32
 		extraUV            uint32
+		extraColor         uint32
 	}
 
 	outPos := make([]math3d.Vec3, 0, len(m.Positions))
@@ -271,7 +274,7 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 		outUV2 = make([]math3d.Vec2, 0, len(m.Positions))
 	}
 	var src []uint32
-	if customKeys != nil || extraUVKeys != nil {
+	if customKeys != nil || extraUVKeys != nil || extraColorKeys != nil {
 		src = make([]uint32, 0, len(m.Positions))
 	}
 	outIndices := make([]uint32, 0, len(tris)*3)
@@ -361,6 +364,9 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 			if extraUVKeys != nil {
 				key.extraUV = extraUVKeys[origV]
 			}
+			if extraColorKeys != nil {
+				key.extraColor = extraColorKeys[origV]
+			}
 
 			id, ok := vertMap[key]
 			if !ok {
@@ -393,6 +399,7 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 
 	m.Custom = gatherCustom(m.Custom, len(m.Positions), src)
 	m.ExtraUVs = gatherExtraUVs(m.ExtraUVs, len(m.Positions), src)
+	m.ExtraColors = gatherExtraColors(m.ExtraColors, len(m.Positions), src)
 	m.Positions = outPos
 	m.Normals = outNrm
 	m.UVs = outUV

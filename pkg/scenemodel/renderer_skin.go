@@ -871,8 +871,9 @@ func (d *Drawable) PartSkinnedMesh(partIndex int) (render3d.SkinnedMesh, bool) {
 		Indices:    base.Indices,
 		JointCount: len(d.Skin.Joints),
 		Tangents:   base.Tangents,
-		UV2s:       base.UV2s,
-		ExtraUVs:   base.ExtraUVs,
+		UV2s:        base.UV2s,
+		ExtraUVs:    base.ExtraUVs,
+		ExtraColors: base.ExtraColors,
 	}, true
 }
 
@@ -1472,6 +1473,7 @@ func partToFullSkinnedMesh(mesh *render3d.Mesh, ps *PartSkin, vertexColors []mat
 		Tangents:     mesh.Tangents,
 		UV2s:         mesh.UV2s,
 		ExtraUVs:     mesh.ExtraUVs,
+		ExtraColors:  mesh.ExtraColors,
 	}
 	if len(vertexColors) == len(mesh.Positions) {
 		sm.LinearColors = vertexColors

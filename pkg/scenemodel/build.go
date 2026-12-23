@@ -3124,6 +3124,7 @@ func (g *gltfObject) primitiveMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef,
 	}
 	m.Indices = indices
 	m.ExtraUVs = gltfExtraUVs(prim)
+	m.ExtraColors = gltfExtraColors(prim)
 	m.Custom = customFromGLTF(prim)
 	var colors []math3d.Vec4
 	if len(prim.Colors0) > 0 {
@@ -3179,6 +3180,7 @@ func (g *gltfObject) primitiveMorphMesh(prim *gltf.Primitive, uvRef *gltf.Textur
 	}
 	base.Indices = indices
 	base.ExtraUVs = gltfExtraUVs(prim)
+	base.ExtraColors = gltfExtraColors(prim)
 	base.Custom = customFromGLTF(prim)
 	var colors []math3d.Vec4
 	if len(prim.Colors0) > 0 {

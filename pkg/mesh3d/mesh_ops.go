@@ -68,6 +68,7 @@ func MergeMeshes(meshes []Mesh, buildGroups bool) (Mesh, error) {
 	hasTangents := len(ref.Tangents) > 0
 
 	extraUVSlots := extraUVPresentMask(ref.ExtraUVs)
+	extraColorSlots := extraColorPresentMask(ref.ExtraColors)
 	customNames := slices.Sorted(maps.Keys(ref.Custom))
 
 	for i := 1; i < len(meshes); i++ {
@@ -92,6 +93,9 @@ func MergeMeshes(meshes []Mesh, buildGroups bool) (Mesh, error) {
 		}
 		if !slices.Equal(extraUVPresentMask(m.ExtraUVs), extraUVSlots) {
 			return Mesh{}, fmt.Errorf("%w: merge mesh %d has inconsistent ExtraUVs presence", ErrInvalidMesh, i)
+		}
+		if !slices.Equal(extraColorPresentMask(m.ExtraColors), extraColorSlots) {
+			return Mesh{}, fmt.Errorf("%w: merge mesh %d has inconsistent ExtraColors presence", ErrInvalidMesh, i)
 		}
 		if len(m.Custom) != len(customNames) {
 			return Mesh{}, fmt.Errorf("%w: merge mesh %d has inconsistent Custom attribute set", ErrInvalidMesh, i)
@@ -136,6 +140,14 @@ func MergeMeshes(meshes []Mesh, buildGroups bool) (Mesh, error) {
 		for k, present := range extraUVSlots {
 			if present {
 				out.ExtraUVs[k] = make([]math3d.Vec2, 0, nv)
+			}
+		}
+	}
+	if len(extraColorSlots) > 0 {
+		out.ExtraColors = make([][]math3d.Vec4, len(extraColorSlots))
+		for k, present := range extraColorSlots {
+			if present {
+				out.ExtraColors[k] = make([]math3d.Vec4, 0, nv)
 			}
 		}
 	}
@@ -192,6 +204,11 @@ func MergeMeshes(meshes []Mesh, buildGroups bool) (Mesh, error) {
 		for k, present := range extraUVSlots {
 			if present {
 				out.ExtraUVs[k] = append(out.ExtraUVs[k], m.ExtraUVs[k]...)
+			}
+		}
+		for k, present := range extraColorSlots {
+			if present {
+				out.ExtraColors[k] = append(out.ExtraColors[k], m.ExtraColors[k]...)
 			}
 		}
 		for _, name := range customNames {
@@ -257,6 +274,23 @@ func extraUVPresentMask(sets [][]math3d.Vec2) []bool {
 	return mask
 }
 
+func extraColorPresentMask(sets [][]math3d.Vec4) []bool {
+	last := -1
+	for k, set := range sets {
+		if len(set) > 0 {
+			last = k
+		}
+	}
+	if last < 0 {
+		return nil
+	}
+	mask := make([]bool, last+1)
+	for k := 0; k <= last; k++ {
+		mask[k] = len(sets[k]) > 0
+	}
+	return mask
+}
+
 // WeldVertices deduplicates vertices whose positions lie within Euclidean distance posTol
 // and whose present per-vertex attributes match, converting a non-indexed mesh to indexed
 // and preserving triangle order and [Mesh.Groups].
@@ -296,6 +330,12 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 			extraSets = append(extraSets, k)
 		}
 	}
+	var extraColorSets []int
+	for k, set := range m.ExtraColors {
+		if len(set) == n {
+			extraColorSets = append(extraColorSets, k)
+		}
+	}
 	customNames := slices.Sorted(maps.Keys(m.Custom))
 
 	elemCount := n
@@ -329,7 +369,7 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 		outTangents = make([]math3d.Vec4, 0, n)
 	}
 	var srcVerts []uint32
-	if len(extraSets) > 0 || len(customNames) > 0 {
+	if len(extraSets) > 0 || len(extraColorSets) > 0 || len(customNames) > 0 {
 		srcVerts = make([]uint32, 0, n)
 	}
 	outIndices := make([]uint32, elemCount)
@@ -371,6 +411,7 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 	if posTol == 0 {
 		customKeys := customVertexKeys(m.Custom, n)
 		extraUVKeys := extraUVVertexKeys(m.ExtraUVs, n)
+		extraColorKeys := extraColorVertexKeys(m.ExtraColors, n)
 		type exactKey struct {
 			px, py, pz         uint32
 			nx, ny, nz         uint32
@@ -381,6 +422,7 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 			tx, ty, tz, tw     uint32
 			custom             uint32
 			extraUV            uint32
+			extraColor         uint32
 		}
 		vertMap := make(map[exactKey]uint32, n)
 		for k := range elemCount {
@@ -436,6 +478,9 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 			}
 			if extraUVKeys != nil {
 				key.extraUV = extraUVKeys[orig]
+			}
+			if extraColorKeys != nil {
+				key.extraColor = extraColorKeys[orig]
 			}
 			id, ok := vertMap[key]
 			if !ok {
@@ -507,6 +552,11 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 			}
 			for _, s := range extraSets {
 				if !close2(m.ExtraUVs[s][a], m.ExtraUVs[s][b]) {
+					return false
+				}
+			}
+			for _, s := range extraColorSets {
+				if !close4(m.ExtraColors[s][a], m.ExtraColors[s][b]) {
 					return false
 				}
 			}
@@ -585,6 +635,7 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 
 	if srcVerts != nil {
 		m.ExtraUVs = gatherExtraUVs(m.ExtraUVs, n, srcVerts)
+		m.ExtraColors = gatherExtraColors(m.ExtraColors, n, srcVerts)
 		m.Custom = gatherCustom(m.Custom, n, srcVerts)
 	}
 	m.Positions = outPos
@@ -994,6 +1045,7 @@ func (m Mesh) ToNonIndexed() Mesh {
 		}
 	}
 	out.ExtraUVs = gatherExtraUVs(m.ExtraUVs, n, m.Indices)
+	out.ExtraColors = gatherExtraColors(m.ExtraColors, n, m.Indices)
 	out.Custom = gatherCustom(m.Custom, n, m.Indices)
 	return out
 }
@@ -1026,9 +1078,15 @@ func (m *Mesh) FlipWinding() {
 			extraSets = append(extraSets, set)
 		}
 	}
+	var extraColorSets [][]math3d.Vec4
+	for _, set := range m.ExtraColors {
+		if len(set) == n {
+			extraColorSets = append(extraColorSets, set)
+		}
+	}
 	var customAttrs []VertexAttribute
 	for _, attr := range m.Custom {
-		if attr.Components >= 1 && attr.Components <= 4 && n > 0 && len(attr.Data)%attr.Components == 0 && len(attr.Data)/attr.Components == n {
+		if ((attr.Components >= 1 && attr.Components <= 4) || attr.Components == 16) && n > 0 && len(attr.Data)%attr.Components == 0 && len(attr.Data)/attr.Components == n {
 			customAttrs = append(customAttrs, attr)
 		}
 	}
@@ -1057,6 +1115,9 @@ func (m *Mesh) FlipWinding() {
 		for _, set := range extraSets {
 			set[a], set[b] = set[b], set[a]
 		}
+		for _, set := range extraColorSets {
+			set[a], set[b] = set[b], set[a]
+		}
 		for _, attr := range customAttrs {
 			c := attr.Components
 			oa, ob := a*c, b*c
@@ -1074,6 +1135,15 @@ func cloneMeshFull(m Mesh) Mesh {
 		for i, set := range m.ExtraUVs {
 			if len(set) > 0 {
 				extraUVs[i] = slices.Clone(set)
+			}
+		}
+	}
+	var extraColors [][]math3d.Vec4
+	if len(m.ExtraColors) > 0 {
+		extraColors = make([][]math3d.Vec4, len(m.ExtraColors))
+		for i, set := range m.ExtraColors {
+			if len(set) > 0 {
+				extraColors[i] = slices.Clone(set)
 			}
 		}
 	}
@@ -1098,6 +1168,7 @@ func cloneMeshFull(m Mesh) Mesh {
 		Tangents:     slices.Clone(m.Tangents),
 		UV2s:         slices.Clone(m.UV2s),
 		ExtraUVs:     extraUVs,
+		ExtraColors:  extraColors,
 		Custom:       custom,
 		Groups:       slices.Clone(m.Groups),
 	}
