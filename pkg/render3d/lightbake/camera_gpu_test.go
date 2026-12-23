@@ -247,7 +247,7 @@ func TestCameraGPULighting(t *testing.T) {
 		for _, radius := range []float32{0, 1} {
 			m := Material{BaseColor: math3d.Vec3One(), Roughness: 0.8, Subsurface: render3d.SubsurfaceFeature{Amount: 0.9, Color: [3]float32{1, 0.3, 0.2}, Radius: radius}}
 			scene = &Scene{Meshes: []StaticMesh{{Object: "thin", Mesh: cameraQuad(4), Material: m}}, Lights: []StaticLight{{Kind: LightPoint, Position: math3d.Vec3{Z: -2}, Color: math3d.Vec3One(), Intensity: 8}}}
-			if radius > 0 {
+			if !(radius <= 0) {
 				// Solid wrap only reaches around the terminator. A light directly behind the sheet must remain dark.
 				dark := run(opts)
 				compare(run(cpu), dark)

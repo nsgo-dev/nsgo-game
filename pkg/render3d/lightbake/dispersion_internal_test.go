@@ -111,10 +111,10 @@ func whiteLine(visit func(nm float64, rgb [3]float64)) {
 func TestDispersionCauchyIndex(t *testing.T) {
 	for _, tc := range [][2]float32{{1.5, 0.3}, {2.42, 0.36}, {1.62, 0.55}, {1.3, 4}} {
 		m := Material{IOR: tc[0], Dispersion: tc[1]}
-		if n := m.iorAt(587.6); relErr(n, tc[0]) > 1e-3 {
+		if n := m.iorAt(587.6); !(relErr(n, tc[0]) <= 1e-3) {
 			t.Errorf("%v: index %v at the d line, want the IOR", tc, n)
 		}
-		if abbe := (tc[0] - 1) / (m.iorAt(486.1) - m.iorAt(656.3)); relErr(abbe, 20/tc[1]) > 2e-3 {
+		if abbe := (tc[0] - 1) / (m.iorAt(486.1) - m.iorAt(656.3)); !(relErr(abbe, 20/tc[1]) <= 2e-3) {
 			t.Errorf("%v: Abbe number %v, want %v", tc, abbe, 20/tc[1])
 		}
 	}
@@ -135,7 +135,7 @@ func TestDispersionSpectrumIsWhite(t *testing.T) {
 	last := wavelength(0)
 	for i := range draws {
 		w, c := spectrum().sample((float32(i) + 0.5) / draws)
-		if !(w >= last && w >= spectrumStart && w <= wavelength(spectrumStart+spectrumBins)) || min(c.X, c.Y, c.Z) < 0 || maxChannel(c) > 3.0001 {
+		if !(w >= last && w >= spectrumStart && w <= wavelength(spectrumStart+spectrumBins)) || min(c.X, c.Y, c.Z) < 0 || !(maxChannel(c) <= 3.0001) {
 			t.Fatalf("draw %d: %v nm of color %v after %v nm", i, w, c, last)
 		}
 		last = w
@@ -150,7 +150,7 @@ func TestDispersionSpectrumIsWhite(t *testing.T) {
 		}
 	})
 	for j := range sum {
-		if math.Abs(sum[j]-1) > 1e-4 || math.Abs(centroid[j]-want[j]) > 2 {
+		if !(math.Abs(sum[j]-1) <= 1e-4) || !(math.Abs(centroid[j]-want[j]) <= 2) {
 			t.Errorf("channel %d adds up to %v around %v nm, want 1 around %v", j, sum[j], centroid[j], want[j])
 		}
 	}
@@ -190,7 +190,7 @@ func TestDispersionPrismSpectrum(t *testing.T) {
 		if !(min(total[0], total[1], total[2]) > 0) {
 			t.Fatalf("the screen receives %v", total)
 		}
-		if lo, hi := min(total[0], total[1], total[2]), max(total[0], total[1], total[2]); hi > 1.06*lo {
+		if lo, hi := min(total[0], total[1], total[2]), max(total[0], total[1], total[2]); !(hi <= 1.06*lo) {
 			t.Errorf("the spectrum adds up to %v, want white", total)
 		}
 		low, high = math.NaN(), math.NaN()
@@ -229,7 +229,7 @@ func TestDispersionPrismSpectrum(t *testing.T) {
 		}
 	})
 	for j := range want {
-		if math.Abs(mean[j]-want[j]) > 0.02 {
+		if !(math.Abs(mean[j]-want[j]) <= 0.02) {
 			t.Errorf("channel %d lands around %v, want %v", j, mean[j], want[j])
 		}
 	}
@@ -240,7 +240,7 @@ func TestDispersionPrismSpectrum(t *testing.T) {
 		y, deviation, _ := throughPrism(cauchy(ior, dispersion, end.nm), 0)
 		// The distance from the exit face turns the height into an angle.
 		reach := math.Cos(deviation) * math.Cos(deviation) / (prismScreen - math.Tan(prismSlope))
-		if off := math.Abs(end.y-y) * reach * 180 / math.Pi; off > 0.6 {
+		if off := math.Abs(end.y-y) * reach * 180 / math.Pi; !(off <= 0.6) {
 			t.Errorf("the %s end, %v nm, lands at %v, want %v for a deviation of %.1f degrees (%.2f degrees off)", name, end.nm, end.y, y, deviation*180/math.Pi, off)
 		}
 	}
@@ -251,7 +251,7 @@ func TestDispersionPrismSpectrum(t *testing.T) {
 	}
 
 	mean, low, high = profile(render(0))
-	if y, _, _ := throughPrism(ior, 0); max(math.Abs(mean[0]-y), math.Abs(mean[2]-y)) > 0.01 || high-low > 0.15 {
+	if y, _, _ := throughPrism(ior, 0); !(max(math.Abs(mean[0]-y), math.Abs(mean[2]-y)) <= 0.01) || !(high-low <= 0.15) {
 		t.Errorf("without dispersion the beam lands around %v from %v to %v, want it together at %v", mean, low, high, y)
 	}
 }
@@ -290,7 +290,7 @@ func TestDispersionSeenThroughPrism(t *testing.T) {
 				}
 			})
 			for j, v := range [3]float32{got.X, got.Y, got.Z} {
-				if math.Abs(float64(v)-want[j]) > 0.035 {
+				if !(math.Abs(float64(v)-want[j]) <= 0.035) {
 					t.Errorf("%s: beyond %v nm the panel shows %v, want %v", name, split, got, want)
 					break
 				}
@@ -341,7 +341,7 @@ func TestDispersionWhiteFurnace(t *testing.T) {
 		}
 		// 65536 draws of a wavelength color whose standard deviation is about 1 leave an error of 0.004 per channel.
 		plain, split := mean(0), mean(1)
-		if d := max(split.X, split.Y, split.Z) - min(split.X, split.Y, split.Z); d > 0.02 || maxDifference(plain, split) > 0.02 {
+		if d := max(split.X, split.Y, split.Z) - min(split.X, split.Y, split.Z); !(d <= 0.02) || !(maxDifference(plain, split) <= 0.02) {
 			t.Errorf("%s: %v with dispersion and %v without, want the same white", name, split, plain)
 		}
 	}
@@ -379,7 +379,7 @@ func TestDispersionDirectOnlySky(t *testing.T) {
 			return c
 		}
 		direct, path := render(8, CameraRenderOptions{DirectOnly: true}), render(8, CameraRenderOptions{Bounces: 1})
-		if d := maxDifference(direct, path); d > 0.05*maxChannel(path) {
+		if d := maxDifference(direct, path); !(d <= 0.05*maxChannel(path)) {
 			t.Errorf("%s: DirectOnly sees %v, a bounce %v", name, direct, path)
 		}
 		// Red bends least and so sees further down, where the sky is brighter.
@@ -413,7 +413,7 @@ func TestDispersionDirectOnlyPasses(t *testing.T) {
 	if !(plainTransmission > 5*plainGlossy) {
 		t.Fatalf("without dispersion: glossy %v, transmission %v, want mostly transmission", plainGlossy, plainTransmission)
 	}
-	if math.Abs(glossy-plainGlossy) > 0.2*plainGlossy+0.01*plainTransmission {
+	if !(math.Abs(glossy-plainGlossy) <= 0.2*plainGlossy+0.01*plainTransmission) {
 		t.Errorf("dispersive glossy pass %v, want about %v as without dispersion (transmission %v, %v)", glossy, plainGlossy, transmission, plainTransmission)
 	}
 }
@@ -462,7 +462,7 @@ func TestDispersionOffDrawsNoWavelength(t *testing.T) {
 			o := everyLobe()
 			o.DirectOnly = direct
 			for i, c := range renderProbes(t, s, cornerCamera(), o).Pix {
-				if hi := maxChannel(c); hi-min(c.X, c.Y, c.Z) > 1e-4*hi {
+				if hi := maxChannel(c); !(hi-min(c.X, c.Y, c.Z) <= 1e-4*hi) {
 					t.Fatalf("%s, DirectOnly %v: pixel %d is %v, want gray", name, direct, i, c)
 				}
 			}
@@ -524,7 +524,7 @@ func TestCameraGPUDispersion(t *testing.T) {
 		// The two traversals already differ this much without dispersion at so few samples, so that sets the tolerance.
 		tolerance := 1.5 * imageDifference(t, plain, renderProbes(t, scene(0), cornerCamera(), o))
 		img := renderProbes(t, scene(3), cornerCamera(), o)
-		if d := imageDifference(t, cpu, img); img.HardwareReadbacks == 0 || d > tolerance {
+		if d := imageDifference(t, cpu, img); img.HardwareReadbacks == 0 || !(d <= tolerance) {
 			t.Errorf("%d readbacks, difference %v, want at most %v", img.HardwareReadbacks, d, tolerance)
 		}
 	})
@@ -533,7 +533,7 @@ func TestCameraGPUDispersion(t *testing.T) {
 		o := o
 		o.Hardware, o.HardwareShadows, o.HardwareShading = hw, mode[0], mode[1]
 		img := renderProbes(t, scene(3), cornerCamera(), o)
-		if d := imageDifference(t, cpu, img); img.HardwareReadbacks == 0 || (img.HardwareLightSamples > 0) != mode[1] || d > 0.01 {
+		if d := imageDifference(t, cpu, img); img.HardwareReadbacks == 0 || (img.HardwareLightSamples > 0) != mode[1] || !(d <= 0.01) {
 			t.Errorf("%s: %d readbacks, %d GPU light samples, difference %v", name, img.HardwareReadbacks, img.HardwareLightSamples, d)
 		}
 	}

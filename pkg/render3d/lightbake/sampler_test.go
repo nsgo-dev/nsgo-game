@@ -74,7 +74,7 @@ func TestRenderCameraClampedLinearSamplerMatchesRasterizer(t *testing.T) {
 	traced, raster := renderBothRGB(t, buildTestScene(t, fmt.Sprintf(texturedPlaneSceneYAML, "", -1.2, 0.3), mfs), w, h)
 	mean, p99 := rgbDiff(traced, raster, w, h)
 	t.Logf("pixel (21, 21): pathtrace %v, raster %v; pixel (21, 10): pathtrace %v, raster %v; largest channel difference mean %.4f, 99th percentile %.4f", traced(21, 21), raster(21, 21), traced(21, 10), raster(21, 10), mean, p99)
-	if mean > 0.01 || p99 > 0.05 {
+	if !(mean <= 0.01) || !(p99 <= 0.05) {
 		t.Errorf("largest channel difference mean %.4f, 99th percentile %.4f, want at most 0.01 and 0.05", mean, p99)
 	}
 }
@@ -110,7 +110,7 @@ func TestRenderCameraNearestSamplerKeepsHardEdges(t *testing.T) {
 				}
 			}
 			t.Logf("nearest %s: largest channel difference mean %.4f, 99th percentile %.4f; %d blended pixels", tc.name, mean, p99, blended)
-			if mean > 0.01 || p99 > 0.05 {
+			if !(mean <= 0.01) || !(p99 <= 0.05) {
 				t.Errorf("largest channel difference mean %.4f, 99th percentile %.4f, want at most 0.01 and 0.05", mean, p99)
 			}
 			// Pixels straddling a texel edge average both sides over their samples; anything more is filtering.
@@ -147,7 +147,7 @@ layers:
 	// Texel columns across U: red, green | green, red (mirrored), so the leftmost and rightmost quarters are both red on the top row.
 	left, right := traced(4, 4), traced(w-5, 4)
 	t.Logf("mirrored repeat: top-left %v, top-right %v; largest channel difference mean %.4f, 99th percentile %.4f", left, right, mean, p99)
-	if mean > 0.01 || p99 > 0.05 {
+	if !(mean <= 0.01) || !(p99 <= 0.05) {
 		t.Errorf("largest channel difference mean %.4f, 99th percentile %.4f, want at most 0.01 and 0.05", mean, p99)
 	}
 	if !(left.X > 0.1 && left.X > 20*left.Y && right.X > 0.1 && right.X > 20*right.Y) {
@@ -196,7 +196,7 @@ func TestRenderCameraKTX2BaseColor(t *testing.T) {
 	traced, raster := renderBothRGB(t, built, w, h)
 	tc, rc := traced(8, 8), raster(8, 8)
 	t.Logf("KTX2 base color: pathtrace %v, raster %v", tc, rc)
-	if d := tc.Sub(rc); math.Abs(float64(d.X)) > 0.01 || math.Abs(float64(d.Y)) > 0.01 || math.Abs(float64(d.Z)) > 0.01 {
+	if d := tc.Sub(rc); !(math.Abs(float64(d.X)) <= 0.01) || !(math.Abs(float64(d.Y)) <= 0.01) || !(math.Abs(float64(d.Z)) <= 0.01) {
 		t.Errorf("KTX2-textured plane: pathtrace %v, raster %v, want within 0.01", tc, rc)
 	}
 	if !(tc.X > 5*tc.Y) {

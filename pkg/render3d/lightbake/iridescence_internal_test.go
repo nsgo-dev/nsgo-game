@@ -108,7 +108,7 @@ func TestIridescenceFadesIn(t *testing.T) {
 	o := everyLobe()
 	plain := renderProbes(t, layeredCorner(), cornerCamera(), o)
 	near := renderProbes(t, allFilm(layeredCorner(), MaterialIridescence{Factor: 1e-6, IOR: 2, ThicknessMaximum: 400}), cornerCamera(), o)
-	if d := imageDifference(t, plain, near); d > 0.01 {
+	if d := imageDifference(t, plain, near); !(d <= 0.01) {
 		t.Errorf("images differ by %v of their radiance", d)
 	}
 }
@@ -129,7 +129,7 @@ func TestIridescenceMatchesReferences(t *testing.T) {
 		{1, 1.3, 250, 0.9, math3d.Vec3{X: 0.9121, Y: 0.8835, Z: 0.8413}},
 		{0.3, 1.5, 600, 0.9, math3d.Vec3{X: 0.8520, Y: 0.7693, Z: 0.9338}},
 	} {
-		if got := at(tc.cosTheta, tc.ior, tc.thickness, tc.f0); maxDifference(got, tc.want) > 2e-4 {
+		if got := at(tc.cosTheta, tc.ior, tc.thickness, tc.f0); !(maxDifference(got, tc.want) <= 2e-4) {
 			t.Errorf("%+v: reflects %v", tc, got)
 		}
 	}
@@ -142,7 +142,7 @@ func TestIridescenceMatchesReferences(t *testing.T) {
 				}
 				for thickness := float32(100); thickness <= 1000; thickness += 50 {
 					got, want := at(cosTheta, ior, thickness, f0), airyReflectance(float64(cosTheta), float64(ior), float64(thickness), float64(f0))
-					if d := maxDifference(got, want); d > tolerance {
+					if d := maxDifference(got, want); !(d <= tolerance) {
 						t.Errorf("IOR %v over F0 %v at cosine %v, %v nm: %v, want %v (%v off)", ior, f0, cosTheta, thickness, got, want, d)
 					}
 				}
@@ -197,7 +197,7 @@ func TestIridescenceSphereColors(t *testing.T) {
 			}
 			// The two rows beside the equator see the same angles.
 			got := img.At(x, size/2).Add(img.At(x, size/2-1)).Scale(0.5)
-			if d := maxDifference(got, want); d > 0.06 {
+			if d := maxDifference(got, want); !(d <= 0.06) {
 				t.Errorf("%s: pixel %d shows %v, want the Airy reflectance %v", name, x, got, want)
 			}
 			colors = append(colors, got)
@@ -267,14 +267,14 @@ func TestIridescenceWhiteFurnace(t *testing.T) {
 					mat.Iridescence = film
 					s := newSurface(&mat, mat.BaseColor, view.Z)
 					want := reflectedAlbedo(&s, theta)
-					if maxChannel(want) > limit {
+					if !(maxChannel(want) <= limit) {
 						t.Errorf("metal %v, roughness %v, %.0f degrees, %+v reflects %v of the light, want at most %v", metal, roughness, theta*180/math.Pi, film, want, limit)
 					}
 					img := renderProbes(t, &Scene{
 						Meshes: []StaticMesh{{Object: "plane", Mesh: cameraQuad(10), World: math3d.Mat4Identity(), Material: mat}},
 						Sky:    whiteSky(),
 					}, cam, CameraRenderOptions{Width: 1, Height: 1, Samples: 1 << 14, Bounces: 1, Seed: 3})
-					if got := img.Pix[0]; got.Sub(want).Len() > 0.03 {
+					if got := img.Pix[0]; !(got.Sub(want).Len() <= 0.03) {
 						t.Errorf("metal %v, roughness %v, %.0f degrees, %+v: rendered %v, want the BSDF's integral %v", metal, roughness, theta*180/math.Pi, film, got, want)
 					}
 				}
@@ -295,7 +295,7 @@ func TestIridescenceGlassFurnace(t *testing.T) {
 			for _, c := range img.Pix {
 				mean = mean.Add(c.Scale(1.0 / 64))
 			}
-			if maxChannel(mean) > 1.005 || !(min(mean.X, mean.Y, mean.Z) > 0.5) {
+			if !(maxChannel(mean) <= 1.005) || !(min(mean.X, mean.Y, mean.Z) > 0.5) {
 				t.Errorf("IOR %v, %+v returns %v, want most of 1 and no more", ior, film, mean)
 			}
 		}
@@ -310,11 +310,11 @@ func TestIridescenceBoundary(t *testing.T) {
 		inside := float32(math.Sqrt(float64(1 - (1-outside*outside)/(ior*ior))))
 		pIn, tintIn := l.boundary(outside, ior, ior)
 		pOut, tintOut := l.boundary(inside, 1.0/ior, ior)
-		if math.Abs(float64(pIn-pOut)) > 1e-4 || maxDifference(tintIn, tintOut) > 1e-3 {
+		if !(math.Abs(float64(pIn-pOut)) <= 1e-4) || !(maxDifference(tintIn, tintOut) <= 1e-3) {
 			t.Errorf("cosine %v: %v of color %v on the way in, %v of %v on the way out", outside, pIn, tintIn, pOut, tintOut)
 		}
 		want := l.film.over(math3d.Vec3{}, math3d.Vec3{X: 0.04, Y: 0.04, Z: 0.04}, outside)
-		if relErr(maxChannel(tintIn), 1) > 1e-6 || maxDifference(tintIn.Scale(pIn), want) > 1e-5 {
+		if !(relErr(maxChannel(tintIn), 1) <= 1e-6) || !(maxDifference(tintIn.Scale(pIn), want) <= 1e-5) {
 			t.Errorf("cosine %v reflects %v of color %v, want %v", outside, pIn, tintIn, want)
 		}
 	}
@@ -324,7 +324,7 @@ func TestIridescenceBoundary(t *testing.T) {
 	// The film lies on what the specular inputs leave of the base: over one that reflects nothing only its own faces do.
 	bare := specularLayer{MaterialSpecular: specular(0, 1, 1, 1), film: l.film}
 	p, tint := bare.boundary(1, ior, ior)
-	if want := l.film.over(math3d.Vec3{}, math3d.Vec3{}, 1); maxDifference(tint.Scale(p), want) > 1e-5 {
+	if want := l.film.over(math3d.Vec3{}, math3d.Vec3{}, 1); !(maxDifference(tint.Scale(p), want) <= 1e-5) {
 		t.Errorf("over specular factor 0 reflects %v, want %v", tint.Scale(p), want)
 	}
 }
@@ -343,7 +343,7 @@ func TestIridescenceGlassExit(t *testing.T) {
 			Sky:    whiteSky(),
 		}, scene3d.NewOrthographicCamera(math3d.Vec3{}, 0.01, 1, 0.1, 10), CameraRenderOptions{Width: 1, Height: 1, Samples: 1 << 14, Bounces: bounces, Seed: 5})
 		// The share is a coin toss per sample, with a standard error of 0.004.
-		if got := img.Pix[0]; got.Sub(want).Len() > 0.025 {
+		if got := img.Pix[0]; !(got.Sub(want).Len() <= 0.025) {
 			t.Errorf("%d bounces see %v, want %v", bounces, got, want)
 		}
 	}
@@ -375,7 +375,7 @@ func TestIridescenceLightSamplingMatchesBSDFSampling(t *testing.T) {
 			return c
 		}
 		light, both := mean(0), mean(1)
-		if !(maxChannel(light) > 0.05) || maxDifference(light, both) > 0.03*maxChannel(light) {
+		if !(maxChannel(light) > 0.05) || !(maxDifference(light, both) <= 0.03*maxChannel(light)) {
 			t.Errorf("%s: light sampling gives %v, with BSDF sampling %v", name, light, both)
 		}
 	}
@@ -404,7 +404,7 @@ func TestIridescenceTextures(t *testing.T) {
 			scalar := render(func(m *Material) {
 				m.Iridescence = MaterialIridescence{Factor: 0.4, IOR: 2, ThicknessMaximum: bounds[0] + (bounds[1]-bounds[0])*0.2}
 			})
-			if d := imageDifference(t, scalar, textured); d > 2e-3 {
+			if d := imageDifference(t, scalar, textured); !(d <= 2e-3) {
 				t.Errorf("transmission %v, %v nm: textures and scalars differ by %v", transmission, bounds, d)
 			}
 			if d := imageDifference(t, scalar, plain); d < 0.01 {
@@ -441,18 +441,18 @@ func TestIridescenceGlassShadowsAndCaustics(t *testing.T) {
 	coated.Iridescence = film
 	face := 1 - maxChannel(film.over(math3d.Vec3{}, math3d.Vec3{X: 0.04, Y: 0.04, Z: 0.04}, 1))
 	got := build(closedBoxMesh(1, 0.1, 1), coated).shadowTransmittance(Ray{Origin: math3d.Vec3{X: 0.2, Y: 3, Z: 0.1}, Dir: math3d.Vec3{Y: -1}}, 1e-3, 2.9, false, -1)
-	if maxDifference(got, math3d.Vec3One().Scale(face*face)) > 1e-4 {
+	if !(maxDifference(got, math3d.Vec3One().Scale(face*face)) <= 1e-4) {
 		t.Errorf("the pane lets through %v, want %v", got, face*face)
 	}
 	bare, under := flux(glass), flux(coated)
-	if maxChannel(under) > 1.03 || !(under.X > 0.2 && under.X < bare.X) {
+	if !(maxChannel(under) <= 1.03) || !(under.X > 0.2 && under.X < bare.X) {
 		t.Errorf("photons through the film deposit %v and %v without it, want less and at most all", under, bare)
 	}
 	metal := Material{BaseColor: math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}, Metallic: 1, Roughness: 0.1}
 	bare = flux(metal)
 	metal.Iridescence = film
 	under = flux(metal)
-	if maxChannel(under) > 1.03 || !(maxChannel(bare) > 0) || maxDifference(under.Scale(1/maxChannel(under)), math3d.Vec3One()) < 0.1 {
+	if !(maxChannel(under) <= 1.03) || !(maxChannel(bare) > 0) || maxDifference(under.Scale(1/maxChannel(under)), math3d.Vec3One()) < 0.1 {
 		t.Errorf("photons off a gray metal under the film deposit %v and %v without it, want them colored", under, bare)
 	}
 }
@@ -461,7 +461,7 @@ func TestIridescenceGlassShadowsAndCaustics(t *testing.T) {
 func TestIridescenceSubsurfaceEntry(t *testing.T) {
 	m := Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.6, Z: 0.5}, Roughness: 0.4, Iridescence: thinFilm(2, 400), Subsurface: render3d.SubsurfaceFeature{Amount: 0.7, Color: [3]float32{1, 1, 1}, Radius: 0.1}}
 	s := newSurfaceWithSubsurface(&m, m.BaseColor, 0.5, true)
-	if want := 0.7 * (1 - maxChannel(m.Iridescence.over(math3d.Vec3{}, math3d.Vec3{X: 0.04, Y: 0.04, Z: 0.04}, 0.5))); relErr(s.ssEntry, want) > 1e-5 {
+	if want := 0.7 * (1 - maxChannel(m.Iridescence.over(math3d.Vec3{}, math3d.Vec3{X: 0.04, Y: 0.04, Z: 0.04}, 0.5))); !(relErr(s.ssEntry, want) <= 1e-5) {
 		t.Errorf("entry share %v, want %v", s.ssEntry, want)
 	}
 	opaque := Material{BaseColor: math3d.Vec3One(), Specular: specular(1, 100, 100, 100), Iridescence: thinFilm(1.3, 400)}
@@ -475,7 +475,7 @@ func TestIridescenceDarkFilmStaysSampled(t *testing.T) {
 	m := Material{BaseColor: math3d.Vec3One(), Roughness: 1, Transmission: 1, IOR: 1.5, Specular: specular(0, 1, 1, 1), Iridescence: thinFilm(1.3, 1)}
 	s := newSurface(&m, m.BaseColor, 1)
 	reflected, _, _ := s.fresnel(1)
-	if grazing, _, _ := s.fresnel(0.1); luminance(reflected) > 3e-3 || luminance(grazing) < 0.1 {
+	if grazing, _, _ := s.fresnel(0.1); !(luminance(reflected) <= 3e-3) || luminance(grazing) < 0.1 {
 		t.Fatalf("the film reflects %v head-on and %v aslant, want it dark and bright", reflected, grazing)
 	}
 	if s.pSpec < 0.005 {
@@ -513,7 +513,7 @@ func TestCameraGPUIridescence(t *testing.T) {
 		// The two traversals already differ this much without a film at so few samples, so that sets the tolerance.
 		tolerance := 1.5 * imageDifference(t, plain, renderProbes(t, layeredCorner(), cornerCamera(), o))
 		img := renderProbes(t, scene(), cornerCamera(), o)
-		if d := imageDifference(t, cpu, img); img.HardwareReadbacks == 0 || d > tolerance {
+		if d := imageDifference(t, cpu, img); img.HardwareReadbacks == 0 || !(d <= tolerance) {
 			t.Errorf("%d readbacks, difference %v, want at most %v", img.HardwareReadbacks, d, tolerance)
 		}
 	})
@@ -522,7 +522,7 @@ func TestCameraGPUIridescence(t *testing.T) {
 		o := o
 		o.Hardware, o.HardwareShadows, o.HardwareShading = hw, shadows, shadows
 		img := renderProbes(t, scene(), cornerCamera(), o)
-		if d := imageDifference(t, cpu, img); img.HardwareReadbacks == 0 || img.HardwareLightSamples != 0 || d > 0.005 {
+		if d := imageDifference(t, cpu, img); img.HardwareReadbacks == 0 || img.HardwareLightSamples != 0 || !(d <= 0.005) {
 			t.Errorf("shadows and shading %t: %d readbacks, %d GPU light samples, difference %v", shadows, img.HardwareReadbacks, img.HardwareLightSamples, d)
 		}
 	}

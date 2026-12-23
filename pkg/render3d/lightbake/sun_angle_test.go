@@ -110,7 +110,7 @@ func TestBakeSunAnglePenumbraGrowsWithDistance(t *testing.T) {
 		t.Errorf("penumbra at 3 m (%.3f) is not more than three times the one at 0.5 m (%.3f)", far, near)
 	}
 	// Fully lit floor keeps the sun's irradiance: the cone's directions all sit within 4 degrees of the axis.
-	if s, f := sharp(-0.5, 0), soft(-0.5, 0); math.Abs(float64(f/s-1)) > 0.01 {
+	if s, f := sharp(-0.5, 0), soft(-0.5, 0); !(math.Abs(float64(f/s-1)) <= 0.01) {
 		t.Errorf("lit floor irradiance with angle %.4f, without %.4f: want within 1%%", f, s)
 	}
 }

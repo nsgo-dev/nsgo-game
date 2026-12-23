@@ -217,11 +217,11 @@ func TestRayQueryBakeLightmapMatchesCPU(t *testing.T) {
 	meanCPU := sumCPU.Scale(1 / float32(covered))
 	meanGPU := sumGPU.Scale(1 / float32(covered))
 	relMeanErr := meanCPU.Sub(meanGPU).Len() / max(meanCPU.Len(), 1e-4)
-	if relMeanErr > 0.08 {
+	if !(relMeanErr <= 0.08) {
 		t.Fatalf("GPU RayQuery mean irradiance %v deviates from CPU %v by %.2f%% (want <= 8%%)", meanGPU, meanCPU, relMeanErr*100)
 	}
 	meanAbsDiff := sumAbsDiff / float64(covered)
-	if meanAbsDiff > float64(meanCPU.Len())*0.18 {
+	if !(meanAbsDiff <= float64(meanCPU.Len())*0.18) {
 		t.Fatalf("GPU RayQuery per-texel mean L2 diff %v too large relative to mean %v", meanAbsDiff, meanCPU.Len())
 	}
 
@@ -331,7 +331,7 @@ func TestRayQueryBakeLightmapMatchesCPU(t *testing.T) {
 			sumB += float64(alphaGPU.Atlases[ai].Irradiance[i].X)
 		}
 	}
-	if math.Abs(sumA-sumB) > 0.05*max(sumA, 1) {
+	if !(math.Abs(sumA-sumB) <= 0.05*max(sumA, 1)) {
 		t.Fatalf("AlphaMask GPU sum %v vs CPU sum %v", sumB, sumA)
 	}
 
@@ -391,7 +391,7 @@ func TestRayQueryBakeLightProbeGridMatchesCPU(t *testing.T) {
 			}
 		}
 	}
-	if totalCPU <= 0 || totalDiff > 0.12*totalCPU {
+	if totalCPU <= 0 || !(totalDiff <= 0.12*totalCPU) {
 		t.Fatalf("GPU RayQuery probe grid differed too much from CPU: diff=%v over total=%v (%.2f%%)", totalDiff, totalCPU, 100*totalDiff/max(totalCPU, 1e-6))
 	}
 
@@ -549,7 +549,7 @@ func TestRayQueryAlphaMaskEdgeCasesAndCameraModes(t *testing.T) {
 		}
 		cpuMean := meanAtlasRGB(cpuRes.Atlases[0])
 		gpuMean := meanAtlasRGB(gpuRes.Atlases[0])
-		if gpuMean.X < 0.8 || math.Abs(float64(cpuMean.X-gpuMean.X)) > 0.1 {
+		if gpuMean.X < 0.8 || !(math.Abs(float64(cpuMean.X-gpuMean.X)) <= 0.1) {
 			t.Fatalf("Alpha=0 AlphaMask should pass light: cpu=%v gpu=%v", cpuMean, gpuMean)
 		}
 	})
@@ -615,7 +615,7 @@ func TestRayQueryAlphaMaskEdgeCasesAndCameraModes(t *testing.T) {
 		}
 		cIrr := cpuGrid.Probes[0].Evaluate(math3d.Vec3{Y: 1})
 		gIrr := gpuGrid.Probes[0].Evaluate(math3d.Vec3{Y: 1})
-		if gIrr[0] > 0.05 || math.Abs(float64(cIrr[0]-gIrr[0])) > 0.05 {
+		if !(gIrr[0] <= 0.05) || !(math.Abs(float64(cIrr[0]-gIrr[0])) <= 0.05) {
 			t.Fatalf("AlphaCutoff=0 should stay fully opaque and block light: cpu=%v gpu=%v", cIrr, gIrr)
 		}
 	})
@@ -664,10 +664,10 @@ func TestRayQueryAlphaMaskEdgeCasesAndCameraModes(t *testing.T) {
 		}
 		cDown := cpuGrid.Probes[0].Evaluate(math3d.Vec3{Y: -1})
 		gDown := gpuGrid.Probes[0].Evaluate(math3d.Vec3{Y: -1})
-		if gDown[0] < 0.2 || gDown[1] > gDown[0]*0.25 {
+		if gDown[0] < 0.2 || !(gDown[1] <= gDown[0]*0.25) {
 			t.Fatalf("expected red diffuse bounce from constant-red AlphaMask texture: cpu=%v gpu=%v", cDown, gDown)
 		}
-		if math.Abs(float64(cDown[0]-gDown[0])) > 0.25*max(float64(cDown[0]), 0.1) {
+		if !(math.Abs(float64(cDown[0]-gDown[0])) <= 0.25*max(float64(cDown[0]), 0.1)) {
 			t.Fatalf("GPU bilinear constant-RGB AlphaMask bounce diverged from CPU: cpu=%v gpu=%v", cDown, gDown)
 		}
 	})
@@ -702,7 +702,7 @@ func TestRayQueryAlphaMaskEdgeCasesAndCameraModes(t *testing.T) {
 			t.Fatalf("GPU RayQuery all-cutout camera: %v", err)
 		}
 		for i := range cpuImg.Pix {
-			if cpuImg.Pix[i].Sub(gpuImg.Pix[i]).Len() > 1e-4 {
+			if !(cpuImg.Pix[i].Sub(gpuImg.Pix[i]).Len() <= 1e-4) {
 				t.Fatalf("all-cutout pixel %d mismatch: cpu=%v gpu=%v", i, cpuImg.Pix[i], gpuImg.Pix[i])
 			}
 		}
@@ -832,7 +832,7 @@ func TestRayQueryDegenerateLightsSanitized(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, px := range gpuRes.Atlases[0].Irradiance {
-		if !isFiniteVec3(px) || px.Len() > 1e-5 {
+		if !isFiniteVec3(px) || !(px.Len() <= 1e-5) {
 			t.Fatalf("GPU texel %d expected zero light from degenerate lights, got %v (cpu=%v)", i, px, cpuRes.Atlases[0].Irradiance[i])
 		}
 	}
@@ -849,7 +849,7 @@ func TestRayQueryDegenerateLightsSanitized(t *testing.T) {
 	}
 	for k, c := range gpuGrid.Probes[0].Coeff {
 		for ch := range 3 {
-			if math.IsNaN(float64(c[ch])) || math.IsInf(float64(c[ch]), 0) || math.Abs(float64(c[ch])) > 1e-5 {
+			if math.IsNaN(float64(c[ch])) || math.IsInf(float64(c[ch]), 0) || !(math.Abs(float64(c[ch])) <= 1e-5) {
 				t.Fatalf("GPU probe SH[%d][%d] expected 0 for degenerate lights, got %v", k, ch, c[ch])
 			}
 		}
@@ -1113,11 +1113,11 @@ func TestRayQueryBakeTexturedVertexColorTriplanarSpotCookieMatchesCPU(t *testing
 		meanCPU := sumCPU.Scale(1 / float32(covered))
 		meanGPU := sumGPU.Scale(1 / float32(covered))
 		relMeanErr := float64(meanCPU.Sub(meanGPU).Len()) / float64(max(meanCPU.Len(), 1e-4))
-		if relMeanErr > maxRelMean {
+		if !(relMeanErr <= maxRelMean) {
 			t.Fatalf("GPU mean irradiance %v deviates from CPU %v by %.2f%% (want <= %.1f%%)", meanGPU, meanCPU, relMeanErr*100, maxRelMean*100)
 		}
 		meanAbsDiff := sumAbsDiff / float64(covered)
-		if meanAbsDiff > float64(max(meanCPU.Len(), 1e-4))*maxRelL2 {
+		if !(meanAbsDiff <= float64(max(meanCPU.Len(), 1e-4))*maxRelL2) {
 			t.Fatalf("GPU per-texel mean L2 diff %v too large relative to mean %v (ratio %.2f%% > %.1f%%)",
 				meanAbsDiff, meanCPU.Len(), 100*meanAbsDiff/float64(max(meanCPU.Len(), 1e-4)), maxRelL2*100)
 		}
@@ -1310,7 +1310,7 @@ func TestRayQueryBakeTexturedVertexColorTriplanarSpotCookieMatchesCPU(t *testing
 				}
 			}
 		}
-		if totalCPU <= 0 || totalDiff > 0.12*totalCPU {
+		if totalCPU <= 0 || !(totalDiff <= 0.12*totalCPU) {
 			t.Fatalf("GPU RayQuery textured probe grid differed from CPU: diff=%v total=%v (%.2f%%)",
 				totalDiff, totalCPU, 100*totalDiff/max(totalCPU, 1e-6))
 		}
@@ -1617,7 +1617,7 @@ func TestRayQueryFullCameraMatchesCPU(t *testing.T) {
 		meanCPU := cameraMeanRGB(cpuImg.Pix)
 		meanGPU := cameraMeanRGB(gpuImg.Pix)
 		relErr := meanCPU.Sub(meanGPU).Len() / max(meanCPU.Len(), 1e-4)
-		if relErr > 0.05 {
+		if !(relErr <= 0.05) {
 			t.Fatalf("GPU full camera mean %v deviates from CPU %v by %.2f%% (want <= 5%%)", meanGPU, meanCPU, relErr*100)
 		}
 
@@ -1651,7 +1651,7 @@ func TestRayQueryFullCameraMatchesCPU(t *testing.T) {
 		meanCPU := cameraMeanRGB(cpuImg.Pix)
 		meanGPU := cameraMeanRGB(gpuImg.Pix)
 		relErr := meanCPU.Sub(meanGPU).Len() / max(meanCPU.Len(), 1e-4)
-		if relErr > 0.05 {
+		if !(relErr <= 0.05) {
 			t.Fatalf("GPU DirectOnly mean %v deviates from CPU %v by %.2f%% (want <= 5%%)", meanGPU, meanCPU, relErr*100)
 		}
 	})
@@ -1834,7 +1834,7 @@ func TestRayQueryCameraMetalSpeedup512(t *testing.T) {
 	t.Logf("512x512 16spp 3-bounce (%s): CPU=%v GPU=%v speedup=%.2fx readbacks=%d meanCPU=%v meanGPU=%v relErr=%.2f%%",
 		hw.Device().Adapter().API, cpuDur, gpuDur, speedup, gpuImg.HardwareReadbacks, meanCPU, meanGPU, relErr*100)
 
-	if relErr > 0.05 {
+	if !(relErr <= 0.05) {
 		t.Fatalf("Metal 512x512 GPU mean %v deviates from CPU %v by %.2f%% (want <= 5%%)", meanGPU, meanCPU, relErr*100)
 	}
 	if gpuDur >= cpuDur {

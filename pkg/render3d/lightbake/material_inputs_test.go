@@ -232,7 +232,7 @@ layers:
 	tm := blockMean(t, cam, w, h, 3, math3d.Vec3{X: 1.2}, tr.At)
 	rm := blockMean(t, cam, w, h, 3, math3d.Vec3{X: 1.2}, raster)
 	t.Logf("masked quad center: pathtrace %v, raster %v", tm, rm)
-	if tm.Sub(sky).Len() > 0.05 || rm.Sub(sky).Len() > 0.05 {
+	if !(tm.Sub(sky).Len() <= 0.05) || !(rm.Sub(sky).Len() <= 0.05) {
 		t.Errorf("masked quad center: pathtrace %v, raster %v, want the wall %v through it", tm, rm, sky)
 	}
 }
@@ -412,10 +412,10 @@ layers:
 	if !(centerPlain.Y > 1.5*lambert) {
 		t.Fatalf("plain highlight %v, want well above diffuse %v", centerPlain.Y, lambert)
 	}
-	if math.Abs(float64(centerNone.Y-lambert))/float64(lambert) > 0.01 {
+	if !(math.Abs(float64(centerNone.Y-lambert))/float64(lambert) <= 0.01) {
 		t.Errorf("specularFactor 0 center = %v, want Lambertian diffuse %v", centerNone.Y, lambert)
 	}
-	if centerNone.Sub(centerNoneRough).Len() > 1e-5 {
+	if !(centerNone.Sub(centerNoneRough).Len() <= 1e-5) {
 		t.Errorf("specularFactor 0 differs with roughness: 0.2 gives %v, 1.0 gives %v", centerNone, centerNoneRough)
 	}
 
@@ -426,7 +426,7 @@ layers:
 		"specularColorFactor": []float32{1, 0.4, 0.1},
 	}, nil).At(w/2, h/2)
 	wantTint := math3d.Vec3{X: blackPlain.X, Y: blackPlain.Y * 0.4, Z: blackPlain.Z * 0.1}
-	if blackTinted.Sub(wantTint).Len() > 1e-3*wantTint.Len()+1e-5 {
+	if !(blackTinted.Sub(wantTint).Len() <= 1e-3*wantTint.Len()+1e-5) {
 		t.Errorf("tinted highlight = %v, want %v", blackTinted, wantTint)
 	}
 
@@ -453,7 +453,7 @@ layers:
 		"specularFactor":      float32(128.0 / 255.0),
 		"specularColorFactor": []float32{1, gLin, 0},
 	}, nil).At(w/2, h/2)
-	if textured.Sub(scalar).Len() > 1e-3*scalar.Len()+1e-5 {
+	if !(textured.Sub(scalar).Len() <= 1e-3*scalar.Len()+1e-5) {
 		t.Errorf("textured specular = %v, want scalar equivalent %v", textured, scalar)
 	}
 }
@@ -536,7 +536,7 @@ layers:
 		"iridescenceThicknessMaximum": 250,
 	}, nil).At(w/2, h/2)
 	// Plain black dielectric has gray specular reflection; thin film produces chromatic interference.
-	if math.Abs(float64(blackPlain.X-blackPlain.Z)) > 1e-4 {
+	if !(math.Abs(float64(blackPlain.X-blackPlain.Z)) <= 1e-4) {
 		t.Fatalf("plain dielectric specular = %v, want neutral gray", blackPlain)
 	}
 	chroma400 := max(film400.X, film400.Y, film400.Z) - min(film400.X, film400.Y, film400.Z)
@@ -573,7 +573,7 @@ layers:
 		"iridescenceThicknessMinimum": 100,
 		"iridescenceThicknessMaximum": wantThickness,
 	}, nil).At(w/2, h/2)
-	if textured.Sub(scalar).Len() > 1e-3*scalar.Len()+1e-5 {
+	if !(textured.Sub(scalar).Len() <= 1e-3*scalar.Len()+1e-5) {
 		t.Errorf("textured iridescence = %v, want scalar equivalent %v", textured, scalar)
 	}
 
@@ -635,7 +635,7 @@ layers:
 	}
 	plain, split := chroma(glass), chroma(render(1, 5))
 	t.Logf("mean chroma: %.4f without dispersion, %.4f with", plain, split)
-	if plain > 0.01 || split < plain+0.02 {
+	if !(plain <= 0.01) || split < plain+0.02 {
 		t.Errorf("mean chroma = %v without dispersion and %v with, want gray and colored", plain, split)
 	}
 }

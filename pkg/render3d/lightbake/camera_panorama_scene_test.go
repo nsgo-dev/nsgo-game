@@ -45,7 +45,7 @@ layers:
 		}
 	}
 	for name, got := range map[string]float64{"beside": beside, "behind": behind} {
-		if math.Abs(got-want) > 0.05*want {
+		if !(math.Abs(got-want) <= 0.05*want) {
 			t.Errorf("the sprite %s the camera covers %v steradians, want %v", name, got, want)
 		}
 	}

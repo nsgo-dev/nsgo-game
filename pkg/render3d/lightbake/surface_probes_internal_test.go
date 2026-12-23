@@ -83,10 +83,10 @@ func TestBevelSumMatchesKernelIntegral(t *testing.T) {
 		if !bent {
 			t.Fatalf("distance %v: no probe reached the neighbouring face", d)
 		}
-		if got, want := float64(sum.Dot(up)), top/plane; math.Abs(got-want) > 0.01 {
+		if got, want := float64(sum.Dot(up)), top/plane; !(math.Abs(got-want) <= 0.01) {
 			t.Errorf("distance %v: weight of the hit face = %.4f, want %.4f", d, got, want)
 		}
-		if got, want := float64(sum.Dot(side)), wall/plane; math.Abs(got-want) > 0.01 {
+		if got, want := float64(sum.Dot(side)), wall/plane; !(math.Abs(got-want) <= 0.01) {
 			t.Errorf("distance %v: weight of the neighbouring face = %.4f, want %.4f", d, got, want)
 		}
 	}
@@ -108,7 +108,7 @@ func TestBevelNormalLeavesFlatSurfacesAlone(t *testing.T) {
 	if n, hit := normalAt(box, Ray{Origin: math3d.Vec3{X: 0.7, Y: 0.1, Z: 3}, Dir: math3d.Vec3{Z: -1}}); n != hit.Normal {
 		t.Errorf("normal away from edges = %v, want the hit's %v", n, hit.Normal)
 	}
-	if n, _ := normalAt(box, Ray{Origin: math3d.Vec3{X: 0.999, Y: 0.1, Z: 3}, Dir: math3d.Vec3{Z: -1}}); math.Abs(float64(n.X-n.Z)) > 0.15 || n.Z < 0.6 {
+	if n, _ := normalAt(box, Ray{Origin: math3d.Vec3{X: 0.999, Y: 0.1, Z: 3}, Dir: math3d.Vec3{Z: -1}}); !(math.Abs(float64(n.X-n.Z)) <= 0.15) || n.Z < 0.6 {
 		t.Errorf("normal at an edge = %v, want about halfway between +X and +Z", n)
 	}
 
@@ -121,7 +121,7 @@ func TestBevelNormalLeavesFlatSurfacesAlone(t *testing.T) {
 		return probeTracer(t, StaticMesh{Object: a, Mesh: cameraQuad(1), World: floor, Material: sheet}, StaticMesh{Object: b, Part: 1, Mesh: cameraQuad(1), World: wall, Material: sheet})
 	}
 	behind := Ray{Origin: math3d.Vec3{X: 0.002, Y: 0.1, Z: -3}, Dir: math3d.Vec3{Z: 1}}
-	if n, _ := normalAt(corner("a", "a"), behind); n.X > -0.5 || n.Z > -0.5 {
+	if n, _ := normalAt(corner("a", "a"), behind); !(n.X <= -0.5) || !(n.Z <= -0.5) {
 		t.Errorf("normal behind the corner of one object = %v, want between -X and -Z", n)
 	}
 	for _, names := range [][2]string{{"a", "b"}, {"", ""}} {
@@ -160,7 +160,7 @@ func TestBevelRoundsBlendedSurfacesAndInstancesAlone(t *testing.T) {
 			t.Fatal("the ray misses")
 		}
 		n := rt.bevelNormal(&hit, &rt.tris[hit.TriIdx], r, hit.Normal)
-		if tc.rounds && (n.X > -0.5 || n.Z > -0.5) {
+		if tc.rounds && (!(n.X <= -0.5) || !(n.Z <= -0.5)) {
 			t.Errorf("%s: normal = %v, want between -X and -Z", tc.name, n)
 		}
 		if !tc.rounds && n != hit.Normal {
@@ -224,14 +224,14 @@ foliage:
 func TestRotateBetween(t *testing.T) {
 	a, b := math3d.Vec3{X: 0.2, Y: 0.9, Z: 0.1}.Norm(), math3d.Vec3{X: -0.5, Y: 0.3, Z: 0.7}.Norm()
 	v := math3d.Vec3{X: 0.6, Y: 0.6, Z: -0.4}.Norm()
-	if got := rotateBetween(a, a, b); got.Sub(b).Len() > 1e-5 {
+	if got := rotateBetween(a, a, b); !(got.Sub(b).Len() <= 1e-5) {
 		t.Errorf("a turned to %v, want %v", got, b)
 	}
 	got := rotateBetween(v, a, b)
-	if math.Abs(float64(got.Dot(b)-v.Dot(a))) > 1e-5 {
+	if !(math.Abs(float64(got.Dot(b)-v.Dot(a))) <= 1e-5) {
 		t.Errorf("the rotation changed the angle to the axis: %v, want %v", got.Dot(b), v.Dot(a))
 	}
-	if back := rotateBetween(got, b, a); back.Sub(v).Len() > 1e-5 {
+	if back := rotateBetween(got, b, a); !(back.Sub(v).Len() <= 1e-5) {
 		t.Errorf("rotating back gives %v, want %v", back, v)
 	}
 	if got := rotateBetween(v, a, a.Scale(-1)); got != a.Scale(-1) {
@@ -265,7 +265,7 @@ func TestRenderCameraBevelHighlightsEdges(t *testing.T) {
 		}
 		return sum
 	}
-	if peak := slices.Max(sharp[:]); peak > 0.2 {
+	if peak := slices.Max(sharp[:]); !(peak <= 0.2) {
 		t.Fatalf("the sharp cube reaches %v, want its faces dark", peak)
 	}
 	narrow, wide := profile(0.05), profile(0.1)
@@ -273,11 +273,11 @@ func TestRenderCameraBevelHighlightsEdges(t *testing.T) {
 		if edge := (p[w/2-1] + p[w/2]) / 2; edge < 10*slices.Max(sharp[:]) || edge < 1 {
 			t.Errorf("radius %s: the edge reaches %v, want a highlight over the sharp faces' %v", name, edge, slices.Max(sharp[:]))
 		}
-		if p[0] > p[w/2]/2 {
+		if !(p[0] <= p[w/2]/2) {
 			t.Errorf("radius %s: the highlight does not fall off: %v at the image border, %v at the edge", name, p[0], p[w/2])
 		}
 	}
-	if ratio := excess(wide) / excess(narrow); math.Abs(ratio-2) > 0.2 {
+	if ratio := excess(wide) / excess(narrow); !(math.Abs(ratio-2) <= 0.2) {
 		t.Errorf("doubling the radius scales the highlight by %.3f, want 2", ratio)
 	}
 }
@@ -352,7 +352,7 @@ func TestRenderCameraMaterialAODarkensInnerCorners(t *testing.T) {
 	for px := range w {
 		x := xAt(px)
 		halfPixel := worldHalfWidth(t, cam) / scale / 2
-		if x > halfPixel || x < -radius-halfPixel {
+		if !(x <= halfPixel) || x < -radius-halfPixel {
 			for py := range h {
 				if occluded.At(px, py) != plain.At(px, py) {
 					t.Fatalf("pixel (%d, %d) at x = %v changed from %v to %v, want it untouched", px, py, x, plain.At(px, py), occluded.At(px, py))
@@ -372,7 +372,7 @@ func TestRenderCameraMaterialAODarkensInnerCorners(t *testing.T) {
 		c := min(float64(-x)/radius, 1)
 		want := 1 - strength*(math.Acos(c)-c*math.Sqrt(1-c*c))/math.Pi
 		// The specular share of the white light does not darken with the base color; 1/32 of the reflectance covers it and the noise.
-		if ratio := got / was; math.Abs(ratio-want) > 0.035 {
+		if ratio := got / was; !(math.Abs(ratio-want) <= 0.035) {
 			t.Errorf("x = %.3f: occlusion leaves %.3f of the tread, want %.3f", x, ratio, want)
 		}
 		checked++
@@ -393,7 +393,7 @@ func TestRenderCameraMaterialAODarkensInnerCorners(t *testing.T) {
 		}
 	}
 	a, b := plain.At(corner, h/2), masked.At(corner, h/2)
-	if !(b.X < 0.9*a.X) || relErr(b.Y, a.Y) > 0.02 {
+	if !(b.X < 0.9*a.X) || !(relErr(b.Y, a.Y) <= 0.02) {
 		t.Errorf("masked corner = %v over %v, want red lost and green kept", b, a)
 	}
 }
@@ -620,7 +620,7 @@ func TestBevelRoundsRandomWalkExits(t *testing.T) {
 		c := []float64{math.Abs(float64(exit.pos.X)), math.Abs(float64(exit.pos.Y)), math.Abs(float64(exit.pos.Z))}
 		slices.Sort(c)
 		switch edge := half - c[1]; {
-		case edge > radius+1e-4:
+		case !(edge <= radius+1e-4):
 			if exit.n != exit.geomN {
 				t.Fatalf("exit %v from an edge leaves by %v, want %v", edge, exit.n, exit.geomN)
 			}
@@ -651,7 +651,7 @@ func TestShadowTransmittanceTakesOcclusionTint(t *testing.T) {
 		t.Errorf("transmittance away from the wall = %v, want the clear pane's %v", b, a)
 	}
 	a, b := through(glass, 0.98), through(tinted, 0.98)
-	if !(b.X < 0.7*a.X && b.X > 0.3*a.X) || relErr(b.Y, a.Y) > 1e-4 {
+	if !(b.X < 0.7*a.X && b.X > 0.3*a.X) || !(relErr(b.Y, a.Y) <= 1e-4) {
 		t.Errorf("transmittance next to the wall = %v over %v, want about half the red and blue and all the green", b, a)
 	}
 }

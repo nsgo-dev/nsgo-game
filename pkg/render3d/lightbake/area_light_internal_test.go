@@ -34,7 +34,7 @@ func TestAreaLightFarAlongNormalMatchesPointLight(t *testing.T) {
 	pos := math3d.Vec3{Z: dist}
 	point := renderPlaneCenter(t, albedo, []StaticLight{{Kind: LightPoint, Position: pos, Color: math3d.Vec3One(), Intensity: intensity}}, 4)
 	want := albedo.Scale(intensity / (math.Pi * dist * dist))
-	if relErr(point.Y, want.Y) > 1e-4 {
+	if !(relErr(point.Y, want.Y) <= 1e-4) {
 		t.Fatalf("point light radiance %v, want %v", point, want)
 	}
 	for _, tilt := range []float64{0, 0.7} {
@@ -44,7 +44,7 @@ func TestAreaLightFarAlongNormalMatchesPointLight(t *testing.T) {
 			Width: 0.1, Height: 0.1, Color: math3d.Vec3One(), Intensity: intensity,
 		}}, 64)
 		wantArea := point.Scale(float32(math.Cos(tilt)))
-		if relErr(area.X, wantArea.X) > 2e-3 || relErr(area.Y, wantArea.Y) > 2e-3 || relErr(area.Z, wantArea.Z) > 2e-3 {
+		if !(relErr(area.X, wantArea.X) <= 2e-3) || !(relErr(area.Y, wantArea.Y) <= 2e-3) || !(relErr(area.Z, wantArea.Z) <= 2e-3) {
 			t.Errorf("tilt %.1f: area light radiance %v, want point light times emitter cosine %v", tilt, area, wantArea)
 		}
 	}
@@ -66,7 +66,7 @@ func TestAreaLightNearFieldMatchesFormFactor(t *testing.T) {
 	radiance := intensity / (size * size)
 	// Outgoing diffuse radiance is albedo / pi * irradiance, and irradiance is pi * radiance * form factor.
 	want := float32(0.5 * radiance * formFactor)
-	if relErr(got.Y, want) > 0.02 {
+	if !(relErr(got.Y, want) <= 0.02) {
 		t.Fatalf("near-field area light radiance %v, want %v (form factor %.4f) within 2%%", got.Y, want, formFactor)
 	}
 }

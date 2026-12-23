@@ -36,7 +36,7 @@ func assertNoChartOverlapAndPadding(t *testing.T, name string, res lightbake.Unw
 		}
 	}
 	for i, uv := range res.UV2 {
-		if math.IsNaN(float64(uv.X)) || math.IsNaN(float64(uv.Y)) || uv.X < 0 || uv.X > 1 || uv.Y < 0 || uv.Y > 1 {
+		if math.IsNaN(float64(uv.X)) || math.IsNaN(float64(uv.Y)) || uv.X < 0 || !(uv.X <= 1) || uv.Y < 0 || !(uv.Y <= 1) {
 			t.Fatalf("%s: UV2[%d] = %v out of [0, 1]", name, i, uv)
 		}
 	}
@@ -217,7 +217,7 @@ func TestBakeValidationBoundsPathConfinementAndNonSquareSamples(t *testing.T) {
 	cx := int((0.5*bo.Scale[0] + bo.Offset[0]) * float32(a.Width))
 	cy := int((0.5*bo.Scale[1] + bo.Offset[1]) * float32(a.Height))
 	got := a.Irradiance[cy*a.Width+cx]
-	if math.Abs(float64(got.X-1)) > 1e-3 || math.Abs(float64(got.Y-1)) > 1e-3 || math.Abs(float64(got.Z-1)) > 1e-3 {
+	if !(math.Abs(float64(got.X-1)) <= 1e-3) || !(math.Abs(float64(got.Y-1)) <= 1e-3) || !(math.Abs(float64(got.Z-1)) <= 1e-3) {
 		t.Errorf("open sky irradiance with Samples=10 = %v, want (1, 1, 1)", got)
 	}
 }
@@ -337,7 +337,7 @@ func TestUV2UnwrapIndependentOfMeshScale(t *testing.T) {
 					}
 				}
 				for v := range got.UV2 {
-					if d := got.UV2[v].Sub(want.UV2[v]); math.Abs(float64(d.X)) > 1e-4 || math.Abs(float64(d.Y)) > 1e-4 {
+					if d := got.UV2[v].Sub(want.UV2[v]); !(math.Abs(float64(d.X)) <= 1e-4) || !(math.Abs(float64(d.Y)) <= 1e-4) {
 						t.Fatalf("scale %v: UV2[%d] = %v, at scale 1 %v", s, v, got.UV2[v], want.UV2[v])
 					}
 				}

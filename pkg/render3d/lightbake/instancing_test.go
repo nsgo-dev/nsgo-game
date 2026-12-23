@@ -50,7 +50,7 @@ layers:
 		{"blue instance", math3d.Vec3{X: 2}, math3d.Vec3{Z: 1}},
 		{"node origin", math3d.Vec3{}, math3d.Vec3{}},
 	} {
-		if got := blockMean(t, cam, w, h, 2, tc.at, img.At); got.Sub(tc.want).Len() > 0.02 {
+		if got := blockMean(t, cam, w, h, 2, tc.at, img.At); !(got.Sub(tc.want).Len() <= 0.02) {
 			t.Errorf("%s: radiance %v, want %v", tc.name, got, tc.want)
 		}
 	}

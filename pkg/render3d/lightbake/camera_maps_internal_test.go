@@ -47,16 +47,16 @@ func TestRenderCameraSamplesEmissiveTextureWithUVTransform(t *testing.T) {
 	}
 	img := render(mat)
 	red := render3d.SRGBToLinearChannel(188.0 / 255)
-	if got := pixelAtU(img, 0.15); relErr(got.X, 2) > 1e-3 || relErr(got.Y, 2) > 1e-3 {
+	if got := pixelAtU(img, 0.15); !(relErr(got.X, 2) <= 1e-3) || !(relErr(got.Y, 2) <= 1e-3) {
 		t.Errorf("white half = %v, want the emissive factor (2, 2, 2)", got)
 	}
-	if got := pixelAtU(img, 0.85); relErr(got.X, 2*red) > 1e-3 || got.Y != 0 {
+	if got := pixelAtU(img, 0.85); !(relErr(got.X, 2*red) <= 1e-3) || got.Y != 0 {
 		t.Errorf("red half = %v, want (%v, 0, 0)", got, 2*red)
 	}
 	// Offsetting U by half a repeat swaps the halves.
 	mat.UVTransform = render3d.UVTransform{Scale: [2]float32{1, 1}, Offset: [2]float32{0.5, 0}}
 	img = render(mat)
-	if got := pixelAtU(img, 0.15); relErr(got.X, 2*red) > 1e-3 || got.Y != 0 {
+	if got := pixelAtU(img, 0.15); !(relErr(got.X, 2*red) <= 1e-3) || got.Y != 0 {
 		t.Errorf("with uv offset 0.5, left half = %v, want the red texel", got)
 	}
 }
@@ -81,18 +81,18 @@ func TestRenderCameraOcclusionTextureDimsSkyLightOnly(t *testing.T) {
 	open, occluded := pixelAtU(img, 0.15), pixelAtU(img, 0.85)
 	want := float32(64.0/255) * open.Y
 	t.Logf("sky-lit plane: unoccluded %.4f, occlusion 64/255 %.4f", open.Y, occluded.Y)
-	if relErr(occluded.Y, want) > 0.06 {
+	if !(relErr(occluded.Y, want) <= 0.06) {
 		t.Errorf("sky light under occlusion 64/255 = %.4f, want %.4f", occluded.Y, want)
 	}
 	half := pixelAtU(render(nil, 0.5), 0.85)
-	if want := (1 + 0.5*(64.0/255-1)) * open.Y; relErr(half.Y, want) > 0.06 {
+	if want := (1 + 0.5*(64.0/255-1)) * open.Y; !(relErr(half.Y, want) <= 0.06) {
 		t.Errorf("occlusionStrength 0.5: sky light %.4f, want %.4f", half.Y, want)
 	}
 	// A directional light is direct light, which occlusion never dims.
 	sky.Enabled = false
 	sun := []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{Z: -1}, Color: math3d.Vec3One(), Intensity: 2}}
 	lit := render(sun, 1)
-	if a, b := pixelAtU(lit, 0.15), pixelAtU(lit, 0.85); relErr(b.Y, a.Y) > 1e-4 {
+	if a, b := pixelAtU(lit, 0.15), pixelAtU(lit, 0.85); !(relErr(b.Y, a.Y) <= 1e-4) {
 		t.Errorf("directional light: unoccluded %.4f, occluded %.4f, want equal", a.Y, b.Y)
 	}
 }
@@ -118,7 +118,7 @@ func TestRenderCameraAlphaBlendLetsLightThroughByAlpha(t *testing.T) {
 		// The black cover hides alpha of the floor, and the floor behind it gets 1 - alpha of the light.
 		want := (1 - alpha) * (1 - alpha) * bare
 		t.Logf("alpha %.2f: bare floor %.4f, through the cover %.4f (want %.4f)", alpha, bare, center, want)
-		if math.Abs(float64(center-want)) > 0.03 {
+		if !(math.Abs(float64(center-want)) <= 0.03) {
 			t.Errorf("alpha %.2f: floor through the cover %.4f, want %.4f", alpha, center, want)
 		}
 	}
@@ -260,14 +260,14 @@ func TestEnsureValidReflection(t *testing.T) {
 		}
 		got := ensureValidReflection(ng, v, n)
 		threshold := min(0.9*v.Dot(ng), 0.01)
-		if n.Scale(2*n.Dot(v)).Sub(v).Dot(ng) >= threshold {
+		if !(n.Scale(2*n.Dot(v)).Sub(v).Dot(ng) < threshold) {
 			if got != n {
 				t.Fatalf("v %v, n %v: valid normal changed to %v", v, n, got)
 			}
 			continue
 		}
 		corrected++
-		if l := got.Len(); math.Abs(float64(l-1)) > 1e-4 {
+		if l := got.Len(); !(math.Abs(float64(l-1)) <= 1e-4) {
 			t.Fatalf("v %v, n %v: corrected normal %v has length %v", v, n, got, l)
 		}
 		if r := got.Scale(2 * got.Dot(v)).Sub(v).Dot(ng); r < threshold-1e-4 {

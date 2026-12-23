@@ -149,7 +149,7 @@ func TestBakeTetrahedralProbesThinWallVirtualOffsetAndRayQuery(t *testing.T) {
 
 			// Probe #12 (x=+0.05 inside thin wall) must have been relocated out of the wall via VirtualOffset.
 			pEscape := vol.Probes[12]
-			if pEscape.VirtualOffset.Len() < 0.04 || pEscape.VirtualOffset.Len() > baseOpts.MaxVirtualOffset+1e-4 {
+			if pEscape.VirtualOffset.Len() < 0.04 || !(pEscape.VirtualOffset.Len() <= baseOpts.MaxVirtualOffset+1e-4) {
 				t.Fatalf("shallow embedded probe VirtualOffset = %v (len %v), want escape in (0.04, %v]", pEscape.VirtualOffset, pEscape.VirtualOffset.Len(), baseOpts.MaxVirtualOffset)
 			}
 			if pEscape.Invalid || pEscape.Validity < 0.5 {
@@ -165,11 +165,11 @@ func TestBakeTetrahedralProbesThinWallVirtualOffsetAndRayQuery(t *testing.T) {
 			// Dark room close to the thin wall must NOT receive light leaking from the bright lit room,
 			// whether the receiver normal faces away from the wall (-X) or TOWARD the wall (+X)!
 			darkIrr := vol.SampleIrradiance(math3d.Vec3{X: -0.25, Y: 1.5, Z: 0}, math3d.Vec3{X: -1})
-			if darkIrr[0] > 0.02 || darkIrr[1] > 0.02 || darkIrr[2] > 0.02 {
+			if !(darkIrr[0] <= 0.02) || !(darkIrr[1] <= 0.02) || !(darkIrr[2] <= 0.02) {
 				t.Fatalf("light leaked across thin separating wall into dark room (normal -X): got %v, want < 0.02", darkIrr)
 			}
 			darkTowardWall := vol.SampleIrradiance(math3d.Vec3{X: -0.25, Y: 1.5, Z: 0}, math3d.Vec3{X: 1})
-			if darkTowardWall[0] > 0.02 || darkTowardWall[1] > 0.02 || darkTowardWall[2] > 0.02 {
+			if !(darkTowardWall[0] <= 0.02) || !(darkTowardWall[1] <= 0.02) || !(darkTowardWall[2] <= 0.02) {
 				t.Fatalf("light leaked across thin separating wall onto dark-room face pointing toward wall (+X): got %v, want < 0.02", darkTowardWall)
 			}
 
@@ -214,7 +214,7 @@ func TestBakeTetrahedralProbesThinWallVirtualOffsetAndRayQuery(t *testing.T) {
 			}
 		}
 	}
-	if totalCPU <= 0 || totalDiff > 0.15*totalCPU {
+	if totalCPU <= 0 || !(totalDiff <= 0.15*totalCPU) {
 		t.Fatalf("GPU RayQuery vs CPU tetrahedral probes diverged: diff=%v over total=%v (%.2f%%)", totalDiff, totalCPU, 100*totalDiff/max(totalCPU, 1e-6))
 	}
 
@@ -270,7 +270,7 @@ func TestBakeTetrahedralProbesVirtualOffsetNoFrontFaceWallCrossing(t *testing.T)
 		t.Fatalf("BakeTetrahedralProbes: %v", err)
 	}
 	relocated := vol.Probes[0].Position.Add(vol.Probes[0].VirtualOffset)
-	if relocated.X >= 0 {
+	if !(relocated.X < 0) {
 		t.Fatalf("virtual offset crossed front-facing thin wall at x=0 into bright room: start=%v offset=%v relocated=%v",
 			vol.Probes[0].Position, vol.Probes[0].VirtualOffset, relocated)
 	}

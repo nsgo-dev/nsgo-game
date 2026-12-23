@@ -47,7 +47,7 @@ layers:
 	}
 	var before, after float32
 	for i, c := range render("ambientOcclusion: {radius: 0.5, samples: 16}\n", "") {
-		if c.X > plain[i].X+1e-6 {
+		if !(c.X <= plain[i].X+1e-6) {
 			t.Fatalf("pixel %d brightened from %v to %v", i, plain[i], c)
 		}
 		before += plain[i].X

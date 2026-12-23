@@ -116,14 +116,14 @@ func TestSphereLightPenumbraMatchesGeometry(t *testing.T) {
 		}
 		// A share's standard error is at most 0.5 / sqrt(samples) = 0.016, and the reference render adds little to it.
 		// Negated so a NaN, which max propagates, fails the check instead of passing it.
-		if !(worst <= 0.07) || math.Abs(sum/pixels) > 0.01 {
+		if !(worst <= 0.07) || !(math.Abs(sum/pixels) <= 0.01) {
 			t.Errorf("radius %v, sheet %v: lit share is off by up to %.3f and by %.4f on average", c.radius, c.h, worst, sum/pixels)
 		}
 		// The 10%-90% width: the disk's share is 0.9 at 0.687 radii from the center.
 		wantWidth := 2 * c.h * math.Tan(math.Asin(0.687*c.radius/(height-c.h)))
 		width := cross(0.9) - cross(0.1)
 		t.Logf("radius %.1f, sheet %.1f: 10%%-90%% penumbra %.4f, geometry %.4f", c.radius, c.h, width, wantWidth)
-		if math.Abs(width/wantWidth-1) > 0.12 {
+		if !(math.Abs(width/wantWidth-1) <= 0.12) {
 			t.Errorf("radius %v, sheet %v: 10%%-90%% penumbra %.4f, want %.4f", c.radius, c.h, width, wantWidth)
 		}
 	}
@@ -149,7 +149,7 @@ func TestSphereLightKeepsIrradiance(t *testing.T) {
 		for _, radius := range []float32{1e-9, 0.01, 0.3, 0.9} {
 			light.Radius = radius
 			got := meanY(renderShape(t, shapeFloor(matteWhite, light), cam, opts))
-			if math.Abs(got/want-1) > 0.01 {
+			if !(math.Abs(got/want-1) <= 0.01) {
 				t.Errorf("%s: radius %v gives radiance %.5f, want %.5f within 1%%", name, radius, got, want)
 			}
 		}
@@ -166,7 +166,7 @@ func TestSphereLightAroundSurface(t *testing.T) {
 		{Width: 8, Height: 8, Samples: 1024, Bounces: 1},
 	} {
 		got := meanY(renderShape(t, shapeFloor(matteWhite, light), stripCamera(0, 0.05, 0.1, 0.1), opts))
-		if math.Abs(got/want-1) > 0.02 {
+		if !(math.Abs(got/want-1) <= 0.02) {
 			t.Errorf("DirectOnly %v: radiance inside the sphere %.4f, want %.4f", opts.DirectOnly, got, want)
 		}
 	}
@@ -199,7 +199,7 @@ func TestShapedLightSamplingStrategiesAgree(t *testing.T) {
 			opts.DirectOnly, opts.Bounces = false, 1
 			both := meanY(renderShape(t, shapeFloor(mat, light), cam, opts))
 			t.Logf("%s on %s: light sampling %.5f, combined %.5f", name, matName, direct, both)
-			if !(direct > 0) || math.Abs(both/direct-1) > 0.025 {
+			if !(direct > 0) || !(math.Abs(both/direct-1) <= 0.025) {
 				t.Errorf("%s on %s: light sampling gives %.5f, light and BSDF sampling %.5f", name, matName, direct, both)
 			}
 		}
@@ -227,9 +227,9 @@ func TestAreaSpreadNarrowsFootprint(t *testing.T) {
 					count++
 				}
 				switch {
-				case x < edge-size-0.06 && math.Abs(got/want-1) > 0.02:
+				case x < edge-size-0.06 && !(math.Abs(got/want-1) <= 0.02):
 					t.Errorf("%v, spread %v: floor at %.2f, inside the cone's edge at %.2f, has radiance %.4f, want the full spread's %.4f", shape, spread, x, edge, got, want)
-				case x > edge+size+0.06 && got != 0:
+				case !(x <= edge+size+0.06) && got != 0:
 					t.Errorf("%v, spread %v: floor at %.2f, outside the cone's edge at %.2f, has radiance %.4f", shape, spread, x, edge, got)
 				}
 			}
@@ -249,7 +249,7 @@ func TestAreaSpreadLargeLight(t *testing.T) {
 		sin := math.Sin(spread / 2 * math.Pi / 180)
 		want := intensity / float64(shape.Area(2, 2)) * sin * sin
 		got := meanY(renderShape(t, shapeFloor(matteWhite, light), stripCamera(0, 0.5, 0.2, 0.2), CameraRenderOptions{Width: 8, Height: 8, Samples: 1024, DirectOnly: true}))
-		if math.Abs(got/want-1) > 0.01 {
+		if !(math.Abs(got/want-1) <= 0.01) {
 			t.Errorf("%v: radiance %.5f under a %v degree spread, want %.5f", shape, got, spread, want)
 		}
 	}
@@ -373,7 +373,7 @@ func TestSphereLightThroughGlass(t *testing.T) {
 		c.opts.Width, c.opts.Height, c.opts.Bounces = 16, 16, 3
 		got := meanY(renderShape(t, scene, cam, c.opts))
 		t.Logf("%s: %.5f, want %.5f", c.name, got, c.want)
-		if math.Abs(got/c.want-1) > c.tolerance {
+		if !(math.Abs(got/c.want-1) <= c.tolerance) {
 			t.Errorf("%s: floor radiance %.5f, want %.5f", c.name, got, c.want)
 		}
 	}
@@ -386,7 +386,7 @@ func TestSphereLightShowsInReflectionsOnly(t *testing.T) {
 	opts := CameraRenderOptions{Width: 4, Height: 4, Samples: 64, Bounces: 1}
 	want := float64(light.Intensity) / (math.Pi * 0.25 * 0.25)
 	// The camera sits beyond the sphere, so its rays cross the sphere on the way to the mirror.
-	if got := meanY(renderShape(t, shapeFloor(mirror, light), stripCamera(0, 4, 0.02, 0.02), opts)); math.Abs(got/want-1) > 0.03 {
+	if got := meanY(renderShape(t, shapeFloor(mirror, light), stripCamera(0, 4, 0.02, 0.02), opts)); !(math.Abs(got/want-1) <= 0.03) {
 		t.Errorf("mirror under the sphere shows %.3f, want its radiance %.3f", got, want)
 	}
 	if got := meanY(renderShape(t, &Scene{Lights: []StaticLight{light}}, stripCamera(0, 4, 0.02, 0.02), opts)); got != 0 {
@@ -416,7 +416,7 @@ func TestBakeShapedLights(t *testing.T) {
 		return sum / float64(r.Stats.CoveredTexels)
 	}
 	hard, soft := mean(bake(pointAt(math3d.Vec3{Z: 1}, 0))), mean(bake(pointAt(math3d.Vec3{Z: 1}, 0.4)))
-	if !(hard > 0) || math.Abs(soft/hard-1) > 0.01 {
+	if !(hard > 0) || !(math.Abs(soft/hard-1) <= 0.01) {
 		t.Errorf("mean irradiance with a radius %.5f, without %.5f", soft, hard)
 	}
 	area := StaticLight{Kind: LightArea, Position: math3d.Vec3{Z: 1}, Direction: math3d.Vec3{Z: -1}, Right: math3d.Vec3{X: 1}, Width: 0.1, Height: 0.1, Color: math3d.Vec3One(), Intensity: 4}
@@ -438,11 +438,11 @@ func TestBakeShapedLights(t *testing.T) {
 		}
 		return n
 	}
-	if a, b := brightest(full), brightest(narrow); math.Abs(b/a-1) > 0.02 {
+	if a, b := brightest(full), brightest(narrow); !(math.Abs(b/a-1) <= 0.02) {
 		t.Errorf("spread changes the irradiance under the light from %.4f to %.4f", a, b)
 	}
 	// The cone's 0.577 m circle covers 6.5% of the 4 m floor, the light's own size widens it slightly.
-	if a, b := lit(full), lit(narrow); a != full.Stats.CoveredTexels || b == 0 || float64(b) > 0.1*float64(a) {
+	if a, b := lit(full), lit(narrow); a != full.Stats.CoveredTexels || b == 0 || !(float64(b) <= 0.1*float64(a)) {
 		t.Errorf("full spread lights %d of %d texels, a 60 degree one %d", a, full.Stats.CoveredTexels, b)
 	}
 }
@@ -471,7 +471,7 @@ func TestSceneLightShapes(t *testing.T) {
 		t.Fatalf("scene has %d lights, want %d", len(scene.Lights), len(want))
 	}
 	for i, w := range want {
-		if l := scene.Lights[i]; l.Radius != w.radius || math.Abs(float64(l.Spread-w.spread)) > 1e-6 {
+		if l := scene.Lights[i]; l.Radius != w.radius || !(math.Abs(float64(l.Spread-w.spread)) <= 1e-6) {
 			t.Errorf("light %d has radius %v and spread %v, want %v and %v", i, l.Radius, l.Spread, w.radius, w.spread)
 		}
 	}
@@ -557,7 +557,7 @@ func TestShapedLightsThroughEffectSurfaces(t *testing.T) {
 		for _, z := range []float32{0.5, 1.2} {
 			scene.Meshes = append(scene.Meshes, StaticMesh{Object: "effect", Mesh: cameraQuad(20), World: math3d.Translate(math3d.Vec3{Z: z}), Material: invisible})
 		}
-		if got := meanY(renderShape(t, scene, cam, opts)); !(want > 0) || math.Abs(got/want-1) > 0.005 {
+		if got := meanY(renderShape(t, scene, cam, opts)); !(want > 0) || !(math.Abs(got/want-1) <= 0.005) {
 			t.Errorf("%s: radiance %.5f behind invisible effect surfaces, want %.5f", name, got, want)
 		}
 	}
@@ -675,7 +675,7 @@ func TestSphereLightThroughInvisibleGlass(t *testing.T) {
 	pane := glassPane(t)
 	pane.Material.IOR = 1
 	scene.Meshes = append(scene.Meshes, pane)
-	if got := meanY(renderShape(t, scene, cam, opts)); math.Abs(got/want-1) > 0.02 {
+	if got := meanY(renderShape(t, scene, cam, opts)); !(math.Abs(got/want-1) <= 0.02) {
 		t.Errorf("floor radiance %.5f through invisible glass, want %.5f", got, want)
 	}
 }
@@ -691,7 +691,7 @@ func TestSphereLightReflectedInsideGlass(t *testing.T) {
 	opts := CameraRenderOptions{Width: 32, Height: 32, Samples: 256, Bounces: 4}
 	want := meanY(renderShape(t, scene, cam, opts))
 	opts.TransmissiveShadows = true
-	if got := meanY(renderShape(t, scene, cam, opts)); !(want > 0) || math.Abs(got/want-1) > 0.03 {
+	if got := meanY(renderShape(t, scene, cam, opts)); !(want > 0) || !(math.Abs(got/want-1) <= 0.03) {
 		t.Errorf("reflected radiance %.5f with TransmissiveShadows, want %.5f", got, want)
 	}
 }
@@ -709,7 +709,7 @@ func TestSphereLightOnRandomWalkSubsurface(t *testing.T) {
 	for _, direct := range []bool{false, true} {
 		hard, soft := render(0, direct), render(0.5, direct)
 		t.Logf("DirectOnly %v: %.5f without a radius, %.5f with", direct, hard, soft)
-		if !(hard > 0) || math.Abs(soft/hard-1) > 0.03 {
+		if !(hard > 0) || !(math.Abs(soft/hard-1) <= 0.03) {
 			t.Errorf("DirectOnly %v: radiance %.5f with a radius, %.5f without", direct, soft, hard)
 		}
 	}
@@ -796,7 +796,7 @@ func TestLightGroupsHoldShapedLights(t *testing.T) {
 		lit += float64(luminance(c))
 		stray += float64(luminance(img.Passes.Ungrouped[i]))
 	}
-	if !(lit > 1) || stray > 1e-4*lit {
+	if !(lit > 1) || !(stray <= 1e-4*lit) {
 		t.Fatalf("%v of the image's %v is ungrouped", stray, lit)
 	}
 }

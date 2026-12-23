@@ -77,7 +77,7 @@ func TestRenderCameraMirroredMeshMatchesUnmirrored(t *testing.T) {
 	if d := int(plain[center]) - int(mirrored[center]); d > 8 || d < -8 {
 		t.Errorf("mirrored sphere's center pixel %d, want within 8 of the unmirrored %d", mirrored[center], plain[center])
 	}
-	if mean > 2 {
+	if !(mean <= 2) {
 		t.Errorf("mean channel difference %.2f between the mirrored and unmirrored renders, want at most 2", mean)
 	}
 }
@@ -146,7 +146,7 @@ func TestBakeSceneMirroredMeshMatchesUnmirrored(t *testing.T) {
 	if !(ps > 0) {
 		t.Fatal("the unmirrored sphere's top is black")
 	}
-	if d := ms/ps - 1; math.Abs(float64(d)) > 0.05 {
+	if d := ms/ps - 1; !(math.Abs(float64(d)) <= 0.05) {
 		t.Errorf("mirrored sphere's baked top %.4f, want within 5%% of the unmirrored %.4f", ms/float32(len(plain)), ps/float32(len(plain)))
 	}
 }
@@ -237,7 +237,7 @@ func TestRenderCameraTracesMirroringSkin(t *testing.T) {
 	if match < 0.97 {
 		t.Errorf("mirrored skin's silhouette IoU with the rasterizer %.4f, want at least 0.97", match)
 	}
-	if d := ratio/plainRatio - 1; math.Abs(d) > 0.05 {
+	if d := ratio/plainRatio - 1; !(math.Abs(d) <= 0.05) {
 		t.Errorf("mirrored skin's pathtrace/raster luminance %.3f, want within 5%% of the unmirrored model's %.3f", ratio, plainRatio)
 	}
 	if corr < plainCorr-0.05 {

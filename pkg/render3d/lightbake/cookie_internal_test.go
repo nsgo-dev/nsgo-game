@@ -258,7 +258,7 @@ func TestSpotCookieEdgeCases(t *testing.T) {
 		for idx, ck := range cookies {
 			left := ck.eval(math3d.Vec3{X: -1.5, Y: 0, Z: 0})
 			right := ck.eval(math3d.Vec3{X: 1.5, Y: 0, Z: 0})
-			if left.X > 0.01 || right.X < 0.99 {
+			if !(left.X <= 0.01) || right.X < 0.99 {
 				t.Errorf("cookie[%d] left=%v right=%v, want left~0 right~1", idx, left, right)
 			}
 		}
@@ -278,10 +278,10 @@ func TestSpotCookieEdgeCases(t *testing.T) {
 			t.Fatalf("expected shared projector to reuse cached pixel slice")
 		}
 		// Opposite Up vectors invert which half (+X vs -X) is lit.
-		if cookies[0].eval(math3d.Vec3{X: 1, Z: 0}).X < 0.99 || cookies[0].eval(math3d.Vec3{X: -1, Z: 0}).X > 0.01 {
+		if cookies[0].eval(math3d.Vec3{X: 1, Z: 0}).X < 0.99 || !(cookies[0].eval(math3d.Vec3{X: -1, Z: 0}).X <= 0.01) {
 			t.Errorf("spot 0 cookie mismatch")
 		}
-		if cookies[1].eval(math3d.Vec3{X: -1, Z: 0}).X < 0.99 || cookies[1].eval(math3d.Vec3{X: 1, Z: 0}).X > 0.01 {
+		if cookies[1].eval(math3d.Vec3{X: -1, Z: 0}).X < 0.99 || !(cookies[1].eval(math3d.Vec3{X: 1, Z: 0}).X <= 0.01) {
 			t.Errorf("spot 1 cookie mismatch")
 		}
 	})
@@ -448,7 +448,7 @@ func TestRenderCameraSpotCookieCPUAndGPU(t *testing.T) {
 				pbr := render3d.EvaluatePBR(math3d.Vec3{Z: 1}, math3d.Vec3{Z: 1}, toLight, render3d.PBRMaterial{BaseColor: math3d.Vec3One(), Roughness: 1})
 				wantLit := mulVec3(pbr, light.Color.Scale(light.Intensity*atten*toLight.Z))
 				wantLit = mulVec3(wantLit, cookieRef)
-				if diff := litPix.Sub(wantLit).Len(); diff > 0.04*wantLit.Len() {
+				if diff := litPix.Sub(wantLit).Len(); !(diff <= 0.04*wantLit.Len()) {
 					t.Errorf("lit pixel = %v, want %v (diff %.4f)", litPix, wantLit, diff)
 				}
 
@@ -538,10 +538,10 @@ func TestRenderCameraSpotCookieCPUAndGPU(t *testing.T) {
 		if !(leftPix.X > leftPix.Z*5 && rightPix.Z > rightPix.X*5) {
 			t.Fatalf("expected red on left (%v) and blue on right (%v)", leftPix, rightPix)
 		}
-		if gotRatio, wantRatio := leftPix.Y/leftPix.X, wantLeftCookie.Y/wantLeftCookie.X; math.Abs(float64(gotRatio-wantRatio)) > 0.01 {
+		if gotRatio, wantRatio := leftPix.Y/leftPix.X, wantLeftCookie.Y/wantLeftCookie.X; !(math.Abs(float64(gotRatio-wantRatio)) <= 0.01) {
 			t.Errorf("left G/R ratio = %.4f, want %.4f", gotRatio, wantRatio)
 		}
-		if gotRatio, wantRatio := rightPix.Y/rightPix.Z, wantRightCookie.Y/wantRightCookie.Z; math.Abs(float64(gotRatio-wantRatio)) > 0.01 {
+		if gotRatio, wantRatio := rightPix.Y/rightPix.Z, wantRightCookie.Y/wantRightCookie.Z; !(math.Abs(float64(gotRatio-wantRatio)) <= 0.01) {
 			t.Errorf("right G/B ratio = %.4f, want %.4f", gotRatio, wantRatio)
 		}
 
@@ -625,7 +625,7 @@ func TestCausticsSpotCookie(t *testing.T) {
 		darkSide := avgRegion(img, 2, 8)  // X < -0.5
 		litSide := avgRegion(img, 16, 22) // X > +0.5
 		t.Logf("bw caustic: darkSide=%v litSide=%v", darkSide, litSide)
-		if luminance(darkSide) > 1e-4 {
+		if !(luminance(darkSide) <= 1e-4) {
 			t.Errorf("dark half received caustic %v, want ~0", darkSide)
 		}
 		if luminance(litSide) < 0.5 {
@@ -827,7 +827,7 @@ func TestPointCookieMatchesRender3DEvaluatePointCookie(t *testing.T) {
 							p := pos.Add(math3d.Vec3{X: float32(ix) * 0.61, Y: float32(iy) * 0.53, Z: float32(iz) * 0.47})
 							got := built[0].eval(p)
 							want := render3d.EvaluatePointCookie(pl, p)
-							if d := got.Sub(want); math.Abs(float64(d.X)) > 1e-5 || math.Abs(float64(d.Y)) > 1e-5 || math.Abs(float64(d.Z)) > 1e-5 {
+							if d := got.Sub(want); !(math.Abs(float64(d.X)) <= 1e-5) || !(math.Abs(float64(d.Y)) <= 1e-5) || !(math.Abs(float64(d.Z)) <= 1e-5) {
 								t.Fatalf("worldPos=%v: got %v, want %v", p, got, want)
 							}
 						}

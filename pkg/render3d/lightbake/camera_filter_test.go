@@ -80,11 +80,11 @@ func TestPixelFilterSamplerInvertsCDF(t *testing.T) {
 		for i := range n {
 			u := float32(i) / n
 			x := f.offset(u)
-			if x < previous || math.Abs(float64(x)) > c.support/2*(1+1e-6) {
+			if x < previous || !(math.Abs(float64(x)) <= c.support/2*(1+1e-6)) {
 				t.Fatalf("%v: offset(%v) = %v after %v, want a monotonic offset within the support", c, u, x, previous)
 			}
 			previous = x
-			if got := cdf(float64(x)); math.Abs(got-float64(u)) > 2e-5 {
+			if got := cdf(float64(x)); !(math.Abs(got-float64(u)) <= 2e-5) {
 				t.Fatalf("%v: cdf(offset(%v)) = %v", c, u, got)
 			}
 			if mirror := f.offset(1 - u); i > 0 && mirror != -x {
@@ -157,13 +157,13 @@ func TestPixelFilterEdgeProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 		for j, p := range predictions[i] {
-			if d := math.Abs(float64(img.Pix[j].X) - p); d > 5*math.Sqrt(p*(1-p)/samples)+8.0/samples {
+			if d := math.Abs(float64(img.Pix[j].X) - p); !(d <= 5*math.Sqrt(p*(1-p)/samples)+8.0/samples) {
 				t.Errorf("%v: pixel (%d, %d) = %v, want %v", c, j%size, j/size, img.Pix[j].X, p)
 			}
 		}
 		for j, other := range cases {
 			got := chi2(img, predictions[j])
-			if j == i && got > 1.7 {
+			if j == i && !(got <= 1.7) {
 				t.Errorf("%v: chi-square per pixel %v against its own profile", c, got)
 			}
 			if j != i && got < 2.5 {
@@ -284,7 +284,7 @@ func TestPixelFilterDefaultsAndDeterminism(t *testing.T) {
 				o.Workers = 7
 				b := render(t, o)
 				assertImagesBitIdentical(t, a, b)
-				if o.AdaptiveError > 0 {
+				if !(o.AdaptiveError <= 0) {
 					if !slices.Equal(a.SamplePlan.Counts, b.SamplePlan.Counts) {
 						t.Fatalf("%v: worker-dependent sample plan", c)
 					}

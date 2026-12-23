@@ -119,10 +119,10 @@ func polygonHarmonic(sides int, rotation, k float64) complex128 {
 func TestBokehTakesTheShapeOfTheBlades(t *testing.T) {
 	round := renderBokeh(t, CameraAperture{}, false)
 	roundMask, roundArea := bokehMask(round)
-	if want := math.Pi * bokehRadius * bokehRadius; math.Abs(float64(roundArea)-want) > 0.04*want {
+	if want := math.Pi * bokehRadius * bokehRadius; !(math.Abs(float64(roundArea)-want) <= 0.04*want) {
 		t.Fatalf("round bokeh covers %d pixels, want about %.0f", roundArea, want)
 	}
-	if h := cmplx.Abs(bokehHarmonic(round, 6)); h > 0.015 {
+	if h := cmplx.Abs(bokehHarmonic(round, 6)); !(h <= 0.015) {
 		t.Errorf("round bokeh has a sixfold harmonic of %v", h)
 	}
 	var roundTotal float64
@@ -132,7 +132,7 @@ func TestBokehTakesTheShapeOfTheBlades(t *testing.T) {
 	for _, rotation := range []float64{0, 0.2, math.Pi / 6, -0.3} {
 		img := renderBokeh(t, CameraAperture{Blades: 6, BladeRotation: rotation}, false)
 		mask, area := bokehMask(img)
-		if math.Abs(float64(area-roundArea)) > 0.03*float64(roundArea) {
+		if !(math.Abs(float64(area-roundArea)) <= 0.03*float64(roundArea)) {
 			t.Errorf("rotation %v: hexagon covers %d pixels, the round bokeh %d", rotation, area, roundArea)
 		}
 		var total float64
@@ -148,7 +148,7 @@ func TestBokehTakesTheShapeOfTheBlades(t *testing.T) {
 				roundMisses++
 			}
 		}
-		if math.Abs(total-roundTotal) > 0.03*roundTotal {
+		if !(math.Abs(total-roundTotal) <= 0.03*roundTotal) {
 			t.Errorf("rotation %v: hexagon carries %v of radiance, the round bokeh %v", rotation, total, roundTotal)
 		}
 		if 2*misses > roundMisses {
@@ -156,7 +156,7 @@ func TestBokehTakesTheShapeOfTheBlades(t *testing.T) {
 		}
 		got, want := bokehHarmonic(img, 6), polygonHarmonic(6, rotation, 6)
 		t.Logf("rotation %v: area %d of %d, %d mismatches (circle %d), harmonic %.4f, want %.4f", rotation, area, roundArea, misses, roundMisses, got, want)
-		if cmplx.Abs(want) < 0.05 || cmplx.Abs(got-want) > 0.015 {
+		if cmplx.Abs(want) < 0.05 || !(cmplx.Abs(got-want) <= 0.015) {
 			t.Errorf("rotation %v: sixfold harmonic %v, want %v", rotation, got, want)
 		}
 	}
@@ -172,7 +172,7 @@ func TestBokehOrientation(t *testing.T) {
 		}
 		got, want := bokehHarmonic(img, 3), polygonHarmonic(3, rotation, 3)
 		t.Logf("foreground %v: harmonic %.4f, want %.4f", foreground, got, want)
-		if cmplx.Abs(want) < 0.2 || cmplx.Abs(got-want) > 0.03 {
+		if cmplx.Abs(want) < 0.2 || !(cmplx.Abs(got-want) <= 0.03) {
 			t.Errorf("foreground %v: threefold harmonic %v, want %v", foreground, got, want)
 		}
 	}
@@ -192,10 +192,10 @@ func TestBokehRatio(t *testing.T) {
 		w, h := math.Sqrt(mx/total-soft), math.Sqrt(my/total-soft)
 		_, area := bokehMask(img)
 		t.Logf("%+v: standard deviations %.3f by %.3f pixels, area %d", a, w, h, area)
-		if got := h / w; math.Abs(got-a.Ratio) > 0.03*a.Ratio {
+		if got := h / w; !(math.Abs(got-a.Ratio) <= 0.03*a.Ratio) {
 			t.Errorf("%+v: bokeh is %v times as tall as wide", a, got)
 		}
-		if a.Blades == 0 && math.Abs(h-bokehRadius/2) > 0.03*bokehRadius/2 {
+		if a.Blades == 0 && !(math.Abs(h-bokehRadius/2) <= 0.03*bokehRadius/2) {
 			t.Errorf("%+v: bokeh height changed: standard deviation %v, want %v", a, h, bokehRadius/2)
 		}
 		if a.Blades == 0 && a.Ratio == 2 {
@@ -209,7 +209,7 @@ func TestBokehRatio(t *testing.T) {
 					tall++
 				}
 			}
-			if math.Abs(float64(tall)-2*bokehRadius) > 2 || math.Abs(float64(wide)-bokehRadius) > 2 {
+			if !(math.Abs(float64(tall)-2*bokehRadius) <= 2) || !(math.Abs(float64(wide)-bokehRadius) <= 2) {
 				t.Errorf("bokeh is %d pixels tall and %d wide, want %v by %v", tall, wide, 2*bokehRadius, bokehRadius)
 			}
 		}
@@ -243,7 +243,7 @@ func TestLensPolygonIsUniform(t *testing.T) {
 			cells[cell]++
 		}
 		for i, got := range cells {
-			if want := float64(n) / float64(len(cells)); math.Abs(float64(got)-want) > 0.02*want {
+			if want := float64(n) / float64(len(cells)); !(math.Abs(float64(got)-want) <= 0.02*want) {
 				t.Errorf("%d blades: cell %d holds %d points, want about %.0f", blades, i, got, want)
 			}
 		}
@@ -253,7 +253,7 @@ func TestLensPolygonIsUniform(t *testing.T) {
 	for i := range 64 {
 		v := float64(i) / 64
 		y, x := p.rim(v)
-		if s, c := math.Sincos(2 * math.Pi * v); math.Hypot(x-c, y-s) > 1e-6 {
+		if s, c := math.Sincos(2 * math.Pi * v); !(math.Hypot(x-c, y-s) <= 1e-6) {
 			t.Fatalf("rim(%v) = (%v, %v), want (%v, %v)", v, x, y, c, s)
 		}
 	}
@@ -290,7 +290,7 @@ func TestCameraApertureDefaultsAndDeterminism(t *testing.T) {
 				o.Workers = 7
 				b := render(o)
 				assertImagesBitIdentical(t, a, b)
-				if o.AdaptiveError > 0 {
+				if !(o.AdaptiveError <= 0) {
 					if !slices.Equal(a.SamplePlan.Counts, b.SamplePlan.Counts) {
 						t.Fatal("worker-dependent sample plan")
 					}

@@ -133,7 +133,7 @@ func TestRenderCameraTracesSkinnedMeshInClipPose(t *testing.T) {
 	if n < 200 {
 		t.Fatalf("silhouette has %d pixels: the model is not in view", n)
 	}
-	if stale > 0.9 {
+	if !(stale <= 0.9) {
 		t.Fatalf("bind pose IoU %.4f: the clip at 0.5 s barely moves the model, so the test proves nothing", stale)
 	}
 	if match < 0.97 {
@@ -182,7 +182,7 @@ func TestRenderCameraTracesMorphedMesh(t *testing.T) {
 	if n < 200 {
 		t.Fatalf("silhouette has %d pixels: the model is not in view", n)
 	}
-	if stale > 0.95 {
+	if !(stale <= 0.95) {
 		t.Fatalf("rest shape IoU %.4f: the weights barely change the silhouette", stale)
 	}
 	if match < 0.97 {

@@ -72,10 +72,10 @@ func TestRenderCameraWhiteFurnaceMetal(t *testing.T) {
 		plane := render(cameraQuad(10), math3d.Vec3{}, view)
 		ball := render(sphere, view.Scale(0.5), math3d.Vec3{Z: 1})
 		t.Logf("roughness %.1f, view %.0f deg: integral %.4f, plane %.4f, sphere %.4f", tc.roughness, tc.viewTheta*180/math.Pi, want, plane, ball)
-		if relErr(plane, float32(want)) > 0.01 {
+		if !(relErr(plane, float32(want)) <= 0.01) {
 			t.Errorf("roughness %.1f, view %.0f deg: plane albedo %.4f, want EvaluatePBR's directional albedo %.4f within 1%%", tc.roughness, tc.viewTheta*180/math.Pi, plane, want)
 		}
-		if !(ball > 0.2) || relErr(ball, float32(want)) > 0.02 {
+		if !(ball > 0.2) || !(relErr(ball, float32(want)) <= 0.02) {
 			t.Errorf("roughness %.1f, view %.0f deg: sphere albedo %.4f, want EvaluatePBR's directional albedo %.4f within 2%%", tc.roughness, tc.viewTheta*180/math.Pi, ball, want)
 		}
 	}
@@ -119,10 +119,10 @@ func TestRenderCameraGlassSphereInvertsBackground(t *testing.T) {
 }
 
 func TestFresnelDielectric(t *testing.T) {
-	if f := fresnelDielectric(1, 1.5); math.Abs(float64(f-0.04)) > 1e-4 {
+	if f := fresnelDielectric(1, 1.5); !(math.Abs(float64(f-0.04)) <= 1e-4) {
 		t.Errorf("normal incidence into glass = %v, want 0.04", f)
 	}
-	if f := fresnelDielectric(1, 1/1.5); math.Abs(float64(f-0.04)) > 1e-4 {
+	if f := fresnelDielectric(1, 1/1.5); !(math.Abs(float64(f-0.04)) <= 1e-4) {
 		t.Errorf("normal incidence out of glass = %v, want 0.04", f)
 	}
 	// Past the critical angle asin(1/1.5) ~ 41.8 degrees, light inside glass is totally reflected.
@@ -134,7 +134,7 @@ func TestFresnelDielectric(t *testing.T) {
 	}
 	// Snell: sin(theta_t) = sin(theta_i) / 1.5 entering glass.
 	tr, ok := refractDir(math3d.Vec3{X: float32(math.Sin(0.6)), Z: float32(math.Cos(0.6))}, math3d.Vec3{Z: 1}, 1/1.5)
-	if !ok || math.Abs(float64(-tr.X)-math.Sin(0.6)/1.5) > 1e-5 || tr.Z >= 0 {
+	if !ok || !(math.Abs(float64(-tr.X)-math.Sin(0.6)/1.5) <= 1e-5) || !(tr.Z < 0) {
 		t.Errorf("refracted direction %v, want sin(theta_t) = %v going into the surface", tr, math.Sin(0.6)/1.5)
 	}
 }

@@ -105,12 +105,12 @@ func TestShadowMaskSkipsOccluder(t *testing.T) {
 				}
 				scene.Lights = []StaticLight{masked}
 				alone := renderShape(t, scene, cam, opts)
-				if got, want := meanY(alone), meanY(open); !(want > 0) || math.Abs(got/want-1) > 1e-3 {
+				if got, want := meanY(alone), meanY(open); !(want > 0) || !(math.Abs(got/want-1) <= 1e-3) {
 					t.Errorf("%s on %s, DirectOnly %v: radiance %.5f under a sheet that casts no shadow, want %.5f", name, matName, direct, got, want)
 				}
 				// The unmasked light comes second, so the masked one draws the same random numbers for the first hit.
 				scene.Lights = []StaticLight{masked, light}
-				if got, want := meanY(renderShape(t, scene, cam, opts)), meanY(open); math.Abs(got/want-1) > 0.03 {
+				if got, want := meanY(renderShape(t, scene, cam, opts)), meanY(open); !(math.Abs(got/want-1) <= 0.03) {
 					t.Errorf("%s on %s, DirectOnly %v: radiance %.5f under the sheet with a second light it shadows, want %.5f", name, matName, direct, got, want)
 				}
 			}
@@ -134,7 +134,7 @@ func TestShadowMaskEstimatorsAgree(t *testing.T) {
 		both := meanY(renderShape(t, scene, cam, opts))
 		open := meanY(renderShape(t, shapeFloor(glossy(), light), cam, opts))
 		t.Logf("%s: light sampling %.5f, combined %.5f, open floor %.5f", name, direct, both, open)
-		if !(direct > 0.1*open && direct < 0.9*open) || math.Abs(both/direct-1) > 0.03 {
+		if !(direct > 0.1*open && direct < 0.9*open) || !(math.Abs(both/direct-1) <= 0.03) {
 			t.Errorf("%s: light sampling gives %.5f, light and BSDF sampling %.5f, the open floor %.5f", name, direct, both, open)
 		}
 	}
@@ -161,7 +161,7 @@ func TestShadowMaskGlassCountsOnce(t *testing.T) {
 			pane := glassPane(t)
 			pane.Layer = 2
 			scene.Meshes = append(scene.Meshes, pane)
-			if got := meanY(renderShape(t, scene, cam, opts)); !(want > 0) || math.Abs(got/want-1) > 0.03 {
+			if got := meanY(renderShape(t, scene, cam, opts)); !(want > 0) || !(math.Abs(got/want-1) <= 0.03) {
 				t.Errorf("%s, %s: floor radiance %.5f under glass that casts no shadow, want %.5f", name, optName, got, want)
 			}
 		}
@@ -191,7 +191,7 @@ func TestLightMaskOnGlass(t *testing.T) {
 		pane.Layer = 2
 		scene.Meshes = append(scene.Meshes, pane)
 		c.opts.Width, c.opts.Height, c.opts.Samples, c.opts.DirectOnly = 8, 8, 16, true
-		if got := meanY(renderShape(t, scene, cam, c.opts)); math.Abs(got-c.want) > 0.01*open {
+		if got := meanY(renderShape(t, scene, cam, c.opts)); !(math.Abs(got-c.want) <= 0.01*open) {
 			t.Errorf("TransmissiveShadows %v: floor radiance %.5f, want %.5f", c.opts.TransmissiveShadows, got, c.want)
 		}
 	}
@@ -211,7 +211,7 @@ func TestShadowMaskCausticPassesOccluder(t *testing.T) {
 	scene.Meshes[1].World = math3d.Translate(math3d.Vec3{Z: 0.55}).Mul(math3d.Scale(math3d.Vec3{X: 2, Y: 2, Z: 0.1}))
 	want := meanY(renderShape(t, scene, cam, opts))
 	scene.Meshes = append(scene.Meshes, sheet(20, 1, 2))
-	if got := meanY(renderShape(t, scene, cam, opts)); !(want > 0) || math.Abs(got/want-1) > 1e-3 {
+	if got := meanY(renderShape(t, scene, cam, opts)); !(want > 0) || !(math.Abs(got/want-1) <= 1e-3) {
 		t.Errorf("caustic radiance %.5f behind a sheet that casts no shadow, want %.5f", got, want)
 	}
 }
@@ -293,7 +293,7 @@ func TestShadowMaskEquivalentScene(t *testing.T) {
 			total, delta = total+float64(c.Len()), delta+float64(c.Sub(b.Pix[i]).Len())
 		}
 		t.Logf("%s: relative difference %.2g", name, delta/total)
-		if !(total > 0) || delta > 2e-3*total {
+		if !(total > 0) || !(delta <= 2e-3*total) {
 			t.Errorf("%s: linking that leaves out nothing near changes the image by %.2g", name, delta/total)
 		}
 	}
@@ -442,7 +442,7 @@ func TestShadowMaskCausticThroughGlassCountsOnce(t *testing.T) {
 	scene.Meshes = append(scene.Meshes, pane(0.55, 1))
 	want := meanY(renderShape(t, scene, cam, opts))
 	scene.Meshes = append(scene.Meshes, pane(1.2, 2))
-	if got := meanY(renderShape(t, scene, cam, opts)); !(want > 0) || math.Abs(got/want-1) > 0.05 {
+	if got := meanY(renderShape(t, scene, cam, opts)); !(want > 0) || !(math.Abs(got/want-1) <= 0.05) {
 		t.Errorf("caustic radiance %.5f with a second pane that casts no shadow above the first, want %.5f", got, want)
 	}
 }

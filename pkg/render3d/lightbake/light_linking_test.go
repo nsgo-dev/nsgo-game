@@ -57,7 +57,7 @@ func TestRenderCameraLinksLightsAsRasterizer(t *testing.T) {
 			t.Errorf("%s: pathtrace %v, raster %v, want red light %v and blue light %v in both", c.name, tr, ra, c.red, c.blue)
 		}
 		for _, v := range [][2]float32{{tr.X, ra[0]}, {tr.Z, ra[2]}} {
-			if d := v[0] - v[1]; d > 0.03*v[1] || d < -0.03*v[1] {
+			if d := v[0] - v[1]; !(d <= 0.03*v[1]) || d < -0.03*v[1] {
 				t.Errorf("%s: pathtrace %v, raster %v, want within 3%%", c.name, tr, ra)
 			}
 		}
