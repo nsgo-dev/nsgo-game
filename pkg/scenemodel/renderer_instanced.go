@@ -87,7 +87,7 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 		u := drawUniform(d, p, d.EffectiveLightLayer(), 1)
 		drawBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 			Label:    fmt.Sprintf("%s.instanced.draw.%d.%d", r.label, slot, pi),
-			Size:     render3d.PBRDrawUniformSize,
+			Size:     sceneDrawUniformSize,
 			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
 			Data:     encodeDrawUniform(&u, &p.Material, r.drawScratch[:]),
 			Retained: r.opts.Retained,
@@ -96,7 +96,7 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 			return fail(fmt.Errorf("scenemodel: object %q instanced draw buffer: %w", d.Object, err))
 		}
 		last.draw.drawBuf = drawBuf
-		r.residentBufferBytes += render3d.PBRDrawUniformSize
+		r.residentBufferBytes += sceneDrawUniformSize
 		probeBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 			Label:    fmt.Sprintf("%s.instanced.probe.%d.%d", r.label, slot, pi),
 			Size:     render3d.ProbeIBLUniformSize,
