@@ -49,25 +49,28 @@ type triMeshGeom struct {
 	volume    float64
 	centroid  Vec3
 	inertia   [3][3]float64
+	isClosed  bool
 	radius    float64
 	halfWidth float64
 }
 
 // NewTriMesh builds an immutable, BVH-accelerated TriMesh from local-space
 // vertices and triangle indices. Degenerate zero-area triangles are skipped.
-// Returns ErrDegenerateTriMesh if any coordinate is non-finite, any index is
-// out of range, or no valid triangles remain.
+// Returns ErrDegenerateTriMesh if any coordinate is non-finite, len(indices) is
+// less than 3 or not a multiple of 3, any index is out of range, or no valid
+// triangles remain.
 func NewTriMesh(vertices []Vec3, indices []uint32) (TriMesh, error) {
 	for i, v := range vertices {
 		if !isFiniteVec(v) {
 			return TriMesh{}, fmt.Errorf("%w: vertex %d is not finite", ErrDegenerateTriMesh, i)
 		}
 	}
-	if len(indices) < 3 {
-		return TriMesh{}, fmt.Errorf("%w: need at least 3 indices", ErrDegenerateTriMesh)
+	if len(indices) < 3 || len(indices)%3 != 0 {
+		return TriMesh{}, fmt.Errorf("%w: index count %d must be a positive multiple of 3", ErrDegenerateTriMesh, len(indices))
 	}
+	nVerts := uint64(len(vertices))
 	for i, ix := range indices {
-		if int(ix) >= len(vertices) {
+		if uint64(ix) >= nVerts {
 			return TriMesh{}, fmt.Errorf("%w: index %d (%d) is out of range for %d vertices", ErrDegenerateTriMesh, i, ix, len(vertices))
 		}
 	}
@@ -248,16 +251,96 @@ func (g *triMeshGeom) computeMassProperties() {
 		g.volume = vol
 		g.centroid = cen
 		g.inertia = inertia
+		g.isClosed = true
 		return
 	}
 	cen, inertia := computeTriMeshShellMassProps(g.triangles)
 	g.volume = 0
 	g.centroid = cen
 	g.inertia = inertia
+	g.isClosed = false
+}
+
+type quantizedPt struct {
+	x, y, z int64
+}
+
+func lessQuantizedPt(a, b quantizedPt) bool {
+	if a.x != b.x {
+		return a.x < b.x
+	}
+	if a.y != b.y {
+		return a.y < b.y
+	}
+	return a.z < b.z
+}
+
+type quantizedEdge struct {
+	lo, hi quantizedPt
+}
+
+// isClosedTriMesh verifies that tris forms a closed, consistently oriented
+// surface: the net directed area vector vanishes relative to total surface area
+// and every directed edge (matched by quantized vertex position so non-welded
+// flat-shaded meshes still pass) is paired with an opposite directed edge.
+func isClosedTriMesh(tris []Triangle) bool {
+	if len(tris) < 4 {
+		return false
+	}
+	var netCross dv
+	var totalCrossLen float64
+	var maxCoord float64
+	for _, t := range tris {
+		a, b, c := toDV(t.A), toDV(t.B), toDV(t.C)
+		cr := b.sub(a).cross(c.sub(a))
+		netCross = netCross.add(cr)
+		totalCrossLen += cr.length()
+		for _, p := range [3]dv{a, b, c} {
+			maxCoord = max(maxCoord, math.Abs(p.x), math.Abs(p.y), math.Abs(p.z))
+		}
+	}
+	if totalCrossLen <= 1e-12 || netCross.length() > float64(1e-4*totalCrossLen) {
+		return false
+	}
+	scale := max(maxCoord, 1.0)
+	invStep := 1e5 / scale
+	quant := func(v Vec3) quantizedPt {
+		return quantizedPt{
+			x: int64(math.Round(float64(v.X) * invStep)),
+			y: int64(math.Round(float64(v.Y) * invStep)),
+			z: int64(math.Round(float64(v.Z) * invStep)),
+		}
+	}
+	edgeBalance := make(map[quantizedEdge]int, len(tris)*2)
+	addEdge := func(u, v quantizedPt) {
+		if u == v {
+			return
+		}
+		if lessQuantizedPt(u, v) {
+			edgeBalance[quantizedEdge{lo: u, hi: v}]++
+		} else {
+			edgeBalance[quantizedEdge{lo: v, hi: u}]--
+		}
+	}
+	for _, t := range tris {
+		qa, qb, qc := quant(t.A), quant(t.B), quant(t.C)
+		addEdge(qa, qb)
+		addEdge(qb, qc)
+		addEdge(qc, qa)
+	}
+	if len(edgeBalance) == 0 {
+		return false
+	}
+	for _, bal := range edgeBalance {
+		if bal != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func computeTriMeshSolidMassProps(tris []Triangle) (volume float64, centroid Vec3, inertia [3][3]float64, ok bool) {
-	if len(tris) < 4 {
+	if !isClosedTriMesh(tris) {
 		return 0, Vec3{}, [3][3]float64{}, false
 	}
 	// Shift reference origin to average vertex to improve floating-point accuracy.
@@ -739,6 +822,17 @@ func aabbOverlapMargin(a, b Box, margin float32) bool {
 		abs32(a.Center.Z-b.Center.Z) <= a.HalfExtents.Z+b.HalfExtents.Z+margin
 }
 
+func expandBox(b Box, pad float32) Box {
+	return Box{
+		Center: b.Center,
+		HalfExtents: Vec3{
+			X: b.HalfExtents.X + pad,
+			Y: b.HalfExtents.Y + pad,
+			Z: b.HalfExtents.Z + pad,
+		},
+	}
+}
+
 // queryDualBVH performs a deterministic iterative dual-BVH traversal over two
 // world-space BVHs, calling visit for each overlapping triangle pair (padded
 // by triOpposingMargin so flat opposing faces with shallow penetration are not
@@ -971,28 +1065,52 @@ func TestTriangleTriangle(triA, triB Triangle) Contact {
 	// Choose the shallowest valid separation among piercing candidates,
 	// preferring front-face normals (+nB and -nA) on ties. Grazing boundary
 	// contacts (<= 1e-6) are ignored so coplanar edges on adjacent box faces do
-	// not emit spurious zero-depth normals.
-	bestDepth := math.Inf(1)
+	// not emit spurious zero-depth normals. When faces are opposing (dotN < -0.1),
+	// restrict to front-face separation first so slightly tilted opposing faces
+	// never flip to a smaller backface push-through normal.
+	bestScore := math.Inf(1)
+	bestDepth := 0.0
 	var bestN, bestPt dv
 	consider := func(depth float64, normal, pt dv, bias float64) {
 		if depth <= 1e-6 {
 			return
 		}
-		if depth*bias < bestDepth {
+		score := float64(depth * bias)
+		if score < bestScore {
+			bestScore = score
 			bestDepth = depth
 			bestN = normal
 			bestPt = pt
 		}
 	}
-	if pMinA < -1e-6 && pMaxA > 1e-6 {
-		consider(-pMinA, nB, deepPtA, 0.99)
-		consider(pMaxA, nB.neg(), highPtA, 1.01)
+	piercesB := pMinA < -1e-6 && pMaxA > 1e-6
+	piercesA := okB && len(polyB) > 0 && pMinB < -1e-6 && pMaxB > 1e-6
+	if dotN < -0.1 {
+		if piercesB {
+			consider(-pMinA, nB, deepPtA, 0.99)
+		}
+		if piercesA {
+			consider(-pMinB, nA.neg(), deepPtB, 0.99)
+		}
+		if math.IsInf(bestScore, 1) {
+			if piercesB {
+				consider(pMaxA, nB.neg(), highPtA, 1.01)
+			}
+			if piercesA {
+				consider(pMaxB, nA, highPtB, 1.01)
+			}
+		}
+	} else {
+		if piercesB {
+			consider(-pMinA, nB, deepPtA, 0.99)
+			consider(pMaxA, nB.neg(), highPtA, 1.01)
+		}
+		if piercesA {
+			consider(-pMinB, nA.neg(), deepPtB, 0.99)
+			consider(pMaxB, nA, highPtB, 1.01)
+		}
 	}
-	if okB && len(polyB) > 0 && pMinB < -1e-6 && pMaxB > 1e-6 {
-		consider(-pMinB, nA.neg(), deepPtB, 0.99)
-		consider(pMaxB, nA, highPtB, 1.01)
-	}
-	if math.IsInf(bestDepth, 1) {
+	if math.IsInf(bestScore, 1) {
 		return Contact{}
 	}
 	return Contact{
@@ -1057,6 +1175,7 @@ func testTriMeshShapes(a, b Shape) Contact {
 
 func raycastTriMeshShape(ray Ray, s Shape, backfaceCulling bool) (RaycastHit, bool) {
 	if s.Kind != ShapeTriMesh || s.TriMesh.geom == nil || len(s.TriMesh.geom.nodes) == 0 ||
+		!isFiniteVec(s.TriMesh.Center) || !isFiniteQuat(s.Rot) ||
 		ray.MaxDist <= 0 || !isFinite32(ray.MaxDist) || !isFiniteVec(ray.Origin) || !isFiniteVec(ray.Dir) {
 		return RaycastHit{}, false
 	}
@@ -1152,4 +1271,40 @@ func sweepShapeVsTriMesh3D(moving Shape, delta Vec3, target Shape) (RaycastHit, 
 	best.ChildIndex = -1
 	best.MaterialIndex = -1
 	return best, true
+}
+
+// containsLocalPoint reports whether local-space point p lies inside a closed
+// triMeshGeom using BVH-accelerated odd-even ray parity along an oblique axis.
+func (g *triMeshGeom) containsLocalPoint(p Vec3) bool {
+	if g == nil || !g.isClosed || len(g.nodes) == 0 || !isFiniteVec(p) {
+		return false
+	}
+	bMin, bMax := g.localBounds.Min(), g.localBounds.Max()
+	if p.X < bMin.X || p.X > bMax.X || p.Y < bMin.Y || p.Y > bMax.Y || p.Z < bMin.Z || p.Z > bMax.Z {
+		return false
+	}
+	// Oblique unit direction unlikely to graze axis-aligned edges/vertices.
+	dir := Vec3{X: 0.9173, Y: 0.3127, Z: 0.2469}.Norm()
+	maxDist := float32(float64(g.radius*2) + 1)
+	var buf [64]int
+	stack := append(buf[:0], 0)
+	hits := 0
+	for len(stack) > 0 {
+		node := &g.nodes[stack[len(stack)-1]]
+		stack = stack[:len(stack)-1]
+		if _, _, ok := rayIntersectsBoxDist(p, dir, maxDist, node.bounds); !ok {
+			continue
+		}
+		if node.triCount > 0 {
+			for i := 0; i < node.triCount; i++ {
+				tri := g.triangles[g.triOrder[node.firstTri+i]]
+				if _, ok := raycastTriangleNormOpt(p, dir, maxDist, tri, false); ok {
+					hits++
+				}
+			}
+			continue
+		}
+		stack = append(stack, node.right, node.left)
+	}
+	return hits%2 == 1
 }
