@@ -933,3 +933,51 @@ func TestLocalMaterialHotReloadMergesTintMask(t *testing.T) {
 		t.Fatalf("dyed TintMask = %#v, want the v2 texture with its own colours kept", m)
 	}
 }
+
+// effectMaterialResolver reads effect files from an FS and materials from a shared resource.Library.
+type effectMaterialResolver struct {
+	sceneformat.FSAssets
+	lib *resource.Library
+}
+
+func (r effectMaterialResolver) Material(path string) (*resource.Material, error) {
+	return r.lib.Material(path)
+}
+
+func TestEffectObjectTintFollowsMaterialOpacityHotReload(t *testing.T) {
+	lib := resource.NewLibrary(fstest.MapFS{
+		"materials/stone.material.yaml": &fstest.MapFile{Data: []byte(stoneMaterialV1)},
+	})
+	fsys := fstest.MapFS{
+		"fx/spark.effect.yaml": &fstest.MapFile{Data: []byte("version: 1\nemitters:\n  - config:\n      rate: 100\n      lifetimeMin: 40ms\n      lifetimeMax: 40ms\n")},
+	}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "fx",
+			Objects: []sceneformat.ObjectDoc{{
+				ID:        "spark",
+				Particles: &sceneformat.ParticlesRef{Effect: "fx/spark.effect.yaml"},
+				Material:  "materials/stone.material.yaml",
+			}},
+		}},
+	}
+	built, err := sceneformat.Build(doc, effectMaterialResolver{FSAssets: sceneformat.FSAssets{FS: fsys}, lib: lib})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	spark := built.Object("spark")
+	if spark == nil || spark.Effect == nil {
+		t.Fatalf("built spark object has no effect: %+v", spark)
+	}
+	if got := spark.Effect.Tint; got != 0xffffff80 {
+		t.Fatalf("effect Tint = %#08x, want the material's 0.5 opacity as 0xffffff80", uint32(got))
+	}
+	if loaded, err := lib.Reload("materials/stone.material.yaml", []byte(stoneMaterialV2)); !loaded || err != nil {
+		t.Fatalf("Reload = %v, %v", loaded, err)
+	}
+	built.SyncMaterials()
+	if got := spark.Effect.Tint; got != 0xffffff40 {
+		t.Fatalf("effect Tint after the material edit = %#08x, want its 0.25 opacity as 0xffffff40", uint32(got))
+	}
+}
