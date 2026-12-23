@@ -4,6 +4,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
@@ -179,7 +180,8 @@ func TestBuiltSetDataLayerParentInheritance(t *testing.T) {
 	}
 }
 
-func TestBuiltSubLevelRemapsMeshMaterialIDsAndCountsWithoutLeaking(t *testing.T) {
+// TestBuiltSubLevelSharesMeshMaterialIDsAndCountsWithoutLeaking loads and unloads a sub-level whose objects repeat the root scene's box and default material and add a sphere and a material file of their own: the sub-level shares the root's IDs for the same geometry and material, as Part.MeshID and Part.MaterialID promise, and gets fresh ones for the rest. The IDs and counts stay the same over every reload, since an unloaded object's IDs stay reserved rather than going to other geometry a Renderer may have cached under them.
+func TestBuiltSubLevelSharesMeshMaterialIDsAndCountsWithoutLeaking(t *testing.T) {
 	fsys := fstest.MapFS{
 		"levels/extra.layer.yaml": {Data: []byte(`version: 4
 layers:
@@ -190,8 +192,10 @@ layers:
         x: 2
       - id: crate_b
         mesh: sphere
+        material: materials/red.material.yaml
         x: 4
 `)},
+		"materials/red.material.yaml": {Data: []byte("type: material\nversion: 1\nname: red\nbaseColor: \"#ff0000\"\n")},
 	}
 	rootDoc := &sceneformat.SceneDoc{
 		Version: sceneformat.CurrentVersion,
@@ -212,37 +216,68 @@ layers:
 	if err != nil {
 		t.Fatalf("BuildWith: %v", err)
 	}
-	baseMeshes, baseMats := built.Meshes, built.Materials
-	if baseMeshes != 1 || baseMats != 1 {
-		t.Fatalf("initial counts = (%d, %d), want (1, 1)", baseMeshes, baseMats)
+	if built.Meshes != 1 || built.Materials != 1 {
+		t.Fatalf("initial counts = (%d, %d), want (1, 1)", built.Meshes, built.Materials)
 	}
+	part := func(id string) scenemodel.Part {
+		t.Helper()
+		for _, d := range built.Drawables {
+			if d.Object == id {
+				if len(d.Parts) != 1 {
+					t.Fatalf("%q has %d parts, want 1", id, len(d.Parts))
+				}
+				return d.Parts[0]
+			}
+		}
+		t.Fatalf("no drawable for %q", id)
+		return scenemodel.Part{}
+	}
+	base := part("base_box")
 
+	var firstA, firstB scenemodel.Part
 	for cycle := range 3 {
 		if err := built.SetDataLayer("extra", sceneformat.DataLayerActive); err != nil {
 			t.Fatalf("cycle %d load: %v", cycle, err)
 		}
-		seenMesh := make(map[uint32]string)
-		seenMat := make(map[uint32]string)
+		// No MeshID or MaterialID may name two different meshes or materials across the root scene and the sub-level.
+		meshOf := make(map[uint32]*math3d.Vec3)
+		matOf := make(map[uint32]math3d.Vec4)
 		for _, d := range built.Drawables {
 			for _, p := range d.Parts {
-				if prev, dup := seenMesh[p.MeshID]; dup && prev != d.Object {
-					t.Fatalf("cycle %d: MeshID %d collided between %q and %q", cycle, p.MeshID, prev, d.Object)
+				if int(p.MeshID) >= built.Meshes || int(p.MaterialID) >= built.Materials {
+					t.Fatalf("cycle %d: %q IDs (%d, %d) out of range for counts (%d, %d)", cycle, d.Object, p.MeshID, p.MaterialID, built.Meshes, built.Materials)
 				}
-				seenMesh[p.MeshID] = d.Object
-				if prev, dup := seenMat[p.MaterialID]; dup && prev != d.Object {
-					t.Fatalf("cycle %d: MaterialID %d collided between %q and %q", cycle, p.MaterialID, prev, d.Object)
+				geom := &p.Mesh.Positions[0]
+				if prev, ok := meshOf[p.MeshID]; ok && prev != geom {
+					t.Fatalf("cycle %d: MeshID %d names two meshes, one of them %q's", cycle, p.MeshID, d.Object)
 				}
-				seenMat[p.MaterialID] = d.Object
+				meshOf[p.MeshID] = geom
+				if prev, ok := matOf[p.MaterialID]; ok && prev != p.Material.BaseColor {
+					t.Fatalf("cycle %d: MaterialID %d names two materials, one of them %q's", cycle, p.MaterialID, d.Object)
+				}
+				matOf[p.MaterialID] = p.Material.BaseColor
 			}
 		}
-		if built.Meshes != len(seenMesh) || built.Materials != len(seenMat) {
-			t.Fatalf("cycle %d: counts (%d,%d) != distinct (%d,%d)", cycle, built.Meshes, built.Materials, len(seenMesh), len(seenMat))
+		if built.Meshes != 2 || built.Materials != 2 || len(meshOf) != 2 || len(matOf) != 2 {
+			t.Fatalf("cycle %d loaded: counts (%d, %d), distinct IDs (%d, %d), want 2 of each", cycle, built.Meshes, built.Materials, len(meshOf), len(matOf))
+		}
+		a, b := part("crate_a"), part("crate_b")
+		if a.MeshID != base.MeshID || a.MaterialID != base.MaterialID {
+			t.Fatalf("cycle %d: crate_a IDs (%d, %d), want base_box's (%d, %d) for the same box and default material", cycle, a.MeshID, a.MaterialID, base.MeshID, base.MaterialID)
+		}
+		if b.MeshID == base.MeshID || b.MaterialID == base.MaterialID {
+			t.Fatalf("cycle %d: crate_b IDs (%d, %d) reuse base_box's (%d, %d) for a different mesh and material", cycle, b.MeshID, b.MaterialID, base.MeshID, base.MaterialID)
+		}
+		if cycle == 0 {
+			firstA, firstB = a, b
+		} else if a.MeshID != firstA.MeshID || a.MaterialID != firstA.MaterialID || b.MeshID != firstB.MeshID || b.MaterialID != firstB.MaterialID {
+			t.Fatalf("cycle %d: reloaded IDs crate_a (%d, %d) crate_b (%d, %d), want the first load's (%d, %d) (%d, %d)", cycle, a.MeshID, a.MaterialID, b.MeshID, b.MaterialID, firstA.MeshID, firstA.MaterialID, firstB.MeshID, firstB.MaterialID)
 		}
 		if err := built.SetDataLayer("extra", sceneformat.DataLayerUnloaded); err != nil {
 			t.Fatalf("cycle %d unload: %v", cycle, err)
 		}
-		if built.Meshes != baseMeshes || built.Materials != baseMats {
-			t.Fatalf("cycle %d after unload: counts = (%d, %d), want (%d, %d)", cycle, built.Meshes, built.Materials, baseMeshes, baseMats)
+		if built.Meshes != 2 || built.Materials != 2 {
+			t.Fatalf("cycle %d after unload: counts = (%d, %d), want the reserved (2, 2)", cycle, built.Meshes, built.Materials)
 		}
 	}
 }
