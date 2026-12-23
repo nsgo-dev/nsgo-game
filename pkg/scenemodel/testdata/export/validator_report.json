@@ -7,6 +7,12 @@
       "numErrors": 0,
       "numWarnings": 0
     },
+    "anim_mixed.glb": {
+      "sha256": "2af36eda41cc0926f062388488d2d29b9f7c25681a0dacacb6c88d13c576e11d",
+      "byteLength": 3128,
+      "numErrors": 0,
+      "numWarnings": 0
+    },
     "repro.glb": {
       "sha256": "d41ce69d1235ec19042d9e17e64ba144e6022f4302ce12355ccebf3afad7cfa0",
       "byteLength": 27240,

@@ -43,7 +43,7 @@ type ExportOptions struct {
 	Flatten bool
 	// Report, when non-nil, is populated with counts of exported entities and a deterministic list of textures, material maps, and scene features that ExportGLB intentionally did not export.
 	Report *ExportReport
-	// Animations holds sampled clips, such as those cutscene.SampleGLTFAnimation returns, written as glTF animations with LINEAR translation, rotation, scale and morph weights channels on the exported nodes, so a clip that moves skin joints plays on the exported skin. A weights channel animates the mesh of its node (for a split skinned node, the root node carrying the mesh); one whose node has no exported morph targets is left out and recorded as "animation_channel". Each clip's GLBAnimation.Skipped entries are copied into Report.Skipped. A channel's node is exported with its ancestors even when it draws nothing; a channel whose node is hidden or disabled (and not a skin joint) is left out and recorded as "animation_channel". A clip's CameraNode is written once per name as an extra root node carrying a glTF camera, and a channel with no Node resolves its NodeName against those camera nodes, then Built.Objects IDs, then exported node names. A clip's Pointers are written as KHR_animation_pointer channels, which gltf.Load reads back into gltf.Animation.Pointers; one whose node, material, camera or (with Lights) KHR_lights_punctual light index the GLB does not hold, or that targets anything else, is left out and recorded as "animation_channel". Animations cannot be combined with Flatten, because their channels hold local transforms.
+	// Animations holds sampled clips, such as those cutscene.SampleGLTFAnimation returns, written as glTF animations with translation, rotation, scale and morph weights channels on the exported nodes, each keyed at its own Times or the clip's and interpolated as its Interpolation says (LINEAR by default), so a clip that moves skin joints plays on the exported skin. A weights channel animates the mesh of its node (for a split skinned node, the root node carrying the mesh); one whose node has no exported morph targets is left out and recorded as "animation_channel". Each clip's GLBAnimation.Skipped entries are copied into Report.Skipped. A channel's node is exported with its ancestors even when it draws nothing; a channel whose node is hidden or disabled (and not a skin joint) is left out and recorded as "animation_channel". A clip's CameraNode is written once per name as an extra root node carrying a glTF camera, and a channel with no Node resolves its NodeName against those camera nodes, then Built.Objects IDs, then exported node names. A clip's Pointers are written as KHR_animation_pointer channels, which gltf.Load reads back into gltf.Animation.Pointers; one whose node, material, camera or (with Lights) KHR_lights_punctual light index the GLB does not hold, or that targets anything else, is left out and recorded as "animation_channel". Animations cannot be combined with Flatten, because their channels hold local transforms.
 	Animations []GLBAnimation
 	// Cameras writes each visible, enabled scene camera (Built.Cameras) as a glTF camera on its node, exporting the node and its ancestors, instead of recording it as skipped.
 	Cameras bool
@@ -1419,7 +1419,7 @@ func (e *glbExporter) skeletonRootIndex(s *Skin) (int, bool) {
 	return idx, ok
 }
 
-// exportAnimations writes opts.Animations after every node has its index: each clip's camera node as an extra root, then one glTF animation per clip with a shared LINEAR time input and one sampler per channel.
+// exportAnimations writes opts.Animations after every node has its index: each clip's camera node as an extra root, then one glTF animation per clip with one sampler per channel and pointer, which takes the track's interpolation and shares the time input of every track of the clip with equal key times.
 func (e *glbExporter) exportAnimations() error {
 	if len(e.opts.Animations) == 0 {
 		return nil
@@ -1511,18 +1511,32 @@ func (e *glbExporter) exportAnimations() error {
 			continue
 		}
 
-		times := anim.Times
-		input := e.addFloatAccessor(times, len(times), gltf.AccessorScalar, []float32{times[0]}, []float32{times[len(times)-1]})
+		// Tracks with equal key times share one input accessor, written before the first output that uses it, so a clip whose tracks all use its Times writes one input ahead of every output.
+		inputs := make(map[string]int)
+		inputFor := func(times []float32) int {
+			key := make([]byte, 0, 4*len(times))
+			for _, ts := range times {
+				key = binary.LittleEndian.AppendUint32(key, math.Float32bits(cleanFloat32(ts)))
+			}
+			if idx, ok := inputs[string(key)]; ok {
+				return idx
+			}
+			idx := e.addFloatAccessor(times, len(times), gltf.AccessorScalar, []float32{times[0]}, []float32{times[len(times)-1]})
+			inputs[string(key)] = idx
+			return idx
+		}
 		ga.Name = anim.Name
 		ga.Extras = extras
 		for _, ch := range channels {
+			times := glbKeyTimes(anim, ch.Times)
+			perKey := glbValuesPerKey(ch.Interpolation)
 			var vals []float32
 			typ := gltf.AccessorVec3
-			count := len(times)
+			count := perKey * len(times)
 			switch ch.Path {
 			case GLBPathWeights:
 				typ = gltf.AccessorScalar
-				count = len(times) * len(ch.Weights[0])
+				count *= len(ch.Weights[0])
 				vals = slices.Concat(ch.Weights...)
 			case GLBPathTranslation:
 				vals = flattenVec3s(ch.Translations)
@@ -1531,19 +1545,25 @@ func (e *glbExporter) exportAnimations() error {
 			case GLBPathRotation:
 				typ = gltf.AccessorVec4
 				vals = make([]float32, 0, 4*len(ch.Rotations))
-				for _, q := range ch.Rotations {
-					q = unitQuatPreserveSign(q)
+				for k, q := range ch.Rotations {
+					// A CUBICSPLINE key's tangents are not rotations and keep their length.
+					if perKey == 1 || k%perKey == 1 {
+						q = unitQuatPreserveSign(q)
+					}
 					vals = append(vals, q.X, q.Y, q.Z, q.W)
 				}
 			}
+			input := inputFor(times)
 			ga.Samplers = append(ga.Samplers, exportGLTFAnimSampler{
 				Input:         input,
-				Interpolation: "LINEAR",
+				Interpolation: glbSamplerInterpolation(ch.Interpolation),
 				Output:        e.addFloatAccessor(vals, count, typ, nil, nil),
 			})
 		}
 		for _, p := range pointers {
-			stride := len(p.Values) / len(times)
+			times := glbKeyTimes(anim, p.Times)
+			keys := glbValuesPerKey(p.Interpolation) * len(times)
+			stride := len(p.Values) / keys
 			ga.Channels = append(ga.Channels, exportGLTFAnimChannel{
 				Sampler: len(ga.Samplers),
 				Target: exportGLTFAnimTarget{
@@ -1557,11 +1577,12 @@ func (e *glbExporter) exportAnimations() error {
 			}
 			typ, count := gltf.AccessorScalar, len(vals)
 			if !isWeightsPointer(p.Pointer) {
-				typ, count = pointerAccessorTypes[stride], len(times)
+				typ, count = pointerAccessorTypes[stride], keys
 			}
+			input := inputFor(times)
 			ga.Samplers = append(ga.Samplers, exportGLTFAnimSampler{
 				Input:         input,
-				Interpolation: "LINEAR",
+				Interpolation: glbSamplerInterpolation(p.Interpolation),
 				Output:        e.addFloatAccessor(vals, count, typ, nil, nil),
 			})
 			e.extUsed[gltf.ExtAnimationPointer] = true
@@ -1592,12 +1613,21 @@ func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPoint
 			return nil, fmt.Errorf("scenemodel: animation %d (%q) has duplicate pointer %q", ai, anim.Name, p.Pointer)
 		}
 		seen[p.Pointer] = true
+		times := glbKeyTimes(anim, p.Times)
+		if err := validateGLBTrackKeys(p.Times, times, p.Interpolation); err != nil {
+			return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q %w", ai, anim.Name, p.Pointer, err)
+		}
+		perKey := glbValuesPerKey(p.Interpolation)
 		stride := 0
-		if len(anim.Times) > 0 && len(p.Values)%len(anim.Times) == 0 {
-			stride = len(p.Values) / len(anim.Times)
+		if keys := perKey * len(times); keys > 0 && len(p.Values)%keys == 0 {
+			stride = len(p.Values) / keys
 		}
 		if stride < 1 || stride > 4 && !isWeightsPointer(p.Pointer) {
-			return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q has %d values for %d times, want one to four per time (any number for weights)", ai, anim.Name, p.Pointer, len(p.Values), len(anim.Times))
+			want := "one to four per time (any number for weights)"
+			if perKey > 1 {
+				want += ", each as an in-tangent, value and out-tangent with CUBICSPLINE"
+			}
+			return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q has %d values for %d times, want %s", ai, anim.Name, p.Pointer, len(p.Values), len(times), want)
 		}
 		for k, v := range p.Values {
 			if !isFinite(v) {
