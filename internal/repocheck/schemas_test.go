@@ -90,6 +90,7 @@ var schemaDocs = map[string][]string{
 	"mergegame":                   {"https://nsgo.games/schemas/mergechains.v1.json"},
 	"mergegame#generators":        {"https://nsgo.games/schemas/mergegenerators.v1.json"},
 	"mergegame#orders":            {"https://nsgo.games/schemas/mergeorders.v1.json"},
+	"farming":                     {"https://nsgo.games/schemas/crops.v1.json"},
 }
 
 // programWrittenDocs maps each formattest format whose files a program writes for itself to what writes it. Such a file has no schema because no person edits it, so there is nothing for an editor to complete or validate.

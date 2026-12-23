@@ -343,29 +343,33 @@ func (s *Scene) walkHits(p core.Point, yield func(HitResult) bool) {
 				continue
 			}
 			cc := l.contentCamera(pcam, scale)
-			minCol, maxCol, minRow, maxRow, rx, ry := l.repeatRanges(cc.VisibleBounds())
+			minCol, maxCol, minRow, maxRow, rx, ry := l.RepeatRanges(cc.VisibleBounds())
 			if !rx && !ry {
 				if !s.walkLayerEntries(l, entries, p, pt, yield) {
 					return
 				}
 				continue
 			}
+			// A point beyond the copies drawn over the view also tests the copies whose content may hold it, plus the cells next to the one under it.
+			cb := l.repeatContentBounds()
 			if rx {
 				c := int(math.Floor(float64(pt.X) / float64(l.RepeatWidth)))
-				if c-1 < minCol {
-					minCol = c - 1
+				lo, hi := repeatAxisRange(float64(pt.X), float64(pt.X), cb.minX, cb.maxX, float64(l.RepeatWidth))
+				if lo = min(lo, c-1); lo < minCol {
+					minCol = lo
 				}
-				if c+1 > maxCol {
-					maxCol = c + 1
+				if hi = max(hi, c+1); hi > maxCol {
+					maxCol = hi
 				}
 			}
 			if ry {
 				r := int(math.Floor(float64(pt.Y) / float64(l.RepeatHeight)))
-				if r-1 < minRow {
-					minRow = r - 1
+				lo, hi := repeatAxisRange(float64(pt.Y), float64(pt.Y), cb.minY, cb.maxY, float64(l.RepeatHeight))
+				if lo = min(lo, r-1); lo < minRow {
+					minRow = lo
 				}
-				if r+1 > maxRow {
-					maxRow = r + 1
+				if hi = max(hi, r+1); hi > maxRow {
+					maxRow = hi
 				}
 			}
 			for row := maxRow; row >= minRow; row-- {

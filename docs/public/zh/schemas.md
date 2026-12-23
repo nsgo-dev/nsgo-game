@@ -75,6 +75,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 | 游戏日历，版本 1 | `https://nsgo.games/schemas/calendar.v1.json` | `calendar.yaml`，由 `gametime.ParseCalendar` 和 `gametime.LoadCalendarFS` 读取（见 [gametime](gametime.md)） |
 | 每日日程，版本 1 | `https://nsgo.games/schemas/schedules.v1.json` | `schedules.yaml`，由 `gametime.ParseSchedules` 和 `gametime.LoadSchedulesFS` 读取（见 [gametime](gametime.md)） |
 | 昼夜光照，版本 1 | `https://nsgo.games/schemas/daynight.v1.json` | `daynight.yaml`，由 `gametime.ParseDayNight` 和 `gametime.LoadDayNightFS` 读取（见 [gametime](gametime.md)） |
+| 作物，版本 1 | `https://nsgo.games/schemas/crops.v1.json` | `*.crops.yaml`，或开头注释指向该 schema 的 `crops.yaml`，由 `farming.ParseCrops` 和 `farming.LoadCropsFS` 读取，由 `game check` 检查（见 [farming](farming.md)） |
 | 数据表外壳 | `https://nsgo.games/schemas/datatable.v1.json` | 所有 `*.yaml` 数据表，由 `datatable.LoadYAML` 读取；外壳校验 `version` 和 `rows`，`datatable.Schema[T]` 另可生成校验某行类型各列的 Schema |
 
 Schema 的 URL 带有格式版本号。`scene.v4.json` 已在 `scene.v1.json`、`scene.v2.json` 与 `scene.v3.json` 旁发布，写着 `version: 1` 的文件仍按 `scene.v1.json` 校验（拒绝版本 2、3 和 4 新增的键），写着 `version: 2` 的文件仍按 `scene.v2.json` 校验（拒绝版本 3 和 4 新增的键），写着 `version: 3` 的文件仍按 `scene.v3.json` 校验（拒绝版本 4 新增的键）；`Encode` 写入的是文档自身版本的 Schema。

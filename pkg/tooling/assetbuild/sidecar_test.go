@@ -338,6 +338,55 @@ func TestSidecarRefusals(t *testing.T) {
 	}
 }
 
+func TestSourceLoopNeedsWAVOutput(t *testing.T) {
+	for _, format := range []string{"aac", "mp3"} {
+		t.Run(format, func(t *testing.T) {
+			root := newProject(t)
+			out := "assets/jump." + format
+			editProject(t, root, "      out: assets/jump.wav\n", "      out: "+out+"\n      format: "+format+"\n")
+			encoder := func() assetbuild.Builder {
+				return assetbuild.Builder{Audio: &audioconv.Encoder{Runner: &fakeEncoder{version: "1"}, GOOS: "linux"}}
+			}
+			// A WAV without a loop converts as it always has.
+			build(t, root, encoder())
+
+			src := filepath.Join(root, "sfx/jump.wav")
+			buf, err := audioconv.ReadWAVFile(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			buf.Loop = &audioconv.Loop{Start: 4, End: 64}
+			if err := audioconv.WriteWAVFile(src, buf); err != nil {
+				t.Fatal(err)
+			}
+			_, err = tryBuild(root, encoder())
+			want := "sfx/jump.wav: its smpl loop from frame 4 to 64 needs wav output, but " + out + " converts it to " + format + ", which carries none; set format: wav in sfx/jump.wav.import.yaml to keep the loop"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Build error = %v, want it to mention %q", err, want)
+			}
+
+			loopOf := func(sidecar string) *audioconv.Loop {
+				t.Helper()
+				writeFile(t, filepath.Join(root, "sfx/jump.wav.import.yaml"), []byte(sidecar))
+				build(t, root, encoder())
+				buf, err := audioconv.ReadWAVFile(filepath.Join(root, out))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return buf.Loop
+			}
+			// format: wav keeps the source's loop, scaled from 16 kHz to game.yaml's 8 kHz.
+			if got := loopOf("version: 1\naudio: {format: wav}\n"); !reflect.DeepEqual(got, &audioconv.Loop{Start: 2, End: 32}) {
+				t.Fatalf("loop with format: wav = %+v, want 2..32", got)
+			}
+			// A sidecar loop replaces the source's.
+			if got := loopOf("version: 1\naudio: {format: wav, loop: {start: 100}}\n"); !reflect.DeepEqual(got, &audioconv.Loop{Start: 50, End: 800}) {
+				t.Fatalf("loop with a sidecar loop = %+v, want 50..800", got)
+			}
+		})
+	}
+}
+
 func TestSlicedFrameNamedAsAnImage(t *testing.T) {
 	root := newProject(t)
 	writePNG(t, filepath.Join(root, "art/hero/run_0.png"), 8, 8, color.NRGBA{G: 90, A: 255})

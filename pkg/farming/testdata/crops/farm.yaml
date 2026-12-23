@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/crops.v1.json
+version: 1
+crops:
+  - id: turnip
+    stages: 3
+    daysPerStage: 2
+    frames: [turnip_seed, turnip_sprout, turnip_ripe]
+    witheredFrame: turnip_withered
+    seasons: [spring]
+    yield: 1
+  - id: tomato
+    stages: 4
+    daysPerStage: 3
+    frames: [tomato_seed, tomato_sprout, tomato_growing1, tomato_ripe]
+    witheredFrame: tomato_withered
+    seasons: [summer, autumn]
+    regrows: 4
+    yield: 3
+  - id: wheat
+    stages: 2
+    daysPerStage: 1
