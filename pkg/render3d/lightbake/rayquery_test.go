@@ -1607,7 +1607,7 @@ func TestRayQueryFullCameraMatchesCPU(t *testing.T) {
 			t.Fatalf("GPU full renderSceneCamera: %v", err)
 		}
 		if gpuImg.HardwareReadbacks != 1 {
-			t.Fatalf("expected 1 GPU readback for full GPU camera path on 32x24, got %d", gpuImg.HardwareReadbacks)
+			t.Fatalf("expected 1 GPU readback for full GPU camera path on %dx%d, got %d", baseOpts.Width, baseOpts.Height, gpuImg.HardwareReadbacks)
 		}
 		for i, px := range gpuImg.Pix {
 			if !isFiniteVec3(px) {
@@ -1653,6 +1653,57 @@ func TestRayQueryFullCameraMatchesCPU(t *testing.T) {
 		relErr := meanCPU.Sub(meanGPU).Len() / max(meanCPU.Len(), 1e-4)
 		if relErr > 0.05 {
 			t.Fatalf("GPU DirectOnly mean %v deviates from CPU %v by %.2f%% (want <= 5%%)", meanGPU, meanCPU, relErr*100)
+		}
+	})
+
+	// 3. CameraSamplerSobol must route to wavefront fallback to preserve exact Sobol stratification.
+	t.Run("sobol_sampler_routes_to_wavefront", func(t *testing.T) {
+		sobolOpts := baseOpts
+		sobolOpts.Samples = 4
+		sobolOpts.Sampler = CameraSamplerSobol
+		if rt.canUseFullRayQueryCamera(sobolOpts, nil) {
+			t.Fatal("expected CameraSamplerSobol to fall back to wavefront path")
+		}
+		if reason := rt.rayQueryCameraFallbackReason(sobolOpts, nil); reason == "" {
+			t.Fatal("expected non-empty fallback reason for CameraSamplerSobol")
+		}
+		cpuImg, err := renderSceneCamera(scene, cam, sobolOpts)
+		if err != nil {
+			t.Fatalf("CPU Sobol: %v", err)
+		}
+		gpuOpts := sobolOpts
+		gpuOpts.GPUDevice = sr.Device()
+		gpuOpts.GPUWaiter = sr
+		gpuImg, err := renderSceneCamera(scene, cam, gpuOpts)
+		if err != nil {
+			t.Fatalf("GPU Sobol wavefront: %v", err)
+		}
+		var total, delta float32
+		for i, c := range cpuImg.Pix {
+			total += c.Len()
+			delta += c.Sub(gpuImg.Pix[i]).Len()
+		}
+		if !(total > 0 && delta < 0.01*total) {
+			t.Fatalf("GPU Sobol wavefront diff %v over %v (want < 1%%)", delta, total)
+		}
+	})
+
+	// 4. Non-storage-budget build errors (e.g. non-finite vertex) must propagate rather than silently falling back.
+	t.Run("non_budget_scene_error_propagates", func(t *testing.T) {
+		badRT := &rayTracer{
+			tris: []bvhTriangle{{
+				v0: math3d.Vec3{X: float32(math.NaN()), Y: 0, Z: 0},
+				e1: math3d.Vec3{X: 1, Y: 0, Z: 0},
+				e2: math3d.Vec3{X: 0, Y: 1, Z: 0},
+			}},
+			materials: []Material{{BaseColor: math3d.Vec3One(), Roughness: 1}},
+		}
+		out := &CameraImage{Width: 4, Height: 4, Pix: make([]math3d.Vec3, 16)}
+		used, err := badRT.renderCameraFullRayQuery(out, math3d.Mat4Identity(), CameraRenderOptions{
+			Width: 4, Height: 4, Samples: 1, Bounces: 1, Seed: 1, Workers: 1,
+		}, nil, sr.Device(), sr.WaitIdle, nil)
+		if err == nil || used {
+			t.Fatalf("expected non-budget error to propagate with used=false, got used=%v err=%v", used, err)
 		}
 	})
 
