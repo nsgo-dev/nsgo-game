@@ -334,7 +334,8 @@ type Config3DOptions struct {
 	ResolveMeshSurface func(path string) (*MeshSurface3D, error)
 }
 
-// UnmarshalConfig3DYAML decodes a versioned YAML 3D emitter definition into an [Emitter3DConfig]. It refuses unknown fields, keys with no value, trailing YAML documents, unsupported versions, fractions in integer fields, shape fields that do not apply to the shape kind, excessive sub-emitter depth, non-finite numbers, and, in a simulation: gpu definition, the fields only the CPU simulator runs (see [ValidateGPUConfig3D]). // It also refuses a "mesh" shape, whose surface only a resolver can load; use [UnmarshalConfig3DYAMLWith] for those.
+// UnmarshalConfig3DYAML decodes a versioned YAML 3D emitter definition into an [Emitter3DConfig]. It refuses unknown fields, keys with no value, trailing YAML documents, unsupported versions, fractions in integer fields, shape fields that do not apply to the shape kind, excessive sub-emitter depth, non-finite numbers, and, in a simulation: gpu definition, the fields only the CPU simulator runs (see [ValidateGPUConfig3D]).
+// It also refuses a "mesh" shape, whose surface only a resolver can load; use [UnmarshalConfig3DYAMLWith] for those.
 func UnmarshalConfig3DYAML(data []byte) (Emitter3DConfig, error) {
 	return UnmarshalConfig3DYAMLWith(data, Config3DOptions{})
 }

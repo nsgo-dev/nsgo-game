@@ -205,6 +205,44 @@ cues:
 }
 
 // TestShakeRoutesThroughCameraImpulse checks that Config.Camera turns a shake cue into a translation-only camera impulse whose per-axis offset stays within Amplitude metres and ends after Duration, the same for the same event.
+// TestCueRunsGPUDefinitionAtFallbackCap checks that a cue simulating a simulation: gpu 3D definition on the CPU runs it with fallbackMaxParticles in place of maxParticles, as scenes, effects and cutscenes do.
+func TestCueRunsGPUDefinitionAtFallbackCap(t *testing.T) {
+	fsys := fstest.MapFS{
+		"fx/storm.particles3d.yaml": {Data: []byte(`version: 1
+simulation: gpu
+fallbackMaxParticles: 8
+rate: 1000
+maxParticles: 4096
+lifetimeMin: 10s
+lifetimeMax: 10s
+`)},
+	}
+	set, err := cues.Parse([]byte(`version: 1
+cues:
+  - tag: cue.status.storm
+    whileActive: true
+    particles:
+      file: fx/storm.particles3d.yaml
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := cuefx.NewRunner(set, cuefx.Config{FS: fsys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Dispatch(cues.Event{Tag: "cue.status.storm", Kind: cues.EventAdded, Step: 1})
+	r.Update(100 * time.Millisecond)
+	var got []*particles.Emitter3D
+	r.ForEachEmitter3D(func(e *particles.Emitter3D) { got = append(got, e) })
+	if len(got) != 1 {
+		t.Fatalf("3D emitters = %d, want 1", len(got))
+	}
+	if got[0].MaxParticles != 8 || got[0].Count() != 8 {
+		t.Fatalf("MaxParticles = %d, Count = %d, want both at fallbackMaxParticles 8", got[0].MaxParticles, got[0].Count())
+	}
+}
+
 func TestShakeRoutesThroughCameraImpulse(t *testing.T) {
 	set, err := cues.Parse([]byte(`version: 1
 cues:
