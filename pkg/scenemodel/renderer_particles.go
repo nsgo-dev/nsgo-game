@@ -1450,9 +1450,28 @@ func (r *Renderer) hasParticlesStage(opaque bool) bool {
 	}
 	if r.particlesDirty && r.hasParticleCam {
 		for _, e := range r.particleEmitters {
-			if e != nil && ((e.TotalCount() > 0 && e.IsOpaqueStage() == opaque) || (!opaque && e.Trail != nil)) {
+			if e == nil {
+				continue
+			}
+			if !opaque && e.Trail != nil {
 				return true
 			}
+			if e.TotalCount() > 0 && emitterDrawsQuadPass(e) && particleTreeHasStage(e, opaque) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// particleTreeHasStage reports whether e or one of its child sub-emitters has live particles whose quad draw belongs to the opaque or the transparent stage, walking the hierarchy the way prepareExternalParticles and appendSubEmitterDraws draw it: each emitter draws in its own stage, so an opaque child of a transparent root draws in the opaque stage.
+func particleTreeHasStage(e *particles.Emitter3D, opaque bool) bool {
+	if e.Count() > 0 && e.IsOpaqueStage() == opaque {
+		return true
+	}
+	for _, ch := range e.Children() {
+		if ch != nil && particleTreeHasStage(ch, opaque) {
+			return true
 		}
 	}
 	return false
