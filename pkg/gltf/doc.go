@@ -3,7 +3,7 @@
 // Package gltf implements a pure-Go glTF 2.0 (.gltf) and binary GLB (.glb) asset loader, plus OBJ/MTL, STL, PLY, FBX, 3MF, Collada (.dae), and PCD importers and OBJ/STL/PLY exporters, using pure Go and pkg/math3d.
 //
 // Supported features:
-//   - Auto-detection of JSON .gltf and binary .glb containers via Load and LoadFS, and unified glTF/OBJ/STL/PLY/FBX/3MF/Collada/PCD loading via LoadModelFS, LoadPLY/LoadPLYBytes/LoadPLYFS, LoadFBX/LoadFBXBytes/LoadFBXFS, Load3MF/Load3MFBytes/Load3MFFS, LoadCollada/LoadColladaBytes/LoadColladaFS, and LoadPCD/LoadPCDBytes/LoadPCDFS
+//   - Auto-detection of JSON .gltf and binary .glb containers via Load and LoadFS, unified glTF/OBJ/STL/PLY/FBX/3MF/Collada/PCD loading via LoadModelFS, source OBJ polygon topology via LoadOBJTopology/LoadOBJTopologyFS, and LoadPLY/LoadPLYBytes/LoadPLYFS, LoadFBX/LoadFBXBytes/LoadFBXFS, Load3MF/Load3MFBytes/Load3MFFS, LoadCollada/LoadColladaBytes/LoadColladaFS, and LoadPCD/LoadPCDBytes/LoadPCDFS
 //   - Pure-Go exporters for Wavefront OBJ+MTL (ExportOBJ), binary/ASCII STL (ExportSTL), and binary/ASCII PLY meshes and point clouds (ExportPLY) with baked node world transforms
 //   - Embedded base64 data URIs, GLB BIN chunks, and external fs.FS buffers/images
 //   - Full typed accessor decoding (SCALAR, VEC2, VEC3, VEC4, MAT4, indices, joints, weights) with all component types, normalized integer unpacking, interleaved byteStride buffers, zero-initialized accessors, and sparse accessors
