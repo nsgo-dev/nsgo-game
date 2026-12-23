@@ -170,31 +170,18 @@ func VSMShadowWGSLForGroup(group uint32) string {
 }
 
 // LitPBRVSMShadowWGSL is [LitPBRWGSL] with a directional Variance Shadow Map at [ShadowGroup].
-const LitPBRVSMShadowWGSL = litPBRPreludeWGSL + VSMShadowWGSL + litPBRVSMShadowFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(lit), pbr_draw.base_color.a);
-}
-`
+const LitPBRVSMShadowWGSL = litPBRPreludeWGSL + VSMShadowWGSL + litPBRVSMShadowFragmentHeadWGSL + litPBRSRGBEndingWGSL
 
 // litPBRVSMShadowLinearWGSL is [LitPBRVSMShadowWGSL] writing linear color without sRGB encoding.
 const litPBRVSMShadowLinearWGSL = litPBRPreludeWGSL + VSMShadowWGSL + litPBRVSMShadowFragmentHeadWGSL + `	return vec4<f32>(lit, pbr_draw.base_color.a);
 }
 `
 
-const litPBRVSMShadowFragmentHeadWGSL = `
-@fragment
-fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
-	if ((pbr_draw.visibility.y & 65536u) != 0u && pbr_draw.base_color.a <= alpha_hash_threshold(in.clip.xy)) {
-		discard;
-	}
-	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
-		discard;
-	}
-	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	let vis = sample_vsm_shadow(in.world_pos, in.world_normal);
+const litPBRVSMShadowFragmentHeadWGSL = litPBRFragmentPreambleWGSL + `	let vis = sample_vsm_shadow(in.world_pos, shade_n);
 	let lit = shade_pbr_clearcoat_layered_shadows(
 		in.world_pos,
-		in.world_normal,
-		in.world_normal,
+		shade_n,
+		shade_n,
 		view_dir,
 		pbr_draw.base_color.rgb,
 		pbr_draw.pbr_params.x,

@@ -61,7 +61,7 @@ func TestProbeIBLLobesWGSLMatchesCPU(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = quad.Close() })
 
-	const call = "evaluate_probe_ibl_clearcoat(in.world_pos, in.world_normal, in.world_normal, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, pbr_draw.ext_params.x, pbr_draw.ext_params.y)"
+	const call = "evaluate_probe_ibl_clearcoat(in.world_pos, shade_n, shade_n, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, pbr_draw.ext_params.x, pbr_draw.ext_params.y)"
 	if !strings.Contains(LitPBRProbeIBLWGSL, call) {
 		t.Fatalf("LitPBRProbeIBLWGSL no longer calls %s", call)
 	}
@@ -84,7 +84,7 @@ func TestProbeIBLLobesWGSLMatchesCPU(t *testing.T) {
 			f := func(off int) float32 {
 				return math.Float32frombits(uint32(u[off]) | uint32(u[off+1])<<8 | uint32(u[off+2])<<16 | uint32(u[off+3])<<24)
 			}
-			lobesCall := fmt.Sprintf("evaluate_probe_ibl_lobes(in.world_pos, in.world_normal, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, vec4<f32>(%g, %g, %g, %g), vec4<f32>(%g, %g, %g, %g), material_subsurface_wrap(%g))",
+			lobesCall := fmt.Sprintf("evaluate_probe_ibl_lobes(in.world_pos, shade_n, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, vec4<f32>(%g, %g, %g, %g), vec4<f32>(%g, %g, %g, %g), material_subsurface_wrap(%g))",
 				f(0), f(4), f(8), f(12), f(16), f(20), f(24), f(28), f(32))
 			src := strings.Replace(LitPBRProbeIBLWGSL, call, lobesCall, 1) + MaterialFeaturesWGSL + ProbeIBLLobesWGSL
 			layouts := make([]*gpu.BindGroupLayout, IBLGroup+1)

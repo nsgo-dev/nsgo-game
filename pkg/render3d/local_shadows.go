@@ -424,33 +424,20 @@ func PointShadowWGSLForGroup(group uint32) string {
 }
 
 // LitPBRSpotShadowWGSL is [LitPBRWGSL] with a spot light shadow: the same vertex stage (per-draw model and normal matrices from [PBRDrawUniform]), bind groups [CameraGroup], [LightGroup] and [PBRDrawGroup], and lighting, plus [SpotShadowWGSL] at [LocalShadowGroup]. The fragment stage multiplies the first spot light of the [LightRig] (lights.spot[0]) by sample_spot_shadow; every other light, the ambient term and emission are unshadowed. [ShadePointVisibility] with Spot0 set is its CPU reference. Use [NewLitPBRSpotShadowPipeline] or [LitPBRPipelineOptions].SpotShadowLayout to create a pipeline from it.
-const LitPBRSpotShadowWGSL = litPBRPreludeWGSL + SpotShadowWGSL + litPBRSpotShadowFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(lit), pbr_draw.base_color.a);
-}
-`
+const LitPBRSpotShadowWGSL = litPBRPreludeWGSL + SpotShadowWGSL + litPBRSpotShadowFragmentHeadWGSL + litPBRSRGBEndingWGSL
 
 // litPBRSpotShadowLinearWGSL is [LitPBRSpotShadowWGSL] writing the lit linear color without sRGB encoding.
 const litPBRSpotShadowLinearWGSL = litPBRPreludeWGSL + SpotShadowWGSL + litPBRSpotShadowFragmentHeadWGSL + `	return vec4<f32>(lit, pbr_draw.base_color.a);
 }
 `
 
-const litPBRSpotShadowFragmentHeadWGSL = `
-@fragment
-fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
-	if ((pbr_draw.visibility.y & 65536u) != 0u && pbr_draw.base_color.a <= alpha_hash_threshold(in.clip.xy)) {
-		discard;
-	}
-	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
-		discard;
-	}
-	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	var spot_vis: f32 = 1.0;
+const litPBRSpotShadowFragmentHeadWGSL = litPBRFragmentPreambleWGSL + `	var spot_vis: f32 = 1.0;
 	if ((pbr_draw.visibility.y & 262144u) == 0u) {
-		spot_vis = sample_spot_shadow(in.world_pos, in.world_normal);
+		spot_vis = sample_spot_shadow(in.world_pos, shade_n);
 	}
 	let lit = shade_pbr_clearcoat_layered(
 		in.world_pos,
-		in.world_normal,
+		shade_n,
 		view_dir,
 		pbr_draw.base_color.rgb,
 		pbr_draw.pbr_params.x,
@@ -465,33 +452,20 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 `
 
 // LitPBRPointShadowWGSL is [LitPBRWGSL] with a point light shadow: the same vertex stage, bind groups and lighting, plus [PointShadowWGSL] at [LocalShadowGroup]. The fragment stage multiplies the first point light of the [LightRig] (lights.point[0]) by sample_point_shadow; every other light, the ambient term and emission are unshadowed. [ShadePointVisibility] with Point0 set is its CPU reference. Use [NewLitPBRPointShadowPipeline] or [LitPBRPipelineOptions].PointShadowLayout to create a pipeline from it.
-const LitPBRPointShadowWGSL = litPBRPreludeWGSL + PointShadowWGSL + litPBRPointShadowFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(lit), pbr_draw.base_color.a);
-}
-`
+const LitPBRPointShadowWGSL = litPBRPreludeWGSL + PointShadowWGSL + litPBRPointShadowFragmentHeadWGSL + litPBRSRGBEndingWGSL
 
 // litPBRPointShadowLinearWGSL is [LitPBRPointShadowWGSL] writing the lit linear color without sRGB encoding.
 const litPBRPointShadowLinearWGSL = litPBRPreludeWGSL + PointShadowWGSL + litPBRPointShadowFragmentHeadWGSL + `	return vec4<f32>(lit, pbr_draw.base_color.a);
 }
 `
 
-const litPBRPointShadowFragmentHeadWGSL = `
-@fragment
-fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
-	if ((pbr_draw.visibility.y & 65536u) != 0u && pbr_draw.base_color.a <= alpha_hash_threshold(in.clip.xy)) {
-		discard;
-	}
-	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
-		discard;
-	}
-	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	var point_vis: f32 = 1.0;
+const litPBRPointShadowFragmentHeadWGSL = litPBRFragmentPreambleWGSL + `	var point_vis: f32 = 1.0;
 	if ((pbr_draw.visibility.y & 262144u) == 0u) {
-		point_vis = sample_point_shadow(in.world_pos, in.world_normal);
+		point_vis = sample_point_shadow(in.world_pos, shade_n);
 	}
 	let lit = shade_pbr_clearcoat_layered(
 		in.world_pos,
-		in.world_normal,
+		shade_n,
 		view_dir,
 		pbr_draw.base_color.rgb,
 		pbr_draw.pbr_params.x,

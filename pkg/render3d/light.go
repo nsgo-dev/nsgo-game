@@ -604,10 +604,7 @@ fn linear_to_srgb(rgb: vec3<f32>) -> vec3<f32> {
 // are vs_main and fs_main; use [NewLitPBRPipeline] to create a pipeline from it. [LitPBRFogWGSL] is
 // the same module with fog, and [LitPBRColoredWGSL] is the [ColoredVertexLayout] variant with glTF
 // COLOR_0 vertex colors.
-const LitPBRWGSL = litPBRPreludeWGSL + litPBRFragmentHeadWGSL + `	var out_srgb = linear_to_srgb(lit);
-` + litPBRDitherWGSL + `	return vec4<f32>(out_srgb, pbr_draw.base_color.a);
-}
-`
+const LitPBRWGSL = litPBRPreludeWGSL + litPBRFragmentHeadWGSL + litPBRSRGBEndingWGSL
 
 // LitPBRColoredWGSL is [LitPBRWGSL] taking [ColoredVertexLayout] vertices (@location(3) linear RGBA
 // vertex color for glTF COLOR_0) and multiplying pbr_draw.base_color (both RGB and alpha) by
@@ -623,6 +620,12 @@ const LitPBRColoredWGSL = litPBRColoredPreludeWGSL + litPBRColoredFragmentHeadWG
 const litPBRDitherWGSL = `	if ((pbr_draw.visibility.y & 4194304u) != 0u) {
 		out_srgb = r3d_dither_8bit(out_srgb, in.clip.xy);
 	}
+`
+
+// litPBRSRGBEndingWGSL closes a lit PBR fs_main that computed the linear color lit: it encodes lit to sRGB, applies litPBRDitherWGSL and returns it with pbr_draw.base_color.a.
+const litPBRSRGBEndingWGSL = `	var out_srgb = linear_to_srgb(lit);
+` + litPBRDitherWGSL + `	return vec4<f32>(out_srgb, pbr_draw.base_color.a);
+}
 `
 
 // litPBRPreludeWGSL holds the declarations and vertex stage [LitPBRWGSL] and [LitPBRFogWGSL] share.
@@ -735,7 +738,10 @@ struct PBRVertexOut {
 const litPBRFragmentOpenWGSL = `
 @fragment
 fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
-	let flat_dp1 = dpdx(in.world_pos);
+` + litPBRFlatDerivativesWGSL
+
+// litPBRFlatDerivativesWGSL takes the world-position derivatives r3d_flat_normal needs; a lit PBR fs_main runs it first, while control flow is still uniform.
+const litPBRFlatDerivativesWGSL = `	let flat_dp1 = dpdx(in.world_pos);
 	let flat_dp2 = dpdy(in.world_pos);
 `
 
@@ -753,11 +759,14 @@ const litPBRFragmentNormalWGSL = `	let vis_dissolve = pbr_draw.visibility.y & 65
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 `
 
-// litPBRFragmentHeadWGSL opens fs_main and computes the lit linear color lit; [LitPBRWGSL] and [LitPBRFogWGSL] each close it with their own return.
-const litPBRFragmentHeadWGSL = litPBRFragmentOpenWGSL + `	if ((pbr_draw.visibility.y & 65536u) != 0u && pbr_draw.base_color.a <= alpha_hash_threshold(in.clip.xy)) {
+// litPBRFragmentPreambleWGSL is everything a lit PBR fs_main without vertex colors runs before lighting: the derivatives, the alpha-hash and dissolve discards, the shading normal shade_n and view_dir. The shadowed and clustered fragment heads light from it.
+const litPBRFragmentPreambleWGSL = litPBRFragmentOpenWGSL + `	if ((pbr_draw.visibility.y & 65536u) != 0u && pbr_draw.base_color.a <= alpha_hash_threshold(in.clip.xy)) {
 		discard;
 	}
-` + litPBRFragmentNormalWGSL + `	let lit = shade_pbr_clearcoat_layered(
+` + litPBRFragmentNormalWGSL
+
+// litPBRFragmentHeadWGSL opens fs_main and computes the lit linear color lit; [LitPBRWGSL] and [LitPBRFogWGSL] each close it with their own return.
+const litPBRFragmentHeadWGSL = litPBRFragmentPreambleWGSL + `	let lit = shade_pbr_clearcoat_layered(
 		in.world_pos,
 		shade_n,
 		view_dir,

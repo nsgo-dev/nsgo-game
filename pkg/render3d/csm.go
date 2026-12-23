@@ -1014,9 +1014,7 @@ func CSMWGSLAt(group, baseBinding uint32) string {
 }
 
 // LitPBRCSMWGSL is [LitPBRWGSL] with cascaded directional shadows: the same vertex stage, bind groups [CameraGroup], [LightGroup] and [PBRDrawGroup], and lighting, plus [CSMWGSL] at [CSMGroup]. The fragment stage multiplies the first directional light of the [LightRig] (lights.directional[0]) by sample_csm_shadow and the lit color by csm_debug_tint before encoding to sRGB; every other light, the ambient term and emission are unshadowed. [ShadePointShadowed] with [EvaluateCSMShadow] as the visibility, times [CSMFrame.DebugTint], is its CPU reference. Fit the cascades with that light's Direction. Use [NewLitPBRCSMPipeline] or [LitPBRPipelineOptions].CSMLayout to create a pipeline from it.
-const LitPBRCSMWGSL = litPBRPreludeWGSL + CSMWGSL + litPBRCSMFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(lit), pbr_draw.base_color.a);
-}
-`
+const LitPBRCSMWGSL = litPBRPreludeWGSL + CSMWGSL + litPBRCSMFragmentHeadWGSL + litPBRSRGBEndingWGSL
 
 // litPBRCSMLinearWGSL is [LitPBRCSMWGSL] writing the lit linear color without sRGB encoding, compiled by [NewLitPBRPipelineWithOptions] when [LitPBRPipelineOptions].LinearOutput and CSMLayout are set.
 const litPBRCSMLinearWGSL = litPBRPreludeWGSL + CSMWGSL + litPBRCSMFragmentHeadWGSL + `	return vec4<f32>(lit, pbr_draw.base_color.a);
@@ -1024,24 +1022,13 @@ const litPBRCSMLinearWGSL = litPBRPreludeWGSL + CSMWGSL + litPBRCSMFragmentHeadW
 `
 
 // litPBRCSMFragmentHeadWGSL opens fs_main for the cascaded-shadow lit PBR shaders and computes the lit linear color lit with directional light 0 attenuated by the cascades.
-const litPBRCSMFragmentHeadWGSL = `
-@fragment
-fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
-	if ((pbr_draw.visibility.y & 65536u) != 0u && pbr_draw.base_color.a <= alpha_hash_threshold(in.clip.xy)) {
-		discard;
-	}
-	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
-		discard;
-	}
-	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	var shadow_vis: f32 = 1.0;
+const litPBRCSMFragmentHeadWGSL = litPBRFragmentPreambleWGSL + `	var shadow_vis: f32 = 1.0;
 	if ((pbr_draw.visibility.y & 262144u) == 0u) {
-		shadow_vis = sample_csm_shadow(in.world_pos, in.world_normal);
+		shadow_vis = sample_csm_shadow(in.world_pos, shade_n);
 	}
 	let lit = (shade_pbr_clearcoat_layered(
 		in.world_pos,
-		in.world_normal,
+		shade_n,
 		view_dir,
 		pbr_draw.base_color.rgb,
 		pbr_draw.pbr_params.x,

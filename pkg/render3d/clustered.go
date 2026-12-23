@@ -2726,20 +2726,9 @@ fn shade_pbr_clustered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f
 `
 
 // clusteredLitFragmentWGSL is the fragment stage of [ClusteredLitWGSL] and [ClusteredFallbackWGSL]: [LitPBRWGSL]'s, with shade_pbr_clustered_clearcoat_layered in place of shade_pbr_clearcoat_layered.
-const clusteredLitFragmentWGSL = `
-@fragment
-fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
-	if ((pbr_draw.visibility.y & 65536u) != 0u && pbr_draw.base_color.a <= alpha_hash_threshold(in.clip.xy)) {
-		discard;
-	}
-	let vis_dissolve = pbr_draw.visibility.y & 65535u;
-	if (vis_dissolve > 0u && visibility_dither_discard(vis_dissolve, pbr_draw.visibility.y, in.clip.xy)) {
-		discard;
-	}
-	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	let lit = shade_pbr_clustered_clearcoat_layered(
+const clusteredLitFragmentWGSL = litPBRFragmentPreambleWGSL + `	let lit = shade_pbr_clustered_clearcoat_layered(
 		in.world_pos,
-		in.world_normal,
+		shade_n,
 		view_dir,
 		pbr_draw.base_color.rgb,
 		pbr_draw.pbr_params.x,
@@ -2752,9 +2741,7 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 		in.clip,
 		pbr_draw.visibility.x,
 	) + pbr_draw.emissive.rgb;
-	return vec4<f32>(linear_to_srgb(lit), pbr_draw.base_color.a);
-}
-`
+` + litPBRSRGBEndingWGSL
 
 // ClusteredLitWGSL is [LitPBRWGSL] with clustered local lights: the same metallic-roughness module on [CameraWGSL], [MeshVertexLayout] and a per-draw [PBRDrawUniform] at [PBRDrawGroup], whose fragment stage shades with shade_pbr_clustered from [ClusteredBindingsWGSL] and writes sRGB. [NewClusteredLitPBRPipeline] creates a pipeline from it.
 const ClusteredLitWGSL = litPBRPreludeWGSL + clusteredStorageWGSL + clusteredLitFragmentWGSL

@@ -515,9 +515,7 @@ fn vs_main(in: MorphMeshVertexIn) -> PBRVertexOut {
 
 // LitPBRMorphWGSL is [LitPBRWGSL] with GPU vertex-shader morph evaluation at
 // [LitPBRMorphGroup] (group 3). Compiled by [NewLitPBRMorphPipeline].
-const LitPBRMorphWGSL = litPBRMorphPreludeWGSL + litPBRFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(lit), pbr_draw.base_color.a);
-}
-`
+const LitPBRMorphWGSL = litPBRMorphPreludeWGSL + litPBRFragmentHeadWGSL + litPBRSRGBEndingWGSL
 
 const litPBRMorphLinearWGSL = litPBRMorphPreludeWGSL + litPBRFragmentHeadWGSL + `	return vec4<f32>(lit, pbr_draw.base_color.a);
 }
@@ -569,9 +567,7 @@ fn vs_main(in: MorphSkinnedVertexIn) -> PBRVertexOut {
 // LitPBRMorphSkinnedWGSL is [LitPBRWGSL] with combined GPU morph + skinning at
 // [LitPBRMorphGroup] (group 3), evaluating morph deltas before skeletal skinning
 // (glTF 2.0 order). Compiled by [NewLitPBRMorphSkinnedPipeline].
-const LitPBRMorphSkinnedWGSL = litPBRMorphSkinnedPreludeWGSL + litPBRFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(lit), pbr_draw.base_color.a);
-}
-`
+const LitPBRMorphSkinnedWGSL = litPBRMorphSkinnedPreludeWGSL + litPBRFragmentHeadWGSL + litPBRSRGBEndingWGSL
 
 const litPBRMorphSkinnedLinearWGSL = litPBRMorphSkinnedPreludeWGSL + litPBRFragmentHeadWGSL + `	return vec4<f32>(lit, pbr_draw.base_color.a);
 }

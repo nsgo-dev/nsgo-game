@@ -225,13 +225,14 @@ func ProbeIBLWGSLForGroup(group uint32) string {
 // LitPBRProbeIBLWGSL is [LitPBRWGSL] extended with local reflection probes and interpolated light-probe irradiance at [IBLGroup] (group 3). It keeps the exact vertex stage (including the inverse-transpose normal matrix), [LightRig] direct lighting, emissive term, and IEC 61966-2-1 sRGB output encode of [LitPBRWGSL] and [LitPBRIBLWGSL], adding evaluate_probe_ibl before linear_to_srgb so [ShadePoint] plus [EvaluateProbeIBL] reproduces it on the CPU.
 //
 // Set the [LightRig]'s ambient light to zero when probes or the sky supply the ambient term. Use [NewLitPBRProbeIBLPipeline] or [NewLitPBRProbeIBLPipelineWithOptions] to build a pipeline from it.
-const LitPBRProbeIBLWGSL = litPBRPreludeWGSL + "\n" + ProbeIBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_probe_ibl_clearcoat(in.world_pos, in.world_normal, in.world_normal, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
-	return vec4<f32>(linear_to_srgb(ibl_lit), pbr_draw.base_color.a);
+const LitPBRProbeIBLWGSL = litPBRPreludeWGSL + "\n" + ProbeIBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_probe_ibl_clearcoat(in.world_pos, shade_n, shade_n, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
+	var out_srgb = linear_to_srgb(ibl_lit);
+` + litPBRDitherWGSL + `	return vec4<f32>(out_srgb, pbr_draw.base_color.a);
 }
 `
 
 // litPBRProbeIBLLinearWGSL is [LitPBRProbeIBLWGSL] writing unclamped linear radiance without sRGB encoding, for drawing into an [HDRTarget] resolved by [ToneMapPass].
-const litPBRProbeIBLLinearWGSL = litPBRPreludeWGSL + "\n" + ProbeIBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_probe_ibl_clearcoat(in.world_pos, in.world_normal, in.world_normal, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
+const litPBRProbeIBLLinearWGSL = litPBRPreludeWGSL + "\n" + ProbeIBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_probe_ibl_clearcoat(in.world_pos, shade_n, shade_n, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
 	return vec4<f32>(ibl_lit, pbr_draw.base_color.a);
 }
 `

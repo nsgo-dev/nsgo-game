@@ -340,7 +340,7 @@ struct ScalablePBRVertexOut {
 const litPBRScalableSkinFragmentHeadWGSL = `
 @fragment
 fn fs_main(in: ScalablePBRVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-	let normal_texel = textureSample(skin_normal_tex, skin_normal_samp, in.uv);
+` + litPBRFlatDerivativesWGSL + `	let normal_texel = textureSample(skin_normal_tex, skin_normal_samp, in.uv);
 	let base_rgba = vec4<f32>(pbr_draw.base_color.rgb * in.color.rgb, pbr_draw.base_color.a * in.color.a);
 	if ((pbr_draw.visibility.y & 65536u) != 0u && base_rgba.a <= alpha_hash_threshold(in.clip.xy)) {
 		discard;
@@ -352,6 +352,9 @@ fn fs_main(in: ScalablePBRVertexOut, @builtin(front_facing) front_facing: bool) 
 	var geom_n = vec3<f32>(0.0, 1.0, 0.0);
 	if (dot(in.world_normal, in.world_normal) > 1e-12) {
 		geom_n = normalize(in.world_normal);
+	}
+	if ((pbr_draw.visibility.y & 2097152u) != 0u) {
+		geom_n = r3d_flat_normal(geom_n, flat_dp1, flat_dp2);
 	}
 	var n = geom_n;
 	var t = in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz);
@@ -404,7 +407,7 @@ fn fs_main(in: ScalablePBRVertexOut, @builtin(front_facing) front_facing: bool) 
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 `
 
-const litPBRScalableSkinnedPreludeWGSL = CameraWGSL + LightWGSL + pbrDepthLayerHelperWGSL + "\n" +
+const litPBRScalableSkinnedPreludeWGSL = CameraWGSL + LightWGSL + pbrDepthLayerHelperWGSL + renderStateHelpersWGSL + "\n" +
 	litPBRScalableSkinDrawDeclWGSL + "\n" + scalableSkinEnvWGSL + fullSkinnedVertexInWGSL + litPBRScalableSkinVertexOutWGSL + `
 @vertex
 fn vs_main(in: FullSkinnedVertexIn) -> ScalablePBRVertexOut {
@@ -425,7 +428,8 @@ fn vs_main(in: FullSkinnedVertexIn) -> ScalablePBRVertexOut {
 `
 
 // LitPBRScalableSkinnedWGSL is the full-parity Lit PBR + Directional Shadow + Fog + IBL + skinned normal-map tangent + linear vertex-color WGSL module for [GPUFullSkinnedMesh] and [GPUBoneTexture].
-const LitPBRScalableSkinnedWGSL = litPBRScalableSkinnedPreludeWGSL + litPBRScalableSkinFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(fogged), base_rgba.a);
+const LitPBRScalableSkinnedWGSL = litPBRScalableSkinnedPreludeWGSL + litPBRScalableSkinFragmentHeadWGSL + `	var out_srgb = linear_to_srgb(fogged);
+` + litPBRDitherWGSL + `	return vec4<f32>(out_srgb, base_rgba.a);
 }
 `
 
