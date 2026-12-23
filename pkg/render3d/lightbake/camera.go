@@ -94,7 +94,7 @@ type CameraRenderOptions struct {
 	LightGroups *CameraLightGroups
 	// Panorama renders an equirectangular, fisheye, mirror-ball or cylindrical image instead of the camera's projection; the zero value keeps the projection. It works with every other option, the Hardware ones included, but DepthOfField needs a fisheye or cylindrical kind.
 	Panorama CameraPanorama
-	// Hair traces fur as round fibers with a hair scattering model instead of as the rasterizer's ribbons. Nil keeps the ribbons, and scenes without fur render the same whatever it says. A render that traces fibers runs on the CPU and ignores Hardware and GPUDevice, whose shaders know only triangles, and is an error with Passes or LightGroups, which do not record it; every other option applies to it.
+	// Hair traces fur as round fibers with a hair scattering model instead of as the rasterizer's ribbons. Nil keeps the ribbons, and scenes without fur render the same whatever it says. A render that traces fibers runs on the CPU and ignores Hardware and GPUDevice, whose shaders know only triangles, and is an error with Passes or LightGroups, which do not record it, and with fur that is a shadow catcher; every other option applies to it, and fibers honor their fur's other ray flags as ribbons do.
 	Hair *HairOptions
 	// PathGuiding learns where light comes from before rendering and sends part of the bounces there, which lowers the noise of scenes lit indirectly. Nil disables it. It works with every option but DirectOnly: training runs on the CPU when Hardware or GPUDevice is set, adaptive sampling and sample plans count only the image's samples, and shadow catchers and light a random walk brings out of a surface are sampled as without it.
 	PathGuiding *PathGuidingOptions
@@ -736,6 +736,8 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 	haired := false
 	// emittersFound marks a sampled ray whose emitters were gathered along it as shadow rays see the scene (see emittersAlong), so neither the effect surfaces it composites through nor the surface it reaches add them again.
 	emittersFound := query.lightsOnly()
+	// fromSurface marks a shadow catcher's own render, which starts at the surface the camera's ray reached: the volumes on the way there were crossed already.
+	fromSurface := query.lightsOnly()
 	link := linkPath{links: rt.links}
 	// lightCtx holds the light-tree query context of the vertex that sampled the current ray, so BSDF-hit emitters use the exact selection probability directLight used there.
 	var lightCtx lightTreeContext
@@ -779,7 +781,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		// far is where a volume stops the path, at a particle of vol: what lies beyond is not reached, which on average attenuates it by the volumes' transmittance.
 		far := float32(math.Inf(1))
 		var vol *medium
-		if rt.media != nil {
+		if rt.media != nil && !(depth == 0 && fromSurface) {
 			if ok && !rt.bvh.shadowFlagged {
 				far = hit.T
 			}
@@ -864,6 +866,9 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			break
 		}
 		if hit.curve != 0 {
+			if depth == 0 && query.filmFiber(&hit, throughput) {
+				break
+			}
 			emittersFound = false
 			haired = true
 			hv := rt.hairAt(r, &hit)

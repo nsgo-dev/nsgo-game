@@ -16,11 +16,13 @@ type strandCurves struct {
 	shadow    render3d.ShadowMode
 	// layer is the fur's effective render layer, which light and shadow masks match as they match a mesh's.
 	layer uint32
+	// rays is the fur's ray flags, which the fibers honor as the ribbons do.
+	rays scenemodel.RayFlags
 }
 
 // furCurves returns f's strands as curves, colored like furRibbons colors the ribbons: from f.RootColor to f.TipColor, times the object's color.
 func furCurves(f *scenemodel.Fur) strandCurves {
-	c := strandCurves{strands: f.Strands, world: f.Node.WorldMatrix(), root: f.RootColor, tip: f.TipColor, shadow: f.Shadow, layer: render3d.EffectiveLayer(f.Node.Layer)}
+	c := strandCurves{strands: f.Strands, world: f.Node.WorldMatrix(), root: f.RootColor, tip: f.TipColor, shadow: f.Shadow, layer: render3d.EffectiveLayer(f.Node.Layer), rays: f.Rays}
 	if oc, ok := f.ObjectColor(); ok {
 		c.root, c.tip = mulVec3(c.root, oc), mulVec3(c.tip, oc)
 	}
@@ -231,8 +233,9 @@ func (p *curvePiece) intersectRibbon(o, d vec3d) (float64, bool) {
 	return pa.add(ba.scale(u)).dot(d), true
 }
 
-// trace returns the index of the first piece ray meets within [tMin, tMax] and its distance, or -1; with anyHit the first found will do. shadowView sees the fur shadow rays see, and otherwise what camera and bounce rays see; a nonzero layers sees only the furs on those layers. The strand the ray says it leaves is passed through for the distance it says.
-func (s *curveSet) trace(ray Ray, tMin, tMax float32, shadowView, anyHit bool, layers uint32) (int, float32) {
+// trace returns the index of the first piece ray meets within [tMin, tMax] and its distance, or -1; with anyHit the first found will do. A kind of scenemodel.RayShadow sees the fur shadow rays see, and any other what camera and bounce rays see, leaving out the furs whose ray flags hide them from that kind (0 hides none); a nonzero layers sees only the furs on those layers. The strand the ray says it leaves is passed through for the distance it says.
+func (s *curveSet) trace(ray Ray, tMin, tMax float32, kind scenemodel.RayKinds, anyHit bool, layers uint32) (int, float32) {
+	shadowView := kind == scenemodel.RayShadow
 	length := toVec3d(ray.Dir).length()
 	if !(length > 0) {
 		return -1, 0
@@ -251,7 +254,7 @@ func (s *curveSet) trace(ray Ray, tMin, tMax float32, shadowView, anyHit bool, l
 		if n.triCount > 0 {
 			for i := int(n.leftFirst); i < int(n.leftFirst+n.triCount); i++ {
 				p := &s.pieces[i]
-				if f := &s.furs[p.fur]; shadowView && !f.shadow.CastsShadow() || !shadowView && !f.shadow.DrawsMain() || layers != 0 && f.layer&layers == 0 {
+				if f := &s.furs[p.fur]; shadowView && !f.shadow.CastsShadow() || !shadowView && !f.shadow.DrawsMain() || f.rays.Hidden&kind != 0 || layers != 0 && f.layer&layers == 0 {
 					continue
 				}
 				var dist float64
@@ -292,12 +295,12 @@ func (s *curveSet) trace(ray Ray, tMin, tMax float32, shadowView, anyHit bool, l
 	return best, bestT
 }
 
-// nearest returns the hit of ray on a curve if one lies before hit, the triangle hit within [tMin, tMax] that ok says was found, and otherwise that hit. A curve hit carries only its distance, position and curve; hairAt works out the rest.
-func (s *curveSet) nearest(ray Ray, tMin, tMax float32, shadowView bool, hit Hit, ok bool) (Hit, bool) {
+// nearest returns the hit of a ray of the given kind (see trace) on a curve if one lies before hit, the triangle hit within [tMin, tMax] that ok says was found, and otherwise that hit. A curve hit carries only its distance, position and curve; hairAt works out the rest.
+func (s *curveSet) nearest(ray Ray, tMin, tMax float32, kind scenemodel.RayKinds, hit Hit, ok bool) (Hit, bool) {
 	if ok {
 		tMax = hit.T
 	}
-	i, t := s.trace(ray, tMin, tMax, shadowView, false, 0)
+	i, t := s.trace(ray, tMin, tMax, kind, false, 0)
 	if i < 0 {
 		return hit, ok
 	}
@@ -312,7 +315,7 @@ func (s *curveSet) hit(ray Ray, i int, t float32) Hit {
 // shadowFlagged reports whether camera and shadow rays see s differently (see BVH.shadowFlagged).
 func (s *curveSet) shadowFlagged() bool {
 	for i := range s.furs {
-		if !s.furs[i].shadow.CastsShadow() || !s.furs[i].shadow.DrawsMain() {
+		if !s.furs[i].shadow.CastsShadow() || !s.furs[i].shadow.DrawsMain() || s.furs[i].rays.Hidden != 0 {
 			return true
 		}
 	}

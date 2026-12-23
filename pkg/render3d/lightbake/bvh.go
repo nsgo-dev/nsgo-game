@@ -419,7 +419,7 @@ func intersectTriangle(t *bvhTriangle, ray Ray, tMin, tMax float32) (dist, u, v 
 func (b *BVH) Intersect(ray Ray, tMin, tMax float32) (Hit, bool) {
 	hit, ok := b.intersect(ray, tMin, tMax, false)
 	if b != nil && b.curves != nil {
-		return b.curves.nearest(ray, tMin, tMax, false, hit, ok)
+		return b.curves.nearest(ray, tMin, tMax, 0, hit, ok)
 	}
 	return hit, ok
 }
@@ -428,7 +428,7 @@ func (b *BVH) Intersect(ray Ray, tMin, tMax float32) (Hit, bool) {
 func (b *BVH) intersectShadow(ray Ray, tMin, tMax float32) (Hit, bool) {
 	hit, ok := b.intersect(ray, tMin, tMax, true)
 	if b != nil && b.curves != nil {
-		return b.curves.nearest(ray, tMin, tMax, true, hit, ok)
+		return b.curves.nearest(ray, tMin, tMax, scenemodel.RayShadow, hit, ok)
 	}
 	return hit, ok
 }
@@ -663,7 +663,7 @@ func (t *bvhTriangle) surfaceHit(ray Ray, bestT, bestU, bestV float32) Hit {
 // Occluded reports whether any triangle blocks ray within [tMin, tMax], passing through effect triangles and those that cast no shadow.
 func (b *BVH) Occluded(ray Ray, tMin, tMax float32) bool {
 	if b != nil && b.curves != nil {
-		if i, _ := b.curves.trace(ray, tMin, tMax, true, true, 0); i >= 0 {
+		if i, _ := b.curves.trace(ray, tMin, tMax, scenemodel.RayShadow, true, 0); i >= 0 {
 			return true
 		}
 	}

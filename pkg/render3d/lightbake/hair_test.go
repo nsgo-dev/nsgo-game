@@ -86,6 +86,20 @@ func TestRenderCameraHairCastShadow(t *testing.T) {
 	}
 }
 
+// TestRenderCameraHairRefusesShadowCatcherFur checks that fur whose object is a shadow catcher is an error only when it is traced as fibers, which the catchers' second render cannot hold.
+func TestRenderCameraHairRefusesShadowCatcherFur(t *testing.T) {
+	built := buildTestScene(t, strings.Replace(furBallSceneYAML, "mesh: sphere\n", "mesh: sphere\n        shadowCatcher: true\n", 1), nil)
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 4}, math3d.DegToRad(30), 1, 0.1, 50)
+	o := lightbake.CameraRenderOptions{Width: 4, Height: 4, Samples: 1, DirectOnly: true}
+	if _, err := lightbake.RenderCamera(built, cam, o); err != nil {
+		t.Fatalf("ribbons: %v", err)
+	}
+	o.Hair = &lightbake.HairOptions{}
+	if _, err := lightbake.RenderCamera(built, cam, o); err == nil || !strings.Contains(err.Error(), "shadow catcher") {
+		t.Errorf("fibers: error %v, want one about the shadow catcher", err)
+	}
+}
+
 // TestRenderCameraHairGlowsBacklit puts the sun behind a furry ball: past its silhouette fibers pass the light on to the camera, which ribbons shaded through their root normals reflect away from it.
 func TestRenderCameraHairGlowsBacklit(t *testing.T) {
 	yaml := strings.ReplaceAll(strings.Replace(furBallSceneYAML, "id: sun,", "id: sun, rotY: 3.1415927,", 1), "#ff00ff", "#e0c090")

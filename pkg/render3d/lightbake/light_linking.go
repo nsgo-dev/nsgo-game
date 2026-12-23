@@ -5,6 +5,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // lightLinks resolves the lights' LightMask and ShadowMask against the meshes' render layers for RenderCamera. It is nil when no mask leaves out any mesh, and every method then answers as for a scene without masks.
@@ -183,7 +184,7 @@ func (b *BVH) intersectLayers(ray Ray, tMin, tMax float32, layers []uint32, mask
 	}
 	if b.curves != nil && !(first && bestTri >= 0) {
 		// Furs traced as fibers block the light when their layer is in mask, as meshes do.
-		if i, t := b.curves.trace(ray, tMin, bestT, true, first, mask); i >= 0 {
+		if i, t := b.curves.trace(ray, tMin, bestT, scenemodel.RayShadow, first, mask); i >= 0 {
 			return b.curves.hit(ray, i, t), true
 		}
 	}
