@@ -566,7 +566,7 @@ type Material struct {
 	// Emissive is an optional CSS color the surface gives off; empty is none.
 	Emissive string `yaml:"emissive,omitempty"`
 	// EmissiveStrength multiplies Emissive and the emission map's output, 0 or more, as glTF's KHR_materials_emissive_strength does, so a surface can glow brighter than 1 per channel without a texture; nil is 1.
-	EmissiveStrength *float32 `yaml:"emissiveStrength,omitempty"`
+	EmissiveStrength *float32 `yaml:"emissiveStrength,omitempty" schema:"minimum=0"`
 	// DoubleSided draws a 3D surface's back faces too.
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.

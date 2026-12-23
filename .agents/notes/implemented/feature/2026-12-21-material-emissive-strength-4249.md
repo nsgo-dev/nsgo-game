@@ -8,7 +8,7 @@ A material file's `emissive` is a CSS color, so its channels stop at 1, and the 
 
 ## Decision
 
-- `resource.Material.EmissiveStrength *float32` (`emissiveStrength`, nil is 1, read through `EffectiveEmissiveStrength`) multiplies `emissive` and the emission map's output. Validation refuses a negative or non-finite value with a `loaderr` on `emissiveStrength`, and a shader material may not set it, like `emissive`.
+- `resource.Material.EmissiveStrength *float32` (`emissiveStrength`, nil is 1, read through `EffectiveEmissiveStrength`) multiplies `emissive` and the emission map's output. Validation refuses a negative or non-finite value with a `loaderr` on `emissiveStrength`, and a shader material may not set it, like `emissive`. The resource schema bounds it at `minimum: 0` to match.
 - `scenemodel.MaterialFromFile` scales the linear emissive color by it, so every consumer of the built `Material.Emissive` (the lit and unlit passes, bloom, emissive cluster lights, lightbake, GLB export) sees the same value a glTF material with that factor and strength would give. With an `emissiveMap` and no emissive color, the strength makes the map glow white times the strength, the same fallback `emissiveMap.strength` already had; both strengths multiply when both are set.
 - Export needs no new code: `ExportGLB` already writes `KHR_materials_emissive_strength` when a channel of `Material.Emissive` exceeds 1, and building that GLB back folds the extension into `Emissive`, so the file's emission round-trips.
 - Copies and hot reload carry the field: `resource.Clone`, the editor's material clone, `clearBuiltinShading` when a material takes a custom shader, and `sceneformat`'s local-material clone, equality and three-way merge.
