@@ -743,9 +743,11 @@ func TestShape3DAccessorsRoundTrip(t *testing.T) {
 			if serializedKind != tc.want.Kind.String() {
 				t.Errorf("serialized shape kind = %q, want %q: %s", serializedKind, tc.want.Kind.String(), j)
 			}
-			back, err := particles.UnmarshalConfig3DJSON(j)
+			back, err := particles.UnmarshalConfig3DJSONWith(j, particles.Config3DOptions{
+				ResolveMeshSurface: func(string) (*particles.MeshSurface3D, error) { return particles.NewMeshSurface3D(tri, nil), nil },
+			})
 			if err != nil {
-				t.Fatalf("UnmarshalConfig3DJSON: %v", err)
+				t.Fatalf("UnmarshalConfig3DJSONWith: %v", err)
 			}
 			if got := readShape3D(back.Shape); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("decoded accessors:\ngot:  %+v\nwant: %+v", got, tc.want)
