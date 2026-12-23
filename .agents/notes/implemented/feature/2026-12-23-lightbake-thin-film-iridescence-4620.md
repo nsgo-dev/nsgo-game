@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-- **`Material.Iridescence` is a `MaterialIridescence{Factor, IOR, ThicknessMinimum, ThicknessMaximum}`**, the fields and meaning of the struct of the same name that #4088 adds to `scenemodel`, so filling it from a scene is a conversion. Factor 0 and thickness 0 both mean no film and keep the previous code path and bits.
+- **`Material.Iridescence` is a `MaterialIridescence{Factor, IOR, ThicknessMinimum, ThicknessMaximum}`**, matching `scenemodel.MaterialIridescence` so `partMaterial` copies it directly and `decodeKTX2Textures` decodes `IridescenceTexture` and `IridescenceThicknessTexture`. Factor 0 and thickness 0 both mean no film and keep the previous code path and bits.
 - **The film sits in the specular layer.** `specularLayer` joins it to `MaterialSpecular`, and evaluation, sampling, refraction, straight shadow rays and caustic photons read both through the hooks #4619 added. The film lies over the reflectance the specular inputs leave, as `render3d.EvaluateOpticalPBR` does on main.
 - **The reflectance is the extension's**: Belcour and Barla's model with Schlick's term at both faces, evaluated at the half vector, and what lies below loses the strongest channel.
 - **Each output channel takes its own phase.** The extension's sample code applies the per-channel phase of a colored base to the XYZ integrals and then mixes them, which gives wrong colors when some channels of the base reflect less than the film and others more. Gray bases come out the same.
@@ -26,10 +26,10 @@ Status: implemented
 
 ## Consequences
 
-- `RenderCamera` builds materials from `scenemodel.Material`, which carries the film since #4088 but is not read for it yet, so nothing outside the package can turn one on. That wiring is a copy in `partMaterial` and two entries in `decodeKTX2Textures`.
+- `RenderCamera` reads `KHR_materials_iridescence` factors and textures (including KTX2) from `scenemodel.Material` via `partMaterial` and `decodeKTX2Textures` for both opaque and transmissive meshes; factor 0 or thickness 0 takes the unchanged code path and renders byte-identically.
 - Without a film, or where one covers only part of the surface, glTF's layering still returns more light than arrives at grazing views of an opaque dielectric, as the note of #4619 records.
 - A film thinner than a few nanometers still reflects at grazing angles, since the extension applies Schlick's term to its upper face whatever its IOR; only thickness 0 means none.
 
 ## Verification
 
-`iridescence_internal_test.go` covers the bits at factor 0, spheres and a thickness sweep against the Airy reflectance integrated over the spectrum, numbers worked out from the extension's formulas, white furnaces for opaque planes and glass balls, both sides of a glass boundary, light against BSDF sampling with and without a normal map, textures, shadow rays and photons, worker counts, plan replay, the GPU modes and refusals.
+`iridescence_internal_test.go` covers the bits at factor 0, spheres and a thickness sweep against the Airy reflectance integrated over the spectrum, numbers worked out from the extension's formulas, white furnaces for opaque planes and glass balls, both sides of a glass boundary, light against BSDF sampling with and without a normal map, textures, shadow rays and photons, worker counts, plan replay, the GPU modes and refusals. `camera_maps_internal_test.go` (`TestPartMaterialIridescence`, `TestDecodeKTX2TexturesNamesTheTexture`) and `material_inputs_test.go` (`TestRenderCameraGLTFIridescence`) verify `scenemodel.Material` and glTF `KHR_materials_iridescence` plumbing into `RenderCamera`.

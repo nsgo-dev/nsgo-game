@@ -456,3 +456,135 @@ layers:
 		t.Errorf("textured specular = %v, want scalar equivalent %v", textured, scalar)
 	}
 }
+
+// TestRenderCameraGLTFIridescence checks that RenderCamera reads KHR_materials_iridescence (factors and textures) from a glTF model through scenemodel.Build: factor 0 renders byte-identically to no extension, a thin film colors the specular reflection and shifts color with thickness, iridescenceTexture (R) and iridescenceThicknessTexture (G) match their scalar equivalents, and transmissive glass also receives the film.
+func TestRenderCameraGLTFIridescence(t *testing.T) {
+	const w, h = 16, 16
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 3}, 1.2, 1, 0.1, 10)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	opts := lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 4, DirectOnly: true, Seed: 13}
+
+	renderQuad := func(base [4]float32, roughness, transmission float32, iridExt map[string]any, images [][]byte) *lightbake.CameraImage {
+		t.Helper()
+		q := testQuad(2, 2)
+		mat := map[string]any{
+			"pbrMetallicRoughness": map[string]any{
+				"baseColorFactor": base,
+				"metallicFactor":  0,
+				"roughnessFactor": roughness,
+			},
+		}
+		exts := map[string]any{}
+		var extUsed []string
+		if transmission > 0 {
+			exts["KHR_materials_transmission"] = map[string]any{"transmissionFactor": transmission}
+			extUsed = append(extUsed, "KHR_materials_transmission")
+		}
+		if iridExt != nil {
+			exts["KHR_materials_iridescence"] = iridExt
+			extUsed = append(extUsed, "KHR_materials_iridescence")
+		}
+		if len(exts) > 0 {
+			mat["extensions"] = exts
+			q.extensions = extUsed
+		}
+		q.material = mat
+		q.images = images
+		mfs := fstest.MapFS{"quad.gltf": {Data: gltfJSON(t, q)}}
+		built := buildTestScene(t, `version: 4
+layers:
+  - name: world
+    objects:
+      - {id: quad, model: quad.gltf}
+      - id: sun
+        light: {kind: directional, intensity: 3}
+`, mfs)
+		img, err := lightbake.RenderCamera(built, cam, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return img
+	}
+
+	// 1. Default / factor 0 extension values render byte-identically to no extension.
+	plain := renderQuad([4]float32{0.5, 0.5, 0.5, 1}, 0.2, 0, nil, nil)
+	factorZero := renderQuad([4]float32{0.5, 0.5, 0.5, 1}, 0.2, 0, map[string]any{
+		"iridescenceFactor":           0,
+		"iridescenceIor":              1.8,
+		"iridescenceThicknessMinimum": 100,
+		"iridescenceThicknessMaximum": 400,
+	}, nil)
+	for i := range plain.Pix {
+		if plain.Pix[i] != factorZero.Pix[i] {
+			t.Fatalf("iridescenceFactor 0 pixel %d = %v, want bit-identical %v", i, factorZero.Pix[i], plain.Pix[i])
+		}
+	}
+
+	// 2. Constant thin film colors the reflection and changes hue with thickness.
+	blackPlain := renderQuad([4]float32{0, 0, 0, 1}, 0.2, 0, nil, nil).At(w/2, h/2)
+	film400 := renderQuad([4]float32{0, 0, 0, 1}, 0.2, 0, map[string]any{
+		"iridescenceFactor":           1,
+		"iridescenceIor":              2,
+		"iridescenceThicknessMinimum": 100,
+		"iridescenceThicknessMaximum": 400,
+	}, nil).At(w/2, h/2)
+	film250 := renderQuad([4]float32{0, 0, 0, 1}, 0.2, 0, map[string]any{
+		"iridescenceFactor":           1,
+		"iridescenceIor":              2,
+		"iridescenceThicknessMinimum": 100,
+		"iridescenceThicknessMaximum": 250,
+	}, nil).At(w/2, h/2)
+	// Plain black dielectric has gray specular reflection; thin film produces chromatic interference.
+	if math.Abs(float64(blackPlain.X-blackPlain.Z)) > 1e-4 {
+		t.Fatalf("plain dielectric specular = %v, want neutral gray", blackPlain)
+	}
+	chroma400 := max(film400.X, film400.Y, film400.Z) - min(film400.X, film400.Y, film400.Z)
+	if chroma400 < 0.05 {
+		t.Errorf("400 nm film reflection = %v, want chromatic interference", film400)
+	}
+	if film400.Sub(film250).Len() < 0.1 {
+		t.Errorf("400 nm (%v) and 250 nm (%v) films look too similar", film400, film250)
+	}
+
+	// 3. iridescenceTexture (R channel) and iridescenceThicknessTexture (G channel) match scalar equivalents.
+	solidPNG := func(c color.NRGBA) []byte {
+		img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+		for i := range 4 {
+			img.SetNRGBA(i%2, i/2, c)
+		}
+		return encodePNG(t, img)
+	}
+	// Factor texture reads R (153/255 = 0.6); thickness texture reads G (128/255 -> 100 + (600-100)*128/255).
+	factorTex := solidPNG(color.NRGBA{R: 153, G: 20, B: 30, A: 40})
+	thickTex := solidPNG(color.NRGBA{R: 10, G: 128, B: 200, A: 50})
+	textured := renderQuad([4]float32{0, 0, 0, 1}, 0.2, 0, map[string]any{
+		"iridescenceFactor":           1,
+		"iridescenceIor":              2,
+		"iridescenceThicknessMinimum": 100,
+		"iridescenceThicknessMaximum": 600,
+		"iridescenceTexture":          map[string]any{"index": 0},
+		"iridescenceThicknessTexture": map[string]any{"index": 1},
+	}, [][]byte{factorTex, thickTex}).At(w/2, h/2)
+	wantThickness := float32(100 + (600-100)*(128.0/255.0))
+	scalar := renderQuad([4]float32{0, 0, 0, 1}, 0.2, 0, map[string]any{
+		"iridescenceFactor":           float32(153.0 / 255.0),
+		"iridescenceIor":              2,
+		"iridescenceThicknessMinimum": 100,
+		"iridescenceThicknessMaximum": wantThickness,
+	}, nil).At(w/2, h/2)
+	if textured.Sub(scalar).Len() > 1e-3*scalar.Len()+1e-5 {
+		t.Errorf("textured iridescence = %v, want scalar equivalent %v", textured, scalar)
+	}
+
+	// 4. Transmissive glass also receives KHR_materials_iridescence through partMaterial.
+	glassPlain := renderQuad([4]float32{1, 1, 1, 1}, 0.2, 1, nil, nil).At(w/2, h/2)
+	glassFilm := renderQuad([4]float32{1, 1, 1, 1}, 0.2, 1, map[string]any{
+		"iridescenceFactor":           1,
+		"iridescenceIor":              2,
+		"iridescenceThicknessMinimum": 100,
+		"iridescenceThicknessMaximum": 400,
+	}, nil).At(w/2, h/2)
+	if glassFilm.Sub(glassPlain).Len() < 0.05 {
+		t.Errorf("transmissive glass film = %v, plain = %v, want visible thin-film shift", glassFilm, glassPlain)
+	}
+}

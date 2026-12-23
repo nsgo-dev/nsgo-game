@@ -346,6 +346,12 @@ func partMaterial(p *scenemodel.Part) Material {
 			Factor:  p.Material.Specular.Factor,
 			Color:   p.Material.Specular.Color,
 		},
+		Iridescence: MaterialIridescence{
+			Factor:           p.Material.Iridescence.Factor,
+			IOR:              p.Material.Iridescence.IOR,
+			ThicknessMinimum: p.Material.Iridescence.ThicknessMinimum,
+			ThicknessMaximum: p.Material.Iridescence.ThicknessMaximum,
+		},
 		Emissive:     p.Material.Emissive,
 		DoubleSided:  p.Material.DoubleSided,
 		BevelRadius:  p.Material.Bevel.Radius,
@@ -401,6 +407,14 @@ func partMaterial(p *scenemodel.Part) Material {
 	if t := p.Material.SpecularColorTexture; t != nil {
 		mat.SpecularColorTexture = t.Image
 		mat.Samplers.SpecularColor = sampler(t)
+	}
+	if t := p.Material.IridescenceTexture; t != nil {
+		mat.IridescenceTexture = t.Image
+		mat.Samplers.Iridescence = sampler(t)
+	}
+	if t := p.Material.IridescenceThicknessTexture; t != nil {
+		mat.IridescenceThicknessTexture = t.Image
+		mat.Samplers.IridescenceThickness = sampler(t)
 	}
 	mat.Triplanar = p.Material.Triplanar
 	if t := p.Material.DisplacementTexture; t != nil && p.Material.Shader == nil {
@@ -464,6 +478,8 @@ func decodeKTX2Textures(mat *Material, p *scenemodel.Part, cache map[*scenemodel
 		{"transmission", p.Material.TransmissionTexture, &mat.TransmissionTexture},
 		{"specular", p.Material.SpecularTexture, &mat.SpecularTexture},
 		{"specular color", p.Material.SpecularColorTexture, &mat.SpecularColorTexture},
+		{"iridescence", p.Material.IridescenceTexture, &mat.IridescenceTexture},
+		{"iridescence thickness", p.Material.IridescenceThicknessTexture, &mat.IridescenceThicknessTexture},
 		{"sheen color", p.Material.SheenColorTexture, &mat.SheenColorTexture},
 		{"sheen roughness", p.Material.SheenRoughnessTexture, &mat.SheenRoughnessTexture},
 		{"subsurface", p.Material.SubsurfaceTexture, &mat.SubsurfaceTexture},

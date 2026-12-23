@@ -153,6 +153,8 @@ func TestDecodeKTX2TexturesNamesTheTexture(t *testing.T) {
 		{"emissive", "textures/glow.ktx2", func(p *scenemodel.Part, tex *scenemodel.Texture) { p.Material.EmissiveTexture = tex }, func(m *Material) image.Image { return m.EmissiveTexture }},
 		{"specular", "textures/spec.ktx2", func(p *scenemodel.Part, tex *scenemodel.Texture) { p.Material.SpecularTexture = tex }, func(m *Material) image.Image { return m.SpecularTexture }},
 		{"specular color", "textures/spec_color.ktx2", func(p *scenemodel.Part, tex *scenemodel.Texture) { p.Material.SpecularColorTexture = tex }, func(m *Material) image.Image { return m.SpecularColorTexture }},
+		{"iridescence", "textures/irid.ktx2", func(p *scenemodel.Part, tex *scenemodel.Texture) { p.Material.IridescenceTexture = tex }, func(m *Material) image.Image { return m.IridescenceTexture }},
+		{"iridescence thickness", "textures/irid_thickness.ktx2", func(p *scenemodel.Part, tex *scenemodel.Texture) { p.Material.IridescenceThicknessTexture = tex }, func(m *Material) image.Image { return m.IridescenceThicknessTexture }},
 	} {
 		var p scenemodel.Part
 		tc.set(&p, bad(tc.name))
@@ -203,6 +205,45 @@ func TestPartMaterialSpecular(t *testing.T) {
 	}
 	if m.Samplers.SpecularColor == nil || *m.Samplers.SpecularColor != colSampler {
 		t.Fatalf("Samplers.SpecularColor = %+v, want %+v", m.Samplers.SpecularColor, colSampler)
+	}
+}
+
+// TestPartMaterialIridescence checks that partMaterial copies KHR_materials_iridescence factors, textures and samplers from scenemodel.Material, for both opaque and transmissive parts, and leaves them zero when unset.
+func TestPartMaterialIridescence(t *testing.T) {
+	var plain scenemodel.Part
+	if m := partMaterial(&plain); m.Iridescence != (MaterialIridescence{}) || m.IridescenceTexture != nil || m.IridescenceThicknessTexture != nil || m.Samplers.Iridescence != nil || m.Samplers.IridescenceThickness != nil {
+		t.Fatalf("unset iridescence copied as %+v", m)
+	}
+	iridImg := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	thickImg := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	iridSampler := render3d.SamplerOptions{MagFilter: gpu.FilterNearest, AddressU: gpu.AddressClampToEdge}
+	thickSampler := render3d.SamplerOptions{MagFilter: gpu.FilterLinear, AddressV: gpu.AddressMirrorRepeat}
+	p := scenemodel.Part{
+		Material: scenemodel.Material{
+			Transmission: 1,
+			Iridescence: scenemodel.MaterialIridescence{
+				Factor:           0.75,
+				IOR:              1.6,
+				ThicknessMinimum: 120,
+				ThicknessMaximum: 480,
+			},
+			IridescenceTexture:          &scenemodel.Texture{Image: iridImg, Sampler: iridSampler},
+			IridescenceThicknessTexture: &scenemodel.Texture{Image: thickImg, Sampler: thickSampler},
+		},
+	}
+	m := partMaterial(&p)
+	want := MaterialIridescence{Factor: 0.75, IOR: 1.6, ThicknessMinimum: 120, ThicknessMaximum: 480}
+	if m.Iridescence != want {
+		t.Fatalf("Iridescence = %+v, want %+v", m.Iridescence, want)
+	}
+	if m.IridescenceTexture != iridImg || m.IridescenceThicknessTexture != thickImg {
+		t.Fatalf("iridescence textures not copied")
+	}
+	if m.Samplers.Iridescence == nil || *m.Samplers.Iridescence != iridSampler {
+		t.Fatalf("Samplers.Iridescence = %+v, want %+v", m.Samplers.Iridescence, iridSampler)
+	}
+	if m.Samplers.IridescenceThickness == nil || *m.Samplers.IridescenceThickness != thickSampler {
+		t.Fatalf("Samplers.IridescenceThickness = %+v, want %+v", m.Samplers.IridescenceThickness, thickSampler)
 	}
 }
 
