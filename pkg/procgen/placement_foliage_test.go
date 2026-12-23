@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -179,5 +180,35 @@ func TestPlacementFromFoliageCellsMatchFullRun(t *testing.T) {
 		if got[k] != n {
 			t.Fatalf("point %+v appears %d times across cells, %d in the full run", k, got[k], n)
 		}
+	}
+}
+
+// A foliage surface step's candidates carry no world anchor, so its PointsForCell points must still get unique cell-scoped IDs rather than an empty seamless anchor.
+func TestPlacementFromFoliageCellIDsUnique(t *testing.T) {
+	hm := coastHeightmap()
+	doc, dm := coastFoliage()
+	p, err := procgen.PlacementFromFoliage(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := procgen.PlacementInput{Heightmap: hm, DensityMaps: map[string]*world3d.DensityMap{"stones": dm}}
+	seen := make(map[string]bool)
+	for cy := range 2 {
+		for cx := range 2 {
+			cell := procgen.PlacementCell{X: cx, Y: cy, MinX: float64(cx * 20), MaxX: float64(cx*20 + 20), MinY: float64(cy * 20), MaxY: float64(cy*20 + 20)}
+			pts, err := p.PointsForCell(in, cell)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, pt := range pts {
+				if strings.HasSuffix(pt.ID, "@") || seen[pt.ID] {
+					t.Fatalf("cell (%d, %d) point %q: want a unique cell-scoped ID", cx, cy, pt.ID)
+				}
+				seen[pt.ID] = true
+			}
+		}
+	}
+	if len(seen) == 0 {
+		t.Fatal("foliage cells placed no points")
 	}
 }

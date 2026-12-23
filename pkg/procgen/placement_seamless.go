@@ -41,7 +41,7 @@ func (r rect) intersect(o rect) rect {
 
 // stepPlan is what run decides about a step before running it.
 type stepPlan struct {
-	// seamless is set when every point of the step is a function of the world alone: it is sampled at a world anchor that names it (its key) and draws its randomness from a stream forked by that key, so Points and every PointsForCell run agree on it. A sampler is seamless unless it is a shape sampler or keeps count points, and a filter is seamless when every step it reads (its input, and a distanceTo filter's to) is.
+	// seamless is set when every point of the step is a function of the world alone: it is sampled at a world anchor that names it (its key) and draws its randomness from a stream forked by that key, so Points and every PointsForCell run agree on it. A sampler is seamless unless it is a shape sampler, a surface sampler with foliageSeed or keeps count points, and a filter is seamless when every step it reads (its input, and a distanceTo filter's to) is.
 	seamless bool
 	// anchored is set when the step's points come from a seamless sampler, which samples beyond the cell in a PointsForCell run, so a spawning step crops its points to the cell. It differs from seamless only for a distanceTo filter whose to step is not seamless.
 	anchored bool
@@ -60,6 +60,8 @@ func planPlacement(steps []PlacementStep) []stepPlan {
 		index[s.ID] = i
 		switch {
 		case s.Sampler == SamplerShape:
+		case s.Sampler == SamplerSurface && s.FoliageSeed != nil:
+			// world3d.FoliageCandidates names no anchor for its candidates, so a foliage surface step samples each cell on its own like a shape step.
 		case s.Sampler != "":
 			plans[i].seamless = s.Count == 0
 			plans[i].anchored = plans[i].seamless
