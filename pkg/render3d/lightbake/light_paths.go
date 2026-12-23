@@ -280,7 +280,7 @@ func (s *surface) evalMatte(n, v, l math3d.Vec3) math3d.Vec3 {
 }
 
 // exhaustedEmitters returns the radiance of the area lights, the point and spot lights with a Radius and the emissive surface that r reaches, r being a reflection sampled with density bsdfPdf whose type has no bounces left, lighting the surface link last scattered from. directLight gave up part of their light to such directions, so the path collects it before it ends; it takes nothing else, as at depth Bounces.
-func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery, link *linkPath) (area, emitted math3d.Vec3) {
+func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery, link *linkPath, lightCtx *lightTreeContext) (area, emitted math3d.Vec3) {
 	if !rt.paths.sampledEmitters {
 		return area, emitted
 	}
@@ -289,8 +289,8 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery, 
 		bsdfPdf = float32(math.Inf(1))
 	}
 	if !rt.transmissiveShadows || !rt.hasTransmissive {
-		area, emitted = rt.emittersAlong(r, bsdfPdf, query, link)
-		return area.Add(rt.lightsPast(r, bsdfPdf, link)), emitted
+		area, emitted = rt.emittersAlong(r, bsdfPdf, query, link, lightCtx)
+		return area.Add(rt.lightsPast(r, bsdfPdf, link, lightCtx)), emitted
 	}
 	// Shadow rays go straight through glass, so this one does too, with their transmittance.
 	// Each light's shadow mask picks the meshes that block it, as for directLight's shadow rays.
@@ -307,7 +307,7 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery, 
 		if l.isSphere() {
 			// areaLightsAlong leaves sphere and narrowed area lights to shapedLightsAlong, which emittersAlong adds on the other branch.
 			if t, ok := l.sphereDistance(r.Origin, r.Dir, false); ok {
-				if c := rt.sphereLightAlong(i, r, shadowTMin, inf, bsdfPdf); c != (math3d.Vec3{}) {
+				if c := rt.sphereLightAlong(i, r, shadowTMin, inf, bsdfPdf, lightCtx); c != (math3d.Vec3{}) {
 					vis := seen(i, t)
 					area = area.Add(mulVec3(c, vis))
 					rt.rec.reachesThrough(i, c, vis)
@@ -318,12 +318,15 @@ func (rt *rayTracer) exhaustedEmitters(r Ray, bsdfPdf float32, query *rayQuery, 
 		if l.Kind != LightArea {
 			continue
 		}
+		pmf := float32(1)
+		if bsdfPdf > 0 {
+			pmf = rt.lightTreePMF(i, lightCtx)
+		}
 		var c math3d.Vec3
 		if l.narrowed() {
-			c = l.spreadLightAlong(r, shadowTMin, inf, bsdfPdf)
+			c = l.spreadLightAlong(r, shadowTMin, inf, bsdfPdf, pmf)
 		} else {
-			one := rayTracer{lights: rt.lights[i : i+1]}
-			c = one.areaLightsAlong(r, inf, bsdfPdf, nil)
+			c, _ = areaLightAlong(l, r, inf, bsdfPdf, pmf)
 		}
 		if c != (math3d.Vec3{}) {
 			dir, _ := areaLightAxes(l.Direction, l.Right)

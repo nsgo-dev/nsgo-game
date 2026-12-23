@@ -475,6 +475,7 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 		passes:                  newPassFilm(scene, cam, &opts),
 		links:                   newLightLinks(scene),
 	}
+	rt.lightTree = buildLightTree(scene.Lights, rt.links)
 	rt.paths = rt.newLightPaths(&opts)
 	if rt.vis, err = rt.newVisibility(scene); err != nil {
 		return nil, err
@@ -659,6 +660,8 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 	// emittersFound marks a sampled ray whose emitters were gathered along it as shadow rays see the scene (see emittersAlong), so neither the effect surfaces it composites through nor the surface it reaches add them again.
 	emittersFound := query.lightsOnly()
 	link := linkPath{links: rt.links}
+	// lightCtx holds the light-tree query context of the vertex that sampled the current ray, so BSDF-hit emitters use the exact selection probability directLight used there.
+	var lightCtx lightTreeContext
 	// layers counts the effect surfaces the path has composited through without scattering.
 	layers := 0
 	// msBuf holds the current vertex's microsurface, if it is normal-mapped.
@@ -698,11 +701,11 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		if depth > 0 && !emittersFound {
 			if passed == 0 && rt.links != nil {
 				link.leave(r.Dir, bsdfPdf, rt.transmissiveShadows && shadowed)
-				add(rt.lightsPast(r, bsdfPdf, &link))
+				add(rt.lightsPast(r, bsdfPdf, &link, &lightCtx))
 			}
 			if bsdfPdf > 0 && rt.bvh.shadowFlagged {
 				// Fur whose castShadow is off or only, and objects hidden from some kinds of rays, are seen differently by path rays and shadow rays. The emitters a sampled direction reaches are weighted against directLight's light sampling, so they must be the ones its shadow rays find unoccluded, or the two estimates would disagree and off fur would still shade what lies behind it while only fur let through much of its shadow. The path itself goes on to what the camera sees.
-				area, emitted := rt.emittersAlong(r, bsdfPdf, shadows, &link)
+				area, emitted := rt.emittersAlong(r, bsdfPdf, shadows, &link, &lightCtx)
 				add(area)
 				add(emitted)
 				emittersFound = true
@@ -711,11 +714,11 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 				if ok {
 					tMax = hit.T
 				}
-				add(rt.areaLightsAlong(r, tMax, bsdfPdf, &link))
+				add(rt.areaLightsAlong(r, tMax, bsdfPdf, &link, &lightCtx))
 				if passed == 0 {
 					segment = r
 				}
-				add(rt.shapedLightsAlong(segment, passed-rayNormalBias, passed+tMax, bsdfPdf, rt.links == nil && rt.transmissiveShadows && shadowed, &link))
+				add(rt.shapedLightsAlong(segment, passed-rayNormalBias, passed+tMax, bsdfPdf, rt.links == nil && rt.transmissiveShadows && shadowed, &link, &lightCtx))
 			}
 		}
 		if stopped {
@@ -901,6 +904,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		last := depth >= bounces || (ps != nil && ps.exhausted(&s, diffused))
 		interreflected = depth > 0
 		// The last vertex samples no further direction, so light sampling there carries the whole estimate, a microsurface's random walk included.
+		lightCtx = makeLightTreeContext(hit.Pos, n, fn, &s, ms)
 		add(rt.directLight(hit.Pos, n, fn, v, &s, ms, !last, rng, shadows))
 		if rt.causticMap != nil && (s.pDiffuse > 0 || (s.pSub > 0 && !s.randomWalkSub)) {
 			interreflected = true
@@ -1040,6 +1044,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			rng.nextVertex()
 			exitSurf := surface{lambertExit: true, pDiffuse: 1, layer: link.layer}
 			rt.rec.carries(diffusePass)
+			lightCtx = makeLightTreeContext(exit.pos, exit.n, exit.fn, &exitSurf, nil)
 			add(rt.directLight(exit.pos, exit.n, exit.fn, exit.n, &exitSurf, nil, true, rng, shadows))
 			if rt.causticMap != nil {
 				interreflected = true
@@ -1101,7 +1106,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 					if rt.links != nil {
 						link.leave(r.Dir, bsdfPdf, false)
 					}
-					area, emitted := rt.exhaustedEmitters(r, bsdfPdf, shadows, &link)
+					area, emitted := rt.exhaustedEmitters(r, bsdfPdf, shadows, &link, &lightCtx)
 					add(area)
 					add(emitted)
 				}
@@ -1318,129 +1323,261 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 		ndotl := lit(l)
 		return ndotl, origin, ndotl > 0 && l.Dot(fn) > 0
 	}
-	for i := range rt.lights {
-		if !rt.links.illuminates(i, s.layer) {
-			continue
-		}
-		l := &rt.lights[i]
-		if l.hasExtent() {
-			if ms != nil && batch != nil && !walked && batch.micro.pending {
-				flush()
+	if rt.lightTree != nil {
+		evalTreeLight := func(i int, pmf float32) {
+			if !rt.links.illuminates(i, s.layer) {
+				return
 			}
-			rng.open(setLight+sampleSet(i), 2)
-			as, ok := rt.sampleExtentLight(i, pos, rng)
-			if !ok {
-				continue
-			}
-			ndotl, from, ok := reaches(as.toLight)
-			if !ok {
-				continue
-			}
-			limit := max(as.dist-rayNormalBias, shadowTMin)
-			if batch != nil {
-				lightPdf := as.distSq / (as.area * as.cosEmit)
-				var pdf float32
-				if ms != nil {
-					pdf = ms.pdf(as.toLight)
-					ndotl = 1
-				} else if sub {
-					pdf = s.pdf(n, v, as.toLight)
-				} else {
-					pdf = s.pdfReflect(n, v, as.toLight)
+			l := &rt.lights[i]
+			if l.hasExtent() {
+				if ms != nil && batch != nil && !walked && batch.micro.pending {
+					flush()
 				}
-				k := l.Intensity * as.window * ndotl * as.cosEmit / max(as.distSq, 1e-4) * weight(lightPdf, pdf)
+				rng.open(setLight+sampleSet(i), 2)
+				as, ok := rt.sampleExtentLight(i, pos, rng)
+				if !ok {
+					return
+				}
+				ndotl, from, ok := reaches(as.toLight)
+				if !ok {
+					return
+				}
+				limit := max(as.dist-rayNormalBias, shadowTMin)
+				if batch != nil {
+					lightPdf := pmf * (as.distSq / (as.area * as.cosEmit))
+					var pdf float32
+					if ms != nil {
+						pdf = ms.pdf(as.toLight)
+						ndotl = 1
+					} else if sub {
+						pdf = s.pdf(n, v, as.toLight)
+					} else {
+						pdf = s.pdfReflect(n, v, as.toLight)
+					}
+					k := l.Intensity * as.window * ndotl * as.cosEmit / max(as.distSq, 1e-4) * weight(lightPdf, pdf) / pmf
+					lc := l.Color.Scale(k)
+					if as.tinted {
+						lc = mulVec3(lc, as.tint)
+					}
+					batch.add(as.toLight, limit, lc, ms != nil && !mis)
+					return
+				}
+				vis, lit := rt.shadowVisibility(query, Ray{Origin: from, Dir: as.toLight}, shadowTMin, limit, false, i)
+				if !lit {
+					return
+				}
+				lightPdf := pmf * (as.distSq / (as.area * as.cosEmit))
+				var f math3d.Vec3
+				var bsdfPdf float32
+				if ms != nil {
+					f, bsdfPdf, ndotl = msEval(as.toLight, !mis), ms.pdf(as.toLight), 1
+				} else if sub {
+					bsdfPdf, f = s.pdf(n, v, as.toLight), s.evalCos(n, fn, v, as.toLight)
+				} else {
+					bsdfPdf, f = s.pdfReflect(n, v, as.toLight), s.evalReflect(n, v, as.toLight)
+				}
+				w := weight(lightPdf, bsdfPdf)
+				if l.isSphere() && (vis != math3d.Vec3One() || rt.transmissiveShadows && rt.hasTransmissive && rt.lightOccluded(i, Ray{Origin: from, Dir: as.toLight}, shadowTMin, limit)) {
+					w = 1
+				}
+				k := l.Intensity * as.window * ndotl * as.cosEmit / max(as.distSq, 1e-4) * w / pmf
 				lc := l.Color.Scale(k)
 				if as.tinted {
 					lc = mulVec3(lc, as.tint)
 				}
-				batch.add(as.toLight, limit, lc, ms != nil && !mis)
-				continue
+				if vis != math3d.Vec3One() {
+					lc = mulVec3(lc, vis)
+				}
+				out = out.Add(mulVec3(f, lc))
+				rt.rec.sampled(i, f, lc, n, fn, v, as.toLight, s, ms)
+				return
 			}
-			vis, lit := rt.shadowVisibility(query, Ray{Origin: from, Dir: as.toLight}, shadowTMin, limit, false, i)
+			toLight, atten, maxT, ok := punctualLight(l, pos)
+			if l.Kind == LightDirectional && l.Angle > 0 {
+				if ms != nil && batch != nil && !walked && batch.micro.pending {
+					flush()
+				}
+				rng.open(setLight+sampleSet(i), 2)
+				toLight, ok = sampleSunLight(l, rng)
+				atten, maxT = 1, float32(math.Inf(1))
+			}
+			if !ok {
+				return
+			}
+			ndotl, from, ok := reaches(toLight)
+			if !ok {
+				return
+			}
+			cookie, hasCookie := rt.evalSpotCookie(i, pos)
+			if hasCookie && !(cookie.X > 0 || cookie.Y > 0 || cookie.Z > 0) {
+				return
+			}
+			if batch != nil {
+				if ms != nil {
+					ndotl = 1
+				}
+				w := l.Color.Scale(l.Intensity * atten * ndotl / pmf)
+				if hasCookie {
+					w = mulVec3(w, cookie)
+				}
+				batch.add(toLight, maxT, w, ms != nil)
+				return
+			}
+			vis, lit := rt.shadowVisibility(query, Ray{Origin: from, Dir: toLight}, shadowTMin, maxT, true, i)
 			if !lit {
-				continue
+				return
 			}
-			// Point density 1 / area turns into solid angle as d^2 / (area * cos(emitter)), and radiance is Intensity / area, so area cancels.
-			lightPdf := as.distSq / (as.area * as.cosEmit)
 			var f math3d.Vec3
-			var bsdfPdf float32
 			if ms != nil {
-				f, bsdfPdf, ndotl = msEval(as.toLight, !mis), ms.pdf(as.toLight), 1
+				f, ndotl = msEval(toLight, true), 1
 			} else if sub {
-				bsdfPdf, f = s.pdf(n, v, as.toLight), s.evalCos(n, fn, v, as.toLight)
+				f = s.evalCos(n, fn, v, toLight)
 			} else {
-				bsdfPdf, f = s.pdfReflect(n, v, as.toLight), s.evalReflect(n, v, as.toLight)
+				f = s.evalReflect(n, v, toLight)
 			}
-			w := weight(lightPdf, bsdfPdf)
-			if l.isSphere() && (vis != math3d.Vec3One() || rt.transmissiveShadows && rt.hasTransmissive && rt.lightOccluded(i, Ray{Origin: from, Dir: as.toLight}, shadowTMin, limit)) {
-				// A sampled direction refracts in the glass this shadow ray crossed, where the path no longer counts the sphere (see shapedLightsAlong), so this estimate carries it all. The second test finds glass that takes nothing from the light, with an IOR of 1.
-				w = 1
-			}
-			k := l.Intensity * as.window * ndotl * as.cosEmit / max(as.distSq, 1e-4) * w
-			lc := l.Color.Scale(k)
-			if as.tinted {
-				lc = mulVec3(lc, as.tint)
+			lc := l.Color.Scale(l.Intensity * atten * ndotl / pmf)
+			if hasCookie {
+				lc = mulVec3(lc, cookie)
 			}
 			if vis != math3d.Vec3One() {
 				lc = mulVec3(lc, vis)
 			}
 			out = out.Add(mulVec3(f, lc))
-			rt.rec.sampled(i, f, lc, n, fn, v, as.toLight, s, ms)
-			continue
+			rt.rec.sampled(i, f, lc, n, fn, v, toLight, s, ms)
 		}
-		toLight, atten, maxT, ok := punctualLight(l, pos)
-		if l.Kind == LightDirectional && l.Angle > 0 {
-			if ms != nil && batch != nil && !walked && batch.micro.pending {
-				flush()
+		for _, i := range rt.lightTree.distant {
+			evalTreeLight(i, 1)
+		}
+		ctx := makeLightTreeContext(pos, n, fn, s, ms)
+		rng.open(setLightTree, 1)
+		if i, pmf, ok := rt.lightTree.sample(&ctx, rng.float32()); ok {
+			evalTreeLight(i, pmf)
+		}
+	} else {
+		for i := range rt.lights {
+			if !rt.links.illuminates(i, s.layer) {
+				continue
 			}
-			rng.open(setLight+sampleSet(i), 2)
-			toLight, ok = sampleSunLight(l, rng)
-			atten, maxT = 1, float32(math.Inf(1))
-		}
-		if !ok {
-			continue
-		}
-		ndotl, from, ok := reaches(toLight)
-		if !ok {
-			continue
-		}
-		cookie, hasCookie := rt.evalSpotCookie(i, pos)
-		if hasCookie && !(cookie.X > 0 || cookie.Y > 0 || cookie.Z > 0) {
-			continue
-		}
-		if batch != nil {
+			l := &rt.lights[i]
+			if l.hasExtent() {
+				if ms != nil && batch != nil && !walked && batch.micro.pending {
+					flush()
+				}
+				rng.open(setLight+sampleSet(i), 2)
+				as, ok := rt.sampleExtentLight(i, pos, rng)
+				if !ok {
+					continue
+				}
+				ndotl, from, ok := reaches(as.toLight)
+				if !ok {
+					continue
+				}
+				limit := max(as.dist-rayNormalBias, shadowTMin)
+				if batch != nil {
+					lightPdf := as.distSq / (as.area * as.cosEmit)
+					var pdf float32
+					if ms != nil {
+						pdf = ms.pdf(as.toLight)
+						ndotl = 1
+					} else if sub {
+						pdf = s.pdf(n, v, as.toLight)
+					} else {
+						pdf = s.pdfReflect(n, v, as.toLight)
+					}
+					k := l.Intensity * as.window * ndotl * as.cosEmit / max(as.distSq, 1e-4) * weight(lightPdf, pdf)
+					lc := l.Color.Scale(k)
+					if as.tinted {
+						lc = mulVec3(lc, as.tint)
+					}
+					batch.add(as.toLight, limit, lc, ms != nil && !mis)
+					continue
+				}
+				vis, lit := rt.shadowVisibility(query, Ray{Origin: from, Dir: as.toLight}, shadowTMin, limit, false, i)
+				if !lit {
+					continue
+				}
+				// Point density 1 / area turns into solid angle as d^2 / (area * cos(emitter)), and radiance is Intensity / area, so area cancels.
+				lightPdf := as.distSq / (as.area * as.cosEmit)
+				var f math3d.Vec3
+				var bsdfPdf float32
+				if ms != nil {
+					f, bsdfPdf, ndotl = msEval(as.toLight, !mis), ms.pdf(as.toLight), 1
+				} else if sub {
+					bsdfPdf, f = s.pdf(n, v, as.toLight), s.evalCos(n, fn, v, as.toLight)
+				} else {
+					bsdfPdf, f = s.pdfReflect(n, v, as.toLight), s.evalReflect(n, v, as.toLight)
+				}
+				w := weight(lightPdf, bsdfPdf)
+				if l.isSphere() && (vis != math3d.Vec3One() || rt.transmissiveShadows && rt.hasTransmissive && rt.lightOccluded(i, Ray{Origin: from, Dir: as.toLight}, shadowTMin, limit)) {
+					// A sampled direction refracts in the glass this shadow ray crossed, where the path no longer counts the sphere (see shapedLightsAlong), so this estimate carries it all. The second test finds glass that takes nothing from the light, with an IOR of 1.
+					w = 1
+				}
+				k := l.Intensity * as.window * ndotl * as.cosEmit / max(as.distSq, 1e-4) * w
+				lc := l.Color.Scale(k)
+				if as.tinted {
+					lc = mulVec3(lc, as.tint)
+				}
+				if vis != math3d.Vec3One() {
+					lc = mulVec3(lc, vis)
+				}
+				out = out.Add(mulVec3(f, lc))
+				rt.rec.sampled(i, f, lc, n, fn, v, as.toLight, s, ms)
+				continue
+			}
+			toLight, atten, maxT, ok := punctualLight(l, pos)
+			if l.Kind == LightDirectional && l.Angle > 0 {
+				if ms != nil && batch != nil && !walked && batch.micro.pending {
+					flush()
+				}
+				rng.open(setLight+sampleSet(i), 2)
+				toLight, ok = sampleSunLight(l, rng)
+				atten, maxT = 1, float32(math.Inf(1))
+			}
+			if !ok {
+				continue
+			}
+			ndotl, from, ok := reaches(toLight)
+			if !ok {
+				continue
+			}
+			cookie, hasCookie := rt.evalSpotCookie(i, pos)
+			if hasCookie && !(cookie.X > 0 || cookie.Y > 0 || cookie.Z > 0) {
+				continue
+			}
+			if batch != nil {
+				if ms != nil {
+					ndotl = 1
+				}
+				w := l.Color.Scale(l.Intensity * atten * ndotl)
+				if hasCookie {
+					w = mulVec3(w, cookie)
+				}
+				batch.add(toLight, maxT, w, ms != nil)
+				continue
+			}
+			vis, lit := rt.shadowVisibility(query, Ray{Origin: from, Dir: toLight}, shadowTMin, maxT, true, i)
+			if !lit {
+				continue
+			}
+			var f math3d.Vec3
 			if ms != nil {
-				ndotl = 1
+				// No sampled direction ever hits a punctual light, so it takes the walk's share too.
+				f, ndotl = msEval(toLight, true), 1
+			} else if sub {
+				f = s.evalCos(n, fn, v, toLight)
+			} else {
+				f = s.evalReflect(n, v, toLight)
 			}
-			w := l.Color.Scale(l.Intensity * atten * ndotl)
+			lc := l.Color.Scale(l.Intensity * atten * ndotl)
 			if hasCookie {
-				w = mulVec3(w, cookie)
+				lc = mulVec3(lc, cookie)
 			}
-			batch.add(toLight, maxT, w, ms != nil)
-			continue
+			if vis != math3d.Vec3One() {
+				lc = mulVec3(lc, vis)
+			}
+			out = out.Add(mulVec3(f, lc))
+			rt.rec.sampled(i, f, lc, n, fn, v, toLight, s, ms)
 		}
-		vis, lit := rt.shadowVisibility(query, Ray{Origin: from, Dir: toLight}, shadowTMin, maxT, true, i)
-		if !lit {
-			continue
-		}
-		var f math3d.Vec3
-		if ms != nil {
-			// No sampled direction ever hits a punctual light, so it takes the walk's share too.
-			f, ndotl = msEval(toLight, true), 1
-		} else if sub {
-			f = s.evalCos(n, fn, v, toLight)
-		} else {
-			f = s.evalReflect(n, v, toLight)
-		}
-		lc := l.Color.Scale(l.Intensity * atten * ndotl)
-		if hasCookie {
-			lc = mulVec3(lc, cookie)
-		}
-		if vis != math3d.Vec3One() {
-			lc = mulVec3(lc, vis)
-		}
-		out = out.Add(mulVec3(f, lc))
-		rt.rec.sampled(i, f, lc, n, fn, v, toLight, s, ms)
 	}
 	flush()
 	if len(rt.emissives) > 0 {
@@ -1512,9 +1649,9 @@ func (rt *rayTracer) emissiveHitPdf(tri *bvhTriangle, mat *Material, dir math3d.
 }
 
 // emittersAlong returns the radiance of the area lights and of the emissive surface that sampled ray r reaches as shadow rays see the scene (see BVH.intersectShadow), each weighted against directLight's sampling of them by the power heuristic with bsdfPdf, the density r was sampled with.
-func (rt *rayTracer) emittersAlong(r Ray, bsdfPdf float32, query *rayQuery, link *linkPath) (area, emitted math3d.Vec3) {
+func (rt *rayTracer) emittersAlong(r Ray, bsdfPdf float32, query *rayQuery, link *linkPath, lightCtx *lightTreeContext) (area, emitted math3d.Vec3) {
 	if query.seen() != 0 {
-		return rt.seenEmitters(r, bsdfPdf, query, link)
+		return rt.seenEmitters(r, bsdfPdf, query, link, lightCtx)
 	}
 	var hit Hit
 	var ok bool
@@ -1527,7 +1664,7 @@ func (rt *rayTracer) emittersAlong(r Ray, bsdfPdf float32, query *rayQuery, link
 	if ok {
 		tMax = hit.T
 	}
-	area = rt.areaLightsAlong(r, tMax, bsdfPdf, link).Add(rt.shapedLightsAlong(r, 0, tMax, bsdfPdf, false, link))
+	area = rt.areaLightsAlong(r, tMax, bsdfPdf, link, lightCtx).Add(rt.shapedLightsAlong(r, 0, tMax, bsdfPdf, false, link, lightCtx))
 	if !ok || query.stopped() {
 		return area, emitted
 	}
@@ -1541,47 +1678,62 @@ func (rt *rayTracer) emittersAlong(r Ray, bsdfPdf float32, query *rayQuery, link
 	return area, rt.emission(hit.MatIdx, &tc).Scale(powerHeuristic(bsdfPdf, rt.emissiveHitPdf(tri, mat, r.Dir, hit.T)))
 }
 
+// areaLightAlong evaluates a single full-spread area light along r before tMax, weighted by MIS with selection probability pmf.
+func areaLightAlong(l *StaticLight, r Ray, tMax, bsdfPdf, pmf float32) (math3d.Vec3, float32) {
+	dir, right := areaLightAxes(l.Direction, l.Right)
+	cosEmit := -dir.Dot(r.Dir)
+	if cosEmit <= 1e-6 {
+		return math3d.Vec3{}, 0
+	}
+	t := l.Position.Sub(r.Origin).Dot(dir) / dir.Dot(r.Dir)
+	if !(t > shadowTMin) || t >= tMax {
+		return math3d.Vec3{}, 0
+	}
+	p := r.Origin.Add(r.Dir.Scale(t))
+	rel := p.Sub(l.Position)
+	up := right.Cross(dir)
+	if !l.areaContains(rel.Dot(right), rel.Dot(up)) {
+		return math3d.Vec3{}, 0
+	}
+	window := float32(1)
+	if l.Range > 0 {
+		// The rasterizer's window at the closest point of the shape to the shaded point, which is where the ray started.
+		o := r.Origin.Sub(l.Position)
+		cu, cv := l.areaClosest(o.Dot(right), o.Dot(up))
+		closest := l.Position.Add(right.Scale(cu)).Add(up.Scale(cv))
+		ratio := closest.Sub(r.Origin).Len() / l.Range
+		ratio2 := ratio * ratio
+		w := math3d.Clamp(1-ratio2*ratio2, 0, 1)
+		window = w * w
+	}
+	w := float32(1)
+	if bsdfPdf > 0 {
+		w = powerHeuristic(bsdfPdf, t*t/(l.areaSize()*cosEmit)*pmf)
+	}
+	k := l.Intensity / l.areaSize() * window * w
+	return l.Color.Scale(k), k
+}
+
 // areaLightsAlong returns the radiance of the area lights with the full Spread whose emitting face ray r reaches before tMax and link does not skip, weighted against directLight's sampling of them by the power heuristic when bsdfPdf is the density r was sampled with.
-func (rt *rayTracer) areaLightsAlong(r Ray, tMax, bsdfPdf float32, link *linkPath) math3d.Vec3 {
+func (rt *rayTracer) areaLightsAlong(r Ray, tMax, bsdfPdf float32, link *linkPath, lightCtx *lightTreeContext) math3d.Vec3 {
 	var out math3d.Vec3
+	if rt.lightTree != nil && !rt.lightTree.hasExtentLights {
+		return out
+	}
 	for i := range rt.lights {
 		l := &rt.lights[i]
 		if l.Kind != LightArea || l.narrowed() || l.Intensity <= 0 || !(l.Width > 0) || !(l.Height > 0) || link.skips(i, l) {
 			continue
 		}
-		dir, right := areaLightAxes(l.Direction, l.Right)
-		cosEmit := -dir.Dot(r.Dir)
-		if cosEmit <= 1e-6 {
-			continue
-		}
-		t := l.Position.Sub(r.Origin).Dot(dir) / dir.Dot(r.Dir)
-		if !(t > shadowTMin) || t >= tMax {
-			continue
-		}
-		p := r.Origin.Add(r.Dir.Scale(t))
-		rel := p.Sub(l.Position)
-		up := right.Cross(dir)
-		if !l.areaContains(rel.Dot(right), rel.Dot(up)) {
-			continue
-		}
-		window := float32(1)
-		if l.Range > 0 {
-			// The rasterizer's window at the closest point of the shape to the shaded point, which is where the ray started.
-			o := r.Origin.Sub(l.Position)
-			cu, cv := l.areaClosest(o.Dot(right), o.Dot(up))
-			closest := l.Position.Add(right.Scale(cu)).Add(up.Scale(cv))
-			ratio := closest.Sub(r.Origin).Len() / l.Range
-			ratio2 := ratio * ratio
-			w := math3d.Clamp(1-ratio2*ratio2, 0, 1)
-			window = w * w
-		}
-		w := float32(1)
+		pmf := float32(1)
 		if bsdfPdf > 0 {
-			w = powerHeuristic(bsdfPdf, t*t/(l.areaSize()*cosEmit))
+			pmf = rt.lightTreePMF(i, lightCtx)
 		}
-		k := l.Intensity / l.areaSize() * window * w
-		out = out.Add(l.Color.Scale(k))
-		rt.rec.reaches(i, l.Color, k)
+		c, k := areaLightAlong(l, r, tMax, bsdfPdf, pmf)
+		if k > 0 {
+			out = out.Add(c)
+			rt.rec.reaches(i, l.Color, k)
+		}
 	}
 	return out
 }

@@ -200,7 +200,7 @@ func (p *linkPath) excludes(i int, l *StaticLight) bool {
 }
 
 // lightsPast returns the radiance of the lights with blockers that ray r reaches, seen past the meshes that do not block them, as light sampling sees them: weighing r against it by the power heuristic with bsdfPdf, the density r was sampled with, stays unbiased only if both agree on what is visible. A refracted ray, which light sampling has no counterpart for, sees the scene as it is instead (see skips), or each sheet of glass it crosses would show it the same light again.
-func (rt *rayTracer) lightsPast(r Ray, bsdfPdf float32, p *linkPath) math3d.Vec3 {
+func (rt *rayTracer) lightsPast(r Ray, bsdfPdf float32, p *linkPath, lightCtx *lightTreeContext) math3d.Vec3 {
 	var out math3d.Vec3
 	if !rt.links.masksShadows() || p.refracted || !p.past {
 		return out
@@ -214,7 +214,7 @@ func (rt *rayTracer) lightsPast(r Ray, bsdfPdf float32, p *linkPath) math3d.Vec3
 		var c math3d.Vec3
 		var t float32
 		if l.isSphere() {
-			c = rt.sphereLightAlong(i, r, shadowTMin, inf, bsdfPdf)
+			c = rt.sphereLightAlong(i, r, shadowTMin, inf, bsdfPdf, lightCtx)
 			t, _ = l.sphereDistance(r.Origin, r.Dir, false)
 		} else {
 			area := *l
@@ -222,7 +222,11 @@ func (rt *rayTracer) lightsPast(r Ray, bsdfPdf float32, p *linkPath) math3d.Vec3
 				// The widest cone that is one: spreadLightAlong takes the tangent of half of it.
 				area.Spread = math.Nextafter32(math.Pi, 0)
 			}
-			c = area.spreadLightAlong(r, shadowTMin, inf, bsdfPdf)
+			pmf := float32(1)
+			if bsdfPdf > 0 {
+				pmf = rt.lightTreePMF(i, lightCtx)
+			}
+			c = area.spreadLightAlong(r, shadowTMin, inf, bsdfPdf, pmf)
 			dir, _ := areaLightAxes(l.Direction, l.Right)
 			t = l.Position.Sub(r.Origin).Dot(dir) / dir.Dot(r.Dir)
 		}

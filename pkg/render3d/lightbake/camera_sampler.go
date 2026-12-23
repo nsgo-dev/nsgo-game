@@ -57,6 +57,8 @@ const (
 	setEmissive
 	// setLight plus a light's index holds the point on that area light or sun disk.
 	setLight
+	// setLightTree holds the light-tree selection draw; kept out of the sequential iota range so setLight's value never shifts.
+	setLightTree sampleSet = 1 << 30
 )
 
 // sobolState makes a texelRNG draw selected numbers from a Sobol sequence. The zero value draws none, and copying it copies the position, as copying the random stream does.

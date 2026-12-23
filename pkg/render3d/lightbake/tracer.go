@@ -1038,6 +1038,8 @@ type rayTracer struct {
 	rec    *passPixel
 	// links holds RenderCamera's light and shadow linking, nil when no light's mask leaves out a mesh.
 	links *lightLinks
+	// lightTree accelerates many-light sampling in RenderCamera when local light count exceeds lightTreeThreshold; nil for small scenes.
+	lightTree *lightTree
 }
 
 const (

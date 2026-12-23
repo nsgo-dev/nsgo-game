@@ -174,8 +174,11 @@ func (rt *rayTracer) sampleSphereLight(i int, pos math3d.Vec3, rng *texelRNG) (a
 }
 
 // shapedLightsAlong returns the radiance of the lights areaLightsAlong leaves out that ray r reaches between tMin and tMax: the point and spot lights with a Radius, unless skipSpheres is set, and the area lights with a narrowed Spread, except those link skips. They are weighted against directLight's sampling of them by the power heuristic when bsdfPdf is the density r was sampled with, so r starts where that sampling was done.
-func (rt *rayTracer) shapedLightsAlong(r Ray, tMin, tMax, bsdfPdf float32, skipSpheres bool, link *linkPath) math3d.Vec3 {
+func (rt *rayTracer) shapedLightsAlong(r Ray, tMin, tMax, bsdfPdf float32, skipSpheres bool, link *linkPath, lightCtx *lightTreeContext) math3d.Vec3 {
 	var out math3d.Vec3
+	if rt.lightTree != nil && !rt.lightTree.hasExtentLights {
+		return out
+	}
 	tMin = max(tMin, shadowTMin)
 	for i := range rt.lights {
 		l := &rt.lights[i]
@@ -184,9 +187,13 @@ func (rt *rayTracer) shapedLightsAlong(r Ray, tMin, tMax, bsdfPdf float32, skipS
 		}
 		var c math3d.Vec3
 		if l.isSphere() && !skipSpheres {
-			c = rt.sphereLightAlong(i, r, tMin, tMax, bsdfPdf)
+			c = rt.sphereLightAlong(i, r, tMin, tMax, bsdfPdf, lightCtx)
 		} else if l.narrowed() {
-			c = l.spreadLightAlong(r, tMin, tMax, bsdfPdf)
+			pmf := float32(1)
+			if bsdfPdf > 0 {
+				pmf = rt.lightTreePMF(i, lightCtx)
+			}
+			c = l.spreadLightAlong(r, tMin, tMax, bsdfPdf, pmf)
 		}
 		if c != (math3d.Vec3{}) {
 			out = out.Add(c)
@@ -197,7 +204,7 @@ func (rt *rayTracer) shapedLightsAlong(r Ray, tMin, tMax, bsdfPdf float32, skipS
 }
 
 // sphereLightAlong is shapedLightsAlong for sphere light i.
-func (rt *rayTracer) sphereLightAlong(i int, r Ray, tMin, tMax, bsdfPdf float32) math3d.Vec3 {
+func (rt *rayTracer) sphereLightAlong(i int, r Ray, tMin, tMax, bsdfPdf float32, lightCtx *lightTreeContext) math3d.Vec3 {
 	l := &rt.lights[i]
 	t, ok := l.sphereDistance(r.Origin, r.Dir, false)
 	if !ok || !(t > tMin) || t >= tMax {
@@ -209,7 +216,7 @@ func (rt *rayTracer) sphereLightAlong(i int, r Ray, tMin, tMax, bsdfPdf float32)
 	}
 	w := float32(1)
 	if bsdfPdf > 0 {
-		w = powerHeuristic(bsdfPdf, float32(s.pdf()))
+		w = powerHeuristic(bsdfPdf, float32(s.pdf())*rt.lightTreePMF(i, lightCtx))
 	}
 	c := l.Color.Scale(float32(float64(l.Intensity)*s.scale) * w)
 	if s.tinted {
@@ -222,7 +229,7 @@ func (rt *rayTracer) sphereLightAlong(i int, r Ray, tMin, tMax, bsdfPdf float32)
 }
 
 // spreadLightAlong is shapedLightsAlong for area light l, whose Spread is narrowed.
-func (l *StaticLight) spreadLightAlong(r Ray, tMin, tMax, bsdfPdf float32) math3d.Vec3 {
+func (l *StaticLight) spreadLightAlong(r Ray, tMin, tMax, bsdfPdf, pmf float32) math3d.Vec3 {
 	if l.Intensity <= 0 || !(l.Width > 0) || !(l.Height > 0) {
 		return math3d.Vec3{}
 	}
@@ -244,7 +251,7 @@ func (l *StaticLight) spreadLightAlong(r Ray, tMin, tMax, bsdfPdf float32) math3
 	}
 	w := float32(1)
 	if bsdfPdf > 0 {
-		w = powerHeuristic(bsdfPdf, t*t/(region.area*cosEmit))
+		w = powerHeuristic(bsdfPdf, t*t/(region.area*cosEmit)*pmf)
 	}
 	return l.Color.Scale(l.Intensity / l.areaSize() * l.rangeWindowAt(a, b, height) * w)
 }
