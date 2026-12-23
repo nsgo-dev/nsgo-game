@@ -107,7 +107,7 @@ type ClusterLight struct {
 	// LightMask selects which object render layers ([DrawItem.Layer], [scene3d.Node.Layer])
 	// this local light illuminates. Zero defaults to [scene3d.LayerAll] (#1370).
 	LightMask uint32
-	// ShadowTile selects which [SpotShadowAtlas] tile (0..MaxShadowedSpotLights-1) shadows this [ClusterLightSpot] or [ClusterLightArea], or -1 for unshadowed; an area light's tile comes from [NewAreaShadowAtlasTile]. The constructors and converters initialize it to -1. Ignored for [ClusterLightPoint].
+	// ShadowTile selects which [SpotShadowAtlas] tile (0..MaxShadowedSpotLights-1) shadows this [ClusterLightSpot] or [ClusterLightArea], or which [PointShadowAtlas] tile (0..MaxShadowedPointLights-1) shadows this [ClusterLightPoint], or -1 for unshadowed; an area light's tile comes from [NewAreaShadowAtlasTile]. The constructors and converters initialize it to -1.
 	ShadowTile int32
 	// Rotation is the optional world-space orientation of a [ClusterLightPoint] (unit quaternion; zero defaults to identity), orienting a point light's cubemap [ClusterLight.Projector].
 	Rotation math3d.Quat
@@ -1171,6 +1171,8 @@ func ShadeClusteredPointVisibility(worldPos, normal, viewDir math3d.Vec3, mat PB
 		svis := float32(1)
 		if lights[i].Kind == ClusterLightSpot || lights[i].Kind == ClusterLightArea {
 			svis = vis.spotVisibility(lights[i].ShadowTile)
+		} else if lights[i].Kind == ClusterLightPoint {
+			svis = vis.pointVisibility(lights[i].ShadowTile)
 		}
 		lo = lo.Add(clusterLightRadiance(lights[i], worldPos, n, v, mat).Scale(svis))
 	}
@@ -2378,7 +2380,7 @@ fn cluster_light_shadow_vis(light: ClusterLightGPU, spot_vis: vec4<f32>) -> f32 
 	return 1.0;
 }
 
-fn cluster_light_radiance_shadowed(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, draw_layer: u32, spot_vis: vec4<f32>) -> vec3<f32> {
+fn cluster_light_radiance_shadows(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, draw_layer: u32, point_vis: vec4<f32>, spot_vis: vec4<f32>) -> vec3<f32> {
 	if (!light_mask_matches(light.mask_pad.x, draw_layer)) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
@@ -2410,8 +2412,13 @@ fn cluster_light_radiance_shadowed(light: ClusterLightGPU, world_pos: vec3<f32>,
 		if (atten > 0.0) {
 			cookie = sample_spot_cookie(world_pos, light.cookie_view_proj, light.cookie_uv_rect);
 		}
-	} else if (atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
-		cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
+	} else {
+		if (light.mask_pad.y > 0u && light.mask_pad.y <= 4u) {
+			svis = point_vis_for_tile(point_vis, i32(light.mask_pad.y - 1u));
+		}
+		if (atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
+			cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
+		}
 	}
 	let ndotl = dot(n, l);
 	if (atten <= 0.0 || ndotl <= 0.0) {
@@ -2420,11 +2427,15 @@ fn cluster_light_radiance_shadowed(light: ClusterLightGPU, world_pos: vec3<f32>,
 	return pbr_brdf(n, v, l, base_color, metallic, roughness) * (light.color_intensity.rgb * cookie * (intensity * atten * ndotl * svis));
 }
 
+fn cluster_light_radiance_shadowed(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, draw_layer: u32, spot_vis: vec4<f32>) -> vec3<f32> {
+	return cluster_light_radiance_shadows(light, world_pos, n, v, base_color, metallic, roughness, draw_layer, vec4<f32>(1.0, 1.0, 1.0, 1.0), spot_vis);
+}
+
 fn cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, draw_layer: u32) -> vec3<f32> {
 	return cluster_light_radiance_shadowed(light, world_pos, n, v, base_color, metallic, roughness, draw_layer, vec4<f32>(1.0, 1.0, 1.0, 1.0));
 }
 
-fn cluster_light_radiance_clearcoat_shadowed(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, nc: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, draw_layer: u32, spot_vis: vec4<f32>) -> vec3<f32> {
+fn cluster_light_radiance_clearcoat_shadows(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, nc: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, draw_layer: u32, point_vis: vec4<f32>, spot_vis: vec4<f32>) -> vec3<f32> {
 	if (!light_mask_matches(light.mask_pad.x, draw_layer)) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
@@ -2465,14 +2476,23 @@ fn cluster_light_radiance_clearcoat_shadowed(light: ClusterLightGPU, world_pos: 
 		if (atten > 0.0) {
 			cookie = sample_spot_cookie(world_pos, light.cookie_view_proj, light.cookie_uv_rect);
 		}
-	} else if (atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
-		cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
+	} else {
+		if (light.mask_pad.y > 0u && light.mask_pad.y <= 4u) {
+			svis = point_vis_for_tile(point_vis, i32(light.mask_pad.y - 1u));
+		}
+		if (atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
+			cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
+		}
 	}
 	let ndotl = dot(n, l);
 	if (atten <= 0.0 || ndotl <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
 	return pbr_brdf_clearcoat(n, nc, v, l, base_color, metallic, roughness, clearcoat, clearcoat_roughness) * (light.color_intensity.rgb * cookie * (intensity * atten * ndotl * svis));
+}
+
+fn cluster_light_radiance_clearcoat_shadowed(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, nc: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, draw_layer: u32, spot_vis: vec4<f32>) -> vec3<f32> {
+	return cluster_light_radiance_clearcoat_shadows(light, world_pos, n, nc, v, base_color, metallic, roughness, clearcoat, clearcoat_roughness, draw_layer, vec4<f32>(1.0, 1.0, 1.0, 1.0), spot_vis);
 }
 
 fn cluster_light_radiance_clearcoat(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, draw_layer: u32) -> vec3<f32> {
@@ -2534,8 +2554,8 @@ fn cluster_find_slice(view_z: f32) -> u32 {
 	return min(lo, slices - 1u);
 }
 
-fn shade_pbr_clustered_layered_spots_ao(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
-	var lo = shade_pbr_layered_spots_ao(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, draw_layer, ao);
+fn shade_pbr_clustered_layered_shadows_ao(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: vec3<f32>, point_vis: vec4<f32>, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	var lo = shade_pbr_layered_shadows_ao(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point_vis, spot_vis, draw_layer, ao);
 	let tiles_x = cluster_params.grid_info.x;
 	let tiles_y = cluster_params.grid_info.y;
 	if (tiles_x == 0u || tiles_y == 0u) {
@@ -2552,9 +2572,13 @@ fn shade_pbr_clustered_layered_spots_ao(world_pos: vec3<f32>, normal: vec3<f32>,
 	let cell = cluster_cells[(slice_z * tiles_y + ty) * tiles_x + tx];
 	for (var i: u32 = 0u; i < cell.y; i = i + 1u) {
 		let light_idx = cluster_indices[cell.x + i];
-		lo = lo + cluster_light_radiance_shadowed(cluster_lights[light_idx], world_pos, n, v, base_color, metallic, roughness, draw_layer, spot_vis);
+		lo = lo + cluster_light_radiance_shadows(cluster_lights[light_idx], world_pos, n, v, base_color, metallic, roughness, draw_layer, point_vis, spot_vis);
 	}
 	return lo;
+}
+
+fn shade_pbr_clustered_layered_spots_ao(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	return shade_pbr_clustered_layered_shadows_ao(world_pos, normal, view_dir, base_color, metallic, roughness, vec3<f32>(shadow_vis), vec4<f32>(point0_vis, 1.0, 1.0, 1.0), spot_vis, frag_pos, draw_layer, ao);
 }
 
 fn shade_pbr_clustered_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32) -> vec3<f32> {
@@ -2569,12 +2593,12 @@ fn shade_pbr_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir
 	return shade_pbr_clustered_layered_spots(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, vec4<f32>(spot0_vis, 1.0, 1.0, 1.0), frag_pos, draw_layer);
 }
 
-fn shade_pbr_clustered_clearcoat_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, coat_normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+fn shade_pbr_clustered_clearcoat_layered_shadows(world_pos: vec3<f32>, normal: vec3<f32>, coat_normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, shadow_vis: vec3<f32>, point_vis: vec4<f32>, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
 	let cc = clamp(clearcoat, 0.0, 1.0);
 	if (cc <= 0.0) {
-		return shade_pbr_clustered_layered_spots_ao(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, frag_pos, draw_layer, ao);
+		return shade_pbr_clustered_layered_shadows_ao(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point_vis, spot_vis, frag_pos, draw_layer, ao);
 	}
-	var lo = shade_pbr_clearcoat_layered_spots(world_pos, normal, coat_normal, view_dir, base_color, metallic, roughness, cc, clearcoat_roughness, shadow_vis, point0_vis, spot_vis, draw_layer, ao);
+	var lo = shade_pbr_clearcoat_layered_shadows(world_pos, normal, coat_normal, view_dir, base_color, metallic, roughness, cc, clearcoat_roughness, shadow_vis, point_vis, spot_vis, draw_layer, ao);
 	let tiles_x = cluster_params.grid_info.x;
 	let tiles_y = cluster_params.grid_info.y;
 	if (tiles_x == 0u || tiles_y == 0u) {
@@ -2592,9 +2616,13 @@ fn shade_pbr_clustered_clearcoat_layered_spots(world_pos: vec3<f32>, normal: vec
 	let cell = cluster_cells[(slice_z * tiles_y + ty) * tiles_x + tx];
 	for (var i: u32 = 0u; i < cell.y; i = i + 1u) {
 		let light_idx = cluster_indices[cell.x + i];
-		lo = lo + cluster_light_radiance_clearcoat_shadowed(cluster_lights[light_idx], world_pos, n, nc, v, base_color, metallic, roughness, cc, clearcoat_roughness, draw_layer, spot_vis);
+		lo = lo + cluster_light_radiance_clearcoat_shadows(cluster_lights[light_idx], world_pos, n, nc, v, base_color, metallic, roughness, cc, clearcoat_roughness, draw_layer, point_vis, spot_vis);
 	}
 	return lo;
+}
+
+fn shade_pbr_clustered_clearcoat_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, coat_normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	return shade_pbr_clustered_clearcoat_layered_shadows(world_pos, normal, coat_normal, view_dir, base_color, metallic, roughness, clearcoat, clearcoat_roughness, vec3<f32>(shadow_vis), vec4<f32>(point0_vis, 1.0, 1.0, 1.0), spot_vis, frag_pos, draw_layer, ao);
 }
 
 fn shade_pbr_clustered_clearcoat_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32, frag_pos: vec4<f32>, draw_layer: u32) -> vec3<f32> {
@@ -2634,15 +2662,19 @@ fn ltc_read_amp(idx: u32) -> vec2<f32> {
 }
 ` + clusterLightRadianceWGSL + `
 
-fn shade_pbr_clustered_layered_spots_ao(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
-	var lo = shade_pbr_layered_spots_ao(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, draw_layer, ao);
+fn shade_pbr_clustered_layered_shadows_ao(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: vec3<f32>, point_vis: vec4<f32>, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	var lo = shade_pbr_layered_shadows_ao(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point_vis, spot_vis, draw_layer, ao);
 	let n = normalize(normal);
 	let v = normalize(view_dir);
 	let count = min(fallback_lights.info.x, 16u);
 	for (var i: u32 = 0u; i < count; i = i + 1u) {
-		lo = lo + cluster_light_radiance_shadowed(fallback_lights.local[i], world_pos, n, v, base_color, metallic, roughness, draw_layer, spot_vis);
+		lo = lo + cluster_light_radiance_shadows(fallback_lights.local[i], world_pos, n, v, base_color, metallic, roughness, draw_layer, point_vis, spot_vis);
 	}
 	return lo;
+}
+
+fn shade_pbr_clustered_layered_spots_ao(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	return shade_pbr_clustered_layered_shadows_ao(world_pos, normal, view_dir, base_color, metallic, roughness, vec3<f32>(shadow_vis), vec4<f32>(point0_vis, 1.0, 1.0, 1.0), spot_vis, frag_pos, draw_layer, ao);
 }
 
 fn shade_pbr_clustered_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32) -> vec3<f32> {
@@ -2657,20 +2689,24 @@ fn shade_pbr_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir
 	return shade_pbr_clustered_layered_spots(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, vec4<f32>(spot0_vis, 1.0, 1.0, 1.0), frag_pos, draw_layer);
 }
 
-fn shade_pbr_clustered_clearcoat_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, coat_normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+fn shade_pbr_clustered_clearcoat_layered_shadows(world_pos: vec3<f32>, normal: vec3<f32>, coat_normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, shadow_vis: vec3<f32>, point_vis: vec4<f32>, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
 	let cc = clamp(clearcoat, 0.0, 1.0);
 	if (cc <= 0.0) {
-		return shade_pbr_clustered_layered_spots_ao(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, frag_pos, draw_layer, ao);
+		return shade_pbr_clustered_layered_shadows_ao(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point_vis, spot_vis, frag_pos, draw_layer, ao);
 	}
-	var lo = shade_pbr_clearcoat_layered_spots(world_pos, normal, coat_normal, view_dir, base_color, metallic, roughness, cc, clearcoat_roughness, shadow_vis, point0_vis, spot_vis, draw_layer, ao);
+	var lo = shade_pbr_clearcoat_layered_shadows(world_pos, normal, coat_normal, view_dir, base_color, metallic, roughness, cc, clearcoat_roughness, shadow_vis, point_vis, spot_vis, draw_layer, ao);
 	let n = normalize(normal);
 	let nc = normalize(coat_normal);
 	let v = normalize(view_dir);
 	let count = min(fallback_lights.info.x, 16u);
 	for (var i: u32 = 0u; i < count; i = i + 1u) {
-		lo = lo + cluster_light_radiance_clearcoat_shadowed(fallback_lights.local[i], world_pos, n, nc, v, base_color, metallic, roughness, cc, clearcoat_roughness, draw_layer, spot_vis);
+		lo = lo + cluster_light_radiance_clearcoat_shadows(fallback_lights.local[i], world_pos, n, nc, v, base_color, metallic, roughness, cc, clearcoat_roughness, draw_layer, point_vis, spot_vis);
 	}
 	return lo;
+}
+
+fn shade_pbr_clustered_clearcoat_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, coat_normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	return shade_pbr_clustered_clearcoat_layered_shadows(world_pos, normal, coat_normal, view_dir, base_color, metallic, roughness, clearcoat, clearcoat_roughness, vec3<f32>(shadow_vis), vec4<f32>(point0_vis, 1.0, 1.0, 1.0), spot_vis, frag_pos, draw_layer, ao);
 }
 
 fn shade_pbr_clustered_clearcoat_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32, frag_pos: vec4<f32>, draw_layer: u32) -> vec3<f32> {
@@ -3401,9 +3437,10 @@ func encodeClusterLightGPU(dst []byte, l ClusterLight, cookies *spotCookieAtlas)
 	clusterPutFloat32LE(dst[52:], offset)
 	clusterPutFloat32LE(dst[56:], l.OuterConeCos)
 	clusterPutFloat32LE(dst[60:], l.InnerConeCos)
-	// vec4 mask_pad (x=light_mask, y=spot_shadow_tile+1 or 0)
+	// vec4 mask_pad (x=light_mask, y=shadow_tile+1 or 0 for spot and point lights)
 	var tileCode uint32
-	if l.Kind == ClusterLightSpot && l.ShadowTile >= 0 && l.ShadowTile < MaxShadowedSpotLights {
+	if (l.Kind == ClusterLightSpot && l.ShadowTile >= 0 && l.ShadowTile < MaxShadowedSpotLights) ||
+		(l.Kind == ClusterLightPoint && l.ShadowTile >= 0 && l.ShadowTile < MaxShadowedPointLights) {
 		tileCode = uint32(l.ShadowTile) + 1
 	}
 	binary.LittleEndian.PutUint32(dst[64:], l.EffectiveLightMask())

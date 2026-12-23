@@ -534,7 +534,7 @@ fn pbr_brdf_features(
 }
 `
 
-const materialFeatureLightsWGSL = `fn shade_pbr_features_layered_spots_ao(
+const materialFeatureLightsWGSL = `fn shade_pbr_features_lobes_layered_shadows_ao(
 	world_pos: vec3<f32>,
 	normal: vec3<f32>,
 	tangent: vec3<f32>,
@@ -542,27 +542,8 @@ const materialFeatureLightsWGSL = `fn shade_pbr_features_layered_spots_ao(
 	base_color: vec3<f32>,
 	metallic: f32,
 	roughness: f32,
-	shadow_vis: f32,
-	point0_vis: f32,
-	spot_vis: vec4<f32>,
-	draw_layer: u32,
-	ao: f32,
-	rim_aniso: vec4<f32>,
-	backlight_color: vec3<f32>,
-) -> vec3<f32> {
-	return shade_pbr_features_lobes_layered_spots_ao(world_pos, normal, tangent, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, draw_layer, ao, rim_aniso, backlight_color, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), 0.0);
-}
-
-fn shade_pbr_features_lobes_layered_spots_ao(
-	world_pos: vec3<f32>,
-	normal: vec3<f32>,
-	tangent: vec3<f32>,
-	view_dir: vec3<f32>,
-	base_color: vec3<f32>,
-	metallic: f32,
-	roughness: f32,
-	shadow_vis: f32,
-	point0_vis: f32,
+	shadow_vis: vec3<f32>,
+	point_vis: vec4<f32>,
 	spot_vis: vec4<f32>,
 	draw_layer: u32,
 	ao: f32,
@@ -601,15 +582,15 @@ fn shade_pbr_features_lobes_layered_spots_ao(
 		let dl = lights.directional[di];
 		let l = dl.to_light.xyz;
 		let ndotl_raw = dot(n, l);
-		var vis = 1.0;
+		var vis = vec3<f32>(1.0, 1.0, 1.0);
 		if (di == 0u) {
 			vis = shadow_vis;
 		}
 		if (ndotl_raw > 0.0) {
-			lo = lo + pbr_brdf_features_lobes(n, tangent, v, l, base_color, metallic, roughness, rim_aniso.x, rim_aniso.y, rim_aniso.z, sheen, subsurface.w) * dl.color.xyz * (ndotl_raw * vis);
+			lo = lo + pbr_brdf_features_lobes(n, tangent, v, l, base_color, metallic, roughness, rim_aniso.x, rim_aniso.y, rim_aniso.z, sheen, subsurface.w) * (dl.color.xyz * vis * ndotl_raw);
 		}
 		if (has_extra) {
-			lo = lo + material_extra_diffuse(ndotl_raw, inv_pi_backlight, ss_color, ss_wrap) * dl.color.xyz * vis;
+			lo = lo + material_extra_diffuse(ndotl_raw, inv_pi_backlight, ss_color, ss_wrap) * (dl.color.xyz * vis);
 		}
 	}
 	let pt_count = lights.counts.y;
@@ -628,10 +609,7 @@ fn shade_pbr_features_lobes_layered_spots_ao(
 		if (atten > 0.0 && dist_sq > 1e-12) {
 			let l = to_light / sqrt(dist_sq);
 			let ndotl_raw = dot(n, l);
-			var pvis = 1.0;
-			if (pi_idx == 0u) {
-				pvis = point0_vis;
-			}
+			let pvis = point_vis_for_tile(point_vis, point_shadow_tile_for_slot(pi_idx));
 			var pt_color = pl.color.xyz;
 			if ((ndotl_raw > 0.0 || has_extra) && lights.point_cookie_uv[pi_idx].z > 0.0) {
 				pt_color = pt_color * sample_point_cookie(-l, lights.point_cookie_inv_rot[pi_idx], lights.point_cookie_uv[pi_idx]);
@@ -673,6 +651,47 @@ fn shade_pbr_features_lobes_layered_spots_ao(
 		}
 	}
 	return lo;
+}
+
+fn shade_pbr_features_lobes_layered_spots_ao(
+	world_pos: vec3<f32>,
+	normal: vec3<f32>,
+	tangent: vec3<f32>,
+	view_dir: vec3<f32>,
+	base_color: vec3<f32>,
+	metallic: f32,
+	roughness: f32,
+	shadow_vis: f32,
+	point0_vis: f32,
+	spot_vis: vec4<f32>,
+	draw_layer: u32,
+	ao: f32,
+	rim_aniso: vec4<f32>,
+	backlight_color: vec3<f32>,
+	sheen: vec4<f32>,
+	subsurface: vec4<f32>,
+	ss_wrap: f32,
+) -> vec3<f32> {
+	return shade_pbr_features_lobes_layered_shadows_ao(world_pos, normal, tangent, view_dir, base_color, metallic, roughness, vec3<f32>(shadow_vis), vec4<f32>(point0_vis, 1.0, 1.0, 1.0), spot_vis, draw_layer, ao, rim_aniso, backlight_color, sheen, subsurface, ss_wrap);
+}
+
+fn shade_pbr_features_layered_spots_ao(
+	world_pos: vec3<f32>,
+	normal: vec3<f32>,
+	tangent: vec3<f32>,
+	view_dir: vec3<f32>,
+	base_color: vec3<f32>,
+	metallic: f32,
+	roughness: f32,
+	shadow_vis: f32,
+	point0_vis: f32,
+	spot_vis: vec4<f32>,
+	draw_layer: u32,
+	ao: f32,
+	rim_aniso: vec4<f32>,
+	backlight_color: vec3<f32>,
+) -> vec3<f32> {
+	return shade_pbr_features_lobes_layered_spots_ao(world_pos, normal, tangent, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, draw_layer, ao, rim_aniso, backlight_color, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), 0.0);
 }
 
 fn shade_pbr_features_layered(
@@ -767,7 +786,7 @@ fn area_light_radiance_lobes(light: ClusterLightGPU, world_pos: vec3<f32>, n: ve
 	return lo + extra * irr;
 }
 
-fn cluster_light_radiance_features_shadowed(
+fn cluster_light_radiance_features_lobes_shadows(
 	light: ClusterLightGPU,
 	world_pos: vec3<f32>,
 	n: vec3<f32>,
@@ -777,23 +796,7 @@ fn cluster_light_radiance_features_shadowed(
 	metallic: f32,
 	roughness: f32,
 	draw_layer: u32,
-	spot_vis: vec4<f32>,
-	rim_aniso: vec4<f32>,
-	backlight_color: vec3<f32>,
-) -> vec3<f32> {
-	return cluster_light_radiance_features_lobes_shadowed(light, world_pos, n, t_vec, v, base_color, metallic, roughness, draw_layer, spot_vis, rim_aniso, backlight_color, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), 0.0);
-}
-
-fn cluster_light_radiance_features_lobes_shadowed(
-	light: ClusterLightGPU,
-	world_pos: vec3<f32>,
-	n: vec3<f32>,
-	t_vec: vec3<f32>,
-	v: vec3<f32>,
-	base_color: vec3<f32>,
-	metallic: f32,
-	roughness: f32,
-	draw_layer: u32,
+	point_vis: vec4<f32>,
 	spot_vis: vec4<f32>,
 	rim_aniso: vec4<f32>,
 	backlight_color: vec3<f32>,
@@ -828,8 +831,13 @@ fn cluster_light_radiance_features_lobes_shadowed(
 		if (atten > 0.0) {
 			cookie = sample_spot_cookie(world_pos, light.cookie_view_proj, light.cookie_uv_rect);
 		}
-	} else if (atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
-		cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
+	} else {
+		if (light.mask_pad.y > 0u && light.mask_pad.y <= 4u) {
+			svis = point_vis_for_tile(point_vis, i32(light.mask_pad.y - 1u));
+		}
+		if (atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
+			cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
+		}
 	}
 	if (atten <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
@@ -842,6 +850,43 @@ fn cluster_light_radiance_features_lobes_shadowed(
 		lo = lo + pbr_brdf_features_lobes(n, t_vec, v, l, base_color, metallic, roughness, rim_aniso.x, rim_aniso.y, rim_aniso.z, sheen, subsurface.w) * (radiance * ndotl_raw);
 	}
 	return lo;
+}
+
+fn cluster_light_radiance_features_lobes_shadowed(
+	light: ClusterLightGPU,
+	world_pos: vec3<f32>,
+	n: vec3<f32>,
+	t_vec: vec3<f32>,
+	v: vec3<f32>,
+	base_color: vec3<f32>,
+	metallic: f32,
+	roughness: f32,
+	draw_layer: u32,
+	spot_vis: vec4<f32>,
+	rim_aniso: vec4<f32>,
+	backlight_color: vec3<f32>,
+	sheen: vec4<f32>,
+	subsurface: vec4<f32>,
+	ss_wrap: f32,
+) -> vec3<f32> {
+	return cluster_light_radiance_features_lobes_shadows(light, world_pos, n, t_vec, v, base_color, metallic, roughness, draw_layer, vec4<f32>(1.0, 1.0, 1.0, 1.0), spot_vis, rim_aniso, backlight_color, sheen, subsurface, ss_wrap);
+}
+
+fn cluster_light_radiance_features_shadowed(
+	light: ClusterLightGPU,
+	world_pos: vec3<f32>,
+	n: vec3<f32>,
+	t_vec: vec3<f32>,
+	v: vec3<f32>,
+	base_color: vec3<f32>,
+	metallic: f32,
+	roughness: f32,
+	draw_layer: u32,
+	spot_vis: vec4<f32>,
+	rim_aniso: vec4<f32>,
+	backlight_color: vec3<f32>,
+) -> vec3<f32> {
+	return cluster_light_radiance_features_lobes_shadowed(light, world_pos, n, t_vec, v, base_color, metallic, roughness, draw_layer, spot_vis, rim_aniso, backlight_color, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), 0.0);
 }
 
 fn cluster_light_radiance_features(
@@ -862,7 +907,7 @@ fn cluster_light_radiance_features(
 `
 
 const clusteredStorageFeaturesWGSL = clusterLightRadianceFeaturesWGSL + `
-fn shade_pbr_clustered_features_layered_spots_ao(
+fn shade_pbr_clustered_features_lobes_layered_shadows_ao(
 	world_pos: vec3<f32>,
 	normal: vec3<f32>,
 	tangent: vec3<f32>,
@@ -870,16 +915,38 @@ fn shade_pbr_clustered_features_layered_spots_ao(
 	base_color: vec3<f32>,
 	metallic: f32,
 	roughness: f32,
-	shadow_vis: f32,
-	point0_vis: f32,
+	shadow_vis: vec3<f32>,
+	point_vis: vec4<f32>,
 	spot_vis: vec4<f32>,
 	frag_pos: vec4<f32>,
 	draw_layer: u32,
 	ao: f32,
 	rim_aniso: vec4<f32>,
 	backlight_color: vec3<f32>,
+	sheen: vec4<f32>,
+	subsurface: vec4<f32>,
+	ss_wrap: f32,
 ) -> vec3<f32> {
-	return shade_pbr_clustered_features_lobes_layered_spots_ao(world_pos, normal, tangent, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, frag_pos, draw_layer, ao, rim_aniso, backlight_color, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), 0.0);
+	var lo = shade_pbr_features_lobes_layered_shadows_ao(world_pos, normal, tangent, view_dir, base_color, metallic, roughness, shadow_vis, point_vis, spot_vis, draw_layer, ao, rim_aniso, backlight_color, sheen, subsurface, ss_wrap);
+	let tiles_x = cluster_params.grid_info.x;
+	let tiles_y = cluster_params.grid_info.y;
+	if (tiles_x == 0u || tiles_y == 0u) {
+		return lo;
+	}
+	let n = normalize(normal);
+	let v = normalize(view_dir);
+	let vp_w = max(cluster_params.viewport_depth.x, 1.0);
+	let vp_h = max(cluster_params.viewport_depth.y, 1.0);
+	let tx = min(u32(max(frag_pos.x, 0.0) / vp_w * f32(tiles_x)), tiles_x - 1u);
+	let ty = min(u32(max(frag_pos.y, 0.0) / vp_h * f32(tiles_y)), tiles_y - 1u);
+	let view_pos = camera.view * vec4<f32>(world_pos, 1.0);
+	let slice_z = cluster_find_slice(-view_pos.z);
+	let cell = cluster_cells[(slice_z * tiles_y + ty) * tiles_x + tx];
+	for (var i: u32 = 0u; i < cell.y; i = i + 1u) {
+		let light_idx = cluster_indices[cell.x + i];
+		lo = lo + cluster_light_radiance_features_lobes_shadows(cluster_lights[light_idx], world_pos, n, tangent, v, base_color, metallic, roughness, draw_layer, point_vis, spot_vis, rim_aniso, backlight_color, sheen, subsurface, ss_wrap);
+	}
+	return lo;
 }
 
 fn shade_pbr_clustered_features_lobes_layered_spots_ao(
@@ -902,26 +969,27 @@ fn shade_pbr_clustered_features_lobes_layered_spots_ao(
 	subsurface: vec4<f32>,
 	ss_wrap: f32,
 ) -> vec3<f32> {
-	var lo = shade_pbr_features_lobes_layered_spots_ao(world_pos, normal, tangent, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, draw_layer, ao, rim_aniso, backlight_color, sheen, subsurface, ss_wrap);
-	let tiles_x = cluster_params.grid_info.x;
-	let tiles_y = cluster_params.grid_info.y;
-	if (tiles_x == 0u || tiles_y == 0u) {
-		return lo;
-	}
-	let n = normalize(normal);
-	let v = normalize(view_dir);
-	let vp_w = max(cluster_params.viewport_depth.x, 1.0);
-	let vp_h = max(cluster_params.viewport_depth.y, 1.0);
-	let tx = min(u32(max(frag_pos.x, 0.0) / vp_w * f32(tiles_x)), tiles_x - 1u);
-	let ty = min(u32(max(frag_pos.y, 0.0) / vp_h * f32(tiles_y)), tiles_y - 1u);
-	let view_pos = camera.view * vec4<f32>(world_pos, 1.0);
-	let slice_z = cluster_find_slice(-view_pos.z);
-	let cell = cluster_cells[(slice_z * tiles_y + ty) * tiles_x + tx];
-	for (var i: u32 = 0u; i < cell.y; i = i + 1u) {
-		let light_idx = cluster_indices[cell.x + i];
-		lo = lo + cluster_light_radiance_features_lobes_shadowed(cluster_lights[light_idx], world_pos, n, tangent, v, base_color, metallic, roughness, draw_layer, spot_vis, rim_aniso, backlight_color, sheen, subsurface, ss_wrap);
-	}
-	return lo;
+	return shade_pbr_clustered_features_lobes_layered_shadows_ao(world_pos, normal, tangent, view_dir, base_color, metallic, roughness, vec3<f32>(shadow_vis), vec4<f32>(point0_vis, 1.0, 1.0, 1.0), spot_vis, frag_pos, draw_layer, ao, rim_aniso, backlight_color, sheen, subsurface, ss_wrap);
+}
+
+fn shade_pbr_clustered_features_layered_spots_ao(
+	world_pos: vec3<f32>,
+	normal: vec3<f32>,
+	tangent: vec3<f32>,
+	view_dir: vec3<f32>,
+	base_color: vec3<f32>,
+	metallic: f32,
+	roughness: f32,
+	shadow_vis: f32,
+	point0_vis: f32,
+	spot_vis: vec4<f32>,
+	frag_pos: vec4<f32>,
+	draw_layer: u32,
+	ao: f32,
+	rim_aniso: vec4<f32>,
+	backlight_color: vec3<f32>,
+) -> vec3<f32> {
+	return shade_pbr_clustered_features_lobes_layered_spots_ao(world_pos, normal, tangent, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, frag_pos, draw_layer, ao, rim_aniso, backlight_color, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), 0.0);
 }
 
 fn shade_pbr_clustered_features_layered(
@@ -945,7 +1013,7 @@ fn shade_pbr_clustered_features_layered(
 `
 
 const clusteredFallbackFeaturesWGSL = clusterLightRadianceFeaturesWGSL + `
-fn shade_pbr_clustered_features_layered_spots_ao(
+fn shade_pbr_clustered_features_lobes_layered_shadows_ao(
 	world_pos: vec3<f32>,
 	normal: vec3<f32>,
 	tangent: vec3<f32>,
@@ -953,16 +1021,26 @@ fn shade_pbr_clustered_features_layered_spots_ao(
 	base_color: vec3<f32>,
 	metallic: f32,
 	roughness: f32,
-	shadow_vis: f32,
-	point0_vis: f32,
+	shadow_vis: vec3<f32>,
+	point_vis: vec4<f32>,
 	spot_vis: vec4<f32>,
 	frag_pos: vec4<f32>,
 	draw_layer: u32,
 	ao: f32,
 	rim_aniso: vec4<f32>,
 	backlight_color: vec3<f32>,
+	sheen: vec4<f32>,
+	subsurface: vec4<f32>,
+	ss_wrap: f32,
 ) -> vec3<f32> {
-	return shade_pbr_clustered_features_lobes_layered_spots_ao(world_pos, normal, tangent, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, frag_pos, draw_layer, ao, rim_aniso, backlight_color, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), 0.0);
+	var lo = shade_pbr_features_lobes_layered_shadows_ao(world_pos, normal, tangent, view_dir, base_color, metallic, roughness, shadow_vis, point_vis, spot_vis, draw_layer, ao, rim_aniso, backlight_color, sheen, subsurface, ss_wrap);
+	let n = normalize(normal);
+	let v = normalize(view_dir);
+	let count = min(fallback_lights.info.x, 16u);
+	for (var i: u32 = 0u; i < count; i = i + 1u) {
+		lo = lo + cluster_light_radiance_features_lobes_shadows(fallback_lights.local[i], world_pos, n, tangent, v, base_color, metallic, roughness, draw_layer, point_vis, spot_vis, rim_aniso, backlight_color, sheen, subsurface, ss_wrap);
+	}
+	return lo;
 }
 
 fn shade_pbr_clustered_features_lobes_layered_spots_ao(
@@ -985,14 +1063,27 @@ fn shade_pbr_clustered_features_lobes_layered_spots_ao(
 	subsurface: vec4<f32>,
 	ss_wrap: f32,
 ) -> vec3<f32> {
-	var lo = shade_pbr_features_lobes_layered_spots_ao(world_pos, normal, tangent, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, draw_layer, ao, rim_aniso, backlight_color, sheen, subsurface, ss_wrap);
-	let n = normalize(normal);
-	let v = normalize(view_dir);
-	let count = min(fallback_lights.info.x, 16u);
-	for (var i: u32 = 0u; i < count; i = i + 1u) {
-		lo = lo + cluster_light_radiance_features_lobes_shadowed(fallback_lights.local[i], world_pos, n, tangent, v, base_color, metallic, roughness, draw_layer, spot_vis, rim_aniso, backlight_color, sheen, subsurface, ss_wrap);
-	}
-	return lo;
+	return shade_pbr_clustered_features_lobes_layered_shadows_ao(world_pos, normal, tangent, view_dir, base_color, metallic, roughness, vec3<f32>(shadow_vis), vec4<f32>(point0_vis, 1.0, 1.0, 1.0), spot_vis, frag_pos, draw_layer, ao, rim_aniso, backlight_color, sheen, subsurface, ss_wrap);
+}
+
+fn shade_pbr_clustered_features_layered_spots_ao(
+	world_pos: vec3<f32>,
+	normal: vec3<f32>,
+	tangent: vec3<f32>,
+	view_dir: vec3<f32>,
+	base_color: vec3<f32>,
+	metallic: f32,
+	roughness: f32,
+	shadow_vis: f32,
+	point0_vis: f32,
+	spot_vis: vec4<f32>,
+	frag_pos: vec4<f32>,
+	draw_layer: u32,
+	ao: f32,
+	rim_aniso: vec4<f32>,
+	backlight_color: vec3<f32>,
+) -> vec3<f32> {
+	return shade_pbr_clustered_features_lobes_layered_spots_ao(world_pos, normal, tangent, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, frag_pos, draw_layer, ao, rim_aniso, backlight_color, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), 0.0);
 }
 
 fn shade_pbr_clustered_features_layered(

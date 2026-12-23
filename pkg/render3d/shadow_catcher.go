@@ -38,6 +38,7 @@ const (
 	shadowCatcherFlagSpot        uint32 = 1 << 2
 	shadowCatcherFlagSpotAtlas   uint32 = 1 << 3
 	shadowCatcherFlagPoint       uint32 = 1 << 4
+	shadowCatcherFlagPointAtlas  uint32 = 1 << 5
 )
 
 // ShadowCatcherMaterial configures a transparent shadow-receiving surface
@@ -134,8 +135,11 @@ type ShadowCatcherShadows struct {
 	// SpotAtlas evaluates up to [MaxShadowedSpotLights] tiles of a [SpotShadowAtlas].
 	// Mutually exclusive with Spot.
 	SpotAtlas *SpotShadowAtlas
-	// Point evaluates a [PointShadowMap].
+	// Point evaluates a [PointShadowMap]. Mutually exclusive with PointAtlas.
 	Point *PointShadowMap
+	// PointAtlas evaluates up to [MaxShadowedPointLights] tiles of a [PointShadowAtlas].
+	// Mutually exclusive with Point.
+	PointAtlas *PointShadowAtlas
 
 	// DirectionalUniforms optionally overrides the uniform buffer bound for Directional
 	// (e.g., when a higher-level renderer applies scene-level bias/softness scaling).
@@ -146,6 +150,8 @@ type ShadowCatcherShadows struct {
 	SpotAtlasUniforms *gpu.Buffer
 	// PointUniforms optionally overrides the uniform buffer bound for Point.
 	PointUniforms *gpu.Buffer
+	// PointAtlasUniforms optionally overrides the uniform buffer bound for PointAtlas.
+	PointAtlasUniforms *gpu.Buffer
 }
 
 // Validate verifies that mutually exclusive shadow sources are not both set,
@@ -156,6 +162,9 @@ func (s ShadowCatcherShadows) Validate() error {
 	}
 	if s.Spot != nil && s.SpotAtlas != nil {
 		return fmt.Errorf("%w: Spot and SpotAtlas cannot both be set", ErrInvalidShadowCatcher)
+	}
+	if s.Point != nil && s.PointAtlas != nil {
+		return fmt.Errorf("%w: Point and PointAtlas cannot both be set", ErrInvalidShadowCatcher)
 	}
 	if !finite(s.CSMStrength) || s.CSMStrength < 0 || s.CSMStrength > 1 {
 		return fmt.Errorf("%w: CSMStrength = %v must be finite in [0, 1]", ErrInvalidShadowCatcher, s.CSMStrength)
@@ -175,6 +184,9 @@ func (s ShadowCatcherShadows) Validate() error {
 	if s.Point != nil && !s.Point.Valid() {
 		return fmt.Errorf("%w: Point shadow map is not valid", ErrInvalidShadowCatcher)
 	}
+	if s.PointAtlas != nil && !s.PointAtlas.Valid() {
+		return fmt.Errorf("%w: PointAtlas shadow map is not valid", ErrInvalidShadowCatcher)
+	}
 	if s.DirectionalUniforms != nil && !s.DirectionalUniforms.Valid() {
 		return fmt.Errorf("%w: DirectionalUniforms buffer is not valid", ErrInvalidShadowCatcher)
 	}
@@ -186,6 +198,9 @@ func (s ShadowCatcherShadows) Validate() error {
 	}
 	if s.PointUniforms != nil && !s.PointUniforms.Valid() {
 		return fmt.Errorf("%w: PointUniforms buffer is not valid", ErrInvalidShadowCatcher)
+	}
+	if s.PointAtlasUniforms != nil && !s.PointAtlasUniforms.Valid() {
+		return fmt.Errorf("%w: PointAtlasUniforms buffer is not valid", ErrInvalidShadowCatcher)
 	}
 	return nil
 }
@@ -228,6 +243,8 @@ func buildShadowCatcherWGSL() string {
 	csmFns = strings.ReplaceAll(csmFns, "csm_shadow_sampler", "shadow_sampler")
 	spotAtlasFns := strings.ReplaceAll(spotShadowAtlasSampleFnWGSL, "spot_shadow_atlas_map", "spot_shadow_map")
 	spotAtlasFns = strings.ReplaceAll(spotAtlasFns, "spot_shadow_atlas_sampler", "spot_shadow_sampler")
+	pointAtlasFns := strings.ReplaceAll(pointShadowAtlasSampleFnWGSL, "point_shadow_atlas_map", "point_shadow_map")
+	pointAtlasFns = strings.ReplaceAll(pointAtlasFns, "point_shadow_atlas_sampler", "point_shadow_sampler")
 
 	return CameraWGSL + "\n" +
 		linearToSRGBWGSL + "\n" +
@@ -235,7 +252,8 @@ func buildShadowCatcherWGSL() string {
 		csmStructWGSL + "\n" +
 		spotShadowStructWGSL + "\n" +
 		spotShadowAtlasStructWGSL + "\n" +
-		pointShadowStructWGSL + "\n" + `
+		pointShadowStructWGSL + "\n" +
+		pointShadowAtlasStructWGSL + "\n" + `
 struct ShadowCatcherDrawUniform {
 	model: mat4x4<f32>,
 	normal_matrix: mat4x4<f32>,
@@ -257,11 +275,13 @@ struct ShadowCatcherDrawUniform {
 @group(2) @binding(8) var<uniform> point_shadow: PointShadow;
 @group(2) @binding(9) var point_shadow_map: texture_depth_2d;
 @group(2) @binding(10) var point_shadow_sampler: sampler_comparison;
+@group(2) @binding(11) var<uniform> point_shadow_atlas: PointShadowAtlas;
 ` + shadowSampleFnWGSL + "\n" +
 		csmFns + "\n" +
 		spotShadowSampleFnWGSL + "\n" +
 		spotAtlasFns + "\n" +
-		pointShadowSampleFnWGSL + `
+		pointShadowSampleFnWGSL + "\n" +
+		pointAtlasFns + `
 struct ShadowCatcherVertexIn {
 	@location(0) pos: vec3<f32>,
 	@location(1) normal: vec3<f32>,
@@ -308,7 +328,10 @@ fn fs_main(in: ShadowCatcherVertexOut, @builtin(front_facing) front_facing: bool
 		spot_vis = sample_spot_shadow(in.world_pos, n);
 	}
 	var pt_vis: f32 = 1.0;
-	if ((mask & 16u) != 0u) {
+	if ((mask & 32u) != 0u) {
+		let pv = sample_point_shadow_atlas(in.world_pos, n);
+		pt_vis = pv.x * pv.y * pv.z * pv.w;
+	} else if ((mask & 16u) != 0u) {
 		pt_vis = sample_point_shadow(in.world_pos, n);
 	}
 	let combined_vis = clamp(dir_vis * spot_vis * pt_vis, 0.0, 1.0);
@@ -342,6 +365,7 @@ type shadowCatcherBGKey struct {
 	spotTex      *gpu.Texture
 	spotSamp     *gpu.Sampler
 	ptBuf        *gpu.Buffer
+	ptAtlasBuf   *gpu.Buffer
 	ptTex        *gpu.Texture
 	ptSamp       *gpu.Sampler
 }
@@ -392,7 +416,8 @@ type ShadowCatcherPipeline struct {
 	dummySpotBuf      *gpu.Buffer
 	dummySpotAtlasBuf *gpu.Buffer
 	dummyPtBuf        *gpu.Buffer
-	dummyTrackIDs     [6]uint64
+	dummyPtAtlasBuf   *gpu.Buffer
+	dummyTrackIDs     [7]uint64
 
 	ringScope    *core.Scope
 	ringBuf      *gpu.Buffer
@@ -510,6 +535,7 @@ func NewShadowCatcherPipeline(cx *core.Scope, dev *gpu.Device, camLayout *gpu.Bi
 				{Binding: 8, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
 				{Binding: 9, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
 				{Binding: 10, Visibility: gpu.StageFragment, Type: gpu.BindingComparisonSampler},
+				{Binding: 11, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
 			},
 		})
 		if initErr != nil {
@@ -582,6 +608,9 @@ func NewShadowCatcherPipeline(cx *core.Scope, dev *gpu.Device, camLayout *gpu.Bi
 			return
 		}
 		if p.dummyPtBuf, initErr = makeDummyBuf(5, "point", PointShadowUniformSize); initErr != nil {
+			return
+		}
+		if p.dummyPtAtlasBuf, initErr = makeDummyBuf(6, "point_atlas", PointShadowAtlasUniformSize); initErr != nil {
 			return
 		}
 	})
@@ -894,6 +923,7 @@ func (p *ShadowCatcherPipeline) shadowsBindGroup(s ShadowCatcherShadows) (*gpu.B
 		spotTex:      p.dummyDepth,
 		spotSamp:     p.dummyCompSamp,
 		ptBuf:        p.dummyPtBuf,
+		ptAtlasBuf:   p.dummyPtAtlasBuf,
 		ptTex:        p.dummyDepth,
 		ptSamp:       p.dummyCompSamp,
 	}
@@ -942,7 +972,16 @@ func (p *ShadowCatcherPipeline) shadowsBindGroup(s ShadowCatcherShadows) (*gpu.B
 		key.spotSamp = s.Spot.Sampler()
 	}
 
-	if s.Point != nil {
+	if s.PointAtlas != nil {
+		activeMask |= shadowCatcherFlagPointAtlas
+		if s.PointAtlasUniforms != nil {
+			key.ptAtlasBuf = s.PointAtlasUniforms
+		} else {
+			key.ptAtlasBuf = s.PointAtlas.res.uniformBuf
+		}
+		key.ptTex = s.PointAtlas.DepthTexture()
+		key.ptSamp = s.PointAtlas.Sampler()
+	} else if s.Point != nil {
 		activeMask |= shadowCatcherFlagPoint
 		if s.PointUniforms != nil {
 			key.ptBuf = s.PointUniforms
@@ -985,6 +1024,7 @@ func (p *ShadowCatcherPipeline) shadowsBindGroup(s ShadowCatcherShadows) (*gpu.B
 				{Binding: 8, Buffer: key.ptBuf, Size: PointShadowUniformSize},
 				{Binding: 9, Texture: key.ptTex},
 				{Binding: 10, Sampler: key.ptSamp},
+				{Binding: 11, Buffer: key.ptAtlasBuf, Size: PointShadowAtlasUniformSize},
 			},
 		})
 	})
@@ -1190,6 +1230,10 @@ func (p *ShadowCatcherPipeline) Close() error {
 	for i := range p.dummyTrackIDs {
 		untrackGPUResource(p.dummyTrackIDs[i])
 		p.dummyTrackIDs[i] = 0
+	}
+	if p.dummyPtAtlasBuf != nil {
+		err = errors.Join(err, p.dummyPtAtlasBuf.Close())
+		p.dummyPtAtlasBuf = nil
 	}
 	if p.dummyPtBuf != nil {
 		err = errors.Join(err, p.dummyPtBuf.Close())

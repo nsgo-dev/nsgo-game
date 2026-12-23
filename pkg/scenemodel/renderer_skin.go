@@ -1833,7 +1833,7 @@ func (r *Renderer) ensureGPUSkinPipeline(s Shading, id uint32, colored, normalMa
 	if s == ShadingLit && id&unlitPipeline == 0 {
 		mod, err = r.litShaderModule(src)
 	} else {
-		mod, err = compileCachedWGSL(src)
+		mod, err = r.nonLitShaderModule(src)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: compile gpu skin shader: %w", err)

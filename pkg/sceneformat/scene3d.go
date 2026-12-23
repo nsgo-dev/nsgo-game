@@ -50,6 +50,22 @@ type namedFloat struct {
 	value float32
 }
 
+// ShadowFilter selects a light's shadow map filtering mode (ShadowSettings.Filter).
+type ShadowFilter string
+
+const (
+	// ShadowFilterHard samples a single depth texel with hard edges.
+	ShadowFilterHard ShadowFilter = "hard"
+	// ShadowFilterPCF3x3 samples a 3x3 hardware-filtered comparison grid (the empty default).
+	ShadowFilterPCF3x3 ShadowFilter = "pcf3x3"
+	// ShadowFilterPCFSoft samples a 16-tap rotated Vogel disk with interleaved gradient noise for banding-free wide Softness.
+	ShadowFilterPCFSoft ShadowFilter = "pcfSoft"
+	// ShadowFilterPCSS performs contact-hardening percentage-closer soft shadows driven by LightDoc.Angle (directional) or ShadowSettings.Radius (spot/point).
+	ShadowFilterPCSS ShadowFilter = "pcss"
+	// ShadowFilterVSM uses Variance Shadow Mapping with separable Gaussian blur and Chebyshev light-bleed reduction (directional lights).
+	ShadowFilterVSM ShadowFilter = "vsm"
+)
+
 // ShadowSettings configures per-light shadow quality and bias (LightDoc.Shadow). scenemodel.Renderer reads every field. A zero value leaves the field to the renderer.
 type ShadowSettings struct {
 	// Bias is the depth bias that keeps a surface from shadowing itself; must be finite and non-negative, and 0 leaves it to the renderer.
@@ -58,8 +74,14 @@ type ShadowSettings struct {
 	NormalBias float32 `yaml:"normalBias,omitempty" schema:"minimum=0"`
 	// Opacity is how dark the shadow is, in [0, 1]; 0 leaves it to the renderer.
 	Opacity float32 `yaml:"opacity,omitempty" schema:"minimum=0,maximum=1"`
-	// Softness widens the shadow's edge: it is the spacing, in shadow map texels, between the taps of the renderer's 3x3 PCF filter, so the edge blurs over about 2*Softness+1 texels. 0 keeps adjacent taps (1), a value below 1 sharpens the edge, and a value above 1 also scales the depth and normal bias by Softness so the wider taps do not shadow the surface itself; above 2 the nine taps can show as steps. The renderer reads it on directional (one map or cascades), spot and point lights. Must be finite and non-negative.
+	// Softness widens the shadow's edge: it scales the filter spacing in shadow map texels (or VSM blur radius). 0 leaves the renderer default, a value below 1 sharpens the edge, and a value above 1 widens the filter and scales bias; use filter: pcfSoft for banding-free wide softness above 2. Must be finite and non-negative.
 	Softness float32 `yaml:"softness,omitempty" schema:"minimum=0"`
+	// Filter selects the shadow filtering mode: "hard", "pcf3x3" (default when empty), "pcfSoft" (16-tap rotated Vogel PCF), "pcss" (contact-hardening penumbra), or "vsm" (Variance Shadow Map on directional lights).
+	Filter ShadowFilter `yaml:"filter,omitempty" schema:"enum=hard|pcf3x3|pcfSoft|pcss|vsm"`
+	// Radius is the world-space emitter radius for local light PCSS (spot and point lights); 0 uses the renderer default. Must be finite and non-negative.
+	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
+	// Colored enables an RGB transmittance shadow pass for transmissive and colored transparent casters so direct light is tinted through stained glass or colored bottles.
+	Colored bool `yaml:"colored,omitempty"`
 	// Cascades is the number of shadow cascades of a directional light, in [0, 4]: each cascade is a shadow map tile fitted to one slice of the camera's view out to MaxDistance (or the camera's far plane when MaxDistance is 0), so shadows near the camera are sharper than one map covering the same distance. 0 keeps one shadow map. The renderer reads it from the first shadow-casting directional light in document order when it is created, and ignores it on other kinds.
 	Cascades int `yaml:"cascades,omitempty" schema:"minimum=0,maximum=4"`
 	// MaxDistance is the distance from the camera beyond which a directional light casts no shadow; the renderer fits the light's shadow map, or splits its cascades, within it. Must be finite and non-negative, and 0 shadows the whole visible scene.
@@ -108,7 +130,7 @@ type LightDoc struct {
 	Shape AreaShape `yaml:"shape,omitempty" schema:"enum=rect|disk|tube|sphere"`
 	// TwoSided makes a planar area light (AreaRect or AreaDisk) emit from both front and back faces instead of culling back-facing points. Refused on non-area lights.
 	TwoSided bool `yaml:"twoSided,omitempty"`
-	// Angle is a directional light's angular diameter in degrees, in [0, 180] (the real sun is about 0.53): lightmap bakes and path-traced renders soften its shadows with distance from the occluder, about distance * tan(angle) wide. 0 keeps a single direction and sharp traced shadows. Rasterized shadow maps ignore it (shadow.softness blurs them by a fixed number of texels). Refused on other kinds when non-zero.
+	// Angle is a directional light's angular diameter in degrees, in [0, 180] (the real sun is about 0.53): lightmap bakes, path-traced renders, and PCSS shadow maps soften its shadows with distance from the occluder, about distance * tan(angle) wide. 0 keeps a single direction and sharp shadows. Refused on other kinds when non-zero.
 	Angle float32 `yaml:"angle,omitempty" schema:"minimum=0,maximum=180"`
 	// InnerCone is a spot light's inner cone half-angle in degrees, in [0, outerCone); defaults to 0. Refused on non-spot lights when non-zero.
 	InnerCone float32 `yaml:"innerCone,omitempty" schema:"minimum=0,maximum=90"`
@@ -1839,10 +1861,15 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 	if !isFinite(l.InnerCone) || l.InnerCone < 0 || l.InnerCone > 90 {
 		return fieldErr(at(lp, "innerCone"), "sceneformat: %s light innerCone %v must be finite and in [0, 90]", where, l.InnerCone)
 	}
-	for _, nv := range []namedFloat{{"bias", l.Shadow.Bias}, {"normalBias", l.Shadow.NormalBias}, {"opacity", l.Shadow.Opacity}, {"softness", l.Shadow.Softness}, {"maxDistance", l.Shadow.MaxDistance}} {
+	for _, nv := range []namedFloat{{"bias", l.Shadow.Bias}, {"normalBias", l.Shadow.NormalBias}, {"opacity", l.Shadow.Opacity}, {"softness", l.Shadow.Softness}, {"radius", l.Shadow.Radius}, {"maxDistance", l.Shadow.MaxDistance}} {
 		if !isFinite(nv.value) || nv.value < 0 {
 			return fieldErr(at(lp, "shadow", nv.name), "sceneformat: %s light shadow %s %v must be finite and non-negative", where, nv.name, nv.value)
 		}
+	}
+	switch l.Shadow.Filter {
+	case "", ShadowFilterHard, ShadowFilterPCF3x3, ShadowFilterPCFSoft, ShadowFilterPCSS, ShadowFilterVSM:
+	default:
+		return fieldErr(at(lp, "shadow", "filter"), "sceneformat: %s light shadow filter %q is invalid (want hard, pcf3x3, pcfSoft, pcss, or vsm)", where, l.Shadow.Filter)
 	}
 	if l.Shadow.Opacity > 1 {
 		return fieldErr(at(lp, "shadow", "opacity"), "sceneformat: %s light shadow opacity %v must be in [0, 1]", where, l.Shadow.Opacity)

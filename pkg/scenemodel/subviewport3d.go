@@ -117,6 +117,7 @@ func cloneLightRig(src *render3d.LightRig) *render3d.LightRig {
 	cp.Point = slices.Clone(src.Point)
 	cp.Spot = slices.Clone(src.Spot)
 	cp.SpotShadowTiles = slices.Clone(src.SpotShadowTiles)
+	cp.PointShadowTiles = slices.Clone(src.PointShadowTiles)
 	return &cp
 }
 

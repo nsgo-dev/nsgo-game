@@ -77,9 +77,9 @@ func (r *Renderer) activeShadowCatcherShadows(noReceive bool, layer uint32) rend
 		}
 	}
 	if r.ptShadowActive && r.pointShadow != nil && r.pointShadow.Valid() && (r.ptLightLayerMask == 0 || layer&r.ptLightLayerMask != 0) {
-		s.Point = r.pointShadow
+		s.PointAtlas = r.pointShadow
 		if r.ptShadowBuf != nil && r.ptShadowBuf.Valid() {
-			s.PointUniforms = r.ptShadowBuf
+			s.PointAtlasUniforms = r.ptShadowBuf
 		}
 	}
 	return s

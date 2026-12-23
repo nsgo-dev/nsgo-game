@@ -185,7 +185,7 @@ func TestShadowSoftnessScalesFilterStep(t *testing.T) {
 	if got, want := f32(soft.spotShadowScratch[16+72:]), 1.5*f32(def.spotShadowScratch[16+72:]); got != want || got <= 0 {
 		t.Fatalf("spot tap step = %v, want %v", got, want)
 	}
-	if got, want := f32(soft.ptShadowScratch[24:]), 3*f32(def.ptShadowScratch[24:]); got != want || got <= 0 {
+	if got, want := f32(soft.ptShadowScratch[16+24:]), 3*f32(def.ptShadowScratch[16+24:]); got != want || got <= 0 {
 		t.Fatalf("point tap step = %v, want %v", got, want)
 	}
 	if got, want := f32(def.dirShadowScratch[88:]), float32(1)/float32(DefaultShadowResolution); got != want {

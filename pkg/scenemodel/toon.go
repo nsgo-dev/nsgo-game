@@ -496,7 +496,7 @@ fn sm_toon_light(n: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, vis: f32, base
 }
 
 // Area lights (dir_kind.w = 2) are banded as one-sided point lights at their center.
-fn sm_toon_cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, draw_layer: u32, spot_vis: vec4<f32>) -> vec3<f32> {
+fn sm_toon_cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, draw_layer: u32, point_vis: vec4<f32>, spot_vis: vec4<f32>) -> vec3<f32> {
 	if (!light_mask_matches(light.mask_pad.x, draw_layer)) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
@@ -528,8 +528,13 @@ fn sm_toon_cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, 
 		if (atten > 0.0) {
 			cookie = sample_spot_cookie(world_pos, light.cookie_view_proj, light.cookie_uv_rect);
 		}
-	} else if (light.dir_kind.w <= 0.5 && atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
-		cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
+	} else if (light.dir_kind.w <= 0.5) {
+		if (light.mask_pad.y > 0u && light.mask_pad.y <= 4u) {
+			svis = point_vis_for_tile(point_vis, i32(light.mask_pad.y - 1u));
+		}
+		if (atten > 0.0 && light.cookie_uv_rect.z > 0.0) {
+			cookie = sample_point_cookie(-l, light.cookie_view_proj[0], light.cookie_uv_rect);
+		}
 	}
 	if (light.dir_kind.w > 1.5) {
 		svis = cluster_light_shadow_vis(light, spot_vis);
@@ -540,7 +545,7 @@ fn sm_toon_cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, 
 	return sm_toon_light(n, l, light.color_intensity.rgb * cookie * intensity * atten, svis, base_color, p, false);
 }
 
-fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, shadow_vis: vec3<f32>, point_vis: vec4<f32>, spot_vis: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
 	let n = normalize(normal);
 	var lo = (lights.ambient.xyz + hemisphere_fill(n)) * base_color * ao;
 	let dir_count = lights.counts.x;
@@ -553,10 +558,14 @@ fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<
 		}
 		let dl = lights.directional[di];
 		var vis: f32 = 1.0;
+		var rad = dl.color.xyz;
 		if (di == 0u) {
-			vis = shadow_vis;
+			vis = max(shadow_vis.r, max(shadow_vis.g, shadow_vis.b));
+			if (vis > 1e-4) {
+				rad = rad * (shadow_vis / vis);
+			}
 		}
-		lo = lo + sm_toon_light(n, dl.to_light.xyz, dl.color.xyz, vis, base_color, p, di == 0u);
+		lo = lo + sm_toon_light(n, dl.to_light.xyz, rad, vis, base_color, p, di == 0u);
 	}
 	let pt_count = lights.counts.y;
 	for (var pi_idx: u32 = 0u; pi_idx < 16u; pi_idx = pi_idx + 1u) {
@@ -572,10 +581,7 @@ fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<
 		let atten = point_light_attenuation(dist_sq, pl.position_range.w);
 		if (atten > 0.0 && dist_sq > 1e-12) {
 			let l = to_light / sqrt(dist_sq);
-			var pvis: f32 = 1.0;
-			if (pi_idx == 0u) {
-				pvis = point0_vis;
-			}
+			let pvis = point_vis_for_tile(point_vis, point_shadow_tile_for_slot(pi_idx));
 			var rad = pl.color.xyz * atten;
 			if (lights.point_cookie_uv[pi_idx].z > 0.0) {
 				rad = pl.color.xyz * sample_point_cookie(-l, lights.point_cookie_inv_rot[pi_idx], lights.point_cookie_uv[pi_idx]) * atten;
@@ -610,8 +616,8 @@ fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<
 
 // toonClusteredStorageWGSL adds the clustered local lights of the fragment's cell, read from the storage buffers.
 const toonClusteredStorageWGSL = `
-fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
-	var lo = shade_toon_layered(world_pos, normal, base_color, p, shadow_vis, point0_vis, spot_vis, draw_layer, ao);
+fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, shadow_vis: vec3<f32>, point_vis: vec4<f32>, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	var lo = shade_toon_layered(world_pos, normal, base_color, p, shadow_vis, point_vis, spot_vis, draw_layer, ao);
 	let tiles_x = cluster_params.grid_info.x;
 	let tiles_y = cluster_params.grid_info.y;
 	if (tiles_x == 0u || tiles_y == 0u) {
@@ -626,7 +632,7 @@ fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_co
 	let slice_z = cluster_find_slice(-view_pos.z);
 	let cell = cluster_cells[(slice_z * tiles_y + ty) * tiles_x + tx];
 	for (var i: u32 = 0u; i < cell.y; i = i + 1u) {
-		lo = lo + sm_toon_cluster_light_radiance(cluster_lights[cluster_indices[cell.x + i]], world_pos, n, base_color, p, draw_layer, spot_vis);
+		lo = lo + sm_toon_cluster_light_radiance(cluster_lights[cluster_indices[cell.x + i]], world_pos, n, base_color, p, draw_layer, point_vis, spot_vis);
 	}
 	return lo;
 }
@@ -634,12 +640,12 @@ fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_co
 
 // toonClusteredFallbackWGSL adds the local lights of the uniform-buffer fallback.
 const toonClusteredFallbackWGSL = `
-fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
-	var lo = shade_toon_layered(world_pos, normal, base_color, p, shadow_vis, point0_vis, spot_vis, draw_layer, ao);
+fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, shadow_vis: vec3<f32>, point_vis: vec4<f32>, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	var lo = shade_toon_layered(world_pos, normal, base_color, p, shadow_vis, point_vis, spot_vis, draw_layer, ao);
 	let n = normalize(normal);
 	let count = min(fallback_lights.info.x, 16u);
 	for (var i: u32 = 0u; i < count; i = i + 1u) {
-		lo = lo + sm_toon_cluster_light_radiance(fallback_lights.local[i], world_pos, n, base_color, p, draw_layer, spot_vis);
+		lo = lo + sm_toon_cluster_light_radiance(fallback_lights.local[i], world_pos, n, base_color, p, draw_layer, point_vis, spot_vis);
 	}
 	return lo;
 }
@@ -671,15 +677,16 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 		n = -n;
 	}
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	var dir_vis: f32 = 1.0;
-	var pt_vis: f32 = 1.0;
+	var dir_vis = vec3<f32>(1.0, 1.0, 1.0);
+	var pt_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	if ((pbr_draw.visibility.y & 262144u) == 0u) {
 		if (scene_env.params.z > 0.5) {
-			dir_vis = scene_dir_shadow(in.world_pos, n);
+			let dv = scene_dir_shadow(in.world_pos, n);
+			dir_vis = vec3<f32>(dv, dv, dv);
 		}
 		if (scene_env.params.w > 0.5) {
-			pt_vis = sample_point_shadow(in.world_pos, n);
+			pt_vis = sample_point_shadow_atlas(in.world_pos, n);
 		}
 		if (scene_env.extra.x > 0.5) {
 			spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
@@ -1036,15 +1043,16 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	}
 
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	var dir_vis: f32 = 1.0;
-	var pt_vis: f32 = 1.0;
+	var dir_vis = vec3<f32>(1.0, 1.0, 1.0);
+	var pt_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	if ((pbr_draw.visibility.y & 262144u) == 0u) {
 		if (scene_env.params.z > 0.5) {
-			dir_vis = scene_dir_shadow(in.world_pos, n);
+			let dv = scene_dir_shadow(in.world_pos, n);
+			dir_vis = vec3<f32>(dv, dv, dv);
 		}
 		if (scene_env.params.w > 0.5) {
-			pt_vis = sample_point_shadow(in.world_pos, n);
+			pt_vis = sample_point_shadow_atlas(in.world_pos, n);
 		}
 		if (scene_env.extra.x > 0.5) {
 			spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
