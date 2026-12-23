@@ -3747,8 +3747,8 @@ strings:
   parameters.reset: Reset {name} to default
   parameters.section: PARAMETERS
   particles.addBurst: + Add Burst
-  particles.addStop: + Stop
   particles.addCollider: + Add Collider
+  particles.addStop: + Stop
   particles.addSubEmitter: + Add Sub-Emitter
   particles.angleMax: Angle Max
   particles.angleMin: Angle Min
@@ -3778,6 +3778,10 @@ strings:
   particles.curveTrailWidth: Trail Width
   particles.dragBySize: Drag × Size
   particles.dragQuadratic: Quadratic Drag
+  particles.drawOrder: Draw Order
+  particles.drawOrderLabel: Draw Order
+  particles.drawOrderOldestFirst: Oldest First
+  particles.drawOrderYoungestFirst: Youngest First
   particles.editChild: Edit Child
   particles.enableTrails: Enable Ribbon Trails
   particles.enabled: Enabled
@@ -3863,10 +3867,6 @@ strings:
   particles.turbScrollY: Turbulence Scroll Y
   particles.turbStrength: Turbulence Strength
   particles.width: Width
-  particles.drawOrder: Draw Order
-  particles.drawOrderLabel: Draw Order
-  particles.drawOrderOldestFirst: Oldest First
-  particles.drawOrderYoungestFirst: Youngest First
   particles.zOrder: Z Order
   particles3d.addAttractor: + Add Attractor
   particles3d.addCollider: + Add Collider
@@ -4632,6 +4632,7 @@ strings:
   remote.movieStopLabel: Stop remote movie recording and write movie.yaml
   remote.net.bandwidthLine: TX {tx} · RX {rx}
   remote.net.bandwidthTitle: NETWORK
+  remote.net.channelRate: '{bytes} · {packets} pkt/s'
   remote.net.channelsTitle: CHANNELS ({count})
   remote.net.disconnected: Connect to a running game to inspect live network traffic.
   remote.net.empty: No network telemetry reported by the running game.

@@ -2547,8 +2547,11 @@ func remoteNetInspectorView(cx *core.Scope, ed *Editor, snapMemo *core.Memo[*Rem
 									Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 11, Color: colors.Text()},
 								},
 								core.Text{
-									Content: fmt.Sprintf("%s · %.1f pkt/s", formatRemoteBytesPerSec(ch.BytesPerSec), sanitizeNonNegRemoteFloat(ch.PacketsPerSec)),
-									Style:   core.Style{FontFamily: core.FontMonospace, FontSize: 10.5, Color: colors.Muted()},
+									Content: ed.T("remote.net.channelRate",
+										l10n.Param("bytes", formatRemoteBytesPerSec(ch.BytesPerSec)),
+										l10n.Param("packets", fmt.Sprintf("%.1f", sanitizeNonNegRemoteFloat(ch.PacketsPerSec))),
+									),
+									Style: core.Style{FontFamily: core.FontMonospace, FontSize: 10.5, Color: colors.Muted()},
 								},
 							},
 						})
