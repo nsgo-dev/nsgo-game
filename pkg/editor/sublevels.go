@@ -464,6 +464,23 @@ func (e *Editor) subLevelDocForFile(relPath string) (*sceneformat.SceneDoc, bool
 	return nil, false
 }
 
+// unloadedSubLevels returns the names of the file-backed sub-levels the author unloaded in the editor, or nil when every sub-level is loaded.
+func (e *Editor) unloadedSubLevels() map[string]bool {
+	if !e.hasSubLevels() {
+		return nil
+	}
+	var out map[string]bool
+	for _, name := range e.subLevels.order {
+		if sl := e.subLevels.byName[name]; sl != nil && !sl.loaded {
+			if out == nil {
+				out = make(map[string]bool)
+			}
+			out[name] = true
+		}
+	}
+	return out
+}
+
 // docForEditorBuild returns a copy of doc whose DataLayerDoc.State values
 // reflect the editor's current per-sub-level loaded/unloaded toggles so
 // BuiltScene and scenemodel.Build honor editor load state while keeping

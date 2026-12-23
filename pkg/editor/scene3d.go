@@ -360,6 +360,22 @@ func (e *Editor) scene3D() *scene3DState {
 	return s
 }
 
+// viewportDataLayers3D returns doc with every data layer active and none editor-only, as BuildOptions.IgnoreDataLayers builds them, except the data layers named in unloaded, which stay unloaded with the data layers under them. Building that without IgnoreDataLayers shows every object but those of the unloaded sub-levels, whose objects still resolve so connections into them stay valid.
+func viewportDataLayers3D(doc *sceneformat.SceneDoc, unloaded map[string]bool) *sceneformat.SceneDoc {
+	out := *doc
+	out.DataLayers = slices.Clone(doc.DataLayers)
+	for i := range out.DataLayers {
+		dl := &out.DataLayers[i]
+		dl.EditorOnly = false
+		if unloaded[dl.Name] {
+			dl.State = sceneformat.DataLayerUnloaded
+		} else {
+			dl.State = sceneformat.DataLayerActive
+		}
+	}
+	return &out
+}
+
 // build3D builds the open scene into a new world.
 func (e *Editor) build3D(s *scene3DState) {
 	s.gen++
@@ -386,7 +402,13 @@ func (e *Editor) build3D(s *scene3DState) {
 	}
 	world := scene3d.NewScene()
 	// The viewport shows every object for editing, including those of unloaded, loaded and editor-only data layers, which a game's Build leaves out or disables.
-	built, err := scenemodel.BuildWith(doc, world.Root(), scene3DAssets{models: e.ModelResolver, resolver: e.Resolver, files: s.files}, scenemodel.BuildOptions{IgnoreDataLayers: true})
+	opts := scenemodel.BuildOptions{IgnoreDataLayers: true}
+	if unloaded := e.unloadedSubLevels(); len(unloaded) > 0 {
+		// Except the sub-levels the author unloaded in World Layers, which IgnoreDataLayers would build too.
+		doc = viewportDataLayers3D(doc, unloaded)
+		opts.IgnoreDataLayers = false
+	}
+	built, err := scenemodel.BuildWith(doc, world.Root(), scene3DAssets{models: e.ModelResolver, resolver: e.Resolver, files: s.files}, opts)
 	if err != nil {
 		s.err = err
 		return
