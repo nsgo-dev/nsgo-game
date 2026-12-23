@@ -666,3 +666,152 @@ func TestSimplifyMeshParallelEdgeCasesAndAttributes(t *testing.T) {
 		}
 	})
 }
+
+func collectParallelOpenBorders(positions []math3d.Vec3, indices []uint32) (map[posKey]struct{}, map[[2]posKey]struct{}) {
+	type edge = [2]posKey
+	canon := func(a, b posKey) edge {
+		if a.x < b.x || (a.x == b.x && (a.y < b.y || (a.y == b.y && a.z < b.z))) {
+			return edge{a, b}
+		}
+		return edge{b, a}
+	}
+	counts := make(map[edge]int, len(indices))
+	for i := 0; i+2 < len(indices); i += 3 {
+		tri := [3]posKey{
+			makePosKey(positions[indices[i]]),
+			makePosKey(positions[indices[i+1]]),
+			makePosKey(positions[indices[i+2]]),
+		}
+		for k := range 3 {
+			counts[canon(tri[k], tri[(k+1)%3])]++
+		}
+	}
+	verts := make(map[posKey]struct{})
+	edges := make(map[edge]struct{})
+	for e, c := range counts {
+		if c == 1 {
+			edges[e] = struct{}{}
+			verts[e[0]] = struct{}{}
+			verts[e[1]] = struct{}{}
+		}
+	}
+	return verts, edges
+}
+
+func makeParallelTestPlaneWithHole(subdiv, holeMin, holeMax int) Mesh {
+	var m Mesh
+	stride := subdiv + 1
+	up := math3d.Vec3{Y: 1}
+	for iz := 0; iz <= subdiv; iz++ {
+		fz := float32(iz) / float32(subdiv)
+		for ix := 0; ix <= subdiv; ix++ {
+			fx := float32(ix) / float32(subdiv)
+			m.Positions = append(m.Positions, math3d.Vec3{X: fx - 0.5, Z: fz - 0.5})
+			m.Normals = append(m.Normals, up)
+			m.UVs = append(m.UVs, math3d.Vec2{X: fx, Y: fz})
+		}
+	}
+	for iz := 0; iz < subdiv; iz++ {
+		for ix := 0; ix < subdiv; ix++ {
+			if ix >= holeMin && ix < holeMax && iz >= holeMin && iz < holeMax {
+				continue
+			}
+			tl := uint32(iz*stride + ix)
+			tr := uint32(iz*stride + ix + 1)
+			bl := uint32((iz+1)*stride + ix)
+			br := uint32((iz+1)*stride + ix + 1)
+			m.Indices = append(m.Indices, tl, bl, br, tl, br, tr)
+		}
+	}
+	return m
+}
+
+// TestSimplifyMeshParallelLockBorder verifies that LockBorder: true keeps all open-border
+// vertices and edges intact across both Pass 1 and Pass 2 of parallel clustered decimation,
+// and produces bit-identical output across worker counts and GOMAXPROCS.
+func TestSimplifyMeshParallelLockBorder(t *testing.T) {
+	plane := makeParallelTestPlane(100)                     // 20,000 tris >= simplifyParallelMinTris
+	holePlane := makeParallelTestPlaneWithHole(104, 42, 62) // 20,832 tris >= simplifyParallelMinTris
+	if len(plane.Indices)/3 < simplifyParallelMinTris || len(holePlane.Indices)/3 < simplifyParallelMinTris {
+		t.Fatalf("setup: dense meshes must exceed simplifyParallelMinTris=%d", simplifyParallelMinTris)
+	}
+
+	cases := []struct {
+		name string
+		mesh Mesh
+		opts SimplifyOptions
+	}{
+		{"dense_plane_ratio_0.15", plane, SimplifyOptions{Ratio: 0.15, LockBorder: true}},
+		{"dense_hole_ratio_0.15", holePlane, SimplifyOptions{Ratio: 0.15, LockBorder: true}},
+	}
+
+	workerCounts := []int{1, 2, 4, 8}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := simplifyInput{
+				positions:    tc.mesh.Positions,
+				normals:      tc.mesh.Normals,
+				uvs:          tc.mesh.UVs,
+				linearColors: tc.mesh.LinearColors,
+				custom:       tc.mesh.Custom,
+				indices:      tc.mesh.Indices,
+			}
+			ref, err := simplifyCoreWithWorkers(in, tc.opts, 1)
+			if err != nil {
+				t.Fatalf("workers=1: %v", err)
+			}
+			if len(ref.indices)/3 >= len(tc.mesh.Indices)/3/2 {
+				t.Fatalf("expected significant interior simplification, got %d from %d", len(ref.indices)/3, len(tc.mesh.Indices)/3)
+			}
+
+			srcVerts, srcEdges := collectParallelOpenBorders(tc.mesh.Positions, tc.mesh.Indices)
+			outVerts, outEdges := collectParallelOpenBorders(ref.positions, ref.indices)
+			if len(outVerts) != len(srcVerts) || len(outEdges) != len(srcEdges) {
+				t.Fatalf("open borders changed: verts %d->%d, edges %d->%d", len(srcVerts), len(outVerts), len(srcEdges), len(outEdges))
+			}
+			for v := range srcVerts {
+				if _, ok := outVerts[v]; !ok {
+					t.Fatalf("open-border vertex %v missing or moved", v)
+				}
+			}
+			for e := range srcEdges {
+				if _, ok := outEdges[e]; !ok {
+					t.Fatalf("open-border edge %v missing or split", e)
+				}
+			}
+
+			for _, w := range workerCounts[1:] {
+				got, err := simplifyCoreWithWorkers(in, tc.opts, w)
+				if err != nil {
+					t.Fatalf("workers=%d: %v", w, err)
+				}
+				assertSimplifyOutputsEqual(t, tc.name, ref, got)
+			}
+		})
+	}
+
+	t.Run("gomaxprocs_end_to_end", func(t *testing.T) {
+		prev := runtime.GOMAXPROCS(0)
+		defer runtime.GOMAXPROCS(prev)
+
+		opts := SimplifyOptions{Ratio: 0.15, LockBorder: true}
+		runtime.GOMAXPROCS(1)
+		ref, err := SimplifyMesh(plane, opts)
+		if err != nil {
+			t.Fatalf("GOMAXPROCS=1: %v", err)
+		}
+		refV := ref.AppendVertexData(nil)
+		refI := ref.AppendIndexData(nil)
+
+		for _, w := range []int{2, 4} {
+			runtime.GOMAXPROCS(w)
+			got, err := SimplifyMesh(plane, opts)
+			if err != nil {
+				t.Fatalf("GOMAXPROCS=%d: %v", w, err)
+			}
+			if !bytes.Equal(refV, got.AppendVertexData(nil)) || !bytes.Equal(refI, got.AppendIndexData(nil)) {
+				t.Fatalf("GOMAXPROCS=%d output differs from GOMAXPROCS=1", w)
+			}
+		}
+	})
+}
