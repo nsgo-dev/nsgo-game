@@ -211,7 +211,8 @@ func TestMeshOpsPreserveExtraColorsAndMAT4(t *testing.T) {
 	}
 	foundMid := false
 	for i, p := range sliced.Positions {
-		if !(math.Abs(float64(p.Y-1)) >= 1e-5) {
+		// Not negated: this selects cut vertices, and a NaN position must not count as one.
+		if math.Abs(float64(p.Y-1)) < 1e-5 {
 			foundMid = true
 			if !(math.Abs(float64(sliced.ExtraColors[0][i].Y-0.5)) <= 1e-5) {
 				t.Fatalf("SliceMesh cut vertex %d ExtraColors = %v, want Y=0.5", i, sliced.ExtraColors[0][i])
