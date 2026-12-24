@@ -262,3 +262,43 @@ func ExampleDocument_PhysicsRigidBodies() {
 	// Door: mass=20 shape=box
 	// hinge about axis 1 from 0.00 to 1.92 rad
 }
+
+// glbFile frames glTF JSON as a binary glTF (.glb) file without a BIN chunk.
+func glbFile(jsonText string) []byte {
+	for len(jsonText)%4 != 0 {
+		jsonText += " "
+	}
+	b := binary.LittleEndian.AppendUint32(nil, 0x46546C67) // "glTF"
+	b = binary.LittleEndian.AppendUint32(b, 2)
+	b = binary.LittleEndian.AppendUint32(b, uint32(12+8+len(jsonText)))
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(jsonText)))
+	b = binary.LittleEndian.AppendUint32(b, 0x4E4F534A) // "JSON"
+	return append(b, jsonText...)
+}
+
+// SetPhysicsRigidBodies writes physics into a GLB and leaves the rest of the file as it was: here a dynamic 20 kg box collider on node 0.
+func ExampleSetPhysicsRigidBodies() {
+	in := glbFile(`{"asset": {"version": "2.0"}, "nodes": [{"name": "Crate"}]}`)
+	out, err := gltf.SetPhysicsRigidBodies(in, &gltf.PhysicsRigidBodies{
+		Shapes: []gltf.ImplicitShape{{Type: gltf.ImplicitBox, Size: math3d.Vec3One()}},
+		Nodes: []gltf.NodePhysics{{
+			Node:     0,
+			Motion:   &gltf.PhysicsMotion{Mass: 20, HasMass: true, GravityFactor: 1},
+			Collider: &gltf.PhysicsCollider{Geometry: gltf.PhysicsGeometry{Shape: 0, Mesh: -1, Node: -1}, PhysicsMaterial: -1, CollisionFilter: -1},
+		}},
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	doc, err := gltf.Load(out, nil)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(doc.ExtensionsUsed)
+	fmt.Println(string(doc.Nodes[0].Extensions[gltf.ExtPhysicsRigidBodies]))
+	// Output:
+	// [KHR_physics_rigid_bodies KHR_implicit_shapes]
+	// {"motion":{"mass":20},"collider":{"geometry":{"shape":0}}}
+}
