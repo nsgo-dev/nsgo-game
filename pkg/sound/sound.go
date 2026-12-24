@@ -435,9 +435,7 @@ func (m *Mixer) gain(group string) float32 {
 // apply sets the effects and the music playing to the volumes and updates pan and spatial mode where supported.
 func (m *Mixer) apply() {
 	mono := m.Mono()
-	// Workaround for https://github.com/nsgo-dev/nsgo/issues/5234: nsgo/audio exposes
-	// audio.SetMonoOutput without a public getter, so Mixer tracks mono state (SetMono +
-	// core.Env.MonoAudio) and pushes transitions to audio.SetMonoOutput here.
+	// The mixer pushes only its own transitions to audio.SetMonoOutput (monoOutputSent records whether the output's mono is the mixer's), so it never turns off a mono output the app set itself; audio.MonoOutput cannot tell whose it is.
 	if m.cx != nil && (mono || m.monoOutputSent) && mono != m.monoOutputSent {
 		audio.SetMonoOutput(m.cx, mono)
 		m.monoOutputSent = mono
