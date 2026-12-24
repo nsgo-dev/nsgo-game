@@ -134,7 +134,9 @@ func TestPredictionInputAckHandshakeUnder80msRTT20msJitter5PctLoss(t *testing.T)
 
 		hub.Advance(stepDur)
 		if cli.Poll() > 0 {
-			if err := cli.LastReconcileError(); err > maxSteadyReconcileErr {
+			if err := cli.LastReconcileError(); math.IsNaN(float64(err)) {
+				t.Fatalf("tick %d: LastReconcileError = NaN", tick)
+			} else if err > maxSteadyReconcileErr {
 				maxSteadyReconcileErr = err
 			}
 		}

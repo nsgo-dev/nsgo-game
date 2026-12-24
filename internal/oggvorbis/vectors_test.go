@@ -73,7 +73,11 @@ func checkVectors(t *testing.T, dir string, wantBlockSizes bool) {
 			}
 			worst, at := 0.0, 0
 			for i := range got {
-				if d := math.Abs(float64(got[i] - ref[i])); d > worst {
+				d := math.Abs(float64(got[i] - ref[i]))
+				if math.IsNaN(d) {
+					t.Fatalf("sample %d (frame %d) is NaN: got %v, libvorbis %v", i, i/ch, got[i], ref[i])
+				}
+				if d > worst {
 					worst, at = d, i
 				}
 			}

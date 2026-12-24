@@ -202,8 +202,12 @@ func TestWorldMirrorECSPrediction2DAnd3DUnder80msRTT20msJitter5PctLoss(t *testin
 		if err := mirror.Poll(); err != nil {
 			t.Fatal(err)
 		}
-		if mirror.Applied() > 0 && mirror.LastReconcileError() > maxSteadyErr {
-			maxSteadyErr = mirror.LastReconcileError()
+		if mirror.Applied() > 0 {
+			if e := mirror.LastReconcileError(); math.IsNaN(float64(e)) {
+				t.Fatalf("tick %d: LastReconcileError = NaN", tick)
+			} else if e > maxSteadyErr {
+				maxSteadyErr = e
+			}
 		}
 		// Interpolating at a past tick must NOT overwrite the locally predicted hero!
 		mirror.Interpolate(float64(tick) - 4)

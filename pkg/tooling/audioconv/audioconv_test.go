@@ -252,7 +252,7 @@ func TestResampleAndConvertChannels(t *testing.T) {
 		var maxErr float64
 		for i := 40; i < dst.Frames()-40; i++ {
 			want := 0.75 * math.Sin(2*math.Pi*440*float64(i)/22050.0)
-			if e := math.Abs(dst.Samples[i] - want); e > maxErr {
+			if e := math.Abs(dst.Samples[i] - want); math.IsNaN(e) || e > maxErr {
 				maxErr = e
 			}
 		}
