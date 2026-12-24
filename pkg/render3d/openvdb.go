@@ -570,12 +570,20 @@ func (g *OpenVDBGrid) Stats() OpenVDBGridStats {
 
 // --- Densification & GPU Upload Helpers ---
 
-func (g *OpenVDBGrid) resolveBounds(bounds *OpenVDBBounds) (OpenVDBBounds, int, int, int, error) {
+// noTreeErr reports why g has no voxels to densify, naming the grid's type when the reader kept the grid without decoding it.
+func (g *OpenVDBGrid) noTreeErr() error {
 	if g != nil && g.tree == nil && g.GridType != "" {
-		return OpenVDBBounds{Empty: true}, 0, 0, 0, fmt.Errorf("%w: grid %q has unsupported type %q", ErrInvalidOpenVDB, g.Name, g.GridType)
+		return fmt.Errorf("%w: grid %q has unsupported type %q", ErrInvalidOpenVDB, g.Name, g.GridType)
 	}
 	if g == nil || g.tree == nil {
-		return OpenVDBBounds{Empty: true}, 0, 0, 0, fmt.Errorf("%w: nil grid", ErrInvalidOpenVDB)
+		return fmt.Errorf("%w: nil grid", ErrInvalidOpenVDB)
+	}
+	return nil
+}
+
+func (g *OpenVDBGrid) resolveBounds(bounds *OpenVDBBounds) (OpenVDBBounds, int, int, int, error) {
+	if err := g.noTreeErr(); err != nil {
+		return OpenVDBBounds{Empty: true}, 0, 0, 0, err
 	}
 	b := g.tree.bounds
 	if bounds != nil {
@@ -815,8 +823,8 @@ type OpenVDBDensifyOptions struct {
 // DensifyTexture3DDesc densifies g into a validated [Texture3DDesc] ready for
 // [UploadTexture3D].
 func (g *OpenVDBGrid) DensifyTexture3DDesc(opts OpenVDBDensifyOptions) (Texture3DDesc, error) {
-	if g == nil || g.tree == nil {
-		return Texture3DDesc{}, fmt.Errorf("%w: nil grid", ErrInvalidOpenVDB)
+	if err := g.noTreeErr(); err != nil {
+		return Texture3DDesc{}, err
 	}
 	format := opts.Format
 	if format == gpu.FormatUndefined {
