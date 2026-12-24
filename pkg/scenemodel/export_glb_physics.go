@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-game/internal/khrphysics"
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
@@ -17,136 +18,27 @@ import (
 // defaultMotorDriveDamping is written on velocity-only KHR_physics_rigid_bodies drives derived from sceneformat motors, which specify velocityTarget and maxForce without a damping field; in KHR_physics_rigid_bodies a zero damping exerts zero force.
 const defaultMotorDriveDamping float32 = 1
 
-type exportGLTFImplicitShapes struct {
-	Shapes []exportGLTFImplicitShape `json:"shapes"`
-}
-
-type exportGLTFImplicitShape struct {
-	Name     string                      `json:"name,omitempty"`
-	Type     gltf.ImplicitShapeType      `json:"type"`
-	Sphere   *exportGLTFImplicitSphere   `json:"sphere,omitempty"`
-	Box      *exportGLTFImplicitBox      `json:"box,omitempty"`
-	Capsule  *exportGLTFImplicitCapsule  `json:"capsule,omitempty"`
-	Cylinder *exportGLTFImplicitCylinder `json:"cylinder,omitempty"`
-	Plane    *exportGLTFImplicitPlane    `json:"plane,omitempty"`
-}
-
-type exportGLTFImplicitSphere struct {
-	Radius float32 `json:"radius"`
-}
-
-type exportGLTFImplicitBox struct {
-	Size [3]float32 `json:"size"`
-}
-
-type exportGLTFImplicitCapsule struct {
-	Height       float32 `json:"height"`
-	RadiusTop    float32 `json:"radiusTop"`
-	RadiusBottom float32 `json:"radiusBottom"`
-}
-
-type exportGLTFImplicitCylinder struct {
-	Height       float32 `json:"height"`
-	RadiusTop    float32 `json:"radiusTop"`
-	RadiusBottom float32 `json:"radiusBottom"`
-}
-
-type exportGLTFImplicitPlane struct {
-	SizeX       float32 `json:"sizeX,omitempty"`
-	SizeZ       float32 `json:"sizeZ,omitempty"`
-	DoubleSided bool    `json:"doubleSided,omitempty"`
-}
-
-type exportGLTFPhysicsRoot struct {
-	PhysicsMaterials []exportGLTFPhysicsMaterial `json:"physicsMaterials,omitempty"`
-	CollisionFilters []exportGLTFPhysicsFilter   `json:"collisionFilters,omitempty"`
-	PhysicsJoints    []exportGLTFPhysicsJoint    `json:"physicsJoints,omitempty"`
-}
-
-type exportGLTFPhysicsMaterial struct {
-	Name               string              `json:"name,omitempty"`
-	StaticFriction     *float32            `json:"staticFriction,omitempty"`
-	DynamicFriction    *float32            `json:"dynamicFriction,omitempty"`
-	Restitution        *float32            `json:"restitution,omitempty"`
-	FrictionCombine    gltf.PhysicsCombine `json:"frictionCombine,omitempty"`
-	RestitutionCombine gltf.PhysicsCombine `json:"restitutionCombine,omitempty"`
-}
-
-type exportGLTFPhysicsFilter struct {
-	Name                  string   `json:"name,omitempty"`
-	CollisionSystems      []string `json:"collisionSystems,omitempty"`
-	CollideWithSystems    []string `json:"collideWithSystems,omitempty"`
-	NotCollideWithSystems []string `json:"notCollideWithSystems,omitempty"`
-}
-
-type exportGLTFPhysicsJoint struct {
-	Name   string                   `json:"name,omitempty"`
-	Limits []exportGLTFPhysicsLimit `json:"limits,omitempty"`
-	Drives []exportGLTFPhysicsDrive `json:"drives,omitempty"`
-}
-
-type exportGLTFPhysicsLimit struct {
-	LinearAxes  []int    `json:"linearAxes,omitempty"`
-	AngularAxes []int    `json:"angularAxes,omitempty"`
-	Min         *float32 `json:"min,omitempty"`
-	Max         *float32 `json:"max,omitempty"`
-	Stiffness   *float32 `json:"stiffness,omitempty"`
-	Damping     *float32 `json:"damping,omitempty"`
-}
-
-type exportGLTFPhysicsDrive struct {
-	Type           gltf.PhysicsDriveType `json:"type"`
-	Mode           gltf.PhysicsDriveMode `json:"mode"`
-	Axis           int                   `json:"axis"`
-	MaxForce       *float32              `json:"maxForce,omitempty"`
-	PositionTarget *float32              `json:"positionTarget,omitempty"`
-	VelocityTarget *float32              `json:"velocityTarget,omitempty"`
-	Stiffness      *float32              `json:"stiffness,omitempty"`
-	Damping        *float32              `json:"damping,omitempty"`
-}
-
-type exportGLTFNodePhysics struct {
-	Motion   *exportGLTFPhysicsMotion    `json:"motion,omitempty"`
-	Collider *exportGLTFPhysicsCollider  `json:"collider,omitempty"`
-	Trigger  *exportGLTFPhysicsTrigger   `json:"trigger,omitempty"`
-	Joint    *exportGLTFPhysicsNodeJoint `json:"joint,omitempty"`
-}
-
-type exportGLTFPhysicsMotion struct {
-	IsKinematic        bool        `json:"isKinematic,omitempty"`
-	Mass               *float32    `json:"mass,omitempty"`
-	CenterOfMass       *[3]float32 `json:"centerOfMass,omitempty"`
-	InertiaDiagonal    *[3]float32 `json:"inertiaDiagonal,omitempty"`
-	InertiaOrientation *[4]float32 `json:"inertiaOrientation,omitempty"`
-	LinearVelocity     *[3]float32 `json:"linearVelocity,omitempty"`
-	AngularVelocity    *[3]float32 `json:"angularVelocity,omitempty"`
-	GravityFactor      *float32    `json:"gravityFactor,omitempty"`
-}
-
-type exportGLTFPhysicsGeometry struct {
-	Shape      *int `json:"shape,omitempty"`
-	Mesh       *int `json:"mesh,omitempty"`
-	Node       *int `json:"node,omitempty"`
-	ConvexHull bool `json:"convexHull,omitempty"`
-}
-
-type exportGLTFPhysicsCollider struct {
-	Geometry        exportGLTFPhysicsGeometry `json:"geometry"`
-	PhysicsMaterial *int                      `json:"physicsMaterial,omitempty"`
-	CollisionFilter *int                      `json:"collisionFilter,omitempty"`
-}
-
-type exportGLTFPhysicsTrigger struct {
-	Geometry        *exportGLTFPhysicsGeometry `json:"geometry,omitempty"`
-	Nodes           []int                      `json:"nodes,omitempty"`
-	CollisionFilter *int                       `json:"collisionFilter,omitempty"`
-}
-
-type exportGLTFPhysicsNodeJoint struct {
-	ConnectedNode   int  `json:"connectedNode"`
-	Joint           int  `json:"joint"`
-	EnableCollision bool `json:"enableCollision,omitempty"`
-}
+// The KHR_physics_rigid_bodies and KHR_implicit_shapes JSON types are shared with gltf.SetPhysicsRigidBodies.
+type (
+	exportGLTFImplicitShapes   = khrphysics.ImplicitShapes
+	exportGLTFImplicitShape    = khrphysics.ImplicitShape
+	exportGLTFImplicitSphere   = khrphysics.Sphere
+	exportGLTFImplicitBox      = khrphysics.Box
+	exportGLTFImplicitCapsule  = khrphysics.Capsule
+	exportGLTFImplicitCylinder = khrphysics.Cylinder
+	exportGLTFPhysicsRoot      = khrphysics.Root
+	exportGLTFPhysicsMaterial  = khrphysics.Material
+	exportGLTFPhysicsFilter    = khrphysics.Filter
+	exportGLTFPhysicsJoint     = khrphysics.Joint
+	exportGLTFPhysicsLimit     = khrphysics.Limit
+	exportGLTFPhysicsDrive     = khrphysics.Drive
+	exportGLTFNodePhysics      = khrphysics.Node
+	exportGLTFPhysicsMotion    = khrphysics.Motion
+	exportGLTFPhysicsGeometry  = khrphysics.Geometry
+	exportGLTFPhysicsCollider  = khrphysics.Collider
+	exportGLTFPhysicsTrigger   = khrphysics.Trigger
+	exportGLTFPhysicsNodeJoint = khrphysics.NodeJoint
+)
 
 type exportPhysicsGeomPart struct {
 	geom  exportGLTFPhysicsGeometry
@@ -692,8 +584,8 @@ func (e *glbExporter) buildPhysicsMaterial(objID string, bodyResolved, rawBodyMa
 		StaticFriction:     &staticFriction,
 		DynamicFriction:    &friction,
 		Restitution:        &restitution,
-		FrictionCombine:    frictionCombine,
-		RestitutionCombine: restitutionCombine,
+		FrictionCombine:    string(frictionCombine),
+		RestitutionCombine: string(restitutionCombine),
 	}, nil
 }
 
@@ -884,7 +776,7 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 			return nil, fmt.Errorf("scenemodel: object %q box collider dimensions must be finite and positive", o.ID)
 		}
 		idx := pe.addShape(exportGLTFImplicitShape{
-			Type: gltf.ImplicitBox,
+			Type: string(gltf.ImplicitBox),
 			Box:  &exportGLTFImplicitBox{Size: [3]float32{w, h, d}},
 		})
 		return single(exportGLTFPhysicsGeometry{Shape: &idx}, 0), nil
@@ -895,7 +787,7 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 			return nil, fmt.Errorf("scenemodel: object %q sphere collider radius must be finite and positive", o.ID)
 		}
 		idx := pe.addShape(exportGLTFImplicitShape{
-			Type:   gltf.ImplicitSphere,
+			Type:   string(gltf.ImplicitSphere),
 			Sphere: &exportGLTFImplicitSphere{Radius: r},
 		})
 		return single(exportGLTFPhysicsGeometry{Shape: &idx}, 0), nil
@@ -910,13 +802,13 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 		if segH <= 0 {
 			// Degenerate capsule where caps overlap reduces to a sphere.
 			idx := pe.addShape(exportGLTFImplicitShape{
-				Type:   gltf.ImplicitSphere,
+				Type:   string(gltf.ImplicitSphere),
 				Sphere: &exportGLTFImplicitSphere{Radius: r},
 			})
 			return single(exportGLTFPhysicsGeometry{Shape: &idx}, 0), nil
 		}
 		idx := pe.addShape(exportGLTFImplicitShape{
-			Type: gltf.ImplicitCapsule,
+			Type: string(gltf.ImplicitCapsule),
 			Capsule: &exportGLTFImplicitCapsule{
 				Height:       segH,
 				RadiusTop:    r,
@@ -935,7 +827,7 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 		}
 		if totalH <= 2*maxR {
 			idx := pe.addShape(exportGLTFImplicitShape{
-				Type:   gltf.ImplicitSphere,
+				Type:   string(gltf.ImplicitSphere),
 				Sphere: &exportGLTFImplicitSphere{Radius: maxR},
 			})
 			return single(exportGLTFPhysicsGeometry{Shape: &idx}, 0), nil
@@ -943,7 +835,7 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 		segH := cleanFloat32(totalH - rBot - rTop)
 		midShiftY := cleanFloat32((rBot - rTop) * 0.5)
 		idx := pe.addShape(exportGLTFImplicitShape{
-			Type: gltf.ImplicitCapsule,
+			Type: string(gltf.ImplicitCapsule),
 			Capsule: &exportGLTFImplicitCapsule{
 				Height:       segH,
 				RadiusTop:    rTop,
@@ -959,7 +851,7 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 			return nil, fmt.Errorf("scenemodel: object %q cylinder collider radius and height must be finite and positive", o.ID)
 		}
 		idx := pe.addShape(exportGLTFImplicitShape{
-			Type: gltf.ImplicitCylinder,
+			Type: string(gltf.ImplicitCylinder),
 			Cylinder: &exportGLTFImplicitCylinder{
 				Height:       h,
 				RadiusTop:    r,
@@ -976,7 +868,7 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 			return nil, fmt.Errorf("scenemodel: object %q taperedCylinder collider radius and height must be finite and positive", o.ID)
 		}
 		idx := pe.addShape(exportGLTFImplicitShape{
-			Type: gltf.ImplicitCylinder,
+			Type: string(gltf.ImplicitCylinder),
 			Cylinder: &exportGLTFImplicitCylinder{
 				Height:       h,
 				RadiusTop:    rTop,
@@ -992,7 +884,7 @@ func (e *glbExporter) buildPhysicsGeometry(pe *glbPhysicsExporter, o *sceneforma
 			return nil, fmt.Errorf("scenemodel: object %q cone collider radius and height must be finite and positive", o.ID)
 		}
 		idx := pe.addShape(exportGLTFImplicitShape{
-			Type: gltf.ImplicitCylinder,
+			Type: string(gltf.ImplicitCylinder),
 			Cylinder: &exportGLTFImplicitCylinder{
 				Height:       h,
 				RadiusTop:    0,
@@ -1399,8 +1291,8 @@ func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneforma
 		hasPosDrive := driveStiff > 0 || driveDamp > 0
 		if hasPosDrive {
 			d := exportGLTFPhysicsDrive{
-				Type:           dType,
-				Mode:           gltf.PhysicsDriveForce,
+				Type:           string(dType),
+				Mode:           string(gltf.PhysicsDriveForce),
 				Axis:           axis,
 				PositionTarget: &driveTarget,
 				Stiffness:      &driveStiff,
@@ -1420,8 +1312,8 @@ func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneforma
 			motorVel := cleanFloat32(float32(resolved["motorTargetVel"].(float64)))
 			damp := defaultMotorDriveDamping
 			d := exportGLTFPhysicsDrive{
-				Type:           dType,
-				Mode:           gltf.PhysicsDriveForce,
+				Type:           string(dType),
+				Mode:           string(gltf.PhysicsDriveForce),
 				Axis:           axis,
 				VelocityTarget: &motorVel,
 				Damping:        &damp,
@@ -1548,8 +1440,8 @@ func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneforma
 				pt := cleanFloat32(targetAngles[axis])
 				s, d := driveStiff, driveDamp
 				dr := exportGLTFPhysicsDrive{
-					Type:           gltf.PhysicsDriveAngular,
-					Mode:           gltf.PhysicsDriveForce,
+					Type:           string(gltf.PhysicsDriveAngular),
+					Mode:           string(gltf.PhysicsDriveForce),
 					Axis:           axis,
 					PositionTarget: &pt,
 					Stiffness:      &s,
@@ -1578,8 +1470,8 @@ func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneforma
 					damp := defaultMotorDriveDamping
 					mf := motorMax
 					drives = append(drives, exportGLTFPhysicsDrive{
-						Type:           gltf.PhysicsDriveAngular,
-						Mode:           gltf.PhysicsDriveForce,
+						Type:           string(gltf.PhysicsDriveAngular),
+						Mode:           string(gltf.PhysicsDriveForce),
 						Axis:           axis,
 						VelocityTarget: &vt,
 						Damping:        &damp,
@@ -1628,8 +1520,8 @@ func (e *glbExporter) exportJointPhysics(pe *glbPhysicsExporter, reg *sceneforma
 					}
 					damp := cleanFloat32(float32(ax.Damping))
 					dr := exportGLTFPhysicsDrive{
-						Type: dType,
-						Mode: gltf.PhysicsDriveForce,
+						Type: string(dType),
+						Mode: string(gltf.PhysicsDriveForce),
 						Axis: i,
 					}
 					if ax.Drive == "position" {
