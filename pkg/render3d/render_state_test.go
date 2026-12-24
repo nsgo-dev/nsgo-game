@@ -1495,3 +1495,115 @@ func TestScalableSkinnedAndHookedPBRHonorNoFog(t *testing.T) {
 		}
 	})
 }
+
+// TestHookedPBRNoToneMapFlatShadingAndDithering draws through hooked PBR materials and checks Material.NoToneMap (an ACES material then matches a ToneMapNone one), Material.FlatShading (uniform shading across a quad with diverging vertex normals) and Material.Dithering (some pixels move by one 8-bit level, none by more).
+func TestHookedPBRNoToneMapFlatShadingAndDithering(t *testing.T) {
+	const w, h = 64, 64
+	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatUndefined, gpu.FormatDepth32Float, 1)
+	defer sr.Close()
+	dev := sr.Device()
+	sc := core.NewRoot(core.RootOptions{})
+	defer sc.Dispose()
+
+	camBuf, err := render3d.NewCameraBuffer(sc, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	camBuf.Write(orthoTestCamera())
+	quad, err := render3d.UploadMesh(sc, dev, divergingNormalQuad(), render3d.MeshUpload{})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	newHooked := func(tm render3d.ToneMapOperator) *render3d.HookedPBRMaterial {
+		mat, err := render3d.DefaultMaterial().WithHooks(sc, dev, nil, render3d.PBRShaderHooks{}, render3d.HookedPBRMaterialOptions{
+			CameraLayout: camBuf.Layout(),
+			ToneMap:      tm,
+			DepthFormat:  gpu.FormatDepth32Float,
+		})
+		if err != nil {
+			t.Fatalf("WithHooks(%v): %v", tm, err)
+		}
+		return mat
+	}
+	aces, none := newHooked(render3d.ToneMapACES), newHooked(render3d.ToneMapNone)
+	render := func(hm *render3d.HookedPBRMaterial, m render3d.Material) []color.RGBA {
+		if err := hm.SetMaterial(m); err != nil {
+			t.Fatalf("SetMaterial: %v", err)
+		}
+		hm.BeginFrame()
+		hm.SetModelMatrix(math3d.Mat4Identity())
+		if err := hm.Sync(dev); err != nil {
+			t.Fatalf("Sync: %v", err)
+		}
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		hm.Draw(pass, quad)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		return imagePixels(sr.Image())
+	}
+	at := func(px []color.RGBA, x, y int) color.RGBA { return px[y*w+x] }
+	near := func(a, b color.RGBA, tol uint8) bool {
+		return absDiffU8(a.R, b.R) <= tol && absDiffU8(a.G, b.G) <= tol && absDiffU8(a.B, b.B) <= tol
+	}
+
+	// NoToneMap: a bright emissive surface tone-maps below white under ACES, and with NoToneMap encodes exactly like the ToneMapNone material.
+	bright := render3d.DefaultMaterial()
+	bright.BaseColorFactor = [4]float32{0, 0, 0, 1}
+	bright.EmissiveFactor = [3]float32{0.6, 0.3, 0.1}
+	acesPx := at(render(aces, bright), w/2, h/2)
+	nonePx := at(render(none, bright), w/2, h/2)
+	if near(acesPx, nonePx, 3) {
+		t.Fatalf("ACES pixel %v matches ToneMapNone %v, so the test cannot tell tone mapping apart", acesPx, nonePx)
+	}
+	noTone := bright
+	noTone.NoToneMap = true
+	if got := at(render(aces, noTone), w/2, h/2); !near(got, nonePx, 1) {
+		t.Errorf("ACES material with NoToneMap = %v, want the ToneMapNone pixel %v", got, nonePx)
+	}
+
+	// FlatShading: the diverging vertex normals vary the standalone key light across the quad unless the face normal replaces them.
+	lit := render3d.DefaultMaterial()
+	lit.BaseColorFactor = [4]float32{1, 1, 1, 1}
+	lit.MetallicFactor = 0
+	lit.RoughnessFactor = 1
+	smooth := render(none, lit)
+	if l, r := at(smooth, w/4, h/2), at(smooth, 3*w/4, h/2); near(l, r, 10) {
+		t.Errorf("hooked smooth shading should vary across the quad: left=%v right=%v", l, r)
+	}
+	flat := lit
+	flat.FlatShading = true
+	flatImg := render(none, flat)
+	if l, r := at(flatImg, w/4, h/2), at(flatImg, 3*w/4, h/2); !near(l, r, 3) {
+		t.Errorf("hooked FlatShading should be uniform across the planar quad: left=%v right=%v", l, r)
+	}
+
+	// Dithering: a dark emissive gray sits between two 8-bit levels.
+	dark := render3d.DefaultMaterial()
+	dark.BaseColorFactor = [4]float32{0, 0, 0, 1}
+	dark.EmissiveFactor = [3]float32{0.05, 0.05, 0.05}
+	plain := render(none, dark)
+	dithered := dark
+	dithered.Dithering = true
+	ditherImg := render(none, dithered)
+	changed := 0
+	for i := range ditherImg {
+		if ditherImg[i] != plain[i] {
+			changed++
+		}
+		if !near(ditherImg[i], plain[i], 1) {
+			t.Fatalf("hooked Dithering moved pixel %d from %v to %v, more than one 8-bit level", i, plain[i], ditherImg[i])
+		}
+	}
+	if changed == 0 {
+		t.Errorf("hooked Dithering left every pixel unchanged")
+	}
+}

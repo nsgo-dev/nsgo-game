@@ -123,3 +123,65 @@ func TestLitPBRModulesHonorNoFog(t *testing.T) {
 		}
 	}
 }
+
+// TestHookedPBRHonorsRenderStateFlags compiles hooked PBR in every output mode and several lighting, shadow, fog and IBL setups, and checks that each reads the Material flags the way MaterialWGSL does: FlatShading flattens the geometric normal, NoToneMap skips the ToneMap operator, and Dithering applies only where the shader itself encodes 8-bit sRGB.
+func TestHookedPBRHonorsRenderStateFlags(t *testing.T) {
+	const (
+		flat     = "if ((_r3d_pbr.visibility.z & 8u) != 0u) {\n_r3d_geom_n = r3d_flat_normal(_r3d_geom_n, _r3d_dp1, _r3d_dp2);\n}\n"
+		dither   = "if ((_r3d_pbr.visibility.z & 16u) != 0u) {\n_r3d_final_rgb = r3d_dither_8bit(_r3d_final_rgb, frag_coord.xy);\n}\n"
+		noToneOn = "if ((_r3d_pbr.visibility.z & 4u) == 0u) {\n_r3d_mapped = _r3d_hook_tonemap_"
+	)
+	setups := map[string]HookedPBRCompileOptions{
+		"standalone":           {},
+		"light rig and shadow": {UseLightRig: true, UseShadowMap: true},
+		"inline fog and IBL":   {UseLightRig: true, InlineFog: true, InlineIBL: true},
+		"fog buffer":           {UseLightRig: true, UseFogBuffer: true},
+		"clustered and probes": {UseLightRig: true, ClusteredLights: true, UseProbeIBL: true},
+		"vertex colors and AO": {VertexColors: true, EnableSSAO: true},
+	}
+	outputs := map[string]HookedPBRCompileOptions{
+		"srgb":                {},
+		"aces":                {ToneMap: ToneMapACES},
+		"reinhard":            {ToneMap: ToneMapReinhard},
+		"aces hardware srgb":  {ToneMap: ToneMapACES, SkipSRGBEncode: true},
+		"hardware srgb":       {SkipSRGBEncode: true},
+		"linear":              {LinearOutput: true},
+		"linear despite aces": {LinearOutput: true, ToneMap: ToneMapACES},
+	}
+	for sname, setup := range setups {
+		for oname, out := range outputs {
+			opts := setup
+			opts.ToneMap, opts.SkipSRGBEncode, opts.LinearOutput = out.ToneMap, out.SkipSRGBEncode, out.LinearOutput
+			name := sname + ", " + oname
+			c, err := CompileHookedPBRShaders(PBRShaderHooks{}, opts)
+			if err != nil {
+				t.Errorf("CompileHookedPBRShaders(%s): %v", name, err)
+				continue
+			}
+			if _, err := gpu.CompileWGSL(c.WGSL); err != nil {
+				t.Errorf("CompileWGSL(%s): %v", name, err)
+			}
+			if strings.Count(c.WGSL, flat) != 1 {
+				t.Errorf("hooked PBR (%s) ignores FlatShading", name)
+			}
+			tonemapped := !opts.LinearOutput && opts.ToneMap != ToneMapNone
+			if got := strings.Count(c.WGSL, noToneOn); got != btoi(tonemapped) {
+				t.Errorf("hooked PBR (%s) guards %d ToneMap calls with NoToneMap, want %d", name, got, btoi(tonemapped))
+			}
+			if tonemapped && strings.Count(c.WGSL, "_r3d_hook_tonemap_aces(_r3d_lit)")+strings.Count(c.WGSL, "_r3d_hook_tonemap_reinhard(_r3d_lit)") != 1 {
+				t.Errorf("hooked PBR (%s) calls its ToneMap operator outside the NoToneMap guard", name)
+			}
+			encodes := !opts.LinearOutput && !opts.SkipSRGBEncode
+			if got := strings.Count(c.WGSL, dither); got != btoi(encodes) {
+				t.Errorf("hooked PBR (%s) applies Dithering %d times, want %d", name, got, btoi(encodes))
+			}
+		}
+	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
