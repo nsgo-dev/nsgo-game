@@ -27,6 +27,14 @@ func modFS(files map[string]string) fstest.MapFS {
 	return m
 }
 
+// generousLimits returns DefaultModLimits with wall-clock budgets far above what any test does, for tests that assert dispatch behavior rather than timing. A re-entrant call runs under the outermost slice's deadline, so under the default 10 ms Call budget a loaded machine can cut off a nested emit chain and change the counts they assert. The budgets stay finite so a runaway regression still fails instead of hanging.
+func generousLimits() *tsx.Limits {
+	l := modding.DefaultModLimits
+	l.Call = 5 * time.Second
+	l.CallTotal = 30 * time.Second
+	return &l
+}
+
 func TestDiscoverAndDependencyOrdering(t *testing.T) {
 	fsys := modFS(map[string]string{
 		"addon/mod.yaml": `manifestVersion: 1
@@ -77,6 +85,8 @@ onEvent("addon:tick", () => {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		mgr = modding.NewManager(cx, modding.ManagerOptions{
 			GameVersion: "0.2.0",
+			// addon's onStep slice runs base's onEvent handler through emit.
+			Limits: generousLimits(),
 			Bridge: modding.GameBridge{
 				OnLog: func(e modding.LogEntry) {
 					if strings.HasSuffix(e.Message, "loaded") {
@@ -945,7 +955,8 @@ export function trySpawn() {
 		return core.Show{
 			When: shown.Get,
 			Then: func(cx *core.Scope) core.Node {
-				mgr = modding.NewManager(cx, modding.ManagerOptions{})
+				// The whole 16-deep emit chain runs in one slice.
+				mgr = modding.NewManager(cx, modding.ManagerOptions{Limits: generousLimits()})
 				if _, err := mgr.DiscoverFS(fsys); err != nil {
 					t.Fatalf("DiscoverFS: %v", err)
 				}
