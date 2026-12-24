@@ -18,6 +18,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/sprite"
 `LoadAtlas(img, data)` 读取以下工具导出的 JSON：
 
 - **TexturePacker**：“JSON (Hash)” 和 “JSON (Array)”
+- **free-tex-packer** 以及其他写出 Pixi.js 所读 JSON hash 的工具：帧没有 `pivot` 时，用它的 `anchor` 作为轴心
 - **Aseprite**：`json-hash` 和 `json-array`（开启 frame tags 导出后会自动填充 `Animations`）
 
 把打包好的 PNG 放到 `resources/` 下供 NSGo 以 `"asset:..."` 加载，用 `//go:embed` 将 JSON 直接嵌入二进制：

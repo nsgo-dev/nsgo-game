@@ -18,6 +18,7 @@ An `Atlas` pairs one packed image (`Image`) with its named frames (`Frames`) and
 `LoadAtlas(img, data)` reads the JSON exported by:
 
 - **TexturePacker**: "JSON (Hash)" and "JSON (Array)"
+- **free-tex-packer** and other tools that write the JSON hash Pixi.js reads: a frame's `anchor` counts as its `pivot` when it has none
 - **Aseprite**: `json-hash` and `json-array` (with frame tags enabled to populate `Animations`)
 
 Put the packed PNG in `resources/` so NSGo packages it as `"asset:..."`, and embed the JSON with `//go:embed`:

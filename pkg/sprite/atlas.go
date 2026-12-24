@@ -2,6 +2,7 @@ package sprite
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -258,7 +259,7 @@ func (m *FrameMesh) clip(x0, y0, x1, y1 float64) *FrameMesh {
 
 // LoadAtlas reads the JSON atlas data that TexturePacker ("JSON (Hash)" and "JSON (Array)") or Aseprite (json-hash and json-array) exports for img, the image it packed.
 //
-// Its rectangles are in the image's pixels, which it divides by the export's meta.scale, so img measures its points as a 1x image does. TexturePacker's per-frame pivot becomes the frame's PivotX and PivotY, in points of the untrimmed picture, and a frame's flipX and flipY become its FlipX and FlipY. A frame the packer rotated, which TexturePacker stores turned a quarter turn clockwise, becomes a Rotated frame, and the vertices, verticesUV and triangles of TexturePacker's Polygon algorithm become its Mesh. Aseprite's frame tags become Animations, each frame for the duration the export gives it, in the tag's direction, looping unless the tag has a repeat count; nine-slice entries in meta.slices become Slices. It refuses a frame's collision shape that CheckShape refuses, such as a concave polygon or one of more than MaxShapeVertices vertices, naming the frame and the shape's index.
+// Its rectangles are in the image's pixels, which it divides by the export's meta.scale, so img measures its points as a 1x image does. TexturePacker's per-frame pivot, or the anchor free-tex-packer and Pixi.js write in its place, becomes the frame's PivotX and PivotY, in points of the untrimmed picture, and a frame's flipX and flipY become its FlipX and FlipY. A frame the packer rotated, which TexturePacker stores turned a quarter turn clockwise, becomes a Rotated frame, and the vertices, verticesUV and triangles of TexturePacker's Polygon algorithm become its Mesh. Aseprite's frame tags become Animations, each frame for the duration the export gives it, in the tag's direction, looping unless the tag has a repeat count; nine-slice entries in meta.slices become Slices. It refuses a frame's collision shape that CheckShape refuses, such as a concave polygon or one of more than MaxShapeVertices vertices, naming the frame and the shape's index.
 //
 // Its errors are *loaderr.Error values that give the line and field of the problem and how to fix it; a caller that read data from a file names it with loaderr.WithFile.
 func LoadAtlas(img core.ImageSource, data []byte) (*Atlas, error) {
@@ -330,7 +331,9 @@ func loadAtlas(img core.ImageSource, data []byte) (*Atlas, error) {
 			fr.OffsetX, fr.OffsetY = f.SpriteSourceSize.X/scale, f.SpriteSourceSize.Y/scale
 			fr.Width, fr.Height = f.SourceSize.W/scale, f.SourceSize.H/scale
 		}
-		fr.PivotX, fr.PivotY = f.Pivot.X*fr.Width, f.Pivot.Y*fr.Height
+		if pivot := cmp.Or(f.Pivot, f.Anchor); pivot != nil {
+			fr.PivotX, fr.PivotY = pivot.X*fr.Width, pivot.Y*fr.Height
+		}
 		if len(f.Shapes) > 0 {
 			fr.Shapes = make([][]math2d.Vec2, len(f.Shapes))
 			for si, poly := range f.Shapes {
@@ -464,7 +467,9 @@ type packedFrame struct {
 	SpriteSourceSize rect   `json:"spriteSourceSize"`
 	SourceSize       rect   `json:"sourceSize"`
 	// Pivot is TexturePacker's, as a fraction of the untrimmed picture's size.
-	Pivot point `json:"pivot"`
+	Pivot *point `json:"pivot"`
+	// Anchor is the same fraction as free-tex-packer and Pixi.js write it; Pivot wins when a frame has both.
+	Anchor *point `json:"anchor"`
 	// Duration is Aseprite's, in milliseconds.
 	Duration int `json:"duration"`
 	// Shapes are convex collision polygons in untrimmed frame pixels, written by game assets / game pack.

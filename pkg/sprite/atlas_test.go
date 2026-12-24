@@ -187,3 +187,24 @@ func TestLoadAtlasReadsAsepriteNineSlices(t *testing.T) {
 		t.Fatalf("slices %+v, want %+v", a.Slices, want)
 	}
 }
+
+func TestLoadAtlasReadsAnchorsAsPivots(t *testing.T) {
+	// boss-0 is free-tex-packer's own export; trimmed and both check the units and the precedence.
+	a, err := sprite.LoadAtlas(core.ImageSource{URI: "asset:boss.png"}, []byte(`{
+		"frames": {
+			"boss-0": {"frame": {"x": 3, "y": 3, "w": 150, "h": 130}, "rotated": false, "trimmed": false, "spriteSourceSize": {"x": 0, "y": 0, "w": 150, "h": 130}, "sourceSize": {"w": 150, "h": 130}, "anchor": {"x": 0.5, "y": 1}},
+			"trimmed": {"frame": {"x": 200, "y": 3, "w": 20, "h": 30}, "trimmed": true, "spriteSourceSize": {"x": 10, "y": 5, "w": 20, "h": 30}, "sourceSize": {"w": 40, "h": 60}, "anchor": {"x": 0.25, "y": 0.5}},
+			"both": {"frame": {"x": 240, "y": 3, "w": 10, "h": 20}, "sourceSize": {"w": 10, "h": 20}, "pivot": {"x": 0, "y": 0}, "anchor": {"x": 0.5, "y": 1}},
+			"neither": {"frame": {"x": 260, "y": 3, "w": 10, "h": 20}, "sourceSize": {"w": 10, "h": 20}}
+		},
+		"meta": {"app": "free-tex-packer-core", "version": "0.3.9", "scale": 1}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string][2]float32{"boss-0": {75, 130}, "trimmed": {10, 30}, "both": {0, 0}, "neither": {0, 0}} {
+		if f := a.Frames[name]; f.PivotX != want[0] || f.PivotY != want[1] {
+			t.Errorf("%s pivot = (%v, %v), want %v", name, f.PivotX, f.PivotY, want)
+		}
+	}
+}
