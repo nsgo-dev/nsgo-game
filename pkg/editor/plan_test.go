@@ -527,7 +527,7 @@ func TestAgentPlanUIAndScreenshots(t *testing.T) {
 	if app.Exists("id:viewport-overlay-legend") {
 		overlayBounds := app.Find("id:viewport-overlay-legend").Bounds()
 		planLegendBounds := app.Find("id:plan-viewport-legend").Bounds()
-		if planLegendBounds.Origin.Y < overlayBounds.Origin.Y+overlayBounds.Size.Height {
+		if !(planLegendBounds.Origin.Y >= overlayBounds.Origin.Y+overlayBounds.Size.Height) {
 			t.Fatalf("plan-viewport-legend (%+v) overlaps viewport-overlay-legend (%+v)", planLegendBounds, overlayBounds)
 		}
 	}

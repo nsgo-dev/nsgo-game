@@ -505,7 +505,7 @@ func TestRingAllowsShearingANestedChild(t *testing.T) {
 		t.Fatalf("BuildErr after shearing ring drag = %v", ed.BuildErr)
 	}
 	sw, _, _ := ed.FindObject("sword")
-	if math.Abs(float64(sw.Rotation)) < 0.1 {
+	if !(math.Abs(float64(sw.Rotation)) >= 0.1) {
 		t.Fatalf("sword rotation after shearing ring drag = %v, want non-zero", sw.Rotation)
 	}
 }

@@ -194,7 +194,7 @@ func TestEditorBakeNavMesh3DRampSecondFloorRoundTripAndUndo(t *testing.T) {
 	if !ok {
 		t.Fatal("FindPath failed from ground floor up ramp to second floor")
 	}
-	if end := path[len(path)-1]; end.Y < 1.8 || end.Y > 2.25 {
+	if end := path[len(path)-1]; !(end.Y >= 1.8) || !(end.Y <= 2.25) {
 		t.Fatalf("path ends at Y=%v, want ~2.0", end.Y)
 	}
 	wallPath, ok := nm.FindPath(math3d.Vec3{X: 1.5, Y: 0, Z: 8.25}, math3d.Vec3{X: 5.5, Y: 0, Z: 8.25})
@@ -205,7 +205,7 @@ func TestEditorBakeNavMesh3DRampSecondFloorRoundTripAndUndo(t *testing.T) {
 		dx := max(3.0-p.X, 0, p.X-4.0)
 		dz := max(7.0-p.Z, 0, p.Z-9.5)
 		dist := float32(math.Hypot(float64(dx), float64(dz)))
-		if dist < cfg.Radius-cfg.CellSize {
+		if !(dist >= cfg.Radius-cfg.CellSize) {
 			t.Fatalf("path point %v is %v from wall, closer than radius %v (cell %v)", p, dist, cfg.Radius, cfg.CellSize)
 		}
 	}
@@ -550,7 +550,7 @@ func TestEditorNavMesh3DOrthographicOverlayAlignment(t *testing.T) {
 	for i := range fillPts {
 		dx := math.Abs(float64(fillPts[i][0] - wantPts[i][0]))
 		dy := math.Abs(float64(fillPts[i][1] - wantPts[i][1]))
-		if dx > 0.05 || dy > 0.05 {
+		if !(dx <= 0.05) || !(dy <= 0.05) {
 			t.Fatalf("orthographic fill vertex %d = %v, want %v (misaligned with orthographic camera)", i, fillPts[i], wantPts[i])
 		}
 	}

@@ -268,7 +268,7 @@ func TestMaterialRoughnessUpdatesPreviewAndViewportBeforeSavingAndSavesEncodedWi
 		if bo == nil || bo.Sprite == nil {
 			t.Fatalf("2D BuiltObject %q missing sprite", id)
 		}
-		if math.Abs(float64(bo.Sprite.Alpha-0.4)) > 1e-5 || bo.Sprite.Blend != core.CompositeMultiply {
+		if !(math.Abs(float64(bo.Sprite.Alpha-0.4)) <= 1e-5) || bo.Sprite.Blend != core.CompositeMultiply {
 			t.Fatalf("2D object %q after live edit: alpha=%v blend=%v, want 0.4 multiply", id, bo.Sprite.Alpha, bo.Sprite.Blend)
 		}
 	}
@@ -823,7 +823,7 @@ func TestMaterialCrossTabUndoIsolationDemoResetAndPreviewCache(t *testing.T) {
 	if ed.MaterialRelPath() != "materials/b.material.yaml" {
 		t.Fatalf("expected Material B to stay open, got %q", ed.MaterialRelPath())
 	}
-	if got := ed.Material().EffectiveRoughness(); math.Abs(float64(got)-0.6) > 1e-4 {
+	if got := ed.Material().EffectiveRoughness(); !(math.Abs(float64(got)-0.6) <= 1e-4) {
 		t.Fatalf("Material B roughness was corrupted by Tab 0 undo: got %v, want 0.6", got)
 	}
 

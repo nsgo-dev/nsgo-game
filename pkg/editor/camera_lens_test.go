@@ -41,7 +41,7 @@ func TestCameraFOVHandleKeepsFocalLength(t *testing.T) {
 	if cam.Camera.FOV != nil {
 		t.Fatalf("FOV handle wrote fov %v on a focal-length camera", *cam.Camera.FOV)
 	}
-	if cam.Camera.FocalLength == nil || *cam.Camera.FocalLength >= 50 {
+	if cam.Camera.FocalLength == nil || !(*cam.Camera.FocalLength < 50) {
 		t.Fatalf("focal length after widening drag = %v, want below 50", cam.Camera.FocalLength)
 	}
 	if err := sceneformat.CheckObjectCamera3D(cam); err != nil {

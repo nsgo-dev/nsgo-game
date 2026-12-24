@@ -480,7 +480,7 @@ func TestViewportOverlaysPopoverUIAndScreenshot(t *testing.T) {
 
 	// Verify the Overlays control lives in the viewport bar and keeps editor-toolbar compact at 1440x900 (<= 2 rows).
 	tb := app.Find("id:editor-toolbar")
-	if tb.Bounds().Size.Height > 104 {
+	if !(tb.Bounds().Size.Height <= 104) {
 		t.Fatalf("2D editor-toolbar height = %v at 1440x900, want compact <= 104pt (<= 2 rows)", tb.Bounds().Size.Height)
 	}
 

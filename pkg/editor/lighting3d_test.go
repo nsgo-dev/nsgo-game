@@ -158,7 +158,7 @@ func TestLightAndCamera3DHandlesUndoable(t *testing.T) {
 	lamp, _, _ := ed.FindObject("lamp")
 	origRange := lamp.Light.Range
 	dragHandle(t, ed, editor.Handle3DLightRange, 45, 0)
-	if lamp.Light.Range <= origRange {
+	if !(lamp.Light.Range > origRange) {
 		t.Fatalf("point light range = %v after outward drag, want > %v", lamp.Light.Range, origRange)
 	}
 	newRange := lamp.Light.Range
@@ -186,7 +186,7 @@ func TestLightAndCamera3DHandlesUndoable(t *testing.T) {
 
 	origOuter := spot.Light.EffectiveOuterCone()
 	dragHandle(t, ed, editor.Handle3DLightOuterCone, 45, 0)
-	if spot.Light.EffectiveOuterCone() <= origOuter {
+	if !(spot.Light.EffectiveOuterCone() > origOuter) {
 		t.Fatalf("spot outer cone = %v after outward drag, want > %v", spot.Light.EffectiveOuterCone(), origOuter)
 	}
 	newOuter := spot.Light.EffectiveOuterCone()
@@ -204,7 +204,7 @@ func TestLightAndCamera3DHandlesUndoable(t *testing.T) {
 	if spot.Light.InnerCone == origInner {
 		t.Fatalf("spot inner cone unchanged after drag")
 	}
-	if spot.Light.InnerCone > spot.Light.EffectiveOuterCone() {
+	if !(spot.Light.InnerCone <= spot.Light.EffectiveOuterCone()) {
 		t.Fatalf("spot inner cone %v exceeded outer cone %v", spot.Light.InnerCone, spot.Light.EffectiveOuterCone())
 	}
 	ed.Undo()
@@ -217,7 +217,7 @@ func TestLightAndCamera3DHandlesUndoable(t *testing.T) {
 	camMain, _, _ := ed.FindObject("cam_main")
 	origFOV := camMain.Camera.EffectiveFOV()
 	dragHandle(t, ed, editor.Handle3DCameraFOV, 0, -40)
-	if camMain.Camera.EffectiveFOV() <= origFOV {
+	if !(camMain.Camera.EffectiveFOV() > origFOV) {
 		t.Fatalf("camera FOV = %v after upward drag, want > %v", camMain.Camera.EffectiveFOV(), origFOV)
 	}
 	ed.Undo()
@@ -259,7 +259,7 @@ func TestLightAndCamera3DHandlesUndoable(t *testing.T) {
 	}
 	origOrthoH := camOrtho.Camera.EffectiveOrthoHeight()
 	dragHandle(t, ed, editor.Handle3DCameraFOV, 0, -35)
-	if camOrtho.Camera.EffectiveOrthoHeight() <= origOrthoH {
+	if !(camOrtho.Camera.EffectiveOrthoHeight() > origOrthoH) {
 		t.Fatalf("ortho height = %v after upward drag, want > %v", camOrtho.Camera.EffectiveOrthoHeight(), origOrthoH)
 	}
 	ed.Undo()
@@ -461,7 +461,7 @@ func TestHandle3DSpotConeClampStaysValid(t *testing.T) {
 	ed.EndHandleDrag3D()
 
 	spot, _, _ := ed.FindObject("spot")
-	if spot.Light.InnerCone >= spot.Light.EffectiveOuterCone() {
+	if !(spot.Light.InnerCone < spot.Light.EffectiveOuterCone()) {
 		t.Fatalf("InnerCone %v >= OuterCone %v after extreme drag", spot.Light.InnerCone, spot.Light.EffectiveOuterCone())
 	}
 	if err := sceneformat.Validate(ed.Doc); err != nil {
@@ -484,7 +484,7 @@ func TestHandle3DSpotConeClampStaysValid(t *testing.T) {
 	ed.EndHandleDrag3D()
 
 	spot, _, _ = ed.FindObject("spot")
-	if spot.Light.InnerCone >= spot.Light.EffectiveOuterCone() {
+	if !(spot.Light.InnerCone < spot.Light.EffectiveOuterCone()) {
 		t.Fatalf("InnerCone %v >= OuterCone %v after shrinking outer cone", spot.Light.InnerCone, spot.Light.EffectiveOuterCone())
 	}
 	if err := sceneformat.Validate(ed.Doc); err != nil {
@@ -628,13 +628,13 @@ func TestLookThroughCamera3DLensShift(t *testing.T) {
 	pt := math3d.Vec3{X: 0, Y: 1.6, Z: 2}
 	sx, sy, _, vis := proj.Project(pt)
 	wantScreen, _, _ := sc.WorldToScreen(pt, w, h)
-	if !vis || math.Abs(float64(sx-wantScreen.X)) > 1e-2 || math.Abs(float64(sy-wantScreen.Y)) > 1e-2 {
+	if !vis || !(math.Abs(float64(sx-wantScreen.X)) <= 1e-2) || !(math.Abs(float64(sy-wantScreen.Y)) <= 1e-2) {
 		t.Fatalf("Projection3D.Project = (%v, %v, vis=%v), want WorldToScreen (%v, %v)", sx, sy, vis, wantScreen.X, wantScreen.Y)
 	}
 	ray := ed.PickRay3D(sx, sy, w, h)
 	toPt := pt.Sub(ray.Origin)
 	closest := ray.At(toPt.Dot(ray.Dir))
-	if dist := closest.Sub(pt).Len(); dist > 1e-2 {
+	if dist := closest.Sub(pt).Len(); !(dist <= 1e-2) {
 		t.Fatalf("PickRay3D missed projected point by %v", dist)
 	}
 }

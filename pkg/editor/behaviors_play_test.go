@@ -48,7 +48,7 @@ func TestPlayInEditorStepsMotionBehaviorsAndInspectorListsSchemas(t *testing.T) 
 	if ed.playScene.Object("saw").Doc.Rotation == 0 {
 		t.Error("saw did not rotate during Play-in-Editor")
 	}
-	if math.Abs(float64(ed.playScene.Object("coin").Doc.Y-60)) < 0.1 {
+	if !(math.Abs(float64(ed.playScene.Object("coin").Doc.Y-60)) >= 0.1) {
 		t.Error("coin did not oscillate with sine during Play-in-Editor")
 	}
 	if ed.playScene.Object("toast") != nil {
@@ -105,16 +105,16 @@ func TestPlayInEditorStepsControllerBehaviorsAndInspectorListsSchemas(t *testing
 		ed.runPlayStep(dt, nil)
 	}
 
-	if ed.playScene.Object("hero").Doc.X <= 48 {
+	if !(ed.playScene.Object("hero").Doc.X > 48) {
 		t.Errorf("hero did not move right in Play-in-Editor: X=%v", ed.playScene.Object("hero").Doc.X)
 	}
-	if ed.playScene.Object("explorer").Doc.X <= 80 {
+	if !(ed.playScene.Object("explorer").Doc.X > 80) {
 		t.Errorf("explorer did not move right in Play-in-Editor: X=%v", ed.playScene.Object("explorer").Doc.X)
 	}
 	if !ed.playScene.HasTarget("sentry") {
 		t.Error("sentry turret/line_of_sight did not acquire enemy_1 in Play-in-Editor")
 	}
-	if ed.playScene.Object("scout").Doc.X <= 40 {
+	if !(ed.playScene.Object("scout").Doc.X > 40) {
 		t.Errorf("scout path_agent did not walk toward line_of_sight.seen target in Play-in-Editor: X=%v", ed.playScene.Object("scout").Doc.X)
 	}
 
@@ -150,7 +150,7 @@ func TestPlayInEditorStepsControllerBehaviorsAndInspectorListsSchemas(t *testing
 	for range 15 {
 		ed.runPlayStep(dt, nil)
 	}
-	if ed.playScene.Object("explorer").Doc.X <= 80 {
+	if !(ed.playScene.Object("explorer").Doc.X > 80) {
 		t.Errorf("explorer did not move via PlayInputSource BindVector in Play-in-Editor: X=%v", ed.playScene.Object("explorer").Doc.X)
 	}
 	if err := ed.Stop(); err != nil {

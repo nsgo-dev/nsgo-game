@@ -206,7 +206,7 @@ func TestAssetsMode2DCaptionsAndCardMetaDeduplication(t *testing.T) {
 
 	// Chinese drop-zone hint should stay on a single crisp line (no orphan wrapped character).
 	dropZone := app.Find("id:assets-drop-zone").Bounds()
-	if dropZone.Size.Height > 44 {
+	if !(dropZone.Size.Height <= 44) {
 		t.Fatalf("assets-drop-zone height = %.1f pt (> 44 pt), hint text wrapped unexpectedly", dropZone.Size.Height)
 	}
 }
@@ -302,10 +302,10 @@ func TestAssetsDrawerResizeHandleAndCollapse(t *testing.T) {
 
 	grownVP := app.Find("id:editor-region-viewport").Bounds().Size.Height
 	shrunkDrawer := app.Find("id:asset-drawer").Bounds().Size.Height
-	if grownVP < initialVP+60 {
+	if !(grownVP >= initialVP+60) {
 		t.Fatalf("viewport height after dragging down = %.1f, want >= %.1f", grownVP, initialVP+60)
 	}
-	if shrunkDrawer >= initialDrawer {
+	if !(shrunkDrawer < initialDrawer) {
 		t.Fatalf("drawer height after dragging down = %.1f, want < %.1f", shrunkDrawer, initialDrawer)
 	}
 
@@ -316,7 +316,7 @@ func TestAssetsDrawerResizeHandleAndCollapse(t *testing.T) {
 	if got := ed.AssetsViewportHeight(); got != 0 {
 		t.Fatalf("AssetsViewportHeight after dragging up past collapse threshold = %.1f, want 0", got)
 	}
-	if fullDrawer := app.Find("id:asset-drawer").Bounds().Size.Height; fullDrawer <= initialDrawer+200 {
+	if fullDrawer := app.Find("id:asset-drawer").Bounds().Size.Height; !(fullDrawer > initialDrawer+200) {
 		t.Fatalf("asset-drawer height when viewport hidden = %.1f, want > %.1f", fullDrawer, initialDrawer+200)
 	}
 
@@ -324,7 +324,7 @@ func TestAssetsDrawerResizeHandleAndCollapse(t *testing.T) {
 	app.Pan("id:assets-drawer-resize-handle", core.Point{Y: 90}, core.Point{Y: 180})
 	app.Settle()
 
-	if got := ed.AssetsViewportHeight(); got < 110 {
+	if got := ed.AssetsViewportHeight(); !(got >= 110) {
 		t.Fatalf("AssetsViewportHeight after dragging back down = %.1f, want >= 110", got)
 	}
 
@@ -335,13 +335,13 @@ func TestAssetsDrawerResizeHandleAndCollapse(t *testing.T) {
 	if !ed.AssetDrawerCollapsed() {
 		t.Fatal("expected AssetDrawerCollapsed() == true after pressing collapse button")
 	}
-	if dh := app.Find("id:asset-drawer").Bounds().Size.Height; dh > 46 {
+	if dh := app.Find("id:asset-drawer").Bounds().Size.Height; !(dh <= 46) {
 		t.Fatalf("collapsed asset-drawer height = %.1f, want <= 46", dh)
 	}
 	if app.Exists("id:asset-card-art-unused-icon-png") {
 		t.Fatal("asset cards should be hidden while asset-drawer is collapsed")
 	}
-	if vh := app.Find("id:editor-region-viewport").Bounds().Size.Height; vh <= grownVP {
+	if vh := app.Find("id:editor-region-viewport").Bounds().Size.Height; !(vh > grownVP) {
 		t.Fatalf("viewport height when drawer collapsed = %.1f, want > %.1f", vh, grownVP)
 	}
 
@@ -390,7 +390,7 @@ func TestProblemsPanelCollapseAndReopenFromStatusBar(t *testing.T) {
 	if app.Exists("id:problems-panel") {
 		t.Fatal("problems-panel remained mounted after pressing problems-collapse")
 	}
-	if drawerAfter := app.Find("id:asset-drawer").Bounds().Size.Height; drawerAfter <= drawerBefore+80 {
+	if drawerAfter := app.Find("id:asset-drawer").Bounds().Size.Height; !(drawerAfter > drawerBefore+80) {
 		t.Fatalf("asset-drawer height after collapsing Problems = %.1f, want > %.1f", drawerAfter, drawerBefore+80)
 	}
 

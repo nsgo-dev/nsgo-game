@@ -450,7 +450,7 @@ func TestShortcutsScreenshotsAndToolbarCompact(t *testing.T) {
 	compactApp := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return editor.EditorView(cx, ed)
 	}, nsgotest.Size(1120, 680), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: true, Locale: "en-US"}))
-	if h := compactApp.Find("id:editor-toolbar").Bounds().Size.Height; h > 140 {
+	if h := compactApp.Find("id:editor-toolbar").Bounds().Size.Height; !(h <= 140) {
 		t.Fatalf("2D editor-toolbar height at 1120x680 = %v pt, want <= 140 pt", h)
 	}
 
@@ -458,7 +458,7 @@ func TestShortcutsScreenshotsAndToolbarCompact(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return editor.EditorView(cx, ed)
 	}, nsgotest.Size(1440, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: true, Locale: "en-US"}))
-	if h := app.Find("id:editor-toolbar").Bounds().Size.Height; h > 80 {
+	if h := app.Find("id:editor-toolbar").Bounds().Size.Height; !(h <= 80) {
 		t.Fatalf("2D editor-toolbar height at 1440x900 = %v pt, want <= 80 pt (<= 2 rows)", h)
 	}
 

@@ -307,7 +307,7 @@ func TestRemoteFreeCamera2DPanZoomAnd3DFlyRestore(t *testing.T) {
 	if origCamX != 320 || origCamY != 180 || origCamZoom != 1 {
 		t.Fatalf("game 2D camera mutated while overridden: (%v, %v, zoom=%v)", origCamX, origCamY, origCamZoom)
 	}
-	if math.Abs(float64(overX-360)) > 1e-3 || math.Abs(float64(overY-160)) > 1e-3 || math.Abs(float64(overZoom-2.0)) > 1e-3 {
+	if !(math.Abs(float64(overX-360)) <= 1e-3) || !(math.Abs(float64(overY-160)) <= 1e-3) || !(math.Abs(float64(overZoom-2.0)) <= 1e-3) {
 		t.Fatalf("override 2D camera = (%v, %v, zoom=%v), want (360, 160, zoom=2)", overX, overY, overZoom)
 	}
 
@@ -324,7 +324,7 @@ func TestRemoteFreeCamera2DPanZoomAnd3DFlyRestore(t *testing.T) {
 	fg.mu.Lock()
 	restored2D := fg.bridge.Camera()
 	fg.mu.Unlock()
-	if restored2D != fg.cam2D || math.Abs(float64(fg.cam2D.X-326)) > 1e-3 {
+	if restored2D != fg.cam2D || !(math.Abs(float64(fg.cam2D.X-326)) <= 1e-3) {
 		t.Fatalf("restored 2D camera = %p (X=%v), want gameCam %p (X=326)", restored2D, fg.cam2D.X, fg.cam2D)
 	}
 
@@ -373,7 +373,7 @@ func TestRemoteFreeCamera2DPanZoomAnd3DFlyRestore(t *testing.T) {
 	over3D := bridge3D.Camera3D()
 	overPosZ := over3D.Pos.Z
 	mu3D.Unlock()
-	if math.Abs(float64(overPosZ-5.0)) > 0.05 {
+	if !(math.Abs(float64(overPosZ-5.0)) <= 0.05) {
 		t.Fatalf("3D fly forward Z = %v, want ~5.0", overPosZ)
 	}
 	if cam3D.Pos != origPos3D || cam3D.Rot != origRot3D {

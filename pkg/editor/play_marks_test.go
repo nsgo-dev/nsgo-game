@@ -774,7 +774,7 @@ func TestPlayMarksHardeningCanvasSizeResetBoundsAndPanicAbort(t *testing.T) {
 		afterW, afterH = ed.CanvasSize()
 	})
 	app.Settle()
-	if mainW <= 350 || mainH <= 120 {
+	if !(mainW > 350) || !(mainH > 120) {
 		t.Fatalf("unexpected initial main viewport CanvasSize = (%v, %v)", mainW, mainH)
 	}
 	if afterW != mainW || afterH != mainH {

@@ -46,7 +46,7 @@ bottom:
 	if lay.Bottom == nil || lay.Bottom.Closed {
 		t.Fatalf("expected open bottom dock when Profiler opens, got %+v", lay.Bottom)
 	}
-	if lay.Bottom.Size < 300 {
+	if !(lay.Bottom.Size >= 300) {
 		t.Fatalf("bottom dock size with Profiler open = %v, want >= 300 (not stuck at default 140)", lay.Bottom.Size)
 	}
 }
@@ -75,14 +75,14 @@ func TestProfilerPanelScrollsWhenDockIsShort(t *testing.T) {
 	if scroll == nil {
 		t.Fatal("expected profiler-body-scroll ScrollView to mount")
 	}
-	if h := scroll.Bounds().Size.Height; h <= 0 || h > 160 {
+	if h := scroll.Bounds().Size.Height; !(h > 0) || !(h <= 160) {
 		t.Fatalf("profiler-body-scroll viewport height = %v, want bounded inside 160 pt dock", h)
 	}
 	chart := app.Find("id:profiler-chart")
 	if chart == nil {
 		t.Fatal("expected profiler-chart to mount inside profiler-body-scroll")
 	}
-	if h := chart.Bounds().Size.Height; h < 100 {
+	if h := chart.Bounds().Size.Height; !(h >= 100) {
 		t.Fatalf("profiler-chart height = %v inside short dock, want >= 100 so scrolling reveals the full chart", h)
 	}
 }

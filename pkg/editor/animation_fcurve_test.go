@@ -66,10 +66,10 @@ func TestFCurveSwitchToBezierInitializesAutoTangentsAndNonLinearEval(t *testing.
 	if k0.In == nil || k0.Out == nil {
 		t.Fatalf("switching to InterpBezier did not initialize k0 In/Out handles: in=%v out=%v", k0.In, k0.Out)
 	}
-	if k0.In[0] > 0 || k0.Out[0] <= 0 {
+	if !(k0.In[0] <= 0) || !(k0.Out[0] > 0) {
 		t.Fatalf("k0 handle dt sign invalid: in=%v out=%v", *k0.In, *k0.Out)
 	}
-	if k1.In == nil || k1.In[0] >= 0 {
+	if k1.In == nil || !(k1.In[0] < 0) {
 		t.Fatalf("switching k0 to InterpBezier did not initialize k1.In handle: %v", k1.In)
 	}
 	if ed.KeyHandleMode(0, 0) != editor.FCurveHandleAuto {
@@ -78,7 +78,7 @@ func TestFCurveSwitchToBezierInitializesAutoTangentsAndNonLinearEval(t *testing.
 
 	// Evaluate at t=0.25s: linear chord would be 25.0; smooth cubic Bezier starts flat and must differ meaningfully.
 	trVal := clip.Tracks[0].Eval(0.25)
-	if math.Abs(float64(trVal)-25.0) < 2.0 {
+	if !(math.Abs(float64(trVal)-25.0) >= 2.0) {
 		t.Fatalf("Bezier segment evaluated near linear chord at t=0.25: got %v, linear=25.0", trVal)
 	}
 
@@ -100,7 +100,7 @@ func TestFCurveSwitchToBezierInitializesAutoTangentsAndNonLinearEval(t *testing.
 		t.Fatalf("NewPlayer: %v", err)
 	}
 	player.Seek(250 * time.Millisecond)
-	if math.Abs(float64(built.Object("hero").Doc.X)-float64(trVal)) > 1e-3 {
+	if !(math.Abs(float64(built.Object("hero").Doc.X)-float64(trVal)) <= 1e-3) {
 		t.Fatalf("animclip.Player X = %v, resource.Track.Eval = %v", built.Object("hero").Doc.X, trVal)
 	}
 
@@ -117,7 +117,7 @@ func TestFCurveSwitchToBezierInitializesAutoTangentsAndNonLinearEval(t *testing.
 		t.Fatalf("SetKeyInterp single key: %v", err)
 	}
 	sk := singleEd.Clip().Tracks[0].Keys[0]
-	if sk.In == nil || sk.Out == nil || sk.In[1] != 0 || sk.Out[1] != 0 || sk.In[0] >= 0 || sk.Out[0] <= 0 {
+	if sk.In == nil || sk.Out == nil || sk.In[1] != 0 || sk.Out[1] != 0 || !(sk.In[0] < 0) || !(sk.Out[0] > 0) {
 		t.Fatalf("single-key Bezier handles not flat/valid: in=%v out=%v", sk.In, sk.Out)
 	}
 
@@ -160,7 +160,7 @@ func TestFCurveHandleModesValidationAndUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	k1Ramp := ed.Clip().Tracks[0].Keys[1]
-	if k1Ramp.Out == nil || k1Ramp.Out[1] <= 0 || k1Ramp.In == nil || k1Ramp.In[1] >= 0 {
+	if k1Ramp.Out == nil || !(k1Ramp.Out[1] > 0) || k1Ramp.In == nil || !(k1Ramp.In[1] < 0) {
 		t.Fatalf("Auto mode did not recompute sloped tangents on monotonic ramp: in=%v out=%v", k1Ramp.In, k1Ramp.Out)
 	}
 
@@ -182,7 +182,7 @@ func TestFCurveHandleModesValidationAndUndo(t *testing.T) {
 	outLen := math.Hypot(float64(k1Aligned.Out[0]), float64(k1Aligned.Out[1]))
 	dot := (float64(k1Aligned.In[0])/inLen)*(float64(k1Aligned.Out[0])/outLen) +
 		(float64(k1Aligned.In[1])/inLen)*(float64(k1Aligned.Out[1])/outLen)
-	if dot > -0.999 {
+	if !(dot <= -0.999) {
 		t.Fatalf("Aligned handles not collinear opposite: in=%v out=%v dot=%v", *k1Aligned.In, *k1Aligned.Out, dot)
 	}
 
@@ -262,7 +262,7 @@ func TestFCurveHandleModesValidationAndUndo(t *testing.T) {
 	if err := ed.UpdateFCurveHandleDrag(5.0, 20); err != nil { // segDt is 1.0
 		t.Fatal(err)
 	}
-	if got := ed.Clip().Tracks[0].Keys[1].Out[0]; got > 1.0 || got < 0.999 {
+	if got := ed.Clip().Tracks[0].Keys[1].Out[0]; !(got <= 1.0) || !(got >= 0.999) {
 		t.Fatalf("Out dt past next key not clamped to segDt=1.0: got %v", got)
 	}
 	if err := ed.UpdateFCurveHandleDrag(-2.0, 20); err != nil {
@@ -279,7 +279,7 @@ func TestFCurveHandleModesValidationAndUndo(t *testing.T) {
 	if err := ed.UpdateFCurveHandleDrag(-5.0, 10); err != nil {
 		t.Fatal(err)
 	}
-	if got := ed.Clip().Tracks[0].Keys[1].In[0]; got < -1.0 || got > -0.999 {
+	if got := ed.Clip().Tracks[0].Keys[1].In[0]; !(got >= -1.0) || !(got <= -0.999) {
 		t.Fatalf("In dt before prev key not clamped to -1.0: got %v", got)
 	}
 	if err := ed.UpdateFCurveHandleDrag(2.0, 10); err != nil {
@@ -425,10 +425,10 @@ func TestFCurveMultiKeyBoxSelectDragAndCancellation(t *testing.T) {
 		t.Fatalf("multi-key drag pushed %d undo entries, want 1", ed.History.Index()-undoBefore)
 	}
 	clip := ed.Clip()
-	if math.Abs(float64(clip.Tracks[0].Keys[1].Time)-1.25) > 1e-4 || clip.Tracks[0].Keys[1].Value != 115 {
+	if !(math.Abs(float64(clip.Tracks[0].Keys[1].Time)-1.25) <= 1e-4) || clip.Tracks[0].Keys[1].Value != 115 {
 		t.Fatalf("moved (0,1) = (%v, %v), want (1.25, 115)", clip.Tracks[0].Keys[1].Time, clip.Tracks[0].Keys[1].Value)
 	}
-	if math.Abs(float64(clip.Tracks[1].Keys[0].Time)-0.25) > 1e-4 || clip.Tracks[1].Keys[0].Value != 25 {
+	if !(math.Abs(float64(clip.Tracks[1].Keys[0].Time)-0.25) <= 1e-4) || clip.Tracks[1].Keys[0].Value != 25 {
 		t.Fatalf("moved (1,0) = (%v, %v), want (0.25, 25)", clip.Tracks[1].Keys[0].Time, clip.Tracks[1].Keys[0].Value)
 	}
 
@@ -480,14 +480,14 @@ func TestFCurveViewportZoomPanFitRoundTrip(t *testing.T) {
 	for _, sampleT := range []float64{0, 0.5, 1.0, 2.0} {
 		x := vp.TimeToX(sampleT, w)
 		gotT := vp.XToTime(x, w)
-		if math.Abs(gotT-sampleT) > 1e-4 {
+		if !(math.Abs(gotT-sampleT) <= 1e-4) {
 			t.Fatalf("TimeToX/XToTime round-trip %v -> %v -> %v", sampleT, x, gotT)
 		}
 	}
 	for _, sampleV := range []float64{0, 50, 100, 200} {
 		y := vp.ValueToY(sampleV, h)
 		gotV := vp.YToValue(y, h)
-		if math.Abs(gotV-sampleV) > 1e-4 {
+		if !(math.Abs(gotV-sampleV) <= 1e-4) {
 			t.Fatalf("ValueToY/YToValue round-trip %v -> %v -> %v", sampleV, y, gotV)
 		}
 	}
@@ -498,8 +498,8 @@ func TestFCurveViewportZoomPanFitRoundTrip(t *testing.T) {
 	anchorYBefore := vp.ValueToY(anchorV, h)
 	ed.ZoomFCurve(0.5, 0.5, anchorT, anchorV)
 	vpZoom := ed.FCurveViewport()
-	if math.Abs(float64(vpZoom.TimeToX(anchorT, w)-anchorXBefore)) > 1e-2 ||
-		math.Abs(float64(vpZoom.ValueToY(anchorV, h)-anchorYBefore)) > 1e-2 {
+	if !(math.Abs(float64(vpZoom.TimeToX(anchorT, w)-anchorXBefore)) <= 1e-2) ||
+		!(math.Abs(float64(vpZoom.ValueToY(anchorV, h)-anchorYBefore)) <= 1e-2) {
 		t.Fatalf("ZoomFCurve shifted anchor pixel: before=(%v,%v) after=(%v,%v)",
 			anchorXBefore, anchorYBefore, vpZoom.TimeToX(anchorT, w), vpZoom.ValueToY(anchorV, h))
 	}
@@ -507,7 +507,7 @@ func TestFCurveViewportZoomPanFitRoundTrip(t *testing.T) {
 	// Pan shifts domain identically.
 	ed.PanFCurve(0.5, -25)
 	vpPan := ed.FCurveViewport()
-	if math.Abs((vpPan.TimeMin-vpZoom.TimeMin)-0.5) > 1e-6 || math.Abs((vpPan.ValueMin-vpZoom.ValueMin)-(-25)) > 1e-6 {
+	if !(math.Abs((vpPan.TimeMin-vpZoom.TimeMin)-0.5) <= 1e-6) || !(math.Abs((vpPan.ValueMin-vpZoom.ValueMin)-(-25)) <= 1e-6) {
 		t.Fatalf("PanFCurve delta mismatch: before=%+v after=%+v", vpZoom, vpPan)
 	}
 
@@ -515,7 +515,7 @@ func TestFCurveViewportZoomPanFitRoundTrip(t *testing.T) {
 	ed.SetSelectedFCurveKeys([]editor.FCurveKeyRef{{Track: 1, Key: 0}, {Track: 1, Key: 1}})
 	ed.FitFCurveSelected()
 	vpSel := ed.FCurveViewport()
-	if vpSel.ValueMin > 10 || vpSel.ValueMax < 50 || vpSel.ValueMax > 120 {
+	if !(vpSel.ValueMin <= 10) || !(vpSel.ValueMax >= 50) || !(vpSel.ValueMax <= 120) {
 		t.Fatalf("FitFCurveSelected did not frame track 1 [10,50]: %+v", vpSel)
 	}
 }
@@ -571,10 +571,10 @@ func TestFCurveYAMLRoundTripAndRuntimePlayback(t *testing.T) {
 		ed.SeekClip(at)
 		gotPlayer := built.Object("hero").Doc.X
 		gotEditor := ed.ActiveScene().Object("hero").Doc.X
-		if math.Abs(float64(gotPlayer-gotEditor)) > 1e-3 {
+		if !(math.Abs(float64(gotPlayer-gotEditor)) <= 1e-3) {
 			t.Fatalf("at %v player X=%v != editor preview X=%v", at, gotPlayer, gotEditor)
 		}
-		if ms == 500 && math.Abs(float64(gotPlayer)-50.0) < 5.0 {
+		if ms == 500 && !(math.Abs(float64(gotPlayer)-50.0) >= 5.0) {
 			t.Fatalf("at 500ms expected non-linear Bezier curve value away from 50.0, got %v", gotPlayer)
 		}
 	}
@@ -739,7 +739,7 @@ tracks:
 
 	// Baseline linear cutscene preview at 0.5s: x == 50.
 	ed.SeekCutscene(500 * time.Millisecond)
-	if got := ed.CutscenePreviewScene().Object("hero").Doc.X; math.Abs(float64(got-50)) > 1e-2 {
+	if got := ed.CutscenePreviewScene().Object("hero").Doc.X; !(math.Abs(float64(got-50)) <= 1e-2) {
 		t.Fatalf("linear cutscene hero X @ 0.5s = %v, want 50", got)
 	}
 
@@ -760,7 +760,7 @@ tracks:
 	// Live cutscene preview immediately reflects the edited cubic Bezier curve via overlay FS.
 	ed.SeekCutscene(500 * time.Millisecond)
 	curvedX := ed.CutscenePreviewScene().Object("hero").Doc.X
-	if curvedX <= 70 {
+	if !(curvedX > 70) {
 		t.Fatalf("live cutscene preview did not reflect Bezier handle drag at 0.5s: got X=%v, want > 70", curvedX)
 	}
 
@@ -905,14 +905,14 @@ func TestFCurveKeyReorderMultiBoundaryAndModeSync(t *testing.T) {
 		t.Fatalf("MoveFCurveKeys 3 keys left past 0: %v", err)
 	}
 	ks := ed3.Clip().Tracks[0].Keys
-	if math.Abs(float64(ks[0].Time)-0.0) > 1e-4 || math.Abs(float64(ks[1].Time)-0.5) > 1e-4 || math.Abs(float64(ks[2].Time)-1.0) > 1e-4 {
+	if !(math.Abs(float64(ks[0].Time)-0.0) <= 1e-4) || !(math.Abs(float64(ks[1].Time)-0.5) <= 1e-4) || !(math.Abs(float64(ks[2].Time)-1.0) <= 1e-4) {
 		t.Fatalf("left-boundary multi-key drag broke relative spacing: times=%v,%v,%v", ks[0].Time, ks[1].Time, ks[2].Time)
 	}
 	if err := ed3.MoveFCurveKeys(all3, 5.0, 0); err != nil {
 		t.Fatalf("MoveFCurveKeys 3 keys right past length: %v", err)
 	}
 	ks = ed3.Clip().Tracks[0].Keys
-	if math.Abs(float64(ks[0].Time)-1.0) > 1e-4 || math.Abs(float64(ks[1].Time)-1.5) > 1e-4 || math.Abs(float64(ks[2].Time)-2.0) > 1e-4 {
+	if !(math.Abs(float64(ks[0].Time)-1.0) <= 1e-4) || !(math.Abs(float64(ks[1].Time)-1.5) <= 1e-4) || !(math.Abs(float64(ks[2].Time)-2.0) <= 1e-4) {
 		t.Fatalf("right-boundary multi-key drag broke relative spacing: times=%v,%v,%v", ks[0].Time, ks[1].Time, ks[2].Time)
 	}
 
@@ -935,7 +935,7 @@ func TestFCurveKeyReorderMultiBoundaryAndModeSync(t *testing.T) {
 	if _, kIns, err := ed.KeyProperty("", "x", 250*time.Millisecond); err != nil || kIns != 1 {
 		t.Fatalf("KeyProperty inside long Bezier segment failed: k=%d err=%v", kIns, err)
 	}
-	if got := ed.Clip().Tracks[0].Keys[0].Out[0]; got > 0.25+1e-5 {
+	if got := ed.Clip().Tracks[0].Keys[0].Out[0]; !(got <= 0.25+1e-5) {
 		t.Fatalf("KeyProperty did not clamp long Out handle: got %v", got)
 	}
 	// Old key 1 (Broken) shifted to index 2; old key 2 (Flat) shifted to index 3.
@@ -1042,7 +1042,7 @@ func TestFCurveBezierRestrictionsEdgeCasesAndBatchActions(t *testing.T) {
 	if err := ed.SetKeyHandleMode(0, 1, editor.FCurveHandleAligned); err != nil {
 		t.Fatal(err)
 	}
-	if got := *ed.Clip().Tracks[0].Keys[1].Out; got[0] <= 0 || got[1] >= 0 {
+	if got := *ed.Clip().Tracks[0].Keys[1].Out; !(got[0] > 0) || !(got[1] < 0) {
 		t.Fatalf("SetKeyHandleMode(Aligned) did not fall back to In when Out=[0,0]: out=%v", got)
 	}
 
@@ -1061,12 +1061,12 @@ func TestFCurveBezierRestrictionsEdgeCasesAndBatchActions(t *testing.T) {
 		}
 	}
 	flatEd.FitFCurveAll()
-	if vp := flatEd.FCurveViewport(); !vp.Valid() || vp.ValueMin >= 42 || vp.ValueMax <= 42 {
+	if vp := flatEd.FCurveViewport(); !vp.Valid() || !(vp.ValueMin < 42) || !(vp.ValueMax > 42) {
 		t.Fatalf("FitFCurveAll on flat curve invalid: %+v", vp)
 	}
 	flatEd.SetSelectedFCurveKeys([]editor.FCurveKeyRef{{Track: 0, Key: 0}, {Track: 0, Key: 1}})
 	flatEd.FitFCurveSelected()
-	if vp := flatEd.FCurveViewport(); !vp.Valid() || vp.ValueMin >= 42 || vp.ValueMax <= 42 {
+	if vp := flatEd.FCurveViewport(); !vp.Valid() || !(vp.ValueMin < 42) || !(vp.ValueMax > 42) {
 		t.Fatalf("FitFCurveSelected on flat curve invalid: %+v", vp)
 	}
 
@@ -1227,7 +1227,7 @@ func TestFCurveCutsceneIsolationUndoEmptySceneAndStaleIndices(t *testing.T) {
 		t.Fatal(err)
 	}
 	ed.SeekCutscene(time.Second)
-	if got := ed.CutscenePreviewScene().Object("hero").Doc.X; math.Abs(float64(got-100)) > 1e-2 {
+	if got := ed.CutscenePreviewScene().Object("hero").Doc.X; !(math.Abs(float64(got-100)) <= 1e-2) {
 		t.Fatalf("unrelated OpenClipYAML polluted cutsceneProjectFS preview: got X=%v, want 100", got)
 	}
 

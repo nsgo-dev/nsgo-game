@@ -942,7 +942,7 @@ func TestAutoSaveStatusBarSpecLightAndDarkThemeParity(t *testing.T) {
 			t.Fatalf("%s: toolbar-unsaved bg=#%08X, want #%08X", label, uint32(dot.Style.Background), uint32(want.Problem().Fg))
 		}
 		b := dot.Bounds()
-		if b.Size.Width < 5.5 || b.Size.Height < 5.5 {
+		if !(b.Size.Width >= 5.5) || !(b.Size.Height >= 5.5) {
 			t.Fatalf("%s: toolbar-unsaved bounds = %.1fx%.1f, want 6x6", label, b.Size.Width, b.Size.Height)
 		}
 	}

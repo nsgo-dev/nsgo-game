@@ -436,7 +436,7 @@ func TestCutsceneScrubMatchesTimelinePlayer(t *testing.T) {
 			if gotObj == nil || wantObj == nil {
 				t.Fatalf("at %v: missing object %q", at, actorID)
 			}
-			if math.Abs(float64(gotObj.Doc.X-wantObj.Doc.X)) > 1e-4 || math.Abs(float64(gotObj.Doc.Y-wantObj.Doc.Y)) > 1e-4 {
+			if !(math.Abs(float64(gotObj.Doc.X-wantObj.Doc.X)) <= 1e-4) || !(math.Abs(float64(gotObj.Doc.Y-wantObj.Doc.Y)) <= 1e-4) {
 				t.Fatalf("at %v actor %q pos = (%.3f, %.3f), want (%.3f, %.3f)", at, actorID, gotObj.Doc.X, gotObj.Doc.Y, wantObj.Doc.X, wantObj.Doc.Y)
 			}
 			if ed.CutscenePreviewPlayer().ActorState(actorID) != refPlayer.ActorState(actorID) {
@@ -446,7 +446,7 @@ func TestCutsceneScrubMatchesTimelinePlayer(t *testing.T) {
 		if preview.Camera == nil || refBuilt.Camera == nil {
 			t.Fatalf("at %v: missing camera", at)
 		}
-		if math.Abs(float64(preview.Camera.X-refBuilt.Camera.X)) > 1e-4 || math.Abs(float64(preview.Camera.Y-refBuilt.Camera.Y)) > 1e-4 {
+		if !(math.Abs(float64(preview.Camera.X-refBuilt.Camera.X)) <= 1e-4) || !(math.Abs(float64(preview.Camera.Y-refBuilt.Camera.Y)) <= 1e-4) {
 			t.Fatalf("at %v camera = (%.3f, %.3f), want (%.3f, %.3f)", at, preview.Camera.X, preview.Camera.Y, refBuilt.Camera.X, refBuilt.Camera.Y)
 		}
 		if gotDL, wantDL := ed.CutsceneActiveDialogue(), refPlayer.ActiveDialogue(); gotDL != wantDL {
@@ -604,7 +604,7 @@ func TestCutsceneReviewBeforeAfterHoldBManualEditUndoAndPlayGuard(t *testing.T) 
 
 	// At t = 6.8 s in After, slime_01 has dropped to y = 276; in Before (via hold B), slime_01 stays at initial y = -40.
 	ed.SeekCutscene(6800 * time.Millisecond)
-	if y := ed.CutscenePreviewScene().Object("slime_01").Doc.Y; math.Abs(float64(y-276)) > 1e-3 {
+	if y := ed.CutscenePreviewScene().Object("slime_01").Doc.Y; !(math.Abs(float64(y-276)) <= 1e-3) {
 		t.Fatalf("After slime_01 Y at 6.8s = %v, want 276", y)
 	}
 	if !ed.CutsceneHandleKeyEvent(core.KeyEvent{Key: "b"}, true) {
@@ -613,7 +613,7 @@ func TestCutsceneReviewBeforeAfterHoldBManualEditUndoAndPlayGuard(t *testing.T) 
 	if !ed.CutsceneReviewShowingBefore() || !ed.CutsceneReviewPeekingBefore() {
 		t.Fatal("expected hold B to peek Before")
 	}
-	if y := ed.CutscenePreviewScene().Object("slime_01").Doc.Y; math.Abs(float64(y-(-40))) > 1e-3 {
+	if y := ed.CutscenePreviewScene().Object("slime_01").Doc.Y; !(math.Abs(float64(y-(-40))) <= 1e-3) {
 		t.Fatalf("Before peek slime_01 Y at 6.8s = %v, want -40", y)
 	}
 	ed.CutsceneHandleKeyEvent(core.KeyEvent{Key: "b"}, false)

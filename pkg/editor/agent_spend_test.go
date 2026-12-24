@@ -380,14 +380,14 @@ func TestBuiltInMultiIterationUsageCachedTokensAndCacheMarkers(t *testing.T) {
 		t.Fatalf("turn tokens = (%d, %d, %d), want (%d, %d, %d)",
 			turn.InputTokens, turn.CachedInputTokens, turn.OutputTokens, wantIn, wantCached, wantOut)
 	}
-	if math.Abs(turn.EstimatedCostUSD-wantCost) > 1e-6 {
+	if !(math.Abs(turn.EstimatedCostUSD-wantCost) <= 1e-6) {
 		t.Fatalf("turn EstimatedCostUSD = %v, want %v", turn.EstimatedCostUSD, wantCost)
 	}
 
 	if weekly.WeeklyRequests != 1 || weekly.InputTokens != wantIn || weekly.CachedInputTokens != wantCached || weekly.OutputTokens != wantOut {
 		t.Fatalf("weekly usage = %+v", weekly)
 	}
-	if math.Abs(weekly.EstimatedCostUSD-wantCost) > 1e-6 {
+	if !(math.Abs(weekly.EstimatedCostUSD-wantCost) <= 1e-6) {
 		t.Fatalf("weekly EstimatedCostUSD = %v, want %v", weekly.EstimatedCostUSD, wantCost)
 	}
 
@@ -562,7 +562,7 @@ func TestParseClaudeAndCodexCachedTokensAndTotalCostUSD(t *testing.T) {
 	if !ok || len(evs) != 2 || evs[0].Kind != editor.AgentEventUsage {
 		t.Fatalf("claude result = %+v (ok=%v)", evs, ok)
 	}
-	if evs[0].InputTokens != 500 || evs[0].CachedInputTokens != 2400 || evs[0].OutputTokens != 180 || math.Abs(evs[0].CostUSD-0.0425) > 1e-6 {
+	if evs[0].InputTokens != 500 || evs[0].CachedInputTokens != 2400 || evs[0].OutputTokens != 180 || !(math.Abs(evs[0].CostUSD-0.0425) <= 1e-6) {
 		t.Fatalf("claude usage event = %+v", evs[0])
 	}
 
@@ -571,7 +571,7 @@ func TestParseClaudeAndCodexCachedTokensAndTotalCostUSD(t *testing.T) {
 	if !ok || len(evs) != 2 || evs[0].Kind != editor.AgentEventUsage {
 		t.Fatalf("codex result = %+v (ok=%v)", evs, ok)
 	}
-	if evs[0].InputTokens != 600 || evs[0].CachedInputTokens != 900 || evs[0].OutputTokens != 120 || math.Abs(evs[0].CostUSD-0.015) > 1e-6 {
+	if evs[0].InputTokens != 600 || evs[0].CachedInputTokens != 900 || evs[0].OutputTokens != 120 || !(math.Abs(evs[0].CostUSD-0.015) <= 1e-6) {
 		t.Fatalf("codex usage event = %+v", evs[0])
 	}
 }
@@ -656,14 +656,14 @@ func TestAutomationCountsAgainstLimitsAndQueuesAtCap(t *testing.T) {
 	if runnerCalls.Load() != 1 {
 		t.Fatalf("runnerCalls = %d, want 1", runnerCalls.Load())
 	}
-	if got := math.Float64frombits(seenMaxBudget.Load()); math.Abs(got-0.4) > 1e-6 {
+	if got := math.Float64frombits(seenMaxBudget.Load()); !(math.Abs(got-0.4) <= 1e-6) {
 		t.Fatalf("automation MaxBudgetUSD = %v, want 0.4", got)
 	}
-	if got := ed.AgentUsage(); got.WeeklyRequests != 1 || got.CachedInputTokens != 1200 || math.Abs(got.EstimatedCostUSD-0.05) > 1e-6 {
+	if got := ed.AgentUsage(); got.WeeklyRequests != 1 || got.CachedInputTokens != 1200 || !(math.Abs(got.EstimatedCostUSD-0.05) <= 1e-6) {
 		t.Fatalf("weekly usage after automation = %+v", got)
 	}
 	autoUsage := ed.AutomationUsage("level-check")
-	if autoUsage.Requests != 1 || autoUsage.TodayRuns != 1 || autoUsage.CachedInputTokens != 1200 || math.Abs(autoUsage.EstimatedCostUSD-0.05) > 1e-6 {
+	if autoUsage.Requests != 1 || autoUsage.TodayRuns != 1 || autoUsage.CachedInputTokens != 1200 || !(math.Abs(autoUsage.EstimatedCostUSD-0.05) <= 1e-6) {
 		t.Fatalf("AutomationUsage(level-check) = %+v", autoUsage)
 	}
 

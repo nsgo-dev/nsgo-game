@@ -152,7 +152,7 @@ func TestBoxCollider3DEditorDrawMatchesGameCollision(t *testing.T) {
 	for i := range drawnEdges {
 		for end := range 2 {
 			a, b := drawnEdges[i][end], gameEdges[i][end]
-			if a.Sub(b).Len() > 1e-4 {
+			if !(a.Sub(b).Len() <= 1e-4) {
 				t.Fatalf("edge %d[%d] mismatch: editor draws %+v, game collides at %+v", i, end, a, b)
 			}
 		}
@@ -172,7 +172,7 @@ func TestBoxCollider3DEditorDrawMatchesGameCollision(t *testing.T) {
 	if !ok {
 		t.Fatal("raycast toward drawn +X collider face missed")
 	}
-	if hit.Point.Sub(facePt).Len() > 1e-3 {
+	if !(hit.Point.Sub(facePt).Len() <= 1e-3) {
 		t.Fatalf("raycast hit %+v, want drawn +X face %+v", hit.Point, facePt)
 	}
 
@@ -200,7 +200,7 @@ func TestBoxCollider3DEditorDrawMatchesGameCollision(t *testing.T) {
 	}
 	distFromCenterAlongX := probe.Pos.Sub(center).Dot(uX)
 	wantDist := hx + 0.25
-	if math.Abs(float64(distFromCenterAlongX-wantDist)) > 0.05 {
+	if !(math.Abs(float64(distFromCenterAlongX-wantDist)) <= 0.05) {
 		t.Fatalf("probe stopped at %.3f along local +X, want %.3f (drawn face %.3f + radius 0.25)", distFromCenterAlongX, wantDist, hx)
 	}
 }

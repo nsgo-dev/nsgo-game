@@ -167,7 +167,7 @@ func TestEditorPlayModeSimulatesPhysicsPlayerWallAndCoinWithoutGameCode(t *testi
 		t.Fatal("player object missing from play scene")
 	}
 	// Wall is at x=130, width=16 (left edge 122); player width=16 (half=8) so player stops around x=114.
-	if playerObj.Doc.X <= 90 || playerObj.Doc.X > 116 {
+	if !(playerObj.Doc.X > 90) || !(playerObj.Doc.X <= 116) {
 		t.Fatalf("player X = %v, expected stopped against wall (~114)", playerObj.Doc.X)
 	}
 

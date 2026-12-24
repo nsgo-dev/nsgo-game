@@ -304,7 +304,7 @@ func TestReparentKeepsTheWorldTransformIn3D(t *testing.T) {
 	cornersAfter := ed.ObjectCorners3D(crate)
 	for i := range cornersBefore {
 		for a := range 3 {
-			if d := math.Abs(float64(cornersAfter[i][a] - cornersBefore[i][a])); d > 1e-3 {
+			if d := math.Abs(float64(cornersAfter[i][a] - cornersBefore[i][a])); !(d <= 1e-3) {
 				t.Fatalf("corner %d moved from %v to %v", i, cornersBefore[i], cornersAfter[i])
 			}
 		}
@@ -577,7 +577,7 @@ func TestViewport3DListsDrawsAndPicksNestedChildren(t *testing.T) {
 			center[a] += c[a] / 8
 		}
 	}
-	if math.Abs(float64(center[0]-60)) > 1e-3 || math.Abs(float64(center[2]-200)) > 1e-3 {
+	if !(math.Abs(float64(center[0]-60)) <= 1e-3) || !(math.Abs(float64(center[2]-200)) <= 1e-3) {
 		t.Fatalf("barrel's 3D box is centered at %v, want (60, 0, 200)", center)
 	}
 	ed.Camera3D.Target = [3]float32{60, 0, 200}
@@ -632,10 +632,10 @@ func TestGizmoTranslateMovesANestedChildAlongTheWorldAxis(t *testing.T) {
 	}
 	barrel, _, _ = ed.FindObject("barrel")
 	end := center3D(ed.ObjectCorners3D(barrel))
-	if math.Abs(float64(end[0]-start[0])) < 1 || math.Abs(float64(end[1]-start[1])) > 1e-3 || math.Abs(float64(end[2]-start[2])) > 1e-3 {
+	if !(math.Abs(float64(end[0]-start[0])) >= 1) || !(math.Abs(float64(end[1]-start[1])) <= 1e-3) || !(math.Abs(float64(end[2]-start[2])) <= 1e-3) {
 		t.Fatalf("the barrel moved from %v to %v, want along world x only", start, end)
 	}
-	if math.Abs(float64(barrel.X-5)) > 1e-4 {
+	if !(math.Abs(float64(barrel.X-5)) <= 1e-4) {
 		t.Fatalf("the barrel's local x changed to %v; the world x axis is its parent's y", barrel.X)
 	}
 }
@@ -697,7 +697,7 @@ func TestReparentKeepsThe2DWorldTransformWhenOnlyDepthIs3D(t *testing.T) {
 	}
 	after := worldOf(t, ed, "turret")
 	for _, d := range []float32{after.A - before.A, after.B - before.B, after.C - before.C, after.D - before.D, after.Tx - before.Tx, after.Ty - before.Ty} {
-		if math.Abs(float64(d)) > 1e-3 {
+		if !(math.Abs(float64(d)) <= 1e-3) {
 			t.Fatalf("the turret's 2D world transform moved from %+v to %+v", before, after)
 		}
 	}

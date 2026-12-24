@@ -226,7 +226,7 @@ func TestSamplePluginAddsAPanelAnInspectorAndATool(t *testing.T) {
 	}
 	inspBounds := app.Find("id:editor-inspector").Bounds()
 	healthBounds := app.Find("id:plugin-panel-health-overview").Bounds()
-	if healthBounds.Origin.X < inspBounds.Origin.X+inspBounds.Size.Width-2 {
+	if !(healthBounds.Origin.X >= inspBounds.Origin.X+inspBounds.Size.Width-2) {
 		t.Fatalf("health panel %+v is not right of the inspector %+v", healthBounds, inspBounds)
 	}
 	if got := app.Find("id:health-overview").Text; got != "hero 3/12" {
@@ -565,11 +565,11 @@ func TestPluginPanelsDockLeftAndBelow(t *testing.T) {
 		t.Fatalf("ActivePlugins = %v, want the order they were turned on", got)
 	}
 	left, view := app.Find("id:plugin-panel-outline-tree").Bounds(), app.Find("id:editor-viewport").Bounds()
-	if left.Origin.X+left.Size.Width > view.Origin.X+2 {
+	if !(left.Origin.X+left.Size.Width <= view.Origin.X+2) {
 		t.Fatalf("left plugin panel %+v overlaps the viewport %+v", left, view)
 	}
 	bottom := app.Find("id:plugin-panel-console-log").Bounds()
-	if bottom.Origin.Y < view.Origin.Y+view.Size.Height-2 {
+	if !(bottom.Origin.Y >= view.Origin.Y+view.Size.Height-2) {
 		t.Fatalf("bottom plugin panel %+v is not below the viewport %+v", bottom, view)
 	}
 }

@@ -616,13 +616,13 @@ func TestAskInPlaceNoSelectionContextMenuSuggestionsAndClamping(t *testing.T) {
 	vpRight := vpBounds.Origin.X + vpBounds.Size.Width
 	vpBottom := vpBounds.Origin.Y + vpBounds.Size.Height
 
-	if composerBounds.Origin.X < vpBounds.Origin.X || composerRight > vpRight+0.5 {
+	if !(composerBounds.Origin.X >= vpBounds.Origin.X) || !(composerRight <= vpRight+0.5) {
 		t.Fatalf("composer horizontally outside viewport: composer=[%v,%v] vp=[%v,%v]", composerBounds.Origin.X, composerRight, vpBounds.Origin.X, vpRight)
 	}
-	if composerBounds.Origin.Y < vpBounds.Origin.Y || composerBottom > vpBottom+0.5 {
+	if !(composerBounds.Origin.Y >= vpBounds.Origin.Y) || !(composerBottom <= vpBottom+0.5) {
 		t.Fatalf("composer vertically outside viewport: composer=[%v,%v] vp=[%v,%v]", composerBounds.Origin.Y, composerBottom, vpBounds.Origin.Y, vpBottom)
 	}
-	if composerRight > rightBounds.Origin.X+0.5 {
+	if !(composerRight <= rightBounds.Origin.X+0.5) {
 		t.Fatalf("composer overlaps right panel: composerRight=%v rightPanelLeft=%v", composerRight, rightBounds.Origin.X)
 	}
 }
@@ -630,25 +630,25 @@ func TestAskInPlaceNoSelectionContextMenuSuggestionsAndClamping(t *testing.T) {
 func TestComputeAskInPlacePlacementClampingEdgeCases(t *testing.T) {
 	// Near right + bottom corner: flips above selection and clamps left inside viewport.
 	p := editor.ComputeAskInPlacePlacement(700, 500, [4]float32{650, 440, 690, 480}, true, 420, 152)
-	if p.Left < 12 || p.Left+p.Width > 700-12 {
+	if !(p.Left >= 12) || !(p.Left+p.Width <= 700-12) {
 		t.Fatalf("clamped horizontal bounds invalid: left=%v width=%v (vw=700)", p.Left, p.Width)
 	}
-	if p.Top < 12 || p.Top+p.Height > 500-12 {
+	if !(p.Top >= 12) || !(p.Top+p.Height <= 500-12) {
 		t.Fatalf("clamped vertical bounds invalid: top=%v height=%v (vh=500)", p.Top, p.Height)
 	}
-	if p.Top >= 440 {
+	if !(p.Top < 440) {
 		t.Fatalf("expected composer to flip above bottom selection, got top=%v (selMinY=440)", p.Top)
 	}
 
 	// Narrow viewport shrinks card cleanly inside viewport margins.
 	narrow := editor.ComputeAskInPlacePlacement(300, 320, [4]float32{250, 100, 290, 140}, true, 420, 152)
-	if narrow.Left < 0 || narrow.Left+narrow.Width > 300 {
+	if !(narrow.Left >= 0) || !(narrow.Left+narrow.Width <= 300) {
 		t.Fatalf("narrow clamping escaped viewport: %+v", narrow)
 	}
 
 	// No selection centers horizontally.
 	noSel := editor.ComputeAskInPlacePlacement(800, 600, [4]float32{}, false, 420, 152)
-	if noSel.Left < 180 || noSel.Left > 200 {
+	if !(noSel.Left >= 180) || !(noSel.Left <= 200) {
 		t.Fatalf("no-selection left = %v, want centered (~190)", noSel.Left)
 	}
 
@@ -657,7 +657,7 @@ func TestComputeAskInPlacePlacementClampingEdgeCases(t *testing.T) {
 	inf32 := float32(math.Inf(1))
 	safe := editor.ComputeAskInPlacePlacement(nan32, inf32, [4]float32{nan32, inf32, nan32, inf32}, true, nan32, inf32)
 	for name, v := range map[string]float32{"Left": safe.Left, "Top": safe.Top, "Width": safe.Width, "Height": safe.Height} {
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || !(v >= 0) {
 			t.Fatalf("ComputeAskInPlacePlacement non-finite %s = %v", name, v)
 		}
 	}

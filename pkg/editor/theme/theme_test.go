@@ -144,7 +144,7 @@ func TestContrastTableDarkAndLight(t *testing.T) {
 			}
 			for _, row := range rows {
 				ratio := row.Ratio()
-				if ratio < row.MinRatio {
+				if !(ratio >= row.MinRatio) {
 					t.Errorf("%s: %s contrast = %.2f:1 (fg=#%06X on bg=#%06X), want >= %.1f:1 (%s)",
 						tc.name, row.Name, ratio, uint32(row.Foreground)>>8, uint32(row.Background)>>8, row.MinRatio, row.Usage)
 				}
@@ -182,7 +182,7 @@ func TestContrastTableDarkAndLight(t *testing.T) {
 	}
 	for _, tc := range wantPublished {
 		got := theme.ContrastRatio(tc.fg, tc.bg)
-		if math.Abs(got-tc.ratio) > 0.02 {
+		if !(math.Abs(got-tc.ratio) <= 0.02) {
 			t.Errorf("Spec dark published ratio %q = %.2f, want %.2f", tc.name, got, tc.ratio)
 		}
 	}
@@ -196,10 +196,10 @@ func TestContrastTableDarkAndLight(t *testing.T) {
 		{"dark", th.Dark},
 		{"light", th.Light},
 	} {
-		if r := theme.ContrastRatio(tc.p.AccentText, tc.p.AccentHover); r < 4.5 {
+		if r := theme.ContrastRatio(tc.p.AccentText, tc.p.AccentHover); !(r >= 4.5) {
 			t.Errorf("%s AccentText on AccentHover = %.2f:1, want >= 4.5:1", tc.name, r)
 		}
-		if r := theme.ContrastRatio(tc.p.AccentText, tc.p.AccentPressed); r < 4.5 {
+		if r := theme.ContrastRatio(tc.p.AccentText, tc.p.AccentPressed); !(r >= 4.5) {
 			t.Errorf("%s AccentText on AccentPressed = %.2f:1, want >= 4.5:1", tc.name, r)
 		}
 	}
@@ -210,32 +210,32 @@ func TestNoWhiteOnFailingAccentOrAgent(t *testing.T) {
 
 	// Confirm the Spec dark guardrail: white fails AA on dark accent (3.84:1) and dark agent (3.15:1), so theme.Dark must NEVER use white as OnFill on accent or agent.
 	dark := theme.Dark()
-	if r := theme.ContrastRatio(white, dark.Accent.Fg); r >= 4.5 {
+	if r := theme.ContrastRatio(white, dark.Accent.Fg); !(r < 4.5) {
 		t.Fatalf("expected white on dark accent to fail 4.5:1, got %.2f", r)
 	}
 	if dark.Accent.OnFill == white {
 		t.Fatal("dark Accent.OnFill must never be white")
 	}
-	if r := theme.ContrastRatio(dark.Accent.OnFill, dark.Accent.Fg); r < 4.5 {
+	if r := theme.ContrastRatio(dark.Accent.OnFill, dark.Accent.Fg); !(r >= 4.5) {
 		t.Fatalf("dark Accent.OnFill contrast = %.2f, want >= 4.5", r)
 	}
 
-	if r := theme.ContrastRatio(white, dark.Agent.Fg); r >= 4.5 {
+	if r := theme.ContrastRatio(white, dark.Agent.Fg); !(r < 4.5) {
 		t.Fatalf("expected white on dark agent to fail 4.5:1, got %.2f", r)
 	}
 	if dark.Agent.OnFill == white {
 		t.Fatal("dark Agent.OnFill must never be white")
 	}
-	if r := theme.ContrastRatio(dark.Agent.OnFill, dark.Agent.Fg); r < 4.5 {
+	if r := theme.ContrastRatio(dark.Agent.OnFill, dark.Agent.Fg); !(r >= 4.5) {
 		t.Fatalf("dark Agent.OnFill contrast = %.2f, want >= 4.5", r)
 	}
 
 	// In light mode, OnFill on Accent and Agent must pass >= 4.5:1 as well.
 	light := theme.Light()
-	if r := theme.ContrastRatio(light.Accent.OnFill, light.Accent.Fg); r < 4.5 {
+	if r := theme.ContrastRatio(light.Accent.OnFill, light.Accent.Fg); !(r >= 4.5) {
 		t.Fatalf("light Accent.OnFill contrast = %.2f, want >= 4.5", r)
 	}
-	if r := theme.ContrastRatio(light.Agent.OnFill, light.Agent.Fg); r < 4.5 {
+	if r := theme.ContrastRatio(light.Agent.OnFill, light.Agent.Fg); !(r >= 4.5) {
 		t.Fatalf("light Agent.OnFill contrast = %.2f, want >= 4.5", r)
 	}
 }
@@ -250,7 +250,7 @@ func TestDesignTokenConstantsAndReducedMotion(t *testing.T) {
 	if theme.FontBodySize != 12.5 || theme.FontBodyWeight != core.FontWeightNormal {
 		t.Fatalf("body type = %v/%v, want 12.5/400", theme.FontBodySize, theme.FontBodyWeight)
 	}
-	if theme.FontSectionSize != 11 || theme.FontSectionWeight != core.FontWeightSemibold || math.Abs(float64(theme.FontSectionTrack)-0.66) > 1e-6 {
+	if theme.FontSectionSize != 11 || theme.FontSectionWeight != core.FontWeightSemibold || !(math.Abs(float64(theme.FontSectionTrack)-0.66) <= 1e-6) {
 		t.Fatalf("section type = %v/%v/+%v, want 11/600/+0.66 (+6%%)", theme.FontSectionSize, theme.FontSectionWeight, theme.FontSectionTrack)
 	}
 	if theme.FontCodeSize != 11.5 || theme.FontCodeWeight != core.FontWeightNormal {
@@ -268,7 +268,7 @@ func TestDesignTokenConstantsAndReducedMotion(t *testing.T) {
 		t.Fatalf("heights = row:%v hit:%v btn:%v btnTall:%v header:%v",
 			theme.RowHeight, theme.MinHitSize, theme.ButtonHeight, theme.ButtonTallHeight, theme.HeaderHeight)
 	}
-	if theme.BorderWidth != 1 || theme.IconSize != 15 || math.Abs(float64(theme.IconStrokeWidth)-1.8) > 1e-6 {
+	if theme.BorderWidth != 1 || theme.IconSize != 15 || !(math.Abs(float64(theme.IconStrokeWidth)-1.8) <= 1e-6) {
 		t.Fatalf("border/icon = border:%v icon:%v stroke:%v", theme.BorderWidth, theme.IconSize, theme.IconStrokeWidth)
 	}
 	if theme.MotionHover != 120*time.Millisecond ||
@@ -305,7 +305,7 @@ func TestDesignTokenConstantsAndReducedMotion(t *testing.T) {
 	if normalHover != 120*time.Millisecond {
 		t.Fatalf("normal theme.MotionDuration(Hover) = %v, want 120ms", normalHover)
 	}
-	if math.Abs(float64(normalMidPulse-0.45)) > 0.01 {
+	if !(math.Abs(float64(normalMidPulse-0.45)) <= 0.01) {
 		t.Fatalf("normal theme.AgentPulseOpacity(800ms) = %v, want 0.45", normalMidPulse)
 	}
 

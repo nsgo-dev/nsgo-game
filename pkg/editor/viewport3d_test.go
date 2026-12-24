@@ -41,7 +41,7 @@ func newTest3DEditor(t *testing.T, objects ...sceneformat.ObjectDoc) *editor.Edi
 
 func assertNear32(t *testing.T, label string, got, want, tol float32) {
 	t.Helper()
-	if math.Abs(float64(got-want)) > float64(tol) {
+	if !(math.Abs(float64(got-want)) <= float64(tol)) {
 		t.Fatalf("%s = %v, want %v (tol %v)", label, got, want, tol)
 	}
 }
@@ -66,11 +66,11 @@ func TestOrbitCamera3DMathAndProjectionRoundTrip(t *testing.T) {
 	assertNear32(t, "pitch", cam.Pitch, 0.3, 1e-4)
 
 	cam.Orbit(0, 10)
-	if cam.Pitch >= float32(math.Pi/2) {
+	if !(cam.Pitch < float32(math.Pi/2)) {
 		t.Fatalf("pitch %v was not clamped below pi/2", cam.Pitch)
 	}
 	cam.Orbit(0, -20)
-	if cam.Pitch <= -float32(math.Pi/2) {
+	if !(cam.Pitch > -float32(math.Pi/2)) {
 		t.Fatalf("pitch %v was not clamped above -pi/2", cam.Pitch)
 	}
 
@@ -91,7 +91,7 @@ func TestOrbitCamera3DMathAndProjectionRoundTrip(t *testing.T) {
 	cam.Zoom(-40)
 	assertNear32(t, "distance after zoom out", cam.Distance, 115, 1e-4)
 	cam.Zoom(99999)
-	if cam.Distance <= 0 {
+	if !(cam.Distance > 0) {
 		t.Fatalf("distance after extreme zoom = %v, want > 0", cam.Distance)
 	}
 
@@ -112,7 +112,7 @@ func TestOrbitCamera3DMathAndProjectionRoundTrip(t *testing.T) {
 	}
 	for _, p := range points {
 		sx, sy, depth, vis := cam.Project(p, w, h)
-		if !vis || depth <= cam.Near {
+		if !vis || !(depth > cam.Near) {
 			t.Fatalf("expected point %v to be visible, got vis=%v depth=%v", p, vis, depth)
 		}
 		orig, dir := cam.ScreenRay(sx, sy, w, h)

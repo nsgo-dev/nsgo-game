@@ -303,7 +303,7 @@ func TestInspectorScrubXLabelOneUndoStepAndEscapeRestores(t *testing.T) {
 		}
 	})
 	app.Settle()
-	if math.Abs(float64(obj.PosZ)-0.03) > 1e-4 {
+	if !(math.Abs(float64(obj.PosZ)-0.03) <= 1e-4) {
 		t.Fatalf("slime_02.PosZ after 3D Shift scrub (+12pt = 3 steps × 0.01) = %v, want 0.03", obj.PosZ)
 	}
 	if got := ed.History.Index() - idxBeforeEsc; got != 1 {
@@ -326,7 +326,7 @@ func TestInspectorScrubXLabelOneUndoStepAndEscapeRestores(t *testing.T) {
 		if err != nil {
 			t.Fatalf("UpdateInspectorScrub friction: %v", err)
 		}
-		if math.Abs(val-0.4) > 1e-6 {
+		if !(math.Abs(val-0.4) <= 1e-6) {
 			t.Fatalf("scrubbed unset friction = %v, want 0.4 (default 0.2 + 2×0.1)", val)
 		}
 		ed.CancelInspectorScrub()

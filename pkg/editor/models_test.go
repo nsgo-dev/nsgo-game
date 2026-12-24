@@ -82,7 +82,7 @@ func TestPlaceModelOnTheFloorUndoRedo(t *testing.T) {
 	assertNear32(t, "z", obj.PosZ, 0.3, 1e-3)
 	lo, hi := ed.ObjectAABB3D(obj)
 	assertNear32(t, "bottom of the crate", lo[1], 0, 1e-3)
-	if hi[1] <= 0.5 {
+	if !(hi[1] > 0.5) {
 		t.Fatalf("crate box %v..%v, want it above the floor", lo, hi)
 	}
 	if ed.History.Len() != steps+1 {
@@ -108,7 +108,7 @@ func TestPlaceModelOnGeometry(t *testing.T) {
 	if !ok || !p.OnSurface {
 		t.Fatalf("placement on the crate = %+v, %v, want one on its surface", p, ok)
 	}
-	if p.Point[1] < 0.9 {
+	if !(p.Point[1] >= 0.9) {
 		t.Fatalf("placement on the crate %v is not on its top", p.Point)
 	}
 	assertNear32(t, "normal y", p.Normal[1], 1, 1e-3)
@@ -135,7 +135,7 @@ func TestPlaceModelOnGeometry(t *testing.T) {
 	if !ok || !p.OnSurface {
 		t.Fatalf("placement on the slab = %+v, %v", p, ok)
 	}
-	if p.Normal[1] > 0.95 {
+	if !(p.Normal[1] <= 0.95) {
 		t.Fatalf("normal %v is not tilted", p.Normal)
 	}
 	ed.PlaceAlign3D = true

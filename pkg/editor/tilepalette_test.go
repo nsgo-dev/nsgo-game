@@ -410,7 +410,7 @@ func TestTilePaletteFitsAWideTileInThePanel(t *testing.T) {
 		t.Fatalf("a 408x204 tile shows at %vx%v, want it scaled to 195x98", thumb.Frame.Size.Width, thumb.Frame.Size.Height)
 	}
 	grid, tile := app.Find("id:tile-palette-grid"), app.Find("id:tile-palette-1")
-	if tile.Frame.Size.Width > grid.Frame.Size.Width {
+	if !(tile.Frame.Size.Width <= grid.Frame.Size.Width) {
 		t.Fatalf("the wide tile's box is %v wide, wider than the %v its grid wraps in", tile.Frame.Size.Width, grid.Frame.Size.Width)
 	}
 }

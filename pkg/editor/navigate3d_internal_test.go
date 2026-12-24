@@ -80,17 +80,17 @@ func TestOrthographicProjectAndScreenRay(t *testing.T) {
 		}
 		orig, dir := cam.ScreenRay(sx, sy, w, h)
 		for i := range 3 {
-			if math.Abs(float64(dir[i]-forward[i])) > 1e-5 {
+			if !(math.Abs(float64(dir[i]-forward[i])) <= 1e-5) {
 				t.Fatalf("the ray through %v runs along %v, want the view's forward %v", p, dir, forward)
 			}
 		}
 		for i := range 3 {
-			if got := orig[i] + dir[i]*depth; math.Abs(float64(got-p[i])) > 1e-2 {
+			if got := orig[i] + dir[i]*depth; !(math.Abs(float64(got-p[i])) <= 1e-2) {
 				t.Fatalf("the ray through %v reaches %v at depth %v", p, [3]float32{orig[0] + dir[0]*depth, orig[1] + dir[1]*depth, orig[2] + dir[2]*depth}, depth)
 			}
 		}
 		s, _, _ := sc.WorldToScreen(math3d.Vec3{X: p[0], Y: p[1], Z: p[2]}, w, h)
-		if math.Abs(float64(s.X-sx)) > 0.05 || math.Abs(float64(s.Y-sy)) > 0.05 {
+		if !(math.Abs(float64(s.X-sx)) <= 0.05) || !(math.Abs(float64(s.Y-sy)) <= 0.05) {
 			t.Fatalf("the GPU view's camera puts %v at %v, Project at (%v, %v)", p, s, sx, sy)
 		}
 	}
@@ -101,7 +101,7 @@ func TestOrthographicProjectAndScreenRay(t *testing.T) {
 	edge := [3]float32{cam.Target[0] + up[0]*20, cam.Target[1] + up[1]*20, cam.Target[2] + up[2]*20}
 	_, oy, _, _ := cam.Project(edge, w, h)
 	_, py, _, _ := persp.Project(edge, w, h)
-	if math.Abs(float64(oy-py)) > 0.01 {
+	if !(math.Abs(float64(oy-py)) <= 0.01) {
 		t.Fatalf("a point 20 up the view from Target is at y %v in orthographic and %v in perspective", oy, py)
 	}
 }
@@ -122,11 +122,11 @@ func TestAxisViews(t *testing.T) {
 		cam.SetView(v)
 		right, up, forward := cam.Basis()
 		for i := range 3 {
-			if math.Abs(float64(forward[i]-fwd[i])) > 1e-5 {
+			if !(math.Abs(float64(forward[i]-fwd[i])) <= 1e-5) {
 				t.Fatalf("%v looks along %v, want %v", v, forward, fwd)
 			}
 		}
-		if d := dot64(vec64(right), vec64(up)); math.Abs(d) > 1e-6 || math.Abs(len64(vec64(up))-1) > 1e-6 {
+		if d := dot64(vec64(right), vec64(up)); !(math.Abs(d) <= 1e-6) || !(math.Abs(len64(vec64(up))-1) <= 1e-6) {
 			t.Fatalf("%v: right %v and up %v are not orthonormal", v, right, up)
 		}
 		if got, ok := cam.AxisView(); !ok || got != v {
@@ -140,7 +140,7 @@ func TestAxisViews(t *testing.T) {
 	// The top view has -Z at the top of the screen.
 	cam := DefaultOrbitCamera3D()
 	cam.SetView(View3DTop)
-	if _, up, _ := cam.Basis(); math.Abs(float64(up[2]+1)) > 1e-5 {
+	if _, up, _ := cam.Basis(); !(math.Abs(float64(up[2]+1)) <= 1e-5) {
 		t.Fatalf("the top view's up is %v, want -Z", up)
 	}
 }
@@ -205,7 +205,7 @@ func TestViewport3DWheelPansOrZooms(t *testing.T) {
 				}
 				// The scene follows the fingers: what was at Target moves by the scroll.
 				sx, sy, _, _ := after.Project(before.Target, 640, 360)
-				if math.Abs(float64(sx-320-30)) > 0.05 || math.Abs(float64(sy-180-20)) > 0.05 {
+				if !(math.Abs(float64(sx-320-30)) <= 0.05) || !(math.Abs(float64(sy-180-20)) <= 0.05) {
 					t.Fatalf("the old Target is at (%v, %v) after a scroll of (30, 20), want (350, 200)", sx, sy)
 				}
 				return
@@ -265,7 +265,7 @@ func TestViewport3DTwoFingerTouchPans(t *testing.T) {
 	target := ed.Camera3D.Target
 	g.touch(ed, two(core.TouchMove, core.Point{X: 120, Y: 90}, core.Point{X: 220, Y: 90}))
 	sx, sy, _, _ := ed.Camera3D.Project(target, 640, 360)
-	if math.Abs(float64(sx-320-20)) > 0.05 || math.Abs(float64(sy-180+10)) > 0.05 {
+	if !(math.Abs(float64(sx-320-20)) <= 0.05) || !(math.Abs(float64(sy-180+10)) <= 0.05) {
 		t.Fatalf("the old target is at (%v, %v) after the fingers moved (20, -10), want (340, 170)", sx, sy)
 	}
 }
@@ -372,7 +372,7 @@ func TestViewport3DTouchAndTouchpadUnchangedAcrossModes(t *testing.T) {
 			target := ed.Camera3D.Target
 			g.wheel(ed, core.WheelEvent{Touchpad: true, Delta: core.Point{X: 24, Y: -12}})
 			sx, sy, _, _ := ed.Camera3D.Project(target, 640, 360)
-			if math.Abs(float64(sx-320-24)) > 0.05 || math.Abs(float64(sy-180+12)) > 0.05 {
+			if !(math.Abs(float64(sx-320-24)) <= 0.05) || !(math.Abs(float64(sy-180+12)) <= 0.05) {
 				t.Fatalf("touchpad scroll in %s put target at (%v, %v), want (344, 168)", mode, sx, sy)
 			}
 
@@ -385,7 +385,7 @@ func TestViewport3DTouchAndTouchpadUnchangedAcrossModes(t *testing.T) {
 			target = ed.Camera3D.Target
 			g.touch(ed, two(core.TouchMove, core.Point{X: 115, Y: 110}, core.Point{X: 215, Y: 110}))
 			sx, sy, _, _ = ed.Camera3D.Project(target, 640, 360)
-			if math.Abs(float64(sx-320-15)) > 0.05 || math.Abs(float64(sy-180-10)) > 0.05 {
+			if !(math.Abs(float64(sx-320-15)) <= 0.05) || !(math.Abs(float64(sy-180-10)) <= 0.05) {
 				t.Fatalf("two-finger touch in %s put target at (%v, %v), want (335, 190)", mode, sx, sy)
 			}
 		})
@@ -400,17 +400,17 @@ func TestOrthographicZoomedOutPastFarStillShowsTarget(t *testing.T) {
 	cam.SetView(View3DTop)
 	cam.Orthographic = true
 	cam.Distance = maxOrbitDistance
-	if cam.Distance <= cam.Far {
+	if !(cam.Distance > cam.Far) {
 		t.Fatalf("distance %v does not reach past far %v", cam.Distance, cam.Far)
 	}
 	for _, p := range [][3]float32{cam.Target, {cam.Target[0], 500, cam.Target[2]}, {cam.Target[0] + 1000, -500, cam.Target[2]}} {
 		_, _, depth, vis := cam.Project(p, w, h)
-		if !vis || depth <= cam.Near || depth >= cam.Far {
+		if !vis || !(depth > cam.Near) || !(depth < cam.Far) {
 			t.Fatalf("%v is at depth %v visible %v with near %v and far %v", p, depth, vis, cam.Near, cam.Far)
 		}
 	}
 	s, _, ok := cam.SceneCamera(w, h).WorldToScreen(math3d.Vec3{X: cam.Target[0], Y: cam.Target[1], Z: cam.Target[2]}, w, h)
-	if !ok || math.Abs(float64(s.X-w/2)) > 0.05 || math.Abs(float64(s.Y-h/2)) > 0.05 {
+	if !ok || !(math.Abs(float64(s.X-w/2)) <= 0.05) || !(math.Abs(float64(s.Y-h/2)) <= 0.05) {
 		t.Fatalf("the GPU view's camera puts Target at %v, ok %v", s, ok)
 	}
 }

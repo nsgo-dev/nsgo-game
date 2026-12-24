@@ -98,12 +98,8 @@ func buildBoxesGLB(t *testing.T, boxes []glbPartBox, mats []glbMat) []byte {
 		maxV := [3]float32{float32(math.Inf(-1)), float32(math.Inf(-1)), float32(math.Inf(-1))}
 		for _, v := range p.positions {
 			for k := range 3 {
-				if v[k] < minV[k] {
-					minV[k] = v[k]
-				}
-				if v[k] > maxV[k] {
-					maxV[k] = v[k]
-				}
+				minV[k] = min(minV[k], v[k])
+				maxV[k] = max(maxV[k], v[k])
 			}
 			_ = binary.Write(&bin, binary.LittleEndian, v)
 		}
