@@ -124,7 +124,7 @@ func TestRenderCameraFogAppliesFactor(t *testing.T) {
 		cam := fogCameras()["perspective"]
 		got := blockMean(t, cam, 200, 80, 1, at, renderFog(t, built, cam, nil).At)
 		want := built.Environment.Fog.Apply(blockMean(t, cam, 200, 80, 1, at, renderFog(t, plain, cam, nil).At), cam.Pos, at)
-		if got.Sub(want).Len() > 0.01 {
+		if !(got.Sub(want).Len() <= 0.01) {
 			t.Errorf("%s: wall %.4f, want %.4f", fog, got, want)
 		}
 	}
@@ -154,14 +154,14 @@ func TestRenderCameraFogOptions(t *testing.T) {
 	}
 	for i, want := range split.Pix {
 		p := split.Passes
-		if got := p.LightGroups[0][i].Add(p.LightGroups[1][i]).Add(p.Ungrouped[i]); got.Sub(want).Len() > 1e-3*(1+want.Len()) {
+		if got := p.LightGroups[0][i].Add(p.LightGroups[1][i]).Add(p.Ungrouped[i]); !(got.Sub(want).Len() <= 1e-3*(1+want.Len())) {
 			t.Fatalf("pixel %d: light groups add up to %v, want %v", i, got, want)
 		}
 		sum := p.Emission[i].Add(p.Environment[i])
 		for _, l := range []lightbake.CameraLobePass{p.Diffuse, p.Glossy, p.Transmission} {
 			sum = sum.Add(mulColor(l.Direct[i].Add(l.Indirect[i]), l.Color[i]))
 		}
-		if sum.Sub(want).Len() > 1e-3*(1+want.Len()) {
+		if !(sum.Sub(want).Len() <= 1e-3*(1+want.Len())) {
 			t.Fatalf("pixel %d: light passes add up to %v, want %v", i, sum, want)
 		}
 	}
@@ -175,7 +175,7 @@ func TestRenderCameraFogOptions(t *testing.T) {
 			o.Shutter = &lightbake.CameraShutter{Close: 1, Pose: func(float64) (*scene3d.Camera, error) { return cam, nil }}
 		},
 	} {
-		if got := blockMean(t, cam, 200, 80, 1, wall, renderFog(t, built, cam, edit).At); got.Sub(want).Len() > 0.01 {
+		if got := blockMean(t, cam, 200, 80, 1, wall, renderFog(t, built, cam, edit).At); !(got.Sub(want).Len() <= 0.01) {
 			t.Errorf("%s: wall %.4f, want %.4f", name, got, want)
 		}
 	}
