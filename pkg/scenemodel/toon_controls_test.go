@@ -79,7 +79,7 @@ func TestMaterialFromFileToonControls(t *testing.T) {
 		t.Fatalf("MaterialFromFile toon = %+v, want bands 2, smoothness 0.2, threshold 0.1, shadow color for the key light only", m.Toon)
 	}
 	gray := float32(0.21586)
-	if d := m.Toon.ShadowColor.Sub(math3d.Vec3{X: gray, Y: gray, Z: gray}); d.Len() > 1e-4 {
+	if d := m.Toon.ShadowColor.Sub(math3d.Vec3{X: gray, Y: gray, Z: gray}); !(d.Len() <= 1e-4) {
 		t.Fatalf("MaterialFromFile shadow color = %v, want linear %v", m.Toon.ShadowColor, gray)
 	}
 	threshold = 0.5
@@ -90,7 +90,7 @@ func TestMaterialFromFileToonControls(t *testing.T) {
 		t.Fatalf("MaterialFromFile without toon controls = %+v, want them unset", m.Toon)
 	}
 	m = scenemodel.MaterialFromFile(&resource.Material{Shading: "toon", Toon: resource.ToonSettings{Specular: "#808080", SpecularSize: 0.3, SpecularSmoothness: 0.1, SpecularStrands: true}})
-	if d := m.Toon.Specular.Sub(math3d.Vec3{X: gray, Y: gray, Z: gray}); d.Len() > 1e-4 || m.Toon.SpecularSize != 0.3 || m.Toon.SpecularSmoothness != 0.1 || !m.Toon.SpecularStrands {
+	if d := m.Toon.Specular.Sub(math3d.Vec3{X: gray, Y: gray, Z: gray}); !(d.Len() <= 1e-4) || m.Toon.SpecularSize != 0.3 || m.Toon.SpecularSmoothness != 0.1 || !m.Toon.SpecularStrands {
 		t.Fatalf("MaterialFromFile toon specular = %+v, want linear %v, size 0.3, smoothness 0.1 and strands", m.Toon, gray)
 	}
 }
@@ -196,7 +196,7 @@ func TestToonShadowColorKeyOnlyGolden(t *testing.T) {
 	const toon = "bands: 2\n  threshold: 0\n  shadowColor: '#c08070'\n"
 	keyOnly := buildToonRimLitSphere(t, toon+"  shadowColorKeyOnly: true\n", true)
 	rig, _ := keyOnly.SceneLights()
-	if len(rig.Directional) != 2 || rig.Directional[1].Direction.Z < 0.7 {
+	if len(rig.Directional) != 2 || !(rig.Directional[1].Direction.Z >= 0.7) {
 		t.Fatalf("test setup: directional lights = %+v, want the key light and a rim light shining toward the camera", rig.Directional)
 	}
 	img := renderToonScene(t, keyOnly, scenemodel.ShadingLit)

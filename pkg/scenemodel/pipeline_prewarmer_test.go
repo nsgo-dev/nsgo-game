@@ -365,7 +365,7 @@ func TestPipelinePrewarmerTimeSliceBudgetAndMonotonicProgress(t *testing.T) {
 			t.Fatalf("step %d compiled = %d, want >= %d", step, compiled, step)
 		}
 		prog := pw.Progress()
-		if prog <= prevProg {
+		if !(prog > prevProg) {
 			t.Fatalf("step %d progress %v did not strictly increase over %v", step, prog, prevProg)
 		}
 		prevProg = prog

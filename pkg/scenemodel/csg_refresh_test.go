@@ -161,7 +161,7 @@ layers:
 		sw.Step(time.Second / 60)
 	}
 	center := sw.Particles[grid.Index(4, 4)].Pos
-	if center.Y < 0.55 || center.Y > 0.75 {
+	if !(center.Y >= 0.55) || !(center.Y <= 0.75) {
 		t.Fatalf("cloth centre y = %v, want resting on the moved table top (0.6)", center.Y)
 	}
 }

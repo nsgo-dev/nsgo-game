@@ -45,7 +45,7 @@ func TestTetrahedralProbeSetAndDynamicSamplingBridge(t *testing.T) {
 	}
 	got := sh.Evaluate(math3d.Vec3{Y: 1})
 	want := roomSH.Scale(1.5).Evaluate(math3d.Vec3{Y: 1})
-	if got[0] < want[0]*0.95 || got[0] > want[0]*1.05 {
+	if !(got[0] >= want[0]*0.95) || !(got[0] <= want[0]*1.05) {
 		t.Fatalf("inside room sample = %v, want %v", got, want)
 	}
 
@@ -56,7 +56,7 @@ func TestTetrahedralProbeSetAndDynamicSamplingBridge(t *testing.T) {
 	}
 	gotOut := shOut.Evaluate(math3d.Vec3{Y: 1})
 	wantOut := outdoorSH.Evaluate(math3d.Vec3{Y: 1})
-	if gotOut[2] < wantOut[2]*0.95 || gotOut[2] > wantOut[2]*1.05 {
+	if !(gotOut[2] >= wantOut[2]*0.95) || !(gotOut[2] <= wantOut[2]*1.05) {
 		t.Fatalf("outdoor sample = %v, want %v", gotOut, wantOut)
 	}
 

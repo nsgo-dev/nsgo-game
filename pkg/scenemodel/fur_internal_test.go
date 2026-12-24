@@ -63,7 +63,7 @@ func TestScatterFurStrandsHandlesDegenerateAndMalformedMeshes(t *testing.T) {
 		}
 	}
 	for i, n := range s.Normals {
-		if !n.IsFinite() || math.Abs(float64(n.Len()-1)) > 1e-4 {
+		if !n.IsFinite() || !(math.Abs(float64(n.Len()-1)) <= 1e-4) {
 			t.Fatalf("normal %d invalid: %v", i, n)
 		}
 	}
@@ -119,10 +119,10 @@ func TestScatterFurStrandsReadsVertexColorMasks(t *testing.T) {
 	}
 	for i := range s.Count() {
 		r, tip := s.Points[i*2], s.Points[i*2+1]
-		if r.X < 0.4999 {
+		if !(r.X >= 0.4999) {
 			t.Fatalf("strand %d grows at %v where vertex red is 0", i, r)
 		}
-		if l := tip.Sub(r).Len(); math.Abs(float64(l-0.05)) > 1e-5 {
+		if l := tip.Sub(r).Len(); !(math.Abs(float64(l-0.05)) <= 1e-5) {
 			t.Fatalf("strand %d at %v has length %v, want 0.2 x 0.25", i, r, l)
 		}
 	}
@@ -155,7 +155,7 @@ func TestFurSceneDownUndoesRotationAndScale(t *testing.T) {
 	if !ok {
 		t.Fatal("furSceneDown failed")
 	}
-	if world := child.WorldMatrix().TransformDir(down).Norm(); world.Sub(math3d.Vec3{Y: -1}).Len() > 1e-5 {
+	if world := child.WorldMatrix().TransformDir(down).Norm(); !(world.Sub(math3d.Vec3{Y: -1}).Len() <= 1e-5) {
 		t.Fatalf("local down %v maps to %v in the scene, want (0, -1, 0)", down, world)
 	}
 	child.Local.Scale.Y = 0

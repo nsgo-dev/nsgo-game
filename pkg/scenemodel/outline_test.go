@@ -43,12 +43,12 @@ outline:
 	if m.OutlineWidth != 2 || !m.OutlineScreen {
 		t.Fatalf("OutlineWidth=%v OutlineScreen=%v, want 2, true", m.OutlineWidth, m.OutlineScreen)
 	}
-	if math.Abs(float64(m.OutlineColor.W)-1) > 1e-4 {
+	if !(math.Abs(float64(m.OutlineColor.W)-1) <= 1e-4) {
 		t.Fatalf("OutlineColor.W = %v, want 1", m.OutlineColor.W)
 	}
 	wantR := render3d.SRGBToLinearChannel(16.0 / 255.0)
 	wantB := render3d.SRGBToLinearChannel(24.0 / 255.0)
-	if math.Abs(float64(m.OutlineColor.X-wantR)) > 1e-5 || math.Abs(float64(m.OutlineColor.Z-wantB)) > 1e-5 {
+	if !(math.Abs(float64(m.OutlineColor.X-wantR)) <= 1e-5) || !(math.Abs(float64(m.OutlineColor.Z-wantB)) <= 1e-5) {
 		t.Fatalf("OutlineColor = %v, want linear RGB (~%v, ~%v, ~%v)", m.OutlineColor, wantR, wantR, wantB)
 	}
 
@@ -369,10 +369,10 @@ func TestMaterialOutlineScreenVsWorldGolden(t *testing.T) {
 	midX := screenImg.Bounds().Dx() / 2
 	nearScreen := measureHorizontalOutlineWidth(screenImg, screenPlain, 0, midX)
 	farScreen := measureHorizontalOutlineWidth(screenImg, screenPlain, midX, screenImg.Bounds().Dx())
-	if nearScreen < 2.5 || farScreen < 2.5 {
+	if !(nearScreen >= 2.5) || !(farScreen >= 2.5) {
 		t.Fatalf("screen outline widths = (near=%.1f, far=%.1f), want both >= 2.5 px", nearScreen, farScreen)
 	}
-	if math.Abs(nearScreen-farScreen) > 1.0 {
+	if !(math.Abs(nearScreen-farScreen) <= 1.0) {
 		t.Fatalf("space: screen outline widths differ too much: near=%.1f px, far=%.1f px (want within 1 px)", nearScreen, farScreen)
 	}
 
@@ -380,10 +380,10 @@ func TestMaterialOutlineScreenVsWorldGolden(t *testing.T) {
 	assertReference(t, gametest.GoldenPath("", "material_outline_world"), worldImg)
 	nearWorld := measureHorizontalOutlineWidth(worldImg, worldPlain, 0, midX)
 	farWorld := measureHorizontalOutlineWidth(worldImg, worldPlain, midX, worldImg.Bounds().Dx())
-	if nearWorld < 3.0 || farWorld <= 0 {
+	if !(nearWorld >= 3.0) || !(farWorld > 0) {
 		t.Fatalf("world outline widths = (near=%.1f, far=%.1f), want near >= 3.0 and far > 0", nearWorld, farWorld)
 	}
-	if nearWorld < farWorld*1.8 {
+	if !(nearWorld >= farWorld*1.8) {
 		t.Fatalf("space: world far sphere is not noticeably thinner: near=%.1f px, far=%.1f px", nearWorld, farWorld)
 	}
 }
@@ -1388,16 +1388,16 @@ func TestMaterialOutlinePixelScaleSupersampling(t *testing.T) {
 	}
 	const width = 1.5
 	base := coverage(render(1, 1, width), render(1, 1, 0))
-	if base < 50 {
+	if !(base >= 50) {
 		t.Fatalf("1x outline coverage = %.1f px, want a visible outline", base)
 	}
 	for _, ss := range []int{2, 3} {
 		plain := render(ss, float32(ss), 0)
 		scaled := coverage(render(ss, float32(ss), width), plain)
-		if math.Abs(scaled-base) > 0.1*base {
+		if !(math.Abs(scaled-base) <= 0.1*base) {
 			t.Errorf("%dx with OutlinePixelScale %d: coverage = %.1f px, want within 10%% of 1x's %.1f px", ss, ss, scaled, base)
 		}
-		if unscaled := coverage(render(ss, 0, width), plain); unscaled > 0.75*base {
+		if unscaled := coverage(render(ss, 0, width), plain); !(unscaled <= 0.75*base) {
 			t.Errorf("%dx without OutlinePixelScale: coverage = %.1f px, want thinner than 1x's %.1f px", ss, unscaled, base)
 		}
 	}

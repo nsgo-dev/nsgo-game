@@ -68,7 +68,7 @@ func TestPrepareDecalsFollowsNodeAndReusesGeometry(t *testing.T) {
 	if err := r.prepareDecals(); err != nil {
 		t.Fatalf("prepareDecals: %v", err)
 	}
-	if moved := center(); moved.X-before.X < 0.9 || moved.X-before.X > 1.1 {
+	if moved := center(); !(moved.X-before.X >= 0.9) || !(moved.X-before.X <= 1.1) {
 		t.Fatalf("projection center moved from %v to %v, want 1 unit along +X", before, moved)
 	}
 	if allocs := testing.AllocsPerRun(20, func() { _ = r.prepareDecals() }); allocs != 0 {
@@ -80,7 +80,7 @@ func TestPrepareDecalsFollowsNodeAndReusesGeometry(t *testing.T) {
 		x = 1 - x
 		node.SetPosition(math3d.Vec3{X: x, Y: 0.5})
 		_ = r.prepareDecals()
-	}); allocs > 2 {
+	}); !(allocs <= 2) {
 		t.Errorf("prepareDecals after moving the decal allocates %v times, want at most the 2 buffer-write copies", allocs)
 	}
 }
@@ -107,7 +107,7 @@ func TestPrepareDecalsLitUniformFollowsNode(t *testing.T) {
 	if err := r.prepareDecals(); err != nil {
 		t.Fatalf("prepareDecals: %v", err)
 	}
-	if moved := boxXW(); moved-before > -0.9 || moved-before < -1.1 {
+	if moved := boxXW(); !(moved-before <= -0.9) || !(moved-before >= -1.1) {
 		t.Fatalf("box_x.w went from %v to %v, want 1 less for a box 1 unit along +X", before, moved)
 	}
 	if allocs := testing.AllocsPerRun(20, func() { _ = r.prepareDecals() }); allocs != 0 {

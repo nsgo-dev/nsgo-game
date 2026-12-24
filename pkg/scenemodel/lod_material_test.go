@@ -187,7 +187,7 @@ func TestCoarserLODLevelDrawsWithItsOwnMaterial(t *testing.T) {
 		t.Fatalf("part has %d LOD levels, want 2", len(p.LODs))
 	}
 	lv := &p.LODs[1]
-	if lv.Material == nil || lv.MaterialID == p.MaterialID || lv.Material.BaseColor.Z < 0.9 {
+	if lv.Material == nil || lv.MaterialID == p.MaterialID || !(lv.Material.BaseColor.Z >= 0.9) {
 		t.Fatalf("LOD 1 material = %+v (ID %d, part ID %d), want its own blue material", lv.Material, lv.MaterialID, p.MaterialID)
 	}
 	if mat, id := p.LODMaterial(1); mat != lv.Material || id != lv.MaterialID {

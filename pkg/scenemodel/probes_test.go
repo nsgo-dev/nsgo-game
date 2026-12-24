@@ -126,10 +126,10 @@ func TestBakeAndShadeWithReflectionProbeAndLightProbeGrid(t *testing.T) {
 	}
 	posX := cm.At(gpu.CubeFacePosX, 8, 8)
 	negX := cm.At(gpu.CubeFaceNegX, 8, 8)
-	if posX[0] <= posX[2]*2 {
+	if !(posX[0] > posX[2]*2) {
 		t.Errorf("+X cubemap face = %v, want strong red from red_wall", posX)
 	}
-	if negX[2] <= negX[0]*2 {
+	if !(negX[2] > negX[0]*2) {
 		t.Errorf("-X cubemap face = %v, want strong blue from blue_wall", negX)
 	}
 	var hdrBuf bytes.Buffer
@@ -148,10 +148,10 @@ func TestBakeAndShadeWithReflectionProbeAndLightProbeGrid(t *testing.T) {
 	shCenter := lpg.Sample(math3d.Vec3{X: 0, Y: 1, Z: 0})
 	irrPosX := shCenter.Evaluate(math3d.Vec3{X: 1, Y: 0, Z: 0})
 	irrNegX := shCenter.Evaluate(math3d.Vec3{X: -1, Y: 0, Z: 0})
-	if irrPosX[0] <= irrPosX[2] {
+	if !(irrPosX[0] > irrPosX[2]) {
 		t.Errorf("SH irradiance along +X = %v, want red > blue", irrPosX)
 	}
-	if irrNegX[2] <= irrNegX[0] {
+	if !(irrNegX[2] > irrNegX[0]) {
 		t.Errorf("SH irradiance along -X = %v, want blue > red", irrNegX)
 	}
 	lpgDoc, err := render3d.LightProbeGridToDoc(lpg)
@@ -273,7 +273,7 @@ func TestBakeProbeFallbackLightingSurvivesRebakeAndNaNPlanes(t *testing.T) {
 	for _, px := range cm.Faces[0] {
 		sum += float64(px[0]) + float64(px[1]) + float64(px[2])
 	}
-	if sum <= 0.1 {
+	if !(sum > 0.1) {
 		t.Fatalf("rebaked +X face under fallback lighting rendered black (sum=%v)", sum)
 	}
 }
@@ -397,7 +397,7 @@ layers:
 		t.Fatalf("BakeReflectionProbe (far): %v", err)
 	}
 	pxFar := cmFar.At(gpu.CubeFacePosX, 8, 8)
-	if pxFar[2] <= pxClipped[2]*2+0.1 {
+	if !(pxFar[2] > pxClipped[2]*2+0.1) {
 		t.Errorf("clipFar did not clip far_blue_wall: clipped +X=%v, far +X=%v", pxClipped, pxFar)
 	}
 

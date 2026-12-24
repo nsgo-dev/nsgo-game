@@ -121,7 +121,7 @@ func TestCSGRoomBuildColliderAndDoorwayWalkthrough(t *testing.T) {
 	for range 120 {
 		walker.Move(w, physics3d.Vec3{X: 4.0}, time.Second/60)
 	}
-	if walker.Pos.X < 6.0 {
+	if !(walker.Pos.X >= 6.0) {
 		t.Fatalf("character blocked by doorway: pos = %v, want X >= 6.0", walker.Pos)
 	}
 
@@ -130,7 +130,7 @@ func TestCSGRoomBuildColliderAndDoorwayWalkthrough(t *testing.T) {
 	for range 120 {
 		blocked.Move(w, physics3d.Vec3{X: 4.0}, time.Second/60)
 	}
-	if blocked.Pos.X > 4.6 {
+	if !(blocked.Pos.X <= 4.6) {
 		t.Fatalf("character passed through solid wall: pos = %v, want X <= 4.6", blocked.Pos)
 	}
 }
@@ -282,7 +282,7 @@ func TestCSGOpOnRootAndFirstChild(t *testing.T) {
           - {id: b, csg: {shape: box, size: [2, 2, 2]}, x: 2}
 `
 	want := csgCollider(t, "      - id: c\n        csg: {collision: true}\n"+children)
-	if maxX := want.Bounds.Center.X + want.Bounds.HalfExtents.X; maxX < 2.9 {
+	if maxX := want.Bounds.Center.X + want.Bounds.HalfExtents.X; !(maxX >= 2.9) {
 		t.Fatalf("root combiner without op: bounds %v, want the union reaching x = 3", want.Bounds)
 	}
 	for _, op := range []string{"union", "subtract", "intersection"} {
@@ -344,7 +344,7 @@ func TestCSGCylinderAndConeTopRadius(t *testing.T) {
 		{"{shape: cone, radius: 1, height: 2, segments: 16}", 1, 0},
 	} {
 		bottom, top := csgRingRadii(buildCSGShape(t, tc.shape), 2)
-		if math.Abs(float64(bottom-tc.bottom)) > 1e-4 || math.Abs(float64(top-tc.top)) > 1e-4 {
+		if !(math.Abs(float64(bottom-tc.bottom)) <= 1e-4) || !(math.Abs(float64(top-tc.top)) <= 1e-4) {
 			t.Errorf("%s ring radii = (bottom %v, top %v), want (%v, %v)", tc.shape, bottom, top, tc.bottom, tc.top)
 		}
 	}
@@ -368,7 +368,7 @@ func TestCSGCylinderAndConeTopRadius(t *testing.T) {
 	// The CSG cache tells frustums with different top radii apart.
 	_, first := csgRingRadii(buildCSGShape(t, "{shape: cylinder, radius: 1, topRadius: 0.5, height: 2}"), 2)
 	_, second := csgRingRadii(buildCSGShape(t, "{shape: cylinder, radius: 1, topRadius: 0.75, height: 2}"), 2)
-	if math.Abs(float64(first-0.5)) > 1e-4 || math.Abs(float64(second-0.75)) > 1e-4 {
+	if !(math.Abs(float64(first-0.5)) <= 1e-4) || !(math.Abs(float64(second-0.75)) <= 1e-4) {
 		t.Fatalf("top radii across cached builds = %v then %v, want 0.5 then 0.75", first, second)
 	}
 }

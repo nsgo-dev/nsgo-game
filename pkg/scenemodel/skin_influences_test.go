@@ -110,14 +110,14 @@ func TestBuildKeepsDominantInfluenceFromSecondSet(t *testing.T) {
 	}
 	ps := parts[0].Skin
 	for v := range ps.Joints {
-		if ps.Joints[v] != [4]uint16{1, 0, 0, 0} || math.Abs(float64(ps.Weights[v].X-0.7)) > 1e-6 || math.Abs(float64(ps.Weights[v].Y-0.3)) > 1e-6 {
+		if ps.Joints[v] != [4]uint16{1, 0, 0, 0} || !(math.Abs(float64(ps.Weights[v].X-0.7)) <= 1e-6) || !(math.Abs(float64(ps.Weights[v].Y-0.3)) <= 1e-6) {
 			t.Errorf("vertex %d influences = %v %v, want joint 1 at 0.7 and joint 0 at 0.3", v, ps.Joints[v], ps.Weights[v])
 		}
 	}
 	// Joint 1 moved one unit along X carries the vertex 0.7 units with it.
 	mats := []math3d.Mat4{math3d.Mat4Identity(), math3d.Translate(math3d.Vec3{X: 1})}
 	p, _ := render3d.SkinVertex(parts[0].Mesh.Positions[0], math3d.Vec3{}, ps.Joints[0], ps.Weights[0], mats)
-	if want := parts[0].Mesh.Positions[0].X + 0.7; math.Abs(float64(p.X-want)) > 1e-5 {
+	if want := parts[0].Mesh.Positions[0].X + 0.7; !(math.Abs(float64(p.X-want)) <= 1e-5) {
 		t.Errorf("skinned vertex 0 x = %v, want %v", p.X, want)
 	}
 	if loss := built.Models["rig"].SkinInfluenceLoss; loss != (render3d.SkinInfluenceLoss{}) {
@@ -131,7 +131,7 @@ func TestBuildReportsDroppedSkinWeight(t *testing.T) {
 		[][4]byte{{0, 1, 2, 3}, {4, 5, 0, 0}},
 		[][4]float32{{0.05, 0.1, 0.15, 0.2}, {0.3, 0.2, 0, 0}}))
 	loss := built.Models["rig"].SkinInfluenceLoss
-	if loss.Vertices != 3 || math.Abs(float64(loss.MaxDropped-0.15)) > 1e-6 {
+	if loss.Vertices != 3 || !(math.Abs(float64(loss.MaxDropped-0.15)) <= 1e-6) {
 		t.Errorf("SkinInfluenceLoss = %+v, want 3 vertices dropping 0.15", loss)
 	}
 	for _, p := range skinnedParts(built) {

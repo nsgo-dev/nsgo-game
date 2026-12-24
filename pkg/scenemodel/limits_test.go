@@ -50,7 +50,7 @@ func TestBuildClampsObjectTransformLimits(t *testing.T) {
 		t.Fatalf("crate Pos = %v, want (2, 0.5, 4)", n.Local.Pos)
 	}
 	wantRot := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.8)
-	if math.Abs(float64(n.Local.Rot.Dot(wantRot))) < 0.9999 {
+	if !(math.Abs(float64(n.Local.Rot.Dot(wantRot))) >= 0.9999) {
 		t.Fatalf("crate Rot = %v, want %v", n.Local.Rot, wantRot)
 	}
 	if !math3d.ApproxEqual(n.Local.Scale.X, 0.5, 1e-5) || !math3d.ApproxEqual(n.Local.Scale.Y, 1, 1e-5) || !math3d.ApproxEqual(n.Local.Scale.Z, 1, 1e-5) {

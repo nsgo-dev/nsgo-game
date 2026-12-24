@@ -51,13 +51,13 @@ func TestExportGLBMeshopt(t *testing.T) {
 					g := gp.Positions[i]
 					// 16 mantissa bits under each accessor's largest exponent.
 					tol := math.Ldexp(1, -15) * max(1, math.Abs(float64(w.X)), math.Abs(float64(w.Y)), math.Abs(float64(w.Z)), 8)
-					if math.Abs(float64(g.X-w.X)) > tol || math.Abs(float64(g.Y-w.Y)) > tol || math.Abs(float64(g.Z-w.Z)) > tol {
+					if !(math.Abs(float64(g.X-w.X)) <= tol) || !(math.Abs(float64(g.Y-w.Y)) <= tol) || !(math.Abs(float64(g.Z-w.Z)) <= tol) {
 						t.Fatalf("%+v: mesh %d primitive %d position %d is %v, want %v", opts, mi, pi, i, g, w)
 					}
 				}
 				for i, w := range wp.Normals {
 					g := gp.Normals[i]
-					if g.Sub(w).Len() > 0.05 {
+					if !(g.Sub(w).Len() <= 0.05) {
 						t.Fatalf("%+v: mesh %d primitive %d normal %d is %v, want %v", opts, mi, pi, i, g, w)
 					}
 				}

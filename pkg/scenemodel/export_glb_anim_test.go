@@ -153,7 +153,7 @@ func TestExportGLBSkinnedMappedCharacterWithClip(t *testing.T) {
 		t.Fatal("no node carries the skin")
 	}
 	skinMat := loaded.Materials[loaded.Meshes[meshNode.Mesh].Primitives[0].Material]
-	if skinMat.NormalTexture == nil || math.Abs(float64(skinMat.NormalTexture.Scale-0.8)) > 1e-6 {
+	if skinMat.NormalTexture == nil || !(math.Abs(float64(skinMat.NormalTexture.Scale-0.8)) <= 1e-6) {
 		t.Fatalf("skinned material normal map = %+v, want one with scale 0.8", skinMat.NormalTexture)
 	}
 	if len(loaded.Animations) != 1 || loaded.Animations[0].Name != "elbow" {
@@ -170,7 +170,7 @@ func TestExportGLBSkinnedMappedCharacterWithClip(t *testing.T) {
 	if len(loaded.Cameras) != 1 || loaded.Cameras[0].Name != "cam" || loaded.Cameras[0].Type != gltf.CameraPerspective {
 		t.Fatalf("cameras = %+v, want the perspective camera cam", loaded.Cameras)
 	}
-	if math.Abs(float64(loaded.Cameras[0].YFOV-math3d.DegToRad(50))) > 1e-6 {
+	if !(math.Abs(float64(loaded.Cameras[0].YFOV-math3d.DegToRad(50))) <= 1e-6) {
 		t.Fatalf("camera yfov = %v, want 50 degrees", loaded.Cameras[0].YFOV)
 	}
 
@@ -206,7 +206,7 @@ func TestExportGLBSkinnedMappedCharacterWithClip(t *testing.T) {
 	player.Seek(time.Second)
 	d.Skin.ApplyPose(player.Pose())
 	assertExportTransformNear(t, "rebuilt elbow at 1s", rtElbow.Local, want, 1e-4)
-	if math.Abs(float64(rtElbow.Local.Rot.Dot(rest.Rot))) > 0.999 {
+	if !(math.Abs(float64(rtElbow.Local.Rot.Dot(rest.Rot))) <= 0.999) {
 		t.Fatalf("the clip left the elbow at rest (%v)", rtElbow.Local.Rot)
 	}
 }
@@ -274,7 +274,7 @@ func TestExportGLBUnlitTransmissionAndRoughnessRoundTrip(t *testing.T) {
 		t.Fatal("only the first material should be unlit")
 	}
 	tr := loaded.Materials[1].Transmission
-	if tr == nil || math.Abs(float64(tr.Factor-0.7)) > 1e-6 || tr.Texture == nil {
+	if tr == nil || !(math.Abs(float64(tr.Factor-0.7)) <= 1e-6) || tr.Texture == nil {
 		t.Fatalf("glass transmission = %+v, want factor 0.7 with a texture", tr)
 	}
 	mr := loaded.Materials[2].MetallicRoughnessTexture
@@ -301,10 +301,10 @@ func TestExportGLBUnlitTransmissionAndRoughnessRoundTrip(t *testing.T) {
 	if !got["unlit"].Unlit {
 		t.Fatal("rebuilt unlit material is lit")
 	}
-	if g := got["glass"]; math.Abs(float64(g.Transmission-0.7)) > 1e-6 || g.TransmissionTexture == nil {
+	if g := got["glass"]; !(math.Abs(float64(g.Transmission-0.7)) <= 1e-6) || g.TransmissionTexture == nil {
 		t.Fatalf("rebuilt glass transmission = %v (texture %v)", g.Transmission, g.TransmissionTexture != nil)
 	}
-	if r := got["rough"]; r.MetallicRoughnessTexture == nil || math.Abs(float64(r.Metallic-0.25)) > 1e-6 || math.Abs(float64(r.Roughness-0.9)) > 1e-6 {
+	if r := got["rough"]; r.MetallicRoughnessTexture == nil || !(math.Abs(float64(r.Metallic-0.25)) <= 1e-6) || !(math.Abs(float64(r.Roughness-0.9)) <= 1e-6) {
 		t.Fatalf("rebuilt rough material = metallic %v roughness %v map %v", r.Metallic, r.Roughness, r.MetallicRoughnessTexture != nil)
 	}
 }
@@ -371,7 +371,7 @@ layers:
 			t.Fatalf("flatten=%v: camera nodes %v, want persp and top", flatten, cams)
 		}
 		p := loaded.Cameras[cams["persp"].Camera]
-		if p.Type != gltf.CameraPerspective || math.Abs(float64(p.YFOV-math3d.DegToRad(40))) > 1e-6 || p.ZNear != 0.5 || p.ZFar != 200 {
+		if p.Type != gltf.CameraPerspective || !(math.Abs(float64(p.YFOV-math3d.DegToRad(40))) <= 1e-6) || p.ZNear != 0.5 || p.ZFar != 200 {
 			t.Fatalf("flatten=%v: persp camera = %+v", flatten, p)
 		}
 		o := loaded.Cameras[cams["top"].Camera]

@@ -238,10 +238,10 @@ func assertStripeOnly(t *testing.T, name string, img *image.RGBA) {
 		case row == 3 || row == 4:
 			if l > 200 {
 				lit++
-			} else if l > 10 {
+			} else if !(l <= 10) {
 				t.Errorf("%s: row %d luma %.1f is neither the stripe nor dark", name, row, l)
 			}
-		case l > 10:
+		case !(l <= 10):
 			t.Errorf("%s: row %d luma %.1f glows outside the emissive map's stripe", name, row, l)
 		}
 	}
@@ -257,11 +257,11 @@ func TestRendererSamplesORMMap(t *testing.T) {
 	assertReference(t, gametest.GoldenPath("", "pbr_maps"), img)
 
 	even, odd := checkerContrast(panelCells(img, cam))
-	if math.Abs(even-odd) < 40 {
+	if !(math.Abs(even-odd) >= 40) {
 		t.Errorf("checker parities luma %.1f and %.1f, want the ORM map's metal and dielectric cells at least 40 apart", even, odd)
 	}
 	plain := renderPBRMaps(t, buildPBRMaps(t, pbrMapsScene("materials/plain.material.yaml", true, pbrMapsSky())), cam, scenemodel.ShadingLit, false)
-	if e, o := checkerContrast(panelCells(plain, cam)); math.Abs(e-o) > 4 {
+	if e, o := checkerContrast(panelCells(plain, cam)); !(math.Abs(e-o) <= 4) {
 		t.Errorf("a box without maps shows a checker: parities %.1f and %.1f", e, o)
 	}
 }
@@ -286,11 +286,11 @@ func TestRendererSamplesOcclusionMapOnAmbientOnly(t *testing.T) {
 	for _, fallback := range []bool{false, true} {
 		img := renderPBRMaps(t, buildPBRMaps(t, pbrMapsScene("materials/ao.material.yaml", false, pbrMapsAmbient())), cam, scenemodel.ShadingLit, fallback)
 		l, r := halves(img)
-		if min(l, r) > 2 || max(l, r) < 60 {
+		if !(min(l, r) <= 2) || !(max(l, r) >= 60) {
 			t.Errorf("fallback %v: halves luma %.1f and %.1f, want the occluded half black and the other lit", fallback, l, r)
 		}
 		none := renderPBRMaps(t, buildPBRMaps(t, pbrMapsScene("materials/ao_none.material.yaml", false, pbrMapsAmbient())), cam, scenemodel.ShadingLit, fallback)
-		if l0, r0 := halves(none); math.Abs(l0-r0) > 1 || math.Abs(max(l, r)-l0) > 1 {
+		if l0, r0 := halves(none); !(math.Abs(l0-r0) <= 1) || !(math.Abs(max(l, r)-l0) <= 1) {
 			t.Errorf("fallback %v: without the map halves are %.1f and %.1f, want both equal to the unoccluded half %.1f", fallback, l0, r0, max(l, r))
 		}
 	}

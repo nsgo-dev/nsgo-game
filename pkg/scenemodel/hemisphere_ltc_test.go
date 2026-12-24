@@ -217,13 +217,13 @@ layers:
 	if len(local) != 3 {
 		t.Fatalf("local count = %d, want 3", len(local))
 	}
-	if local[0].Shape != render3d.AreaShapeDisk || !local[0].TwoSided || math.Abs(float64(local[0].HalfWidth-1.0)) > 1e-4 {
+	if local[0].Shape != render3d.AreaShapeDisk || !local[0].TwoSided || !(math.Abs(float64(local[0].HalfWidth-1.0)) <= 1e-4) {
 		t.Fatalf("disk light = %+v", local[0])
 	}
-	if local[1].Shape != render3d.AreaShapeTube || math.Abs(float64(local[1].HalfWidth-1.5)) > 1e-4 {
+	if local[1].Shape != render3d.AreaShapeTube || !(math.Abs(float64(local[1].HalfWidth-1.5)) <= 1e-4) {
 		t.Fatalf("tube light = %+v", local[1])
 	}
-	if local[2].Shape != render3d.AreaShapeSphere || math.Abs(float64(local[2].HalfWidth-0.3)) > 1e-4 {
+	if local[2].Shape != render3d.AreaShapeSphere || !(math.Abs(float64(local[2].HalfWidth-0.3)) <= 1e-4) {
 		t.Fatalf("sphere light = %+v", local[2])
 	}
 }
@@ -374,7 +374,7 @@ layers:
 	if len(local) != 1 {
 		t.Fatalf("expected 1 surviving sphere light (scaleY: 0 kept, scaleX: 0 dropped), got %d", len(local))
 	}
-	if local[0].Shape != render3d.AreaShapeSphere || math.Abs(float64(local[0].HalfWidth-1.0)) > 1e-4 {
+	if local[0].Shape != render3d.AreaShapeSphere || !(math.Abs(float64(local[0].HalfWidth-1.0)) <= 1e-4) {
 		t.Fatalf("surviving sphere light = %+v, want sphere HalfWidth=1.0", local[0])
 	}
 }

@@ -145,7 +145,7 @@ func TestMaterialFromFileAlphaModes(t *testing.T) {
 			if got.AlphaHash != tc.wantHash {
 				t.Errorf("AlphaHash = %v, want %v", got.AlphaHash, tc.wantHash)
 			}
-			if math.Abs(float64(got.BaseColor.W-tc.wantAlpha)) > 0.01 {
+			if !(math.Abs(float64(got.BaseColor.W-tc.wantAlpha)) <= 0.01) {
 				t.Errorf("BaseColor.W = %v, want %v", got.BaseColor.W, tc.wantAlpha)
 			}
 		})
@@ -598,7 +598,7 @@ func TestAlphaHashGoldenRender(t *testing.T) {
 				t.Fatal("no interior pixels sampled")
 			}
 			ratio := float64(discarded) / float64(total)
-			if ratio < 0.42 || ratio > 0.58 {
+			if !(ratio >= 0.42) || !(ratio <= 0.58) {
 				t.Errorf("discarded pixel ratio = %.3f (%d/%d), want ~0.50", ratio, discarded, total)
 			}
 			if shading == scenemodel.ShadingLit {
@@ -772,7 +772,7 @@ layers:
 		}
 	}
 	ratio := float64(discarded) / float64(discarded+kept)
-	if ratio < 0.42 || ratio > 0.58 {
+	if !(ratio >= 0.42) || !(ratio <= 0.58) {
 		t.Errorf("lightmapped hashed discard ratio = %.3f (%d/%d), want ~0.50", ratio, discarded, discarded+kept)
 	}
 }
@@ -908,7 +908,7 @@ func TestAlphaHashComposesWithObjectIDAOVMaterialUnlitNormalMapAndSSR(t *testing
 			t.Fatalf("%d pixels had unexpected ObjectID color (want backdrop %v or card %v)", other, bRGBA, cRGBA)
 		}
 		ratio := float64(discarded) / float64(discarded+kept)
-		if ratio < 0.42 || ratio > 0.58 {
+		if !(ratio >= 0.42) || !(ratio <= 0.58) {
 			t.Errorf("ObjectID AOV hashed discard ratio = %.3f (%d/%d), want ~0.50", ratio, discarded, discarded+kept)
 		}
 	})
@@ -948,7 +948,7 @@ func TestAlphaHashComposesWithObjectIDAOVMaterialUnlitNormalMapAndSSR(t *testing
 			t.Fatal("no interior pixels sampled")
 		}
 		ratio := float64(discarded) / float64(total)
-		if ratio < 0.42 || ratio > 0.58 {
+		if !(ratio >= 0.42) || !(ratio <= 0.58) {
 			t.Errorf("Material.Unlit hashed discard ratio = %.3f (%d/%d), want ~0.50", ratio, discarded, total)
 		}
 	})
@@ -1142,7 +1142,7 @@ func checkDistantCardKeepsLines(t *testing.T, opaqueImg, cutoutImg *image.RGBA) 
 	}
 	cutout, _ := distantCardPixels(t, cutoutImg)
 	// The lines cover about 7.6% of the texture; a box-filtered mip chain keeps almost none of them.
-	if share := float64(cutout) / float64(total); share < 0.04 || share > 0.2 {
+	if share := float64(cutout) / float64(total); !(share >= 0.04) || !(share <= 0.2) {
 		t.Errorf("cutout card keeps %d of its %d pixels (%.3f), want about the 0.076 its lines cover", cutout, total, share)
 	}
 }

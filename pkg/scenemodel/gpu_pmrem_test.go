@@ -72,7 +72,7 @@ layers:
 			built.Environment.IBLIntensity, built.Environment.IBLPrefilter != nil)
 	}
 	upIrr := built.Environment.IBLIrradiance.Evaluate(math3d.Vec3{Y: 1})
-	if upIrr[0] <= 0.5 || upIrr[1] <= 0.5 || upIrr[2] <= 0.5 {
+	if !(upIrr[0] > 0.5) || !(upIrr[1] > 0.5) || !(upIrr[2] > 0.5) {
 		t.Fatalf("expected strong neutral studio irradiance on +Y, got %v", upIrr)
 	}
 
@@ -392,7 +392,7 @@ func TestBakeReflectionProbeGPUZeroReadTexture(t *testing.T) {
 		t.Fatalf("ReadIrradianceSH: %v", shErr)
 	}
 	upIrr := gotSH.Evaluate(math3d.Vec3{Y: 1})
-	if upIrr[0] <= 0.3 || upIrr[1] <= 0.3 || upIrr[2] <= 0.3 {
+	if !(upIrr[0] > 0.3) || !(upIrr[1] > 0.3) || !(upIrr[2] > 0.3) {
 		t.Fatalf("expected studio probe bake to capture overhead irradiance, got %v", upIrr)
 	}
 }
@@ -597,7 +597,7 @@ func TestBakeReflectionProbeGPUWithSkyUpdate(t *testing.T) {
 		rgb[1] = float32(raw[1]) / 255.0
 		rgb[2] = float32(raw[2]) / 255.0
 	}
-	if rgb[0] <= 0.15 && rgb[1] <= 0.15 && rgb[2] <= 0.15 {
+	if !(rgb[0] > 0.15) && !(rgb[1] > 0.15) && !(rgb[2] > 0.15) {
 		t.Fatalf("baked reflection of sky-IBL-lit metallic sphere on -Z is black/too dark: %v", rgb)
 	}
 }
@@ -768,7 +768,7 @@ func TestSkyDocUpdatePreFrame1MutationSkyHDRSwapAndColorClear(t *testing.T) {
 			t.Fatalf("SkyHDR pointer swap did not trigger automatic rebuild: s1=%+v s3=%+v", s1, s3)
 		}
 		irr := built.Environment.IBLIrradiance.Evaluate(math3d.Vec3{Y: 1})
-		if irr[1] <= irr[0]*5 {
+		if !(irr[1] > irr[0]*5) {
 			t.Fatalf("expected green irradiance after SkyHDR swap, got %v", irr)
 		}
 	})

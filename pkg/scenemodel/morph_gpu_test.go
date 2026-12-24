@@ -352,7 +352,7 @@ func TestPartGPUMorphSkinRigidValidationAndScopeCleanup(t *testing.T) {
 	if err != nil || !mUp || sUp {
 		t.Fatalf("Sync(rigid) = (%v, %v, %v), want (true, false, nil)", mUp, sUp, err)
 	}
-	if math.Abs(float64(part.MorphTable().Weights(nil)[0])-0.75) > 1e-6 {
+	if !(math.Abs(float64(part.MorphTable().Weights(nil)[0])-0.75) <= 1e-6) {
 		t.Fatalf("synced weight mismatch")
 	}
 

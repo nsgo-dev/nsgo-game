@@ -208,10 +208,10 @@ func TestRendererSkinsCoarserLOD(t *testing.T) {
 	}
 	j0 := body.Skin.Joints[0]
 	j0.SetLocal(math3d.Transform{Pos: math3d.Vec3{X: 6}, Rot: math3d.QuatIdentity(), Scale: math3d.Vec3One()})
-	if lod, x := frame(60); lod != 1 || x-farX < 2 {
+	if lod, x := frame(60); lod != 1 || !(x-farX >= 2) {
 		t.Fatalf("far frame after moving J0: LOD %d, mean x %.1f from %.1f, want LOD1 moved right", lod, x, farX)
 	}
-	if lod, x := frame(8); lod != 0 || x-nearX < 2 {
+	if lod, x := frame(8); lod != 0 || !(x-nearX >= 2) {
 		t.Fatalf("near frame after moving J0: LOD %d, mean x %.1f from %.1f, want LOD0 moved right", lod, x, nearX)
 	}
 }

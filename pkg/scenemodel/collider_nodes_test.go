@@ -118,7 +118,7 @@ layers:
 	for range 180 {
 		ph.Step(time.Second / 60)
 	}
-	if y := ph.Bodies["cup"].Pos.Y; math.Abs(float64(y)) > 0.05 {
+	if y := ph.Bodies["cup"].Pos.Y; !(math.Abs(float64(y)) <= 0.05) {
 		t.Fatalf("cup rests at y = %v, want 0 on the floor", y)
 	}
 }

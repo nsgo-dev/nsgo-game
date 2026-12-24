@@ -140,21 +140,21 @@ func TestShadowCascadesReplaceDirectionalMap(t *testing.T) {
 	}
 	prevFar := float32(0)
 	for i, c := range info.Cascades {
-		if c.Near < prevFar-1e-4 || c.Far <= c.Near || c.TexelSize <= 0 {
+		if !(c.Near >= prevFar-1e-4) || !(c.Far > c.Near) || !(c.TexelSize > 0) {
 			t.Fatalf("cascade %d = %+v after far %v, want consecutive depth ranges with a texel size", i, c, prevFar)
 		}
 		prevFar = c.Far
 	}
-	if math.Abs(float64(prevFar-40)) > 1e-3 {
+	if !(math.Abs(float64(prevFar-40)) <= 1e-3) {
 		t.Fatalf("last cascade ends at %v, want maxDistance 40", prevFar)
 	}
 	if info.TexelSize != info.Cascades[0].TexelSize || info.Extent != info.TexelSize*float32(info.Resolution) {
 		t.Fatalf("Extent %v TexelSize %v, want the nearest cascade's %v", info.Extent, info.TexelSize, info.Cascades[0].TexelSize)
 	}
-	if info.TexelSize*4 > singleInfo.TexelSize {
+	if !(info.TexelSize*4 <= singleInfo.TexelSize) {
 		t.Fatalf("nearest cascade texel %v m, single map texel %v m; want the cascade at least 4x finer", info.TexelSize, singleInfo.TexelSize)
 	}
-	if info.Cascades[3].TexelSize <= info.Cascades[0].TexelSize {
+	if !(info.Cascades[3].TexelSize > info.Cascades[0].TexelSize) {
 		t.Fatalf("cascade texels %+v, want farther cascades coarser", info.Cascades)
 	}
 	// shadow.opacity reaches the shaders as the cascaded shadow strength (scene_env.extra.w); the single map keeps it 0.
@@ -175,7 +175,7 @@ func TestCascadeCasterPaddingHoldsScene(t *testing.T) {
 		t.Fatal("no visible bounds")
 	}
 	frame := r.csmFrame
-	if frame.CascadeCount != 4 || frame.Config.CasterPadding <= 0 {
+	if frame.CascadeCount != 4 || !(frame.Config.CasterPadding > 0) {
 		t.Fatalf("frame has %d cascades and caster padding %v, want 4 and a positive padding", frame.CascadeCount, frame.Config.CasterPadding)
 	}
 	for i := range frame.CascadeCount {
@@ -192,7 +192,7 @@ func TestCascadeCasterPaddingHoldsScene(t *testing.T) {
 				p.Z = bounds.Max.Z
 			}
 			// NDC depth 0 is the near (light) plane: no visible point may lie in front of it.
-			if z := lvp.TransformPoint(p).Z; z < -1e-4 {
+			if z := lvp.TransformPoint(p).Z; !(z >= -1e-4) {
 				t.Fatalf("cascade %d: scene corner %v at depth %v lies in front of the near plane", i, p, z)
 			}
 		}

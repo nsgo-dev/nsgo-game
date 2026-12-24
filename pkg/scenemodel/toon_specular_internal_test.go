@@ -275,7 +275,7 @@ func TestToonSpecularGolden(t *testing.T) {
 
 	side := buildToonSpecularSphere(t, toon, specSide)
 	sideSpot := meanNormal(checkToonSpecularParity(t, side, renderToonSpecular(t, side)))
-	if angle := math.Acos(float64(min(frontSpot.Dot(sideSpot), 1))) * 180 / math.Pi; angle < 10 || sideSpot.X <= frontSpot.X {
+	if angle := math.Acos(float64(min(frontSpot.Dot(sideSpot), 1))) * 180 / math.Pi; !(angle >= 10) || !(sideSpot.X > frontSpot.X) {
 		t.Fatalf("highlight normal from the front %v, from the side %v (%.1f° apart); want it to move at least 10° toward +X with the camera", frontSpot, sideSpot, angle)
 	}
 }
@@ -342,7 +342,7 @@ func TestToonSpecular(t *testing.T) {
 		l := dir(0.3, 0.4)
 		v := dir(-0.2, 0.1)
 		want := render3d.EvaluateToon(ref, render3d.ToonEvalInput{Normal: n, ToLight: l, ViewDir: v, LightColor: math3d.Vec3{X: 1, Y: 1, Z: 1}})[0]
-		if got := toonSpecular(ts, n, l, v, up, 1); math.Abs(float64(got-want)) > 1e-4 {
+		if got := toonSpecular(ts, n, l, v, up, 1); !(math.Abs(float64(got-want)) <= 1e-4) {
 			t.Fatalf("toonSpecular(n %v) = %v, want render3d.EvaluateToon's %v", n, got, want)
 		}
 	}
@@ -365,7 +365,7 @@ func TestToonSpecular(t *testing.T) {
 		l := dir(0, pitch)
 		at := toonSpecular(strands, front, l, l, up, 1)
 		rot := func(p math3d.Vec3) math3d.Vec3 { return math3d.RotateY(1.1).TransformDir(p) }
-		if got := toonSpecular(strands, rot(front), rot(l), rot(l), up, 1); math.Abs(float64(got-at)) > 1e-5 {
+		if got := toonSpecular(strands, rot(front), rot(l), rot(l), up, 1); !(math.Abs(float64(got-at)) <= 1e-5) {
 			t.Fatalf("strand highlight turned about its axis = %v, want %v", got, at)
 		}
 		if pitch == 0.4 && at != 0 {

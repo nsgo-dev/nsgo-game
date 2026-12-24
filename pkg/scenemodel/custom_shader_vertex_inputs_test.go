@@ -394,17 +394,17 @@ layers:
 	if restN < 20 || movedN < 20 {
 		t.Fatalf("shadow pixels: without vs_shadow %d, with vs_shadow %d; want >= 20 each", restN, movedN)
 	}
-	if movedX-restX < 10 {
+	if !(movedX-restX >= 10) {
 		t.Fatalf("shadow centroid x: without vs_shadow %.1f, with vs_shadow %.1f; want the vs_shadow shadow at least 10 px right, following the 1.5 unit displacement", restX, movedX)
 	}
 	// 0.75 per second from the object's shaderParams, at 2 s: the 1.5 unit displacement again.
 	timedN, timedX := shadowCentroid(vinRenderAt(t, fsys, scene("timed", true, "        shaderParams:\n          vec4:\n            offset: [0.75, 0, 0, 0]\n"), 2*time.Second))
-	if timedN < 20 || math.Abs(timedX-movedX) > 3 {
+	if timedN < 20 || !(math.Abs(timedX-movedX) <= 3) {
 		t.Fatalf("shadow of the frame.time and shaderParams displacement: %d pixels at x %.1f, want >= 20 at the %.1f of the constant displacement", timedN, timedX, movedX)
 	}
 	// The scene-lit quad draws in other colors than the unlit one, so its shadow is measured against its own unshadowed render.
 	litN, litX := shadowCentroidOver(vinRender(t, fsys, scene("lit", true)), vinRender(t, fsys, scene("lit", false)))
-	if litN < 20 || math.Abs(litX-movedX) > 3 {
+	if litN < 20 || !(math.Abs(litX-movedX) <= 3) {
 		t.Fatalf("shadow of the scene-lit displacement: %d pixels at x %.1f, want >= 20 at the %.1f of the unlit one", litN, litX, movedX)
 	}
 }

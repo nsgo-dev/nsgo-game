@@ -412,7 +412,7 @@ func TestUnlitReproGoldenAndFog(t *testing.T) {
 	if litCount < 400 {
 		t.Fatalf("lit sphere covered only %d pixels, want >= 400", litCount)
 	}
-	if maxLum-minLum < 60 {
+	if !(maxLum-minLum >= 60) {
 		t.Errorf("lit sphere luminance range [%.1f, %.1f] too flat; expected shading", minLum, maxLum)
 	}
 
@@ -449,7 +449,7 @@ func TestUnlitReproGoldenAndFog(t *testing.T) {
 		t.Fatalf("fogged unlit sphere covered only %d pixels", foggedCount)
 	}
 	meanR, meanB := sumR/float64(foggedCount), sumB/float64(foggedCount)
-	if meanB < 40 || meanR > 235 {
+	if !(meanB >= 40) || !(meanR <= 235) {
 		t.Errorf("fogged unlit sphere mean R=%.1f B=%.1f; expected fog shift toward #6080b0 (B>=40, R<=235)", meanR, meanB)
 	}
 

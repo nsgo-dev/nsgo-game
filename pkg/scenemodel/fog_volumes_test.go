@@ -81,7 +81,7 @@ layers:
 	if active[0].Shape != render3d.FogBox || active[0].Density != 0.35 || active[0].HeightFalloff != 0.5 || active[0].EdgeFade != 0.2 || active[0].Anisotropy != 0.3 {
 		t.Fatalf("unexpected active[0]: %+v", active[0])
 	}
-	if active[1].Shape != render3d.FogEllipsoid || active[1].Density != 0.7 || active[1].Emission[2] <= 0 {
+	if active[1].Shape != render3d.FogEllipsoid || active[1].Density != 0.7 || !(active[1].Emission[2] > 0) {
 		t.Fatalf("unexpected active[1]: %+v", active[1])
 	}
 	// Verify node scale sized the box to 8x3x6 around (1,2,-4).

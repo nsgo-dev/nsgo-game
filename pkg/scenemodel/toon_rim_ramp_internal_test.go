@@ -20,7 +20,7 @@ func TestToonRimDefaultsKeepTheFixedEdge(t *testing.T) {
 		x := 1 - min(max(ndv, 0), 1)
 		want := smoothstep32(0.61, 0.69, x) * strength
 		got := toonRim(ts, ndv)
-		if math.Abs(float64(got.X-want)) > 1e-5 || got.X != got.Y || got.Y != got.Z {
+		if !(math.Abs(float64(got.X-want)) <= 1e-5) || got.X != got.Y || got.Y != got.Z {
 			t.Fatalf("toonRim(rim 0.5, N·V %v) = %v, want white %v", ndv, got, want)
 		}
 	}
@@ -137,7 +137,7 @@ func TestClippedToonShaderKeepsClipPlanesAfterExtParams(t *testing.T) {
 func TestToonRampCoord(t *testing.T) {
 	ts := ToonShading{}
 	for _, tc := range []struct{ ndl, vis, want float32 }{{0.5, 1, 0.5}, {-0.3, 1, 0}, {1.4, 1, 1}, {0.8, 0, 0}} {
-		if got := toonRampCoord(ts, tc.ndl, tc.vis); math.Abs(float64(got-tc.want)) > 1e-6 {
+		if got := toonRampCoord(ts, tc.ndl, tc.vis); !(math.Abs(float64(got-tc.want)) <= 1e-6) {
 			t.Fatalf("toonRampCoord(N·L %v, visibility %v) = %v, want %v", tc.ndl, tc.vis, got, tc.want)
 		}
 	}

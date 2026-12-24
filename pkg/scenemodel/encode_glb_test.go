@@ -301,10 +301,10 @@ func TestEncodeGLBRoundTripAndDeterminism(t *testing.T) {
 		if gc.Type != gltf.CameraPerspective {
 			t.Errorf("cam_persp type = %q, want perspective", gc.Type)
 		}
-		if math.Abs(float64(gc.YFOV-math3d.DegToRad(50))) > 1e-5 {
+		if !(math.Abs(float64(gc.YFOV-math3d.DegToRad(50))) <= 1e-5) {
 			t.Errorf("cam_persp yfov = %v, want %v", gc.YFOV, math3d.DegToRad(50))
 		}
-		if math.Abs(float64(gc.ZNear-0.2)) > 1e-5 || math.Abs(float64(gc.ZFar-120)) > 1e-5 {
+		if !(math.Abs(float64(gc.ZNear-0.2)) <= 1e-5) || !(math.Abs(float64(gc.ZFar-120)) <= 1e-5) {
 			t.Errorf("cam_persp clip = (%v, %v), want (0.2, 120)", gc.ZNear, gc.ZFar)
 		}
 	}
@@ -315,7 +315,7 @@ func TestEncodeGLBRoundTripAndDeterminism(t *testing.T) {
 		if gc.Type != gltf.CameraOrthographic {
 			t.Errorf("cam_ortho type = %q, want orthographic", gc.Type)
 		}
-		if math.Abs(float64(gc.YMag-4)) > 1e-5 || math.Abs(float64(gc.XMag-4)) > 1e-5 {
+		if !(math.Abs(float64(gc.YMag-4)) <= 1e-5) || !(math.Abs(float64(gc.XMag-4)) <= 1e-5) {
 			t.Errorf("cam_ortho mag = (%v, %v), want (4, 4)", gc.XMag, gc.YMag)
 		}
 	}
@@ -351,10 +351,10 @@ func TestEncodeGLBRoundTripAndDeterminism(t *testing.T) {
 			}
 			gmat := doc.Materials[prim.Material]
 			assertVec4Near(t, gltfName+" baseColor", gmat.BaseColorFactor, part.Material.BaseColor, 1e-6)
-			if math.Abs(float64(gmat.MetallicFactor-part.Material.Metallic)) > 1e-6 {
+			if !(math.Abs(float64(gmat.MetallicFactor-part.Material.Metallic)) <= 1e-6) {
 				t.Errorf("%q metallic = %v, want %v", gltfName, gmat.MetallicFactor, part.Material.Metallic)
 			}
-			if math.Abs(float64(gmat.RoughnessFactor-part.Material.Roughness)) > 1e-6 {
+			if !(math.Abs(float64(gmat.RoughnessFactor-part.Material.Roughness)) <= 1e-6) {
 				t.Errorf("%q roughness = %v, want %v", gltfName, gmat.RoughnessFactor, part.Material.Roughness)
 			}
 			strength, err := gmat.EmissiveStrength()
@@ -373,7 +373,7 @@ func TestEncodeGLBRoundTripAndDeterminism(t *testing.T) {
 			if gotAlpha != part.Material.AlphaMode {
 				t.Errorf("%q alphaMode = %v, want %v", gltfName, gotAlpha, part.Material.AlphaMode)
 			}
-			if part.Material.AlphaMode == render3d.AlphaMask && math.Abs(float64(gmat.AlphaCutoff-part.Material.AlphaCutoff)) > 1e-6 {
+			if part.Material.AlphaMode == render3d.AlphaMask && !(math.Abs(float64(gmat.AlphaCutoff-part.Material.AlphaCutoff)) <= 1e-6) {
 				t.Errorf("%q alphaCutoff = %v, want %v", gltfName, gmat.AlphaCutoff, part.Material.AlphaCutoff)
 			}
 		}
@@ -835,21 +835,21 @@ func assertTransformNear(t *testing.T, label string, got, want math3d.Transform,
 	if ga.Dot(wb) < 0 {
 		wb = math3d.Quat{X: -wb.X, Y: -wb.Y, Z: -wb.Z, W: -wb.W}
 	}
-	if math.Abs(float64(ga.X-wb.X)) > tol || math.Abs(float64(ga.Y-wb.Y)) > tol || math.Abs(float64(ga.Z-wb.Z)) > tol || math.Abs(float64(ga.W-wb.W)) > tol {
+	if !(math.Abs(float64(ga.X-wb.X)) <= tol) || !(math.Abs(float64(ga.Y-wb.Y)) <= tol) || !(math.Abs(float64(ga.Z-wb.Z)) <= tol) || !(math.Abs(float64(ga.W-wb.W)) <= tol) {
 		t.Errorf("%s.rot = %+v, want %+v (tol %g)", label, ga, wb, tol)
 	}
 }
 
 func assertVec3Near(t *testing.T, label string, got, want math3d.Vec3, tol float64) {
 	t.Helper()
-	if math.Abs(float64(got.X-want.X)) > tol || math.Abs(float64(got.Y-want.Y)) > tol || math.Abs(float64(got.Z-want.Z)) > tol {
+	if !(math.Abs(float64(got.X-want.X)) <= tol) || !(math.Abs(float64(got.Y-want.Y)) <= tol) || !(math.Abs(float64(got.Z-want.Z)) <= tol) {
 		t.Errorf("%s = %+v, want %+v (tol %g)", label, got, want, tol)
 	}
 }
 
 func assertVec4Near(t *testing.T, label string, got, want math3d.Vec4, tol float64) {
 	t.Helper()
-	if math.Abs(float64(got.X-want.X)) > tol || math.Abs(float64(got.Y-want.Y)) > tol || math.Abs(float64(got.Z-want.Z)) > tol || math.Abs(float64(got.W-want.W)) > tol {
+	if !(math.Abs(float64(got.X-want.X)) <= tol) || !(math.Abs(float64(got.Y-want.Y)) <= tol) || !(math.Abs(float64(got.Z-want.Z)) <= tol) || !(math.Abs(float64(got.W-want.W)) <= tol) {
 		t.Errorf("%s = %+v, want %+v (tol %g)", label, got, want, tol)
 	}
 }

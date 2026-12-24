@@ -274,7 +274,7 @@ func TestSceneModelBakeSceneHLOD24PropsVisualParityAndGLB(t *testing.T) {
 		if !cVis || !pVis {
 			t.Fatalf("at distance %v expected both child and proxy visible during cross-fade: child=(%v,%v) proxy=(%v,%v)", d, cVis, cFade, pVis, pFade)
 		}
-		if math.Abs(float64(cFade+pFade-1)) > 1e-4 {
+		if !(math.Abs(float64(cFade+pFade-1)) <= 1e-4) {
 			t.Fatalf("at distance %v childFade(%v) + proxyFade(%v) = %v, want 1.0", d, cFade, pFade, cFade+pFade)
 		}
 	}
@@ -374,10 +374,10 @@ func TestSceneModelBakeSceneHLOD24PropsVisualParityAndGLB(t *testing.T) {
 	meanColorDiff := sumDiff / float64(max(interPx, 1))
 	t.Logf("24-prop HLOD visual parity: tris %d->%d, silhouette IoU=%.3f, meanRGBDiff=%.3f (covered=%d px)",
 		res.TotalSourceTriangles, res.TotalProxyTriangles, iou, meanColorDiff, unionPx)
-	if iou < 0.85 {
+	if !(iou >= 0.85) {
 		t.Fatalf("silhouette IoU = %.3f, want >= 0.85", iou)
 	}
-	if meanColorDiff > 0.12 {
+	if !(meanColorDiff <= 0.12) {
 		t.Fatalf("mean RGB diff = %.3f, want <= 0.12", meanColorDiff)
 	}
 }

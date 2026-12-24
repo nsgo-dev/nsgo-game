@@ -260,14 +260,14 @@ func TestScenemodelPerMaterialFiveModesInLitScene(t *testing.T) {
 	// 4. Per-material Normal object at x = +2 -> column 70% (px = 175):
 	//    Front-facing +Z normal (0, 0, 1) encodes to (0.5, 0.5, 1.0) -> (128, 128, 255).
 	normPx := img.RGBAAt(width*70/100, cy)
-	if math.Abs(float64(normPx.R)-128) > 4 || math.Abs(float64(normPx.G)-128) > 4 || normPx.B < 250 {
+	if !(math.Abs(float64(normPx.R)-128) <= 4) || !(math.Abs(float64(normPx.G)-128) <= 4) || normPx.B < 250 {
 		t.Errorf("Per-material Normal pixel = %v, want (~128, ~128, 255)", normPx)
 	}
 
 	// 5. Per-material Depth object at x = +4 -> column 90% (px = 225):
 	//    view_z = 5.0 in [1, 11] -> d = (5-1)/10 = 0.4 -> 1 - d = 0.6 -> (~153, ~153, ~153).
 	depthPx := img.RGBAAt(width*90/100, cy)
-	if math.Abs(float64(depthPx.R)-153) > 5 || math.Abs(float64(depthPx.G)-153) > 5 || math.Abs(float64(depthPx.B)-153) > 5 {
+	if !(math.Abs(float64(depthPx.R)-153) <= 5) || !(math.Abs(float64(depthPx.G)-153) <= 5) || !(math.Abs(float64(depthPx.B)-153) <= 5) {
 		t.Errorf("Per-material Depth pixel = %v, want (~153, ~153, ~153)", depthPx)
 	}
 
@@ -352,7 +352,7 @@ func TestScenemodelPerMaterialHDRBloomSetShadingAndZeroLeaks(t *testing.T) {
 	if px := imgUnlit.RGBAAt(width*30/100, cy); px.G < 180 {
 		t.Errorf("ShadingUnlit Matcap pixel = %v, want bright green", px)
 	}
-	if px := imgUnlit.RGBAAt(width*70/100, cy); math.Abs(float64(px.R)-128) > 5 || px.B < 245 {
+	if px := imgUnlit.RGBAAt(width*70/100, cy); !(math.Abs(float64(px.R)-128) <= 5) || px.B < 245 {
 		t.Errorf("ShadingUnlit Normal pixel = %v, want (~128,~128,255)", px)
 	}
 
@@ -896,7 +896,7 @@ func TestScenemodelPerMaterialInteractions(t *testing.T) {
 	}
 	// All parts (including the Matcap caster at X = +2 -> ~77% width) must output normal blue (~128, ~128, 255).
 	normPx := sr.Image().RGBAAt(width*77/100, cy)
-	if math.Abs(float64(normPx.R)-128) > 6 || normPx.B < 245 {
+	if !(math.Abs(float64(normPx.R)-128) <= 6) || normPx.B < 245 {
 		t.Errorf("scene-wide ShadingNormal did not override per-material Matcap: got %v, want (~128,~128,255)", normPx)
 	}
 
@@ -913,7 +913,7 @@ func TestScenemodelPerMaterialInteractions(t *testing.T) {
 	dev.Submit(enc.Finish())
 	sr.WaitIdle()
 	depthPx := sr.Image().RGBAAt(width*77/100, cy)
-	if math.Abs(float64(depthPx.R)-153) > 6 || math.Abs(float64(depthPx.G)-153) > 6 || math.Abs(float64(depthPx.B)-153) > 6 {
+	if !(math.Abs(float64(depthPx.R)-153) <= 6) || !(math.Abs(float64(depthPx.G)-153) <= 6) || !(math.Abs(float64(depthPx.B)-153) <= 6) {
 		t.Errorf("scene-wide ShadingDepth did not override per-material Matcap: got %v, want (~153,~153,~153)", depthPx)
 	}
 

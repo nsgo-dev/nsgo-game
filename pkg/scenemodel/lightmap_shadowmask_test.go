@@ -330,7 +330,7 @@ layers:
 	staticShadowPt := math3d.Vec3{X: -1.0, Y: 0, Z: 0}
 	staticLitPt := math3d.Vec3{X: -1.0, Y: 0, Z: 2.2}
 	distFar := camFar.Pos.Sub(staticShadowPt).Len()
-	if distFar <= 6.0 {
+	if !(distFar > 6.0) {
 		t.Fatalf("test setup error: camera distance %v must exceed CSM maxDistance 5.5", distFar)
 	}
 	stShadowX, stShadowY := proj(camFar, staticShadowPt)

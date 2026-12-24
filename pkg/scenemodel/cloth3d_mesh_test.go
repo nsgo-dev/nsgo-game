@@ -232,15 +232,15 @@ func TestCloth3DSkinnedSkirtFollowsWalk(t *testing.T) {
 				anchor, normal := skirtAnchor(hips, r, c)
 				d := pos.Sub(anchor)
 				if r == 0 {
-					if d.Len() > 1e-5 {
+					if !(d.Len() <= 1e-5) {
 						t.Fatalf("frame %d: waist vertex %d is %v off the hips", f, c, d.Len())
 					}
 					continue
 				}
-				if d.Len() > skirtMaxDistance[r]+1e-4 {
+				if !(d.Len() <= skirtMaxDistance[r]+1e-4) {
 					t.Fatalf("frame %d: ring %d vertex %d is %v from its skinned position, past max distance %v", f, r, c, d.Len(), skirtMaxDistance[r])
 				}
-				if back := d.Dot(normal); back < -skirtBackstop-1e-4 {
+				if back := d.Dot(normal); !(back >= -skirtBackstop-1e-4) {
 					t.Fatalf("frame %d: ring %d vertex %d is %v behind its skinned position, past backstop %v", f, r, c, -back, skirtBackstop)
 				}
 				if r == skirtRings-1 {
@@ -249,7 +249,7 @@ func TestCloth3DSkinnedSkirtFollowsWalk(t *testing.T) {
 			}
 		}
 	})
-	if maxSwing < 0.01 {
+	if !(maxSwing >= 0.01) {
 		t.Fatalf("hem moved at most %v from its skinned position, want it to swing", maxSwing)
 	}
 
@@ -282,7 +282,7 @@ func TestCloth3DSkinnedSkirtFollowsWalk(t *testing.T) {
 		for c := range skirtSegments {
 			p := sw.Particles[cloth.Particles[r*cols+c]]
 			anchor, _ := skirtAnchor(hips, r, c)
-			if d := (math3d.Vec3{X: p.Pos.X, Y: p.Pos.Y, Z: p.Pos.Z}).Sub(anchor).Len(); d > 1e-5 || p.Vel != (physics3d.Vec3{}) {
+			if d := (math3d.Vec3{X: p.Pos.X, Y: p.Pos.Y, Z: p.Pos.Z}).Sub(anchor).Len(); !(d <= 1e-5) || p.Vel != (physics3d.Vec3{}) {
 				t.Fatalf("after reset ring %d vertex %d is %v off its skinned position with velocity %+v", r, c, d, p.Vel)
 			}
 		}
@@ -325,7 +325,7 @@ func TestCloth3DMeshColorChannelAndRigidSource(t *testing.T) {
 	}
 	built.SimulateTo(time.Second)
 	for i, p := range flag.SoftWorld.Particles {
-		if p.Pos.Y > 0 {
+		if !(p.Pos.Y <= 0) {
 			t.Fatalf("free flag particle %d at y=%v after 1 s, want it to have fallen from y=2", i, p.Pos.Y)
 		}
 	}
@@ -414,10 +414,10 @@ func TestCloth3DMeshFirstStepStartsFromBuildPose(t *testing.T) {
 	}
 	waist := sw.Particles[cloth.Particles[0]]
 	rest, _ := skirtAnchor(math3d.Mat4Identity(), 0, 0)
-	if got := waist.Pos.X - rest.X; math.Abs(float64(got)-0.5) > 1e-5 {
+	if got := waist.Pos.X - rest.X; !(math.Abs(float64(got)-0.5) <= 1e-5) {
 		t.Fatalf("waist vertex moved %v along X, want onto the hips 0.5 m away", got)
 	}
-	if got := waist.PrevPos.X - rest.X; math.Abs(float64(got)-0.5*7/8) > 1e-5 {
+	if got := waist.PrevPos.X - rest.X; !(math.Abs(float64(got)-0.5*7/8) <= 1e-5) {
 		t.Fatalf("waist vertex started its last substep %v along X, want 7/8 of the way from the build pose", got)
 	}
 }
@@ -453,10 +453,10 @@ func TestCloth3DMeshFloatingOriginRebase(t *testing.T) {
 
 	waist := cloth.SoftWorld.Particles[cloth.Particles[0]]
 	rest, _ := skirtAnchor(math3d.Mat4Identity(), 0, 0)
-	if got := waist.Pos.X - rest.X; math.Abs(float64(got)-100) > 1e-3 {
+	if got := waist.Pos.X - rest.X; !(math.Abs(float64(got)-100) <= 1e-3) {
 		t.Fatalf("waist vertex at %v along X after the rebase, want on the hips 100 m away", got)
 	}
-	if got := waist.PrevPos.X - rest.X; math.Abs(float64(got)-100) > 1e-3 {
+	if got := waist.PrevPos.X - rest.X; !(math.Abs(float64(got)-100) <= 1e-3) {
 		t.Fatalf("waist vertex started its last substep at %v along X, want on the rebased hips at 100", got)
 	}
 }

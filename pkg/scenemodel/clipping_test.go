@@ -128,7 +128,7 @@ func TestRendererClipPlanesAPIGuardsAndSanitization(t *testing.T) {
 		ClipShadows:  true,
 	})
 	got := r.ClipPlanes()
-	if len(got.Planes) != 1 || math.Abs(float64(got.Planes[0].Normal.X-1)) > 1e-6 || !got.Intersection || !got.ClipShadows {
+	if len(got.Planes) != 1 || !(math.Abs(float64(got.Planes[0].Normal.X-1)) <= 1e-6) || !got.Intersection || !got.ClipShadows {
 		t.Fatalf("sanitized ClipPlanes() = %+v", got)
 	}
 	// Mutating returned slice must not affect renderer state.
@@ -496,7 +496,7 @@ func TestRendererClipPlanesShadowClipping(t *testing.T) {
 	if int(leftLit.R)-int(rightStillShadowed.R) < 40 {
 		t.Fatalf("expected unclipped right half to remain shadowed: left=%v right=%v", leftLit, rightStillShadowed)
 	}
-	if math.Abs(float64(int(rightStillShadowed.R)-int(rightShadowed.R))) > 12 {
+	if !(math.Abs(float64(int(rightStillShadowed.R)-int(rightShadowed.R))) <= 12) {
 		t.Fatalf("unclipped right half shadow changed unexpectedly: false=%v true=%v", rightShadowed, rightStillShadowed)
 	}
 

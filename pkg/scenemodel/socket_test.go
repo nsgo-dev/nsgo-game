@@ -121,9 +121,9 @@ func socketRigModelGLTF(t *testing.T) []byte {
 
 func assertSocketVec3Near(t *testing.T, label string, got, want math3d.Vec3, eps float32) {
 	t.Helper()
-	if math.Abs(float64(got.X-want.X)) > float64(eps) ||
-		math.Abs(float64(got.Y-want.Y)) > float64(eps) ||
-		math.Abs(float64(got.Z-want.Z)) > float64(eps) {
+	if !(math.Abs(float64(got.X-want.X)) <= float64(eps)) ||
+		!(math.Abs(float64(got.Y-want.Y)) <= float64(eps)) ||
+		!(math.Abs(float64(got.Z-want.Z)) <= float64(eps)) {
 		t.Fatalf("%s = %v, want %v (eps=%v)", label, got, want, eps)
 	}
 }

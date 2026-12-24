@@ -188,20 +188,20 @@ layers:
 		t.Fatal("Joint1 node missing")
 	}
 	wantAt0 := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 0.4)
-	if ang := quatAngleBetween(joint1.Local.Rot, wantAt0); ang > 1e-4 {
+	if ang := quatAngleBetween(joint1.Local.Rot, wantAt0); !(ang <= 1e-4) {
 		t.Fatalf("build-time pose at t=0: Joint1 rot angle diff = %v rad, want ~0 (rot=%v)", ang, joint1.Local.Rot)
 	}
 
 	// Step to t=0.5s: Joint1 should reach 1.2 rad.
 	built.StepAnimations(500 * time.Millisecond)
 	wantAtMid := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 1.2)
-	if ang := quatAngleBetween(joint1.Local.Rot, wantAtMid); ang > 1e-4 {
+	if ang := quatAngleBetween(joint1.Local.Rot, wantAtMid); !(ang <= 1e-4) {
 		t.Fatalf("pose at t=0.5s: Joint1 rot angle diff = %v rad, want ~0", ang)
 	}
 
 	// Step another 0.5s (total 1.0s): wraps cleanly back to t=0 pose (0.4 rad).
 	built.StepAnimations(500 * time.Millisecond)
-	if ang := quatAngleBetween(joint1.Local.Rot, wantAt0); ang > 1e-4 {
+	if ang := quatAngleBetween(joint1.Local.Rot, wantAt0); !(ang <= 1e-4) {
 		t.Fatalf("pose after loop wrap at t=1.0s: Joint1 rot angle diff = %v rad, want ~0", ang)
 	}
 	if !ga.Playing() {
@@ -210,7 +210,7 @@ layers:
 
 	// Step another 0.5s (total 1.5s): reaches peak 1.2 rad again.
 	built.StepAnimations(500 * time.Millisecond)
-	if ang := quatAngleBetween(joint1.Local.Rot, wantAtMid); ang > 1e-4 {
+	if ang := quatAngleBetween(joint1.Local.Rot, wantAtMid); !(ang <= 1e-4) {
 		t.Fatalf("pose after second half-cycle at t=1.5s: Joint1 rot angle diff = %v rad, want ~0", ang)
 	}
 }
@@ -248,13 +248,13 @@ layers:
 
 	joint1 := built.Models["hero"].Nodes[2]
 	wantAtMid := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 1.2)
-	if ang := quatAngleBetween(joint1.Local.Rot, wantAtMid); ang > 1e-4 {
+	if ang := quatAngleBetween(joint1.Local.Rot, wantAtMid); !(ang <= 1e-4) {
 		t.Fatalf("build-time pose at startTime=0.5: angle diff = %v rad, want ~0", ang)
 	}
 
 	// Stepping while autoPlay=false must leave the pose unchanged.
 	built.StepAnimations(250 * time.Millisecond)
-	if ang := quatAngleBetween(joint1.Local.Rot, wantAtMid); ang > 1e-4 {
+	if ang := quatAngleBetween(joint1.Local.Rot, wantAtMid); !(ang <= 1e-4) {
 		t.Fatalf("pose changed while paused: angle diff = %v rad", ang)
 	}
 
@@ -262,7 +262,7 @@ layers:
 	ga.Play()
 	built.StepAnimations(600 * time.Millisecond)
 	wantAtEnd := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 0.4)
-	if ang := quatAngleBetween(joint1.Local.Rot, wantAtEnd); ang > 1e-4 {
+	if ang := quatAngleBetween(joint1.Local.Rot, wantAtEnd); !(ang <= 1e-4) {
 		t.Fatalf("pose at clip end: angle diff = %v rad, want ~0", ang)
 	}
 	if ga.Playing() {
@@ -301,32 +301,32 @@ layers:
 
 	// At t=0 (build time): both skeleton clip and morph clip are applied.
 	wantAt0 := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 0.4)
-	if ang := quatAngleBetween(joint1.Local.Rot, wantAt0); ang > 1e-4 {
+	if ang := quatAngleBetween(joint1.Local.Rot, wantAt0); !(ang <= 1e-4) {
 		t.Fatalf("build-time Joint1 rot diff = %v rad, want ~0", ang)
 	}
 	w0 := d.MorphWeights()
-	if len(w0) != 2 || math.Abs(float64(w0[0]-0.25)) > 1e-4 || math.Abs(float64(w0[1]-0.0)) > 1e-4 {
+	if len(w0) != 2 || !(math.Abs(float64(w0[0]-0.25)) <= 1e-4) || !(math.Abs(float64(w0[1]-0.0)) <= 1e-4) {
 		t.Fatalf("build-time morph weights = %v, want [0.25 0]", w0)
 	}
 
 	// Step to t=0.5s: both skeleton joint and morph weights advance together.
 	built.StepAnimations(500 * time.Millisecond)
 	wantAtMid := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 1.2)
-	if ang := quatAngleBetween(joint1.Local.Rot, wantAtMid); ang > 1e-4 {
+	if ang := quatAngleBetween(joint1.Local.Rot, wantAtMid); !(ang <= 1e-4) {
 		t.Fatalf("t=0.5s Joint1 rot diff = %v rad, want ~0", ang)
 	}
 	wMid := d.MorphWeights()
-	if len(wMid) != 2 || math.Abs(float64(wMid[0]-1.0)) > 1e-4 || math.Abs(float64(wMid[1]-0.5)) > 1e-4 {
+	if len(wMid) != 2 || !(math.Abs(float64(wMid[0]-1.0)) <= 1e-4) || !(math.Abs(float64(wMid[1]-0.5)) <= 1e-4) {
 		t.Fatalf("t=0.5s morph weights = %v, want [1 0.5]", wMid)
 	}
 
 	// Built.SeekTime also seeks both clips deterministically.
 	built.SeekTime(0)
-	if ang := quatAngleBetween(joint1.Local.Rot, wantAt0); ang > 1e-4 {
+	if ang := quatAngleBetween(joint1.Local.Rot, wantAt0); !(ang <= 1e-4) {
 		t.Fatalf("SeekTime(0) Joint1 rot diff = %v rad, want ~0", ang)
 	}
 	wSeek := d.MorphWeights()
-	if len(wSeek) != 2 || math.Abs(float64(wSeek[0]-0.25)) > 1e-4 || math.Abs(float64(wSeek[1]-0.0)) > 1e-4 {
+	if len(wSeek) != 2 || !(math.Abs(float64(wSeek[0]-0.25)) <= 1e-4) || !(math.Abs(float64(wSeek[1]-0.0)) <= 1e-4) {
 		t.Fatalf("SeekTime(0) morph weights = %v, want [0.25 0]", wSeek)
 	}
 }
@@ -468,7 +468,7 @@ layers:
 		j1 := built.Models["hero"].Nodes[2]
 
 		// At build time, omitted startTime with loop=false & speed<0 starts at Duration (1.6 rad).
-		if ang := quatAngleBetween(j1.Local.Rot, qEnd); ang > 1e-4 {
+		if ang := quatAngleBetween(j1.Local.Rot, qEnd); !(ang <= 1e-4) {
 			t.Fatalf("build pose = %v, want qEnd (angle diff %v)", j1.Local.Rot, ang)
 		}
 		if !ga.Playing() {
@@ -477,7 +477,7 @@ layers:
 
 		// Step 0.5s backward -> reaches t=0.5 (0.8 rad).
 		built.StepAnimations(500 * time.Millisecond)
-		if ang := quatAngleBetween(j1.Local.Rot, qMid); ang > 1e-4 {
+		if ang := quatAngleBetween(j1.Local.Rot, qMid); !(ang <= 1e-4) {
 			t.Fatalf("step 0.5s backward angle diff = %v, want ~0", ang)
 		}
 		if !ga.Playing() {
@@ -486,7 +486,7 @@ layers:
 
 		// Step another 0.5s backward -> reaches t=0 (0.2 rad) and stops.
 		built.StepAnimations(500 * time.Millisecond)
-		if ang := quatAngleBetween(j1.Local.Rot, q0); ang > 1e-4 {
+		if ang := quatAngleBetween(j1.Local.Rot, q0); !(ang <= 1e-4) {
 			t.Fatalf("step 1.0s backward angle diff = %v, want ~0", ang)
 		}
 		if ga.Playing() {
@@ -495,15 +495,15 @@ layers:
 
 		// SeekTime also starts from Duration and plays backward.
 		built.SeekTime(0)
-		if ang := quatAngleBetween(j1.Local.Rot, qEnd); ang > 1e-4 {
+		if ang := quatAngleBetween(j1.Local.Rot, qEnd); !(ang <= 1e-4) {
 			t.Fatalf("SeekTime(0) angle diff = %v, want ~0", ang)
 		}
 		built.SeekTime(500 * time.Millisecond)
-		if ang := quatAngleBetween(j1.Local.Rot, qMid); ang > 1e-4 {
+		if ang := quatAngleBetween(j1.Local.Rot, qMid); !(ang <= 1e-4) {
 			t.Fatalf("SeekTime(0.5s) angle diff = %v, want ~0", ang)
 		}
 		built.SeekTime(time.Second)
-		if ang := quatAngleBetween(j1.Local.Rot, q0); ang > 1e-4 {
+		if ang := quatAngleBetween(j1.Local.Rot, q0); !(ang <= 1e-4) {
 			t.Fatalf("SeekTime(1s) angle diff = %v, want ~0", ang)
 		}
 	})
@@ -531,16 +531,16 @@ layers:
 			t.Fatalf("Build: %v", err)
 		}
 		j1 := built.Models["hero"].Nodes[2]
-		if ang := quatAngleBetween(j1.Local.Rot, q0); ang > 1e-4 {
+		if ang := quatAngleBetween(j1.Local.Rot, q0); !(ang <= 1e-4) {
 			t.Fatalf("build pose at t=0 angle diff = %v", ang)
 		}
 		// Step 0.5s backward from 0 wraps to 0.5s (qMid).
 		built.StepAnimations(500 * time.Millisecond)
-		if ang := quatAngleBetween(j1.Local.Rot, qMid); ang > 1e-4 {
+		if ang := quatAngleBetween(j1.Local.Rot, qMid); !(ang <= 1e-4) {
 			t.Fatalf("step 0.5s reverse wrap angle diff = %v", ang)
 		}
 		built.SeekTime(500 * time.Millisecond)
-		if ang := quatAngleBetween(j1.Local.Rot, qMid); ang > 1e-4 {
+		if ang := quatAngleBetween(j1.Local.Rot, qMid); !(ang <= 1e-4) {
 			t.Fatalf("SeekTime(0.5s) reverse wrap angle diff = %v", ang)
 		}
 	})
@@ -568,15 +568,15 @@ layers:
 			t.Fatalf("Build: %v", err)
 		}
 		j1 := built.Models["hero"].Nodes[2]
-		if ang := quatAngleBetween(j1.Local.Rot, qMid); ang > 1e-4 {
+		if ang := quatAngleBetween(j1.Local.Rot, qMid); !(ang <= 1e-4) {
 			t.Fatalf("build pose at startTime=0.5 angle diff = %v", ang)
 		}
 		built.StepAnimations(400 * time.Millisecond)
-		if ang := quatAngleBetween(j1.Local.Rot, qMid); ang > 1e-4 {
+		if ang := quatAngleBetween(j1.Local.Rot, qMid); !(ang <= 1e-4) {
 			t.Fatalf("StepAnimations with speed=0 moved pose: angle diff = %v", ang)
 		}
 		built.SeekTime(400 * time.Millisecond)
-		if ang := quatAngleBetween(j1.Local.Rot, qMid); ang > 1e-4 {
+		if ang := quatAngleBetween(j1.Local.Rot, qMid); !(ang <= 1e-4) {
 			t.Fatalf("SeekTime with speed=0 moved pose: angle diff = %v", ang)
 		}
 	})
@@ -670,36 +670,36 @@ layers:
 
 	// Build-time t=0: PointerClip sets Node 0 Pos=(1,2,3) & Material BaseColor=(0.2,0.4,0.6,1),
 	// RotClip sets Node 0 Rot=qNode without clobbering Pos, and overrides Idle on Joint1 Rot=qOverride.
-	if math.Abs(float64(rootNode.Local.Pos.X-1)) > 1e-4 || math.Abs(float64(rootNode.Local.Pos.Y-2)) > 1e-4 || math.Abs(float64(rootNode.Local.Pos.Z-3)) > 1e-4 {
+	if !(math.Abs(float64(rootNode.Local.Pos.X-1)) <= 1e-4) || !(math.Abs(float64(rootNode.Local.Pos.Y-2)) <= 1e-4) || !(math.Abs(float64(rootNode.Local.Pos.Z-3)) <= 1e-4) {
 		t.Fatalf("build Node0 Pos = %v, want (1,2,3)", rootNode.Local.Pos)
 	}
-	if ang := quatAngleBetween(rootNode.Local.Rot, qNode); ang > 1e-4 {
+	if ang := quatAngleBetween(rootNode.Local.Rot, qNode); !(ang <= 1e-4) {
 		t.Fatalf("build Node0 Rot diff = %v, want ~0", ang)
 	}
-	if ang := quatAngleBetween(joint1.Local.Rot, qOverride); ang > 1e-4 {
+	if ang := quatAngleBetween(joint1.Local.Rot, qOverride); !(ang <= 1e-4) {
 		t.Fatalf("build Joint1 Rot diff = %v (later clip should win), want ~0", ang)
 	}
 	bc := d.Parts[0].Material.BaseColor
-	if math.Abs(float64(bc.X-0.2)) > 1e-4 || math.Abs(float64(bc.Y-0.4)) > 1e-4 || math.Abs(float64(bc.Z-0.6)) > 1e-4 {
+	if !(math.Abs(float64(bc.X-0.2)) <= 1e-4) || !(math.Abs(float64(bc.Y-0.4)) <= 1e-4) || !(math.Abs(float64(bc.Z-0.6)) <= 1e-4) {
 		t.Fatalf("build BaseColor = %v, want (0.2,0.4,0.6,1)", bc)
 	}
 
 	// Step 0.5s: Pos -> (3,4,5), BaseColor -> (0.5, 0.3, 0.35, 1), Node 0 Rot still qNode.
 	built.StepAnimations(500 * time.Millisecond)
-	if math.Abs(float64(rootNode.Local.Pos.X-3)) > 1e-4 || math.Abs(float64(rootNode.Local.Pos.Y-4)) > 1e-4 || math.Abs(float64(rootNode.Local.Pos.Z-5)) > 1e-4 {
+	if !(math.Abs(float64(rootNode.Local.Pos.X-3)) <= 1e-4) || !(math.Abs(float64(rootNode.Local.Pos.Y-4)) <= 1e-4) || !(math.Abs(float64(rootNode.Local.Pos.Z-5)) <= 1e-4) {
 		t.Fatalf("step 0.5s Node0 Pos = %v, want (3,4,5)", rootNode.Local.Pos)
 	}
-	if ang := quatAngleBetween(rootNode.Local.Rot, qNode); ang > 1e-4 {
+	if ang := quatAngleBetween(rootNode.Local.Rot, qNode); !(ang <= 1e-4) {
 		t.Fatalf("step 0.5s Node0 Rot diff = %v, want ~0", ang)
 	}
 	bc = d.Parts[0].Material.BaseColor
-	if math.Abs(float64(bc.X-0.5)) > 1e-4 || math.Abs(float64(bc.Y-0.3)) > 1e-4 || math.Abs(float64(bc.Z-0.35)) > 1e-4 {
+	if !(math.Abs(float64(bc.X-0.5)) <= 1e-4) || !(math.Abs(float64(bc.Y-0.3)) <= 1e-4) || !(math.Abs(float64(bc.Z-0.35)) <= 1e-4) {
 		t.Fatalf("step 0.5s BaseColor = %v, want (0.5,0.3,0.35,1)", bc)
 	}
 
 	// SeekTime(0) restores build-time t=0 pointer values.
 	built.SeekTime(0)
-	if math.Abs(float64(rootNode.Local.Pos.X-1)) > 1e-4 || math.Abs(float64(d.Parts[0].Material.BaseColor.X-0.2)) > 1e-4 {
+	if !(math.Abs(float64(rootNode.Local.Pos.X-1)) <= 1e-4) || !(math.Abs(float64(d.Parts[0].Material.BaseColor.X-0.2)) <= 1e-4) {
 		t.Fatalf("SeekTime(0) did not restore pointer state: pos=%v baseColor=%v", rootNode.Local.Pos, d.Parts[0].Material.BaseColor)
 	}
 }

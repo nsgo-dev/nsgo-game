@@ -284,7 +284,7 @@ layers:
 		t.Fatalf("scene lights = %+v, want one directional light", rig)
 	}
 	toLight := rig.Directional[0].Direction.Scale(-1).Norm()
-	if math.Abs(float64(toLight.Z)) > 0.5 {
+	if !(math.Abs(float64(toLight.Z)) <= 0.5) {
 		t.Fatalf("light arrives from %v, want it grazing the sphere from the side", toLight)
 	}
 	// facing returns the sphere normal at n·l = ndotl that faces the camera most.
@@ -346,7 +346,7 @@ layers:
 		built := build(t, tc.radius)
 		mat := built.Drawables[0].Parts[0].Material
 		cpuMat := render3d.PBRMaterial{BaseColor: mat.BaseColor.XYZ(), Metallic: mat.Metallic, Roughness: mat.Roughness, Subsurface: mat.Subsurface, Curvature: lobeSphereCurvature}
-		if got := render3d.SubsurfaceWrap(tc.radius, lobeSphereCurvature); math.Abs(float64(got-tc.wrap)) > 1e-6 {
+		if got := render3d.SubsurfaceWrap(tc.radius, lobeSphereCurvature); !(math.Abs(float64(got-tc.wrap)) <= 1e-6) {
 			t.Fatalf("SubsurfaceWrap(%v, %v) = %v, want %v", tc.radius, lobeSphereCurvature, got, tc.wrap)
 		}
 		fixedMat := cpuMat

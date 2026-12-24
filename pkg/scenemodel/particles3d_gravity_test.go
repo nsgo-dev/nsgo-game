@@ -47,14 +47,14 @@ bursts:
 
 	vy1 := runWithGameYAML("version: 2\nphysics:\n  gravity3D: {x: 0, y: -20, z: 0}\n")
 	// Expected acceleration = -2 + 0.5*(-20) = -12; after 0.1s => VY = -1.2.
-	if math.Abs(float64(vy1-(-1.2))) > 1e-3 {
+	if !(math.Abs(float64(vy1-(-1.2))) <= 1e-3) {
 		t.Fatalf("with gravity3D=-20: VY = %v, want -1.2", vy1)
 	}
 
 	// Changing game.yaml changes emitter acceleration without editing the emitter file.
 	vy2 := runWithGameYAML("version: 2\nphysics:\n  gravity3D: {x: 0, y: -8, z: 0}\n")
 	// Expected acceleration = -2 + 0.5*(-8) = -6; after 0.1s => VY = -0.6.
-	if math.Abs(float64(vy2-(-0.6))) > 1e-3 {
+	if !(math.Abs(float64(vy2-(-0.6))) <= 1e-3) {
 		t.Fatalf("with gravity3D=-8: VY = %v, want -0.6", vy2)
 	}
 }
@@ -92,11 +92,11 @@ bursts:
 		return em.Emitter.Particle(0).Velocity.Y
 	}
 	// physics3d.gravity -5 overrides game.yaml's -20; after 0.1s => VY = -0.5.
-	if vy := run(BuildOptions{}); math.Abs(float64(vy-(-0.5))) > 1e-3 {
+	if vy := run(BuildOptions{}); !(math.Abs(float64(vy-(-0.5))) <= 1e-3) {
 		t.Fatalf("with physics3d.gravity=-5: VY = %v, want -0.5", vy)
 	}
 	// BuildOptions.WorldGravity3D still takes precedence; -10 => VY = -1.
-	if vy := run(BuildOptions{WorldGravity3D: &math3d.Vec3{Y: -10}}); math.Abs(float64(vy-(-1))) > 1e-3 {
+	if vy := run(BuildOptions{WorldGravity3D: &math3d.Vec3{Y: -10}}); !(math.Abs(float64(vy-(-1))) <= 1e-3) {
 		t.Fatalf("with WorldGravity3D=-10: VY = %v, want -1", vy)
 	}
 }

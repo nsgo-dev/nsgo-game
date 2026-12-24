@@ -98,14 +98,14 @@ func TestCSGPolygonHolesBuildAndBake(t *testing.T) {
 		t.Fatalf("washer parts = %d, want 1", len(washerParts))
 	}
 	wantWasherVol := (4.0 - 0.64) * 0.3
-	if got := meshVolume(washerParts[0].Mesh); math.Abs(got-wantWasherVol) > 1e-4 {
+	if got := meshVolume(washerParts[0].Mesh); !(math.Abs(got-wantWasherVol) <= 1e-4) {
 		t.Errorf("washer volume = %v, want %v", got, wantWasherVol)
 	}
 	pipeParts := partsByObject("pipe")
 	if len(pipeParts) != 1 {
 		t.Fatalf("pipe parts = %d, want 1", len(pipeParts))
 	}
-	if got := meshVolume(pipeParts[0].Mesh); got <= 0 {
+	if got := meshVolume(pipeParts[0].Mesh); !(got > 0) {
 		t.Errorf("pipe volume = %v, want > 0", got)
 	}
 

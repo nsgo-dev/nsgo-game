@@ -111,7 +111,7 @@ func TestBuildAttachesModelsAndPrimitives(t *testing.T) {
 		t.Errorf("Lid LocalBounds = %v, want %v", lidNode.LocalBounds, lidBounds)
 	}
 	// The crate sits at y 0.5, so the lid's top is at 0.5 + 0.6 + 0.1.
-	if top := crate.HierarchyBounds().Max.Y; top < 1.19 || top > 1.21 {
+	if top := crate.HierarchyBounds().Max.Y; !(top >= 1.19) || !(top <= 1.21) {
 		t.Errorf("crate hierarchy top = %v, want 1.2", top)
 	}
 
@@ -150,7 +150,7 @@ func TestBuildAttachesModelsAndPrimitives(t *testing.T) {
 		t.Errorf("glass material = %+v, want blended at alpha 0.5", glass)
 	}
 	floor := byNode["floor/floor"].Material
-	if want := render3d.SRGBToLinearChannel(0x8a / 255.0); floor.BaseColor.X < want-1e-4 || floor.BaseColor.X > want+1e-4 || floor.Roughness != 0.9 {
+	if want := render3d.SRGBToLinearChannel(0x8a / 255.0); !(floor.BaseColor.X >= want-1e-4) || !(floor.BaseColor.X <= want+1e-4) || floor.Roughness != 0.9 {
 		t.Errorf("floor material = %+v, want the stone file's color in linear light and roughness 0.9", floor)
 	}
 }
@@ -316,10 +316,10 @@ func TestPrimitiveMeshes(t *testing.T) {
 				t.Errorf("bounds = %v, want %v", b, bounds[name])
 			}
 			for i, n := range m.Normals {
-				if l := n.Len(); l < 0.999 || l > 1.001 {
+				if l := n.Len(); !(l >= 0.999) || !(l <= 1.001) {
 					t.Fatalf("normal %d has length %v", i, l)
 				}
-				if uv := m.UVs[i]; uv.X < 0 || uv.X > 1 || uv.Y < 0 || uv.Y > 1 {
+				if uv := m.UVs[i]; !(uv.X >= 0) || !(uv.X <= 1) || !(uv.Y >= 0) || !(uv.Y <= 1) {
 					t.Fatalf("UV %d = %v is outside [0, 1]", i, uv)
 				}
 			}
@@ -327,11 +327,11 @@ func TestPrimitiveMeshes(t *testing.T) {
 			for k := 0; k < len(m.Indices); k += 3 {
 				a, b, c := m.Indices[k], m.Indices[k+1], m.Indices[k+2]
 				face := m.Positions[b].Sub(m.Positions[a]).Cross(m.Positions[c].Sub(m.Positions[a]))
-				if face.Len() < 1e-7 {
+				if !(face.Len() >= 1e-7) {
 					t.Fatalf("triangle %d is degenerate", k/3)
 				}
 				avg := m.Normals[a].Add(m.Normals[b]).Add(m.Normals[c])
-				if face.Dot(avg) <= 0 {
+				if !(face.Dot(avg) > 0) {
 					t.Fatalf("triangle %d winds against its normals", k/3)
 				}
 			}

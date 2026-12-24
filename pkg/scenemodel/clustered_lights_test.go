@@ -192,7 +192,7 @@ func TestSceneFile64PointLightsInARowFullAndNoGPUCompute(t *testing.T) {
 					t.Fatalf("len(FallbackLights) = %d, want %d", len(fb), render3d.DefaultFallbackMaxLights)
 				}
 				for i, l := range fb {
-					if l.Position.Z < -15.5 || l.Position.Z > 0.5 {
+					if !(l.Position.Z >= -15.5) || !(l.Position.Z <= 0.5) {
 						t.Errorf("fallback light[%d] at Z=%.1f is not among the 16 nearest lamps [-15..0]", i, l.Position.Z)
 					}
 				}
@@ -325,7 +325,7 @@ func TestBuiltSceneLightsAndLightRigNearestCamera(t *testing.T) {
 		t.Errorf("LightRig().Point[1].Position.Z = %v, want 95 (nearest to cam at Z=100)", lr.Point[1].Position.Z)
 	}
 	for i := 2; i < len(lr.Point); i++ {
-		if lr.Point[i].Position.Z > lr.Point[i-1].Position.Z {
+		if !(lr.Point[i].Position.Z <= lr.Point[i-1].Position.Z) {
 			t.Errorf("LightRig().Point[%d].Z=%v is closer to cam(100) than Point[%d].Z=%v", i, lr.Point[i].Position.Z, i-1, lr.Point[i-1].Position.Z)
 		}
 	}

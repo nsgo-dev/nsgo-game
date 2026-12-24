@@ -359,7 +359,7 @@ layers:
 				t.Fatalf("invalid material index %d", prim.Material)
 			}
 			mat := loaded.Materials[prim.Material]
-			if mat.Name != "CloudMat" || !mat.Unlit || mat.AlphaMode != gltf.AlphaMask || math.Abs(float64(mat.AlphaCutoff-cutoff)) > 1e-6 {
+			if mat.Name != "CloudMat" || !mat.Unlit || mat.AlphaMode != gltf.AlphaMask || !(math.Abs(float64(mat.AlphaCutoff-cutoff)) <= 1e-6) {
 				t.Fatalf("material = %+v, want CloudMat unlit MASK cutoff=0.4", mat)
 			}
 			assertExportVec3Near(t, "emissive", mat.EmissiveFactor, math3d.Vec3{X: 0.25, Y: 0.1, Z: 0.05}, 1e-5)

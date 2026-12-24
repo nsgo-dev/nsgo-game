@@ -406,10 +406,10 @@ layers:
 	dom.SeekTime(750 * time.Millisecond)
 	cAfter := dom.Sim().DensityCentroid()
 
-	if cBefore[0] >= -0.15 {
+	if !(cBefore[0] < -0.15) {
 		t.Fatalf("expected left-side density before moving source, got centroid X=%.4f", cBefore[0])
 	}
-	if cAfter[0] <= cBefore[0]+0.2 {
+	if !(cAfter[0] > cBefore[0]+0.2) {
 		t.Fatalf("expected centroid to move right after moving source node: before=%.4f after=%.4f", cBefore[0], cAfter[0])
 	}
 }
@@ -558,7 +558,7 @@ func TestRendererSmokeDomainGoldenRenders(t *testing.T) {
 	// Verify fire emission is visible at the base and smoke rises higher at 2.0s than at 0.5s.
 	upperSmoke05 := regionMeanLuma(img05, 65, 25, 95, 55)
 	upperSmoke20 := regionMeanLuma(img20, 65, 25, 95, 55)
-	if upperSmoke20 <= upperSmoke05+3 {
+	if !(upperSmoke20 > upperSmoke05+3) {
 		t.Errorf("expected taller rising smoke plume at 2.0s than 0.5s: upper luma 0.5s=%.2f 2.0s=%.2f", upperSmoke05, upperSmoke20)
 	}
 	fireMaxWarmth := 0
@@ -590,7 +590,7 @@ func TestRendererSmokeDomainGoldenRenders(t *testing.T) {
 	// Directional light with rotY=-1.35 shines from -X toward +X, so the left half of the plume is sunlit and the right half is self-shadowed.
 	leftLuma := regionMeanLuma(imgSmokeOnly, 55, 35, 78, 85)
 	rightLuma := regionMeanLuma(imgSmokeOnly, 82, 35, 105, 85)
-	if leftLuma <= rightLuma+4 {
+	if !(leftLuma > rightLuma+4) {
 		t.Errorf("expected directional self-shadowing (sunlit left brighter than shadowed right): left=%.2f right=%.2f", leftLuma, rightLuma)
 	}
 
@@ -609,7 +609,7 @@ func TestRendererSmokeDomainGoldenRenders(t *testing.T) {
 
 	// Center of frame must show visible interior smoke over dark background (#141a24, luma ~24).
 	centerLuma := regionMeanLuma(imgInside, 50, 40, 110, 90)
-	if centerLuma < 35 {
+	if !(centerLuma >= 35) {
 		t.Errorf("expected visible interior smoke when camera is inside domain, center luma=%.2f", centerLuma)
 	}
 

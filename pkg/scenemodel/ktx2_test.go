@@ -94,24 +94,12 @@ func buildBoxGLBWithBasisU(t *testing.T, ktx2Data []byte) []byte {
 			_ = binary.Write(&bin, binary.LittleEndian, v.X)
 			_ = binary.Write(&bin, binary.LittleEndian, v.Y)
 			_ = binary.Write(&bin, binary.LittleEndian, v.Z)
-			if v.X < minV[0] {
-				minV[0] = v.X
-			}
-			if v.Y < minV[1] {
-				minV[1] = v.Y
-			}
-			if v.Z < minV[2] {
-				minV[2] = v.Z
-			}
-			if v.X > maxV[0] {
-				maxV[0] = v.X
-			}
-			if v.Y > maxV[1] {
-				maxV[1] = v.Y
-			}
-			if v.Z > maxV[2] {
-				maxV[2] = v.Z
-			}
+			minV[0] = min(minV[0], v.X)
+			minV[1] = min(minV[1], v.Y)
+			minV[2] = min(minV[2], v.Z)
+			maxV[0] = max(maxV[0], v.X)
+			maxV[1] = max(maxV[1], v.Y)
+			maxV[2] = max(maxV[2], v.Z)
 		}
 		return off, bin.Len() - off, minV, maxV
 	}
@@ -237,24 +225,12 @@ func buildOptionalBasisUGLTFFiles(t *testing.T, ktx2URI, pngURI string) (gltfJSO
 			_ = binary.Write(&bin, binary.LittleEndian, v.X)
 			_ = binary.Write(&bin, binary.LittleEndian, v.Y)
 			_ = binary.Write(&bin, binary.LittleEndian, v.Z)
-			if v.X < minV[0] {
-				minV[0] = v.X
-			}
-			if v.Y < minV[1] {
-				minV[1] = v.Y
-			}
-			if v.Z < minV[2] {
-				minV[2] = v.Z
-			}
-			if v.X > maxV[0] {
-				maxV[0] = v.X
-			}
-			if v.Y > maxV[1] {
-				maxV[1] = v.Y
-			}
-			if v.Z > maxV[2] {
-				maxV[2] = v.Z
-			}
+			minV[0] = min(minV[0], v.X)
+			minV[1] = min(minV[1], v.Y)
+			minV[2] = min(minV[2], v.Z)
+			maxV[0] = max(maxV[0], v.X)
+			maxV[1] = max(maxV[1], v.Y)
+			maxV[2] = max(maxV[2], v.Z)
 		}
 		return off, bin.Len() - off, minV, maxV
 	}

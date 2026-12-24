@@ -127,14 +127,14 @@ func TestSetLODMorphTargetsDrawsCoarserLevelMorphed(t *testing.T) {
 				if err := d.SetMorphWeights([]float32{1}); err != nil {
 					t.Fatal(err)
 				}
-				if lod, y := frame(near); lod != 0 || nearY-y < 2 {
+				if lod, y := frame(near); lod != 0 || !(nearY-y >= 2) {
 					t.Fatalf("near frame at weight 1: LOD %d, mean y %.1f from %.1f, want LOD 0 raised", lod, y, nearY)
 				}
 				lod, y := frame(far)
 				if lod != 1 {
 					t.Fatalf("far frame at weight 1 draws LOD %d, want 1", lod)
 				}
-				if give && farY-y < 1 {
+				if give && !(farY-y >= 1) {
 					t.Fatalf("far frame with LOD 1 targets: mean y %.1f from %.1f, want LOD 1 raised", y, farY)
 				}
 				if !give && y != farY {
@@ -167,7 +167,7 @@ func TestSetLODMorphTargetsOnPartWithoutTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Part 0's LOD 1 has no targets, so only part 1's LOD 1 can move.
-	if lod, y := frame(12); lod != 1 || before-y < 1 {
+	if lod, y := frame(12); lod != 1 || !(before-y >= 1) {
 		t.Fatalf("far frame at weight 1: LOD %d, mean y %.1f from %.1f, want part 1's LOD 1 raised", lod, y, before)
 	}
 }

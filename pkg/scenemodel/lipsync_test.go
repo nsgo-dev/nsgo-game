@@ -87,37 +87,37 @@ func TestLipSyncBinderPresetsAndSmoothing(t *testing.T) {
 		// Apply vowel segment immediately.
 		binder.ApplyTrack(track, 750*time.Millisecond, 0)
 		w := d.MorphWeights()
-		if math.Abs(float64(w[0]-0.7)) > 1e-5 {
+		if !(math.Abs(float64(w[0]-0.7)) <= 1e-5) {
 			t.Fatalf("unrelated blink weight = %v, want 0.7", w[0])
 		}
-		if w[2] <= 0.4 {
+		if !(w[2] > 0.4) {
 			t.Fatalf("viseme_aa weight = %v, want > 0.4", w[2])
 		}
-		if w[3] >= w[2] {
+		if !(w[3] < w[2]) {
 			t.Fatalf("expected viseme_SS (%v) < viseme_aa (%v)", w[3], w[2])
 		}
 
 		// Apply sibilant segment immediately.
 		binder.ApplyTrack(track, 1250*time.Millisecond, 0)
 		w = d.MorphWeights()
-		if w[3] <= 0.4 {
+		if !(w[3] > 0.4) {
 			t.Fatalf("viseme_SS weight = %v, want > 0.4", w[3])
 		}
-		if w[2] >= w[3] {
+		if !(w[2] < w[3]) {
 			t.Fatalf("expected viseme_aa (%v) < viseme_SS (%v)", w[2], w[3])
 		}
 
 		// Apply silence segment immediately.
 		binder.ApplyTrack(track, 250*time.Millisecond, 0)
 		w = d.MorphWeights()
-		if w[1] < 0.9 || w[2] > 0.05 || w[3] > 0.05 {
+		if !(w[1] >= 0.9) || !(w[2] <= 0.05) || !(w[3] <= 0.05) {
 			t.Fatalf("silence weights = %v, want viseme_sil~1 and aa/SS~0", w)
 		}
 
 		// Reset restores bound targets to baseline (0) while keeping blink=0.7.
 		binder.Reset()
 		w = d.MorphWeights()
-		if math.Abs(float64(w[0]-0.7)) > 1e-5 || w[1] != 0 || w[2] != 0 || w[3] != 0 {
+		if !(math.Abs(float64(w[0]-0.7)) <= 1e-5) || w[1] != 0 || w[2] != 0 || w[3] != 0 {
 			t.Fatalf("after Reset weights = %v, want [0.7 0 0 0]", w)
 		}
 	})
@@ -134,7 +134,7 @@ func TestLipSyncBinderPresetsAndSmoothing(t *testing.T) {
 		// Single short attack step should rise partway, not snap all the way.
 		binder.Apply(aa, 16*time.Millisecond)
 		w1 := d.MorphWeights()[0]
-		if w1 <= 0.05 || w1 >= aa.JawOpen {
+		if !(w1 > 0.05) || !(w1 < aa.JawOpen) {
 			t.Fatalf("after 16ms attack jawOpen = %v (target %v), want strictly between 0.05 and target", w1, aa.JawOpen)
 		}
 		// Converge over several steps.
@@ -142,13 +142,13 @@ func TestLipSyncBinderPresetsAndSmoothing(t *testing.T) {
 			binder.Apply(aa, 16*time.Millisecond)
 		}
 		wPeak := d.MorphWeights()[0]
-		if wPeak < 0.45 {
+		if !(wPeak >= 0.45) {
 			t.Fatalf("converged jawOpen = %v, want >= 0.45", wPeak)
 		}
 		// Release back toward silence should fall smoothly and slower than attack.
 		binder.Apply(sound.SilenceVisemeWeights(), 16*time.Millisecond)
 		wRel := d.MorphWeights()[0]
-		if wRel <= 0 || wRel >= wPeak {
+		if !(wRel > 0) || !(wRel < wPeak) {
 			t.Fatalf("after 16ms release jawOpen = %v (peak %v), want smooth decay", wRel, wPeak)
 		}
 	})
@@ -162,11 +162,11 @@ func TestLipSyncBinderPresetsAndSmoothing(t *testing.T) {
 			},
 		})
 		binder.ApplyTrack(track, 750*time.Millisecond, 0)
-		if w := d.MorphWeights(); w[0] <= 0.4 {
+		if w := d.MorphWeights(); !(w[0] > 0.4) {
 			t.Fatalf("VRM aa weight = %v, want > 0.4", w[0])
 		}
 		binder.ApplyTrack(track, 1250*time.Millisecond, 0)
-		if w := d.MorphWeights(); w[2] <= 0.4 {
+		if w := d.MorphWeights(); !(w[2] > 0.4) {
 			t.Fatalf("custom SS weight = %v, want > 0.4", w[2])
 		}
 	})
@@ -188,7 +188,7 @@ func TestLipSyncBinderPresetsAndSmoothing(t *testing.T) {
 		}
 		binder.ApplyAnalyzer(an, 16*time.Millisecond)
 		w := d.MorphWeights()
-		if w[0] <= 0.4 || w[1] <= 0.4 {
+		if !(w[0] > 0.4) || !(w[1] > 0.4) {
 			t.Fatalf("live analyzer morph weights = %v, want viseme_aa & jawOpen > 0.4", w)
 		}
 	})
@@ -214,14 +214,14 @@ func TestLipSyncBinderPresetsAndSmoothing(t *testing.T) {
 			binder.Apply(wAA, 16*time.Millisecond)
 		}
 		got := d.MorphWeights()
-		if math.Abs(float64(got[0]-0.7)) > 1e-5 || math.Abs(float64(got[1]-1.0)) > 1e-5 {
+		if !(math.Abs(float64(got[0]-0.7)) <= 1e-5) || !(math.Abs(float64(got[1]-1.0)) <= 1e-5) {
 			t.Fatalf("after 20 additive Applies weights = %v, want [0.7 1.0]", got)
 		}
 
 		// Returning to silence must recover the exact pre-additive baselines [0.2, 0.6] even after clamping.
 		binder.Apply(sound.SilenceVisemeWeights(), 16*time.Millisecond)
 		gotSil := d.MorphWeights()
-		if math.Abs(float64(gotSil[0]-0.2)) > 1e-5 || math.Abs(float64(gotSil[1]-0.6)) > 1e-5 {
+		if !(math.Abs(float64(gotSil[0]-0.2)) <= 1e-5) || !(math.Abs(float64(gotSil[1]-0.6)) <= 1e-5) {
 			t.Fatalf("after additive silence recovery weights = %v, want [0.2 0.6]", gotSil)
 		}
 	})
@@ -293,12 +293,12 @@ func TestLipSyncBinderPresetsAndSmoothing(t *testing.T) {
 		})
 		gpuBinder.ApplyTrack(track, 750*time.Millisecond, 0)
 		got := gm.Weights(nil)
-		if math.Abs(float64(got[0]-0.5)) > 1e-5 || got[1] < 0.45 {
+		if !(math.Abs(float64(got[0]-0.5)) <= 1e-5) || !(got[1] >= 0.45) {
 			t.Fatalf("GPUMorphMesh weights = %v, want blink=0.5 viseme_aa>=0.45", got)
 		}
 		gpuBinder.Reset()
 		got = gm.Weights(nil)
-		if math.Abs(float64(got[0]-0.5)) > 1e-5 || got[1] != 0 {
+		if !(math.Abs(float64(got[0]-0.5)) <= 1e-5) || got[1] != 0 {
 			t.Fatalf("GPUMorphMesh after Reset = %v, want [0.5 0]", got)
 		}
 	})

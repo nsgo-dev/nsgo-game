@@ -121,10 +121,10 @@ func TestSmokeDomainReplaceSourceMatchesFluid3D(t *testing.T) {
 			t.Fatalf("SeekTime stepped to %d, want %d", sd.StepCount(), step)
 		}
 		assertSameGrids(t, step, sd.Sim(), direct)
-		if d := sd.Sim().Density()[center]; d < 0.7 {
+		if d := sd.Sim().Density()[center]; !(d >= 0.7) {
 			t.Fatalf("step %d: replace source cell density = %v, want held at >= 0.7", step, d)
 		}
-		if temp := sd.Sim().Temperature()[center]; temp < 0.4 {
+		if temp := sd.Sim().Temperature()[center]; !(temp >= 0.4) {
 			t.Fatalf("step %d: replace source cell temperature = %v, want held at >= 0.4", step, temp)
 		}
 	}
@@ -214,17 +214,17 @@ func TestSmokeDomainFuelSourceBurnsLikeFluid3D(t *testing.T) {
 			fuelAtCutoff = sum(sd.Sim().Fuel())
 		}
 	}
-	if fuelAtCutoff <= 0 {
+	if !(fuelAtCutoff > 0) {
 		t.Fatal("the fuel source injected no fuel")
 	}
-	if fuelNow := sum(sd.Sim().Fuel()); fuelNow >= fuelAtCutoff {
+	if fuelNow := sum(sd.Sim().Fuel()); !(fuelNow < fuelAtCutoff) {
 		t.Fatalf("fuel total %v after the source stopped, want below %v as it burns", fuelNow, fuelAtCutoff)
 	}
 	// The source injects no smoke of its own (rate 0), so all density comes from burning fuel.
-	if total := sd.Sim().TotalDensity(); total <= 0 {
+	if total := sd.Sim().TotalDensity(); !(total > 0) {
 		t.Fatalf("total density = %v, want flame smoke from the burning fuel", total)
 	}
-	if flame := sum(sd.Sim().Flame()); flame <= 0 {
+	if flame := sum(sd.Sim().Flame()); !(flame > 0) {
 		t.Fatal("flame grid is empty, want a burning front")
 	}
 }

@@ -132,10 +132,10 @@ func TestProceduralSkyReproSceneBuildAndIBL(t *testing.T) {
 	wantSunTo := rig.Directional[0].Direction.Norm().Neg()
 	gotDir, gotCol := brightestCubemapTexel(built.Environment.SkyCubemap)
 	angleDeg := math3d.RadToDeg(float32(math.Acos(math.Max(-1, math.Min(1, float64(gotDir.Dot(wantSunTo)))))))
-	if angleDeg > 2.5 {
+	if !(angleDeg <= 2.5) {
 		t.Errorf("brightest sky texel dir %v differs from -SunDir %v by %.2f deg (want <= 2.5 deg)", gotDir, wantSunTo, angleDeg)
 	}
-	if gotCol[0] <= 2.0 {
+	if !(gotCol[0] > 2.0) {
 		t.Errorf("expected HDR sun disk radiance > 2.0, got %v", gotCol)
 	}
 
@@ -181,7 +181,7 @@ func TestProceduralSkyReproSceneBuildAndIBL(t *testing.T) {
 	if builtIBL.Environment.SkyCubemap == nil || builtIBL.Environment.IBLPrefilter == nil || builtIBL.Environment.IBLIntensity != 1 {
 		t.Fatalf("procedural sky with iblIntensity: 1 did not build IBL: %+v", builtIBL.Environment)
 	}
-	if builtIBL.Environment.IBLIrradiance.Coeff[0][2] <= 0 {
+	if !(builtIBL.Environment.IBLIrradiance.Coeff[0][2] > 0) {
 		t.Errorf("expected positive blue SH irradiance DC coefficient, got %v", builtIBL.Environment.IBLIrradiance.Coeff[0])
 	}
 	cam, _ := builtIBL.ActiveCamera(4.0 / 3.0)
@@ -234,10 +234,10 @@ func TestProceduralSkySkipsHiddenDirectionalLight(t *testing.T) {
 	wantSunTo := rig.Directional[0].Direction.Norm().Neg()
 	gotDir, gotCol := brightestCubemapTexel(built.Environment.SkyCubemap)
 	angleDeg := math3d.RadToDeg(float32(math.Acos(math.Max(-1, math.Min(1, float64(gotDir.Dot(wantSunTo)))))))
-	if angleDeg > 3.0 {
+	if !(angleDeg <= 3.0) {
 		t.Errorf("sun disk dir %v did not follow visible_sun (-SunDir %v, angle %.2f deg)", gotDir, wantSunTo, angleDeg)
 	}
-	if gotCol[1] <= 2.0 {
+	if !(gotCol[1] > 2.0) {
 		t.Errorf("expected warm visible_sun color (high G channel), got %v", gotCol)
 	}
 }
@@ -343,7 +343,7 @@ func TestProceduralSkyFollowsLightTemperatureAndEdgeCases(t *testing.T) {
 	}
 	warm := buildWithTemp(2500)
 	cool := buildWithTemp(9000)
-	if warm[0]/warm[2] <= cool[0]/cool[2] {
+	if !(warm[0]/warm[2] > cool[0]/cool[2]) {
 		t.Fatalf("2500K procedural sun disk %v is not warmer than 9000K %v", warm, cool)
 	}
 

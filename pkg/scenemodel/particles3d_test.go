@@ -164,7 +164,7 @@ func TestBuildParticles3DWorldParticlesSurviveNodeMove(t *testing.T) {
 		}
 	}
 	for i, p := range after[len(before):] {
-		if p.Position.X < 10 {
+		if !(p.Position.X >= 10) {
 			t.Fatalf("new particle %d spawned at %v, want at the moved origin x>=10", i, p.Position)
 		}
 	}
@@ -417,7 +417,7 @@ func TestBuildParticles3DMovingParentWorldAndLocal(t *testing.T) {
 			}
 		}
 		for i, p := range after[len(before):] {
-			if p.Position.X < 12 {
+			if !(p.Position.X >= 12) {
 				t.Fatalf("new world particle %d spawned at %v, want x>=12", i, p.Position)
 			}
 		}

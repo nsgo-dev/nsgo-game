@@ -57,7 +57,7 @@ func TestBuildWithPickCollidersHitsTriangles(t *testing.T) {
 	if hit.TriangleIndex < 0 {
 		t.Fatalf("TriangleIndex = %d, want a triangle", hit.TriangleIndex)
 	}
-	if r := hit.Point.Len(); math.Abs(float64(r)-0.5) > 0.02 {
+	if r := hit.Point.Len(); !(math.Abs(float64(r)-0.5) <= 0.02) {
 		t.Fatalf("hit point %v is %v from the center, want on the sphere's surface (0.5)", hit.Point, r)
 	}
 	if hit.Normal.X == 0 && hit.Normal.Y == 0 {
@@ -130,10 +130,10 @@ func TestUnskinnedMorphColliderAndBoundsSyncOnSetMorphWeights(t *testing.T) {
 		t.Fatalf("expected rest pose to miss after morph weight=1, got %+v", hit)
 	}
 	hit, ok := sc.RaycastFirst(shiftedRay, scene3d.LayerAll)
-	if !ok || !hit.HasUV || !hit.HasBarycentric || math.Abs(float64(hit.Point.X-3.0)) > 1e-4 {
+	if !ok || !hit.HasUV || !hit.HasBarycentric || !(math.Abs(float64(hit.Point.X-3.0)) <= 1e-4) {
 		t.Fatalf("morphed hit = %+v ok=%v, want hit at X=3 with UV", hit, ok)
 	}
-	if b := d.Node.LocalBounds; b.Min.X < 2.4 || b.Max.X > 3.6 {
+	if b := d.Node.LocalBounds; !(b.Min.X >= 2.4) || !(b.Max.X <= 3.6) {
 		t.Fatalf("morphed LocalBounds = %+v, want centered near X=3", b)
 	}
 

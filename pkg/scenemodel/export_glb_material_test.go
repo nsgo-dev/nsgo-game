@@ -80,10 +80,10 @@ layers:
 		byName[m.Name] = m
 	}
 	coated := byName["materials/coated.material.yaml"]
-	if cc := coated.Clearcoat; cc == nil || cc.Factor != 1 || math.Abs(float64(cc.RoughnessFactor-0.05)) > 1e-6 {
+	if cc := coated.Clearcoat; cc == nil || cc.Factor != 1 || !(math.Abs(float64(cc.RoughnessFactor-0.05)) <= 1e-6) {
 		t.Fatalf("coated clearcoat = %+v, want factor 1 and roughness 0.05", cc)
 	}
-	if ior, err := coated.IOR(); err != nil || math.Abs(float64(ior-1.33)) > 1e-6 {
+	if ior, err := coated.IOR(); err != nil || !(math.Abs(float64(ior-1.33)) <= 1e-6) {
 		t.Fatalf("coated ior = %v (%v), want 1.33", ior, err)
 	}
 	for _, name := range []string{"materials/toon.material.yaml", "materials/rim.material.yaml", "materials/plain.material.yaml"} {
@@ -108,7 +108,7 @@ layers:
 	}
 	for _, id := range []string{"coated", "toon", "rim", "plain"} {
 		s, g := src[id], got[id]
-		if g.Clearcoat != s.Clearcoat || math.Abs(float64(g.ClearcoatRoughness-s.ClearcoatRoughness)) > 1e-6 || math.Abs(float64(g.EffectiveIOR()-s.EffectiveIOR())) > 1e-6 {
+		if g.Clearcoat != s.Clearcoat || !(math.Abs(float64(g.ClearcoatRoughness-s.ClearcoatRoughness)) <= 1e-6) || !(math.Abs(float64(g.EffectiveIOR()-s.EffectiveIOR())) <= 1e-6) {
 			t.Fatalf("%s rebuilt clearcoat %v/%v ior %v, want %v/%v ior %v", id, g.Clearcoat, g.ClearcoatRoughness, g.EffectiveIOR(), s.Clearcoat, s.ClearcoatRoughness, s.EffectiveIOR())
 		}
 	}
@@ -265,10 +265,10 @@ layers:
 	}
 	for _, id := range []string{"velvet", "leaf", "wax"} {
 		s, g := src[id], got[id]
-		if !near3(g.Sheen.Color, s.Sheen.Color) || math.Abs(float64(g.Sheen.Roughness-s.Sheen.Roughness)) > 1e-6 {
+		if !near3(g.Sheen.Color, s.Sheen.Color) || !(math.Abs(float64(g.Sheen.Roughness-s.Sheen.Roughness)) <= 1e-6) {
 			t.Fatalf("%s rebuilt sheen %+v, want %+v", id, g.Sheen, s.Sheen)
 		}
-		if !near3(g.Subsurface.Color, s.Subsurface.Color) || math.Abs(float64(g.Subsurface.Amount-s.Subsurface.Amount)) > 1e-6 || g.Subsurface.Radius != s.Subsurface.Radius {
+		if !near3(g.Subsurface.Color, s.Subsurface.Color) || !(math.Abs(float64(g.Subsurface.Amount-s.Subsurface.Amount)) <= 1e-6) || g.Subsurface.Radius != s.Subsurface.Radius {
 			t.Fatalf("%s rebuilt subsurface %+v, want %+v", id, g.Subsurface, s.Subsurface)
 		}
 	}
@@ -403,7 +403,7 @@ func TestExportGLBClearcoatMapsBasisUAndTextureTransformRoundTrip(t *testing.T) 
 	if gm.Clearcoat.Texture == nil || gm.Clearcoat.RoughnessTexture == nil || gm.Clearcoat.NormalTexture == nil {
 		t.Fatalf("clearcoat maps missing: %+v", gm.Clearcoat)
 	}
-	if math.Abs(float64(gm.Clearcoat.NormalTexture.Scale-0.6)) > 1e-5 {
+	if !(math.Abs(float64(gm.Clearcoat.NormalTexture.Scale-0.6)) <= 1e-5) {
 		t.Fatalf("clearcoatNormalTexture.scale = %v, want 0.6", gm.Clearcoat.NormalTexture.Scale)
 	}
 
@@ -412,13 +412,13 @@ func TestExportGLBClearcoatMapsBasisUAndTextureTransformRoundTrip(t *testing.T) 
 		if ref.Transform == nil {
 			t.Fatalf("%s missing KHR_texture_transform", label)
 		}
-		if math.Abs(float64(ref.Transform.Offset[0]-0.25)) > 1e-5 || math.Abs(float64(ref.Transform.Offset[1]+0.1)) > 1e-5 {
+		if !(math.Abs(float64(ref.Transform.Offset[0]-0.25)) <= 1e-5) || !(math.Abs(float64(ref.Transform.Offset[1]+0.1)) <= 1e-5) {
 			t.Fatalf("%s offset = %v, want [0.25 -0.1]", label, ref.Transform.Offset)
 		}
-		if math.Abs(float64(ref.Transform.Scale[0]-2)) > 1e-5 || math.Abs(float64(ref.Transform.Scale[1]-0.5)) > 1e-5 {
+		if !(math.Abs(float64(ref.Transform.Scale[0]-2)) <= 1e-5) || !(math.Abs(float64(ref.Transform.Scale[1]-0.5)) <= 1e-5) {
 			t.Fatalf("%s scale = %v, want [2 0.5]", label, ref.Transform.Scale)
 		}
-		if math.Abs(float64(ref.Transform.Rotation-rot)) > 1e-5 {
+		if !(math.Abs(float64(ref.Transform.Rotation-rot)) <= 1e-5) {
 			t.Fatalf("%s rotation = %v, want %v", label, ref.Transform.Rotation, rot)
 		}
 		if ref.Transform.TexCoord == nil || *ref.Transform.TexCoord != 1 {
@@ -443,7 +443,7 @@ func TestExportGLBClearcoatMapsBasisUAndTextureTransformRoundTrip(t *testing.T) 
 	if gotMat.ClearcoatTexture == nil || gotMat.ClearcoatRoughnessTexture == nil || gotMat.ClearcoatNormalTexture == nil {
 		t.Fatalf("rebuilt clearcoat maps missing: factor=%v rough=%v norm=%v", gotMat.ClearcoatTexture, gotMat.ClearcoatRoughnessTexture, gotMat.ClearcoatNormalTexture)
 	}
-	if math.Abs(float64(gotMat.ClearcoatNormalScale-0.6)) > 1e-5 {
+	if !(math.Abs(float64(gotMat.ClearcoatNormalScale-0.6)) <= 1e-5) {
 		t.Fatalf("rebuilt ClearcoatNormalScale = %v, want 0.6", gotMat.ClearcoatNormalScale)
 	}
 	checkPixel := func(label string, tex *scenemodel.Texture, want color.NRGBA) {

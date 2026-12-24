@@ -359,7 +359,7 @@ layers:
 	ctrl.ClearLookAtTarget()
 	ctrl.ResetExpressions()
 	ctrl.Apply()
-	if math.Abs(float64(model.Nodes[3].Local.Rot.Dot(math3d.QuatIdentity()))) < 0.9999 {
+	if !(math.Abs(float64(model.Nodes[3].Local.Rot.Dot(math3d.QuatIdentity()))) >= 0.9999) {
 		t.Errorf("LeftEye rot after ClearLookAtTarget = %v, want identity", model.Nodes[3].Local.Rot)
 	}
 	if !math3d.ApproxEqual(headDrawable.Parts[0].Material.BaseColor.X, 1, 1e-5) {
@@ -622,7 +622,7 @@ layers:
 	// Target 45 degrees left -> lookLeft expression gets 0.5*16 clamped to 1.0 -> morph 2 = 0.5.
 	ctrl.SetLookAtTarget(math3d.Vec3{X: 2, Y: 1.65, Z: 2})
 	ctrl.Apply()
-	if ctrl.EffectiveExpression("lookLeft") < 0.99 {
+	if !(ctrl.EffectiveExpression("lookLeft") >= 0.99) {
 		t.Errorf("expression lookAt lookLeft = %v, want 1.0", ctrl.EffectiveExpression("lookLeft"))
 	}
 	headDrawable, _ := scene3d.AttachmentAs[*scenemodel.Drawable](model.Nodes[5], scenemodel.AttachmentKey)

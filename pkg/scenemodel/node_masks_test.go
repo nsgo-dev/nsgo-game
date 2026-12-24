@@ -380,7 +380,7 @@ layers:
 	player.ApplyToNodes(model.Nodes)
 
 	leftNode := model.Nodes[1]
-	if got := leftNode.WorldMatrix().TransformPoint(math3d.Vec3Zero()); got.Z < 1.4 {
+	if got := leftNode.WorldMatrix().TransformPoint(math3d.Vec3Zero()); !(got.Z >= 1.4) {
 		t.Fatalf("animated LeftBox world position = %v, want Z ~= 1.5", got)
 	}
 

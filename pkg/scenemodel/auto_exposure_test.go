@@ -44,13 +44,13 @@ func TestRenderImageAutoExposureConvergesDarkAndBrightScenes(t *testing.T) {
 	fixedGap := math.Abs(meanLuma(brightFixed) - meanLuma(darkFixed))
 	autoGap := math.Abs(meanLuma(bright) - meanLuma(dark))
 	t.Logf("mean luma (of 255) fixed dark %.3f bright %.3f, auto dark %.3f bright %.3f", meanLuma(darkFixed), meanLuma(brightFixed), meanLuma(dark), meanLuma(bright))
-	if fixedGap < 75 {
+	if !(fixedGap >= 75) {
 		t.Fatalf("fixed exposure mean luma gap %.3f: the scenes should differ widely without auto exposure", fixedGap)
 	}
-	if autoGap > 6 {
+	if !(autoGap <= 6) {
 		t.Errorf("auto exposure mean luma gap %.3f, want at most 6 of 255 (fixed gap %.3f)", autoGap, fixedGap)
 	}
-	if meanLuma(dark) <= meanLuma(darkFixed) || meanLuma(bright) >= meanLuma(brightFixed) {
+	if !(meanLuma(dark) > meanLuma(darkFixed)) || !(meanLuma(bright) < meanLuma(brightFixed)) {
 		t.Error("auto exposure should brighten the dark scene and darken the bright one")
 	}
 
@@ -175,10 +175,10 @@ func TestPostTargetAutoExposureAdaptsAtSceneSpeed(t *testing.T) {
 	}
 	brightEV := step(brightTex, 0, true)
 	darkEV := step(darkTex, 0, true)
-	if want := cfg.TargetEV(0.02); math.Abs(float64(darkEV-want)) > 0.05 {
+	if want := cfg.TargetEV(0.02); !(math.Abs(float64(darkEV-want)) <= 0.05) {
 		t.Errorf("converged dark EV %v, want about %v", darkEV, want)
 	}
-	if want := cfg.TargetEV(1.5); math.Abs(float64(brightEV-want)) > 0.05 {
+	if want := cfg.TargetEV(1.5); !(math.Abs(float64(brightEV-want)) <= 0.05) {
 		t.Errorf("converged bright EV %v, want about %v", brightEV, want)
 	}
 	// Walking from the bright exposure into the dark scene follows the configured speed frame by frame.
@@ -186,12 +186,12 @@ func TestPostTargetAutoExposureAdaptsAtSceneSpeed(t *testing.T) {
 	for i, dt := range []float32{1.0 / 30, 0.1, 0.25, 0.5} {
 		want := cfg.AdaptEV(ev, darkEV, dt)
 		got := step(darkTex, dt, false)
-		if math.Abs(float64(got-want)) > 0.002 {
+		if !(math.Abs(float64(got-want)) <= 0.002) {
 			t.Errorf("frame %d (dt %v): EV %v, want %v", i, dt, got, want)
 		}
 		ev = got
 	}
-	if ev <= brightEV || ev >= darkEV {
+	if !(ev > brightEV) || !(ev < darkEV) {
 		t.Errorf("adapted EV %v should lie between %v and %v after 0.88 s at speed %v", ev, brightEV, darkEV, cfg.Speed)
 	}
 }

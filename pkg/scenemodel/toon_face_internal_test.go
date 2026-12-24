@@ -347,12 +347,12 @@ func TestToonFaceShadowFollowsTheMap(t *testing.T) {
 	}
 	for _, side := range []int{1, -1} {
 		for yaw := 20; yaw < 160; yaw += 10 {
-			if a, b := litShare[side*yaw], litShare[side*(yaw+10)]; b >= a {
+			if a, b := litShare[side*yaw], litShare[side*(yaw+10)]; !(b < a) {
 				t.Errorf("lit share of the face at yaw %d° is %.3f, at %d° %.3f; want it to shrink as the light moves behind", side*yaw, a, side*(yaw+10), b)
 			}
 		}
 	}
-	if litShare[0] < 0.95 || litShare[-180] > 0.05 {
+	if !(litShare[0] >= 0.95) || !(litShare[-180] <= 0.05) {
 		t.Errorf("lit share from the front %.3f, from behind %.3f; want the whole face lit and dark", litShare[0], litShare[-180])
 	}
 }
@@ -363,7 +363,7 @@ func TestToonFaceShadowProjectsAPitchedLight(t *testing.T) {
 	level := buildFaceScene(t, true, 60, 0)
 	pitched := buildFaceScene(t, true, 60, 50*math.Pi/180)
 	a, b := renderToonSpecular(t, level), renderToonSpecular(t, pitched)
-	if la, lb := checkFaceParity(t, level, hits, a), checkFaceParity(t, pitched, hits, b); math.Abs(la-lb) > 0.02 {
+	if la, lb := checkFaceParity(t, level, hits, a), checkFaceParity(t, pitched, hits, b); !(math.Abs(la-lb) <= 0.02) {
 		t.Fatalf("lit share of the face %.3f with a level light, %.3f with it pitched down; want the same", la, lb)
 	}
 }
@@ -410,7 +410,7 @@ func TestToonFaceLit(t *testing.T) {
 		}
 	}
 	soft := ToonFaceShadow{Smoothness: 0.1}
-	if got := toonFaceLit(soft, fw, rt, at(90), 0.5, 0); math.Abs(float64(got)-0.5) > 0.01 {
+	if got := toonFaceLit(soft, fw, rt, at(90), 0.5, 0); !(math.Abs(float64(got)-0.5) <= 0.01) {
 		t.Errorf("soft edge at the threshold = %v, want 0.5", got)
 	}
 	if got := toonFaceLit(soft, fw, rt, at(90), 0.65, 0); got != 1 {
@@ -425,7 +425,7 @@ func TestToonFaceParams(t *testing.T) {
 		r := math.Sqrt(1 - z*z)
 		phi := float64(i) * 2.399963
 		v := math3d.Vec3{X: float32(r * math.Cos(phi)), Y: float32(r * math.Sin(phi)), Z: float32(z)}
-		if got := octDecode24(octEncode24(v)); got.Dot(v) < 0.99999 {
+		if got := octDecode24(octEncode24(v)); !(got.Dot(v) >= 0.99999) {
 			t.Fatalf("octDecode24(octEncode24(%v)) = %v, %.4f° off", v, got, math.Acos(float64(min(got.Dot(v), 1)))*180/math.Pi)
 		}
 		if b := octEncode24(v); float32(uint32(b)) != b || uint32(b) >= 1<<24 {

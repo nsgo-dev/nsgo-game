@@ -151,10 +151,10 @@ func TestBuildFurDeterministicHash(t *testing.T) {
 		nrm := fur1.Strands.Normals[s]
 		// Root lies on the UV sphere (radius ~0.5, chords slightly inside 0.5).
 		rLen := root.Len()
-		if rLen < 0.45 || rLen > 0.505 {
+		if !(rLen >= 0.45) || !(rLen <= 0.505) {
 			t.Fatalf("strand %d root radius = %v, want ~0.5", s, rLen)
 		}
-		if math.Abs(float64(nrm.Len()-1)) > 1e-4 {
+		if !(math.Abs(float64(nrm.Len()-1)) <= 1e-4) {
 			t.Fatalf("strand %d normal len = %v, want 1", s, nrm.Len())
 		}
 		// Tip sits below straight-line projection due to droop along local -Y.
@@ -645,12 +645,10 @@ func TestBuildFurWithSubdivideAndDeform(t *testing.T) {
 		if !root.IsFinite() {
 			t.Fatalf("strand %d non-finite root %v", s, root)
 		}
-		if root.X > maxRootX {
-			maxRootX = root.X
-		}
+		maxRootX = max(maxRootX, root.X)
 	}
 	// An undeformed unit box has X in [-0.5, 0.5]; after a 90-degree bend toward +X, roots reach ~2/pi (~0.6366), well past 0.5.
-	if maxRootX <= 0.6 {
+	if !(maxRootX > 0.6) {
 		t.Fatalf("bent fur maxRootX = %v, want > 0.6 (fur should scatter on deformed mesh)", maxRootX)
 	}
 }

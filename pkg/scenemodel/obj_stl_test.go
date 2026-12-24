@@ -171,7 +171,7 @@ func TestOBJPBRMaterialRendersLikeBlenderGLB(t *testing.T) {
 	}
 	objBuilt := build("obj")
 	part := objBuilt.Drawables[0].Parts[0]
-	if m := part.Material; m.NormalTexture == nil || m.Metallic != 1 || math.Abs(float64(m.Roughness-0.35)) > 1e-6 {
+	if m := part.Material; m.NormalTexture == nil || m.Metallic != 1 || !(math.Abs(float64(m.Roughness-0.35)) <= 1e-6) {
 		t.Fatalf("OBJ material: normal map %v, metallic %v, roughness %v; want a normal map, 1 and 0.35", m.NormalTexture != nil, m.Metallic, m.Roughness)
 	}
 	obj := renderUVScene(t, objBuilt, cam, scenemodel.ShadingLit)

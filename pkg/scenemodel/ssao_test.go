@@ -231,7 +231,7 @@ func TestSSAODarkensCreasesAndPreservesDirectLight(t *testing.T) {
 	wallX, wallY := projectWorldPixel(t, cam, math3d.Vec3{X: 1.5, Y: 0.0, Z: -0.9}, w, h)
 	wallLumaSSAO := samplePatchAvgLuma(withSSAO, wallX, wallY, 1)
 	wallLumaPlain := samplePatchAvgLuma(withoutSSAO, wallX, wallY, 1)
-	if wallLumaSSAO >= wallLumaPlain-4 {
+	if !(wallLumaSSAO < wallLumaPlain-4) {
 		t.Errorf("floor-wall crease at (%d,%d) was not darkened by SSAO: with=%.2f without=%.2f", wallX, wallY, wallLumaSSAO, wallLumaPlain)
 	}
 
@@ -239,7 +239,7 @@ func TestSSAODarkensCreasesAndPreservesDirectLight(t *testing.T) {
 	crateX, crateY := projectWorldPixel(t, cam, math3d.Vec3{X: 0.0, Y: 0.0, Z: 0.5}, w, h)
 	crateLumaSSAO := samplePatchAvgLuma(withSSAO, crateX, crateY, 1)
 	crateLumaPlain := samplePatchAvgLuma(withoutSSAO, crateX, crateY, 1)
-	if crateLumaSSAO >= crateLumaPlain-4 {
+	if !(crateLumaSSAO < crateLumaPlain-4) {
 		t.Errorf("crate base at (%d,%d) was not darkened by SSAO: with=%.2f without=%.2f", crateX, crateY, crateLumaSSAO, crateLumaPlain)
 	}
 
@@ -339,7 +339,7 @@ layers:
 	}
 	cam, _ := built.ActiveCamera(float32(w) / float32(h))
 	wallX, wallY := projectWorldPixel(t, cam, math3d.Vec3{X: 1.5, Y: 0.02, Z: -0.88}, w, h)
-	if l1, l0 := samplePatchAvgLuma(withSSAO, wallX, wallY, 1), samplePatchAvgLuma(withoutSSAO, wallX, wallY, 1); l1 >= l0-3 {
+	if l1, l0 := samplePatchAvgLuma(withSSAO, wallX, wallY, 1), samplePatchAvgLuma(withoutSSAO, wallX, wallY, 1); !(l1 < l0-3) {
 		t.Errorf("IBL-only floor-wall crease at (%d,%d) was not darkened by SSAO: with=%.2f without=%.2f", wallX, wallY, l1, l0)
 	}
 }
@@ -566,7 +566,7 @@ layers:
 
 	// Crease near wall and crate must be darkened.
 	wallX, wallY := projectWorldPixel(t, cam, math3d.Vec3{X: 1.5, Y: 0.02, Z: -0.88}, w, h)
-	if l1, l0 := samplePatchAvgLuma(withSSAO, wallX, wallY, 1), samplePatchAvgLuma(withoutSSAO, wallX, wallY, 1); l1 >= l0-4 {
+	if l1, l0 := samplePatchAvgLuma(withSSAO, wallX, wallY, 1), samplePatchAvgLuma(withoutSSAO, wallX, wallY, 1); !(l1 < l0-4) {
 		t.Errorf("ortho floor-wall crease at (%d,%d) was not darkened: with=%.2f without=%.2f", wallX, wallY, l1, l0)
 	}
 
@@ -714,10 +714,10 @@ layers:
 	lumaPlain := samplePatchAvgLuma(plainImg, fx, fy, 1)
 	lumaSolid := samplePatchAvgLuma(solidSSAO, fx, fy, 1)
 	lumaDW := samplePatchAvgLuma(dwSSAO, fx, fy, 1)
-	if lumaSolid >= lumaPlain-4 {
+	if !(lumaSolid < lumaPlain-4) {
 		t.Fatalf("solid box did not darken adjacent floor at (%d,%d): solid=%.2f plain=%.2f", fx, fy, lumaSolid, lumaPlain)
 	}
-	if math.Abs(lumaDW-lumaPlain) > 1 {
+	if !(math.Abs(lumaDW-lumaPlain) <= 1) {
 		t.Fatalf("depthWrite:off box occluded adjacent floor at (%d,%d): dw=%.2f plain=%.2f solid=%.2f", fx, fy, lumaDW, lumaPlain, lumaSolid)
 	}
 }

@@ -256,11 +256,11 @@ model:
 				t.Errorf("LOD 0 triangles = %d, want %d", lods[0].Triangles, srcTris)
 			}
 			want1 := float64(srcTris) * 0.25
-			if math.Abs(float64(lods[1].Triangles)-want1)/want1 > 0.03 {
+			if !(math.Abs(float64(lods[1].Triangles)-want1)/want1 <= 0.03) {
 				t.Errorf("LOD 1 triangles = %d, want ~%.0f", lods[1].Triangles, want1)
 			}
 			want2 := float64(srcTris) * 0.05
-			if math.Abs(float64(lods[2].Triangles)-want2)/want2 > 0.03 {
+			if !(math.Abs(float64(lods[2].Triangles)-want2)/want2 <= 0.03) {
 				t.Errorf("LOD 2 triangles = %d, want ~%.0f", lods[2].Triangles, want2)
 			}
 			if lods[0].MinScreenRatio != 0.3 || lods[1].MinScreenRatio != 0.08 || lods[2].MinScreenRatio != 0 {

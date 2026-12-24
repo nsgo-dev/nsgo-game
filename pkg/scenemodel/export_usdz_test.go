@@ -246,17 +246,17 @@ func TestExportUSDZPBRMaterialsTexturesPNGAndJPEG(t *testing.T) {
 	if lm.BaseColorTexture == nil || lm.MetallicRoughnessTexture == nil || lm.NormalTexture == nil {
 		t.Fatalf("missing round-trip textures: base=%v mr=%v norm=%v", lm.BaseColorTexture, lm.MetallicRoughnessTexture, lm.NormalTexture)
 	}
-	if math.Abs(float64(lm.MetallicFactor-0.85)) > 1e-4 || math.Abs(float64(lm.RoughnessFactor-0.35)) > 1e-4 {
+	if !(math.Abs(float64(lm.MetallicFactor-0.85)) <= 1e-4) || !(math.Abs(float64(lm.RoughnessFactor-0.35)) <= 1e-4) {
 		t.Fatalf("metallic/roughness = (%v, %v), want (0.85, 0.35)", lm.MetallicFactor, lm.RoughnessFactor)
 	}
-	if math.Abs(float64(lm.NormalTexture.Scale-1.5)) > 1e-3 {
+	if !(math.Abs(float64(lm.NormalTexture.Scale-1.5)) <= 1e-3) {
 		t.Fatalf("normal scale = %v, want 1.5", lm.NormalTexture.Scale)
 	}
-	if lm.Clearcoat == nil || math.Abs(float64(lm.Clearcoat.Factor-0.7)) > 1e-4 || math.Abs(float64(lm.Clearcoat.RoughnessFactor-0.15)) > 1e-4 {
+	if lm.Clearcoat == nil || !(math.Abs(float64(lm.Clearcoat.Factor-0.7)) <= 1e-4) || !(math.Abs(float64(lm.Clearcoat.RoughnessFactor-0.15)) <= 1e-4) {
 		t.Fatalf("clearcoat = %+v, want (0.7, 0.15)", lm.Clearcoat)
 	}
 	ior, err := lm.IOR()
-	if err != nil || math.Abs(float64(ior-1.6)) > 1e-4 {
+	if err != nil || !(math.Abs(float64(ior-1.6)) <= 1e-4) {
 		t.Fatalf("IOR = (%v, %v), want 1.6", ior, err)
 	}
 	if !lm.DoubleSided {
@@ -269,7 +269,7 @@ func TestExportUSDZPBRMaterialsTexturesPNGAndJPEG(t *testing.T) {
 		t.Fatalf("got %d UVs, want 3", len(gotUVs))
 	}
 	for i, wantUV := range mesh.UVs {
-		if math.Abs(float64(gotUVs[i].X-wantUV.X)) > 1e-5 || math.Abs(float64(gotUVs[i].Y-wantUV.Y)) > 1e-5 {
+		if !(math.Abs(float64(gotUVs[i].X-wantUV.X)) <= 1e-5) || !(math.Abs(float64(gotUVs[i].Y-wantUV.Y)) <= 1e-5) {
 			t.Fatalf("UV[%d] = %v, want %v", i, gotUVs[i], wantUV)
 		}
 	}
@@ -524,10 +524,10 @@ func TestExportUSDZReviewRegressions(t *testing.T) {
 	if gotA == nil || gotB == nil {
 		t.Fatalf("missing materials MatA=%v MatB=%v", gotA, gotB)
 	}
-	if gotA.NormalTexture == nil || math.Abs(float64(gotA.NormalTexture.Scale-0.5)) > 1e-4 {
+	if gotA.NormalTexture == nil || !(math.Abs(float64(gotA.NormalTexture.Scale-0.5)) <= 1e-4) {
 		t.Fatalf("MatA NormalTexture = %+v, want Scale=0.5", gotA.NormalTexture)
 	}
-	if gotA.OcclusionTexture == nil || math.Abs(float64(gotA.OcclusionTexture.Strength-0.5)) > 1e-4 {
+	if gotA.OcclusionTexture == nil || !(math.Abs(float64(gotA.OcclusionTexture.Strength-0.5)) <= 1e-4) {
 		t.Fatalf("MatA OcclusionTexture = %+v, want Strength=0.5", gotA.OcclusionTexture)
 	}
 	if gotA.EmissiveFactor != (math3d.Vec3{}) {
@@ -540,9 +540,9 @@ func TestExportUSDZReviewRegressions(t *testing.T) {
 	if tr == nil {
 		t.Fatalf("MatA missing KHR_texture_transform")
 	}
-	if math.Abs(float64(tr.Offset[0]-0.1)) > 1e-4 || math.Abs(float64(tr.Offset[1]-0.2)) > 1e-4 ||
-		math.Abs(float64(tr.Scale[0]-2)) > 1e-4 || math.Abs(float64(tr.Scale[1]-3)) > 1e-4 ||
-		math.Abs(float64(tr.Rotation-float32(math.Pi/2))) > 1e-4 {
+	if !(math.Abs(float64(tr.Offset[0]-0.1)) <= 1e-4) || !(math.Abs(float64(tr.Offset[1]-0.2)) <= 1e-4) ||
+		!(math.Abs(float64(tr.Scale[0]-2)) <= 1e-4) || !(math.Abs(float64(tr.Scale[1]-3)) <= 1e-4) ||
+		!(math.Abs(float64(tr.Rotation-float32(math.Pi/2))) <= 1e-4) {
 		t.Fatalf("MatA UV transform round-trip = %+v, want offset=[0.1,0.2] scale=[2,3] rot=pi/2", tr)
 	}
 	if gotB.AlphaMode != gltf.AlphaOpaque {
@@ -564,10 +564,10 @@ func TestExportUSDZReviewRegressions(t *testing.T) {
 	}
 	for _, s := range doc.Animations[0].Sample(1.0) {
 		nodeName := doc.Nodes[s.Node].Name
-		if nodeName == "NodeA" && math.Abs(float64(s.Translation.X-2)) > 1e-4 {
+		if nodeName == "NodeA" && !(math.Abs(float64(s.Translation.X-2)) <= 1e-4) {
 			t.Fatalf("NodeA anim t=1 X = %v, want 2 (Clip1 must not be overwritten)", s.Translation.X)
 		}
-		if nodeName == "DetachedAnim" && math.Abs(float64(s.Translation.Y-3)) > 1e-4 {
+		if nodeName == "DetachedAnim" && !(math.Abs(float64(s.Translation.Y-3)) <= 1e-4) {
 			t.Fatalf("DetachedAnim anim t=1 Y = %v, want 3", s.Translation.Y)
 		}
 	}

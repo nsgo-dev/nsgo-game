@@ -27,7 +27,7 @@ func TestLobeMapMipChainAveragesTintMaskInLinear(t *testing.T) {
 		t.Errorf("mip 0 = %v, want 0 and 1 stored exactly", got)
 	}
 	m := chain[1].Pix
-	if r := decode(m[0]); math.Abs(r-0.5) > 0.01 {
+	if r := decode(m[0]); !(math.Abs(r-0.5) <= 0.01) {
 		t.Errorf("mip 1 red byte %d decodes to %.3f, want 0.5", m[0], r)
 	}
 	if m[1] != 0 || m[2] != 255 || m[3] != 255 {

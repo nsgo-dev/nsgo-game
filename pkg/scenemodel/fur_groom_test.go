@@ -65,14 +65,14 @@ func TestFurCombLeansEveryStrandTowardTheComb(t *testing.T) {
 		}
 		n := got.Strands.Normals[s]
 		dx := tip.X - root.X
-		if math.Abs(float64(n.X)) < 0.99 {
+		if !(math.Abs(float64(n.X)) >= 0.99) {
 			// Off the X poles the comb has a tangential part, so the tip leans further toward +X than the uncombed strand.
 			if !(dx > plainTip.X-plainRoot.X+1e-4) {
 				t.Fatalf("strand %d (normal %v) tip dx = %v, uncombed %v: not leaned toward +X", s, n, dx, plainTip.X-plainRoot.X)
 			}
 			leaned++
 		}
-		if l := tip.Sub(root).Len(); math.Abs(float64(l-0.1)) > 1e-4 {
+		if l := tip.Sub(root).Len(); !(math.Abs(float64(l-0.1)) <= 1e-4) {
 			t.Fatalf("strand %d length = %v, want 0.1", s, l)
 		}
 	}
@@ -81,10 +81,10 @@ func TestFurCombLeansEveryStrandTowardTheComb(t *testing.T) {
 	}
 	// On top of the sphere a unit comb tilts strands 45 degrees.
 	for s := range got.Strands.Count() {
-		if n := got.Strands.Normals[s]; n.Y > 0.999 {
+		if n := got.Strands.Normals[s]; !(n.Y <= 0.999) {
 			root, tip := strandEnds(got, s)
 			d := tip.Sub(root).Norm()
-			if math.Abs(float64(d.X-d.Y)) > 0.05 {
+			if !(math.Abs(float64(d.X-d.Y)) <= 0.05) {
 				t.Fatalf("strand %d at the top leans %v, want 45 degrees toward +X", s, d)
 			}
 		}
@@ -105,7 +105,7 @@ func TestFurTangentCombFollowsTheUVLayout(t *testing.T) {
 		want := tc.want.Add(math3d.Vec3{Y: 1}).Norm()
 		for s := range got.Strands.Count() {
 			root, tip := strandEnds(got, s)
-			if d := tip.Sub(root).Norm(); d.Sub(want).Len() > 1e-4 {
+			if d := tip.Sub(root).Norm(); !(d.Sub(want).Len() <= 1e-4) {
 				t.Fatalf("comb %v strand %d grows along %v, want %v", tc.comb, s, d, want)
 			}
 		}
@@ -127,7 +127,7 @@ func TestFurGravityBendsTowardSceneDown(t *testing.T) {
 		_, tip := strandEnds(got, s)
 		_, stillTip := strandEnds(still, s)
 		d := world.TransformPoint(tip).Sub(world.TransformPoint(stillTip))
-		if math.Abs(float64(d.X)) > 1e-4 || math.Abs(float64(d.Z)) > 1e-4 || math.Abs(float64(d.Y+0.1)) > 1e-4 {
+		if !(math.Abs(float64(d.X)) <= 1e-4) || !(math.Abs(float64(d.Z)) <= 1e-4) || !(math.Abs(float64(d.Y+0.1)) <= 1e-4) {
 			t.Fatalf("strand %d tip moved by %v in the scene, want (0, -0.1, 0)", s, d)
 		}
 	}
@@ -147,7 +147,7 @@ func TestFurDensityMapGrowsNoStrandsOnItsBlackHalf(t *testing.T) {
 	right := 0
 	for s := range got.Strands.Count() {
 		root, _ := strandEnds(got, s)
-		if root.X > -0.5+edge && root.X < -edge {
+		if !(root.X <= -0.5+edge) && !(root.X >= -edge) {
 			t.Fatalf("strand %d grows at %v on the black half", s, root)
 		}
 		if root.X > edge {
@@ -174,7 +174,7 @@ func TestFurLengthMapScalesStrandLength(t *testing.T) {
 	}
 	for s := range got.Strands.Count() {
 		root, tip := strandEnds(got, s)
-		if l := tip.Sub(root).Len(); math.Abs(float64(l-0.2*want)) > 1e-5 {
+		if l := tip.Sub(root).Len(); !(math.Abs(float64(l-0.2*want)) <= 1e-5) {
 			t.Fatalf("strand %d length = %v, want %v", s, l, 0.2*want)
 		}
 	}
@@ -214,7 +214,7 @@ func TestFurClumpGathersTipsIntoTufts(t *testing.T) {
 				nearest, best = g, d
 			}
 		}
-		if d := tip.Sub(guides[nearest]).Len(); d > 1e-5 {
+		if d := tip.Sub(guides[nearest]).Len(); !(d <= 1e-5) {
 			t.Fatalf("strand %d tip %v is %v from its guide %d's tip %v, want joined at strength 1", s, tip, d, nearest, guides[nearest])
 		}
 	}
@@ -233,7 +233,7 @@ func TestFurClumpGathersTipsIntoTufts(t *testing.T) {
 			t.Fatalf("strand %d root moved from %v to %v", s, freeRoot, root)
 		}
 		mid := freeTip.Add(joined).Scale(0.5)
-		if tip.Sub(mid).Len() > 1e-5 {
+		if !(tip.Sub(mid).Len() <= 1e-5) {
 			t.Fatalf("strand %d tip at strength 0.5 = %v, want halfway %v", s, tip, mid)
 		}
 	}

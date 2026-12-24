@@ -184,7 +184,7 @@ func TestSceneDecalOpacityAndTint(t *testing.T) {
 			h := half.RGBAAt(32, 32)
 			if p.shading == scenemodel.ShadingUnlit {
 				// The unlit overlay blends in display color, so half the contribution is half way between the ground's channel and the decal's.
-				if want := (int(ground.G) + int(red.G)) / 2; math.Abs(float64(int(h.G)-want)) > 3 {
+				if want := (int(ground.G) + int(red.G)) / 2; !(math.Abs(float64(int(h.G)-want)) <= 3) {
 					t.Errorf("opacity 0.5 decal %v over ground %v, want green %d, half way to the red decal's %v", h, ground, want, red)
 				}
 			} else if !(h.G > red.G+20 && h.G+20 < ground.G) {

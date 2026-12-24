@@ -443,7 +443,7 @@ outline: {color: '#203040', width: 3}
 		if p.Material.Shading != scenemodel.MaterialPBR || p.Material.HasOutline() || p.Material.Unlit {
 			t.Errorf("replaced part %d = (shading %v, outline %v, unlit %v), want PBR without outline", i, p.Material.Shading, p.Material.HasOutline(), p.Material.Unlit)
 		}
-		if p.Material.BaseColor.X < 0.9 || p.Material.BaseColor.Y > 0.01 || p.Material.BaseColor.Z < 0.9 {
+		if !(p.Material.BaseColor.X >= 0.9) || !(p.Material.BaseColor.Y <= 0.01) || !(p.Material.BaseColor.Z >= 0.9) {
 			t.Errorf("replaced part %d BaseColor = %v, want override magenta", i, p.Material.BaseColor)
 		}
 	}

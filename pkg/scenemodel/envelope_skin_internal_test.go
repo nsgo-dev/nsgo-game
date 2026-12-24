@@ -21,7 +21,7 @@ func TestComputeEnvelopeWeightsEdgeCases(t *testing.T) {
 			t.Fatalf("dominant joint = %d, want 4 (joints=%v weights=%v)", js[0][0], js[0], ws[0])
 		}
 		sum := ws[0].X + ws[0].Y + ws[0].Z + ws[0].W
-		if math.Abs(float64(sum-1)) > 1e-4 {
+		if !(math.Abs(float64(sum-1)) <= 1e-4) {
 			t.Fatalf("weight sum = %v, want 1", sum)
 		}
 	})
@@ -31,10 +31,10 @@ func TestComputeEnvelopeWeightsEdgeCases(t *testing.T) {
 		pos := []math3d.Vec3{{X: 1e25, Y: 0, Z: 0}}
 		js, ws := EnvelopeWeights(pos, segA, segB, 0.5)
 		sum := ws[0].X + ws[0].Y + ws[0].Z + ws[0].W
-		if math.IsNaN(float64(sum)) || math.Abs(float64(sum-1)) > 1e-4 {
+		if math.IsNaN(float64(sum)) || !(math.Abs(float64(sum-1)) <= 1e-4) {
 			t.Fatalf("weight sum = %v, want 1 (joints=%v weights=%v)", sum, js[0], ws[0])
 		}
-		if ws[0].X <= 0 {
+		if !(ws[0].X > 0) {
 			t.Fatalf("dominant weight = %v, want > 0", ws[0].X)
 		}
 	})
@@ -55,7 +55,7 @@ func TestComputeEnvelopeWeightsEdgeCases(t *testing.T) {
 		if js[0] != wantJ {
 			t.Fatalf("joints = %v, want %v", js[0], wantJ)
 		}
-		if math.Abs(float64(ws[0].X-0.25)) > 1e-5 || math.Abs(float64(ws[0].W-0.25)) > 1e-5 {
+		if !(math.Abs(float64(ws[0].X-0.25)) <= 1e-5) || !(math.Abs(float64(ws[0].W-0.25)) <= 1e-5) {
 			t.Fatalf("weights = %v, want [0.25 0.25 0.25 0.25]", ws[0])
 		}
 	})

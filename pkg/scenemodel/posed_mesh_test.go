@@ -82,7 +82,7 @@ func TestDrawablePosedMeshAppliesMorphWeights(t *testing.T) {
 		if delta.LenSq() > 1e-8 {
 			moved++
 		}
-		if want := rest.Positions[i].Add(delta.Scale(0.5)); half.Positions[i].Sub(want).Len() > 1e-5 {
+		if want := rest.Positions[i].Add(delta.Scale(0.5)); !(half.Positions[i].Sub(want).Len() <= 1e-5) {
 			t.Fatalf("vertex %d at weight 0.5 = %v, want halfway %v", i, half.Positions[i], want)
 		}
 	}
