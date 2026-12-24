@@ -790,7 +790,7 @@ func TestBuildReleasePublishSecurityLifecycleFocusAndSpecLight(t *testing.T) {
 		t.Fatalf("itch.io publish record = %+v", itchRec.LastUpload)
 	}
 	for _, it := range ed.BuildReleaseSnapshot().UploadReview.Items {
-		if math.IsNaN(it.Progress) || math.IsInf(it.Progress, 0) || it.Progress < 0 || it.Progress > 1 {
+		if math.IsNaN(it.Progress) || math.IsInf(it.Progress, 0) || !(it.Progress >= 0) || !(it.Progress <= 1) {
 			t.Fatalf("item %s invalid progress after NaN/Inf clamp: %v", it.Platform, it.Progress)
 		}
 	}

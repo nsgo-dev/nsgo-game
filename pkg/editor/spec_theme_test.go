@@ -208,7 +208,7 @@ func TestToastViewAvoids2DOverlayBarAndMemoizesRevisions(t *testing.T) {
 	toast2D := app.Find("id:editor-toast")
 	toastRect := toast2D.Bounds()
 	barRect := app.Find("id:viewport-overlay-bar").Bounds()
-	if toastRect.Origin.Y+toastRect.Size.Height > barRect.Origin.Y {
+	if !(toastRect.Origin.Y+toastRect.Size.Height <= barRect.Origin.Y) {
 		t.Fatalf("toast rect %+v overlaps viewport overlay bar %+v", toastRect, barRect)
 	}
 
@@ -236,16 +236,16 @@ func TestToastViewAvoids2DOverlayBarAndMemoizesRevisions(t *testing.T) {
 	app.Settle()
 	toast3DRect := app.Find("id:editor-toast").Bounds()
 	bar3DRect := app.Find("id:view3d-bottom-bar").Bounds()
-	if toast3DRect.Origin.Y+toast3DRect.Size.Height > bar3DRect.Origin.Y {
+	if !(toast3DRect.Origin.Y+toast3DRect.Size.Height <= bar3DRect.Origin.Y) {
 		t.Fatalf("3D mode toast rect %+v overlaps 3D bottom bar %+v", toast3DRect, bar3DRect)
 	}
 	vp3DRect := app.Find("id:editor-viewport-container").Bounds()
 	bottomClearance3D := (vp3DRect.Origin.Y + vp3DRect.Size.Height) - (toast3DRect.Origin.Y + toast3DRect.Size.Height)
-	if math.Abs(float64(bottomClearance3D-bottomClearance2D)) > 1 {
+	if !(math.Abs(float64(bottomClearance3D-bottomClearance2D)) <= 1) {
 		t.Fatalf("3D edit mode toast clearance = %v, want %v (same 60pt clearance as 2D)", bottomClearance3D, bottomClearance2D)
 	}
 	stripRect := app.Find("id:viewport3d-models-strip").Bounds()
-	if toast3DRect.Origin.Y+toast3DRect.Size.Height > stripRect.Origin.Y {
+	if !(toast3DRect.Origin.Y+toast3DRect.Size.Height <= stripRect.Origin.Y) {
 		t.Fatalf("3D mode toast rect %+v overlaps bottom MODELS strip %+v", toast3DRect, stripRect)
 	}
 
@@ -255,7 +255,7 @@ func TestToastViewAvoids2DOverlayBarAndMemoizesRevisions(t *testing.T) {
 	})
 	app.Settle()
 	toastBackRect := app.Find("id:editor-toast").Bounds()
-	if math.Abs(float64(toastBackRect.Origin.Y-toastRect.Origin.Y)) > 1 {
+	if !(math.Abs(float64(toastBackRect.Origin.Y-toastRect.Origin.Y)) <= 1) {
 		t.Fatalf("restored 2D mode toast Y = %v, want %v", toastBackRect.Origin.Y, toastRect.Origin.Y)
 	}
 
@@ -274,7 +274,7 @@ func TestToastViewAvoids2DOverlayBarAndMemoizesRevisions(t *testing.T) {
 	})
 	app.Settle()
 	playGap := bottomGap()
-	if math.Abs(float64(editGap-60)) > 1 || math.Abs(float64(playGap-16)) > 1 {
+	if !(math.Abs(float64(editGap-60)) <= 1) || !(math.Abs(float64(playGap-16)) <= 1) {
 		t.Fatalf("toast bottom clearance: edit=%v play=%v, want 60pt and 16pt", editGap, playGap)
 	}
 	app.Post(func() {
@@ -308,7 +308,7 @@ func TestSpecToastCardClampsNonFiniteProgress(t *testing.T) {
 			}, nsgotest.Size(480, 120))
 			toast := app.Find("id:editor-toast")
 			w := float64(toast.Bounds().Size.Width)
-			if math.IsNaN(w) || math.IsInf(w, 0) || w <= 0 {
+			if math.IsNaN(w) || math.IsInf(w, 0) || !(w > 0) {
 				t.Fatalf("toast bounds width invalid: %+v", toast.Bounds())
 			}
 		})
@@ -376,16 +376,16 @@ func TestSpecLightChromeOverlaysAndMarqueeContrast(t *testing.T) {
 		}
 		for _, ov := range ovs {
 			ratio := theme.ContrastRatio(ov.Color, tc.pal.Viewport)
-			if ratio < 3.0 {
+			if !(ratio >= 3.0) {
 				t.Errorf("%s: overlay %q color #%06X on Viewport #%06X has contrast %.2f:1, want >= 3.0:1",
 					tc.name, ov.ID, uint32(ov.Color)>>8, uint32(tc.pal.Viewport)>>8, ratio)
 			}
 		}
 		collStroke := theme.CompositeOver(ui.Alpha(tc.pal.TextMuted, 0.85), tc.pal.Viewport)
-		if ratio := theme.ContrastRatio(collStroke, tc.pal.Viewport); ratio < 3.0 {
+		if ratio := theme.ContrastRatio(collStroke, tc.pal.Viewport); !(ratio >= 3.0) {
 			t.Errorf("%s: collision stroke contrast %.2f:1, want >= 3.0:1", tc.name, ratio)
 		}
-		if ratio := theme.ContrastRatio(tc.pal.Accent.Edge, tc.pal.Viewport); ratio < 3.0 {
+		if ratio := theme.ContrastRatio(tc.pal.Accent.Edge, tc.pal.Viewport); !(ratio >= 3.0) {
 			t.Errorf("%s: marquee/selection Accent.Edge contrast %.2f:1, want >= 3.0:1", tc.name, ratio)
 		}
 	}
@@ -1073,7 +1073,7 @@ func TestSpecLightModePlayUIAndTilePaletteContrast(t *testing.T) {
 			t.Fatalf("light play-tab-inspector text = #%06X, want TextPrimary #%06X",
 				uint32(n.TextStyle.Color)>>8, uint32(light.TextPrimary)>>8)
 		}
-		if r := theme.ContrastRatio(n.TextStyle.Color, light.Panel); r < 4.5 {
+		if r := theme.ContrastRatio(n.TextStyle.Color, light.Panel); !(r >= 4.5) {
 			t.Fatalf("light play-tab-inspector contrast = %.2f:1, want >= 4.5:1", r)
 		}
 		foundLightTabText = true

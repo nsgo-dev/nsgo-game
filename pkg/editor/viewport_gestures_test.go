@@ -37,7 +37,7 @@ func TestViewportWheelPansOrZooms(t *testing.T) {
 					t.Fatalf("view %+v after %+v, want a pan to (%v, %v) at zoom %v", v, before, wantX, wantY, before.Zoom)
 				}
 			}
-			if tc.zoomedIn && v.Zoom <= before.Zoom {
+			if tc.zoomedIn && !(v.Zoom > before.Zoom) {
 				t.Fatalf("zoom %v after %v, want it raised", v.Zoom, before.Zoom)
 			}
 		})

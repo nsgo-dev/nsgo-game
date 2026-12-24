@@ -104,7 +104,7 @@ func TestPlayLiveMCPWorkflow(t *testing.T) {
 		t.Fatalf("play_state filtered entities = %+v", curState.Entities)
 	}
 	heroX := curState.Entities[0].X
-	if math.Abs(heroX-184) > 0.5 {
+	if !(math.Abs(heroX-184) <= 0.5) {
 		t.Fatalf("hero.X after 60 steps = %v, want ~184 (64 + 120)", heroX)
 	}
 
@@ -120,7 +120,7 @@ func TestPlayLiveMCPWorkflow(t *testing.T) {
 		"offset": 0,
 		"limit":  1,
 	})), &afterRelease)
-	if len(afterRelease.Entities) != 1 || math.Abs(afterRelease.Entities[0].X-heroX) > 0.01 {
+	if len(afterRelease.Entities) != 1 || !(math.Abs(afterRelease.Entities[0].X-heroX) <= 0.01) {
 		t.Fatalf("after release play_state = %+v, want hero X unchanged at %v", afterRelease.Entities, heroX)
 	}
 
@@ -257,7 +257,7 @@ func TestPlayLiveMCPStartPausedFalseAndReplayFile(t *testing.T) {
 	mustOK(t, callWithApp(t, app, cs, editormcp.ToolPlayStep, map[string]any{"count": 3}))
 	var st editormcp.PlayState
 	structured(t, mustOKResult(t, callWithApp(t, app, cs, editormcp.ToolPlayState, map[string]any{"name": "Hero"})), &st)
-	if len(st.Entities) != 1 || st.Entities[0].X <= 64 {
+	if len(st.Entities) != 1 || !(st.Entities[0].X > 64) {
 		t.Fatalf("replay_file hero state = %+v, want X > 64", st.Entities)
 	}
 	mustOK(t, callWithApp(t, app, cs, editormcp.ToolPlayStop, map[string]any{}))

@@ -391,33 +391,33 @@ func TestViewportChromeNoOverlapAtCompactAndDesktopSizes(t *testing.T) {
 
 			bar2D := app.Find("id:viewport-overlay-bar").Bounds()
 			toast2D := app.Find("id:editor-toast").Bounds()
-			if bar2D.Size.Height > 44 {
+			if !(bar2D.Size.Height <= 44) {
 				t.Fatalf("2D viewport-overlay-bar wrapped to height %v", bar2D.Size.Height)
 			}
-			if toast2D.Origin.Y+toast2D.Size.Height > bar2D.Origin.Y {
+			if !(toast2D.Origin.Y+toast2D.Size.Height <= bar2D.Origin.Y) {
 				t.Fatalf("2D toast %+v overlaps viewport-overlay-bar %+v", toast2D, bar2D)
 			}
 
 			app.Post(func() { ed.SetViewMode(editor.ViewMode3D) })
 			app.Settle()
 
-			if sz.w >= 1440 {
+			if !(sz.w < 1440) {
 				topBar3D := app.Find("id:view3d-bar").Bounds()
 				axes3D := app.Find("id:view3d-axes-panel").Bounds()
-				if topBar3D.Origin.X+topBar3D.Size.Width > axes3D.Origin.X {
+				if !(topBar3D.Origin.X+topBar3D.Size.Width <= axes3D.Origin.X) {
 					t.Fatalf("3D view3d-bar %+v overlaps view3d-axes-panel %+v", topBar3D, axes3D)
 				}
 			}
 			vp3D := app.Find("id:editor-viewport-container").Bounds()
 			bottomBar3D := app.Find("id:view3d-bottom-bar").Bounds()
 			toast3D := app.Find("id:editor-toast").Bounds()
-			if bottomBar3D.Origin.X < vp3D.Origin.X || bottomBar3D.Origin.X+bottomBar3D.Size.Width > vp3D.Origin.X+vp3D.Size.Width {
+			if !(bottomBar3D.Origin.X >= vp3D.Origin.X) || !(bottomBar3D.Origin.X+bottomBar3D.Size.Width <= vp3D.Origin.X+vp3D.Size.Width) {
 				t.Fatalf("3D view3d-bottom-bar %+v overflows viewport container %+v", bottomBar3D, vp3D)
 			}
-			if math.Abs(float64(bottomBar3D.Size.Height-38)) > 6 {
+			if !(math.Abs(float64(bottomBar3D.Size.Height-38)) <= 6) {
 				t.Fatalf("3D view3d-bottom-bar height = %v, want single-row ~38pt", bottomBar3D.Size.Height)
 			}
-			if toast3D.Origin.Y+toast3D.Size.Height > bottomBar3D.Origin.Y {
+			if !(toast3D.Origin.Y+toast3D.Size.Height <= bottomBar3D.Origin.Y) {
 				t.Fatalf("3D toast %+v overlaps view3d-bottom-bar %+v", toast3D, bottomBar3D)
 			}
 		})

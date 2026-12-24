@@ -98,17 +98,17 @@ func FuzzScaleFromDragFollowsThePointer(f *testing.F) {
 				t.Fatalf("%v gave scale %v, %v", h, sx, sy)
 			}
 			if keep {
-				if r0, r1 := float64(sx0/sy0), float64(*sx / *sy); math.Abs(r0-r1) > 1e-3*math.Max(1, math.Abs(r0)) {
+				if r0, r1 := float64(sx0/sy0), float64(*sx / *sy); !(math.Abs(r0-r1) <= 1e-3*math.Max(1, math.Abs(r0))) {
 					t.Fatalf("%v with Shift changed the aspect ratio from %v to %v", h, r0, r1)
 				}
 				continue
 			}
 			// Off the origin's line, the grab point scaled by the new over the old scale lands on the pointer along the scaled axis.
 			tol := float32(1e-2) * max(1, abs32(px), abs32(py))
-			if h != Handle2DScaleS && abs32(gx) > 0.1 && !near32(gx**sx/sx0, px, tol) {
+			if h != Handle2DScaleS && !(abs32(gx) <= 0.1) && !near32(gx**sx/sx0, px, tol) {
 				t.Fatalf("%v put the grab point's x at %v, want the pointer's %v", h, gx**sx/sx0, px)
 			}
-			if h != Handle2DScaleE && abs32(gy) > 0.1 && !near32(gy**sy/sy0, py, tol) {
+			if h != Handle2DScaleE && !(abs32(gy) <= 0.1) && !near32(gy**sy/sy0, py, tol) {
 				t.Fatalf("%v put the grab point's y at %v, want the pointer's %v", h, gy**sy/sy0, py)
 			}
 			if h == Handle2DScaleE && *sy != sy0 || h == Handle2DScaleS && *sx != sx0 {

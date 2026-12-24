@@ -69,15 +69,15 @@ func TestRulers2DWorldCoordinateAlignment(t *testing.T) {
 	// Verify zoom-adaptive nice 1-2-5 intervals.
 	for _, zoom := range []float32{0.05, 0.25, 0.5, 1, 2, 4, 10, 32} {
 		major, minor := editor.RulerStep2D(zoom)
-		if !(major > 0 && minor > 0) || minor > major {
+		if !(major > 0 && minor > 0) || !(minor <= major) {
 			t.Fatalf("RulerStep2D(%v) = (%v, %v), want positive minor <= major", zoom, major, minor)
 		}
-		if px := major * float64(zoom); px < 59.9 {
+		if px := major * float64(zoom); !(px >= 59.9) {
 			t.Fatalf("RulerStep2D(%v) major=%v spans only %v px (< 60)", zoom, major, px)
 		}
 		// Check major is a 1, 2, or 5 times power of 10.
 		norm := major / math.Pow(10, math.Floor(math.Log10(major)))
-		if math.Abs(norm-1) > 1e-6 && math.Abs(norm-2) > 1e-6 && math.Abs(norm-5) > 1e-6 {
+		if !(math.Abs(norm-1) <= 1e-6) && !(math.Abs(norm-2) <= 1e-6) && !(math.Abs(norm-5) <= 1e-6) {
 			t.Fatalf("RulerStep2D(%v) major=%v not in 1-2-5 sequence (norm=%v)", zoom, major, norm)
 		}
 	}
@@ -100,7 +100,7 @@ func TestRulers2DWorldCoordinateAlignment(t *testing.T) {
 		majorCount := 0
 		for _, tk := range topTicks {
 			wantX, _ := ed.WorldToCanvas(tk.World, v.Y)
-			if math.Abs(float64(tk.Canvas-wantX)) > 1e-2 {
+			if !(math.Abs(float64(tk.Canvas-wantX)) <= 1e-2) {
 				t.Fatalf("top tick world=%v canvas=%v, want WorldToCanvas.X=%v (view=%+v)", tk.World, tk.Canvas, wantX, v)
 			}
 			if tk.Major {
@@ -120,7 +120,7 @@ func TestRulers2DWorldCoordinateAlignment(t *testing.T) {
 		}
 		for _, tk := range leftTicks {
 			_, wantY := ed.WorldToCanvas(v.X, tk.World)
-			if math.Abs(float64(tk.Canvas-wantY)) > 1e-2 {
+			if !(math.Abs(float64(tk.Canvas-wantY)) <= 1e-2) {
 				t.Fatalf("left tick world=%v canvas=%v, want WorldToCanvas.Y=%v (view=%+v)", tk.World, tk.Canvas, wantY, v)
 			}
 		}
@@ -206,21 +206,21 @@ func TestRulers2DViewportChromeNoOverlap(t *testing.T) {
 			legend := app.Find("id:viewport-overlay-legend").Bounds()
 			rulerT := core.Points(editor.RulerThickness2D)
 
-			if bar2D.Size.Height > 44 {
+			if !(bar2D.Size.Height <= 44) {
 				t.Fatalf("2D viewport-overlay-bar wrapped to height %v", bar2D.Size.Height)
 			}
-			if toast2D.Origin.Y+toast2D.Size.Height > bar2D.Origin.Y {
+			if !(toast2D.Origin.Y+toast2D.Size.Height <= bar2D.Origin.Y) {
 				t.Fatalf("2D toast %+v overlaps viewport-overlay-bar %+v", toast2D, bar2D)
 			}
-			if bar2D.Origin.X < vp.Origin.X+rulerT || bar2D.Origin.Y < vp.Origin.Y+rulerT {
+			if !(bar2D.Origin.X >= vp.Origin.X+rulerT) || !(bar2D.Origin.Y >= vp.Origin.Y+rulerT) {
 				t.Fatalf("2D viewport-overlay-bar %+v overlaps rulers inside %+v", bar2D, vp)
 			}
-			if legend.Origin.X < vp.Origin.X+rulerT || legend.Origin.Y < vp.Origin.Y+rulerT {
+			if !(legend.Origin.X >= vp.Origin.X+rulerT) || !(legend.Origin.Y >= vp.Origin.Y+rulerT) {
 				t.Fatalf("2D viewport-overlay-legend %+v overlaps 20pt rulers inside %+v", legend, vp)
 			}
 			if capNode := app.Find("id:viewport-camera-caption"); capNode != nil {
 				cb := capNode.Bounds()
-				if cb.Origin.X < vp.Origin.X+rulerT || cb.Origin.Y < vp.Origin.Y+rulerT {
+				if !(cb.Origin.X >= vp.Origin.X+rulerT) || !(cb.Origin.Y >= vp.Origin.Y+rulerT) {
 					t.Fatalf("2D viewport-camera-caption %+v overlaps 20pt rulers inside %+v", cb, vp)
 				}
 			}

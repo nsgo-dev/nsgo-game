@@ -467,7 +467,7 @@ func TestParticles3DCurvesGradientsBurstsShapeHandlesAndDragCancel(t *testing.T)
 	if err := ed.EndParticles3DShapeHandleDrag(); err != nil {
 		t.Fatal(err)
 	}
-	if got := ed.Particles3D().Shape.Radius(); math.Abs(float64(got-2.0)) > 0.02 {
+	if got := ed.Particles3D().Shape.Radius(); !(math.Abs(float64(got-2.0)) <= 0.02) {
 		t.Fatalf("sphere radius after handle drag=%v, want 2.0", got)
 	}
 	if err := ed.BeginParticles3DShapeHandleDrag(editor.Particles3DHandleRadius, 100, 100, 50); err != nil {
@@ -477,13 +477,13 @@ func TestParticles3DCurvesGradientsBurstsShapeHandlesAndDragCancel(t *testing.T)
 	if !ed.CancelParticles3DShapeHandleDrag() {
 		t.Fatal("expected CancelParticles3DShapeHandleDrag true")
 	}
-	if got := ed.Particles3D().Shape.Radius(); math.Abs(float64(got-2.0)) > 0.02 {
+	if got := ed.Particles3D().Shape.Radius(); !(math.Abs(float64(got-2.0)) <= 0.02) {
 		t.Fatalf("cancelled shape drag left radius=%v, want 2.0", got)
 	}
 	if !ed.Undo() {
 		t.Fatal("expected single Undo to revert shape handle drag")
 	}
-	if got := ed.Particles3D().Shape.Radius(); math.Abs(float64(got-1.0)) > 0.02 {
+	if got := ed.Particles3D().Shape.Radius(); !(math.Abs(float64(got-1.0)) <= 0.02) {
 		t.Fatalf("after Undo sphere radius=%v, want 1.0", got)
 	}
 
@@ -501,7 +501,7 @@ func TestParticles3DCurvesGradientsBurstsShapeHandlesAndDragCancel(t *testing.T)
 		t.Fatal("camera accepted NaN/Inf")
 	}
 	ed.ZoomParticles3DCamera(0.0001)
-	if ed.Particles3DCameraState().Distance < 0.5 {
+	if !(ed.Particles3DCameraState().Distance >= 0.5) {
 		t.Fatalf("camera distance below min clamp: %v", ed.Particles3DCameraState().Distance)
 	}
 	ed.ResetParticles3DCamera()
@@ -809,7 +809,7 @@ func TestParticles3DBoxConeHandleDragsAndOrbitedCamera(t *testing.T) {
 	if err := ed.UpdateParticles3DShapeHandleDrag(100, 110); err != nil {
 		t.Fatal(err)
 	}
-	if got := ed.Particles3D().Shape.ConeLength(); math.Abs(float64(got-1.3)) > 0.05 {
+	if got := ed.Particles3D().Shape.ConeLength(); !(math.Abs(float64(got-1.3)) <= 0.05) {
 		t.Fatalf("ConeLength after downward drag from default 0 = %v, want ~1.3", got)
 	}
 	beforeNotifies := notifies
@@ -869,13 +869,13 @@ func TestParticles3DBoxConeHandleDragsAndOrbitedCamera(t *testing.T) {
 		if err := ed.EndParticles3DShapeHandleDrag(); err != nil {
 			t.Fatalf("%s end: %v", tc.handle, err)
 		}
-		if got := tc.checkDim(ed.Particles3D().Shape); math.Abs(float64(got-tc.want)) > 0.05 {
+		if got := tc.checkDim(ed.Particles3D().Shape); !(math.Abs(float64(got-tc.want)) <= 0.05) {
 			t.Fatalf("%s dimension = %v, want %v", tc.handle, got, tc.want)
 		}
 		if !ed.Undo() {
 			t.Fatalf("%s Undo returned false", tc.handle)
 		}
-		if got := tc.checkDim(ed.Particles3D().Shape); math.Abs(float64(got-tc.orig)) > 0.05 {
+		if got := tc.checkDim(ed.Particles3D().Shape); !(math.Abs(float64(got-tc.orig)) <= 0.05) {
 			t.Fatalf("%s single Undo restored %v, want %v", tc.handle, got, tc.orig)
 		}
 	}
@@ -913,7 +913,7 @@ func TestParticles3DBoxConeHandleDragsAndOrbitedCamera(t *testing.T) {
 	app.HoverAt("id:particles3d-viewport", core.Point{X: core.Points(hx - 30), Y: core.Points(hy)})
 	app.MouseUpAt("id:particles3d-viewport", core.Point{X: core.Points(hx - 30), Y: core.Points(hy)}, core.MouseButtonLeft)
 	app.Settle()
-	if got := ed.Particles3D().Shape.Radius(); got <= 1.1 {
+	if got := ed.Particles3D().Shape.Radius(); !(got > 1.1) {
 		t.Fatalf("orbited camera outward handle drag radius = %v, want > 1.1", got)
 	}
 }

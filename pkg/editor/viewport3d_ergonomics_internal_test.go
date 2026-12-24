@@ -273,7 +273,7 @@ func TestDropSelectedToGround3DOffCenterPivotOnTiltedRampAndTerrainCursorRay(t *
 		signedDist := dot64(vec64(c), hitN) - 0.5
 		minSignedDist = min(minSignedDist, signedDist)
 	}
-	if minSignedDist < -0.02 || minSignedDist > 0.05 {
+	if !(minSignedDist >= -0.02) || !(minSignedDist <= 0.05) {
 		t.Fatalf("off-center aligned drop lowest corner signed distance to tilted ramp = %v, want ~0 (no sinking)", minSignedDist)
 	}
 
@@ -312,7 +312,7 @@ func TestDropSelectedToGround3DOffCenterPivotOnTiltedRampAndTerrainCursorRay(t *
 	if !ok || !isSurf {
 		t.Fatalf("nearestTargetSnap3D terrain raycast = (%v, isSurf=%v, ok=%v), want surface hit", pt, isSurf, ok)
 	}
-	if math.Abs(pt[0]-22) > 0.25 || math.Abs(pt[1]-1) > 0.1 || math.Abs(pt[2]-14) > 0.25 {
+	if !(math.Abs(pt[0]-22) <= 0.25) || !(math.Abs(pt[1]-1) <= 0.1) || !(math.Abs(pt[2]-14) <= 0.25) {
 		t.Fatalf("terrain cursor ray hit = %v, want ~(22, 1, 14)", pt)
 	}
 }

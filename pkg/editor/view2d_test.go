@@ -154,12 +154,12 @@ func TestCameraViewZoomIsClamped(t *testing.T) {
 			t.Fatalf("camera zoom %v: View2D().Zoom = %v, want %v", tc.camera, z, tc.want)
 		}
 		ed.ZoomView2DAt(10, 10, 1.1)
-		if z := ed.View2D().Zoom; z < tc.want {
+		if z := ed.View2D().Zoom; !(z >= tc.want) {
 			t.Fatalf("camera zoom %v: zooming in lowered the zoom to %v", tc.camera, z)
 		}
 		ed.ResetView2D()
 		ed.ZoomView2DAt(10, 10, 1/1.1)
-		if z := ed.View2D().Zoom; z > tc.want {
+		if z := ed.View2D().Zoom; !(z <= tc.want) {
 			t.Fatalf("camera zoom %v: zooming out raised the zoom to %v", tc.camera, z)
 		}
 		ed.ResetView2D()
@@ -256,7 +256,7 @@ func TestEditModeFillsTheWholeCanvasWithTheSceneBackground(t *testing.T) {
 	size := core.Size{Width: core.Points(cw), Height: core.Points(ch)}
 	// Pan to the far object so the camera's frame is off the canvas: the canvas is still the scene's background, not the editor's surface.
 	ed.PanView2D(-2000, 0)
-	if x, _ := ed.ScreenToCanvas(ed.Doc.VirtualWidth, 0); x >= 0 {
+	if x, _ := ed.ScreenToCanvas(ed.Doc.VirtualWidth, 0); !(x < 0) {
 		t.Fatalf("the camera frame's right edge is at canvas x %v, want it off the canvas", x)
 	}
 	d := &core.Drawing{}
@@ -396,7 +396,7 @@ func TestFrameSelectionAndFrameAll2D(t *testing.T) {
 	all := ed.View2D()
 	for _, p := range [][2]float32{{0, 0}, {160, 120}, {2088, 68}, {32, 32}} {
 		x, y := ed.WorldToCanvas(p[0], p[1])
-		if x < 0 || x > 400 || y < 0 || y > 300 {
+		if !(x >= 0) || !(x <= 400) || !(y >= 0) || !(y <= 300) {
 			t.Fatalf("framing all leaves world %v at canvas (%v, %v), outside the canvas", p, x, y)
 		}
 	}
@@ -435,7 +435,7 @@ func TestViewportPansZoomsAndFramesThroughMountedUI(t *testing.T) {
 	}, nsgotest.Size(1120, 680))
 
 	view := app.Find("id:editor-viewport").Bounds().Size
-	if cw, ch := ed.CanvasSize(); cw != float32(view.Width) || ch != float32(view.Height) || cw <= 160 || ch <= 120 {
+	if cw, ch := ed.CanvasSize(); cw != float32(view.Width) || ch != float32(view.Height) || !(cw > 160) || !(ch > 120) {
 		t.Fatalf("CanvasSize = %v x %v, want the panel's %v x %v, larger than the scene's 160 x 120", cw, ch, view.Width, view.Height)
 	}
 	cw, ch := ed.CanvasSize()
@@ -443,7 +443,7 @@ func TestViewportPansZoomsAndFramesThroughMountedUI(t *testing.T) {
 	// The wheel zooms about the pointer, which nsgotest puts at the canvas's center.
 	wx, wy := ed.CanvasToWorld(cw/2, ch/2)
 	app.Wheel("id:editor-viewport-frame", core.Point{Y: 40}, core.Modifiers{})
-	if z := ed.View2D().Zoom; z <= 1 {
+	if z := ed.View2D().Zoom; !(z > 1) {
 		t.Fatalf("zoom after a wheel notch up = %v, want above 1", z)
 	}
 	if x, y := ed.CanvasToWorld(cw/2, ch/2); !near(x, wx, 1e-2) || !near(y, wy, 1e-2) {
@@ -560,7 +560,7 @@ func TestPanToAFarObjectSelectAndMoveKeepsTheSavedCamera(t *testing.T) {
 	}, nsgotest.Size(1120, 680))
 	cw, _ := ed.CanvasSize()
 
-	if x, _ := ed.WorldToCanvas(2080, 60); x < cw {
+	if x, _ := ed.WorldToCanvas(2080, 60); !(x >= cw) {
 		t.Fatalf("the far object is already in view at canvas x %v of %v", x, cw)
 	}
 	// Pan right by touchpad scrolls until the far object and its target point (2150, 90) are well in view.
@@ -571,7 +571,7 @@ func TestPanToAFarObjectSelectAndMoveKeepsTheSavedCamera(t *testing.T) {
 		app.TouchpadScroll("id:editor-viewport-frame", core.Point{}, core.Point{X: -200})
 	}
 	fx, fy := ed.WorldToCanvas(2080, 60)
-	if fx < 0 || fx > cw {
+	if !(fx >= 0) || !(fx <= cw) {
 		t.Fatalf("panning did not reach the far object: canvas x %v of %v", fx, cw)
 	}
 
@@ -633,7 +633,7 @@ func FuzzZoomView2DAtKeepsThePointerFixed(f *testing.F) {
 			return
 		}
 		v := ed.View2D()
-		if v.Zoom < editor.MinView2DZoom || v.Zoom > editor.MaxView2DZoom {
+		if !(v.Zoom >= editor.MinView2DZoom) || !(v.Zoom <= editor.MaxView2DZoom) {
 			t.Fatalf("zoom %v is out of range", v.Zoom)
 		}
 		ax, ay := ed.CanvasToWorld(px, py)

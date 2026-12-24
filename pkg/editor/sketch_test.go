@@ -57,7 +57,7 @@ func newSketchTestEditor(t *testing.T) *editor.Editor {
 
 func assertSketchNear(t *testing.T, label string, got, want, tol float32) {
 	t.Helper()
-	if math.Abs(float64(got-want)) > float64(tol) {
+	if !(math.Abs(float64(got-want)) <= float64(tol)) {
 		t.Fatalf("%s = %v, want %v (±%v)", label, got, want, tol)
 	}
 }

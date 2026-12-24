@@ -68,7 +68,7 @@ func TestAssetReadAudioPreview(t *testing.T) {
 		Duration   float64 `json:"durationSeconds"`
 	}
 	structured(t, res, &got)
-	if got.Path != "sounds/loop.wav" || got.SampleRate != 16000 || got.Frames <= 0 || got.Duration > 15.001 {
+	if got.Path != "sounds/loop.wav" || got.SampleRate != 16000 || got.Frames <= 0 || !(got.Duration <= 15.001) {
 		t.Fatalf("audio metadata = %+v", got)
 	}
 	var audio *mcp.AudioContent
@@ -118,7 +118,7 @@ func TestAssetReadOggPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The chime is 0.3 s of stereo at 22050 Hz.
-	if decoded.SampleRate != 16000 || decoded.Channels != 1 || decoded.Frames() < 4790 || decoded.Frames() > 4810 || decoded.Peak() < 0.05 {
+	if decoded.SampleRate != 16000 || decoded.Channels != 1 || decoded.Frames() < 4790 || decoded.Frames() > 4810 || !(decoded.Peak() >= 0.05) {
 		t.Fatalf("decoded preview = rate %d channels %d frames %d peak %v", decoded.SampleRate, decoded.Channels, decoded.Frames(), decoded.Peak())
 	}
 }

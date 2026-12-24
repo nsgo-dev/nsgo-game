@@ -1680,7 +1680,7 @@ func TestBuildReleaseHostHeadlessMainSceneSmokePlaytestMeasuresRealP95(t *testin
 	if !strings.Contains(res.SmokePlaytestSummary, "120 frames stepped") {
 		t.Fatalf("SmokePlaytestSummary = %q, want real 120-frame headless summary", res.SmokePlaytestSummary)
 	}
-	if !res.FrameTimeMeasured || res.FrameTimeP95Ms <= 0 || math.IsNaN(res.FrameTimeP95Ms) || math.IsInf(res.FrameTimeP95Ms, 0) {
+	if !res.FrameTimeMeasured || !(res.FrameTimeP95Ms > 0) || math.IsNaN(res.FrameTimeP95Ms) || math.IsInf(res.FrameTimeP95Ms, 0) {
 		t.Fatalf("expected real positive finite FrameTimeP95Ms, got measured=%v p95=%v", res.FrameTimeMeasured, res.FrameTimeP95Ms)
 	}
 	if !res.FrameTimeBudgetMet {

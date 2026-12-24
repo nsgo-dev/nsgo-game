@@ -17,7 +17,7 @@ func assertMultipleOf(t *testing.T, label string, got, step, eps float64) {
 	t.Helper()
 	q := math.Round(got / step)
 	want := q * step
-	if math.Abs(got-want) > eps {
+	if !(math.Abs(got-want) <= eps) {
 		t.Fatalf("%s = %v, not a multiple of %v (nearest %v, diff %v)", label, got, step, want, math.Abs(got-want))
 	}
 }
@@ -129,7 +129,7 @@ func TestSnapRotationDragSavesMultiplesOf15Degrees(t *testing.T) {
 	}
 	stepRad := 15.0 * math.Pi / 180.0
 	assertMultipleOf(t, "hero.Rotation", float64(gotHero.Rotation), stepRad, 1e-5)
-	if math.Abs(float64(gotHero.Rotation)-stepRad) > 1e-5 {
+	if !(math.Abs(float64(gotHero.Rotation)-stepRad) <= 1e-5) {
 		t.Fatalf("saved hero.Rotation = %v rad (%v°), want %v rad (15°)", gotHero.Rotation, float64(gotHero.Rotation)*180/math.Pi, stepRad)
 	}
 }
@@ -238,7 +238,7 @@ func TestSnapPixelAndScale2D(t *testing.T) {
 	ex, ey := ed.WorldToCanvas(48, 40)
 	app.DragAt("id:editor-viewport", pt(ex, ey), pt(11, 0))
 	hero, _, _ := ed.FindObject("hero")
-	if hero.ScaleX == nil || math.Abs(float64(*hero.ScaleX)-1.25) > 1e-5 {
+	if hero.ScaleX == nil || !(math.Abs(float64(*hero.ScaleX)-1.25) <= 1e-5) {
 		t.Fatalf("scale-snapped hero.ScaleX = %v, want 1.25", hero.ScaleX)
 	}
 	if hero.ScaleY != nil {
@@ -259,7 +259,7 @@ func TestSnapModifierInvertsSnappingDuringDrag(t *testing.T) {
 	app.DragAt("id:editor-viewport", pt(hx+2, hy+2), pt(11, 13))
 	app.KeyUp("ctrl")
 	hero, _, _ := ed.FindObject("hero")
-	if math.Abs(float64(hero.X-51)) > 0.1 || math.Abs(float64(hero.Y-53)) > 0.1 {
+	if !(math.Abs(float64(hero.X-51)) <= 0.1) || !(math.Abs(float64(hero.Y-53)) <= 0.1) {
 		t.Fatalf("inverted drag (snap ON + ctrl) left hero at (%v, %v), want (51, 53)", hero.X, hero.Y)
 	}
 
@@ -375,7 +375,7 @@ func TestSnap3DGizmoTranslateRotateScale(t *testing.T) {
 	if a.X == 0 {
 		t.Fatal("3D translate did not move a.X")
 	}
-	if math.Abs(float64((b.X-5)-a.X)) > 1e-4 || b.Y != 3 || b.PosZ != 7 {
+	if !(math.Abs(float64((b.X-5)-a.X)) <= 1e-4) || b.Y != 3 || b.PosZ != 7 {
 		t.Fatalf("3D multi-selection peer b = (%v, %v, %v), want (%v, 3, 7)", b.X, b.Y, b.PosZ, 5+a.X)
 	}
 
@@ -536,7 +536,7 @@ func TestSnapToolbarPopoverAndCompactLayout(t *testing.T) {
 	if snapToggle == nil {
 		t.Fatal("viewport-bar-snap control not found")
 	}
-	if h := app.Find("id:editor-toolbar").Bounds().Size.Height; math.Abs(float64(h-44)) > 1 {
+	if h := app.Find("id:editor-toolbar").Bounds().Size.Height; !(math.Abs(float64(h-44)) <= 1) {
 		t.Fatalf("editor-toolbar height = %v, want 44", h)
 	}
 

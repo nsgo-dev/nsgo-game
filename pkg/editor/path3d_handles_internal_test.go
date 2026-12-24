@@ -116,7 +116,7 @@ func TestPath3DAltDragFromGestureBeganInDefaultNavPreset(t *testing.T) {
 	if obj.Path3D.Points[1].In != origIn {
 		t.Fatalf("committed Alt-drag mutated In = %v, want %v", obj.Path3D.Points[1].In, origIn)
 	}
-	if math.Abs(float64(obj.Path3D.Points[1].Out[0]-outMid[0])) < 0.05 {
+	if !(math.Abs(float64(obj.Path3D.Points[1].Out[0]-outMid[0])) >= 0.05) {
 		t.Fatalf("GestureEnded final translation delta was not applied: mid=%v end=%v", outMid, obj.Path3D.Points[1].Out)
 	}
 }

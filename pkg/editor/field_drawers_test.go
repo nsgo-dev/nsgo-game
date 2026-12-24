@@ -333,7 +333,7 @@ layers:
 	app.Type("id:inspector-comp-card-rad", "90")
 	app.Submit("id:inspector-comp-card-rad")
 	app.Settle()
-	if got, ok := ed.ComponentField("card_1", "card", "rad"); !ok || math.Abs(got.(float64)-math.Pi/2) > 1e-6 {
+	if got, ok := ed.ComponentField("card_1", "card", "rad"); !ok || !(math.Abs(got.(float64)-math.Pi/2) <= 1e-6) {
 		t.Fatalf("angle:rad = %v, want pi/2", got)
 	}
 	if ed.History.Index() != steps+1 {

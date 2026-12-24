@@ -504,7 +504,7 @@ func TestPlayModeRunsLoopAndRestoresPrePlaySnapshotOnStop(t *testing.T) {
 		t.Fatalf("PlaySteps = %d, want 60", ed.PlaySteps())
 	}
 	liveHero := ed.PlayScene().Object("hero")
-	if liveHero == nil || math.Abs(float64(liveHero.Doc.X-110)) > 0.1 {
+	if liveHero == nil || !(math.Abs(float64(liveHero.Doc.X-110)) <= 0.1) {
 		t.Fatalf("live hero X = %v, want ~110 after 1s simulation", liveHero.Doc.X)
 	}
 
@@ -595,7 +595,7 @@ func TestAssetBrowserListsFramesAndDropDrawsInViewport(t *testing.T) {
 		t.Fatalf("expected dropped sprite object to be selected, got %+v", droppedObj)
 	}
 	if droppedObj.Sprite.Atlas != "actors" || droppedObj.Sprite.Frame != "slime" ||
-		math.Abs(float64(droppedObj.X-104)) > 1e-3 || math.Abs(float64(droppedObj.Y-68)) > 1e-3 {
+		!(math.Abs(float64(droppedObj.X-104)) <= 1e-3) || !(math.Abs(float64(droppedObj.Y-68)) <= 1e-3) {
 		t.Fatalf("unexpected dropped object: %+v", droppedObj)
 	}
 
@@ -700,11 +700,11 @@ func TestCameraTransformHitTestingAndFileRoundTrip(t *testing.T) {
 	// Hero is at world (40, 40). With virtual 160x120, camera (80,60), zoom 2:
 	// WorldToCanvas(40, 40) = (80 + (40-80)*2, 60 + (40-60)*2) = (0, 20).
 	cx, cy := ed.WorldToCanvas(40, 40)
-	if math.Abs(float64(cx-0)) > 1e-3 || math.Abs(float64(cy-20)) > 1e-3 {
+	if !(math.Abs(float64(cx-0)) <= 1e-3) || !(math.Abs(float64(cy-20)) <= 1e-3) {
 		t.Fatalf("WorldToCanvas(40,40) = (%v, %v), want (0, 20)", cx, cy)
 	}
 	wx, wy := ed.CanvasToWorld(cx, cy)
-	if math.Abs(float64(wx-40)) > 1e-3 || math.Abs(float64(wy-40)) > 1e-3 {
+	if !(math.Abs(float64(wx-40)) <= 1e-3) || !(math.Abs(float64(wy-40)) <= 1e-3) {
 		t.Fatalf("CanvasToWorld(%v,%v) = (%v, %v), want (40, 40)", cx, cy, wx, wy)
 	}
 	if hit := ed.HitTest(cx, cy); hit != "hero" {

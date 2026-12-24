@@ -192,7 +192,7 @@ func TestPluginTool3DDrawsAndReceivesPressRay(t *testing.T) {
 	if drawCount == 0 {
 		t.Fatal("Draw3D did not run after activating the 3D plugin tool")
 	}
-	if lastProj.Width <= 0 || lastProj.Height <= 0 || lastProj.ViewProj == (math3d.Mat4{}) {
+	if !(lastProj.Width > 0) || !(lastProj.Height > 0) || lastProj.ViewProj == (math3d.Mat4{}) {
 		t.Fatalf("Draw3D received invalid Projection3D: %+v", lastProj)
 	}
 
@@ -486,10 +486,10 @@ func TestPluginComponentGizmo3DDragCommitsOneUndoStep(t *testing.T) {
 	// Both radius and offsetX updated accurately and committed as ONE undo step.
 	gotR := floatField(ed, "spawner", "spawn_volume", "radius")
 	gotOff := floatField(ed, "spawner", "spawn_volume", "offsetX")
-	if math.Abs(gotR-35.0) > 1.0 {
+	if !(math.Abs(gotR-35.0) <= 1.0) {
 		t.Fatalf("radius after 3D handle drag = %v, want ~35", gotR)
 	}
-	if math.Abs(gotOff-3.75) > 0.3 {
+	if !(math.Abs(gotOff-3.75) <= 0.3) {
 		t.Fatalf("offsetX after 3D handle drag = %v, want ~3.75", gotOff)
 	}
 	if ed.History.Index() != histBefore+1 {
@@ -509,7 +509,7 @@ func TestPluginComponentGizmo3DDragCommitsOneUndoStep(t *testing.T) {
 	if !ed.Redo() {
 		t.Fatal("Redo returned false")
 	}
-	if r := floatField(ed, "spawner", "spawn_volume", "radius"); math.Abs(r-gotR) > 1e-4 {
+	if r := floatField(ed, "spawner", "spawn_volume", "radius"); !(math.Abs(r-gotR) <= 1e-4) {
 		t.Fatalf("radius after Redo = %v, want %v", r, gotR)
 	}
 
@@ -526,7 +526,7 @@ func TestPluginComponentGizmo3DDragCommitsOneUndoStep(t *testing.T) {
 	if !ed.DraggingComponentGizmo3D() {
 		t.Fatal("expected DraggingComponentGizmo3D() == true")
 	}
-	if liveR := floatField(ed, "spawner", "spawn_volume", "radius"); math.Abs(liveR-35.0) > 1.0 {
+	if liveR := floatField(ed, "spawner", "spawn_volume", "radius"); !(math.Abs(liveR-35.0) <= 1.0) {
 		t.Fatalf("live preview radius = %v, want ~35", liveR)
 	}
 	app.Key("escape")
@@ -607,7 +607,7 @@ func TestBuiltinCollider3DAndTrigger3DComponentGizmos(t *testing.T) {
 	}
 	gotW := floatField(ed, "box_col", "collider3d", "width")
 	gotOffX := floatField(ed, "box_col", "collider3d", "offsetX")
-	if math.Abs(gotW-30.0) > 0.75 || math.Abs(gotOffX-5.0) > 0.5 {
+	if !(math.Abs(gotW-30.0) <= 0.75) || !(math.Abs(gotOffX-5.0) <= 0.5) {
 		t.Fatalf("box collider after +x drag: width=%v offsetX=%v, want ~30 and ~5", gotW, gotOffX)
 	}
 	if ed.History.Index() != 1 {
@@ -633,7 +633,7 @@ func TestBuiltinCollider3DAndTrigger3DComponentGizmos(t *testing.T) {
 	if !ed.EndComponentGizmoDrag3D() {
 		t.Fatal("EndComponentGizmoDrag3D returned false")
 	}
-	if gotR := floatField(ed, "sphere_trig", "trigger3d", "radius"); math.Abs(gotR-25.0) > 0.75 {
+	if gotR := floatField(ed, "sphere_trig", "trigger3d", "radius"); !(math.Abs(gotR-25.0) <= 0.75) {
 		t.Fatalf("sphere trigger radius = %v, want ~25", gotR)
 	}
 	if ed.History.Index() != 1 {
@@ -818,7 +818,7 @@ func TestComponentGizmo3DObjectSpaceRotationLineAndBoxHandles(t *testing.T) {
 	if !ed.EndComponentGizmoDrag3D() {
 		t.Fatal("EndComponentGizmoDrag3D returned false")
 	}
-	if gotR := floatField(ed, "spawner", "spawn_volume", "radius"); math.Abs(gotR-30.0) > 1.0 {
+	if gotR := floatField(ed, "spawner", "spawn_volume", "radius"); !(math.Abs(gotR-30.0) <= 1.0) {
 		t.Fatalf("radius after rotated line handle drag = %v, want ~30", gotR)
 	}
 
@@ -860,7 +860,7 @@ func TestComponentGizmo3DObjectSpaceRotationLineAndBoxHandles(t *testing.T) {
 	if !capEd.EndComponentGizmoDrag3D() {
 		t.Fatal("EndComponentGizmoDrag3D capsule returned false")
 	}
-	if gotH := floatField(capEd, "cap", "collider3d", "height"); math.Abs(gotH-28.0) > 0.75 {
+	if gotH := floatField(capEd, "cap", "collider3d", "height"); !(math.Abs(gotH-28.0) <= 0.75) {
 		t.Fatalf("capsule height after +y drag = %v, want ~28", gotH)
 	}
 	if capEd.History.Index() != 1 {
@@ -986,10 +986,10 @@ func TestProjection3DLookThroughCameraAndTerrainBrushBlock(t *testing.T) {
 	}
 	ltProj := ed.Projection3D(w, h)
 	ltRay := ed.PickRay3D(w/2, h/2, w, h)
-	if math.Abs(float64(ltRay.Origin.X-0)) > 1e-3 || math.Abs(float64(ltRay.Origin.Y-10)) > 1e-3 || math.Abs(float64(ltRay.Origin.Z-40)) > 1e-3 {
+	if !(math.Abs(float64(ltRay.Origin.X-0)) <= 1e-3) || !(math.Abs(float64(ltRay.Origin.Y-10)) <= 1e-3) || !(math.Abs(float64(ltRay.Origin.Z-40)) <= 1e-3) {
 		t.Fatalf("look-through PickRay3D origin = %+v, want (0, 10, 40)", ltRay.Origin)
 	}
-	if math.Abs(float64(ltRay.Dir.Z+1)) > 1e-3 {
+	if !(math.Abs(float64(ltRay.Dir.Z+1)) <= 1e-3) {
 		t.Fatalf("look-through PickRay3D dir = %+v, want (0, 0, -1)", ltRay.Dir)
 	}
 	if ltRay.Origin == orbitRay.Origin {
@@ -997,7 +997,7 @@ func TestProjection3DLookThroughCameraAndTerrainBrushBlock(t *testing.T) {
 	}
 	// Point directly in front of cam1 at (0, 10, 0) projects to viewport center.
 	sx, sy, _, vis := ltProj.Project(math3d.Vec3{X: 0, Y: 10, Z: 0})
-	if !vis || math.Abs(float64(sx-w/2)) > 1 || math.Abs(float64(sy-h/2)) > 1 {
+	if !vis || !(math.Abs(float64(sx-w/2)) <= 1) || !(math.Abs(float64(sy-h/2)) <= 1) {
 		t.Fatalf("look-through Project(0,10,0) = (%v, %v, vis=%v), want center (%v, %v)", sx, sy, vis, w/2, h/2)
 	}
 	sc, _, ok := ed.ActiveSceneCamera3D(w, h)
@@ -1131,7 +1131,7 @@ func TestPlugin3DAndComponentGizmoCancelOnSceneTabs(t *testing.T) {
 		t.Fatal("BeginComponentGizmoDrag3D failed")
 	}
 	ed.UpdateComponentGizmoDrag3D(hx1, hy1)
-	if gotW := floatField(ed, "box", "collider3d", "width"); math.Abs(gotW-20.0) < 1.0 {
+	if gotW := floatField(ed, "box", "collider3d", "width"); !(math.Abs(gotW-20.0) >= 1.0) {
 		t.Fatalf("expected live preview to change width before SaveTab, got %v", gotW)
 	}
 	if err := ed.SaveTab(0); err != nil {

@@ -68,11 +68,11 @@ func TestTerrainSculptBrushesFalloffAndSingleUndoStep(t *testing.T) {
 		t.Fatalf("History after multi-dab raise stroke = (len=%d, idx=%d), want (1, 1)", ed.History.Len(), ed.History.Index())
 	}
 	centerY, ok := hm.HeightAt(16, 16)
-	if !ok || centerY <= 0 {
+	if !ok || !(centerY > 0) {
 		t.Fatalf("center height after raise = (%v, %v), want > 0", centerY, ok)
 	}
 	edgeY, _ := hm.HeightAt(12, 16)
-	if edgeY >= centerY {
+	if !(edgeY < centerY) {
 		t.Fatalf("smooth falloff edge (%v) should be lower than center (%v)", edgeY, centerY)
 	}
 	farY, _ := hm.HeightAt(0, 0)
@@ -110,7 +110,7 @@ func TestTerrainSculptBrushesFalloffAndSingleUndoStep(t *testing.T) {
 	if !ed.BeginTerrainStroke(16, 16) || !ed.EndTerrainStroke() {
 		t.Fatalf("lower stroke failed")
 	}
-	if got := hm.SampleHeight(8, 8); got >= beforeLower {
+	if got := hm.SampleHeight(8, 8); !(got < beforeLower) {
 		t.Fatalf("height after Lower = %v, want < %v", got, beforeLower)
 	}
 	if ed.History.Len() != 2 {
@@ -128,10 +128,10 @@ func TestTerrainSculptBrushesFalloffAndSingleUndoStep(t *testing.T) {
 	if !ed.BeginTerrainStroke(8, 8) || !ed.EndTerrainStroke() {
 		t.Fatalf("smooth stroke failed")
 	}
-	if hm.Heights[4*hm.Cols+4] >= 0.8 {
+	if !(hm.Heights[4*hm.Cols+4] < 0.8) {
 		t.Fatalf("spike was not smoothed down: %v", hm.Heights[4*hm.Cols+4])
 	}
-	if hm.Heights[4*hm.Cols+5] <= 0 {
+	if !(hm.Heights[4*hm.Cols+5] > 0) {
 		t.Fatalf("neighbor of spike was not lifted by smoothing: %v", hm.Heights[4*hm.Cols+5])
 	}
 
@@ -209,7 +209,7 @@ func TestTerrainLayerAndFoliagePaintingUndoRedo(t *testing.T) {
 		t.Fatalf("History.Len() = %d, want 1", ed.History.Len())
 	}
 	sample, ok := hm.LayerAt(10, 8)
-	if !ok || sample.Name != "rock" || sample.Weight(1) < 0.99 {
+	if !ok || sample.Name != "rock" || !(sample.Weight(1) >= 0.99) {
 		t.Fatalf("LayerAt(10,8) after paint = (%+v, %v), want rock ~1.0", sample, ok)
 	}
 	// Weights always remain normalized.
@@ -223,14 +223,14 @@ func TestTerrainLayerAndFoliagePaintingUndoRedo(t *testing.T) {
 		t.Fatalf("Undo layer paint failed")
 	}
 	sampleAfterUndo, _ := hm.LayerAt(10, 8)
-	if sampleAfterUndo.Name != "grass" || sampleAfterUndo.Weight(0) < 0.99 {
+	if sampleAfterUndo.Name != "grass" || !(sampleAfterUndo.Weight(0) >= 0.99) {
 		t.Fatalf("LayerAt after Undo = %+v, want grass", sampleAfterUndo)
 	}
 	if !ed.Redo() {
 		t.Fatalf("Redo layer paint failed")
 	}
 	sampleAfterRedo, _ := hm.LayerAt(10, 8)
-	if sampleAfterRedo.Name != "rock" || sampleAfterRedo.Weight(1) < 0.99 {
+	if sampleAfterRedo.Name != "rock" || !(sampleAfterRedo.Weight(1) >= 0.99) {
 		t.Fatalf("LayerAt after Redo = %+v, want rock", sampleAfterRedo)
 	}
 
@@ -254,7 +254,7 @@ func TestTerrainLayerAndFoliagePaintingUndoRedo(t *testing.T) {
 		t.Fatalf("History.Len() = %d, want 2", ed.History.Len())
 	}
 	dens, ok := hm.FoliageDensityAt("fern", 24, 24)
-	if !ok || dens < 0.99 {
+	if !ok || !(dens >= 0.99) {
 		t.Fatalf("FoliageDensityAt(24,24) = (%v, %v), want ~1.0", dens, ok)
 	}
 	// Undo restores zero foliage density.
@@ -267,7 +267,7 @@ func TestTerrainLayerAndFoliagePaintingUndoRedo(t *testing.T) {
 	if !ed.Redo() {
 		t.Fatalf("Redo foliage failed")
 	}
-	if d, _ := hm.FoliageDensityAt("fern", 24, 24); d < 0.99 {
+	if d, _ := hm.FoliageDensityAt("fern", 24, 24); !(d >= 0.99) {
 		t.Fatalf("FoliageDensityAt after Redo = %v, want ~1.0", d)
 	}
 }
@@ -407,21 +407,21 @@ func TestTerrainEditorSaveMatchesGameLoadAndRender(t *testing.T) {
 
 	// Layer weights match at painted rock spot and unpainted grass spot.
 	rockSample, ok := gameHM.LayerAt(12, 12)
-	if !ok || rockSample.Name != "rock" || rockSample.Weight(1) < 0.99 {
+	if !ok || rockSample.Name != "rock" || !(rockSample.Weight(1) >= 0.99) {
 		t.Fatalf("game LayerAt(12,12) = (%+v, %v), want rock", rockSample, ok)
 	}
 	grassSample, ok := gameHM.LayerAt(52, 12)
-	if !ok || grassSample.Name != "grass" || grassSample.Weight(0) < 0.99 {
+	if !ok || grassSample.Name != "grass" || !(grassSample.Weight(0) >= 0.99) {
 		t.Fatalf("game LayerAt(52,12) = (%+v, %v), want grass", grassSample, ok)
 	}
 
 	// Foliage density matches and ScatterFoliage spawns trees where painted.
 	pineDens, ok := gameHM.FoliageDensityAt("pine", 48, 48)
-	if !ok || pineDens < 0.99 {
+	if !ok || !(pineDens >= 0.99) {
 		t.Fatalf("game FoliageDensityAt(48,48) = (%v, %v), want ~1.0", pineDens, ok)
 	}
 	emptyDens, ok := gameHM.FoliageDensityAt("pine", 12, 12)
-	if !ok || emptyDens > 0.01 {
+	if !ok || !(emptyDens <= 0.01) {
 		t.Fatalf("game FoliageDensityAt(12,12) = (%v, %v), want ~0.0", emptyDens, ok)
 	}
 	fields, err := gameDoc.ScatterFoliage(gameHM, gameHM.Bounds(), world3d.FoliageBuildOptions{
@@ -529,7 +529,7 @@ func TestTerrainPanelAndViewport3DInteraction(t *testing.T) {
 	if ed.History.Len() != 1 {
 		t.Fatalf("3D viewport terrain drag recorded %d history steps, want 1", ed.History.Len())
 	}
-	if y, ok := ed.Terrain().HeightAt(16, 16); !ok || y <= 0 {
+	if y, ok := ed.Terrain().HeightAt(16, 16); !ok || !(y > 0) {
 		t.Fatalf("terrain center height after 3D drag = (%v, %v), want > 0", y, ok)
 	}
 

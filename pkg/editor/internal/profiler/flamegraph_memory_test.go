@@ -61,7 +61,7 @@ func TestFlamegraphLayoutEdgeCasesAndHitTesting(t *testing.T) {
 			narrow = r
 		}
 	}
-	if narrow.W < flameMinSpanWidth {
+	if !(narrow.W >= flameMinSpanWidth) {
 		t.Fatalf("narrow_leaf width = %v, want >= %v", narrow.W, flameMinSpanWidth)
 	}
 
@@ -89,21 +89,21 @@ func TestFlameZoomPanBoundsClamping(t *testing.T) {
 
 	s.ZoomFlame(0.5, 0.5)
 	snap := s.Snapshot()
-	if math.Abs(snap.FlameViewStart-0.25) > 1e-6 || math.Abs(snap.FlameViewEnd-0.75) > 1e-6 {
+	if !(math.Abs(snap.FlameViewStart-0.25) <= 1e-6) || !(math.Abs(snap.FlameViewEnd-0.75) <= 1e-6) {
 		t.Fatalf("zoomed window = [%v, %v], want [0.25, 0.75]", snap.FlameViewStart, snap.FlameViewEnd)
 	}
 
 	// Pan far left clamps cleanly to [0, 0.5].
 	s.PanFlame(-10)
 	snap = s.Snapshot()
-	if snap.FlameViewStart != 0 || math.Abs(snap.FlameViewEnd-0.5) > 1e-6 {
+	if snap.FlameViewStart != 0 || !(math.Abs(snap.FlameViewEnd-0.5) <= 1e-6) {
 		t.Fatalf("left-clamped window = [%v, %v], want [0, 0.5]", snap.FlameViewStart, snap.FlameViewEnd)
 	}
 
 	// Pan far right clamps cleanly to [0.5, 1].
 	s.PanFlame(10)
 	snap = s.Snapshot()
-	if math.Abs(snap.FlameViewStart-0.5) > 1e-6 || snap.FlameViewEnd != 1 {
+	if !(math.Abs(snap.FlameViewStart-0.5) <= 1e-6) || snap.FlameViewEnd != 1 {
 		t.Fatalf("right-clamped window = [%v, %v], want [0.5, 1]", snap.FlameViewStart, snap.FlameViewEnd)
 	}
 
@@ -157,11 +157,11 @@ func TestFlameRequiredHeightAndRuneSafeTruncation(t *testing.T) {
 		GPUPasses:       []mcp.PerfFrameGPUPassSpan{{Name: "opaque", StartMs: 2, DurationMs: 5}},
 	}
 	h := requiredFlameHeight(fs)
-	if h <= 132 {
+	if !(h > 132) {
 		t.Fatalf("requiredFlameHeight for 12 depths = %v, want > 132", h)
 	}
 	layout := layoutFlamegraph(fs, 600, 0, 1)
-	if h < layout.TotalH {
+	if !(h >= layout.TotalH) {
 		t.Fatalf("requiredFlameHeight %v < layout.TotalH %v", h, layout.TotalH)
 	}
 	if hit := hitTestFlamegraph(layout, 200, layout.GPUTopY+5); hit == nil || hit.Track != "gpu" {

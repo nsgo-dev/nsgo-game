@@ -230,7 +230,7 @@ func TestViewport3DFollowsAGizmoDragWithoutRebuilding(t *testing.T) {
 			t.Fatalf("drag step %d built or uploaded the scene again", step)
 		}
 		pos := crate.WorldTransform().Pos
-		if obj.X <= start.X || pos.X != obj.X {
+		if !(obj.X > start.X) || pos.X != obj.X {
 			t.Fatalf("drag step %d: crate node at x %v, object at x %v, want both right of %v", step, pos.X, obj.X, start.X)
 		}
 		last = img
@@ -324,7 +324,7 @@ func TestPick3DPrefersGeometryToAMarkerAroundTheCamera(t *testing.T) {
 	lo, hi := ed.ObjectAABB3D(spawn)
 	eye := ed.Camera3D.Eye()
 	for i := range 3 {
-		if eye[i] < lo[i] || eye[i] > hi[i] {
+		if !(eye[i] >= lo[i]) || !(eye[i] <= hi[i]) {
 			t.Fatalf("the camera at %v is outside the marker box %v..%v, so the test proves nothing", eye, lo, hi)
 		}
 	}

@@ -238,7 +238,7 @@ func TestParticleViewportDrawParallaxAlignmentAndHiddenEmitter(t *testing.T) {
 	// Overlay aligns with layerAffineFor (parallax 0.5), NOT un-parallaxed layerAffine (1.0).
 	wantPt := ed.layerAffineFor(sceneformat.SpaceWorld, 0.5, 1).TransformPoint(math2d.Vec2{X: 100, Y: 60})
 	wrongPt := ed.layerAffine(sceneformat.SpaceWorld).TransformPoint(math2d.Vec2{X: 100, Y: 60})
-	if math.Abs(float64(wantPt.X-wrongPt.X)) < 10 {
+	if !(math.Abs(float64(wantPt.X-wrongPt.X)) >= 10) {
 		t.Fatalf("test setup error: parallax and non-parallax X too close (%v vs %v)", wantPt.X, wrongPt.X)
 	}
 

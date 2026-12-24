@@ -620,21 +620,21 @@ func TestToastKeyboardEscFocusReturnAndMotion(t *testing.T) {
 
 		// Frame 0: starts faded out and 8 px below resting position.
 		m0 := app.Find("id:editor-toast-motion").Animated
-		if m0.Opacity > 0.05 || math.Abs(float64(m0.TranslateY-8)) > 0.5 {
+		if !(m0.Opacity <= 0.05) || !(math.Abs(float64(m0.TranslateY-8)) <= 0.5) {
 			t.Fatalf("enter start: opacity=%v translateY=%v, want ~0 and ~8", m0.Opacity, m0.TranslateY)
 		}
 
 		// Midpoint (~90ms): fading in and rising.
 		app.Advance(90 * time.Millisecond)
 		mMid := app.Find("id:editor-toast-motion").Animated
-		if mMid.Opacity <= 0.1 || mMid.Opacity >= 0.99 || mMid.TranslateY <= 0.1 || mMid.TranslateY >= 7.9 {
+		if !(mMid.Opacity > 0.1) || !(mMid.Opacity < 0.99) || !(mMid.TranslateY > 0.1) || !(mMid.TranslateY < 7.9) {
 			t.Fatalf("enter midpoint 90ms: opacity=%v translateY=%v, want strictly between start and rest", mMid.Opacity, mMid.TranslateY)
 		}
 
 		// End (180ms total): fully visible at rest.
 		app.Advance(100 * time.Millisecond)
 		mEnd := app.Find("id:editor-toast-motion").Animated
-		if math.Abs(float64(mEnd.Opacity-1)) > 0.02 || math.Abs(float64(mEnd.TranslateY)) > 0.1 {
+		if !(math.Abs(float64(mEnd.Opacity-1)) <= 0.02) || !(math.Abs(float64(mEnd.TranslateY)) <= 0.1) {
 			t.Fatalf("enter end 190ms: opacity=%v translateY=%v, want 1 and 0", mEnd.Opacity, mEnd.TranslateY)
 		}
 
@@ -646,7 +646,7 @@ func TestToastKeyboardEscFocusReturnAndMotion(t *testing.T) {
 			t.Fatal("toast left tree before 120ms exit animation completed")
 		}
 		mExitMid := app.Find("id:editor-toast-motion").Animated
-		if mExitMid.Opacity <= 0.05 || mExitMid.Opacity >= 0.99 {
+		if !(mExitMid.Opacity > 0.05) || !(mExitMid.Opacity < 0.99) {
 			t.Fatalf("exit midpoint 60ms: opacity=%v, want mid-fade", mExitMid.Opacity)
 		}
 		app.Advance(80 * time.Millisecond)
@@ -672,7 +672,7 @@ func TestToastKeyboardEscFocusReturnAndMotion(t *testing.T) {
 
 		// Frame 0 under ReduceMotion: immediately opacity 1 and translateY 0 (no fade, no rise).
 		m0 := app.Find("id:editor-toast-motion").Animated
-		if math.Abs(float64(m0.Opacity-1)) > 0.01 || math.Abs(float64(m0.TranslateY)) > 0.01 {
+		if !(math.Abs(float64(m0.Opacity-1)) <= 0.01) || !(math.Abs(float64(m0.TranslateY)) <= 0.01) {
 			t.Fatalf("ReduceMotion enter frame 0: opacity=%v translateY=%v, want 1 and 0", m0.Opacity, m0.TranslateY)
 		}
 
@@ -707,18 +707,18 @@ func TestToastPlacementViewportVsWindowScreens(t *testing.T) {
 	inspRect := app.Find("id:editor-region-inspector").Bounds()
 	vpCenterX := vpRect.Origin.X + vpRect.Size.Width/2
 	toastCenterX := toastRect.Origin.X + toastRect.Size.Width/2
-	if math.Abs(float64(toastCenterX-vpCenterX)) > 2 {
+	if !(math.Abs(float64(toastCenterX-vpCenterX)) <= 2) {
 		t.Fatalf("viewport toast centerX=%v, want viewport centerX=%v", toastCenterX, vpCenterX)
 	}
-	if toastRect.Origin.X < treeRect.Origin.X+treeRect.Size.Width-1 {
+	if !(toastRect.Origin.X >= treeRect.Origin.X+treeRect.Size.Width-1) {
 		t.Fatalf("toast %+v overlaps left scene tree %+v", toastRect, treeRect)
 	}
-	if toastRect.Origin.X+toastRect.Size.Width > inspRect.Origin.X+1 {
+	if !(toastRect.Origin.X+toastRect.Size.Width <= inspRect.Origin.X+1) {
 		t.Fatalf("toast %+v overlaps right inspector/agent panel %+v", toastRect, inspRect)
 	}
 	barRect := app.Find("id:viewport-overlay-bar").Bounds()
 	gapAboveBar := barRect.Origin.Y - (toastRect.Origin.Y + toastRect.Size.Height)
-	if gapAboveBar < 6 || gapAboveBar > 14 {
+	if !(gapAboveBar >= 6) || !(gapAboveBar <= 14) {
 		t.Fatalf("toast gap above viewport bar = %v px, want ~8 px", gapAboveBar)
 	}
 
@@ -729,11 +729,11 @@ func TestToastPlacementViewportVsWindowScreens(t *testing.T) {
 	winToastRect := app.Find("id:editor-toast").Bounds()
 	winCenterX := winRect.Origin.X + winRect.Size.Width/2
 	winToastCenterX := winToastRect.Origin.X + winToastRect.Size.Width/2
-	if math.Abs(float64(winToastCenterX-winCenterX)) > 2 {
+	if !(math.Abs(float64(winToastCenterX-winCenterX)) <= 2) {
 		t.Fatalf("settings window toast centerX=%v, want window centerX=%v", winToastCenterX, winCenterX)
 	}
 	bottomUp := (winRect.Origin.Y + winRect.Size.Height) - (winToastRect.Origin.Y + winToastRect.Size.Height)
-	if math.Abs(float64(bottomUp-24)) > 1 {
+	if !(math.Abs(float64(bottomUp-24)) <= 1) {
 		t.Fatalf("settings toast bottom offset = %v px, want 24 px", bottomUp)
 	}
 
@@ -745,7 +745,7 @@ func TestToastPlacementViewportVsWindowScreens(t *testing.T) {
 	app.Settle()
 	startToastRect := app.Find("id:editor-toast").Bounds()
 	startBottomUp := (winRect.Origin.Y + winRect.Size.Height) - (startToastRect.Origin.Y + startToastRect.Size.Height)
-	if math.Abs(float64(startBottomUp-24)) > 1 {
+	if !(math.Abs(float64(startBottomUp-24)) <= 1) {
 		t.Fatalf("start screen toast bottom offset = %v px, want 24 px", startBottomUp)
 	}
 }

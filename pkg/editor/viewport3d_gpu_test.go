@@ -58,7 +58,7 @@ func TestPick3DHitsAMeshByItsGeometry(t *testing.T) {
 	}
 	obj, _, _ := ed.FindObject("ball")
 	lo, hi := ed.ObjectAABB3D(obj)
-	if hi[0]-lo[0] < 39 || hi[0]-lo[0] > 41 {
+	if !(hi[0]-lo[0] >= 39) || !(hi[0]-lo[0] <= 41) {
 		t.Fatalf("the sphere's box is %v..%v, want its geometry's 40 across", lo, hi)
 	}
 	cx, cy, _, _ := ed.Camera3D.Project([3]float32{}, w, h)
@@ -97,7 +97,7 @@ func TestPick3DHitsAMeshByItsGeometry(t *testing.T) {
 	if !ed.FrameSelection() {
 		t.Fatal("FrameSelection framed nothing")
 	}
-	if c := ed.Camera3D; math.Abs(float64(c.Target[0]))+math.Abs(float64(c.Target[1]))+math.Abs(float64(c.Target[2])) > 0.01 || c.Distance >= editor.DefaultOrbitCamera3D().Distance {
+	if c := ed.Camera3D; !(math.Abs(float64(c.Target[0]))+math.Abs(float64(c.Target[1]))+math.Abs(float64(c.Target[2])) <= 0.01) || !(c.Distance < editor.DefaultOrbitCamera3D().Distance) {
 		t.Fatalf("framed the sphere with target %v at distance %v", c.Target, c.Distance)
 	}
 }
@@ -213,7 +213,7 @@ func TestViewport3DWithoutAGPUDrawsTheWireframeView(t *testing.T) {
 	// The crate's box is its model's bounds, a 1 m crate with its lid, not a sprite-sized marker.
 	crate, _, _ := ed.FindObject("crate")
 	lo, hi := ed.ObjectAABB3D(crate)
-	if size := hi[1] - lo[1]; size < 1 || size > 2 {
+	if size := hi[1] - lo[1]; !(size >= 1) || !(size <= 2) {
 		t.Fatalf("the crate's box is %v tall, want its model's height", size)
 	}
 	// Picking works by geometry without a GPU too.
@@ -244,7 +244,7 @@ func TestViewport3DReportsASceneThatDoesNotBuild(t *testing.T) {
 	}
 	obj, _, _ := ed.FindObject("statue")
 	lo, hi := ed.ObjectAABB3D(obj)
-	if hi[0]-lo[0] <= 0 {
+	if !(hi[0]-lo[0] > 0) {
 		t.Fatal("the object that does not build has no box")
 	}
 }
@@ -302,10 +302,10 @@ func TestScene3DShowsTheClipPoseAndThePlayingGame(t *testing.T) {
 		t.Fatal(err)
 	}
 	obj, _, _ := ed.FindObject("ball")
-	if x := playing.Objects["ball"].WorldTransform().Pos.X; obj.X <= 0.9 || x != obj.X {
+	if x := playing.Objects["ball"].WorldTransform().Pos.X; !(obj.X > 0.9) || x != obj.X {
 		t.Fatalf("while playing the sphere's node is at x %v and the object at %v, want both moved past 0.9", x, obj.X)
 	}
-	if lo, hi := ed.ObjectAABB3D(obj); (lo[0]+hi[0])/2 < obj.X-0.01 || (lo[0]+hi[0])/2 > obj.X+0.01 {
+	if lo, hi := ed.ObjectAABB3D(obj); !((lo[0]+hi[0])/2 >= obj.X-0.01) || !((lo[0]+hi[0])/2 <= obj.X+0.01) {
 		t.Fatalf("while playing the sphere's box is centered at x %v, want %v", (lo[0]+hi[0])/2, obj.X)
 	}
 	app.Post(func() {

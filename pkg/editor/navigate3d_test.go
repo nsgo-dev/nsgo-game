@@ -33,7 +33,7 @@ func assertAt(t *testing.T, ed *editor.Editor, label string, p [3]float32, x, y 
 	t.Helper()
 	vw, vh := ed.CanvasSize()
 	sx, sy, _, vis := ed.Camera3D.Project(p, vw, vh)
-	if !vis || math.Abs(float64(sx-x)) > 0.5 || math.Abs(float64(sy-y)) > 0.5 {
+	if !vis || !(math.Abs(float64(sx-x)) <= 0.5) || !(math.Abs(float64(sy-y)) <= 0.5) {
 		t.Fatalf("%s: %v is at (%v, %v) visible %v, want (%v, %v)", label, p, sx, sy, vis, x, y)
 	}
 }
@@ -115,7 +115,7 @@ func TestViewport3DFliesWithTheRightButtonAndWASD(t *testing.T) {
 	if !near3(ed.Camera3D.Eye(), eye, 1e-2) {
 		t.Fatalf("looking moved the eye from %v to %v", eye, ed.Camera3D.Eye())
 	}
-	if ed.Camera3D.Yaw >= yaw || ed.Camera3D.Pitch >= pitch {
+	if !(ed.Camera3D.Yaw < yaw) || !(ed.Camera3D.Pitch < pitch) {
 		t.Fatalf("yaw %v and pitch %v after the pointer moved right and up, from %v and %v; want the view turned right and up", ed.Camera3D.Yaw, ed.Camera3D.Pitch, yaw, pitch)
 	}
 
@@ -134,7 +134,7 @@ func TestViewport3DFliesWithTheRightButtonAndWASD(t *testing.T) {
 		d := float64(moved[i]-eye[i]) - along*float64(forward[i])
 		off += d * d
 	}
-	if along < float64(speed)*0.3 || along > float64(speed)*0.5+1e-3 || math.Sqrt(off) > 1e-2 {
+	if !(along >= float64(speed)*0.3) || !(along <= float64(speed)*0.5+1e-3) || !(math.Sqrt(off) <= 1e-2) {
 		t.Fatalf("W held for 500ms at %v a second moved the eye %v forward and %v aside", speed, along, math.Sqrt(off))
 	}
 	if ed.GizmoMode != editor.Gizmo3DRotate {
@@ -148,7 +148,7 @@ func TestViewport3DFliesWithTheRightButtonAndWASD(t *testing.T) {
 	app.KeyDown("e")
 	app.Advance(200 * time.Millisecond)
 	app.KeyUp("e")
-	if got := ed.Camera3D.Eye(); got[1] <= eye[1] || math.Abs(float64(got[0]-eye[0])) > 1e-2 {
+	if got := ed.Camera3D.Eye(); !(got[1] > eye[1]) || !(math.Abs(float64(got[0]-eye[0])) <= 1e-2) {
 		t.Fatalf("E moved the eye from %v to %v, want it straight up", eye, got)
 	}
 
@@ -1140,7 +1140,7 @@ func TestViewport3DNavigationModesMayaAndBlender(t *testing.T) {
 	camBefore = ed.Camera3D
 	app.DragAt(viewportFrame, pt(gx0, gy0), pt(gx1-gx0, gy1-gy0))
 	obj, _, _ = ed.FindObject("cube")
-	if math.Abs(float64(obj.X-(origin[0]+25))) > 0.5 {
+	if !(math.Abs(float64(obj.X-(origin[0]+25))) <= 0.5) {
 		t.Fatalf("Maya plain left-drag on +X gizmo moved X to %v, want %v", obj.X, origin[0]+25)
 	}
 	if ed.Camera3D != camBefore {
@@ -1199,7 +1199,7 @@ func TestViewport3DNavigationModesMayaAndBlender(t *testing.T) {
 	app.HoverAt(viewportFrame, pt(cx+40, cy+20))
 	app.MouseUpAt(viewportFrame, pt(cx+40, cy+20), core.MouseButtonRight)
 	app.KeyUp("alt")
-	if ed.Camera3D.Distance >= distBefore {
+	if !(ed.Camera3D.Distance < distBefore) {
 		t.Fatalf("Maya Alt+right-drag right/down distance = %v, want < %v (dolly in)", ed.Camera3D.Distance, distBefore)
 	}
 
@@ -1265,7 +1265,7 @@ func TestViewport3DNavigationModesMayaAndBlender(t *testing.T) {
 	camBefore = ed.Camera3D
 	app.DragAt(viewportFrame, pt(gx0, gy0), pt(gx1-gx0, gy1-gy0))
 	obj, _, _ = ed.FindObject("cube")
-	if math.Abs(float64(obj.X-(origin[0]-20))) > 0.5 {
+	if !(math.Abs(float64(obj.X-(origin[0]-20))) <= 0.5) {
 		t.Fatalf("Blender plain left-drag on +X gizmo moved X to %v, want %v", obj.X, origin[0]-20)
 	}
 	if ed.Camera3D != camBefore {

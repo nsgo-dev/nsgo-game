@@ -553,7 +553,7 @@ layers:
 		t.Fatalf("AddLight3D(LightArea): %v", err)
 	}
 	obj, _, idx := ed.FindObject(addedID)
-	if idx < 0 || obj == nil || obj.Light == nil || obj.Light.Kind != sceneformat.LightArea || obj.Light.Size[0] <= 0 || obj.Light.Size[1] <= 0 {
+	if idx < 0 || obj == nil || obj.Light == nil || obj.Light.Kind != sceneformat.LightArea || !(obj.Light.Size[0] > 0) || !(obj.Light.Size[1] > 0) {
 		t.Fatalf("added area light invalid: %+v", obj)
 	}
 }

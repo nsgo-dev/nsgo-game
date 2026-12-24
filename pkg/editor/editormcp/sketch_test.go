@@ -65,7 +65,7 @@ func TestSketchMCPReadReadingHoldGateAndKeepRevert(t *testing.T) {
 		t.Fatalf("sketch_read chip/prompt = %q / %q", sr.ChipLabel, sr.Prompt)
 	}
 	bx0, by0 := f.ed.CanvasToWorld(180, 220)
-	if math.Abs(float64(sr.Marks[0].Rect.X-bx0)) > 0.01 || math.Abs(float64(sr.Marks[0].Rect.Y-by0)) > 0.01 {
+	if !(math.Abs(float64(sr.Marks[0].Rect.X-bx0)) <= 0.01) || !(math.Abs(float64(sr.Marks[0].Rect.Y-by0)) <= 0.01) {
 		t.Fatalf("zoom 1 box scene coords = %+v, want (%v, %v)", sr.Marks[0].Rect, bx0, by0)
 	}
 	var gotPNG []byte
@@ -87,7 +87,7 @@ func TestSketchMCPReadReadingHoldGateAndKeepRevert(t *testing.T) {
 	mustOK(t, readRes2)
 	var sr2 editormcp.SketchReadResult
 	structured(t, readRes2, &sr2)
-	if math.Abs(float64(sr2.Marks[0].Rect.X-bx0)) > 0.01 || math.Abs(float64(sr2.Marks[0].Rect.Y-by0)) > 0.01 {
+	if !(math.Abs(float64(sr2.Marks[0].Rect.X-bx0)) <= 0.01) || !(math.Abs(float64(sr2.Marks[0].Rect.Y-by0)) <= 0.01) {
 		t.Fatalf("zoom 2 box scene coords drifted: %+v vs (%v, %v)", sr2.Marks[0].Rect, bx0, by0)
 	}
 

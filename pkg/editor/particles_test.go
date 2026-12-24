@@ -325,7 +325,7 @@ func TestParticleLivePreviewUpdatesWithoutRestart(t *testing.T) {
 		t.Fatalf("changing curves restarted preview: count %d->%d elapsed %v->%v", countBefore, em.Count(), elapsedBefore, ed.ParticlePreviewElapsed())
 	}
 	live := em.Particles()[0]
-	if live.Size == firstSizeBefore || live.Size < 3.4 || live.Size > 3.6 {
+	if live.Size == firstSizeBefore || !(live.Size >= 3.4) || !(live.Size <= 3.6) {
 		t.Fatalf("live particle size did not update immediately on curve edit: got %v (was %v)", live.Size, firstSizeBefore)
 	}
 	if live.Color != core.Color(0x00ff00ff) {

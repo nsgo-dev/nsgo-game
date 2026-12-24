@@ -147,7 +147,7 @@ func TestBackgroundTasksMacOSScreenshots(t *testing.T) {
 	}, nsgotest.Size(1440, 900))
 	app.Settle()
 
-	if h := app.Find("id:editor-toolbar").Bounds().Size.Height; h > 104 {
+	if h := app.Find("id:editor-toolbar").Bounds().Size.Height; !(h <= 104) {
 		t.Fatalf("2D editor-toolbar height at 1440x900 = %v pt, want <= 104 pt (<= 2 rows)", h)
 	}
 

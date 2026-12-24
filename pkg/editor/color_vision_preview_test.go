@@ -134,7 +134,7 @@ nodes:
 	if len(rowsNormal) != 1 || rowsNormal[0].NodeID != "hp_label" {
 		t.Fatalf("HUDContrastRows = %+v, want 1 row for hp_label", rowsNormal)
 	}
-	if math.Abs(rowsNormal[0].NormalRatio-rowsNormal[0].SimulatedRatio) > 1e-6 {
+	if !(math.Abs(rowsNormal[0].NormalRatio-rowsNormal[0].SimulatedRatio) <= 1e-6) {
 		t.Fatalf("Normal mode should have equal normal and simulated contrast: %+v", rowsNormal[0])
 	}
 

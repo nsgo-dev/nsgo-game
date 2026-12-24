@@ -123,7 +123,7 @@ func TestPivotDragFromAFramePivotKeepsTheSpriteStill(t *testing.T) {
 	}
 	after := pivotSpriteCorners(t, ed, "walker")
 	for i := range after {
-		if d := after[i].Sub(before[i]); d.X*d.X+d.Y*d.Y > 1e-6 {
+		if d := after[i].Sub(before[i]); !(d.X*d.X+d.Y*d.Y <= 1e-6) {
 			t.Fatalf("sprite corner %d moved from %v to %v", i, before[i], after[i])
 		}
 	}
