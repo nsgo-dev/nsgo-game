@@ -136,13 +136,16 @@ fn traverseRange(origin:vec3<f32>,tMin:f32,dir:vec3<f32>,tMax:f32,shadow:bool,an
      let v=dot(dir,q)/det;
      let d=dot(e2,q)/det;
      if(u>=0.0 && v>=0.0 && u+v<=1.0 && d>=tMin && d<=hit.y){
-      if(masks && tag>=4u){
-       let state=maskVisibility(tag>>2u,u,v,origin,dir);
-       if(state==2u){return vec4<f32>(-2.0);}
-       if(state==0u){continue;}
+      // Setting i ends both loops at their own checks. Metal's compiler for AMD GPUs loses hits, or hangs, on a break, continue or return nested in here (see https://github.com/nsgo-dev/nsgo/issues/5650).
+      var state=1u;
+      if(masks && tag>=4u){state=maskVisibility(tag>>2u,u,v,origin,dir);}
+      if(state==2u){
+       hit=vec4<f32>(-2.0);
+       i=end;
+      }else if(state!=0u){
+       hit=vec4<f32>(v0.w,d,u,v);
+       if(anyHit){i=end;}
       }
-      hit=vec4<f32>(v0.w,d,u,v);
-      if(anyHit){i=end; break;}
      }
     }
    }
