@@ -1454,11 +1454,7 @@ func collectMaterialsForTarget(built *Built, id string, node *scene3d.Node) []*M
 		for pi := range d.Parts {
 			p := &d.Parts[pi]
 			out = append(out, &p.Material)
-			for k := 1; k < len(p.LODs); k++ {
-				if m := p.LODs[k].Material; m != nil {
-					out = append(out, m)
-				}
-			}
+			out = append(out, p.OwnLODMaterials()...)
 		}
 	}
 	return out

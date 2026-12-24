@@ -19,12 +19,21 @@ type materialSyncEntry struct {
 
 // recordMaterial returns the Material pr draws with: the coarser level's own material for a level record (lodSrc), which Prepare copies into pr.part later in the frame, otherwise pr.part's.
 func recordMaterial(pr *partRecord) *Material {
-	if pr.lodSrc != nil && pr.lodLevel < len(pr.lodSrc.LODs) {
-		if m := pr.lodSrc.LODs[pr.lodLevel].Material; m != nil {
-			return m
-		}
+	if m := pr.levelMaterial(); m != nil {
+		return m
 	}
 	return &pr.part.Material
+}
+
+// levelMaterial returns the live Material of the coarser level or Extra part that the level record pr draws, or nil for a part's own record.
+func (pr *partRecord) levelMaterial() *Material {
+	if pr.lodSrc == nil {
+		return nil
+	}
+	if lv := pr.lodSrc.lodItem(pr.lodLevel, pr.lodItem); lv != nil {
+		return lv.Material
+	}
+	return nil
 }
 
 // syncDrawnMaterialFeatures brings the GPU materials of the part records this view draws up to date with changes made to their Material after Renderer.Add, such as Model.ApplyPointers writing an animated sheen or anisotropy: a record whose feature uniform, lobe maps or clearcoat maps no longer match its material's key is stale. prepareView calls it once culling has planned the view and before anything reads the GPU material of a planned draw. The records it compares are those of the view's opaque and transparent draws and, while a planar reflection is active, those every planar reflection pass draws (drawsInPlanarReflections), each once per frame however many views draw it. Shadow passes draw records with the mesh, alpha and base color texture alone, which no change it makes touches, so they need not be compared. A record no view draws keeps its GPU material, stale or not, until a view draws it, unless it shares that material with drawn records that changed (addUndrawnHolders).

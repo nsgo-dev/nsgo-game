@@ -429,6 +429,8 @@ type partRecord struct {
 	// lodSrc, for the record of coarser level lodLevel of a part with a material of its own (lodItemPart), is that part: Prepare copies the level's Material into the record's part each frame, so edits to PartLOD.Material, such as cutscene material tracks, reach it as edits to Part.Material reach a part's record.
 	lodSrc   *Part
 	lodLevel int
+	// lodItem is the item of lodLevel the record draws (Part.lodItem): 0 for the level itself, 1 or more for one of its Extra parts.
+	lodItem int
 	// matSyncSeq is the Renderer.frameSeq of the frame whose material sync last compared the record's live Material with its GPU material (checkMaterialFeatures), so a record that several views draw is compared once per frame.
 	matSyncSeq uint64
 	// shaderParams records whether the last Prepare found per-object shader parameter values for the part's custom material (its object's ObjectDoc.ShaderParams), so the part draws with the instance in shaderInsts for the custom material variant in use rather than with the variant itself.
@@ -701,11 +703,11 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 		firstRecord := len(r.handles[slot].parts)
 		// A part registers one record for its own material and one for each coarser level with a material of its own (lodItemPart), each drawing its levels and hidden at the others.
 		for _, pl := range partRecordLevels(d) {
-			pi, level := pl[0], pl[1]
+			pi, level, item := pl[0], pl[1], pl[2]
 			p := &d.Parts[pi]
 			var lodSrc *Part
 			if level > 0 {
-				lodSrc, p = p, lodItemPart(p, level)
+				lodSrc, p = p, lodItemPart(p, level, item)
 			}
 			// draws reports whether the record draws LOD level li of p.
 			draws := func(li int) bool {
@@ -980,6 +982,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				faceName:   p.Material.Toon.FaceShadow.Node,
 				lodSrc:     lodSrc,
 				lodLevel:   level,
+				lodItem:    item,
 			})
 		}
 		// The records of a drawable with a part hidden at some level switch level together (lodSync).
@@ -2819,16 +2822,14 @@ func (r *Renderer) failHandleWaiter(w handleRef, err error) {
 	}
 }
 
-// partRecordLevels returns, as [part index, LOD level] pairs in order, the records Renderer registers for the parts of d: level 0 for each part, drawing it with its own material, and each coarser level with a material of its own (PartLOD.Material) right after its part.
-func partRecordLevels(d *Drawable) [][2]int {
-	out := make([][2]int, 0, len(d.Parts))
+// partRecordLevels returns, as [part index, LOD level, level item] triples in order, the records Renderer registers for the parts of d: level 0 for each part, drawing it with its own material, and each coarser level with a material of its own (PartLOD.Material) right after its part.
+func partRecordLevels(d *Drawable) [][3]int {
+	out := make([][3]int, 0, len(d.Parts))
 	for pi := range d.Parts {
-		out = append(out, [2]int{pi, 0})
-		for k := 1; k < len(d.Parts[pi].LODs); k++ {
-			if d.Parts[pi].LODs[k].ownMaterial() {
-				out = append(out, [2]int{pi, k})
-			}
-		}
+		out = append(out, [3]int{pi, 0, 0})
+		d.Parts[pi].ownLODItems(func(k, x int, _ *PartLOD) {
+			out = append(out, [3]int{pi, k, x})
+		})
 	}
 	return out
 }

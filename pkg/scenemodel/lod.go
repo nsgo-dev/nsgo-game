@@ -44,7 +44,9 @@ type PartLOD struct {
 	materialKey       materialKey
 	materialName      string
 	gltfMatIndexPlus1 int
-	// drawLevels is the prebuilt render3d.LODLevel chain AppendDrawItems hands out with the item of a rigid part's level that has its own Material: every other level is hidden.
+	// Extra holds the parts of a coarser level beyond the drawable's own part count, such as the further quads of an impostor or the pieces of a level split under a vertex limit. Build puts them on the drawable's first part, and they are drawn only at this level. Each has Mesh, MeshID, VertexColors, Triangles, Vertices, Material, MaterialID and, on a skinned drawable, Skin set; its thresholds are the level's, and its own MinScreenRatio, MaxDistance and Extra are ignored.
+	Extra []PartLOD
+	// drawLevels is the prebuilt render3d.LODLevel chain AppendDrawItems hands out with the item of a rigid part's level that has its own Material, or of one of its Extra parts: every other level is hidden.
 	drawLevels []render3d.LODLevel
 }
 
@@ -58,16 +60,63 @@ func (lv *PartLOD) ownMaterial() bool {
 	return lv.Material != nil && !lv.hidden()
 }
 
-// lodItemPart returns the part Renderer registers to draw coarser level k of p, which has its own material, as a record of its own: the level's geometry, skin, morph targets and material, with p's LODs so the record's levels index the same chain.
-func lodItemPart(p *Part, k int) *Part {
-	lv := &p.LODs[k]
+// lodItem returns what p draws at coarser level k as item x: the level itself for x 0 and its part Extra[x-1] otherwise, or nil when p has no such item.
+func (p *Part) lodItem(k, x int) *PartLOD {
+	if k < 1 || k >= len(p.LODs) || x < 0 || x > len(p.LODs[k].Extra) {
+		return nil
+	}
+	if x == 0 {
+		return &p.LODs[k]
+	}
+	return &p.LODs[k].Extra[x-1]
+}
+
+// ownLODItems calls yield with the level, item index and value (lodItem) of everything the coarser levels of p draw as an item separate from p's: each level with its own material and each Extra part that has geometry.
+func (p *Part) ownLODItems(yield func(k, x int, lv *PartLOD)) {
+	for k := 1; k < len(p.LODs); k++ {
+		for x := range 1 + len(p.LODs[k].Extra) {
+			if lv := p.lodItem(k, x); lv.ownMaterial() {
+				yield(k, x, lv)
+			}
+		}
+	}
+}
+
+// OwnLODMaterials returns the materials the coarser LOD levels of p draw with instead of p's Material: each level's own PartLOD.Material and that of each of its Extra parts. A change meant for the whole surface, such as a fade, applies to these as well as to Material.
+func (p *Part) OwnLODMaterials() []*Material {
+	var out []*Material
+	for k := 1; k < len(p.LODs); k++ {
+		for x := range 1 + len(p.LODs[k].Extra) {
+			if m := p.lodItem(k, x).Material; m != nil {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
+// lodItemChain returns the LOD chain of the record or draw item for item x of coarser level k of p: p's own levels, with level k standing for the item.
+func (p *Part) lodItemChain(k, x int) []PartLOD {
+	if x == 0 {
+		return p.LODs
+	}
+	lods := slices.Clone(p.LODs)
+	lv := *p.lodItem(k, x)
+	lv.MinScreenRatio, lv.MaxDistance = lods[k].MinScreenRatio, lods[k].MaxDistance
+	lods[k] = lv
+	return lods
+}
+
+// lodItemPart returns the part Renderer registers to draw item x (lodItem) of coarser level k of p, which has its own material, as a record of its own: the item's geometry, skin, morph targets and material, with a chain whose levels line up with p's.
+func lodItemPart(p *Part, k, x int) *Part {
+	lv := p.lodItem(k, x)
 	return &Part{
 		Mesh:         lv.Mesh,
 		VertexColors: lv.VertexColors,
 		MeshID:       lv.MeshID,
 		Material:     *lv.Material,
 		MaterialID:   lv.MaterialID,
-		LODs:         p.LODs,
+		LODs:         p.lodItemChain(k, x),
 		Skin:         lv.Skin,
 		meshKey:      lv.meshKey,
 		materialKey:  lv.materialKey,
@@ -127,6 +176,12 @@ func partLODEntry(p Part, minScreenRatio, maxDistance float32) PartLOD {
 	}
 }
 
+// setMaterial makes lv draw with a copy of p's material instead of its part's.
+func (lv *PartLOD) setMaterial(p *Part) {
+	m := p.Material
+	lv.Material, lv.MaterialID, lv.materialKey, lv.materialName, lv.gltfMatIndexPlus1 = &m, p.MaterialID, p.materialKey, p.materialName, p.gltfMatIndexPlus1
+}
+
 // GeometryChanged tells b that the geometry of d's parts changed after Build: a part's Mesh or VertexColors, or the Mesh, VertexColors or thresholds of its LODs, or which levels it has. Each part and each level gets a fresh MeshID and stops sharing a GPU mesh with other parts and Built instances, level 0 takes the part's Mesh, MeshID and VertexColors, each level's Triangles and Vertices are counted again, and the levels AppendDrawItems hands out for a rigid part are rebuilt, including which levels draw nothing (an empty Mesh) or with their own Material; a rigid drawable's node bounds are set to its parts' bounds (at every instance for an instanced drawable, Drawable.Instances), and a skinned one's are left to UpdateSkinBounds. Morph targets hold one delta per vertex, so a part whose Mesh no longer has as many vertices as its targets' base loses them, as SetMorphTargets(i, nil) removes them (read them first with MorphTargets and set new ones afterwards to keep a face rig), and a coarser level whose Mesh changed vertex count loses its own; a part or level that kept its vertex count keeps its targets over the edited Mesh. Call it before passing b to NewRenderer or Renderer.Add: a Built added with Renderer.Add must be removed and added again, and the Built passed to NewRenderer needs a new Renderer.
 func (b *Built) GeometryChanged(d *Drawable) {
 	if b == nil || d == nil {
@@ -150,6 +205,17 @@ func (b *Built) GeometryChanged(d *Drawable) {
 			default:
 				// Renderer uploads a coarser level's morph base rather than its Mesh, so rebase the targets on the edited Mesh as partMorph does for the part.
 				lv.morph = partMorph(&Part{Mesh: lv.Mesh, morph: lv.morph})
+			}
+			for x := range lv.Extra {
+				ex := &lv.Extra[x]
+				if ex.morph == nil {
+					continue
+				}
+				if len(ex.morph.Base.Positions) != len(ex.Mesh.Positions) {
+					ex.morph = nil
+				} else {
+					ex.morph = partMorph(&Part{Mesh: ex.Mesh, morph: ex.morph})
+				}
 			}
 		}
 		// A Renderer may hold the old geometry under any of the IDs, so every one is fresh.
@@ -181,15 +247,24 @@ func refreshPartGeometry(p *Part, newID func(id uint32, key meshKey) uint32) {
 		}
 		lv.meshKey = meshKey{}
 		lv.Triangles, lv.Vertices = meshTriCount(lv.Mesh), uint32(len(lv.Mesh.Positions))
+		for x := range lv.Extra {
+			ex := &lv.Extra[x]
+			ex.MeshID = newID(ex.MeshID, ex.meshKey)
+			ex.meshKey = meshKey{}
+			ex.Triangles, ex.Vertices = meshTriCount(ex.Mesh), uint32(len(ex.Mesh.Positions))
+		}
 	}
 	setPartLODLevels(p)
 }
 
-// setPartLODLevels rebuilds the render3d.LODLevel chains AppendDrawItems hands out for rigid part p: p.lodLevels draws level 0 and the coarser levels drawn with p's Material and hides the others, and each coarser level with its own Material gets drawLevels that draw only that level, so the items of one part switch level together. A skinned part, whose levels only Renderer skins, keeps none.
+// setPartLODLevels rebuilds the render3d.LODLevel chains AppendDrawItems hands out for rigid part p: p.lodLevels draws level 0 and the coarser levels drawn with p's Material and hides the others, and each coarser level with its own Material, and each Extra part, gets drawLevels that draw only that level, so the items of one part switch level together. A skinned part, whose levels only Renderer skins, keeps none.
 func setPartLODLevels(p *Part) {
 	p.lodLevels = nil
 	for k := range p.LODs {
 		p.LODs[k].drawLevels = nil
+		for x := range p.LODs[k].Extra {
+			p.LODs[k].Extra[x].drawLevels = nil
+		}
 	}
 	if p.Skin != nil || len(p.LODs) == 0 {
 		return
@@ -197,11 +272,9 @@ func setPartLODLevels(p *Part) {
 	p.lodLevels = lodLevelChain(p.LODs, func(k int) bool {
 		return k == 0 || !p.LODs[k].hidden() && p.LODs[k].Material == nil
 	})
-	for k := 1; k < len(p.LODs); k++ {
-		if p.LODs[k].ownMaterial() {
-			p.LODs[k].drawLevels = lodLevelChain(p.LODs, func(i int) bool { return i == k })
-		}
-	}
+	p.ownLODItems(func(k, x int, lv *PartLOD) {
+		lv.drawLevels = lodLevelChain(p.lodItemChain(k, x), func(i int) bool { return i == k })
+	})
 }
 
 // lodLevelChain returns the render3d.LODLevel of each of lods, hidden where draws reports false.
@@ -221,7 +294,7 @@ func lodLevelChain(lods []PartLOD, draws func(k int) bool) []render3d.LODLevel {
 	return levels
 }
 
-// attachPartLODs gives each of baseParts, the parts of one drawable, its LOD chain from coarseParts, the parts of each coarser level in order. Levels pair with the drawable rather than with each part on its own: coarser part i becomes level k of base part i, drawn with its own material when that differs from the base part's (PartLOD.Material), and a level with fewer parts than the base, such as one billboard card replacing a trunk and a canopy, hides the base parts beyond them there. A level with no parts is left out.
+// attachPartLODs gives each of baseParts, the parts of one drawable, its LOD chain from coarseParts, the parts of each coarser level in order. Levels pair with the drawable rather than with each part on its own: coarser part i becomes level k of base part i, drawn with its own material when that differs from the base part's (PartLOD.Material), and a level with fewer parts than the base, such as one billboard card replacing a trunk and a canopy, hides the base parts beyond them there. The parts of a level beyond the base's count go to PartLOD.Extra of base part 0. A level with no parts is left out.
 func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, dists []float32) {
 	if len(baseParts) == 0 || len(coarseParts) == 0 {
 		return
@@ -264,8 +337,20 @@ func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, di
 				lv.Skin = nil
 			}
 			if cp.MaterialID != base.MaterialID {
-				m := cp.Material
-				lv.Material, lv.MaterialID, lv.materialKey, lv.materialName, lv.gltfMatIndexPlus1 = &m, cp.MaterialID, cp.materialKey, cp.materialName, cp.gltfMatIndexPlus1
+				lv.setMaterial(cp)
+			}
+			if pi == 0 {
+				for i := len(baseParts); i < len(cparts); i++ {
+					if !usable(&cparts[i]) {
+						continue
+					}
+					ex := partLODEntry(cparts[i], ratios[k+1], dists[k+1])
+					if !skinned {
+						ex.Skin = nil
+					}
+					ex.setMaterial(&cparts[i])
+					lv.Extra = append(lv.Extra, ex)
+				}
 			}
 			lods = append(lods, lv)
 		}

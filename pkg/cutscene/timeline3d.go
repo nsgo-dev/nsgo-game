@@ -386,11 +386,7 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 				part := &d.Parts[pi]
 				p.materials3D[d.Object] = append(p.materials3D[d.Object], &part.Material)
 				// A coarser level drawn with its own material, such as a billboard card, fades and tints with the part it stands in for.
-				for k := 1; k < len(part.LODs); k++ {
-					if m := part.LODs[k].Material; m != nil {
-						p.materials3D[d.Object] = append(p.materials3D[d.Object], m)
-					}
-				}
+				p.materials3D[d.Object] = append(p.materials3D[d.Object], part.OwnLODMaterials()...)
 			}
 		}
 	}
