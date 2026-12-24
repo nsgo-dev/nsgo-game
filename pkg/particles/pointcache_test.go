@@ -50,11 +50,11 @@ func wantASCIIPCache() particles.PointCache {
 	}
 }
 
-// binaryPCache encodes wantASCIIPCache in binary_little_endian with colors as uchar and an int property, as Unity's bake tool may write them.
-func binaryPCache(t *testing.T) []byte {
+// binaryPCache encodes wantASCIIPCache in the binary form, whose header names it format, with colors as uchar and an int property, as Unity's bake tool may write them.
+func binaryPCache(t *testing.T, format string) []byte {
 	t.Helper()
 	var b bytes.Buffer
-	b.WriteString("pcache\r\nformat binary_little_endian 1.0\r\nelements 3\r\n")
+	b.WriteString("pcache\r\nformat " + format + " 1.0\r\nelements 3\r\n")
 	for _, p := range []string{"float position.x", "float position.y", "float position.z", "int id", "float normal.x", "float normal.y", "float normal.z", "uchar color.r", "uchar color.g", "uchar color.b", "uchar color.a", "float uv.u", "float uv.v"} {
 		b.WriteString("property " + p + "\r\n")
 	}
@@ -112,11 +112,13 @@ func TestParsePointCacheASCIIAndBinary(t *testing.T) {
 	}
 	equalPointCache(t, ascii, wantASCIIPCache())
 
-	bin, err := particles.ParsePointCache(binaryPCache(t))
-	if err != nil {
-		t.Fatalf("binary: %v", err)
+	for _, format := range []string{"binary", "binary_little_endian"} {
+		bin, err := particles.ParsePointCache(binaryPCache(t, format))
+		if err != nil {
+			t.Fatalf("%s: %v", format, err)
+		}
+		equalPointCache(t, bin, wantASCIIPCache())
 	}
-	equalPointCache(t, bin, wantASCIIPCache())
 
 	// Positions alone, with an rgb color that defaults to opaque.
 	pc, err := particles.ParsePointCache([]byte("pcache\nformat ascii 1.0\nelements 1\nproperty float position.x\nproperty float position.y\nproperty float position.z\nproperty uchar color.r\nproperty uchar color.g\nproperty uchar color.b\nend_header\n1 2 3 255 128 0"))
@@ -500,7 +502,7 @@ func TestLoadConfig3DFSResolvesPointCacheAndRoundTrips(t *testing.T) {
 	}
 
 	// The binary form loads to the same shape.
-	fsys["fx/embers.pcache"] = &fstest.MapFile{Data: binaryPCache(t)}
+	fsys["fx/embers.pcache"] = &fstest.MapFile{Data: binaryPCache(t, "binary")}
 	bin, err := particles.LoadConfig3DFS(fsys, "fx/embers.particles3d.yaml")
 	if err != nil {
 		t.Fatal(err)
