@@ -697,6 +697,8 @@ type Part struct {
 
 	// lodLevels is the prebuilt render3d.LODLevel slice for AppendDrawItems so frame submission does not allocate.
 	lodLevels []render3d.LODLevel
+	// skinJoints is the PartLOD.SkinJoints of the LOD level the part is built from or stands for (attachPartLODs, lodItemPart), nil for a drawable's own part.
+	skinJoints []int
 	// meshKey and materialKey carry the canonical resource keys assigned by
 	// Build/BuildObject/BuildPrefab so Renderer shares GPU meshes and materials
 	// across dynamically added Built instances.
