@@ -252,7 +252,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-github.com/nsgo-dev/nsgo v0.7.1-nightly.20261220.0.20261222004926-b271391cc141
+github.com/nsgo-dev/nsgo v0.7.1-nightly.20261223.0.20261224015915-d702e1b3e833
 ------------------------------------------------------------------------------
 
 LICENSE
