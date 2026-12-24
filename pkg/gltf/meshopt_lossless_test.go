@@ -120,8 +120,10 @@ func attributeFixtureGLB(t testing.TB) ([]byte, map[string]int) {
 	turnTriA := f.accessor(f.view([]uint16{0, 1, 2, 3, 2, 1}, 0, 34963), 5123, 6, "SCALAR", false)
 
 	// Points whose normalized-integer attributes the filters cannot reproduce: diagonal normals, saturated and odd colors.
+	ptPos := []float32{0, 0, 1, 1, 0, 1, 0, 1, 1}
 	ptNrm := []int8{90, 90, 0, 0, -73, 73, 73, 0, 50, -60, 70, 0}
 	ptCol := []uint8{255, 0, 0, 0, 3, 250, 7, 0, 99, 1, 200, 0}
+	ptPosA := f.accessor(f.view(ptPos, 0, 34962), 5126, 3, "VEC3", false)
 	ptNrmA := f.accessor(f.view(ptNrm, 4, 34962), 5120, 3, "VEC3", true)
 	ptColA := f.accessor(f.view(ptCol, 4, 34962), 5121, 3, "VEC3", true)
 	lineA := f.accessor(f.view([]uint16{0, 1, 1, 2, 2, 0, 9, 29}, 0, 34963), 5123, 8, "SCALAR", false)
@@ -159,7 +161,7 @@ func attributeFixtureGLB(t testing.TB) ([]byte, map[string]int) {
 			}}},
 			map[string]any{"primitives": []any{
 				map[string]any{"attributes": map[string]any{"POSITION": quadPosA, "NORMAL": quadNrmA, "TANGENT": quadTanA, "COLOR_0": quadCol8A, "COLOR_1": quadCol16A}, "indices": quadTriA},
-				map[string]any{"attributes": map[string]any{"POSITION": quadPosA, "NORMAL": ptNrmA, "COLOR_0": ptColA}, "mode": 0},
+				map[string]any{"attributes": map[string]any{"POSITION": ptPosA, "NORMAL": ptNrmA, "COLOR_0": ptColA}, "mode": 0},
 				map[string]any{"attributes": map[string]any{"POSITION": posA}, "indices": lineA, "mode": 1},
 				map[string]any{"attributes": map[string]any{"POSITION": quadPosA}, "indices": turnTriA},
 			}},
@@ -184,7 +186,7 @@ func attributeFixtureGLB(t testing.TB) ([]byte, map[string]int) {
 		"COLOR float": colA, "COLOR unorm8": col8A, "COLOR unorm16": col16A, "JOINTS_0": jntA, "WEIGHTS_0": wgtA,
 		"target POSITION": dposA, "target NORMAL": dnrmA, "triangles": triA,
 		"quad POSITION": quadPosA, "quad NORMAL snorm8": quadNrmA, "quad TANGENT snorm16": quadTanA, "quad COLOR unorm8": quadCol8A, "quad COLOR unorm16": quadCol16A, "quad triangles": quadTriA, "turned triangles": turnTriA,
-		"point NORMAL snorm8": ptNrmA, "point COLOR unorm8": ptColA, "lines": lineA,
+		"point POSITION": ptPosA, "point NORMAL snorm8": ptNrmA, "point COLOR unorm8": ptColA, "lines": lineA,
 		"times": timeA, "rotation float": rotFA, "rotation identity snorm16": rotIA, "rotation snorm16": rotJA, "translation": traA, "scale": sclA, "morph weights": mwA,
 	}
 }
