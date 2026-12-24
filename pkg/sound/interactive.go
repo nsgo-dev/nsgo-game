@@ -93,7 +93,9 @@ type MusicClip struct {
 	Source string
 	Stems  []string
 	Loop   bool
-	Next   string
+	// LoopStart and LoopEnd are the seconds between which a clip with Loop repeats: the first pass plays from the clip's start to LoopEnd and every later one from LoopStart, on every stem, so stems should last at least LoopEnd. LoopEnd 0, or one past the clip's end, is the clip's end. With neither, a clip whose first source is an in-memory WAV file with an authored loop (WAVLoop) repeats that loop, and any other its whole length. A playlist, a transition's Via and Stinger play a clip once, to its end.
+	LoopStart, LoopEnd float64
+	Next               string
 }
 
 // MusicTransition describes how InteractiveMusic switches from From ("*" matches any clip) to To at At, entering To where Enter says, fading the outgoing clip out over FadeOut seconds and the incoming clip in over FadeIn seconds, optionally playing Via once in between.
@@ -299,6 +301,8 @@ type musicAsset struct {
 	state musicAssetState
 	sound *audio.Sound
 	err   error
+	// authored is the loop region in the path's WAV file, read before the bus effects are applied to its source.
+	authored loopRegion
 	// duration is the length an audio.Player reported for the path, for paths that play through one.
 	duration time.Duration
 }
@@ -317,6 +321,8 @@ type activeStem struct {
 type activeClip struct {
 	name string
 	loop bool
+	// region is what a looping clip repeats.
+	region loopRegion
 	// offset is where in its sources the clip started playing; the musical clock counts the clip's position from it.
 	offset time.Duration
 	// scheduled marks a clip whose stems play as *audio.Sound playbacks scheduled on audio.Now; audio.Playback cannot pause, so these keep running in silence while the group is silenced.
@@ -635,11 +641,11 @@ func (im *InteractiveMusic) preloadAssets() {
 			}
 			rawSrc := im.rawResolveSource(p)
 			if im.canStreamPath(p, rawSrc) {
-				im.assets[p] = &musicAsset{path: p, src: rawSrc, state: assetStream}
+				im.assets[p] = &musicAsset{path: p, src: rawSrc, state: assetStream, authored: authoredRegion(rawSrc)}
 				continue
 			}
 			src := im.resolveSource(p)
-			asset := &musicAsset{path: p, src: src}
+			asset := &musicAsset{path: p, src: src, authored: authoredRegion(rawSrc)}
 			im.assets[p] = asset
 			if !canSched {
 				asset.state = assetPlayer
@@ -1203,46 +1209,34 @@ func (im *InteractiveMusic) safeBeat(d time.Duration) float64 {
 func (im *InteractiveMusic) computeSwitchTime(now time.Time, at TransitionAt) (switchTime time.Time, beatDelta int, waitForEnd bool) {
 	switch at {
 	case TransitionImmediate:
-		return now, int(math.Floor(im.safeBeat(im.trackPos(now)) + beatEpsilon)), false
+		return now, int(math.Floor(im.clipBeat(im.current, im.trackPos(now)) + beatEpsilon)), false
 
-	case TransitionBeat:
-		curBeat := im.safeBeat(im.trackPos(now))
-		nextBeat := math.Floor(curBeat+beatEpsilon) + 1
-		pos := im.timing.Time(nextBeat)
-		return im.trackEngineTime(now, pos), int(math.Round(nextBeat)), false
-
-	case TransitionBar:
-		curBeat := im.safeBeat(im.trackPos(now))
-		_, inBar := im.timing.Bar(curBeat + beatEpsilon)
-		if math.IsNaN(inBar) || math.IsInf(inBar, 0) {
-			inBar = 0
+	case TransitionBeat, TransitionBar:
+		elapsed := im.trackPos(now)
+		if start, end := im.current.loopBounds(); end > start && !im.current.region.isZero() {
+			pos := im.nextLoopBoundary(elapsed, start, end, at)
+			return im.trackEngineTime(now, pos), int(math.Round(im.clipBeat(im.current, pos))), false
 		}
-		per := im.timing.BeatsPerBar(curBeat + beatEpsilon)
-		if per <= 0 {
-			per = defaultInteractiveBeatsPerBar
-		}
-		nextBarBeat := math.Round(curBeat + beatEpsilon + float64(per) - inBar)
-		pos := im.timing.Time(nextBarBeat)
-		return im.trackEngineTime(now, pos), int(math.Round(nextBarBeat)), false
+		next := im.nextBoundary(im.safeBeat(elapsed), at)
+		return im.trackEngineTime(now, im.timing.Time(next)), int(math.Round(next)), false
 
 	case TransitionClipEnd:
-		dur := im.current.duration()
-		if dur <= 0 {
+		start, endPos := im.current.loopBounds()
+		if !im.current.loop {
+			endPos = im.current.duration()
+		}
+		if endPos <= 0 {
 			return now, 0, true
 		}
-		elapsed := im.trackPos(now)
-		var endPos time.Duration
-		if !im.current.loop {
-			endPos = dur
-		} else {
-			laps := elapsed / dur
-			endPos = (laps + 1) * dur
+		if elapsed := im.trackPos(now); im.current.loop && elapsed >= endPos {
+			laps := (elapsed - start) / (endPos - start)
+			endPos = start + (laps+1)*(endPos-start)
 		}
 		endTime := im.trackEngineTime(now, endPos)
 		if endTime.Before(now) {
 			endTime = now
 		}
-		endBeat := im.safeBeat(endPos)
+		endBeat := im.clipBeat(im.current, endPos)
 		return endTime, int(math.Round(endBeat)), false
 	}
 	return now, 0, false
@@ -1329,7 +1323,7 @@ func (im *InteractiveMusic) commitPending(gen uint64) {
 				offset = im.entryOffset(dest, p.enter, im.clipPosition(old, now))
 			}
 			if offset > 0 {
-				beatDelta = int(math.Round(im.safeBeat(im.trackPos(anchor)) - im.safeBeat(offset)))
+				beatDelta = int(math.Round(im.clipBeat(old, im.trackPos(anchor)) - im.safeBeat(offset)))
 			}
 		}
 	}
@@ -1538,13 +1532,11 @@ func (im *InteractiveMusic) handoffTime(ac *activeClip, deadline time.Time) time
 	return audio.Now(im.m.cx)
 }
 
-// clipPosition returns where ac, the current clip, has reached in its sources at t: the musical clock's position, wrapped to the clip's length when it loops.
+// clipPosition returns where ac, the current clip, has reached in its sources at t: the musical clock's position, wrapped into the part it repeats when it loops.
 func (im *InteractiveMusic) clipPosition(ac *activeClip, t time.Time) time.Duration {
 	pos := im.trackPos(t)
-	if dur := ac.duration(); ac.loop && dur > 0 {
-		pos %= dur
-	}
-	return pos
+	start, end := ac.loopBounds()
+	return wrapLoop(pos, start, end)
 }
 
 // clipLength returns the length of c's longest source, or 0 while no source's length is known.
@@ -1564,17 +1556,21 @@ func (im *InteractiveMusic) clipLength(c *MusicClip) time.Duration {
 	return dur
 }
 
-// entryOffset returns where clip c starts playing when it continues music that has reached pos, as mode says: 0 for EnterStart, pos for EnterSameTime, and pos's bar and whole beat for EnterSameBar, each modulo c's length when it is known.
+// entryOffset returns where clip c starts playing when it continues music that has reached pos, as mode says: 0 for EnterStart, pos for EnterSameTime, and pos's bar and whole beat for EnterSameBar, each wrapped into the part c repeats, or modulo its length, when that is known.
 func (im *InteractiveMusic) entryOffset(c *MusicClip, mode TransitionEnter, pos time.Duration) time.Duration {
 	if pos <= 0 || c == nil {
 		return 0
 	}
 	dur := im.clipLength(c)
+	region := im.clipRegion(c)
+	start, loopEnd := region.bounds(dur)
 	switch mode {
 	case EnterSameTime:
 	case EnterSameBar:
 		beat := math.Floor(im.safeBeat(pos) + beatEpsilon)
-		if dur > 0 {
+		if !region.isZero() {
+			beat = im.loopBar(beat, start, loopEnd)
+		} else if dur > 0 {
 			end := im.safeBeat(dur) + beatEpsilon
 			_, inBar := im.timing.Bar(end)
 			if bars := math.Round(end - inBar); bars >= 1 {
@@ -1585,10 +1581,7 @@ func (im *InteractiveMusic) entryOffset(c *MusicClip, mode TransitionEnter, pos 
 	default:
 		return 0
 	}
-	if dur > 0 {
-		pos %= dur
-	}
-	return max(0, pos)
+	return max(0, wrapLoop(pos, start, loopEnd))
 }
 
 // handoffOffset returns where dest enters at t when ac, the current clip, hands off to it carrying entry: the music entry continues has gone on under ac since ac started.
@@ -1741,11 +1734,15 @@ func (im *InteractiveMusic) launchStreamClip(c *MusicClip, loop bool, startTime 
 		vols[i] = im.stemVolumeOf(c.Name, i)
 	}
 
+	region := im.launchRegion(c, loop)
+	loopStart, loopEnd := streamFrame(region.start, im.m.rt.sampleRate), streamFrame(region.end, im.m.rt.sampleRate)
 	ms, err := NewMultiStemStream(streams, MultiStemOptions{
 		OutputSampleRate: im.m.rt.sampleRate,
 		OutputChannels:   im.m.rt.channels,
 		RingBytes:        im.ringBytes,
 		Loop:             loop,
+		LoopStart:        loopStart,
+		LoopEnd:          loopEnd,
 		InitialVolumes:   vols,
 	})
 	if err != nil {
@@ -1753,7 +1750,16 @@ func (im *InteractiveMusic) launchStreamClip(c *MusicClip, loop bool, startTime 
 		return nil
 	}
 	if offset > 0 && ms.SampleRate() > 0 {
-		targetFrame := int64(math.Round(offset.Seconds() * float64(ms.SampleRate())))
+		seek := offset
+		if !region.isZero() {
+			var dur time.Duration
+			for _, st := range stems {
+				dur = max(dur, st.duration)
+			}
+			start, end := region.bounds(dur)
+			seek = wrapLoop(offset, start, end)
+		}
+		targetFrame := int64(math.Round(seek.Seconds() * float64(ms.SampleRate())))
 		if total := ms.Frames(); total > 0 && targetFrame >= total {
 			targetFrame %= total
 		}
@@ -1774,13 +1780,14 @@ func (im *InteractiveMusic) launchStreamClip(c *MusicClip, loop bool, startTime 
 	ac := &activeClip{
 		name:        c.Name,
 		loop:        loop,
+		region:      region,
 		offset:      offset,
 		startTime:   startTime,
 		level:       level,
 		stems:       stems,
 		rtMultiStem: ms,
 	}
-	p, err := im.m.rt.startAudioStreamVoice(ms, im.Group, vol, pan, loop, 0, 0, im.ringBytes, func(streamErr error) {
+	p, err := im.m.rt.startAudioStreamVoice(ms, im.Group, vol, pan, loop, loopStart, loopEnd, im.ringBytes, func(streamErr error) {
 		im.m.cx.Post(func() {
 			if im.closed {
 				return
@@ -1814,6 +1821,7 @@ func (im *InteractiveMusic) launchSoundClip(c *MusicClip, loop bool, startTime t
 	ac := &activeClip{
 		name:      c.Name,
 		loop:      loop,
+		region:    im.launchRegion(c, loop),
 		scheduled: true,
 		startTime: startTime,
 		level:     level,
@@ -1833,10 +1841,12 @@ func (im *InteractiveMusic) launchSoundClip(c *MusicClip, loop bool, startTime t
 			st.duration = a.sound.Duration()
 			vol := g * level * im.stemVolumeOf(c.Name, i)
 			st.pb = a.sound.Play(audio.Voice{
-				Volume:  vol,
-				Muted:   vol <= 0,
-				StartAt: startTime,
-				Loop:    loop,
+				Volume:    vol,
+				Muted:     vol <= 0,
+				StartAt:   startTime,
+				Loop:      loop,
+				LoopStart: ac.region.start,
+				LoopEnd:   ac.region.end,
 			})
 			st.playing = true
 		} else {
@@ -1856,6 +1866,7 @@ func (im *InteractiveMusic) launchPlayerClip(c *MusicClip, loop bool, startTime 
 	ac := &activeClip{
 		name:      c.Name,
 		loop:      loop,
+		region:    im.launchRegion(c, loop),
 		offset:    offset,
 		startTime: startTime,
 		level:     level,
@@ -1873,14 +1884,16 @@ func (im *InteractiveMusic) launchPlayerClip(c *MusicClip, loop bool, startTime 
 			stem := st
 			stemIdx := i
 			st.player = audio.NewPlayer(im.m.cx, src, audio.PlayerOptions{
+				LoopStart: ac.region.start,
+				LoopEnd:   ac.region.end,
 				OnLoad: func(dur time.Duration) {
 					stem.duration = dur
 					if a := im.assets[stem.path]; a != nil && dur > 0 {
 						a.duration = dur
 					}
-					if dur > 0 && ac.offset >= dur && stem.player != nil {
+					if start, end := ac.region.bounds(dur); dur > 0 && ac.offset >= end && stem.player != nil {
 						// The clip entered past this stem's end because its length was not known yet; wrap into it as a loop does.
-						stem.player.Seek(ac.offset % dur)
+						stem.player.Seek(wrapLoop(ac.offset, start, end))
 					}
 					if im.closed || im.current != ac {
 						return
@@ -2365,6 +2378,9 @@ func (im *InteractiveMusic) Beat() float64 {
 		return 0
 	}
 	now := audio.Now(im.m.cx)
+	if !im.current.region.isZero() {
+		return float64(im.beatOffset) + im.clipBeat(im.current, im.trackPos(now))
+	}
 	return float64(im.beatOffset) + im.timing.Beat(im.trackPos(now))
 }
 
@@ -2672,7 +2688,7 @@ func (im *InteractiveMusic) fireDueBeats(now time.Time) {
 	if im.current == nil || !im.clockRunning {
 		return
 	}
-	curTotalBeat := float64(im.beatOffset) + im.safeBeat(im.trackPos(now))
+	curTotalBeat := float64(im.beatOffset) + im.clipBeat(im.current, im.trackPos(now))
 	if math.IsNaN(curTotalBeat) || math.IsInf(curTotalBeat, 0) || curTotalBeat > 1e9 {
 		return
 	}
@@ -2724,14 +2740,14 @@ func (im *InteractiveMusic) armBeatTimer() {
 		return
 	}
 	now := audio.Now(im.m.cx)
-	curLocalBeat := im.safeBeat(im.trackPos(now))
+	curLocalBeat := im.clipBeat(im.current, im.trackPos(now))
 	nextTotal := im.lastBeat + 1
 	minTotal := im.beatOffset + int(math.Floor(curLocalBeat+beatEpsilon)) + 1
 	if nextTotal < minTotal {
 		nextTotal = minTotal
 	}
 	nextLocal := float64(nextTotal - im.beatOffset)
-	targetTime := im.trackEngineTime(now, im.timing.Time(nextLocal))
+	targetTime := im.trackEngineTime(now, im.clipTime(im.current, nextLocal))
 	delay := targetTime.Sub(now)
 	if delay <= 0 {
 		delay = time.Nanosecond

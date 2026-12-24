@@ -3945,7 +3945,7 @@
       "additionalProperties": false,
       "definitions": {
         "MusicClip": {
-          "description": "MusicClip is one named section of a piece of music: one source file or several stems played together, whether it loops, and the clip that follows it.",
+          "description": "MusicClip is one named section of a piece of music: one source file or several stems played together, whether it loops and between which points, and the clip that follows it.",
           "type": "object",
           "properties": {
             "name": {
@@ -3962,6 +3962,16 @@
             },
             "loop": {
               "type": "boolean"
+            },
+            "loopStart": {
+              "description": "LoopStart and LoopEnd are the seconds between which a clip with Loop repeats: the first pass plays from the clip's start to LoopEnd and every later one from LoopStart, so an intro before LoopStart is heard once. LoopEnd 0 is the clip's end. With neither, a clip whose first source is a WAV file with an authored loop repeats that loop, and any other its whole length.",
+              "type": "number",
+              "minimum": 0
+            },
+            "loopEnd": {
+              "description": "LoopStart and LoopEnd are the seconds between which a clip with Loop repeats: the first pass plays from the clip's start to LoopEnd and every later one from LoopStart, so an intro before LoopStart is heard once. LoopEnd 0 is the clip's end. With neither, a clip whose first source is a WAV file with an authored loop repeats that loop, and any other its whole length.",
+              "type": "number",
+              "minimum": 0
             },
             "next": {
               "type": "string"
@@ -5896,7 +5906,7 @@
       "additionalProperties": false
     },
     "MusicClip": {
-      "description": "MusicClip is one named section of a piece of music: one source file or several stems played together, whether it loops, and the clip that follows it.",
+      "description": "MusicClip is one named section of a piece of music: one source file or several stems played together, whether it loops and between which points, and the clip that follows it.",
       "type": "object",
       "properties": {
         "name": {
@@ -5913,6 +5923,16 @@
         },
         "loop": {
           "type": "boolean"
+        },
+        "loopStart": {
+          "description": "LoopStart and LoopEnd are the seconds between which a clip with Loop repeats: the first pass plays from the clip's start to LoopEnd and every later one from LoopStart, so an intro before LoopStart is heard once. LoopEnd 0 is the clip's end. With neither, a clip whose first source is a WAV file with an authored loop repeats that loop, and any other its whole length.",
+          "type": "number",
+          "minimum": 0
+        },
+        "loopEnd": {
+          "description": "LoopStart and LoopEnd are the seconds between which a clip with Loop repeats: the first pass plays from the clip's start to LoopEnd and every later one from LoopStart, so an intro before LoopStart is heard once. LoopEnd 0 is the clip's end. With neither, a clip whose first source is a WAV file with an authored loop repeats that loop, and any other its whole length.",
+          "type": "number",
+          "minimum": 0
         },
         "next": {
           "type": "string"

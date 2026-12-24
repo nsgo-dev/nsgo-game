@@ -270,7 +270,7 @@ buses:
 
 ### music
 
-自适应音乐曲目（`*.music.yaml`），包含速度（`bpm`）、拍号（`beatsPerBar`）、命名片段 `clips`（单个 `source` 或多条同步 `stems`，可选 `loop` 与 `next`）、切换表 `transitions`（`from` 片段名或 `"*"`、`to`、`at: immediate | beat | bar | clipEnd`、`enter: start | sameTime | sameBar`、`fadeOut`、`fadeIn` 与可选过门 `via`）、叠加在音乐之上的 `stingers`（`clip` 须为不循环的片段，默认时机 `at: immediate | beat | bar`）以及可选播放列表 `playlist`（`order: linear | sequential | shuffle`、`crossfade`、`seed`）。
+自适应音乐曲目（`*.music.yaml`），包含速度（`bpm`）、拍号（`beatsPerBar`）、命名片段 `clips`（单个 `source` 或多条同步 `stems`，可选 `loop`（可带以秒计的 `loopStart` 与 `loopEnd`）与 `next`）、切换表 `transitions`（`from` 片段名或 `"*"`、`to`、`at: immediate | beat | bar | clipEnd`、`enter: start | sameTime | sameBar`、`fadeOut`、`fadeIn` 与可选过门 `via`）、叠加在音乐之上的 `stingers`（`clip` 须为不循环的片段，默认时机 `at: immediate | beat | bar`）以及可选播放列表 `playlist`（`order: linear | sequential | shuffle`、`crossfade`、`seed`）。
 
 ```yaml
 type: music

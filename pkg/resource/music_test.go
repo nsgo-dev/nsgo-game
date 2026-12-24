@@ -156,6 +156,10 @@ func TestMusicRefusesInvalidPieces(t *testing.T) {
 		{"ClipWithSourceAndStems", head + "clips:\n  - {name: explore, source: a.wav, stems: [b.wav]}\n", "clips[0]"},
 		{"PathTraversalSource", head + "clips:\n  - {name: explore, source: ../secret.wav}\n", "clips[0].source"},
 		{"PathTraversalStem", head + "clips:\n  - {name: combat, stems: [music/a.wav, ../secret.wav]}\n", "clips[0].stems[1]"},
+		{"NegativeLoopStart", head + "clips:\n  - {name: a, source: a.wav, loop: true, loopStart: -1}\n", "clips[0].loopStart"},
+		{"InfLoopEnd", head + "clips:\n  - {name: a, source: a.wav, loop: true, loopEnd: .inf}\n", "clips[0].loopEnd"},
+		{"LoopEndBeforeStart", head + "clips:\n  - {name: a, source: a.wav, loop: true, loopStart: 4, loopEnd: 4}\n", "clips[0].loopEnd"},
+		{"RegionWithoutLoop", head + "clips:\n  - {name: a, source: a.wav, loopStart: 2}\n", "clips[0].loop"},
 		{"UnknownNext", head + "clips:\n  - {name: sting, source: music/sting.wav, next: boss}\n", "clips[0].next"},
 		{"UnknownFrom", head + clips + "transitions:\n  - {from: boss, to: combat, at: bar}\n", "transitions[0].from"},
 		{"UnknownTo", head + clips + "transitions:\n  - {from: explore, to: boss, at: bar}\n", "transitions[0].to"},
@@ -185,5 +189,24 @@ func TestMusicRefusesInvalidPieces(t *testing.T) {
 	}
 	if _, err := resource.Parse([]byte(head + clips + "unknownKey: true\n")); err == nil {
 		t.Fatal("expected unknown field to be refused")
+	}
+}
+
+// TestMusicClipLoopRegion checks that a clip's loop region survives an encode and reaches the runtime piece (#5065).
+func TestMusicClipLoopRegion(t *testing.T) {
+	m, err := resource.ParseAs[*resource.Music]([]byte("type: music\nversion: 1\nbpm: 120\nbeatsPerBar: 4\nclips:\n  - name: level\n    source: music/level.wav\n    loop: true\n    loopStart: 2.000125\n    loopEnd: 610.5\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := resource.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := resource.ParseAs[*resource.Music](b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := again.MusicPiece().Clips[0]; !c.Loop || c.LoopStart != 2.000125 || c.LoopEnd != 610.5 {
+		t.Fatalf("clip = %+v, want a loop from 2.000125 to 610.5", c)
 	}
 }
