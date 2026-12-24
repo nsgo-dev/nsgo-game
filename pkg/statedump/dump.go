@@ -45,7 +45,7 @@ type SceneState struct {
 	Current string `yaml:"current,omitempty"`
 	// Transitioning reports whether a Switch transition is running.
 	Transitioning bool `yaml:"transitioning,omitempty"`
-	// Progress is the running transition's eased progress, as scene.Manager.TransitionProgress reports it; it is 0 when no transition runs. It usually lies in [0, 1], but a curve that overshoots, such as an ease-out-back, takes it past either end for part of the transition.
+	// Progress is the running transition's eased progress, as scene.Manager.TransitionProgress reports it; it lies in [0, 1], since the manager clamps a curve that overshoots, such as an ease-out-back, and it is 0 when no transition runs.
 	Progress float64 `yaml:"progress,omitempty"`
 }
 

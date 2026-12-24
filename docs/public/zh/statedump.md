@@ -49,7 +49,7 @@ return statedump.WriteFile("runs/boss-bug.state.yaml", dump)
 ## 转储包含的内容
 
 - `version`、`seed`、`rate` 和 `steps`：结构版本（1）以及这次运行的参数。
-- `scene`：`scene.Manager` 场景栈的 `depth`、设置了 `SceneName` 时当前场景的名字 `current`，以及 `Switch` 过渡进行中时的 `transitioning` 和经过缓动的 `progress`；会越界的曲线（例如 ease-out-back）在过渡的一段时间里会让 `progress` 超过 1。没有场景管理器时省略。
+- `scene`：`scene.Manager` 场景栈的 `depth`、设置了 `SceneName` 时当前场景的名字 `current`，以及 `Switch` 过渡进行中时的 `transitioning` 和经过缓动的 `progress`；场景管理器会截断越界的曲线（例如 ease-out-back），所以 `progress` 始终在 [0, 1] 内。没有场景管理器时省略。
 - `values`：实体世界之外的全局状态，例如分数、关卡或随机数状态，每个值用 `encoding/json` 编码并按名字存放，名字按字节序升序排列。
 - `entities`：所有存活实体，按槽位索引升序排列，带有 `generation`、层级父节点 `parent`，以及按编解码器名字升序排列的组件。与世界快照一样，只包含用 [`entities.RegisterCodec`](entities.md) 注册过的组件。
 
