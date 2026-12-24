@@ -5259,10 +5259,8 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				continue
 			}
 			p := pr.part
-			if pr.lodSrc != nil && pr.lodLevel < len(pr.lodSrc.LODs) {
-				if m := pr.lodSrc.LODs[pr.lodLevel].Material; m != nil {
-					p.Material = *m
-				}
+			if m := pr.levelMaterial(); m != nil {
+				p.Material = *m
 			}
 			if pr.cloth != nil && pr.clothRev != pr.cloth.revision {
 				if writeGPU && int(pr.meshSlot) < len(r.meshes) {

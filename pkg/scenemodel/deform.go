@@ -42,12 +42,15 @@ func (b *builder) deformObject(o *sceneformat.ObjectDoc, startDrawables, startCo
 					p.VertexColors = p.Mesh.LinearColors
 				}
 				for k := 1; k < len(p.LODs); k++ {
-					if len(p.LODs[k].Mesh.LinearColors) == 0 && len(p.LODs[k].VertexColors) > 0 {
-						p.LODs[k].Mesh.LinearColors = p.LODs[k].VertexColors
-					}
-					p.LODs[k].Mesh = df.apply(p.LODs[k].Mesh)
-					if len(p.LODs[k].Mesh.LinearColors) > 0 {
-						p.LODs[k].VertexColors = p.LODs[k].Mesh.LinearColors
+					for x := range 1 + len(p.LODs[k].Extra) {
+						lv := p.lodItem(k, x)
+						if len(lv.Mesh.LinearColors) == 0 && len(lv.VertexColors) > 0 {
+							lv.Mesh.LinearColors = lv.VertexColors
+						}
+						lv.Mesh = df.apply(lv.Mesh)
+						if len(lv.Mesh.LinearColors) > 0 {
+							lv.VertexColors = lv.Mesh.LinearColors
+						}
 					}
 				}
 			}

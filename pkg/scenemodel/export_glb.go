@@ -2654,7 +2654,7 @@ func lodLevelName(name string, k int) string {
 	return fmt.Sprintf("%s_LOD%d", name, k)
 }
 
-// lodLevelParts returns, for level > 0, a part for each part of d that draws something at that LOD level, holding the level's geometry, skin, morph targets and material (Part.LODMaterial), with no lightmap or LODs.
+// lodLevelParts returns, for level > 0, a part for each part of d that draws something at that LOD level, holding the level's geometry, skin, morph targets and material (Part.LODMaterial), with no lightmap or LODs, followed by the level's PartLOD.Extra parts.
 func lodLevelParts(d *Drawable, level int) []Part {
 	var out []Part
 	for i := range d.Parts {
@@ -2670,6 +2670,20 @@ func lodLevelParts(d *Drawable, level int) []Part {
 			lp.Material, lp.MaterialID, lp.materialKey, lp.materialName = *lv.Material, lv.MaterialID, lv.materialKey, lv.materialName
 		}
 		out = append(out, lp)
+	}
+	for i := range d.Parts {
+		p := &d.Parts[i]
+		if level >= len(p.LODs) {
+			continue
+		}
+		for x := range p.LODs[level].Extra {
+			if !p.LODs[level].Extra[x].ownMaterial() {
+				continue
+			}
+			lp := lodItemPart(p, level, x+1)
+			lp.LODs = nil
+			out = append(out, *lp)
+		}
 	}
 	return out
 }

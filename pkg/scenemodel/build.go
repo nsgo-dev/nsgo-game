@@ -5207,11 +5207,11 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 			syncedBounds = math3d.AABBEmpty()
 			for pi := range d.Parts {
 				syncedBounds = syncedBounds.Union(partBounds(pi))
-				for k := range d.Parts[pi].LODs {
-					if lv := &d.Parts[pi].LODs[k]; lv.drawLevels != nil {
+				d.Parts[pi].ownLODItems(func(_, _ int, lv *PartLOD) {
+					if lv.drawLevels != nil {
 						syncedBounds = syncedBounds.Union(lv.Mesh.Bounds().Transform(world))
 					}
-				}
+				})
 			}
 		}
 		for pi := range d.Parts {
@@ -5246,10 +5246,9 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 				Vertices:          uint32(len(p.Mesh.Positions)),
 				LODs:              p.lodLevels,
 			})
-			for k := 1; k < len(p.LODs); k++ {
-				lv := &p.LODs[k]
+			p.ownLODItems(func(_, _ int, lv *PartLOD) {
 				if lv.drawLevels == nil {
-					continue
+					return
 				}
 				dst = append(dst, render3d.DrawItem{
 					ID:                DrawItemID(di, pi),
@@ -5272,17 +5271,22 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 					Vertices:          lv.Vertices,
 					LODs:              lv.drawLevels,
 				})
-			}
+			})
 		}
 	}
 	return dst
 }
 
-// lodSynced reports whether the parts of d switch LOD level together because one of them is hidden at some level: a coarser level has fewer parts than d, or one of its levels draws with its own material as an item of its own (setPartLODLevels).
+// lodSynced reports whether the parts of d switch LOD level together because one of them is hidden at some level: a coarser level has fewer or more parts than d, or one of its levels draws with its own material as an item of its own (setPartLODLevels).
 func lodSynced(d *Drawable) bool {
 	for pi := range d.Parts {
 		for _, lv := range d.Parts[pi].lodLevels {
 			if lv.Hidden {
+				return true
+			}
+		}
+		for k := range d.Parts[pi].LODs {
+			if len(d.Parts[pi].LODs[k].Extra) > 0 {
 				return true
 			}
 		}
