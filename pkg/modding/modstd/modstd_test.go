@@ -1506,6 +1506,11 @@ func TestAdversarialNumericOverflowBoundsAndReversePermissions(t *testing.T) {
 	kinBody.Kinematic = true
 	kin := pw.AddBody(kinBody)
 
+	lockedBody := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 1, Z: 1}}), physics3d.Vec3{X: 0, Y: 2, Z: 10}, 1)
+	lockedBody.Tag = "locked"
+	lockedBody.AllowedDOFs = physics3d.LockLinearX | physics3d.LockAngularAll
+	locked := pw.AddBody(lockedBody)
+
 	fsys := modFS(map[string]string{
 		"adv/mod.yaml": `manifestVersion: 1
 id: mod.adv
@@ -1518,7 +1523,7 @@ capabilities: [ecs.read, ecs.write, scene3d.read, scene3d.write, camera3d.contro
 import * as s3d from "game/scene3d";
 import * as p3d from "game/physics3d";
 
-export function testSceneAndCam(liveRef: string, deadRef: string, sleeperID: number, lightID: number, kinID: number) {
+export function testSceneAndCam(liveRef: string, deadRef: string, sleeperID: number, lightID: number, kinID: number, lockedID: number) {
 	// 1. Optional trailing args omitted cleanly.
 	const qOmitted = ecs.query(["pos"]);
 	const spawnedDefault = s3d.spawn3d("bare_node");
@@ -1550,6 +1555,9 @@ export function testSceneAndCam(liveRef: string, deadRef: string, sleeperID: num
 	p3d.applyImpulseAtPoint(sleeperID, { x: 4, y: 0, z: 0 }, { x: 0, y: 3, z: 0 });
 	p3d.applyForceAtPoint(sleeperID, { x: 0, y: 20, z: 0 }, { x: 1, y: 2, z: 0 }, 0.5);
 	const sleeperAfter = p3d.getBody(sleeperID);
+	// Overflow on a locked axis is masked away, so these calls must succeed.
+	p3d.applyImpulse(lockedID, { x: 1e38, y: 1, z: 0 });
+	p3d.applyImpulseAtPoint(lockedID, { x: 0, y: 2, z: 0 }, { x: 3e38, y: 2, z: 10 });
 
 	// 6. ECS dead entity reads & writes.
 	const deadAlive = ecs.alive(deadRef);
@@ -1584,6 +1592,9 @@ export function testSceneAndCam(liveRef: string, deadRef: string, sleeperID: num
 	capture("worldOverflow", () => s3d.setWorldTransform("tiny_child", { position: { x: 1e38, y: 0, z: 0 } }));
 	capture("physImpulseOverflow", () => p3d.applyImpulse(lightID, { x: 1e38, y: 0, z: 0 }));
 	capture("physForceOverflow", () => p3d.applyForce(lightID, { x: 1e38, y: 0, z: 0 }, 1.0));
+	capture("physAngularOverflow", () => p3d.applyAngularImpulse(lightID, { x: 1e38, y: 0, z: 0 }));
+	capture("physTorqueOverflow", () => p3d.applyImpulseAtPoint(lightID, { x: 1e30, y: 0, z: 0 }, { x: 5, y: 1e30, z: 0 }));
+	capture("physForceTorqueOverflow", () => p3d.applyForceAtPoint(lightID, { x: 1e30, y: 0, z: 0 }, { x: 5, y: 1e30, z: 0 }, 1.0));
 	capture("physKinematicImpulse", () => p3d.applyImpulse(kinID, { x: 1, y: 0, z: 0 }));
 	capture("physKinematicForce", () => p3d.applyForce(kinID, { x: 1, y: 0, z: 0 }, 0.1));
 	capture("physExtremeRay", () => p3d.raycast({ x: -3e38, y: 0, z: 0 }, { x: 3e38, y: 0, z: 0 }));
@@ -1671,7 +1682,7 @@ export function checkReverseDenied() {
 
 	res, err := callMod(t, app, mgr, "mod.adv", "testSceneAndCam",
 		modstd.FormatEntity(liveE), modstd.FormatEntity(deadE),
-		sleeper.ID, light.ID, kin.ID)
+		sleeper.ID, light.ID, kin.ID, locked.ID)
 	if err != nil {
 		t.Fatalf("testSceneAndCam: %v", err)
 	}
@@ -1702,6 +1713,10 @@ export function checkReverseDenied() {
 	// Overflowing impulse/force on light body must have rolled back Vel/AngVel/Sleeping cleanly!
 	if light.Vel != (physics3d.Vec3{X: 1, Y: 2, Z: 3}) || light.AngVel != (physics3d.Vec3{}) || !light.Sleeping {
 		t.Fatalf("light body corrupted after overflow rollback: Vel=%v AngVel=%v Sleeping=%v", light.Vel, light.AngVel, light.Sleeping)
+	}
+	// Overflow confined to locked axes is not an error: only the free linear Y part applies.
+	if locked.Vel != (physics3d.Vec3{X: 0, Y: 3, Z: 0}) || locked.AngVel != (physics3d.Vec3{}) {
+		t.Fatalf("locked body Vel=%v AngVel=%v, want {0 3 0} and no spin", locked.Vel, locked.AngVel)
 	}
 	// Failed setWorldTransform on tinyChild must not poison Local!
 	if tinyChild.Local.Pos != (math3d.Vec3{X: 7, Y: 8, Z: 9}) {
