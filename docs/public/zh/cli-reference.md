@@ -331,7 +331,7 @@ go tool game render [flags] <scene.yaml>
 | `-renderer string` | `raster` | renderer: raster (software GPU) or pathtrace (experimental offline path tracer) |
 | `-seed uint` | `1` | path tracer random seed |
 | `-shading string` | `lit` | shading mode: lit, unlit, depth, normal or id |
-| `-size string` | `1280x720` | output size in pixels as WxH |
+| `-size string` | `1280x720` | output size in pixels as WxH (defaults to the scene's render.resolution, or 1280x720) |
 | `-spp int` | `64` | path tracer samples per pixel |
 | `-time string` |  | timeline position to render, in seconds or as a fraction such as 3/24 |
 | `-timeline string` |  | timeline cutscene file that poses the scene |
