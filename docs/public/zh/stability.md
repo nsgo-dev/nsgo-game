@@ -144,6 +144,7 @@ order: 204
 | `game/pkg/gameui` | 实验性 | [gameui](gameui.md) |
 | `game/pkg/gameui/gamewidget` | 实验性 | [gameui](gameui.md) |
 | `game/pkg/gltf` | 实验性 | [3D Models from Blender](3d-models-blender.md) |
+| `game/pkg/gltf/meshopt` | 实验性 | [3D Models from Blender](3d-models-blender.md) |
 | `game/pkg/hostbridge` | 实验性 | [shipping](shipping.md) |
 | `game/pkg/idle` | 实验性 | [idle](idle.md) |
 | `game/pkg/importsettings` | 实验性 | [Command Line](cli.md) |
