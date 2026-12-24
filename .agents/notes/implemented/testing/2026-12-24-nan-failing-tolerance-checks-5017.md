@@ -13,7 +13,7 @@ In the tests of `pkg/render3d` (with `lightbake`), `pkg/physics3d`, `pkg/fluid3d
 - `a > b` becomes `!(a <= b)` and `a >= b` becomes `!(a < b)`, wherever the comparison is reached from the condition through parentheses, `&&` and `||` only. A comparison under `!` already fails on NaN and is left alone.
 - `if v > acc { acc = v }` and `if v < acc { acc = v }` become `acc = max(acc, v)` and `acc = min(acc, v)`, since the builtins propagate NaN. Clamps against a constant (`if x > 1 { x = 1 }`), `else if` arms and the slab intersection in `intersectSegmentAABB`, a reference algorithm whose result depends on skipping NaN, keep their form.
 
-The rewrite was mechanical: a throwaway `go/packages` scan of the test files, with type information so only float operands count, emitted the edits. New tests in these packages follow the same form, and the tests in other packages are not yet converted.
+The rewrite was mechanical: a throwaway `go/packages` scan of the test files, with type information so only float operands count, emitted the edits. New tests follow the same form; #5034 converts the other packages and the lower bounds, and [a repocheck lint](2026-12-25-nan-blind-check-lint-5034.md) enforces it.
 
 ## Alternatives considered
 
@@ -32,5 +32,4 @@ They share the weakness, but many are premise checks (the scene moved at all, a 
 ## Consequences
 
 - A NaN or a NaN-producing accumulator in these packages fails the matching tolerance check instead of passing it; no tolerance or test intent changes.
-- Nothing enforces the form yet: a repocheck lint would have to type-check every test package to tell float from integer comparisons, and is left to a separate change. A future cleanup that "simplifies" `!(d <= tol)` back to `d > tol` reopens the hole.
-- About 4,200 such comparisons remain in other packages (scenemodel, editor, sceneformat, physics, particles and others) and about 2,900 lower-bound comparisons repository-wide.
+- `internal/repocheck`'s `TestFloatChecksFailOnNaN` type-checks every test package and fails on a check written without NaN handling; it exempts classifiers (an if whose body does more than fail, or whose else branch fails too), which #5043 and #5055 showed the mechanical rewrite should not have negated.

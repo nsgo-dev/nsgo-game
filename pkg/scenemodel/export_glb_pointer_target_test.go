@@ -189,10 +189,10 @@ func TestExportGLBPointerTargetsResolveSourceObjects(t *testing.T) {
 	if g, w := out.glow.Material.Emissive, src.glow.Material.Emissive; !g.ApproxEqual(w, 1e-6) || w.ApproxEqual(math3d.Vec3{X: 0.1}, 1e-6) {
 		t.Errorf("Glow emissive = %v, source %v", g, w)
 	}
-	if g, w := *out.lamp.Doc.Intensity, *src.lamp.Doc.Intensity; math.Abs(float64(g-w)) > 1e-6 || w == 2 {
+	if g, w := *out.lamp.Doc.Intensity, *src.lamp.Doc.Intensity; !(math.Abs(float64(g-w)) <= 1e-6) || w == 2 {
 		t.Errorf("Lamp intensity = %v, source %v", g, w)
 	}
-	if g, w := out.eye.Doc.EffectiveFOV(), src.eye.Doc.EffectiveFOV(); math.Abs(float64(g-w)) > 1e-4 || math.Abs(float64(w-math3d.RadToDeg(0.5))) < 1e-3 {
+	if g, w := out.eye.Doc.EffectiveFOV(), src.eye.Doc.EffectiveFOV(); !(math.Abs(float64(g-w)) <= 1e-4) || !(math.Abs(float64(w-math3d.RadToDeg(0.5))) >= 1e-3) {
 		t.Errorf("Eye fov = %v, source %v", g, w)
 	}
 	if pos := out.nodes["Socket"].Local.Pos; !pos.ApproxEqual(math3d.Vec3{Y: 1.5}, 1e-6) {

@@ -312,7 +312,8 @@ jobs:
           GAME_CHECK_ISSUE_LINKS: "1"
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          go tool nsgo test ./internal/repocheck
+          # TestFloatChecksFailOnNaN compiles every package of the workspace and reads no document, so it runs in the full lane only.
+          go tool nsgo test ./internal/repocheck -- -skip '^TestFloatChecksFailOnNaN$'
           go tool nsgo test ./internal/apiref -- -run '^(TestModuleReference)$'
           go tool nsgo test ./internal/gamecli -- -run '^(TestReference|TestTemplatesListedInDocs|TestTroubleshootingDocumentsGameErrors)$'
           go tool nsgo test ./pkg/editor -- -run '^(TestShortcutDocsMatchRegistry)$'

@@ -126,7 +126,7 @@ func TestInteractiveLoopRegionStreams(t *testing.T) {
 	quiet := heard[600]
 	var marks []int
 	for i := 601; i < len(heard); i++ {
-		if heard[i] > quiet*6 {
+		if !(heard[i] <= quiet*6) {
 			t.Fatalf("frame %d is %v against %v in the intro: the audio past the loop end plays", i, heard[i], quiet)
 		}
 		if heard[i-1] <= quiet*2.5 && heard[i] > quiet*2.5 {
