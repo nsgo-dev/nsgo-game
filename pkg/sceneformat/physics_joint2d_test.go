@@ -40,7 +40,7 @@ func assertPoint2DNear(t *testing.T, name string, got, want core.Point, tol floa
 	t.Helper()
 	dx := float32(got.X - want.X)
 	dy := float32(got.Y - want.Y)
-	if float32(math.Hypot(float64(dx), float64(dy))) > tol {
+	if !(float32(math.Hypot(float64(dx), float64(dy))) <= tol) {
 		t.Fatalf("%s = (%v, %v), want (%v, %v) (tol %v)", name, got.X, got.Y, want.X, want.Y, tol)
 	}
 }
@@ -414,10 +414,10 @@ layers:
 			ps.Step(dt)
 		}
 		dist := math.Hypot(float64(bob.X-100), float64(bob.Y))
-		if math.Abs(dist-60) > 1.5 {
+		if !(math.Abs(dist-60) <= 1.5) {
 			t.Fatalf("pendulum radius drifted: dist=%v, want ~60 (pos=%v,%v)", dist, bob.X, bob.Y)
 		}
-		if bob.Y <= 20 {
+		if !(bob.Y > 20) {
 			t.Fatalf("pendulum bob did not swing downward under gravity: pos=(%v,%v)", bob.X, bob.Y)
 		}
 
@@ -461,7 +461,7 @@ layers:
 			psM.Step(dt)
 		}
 		arm := psM.RigidBodies2D["arm"]
-		if arm.Angle < 0.65 || arm.Angle > 0.90 {
+		if !(arm.Angle >= 0.65) || !(arm.Angle <= 0.90) {
 			t.Fatalf("motorized limited arm angle = %v, want near upper limit 0.8", arm.Angle)
 		}
 	})
@@ -498,10 +498,10 @@ layers:
 		}
 		w := ps.RigidBodies2D["weight"]
 		dist := math.Hypot(float64(w.X), float64(w.Y))
-		if math.Abs(dist-50) > 1.5 {
+		if !(math.Abs(dist-50) <= 1.5) {
 			t.Fatalf("distance joint drifted: dist=%v, want ~50", dist)
 		}
-		if w.Y <= 15 {
+		if !(w.Y > 15) {
 			t.Fatalf("weight did not swing downward: Y=%v", w.Y)
 		}
 	})
@@ -538,14 +538,14 @@ layers:
 		for range 5 {
 			ps.Step(dt)
 		}
-		if ball.Y >= 20 {
+		if !(ball.Y < 20) {
 			t.Fatalf("ball should rise freely while rope is slack: Y=%v", ball.Y)
 		}
 		// Next 90 steps: falls under gravity and is caught at maxLength = 40.
 		for range 90 {
 			ps.Step(dt)
 		}
-		if ball.Y > 42 {
+		if !(ball.Y <= 42) {
 			t.Fatalf("rope did not hold ball at maxLength=40: Y=%v", ball.Y)
 		}
 	})
@@ -578,7 +578,7 @@ layers:
 			ps.Step(dt)
 		}
 		m := ps.RigidBodies2D["mass"]
-		if math.Abs(float64(m.X-30)) > 2.0 {
+		if !(math.Abs(float64(m.X-30)) <= 2.0) {
 			t.Fatalf("spring mass did not settle near rest length 30: X=%v", m.X)
 		}
 	})
@@ -628,10 +628,10 @@ layers:
 			ps.Step(dt)
 		}
 		c := ps.RigidBodies2D["carriage"]
-		if math.Abs(float64(c.Y)) > 1.5 {
+		if !(math.Abs(float64(c.Y)) <= 1.5) {
 			t.Fatalf("prismatic carriage drifted off horizontal axis: Y=%v", c.Y)
 		}
-		if c.X < 37 || c.X > 42 {
+		if !(c.X >= 37) || !(c.X <= 42) {
 			t.Fatalf("prismatic carriage X = %v, want clamped at upper limit 40", c.X)
 		}
 	})
@@ -669,7 +669,7 @@ layers:
 			ps.Step(dt)
 		}
 		beam := ps.RigidBodies2D["beam"]
-		if math.Abs(float64(beam.Y)) > 2.0 || math.Abs(float64(beam.Angle)) > 0.1 {
+		if !(math.Abs(float64(beam.Y)) <= 2.0) || !(math.Abs(float64(beam.Angle)) <= 0.1) {
 			t.Fatalf("rigid weld allowed beam sag: pos=(%v,%v) angle=%v", beam.X, beam.Y, beam.Angle)
 		}
 	})
@@ -721,13 +721,13 @@ layers:
 			ps.Step(dt)
 		}
 		wheel := ps.RigidBodies2D["wheel"]
-		if math.Abs(float64(wheel.X)) > 1.0 {
+		if !(math.Abs(float64(wheel.X)) <= 1.0) {
 			t.Fatalf("wheel drifted off vertical suspension axis: X=%v", wheel.X)
 		}
-		if wheel.Y > 28 || wheel.Y < 14 {
+		if !(wheel.Y <= 28) || !(wheel.Y >= 14) {
 			t.Fatalf("wheel Y = %v outside suspension range [14, 28]", wheel.Y)
 		}
-		if wheel.AngularVel < 5.0 {
+		if !(wheel.AngularVel >= 5.0) {
 			t.Fatalf("wheel motor did not spin wheel: AngularVel=%v", wheel.AngularVel)
 		}
 	})
@@ -798,7 +798,7 @@ layers:
 		for range 20 {
 			ps.Step(dt)
 		}
-		if ps.RigidBodies2D["heavy"].Y <= yAfterBreak+20 {
+		if !(ps.RigidBodies2D["heavy"].Y > yAfterBreak+20) {
 			t.Fatalf("body did not fall freely after joint broke: before=%v after=%v", yAfterBreak, ps.RigidBodies2D["heavy"].Y)
 		}
 	})
@@ -1155,7 +1155,7 @@ layers:
 		ps.Step(time.Second / 60)
 	}
 	bob := ps.RigidBodies2D["p1/bob"]
-	if dist := math.Hypot(float64(bob.X-100), float64(bob.Y-20)); math.Abs(dist-40) > 1.5 {
+	if dist := math.Hypot(float64(bob.X-100), float64(bob.Y-20)); !(math.Abs(dist-40) <= 1.5) {
 		t.Fatalf("instanced pendulum drifted: dist=%v, want ~40", dist)
 	}
 }
@@ -1274,7 +1274,7 @@ layers:
 		ps.Step(time.Second / 60)
 	}
 	b := ps.RigidBodies2D["bodyB"]
-	if dist := math.Hypot(float64(b.X-20), float64(b.Y)); math.Abs(dist-20) > 1.5 {
+	if dist := math.Hypot(float64(b.X-20), float64(b.Y)); !(math.Abs(dist-20) <= 1.5) {
 		t.Fatalf("loaded revolute joint drifted: dist=%v, want ~20", dist)
 	}
 }
@@ -1371,7 +1371,7 @@ func TestInstancePool2DPhysicsFieldsAreaAndJoint2D(t *testing.T) {
 			t.Fatalf("pooled trigger2d AreaSettings mismatch: %+v", tr.Area)
 		}
 		// Local (10, 5) rotated +pi/2 around (100, 200) -> (100 - 5, 200 + 10) = (95, 210).
-		if math.Abs(float64(tr.Area.GravityPointX-95)) > 1e-3 || math.Abs(float64(tr.Area.GravityPointY-210)) > 1e-3 {
+		if !(math.Abs(float64(tr.Area.GravityPointX-95)) <= 1e-3) || !(math.Abs(float64(tr.Area.GravityPointY-210)) <= 1e-3) {
 			t.Fatalf("Spawn 1 rotated GravityPoint = (%v, %v), want (95, 210)", tr.Area.GravityPointX, tr.Area.GravityPointY)
 		}
 
@@ -1385,10 +1385,10 @@ func TestInstancePool2DPhysicsFieldsAreaAndJoint2D(t *testing.T) {
 		}
 		tr2 := ps.Triggers2D[inst2.Prefix+"/well"]
 		// Local (10, 5) rotated +pi/2 around (300, 400) -> (295, 410), UnitDistance = 50.
-		if math.Abs(float64(tr2.Area.GravityPointX-295)) > 1e-3 || math.Abs(float64(tr2.Area.GravityPointY-410)) > 1e-3 {
+		if !(math.Abs(float64(tr2.Area.GravityPointX-295)) <= 1e-3) || !(math.Abs(float64(tr2.Area.GravityPointY-410)) <= 1e-3) {
 			t.Fatalf("Spawn 2 GravityPoint = (%v, %v), want (295, 410)", tr2.Area.GravityPointX, tr2.Area.GravityPointY)
 		}
-		if math.Abs(float64(tr2.Area.GravityUnitDistance-50)) > 1e-3 {
+		if !(math.Abs(float64(tr2.Area.GravityUnitDistance-50)) <= 1e-3) {
 			t.Fatalf("Spawn 2 GravityUnitDistance = %v, want 50", tr2.Area.GravityUnitDistance)
 		}
 		if !pool.Free(inst2) {

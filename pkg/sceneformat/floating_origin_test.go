@@ -579,7 +579,7 @@ func TestStreamerFloatingOriginNonIntegerDriftDataLayersLights2DAndSpaceScreen(t
 		t.Fatalf("expected vertices on shifted wall_a occluder")
 	}
 	for _, v := range occ0.Vertices {
-		if v.X < 10 || v.X > 30 || v.Y < 10 || v.Y > 40 {
+		if !(v.X >= 10) || !(v.X <= 30) || !(v.Y >= 10) || !(v.Y <= 40) {
 			t.Fatalf("shifted wall_a occluder vertex out of rebased range: %+v", v)
 		}
 	}
@@ -599,7 +599,7 @@ func TestStreamerFloatingOriginNonIntegerDriftDataLayersLights2DAndSpaceScreen(t
 	}
 	occ1 := stLit.Scene().Lights2D.Occluders[len(stLit.Scene().Lights2D.Occluders)-1]
 	for _, v := range occ1.Vertices {
-		if v.X < 310 || v.X > 330 || v.Y < 15 || v.Y > 45 {
+		if !(v.X >= 310) || !(v.X <= 330) || !(v.Y >= 15) || !(v.Y <= 45) {
 			t.Fatalf("newly committed wall_b occluder vertex out of rebased range: %+v", v)
 		}
 	}

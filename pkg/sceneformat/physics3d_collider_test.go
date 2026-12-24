@@ -371,11 +371,11 @@ func TestBuildPhysics3DBoxAndCylinderOffsetAndRotation(t *testing.T) {
 		ps.Step(time.Second / 60)
 	}
 	// ball_box must rest on top of rotated_box (top face Y=0.5, radius=0.4 => center Y ~0.9).
-	if y := built.Object("ball_box").Doc.Y; y < 0.7 || y > 1.2 {
+	if y := built.Object("ball_box").Doc.Y; !(y >= 0.7) || !(y <= 1.2) {
 		t.Fatalf("ball_box Y = %v, expected resting on rotated/offset box (~0.9)", y)
 	}
 	// ball_cyl must rest on top of pillar (top face Y=2.0, radius=0.4 => center Y ~2.4).
-	if y := built.Object("ball_cyl").Doc.Y; y < 2.2 || y > 2.7 {
+	if y := built.Object("ball_cyl").Doc.Y; !(y >= 2.2) || !(y <= 2.7) {
 		t.Fatalf("ball_cyl Y = %v, expected resting on cylinder top (~2.4)", y)
 	}
 }
@@ -474,14 +474,14 @@ layers:
 		ps.Step(time.Second / 60)
 	}
 	// Crate top is at Y=1.0, ball radius=0.4 => center ~1.4.
-	if y := built.Object("ball_convex").Doc.Y; y < 1.2 || y > 1.7 {
+	if y := built.Object("ball_convex").Doc.Y; !(y >= 1.2) || !(y <= 1.7) {
 		t.Fatalf("ball_convex Y = %v, expected resting on convex hull (~1.4)", y)
 	}
-	if y := built.Object("ball_trimesh").Doc.Y; y < 1.2 || y > 1.7 {
+	if y := built.Object("ball_trimesh").Doc.Y; !(y >= 1.2) || !(y <= 1.7) {
 		t.Fatalf("ball_trimesh Y = %v, expected resting on trimesh (~1.4)", y)
 	}
 	// Terrain height is ~2.008, ball radius=0.4 => center ~2.41.
-	if y := built.Object("ball_terrain").Doc.Y; y < 2.2 || y > 2.7 {
+	if y := built.Object("ball_terrain").Doc.Y; !(y >= 2.2) || !(y <= 2.7) {
 		t.Fatalf("ball_terrain Y = %v, expected resting on heightfield (~2.41)", y)
 	}
 
@@ -831,7 +831,7 @@ layers:
 	for range 90 {
 		ps.Step(time.Second / 60)
 	}
-	if y := built.Object("probe_ball").Doc.Y; y < 0.65 || y > 0.90 {
+	if y := built.Object("probe_ball").Doc.Y; !(y >= 0.65) || !(y <= 0.90) {
 		t.Fatalf("probe_ball Y = %v, want ~0.75 inside L-bracket cavity", y)
 	}
 

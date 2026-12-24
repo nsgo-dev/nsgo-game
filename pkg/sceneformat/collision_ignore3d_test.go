@@ -120,7 +120,7 @@ func TestCollisionIgnore3DPairPassesThroughWhileCollidingWithThirdBody(t *testin
 		if len(ignoredBodyPairs(ps.World3D)) != 0 {
 			t.Fatalf("ignored pairs = %v, want none", ignoredBodyPairs(ps.World3D))
 		}
-		if gap := ps.Bodies3D["thigh_r"].Pos.X - ps.Bodies3D["thigh_l"].Pos.X; gap < 0.9 {
+		if gap := ps.Bodies3D["thigh_r"].Pos.X - ps.Bodies3D["thigh_l"].Pos.X; !(gap >= 0.9) {
 			t.Fatalf("thighs still overlap without collisionIgnore3d: X gap = %v, want >= 0.9", gap)
 		}
 	})

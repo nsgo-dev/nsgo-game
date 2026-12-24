@@ -195,7 +195,7 @@ func TestExtractPath2DLocalAndWorld(t *testing.T) {
 	if err != nil || !ok || local == nil {
 		t.Fatalf("ExtractPath2D = (%v, %v, %v)", local, ok, err)
 	}
-	if math.Abs(float64(local.Length())-100) > 1e-3 {
+	if !(math.Abs(float64(local.Length())-100) <= 1e-3) {
 		t.Fatalf("local Length() = %g, want 100", local.Length())
 	}
 
@@ -205,15 +205,15 @@ func TestExtractPath2DLocalAndWorld(t *testing.T) {
 	if err != nil || !ok || worldPath == nil {
 		t.Fatalf("ExtractPath2DWorld = (%v, %v, %v)", worldPath, ok, err)
 	}
-	if math.Abs(float64(worldPath.Length())-200) > 1e-2 {
+	if !(math.Abs(float64(worldPath.Length())-200) <= 1e-2) {
 		t.Fatalf("world Length() = %g, want 200", worldPath.Length())
 	}
 	p0 := worldPath.Point(0)
 	p1 := worldPath.Point(1)
-	if math.Hypot(float64(p0.X-50), float64(p0.Y-20)) > 1e-3 {
+	if !(math.Hypot(float64(p0.X-50), float64(p0.Y-20)) <= 1e-3) {
 		t.Fatalf("world start = %+v, want (50, 20)", p0)
 	}
-	if math.Hypot(float64(p1.X-50), float64(p1.Y-220)) > 1e-2 {
+	if !(math.Hypot(float64(p1.X-50), float64(p1.Y-220)) <= 1e-2) {
 		t.Fatalf("world end = %+v, want (50, 220)", p1)
 	}
 }
@@ -344,10 +344,10 @@ func TestBuiltScenePathFollow2DUpdateAndDeterminism(t *testing.T) {
 
 	// Frame 0: loop_mover started at startProgress=0.25 (dist=50 -> local (50, 0) + HOffset(0, 10) = (50, 10); world = (250, 110)).
 	loopObj := built.Object("loop_mover")
-	if math.Hypot(float64(loopObj.Doc.X-50), float64(loopObj.Doc.Y-10)) > 1e-2 {
+	if !(math.Hypot(float64(loopObj.Doc.X-50), float64(loopObj.Doc.Y-10)) <= 1e-2) {
 		t.Fatalf("frame 0 loop_mover local = (%g, %g), want (50, 10)", loopObj.Doc.X, loopObj.Doc.Y)
 	}
-	if math.Hypot(float64(loopObj.Sprite.X-250), float64(loopObj.Sprite.Y-110)) > 1e-2 {
+	if !(math.Hypot(float64(loopObj.Sprite.X-250), float64(loopObj.Sprite.Y-110)) <= 1e-2) {
 		t.Fatalf("frame 0 loop_mover sprite world = (%g, %g), want (250, 110)", loopObj.Sprite.X, loopObj.Sprite.Y)
 	}
 
@@ -357,21 +357,21 @@ func TestBuiltScenePathFollow2DUpdateAndDeterminism(t *testing.T) {
 	// - pingpong_mover advances 200 -> reaches end (100, 100).
 	built.Update(time.Second)
 
-	if math.Hypot(float64(loopObj.Doc.X-90), float64(loopObj.Doc.Y-50)) > 1e-2 {
+	if !(math.Hypot(float64(loopObj.Doc.X-90), float64(loopObj.Doc.Y-50)) <= 1e-2) {
 		t.Fatalf("t=1s loop_mover local = (%g, %g), want (90, 50)", loopObj.Doc.X, loopObj.Doc.Y)
 	}
-	if math.Abs(float64(loopObj.Doc.Rotation)-math.Pi/2) > 1e-2 {
+	if !(math.Abs(float64(loopObj.Doc.Rotation)-math.Pi/2) <= 1e-2) {
 		t.Fatalf("t=1s loop_mover rot = %g, want pi/2", loopObj.Doc.Rotation)
 	}
-	if math.Hypot(float64(loopObj.Sprite.X-290), float64(loopObj.Sprite.Y-150)) > 1e-2 {
+	if !(math.Hypot(float64(loopObj.Sprite.X-290), float64(loopObj.Sprite.Y-150)) <= 1e-2) {
 		t.Fatalf("t=1s loop_mover sprite world = (%g, %g), want (290, 150)", loopObj.Sprite.X, loopObj.Sprite.Y)
 	}
 
 	onceObj := built.Object("once_mover")
-	if math.Hypot(float64(onceObj.Doc.X-100), float64(onceObj.Doc.Y-100)) > 1e-2 {
+	if !(math.Hypot(float64(onceObj.Doc.X-100), float64(onceObj.Doc.Y-100)) <= 1e-2) {
 		t.Fatalf("t=1s once_mover local = (%g, %g), want (100, 100)", onceObj.Doc.X, onceObj.Doc.Y)
 	}
-	if math.Abs(float64(onceObj.Doc.Rotation)-0.75) > 1e-4 {
+	if !(math.Abs(float64(onceObj.Doc.Rotation)-0.75) <= 1e-4) {
 		t.Fatalf("t=1s once_mover rotation changed to %g, want preserved 0.75", onceObj.Doc.Rotation)
 	}
 	if completedCount != 1 {
@@ -383,17 +383,17 @@ func TestBuiltScenePathFollow2DUpdateAndDeterminism(t *testing.T) {
 	// - once_mover stays at end, completed does not fire again.
 	// - pingpong_mover bounces back 150 from end -> dist 50 -> local (50, 0), facing backward (angle +-pi).
 	built.Update(750 * time.Millisecond)
-	if math.Hypot(float64(loopObj.Doc.X-25), float64(loopObj.Doc.Y-10)) > 1e-2 {
+	if !(math.Hypot(float64(loopObj.Doc.X-25), float64(loopObj.Doc.Y-10)) <= 1e-2) {
 		t.Fatalf("t=1.75s loop_mover wrapped local = (%g, %g), want (25, 10)", loopObj.Doc.X, loopObj.Doc.Y)
 	}
 	if completedCount != 1 {
 		t.Fatalf("completedCount after second update = %d, want 1", completedCount)
 	}
 	ppObj := built.Object("pingpong_mover")
-	if math.Hypot(float64(ppObj.Doc.X-50), float64(ppObj.Doc.Y)) > 1e-2 {
+	if !(math.Hypot(float64(ppObj.Doc.X-50), float64(ppObj.Doc.Y)) <= 1e-2) {
 		t.Fatalf("t=1.75s pingpong_mover local = (%g, %g), want (50, 0)", ppObj.Doc.X, ppObj.Doc.Y)
 	}
-	if math.Abs(math.Abs(float64(ppObj.Doc.Rotation))-math.Pi) > 1e-2 {
+	if !(math.Abs(math.Abs(float64(ppObj.Doc.Rotation))-math.Pi) <= 1e-2) {
 		t.Fatalf("t=1.75s pingpong_mover rot = %g, want +-pi", ppObj.Doc.Rotation)
 	}
 
@@ -504,7 +504,7 @@ func TestBuiltScenePathFollow2DCompletedPoseFreeAndZeroAllocSync(t *testing.T) {
 	if seenCount != 1 {
 		t.Fatalf("completed count = %d, want 1", seenCount)
 	}
-	if math.Hypot(float64(seenX-120), float64(seenY)) > 1e-2 {
+	if !(math.Hypot(float64(seenX-120), float64(seenY)) <= 1e-2) {
 		t.Fatalf("completed handler saw stale pose (%g, %g), want (120, 0)", seenX, seenY)
 	}
 

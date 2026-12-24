@@ -133,11 +133,11 @@ func TestPathAgent3DFollowsClosedPath3DOnBakedNavMesh(t *testing.T) {
 		t.Fatalf("waypoints = %v, want %v", run.waypoints, want)
 	}
 	for i, p := range run.positions {
-		if c := corners[run.waypoints[i]]; horizDist(p, c) > 0.5 || math.Abs(float64(p.Y)) > 0.3 {
+		if c := corners[run.waypoints[i]]; !(horizDist(p, c) <= 0.5) || !(math.Abs(float64(p.Y)) <= 0.3) {
 			t.Fatalf("waypoint %d reached at %v, want near %v on the floor", i, p, c)
 		}
 	}
-	if end := guardPos(run.built); horizDist(end, start) > 0.5 {
+	if end := guardPos(run.built); !(horizDist(end, start) <= 0.5) {
 		t.Fatalf("guard ended at %v, want back at its start %v", end, start)
 	}
 	if !sawEastYaw {
@@ -158,7 +158,7 @@ func TestPathAgent3DFollowsClosedPath3DOnBakedNavMesh(t *testing.T) {
 			break
 		}
 	}
-	if len(run.arrived) != 1 || run.arrived[0].TargetX != 2 || run.arrived[0].TargetZ != 3 || horizDist(guardPos(run.built), math3d.Vec3{X: 2, Z: 3}) > 0.5 {
+	if len(run.arrived) != 1 || run.arrived[0].TargetX != 2 || run.arrived[0].TargetZ != 3 || !(horizDist(guardPos(run.built), math3d.Vec3{X: 2, Z: 3}) <= 0.5) {
 		t.Fatalf("arrived events %+v at %v, want one at (2, 0, 3)", run.arrived, guardPos(run.built))
 	}
 }
@@ -183,7 +183,7 @@ func TestPathAgent3DLoopRepeatsRouteAndSnapshotResumes(t *testing.T) {
 	for range 60 * 3 {
 		step(run)
 	}
-	if st, _ := run.built.PathAgentState("guard"); horizDist(guardPos(run.built), start) < 1 || horizDist(guardPos(run.built), math3d.Vec3{X: st.TargetX, Z: st.TargetZ}) > 8 {
+	if st, _ := run.built.PathAgentState("guard"); !(horizDist(guardPos(run.built), start) >= 1) || !(horizDist(guardPos(run.built), math3d.Vec3{X: st.TargetX, Z: st.TargetZ}) <= 8) {
 		t.Fatalf("guard at %v after 3 s of patrol and physics steps, want it carried along the route from %v", guardPos(run.built), start)
 	}
 	snap := run.built.Snapshot()
@@ -198,7 +198,7 @@ func TestPathAgent3DLoopRepeatsRouteAndSnapshotResumes(t *testing.T) {
 	if err := resumed.built.Restore(snap); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := guardPos(resumed.built), guardPos(run.built); horizDist(got, want) > 1e-5 {
+	if got, want := guardPos(resumed.built), guardPos(run.built); !(horizDist(got, want) <= 1e-5) {
 		t.Fatalf("restored guard at %v, want %v", got, want)
 	}
 
@@ -217,7 +217,7 @@ func TestPathAgent3DLoopRepeatsRouteAndSnapshotResumes(t *testing.T) {
 			t.Fatalf("waypoints = %v, want 0, 1, 2, 3 repeating", run.waypoints)
 		}
 	}
-	if got, want := guardPos(resumed.built), guardPos(run.built); horizDist(got, want) > 1e-3 {
+	if got, want := guardPos(resumed.built), guardPos(run.built); !(horizDist(got, want) <= 1e-3) {
 		t.Fatalf("resumed guard at %v, original at %v, want the same", got, want)
 	}
 	if len(resumed.waypoints) == 0 || resumed.waypoints[len(resumed.waypoints)-1] != run.waypoints[len(run.waypoints)-1] {
@@ -301,7 +301,7 @@ func TestPathAgent3DWalksOnFromWhereGameCodeMovesIt(t *testing.T) {
 	bo.Doc.X, bo.Doc.Y, bo.Doc.PosZ = teleport.X, teleport.Y, teleport.Z
 	bo.Sync()
 	run.built.Step(dt)
-	if got := guardPos(run.built); horizDist(got, teleport) > 0.2 {
+	if got := guardPos(run.built); !(horizDist(got, teleport) <= 0.2) {
 		t.Fatalf("guard at %v one step after the teleport, want near %v", got, teleport)
 	}
 	for range 60 * 10 {
@@ -310,7 +310,7 @@ func TestPathAgent3DWalksOnFromWhereGameCodeMovesIt(t *testing.T) {
 			break
 		}
 	}
-	if len(run.arrived) != 1 || horizDist(guardPos(run.built), math3d.Vec3{X: 4, Z: -4}) > 0.5 {
+	if len(run.arrived) != 1 || !(horizDist(guardPos(run.built), math3d.Vec3{X: 4, Z: -4}) <= 0.5) {
 		t.Fatalf("arrived events %+v at %v, want one at (4, 0, -4)", run.arrived, guardPos(run.built))
 	}
 }

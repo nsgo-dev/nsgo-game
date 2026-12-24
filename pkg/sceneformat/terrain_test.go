@@ -235,7 +235,7 @@ layers:
 	}
 	ball := ps.Bodies3D["ball"]
 	// Height is ~2.5, radius is 0.5 -> resting center Y ~3.0.
-	if math.Abs(float64(ball.Pos.Y-3.0)) > 0.15 {
+	if !(math.Abs(float64(ball.Pos.Y-3.0)) <= 0.15) {
 		t.Fatalf("ball resting Y = %.3f, want ~3.0 (terrain height 2.5 + radius 0.5)", ball.Pos.Y)
 	}
 
@@ -338,7 +338,7 @@ func TestHeightfieldColliderPreservesHolesAndDiagonal(t *testing.T) {
 	// Steep saddle parity check between visual Heightmap and built physics HeightfieldCollider.
 	vy, vok := hm.HeightAt(3.0, 3.0)
 	py, pok := hf.HeightAt(3.0, 3.0)
-	if !vok || !pok || math.Abs(float64(vy-py)) > 1e-4 {
+	if !vok || !pok || !(math.Abs(float64(vy-py)) <= 1e-4) {
 		t.Fatalf("saddle HeightAt(3,3) mismatch: visual=(%v,%v) physics=(%v,%v)", vy, vok, py, pok)
 	}
 	if _, ok := hf.HeightAt(8.0, 8.0); ok {
@@ -348,10 +348,10 @@ func TestHeightfieldColliderPreservesHolesAndDiagonal(t *testing.T) {
 	for range 120 {
 		ps.Step(time.Second / 60)
 	}
-	if y := ps.Bodies3D["ball_hole"].Pos.Y; y > 0 {
+	if y := ps.Bodies3D["ball_hole"].Pos.Y; !(y <= 0) {
 		t.Fatalf("ball over carved hole did not fall through: Y=%v", y)
 	}
-	if y := ps.Bodies3D["ball_solid"].Pos.Y; y < 2.0 {
+	if y := ps.Bodies3D["ball_solid"].Pos.Y; !(y >= 2.0) {
 		t.Fatalf("ball over solid saddle fell through: Y=%v", y)
 	}
 }

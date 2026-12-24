@@ -530,7 +530,7 @@ layers:
 		if bo == nil {
 			t.Fatalf("missing %s", id)
 		}
-		if math.Abs(float64(bo.World.Tx-w.x)) > 1e-3 || math.Abs(float64(bo.World.Ty-w.y)) > 1e-3 {
+		if !(math.Abs(float64(bo.World.Tx-w.x)) <= 1e-3) || !(math.Abs(float64(bo.World.Ty-w.y)) <= 1e-3) {
 			t.Errorf("%s world = (%v, %v), want (%v, %v)", id, bo.World.Tx, bo.World.Ty, w.x, w.y)
 		}
 	}
@@ -762,17 +762,17 @@ layers:
 	if root1 == nil || flame1 == nil {
 		t.Fatalf("missing props/1_0 or flame")
 	}
-	if math.Abs(float64(root1.World.Tx-30)) > 1e-3 || math.Abs(float64(root1.World.Ty-11)) > 1e-3 {
+	if !(math.Abs(float64(root1.World.Tx-30)) <= 1e-3) || !(math.Abs(float64(root1.World.Ty-11)) <= 1e-3) {
 		t.Fatalf("props/1_0 pos = (%v, %v), want (30, 11)", root1.World.Tx, root1.World.Ty)
 	}
-	if math.Abs(float64(flame1.World.Tx-28)) > 1e-3 || math.Abs(float64(flame1.World.Ty-7)) > 1e-3 {
+	if !(math.Abs(float64(flame1.World.Tx-28)) <= 1e-3) || !(math.Abs(float64(flame1.World.Ty-7)) <= 1e-3) {
 		t.Fatalf("props/1_0/flame flipped pos = (%v, %v), want (28, 7)", flame1.World.Tx, flame1.World.Ty)
 	}
 	// Lights2D for flipped alt=1 torch at (1,0) must also be built at the flipped world position (28, 7).
 	if len(built.Lights2D.Lights) < 2 {
 		t.Fatalf("Lights2D count = %d, want >= 2", len(built.Lights2D.Lights))
 	}
-	if math.Abs(float64(built.Lights2D.Lights[1].X-28)) > 1e-3 || math.Abs(float64(built.Lights2D.Lights[1].Y-7)) > 1e-3 {
+	if !(math.Abs(float64(built.Lights2D.Lights[1].X-28)) <= 1e-3) || !(math.Abs(float64(built.Lights2D.Lights[1].Y-7)) <= 1e-3) {
 		t.Fatalf("flipped torch Lights2D[1] pos = (%v, %v), want (28, 7)", built.Lights2D.Lights[1].X, built.Lights2D.Lights[1].Y)
 	}
 	if flame1.WorldModulate != core.Color(0x4080c0ff) || flame1.Sprite.Tint != core.Color(0x4080c0ff) {
@@ -784,14 +784,14 @@ layers:
 
 	// Cell (2,0): bottomCenter align (32+8=40, 16) + offset (1,-2) => root at (41, 14), box at (43, 8).
 	box2 := built.Object("props/2_0/box")
-	if box2 == nil || math.Abs(float64(box2.World.Tx-43)) > 1e-3 || math.Abs(float64(box2.World.Ty-8)) > 1e-3 {
+	if box2 == nil || !(math.Abs(float64(box2.World.Tx-43)) <= 1e-3) || !(math.Abs(float64(box2.World.Ty-8)) <= 1e-3) {
 		t.Fatalf("props/2_0/box = %+v, want pos (43, 8)", box2)
 	}
 
 	// Cell (3,0): 1h => bottomCenter align flipped horizontally: root stays at (48+8+1=57, 16-2=14) with sx=-1,
 	// so box local (2,-6) maps to (57-2, 14-6) = (55, 8).
 	box3 := built.Object("props/3_0/box")
-	if box3 == nil || math.Abs(float64(box3.World.Tx-55)) > 1e-3 || math.Abs(float64(box3.World.Ty-8)) > 1e-3 {
+	if box3 == nil || !(math.Abs(float64(box3.World.Tx-55)) <= 1e-3) || !(math.Abs(float64(box3.World.Ty-8)) <= 1e-3) {
 		t.Fatalf("props/3_0/box flipped = %+v, want pos (55, 8)", box3)
 	}
 

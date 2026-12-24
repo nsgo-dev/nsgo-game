@@ -327,10 +327,10 @@ func TestBody2DDynamicSpriteRestsOnPegInsideNotch(t *testing.T) {
 	}
 	// Only the L's exact outline rests level, its bar on the peg's top at y 170 and its leg on the floor at y 200; its hull's slanted edge across the notch would land on the peg's corner and tip it.
 	b := l.WorldShape().Bounds()
-	if math.Abs(float64(b.Y)-160) > 0.5 || math.Abs(float64(b.Y+b.H)-200) > 0.5 || math.Abs(float64(l.Angle)) > 0.01 {
+	if !(math.Abs(float64(b.Y)-160) <= 0.5) || !(math.Abs(float64(b.Y+b.H)-200) <= 0.5) || !(math.Abs(float64(l.Angle)) <= 0.01) {
 		t.Fatalf("L bounds %+v angle %v, want resting level between y 160 and 200", b, l.Angle)
 	}
-	if b.X > peg.X || b.X+50 < peg.X+peg.W {
+	if !(b.X <= peg.X) || !(b.X+50 >= peg.X+peg.W) {
 		t.Fatalf("L bounds %+v do not hold the peg %+v inside the notch", b, peg)
 	}
 }

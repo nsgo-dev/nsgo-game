@@ -376,7 +376,7 @@ func TestLimitsBuild2DAnd3D(t *testing.T) {
 	wantRot := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 0.4).
 		Mul(math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.8)).
 		Mul(math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, -0.5))
-	if math.Abs(float64(n.Local.Rot.Dot(wantRot))) < 0.9999 {
+	if !(math.Abs(float64(n.Local.Rot.Dot(wantRot))) >= 0.9999) {
 		t.Fatalf("3D node Rot = %v, want %v", n.Local.Rot, wantRot)
 	}
 }

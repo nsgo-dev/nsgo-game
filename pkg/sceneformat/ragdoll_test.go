@@ -495,7 +495,7 @@ layers:
 	// Check lengths: hips->spine=0.35, spine->head=0.4, head(leaf)=0.25, thigh_l->shin_l=0.45, shin_l override=0.4.
 	wantLengths := []float32{0.35, 0.4, 0.25, 0.45, 0.4}
 	for i, wl := range wantLengths {
-		if math.Abs(float64(skel.Joints[i].Length-wl)) > 1e-4 {
+		if !(math.Abs(float64(skel.Joints[i].Length-wl)) <= 1e-4) {
 			t.Fatalf("joint[%d] (%s) length = %v, want %v", i, wantOrder[i], skel.Joints[i].Length, wl)
 		}
 	}
@@ -504,10 +504,10 @@ layers:
 	for _, j := range skel.Joints {
 		totalMass += j.Mass
 	}
-	if math.Abs(float64(totalMass-60)) > 1e-3 {
+	if !(math.Abs(float64(totalMass-60)) <= 1e-3) {
 		t.Fatalf("total mass = %v, want 60", totalMass)
 	}
-	if math.Abs(float64(skel.Joints[2].Mass-6)) > 1e-4 {
+	if !(math.Abs(float64(skel.Joints[2].Mass-6)) <= 1e-4) {
 		t.Fatalf("head mass = %v, want 6", skel.Joints[2].Mass)
 	}
 	// Check head explicit swingLimit=0 override vs spine inherited 0.8.
@@ -587,9 +587,9 @@ layers:
 	}
 	// Box 1x1x1 scaled by (10, 0.2, 10) => HalfExtents (5, 0.1, 5).
 	wantHalf := physics3d.Vec3{X: 5, Y: 0.1, Z: 5}
-	if math.Abs(float64(floor.Shape.Box.HalfExtents.X-wantHalf.X)) > 1e-4 ||
-		math.Abs(float64(floor.Shape.Box.HalfExtents.Y-wantHalf.Y)) > 1e-4 ||
-		math.Abs(float64(floor.Shape.Box.HalfExtents.Z-wantHalf.Z)) > 1e-4 {
+	if !(math.Abs(float64(floor.Shape.Box.HalfExtents.X-wantHalf.X)) <= 1e-4) ||
+		!(math.Abs(float64(floor.Shape.Box.HalfExtents.Y-wantHalf.Y)) <= 1e-4) ||
+		!(math.Abs(float64(floor.Shape.Box.HalfExtents.Z-wantHalf.Z)) <= 1e-4) {
 		t.Fatalf("floor half extents = %v, want %v", floor.Shape.Box.HalfExtents, wantHalf)
 	}
 	_ = math3d.Vec3{}

@@ -162,16 +162,16 @@ layers:
 	if stopper.Emitter.Count() != 1 {
 		t.Fatalf("stopper count = %d, want 1", stopper.Emitter.Count())
 	}
-	if gotY := stopper.Emitter.Particles()[0].Y; math.Abs(float64(gotY-64)) > 0.01 {
+	if gotY := stopper.Emitter.Particles()[0].Y; !(math.Abs(float64(gotY-64)) <= 0.01) {
 		t.Fatalf("stopper Y = %g, want 64 (top of solid row 4)", gotY)
 	}
 	if !bouncedUp {
 		t.Fatal("bouncer particle never bounced upward off solid tile row")
 	}
-	if bouncer.Emitter.Count() != 1 || bouncer.Emitter.Particles()[0].Y > 64.01 {
+	if bouncer.Emitter.Count() != 1 || !(bouncer.Emitter.Particles()[0].Y <= 64.01) {
 		t.Fatalf("bouncer particle passed through solid tile row: %+v", bouncer.Emitter.Particles())
 	}
-	if fxCollisions != 1 || math.Abs(float64(fxHitY-64)) > 0.01 {
+	if fxCollisions != 1 || !(math.Abs(float64(fxHitY-64)) <= 0.01) {
 		t.Fatalf("effect collision events = %d (hitY=%g), want 1 at y=64", fxCollisions, fxHitY)
 	}
 }

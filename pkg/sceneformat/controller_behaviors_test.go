@@ -312,7 +312,7 @@ layers:
 		if j60 != 1 || j120 != 1 || l60 < 1 || l120 < 1 {
 			t.Fatalf("events mismatch: 60Hz=(j=%d,l=%d) 120Hz=(j=%d,l=%d)", j60, l60, j120, l120)
 		}
-		if math.Abs(float64(x60-x120)) > 6.0 {
+		if !(math.Abs(float64(x60-x120)) <= 6.0) {
 			t.Fatalf("platform travel diverged across step rates: 60Hz=%v 120Hz=%v", x60, x120)
 		}
 	})
@@ -364,13 +364,13 @@ layers:
 		if m60 || m120 {
 			t.Fatalf("expected mover at rest after deceleration: 60Hz=%v 120Hz=%v", m60, m120)
 		}
-		if x60 <= 50 || y60 <= 50 {
+		if !(x60 > 50) || !(y60 > 50) {
 			t.Fatalf("expected diagonal travel, got (%v, %v)", x60, y60)
 		}
-		if math.Abs(float64(x60-y60)) > 0.05 || math.Abs(float64(x60-x120)) > 2.0 {
+		if !(math.Abs(float64(x60-y60)) <= 0.05) || !(math.Abs(float64(x60-x120)) <= 2.0) {
 			t.Fatalf("eight_direction diverged: 60Hz=(%v,%v,rot=%v) 120Hz=(%v,%v,rot=%v)", x60, y60, r60, x120, y120, r120)
 		}
-		if math.Abs(float64(r60)-math.Pi/4) > 0.05 {
+		if !(math.Abs(float64(r60)-math.Pi/4) <= 0.05) {
 			t.Fatalf("setAngle rotation = %v, want ~pi/4", r60)
 		}
 	})
@@ -510,16 +510,16 @@ layers:
 		}
 		x60, y60, r60 := run(60, 0.2)
 		x120, y120, r120 := run(120, 0.2)
-		if x60 <= 20 || y60 <= 20 || r60 <= 0 {
+		if !(x60 > 20) || !(y60 > 20) || !(r60 > 0) {
 			t.Fatalf("expected car to move forward and turn clockwise (+Y): got (%v, %v, rot=%v)", x60, y60, r60)
 		}
-		if math.Abs(float64(x60-x120)) > 4.0 || math.Abs(float64(y60-y120)) > 4.0 || math.Abs(float64(r60-r120)) > 0.1 {
+		if !(math.Abs(float64(x60-x120)) <= 4.0) || !(math.Abs(float64(y60-y120)) <= 4.0) || !(math.Abs(float64(r60-r120)) <= 0.1) {
 			t.Fatalf("car diverged across step rates: 60Hz=(%v,%v,%v) 120Hz=(%v,%v,%v)", x60, y60, r60, x120, y120, r120)
 		}
 		// High drift retains more outward slide than zero drift.
 		xGrip, _, _ := run(60, 0.0)
 		xSlide, _, _ := run(60, 0.9)
-		if math.Abs(float64(xGrip-xSlide)) < 2.0 {
+		if !(math.Abs(float64(xGrip-xSlide)) >= 2.0) {
 			t.Fatalf("expected drift to measurably affect trajectory: gripX=%v slideX=%v", xGrip, xSlide)
 		}
 	})
@@ -803,8 +803,8 @@ layers:
 		if a60 != 1 || a120 != 1 {
 			t.Fatalf("path_agent arrived counts: 60Hz=%d 120Hz=%d, want 1", a60, a120)
 		}
-		if math.Abs(float64(x60-140)) > 2 || math.Abs(float64(y60-60)) > 2 ||
-			math.Abs(float64(x120-140)) > 2 || math.Abs(float64(y120-60)) > 2 {
+		if !(math.Abs(float64(x60-140)) <= 2) || !(math.Abs(float64(y60-60)) <= 2) ||
+			!(math.Abs(float64(x120-140)) <= 2) || !(math.Abs(float64(y120-60)) <= 2) {
 			t.Fatalf("path_agent did not reach (140,60): 60Hz=(%v,%v) 120Hz=(%v,%v)", x60, y60, x120, y120)
 		}
 	})
@@ -914,7 +914,7 @@ connections:
 	if pst.LastJump != platformer.JumpGround {
 		t.Fatalf("simulateControl(jump) did not trigger ground jump: %+v", pst)
 	}
-	if built.Object("walker").Doc.X <= 40 {
+	if !(built.Object("walker").Doc.X > 40) {
 		t.Fatalf("simulateControl(right) did not move walker: X=%v", built.Object("walker").Doc.X)
 	}
 	if !built.HasTarget("agent") {
@@ -1046,7 +1046,7 @@ func TestControllerSnapshotRestoreYAMLAndJSON(t *testing.T) {
 	for _, id := range []string{"hero", "explorer", "grid_walker", "racer", "card", "sentry", "scout"} {
 		a := sceneA.Object(id).Doc
 		b := sceneB.Object(id).Doc
-		if math.Abs(float64(a.X-b.X)) > 1e-3 || math.Abs(float64(a.Y-b.Y)) > 1e-3 || math.Abs(float64(a.Rotation-b.Rotation)) > 1e-3 {
+		if !(math.Abs(float64(a.X-b.X)) <= 1e-3) || !(math.Abs(float64(a.Y-b.Y)) <= 1e-3) || !(math.Abs(float64(a.Rotation-b.Rotation)) <= 1e-3) {
 			t.Fatalf("object %q diverged after Restore: A=(%v,%v,rot=%v) B=(%v,%v,rot=%v)",
 				id, a.X, a.Y, a.Rotation, b.X, b.Y, b.Rotation)
 		}
@@ -1210,7 +1210,7 @@ layers:
 	if !built.HasTarget("turret") {
 		t.Fatal("turret did not target instanced enemy in group enemies")
 	}
-	if foe.World.Tx <= 80 {
+	if !(foe.World.Tx > 80) {
 		t.Fatalf("instanced enemy eight_direction did not step: World.Tx=%v", foe.World.Tx)
 	}
 
@@ -1309,7 +1309,7 @@ layers:
 	if !built.IsOnFloor(jumper.ID) {
 		t.Fatalf("instanced platform jumper did not land on floor: world=(%v,%v)", jumper.World.Tx, jumper.World.Ty)
 	}
-	if math.Abs(float64(jumper.World.Tx-80)) > 0.1 {
+	if !(math.Abs(float64(jumper.World.Tx-80)) <= 0.1) {
 		t.Fatalf("instanced jumper X drifted to %v (want 80)", jumper.World.Tx)
 	}
 	tr := ps.Triggers2D[jumper.ID]
@@ -1317,7 +1317,7 @@ layers:
 		t.Fatal("missing jumper trigger2d")
 	}
 	trCX, trCY := tr.Shape.Bounds().Center()
-	if math.Abs(float64(trCX-jumper.World.Tx)) > 0.1 || math.Abs(float64(trCY-(jumper.World.Ty-10))) > 0.1 {
+	if !(math.Abs(float64(trCX-jumper.World.Tx)) <= 0.1) || !(math.Abs(float64(trCY-(jumper.World.Ty-10))) <= 0.1) {
 		t.Fatalf("trigger2d center=(%v,%v), want (%v,%v)", trCX, trCY, jumper.World.Tx, jumper.World.Ty-10)
 	}
 
@@ -1349,7 +1349,7 @@ layers:
 	}
 	built.SetPointer(110, 105, true)
 	built.Step(dt)
-	if math.Abs(float64(card.World.Tx-110)) > 0.1 || math.Abs(float64(card.World.Ty-105)) > 0.1 {
+	if !(math.Abs(float64(card.World.Tx-110)) <= 0.1) || !(math.Abs(float64(card.World.Ty-105)) <= 0.1) {
 		t.Fatalf("instanced card dragged to (%v,%v), want (110,105)", card.World.Tx, card.World.Ty)
 	}
 	// Programmatic DropDrag while pointer stays pressed must NOT re-pick on the next step.
@@ -1368,7 +1368,7 @@ layers:
 	for range 120 {
 		built.Step(dt)
 	}
-	if math.Abs(float64(scout.World.Tx-200)) > 2 || math.Abs(float64(scout.World.Ty-100)) > 2 {
+	if !(math.Abs(float64(scout.World.Tx-200)) <= 2) || !(math.Abs(float64(scout.World.Ty-100)) <= 2) {
 		t.Fatalf("instanced path_agent world pos=(%v,%v), want ~(200,100)", scout.World.Tx, scout.World.Ty)
 	}
 

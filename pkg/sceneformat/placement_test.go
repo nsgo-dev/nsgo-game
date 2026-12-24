@@ -247,7 +247,7 @@ steps:
 		t.Fatal("expected generated group on 3D scene")
 	}
 	for _, ch := range gen.Children {
-		if ch.Y < 1 || ch.Y > 5 {
+		if !(ch.Y >= 1) || !(ch.Y <= 5) {
 			t.Errorf("child %s world Y=%v outside [1, 5]", ch.ID, ch.Y)
 		}
 		if ch.Mesh != "box" && ch.Model != "models/pine.glb" {
@@ -299,13 +299,13 @@ steps:
 	}
 	seen := make(map[string]bool)
 	for _, o := range objs00 {
-		if o.X < 0 || o.X >= 16 || o.PosZ < 0 || o.PosZ >= 16 {
+		if !(o.X >= 0) || !(o.X < 16) || !(o.PosZ >= 0) || !(o.PosZ < 16) {
 			t.Errorf("cell (0,0) object %s at (%v, %v) out of bounds", o.ID, o.X, o.PosZ)
 		}
 		seen[o.ID] = true
 	}
 	for _, o := range objs10 {
-		if o.X < 16 || o.X >= 32 || o.PosZ < 0 || o.PosZ >= 16 {
+		if !(o.X >= 16) || !(o.X < 32) || !(o.PosZ >= 0) || !(o.PosZ < 16) {
 			t.Errorf("cell (1,0) object %s at (%v, %v) out of bounds", o.ID, o.X, o.PosZ)
 		}
 		if seen[o.ID] {
@@ -374,10 +374,10 @@ steps:
 		t.Fatalf("west cell placed %d points and %d objects, want all 64 grid points under the white columns", len(west), len(objs))
 	}
 	for _, o := range objs {
-		if o.Y < 2-0.3-1e-6 || o.Y > 2-0.1+1e-6 {
+		if !(o.Y >= 2-0.3-1e-6) || !(o.Y <= 2-0.1+1e-6) {
 			t.Errorf("%s stands at %v, want 0.1 to 0.3 below the terrain at 2", o.ID, o.Y)
 		}
-		if a := objectUpAngle(o); a > 20+1e-3 {
+		if a := objectUpAngle(o); !(a <= 20+1e-3) {
 			t.Errorf("%s leans %v° from world up, want at most 20°", o.ID, a)
 		}
 	}
@@ -386,7 +386,7 @@ steps:
 		t.Fatal(err)
 	}
 	for _, pt := range east {
-		if pt.X > 23 {
+		if !(pt.X <= 23) {
 			t.Errorf("east cell kept %s at x %v under the black columns", pt.ID, pt.X)
 		}
 	}

@@ -244,7 +244,7 @@ layers:
 	// Complete blend and verify confiner keeps zone_cam inside level_box (max X = 8, max Z = 8).
 	sys.Step(250 * time.Millisecond)
 	pose := sys.Director.Pose3D()
-	if pose.Pos.X > 8.01 || pose.Pos.Z > 8.01 {
+	if !(pose.Pos.X <= 8.01) || !(pose.Pos.Z <= 8.01) {
 		t.Fatalf("confiner did not clamp zone_cam inside level_box [-8..8], got %v", pose.Pos)
 	}
 
@@ -362,21 +362,21 @@ layers:
 
 	sys.Director.Snap()
 	// follow2d inherits CameraDoc.Follow offsetY=-12 -> (100, 68).
-	if math.Abs(float64(cam2d.X-100)) > 0.1 || math.Abs(float64(cam2d.Y-68)) > 0.1 {
+	if !(math.Abs(float64(cam2d.X-100)) <= 0.1) || !(math.Abs(float64(cam2d.Y-68)) <= 0.1) {
 		t.Fatalf("follow2d pose = (%v, %v), want (100, 68)", cam2d.X, cam2d.Y)
 	}
 
 	// Switch to group_cam -> centers between (100, 80) and (220, 80) at X=160.
 	sys.Director.SetPriority(sys.VCams["group_cam"], 20)
 	sys.Step(16 * time.Millisecond)
-	if math.Abs(float64(cam2d.X-160)) > 0.5 {
+	if !(math.Abs(float64(cam2d.X-160)) <= 0.5) {
 		t.Fatalf("group_cam X = %v, want 160", cam2d.X)
 	}
 
 	// Switch to rail_cam -> advances along path2d.
 	sys.Director.SetPriority(sys.VCams["rail_cam"], 30)
 	sys.Step(1 * time.Second)
-	if math.Abs(float64(cam2d.X-50)) > 2 {
+	if !(math.Abs(float64(cam2d.X-50)) <= 2) {
 		t.Fatalf("rail_cam X = %v, want ~50", cam2d.X)
 	}
 	_ = camera.Dim2D

@@ -125,7 +125,7 @@ layers:
 		t.Fatal("SlotWorldPose(nested_anvil, work) failed")
 	}
 	// Parent at (200, 100) rotated +pi/2: local child (10, 0) + slot (0, 8) = (10, 8) -> rotated (-8, 10) -> world (192, 110).
-	if math.Abs(wx-192) > 1e-3 || math.Abs(wy-110) > 1e-3 {
+	if !(math.Abs(wx-192) <= 1e-3) || !(math.Abs(wy-110) <= 1e-3) {
 		t.Fatalf("nested_anvil slot world pose = (%g, %g), want (192, 110)", wx, wy)
 	}
 }

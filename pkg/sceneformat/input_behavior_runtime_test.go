@@ -15,14 +15,14 @@ func TestStepEightDirectionQuantizesAndAccelerates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if step.DirectionX <= 0.7 || step.DirectionY <= 0.7 || math.Abs(float64(step.VelocityX-step.VelocityY)) > 0.001 {
+	if !(step.DirectionX > 0.7) || !(step.DirectionY > 0.7) || !(math.Abs(float64(step.VelocityX-step.VelocityY)) <= 0.001) {
 		t.Fatalf("diagonal step = %+v, want equal positive axes", step)
 	}
 	stop, err := sceneformat.StepEightDirection(&state, 0, 0, 100*time.Millisecond, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !stop.Moving || stop.VelocityX <= 0 || stop.VelocityX >= step.VelocityX {
+	if !stop.Moving || !(stop.VelocityX > 0) || !(stop.VelocityX < step.VelocityX) {
 		t.Fatalf("deceleration = %+v, want a slower non-zero velocity", stop)
 	}
 }
@@ -55,7 +55,7 @@ func TestStepEightDirectionUsesLinearRatesAlongTheDiagonal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := speed(step); math.Abs(got-60) > 0.01 {
+	if got := speed(step); !(math.Abs(got-60) <= 0.01) {
 		t.Fatalf("diagonal speed after 100ms = %v, want 60 (acceleration 600 along the direction, not per axis)", got)
 	}
 	// Two half steps reach the same velocity as one full step while the speed is below MaxSpeed.
@@ -65,7 +65,7 @@ func TestStepEightDirectionUsesLinearRatesAlongTheDiagonal(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if math.Abs(float64(halves.VelocityX-state.VelocityX)) > 0.001 || math.Abs(float64(halves.VelocityY-state.VelocityY)) > 0.001 {
+	if !(math.Abs(float64(halves.VelocityX-state.VelocityX)) <= 0.001) || !(math.Abs(float64(halves.VelocityY-state.VelocityY)) <= 0.001) {
 		t.Fatalf("two 50ms steps = %+v, one 100ms step = %+v", halves, state)
 	}
 	full := sceneformat.EightDirectionState{VelocityX: 120}
@@ -73,7 +73,7 @@ func TestStepEightDirectionUsesLinearRatesAlongTheDiagonal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if math.Abs(float64(stop.VelocityX)-20) > 0.01 || stop.VelocityY != 0 {
+	if !(math.Abs(float64(stop.VelocityX)-20) <= 0.01) || stop.VelocityY != 0 {
 		t.Fatalf("deceleration from 120 over 100ms = %+v, want 20", stop)
 	}
 	stop, err = sceneformat.StepEightDirection(&full, 0, 0, 100*time.Millisecond, cfg)

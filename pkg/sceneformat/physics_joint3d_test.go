@@ -34,14 +34,14 @@ func buildPhysicsFromYAML(t *testing.T, raw string, settings *sceneformat.Physic
 
 func assertVec3Near(t *testing.T, name string, got, want physics3d.Vec3, tol float32) {
 	t.Helper()
-	if got.Sub(want).Len() > tol {
+	if !(got.Sub(want).Len() <= tol) {
 		t.Fatalf("%s = %+v, want %+v (tol %v)", name, got, want, tol)
 	}
 }
 
 func assertFloat32Near(t *testing.T, name string, got, want, tol float32) {
 	t.Helper()
-	if float32(math.Abs(float64(got-want))) > tol {
+	if !(float32(math.Abs(float64(got-want))) <= tol) {
 		t.Fatalf("%s = %v, want %v (tol %v)", name, got, want, tol)
 	}
 }
@@ -520,7 +520,7 @@ layers:
 		ps2.Step(dt)
 		goWorld.Step(dt)
 		ang := hinge.Angle()
-		if ang < -0.05 || ang > 1.62 {
+		if !(ang >= -0.05) || !(ang <= 1.62) {
 			t.Fatalf("step %d: door hinge angle %v outside [0, 1.57] tolerance", i, ang)
 		}
 	}
@@ -531,7 +531,7 @@ layers:
 	if ps1.World3D.Checksum() != goWorld.Checksum() {
 		t.Fatalf("scene checksum %x != Go-built checksum %x", ps1.World3D.Checksum(), goWorld.Checksum())
 	}
-	if finalAngle := hinge.Angle(); finalAngle < 0.5 || finalAngle > 1.62 {
+	if finalAngle := hinge.Angle(); !(finalAngle >= 0.5) || !(finalAngle <= 1.62) {
 		t.Fatalf("final door angle = %v, expected door to swing open and stop at 1.57 rad limit", finalAngle)
 	}
 	// Door must stay attached at hinge Y=1 (not fall freely under gravity).
@@ -683,7 +683,7 @@ layers:
 		// Anchors stay within maxDistance=2.
 		pA := ps.Bodies3D["hook"].Pos
 		pB := ps.Bodies3D["bob"].Pos.Add(ps.Bodies3D["bob"].Rot.RotateVec(physics3d.Vec3{X: -1.5, Y: 0.5}))
-		if d := pB.Sub(pA).Len(); d > 2.1 {
+		if d := pB.Sub(pA).Len(); !(d <= 2.1) {
 			t.Fatalf("rope stretched to %v > 2", d)
 		}
 	}
@@ -1583,7 +1583,7 @@ connections:
 	if breakCalls != 1 {
 		t.Fatalf("break signal count = %d, want 1", breakCalls)
 	}
-	if gotEvent.Joint == nil || gotEvent.Force.Len() <= 10 {
+	if gotEvent.Joint == nil || !(gotEvent.Force.Len() > 10) {
 		t.Fatalf("unexpected break event payload: %+v", gotEvent)
 	}
 	if _, exists := ps.Joints3D["weak_weld"]; exists {
@@ -1716,7 +1716,7 @@ layers:
 `
 	_, ps := buildPhysicsFromYAML(t, raw, nil)
 	bj := ps.Joints3D["j"].(*physics3d.BallJoint)
-	if math.Abs(float64(bj.ConeLimit-0.5)) > 1e-5 {
+	if !(math.Abs(float64(bj.ConeLimit-0.5)) <= 1e-5) {
 		t.Fatalf("ConeLimit = %v, want 0.5", bj.ConeLimit)
 	}
 	assertVec3Near(t, "LocalAxisA", bj.LocalAxisA, physics3d.Vec3{X: -1, Y: 0, Z: 0}, 1e-4)
@@ -2357,7 +2357,7 @@ layers:
 				// The default anchorB [0, 0, 0] hangs rope B from bodyB's origin, as an omitted anchorB does, not from this object's origin.
 				got := ps.Joints3D["j"].(*physics3d.PulleyJoint)
 				assertVec3Near(t, "LocalAnchorB", got.LocalAnchorB, physics3d.Vec3{}, 1e-5)
-				if want := 4 + got.Ratio*4; math.Abs(float64(got.MaxLength-want)) > 1e-4 {
+				if want := 4 + got.Ratio*4; !(math.Abs(float64(got.MaxLength-want)) <= 1e-4) {
 					t.Fatalf("MaxLength = %v, want initial weighted length %v", got.MaxLength, want)
 				}
 			}

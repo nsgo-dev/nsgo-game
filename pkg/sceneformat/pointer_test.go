@@ -888,7 +888,7 @@ func TestBuiltSceneRepeatNonCameraBoundaryStraddleAndCapturedDrag(t *testing.T) 
 		t.Fatal("Capture on repeated copy failed")
 	}
 	d.DispatchMove(1, core.Point{X: 220, Y: 30}, core.Modifiers{})
-	if math.Abs(float64(lastWorldX)-120) > 1e-3 {
+	if !(math.Abs(float64(lastWorldX)-120) <= 1e-3) {
 		t.Fatalf("captured drag on repeated layer WorldPos.X = %v, want 120", lastWorldX)
 	}
 }

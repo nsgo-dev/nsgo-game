@@ -561,7 +561,7 @@ func TestInstancePoolSpawnCopiesSkewToECSAndPhysicsColliderUnderShearedParent(t 
 	wantWorld := bulletObj.World
 	wantMat := [6]float32{wantWorld.A, wantWorld.B, wantWorld.C, wantWorld.D, wantWorld.Tx, wantWorld.Ty}
 	for i := range wantMat {
-		if math.Abs(float64(wt.Matrix[i]-wantMat[i])) > 1e-3 {
+		if !(math.Abs(float64(wt.Matrix[i]-wantMat[i])) <= 1e-3) {
 			t.Fatalf("pooled ECS WorldTransform.Matrix = %v, want %v", wt.Matrix, wantMat)
 		}
 	}
@@ -617,7 +617,7 @@ layers:
 		t.Fatal("box_col physics body not built")
 	}
 	cx, cy := colBody.Shape.Centroid()
-	if math.Abs(float64(cx-120)) > 0.5 || math.Abs(float64(cy-54)) > 0.5 {
+	if !(math.Abs(float64(cx-120)) <= 0.5) || !(math.Abs(float64(cy-54)) <= 0.5) {
 		t.Fatalf("sheared collider2d world centroid = (%v, %v), want ~(120, 54)", cx, cy)
 	}
 	// parent(100, 50, scaleX=2, scaleY=1) * trigger(-5, 8) -> world (90, 58).
@@ -626,7 +626,7 @@ layers:
 		t.Fatal("trig_zone physics trigger not built")
 	}
 	tx, ty := trig.Shape.Centroid()
-	if math.Abs(float64(tx-90)) > 0.5 || math.Abs(float64(ty-58)) > 0.5 {
+	if !(math.Abs(float64(tx-90)) <= 0.5) || !(math.Abs(float64(ty-58)) <= 0.5) {
 		t.Fatalf("sheared trigger2d world centroid = (%v, %v), want ~(90, 58)", tx, ty)
 	}
 
