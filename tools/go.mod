@@ -6,7 +6,7 @@ tool github.com/nsgo-dev/nsgo/cmd/nsgo
 
 require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
-	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261223.0.20261224015915-d702e1b3e833
+	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261224.0.20261224124540-b854dc2f5365
 	github.com/nsgo-dev/nsgo-game v0.0.0
 	go.yaml.in/yaml/v3 v3.0.6
 )
