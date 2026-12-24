@@ -897,7 +897,7 @@ func TestCharacterControllerMassAwarePushAndDynamicFloorWeight(t *testing.T) {
 		for range 45 {
 			cc.Move(w, physics3d.Vec3{X: 3.0}, step60)
 			w.Step(step60)
-			if av := float32(math.Abs(float64(crate.AngVel.Z))); av > maxAbsAngVelZ {
+			if av := float32(math.Abs(float64(crate.AngVel.Z))); math.IsNaN(float64(av)) || av > maxAbsAngVelZ {
 				maxAbsAngVelZ = av
 			}
 		}
@@ -1149,7 +1149,7 @@ func TestCharacterControllerUpDirectionSphericalPlanet(t *testing.T) {
 			wish = cc.UpDirection.Scale(5.0)
 		}
 		res := cc.Move(w, wish, step60)
-		if r := res.Pos.Len(); r > maxR {
+		if r := res.Pos.Len(); math.IsNaN(float64(r)) || r > maxR {
 			maxR = r
 		}
 	}
@@ -1458,7 +1458,7 @@ func TestCharacterControllerReviewRegressions(t *testing.T) {
 			if math.IsNaN(float64(plank.AngVel.Z)) || math.IsInf(float64(plank.AngVel.Z), 0) {
 				t.Fatalf("non-finite plank AngVel=%v", plank.AngVel)
 			}
-			if av := float32(math.Abs(float64(plank.AngVel.Z))); av > maxAbsOmega {
+			if av := float32(math.Abs(float64(plank.AngVel.Z))); math.IsNaN(float64(av)) || av > maxAbsOmega {
 				maxAbsOmega = av
 			}
 		}

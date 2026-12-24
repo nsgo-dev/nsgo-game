@@ -667,7 +667,7 @@ func TestSoftAndBouncyJointLimits(t *testing.T) {
 		var maxAng float32
 		for range 40 {
 			w.Step(dt)
-			if a := h.Angle(); a > maxAng {
+			if a := h.Angle(); math.IsNaN(float64(a)) || a > maxAng {
 				maxAng = a
 			}
 		}
@@ -723,7 +723,7 @@ func TestSoftAndBouncyJointLimits(t *testing.T) {
 		var peak float32
 		for range 40 {
 			w.Step(dt)
-			if tr := s.Translation(); tr > peak {
+			if tr := s.Translation(); math.IsNaN(float64(tr)) || tr > peak {
 				peak = tr
 			}
 		}
@@ -826,7 +826,7 @@ func TestSoftAndBouncyJointLimits(t *testing.T) {
 		minAngVel := float32(5.0)
 		for range 40 {
 			w2.Step(dt)
-			if x := six.LinearPosition().X; x > maxLin {
+			if x := six.LinearPosition().X; math.IsNaN(float64(x)) || x > maxLin {
 				maxLin = x
 			}
 			minAngVel = min(minAngVel, b2.AngVel.Y)
@@ -887,7 +887,7 @@ func TestSoftAndBouncyJointLimits(t *testing.T) {
 		var peakS float32
 		for range 40 {
 			w2.Step(dt)
-			if s := pathJ.PathPosition(); s > peakS {
+			if s := pathJ.PathPosition(); math.IsNaN(float64(s)) || s > peakS {
 				peakS = s
 			}
 		}
@@ -1182,7 +1182,7 @@ func TestPathJointCornerReverseOvershootDuplicatesAndNonFiniteQueries(t *testing
 					if !isFiniteVec(rider.Pos) || !isFiniteVec(rider.AngVel) || !isFiniteQuat(rider.Rot) {
 						t.Fatalf("mode=%d speed=%v: non-finite state", mode, speed)
 					}
-					if sp := rider.AngVel.Len(); sp > maxAngSpeed {
+					if sp := rider.AngVel.Len(); math.IsNaN(float64(sp)) || sp > maxAngSpeed {
 						maxAngSpeed = sp
 					}
 				}
@@ -1384,7 +1384,7 @@ func TestPulleyZeroLengthSheaveAndMinLengthLimits(t *testing.T) {
 		minSeen := float32(100)
 		for range 30 {
 			w.Step(dt)
-			if cur := pj.CurrentLength(); cur < minSeen {
+			if cur := pj.CurrentLength(); math.IsNaN(float64(cur)) || cur < minSeen {
 				minSeen = cur
 			}
 		}

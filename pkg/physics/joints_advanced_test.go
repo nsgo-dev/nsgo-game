@@ -264,7 +264,7 @@ func TestWeldJointRigidAndSoftSpring(t *testing.T) {
 	maxDisp := float32(0)
 	for range 240 {
 		directWorld.Step(dt)
-		if d := float32(math.Abs(float64(block.Y - anchor.Y))); d > maxDisp {
+		if d := float32(math.Abs(float64(block.Y - anchor.Y))); math.IsNaN(float64(d)) || d > maxDisp {
 			maxDisp = d
 		}
 	}

@@ -83,7 +83,7 @@ func TestDebugDrawHelpersGeometryAndDegenerates(t *testing.T) {
 		// After 90 deg rotation about +Y, local X extent (2) maps to Z extent (2) and local Z (0.5) maps to X (0.5).
 		var maxAbsZ float32
 		for _, ln := range dd.Lines() {
-			if az := float32(math.Abs(float64(ln.A.Z))); az > maxAbsZ {
+			if az := float32(math.Abs(float64(ln.A.Z))); math.IsNaN(float64(az)) || az > maxAbsZ {
 				maxAbsZ = az
 			}
 		}

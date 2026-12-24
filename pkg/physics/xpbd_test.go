@@ -56,7 +56,7 @@ func TestSoftWorld2DRopeAttachedToCrateSwingsWithoutStretch(t *testing.T) {
 
 		minCrateX = min(minCrateX, crate.X)
 		maxCrateY = max(maxCrateY, crate.Y)
-		if a := float32(math.Abs(float64(crate.Angle))); a > maxAbsAngle {
+		if a := float32(math.Abs(float64(crate.Angle))); math.IsNaN(float64(a)) || a > maxAbsAngle {
 			maxAbsAngle = a
 		}
 

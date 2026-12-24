@@ -785,7 +785,7 @@ func TestMusicAndInteractiveMultiStemSoftwareStreaming(t *testing.T) {
 	var totalPeak float32
 	for range 24 { // 24 * 512 = 12,288 frames
 		mixer.RenderSoftware(renderBuf)
-		if p := peakAbs(renderBuf); p > totalPeak {
+		if p := peakAbs(renderBuf); math.IsNaN(float64(p)) || p > totalPeak {
 			totalPeak = p
 		}
 	}

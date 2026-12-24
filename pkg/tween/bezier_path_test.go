@@ -213,7 +213,7 @@ func TestBezierPathClosestQueries(t *testing.T) {
 			const samples = 2000
 			for i := 0; i <= samples; i++ {
 				sp := path.PointAtDistance(path.Length() * float32(i) / samples)
-				if dd := pointDist(q, sp); dd < minBrute {
+				if dd := pointDist(q, sp); math.IsNaN(dd) || dd < minBrute {
 					minBrute = dd
 				}
 			}

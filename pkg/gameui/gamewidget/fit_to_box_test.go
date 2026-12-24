@@ -88,7 +88,7 @@ func TestLabelAndButtonFitToBoxAutoShrinkAndOverrun(t *testing.T) {
 		}
 		var maxFont core.Points
 		for _, op := range d.Ops {
-			if op.Kind == core.DrawFillText && op.Font.Size > maxFont {
+			if op.Kind == core.DrawFillText && (math.IsNaN(float64(op.Font.Size)) || op.Font.Size > maxFont) {
 				maxFont = op.Font.Size
 			}
 		}

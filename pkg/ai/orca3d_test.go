@@ -146,7 +146,7 @@ func TestORCA3DVerticalAvoidanceOverUnder(t *testing.T) {
 			if !(math.Abs(float64(agents[i].Pos.Z)) <= 0.25) {
 				t.Fatalf("step %d: agent %d penetrated Z corridor walls: pos=%v", step, i, agents[i].Pos)
 			}
-			if ay := math.Abs(float64(agents[i].Pos.Y)); ay > maxAbsY {
+			if ay := math.Abs(float64(agents[i].Pos.Y)); math.IsNaN(ay) || ay > maxAbsY {
 				maxAbsY = ay
 			}
 		}

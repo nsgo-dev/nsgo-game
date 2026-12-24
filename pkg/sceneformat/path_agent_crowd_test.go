@@ -153,7 +153,7 @@ layers:
 					t.Fatalf("step %d: head-on overlap %.3f > %.3f (a=(%v,%v) b=(%v,%v))",
 						step, overlap, maxAllowedOverlap, oa.X, oa.Y, ob.X, ob.Y)
 				}
-				if dy := math.Abs(float64(oa.Y - 40)); dy > maxDeflection {
+				if dy := math.Abs(float64(oa.Y - 40)); math.IsNaN(dy) || dy > maxDeflection {
 					maxDeflection = dy
 				}
 				if arrived["a"] == 1 && arrived["b"] == 1 {
@@ -298,10 +298,10 @@ layers:
 				built.Object("l1").Doc.X, built.Object("l1").Doc.Y,
 				built.Object("l2").Doc.X, built.Object("l2").Doc.Y)
 		}
-		if dy := math.Abs(float64(built.Object("vip").Doc.Y - 75)); dy > vipMaxDY {
+		if dy := math.Abs(float64(built.Object("vip").Doc.Y - 75)); math.IsNaN(dy) || dy > vipMaxDY {
 			vipMaxDY = dy
 		}
-		if dy := math.Abs(float64(built.Object("grunt").Doc.Y - 75)); dy > gruntMaxDY {
+		if dy := math.Abs(float64(built.Object("grunt").Doc.Y - 75)); math.IsNaN(dy) || dy > gruntMaxDY {
 			gruntMaxDY = dy
 		}
 	}
@@ -511,7 +511,7 @@ layers:
 		if d := dist2D(r.X, r.Y, 100, 50); !(d >= 10) {
 			t.Fatalf("runner penetrated avoidance-enabled circle nav_obstacle2d: dist=%.2f pos=(%v,%v)", d, r.X, r.Y)
 		}
-		if dy := math.Abs(float64(r.Y - 50)); dy > maxDeflect {
+		if dy := math.Abs(float64(r.Y - 50)); math.IsNaN(dy) || dy > maxDeflect {
 			maxDeflect = dy
 		}
 		if st, _ := built.PathAgentState("runner"); st.State == pathfind.NavAgentArrived {
@@ -589,7 +589,7 @@ layers:
 	pooledDeflect := 0.0
 	for range 400 {
 		built.Step(dt)
-		if dy := math.Abs(float64(built.Object("runner").Doc.Y - 50)); dy > pooledDeflect {
+		if dy := math.Abs(float64(built.Object("runner").Doc.Y - 50)); math.IsNaN(dy) || dy > pooledDeflect {
 			pooledDeflect = dy
 		}
 		if st, _ := built.PathAgentState("runner"); st.State == pathfind.NavAgentArrived {
@@ -1585,7 +1585,7 @@ layers:
 		for range 120 {
 			built.Step(dt)
 			w := built.Objects["walker"].Doc
-			if dy := math.Abs(float64(w.Y - 50)); dy > maxDeflect {
+			if dy := math.Abs(float64(w.Y - 50)); math.IsNaN(dy) || dy > maxDeflect {
 				maxDeflect = dy
 			}
 			if st, _ := built.PathAgentState("walker"); st.State == pathfind.NavAgentArrived {

@@ -274,7 +274,7 @@ func TestUpdateSkinBoundsPicksPosedGLTFLimb(t *testing.T) {
 				}
 				centroid := a.Add(b).Add(c).Scale(1.0 / 3)
 				clamped := math3d.Vec3{X: min(max(centroid.X, rest.Min.X), rest.Max.X), Y: min(max(centroid.Y, rest.Min.Y), rest.Max.Y), Z: min(max(centroid.Z, rest.Min.Z), rest.Max.Z)}
-				if dist := centroid.Sub(clamped).Len(); dist > best {
+				if dist := centroid.Sub(clamped).Len(); math.IsNaN(float64(dist)) || dist > best {
 					best, target, normal = dist, centroid, n.Norm()
 				}
 			}

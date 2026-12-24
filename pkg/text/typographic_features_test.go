@@ -170,7 +170,7 @@ func TestAlignJustifyBMFontSDFPlatformAndRich(t *testing.T) {
 		// Neither line is soft-wrapped, so both stay at natural width (46).
 		var maxR float32
 		for _, p := range pls {
-			if r := p.X + p.Glyph.XAdvance; r > maxR {
+			if r := p.X + p.Glyph.XAdvance; math.IsNaN(float64(r)) || r > maxR {
 				maxR = r
 			}
 		}

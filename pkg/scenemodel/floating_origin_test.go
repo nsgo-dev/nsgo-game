@@ -701,7 +701,7 @@ layers:
 		c := built.Cloths[id]
 		minY := float32(math.Inf(1))
 		for _, idx := range c.Grid.Particles {
-			if y := c.SoftWorld.Particles[idx].Pos.Y; y < minY {
+			if y := c.SoftWorld.Particles[idx].Pos.Y; math.IsNaN(float64(y)) || y < minY {
 				minY = y
 			}
 		}
