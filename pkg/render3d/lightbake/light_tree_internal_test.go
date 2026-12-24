@@ -511,7 +511,7 @@ func TestLightTreePMFUnderflowAndNonFiniteInputs(t *testing.T) {
 	}
 	for i := range extreme {
 		p := et.pdf(i, &ctx)
-		if !isFinite32(p) || p < 0 {
+		if !isFinite32(p) || !(p >= 0) {
 			t.Fatalf("pdf(%d) = %v, want finite >= 0", i, p)
 		}
 	}

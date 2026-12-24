@@ -240,7 +240,7 @@ func TestDynamicResolutionScalerConvergence(t *testing.T) {
 	if got := scaler.Scale(); !(got < settledScale-0.05) {
 		t.Fatalf("scale did not drop under spike: got %.4f, previously %.4f", got, settledScale)
 	}
-	if got := scaler.Scale(); got < cfg.MinScale {
+	if got := scaler.Scale(); !(got >= cfg.MinScale) {
 		t.Fatalf("scale %.4f dropped below MinScale %.4f", got, cfg.MinScale)
 	}
 

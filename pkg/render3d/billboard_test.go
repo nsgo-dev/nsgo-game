@@ -342,7 +342,7 @@ func TestBillboardRendererDraw(t *testing.T) {
 		t.Fatalf("straddling quad drawn = %d, want 1", drawnStraddle)
 	}
 	for _, op := range app.Find("straddle").Ops {
-		if (op.Kind == core.DrawMoveTo || op.Kind == core.DrawLineTo) && (op.Y < 89 || !(op.Y <= 1e5) || isNaN(op.X)) {
+		if (op.Kind == core.DrawMoveTo || op.Kind == core.DrawLineTo) && (!(op.Y >= 89) || !(op.Y <= 1e5) || isNaN(op.X)) {
 			t.Fatalf("clipped quad vertex escaped below the horizon: %+v", op)
 		}
 	}
@@ -410,7 +410,7 @@ func FuzzBillboardFacesCamera(f *testing.F) {
 				t.Fatalf("view-plane normal = %+v, want %+v", q.Normal, cam.Forward.Neg())
 			}
 		default:
-			if dot < -1e-4 {
+			if !(dot >= -1e-4) {
 				t.Fatalf("axial normal faces away: %v", dot)
 			}
 		}

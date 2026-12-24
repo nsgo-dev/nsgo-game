@@ -282,7 +282,7 @@ func TestLensBlurCalibratesThinLens(t *testing.T) {
 		hit := s.Origin.Add(s.Dir.Scale((z - s.Origin.Dot(fwd)) / s.Dir.Dot(fwd)))
 		widest = max(widest, hit.Sub(fwd.Scale(z)).Len()/pixel)
 	}
-	if want := d.LensBlur * float32(o.Height); widest < 0.9*want || !(widest <= want*1.001) {
+	if want := d.LensBlur * float32(o.Height); !(widest >= 0.9*want) || !(widest <= want*1.001) {
 		t.Fatalf("widest blur at infinity = %v pixels, want just under %v", widest, want)
 	}
 	d.MaxBlurRadius = 0

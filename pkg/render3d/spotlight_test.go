@@ -258,7 +258,7 @@ func TestSpotLightCombinesWithDirectionalAndPointLights(t *testing.T) {
 	if !nearF32(all.X, sum.X, 1e-5) || !nearF32(all.Y, sum.Y, 1e-5) || !nearF32(all.Z, sum.Z, 1e-5) {
 		t.Fatalf("sun + lamp + flashlight = %v, want the sum of each light alone %v", all, sum)
 	}
-	if spotOnly := render3d.ShadePoint(p, n, v, mat, render3d.LightRig{Spot: []render3d.SpotLight{flashlight}}); spotOnly.X <= 0 {
+	if spotOnly := render3d.ShadePoint(p, n, v, mat, render3d.LightRig{Spot: []render3d.SpotLight{flashlight}}); !(spotOnly.X > 0) {
 		t.Fatalf("flashlight alone = %v, want it to light the point", spotOnly)
 	}
 }

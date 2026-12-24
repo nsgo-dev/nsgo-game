@@ -474,7 +474,7 @@ func TestDirectionalShadowFitBoundsAndOrdering(t *testing.T) {
 					for _, z := range zs {
 						p := math3d.Vec3{X: x, Y: y, Z: z}
 						c := lvp.TransformPoint(p)
-						if c.X < -1 || !(c.X <= 1) || c.Y < -1 || !(c.Y <= 1) || c.Z < 0 || !(c.Z <= 1) {
+						if !(c.X >= -1) || !(c.X <= 1) || !(c.Y >= -1) || !(c.Y <= 1) || !(c.Z >= 0) || !(c.Z <= 1) {
 							t.Errorf("%s snap=%v corner %v projected outside NDC: %v", d.name, snap, p, c)
 						}
 					}
@@ -504,7 +504,7 @@ func TestDirectionalShadowFitBoundsAndOrdering(t *testing.T) {
 	}
 	highCaster := math3d.Vec3{X: 0, Y: bounds.Max.Y + 8, Z: 0}
 	ndc := lvp.TransformPoint(highCaster)
-	if ndc.Z < 0 || !(ndc.Z <= 1) {
+	if !(ndc.Z >= 0) || !(ndc.Z <= 1) {
 		t.Fatalf("high caster with CasterPadding projected to Z=%v, want inside [0, 1]", ndc.Z)
 	}
 }
@@ -937,7 +937,7 @@ func TestDirectionalShadowMatchesReferenceHardAndPCF(t *testing.T) {
 	}
 	avgLit := litLumaSum / float64(litCount)
 	avgUmbra := umbraLumaSum / float64(umbraCount)
-	if avgLit-avgUmbra < 60 {
+	if !(avgLit-avgUmbra >= 60) {
 		t.Fatalf("shadow contrast too weak: avgLit=%.1f avgUmbra=%.1f", avgLit, avgUmbra)
 	}
 
@@ -1302,7 +1302,7 @@ func TestDirectionalShadowFitExtentMatchesFitBounds(t *testing.T) {
 		if !(math.Abs(float64(got-extent)) <= 1e-4*float64(extent)) {
 			t.Errorf("TexelSnap=%v FitExtent=%v, matrix width=%v", snap, extent, got)
 		}
-		if extent <= 0 {
+		if !(extent > 0) {
 			t.Errorf("TexelSnap=%v FitExtent=%v, want positive", snap, extent)
 		}
 	}

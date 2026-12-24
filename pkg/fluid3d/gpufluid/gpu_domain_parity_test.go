@@ -131,7 +131,7 @@ func testSourceMaskMatchesCPU(t *testing.T, sr testRenderer) {
 	} {
 		d := diffGrid(f.got, f.want)
 		t.Logf("%s: max |GPU - CPU| = %.3g (peak %.3g)", f.name, d.maxAbs, d.peak)
-		if d.peak <= 0.01 {
+		if !(d.peak > 0.01) {
 			t.Fatalf("%s peak %.3g: the mask emitted nothing on the CPU", f.name, d.peak)
 		}
 		if !(d.maxAbs <= tol) {
@@ -215,7 +215,7 @@ func testPlumeMatchesCPU(t *testing.T, sr testRenderer) {
 			for _, f := range fields {
 				d := diffGrid(f.got, f.want)
 				t.Logf("%s after %d steps: max |GPU - CPU| = %.3g (CPU peak %.3g, %.2g of it)", f.name, steps, d.maxAbs, d.peak, d.maxAbs/d.peak)
-				if d.peak <= 0.01 {
+				if !(d.peak > 0.01) {
 					t.Fatalf("%s peak %.3g: the plume never formed", f.name, d.peak)
 				}
 				if !(d.maxAbs <= plumeTolerance*d.peak) {

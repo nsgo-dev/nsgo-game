@@ -136,7 +136,7 @@ func TestRenderCameraTracesSkinnedMeshInClipPose(t *testing.T) {
 	if !(stale <= 0.9) {
 		t.Fatalf("bind pose IoU %.4f: the clip at 0.5 s barely moves the model, so the test proves nothing", stale)
 	}
-	if match < 0.97 {
+	if !(match >= 0.97) {
 		t.Errorf("path-traced silhouette IoU with the rasterizer %.4f, want at least 0.97", match)
 	}
 }
@@ -185,7 +185,7 @@ func TestRenderCameraTracesMorphedMesh(t *testing.T) {
 	if !(stale <= 0.95) {
 		t.Fatalf("rest shape IoU %.4f: the weights barely change the silhouette", stale)
 	}
-	if match < 0.97 {
+	if !(match >= 0.97) {
 		t.Errorf("path-traced silhouette IoU with the rasterizer %.4f, want at least 0.97", match)
 	}
 }

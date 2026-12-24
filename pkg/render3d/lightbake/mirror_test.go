@@ -234,13 +234,13 @@ func TestRenderCameraTracesMirroringSkin(t *testing.T) {
 	plainIoU, plainRatio, plainCorr := measure(false)
 	match, ratio, corr := measure(true)
 	t.Logf("unmirrored: IoU %.4f, pathtrace/raster luminance %.3f, correlation %.3f; mirrored skin: IoU %.4f, luminance %.3f, correlation %.3f", plainIoU, plainRatio, plainCorr, match, ratio, corr)
-	if match < 0.97 {
+	if !(match >= 0.97) {
 		t.Errorf("mirrored skin's silhouette IoU with the rasterizer %.4f, want at least 0.97", match)
 	}
 	if d := ratio/plainRatio - 1; !(math.Abs(d) <= 0.05) {
 		t.Errorf("mirrored skin's pathtrace/raster luminance %.3f, want within 5%% of the unmirrored model's %.3f", ratio, plainRatio)
 	}
-	if corr < plainCorr-0.05 {
+	if !(corr >= plainCorr-0.05) {
 		t.Errorf("mirrored skin's pixel correlation with the rasterizer %.3f, want within 0.05 of the unmirrored model's %.3f", corr, plainCorr)
 	}
 }

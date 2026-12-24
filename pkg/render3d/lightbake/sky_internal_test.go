@@ -100,7 +100,7 @@ func TestBakeSkySamplesProceduralCubemap(t *testing.T) {
 	}
 	zenith := sky.eval(math3d.Vec3{Y: 1})
 	nadir := sky.eval(math3d.Vec3{Y: -1})
-	if zenith.Z <= zenith.X || nadir.X <= nadir.Z {
+	if !(zenith.Z > zenith.X) || !(nadir.X > nadir.Z) {
 		t.Fatalf("procedural bake sky colors unexpected: zenith=%v nadir=%v", zenith, nadir)
 	}
 }

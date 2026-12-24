@@ -309,7 +309,7 @@ func TestRetargetSampleExactInterpolation(t *testing.T) {
 			}
 		}
 	}
-	if worstKeyed < 1e-3 {
+	if !(worstKeyed >= 1e-3) {
 		t.Errorf("the keyframe-only clip path matches the cubic spline within %v; the test needs a curve it misses", worstKeyed)
 	}
 
@@ -333,7 +333,7 @@ func TestRetargetSampleExactInterpolation(t *testing.T) {
 			t.Errorf("head at %v = %v, want the held key %v", k.Time, k.Value, held(k.Time))
 		}
 	}
-	if quatOff(ht.Rotations[0].Value, ht.Rotations[5].Value) < 1e-3 {
+	if !(quatOff(ht.Rotations[0].Value, ht.Rotations[5].Value) >= 1e-3) {
 		t.Error("the STEP keys retarget to the same rotation; the test needs them apart")
 	}
 }

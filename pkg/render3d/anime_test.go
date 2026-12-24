@@ -73,7 +73,7 @@ func TestAnimeMaterialTagAndSurfaceCPU(t *testing.T) {
 	}
 
 	// Nyquist-band-limited diagonal glass bands highlight close-up panes and fade out cleanly at large derivative widths.
-	if hi := render3d.AnimeGlassBands(0.25, 0.02); hi < 0.8 {
+	if hi := render3d.AnimeGlassBands(0.25, 0.02); !(hi >= 0.8) {
 		t.Errorf("AnimeGlassBands(0.25, 0.02) = %.3f, want >= 0.8", hi)
 	}
 	if farBand := render3d.AnimeGlassBands(0.25, 0.50); farBand != 0 {
@@ -104,7 +104,7 @@ func TestAnimeMaterialTagAndSurfaceCPU(t *testing.T) {
 	cA := render3d.EvaluateAnimeSurface(inArchA, env)
 	cB := render3d.EvaluateAnimeSurface(inArchB, env)
 	diffArch := math.Abs(float64(cA[0]-cB[0])) + math.Abs(float64(cA[1]-cB[1])) + math.Abs(float64(cA[2]-cB[2]))
-	if diffArch < 0.015 {
+	if !(diffArch >= 0.015) {
 		t.Errorf("gouache architecture showed no brushwork variation across world space: cA=%v cB=%v", cA, cB)
 	}
 
@@ -136,7 +136,7 @@ func TestAnimeMaterialTagAndSurfaceCPU(t *testing.T) {
 	cCelShad := render3d.EvaluateAnimeSurface(inCelShad, env)
 	lumaLit := 0.2126*cCelLit[0] + 0.7152*cCelLit[1] + 0.0722*cCelLit[2]
 	lumaShad := 0.2126*cCelShad[0] + 0.7152*cCelShad[1] + 0.0722*cCelShad[2]
-	if lumaLit <= lumaShad+0.20 {
+	if !(lumaLit > lumaShad+0.20) {
 		t.Errorf("cel lit luma %.3f not distinctly brighter than shadow band %.3f", lumaLit, lumaShad)
 	}
 
@@ -148,7 +148,7 @@ func TestAnimeMaterialTagAndSurfaceCPU(t *testing.T) {
 	inLum.Emissive = math3d.Vec3{X: 1.4, Y: 0.85, Z: 0.30}
 	inLum.CustomTag = render3d.PackAnimeCustomTag(render3d.AnimeKindLuminous, 0.0)
 	cLum := render3d.EvaluateAnimeSurface(inLum, nightEnv)
-	if max(cLum[0], max(cLum[1], cLum[2])) <= 1.05 {
+	if !(max(cLum[0], max(cLum[1], cLum[2])) > 1.05) {
 		t.Errorf("luminous night surface did not preserve HDR peak > 1.05: %v", cLum)
 	}
 
@@ -159,7 +159,7 @@ func TestAnimeMaterialTagAndSurfaceCPU(t *testing.T) {
 	farIn := inArchA
 	farIn.Dist = 480.0
 	cFar := render3d.EvaluateAnimeSurface(farIn, hazeEnv)
-	if cFar[2] <= cNear[2]+0.08 {
+	if !(cFar[2] > cNear[2]+0.08) {
 		t.Errorf("distant gouache surface did not pick up cerulean aerial haze: near=%v far=%v", cNear, cFar)
 	}
 }
@@ -928,7 +928,7 @@ func TestAnimePostPassAndStackRendering(t *testing.T) {
 		t.Fatal("lantern out of view")
 	}
 	lx, ly := int(lanternPt.X), int(lanternPt.Y)
-	if coreLuma := post3dLuma(gbufImg, lx, ly); coreLuma < 0.85 {
+	if coreLuma := post3dLuma(gbufImg, lx, ly); !(coreLuma >= 0.85) {
 		t.Errorf("luminous lantern core was darkened unexpectedly: luma=%.3f, want >= 0.85", coreLuma)
 	}
 	warmHaloPixels := 0
@@ -1062,7 +1062,7 @@ func TestAnimePostProfilesAndDeviceLoss(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GPUReadPixels: %v", err)
 			}
-			if l := post3dLuma(img, 32, 24); l < 0.45 {
+			if l := post3dLuma(img, 32, 24); !(l >= 0.45) {
 				t.Errorf("center pixel luma = %.3f, want >= 0.45", l)
 			}
 
@@ -1080,7 +1080,7 @@ func TestAnimePostProfilesAndDeviceLoss(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GPUReadPixels after restore: %v", err)
 			}
-			if l := post3dLuma(restored, 32, 24); l < 0.45 {
+			if l := post3dLuma(restored, 32, 24); !(l >= 0.45) {
 				t.Errorf("center pixel luma after restore = %.3f, want >= 0.45", l)
 			}
 		})

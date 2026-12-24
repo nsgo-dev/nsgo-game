@@ -65,7 +65,7 @@ func TestSlowPushWakesSleepingBodyAndConservesMomentum(t *testing.T) {
 			if target.Sleeping {
 				t.Fatalf("speed=%v: 1 kg cube stayed asleep (pos.X=%v)", speed, target.Pos.X)
 			}
-			if target.Pos.X <= 0.01*speed {
+			if !(target.Pos.X > 0.01*speed) {
 				t.Fatalf("speed=%v: 1 kg cube barely moved (pos.X=%v)", speed, target.Pos.X)
 			}
 			finalMomentum := float64(pusher.Mass)*float64(pusher.Vel.X) + float64(target.Mass)*float64(target.Vel.X)
@@ -121,7 +121,7 @@ func TestSlowPushWakesSleepingBodyAndConservesMomentum(t *testing.T) {
 		if target.Sleeping {
 			t.Fatal("0.01 m/s awake cube failed to wake sleeping 1 kg cube")
 		}
-		if target.Pos.X <= 0 {
+		if !(target.Pos.X > 0) {
 			t.Fatalf("1 kg cube did not move: pos.X=%v", target.Pos.X)
 		}
 		finalMomentum := float64(pusher.Mass)*float64(pusher.Vel.X) + float64(target.Mass)*float64(target.Vel.X)

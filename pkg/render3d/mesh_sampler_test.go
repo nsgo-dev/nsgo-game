@@ -56,7 +56,7 @@ func TestRender3DMeshSurfaceSamplerAndColoredMesh(t *testing.T) {
 		}
 	}
 	frac := float64(blueCount) / n
-	if frac < 0.87 || !(frac <= 0.93) {
+	if !(frac >= 0.87) || !(frac <= 0.93) {
 		t.Fatalf("9x triangle fraction = %.3f, want ~0.90", frac)
 	}
 

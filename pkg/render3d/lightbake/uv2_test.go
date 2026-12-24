@@ -36,7 +36,7 @@ func assertNoChartOverlapAndPadding(t *testing.T, name string, res lightbake.Unw
 		}
 	}
 	for i, uv := range res.UV2 {
-		if math.IsNaN(float64(uv.X)) || math.IsNaN(float64(uv.Y)) || uv.X < 0 || !(uv.X <= 1) || uv.Y < 0 || !(uv.Y <= 1) {
+		if math.IsNaN(float64(uv.X)) || math.IsNaN(float64(uv.Y)) || !(uv.X >= 0) || !(uv.X <= 1) || !(uv.Y >= 0) || !(uv.Y <= 1) {
 			t.Fatalf("%s: UV2[%d] = %v out of [0, 1]", name, i, uv)
 		}
 	}

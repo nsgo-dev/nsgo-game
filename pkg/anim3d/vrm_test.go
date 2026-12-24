@@ -142,7 +142,7 @@ func TestBoneMapFromVRMAndRetarget(t *testing.T) {
 		if tr.JointIndex == 5 {
 			found = true
 			got := tr.Rotations[len(tr.Rotations)-1].Value
-			if math.Abs(float64(got.Dot(q90))) < 0.999 {
+			if !(math.Abs(float64(got.Dot(q90))) >= 0.999) {
 				t.Errorf("retargeted LeftUpperArm rot = %v, want ~%v", got, q90)
 			}
 		}

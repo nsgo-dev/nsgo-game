@@ -86,7 +86,7 @@ func TestRenderCameraNormalMapKeepsReflectionsAboveSurface(t *testing.T) {
 				flat, flatDark, n := floor(t, c.metallic, roughness, false)
 				bumpy, bumpyDark, _ := floor(t, c.metallic, roughness, true)
 				t.Logf("floor mean: flat %.4f (%d/%d below 0.05), normal-mapped %.4f (%d/%d below 0.05)", flat, flatDark, n, bumpy, bumpyDark, n)
-				if d := bumpy/flat - 1; d < c.min || !(d <= c.max) {
+				if d := bumpy/flat - 1; !(d >= c.min) || !(d <= c.max) {
 					t.Errorf("normal-mapped floor mean %.4f is %+.1f%% off the flat floor's %.4f, want within %+.1f%% to %+.1f%%", bumpy, 100*d, flat, 100*c.min, 100*c.max)
 				}
 				if bumpyDark > 0 || flatDark > 0 {

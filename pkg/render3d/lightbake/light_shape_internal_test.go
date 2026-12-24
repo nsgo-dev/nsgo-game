@@ -110,7 +110,7 @@ func TestSphereLightPenumbraMatchesGeometry(t *testing.T) {
 			want := diskShare((height - c.h) * x(i) / math.Hypot(x(i), c.h) / c.radius)
 			worst, sum = max(worst, math.Abs(got-want)), sum+got-want
 			// Half a pixel past the penumbra's dark end no part of the sphere shows.
-			if x(i) < -edge-span/pixels && got != 0 {
+			if !(x(i) >= -edge-span/pixels) && got != 0 {
 				t.Errorf("radius %v, sheet %v: floor at %.4f, past the penumbra's dark end at %.4f, gets a share of %v", c.radius, c.h, x(i), -edge, got)
 			}
 		}

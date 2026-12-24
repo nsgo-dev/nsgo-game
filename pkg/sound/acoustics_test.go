@@ -624,7 +624,7 @@ func TestEarlyReflectionsDistanceAbsorptionImpulseAndZeroAllocs(t *testing.T) {
 	offline := make([]float64, frames*2)
 	offline[0], offline[1] = 1.0, 1.0
 	fxER.ProcessSamples(offline, sr, 2)
-	if math.Abs(offline[int(0.010*sr)*2]) < 0.05 {
+	if !(math.Abs(offline[int(0.010*sr)*2]) >= 0.05) {
 		t.Fatalf("offline EarlyReflections produced no 10ms reflection: %v", offline[int(0.010*sr)*2])
 	}
 	if err := sound.ValidateEffectName("earlyReflections"); err == nil {
@@ -739,7 +739,7 @@ func TestEarlyReflectionFadeOutStaleRingAndNaNRecovery(t *testing.T) {
 	// First block after disabling (256 frames ~= 5.3ms, covering the 5ms crossfade-out) must fade out
 	// smoothly rather than cutting immediately to 0 on sample 0.
 	fadeBlock := renderBlocks(out, 1, 256, 2)
-	if math.Abs(float64(fadeBlock[0])) < 0.05 {
+	if !(math.Abs(float64(fadeBlock[0])) >= 0.05) {
 		t.Fatalf("expected smooth crossfade-out on disable (first sample should carry fading reflection), got %v", fadeBlock[0])
 	}
 	// After fade completes (~240 frames at 48kHz), tail samples must be silent.
@@ -787,7 +787,7 @@ func TestEarlyReflectionFadeOutStaleRingAndNaNRecovery(t *testing.T) {
 			peak = a
 		}
 	}
-	if peak < 0.05 {
+	if !(peak >= 0.05) {
 		t.Fatalf("expected finite reflection recovery after NaN input, got peak %v", peak)
 	}
 

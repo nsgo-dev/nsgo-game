@@ -1018,7 +1018,7 @@ func TestIBLReflectiveSpheresMatchCPUAndReference(t *testing.T) {
 		bCoef := oc.Dot(ray.Dir)
 		cCoef := oc.Dot(oc) - sphereRadius*sphereRadius
 		disc := bCoef*bCoef - cCoef
-		if disc < 0 {
+		if !(disc >= 0) {
 			t.Fatalf("analytical ray at (%d,%d) missed sphere %s", px, py, sp.name)
 		}
 		hitT := -bCoef - float32(math.Sqrt(float64(disc)))
@@ -1678,7 +1678,7 @@ func TestIBLValidationAndNonFiniteInputs(t *testing.T) {
 	} {
 		got := render3d.EvaluateIBL(sh, cm, args[3], n, v, base, args[0], args[1], args[2])
 		for ch, c := range got {
-			if math.IsNaN(float64(c)) || math.IsInf(float64(c), 0) || c < 0 {
+			if math.IsNaN(float64(c)) || math.IsInf(float64(c), 0) || !(c >= 0) {
 				t.Errorf("%s: EvaluateIBL channel %d = %v, want finite and non-negative", name, ch, c)
 			}
 		}

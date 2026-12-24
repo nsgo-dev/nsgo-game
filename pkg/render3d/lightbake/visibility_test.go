@@ -484,7 +484,7 @@ func TestDirectOnlySkyHonorsRayFlags(t *testing.T) {
 	}
 	reflected := scenemodel.RayCamera | scenemodel.RayDiffuse | scenemodel.RayGlossy
 	for name, o := range map[string]CameraRenderOptions{"direct": {DirectOnly: true}, "one bounce": {Bounces: 1}, "transparent": {DirectOnly: true, TransparentBounces: 1}} {
-		if open, shut := render(reflected, o), render(scenemodel.RayCamera|scenemodel.RayShadow, o); open < 0.7 || !(shut <= 0.05) {
+		if open, shut := render(reflected, o), render(scenemodel.RayCamera|scenemodel.RayShadow, o); !(open >= 0.7) || !(shut <= 0.05) {
 			t.Errorf("%s: %.3f under a roof the floor's rays do not see and %.3f under one they do", name, open, shut)
 		}
 	}
@@ -504,7 +504,7 @@ func TestCausticsReachShadowlessReceivers(t *testing.T) {
 	o := CameraRenderOptions{Width: 16, Height: 8, Samples: 4, Bounces: 1, Caustics: &CausticsOptions{Photons: 20000}}
 	want := renderPaths(t, scene(scenemodel.RayFlags{}), wideCamera(), o)
 	got := renderPaths(t, scene(scenemodel.RayFlags{Hidden: scenemodel.RayShadow}), wideCamera(), o)
-	if mid := want.At(8, 4).X; mid < 0.5 {
+	if mid := want.At(8, 4).X; !(mid >= 0.5) {
 		t.Fatalf("the caustic is only %v bright", mid)
 	}
 	assertImagesClose(t, "floor without a shadow", got, want, 1e-3)

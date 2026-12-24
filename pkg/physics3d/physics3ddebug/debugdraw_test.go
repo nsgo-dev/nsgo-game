@@ -158,7 +158,7 @@ func TestProjectPerspective(t *testing.T) {
 			if !approx(float32(pt.X), 500, 1e-3) || !approx(float32(pt.Y), 350, 1e-3) {
 				t.Fatalf("origin projected to (%v, %v), want (500, 350)", pt.X, pt.Y)
 			}
-			if ndcZ <= m.minZ || !(ndcZ < 1) {
+			if !(ndcZ > m.minZ) || !(ndcZ < 1) {
 				t.Fatalf("origin ndcZ = %v, want in (%v, 1)", ndcZ, m.minZ)
 			}
 

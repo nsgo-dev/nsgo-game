@@ -493,7 +493,7 @@ func TestPost3DSSAOMatchesReference(t *testing.T) {
 	zeroCfg.Intensity = 0
 	noAOImg := renderFrame(zeroCfg)
 	noAOCrease := post3dRegionLumaMean(noAOImg, max(0, cx-2), max(0, cy-2), min(post3dWidth, cx+3), min(post3dHeight, cy+3))
-	if noAOCrease <= creaseLuma+0.08 {
+	if !(noAOCrease > creaseLuma+0.08) {
 		t.Errorf("Intensity=0 crease luma %.3f should be brighter than SSAO crease %.3f", noAOCrease, creaseLuma)
 	}
 }
@@ -694,14 +694,14 @@ func TestPost3DDepthOfFieldMatchesReference(t *testing.T) {
 	farDoF := post3dRegionContrast(dofImg, 92, 26, 116, 70)
 
 	// In-focus panel preserves high contrast (> 90% of unblurred contrast).
-	if focusRaw < 0.05 || focusDoF < focusRaw*0.90 {
+	if !(focusRaw >= 0.05) || !(focusDoF >= focusRaw*0.90) {
 		t.Errorf("in-focus panel blurred unexpectedly: focusDoF=%.4f vs focusRaw=%.4f", focusDoF, focusRaw)
 	}
 	// Near and far out-of-focus panels lose substantial high-frequency contrast (< 60% of unblurred contrast).
-	if nearRaw < 0.05 || !(nearDoF <= nearRaw*0.60) {
+	if !(nearRaw >= 0.05) || !(nearDoF <= nearRaw*0.60) {
 		t.Errorf("near out-of-focus panel did not blur enough: nearDoF=%.4f vs nearRaw=%.4f", nearDoF, nearRaw)
 	}
-	if farRaw < 0.05 || !(farDoF <= farRaw*0.60) {
+	if !(farRaw >= 0.05) || !(farDoF <= farRaw*0.60) {
 		t.Errorf("far out-of-focus panel did not blur enough: farDoF=%.4f vs farRaw=%.4f", farDoF, farRaw)
 	}
 }
@@ -924,7 +924,7 @@ func TestPost3DStackCombinedResizeAndProfiles(t *testing.T) {
 				t.Fatalf("GPUReadPixels: %v", err)
 			}
 			// Center pixel should be bright (emissive box rendered through PostStack3D).
-			if l := post3dLuma(img, 32, 24); l < 0.5 {
+			if l := post3dLuma(img, 32, 24); !(l >= 0.5) {
 				t.Errorf("gpu.View center pixel luma = %.3f, want >= 0.5", l)
 			}
 
@@ -943,7 +943,7 @@ func TestPost3DStackCombinedResizeAndProfiles(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GPUReadPixels after restore: %v", err)
 			}
-			if l := post3dLuma(restoredImg, 32, 24); l < 0.5 {
+			if l := post3dLuma(restoredImg, 32, 24); !(l >= 0.5) {
 				t.Errorf("gpu.View center pixel luma after restore = %.3f, want >= 0.5", l)
 			}
 		})

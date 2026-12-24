@@ -45,7 +45,7 @@ func TestDomainWorkersBitIdentical(t *testing.T) {
 		for range 10 {
 			dom.Step(src)
 		}
-		if dom.TotalDensity() <= 0 {
+		if !(dom.TotalDensity() > 0) {
 			t.Fatalf("Workers=%d produced zero smoke density", workers)
 		}
 		return dom.Hash(),

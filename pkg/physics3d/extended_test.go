@@ -98,7 +98,7 @@ func TestLayersFilteringCollisionsTriggersAndRaycasts(t *testing.T) {
 	for range 60 {
 		w.Step(dt)
 	}
-	if b1.Pos.X < 2.0 || !(b2.Pos.X <= -2.0) {
+	if !(b1.Pos.X >= 2.0) || !(b2.Pos.X <= -2.0) {
 		t.Fatalf("layer-filtered bodies collided instead of passing through: b1=%v b2=%v", b1.Pos, b2.Pos)
 	}
 
@@ -733,7 +733,7 @@ func TestTriMeshColliderBVHRaycastAndCollisions(t *testing.T) {
 		w.Step(dt)
 	}
 	// Ball should rest on the mesh surface above Y = -0.5 and never fall through.
-	if ball.Pos.Y < -0.5 || !(ball.Pos.Y <= 2.0) {
+	if !(ball.Pos.Y >= -0.5) || !(ball.Pos.Y <= 2.0) {
 		t.Fatalf("ball fell through or exploded on TriMesh: pos=%v vel=%v", ball.Pos, ball.Vel)
 	}
 
@@ -790,7 +790,7 @@ func TestHeightfieldTerrainRaycastAndCharacterWalking(t *testing.T) {
 			t.Fatalf("HeightAt(%v,%v) out of bounds", s[0], s[1])
 		}
 		n := hf.NormalAt(s[0], s[1])
-		if !approx(n.Len(), 1.0, 1e-4) || n.Y <= 0.5 {
+		if !approx(n.Len(), 1.0, 1e-4) || !(n.Y > 0.5) {
 			t.Fatalf("NormalAt(%v,%v) = %v, want unit upward normal", s[0], s[1], n)
 		}
 		// Vertical downward ray must hit exact HeightAt(x, z).
@@ -856,10 +856,10 @@ func TestHeightfieldTerrainRaycastAndCharacterWalking(t *testing.T) {
 	if groundedFrames < walkFrames-5 {
 		t.Fatalf("character lost ground contact too often on rolling hills: grounded %d/%d", groundedFrames, walkFrames)
 	}
-	if maxY-minY < 1.5 {
+	if !(maxY-minY >= 1.5) {
 		t.Fatalf("character did not traverse full hill elevation range: minY=%v maxY=%v", minY, maxY)
 	}
-	if cc.Pos.X < 3.5 {
+	if !(cc.Pos.X >= 3.5) {
 		t.Fatalf("character did not advance smoothly across heightfield: endX=%v", cc.Pos.X)
 	}
 }
@@ -974,7 +974,7 @@ func TestJoints3DChainDoorAndAllTypes(t *testing.T) {
 		for range 90 {
 			w.Step(dt)
 			ang := hinge.Angle()
-			if ang < -0.05 || !(ang <= float32(math.Pi/2)+0.05) {
+			if !(ang >= -0.05) || !(ang <= float32(math.Pi/2)+0.05) {
 				t.Fatalf("door angle exceeded limits during open: %v rad", ang)
 			}
 		}
@@ -993,7 +993,7 @@ func TestJoints3DChainDoorAndAllTypes(t *testing.T) {
 		for range 90 {
 			w.Step(dt)
 			ang := hinge.Angle()
-			if ang < -0.05 || !(ang <= float32(math.Pi/2)+0.05) {
+			if !(ang >= -0.05) || !(ang <= float32(math.Pi/2)+0.05) {
 				t.Fatalf("door angle exceeded limits during close: %v rad", ang)
 			}
 		}
@@ -1021,7 +1021,7 @@ func TestJoints3DChainDoorAndAllTypes(t *testing.T) {
 			w.Step(dt)
 		}
 		dist := anchor.Pos.Dist(bob.Pos)
-		if !(dist <= 2.03) || dist < 1.9 {
+		if !(dist <= 2.03) || !(dist >= 1.9) {
 			t.Fatalf("rope bob distance = %v, want ~2.0", dist)
 		}
 
@@ -1224,7 +1224,7 @@ func TestRagdollSkeletonKinematicDynamicAndBlended(t *testing.T) {
 		if !isFiniteVec(b.Pos) || !isFiniteQuat(b.Rot) {
 			t.Fatalf("dynamic ragdoll bone %d became non-finite", i)
 		}
-		if b.Pos.Y < -0.15 {
+		if !(b.Pos.Y >= -0.15) {
 			t.Fatalf("dynamic ragdoll bone %d fell through floor: pos=%v", i, b.Pos)
 		}
 	}

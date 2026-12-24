@@ -77,18 +77,18 @@ func TestDzhanibekovIntermediateAxisFlipVsTumblingBox(t *testing.T) {
 	// 2. Symmetric tumbling cube with identical initial spin does NOT flip.
 	cubeShape := BoxShape(Box{HalfExtents: Vec3{X: 0.5, Y: 0.5, Z: 0.5}})
 	cubeMinAlign, _, _ := runFreeSpin(cubeShape, Vec3{X: 0.05, Y: 10, Z: 0}, 300)
-	if cubeMinAlign < 0.99 {
+	if !(cubeMinAlign >= 0.99) {
 		t.Fatalf("symmetric cube flipped unexpectedly: min alignment = %.4f, want >= 0.99", cubeMinAlign)
 	}
 
 	// 3. Plank spinning about its minimum-inertia (+X) and maximum-inertia (+Z)
 	// axes stays stable without flipping.
 	minX, _, _ := runFreeSpin(plankShape, Vec3{X: 10, Y: 0.05, Z: 0}, 300)
-	if minX < 0.95 {
+	if !(minX >= 0.95) {
 		t.Fatalf("plank about smallest-inertia axis flipped: min alignment = %.4f, want >= 0.95", minX)
 	}
 	minZ, _, _ := runFreeSpin(plankShape, Vec3{X: 0, Y: 0.05, Z: 10}, 300)
-	if minZ < 0.95 {
+	if !(minZ >= 0.95) {
 		t.Fatalf("plank about largest-inertia axis flipped: min alignment = %.4f, want >= 0.95", minZ)
 	}
 }
@@ -156,7 +156,7 @@ func TestTenBoxTowerStands60SecondsWithoutShock(t *testing.T) {
 			t.Fatalf("box %d residual penetration = %v m, want <= 5 mm", i, c.Depth)
 		}
 	}
-	if top := boxes[len(boxes)-1]; top.Pos.Y < 9.5-0.03 || !(top.Pos.Y <= 9.5+0.001) {
+	if top := boxes[len(boxes)-1]; !(top.Pos.Y >= 9.5-0.03) || !(top.Pos.Y <= 9.5+0.001) {
 		t.Fatalf("top box rests at y = %v, want within 0.03 below 9.5", top.Pos.Y)
 	}
 
@@ -245,7 +245,7 @@ func TestMultiPointManifoldsBoxHullAndCapsule(t *testing.T) {
 		if len(pts) != 2 {
 			t.Fatalf("horizontal capsule-on-box manifold count = %d, want 2", len(pts))
 		}
-		if math.Abs(float64(pts[0].point.X-pts[1].point.X)) < 1.0 {
+		if !(math.Abs(float64(pts[0].point.X-pts[1].point.X)) >= 1.0) {
 			t.Fatalf("capsule contact points too close along axis: %v, %v", pts[0].point, pts[1].point)
 		}
 
@@ -303,7 +303,7 @@ func TestMultiPointManifoldsBoxHullAndCapsule(t *testing.T) {
 			if cm.count == 4 {
 				found4 = true
 				for k := range 4 {
-					if cm.points[k].normalImpulse <= 0 {
+					if !(cm.points[k].normalImpulse > 0) {
 						t.Fatalf("cached point %d has non-positive normal impulse %v", k, cm.points[k].normalImpulse)
 					}
 				}
@@ -318,7 +318,7 @@ func TestMultiPointManifoldsBoxHullAndCapsule(t *testing.T) {
 		if !b.Sleeping {
 			t.Fatalf("sliding box did not settle and sleep: vel=%v ang=%v", b.Vel, b.AngVel)
 		}
-		if b.Pos.X <= 0.2 {
+		if !(b.Pos.X > 0.2) {
 			t.Fatalf("box failed to slide under initial velocity: x=%v", b.Pos.X)
 		}
 		if !(abs32(b.Pos.Z) <= 1e-4) {
@@ -439,7 +439,7 @@ func TestPerBodyInertiaAndCenterOfMassOverrides(t *testing.T) {
 	}
 	wzLight := runHingeMotor(0.5)
 	wzHeavy := runHingeMotor(20.0)
-	if wzLight <= wzHeavy*2 {
+	if !(wzLight > wzHeavy*2) {
 		t.Fatalf("hinge motor ignored per-body inertia override: wzLight=%v wzHeavy=%v", wzLight, wzHeavy)
 	}
 }
@@ -510,7 +510,7 @@ func TestInertiaSettersRejectNonSPDAndSubnormalOverflow(t *testing.T) {
 			if !isFiniteSymMat3(inv) || !isFinite32(dyn.InvInertia) {
 				t.Fatalf("non-finite inverse inertia: tensor=%+v scalar=%v", inv, dyn.InvInertia)
 			}
-			if inv.XX < 0 || inv.YY < 0 || inv.ZZ < 0 {
+			if !(inv.XX >= 0) || !(inv.YY >= 0) || !(inv.ZZ >= 0) {
 				t.Fatalf("negative diagonal in InvInertiaTensor: %+v", inv)
 			}
 			if !tc.wantPos && !inv.IsZero() {

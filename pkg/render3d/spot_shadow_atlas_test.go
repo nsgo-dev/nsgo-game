@@ -271,7 +271,7 @@ func TestSpotShadowAtlasMatchesCPUReferenceForFourSpots(t *testing.T) {
 					t.Errorf("spot %d shadowed probe %v: CPU vis[%d] = %.3f, want <= 0.15", i, shadowPt, i, shVis[i])
 				}
 				litVis := render3d.EvaluateSpotShadowAtlas(atlasU, depth, tileRes, litPt, up)
-				if litVis[i] < 0.85 {
+				if !(litVis[i] >= 0.85) {
 					t.Errorf("spot %d lit probe %v: CPU vis[%d] = %.3f, want >= 0.85", i, litPt, i, litVis[i])
 				}
 
@@ -894,7 +894,7 @@ func TestAreaShadowAtlasTilePenumbraWidensWithSize(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tile.AreaSize.X != tile.AreaSize.Y || tile.AreaSize.X <= 0 || tile.NearFar != 0.2/10 {
+		if tile.AreaSize.X != tile.AreaSize.Y || !(tile.AreaSize.X > 0) || tile.NearFar != 0.2/10 {
 			t.Fatalf("size %g: AreaSize %v, NearFar %g; want equal positive sides and near / range", size, tile.AreaSize, tile.NearFar)
 		}
 		inv, ok := tile.ViewProj.Inverse()
@@ -935,14 +935,14 @@ func TestAreaShadowAtlasTilePenumbraWidensWithSize(t *testing.T) {
 		if !(lo <= hi) {
 			t.Fatalf("size %g: no penumbra on the floor", size)
 		}
-		if mid := (lo + hi) / 2; mid < -0.15 || !(mid <= 0.15) {
+		if mid := (lo + hi) / 2; !(mid >= -0.15) || !(mid <= 0.15) {
 			t.Errorf("size %g: penumbra spans [%.2f, %.2f], want it centered on x = 0", size, lo, hi)
 		}
 		// A uniform rectangle's penumbra is size / 3 wide with a linear ramp, so its 10-90% span is 0.8 of that.
 		want := size * 0.8 / 3
 		widths[size] = hi - lo
 		t.Logf("size %g: 10-90%% penumbra [%.2f, %.2f], %.2f m wide, want %.2f m", size, lo, hi, hi-lo, want)
-		if r := (hi - lo) / want; r < 0.7 || !(r <= 1.3) {
+		if r := (hi - lo) / want; !(r >= 0.7) || !(r <= 1.3) {
 			t.Errorf("size %g: penumbra %.2f m wide, want within 30%% of %.2f m", size, hi-lo, want)
 		}
 	}

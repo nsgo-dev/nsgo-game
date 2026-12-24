@@ -185,7 +185,7 @@ func TestFogVolumeCPUReference(t *testing.T) {
 		wantHigh := float32(0.6 * 4 * math.Exp(-0.75*3.8))
 		fogApprox(t, "low height tau", low.OpticalDepth, wantLow, 1e-3)
 		fogApprox(t, "high height tau", high.OpticalDepth, wantHigh, 1e-3)
-		if low.OpticalDepth <= high.OpticalDepth*5 {
+		if !(low.OpticalDepth > high.OpticalDepth*5) {
 			t.Fatalf("expected strong bottom density: low=%v high=%v", low.OpticalDepth, high.OpticalDepth)
 		}
 
@@ -196,7 +196,7 @@ func TestFogVolumeCPUReference(t *testing.T) {
 
 		// Emission works even with zero lights.
 		dark := v.EvaluateRay(math3d.Vec3{Y: 0.5}, math3d.Vec3{Z: -1}, float32(math.Inf(1)), render3d.LightRig{})
-		if dark.Radiance.Y <= 0.1 {
+		if !(dark.Radiance.Y > 0.1) {
 			t.Fatalf("expected green emission in dark scene, got %v", dark.Radiance)
 		}
 
@@ -214,10 +214,10 @@ func TestFogVolumeCPUReference(t *testing.T) {
 		fogApprox(t, "isotropic phase", render3d.FogVolumePhaseHG(0.5, 0), 1.0, 1e-5)
 		fwd := render3d.FogVolumePhaseHG(1.0, 0.6)
 		back := render3d.FogVolumePhaseHG(-1.0, 0.6)
-		if fwd <= back*5 {
+		if !(fwd > back*5) {
 			t.Fatalf("expected forward scattering peak: fwd=%v back=%v", fwd, back)
 		}
-		if f := render3d.FogVolumePhaseHG(1.0, 1.0); math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) || f <= 0 {
+		if f := render3d.FogVolumePhaseHG(1.0, 1.0); math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) || !(f > 0) {
 			t.Fatalf("extreme anisotropy must remain finite and positive: %v", f)
 		}
 

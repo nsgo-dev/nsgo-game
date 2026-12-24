@@ -51,7 +51,7 @@ func TestFogVolumeMediumMatchesEvaluateRay(t *testing.T) {
 			for i := range steps {
 				q := o.Add(d.Scale(t0 + (float32(i)+0.5)*dt))
 				sigma := m.Extinction(q)
-				if sigma < 0 || !(sigma <= m.MaxExtinction()*1.0001) {
+				if !(sigma >= 0) || !(sigma <= m.MaxExtinction()*1.0001) {
 					t.Fatalf("%s: extinction %v at %v is outside 0..%v", name, sigma, q, m.MaxExtinction())
 				}
 				depth += sigma * dt

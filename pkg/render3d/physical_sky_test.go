@@ -46,10 +46,10 @@ func TestPhysicalSkyZenithBluerThanHorizonAtNoon(t *testing.T) {
 	cm := bakePhysicalSky(t, render3d.PhysicalSky{SunDirection: physicalSkySun(60, 0), SunColor: [3]float32{3, 3, 3}, GroundColor: [3]float32{0.2, 0.2, 0.2}}, 32)
 	zenith := cubeSample(cm, math3d.Vec3{Y: 1})
 	horizon := cubeSample(cm, physicalSkySun(3, 90))
-	if luminance(zenith) <= 0 {
+	if !(luminance(zenith) > 0) {
 		t.Fatalf("zenith radiance %v is black", zenith)
 	}
-	if zenith[2]/zenith[0] <= horizon[2]/horizon[0] {
+	if !(zenith[2]/zenith[0] > horizon[2]/horizon[0]) {
 		t.Fatalf("zenith %v is not bluer than horizon %v", zenith, horizon)
 	}
 }
@@ -59,7 +59,7 @@ func TestPhysicalSkyHorizonOppositeLowSunIsRedderThanAtNoon(t *testing.T) {
 	noon := bakePhysicalSky(t, render3d.PhysicalSky{SunDirection: physicalSkySun(60, 0), SunColor: [3]float32{3, 3, 3}}, 32)
 	sunset := bakePhysicalSky(t, render3d.PhysicalSky{SunDirection: physicalSkySun(2, 0), SunColor: [3]float32{3, 3, 3}}, 32)
 	a, b := cubeSample(noon, horizonOpposite), cubeSample(sunset, horizonOpposite)
-	if b[0]/b[2] <= a[0]/a[2] {
+	if !(b[0]/b[2] > a[0]/a[2]) {
 		t.Fatalf("sunset anti-solar horizon %v is not redder than noon %v", b, a)
 	}
 }
@@ -110,7 +110,7 @@ func TestPhysicalSkyRotationMovesSun(t *testing.T) {
 	rot := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, math.Pi/2)
 	cm := bakePhysicalSky(t, render3d.PhysicalSky{SunDirection: sun, SunColor: [3]float32{3, 3, 3}, SunDiskScale: 1, Rotation: rot}, 32)
 	moved := rot.RotateVec3(sun)
-	if luminance(cubeSample(cm, moved)) <= 10*luminance(cubeSample(cm, sun)) {
+	if !(luminance(cubeSample(cm, moved)) > 10*luminance(cubeSample(cm, sun))) {
 		t.Fatalf("rotated sun at %v (%v) is not brighter than the unrotated spot %v (%v)", moved, cubeSample(cm, moved), sun, cubeSample(cm, sun))
 	}
 }
@@ -119,7 +119,7 @@ func TestPhysicalSkyGroundBelowHorizon(t *testing.T) {
 	cm := bakePhysicalSky(t, render3d.PhysicalSky{SunDirection: physicalSkySun(45, 0), SunColor: [3]float32{3, 3, 3}, GroundColor: [3]float32{0.3, 0.3, 0.3}}, 32)
 	dark := bakePhysicalSky(t, render3d.PhysicalSky{SunDirection: physicalSkySun(45, 0), SunColor: [3]float32{3, 3, 3}}, 32)
 	down := math3d.Vec3{Y: -1}
-	if luminance(cubeSample(cm, down)) <= luminance(cubeSample(dark, down)) {
+	if !(luminance(cubeSample(cm, down)) > luminance(cubeSample(dark, down))) {
 		t.Fatalf("ground albedo does not brighten the nadir: %v vs %v", cubeSample(cm, down), cubeSample(dark, down))
 	}
 }
@@ -153,7 +153,7 @@ func TestPhysicalSkySmallPlanetFromAboveGolden(t *testing.T) {
 	}
 	// Five degrees below the horizontal Earth's ground already shows, while the small planet's horizon is still far below.
 	below := physicalSkySun(-5, 90)
-	if luminance(cubeSample(earth, below)) <= 0 || cubeSample(planet, below) != [3]float32{} {
+	if !(luminance(cubeSample(earth, below)) > 0) || cubeSample(planet, below) != [3]float32{} {
 		t.Errorf("5 degrees down: Earth %v, small planet %v; want Earth's ground and black space", cubeSample(earth, below), cubeSample(planet, below))
 	}
 
@@ -195,7 +195,7 @@ func TestPhysicalSkyAltitudeDarkensZenithAndShowsLimb(t *testing.T) {
 	}
 	// With a black ground, the view 3 degrees down from 1 m is only the thin air in front of the ground, while from 30 km, where the horizon dips 5.6 degrees, it grazes the atmosphere's limb.
 	down := physicalSkySun(-3, 90)
-	if a, b := luminance(cubeSample(climbed, down)), luminance(cubeSample(ground, down)); a <= 10*b {
+	if a, b := luminance(cubeSample(climbed, down)), luminance(cubeSample(ground, down)); !(a > 10*b) {
 		t.Errorf("3 degrees down: luminance at 30 km %v is not much brighter than at 1 m %v", a, b)
 	}
 }
@@ -253,7 +253,7 @@ func TestPhysicalSkyEdgeCases(t *testing.T) {
 		SunColor:     [3]float32{3, 3, 3},
 		GroundColor:  [3]float32{0.2, 0.2, 0.2},
 	}, 16)
-	if luminance(cubeSample(hugeDisk, math3d.Vec3{Y: 1})) <= 10*luminance(cubeSample(noDisk, math3d.Vec3{Y: 1})) {
+	if !(luminance(cubeSample(hugeDisk, math3d.Vec3{Y: 1})) > 10*luminance(cubeSample(noDisk, math3d.Vec3{Y: 1}))) {
 		t.Fatalf("huge SunDiskScale wrapped instead of lighting the upper sky: %v vs %v", cubeSample(hugeDisk, math3d.Vec3{Y: 1}), cubeSample(noDisk, math3d.Vec3{Y: 1}))
 	}
 	below := physicalSkySun(-20, 0)

@@ -131,7 +131,7 @@ func TestProceduralSkyHDRCubemapSunDiskAndRotation(t *testing.T) {
 	sunTexel := sampleNearestHDRCubemap(cm, sunTo)
 	neighborDir := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, math3d.DegToRad(8.0)).RotateVec3(sunTo)
 	neighborTexel := sampleNearestHDRCubemap(cm, neighborDir)
-	if sunTexel[0] <= 4.0 || sunTexel[0] <= neighborTexel[0]+3.0 {
+	if !(sunTexel[0] > 4.0) || !(sunTexel[0] > neighborTexel[0]+3.0) {
 		t.Errorf("expected HDR sun disk at -SunDir (%v) much brighter than neighbour (%v)", sunTexel, neighborTexel)
 	}
 
@@ -165,7 +165,7 @@ func TestProceduralSkyHDRCubemapSunDiskAndRotation(t *testing.T) {
 	rotatedSunTo := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, yaw).RotateVec3(sunTo)
 	rotSunTexel := sampleNearestHDRCubemap(cmRot, rotatedSunTo)
 	oldPosTexel := sampleNearestHDRCubemap(cmRot, sunTo)
-	if rotSunTexel[0] <= 4.0 {
+	if !(rotSunTexel[0] > 4.0) {
 		t.Errorf("rotated sun disk not found at rotated direction %v: got %v", rotatedSunTo, rotSunTexel)
 	}
 	if !(oldPosTexel[0] <= 1.5) {
@@ -267,7 +267,7 @@ func TestProceduralSkyHDRCubemapEdgeCasesAndDeterminism(t *testing.T) {
 		t.Fatalf("huge SunDir: %v", err)
 	}
 	sunTo := math3d.Vec3{Y: 1, Z: -1}.Norm()
-	if got := sampleNearestHDRCubemap(cmHugeDir, sunTo); got[0] <= 4.0 {
+	if got := sampleNearestHDRCubemap(cmHugeDir, sunTo); !(got[0] > 4.0) {
 		t.Errorf("huge SunDir sun disk missing at %v: got %v", sunTo, got)
 	}
 
@@ -306,7 +306,7 @@ func TestProceduralSkyHDRCubemapEdgeCasesAndDeterminism(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pi sun radius: %v", err)
 	}
-	if got := sampleNearestHDRCubemap(piSky, math3d.Vec3{Y: 1}); got[0] <= 3.0 {
+	if got := sampleNearestHDRCubemap(piSky, math3d.Vec3{Y: 1}); !(got[0] > 3.0) {
 		t.Errorf("pi sun radius did not light upper sky: %v", got)
 	}
 	assertRGBNear(t, "pi sun radius does not bleed below horizon", sampleNearestHDRCubemap(piSky, belowDir), sampleNearestHDRCubemap(noSun, belowDir), 1e-6)

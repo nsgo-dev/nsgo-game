@@ -37,7 +37,7 @@ func TestAreaLightAndClusterLightAreaValidation(t *testing.T) {
 	if cl.Kind != render3d.ClusterLightArea || cl.HalfWidth != 1 || cl.HalfHeight != 0.5 || cl.LightMask != 0x3 {
 		t.Fatalf("unexpected ClusterLightFromArea: %+v", cl)
 	}
-	if cl.Range <= 0 {
+	if !(cl.Range > 0) {
 		t.Fatalf("derived range = %v, want > 0", cl.Range)
 	}
 	if err := cl.Validate(); err != nil {
@@ -161,7 +161,7 @@ func TestAreaLightEnergyMatchesPointLightAndBackfaceZero(t *testing.T) {
 	tiny := render3d.NewAreaClusterLight(math3d.Vec3{Y: dist}, math3d.Vec3{Y: -1}, math3d.Vec3{X: 1}, color, intensity, lightRng, 1e-25, 1e-25)
 	gotTiny := render3d.ShadeClusteredPoint(worldPos, normal, math3d.Vec3{Y: 1}, mat, render3d.LightRig{}, []render3d.ClusterLight{tiny})
 	for _, ch := range []float32{gotTiny.X, gotTiny.Y, gotTiny.Z} {
-		if math.IsNaN(float64(ch)) || math.IsInf(float64(ch), 0) || ch < 0 {
+		if math.IsNaN(float64(ch)) || math.IsInf(float64(ch), 0) || !(ch >= 0) {
 			t.Errorf("tiny area light produced non-finite or negative radiance: %v", gotTiny)
 			break
 		}
@@ -414,7 +414,7 @@ func TestAreaLightGlossySpecularShapeGolden(t *testing.T) {
 	if areaW == 0 || ptW == 0 {
 		t.Fatalf("empty highlight: area=(%dx%d) point=(%dx%d)", areaW, areaH, ptW, ptH)
 	}
-	if areaAspect <= ptAspect*1.5 {
+	if !(areaAspect > ptAspect*1.5) {
 		t.Errorf("area light highlight (%dx%d, aspect=%.2f) is not significantly wider than point light (%dx%d, aspect=%.2f)",
 			areaW, areaH, areaAspect, ptW, ptH, ptAspect)
 	}

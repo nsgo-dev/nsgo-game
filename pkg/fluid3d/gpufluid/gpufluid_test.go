@@ -107,7 +107,7 @@ func TestGPUDomainComputeFireAndFallback(t *testing.T) {
 	nanSlice := readTextureSlice(t, dev, gdNaN.Texture(), cfg.NX, cfg.NY, 4)
 	for i := range cfg.NX * cfg.NY {
 		tr := float16ToFloat32(binary.LittleEndian.Uint16(nanSlice[i*8+4:]))
-		if math.IsNaN(float64(tr)) || tr < 0.99 {
+		if math.IsNaN(float64(tr)) || !(tr >= 0.99) {
 			t.Fatalf("expected NaN Extinction sanitized to 0 (transmittance=1), got %.4f", tr)
 		}
 	}
@@ -157,7 +157,7 @@ func TestGPUDomainComputeFireAndFallback(t *testing.T) {
 		maxTemp = max(maxTemp, tp)
 		minTrans = min(minTrans, tr)
 	}
-	if maxDens <= 0.05 || maxTemp <= 0.05 {
+	if !(maxDens > 0.05) || !(maxTemp > 0.05) {
 		t.Fatalf("expected positive smoke/fire temperature in 3D texture, got maxDens=%.4f maxTemp=%.4f", maxDens, maxTemp)
 	}
 	if !(minTrans < 0.999) {
@@ -212,7 +212,7 @@ func TestGPUDomainComputeFireAndFallback(t *testing.T) {
 			t.Fatalf("fallback Step: %v", err)
 		}
 	}
-	if fb.CPUDomain().TotalDensity() <= 0 {
+	if !(fb.CPUDomain().TotalDensity() > 0) {
 		t.Fatal("fallback CPU domain produced zero density")
 	}
 	if err := fb.Reset(nil); err != nil {
@@ -325,7 +325,7 @@ func TestGPULiquidDomainComputeObstacleResetAndFallback(t *testing.T) {
 			x := math.Float32frombits(binary.LittleEndian.Uint32(raw[i*32+0:]))
 			y := math.Float32frombits(binary.LittleEndian.Uint32(raw[i*32+4:]))
 			z := math.Float32frombits(binary.LittleEndian.Uint32(raw[i*32+8:]))
-			if math.IsNaN(float64(x)) || math.IsNaN(float64(y)) || math.IsNaN(float64(z)) || y < -0.51 || !(y <= 0.51) {
+			if math.IsNaN(float64(x)) || math.IsNaN(float64(y)) || math.IsNaN(float64(z)) || !(y >= -0.51) || !(y <= 0.51) {
 				t.Fatalf("particle %d out of bounds: (%v, %v, %v)", i, x, y, z)
 			}
 			sum += float64(y)
@@ -351,7 +351,7 @@ func TestGPULiquidDomainComputeObstacleResetAndFallback(t *testing.T) {
 		t.Fatalf("GPU liquid did not fall under gravity: y0=%.4f y1=%.4f", y0, y1)
 	}
 	// Cell spacing is 1/8 = 0.125; sampled SDF push-out should keep particles out of the sphere core.
-	if minObsDist < float64(obsRadius)-0.08 {
+	if !(minObsDist >= float64(obsRadius)-0.08) {
 		t.Fatalf("GPU liquid particles penetrated ObstacleSphere core: minDist=%.4f radius=%.2f", minObsDist, obsRadius)
 	}
 
@@ -383,7 +383,7 @@ func TestGPULiquidDomainComputeObstacleResetAndFallback(t *testing.T) {
 	for i := range cfg.NX * cfg.NY {
 		sdf := float16ToFloat32(binary.LittleEndian.Uint16(resetSlice[i*8:]))
 		occ := float16ToFloat32(binary.LittleEndian.Uint16(resetSlice[i*8+2:]))
-		if sdf <= 0 || occ != 0 {
+		if !(sdf > 0) || occ != 0 {
 			t.Fatalf("GPU Reset left stale liquid cell %d: sdf=%.4f occ=%.4f", i, sdf, occ)
 		}
 	}
@@ -434,7 +434,7 @@ func TestGPULiquidDomainComputeObstacleResetAndFallback(t *testing.T) {
 	fbResetSlice := readTextureSlice(t, noCompute.Device(), fb.Texture(), cfg.NX, cfg.NY, 4)
 	for i := range cfg.NX * cfg.NY {
 		sdf := float16ToFloat32(binary.LittleEndian.Uint16(fbResetSlice[i*8:]))
-		if sdf <= 0 {
+		if !(sdf > 0) {
 			t.Fatalf("CPU fallback Reset left stale negative SDF %.4f at cell %d", sdf, i)
 		}
 	}

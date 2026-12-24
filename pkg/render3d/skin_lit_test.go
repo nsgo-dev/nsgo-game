@@ -346,10 +346,10 @@ func TestSkinnedBoundsContainPosedMesh(t *testing.T) {
 	got := render3d.SkinnedBounds(bind, worldJoints)
 	const eps = 1e-4
 	if !(got.Min.X <= posed.Min.X+eps) || !(got.Min.Y <= posed.Min.Y+eps) || !(got.Min.Z <= posed.Min.Z+eps) ||
-		got.Max.X < posed.Max.X-eps || got.Max.Y < posed.Max.Y-eps || got.Max.Z < posed.Max.Z-eps {
+		!(got.Max.X >= posed.Max.X-eps) || !(got.Max.Y >= posed.Max.Y-eps) || !(got.Max.Z >= posed.Max.Z-eps) {
 		t.Fatalf("SkinnedBounds = %v, does not contain posed mesh bounds %v", got, posed)
 	}
-	if bind.Min.Y <= posed.Min.Y && !(bind.Max.Y < posed.Max.Y) && bind.Min.Z <= posed.Min.Z && !(bind.Max.Z < posed.Max.Z) {
+	if !(bind.Min.Y > posed.Min.Y) && !(bind.Max.Y < posed.Max.Y) && !(bind.Min.Z > posed.Min.Z) && !(bind.Max.Z < posed.Max.Z) {
 		t.Fatalf("unskinned bounds %v already contain the posed mesh %v; the fixture does not exercise SkinnedBounds", bind, posed)
 	}
 	if b := render3d.SkinnedBounds(bind, nil); b != bind {

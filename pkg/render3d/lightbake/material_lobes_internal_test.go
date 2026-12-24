@@ -191,7 +191,7 @@ func TestRenderCameraSolidSubsurfaceWrapsByCurvature(t *testing.T) {
 				return
 			}
 			wrap := render3d.SubsurfaceWrap(tc.radius, k)
-			if wrap <= 0.3 {
+			if !(wrap > 0.3) {
 				t.Fatalf("curvature %v gives radius %v a wrap of only %v", k, tc.radius, wrap)
 			}
 			// The pixels lie within 0.01 of the middle, where the normal is +Z.

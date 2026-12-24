@@ -270,10 +270,10 @@ func TestEnsureValidReflection(t *testing.T) {
 		if l := got.Len(); !(math.Abs(float64(l-1)) <= 1e-4) {
 			t.Fatalf("v %v, n %v: corrected normal %v has length %v", v, n, got, l)
 		}
-		if r := got.Scale(2 * got.Dot(v)).Sub(v).Dot(ng); r < threshold-1e-4 {
+		if r := got.Scale(2 * got.Dot(v)).Sub(v).Dot(ng); !(r >= threshold-1e-4) {
 			t.Fatalf("v %v, n %v: corrected normal %v reflects to height %v, want at least %v", v, n, got, r, threshold)
 		}
-		if got.Cross(n).Dot(ng.Cross(n)) < -1e-5 || got.Dot(ng) < n.Dot(ng)-1e-5 {
+		if !(got.Cross(n).Dot(ng.Cross(n)) >= -1e-5) || !(got.Dot(ng) >= n.Dot(ng)-1e-5) {
 			t.Fatalf("v %v, n %v: corrected normal %v is not bent toward ng", v, n, got)
 		}
 	}

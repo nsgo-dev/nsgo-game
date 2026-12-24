@@ -392,7 +392,7 @@ layers:
 		if imgProj.At(8, 16) != (math3d.Vec3{}) {
 			t.Errorf("RenderCamera dark half = %v, want (0,0,0)", imgProj.At(8, 16))
 		}
-		if imgProj.At(24, 16).X < 0.3 {
+		if !(imgProj.At(24, 16).X >= 0.3) {
 			t.Errorf("RenderCamera lit half = %v, want bright", imgProj.At(24, 16))
 		}
 
@@ -412,7 +412,7 @@ layers:
 		if imgRolled.At(24, 16) != (math3d.Vec3{}) {
 			t.Errorf("RenderCamera rolled dark half = %v, want (0,0,0)", imgRolled.At(24, 16))
 		}
-		if imgRolled.At(8, 16).X < 0.3 {
+		if !(imgRolled.At(8, 16).X >= 0.3) {
 			t.Errorf("RenderCamera rolled lit half = %v, want bright", imgRolled.At(8, 16))
 		}
 
@@ -432,7 +432,7 @@ layers:
 		if imgRoll90.At(16, 24) != (math3d.Vec3{}) {
 			t.Errorf("RenderCamera 90-deg rolled dark half = %v, want (0,0,0)", imgRoll90.At(16, 24))
 		}
-		if imgRoll90.At(16, 8).X < 0.3 {
+		if !(imgRoll90.At(16, 8).X >= 0.3) {
 			t.Errorf("RenderCamera 90-deg rolled lit half = %v, want bright", imgRoll90.At(16, 8))
 		}
 
@@ -597,7 +597,7 @@ layers:
 		if img.At(16, 24) != (math3d.Vec3{}) {
 			t.Errorf("parent-rotated dark half = %v, want (0,0,0)", img.At(16, 24))
 		}
-		if img.At(16, 8).X < 0.3 {
+		if !(img.At(16, 8).X >= 0.3) {
 			t.Errorf("parent-rotated lit half = %v, want bright", img.At(16, 8))
 		}
 	})
@@ -680,7 +680,7 @@ layers:
 				t.Fatal(err)
 			}
 			center := img.At(8, 8)
-			if tc.lit && center.X < 0.3 {
+			if tc.lit && !(center.X >= 0.3) {
 				t.Errorf("RenderCamera floor = %v, want lit through the -Y face", center)
 			}
 			if !tc.lit && center != (math3d.Vec3{}) {

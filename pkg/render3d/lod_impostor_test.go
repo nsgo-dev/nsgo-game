@@ -74,7 +74,7 @@ func TestLODGroupImpostorTierCrossFadeAndCulling(t *testing.T) {
 
 	// Far fade-out tail [180, 200].
 	sTail := g.Select(190, 0.04, -1)
-	if sTail.MeshIndex != -1 || !sTail.UseImpostor || sTail.ImpostorFade <= 0 || !(sTail.ImpostorFade < 1) {
+	if sTail.MeshIndex != -1 || !sTail.UseImpostor || !(sTail.ImpostorFade > 0) || !(sTail.ImpostorFade < 1) {
 		t.Fatalf("far tail selection = %+v, want impostor fade in (0, 1)", sTail)
 	}
 

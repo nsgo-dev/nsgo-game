@@ -156,7 +156,7 @@ func TestBokehTakesTheShapeOfTheBlades(t *testing.T) {
 		}
 		got, want := bokehHarmonic(img, 6), polygonHarmonic(6, rotation, 6)
 		t.Logf("rotation %v: area %d of %d, %d mismatches (circle %d), harmonic %.4f, want %.4f", rotation, area, roundArea, misses, roundMisses, got, want)
-		if cmplx.Abs(want) < 0.05 || !(cmplx.Abs(got-want) <= 0.015) {
+		if !(cmplx.Abs(want) >= 0.05) || !(cmplx.Abs(got-want) <= 0.015) {
 			t.Errorf("rotation %v: sixfold harmonic %v, want %v", rotation, got, want)
 		}
 	}
@@ -172,7 +172,7 @@ func TestBokehOrientation(t *testing.T) {
 		}
 		got, want := bokehHarmonic(img, 3), polygonHarmonic(3, rotation, 3)
 		t.Logf("foreground %v: harmonic %.4f, want %.4f", foreground, got, want)
-		if cmplx.Abs(want) < 0.2 || !(cmplx.Abs(got-want) <= 0.03) {
+		if !(cmplx.Abs(want) >= 0.2) || !(cmplx.Abs(got-want) <= 0.03) {
 			t.Errorf("foreground %v: threefold harmonic %v, want %v", foreground, got, want)
 		}
 	}

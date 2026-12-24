@@ -144,13 +144,13 @@ func TestRenderCameraNormalMapMatchesRasterizer(t *testing.T) {
 	if !(rs/rm > 0.2) {
 		t.Fatalf("raster relief %.3f: the normal map does not show", rs/rm)
 	}
-	if d := tm/rm - 1; !(d <= 0.05) || d < -0.05 {
+	if d := tm/rm - 1; !(d <= 0.05) || !(d >= -0.05) {
 		t.Errorf("mean luminance: pathtrace %.4f, raster %.4f, want within 5%%", tm, rm)
 	}
-	if d := (ts/tm)/(rs/rm) - 1; !(d <= 0.1) || d < -0.1 {
+	if d := (ts/tm)/(rs/rm) - 1; !(d <= 0.1) || !(d >= -0.1) {
 		t.Errorf("relief: pathtrace %.3f, raster %.3f, want within 10%%", ts/tm, rs/rm)
 	}
-	if corr < 0.98 {
+	if !(corr >= 0.98) {
 		t.Errorf("luminance profile correlation %.4f, want at least 0.98", corr)
 	}
 }
@@ -186,14 +186,14 @@ func TestRenderCameraMetallicRoughnessTextureMatchesRasterizer(t *testing.T) {
 	tMetal, tDiel := half(traced, 0), half(traced, w/2)
 	rMetal, rDiel := half(raster, 0), half(raster, w/2)
 	t.Logf("metal half: pathtrace %.4f, raster %.4f (%+.1f%%); dielectric half: pathtrace %.4f, raster %.4f (%+.1f%%)", tMetal, rMetal, 100*(tMetal/rMetal-1), tDiel, rDiel, 100*(tDiel/rDiel-1))
-	if r := tMetal / tDiel; !(r <= 0.8) && r < 1.25 {
+	if r := tMetal / tDiel; !(r <= 0.8) && !(r >= 1.25) {
 		t.Fatalf("path-traced halves %.4f and %.4f: want two distinct regions", tMetal, tDiel)
 	}
 	for _, c := range []struct {
 		name   string
 		tr, ra float64
 	}{{"metal", tMetal, rMetal}, {"dielectric", tDiel, rDiel}} {
-		if d := c.tr/c.ra - 1; !(d <= 0.05) || d < -0.05 {
+		if d := c.tr/c.ra - 1; !(d <= 0.05) || !(d >= -0.05) {
 			t.Errorf("%s half: pathtrace %.4f, raster %.4f, want within 5%%", c.name, c.tr, c.ra)
 		}
 	}

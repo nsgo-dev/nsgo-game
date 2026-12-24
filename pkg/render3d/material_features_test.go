@@ -116,7 +116,7 @@ func TestEvaluatePBRAndShadePointFeatures(t *testing.T) {
 	baseEdge := render3d.EvaluatePBR(n, vEdge, lFront, base)
 	whiteEdge := render3d.EvaluatePBR(n, vEdge, lFront, withRimWhite)
 	tintedEdge := render3d.EvaluatePBR(n, vEdge, lFront, withRimTinted)
-	if whiteEdge.X <= baseEdge.X+0.05 || whiteEdge.Y <= baseEdge.Y+0.05 {
+	if !(whiteEdge.X > baseEdge.X+0.05) || !(whiteEdge.Y > baseEdge.Y+0.05) {
 		t.Fatalf("white rim did not brighten grazing edge: base=%v rim=%v", baseEdge, whiteEdge)
 	}
 	if !(tintedEdge.Y < whiteEdge.Y-0.05) {
@@ -172,10 +172,10 @@ func TestEvaluatePBRAndShadePointFeatures(t *testing.T) {
 	resPos := render3d.EvaluatePBR(n, vTiltX, lTiltX, anisoPos)
 	resNeg := render3d.EvaluatePBR(n, vTiltX, lTiltX, anisoNeg)
 	resRot := render3d.EvaluatePBR(n, vTiltX, lTiltX, anisoRot)
-	if math.Abs(float64(resPos.X-resNeg.X)) < 0.05 {
+	if !(math.Abs(float64(resPos.X-resNeg.X)) >= 0.05) {
 		t.Fatalf("anisotropy +0.9 (%v) and -0.9 (%v) did not separate along off-axis highlight", resPos.X, resNeg.X)
 	}
-	if resPos.Sub(iso).Len() < 0.01 {
+	if !(resPos.Sub(iso).Len() >= 0.01) {
 		t.Fatalf("anisotropy +0.9 (%v) did not differ from isotropic (%v)", resPos, iso)
 	}
 	if !(resRot.Sub(resNeg).Len() <= 1e-4) {
@@ -253,7 +253,7 @@ func TestMaterialFeatureUniformSanitizesNonFiniteAndClusteredBacklight(t *testin
 		Range:     5,
 	}}
 	got := render3d.ShadeClusteredPoint(math3d.Vec3{}, math3d.Vec3{Z: 1}, math3d.Vec3{Z: 1}, blMat, render3d.LightRig{}, local)
-	if got.Y <= 0.5 {
+	if !(got.Y > 0.5) {
 		t.Fatalf("ShadeClusteredPoint backlight from behind = %v, want bright green backlight", got)
 	}
 }

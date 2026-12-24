@@ -236,7 +236,7 @@ func TestBlendPlayAndStopFade(t *testing.T) {
 		t.Fatalf("volume as the fade-in starts = %v, want 0", pb.Volume)
 	}
 	h.app.Advance(500 * time.Millisecond)
-	if pb.Volume <= 0.3 || !(pb.Volume < 0.7) {
+	if !(pb.Volume > 0.3) || !(pb.Volume < 0.7) {
 		t.Fatalf("volume halfway through the fade-in = %v, want about 0.5", pb.Volume)
 	}
 	h.app.Advance(time.Second)
@@ -249,7 +249,7 @@ func TestBlendPlayAndStopFade(t *testing.T) {
 		t.Fatal("Playing = true after Stop")
 	}
 	h.app.Advance(500 * time.Millisecond)
-	if pb.Ended || pb.Volume <= 0.3 || !(pb.Volume < 0.7) {
+	if pb.Ended || !(pb.Volume > 0.3) || !(pb.Volume < 0.7) {
 		t.Fatalf("halfway through the fade-out: ended = %v, volume = %v, want playing at about 0.5", pb.Ended, pb.Volume)
 	}
 	h.app.Advance(time.Second)

@@ -145,7 +145,7 @@ func TestAlphaCoverageMipsKeepThinLines(t *testing.T) {
 	masked := upload(render3d.TextureUpload{SRGB: true, Mipmaps: true, AlphaCoverageCutoff: cutoff})
 
 	level0 := renderedCoverage(t, sr, masked, 0, cutoff)
-	if level0 < 0.05 || !(level0 <= 0.15) {
+	if !(level0 >= 0.05) || !(level0 <= 0.15) {
 		t.Fatalf("level 0 coverage = %.4f, want a sparse line pattern", level0)
 	}
 	// Levels down to 8x8 still have enough texels to show the base level's share; 4x4 and smaller cannot draw lines that thin.

@@ -296,7 +296,7 @@ func TestHaltonJitterAndMipLODBias(t *testing.T) {
 	// Bounds check over 64 frames.
 	for i := range uint64(64) {
 		x, y := render3d.HaltonJitter2D(i, 32)
-		if x < -0.5 || !(x <= 0.5) || y < -0.5 || !(y <= 0.5) {
+		if !(x >= -0.5) || !(x <= 0.5) || !(y >= -0.5) || !(y <= 0.5) {
 			t.Fatalf("HaltonJitter2D(%d, 32) = (%g, %g) outside [-0.5, 0.5]", i, x, y)
 		}
 	}
@@ -642,7 +642,7 @@ func TestDynamicResolutionEASUSharpnessZeroRingingAndSRGB(t *testing.T) {
 			idx := ((h/2)*w + (w / 2)) * 8
 			hr := upscaleDecodeFloat16(binary.LittleEndian.Uint16(rawHDR[idx:]))
 			hg := upscaleDecodeFloat16(binary.LittleEndian.Uint16(rawHDR[idx+2:]))
-			if hr < 3.2 || !(hr <= 3.8) || hg < 1.8 || !(hg <= 2.2) {
+			if !(hr >= 3.2) || !(hr <= 3.8) || !(hg >= 1.8) || !(hg <= 2.2) {
 				t.Errorf("%s HDR center = (%.2f, %.2f), want ~(3.5, 2.0) unclamped HDR", mode.name, hr, hg)
 			}
 			_ = tgt.Close()
@@ -1416,7 +1416,7 @@ func TestDynamicResolutionTAAULifecycleIsolationAllocsAndLeaks(t *testing.T) {
 		imgA := upscaleReadRGBA8Tex(t, dev, dstNoSharp)
 		imgB := upscaleReadRGBA8Tex(t, dev, dstSharp)
 		diff := upscaleRMSE(imgA, imgB, 2)
-		if diff < 0.25 {
+		if !(diff >= 0.25) {
 			t.Errorf("same-encoder multi-call isolation failed: dstNoSharp and dstSharp were identical (RMSE=%.4f)", diff)
 		}
 	})

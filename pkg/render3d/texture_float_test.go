@@ -190,7 +190,7 @@ func TestSixteenBitGradientReachesShaderWithMoreThan256Levels(t *testing.T) {
 			levels := map[float32]bool{}
 			for x, px := range got {
 				levels[px[0]] = true
-				if x > 0 && px[0] <= got[x-1][0] {
+				if x > 0 && !(px[0] > got[x-1][0]) {
 					t.Fatalf("level %d = %v does not increase from %v", x, px[0], got[x-1][0])
 				}
 				if want := float32(x) / (w - 1); !(math.Abs(float64(px[0]-want)) <= 1.0/2048) {

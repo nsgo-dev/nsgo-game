@@ -373,7 +373,7 @@ func testVorticityConfinementKernelMatchesReference(t *testing.T, sr probeRender
 		}
 	}
 	t.Logf("confinement moved velocity by up to %.4g; max |GPU - reference| = %.3g", maxDelta, maxErr)
-	if maxDelta < 1e-3 {
+	if !(maxDelta >= 1e-3) {
 		t.Fatalf("confinement moved velocity by only %.3g, so the comparison proves nothing", maxDelta)
 	}
 	// Negated so a NaN, which max propagates, fails the check instead of passing it.

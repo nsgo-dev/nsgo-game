@@ -828,7 +828,7 @@ func TestDecodeAndUploadDDSBC6H(t *testing.T) {
 		if got := hdrCube.At(gpu.CubeFacePosX, 1, 1); got[0] != 0.0002543926239013672 || got[1] != 0 || got[2] != 65504 {
 			t.Fatalf("HDRCubemap +X texel = %v", got)
 		}
-		if hdrCube.At(gpu.CubeFaceNegZ, 0, 0)[0] <= hdrCube.At(gpu.CubeFacePosX, 0, 0)[0] {
+		if !(hdrCube.At(gpu.CubeFaceNegZ, 0, 0)[0] > hdrCube.At(gpu.CubeFacePosX, 0, 0)[0]) {
 			t.Fatalf("HDRCubemap faces are not distinct: %v vs %v", hdrCube.At(gpu.CubeFaceNegZ, 0, 0), hdrCube.At(gpu.CubeFacePosX, 0, 0))
 		}
 

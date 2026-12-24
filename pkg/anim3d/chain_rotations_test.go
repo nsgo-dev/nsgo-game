@@ -64,7 +64,7 @@ func TestSolveChainRotationsKeepsAnUnmovedChain(t *testing.T) {
 	}
 	rotations := anim3d.SolveChainRotations(local, chainFK(local))
 	for i, q := range rotations {
-		if q.Dot(local[i].Rot) < 1-1e-6 && !(q.Dot(local[i].Rot) <= -1+1e-6) {
+		if !(q.Dot(local[i].Rot) >= 1-1e-6) && !(q.Dot(local[i].Rot) <= -1+1e-6) {
 			t.Fatalf("rotation %d = %v, want the unchanged %v", i, q, local[i].Rot)
 		}
 	}

@@ -149,16 +149,16 @@ func TestBakeTetrahedralProbesThinWallVirtualOffsetAndRayQuery(t *testing.T) {
 
 			// Probe #12 (x=+0.05 inside thin wall) must have been relocated out of the wall via VirtualOffset.
 			pEscape := vol.Probes[12]
-			if pEscape.VirtualOffset.Len() < 0.04 || !(pEscape.VirtualOffset.Len() <= baseOpts.MaxVirtualOffset+1e-4) {
+			if !(pEscape.VirtualOffset.Len() >= 0.04) || !(pEscape.VirtualOffset.Len() <= baseOpts.MaxVirtualOffset+1e-4) {
 				t.Fatalf("shallow embedded probe VirtualOffset = %v (len %v), want escape in (0.04, %v]", pEscape.VirtualOffset, pEscape.VirtualOffset.Len(), baseOpts.MaxVirtualOffset)
 			}
-			if pEscape.Invalid || pEscape.Validity < 0.5 {
+			if pEscape.Invalid || !(pEscape.Validity >= 0.5) {
 				t.Fatalf("shallow embedded probe should recover validity after virtual offset: invalid=%v validity=%v bf=%v", pEscape.Invalid, pEscape.Validity, pEscape.BackfaceFraction)
 			}
 
 			// Probe #13 (center of thick pillar) cannot escape within 0.35 -> must be marked Invalid with Validity == 0.
 			pBuried := vol.Probes[13]
-			if !pBuried.Invalid || pBuried.Validity != 0 || pBuried.BackfaceFraction < baseOpts.BackfaceThreshold {
+			if !pBuried.Invalid || pBuried.Validity != 0 || !(pBuried.BackfaceFraction >= baseOpts.BackfaceThreshold) {
 				t.Fatalf("deeply embedded probe must be Invalid with Validity=0: invalid=%v validity=%v bf=%v", pBuried.Invalid, pBuried.Validity, pBuried.BackfaceFraction)
 			}
 
@@ -175,7 +175,7 @@ func TestBakeTetrahedralProbesThinWallVirtualOffsetAndRayQuery(t *testing.T) {
 
 			// Lit room close to the thin wall must be brightly lit!
 			litIrr := vol.SampleIrradiance(math3d.Vec3{X: 0.45, Y: 1.5, Z: 0}, math3d.Vec3{X: 1})
-			if litIrr[0] < 0.5 {
+			if !(litIrr[0] >= 0.5) {
 				t.Fatalf("lit room near wall too dark: got %v, want R >= 0.5", litIrr)
 			}
 
@@ -214,7 +214,7 @@ func TestBakeTetrahedralProbesThinWallVirtualOffsetAndRayQuery(t *testing.T) {
 			}
 		}
 	}
-	if totalCPU <= 0 || !(totalDiff <= 0.15*totalCPU) {
+	if !(totalCPU > 0) || !(totalDiff <= 0.15*totalCPU) {
 		t.Fatalf("GPU RayQuery vs CPU tetrahedral probes diverged: diff=%v over total=%v (%.2f%%)", totalDiff, totalCPU, 100*totalDiff/max(totalCPU, 1e-6))
 	}
 

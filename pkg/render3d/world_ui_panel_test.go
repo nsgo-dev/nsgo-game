@@ -223,7 +223,7 @@ func TestWorldUIPanelRotatedWallOcclusionAndInteraction(t *testing.T) {
 
 			// Project the left side of the button onto screen coordinates.
 			b := btn.Bounds()
-			if b.Size.Width <= 0 || b.Size.Height <= 0 {
+			if !(b.Size.Width > 0) || !(b.Size.Height > 0) {
 				t.Fatalf("button was not laid out: bounds=%+v", b)
 			}
 			// Sample at 25% across the button width (uncovered left side) and 50% down the button height.
@@ -567,7 +567,7 @@ func TestWorldUIPanelScrollDragTouchKeyboardNodeAndMultiPick(t *testing.T) {
 	if _, ok := panel.OnRayWheel(scrollRay, core.Point{Y: -60}, 0); !ok {
 		t.Fatal("OnRayWheel over ScrollList was not consumed")
 	}
-	if scrollList.ScrollOffset() <= 0 {
+	if !(scrollList.ScrollOffset() > 0) {
 		t.Fatalf("expected ScrollList.ScrollOffset() > 0 after wheel, got %v", scrollList.ScrollOffset())
 	}
 	if !panel.Dirty() {
@@ -591,7 +591,7 @@ func TestWorldUIPanelScrollDragTouchKeyboardNodeAndMultiPick(t *testing.T) {
 	if _, ok := panel.OnRayMove(outsideRay, 0); !ok {
 		t.Fatal("captured drag OnRayMove outside bounds returned false")
 	}
-	if slider.Value < 99 {
+	if !(slider.Value >= 99) {
 		t.Fatalf("expected captured slider drag outside right edge to clamp near Max(100), got %v", slider.Value)
 	}
 	if _, ok := panel.OnRayUp(outsideRay, core.MouseButtonLeft, 0); !ok {
@@ -1488,7 +1488,7 @@ func TestWorldUIPanelInputEdgeCasesAndCurvedDrag(t *testing.T) {
 	if _, ok := curved.OnRayMove(pastRightEdgeRay, 0); !ok {
 		t.Fatal("curved captured OnRayMove past arc edge failed")
 	}
-	if slider.Value < 99 {
+	if !(slider.Value >= 99) {
 		t.Fatalf("expected curved out-of-bounds drag to push slider to Max(100), got %v", slider.Value)
 	}
 	if _, ok := curved.OnRayUp(pastRightEdgeRay, core.MouseButtonLeft, 0); !ok {

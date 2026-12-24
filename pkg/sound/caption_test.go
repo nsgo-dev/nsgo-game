@@ -124,7 +124,7 @@ func TestMixerCaptionHandlerReports2D3DAndCueMetadata(t *testing.T) {
 
 	// 3D ahead: Front ~= +1, Pan ~= 0, Angle ~= -pi/2 (top of screen).
 	evFront := events[1]
-	if !evFront.Positional || !evFront.Has3D || !evFront.HasAngle || evFront.Front < 0.95 || !(math.Abs(float64(evFront.Pan)) <= 0.05) {
+	if !evFront.Positional || !evFront.Has3D || !evFront.HasAngle || !(evFront.Front >= 0.95) || !(math.Abs(float64(evFront.Pan)) <= 0.05) {
 		t.Errorf("3D ahead event = %+v, want Front~+1 Pan~0", evFront)
 	}
 	if !(math.Abs(float64(evFront.Angle)-(-math.Pi/2)) <= 0.05) {

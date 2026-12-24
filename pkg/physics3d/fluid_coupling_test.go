@@ -82,14 +82,14 @@ func TestFluidBodyCouplerBuoyancySplashAndDeterminism(t *testing.T) {
 	heavyY, splashHeavy, _, _ := run(2600)
 
 	// Dropping a body into the pool displaces liquid particles noticeably above the undisturbed pool surface.
-	if splashLight <= baseMaxY+0.02 || splashHeavy <= baseMaxY+0.04 {
+	if !(splashLight > baseMaxY+0.02) || !(splashHeavy > baseMaxY+0.04) {
 		t.Fatalf("expected dropped bodies to splash liquid above undisturbed surface (%.3f): light=%.3f heavy=%.3f", baseMaxY, splashLight, splashHeavy)
 	}
 	// Light body (350 kg/m^3 < 1000) floats noticeably higher than heavy body (2600 kg/m^3 > 1000).
-	if lightY <= heavyY+0.12 {
+	if !(lightY > heavyY+0.12) {
 		t.Fatalf("expected light body to float well above heavy body: lightY=%.4f heavyY=%.4f", lightY, heavyY)
 	}
-	if lightY < -0.22 {
+	if !(lightY >= -0.22) {
 		t.Fatalf("expected light body to stay near surface, got y=%.4f", lightY)
 	}
 	if !(heavyY <= -0.28) {
@@ -153,7 +153,7 @@ func TestFluidBodyCouplerCurrentDriftAndWakeup(t *testing.T) {
 	if boat.Sleeping {
 		t.Fatal("expected submerged fluid coupling to wake sleeping dynamic body")
 	}
-	if boat.Pos.X <= startX+0.15 {
+	if !(boat.Pos.X > startX+0.15) {
 		t.Fatalf("expected floating body to drift +X with fluid current: start=%.4f end=%.4f", startX, boat.Pos.X)
 	}
 }
@@ -240,7 +240,7 @@ func TestFluidBodyCouplerShapesAndSmokeTwoWay(t *testing.T) {
 			t.Fatalf("StepSmoke: %v", err)
 		}
 	}
-	if leaf.Pos.Y <= 0.02 || leaf.Vel.Y <= 0 {
+	if !(leaf.Pos.Y > 0.02) || !(leaf.Vel.Y > 0) {
 		t.Fatalf("expected rising smoke jet to push light body upward: pos=%v vel=%v", leaf.Pos, leaf.Vel)
 	}
 
@@ -307,7 +307,7 @@ func TestFluidBodyCouplerNonZeroOriginAndRotation(t *testing.T) {
 	if h1 != h2 || lightRelY != lightRelY2 {
 		t.Fatalf("transformed domain coupling non-deterministic: 0x%x vs 0x%x", h1, h2)
 	}
-	if lightRelY <= heavyRelY+0.12 {
+	if !(lightRelY > heavyRelY+0.12) {
 		t.Fatalf("expected light body to float above heavy body in rotated/translated domain: light=%.4f heavy=%.4f", lightRelY, heavyRelY)
 	}
 }
@@ -407,7 +407,7 @@ func TestFluidBodyCouplerCompoundShapeAndExtremeDtDrag(t *testing.T) {
 	if d := obs[0].SignedDistance([3]float32{0.25, -0.1, 0}); !(d < 0) {
 		t.Fatalf("expected negative SDF inside compound child 1, got %v", d)
 	}
-	if d := obs[0].SignedDistance([3]float32{0.05, 0.4, 0}); d <= 0 {
+	if d := obs[0].SignedDistance([3]float32{0.05, 0.4, 0}); !(d > 0) {
 		t.Fatalf("expected positive SDF outside compound, got %v", d)
 	}
 

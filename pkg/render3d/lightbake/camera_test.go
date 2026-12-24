@@ -168,7 +168,7 @@ layers:
 		if !(r > 0.01) {
 			t.Fatalf("floor at %v: raster %.4f, want the bake: off light to light it", p, r)
 		}
-		if d := tr/r - 1; !(d <= 0.04) || d < -0.04 {
+		if d := tr/r - 1; !(d <= 0.04) || !(d >= -0.04) {
 			t.Errorf("floor at %v: pathtrace %.4f, raster %.4f: want within 4%%", p, tr, r)
 		}
 	}
@@ -324,7 +324,7 @@ func TestRenderCameraSkyLightingMatchesRasterizer(t *testing.T) {
 			if !(rasterRatio > 0 && rasterRatio < 0.9) {
 				t.Fatalf("raster shadow/lit ratio %.3f: the sun's shadow is missing", rasterRatio)
 			}
-			if d := tracedRatio - rasterRatio; !(d <= 0.05) || d < -0.05 {
+			if d := tracedRatio - rasterRatio; !(d <= 0.05) || !(d >= -0.05) {
 				t.Fatalf("pathtrace shadow/lit ratio %.3f, raster %.3f: want within 0.05", tracedRatio, rasterRatio)
 			}
 		})
@@ -393,7 +393,7 @@ func TestRenderCameraAreaLightShadowAndIntensity(t *testing.T) {
 			}
 		}
 		// The cube's top edge at x = 0.5 throws the small light's umbra to about x = 1.17.
-		if v := at(shadowed, math3d.Vec3{X: 0.8}) / at(bare, math3d.Vec3{X: 0.8}); size < 1 && !(v < 0.1) {
+		if v := at(shadowed, math3d.Vec3{X: 0.8}) / at(bare, math3d.Vec3{X: 0.8}); !(size >= 1) && !(v < 0.1) {
 			t.Fatalf("size %g: floor at x = 0.8 gets %.3f of the bare floor's light, want the cube's umbra", size, v)
 		}
 		return n
@@ -427,7 +427,7 @@ func TestRenderCameraAreaLightShadowAndIntensity(t *testing.T) {
 			}
 		}
 		t.Logf("floor at %v: pathtrace %.4f, raster %.4f", p, tr/9, r/9)
-		if d := tr/r - 1; !(d <= 0.04) || d < -0.04 {
+		if d := tr/r - 1; !(d <= 0.04) || !(d >= -0.04) {
 			t.Errorf("floor at %v: pathtrace %.4f, raster %.4f: want within 4%%", p, tr/9, r/9)
 		}
 	}
@@ -637,10 +637,10 @@ func TestRenderCameraMaterialsMatchRasterizer(t *testing.T) {
 			if !(tracedRatio > 0.05) {
 				t.Fatalf("pathtraced sphere/wall luminance %.3f: the sphere renders black", tracedRatio)
 			}
-			if d := tracedRatio/rasterRatio - 1; !(d <= 0.05) || d < -0.05 {
+			if d := tracedRatio/rasterRatio - 1; !(d <= 0.05) || !(d >= -0.05) {
 				t.Errorf("sphere/wall luminance: pathtrace %.3f, raster %.3f, want within 5%%", tracedRatio, rasterRatio)
 			}
-			if d := (ts.ball.X/ts.ball.Y)/(rs.ball.X/rs.ball.Y) - 1; !(d <= 0.05) || d < -0.05 {
+			if d := (ts.ball.X/ts.ball.Y)/(rs.ball.X/rs.ball.Y) - 1; !(d <= 0.05) || !(d >= -0.05) {
 				t.Errorf("sphere red/green: pathtrace %.3f, raster %.3f, want within 5%%", ts.ball.X/ts.ball.Y, rs.ball.X/rs.ball.Y)
 			}
 		})

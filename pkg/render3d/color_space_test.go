@@ -487,7 +487,7 @@ func TestToneMapWideGamutHDRAndExtendedGradingCPUGPUParity(t *testing.T) {
 	assertClose(t, "DisplayP3 RGBA8UnormSRGB (no double gamma)", gotP3SRGB, wantP3, 2.0/255.0)
 	// Confirm Display-P3 actually differs from sRGB on saturated red.
 	wantSRGB := render3d.ApplyToneMap(midColor, render3d.ToneMapOptions{Operator: render3d.ToneMapACES, Exposure: 1.0, OutputColorSpace: render3d.ColorSpaceSRGB})
-	if math.Abs(float64(wantP3.X-wantSRGB.X)) < 0.02 {
+	if !(math.Abs(float64(wantP3.X-wantSRGB.X)) >= 0.02) {
 		t.Errorf("Display-P3 red %.4f did not differ from sRGB %.4f", wantP3.X, wantSRGB.X)
 	}
 

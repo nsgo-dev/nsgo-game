@@ -69,13 +69,13 @@ func TestConvexRocksAndBarrelsSettleAndSleepOnHeightfield(t *testing.T) {
 	}
 	for i, b := range rocks {
 		ground, _ := hf.HeightAt(b.Pos.X, b.Pos.Z)
-		if !b.Sleeping || b.Pos.Y < ground-0.05 || !(b.Pos.Y <= 2) {
+		if !b.Sleeping || !(b.Pos.Y >= ground-0.05) || !(b.Pos.Y <= 2) {
 			t.Errorf("rock %d at %v (ground %v) sleeping=%v after %d steps", i, b.Pos, ground, b.Sleeping, steps)
 		}
 	}
 	for i, b := range barrels {
 		want := 0.3 + float32(i)*0.6
-		if !b.Sleeping || axisUp(b) < 0.995 || !near(b.Pos.Y, want, 0.02) || !near(b.Pos.X, 2, 0.05) || !near(b.Pos.Z, 0, 0.05) {
+		if !b.Sleeping || !(axisUp(b) >= 0.995) || !near(b.Pos.Y, want, 0.02) || !near(b.Pos.X, 2, 0.05) || !near(b.Pos.Z, 0, 0.05) {
 			t.Errorf("barrel %d at %v up %v sleeping=%v after %d steps, want standing at y %v", i, b.Pos, axisUp(b), b.Sleeping, steps, want)
 		}
 	}
@@ -114,11 +114,11 @@ func TestBarrelRollsOnItsSide(t *testing.T) {
 			if !(math.Abs(float64(axis.Y)) <= 0.02) || !near(barrel.Pos.Y, r, 0.01) || !(math.Abs(float64(barrel.Pos.Z)) <= 0.05) {
 				t.Fatalf("barrel left its side: pos %v axis %v", barrel.Pos, axis)
 			}
-			if barrel.Pos.X < -1.5 {
+			if !(barrel.Pos.X >= -1.5) {
 				t.Fatalf("barrel only reached x %v", barrel.Pos.X)
 			}
 			// Rolling without slipping: the bottom of the barrel is at rest, so ω_z·r = -v_x.
-			if spin := -barrel.AngVel.Z * r; barrel.Vel.X < 0.5 || !(math.Abs(float64(spin-barrel.Vel.X)) <= 0.05*float64(barrel.Vel.X)) {
+			if spin := -barrel.AngVel.Z * r; !(barrel.Vel.X >= 0.5) || !(math.Abs(float64(spin-barrel.Vel.X)) <= 0.05*float64(barrel.Vel.X)) {
 				t.Fatalf("barrel slides instead of rolling: vel %v, angvel %v", barrel.Vel, barrel.AngVel)
 			}
 		})
@@ -136,7 +136,7 @@ func TestBarrelStandsOnItsEnd(t *testing.T) {
 			for i := 0; i < 600 && !barrel.Sleeping; i++ {
 				w.Step(step60)
 			}
-			if !barrel.Sleeping || axisUp(barrel) < 0.999 || !near(barrel.Pos.Y, 0.45, 0.01) {
+			if !barrel.Sleeping || !(axisUp(barrel) >= 0.999) || !near(barrel.Pos.Y, 0.45, 0.01) {
 				t.Fatalf("barrel at %v up %v sleeping=%v, want standing upright asleep at y 0.45", barrel.Pos, axisUp(barrel), barrel.Sleeping)
 			}
 		})
@@ -183,10 +183,10 @@ func TestConvexBodiesRestOnTriangleMesh(t *testing.T) {
 	for i := 0; i < 600 && !(wedge.Sleeping && barrel.Sleeping); i++ {
 		w.Step(step60)
 	}
-	if !wedge.Sleeping || !near(wedge.Pos.Y, 0.5, 0.01) || axisUp(wedge) < 0.999 {
+	if !wedge.Sleeping || !near(wedge.Pos.Y, 0.5, 0.01) || !(axisUp(wedge) >= 0.999) {
 		t.Fatalf("wedge at %v up %v sleeping=%v", wedge.Pos, axisUp(wedge), wedge.Sleeping)
 	}
-	if !barrel.Sleeping || !near(barrel.Pos.Y, 0.45, 0.01) || axisUp(barrel) < 0.999 {
+	if !barrel.Sleeping || !near(barrel.Pos.Y, 0.45, 0.01) || !(axisUp(barrel) >= 0.999) {
 		t.Fatalf("barrel at %v up %v sleeping=%v", barrel.Pos, axisUp(barrel), barrel.Sleeping)
 	}
 }
@@ -211,7 +211,7 @@ func TestFastConvexBodiesDoNotTunnel(t *testing.T) {
 			for range 60 {
 				w.Step(step60)
 			}
-			if b.Pos.Y < 0 {
+			if !(b.Pos.Y >= 0) {
 				t.Fatalf("%s at -50 m/s ended at y = %v, under the 0.1 m slab", name, b.Pos.Y)
 			}
 		})
@@ -223,7 +223,7 @@ func TestFastConvexBodiesDoNotTunnel(t *testing.T) {
 			for range 60 {
 				w.Step(step60)
 			}
-			if b.Pos.Y < 0 {
+			if !(b.Pos.Y >= 0) {
 				t.Fatalf("%s at -60 m/s ended at y = %v, under the mesh", name, b.Pos.Y)
 			}
 		})
@@ -287,7 +287,7 @@ func TestCharacterControllerAgainstConvexBodies(t *testing.T) {
 	runLoop(t, 60, 3*time.Second, func(dt time.Duration) {
 		cc.Move(w, v3{X: 2}, dt)
 	})
-	if cc.Pos.X < 2.1 || !(cc.Pos.X <= 2.21) || !near(cc.Pos.Y, 0, 0.02) || !cc.Grounded {
+	if !(cc.Pos.X >= 2.1) || !(cc.Pos.X <= 2.21) || !near(cc.Pos.Y, 0, 0.02) || !cc.Grounded {
 		t.Fatalf("walking into a pillar: pos %v grounded %v, want stopped at x 2.2 on the floor", cc.Pos, cc.Grounded)
 	}
 
@@ -298,13 +298,13 @@ func TestCharacterControllerAgainstConvexBodies(t *testing.T) {
 	runLoop(t, 60, time.Second, func(dt time.Duration) {
 		cc.Move(block, v3{}, dt)
 	})
-	if !near(cc.Pos.Y, 1, 0.02) || !cc.Grounded || cc.GroundNormal.Y < 0.99 {
+	if !near(cc.Pos.Y, 1, 0.02) || !cc.Grounded || !(cc.GroundNormal.Y >= 0.99) {
 		t.Fatalf("standing on a hull: pos %v grounded %v normal %v, want on its top at y 1", cc.Pos, cc.Grounded, cc.GroundNormal)
 	}
 	runLoop(t, 60, time.Second/2, func(dt time.Duration) {
 		cc.Move(block, v3{X: 1}, dt)
 	})
-	if !near(cc.Pos.Y, 1, 0.02) || !cc.Grounded || cc.Pos.X < 0.4 {
+	if !near(cc.Pos.Y, 1, 0.02) || !cc.Grounded || !(cc.Pos.X >= 0.4) {
 		t.Fatalf("walking across a hull: pos %v grounded %v, want on its top at y 1", cc.Pos, cc.Grounded)
 	}
 }

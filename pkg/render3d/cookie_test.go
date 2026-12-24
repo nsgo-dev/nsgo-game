@@ -653,10 +653,10 @@ func TestSpotCookieRollCPUAndGPU(t *testing.T) {
 		baseSamples[i] = render3d.EvaluateSpotCookie(baseSpot, p)
 	}
 	// Confirm canonical quadrant assignment at 0 degrees: red at (-X,-Z), green at (+X,-Z), blue at (-X,+Z), white at (+X,+Z).
-	if baseSamples[0].X < 0.8 || !(baseSamples[0].Y <= 0.05) ||
-		baseSamples[1].Y < 0.8 || !(baseSamples[1].X <= 0.05) ||
-		baseSamples[2].Z < 0.8 || !(baseSamples[2].X <= 0.05) ||
-		baseSamples[3].X < 0.7 || baseSamples[3].Y < 0.7 || baseSamples[3].Z < 0.7 {
+	if !(baseSamples[0].X >= 0.8) || !(baseSamples[0].Y <= 0.05) ||
+		!(baseSamples[1].Y >= 0.8) || !(baseSamples[1].X <= 0.05) ||
+		!(baseSamples[2].Z >= 0.8) || !(baseSamples[2].X <= 0.05) ||
+		!(baseSamples[3].X >= 0.7) || !(baseSamples[3].Y >= 0.7) || !(baseSamples[3].Z >= 0.7) {
 		t.Fatalf("unexpected 0-deg quadrant samples: %v", baseSamples)
 	}
 
@@ -909,7 +909,7 @@ func TestSpotCookieVerticalSweepNoFlip(t *testing.T) {
 		floorCenter := spot.Position.Add(dir.Scale(-spot.Position.Y / dir.Y))
 		lit := render3d.EvaluateSpotCookie(spot, floorCenter.Add(math3d.Vec3{X: 0.4}))
 		dark := render3d.EvaluateSpotCookie(spot, floorCenter.Add(math3d.Vec3{X: -0.4}))
-		if lit.X < 0.9 || lit.Y < 0.9 || lit.Z < 0.9 {
+		if !(lit.X >= 0.9) || !(lit.Y >= 0.9) || !(lit.Z >= 0.9) {
 			t.Errorf("step %d (rotX=%v, dir.Y=%v): +X half = %v, want bright white", i, rotX, dir.Y, lit)
 		}
 		if !(dark.X <= 0.05) || !(dark.Y <= 0.05) || !(dark.Z <= 0.05) {

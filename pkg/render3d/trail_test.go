@@ -47,7 +47,7 @@ func TestTrailRibbonFacesCameraAtEveryAngle(t *testing.T) {
 					if d := side.Norm().Dot(toCam); !(math.Abs(float64(d)) <= 1e-3) {
 						t.Fatalf("point %d edge tilts toward the camera (dot %v) at yaw %v pitch %v", i, d, yawDeg, pitchDeg)
 					}
-					if !math3d.ApproxEqual(l.Normal.Len(), 1, tol) || l.Normal.Dot(toCam) < -tol {
+					if !math3d.ApproxEqual(l.Normal.Len(), 1, tol) || !(l.Normal.Dot(toCam) >= -tol) {
 						t.Fatalf("point %d normal %+v faces away from the camera (yaw %v pitch %v ortho %v)", i, l.Normal, yawDeg, pitchDeg, ortho)
 					}
 				}
@@ -243,7 +243,7 @@ func TestTrailDraw(t *testing.T) {
 		t.Fatalf("crossing segments drawn = %d, want 5", nCross)
 	}
 	for _, op := range app.Find("crossing").Ops {
-		if (op.Kind == core.DrawMoveTo || op.Kind == core.DrawLineTo) && (op.Y < 90 || isNaN(op.Y)) {
+		if (op.Kind == core.DrawMoveTo || op.Kind == core.DrawLineTo) && (!(op.Y >= 90) || isNaN(op.Y)) {
 			t.Fatalf("clipped ribbon vertex escaped above the horizon: %+v", op)
 		}
 	}

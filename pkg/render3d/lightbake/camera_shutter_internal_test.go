@@ -218,7 +218,7 @@ func TestShutterPansFisheyeOutOfFocus(t *testing.T) {
 		noise += float64(c.Sub(again.Pix[i]).LenSq())
 	}
 	t.Logf("the middle frame is %.1f times as far from the blur as another seed", math.Sqrt(moved/noise))
-	if moved < 2*noise {
+	if !(moved >= 2*noise) {
 		t.Error("the pan hardly differs from its middle frame")
 	}
 }

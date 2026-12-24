@@ -37,7 +37,7 @@ func TestEvaluatePBRShadingNormalFacingAwayKeepsDirectLight(t *testing.T) {
 		}
 	}
 	// Lambert under Schlick Fresnel keeps most of a rough dielectric's diffuse.
-	if got, lambert := render3d.EvaluatePBR(awayNormal, grazingView, lights[0], matte), matte.BaseColor.X/math.Pi; got.X < 0.8*lambert {
+	if got, lambert := render3d.EvaluatePBR(awayNormal, grazingView, lights[0], matte), matte.BaseColor.X/math.Pi; !(got.X >= 0.8*lambert) {
 		t.Errorf("matte normal facing away from the view = %v, want about Lambert %v", got.X, lambert)
 	}
 	if got := render3d.EvaluatePBR(awayNormal, grazingView, math3d.Vec3{Y: -1}, matte); got != math3d.Vec3Zero() {

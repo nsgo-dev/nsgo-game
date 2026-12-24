@@ -80,7 +80,7 @@ func TestHeightfieldHolesRaycastShapeCastClosestPointAndOverlap(t *testing.T) {
 		Dir:     physics3d.Vec3{X: 4.0, Y: -3.0, Z: 0.0},
 		MaxDist: 20.0,
 	})
-	if !angledOK || angledHit.Point.X < 10.0-1e-3 || !approx(angledHit.Point.Y, 5.0, 1e-3) {
+	if !angledOK || !(angledHit.Point.X >= 10.0-1e-3) || !approx(angledHit.Point.Y, 5.0, 1e-3) {
 		t.Fatalf("angled ray past hole = (%+v, %v), want hit on solid terrain X>=10 Y=5", angledHit, angledOK)
 	}
 
@@ -103,7 +103,7 @@ func TestHeightfieldHolesRaycastShapeCastClosestPointAndOverlap(t *testing.T) {
 		}
 		// Adjacent solid cell must hit heightfield.
 		sh, sHit := hf.ShapeCast(p.shape.Translated(physics3d.Vec3{X: 4, Y: 9, Z: 4}), physics3d.Vec3{Y: -8})
-		if !sHit || sh.Point.Y < 4.9 {
+		if !sHit || !(sh.Point.Y >= 4.9) {
 			t.Fatalf("hf.ShapeCast(%s) onto solid cell = (%+v, %v), want hit at Y=5", p.name, sh, sHit)
 		}
 	}
@@ -212,7 +212,7 @@ func TestHeightfieldHolesRigidBodyCharacterAndSoftBodyFallThrough(t *testing.T) 
 	if !(sw.Particles[pHole].Pos.Y <= 0.0) {
 		t.Fatalf("soft-body particle over carved hole did not fall through: Y=%v", sw.Particles[pHole].Pos.Y)
 	}
-	if sw.Particles[pSolid].Pos.Y < 4.9 {
+	if !(sw.Particles[pSolid].Pos.Y >= 4.9) {
 		t.Fatalf("soft-body particle on solid terrain fell through: Y=%v, want >= 4.9", sw.Particles[pSolid].Pos.Y)
 	}
 }
@@ -387,7 +387,7 @@ func TestHeightfieldUpdateRegionBoundsWakeAndCrater(t *testing.T) {
 	if err := hf.UpdateRegionData(3, 3, 5, 5, raise, nil); err != nil {
 		t.Fatalf("UpdateRegionData raise: %v", err)
 	}
-	if hf.Bounds.Max().Y < 5.5 {
+	if !(hf.Bounds.Max().Y >= 5.5) {
 		t.Fatalf("Bounds.Max().Y = %v after raising terrain, want >= 5.5", hf.Bounds.Max().Y)
 	}
 	if boxLift.Sleeping {
@@ -402,7 +402,7 @@ func TestHeightfieldUpdateRegionBoundsWakeAndCrater(t *testing.T) {
 	for range 60 {
 		w.Step(dt)
 	}
-	if boxLift.Pos.Y < 5.8 {
+	if !(boxLift.Pos.Y >= 5.8) {
 		t.Fatalf("boxLift was not pushed onto raised plateau: Y=%v, want >= 5.8", boxLift.Pos.Y)
 	}
 
@@ -410,7 +410,7 @@ func TestHeightfieldUpdateRegionBoundsWakeAndCrater(t *testing.T) {
 	if err := hf.UpdateRegionData(1, 1, 1, 1, []float32{12.0}, nil); err != nil {
 		t.Fatalf("UpdateRegionData peak: %v", err)
 	}
-	if hf.Bounds.Max().Y < 12.0 {
+	if !(hf.Bounds.Max().Y >= 12.0) {
 		t.Fatalf("Bounds.Max().Y = %v after raising peak, want >= 12.0", hf.Bounds.Max().Y)
 	}
 	if hit, ok := w.RaycastFirst(physics3d.Vec3{X: 2, Y: 20, Z: 2}, physics3d.Vec3{X: 2, Y: 0, Z: 2}); !ok || !approx(hit.Point.Y, 12.0, 1e-3) {

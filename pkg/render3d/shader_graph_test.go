@@ -625,7 +625,7 @@ func TestNodeMaterialPBRSnowSwayLightsShadowFogIBL(t *testing.T) {
 	imgLit := renderFrame(false)
 	topPx := imgLit.RGBAAt(width*5/8, height/4)
 	botPx := imgLit.RGBAAt(width*5/8, height*3/4)
-	if sgLuma(topPx) <= sgLuma(botPx)+40 {
+	if !(sgLuma(topPx) > sgLuma(botPx)+40) {
 		t.Fatalf("snow height blend not visible: top=%v (luma %.1f) vs bottom=%v (luma %.1f)", topPx, sgLuma(topPx), botPx, sgLuma(botPx))
 	}
 
@@ -732,7 +732,7 @@ func TestNodeMaterialPBRSnowSwayLightsShadowFogIBL(t *testing.T) {
 	}
 	imgIBL := sr.Image()
 	iblTop := imgIBL.RGBAAt(width*5/8, height/4)
-	if sgLuma(iblTop) <= sgLuma(darkTop)+30 {
+	if !(sgLuma(iblTop) > sgLuma(darkTop)+30) {
 		t.Fatalf("IBL irradiance did not brighten PBR NodeMaterial: dark=%v ibl=%v", darkTop, iblTop)
 	}
 }

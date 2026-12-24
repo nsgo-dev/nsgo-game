@@ -99,7 +99,7 @@ func TestBakeDiskAreaLightPoolIsRoundWithRectanglePower(t *testing.T) {
 		minR, maxR float64
 	}{{"disk", disk, 0.95, 1.05}, {"square", rect, 1.5, math.Inf(1)}} {
 		t.Logf("%s light annulus: axis %.4f, diagonal %.4f", c.name, c.pool.axis, c.pool.diagonal)
-		if ratio := c.pool.diagonal / c.pool.axis; !(c.pool.axis > 0) || ratio < c.minR || !(ratio <= c.maxR) {
+		if ratio := c.pool.diagonal / c.pool.axis; !(c.pool.axis > 0) || !(ratio >= c.minR) || !(ratio <= c.maxR) {
 			t.Errorf("%s light pool: diagonal / axis irradiance %.3f, want within [%g, %g]", c.name, ratio, c.minR, c.maxR)
 		}
 	}

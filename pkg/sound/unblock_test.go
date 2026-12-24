@@ -90,7 +90,7 @@ func TestMusicBlockedPreservesCrossfadeAndDecodeStillEnds(t *testing.T) {
 	m.app.RefusePlayback = false
 	m.mixer.Unblock()
 	m.app.Settle()
-	if !a.Playing || m.music.Blocked() || a.Volume < 0.2 || !(a.Volume <= 0.3) {
+	if !a.Playing || m.music.Blocked() || !(a.Volume >= 0.2) || !(a.Volume <= 0.3) {
 		t.Fatalf("mid-fade after Unblock: playing=%v blocked=%v vol=%v; want playing near 0.25", a.Playing, m.music.Blocked(), a.Volume)
 	}
 

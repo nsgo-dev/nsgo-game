@@ -508,7 +508,7 @@ func TestConcurrencyGroupDuckEnvelopeAttackAndRelease(t *testing.T) {
 		t.Fatal("hitB should have ended naturally")
 	}
 	// ~50ms into release: hitA should be recovering between 0.5 and 1.0.
-	if pbA.Volume <= 0.55 || !(pbA.Volume < 0.95) {
+	if !(pbA.Volume > 0.55) || !(pbA.Volume < 0.95) {
 		t.Fatalf("mid-release hitA volume = %v, want between 0.55 and 0.95", pbA.Volume)
 	}
 	h.app.Advance(100 * time.Millisecond)

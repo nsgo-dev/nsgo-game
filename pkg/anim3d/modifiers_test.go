@@ -471,7 +471,7 @@ func TestTwoBoneIKOnGLTFTestRig(t *testing.T) {
 	// Knee should bend toward Knee.L (character -Z forward direction).
 	charFwd := model.TransformDir(math3d.Vec3Forward()).Norm()
 	midChord := gotHip.Add(gotFoot).Scale(0.5)
-	if gotKnee.Sub(midChord).Dot(charFwd) <= 0 {
+	if !(gotKnee.Sub(midChord).Dot(charFwd) > 0) {
 		t.Fatalf("knee bent away from PoleBone Knee.L: knee=%v midChord=%v fwd=%v", gotKnee, midChord, charFwd)
 	}
 
@@ -631,7 +631,7 @@ func TestChainIKCCDWithJointLimits(t *testing.T) {
 			t.Errorf("hinge limit leaked off-axis rotation: rel=%+v", rel)
 		}
 		signedAngle := 2 * float32(math.Atan2(float64(rel.Z), float64(rel.W)))
-		if signedAngle < -1e-4 || !(signedAngle <= 1.2+1e-4) {
+		if !(signedAngle >= -1e-4) || !(signedAngle <= 1.2+1e-4) {
 			t.Errorf("target %v: hinge angle = %v outside [0, 1.2]", target, signedAngle)
 		}
 	}
@@ -685,7 +685,7 @@ func TestChainIKCCDWithJointLimits(t *testing.T) {
 			t.Errorf("blended hinge limit leaked off-axis rotation: %+v", relH)
 		}
 		sa := 2 * float32(math.Atan2(float64(relH.Z), float64(relH.W)))
-		if sa < -1e-4 || !(sa <= 1.2+1e-4) {
+		if !(sa >= -1e-4) || !(sa <= 1.2+1e-4) {
 			t.Errorf("blended hinge angle %v outside [0, 1.2]", sa)
 		}
 	}
@@ -721,7 +721,7 @@ func TestChainIKCCDWithJointLimits(t *testing.T) {
 	overBent.Joints[forearmIdx].Rot = math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 2.0)
 	fabLimStack.SetTarget("Hand.R", reachTarget)
 	fabLimPose := fabLimStack.Apply(overBent, model)
-	if a := quatAngleBetween(rig.RestTransform(forearmIdx).Rot, fabLimPose.Joints[forearmIdx].Rot); a < 0.4-1e-3 || !(a <= 0.9+1e-3) {
+	if a := quatAngleBetween(rig.RestTransform(forearmIdx).Rot, fabLimPose.Joints[forearmIdx].Rot); !(a >= 0.4-1e-3) || !(a <= 0.9+1e-3) {
 		t.Fatalf("FABRIK limit angle = %v, want in [0.4, 0.9]", a)
 	}
 }

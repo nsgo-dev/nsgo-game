@@ -164,7 +164,7 @@ func TestJointReactionForgetsEarlierSubstepPeaks(t *testing.T) {
 	bob.Vel = physics3d.Vec3{X: 20}
 	w.Step(time.Second / 60)
 	spike := joint.ReactionForce().Len()
-	if spike < 10*rest {
+	if !(spike >= 10*rest) {
 		t.Fatalf("spike ReactionForce = %.3f N, want well above the resting %.3f N", spike, rest)
 	}
 

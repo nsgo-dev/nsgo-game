@@ -109,7 +109,7 @@ func TestHRTFAzimuth90ProducesMeasurableITDAndFrequencyDependentILD(t *testing.T
 	// 1. Theoretical Woodworth-Schlosberg ITD and measured impulse-response ITD at ±90° (~0.6-0.7 ms).
 	itdPlus90 := ds.ITDSeconds(90, 0) * 1000.0
 	itdMinus90 := ds.ITDSeconds(-90, 0) * 1000.0
-	if itdPlus90 < 0.60 || !(itdPlus90 <= 0.70) {
+	if !(itdPlus90 >= 0.60) || !(itdPlus90 <= 0.70) {
 		t.Fatalf("ITDSeconds(+90°, 0°) = %.4f ms, want in [0.60, 0.70] ms", itdPlus90)
 	}
 	if !(math.Abs(itdPlus90+itdMinus90) <= 1e-6) {
@@ -120,10 +120,10 @@ func TestHRTFAzimuth90ProducesMeasurableITDAndFrequencyDependentILD(t *testing.T
 	irLeft := captureHRTFImpulse(sr, -90, 0, 256)
 	measRightMs := measureImpulseITDMs(irRight, sr)
 	measLeftMs := measureImpulseITDMs(irLeft, sr)
-	if measRightMs < 0.60 || !(measRightMs <= 0.70) {
+	if !(measRightMs >= 0.60) || !(measRightMs <= 0.70) {
 		t.Fatalf("measured ITD at +90° = %.4f ms, want in [0.60, 0.70] ms", measRightMs)
 	}
-	if !(measLeftMs <= -0.60) || measLeftMs < -0.70 {
+	if !(measLeftMs <= -0.60) || !(measLeftMs >= -0.70) {
 		t.Fatalf("measured ITD at -90° = %.4f ms, want in [-0.70, -0.60] ms", measLeftMs)
 	}
 
@@ -173,7 +173,7 @@ func TestHRTFAzimuth90ProducesMeasurableITDAndFrequencyDependentILD(t *testing.T
 		t.Fatalf("ILD not monotonically frequency-dependent: 250Hz=%.2f dB, 1500Hz=%.2f dB, 6000Hz=%.2f dB",
 			ildRight[0], ildRight[1], ildRight[2])
 	}
-	if ildRight[2]-ildRight[0] < 8.0 {
+	if !(ildRight[2]-ildRight[0] >= 8.0) {
 		t.Fatalf("high-vs-low frequency ILD spread too small: 6kHz=%.2f dB vs 250Hz=%.2f dB (want >= 8 dB spread)",
 			ildRight[2], ildRight[0])
 	}
@@ -214,26 +214,26 @@ func TestHRTFFrontBackAndAboveBelowSpectralDistinction(t *testing.T) {
 	// Front vs Back: front has stronger 3-8 kHz pinna presence than back; distinct transfer functions.
 	frontHF := bandAvgDB(irFront, 3000, 8000)
 	backHF := bandAvgDB(irBack, 3000, 8000)
-	if frontHF-backHF < 4.0 {
+	if !(frontHF-backHF >= 4.0) {
 		t.Fatalf("front vs back 3-8 kHz contrast = %.2f dB (front=%.2f, back=%.2f), want >= 4 dB", frontHF-backHF, frontHF, backHF)
 	}
-	if fbDiff := spectralRMSDiffDB(irFront, irBack); fbDiff < 3.0 {
+	if fbDiff := spectralRMSDiffDB(irFront, irBack); !(fbDiff >= 3.0) {
 		t.Fatalf("front vs back spectral RMS difference = %.2f dB, want >= 3 dB", fbDiff)
 	}
 
 	// Above vs Below: above has stronger 7-9.5 kHz Blauert overhead band; below has torso shadow + lower pinna notch.
 	aboveOH := bandAvgDB(irAbove, 7000, 9500)
 	belowOH := bandAvgDB(irBelow, 7000, 9500)
-	if aboveOH-belowOH < 6.0 {
+	if !(aboveOH-belowOH >= 6.0) {
 		t.Fatalf("above vs below 7-9.5 kHz contrast = %.2f dB (above=%.2f, below=%.2f), want >= 6 dB", aboveOH-belowOH, aboveOH, belowOH)
 	}
-	if abDiff := spectralRMSDiffDB(irAbove, irBelow); abDiff < 4.0 {
+	if abDiff := spectralRMSDiffDB(irAbove, irBelow); !(abDiff >= 4.0) {
 		t.Fatalf("above vs below spectral RMS difference = %.2f dB, want >= 4 dB", abDiff)
 	}
-	if fhDiff := spectralRMSDiffDB(irFront, irAbove); fhDiff < 2.0 {
+	if fhDiff := spectralRMSDiffDB(irFront, irAbove); !(fhDiff >= 2.0) {
 		t.Fatalf("horizon vs above spectral RMS difference = %.2f dB, want >= 2 dB", fhDiff)
 	}
-	if blDiff := spectralRMSDiffDB(irFront, irBelow); blDiff < 2.0 {
+	if blDiff := spectralRMSDiffDB(irFront, irBelow); !(blDiff >= 2.0) {
 		t.Fatalf("horizon vs below spectral RMS difference = %.2f dB, want >= 2 dB", blDiff)
 	}
 
@@ -399,7 +399,7 @@ func TestHRTFMonoAccessibilityBypassAcrossVoicesMixerAndSystemEnv(t *testing.T) 
 	impStereo[0], impStereo[1] = 0.8, 0.8
 	mixStereo := make([]float32, len(impStereo))
 	sm.MixVoice(mixStereo, impStereo, "sfx", voice)
-	if itd := measureImpulseITDMs(mixStereo, sr); itd < 0.60 || !(itd <= 0.70) {
+	if itd := measureImpulseITDMs(mixStereo, sr); !(itd >= 0.60) || !(itd <= 0.70) {
 		t.Fatalf("SoftwareMixer HRTF MixVoice ITD = %.4f ms, want in [0.60, 0.70] ms", itd)
 	}
 
@@ -478,7 +478,7 @@ func TestHRTFMonoAccessibilityBypassAcrossVoicesMixerAndSystemEnv(t *testing.T) 
 		t.Fatal("PlayAt3D failed")
 	}
 	bufHRTF := renderBlocks(out, 1, 256, 2)
-	if itd := measureImpulseITDMs(bufHRTF, sr); itd < 0.60 || !(itd <= 0.70) {
+	if itd := measureImpulseITDMs(bufHRTF, sr); !(itd >= 0.60) || !(itd <= 0.70) {
 		t.Fatalf("Realtime PlayAt3D HRTF ITD = %.4f ms, want in [0.60, 0.70] ms", itd)
 	}
 	renderBlocks(out, 2, 256, 2) // finish one-shot
@@ -514,7 +514,7 @@ func TestHRTFMonoAccessibilityBypassAcrossVoicesMixerAndSystemEnv(t *testing.T) 
 		t.Fatal("Play3D at -90° did not start")
 	}
 	bufLeft := renderBlocks(out, 1, 256, 2)
-	if itd := measureImpulseITDMs(bufLeft, sr); !(itd <= -0.60) || itd < -0.70 {
+	if itd := measureImpulseITDMs(bufLeft, sr); !(itd <= -0.60) || !(itd >= -0.70) {
 		t.Fatalf("Realtime Play3D at -90° HRTF ITD = %.4f ms, want in [-0.70, -0.60] ms", itd)
 	}
 
@@ -692,7 +692,7 @@ func TestHRTFBusEffectCustomDatasetListenerAnglesAndEdgeCases(t *testing.T) {
 	for i, s := range samples {
 		f32[i] = float32(s)
 	}
-	if itd := measureImpulseITDMs(f32, 48000); itd < 0.60 || !(itd <= 0.70) {
+	if itd := measureImpulseITDMs(f32, 48000); !(itd >= 0.60) || !(itd <= 0.70) {
 		t.Fatalf("offline Binaural(90, 0).ProcessSamples ITD = %.4f ms, want in [0.60, 0.70] ms", itd)
 	}
 
@@ -700,7 +700,7 @@ func TestHRTFBusEffectCustomDatasetListenerAnglesAndEdgeCases(t *testing.T) {
 	for _, sr := range []int{8000, 22050, 44100, 48000, 96000} {
 		ir := captureHRTFImpulse(sr, 90, 0, 512)
 		itd := measureImpulseITDMs(ir, sr)
-		if itd < 0.55 || !(itd <= 0.75) {
+		if !(itd >= 0.55) || !(itd <= 0.75) {
 			t.Fatalf("sr=%d Hz +90° ITD = %.4f ms, want ~0.65 ms", sr, itd)
 		}
 	}
@@ -767,7 +767,7 @@ func TestHRTFBusEffectCustomDatasetListenerAnglesAndEdgeCases(t *testing.T) {
 	// Regression: NaN elevation in ITDSeconds / Interpolate must return finite delays and taps.
 	ds := sound.DefaultHRTFDataset(48000)
 	nan32 := float32(math.NaN())
-	if itd := ds.ITDSeconds(90, nan32); math.IsNaN(itd) || math.IsInf(itd, 0) || itd < 0.60e-3 || !(itd <= 0.70e-3) {
+	if itd := ds.ITDSeconds(90, nan32); math.IsNaN(itd) || math.IsInf(itd, 0) || !(itd >= 0.60e-3) || !(itd <= 0.70e-3) {
 		t.Fatalf("ITDSeconds(90, NaN) = %v, want finite ~0.656ms", itd)
 	}
 	tapsL := make([]float32, ds.Taps())
@@ -1066,7 +1066,7 @@ func TestPanningModelSoftwareVoiceHRTFAndDistanceLowPass(t *testing.T) {
 	impStereo := make([]float32, 256*2)
 	impStereo[0], impStereo[1] = 1.0, 1.0
 	sv.Process(impStereo)
-	if itd := measureImpulseITDMs(impStereo, sr); itd < 0.60 || !(itd <= 0.70) {
+	if itd := measureImpulseITDMs(impStereo, sr); !(itd >= 0.60) || !(itd <= 0.70) {
 		t.Fatalf("SoftwareVoice(PanningHRTF) +90° ITD = %.4f ms, want in [0.60, 0.70] ms", itd)
 	}
 
@@ -1124,10 +1124,10 @@ func TestPanningModelSoftwareVoiceHRTFAndDistanceLowPass(t *testing.T) {
 	backIR := captureSVIR(180, 0)
 	upIR := captureSVIR(0, 75)
 	downIR := captureSVIR(0, -75)
-	if diff := bandAvg(frontIR, 3000, 8000) - bandAvg(backIR, 3000, 8000); diff < 4.0 {
+	if diff := bandAvg(frontIR, 3000, 8000) - bandAvg(backIR, 3000, 8000); !(diff >= 4.0) {
 		t.Fatalf("SoftwareVoice front vs back 3-8 kHz diff = %.2f dB, want >= 4 dB", diff)
 	}
-	if diff := bandAvg(upIR, 7000, 9500) - bandAvg(downIR, 7000, 9500); diff < 5.0 {
+	if diff := bandAvg(upIR, 7000, 9500) - bandAvg(downIR, 7000, 9500); !(diff >= 5.0) {
 		t.Fatalf("SoftwareVoice above vs below 7-9.5 kHz diff = %.2f dB, want >= 5 dB", diff)
 	}
 
@@ -1267,7 +1267,7 @@ func TestPlayback3DPerSourcePanningHRTFAndLiveSetListener3DDistanceLowPass(t *te
 		t.Fatal("per-source PanningHRTF Play3D did not start")
 	}
 	hrtfBuf := renderBlocks(out, 1, 256, 2)
-	if itd := measureImpulseITDMs(hrtfBuf, sr); itd < 0.60 || !(itd <= 0.70) {
+	if itd := measureImpulseITDMs(hrtfBuf, sr); !(itd >= 0.60) || !(itd <= 0.70) {
 		t.Fatalf("per-source PanningHRTF +90° ITD = %.4f ms, want in [0.60, 0.70] ms", itd)
 	}
 	renderBlocks(out, 2, 256, 2) // drain one-shot
@@ -1279,7 +1279,7 @@ func TestPlayback3DPerSourcePanningHRTFAndLiveSetListener3DDistanceLowPass(t *te
 		t.Fatal("PanningEqualPower Play3D did not start")
 	}
 	eqBuf := renderBlocks(out, 1, 256, 2)
-	if !(math.Abs(float64(eqBuf[0])) <= 1e-5) || eqBuf[1] < 0.8 {
+	if !(math.Abs(float64(eqBuf[0])) <= 1e-5) || !(eqBuf[1] >= 0.8) {
 		t.Fatalf("PanningEqualPower +90° sample 0 = (%v, %v), want (0, ~0.9*sqrt2)", eqBuf[0], eqBuf[1])
 	}
 	renderBlocks(out, 2, 256, 2)

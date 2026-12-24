@@ -457,7 +457,7 @@ func TestTetrahedralProbeVolumeThinWallAntiLeak(t *testing.T) {
 	if irr := volDist.SampleIrradiance(darkPos, math3d.Vec3{X: 1}); !(irr[0] <= 1e-4) || !(irr[1] <= 1e-4) || !(irr[2] <= 1e-4) {
 		t.Fatalf("with WallDistance: light leaked onto dark-room surface facing wall (+X): got %v, want ~0", irr)
 	}
-	if irr := volDist.SampleIrradiance(math3d.Vec3{X: 0.15, Y: 1.0, Z: 0}, math3d.Vec3{X: -1}); irr[0] < bright.Evaluate(math3d.Vec3{X: -1})[0]*0.8 {
+	if irr := volDist.SampleIrradiance(math3d.Vec3{X: 0.15, Y: 1.0, Z: 0}, math3d.Vec3{X: -1}); !(irr[0] >= bright.Evaluate(math3d.Vec3{X: -1})[0]*0.8) {
 		t.Fatalf("with WallDistance: lit-room surface facing wall (-X) too dark: got %v", irr)
 	}
 
@@ -465,7 +465,7 @@ func TestTetrahedralProbeVolumeThinWallAntiLeak(t *testing.T) {
 	litPos := math3d.Vec3{X: 0.15, Y: 1.0, Z: 0.0}
 	litIrr := vol.SampleIrradiance(litPos, math3d.Vec3{X: 1})
 	wantLit := bright.Evaluate(math3d.Vec3{X: 1})
-	if litIrr[0] < wantLit[0]*0.8 {
+	if !(litIrr[0] >= wantLit[0]*0.8) {
 		t.Fatalf("lit room irradiance near wall = %v, want near %v (embedded invalid probe must not corrupt)", litIrr, wantLit)
 	}
 	if !(litIrr[0] <= wantLit[0]*1.2) {

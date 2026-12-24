@@ -295,13 +295,13 @@ func TestProgressiveLightMapConvergenceSoftShadowsAndStableInitPBRBinding(t *tes
 	if !(centerLuma < outerLuma*0.65) {
 		t.Errorf("expected shadowed center (%.4f) to be significantly darker than sunlit outer floor (%.4f)", centerLuma, outerLuma)
 	}
-	if penumbraLuma <= centerLuma+0.05 || !(penumbraLuma < outerLuma-0.05) {
+	if !(penumbraLuma > centerLuma+0.05) || !(penumbraLuma < outerLuma-0.05) {
 		t.Errorf("expected smooth soft-shadow penumbra (%.4f) strictly between center (%.4f) and outer (%.4f)", penumbraLuma, centerLuma, outerLuma)
 	}
 
 	// Verify 1-pass UV-gutter dilation filled the border texel just outside [0.08, 0.92] on initTex.
 	gutterPx := finalPx[32*64+4]
-	if gutterPx[3] < 0.5 || plmLuma(gutterPx) <= 0.1 {
+	if !(gutterPx[3] >= 0.5) || !(plmLuma(gutterPx) > 0.1) {
 		t.Errorf("expected UV-gutter dilation to populate seam texel (4,32), got RGBA=%v", gutterPx)
 	}
 	if !gpuLM.Valid() {
@@ -341,7 +341,7 @@ func TestProgressiveLightMapConvergenceSoftShadowsAndStableInitPBRBinding(t *tes
 	}
 	_, _, ndPx := ssgiReadRGBA16F(t, dev, initNoDilTex)
 	ndOuter, _ := plmRegionLumaVariance(ndPx, 32, 32, 4, 4, 8, 8)
-	if ndOuter < 0.5 {
+	if !(ndOuter >= 0.5) {
 		t.Errorf("DilationPasses=0 init-bound Texture() was not updated: outerLuma=%.4f", ndOuter)
 	}
 }
@@ -425,10 +425,10 @@ func TestProgressiveLightMapMultiBounceOffsetWorldAndSkyGroundHemisphere(t *test
 	redExcessBounce := withBounce[0] - withBounce[2]
 	redExcessOffset := offsetBounce[0] - offsetBounce[2]
 	redExcessNoBounce := noBounce[0] - noBounce[2]
-	if redExcessBounce <= redExcessNoBounce+0.08 {
+	if !(redExcessBounce > redExcessNoBounce+0.08) {
 		t.Errorf("expected multi-bounce red color bleed (R-B=%.4f) to exceed no-bounce control (R-B=%.4f)", redExcessBounce, redExcessNoBounce)
 	}
-	if redExcessOffset <= redExcessNoBounce+0.08 {
+	if !(redExcessOffset > redExcessNoBounce+0.08) {
 		t.Errorf("expected +5000 offset world multi-bounce red bleed (R-B=%.4f) to match origin precision (R-B=%.4f)", redExcessOffset, redExcessBounce)
 	}
 
@@ -463,7 +463,7 @@ func TestProgressiveLightMapMultiBounceOffsetWorldAndSkyGroundHemisphere(t *test
 	w, h, emPx := ssgiReadRGBA16F(t, dev, emPLM.Texture())
 	emFloor := ssgiRegionMean(emPx, w, h, 4, 15, 9, 33)
 	t.Logf("PLM floor from emissive red wall: %v", emFloor)
-	if emFloor[0] < 0.08 || emFloor[0] <= emFloor[2]*3.0 {
+	if !(emFloor[0] >= 0.08) || !(emFloor[0] > emFloor[2]*3.0) {
 		t.Errorf("expected warm red bounce from emissive wall, got RGB=%v", emFloor)
 	}
 
@@ -510,10 +510,10 @@ func TestProgressiveLightMapMultiBounceOffsetWorldAndSkyGroundHemisphere(t *test
 	floorRGB := ssgiRegionMean(skyPx, sw, sh, 4, 8, 12, 24)
 	ceilRGB := ssgiRegionMean(skyPx, sw, sh, 20, 8, 28, 24)
 	t.Logf("Sky/Ground separation: floor=%v ceiling=%v", floorRGB, ceilRGB)
-	if floorRGB[2] < 0.6 || !(floorRGB[1] <= 0.01) {
+	if !(floorRGB[2] >= 0.6) || !(floorRGB[1] <= 0.01) {
 		t.Errorf("expected floor to receive pure blue SkyColor with zero GroundColor pollution, got %v", floorRGB)
 	}
-	if ceilRGB[1] < 0.6 || !(ceilRGB[2] <= 0.01) {
+	if !(ceilRGB[1] >= 0.6) || !(ceilRGB[2] <= 0.01) {
 		t.Errorf("expected downward-facing ceiling to receive pure green GroundColor, got %v", ceilRGB)
 	}
 }

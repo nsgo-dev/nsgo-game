@@ -152,7 +152,7 @@ func TestSubdivideSplitBoxIsWatertightAndSmooth(t *testing.T) {
 		}
 	}
 	for i, uv := range out.UVs {
-		if uv.X < 0 || !(uv.X <= 1) || uv.Y < 0 || !(uv.Y <= 1) {
+		if !(uv.X >= 0) || !(uv.X <= 1) || !(uv.Y >= 0) || !(uv.Y <= 1) {
 			t.Fatalf("UV %d = %v is outside the input range [0, 1]", i, uv)
 		}
 	}
@@ -160,7 +160,7 @@ func TestSubdivideSplitBoxIsWatertightAndSmooth(t *testing.T) {
 		if l := n.Len(); !(math.Abs(float64(l)-1) <= 1e-4) {
 			t.Fatalf("normal %d has length %v", i, l)
 		}
-		if n.Dot(out.Positions[i]) <= 0 {
+		if !(n.Dot(out.Positions[i]) > 0) {
 			t.Fatalf("normal %d = %v points inward at %v", i, n, out.Positions[i])
 		}
 	}
@@ -260,7 +260,7 @@ func TestSubdivideKeepsTriangleOrderPerParent(t *testing.T) {
 		parent := i / 4
 		n := m.Normals[m.Indices[parent*3]]
 		c := out.Positions[out.Indices[i*3]].Add(out.Positions[out.Indices[i*3+1]]).Add(out.Positions[out.Indices[i*3+2]]).Scale(1.0 / 3)
-		if c.Dot(n) <= 0 {
+		if !(c.Dot(n) > 0) {
 			t.Fatalf("triangle %d (centroid %v) is not on the face of parent %d (normal %v)", i, c, parent, n)
 		}
 	}
@@ -549,7 +549,7 @@ func checkCustomCarried(t *testing.T, in, out render3d.Mesh) {
 		}
 		lo, hi := customRange(a)
 		for i, x := range got.Data {
-			if c := i % a.Components; x < lo[c] || !(x <= hi[c]) {
+			if c := i % a.Components; !(x >= lo[c]) || !(x <= hi[c]) {
 				t.Fatalf("%s value %d = %v, outside the input range [%v, %v]", name, i, x, lo[c], hi[c])
 			}
 		}

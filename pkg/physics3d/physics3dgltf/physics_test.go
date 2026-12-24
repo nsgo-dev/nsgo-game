@@ -126,7 +126,7 @@ func TestPhysicsHingedDoorSwingsBetweenItsLimits(t *testing.T) {
 		peak = max(peak, yawAngle(door.Rot))
 		checkHinge("opening")
 	}
-	if !(peak <= maxAngle+0.05) || yawAngle(door.Rot) < maxAngle-0.1 {
+	if !(peak <= maxAngle+0.05) || !(yawAngle(door.Rot) >= maxAngle-0.1) {
 		t.Fatalf("door opened to peak %.3f rad and rests at %.3f, want it stopped at the %.3f rad limit", peak, yawAngle(door.Rot), maxAngle)
 	}
 
@@ -139,7 +139,7 @@ func TestPhysicsHingedDoorSwingsBetweenItsLimits(t *testing.T) {
 		low = min(low, yawAngle(door.Rot))
 		checkHinge("closing")
 	}
-	if low < -0.05 || !(yawAngle(door.Rot) <= 0.1) {
+	if !(low >= -0.05) || !(yawAngle(door.Rot) <= 0.1) {
 		t.Fatalf("door closed to %.3f rad and rests at %.3f, want it stopped at the 0 rad limit", low, yawAngle(door.Rot))
 	}
 
@@ -315,7 +315,7 @@ func TestPhysicsBodiesMaterialsFiltersAndTriggers(t *testing.T) {
 	if !(crate.Vel.Dist(physics3d.Vec3{Z: -1}) <= 1e-5) || crate.GravityScale != 0 || crate.Friction != 0.7 || crate.Restitution != 0.2 {
 		t.Fatalf("crate vel %v gravity %v friction %v restitution %v", crate.Vel, crate.GravityScale, crate.Friction, crate.Restitution)
 	}
-	if crate.CenterOfMass.Y <= 0 {
+	if !(crate.CenterOfMass.Y > 0) {
 		t.Fatalf("crate center of mass %v, want it raised toward the handle", crate.CenterOfMass)
 	}
 
@@ -371,7 +371,7 @@ func TestPhysicsAccelerationDriveSpinsToTargetVelocity(t *testing.T) {
 		t.Fatalf("wheel shape %v, want the implicit cylinder", wheel.Shape.Kind)
 	}
 	cfg := p.Joints[0].Joint.Angular[1]
-	if cfg.Drive != physics3d.DriveVelocity || cfg.TargetVel != 4 || cfg.Damping <= 0 || !(cfg.Damping < 30) {
+	if cfg.Drive != physics3d.DriveVelocity || cfg.TargetVel != 4 || !(cfg.Damping > 0) || !(cfg.Damping < 30) {
 		t.Fatalf("drive %+v, want a velocity drive whose damping is scaled by the wheel's moment of inertia", cfg)
 	}
 	for range 120 {

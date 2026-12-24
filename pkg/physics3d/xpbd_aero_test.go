@@ -73,7 +73,7 @@ func TestAeroSurfaceFlagKeepsMovingWhereConstantWindSettles(t *testing.T) {
 	if !(settled <= 0.02) {
 		t.Fatalf("constant-acceleration flag mean speed %.4f m/s after 10 s, want it settled", settled)
 	}
-	if moving < 0.2 {
+	if !(moving >= 0.2) {
 		t.Fatalf("aerodynamic flag mean speed %.4f m/s after 10 s, want it still moving", moving)
 	}
 	for i, p := range a.Particles {
@@ -175,11 +175,11 @@ func TestAeroSurfaceEdgeOnGetsLessForceThanFacing(t *testing.T) {
 		t.Fatalf("tilted momentum %v not between edge-on %v and facing %v", tilted.Len(), edgeOn.Len(), facing.Len())
 	}
 	// Drag pushes along the normal; lift adds a component across the flow on a tilted plate.
-	if tilted.X <= 0 || tilted.Z <= 0 {
+	if !(tilted.X > 0) || !(tilted.Z > 0) {
 		t.Fatalf("tilted drag %+v, want along the downwind normal", tilted)
 	}
 	lifted := aeroTriangleImpulse(t, physics3d.Vec3{X: 1, Z: 1}.Norm(), physics3d.AeroSurface{Wind: physics3d.Vec3{Z: 6}, Lift: 1})
-	if lifted.X <= 0 || !(math.Abs(float64(lifted.Z)) <= 0.02*float64(lifted.X)) {
+	if !(lifted.X > 0) || !(math.Abs(float64(lifted.Z)) <= 0.02*float64(lifted.X)) {
 		t.Fatalf("lift on a 45° plate = %+v, want purely across the flow (+X)", lifted)
 	}
 

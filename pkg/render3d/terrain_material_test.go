@@ -1095,7 +1095,7 @@ func TestTerrainMaterialStochasticAntiTilingBreaksGridPeriodicityAndMatchesCPU(t
 	if !(tiledDiff <= 2.0) {
 		t.Fatalf("expected standard tiled render to repeat identically every %d px, got mean RGB diff %.2f", period, tiledDiff)
 	}
-	if stochDiff < 12.0 {
+	if !(stochDiff >= 12.0) {
 		t.Fatalf("expected stochastic anti-tiling to break periodic grid repetition, got mean RGB diff %.2f (tiled %.2f)", stochDiff, tiledDiff)
 	}
 

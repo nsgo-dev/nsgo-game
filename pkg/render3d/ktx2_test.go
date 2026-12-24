@@ -494,7 +494,7 @@ func TestStartLoadKTX2IncrementalAndAssetsGroup(t *testing.T) {
 			done := loader.Step(0)
 			steps++
 			p := loader.Progress()
-			if p < prevProg || p < 0 || !(p <= 1) {
+			if !(p >= prevProg) || !(p >= 0) || !(p <= 1) {
 				t.Fatalf("step %d: invalid progress %v (prev %v)", steps, p, prevProg)
 			}
 			prevProg = p

@@ -62,10 +62,10 @@ func TestCueThreeClipsNoRepeat500PicksAndRanges(t *testing.T) {
 		if p.Index == prev {
 			t.Fatalf("pick %d repeated index %d twice in a row", i, p.Index)
 		}
-		if p.Pitch < 0.9 || !(p.Pitch <= 1.15) {
+		if !(p.Pitch >= 0.9) || !(p.Pitch <= 1.15) {
 			t.Fatalf("pick %d pitch = %v, want in [0.9, 1.15]", i, p.Pitch)
 		}
-		if p.Volume < 0.7 || !(p.Volume <= 0.95) {
+		if !(p.Volume >= 0.7) || !(p.Volume <= 0.95) {
 			t.Fatalf("pick %d volume = %v, want in [0.7, 0.95]", i, p.Volume)
 		}
 		minPitch = min(minPitch, p.Pitch)
@@ -261,7 +261,7 @@ func TestCueEdgeCasesEmptyOneClipTwoClipsAndWindows(t *testing.T) {
 		if !p.Valid() || p.Index != 0 || p.Clip.Name != "solo" {
 			t.Fatalf("1-clip pick %d = %+v, want index 0", i, p)
 		}
-		if p.Pitch < 0.9 || !(p.Pitch <= 1.1) || p.Volume < 0.8 || !(p.Volume <= 1.0) {
+		if !(p.Pitch >= 0.9) || !(p.Pitch <= 1.1) || !(p.Volume >= 0.8) || !(p.Volume <= 1.0) {
 			t.Fatalf("1-clip pick %d out of range: pitch=%v vol=%v", i, p.Pitch, p.Volume)
 		}
 	}

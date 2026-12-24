@@ -265,7 +265,7 @@ func TestCameraGPULighting(t *testing.T) {
 				scene.Meshes[0].Material.Subsurface.Radius = 5
 			}
 			img := run(opts)
-			if img.HardwareLightSamples == 0 || img.Pix[0].X <= 0 {
+			if img.HardwareLightSamples == 0 || !(img.Pix[0].X > 0) {
 				t.Fatalf("missing transmitted light with radius %v", radius)
 			}
 			compare(run(cpu), img)

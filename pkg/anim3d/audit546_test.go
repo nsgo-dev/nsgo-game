@@ -101,7 +101,7 @@ func TestBlendSpace1DDuplicateParamsShareWeight(t *testing.T) {
 	)
 	for _, param := range []float32{0.5, 1, 2} {
 		w := bs.Weights(param)
-		if w[1] <= 0 || !near(w[1], w[2]) {
+		if !(w[1] > 0) || !near(w[1], w[2]) {
 			t.Fatalf("param %v weights %v: both duplicates must share the weight", param, w)
 		}
 		var sum float32
@@ -153,7 +153,7 @@ func TestCrossfadeFinalStepFiresOutgoingEvents(t *testing.T) {
 	// This step crosses 0.25s in "from" and completes the crossfade.
 	sm.Update(100 * time.Millisecond)
 	got := sm.DrainEvents()
-	if len(got) != 1 || got[0].State != "from" || got[0].Weight <= 0 {
+	if len(got) != 1 || got[0].State != "from" || !(got[0].Weight > 0) {
 		t.Fatalf("final crossfade step events = %+v, want the outgoing step", got)
 	}
 }

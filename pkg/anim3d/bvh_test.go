@@ -211,7 +211,7 @@ Frame Time: 0.1
 	}
 	rots := clip.Tracks[0].Rotations
 	for i := 1; i < len(rots); i++ {
-		if dot := rots[i-1].Value.Dot(rots[i].Value); dot < 0 {
+		if dot := rots[i-1].Value.Dot(rots[i].Value); !(dot >= 0) {
 			t.Errorf("hemisphere discontinuity between frames %d and %d: dot=%v", i-1, i, dot)
 		}
 	}
@@ -233,7 +233,7 @@ Frame Time: 0.1
 		if d := dir.Sub(wantDir).Len(); !(d <= 1e-4) {
 			t.Errorf("step %d (%.0f deg): dir = %v, want %v (diff %v)", step, wantDeg, dir, wantDir, d)
 		}
-		if wantDeg <= prevDeg {
+		if !(wantDeg > prevDeg) {
 			t.Fatalf("non-monotonic angle")
 		}
 		prevDeg = wantDeg
@@ -1083,7 +1083,7 @@ func FuzzLoadBVH(f *testing.F) {
 		}
 		for _, tr := range clip.Tracks {
 			for i, rk := range tr.Rotations {
-				if i > 0 && tr.Rotations[i-1].Value.Dot(rk.Value) < -1e-4 {
+				if i > 0 && !(tr.Rotations[i-1].Value.Dot(rk.Value) >= -1e-4) {
 					t.Fatalf("rotation hemisphere discontinuity at track %d frame %d", tr.JointIndex, i)
 				}
 			}

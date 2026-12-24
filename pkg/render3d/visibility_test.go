@@ -299,13 +299,13 @@ func TestCPUShadingLightMaskParity(t *testing.T) {
 	c2 := render3d.ShadePointLayered(pos, n, view, mat, rig, fullVis, 1<<2)
 	c3 := render3d.ShadePointLayered(pos, n, view, mat, rig, fullVis, 1<<3)
 
-	if c0.X <= c0.Y+0.2 || c0.X <= c0.Z+0.2 {
+	if !(c0.X > c0.Y+0.2) || !(c0.X > c0.Z+0.2) {
 		t.Errorf("layer 0 should be red-lit by directional light, got %v", c0)
 	}
-	if c1.Y <= c1.X+0.2 || c1.Y <= c1.Z+0.2 {
+	if !(c1.Y > c1.X+0.2) || !(c1.Y > c1.Z+0.2) {
 		t.Errorf("layer 1 should be green-lit by point light, got %v", c1)
 	}
-	if c2.Z <= c2.X+0.2 || c2.Z <= c2.Y+0.2 {
+	if !(c2.Z > c2.X+0.2) || !(c2.Z > c2.Y+0.2) {
 		t.Errorf("layer 2 should be blue-lit by spot light, got %v", c2)
 	}
 	if !(math.Abs(float64(c3.X-0.1)) <= 1e-4) || !(math.Abs(float64(c3.Y-0.1)) <= 1e-4) || !(math.Abs(float64(c3.Z-0.1)) <= 1e-4) {
@@ -326,7 +326,7 @@ func TestCPUShadingLightMaskParity(t *testing.T) {
 	ambientOnly := render3d.LightRig{Ambient: rig.Ambient}
 	clMatch := render3d.ShadeClusteredPointLayered(pos, n, view, mat, ambientOnly, []render3d.ClusterLight{cl}, 1<<4)
 	clMiss := render3d.ShadeClusteredPointLayered(pos, n, view, mat, ambientOnly, []render3d.ClusterLight{cl}, 1<<0)
-	if clMatch.X <= clMiss.X+0.3 {
+	if !(clMatch.X > clMiss.X+0.3) {
 		t.Errorf("clustered light mask mismatch: match=%v miss=%v", clMatch, clMiss)
 	}
 

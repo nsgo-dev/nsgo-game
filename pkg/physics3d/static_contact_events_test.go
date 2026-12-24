@@ -128,7 +128,7 @@ func TestStaticColliderContactEventsLifecycle(t *testing.T) {
 				} else if ev.Kind != physics3d.ContactStay {
 					t.Fatalf("step %d event kind = %v, want ContactStay while resting", step, ev.Kind)
 				}
-				if ev.Normal.Y < 0.99 {
+				if !(ev.Normal.Y >= 0.99) {
 					t.Fatalf("event normal = %+v, want +Y pointing from the %s toward the box", ev.Normal, tc.name)
 				}
 				tc.feature(t, ev.Feature)
@@ -139,7 +139,7 @@ func TestStaticColliderContactEventsLifecycle(t *testing.T) {
 			if !box.Sleeping {
 				t.Fatalf("box did not fall asleep on the %s (pos %+v, vel %+v)", tc.name, box.Pos, box.Vel)
 			}
-			if box.Pos.Y < 0.2 || !(box.Pos.Y <= 0.3) {
+			if !(box.Pos.Y >= 0.2) || !(box.Pos.Y <= 0.3) {
 				t.Fatalf("box rests at y = %v, want about 0.25", box.Pos.Y)
 			}
 			active := w.ActiveContacts()
@@ -329,7 +329,7 @@ func TestStaticColliderContactSnapshotRoundTrip(t *testing.T) {
 	}
 	hf := restored.Heightfields()[0]
 	saved := w.ActiveContacts()[0]
-	if saved.NormalImpulse <= 0 {
+	if !(saved.NormalImpulse > 0) {
 		t.Fatalf("saved contact %+v, want the resting impulse of an awake box", saved)
 	}
 	if got := restored.ActiveContacts(); len(got) != 1 || got[0].Heightfield != hf || got[0].Feature != saved.Feature || got[0].NormalImpulse != saved.NormalImpulse || got[0].TangentImpulse != saved.TangentImpulse {
@@ -488,7 +488,7 @@ func TestStaticColliderContactImpulseContinuousCollision(t *testing.T) {
 		if ev.Kind != physics3d.ContactEnter {
 			t.Fatalf("first event = %+v, want ContactEnter", ev)
 		}
-		if ball.Pos.Y < 0 {
+		if !(ball.Pos.Y >= 0) {
 			t.Fatalf("ball tunnelled through the mesh to y=%g", ball.Pos.Y)
 		}
 		checkMomentum(t, w, ev, ball, before)

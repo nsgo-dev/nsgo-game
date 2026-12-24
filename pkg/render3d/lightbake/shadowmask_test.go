@@ -97,7 +97,7 @@ func TestBakeShadowmaskDirectNoDoubleCountAndStaticOcclusion(t *testing.T) {
 		} else if m[0] > 0.9 {
 			litCount++
 		}
-		if m[1] < 0.99 || m[2] < 0.99 || m[3] < 0.99 {
+		if !(m[1] >= 0.99) || !(m[2] >= 0.99) || !(m[3] >= 0.99) {
 			t.Fatalf("unused shadowmask channels at texel %d = %v, want [*, 1, 1, 1]", i, m)
 		}
 	}
@@ -121,7 +121,7 @@ func TestBakeShadowmaskDirectNoDoubleCountAndStaticOcclusion(t *testing.T) {
 			sumBounce += c.X + c.Y + c.Z
 		}
 	}
-	if sumBounce <= 0.01 {
+	if !(sumBounce > 0.01) {
 		t.Errorf("expected mixed light indirect GI bounce in irradiance lightmap, got sum=%v", sumBounce)
 	}
 }

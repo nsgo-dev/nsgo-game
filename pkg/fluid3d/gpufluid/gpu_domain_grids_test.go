@@ -261,7 +261,7 @@ func testGridsCarryStateBetweenSteps(t *testing.T, sr testRenderer) {
 	want := gridsByField(restored["cpu"])
 	for f, got := range gridsByField(restored["gpu"]) {
 		d := diffGrid(got, want[f])
-		if f == gpufluid.GridDensity && d.peak <= 0.05 {
+		if f == gpufluid.GridDensity && !(d.peak > 0.05) {
 			t.Fatal("source injected no density, so the comparison proves nothing")
 		}
 		if !(d.maxAbs <= 1e-5*max(d.peak, 1)) {

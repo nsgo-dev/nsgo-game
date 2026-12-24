@@ -90,7 +90,7 @@ func TestApplyDepthLayerReversedZ(t *testing.T) {
 
 	pulled := ApplyDepthLayer(clip, proj, 1)
 	pushed := ApplyDepthLayer(clip, proj, -1)
-	if pulled.Z <= clip.Z {
+	if !(pulled.Z > clip.Z) {
 		t.Fatalf("expected positive DepthLayer to increase clip.Z in reversed-Z (clip=%v, pulled=%v)", clip.Z, pulled.Z)
 	}
 	if !(pushed.Z < clip.Z) {
@@ -98,7 +98,7 @@ func TestApplyDepthLayerReversedZ(t *testing.T) {
 	}
 	farClip := proj.MulVec4(math3d.Vec4{X: 0, Y: 0, Z: -4000, W: 1})
 	farPulled := ApplyDepthLayer(farClip, proj, 1)
-	if farPulled.Z <= farClip.Z {
+	if !(farPulled.Z > farClip.Z) {
 		t.Fatalf("expected positive DepthLayer at 4km to increase clip.Z in reversed-Z")
 	}
 	// Under reversed-Z, ULP-proportional step keeps distant overlays well below 1cm-equivalent pull rather than jumping meters forward.
@@ -164,14 +164,14 @@ func TestReversedZCameraScreenRayAndFrustum(t *testing.T) {
 				Projection: tc.proj,
 			}
 			scr, depth, vis := cam.WorldToScreen(target, viewW, viewH)
-			if !vis || depth <= 0 || !(depth < 1) {
+			if !vis || !(depth > 0) || !(depth < 1) {
 				t.Fatalf("WorldToScreen(%v) = (%v, depth=%v, vis=%v), want visible in (0, 1)", target, scr, depth, vis)
 			}
 			ray := cam.ScreenRay(scr.X, scr.Y, viewW, viewH)
 			if !ray.Origin.IsFinite() || !ray.Dir.IsFinite() {
 				t.Fatalf("ScreenRay returned non-finite ray: %+v", ray)
 			}
-			if ray.Dir.Dot(cam.Forward()) <= 0.5 {
+			if !(ray.Dir.Dot(cam.Forward()) > 0.5) {
 				t.Fatalf("ScreenRay points away from camera forward: dir=%v fwd=%v", ray.Dir, cam.Forward())
 			}
 			// Origin must sit on the near plane (distance ~0.5 from camera), not the far plane.
@@ -179,7 +179,7 @@ func TestReversedZCameraScreenRayAndFrustum(t *testing.T) {
 				t.Fatalf("ScreenRay origin Z = %v, want near plane -0.5", ray.Origin.Z)
 			}
 			tHit := target.Sub(ray.Origin).Dot(ray.Dir)
-			if tHit <= 0 {
+			if !(tHit > 0) {
 				t.Fatalf("expected target in front of ScreenRay origin, got t=%v", tHit)
 			}
 			closest := ray.At(tHit)

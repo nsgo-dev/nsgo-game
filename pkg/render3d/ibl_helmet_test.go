@@ -268,7 +268,7 @@ func TestHDRImageCodecAndEquirectangular(t *testing.T) {
 	}
 	keyDir := math3d.Vec3{X: 0.52, Y: 0.58, Z: 0.63}.Norm()
 	peak := hdrCM.Sample(keyDir)
-	if peak[0] < 8.0 || peak[1] < 7.0 || peak[2] < 5.0 {
+	if !(peak[0] >= 8.0) || !(peak[1] >= 7.0) || !(peak[2] >= 5.0) {
 		t.Errorf("HDR cubemap sample at key light = %v, want unclamped HDR radiance > (8, 7, 5)", peak)
 	}
 
@@ -347,7 +347,7 @@ func TestRotatedHDREquirectangularMovesPeak(t *testing.T) {
 		t.Fatal(err)
 	}
 	const cosTol = 0.995 // about 6 degrees, two texels of a 32-texel face
-	if got := cubePeakDirection(base); got.Dot(src) < cosTol {
+	if got := cubePeakDirection(base); !(got.Dot(src) >= cosTol) {
 		t.Fatalf("unrotated peak %v, want %v", got, src)
 	}
 	for name, rotation := range map[string]math3d.Mat4{
@@ -361,7 +361,7 @@ func TestRotatedHDREquirectangularMovesPeak(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := rotation.TransformDir(src)
-		if got := cubePeakDirection(rotated); got.Dot(want) < cosTol {
+		if got := cubePeakDirection(rotated); !(got.Dot(want) >= cosTol) {
 			t.Errorf("%s: peak %v, want rotation * source %v", name, got, want)
 		}
 	}
@@ -454,7 +454,7 @@ func TestHDRCubemapValidationAndBaking(t *testing.T) {
 		t.Fatalf("GradientSkyHDRCubemap: %v", err)
 	}
 	top := sky.Sample(math3d.Vec3{Y: 1})
-	if top[2] < 7.0 {
+	if !(top[2] >= 7.0) {
 		t.Errorf("HDR gradient zenith B = %v, want ~8.0 (unclamped)", top[2])
 	}
 
@@ -1130,7 +1130,7 @@ func TestDamagedHelmetHDRIBLReference(t *testing.T) {
 			helmetPix++
 		}
 	}
-	if helmetPix == 0 || warmRB/float64(helmetPix) <= hdrRB/float64(helmetPix)+20 {
+	if helmetPix == 0 || !(warmRB/float64(helmetPix) > hdrRB/float64(helmetPix)+20) {
 		t.Errorf("warm env R-B mean = %.1f vs studio R-B mean = %.1f; expected warm reflections markedly redder",
 			warmRB/float64(max(helmetPix, 1)), hdrRB/float64(max(helmetPix, 1)))
 	}

@@ -99,7 +99,7 @@ func TestRestitutionCombineMin(t *testing.T) {
 	}
 	high := bounce(physics3d.CombineDefault)
 	low := bounce(physics3d.CombineMin)
-	if high < 3 || !(low <= 1) {
+	if !(high >= 3) || !(low <= 1) {
 		t.Fatalf("rebound peak default (max) = %v, min = %v; want a high bounce and almost none", high, low)
 	}
 }
@@ -132,7 +132,7 @@ func TestStaticFrictionHoldsBelowItsLimit(t *testing.T) {
 			t.Fatalf("box with static friction 0.6 slid %v m on a 25 degree slope with %v steps, want it held", moved, step)
 		}
 	}
-	if moved := restOnTiltedGravity(0.3, 0, surfaceStep); moved < 1 {
+	if moved := restOnTiltedGravity(0.3, 0, surfaceStep); !(moved >= 1) {
 		t.Fatalf("box with friction 0.3 and no static friction slid %v m on a 25 degree slope, want it to slide", moved)
 	}
 	// Once the slope beats static friction the box slides with the dynamic coefficient: compare with a box whose single coefficient is 0.3.
@@ -184,7 +184,7 @@ func TestIgnoreStaticCollision(t *testing.T) {
 	for range 120 {
 		w.Step(surfaceStep)
 	}
-	if box.Pos.Y < 0.4 || !(box.Pos.Y <= 0.6) {
+	if !(box.Pos.Y >= 0.4) || !(box.Pos.Y <= 0.6) {
 		t.Fatalf("box allowed to hit the floor mesh rests at y=%v, want 0.5", box.Pos.Y)
 	}
 
@@ -270,7 +270,7 @@ func TestPreSolveFrictionOverrideReplacesStaticFriction(t *testing.T) {
 	for range 120 {
 		w.Step(surfaceStep)
 	}
-	if b.Pos.X < 1 {
+	if !(b.Pos.X >= 1) {
 		t.Fatalf("box whose PreSolve hook set friction 0.2 slid %v m on a 25 degree slope, want it to slide", b.Pos.X)
 	}
 }

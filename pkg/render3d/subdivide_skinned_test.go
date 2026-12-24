@@ -27,7 +27,7 @@ func assertValidSkinnedInvariants(t *testing.T, m render3d.SkinnedMesh) {
 		ws := [4]float32{w.X, w.Y, w.Z, w.W}
 		var sum float64
 		for k := range 4 {
-			if math.IsNaN(float64(ws[k])) || math.IsInf(float64(ws[k]), 0) || ws[k] < 0 {
+			if math.IsNaN(float64(ws[k])) || math.IsInf(float64(ws[k]), 0) || !(ws[k] >= 0) {
 				t.Fatalf("vertex %d weight[%d] = %v invalid", i, k, ws[k])
 			}
 			if int(j[k]) >= limit {
@@ -42,7 +42,7 @@ func assertValidSkinnedInvariants(t *testing.T, m render3d.SkinnedMesh) {
 			t.Fatalf("vertex %d weights %v sum to %v, want 1", i, w, sum)
 		}
 		for k := range 3 {
-			if ws[k] < ws[k+1] {
+			if !(ws[k] >= ws[k+1]) {
 				t.Fatalf("vertex %d weights %v not sorted descending", i, w)
 			}
 			if !(ws[k] <= 0) && ws[k] == ws[k+1] && j[k] >= j[k+1] {

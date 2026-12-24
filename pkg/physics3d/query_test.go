@@ -149,7 +149,7 @@ func TestShapeCastAllConvexAndTaperedAgainstAllTargets(t *testing.T) {
 				if hit.Body != body {
 					t.Fatalf("hit.Body = %v, want %v", hit.Body, body)
 				}
-				if hit.T <= 0 || !(hit.T < 1) {
+				if !(hit.T > 0) || !(hit.T < 1) {
 					t.Fatalf("hit.T = %v, want in (0, 1)", hit.T)
 				}
 				if !scNear32(hit.Distance, hit.T*12, 1e-3) {
@@ -373,7 +373,7 @@ func TestWorldTestMotionNonMutatingAndRecovery(t *testing.T) {
 		IgnoreTriggers: true,
 		Recovery:       false,
 	})
-	if !resEmb.Hit || resEmb.Recovered || resEmb.SafeFraction != 0 || resEmb.UnsafeFraction != 0 || resEmb.Depth <= 0.25 {
+	if !resEmb.Hit || resEmb.Recovered || resEmb.SafeFraction != 0 || resEmb.UnsafeFraction != 0 || !(resEmb.Depth > 0.25) {
 		t.Fatalf("embedded no-recovery = %+v, want Hit=true Safe=0 Depth>0.25", resEmb)
 	}
 
@@ -704,7 +704,7 @@ func TestWorldClosestPointAllEightShapesAndOptions(t *testing.T) {
 		if !scNearVec3(h.Point, pb, 2e-3) {
 			t.Fatalf("%s exterior point=%v, want %v", item.name, h.Point, pb)
 		}
-		if !scNear32(h.Normal.Len(), 1, 1e-3) || h.Normal.Dot(p.Sub(h.Point)) <= 0 {
+		if !scNear32(h.Normal.Len(), 1, 1e-3) || !(h.Normal.Dot(p.Sub(h.Point)) > 0) {
 			t.Fatalf("%s exterior normal=%v does not point toward p", item.name, h.Normal)
 		}
 	}
@@ -782,7 +782,7 @@ func TestRaycastWithHitFromInsideAllShapesAndVoxels(t *testing.T) {
 					t.Fatalf("compound HitFromInside=false = %+v, want child 1 at T>0", outHit)
 				}
 			} else {
-				if outHit.Body != target || outHit.T <= 0 {
+				if outHit.Body != target || !(outHit.T > 0) {
 					t.Fatalf("HitFromInside=false = %+v, want target at T>0", outHit)
 				}
 			}
@@ -1223,7 +1223,7 @@ func TestWorldTestMotionReviewRegressions(t *testing.T) {
 			Recovery: true,
 			Margin:   1e-3,
 		})
-		if !res.Recovered || res.Recovery.X < 0.19 {
+		if !res.Recovered || !(res.Recovery.X >= 0.19) {
 			t.Fatalf("expected recovery out of Wall A, got %+v", res)
 		}
 		if !res.Hit || res.Body != wallB {
@@ -1232,7 +1232,7 @@ func TestWorldTestMotionReviewRegressions(t *testing.T) {
 		if !scNear32(res.UnsafeFraction, 0.6, 5e-3) {
 			t.Fatalf("UnsafeFraction = %v, want ~0.6", res.UnsafeFraction)
 		}
-		if !(res.SafeFraction <= res.UnsafeFraction) || res.SafeFraction < 0.55 {
+		if !(res.SafeFraction <= res.UnsafeFraction) || !(res.SafeFraction >= 0.55) {
 			t.Fatalf("SafeFraction = %v, UnsafeFraction = %v", res.SafeFraction, res.UnsafeFraction)
 		}
 	})
@@ -1244,7 +1244,7 @@ func TestWorldTestMotionReviewRegressions(t *testing.T) {
 		res := w.TestMotion(sphere, physics3d.Vec3{X: 0.35}, physics3d.QuatIdentity(), physics3d.Vec3{}, physics3d.TestMotionOptions{
 			Recovery: true,
 		})
-		if res.Hit || !res.Recovered || res.Recovery.X < 0.14 || res.SafeFraction != 1 {
+		if res.Hit || !res.Recovered || !(res.Recovery.X >= 0.14) || res.SafeFraction != 1 {
 			t.Fatalf("pure depenetration = %+v, want Hit=false Recovered=true Recovery.X>=0.15", res)
 		}
 	})

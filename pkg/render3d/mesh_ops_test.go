@@ -108,7 +108,7 @@ func TestRender3DMeshOpsPipeline(t *testing.T) {
 		t.Errorf("attributes not preserved through full pipeline")
 	}
 	s := m.BoundingSphere()
-	if s.Radius <= 0 {
+	if !(s.Radius > 0) {
 		t.Fatalf("BoundingSphere = %+v, want positive radius", s)
 	}
 	for i, p := range m.Positions {

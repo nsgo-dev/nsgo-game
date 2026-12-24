@@ -562,7 +562,7 @@ func TestGuideFieldLearns(t *testing.T) {
 			t.Fatalf("sampled %v with density %v", s, lit.pdf(s))
 		}
 	}
-	if !(math.Abs(integral-1) <= 0.05) || !(math.Abs(inSpot-spotShare) <= 0.05) || inSpot < 0.5 {
+	if !(math.Abs(integral-1) <= 0.05) || !(math.Abs(inSpot-spotShare) <= 0.05) || !(inSpot >= 0.5) {
 		t.Errorf("density integrates to %.3f, %.3f of it in the spot, where %.3f of the samples fall", integral, spotShare, inSpot)
 	}
 }

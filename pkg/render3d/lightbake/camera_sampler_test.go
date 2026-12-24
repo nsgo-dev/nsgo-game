@@ -140,7 +140,7 @@ func TestSobolSamplerNumbersAreUniformAndIndependent(t *testing.T) {
 				var row []float64
 				for _, set := range openedSets(1, x, y, s) {
 					for _, u := range set {
-						if u < 0 || !(u < 1) {
+						if !(u >= 0) || !(u < 1) {
 							t.Fatalf("number %v outside [0, 1)", u)
 						}
 						// Unit variance and zero mean when u is uniform.

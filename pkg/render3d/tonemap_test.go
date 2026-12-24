@@ -57,12 +57,12 @@ func TestExposureFromEV(t *testing.T) {
 	}
 	for _, tc := range cases {
 		got := render3d.ExposureFromEV(tc.ev)
-		if !(math.Abs(float64(got-tc.want)) <= 1e-6) || got <= 0 {
+		if !(math.Abs(float64(got-tc.want)) <= 1e-6) || !(got > 0) {
 			t.Errorf("ExposureFromEV(%v) = %v, want %v", tc.ev, got, tc.want)
 		}
 	}
 	hi := render3d.ExposureFromEV(float32(math.Inf(1)))
-	if math.IsInf(float64(hi), 0) || math.IsNaN(float64(hi)) || hi <= 0 {
+	if math.IsInf(float64(hi), 0) || math.IsNaN(float64(hi)) || !(hi > 0) {
 		t.Errorf("ExposureFromEV(+Inf) = %v, want positive finite clamp", hi)
 	}
 }
@@ -202,7 +202,7 @@ func TestApplyToneMapHDRCompressionAndCurves(t *testing.T) {
 			} {
 				out := render3d.ApplyToneMap(v, opts)
 				for _, ch := range []float32{out.X, out.Y, out.Z} {
-					if math.IsNaN(float64(ch)) || math.IsInf(float64(ch), 0) || ch < 0 || !(ch <= 1) {
+					if math.IsNaN(float64(ch)) || math.IsInf(float64(ch), 0) || !(ch >= 0) || !(ch <= 1) {
 						t.Errorf("input %v -> out-of-range %v", v, out)
 					}
 				}
@@ -213,7 +213,7 @@ func TestApplyToneMapHDRCompressionAndCurves(t *testing.T) {
 			prev := float32(-1)
 			for _, lum := range ramp {
 				out := render3d.ApplyToneMap(math3d.Vec3{X: lum, Y: lum, Z: lum}, opts)
-				if out.X < prev-1e-6 {
+				if !(out.X >= prev-1e-6) {
 					t.Errorf("non-monotonic at lum=%v: %v < %v", lum, out.X, prev)
 				}
 				// Neutral gray should stay close to neutral gray (R == G == B).
@@ -247,7 +247,7 @@ func TestApplyToneMapHDRCompressionAndCurves(t *testing.T) {
 	agxRed := render3d.ApplyToneMap(math3d.Vec3{X: 10, Y: 0, Z: 0}, render3d.ToneMapOptions{
 		Operator: render3d.ToneMapAgX, Exposure: 1, LinearOutput: true,
 	})
-	if agxRed.Y <= 0.01 || agxRed.Z <= 0.01 || agxRed.X <= agxRed.Y {
+	if !(agxRed.Y > 0.01) || !(agxRed.Z > 0.01) || !(agxRed.X > agxRed.Y) {
 		t.Errorf("AgX(10,0,0) = %v, want warm highlight desaturation (R > G,B > 0)", agxRed)
 	}
 
@@ -255,7 +255,7 @@ func TestApplyToneMapHDRCompressionAndCurves(t *testing.T) {
 	neutHigh := render3d.ApplyToneMap(math3d.Vec3{X: 10, Y: 0.5, Z: 0.5}, render3d.ToneMapOptions{
 		Operator: render3d.ToneMapNeutral, Exposure: 1, LinearOutput: true,
 	})
-	if neutHigh.Y <= 0.4 || !(neutHigh.X <= 1.0) {
+	if !(neutHigh.Y > 0.4) || !(neutHigh.X <= 1.0) {
 		t.Errorf("Neutral(10,0.5,0.5) = %v, want smooth highlight desaturation", neutHigh)
 	}
 
@@ -1092,7 +1092,7 @@ func FuzzApplyToneMapFiniteAndBounded(f *testing.F) {
 		}
 		out := render3d.ApplyToneMap(math3d.Vec3{X: r, Y: g, Z: b}, opts)
 		for _, ch := range []float32{out.X, out.Y, out.Z} {
-			if math.IsNaN(float64(ch)) || math.IsInf(float64(ch), 0) || ch < 0 || !(ch <= 1) {
+			if math.IsNaN(float64(ch)) || math.IsInf(float64(ch), 0) || !(ch >= 0) || !(ch <= 1) {
 				t.Fatalf("ApplyToneMap((%v,%v,%v), %+v) = %v (out of [0,1])", r, g, b, opts, out)
 			}
 		}

@@ -252,7 +252,7 @@ func TestSurfaceMapCPUReferenceMath(t *testing.T) {
 	dp1 := math3d.Vec3{X: 0.1}
 	dp2 := math3d.Vec3{Y: -0.1}
 	bumped := render3d.PerturbBumpNormal(geomN, dp1, dp2, 0.1, 0, 1.0)
-	if !(bumped.X < -0.5) || bumped.Z <= 0.5 {
+	if !(bumped.X < -0.5) || !(bumped.Z > 0.5) {
 		t.Fatalf("PerturbBumpNormal(+X ramp) = %v, want tilt toward -X", bumped)
 	}
 	// Degenerate zero derivatives guard -> exact geomN, no NaN.

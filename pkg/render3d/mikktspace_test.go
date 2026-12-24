@@ -174,7 +174,7 @@ func TestGenerateMikkTSpaceTangentsFrame(t *testing.T) {
 		if !left {
 			wantW, wantX = -1, -1
 		}
-		if tg.W != wantW || tan.X*wantX < .9 {
+		if tg.W != wantW || !(tan.X*wantX >= .9) {
 			t.Errorf("vertex %d at %v: tangent %v, want X sign %v and W = %v", i, m.Positions[i], tg, wantX, wantW)
 		}
 	}

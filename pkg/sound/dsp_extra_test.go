@@ -51,7 +51,7 @@ func TestEQBoostsItsBand(t *testing.T) {
 	out := append([]float64(nil), in...)
 	sound.EQ(sound.EQBand{Hz: 1000, GainDB: 12, Q: 1}).ProcessSamples(out, rate, 1)
 	ratio := rmsLevel(out) / before
-	if ratio < 3 || !(ratio <= 5) {
+	if !(ratio >= 3) || !(ratio <= 5) {
 		t.Fatalf("a +12 dB band multiplied its center by %v, want about 4", ratio)
 	}
 }
@@ -65,10 +65,10 @@ func TestLowShelfLiftsTheLowEndAndLeavesTheHighEnd(t *testing.T) {
 	shelf := sound.LowShelf(400, 12, 0.9)
 	shelf.ProcessSamples(lowOut, rate, 1)
 	shelf.ProcessSamples(highOut, rate, 1)
-	if ratio := rmsLevel(lowOut) / lowBefore; ratio < 2.5 || !(ratio <= 5) {
+	if ratio := rmsLevel(lowOut) / lowBefore; !(ratio >= 2.5) || !(ratio <= 5) {
 		t.Fatalf("a +12 dB low shelf multiplied 100 Hz by %v, want about 4", ratio)
 	}
-	if ratio := rmsLevel(highOut) / highBefore; ratio < 0.8 || !(ratio <= 1.25) {
+	if ratio := rmsLevel(highOut) / highBefore; !(ratio >= 0.8) || !(ratio <= 1.25) {
 		t.Fatalf("a 400 Hz low shelf changed 8 kHz by %v, want about 1", ratio)
 	}
 }
@@ -80,7 +80,7 @@ func TestBandPassAndNotchShapeTheirBand(t *testing.T) {
 
 	keep := append([]float64(nil), in...)
 	sound.BandPass(1000, 3).ProcessSamples(keep, rate, 1)
-	if ratio := rmsLevel(keep) / rmsLevel(in); ratio < 0.7 {
+	if ratio := rmsLevel(keep) / rmsLevel(in); !(ratio >= 0.7) {
 		t.Fatalf("a 1 kHz band-pass kept %v of its center, want at least 0.7", ratio)
 	}
 	drop := append([]float64(nil), outside...)
@@ -96,7 +96,7 @@ func TestBandPassAndNotchShapeTheirBand(t *testing.T) {
 	}
 	passed := append([]float64(nil), outside...)
 	sound.Notch(1000, 3).ProcessSamples(passed, rate, 1)
-	if ratio := rmsLevel(passed) / rmsLevel(outside); ratio < 0.9 {
+	if ratio := rmsLevel(passed) / rmsLevel(outside); !(ratio >= 0.9) {
 		t.Fatalf("a 1 kHz notch kept %v of 200 Hz, want its own level", ratio)
 	}
 }
@@ -188,7 +188,7 @@ func TestChorusAndPhaserStayBoundedAndChangeTheSignal(t *testing.T) {
 		if !(peak(out) <= 1.2) {
 			t.Errorf("%s peaked at %v, want the input's level", name, peak(out))
 		}
-		if rmsLevel(out) < 0.3 {
+		if !(rmsLevel(out) >= 0.3) {
 			t.Errorf("%s left an rms of %v, want roughly the input's", name, rmsLevel(out))
 		}
 		differ := 0

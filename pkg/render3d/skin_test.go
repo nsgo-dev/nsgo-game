@@ -312,7 +312,7 @@ func TestCesiumManBindPoseAndPosedGPUParity(t *testing.T) {
 	}
 	size := bindBounds.Size()
 	// CesiumMan stands upright in Y-up glTF world space (~1.6m tall, taller in Y than X or Z).
-	if size.Y < 1.2 || size.Y <= size.X || size.Y <= size.Z {
+	if !(size.Y >= 1.2) || !(size.Y > size.X) || !(size.Y > size.Z) {
 		t.Fatalf("CesiumMan bind-pose world bounds not upright Y-up: min=%v max=%v size=%v", bindBounds.Min, bindBounds.Max, size)
 	}
 

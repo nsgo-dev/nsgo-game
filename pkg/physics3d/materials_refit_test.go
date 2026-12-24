@@ -153,10 +153,10 @@ func TestTriMeshPerTriangleMaterialsFrictionRestitutionAndQueries(t *testing.T) 
 	for range 90 {
 		w.Step(dt)
 	}
-	if iceBox.Pos.Z <= asphaltBox.Pos.Z+3.0 {
+	if !(iceBox.Pos.Z > asphaltBox.Pos.Z+3.0) {
 		t.Fatalf("ice box should slide significantly farther than asphalt box on same TriMesh: ice.Z=%v asphalt.Z=%v", iceBox.Pos.Z, asphaltBox.Pos.Z)
 	}
-	if iceBox.Vel.Z <= asphaltBox.Vel.Z+2.0 {
+	if !(iceBox.Vel.Z > asphaltBox.Vel.Z+2.0) {
 		t.Fatalf("ice box should retain significantly higher speed than asphalt box: ice.Vel.Z=%v asphalt.Vel.Z=%v", iceBox.Vel.Z, asphaltBox.Vel.Z)
 	}
 
@@ -195,12 +195,12 @@ func TestTriMeshPerTriangleMaterialsFrictionRestitutionAndQueries(t *testing.T) 
 
 	lowBounce := dropBall(-6, false)
 	highBounce := dropBall(6, false)
-	if highBounce <= lowBounce+1.5 {
+	if !(highBounce > lowBounce+1.5) {
 		t.Fatalf("TriMesh high-restitution region should bounce higher: high=%v low=%v", highBounce, lowBounce)
 	}
 	ccdLow := dropBall(-6, true)
 	ccdHigh := dropBall(6, true)
-	if ccdHigh <= ccdLow+2.0 {
+	if !(ccdHigh > ccdLow+2.0) {
 		t.Fatalf("TriMesh CCD high-restitution region should bounce higher: high=%v low=%v", ccdHigh, ccdLow)
 	}
 }
@@ -297,7 +297,7 @@ func TestHeightfieldPerCellMaterialsFrictionRestitutionAndQueries(t *testing.T) 
 	for range 90 {
 		w.Step(dt)
 	}
-	if iceBox.Pos.Z <= asphaltBox.Pos.Z+3.0 {
+	if !(iceBox.Pos.Z > asphaltBox.Pos.Z+3.0) {
 		t.Fatalf("ice box should slide significantly farther than asphalt box on same Heightfield: ice.Z=%v asphalt.Z=%v", iceBox.Pos.Z, asphaltBox.Pos.Z)
 	}
 
@@ -333,10 +333,10 @@ func TestHeightfieldPerCellMaterialsFrictionRestitutionAndQueries(t *testing.T) 
 		}
 		return maxAfter
 	}
-	if hi, lo := dropBall(10, false), dropBall(-10, false); hi <= lo+1.5 {
+	if hi, lo := dropBall(10, false), dropBall(-10, false); !(hi > lo+1.5) {
 		t.Fatalf("Heightfield high-restitution cell should bounce higher: high=%v low=%v", hi, lo)
 	}
-	if hi, lo := dropBall(10, true), dropBall(-10, true); hi <= lo+2.0 {
+	if hi, lo := dropBall(10, true), dropBall(-10, true); !(hi > lo+2.0) {
 		t.Fatalf("Heightfield CCD high-restitution cell should bounce higher: high=%v low=%v", hi, lo)
 	}
 }
@@ -575,10 +575,10 @@ func TestTriMeshUpdateVerticesAndRefitWakesSleepingBodies(t *testing.T) {
 	for range 120 {
 		w.Step(dt)
 	}
-	if !(bottom.Pos.Y <= -2.0) || bottom.Pos.Y < -2.7 {
+	if !(bottom.Pos.Y <= -2.0) || !(bottom.Pos.Y >= -2.7) {
 		t.Fatalf("bottom box did not settle on dropped floor at Y=-3: Pos.Y=%v", bottom.Pos.Y)
 	}
-	if !(top.Pos.Y <= -1.0) || top.Pos.Y < -1.7 {
+	if !(top.Pos.Y <= -1.0) || !(top.Pos.Y >= -1.7) {
 		t.Fatalf("top box did not follow bottom box onto dropped floor: Pos.Y=%v", top.Pos.Y)
 	}
 	if !distant.Sleeping {
@@ -945,10 +945,10 @@ func TestSoftWorldPerTriangleAndPerCellMaterials(t *testing.T) {
 	}
 	asphZ, asphBounce := runTriMesh(-6)
 	iceZ, iceBounce := runTriMesh(6)
-	if iceZ <= asphZ+2.0 {
+	if !(iceZ > asphZ+2.0) {
 		t.Fatalf("XPBD TriMesh ice particle should slide farther than asphalt: ice.Z=%v asph.Z=%v", iceZ, asphZ)
 	}
-	if iceBounce <= asphBounce+0.8 {
+	if !(iceBounce > asphBounce+0.8) {
 		t.Fatalf("XPBD TriMesh high-restitution region should bounce higher: ice=%v asph=%v", iceBounce, asphBounce)
 	}
 
@@ -998,10 +998,10 @@ func TestSoftWorldPerTriangleAndPerCellMaterials(t *testing.T) {
 	}
 	hfAsphZ, hfAsphBounce := runHeightfield(-10)
 	hfIceZ, hfIceBounce := runHeightfield(10)
-	if hfIceZ <= hfAsphZ+2.0 {
+	if !(hfIceZ > hfAsphZ+2.0) {
 		t.Fatalf("XPBD Heightfield ice particle should slide farther than asphalt: ice.Z=%v asph.Z=%v", hfIceZ, hfAsphZ)
 	}
-	if hfIceBounce <= hfAsphBounce+0.8 {
+	if !(hfIceBounce > hfAsphBounce+0.8) {
 		t.Fatalf("XPBD Heightfield high-restitution cell should bounce higher: ice=%v asph=%v", hfIceBounce, hfAsphBounce)
 	}
 }
@@ -1285,7 +1285,7 @@ func TestPerTriangleMaterialsAcrossAdditionalShapes(t *testing.T) {
 			for range 90 {
 				w.Step(dt)
 			}
-			if iceBody.Pos.Z <= asphBody.Pos.Z+2.5 {
+			if !(iceBody.Pos.Z > asphBody.Pos.Z+2.5) {
 				t.Fatalf("%s: ice body should slide significantly farther than asphalt body: ice.Z=%v asph.Z=%v",
 					tc.name, iceBody.Pos.Z, asphBody.Pos.Z)
 			}

@@ -92,7 +92,7 @@ func TestReplaceSourceHoldsValuesUnderDecayAndFlow(t *testing.T) {
 				t.Fatalf("stepRate %v step %d: temperature = %v, want 2", rate, step, got)
 			}
 		}
-		if dom.Density()[cell(4, 7, 4)] <= 0 {
+		if !(dom.Density()[cell(4, 7, 4)] > 0) {
 			t.Fatalf("stepRate %v: smoke did not leave the emitter", rate)
 		}
 	}

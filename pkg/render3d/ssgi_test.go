@@ -630,16 +630,16 @@ func TestSSGIColoredWallBounceAndComposite(t *testing.T) {
 
 	t.Logf("SSGI floor near red wall: lit=%v comp=%v darkControl=%v", nearFloor, compFloor, darkFloor)
 
-	if nearFloor[0] < 0.08 {
+	if !(nearFloor[0] >= 0.08) {
 		t.Errorf("expected measurable warm red GI bounce on floor near red wall, got RGB=%v", nearFloor)
 	}
-	if nearFloor[0] <= nearFloor[1]*2.0 || nearFloor[0] <= nearFloor[2]*2.5 {
+	if !(nearFloor[0] > nearFloor[1]*2.0) || !(nearFloor[0] > nearFloor[2]*2.5) {
 		t.Errorf("expected bounce light to preserve red hue (R >> G,B), got RGB=%v", nearFloor)
 	}
-	if nearFloor[0] <= darkFloor[0]+0.06 {
+	if !(nearFloor[0] > darkFloor[0]+0.06) {
 		t.Errorf("expected lit red wall bounce (%v) to exceed unlit dark-wall control (%v)", nearFloor, darkFloor)
 	}
-	if compFloor[0] <= 0.05+0.05 || compFloor[0] <= compFloor[2]*1.5 {
+	if !(compFloor[0] > 0.05+0.05) || !(compFloor[0] > compFloor[2]*1.5) {
 		t.Errorf("expected composited floor to show red GI lift over base 0.05, got RGB=%v", compFloor)
 	}
 }
@@ -741,7 +741,7 @@ func TestSSGITemporalStabilizationHighIntensityAndNormalModes(t *testing.T) {
 	tw, th, hiPx := ssgiReadRGBA16F(t, dev, pass.Output())
 	ssgiAssertAllFinite(t, "high intensity", hiPx)
 	hiFloor := ssgiRegionMean(hiPx, tw, th, 10, 21, 17, 28)
-	if hiFloor[0] < 0.25 || hiFloor[0] <= hiFloor[2]*2.0 {
+	if !(hiFloor[0] >= 0.25) || !(hiFloor[0] > hiFloor[2]*2.0) {
 		t.Errorf("expected strong finite red bounce at Intensity=4.0, BounceClamp=1.0, got RGB=%v", hiFloor)
 	}
 
@@ -772,7 +772,7 @@ func TestSSGITemporalStabilizationHighIntensityAndNormalModes(t *testing.T) {
 	dev.Submit(enc.Finish())
 	_, _, cutPx := ssgiReadRGBA16F(t, dev, pass.Output())
 	cutFloor := ssgiRegionMean(cutPx, tw, th, 10, 21, 17, 28)
-	if cutFloor[2] <= cutFloor[0]*2.0 || cutFloor[2] < 0.05 {
+	if !(cutFloor[2] > cutFloor[0]*2.0) || !(cutFloor[2] >= 0.05) {
 		t.Errorf("expected immediate blue bounce after SetOptions dimension change, got RGB=%v", cutFloor)
 	}
 
@@ -799,7 +799,7 @@ func TestSSGITemporalStabilizationHighIntensityAndNormalModes(t *testing.T) {
 	}
 	_, _, wnPx := ssgiReadRGBA16F(t, dev, pass.Output())
 	wnFloor := ssgiRegionMean(wnPx, tw, th, 10, 21, 17, 28)
-	if wnFloor[0] < 0.06 || wnFloor[0] <= wnFloor[2]*2.0 {
+	if !(wnFloor[0] >= 0.06) || !(wnFloor[0] > wnFloor[2]*2.0) {
 		t.Errorf("expected warm red bounce with world-space normal texture, got RGB=%v", wnFloor)
 	}
 }
@@ -851,7 +851,7 @@ func TestSSGIReversedZInfiniteSkyNaNScrubSameEncoderAndZeroAllocs(t *testing.T) 
 	ssgiAssertAllFinite(t, "infinite reversed-Z", revOut)
 	revFloor := ssgiRegionMean(revOut, ow, oh, 15, 31, 26, 42)
 	t.Logf("SSGI infinite reversed-Z floor near red wall: %v", revFloor)
-	if revFloor[0] < 0.08 || revFloor[0] <= revFloor[2]*2.0 {
+	if !(revFloor[0] >= 0.08) || !(revFloor[0] > revFloor[2]*2.0) {
 		t.Errorf("expected strong warm red bounce in infinite reversed-Z, got RGB=%v", revFloor)
 	}
 

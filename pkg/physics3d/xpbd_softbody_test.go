@@ -165,7 +165,7 @@ func TestSoftWorldTwoWayTrampolineRebound(t *testing.T) {
 		if !(sphere.Pos.Y <= dropY+0.25) {
 			t.Fatalf("step %d: sphere gained energy above drop height: Y=%.3f > %.3f", step, sphere.Pos.Y, dropY)
 		}
-		if sphere.Pos.Y < -0.5 {
+		if !(sphere.Pos.Y >= -0.5) {
 			t.Fatalf("step %d: sphere fell through trampoline: Y=%.3f", step, sphere.Pos.Y)
 		}
 	}
@@ -173,10 +173,10 @@ func TestSoftWorldTwoWayTrampolineRebound(t *testing.T) {
 	if !(minY <= clothY+sphereR-0.02) {
 		t.Fatalf("sphere never deflected the trampoline: minY=%.3f", minY)
 	}
-	if maxVelUp < 0.8 {
+	if !(maxVelUp >= 0.8) {
 		t.Fatalf("sphere did not rebound upward off trampoline: maxVelUp=%.3f, minY=%.3f", maxVelUp, minY)
 	}
-	if reboundedY-minY < 0.15 {
+	if !(reboundedY-minY >= 0.15) {
 		t.Fatalf("sphere rebound height too small: minY=%.3f reboundedY=%.3f", minY, reboundedY)
 	}
 	t.Logf("trampoline rebound: minY=%.3f maxVelUp=%.3f reboundedY=%.3f", minY, maxVelUp, reboundedY)
@@ -338,7 +338,7 @@ func TestSoftWorldAddTetMeshValidationAndSimulation(t *testing.T) {
 	if len(negTet.SurfaceTriangles) != 4 {
 		t.Fatalf("single tet surface triangles = %d, want 4", len(negTet.SurfaceTriangles))
 	}
-	if sw.Volumes[0].RestVolume <= 0 {
+	if !(sw.Volumes[0].RestVolume > 0) {
 		t.Fatalf("expected positive flipped RestVolume, got %v", sw.Volumes[0].RestVolume)
 	}
 
@@ -447,7 +447,7 @@ func TestSoftWorldPressureMeshInflatableBall(t *testing.T) {
 		t.Fatalf("AddPressureMesh: %v", err)
 	}
 	restVol := float64(sw.Pressures[ball.ConstraintIndex].RestVolume)
-	if restVol <= 0.3 {
+	if !(restVol > 0.3) {
 		t.Fatalf("unexpected rest volume %.4f", restVol)
 	}
 
@@ -476,7 +476,7 @@ func TestSoftWorldPressureMeshInflatableBall(t *testing.T) {
 		t.Fatalf("pressure ball volume drifted: got %.4f want ~%.4f", vol1, restVol)
 	}
 	vol2 := signedMeshVolume(sw, inflated.Triangles)
-	if vol2 < restVol*1.12 {
+	if !(vol2 >= restVol*1.12) {
 		t.Fatalf("over-pressurized ball did not inflate: got %.4f vs rest %.4f", vol2, restVol)
 	}
 }
@@ -519,7 +519,7 @@ func TestSoftWorldShapeMatchingRubberAndInversionRecovery(t *testing.T) {
 		minY = min(minY, y)
 		maxY = max(maxY, y)
 	}
-	if h := maxY - minY; h < 0.65 || !(h <= 0.95) {
+	if h := maxY - minY; !(h >= 0.65) || !(h <= 0.95) {
 		t.Fatalf("shape-matching jelly collapsed or exploded: height=%.3f, want ~0.8", h)
 	}
 
@@ -551,7 +551,7 @@ func TestSoftWorldShapeMatchingRubberAndInversionRecovery(t *testing.T) {
 	p2 := swInv.Particles[invIDs[2]].Pos
 	p5 := swInv.Particles[invIDs[5]].Pos
 	signedVol := p1.Sub(p0).Cross(p2.Sub(p0)).Dot(p5.Sub(p0)) / 6.0
-	if signedVol <= 0.05 {
+	if !(signedVol > 0.05) {
 		t.Fatalf("shape-matching failed to un-invert reflected cube: tet signedVol=%.4f", signedVol)
 	}
 
@@ -940,7 +940,7 @@ func TestSoftWorldAttachedAndCollidingDynamicBody(t *testing.T) {
 			t.Fatalf("step %d: attachment clobbered by collision: dist=%.4f > %.4f", step, d, restLen*1.03)
 		}
 	}
-	if box.Pos.X <= 0.05 {
+	if !(box.Pos.X > 0.05) {
 		t.Fatalf("expected projectile particle to push attached box in +X, got box.Pos=%+v (proj.Vel=%+v)", box.Pos, sw.Particles[proj].Vel)
 	}
 }
@@ -1084,7 +1084,7 @@ func TestSoftWorldShapeMatchingNonUniformMassAndSubstepConsistency(t *testing.T)
 	w4 := measureResidual(4)
 	w8 := measureResidual(8)
 	// With Stiffness = 0.25 (not collapsed to rigid 0.8), 1 step should pull 1.2 toward 0.8 partially (~1.05..1.15).
-	if w8 < 0.9 || !(w8 <= 1.18) {
+	if !(w8 >= 0.9) || !(w8 <= 1.18) {
 		t.Fatalf("Stiffness=0.25 collapsed or did not relax: width=%v (rest=0.8, init=1.2)", w8)
 	}
 	if !(math.Abs(float64(w4-w8)) <= 0.05) {
@@ -1119,10 +1119,10 @@ func TestSoftWorldPressureValidationOpenMeshAndAddPressureFlip(t *testing.T) {
 		}
 	}
 	ci := sw.AddPressure(inward, 0, 1.0, 0)
-	if sw.Pressures[ci].RestVolume <= 0 {
+	if !(sw.Pressures[ci].RestVolume > 0) {
 		t.Fatalf("AddPressure did not flip inward-wound mesh to positive RestVolume: got %v", sw.Pressures[ci].RestVolume)
 	}
-	if v := signedMeshVolume(sw, sw.Pressures[ci].Triangles); v <= 0 {
+	if v := signedMeshVolume(sw, sw.Pressures[ci].Triangles); !(v > 0) {
 		t.Fatalf("AddPressure stored triangles still inward-wound: signedVol=%v", v)
 	}
 }

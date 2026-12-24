@@ -80,7 +80,7 @@ func TestPixelFilterSamplerInvertsCDF(t *testing.T) {
 		for i := range n {
 			u := float32(i) / n
 			x := f.offset(u)
-			if x < previous || !(math.Abs(float64(x)) <= c.support/2*(1+1e-6)) {
+			if !(x >= previous) || !(math.Abs(float64(x)) <= c.support/2*(1+1e-6)) {
 				t.Fatalf("%v: offset(%v) = %v after %v, want a monotonic offset within the support", c, u, x, previous)
 			}
 			previous = x
@@ -166,7 +166,7 @@ func TestPixelFilterEdgeProfile(t *testing.T) {
 			if j == i && !(got <= 1.7) {
 				t.Errorf("%v: chi-square per pixel %v against its own profile", c, got)
 			}
-			if j != i && got < 2.5 {
+			if j != i && !(got >= 2.5) {
 				t.Errorf("%v: chi-square per pixel %v against the profile of %v, too close to tell them apart", c, got, other)
 			}
 		}

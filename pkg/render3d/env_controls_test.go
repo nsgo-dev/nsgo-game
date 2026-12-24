@@ -300,7 +300,7 @@ func TestBackgroundBlurrinessMonotonicSmoothing(t *testing.T) {
 	if !(var0 > var5 && var5 > var1) {
 		t.Fatalf("expected variance to decrease monotonically with blurriness: var(0)=%.2f var(0.5)=%.2f var(1.0)=%.2f", var0, var5, var1)
 	}
-	if var0 < 500 || !(var1 <= 10) {
+	if !(var0 >= 500) || !(var1 <= 10) {
 		t.Fatalf("unexpected blur variance bounds: var(0)=%.2f (want >500), var(1.0)=%.2f (want <10)", var0, var1)
 	}
 	if !(math.Abs(mean0-mean1) <= 15) {
@@ -1091,7 +1091,7 @@ func TestEquirectangularSkyboxEnvControls(t *testing.T) {
 		if !(v0 > v5 && v5 > v1) {
 			t.Fatalf("expected equirectangular blur variance to decrease monotonically: var(0)=%.2f var(0.5)=%.2f var(1.0)=%.2f", v0, v5, v1)
 		}
-		if v0 < 300 || !(v1 <= 10) {
+		if !(v0 >= 300) || !(v1 <= 10) {
 			t.Fatalf("unexpected equirectangular blur variance bounds: var(0)=%.2f var(1.0)=%.2f", v0, v1)
 		}
 	})

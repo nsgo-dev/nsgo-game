@@ -632,7 +632,7 @@ func TestExtendedMaterialClearcoatNormalCotangentFrame(t *testing.T) {
 
 	posPx := renderWithScale(+1.0) // tilted toward +X (aligned with halfway vector between +Z view and +X/+Z light)
 	negPx := renderWithScale(-1.0) // flipped toward -X (tilted away from light)
-	if extMatLuma(posPx) <= extMatLuma(negPx)+60 {
+	if !(extMatLuma(posPx) > extMatLuma(negPx)+60) {
 		t.Errorf("clearcoat normal tilt did not align with cotangent +X: posScale=%v (luma=%.1f), negScale=%v (luma=%.1f)",
 			posPx, extMatLuma(posPx), negPx, extMatLuma(negPx))
 	}
@@ -862,7 +862,7 @@ func TestExtendedMaterialKhronosEmissiveStrengthGolden(t *testing.T) {
 		info, _ := matSet.Info(i)
 		switch info.Name {
 		case "Emit16":
-			if info.Material.EmissiveFactor[2] < 10 {
+			if !(info.Material.EmissiveFactor[2] >= 10) {
 				t.Errorf("Emit16 EmissiveFactor = %v, want HDR blue > 10", info.Material.EmissiveFactor)
 			}
 		}
@@ -1000,7 +1000,7 @@ func TestExtendedMaterialKhronosEmissiveStrengthGolden(t *testing.T) {
 	// Verify progressive HDR bloom halo growth directly above Cube1 (far left bay) vs Cube16 (far right bay).
 	haloLeft := img.RGBAAt(width*11/100, height*39/100)
 	haloRight := img.RGBAAt(width*89/100, height*39/100)
-	if extMatLuma(haloRight) <= extMatLuma(haloLeft)+30 {
+	if !(extMatLuma(haloRight) > extMatLuma(haloLeft)+30) {
 		t.Errorf("expected stronger HDR bloom halo around Emit16 (%v, luma=%.1f) than Emit1 (%v, luma=%.1f)",
 			haloRight, extMatLuma(haloRight), haloLeft, extMatLuma(haloLeft))
 	}
@@ -1243,7 +1243,7 @@ func TestExtendedMaterialKhronosClearcoatGolden(t *testing.T) {
 			}
 		}
 	}
-	if maxRight <= maxLeft+25 {
+	if !(maxRight > maxLeft+25) {
 		t.Errorf("clearcoat sphere peak luma %.1f did not exceed uncoated sphere %.1f by >25", maxRight, maxLeft)
 	}
 
