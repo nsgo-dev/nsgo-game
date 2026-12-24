@@ -65,12 +65,13 @@ func TestManagerViewCanvasElementsHiddenHidesHostCanvases(t *testing.T) {
 		if len(canvases) != want {
 			t.Fatalf("%s: host canvases = %d, want %d", when, len(canvases), want)
 		}
+		// Each canvas hides itself with core.Canvas.ElementsHidden rather than through a wrapping view.
 		for _, c := range canvases {
-			if !hiddenFromAccessibility(c) {
+			if !c.Props.ElementsHidden {
 				t.Errorf("%s: canvas %q is exposed to assistive technology", when, c.Props.TestID)
 			}
 		}
-		if !hiddenFromAccessibility(app.Find("id:transition-overlay")) {
+		if !app.Find("id:transition-overlay").Props.ElementsHidden {
 			t.Errorf("%s: transition overlay is exposed to assistive technology", when)
 		}
 		for _, id := range append([]string{"id:hud"}, accessible...) {
@@ -126,7 +127,7 @@ func TestManagerViewSceneCanvasAccessibleByDefault(t *testing.T) {
 		t.Errorf("scene canvas role = %v, want core.RoleImage", canvases[0].Props.Role)
 	}
 	// The transition overlay only ever repeats the scenes' pixels, so it is never an element.
-	if !hiddenFromAccessibility(app.Find("id:transition-overlay")) {
+	if !app.Find("id:transition-overlay").Props.ElementsHidden {
 		t.Error("transition overlay is exposed to assistive technology without CanvasElementsHidden")
 	}
 	if hiddenFromAccessibility(app.Find("id:hud")) {

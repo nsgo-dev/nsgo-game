@@ -95,8 +95,10 @@ func (m *Manager) View(opts HostOptions) core.Node {
 		},
 	)
 
+	// The overlay only repeats the scenes' pixels, so it is hidden from assistive technology whatever CanvasElementsHidden says.
 	transitionOverlay := core.Canvas{
-		TestID: opts.TransitionTestID,
+		TestID:         opts.TransitionTestID,
+		ElementsHidden: true,
 		Style: core.Style{
 			Position:      core.Absolute,
 			Top:           core.Pt(0),
@@ -133,7 +135,7 @@ func (m *Manager) View(opts HostOptions) core.Node {
 		},
 		Children: []core.Node{
 			entriesNode,
-			hideFromAccessibility(transitionOverlay),
+			transitionOverlay,
 		},
 	}
 	if m.Actions != nil {
@@ -169,15 +171,6 @@ func (m *Manager) View(opts HostOptions) core.Node {
 		Label:     opts.Label,
 		OnLayout:  opts.OnLayout,
 		Children:  children,
-	}
-}
-
-// hideFromAccessibility wraps a host canvas in a view of the canvas's own style that hides it and its subtree from assistive technology (aria-hidden on the web), so the canvas is not reported as an unlabelled image. core.Canvas.ElementsHidden (nsgo-dev/nsgo#5462) does the same on the canvas itself; set it instead of wrapping once the pinned NSGo has it.
-func hideFromAccessibility(canvas core.Canvas) core.Node {
-	return core.View{
-		Style:                     canvas.Style,
-		ImportantForAccessibility: core.ImportantNoHideDescendants,
-		Children:                  []core.Node{canvas},
 	}
 }
 
@@ -524,7 +517,8 @@ func (m *Manager) buildSceneEntryView(rowScope *core.Scope, ms *managedScene, op
 			canvasStyle.PointerEvents = core.PointerEventsNone
 		}
 		canvas := core.Canvas{
-			Style: canvasStyle,
+			Style:          canvasStyle,
+			ElementsHidden: opts.CanvasElementsHidden,
 			Draw: func(d *core.Drawing, size core.Size) {
 				if m.rev != nil {
 					_ = m.rev.Get()
@@ -539,11 +533,7 @@ func (m *Manager) buildSceneEntryView(rowScope *core.Scope, ms *managedScene, op
 				drawController2D(ctrl, d, size, alpha, opts.Viewport)
 			},
 		}
-		if opts.CanvasElementsHidden {
-			children = append(children, hideFromAccessibility(canvas))
-		} else {
-			children = append(children, canvas)
-		}
+		children = append(children, canvas)
 	}
 
 	return core.View{
