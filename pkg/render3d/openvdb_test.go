@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -1870,5 +1871,154 @@ func TestOpenVDBLegacyV221TilesTypesForwardInstanceAndMaskModes(t *testing.T) {
 	})
 	if _, err := render3d.LoadOpenVDBBytes(badInst); !errors.Is(err, render3d.ErrInvalidOpenVDB) {
 		t.Fatalf("missing instance parent err = %v, want ErrInvalidOpenVDB", err)
+	}
+}
+
+// tiledVDBGrid is a float grid with an active tile at every tree level and two leaves, the later one in order written first.
+func tiledVDBGrid() testVDBGridSpec {
+	raw := func(v float32) []byte { return binary.LittleEndian.AppendUint32(nil, math.Float32bits(v)) }
+	var m0, m1 [8]uint64
+	var v0, v1 [512]float32
+	for i, c := range [][3]int{{7, 7, 7}, {0, 0, 1}, {0, 0, 0}, {3, 0, 5}} {
+		v0[setBit(&m0, c[0], c[1], c[2])] = float32(i) + 0.5
+		v1[setBit(&m1, c[2], c[0], c[1])] = -float32(i) - 0.5
+	}
+	return testVDBGridSpec{
+		uniqueName: "density", gridType: "Tree_float_5_4_3", backgroundRaw: raw(0), elemSize: 4,
+		rootTiles: []struct {
+			origin render3d.OpenVDBCoord
+			rawVal []byte
+			active bool
+		}{{render3d.OpenVDBCoord{X: 4096}, raw(2), true}, {render3d.OpenVDBCoord{X: -4096}, raw(3), true}, {render3d.OpenVDBCoord{Y: 4096}, raw(4), false}},
+		internal2Tile: &struct {
+			idx    int
+			rawVal []byte
+			active bool
+		}{1, raw(5), true},
+		internal1Tile: &struct {
+			idx    int
+			rawVal []byte
+			active bool
+		}{2, raw(6), true},
+		leaves: []testVDBLeafSpec{
+			{origin: render3d.OpenVDBCoord{}, valueMask: m0, rawValues: makeFloatLeafRaw(v0), maskMeta: 6},
+			{origin: render3d.OpenVDBCoord{Z: 8}, valueMask: m1, rawValues: makeFloatLeafRaw(v1), maskMeta: 6},
+		},
+	}
+}
+
+func TestOpenVDBActiveIteration(t *testing.T) {
+	f, err := render3d.LoadOpenVDBBytes(buildTestVDB(224, nil, []testVDBGridSpec{tiledVDBGrid()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := f.Grid("density")
+	less := func(a, b render3d.OpenVDBCoord) bool {
+		return a.X < b.X || a.X == b.X && (a.Y < b.Y || a.Y == b.Y && a.Z < b.Z)
+	}
+
+	var voxels []render3d.OpenVDBCoord
+	for c, v := range g.ActiveVoxels() {
+		if !g.IsActive(c.X, c.Y, c.Z) || g.ValueVec3(c.X, c.Y, c.Z) != v {
+			t.Errorf("voxel %v = %v, but the grid has %v there, active %v", c, v, g.ValueVec3(c.X, c.Y, c.Z), g.IsActive(c.X, c.Y, c.Z))
+		}
+		if n := len(voxels); n > 0 && n != 4 && !less(voxels[n-1], c) {
+			t.Errorf("voxel %v follows %v in its leaf", c, voxels[n-1])
+		}
+		if wantLeaf := int32(len(voxels) / 4 * 8); c.Z&^7 != wantLeaf {
+			t.Errorf("voxel %d is %v, want it in the leaf at Z %d", len(voxels), c, wantLeaf)
+		}
+		voxels = append(voxels, c)
+	}
+	if len(voxels) != 8 {
+		t.Fatalf("visited %d leaf voxels, want 8", len(voxels))
+	}
+
+	covered := uint64(len(voxels))
+	var sizes []int
+	var prev render3d.OpenVDBCoord
+	for b, v := range g.ActiveTiles() {
+		nx, ny, nz := b.Size()
+		covered += uint64(nx) * uint64(ny) * uint64(nz)
+		for _, c := range []render3d.OpenVDBCoord{b.Min, b.Max} {
+			if !g.IsActive(c.X, c.Y, c.Z) || g.ValueVec3(c.X, c.Y, c.Z) != v {
+				t.Errorf("tile %v = %v, but the grid has %v at %v", b, v, g.ValueVec3(c.X, c.Y, c.Z), c)
+			}
+		}
+		if len(sizes) > 0 && !less(prev, b.Min) {
+			t.Errorf("tile at %v follows %v", b.Min, prev)
+		}
+		prev, sizes = b.Min, append(sizes, nx)
+	}
+	if want := []int{4096, 8, 128, 4096}; !slices.Equal(sizes, want) {
+		t.Errorf("tile sizes = %v, want %v", sizes, want)
+	}
+	if covered != g.ActiveVoxelCount() {
+		t.Errorf("the iterators cover %d voxels, want ActiveVoxelCount %d", covered, g.ActiveVoxelCount())
+	}
+
+	for range g.ActiveVoxels() {
+		break
+	}
+	for range g.ActiveTiles() {
+		break
+	}
+	for c := range (*render3d.OpenVDBGrid)(nil).ActiveVoxels() {
+		t.Errorf("a nil grid has voxel %v", c)
+	}
+}
+
+func TestOpenVDBKeepsGridsItDoesNotDecode(t *testing.T) {
+	index := testVDBGridSpec{
+		uniqueName: "index", gridType: "Tree_vec3i_5_4_3", meta: []testVDBMeta{vdbMetaString("class", "unknown")},
+		transformBytes: testTransformUniformScaleTranslate(0.5, [3]float64{}), backgroundRaw: make([]byte, 12), elemSize: 12,
+	}
+	points := index
+	points.uniqueName, points.gridType = "points", "Tree_ptdataidx32_5_4_3_strided"
+	instance := index
+	instance.uniqueName, instance.instanceParent = "copy", "index"
+
+	alone, err := render3d.LoadOpenVDBBytes(buildTestVDB(224, nil, []testVDBGridSpec{tiledVDBGrid()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := buildTestVDB(224, nil, []testVDBGridSpec{index, tiledVDBGrid(), instance, points})
+	f, err := render3d.LoadOpenVDBBytes(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := f.GridNames(), []string{"index", "density", "copy", "points"}; !slices.Equal(got, want) {
+		t.Fatalf("grids = %v, want %v", got, want)
+	}
+	if got, want := f.Grid("density").Stats(), alone.Grid("density").Stats(); got != want {
+		t.Errorf("density = %+v, want what it is alone, %+v", got, want)
+	}
+	for _, name := range []string{"index", "copy", "points"} {
+		g := f.Grid(name)
+		if g.ValueType != "" || g.GridType == "" || g.ActiveVoxelCount() != 0 || g.Transform() == alone.Grid("density").Transform() {
+			t.Errorf("%s = %+v, want its type and transform and no voxels", name, g)
+		}
+		if s, ok := g.Metadata["class"].StringValue(); !ok || s != "unknown" {
+			t.Errorf("%s has class %q, want its metadata kept", name, s)
+		}
+		if _, _, err := g.DensifyFloat32(nil); !errors.Is(err, render3d.ErrInvalidOpenVDB) || !strings.Contains(err.Error(), g.GridType) {
+			t.Errorf("densifying %s: %v, want ErrInvalidOpenVDB naming its type", name, err)
+		}
+	}
+
+	only := buildTestVDB(224, nil, []testVDBGridSpec{index})
+	for cut := range len(only) {
+		if _, err := render3d.LoadOpenVDBBytes(only[:cut]); !errors.Is(err, render3d.ErrInvalidOpenVDB) {
+			t.Fatalf("truncated at %d of %d: err = %v, want ErrInvalidOpenVDB", cut, len(only), err)
+		}
+	}
+	// The end offset is the third of the three that follow the grid's type and empty instance parent.
+	at := bytes.Index(only, []byte("Tree_vec3i_5_4_3")) + len("Tree_vec3i_5_4_3") + 4 + 16
+	for _, end := range []int64{0, 1, -1, int64(len(only)) + 1} {
+		bad := slices.Clone(only)
+		binary.LittleEndian.PutUint64(bad[at:], uint64(end))
+		if _, err := render3d.LoadOpenVDBBytes(bad); !errors.Is(err, render3d.ErrInvalidOpenVDB) {
+			t.Errorf("end offset %d: err = %v, want ErrInvalidOpenVDB", end, err)
+		}
 	}
 }
