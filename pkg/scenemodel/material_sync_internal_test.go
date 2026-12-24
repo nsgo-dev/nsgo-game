@@ -27,7 +27,7 @@ type matSyncTrack struct {
 }
 
 // matSyncGLTF returns a glTF, as JSON, of a sphere of radius 0.5 drawn with material mat: 0 is "Cloth", with KHR_materials_sheen and KHR_materials_anisotropy, and 1 is "Plain", with neither. Its one animation "Lobes" plays tracks.
-func matSyncGLTF(t *testing.T, mat int, tracks []matSyncTrack) []byte {
+func matSyncGLTF(t testing.TB, mat int, tracks []matSyncTrack) []byte {
 	t.Helper()
 	const rings, segs = 16, 24
 	var pos, nrm, uv []float32
@@ -112,7 +112,7 @@ func matSyncGLTF(t *testing.T, mat int, tracks []matSyncTrack) []byte {
 }
 
 // buildMatSyncScene builds one object per id, each the model gltfJSON, side by side along X 1.2 apart.
-func buildMatSyncScene(t *testing.T, gltfJSON []byte, ids ...string) *Built {
+func buildMatSyncScene(t testing.TB, gltfJSON []byte, ids ...string) *Built {
 	t.Helper()
 	doc := &sceneformat.SceneDoc{
 		Version:     sceneformat.CurrentVersion,
@@ -268,7 +268,7 @@ func TestRendererUploadsAnimatedSheenAndAnisotropy(t *testing.T) {
 				if got := v.r.materialFeatureUploads; got != uint64(i+1) || v.r.materialRebinds != 0 {
 					t.Fatalf("at %v: %d uploads and %d rebinds, want %d and 0", at, got, v.r.materialRebinds, i+1)
 				}
-				if sm.key.features != makeMaterialFeatureKey(pr.part.Material) {
+				if sm.key.features != makeMaterialFeatureKey(&pr.part.Material) {
 					t.Fatalf("at %v the uploaded feature uniform is not the live material's", at)
 				}
 				if n := matSyncPixelsDiffering(prev, img, 0, 96, 1); n < 20 {
@@ -311,7 +311,7 @@ func TestRendererGivesAnAnimatedInstanceItsOwnMaterial(t *testing.T) {
 	if sm := v.r.materials[shared]; sm.refs != 1 || sm.key != sharedKey {
 		t.Errorf("the shared material has %d refs and key changed %v, want 1 ref and its key kept", sm.refs, sm.key != sharedKey)
 	}
-	if v.r.materials[ra.matSlot].key.features != makeMaterialFeatureKey(ra.part.Material) {
+	if v.r.materials[ra.matSlot].key.features != makeMaterialFeatureKey(&ra.part.Material) {
 		t.Error("a's own material does not carry a's live sheen")
 	}
 	if n := matSyncPixelsDiffering(before, img, 0, w/2, 1); n < 20 {

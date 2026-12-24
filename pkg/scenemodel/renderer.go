@@ -3482,7 +3482,7 @@ const (
 
 // drawsFeatures reports whether Renderer shades a part with m using the lit rim/backlight/anisotropy pipeline variant.
 func drawsFeatures(m *Material) bool {
-	return m.HasFeatures() && !m.Unlit && !drawsToon(m) && !drawsTransmission(m) && m.Shader == nil && m.ShaderGraph == nil
+	return hasFeatures(m) && !m.Unlit && !drawsToon(m) && !drawsTransmission(m) && m.Shader == nil && m.ShaderGraph == nil
 }
 
 // pipelineGroup returns the group of eight pipeline IDs (0-15), sharing every bit above alpha, sidedness and unlit (bits 0-2), that the pipeline of PipelineID id is made in.
