@@ -95,7 +95,7 @@ func (e *glbExporter) exportPointCloudPrimitive(pd *PointCloudDrawable) (exportG
 	if err != nil {
 		return exportGLTFPrimitive{}, "", fmt.Errorf("scenemodel: object %q point cloud: %w", pd.Object, err)
 	}
-	matIdx, err := e.exportExtraMaterial(pd.hasMaterialID, pd.materialID, pd.Material, pd.materialKey, pd.materialName)
+	matIdx, err := e.exportExtraMaterial(pd.HasMaterialID, pd.MaterialID, pd.Material, pd.materialKey, pd.materialName)
 	if err != nil {
 		return exportGLTFPrimitive{}, "", fmt.Errorf("scenemodel: object %q point cloud: %w", pd.Object, err)
 	}
@@ -130,7 +130,7 @@ func (e *glbExporter) exportLinePrimitive(ld *LineDrawable) (exportGLTFPrimitive
 	if err := validateExtraCustomAttributes(ld.Custom, n); err != nil {
 		return exportGLTFPrimitive{}, "", fmt.Errorf("scenemodel: object %q line: %w", ld.Object, err)
 	}
-	matIdx, err := e.exportExtraMaterial(ld.hasMaterialID, ld.materialID, ld.Material, ld.materialKey, ld.materialName)
+	matIdx, err := e.exportExtraMaterial(ld.HasMaterialID, ld.MaterialID, ld.Material, ld.materialKey, ld.materialName)
 	if err != nil {
 		return exportGLTFPrimitive{}, "", fmt.Errorf("scenemodel: object %q line: %w", ld.Object, err)
 	}
