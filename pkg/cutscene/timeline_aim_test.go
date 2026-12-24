@@ -75,7 +75,7 @@ func assertAimForward(t *testing.T, node *scene3d.Node, target math3d.Vec3) {
 	t.Helper()
 	got := node.WorldTransform().Rot.RotateVec3(math3d.Vec3Forward()).Norm()
 	want := target.Sub(node.WorldTransform().Pos).Norm()
-	if got.Sub(want).Len() > 1e-4 {
+	if !(got.Sub(want).Len() <= 1e-4) {
 		t.Fatalf("forward = %v, want %v", got, want)
 	}
 }

@@ -52,12 +52,12 @@ func TestHexGridAllStaggerConfigsMatchReference(t *testing.T) {
 							if len(path)-1 != wantSteps {
 								t.Fatalf("%v->%v: len-1 = %d, want HexDistance %d (%v)", start, goal, len(path)-1, wantSteps, path)
 							}
-							if math.Abs(cost-float64(wantSteps)) > 1e-9 {
+							if !(math.Abs(cost-float64(wantSteps)) <= 1e-9) {
 								t.Fatalf("%v->%v: cost = %v, want %d", start, goal, cost, wantSteps)
 							}
 							// Must match pathfind.AStar path-for-path thanks to identical row-major tie-breaking.
 							aPath, aCost, aOK := astar.Find(hg, start, goal)
-							if !aOK || math.Abs(aCost-cost) > 1e-9 || !slices.Equal(path, aPath) {
+							if !aOK || !(math.Abs(aCost-cost) <= 1e-9) || !slices.Equal(path, aPath) {
 								t.Fatalf("%v->%v: GraphSearch=(%v,%v) != AStar=(%v,%v,%v)", start, goal, path, cost, aPath, aCost, aOK)
 							}
 						}
@@ -137,10 +137,10 @@ func TestHexGridRangeWithPerCellCostsAndPathsAllStaggerConfigs(t *testing.T) {
 					if !ok {
 						t.Fatalf("trial %d: unexpected reachable cell %v", trial, rn.Node)
 					}
-					if math.Abs(rn.Cost-wc) > 1e-9 {
+					if !(math.Abs(rn.Cost-wc) <= 1e-9) {
 						t.Fatalf("trial %d: cell %v cost = %v, want %v", trial, rn.Node, rn.Cost, wc)
 					}
-					if rn.Cost > budget+1e-12 {
+					if !(rn.Cost <= budget+1e-12) {
 						t.Fatalf("trial %d: cell %v cost %v exceeds budget %v", trial, rn.Node, rn.Cost, budget)
 					}
 					if !got.Contains(rn.Node) {
@@ -152,7 +152,7 @@ func TestHexGridRangeWithPerCellCostsAndPathsAllStaggerConfigs(t *testing.T) {
 					// Verify deterministic ascending cost, then row-major tie-break order.
 					if i > 0 {
 						prev := nodes[i-1]
-						if rn.Cost < prev.Cost-1e-12 {
+						if !(rn.Cost >= prev.Cost-1e-12) {
 							t.Fatalf("trial %d: not sorted by cost: %v before %v", trial, prev, rn)
 						}
 						if rn.Cost == prev.Cost && !hg.NodeLess(prev.Node, rn.Node) {
@@ -192,7 +192,7 @@ func TestHexGridRangeWithPerCellCostsAndPathsAllStaggerConfigs(t *testing.T) {
 						}
 						sum += costs[path[k].Row*cols+path[k].Col]
 					}
-					if math.Abs(sum-rn.Cost) > 1e-9 {
+					if !(math.Abs(sum-rn.Cost) <= 1e-9) {
 						t.Fatalf("trial %d: path cost sum = %v, want %v (path %v)", trial, sum, rn.Cost, path)
 					}
 				}
@@ -256,7 +256,7 @@ func TestHexGridCustomMaskWalkAndStepCost(t *testing.T) {
 	}
 	// Verify Dijkstra agrees with A* on the same graph.
 	dPath, dCost, dOK := gs.FindDijkstra(hg, start, goal)
-	if !dOK || math.Abs(dCost-cost) > 1e-9 || !slices.Equal(path, dPath) {
+	if !dOK || !(math.Abs(dCost-cost) <= 1e-9) || !slices.Equal(path, dPath) {
 		t.Fatalf("Dijkstra=(%v, %v, %v), want A*=(%v, %v)", dPath, dCost, dOK, path, cost)
 	}
 
@@ -353,7 +353,7 @@ func TestWaypointGraph2D3DAndOperations(t *testing.T) {
 	if !ok {
 		t.Fatal("expected waypoint path a -> e")
 	}
-	if math.Abs(cost-30) > 1e-9 || !slices.Equal(path, []int{a, b, c, e}) {
+	if !(math.Abs(cost-30) <= 1e-9) || !slices.Equal(path, []int{a, b, c, e}) {
 		t.Fatalf("a->e = (%v, %v), want ([0 1 2 4], 30)", path, cost)
 	}
 
@@ -368,7 +368,7 @@ func TestWaypointGraph2D3DAndOperations(t *testing.T) {
 		t.Fatal("b should be disabled")
 	}
 	path2, cost2, ok2 := gs.Find(wg, a, e)
-	if !ok2 || math.Abs(cost2-30) > 1e-9 || !slices.Equal(path2, []int{a, d, c, e}) {
+	if !ok2 || !(math.Abs(cost2-30) <= 1e-9) || !slices.Equal(path2, []int{a, d, c, e}) {
 		t.Fatalf("a->e with b disabled = (%v, %v, %v), want ([0 3 2 4], 30)", path2, cost2, ok2)
 	}
 
@@ -383,7 +383,7 @@ func TestWaypointGraph2D3DAndOperations(t *testing.T) {
 	wg.SetPos(b, core.Point{X: 10, Y: -20})
 	// Now a->b is sqrt(500) ≈ 22.36, so a->d->c->e (30) strictly beats a->b->c->e.
 	pathMoved, costMoved, okMoved := gs.Find(wg, a, e)
-	if !okMoved || math.Abs(costMoved-30) > 1e-9 || !slices.Equal(pathMoved, []int{a, d, c, e}) {
+	if !okMoved || !(math.Abs(costMoved-30) <= 1e-9) || !slices.Equal(pathMoved, []int{a, d, c, e}) {
 		t.Fatalf("after moving b: (%v, %v, %v), want ([0 3 2 4], 30)", pathMoved, costMoved, okMoved)
 	}
 
@@ -397,7 +397,7 @@ func TestWaypointGraph2D3DAndOperations(t *testing.T) {
 	// Shortcut edge cheaper than Euclidean distance: Dijkstra finds it optimally.
 	wg.AddEdge(a, e, 5)
 	dPath, dCost, dOK := gs.FindDijkstra(wg, a, e)
-	if !dOK || math.Abs(dCost-5) > 1e-9 || !slices.Equal(dPath, []int{a, e}) {
+	if !dOK || !(math.Abs(dCost-5) <= 1e-9) || !slices.Equal(dPath, []int{a, e}) {
 		t.Fatalf("Dijkstra shortcut = (%v, %v, %v), want ([0 4], 5)", dPath, dCost, dOK)
 	}
 
@@ -465,7 +465,7 @@ func TestWaypointGraph3DAndEdgeOrderDeterminism(t *testing.T) {
 
 	p1, c1, ok1 := gs.Find(g1, s1, e1)
 	p2, c2, ok2 := gs.Find(g2, s2, e2)
-	if !ok1 || !ok2 || math.Abs(c1-8) > 1e-9 || c1 != c2 || !slices.Equal(p1, p2) {
+	if !ok1 || !ok2 || !(math.Abs(c1-8) <= 1e-9) || c1 != c2 || !slices.Equal(p1, p2) {
 		t.Fatalf("3D waypoint mismatch: (%v,%v,%v) vs (%v,%v,%v)", p1, c1, ok1, p2, c2, ok2)
 	}
 	if !slices.Equal(p1, []int{0, 1, 3}) {
@@ -551,7 +551,7 @@ func TestGraphSearchCustom3DGridAndEdgeCases(t *testing.T) {
 	start := cell3D{0, 0, 0}
 	goal := cell3D{4, 4, 4}
 	path, cost, ok := gs.Find(g, start, goal)
-	if !ok || math.Abs(cost-12) > 1e-9 || len(path) != 13 {
+	if !ok || !(math.Abs(cost-12) <= 1e-9) || len(path) != 13 {
 		t.Fatalf("3D A* = (%d nodes, %v, %v), want (13, 12, true)", len(path), cost, ok)
 	}
 
@@ -923,7 +923,7 @@ func TestGraphRangeZeroCostEdgeOrderingAndPaths(t *testing.T) {
 				t.Fatalf("trial %d: len=%d, want %d", trial, len(nodes), len(ref))
 			}
 			for _, rn := range nodes {
-				if wc, ok := ref[rn.Node]; !ok || math.Abs(rn.Cost-wc) > 1e-9 {
+				if wc, ok := ref[rn.Node]; !ok || !(math.Abs(rn.Cost-wc) <= 1e-9) {
 					t.Fatalf("trial %d: cell %v cost=%v, want %v (ok=%v)", trial, rn.Node, rn.Cost, wc, ok)
 				}
 				path, ok := got.Path(rn.Node)
@@ -934,7 +934,7 @@ func TestGraphRangeZeroCostEdgeOrderingAndPaths(t *testing.T) {
 				for k := 1; k < len(path); k++ {
 					sum += hg.StepCost(path[k-1], path[k])
 				}
-				if math.Abs(sum-rn.Cost) > 1e-9 {
+				if !(math.Abs(sum-rn.Cost) <= 1e-9) {
 					t.Fatalf("trial %d: path cost sum=%v, want %v (path %v)", trial, sum, rn.Cost, path)
 				}
 			}

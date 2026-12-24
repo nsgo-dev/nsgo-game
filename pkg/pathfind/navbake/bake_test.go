@@ -76,7 +76,7 @@ func checkPathClearance(t *testing.T, src navbake.Source, path []core.Point, r f
 	for i := 0; i+1 < len(path); i++ {
 		s := segment{vec(path[i]), vec(path[i+1])}
 		for _, e := range edges(src) {
-			if d := segDist(s, e); d < r-clearanceTol {
+			if d := segDist(s, e); !(d >= r-clearanceTol) {
 				t.Fatalf("path %v: leg %d comes %.4f from edge %v, want at least %v", path, i, d, e, r)
 			}
 		}
@@ -92,11 +92,11 @@ func checkMesh(t *testing.T, src navbake.Source, m *navbake.Mesh) {
 	for i, p := range m.Polygons {
 		for k := range p {
 			a, b, c := vec(p[k]), vec(p[(k+1)%len(p)]), vec(p[(k+2)%len(p)])
-			if cross(a, b, c) <= 0 {
+			if !(cross(a, b, c) > 0) {
 				t.Fatalf("polygon %d %v turns clockwise or straight at vertex %d", i, p, (k+1)%len(p))
 			}
 			for _, e := range edges(src) {
-				if d := pointSegDist(a, e.a, e.b); d < float64(m.Radius)-clearanceTol {
+				if d := pointSegDist(a, e.a, e.b); !(d >= float64(m.Radius)-clearanceTol) {
 					t.Fatalf("polygon %d vertex %v is %.4f from edge %v, want at least %v", i, a, d, e, m.Radius)
 				}
 			}
@@ -125,7 +125,7 @@ func TestBakeOpenRoom(t *testing.T) {
 	}
 	for _, v := range m.Polygons[0] {
 		x, y := float64(v.X), float64(v.Y)
-		if math.Min(math.Abs(x-5), math.Abs(x-95)) > 0.01 || math.Min(math.Abs(y-5), math.Abs(y-55)) > 0.01 {
+		if !(math.Min(math.Abs(x-5), math.Abs(x-95)) <= 0.01) || !(math.Min(math.Abs(y-5), math.Abs(y-55)) <= 0.01) {
 			t.Fatalf("radius 5: vertex %v, want the room inset by 5", v)
 		}
 	}
@@ -168,7 +168,7 @@ func TestBakeReferencePath(t *testing.T) {
 	want := 2*(tangent+arc) + 20
 	got := pathLength(path)
 	// The rounded corners are polygons that hold the circle, so the path is a little longer than the true one, never shorter.
-	if got < want-clearanceTol || got > want+0.25 {
+	if !(got >= want-clearanceTol) || !(got <= want+0.25) {
 		t.Fatalf("path %v has length %.4f, want %.4f (+0.25)", path, got, want)
 	}
 }
@@ -303,7 +303,7 @@ func TestBakeAllMatchesBake(t *testing.T) {
 		checkMesh(t, src, all[i])
 	}
 	// A larger agent fits through less.
-	if area(all[2]) >= area(all[0]) {
+	if !(area(all[2]) < area(all[0])) {
 		t.Fatalf("large agent's area %v is not below the small one's %v", area(all[2]), area(all[0]))
 	}
 }

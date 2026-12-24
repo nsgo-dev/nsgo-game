@@ -1266,7 +1266,7 @@ func TestBackdropOverlayMaterialDefaultBlurAnonFastPathAndShrinkToggle(t *testin
 		anonBuf[0].Effect.BlurRadius = 8 + float32(int(anonBuf[0].Effect.BlurRadius)%5+1)
 		overlay.Sync(anonBuf)
 	})
-	if anonAnimAllocs > namedAllocs {
+	if !(anonAnimAllocs <= namedAllocs) {
 		t.Fatalf("animating anonymous BackdropRegion allocated %.1f allocs/run, want <= named fast path (%.1f)", anonAnimAllocs, namedAllocs)
 	}
 }

@@ -231,7 +231,7 @@ func TestTouchControlsDrawSkinRegions(t *testing.T) {
 	if got := drawnRegions(t, &pressed); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("pressed regions:\n got %v\nwant %v", got, want)
 	}
-	if k := tc.Stick("look").KnobPosition(); k.Y >= lookCenter.Y {
+	if k := tc.Stick("look").KnobPosition(); !(k.Y < lookCenter.Y) {
 		t.Fatalf("knob at %v did not move up", k)
 	}
 	if !pressed.Nodes[2].Selected {
@@ -406,7 +406,7 @@ func TestTouchControlsSkinFlippedRegion(t *testing.T) {
 			x0, x1 := m.sx*op.X+m.tx, m.sx*(op.X+op.W)+m.tx
 			y0, y1 := m.sy*op.Y+m.ty, m.sy*(op.Y+op.H)+m.ty
 			got = append(got, bounds(core.Points(min(x0, x1)), core.Points(min(y0, y1)), core.Points(max(x0, x1)-min(x0, x1)), core.Points(max(y0, y1)-min(y0, y1))))
-			if m.sx >= 0 || m.sy <= 0 {
+			if !(m.sx < 0) || !(m.sy > 0) {
 				t.Fatalf("image drawn with scale (%v, %v), want mirrored left to right only", m.sx, m.sy)
 			}
 		case core.DrawArc, core.DrawRect, core.DrawRoundRect, core.DrawFill, core.DrawStroke:

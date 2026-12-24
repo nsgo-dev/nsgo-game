@@ -248,7 +248,7 @@ func TestMapCliffLevelsRouteThroughRampAndMatchAStar(t *testing.T) {
 
 	// Verify a unit at (4, 0) cannot step directly east into (5, 0) (different cliff level, no ramp);
 	// its flow direction must point south toward the ramp at (5, 3).
-	if d := ff.Direction(4, 0); d.Y <= 0 {
+	if d := ff.Direction(4, 0); !(d.Y > 0) {
 		t.Fatalf("direction at (4,0) = %v, want south toward ramp", d)
 	}
 
@@ -430,7 +430,7 @@ func TestMapSampleDoesNotPullAcrossCliffSeam(t *testing.T) {
 	if !ff.Build(m.Grid(), goal) {
 		t.Fatal("FlowField.Build failed")
 	}
-	if dir, ok := ff.Sample(probe); !ok || dir.X > 1e-6 || dir.Y <= 0 {
+	if dir, ok := ff.Sample(probe); !ok || !(dir.X <= 1e-6) || !(dir.Y > 0) {
 		t.Fatalf("FlowField.Sample beside cliff seam = (%v, %v), want dir.X <= 0 and dir.Y > 0", dir, ok)
 	}
 
@@ -439,7 +439,7 @@ func TestMapSampleDoesNotPullAcrossCliffSeam(t *testing.T) {
 	if !sf.BuildSectors(m.Grid(), 5, sectors, goal) {
 		t.Fatal("SectorFlowField.BuildSectors failed")
 	}
-	if dir, ok := sf.Sample(probe); !ok || dir.X > 1e-6 || dir.Y <= 0 {
+	if dir, ok := sf.Sample(probe); !ok || !(dir.X <= 1e-6) || !(dir.Y > 0) {
 		t.Fatalf("SectorFlowField.Sample beside cliff seam = (%v, %v), want dir.X <= 0 and dir.Y > 0", dir, ok)
 	}
 }

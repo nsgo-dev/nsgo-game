@@ -65,7 +65,7 @@ func TestSystemKeyboardReplacesOnScreenKeyboardOnSteamDeck(t *testing.T) {
 	if len(kb.requests) != 1 || kb.requests[0] != want {
 		t.Fatalf("requests = %+v, want %+v", kb.requests, want)
 	}
-	if kb.requests[0].Bounds.Size.Width <= 0 || kb.requests[0].Bounds.Size.Height != 40 {
+	if !(kb.requests[0].Bounds.Size.Width > 0) || kb.requests[0].Bounds.Size.Height != 40 {
 		t.Fatalf("Bounds = %+v, want positive width and height 40", kb.requests[0].Bounds)
 	}
 

@@ -93,7 +93,7 @@ func TestAFiveHertzFullFrameFlashFails(t *testing.T) {
 	if w.Kind != KindFlash || w.FirstFrame != 0 || w.Start != 0 || w.Flashes != 5 || w.Area != 1 {
 		t.Errorf("first window %+v", w)
 	}
-	if w.End <= w.Start+1-1e-3 || w.LastFrame <= w.FirstFrame {
+	if !(w.End > w.Start+1-1e-3) || w.LastFrame <= w.FirstFrame {
 		t.Errorf("window %+v ends before a second has passed", w)
 	}
 	if got := w.String(); got != "flash (frames 0-59): 5 flashes in one second across 100% of the frame" {
@@ -143,10 +143,10 @@ func TestTheAreaOfAFlashDecides(t *testing.T) {
 	if !r.OK() {
 		t.Errorf("a 5 Hz flash over 10%% of the frame failed: %+v", r.Windows)
 	}
-	if math.Abs(r.Flash.MaxArea-6.0/64) > 1e-9 {
+	if !(math.Abs(r.Flash.MaxArea-6.0/64) <= 1e-9) {
 		t.Errorf("max area %g, want %g", r.Flash.MaxArea, 6.0/64)
 	}
-	if r := analyse(t, strobe(5, 2, black, white, forty), Options{}); r.OK() || math.Abs(r.Windows[0].Area-26.0/64) > 1e-9 {
+	if r := analyse(t, strobe(5, 2, black, white, forty), Options{}); r.OK() || !(math.Abs(r.Windows[0].Area-26.0/64) <= 1e-9) {
 		t.Errorf("a 5 Hz flash over 40%% of the frame: %+v", r.Windows)
 	}
 	// a larger area limit lets it pass
@@ -158,7 +158,7 @@ func TestTheAreaOfAFlashDecides(t *testing.T) {
 	if r.OK() || r.Viewing != ViewingDesktop {
 		t.Errorf("a tenth of the frame passed the desktop field: %+v", r)
 	}
-	if want := 6.0 / 21; math.Abs(r.Flash.MaxArea-want) > 1e-9 {
+	if want := 6.0 / 21; !(math.Abs(r.Flash.MaxArea-want) <= 1e-9) {
 		t.Errorf("desktop area %g, want %g of a 21x12 field", r.Flash.MaxArea, want)
 	}
 	if !strings.HasSuffix(r.Windows[0].String(), "of a 10-degree field") {
@@ -275,17 +275,17 @@ func TestRedDefinitionsDiffer(t *testing.T) {
 
 func TestStateOfFollowsTheDefinitions(t *testing.T) {
 	w := stateOf(65535, 65535, 65535)
-	if math.Abs(w.lum-1) > 1e-9 || w.redSat || math.Abs(w.u-d65[0]) > 1e-3 || math.Abs(w.v-d65[1]) > 1e-3 {
+	if !(math.Abs(w.lum-1) <= 1e-9) || w.redSat || !(math.Abs(w.u-d65[0]) <= 1e-3) || !(math.Abs(w.v-d65[1]) <= 1e-3) {
 		t.Errorf("white: %+v", w)
 	}
 	r := stateOf(65535, 0, 0)
-	if !r.redSat || math.Abs(r.lum-0.2126) > 1e-9 || math.Abs(r.u-0.4507) > 1e-3 || math.Abs(r.v-0.5229) > 1e-3 || r.excess != 1 {
+	if !r.redSat || !(math.Abs(r.lum-0.2126) <= 1e-9) || !(math.Abs(r.u-0.4507) <= 1e-3) || !(math.Abs(r.v-0.5229) <= 1e-3) || r.excess != 1 {
 		t.Errorf("red: %+v", r)
 	}
 	if b := stateOf(0, 0, 0); b.redSat || b.u != d65[0] || b.v != d65[1] {
 		t.Errorf("black: %+v", b)
 	}
-	if math.Abs(srgbLUT[128]-0.2158605) > 1e-6 {
+	if !(math.Abs(srgbLUT[128]-0.2158605) <= 1e-6) {
 		t.Errorf("sRGB 128 linearizes to %g", srgbLUT[128])
 	}
 }
@@ -308,7 +308,7 @@ func TestEveryFailingWindowIsReported(t *testing.T) {
 	if runs[0].FirstFrame != 0 || runs[0].LastFrame < 59 || runs[0].LastFrame >= 120 {
 		t.Errorf("first run %+v", runs[0])
 	}
-	if runs[1].FirstFrame <= runs[0].LastFrame || runs[1].FirstFrame >= 150 || runs[1].LastFrame != 179 || math.Abs(runs[1].End-6) > 1e-9 {
+	if runs[1].FirstFrame <= runs[0].LastFrame || runs[1].FirstFrame >= 150 || runs[1].LastFrame != 179 || !(math.Abs(runs[1].End-6) <= 1e-9) {
 		t.Errorf("second run %+v", runs[1])
 	}
 }
@@ -361,7 +361,7 @@ func TestLoopingCountsAcrossTheSeam(t *testing.T) {
 		t.Fatalf("looped: %+v", r)
 	}
 	// the windows starting at either frame fail; the second's ends at frame 0 five plays on
-	if w := r.Windows[0]; w.FirstFrame != 0 || w.Start != 0 || w.LastFrame != 0 || math.Abs(w.End-1.1) > 1e-9 {
+	if w := r.Windows[0]; w.FirstFrame != 0 || w.Start != 0 || w.LastFrame != 0 || !(math.Abs(w.End-1.1) <= 1e-9) {
 		t.Errorf("looped window %+v, want frame 0 at 0 s to frame 0 at 1.1 s", w)
 	}
 }
@@ -449,7 +449,7 @@ func TestFrameStats(t *testing.T) {
 	if st := r.FrameStats[0]; !st.FlashFail || st.FlashArea != 0.5 || st.Color != [3]uint8{0, 0, 0} || st.Luminance != 0 {
 		t.Errorf("frame 0: %+v", st)
 	}
-	if st := r.FrameStats[3]; math.Abs(st.Luminance-0.5) > 1e-4 || st.Color[0] != linearToSRGB8(0.5) {
+	if st := r.FrameStats[3]; !(math.Abs(st.Luminance-0.5) <= 1e-4) || st.Color[0] != linearToSRGB8(0.5) {
 		t.Errorf("frame 3: %+v", st)
 	}
 	if r := analyse(t, strobe(5, 1, black, white, full), Options{}); r.FrameStats != nil {

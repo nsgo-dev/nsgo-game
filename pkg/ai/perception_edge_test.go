@@ -100,7 +100,7 @@ func TestPerceptionNonFiniteInputs(t *testing.T) {
 			if g.Sees(10) != c.ahead || g.Sees(11) != c.behind || heard != c.heard {
 				t.Fatalf("ahead %v behind %v heard %v, want %v %v %v", g.Sees(10), g.Sees(11), heard, c.ahead, c.behind, c.heard)
 			}
-			if c.strength >= 0 && math.Abs(float64(m.Strength-c.strength)) > 1e-6 {
+			if !(c.strength < 0) && !(math.Abs(float64(m.Strength-c.strength)) <= 1e-6) {
 				t.Fatalf("heard strength = %v, want %v", m.Strength, c.strength)
 			}
 			if want := btoi(c.ahead) + btoi(c.behind) + btoi(c.heard); len(g.Events()) != want {

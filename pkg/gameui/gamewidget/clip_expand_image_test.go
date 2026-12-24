@@ -311,20 +311,20 @@ func TestViewportScaleExpandMatchesScreenModeExpand(t *testing.T) {
 			pl := svp.Layout(winSize)
 
 			gotVB := gvp.VirtualBounds()
-			if math.Abs(float64(gotVB.Size.Width-pl.VirtualSize.Width)) > 1e-3 || math.Abs(float64(gotVB.Size.Height-pl.VirtualSize.Height)) > 1e-3 {
+			if !(math.Abs(float64(gotVB.Size.Width-pl.VirtualSize.Width)) <= 1e-3) || !(math.Abs(float64(gotVB.Size.Height-pl.VirtualSize.Height)) <= 1e-3) {
 				t.Fatalf("VirtualBounds = (%v, %v), want (%v, %v)", gotVB.Size.Width, gotVB.Size.Height, pl.VirtualSize.Width, pl.VirtualSize.Height)
 			}
 
 			sx, sy := gvp.ScaleXY()
-			if math.Abs(float64(sx-pl.ScaleX)) > 1e-4 || math.Abs(float64(sy-pl.ScaleY)) > 1e-4 {
+			if !(math.Abs(float64(sx-pl.ScaleX)) <= 1e-4) || !(math.Abs(float64(sy-pl.ScaleY)) <= 1e-4) {
 				t.Fatalf("ScaleXY = (%v, %v), want (%v, %v)", sx, sy, pl.ScaleX, pl.ScaleY)
 			}
 
 			rect := gvp.Rect()
-			if math.Abs(float64(rect.Origin.X-pl.Rect.Origin.X)) > 1e-3 ||
-				math.Abs(float64(rect.Origin.Y-pl.Rect.Origin.Y)) > 1e-3 ||
-				math.Abs(float64(rect.Size.Width-pl.Rect.Size.Width)) > 1e-3 ||
-				math.Abs(float64(rect.Size.Height-pl.Rect.Size.Height)) > 1e-3 {
+			if !(math.Abs(float64(rect.Origin.X-pl.Rect.Origin.X)) <= 1e-3) ||
+				!(math.Abs(float64(rect.Origin.Y-pl.Rect.Origin.Y)) <= 1e-3) ||
+				!(math.Abs(float64(rect.Size.Width-pl.Rect.Size.Width)) <= 1e-3) ||
+				!(math.Abs(float64(rect.Size.Height-pl.Rect.Size.Height)) <= 1e-3) {
 				t.Fatalf("Rect = %+v, want %+v", rect, pl.Rect)
 			}
 			if bars := gvp.LetterboxBars(); len(bars) != 0 {
@@ -338,12 +338,12 @@ func TestViewportScaleExpandMatchesScreenModeExpand(t *testing.T) {
 			if inside != wantInside || !inside {
 				t.Fatalf("WindowToVirtual inside=%v, want %v", inside, wantInside)
 			}
-			if math.Abs(float64(gotVirt.X-wantVirt.X)) > 1e-2 || math.Abs(float64(gotVirt.Y-wantVirt.Y)) > 1e-2 {
+			if !(math.Abs(float64(gotVirt.X-wantVirt.X)) <= 1e-2) || !(math.Abs(float64(gotVirt.Y-wantVirt.Y)) <= 1e-2) {
 				t.Fatalf("WindowToVirtual = (%v, %v), want (%v, %v)", gotVirt.X, gotVirt.Y, wantVirt.X, wantVirt.Y)
 			}
 			backWin := gvp.VirtualToWindow(gotVirt)
 			wantBack := svp.GameToView(winSize, wantVirt)
-			if math.Abs(float64(backWin.X-wantBack.X)) > 1e-2 || math.Abs(float64(backWin.Y-wantBack.Y)) > 1e-2 {
+			if !(math.Abs(float64(backWin.X-wantBack.X)) <= 1e-2) || !(math.Abs(float64(backWin.Y-wantBack.Y)) <= 1e-2) {
 				t.Fatalf("VirtualToWindow = %+v, want %+v", backWin, wantBack)
 			}
 		})
@@ -370,7 +370,7 @@ func TestViewportScaleExpandMatchesScreenModeExpand(t *testing.T) {
 	root.Layout(host)
 
 	btnCenterVirt := boundsCenter(btn.Bounds())
-	if float32(btnCenterVirt.X) <= 1280 {
+	if !(float32(btnCenterVirt.X) > 1280) {
 		t.Fatalf("expected button in expanded virtual space > 1280, got %+v", btn.Bounds())
 	}
 	winPt := vp.VirtualToWindow(btnCenterVirt)

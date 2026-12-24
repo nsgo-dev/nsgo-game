@@ -439,7 +439,7 @@ func TestSteadyStateDoesNotAllocate(t *testing.T) {
 		d.Ops = d.Ops[:0]
 		f.Draw(d)
 	})
-	if draw > 3*float64(len(d.Ops)) {
+	if !(draw <= 3*float64(len(d.Ops))) {
 		t.Fatalf("drawing %d bullets allocated %v times for %d ops", f.Len(), draw, len(d.Ops))
 	}
 }

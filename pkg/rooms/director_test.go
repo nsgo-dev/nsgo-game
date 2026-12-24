@@ -34,8 +34,8 @@ func requireInside(t *testing.T, cam *tilemap.Camera, r *rooms.Room) {
 	t.Helper()
 	v := cam.VisibleBounds()
 	const eps = 1e-3
-	if float64(v.Origin.X) < float64(r.X)-eps || float64(v.Origin.Y) < float64(r.Y)-eps ||
-		float64(v.Origin.X+v.Size.Width) > float64(r.X+r.Width)+eps || float64(v.Origin.Y+v.Size.Height) > float64(r.Y+r.Height)+eps {
+	if !(float64(v.Origin.X) >= float64(r.X)-eps) || !(float64(v.Origin.Y) >= float64(r.Y)-eps) ||
+		!(float64(v.Origin.X+v.Size.Width) <= float64(r.X+r.Width)+eps) || !(float64(v.Origin.Y+v.Size.Height) <= float64(r.Y+r.Height)+eps) {
 		t.Fatalf("view %+v is not inside room %q %+v", v, r.ID, r.Bounds())
 	}
 }
@@ -100,7 +100,7 @@ func TestSlideClampsToNewRoomAndPansIntoIt(t *testing.T) {
 			t.Fatalf("step %d reported a second entry", i)
 		}
 		want := 150 + 100*float32(i)/10
-		if math.Abs(float64(cam.X-want)) > 1e-3 || cam.X <= prev {
+		if !(math.Abs(float64(cam.X-want)) <= 1e-3) || !(cam.X > prev) {
 			t.Fatalf("step %d: camera X = %v, want %v", i, cam.X, want)
 		}
 		prev = cam.X
@@ -152,7 +152,7 @@ func TestFadeCoversCutsAndUncovers(t *testing.T) {
 	requireBounds(t, cam, d.Room())
 	wantAlpha := []float32{0.2, 0.4, 0.6, 0.8, 1, 0.8, 0.6, 0.4, 0.2, 0}
 	for i := range wantAlpha {
-		if math.Abs(float64(alphas[i]-wantAlpha[i])) > 1e-6 {
+		if !(math.Abs(float64(alphas[i]-wantAlpha[i])) <= 1e-6) {
 			t.Fatalf("alpha at step %d = %v, want %v (all %v)", i+1, alphas[i], wantAlpha[i], alphas)
 		}
 	}
@@ -176,14 +176,14 @@ func TestInterruptedFadeKeepsItsCover(t *testing.T) {
 	for range 6 {
 		d.Update(pt(400, 50), step)
 	}
-	if got := d.FadeAlpha(); math.Abs(float64(got-0.6)) > 1e-6 || d.Room().ID != "b" {
+	if got := d.FadeAlpha(); !(math.Abs(float64(got-0.6)) <= 1e-6) || d.Room().ID != "b" {
 		t.Fatalf("alpha = %v in %v, want 0.6 in b", got, d.Room())
 	}
 	// Going back to room a mid-uncover covers again from the same opacity.
 	if !d.Update(pt(100, 50), 0) {
 		t.Fatal("going back did not report an entry")
 	}
-	if got := d.FadeAlpha(); math.Abs(float64(got-0.6)) > 1e-6 {
+	if got := d.FadeAlpha(); !(math.Abs(float64(got-0.6)) <= 1e-6) {
 		t.Fatalf("alpha after re-entry = %v, want 0.6", got)
 	}
 	steps := 0
@@ -210,7 +210,7 @@ func fadeThenOther(fade, back rooms.Transition) (*rooms.Director, *tilemap.Camer
 
 func requireAlpha(t *testing.T, d *rooms.Director, want float64, what string) {
 	t.Helper()
-	if got := d.FadeAlpha(); math.Abs(float64(got)-want) > 1e-4 {
+	if got := d.FadeAlpha(); !(math.Abs(float64(got)-want) <= 1e-4) {
 		t.Fatalf("%s: alpha = %v, want %v", what, got, want)
 	}
 }
@@ -276,7 +276,7 @@ func TestFadeCoverKeepsItsColorWhileClearing(t *testing.T) {
 			fills++
 		}
 	}
-	if math.Abs(float64(alpha-0.8)) > 1e-4 || color != core.RGB(0x102030) || fills != 1 {
+	if !(math.Abs(float64(alpha-0.8)) <= 1e-4) || color != core.RGB(0x102030) || fills != 1 {
 		t.Fatalf("cover ops: alpha %v, color %v, fills %d", alpha, color, fills)
 	}
 }
@@ -291,7 +291,7 @@ func TestFadeInterruptedByFadeWithOtherEasingKeepsOpacity(t *testing.T) {
 		d.Update(pt(400, 50), step)
 	}
 	before := float64(d.FadeAlpha())
-	if before <= 0 || before >= 1 {
+	if !(before > 0) || !(before < 1) {
 		t.Fatalf("easeIn alpha = %v", before)
 	}
 	d.Update(pt(100, 50), 0)
@@ -299,7 +299,7 @@ func TestFadeInterruptedByFadeWithOtherEasingKeepsOpacity(t *testing.T) {
 	last := before
 	for d.Transitioning() && d.Progress() < 0.5 {
 		d.Update(pt(100, 50), step)
-		if a := float64(d.FadeAlpha()); a < last {
+		if a := float64(d.FadeAlpha()); !(a >= last) {
 			t.Fatalf("cover fell from %v to %v while covering", last, a)
 		} else {
 			last = a
@@ -435,7 +435,7 @@ func TestDrawFadePaintsTheCover(t *testing.T) {
 			fills++
 		}
 	}
-	if math.Abs(float64(alpha-0.6)) > 1e-6 || color != core.RGB(0x336699) || fills != 1 {
+	if !(math.Abs(float64(alpha-0.6)) <= 1e-6) || color != core.RGB(0x336699) || fills != 1 {
 		t.Fatalf("fade ops: alpha %v, color %v, fills %d (%+v)", alpha, color, fills, ops)
 	}
 

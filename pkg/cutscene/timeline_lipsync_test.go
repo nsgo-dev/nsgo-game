@@ -127,16 +127,16 @@ tracks:
 	// Deterministic Seek tests: silence (250ms), vowel aa (750ms), sibilant SS (1250ms), post-clip silence (1800ms).
 	player.Seek(250 * time.Millisecond)
 	wSil := head.MorphWeights()
-	if math.Abs(float64(wSil[0]-0.4)) > 1e-5 {
+	if !(math.Abs(float64(wSil[0]-0.4)) <= 1e-5) {
 		t.Fatalf("blink weight mutated on Seek(250ms): %v", wSil[0])
 	}
-	if wSil[1] < 0.9 || wSil[2] > 0.05 || wSil[3] > 0.05 || wSil[4] > 0.05 {
+	if !(wSil[1] >= 0.9) || !(wSil[2] <= 0.05) || !(wSil[3] <= 0.05) || !(wSil[4] <= 0.05) {
 		t.Fatalf("Seek(250ms) silence morphs = %v, want viseme_sil~1 and aa/SS/jawOpen~0", wSil)
 	}
 
 	player.Seek(750 * time.Millisecond)
 	wAA1 := head.MorphWeights()
-	if wAA1[2] < 0.45 || wAA1[4] < 0.45 {
+	if !(wAA1[2] >= 0.45) || !(wAA1[4] >= 0.45) {
 		t.Fatalf("Seek(750ms) vowel morphs = %v, want viseme_aa & jawOpen >= 0.45", wAA1)
 	}
 	if lastTarget != "head" || lastViseme.Dominant != sound.VisemeAA {
@@ -145,7 +145,7 @@ tracks:
 
 	player.Seek(1250 * time.Millisecond)
 	wSS := head.MorphWeights()
-	if wSS[3] < 0.45 || wSS[3] <= wSS[2] {
+	if !(wSS[3] >= 0.45) || !(wSS[3] > wSS[2]) {
 		t.Fatalf("Seek(1250ms) sibilant morphs = %v, want viseme_SS dominant >= 0.45", wSS)
 	}
 	if lastViseme.Dominant != sound.VisemeSS {
@@ -164,14 +164,14 @@ tracks:
 	// Post-clip timestamp returns cleanly to silence.
 	player.Seek(1800 * time.Millisecond)
 	wEnd := head.MorphWeights()
-	if wEnd[1] < 0.9 || wEnd[2] > 0.05 || wEnd[3] > 0.05 || wEnd[4] > 0.05 {
+	if !(wEnd[1] >= 0.9) || !(wEnd[2] <= 0.05) || !(wEnd[3] <= 0.05) || !(wEnd[4] <= 0.05) {
 		t.Fatalf("Seek(1800ms) post-clip morphs = %v, want silence", wEnd)
 	}
 
 	// Reset restores initial morph weights.
 	player.Reset()
 	wReset := head.MorphWeights()
-	if math.Abs(float64(wReset[0]-0.4)) > 1e-5 || wReset[1] != 0 || wReset[2] != 0 || wReset[3] != 0 || wReset[4] != 0 {
+	if !(math.Abs(float64(wReset[0]-0.4)) <= 1e-5) || wReset[1] != 0 || wReset[2] != 0 || wReset[3] != 0 || wReset[4] != 0 {
 		t.Fatalf("Reset morphs = %v, want [0.4 0 0 0 0]", wReset)
 	}
 
@@ -182,14 +182,14 @@ tracks:
 		player.Update(step)
 	}
 	wPlayAA := head.MorphWeights()
-	if wPlayAA[2] < 0.4 || wPlayAA[4] < 0.4 {
+	if !(wPlayAA[2] >= 0.4) || !(wPlayAA[4] >= 0.4) {
 		t.Fatalf("Update playback at 750ms morphs = %v, want viseme_aa & jawOpen >= 0.4", wPlayAA)
 	}
 	for range 30 { // +500ms => 1250ms
 		player.Update(step)
 	}
 	wPlaySS := head.MorphWeights()
-	if wPlaySS[3] < 0.4 || wPlaySS[3] <= wPlaySS[2] {
+	if !(wPlaySS[3] >= 0.4) || !(wPlaySS[3] > wPlaySS[2]) {
 		t.Fatalf("Update playback at 1250ms morphs = %v, want viseme_SS dominant >= 0.4", wPlaySS)
 	}
 }
@@ -236,7 +236,7 @@ tracks:
 	player.Play()
 	player.Update(16 * time.Millisecond)
 	w := head.MorphWeights()
-	if w[2] < 0.45 || w[4] < 0.45 {
+	if !(w[2] >= 0.45) || !(w[4] >= 0.45) {
 		t.Fatalf("live VoiceAnalyzer cutscene morphs = %v, want viseme_aa & jawOpen >= 0.45", w)
 	}
 }
@@ -280,11 +280,11 @@ tracks:
 	}
 	player.Play()
 	player.Update(250 * time.Millisecond)
-	if w := head.MorphWeights(); w[2] < 0.45 {
+	if w := head.MorphWeights(); !(w[2] >= 0.45) {
 		t.Fatalf("mid-vowel morphs = %v, want viseme_aa >= 0.45", w)
 	}
 	player.Stop()
-	if w := head.MorphWeights(); math.Abs(float64(w[0]-0.4)) > 1e-5 || w[2] != 0 || w[4] != 0 {
+	if w := head.MorphWeights(); !(math.Abs(float64(w[0]-0.4)) <= 1e-5) || w[2] != 0 || w[4] != 0 {
 		t.Fatalf("after Stop() morphs = %v, want baseline [0.4 0 0 0 0]", w)
 	}
 	if lastVis.Dominant != sound.VisemeSil || lastVis.JawOpen != 0 {
@@ -298,7 +298,7 @@ tracks:
 	if !player.Skip() {
 		t.Fatal("Skip() returned false")
 	}
-	if w := head.MorphWeights(); math.Abs(float64(w[0]-0.4)) > 1e-5 || w[2] != 0 || w[4] != 0 {
+	if w := head.MorphWeights(); !(math.Abs(float64(w[0]-0.4)) <= 1e-5) || w[2] != 0 || w[4] != 0 {
 		t.Fatalf("after Skip() morphs = %v, want baseline [0.4 0 0 0 0]", w)
 	}
 	if lastVis.Dominant != sound.VisemeSil || lastVis.JawOpen != 0 {
@@ -313,7 +313,7 @@ tracks:
 	if !player.Done() {
 		t.Fatal("expected player to be Done at Length")
 	}
-	if w := head.MorphWeights(); math.Abs(float64(w[0]-0.4)) > 1e-5 || w[2] != 0 || w[4] != 0 {
+	if w := head.MorphWeights(); !(math.Abs(float64(w[0]-0.4)) <= 1e-5) || w[2] != 0 || w[4] != 0 {
 		t.Fatalf("after Finished morphs = %v, want baseline [0.4 0 0 0 0]", w)
 	}
 	if lastVis.Dominant != sound.VisemeSil || lastVis.JawOpen != 0 {

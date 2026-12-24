@@ -29,13 +29,13 @@ func TestDayNightSampleAndApply2D(t *testing.T) {
 
 	_, _, _, noonAlpha := noon.Ambient.Components()
 	_, _, _, nightAlpha := midnight.Ambient.Components()
-	if noonAlpha >= 0.05 {
+	if !(noonAlpha < 0.05) {
 		t.Fatalf("noon ambient alpha = %v, want ~0 (bright daylight)", noonAlpha)
 	}
-	if nightAlpha <= 0.5 {
+	if !(nightAlpha > 0.5) {
 		t.Fatalf("midnight ambient alpha = %v, want > 0.5 (dark night overlay)", nightAlpha)
 	}
-	if noon.Intensity <= midnight.Intensity {
+	if !(noon.Intensity > midnight.Intensity) {
 		t.Fatalf("noon intensity (%v) should exceed midnight intensity (%v)", noon.Intensity, midnight.Intensity)
 	}
 
@@ -48,7 +48,7 @@ func TestDayNightSampleAndApply2D(t *testing.T) {
 		if scene2d.Ambient != s.Ambient {
 			t.Fatalf("hour %v: Apply2D set ambient %v, want %v", h, scene2d.Ambient, s.Ambient)
 		}
-		if math.Abs(float64(s.SunDirection.Len())-1.0) > 1e-4 {
+		if !(math.Abs(float64(s.SunDirection.Len())-1.0) <= 1e-4) {
 			t.Fatalf("hour %v: non-unit sun direction %+v", h, s.SunDirection)
 		}
 	}
@@ -56,7 +56,7 @@ func TestDayNightSampleAndApply2D(t *testing.T) {
 	// NaN, Inf, and tiny negative wrap-around inputs must produce Hour in [0, 24).
 	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -1e-17, -math.SmallestNonzeroFloat64, -24.0} {
 		s := dn.Sample(bad)
-		if s.Hour < 0 || s.Hour >= 24 || math.Signbit(s.Hour) {
+		if !(s.Hour >= 0) || !(s.Hour < 24) || math.Signbit(s.Hour) {
 			t.Fatalf("Sample(%v).Hour = %v (signbit=%v), want in [0, 24) without -0", bad, s.Hour, math.Signbit(s.Hour))
 		}
 	}
@@ -70,7 +70,7 @@ func TestDayNightSampleAndApply2D(t *testing.T) {
 	sNoon := dn.SampleClock(clk)
 	clk.Step(30 * time.Second) // 30 minutes -> 12:30
 	s1230 := dn.SampleClock(clk)
-	if s1230.Hour <= sNoon.Hour {
+	if !(s1230.Hour > sNoon.Hour) {
 		t.Fatalf("SampleClock did not advance: noon=%v, 12:30=%v", sNoon.Hour, s1230.Hour)
 	}
 
@@ -82,7 +82,7 @@ func TestDayNightSampleAndApply2D(t *testing.T) {
 		t.Fatal(err)
 	}
 	clk20.SkipTo(10)
-	if got := dn.SampleClock(clk20).Hour; math.Abs(got-12) > 1e-9 {
+	if got := dn.SampleClock(clk20).Hour; !(math.Abs(got-12) <= 1e-9) {
 		t.Fatalf("20-hour clock at 10:00 sampled gradient hour %v, want 12", got)
 	}
 
@@ -183,7 +183,7 @@ func TestDayNightRenderedTintBeforeAfter(t *testing.T) {
 	// Verify sunset warms the sky pixel relative to noon (higher R/B ratio).
 	noonSky := noonImg.RGBAAt(16, 16)
 	sunsetSky := sunsetImg.RGBAAt(16, 16)
-	if float64(sunsetSky.R)/float64(max(1, sunsetSky.B)) <= float64(noonSky.R)/float64(max(1, noonSky.B)) {
+	if !(float64(sunsetSky.R)/float64(max(1, sunsetSky.B)) > float64(noonSky.R)/float64(max(1, noonSky.B))) {
 		t.Fatalf("expected sunset sky %+v to be warmer than noon sky %+v", sunsetSky, noonSky)
 	}
 
@@ -259,7 +259,7 @@ func TestDayNightEnvironmentTracks(t *testing.T) {
 	}
 	for step := 0; step < 96; step++ {
 		s := dn.Sample(float64(step) * 0.25)
-		if math.Abs(float64(s.MoonDirection.Len())-1) > 1e-4 {
+		if !(math.Abs(float64(s.MoonDirection.Len())-1) <= 1e-4) {
 			t.Fatalf("hour %v: non-unit moon direction %+v", s.Hour, s.MoonDirection)
 		}
 	}

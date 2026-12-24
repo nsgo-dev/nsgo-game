@@ -168,17 +168,17 @@ func TestTimelineGLTFClipAppliesAnimationPointersWithoutMutatingDoc(t *testing.T
 	if part.Material.UVTransform.Offset != [2]float32{0.5, 0.25} || part.Material.UVTransform.Scale != [2]float32{2, 2} {
 		t.Fatalf("UVTransform @2s = %+v, want Offset=[0.5 0.25] Scale=[2 2]", part.Material.UVTransform)
 	}
-	if math.Abs(float64(part.Material.UVRotation-0.5)) > 1e-4 {
+	if !(math.Abs(float64(part.Material.UVRotation-0.5)) <= 1e-4) {
 		t.Fatalf("UVRotation @2s = %v, want 0.5", part.Material.UVRotation)
 	}
-	if math.Abs(float64(built.Lights[0].Doc.EffectiveIntensity()-6)) > 1e-4 {
+	if !(math.Abs(float64(built.Lights[0].Doc.EffectiveIntensity()-6)) <= 1e-4) {
 		t.Fatalf("Light intensity @2s = %v, want 6", built.Lights[0].Doc.EffectiveIntensity())
 	}
-	if math.Abs(float64(built.Cameras[0].Doc.EffectiveFOV()-45)) > 1e-4 {
+	if !(math.Abs(float64(built.Cameras[0].Doc.EffectiveFOV()-45)) <= 1e-4) {
 		t.Fatalf("Camera FOV @2s = %v, want 45", built.Cameras[0].Doc.EffectiveFOV())
 	}
 	// Active timeline camera also picks up the animated FOV because prop/CamNode is the active scene camera.
-	if cam, ok := tp.Camera3D(); !ok || math.Abs(float64(math3d.RadToDeg(cam.Projection.FOVY)-45)) > 1e-3 {
+	if cam, ok := tp.Camera3D(); !ok || !(math.Abs(float64(math3d.RadToDeg(cam.Projection.FOVY)-45)) <= 1e-3) {
 		t.Fatalf("TimelinePlayer.Camera3D() FOV = %v (%v), want 45", math3d.RadToDeg(cam.Projection.FOVY), ok)
 	}
 
@@ -188,10 +188,10 @@ func TestTimelineGLTFClipAppliesAnimationPointersWithoutMutatingDoc(t *testing.T
 	if !part.Material.BaseColor.ApproxEqual(math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, 1e-4) {
 		t.Fatalf("restored BaseColor @0.5s = %v, want white", part.Material.BaseColor)
 	}
-	if math.Abs(float64(built.Lights[0].Doc.EffectiveIntensity()-2)) > 1e-4 {
+	if !(math.Abs(float64(built.Lights[0].Doc.EffectiveIntensity()-2)) <= 1e-4) {
 		t.Fatalf("restored Light intensity @0.5s = %v, want 2", built.Lights[0].Doc.EffectiveIntensity())
 	}
-	if math.Abs(float64(built.Cameras[0].Doc.EffectiveFOV()-60)) > 1e-4 {
+	if !(math.Abs(float64(built.Cameras[0].Doc.EffectiveFOV()-60)) <= 1e-4) {
 		t.Fatalf("restored Camera FOV @0.5s = %v, want 60", built.Cameras[0].Doc.EffectiveFOV())
 	}
 
@@ -264,7 +264,7 @@ func TestTimelineAnimationTrackMaterialUVProperties(t *testing.T) {
 	if p.Material.UVTransform.Offset != [2]float32{0.5, -0.25} || p.Material.UVTransform.Scale != [2]float32{3, 2} {
 		t.Fatalf("UVTransform @1s = %+v, want Offset=[0.5 -0.25] Scale=[3 2]", p.Material.UVTransform)
 	}
-	if math.Abs(float64(p.Material.UVRotation-1)) > 1e-4 {
+	if !(math.Abs(float64(p.Material.UVRotation-1)) <= 1e-4) {
 		t.Fatalf("UVRotation @1s = %v, want 1", p.Material.UVRotation)
 	}
 }
@@ -351,14 +351,14 @@ func TestTimelineGLTFOverlappingClipsBlendPointersAndReconcileNodeMorphs(t *test
 	// - node 0 morph[0]: ClipB Pointer /nodes/0/weights (0.4) at weight 0.5 blended with init 0 => 0.2 (must NOT be clobbered to 0!)
 	tp.Seek(time.Second)
 	part := built.Drawables[0].Parts[0]
-	if math.Abs(float64(part.Material.Metallic-0.6)) > 1e-4 {
+	if !(math.Abs(float64(part.Material.Metallic-0.6)) <= 1e-4) {
 		t.Fatalf("blended metallic @1s = %v, want 0.6", part.Material.Metallic)
 	}
 	node0 := built.Models["prop"].Nodes[0]
-	if math.Abs(float64(node0.Local.Pos.X-7.5)) > 1e-3 {
+	if !(math.Abs(float64(node0.Local.Pos.X-7.5)) <= 1e-3) {
 		t.Fatalf("blended Channels+Pointer node0 X @1s = %v, want 7.5", node0.Local.Pos.X)
 	}
-	if got := built.Drawables[0].MorphWeights()[0]; math.Abs(float64(got-0.2)) > 1e-4 {
+	if got := built.Drawables[0].MorphWeights()[0]; !(math.Abs(float64(got-0.2)) <= 1e-4) {
 		t.Fatalf("pointer /nodes/0/weights morph @1s = %v, want 0.2", got)
 	}
 }

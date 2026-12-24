@@ -14,7 +14,7 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 func assertNear(t *testing.T, label string, got, want float32) {
 	t.Helper()
-	if math.Abs(float64(got-want)) > 1e-3 {
+	if !(math.Abs(float64(got-want)) <= 1e-3) {
 		t.Errorf("%s = %v, want %v", label, got, want)
 	}
 }
@@ -144,7 +144,7 @@ func TestSliderValueTextReservesTrackAndKeepsKnobInside(t *testing.T) {
 	}
 	trackEnd := float32(final.Origin.X + final.Size.Width)
 	right := float32(slider.Bounds().Origin.X + slider.Bounds().Size.Width)
-	if trackEnd+knobR > right+1e-3 {
+	if !(trackEnd+knobR <= right+1e-3) {
 		t.Fatalf("maximum knob escapes slider bounds: track end %v + radius %v > right %v", trackEnd, knobR, right)
 	}
 }

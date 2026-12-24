@@ -54,10 +54,10 @@ func TestCIEDE2000MatchesSharmaReferenceData(t *testing.T) {
 	}
 	for i, p := range sharmaPairs {
 		// The published values are rounded to four decimals, so a correct implementation is within half a unit of the last place.
-		if got := ciede2000(p.x, p.y); math.Abs(got-p.want) > 1e-4 {
+		if got := ciede2000(p.x, p.y); !(math.Abs(got-p.want) <= 1e-4) {
 			t.Errorf("pair %d: ciede2000(%v, %v) = %.6f, want %.4f", i+1, p.x, p.y, got, p.want)
 		}
-		if got := ciede2000(p.y, p.x); math.Abs(got-p.want) > 1e-4 {
+		if got := ciede2000(p.y, p.x); !(math.Abs(got-p.want) <= 1e-4) {
 			t.Errorf("pair %d swapped: ciede2000(%v, %v) = %.6f, want %.4f", i+1, p.y, p.x, got, p.want)
 		}
 	}
@@ -77,7 +77,7 @@ func TestToLabMatchesD65Reference(t *testing.T) {
 	}
 	for _, tc := range cases {
 		got := toLab(tc.c)
-		if math.Abs(got.l-tc.want.l) > 2e-3 || math.Abs(got.a-tc.want.a) > 2e-3 || math.Abs(got.b-tc.want.b) > 2e-3 {
+		if !(math.Abs(got.l-tc.want.l) <= 2e-3) || !(math.Abs(got.a-tc.want.a) <= 2e-3) || !(math.Abs(got.b-tc.want.b) <= 2e-3) {
 			t.Errorf("toLab(%#08x) = %+v, want %+v", uint32(tc.c), got, tc.want)
 		}
 	}

@@ -80,7 +80,7 @@ func TestNavMeshSlopeFilteringAndObstacleAvoidance(t *testing.T) {
 	for i := range len(path) - 1 {
 		for step := 1; step < 10; step++ {
 			p := path[i].Lerp(path[i+1], float32(step)/10.0)
-			if p.X > 2.05 && p.X < 5.95 && p.Z > 2.05 && p.Z < 5.95 {
+			if !(p.X <= 2.05) && !(p.X >= 5.95) && !(p.Z <= 2.05) && !(p.Z >= 5.95) {
 				t.Fatalf("path cut through obstacle at %v (full path: %v)", p, path)
 			}
 		}

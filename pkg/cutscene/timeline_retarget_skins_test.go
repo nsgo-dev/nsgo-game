@@ -172,7 +172,7 @@ func TestGLTFClipRetargetsOntoEverySkin(t *testing.T) {
 	for ms := 0; ms <= 1000; ms += 125 {
 		tl.Seek(time.Duration(ms) * time.Millisecond)
 		for _, b := range [][2]string{{"mixamorig:LeftArm", "mixamorig:LeftForeArm"}, {"mixamorig:LeftForeArm", "mixamorig:LeftHand"}, {"mixamorig:Neck", "mixamorig:Head"}, {"mixamorig:LeftUpLeg", "mixamorig:LeftLeg"}} {
-			if d := dir("walker", b[0], b[1]).Sub(dir("dressed", b[0], b[1])).Len(); d > 2e-3 {
+			if d := dir("walker", b[0], b[1]).Sub(dir("dressed", b[0], b[1])).Len(); !(d <= 2e-3) {
 				t.Errorf("%dms: dressed %s off the walker's by %v", ms, b[0], d)
 			}
 		}
@@ -206,16 +206,16 @@ func TestGLTFClipRetargetHoldsStepKeys(t *testing.T) {
 	}
 	off := func(a, b math3d.Quat) float64 { return 1 - math.Abs(float64(a.Norm().Dot(b.Norm()))) }
 	first, second := pose(0), pose(500)
-	if off(first, second) < 1e-3 {
+	if !(off(first, second) >= 1e-3) {
 		t.Fatal("the STEP keys retarget to one pose; the test needs them apart")
 	}
 	for _, ms := range []int{100, 250, 499} {
-		if d := off(pose(ms), first); d > 1e-6 {
+		if d := off(pose(ms), first); !(d <= 1e-6) {
 			t.Errorf("%dms: upper arm off the first key by %v, want it held", ms, d)
 		}
 	}
 	for _, ms := range []int{600, 750, 999} {
-		if d := off(pose(ms), second); d > 1e-6 {
+		if d := off(pose(ms), second); !(d <= 1e-6) {
 			t.Errorf("%dms: upper arm off the second key by %v, want it held", ms, d)
 		}
 	}

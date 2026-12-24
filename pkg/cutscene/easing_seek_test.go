@@ -88,7 +88,7 @@ tracks:
 		cam, _ := tl.Camera3D()
 		minZ = min(minZ, cam.Pos.Z)
 	}
-	if minZ >= 6 {
+	if !(minZ < 6) {
 		t.Fatalf("back_out never overshot toPos: min z = %v, want < 6", minZ)
 	}
 	tl.Seek(2 * time.Second)
@@ -152,7 +152,7 @@ tracks:
 			assertVec3Near(t, "move3d at "+at.String(), pos, math3d.Vec3{}, 1e-5)
 		}
 		for label, p := range map[string]math3d.Vec3{"dolly": cam.Pos, "move3d": pos} {
-			if p.X < -1e-4 || p.X > 4+1e-4 || p.Z < -1e-4 || p.Z > 4+1e-4 || math.Abs(float64(p.Y)) > 1e-4 {
+			if !(p.X >= -1e-4) || !(p.X <= 4+1e-4) || !(p.Z >= -1e-4) || !(p.Z <= 4+1e-4) || !(math.Abs(float64(p.Y)) <= 1e-4) {
 				t.Fatalf("%s at %v = %v, left the loop", label, at, p)
 			}
 		}
@@ -178,7 +178,7 @@ tracks:
 	for _, at := range seekTimes(2 * time.Second) {
 		tl.Seek(at)
 		c, _ := tl.Camera3D()
-		if c.Projection.FOVY < math3d.DegToRad(1)-1e-6 || c.Projection.FOVY >= math.Pi {
+		if !(c.Projection.FOVY >= math3d.DegToRad(1)-1e-6) || !(c.Projection.FOVY < math.Pi) {
 			t.Fatalf("FOVY at %v = %v deg, want within [1, 180)", at, math3d.RadToDeg(c.Projection.FOVY))
 		}
 	}
@@ -196,7 +196,7 @@ tracks:
 	for _, at := range seekTimes(2 * time.Second) {
 		player.Seek(at)
 		s := crate.Local.Scale
-		if s.X < 0 || s.Y < 0 || s.Z < 0 {
+		if !(s.X >= 0) || !(s.Y >= 0) || !(s.Z >= 0) {
 			t.Fatalf("scale at %v = %v, want no negative component", at, s)
 		}
 	}

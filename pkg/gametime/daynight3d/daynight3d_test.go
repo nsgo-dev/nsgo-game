@@ -29,7 +29,7 @@ func TestApplyDirectionalAndLightRigAcrossTheDay(t *testing.T) {
 		if err := rig.Validate(); err != nil {
 			t.Fatalf("hour %v: LightRig.Validate: %v", h, err)
 		}
-		if math.Abs(float64(dirLight.Direction.Len())-1.0) > 1e-4 {
+		if !(math.Abs(float64(dirLight.Direction.Len())-1.0) <= 1e-4) {
 			t.Fatalf("hour %v: non-unit sun direction %+v", h, dirLight.Direction)
 		}
 		if dirLight.Intensity != s.Intensity || dirLight.Color != s.SunColor {

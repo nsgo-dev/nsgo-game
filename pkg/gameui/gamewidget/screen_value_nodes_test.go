@@ -251,7 +251,7 @@ nodes:
 	if !screen.Root.OnKeyDown(core.KeyEvent{Key: "arrowright"}) {
 		t.Fatal("ArrowRight on slider was not handled")
 	}
-	if math.Abs(float64(music.Value-0.6)) > 1e-4 || len(musicVals) != 1 {
+	if !(math.Abs(float64(music.Value-0.6)) <= 1e-4) || len(musicVals) != 1 {
 		t.Fatalf("slider after ArrowRight: value=%v events=%v, want 0.6", music.Value, musicVals)
 	}
 	if !screen.Navigator.HandleAction(gamewidget.NavDown) || screen.Root.Focused() != sub {
@@ -285,7 +285,7 @@ nodes:
 		t.Fatalf("DPadUp did not return to music slider, got %v", screen.Root.Focused())
 	}
 	pressPad(gamepad.ButtonDPadLeft)
-	if math.Abs(float64(music.Value-0.5)) > 1e-4 || len(musicVals) != 2 {
+	if !(math.Abs(float64(music.Value-0.5)) <= 1e-4) || len(musicVals) != 2 {
 		t.Fatalf("slider after gamepad DPadLeft: value=%v events=%v, want 0.5", music.Value, musicVals)
 	}
 
@@ -296,7 +296,7 @@ nodes:
 	if !screen.Root.OnPointerDown(rightEnd) || !screen.Root.OnPointerUp(rightEnd) {
 		t.Fatal("pointer click on slider track failed")
 	}
-	if math.Abs(float64(music.Value-1.0)) > 1e-4 {
+	if !(math.Abs(float64(music.Value-1.0)) <= 1e-4) {
 		t.Fatalf("slider after pointer drag to right end = %v, want 1.0", music.Value)
 	}
 	subCenter := centerOf(sub.Bounds())

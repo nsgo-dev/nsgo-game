@@ -202,7 +202,7 @@ func TestSubViewport3DLayoutDPRResizeAndContainers(t *testing.T) {
 		},
 	})
 	gridRoot.Layout(core.Bounds{Size: core.Size{Width: 240, Height: 120}})
-	if gridVP.Bounds().Size.Width <= 0 || gridVP.Bounds().Size.Height <= 0 {
+	if !(gridVP.Bounds().Size.Width > 0) || !(gridVP.Bounds().Size.Height > 0) {
 		t.Fatalf("Grid child SubViewport3D got empty bounds %+v", gridVP.Bounds())
 	}
 }
@@ -434,7 +434,7 @@ func TestSubViewport3DTurntableOrbitZoomAndNoInputLeakage(t *testing.T) {
 	if !root.OnWheel(core.WheelEvent{Position: start, Delta: core.Point{Y: -120}}) {
 		t.Fatal("OnWheel over SubViewport3D should return true")
 	}
-	if vp.Orbit.Distance >= prevDist {
+	if !(vp.Orbit.Distance < prevDist) {
 		t.Fatalf("wheel zoom in should reduce Distance: before=%v after=%v", prevDist, vp.Orbit.Distance)
 	}
 	if scroll.ScrollOffsetY() != 0 {
@@ -453,7 +453,7 @@ func TestSubViewport3DTurntableOrbitZoomAndNoInputLeakage(t *testing.T) {
 	if root.Focused() != vp {
 		t.Fatalf("NavRight/NavUp leaked focus away from SubViewport3D to %T", root.Focused())
 	}
-	if vp.Orbit.Yaw <= yawBeforeNav || vp.Orbit.Pitch <= pitchBeforeNav {
+	if !(vp.Orbit.Yaw > yawBeforeNav) || !(vp.Orbit.Pitch > pitchBeforeNav) {
 		t.Fatalf("gamepad orbit did not update yaw/pitch: yaw %v->%v pitch %v->%v", yawBeforeNav, vp.Orbit.Yaw, pitchBeforeNav, vp.Orbit.Pitch)
 	}
 
@@ -461,7 +461,7 @@ func TestSubViewport3DTurntableOrbitZoomAndNoInputLeakage(t *testing.T) {
 	if !root.HandleGamepadButton(gamepad.ButtonRB) {
 		t.Fatal("ButtonRB should be consumed by focused SubViewport3D zoom")
 	}
-	if vp.Orbit.Distance >= distBeforeNav {
+	if !(vp.Orbit.Distance < distBeforeNav) {
 		t.Fatalf("ButtonRB zoom in did not reduce distance: before=%v after=%v", distBeforeNav, vp.Orbit.Distance)
 	}
 	if tabChanges != 0 || tabs.Selected != 0 {
@@ -489,7 +489,7 @@ func TestSubViewport3DTurntableOrbitZoomAndNoInputLeakage(t *testing.T) {
 	if !vp.HandleGamepadAxes(0.75, 0.5, 0.5, 100*time.Millisecond) {
 		t.Fatal("HandleGamepadAxes should report camera change")
 	}
-	if vp.Orbit.Yaw <= yawBeforeStick {
+	if !(vp.Orbit.Yaw > yawBeforeStick) {
 		t.Fatalf("analog stick did not rotate yaw: before=%v after=%v", yawBeforeStick, vp.Orbit.Yaw)
 	}
 }
@@ -509,14 +509,14 @@ func TestSubViewport3DMinimapPresetOrthographicTopDown(t *testing.T) {
 	if !almostEq32(cam.Projection.Aspect, 1.5, 1e-3) {
 		t.Fatalf("Aspect = %v, want 1.5", cam.Projection.Aspect)
 	}
-	if cam.Pos.X != 12 || cam.Pos.Z != -8 || cam.Pos.Y <= 0 {
+	if cam.Pos.X != 12 || cam.Pos.Z != -8 || !(cam.Pos.Y > 0) {
 		t.Fatalf("minimap camera position = %+v, want directly above (12, 0, -8)", cam.Pos)
 	}
 
 	// Orthographic zoom adjusts OrthoHeight instead of Distance.
 	vp.Interaction = gamewidget.SubViewport3DInteractionTurntable
 	vp.OnWheel(core.WheelEvent{Delta: core.Point{Y: -120}})
-	if vp.Orbit.OrthoHeight >= 40 {
+	if !(vp.Orbit.OrthoHeight < 40) {
 		t.Fatalf("minimap wheel zoom in did not shrink OrthoHeight: %v", vp.Orbit.OrthoHeight)
 	}
 }
@@ -943,7 +943,7 @@ nodes:
 	if wideVP.Orbit.OrthoHeight != 800 {
 		t.Fatalf("authored OrthoHeight = %v, want 800 (must not clamp to default MaxOrthoHeight)", wideVP.Orbit.OrthoHeight)
 	}
-	if cam := wideVP.EffectiveCamera(1); cam.Pos.Len() < 110 {
+	if cam := wideVP.EffectiveCamera(1); !(cam.Pos.Len() >= 110) {
 		t.Fatalf("EffectiveCamera distance = %v, want ~120", cam.Pos.Len())
 	}
 }
@@ -1139,7 +1139,7 @@ func TestSubViewport3DLayersUpdateAndPointerDragRouting(t *testing.T) {
 	// Layers.Update(dt) must advance AutoRotateSpeed and RefreshRate!
 	yawBefore := vp.Orbit.Yaw
 	layers.Update(120 * time.Millisecond)
-	if vp.Orbit.Yaw <= yawBefore {
+	if !(vp.Orbit.Yaw > yawBefore) {
 		t.Fatalf("Layers.Update did not advance AutoRotateSpeed: yaw %v -> %v", yawBefore, vp.Orbit.Yaw)
 	}
 	layers.Draw(core.NewDrawing(nil), bounds)
@@ -1210,7 +1210,7 @@ func TestSubViewport3DOverlayPartialClipNilRendererAndNoGPUFallback(t *testing.T
 	if !regs[0].HasClip {
 		t.Fatal("expected HasClip == true for partially clipped SubViewport3D")
 	}
-	if regs[0].Clip.Size.Height >= regs[0].Bounds.Size.Height {
+	if !(regs[0].Clip.Size.Height < regs[0].Bounds.Size.Height) {
 		t.Fatalf("expected Clip height (%v) < Bounds height (%v)", regs[0].Clip.Size.Height, regs[0].Bounds.Size.Height)
 	}
 	if !almostEq32(float32(regs[0].Clip.Origin.Y), 0, 1e-2) || !almostEq32(float32(regs[0].Clip.Size.Height), 80, 1e-2) {
@@ -1294,7 +1294,7 @@ func TestSubViewport3DInteractionNoneAndContinuousWheelZoom(t *testing.T) {
 	if !root.OnWheel(core.WheelEvent{Position: core.Point{X: 40, Y: 40}, Delta: core.Point{Y: -60}}) {
 		t.Fatal("OnWheel over non-interactive SubViewport3D should fall through to outer Scroll")
 	}
-	if scroll.ScrollOffsetY() <= 0 {
+	if !(scroll.ScrollOffsetY() > 0) {
 		t.Fatalf("outer Scroll did not receive wheel event: OffsetY=%v", scroll.ScrollOffsetY())
 	}
 
@@ -1313,7 +1313,7 @@ func TestSubViewport3DInteractionNoneAndContinuousWheelZoom(t *testing.T) {
 		t.Fatalf("wheel zoom deltas not strictly monotonic across 10/12/14: d10=%v d12=%v d14=%v", d10, d12, d14)
 	}
 	// Ratio between 12 and 10 must be close to 1.2, nowhere near a 20x discontinuity.
-	if ratio := d12 / d10; ratio < 1.1 || ratio > 1.35 {
+	if ratio := d12 / d10; !(ratio >= 1.1) || !(ratio <= 1.35) {
 		t.Fatalf("wheel zoom discontinuity at |Delta.Y|=12: d12/d10 = %v, want ~1.2", ratio)
 	}
 }
@@ -1332,7 +1332,7 @@ func TestSubViewport3DPitchBoundsAndUpdateOverflow(t *testing.T) {
 		cam := vp.EffectiveCamera(1)
 		// Camera eye must not sit directly on the +/-Y pole (would cause gimbal singularity).
 		horiz := math.Hypot(float64(cam.Pos.X), float64(cam.Pos.Z))
-		if horiz < 0.05 {
+		if !(horiz >= 0.05) {
 			t.Fatalf("pitch bounds %v collapsed to gimbal pole: pos=%+v", pair, cam.Pos)
 		}
 		for i, v := range cam.ViewProj() {

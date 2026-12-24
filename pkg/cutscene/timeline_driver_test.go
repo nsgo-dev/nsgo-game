@@ -591,13 +591,13 @@ tracks:
 		t.Fatal(err)
 	}
 	tl.Seek(time.Second)
-	if got := built.Objects["carrier"].Local.Pos.X; math.Abs(float64(got)-4) > 1e-4 {
+	if got := built.Objects["carrier"].Local.Pos.X; !(math.Abs(float64(got)-4) <= 1e-4) {
 		t.Fatalf("carrier.x = %v, want 4", got)
 	}
-	if got := built.Objects["cargo"].Local.Pos.X; math.Abs(float64(got)-4) > 1e-4 {
+	if got := built.Objects["cargo"].Local.Pos.X; !(math.Abs(float64(got)-4) <= 1e-4) {
 		t.Fatalf("cargo.x = %v, want 4 (parent must see driven carrier)", got)
 	}
-	if got := built.Objects["mirror"].Local.Pos.X; math.Abs(float64(got)-4) > 1e-4 {
+	if got := built.Objects["mirror"].Local.Pos.X; !(math.Abs(float64(got)-4) <= 1e-4) {
 		t.Fatalf("mirror.x = %v, want 4 (copy must see parented cargo)", got)
 	}
 	cam, ok := tl.Camera3D()
@@ -607,7 +607,7 @@ tracks:
 	// startCam at (0,3,10) looks at carrier(0s)=(0,0,0), and endCam at (4,3,10) looks at carrier(1s)=(4,0,0); both point along (0,-3,-10).
 	wantDir := math3d.Vec3{X: 0, Y: -3, Z: -10}.Norm()
 	fwd := cam.Rot.RotateVec3(math3d.Vec3Forward()).Norm()
-	if dot := fwd.Dot(wantDir); dot < 0.9999 {
+	if dot := fwd.Dot(wantDir); !(dot >= 0.9999) {
 		t.Fatalf("camera forward = %v, want %v (dot=%v; move must evaluate driven target at start and evalT)", fwd, wantDir, dot)
 	}
 }
@@ -744,10 +744,10 @@ tracks:
 		{"driver_cart_2500ms", 2500 * time.Millisecond},
 	} {
 		tl.Seek(frame.at)
-		if math.Abs(float64(wheel.X-cart.X)) > 1e-5 {
+		if !(math.Abs(float64(wheel.X-cart.X)) <= 1e-5) {
 			t.Fatalf("%s: wheel.X = %v, want %v", frame.name, wheel.X, cart.X)
 		}
-		if wantRotZ := -cart.X / 0.5; math.Abs(float64(wheel.RotZ-wantRotZ)) > 1e-5 {
+		if wantRotZ := -cart.X / 0.5; !(math.Abs(float64(wheel.RotZ-wantRotZ)) <= 1e-5) {
 			t.Fatalf("%s: wheel.RotZ = %v, want %v", frame.name, wheel.RotZ, wantRotZ)
 		}
 		cam, ok := tl.Camera3D()

@@ -162,7 +162,7 @@ func TestPanelThemeStylesSubtree(t *testing.T) {
 	if slices.Contains(fills, boxes["normal"].Fill) || slices.Contains(fills, boxes["panel"].Fill) {
 		t.Fatalf("subtree drew with the inherited theme's styles: %v", fills)
 	}
-	if insideLabel.Bounds().Size.Height <= outsideLabel.Bounds().Size.Height {
+	if !(insideLabel.Bounds().Size.Height > outsideLabel.Bounds().Size.Height) {
 		t.Fatalf("inside label height %v not larger than outside %v: the panel's font did not reach layout", insideLabel.Bounds().Size.Height, outsideLabel.Bounds().Size.Height)
 	}
 

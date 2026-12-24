@@ -97,10 +97,8 @@ func TestORCA3DHeadOnAllAxes(t *testing.T) {
 				}
 				solver.Step3D(agents, nil, orcaStep)
 				d := vec3Dist(agents[0].Pos, agents[1].Pos)
-				if d < minSep {
-					minSep = d
-				}
-				if d < float64(agents[0].Radius+agents[1].Radius)-1e-2 {
+				minSep = min(minSep, d)
+				if !(d >= float64(agents[0].Radius+agents[1].Radius)-1e-2) {
 					t.Fatalf("step %d: agents overlapped: dist=%.4f < 1.0 (pos=%v, %v)", step, d, agents[0].Pos, agents[1].Pos)
 				}
 				if vec3Dist(agents[0].Pos, goals[0]) < 0.08 && vec3Dist(agents[1].Pos, goals[1]) < 0.08 {
@@ -108,7 +106,7 @@ func TestORCA3DHeadOnAllAxes(t *testing.T) {
 				}
 			}
 			for i := range agents {
-				if d := vec3Dist(agents[i].Pos, goals[i]); d > 0.15 {
+				if d := vec3Dist(agents[i].Pos, goals[i]); !(d <= 0.15) {
 					t.Fatalf("agent %d did not reach goal: pos=%v goal=%v dist=%.3f", i, agents[i].Pos, goals[i], d)
 				}
 			}
@@ -141,11 +139,11 @@ func TestORCA3DVerticalAvoidanceOverUnder(t *testing.T) {
 		}
 		solver.Step3D(agents, obstacles, orcaStep)
 		d := vec3Dist(agents[0].Pos, agents[1].Pos)
-		if d < float64(agents[0].Radius+agents[1].Radius)-2e-2 {
+		if !(d >= float64(agents[0].Radius+agents[1].Radius)-2e-2) {
 			t.Fatalf("step %d: overlapped in vertical corridor: dist=%.4f (pos=%v, %v)", step, d, agents[0].Pos, agents[1].Pos)
 		}
 		for i := range agents {
-			if math.Abs(float64(agents[i].Pos.Z)) > 0.25 {
+			if !(math.Abs(float64(agents[i].Pos.Z)) <= 0.25) {
 				t.Fatalf("step %d: agent %d penetrated Z corridor walls: pos=%v", step, i, agents[i].Pos)
 			}
 			if ay := math.Abs(float64(agents[i].Pos.Y)); ay > maxAbsY {
@@ -156,11 +154,11 @@ func TestORCA3DVerticalAvoidanceOverUnder(t *testing.T) {
 			break
 		}
 	}
-	if maxAbsY < 0.45 {
+	if !(maxAbsY >= 0.45) {
 		t.Fatalf("expected volumetric Y over/under deflection, got max |Y|=%.4f", maxAbsY)
 	}
 	for i := range agents {
-		if d := vec3Dist(agents[i].Pos, goals[i]); d > 0.2 {
+		if d := vec3Dist(agents[i].Pos, goals[i]); !(d <= 0.2) {
 			t.Fatalf("agent %d did not reach goal: pos=%v goal=%v dist=%.3f", i, agents[i].Pos, goals[i], d)
 		}
 	}
@@ -212,22 +210,20 @@ func TestORCA3DSphereAntipodalSwap(t *testing.T) {
 			if !isFiniteVec3Test(agents[i].Vel) || !isFiniteVec3Test(agents[i].Pos) {
 				t.Fatalf("step %d: agent %d non-finite state", step, i)
 			}
-			if sp := vec3Len(agents[i].Vel); sp > float64(agents[i].MaxSpeed)+1e-3 {
+			if sp := vec3Len(agents[i].Vel); !(sp <= float64(agents[i].MaxSpeed)+1e-3) {
 				t.Fatalf("step %d: agent %d exceeded MaxSpeed: %.4f > %.4f", step, i, sp, agents[i].MaxSpeed)
 			}
 			for j := i + 1; j < count; j++ {
 				d := vec3Dist(agents[i].Pos, agents[j].Pos)
-				if d < minSep {
-					minSep = d
-				}
-				if d < float64(agents[i].Radius+agents[j].Radius)-0.08 {
+				minSep = min(minSep, d)
+				if !(d >= float64(agents[i].Radius+agents[j].Radius)-0.08) {
 					t.Fatalf("step %d: agents %d and %d overlapped: dist=%.4f", step, i, j, d)
 				}
 			}
 		}
 	}
 	for i := range agents {
-		if d := vec3Dist(agents[i].Pos, goals[i]); d > 0.3 {
+		if d := vec3Dist(agents[i].Pos, goals[i]); !(d <= 0.3) {
 			t.Fatalf("agent %d did not reach antipodal goal: dist=%.3f", i, d)
 		}
 	}
@@ -250,14 +246,14 @@ func TestORCA3DStaticObstacles(t *testing.T) {
 			agents[0].PrefVel = prefToward3D(agents[0].Pos, goal, agents[0].MaxSpeed, 0.5)
 			solver.Step3D(agents, obstacles, orcaStep)
 			d := vec3Dist(agents[0].Pos, center)
-			if d < float64(agents[0].Radius+obsR)-0.05 {
+			if !(d >= float64(agents[0].Radius+obsR)-0.05) {
 				t.Fatalf("step %d: penetrated sphere obstacle: dist=%.4f < %.4f", step, d, agents[0].Radius+obsR)
 			}
 			if vec3Dist(agents[0].Pos, goal) < 0.15 {
 				break
 			}
 		}
-		if d := vec3Dist(agents[0].Pos, goal); d > 0.25 {
+		if d := vec3Dist(agents[0].Pos, goal); !(d <= 0.25) {
 			t.Fatalf("agent did not pass around sphere obstacle: pos=%v dist=%.3f", agents[0].Pos, d)
 		}
 	})
@@ -278,14 +274,14 @@ func TestORCA3DStaticObstacles(t *testing.T) {
 			p := agents[0].Pos
 			clampedY := min(max(p.Y, -3), 3)
 			d := vec3Dist(p, ai.Vec3{X: 0, Y: clampedY, Z: 0})
-			if d < float64(agents[0].Radius+obsR)-0.05 {
+			if !(d >= float64(agents[0].Radius+obsR)-0.05) {
 				t.Fatalf("step %d: penetrated capsule obstacle: dist=%.4f < %.4f", step, d, agents[0].Radius+obsR)
 			}
 			if vec3Dist(p, goal) < 0.15 {
 				break
 			}
 		}
-		if d := vec3Dist(agents[0].Pos, goal); d > 0.25 {
+		if d := vec3Dist(agents[0].Pos, goal); !(d <= 0.25) {
 			t.Fatalf("agent did not pass around capsule obstacle: pos=%v dist=%.3f", agents[0].Pos, d)
 		}
 	})
@@ -313,14 +309,14 @@ func TestORCA3DStaticObstacles(t *testing.T) {
 			cy := min(max(p.Y, boxMin.Y), boxMax.Y)
 			cz := min(max(p.Z, boxMin.Z), boxMax.Z)
 			d := vec3Dist(p, ai.Vec3{X: cx, Y: cy, Z: cz})
-			if d < float64(agents[0].Radius)-0.05 {
+			if !(d >= float64(agents[0].Radius)-0.05) {
 				t.Fatalf("step %d: penetrated AABB obstacle: dist=%.4f < %.4f (pos=%v)", step, d, agents[0].Radius, p)
 			}
 			if vec3Dist(p, goal) < 0.15 {
 				break
 			}
 		}
-		if d := vec3Dist(agents[0].Pos, goal); d > 0.25 {
+		if d := vec3Dist(agents[0].Pos, goal); !(d <= 0.25) {
 			t.Fatalf("agent sliding past AABB did not reach goal: pos=%v dist=%.3f", agents[0].Pos, d)
 		}
 
@@ -334,7 +330,7 @@ func TestORCA3DStaticObstacles(t *testing.T) {
 		for step := range 180 {
 			headOn[0].PrefVel = ai.Vec3{X: 4, Y: 0, Z: 0}
 			solver.Step3D(headOn, obstacles, orcaStep)
-			if headOn[0].Pos.X > boxMin.X-headOn[0].Radius+0.05 {
+			if !(headOn[0].Pos.X <= boxMin.X-headOn[0].Radius+0.05) {
 				t.Fatalf("step %d: head-on agent penetrated AABB flat face: pos=%v", step, headOn[0].Pos)
 			}
 		}
@@ -347,7 +343,7 @@ func TestORCA3DStaticObstacles(t *testing.T) {
 			MaxSpeed: 10.0,
 		}
 		v := solver.SolveAgent3D(inside, nil, obstacles, orcaStep)
-		if v.Y <= 0 {
+		if !(v.Y > 0) {
 			t.Fatalf("expected outward +Y escape velocity from inside AABB, got %v", v)
 		}
 	})
@@ -361,10 +357,10 @@ func TestORCA3DLayerPriorityStationaryAndLP4Fallback(t *testing.T) {
 	a2 := ai.ORCAAgent3D{ID: 2, Pos: ai.Vec3{X: 2}, PrefVel: ai.Vec3{X: -4}, Radius: 0.5, MaxSpeed: 4, Layer: 2, Mask: 2}
 	layer2Obst := []ai.ORCAObstacle3DVolume{ai.NewORCASphereObstacle(ai.Vec3{X: 0}, 1.0, 2)}
 	out := solver.Solve3D(nil, []ai.ORCAAgent3D{a1, a2}, layer2Obst, orcaStep)
-	if vec3Dist(out[0], a1.PrefVel) > 1e-4 {
+	if !(vec3Dist(out[0], a1.PrefVel) <= 1e-4) {
 		t.Fatalf("expected layer-1 agent to ignore layer-2 agent and obstacle, got %v", out[0])
 	}
-	if vec3Dist(out[1], a2.PrefVel) < 0.2 {
+	if !(vec3Dist(out[1], a2.PrefVel) >= 0.2) {
 		t.Fatalf("expected layer-2 agent to avoid layer-2 obstacle, got %v", out[1])
 	}
 
@@ -375,7 +371,7 @@ func TestORCA3DLayerPriorityStationaryAndLP4Fallback(t *testing.T) {
 	if out[1] != (ai.Vec3{}) {
 		t.Fatalf("stationary agent must output zero velocity, got %v", out[1])
 	}
-	if vec3Dist(out[0], mover.PrefVel) < 0.5 {
+	if !(vec3Dist(out[0], mover.PrefVel) >= 0.5) {
 		t.Fatalf("mover should steer away from stationary blocker, got %v", out[0])
 	}
 
@@ -400,7 +396,7 @@ func TestORCA3DLayerPriorityStationaryAndLP4Fallback(t *testing.T) {
 		{ID: 7, Pos: ai.Vec3{Z: -0.8}, Radius: 0.6, MaxSpeed: 4, Stationary: true},
 	}
 	vTrapped := solver.SolveAgent3D(trapped[0], trapped[1:], nil, orcaStep)
-	if !isFiniteVec3Test(vTrapped) || vec3Len(vTrapped) > float64(trapped[0].MaxSpeed)+1e-3 {
+	if !isFiniteVec3Test(vTrapped) || !(vec3Len(vTrapped) <= float64(trapped[0].MaxSpeed)+1e-3) {
 		t.Fatalf("LP4 fallback produced invalid velocity: %v", vTrapped)
 	}
 }
@@ -553,7 +549,7 @@ func TestORCA3DEdgeCasesNaNInfAndCoincident(t *testing.T) {
 	if out[2] == (ai.Vec3{}) || out[3] == (ai.Vec3{}) {
 		t.Fatalf("expected non-zero separation for coincident agents, got %v and %v", out[2], out[3])
 	}
-	if vec3Dist(out[2], out[3]) < 1.0 {
+	if !(vec3Dist(out[2], out[3]) >= 1.0) {
 		t.Fatalf("expected coincident agents to separate in opposite directions, got %v and %v", out[2], out[3])
 	}
 
@@ -591,7 +587,7 @@ func TestORCA3DAdversarialRegressions(t *testing.T) {
 			t.Fatalf("non-finite LP4 velocity: %v", v)
 		}
 		// Balanced penetration between the two nearly anti-parallel planes keeps |v.X| small rather than +4.
-		if math.Abs(float64(v.X)) > 0.5 {
+		if !(math.Abs(float64(v.X)) <= 0.5) {
 			t.Fatalf("LP4 dropped nearly anti-parallel constraint: expected |v.X| <= 0.5, got v=%v", v)
 		}
 	})
@@ -638,7 +634,7 @@ func TestORCA3DAdversarialRegressions(t *testing.T) {
 		vNeg := solver.SolveAgent3D(ag, nil, []ai.ORCAObstacle3DVolume{
 			ai.NewORCASphereObstacle(ai.Vec3{X: 0}, -1.0, 0),
 		}, orcaStep)
-		if vec3Dist(vNeg, ag.PrefVel) > 1e-4 {
+		if !(vec3Dist(vNeg, ag.PrefVel) <= 1e-4) {
 			t.Fatalf("negative radius obstacle should be ignored, got %v", vNeg)
 		}
 
@@ -659,7 +655,7 @@ func TestORCA3DAdversarialRegressions(t *testing.T) {
 			)
 		}
 		vLarge := solver.SolveAgent3D(ag, neighbors, obstacles, orcaStep)
-		if !isFiniteVec3Test(vLarge) || vec3Len(vLarge) > float64(ag.MaxSpeed)+1e-3 {
+		if !isFiniteVec3Test(vLarge) || !(vec3Len(vLarge) <= float64(ag.MaxSpeed)+1e-3) {
 			t.Fatalf("large >32 neighbor/obstacle solve produced invalid velocity: %v", vLarge)
 		}
 	})

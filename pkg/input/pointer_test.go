@@ -108,7 +108,7 @@ func TestPointerLockFeedsLookAxesOncePerStep(t *testing.T) {
 	}
 	h.app.PointerDelta(-3, 0)
 	got = h.step()
-	if got.yaw != -1.5 || math.Abs(got.axis-(-0.3)) > 1e-12 {
+	if got.yaw != -1.5 || !(math.Abs(got.axis-(-0.3)) <= 1e-12) {
 		t.Fatalf("small motion: got %+v", got)
 	}
 }

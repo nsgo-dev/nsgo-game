@@ -46,16 +46,16 @@ func TestTiledNavMesh3DMoveAlongSurfaceStackedFloorsRampAndSlide(t *testing.T) {
 	if !ok || !slide.HitBoundary {
 		t.Fatalf("expected wall slide with HitBoundary=true, got %+v ok=%v", slide, ok)
 	}
-	if math.Abs(float64(slide.Point.Z-10)) > 0.05 || slide.Point.X <= 8 {
+	if !(math.Abs(float64(slide.Point.Z-10)) <= 0.05) || !(slide.Point.X > 8) {
 		t.Fatalf("expected slide along Z=10 toward X=15, got %v", slide.Point)
 	}
-	if math.Abs(float64(slide.Point.Y)) > 0.05 {
+	if !(math.Abs(float64(slide.Point.Y)) <= 0.05) {
 		t.Fatalf("ground slide jumped vertically to %v", slide.Point)
 	}
 
 	// 3. Upper bridge movement stays strictly at y=4 and never drops onto ground floor y=0.
 	bridgeMove, ok := tm.MoveAlongSurface(math3d.Vec3{X: 5, Y: 4, Z: 5}, math3d.Vec3{X: 15, Y: 4, Z: 5})
-	if !ok || bridgeMove.HitBoundary || math.Abs(float64(bridgeMove.Point.Y-4)) > 1e-3 {
+	if !ok || bridgeMove.HitBoundary || !(math.Abs(float64(bridgeMove.Point.Y-4)) <= 1e-3) {
 		t.Fatalf("upper bridge move failed: %+v ok=%v", bridgeMove, ok)
 	}
 
@@ -101,7 +101,7 @@ func TestTiledNavMesh3DRandomPointDeterminismAndReachability(t *testing.T) {
 		if !ok {
 			t.Fatal("RandomPointWithFilter failed")
 		}
-		if p.X > 10.01 && p.X < 20.01 {
+		if !(p.X <= 10.01) && !(p.X >= 20.01) {
 			t.Fatalf("RandomPointWithFilter returned excluded water point %v", p)
 		}
 	}
@@ -118,10 +118,10 @@ func TestTiledNavMesh3DRandomPointDeterminismAndReachability(t *testing.T) {
 		if !ok1 || !ok2 || p1 != p2 || ref1 != ref2 {
 			t.Fatalf("RandomPointAround not deterministic: (%v,%v) vs (%v,%v)", p1, ref1, p2, ref2)
 		}
-		if p1.Dist(center) > 12.01 {
+		if !(p1.Dist(center) <= 12.01) {
 			t.Fatalf("RandomPointAround exceeded radius 12: dist=%v pt=%v", p1.Dist(center), p1)
 		}
-		if math.Abs(float64(p1.Y)) > 0.05 {
+		if !(math.Abs(float64(p1.Y)) <= 0.05) {
 			t.Fatalf("RandomPointAround leaked onto stacked balcony y=6: %v", p1)
 		}
 		if p1.X > 10.1 {

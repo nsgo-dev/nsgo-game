@@ -776,7 +776,7 @@ func TestBehaviorTreeWeightedSelector(t *testing.T) {
 		heavyRatio := float64(counts["heavy"]) / trials
 		midRatio := float64(counts["mid"]) / trials
 		lightRatio := float64(counts["light"]) / trials
-		if math.Abs(heavyRatio-0.7) > 0.03 || math.Abs(midRatio-0.2) > 0.03 || math.Abs(lightRatio-0.1) > 0.03 {
+		if !(math.Abs(heavyRatio-0.7) <= 0.03) || !(math.Abs(midRatio-0.2) <= 0.03) || !(math.Abs(lightRatio-0.1) <= 0.03) {
 			t.Fatalf("unexpected ratios: heavy=%.3f mid=%.3f light=%.3f", heavyRatio, midRatio, lightRatio)
 		}
 	})

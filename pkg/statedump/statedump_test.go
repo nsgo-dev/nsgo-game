@@ -499,7 +499,7 @@ func TestCaptureDuringOvershootingTransition(t *testing.T) {
 	})
 	app.Settle()
 	app.Advance(600 * time.Millisecond)
-	if !mgr.Transitioning() || mgr.TransitionProgress() <= 1 {
+	if !mgr.Transitioning() || !(mgr.TransitionProgress() > 1) {
 		t.Fatalf("transitioning=%v progress=%v, want an overshoot past 1", mgr.Transitioning(), mgr.TransitionProgress())
 	}
 	d, err := statedump.Capture(statedump.Source{Scenes: mgr})

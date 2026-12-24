@@ -203,7 +203,7 @@ func TestPerceptionEventsAndMemory(t *testing.T) {
 	if !ok || m.Visible || m.Pos != pt(51, 0) || m.Vel != pt(30, 0) || m.Age != step || m.Sense != ai.SenseSight || m.Attitude != ai.Hostile || m.Team != teamIntrude {
 		t.Fatalf("memory after losing sight = %+v", m)
 	}
-	if want := float32(1 - step.Seconds()/2); math.Abs(float64(m.Strength-want)) > 1e-6 {
+	if want := float32(1 - step.Seconds()/2); !(math.Abs(float64(m.Strength-want)) <= 1e-6) {
 		t.Fatalf("strength = %v, want %v", m.Strength, want)
 	}
 
@@ -245,7 +245,7 @@ func TestPerceptionHearingCreatesMemoryThatExpires(t *testing.T) {
 		t.Fatalf("memories = %+v", mems)
 	}
 	m := mems[0]
-	if m.Pos != pt(0, 40) || m.Sense != ai.SenseHearing || m.Visible || m.Vel != (core.Point{}) || m.Age != 0 || math.Abs(float64(m.Strength)-0.2) > 1e-6 {
+	if m.Pos != pt(0, 40) || m.Sense != ai.SenseHearing || m.Visible || m.Vel != (core.Point{}) || m.Age != 0 || !(math.Abs(float64(m.Strength)-0.2) <= 1e-6) {
 		t.Fatalf("heard memory = %+v", m)
 	}
 	if ev := g.Events(); len(ev) != 2 || ev[0].Kind != ai.EventGained || ev[0].Memory.Sense != ai.SenseHearing {
@@ -301,7 +301,7 @@ func TestPerceptionHearingRefreshesAndSightWins(t *testing.T) {
 	if m.Sense != ai.SenseHearing || m.Pos != pt(-30, 0) || m.Vel != (core.Point{}) || m.Age != 0 || m.Visible {
 		t.Fatalf("heard after lost: %+v", m)
 	}
-	if want := float32(1 - 2*step.Seconds()/2); math.Abs(float64(m.Strength-want)) > 1e-6 {
+	if want := float32(1 - 2*step.Seconds()/2); !(math.Abs(float64(m.Strength-want)) <= 1e-6) {
 		t.Fatalf("strength = %v, want %v", m.Strength, want)
 	}
 	if ev := g.Events(); len(ev) != 1 || ev[0].Kind != ai.EventUpdated {
@@ -692,7 +692,7 @@ func TestPerceptionDamageTouchPredictedPosOcclusionAndShare(t *testing.T) {
 	if !g1.Sees(10) {
 		t.Fatal("2D perception should ignore VerticalHalfAngle")
 	}
-	if m, ok := g1.Memory(20); !ok || math.Abs(float64(m.Strength)-0.2) > 1e-5 {
+	if m, ok := g1.Memory(20); !ok || !(math.Abs(float64(m.Strength)-0.2) <= 1e-5) {
 		t.Fatalf("2D occluded noise = %+v %v", m, ok)
 	}
 	if m, ok := g1.Memory(30); !ok || m.Sense != ai.SenseDamage || m.Pos != pt(-1, 0) {

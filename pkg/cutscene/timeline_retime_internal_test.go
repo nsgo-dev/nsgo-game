@@ -33,7 +33,7 @@ func TestAnimationClipTime(t *testing.T) {
 	}
 	for _, tc := range cases {
 		got := animationClipTime(tc.anim, tc.clip, tc.local)
-		if math.Abs(float64(got)-tc.want) > 1e-6 {
+		if !(math.Abs(float64(got)-tc.want) <= 1e-6) {
 			t.Errorf("%s: animationClipTime(local=%v) = %v, want %v", tc.name, tc.local, got, tc.want)
 		}
 	}

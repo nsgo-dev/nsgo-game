@@ -35,10 +35,10 @@ func TestLayoutShapes(t *testing.T) {
 				rows = append(rows, 0)
 			}
 			rows[s.Row]++
-			if i > 0 && slots[i-1].Row == s.Row && slots[i-1].Offset.X >= s.Offset.X {
+			if i > 0 && slots[i-1].Row == s.Row && !(slots[i-1].Offset.X < s.Offset.X) {
 				t.Fatalf("%v: row %d not left to right", tc.f, s.Row)
 			}
-			if i > 0 && slots[i-1].Row < s.Row && slots[i-1].Offset.Y <= s.Offset.Y {
+			if i > 0 && slots[i-1].Row < s.Row && !(slots[i-1].Offset.Y > s.Offset.Y) {
 				t.Fatalf("%v: row %d not behind row %d", tc.f, s.Row, slots[i-1].Row)
 			}
 		}
@@ -50,7 +50,7 @@ func TestLayoutShapes(t *testing.T) {
 		for i := range slots {
 			sum = sum.Add(slots[i].Offset)
 			for j := i + 1; j < len(slots); j++ {
-				if d := slots[i].Offset.Dist(slots[j].Offset); d < tc.f.Spacing-1e-4 {
+				if d := slots[i].Offset.Dist(slots[j].Offset); !(d >= tc.f.Spacing-1e-4) {
 					t.Fatalf("%v: slots %d and %d %v apart", tc.f, i, j, d)
 				}
 			}
@@ -94,7 +94,7 @@ func TestAssignKeepsPathsUncrossed(t *testing.T) {
 	targets := rts.Place(nil, slots, math2d.Vec2{X: 20, Y: 2}, facing)
 	for i := range positions {
 		for j := range positions {
-			if positions[i].Y < positions[j].Y && !(targets[assigned[i]].Y < targets[assigned[j]].Y) {
+			if !(positions[i].Y >= positions[j].Y) && !(targets[assigned[i]].Y < targets[assigned[j]].Y) {
 				t.Fatalf("units %d and %d cross: %v", i, j, assigned)
 			}
 		}

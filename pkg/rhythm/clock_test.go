@@ -85,7 +85,7 @@ func TestClockBeatTimesStayWithinAMillisecondOfTheMap(t *testing.T) {
 		if d := got - time.Duration(math.Round(want*1e9)); d > time.Millisecond || d < -time.Millisecond {
 			t.Fatalf("beat %v scheduled at track %v, the map puts it at %v s", beat, got, want)
 		}
-		if b := c.Beat(at); math.Abs(tm.Seconds(b)-want) > 1e-3 {
+		if b := c.Beat(at); !(math.Abs(tm.Seconds(b)-want) <= 1e-3) {
 			t.Fatalf("the clock hears beat %v at beat %v's time", b, beat)
 		}
 	}
@@ -159,7 +159,7 @@ func TestClockFollowsAPlayer(t *testing.T) {
 	if d := clock.Track(now) - player.Position(); d.Abs() > time.Millisecond {
 		t.Fatalf("clock %v, player %v", clock.Track(now), player.Position())
 	}
-	if b, want := clock.Beat(now), tm.Beat(player.Position()); math.Abs(tm.Seconds(b)-tm.Seconds(want)) > 1e-3 {
+	if b, want := clock.Beat(now), tm.Beat(player.Position()); !(math.Abs(tm.Seconds(b)-tm.Seconds(want)) <= 1e-3) {
 		t.Fatalf("clock beat %v, player beat %v", b, want)
 	}
 	player.Seek(90 * time.Second)

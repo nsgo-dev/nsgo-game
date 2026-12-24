@@ -151,13 +151,13 @@ func TestAreaCostsMakeAgentsPreferRoads(t *testing.T) {
 
 	set := withRoads.NavMeshSet()
 	path, ok := set.FindPath(pathfind3d.AgentType{Name: "walker"}, start, goal)
-	if !ok || maxPathZ(path) < 16 {
+	if !ok || !(maxPathZ(path) >= 16) {
 		t.Fatalf("FindPath with a road at cost 0.25 = %v, %v; want the road loop", path, ok)
 	}
-	if z := walk(t, set, start, goal); z < 16 {
+	if z := walk(t, set, start, goal); !(z >= 16) {
 		t.Fatalf("an agent with a road at cost 0.25 reached z %v, want the road loop at z >= 16", z)
 	}
-	if z := walk(t, withRoads.TiledNavMeshSet(8), start, goal); z < 16 {
+	if z := walk(t, withRoads.TiledNavMeshSet(8), start, goal); !(z >= 16) {
 		t.Fatalf("a tiled-mesh agent with a road at cost 0.25 reached z %v, want the road loop", z)
 	}
 
@@ -166,7 +166,7 @@ func TestAreaCostsMakeAgentsPreferRoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if z := walk(t, plain.NavMeshSet(), start, goal); z > 4 {
+	if z := walk(t, plain.NavMeshSet(), start, goal); !(z <= 4) {
 		t.Fatalf("an agent without area costs reached z %v, want the grass shortcut", z)
 	}
 
@@ -175,7 +175,7 @@ func TestAreaCostsMakeAgentsPreferRoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if z := walk(t, noGrass.NavMeshSet(), start, goal); z < 16 {
+	if z := walk(t, noGrass.NavMeshSet(), start, goal); !(z >= 16) {
 		t.Fatalf("an agent with grass excluded reached z %v, want the road loop", z)
 	}
 
@@ -186,7 +186,7 @@ func TestAreaCostsMakeAgentsPreferRoads(t *testing.T) {
 		t.Fatal("NewAgent failed")
 	}
 	agent.SetTarget(goal)
-	if p := agent.Path(); len(p) == 0 || maxPathZ(p) > 4 {
+	if p := agent.Path(); len(p) == 0 || !(maxPathZ(p) <= 4) {
 		t.Fatalf("an agent with its own default filter planned %v, want the grass shortcut", p)
 	}
 }

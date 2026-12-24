@@ -35,10 +35,10 @@ func TestLabelMeasuresRealTextAndCachesPerStringFontAndWidth(t *testing.T) {
 		})
 		root.Draw(d, core.Bounds{Size: core.Size{Width: 400, Height: 200}})
 
-		if narrow.Bounds().Size.Width >= wide.Bounds().Size.Width {
+		if !(narrow.Bounds().Size.Width < wide.Bounds().Size.Width) {
 			t.Fatalf("proportional narrow width %v >= wide width %v (still using per-rune estimate?)", narrow.Bounds().Size.Width, wide.Bounds().Size.Width)
 		}
-		if cjk.Bounds().Size.Width <= narrow.Bounds().Size.Width {
+		if !(cjk.Bounds().Size.Width > narrow.Bounds().Size.Width) {
 			t.Fatalf("CJK width %v <= narrow Latin width %v", cjk.Bounds().Size.Width, narrow.Bounds().Size.Width)
 		}
 	})
@@ -180,7 +180,7 @@ func TestLabelMeasuresRealTextAndCachesPerStringFontAndWidth(t *testing.T) {
 		root := gamewidget.NewRoot(canvas)
 		root.Theme = &th
 		root.Layout(core.Bounds{Size: core.Size{Width: 320, Height: 180}})
-		if lbl.Bounds().Size.Height < 40 {
+		if !(lbl.Bounds().Size.Height >= 40) {
 			t.Fatalf("ScreenCanvas FixedWidth wrapped label height = %v, want >= 40", lbl.Bounds().Size.Height)
 		}
 	})
@@ -221,7 +221,7 @@ func TestMultiLineLabelAndButtonLayoutAndDraw(t *testing.T) {
 		t.Fatalf("wrapped label height = %v, want 40", lbl.Bounds().Size.Height)
 	}
 	// Wrapped button with default padding (12pt vertical) grows to fit 2 lines (40 + 12 = 52pt).
-	if btn.Bounds().Size.Height < 50 {
+	if !(btn.Bounds().Size.Height >= 50) {
 		t.Fatalf("wrapped button height = %v, want >= 50", btn.Bounds().Size.Height)
 	}
 

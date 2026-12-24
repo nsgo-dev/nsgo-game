@@ -14,7 +14,7 @@ func TestNavAgentGroupStepWithVelocitiesUsesStableOrder(t *testing.T) {
 	a.SetTarget(math3d.Vec3{X: 18, Y: 0, Z: 2})
 	b.SetTarget(math3d.Vec3{X: 18, Y: 0, Z: 2})
 	g.StepWithVelocities([]math3d.Vec3{{X: 1}, {X: -1}}, time.Second)
-	if a.Pos().X <= 2 || b.Pos().X >= 4 {
+	if !(a.Pos().X > 2) || !(b.Pos().X < 4) {
 		t.Fatalf("positions a=%v b=%v", a.Pos(), b.Pos())
 	}
 }

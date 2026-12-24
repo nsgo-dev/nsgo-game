@@ -23,7 +23,7 @@ func assertPathCollisionFree(t *testing.T, vol *pathfind3d.NavVolume, path []mat
 		for oi, ob := range obstacles {
 			clamped := ob.ClampPoint(p)
 			d := clamped.Dist(p)
-			if d+1e-3 < minClearance {
+			if !(d+1e-3 >= minClearance) {
 				t.Fatalf("waypoint %d (%v) too close to obstacle %d (%v): dist=%.4f < clearance=%.4f", i, p, oi, ob, d, minClearance)
 			}
 		}
@@ -194,11 +194,9 @@ func TestNavVolumeFromTrianglesAndPredicate(t *testing.T) {
 	}
 	maxY := float32(0)
 	for _, p := range path {
-		if p.Y > maxY {
-			maxY = p.Y
-		}
+		maxY = max(maxY, p.Y)
 	}
-	if maxY < 12.0 {
+	if !(maxY >= 12.0) {
 		t.Fatalf("expected path to clear Y=12 triangle wall, maxY=%.2f", maxY)
 	}
 	assertPathCollisionFree(t, triVol, path, nil, 0)
@@ -286,7 +284,7 @@ func TestNavVolumeNearestFreePoint(t *testing.T) {
 	if !ok || !vol.IsFree(got) {
 		t.Fatalf("expected valid free point near %v, got=%v ok=%v", inside, got, ok)
 	}
-	if math.Abs(float64(got.X-12.0)) > 0.05 || math.Abs(float64(got.Y-8.0)) > 0.05 || math.Abs(float64(got.Z-8.0)) > 0.05 {
+	if !(math.Abs(float64(got.X-12.0)) <= 0.05) || !(math.Abs(float64(got.Y-8.0)) <= 0.05) || !(math.Abs(float64(got.Z-8.0)) <= 0.05) {
 		t.Fatalf("expected nearest point near (12, 8, 8), got %v", got)
 	}
 
@@ -297,7 +295,7 @@ func TestNavVolumeNearestFreePoint(t *testing.T) {
 
 	// Out-of-bounds point with maxDist=0 (unlimited) snaps to nearest free point in Bounds.
 	outPt, ok := vol.NearestFreePoint(math3d.Vec3{X: -5, Y: 8, Z: 8}, 0)
-	if !ok || !vol.IsFree(outPt) || outPt.X > 0.1 {
+	if !ok || !vol.IsFree(outPt) || !(outPt.X <= 0.1) {
 		t.Fatalf("expected out-of-bounds point to snap near X=0, got=%v ok=%v", outPt, ok)
 	}
 }

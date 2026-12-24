@@ -36,10 +36,10 @@ func TestFanCentersSpacesAndTilts(t *testing.T) {
 		}
 	}
 	// Symmetric: the ends tilt and drop alike in opposite directions, the middle stays upright.
-	if three[1].Rot != 0 || !near32(three[0].Rot, -three[2].Rot) || three[2].Rot <= 0 {
+	if three[1].Rot != 0 || !near32(three[0].Rot, -three[2].Rot) || !(three[2].Rot > 0) {
 		t.Fatalf("rotations = %g %g %g, want -r 0 r with r > 0", three[0].Rot, three[1].Rot, three[2].Rot)
 	}
-	if !near32(three[0].Pos.Y, three[2].Pos.Y) || three[0].Pos.Y <= three[1].Pos.Y {
+	if !near32(three[0].Pos.Y, three[2].Pos.Y) || !(three[0].Pos.Y > three[1].Pos.Y) {
 		t.Fatalf("ys = %g %g %g, want ends below the middle", three[0].Pos.Y, three[1].Pos.Y, three[2].Pos.Y)
 	}
 }

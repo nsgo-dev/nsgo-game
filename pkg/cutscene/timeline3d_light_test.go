@@ -270,7 +270,7 @@ func TestTimeline3DLightConesStayValid(t *testing.T) {
 				}
 				lampSpot(t, f)
 				built := f.builtLight("lamp").Doc
-				if built.InnerCone >= built.EffectiveOuterCone() || built.EffectiveOuterCone() > 90 || built.EffectiveOuterCone() <= 0 {
+				if !(built.InnerCone < built.EffectiveOuterCone()) || !(built.EffectiveOuterCone() <= 90) || !(built.EffectiveOuterCone() > 0) {
 					t.Fatalf("built cones @%v = inner %v outer %v", at, built.InnerCone, built.EffectiveOuterCone())
 				}
 			}
@@ -301,7 +301,7 @@ tracks:
 		t.Fatalf("cones depend on track order: %v/%v vs %v/%v", da.InnerCone, da.EffectiveOuterCone(), db.InnerCone, db.EffectiveOuterCone())
 	}
 	// Weight 0.5 blends outer 20 -> 85 to 52.5 and inner 10 -> 100 to 55, which is pinned just below the outer cone.
-	if da.EffectiveOuterCone() != 52.5 || da.InnerCone >= 52.5 || !near32(da.InnerCone, 52.5, 1e-4) {
+	if da.EffectiveOuterCone() != 52.5 || !(da.InnerCone < 52.5) || !near32(da.InnerCone, 52.5, 1e-4) {
 		t.Fatalf("cones at weight 0.5 = %v/%v, want just below 52.5 / 52.5", da.InnerCone, da.EffectiveOuterCone())
 	}
 }

@@ -117,13 +117,13 @@ func TestMenuPlacementFlipClampSafeAreaAndSheet(t *testing.T) {
 	if above.Sheet {
 		t.Fatalf("expected flip above, not sheet: %+v", above)
 	}
-	if above.Bounds.Origin.Y+above.Bounds.Size.Height > bottomOwner.Origin.Y+0.5 {
+	if !(above.Bounds.Origin.Y+above.Bounds.Size.Height <= bottomOwner.Origin.Y+0.5) {
 		t.Fatalf("did not flip above owner: menu=%+v owner=%+v", above.Bounds, bottomOwner)
 	}
-	if above.Bounds.Origin.X < safe.Origin.X || above.Bounds.Origin.X+above.Bounds.Size.Width > safe.Origin.X+safe.Size.Width {
+	if !(above.Bounds.Origin.X >= safe.Origin.X) || !(above.Bounds.Origin.X+above.Bounds.Size.Width <= safe.Origin.X+safe.Size.Width) {
 		t.Fatalf("horizontal clamp escaped safe area: menu=%+v safe=%+v", above.Bounds, safe)
 	}
-	if above.Bounds.Origin.Y < safe.Origin.Y || above.Bounds.Origin.Y+above.Bounds.Size.Height > safe.Origin.Y+safe.Size.Height {
+	if !(above.Bounds.Origin.Y >= safe.Origin.Y) || !(above.Bounds.Origin.Y+above.Bounds.Size.Height <= safe.Origin.Y+safe.Size.Height) {
 		t.Fatalf("vertical clamp escaped safe area: menu=%+v safe=%+v", above.Bounds, safe)
 	}
 
@@ -147,10 +147,10 @@ func TestMenuPlacementFlipClampSafeAreaAndSheet(t *testing.T) {
 	}
 	rightParent := core.Bounds{Origin: core.Point{X: 260, Y: 220}, Size: core.Size{Width: 110, Height: 32}}
 	subLeft := gamewidget.PlaceSubmenu(rightParent, safe, 140, 120)
-	if subLeft.Bounds.Origin.X+subLeft.Bounds.Size.Width > rightParent.Origin.X+0.5 {
+	if !(subLeft.Bounds.Origin.X+subLeft.Bounds.Size.Width <= rightParent.Origin.X+0.5) {
 		t.Fatalf("submenu did not flip left: %+v vs parent=%+v", subLeft.Bounds, rightParent)
 	}
-	if subLeft.Bounds.Origin.Y+subLeft.Bounds.Size.Height > safe.Origin.Y+safe.Size.Height {
+	if !(subLeft.Bounds.Origin.Y+subLeft.Bounds.Size.Height <= safe.Origin.Y+safe.Size.Height) {
 		t.Fatalf("submenu bottom escaped safe area: %+v vs safe=%+v", subLeft.Bounds, safe)
 	}
 
@@ -170,12 +170,12 @@ func TestMenuPlacementFlipClampSafeAreaAndSheet(t *testing.T) {
 	layer := layers.OpenMenu(menu, opts, nil)
 	mb := layer.MenuBounds()
 	safeFromInsets := core.Bounds{Origin: core.Point{X: 16, Y: 32}, Size: core.Size{Width: 368, Height: 264}}
-	if mb.Origin.X < safeFromInsets.Origin.X || mb.Origin.Y < safeFromInsets.Origin.Y ||
-		mb.Origin.X+mb.Size.Width > safeFromInsets.Origin.X+safeFromInsets.Size.Width ||
-		mb.Origin.Y+mb.Size.Height > safeFromInsets.Origin.Y+safeFromInsets.Size.Height {
+	if !(mb.Origin.X >= safeFromInsets.Origin.X) || !(mb.Origin.Y >= safeFromInsets.Origin.Y) ||
+		!(mb.Origin.X+mb.Size.Width <= safeFromInsets.Origin.X+safeFromInsets.Size.Width) ||
+		!(mb.Origin.Y+mb.Size.Height <= safeFromInsets.Origin.Y+safeFromInsets.Size.Height) {
 		t.Fatalf("OpenMenu bounds %+v escaped safe insets %+v", mb, safeFromInsets)
 	}
-	if mb.Origin.Y+mb.Size.Height > 250.5 {
+	if !(mb.Origin.Y+mb.Size.Height <= 250.5) {
 		t.Fatalf("OpenMenu near bottom should flip above owner Y=250, got %+v", mb)
 	}
 	layer.Close()
@@ -1008,7 +1008,7 @@ func TestMenuEdgeCasesCyclesClampingReentrancyAndLongPress(t *testing.T) {
 				t.Fatalf("%s returned non-finite bounds: %+v", name, b)
 			}
 		}
-		if b.Size.Width < 0 || b.Size.Height < 0 {
+		if !(b.Size.Width >= 0) || !(b.Size.Height >= 0) {
 			t.Fatalf("%s returned negative size: %+v", name, b)
 		}
 	}
@@ -1023,7 +1023,7 @@ func TestMenuEdgeCasesCyclesClampingReentrancyAndLongPress(t *testing.T) {
 	belowSafe := core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 300, Height: 200}}
 	farOwner := core.Bounds{Origin: core.Point{X: 50, Y: 900}, Size: core.Size{Width: 100, Height: 30}}
 	clamped := gamewidget.PlaceMenu(farOwner, belowSafe, 120, 80)
-	if clamped.Bounds.Origin.Y+clamped.Bounds.Size.Height > belowSafe.Origin.Y+belowSafe.Size.Height {
+	if !(clamped.Bounds.Origin.Y+clamped.Bounds.Size.Height <= belowSafe.Origin.Y+belowSafe.Size.Height) {
 		t.Fatalf("PlaceMenu with owner far below safe escaped bottom: %+v", clamped.Bounds)
 	}
 

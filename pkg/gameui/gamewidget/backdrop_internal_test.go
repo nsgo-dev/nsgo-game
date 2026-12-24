@@ -89,7 +89,7 @@ func TestBackdropKeyboardOffsetShiftsViewportClip(t *testing.T) {
 	app.Settle()
 
 	shift := float32(root.KeyboardOffset())
-	if shift <= 0 {
+	if !(shift > 0) {
 		t.Fatalf("expected positive KeyboardOffset when keyboard covers bottom field, got %v", shift)
 	}
 	vis := root.Viewport.VisibleBounds()
@@ -98,7 +98,7 @@ func TestBackdropKeyboardOffsetShiftsViewportClip(t *testing.T) {
 		t.Fatalf("got regions = %+v, want 1 clipped region", regs)
 	}
 	wantClipY := float32(vis.Origin.Y) - shift
-	if math.Abs(float64(float32(regs[0].Clip.Origin.Y)-wantClipY)) > 0.2 {
+	if !(math.Abs(float64(float32(regs[0].Clip.Origin.Y)-wantClipY)) <= 0.2) {
 		t.Fatalf("Clip.Origin.Y = %v, want %v (vis.Origin.Y=%v - shift=%v)", regs[0].Clip.Origin.Y, wantClipY, vis.Origin.Y, shift)
 	}
 }

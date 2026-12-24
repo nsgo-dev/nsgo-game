@@ -221,7 +221,7 @@ func TestGridWidgetLayoutAndSpatialNavigation(t *testing.T) {
 	if buttons[0].Bounds().Origin.Y != buttons[1].Bounds().Origin.Y {
 		t.Fatalf("row 0 Y mismatch: %v vs %v", buttons[0].Bounds(), buttons[1].Bounds())
 	}
-	if buttons[3].Bounds().Origin.Y <= buttons[0].Bounds().Origin.Y {
+	if !(buttons[3].Bounds().Origin.Y > buttons[0].Bounds().Origin.Y) {
 		t.Fatalf("row 1 should be below row 0: %v vs %v", buttons[3].Bounds(), buttons[0].Bounds())
 	}
 

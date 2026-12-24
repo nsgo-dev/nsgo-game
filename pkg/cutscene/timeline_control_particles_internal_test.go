@@ -149,7 +149,7 @@ func TestDocWorldTransform2DCycleAndEdgeCases(t *testing.T) {
 	if r := affineRotation2D(math2d.Affine{}); r != 0 {
 		t.Fatalf("zero affine rotation = %v, want 0", r)
 	}
-	if r := affineRotation2D(math2d.Affine{C: -2, D: 0}); math.Abs(float64(r-float32(math.Pi/2))) > 1e-5 {
+	if r := affineRotation2D(math2d.Affine{C: -2, D: 0}); !(math.Abs(float64(r-float32(math.Pi/2))) <= 1e-5) {
 		t.Fatalf("zero-X-scale affine rotation = %v, want pi/2", r)
 	}
 	if r := affineRotation2D(math2d.Affine{A: float32(math.NaN()), B: 1}); r != 0 {

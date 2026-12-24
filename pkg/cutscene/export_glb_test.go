@@ -147,7 +147,7 @@ func TestSampleGLTFAnimationSpinRepro(t *testing.T) {
 		if len(ch.Times) != 61 {
 			t.Errorf("channel %s keyframe count = %d, want 61", ch.Path, len(ch.Times))
 		}
-		if ch.Times[0] != 0 || math.Abs(float64(ch.Times[len(ch.Times)-1]-2.0)) > 1e-6 {
+		if ch.Times[0] != 0 || !(math.Abs(float64(ch.Times[len(ch.Times)-1]-2.0)) <= 1e-6) {
 			t.Errorf("channel %s time range = [%v, %v], want [0, 2.0]", ch.Path, ch.Times[0], ch.Times[len(ch.Times)-1])
 		}
 		gotPaths[ch.Path] = true
@@ -258,7 +258,7 @@ tracks:
 			Z: rotCh.Values[k*4+2],
 			W: rotCh.Values[k*4+3],
 		}
-		if dot := prev.Dot(cur); dot < 0 {
+		if dot := prev.Dot(cur); !(dot >= 0) {
 			t.Fatalf("keyframes %d -> %d have negative dot product %v (prev=%+v cur=%+v)", k-1, k, dot, prev, cur)
 		}
 	}
@@ -359,7 +359,7 @@ tracks:
 	if gc.Type != gltf.CameraPerspective {
 		t.Fatalf("cutscene_camera type = %q, want perspective", gc.Type)
 	}
-	if math.Abs(float64(gc.YFOV-math3d.DegToRad(45))) > 1e-4 {
+	if !(math.Abs(float64(gc.YFOV-math3d.DegToRad(45))) <= 1e-4) {
 		t.Errorf("cutscene_camera yfov = %v, want %v", gc.YFOV, math3d.DegToRad(45))
 	}
 
@@ -397,7 +397,7 @@ tracks:
 		wantV := wantCam.ViewMatrix()
 		gotV := gotCam.ViewMatrix()
 		for i := range 16 {
-			if math.Abs(float64(gotV[i]-wantV[i])) > 1e-4 {
+			if !(math.Abs(float64(gotV[i]-wantV[i])) <= 1e-4) {
 				t.Fatalf("k=%d view[%d] = %v, want %v", k, i, gotV[i], wantV[i])
 			}
 		}
@@ -451,11 +451,11 @@ tracks:
 	if len(anim.Times) != 33 {
 		t.Fatalf("len(Times) = %d, want 33", len(anim.Times))
 	}
-	if math.Abs(float64(anim.Times[len(anim.Times)-1]-1.05)) > 1e-5 {
+	if !(math.Abs(float64(anim.Times[len(anim.Times)-1]-1.05)) <= 1e-5) {
 		t.Fatalf("last time = %v, want 1.05", anim.Times[len(anim.Times)-1])
 	}
 	for i := 1; i < len(anim.Times); i++ {
-		if anim.Times[i] <= anim.Times[i-1] {
+		if !(anim.Times[i] > anim.Times[i-1]) {
 			t.Fatalf("Times not strictly increasing at %d: %v <= %v", i, anim.Times[i], anim.Times[i-1])
 		}
 	}
@@ -552,7 +552,7 @@ func applyChannelSamples(nodeIdx int, samples []gltf.ChannelSample) math3d.Trans
 
 func assertVec3NearExport(t *testing.T, label string, got, want math3d.Vec3, tol float64) {
 	t.Helper()
-	if math.Abs(float64(got.X-want.X)) > tol || math.Abs(float64(got.Y-want.Y)) > tol || math.Abs(float64(got.Z-want.Z)) > tol {
+	if !(math.Abs(float64(got.X-want.X)) <= tol) || !(math.Abs(float64(got.Y-want.Y)) <= tol) || !(math.Abs(float64(got.Z-want.Z)) <= tol) {
 		t.Fatalf("%s = %+v, want %+v (tol %g)", label, got, want, tol)
 	}
 }
@@ -564,7 +564,7 @@ func assertQuatNearExport(t *testing.T, label string, got, want math3d.Quat, tol
 	if ga.Dot(wb) < 0 {
 		wb = math3d.Quat{X: -wb.X, Y: -wb.Y, Z: -wb.Z, W: -wb.W}
 	}
-	if math.Abs(float64(ga.X-wb.X)) > tol || math.Abs(float64(ga.Y-wb.Y)) > tol || math.Abs(float64(ga.Z-wb.Z)) > tol || math.Abs(float64(ga.W-wb.W)) > tol {
+	if !(math.Abs(float64(ga.X-wb.X)) <= tol) || !(math.Abs(float64(ga.Y-wb.Y)) <= tol) || !(math.Abs(float64(ga.Z-wb.Z)) <= tol) || !(math.Abs(float64(ga.W-wb.W)) <= tol) {
 		t.Fatalf("%s = %+v, want %+v (tol %g)", label, ga, wb, tol)
 	}
 }
@@ -722,7 +722,7 @@ func TestSampleGLTFAnimationMorphWeights(t *testing.T) {
 		f.tl.Seek(time.Duration(math.Round(float64(tm) * float64(time.Second))))
 		want := cube.MorphWeights()
 		for wi := range want {
-			if d := math.Abs(float64(weights.Weights[k][wi] - want[wi])); d > 1e-6 {
+			if d := math.Abs(float64(weights.Weights[k][wi] - want[wi])); !(d <= 1e-6) {
 				t.Fatalf("key %d (%gs) weight %d = %v, Seek gives %v", k, tm, wi, weights.Weights[k][wi], want[wi])
 			}
 		}
@@ -759,7 +759,7 @@ func TestSampleGLTFAnimationMorphWeights(t *testing.T) {
 	for k, tm := range clip.Times {
 		got := ch.Sample(tm).Weights
 		for wi := range got {
-			if d := math.Abs(float64(got[wi] - weights.Weights[k][wi])); d > 1e-6 {
+			if d := math.Abs(float64(got[wi] - weights.Weights[k][wi])); !(d <= 1e-6) {
 				t.Fatalf("exported key %d weight %d = %v, want %v", k, wi, got[wi], weights.Weights[k][wi])
 			}
 		}

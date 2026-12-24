@@ -69,10 +69,10 @@ func TestDropThroughOneWayTiles(t *testing.T) {
 	if !r.DropStarted || !r.Dropping || r.Jump != platformer.JumpNone {
 		t.Fatalf("down + jump on a one-way tile: %+v", r)
 	}
-	if !c.Body.Body.OneWayDrop || c.Body.Grounded || c.Body.Body.Bounds().Bottom() <= 64 {
+	if !c.Body.Body.OneWayDrop || c.Body.Grounded || !(c.Body.Body.Bounds().Bottom() > 64) {
 		t.Fatalf("drop did not leave the platform: oneWayDrop=%v grounded=%v bottom=%v", c.Body.Body.OneWayDrop, c.Body.Grounded, c.Body.Body.Bounds().Bottom())
 	}
-	if c.Body.Body.VY <= 0 {
+	if !(c.Body.Body.VY > 0) {
 		t.Fatalf("drop step VY = %v, want falling", c.Body.Body.VY)
 	}
 
@@ -83,10 +83,10 @@ func TestDropThroughOneWayTiles(t *testing.T) {
 		if r.Dropping != c.Body.Body.OneWayDrop {
 			t.Fatalf("StepResult.Dropping=%v but Body.OneWayDrop=%v", r.Dropping, c.Body.Body.OneWayDrop)
 		}
-		if bottom < 80 && !r.Dropping {
+		if !(bottom >= 80) && !r.Dropping {
 			t.Fatalf("drop ended at bottom %v, before falling clear of the platform", bottom)
 		}
-		if bottom >= 80 && r.Dropping {
+		if !(bottom < 80) && r.Dropping {
 			t.Fatalf("drop still on at bottom %v, past the body's height below the platform", bottom)
 		}
 		if c.Body.Grounded {
@@ -531,7 +531,7 @@ func TestDropTrialDoesNotPushDynamicRigidTwice(t *testing.T) {
 	}
 	crateDrop, cDrop := run(platformer.DropDown)
 	crateNone, cNone := run(platformer.DropNone)
-	if crateNone.X <= 58 {
+	if !(crateNone.X > 58) {
 		t.Fatalf("the crate was never pushed: X=%v", crateNone.X)
 	}
 	if crateDrop.X != crateNone.X || crateDrop.VX != crateNone.VX || cDrop.Body.Body.Bounds() != cNone.Body.Body.Bounds() {

@@ -795,7 +795,7 @@ func TestTouchControlsReleaseDPadAndStickOnCancelAndHide(t *testing.T) {
 		}})
 		a.OnTouch(core.TouchEvent{Phase: core.TouchMove, Touches: []core.Touch{{ID: 2, Position: pt(look.Origin.X+look.Size.Width/2, look.Origin.Y), Changed: true}}})
 		a.Step()
-		if !a.Pressed("right") || a.Axis("move") != 1 || a.Axis("look_y") <= 0.5 {
+		if !a.Pressed("right") || a.Axis("move") != 1 || !(a.Axis("look_y") > 0.5) {
 			t.Fatalf("holding both: right=%v move=%v look_y=%v", a.Pressed("right"), a.Axis("move"), a.Axis("look_y"))
 		}
 	}

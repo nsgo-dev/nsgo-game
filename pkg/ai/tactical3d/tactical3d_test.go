@@ -212,11 +212,11 @@ func TestNavInfluenceMapMultiFloorIsolationAndRampDiffusion(t *testing.T) {
 			isoMap.Update()
 
 			f0West, ok := isoMap.Sample(math3d.Vec3{X: 2.5, Y: 0, Z: 5})
-			if !ok || math.Abs(float64(f0West-100)) > 1e-4 {
+			if !ok || !(math.Abs(float64(f0West-100)) <= 1e-4) {
 				t.Fatalf("floor 0 west = (%v, %v), want 100", f0West, ok)
 			}
 			f0East, ok := isoMap.Sample(math3d.Vec3{X: 7.5, Y: 0, Z: 5})
-			if !ok || f0East <= 0 {
+			if !ok || !(f0East > 0) {
 				t.Fatalf("floor 0 east should receive geodesic stamp along shared edge, got (%v, %v)", f0East, ok)
 			}
 			// Floor 1 directly above MUST be strictly 0!
@@ -242,7 +242,7 @@ func TestNavInfluenceMapMultiFloorIsolationAndRampDiffusion(t *testing.T) {
 			low, ok := isoMap.LowestInRadius(math3d.Vec3{X: 2.5, Y: 0, Z: 5}, 20, tactical3d.InfluenceQuery{
 				Reachable: true,
 			})
-			if !ok || low.Pos.Y > 0.5 {
+			if !ok || !(low.Pos.Y <= 0.5) {
 				t.Fatalf("LowestInRadius(Reachable) jumped to Y=%v (sample=%+v), want Y=0", low.Pos.Y, low)
 			}
 
@@ -263,7 +263,7 @@ func TestNavInfluenceMapMultiFloorIsolationAndRampDiffusion(t *testing.T) {
 			if v, _ := rampMap.Sample(math3d.Vec3{X: 7.5, Y: 4, Z: 5}); v != 0 {
 				t.Fatalf("floor 1 east received threat after 1 hop (vertical leak!): got %v, want 0", v)
 			}
-			if v, _ := rampMap.Sample(math3d.Vec3{X: 13, Y: 1, Z: 2}); v <= 0 {
+			if v, _ := rampMap.Sample(math3d.Vec3{X: 13, Y: 1, Z: 2}); !(v > 0) {
 				t.Fatalf("lower ramp should receive threat after 1 hop, got %v", v)
 			}
 
@@ -317,7 +317,7 @@ func TestNavInfluenceMapSourcesMomentumAlgebraAndFilter(t *testing.T) {
 	// Open the door by clearing NavFlagDisabled -> Revision increments, map auto-resyncs!
 	mesh.ClearPolygonFlags(1, pathfind3d.NavFlagDisabled)
 	threat.Update()
-	if threat.PolygonValue(1) <= 0 || threat.PolygonValue(2) <= 0 {
+	if !(threat.PolygonValue(1) > 0) || !(threat.PolygonValue(2) > 0) {
 		t.Fatalf("after opening door, poly1=%v poly2=%v should be > 0", threat.PolygonValue(1), threat.PolygonValue(2))
 	}
 
@@ -327,7 +327,7 @@ func TestNavInfluenceMapSourcesMomentumAlgebraAndFilter(t *testing.T) {
 		t.Fatalf("RemoveSource failed")
 	}
 	threat.Spread(tactical3d.SpreadOptions{Decay: 1.0, Momentum: 0.5, Iterations: 1})
-	if math.Abs(float64(threat.PolygonValue(0)-before0*0.5)) > 1e-4 {
+	if !(math.Abs(float64(threat.PolygonValue(0)-before0*0.5)) <= 1e-4) {
 		t.Fatalf("momentum decay poly0 = %v, want %v", threat.PolygonValue(0), before0*0.5)
 	}
 
@@ -357,7 +357,7 @@ func TestNavInfluenceMapSourcesMomentumAlgebraAndFilter(t *testing.T) {
 	}
 
 	control.Normalize()
-	if math.Abs(float64(control.PolygonValue(0)-1)) > 1e-5 {
+	if !(math.Abs(float64(control.PolygonValue(0)-1)) <= 1e-5) {
 		t.Fatalf("Normalize max = %v, want 1", control.PolygonValue(0))
 	}
 	control.Abs()
@@ -396,7 +396,7 @@ func TestNavInfluenceMapOffMeshDirectedAndTiledDynamicSync(t *testing.T) {
 		t.Fatalf("IncludeOffMesh=false leaked over drop link: got %v, want 0", v)
 	}
 	imap.Spread(tactical3d.SpreadOptions{Decay: 0.1, Iterations: 2, IncludeOffMesh: true})
-	if v, _ := imap.Sample(math3d.Vec3{X: 7.5, Y: 0, Z: 5}); v <= 0 {
+	if v, _ := imap.Sample(math3d.Vec3{X: 7.5, Y: 0, Z: 5}); !(v > 0) {
 		t.Fatalf("IncludeOffMesh=true should propagate down drop link, got %v", v)
 	}
 
@@ -418,7 +418,7 @@ func TestNavInfluenceMapOffMeshDirectedAndTiledDynamicSync(t *testing.T) {
 		t.Fatalf("PolygonCount after adding tile = %d, want %d", imap.PolygonCount(), prevCount+1)
 	}
 	imap.Spread(tactical3d.SpreadOptions{Decay: 0.05, Iterations: 2})
-	if v, ok := imap.Sample(math3d.Vec3{X: 15, Y: 0, Z: 5}); !ok || v <= 0 {
+	if v, ok := imap.Sample(math3d.Vec3{X: 15, Y: 0, Z: 5}); !ok || !(v > 0) {
 		t.Fatalf("newly added tile should receive diffused threat, got (%v, %v)", v, ok)
 	}
 }
@@ -494,7 +494,7 @@ func TestGeneratorsStackedFloorsAndDeduplication(t *testing.T) {
 			t.Fatalf("tiled=%v RingGenerator = %d, want 8", tiledMode, len(cands))
 		}
 		for _, c := range cands {
-			if math.Abs(float64(c.Pos.Y-4)) > 1e-3 {
+			if !(math.Abs(float64(c.Pos.Y-4)) <= 1e-3) {
 				t.Fatalf("RingGenerator snapped to wrong floor Y=%v, want 4", c.Pos.Y)
 			}
 		}
@@ -510,7 +510,7 @@ func TestGeneratorsStackedFloorsAndDeduplication(t *testing.T) {
 	w.AddBody(crate)
 	pts2D := cover3d.FromWorld(w, cover3d.Options{Spacing: 1, Standoff: 0.5})
 	pts3D := tactical3d.CoverPointsFrom2D(pts2D)
-	if len(pts3D) == 0 || math.Abs(float64(pts3D[0].Pos.Y-4)) > 1e-3 || !pts3D[0].HasTag("cover") {
+	if len(pts3D) == 0 || !(math.Abs(float64(pts3D[0].Pos.Y-4)) <= 1e-3) || !pts3D[0].HasTag("cover") {
 		t.Fatalf("CoverPointsFrom2D unexpected result: %+v", pts3D)
 	}
 }
@@ -617,7 +617,7 @@ func TestTimeSlicedBudgetedEvaluationMatchesUnlimitedRun(t *testing.T) {
 		t.Fatalf("sliced len=%d != ref len=%d", len(got), len(refResults))
 	}
 	for i := range got {
-		if got[i].Pos != refResults[i].Pos || math.Abs(got[i].Score-refResults[i].Score) > 1e-9 {
+		if got[i].Pos != refResults[i].Pos || !(math.Abs(got[i].Score-refResults[i].Score) <= 1e-9) {
 			t.Fatalf("candidate[%d] mismatch: sliced=(%v, %v) ref=(%v, %v)",
 				i, got[i].Pos, got[i].Score, refResults[i].Pos, refResults[i].Score)
 		}
@@ -926,12 +926,12 @@ func TestRegressionReviewFixes(t *testing.T) {
 			Reachable:      true,
 			IncludeOffMesh: true,
 		})
-		if !ok || lowWalk.Pos.Y < 3 {
+		if !ok || !(lowWalk.Pos.Y >= 3) {
 			t.Fatalf("tiled=%v walkOnly LowestInRadius jumped off-mesh to %+v", tiledMode, lowWalk)
 		}
 		// With allowJump, Spread DOES cross the jump link!
 		om.Spread(tactical3d.SpreadOptions{Decay: 0.1, Iterations: 2, Filter: allowJump, IncludeOffMesh: true})
-		if v, _ := om.Sample(math3d.Vec3{X: 7.5, Y: 0, Z: 5}); v <= 0 {
+		if v, _ := om.Sample(math3d.Vec3{X: 7.5, Y: 0, Z: 5}); !(v > 0) {
 			t.Fatalf("tiled=%v allowJump spread should cross jump link, got %v", tiledMode, v)
 		}
 	}
@@ -1009,7 +1009,7 @@ func TestRegressionReviewFixes(t *testing.T) {
 	dynMap.AddSource(tactical3d.InfluenceSource{Pos: math3d.Vec3{X: 7.5, Y: 0, Z: 5}, Strength: 50})
 	dynMap.Update()
 	dynMap.Spread(tactical3d.SpreadOptions{Decay: 0.05, Iterations: 2})
-	if v, ok := dynMap.Sample(math3d.Vec3{X: 13, Y: 1, Z: 2}); !ok || v <= 0 {
+	if v, ok := dynMap.Sample(math3d.Vec3{X: 13, Y: 1, Z: 2}); !ok || !(v > 0) {
 		t.Fatalf("ramp tile should have influence before RemoveTile, got (%v, %v)", v, ok)
 	}
 	// RemoveTile (1,0) drops ramp polygons cleanly.
@@ -1036,7 +1036,7 @@ func TestRegressionReviewFixes(t *testing.T) {
 	tmDyn.RebuildTile(world3d.ChunkCoord{X: 0, Z: 0})
 	dynMap.Update()
 	dynMap.Spread(tactical3d.SpreadOptions{Decay: 0.05, Iterations: 2})
-	if v, ok := dynMap.Sample(math3d.Vec3{X: 2.5, Y: 0, Z: 5}); !ok || v <= 0 {
+	if v, ok := dynMap.Sample(math3d.Vec3{X: 2.5, Y: 0, Z: 5}); !ok || !(v > 0) {
 		t.Fatalf("after obstacle removal + RebuildTile, west half should receive threat: got (%v, %v)", v, ok)
 	}
 

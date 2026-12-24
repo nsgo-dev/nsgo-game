@@ -184,7 +184,7 @@ cues:
 	if got[0].Count() == 0 {
 		t.Fatal("3D emitter has no particles after 100ms")
 	}
-	if p := got[0].ParticleWorldPos(0); p.Sub(want).Len() > 1 {
+	if p := got[0].ParticleWorldPos(0); !(p.Sub(want).Len() <= 1) {
 		t.Fatalf("particle at %+v, want it near the emitter at %+v", p, want)
 	}
 
@@ -274,7 +274,7 @@ cues:
 			dir.Step(16 * time.Millisecond)
 			off := dir.ImpulseOffset3D()
 			for _, v := range []float32{off.X, off.Y, off.Z} {
-				if math.Abs(float64(v)) > 0.25 {
+				if !(math.Abs(float64(v)) <= 0.25) {
 					t.Fatalf("impulse offset %+v exceeds the 0.25 m amplitude", off)
 				}
 			}

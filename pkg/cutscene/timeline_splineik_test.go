@@ -111,11 +111,11 @@ func assertChainOnCurve(t *testing.T, label string, built *scenemodel.Built, cur
 	t.Helper()
 	for k, id := range ids {
 		p := drawnPos(built.Objects[id])
-		if d := curve.distanceTo(p); d > 2e-3 {
+		if d := curve.distanceTo(p); !(d <= 2e-3) {
 			t.Fatalf("%s: %s at %v is %g off the curve", label, id, p, d)
 		}
 		if k > 0 {
-			if l := p.Sub(drawnPos(built.Objects[ids[k-1]])).Len(); math.Abs(float64(l-0.4)) > 1e-4 {
+			if l := p.Sub(drawnPos(built.Objects[ids[k-1]])).Len(); !(math.Abs(float64(l-0.4)) <= 1e-4) {
 				t.Fatalf("%s: bone %s-%s length %g, want 0.4", label, ids[k-1], id, l)
 			}
 		}
@@ -240,7 +240,7 @@ tracks:
 		assertVec3Near(t, "root at "+at.String(), drawnPos(built.Objects["t0"]), curve.pointAt(0.2), 1e-3)
 		assertChainOnCurve(t, "at "+at.String(), built, curve, tailJoints)
 	}
-	if got := drawnPos(built.Objects["body"]); got.X < 0.49 {
+	if got := drawnPos(built.Objects["body"]); !(got.X >= 0.49) {
 		t.Fatalf("body at 2s = %v, want moved by its actor track", got)
 	}
 }

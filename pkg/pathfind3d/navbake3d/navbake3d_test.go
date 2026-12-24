@@ -42,7 +42,7 @@ func TestReferenceLevelClimbsStairs(t *testing.T) {
 	start := v3(1.5, 0, 2)
 	top := v3(8.5, platformY, 2)
 	path := findPath(t, nm, start, top)
-	if end := path[len(path)-1]; end.Y < platformY-0.1 || end.Y > platformY+0.2 {
+	if end := path[len(path)-1]; !(end.Y >= platformY-0.1) || !(end.Y <= platformY+0.2) {
 		t.Fatalf("path ends at height %v, want the platform's %v", end.Y, platformY)
 	}
 	// The mesh over the stairs is a ramp through the steps' edges: every point of the climb lies within a riser of the step under it, give or take a cell and the detail error, so the path never jumps more than a step at a time.
@@ -56,7 +56,7 @@ func TestReferenceLevelClimbsStairs(t *testing.T) {
 		step := int((p.X - stairs[0]) / stepRun)
 		lo := stepRise * float32(step)
 		hi := stepRise * float32(step+1)
-		if p.Y < lo-tol || p.Y > hi+tol {
+		if !(p.Y >= lo-tol) || !(p.Y <= hi+tol) {
 			t.Errorf("path point %v on step %d is at height %v, want between %v and %v", p, step, p.Y, lo, hi)
 		}
 	}
@@ -70,7 +70,7 @@ func TestReferenceLevelBridgeOverFloor(t *testing.T) {
 	// Across the bridge, the path stays on the deck.
 	path := findPath(t, nm, v3(8.5, platformY, 2), v3(16.5, platformY, 2))
 	for _, p := range sampleSegments(path, 0.1) {
-		if p.Y < platformY-0.1 {
+		if !(p.Y >= platformY-0.1) {
 			t.Fatalf("path across the bridge drops to %v at %v", p.Y, p)
 		}
 	}
@@ -80,12 +80,12 @@ func TestReferenceLevelBridgeOverFloor(t *testing.T) {
 	if !ok {
 		t.Fatal("no polygon on the floor under the bridge")
 	}
-	if y := nm.Polys[i].HeightAt(under.X, under.Z); y > 0.2 {
+	if y := nm.Polys[i].HeightAt(under.X, under.Z); !(y <= 0.2) {
 		t.Fatalf("the point under the bridge snapped to height %v, want the floor", y)
 	}
 	path = findPath(t, nm, under, v3(12.5, 0, 4.5))
 	for _, p := range path {
-		if p.Y > 0.2 {
+		if !(p.Y <= 0.2) {
 			t.Fatalf("path under the bridge climbs to %v", p)
 		}
 	}
@@ -133,7 +133,7 @@ func TestReferenceLevelLowCeiling(t *testing.T) {
 	// A path past the ceiling goes round it.
 	path := findPath(t, nm, v3(3, 0, 6), v3(11, 0, 6))
 	for _, p := range sampleSegments(path, 0.05) {
-		if p.Y < 0.5 && insideXZ(lowCeiling, p.X, p.Z, -0.01) {
+		if !(p.Y >= 0.5) && insideXZ(lowCeiling, p.X, p.Z, -0.01) {
 			t.Fatalf("path passes under the low ceiling at %v", p)
 		}
 	}
@@ -151,7 +151,7 @@ func TestReferenceLevelKeepsRadiusFromWalls(t *testing.T) {
 			if f == stairs && v[1] > 0.1 {
 				continue
 			}
-			if d := distXZ(f, v[0], v[2]); d < referenceAgent.Radius-tol {
+			if d := distXZ(f, v[0], v[2]); !(d >= referenceAgent.Radius-tol) {
 				t.Errorf("floor vertex %v is %v from an obstacle, nearer than the agent's radius %v", v, d, referenceAgent.Radius)
 			}
 		}
@@ -160,7 +160,7 @@ func TestReferenceLevelKeepsRadiusFromWalls(t *testing.T) {
 	nm := m.NavMesh()
 	path := findPath(t, nm, v3(11, 0, 8), v3(14, 0, 8))
 	for _, p := range sampleSegments(path, 0.05) {
-		if d := distXZ(wall, p.X, p.Z); d < referenceAgent.Radius-tol {
+		if d := distXZ(wall, p.X, p.Z); !(d >= referenceAgent.Radius-tol) {
 			t.Fatalf("path passes %v from the wall at %v", d, p)
 		}
 	}
@@ -178,7 +178,7 @@ func TestReferenceLevelLayerMask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if i, ok := m2.NavMesh().FindPolygon(v3(1.75, 0, 6.75)); ok && m2.NavMesh().Polys[i].HeightAt(1.75, 6.75) < 0.5 {
+	if i, ok := m2.NavMesh().FindPolygon(v3(1.75, 0, 6.75)); ok && !(m2.NavMesh().Polys[i].HeightAt(1.75, 6.75) >= 0.5) {
 		t.Fatal("an all-layer bake walks through the layer 2 block")
 	}
 }
@@ -189,7 +189,7 @@ func TestReferenceLevelTerrain(t *testing.T) {
 	end := path[len(path)-1]
 	// The terrain rises to between 0.2 and 1 at the far edge; the path ends on it within the detail error.
 	want := float32(18-10) / 10 * float32(0.6+0.4*sinf(10*0.5))
-	if d := end.Y - want; d < -0.25 || d > 0.25 {
+	if d := end.Y - want; !(d >= -0.25) || !(d <= 0.25) {
 		t.Fatalf("path ends at height %v on terrain of height %v", end.Y, want)
 	}
 }
@@ -274,7 +274,7 @@ func TestBakeMeshIsConvexAndCovered(t *testing.T) {
 			a := m.Vertices[p.Vertices[i]].Vec3()
 			b := m.Vertices[p.Vertices[(i+1)%n]].Vec3()
 			c := m.Vertices[p.Vertices[(i+2)%n]].Vec3()
-			if orient(a, b, c)*sign < -1e-6 {
+			if !(orient(a, b, c)*sign >= -1e-6) {
 				t.Fatalf("polygon %d is not convex at vertex %d", pi, (i+1)%n)
 			}
 		}
@@ -283,15 +283,15 @@ func TestBakeMeshIsConvexAndCovered(t *testing.T) {
 		for _, tri := range p.Triangles {
 			v := m.TriangleVertices(p, tri)
 			a := orient(v[0], v[1], v[2])
-			if a >= 0 {
+			if !(a < 0) {
 				t.Fatalf("polygon %d triangle %v winds clockwise or is degenerate", pi, tri)
 			}
-			if nrm := v[1].Sub(v[0]).Cross(v[2].Sub(v[0])); nrm.Y <= 0 {
+			if nrm := v[1].Sub(v[0]).Cross(v[2].Sub(v[0])); !(nrm.Y > 0) {
 				t.Fatalf("polygon %d triangle %v faces down", pi, tri)
 			}
 			triArea += a
 		}
-		if d := math.Abs(triArea) - math.Abs(polyArea); math.Abs(d) > 1e-3*(1+math.Abs(polyArea)) {
+		if d := math.Abs(triArea) - math.Abs(polyArea); !(math.Abs(d) <= 1e-3*(1+math.Abs(polyArea))) {
 			t.Fatalf("polygon %d: triangles cover area %v of %v", pi, triArea, polyArea)
 		}
 	}

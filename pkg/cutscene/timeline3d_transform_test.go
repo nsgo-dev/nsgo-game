@@ -73,7 +73,7 @@ tracks:
 	tl, crate, obj := buildCratePlayer(t, c)
 	initRot := crate.Local.Rot
 	initTilt := tiltFromUp(initRot)
-	if initTilt < 0.1 {
+	if !(initTilt >= 0.1) {
 		t.Fatalf("test crate is not tilted: %v", initRot)
 	}
 
@@ -89,10 +89,10 @@ tracks:
 	assertVec3Near(t, "crate pos @4s", crate.Local.Pos, math3d.Vec3{X: 1}, 1e-5)
 	want := math3d.QuatFromAxisAngle(math3d.Vec3Up(), math.Pi/2).Mul(initRot)
 	assertQuatNear(t, "crate rot @4s", crate.Local.Rot, want, 1e-5)
-	if got := tiltFromUp(crate.Local.Rot); math.Abs(got-initTilt) > 1e-5 {
+	if got := tiltFromUp(crate.Local.Rot); !(math.Abs(got-initTilt) <= 1e-5) {
 		t.Fatalf("tilt @4s = %v, want %v", got, initTilt)
 	}
-	if _, yaw, _ := tl.ActorPose3D("crate"); math.Abs(float64(yaw)-math.Pi/2) > 1e-5 {
+	if _, yaw, _ := tl.ActorPose3D("crate"); !(math.Abs(float64(yaw)-math.Pi/2) <= 1e-5) {
 		t.Fatalf("ActorPose3D yaw @4s = %v, want pi/2", yaw)
 	}
 
@@ -318,7 +318,7 @@ func TestTimeline3DPathOrientModes(t *testing.T) {
 			right := rot.RotateVec3(math3d.Vec3Right()).Norm()
 			wantTan := refFlight.Tangent(u).Norm()
 			assertVec3Near(t, fmt.Sprintf("level forward @u=%.1f", u), fwd, wantTan, 1e-4)
-			if math.Abs(float64(right.Y)) > 1e-5 {
+			if !(math.Abs(float64(right.Y)) <= 1e-5) {
 				t.Fatalf("level right axis has vertical component @u=%.1f: right=%v", u, right)
 			}
 			if wantTan.Y > 0.3 {
@@ -434,10 +434,10 @@ tracks:
 				t.Fatalf("non-finite rotation on vertical segment @u=%.3f: actor=%v cam=%v", u, ar, cam.Rot)
 			}
 			if i > 0 {
-				if dot := math.Abs(float64(prevActor.Dot(ar))); dot < 0.99 {
+				if dot := math.Abs(float64(prevActor.Dot(ar))); !(dot >= 0.99) {
 					t.Fatalf("actor tangent rotation discontinuity on vertical segment @u=%.3f: dot=%v", u, dot)
 				}
-				if dot := math.Abs(float64(prevCam.Dot(cam.Rot))); dot < 0.99 {
+				if dot := math.Abs(float64(prevCam.Dot(cam.Rot))); !(dot >= 0.99) {
 					t.Fatalf("dolly tangent rotation discontinuity on vertical segment @u=%.3f: dot=%v", u, dot)
 				}
 			}

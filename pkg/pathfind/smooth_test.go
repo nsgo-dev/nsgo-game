@@ -154,11 +154,11 @@ func assertSmoothedClearance(t *testing.T, g pathfind.Grid, pts []core.Point, op
 				y0 := oy + float64(row)*h
 				d := independentSegmentBoxDist(a, b, x0, y0, x0+w, y0+h)
 				if r == 0 {
-					if d <= 1e-7 {
+					if !(d > 1e-7) {
 						t.Fatalf("segment %d (%v -> %v) entered/grazed blocked cell (%d,%d) box [%.2f..%.2f, %.2f..%.2f] at dist=%g",
 							i, a, b, col, row, x0, x0+w, y0, y0+h, d)
 					}
-				} else if d < r-1e-6 {
+				} else if !(d >= r-1e-6) {
 					t.Fatalf("segment %d (%v -> %v) passed within radius %.4f of blocked cell (%d,%d): dist=%.6f",
 						i, a, b, r, col, row, d)
 				}
@@ -501,7 +501,7 @@ func TestAStarAnyAngleThetaStar(t *testing.T) {
 		if !slices.Equal(path, []pathfind.Cell{start, goal}) {
 			t.Fatalf("diag=%v: Theta* open path = %v, want [%v %v]", diag, path, start, goal)
 		}
-		if math.Abs(cost-wantDist) > 1e-9 {
+		if !(math.Abs(cost-wantDist) <= 1e-9) {
 			t.Fatalf("diag=%v: Theta* cost = %.9f, want %.9f", diag, cost, wantDist)
 		}
 	}
@@ -526,7 +526,7 @@ func TestAStarAnyAngleThetaStar(t *testing.T) {
 	if !tOk {
 		t.Fatal("expected Theta* path around corner")
 	}
-	if tCost >= cost8-1e-6 {
+	if !(tCost < cost8-1e-6) {
 		t.Fatalf("expected Theta* cost (%.6f) strictly less than 8-way A* (%.6f)", tCost, cost8)
 	}
 	// Verify every Theta* segment does not cut into or graze blocked cells (radius 0).
@@ -554,7 +554,7 @@ func TestAStarAnyAngleThetaStar(t *testing.T) {
 	thetaCut.NoCornerCutting = false
 	thetaCut.AnyAngle = true
 	cutPath, cutCost, cutOk := thetaCut.Find(pinch, pathfind.Cell{Col: 0, Row: 0}, pathfind.Cell{Col: 1, Row: 1})
-	if !cutOk || len(cutPath) != 2 || math.Abs(cutCost-math.Sqrt2) > 1e-9 {
+	if !cutOk || len(cutPath) != 2 || !(math.Abs(cutCost-math.Sqrt2) <= 1e-9) {
 		t.Fatalf("Theta* with NoCornerCutting=false gave (%v, %v, %v)", cutPath, cutCost, cutOk)
 	}
 
@@ -567,7 +567,7 @@ func TestAStarAnyAngleThetaStar(t *testing.T) {
 	if !cmOk {
 		t.Fatal("expected CostMap Theta* path")
 	}
-	if cmCost >= 10 {
+	if !(cmCost < 10) {
 		t.Fatalf("Theta* cut through expensive mud: cost=%v path=%v", cmCost, cmPath)
 	}
 	for _, c := range cmPath {

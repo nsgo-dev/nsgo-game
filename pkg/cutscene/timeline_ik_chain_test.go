@@ -67,7 +67,7 @@ func tailPositions(built *scenemodel.Built) []math3d.Vec3 {
 func assertTailLengths(t *testing.T, label string, pts []math3d.Vec3) {
 	t.Helper()
 	for i := 1; i < len(pts); i++ {
-		if l := pts[i].Sub(pts[i-1]).Len(); math.Abs(float64(l-0.4)) > 1e-4 {
+		if l := pts[i].Sub(pts[i-1]).Len(); !(math.Abs(float64(l-0.4)) <= 1e-4) {
 			t.Fatalf("%s: segment %d length %v, want 0.4", label, i, l)
 		}
 	}
@@ -81,7 +81,7 @@ func TestTimelineChainIKSolversReachAnInReachGoal(t *testing.T) {
 			tl.Seek(time.Second)
 			pts := tailPositions(built)
 			assertVec3Near(t, "root", pts[0], math3d.Vec3{Y: 1}, 1e-5)
-			if d := pts[len(pts)-1].Dist(math3d.Vec3{X: 1, Y: 0.2, Z: 0.6}); d > 1e-3 {
+			if d := pts[len(pts)-1].Dist(math3d.Vec3{X: 1, Y: 0.2, Z: 0.6}); !(d <= 1e-3) {
 				t.Fatalf("tip %v is %v from the toy, want within the 0.001 tolerance", pts[len(pts)-1], d)
 			}
 			assertTailLengths(t, solver, pts)
@@ -117,7 +117,7 @@ func TestTimelineChainIKBendsTowardsThePole(t *testing.T) {
 	}
 	pole := math3d.Vec3{X: 0.4, Y: 3, Z: 0.2}
 	for i := 1; i < len(pts)-1; i++ {
-		if d := off(pts[i]).Dot(off(pole)); d <= 0 {
+		if d := off(pts[i]).Dot(off(pole)); !(d > 0) {
 			t.Fatalf("%s at %v lies away from the pole (dot %v)", tailIDs[i], pts[i], d)
 		}
 	}
@@ -157,7 +157,7 @@ func TestTimelineChainIKSeekMatchesSteppedUpdateAndResetRestores(t *testing.T) {
 		t.Fatal("tail_1 unchanged after stepping into the ik clip")
 	}
 	// The actor track moves the toy before the ik track solves, so the tip follows it in the same frame.
-	if d := worldPos(built.Objects["tail_tip"]).Dist(worldPos(built.Objects["toy"])); d > 1e-3 {
+	if d := worldPos(built.Objects["tail_tip"]).Dist(worldPos(built.Objects["toy"])); !(d <= 1e-3) {
 		t.Fatalf("tip is %v from the moving toy", d)
 	}
 
@@ -227,7 +227,7 @@ func TestTimelineChainIKStopsAtAWorldTolerance(t *testing.T) {
 	built := buildTail(t, doc)
 	tl := newIKPlayer(t, chainIKCutscene("    tolerance: 0.01\n    clips:\n      - {start: 0s, duration: 2s, target: toy}\n"), built)
 	tl.Seek(time.Second)
-	if d := worldPos(built.Objects["tail_tip"]).Dist(worldPos(built.Objects["toy"])); d > 0.01 {
+	if d := worldPos(built.Objects["tail_tip"]).Dist(worldPos(built.Objects["toy"])); !(d <= 0.01) {
 		t.Fatalf("tip is %v from the toy, want within the 0.01 world tolerance", d)
 	}
 }

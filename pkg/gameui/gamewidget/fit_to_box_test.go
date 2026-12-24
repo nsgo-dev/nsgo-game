@@ -30,11 +30,11 @@ func TestLabelAndButtonFitToBoxAutoShrinkAndOverrun(t *testing.T) {
 				break
 			}
 		}
-		if drawnSize <= 0 || drawnSize >= 20 {
+		if !(drawnSize > 0) || !(drawnSize < 20) {
 			t.Fatalf("expected Label FitToBox to shrink font size below 20, got %v", drawnSize)
 		}
 		measuredW := d.MeasureText(lbl.Text, core.Font{Size: drawnSize})
-		if measuredW > 120.5 {
+		if !(measuredW <= 120.5) {
 			t.Fatalf("shrunk label text width %v exceeds box width 120", measuredW)
 		}
 	})
@@ -57,7 +57,7 @@ func TestLabelAndButtonFitToBoxAutoShrinkAndOverrun(t *testing.T) {
 		for _, op := range d.Ops {
 			if op.Kind == core.DrawFillText {
 				found = true
-				if math.Abs(float64(op.Font.Size-10)) > 0.2 {
+				if !(math.Abs(float64(op.Font.Size-10)) <= 0.2) {
 					t.Fatalf("expected button font size at MinScale 0.5 -> 10pt, got %v", op.Font.Size)
 				}
 				if len(op.Text) == 0 || op.Text[len(op.Text)-len("…"):] != "…" {
@@ -92,7 +92,7 @@ func TestLabelAndButtonFitToBoxAutoShrinkAndOverrun(t *testing.T) {
 				maxFont = op.Font.Size
 			}
 		}
-		if maxFont <= 0 || maxFont >= 16 {
+		if !(maxFont > 0) || !(maxFont < 16) {
 			t.Fatalf("expected RichLabel FitToBox to shrink below 16pt, got %v", maxFont)
 		}
 	})
@@ -119,7 +119,7 @@ func TestLabelAndButtonFitToBoxAutoShrinkAndOverrun(t *testing.T) {
 			}
 		}
 		// 3 lines at 16pt would be ~57.6pt > 24pt, so font size must shrink well below 10pt!
-		if drawnSize <= 0 || drawnSize >= 10 {
+		if !(drawnSize > 0) || !(drawnSize < 10) {
 			t.Fatalf("expected clamped FitToBox on 3-line label to shrink below 10pt, got %v", drawnSize)
 		}
 
@@ -130,7 +130,7 @@ func TestLabelAndButtonFitToBoxAutoShrinkAndOverrun(t *testing.T) {
 		}
 		mlRoot := gamewidget.NewRoot(&gamewidget.VBox{Children: []gamewidget.Widget{ml}})
 		mlRoot.Layout(core.Bounds{Size: core.Size{Width: 200, Height: 200}})
-		if ml.Bounds().Size.Height < 40 {
+		if !(ml.Bounds().Size.Height >= 40) {
 			t.Fatalf("3-line explicit-newline label measured height = %v, want >= 40", ml.Bounds().Size.Height)
 		}
 	})

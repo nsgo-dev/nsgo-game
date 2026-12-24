@@ -184,7 +184,7 @@ func TestTimeline3DShakeReproHoldsShotOutsideClipAndShakesInside(t *testing.T) {
 		if got.Projection != want.Projection {
 			t.Fatalf("at %v: shake changed the projection to %+v", at, got.Projection)
 		}
-		if d := got.Pos.Sub(want.Pos); math.Abs(float64(d.X)) > 0.3 || math.Abs(float64(d.Y)) > 0.3 || math.Abs(float64(d.Z)) > 0.1 {
+		if d := got.Pos.Sub(want.Pos); !(math.Abs(float64(d.X)) <= 0.3) || !(math.Abs(float64(d.Y)) <= 0.3) || !(math.Abs(float64(d.Z)) <= 0.1) {
 			t.Fatalf("at %v: position offset %v exceeds the amplitude", at, d)
 		}
 	}

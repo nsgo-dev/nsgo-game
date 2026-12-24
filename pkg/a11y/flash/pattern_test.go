@@ -64,11 +64,11 @@ func TestAStaticGratingFailsByItsArea(t *testing.T) {
 		t.Fatalf("a still 1-px grating over half the frame: %+v", r)
 	}
 	w := r.Windows[0]
-	if len(r.Windows) != 1 || w.Kind != KindPattern || w.FirstFrame != 0 || w.LastFrame != 9 || w.Start != 0 || math.Abs(w.End-1.0/3) > 1e-9 || w.Motion != MotionStationary || w.Pairs != 16 {
+	if len(r.Windows) != 1 || w.Kind != KindPattern || w.FirstFrame != 0 || w.LastFrame != 9 || w.Start != 0 || !(math.Abs(w.End-1.0/3) <= 1e-9) || w.Motion != MotionStationary || w.Pairs != 16 {
 		t.Errorf("windows %+v", r.Windows)
 	}
 	// the half and the edge of its last stripe
-	if w.Area < 0.5 || w.Area > 33.0/64+1e-9 {
+	if !(w.Area >= 0.5) || !(w.Area <= 33.0/64+1e-9) {
 		t.Errorf("area %g, want about half", w.Area)
 	}
 	if !r.FrameStats[0].PatternFail || r.FrameStats[0].PatternArea != w.Area {
@@ -78,12 +78,12 @@ func TestAStaticGratingFailsByItsArea(t *testing.T) {
 	// the same grating in a band of three rows, under a tenth of the frame
 	band := image.Rect(0, 0, 64, 3)
 	r = analyse(t, still(stripes(64, 36, black, black, white, band, 1, 0), 10), Options{})
-	if !r.OK() || !r.Pattern.Pass || math.Abs(r.Pattern.MaxArea-3.0/36) > 1e-9 || r.Pattern.MaxPairs != 32 {
+	if !r.OK() || !r.Pattern.Pass || !(math.Abs(r.Pattern.MaxArea-3.0/36) <= 1e-9) || r.Pattern.MaxPairs != 32 {
 		t.Errorf("a grating over a twelfth of the frame: %+v %+v", r.Pattern, r.Windows)
 	}
 	// four rows fill a third of a 10 degree field's twelve
 	quad := image.Rect(0, 0, 64, 4)
-	if r := analyse(t, still(stripes(64, 36, black, black, white, quad, 1, 0), 10), Options{Viewing: ViewingDesktop}); r.OK() || math.Abs(r.Pattern.MaxArea-4.0/12) > 1e-9 {
+	if r := analyse(t, still(stripes(64, 36, black, black, white, quad, 1, 0), 10), Options{Viewing: ViewingDesktop}); r.OK() || !(math.Abs(r.Pattern.MaxArea-4.0/12) <= 1e-9) {
 		t.Errorf("four rows on desktop viewing: %+v", r.Pattern)
 	}
 	// a larger area limit lets half the frame pass
@@ -160,7 +160,7 @@ func TestSmoothDriftIsExemptAndOtherMotionIsNot(t *testing.T) {
 	if r.Pattern.Pass || r.Pattern.DriftFrames != 3 {
 		t.Fatalf("a drift jumping back at the seam: %+v", r.Pattern)
 	}
-	if w := patternWindows(r); len(w) != 1 || w[0].FirstFrame != 4 || w[0].LastFrame != 0 || math.Abs(w[0].Start-4.0/30) > 1e-9 || math.Abs(w[0].End-6.0/30) > 1e-9 {
+	if w := patternWindows(r); len(w) != 1 || w[0].FirstFrame != 4 || w[0].LastFrame != 0 || !(math.Abs(w[0].Start-4.0/30) <= 1e-9) || !(math.Abs(w[0].End-6.0/30) <= 1e-9) {
 		t.Errorf("seam windows %+v, want frame 4 to frame 0", w)
 	}
 }
@@ -209,7 +209,7 @@ func TestLargeFramesKeepTwoPixelStripes(t *testing.T) {
 	if a.geo.patW != 320 || a.geo.patH != 180 {
 		t.Fatalf("pattern samples %dx%d", a.geo.patW, a.geo.patH)
 	}
-	if r := a.Report(); r.Pattern.Pass || r.Pattern.MaxArea < 0.99 {
+	if r := a.Report(); r.Pattern.Pass || !(r.Pattern.MaxArea >= 0.99) {
 		t.Errorf("2-px stripes on a 640x360 frame: %+v", r.Pattern)
 	}
 }

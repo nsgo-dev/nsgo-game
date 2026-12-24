@@ -111,7 +111,7 @@ func TestOrientationTurnsMeshesLikeFootprints(t *testing.T) {
 	for rotation := -4; rotation <= 7; rotation++ {
 		turned := placement.Square.Rotate(placement.Cell{X: 1}, rotation)
 		got := world3d.GridOrientationMat4(gridmapterrain.Orientation(rotation)).TransformDir(math3d.Vec3{X: 1})
-		if math.Abs(float64(got.X)-float64(turned.X)) > 1e-5 || math.Abs(float64(got.Z)-float64(turned.Y)) > 1e-5 || math.Abs(float64(got.Y)) > 1e-5 {
+		if !(math.Abs(float64(got.X)-float64(turned.X)) <= 1e-5) || !(math.Abs(float64(got.Z)-float64(turned.Y)) <= 1e-5) || !(math.Abs(float64(got.Y)) <= 1e-5) {
 			t.Errorf("rotation %d: the mesh's +X goes to %v, want (%d, 0, %d)", rotation, got, turned.X, turned.Y)
 		}
 		if o := gridmapterrain.Orientation(rotation); o > 3 {

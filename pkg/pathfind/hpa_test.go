@@ -130,7 +130,7 @@ func TestHPABasic4WayAnd8Way(t *testing.T) {
 			}
 			verifyPath(t, g, path, start, goal, tc.diagonal, !tc.allowCornerCutting)
 			exact := computePathCost(g, path, tc.diagonal)
-			if math.Abs(cost-exact) > 1e-6 {
+			if !(math.Abs(cost-exact) <= 1e-6) {
 				t.Fatalf("reported cost = %v, computed path cost = %v", cost, exact)
 			}
 
@@ -138,10 +138,10 @@ func TestHPABasic4WayAnd8Way(t *testing.T) {
 			if !optOK {
 				t.Fatal("AStar failed")
 			}
-			if cost+1e-9 < optCost {
+			if !(cost+1e-9 >= optCost) {
 				t.Fatalf("HPA cost %v < optimal A* cost %v", cost, optCost)
 			}
-			if ratio := cost / optCost; ratio > 1.20 {
+			if ratio := cost / optCost; !(ratio <= 1.20) {
 				t.Fatalf("HPA suboptimality ratio = %.3f (cost=%v, opt=%v), want <= 1.20", ratio, cost, optCost)
 			}
 		})
@@ -164,7 +164,7 @@ func TestHPASameClusterWithDetourOutside(t *testing.T) {
 		t.Fatal("expected HPA path detouring through neighboring cluster")
 	}
 	verifyPath(t, g, path, start, goal, true, true)
-	if math.Abs(cost-computePathCost(g, path, true)) > 1e-6 {
+	if !(math.Abs(cost-computePathCost(g, path, true)) <= 1e-6) {
 		t.Fatalf("cost mismatch: %v vs %v", cost, computePathCost(g, path, true))
 	}
 	// Verify path actually dipped into row >= 16.
@@ -203,7 +203,7 @@ func TestHPADiagonalCornerSqueezeCompleteness(t *testing.T) {
 		t.Fatal("expected path through diagonal border squeeze when AllowCornerCutting is true")
 	}
 	verifyPath(t, g, path, pathfind.Cell{Col: 1, Row: 5}, pathfind.Cell{Col: 14, Row: 6}, true, false)
-	if math.Abs(cost-computePathCost(g, path, true)) > 1e-6 {
+	if !(math.Abs(cost-computePathCost(g, path, true)) <= 1e-6) {
 		t.Fatalf("cost mismatch: %v", cost)
 	}
 }
@@ -232,10 +232,10 @@ func TestHPAWeightedCostMap(t *testing.T) {
 	}
 	verifyPath(t, cm, path, start, goal, true, true)
 	_, optCost, _ := astar.Find(cm, start, goal)
-	if math.Abs(cost-computePathCost(cm, path, true)) > 1e-6 {
+	if !(math.Abs(cost-computePathCost(cm, path, true)) <= 1e-6) {
 		t.Fatalf("cost mismatch: %v vs %v", cost, computePathCost(cm, path, true))
 	}
-	if ratio := cost / optCost; ratio > 1.25 {
+	if ratio := cost / optCost; !(ratio <= 1.25) {
 		t.Fatalf("weighted HPA ratio = %.3f (cost=%v, opt=%v), want <= 1.25", ratio, cost, optCost)
 	}
 }
@@ -267,7 +267,7 @@ func TestHPAAsymmetricEdgeCostGrid(t *testing.T) {
 		t.Fatal("expected eastbound path down one-way cliff")
 	}
 	verifyPath(t, g, path, pathfind.Cell{Col: 2, Row: 4}, pathfind.Cell{Col: 12, Row: 4}, false, true)
-	if math.Abs(cost-computePathCost(g, path, false)) > 1e-6 {
+	if !(math.Abs(cost-computePathCost(g, path, false)) <= 1e-6) {
 		t.Fatalf("cost mismatch: %v", cost)
 	}
 
@@ -332,7 +332,7 @@ func TestHPAIncrementalDirtyClusterUpdates(t *testing.T) {
 		t.Fatal("expected detour path around wall")
 	}
 	verifyPath(t, g, pAfter, start, goal, true, true)
-	if cAfter <= cBefore {
+	if !(cAfter > cBefore) {
 		t.Fatalf("expected detour to cost more than open path: before=%v after=%v", cBefore, cAfter)
 	}
 	if st := h.Stats(); st.LastRebuiltClusters >= 16 {
@@ -393,7 +393,7 @@ func TestHPAAbstractAndClusterQueries(t *testing.T) {
 	if !ok || len(clusters) < 2 {
 		t.Fatalf("FindClusters failed: %v %v %v", clusters, clCost, ok)
 	}
-	if math.Abs(absCost-clCost) > 1e-9 {
+	if !(math.Abs(absCost-clCost) <= 1e-9) {
 		t.Fatalf("abstract cost %v != cluster cost %v", absCost, clCost)
 	}
 	if clusters[0] != (pathfind.ClusterID{Col: 0, Row: 0}) || clusters[len(clusters)-1] != (pathfind.ClusterID{Col: 3, Row: 0}) {
@@ -500,7 +500,7 @@ func TestHPAEdgeCases(t *testing.T) {
 	a := pathfind.NewAStar()
 	a.Diagonal = true
 	_, optCost, _ := a.Find(g, pathfind.Cell{Col: 0, Row: 0}, pathfind.Cell{Col: 5, Row: 4})
-	if math.Abs(cost-optCost) > 1e-9 {
+	if !(math.Abs(cost-optCost) <= 1e-9) {
 		t.Fatalf("single-cluster cost = %v, want optimal %v", cost, optCost)
 	}
 }
@@ -530,7 +530,7 @@ func TestHPA1024OptimalityBound(t *testing.T) {
 	verifyPath(t, g, hpaPath, start, goal, true, true)
 
 	ratio := hpaCost / optCost
-	if ratio > 1.15 {
+	if !(ratio <= 1.15) {
 		t.Fatalf("1024x1024 HPA* cost ratio = %.4f (hpa=%.2f, astar=%.2f), want <= 1.15", ratio, hpaCost, optCost)
 	}
 }

@@ -73,7 +73,7 @@ func TestColorVisionFilterFromSettingsAndAssist(t *testing.T) {
 	})
 	app.Settle()
 
-	if math.Abs(assist.ColorBlindSeverity()-0.75) > 1e-6 {
+	if !(math.Abs(assist.ColorBlindSeverity()-0.75) <= 1e-6) {
 		t.Fatalf("ColorBlindSeverity = %v, want 0.75", assist.ColorBlindSeverity())
 	}
 	if _, ok := assist.ColorVisionFilter(); !ok {
@@ -124,7 +124,7 @@ func TestSimulateAtDaltonizeAndColorDistance(t *testing.T) {
 			a11y.Simulate(a11y.Daltonize(red, mode, 1.0), mode),
 			a11y.Simulate(a11y.Daltonize(green, mode, 1.0), mode),
 		)
-		if after <= before+5.0 {
+		if !(after > before+5.0) {
 			t.Errorf("%s: Daltonize did not increase simulated distance: before=%.1f after=%.1f", mode, before, after)
 		}
 	}
@@ -176,7 +176,7 @@ func TestAchromatopsiaSimulatesLuminanceEquivalentGrey(t *testing.T) {
 			nb := uint32(n)
 			step = math.Max(step, math.Abs(wcagLuminance(core.Color(nb<<24|nb<<16|nb<<8|0xff))-wcagLuminance(got|0xff)))
 		}
-		if d := math.Abs(wcagLuminance(got) - want); d > step/2+1e-12 {
+		if d := math.Abs(wcagLuminance(got) - want); !(d <= step/2+1e-12) {
 			t.Errorf("Simulate(%#08x, achromatopsia) = %#08x, luminance %.6f, want %.6f (off by %.6f, half step %.6f)", uint32(c), uint32(got), wcagLuminance(got), want, d, step/2)
 		}
 		if at := a11y.SimulateAt(c, a11y.VisionAchromatopsia, 1); at != got {
@@ -221,7 +221,7 @@ func TestAchromatopsiaSimulatesLuminanceEquivalentGrey(t *testing.T) {
 
 func TestDeltaE2000OnSRGBColors(t *testing.T) {
 	white, black := core.RGB(0xFFFFFF), core.RGB(0x000000)
-	if got := a11y.DeltaE2000(white, black); math.Abs(got-100) > 1e-3 {
+	if got := a11y.DeltaE2000(white, black); !(math.Abs(got-100) <= 1e-3) {
 		t.Errorf("DeltaE2000(white, black) = %.4f, want 100", got)
 	}
 	for _, c := range []core.Color{white, black, core.RGB(0x56B4E9), core.RGB(0xE69F00)} {

@@ -229,7 +229,7 @@ func TestSmartObjectsUnregisterPositionPoseAndLeases(t *testing.T) {
 	if !ok {
 		t.Fatal("SlotWorldPose failed")
 	}
-	if math.Abs(wx-100) > 1e-6 || math.Abs(wy-60) > 1e-6 || math.Abs(wf-(math.Pi/2+0.5)) > 1e-6 {
+	if !(math.Abs(wx-100) <= 1e-6) || !(math.Abs(wy-60) <= 1e-6) || !(math.Abs(wf-(math.Pi/2+0.5)) <= 1e-6) {
 		t.Fatalf("SlotWorldPose = (%g, %g, %g), want (100, 60, %g)", wx, wy, wf, math.Pi/2+0.5)
 	}
 

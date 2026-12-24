@@ -49,7 +49,7 @@ func TestTimeline3DCameraFromDocResolvesFocalLength(t *testing.T) {
 			if !ok {
 				t.Fatalf("aspect %v at %v: no camera", tc.aspect, at)
 			}
-			if got := float64(cam.Projection.FOVY) * 180 / math.Pi; math.Abs(got-tc.wantDeg) > 0.01 {
+			if got := float64(cam.Projection.FOVY) * 180 / math.Pi; !(math.Abs(got-tc.wantDeg) <= 0.01) {
 				t.Fatalf("aspect %v at %v: FOVY = %v degrees, want about %v", tc.aspect, at, got, tc.wantDeg)
 			}
 			if cam.Projection.ShiftX != -0.1 {
@@ -112,7 +112,7 @@ tracks:
 		if !ok {
 			t.Fatalf("at %v: no camera", tc.at)
 		}
-		if math.Abs(float64(cam.Projection.FOVY-tc.want)) > 1e-4 {
+		if !(math.Abs(float64(cam.Projection.FOVY-tc.want)) <= 1e-4) {
 			t.Fatalf("at %v: FOVY = %v rad (%v deg), want %v rad (%v deg)",
 				tc.at, cam.Projection.FOVY, math3d.RadToDeg(cam.Projection.FOVY), tc.want, math3d.RadToDeg(tc.want))
 		}
@@ -146,7 +146,7 @@ func TestParseAndEvalCameraMoveWithFocalLengthOnly(t *testing.T) {
 		t.Fatal("no camera")
 	}
 	want := scene3d.FOVYFromFocalLength(50, 36, 24, scene3d.SensorFitAuto, aspect)
-	if math.Abs(float64(cam.Projection.FOVY-want)) > 1e-4 {
+	if !(math.Abs(float64(cam.Projection.FOVY-want)) <= 1e-4) {
 		t.Fatalf("end FOVY = %v, want %v", cam.Projection.FOVY, want)
 	}
 }
@@ -188,7 +188,7 @@ tracks:
 		t.Fatal("no camera")
 	}
 	want := scene3d.FOVYFromFocalLength(85, 36, 24, scene3d.SensorFitHorizontal, aspect)
-	if math.Abs(float64(cam.Projection.FOVY-want)) > 1e-4 {
+	if !(math.Abs(float64(cam.Projection.FOVY-want)) <= 1e-4) {
 		t.Fatalf("useCamera override FOVY = %v, want %v", cam.Projection.FOVY, want)
 	}
 }

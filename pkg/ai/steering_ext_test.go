@@ -56,11 +56,11 @@ func TestSteeringExtPursueEvadeOffsetTable(t *testing.T) {
 				target: ai.Agent{Pos: pt(100, 0), Vel: pt(0, 100)},
 				check: func(t *testing.T, f core.Point) {
 					// Look-ahead = 100/(100+100) = 0.5s -> predicted (100, 50)
-					if f.X <= 0 || f.Y <= 0 {
+					if !(f.X > 0) || !(f.Y > 0) {
 						t.Fatalf("Pursue force = %v, want positive X and positive Y lead", f)
 					}
 					seekDirect := ai.Seek(ai.Agent{Pos: pt(0, 0), MaxSpeed: 100, MaxForce: 200}, pt(100, 0))
-					if f.Y <= seekDirect.Y+10 {
+					if !(f.Y > seekDirect.Y+10) {
 						t.Fatalf("Pursue did not lead target velocity: pursue=%v seek=%v", f, seekDirect)
 					}
 				},
@@ -77,12 +77,12 @@ func TestSteeringExtPursueEvadeOffsetTable(t *testing.T) {
 						ai.Agent{Pos: pt(200, 0), Vel: pt(0, 100)},
 						0,
 					)
-					if f.Y >= uncapped.Y {
+					if !(f.Y < uncapped.Y) {
 						t.Fatalf("capped Pursue Y (%v) should be less than uncapped (%v)", f.Y, uncapped.Y)
 					}
 					// Direction should match Seek toward (200, 20).
 					want := ai.Seek(ai.Agent{Pos: pt(0, 0), MaxSpeed: 100, MaxForce: 500}, pt(200, 20))
-					if ptDist(f, want) > 1e-3 {
+					if !(ptDist(f, want) <= 1e-3) {
 						t.Fatalf("capped Pursue = %v, want %v", f, want)
 					}
 				},
@@ -93,7 +93,7 @@ func TestSteeringExtPursueEvadeOffsetTable(t *testing.T) {
 				target: ai.Agent{Pos: pt(60, 0), Vel: pt(-80, 0)},
 				check: func(t *testing.T, f core.Point) {
 					want := ai.Seek(ai.Agent{Pos: pt(0, 0), Vel: pt(50, 0), MaxSpeed: 100, MaxForce: 200}, pt(60, 0))
-					if ptDist(f, want) > 1e-4 {
+					if !(ptDist(f, want) <= 1e-4) {
 						t.Fatalf("head-on Pursue = %v, want direct Seek %v", f, want)
 					}
 				},
@@ -149,7 +149,7 @@ func TestSteeringExtPursueEvadeOffsetTable(t *testing.T) {
 				panicRadius: 100,
 				check: func(t *testing.T, f core.Point) {
 					// Pursuer predicted to +X -> agent should flee toward -X and +Y.
-					if f.X >= -1 || f.Y <= 1 {
+					if !(f.X < -1) || !(f.Y > 1) {
 						t.Fatalf("Evade force = %v, want negative X and positive Y", f)
 					}
 				},
@@ -163,7 +163,7 @@ func TestSteeringExtPursueEvadeOffsetTable(t *testing.T) {
 				check: func(t *testing.T, f core.Point) {
 					// Predicted pursuer = (5, 0).
 					want := ai.Flee(ai.Agent{Pos: pt(0, 50), MaxSpeed: 50, MaxForce: 200}, pt(5, 0), 0)
-					if ptDist(f, want) > 1e-3 {
+					if !(ptDist(f, want) <= 1e-3) {
 						t.Fatalf("capped Evade = %v, want %v", f, want)
 					}
 				},
@@ -200,7 +200,7 @@ func TestSteeringExtPursueEvadeOffsetTable(t *testing.T) {
 		follower := ai.Agent{Pos: pt(30, 0), MaxSpeed: 100, MaxForce: 300}
 		f := ai.OffsetPursuit(follower, leader, pt(-10, 20), 10, 0.5)
 		// World target is (30, 40) + leaderVel*lookAhead -> strictly +Y from follower at (30, 0).
-		if math.Abs(float64(f.X)) > 1e-3 || f.Y <= 0 {
+		if !(math.Abs(float64(f.X)) <= 1e-3) || !(f.Y > 0) {
 			t.Fatalf("OffsetPursuit force = %v, want purely +Y toward rotated offset", f)
 		}
 
@@ -212,7 +212,7 @@ func TestSteeringExtPursueEvadeOffsetTable(t *testing.T) {
 			a.Step(ai.OffsetPursuit(a, stillLeader, pt(-20, 15), 60, 1.0), dt)
 		}
 		wantPos := pt(80, 115) // default fwd=(1,0), side=(0,1)
-		if d := ptDist(a.Pos, wantPos); d > 0.5 {
+		if d := ptDist(a.Pos, wantPos); !(d <= 0.5) {
 			t.Fatalf("OffsetPursuit settled at %v, want %v (dist %v)", a.Pos, wantPos, d)
 		}
 	})
@@ -229,7 +229,7 @@ func TestSteeringExtFlockingAndTacticalTable(t *testing.T) {
 		}
 		f := ai.Alignment(a, neighbors, 50)
 		// Average neighbor heading is +X -> desired (100, 0), steer = (100, -50).
-		if math.Abs(float64(f.X)-100) > 1e-3 || math.Abs(float64(f.Y)+50) > 1e-3 {
+		if !(math.Abs(float64(f.X)-100) <= 1e-3) || !(math.Abs(float64(f.Y)+50) <= 1e-3) {
 			t.Fatalf("Alignment = %v, want (100, -50)", f)
 		}
 		// Distant only -> zero.
@@ -248,7 +248,7 @@ func TestSteeringExtFlockingAndTacticalTable(t *testing.T) {
 		}
 		f := ai.Cohesion(a, neighbors, 40)
 		// Center of mass is (20, 0) -> Seek toward (20, 0) gives (100, 0).
-		if math.Abs(float64(f.X)-100) > 1e-3 || math.Abs(float64(f.Y)) > 1e-3 {
+		if !(math.Abs(float64(f.X)-100) <= 1e-3) || !(math.Abs(float64(f.Y)) <= 1e-3) {
 			t.Fatalf("Cohesion = %v, want (100, 0)", f)
 		}
 	})
@@ -267,7 +267,7 @@ func TestSteeringExtFlockingAndTacticalTable(t *testing.T) {
 				obstacles: []ai.Obstacle{{Center: pt(30, 0), Radius: 10}},
 				maxAhead:  60,
 				check: func(t *testing.T, f core.Point) {
-					if f.Y >= -10 || f.X >= 0 {
+					if !(f.Y < -10) || !(f.X < 0) {
 						t.Fatalf("dead-ahead avoidance = %v, want negative Y deflection and braking X", f)
 					}
 				},
@@ -278,7 +278,7 @@ func TestSteeringExtFlockingAndTacticalTable(t *testing.T) {
 				obstacles: []ai.Obstacle{{Center: pt(30, 6), Radius: 10}},
 				maxAhead:  60,
 				check: func(t *testing.T, f core.Point) {
-					if f.Y >= -10 {
+					if !(f.Y < -10) {
 						t.Fatalf("left obstacle avoidance = %v, want negative Y", f)
 					}
 				},
@@ -289,7 +289,7 @@ func TestSteeringExtFlockingAndTacticalTable(t *testing.T) {
 				obstacles: []ai.Obstacle{{Center: pt(30, -6), Radius: 10}},
 				maxAhead:  60,
 				check: func(t *testing.T, f core.Point) {
-					if f.Y <= 10 {
+					if !(f.Y > 10) {
 						t.Fatalf("right obstacle avoidance = %v, want positive Y", f)
 					}
 				},
@@ -325,7 +325,7 @@ func TestSteeringExtFlockingAndTacticalTable(t *testing.T) {
 				},
 				maxAhead: 80,
 				check: func(t *testing.T, f core.Point) {
-					if f.Y <= 10 {
+					if !(f.Y > 10) {
 						t.Fatalf("nearest obstacle avoidance = %v, want positive Y from closer right obstacle", f)
 					}
 				},
@@ -347,10 +347,10 @@ func TestSteeringExtFlockingAndTacticalTable(t *testing.T) {
 
 		f1 := ai.WallAvoidance(a, []ai.Wall{wall}, 35)
 		f2 := ai.WallAvoidance(a, []ai.Wall{revWall}, 35)
-		if f1.X >= -10 || math.Abs(float64(f1.Y)) > 1e-3 {
+		if !(f1.X < -10) || !(math.Abs(float64(f1.Y)) <= 1e-3) {
 			t.Fatalf("head-on WallAvoidance = %v, want strong -X repulsion", f1)
 		}
-		if ptDist(f1, f2) > 1e-4 {
+		if !(ptDist(f1, f2) <= 1e-4) {
 			t.Fatalf("WallAvoidance depends on segment winding: %v != %v", f1, f2)
 		}
 
@@ -364,7 +364,7 @@ func TestSteeringExtFlockingAndTacticalTable(t *testing.T) {
 		bottomWall := ai.Wall{A: pt(-100, 0), B: pt(200, 0)}
 		slider := ai.Agent{Pos: pt(0, 10), Vel: pt(80, 0), MaxSpeed: 80, MaxForce: 200, Radius: 8}
 		fSlide := ai.WallAvoidance(slider, []ai.Wall{bottomWall}, 30)
-		if fSlide.Y <= 0 || math.Abs(float64(fSlide.X)) > 1e-3 {
+		if !(fSlide.Y > 0) || !(math.Abs(float64(fSlide.X)) <= 1e-3) {
 			t.Fatalf("parallel WallAvoidance = %v, want pure +Y push with zero X drag", fSlide)
 		}
 	})
@@ -381,7 +381,7 @@ func TestSteeringExtFlockingAndTacticalTable(t *testing.T) {
 			a.Step(ai.Hide(a, pursuer, obstacles, 3, 40), dt)
 		}
 		wantSpot := pt(68, 0)
-		if d := ptDist(a.Pos, wantSpot); d > 0.5 {
+		if d := ptDist(a.Pos, wantSpot); !(d <= 0.5) {
 			t.Fatalf("Hide settled at %v, want %v (dist %v)", a.Pos, wantSpot, d)
 		}
 
@@ -402,7 +402,7 @@ func TestSteeringExtFlockingAndTacticalTable(t *testing.T) {
 		for range 600 {
 			a.Step(ai.Interpose(a, ta, tb, 50), dt)
 		}
-		if d := ptDist(a.Pos, pt(50, 50)); d > 0.5 {
+		if d := ptDist(a.Pos, pt(50, 50)); !(d <= 0.5) {
 			t.Fatalf("stationary Interpose settled at %v, want (50, 50)", a.Pos)
 		}
 
@@ -411,7 +411,7 @@ func TestSteeringExtFlockingAndTacticalTable(t *testing.T) {
 		mB := ai.Agent{Pos: pt(0, 120), Vel: pt(60, 0)}
 		interceptor := ai.Agent{Pos: pt(0, 0), MaxSpeed: 110, MaxForce: 300}
 		f := ai.Interpose(interceptor, mA, mB, 10)
-		if f.X <= 10 || f.Y <= 10 {
+		if !(f.X > 10) || !(f.Y > 10) {
 			t.Fatalf("moving Interpose force = %v, want positive X lead and positive Y", f)
 		}
 	})
@@ -423,7 +423,7 @@ func TestSteeringExtFlockingAndTacticalTable(t *testing.T) {
 			ai.WeightedForce{Force: pt(0, 80), Weight: 1},
 			ai.WeightedForce{Force: pt(-50, 0), Weight: 1},
 		)
-		if math.Abs(float64(f.X)-60) > 1e-3 || math.Abs(float64(f.Y)-40) > 1e-3 {
+		if !(math.Abs(float64(f.X)-60) <= 1e-3) || !(math.Abs(float64(f.Y)-40) <= 1e-3) {
 			t.Fatalf("CombinePrioritized = %v, want (60, 40)", f)
 		}
 
@@ -432,7 +432,7 @@ func TestSteeringExtFlockingAndTacticalTable(t *testing.T) {
 			ai.WeightedForce{Force: pt(150, 0), Weight: 1},
 			ai.WeightedForce{Force: pt(0, 100), Weight: 1},
 		)
-		if math.Abs(float64(fSat.X)-100) > 1e-3 || math.Abs(float64(fSat.Y)) > 1e-3 {
+		if !(math.Abs(float64(fSat.X)-100) <= 1e-3) || !(math.Abs(float64(fSat.Y)) <= 1e-3) {
 			t.Fatalf("saturated CombinePrioritized = %v, want (100, 0)", fSat)
 		}
 
@@ -441,7 +441,7 @@ func TestSteeringExtFlockingAndTacticalTable(t *testing.T) {
 			ai.WeightedForce{Force: pt(200, 0), Weight: 0},
 			ai.WeightedForce{Force: pt(0, 50), Weight: 1},
 		)
-		if math.Abs(float64(fSkip.X)) > 1e-3 || math.Abs(float64(fSkip.Y)-50) > 1e-3 {
+		if !(math.Abs(float64(fSkip.X)) <= 1e-3) || !(math.Abs(float64(fSkip.Y)-50) <= 1e-3) {
 			t.Fatalf("zero-weight CombinePrioritized = %v, want (0, 50)", fSkip)
 		}
 	})
@@ -528,7 +528,7 @@ func TestFlocking200AgentsZeroAllocAndDeterministic(t *testing.T) {
 		if math.IsNaN(float64(r1[i].Pos.X)) || math.IsNaN(float64(r1[i].Pos.Y)) {
 			t.Fatalf("agent %d position became NaN: %+v", i, r1[i])
 		}
-		if ptLen(r1[i].Vel) > float64(r1[i].MaxSpeed)+1e-3 {
+		if !(ptLen(r1[i].Vel) <= float64(r1[i].MaxSpeed)+1e-3) {
 			t.Fatalf("agent %d speed %v exceeded MaxSpeed %v", i, ptLen(r1[i].Vel), r1[i].MaxSpeed)
 		}
 	}
@@ -608,10 +608,8 @@ func TestCorridorPathFollowingKeepsRadiusClear(t *testing.T) {
 
 		for wi, w := range walls {
 			d := distPointToSegment(agent.Pos, w.A, w.B)
-			if d < minClearance {
-				minClearance = d
-			}
-			if d < float64(agent.Radius) {
+			minClearance = min(minClearance, d)
+			if !(d >= float64(agent.Radius)) {
 				t.Fatalf("step %d: agent pos %v violated wall %d clearance: dist=%.4f < radius=%.4f",
 					step, agent.Pos, wi, d, agent.Radius)
 			}
@@ -624,7 +622,7 @@ func TestCorridorPathFollowingKeepsRadiusClear(t *testing.T) {
 	if !st.Done {
 		t.Fatalf("agent did not finish corridor path: pos=%v state=%+v", agent.Pos, st)
 	}
-	if minClearance < float64(agent.Radius) {
+	if !(minClearance >= float64(agent.Radius)) {
 		t.Fatalf("minimum corridor clearance %.4f < agent radius %.4f", minClearance, agent.Radius)
 	}
 }
@@ -634,12 +632,12 @@ func TestSteering3DBehaviorsTable(t *testing.T) {
 		a := ai.Agent3D{Pos: ai.Vec3{X: 0, Y: 0, Z: 0}, MaxSpeed: 100, MaxForce: 200, Radius: 5}
 
 		fSeek := ai.Seek3D(a, ai.Vec3{X: 0, Y: 50, Z: -50})
-		if fSeek.Y <= 0 || fSeek.Z >= 0 {
+		if !(fSeek.Y > 0) || !(fSeek.Z < 0) {
 			t.Fatalf("Seek3D = %v, want +Y and -Z", fSeek)
 		}
 
 		fArrive := ai.Arrive3D(ai.Agent3D{Pos: ai.Vec3{X: 80, Y: 0, Z: 0}, MaxSpeed: 60, MaxForce: 200}, ai.Vec3{X: 100, Y: 0, Z: 0}, 40)
-		if math.Abs(float64(fArrive.X)-30) > 1e-3 {
+		if !(math.Abs(float64(fArrive.X)-30) <= 1e-3) {
 			t.Fatalf("Arrive3D half slowRadius = %v, want X=30", fArrive)
 		}
 
@@ -649,14 +647,14 @@ func TestSteering3DBehaviorsTable(t *testing.T) {
 
 		target := ai.Agent3D{Pos: ai.Vec3{X: 100, Y: 0, Z: 0}, Vel: ai.Vec3{X: 0, Y: 80, Z: 0}}
 		fPursue := ai.Pursue3D(a, target, 0.5)
-		if fPursue.X <= 0 || fPursue.Y <= 0 {
+		if !(fPursue.X > 0) || !(fPursue.Y > 0) {
 			t.Fatalf("Pursue3D = %v, want +X and +Y lead", fPursue)
 		}
 
 		pursuer := ai.Agent3D{Pos: ai.Vec3{X: 0, Y: 0, Z: 0}, Vel: ai.Vec3{X: 80, Y: 0, Z: 0}}
 		evader := ai.Agent3D{Pos: ai.Vec3{X: 0, Y: 30, Z: 0}, MaxSpeed: 80, MaxForce: 200}
 		fEvade := ai.Evade3D(evader, pursuer, 100, 0.5)
-		if fEvade.X >= -1 || fEvade.Y <= 1 {
+		if !(fEvade.X < -1) || !(fEvade.Y > 1) {
 			t.Fatalf("Evade3D = %v, want -X and +Y", fEvade)
 		}
 
@@ -664,7 +662,7 @@ func TestSteering3DBehaviorsTable(t *testing.T) {
 		leader := ai.Agent3D{Pos: ai.Vec3{X: 0, Y: 0, Z: -20}, Vel: ai.Vec3{X: 0, Y: 0, Z: -20}}
 		follower := ai.Agent3D{Pos: ai.Vec3{X: 0, Y: 0, Z: 0}, MaxSpeed: 100, MaxForce: 300}
 		fOff := ai.OffsetPursuit3D(follower, leader, ai.Vec3{X: 10, Y: 5, Z: 10}, 5, 0.5)
-		if fOff.X <= 0 || fOff.Y <= 0 || fOff.Z >= 0 {
+		if !(fOff.X > 0) || !(fOff.Y > 0) || !(fOff.Z < 0) {
 			t.Fatalf("OffsetPursuit3D = %v, want +X, +Y, -Z", fOff)
 		}
 	})
@@ -675,20 +673,20 @@ func TestSteering3DBehaviorsTable(t *testing.T) {
 			a,
 			{Pos: ai.Vec3{X: 4, Y: 0, Z: 0}, Vel: ai.Vec3{X: 60, Y: 0, Z: 0}, Radius: 6},
 		}
-		if fSep := ai.Separation3D(a, neighbors, 20); fSep.X >= 0 {
+		if fSep := ai.Separation3D(a, neighbors, 20); !(fSep.X < 0) {
 			t.Fatalf("Separation3D = %v, want negative X", fSep)
 		}
-		if fAlign := ai.Alignment3D(a, neighbors, 30); fAlign.X <= 0 {
+		if fAlign := ai.Alignment3D(a, neighbors, 30); !(fAlign.X > 0) {
 			t.Fatalf("Alignment3D = %v, want positive X", fAlign)
 		}
-		if fCoh := ai.Cohesion3D(a, neighbors, 30); fCoh.X <= 0 {
+		if fCoh := ai.Cohesion3D(a, neighbors, 30); !(fCoh.X > 0) {
 			t.Fatalf("Cohesion3D = %v, want positive X", fCoh)
 		}
 
 		obs := []ai.Obstacle3D{{Center: ai.Vec3{X: 0, Y: 3, Z: -30}, Radius: 10}}
 		fObs := ai.ObstacleAvoidance3D(a, obs, 60)
 		// Obstacle slightly above (+Y) -> deflect downward (-Y).
-		if fObs.Y >= -5 {
+		if !(fObs.Y < -5) {
 			t.Fatalf("ObstacleAvoidance3D = %v, want negative Y deflection", fObs)
 		}
 
@@ -697,7 +695,7 @@ func TestSteering3DBehaviorsTable(t *testing.T) {
 		hider := ai.Agent3D{Pos: ai.Vec3{X: 10, Y: 0, Z: -50}, MaxSpeed: 80, MaxForce: 200, Radius: 4}
 		fHide := ai.Hide3D(hider, pursuer, hideObs, 2, 10)
 		// Hiding spot at (0, 0, -56) -> steer toward -X, -Z.
-		if fHide.X >= 0 || fHide.Z >= 0 {
+		if !(fHide.X < 0) || !(fHide.Z < 0) {
 			t.Fatalf("Hide3D = %v, want -X and -Z", fHide)
 		}
 
@@ -708,7 +706,7 @@ func TestSteering3DBehaviorsTable(t *testing.T) {
 			ai.Agent3D{Pos: ai.Vec3{X: 0, Y: 20, Z: -100}, Vel: ai.Vec3{X: 40}},
 			10,
 		)
-		if fInt.X <= 0 || fInt.Y <= 0 || fInt.Z >= 0 {
+		if !(fInt.X > 0) || !(fInt.Y > 0) || !(fInt.Z < 0) {
 			t.Fatalf("Interpose3D = %v, want +X, +Y, -Z", fInt)
 		}
 
@@ -717,7 +715,7 @@ func TestSteering3DBehaviorsTable(t *testing.T) {
 			ai.WeightedForce3D{Force: ai.Vec3{Z: 80}, Weight: 1},
 			ai.WeightedForce3D{Force: ai.Vec3{Y: 50}, Weight: 1},
 		)
-		if math.Abs(float64(fComb.X)-60) > 1e-3 || math.Abs(float64(fComb.Z)-40) > 1e-3 || math.Abs(float64(fComb.Y)) > 1e-3 {
+		if !(math.Abs(float64(fComb.X)-60) <= 1e-3) || !(math.Abs(float64(fComb.Z)-40) <= 1e-3) || !(math.Abs(float64(fComb.Y)) <= 1e-3) {
 			t.Fatalf("CombinePrioritized3D = %v, want (60, 0, 40)", fComb)
 		}
 	})
@@ -725,7 +723,7 @@ func TestSteering3DBehaviorsTable(t *testing.T) {
 	t.Run("PlanarXZ zeroes Y force and preserves Pos.Y", func(t *testing.T) {
 		a := ai.Agent3D{Pos: ai.Vec3{X: 0, Y: 12, Z: 0}, MaxSpeed: 80, MaxForce: 200, Radius: 5, PlanarXZ: true}
 		f := ai.Seek3D(a, ai.Vec3{X: 50, Y: 99, Z: -50})
-		if f.Y != 0 || f.X <= 0 || f.Z >= 0 {
+		if f.Y != 0 || !(f.X > 0) || !(f.Z < 0) {
 			t.Fatalf("PlanarXZ Seek3D = %v, want Y=0, +X, -Z", f)
 		}
 		a.Step(ai.Vec3{X: f.X, Y: 999, Z: f.Z}, time.Second/60)
@@ -784,10 +782,10 @@ func TestSteering3DFollowsWorld3DNavMeshPath(t *testing.T) {
 	if !st.Done {
 		t.Fatalf("3D agent did not finish pathfind3d.NavMesh path: pos=%v state=%+v", agent.Pos, st)
 	}
-	if d := v3DistXZ(agent.Pos, ai.Vec3(goal)); d > 2.0 {
+	if d := v3DistXZ(agent.Pos, ai.Vec3(goal)); !(d <= 2.0) {
 		t.Fatalf("3D agent stopped too far from goal: pos=%v goal=%v distXZ=%.3f", agent.Pos, goal, d)
 	}
-	if math.Abs(float64(agent.Pos.Y-goal.Y)) > 0.25 {
+	if !(math.Abs(float64(agent.Pos.Y-goal.Y)) <= 0.25) {
 		t.Fatalf("3D agent did not climb ramp to upper floor: y=%.3f want %.3f", agent.Pos.Y, goal.Y)
 	}
 }
@@ -828,7 +826,7 @@ func TestCorridor3DPathFollowingKeepsRadiusClear(t *testing.T) {
 				core.Point{X: core.Points(w.A.X), Y: core.Points(w.A.Z)},
 				core.Point{X: core.Points(w.B.X), Y: core.Points(w.B.Z)},
 			)
-			if d < float64(agent.Radius) {
+			if !(d >= float64(agent.Radius)) {
 				t.Fatalf("step %d: 3D agent %v violated wall %d: dist=%.4f < radius=%.4f",
 					step, agent.Pos, wi, d, agent.Radius)
 			}

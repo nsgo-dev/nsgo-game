@@ -53,7 +53,7 @@ func TestTimelinePlayerPlugsIntoDirector3DAnd2D(t *testing.T) {
 	if dir3.Active() != tp3.VirtualCamera() {
 		t.Fatalf("while playing, active should be cutscene vcam, got %v", dir3.Active())
 	}
-	if math.Abs(float64(cam3d.Pos.X-20)) > 0.2 {
+	if !(math.Abs(float64(cam3d.Pos.X-20)) <= 0.2) {
 		t.Fatalf("cutscene shot cam3d.Pos.X = %v, want ~20", cam3d.Pos.X)
 	}
 
@@ -65,7 +65,7 @@ func TestTimelinePlayerPlugsIntoDirector3DAnd2D(t *testing.T) {
 	if !tp3.Done() || dir3.Active() != gameplay3 {
 		t.Fatalf("after finish: Done=%v Active=%v, want true gameplay3", tp3.Done(), dir3.Active())
 	}
-	if math.Abs(float64(cam3d.Pos.Z-10)) > 0.2 {
+	if !(math.Abs(float64(cam3d.Pos.Z-10)) <= 0.2) {
 		t.Fatalf("after blend back cam3d.Pos.Z = %v, want ~10", cam3d.Pos.Z)
 	}
 
@@ -105,12 +105,12 @@ func TestTimelinePlayerPlugsIntoDirector3DAnd2D(t *testing.T) {
 	}
 	tp2.Play()
 	dir2.Step(16 * time.Millisecond)
-	if math.Abs(float64(cam2d.X-250)) > 0.1 || math.Abs(float64(cam2d.Y-120)) > 0.1 {
+	if !(math.Abs(float64(cam2d.X-250)) <= 0.1) || !(math.Abs(float64(cam2d.Y-120)) <= 0.1) {
 		t.Fatalf("2D cutscene via Director got (%v, %v), want (250, 120)", cam2d.X, cam2d.Y)
 	}
 	tp2.Update(600 * time.Millisecond)
 	dir2.Step(16 * time.Millisecond)
-	if dir2.Active() != gameplay2 || math.Abs(float64(cam2d.X)) > 0.1 {
+	if dir2.Active() != gameplay2 || !(math.Abs(float64(cam2d.X)) <= 0.1) {
 		t.Fatalf("after 2D cutscene end, active=%v cam2d=(%v,%v), want gameplay2d (0,0)", dir2.Active(), cam2d.X, cam2d.Y)
 	}
 }

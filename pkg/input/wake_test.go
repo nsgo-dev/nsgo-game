@@ -154,7 +154,7 @@ func TestOnDemandIdleLoopWakesOnGamepadInput(t *testing.T) {
 	// Pushing the stick past the dead zone wakes the loop.
 	app.SetGamepadAxis(1, gamepad.AxisLeftX, 0.8)
 	app.Advance(2 * frameStep)
-	if lastMove <= 0 {
+	if !(lastMove > 0) {
 		t.Fatalf("stick deflection did not wake loop: move=%v", lastMove)
 	}
 }

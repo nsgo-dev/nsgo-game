@@ -171,7 +171,7 @@ func TestTimelineCopyRepro(t *testing.T) {
 		if !nearQuat(lRot, wantRot, 1e-4) {
 			t.Fatalf("at %v: lamp rot = %v, want %v (cart yaw %v rad)", at, lRot, wantRot, cYaw)
 		}
-		if math.Abs(math.Cos(float64(cYaw))) > 1e-2 {
+		if !(math.Abs(math.Cos(float64(cYaw))) <= 1e-2) {
 			lPitch, lYaw, lRoll := sceneEulerFromQuatTest(lRot)
 			if !nearAngleRad(lYaw, cYaw, 1e-3) {
 				t.Fatalf("at %v: lamp yaw = %v rad, want cart yaw %v rad", at, lYaw, cYaw)
@@ -602,33 +602,33 @@ tracks:
 
 	// Before clip (0.5s): actor track puts dst at X=0.5.
 	tl.Seek(500 * time.Millisecond)
-	if got := built.Objects["dst"].Local.Pos.X; math.Abs(float64(got-0.5)) > 1e-4 {
+	if got := built.Objects["dst"].Local.Pos.X; !(math.Abs(float64(got-0.5)) <= 1e-4) {
 		t.Fatalf("at 0.5s dst.X = %v, want 0.5", got)
 	}
 
 	// Mid easeIn (1.25s): actor puts dst at X=1.25; easeWeight=0.5 * influence=0.5 => weight=0.25 toward 10.
 	tl.Seek(1250 * time.Millisecond)
 	want := float32(1.25 + (10-1.25)*0.25)
-	if got := built.Objects["dst"].Local.Pos.X; math.Abs(float64(got-want)) > 1e-4 {
+	if got := built.Objects["dst"].Local.Pos.X; !(math.Abs(float64(got-want)) <= 1e-4) {
 		t.Fatalf("at 1.25s dst.X = %v, want %v", got, want)
 	}
 
 	// Plateau (2.0s): actor puts dst at X=2.0; weight=0.5 toward 10 => X=6.0.
 	tl.Seek(2 * time.Second)
-	if got := built.Objects["dst"].Local.Pos.X; math.Abs(float64(got-6.0)) > 1e-4 {
+	if got := built.Objects["dst"].Local.Pos.X; !(math.Abs(float64(got-6.0)) <= 1e-4) {
 		t.Fatalf("at 2.0s dst.X = %v, want 6.0", got)
 	}
 
 	// Mid easeOut (2.75s): actor puts dst at X=2.75; easeWeight=0.5 * influence=0.5 => weight=0.25 toward 10.
 	tl.Seek(2750 * time.Millisecond)
 	want = float32(2.75 + (10-2.75)*0.25)
-	if got := built.Objects["dst"].Local.Pos.X; math.Abs(float64(got-want)) > 1e-4 {
+	if got := built.Objects["dst"].Local.Pos.X; !(math.Abs(float64(got-want)) <= 1e-4) {
 		t.Fatalf("at 2.75s dst.X = %v, want %v", got, want)
 	}
 
 	// After clip (3.5s): outside clip, dst keeps what actor track gives (X=3.5).
 	tl.Seek(3500 * time.Millisecond)
-	if got := built.Objects["dst"].Local.Pos.X; math.Abs(float64(got-3.5)) > 1e-4 {
+	if got := built.Objects["dst"].Local.Pos.X; !(math.Abs(float64(got-3.5)) <= 1e-4) {
 		t.Fatalf("at 3.5s dst.X = %v, want 3.5", got)
 	}
 

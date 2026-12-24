@@ -8,7 +8,7 @@ import (
 
 func TestGridRectsDeterministic(t *testing.T) {
 	r := gamewidget.GridRects(5, 2, core.Bounds{Size: core.Size{Width: 100, Height: 60}}, 4)
-	if len(r) != 5 || r[0].Origin.X != 0 || r[1].Origin.X <= r[0].Origin.X || r[2].Origin.Y <= r[0].Origin.Y {
+	if len(r) != 5 || r[0].Origin.X != 0 || !(r[1].Origin.X > r[0].Origin.X) || !(r[2].Origin.Y > r[0].Origin.Y) {
 		t.Fatalf("rects=%v", r)
 	}
 }
@@ -22,7 +22,7 @@ func TestGridRectsNormalizesInvalidInputs(t *testing.T) {
 		t.Fatalf("one column without spacing = %v", r)
 	}
 	for _, b := range gamewidget.GridRects(4, 4, core.Bounds{Size: core.Size{Width: 10, Height: 10}}, 20) {
-		if b.Size.Width < 0 || b.Size.Height < 0 {
+		if !(b.Size.Width >= 0) || !(b.Size.Height >= 0) {
 			t.Fatalf("negative cell size %v", b)
 		}
 	}

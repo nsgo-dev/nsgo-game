@@ -119,7 +119,7 @@ tiles:
 		for _, p := range directPath {
 			minDirectY = min(minDirectY, float32(p.Y))
 		}
-		if minDirectY < 28 {
+		if !(minDirectY >= 28) {
 			t.Fatalf("radius=%v: unit-cost path unexpectedly detoured north: %+v", radius, directPath)
 		}
 
@@ -136,7 +136,7 @@ tiles:
 		for _, p := range detourPath {
 			minDetourY = min(minDetourY, float32(p.Y))
 		}
-		if minDetourY > 20 {
+		if !(minDetourY <= 20) {
 			t.Fatalf("radius=%v: high-mud-cost path should detour north over road+bridge, got path=%+v", radius, detourPath)
 		}
 

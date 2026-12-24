@@ -76,7 +76,7 @@ func assertPathWalkableAndOnSurface(t *testing.T, label string, path []math3d.Ve
 		if !ok {
 			t.Fatalf("%s: waypoint[%d]=%v is NOT on a walkable 3D polygon (path=%v)", label, i, pt, path)
 		}
-		if math.Abs(float64(pt.Y-surfY)) > 0.05 {
+		if !(math.Abs(float64(pt.Y-surfY)) <= 0.05) {
 			t.Fatalf("%s: waypoint[%d]=%v has Y=%v, want surface Y=%v", label, i, pt, pt.Y, surfY)
 		}
 	}
@@ -92,7 +92,7 @@ func assertPathWalkableAndOnSurface(t *testing.T, label string, path []math3d.Ve
 			if !ok {
 				t.Fatalf("%s: segment %d sample %v (%v -> %v) cut into unwalkable void", label, i, p, a, b)
 			}
-			if math.Abs(float64(p.Y-surfY)) > maxSegVertErr {
+			if !(math.Abs(float64(p.Y-surfY)) <= maxSegVertErr) {
 				t.Fatalf("%s: segment %d sample %v has Y=%v, want surface Y=%v (maxErr=%v)", label, i, p, p.Y, surfY, maxSegVertErr)
 			}
 		}
@@ -160,11 +160,9 @@ func TestPathPostProcessModesNavMeshAndTiled(t *testing.T) {
 		minCornerDist := math.Inf(1)
 		for _, pt := range path {
 			d := math.Hypot(float64(pt.X-innerCorner.X), float64(pt.Z-innerCorner.Z))
-			if d < minCornerDist {
-				minCornerDist = d
-			}
+			minCornerDist = min(minCornerDist, d)
 		}
-		if minCornerDist < 0.5 {
+		if !(minCornerDist >= 0.5) {
 			t.Fatalf("%s clearance funnel hugged inner corner (4,12) at dist=%v (path=%v)", name, minCornerDist, path)
 		}
 	}
@@ -410,19 +408,17 @@ func TestPathPostProcessMultiFloorSwitchbackNoTeleport(t *testing.T) {
 		}
 		maxX := float32(0)
 		for i := range pts {
-			if pts[i].X > maxX {
-				maxX = pts[i].X
-			}
+			maxX = max(maxX, pts[i].X)
 			if i > 0 {
 				dy := math.Abs(float64(pts[i].Y - pts[i-1].Y))
 				dxz := math.Hypot(float64(pts[i].X-pts[i-1].X), float64(pts[i].Z-pts[i-1].Z))
 				// Max ramp slope is 1.5/4 = 0.375; any vertical jump > 0.5*dxz + 0.1 means a multi-floor teleport!
-				if dy > 0.5*dxz+0.15 {
+				if !(dy <= 0.5*dxz+0.15) {
 					t.Fatalf("%s jumped floors between %v and %v (dy=%v, dxz=%v); path=%v", name, pts[i-1], pts[i], dy, dxz, pts)
 				}
 			}
 		}
-		if maxX < 13.5 {
+		if !(maxX >= 13.5) {
 			t.Fatalf("%s bypassed switchback landing (maxX=%v, want >= 13.5); path=%v", name, maxX, pts)
 		}
 	}
@@ -486,11 +482,9 @@ func TestPathPostProcessSharpRidgeAndStaircaseDetailNoTunneling(t *testing.T) {
 		}
 		maxY := float32(0)
 		for _, p := range tc.path {
-			if p.Y > maxY {
-				maxY = p.Y
-			}
+			maxY = max(maxY, p.Y)
 		}
-		if maxY < 1.95 {
+		if !(maxY >= 1.95) {
 			t.Fatalf("%s tunneled under ridge peak: maxY=%v, want >= 1.95 (path=%v)", tc.name, maxY, tc.path)
 		}
 	}
@@ -540,11 +534,9 @@ func TestPathPostProcessSharpRidgeAndStaircaseDetailNoTunneling(t *testing.T) {
 		}
 		maxY := float32(0)
 		for _, p := range tc.path {
-			if p.Y > maxY {
-				maxY = p.Y
-			}
+			maxY = max(maxY, p.Y)
 		}
-		if maxY < 1.4 {
+		if !(maxY >= 1.4) {
 			t.Fatalf("%s corner arc dropped PolyDetail ridge crest: maxY=%v, path=%v", tc.name, maxY, tc.path)
 		}
 	}
@@ -649,11 +641,9 @@ func TestPathPostProcessCostBlockedAreaTreatedAsBoundary(t *testing.T) {
 			minCornerDist := math.Inf(1)
 			for _, pt := range tc.path {
 				d := math.Hypot(float64(pt.X-innerCorner.X), float64(pt.Z-innerCorner.Z))
-				if d < minCornerDist {
-					minCornerDist = d
-				}
+				minCornerDist = min(minCornerDist, d)
 			}
-			if minCornerDist < 0.35 {
+			if !(minCornerDist >= 0.35) {
 				t.Fatalf("%s (cost=%v): inner corner touching cost-blocked area was not inset (minDist=%v, path=%v)", tc.name, badCost, minCornerDist, tc.path)
 			}
 		}

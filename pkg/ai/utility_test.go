@@ -62,7 +62,7 @@ func TestResponseCurves(t *testing.T) {
 	if !almostEqual(logi.Eval(0.5), 0.5, 1e-9) {
 		t.Fatalf("logistic(0.5) = %v, want 0.5", logi.Eval(0.5))
 	}
-	if logi.Eval(0.1) >= 0.05 || logi.Eval(0.9) <= 0.95 {
+	if !(logi.Eval(0.1) < 0.05) || !(logi.Eval(0.9) > 0.95) {
 		t.Fatalf("logistic ends not steep enough: 0.1->%v, 0.9->%v", logi.Eval(0.1), logi.Eval(0.9))
 	}
 
@@ -291,7 +291,7 @@ func TestReferenceAgentInputTableAndTieBreaking(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r.Reset()
 			idx, score := r.Choose(tc.state, nil)
-			if idx < 0 || score <= 0 {
+			if idx < 0 || !(score > 0) {
 				t.Fatalf("Choose returned (%d, %v), want positive score", idx, score)
 			}
 			if got := r.ActionName(idx); got != tc.want {

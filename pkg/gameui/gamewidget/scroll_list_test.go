@@ -90,7 +90,7 @@ func TestScrollListVirtualization10000Items(t *testing.T) {
 		t.Fatalf("ItemBounds(499) height = %v, want %v", b499.Size.Height, itemH)
 	}
 	centerY := float32(b499.Origin.Y) + float32(b499.Size.Height)/2
-	if math.Abs(float64(centerY-viewH/2)) > 1.0 {
+	if !(math.Abs(float64(centerY-viewH/2)) <= 1.0) {
 		t.Fatalf("ScrollTo(499, ScrollCenter) placed row center at %.2f, want ~%.2f", centerY, viewH/2)
 	}
 
@@ -162,10 +162,10 @@ func TestScrollListDragInertiaAndEdgeBounce(t *testing.T) {
 		t.Fatalf("drag must not trigger click/select: clicks=%v selects=%v", clickedButtons, selectedRows)
 	}
 	afterDrag := list.ScrollOffset()
-	if afterDrag < 90 {
+	if !(afterDrag >= 90) {
 		t.Fatalf("expected scroll offset >= 90 after upward drag, got %.2f", afterDrag)
 	}
-	if list.Velocity() <= 0 {
+	if !(list.Velocity() > 0) {
 		t.Fatalf("expected positive inertia velocity after upward fling, got %.2f", list.Velocity())
 	}
 
@@ -179,7 +179,7 @@ func TestScrollListDragInertiaAndEdgeBounce(t *testing.T) {
 	if movedSteps < 5 {
 		t.Fatalf("expected smooth multi-frame inertia, got only %d moving steps", movedSteps)
 	}
-	if list.ScrollOffset() <= afterDrag+20 {
+	if !(list.ScrollOffset() > afterDrag+20) {
 		t.Fatalf("expected inertia to carry offset past %.2f, got %.2f", afterDrag+20, list.ScrollOffset())
 	}
 	if list.Velocity() != 0 {
@@ -191,11 +191,11 @@ func TestScrollListDragInertiaAndEdgeBounce(t *testing.T) {
 	root.OnPointerDown(core.Point{X: 150, Y: 40})
 	root.Update(16 * time.Millisecond)
 	root.OnPointerMove(core.Point{X: 150, Y: 140})
-	if list.ScrollOffset() >= 0 {
+	if !(list.ScrollOffset() < 0) {
 		t.Fatalf("expected negative rubber-band overscroll when pulling past top, got %.2f", list.ScrollOffset())
 	}
 	// Rubber-band resistance must keep overscroll strictly smaller than drag distance (100 pt).
-	if list.ScrollOffset() < -80 {
+	if !(list.ScrollOffset() >= -80) {
 		t.Fatalf("expected rubber-band resistance, got overscroll %.2f", list.ScrollOffset())
 	}
 	root.OnPointerUp(core.Point{X: 150, Y: 140})
@@ -212,14 +212,14 @@ func TestScrollListDragInertiaAndEdgeBounce(t *testing.T) {
 	root.OnPointerDown(core.Point{X: 150, Y: 220})
 	root.Update(16 * time.Millisecond)
 	root.OnPointerMove(core.Point{X: 150, Y: 100})
-	if list.ScrollOffset() <= maxS {
+	if !(list.ScrollOffset() > maxS) {
 		t.Fatalf("expected positive overscroll past MaxScroll (%.2f), got %.2f", maxS, list.ScrollOffset())
 	}
 	root.OnPointerUp(core.Point{X: 150, Y: 100})
 	for range 90 {
 		root.Update(16 * time.Millisecond)
 	}
-	if math.Abs(float64(list.ScrollOffset()-maxS)) > 0.01 || list.Velocity() != 0 {
+	if !(math.Abs(float64(list.ScrollOffset()-maxS)) <= 0.01) || list.Velocity() != 0 {
 		t.Fatalf("expected bottom edge bounce to settle at %.2f, got offset=%.3f vel=%.3f", maxS, list.ScrollOffset(), list.Velocity())
 	}
 }
@@ -423,13 +423,13 @@ func TestScrollListLoopCarouselHorizontalAndVertical(t *testing.T) {
 
 	// Scroll forward past loopSpan (440 + 165 = 605 -> wraps cleanly to 55).
 	carousel.ScrollBy(165)
-	if math.Abs(float64(carousel.ScrollOffset()-55)) > 0.01 {
+	if !(math.Abs(float64(carousel.ScrollOffset()-55)) <= 0.01) {
 		t.Fatalf("expected wrapped offset 55, got %.2f", carousel.ScrollOffset())
 	}
 
 	// Scroll backward past 0 (55 - 110 = -55 -> wraps cleanly to 495).
 	carousel.ScrollBy(-110)
-	if math.Abs(float64(carousel.ScrollOffset()-495)) > 0.01 {
+	if !(math.Abs(float64(carousel.ScrollOffset()-495)) <= 0.01) {
 		t.Fatalf("expected backward-wrapped offset 495, got %.2f", carousel.ScrollOffset())
 	}
 
@@ -437,7 +437,7 @@ func TestScrollListLoopCarouselHorizontalAndVertical(t *testing.T) {
 	if !root.OnWheel(core.WheelEvent{Position: core.Point{X: 100, Y: 60}, Delta: core.Point{Y: -55}}) {
 		t.Fatal("horizontal carousel should handle vertical wheel fallback")
 	}
-	if math.Abs(float64(carousel.ScrollOffset()-0)) > 0.01 {
+	if !(math.Abs(float64(carousel.ScrollOffset()-0)) <= 0.01) {
 		t.Fatalf("expected wheel wrap to 0, got %.2f", carousel.ScrollOffset())
 	}
 
@@ -477,7 +477,7 @@ func TestScrollListGridColumnsAndSpatialNavigation(t *testing.T) {
 
 	// Check 3-column cell layout on row 0.
 	c0, c1, c2 := grid.ItemBounds(0), grid.ItemBounds(1), grid.ItemBounds(2)
-	if math.Abs(float64(c0.Size.Width-100)) > 0.1 || math.Abs(float64(c1.Origin.X-110)) > 0.1 || math.Abs(float64(c2.Origin.X-220)) > 0.1 {
+	if !(math.Abs(float64(c0.Size.Width-100)) <= 0.1) || !(math.Abs(float64(c1.Origin.X-110)) <= 0.1) || !(math.Abs(float64(c2.Origin.X-220)) <= 0.1) {
 		t.Fatalf("grid row 0 layout unexpected: c0=%+v c1=%+v c2=%+v", c0, c1, c2)
 	}
 
@@ -506,11 +506,11 @@ func TestScrollListGridColumnsAndSpatialNavigation(t *testing.T) {
 			t.Fatalf("expected FocusedIndex %d, got %d", wantIdx, grid.FocusedIndex())
 		}
 		rb := grid.ItemBounds(wantIdx)
-		if rb.Size.Height <= 0 || rb.Origin.Y < grid.Bounds().Origin.Y || rb.Origin.Y+rb.Size.Height > grid.Bounds().Origin.Y+grid.Bounds().Size.Height+0.5 {
+		if !(rb.Size.Height > 0) || !(rb.Origin.Y >= grid.Bounds().Origin.Y) || !(rb.Origin.Y+rb.Size.Height <= grid.Bounds().Origin.Y+grid.Bounds().Size.Height+0.5) {
 			t.Fatalf("focused item %d (%+v) was not scrolled into grid bounds (%+v)", wantIdx, rb, grid.Bounds())
 		}
 	}
-	if grid.ScrollOffset() <= 0 {
+	if !(grid.ScrollOffset() > 0) {
 		t.Fatalf("expected grid to scroll when moving focus to row 4, offset=%.2f", grid.ScrollOffset())
 	}
 
@@ -576,7 +576,7 @@ func TestScrollListSpatialNavigationWithFocusableRowWidgetsAndLoop(t *testing.T)
 			t.Fatalf("step %d: FocusedIndex = %d, want %d", i, list.FocusedIndex(), i)
 		}
 	}
-	if list.ScrollOffset() < 160-0.5 {
+	if !(list.ScrollOffset() >= 160-0.5) {
 		t.Fatalf("expected list to scroll row 6 into view (offset >= 160), got %.2f", list.ScrollOffset())
 	}
 	if !nav.HandleAction(gamewidget.NavConfirm) {
@@ -1096,7 +1096,7 @@ func TestScrollListExtremeLoopOffsetsSingleItemAndMultiColumnLoop(t *testing.T) 
 	for _, extreme := range []float32{1e30, -1e30, math.MaxFloat32, -math.MaxFloat32, 1e12, -1e12} {
 		carousel.SetScrollOffset(extreme)
 		off := carousel.ScrollOffset()
-		if math.IsNaN(float64(off)) || math.IsInf(float64(off), 0) || off < 0 || off >= span {
+		if math.IsNaN(float64(off)) || math.IsInf(float64(off), 0) || !(off >= 0) || !(off < span) {
 			t.Fatalf("SetScrollOffset(%v) produced invalid loop offset %v (want [0, %v))", extreme, off, span)
 		}
 		if carousel.ActiveCount() == 0 || carousel.ActiveCount() > 10 {
@@ -1147,7 +1147,7 @@ func TestScrollListExtremeLoopOffsetsSingleItemAndMultiColumnLoop(t *testing.T) 
 	before0 := gridLoop.ChildWidgets()[0].(*gamewidget.Label).Text
 	// Advance across 5 lines (250 pt) -> wraps back to 0 with exact same alignment!
 	gridLoop.ScrollBy(250)
-	if math.Abs(float64(gridLoop.ScrollOffset())) > 0.01 {
+	if !(math.Abs(float64(gridLoop.ScrollOffset())) <= 0.01) {
 		t.Fatalf("multi-column loop offset after full period = %.2f, want 0", gridLoop.ScrollOffset())
 	}
 	after0 := gridLoop.ChildWidgets()[0].(*gamewidget.Label).Text
@@ -1172,7 +1172,7 @@ func TestScrollListEdgeCasesShrinkNegativeNonFiniteAndClipBalance(t *testing.T) 
 
 	list.ItemCount = 5
 	list.Refresh()
-	if list.ScrollOffset() > list.MaxScroll()+0.01 {
+	if !(list.ScrollOffset() <= list.MaxScroll()+0.01) {
 		t.Fatalf("Refresh after shrinking ItemCount did not clamp offset: %.2f > %.2f", list.ScrollOffset(), list.MaxScroll())
 	}
 	if list.ActiveCount() == 0 {

@@ -30,7 +30,7 @@ func TestSetVectorAddsToBoundVectorsUntilCleared(t *testing.T) {
 	a.SetVector("move", 1, 1)
 	a.SetVector("move", math.NaN(), 0)
 	a.Step()
-	if got := a.Vector("move"); math.Abs(float64(got.X)+math.Sqrt2/2) > 1e-6 || math.Abs(float64(got.Y)+math.Sqrt2/2) > 1e-6 {
+	if got := a.Vector("move"); !(math.Abs(float64(got.X)+math.Sqrt2/2) <= 1e-6) || !(math.Abs(float64(got.Y)+math.Sqrt2/2) <= 1e-6) {
 		t.Fatalf("move = %v, want (1, 1) normalized and negated, the NaN ignored", got)
 	}
 

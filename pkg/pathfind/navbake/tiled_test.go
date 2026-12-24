@@ -149,7 +149,7 @@ func TestMeshTiledNavMeshPreservesBakedOffMeshLinks(t *testing.T) {
 		for i := range navRes.Path {
 			dx := float64(navRes.Path[i].X - tiledRes.Path[i].X)
 			dy := float64(navRes.Path[i].Y - tiledRes.Path[i].Y)
-			if math.Hypot(dx, dy) > 1e-2 {
+			if !(math.Hypot(dx, dy) <= 1e-2) {
 				t.Fatalf("%s: waypoint[%d] mismatch: nav=%v tiled=%v", tc.name, i, navRes.Path[i], tiledRes.Path[i])
 			}
 		}

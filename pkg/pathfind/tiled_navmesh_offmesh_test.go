@@ -104,7 +104,7 @@ func TestTiledNavMeshOffMeshOneWayDropCrossTileNeverReversed(t *testing.T) {
 
 	// Surface Raycast must not traverse off-mesh links across the gap.
 	hit, obstructed := tm.Raycast(pt2(5, 5), pt2(25, 5))
-	if !obstructed || !hit.Hit || math.Abs(float64(hit.Point.X-10)) > 0.1 {
+	if !obstructed || !hit.Hit || !(math.Abs(float64(hit.Point.X-10)) <= 0.1) {
 		t.Fatalf("expected raycast to stop at ledge edge x=10, got %+v obstructed=%v", hit, obstructed)
 	}
 }
@@ -535,7 +535,7 @@ func TestTiledNavMeshOffMeshMatchesUntiledNavMeshAndPartial(t *testing.T) {
 		t.Fatalf("expected partial path crossing link onto platform B, got %+v", partial)
 	}
 	endPt := partial.Path[len(partial.Path)-1]
-	if math.Abs(float64(endPt.X-115)) > 0.2 {
+	if !(math.Abs(float64(endPt.X-115)) <= 0.2) {
 		t.Fatalf("expected partial path to reach east edge of platform B (x=115), got %v", endPt)
 	}
 }

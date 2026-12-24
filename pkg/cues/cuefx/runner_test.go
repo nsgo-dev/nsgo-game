@@ -293,7 +293,7 @@ abilities:
 
 	// Flash and shake are active immediately after a short step.
 	runner.Update(20 * time.Millisecond)
-	if _, alpha, ok := runner.FlashState("hero"); !ok || alpha <= 0 || alpha >= 1 {
+	if _, alpha, ok := runner.FlashState("hero"); !ok || !(alpha > 0) || !(alpha < 1) {
 		t.Fatalf("FlashState = (%v, %v), want active with alpha in (0,1)", alpha, ok)
 	}
 	if sx, sy := runner.ShakeOffset(); sx == 0 && sy == 0 {

@@ -64,7 +64,7 @@ func TestCreditsScreenNavigationReachesEndOfLongNotices(t *testing.T) {
 	})
 	s.Layout(core.Bounds{Size: core.Size{Width: 360, Height: 640}})
 	sc := s.Content()
-	if sc.MaxScrollY() <= 0 {
+	if !(sc.MaxScrollY() > 0) {
 		t.Fatalf("long notices should be scrollable, got max scroll %v", sc.MaxScrollY())
 	}
 	if !s.Root().SetFocus(sc) {
@@ -97,7 +97,7 @@ func TestCreditsScreenWrapsLongLinesOnNarrowScreens(t *testing.T) {
 	body := s.Content().ChildWidgets()[0].(*gamewidget.VBox)
 	for _, c := range body.Children {
 		l := c.(*gamewidget.Label)
-		if r := l.Bounds().Origin.X + l.Bounds().Size.Width; r > width {
+		if r := l.Bounds().Origin.X + l.Bounds().Size.Width; !(r <= width) {
 			t.Fatalf("label %q ends at x=%v, past the %v-wide screen", l.Text, r, width)
 		}
 	}
@@ -105,7 +105,7 @@ func TestCreditsScreenWrapsLongLinesOnNarrowScreens(t *testing.T) {
 	if last.Text != strings.TrimSpace(long) {
 		t.Fatalf("last line = %q", last.Text)
 	}
-	if h := last.Bounds().Size.Height; h < 2*body.Children[1].Bounds().Size.Height {
+	if h := last.Bounds().Size.Height; !(h >= 2*body.Children[1].Bounds().Size.Height) {
 		t.Fatalf("long notice line height %v: expected it to wrap onto several lines", h)
 	}
 }

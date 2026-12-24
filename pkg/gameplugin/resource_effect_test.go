@@ -58,7 +58,7 @@ func testAudioLootPlugin() Plugin {
 				default:
 					return nil, errors.New("scale must be numeric")
 				}
-				if scale < 0 || scale > 1 {
+				if !(scale >= 0) || !(scale <= 1) {
 					return nil, errors.New("scale must be in [0, 1]")
 				}
 				return testPluginGainFX{scale: scale}, nil

@@ -20,7 +20,7 @@ func TestSettingsMenuTextScaleUsesFullAccessibilityRange(t *testing.T) {
 	menu.SetSettings(settings)
 	menu.Layout(bounds)
 	largeFont := menu.Root().theme().Font.Size
-	if largeFont <= baseFont {
+	if !(largeFont > baseFont) {
 		t.Fatalf("menu font at 300%% = %v, want larger than 135%% font %v", largeFont, baseFont)
 	}
 	if got := menu.Settings().Accessibility.EffectiveCaptionScale(nil); got != 3 {

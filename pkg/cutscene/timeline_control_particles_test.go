@@ -201,7 +201,7 @@ flipbook:
 			t.Fatalf("step 1 particle count = %d, want >= 6 (t=0 burst)", len(parts))
 		}
 		for i, pt := range parts {
-			if pt.Frame.W <= 0 || pt.Frame.H <= 0 {
+			if !(pt.Frame.W > 0) || !(pt.Frame.H > 0) {
 				t.Fatalf("particle[%d] has zero frame: %+v", i, pt.Frame)
 			}
 		}
@@ -232,7 +232,7 @@ flipbook:
 			t.Fatalf("step 1 flipbook burst particle count = %d, want 4", len(parts))
 		}
 		for i, pt := range parts {
-			if pt.Frame.W <= 0 || pt.Frame.H <= 0 {
+			if !(pt.Frame.W > 0) || !(pt.Frame.H > 0) {
 				t.Fatalf("flipbook particle[%d] has zero frame: %+v", i, pt.Frame)
 			}
 		}
@@ -268,7 +268,7 @@ flipbook:
 				t.Fatalf("%s: expected active emitter with t=0 burst particles", partFile)
 			}
 			for i, pt := range ems[0].Particles() {
-				if pt.Frame.W <= 0 || pt.Frame.H <= 0 {
+				if !(pt.Frame.W > 0) || !(pt.Frame.H > 0) {
 					t.Fatalf("%s: particle[%d] has zero frame after OnControlParticles atlas bind: %+v", partFile, i, pt.Frame)
 				}
 			}
@@ -591,7 +591,7 @@ speedMax: 0
 					maxX = max(maxX, pt.X)
 				}
 				// Target has moved >= 200 px by frame 40; a replay-from-0 would collapse all particles to emitter.X (spread == 0).
-				if spread := maxX - minX; spread < 100 {
+				if spread := maxX - minX; !(spread >= 100) {
 					t.Fatalf("frame %d (t=%v): world-space trail collapsed: minX=%.1f maxX=%.1f emitterX=%.1f", frame, tl.Time(), minX, maxX, ems[0].X)
 				}
 			}
@@ -665,7 +665,7 @@ speedMax: 0
 					minX = min(minX, pt.Position.X)
 					maxX = max(maxX, pt.Position.X)
 				}
-				if spread := maxX - minX; spread < 10 {
+				if spread := maxX - minX; !(spread >= 10) {
 					t.Fatalf("frame %d (t=%v): 3D world-space trail collapsed: minX=%.2f maxX=%.2f emitterX=%.2f", frame, tl.Time(), minX, maxX, ems[0].Position.X)
 				}
 			}
@@ -1007,7 +1007,7 @@ func TestControlParticles2DChildWorldTransform(t *testing.T) {
 					if len(ems) != 1 {
 						t.Fatalf("active emitters = %d, want 1", len(ems))
 					}
-					if math.Abs(float64(ems[0].X-wantX)) > 1e-3 || math.Abs(float64(ems[0].Y-wantY)) > 1e-3 {
+					if !(math.Abs(float64(ems[0].X-wantX)) <= 1e-3) || !(math.Abs(float64(ems[0].Y-wantY)) <= 1e-3) {
 						t.Fatalf("emitter pos = (%.4f, %.4f), want (%.4f, %.4f)", ems[0].X, ems[0].Y, wantX, wantY)
 					}
 					if !approxAngle(ems[0].Rotation, wantRot, 1e-3) {
@@ -1097,7 +1097,7 @@ func TestControlParticles2DChildWorldTransform(t *testing.T) {
 			// At t=1s: hero is at (110, 20), rotated pi/2, scaled (2, 2); hand local (15, 0) -> world (110, 50), rot pi/2.
 			tl.Seek(time.Second)
 			em := tl.ActiveParticleEmitters()[0]
-			if math.Abs(float64(em.X-110)) > 1e-3 || math.Abs(float64(em.Y-50)) > 1e-3 {
+			if !(math.Abs(float64(em.X-110)) <= 1e-3) || !(math.Abs(float64(em.Y-50)) <= 1e-3) {
 				t.Fatalf("%s: Seek emitter pos = (%.3f, %.3f), want (110, 50)", mode, em.X, em.Y)
 			}
 			if !approxAngle(em.Rotation, float32(math.Pi/2), 1e-3) {
@@ -1111,7 +1111,7 @@ func TestControlParticles2DChildWorldTransform(t *testing.T) {
 				tl.Update(time.Second / 60)
 			}
 			emPlay := tl.ActiveParticleEmitters()[0]
-			if math.Abs(float64(emPlay.X-110)) > 1e-3 || math.Abs(float64(emPlay.Y-50)) > 1e-3 {
+			if !(math.Abs(float64(emPlay.X-110)) <= 1e-3) || !(math.Abs(float64(emPlay.Y-50)) <= 1e-3) {
 				t.Fatalf("%s: Update emitter pos = (%.3f, %.3f), want (110, 50)", mode, emPlay.X, emPlay.Y)
 			}
 			if !approxAngle(emPlay.Rotation, float32(math.Pi/2), 1e-3) {
@@ -1157,7 +1157,7 @@ func TestControlParticles2DChildWorldTransform(t *testing.T) {
 		}
 		tlUntargeted.Seek(100 * time.Millisecond)
 		emU := tlUntargeted.ActiveParticleEmitters()[0]
-		if math.Abs(float64(emU.X-10)) > 1e-4 || math.Abs(float64(emU.Y-2)) > 1e-4 || !approxAngle(emU.Rotation, 0.5, 1e-4) {
+		if !(math.Abs(float64(emU.X-10)) <= 1e-4) || !(math.Abs(float64(emU.Y-2)) <= 1e-4) || !approxAngle(emU.Rotation, 0.5, 1e-4) {
 			t.Fatalf("untargeted baseX/baseY emitter = (%.3f, %.3f, rot=%.3f), want (10, 2, rot=0.5)", emU.X, emU.Y, emU.Rotation)
 		}
 
@@ -1203,7 +1203,7 @@ func TestControlParticles2DChildWorldTransform(t *testing.T) {
 			tlT.Seek(100 * time.Millisecond)
 			emT := tlT.ActiveParticleEmitters()[0]
 			wantRot := float32(math.Pi/2) + 0.5
-			if math.Abs(float64(emT.X-98)) > 1e-3 || math.Abs(float64(emT.Y-60)) > 1e-3 || !approxAngle(emT.Rotation, wantRot, 1e-3) {
+			if !(math.Abs(float64(emT.X-98)) <= 1e-3) || !(math.Abs(float64(emT.Y-60)) <= 1e-3) || !approxAngle(emT.Rotation, wantRot, 1e-3) {
 				t.Fatalf("%s: targeted baseX/baseY emitter = (%.3f, %.3f, rot=%.3f), want (98, 60, rot=%.3f)", mode, emT.X, emT.Y, emT.Rotation, wantRot)
 			}
 		}
@@ -1280,7 +1280,7 @@ func TestControlParticles2DChildWorldTransform(t *testing.T) {
 			}
 			tl.Seek(100 * time.Millisecond)
 			em := tl.ActiveParticleEmitters()[0]
-			if math.Abs(float64(em.X-wantPos.X)) > 1e-3 || math.Abs(float64(em.Y-wantPos.Y)) > 1e-3 {
+			if !(math.Abs(float64(em.X-wantPos.X)) <= 1e-3) || !(math.Abs(float64(em.Y-wantPos.Y)) <= 1e-3) {
 				t.Fatalf("%s: 3-level emitter pos = (%.3f, %.3f), want (%.3f, %.3f)", mode, em.X, em.Y, wantPos.X, wantPos.Y)
 			}
 			if !approxAngle(em.Rotation, wantRot, 1e-3) {

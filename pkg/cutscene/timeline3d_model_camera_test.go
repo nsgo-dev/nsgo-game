@@ -65,7 +65,7 @@ func TestTimeline3DUseCameraOnModelCamera(t *testing.T) {
 		t.Fatal("Camera3D false during useCamera clip")
 	}
 	assertVec3Near(t, "model camera pos", cam.Pos, math3d.Vec3{X: 11, Y: 2, Z: 3}, 1e-4)
-	if math.Abs(float64(cam.Projection.FOVY-math3d.DegToRad(50))) > 1e-4 {
+	if !(math.Abs(float64(cam.Projection.FOVY-math3d.DegToRad(50))) <= 1e-4) {
 		t.Fatalf("model camera FOVY = %v, want 50deg", cam.Projection.FOVY)
 	}
 }

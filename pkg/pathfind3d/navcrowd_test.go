@@ -91,10 +91,8 @@ func TestNavCrowd3D64AgentsDoorwaySwap(t *testing.T) {
 			for j := i + 1; j < len(agents); j++ {
 				d := distXZ3D(pos, agents[j].Pos())
 				overlap := 2*radius - d
-				if overlap > maxObservedOverlap {
-					maxObservedOverlap = overlap
-				}
-				if overlap > maxAllowedOverlap {
+				maxObservedOverlap = max(maxObservedOverlap, overlap)
+				if !(overlap <= maxAllowedOverlap) {
 					t.Fatalf("step %d: 3D agents %d (%v) and %d (%v) overlapped by %.4f (> %.4f = 10%% of radius)",
 						step, i, pos, j, agents[j].Pos(), overlap, maxAllowedOverlap)
 				}
@@ -150,7 +148,7 @@ func TestNavCrowd3DHeadOnCorridorPass(t *testing.T) {
 		if _, ok := mesh.FindPolygon(b.Pos()); !ok {
 			t.Fatalf("step %d: agent b left 3D corridor at %v", step, b.Pos())
 		}
-		if overlap := float64(2*radius) - distXZ3D(a.Pos(), b.Pos()); overlap > maxAllowedOverlap {
+		if overlap := float64(2*radius) - distXZ3D(a.Pos(), b.Pos()); !(overlap <= maxAllowedOverlap) {
 			t.Fatalf("step %d: 3D head-on overlap %.4f > %.4f (a=%v b=%v)", step, overlap, maxAllowedOverlap, a.Pos(), b.Pos())
 		}
 		if a.State() == pathfind3d.NavAgentArrived && b.State() == pathfind3d.NavAgentArrived {
@@ -226,20 +224,20 @@ func TestNavCrowd3DSlopedRampAndMultiLevelBridge(t *testing.T) {
 	for step := range 800 {
 		crowd.Step(dt)
 		// Bridge and ground agents must not deflect each other in Z and must keep exact floor Y.
-		if math.Abs(float64(ground.Pos().Z-3)) > 1e-2 || math.Abs(float64(ground.Pos().Y)) > 1e-3 {
+		if !(math.Abs(float64(ground.Pos().Z-3)) <= 1e-2) || !(math.Abs(float64(ground.Pos().Y)) <= 1e-3) {
 			t.Fatalf("step %d: ground agent deflected or lost elevation: %v", step, ground.Pos())
 		}
-		if math.Abs(float64(bridge.Pos().Z-3)) > 1e-2 || math.Abs(float64(bridge.Pos().Y-4)) > 1e-3 {
+		if !(math.Abs(float64(bridge.Pos().Z-3)) <= 1e-2) || !(math.Abs(float64(bridge.Pos().Y-4)) <= 1e-3) {
 			t.Fatalf("step %d: bridge agent deflected or lost elevation: %v", step, bridge.Pos())
 		}
 		// Ramp agents must track Y = 0.3 * X on the slope and never overlap > 10% of radius.
 		for _, ra := range []*pathfind3d.NavAgent{rampUp, rampDown} {
 			wantY := 0.3 * ra.Pos().X
-			if math.Abs(float64(ra.Pos().Y-wantY)) > 0.02 {
+			if !(math.Abs(float64(ra.Pos().Y-wantY)) <= 0.02) {
 				t.Fatalf("step %d: ramp agent Y=%.4f, want %.4f at pos=%v", step, ra.Pos().Y, wantY, ra.Pos())
 			}
 		}
-		if overlap := float64(2*cfg.Radius) - distXZ3D(rampUp.Pos(), rampDown.Pos()); overlap > 0.10*float64(cfg.Radius) {
+		if overlap := float64(2*cfg.Radius) - distXZ3D(rampUp.Pos(), rampDown.Pos()); !(overlap <= 0.10*float64(cfg.Radius)) {
 			t.Fatalf("step %d: ramp agents overlapped by %.4f", step, overlap)
 		}
 		if ground.State() == pathfind3d.NavAgentArrived && bridge.State() == pathfind3d.NavAgentArrived &&
@@ -308,7 +306,7 @@ func TestNavCrowd3DTiledNavMeshDynamicObstacleAndReplanBudget(t *testing.T) {
 				allArrived = false
 			}
 			for j := i + 1; j < len(agents); j++ {
-				if overlap := float64(2*radius) - distXZ3D(a.Pos(), agents[j].Pos()); overlap > maxAllowedOverlap {
+				if overlap := float64(2*radius) - distXZ3D(a.Pos(), agents[j].Pos()); !(overlap <= maxAllowedOverlap) {
 					t.Fatalf("step %d: 3D tiled crowd overlap %.4f > %.4f", step, overlap, maxAllowedOverlap)
 				}
 			}
@@ -339,7 +337,7 @@ func TestNavCrowd3DLayersPrioritiesStationaryAndOffMeshLink(t *testing.T) {
 	g2.SetTarget(math3d.Vec3{X: 2, Y: 0, Z: 3})
 	for range 300 {
 		crowd.Step(dt)
-		if math.Abs(float64(g1.Pos().Z-3)) > 1e-3 || math.Abs(float64(g2.Pos().Z-3)) > 1e-3 {
+		if !(math.Abs(float64(g1.Pos().Z-3)) <= 1e-3) || !(math.Abs(float64(g2.Pos().Z-3)) <= 1e-3) {
 			t.Fatalf("disjoint layers deflected: g1=%v g2=%v", g1.Pos(), g2.Pos())
 		}
 		if g1.State() == pathfind3d.NavAgentArrived && g2.State() == pathfind3d.NavAgentArrived {
@@ -362,7 +360,7 @@ func TestNavCrowd3DLayersPrioritiesStationaryAndOffMeshLink(t *testing.T) {
 		if guard.Pos() != guardStart {
 			t.Fatalf("stationary 3D guard moved from %v to %v", guardStart, guard.Pos())
 		}
-		if distXZ3D(guard.Pos(), walker.Pos()) < float64(2*cfg.Radius)-0.10*float64(cfg.Radius) {
+		if !(distXZ3D(guard.Pos(), walker.Pos()) >= float64(2*cfg.Radius)-0.10*float64(cfg.Radius)) {
 			t.Fatalf("3D walker overlapped stationary guard: guard=%v walker=%v", guard.Pos(), walker.Pos())
 		}
 		if walker.State() == pathfind3d.NavAgentArrived {
@@ -508,7 +506,7 @@ func TestNavCrowd3DCoincidentSeparationAndMaxBoundaryRadius(t *testing.T) {
 	if _, ok := mesh.FindPolygon(farAgent.Pos()); !ok {
 		t.Fatalf("3D far agent left mesh: %v", farAgent.Pos())
 	}
-	if d := distXZ3D(a.Pos(), b.Pos()); d < float64(2*cfg.Radius)-0.10*float64(cfg.Radius) {
+	if d := distXZ3D(a.Pos(), b.Pos()); !(d >= float64(2*cfg.Radius)-0.10*float64(cfg.Radius)) {
 		t.Fatalf("coincident 3D agents did not separate under grid-overflow fallback: d=%.4f (a=%v b=%v)", d, a.Pos(), b.Pos())
 	}
 }

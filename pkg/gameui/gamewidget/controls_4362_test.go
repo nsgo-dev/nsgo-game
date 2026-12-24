@@ -32,10 +32,10 @@ func TestSplitContainerLayoutDragCancelAndNav(t *testing.T) {
 
 		// When MinFirst + MinSecond > avail, splits proportionally without negative sizes.
 		sc.layout(core.Bounds{Size: core.Size{Width: 110, Height: 200}}, &th) // avail = 100, mins sum to 200
-		if float32(sc.FirstBounds().Size.Width) < 0 || float32(sc.SecondBounds().Size.Width) < 0 {
+		if !(float32(sc.FirstBounds().Size.Width) >= 0) || !(float32(sc.SecondBounds().Size.Width) >= 0) {
 			t.Fatalf("negative pane bounds when mins exceed avail: first=%+v second=%+v", sc.FirstBounds(), sc.SecondBounds())
 		}
-		if math.Abs(float64(sc.FirstBounds().Size.Width-60)) > 1e-2 {
+		if !(math.Abs(float64(sc.FirstBounds().Size.Width-60)) <= 1e-2) {
 			t.Fatalf("proportional first width = %v, want 60", sc.FirstBounds().Size.Width)
 		}
 
@@ -78,7 +78,7 @@ func TestSplitContainerLayoutDragCancelAndNav(t *testing.T) {
 			t.Fatalf("expected root.splitDrag to capture SplitContainer")
 		}
 		root.OnPointerMove(core.Point{X: grabCenter.X + 80, Y: grabCenter.Y})
-		if len(changes) == 0 || math.Abs(float64(sc.EffectiveRatio()-0.7)) > 1e-2 || math.Abs(float64(sc.FirstBounds().Size.Width-280)) > 1e-1 {
+		if len(changes) == 0 || !(math.Abs(float64(sc.EffectiveRatio()-0.7)) <= 1e-2) || !(math.Abs(float64(sc.FirstBounds().Size.Width-280)) <= 1e-1) {
 			t.Fatalf("drag did not update split: ratio=%v firstW=%v changes=%v", sc.EffectiveRatio(), sc.FirstBounds().Size.Width, changes)
 		}
 		root.OnPointerUp(core.Point{X: grabCenter.X + 80, Y: grabCenter.Y})
@@ -143,14 +143,14 @@ func TestSplitContainerLayoutDragCancelAndNav(t *testing.T) {
 		if !root.OnKeyDown(core.KeyEvent{Key: "ArrowRight"}) {
 			t.Fatalf("KeyRight did not adjust focused horizontal SplitContainer")
 		}
-		if sc.EffectiveRatio() <= before {
+		if !(sc.EffectiveRatio() > before) {
 			t.Fatalf("expected ratio to increase: before=%v after=%v", before, sc.EffectiveRatio())
 		}
 		afterKey := sc.EffectiveRatio()
 		if !nav.HandleAction(NavLeft) {
 			t.Fatalf("NavLeft did not adjust focused horizontal SplitContainer")
 		}
-		if sc.EffectiveRatio() >= afterKey {
+		if !(sc.EffectiveRatio() < afterKey) {
 			t.Fatalf("expected NavLeft to decrease ratio: before=%v after=%v", afterKey, sc.EffectiveRatio())
 		}
 
@@ -211,7 +211,7 @@ nodes:
 		if !ok {
 			t.Fatalf("split widget = %T, want *SplitContainer", built.Widget("split"))
 		}
-		if sc.Orientation != SplitVertical || math.Abs(float64(sc.SplitRatio-0.35)) > 1e-4 ||
+		if sc.Orientation != SplitVertical || !(math.Abs(float64(sc.SplitRatio-0.35)) <= 1e-4) ||
 			sc.MinFirst != 80 || sc.MinSecond != 100 || sc.GrabberWidth != 12 || sc.IsDraggable() || !sc.ClipContents {
 			t.Fatalf("unexpected SplitContainer fields: %+v", sc)
 		}
@@ -343,13 +343,13 @@ func TestTreeHierarchyInteractionScrollAndCycleSafety(t *testing.T) {
 		frame := core.Bounds{Size: core.Size{Width: 200, Height: 96}}
 		root.Layout(frame)
 
-		if tree.MaxScroll() <= 0 {
+		if !(tree.MaxScroll() > 0) {
 			t.Fatalf("expected positive MaxScroll, got %v", tree.MaxScroll())
 		}
 		if !root.OnWheel(core.WheelEvent{Position: core.Point{X: 50, Y: 50}, Delta: core.Point{Y: -2}}) {
 			t.Fatalf("wheel on Tree not handled")
 		}
-		if tree.ScrollOffset() <= 0 {
+		if !(tree.ScrollOffset() > 0) {
 			t.Fatalf("expected ScrollOffset > 0 after negative wheel Y, got %v", tree.ScrollOffset())
 		}
 	})
@@ -585,7 +585,7 @@ func TestColorPickerAndColorButtonInteractionNavAndCapture(t *testing.T) {
 		cp := NewColorPicker(core.Color(0x00ff00ff)) // hue = 120
 		cp.SetHSV(120, 1, 0, 1)
 		h, _, v, _ := cp.HSV()
-		if math.Abs(float64(h-120)) > 1e-2 || v != 0 {
+		if !(math.Abs(float64(h-120)) <= 1e-2) || v != 0 {
 			t.Fatalf("expected hue preserved at 120 when V=0, got h=%v v=%v", h, v)
 		}
 
@@ -619,7 +619,7 @@ func TestColorPickerAndColorButtonInteractionNavAndCapture(t *testing.T) {
 			t.Fatalf("expected colorDrag capture on SV drag")
 		}
 		root.OnPointerMove(core.Point{X: sv.Origin.X + sv.Size.Width, Y: sv.Origin.Y + sv.Size.Height})
-		if _, _, v, _ := cp.HSV(); v > 0.01 {
+		if _, _, v, _ := cp.HSV(); !(v <= 0.01) {
 			t.Fatalf("expected V near 0 at SV bottom-right, got %v", v)
 		}
 		root.OnPointerUp(core.Point{X: sv.Origin.X + sv.Size.Width, Y: sv.Origin.Y + sv.Size.Height})
@@ -634,7 +634,7 @@ func TestColorPickerAndColorButtonInteractionNavAndCapture(t *testing.T) {
 			t.Fatalf("expected colorDrag capture on Hue bar")
 		}
 		h, _, _, _ := cp.HSV()
-		if math.Abs(float64(h-180)) > 5 {
+		if !(math.Abs(float64(h-180)) <= 5) {
 			t.Fatalf("expected Hue near 180 at midpoint, got %v", h)
 		}
 		// Cancel capture when hidden mid-drag.
@@ -649,7 +649,7 @@ func TestColorPickerAndColorButtonInteractionNavAndCapture(t *testing.T) {
 		// Drag Alpha bar to left edge (alpha ~ 0) and cancel via OnPointerCancel.
 		alpha := cp.AlphaBounds()
 		root.OnPointerDown(core.Point{X: alpha.Origin.X, Y: alpha.Origin.Y + alpha.Size.Height/2})
-		if _, _, _, a := cp.HSV(); a > 0.05 {
+		if _, _, _, a := cp.HSV(); !(a <= 0.05) {
 			t.Fatalf("expected alpha near 0 at left edge, got %v", a)
 		}
 		root.OnPointerCancel()
@@ -682,7 +682,7 @@ func TestColorPickerAndColorButtonInteractionNavAndCapture(t *testing.T) {
 		hBefore, _, _, _ := cp.HSV()
 		root.OnKeyDown(core.KeyEvent{Key: "ArrowRight", Modifiers: core.Modifiers{Shift: true}})
 		hFine, _, _, _ := cp.HSV()
-		if math.Abs(float64(hFine-hBefore-1)) > 0.1 {
+		if !(math.Abs(float64(hFine-hBefore-1)) <= 0.1) {
 			t.Fatalf("Shift+Right fine hue step = %v -> %v, want +1 deg", hBefore, hFine)
 		}
 		nav := NewSpatialNavigator(root)

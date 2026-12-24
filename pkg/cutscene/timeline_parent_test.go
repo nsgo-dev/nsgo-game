@@ -78,7 +78,7 @@ tracks:
 func assertMat4Near(t *testing.T, label string, got, want math3d.Mat4, tol float32) {
 	t.Helper()
 	for i := range 16 {
-		if d := float32(math.Abs(float64(got[i] - want[i]))); d > tol || math.IsNaN(float64(got[i])) {
+		if d := float32(math.Abs(float64(got[i] - want[i]))); !(d <= tol) || math.IsNaN(float64(got[i])) {
 			t.Fatalf("%s: mat[%d] = %v, want %v (diff %v > %v)\ngot:  %v\nwant: %v", label, i, got[i], want[i], d, tol, got, want)
 		}
 	}
@@ -902,12 +902,12 @@ tracks:
 	// At t=1.0s: hand.x = 2.0 (clamped) + 1.0 (add) = 3.0 -> cup.x = 2.5 (held through 2s).
 	tl.Seek(500 * time.Millisecond)
 	assertVec3Near(t, "cup following retimed+additive anim at 0.5s", built.Objects["cup"].WorldTransform().Pos, math3d.Vec3{X: 1.5, Y: 0.5, Z: 0}, 1e-4)
-	if got := doc.Layers[0].Objects[2].EffectiveAlpha(); math.Abs(float64(got-0.8)) > 1e-4 {
+	if got := doc.Layers[0].Objects[2].EffectiveAlpha(); !(math.Abs(float64(got-0.8)) <= 1e-4) {
 		t.Fatalf("prop alpha at 0.5s = %v, want 0.8 (worldPos3DAtTime must not clobber non-transform animated fields)", got)
 	}
 	tl.Seek(1500 * time.Millisecond)
 	assertVec3Near(t, "cup held after retimed+additive anim at 1.5s", built.Objects["cup"].WorldTransform().Pos, math3d.Vec3{X: 2.5, Y: 0.5, Z: 0}, 1e-4)
-	if got := doc.Layers[0].Objects[2].EffectiveAlpha(); math.Abs(float64(got-0.4)) > 1e-4 {
+	if got := doc.Layers[0].Objects[2].EffectiveAlpha(); !(math.Abs(float64(got-0.4)) <= 1e-4) {
 		t.Fatalf("prop alpha at 1.5s = %v, want 0.4", got)
 	}
 }

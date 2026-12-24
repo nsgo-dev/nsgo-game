@@ -72,7 +72,7 @@ func TestWidgetTransformDrawAlphaScaleRotationPivot(t *testing.T) {
 			}
 		}
 	}
-	if len(alphas) < 2 || math.Abs(float64(alphas[0]-0.5)) > 1e-4 || math.Abs(float64(alphas[1]-0.25)) > 1e-4 {
+	if len(alphas) < 2 || !(math.Abs(float64(alphas[0]-0.5)) <= 1e-4) || !(math.Abs(float64(alphas[1]-0.25)) <= 1e-4) {
 		t.Fatalf("recorded DrawAlpha ops = %v, want [0.5, 0.25]", alphas)
 	}
 	if !foundRot || !foundScale || !foundPivotIn || !foundPivotOut {
@@ -211,7 +211,7 @@ func TestWidgetTransformHitTestTranslationScaleRotationPivotAndNested(t *testing
 	if !sRoot.OnPointerDown(core.Point{X: 150, Y: 62}) {
 		t.Fatal("OnPointerDown missed translated slider")
 	}
-	if math.Abs(float64(slider.Value-50)) > 5 {
+	if !(math.Abs(float64(slider.Value-50)) <= 5) {
 		t.Fatalf("slider.Value after clicking transformed midpoint = %v, want ~50", slider.Value)
 	}
 }
@@ -580,7 +580,7 @@ nodes:
 
 	cardTr := gamewidget.WidgetTransform(screen.Widget("card"))
 	// a_intro advanced to 100ms -> x = 50.
-	if math.Abs(float64(cardTr.X-50)) > 1e-3 {
+	if !(math.Abs(float64(cardTr.X-50)) <= 1e-3) {
 		t.Fatalf("after first Update card.X = %v, want 50", cardTr.X)
 	}
 	// b_next was started inside OnEvent so it must sit at t=0 (y=0) until the NEXT Update.
@@ -593,7 +593,7 @@ nodes:
 	}
 	// On the next Update, b_next advances to 100ms -> y = 100.
 	screen.Update(100 * time.Millisecond)
-	if math.Abs(float64(cardTr.Y-100)) > 1e-3 {
+	if !(math.Abs(float64(cardTr.Y-100)) <= 1e-3) {
 		t.Fatalf("after second Update card.Y = %v, want 100", cardTr.Y)
 	}
 }

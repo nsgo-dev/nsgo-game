@@ -60,7 +60,7 @@ func renderBuiltSoftware(t *testing.T, built *scenemodel.Built, cam *scene3d.Cam
 
 func assertFloatNear(t *testing.T, label string, got, want, tol float32) {
 	t.Helper()
-	if math.Abs(float64(got-want)) > float64(tol) {
+	if !(math.Abs(float64(got-want)) <= float64(tol)) {
 		t.Fatalf("%s = %v, want %v (tol %v)", label, got, want, tol)
 	}
 }

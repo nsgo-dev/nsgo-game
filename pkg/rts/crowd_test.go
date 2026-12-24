@@ -101,7 +101,7 @@ func moveThousand(t *testing.T, target math2d.Vec2) {
 			t.Fatalf("unit %d ended inside a wall at %v", u.ID, u.Pos)
 		}
 		// Arrived units hold their slots, though neighbors settling in may nudge them a little.
-		if u.Pos.Dist(u.Target) > 2*u.Radius {
+		if !(u.Pos.Dist(u.Target) <= 2*u.Radius) {
 			t.Fatalf("unit %d arrived %v from its slot", u.ID, u.Pos.Dist(u.Target))
 		}
 	}
@@ -141,7 +141,7 @@ func TestCrowdSeparatesStackedUnits(t *testing.T) {
 			t.Fatalf("idle unit changed state to %v", us[i].State)
 		}
 		for j := i + 1; j < len(us); j++ {
-			if d := us[i].Pos.Dist(us[j].Pos); d < 0.6 {
+			if d := us[i].Pos.Dist(us[j].Pos); !(d >= 0.6) {
 				t.Fatalf("units %d and %d still %v apart", i, j, d)
 			}
 		}
@@ -168,7 +168,7 @@ func TestCrowdSlidesAlongWalls(t *testing.T) {
 		}
 	}
 	u, _ := c.Unit(id)
-	if u.State != rts.Arrived || u.Pos.X > 5 {
+	if u.State != rts.Arrived || !(u.Pos.X <= 5) {
 		t.Fatalf("unit %v at %v, want arrived on the near side", u.State, u.Pos)
 	}
 }
@@ -496,7 +496,7 @@ func TestCrowdORCAHeadOnAndMazeNavigation(t *testing.T) {
 			c.Step(step)
 			ua, _ := c.Unit(a)
 			ub, _ := c.Unit(b)
-			if d := ua.Pos.Dist(ub.Pos); d < ua.Radius+ub.Radius-0.02 {
+			if d := ua.Pos.Dist(ub.Pos); !(d >= ua.Radius+ub.Radius-0.02) {
 				t.Fatalf("step %d: ORCA crowd units overlapped: dist=%.4f", s, d)
 			}
 			if ua.State == rts.Arrived && ub.State == rts.Arrived {

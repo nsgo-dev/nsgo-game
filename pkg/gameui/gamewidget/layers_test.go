@@ -745,7 +745,7 @@ func TestLayersOpenAndCloseClips(t *testing.T) {
 		t.Fatalf("openProgress after Push = %v, want 0", openProgress)
 	}
 	layers.Update(50 * time.Millisecond)
-	if openProgress < 0.49 || openProgress > 0.51 {
+	if !(openProgress >= 0.49) || !(openProgress <= 0.51) {
 		t.Fatalf("openProgress at 50ms = %v, want ~0.5", openProgress)
 	}
 	layers.Update(60 * time.Millisecond)
@@ -774,7 +774,7 @@ func TestLayersOpenAndCloseClips(t *testing.T) {
 
 	// Mid-close update.
 	layers.Update(50 * time.Millisecond)
-	if !dlg.Closing() || dlg.Closed() || closeProgress < 0.45 || closeProgress > 0.55 {
+	if !dlg.Closing() || dlg.Closed() || !(closeProgress >= 0.45) || !(closeProgress <= 0.55) {
 		t.Fatalf("mid-close state unexpected: closing=%v closed=%v progress=%v", dlg.Closing(), dlg.Closed(), closeProgress)
 	}
 
