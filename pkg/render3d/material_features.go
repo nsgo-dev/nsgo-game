@@ -199,9 +199,9 @@ type IridescenceFeature struct {
 	IridescenceFactor float32
 	// IridescenceIOR is the thin-film dielectric index of refraction (>= 1.0; zero defaults to [DefaultIridescenceIOR] = 1.3).
 	IridescenceIOR float32
-	// IridescenceThicknessMin is the minimum thin-film thickness in nanometers (>= 0; defaults to [DefaultIridescenceThicknessMin] = 100 when both Min and Max are zero).
+	// IridescenceThicknessMin is the thin-film thickness in nanometers a thickness texel of 0 picks (>= 0; defaults to [DefaultIridescenceThicknessMin] = 100 when both Min and Max are zero). It may exceed IridescenceThicknessMax, which inverts the texture's mapping, as KHR_materials_iridescence allows.
 	IridescenceThicknessMin float32
-	// IridescenceThicknessMax is the maximum thin-film thickness in nanometers (>= Min; defaults to [DefaultIridescenceThicknessMax] = 400 when both Min and Max are zero).
+	// IridescenceThicknessMax is the thin-film thickness in nanometers a thickness texel of 1, or no texture, picks (>= 0; defaults to [DefaultIridescenceThicknessMax] = 400 when both Min and Max are zero).
 	IridescenceThicknessMax float32
 	// IridescenceTexture is an optional linear texture whose red channel multiplies IridescenceFactor.
 	IridescenceTexture *GPUTexture
@@ -381,9 +381,10 @@ func (f MaterialFeatures) Validate() error {
 		if !finite(f.Iridescence.IridescenceIOR) || (f.Iridescence.IridescenceIOR != 0 && f.Iridescence.IridescenceIOR < 1) {
 			return fmt.Errorf("%w: iridescence IOR must be 0 or finite >= 1.0", ErrInvalidMaterial)
 		}
+		// KHR_materials_iridescence lets the minimum exceed the maximum, which inverts the thickness map.
 		if !finite(f.Iridescence.IridescenceThicknessMin) || f.Iridescence.IridescenceThicknessMin < 0 ||
-			!finite(f.Iridescence.IridescenceThicknessMax) || f.Iridescence.IridescenceThicknessMax < f.Iridescence.IridescenceThicknessMin {
-			return fmt.Errorf("%w: iridescence thickness range must be finite with 0 <= min <= max", ErrInvalidMaterial)
+			!finite(f.Iridescence.IridescenceThicknessMax) || f.Iridescence.IridescenceThicknessMax < 0 {
+			return fmt.Errorf("%w: iridescence thickness range must be finite and non-negative", ErrInvalidMaterial)
 		}
 		if err := validFeatureHandles(f.Iridescence.IridescenceTexture, f.Iridescence.IridescenceSampler, "iridescence"); err != nil {
 			return err

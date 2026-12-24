@@ -108,9 +108,9 @@ type MaterialOpticalUniform struct {
 	IridescenceFactor float32
 	// IridescenceIOR is the thin-film IOR (>= 1.0; 0 defaults to DefaultIridescenceIOR = 1.3).
 	IridescenceIOR float32
-	// IridescenceThicknessMin is the minimum thin-film thickness in nanometers (>= 0).
+	// IridescenceThicknessMin is the thin-film thickness in nanometers a thickness texel of 0 picks (>= 0; above IridescenceThicknessMax inverts the mapping).
 	IridescenceThicknessMin float32
-	// IridescenceThicknessMax is the maximum thin-film thickness in nanometers (>= Min).
+	// IridescenceThicknessMax is the thin-film thickness in nanometers a thickness texel of 1 picks (>= 0).
 	IridescenceThicknessMax float32
 }
 
@@ -216,9 +216,6 @@ func (u MaterialOpticalUniform) Encode(dst []byte) []byte {
 	if iridMin == 0 && iridMax == 0 {
 		iridMin = DefaultIridescenceThicknessMin
 		iridMax = DefaultIridescenceThicknessMax
-	}
-	if iridMax < iridMin {
-		iridMax = iridMin
 	}
 
 	// vec4 volume_params: thickness_factor, inv_attenuation_distance, ior, dispersion
