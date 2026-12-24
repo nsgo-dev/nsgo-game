@@ -1,6 +1,7 @@
 package launcher_test
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -641,12 +642,25 @@ func TestWorkspaceModeIsolationAndPersistence(t *testing.T) {
 	}
 }
 
-// tempHomeWithoutGoTelemetry points HOME, USERPROFILE and the user config directory at a new t.TempDir and turns Go telemetry off in it, returning the directory.
+// tempHomeWithoutGoTelemetry points HOME, USERPROFILE and the user config directory at a new t.TempDir and turns Go telemetry off in it, returning the directory. It makes the directory's subdirectories writable again before the TempDir cleanup removes them.
 //
 // launcher.New runs the go command (`go env GOMODCACHE` while discovering engines). With telemetry in its default local mode, a go command whose telemetry directory is new acquires the daily upload token and starts a detached sidecar (`go ** telemetry **`) that keeps writing under <user config dir>/go/telemetry after New returns, racing the TempDir cleanup ("directory not empty"). Telemetry mode off stops both the counter files and the sidecar.
+//
+// With GOPATH unset the go command keeps its module cache in $HOME/go/pkg/mod, here inside the TempDir, and makes the directories it extracts there read-only, so the TempDir cleanup cannot delete their files ("permission denied"). A go command whose GOFIPS140 names a snapshot (Red Hat's Go defaults to v1.26.0) extracts golang.org/fips140 there on every run, `go env` included; GOFLAGS=-modcacherw does not help, as `go env` ignores the flag. The cleanup does what `go clean -modcache` does first: it restores write permission on every directory.
 func tempHomeWithoutGoTelemetry(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
+	t.Cleanup(func() {
+		err := filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || !d.IsDir() {
+				return err
+			}
+			return os.Chmod(path, 0o755)
+		})
+		if err != nil {
+			t.Errorf("making %s writable for its cleanup: %v", home, err)
+		}
+	})
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))

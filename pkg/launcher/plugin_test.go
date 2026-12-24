@@ -506,9 +506,7 @@ func TestKilnBlenderSyncWorkflowAndErrorHandling(t *testing.T) {
 	})
 
 	t.Run("expands tilde paths and discovers export script via RepoDir", func(t *testing.T) {
-		fakeHome := t.TempDir()
-		t.Setenv("HOME", fakeHome)
-		t.Setenv("USERPROFILE", fakeHome)
+		fakeHome := tempHomeWithoutGoTelemetry(t)
 
 		projAbs := filepath.Join(fakeHome, "mygame")
 		if err := os.MkdirAll(filepath.Join(projAbs, "art"), 0o755); err != nil {
