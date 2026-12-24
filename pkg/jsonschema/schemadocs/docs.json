@@ -5708,7 +5708,7 @@
 		"Audio.Bitrate": "Bitrate is the AAC or MP3 bitrate in kbps.",
 		"Audio.Channels": "Channels is 1 for mono or 2 for stereo.",
 		"Audio.Format": "Format is the output format: \"wav\", \"aac\" or \"mp3\".",
-		"Audio.Loop": "Loop is the region a player repeats, written into a WAV output's smpl chunk; AAC and MP3 carry no loop points, so a sound with a loop must be converted to WAV.",
+		"Audio.Loop": "Loop is the region a player repeats, written into a WAV output's smpl chunk. AAC and MP3 carry no loop points, so the asset manifest records the loop of a sound converted to one of them; without a manifest that lists the output, the sound must be converted to WAV.",
 		"Audio.PeakDB": "PeakDB normalizes the peak to this level in dBFS; it may not be set with RMSDB. Setting either replaces the target's normalization.",
 		"Audio.RMSDB": "RMSDB normalizes the loudness to this level in dBFS with soft clipping; it may not be set with PeakDB.",
 		"Audio.Rate": "Rate is the output sample rate in Hz.",

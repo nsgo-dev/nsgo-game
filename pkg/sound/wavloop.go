@@ -19,9 +19,9 @@ func WAVLoop(src audio.Source) (start, end time.Duration, ok bool) {
 	return frameTime(w.loop.Start, w.rate), frameTime(w.loop.End, w.rate), true
 }
 
-// PlayAuthoredLoop plays src as PlayLooped does, with the loop authored into its WAV file (WAVLoop) instead of a loop start given in code: the first pass plays from the start and every later pass repeats the loop forever, fading in over fade as any previous music fades out.
+// PlayAuthoredLoop plays src as PlayLooped does, with the loop authored into its WAV file (WAVLoop), or recorded for it in the asset manifest (AuthoredLoop), instead of a loop start given in code: the first pass plays from the start and every later pass repeats the loop forever, fading in over fade as any previous music fades out.
 //
-// A loop that ends before the file does is honoured on every backend by playing src without the frames after the loop end, which a loop that repeats forever never reaches; the music group's effect chain, if any, is applied after that. A src without such a loop, including one given by URI rather than Data, loops the whole track, as PlayLooped with a loopStart of 0 does. If src is empty, PlayAuthoredLoop stops the music over fade.
+// A loop that ends before the file does is honoured on every backend by playing src without the frames after the loop end, which a loop that repeats forever never reaches; the music group's effect chain, if any, is applied after that. A recorded loop plays as PlayLoopedRange plays it. A src with neither loop, including a WAV given by URI rather than Data, loops the whole track, as PlayLooped with a loopStart of 0 does. If src is empty, PlayAuthoredLoop stops the music over fade.
 func (mu *Music) PlayAuthoredLoop(src audio.Source, fade time.Duration) {
 	if sourceEmpty(src) {
 		mu.Stop(fade)
@@ -29,7 +29,8 @@ func (mu *Music) PlayAuthoredLoop(src audio.Source, fade time.Duration) {
 	}
 	w, ok := scanWAVLoop(src.Data)
 	if !ok {
-		mu.playSingle(src, true, 0, 0, fade)
+		start, end, _ := recordedLoop(src)
+		mu.playSingle(src, true, start, end, fade)
 		return
 	}
 	if w.loop.End < w.frames {

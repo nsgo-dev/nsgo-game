@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
 	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
@@ -76,6 +77,8 @@ type Target struct {
 	Outputs []string
 	// Warnings are non-fatal diagnostics produced while building or checking the target, such as characters requested for a font target that the source font file has no glyph for.
 	Warnings []string
+	// Loop is the loop of a sound whose output format carries no loop points, which the manifest records instead; nil for every other target.
+	Loop *manifest.Loop
 }
 
 // PluginSource describes a source asset whose *.import.yaml sidecar delegates importing to an editor plugin.
@@ -186,6 +189,7 @@ func (b *Builder) Build(ctx context.Context, a *project.Assets) (*Report, error)
 		}
 		a = rewritten
 	}
+	all := a
 	if len(b.Include) > 0 || len(b.Exclude) > 0 {
 		for _, pat := range b.Include {
 			if !project.ValidateAssetPattern(pat) {
@@ -234,7 +238,7 @@ func (b *Builder) Build(ctx context.Context, a *project.Assets) (*Report, error)
 		steps = append(steps, buildStep{id: "texture " + t.Out, kind: KindTexture, prepare: func() (prepared, error) { return b.texture(t) }})
 	}
 	for _, au := range a.Audio {
-		steps = append(steps, buildStep{id: "audio " + au.Out, kind: KindAudio, prepare: func() (prepared, error) { return b.audio(ctx, au) }})
+		steps = append(steps, buildStep{id: "audio " + au.Out, kind: KindAudio, prepare: func() (prepared, error) { return b.audio(ctx, au, a.Manifest) }})
 	}
 	for _, f := range a.Fonts {
 		dir, name := f.FontPages()
@@ -269,7 +273,7 @@ func (b *Builder) Build(ctx context.Context, a *project.Assets) (*Report, error)
 	}
 
 	if runErr == nil && a.Manifest != nil {
-		t, err := b.manifest(*a.Manifest)
+		t, err := b.manifest(all)
 		if err != nil && b.Check && r.Count(Stale) > 0 {
 			// The manifest's folder may not exist until the stale targets are built, so it is stale with them.
 			t.Status, err = Stale, nil
@@ -337,7 +341,7 @@ func (b *Builder) runStep(s buildStep, prev *cache) stepOutcome {
 	if err != nil {
 		return stepOutcome{err: fmt.Errorf("assetbuild: %s: %w", s.id, err)}
 	}
-	t := Target{ID: s.id, Kind: s.kind}
+	t := Target{ID: s.id, Kind: s.kind, Loop: p.loop}
 	if !b.Force && old != nil && old.Key == p.key && b.outputsIntact(old) {
 		t.Status = UpToDate
 		t.Outputs = old.paths()
@@ -648,6 +652,8 @@ type prepared struct {
 	build builder
 	// encoded is the output of an AAC or MP3 target, which an external encoder writes, so its bytes depend on the machine.
 	encoded string
+	// loop is the loop of an AAC or MP3 target's sound, for the manifest to record.
+	loop *manifest.Loop
 }
 
 // under returns the filesystem path of rel, a slash-separated path relative to root.
@@ -985,15 +991,25 @@ func (b *Builder) encoderTool(ctx context.Context, enc *audioconv.Encoder, forma
 	return tool, nil
 }
 
-func (b *Builder) audio(ctx context.Context, au project.AudioTarget) (prepared, error) {
+// audioTarget is an audio target with its sound's sidecar settings applied.
+type audioTarget struct {
+	project.AudioTarget
+	format audioconv.Format
+	// loop is the sidecar's loop, or nil.
+	loop *importsettings.Loop
+	// sidecar is what the sidecar adds to the target's key, as Builder.sidecar returns it.
+	sidecar []byte
+}
+
+func (b *Builder) audioTarget(au project.AudioTarget) (audioTarget, error) {
 	settings, sc, err := b.sidecar(au.In)
 	if err != nil {
-		return prepared{}, err
+		return audioTarget{}, err
 	}
-	var loop *importsettings.Loop
 	if err := onlySection(settings, "audio", au.In, "an audio target converts it as a sound"); err != nil {
-		return prepared{}, err
+		return audioTarget{}, err
 	}
+	t := audioTarget{format: audioconv.FormatWAV, sidecar: sc}
 	if settings != nil && settings.Audio != nil {
 		s := settings.Audio
 		if s.Format != "" {
@@ -1011,19 +1027,121 @@ func (b *Builder) audio(ctx context.Context, au project.AudioTarget) (prepared, 
 		if s.PeakDB != nil || s.RMSDB != nil {
 			au.PeakDB, au.RMSDB = s.PeakDB, s.RMSDB
 		}
-		loop = s.Loop
+		t.loop = s.Loop
 	}
-	format := audioconv.FormatWAV
 	if au.Format != "" {
-		f, err := audioconv.ParseFormat(au.Format)
-		if err != nil {
-			return prepared{}, err
+		if t.format, err = audioconv.ParseFormat(au.Format); err != nil {
+			return audioTarget{}, err
 		}
-		format = f
 	}
-	if loop != nil && format != audioconv.FormatWAV {
-		return prepared{}, fmt.Errorf("%s: loop points need wav output, but %s converts %s to %s, which carries none", importsettings.Path(au.In), au.Out, au.In, format)
+	t.AudioTarget = au
+	return t, nil
+}
+
+// decode returns the target's source, whose file holds data, with the loop it plays: the sidecar's, or else its own.
+func (t audioTarget) decode(data []byte) (*audioconv.Buffer, error) {
+	if err := lfs.ContentError(data); err != nil {
+		return nil, fmt.Errorf("%s: %w", t.In, err)
 	}
+	buf, err := audioconv.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("decode %s: %w", t.In, err)
+	}
+	if t.loop != nil {
+		end := t.loop.End
+		if end == 0 {
+			end = buf.Frames()
+		}
+		if t.loop.Start >= end || end > buf.Frames() {
+			return nil, fmt.Errorf("%s: loop from frame %d to %d is not inside %s's %d frames", importsettings.Path(t.In), t.loop.Start, end, t.In, buf.Frames())
+		}
+		buf.Loop = &audioconv.Loop{Start: t.loop.Start, End: end}
+	}
+	return buf, nil
+}
+
+// manifestLoop returns the loop of the target's output for the manifest to record, as times in the output, or nil when the output is a WAV, which carries its own, or does not loop. data is the source file's bytes.
+func (t audioTarget) manifestLoop(data []byte) (*manifest.Loop, error) {
+	// Only a WAV with a smpl chunk brings a loop of its own, so any other sound is not decoded.
+	if t.format == audioconv.FormatWAV || t.loop == nil && !bytes.Contains(data, []byte("smpl")) {
+		return nil, nil
+	}
+	buf, err := t.decode(data)
+	if err != nil || buf.Loop == nil {
+		return nil, err
+	}
+	rate := buf.SampleRate
+	if t.Rate > 0 {
+		rate = t.Rate
+	}
+	l := buf.LoopAt(t.Rate)
+	return &manifest.Loop{Start: frameTime(l.Start, rate), End: frameTime(l.End, rate)}, nil
+}
+
+// frameTime returns when frame starts in audio at rate frames a second, rounded up to the nanosecond as sound.WAVLoop rounds it.
+func frameTime(frame, rate int) time.Duration {
+	n, r := int64(frame)*int64(time.Second), int64(rate)
+	return time.Duration((n + r - 1) / r)
+}
+
+// manifestPath returns the path m lists the file at out under, relative to its folder, or false when m is nil or does not cover it.
+func manifestPath(m *project.ManifestTarget, out string) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	in, out := path.Clean(m.In), path.Clean(out)
+	if in == "." {
+		return out, true
+	}
+	return strings.CutPrefix(out, in+"/")
+}
+
+// ManifestLoops returns the loops a's manifest records, by the path it lists each sound under: those of the audio targets that convert a looping sound to AAC or MP3, whose files carry no loop points. It covers the outputs that exist under b.Root and whose path keep accepts, every one when keep is nil. A caller that generates a's manifest itself passes them in manifest.Options.
+func (b *Builder) ManifestLoops(a *project.Assets, keep func(relPath string) bool) (map[string]manifest.Loop, error) {
+	if a == nil {
+		return nil, nil
+	}
+	var loops map[string]manifest.Loop
+	for _, au := range a.Audio {
+		rel, ok := manifestPath(a.Manifest, au.Out)
+		if !ok || keep != nil && !keep(rel) {
+			continue
+		}
+		t, err := b.audioTarget(au)
+		if err != nil {
+			return nil, err
+		}
+		if t.format == audioconv.FormatWAV {
+			continue
+		}
+		if _, err := os.Stat(b.abs(au.Out)); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		data, err := os.ReadFile(b.abs(au.In))
+		if err != nil {
+			return nil, err
+		}
+		l, err := t.manifestLoop(data)
+		if err != nil {
+			return nil, err
+		}
+		if l != nil {
+			if loops == nil {
+				loops = map[string]manifest.Loop{}
+			}
+			loops[rel] = *l
+		}
+	}
+	return loops, nil
+}
+
+// audio prepares an audio target. m is the manifest that records the loop of a sound converted to a format without loop points; nil when the project has none.
+func (b *Builder) audio(ctx context.Context, target project.AudioTarget, m *project.ManifestTarget) (prepared, error) {
+	au, err := b.audioTarget(target)
+	if err != nil {
+		return prepared{}, err
+	}
+	format := au.format
 	opts := audioconv.Options{SampleRate: au.Rate, Channels: au.Channels, PeakDBFS: au.PeakDB, RMSDBFS: au.RMSDB, Bitrate: au.Bitrate}
 	if opts.Bitrate == 0 {
 		opts.Bitrate = 128
@@ -1045,33 +1163,35 @@ func (b *Builder) audio(ctx context.Context, au project.AudioTarget) (prepared, 
 		return prepared{}, err
 	}
 	k.input(au.In, data)
-	if sc != nil {
-		k.input(importsettings.Path(au.In), sc)
+	if au.sidecar != nil {
+		k.input(importsettings.Path(au.In), au.sidecar)
 	}
-	p := prepared{key: k.key(), build: func(root string) ([]string, []string, error) {
-		if err := lfs.ContentError(data); err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", au.In, err)
+	loop, err := au.manifestLoop(data)
+	if err != nil {
+		return prepared{}, err
+	}
+	if loop != nil {
+		if _, ok := manifestPath(m, au.Out); !ok || !project.MatchAssetFilter(b.Include, b.Exclude, au.Out) {
+			// Converting would drop the loop without a word.
+			from := importsettings.Path(au.In) + ": loop points need"
+			if au.loop == nil {
+				from = au.In + ": its smpl loop needs"
+			}
+			return prepared{}, fmt.Errorf("%s wav output or a manifest that lists %s, but %s converts it to %s, which carries none; set format: wav in %s, or cover the output with assets.manifest in %s", from, au.Out, au.Out, format, importsettings.Path(au.In), project.FileName)
 		}
-		buf, err := audioconv.Decode(bytes.NewReader(data))
+	}
+	p := prepared{key: k.key(), loop: loop, build: func(root string) ([]string, []string, error) {
+		buf, err := au.decode(data)
 		if err != nil {
-			return nil, nil, fmt.Errorf("decode %s: %w", au.In, err)
+			return nil, nil, err
 		}
 		// The game plays only the first two channels of a WAV, so a file of more than two converts only to the mono or stereo mix it asks for.
 		if buf.Channels > 2 && opts.Channels == 0 {
 			return nil, nil, fmt.Errorf("%s has %d channels, but the game plays only mono or stereo: set channels to 1 or 2 in %s's audio target or in %s to downmix it", au.In, buf.Channels, project.FileName, importsettings.Path(au.In))
 		}
-		if loop != nil {
-			end := loop.End
-			if end == 0 {
-				end = buf.Frames()
-			}
-			if loop.Start >= end || end > buf.Frames() {
-				return nil, nil, fmt.Errorf("%s: loop from frame %d to %d is not inside %s's %d frames", importsettings.Path(au.In), loop.Start, end, au.In, buf.Frames())
-			}
-			buf.Loop = &audioconv.Loop{Start: loop.Start, End: end}
-		} else if buf.Loop != nil && format != audioconv.FormatWAV {
-			// A loop authored in the source's smpl chunk needs WAV output as a sidecar loop does; converting would drop it without a word.
-			return nil, nil, fmt.Errorf("%s: its smpl loop from frame %d to %d needs wav output, but %s converts it to %s, which carries none; set format: wav in %s to keep the loop", au.In, buf.Loop.Start, buf.Loop.End, au.Out, format, importsettings.Path(au.In))
+		if format != audioconv.FormatWAV {
+			// The manifest records the loop; the encoder reads a WAV without one.
+			buf.Loop = nil
 		}
 		dest := under(root, au.Out)
 		if err := enc.ConvertBuffer(ctx, buf, dest, format, opts); err != nil {
@@ -1506,8 +1626,9 @@ func packPointsMap(pts map[string]importsettings.Point2D) map[string]atlaspack.P
 	return out
 }
 
-// manifest generates the manifest and writes it only when it differs from the file there; it has no cache entry, because generating it reads no file's content and costs less than hashing.
-func (b *Builder) manifest(m project.ManifestTarget) (Target, error) {
+// manifest generates the manifest and writes it only when it differs from the file there; it has no cache entry, because generating it reads only the sources of AAC and MP3 sounds, for their loops, and costs less than hashing every asset. a holds every target, also those Include and Exclude leave out, so a sound built earlier keeps its loop.
+func (b *Builder) manifest(a *project.Assets) (Target, error) {
+	m := *a.Manifest
 	t := Target{ID: "manifest " + m.Out, Kind: KindManifest, Outputs: []string{m.Out}}
 	opts := manifest.DefaultOptions()
 	if m.Package != "" {
@@ -1528,6 +1649,10 @@ func (b *Builder) manifest(m project.ManifestTarget) (Target, error) {
 			}
 			return project.MatchAssetFilter(b.Include, b.Exclude, projRel)
 		}
+	}
+	var err error
+	if opts.Loops, err = b.ManifestLoops(a, keep); err != nil {
+		return t, err
 	}
 	src, err := manifest.GenerateFilter(b.abs(m.In), opts, keep)
 	if err != nil {

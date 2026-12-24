@@ -96,7 +96,7 @@
           "maximum": 9223372036854776000
         },
         "loop": {
-          "description": "Loop is the region a player repeats, written into a WAV output's smpl chunk; AAC and MP3 carry no loop points, so a sound with a loop must be converted to WAV.",
+          "description": "Loop is the region a player repeats, written into a WAV output's smpl chunk. AAC and MP3 carry no loop points, so the asset manifest records the loop of a sound converted to one of them; without a manifest that lists the output, the sound must be converted to WAV.",
           "allOf": [
             {
               "$ref": "#/definitions/Loop"

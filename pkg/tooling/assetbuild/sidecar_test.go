@@ -325,8 +325,8 @@ func TestSidecarRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := newProject(t)
 			if tc.want == "" {
-				// game.yaml converts to mp3, which an external encoder writes, so the sidecar's loop cannot be kept.
-				editProject(t, root, "      out: assets/jump.wav\n", "      out: assets/jump.mp3\n      format: mp3\n")
+				// game.yaml converts to mp3, which an external encoder writes, to a folder the manifest does not cover, so the sidecar's loop cannot be kept.
+				editProject(t, root, "      out: assets/jump.wav\n", "      out: sounds/jump.mp3\n      format: mp3\n")
 				tc.want = "loop points need wav output"
 			}
 			writeFile(t, filepath.Join(root, tc.file+".import.yaml"), []byte(tc.sidecar))
@@ -338,11 +338,11 @@ func TestSidecarRefusals(t *testing.T) {
 	}
 }
 
-func TestSourceLoopNeedsWAVOutput(t *testing.T) {
+func TestSourceLoopOutsideTheManifestNeedsWAVOutput(t *testing.T) {
 	for _, format := range []string{"aac", "mp3"} {
 		t.Run(format, func(t *testing.T) {
 			root := newProject(t)
-			out := "assets/jump." + format
+			out := "sounds/jump." + format
 			editProject(t, root, "      out: assets/jump.wav\n", "      out: "+out+"\n      format: "+format+"\n")
 			encoder := func() assetbuild.Builder {
 				return assetbuild.Builder{Audio: &audioconv.Encoder{Runner: &fakeEncoder{version: "1"}, GOOS: "linux"}}
@@ -360,7 +360,7 @@ func TestSourceLoopNeedsWAVOutput(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = tryBuild(root, encoder())
-			want := "sfx/jump.wav: its smpl loop from frame 4 to 64 needs wav output, but " + out + " converts it to " + format + ", which carries none; set format: wav in sfx/jump.wav.import.yaml to keep the loop"
+			want := "sfx/jump.wav: its smpl loop needs wav output or a manifest that lists " + out + ", but " + out + " converts it to " + format + ", which carries none; set format: wav in sfx/jump.wav.import.yaml, or cover the output with assets.manifest in game.yaml"
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("Build error = %v, want it to mention %q", err, want)
 			}

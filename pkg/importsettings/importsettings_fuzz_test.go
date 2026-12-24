@@ -15,6 +15,7 @@ func FuzzParse(f *testing.F) {
 		"version: 1\nimage:\n  filter: nearest\n  format: bc3\n  mipmaps: false\n  srgb: true\n  slice: {width: 16, height: 16, margin: 1, spacing: 1, count: 3}\n",
 		"version: 1\naudio:\n  format: wav\n  rate: 22050\n  channels: 2\n  rmsDB: -14\n  loop: {start: 100, end: 2000}\n",
 		"version: 1\naudio: {format: mp3, bitrate: 192, peakDB: -0.5}\n",
+		"version: 1\naudio: {format: aac, loop: {start: 0}}\n",
 		"# comment\nversion: 1\naudio: {loop: {start: 3}}\n",
 		"version: 1\naudio: {peakDB: -0}\n",
 		"version: 1\ncredit: {author: Kenney, license: CC0-1.0, source: 'https://kenney.nl'}\n",

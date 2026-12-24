@@ -523,6 +523,9 @@ func buildAssets(inPath string, force, check, resources bool, opts Options, stdo
 		for _, t := range r.Targets {
 			if t.Status != assetbuild.UpToDate {
 				fmt.Fprintf(stdout, "%s %s\n", t.Status, t.ID)
+				if t.Loop != nil {
+					fmt.Fprintf(stdout, "  loop %v to %v goes into the manifest\n", t.Loop.Start, t.Loop.End)
+				}
 			}
 			for _, w := range t.Warnings {
 				fmt.Fprintf(stderr, "warning: %s: %s\n", t.ID, w)

@@ -38,7 +38,7 @@ func wrapLoop(pos, start, end time.Duration) time.Duration {
 	return start + (pos-start)%(end-start)
 }
 
-// clipRegion returns the region c repeats when it loops: its own, or else the one authored into its first source's WAV file.
+// clipRegion returns the region c repeats when it loops: its own, or else the one authored into its first source.
 func (im *InteractiveMusic) clipRegion(c *MusicClip) loopRegion {
 	if c == nil || !c.Loop {
 		return loopRegion{}
@@ -62,11 +62,11 @@ func (im *InteractiveMusic) launchRegion(c *MusicClip, loop bool) loopRegion {
 	return im.clipRegion(c)
 }
 
-// authoredRegion returns the loop authored into src's WAV file, or the zero loopRegion.
+// authoredRegion returns the loop authored into src's WAV file or recorded for it in the asset manifest, or the zero loopRegion.
 func authoredRegion(src audio.Source) loopRegion {
 	start, end, ok := WAVLoop(src)
 	if !ok {
-		return loopRegion{}
+		start, end, _ = recordedLoop(src)
 	}
 	return loopRegion{start: start, end: end}
 }

@@ -11,7 +11,7 @@ An audio target refused a non-WAV format when the sound's sidecar set `loop`, bu
 - `Builder.audio`'s build step (`pkg/tooling/assetbuild/build.go`), after decoding the source and when no sidecar `loop` applies, fails when the decoded buffer has a `Loop` and the resolved format is not WAV. The error names the source, the loop's frames, the output and its format, and suggests `format: wav` in the source's sidecar, so it reads like the sidecar-loop refusal it parallels.
 - A sidecar `loop` still replaces the source's; with a sidecar loop the existing refusal before keying already covers non-WAV output.
 - A WAV without a loop, or one whose `smpl` loop lies outside the audio (which `DecodeWAV` drops), converts to AAC or MP3 as before.
-- `TestSourceLoopNeedsWAVOutput` (`pkg/tooling/assetbuild/sidecar_test.go`) builds an `aac` and an `mp3` target over the sample WAV without a loop, then with a `smpl` loop at frames 4 to 64, which must fail with the message, then with sidecar `format: wav`, which must keep the loop scaled to 2..32, and with a sidecar loop, which must replace it.
+- `TestSourceLoopOutsideTheManifestNeedsWAVOutput` (`pkg/tooling/assetbuild/sidecar_test.go`) builds an `aac` and an `mp3` target over the sample WAV without a loop, then with a `smpl` loop at frames 4 to 64, which must fail with the message, then with sidecar `format: wav`, which must keep the loop scaled to 2..32, and with a sidecar loop, which must replace it.
 
 ## Alternatives considered
 

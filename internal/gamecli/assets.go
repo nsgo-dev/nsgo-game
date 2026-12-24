@@ -137,6 +137,9 @@ func defineAssets(a *app, fs *flag.FlagSet) func() error {
 			for _, t := range r.Targets {
 				if t.Status != assetbuild.UpToDate {
 					fmt.Fprintf(a.stdout, "%s %s\n", t.Status, t.ID)
+					if t.Loop != nil {
+						fmt.Fprintf(a.stdout, "  loop %v to %v goes into the manifest\n", t.Loop.Start, t.Loop.End)
+					}
 				}
 				for _, w := range t.Warnings {
 					fmt.Fprintf(a.stderr, "warning: %s: %s\n", t.ID, w)

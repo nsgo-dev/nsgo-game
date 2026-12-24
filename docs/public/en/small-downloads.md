@@ -109,7 +109,7 @@ assets:
       peakDB: -1
 ```
 
-Use compressed `aac` (`.m4a`) or `mp3` for music and ambience, and lower-rate mono `wav` (`rate: 22050`, `channels: 1`) for short sound effects that need instant playback or loop points (loop points in `*.import.yaml` require `wav` output).
+Use compressed `aac` (`.m4a`) or `mp3` for music and ambience, and lower-rate mono `wav` (`rate: 22050`, `channels: 1`) for short sound effects that need instant playback or loop points. A looping sound can be compressed too: `game assets` records its loop points in the generated manifest.
 
 ## Check size budgets before shipping
 
