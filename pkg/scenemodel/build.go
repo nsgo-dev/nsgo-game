@@ -667,6 +667,11 @@ type Texture struct {
 	hasSourceImageHash bool
 }
 
+// SourceName returns the own name of the glTF image t was decoded from, which ExportGLB writes as the image's name while Name keeps the label Build gave it, such as "wood" for "image 0 (wood)". It returns "" for an unnamed image and for a texture that does not come from a glTF image.
+func (t *Texture) SourceName() string {
+	return t.gltfImageName
+}
+
 // Part is one piece of geometry a node draws with one material.
 type Part struct {
 	// Mesh is the triangle geometry in the space of the node that draws it.

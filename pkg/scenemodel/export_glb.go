@@ -63,6 +63,11 @@ type ExportOptions struct {
 	Meshopt *gltf.MeshoptOptions
 	// Generator overrides asset.generator when non-empty (defaults to "nsgo-dev/game scenemodel").
 	Generator string
+	// Copyright, when non-empty, is written as asset.copyright, which gltf.Load reads into gltf.Asset.Copyright.
+	Copyright string
+	// Extras and AssetExtras, when not empty, are written as the extras of the glTF root and of its asset, which gltf.Load reads into gltf.Document.Extras and gltf.Asset.Extras, so file-level metadata such as a manifest, a unit or provenance survives Load, Build and ExportGLB when the caller passes those values back. Each must be valid JSON, and JSON null writes no extras, as empty extras do.
+	Extras      json.RawMessage
+	AssetExtras json.RawMessage
 	// WeightFormat picks the component type of skinned meshes' WEIGHTS_0 accessors. The default, WeightFloat, writes FLOAT; WeightUnsignedByte and WeightUnsignedShort write normalized integers, a quarter or half the size, as mobile and web targets often ship them.
 	WeightFormat WeightFormat
 	// KeepNodes, when non-nil, is called once on each node under the export roots (the nodes of Built.Layers, else of the topmost Built.Objects, else the topmost Built.Drawables) that IncludeHidden or NodeVisibility lets through, in document order. Each node it returns true for is exported with its name and transform, and with its ancestors, even when nothing under it draws, so empty socket and attachment nodes a game finds by name survive the export. A kept node that draws is exported as it would be without the option.
@@ -137,8 +142,10 @@ func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
 }
 
 type exportGLTFAsset struct {
-	Version   string `json:"version"`
-	Generator string `json:"generator"`
+	Version   string          `json:"version"`
+	Generator string          `json:"generator"`
+	Copyright string          `json:"copyright,omitempty"`
+	Extras    json.RawMessage `json:"extras,omitempty"`
 }
 
 type exportGLTFBuffer struct {
@@ -446,6 +453,7 @@ type exportGLTFRoot struct {
 	BufferViews        []exportGLTFBufferView `json:"bufferViews,omitempty"`
 	Buffers            []exportGLTFBuffer     `json:"buffers,omitempty"`
 	Extensions         map[string]any         `json:"extensions,omitempty"`
+	Extras             json.RawMessage        `json:"extras,omitempty"`
 }
 
 type exportGeomKey struct {
@@ -670,6 +678,12 @@ func (e *glbExporter) build() error {
 	if s := e.opts.LightIntensityScale; !isFinite(s) || s < 0 {
 		return fmt.Errorf("scenemodel: ExportOptions.LightIntensityScale %v must be finite and non-negative", s)
 	}
+	if len(e.opts.Extras) > 0 && !json.Valid(e.opts.Extras) {
+		return errors.New("scenemodel: ExportOptions.Extras: root extras are not valid JSON")
+	}
+	if len(e.opts.AssetExtras) > 0 && !json.Valid(e.opts.AssetExtras) {
+		return errors.New("scenemodel: ExportOptions.AssetExtras: asset extras are not valid JSON")
+	}
 	roots, err := e.sceneExportRoots()
 	if err != nil {
 		return err
@@ -756,6 +770,7 @@ func (e *glbExporter) write(w io.Writer) error {
 		Asset: exportGLTFAsset{
 			Version:   "2.0",
 			Generator: cmp.Or(e.opts.Generator, defaultGLBGenerator),
+			Copyright: e.opts.Copyright,
 		},
 		ExtensionsUsed:     extUsed,
 		ExtensionsRequired: extRequired,
@@ -793,6 +808,12 @@ func (e *glbExporter) write(w io.Writer) error {
 		if e.physics.hasRootData() {
 			root.Extensions = withExtension(root.Extensions, gltf.ExtPhysicsRigidBodies, e.physics.rootExtension())
 		}
+	}
+	if writesExtras(e.opts.AssetExtras) {
+		root.Asset.Extras = e.opts.AssetExtras
+	}
+	if writesExtras(e.opts.Extras) {
+		root.Extras = e.opts.Extras
 	}
 	if e.bin.Len() > 0 {
 		root.Buffers = []exportGLTFBuffer{{ByteLength: e.bin.Len()}}
