@@ -130,7 +130,7 @@ func TestEmitter3DLocalGravityIsWorldSpace(t *testing.T) {
 	if y := math.Float32frombits(binary.LittleEndian.Uint32(inst[4:])); !(y < -1) {
 		t.Fatalf("packed world Y = %v after 0.5 s of -10 gravity on an upside-down local emitter, want below -1", y)
 	}
-	if p := e.ParticleWorldPos(0); !(p.Y < -1) || math.Abs(float64(p.X)) > 1e-4 {
+	if p := e.ParticleWorldPos(0); !(p.Y < -1) || !(math.Abs(float64(p.X)) <= 1e-4) {
 		t.Fatalf("ParticleWorldPos = %+v, want straight down along world -Y", p)
 	}
 
@@ -169,7 +169,7 @@ func TestEmitterLocalGravityIsWorldSpace(t *testing.T) {
 	if e.Count() != 1 {
 		t.Fatalf("Count = %d, want 1", e.Count())
 	}
-	if x, y := e.ParticleWorldPos(e.Particles()[0]); !(y > 5) || math.Abs(float64(x)) > 1e-3 {
+	if x, y := e.ParticleWorldPos(e.Particles()[0]); !(y > 5) || !(math.Abs(float64(x)) <= 1e-3) {
 		t.Fatalf("world position = (%v, %v) after 0.5 s of +Y gravity on a half-turned local emitter, want straight along world +Y", x, y)
 	}
 }

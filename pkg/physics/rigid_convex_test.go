@@ -33,25 +33,25 @@ func TestRigidBoxSlidesDownPolygonRamp(t *testing.T) {
 	var prevSpeed float64
 	for i := range 90 {
 		w.Step(step)
-		if box.X < prevX-1e-3 {
+		if !(box.X >= prevX-1e-3) {
 			t.Fatalf("step %d: box moved back up the ramp from x=%v to %v", i, prevX, box.X)
 		}
 		prevX = box.X
 		speed := math.Hypot(float64(box.VX), float64(box.VY))
-		if i > 5 && speed < prevSpeed-1 {
+		if i > 5 && !(speed >= prevSpeed-1) {
 			t.Fatalf("step %d: box caught on the ramp, speed %v after %v", i, speed, prevSpeed)
 		}
 		prevSpeed = speed
-		if d := box.Angle - slope; d > 0.05 || d < -0.05 {
+		if d := box.Angle - slope; !(d <= 0.05) || !(d >= -0.05) {
 			t.Fatalf("step %d: box tipped to angle %v (slope %v)", i, box.Angle, slope)
 		}
 		// The box's center stays half its height above the surface y = 50 + x/2.
 		dist := (float64(box.Y) - (50 + float64(box.X)/2)) * -math.Cos(float64(slope))
-		if dist < 9 || dist > 11 {
+		if !(dist >= 9) || !(dist <= 11) {
 			t.Fatalf("step %d: box center %v from the ramp, want ~10", i, dist)
 		}
 	}
-	if box.X < 150 {
+	if !(box.X >= 150) {
 		t.Fatalf("box only reached x=%v", box.X)
 	}
 }
@@ -63,7 +63,7 @@ func TestRigidBoxHoldsOnRoughRamp(t *testing.T) {
 	for range 60 {
 		w.Step(step)
 	}
-	if d := box.X - startX; d > 2 || d < -2 {
+	if d := box.X - startX; !(d <= 2) || !(d >= -2) {
 		t.Fatalf("box on a rough ramp slid %v", d)
 	}
 }
@@ -102,12 +102,12 @@ func TestRigidCircleRollsAlongChainWithoutCatching(t *testing.T) {
 		var xs []float32
 		for i := range 180 {
 			w.Step(step)
-			if i > 10 && (ball.Y < 91.8 || ball.Y > 92.2 || ball.VY < -5) {
+			if i > 10 && (!(ball.Y >= 91.8) || !(ball.Y <= 92.2) || !(ball.VY >= -5)) {
 				t.Fatalf("step %d: ball hopped at x=%v y=%v vy=%v", i, ball.X, ball.Y, ball.VY)
 			}
 			xs = append(xs, ball.X)
 		}
-		if ball.AngularVel <= 0 {
+		if !(ball.AngularVel > 0) {
 			t.Fatalf("ball is not rolling: angular velocity %v", ball.AngularVel)
 		}
 		return xs
@@ -115,11 +115,11 @@ func TestRigidCircleRollsAlongChainWithoutCatching(t *testing.T) {
 	seamless := roll(chainFloor(2100))
 	seamed := roll(chainFloor(10))
 	for i := range seamless {
-		if d := seamed[i] - seamless[i]; d > 0.5 || d < -0.5 {
+		if d := seamed[i] - seamless[i]; !(d <= 0.5) || !(d >= -0.5) {
 			t.Fatalf("step %d: ball on seams at x=%v, on one segment at %v", i, seamed[i], seamless[i])
 		}
 	}
-	if last := seamed[len(seamed)-1]; last < 300 {
+	if last := seamed[len(seamed)-1]; !(last >= 300) {
 		t.Fatalf("ball only rolled to x=%v", last)
 	}
 }
@@ -134,7 +134,7 @@ func TestRigidBoxSlidesAlongChainWithoutCatching(t *testing.T) {
 	w.AddBody(floor, crate)
 	for i := range 240 {
 		w.Step(step)
-		if crate.VX < 149 || crate.Angle > 0.01 || crate.Angle < -0.01 {
+		if !(crate.VX >= 149) || !(crate.Angle <= 0.01) || !(crate.Angle >= -0.01) {
 			t.Fatalf("step %d: crate caught on a seam at x=%v: vx=%v angle=%v", i, crate.X, crate.VX, crate.Angle)
 		}
 	}
@@ -148,7 +148,7 @@ func TestRigidCapsuleRestsOnGround(t *testing.T) {
 	for range 180 {
 		w.Step(step)
 	}
-	if !near(pill.Y, 190, 0.2) || math.Abs(float64(pill.Angle)) > 0.01 || math.Abs(float64(pill.VY)) > 1 {
+	if !near(pill.Y, 190, 0.2) || !(math.Abs(float64(pill.Angle)) <= 0.01) || !(math.Abs(float64(pill.VY)) <= 1) {
 		t.Fatalf("capsule at y=%v angle=%v vy=%v, want resting at 190 level", pill.Y, pill.Angle, pill.VY)
 	}
 	// Shape follows the body.
@@ -183,7 +183,7 @@ func TestRigidPolygonStackIsStable(t *testing.T) {
 		w.Step(step)
 	}
 	for i, b := range crates {
-		if math.Abs(float64(b.Y-ys[i])) > 0.2 || math.Abs(float64(b.X-200)) > 1 {
+		if !(math.Abs(float64(b.Y-ys[i])) <= 0.2) || !(math.Abs(float64(b.X-200)) <= 1) {
 			t.Fatalf("crate %d drifted from y=%v to (%v, %v)", i, ys[i], b.X, b.Y)
 		}
 	}
@@ -294,7 +294,7 @@ func TestRigidChainLoopContainsBall(t *testing.T) {
 	w.AddBody(room, ball)
 	for i := range 600 {
 		w.Step(step)
-		if ball.X < 0 || ball.X > 200 || ball.Y < 0 || ball.Y > 200 {
+		if !(ball.X >= 0) || !(ball.X <= 200) || !(ball.Y >= 0) || !(ball.Y <= 200) {
 			t.Fatalf("step %d: ball escaped the room to (%v, %v)", i, ball.X, ball.Y)
 		}
 	}
@@ -357,7 +357,7 @@ func TestSoftParticlesCollideWithConvexRigidBodies(t *testing.T) {
 				sw.Step(step)
 			}
 			for _, id := range ids {
-				if p := sw.Particles[id]; p.Y > tc.top-1.5 || p.Y < tc.top-3 {
+				if p := sw.Particles[id]; !(p.Y <= tc.top-1.5) || !(p.Y >= tc.top-3) {
 					t.Fatalf("particle %d at Y=%v, want resting on the surface at %v", id, p.Y, tc.top-2)
 				}
 			}

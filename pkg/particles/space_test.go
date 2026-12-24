@@ -136,7 +136,7 @@ func TestAttachedEmitterAndFollow(t *testing.T) {
 	if e.Count() != 4 {
 		t.Fatalf("Count after Follow = %d, want 4", e.Count())
 	}
-	if e.Particles()[0].X >= e.Particles()[3].X {
+	if !(e.Particles()[0].X < e.Particles()[3].X) {
 		t.Fatalf("expected Follow particles spread along X, got first=%v last=%v", e.Particles()[0].X, e.Particles()[3].X)
 	}
 
@@ -540,7 +540,7 @@ func TestSubEmitterInheritedVelocityConsistentAcrossSpaces(t *testing.T) {
 			for i := range 2 {
 				wx, wy := wch.ParticleWorldPos(wch.Particles()[i])
 				lx, ly := lch.ParticleWorldPos(lch.Particles()[i])
-				if math.Abs(float64(wx-lx)) > 1e-2 || math.Abs(float64(wy-ly)) > 1e-2 {
+				if !(math.Abs(float64(wx-lx)) <= 1e-2) || !(math.Abs(float64(wy-ly)) <= 1e-2) {
 					t.Fatalf("parentSpace=%v childRot=%v child[%d]: local worldPos=(%v,%v) != world worldPos=(%v,%v)",
 						parentSpace, childRot, i, lx, ly, wx, wy)
 				}

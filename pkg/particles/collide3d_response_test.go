@@ -173,7 +173,7 @@ func Test3DCollisionStickWorldAndLocal(t *testing.T) {
 			t.Fatalf("count = %d, want 1", em.Count())
 		}
 		p1 := em.Particle(0)
-		if math.Abs(float64(p1.Position.Y)) > 0.01 {
+		if !(math.Abs(float64(p1.Position.Y)) <= 0.01) {
 			t.Fatalf("stuck Y = %g, want 0", p1.Position.Y)
 		}
 		if p1.Velocity != (math3d.Vec3{}) {
@@ -236,7 +236,7 @@ func Test3DCollisionStickWorldAndLocal(t *testing.T) {
 			em.Step(time.Second / 60)
 		}
 		pBefore := em.Particle(0)
-		if math.Abs(float64(pBefore.Position.Y-(-5))) > 0.01 {
+		if !(math.Abs(float64(pBefore.Position.Y-(-5))) <= 0.01) {
 			t.Fatalf("local stuck Y = %g, want -5", pBefore.Position.Y)
 		}
 
@@ -282,7 +282,7 @@ colliders:
 			t.Fatalf("count = %d, want 1", em.Count())
 		}
 		p := em.Particle(0)
-		if math.Abs(float64(p.Position.Y)) > 0.01 {
+		if !(math.Abs(float64(p.Position.Y)) <= 0.01) {
 			t.Fatalf("stop Y = %g, want 0", p.Position.Y)
 		}
 		if p.Velocity != (math3d.Vec3{}) {

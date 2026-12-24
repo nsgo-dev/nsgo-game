@@ -31,13 +31,13 @@ func TestRevoluteJointLimitsHoldUnderHeavyLoad(t *testing.T) {
 	for range 120 {
 		rw.Step(dt)
 		ang := hinge.JointAngle()
-		if ang < hinge.LowerAngle-0.02 || ang > hinge.UpperAngle+0.02 {
+		if !(ang >= hinge.LowerAngle-0.02) || !(ang <= hinge.UpperAngle+0.02) {
 			t.Fatalf("limited revolute angle out of bounds under downward load: angle=%v bounds=[%v, %v]",
 				ang, hinge.LowerAngle, hinge.UpperAngle)
 		}
 		pA := bracket.LocalToWorld(hinge.AnchorA)
 		pB := bar.LocalToWorld(hinge.AnchorB)
-		if err := float32(math.Hypot(float64(pB.X-pA.X), float64(pB.Y-pA.Y))); err > 0.5 {
+		if err := float32(math.Hypot(float64(pB.X-pA.X), float64(pB.Y-pA.Y))); !(err <= 0.5) {
 			t.Fatalf("revolute pivot drifted under load: err=%v", err)
 		}
 		if ang >= hinge.UpperAngle-0.02 {
@@ -47,7 +47,7 @@ func TestRevoluteJointLimitsHoldUnderHeavyLoad(t *testing.T) {
 	if !hitUpper {
 		t.Fatalf("heavy bar never reached upper angle limit %v: final angle=%v", hinge.UpperAngle, hinge.JointAngle())
 	}
-	if tq := hinge.ReactionTorque(); tq >= -1 {
+	if tq := hinge.ReactionTorque(); !(tq < -1) {
 		t.Fatalf("expected negative opposing reaction torque at upper stop, got %v", tq)
 	}
 
@@ -57,7 +57,7 @@ func TestRevoluteJointLimitsHoldUnderHeavyLoad(t *testing.T) {
 	for range 120 {
 		rw.Step(dt)
 		ang := hinge.JointAngle()
-		if ang < hinge.LowerAngle-0.02 || ang > hinge.UpperAngle+0.02 {
+		if !(ang >= hinge.LowerAngle-0.02) || !(ang <= hinge.UpperAngle+0.02) {
 			t.Fatalf("limited revolute angle out of bounds under upward load: angle=%v bounds=[%v, %v]",
 				ang, hinge.LowerAngle, hinge.UpperAngle)
 		}
@@ -99,7 +99,7 @@ func TestRevoluteJointMotorReachesTargetSpeedAndRespectsLimit(t *testing.T) {
 	hinge.UpperAngle = hinge.JointAngle() + 0.5
 	for range 90 {
 		rw.Step(dt)
-		if ang := hinge.JointAngle(); ang > hinge.UpperAngle+0.02 {
+		if ang := hinge.JointAngle(); !(ang <= hinge.UpperAngle+0.02) {
 			t.Fatalf("motor drove past upper limit: angle=%v upper=%v", ang, hinge.UpperAngle)
 		}
 	}
@@ -139,14 +139,14 @@ func TestPrismaticJointSlidesClampsAndMotorDrives(t *testing.T) {
 		dx := float64(carriage.X) - float64(rail.X)
 		dy := float64(carriage.Y) - float64(rail.Y)
 		perpErr := math.Abs(dx*px + dy*py)
-		if perpErr > 0.5 {
+		if !(perpErr <= 0.5) {
 			t.Fatalf("prismatic carriage drifted off slide axis: perpErr=%v", perpErr)
 		}
-		if math.Abs(float64(carriage.Angle)) > 0.02 {
+		if !(math.Abs(float64(carriage.Angle)) <= 0.02) {
 			t.Fatalf("prismatic carriage rotated unexpectedly: angle=%v", carriage.Angle)
 		}
 		tr := slider.JointTranslation()
-		if tr < slider.LowerTranslation-0.5 || tr > slider.UpperTranslation+0.5 {
+		if !(tr >= slider.LowerTranslation-0.5) || !(tr <= slider.UpperTranslation+0.5) {
 			t.Fatalf("prismatic translation out of limits: tr=%v bounds=[%v, %v]",
 				tr, slider.LowerTranslation, slider.UpperTranslation)
 		}
@@ -166,7 +166,7 @@ func TestPrismaticJointSlidesClampsAndMotorDrives(t *testing.T) {
 	for range 120 {
 		rw.Step(dt)
 		tr := slider.JointTranslation()
-		if tr < slider.LowerTranslation-0.5 || tr > slider.UpperTranslation+0.5 {
+		if !(tr >= slider.LowerTranslation-0.5) || !(tr <= slider.UpperTranslation+0.5) {
 			t.Fatalf("prismatic translation out of limits on reverse: tr=%v", tr)
 		}
 	}
@@ -194,18 +194,18 @@ func TestWeldJointRigidAndSoftSpring(t *testing.T) {
 		rigidWorld.Step(dt)
 		pA := wall.LocalToWorld(weld.AnchorA)
 		pB := beam.LocalToWorld(weld.AnchorB)
-		if err := float32(math.Hypot(float64(pB.X-pA.X), float64(pB.Y-pA.Y))); err > 0.5 {
+		if err := float32(math.Hypot(float64(pB.X-pA.X), float64(pB.Y-pA.Y))); !(err <= 0.5) {
 			t.Fatalf("rigid weld anchor drifted: err=%v", err)
 		}
-		if math.Abs(float64(beam.Angle)) > 0.02 {
+		if !(math.Abs(float64(beam.Angle)) <= 0.02) {
 			t.Fatalf("rigid weld rotated under cantilever load: angle=%v", beam.Angle)
 		}
 	}
 	fx, fy := weld.ReactionForce()
-	if fy >= -500 {
+	if !(fy < -500) {
 		t.Fatalf("expected upward support reaction force on cantilevered weld, got (%v, %v)", fx, fy)
 	}
-	if tq := weld.ReactionTorque(); math.Abs(float64(tq)) < 1000 {
+	if tq := weld.ReactionTorque(); !(math.Abs(float64(tq)) >= 1000) {
 		t.Fatalf("expected substantial reaction torque on cantilevered weld, got %v", tq)
 	}
 
@@ -231,9 +231,7 @@ func TestWeldJointRigidAndSoftSpring(t *testing.T) {
 		if math.IsNaN(float64(softBeam.Angle)) || math.IsInf(float64(softBeam.Angle), 0) {
 			t.Fatalf("soft weld diverged")
 		}
-		if softBeam.Angle > maxAngle {
-			maxAngle = softBeam.Angle
-		}
+		maxAngle = max(maxAngle, softBeam.Angle)
 		if prevAV > 0.05 && softBeam.AngularVel < -0.05 {
 			signChanges++
 		}
@@ -244,7 +242,7 @@ func TestWeldJointRigidAndSoftSpring(t *testing.T) {
 			prevAV = softBeam.AngularVel
 		}
 	}
-	if maxAngle < 0.05 {
+	if !(maxAngle >= 0.05) {
 		t.Fatalf("soft weld did not flex noticeably: maxAngle=%v", maxAngle)
 	}
 	if signChanges < 2 {
@@ -270,7 +268,7 @@ func TestWeldJointRigidAndSoftSpring(t *testing.T) {
 			maxDisp = d
 		}
 	}
-	if maxDisp < 3 {
+	if !(maxDisp >= 3) {
 		t.Fatalf("direct-stiffness soft weld did not deflect: maxDisp=%v", maxDisp)
 	}
 	if !near(block.Y, anchor.Y, 1.5) {
@@ -349,26 +347,22 @@ func TestWheelJointTwoWheelCarDrivesOverUnevenGround(t *testing.T) {
 		}
 		for _, wj := range []*physics.WheelJoint{rearSusp, frontSusp} {
 			tr := wj.JointTranslation()
-			if tr < wj.LowerTranslation-1.0 || tr > wj.UpperTranslation+1.0 {
+			if !(tr >= wj.LowerTranslation-1.0) || !(tr <= wj.UpperTranslation+1.0) {
 				t.Fatalf("step %d: wheel suspension exceeded limits: tr=%v bounds=[%v, %v]",
 					step, tr, wj.LowerTranslation, wj.UpperTranslation)
 			}
-			if tr < minTravel {
-				minTravel = tr
-			}
-			if tr > maxTravel {
-				maxTravel = tr
-			}
+			minTravel = min(minTravel, tr)
+			maxTravel = max(maxTravel, tr)
 		}
-		if math.Abs(float64(chassis.Angle)) > 1.0 {
+		if !(math.Abs(float64(chassis.Angle)) <= 1.0) {
 			t.Fatalf("step %d: car flipped over on uneven ground: angle=%v", step, chassis.Angle)
 		}
 	}
 
-	if traveled := chassis.X - startX; traveled < 350 {
+	if traveled := chassis.X - startX; !(traveled >= 350) {
 		t.Fatalf("car did not drive across uneven ground: traveled=%v px (chassis.X=%v)", traveled, chassis.X)
 	}
-	if maxTravel-minTravel < 1.0 {
+	if !(maxTravel-minTravel >= 1.0) {
 		t.Fatalf("wheel suspension did not compress/extend over uneven ground: range=[%v, %v]", minTravel, maxTravel)
 	}
 }
@@ -399,14 +393,14 @@ func TestMouseJointDragsBodyTowardMovingTargetWithinMaxForce(t *testing.T) {
 		rw.Step(dt)
 		fx, fy := mj.ReactionForce()
 		mag := float32(math.Hypot(float64(fx), float64(fy)))
-		if mag > maxForce*1.01 {
+		if !(mag <= maxForce*1.01) {
 			t.Fatalf("step %d: MouseJoint exceeded MaxForce %v: got %v", step, maxForce, mag)
 		}
 	}
 
 	p := box.LocalToWorld(mj.Anchor)
 	dist := float32(math.Hypot(float64(p.X-target.X), float64(p.Y-target.Y)))
-	if dist > 6.0 {
+	if !(dist <= 6.0) {
 		t.Fatalf("MouseJoint did not pull body anchor to moving target: anchor=%+v target=%+v dist=%v", p, target, dist)
 	}
 
@@ -416,7 +410,7 @@ func TestMouseJointDragsBodyTowardMovingTargetWithinMaxForce(t *testing.T) {
 	rw.Step(dt)
 	fx, fy := mj.ReactionForce()
 	mag := float32(math.Hypot(float64(fx), float64(fy)))
-	if mag > 400*1.01 || mag < 350 {
+	if !(mag <= 400*1.01) || !(mag >= 350) {
 		t.Fatalf("expected MouseJoint force clamped near 400, got %v", mag)
 	}
 }
@@ -444,7 +438,7 @@ func TestDistanceJointRopeAndRangeMode(t *testing.T) {
 			t.Fatalf("slack rope applied non-zero force: (%v, %v)", fx, fy)
 		}
 	}
-	if bob.Y >= 72 {
+	if !(bob.Y < 72) {
 		t.Fatalf("bob did not move freely closer inside slack rope: Y=%v", bob.Y)
 	}
 
@@ -455,7 +449,7 @@ func TestDistanceJointRopeAndRangeMode(t *testing.T) {
 	for range 150 {
 		rw.Step(dt)
 		dist := float32(math.Hypot(float64(bob.X-pivot.X), float64(bob.Y-pivot.Y)))
-		if dist > 60.5 {
+		if !(dist <= 60.5) {
 			t.Fatalf("rope stretched beyond max length 60: dist=%v", dist)
 		}
 		fx, fy := rope.ReactionForce()
@@ -483,7 +477,7 @@ func TestDistanceJointRopeAndRangeMode(t *testing.T) {
 	for range 60 {
 		rw2.Step(dt)
 		dist := float32(math.Hypot(float64(m.X-p.X), float64(m.Y-p.Y)))
-		if dist < 39.5 {
+		if !(dist >= 39.5) {
 			t.Fatalf("range distance joint compressed below MinLength 40: dist=%v", dist)
 		}
 	}
@@ -491,7 +485,7 @@ func TestDistanceJointRopeAndRangeMode(t *testing.T) {
 	for range 60 {
 		rw2.Step(dt)
 		dist := float32(math.Hypot(float64(m.X-p.X), float64(m.Y-p.Y)))
-		if dist > 80.5 {
+		if !(dist <= 80.5) {
 			t.Fatalf("range distance joint extended past MaxLength 80: dist=%v", dist)
 		}
 	}
@@ -556,7 +550,7 @@ func TestBreakableChainSeparatesAndReportsEvent(t *testing.T) {
 	if ev.Joint != jTop || ev.BodyA != ceiling || ev.BodyB != link1 {
 		t.Fatalf("unexpected JointBreakEvent target: %+v", ev)
 	}
-	if mag := float32(math.Hypot(float64(ev.ForceX), float64(ev.ForceY))); mag <= jTop.BreakForce {
+	if mag := float32(math.Hypot(float64(ev.ForceX), float64(ev.ForceY))); !(mag > jTop.BreakForce) {
 		t.Fatalf("reported break force %v did not exceed BreakForce %v", mag, jTop.BreakForce)
 	}
 	for _, remaining := range rw.Joints {
@@ -573,7 +567,7 @@ func TestBreakableChainSeparatesAndReportsEvent(t *testing.T) {
 	if len(rw.JointBreakEvents()) != 0 {
 		t.Fatalf("expected empty JointBreakEvents after break cleared, got %d", len(rw.JointBreakEvents()))
 	}
-	if link1.Y <= yAfterBreak+40 {
+	if !(link1.Y > yAfterBreak+40) {
 		t.Fatalf("detached chain did not fall freely after break: yAfterBreak=%v finalY=%v", yAfterBreak, link1.Y)
 	}
 }
@@ -599,7 +593,7 @@ func TestBreakableJointTorqueThreshold(t *testing.T) {
 		t.Fatalf("expected weld joint to break on BreakTorque, torque=%v", weld.ReactionTorque())
 	}
 	evs := rw.JointBreakEvents()
-	if len(evs) != 1 || evs[0].Joint != weld || math.Abs(float64(evs[0].Torque)) <= float64(weld.BreakTorque) {
+	if len(evs) != 1 || evs[0].Joint != weld || !(math.Abs(float64(evs[0].Torque)) > float64(weld.BreakTorque)) {
 		t.Fatalf("unexpected torque break events: %+v", evs)
 	}
 }

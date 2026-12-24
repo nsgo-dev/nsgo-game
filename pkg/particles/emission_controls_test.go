@@ -424,7 +424,7 @@ func TestEmitWithOverrides2D3DAndGPU(t *testing.T) {
 	}
 	for i, p := range e2.Particles() {
 		dist := math.Hypot(float64(p.X-100), float64(p.Y-50))
-		if dist > 5.001 {
+		if !(dist <= 5.001) {
 			t.Fatalf("2D particle %d at (%v, %v) outside Circle(5) around (100, 50)", i, p.X, p.Y)
 		}
 		if p.VX != 0 || p.VY != -40 {
@@ -484,7 +484,7 @@ func TestEmitWithOverrides2D3DAndGPU(t *testing.T) {
 		t.Fatalf("3D Emit Count = %d, want 3", e3.Count())
 	}
 	for i, p := range e3.Particles() {
-		if d := p.Position.Sub(overridePos).Len(); d > 2.001 {
+		if d := p.Position.Sub(overridePos).Len(); !(d <= 2.001) {
 			t.Fatalf("3D particle %d at %+v outside Sphere(2) around %+v", i, p.Position, overridePos)
 		}
 		if p.Velocity != overrideVel {
@@ -548,15 +548,11 @@ func TestRandomizedStartValues2D3DAndGPU(t *testing.T) {
 	minSz, maxSz := float32(math.MaxFloat32), float32(-math.MaxFloat32)
 	sawLowR, sawHighR := false, false
 	for _, p := range e2.Particles() {
-		if p.Size < 2-1e-5 || p.Size > 6+1e-5 {
+		if !(p.Size >= 2-1e-5) || !(p.Size <= 6+1e-5) {
 			t.Fatalf("2D particle Size = %v, want in [2, 6]", p.Size)
 		}
-		if p.Size < minSz {
-			minSz = p.Size
-		}
-		if p.Size > maxSz {
-			maxSz = p.Size
-		}
+		minSz = min(minSz, p.Size)
+		maxSz = max(maxSz, p.Size)
 		r := byte(p.Color >> 24)
 		g := byte(p.Color >> 16)
 		b := byte(p.Color >> 8)
@@ -573,7 +569,7 @@ func TestRandomizedStartValues2D3DAndGPU(t *testing.T) {
 			sawHighR = true
 		}
 	}
-	if minSz > 2.2 || maxSz < 5.8 {
+	if !(minSz <= 2.2) || !(maxSz >= 5.8) {
 		t.Fatalf("2D sizes [%v, %v] did not span [2, 6]", minSz, maxSz)
 	}
 	if !sawLowR || !sawHighR {
@@ -601,7 +597,7 @@ func TestRandomizedStartValues2D3DAndGPU(t *testing.T) {
 	e3.Burst(64)
 	for i, p := range e3.Particles() {
 		ss := p.SizeScale
-		if ss.X < 0.5 || ss.X > 1.5 || ss.Y < 2 || ss.Y > 4 || ss.Z < 3 || ss.Z > 5 {
+		if !(ss.X >= 0.5) || !(ss.X <= 1.5) || !(ss.Y >= 2) || !(ss.Y <= 4) || !(ss.Z >= 3) || !(ss.Z <= 5) {
 			t.Fatalf("3D particle %d SizeScale = %+v out of bounds", i, ss)
 		}
 		// Green channel is 255 * 255 = 255; Red/Blue are multiplied by 0x80 (~128).
@@ -673,7 +669,7 @@ func TestCurveEasingAndRandomBetweenTwoCurves(t *testing.T) {
 				{T: 1, Value: 1},
 			}
 			got := c.At(tc.t)
-			if math.Abs(float64(got-tc.want)) > 1e-6 {
+			if !(math.Abs(float64(got-tc.want)) <= 1e-6) {
 				t.Fatalf("FloatCurve(%s).At(%v) = %v, want %v", tc.ease, tc.t, got, tc.want)
 			}
 		})
@@ -706,20 +702,20 @@ func TestCurveEasingAndRandomBetweenTwoCurves(t *testing.T) {
 	e2.Update(500 * time.Millisecond)
 	distinctSizes := map[float32]bool{}
 	for i, p := range e2.Particles() {
-		if p.Size < 1 || p.Size > 3 {
+		if !(p.Size >= 1) || !(p.Size <= 3) {
 			t.Fatalf("2D particle %d Size = %v, want in [1, 3]", i, p.Size)
 		}
-		if p.Alpha < 0.2-1e-5 || p.Alpha > 0.8+1e-5 {
+		if !(p.Alpha >= 0.2-1e-5) || !(p.Alpha <= 0.8+1e-5) {
 			t.Fatalf("2D particle %d Alpha = %v, want in [0.2, 0.8]", i, p.Alpha)
 		}
-		if p.Rotation < 0.5-1e-5 || p.Rotation > 1.5+1e-5 {
+		if !(p.Rotation >= 0.5-1e-5) || !(p.Rotation <= 1.5+1e-5) {
 			t.Fatalf("2D particle %d Rotation = %v, want in [0.5, 1.5]", i, p.Rotation)
 		}
 		// One shared factor per particle: (Size - 1)/2 == (Alpha - 0.2)/0.6 == (Rotation - 0.5)/1.0
 		fSize := (p.Size - 1) / 2
 		fAlpha := (p.Alpha - 0.2) / 0.6
 		fRot := p.Rotation - 0.5
-		if math.Abs(float64(fSize-fAlpha)) > 1e-4 || math.Abs(float64(fSize-fRot)) > 1e-4 {
+		if !(math.Abs(float64(fSize-fAlpha)) <= 1e-4) || !(math.Abs(float64(fSize-fRot)) <= 1e-4) {
 			t.Fatalf("2D particle %d curve factors disagree: size=%v alpha=%v rot=%v", i, fSize, fAlpha, fRot)
 		}
 		distinctSizes[p.Size] = true
@@ -1292,7 +1288,7 @@ func TestOverflowKillOldestMixedLifetimesLargeBatchAndDirectMutation(t *testing.
 	wave1Kept, wave2Kept, wave3Kept := 0, 0, 0
 	for _, p := range big.Particles() {
 		switch {
-		case p.Position.X >= 1 && p.Position.X <= 40:
+		case !(p.Position.X < 1) && p.Position.X <= 40:
 			t.Fatalf("large-batch sort path failed to evict oldest particle X=%v", p.Position.X)
 		case p.Position.X >= 41 && p.Position.X <= 50:
 			wave1Kept++
@@ -1404,7 +1400,7 @@ func TestEmitSpaceLocalRotationAndEdgeColors(t *testing.T) {
 	}
 	cx /= 6
 	cy /= 6
-	if math.Abs(float64(cx-100)) > 1e-3 || math.Abs(float64(cy-60)) > 1e-3 {
+	if !(math.Abs(float64(cx-100)) <= 1e-3) || !(math.Abs(float64(cy-60)) <= 1e-3) {
 		t.Fatalf("2D SpaceLocal Draw center = (%v, %v), want (100, 60)", cx, cy)
 	}
 
@@ -1464,7 +1460,7 @@ func TestEmitSpaceLocalRotationAndEdgeColors(t *testing.T) {
 	wx := math.Float32frombits(binary.LittleEndian.Uint32(cpuBuf[0:4]))
 	wy := math.Float32frombits(binary.LittleEndian.Uint32(cpuBuf[4:8]))
 	wz := math.Float32frombits(binary.LittleEndian.Uint32(cpuBuf[8:12]))
-	if math.Abs(float64(wx-1)) > 1e-4 || math.Abs(float64(wy-2)) > 1e-4 || math.Abs(float64(wz-(-7))) > 1e-4 {
+	if !(math.Abs(float64(wx-1)) <= 1e-4) || !(math.Abs(float64(wy-2)) <= 1e-4) || !(math.Abs(float64(wz-(-7))) <= 1e-4) {
 		t.Fatalf("3D SpaceLocal rotated world pos = (%v, %v, %v), want (1, 2, -7)", wx, wy, wz)
 	}
 	simulateOnce(t, sr, g3, camRight, camUp)

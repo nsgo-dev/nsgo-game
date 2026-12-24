@@ -46,7 +46,7 @@ emitters3d:
 	p.SetTransform(0, 0, math.Pi/2)
 	em := p.Emitters3D()[0]
 	want := math3d.Vec3{X: 0, Y: 10, Z: 4}
-	if d := em.Position.Sub(want).Len(); d > 1e-4 {
+	if d := em.Position.Sub(want).Len(); !(d <= 1e-4) {
 		t.Fatalf("3D emitter at %+v after a quarter turn, want %+v", em.Position, want)
 	}
 	turn := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, math.Pi/2)
@@ -54,7 +54,7 @@ emitters3d:
 		t.Fatalf("3D emitter rotation = %+v, want a quarter turn about Z %+v", em.Rotation, turn)
 	}
 	p.SetTransform(5, 6, 0)
-	if want := (math3d.Vec3{X: 15, Y: 6, Z: 4}); em.Position.Sub(want).Len() > 1e-4 || em.Rotation != (math3d.Quat{}) {
+	if want := (math3d.Vec3{X: 15, Y: 6, Z: 4}); !(em.Position.Sub(want).Len() <= 1e-4) || em.Rotation != (math3d.Quat{}) {
 		t.Fatalf("3D emitter unturned at %+v rotation %+v, want %+v and its config rotation", em.Position, em.Rotation, want)
 	}
 }

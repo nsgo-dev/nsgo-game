@@ -55,9 +55,9 @@ func testOrthonormalCameraAxes(rng *rand.Rand) (right, up math3d.Vec3) {
 
 func assertPointInsideAABB(t *testing.T, label string, b math3d.AABB, p math3d.Vec3, eps float32) {
 	t.Helper()
-	if p.X < b.Min.X-eps || p.X > b.Max.X+eps ||
-		p.Y < b.Min.Y-eps || p.Y > b.Max.Y+eps ||
-		p.Z < b.Min.Z-eps || p.Z > b.Max.Z+eps {
+	if !(p.X >= b.Min.X-eps) || !(p.X <= b.Max.X+eps) ||
+		!(p.Y >= b.Min.Y-eps) || !(p.Y <= b.Max.Y+eps) ||
+		!(p.Z >= b.Min.Z-eps) || !(p.Z <= b.Max.Z+eps) {
 		t.Fatalf("%s: point %v outside AABB [%v .. %v]", label, p, b.Min, b.Max)
 	}
 }
@@ -251,7 +251,7 @@ func TestEmitter3DFixedBoundsTransformAndYAML(t *testing.T) {
 	// Center (0,1,0)*2 + (10,2,-3) = (10, 4, -3); half extents (2,1,3)*2 = (4,2,6).
 	wantMin := math3d.Vec3{X: 6, Y: 2, Z: -9}
 	wantMax := math3d.Vec3{X: 14, Y: 6, Z: 3}
-	if b.Min.Sub(wantMin).Len() > 1e-4 || b.Max.Sub(wantMax).Len() > 1e-4 {
+	if !(b.Min.Sub(wantMin).Len() <= 1e-4) || !(b.Max.Sub(wantMax).Len() <= 1e-4) {
 		t.Fatalf("fixed Bounds = [%v .. %v], want [%v .. %v]", b.Min, b.Max, wantMin, wantMax)
 	}
 
@@ -294,12 +294,12 @@ func TestEmitter3DScaleDoublesShapeAndSize(t *testing.T) {
 	for i := range inst1 {
 		r1 := inst1[i].center.Len()
 		r2 := inst2[i].center.Len()
-		if math.Abs(float64(r2-2*r1)) > 1e-4 {
+		if !(math.Abs(float64(r2-2*r1)) <= 1e-4) {
 			t.Fatalf("particle %d radius = %v, want %v (2x %v)", i, r2, 2*r1, r1)
 		}
 		s1 := inst1[i].right.Len()
 		s2 := inst2[i].right.Len()
-		if math.Abs(float64(s2-2*s1)) > 1e-4 {
+		if !(math.Abs(float64(s2-2*s1)) <= 1e-4) {
 			t.Fatalf("particle %d size = %v, want %v (2x %v)", i, s2, 2*s1, s1)
 		}
 	}
@@ -328,7 +328,7 @@ func TestEmitter3DZeroValueTrailBoundsAndNonFiniteFixedBounds(t *testing.T) {
 	if !ok {
 		t.Fatal("expected valid bounds after Emit")
 	}
-	if b.Min.X < 90 {
+	if !(b.Min.X >= 90) {
 		t.Fatalf("zero-value Emitter3D trailBounds polluted with origin: bounds=[%v .. %v]", b.Min, b.Max)
 	}
 

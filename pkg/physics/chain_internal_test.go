@@ -35,7 +35,7 @@ func TestChainSharedVertexGivesOneManifold(t *testing.T) {
 				if len(got) != 1 || got[0].count != 1 {
 					t.Fatalf("got %d manifolds %+v, want one with one point", len(got), got)
 				}
-				if d := got[0].points[0].depth; d < 0.99 || d > 1.01 {
+				if d := got[0].points[0].depth; !(d >= 0.99) || !(d <= 1.01) {
 					t.Fatalf("depth = %v, want 1", d)
 				}
 			}

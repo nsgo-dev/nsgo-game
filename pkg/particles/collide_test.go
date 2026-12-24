@@ -423,7 +423,7 @@ func TestRestingParticleCollisionContact2D(t *testing.T) {
 		for range 10 {
 			e.Update(step)
 		}
-		if e.Particles()[0].Y >= 5 {
+		if !(e.Particles()[0].Y < 5) {
 			t.Fatalf("expected particle lifted off floor, y=%v", e.Particles()[0].Y)
 		}
 

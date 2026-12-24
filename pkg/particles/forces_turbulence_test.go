@@ -31,7 +31,7 @@ func TestGravityMultiplier2D(t *testing.T) {
 	}
 	wantVX := float32((10 + 0.5*100) * 0.1)
 	wantVY := float32((20 + 0.5*980) * 0.1)
-	if math.Abs(float64(ps[0].VX-wantVX)) > 1e-4 || math.Abs(float64(ps[0].VY-wantVY)) > 1e-4 {
+	if !(math.Abs(float64(ps[0].VX-wantVX)) <= 1e-4) || !(math.Abs(float64(ps[0].VY-wantVY)) <= 1e-4) {
 		t.Fatalf("vel = (%v, %v), want (%v, %v)", ps[0].VX, ps[0].VY, wantVX, wantVY)
 	}
 
@@ -45,7 +45,7 @@ func TestGravityMultiplier2D(t *testing.T) {
 	}
 	e0.Burst(1)
 	e0.Update(dt)
-	if got := e0.Particles()[0].VY; math.Abs(float64(got-3.0)) > 1e-4 {
+	if got := e0.Particles()[0].VY; !(math.Abs(float64(got-3.0)) <= 1e-4) {
 		t.Fatalf("GravityScale=0 VY = %v, want 3.0", got)
 	}
 }
@@ -66,7 +66,7 @@ func TestGravityMultiplier3D(t *testing.T) {
 	}
 	p := e.Particle(0)
 	want := math3d.Vec3{X: 0.1, Y: -1.2, Z: 0.2}
-	if p.Velocity.Sub(want).Len() > 1e-4 {
+	if !(p.Velocity.Sub(want).Len() <= 1e-4) {
 		t.Fatalf("vel = %v, want %v", p.Velocity, want)
 	}
 
@@ -135,7 +135,7 @@ func TestVelocityOverLifetime2DAnalytic(t *testing.T) {
 				e.Update(dt)
 			}
 			p := e.Particles()[0]
-			if math.Abs(float64(p.X-tc.wantDX)) > 1e-2 || math.Abs(float64(p.Y-tc.wantDY)) > 1e-2 {
+			if !(math.Abs(float64(p.X-tc.wantDX)) <= 1e-2) || !(math.Abs(float64(p.Y-tc.wantDY)) <= 1e-2) {
 				t.Fatalf("pos = (%v, %v), want (%v, %v)", p.X, p.Y, tc.wantDX, tc.wantDY)
 			}
 		})
@@ -180,7 +180,7 @@ func TestVelocityOverLifetime3DAnalytic(t *testing.T) {
 				t.Fatal("expected live particle")
 			}
 			p := e.Particle(0)
-			if p.Position.Sub(tc.wantPos).Len() > 1e-2 {
+			if !(p.Position.Sub(tc.wantPos).Len() <= 1e-2) {
 				t.Fatalf("pos = %v, want %v", p.Position, tc.wantPos)
 			}
 		})
@@ -209,7 +209,7 @@ func TestDampingCurveAndOrbitVelocity2D(t *testing.T) {
 	}
 	e.Update(200 * time.Millisecond)
 	vLate := e.Particles()[0].VX
-	if math.Abs(float64(vLate-vMid)) > 1e-4 {
+	if !(math.Abs(float64(vLate-vMid)) <= 1e-4) {
 		t.Fatalf("expected damping to stop in second half of life: mid=%v late=%v", vMid, vLate)
 	}
 
@@ -226,7 +226,7 @@ func TestDampingCurveAndOrbitVelocity2D(t *testing.T) {
 		eo.Update(time.Second / 60)
 	}
 	p := eo.Particles()[0]
-	if math.Abs(float64(p.X-0)) > 1e-2 || math.Abs(float64(p.Y-100)) > 1e-2 {
+	if !(math.Abs(float64(p.X-0)) <= 1e-2) || !(math.Abs(float64(p.Y-100)) <= 1e-2) {
 		t.Fatalf("after 1s at 0.25 turns/s from (100,0): got (%v, %v), want (0, 100)", p.X, p.Y)
 	}
 }
@@ -242,7 +242,7 @@ func TestLimitVelocity2DAnd3D(t *testing.T) {
 	}
 	eHard.Burst(1)
 	eHard.Update(time.Second / 60)
-	if spd := float32(math.Hypot(float64(eHard.Particles()[0].VX), float64(eHard.Particles()[0].VY))); spd > 20.001 {
+	if spd := float32(math.Hypot(float64(eHard.Particles()[0].VX), float64(eHard.Particles()[0].VY))); !(spd <= 20.001) {
 		t.Fatalf("2D dampen=1 speed = %v, want <= 20", spd)
 	}
 
@@ -256,12 +256,12 @@ func TestLimitVelocity2DAnd3D(t *testing.T) {
 	eHalf.Burst(1)
 	eHalf.Update(time.Second / 60)
 	// Excess was 30; after 1 step excess halves to 15 => speed = 35.
-	if spd := float32(math.Hypot(float64(eHalf.Particles()[0].VX), float64(eHalf.Particles()[0].VY))); math.Abs(float64(spd-35)) > 1e-3 {
+	if spd := float32(math.Hypot(float64(eHalf.Particles()[0].VX), float64(eHalf.Particles()[0].VY))); !(math.Abs(float64(spd-35)) <= 1e-3) {
 		t.Fatalf("2D dampen=0.5 after 1 step speed = %v, want 35", spd)
 	}
 	eHalf.Update(time.Second / 60)
 	// Excess halves again to 7.5 => speed = 27.5.
-	if spd := float32(math.Hypot(float64(eHalf.Particles()[0].VX), float64(eHalf.Particles()[0].VY))); math.Abs(float64(spd-27.5)) > 1e-3 {
+	if spd := float32(math.Hypot(float64(eHalf.Particles()[0].VX), float64(eHalf.Particles()[0].VY))); !(math.Abs(float64(spd-27.5)) <= 1e-3) {
 		t.Fatalf("2D dampen=0.5 after 2 steps speed = %v, want 27.5", spd)
 	}
 
@@ -276,7 +276,7 @@ func TestLimitVelocity2DAnd3D(t *testing.T) {
 	e3Hard.Burst(1)
 	e3Hard.Step(time.Second / 60)
 	p3 := e3Hard.Particle(0)
-	if spd := p3.Velocity.Len(); spd > 20.001 {
+	if spd := p3.Velocity.Len(); !(spd <= 20.001) {
 		t.Fatalf("3D dampen=1 speed = %v, want <= 20", spd)
 	}
 
@@ -290,7 +290,7 @@ func TestLimitVelocity2DAnd3D(t *testing.T) {
 	e3Half.Burst(1)
 	e3Half.Step(time.Second / 60)
 	p3h := e3Half.Particle(0)
-	if spd := p3h.Velocity.Len(); math.Abs(float64(spd-35)) > 1e-3 {
+	if spd := p3h.Velocity.Len(); !(math.Abs(float64(spd-35)) <= 1e-3) {
 		t.Fatalf("3D dampen=0.5 after 1 step speed = %v, want 35", spd)
 	}
 }
@@ -318,13 +318,13 @@ func TestDragQuadratic2DAnd3D(t *testing.T) {
 		e2.Update(dt)
 	}
 	ps := e2.Particles()
-	if math.Abs(float64(ps[0].VX-wantFast)) > 1e-2 {
+	if !(math.Abs(float64(ps[0].VX-wantFast)) <= 1e-2) {
 		t.Fatalf("2D fast v=%v, want %v", ps[0].VX, wantFast)
 	}
-	if math.Abs(float64(ps[1].VX-wantSlow)) > 1e-2 {
+	if !(math.Abs(float64(ps[1].VX-wantSlow)) <= 1e-2) {
 		t.Fatalf("2D slow v=%v, want %v", ps[1].VX, wantSlow)
 	}
-	if (vFast - ps[0].VX) <= (vSlow - ps[1].VX) {
+	if !((vFast - ps[0].VX) > (vSlow - ps[1].VX)) {
 		t.Fatalf("expected fast particle to lose more speed than slow particle")
 	}
 
@@ -341,10 +341,10 @@ func TestDragQuadratic2DAnd3D(t *testing.T) {
 	}
 	p0 := e3.Particle(0)
 	p1 := e3.Particle(1)
-	if math.Abs(float64(p0.Velocity.X-wantFast)) > 1e-2 {
+	if !(math.Abs(float64(p0.Velocity.X-wantFast)) <= 1e-2) {
 		t.Fatalf("3D fast v=%v, want %v", p0.Velocity.X, wantFast)
 	}
-	if math.Abs(float64(p1.Velocity.X-wantSlow)) > 1e-2 {
+	if !(math.Abs(float64(p1.Velocity.X-wantSlow)) <= 1e-2) {
 		t.Fatalf("3D slow v=%v, want %v", p1.Velocity.X, wantSlow)
 	}
 
@@ -398,7 +398,7 @@ func TestTurbulenceOctavesAndScroll2DAnd3D(t *testing.T) {
 	for _, tm := range []float32{0, 0.5, 1.75, 3.2} {
 		sx, sy := t2Static.accel(2.0+tm, -1.5, 0, 13)
 		gx, gy := t2Scroll.accel(2.0, -1.5, tm, 13)
-		if math.Abs(float64(sx-gx)) > 1e-5 || math.Abs(float64(sy-gy)) > 1e-5 {
+		if !(math.Abs(float64(sx-gx)) <= 1e-5) || !(math.Abs(float64(sy-gy)) <= 1e-5) {
 			t.Fatalf("2D scroll t=%v: got (%v,%v), want (%v,%v)", tm, gx, gy, sx, sy)
 		}
 	}
@@ -408,7 +408,7 @@ func TestTurbulenceOctavesAndScroll2DAnd3D(t *testing.T) {
 	for _, tm := range []float32{0, 0.5, 1.75, 3.2} {
 		want := t3Static.accel(math3d.Vec3{X: 2.0 + tm, Y: -1.5, Z: 0.8}, 0, 13)
 		got := t3Scroll.accel(math3d.Vec3{X: 2.0, Y: -1.5, Z: 0.8}, tm, 13)
-		if got.Sub(want).Len() > 1e-5 {
+		if !(got.Sub(want).Len() <= 1e-5) {
 			t.Fatalf("3D scroll t=%v: got %v, want %v", tm, got, want)
 		}
 	}
@@ -518,14 +518,14 @@ emitters3d:
 	if len(player.slots) != 1 || len(player.slots[0].emitter.Particles()) == 0 {
 		t.Fatal("expected live 2D particle in effect")
 	}
-	if vy := player.slots[0].emitter.Particles()[0].VY; math.Abs(float64(vy-5.0)) > 1e-3 {
+	if vy := player.slots[0].emitter.Particles()[0].VY; !(math.Abs(float64(vy-5.0)) <= 1e-3) {
 		t.Fatalf("2D effect bound gravityScale VY = %v, want 5.0", vy)
 	}
 	if len(player.slots3D) != 1 || player.slots3D[0].emitter.Count() == 0 {
 		t.Fatal("expected live 3D particle in effect")
 	}
 	p3 := player.slots3D[0].emitter.Particle(0)
-	if math.Abs(float64(p3.Velocity.Y-(-1.0))) > 1e-3 {
+	if !(math.Abs(float64(p3.Velocity.Y-(-1.0))) <= 1e-3) {
 		t.Fatalf("3D effect bound gravityScale VY = %v, want -1.0", p3.Velocity.Y)
 	}
 }
@@ -726,7 +726,7 @@ func TestWorldGravityRotatedSpaceLocal2DAnd3D(t *testing.T) {
 	e2.Burst(1)
 	e2.Update(time.Second / 10)
 	p2 := e2.Particles()[0]
-	if math.Abs(float64(p2.VX-10)) > 1e-3 || math.Abs(float64(p2.VY)) > 1e-3 {
+	if !(math.Abs(float64(p2.VX-10)) <= 1e-3) || !(math.Abs(float64(p2.VY)) <= 1e-3) {
 		t.Fatalf("2D rotated SpaceLocal world gravity vel = (%v, %v), want (10, 0)", p2.VX, p2.VY)
 	}
 
@@ -747,7 +747,7 @@ func TestWorldGravityRotatedSpaceLocal2DAnd3D(t *testing.T) {
 	e3.Step(time.Second / 10)
 	p3 := e3.Particle(0)
 	want3 := math3d.Vec3{X: -1, Y: 0, Z: 0}
-	if p3.Velocity.Sub(want3).Len() > 1e-3 {
+	if !(p3.Velocity.Sub(want3).Len() <= 1e-3) {
 		t.Fatalf("3D rotated SpaceLocal world gravity vel = %v, want %v", p3.Velocity, want3)
 	}
 
@@ -765,7 +765,7 @@ func TestWorldGravityRotatedSpaceLocal2DAnd3D(t *testing.T) {
 	e3c.Step(time.Second / 10)
 	p3c := e3c.Particle(0)
 	want3c := math3d.Vec3{X: -2, Y: 0, Z: 0}
-	if p3c.Velocity.Sub(want3c).Len() > 1e-3 {
+	if !(p3c.Velocity.Sub(want3c).Len() <= 1e-3) {
 		t.Fatalf("3D rotated SpaceLocal GravityScaleCurve vel = %v, want %v", p3c.Velocity, want3c)
 	}
 }
@@ -863,7 +863,7 @@ func TestForcesEdgeCases2DAnd3D(t *testing.T) {
 	}
 	e2Neg.Burst(1)
 	e2Neg.Update(time.Second / 10)
-	if vy := e2Neg.Particles()[0].VY; math.Abs(float64(vy-(-5))) > 1e-3 {
+	if vy := e2Neg.Particles()[0].VY; !(math.Abs(float64(vy-(-5))) <= 1e-3) {
 		t.Fatalf("2D negative GravityScale VY = %v, want -5", vy)
 	}
 
@@ -875,7 +875,7 @@ func TestForcesEdgeCases2DAnd3D(t *testing.T) {
 	e3Neg.SetWorldGravity(math3d.Vec3{Y: -10})
 	e3Neg.Burst(1)
 	e3Neg.Step(time.Second / 10)
-	if vy := e3Neg.Particle(0).Velocity.Y; math.Abs(float64(vy-0.5)) > 1e-3 {
+	if vy := e3Neg.Particle(0).Velocity.Y; !(math.Abs(float64(vy-0.5)) <= 1e-3) {
 		t.Fatalf("3D negative GravityScale VY = %v, want 0.5", vy)
 	}
 
@@ -888,7 +888,7 @@ func TestForcesEdgeCases2DAnd3D(t *testing.T) {
 	e2Large.Emit(1, EmitParams{HasVelocity: true, VX: 50})
 	e2Large.Update(100 * time.Second)
 	vx2 := e2Large.Particles()[0].VX
-	if isBadFloat(vx2) || vx2 <= 0 || vx2 >= 50 {
+	if isBadFloat(vx2) || !(vx2 > 0) || !(vx2 < 50) {
 		t.Fatalf("2D DragQuadratic large dt VX = %v, want finite in (0, 50)", vx2)
 	}
 
@@ -900,7 +900,7 @@ func TestForcesEdgeCases2DAnd3D(t *testing.T) {
 	e3Large.Emit(1, EmitParams3D{HasVelocity: true, Velocity: math3d.Vec3{X: 50}})
 	e3Large.Step(100 * time.Second)
 	v3 := e3Large.Particle(0).Velocity
-	if !v3.IsFinite() || v3.X <= 0 || v3.X >= 50 {
+	if !v3.IsFinite() || !(v3.X > 0) || !(v3.X < 50) {
 		t.Fatalf("3D DragQuadratic large dt vel = %v, want finite X in (0, 50)", v3)
 	}
 
@@ -940,7 +940,7 @@ func TestForcesEdgeCases2DAnd3D(t *testing.T) {
 	e2Spd.Emit(1, EmitParams{HasVelocity: true, VX: 10})
 	e2Spd.Update(time.Second / 2)
 	p2s := e2Spd.Particles()[0]
-	if math.Abs(float64(p2s.X-10)) > 1e-3 || math.Abs(float64(p2s.VX-10)) > 1e-3 {
+	if !(math.Abs(float64(p2s.X-10)) <= 1e-3) || !(math.Abs(float64(p2s.VX-10)) <= 1e-3) {
 		t.Fatalf("2D SpeedCurve: X=%v VX=%v, want X=10 VX=10", p2s.X, p2s.VX)
 	}
 
@@ -954,7 +954,7 @@ func TestForcesEdgeCases2DAnd3D(t *testing.T) {
 	}
 	e2Rad.Emit(1, EmitParams{HasPosition: true, X: 10, Y: 0})
 	e2Rad.Update(time.Second / 10)
-	if vx := e2Rad.Particles()[0].VX; math.Abs(float64(vx-5)) > 1e-3 {
+	if vx := e2Rad.Particles()[0].VX; !(math.Abs(float64(vx-5)) <= 1e-3) {
 		t.Fatalf("2D RadialAccelCurve VX = %v, want 5", vx)
 	}
 
@@ -967,7 +967,7 @@ func TestForcesEdgeCases2DAnd3D(t *testing.T) {
 	}
 	e2Tan.Emit(1, EmitParams{HasPosition: true, X: 10, Y: 0})
 	e2Tan.Update(time.Second / 10)
-	if vy := e2Tan.Particles()[0].VY; math.Abs(float64(vy-5)) > 1e-3 {
+	if vy := e2Tan.Particles()[0].VY; !(math.Abs(float64(vy-5)) <= 1e-3) {
 		t.Fatalf("2D TangentialAccelCurve VY = %v, want 5", vy)
 	}
 
@@ -982,7 +982,7 @@ func TestForcesEdgeCases2DAnd3D(t *testing.T) {
 		e2Orb.Update(time.Second / 60)
 	}
 	p2o := e2Orb.Particles()[0]
-	if math.Abs(float64(p2o.X)) > 1e-2 || math.Abs(float64(p2o.Y-100)) > 1e-2 {
+	if !(math.Abs(float64(p2o.X)) <= 1e-2) || !(math.Abs(float64(p2o.Y-100)) <= 1e-2) {
 		t.Fatalf("2D OrbitVelocityCurve pos = (%v, %v), want (0, 100)", p2o.X, p2o.Y)
 	}
 
@@ -995,7 +995,7 @@ func TestForcesEdgeCases2DAnd3D(t *testing.T) {
 	e3Spd.Emit(1, EmitParams3D{HasVelocity: true, Velocity: math3d.Vec3{X: 10}})
 	e3Spd.Step(time.Second / 2)
 	p3s := e3Spd.Particle(0)
-	if math.Abs(float64(p3s.Position.X-10)) > 1e-3 || math.Abs(float64(p3s.Velocity.X-10)) > 1e-3 {
+	if !(math.Abs(float64(p3s.Position.X-10)) <= 1e-3) || !(math.Abs(float64(p3s.Velocity.X-10)) <= 1e-3) {
 		t.Fatalf("3D SpeedModifier: Pos.X=%v Vel.X=%v, want Pos.X=10 Vel.X=10", p3s.Position.X, p3s.Velocity.X)
 	}
 }

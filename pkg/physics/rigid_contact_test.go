@@ -34,10 +34,10 @@ func TestRigidCrateRestsOnTileFloor(t *testing.T) {
 	w.AddBody(crate, ball)
 	stepFor(w, 3*time.Second)
 
-	if bottom := crate.Y + 10; math.Abs(float64(bottom-160)) > 0.5 {
+	if bottom := crate.Y + 10; !(math.Abs(float64(bottom-160)) <= 0.5) {
 		t.Fatalf("crate bottom = %v, want it resting on the floor at 160", bottom)
 	}
-	if bottom := ball.Y + 8; math.Abs(float64(bottom-160)) > 0.5 {
+	if bottom := ball.Y + 8; !(math.Abs(float64(bottom-160)) <= 0.5) {
 		t.Fatalf("ball bottom = %v, want it resting on the floor at 160", bottom)
 	}
 	if !crate.Sleeping() || !ball.Sleeping() {
@@ -53,7 +53,7 @@ func TestRigidTileWallsAndCeilingsHoldBodies(t *testing.T) {
 	crate.VX = 400
 	w.AddBody(crate)
 	stepFor(w, 2*time.Second)
-	if right := crate.X + 10; right > 320.5 {
+	if right := crate.X + 10; !(right <= 320.5) {
 		t.Fatalf("crate right = %v, want it stopped by the wall at 320", right)
 	}
 
@@ -65,7 +65,7 @@ func TestRigidTileWallsAndCeilingsHoldBodies(t *testing.T) {
 	up.VY = -300
 	w2.AddBody(up)
 	stepFor(w2, time.Second)
-	if top := up.Y - 8; top < 47.5 {
+	if top := up.Y - 8; !(top >= 47.5) {
 		t.Fatalf("crate top = %v, want it stopped below the ceiling at 48", top)
 	}
 }
@@ -99,14 +99,14 @@ func TestRigidBodiesSlideAndRollAcrossTileSeams(t *testing.T) {
 			for range 120 {
 				w.Step(step60)
 				// A seam would kick the body up or tilt a box off the floor.
-				if bottom := b.Y + tc.half; bottom < 159.9 || bottom > 160.5 {
+				if bottom := b.Y + tc.half; !(bottom >= 159.9) || !(bottom <= 160.5) {
 					t.Fatalf("bottom = %v at x %v, want the body on the floor surface at 160", bottom, b.X)
 				}
-				if tc.name == "box" && math.Abs(float64(b.Angle)) > 1e-3 {
+				if tc.name == "box" && !(math.Abs(float64(b.Angle)) <= 1e-3) {
 					t.Fatalf("box angle = %v at x %v, want it flat on the floor", b.Angle, b.X)
 				}
 			}
-			if moved := b.X - startX; moved < 280 {
+			if moved := b.X - startX; !(moved >= 280) {
 				t.Fatalf("moved %v px across %d seams in 2 s, want the body to keep its speed of 150 px/s", moved, int(moved/16))
 			}
 		})
@@ -123,10 +123,10 @@ func TestRigidOneWayTileHoldsFromAboveOnly(t *testing.T) {
 	jumper.VY = -600
 	w.AddBody(dropped, jumper)
 	stepFor(w, 3*time.Second)
-	if bottom := dropped.Y + 8; math.Abs(float64(bottom-160)) > 0.5 {
+	if bottom := dropped.Y + 8; !(math.Abs(float64(bottom-160)) <= 0.5) {
 		t.Fatalf("dropped crate bottom = %v, want it standing on the one-way tiles at 160", bottom)
 	}
-	if bottom := jumper.Y + 8; math.Abs(float64(bottom-160)) > 0.5 {
+	if bottom := jumper.Y + 8; !(math.Abs(float64(bottom-160)) <= 0.5) {
 		t.Fatalf("jumping crate bottom = %v, want it through the one-way tiles from below and landed on top at 160", bottom)
 	}
 }
@@ -138,7 +138,7 @@ func TestRigidFastBodyStopsOnOneTileFloor(t *testing.T) {
 		shot.VY = speed
 		w.AddBody(shot)
 		stepFor(w, time.Second/2)
-		if shot.Y > 160 {
+		if !(shot.Y <= 160) {
 			t.Fatalf("at %v px/s the shot ended at y %v, want it stopped above the floor at 160", speed, shot.Y)
 		}
 	}
@@ -159,7 +159,7 @@ func TestRigidSleepingBodyWakesWhenItsTileIsRemoved(t *testing.T) {
 		t.Fatal("crate kept sleeping after the tile under it was removed")
 	}
 	stepFor(w, time.Second/2)
-	if crate.Y < 170 {
+	if !(crate.Y >= 170) {
 		t.Fatalf("crate y = %v, want it falling through the hole", crate.Y)
 	}
 }
@@ -172,10 +172,10 @@ func TestRigidTileLayersFilterBodies(t *testing.T) {
 	ghost.Layer, ghost.Mask = physics.LayerBit(2), physics.LayerBit(2)
 	w.AddBody(solid, ghost)
 	stepFor(w, time.Second)
-	if solid.Y > 153 {
+	if !(solid.Y <= 153) {
 		t.Fatalf("solid crate y = %v, want it on the floor", solid.Y)
 	}
-	if ghost.Y < 200 {
+	if !(ghost.Y >= 200) {
 		t.Fatalf("ghost crate y = %v, want it through the floor it does not collide with", ghost.Y)
 	}
 }
@@ -189,7 +189,7 @@ func TestRigidKinematicPlatformCarriesCrate(t *testing.T) {
 			crate := physics.NewRigidBox(100, 90, 20, 20, 1)
 			w.AddBody(platform, crate)
 			stepFor(w, time.Second)
-			if bottom := crate.Y + 10; math.Abs(float64(bottom-114)) > 0.5 {
+			if bottom := crate.Y + 10; !(math.Abs(float64(bottom-114)) <= 0.5) {
 				t.Fatalf("crate bottom = %v, want it resting on the platform top at 114", bottom)
 			}
 			if platform.Y != 120 || platform.VY != 0 || platform.Angle != 0 {
@@ -215,10 +215,10 @@ func TestRigidKinematicPlatformCarriesCrate(t *testing.T) {
 			if want := float32(90); mode == "target" && moved != want {
 				t.Fatalf("platform moved %v px by its targets, want exactly %v", moved, want)
 			}
-			if carried, rode := crate.X-crateMid, platform.X-platformMid; math.Abs(float64(carried-rode)) > 0.5 || math.Abs(float64(crate.VX-60)) > 0.5 {
+			if carried, rode := crate.X-crateMid, platform.X-platformMid; !(math.Abs(float64(carried-rode)) <= 0.5) || !(math.Abs(float64(crate.VX-60)) <= 0.5) {
 				t.Fatalf("crate moved %v px at %v px/s while the platform moved %v px at 60 px/s, want it carried along", carried, crate.VX, rode)
 			}
-			if bottom := crate.Y + 10; math.Abs(float64(bottom-114)) > 0.5 {
+			if bottom := crate.Y + 10; !(math.Abs(float64(bottom-114)) <= 0.5) {
 				t.Fatalf("crate bottom = %v, want it still riding the platform top at 114", bottom)
 			}
 			if mode == "target" {
@@ -246,7 +246,7 @@ func TestRigidKinematicBodyPushesAndIsNotPushed(t *testing.T) {
 	if pusher.VX != 80 || pusher.Y != 140 {
 		t.Fatalf("pusher vx %v at y %v, want the crate to leave it unaffected", pusher.VX, pusher.Y)
 	}
-	if gap := (crate.X - 10) - (pusher.X + 8); gap < -0.5 || gap > 1 {
+	if gap := (crate.X - 10) - (pusher.X + 8); !(gap >= -0.5) || !(gap <= 1) {
 		t.Fatalf("gap between pusher and crate = %v, want the crate pushed ahead of it", gap)
 	}
 	// Gravity, forces and impulses do not move a kinematic body.
@@ -277,7 +277,7 @@ func TestRigidKinematicPlatformWakesSleepingCrate(t *testing.T) {
 		t.Fatal("crate kept sleeping on a platform that started moving")
 	}
 	stepFor(w, time.Second)
-	if bottom := crate.Y + 10; math.Abs(float64(bottom-(platform.Y-6))) > 0.5 {
+	if bottom := crate.Y + 10; !(math.Abs(float64(bottom-(platform.Y-6))) <= 0.5) {
 		t.Fatalf("crate bottom = %v, platform top = %v, want it lifted with the platform", bottom, platform.Y-6)
 	}
 }
@@ -307,7 +307,7 @@ func TestRigidKinematicLandingInSleepingCrateWakesIt(t *testing.T) {
 			if block.X != 88 || block.VX != 0 {
 				t.Fatalf("block at x %v moving %v, want it still at x 88", block.X, block.VX)
 			}
-			if left := crate.X - 10; left < 93-0.05 {
+			if left := crate.X - 10; !(left >= 93-0.05) {
 				t.Fatalf("crate left side = %v, want it pushed clear of the block's right side at 93", left)
 			}
 		})
@@ -330,10 +330,10 @@ func TestRigidRaycastFirstReturnsNearestBody(t *testing.T) {
 		t.Fatalf("hit = %+v, want the turned box, the nearest body on layer 0", hit)
 	}
 	// The turned box's corner points at the ray: 200 - 10*sqrt(2).
-	if wantX := 200 - 10*math.Sqrt2; math.Abs(float64(hit.Point.X)-wantX) > 1e-3 || math.Abs(float64(hit.Point.Y)-100) > 1e-3 {
+	if wantX := 200 - 10*math.Sqrt2; !(math.Abs(float64(hit.Point.X)-wantX) <= 1e-3) || !(math.Abs(float64(hit.Point.Y)-100) <= 1e-3) {
 		t.Fatalf("point = %v, want (%.3f, 100)", hit.Point, wantX)
 	}
-	if hit.NormalX >= 0 || math.Abs(float64(hit.NormalX*hit.NormalX+hit.NormalY*hit.NormalY)-1) > 1e-5 {
+	if !(hit.NormalX < 0) || !(math.Abs(float64(hit.NormalX*hit.NormalX+hit.NormalY*hit.NormalY)-1) <= 1e-5) {
 		t.Fatalf("normal = (%v, %v), want a unit normal facing the ray", hit.NormalX, hit.NormalY)
 	}
 
@@ -467,10 +467,10 @@ func TestRigidLandingBoxEmitsOneBeginWithImpactSpeedAndEndWhenLifted(t *testing.
 				}
 				down = -1
 			}
-			if math.Abs(float64(ev.ApproachSpeed)-346) > 15 {
+			if !(math.Abs(float64(ev.ApproachSpeed)-346) <= 15) {
 				t.Fatalf("approach speed = %v, want the impact speed of about 346 px/s", ev.ApproachSpeed)
 			}
-			if ev.NormalY*down < 0.99 || math.Abs(float64(ev.Point.Y-160)) > 6 {
+			if !(ev.NormalY*down >= 0.99) || !(math.Abs(float64(ev.Point.Y-160)) <= 6) {
 				t.Fatalf("normal (%v, %v) at %v, want it vertical, from BodyA toward BodyB, at the floor's top y 160", ev.NormalX, ev.NormalY, ev.Point)
 			}
 			if !box.Sleeping() {
@@ -520,7 +520,7 @@ func TestRigidSensorReportsBodiesPassingThrough(t *testing.T) {
 		t.Errorf("contact event %+v, want sensors to collide with nothing", ev)
 	}
 	stepFor(w, time.Second)
-	if ball.Y < 250 {
+	if !(ball.Y >= 250) {
 		t.Fatalf("ball y = %v, want it through the sensors, which do not collide", ball.Y)
 	}
 	want := []string{"begin zone-ball", "begin other-ball", "end other-ball", "end zone-ball"}
@@ -749,24 +749,22 @@ func TestRigidFastLandingReportsItsImpactSpeedAndRests(t *testing.T) {
 					}
 				}
 				for range 600 {
-					if body.VY > speed {
-						speed = body.VY
-					}
+					speed = max(speed, body.VY)
 					w.Step(step60)
 				}
 				if len(begins) != 1 || len(ends) != 0 {
 					t.Fatalf("begins %+v, ends %+v, want one begin and no end", begins, ends)
 				}
-				if speed < 1000 {
+				if !(speed >= 1000) {
 					t.Fatalf("fastest fall %v px/s, want at least 1000 px/s so continuous collision runs", speed)
 				}
-				if got := begins[0].ApproachSpeed; math.Abs(float64(got-speed)) > 0.05*float64(speed) {
+				if got := begins[0].ApproachSpeed; !(math.Abs(float64(got-speed)) <= 0.05*float64(speed)) {
 					t.Fatalf("approach speed %v, want the impact speed of about %v px/s", got, speed)
 				}
-				if bottom := body.Y + tc.half; math.Abs(float64(bottom-2000)) > 0.5 {
+				if bottom := body.Y + tc.half; !(math.Abs(float64(bottom-2000)) <= 0.5) {
 					t.Fatalf("bottom %v, want it resting on the floor at 2000", bottom)
 				}
-				if !body.Sleeping() || math.Abs(float64(body.Angle)) > 1e-3 {
+				if !body.Sleeping() || !(math.Abs(float64(body.Angle)) <= 1e-3) {
 					t.Fatalf("sleeping %v, angle %v after 10 s, want it asleep and level", body.Sleeping(), body.Angle)
 				}
 			})
@@ -787,13 +785,13 @@ func TestRigidFastBoxLandingAcrossTileSeamStaysLevel(t *testing.T) {
 			w.Step(step60)
 			maxAngle = max(maxAngle, math.Abs(float64(body.Angle)))
 		}
-		if maxAngle > 1e-3 {
+		if !(maxAngle <= 1e-3) {
 			t.Fatalf("%v px box at x %v turned by up to %v rad, want it to land flat across the seam", tc.size, tc.x, maxAngle)
 		}
-		if len(events) != 1 || events[0].Kind != physics.ContactBegin || events[0].ApproachSpeed < 900 {
+		if len(events) != 1 || events[0].Kind != physics.ContactBegin || !(events[0].ApproachSpeed >= 900) {
 			t.Fatalf("%v px box at x %v: events %+v, want one begin at the impact speed", tc.size, tc.x, events)
 		}
-		if !body.Sleeping() || math.Abs(float64(body.X-tc.x)) > 0.01 {
+		if !body.Sleeping() || !(math.Abs(float64(body.X-tc.x)) <= 0.01) {
 			t.Fatalf("%v px box: sleeping %v at x %v, want it asleep where it landed at x %v", tc.size, body.Sleeping(), body.X, tc.x)
 		}
 	}
@@ -840,7 +838,7 @@ func TestRigidShapeCastsSeeTilesAndSensorsOnly(t *testing.T) {
 	w.AddBody(sensor, crate)
 	probe := physics.CircleShape(physics.Circle{X: 200, Y: 40, R: 4})
 
-	if hit, ok := w.ShapeCast(probe, 0, 200, 0); !ok || !hit.Tile || hit.Row != 10 || math.Abs(float64(hit.Point.Y-160)) > 0.01 {
+	if hit, ok := w.ShapeCast(probe, 0, 200, 0); !ok || !hit.Tile || hit.Row != 10 || !(math.Abs(float64(hit.Point.Y-160)) <= 0.01) {
 		t.Fatalf("ShapeCast down = %+v, %v, want the floor tile at y 160", hit, ok)
 	}
 	hits := w.ShapeCastAll(physics.CircleShape(physics.Circle{X: 100, Y: 40, R: 4}), 0, 200, 0)

@@ -49,7 +49,7 @@ func TestBillboardHorizontalFixedVelocityAndStretchClamps(t *testing.T) {
 			_, right, up, _ := decodeInstanceQuad(raw, particles.ParticleInstanceStride, 0)
 			n := right.Cross(up).Norm()
 			dot := math.Abs(float64(n.Dot(axis)))
-			if math.Abs(dot-1.0) > 1e-4 {
+			if !(math.Abs(dot-1.0) <= 1e-4) {
 				t.Fatalf("camera %d: horizontal quad normal %v not parallel to axis %v (|dot|=%v)", i, n, axis, dot)
 			}
 		}
@@ -73,7 +73,7 @@ func TestBillboardHorizontalFixedVelocityAndStretchClamps(t *testing.T) {
 		_, right, up, _ := decodeInstanceQuad(raw, particles.ParticleInstanceStride, 0)
 		n := right.Cross(up).Norm()
 		want := math3d.Vec3{X: 1, Y: 0, Z: 0}
-		if math.Abs(float64(n.Dot(want))-1.0) > 1e-4 {
+		if !(math.Abs(float64(n.Dot(want))-1.0) <= 1e-4) {
 			t.Fatalf("fixed local quad normal = %v, want parallel to %v", n, want)
 		}
 	})
@@ -97,13 +97,13 @@ func TestBillboardHorizontalFixedVelocityAndStretchClamps(t *testing.T) {
 		raw := e.AppendInstances(nil, math3d.Vec3Right(), math3d.Vec3Up())
 		_, right, up, _ := decodeInstanceQuad(raw, particles.ParticleInstanceStride, 0)
 		wantDir := math3d.Vec3{X: 0.6, Y: 0.8, Z: 0}
-		if gotDir := up.Norm(); math.Abs(float64(gotDir.Dot(wantDir))-1.0) > 1e-4 {
+		if gotDir := up.Norm(); !(math.Abs(float64(gotDir.Dot(wantDir))-1.0) <= 1e-4) {
 			t.Fatalf("velocity billboard up dir = %v, want %v", gotDir, wantDir)
 		}
-		if math.Abs(float64(up.Len()-1.5)) > 1e-4 {
+		if !(math.Abs(float64(up.Len()-1.5)) <= 1e-4) {
 			t.Fatalf("velocity billboard length = %v, want size 1.5 (no stretch)", up.Len())
 		}
-		if math.Abs(float64(right.Len()-1.5)) > 1e-4 {
+		if !(math.Abs(float64(right.Len()-1.5)) <= 1e-4) {
 			t.Fatalf("velocity billboard width = %v, want size 1.5", right.Len())
 		}
 	})
@@ -133,10 +133,10 @@ func TestBillboardHorizontalFixedVelocityAndStretchClamps(t *testing.T) {
 		raw := e.AppendInstances(nil, math3d.Vec3Right(), math3d.Vec3Up())
 		_, _, upSlow, _ := decodeInstanceQuad(raw, particles.ParticleInstanceStride, 0)
 		_, _, upFast, _ := decodeInstanceQuad(raw, particles.ParticleInstanceStride, 1)
-		if math.Abs(float64(upSlow.Len()-1.0)) > 1e-4 {
+		if !(math.Abs(float64(upSlow.Len()-1.0)) <= 1e-4) {
 			t.Fatalf("slow stretched length = %v, want 1.0 (size 0.5 * stretchMin 2.0)", upSlow.Len())
 		}
-		if math.Abs(float64(upFast.Len()-2.0)) > 1e-4 {
+		if !(math.Abs(float64(upFast.Len()-2.0)) <= 1e-4) {
 			t.Fatalf("fast stretched length = %v, want 2.0 (size 0.5 * stretchMax 4.0)", upFast.Len())
 		}
 
@@ -162,7 +162,7 @@ func TestBillboardHorizontalFixedVelocityAndStretchClamps(t *testing.T) {
 			t.Fatal("eSlow.Bounds() returned false")
 		}
 		// Unclamped radius would be ~0.5*(1+1.001)=1.0; StretchMin=10 gives 0.5*(1+10)=5.5.
-		if bSlow.Max.X < 5.0 {
+		if !(bSlow.Max.X >= 5.0) {
 			t.Fatalf("eSlow.Bounds().Max.X = %v, want >= 5.0 with StretchMin=10", bSlow.Max.X)
 		}
 
@@ -187,7 +187,7 @@ func TestBillboardHorizontalFixedVelocityAndStretchClamps(t *testing.T) {
 			t.Fatal("eFast.Bounds() returned false")
 		}
 		// Unclamped radius would be ~500; StretchMax=2 clamps radius to 0.5*(1+2)=1.5.
-		if bFast.Max.X > 2.0 {
+		if !(bFast.Max.X <= 2.0) {
 			t.Fatalf("eFast.Bounds().Max.X = %v, want <= 2.0 with StretchMax=2", bFast.Max.X)
 		}
 	})
@@ -273,7 +273,7 @@ func TestHDRIntensityCurveAndTrail3DIntensity(t *testing.T) {
 
 	// At t=0.5, intensity = 4 * lerp(1, 0.25, 0.5) = 2.5.
 	p := e.Particle(0)
-	if math.Abs(float64(p.Intensity-2.5)) > 1e-4 {
+	if !(math.Abs(float64(p.Intensity-2.5)) <= 1e-4) {
 		t.Fatalf("Particle.Intensity at t=0.5 = %v, want 2.5", p.Intensity)
 	}
 	raw := e.AppendHDRInstances(nil, math3d.Vec3Right(), math3d.Vec3Up())
@@ -281,7 +281,7 @@ func TestHDRIntensityCurveAndTrail3DIntensity(t *testing.T) {
 		t.Fatalf("HDR instance len = %d, want %d", len(raw), particles.ParticleHDRInstanceStride)
 	}
 	gotInten := math.Float32frombits(binary.LittleEndian.Uint32(raw[particles.ParticleInstanceIntensityOffset:]))
-	if math.Abs(float64(gotInten-2.5)) > 1e-4 {
+	if !(math.Abs(float64(gotInten-2.5)) <= 1e-4) {
 		t.Fatalf("packed HDR intensity = %v, want 2.5", gotInten)
 	}
 
@@ -292,11 +292,9 @@ func TestHDRIntensityCurveAndTrail3DIntensity(t *testing.T) {
 	maxTrailInten := float32(0)
 	for off := 0; off < len(trailRaw); off += particles.Trail3DHDRVertexStride {
 		v := math.Float32frombits(binary.LittleEndian.Uint32(trailRaw[off+36:]))
-		if v > maxTrailInten {
-			maxTrailInten = v
-		}
+		maxTrailInten = max(maxTrailInten, v)
 	}
-	if maxTrailInten < 2.0 {
+	if !(maxTrailInten >= 2.0) {
 		t.Fatalf("max trail HDR intensity = %v, want >= 2.0", maxTrailInten)
 	}
 }

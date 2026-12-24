@@ -702,7 +702,7 @@ func TestMeshSurface3DWithNormalsInterpolates(t *testing.T) {
 		wA := 1 - wB - wC
 		n := normals[0].Scale(wA).Add(normals[1].Scale(wB)).Add(normals[2].Scale(wC))
 		want := n.Scale(1 / n.Len())
-		if d := ps.Velocity.Sub(want); d.Len() > 1e-4 {
+		if d := ps.Velocity.Sub(want); !(d.Len() <= 1e-4) {
 			t.Fatalf("smooth particle %d at %v has velocity %v, want %v", i, ps.Position, ps.Velocity, want)
 		}
 		if math.Abs(float64(ps.Velocity.Y)-1) > 1e-3 {

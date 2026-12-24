@@ -199,7 +199,7 @@ func TestCompoundShapeGeometryAndDebugDraw(t *testing.T) {
 	}
 	// Small ball overlapping bottom arm MUST hit.
 	ballOnBottom := physics.CircleShape(physics.Circle{X: 20, Y: 27, R: 6})
-	if c := physics.TestShapes(ballOnBottom, u); !c.Hit || c.NormalY >= 0 {
+	if c := physics.TestShapes(ballOnBottom, u); !c.Hit || !(c.NormalY < 0) {
 		t.Fatalf("ball on U bottom arm: got %+v, want hit with upward normal", c)
 	}
 
@@ -264,17 +264,17 @@ func TestRigidBodyConcaveUAdmitsCavityAndLSettlesStably(t *testing.T) {
 	// inner floor near y=196). The ball (radius 7) must drop INTO the cavity so
 	// its center sits below the rim (y > 175) and rests on the cup's inner floor (~189).
 	cupBounds := cup.WorldShape().Bounds()
-	if cupBounds.Bottom() > 212 || cupBounds.Bottom() < 208 {
+	if !(cupBounds.Bottom() <= 212) || !(cupBounds.Bottom() >= 208) {
 		t.Fatalf("cup bottom = %v, want near floor top 210", cupBounds.Bottom())
 	}
 	rimY := cupBounds.Top()
-	if ball.Y <= rimY+15 {
+	if !(ball.Y > rimY+15) {
 		t.Fatalf("ball stayed on rim (ball.Y=%v, rimY=%v); concave cavity failed to admit ball", ball.Y, rimY)
 	}
-	if ball.Y >= cupBounds.Bottom() {
+	if !(ball.Y < cupBounds.Bottom()) {
 		t.Fatalf("ball fell through cup floor (ball.Y=%v, cupBottom=%v)", ball.Y, cupBounds.Bottom())
 	}
-	if math.Abs(float64(cup.VX)) > 5 || math.Abs(float64(cup.VY)) > 5 {
+	if !(math.Abs(float64(cup.VX)) <= 5) || !(math.Abs(float64(cup.VY)) <= 5) {
 		t.Fatalf("cup did not settle stably: vel=(%v, %v)", cup.VX, cup.VY)
 	}
 
@@ -292,11 +292,11 @@ func TestRigidBodyConcaveUAdmitsCavityAndLSettlesStably(t *testing.T) {
 	for range 240 {
 		w2.Step(dt)
 	}
-	if math.Abs(float64(lBody.VX)) > 3 || math.Abs(float64(lBody.VY)) > 3 || math.Abs(float64(lBody.AngularVel)) > 0.2 {
+	if !(math.Abs(float64(lBody.VX)) <= 3) || !(math.Abs(float64(lBody.VY)) <= 3) || !(math.Abs(float64(lBody.AngularVel)) <= 0.2) {
 		t.Fatalf("L-body did not settle stably: vel=(%v,%v) av=%v", lBody.VX, lBody.VY, lBody.AngularVel)
 	}
 	lBounds := lBody.WorldShape().Bounds()
-	if lBounds.Bottom() > 212 || lBounds.Bottom() < 207 {
+	if !(lBounds.Bottom() <= 212) || !(lBounds.Bottom() >= 207) {
 		t.Fatalf("L-body bottom = %v, want near 210", lBounds.Bottom())
 	}
 }
@@ -418,7 +418,7 @@ func TestCompoundPerFixtureMaterialAndLayerOverrides(t *testing.T) {
 	}
 	iceX := runSlide(0)
 	grippyX := runSlide(1.0)
-	if iceX <= grippyX+60 {
+	if !(iceX > grippyX+60) {
 		t.Fatalf("zero-friction fixture override did not slide farther than high-friction fixture: iceX=%v grippyX=%v", iceX, grippyX)
 	}
 
@@ -456,10 +456,10 @@ func TestCompoundPerFixtureMaterialAndLayerOverrides(t *testing.T) {
 	}
 	deadPeakY := runBounce(0.95, 0)   // body=0.95 overridden to 0 -> stays near floor (y~180)
 	bouncyPeakY := runBounce(0, 0.95) // body=0 overridden to 0.95 -> bounces back up (y<150)
-	if deadPeakY < 170 {
+	if !(deadPeakY >= 170) {
 		t.Fatalf("zero-restitution child override still bounced to y=%v", deadPeakY)
 	}
-	if bouncyPeakY > 155 {
+	if !(bouncyPeakY <= 155) {
 		t.Fatalf("high-restitution child override failed to bounce high: peakY=%v", bouncyPeakY)
 	}
 
@@ -494,7 +494,7 @@ func TestCompoundPerFixtureMaterialAndLayerOverrides(t *testing.T) {
 	for range 60 {
 		w.Step(dt)
 	}
-	if mover.X < 130 {
+	if !(mover.X >= 130) {
 		t.Fatalf("child 0 (LayerBit(0)) was wrongly blocked by LayerBit(2) top wall: mover.X=%v", mover.X)
 	}
 
@@ -512,7 +512,7 @@ func TestCompoundPerFixtureMaterialAndLayerOverrides(t *testing.T) {
 	for range 60 {
 		w2.Step(dt)
 	}
-	if mover2.X > 95 {
+	if !(mover2.X <= 95) {
 		t.Fatalf("child 1 (LayerBit(2) override) passed through LayerBit(2) wall: mover2.X=%v", mover2.X)
 	}
 }
@@ -573,7 +573,7 @@ func TestCompoundCCDAndTiles(t *testing.T) {
 	w.Step(dt)
 	// Solid core (centered at bullet.X, radius 6) must stop on the left side of the wall (x=118),
 	// NOT tunnel through AND NOT stop prematurely at x=88 because of the leading sensor!
-	if bullet.X > 118 || bullet.X < 100 {
+	if !(bullet.X <= 118) || !(bullet.X >= 100) {
 		t.Fatalf("compound bullet stopped at X=%v, want near wall face ~112 (sensor must not block CCD, solid must not tunnel)", bullet.X)
 	}
 
@@ -591,7 +591,7 @@ func TestCompoundCCDAndTiles(t *testing.T) {
 		tw.Step(dt)
 	}
 	b := lBody.WorldShape().Bounds()
-	if b.Bottom() > 130 || b.Bottom() < 126 {
+	if !(b.Bottom() <= 130) || !(b.Bottom() >= 126) {
 		t.Fatalf("compound on TileGrid bottom = %v, want near 128", b.Bottom())
 	}
 }
@@ -1059,7 +1059,7 @@ func TestCompoundCCDPerChildSupportAndOneWayTile(t *testing.T) {
 		rw.Step(dt)
 	}
 	lowerBounds := mover.WorldShape().Compound.Children[1].LocalShape().Bounds()
-	if lowerBounds.Right() > 116.5 {
+	if !(lowerBounds.Right() <= 116.5) {
 		t.Fatalf("compound lower child tunneled through vertical wall at x=116: lowerBounds=%+v", lowerBounds)
 	}
 
@@ -1081,7 +1081,7 @@ func TestCompoundCCDPerChildSupportAndOneWayTile(t *testing.T) {
 	rw2.Step(dt)
 
 	upperBounds := b2.WorldShape().Compound.Children[0].LocalShape().Bounds()
-	if upperBounds.Bottom() > 100 {
+	if !(upperBounds.Bottom() <= 100) {
 		t.Fatalf("upper compound child tunneled past TileOneWay at y=96: upperBounds=%+v", upperBounds)
 	}
 }
@@ -1316,7 +1316,7 @@ func TestCompoundPerChildLayersAndSensorsAcrossSlideAreaTriggerXPBD(t *testing.T
 		Area:  physics.AreaSettings{GravityMode: physics.AreaOverrideReplace, GravityY: -900},
 	})
 	rw.Step(dt)
-	if rbArea.VY <= 0 {
+	if !(rbArea.VY > 0) {
 		t.Fatalf("Area fired on compound Sensor child: VY=%v, want > 0", rbArea.VY)
 	}
 	// Area on layer2 overlapping the Layer 2 solid child MUST replace gravity with upward -900.
@@ -1327,7 +1327,7 @@ func TestCompoundPerChildLayersAndSensorsAcrossSlideAreaTriggerXPBD(t *testing.T
 		Area:  physics.AreaSettings{GravityMode: physics.AreaOverrideReplace, GravityY: -900},
 	})
 	rw.Step(dt)
-	if rbArea.VY >= 0 {
+	if !(rbArea.VY < 0) {
 		t.Fatalf("Area missed compound solid child Layer 2 override: VY=%v, want < 0", rbArea.VY)
 	}
 
@@ -1369,7 +1369,7 @@ func TestCompoundPerChildLayersAndSensorsAcrossSlideAreaTriggerXPBD(t *testing.T
 			bounced = true
 			break
 		}
-		if py > 86 {
+		if !(py <= 86) {
 			t.Fatalf("XPBD particle tunneled through Layer 2 solid child at y=80: y=%v", py)
 		}
 	}

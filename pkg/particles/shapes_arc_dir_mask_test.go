@@ -43,7 +43,7 @@ func TestShape3DEmitModes(t *testing.T) {
 		}
 		for i := range count {
 			dist := e.Particle(i).Position.Len()
-			if math.Abs(float64(dist-r)) > 1e-3 {
+			if !(math.Abs(float64(dist-r)) <= 1e-3) {
 				t.Fatalf("particle %d distance = %v, want %v", i, dist, r)
 			}
 		}
@@ -62,13 +62,13 @@ func TestShape3DEmitModes(t *testing.T) {
 		minD, maxD := float32(math.MaxFloat32), float32(0)
 		for i := range count {
 			d := e.Particle(i).Position.Len()
-			if d < 0.8*r-1e-3 || d > r+1e-3 {
+			if !(d >= 0.8*r-1e-3) || !(d <= r+1e-3) {
 				t.Fatalf("particle %d distance = %v, want in [%v, %v]", i, d, 0.8*r, r)
 			}
 			minD = min(minD, d)
 			maxD = max(maxD, d)
 		}
-		if minD > 0.85*r || maxD < 0.95*r {
+		if !(minD <= 0.85*r) || !(maxD >= 0.95*r) {
 			t.Fatalf("thickness shell spread too narrow: min=%v max=%v", minD, maxD)
 		}
 	})
@@ -82,7 +82,7 @@ func TestShape3DEmitModes(t *testing.T) {
 		})
 		e.Burst(256)
 		for i := range e.Count() {
-			if d := e.Particle(i).Position.Len(); math.Abs(float64(d-r)) > 1e-3 {
+			if d := e.Particle(i).Position.Len(); !(math.Abs(float64(d-r)) <= 1e-3) {
 				t.Fatalf("Thickness(0) particle %d distance = %v, want %v", i, d, r)
 			}
 		}
@@ -98,10 +98,10 @@ func TestShape3DEmitModes(t *testing.T) {
 		eShell.Burst(500)
 		for i := range eShell.Count() {
 			p := eShell.Particle(i).Position
-			if p.Y < -1e-4 {
+			if !(p.Y >= -1e-4) {
 				t.Fatalf("hemisphere shell particle %d below equator: %v", i, p)
 			}
-			if math.Abs(float64(p.Len()-r)) > 1e-3 {
+			if !(math.Abs(float64(p.Len()-r)) <= 1e-3) {
 				t.Fatalf("hemisphere shell particle %d distance = %v, want %v", i, p.Len(), r)
 			}
 		}
@@ -115,7 +115,7 @@ func TestShape3DEmitModes(t *testing.T) {
 		for i := range eThick.Count() {
 			p := eThick.Particle(i).Position
 			d := p.Len()
-			if p.Y < -1e-4 || d < 0.8*r-1e-3 || d > r+1e-3 {
+			if !(p.Y >= -1e-4) || !(d >= 0.8*r-1e-3) || !(d <= r+1e-3) {
 				t.Fatalf("hemisphere thickness particle %d out of bounds: pos=%v dist=%v", i, p, d)
 			}
 		}
@@ -134,7 +134,7 @@ func TestShape3DEmitModes(t *testing.T) {
 		for i := range count {
 			p := e.Particle(i).Position
 			ax, ay, az := float32(math.Abs(float64(p.X))), float32(math.Abs(float64(p.Y))), float32(math.Abs(float64(p.Z)))
-			if ax > hx+1e-4 || ay > hy+1e-4 || az > hz+1e-4 {
+			if !(ax <= hx+1e-4) || !(ay <= hy+1e-4) || !(az <= hz+1e-4) {
 				t.Fatalf("box surface particle %d outside box: %v", i, p)
 			}
 			onX := math.Abs(float64(ax-hx)) < 1e-4
@@ -178,7 +178,7 @@ func TestShape3DEmitModes(t *testing.T) {
 		for i := range count {
 			p := e.Particle(i).Position
 			ax, ay, az := float32(math.Abs(float64(p.X))), float32(math.Abs(float64(p.Y))), float32(math.Abs(float64(p.Z)))
-			if ax > hx+1e-4 || ay > hy+1e-4 || az > hz+1e-4 {
+			if !(ax <= hx+1e-4) || !(ay <= hy+1e-4) || !(az <= hz+1e-4) {
 				t.Fatalf("box edge particle %d outside box: %v", i, p)
 			}
 			onX := math.Abs(float64(ax-hx)) < 1e-4
@@ -227,10 +227,10 @@ func TestShape3DEmitModes(t *testing.T) {
 		eBase.Burst(500)
 		for i := range eBase.Count() {
 			p := eBase.Particle(i).Position
-			if math.Abs(float64(p.Y)) > 1e-4 {
+			if !(math.Abs(float64(p.Y)) <= 1e-4) {
 				t.Fatalf("cone base particle %d y=%v, want 0", i, p.Y)
 			}
-			if hr := math.Hypot(float64(p.X), float64(p.Z)); hr > float64(r0)+1e-3 {
+			if hr := math.Hypot(float64(p.X), float64(p.Z)); !(hr <= float64(r0)+1e-3) {
 				t.Fatalf("cone base particle %d radial=%v > %v", i, hr, r0)
 			}
 		}
@@ -245,16 +245,16 @@ func TestShape3DEmitModes(t *testing.T) {
 		maxY := float32(0)
 		for i := range eVol.Count() {
 			p := eVol.Particle(i).Position
-			if p.Y < -1e-4 || p.Y > length+1e-4 {
+			if !(p.Y >= -1e-4) || !(p.Y <= length+1e-4) {
 				t.Fatalf("cone volume particle %d y=%v out of [0, %v]", i, p.Y, length)
 			}
 			maxR := float64(r0) + float64(p.Y)*tanA
-			if hr := math.Hypot(float64(p.X), float64(p.Z)); hr > maxR+1e-3 {
+			if hr := math.Hypot(float64(p.X), float64(p.Z)); !(hr <= maxR+1e-3) {
 				t.Fatalf("cone volume particle %d radial=%v > maxR=%v at y=%v", i, hr, maxR, p.Y)
 			}
 			maxY = max(maxY, p.Y)
 		}
-		if maxY < length*0.85 {
+		if !(maxY >= length*0.85) {
 			t.Fatalf("cone volume particles did not span length: maxY=%v", maxY)
 		}
 
@@ -267,11 +267,11 @@ func TestShape3DEmitModes(t *testing.T) {
 		eSurf.Burst(1000)
 		for i := range eSurf.Count() {
 			p := eSurf.Particle(i).Position
-			if p.Y < -1e-4 || p.Y > length+1e-4 {
+			if !(p.Y >= -1e-4) || !(p.Y <= length+1e-4) {
 				t.Fatalf("cone surface particle %d y=%v out of [0, %v]", i, p.Y, length)
 			}
 			wantR := float64(r0) + float64(p.Y)*tanA
-			if hr := math.Hypot(float64(p.X), float64(p.Z)); math.Abs(hr-wantR) > 1e-3 {
+			if hr := math.Hypot(float64(p.X), float64(p.Z)); !(math.Abs(hr-wantR) <= 1e-3) {
 				t.Fatalf("cone surface particle %d radial=%v, want %v at y=%v", i, hr, wantR, p.Y)
 			}
 		}
@@ -291,7 +291,7 @@ func TestShape2DRectOutline(t *testing.T) {
 	horiz, vert := 0, 0
 	for i, p := range e.Particles() {
 		ax, ay := float32(math.Abs(float64(p.X))), float32(math.Abs(float64(p.Y)))
-		if ax > hw+1e-3 || ay > hh+1e-3 {
+		if !(ax <= hw+1e-3) || !(ay <= hh+1e-3) {
 			t.Fatalf("rect outline particle %d outside rect: (%v, %v)", i, p.X, p.Y)
 		}
 		onHoriz := math.Abs(float64(ay-hh)) < 1e-3
@@ -307,7 +307,7 @@ func TestShape2DRectOutline(t *testing.T) {
 	}
 	// Edge length ratio is 100:10 = 10:1 -> horiz should be ~10x vert.
 	ratio := float64(horiz) / float64(max(1, vert))
-	if ratio < 7 || ratio > 14 {
+	if !(ratio >= 7) || !(ratio <= 14) {
 		t.Fatalf("rect outline edge weighting ratio = %.2f (horiz=%d, vert=%d), want ~10", ratio, horiz, vert)
 	}
 }
@@ -333,11 +333,11 @@ func TestArcLimits2DAnd3D(t *testing.T) {
 			}
 			e.Burst(count)
 			for i, p := range e.Particles() {
-				if p.X < -1e-3 || p.Y < -1e-3 {
+				if !(p.X >= -1e-3) || !(p.Y >= -1e-3) {
 					t.Fatalf("2D %s Arc(pi/2) particle %d outside first quadrant: (%v, %v)", tc.name, i, p.X, p.Y)
 				}
 				ang := math.Atan2(float64(p.Y), float64(p.X))
-				if ang < -1e-3 || ang > math.Pi/2+1e-3 {
+				if !(ang >= -1e-3) || !(ang <= math.Pi/2+1e-3) {
 					t.Fatalf("2D %s Arc(pi/2) particle %d angle %v outside [0, pi/2]", tc.name, i, ang)
 				}
 			}
@@ -366,11 +366,11 @@ func TestArcLimits2DAnd3D(t *testing.T) {
 			e.Burst(count)
 			for i := range e.Count() {
 				p := e.Particle(i).Position
-				if p.X < -1e-3 || p.Z < -1e-3 {
+				if !(p.X >= -1e-3) || !(p.Z >= -1e-3) {
 					t.Fatalf("3D %s Arc(pi/2) particle %d outside [0, pi/2] sector: %v", tc.name, i, p)
 				}
 				ang := math.Atan2(float64(p.Z), float64(p.X))
-				if ang < -1e-3 || ang > math.Pi/2+1e-3 {
+				if !(ang >= -1e-3) || !(ang <= math.Pi/2+1e-3) {
 					t.Fatalf("3D %s Arc(pi/2) particle %d azimuth %v outside [0, pi/2]", tc.name, i, ang)
 				}
 			}
@@ -397,17 +397,17 @@ func TestShapeTransforms2DAnd3D(t *testing.T) {
 		e.Burst(500)
 		var minX, maxX, minY, maxY float32 = math.MaxFloat32, -math.MaxFloat32, math.MaxFloat32, -math.MaxFloat32
 		for i, p := range e.Particles() {
-			if p.X < 98-1e-3 || p.X > 102+1e-3 || p.Y < -70-1e-3 || p.Y > -30+1e-3 {
+			if !(p.X >= 98-1e-3) || !(p.X <= 102+1e-3) || !(p.Y >= -70-1e-3) || !(p.Y <= -30+1e-3) {
 				t.Fatalf("particle %d pos (%v, %v) outside transformed rect [98..102]x[-70..-30]", i, p.X, p.Y)
 			}
 			// Emitter direction (AngleMin=AngleMax=0) must be unchanged (+X).
-			if math.Abs(float64(p.VX-60)) > 1e-3 || math.Abs(float64(p.VY)) > 1e-3 {
+			if !(math.Abs(float64(p.VX-60)) <= 1e-3) || !(math.Abs(float64(p.VY)) <= 1e-3) {
 				t.Fatalf("particle %d vel (%v, %v) changed by shape transform, want (60, 0)", i, p.VX, p.VY)
 			}
 			minX, maxX = min(minX, p.X), max(maxX, p.X)
 			minY, maxY = min(minY, p.Y), max(maxY, p.Y)
 		}
-		if maxY-minY < 30 || maxX-minX > 4.1 {
+		if !(maxY-minY >= 30) || !(maxX-minX <= 4.1) {
 			t.Fatalf("transformed rect extents wrong: dx=%v dy=%v", maxX-minX, maxY-minY)
 		}
 	})
@@ -430,18 +430,18 @@ func TestShapeTransforms2DAnd3D(t *testing.T) {
 		var minZ, maxZ float32 = math.MaxFloat32, -math.MaxFloat32
 		for i := range e.Count() {
 			p := e.Particle(i)
-			if p.Position.X < 9-1e-3 || p.Position.X > 11+1e-3 ||
-				p.Position.Y < 19-1e-3 || p.Position.Y > 21+1e-3 ||
-				p.Position.Z < 10-1e-3 || p.Position.Z > 50+1e-3 {
+			if !(p.Position.X >= 9-1e-3) || !(p.Position.X <= 11+1e-3) ||
+				!(p.Position.Y >= 19-1e-3) || !(p.Position.Y <= 21+1e-3) ||
+				!(p.Position.Z >= 10-1e-3) || !(p.Position.Z <= 50+1e-3) {
 				t.Fatalf("particle %d pos %v outside transformed box", i, p.Position)
 			}
 			// Emitter Direction (+Y) must be unchanged.
-			if math.Abs(float64(p.Velocity.X)) > 1e-3 || math.Abs(float64(p.Velocity.Y-10)) > 1e-3 || math.Abs(float64(p.Velocity.Z)) > 1e-3 {
+			if !(math.Abs(float64(p.Velocity.X)) <= 1e-3) || !(math.Abs(float64(p.Velocity.Y-10)) <= 1e-3) || !(math.Abs(float64(p.Velocity.Z)) <= 1e-3) {
 				t.Fatalf("particle %d vel %v changed by shape transform, want (0, 10, 0)", i, p.Velocity)
 			}
 			minZ, maxZ = min(minZ, p.Position.Z), max(maxZ, p.Position.Z)
 		}
-		if maxZ-minZ < 30 {
+		if !(maxZ-minZ >= 30) {
 			t.Fatalf("transformed box Z extent = %v, want ~40", maxZ-minZ)
 		}
 	})
@@ -461,7 +461,7 @@ func TestShapeTransforms2DAnd3D(t *testing.T) {
 			rx, ry := p.X-off2D.X, p.Y-off2D.Y
 			dot := rx*p.VX + ry*p.VY
 			mag := float32(math.Hypot(float64(rx), float64(ry)) * math.Hypot(float64(p.VX), float64(p.VY)))
-			if dot/mag < 0.999 {
+			if !(dot/mag >= 0.999) {
 				t.Fatalf("2D offset ring particle %d vel (%v,%v) not parallel to ring radial (%v,%v)", i, p.VX, p.VY, rx, ry)
 			}
 		}
@@ -480,7 +480,7 @@ func TestShapeTransforms2DAnd3D(t *testing.T) {
 			p := e3.Particle(i)
 			rel := p.Position.Sub(off3D)
 			cos := rel.Dot(p.Velocity) / (rel.Len() * p.Velocity.Len())
-			if cos < 0.999 {
+			if !(cos >= 0.999) {
 				t.Fatalf("3D offset sphere particle %d vel %v not parallel to sphere radial %v (cos=%v)", i, p.Velocity, rel, cos)
 			}
 		}
@@ -501,7 +501,7 @@ func TestDirectionModes2DAnd3D(t *testing.T) {
 		for i, p := range e.Particles() {
 			dot := p.X*p.VX + p.Y*p.VY
 			mag := float32(math.Hypot(float64(p.X), float64(p.Y)) * math.Hypot(float64(p.VX), float64(p.VY)))
-			if dot/mag < 0.9999 {
+			if !(dot/mag >= 0.9999) {
 				t.Fatalf("particle %d velocity (%v,%v) not parallel to spawn pos (%v,%v)", i, p.VX, p.VY, p.X, p.Y)
 			}
 		}
@@ -520,7 +520,7 @@ func TestDirectionModes2DAnd3D(t *testing.T) {
 		eTan.Burst(32)
 		for i, p := range eTan.Particles() {
 			dot := p.X*p.VX + p.Y*p.VY
-			if math.Abs(float64(dot)) > 1e-1 {
+			if !(math.Abs(float64(dot)) <= 1e-1) {
 				t.Fatalf("radial+pi/2 particle %d not perpendicular to position: dot=%v", i, dot)
 			}
 		}
@@ -539,7 +539,7 @@ func TestDirectionModes2DAnd3D(t *testing.T) {
 		e.Burst(64)
 		for i := range e.Count() {
 			p := e.Particle(i)
-			if p.Position.LenSq() > 1e-8 && p.Position.Dot(p.Velocity) <= 0 {
+			if !(p.Position.LenSq() <= 1e-8) && !(p.Position.Dot(p.Velocity) > 0) {
 				t.Fatalf("particle %d pos=%v vel=%v dot=%v <= 0", i, p.Position, p.Velocity, p.Position.Dot(p.Velocity))
 			}
 		}
@@ -557,7 +557,7 @@ func TestDirectionModes2DAnd3D(t *testing.T) {
 		eBox.Burst(128)
 		for i := range eBox.Count() {
 			p := eBox.Particle(i)
-			if p.Position.Dot(p.Velocity) <= 0 {
+			if !(p.Position.Dot(p.Velocity) > 0) {
 				t.Fatalf("box face particle %d pos=%v vel=%v not outward", i, p.Position, p.Velocity)
 			}
 			// Face normal velocity has exactly one axis of magnitude 10.
@@ -583,7 +583,7 @@ func TestDirectionModes2DAnd3D(t *testing.T) {
 		for i := range eRing.Count() {
 			p := eRing.Particle(i)
 			cos := p.Position.Dot(p.Velocity) / (p.Position.Len() * p.Velocity.Len())
-			if cos < 0.9999 {
+			if !(cos >= 0.9999) {
 				t.Fatalf("ring3d particle %d vel %v not parallel to pos %v (cos=%v)", i, p.Velocity, p.Position, cos)
 			}
 		}
@@ -604,7 +604,7 @@ func TestDirectionModes2DAnd3D(t *testing.T) {
 		for i := range eSph.Count() {
 			p := eSph.Particle(i)
 			cos := p.Position.Dot(p.Velocity) / (p.Position.Len() * p.Velocity.Len())
-			if cos < 0.999 {
+			if !(cos >= 0.999) {
 				t.Fatalf("Spherize=1 particle %d not radial: cos=%v", i, cos)
 			}
 		}
@@ -623,7 +623,7 @@ func TestDirectionModes2DAnd3D(t *testing.T) {
 		for i := range eMid.Count() {
 			p := eMid.Particle(i)
 			// Average of +Y and any unit vector has Y >= 0.
-			if p.Velocity.Y < -1e-3 {
+			if !(p.Velocity.Y >= -1e-3) {
 				t.Fatalf("Spherize=0.5 with +Y direction gave negative Y velocity: %v", p.Velocity)
 			}
 		}
@@ -642,7 +642,7 @@ func TestDirectionModes2DAnd3D(t *testing.T) {
 		posY, negY := 0, 0
 		for i := range eRand.Count() {
 			v := eRand.Particle(i).Velocity
-			if math.Abs(float64(v.Len()-5)) > 1e-3 {
+			if !(math.Abs(float64(v.Len()-5)) <= 1e-3) {
 				t.Fatalf("RandomizeDirection=1 speed=%v, want 5", v.Len())
 			}
 			if v.Y > 0 {
@@ -747,7 +747,7 @@ func TestShape2DPointsAndImageMask(t *testing.T) {
 			hits[matched]++
 			wantVX := norms[matched].X * 50
 			wantVY := norms[matched].Y * 50
-			if math.Abs(float64(p.VX-wantVX)) > 1e-2 || math.Abs(float64(p.VY-wantVY)) > 1e-2 {
+			if !(math.Abs(float64(p.VX-wantVX)) <= 1e-2) || !(math.Abs(float64(p.VY-wantVY)) <= 1e-2) {
 				t.Fatalf("particle %d vel (%v,%v) != normal*50 (%v,%v)", i, p.VX, p.VY, wantVX, wantVY)
 			}
 		}
@@ -1389,14 +1389,14 @@ func TestNonUniformScaleNormals(t *testing.T) {
 		for i := range e.Count() {
 			v := e.Particle(i).Velocity
 			vLen := v.Len()
-			if math.Abs(float64(vLen-5)) > 1e-3 {
+			if !(math.Abs(float64(vLen-5)) <= 1e-3) {
 				t.Fatalf("particle %d speed = %v, want 5", i, vLen)
 			}
 			vn := v.Scale(1 / vLen)
-			if math.Abs(float64(vn.Dot(e1))) > 1e-3 || math.Abs(float64(vn.Dot(e2))) > 1e-3 {
+			if !(math.Abs(float64(vn.Dot(e1))) <= 1e-3) || !(math.Abs(float64(vn.Dot(e2))) <= 1e-3) {
 				t.Fatalf("scaled mesh normal %v not perpendicular to scaled edges e1=%v e2=%v (dots=%v, %v)", vn, e1, e2, vn.Dot(e1), vn.Dot(e2))
 			}
-			if vn.Dot(centroid) <= 0 {
+			if !(vn.Dot(centroid) > 0) {
 				t.Fatalf("scaled mesh normal %v points inward (dot centroid=%v)", vn, vn.Dot(centroid))
 			}
 		}
@@ -1417,10 +1417,10 @@ func TestNonUniformScaleNormals(t *testing.T) {
 		eNeg.Burst(32)
 		for i := range eNeg.Count() {
 			vn := eNeg.Particle(i).Velocity.Norm()
-			if math.Abs(float64(vn.Dot(negE1))) > 1e-3 || math.Abs(float64(vn.Dot(negE2))) > 1e-3 {
+			if !(math.Abs(float64(vn.Dot(negE1))) <= 1e-3) || !(math.Abs(float64(vn.Dot(negE2))) <= 1e-3) {
 				t.Fatalf("reflected mesh normal %v not perpendicular to reflected edges", vn)
 			}
-			if vn.Dot(negCentroid) <= 0 {
+			if !(vn.Dot(negCentroid) > 0) {
 				t.Fatalf("reflected mesh normal %v flipped inward (dot=%v)", vn, vn.Dot(negCentroid))
 			}
 		}
@@ -1437,7 +1437,7 @@ func TestNonUniformScaleNormals(t *testing.T) {
 		eZero.Burst(16)
 		for i := range eZero.Count() {
 			v := eZero.Particle(i).Velocity
-			if !v.IsFinite() || math.Abs(float64(v.X-5)) > 1e-3 || math.Abs(float64(v.Y)) > 1e-3 || math.Abs(float64(v.Z)) > 1e-3 {
+			if !v.IsFinite() || !(math.Abs(float64(v.X-5)) <= 1e-3) || !(math.Abs(float64(v.Y)) <= 1e-3) || !(math.Abs(float64(v.Z)) <= 1e-3) {
 				t.Fatalf("collapsed-X normal vel = %v, want (5, 0, 0)", v)
 			}
 		}
@@ -1455,7 +1455,7 @@ func TestNonUniformScaleNormals(t *testing.T) {
 		eTwoZero.Burst(16)
 		for i := range eTwoZero.Count() {
 			v := eTwoZero.Particle(i).Velocity
-			if !v.IsFinite() || math.Abs(float64(v.Y-5)) > 1e-3 {
+			if !v.IsFinite() || !(math.Abs(float64(v.Y-5)) <= 1e-3) {
 				t.Fatalf("double-collapsed normal vel = %v, want fallback +Y (0, 5, 0)", v)
 			}
 		}
@@ -1477,7 +1477,7 @@ func TestNonUniformScaleNormals(t *testing.T) {
 			// Ellipsoid (x/10)^2 + y^2 + z^2 = 1 has outward normal proportional to (x/100, y, z).
 			want := math3d.Vec3{X: p.Position.X / 100, Y: p.Position.Y, Z: p.Position.Z}.Norm()
 			got := p.Velocity.Norm()
-			if got.Dot(want) < 0.999 {
+			if !(got.Dot(want) >= 0.999) {
 				t.Fatalf("ellipsoid normal %v != expected %v at pos %v", got, want, p.Position)
 			}
 		}
@@ -1496,7 +1496,7 @@ func TestNonUniformScaleNormals(t *testing.T) {
 			p := eRad.Particle(i)
 			want := p.Position.Norm()
 			got := p.Velocity.Norm()
-			if got.Dot(want) < 0.999 {
+			if !(got.Dot(want) >= 0.999) {
 				t.Fatalf("ellipsoid Spherize=1 dir %v != radial %v at pos %v", got, want, p.Position)
 			}
 		}
@@ -1521,10 +1521,10 @@ func TestNonUniformScaleNormals(t *testing.T) {
 		e.Burst(16)
 		for _, p := range e.Particles() {
 			dot := p.VX*10 + p.VY*(-1)
-			if math.Abs(float64(dot)) > 1e-2 {
+			if !(math.Abs(float64(dot)) <= 1e-2) {
 				t.Fatalf("2D scaled normal vel (%v,%v) not perpendicular to scaled tangent (10,-1): dot=%v", p.VX, p.VY, dot)
 			}
-			if p.VX <= 0 || p.VY <= 0 {
+			if !(p.VX > 0) || !(p.VY > 0) {
 				t.Fatalf("2D scaled normal vel (%v,%v) expected positive quadrant", p.VX, p.VY)
 			}
 		}
@@ -1545,7 +1545,7 @@ func TestNonUniformScaleNormals(t *testing.T) {
 		eNeg.Burst(8)
 		for i, p := range eNeg.Particles() {
 			dot := p.VX*(-10) + p.VY*(-1)
-			if math.Abs(float64(dot)) > 1e-2 || p.VX >= 0 || p.VY <= 0 {
+			if !(math.Abs(float64(dot)) <= 1e-2) || !(p.VX < 0) || !(p.VY > 0) {
 				t.Fatalf("2D reflected normal particle %d vel (%v,%v) wrong (dot=%v)", i, p.VX, p.VY, dot)
 			}
 		}
@@ -1565,7 +1565,7 @@ func TestNonUniformScaleNormals(t *testing.T) {
 		}
 		eZero.Burst(8)
 		for i, p := range eZero.Particles() {
-			if math.IsNaN(float64(p.VX)) || math.IsNaN(float64(p.VY)) || math.Abs(float64(p.VX-10)) > 1e-2 || math.Abs(float64(p.VY)) > 1e-2 {
+			if math.IsNaN(float64(p.VX)) || math.IsNaN(float64(p.VY)) || !(math.Abs(float64(p.VX-10)) <= 1e-2) || !(math.Abs(float64(p.VY)) <= 1e-2) {
 				t.Fatalf("2D zero-X scaled normal particle %d vel (%v,%v), want (10, 0)", i, p.VX, p.VY)
 			}
 		}
@@ -1587,7 +1587,7 @@ func TestConeDirectionModeShapeNormal(t *testing.T) {
 		eFixed.Burst(128)
 		for i := range eFixed.Count() {
 			v := eFixed.Particle(i).Velocity
-			if math.Abs(float64(v.X)) > 1e-3 || math.Abs(float64(v.Y-6)) > 1e-3 || math.Abs(float64(v.Z)) > 1e-3 {
+			if !(math.Abs(float64(v.X)) <= 1e-3) || !(math.Abs(float64(v.Y-6)) <= 1e-3) || !(math.Abs(float64(v.Z)) <= 1e-3) {
 				t.Fatalf("cylinder DirectionModeFixed vel = %v, want (0, 6, 0)", v)
 			}
 		}
@@ -1604,11 +1604,11 @@ func TestConeDirectionModeShapeNormal(t *testing.T) {
 		eNorm.Burst(128)
 		for i := range eNorm.Count() {
 			p := eNorm.Particle(i)
-			if math.Abs(float64(p.Velocity.Y)) > 1e-3 {
+			if !(math.Abs(float64(p.Velocity.Y)) <= 1e-3) {
 				t.Fatalf("cylinder DirectionModeShapeNormal vel %v has non-zero Y", p.Velocity)
 			}
 			radialXZ := math3d.Vec3{X: p.Position.X, Y: 0, Z: p.Position.Z}.Norm()
-			if p.Velocity.Norm().Dot(radialXZ) < 0.999 {
+			if !(p.Velocity.Norm().Dot(radialXZ) >= 0.999) {
 				t.Fatalf("cylinder DirectionModeShapeNormal vel %v not radially outward %v", p.Velocity, radialXZ)
 			}
 		}
@@ -1630,12 +1630,12 @@ func TestConeDirectionModeShapeNormal(t *testing.T) {
 		for i := range eWall.Count() {
 			p := eWall.Particle(i)
 			vn := p.Velocity.Norm()
-			if math.Abs(float64(vn.Y-wantY)) > 1e-3 {
+			if !(math.Abs(float64(vn.Y-wantY)) <= 1e-3) {
 				t.Fatalf("widening cone surface normal Y = %v, want %v", vn.Y, wantY)
 			}
 			radialXZ := math3d.Vec3{X: p.Position.X, Y: 0, Z: p.Position.Z}.Norm()
 			slant := radialXZ.Scale(float32(math.Sin(float64(angle)))).Add(math3d.Vec3Up().Scale(float32(math.Cos(float64(angle)))))
-			if math.Abs(float64(vn.Dot(slant))) > 1e-3 {
+			if !(math.Abs(float64(vn.Dot(slant))) <= 1e-3) {
 				t.Fatalf("widening cone surface normal %v not perpendicular to slant %v", vn, slant)
 			}
 		}
@@ -1653,7 +1653,7 @@ func TestConeDirectionModeShapeNormal(t *testing.T) {
 		eBase.Burst(64)
 		for i := range eBase.Count() {
 			v := eBase.Particle(i).Velocity
-			if math.Abs(float64(v.X)) > 1e-3 || math.Abs(float64(v.Y+5)) > 1e-3 || math.Abs(float64(v.Z)) > 1e-3 {
+			if !(math.Abs(float64(v.X)) <= 1e-3) || !(math.Abs(float64(v.Y+5)) <= 1e-3) || !(math.Abs(float64(v.Z)) <= 1e-3) {
 				t.Fatalf("cone Base() DirectionModeShapeNormal vel = %v, want (0, -5, 0)", v)
 			}
 		}
@@ -2019,7 +2019,7 @@ func TestNonFiniteAndDegenerateShapesAndDirections(t *testing.T) {
 				if !p.Position.IsFinite() || !p.Velocity.IsFinite() {
 					t.Fatalf("%s particle %d non-finite: pos=%v vel=%v", tc.name, i, p.Position, p.Velocity)
 				}
-				if math.Abs(float64(p.Velocity.Len()-5)) > 1e-2 {
+				if !(math.Abs(float64(p.Velocity.Len()-5)) <= 1e-2) {
 					t.Fatalf("%s particle %d speed = %v, want 5", tc.name, i, p.Velocity.Len())
 				}
 			}
@@ -2059,7 +2059,7 @@ func TestNonFiniteAndDegenerateShapesAndDirections(t *testing.T) {
 		}
 		gotFrac := float64(below) / float64(n)
 		wantFrac := (8.0*8*8 - 5.0*5*5) / (10.0*10*10 - 5.0*5*5)
-		if math.Abs(gotFrac-wantFrac) > 0.04 {
+		if !(math.Abs(gotFrac-wantFrac) <= 0.04) {
 			t.Fatalf("Sphere thickness CDF P(r<=8) = %.3f, want %.3f", gotFrac, wantFrac)
 		}
 
@@ -2078,7 +2078,7 @@ func TestNonFiniteAndDegenerateShapesAndDirections(t *testing.T) {
 		}
 		gotVol := float64(belowVol) / float64(n)
 		wantVol := (2.5*2.5*2.5 - 1.0) / (4.0*4*4 - 1.0)
-		if math.Abs(gotVol-wantVol) > 0.04 {
+		if !(math.Abs(gotVol-wantVol) <= 0.04) {
 			t.Fatalf("Cone volume CDF P(y<=1.5) = %.3f, want %.3f", gotVol, wantVol)
 		}
 
@@ -2097,7 +2097,7 @@ func TestNonFiniteAndDegenerateShapesAndDirections(t *testing.T) {
 		}
 		gotSurf := float64(belowSurf) / float64(n)
 		wantSurf := (2.5*2.5 - 1.0) / (4.0*4 - 1.0)
-		if math.Abs(gotSurf-wantSurf) > 0.04 {
+		if !(math.Abs(gotSurf-wantSurf) <= 0.04) {
 			t.Fatalf("Cone surface CDF P(y<=1.5) = %.3f, want %.3f", gotSurf, wantSurf)
 		}
 	})

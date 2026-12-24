@@ -25,7 +25,7 @@ func TestShapeCastAllShapesAndChainGhostVertices(t *testing.T) {
 		t.Fatalf("capsule vs rotated polygon frac = %v, want %v", h.Fraction, wantFrac)
 	}
 	nLen := float32(math.Hypot(float64(h.NormalX), float64(h.NormalY)))
-	if !nearF32(nLen, 1, 1e-4) || h.NormalX >= -0.9 {
+	if !nearF32(nLen, 1, 1e-4) || !(h.NormalX < -0.9) {
 		t.Fatalf("capsule vs rotated polygon normal = (%v,%v) len=%v", h.NormalX, h.NormalY, nLen)
 	}
 	if !nearF32(float32(h.Point.X), float32(80-10*math.Sqrt2), 1e-3) {
@@ -56,11 +56,11 @@ func TestShapeCastAllShapesAndChainGhostVertices(t *testing.T) {
 		t.Fatal("NewPolygon failed")
 	}
 	h, ok = physics.ShapeCastShape(physics.PolygonShape(tri), 100, 0, diamond)
-	if !ok || h.Fraction <= 0.5 || h.Fraction >= 0.7 {
+	if !ok || !(h.Fraction > 0.5) || !(h.Fraction < 0.7) {
 		t.Fatalf("rounded polygon vs diamond = (%+v, %v), want hit in (0.5, 0.7)", h, ok)
 	}
 	nLen = float32(math.Hypot(float64(h.NormalX), float64(h.NormalY)))
-	if !nearF32(nLen, 1, 1e-4) || h.NormalX >= -0.7 || !nearF32(float32(h.Point.X), float32(80-10*math.Sqrt2), 1.5) {
+	if !nearF32(nLen, 1, 1e-4) || !(h.NormalX < -0.7) || !nearF32(float32(h.Point.X), float32(80-10*math.Sqrt2), 1.5) {
 		t.Fatalf("rounded polygon vs diamond normal/point = (%v,%v) len=%v pt=%+v", h.NormalX, h.NormalY, nLen, h.Point)
 	}
 
@@ -152,7 +152,7 @@ func TestShapeCastAllShapesAndChainGhostVertices(t *testing.T) {
 	h, ok = rw.ShapeCast(capMoving, 200, 0, physics.LayerBit(1))
 	// rotCap is centered at (120,0) rotated 30 deg with half-len 15, r=6; capMoving rightmost x=5.
 	// Contact happens well before x=120 with leftward normal pointing from rotCap toward capMoving.
-	if !ok || h.RigidBody != rotCap || h.Fraction <= 0.4 || h.Fraction >= 0.65 || h.NormalX >= -0.7 || float32(h.Point.X) <= 95 || float32(h.Point.X) >= 120 {
+	if !ok || h.RigidBody != rotCap || !(h.Fraction > 0.4) || !(h.Fraction < 0.65) || !(h.NormalX < -0.7) || !(float32(h.Point.X) > 95) || !(float32(h.Point.X) < 120) {
 		t.Fatalf("RigidWorld rotated capsule = (%+v, %v), want rotCap with valid frac/point/normal", h, ok)
 	}
 	h, ok = rw.ShapeCast(capMoving, 200, 0, physics.LayerBit(2))
@@ -590,7 +590,7 @@ func TestWorldTestMotionAndMoveAndCollide(t *testing.T) {
 
 	// Wedged between marginMover [48..58] and wall [60..76] (gap is 2 px < mover width 10 px): recovery cannot free it.
 	wedged := physics.NewBoxBody(55, 10, 10, 10)
-	if wRes, wHit := w.TestMotion(wedged, 10, 0); !wHit || wRes.SafeFraction != 0 || wRes.Depth <= 0 {
+	if wRes, wHit := w.TestMotion(wedged, 10, 0); !wHit || wRes.SafeFraction != 0 || !(wRes.Depth > 0) {
 		t.Fatalf("wedged TestMotion = (%+v, %v), want Hit=true SafeFraction=0 Depth>0", wRes, wHit)
 	}
 
@@ -620,7 +620,7 @@ func TestWorldTestMotionAndMoveAndCollide(t *testing.T) {
 	}
 	// Grazing one-way top by 0.0005 px (< slideOneWayEps=1e-3) recovers upward and reports Depth > 0.
 	graze := physics.NewBoxBody(10, 70.0005, 10, 10)
-	if gzRes, gzHit := w.TestMotion(graze, 0, 10); !gzHit || gzRes.Body != oneWay || !gzRes.Recovered || gzRes.Depth <= 0 {
+	if gzRes, gzHit := w.TestMotion(graze, 0, 10); !gzHit || gzRes.Body != oneWay || !gzRes.Recovered || !(gzRes.Depth > 0) {
 		t.Fatalf("TestMotion grazing one-way = (%+v, %v), want Hit=true Recovered=true Depth>0", gzRes, gzHit)
 	}
 	below := physics.NewBoxBody(10, 95, 10, 10)
@@ -1076,14 +1076,14 @@ func TestTestMotionSafeMarginMonotonicityAndCorridorRecovery(t *testing.T) {
 	for _, dx := range []float32{37, 38, 39, 40, 80} {
 		res, hit := w.TestMotion(mover, dx, 0, opt)
 		trX := float32(res.Travel.X)
-		if trX < prevTravel-1e-4 {
+		if !(trX >= prevTravel-1e-4) {
 			t.Fatalf("SafeMargin non-monotonic at dx=%v: travel=%v < prev=%v", dx, trX, prevTravel)
 		}
 		prevTravel = trX
-		if trX > 38+1e-3 {
+		if !(trX <= 38+1e-3) {
 			t.Fatalf("SafeMargin violated at dx=%v: travel=%v > 38 (right edge %v > 58)", dx, trX, 20+trX)
 		}
-		if dx >= 39 && (!hit || !nearF32(trX, 38, 1e-3)) {
+		if !(dx < 39) && (!hit || !nearF32(trX, 38, 1e-3)) {
 			t.Fatalf("dx=%v with SafeMargin=2 = (%+v, %v), want Hit=true Travel.X=38", dx, res, hit)
 		}
 	}

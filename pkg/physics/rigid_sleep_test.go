@@ -52,7 +52,7 @@ func TestRigidPyramidSleepsWithinThreeSeconds(t *testing.T) {
 	}
 	t.Logf("pyramid asleep after %d steps", steps)
 	for i, b := range boxes {
-		if math.Abs(float64(b.X)-float64(starts[i].X)) > 1 || math.Abs(float64(b.Y)-float64(starts[i].Y)) > 1 || math.Abs(float64(b.Angle)) > 0.02 {
+		if !(math.Abs(float64(b.X)-float64(starts[i].X)) <= 1) || !(math.Abs(float64(b.Y)-float64(starts[i].Y)) <= 1) || !(math.Abs(float64(b.Angle)) <= 0.02) {
 			t.Fatalf("box %d settled at (%v, %v) angle %v, started at %v", i, b.X, b.Y, b.Angle, starts[i])
 		}
 		if b.VX != 0 || b.VY != 0 || b.AngularVel != 0 {
@@ -326,7 +326,7 @@ func TestRigidMouseJointWakesAndHoldsBody(t *testing.T) {
 			t.Fatal("crate held by a mouse joint fell asleep")
 		}
 	}
-	if crate.Y > 60 {
+	if !(crate.Y <= 60) {
 		t.Fatalf("crate at y=%v, want lifted toward the target at y=40", crate.Y)
 	}
 }
@@ -366,7 +366,7 @@ func TestRigidRemoveSupportSaveRestoreMatchesOriginal(t *testing.T) {
 	if bottom.Sleeping() || top.Sleeping() {
 		t.Fatalf("original stack stayed asleep: bottom=%v top=%v", bottom.Sleeping(), top.Sleeping())
 	}
-	if bottom.Y <= 110 || top.Y <= 90 {
+	if !(bottom.Y > 110) || !(top.Y > 90) {
 		t.Fatalf("original stack did not fall: bottom.Y=%v top.Y=%v", bottom.Y, top.Y)
 	}
 	if fresh.Bodies[0].Sleeping() || fresh.Bodies[1].Sleeping() {
@@ -405,7 +405,7 @@ func TestRigidJointSleepWakeOnAnchorAndMutations(t *testing.T) {
 		if bob.Sleeping() {
 			t.Fatal("bob stayed asleep after its static joint anchor moved")
 		}
-		if bob.X <= 110 {
+		if !(bob.X > 110) {
 			t.Fatalf("bob did not follow moved anchor: bob.X=%v", bob.X)
 		}
 	})
@@ -441,7 +441,7 @@ func TestRigidJointSleepWakeOnAnchorAndMutations(t *testing.T) {
 		for range 20 {
 			w.Step(step)
 		}
-		if bob.Y <= startY+10 {
+		if !(bob.Y > startY+10) {
 			t.Fatalf("bob did not fall after RemoveJoint: startY=%v y=%v", startY, bob.Y)
 		}
 	})
@@ -467,7 +467,7 @@ func TestRigidJointSleepWakeOnAnchorAndMutations(t *testing.T) {
 		for range 20 {
 			w.Step(step)
 		}
-		if right.X-left.X >= 115 {
+		if !(right.X-left.X < 115) {
 			t.Fatalf("spring joint did not pull woken crates together: dist=%v", right.X-left.X)
 		}
 	})

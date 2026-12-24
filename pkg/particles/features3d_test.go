@@ -201,13 +201,13 @@ func TestEmitter3DCollisionsAllKindsAndSafety(t *testing.T) {
 		e.Burst(1)
 		e.Step(500 * time.Millisecond) // crosses y=0 from y=1 with vy=-4, vx=4
 		p := e.Particle(0)
-		if p.Position.Y < -1e-4 {
+		if !(p.Position.Y >= -1e-4) {
 			t.Fatalf("particle penetrated plane: y=%v", p.Position.Y)
 		}
-		if math.Abs(float64(p.Velocity.Y-2.0)) > 1e-3 {
+		if !(math.Abs(float64(p.Velocity.Y-2.0)) <= 1e-3) {
 			t.Fatalf("bounced vy = %v, want 2.0", p.Velocity.Y)
 		}
-		if math.Abs(float64(p.Velocity.X-3.0)) > 1e-3 {
+		if !(math.Abs(float64(p.Velocity.X-3.0)) <= 1e-3) {
 			t.Fatalf("friction vx = %v, want 3.0", p.Velocity.X)
 		}
 	})
@@ -247,10 +247,10 @@ func TestEmitter3DCollisionsAllKindsAndSafety(t *testing.T) {
 		e.Burst(1)
 		e.Step(300 * time.Millisecond) // moves y: 1 -> -0.5, hits box top y=0
 		p := e.Particle(0)
-		if p.Position.Y < -1e-4 {
+		if !(p.Position.Y >= -1e-4) {
 			t.Fatalf("particle inside box: y=%v", p.Position.Y)
 		}
-		if p.Velocity.Y <= 0 {
+		if !(p.Velocity.Y > 0) {
 			t.Fatalf("expected upward bounce off box, got vy=%v", p.Velocity.Y)
 		}
 	})
@@ -271,10 +271,10 @@ func TestEmitter3DCollisionsAllKindsAndSafety(t *testing.T) {
 		e.Burst(1)
 		e.Step(250 * time.Millisecond) // y: 2 -> 0.5, hits sphere at y=1
 		p := e.Particle(0)
-		if p.Position.Len() < 0.99 {
+		if !(p.Position.Len() >= 0.99) {
 			t.Fatalf("particle inside sphere: r=%v", p.Position.Len())
 		}
-		if p.Velocity.Y <= 0 {
+		if !(p.Velocity.Y > 0) {
 			t.Fatalf("expected upward bounce off sphere, got vy=%v", p.Velocity.Y)
 		}
 	})
@@ -295,7 +295,7 @@ func TestEmitter3DCollisionsAllKindsAndSafety(t *testing.T) {
 		})
 		eFunc.Burst(1)
 		eFunc.Step(250 * time.Millisecond)
-		if eFunc.Particle(0).Velocity.Y <= 0 {
+		if !(eFunc.Particle(0).Velocity.Y > 0) {
 			t.Fatalf("SDF func collider failed to bounce particle: vel=%v", eFunc.Particle(0).Velocity)
 		}
 
@@ -328,7 +328,7 @@ func TestEmitter3DCollisionsAllKindsAndSafety(t *testing.T) {
 		})
 		eGrid.Burst(1)
 		eGrid.Step(300 * time.Millisecond)
-		if eGrid.Particle(0).Velocity.Y <= 0 {
+		if !(eGrid.Particle(0).Velocity.Y > 0) {
 			t.Fatalf("SDF grid collider failed to bounce particle: vel=%v", eGrid.Particle(0).Velocity)
 		}
 	})
@@ -359,7 +359,7 @@ func TestEmitter3DCollisionsAllKindsAndSafety(t *testing.T) {
 			e.Burst(1)
 			e.Step(300 * time.Millisecond)
 			p := e.Particle(0)
-			if p.Position.Y < -1e-4 || p.Velocity.Y <= 0 {
+			if !(p.Position.Y >= -1e-4) || !(p.Velocity.Y > 0) {
 				t.Fatalf("heightfield collider failed: pos=%v vel=%v", p.Position, p.Velocity)
 			}
 		}
@@ -395,7 +395,7 @@ func TestEmitter3DCollisionsAllKindsAndSafety(t *testing.T) {
 		if !p.Position.IsFinite() || !p.Velocity.IsFinite() {
 			t.Fatalf("non-finite particle after degenerate colliders: pos=%v vel=%v", p.Position, p.Velocity)
 		}
-		if p.Velocity.Y <= 0 {
+		if !(p.Velocity.Y > 0) {
 			t.Fatalf("raycast collider did not bounce particle: vel=%v", p.Velocity)
 		}
 	})
@@ -442,7 +442,7 @@ func TestEmitter3DRestingParticleCollisionContact(t *testing.T) {
 			if got := e.Children()[0].Count(); got != 2 {
 				t.Fatalf("atCollision child count over 2s = %d, want 2 (1 firing)", got)
 			}
-			if math.Abs(float64(e.Particle(0).Position.Y-tc.radius)) > 1e-3 {
+			if !(math.Abs(float64(e.Particle(0).Position.Y-tc.radius)) <= 1e-3) {
 				t.Fatalf("resting Y = %v, want %v", e.Particle(0).Position.Y, tc.radius)
 			}
 		})
@@ -494,7 +494,7 @@ func TestEmitter3DRestingParticleCollisionContact(t *testing.T) {
 		settledCount := childCount()
 		for range 60 {
 			e.Step(step)
-			if math.Abs(float64(e.Particle(0).Position.Y)) > 1e-3 {
+			if !(math.Abs(float64(e.Particle(0).Position.Y)) <= 1e-3) {
 				t.Fatalf("settled particle drifted to Y=%v, want 0", e.Particle(0).Position.Y)
 			}
 		}
@@ -533,7 +533,7 @@ func TestEmitter3DRestingParticleCollisionContact(t *testing.T) {
 		for range 15 {
 			e.Step(step)
 		}
-		if e.Particle(0).Position.Y < 0.2 {
+		if !(e.Particle(0).Position.Y >= 0.2) {
 			t.Fatalf("expected particle lifted off plane, y=%v", e.Particle(0).Position.Y)
 		}
 
@@ -545,7 +545,7 @@ func TestEmitter3DRestingParticleCollisionContact(t *testing.T) {
 		if got := e.Children()[0].Count(); got != 2 {
 			t.Fatalf("children after lift-off and re-land = %d, want 2", got)
 		}
-		if math.Abs(float64(e.Particle(0).Position.Y)) > 1e-3 {
+		if !(math.Abs(float64(e.Particle(0).Position.Y)) <= 1e-3) {
 			t.Fatalf("re-landed Y = %v, want 0", e.Particle(0).Position.Y)
 		}
 	})
@@ -852,7 +852,7 @@ func TestEmitter3DAttractorsAndTurbulence(t *testing.T) {
 		})
 		es.Burst(1)
 		es.Step(200 * time.Millisecond)
-		if es.Particle(0).Velocity.X <= 0 {
+		if !(es.Particle(0).Velocity.X > 0) {
 			t.Fatalf("sphere attractor did not pull toward +X: vel=%v", es.Particle(0).Velocity)
 		}
 
@@ -868,7 +868,7 @@ func TestEmitter3DAttractorsAndTurbulence(t *testing.T) {
 		})
 		eb.Burst(1)
 		eb.Step(200 * time.Millisecond)
-		if eb.Particle(0).Velocity.X <= 0 {
+		if !(eb.Particle(0).Velocity.X > 0) {
 			t.Fatalf("repelling box attractor did not push toward +X: vel=%v", eb.Particle(0).Velocity)
 		}
 
@@ -894,7 +894,7 @@ func TestEmitter3DAttractorsAndTurbulence(t *testing.T) {
 		})
 		ev.Burst(1)
 		ev.Step(200 * time.Millisecond)
-		if ev.Particle(0).Velocity.Z <= 0 {
+		if !(ev.Particle(0).Velocity.Z > 0) {
 			t.Fatalf("vector field attractor did not push toward +Z: vel=%v", ev.Particle(0).Velocity)
 		}
 	})
@@ -952,10 +952,10 @@ func TestEmitter3DVelocityOverLifeCurves(t *testing.T) {
 		e.Step(500 * time.Millisecond)
 		p := e.Particle(0)
 		r := float32(math.Hypot(float64(p.Position.X), float64(p.Position.Z)))
-		if math.Abs(float64(r-2.0)) > 1e-3 {
+		if !(math.Abs(float64(r-2.0)) <= 1e-3) {
 			t.Fatalf("orbit radius = %v, want 2.0 (pos=%v)", r, p.Position)
 		}
-		if math.Abs(float64(p.Position.Z+2.0)) > 1e-2 {
+		if !(math.Abs(float64(p.Position.Z+2.0)) <= 1e-2) {
 			t.Fatalf("orbit pos = %v, want ~(0, 0, -2)", p.Position)
 		}
 	})
@@ -973,11 +973,11 @@ func TestEmitter3DVelocityOverLifeCurves(t *testing.T) {
 		e.Burst(1)
 		e.Step(500 * time.Millisecond)
 		v := e.Particle(0).Velocity
-		if math.Abs(float64(v.X-2.0)) > 1e-3 {
+		if !(math.Abs(float64(v.X-2.0)) <= 1e-3) {
 			t.Fatalf("radial vx = %v, want 2.0", v.X)
 		}
 		// Y × (+X) = -Z, so tangential acceleration 6 * 0.5 = -3 along Z.
-		if math.Abs(float64(v.Z+3.0)) > 1e-3 {
+		if !(math.Abs(float64(v.Z+3.0)) <= 1e-3) {
 			t.Fatalf("tangential vz = %v, want -3.0", v.Z)
 		}
 	})
@@ -994,7 +994,7 @@ func TestEmitter3DVelocityOverLifeCurves(t *testing.T) {
 		})
 		e.Burst(1)
 		e.Step(100 * time.Millisecond) // 4 -> 3
-		if math.Abs(float64(e.Particle(0).Velocity.X-3.0)) > 1e-3 {
+		if !(math.Abs(float64(e.Particle(0).Velocity.X-3.0)) <= 1e-3) {
 			t.Fatalf("damped vx = %v, want 3.0", e.Particle(0).Velocity.X)
 		}
 		e.Step(500 * time.Millisecond) // 3 - 5 -> clamped to 0
@@ -1168,7 +1168,7 @@ func TestEmitter3DPointsAndMeshSurfaceShapes(t *testing.T) {
 			if p.Position.X != 1 && p.Position.X != -1 {
 				t.Fatalf("unexpected point spawn pos %v", p.Position)
 			}
-			if p.Position.X*p.Velocity.X <= 0 {
+			if !(p.Position.X*p.Velocity.X > 0) {
 				t.Fatalf("velocity %v does not follow point normal at %v", p.Velocity, p.Position)
 			}
 		}
@@ -1196,7 +1196,7 @@ func TestEmitter3DPointsAndMeshSurfaceShapes(t *testing.T) {
 		if surf.TriangleCount() != 2 {
 			t.Fatalf("TriangleCount = %d, want 2", surf.TriangleCount())
 		}
-		if math.Abs(surf.TotalArea()-5.0) > 1e-5 {
+		if !(math.Abs(surf.TotalArea()-5.0) <= 1e-5) {
 			t.Fatalf("TotalArea = %v, want 5.0", surf.TotalArea())
 		}
 
@@ -1216,13 +1216,13 @@ func TestEmitter3DPointsAndMeshSurfaceShapes(t *testing.T) {
 			if p.Position.X >= 10 {
 				bigCount++
 			}
-			if math.Abs(float64(p.Velocity.Y-1.0)) > 1e-4 {
+			if !(math.Abs(float64(p.Velocity.Y-1.0)) <= 1e-4) {
 				t.Fatalf("expected emission along +Y face normal, got vel=%v", p.Velocity)
 			}
 		}
 		// Expect ~90% on big triangle (4.5 / 5.0 = 0.90).
 		frac := float64(bigCount) / 4000.0
-		if frac < 0.87 || frac > 0.93 {
+		if !(frac >= 0.87) || !(frac <= 0.93) {
 			t.Fatalf("area-weighted fraction on 9x triangle = %.3f, want ~0.90", frac)
 		}
 
@@ -1335,7 +1335,7 @@ func TestEmitter3D10kSteadyStateZeroAllocs(t *testing.T) {
 		quadBuf = e.AppendFlipbookInstances(quadBuf[:0], math3d.Vec3Right(), math3d.Vec3Up())
 		meshBuf = e.AppendMeshInstances(meshBuf[:0])
 	})
-	if allocs > 0 {
+	if !(allocs <= 0) {
 		t.Fatalf("steady-state allocs = %v, want 0", allocs)
 	}
 }
@@ -1542,7 +1542,7 @@ func TestEmitter3DEdgeCasesAndHardening(t *testing.T) {
 			}
 		}
 		n := sdf.Normal(math3d.Vec3{})
-		if math.Abs(float64(n.X-invSqrt2)) > 1e-3 || math.Abs(float64(n.Y-invSqrt2)) > 1e-3 || math.Abs(float64(n.Z)) > 1e-3 {
+		if !(math.Abs(float64(n.X-invSqrt2)) <= 1e-3) || !(math.Abs(float64(n.Y-invSqrt2)) <= 1e-3) || !(math.Abs(float64(n.Z)) <= 1e-3) {
 			t.Fatalf("anisotropic SDF normal = %v, want (%v, %v, 0)", n, invSqrt2, invSqrt2)
 		}
 	})
@@ -1593,7 +1593,7 @@ func TestMeshSurface3DDelegationParityAndDeterminism(t *testing.T) {
 	if surf.TriangleCount() != direct.TriangleCount() {
 		t.Fatalf("TriangleCount = %d, want %d", surf.TriangleCount(), direct.TriangleCount())
 	}
-	if math.Abs(surf.TotalArea()-direct.TotalArea()) > 1e-9 {
+	if !(math.Abs(surf.TotalArea()-direct.TotalArea()) <= 1e-9) {
 		t.Fatalf("TotalArea = %v, want %v", surf.TotalArea(), direct.TotalArea())
 	}
 

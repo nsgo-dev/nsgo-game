@@ -364,10 +364,10 @@ emitters:
 			deaths++
 		case particles.EventCollision:
 			collisions++
-			if ev.Y < 9 || ev.Y > 11 {
+			if !(ev.Y >= 9) || !(ev.Y <= 11) {
 				t.Errorf("collision at y=%v, want the y=10 tile edge", ev.Y)
 			}
-			if math.Abs(float64(ev.VY)) < 99 {
+			if !(math.Abs(float64(ev.VY)) >= 99) {
 				t.Errorf("collision velocity = (%v, %v), want downward 100", ev.VX, ev.VY)
 			}
 		}

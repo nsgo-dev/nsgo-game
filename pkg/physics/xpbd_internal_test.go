@@ -12,7 +12,7 @@ func TestShapeMatchGainMatchesPow(t *testing.T) {
 		for iters := 0; iters <= 64; iters++ {
 			got := shapeMatchGain(stiff, iters)
 			want := 1 - math.Pow(1-stiff, 1/float64(max(1, iters)))
-			if math.Abs(got-want) > 1e-14 {
+			if !(math.Abs(got-want) <= 1e-14) {
 				t.Fatalf("shapeMatchGain(%v, %d) = %v, want %v", stiff, iters, got, want)
 			}
 		}

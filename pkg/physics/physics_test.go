@@ -29,7 +29,7 @@ func expectContact(t *testing.T, got physics.Contact, wantNX, wantNY, wantDepth 
 		t.Fatalf("depth = %v, want %v", got.Depth, wantDepth)
 	}
 	length := math.Hypot(float64(got.NormalX), float64(got.NormalY))
-	if math.Abs(length-1) > 1e-4 {
+	if !(math.Abs(length-1) <= 1e-4) {
 		t.Fatalf("normal (%v, %v) is not unit length (len=%v)", got.NormalX, got.NormalY, length)
 	}
 }
@@ -38,7 +38,7 @@ func expectSeparated(t *testing.T, a, b physics.Shape, c physics.Contact) {
 	t.Helper()
 	moved := a.Translated(c.NormalX*c.Depth, c.NormalY*c.Depth)
 	after := physics.TestShapes(moved, b)
-	if after.Hit && after.Depth > 1e-4 {
+	if after.Hit && !(after.Depth <= 1e-4) {
 		t.Fatalf("after separating by (%v, %v)*%v, shapes still overlap: %+v", c.NormalX, c.NormalY, c.Depth, after)
 	}
 }

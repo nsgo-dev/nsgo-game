@@ -256,7 +256,7 @@ func TestRigidWorldSteadyStateZeroAllocs(t *testing.T) {
 		allocs := testing.AllocsPerRun(5, func() {
 			w.Step(step)
 		})
-		if allocs > 0 {
+		if !(allocs <= 0) {
 			t.Fatalf("packed 2000-box pile allocated %.1f allocs/step, want 0", allocs)
 		}
 	})
@@ -281,7 +281,7 @@ func TestRigidWorldSteadyStateZeroAllocs(t *testing.T) {
 		allocs := testing.AllocsPerRun(10, func() {
 			w.Step(step)
 		})
-		if allocs > 0 {
+		if !(allocs <= 0) {
 			t.Fatalf("sleeping world allocated %.1f allocs/step, want 0", allocs)
 		}
 	})
@@ -297,7 +297,7 @@ func TestRigidWorldSteadyStateZeroAllocs(t *testing.T) {
 		allocs := testing.AllocsPerRun(10, func() {
 			w.Step(step)
 		})
-		if allocs > 0 {
+		if !(allocs <= 0) {
 			t.Fatalf("static world allocated %.1f allocs/step, want 0", allocs)
 		}
 	})

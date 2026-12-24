@@ -44,7 +44,7 @@ func TestRigidColumn20StandsTwentySeconds(t *testing.T) {
 
 				dx := math.Abs(float64(top.X - startX))
 				dy := math.Abs(float64(top.Y - startY))
-				if dx > 1 || dy > 1 {
+				if !(dx <= 1) || !(dy <= 1) {
 					t.Fatalf("20-box column top drifted by (%.4f, %.4f) px to (%v, %v), want within 1 px of (%v, %v)", dx, dy, top.X, top.Y, startX, startY)
 				}
 				if !disableSleep && !allSleeping(boxes) {
@@ -105,7 +105,7 @@ func TestRigidPyramid20BaseSleepsWithinFiveSeconds(t *testing.T) {
 			for i, b := range boxes {
 				dx := math.Abs(float64(b.X - startX[i]))
 				dy := math.Abs(float64(b.Y - startY[i]))
-				if dx > 5 || dy > 1 {
+				if !(dx <= 5) || !(dy <= 1) {
 					t.Fatalf("box %d drifted by (%.3f, %.3f) px to (%v, %v), started at (%v, %v)", i, dx, dy, b.X, b.Y, startX[i], startY[i])
 				}
 			}
@@ -142,20 +142,16 @@ func TestRigidHeavyOnLightMassRatios(t *testing.T) {
 					w.Step(step)
 					floorOverlap := float64(light.Y+size*0.5) - 400.0
 					pairOverlap := float64(heavy.Y+size*0.5) - float64(light.Y-size*0.5)
-					if floorOverlap > maxFloorOverlap {
-						maxFloorOverlap = floorOverlap
-					}
-					if pairOverlap > maxPairOverlap {
-						maxPairOverlap = pairOverlap
-					}
+					maxFloorOverlap = max(maxFloorOverlap, floorOverlap)
+					maxPairOverlap = max(maxPairOverlap, pairOverlap)
 				}
 				finalFloorOverlap := float64(light.Y+size*0.5) - 400.0
 				finalPairOverlap := float64(heavy.Y+size*0.5) - float64(light.Y-size*0.5)
-				if finalFloorOverlap >= 1.0 || finalPairOverlap >= 1.0 {
+				if !(finalFloorOverlap < 1.0) || !(finalPairOverlap < 1.0) {
 					t.Fatalf("overlap >= 1 px: floor=%.4f pair=%.4f (max floor=%.4f pair=%.4f)",
 						finalFloorOverlap, finalPairOverlap, maxFloorOverlap, maxPairOverlap)
 				}
-				if maxFloorOverlap >= 1.0 || maxPairOverlap >= 1.0 {
+				if !(maxFloorOverlap < 1.0) || !(maxPairOverlap < 1.0) {
 					t.Fatalf("transient overlap >= 1 px: max floor=%.4f pair=%.4f", maxFloorOverlap, maxPairOverlap)
 				}
 			})

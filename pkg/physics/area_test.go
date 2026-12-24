@@ -229,12 +229,12 @@ func TestAreaPointGravityFallAndOrbit(t *testing.T) {
 		fallWorld.Step(dt)
 	}
 	distAfter := float32(math.Hypot(float64(dropper.X), float64(dropper.Y)))
-	if distAfter >= 110 {
+	if !(distAfter < 110) {
 		t.Fatalf("expected body to fall toward center, dist=%v (started at 150)", distAfter)
 	}
 	// Motion should stay radial along the (120, 90) ray.
 	cross := dropper.X*90 - dropper.Y*120
-	if math.Abs(float64(cross)) > 1e-1 {
+	if !(math.Abs(float64(cross)) <= 1e-1) {
 		t.Fatalf("expected radial fall toward center, cross product=%v", cross)
 	}
 
@@ -268,12 +268,8 @@ func TestAreaPointGravityFallAndOrbit(t *testing.T) {
 	for range 800 {
 		orbitWorld.Step(dt)
 		r := math.Hypot(float64(sat.X), float64(sat.Y))
-		if r < minR {
-			minR = r
-		}
-		if r > maxR {
-			maxR = r
-		}
+		minR = min(minR, r)
+		maxR = max(maxR, r)
 		switch {
 		case sat.X >= 0 && sat.Y >= 0:
 			seenQ[0] = true
@@ -290,7 +286,7 @@ func TestAreaPointGravityFallAndOrbit(t *testing.T) {
 			t.Fatalf("orbiting body never visited quadrant %d (minR=%v maxR=%v)", q, minR, maxR)
 		}
 	}
-	if minR < 90 || maxR > 110 {
+	if !(minR >= 90) || !(maxR <= 110) {
 		t.Fatalf("orbit drifted out of stable band [90, 110]: minR=%v maxR=%v", minR, maxR)
 	}
 }
@@ -343,7 +339,7 @@ func TestAreaDampingOverrides(t *testing.T) {
 		w.Step(dt)
 	}
 
-	if inMud.VX >= free.VX*0.2 || inMud.AngularVel >= free.AngularVel*0.2 {
+	if !(inMud.VX < free.VX*0.2) || !(inMud.AngularVel < free.AngularVel*0.2) {
 		t.Fatalf("expected high damping area to strongly slow body: mud=(vx=%v av=%v) free=(vx=%v av=%v)", inMud.VX, inMud.AngularVel, free.VX, free.AngularVel)
 	}
 	if !near(inVacuum.VX, 100, 1e-3) || !near(inVacuum.AngularVel, 6, 1e-3) {
@@ -395,7 +391,7 @@ func TestAreaBuoyancyFloatingCrateAndSinking(t *testing.T) {
 		if !near(b.Y, wantY, 0.5) {
 			t.Fatalf("%s crate Y=%v, want ~%v (submerged frac %v)", name, b.Y, wantY, wantFrac)
 		}
-		if math.Abs(float64(b.VY)) > 1.0 {
+		if !(math.Abs(float64(b.VY)) <= 1.0) {
 			t.Fatalf("%s crate not settled: VY=%v", name, b.VY)
 		}
 	}
@@ -404,7 +400,7 @@ func TestAreaBuoyancyFloatingCrateAndSinking(t *testing.T) {
 	checkFloat("heavy(0.75)", heavy, 0.75)
 
 	// Spinning floating crate's angular velocity is damped by FluidAngularDrag.
-	if math.Abs(float64(half.AngularVel)) > 0.05 {
+	if !(math.Abs(float64(half.AngularVel)) <= 0.05) {
 		t.Fatalf("expected fluid angular drag to damp spin, got AngularVel=%v", half.AngularVel)
 	}
 
@@ -420,7 +416,7 @@ func TestAreaBuoyancyFloatingCrateAndSinking(t *testing.T) {
 	for range 120 {
 		w.Step(dt)
 	}
-	if half.X <= startX+60 {
+	if !(half.X > startX+60) {
 		t.Fatalf("expected fluid current to carry crate right: startX=%v endX=%v", startX, half.X)
 	}
 }
@@ -475,11 +471,11 @@ func TestCharacterBodyRespectsAreaGravity(t *testing.T) {
 	}
 
 	// Normal-gravity character falls significantly further down than low-gravity character.
-	if normalG.Body.Shape.Box.Y <= lowG.Body.Shape.Box.Y+20 {
+	if !(normalG.Body.Shape.Box.Y > lowG.Body.Shape.Box.Y+20) {
 		t.Fatalf("expected normalG (%v) to fall further than lowG (%v)", normalG.Body.Shape.Box.Y, lowG.Body.Shape.Box.Y)
 	}
 	// Anti-gravity character rises upward off the floor.
-	if antiG.Body.Shape.Box.Y >= 240 {
+	if !(antiG.Body.Shape.Box.Y < 240) {
 		t.Fatalf("expected antiG character to rise upward, Y=%v", antiG.Body.Shape.Box.Y)
 	}
 	// Weightless character stays put.

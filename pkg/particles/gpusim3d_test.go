@@ -617,7 +617,7 @@ func TestGPUEmitter3DSortsBackToFront(t *testing.T) {
 					}
 				}
 				for i := 1; i < len(want); i++ {
-					if prev, cur := depth(got[i-1]), depth(got[i]); cur > prev+1e-4 {
+					if prev, cur := depth(got[i-1]), depth(got[i]); !(cur <= prev+1e-4) {
 						t.Fatalf("frame %d: instance %d depth %v follows %v, want back to front", frame, i, cur, prev)
 					}
 				}

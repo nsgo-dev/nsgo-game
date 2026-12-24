@@ -161,18 +161,18 @@ func TestEmitter3DRingThickSpawnsWithinTheAnnulus(t *testing.T) {
 	mid := math.Sqrt((inner*inner + outer*outer) / 2)
 	innerHalf := 0
 	for i, p := range e.Particles() {
-		if math.Abs(float64(p.Position.Y)) > 1e-5 {
+		if !(math.Abs(float64(p.Position.Y)) <= 1e-5) {
 			t.Fatalf("particle %d off the ring plane: %v", i, p.Position)
 		}
 		r := math.Hypot(float64(p.Position.X), float64(p.Position.Z))
-		if r < inner-1e-4 || r > outer+1e-4 {
+		if !(r >= inner-1e-4) || !(r <= outer+1e-4) {
 			t.Fatalf("particle %d at radius %g, want within [%g, %g]", i, r, inner, outer)
 		}
 		if r < mid {
 			innerHalf++
 		}
 	}
-	if frac := float64(innerHalf) / 4000; frac < 0.45 || frac > 0.55 {
+	if frac := float64(innerHalf) / 4000; !(frac >= 0.45) || !(frac <= 0.55) {
 		t.Fatalf("%.3f of particles inside the area midpoint radius, want about 0.5", frac)
 	}
 
