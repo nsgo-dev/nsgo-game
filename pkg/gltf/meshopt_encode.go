@@ -1,12 +1,14 @@
 package gltf
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/internal/glb"
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf/internal/meshopt"
@@ -24,6 +26,8 @@ type MeshoptOptions struct {
 	TangentBits int
 	// RotationBits is the precision, 4 to 16, of LINEAR and STEP rotation keyframes stored with the QUATERNION filter as normalized shorts (default 12).
 	RotationBits int
+	// Lossless keeps every accessor's bytes: float accessors use the attribute codec without a filter, nothing adds KHR_mesh_quantization, and the bit counts are unused. A view takes OCTAHEDRAL (normalized-integer normals and tangents), QUATERNION (normalized-short rotation keyframes), COLOR (normalized-integer COLOR_n under KHR) or the TRIANGLES codec only when its stream decodes back to the same bytes; otherwise it gets the attribute codec or INDICES.
+	Lossless bool
 }
 
 func (o MeshoptOptions) withDefaults() (MeshoptOptions, error) {
@@ -56,13 +60,14 @@ const (
 	roleRotation
 	roleTriangles
 	roleIndices
+	roleColor
 )
 
 const extMeshQuantization = "KHR_mesh_quantization"
 
 // CompressGLB returns a binary glTF 2.0 (.glb) document data with its accessor bufferViews compressed by meshopt, as gltfpack does: triangle lists with the TRIANGLES codec and other index lists with INDICES, POSITION with the EXPONENTIAL filter, NORMAL and TANGENT with OCTAHEDRAL as normalized integers (adding KHR_mesh_quantization), LINEAR and STEP rotation keyframes with QUATERNION, and every other bufferView whose elements are a multiple of 4 bytes with the lossless attribute codec.
 //
-// The decoded bufferViews move to a fallback buffer without data, so the extension is required. data must keep all its binary data in the GLB's BIN chunk and must not already use meshopt. BufferViews that images, sparse accessors or extensions read, and those holding non-finite values for a lossy filter, are kept uncompressed. POSITION accessors get the bounds of their decoded values, and the min and max of re-encoded normals, tangents and rotations are dropped. The output is deterministic, and data is returned unchanged when nothing can be compressed.
+// The decoded bufferViews move to a fallback buffer without data, so the extension is required. data must keep all its binary data in the GLB's BIN chunk and must not already use meshopt. BufferViews that images, sparse accessors or extensions read, and those holding non-finite values for a lossy filter, are kept uncompressed. POSITION accessors get the bounds of their decoded values, and the min and max of re-encoded normals, tangents, rotations and colors are dropped. Normalized-integer COLOR_n accessors use the COLOR filter under KHR. With [MeshoptOptions.Lossless], every accessor and its JSON stay exact instead. The output is deterministic, and data is returned unchanged when nothing can be compressed.
 func CompressGLB(data []byte, opts MeshoptOptions) ([]byte, error) {
 	opts, err := opts.withDefaults()
 	if err != nil {
@@ -144,6 +149,10 @@ func CompressGLB(data []byte, opts MeshoptOptions) ([]byte, error) {
 				case "TANGENT":
 					assign(acc, roleTangent)
 				default:
+					if strings.HasPrefix(name, "COLOR_") {
+						assign(acc, roleColor)
+						break
+					}
 					assign(acc, roleOther)
 				}
 			}
@@ -230,13 +239,19 @@ func CompressGLB(data []byte, opts MeshoptOptions) ([]byte, error) {
 		if plan == nil {
 			continue
 		}
-		switch plan.mode {
-		case "TRIANGLES":
-			plan.encoded, err = meshopt.EncodeIndexBuffer(plan.data, plan.count, plan.stride)
-		case "INDICES":
-			plan.encoded, err = meshopt.EncodeIndexSequence(plan.data, plan.count, plan.stride)
-		default:
-			plan.encoded, err = meshopt.EncodeVertexBuffer(plan.data, plan.count, plan.stride, version)
+		err = plan.encode(version)
+		if err == nil && opts.Lossless && (plan.filter != "" || plan.mode == "TRIANGLES") {
+			decoded := make([]byte, len(raw))
+			view := meshoptView{ext: ext, source: plan.encoded, stride: plan.stride, count: plan.count, mode: plan.mode, filter: plan.filter}
+			if view.decode(decoded) != nil || !bytes.Equal(decoded, raw) {
+				// The filter or the triangle rotation changed the bytes: keep them with the lossless codec of the same layout.
+				mode := "ATTRIBUTES"
+				if plan.mode == "TRIANGLES" {
+					mode = "INDICES"
+				}
+				plan = &meshoptPlan{mode: mode, data: raw, stride: plan.stride, count: plan.count}
+				err = plan.encode(version)
+			}
 		}
 		if errors.Is(err, meshopt.ErrLayout) && plan.mode == "INDICES" {
 			continue
@@ -415,6 +430,20 @@ type meshoptPlan struct {
 	accessors     map[int]map[string]any
 }
 
+// encode sets p.encoded to p.data encoded in p.mode, with version of the attribute codec.
+func (p *meshoptPlan) encode(version int) error {
+	var err error
+	switch p.mode {
+	case "TRIANGLES":
+		p.encoded, err = meshopt.EncodeIndexBuffer(p.data, p.count, p.stride)
+	case "INDICES":
+		p.encoded, err = meshopt.EncodeIndexSequence(p.data, p.count, p.stride)
+	default:
+		p.encoded, err = meshopt.EncodeVertexBuffer(p.data, p.count, p.stride, version)
+	}
+	return err
+}
+
 func componentSize(componentType int) int {
 	switch componentType {
 	case 5120, 5121:
@@ -461,9 +490,12 @@ func elementSize(a rawAccessor) int {
 func planMeshoptView(v rawBufferView, raw []byte, accessors []rawAccessor, accs []int, roles []int, opts MeshoptOptions) (*meshoptPlan, error) {
 	if len(accs) == 1 {
 		a := accessors[accs[0]]
+		if p := planNormalizedView(v, raw, accs[0], a, roles[accs[0]], opts); p != nil {
+			return p, nil
+		}
 		es := elementSize(a)
 		tight := es > 0 && a.ByteOffset == 0 && a.Sparse == nil && a.Count*es == len(raw) && (v.ByteStride == 0 || v.ByteStride == es)
-		if tight {
+		if tight && !opts.Lossless {
 			if p := planFilteredView(raw, accs[0], a, roles[accs[0]], opts); p != nil {
 				return p, nil
 			}
@@ -563,4 +595,64 @@ func planFilteredView(raw []byte, acc int, a rawAccessor, role int, opts Meshopt
 			accessors: map[int]map[string]any{acc: {"componentType": 5122, "normalized": true, "min": nil, "max": nil}}}
 	}
 	return nil
+}
+
+// planNormalizedView returns the filtered plan for a normalized-integer VEC3 or VEC4 accessor that fills its bufferView alone in elements of 4 components: COLOR for COLOR_n under KHR, and in lossless mode also OCTAHEDRAL for normals and tangents and QUATERNION for rotation keyframes in shorts. Each filter runs at the full precision of the component. A lossy COLOR plan drops the accessor's min and max, which the filter's rounding may cross; CompressGLB checks lossless plans against the source bytes after encoding. It returns nil for any other accessor.
+func planNormalizedView(v rawBufferView, raw []byte, acc int, a rawAccessor, role int, opts MeshoptOptions) *meshoptPlan {
+	cs := componentSize(a.ComponentType)
+	columns, rows := typeComponents(a.Type)
+	if !a.Normalized || (cs != 1 && cs != 2) || columns != 1 || (rows != 3 && rows != 4) || a.ByteOffset != 0 || a.Sparse != nil {
+		return nil
+	}
+	// A VEC3 needs a byteStride that pads it to 4 components, which the filters read as a fourth value.
+	stride := 4 * cs
+	if v.ByteStride != stride && (v.ByteStride != 0 || rows != 4) || len(raw) != a.Count*stride {
+		return nil
+	}
+	signed := a.ComponentType == 5120 || a.ComponentType == 5122
+	bits := 8 * cs
+	scale := float32(int32(1)<<bits - 1)
+	if signed {
+		scale = float32(int32(1)<<(bits-1) - 1)
+	}
+	n := a.Count
+	values := make([]float32, 4*n)
+	for i := range values {
+		var c int32
+		switch {
+		case cs == 1 && signed:
+			c = int32(int8(raw[i]))
+		case cs == 1:
+			c = int32(raw[i])
+		case signed:
+			c = int32(int16(binary.LittleEndian.Uint16(raw[2*i:])))
+		default:
+			c = int32(binary.LittleEndian.Uint16(raw[2*i:]))
+		}
+		values[i] = float32(c) / scale
+	}
+	data := make([]byte, len(raw))
+	var filter string
+	var err error
+	switch {
+	case role == roleColor && !signed && opts.KHR:
+		filter, err = "COLOR", meshopt.EncodeFilterColor(data, n, stride, bits, values)
+	case !opts.Lossless || !signed:
+		return nil
+	case (role == roleNormal && rows == 3) || (role == roleTangent && rows == 4):
+		filter, err = "OCTAHEDRAL", meshopt.EncodeFilterOct(data, n, stride, bits, values)
+	case role == roleRotation && rows == 4 && stride == 8:
+		filter, err = "QUATERNION", meshopt.EncodeFilterQuat(data, n, stride, bits, values)
+	default:
+		return nil
+	}
+	if err != nil {
+		return nil
+	}
+	// viewStride rewrites byteStride with its own value, so a QUATERNION view keeps it.
+	p := &meshoptPlan{mode: "ATTRIBUTES", filter: filter, data: data, stride: stride, count: n, viewStride: v.ByteStride}
+	if !opts.Lossless {
+		p.accessors = map[int]map[string]any{acc: {"min": nil, "max": nil}}
+	}
+	return p
 }
