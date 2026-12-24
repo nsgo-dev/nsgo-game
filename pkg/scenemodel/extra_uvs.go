@@ -118,11 +118,10 @@ func (e *glbExporter) exportExtraUVs(m *render3d.Mesh, attrs map[string]int) {
 			binary.LittleEndian.PutUint32(buf[i*8+0:], math.Float32bits(cleanFloat32(uv.X)))
 			binary.LittleEndian.PutUint32(buf[i*8+4:], math.Float32bits(cleanFloat32(uv.Y)))
 		}
-		attrs[fmt.Sprintf("TEXCOORD_%d", k+2)] = e.addAccessor(exportGLTFAccessor{
-			BufferView:    e.addBufferView(buf, 34962),
+		attrs[fmt.Sprintf("TEXCOORD_%d", k+2)] = e.addGeometryAccessor(exportGLTFAccessor{
 			ComponentType: int(gltf.ComponentFloat),
 			Count:         n,
 			Type:          string(gltf.AccessorVec2),
-		})
+		}, buf, 34962, 0)
 	}
 }

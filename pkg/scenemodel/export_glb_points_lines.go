@@ -294,15 +294,13 @@ func (e *glbExporter) exportExtraGeometry(mode gltf.PrimitiveMode, positions []m
 		binary.LittleEndian.PutUint32(posBuf[i*12+4:], math.Float32bits(y))
 		binary.LittleEndian.PutUint32(posBuf[i*12+8:], math.Float32bits(z))
 	}
-	posBV := e.addBufferView(posBuf, 34962) // ARRAY_BUFFER
-	posAcc := e.addAccessor(exportGLTFAccessor{
-		BufferView:    posBV,
+	posAcc := e.addGeometryAccessor(exportGLTFAccessor{
 		ComponentType: int(gltf.ComponentFloat),
 		Count:         n,
 		Type:          string(gltf.AccessorVec3),
 		Min:           []float32{minP[0], minP[1], minP[2]},
 		Max:           []float32{maxP[0], maxP[1], maxP[2]},
-	})
+	}, posBuf, 34962, 0) // ARRAY_BUFFER
 
 	attrs := map[string]int{"POSITION": posAcc}
 
@@ -314,13 +312,11 @@ func (e *glbExporter) exportExtraGeometry(mode gltf.PrimitiveMode, positions []m
 			binary.LittleEndian.PutUint32(colBuf[i*16+8:], math.Float32bits(cleanFloat32(c[2])))
 			binary.LittleEndian.PutUint32(colBuf[i*16+12:], math.Float32bits(cleanFloat32(c[3])))
 		}
-		colBV := e.addBufferView(colBuf, 34962)
-		attrs["COLOR_0"] = e.addAccessor(exportGLTFAccessor{
-			BufferView:    colBV,
+		attrs["COLOR_0"] = e.addGeometryAccessor(exportGLTFAccessor{
 			ComponentType: int(gltf.ComponentFloat),
 			Count:         n,
 			Type:          string(gltf.AccessorVec4),
-		})
+		}, colBuf, 34962, 0)
 	}
 
 	if len(custom) > 0 {
@@ -344,13 +340,11 @@ func (e *glbExporter) exportExtraGeometry(mode gltf.PrimitiveMode, positions []m
 				binary.LittleEndian.PutUint32(idxBuf[i*4:], idx)
 			}
 		}
-		idxBV := e.addBufferView(idxBuf, 34963) // ELEMENT_ARRAY_BUFFER
-		idxAcc := e.addAccessor(exportGLTFAccessor{
-			BufferView:    idxBV,
+		idxAcc := e.addGeometryAccessor(exportGLTFAccessor{
 			ComponentType: idxCompType,
 			Count:         len(indices),
 			Type:          string(gltf.AccessorScalar),
-		})
+		}, idxBuf, 34963, 0) // ELEMENT_ARRAY_BUFFER
 		idxAccPtr = &idxAcc
 	}
 
