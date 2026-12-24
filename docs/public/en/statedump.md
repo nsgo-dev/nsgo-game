@@ -49,7 +49,7 @@ To run N steps with no input, pass a recording without events: `&replay.Recordin
 ## What a dump holds
 
 - `version`, `seed`, `rate` and `steps`: the schema version (1) and how the run was made.
-- `scene`: the `scene.Manager` stack's `depth`, the `current` scene's name when `SceneName` is set, and `transitioning` with its eased `progress` while a `Switch` transition runs; a curve that overshoots, such as an ease-out-back, takes `progress` past 1 for part of the transition. It is left out without a manager.
+- `scene`: the `scene.Manager` stack's `depth`, the `current` scene's name when `SceneName` is set, and `transitioning` with its eased `progress` while a `Switch` transition runs; `progress` stays in [0, 1] because the manager clamps a curve that overshoots, such as an ease-out-back. It is left out without a manager.
 - `values`: game-wide state outside the entity world, such as score, level or an RNG position, each encoded with `encoding/json` and keyed by name, in ascending byte order of the names.
 - `entities`: every live entity in ascending slot index, with its `generation`, its hierarchy `parent` and its components in ascending codec name. Only components registered with [`entities.RegisterCodec`](entities.md) appear, as in a world snapshot.
 

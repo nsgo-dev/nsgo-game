@@ -484,7 +484,7 @@ func TestValuesInByteOrder(t *testing.T) {
 	}
 }
 
-// TestCaptureDuringOvershootingTransition captures a Switch whose ease-out-back curve takes the progress past 1 halfway through.
+// TestCaptureDuringOvershootingTransition captures a Switch whose ease-out-back curve passes 1 at 600ms: scene.Manager clamps the eased progress to [0, 1], so the dump records 1 while the transition still runs.
 func TestCaptureDuringOvershootingTransition(t *testing.T) {
 	var mgr *scene.Manager
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -499,8 +499,8 @@ func TestCaptureDuringOvershootingTransition(t *testing.T) {
 	})
 	app.Settle()
 	app.Advance(600 * time.Millisecond)
-	if !mgr.Transitioning() || !(mgr.TransitionProgress() > 1) {
-		t.Fatalf("transitioning=%v progress=%v, want an overshoot past 1", mgr.Transitioning(), mgr.TransitionProgress())
+	if !mgr.Transitioning() || mgr.TransitionProgress() != 1 {
+		t.Fatalf("transitioning=%v progress=%v, want a running transition clamped to 1", mgr.Transitioning(), mgr.TransitionProgress())
 	}
 	d, err := statedump.Capture(statedump.Source{Scenes: mgr})
 	if err != nil {
@@ -513,8 +513,15 @@ func TestCaptureDuringOvershootingTransition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := statedump.Parse(data); err != nil {
-		t.Fatalf("Parse refused an overshooting progress: %v\n%s", err, data)
+	if !strings.Contains(string(data), "  transitioning: true\n  progress: 1\n") {
+		t.Fatalf("clamped progress not written:\n%s", data)
+	}
+	got, err := statedump.Parse(data)
+	if err != nil {
+		t.Fatalf("Parse refused a clamped progress: %v\n%s", err, data)
+	}
+	if !got.Scene.Transitioning || got.Scene.Progress != 1 {
+		t.Fatalf("parsed scene = %+v, want transitioning at progress 1", *got.Scene)
 	}
 }
 
