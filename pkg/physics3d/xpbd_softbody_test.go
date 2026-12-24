@@ -156,10 +156,10 @@ func TestSoftWorldTwoWayTrampolineRebound(t *testing.T) {
 		if sphere.Pos.Y < clothY+sphereR {
 			hitBottom = true
 		}
-		if hitBottom && sphere.Vel.Y > maxVelUp {
+		if hitBottom && (math.IsNaN(float64(sphere.Vel.Y)) || sphere.Vel.Y > maxVelUp) {
 			maxVelUp = sphere.Vel.Y
 		}
-		if hitBottom && sphere.Vel.Y > 0 && sphere.Pos.Y > reboundedY {
+		if hitBottom && sphere.Vel.Y > 0 && (math.IsNaN(float64(sphere.Pos.Y)) || sphere.Pos.Y > reboundedY) {
 			reboundedY = sphere.Pos.Y
 		}
 		if !(sphere.Pos.Y <= dropY+0.25) {

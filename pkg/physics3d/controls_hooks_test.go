@@ -708,7 +708,7 @@ func TestPreSolveDisableAndOverrides(t *testing.T) {
 			if ball.Pos.Y < 0.6 {
 				hitBottom = true
 			}
-			if hitBottom && ball.Pos.Y > maxAfter {
+			if hitBottom && (math.IsNaN(float64(ball.Pos.Y)) || ball.Pos.Y > maxAfter) {
 				maxAfter = ball.Pos.Y
 			}
 		}

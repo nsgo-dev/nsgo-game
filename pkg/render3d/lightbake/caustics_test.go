@@ -385,7 +385,7 @@ func TestCausticsGlassSphereFocalDistanceAndFlux(t *testing.T) {
 			}
 			luma /= float32(len(img.Pix))
 			t.Logf("floor dist d=%.2f (efl=%.2f, s_i=%.3f): center caustic luma=%.4f", d, efl, paraxialSi, luma)
-			if luma > bestLuma {
+			if math.IsNaN(float64(luma)) || luma > bestLuma {
 				bestLuma = luma
 				bestD = d
 			}

@@ -144,7 +144,7 @@ func TestRagdollActiveTracksAnimationAndRecoversFromHit(t *testing.T) {
 		rd.SyncFromPose(animPos, animRot)
 		w.Step(dt)
 		_, rPose := rd.WritePose()
-		if d := rPose[3].AngleTo(animRot[3]); d > peakDeflection {
+		if d := rPose[3].AngleTo(animRot[3]); math.IsNaN(float64(d)) || d > peakDeflection {
 			peakDeflection = d
 		}
 	}

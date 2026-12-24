@@ -783,7 +783,7 @@ func TestEarlyReflectionFadeOutStaleRingAndNaNRecovery(t *testing.T) {
 		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
 			t.Fatalf("LP filter latched non-finite sample at cleanDst[%d] = %v", i, s)
 		}
-		if a := float32(math.Abs(float64(s))); a > peak {
+		if a := float32(math.Abs(float64(s))); math.IsNaN(float64(a)) || a > peak {
 			peak = a
 		}
 	}

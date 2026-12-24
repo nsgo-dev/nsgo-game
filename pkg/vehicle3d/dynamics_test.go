@@ -643,7 +643,7 @@ func TestSurfaceFrictionMetadataAndSlipTelemetry(t *testing.T) {
 		car.Step(w, dt)
 		w.Step(dt)
 		for _, wh := range car.Wheels {
-			if a := float32(math.Abs(float64(wh.SlipAngle))); a > maxSlipAngle {
+			if a := float32(math.Abs(float64(wh.SlipAngle))); math.IsNaN(float64(a)) || a > maxSlipAngle {
 				maxSlipAngle = a
 			}
 			maxSkid = max(maxSkid, wh.SkidIntensity)

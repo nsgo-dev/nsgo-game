@@ -362,7 +362,7 @@ func TestRigidWorldTileLayersConveyorAndMaterials(t *testing.T) {
 		if bouncyBall.Y > 118 {
 			hitBottom = true
 		}
-		if hitBottom && bouncyBall.Y < minYAfterBounce {
+		if hitBottom && (math.IsNaN(float64(bouncyBall.Y)) || bouncyBall.Y < minYAfterBounce) {
 			minYAfterBounce = bouncyBall.Y
 		}
 	}

@@ -54,7 +54,7 @@ func TestSoftWorld3DRopeAttachedToCrateSwingsWithoutStretch(t *testing.T) {
 
 		minX = min(minX, crate.Pos.X)
 		minY = min(minY, crate.Pos.Y)
-		if ang := crate.Rot.AngleTo(physics3d.QuatIdentity()); ang > maxRotAngle {
+		if ang := crate.Rot.AngleTo(physics3d.QuatIdentity()); math.IsNaN(float64(ang)) || ang > maxRotAngle {
 			maxRotAngle = ang
 		}
 

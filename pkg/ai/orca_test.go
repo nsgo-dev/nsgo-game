@@ -62,7 +62,7 @@ func TestORCAHeadOnPassWithoutOverlap(t *testing.T) {
 			t.Fatalf("step %d: head-on agents overlapped: dist=%.4f < %.4f (pos=%v, %v)",
 				step, d, agents[0].Radius+agents[1].Radius, agents[0].Pos, agents[1].Pos)
 		}
-		if a := math.Abs(float64(agents[0].Pos.Y)); a > maxLat {
+		if a := math.Abs(float64(agents[0].Pos.Y)); math.IsNaN(a) || a > maxLat {
 			maxLat = a
 		}
 		if agents[0].Pos.Dist(goals[0]) < 0.05 && agents[1].Pos.Dist(goals[1]) < 0.05 {

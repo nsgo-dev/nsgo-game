@@ -310,7 +310,7 @@ layers:
 	var maxDiff float64
 	for y := range height {
 		for x := range width {
-			if d := math.Abs(clearcoatLuma(mapped.RGBAAt(x, y)) - clearcoatLuma(plain.RGBAAt(x, y))); d > maxDiff {
+			if d := math.Abs(clearcoatLuma(mapped.RGBAAt(x, y)) - clearcoatLuma(plain.RGBAAt(x, y))); math.IsNaN(d) || d > maxDiff {
 				maxDiff = d
 			}
 		}
@@ -381,12 +381,12 @@ layers:
 	var maxLeft, maxRight float64
 	for y := 20; y < height-25; y++ {
 		for x := 30; x < width/2-6; x++ {
-			if l := clearcoatLuma(img.RGBAAt(x, y)); l > maxLeft {
+			if l := clearcoatLuma(img.RGBAAt(x, y)); math.IsNaN(l) || l > maxLeft {
 				maxLeft = l
 			}
 		}
 		for x := width/2 + 6; x < width-30; x++ {
-			if l := clearcoatLuma(img.RGBAAt(x, y)); l > maxRight {
+			if l := clearcoatLuma(img.RGBAAt(x, y)); math.IsNaN(l) || l > maxRight {
 				maxRight = l
 			}
 		}
@@ -746,14 +746,14 @@ func TestClearcoatGLTFModelGoldenMatchesRender3D(t *testing.T) {
 				if absDiff(a.R, b.R) <= 4 && absDiff(a.G, b.G) <= 4 && absDiff(a.B, b.B) <= 4 {
 					topLeftMatched++
 				}
-				if l := clearcoatLuma(a); l > gotPeakLeft {
+				if l := clearcoatLuma(a); math.IsNaN(l) || l > gotPeakLeft {
 					gotPeakLeft = l
 				}
 			} else {
-				if l := clearcoatLuma(a); l > gotPeakRight {
+				if l := clearcoatLuma(a); math.IsNaN(l) || l > gotPeakRight {
 					gotPeakRight = l
 				}
-				if l := clearcoatLuma(b); l > refPeakRight {
+				if l := clearcoatLuma(b); math.IsNaN(l) || l > refPeakRight {
 					refPeakRight = l
 				}
 			}
@@ -936,12 +936,12 @@ layers:
 			var maxLeft, maxRight float64
 			for y := 10; y < h-10; y++ {
 				for x := 10; x < w/2-4; x++ {
-					if l := clearcoatLuma(shot.RGBAAt(x, y)); l > maxLeft {
+					if l := clearcoatLuma(shot.RGBAAt(x, y)); math.IsNaN(l) || l > maxLeft {
 						maxLeft = l
 					}
 				}
 				for x := w/2 + 4; x < w-10; x++ {
-					if l := clearcoatLuma(shot.RGBAAt(x, y)); l > maxRight {
+					if l := clearcoatLuma(shot.RGBAAt(x, y)); math.IsNaN(l) || l > maxRight {
 						maxRight = l
 					}
 				}

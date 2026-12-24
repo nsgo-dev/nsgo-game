@@ -64,11 +64,11 @@ func TestAnimatedMorphCubePlayback(t *testing.T) {
 	for k, ts := range ch.Times {
 		w0 := ch.Values[k*2]
 		w1 := ch.Values[k*2+1]
-		if w0 > maxW0 {
+		if math.IsNaN(float64(w0)) || w0 > maxW0 {
 			maxW0 = w0
 			peak0T = ts
 		}
-		if w1 > maxW1 {
+		if math.IsNaN(float64(w1)) || w1 > maxW1 {
 			maxW1 = w1
 			peak1T = ts
 		}

@@ -275,7 +275,7 @@ func TestTextureTransformMultiKhronosSample(t *testing.T) {
 				if uvCase.wantTexCoord == 1 {
 					var maxDiff float32
 					for i := range prim.TexCoords0 {
-						if d := ref.ApplyUV(prim.TexCoords0[i]).Sub(wantUVs[i]).Len(); d > maxDiff {
+						if d := ref.ApplyUV(prim.TexCoords0[i]).Sub(wantUVs[i]).Len(); math.IsNaN(float64(d)) || d > maxDiff {
 							maxDiff = d
 						}
 					}

@@ -1233,12 +1233,12 @@ func TestExtendedMaterialKhronosClearcoatGolden(t *testing.T) {
 	var maxLeft, maxRight float64
 	for y := 10; y < height/2; y++ {
 		for x := width / 6; x < width/2-4; x++ {
-			if l := extMatLuma(img.RGBAAt(x, y)); l > maxLeft {
+			if l := extMatLuma(img.RGBAAt(x, y)); math.IsNaN(l) || l > maxLeft {
 				maxLeft = l
 			}
 		}
 		for x := width/2 + 4; x < 5*width/6; x++ {
-			if l := extMatLuma(img.RGBAAt(x, y)); l > maxRight {
+			if l := extMatLuma(img.RGBAAt(x, y)); math.IsNaN(l) || l > maxRight {
 				maxRight = l
 			}
 		}

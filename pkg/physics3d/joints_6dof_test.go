@@ -116,10 +116,10 @@ func TestSwingTwistAsymmetricConeAndTwistLimits(t *testing.T) {
 				rod.ApplyAngularImpulse(physics3d.Vec3{Y: spin * 0.05})
 				w.Step(dt)
 				tw := st.TwistAngle()
-				if spin > 0 && tw > extreme {
+				if spin > 0 && (math.IsNaN(float64(tw)) || tw > extreme) {
 					extreme = tw
 				}
-				if spin < 0 && tw < extreme {
+				if spin < 0 && (math.IsNaN(float64(tw)) || tw < extreme) {
 					extreme = tw
 				}
 				if !(tw >= minTw-0.08) || !(tw <= maxTw+0.08) {
@@ -263,7 +263,7 @@ func TestHingePositionDriveClosesDisplacedDoor(t *testing.T) {
 	var maxTorqueSeen float32
 	for range 240 {
 		w.Step(dt)
-		if trq := hinge.ReactionTorque().Len(); trq > maxTorqueSeen {
+		if trq := hinge.ReactionTorque().Len(); math.IsNaN(float64(trq)) || trq > maxTorqueSeen {
 			maxTorqueSeen = trq
 		}
 	}
