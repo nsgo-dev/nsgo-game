@@ -261,6 +261,7 @@ type LiquidDomain struct {
 
 	bucketStart []int32
 	bucketItems []int32
+	sdfPass     surfaceSDFPass
 
 	pZ           []int32
 	zBucketStart []int32
