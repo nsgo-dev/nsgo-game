@@ -49,7 +49,7 @@ type ExportOptions struct {
 	Flatten bool
 	// Report, when non-nil, is populated with counts of exported entities and a deterministic list of textures, material maps, and scene features that ExportGLB intentionally did not export.
 	Report *ExportReport
-	// Animations holds sampled clips, such as those cutscene.SampleGLTFAnimation returns, written as glTF animations with translation, rotation, scale and morph weights channels on the exported nodes, each keyed at its own Times or the clip's and interpolated as its Interpolation says (LINEAR by default), so a clip that moves skin joints plays on the exported skin. A weights channel animates the mesh of its node (for a split skinned node, the root node carrying the mesh); one whose node has no exported morph targets is left out and recorded as "animation_channel". Each clip's GLBAnimation.Skipped entries are copied into Report.Skipped. A channel's node is exported with its ancestors even when it draws nothing; a channel whose node is hidden or disabled (and not a skin joint) is left out and recorded as "animation_channel". A clip's CameraNode is written once per name as an extra root node carrying a glTF camera, and a channel with no Node resolves its NodeName against those camera nodes, then Built.Objects IDs, then exported node names. A clip's Pointers are written as KHR_animation_pointer channels, which gltf.Load reads back into gltf.Animation.Pointers; one whose node, material, camera or (with Lights) KHR_lights_punctual light index the GLB does not hold, or that targets anything else, is left out and recorded as "animation_channel". Animations cannot be combined with Flatten, because their channels hold local transforms.
+	// Animations holds sampled clips, such as those cutscene.SampleGLTFAnimation returns, written as glTF animations with translation, rotation, scale and morph weights channels on the exported nodes, each keyed at its own Times or the clip's and interpolated as its Interpolation says (LINEAR by default), so a clip that moves skin joints plays on the exported skin. A weights channel animates the mesh of its node (for a split skinned node, the root node carrying the mesh); one whose node has no exported morph targets is left out and recorded as "animation_channel". Each clip's GLBAnimation.Skipped entries are copied into Report.Skipped. A channel's node is exported with its ancestors even when it draws nothing; a channel whose node is hidden or disabled (and not a skin joint) is left out and recorded as "animation_channel". A clip's CameraNode is written once per name as an extra root node carrying a glTF camera, and a channel with no Node resolves its NodeName against those camera nodes, then Built.Objects IDs, then exported node names. A clip's Pointers are written as KHR_animation_pointer channels, which gltf.Load reads back into gltf.Animation.Pointers; one whose node, material, camera or (with Lights) KHR_lights_punctual light index the GLB does not hold, whose GLBPointerTarget names an object it does not write, or that targets anything else, is left out and recorded as "animation_channel". Animations cannot be combined with Flatten, because their channels hold local transforms.
 	Animations []GLBAnimation
 	// Cameras writes each visible, enabled scene camera (Built.Cameras) as a glTF camera on its node, exporting the node and its ancestors, instead of recording it as skipped.
 	Cameras bool
@@ -98,6 +98,11 @@ type ExportReport struct {
 	Cameras    int
 	Lights     int
 	Animations int
+	// NodeIndex, MaterialIndex, CameraIndex and LightIndex map each scene node, MaterialID, Built.Cameras camera and Built.Lights light ExportGLB writes to its index among the GLB's nodes, materials, cameras and KHR_lights_punctual lights, so a caller can address them, as GLBPointerTarget does, without matching names. A skinned node split in two (see ExportGLB) maps to the half holding its transform and children, not the root node carrying its mesh. ExportUSDZ leaves them nil.
+	NodeIndex     map[*scene3d.Node]int
+	MaterialIndex map[uint32]int
+	CameraIndex   map[*Camera]int
+	LightIndex    map[*Light]int
 	// Skipped lists textures, material maps, material properties, LODs, lightmaps, second UV sets without a first, animation channels, and out-of-scope scene objects (such as terrains, cameras unless ExportOptions.Cameras is set, and lights unless ExportOptions.Lights is set) that were not written into the GLB, in deterministic order.
 	Skipped []ExportSkipped
 }
@@ -553,6 +558,8 @@ type glbExporter struct {
 	animatedNodes     map[*scene3d.Node]bool
 	animatedNames     map[string]bool
 	nodeIndex         map[*scene3d.Node]int
+	cameraIndex       map[*Camera]int
+	lightIndex        map[*Light]int
 	pendingNodeSkins  []pendingNodeSkin
 	// meshNodeOf maps the index of a node that keeps a split skinned drawable's transform to the index of the root node carrying its mesh, so a weights channel on it animates that mesh.
 	meshNodeOf map[int]int
@@ -623,6 +630,8 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		animatedNames:       make(map[string]bool),
 		splitTransformNodes: make(map[string]int),
 		nodeIndex:           make(map[*scene3d.Node]int),
+		cameraIndex:         make(map[*Camera]int),
+		lightIndex:          make(map[*Light]int),
 		meshNodeOf:          make(map[int]int),
 		lodSiblings:         make(map[int][]int),
 		instanceCache:       make(map[*Instances]map[string]any),
@@ -727,6 +736,10 @@ func (e *glbExporter) build() error {
 	e.report.Cameras = len(e.cameras)
 	e.report.Lights = len(e.lights)
 	e.report.Animations = len(e.animations)
+	e.report.NodeIndex = e.nodeIndex
+	e.report.MaterialIndex = e.matCache
+	e.report.CameraIndex = e.cameraIndex
+	e.report.LightIndex = e.lightIndex
 	return nil
 }
 
@@ -1152,6 +1165,13 @@ func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.No
 			if ch.Node != nil && e.nodeIncluded(ch.Node) && !e.requiredNodes[ch.Node] && (ch.Path != GLBPathWeights || !e.drawsGLTFSkin(ch.Node)) {
 				e.requiredNodes[ch.Node] = true
 				required = append(required, ch.Node)
+			}
+		}
+		// A pointer naming a node keeps it as a channel on that node does.
+		for _, p := range e.opts.Animations[ai].Pointers {
+			if t := p.Target; t != nil && t.Node != nil && e.nodeIncluded(t.Node) && !e.requiredNodes[t.Node] && (t.Path != string(GLBPathWeights) || !e.drawsGLTFSkin(t.Node)) {
+				e.requiredNodes[t.Node] = true
+				required = append(required, t.Node)
 			}
 		}
 	}
@@ -1633,53 +1653,126 @@ func isWeightsPointer(pointer string) bool {
 	return strings.HasSuffix(pointer, "/weights")
 }
 
-// animationPointers validates anim's pointer tracks and returns those whose target the GLB holds: a node, material, camera or KHR_lights_punctual light index below the number written. Any other target is recorded as "animation_channel".
+// animationPointers validates anim's pointer tracks and returns those whose target the GLB holds: a node, material, camera or KHR_lights_punctual light index below the number written, or a GLBPointerTarget object it wrote, returned as a copy holding the resolved Pointer. Any other target is recorded as "animation_channel".
 func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPointerChannel, error) {
 	var out []*GLBPointerChannel
 	seen := make(map[string]bool, len(anim.Pointers))
 	for pi := range anim.Pointers {
 		p := &anim.Pointers[pi]
-		if err := validateExportPointer(p.Pointer); err != nil {
+		// pointer is empty for a Target the GLB does not hold, which target then names.
+		pointer, label, weightsPath, target := p.Pointer, p.Pointer, p.Pointer, ""
+		if p.Target != nil {
+			if p.Pointer != "" {
+				return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %d sets both Pointer and Target", ai, anim.Name, pi)
+			}
+			var err error
+			if pointer, target, err = e.resolvePointerTarget(p.Target); err != nil {
+				return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %d: %w", ai, anim.Name, pi, err)
+			}
+			label, weightsPath = cmp.Or(pointer, target+" "+p.Target.Path), "/"+p.Target.Path
+		} else if err := validateExportPointer(p.Pointer); err != nil {
 			return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %d: %w", ai, anim.Name, pi, err)
 		}
-		if seen[p.Pointer] {
-			return nil, fmt.Errorf("scenemodel: animation %d (%q) has duplicate pointer %q", ai, anim.Name, p.Pointer)
+		if pointer != "" {
+			if seen[pointer] {
+				return nil, fmt.Errorf("scenemodel: animation %d (%q) has duplicate pointer %q", ai, anim.Name, pointer)
+			}
+			seen[pointer] = true
 		}
-		seen[p.Pointer] = true
 		times := glbKeyTimes(anim, p.Times)
 		if err := validateGLBTrackKeys(p.Times, times, p.Interpolation); err != nil {
-			return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q %w", ai, anim.Name, p.Pointer, err)
+			return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q %w", ai, anim.Name, label, err)
 		}
 		perKey := glbValuesPerKey(p.Interpolation)
 		stride := 0
 		if keys := perKey * len(times); keys > 0 && len(p.Values)%keys == 0 {
 			stride = len(p.Values) / keys
 		}
-		if stride < 1 || stride > 4 && !isWeightsPointer(p.Pointer) {
+		if stride < 1 || stride > 4 && !isWeightsPointer(weightsPath) {
 			want := "one to four per time (any number for weights)"
 			if perKey > 1 {
 				want += ", each as an in-tangent, value and out-tangent with CUBICSPLINE"
 			}
-			return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q has %d values for %d times, want %s", ai, anim.Name, p.Pointer, len(p.Values), len(times), want)
+			return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q has %d values for %d times, want %s", ai, anim.Name, label, len(p.Values), len(times), want)
 		}
 		for k, v := range p.Values {
 			if !isFinite(v) {
-				return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q value %d is not finite", ai, anim.Name, p.Pointer, k)
+				return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q value %d is not finite", ai, anim.Name, label, k)
 			}
 		}
-		collection, rest, _ := strings.Cut(p.Pointer[1:], "/")
+		if pointer == "" {
+			e.addSkip("animation_channel", target, fmt.Sprintf("animation %q pointer %s targets an object the GLB does not hold", anim.Name, p.Target.Path))
+			continue
+		}
+		collection, rest, _ := strings.Cut(pointer[1:], "/")
 		if lights, ok := strings.CutPrefix(rest, extLightsPunctual+"/lights/"); ok && collection == "extensions" {
 			collection, rest = extLightsPunctual, lights
 		}
 		index, _, _ := strings.Cut(rest, "/")
 		count := map[string]int{"nodes": len(e.nodes), "materials": len(e.materials), "cameras": len(e.cameras), extLightsPunctual: len(e.lights)}[collection]
 		if i, err := strconv.Atoi(index); err != nil || i < 0 || i >= count || strconv.Itoa(i) != index {
-			e.addSkip("animation_channel", p.Pointer, fmt.Sprintf("animation %q pointer targets nothing in the exported GLB", anim.Name))
+			e.addSkip("animation_channel", pointer, fmt.Sprintf("animation %q pointer targets nothing in the exported GLB", anim.Name))
 			continue
+		}
+		if p.Target != nil {
+			resolved := *p
+			resolved.Pointer, resolved.Target = pointer, nil
+			p = &resolved
 		}
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// resolvePointerTarget returns the JSON pointer t names in the GLB being written, or "" when the GLB does not hold its object, and the object's name for ExportReport.Skipped.
+func (e *glbExporter) resolvePointerTarget(t *GLBPointerTarget) (pointer, name string, err error) {
+	set := 0
+	for _, isSet := range []bool{t.Node != nil, t.MaterialID != nil, t.Camera != nil, t.Light != nil} {
+		if isSet {
+			set++
+		}
+	}
+	if set != 1 {
+		return "", "", errors.New("target must name exactly one of Node, MaterialID, Camera and Light")
+	}
+	if t.Path == "" || strings.HasPrefix(t.Path, "/") {
+		return "", "", fmt.Errorf("target Path %q must name the property after the object's index, such as emissiveFactor", t.Path)
+	}
+	if err := validateExportPointer("/_/0/" + t.Path); err != nil {
+		return "", "", fmt.Errorf("target Path %q has an invalid ~ escape", t.Path)
+	}
+	var prefix string
+	idx, ok := -1, false
+	switch {
+	case t.Node != nil:
+		name, prefix = t.Node.Name, "/nodes/"
+		if idx, ok = e.nodeIndex[t.Node]; ok && t.Path == string(GLBPathWeights) {
+			if mi, split := e.meshNodeOf[idx]; split {
+				idx = mi
+			}
+		}
+	case t.MaterialID != nil:
+		name, prefix = fmt.Sprintf("material_%d", *t.MaterialID), "/materials/"
+		idx, ok = e.matCache[*t.MaterialID]
+	case t.Camera != nil:
+		name, prefix = pointerTargetName(t.Camera.Node, t.Camera.Object), "/cameras/"
+		idx, ok = e.cameraIndex[t.Camera]
+	default:
+		name, prefix = pointerTargetName(t.Light.Node, t.Light.Object), "/extensions/"+extLightsPunctual+"/lights/"
+		idx, ok = e.lightIndex[t.Light]
+	}
+	if !ok {
+		return "", name, nil
+	}
+	return prefix + strconv.Itoa(idx) + "/" + t.Path, name, nil
+}
+
+// pointerTargetName names a camera or light in ExportReport.Skipped by its node, else its object.
+func pointerTargetName(n *scene3d.Node, object string) string {
+	if n != nil && n.Name != "" {
+		return n.Name
+	}
+	return object
 }
 
 // validateExportPointer checks that pointer is a JSON pointer below the document root naming a property inside an item, with only the ~0 and ~1 escapes gltf.Load accepts.
@@ -2252,6 +2345,7 @@ func (e *glbExporter) attachCamera(gn *exportGLTFNode, n *scene3d.Node) error {
 	}
 	idx := len(e.cameras)
 	e.cameras = append(e.cameras, gc)
+	e.cameraIndex[cam] = idx
 	gn.Camera = &idx
 	return nil
 }
@@ -2278,6 +2372,7 @@ func (e *glbExporter) attachLight(gn *exportGLTFNode, n *scene3d.Node) error {
 	}
 	idx := len(e.lights)
 	e.lights = append(e.lights, gl)
+	e.lightIndex[l] = idx
 	gn.Extensions = withExtension(gn.Extensions, extLightsPunctual, exportGLTFNodeLight{Light: idx})
 	e.extUsed[extLightsPunctual] = true
 	return nil
