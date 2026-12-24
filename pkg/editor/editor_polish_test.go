@@ -193,7 +193,7 @@ func TestInspectorCheckboxVisibleLabelsAndSceneTreeNoClipping(t *testing.T) {
 	lockBounds := app.Find("id:scene-tree-lock-slime_01").Bounds()
 	railRight := railBounds.Origin.X + railBounds.Size.Width
 	lockRight := lockBounds.Origin.X + lockBounds.Size.Width
-	if lockRight > railRight {
+	if !(lockRight <= railRight) {
 		t.Fatalf("scene-tree-lock-slime_01 right edge %.1f overflows left rail right edge %.1f", lockRight, railRight)
 	}
 }
@@ -293,7 +293,7 @@ func TestFirstRunConnectStepWrapsInsideCard(t *testing.T) {
 	stepBounds := app.Find("id:first-run-connect-step-0").Bounds()
 	cardRight := cardBounds.Origin.X + cardBounds.Size.Width
 	stepRight := stepBounds.Origin.X + stepBounds.Size.Width
-	if stepRight > cardRight {
+	if !(stepRight <= cardRight) {
 		t.Fatalf("first-run-connect-step-0 right edge %.1f overflows card right edge %.1f", stepRight, cardRight)
 	}
 }

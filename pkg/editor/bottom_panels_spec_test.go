@@ -30,7 +30,7 @@ func assertSpecButtonControl(t *testing.T, app *nsgotest.App, testID string) {
 		t.Fatalf("%s has neither aria-label nor text", testID)
 	}
 	b := v.Bounds()
-	if b.Size.Width < 27.5 || b.Size.Height < 27.5 {
+	if !(b.Size.Width >= 27.5) || !(b.Size.Height >= 27.5) {
 		t.Fatalf("%s hit area = %.1f×%.1f, want >= 28×28", testID, b.Size.Width, b.Size.Height)
 	}
 }

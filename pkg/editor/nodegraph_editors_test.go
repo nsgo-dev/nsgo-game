@@ -119,12 +119,12 @@ func TestNodeGraphCanvasPanZoomSelectDragWireMinimapLayout(t *testing.T) {
 	if len(pos1) != 3 || pos1["a"] != pos2["a"] || pos1["b"] != pos2["b"] || pos1["c"] != pos2["c"] {
 		t.Fatalf("AutoLayoutGraph not deterministic: %v vs %v", pos1, pos2)
 	}
-	if pos1["b"].X <= pos1["a"].X {
+	if !(pos1["b"].X > pos1["a"].X) {
 		t.Fatalf("expected left-to-right b.X > a.X, got a=%v b=%v", pos1["a"], pos1["b"])
 	}
 	model.LayoutDir = editor.GraphLayoutTopDown
 	posTD := editor.AutoLayoutGraph(model)
-	if posTD["b"].Y <= posTD["a"].Y {
+	if !(posTD["b"].Y > posTD["a"].Y) {
 		t.Fatalf("expected top-down b.Y > a.Y, got a=%v b=%v", posTD["a"], posTD["b"])
 	}
 	model.LayoutDir = editor.GraphLayoutLeftToRight
@@ -132,7 +132,7 @@ func TestNodeGraphCanvasPanZoomSelectDragWireMinimapLayout(t *testing.T) {
 
 	canvas := editor.NewNodeGraphCanvas()
 	canvas.FitAll(model, 800, 400)
-	if canvas.Zoom < canvas.MinZoom || canvas.Zoom > canvas.MaxZoom {
+	if !(canvas.Zoom >= canvas.MinZoom) || !(canvas.Zoom <= canvas.MaxZoom) {
 		t.Fatalf("FitAll zoom out of bounds: %v", canvas.Zoom)
 	}
 
@@ -146,10 +146,10 @@ func TestNodeGraphCanvasPanZoomSelectDragWireMinimapLayout(t *testing.T) {
 	anchorWX, anchorWY := canvas.ScreenToWorld(cursorSX, cursorSY)
 	canvas.ZoomAt(1.5, cursorSX, cursorSY)
 	afterWX, afterWY := canvas.ScreenToWorld(cursorSX, cursorSY)
-	if diff := anchorWX - afterWX; diff < -1e-2 || diff > 1e-2 {
+	if diff := anchorWX - afterWX; !(diff >= -1e-2) || !(diff <= 1e-2) {
 		t.Fatalf("ZoomAt did not preserve cursor world X: %v vs %v", anchorWX, afterWX)
 	}
-	if diff := anchorWY - afterWY; diff < -1e-2 || diff > 1e-2 {
+	if diff := anchorWY - afterWY; !(diff >= -1e-2) || !(diff <= 1e-2) {
 		t.Fatalf("ZoomAt did not preserve cursor world Y: %v vs %v", anchorWY, afterWY)
 	}
 	canvas.ZoomAt(100, cursorSX, cursorSY)

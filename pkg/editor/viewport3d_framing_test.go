@@ -57,13 +57,13 @@ layers:
 			t.Fatalf("ViewMode = %v, want 3D", ed.ViewMode)
 		}
 		eye := ed.Camera3D.Eye()
-		if math.Abs(float64(eye[0])) > 0.05 || math.Abs(float64(eye[1]-7.5)) > 0.05 || math.Abs(float64(eye[2]-18.5)) > 0.05 {
+		if !(math.Abs(float64(eye[0])) <= 0.05) || !(math.Abs(float64(eye[1]-7.5)) <= 0.05) || !(math.Abs(float64(eye[2]-18.5)) <= 0.05) {
 			t.Fatalf("initial Camera3D eye = %v, want near [0, 7.5, 18.5]", eye)
 		}
-		if ed.Camera3D.Distance >= 60 {
+		if !(ed.Camera3D.Distance < 60) {
 			t.Fatalf("initial Camera3D distance = %v, want framed near the scene (< 60)", ed.Camera3D.Distance)
 		}
-		if ed.Camera3D.Near > 0.2 {
+		if !(ed.Camera3D.Near <= 0.2) {
 			t.Fatalf("initial Camera3D near = %v, want <= 0.2", ed.Camera3D.Near)
 		}
 		// Moving away and calling ResetView3D returns to the scene's hero view, not 240m away.
@@ -71,7 +71,7 @@ layers:
 		ed.Camera3D.Distance = 400
 		ed.ResetView3D()
 		resetEye := ed.Camera3D.Eye()
-		if math.Abs(float64(resetEye[1]-7.5)) > 0.05 || math.Abs(float64(resetEye[2]-18.5)) > 0.05 {
+		if !(math.Abs(float64(resetEye[1]-7.5)) <= 0.05) || !(math.Abs(float64(resetEye[2]-18.5)) <= 0.05) {
 			t.Fatalf("ResetView3D eye = %v, want near [0, 7.5, 18.5]", resetEye)
 		}
 	})
@@ -110,10 +110,10 @@ layers:
 		if err := ed.OpenProject(dir); err != nil {
 			t.Fatalf("OpenProject: %v", err)
 		}
-		if ed.Camera3D.Distance >= 20 {
+		if !(ed.Camera3D.Distance < 20) {
 			t.Fatalf("initial Camera3D distance = %v, want closely framed on 2m crate (< 20)", ed.Camera3D.Distance)
 		}
-		if math.Abs(float64(ed.Camera3D.Target[0]-4)) > 0.1 || math.Abs(float64(ed.Camera3D.Target[2]+2)) > 0.1 {
+		if !(math.Abs(float64(ed.Camera3D.Target[0]-4)) <= 0.1) || !(math.Abs(float64(ed.Camera3D.Target[2]+2)) <= 0.1) {
 			t.Fatalf("initial Camera3D target = %v, want near [4, 1, -2]", ed.Camera3D.Target)
 		}
 	})
@@ -134,10 +134,10 @@ func TestFrameSelection3DMeterScaleObject(t *testing.T) {
 	if !ed.FrameSelection() {
 		t.Fatal("FrameSelection returned false")
 	}
-	if ed.Camera3D.Distance >= 10 {
+	if !(ed.Camera3D.Distance < 10) {
 		t.Fatalf("FrameSelection distance for 1.6m hero = %v, want < 10 (not clamped to 60)", ed.Camera3D.Distance)
 	}
-	if ed.Camera3D.Near > 0.15 {
+	if !(ed.Camera3D.Near <= 0.15) {
 		t.Fatalf("FrameSelection near = %v, want <= 0.15 so close framing does not near-clip", ed.Camera3D.Near)
 	}
 }

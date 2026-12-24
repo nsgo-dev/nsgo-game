@@ -81,7 +81,7 @@ func TestEditorSmartObjectPlaceAddRemoveAndDragHandles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExtractSmartObject after drag: %v", err)
 	}
-	if math.Abs(dbg.Slots[0].LocalOffset[0]+40) > 1 || math.Abs(dbg.Slots[0].LocalOffset[1]-12) > 1 {
+	if !(math.Abs(dbg.Slots[0].LocalOffset[0]+40) <= 1) || !(math.Abs(dbg.Slots[0].LocalOffset[1]-12) <= 1) {
 		t.Fatalf("dragged slot offset = %v, want ~[-40, 12]", dbg.Slots[0].LocalOffset)
 	}
 
@@ -103,7 +103,7 @@ func TestEditorSmartObjectPlaceAddRemoveAndDragHandles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExtractSmartObject after facing drag: %v", err)
 	}
-	if math.Abs(dbg.Slots[0].LocalFacing) > 0.1 {
+	if !(math.Abs(dbg.Slots[0].LocalFacing) <= 0.1) {
 		t.Fatalf("dragged slot facing = %g, want ~0", dbg.Slots[0].LocalFacing)
 	}
 
@@ -112,7 +112,7 @@ func TestEditorSmartObjectPlaceAddRemoveAndDragHandles(t *testing.T) {
 		t.Fatal("Undo facing drag failed")
 	}
 	dbg, _, _ = sceneformat.ExtractSmartObject(obj, nil)
-	if math.Abs(dbg.Slots[0].LocalFacing-math.Pi/2) > 0.05 {
+	if !(math.Abs(dbg.Slots[0].LocalFacing-math.Pi/2) <= 0.05) {
 		t.Fatalf("facing after Undo = %g, want pi/2", dbg.Slots[0].LocalFacing)
 	}
 

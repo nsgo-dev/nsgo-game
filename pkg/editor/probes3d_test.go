@@ -160,7 +160,7 @@ func TestProbeBoundsHandlesUndoRedoAndCancel(t *testing.T) {
 	if !ok {
 		t.Fatal("HandlePosition3D(Handle3DProbeBoundsPosX) returned false")
 	}
-	if math.Abs(float64(posX[0]-3)) > 1e-4 || math.Abs(float64(posX[1]-2)) > 1e-4 {
+	if !(math.Abs(float64(posX[0]-3)) <= 1e-4) || !(math.Abs(float64(posX[1]-2)) <= 1e-4) {
 		t.Fatalf("+X face handle = %v, want [3 2 0]", posX)
 	}
 
@@ -188,12 +188,12 @@ func TestProbeBoundsHandlesUndoRedoAndCancel(t *testing.T) {
 	rpObj, _, _ := ed.FindObject("rp")
 	afterSize := rpObj.ReflectionProbe.EffectiveSize()
 	afterCenter := rpObj.ReflectionProbe.EffectiveCenter()
-	if afterSize[0] <= 6.1 {
+	if !(afterSize[0] > 6.1) {
 		t.Fatalf("after +X drag size.X = %v, want > 6.1", afterSize[0])
 	}
 	// Opposite (-X) face must stay anchored at -3.
 	negXFace := afterCenter[0] - afterSize[0]*0.5
-	if math.Abs(float64(negXFace-(-3))) > 0.05 {
+	if !(math.Abs(float64(negXFace-(-3))) <= 0.05) {
 		t.Fatalf("opposite -X face moved to %v, want -3", negXFace)
 	}
 
@@ -340,7 +340,7 @@ func TestBakeProbesRebakeFallbackLitMissingTargetAndStandaloneScene(t *testing.T
 		return s
 	}
 	sum1 := faceSum(built1.ReflectionProbes[0].Cubemap.Faces[0])
-	if sum1 <= 0.1 {
+	if !(sum1 > 0.1) {
 		t.Fatalf("first fallback-lit bake +X face sum = %v, want > 0.1", sum1)
 	}
 
@@ -353,7 +353,7 @@ func TestBakeProbesRebakeFallbackLitMissingTargetAndStandaloneScene(t *testing.T
 		t.Fatalf("Scene3D after rebake: %v", err)
 	}
 	sum2 := faceSum(built2.ReflectionProbes[0].Cubemap.Faces[0])
-	if sum2 <= 0.1 {
+	if !(sum2 > 0.1) {
 		t.Fatalf("rebaked fallback-lit +X face rendered black (sum=%v, first bake was %v)", sum2, sum1)
 	}
 

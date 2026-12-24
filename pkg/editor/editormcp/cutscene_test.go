@@ -206,7 +206,7 @@ func TestCutsceneWriteReviewAndScrub(t *testing.T) {
 	mustOK(t, hugeRes)
 	var hugeScrub editormcp.CutsceneScrubResult
 	structured(t, hugeRes, &hugeScrub)
-	if hugeScrub.TimeSeconds != hugeScrub.LengthSeconds || hugeScrub.TimeSeconds <= 0 {
+	if hugeScrub.TimeSeconds != hugeScrub.LengthSeconds || !(hugeScrub.TimeSeconds > 0) {
 		t.Fatalf("huge timeSeconds = %v, want clamped to Length %v", hugeScrub.TimeSeconds, hugeScrub.LengthSeconds)
 	}
 

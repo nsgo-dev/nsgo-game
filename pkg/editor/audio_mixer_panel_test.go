@@ -119,7 +119,7 @@ func TestAudioMixerPanelAddBusReverbSaveAndUndo(t *testing.T) {
 		t.Fatalf("saved bus = %+v, want cave with Reverb", bus)
 	}
 	rv := bus.Effects[0].Reverb
-	if math.Abs(rv.RoomSize-0.8) > 1e-6 || math.Abs(rv.Damping-0.3) > 1e-6 || math.Abs(rv.Wet-0.6) > 1e-6 {
+	if !(math.Abs(rv.RoomSize-0.8) <= 1e-6) || !(math.Abs(rv.Damping-0.3) <= 1e-6) || !(math.Abs(rv.Wet-0.6) <= 1e-6) {
 		t.Fatalf("saved reverb = %+v, want roomSize=0.8 damping=0.3 wet=0.6", rv)
 	}
 
@@ -151,7 +151,7 @@ func TestAudioMixerPanelAddBusReverbSaveAndUndo(t *testing.T) {
 		redoInUI(app, ed)
 	}
 	app.Settle()
-	if got := ed.AudioBuses(); len(got) != 1 || got[0].Name != "cave" || len(got[0].Effects) != 1 || got[0].Effects[0].Reverb == nil || math.Abs(got[0].Effects[0].Reverb.Wet-0.6) > 1e-6 {
+	if got := ed.AudioBuses(); len(got) != 1 || got[0].Name != "cave" || len(got[0].Effects) != 1 || got[0].Effects[0].Reverb == nil || !(math.Abs(got[0].Effects[0].Reverb.Wet-0.6) <= 1e-6) {
 		t.Fatalf("AudioBuses after Redo = %+v", got)
 	}
 }
@@ -530,7 +530,7 @@ func TestAudioMixerAuditionAppliesBusVolumeAndEffectsLikeRuntime(t *testing.T) {
 	if dryTailRMS != 0 {
 		t.Fatalf("expected silent dry tail, got RMS %v", dryTailRMS)
 	}
-	if wetTailRMS <= 1e-4 {
+	if !(wetTailRMS > 1e-4) {
 		t.Fatalf("reverb bus produced negligible tail RMS %v, want > 1e-4", wetTailRMS)
 	}
 
@@ -592,7 +592,7 @@ func TestAudioMixerAuditionAppliesBusVolumeAndEffectsLikeRuntime(t *testing.T) {
 	}
 	burstBefore := rmsSlice(wetSamples[sr/100 : sr/25])
 	burstAfter := rmsSlice(lpSamples[sr/100 : sr/25])
-	if burstAfter >= burstBefore*0.2 {
+	if !(burstAfter < burstBefore*0.2) {
 		t.Fatalf("LowPass did not attenuate 6 kHz burst: before=%v after=%v", burstBefore, burstAfter)
 	}
 

@@ -420,7 +420,7 @@ func TestNavRegionUIWorkflowOverlayToggleAndTestPathTool(t *testing.T) {
 	app.DragAt("id:editor-viewport", pt(vx, vy), pt(-40, 20))
 	obj, _, _ := ed.FindObject(id)
 	reg, ok, err := sceneformat.ExtractNavRegion2D(obj, nil)
-	if err != nil || !ok || math.Abs(reg.Points[1][0]-260) > 1.5 {
+	if err != nil || !ok || !(math.Abs(reg.Points[1][0]-260) <= 1.5) {
 		t.Fatalf("vertex 1 after UI drag = %+v (ok=%v err=%v), want X near 260", reg.Points, ok, err)
 	}
 	checkOneUndoStep(t, app, ed, before)
@@ -555,7 +555,7 @@ func TestNavRegionParallaxPlayModeNilAndNonFinite(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("ExtractNavRegion2D after parallax drag: ok=%v err=%v", ok, err)
 	}
-	if math.Abs(reg.Points[1][0]-140) > 0.5 || math.Abs(reg.Points[1][1]-20) > 0.5 {
+	if !(math.Abs(reg.Points[1][0]-140) <= 0.5) || !(math.Abs(reg.Points[1][1]-20) <= 0.5) {
 		t.Fatalf("parallax dragged vertex = %v, want (140, 20)", reg.Points[1])
 	}
 

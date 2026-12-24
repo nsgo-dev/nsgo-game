@@ -147,7 +147,7 @@ func TestParticleShapeWorldPointAppliesShapeThenEmitterTransform(t *testing.T) {
 	}
 	// (10, 0) scales to (20, 0), turns to (0, 20), shifts to (5, 20), and the emitter turns it to (-20, 5).
 	got := particleShapeWorldPoint(em, 10, 0)
-	if math.Abs(float64(got.X-80)) > 1e-4 || math.Abs(float64(got.Y-65)) > 1e-4 {
+	if !(math.Abs(float64(got.X-80)) <= 1e-4) || !(math.Abs(float64(got.Y-65)) <= 1e-4) {
 		t.Fatalf("particleShapeWorldPoint = %+v, want (80, 65)", got)
 	}
 }

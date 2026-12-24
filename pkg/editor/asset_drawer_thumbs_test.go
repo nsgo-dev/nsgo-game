@@ -454,7 +454,7 @@ func TestAssetDrawerKindTabsLivePreviewsAnd3DDrop(t *testing.T) {
 	app.Pan("id:asset-preview-box", core.Point{X: 20, Y: 5}, core.Point{X: 40, Y: 10})
 	app.Settle()
 	yawAfterPan, _ := ed.AssetPreviewOrbit()
-	if math.Abs(float64(yawAfterPan-(yaw1+0.6))) > 0.05 {
+	if !(math.Abs(float64(yawAfterPan-(yaw1+0.6))) <= 0.05) {
 		t.Fatalf("pan on asset-preview-box yaw = %v, want ~%v (accumulated across both pan deltas)", yawAfterPan, yaw1+0.6)
 	}
 	app.Press("id:asset-preview-orbit-reset")
@@ -600,7 +600,7 @@ func TestDropAssetAt3DAndLivePreviewEdgeCases(t *testing.T) {
 	}
 	ed.OrbitAssetPreview(float32(10*math.Pi+0.25), 0)
 	yaw, _ := ed.AssetPreviewOrbit()
-	if yaw < -float32(math.Pi)-1e-4 || yaw > float32(math.Pi)+1e-4 {
+	if !(yaw >= -float32(math.Pi)-1e-4) || !(yaw <= float32(math.Pi)+1e-4) {
 		t.Fatalf("OrbitAssetPreview did not wrap yaw into [-pi, pi]: got %v", yaw)
 	}
 	unsub()
@@ -645,7 +645,7 @@ func TestDropAssetAt3DAndLivePreviewEdgeCases(t *testing.T) {
 	if obj == nil || obj.Prefab != "pillar" || obj.Name != "PillarReg" {
 		t.Fatalf("registered prefab drop object = %+v", obj)
 	}
-	if math.Abs(float64(obj.PosZ-(-1.5))) > 0.25 {
+	if !(math.Abs(float64(obj.PosZ-(-1.5))) <= 0.25) {
 		t.Fatalf("registered prefab PosZ = %v, want near -1.5 (3D placement Z must not be dropped)", obj.PosZ)
 	}
 	// Undo & Redo registered prefab drop.

@@ -325,7 +325,7 @@ func TestPath2DDeCasteljauCurveInsertionGeometricInvarianceDeleteAndClosedToggle
 	if !ok || picked.Kind != editor.ShapeHandleBezierInsert || picked.Index != 0 {
 		t.Fatalf("PickShapeHandle2D on curve at t=%.2f = (%+v, %v), want BezierInsert seg 0", splitT, picked, ok)
 	}
-	if math.Abs(picked.Param-splitT) > 0.02 {
+	if !(math.Abs(picked.Param-splitT) <= 0.02) {
 		t.Fatalf("picked Param = %v, want ~%v", picked.Param, splitT)
 	}
 
@@ -351,7 +351,7 @@ func TestPath2DDeCasteljauCurveInsertionGeometricInvarianceDeleteAndClosedToggle
 			gx, gy = evalBezierPathLocal(afterPts, false, 1, (u-tSplit)/(1-tSplit))
 		}
 		errDist := math.Hypot(gx-beforeSamples[i][0], gy-beforeSamples[i][1])
-		if errDist > 1e-4 {
+		if !(errDist <= 1e-4) {
 			t.Fatalf("sample %d (u=%.3f) deviated by %g (> 1e-4): got=(%v,%v) want=(%v,%v)",
 				i, u, errDist, gx, gy, beforeSamples[i][0], beforeSamples[i][1])
 		}
@@ -403,7 +403,7 @@ func TestPath2DDeCasteljauCurveInsertionGeometricInvarianceDeleteAndClosedToggle
 	}
 	// Check closing segment midpoint invariance.
 	wantMidX, wantMidY := evalBezierPathLocal(origPts, true, 1, 0.5)
-	if math.Hypot(closedPts[2].X-wantMidX, closedPts[2].Y-wantMidY) > 1e-4 {
+	if !(math.Hypot(closedPts[2].X-wantMidX, closedPts[2].Y-wantMidY) <= 1e-4) {
 		t.Fatalf("closing split point = (%v,%v), want (%v,%v)", closedPts[2].X, closedPts[2].Y, wantMidX, wantMidY)
 	}
 	ed.Undo() // undo closing split
@@ -476,7 +476,7 @@ func TestPivot2DHandleDragStationaryCornersAcrossRotationNegativeScaleParentAndS
 	afterCorners := spriteWorldCorners(t, ed, "hero")
 	for i := range 4 {
 		dist := math.Hypot(float64(afterCorners[i].X-beforeCorners[i].X), float64(afterCorners[i].Y-beforeCorners[i].Y))
-		if dist > 1e-3 {
+		if !(dist <= 1e-3) {
 			t.Fatalf("corner %d moved by %g (> 1e-3): before=%+v after=%+v", i, dist, beforeCorners[i], afterCorners[i])
 		}
 	}
@@ -555,7 +555,7 @@ func TestPivot2DHandleDragStationaryCornersAcrossRotationNegativeScaleParentAndS
 	screenAfter := spriteWorldCorners(t, screenEd, "badge")
 	for i := range 4 {
 		dist := math.Hypot(float64(screenAfter[i].X-screenBefore[i].X), float64(screenAfter[i].Y-screenBefore[i].Y))
-		if dist > 1e-3 {
+		if !(dist <= 1e-3) {
 			t.Fatalf("screen-space corner %d moved by %g (> 1e-3)", i, dist)
 		}
 	}
@@ -748,7 +748,7 @@ func TestCustomBezierComponentAndMountedViewportPath2DPivotFlow(t *testing.T) {
 	afterCorners := spriteWorldCorners(t, ed, "rail_obj")
 	for i := range 4 {
 		dist := math.Hypot(float64(afterCorners[i].X-beforeCorners[i].X), float64(afterCorners[i].Y-beforeCorners[i].Y))
-		if dist > 1e-3 {
+		if !(dist <= 1e-3) {
 			t.Fatalf("mounted pivot drag corner %d moved by %g (> 1e-3)", i, dist)
 		}
 	}
@@ -1057,7 +1057,7 @@ layers:
 	afterCorners := spriteWorldCorners(t, ed, instRailID)
 	for i := range 4 {
 		dist := math.Hypot(float64(afterCorners[i].X-beforeCorners[i].X), float64(afterCorners[i].Y-beforeCorners[i].Y))
-		if dist > 1e-3 {
+		if !(dist <= 1e-3) {
 			t.Fatalf("prefab pivot corner %d moved by %g (> 1e-3)", i, dist)
 		}
 	}
@@ -1135,7 +1135,7 @@ func TestPivot2DFlippedFrameEdgeCasesInsertDragAndAgentLock(t *testing.T) {
 	afterFlip := renderedSpriteCorners()
 	for i := range 4 {
 		dist := math.Hypot(float64(afterFlip[i].X-beforeFlip[i].X), float64(afterFlip[i].Y-beforeFlip[i].Y))
-		if dist > 1e-3 {
+		if !(dist <= 1e-3) {
 			t.Fatalf("flipped-frame corner %d moved by %g (> 1e-3): before=%+v after=%+v", i, dist, beforeFlip[i], afterFlip[i])
 		}
 	}

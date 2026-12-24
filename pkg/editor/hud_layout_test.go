@@ -382,7 +382,7 @@ func TestHUDLayoutLanguageSwitchRedrawsOverflowAndShowSelects(t *testing.T) {
 	if hintRow.Overflow["en"] != 0 {
 		t.Errorf("hint English overflow = %v, want 0", hintRow.Overflow["en"])
 	}
-	if hintRow.Overflow["zh-Hans"] <= 0 {
+	if !(hintRow.Overflow["zh-Hans"] > 0) {
 		t.Errorf("hint zh-Hans overflow = %v, want > 0", hintRow.Overflow["zh-Hans"])
 	}
 	if !app.Exists("id:hud-text-width-table") || !app.Exists("id:hud-text-width-hint-zh-Hans") {

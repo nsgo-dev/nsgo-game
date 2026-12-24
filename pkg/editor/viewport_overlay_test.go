@@ -386,7 +386,7 @@ func TestViewportOverlayMotionAndReduceMotion(t *testing.T) {
 	if got := editor.OverlayFadeAlpha(0, false); got != 0 {
 		t.Fatalf("OverlayFadeAlpha(0, false) = %v, want 0", got)
 	}
-	if got := editor.OverlayFadeAlpha(120*time.Millisecond, false); math.Abs(float64(got-0.5)) > 0.01 {
+	if got := editor.OverlayFadeAlpha(120*time.Millisecond, false); !(math.Abs(float64(got-0.5)) <= 0.01) {
 		t.Fatalf("OverlayFadeAlpha(120ms, false) = %v, want ~0.5", got)
 	}
 	if got := editor.OverlayFadeAlpha(240*time.Millisecond, false); got != 1 {
@@ -397,13 +397,13 @@ func TestViewportOverlayMotionAndReduceMotion(t *testing.T) {
 	}
 
 	// 2. Agent pulse math (1.6 s between 100% and 45%).
-	if got := editor.OverlayAgentPulseAlpha(0, false); math.Abs(float64(got-1.0)) > 0.01 {
+	if got := editor.OverlayAgentPulseAlpha(0, false); !(math.Abs(float64(got-1.0)) <= 0.01) {
 		t.Fatalf("OverlayAgentPulseAlpha(0, false) = %v, want 1.0", got)
 	}
-	if got := editor.OverlayAgentPulseAlpha(800*time.Millisecond, false); math.Abs(float64(got-0.45)) > 0.01 {
+	if got := editor.OverlayAgentPulseAlpha(800*time.Millisecond, false); !(math.Abs(float64(got-0.45)) <= 0.01) {
 		t.Fatalf("OverlayAgentPulseAlpha(800ms, false) = %v, want 0.45", got)
 	}
-	if got := editor.OverlayAgentPulseAlpha(1600*time.Millisecond, false); math.Abs(float64(got-1.0)) > 0.01 {
+	if got := editor.OverlayAgentPulseAlpha(1600*time.Millisecond, false); !(math.Abs(float64(got-1.0)) <= 0.01) {
 		t.Fatalf("OverlayAgentPulseAlpha(1600ms, false) = %v, want 1.0", got)
 	}
 	for _, dt := range []time.Duration{0, 400 * time.Millisecond, 800 * time.Millisecond, 1200 * time.Millisecond} {

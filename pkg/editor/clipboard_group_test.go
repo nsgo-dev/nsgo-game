@@ -146,7 +146,7 @@ func TestDuplicateObjectWithChildrenAndInternalConnectionInOneUndoStep(t *testin
 	if dup == nil {
 		t.Fatalf("duplicated object %q not found", dupID)
 	}
-	if dup.X <= 100 || dup.Y <= 50 {
+	if !(dup.X > 100) || !(dup.Y > 50) {
 		t.Fatalf("duplicated object position = (%v, %v), want offset next to (100, 50)", dup.X, dup.Y)
 	}
 	if len(dup.Children) != 2 {
@@ -448,7 +448,7 @@ func TestPasteAtHoveredPointerAndPasteIntoParent(t *testing.T) {
 		t.Fatalf("Paste at pointer: %v", err)
 	}
 	pasted, _, _ := ed.FindObject(ids[0])
-	if pasted == nil || math.Abs(float64(pasted.X-220)) > 1e-2 || math.Abs(float64(pasted.Y-140)) > 1e-2 {
+	if pasted == nil || !(math.Abs(float64(pasted.X-220)) <= 1e-2) || !(math.Abs(float64(pasted.Y-140)) <= 1e-2) {
 		t.Fatalf("pasted at pointer = (%v, %v), want (220, 140)", pasted.X, pasted.Y)
 	}
 
@@ -640,7 +640,7 @@ func TestGroupAndUngroupPreserveWorldTransforms2DAnd3D(t *testing.T) {
 		t.Fatalf("group object %q not found", groupID)
 	}
 	// Common centre of (20,40) and (100,80) is (60, 60).
-	if math.Abs(float64(groupObj.X-60)) > 1e-3 || math.Abs(float64(groupObj.Y-60)) > 1e-3 {
+	if !(math.Abs(float64(groupObj.X-60)) <= 1e-3) || !(math.Abs(float64(groupObj.Y-60)) <= 1e-3) {
 		t.Fatalf("group centre = (%v, %v), want (60, 60)", groupObj.X, groupObj.Y)
 	}
 	if parentOf(ed, "hero") != groupID || parentOf(ed, "crate") != groupID {
@@ -753,15 +753,15 @@ func TestGroupAndUngroupPreserveWorldTransforms2DAnd3D(t *testing.T) {
 		t.Fatalf("GroupObjects 3D: %v", err)
 	}
 	g3, _, _ := ed3D.FindObject(gid3D)
-	if g3 == nil || math.Abs(float64(g3.X-5)) > 1e-3 || math.Abs(float64(g3.Y-7)) > 1e-3 || math.Abs(float64(g3.PosZ-10)) > 1e-3 {
+	if g3 == nil || !(math.Abs(float64(g3.X-5)) <= 1e-3) || !(math.Abs(float64(g3.Y-7)) <= 1e-3) || !(math.Abs(float64(g3.PosZ-10)) <= 1e-3) {
 		t.Fatalf("3D group centre = (%v, %v, %v), want (5, 7, 10)", g3.X, g3.Y, g3.PosZ)
 	}
 	cubeA, _, _ := ed3D.FindObject("cube_a")
 	cubeB, _, _ := ed3D.FindObject("cube_b")
-	if math.Abs(float64(cubeA.X+3)) > 1e-3 || math.Abs(float64(cubeA.Y+3)) > 1e-3 || math.Abs(float64(cubeA.PosZ+4)) > 1e-3 {
+	if !(math.Abs(float64(cubeA.X+3)) <= 1e-3) || !(math.Abs(float64(cubeA.Y+3)) <= 1e-3) || !(math.Abs(float64(cubeA.PosZ+4)) <= 1e-3) {
 		t.Fatalf("cube_a local pos = (%v,%v,%v), want (-3,-3,-4)", cubeA.X, cubeA.Y, cubeA.PosZ)
 	}
-	if math.Abs(float64(cubeB.X-3)) > 1e-3 || math.Abs(float64(cubeB.Y-3)) > 1e-3 || math.Abs(float64(cubeB.PosZ-4)) > 1e-3 {
+	if !(math.Abs(float64(cubeB.X-3)) <= 1e-3) || !(math.Abs(float64(cubeB.Y-3)) <= 1e-3) || !(math.Abs(float64(cubeB.PosZ-4)) <= 1e-3) {
 		t.Fatalf("cube_b local pos = (%v,%v,%v), want (3,3,4)", cubeB.X, cubeB.Y, cubeB.PosZ)
 	}
 }

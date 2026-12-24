@@ -330,7 +330,7 @@ func TestDropSelectedToGround3DAndNormalAlignment(t *testing.T) {
 	}
 	rampBox, _, _ := ed.FindObject("box_ramp")
 	assertNear32(t, "box_ramp.RotX aligned to 30deg ramp", rampBox.RotX, float32(math.Pi/6), 0.03)
-	if rampBox.Y >= 5.0 {
+	if !(rampBox.Y < 5.0) {
 		t.Fatalf("box_ramp.Y = %v, expected it to drop onto ramp surface", rampBox.Y)
 	}
 	if !ed.Undo() {
@@ -438,7 +438,7 @@ func TestVertexSnapDrag3DMeshAndAABBFallback(t *testing.T) {
 		t.Fatal("fallback EndVertexSnapDrag3D failed")
 	}
 	m1, _, _ := edFallback.FindObject("m1")
-	if math.Abs(float64(m1.X-(-20))) < 1 {
+	if !(math.Abs(float64(m1.X-(-20))) >= 1) {
 		t.Fatalf("fallback vertex snap did not move m1: X=%v", m1.X)
 	}
 
@@ -558,7 +558,7 @@ func TestGizmoPivot3DMedianIndividualAndActive(t *testing.T) {
 	sb, _, _ := edScale.FindObject("b")
 	assertNear32(t, "Individual Scale A.X unchanged", sa.X, -20, 1e-3)
 	assertNear32(t, "Individual Scale B.X unchanged", sb.X, 20, 1e-3)
-	if sa.ScaleX == nil || *sa.ScaleX <= 1.0 || sb.ScaleX == nil || *sb.ScaleX <= 1.0 {
+	if sa.ScaleX == nil || !(*sa.ScaleX > 1.0) || sb.ScaleX == nil || !(*sb.ScaleX > 1.0) {
 		t.Fatalf("Individual Scale did not scale both objects: a=%v b=%v", sa.ScaleX, sb.ScaleX)
 	}
 }
@@ -1057,7 +1057,7 @@ func TestGizmoPivot3DScaleLocalParentChildAndUndo(t *testing.T) {
 	}
 
 	medA, medB, edMed := runMultiScale(t, editor.GizmoPivotMedian)
-	if medA.X >= -25 || medB.X <= 25 {
+	if !(medA.X < -25) || !(medB.X > 25) {
 		t.Fatalf("Median scale should push A left and B right from centroid: A.X=%v B.X=%v", medA.X, medB.X)
 	}
 	if !edMed.Undo() {
@@ -1075,7 +1075,7 @@ func TestGizmoPivot3DScaleLocalParentChildAndUndo(t *testing.T) {
 
 	actA, actB, _ := runMultiScale(t, editor.GizmoPivotActive)
 	assertNear32(t, "Active scale keeps active A.X fixed", actA.X, -20, 1e-3)
-	if actB.X <= 30 {
+	if !(actB.X > 30) {
 		t.Fatalf("Active scale should push B outward from A (-20): B.X=%v", actB.X)
 	}
 
@@ -1412,7 +1412,7 @@ func TestMultiPanePressRoutesLikeSingleViewport(t *testing.T) {
 		ed.ClearSelection()
 		cw, ch := ed.CanvasSize()
 		sx, sy, _, vis := ed.Camera3D.Project([3]float32{0, 0, 0}, cw, ch)
-		if !vis || sy < ch*0.7 || sy > ch*0.9 {
+		if !vis || !(sy >= ch*0.7) || !(sy <= ch*0.9) {
 			t.Fatalf("cube origin projects to (%v, %v) visible %v in a %vx%v pane, want its lower part", sx, sy, vis, cw, ch)
 		}
 		app.KeyDown("space")

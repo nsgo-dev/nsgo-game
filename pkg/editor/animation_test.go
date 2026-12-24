@@ -654,7 +654,7 @@ func TestEditorInterpPickerListsAndAppliesNamedEases(t *testing.T) {
 	// Preview at 0.5s should show BackOut overshoot (> 100).
 	app.Post(func() { ed.SeekClip(500 * time.Millisecond) })
 	app.Settle()
-	if x := ed.ActiveScene().Object("hero").Sprite.X; x <= 100 {
+	if x := ed.ActiveScene().Object("hero").Sprite.X; !(x > 100) {
 		t.Fatalf("hero.Sprite.X at midpoint with back_out = %v, want overshoot > 100", x)
 	}
 	raw, err := ed.SaveClipYAML()

@@ -298,7 +298,7 @@ func TestMainLayoutSpecControlsA11yAndHitAreas(t *testing.T) {
 	for _, id := range controls {
 		v := app.Find("id:" + id)
 		sz := v.Bounds().Size
-		if sz.Width < 28 || sz.Height < 28 {
+		if !(sz.Width >= 28) || !(sz.Height >= 28) {
 			t.Errorf("control %q hit area = %.1fx%.1f, want >= 28x28", id, sz.Width, sz.Height)
 		}
 		if strings.TrimSpace(v.Props.Label) == "" && strings.TrimSpace(allText(v)) == "" {

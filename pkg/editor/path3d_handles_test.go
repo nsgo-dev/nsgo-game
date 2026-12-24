@@ -100,10 +100,10 @@ func TestPath3DCubicBezierTessellationTiltAndWorldTransforms(t *testing.T) {
 		0.5 * float64(a.P[2]+b.P[2]),
 	}
 	gotMid := [3]float64{float64(samples[12].Pos[0]), float64(samples[12].Pos[1]), float64(samples[12].Pos[2])}
-	if errDist := dist3DTest(gotMid, wantMid); errDist > 1e-4 {
+	if errDist := dist3DTest(gotMid, wantMid); !(errDist <= 1e-4) {
 		t.Fatalf("cubic midpoint error = %v, want < 1e-4 (got=%v want=%v)", errDist, gotMid, wantMid)
 	}
-	if chordDev := dist3DTest(gotMid, chordMid); chordDev < 1.0 {
+	if chordDev := dist3DTest(gotMid, chordMid); !(chordDev >= 1.0) {
 		t.Fatalf("cubic midpoint deviation from straight chord = %v, want > 1.0", chordDev)
 	}
 
@@ -117,7 +117,7 @@ func TestPath3DCubicBezierTessellationTiltAndWorldTransforms(t *testing.T) {
 	}
 	firstP := [3]float64{float64(closedSamples[0].Pos[0]), float64(closedSamples[0].Pos[1]), float64(closedSamples[0].Pos[2])}
 	lastP := [3]float64{float64(closedSamples[len(closedSamples)-1].Pos[0]), float64(closedSamples[len(closedSamples)-1].Pos[1]), float64(closedSamples[len(closedSamples)-1].Pos[2])}
-	if d := dist3DTest(firstP, lastP); d > 1e-4 {
+	if d := dist3DTest(firstP, lastP); !(d <= 1e-4) {
 		t.Fatalf("closed loop endpoint gap = %v, want < 1e-4", d)
 	}
 
@@ -147,7 +147,7 @@ func TestPath3DCubicBezierTessellationTiltAndWorldTransforms(t *testing.T) {
 	u0 := tiltSamples[0].Up
 	uEnd := tiltSamples[len(tiltSamples)-1].Up
 	dot := float64(u0[0]*uEnd[0] + u0[1]*uEnd[1] + u0[2]*uEnd[2])
-	if math.Abs(dot) > 1e-3 {
+	if !(math.Abs(dot) <= 1e-3) {
 		t.Fatalf("90-deg tilt dot(Up0, UpEnd) = %v, want ~0 (u0=%v uEnd=%v)", dot, u0, uEnd)
 	}
 
@@ -187,7 +187,7 @@ func TestPath3DCubicBezierTessellationTiltAndWorldTransforms(t *testing.T) {
 	// Local (0,0,0) on child at X=1 -> parent local (1,0,0) -> scale (-2,3,1) -> (-2,0,0) -> rotY(90°) -> (0,0,2) -> + (10,2,-5) = (10,2,-3).
 	wantStart := [3]float64{10, 2, -3}
 	gotStart := [3]float64{float64(childSamples[0].Pos[0]), float64(childSamples[0].Pos[1]), float64(childSamples[0].Pos[2])}
-	if d := dist3DTest(gotStart, wantStart); d > 1e-3 {
+	if d := dist3DTest(gotStart, wantStart); !(d <= 1e-3) {
 		t.Fatalf("parented/rotated/neg-scaled start = %v, want %v (dist=%v)", gotStart, wantStart, d)
 	}
 
@@ -288,7 +288,7 @@ func TestPath3DHandlePickingDragSnapCancelAndTangentModes(t *testing.T) {
 	if !hitIns || phIns.Kind != editor.Handle3DPathInsert || phIns.Index != 0 {
 		t.Fatalf("PickPath3DHandle(curve t=0.35) = (%+v, %v), want Handle3DPathInsert seg=0", phIns, hitIns)
 	}
-	if math.Abs(phIns.Param-0.35) > 0.03 {
+	if !(math.Abs(phIns.Param-0.35) <= 0.03) {
 		t.Fatalf("PickPath3DHandle curve Param = %v, want ~0.35", phIns.Param)
 	}
 
@@ -313,7 +313,7 @@ func TestPath3DHandlePickingDragSnapCancelAndTangentModes(t *testing.T) {
 	}
 	// Check grid snap (step = 1).
 	for axis, v := range moved.P {
-		if math.Abs(float64(v)-math.Round(float64(v))) > 1e-4 {
+		if !(math.Abs(float64(v)-math.Round(float64(v))) <= 1e-4) {
 			t.Fatalf("moved knot1 axis %d = %v, want integer grid snap", axis, v)
 		}
 	}
@@ -373,7 +373,7 @@ func TestPath3DHandlePickingDragSnapCancelAndTangentModes(t *testing.T) {
 	obj, _ = ed.FindResolvedObject(id)
 	cur := obj.Path3D.Points[1]
 	for axis := range 3 {
-		if math.Abs(float64(cur.In[axis]+cur.Out[axis])) > 1e-4 {
+		if !(math.Abs(float64(cur.In[axis]+cur.Out[axis])) <= 1e-4) {
 			t.Fatalf("mirrored drag axis %d: In=%v Out=%v, want In==-Out", axis, cur.In, cur.Out)
 		}
 	}
@@ -392,7 +392,7 @@ func TestPath3DHandlePickingDragSnapCancelAndTangentModes(t *testing.T) {
 	obj, _ = ed.FindResolvedObject(id)
 	cur = obj.Path3D.Points[1]
 	for axis := range 3 {
-		if math.Abs(float64(cur.In[axis]+cur.Out[axis])) > 1e-4 {
+		if !(math.Abs(float64(cur.In[axis]+cur.Out[axis])) <= 1e-4) {
 			t.Fatalf("mid-drag Alt=false did not re-mirror axis %d: In=%v Out=%v", axis, cur.In, cur.Out)
 		}
 	}
@@ -417,7 +417,7 @@ func TestPath3DHandlePickingDragSnapCancelAndTangentModes(t *testing.T) {
 	obj, _ = ed.FindResolvedObject(id)
 	cur = obj.Path3D.Points[1]
 	for axis := range 3 {
-		if math.Abs(float64(cur.In[axis]+cur.Out[axis])) > 1e-4 {
+		if !(math.Abs(float64(cur.In[axis]+cur.Out[axis])) <= 1e-4) {
 			t.Fatalf("mirrored In drag axis %d: In=%v Out=%v, want Out==-In", axis, cur.In, cur.Out)
 		}
 	}
@@ -448,7 +448,7 @@ func TestPath3DDeCasteljauSubdivisionOpenAndClosed(t *testing.T) {
 		t.Fatalf("len(Points) = %d, want 4", len(obj.Path3D.Points))
 	}
 	wantTilt := origA.Tilt + (origB.Tilt-origA.Tilt)*float32(splitT)
-	if math.Abs(float64(obj.Path3D.Points[1].Tilt-wantTilt)) > 1e-3 {
+	if !(math.Abs(float64(obj.Path3D.Points[1].Tilt-wantTilt)) <= 1e-3) {
 		t.Fatalf("inserted Tilt = %v, want %v", obj.Path3D.Points[1].Tilt, wantTilt)
 	}
 	p0, p1, p2 := obj.Path3D.Points[0], obj.Path3D.Points[1], obj.Path3D.Points[2]
@@ -460,7 +460,7 @@ func TestPath3DDeCasteljauSubdivisionOpenAndClosed(t *testing.T) {
 		} else {
 			got = evalCubic3DTest(p1.P, add3Test(p1.P, p1.Out), add3Test(p2.P, p2.In), p2.P, (u-splitT)/(1-splitT))
 		}
-		if d := dist3DTest(got, beforePts[i]); d > 1e-4 {
+		if d := dist3DTest(got, beforePts[i]); !(d <= 1e-4) {
 			t.Fatalf("open De Casteljau sample %d error = %v, want < 1e-4", i, d)
 		}
 	}
@@ -490,7 +490,7 @@ func TestPath3DDeCasteljauSubdivisionOpenAndClosed(t *testing.T) {
 	}
 	c0, c1, c2 := obj.Path3D.Points[closingSeg], obj.Path3D.Points[closingSeg+1], obj.Path3D.Points[0]
 	wantCloseTilt := closeA.Tilt + (closeB.Tilt-closeA.Tilt)*float32(closeT)
-	if math.Abs(float64(c1.Tilt-wantCloseTilt)) > 1e-3 {
+	if !(math.Abs(float64(c1.Tilt-wantCloseTilt)) <= 1e-3) {
 		t.Fatalf("closing inserted Tilt = %v, want %v", c1.Tilt, wantCloseTilt)
 	}
 	for i := range 20 {
@@ -501,7 +501,7 @@ func TestPath3DDeCasteljauSubdivisionOpenAndClosed(t *testing.T) {
 		} else {
 			got = evalCubic3DTest(c1.P, add3Test(c1.P, c1.Out), add3Test(c2.P, c2.In), c2.P, (u-closeT)/(1-closeT))
 		}
-		if d := dist3DTest(got, closeBefore[i]); d > 1e-4 {
+		if d := dist3DTest(got, closeBefore[i]); !(d <= 1e-4) {
 			t.Fatalf("closed closing-seg De Casteljau sample %d error = %v, want < 1e-4", i, d)
 		}
 	}
@@ -1146,7 +1146,7 @@ layers:
 	ts180 := ed.SamplePath3DWorld(tilt180ID, 12)
 	u0, uEnd := ts180[0].Up, ts180[len(ts180)-1].Up
 	dot180 := float64(u0[0]*uEnd[0] + u0[1]*uEnd[1] + u0[2]*uEnd[2])
-	if math.Abs(dot180+1) > 1e-3 {
+	if !(math.Abs(dot180+1) <= 1e-3) {
 		t.Fatalf("180-deg tilt dot(Up0, UpEnd) = %v, want -1 (u0=%v uEnd=%v)", dot180, u0, uEnd)
 	}
 

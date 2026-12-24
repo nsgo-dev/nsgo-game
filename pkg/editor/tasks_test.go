@@ -503,7 +503,7 @@ func TestTasksPanelUIAndCompactToolbar(t *testing.T) {
 	app.Settle()
 
 	// 2D editor-toolbar must remain compact (<= 2 rows, <= 104 pt at 1440x900).
-	if h := app.Find("id:editor-toolbar").Bounds().Size.Height; h > 104 {
+	if h := app.Find("id:editor-toolbar").Bounds().Size.Height; !(h <= 104) {
 		t.Fatalf("2D editor-toolbar height at 1440x900 = %v pt, want <= 104 pt (<= 2 rows)", h)
 	}
 

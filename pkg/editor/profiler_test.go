@@ -191,7 +191,7 @@ func TestProfilerConnectsToFixtureGameOverMCPChartsFramesAndZones(t *testing.T) 
 	if snap.Zones[0].Name != "physics_step" || snap.Zones[1].Name != "render_scene" || snap.Zones[2].Name != "ai_pathfinding" {
 		t.Fatalf("zones order = %+v, want [physics_step, render_scene, ai_pathfinding]", snap.Zones)
 	}
-	if math.Abs(snap.Zones[0].LastMs-2.2) > 0.01 {
+	if !(math.Abs(snap.Zones[0].LastMs-2.2) <= 0.01) {
 		t.Fatalf("physics_step LastMs = %.3f, want 2.2", snap.Zones[0].LastMs)
 	}
 
@@ -375,7 +375,7 @@ func TestProfilerExportChromeTraceValidJSON(t *testing.T) {
 				}
 			}
 		case "X":
-			if ev.Ts == nil || *ev.Ts < 0 || ev.Dur == nil || *ev.Dur <= 0 {
+			if ev.Ts == nil || !(*ev.Ts >= 0) || ev.Dur == nil || !(*ev.Dur > 0) {
 				t.Fatalf("invalid complete event timing: %+v", ev)
 			}
 			eventCounts[ev.Name]++
@@ -758,7 +758,7 @@ func TestProfilerSanitizesNegativeAndHugeValuesAndExportsValidTrace(t *testing.T
 	}
 
 	snap := ed.ProfilerSnapshot()
-	if snap.Readout.FrameMs < 0 || snap.Readout.FPS < 0 || snap.Readout.AllocsPerFrame < 0 {
+	if !(snap.Readout.FrameMs >= 0) || !(snap.Readout.FPS >= 0) || !(snap.Readout.AllocsPerFrame >= 0) {
 		t.Fatalf("negative readout fields were not sanitized: %+v", snap.Readout)
 	}
 	if len(snap.Frames) != 2 || snap.Frames[0].FrameMs != 0 {

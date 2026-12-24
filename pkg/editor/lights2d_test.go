@@ -201,7 +201,7 @@ func TestEditorPlacedLightAndOccluderMatchGameShadowAndRoundTrip(t *testing.T) {
 	}
 	litR, _, _ := editorBuilt.Lights2D.EvaluateAt(130, 100)
 	shadR, _, _ := editorBuilt.Lights2D.EvaluateAt(210, 100)
-	if litR <= shadR+0.2 {
+	if !(litR > shadR+0.2) {
 		t.Fatalf("expected wall to cast shadow: lit=%v shadowed=%v", litR, shadR)
 	}
 
@@ -314,7 +314,7 @@ func TestLightRadiusAndSpotAngleHandlesUndoRedo(t *testing.T) {
 		app.DragAt("id:editor-viewport", pt(hx, hy), pt(40, 0))
 		lamp, _, _ := ed.FindObject("lamp")
 		gotR, _ := lamp.Components["light2d"].(map[string]any)["radius"].(float64)
-		if math.Abs(gotR-140) > 0.5 {
+		if !(math.Abs(gotR-140) <= 0.5) {
 			t.Fatalf("light2d.radius = %v, want ~140", gotR)
 		}
 		checkOneUndoStep(t, app, ed, before)
@@ -339,7 +339,7 @@ func TestLightRadiusAndSpotAngleHandlesUndoRedo(t *testing.T) {
 
 		spotObj, _, _ := ed.FindObject("spot")
 		gotAngle, _ := spotObj.Components["light2d"].(map[string]any)["angle"].(float64)
-		if math.Abs(gotAngle-2.0) > 0.05 {
+		if !(math.Abs(gotAngle-2.0) <= 0.05) {
 			t.Fatalf("light2d.angle = %v, want ~2.0", gotAngle)
 		}
 		checkOneUndoStep(t, app, ed, before)
@@ -362,7 +362,7 @@ func TestLightRadiusAndSpotAngleHandlesUndoRedo(t *testing.T) {
 
 		spotObj, _, _ := ed.FindObject("spot")
 		gotDir, _ := spotObj.Components["light2d"].(map[string]any)["direction"].(float64)
-		if math.Abs(gotDir-math.Pi/2) > 0.05 {
+		if !(math.Abs(gotDir-math.Pi/2) <= 0.05) {
 			t.Fatalf("light2d.direction = %v, want ~%v", gotDir, math.Pi/2)
 		}
 		checkOneUndoStep(t, app, ed, before)
@@ -391,7 +391,7 @@ func TestOccluderShapeHandlesAndPolygonEditingUndoRedo(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("ExtractOccluder2D: ok=%v err=%v", ok, err)
 		}
-		if math.Abs(occ.Points[1][0]-35) > 0.5 || math.Abs(occ.Points[1][1]-(-20)) > 0.5 {
+		if !(math.Abs(occ.Points[1][0]-35) <= 0.5) || !(math.Abs(occ.Points[1][1]-(-20)) <= 0.5) {
 			t.Fatalf("vertex 1 = %v, want [35, -20]", occ.Points[1])
 		}
 		checkOneUndoStep(t, app, ed, before)
@@ -415,7 +415,7 @@ func TestOccluderShapeHandlesAndPolygonEditingUndoRedo(t *testing.T) {
 		if len(occ.Points) != 5 {
 			t.Fatalf("len(points) = %d, want 5 after midpoint drag", len(occ.Points))
 		}
-		if math.Abs(occ.Points[1][0]-0) > 0.5 || math.Abs(occ.Points[1][1]-(-25)) > 0.5 {
+		if !(math.Abs(occ.Points[1][0]-0) <= 0.5) || !(math.Abs(occ.Points[1][1]-(-25)) <= 0.5) {
 			t.Fatalf("inserted vertex = %v, want [0, -25]", occ.Points[1])
 		}
 		checkOneUndoStep(t, app, ed, before)
@@ -435,7 +435,7 @@ func TestOccluderShapeHandlesAndPolygonEditingUndoRedo(t *testing.T) {
 		app.DragAt("id:editor-viewport", pt(ex, ey), pt(10, 0))
 		obj, _, _ := ed.FindObject("pillar")
 		gotW, _ := obj.Components["occluder2d"].(map[string]any)["width"].(float64)
-		if math.Abs(gotW-44) > 0.5 {
+		if !(math.Abs(gotW-44) <= 0.5) {
 			t.Fatalf("occluder2d.width = %v, want ~44", gotW)
 		}
 		checkOneUndoStep(t, app, ed, before)
@@ -566,7 +566,7 @@ func TestLightingHandlesAlignOnParallaxLayer(t *testing.T) {
 	app.DragAt("id:editor-viewport", pt(handleCanvasX, handleCanvasY), pt(30, 0))
 	lamp, _, _ := ed.FindObject("bg_lamp")
 	gotR, _ := lamp.Components["light2d"].(map[string]any)["radius"].(float64)
-	if math.Abs(gotR-130) > 0.5 {
+	if !(math.Abs(gotR-130) <= 0.5) {
 		t.Fatalf("parallax light2d.radius = %v, want ~130", gotR)
 	}
 	checkOneUndoStep(t, app, ed, before)

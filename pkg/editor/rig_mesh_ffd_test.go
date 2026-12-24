@@ -71,7 +71,7 @@ func assertWeightsNormalized(t *testing.T, m *skeletal.MeshAttachment) {
 		}
 		var sum float32
 		for _, w := range ws {
-			if math.IsNaN(float64(w.Weight)) || math.IsInf(float64(w.Weight), 0) || w.Weight <= 0 {
+			if math.IsNaN(float64(w.Weight)) || math.IsInf(float64(w.Weight), 0) || !(w.Weight > 0) {
 				t.Fatalf("vertex %d has invalid weight %+v", vi, w)
 			}
 			if w.Weight == 0 && math.Signbit(float64(w.Weight)) {
@@ -79,7 +79,7 @@ func assertWeightsNormalized(t *testing.T, m *skeletal.MeshAttachment) {
 			}
 			sum += w.Weight
 		}
-		if math.Abs(float64(sum-1.0)) > 1e-4 {
+		if !(math.Abs(float64(sum-1.0)) <= 1e-4) {
 			t.Fatalf("vertex %d weights sum to %v, want 1.0 (%+v)", vi, sum, ws)
 		}
 	}
@@ -125,12 +125,12 @@ func TestRigConvertSpriteToMeshAndRoundTrip(t *testing.T) {
 	// Check exact normalized UVs [0..1], vertices relative to OriginX=20, OriginY=0, and initial slot bone weight.
 	for i := range len(mesh.UVs) / 2 {
 		u, v := mesh.UVs[2*i], mesh.UVs[2*i+1]
-		if u < 0 || u > 1 || v < 0 || v > 1 {
+		if !(u >= 0) || !(u <= 1) || !(v >= 0) || !(v <= 1) {
 			t.Fatalf("vertex %d UV (%v, %v) outside [0, 1]", i, u, v)
 		}
 		wantX := u*40 - 20
 		wantY := v * 60
-		if math.Abs(float64(mesh.Vertices[2*i]-wantX)) > 1e-4 || math.Abs(float64(mesh.Vertices[2*i+1]-wantY)) > 1e-4 {
+		if !(math.Abs(float64(mesh.Vertices[2*i]-wantX)) <= 1e-4) || !(math.Abs(float64(mesh.Vertices[2*i+1]-wantY)) <= 1e-4) {
 			t.Fatalf("vertex %d = (%v,%v), want (%v,%v)", i, mesh.Vertices[2*i], mesh.Vertices[2*i+1], wantX, wantY)
 		}
 		if len(mesh.Weights[i]) != 1 || mesh.Weights[i][0].Bone != "root" || mesh.Weights[i][0].Weight != 1 {
@@ -248,7 +248,7 @@ func TestRigMeshVertexDragInsertDeleteTriangleUVAndDeformSync(t *testing.T) {
 		t.Fatalf("history index = %d, want %d", ed.History.Index(), histBefore+1)
 	}
 	m, _ := ed.RigMeshAttachment("default", "cape")
-	if math.Abs(float64(m.Vertices[8]-5)) > 1e-3 || math.Abs(float64(m.Vertices[9]-27)) > 1e-3 {
+	if !(math.Abs(float64(m.Vertices[8]-5)) <= 1e-3) || !(math.Abs(float64(m.Vertices[9]-27)) <= 1e-3) {
 		t.Fatalf("dragged v4 = (%v,%v), want (5,27)", m.Vertices[8], m.Vertices[9])
 	}
 
@@ -263,8 +263,8 @@ func TestRigMeshVertexDragInsertDeleteTriangleUVAndDeformSync(t *testing.T) {
 		t.Fatal("multi EndRigDrag = false")
 	}
 	m, _ = ed.RigMeshAttachment("default", "cape")
-	if math.Abs(float64(m.Vertices[0]-(-18))) > 1e-3 || math.Abs(float64(m.Vertices[1]-1)) > 1e-3 ||
-		math.Abs(float64(m.Vertices[2]-22)) > 1e-3 || math.Abs(float64(m.Vertices[3]-1)) > 1e-3 {
+	if !(math.Abs(float64(m.Vertices[0]-(-18))) <= 1e-3) || !(math.Abs(float64(m.Vertices[1]-1)) <= 1e-3) ||
+		!(math.Abs(float64(m.Vertices[2]-22)) <= 1e-3) || !(math.Abs(float64(m.Vertices[3]-1)) <= 1e-3) {
 		t.Fatalf("multi-drag v0=(%v,%v) v1=(%v,%v), want (-18,1) and (22,1)", m.Vertices[0], m.Vertices[1], m.Vertices[2], m.Vertices[3])
 	}
 
@@ -282,7 +282,7 @@ func TestRigMeshVertexDragInsertDeleteTriangleUVAndDeformSync(t *testing.T) {
 	}
 	m, _ = ed.RigMeshAttachment("default", "cape")
 	// Vertex 0 position must be pre-drag (-18, 1), NOT (+30,+30) dragged!
-	if math.Abs(float64(m.Vertices[0]-(-18))) > 1e-3 || math.Abs(float64(m.UVs[0]-0.1)) > 1e-4 || math.Abs(float64(m.UVs[1]-0.2)) > 1e-4 {
+	if !(math.Abs(float64(m.Vertices[0]-(-18))) <= 1e-3) || !(math.Abs(float64(m.UVs[0]-0.1)) <= 1e-4) || !(math.Abs(float64(m.UVs[1]-0.2)) <= 1e-4) {
 		t.Fatalf("after cancelled drag + UV edit: pos=(%v,%v) uv=(%v,%v)", m.Vertices[0], m.Vertices[1], m.UVs[0], m.UVs[1])
 	}
 
@@ -450,7 +450,7 @@ func TestRigMeshBoneBindingAutoWeightsPaintSmoothAndHeatmap(t *testing.T) {
 	bottomIdx := 10 // (0, 60)
 	topRoot := weightOf(m.Weights[topIdx], "root")
 	botRoot := weightOf(m.Weights[bottomIdx], "root")
-	if topRoot <= botRoot {
+	if !(topRoot > botRoot) {
 		t.Fatalf("expected top vertex root weight (%v) > bottom vertex root weight (%v)", topRoot, botRoot)
 	}
 
@@ -461,7 +461,7 @@ func TestRigMeshBoneBindingAutoWeightsPaintSmoothAndHeatmap(t *testing.T) {
 	m, _ = ed.RigMeshAttachment("default", "cape")
 	assertWeightsNormalized(t, m)
 	for vi, ws := range m.Weights {
-		if weightOf(ws, "cape3") > 0 {
+		if !(weightOf(ws, "cape3") <= 0) {
 			t.Fatalf("vertex %d still references unbound bone cape3: %+v", vi, ws)
 		}
 	}
@@ -519,7 +519,7 @@ func TestRigMeshBoneBindingAutoWeightsPaintSmoothAndHeatmap(t *testing.T) {
 	m, _ = ed.RigMeshAttachment("default", "cape")
 	assertWeightsNormalized(t, m)
 	afterTopCape2 := weightOf(m.Weights[topIdx], "cape2")
-	if afterTopCape2 <= beforeTopCape2 {
+	if !(afterTopCape2 > beforeTopCape2) {
 		t.Fatalf("paint stroke did not increase cape2 weight on top vertex: %v -> %v", beforeTopCape2, afterTopCape2)
 	}
 
@@ -705,7 +705,7 @@ func TestRigFFDDeformKeyframingSaveReloadAndRuntimeEvaluation(t *testing.T) {
 	wantWY := startWY - 5
 	gotWX := gotVerts[2*vIdx]
 	gotWY := gotVerts[2*vIdx+1]
-	if math.Abs(float64(gotWX-wantWX)) > 1e-2 || math.Abs(float64(gotWY-wantWY)) > 1e-2 {
+	if !(math.Abs(float64(gotWX-wantWX)) <= 1e-2) || !(math.Abs(float64(gotWY-wantWY)) <= 1e-2) {
 		t.Fatalf("reloaded deformed vertex %d at t=0.25s = (%v, %v), want (%v, %v)", vIdx, gotWX, gotWY, wantWX, wantWY)
 	}
 
@@ -967,7 +967,7 @@ func TestRigMeshWeightsEdgeCasesAutoBindAndBrushCancel(t *testing.T) {
 	}
 	m, _ = ed.RigMeshAttachment("default", "cape")
 	assertWeightsNormalized(t, m)
-	if len(m.Weights[0]) != 2 || math.Abs(float64(m.Weights[0][0].Weight-0.5)) > 1e-4 {
+	if len(m.Weights[0]) != 2 || !(math.Abs(float64(m.Weights[0][0].Weight-0.5)) <= 1e-4) {
 		t.Fatalf("duplicate bone weights = %+v, want two 0.5 weights", m.Weights[0])
 	}
 
@@ -1169,7 +1169,7 @@ func TestRigThinAspectRatioTriangulationAndInheritedSkinFallback(t *testing.T) {
 		cx, cy := float64(m.Vertices[2*i2]), float64(m.Vertices[2*i2+1])
 		totalArea += math.Abs((bx-ax)*(cy-ay)-(by-ay)*(cx-ax)) * 0.5
 	}
-	if math.Abs(totalArea-800) > 1e-2 {
+	if !(math.Abs(totalArea-800) <= 1e-2) {
 		t.Fatalf("2x400 mesh total area = %v, want 800", totalArea)
 	}
 	if err := ed.RetriangulateMesh("default", "ribbon"); err != nil {

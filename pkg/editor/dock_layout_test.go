@@ -162,7 +162,7 @@ func TestDockLayoutPluginPanelDefaultDockThenRememberedMove(t *testing.T) {
 	}
 	inspBounds := app1.Find("id:editor-inspector").Bounds()
 	pluginBounds := app1.Find("id:plugin-panel-health-overview").Bounds()
-	if pluginBounds.Origin.X < inspBounds.Origin.X+inspBounds.Size.Width-2 {
+	if !(pluginBounds.Origin.X >= inspBounds.Origin.X+inspBounds.Size.Width-2) {
 		t.Fatalf("first use: plugin panel %+v should appear at its declared right dock beside inspector %+v", pluginBounds, inspBounds)
 	}
 
@@ -195,7 +195,7 @@ func TestDockLayoutPluginPanelDefaultDockThenRememberedMove(t *testing.T) {
 	}
 	movedBounds := app2.Find("id:plugin-panel-health-overview").Bounds()
 	vpBounds := app2.Find("id:editor-viewport").Bounds()
-	if movedBounds.Origin.X+movedBounds.Size.Width > vpBounds.Origin.X+2 {
+	if !(movedBounds.Origin.X+movedBounds.Size.Width <= vpBounds.Origin.X+2) {
 		t.Fatalf("restarted plugin panel %+v should remain on the left of viewport %+v", movedBounds, vpBounds)
 	}
 }
@@ -464,7 +464,7 @@ func TestSetDockLayoutSanitizesNonFiniteAndNegativeSizes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseLayout rejected saved layout: %v\n%s", err, saved)
 	}
-	if parsed.Left == nil || parsed.Left.Size <= 0 {
+	if parsed.Left == nil || !(parsed.Left.Size > 0) {
 		t.Fatalf("expected positive sanitized left dock size, got %+v", parsed.Left)
 	}
 }
@@ -634,7 +634,7 @@ func TestDockLayoutHardeningMoveViewportDuplicatesUnavailableAndReveal(t *testin
 	if err != nil {
 		t.Fatalf("ParseLayout rejected sanitized layout: %v\n%s", err, raw)
 	}
-	if parsed.Left == nil || parsed.Left.Size > 100000 {
+	if parsed.Left == nil || !(parsed.Left.Size <= 100000) {
 		t.Fatalf("left size was not clamped: %+v", parsed.Left)
 	}
 

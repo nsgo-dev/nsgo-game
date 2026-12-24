@@ -56,7 +56,7 @@ func TestTerrainAdvancedBrushesDeterministicAndUndoRedo(t *testing.T) {
 
 		// Midpoint along ramp should be interpolated strictly between 0.1 and 0.7 (~0.4).
 		midH := hm.Heights[8*hm.Cols+8] // world (16, 16)
-		if midH <= 0.25 || midH >= 0.55 {
+		if !(midH > 0.25) || !(midH < 0.55) {
 			t.Fatalf("ramp midpoint normalized height = %v, want ~0.4", midH)
 		}
 		// Interactive drag stroke preview + cancel restores cleanly.
@@ -113,7 +113,7 @@ func TestTerrainAdvancedBrushesDeterministicAndUndoRedo(t *testing.T) {
 			for c := 4; c <= 12; c++ {
 				h := hm.Heights[r*hm.Cols+c]
 				q := float32(math.Round(float64(h*4))) / 4
-				if math.Abs(float64(h-q)) > 1e-3 {
+				if !(math.Abs(float64(h-q)) <= 1e-3) {
 					t.Fatalf("terrace sample (%d,%d) = %v, expected quantized step %v", c, r, h, q)
 				}
 				snapped++
@@ -203,12 +203,12 @@ func TestTerrainAdvancedBrushesDeterministicAndUndoRedo(t *testing.T) {
 			t.Fatal("erosion stroke failed")
 		}
 		peak := hm.Heights[8*hm.Cols+8]
-		if peak >= 0.95 {
+		if !(peak < 0.95) {
 			t.Fatalf("erosion did not lower sharp peak: got %v", peak)
 		}
 		// Material should transfer downhill to adjacent neighbors.
 		nb := hm.Heights[8*hm.Cols+9]
-		if nb <= 0 {
+		if !(nb > 0) {
 			t.Fatalf("erosion did not deposit material on neighbor: got %v", nb)
 		}
 		after := slices.Clone(hm.Heights)
@@ -241,7 +241,7 @@ func TestTerrainAdvancedBrushesDeterministicAndUndoRedo(t *testing.T) {
 		if !ed.BeginTerrainStroke(16, 16) || !ed.EndTerrainStroke() {
 			t.Fatal("plateau stamp stroke failed")
 		}
-		if hm.Heights[8*hm.Cols+8] <= 0.2 {
+		if !(hm.Heights[8*hm.Cols+8] > 0.2) {
 			t.Fatalf("plateau center height = %v, want > 0.2", hm.Heights[8*hm.Cols+8])
 		}
 		if !ed.Undo() {
@@ -273,7 +273,7 @@ func TestTerrainAdvancedBrushesDeterministicAndUndoRedo(t *testing.T) {
 		if !ed.BeginTerrainStroke(16, 16) || !ed.EndTerrainStroke() {
 			t.Fatal("custom stamp stroke failed")
 		}
-		if hm.Heights[8*hm.Cols+8] <= 0.2 {
+		if !(hm.Heights[8*hm.Cols+8] > 0.2) {
 			t.Fatalf("custom stamp center height = %v, want > 0.2", hm.Heights[8*hm.Cols+8])
 		}
 		if hm.Heights[0] != 0 {
@@ -435,22 +435,22 @@ func TestScatter3DBrushTerrainAndSceneMeshes(t *testing.T) {
 		}
 		// Verify spacing, scale, yaw, and slope constraints on every instance.
 		for i, a := range insts {
-			if a.Scale < 0.75-1e-4 || a.Scale > 1.5+1e-4 {
+			if !(a.Scale >= 0.75-1e-4) || !(a.Scale <= 1.5+1e-4) {
 				t.Fatalf("instance[%d].Scale = %v outside [0.75, 1.5]", i, a.Scale)
 			}
-			if a.Yaw < 0.5-1e-4 || a.Yaw > 2.5+1e-4 {
+			if !(a.Yaw >= 0.5-1e-4) || !(a.Yaw <= 2.5+1e-4) {
 				t.Fatalf("instance[%d].Yaw = %v outside [0.5, 2.5]", i, a.Yaw)
 			}
 			n := hm.NormalAt(a.Position[0], a.Position[1])
 			slopeDeg := math.Acos(math.Max(-1, math.Min(1, float64(n.Y)))) * 180 / math.Pi
-			if slopeDeg > 20.1 {
+			if !(slopeDeg <= 20.1) {
 				t.Fatalf("instance[%d] placed on slope %v deg > MaxSlope 20", i, slopeDeg)
 			}
 			for j := i + 1; j < len(insts); j++ {
 				dx := a.Position[0] - insts[j].Position[0]
 				dz := a.Position[1] - insts[j].Position[1]
 				dist := math.Hypot(float64(dx), float64(dz))
-				if dist < 2.0-1e-4 {
+				if !(dist >= 2.0-1e-4) {
 					t.Fatalf("instances %d and %d violated MinSpacing: dist=%v < 2.0", i, j, dist)
 				}
 			}
@@ -565,20 +565,20 @@ func TestScatter3DBrushTerrainAndSceneMeshes(t *testing.T) {
 				t.Fatalf("prop[%d].Mesh = %q, want cylinder", i, p.Mesh)
 			}
 			// Check scale range.
-			if p.ScaleX == nil || *p.ScaleX < 0.5-1e-4 || *p.ScaleX > 1.0+1e-4 {
+			if p.ScaleX == nil || !(*p.ScaleX >= 0.5-1e-4) || !(*p.ScaleX <= 1.0+1e-4) {
 				t.Fatalf("prop[%d].ScaleX = %v outside [0.5, 1.0]", i, p.ScaleX)
 			}
 			// Check normal alignment: transforming local +Y by ObjectDoc's Rz * Ry * Rx rotation should match rampNormal.
 			tr := sceneformat.ObjectLocalTransform3D(p)
 			upDir := tr.Rot.RotateVec3(math3d.Vec3Up())
-			if dot := upDir.Dot(rampNormal); dot < 0.99 {
+			if dot := upDir.Dot(rampNormal); !(dot >= 0.99) {
 				t.Fatalf("prop[%d] upDir %v not aligned with ramp normal %v (dot=%v)", i, upDir, rampNormal, dot)
 			}
 			// Check MinSpacing in 3D.
 			pPos := math3d.Vec3{X: p.X, Y: p.Y, Z: p.PosZ}
 			for j := i + 1; j < len(props); j++ {
 				qPos := math3d.Vec3{X: props[j].X, Y: props[j].Y, Z: props[j].PosZ}
-				if d := pPos.Sub(qPos).Len(); d < 1.5-1e-4 {
+				if d := pPos.Sub(qPos).Len(); !(d >= 1.5-1e-4) {
 					t.Fatalf("props %d and %d violated MinSpacing: dist=%v < 1.5", i, j, d)
 				}
 			}
@@ -651,7 +651,7 @@ func TestTerrainErosionPitStabilityAndMassConservation(t *testing.T) {
 		}
 
 		pitAfter := hm.Heights[pitIdx]
-		if pitAfter <= 0 {
+		if !(pitAfter > 0) {
 			t.Fatalf("strength=%v pit did not receive sediment: %v", strength, pitAfter)
 		}
 		minNeighbor := float32(1.0)
@@ -661,12 +661,10 @@ func TestTerrainErosionPitStabilityAndMassConservation(t *testing.T) {
 					continue
 				}
 				nb := hm.Heights[(8+dr)*hm.Cols+(8+dc)]
-				if nb < minNeighbor {
-					minNeighbor = nb
-				}
+				minNeighbor = min(minNeighbor, nb)
 			}
 		}
-		if pitAfter > minNeighbor+1e-4 {
+		if !(pitAfter <= minNeighbor+1e-4) {
 			t.Fatalf("strength=%v Jacobi overshoot in 1-cell pit: pit=%v > minNeighbor=%v", strength, pitAfter, minNeighbor)
 		}
 
@@ -674,7 +672,7 @@ func TestTerrainErosionPitStabilityAndMassConservation(t *testing.T) {
 		for _, h := range hm.Heights {
 			sumAfter += float64(h)
 		}
-		if math.Abs(sumAfter-sumBefore) > 1e-3 {
+		if !(math.Abs(sumAfter-sumBefore) <= 1e-3) {
 			t.Fatalf("strength=%v erosion mass lost/gained: before=%v after=%v diff=%v", strength, sumBefore, sumAfter, sumAfter-sumBefore)
 		}
 	}
@@ -739,7 +737,7 @@ func TestTerrainStampRotated45PreservesCorners(t *testing.T) {
 	corners := [][2]int{{16 + 5, 16}, {16 - 5, 16}, {16, 16 + 5}, {16, 16 - 5}}
 	for _, pt := range corners {
 		h := hm2.Heights[pt[1]*hm2.Cols+pt[0]]
-		if h <= 0.1 {
+		if !(h > 0.1) {
 			t.Fatalf("45°-rotated square stamp clipped corner at (%d,%d): height=%v, want > 0.1", pt[0], pt[1], h)
 		}
 	}
@@ -805,16 +803,16 @@ func TestTerrainRampDragBackInvalidatesUnionAndPreservesPendingAnchor(t *testing
 	}
 	ed.ContinueTerrainStroke(28, 16)
 	// Confirm far point (24, 16) was modified during forward drag.
-	if hMid := hm.Heights[16*hm.Cols+24]; math.Abs(float64(hMid-0.8)) < 0.05 {
+	if hMid := hm.Heights[16*hm.Cols+24]; !(math.Abs(float64(hMid-0.8)) >= 0.05) {
 		t.Fatalf("forward drag did not modify (24,16): got %v", hMid)
 	}
 	// Drag back to (12, 16): (24, 16) must revert to 0.8 AND scene3D terrain heightmap/LOD must match.
 	ed.ContinueTerrainStroke(12, 16)
-	if hBack := hm.Heights[16*hm.Cols+24]; math.Abs(float64(hBack-0.8)) > 1e-4 {
+	if hBack := hm.Heights[16*hm.Cols+24]; !(math.Abs(float64(hBack-0.8)) <= 1e-4) {
 		t.Fatalf("drag-back did not restore (24,16) height: got %v, want 0.8", hBack)
 	}
 	bt := built.TerrainList[0]
-	if bt.Heightmap == nil || math.Abs(float64(bt.Heightmap.Heights[16*hm.Cols+24]-0.8)) > 1e-4 {
+	if bt.Heightmap == nil || !(math.Abs(float64(bt.Heightmap.Heights[16*hm.Cols+24]-0.8)) <= 1e-4) {
 		t.Fatalf("Scene3D terrain heightmap stale after ramp drag-back")
 	}
 	ed.CancelTerrainStroke()
@@ -831,7 +829,7 @@ func TestTerrainRampDragBackInvalidatesUnionAndPreservesPendingAnchor(t *testing
 	}
 	// Midpoint (16, 16) should interpolate halfway between 0.1 and 0.8 (~0.45), proving start stayed at (4, 16)!
 	midH := hm.Heights[16*hm.Cols+16]
-	if midH < 0.35 || midH > 0.55 {
+	if !(midH >= 0.35) || !(midH <= 0.55) {
 		t.Fatalf("jittered second click reset pending ramp anchor: mid (16,16) = %v, want ~0.45", midH)
 	}
 }
@@ -903,7 +901,7 @@ func TestScatter3DNonUniformScaledTerrainNormalAndWorldSpacing(t *testing.T) {
 		t.Fatal("RaycastScatterSurface3D on standalone scaled terrain missed")
 	} else {
 		slopeDeg := float32(math.Acos(float64(math3d.Clamp(hit.Normal.Y, -1, 1))) * 180.0 / math.Pi)
-		if slopeDeg < 45 || slopeDeg > 65 {
+		if !(slopeDeg >= 45) || !(slopeDeg <= 65) {
 			t.Fatalf("standalone scaled terrain raycast normal %v had slope %.1f°, want ~55.2° (inverse-transpose)", hit.Normal, slopeDeg)
 		}
 	}
@@ -954,7 +952,7 @@ func TestScatter3DNonUniformScaledTerrainNormalAndWorldSpacing(t *testing.T) {
 		pi := toWorld(insts[i])
 		for j := i + 1; j < len(insts); j++ {
 			pj := toWorld(insts[j])
-			if d := pi.Sub(pj).Len(); d < 2.0-1e-3 {
+			if d := pi.Sub(pj).Len(); !(d >= 2.0-1e-3) {
 				t.Fatalf("world-space MinSpacing violated on scaled terrain: dist=%v < 2.0", d)
 			}
 		}

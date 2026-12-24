@@ -45,11 +45,11 @@ func testRunnerAtlas() *sprite.Atlas {
 func assertBoneClose(t *testing.T, label string, got, want skeletal.BoneTransform) {
 	t.Helper()
 	const eps = 1e-3
-	if math.Abs(float64(got.X-want.X)) > eps ||
-		math.Abs(float64(got.Y-want.Y)) > eps ||
-		math.Abs(float64(got.Rotation-want.Rotation)) > eps ||
-		math.Abs(float64(got.ScaleX-want.ScaleX)) > eps ||
-		math.Abs(float64(got.ScaleY-want.ScaleY)) > eps {
+	if !(math.Abs(float64(got.X-want.X)) <= eps) ||
+		!(math.Abs(float64(got.Y-want.Y)) <= eps) ||
+		!(math.Abs(float64(got.Rotation-want.Rotation)) <= eps) ||
+		!(math.Abs(float64(got.ScaleX-want.ScaleX)) <= eps) ||
+		!(math.Abs(float64(got.ScaleY-want.ScaleY)) <= eps) {
 		t.Fatalf("%s: got %+v, want %+v", label, got, want)
 	}
 }
@@ -404,7 +404,7 @@ func TestRigDragCancelAndAnimateModeKeying(t *testing.T) {
 	if len(tl.Translate) != 1 || tl.Translate[0].Time != 500*time.Millisecond {
 		t.Fatalf("animate drag translate keys = %+v", tl.Translate)
 	}
-	if math.Abs(float64(tl.Translate[0].X-5)) > 1e-3 || math.Abs(float64(tl.Translate[0].Y+3)) > 1e-3 {
+	if !(math.Abs(float64(tl.Translate[0].X-5)) <= 1e-3) || !(math.Abs(float64(tl.Translate[0].Y+3)) <= 1e-3) {
 		t.Fatalf("animate drag key delta = (%v,%v), want (5,-3)", tl.Translate[0].X, tl.Translate[0].Y)
 	}
 }

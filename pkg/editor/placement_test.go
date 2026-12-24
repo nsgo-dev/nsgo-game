@@ -128,7 +128,7 @@ steps:
 	ed.Doc.Layers[0].Objects[1].Y = 20
 	ed.afterMutate()
 	afterY := ed.PlacementPreviewPoints()[0].Y
-	if math.Abs(float64(afterY-(beforeY+8))) > 1e-3 {
+	if !(math.Abs(float64(afterY-(beforeY+8))) <= 1e-3) {
 		t.Errorf("preview did not rerun after path edit: beforeY=%v afterY=%v", beforeY, afterY)
 	}
 
@@ -202,7 +202,7 @@ steps:
 		t.Fatal("expected 3D terrain placement preview points")
 	}
 	for _, pt := range pts {
-		if math.Hypot(float64(pt.X), float64(pt.Y)) < 2.2-1e-3 {
+		if !(math.Hypot(float64(pt.X), float64(pt.Y)) >= 2.2-1e-3) {
 			t.Errorf("point %s (%v, %v) violated central clearing subtract", pt.ID, pt.X, pt.Y)
 		}
 		if pt.Normal == (math3d.Vec3{}) {

@@ -152,7 +152,7 @@ func TestGizmo3DQuaternionRotationAboutDrawnAxisWorldAndLocal(t *testing.T) {
 				objAfter, _, _ := ed.FindObject("ship")
 				qAfter := sceneformat.ObjectLocalTransform3D(objAfter).Rot
 				qWant := math3d.QuatFromAxisAngle(drawnAxis, dragAngle).Mul(qBefore).Norm()
-				if diff := quatAxisAngleDiff(qAfter, qWant); diff > 0.025 {
+				if diff := quatAxisAngleDiff(qAfter, qWant); !(diff <= 0.025) {
 					t.Fatalf("after %s rotate %s: orientation error = %.4f rad (got Euler (%v,%v,%v), qAfter=%v, qWant=%v)",
 						space, axis, diff, objAfter.RotX, objAfter.RotY, objAfter.RotZ, qAfter, qWant)
 				}
@@ -247,7 +247,7 @@ func TestGizmo3DNestedChildWithRotatedParentWorldAndLocal(t *testing.T) {
 
 				qWorldAfter := worldRotOf(ed, "child")
 				qWorldWant := math3d.QuatFromAxisAngle(drawnAxis, dragAngle).Mul(qWorldBefore).Norm()
-				if diff := quatAxisAngleDiff(qWorldAfter, qWorldWant); diff > 0.025 {
+				if diff := quatAxisAngleDiff(qWorldAfter, qWorldWant); !(diff <= 0.025) {
 					t.Fatalf("nested %s rotate %s: world orientation error = %.4f rad (got %v, want %v)",
 						space, axis, diff, qWorldAfter, qWorldWant)
 				}
@@ -464,7 +464,7 @@ func TestGizmo3DSnappingAndModifierInversion(t *testing.T) {
 	assertMult := func(t *testing.T, label string, v, step float64) {
 		t.Helper()
 		rem := math.Abs(v - math.Round(v/step)*step)
-		if rem > 1e-3 {
+		if !(rem <= 1e-3) {
 			t.Fatalf("%s = %v is not a multiple of %v (rem=%v)", label, v, step, rem)
 		}
 	}
@@ -551,7 +551,7 @@ func TestGizmo3DSnappingAndModifierInversion(t *testing.T) {
 		qAfter := sceneformat.ObjectLocalTransform3D(objAfter).Rot
 		wantAngle := float32(30.0 * math.Pi / 180.0)
 		qWant := math3d.QuatFromAxisAngle(drawnAxis, wantAngle).Mul(qBefore).Norm()
-		if diff := quatAxisAngleDiff(qAfter, qWant); diff > 0.015 {
+		if diff := quatAxisAngleDiff(qAfter, qWant); !(diff <= 0.015) {
 			t.Fatalf("snapped local rotate X error = %.4f rad, want exact 30° about drawn axis", diff)
 		}
 	})
@@ -858,7 +858,7 @@ func TestGizmo3DGrazingRayScaleClampFiniteAncestorAndSpecLightContrast(t *testin
 		ed.UpdateGizmoDrag3D(sx1, sy1)
 		obj, _, _ := ed.FindObject("box")
 		scaled := obj.EffectiveScaleX()
-		if scaled < 1.4 {
+		if !(scaled >= 1.4) {
 			t.Fatalf("after valid drag ScaleX = %v, want ~1.5", scaled)
 		}
 
@@ -904,7 +904,7 @@ func TestGizmo3DGrazingRayScaleClampFiniteAncestorAndSpecLightContrast(t *testin
 		edSingle.UpdateGizmoDrag3D(sx1, sy1)
 		edSingle.EndGizmoDrag3D()
 		sObj, _, _ := edSingle.FindObject("small")
-		if sObj.EffectiveScaleX() < 1e-3-1e-6 || sObj.EffectiveScaleY() < 1e-3-1e-6 || sObj.EffectiveScaleZ() < 1e-3-1e-6 {
+		if !(sObj.EffectiveScaleX() >= 1e-3-1e-6) || !(sObj.EffectiveScaleY() >= 1e-3-1e-6) || !(sObj.EffectiveScaleZ() >= 1e-3-1e-6) {
 			t.Fatalf("single near-zero uniform scale violated minScale2D: (%v, %v, %v)",
 				sObj.EffectiveScaleX(), sObj.EffectiveScaleY(), sObj.EffectiveScaleZ())
 		}
@@ -926,10 +926,10 @@ func TestGizmo3DGrazingRayScaleClampFiniteAncestorAndSpecLightContrast(t *testin
 		}
 		objA, _, _ := edMulti.FindObject("a")
 		objB, _, _ := edMulti.FindObject("b")
-		if math.Abs(float64(objA.EffectiveScaleX())) < 1e-3-1e-6 || math.Abs(float64(objB.EffectiveScaleX())) < 1e-3-1e-6 {
+		if !(math.Abs(float64(objA.EffectiveScaleX())) >= 1e-3-1e-6) || !(math.Abs(float64(objB.EffectiveScaleX())) >= 1e-3-1e-6) {
 			t.Fatalf("multi scale violated minScale2D: A=%v B=%v", objA.EffectiveScaleX(), objB.EffectiveScaleX())
 		}
-		if objB.EffectiveScaleX() > 0.01 {
+		if !(objB.EffectiveScaleX() <= 0.01) {
 			t.Fatalf("multi near-zero scale did not clamp down: B.ScaleX = %v, want ~0.001", objB.EffectiveScaleX())
 		}
 	})
@@ -969,10 +969,10 @@ func TestGizmo3DGrazingRayScaleClampFiniteAncestorAndSpecLightContrast(t *testin
 			{"dark", theme.Dark()},
 		} {
 			centerRing := theme.CompositeOver(ui.Alpha(tc.pal.TextPrimary, 0.9), tc.pal.Viewport)
-			if r := theme.ContrastRatio(centerRing, tc.pal.Viewport); r < 3.0 {
+			if r := theme.ContrastRatio(centerRing, tc.pal.Viewport); !(r >= 3.0) {
 				t.Errorf("%s: center translate ring contrast %.2f:1, want >= 3.0:1", tc.name, r)
 			}
-			if r := theme.ContrastRatio(tc.pal.Warning.Fg, tc.pal.Viewport); r < 3.0 {
+			if r := theme.ContrastRatio(tc.pal.Warning.Fg, tc.pal.Viewport); !(r >= 3.0) {
 				t.Errorf("%s: active handle highlight Warning.Fg contrast %.2f:1, want >= 3.0:1", tc.name, r)
 			}
 		}

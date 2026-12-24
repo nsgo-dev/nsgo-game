@@ -347,7 +347,7 @@ layers:
 		t.Fatal("expected non-empty model bounds")
 	}
 	ext := info.Bounds.Size()
-	if math.Abs(float64(ext.X)-2.0) > 1e-4 || math.Abs(float64(ext.Y)-1.3) > 1e-4 {
+	if !(math.Abs(float64(ext.X)-2.0) <= 1e-4) || !(math.Abs(float64(ext.Y)-1.3) <= 1e-4) {
 		t.Fatalf("Bounds size = %+v, want approx (2.0, 1.3, 0.2)", ext)
 	}
 
@@ -409,7 +409,7 @@ layers:
 	ed.PanModelPreview(12, -8, 120)
 	app.Press("id:import-model-reset-view")
 	app.Settle()
-	if got := ed.ModelPreviewCamera(); math.Abs(float64(got.Yaw-origCam.Yaw)) > 1e-4 || math.Abs(float64(got.Distance-origCam.Distance)) > 1e-4 {
+	if got := ed.ModelPreviewCamera(); !(math.Abs(float64(got.Yaw-origCam.Yaw)) <= 1e-4) || !(math.Abs(float64(got.Distance-origCam.Distance)) <= 1e-4) {
 		t.Fatalf("Reset View camera = %+v, want %+v", got, origCam)
 	}
 
@@ -427,7 +427,7 @@ layers:
 	if !ok {
 		t.Fatal("missing world transform for node 0")
 	}
-	if math.Abs(float64(rootMat[13])-0.75) > 1e-3 {
+	if !(math.Abs(float64(rootMat[13])-0.75) <= 1e-3) {
 		t.Fatalf("Hover at 0.5s: ShipRoot Y translation = %v, want 0.75", rootMat[13])
 	}
 	hoverImg, err := ed.RenderModelPreview("models/ship.glb", 160, 120)
@@ -451,7 +451,7 @@ layers:
 		t.Fatal("missing world transform for node 2")
 	}
 	// At t >= 0.4s of 0.8s (90 deg Y rotation), WingNode's X-axis Z component (col0.Z = -sin(theta)) is non-zero.
-	if math.Abs(float64(wingMat[2])) < 0.3 {
+	if !(math.Abs(float64(wingMat[2])) >= 0.3) {
 		t.Fatalf("Spin animation did not rotate WingNode: world matrix col0.Z = %v", wingMat[2])
 	}
 	spinImg, err := ed.RenderModelPreview("models/ship.glb", 160, 120)
@@ -470,7 +470,7 @@ layers:
 	}
 	restoredRoot, _ := ed.ModelPreviewNodeWorldTransform(0)
 	restoredWing, _ := ed.ModelPreviewNodeWorldTransform(2)
-	if math.Abs(float64(restoredRoot[13])) > 1e-4 || math.Abs(float64(restoredWing[2])) > 1e-4 {
+	if !(math.Abs(float64(restoredRoot[13])) <= 1e-4) || !(math.Abs(float64(restoredWing[2])) <= 1e-4) {
 		t.Fatalf("Stop did not restore bind pose: rootY=%v wingRotZ=%v", restoredRoot[13], restoredWing[2])
 	}
 }
@@ -582,7 +582,7 @@ layers:
 	if info.Scale != 0.25 {
 		t.Fatalf("InspectModelImport.Scale = %v, want 0.25", info.Scale)
 	}
-	if math.Abs(float64(info.ScaledBounds.Size().X)-0.5) > 1e-4 {
+	if !(math.Abs(float64(info.ScaledBounds.Size().X)-0.5) <= 1e-4) {
 		t.Fatalf("ScaledBounds.Size().X = %v, want 0.5 (2.0 * 0.25)", info.ScaledBounds.Size().X)
 	}
 	if got := allText(app.Find("id:import-model-bounds")); !strings.Contains(got, "scaled") {
