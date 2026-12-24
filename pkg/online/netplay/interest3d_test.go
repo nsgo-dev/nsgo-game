@@ -78,12 +78,12 @@ func TestGridInterest3DDistanceConeAndCloseRadius(t *testing.T) {
 	stNear, _ := srv.Entity(inConeNear)
 	stBehind, _ := srv.Entity(behindFar)
 	stFar, _ := srv.Entity(inConeTooFar)
-	if grid.Priority(2, stNear, 1) <= grid.Priority(2, stFar, 1) {
+	if !(grid.Priority(2, stNear, 1) > grid.Priority(2, stFar, 1)) {
 		t.Fatalf("expected closer entity priority > distant entity priority")
 	}
 	// At equal distance (80), in-cone must beat behind-cone.
 	posByID[behindFar] = [3]float32{0, 10, -80}
-	if grid.Priority(2, stNear, 1) <= grid.Priority(2, stBehind, 1) {
+	if !(grid.Priority(2, stNear, 1) > grid.Priority(2, stBehind, 1)) {
 		t.Fatalf("expected in-cone entity priority > behind-cone entity priority at equal distance")
 	}
 }

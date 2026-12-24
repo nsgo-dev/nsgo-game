@@ -133,7 +133,7 @@ func TestShadeNormalMapTintsOccludedPixelsWithShadowColor(t *testing.T) {
 	// The tint matches EvaluateAt's: blend toward ShadowColor by (1 - visibility) * attenuation * alpha.
 	er, eg, eb := scene.EvaluateAt(68.5, 40.5)
 	for i, pair := range [][2]float64{{float64(shadowed.R), float64(er)}, {float64(shadowed.G), float64(eg)}, {float64(shadowed.B), float64(eb)}} {
-		if want := math.Round(pair[1] * 255); math.Abs(pair[0]-want) > 2 {
+		if want := math.Round(pair[1] * 255); !(math.Abs(pair[0]-want) <= 2) {
 			t.Errorf("shadowed channel %d = %v, want EvaluateAt's %v", i, pair[0], want)
 		}
 	}

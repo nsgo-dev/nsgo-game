@@ -64,7 +64,7 @@ func TestLoopMovesTheStarOnScreen(t *testing.T) {
 	app.Advance(time.Second)
 
 	after := starEllipse(t, app.Find("game-canvas").Ops)
-	if after.Y <= before.Y {
+	if !(after.Y > before.Y) {
 		t.Fatalf("star at y %v after a second, want below %v", after.Y, before.Y)
 	}
 	if after.X != before.X {

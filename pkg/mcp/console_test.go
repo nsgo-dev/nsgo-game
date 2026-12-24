@@ -150,7 +150,7 @@ func TestTunablesChangeAffectsLiveSimulation(t *testing.T) {
 
 	// Baseline jump with the registered values: about 300²/(2·800) = 56 units.
 	baselineApex := jumpApex()
-	if baselineApex < 50 || baselineApex > 60 {
+	if !(baselineApex >= 50) || !(baselineApex <= 60) {
 		t.Fatalf("baseline apex = %v, want about 56", baselineApex)
 	}
 
@@ -197,7 +197,7 @@ func TestTunablesChangeAffectsLiveSimulation(t *testing.T) {
 
 	// 4. The next jump in the running loop uses the new values: about 600²/(2·400) = 450 units.
 	boostedApex := jumpApex()
-	if boostedApex <= baselineApex*4 {
+	if !(boostedApex > baselineApex*4) {
 		t.Fatalf("apex after game_tunable_set = %v, want more than 4x the baseline %v", boostedApex, baselineApex)
 	}
 
@@ -225,7 +225,7 @@ func TestTunablesChangeAffectsLiveSimulation(t *testing.T) {
 	}
 	// Reading back reflects current value while preserving original registration default.
 	afterJump := callTool[mcp.TunableResult](t, app, cx, mcp.ToolTunableGet, map[string]any{"name": "player.jump_speed"})
-	if math.Abs(afterJump.Value.(float64)-1200) > 1e-9 || math.Abs(afterJump.Default.(float64)-300) > 1e-9 {
+	if !(math.Abs(afterJump.Value.(float64)-1200) <= 1e-9) || !(math.Abs(afterJump.Default.(float64)-300) <= 1e-9) {
 		t.Fatalf("after get = %+v", afterJump)
 	}
 }

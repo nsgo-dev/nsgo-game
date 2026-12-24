@@ -22,9 +22,7 @@ func generateSDFReference(alpha []uint8, width, height, distanceRange int) []uin
 				for xx := max(0, x-distanceRange); xx < min(width, x+distanceRange+1); xx++ {
 					if (alpha[yy*width+xx] >= 128) != inside {
 						d := math.Hypot(float64(xx-x), float64(yy-y))
-						if d < best {
-							best = d
-						}
+						best = min(best, d)
 					}
 				}
 			}

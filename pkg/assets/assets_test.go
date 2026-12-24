@@ -176,7 +176,7 @@ func TestAsyncGroupLoadsMixedAssetsWithoutBlockingFrames(t *testing.T) {
 		t.Fatalf("unexpected progress history: %v", progresses)
 	}
 	for i := 1; i < len(progresses); i++ {
-		if progresses[i] < progresses[i-1] {
+		if !(progresses[i] >= progresses[i-1]) {
 			t.Fatalf("progress went backwards: %v", progresses)
 		}
 	}

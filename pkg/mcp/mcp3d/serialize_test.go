@@ -84,10 +84,10 @@ func TestCameraFromScene3D(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Projection != "perspective" || math.Abs(float64(got.FOV-50)) > 1e-3 || got.Near != 0.1 || got.Far != 50 || len(got.Frustum) != 6 || got.Frustum[4].Name != "near" {
+	if got.Projection != "perspective" || !(math.Abs(float64(got.FOV-50)) <= 1e-3) || got.Near != 0.1 || got.Far != 50 || len(got.Frustum) != 6 || got.Frustum[4].Name != "near" {
 		t.Fatalf("camera = %+v", got)
 	}
-	if got.Forward.Z >= 0 {
+	if !(got.Forward.Z < 0) {
 		t.Fatalf("camera looking at -Z has forward %+v", got.Forward)
 	}
 
@@ -96,7 +96,7 @@ func TestCameraFromScene3D(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if math.Abs(float64(safe.FOV-60)) > 1e-3 || safe.Aspect != 1 || safe.Near != 0.1 || safe.Far <= safe.Near {
+	if !(math.Abs(float64(safe.FOV-60)) <= 1e-3) || safe.Aspect != 1 || safe.Near != 0.1 || !(safe.Far > safe.Near) {
 		t.Fatalf("degenerate camera = %+v, want defaults", safe)
 	}
 

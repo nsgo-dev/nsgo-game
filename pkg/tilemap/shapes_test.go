@@ -65,7 +65,7 @@ func TestLoadTiledTileShapes(t *testing.T) {
 	rot := shapes[3]
 	want := []core.Point{pt(8, 0), pt(8, 8), pt(4, 8), pt(4, 0)}
 	for i, p := range rot.Points {
-		if math.Abs(float64(p.X-want[i].X)) > 1e-5 || math.Abs(float64(p.Y-want[i].Y)) > 1e-5 {
+		if !(math.Abs(float64(p.X-want[i].X)) <= 1e-5) || !(math.Abs(float64(p.Y-want[i].Y)) <= 1e-5) {
 			t.Fatalf("rotated rectangle = %v, want %v", rot.Points, want)
 		}
 	}
@@ -76,7 +76,7 @@ func TestLoadTiledTileShapes(t *testing.T) {
 	}
 	for _, p := range ellipse[0].Points {
 		dx, dy := float64(p.X-8)/8, float64(p.Y-4)/4
-		if math.Abs(dx*dx+dy*dy-1) > 1e-5 {
+		if !(math.Abs(dx*dx+dy*dy-1) <= 1e-5) {
 			t.Fatalf("ellipse point %v is off the 16x8 ellipse", p)
 		}
 	}

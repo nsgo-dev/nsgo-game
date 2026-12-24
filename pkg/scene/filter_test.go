@@ -321,7 +321,7 @@ func TestSpaceWorldUnsizedCameraLayerFilters(t *testing.T) {
 	found := false
 	for _, op := range d.Ops {
 		if op.Kind == core.DrawShader || op.Kind == core.DrawImage {
-			if math.Abs(float64(op.X-8)) > 1 || math.Abs(float64(op.Y-8)) > 1 || math.Abs(float64(op.W-32)) > 1 || math.Abs(float64(op.H-32)) > 1 {
+			if !(math.Abs(float64(op.X-8)) <= 1) || !(math.Abs(float64(op.Y-8)) <= 1) || !(math.Abs(float64(op.W-32)) <= 1) || !(math.Abs(float64(op.H-32)) <= 1) {
 				t.Fatalf("unsized camera filter rect = (%.1f,%.1f,%.1f,%.1f), want ~(8,8,32,32)", op.X, op.Y, op.W, op.H)
 			}
 			found = true
@@ -542,7 +542,7 @@ func TestSpaceScreenDrawableBoundsAndSingleInvocation(t *testing.T) {
 	if !found {
 		t.Fatal("filtered Drawable layer emitted no DrawShader/DrawImage op")
 	}
-	if got.X > 10 || got.Y > 10 || got.X+got.W < 105 || got.Y+got.H < 60 {
+	if !(got.X <= 10) || !(got.Y <= 10) || !(got.X+got.W >= 105) || !(got.Y+got.H >= 60) {
 		t.Fatalf("filtered Drawable capture rect = (%.1f,%.1f,%.1f,%.1f), failed to enclose [10..105] x [10..60]",
 			got.X, got.Y, got.W, got.H)
 	}

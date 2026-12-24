@@ -23,11 +23,11 @@ func TestLagCompensatorRaycast2DRewindsAndExcludesShooter(t *testing.T) {
 		{Entity: 2, Shape: physics.CircleShape(physics.Circle{X: 7, Y: 0, R: 1})},
 	}, nil)
 	r, hits := l.Raycast2D(9, 10, 0.5, 1, core.Point{X: -10, Y: 0}, core.Point{X: 10, Y: 0})
-	if r.Clamped || r.Tick != 10 || math.Abs(float64(r.Alpha)-0.5) > 1e-6 || len(hits) != 1 || hits[0].Entity != 2 {
+	if r.Clamped || r.Tick != 10 || !(math.Abs(float64(r.Alpha)-0.5) <= 1e-6) || len(hits) != 1 || hits[0].Entity != 2 {
 		t.Fatalf("rewound 2D ray = %+v, hits=%+v", r, hits)
 	}
 	// At tick 10.5 the circle center is at X=6, radius 1, so the ray from -10 to 10 enters at X=5 -> T = 15/20 = 0.75.
-	if math.Abs(float64(hits[0].Hit.T)-0.75) > 1e-4 {
+	if !(math.Abs(float64(hits[0].Hit.T)-0.75) <= 1e-4) {
 		t.Fatalf("interpolated hit T = %v, want 0.75", hits[0].Hit.T)
 	}
 }
@@ -401,7 +401,7 @@ func TestLagCompensatorClampsPeerHistoryWindowFutureAndAlpha(t *testing.T) {
 	// Non-finite and out-of-range alpha are clamped and reported.
 	for _, bad := range []float32{float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1)), -0.25, 1.5} {
 		r = l.Rewind(7, 4, bad).Rewind()
-		if !r.Clamped || r.Alpha < 0 || r.Alpha >= 1 {
+		if !r.Clamped || !(r.Alpha >= 0) || !(r.Alpha < 1) {
 			t.Fatalf("bad alpha %v produced %+v, want Clamped=true and Alpha in [0,1)", bad, r)
 		}
 	}
@@ -480,7 +480,7 @@ func TestLagCompensatorWraparoundGapsAndRingOperations(t *testing.T) {
 		t.Fatalf("wraparound rewind = %+v", view.Rewind())
 	}
 	vols := view.Volumes2DInto(nil, 0)
-	if len(vols) != 1 || math.Abs(float64(vols[0].Shape.Circle.X)-15.0) > 1e-4 {
+	if len(vols) != 1 || !(math.Abs(float64(vols[0].Shape.Circle.X)-15.0) <= 1e-4) {
 		t.Fatalf("wraparound volume = %+v, want X=15", vols)
 	}
 
@@ -500,26 +500,26 @@ func TestLagCompensatorWraparoundGapsAndRingOperations(t *testing.T) {
 
 	vMid := l.Rewind(1, 11, 0)
 	midVols := vMid.Volumes2DInto(nil, 0)
-	if vMid.Rewind().Clamped || len(midVols) != 1 || math.Abs(float64(midVols[0].Shape.Circle.X)-10.0) > 1e-4 {
+	if vMid.Rewind().Clamped || len(midVols) != 1 || !(math.Abs(float64(midVols[0].Shape.Circle.X)-10.0) <= 1e-4) {
 		t.Fatalf("gap tick 11.0 volume = %+v (rewind=%+v), want X=10", midVols, vMid.Rewind())
 	}
 	vQuarter := l.Rewind(1, 10, 0.5)
 	qVols := vQuarter.Volumes2DInto(nil, 0)
-	if vQuarter.Rewind().Clamped || len(qVols) != 1 || math.Abs(float64(qVols[0].Shape.Circle.X)-5.0) > 1e-4 {
+	if vQuarter.Rewind().Clamped || len(qVols) != 1 || !(math.Abs(float64(qVols[0].Shape.Circle.X)-5.0) <= 1e-4) {
 		t.Fatalf("gap tick 10.5 volume = %+v (rewind=%+v), want X=5", qVols, vQuarter.Rewind())
 	}
 
 	// Out-of-order insertion fills tick 11 cleanly.
 	l.Record(11, []HitVolume2D{{Entity: 5, Shape: physics.CircleShape(physics.Circle{X: 8, R: 1})}}, nil)
 	vFilled := l.Rewind(1, 11, 0).Volumes2DInto(nil, 0)
-	if len(vFilled) != 1 || math.Abs(float64(vFilled[0].Shape.Circle.X)-8.0) > 1e-4 {
+	if len(vFilled) != 1 || !(math.Abs(float64(vFilled[0].Shape.Circle.X)-8.0) <= 1e-4) {
 		t.Fatalf("filled tick 11 volume = %+v, want X=8", vFilled)
 	}
 
 	// Re-recording tick 11 replaces it in place.
 	l.Record(11, []HitVolume2D{{Entity: 5, Shape: physics.CircleShape(physics.Circle{X: 9, R: 1})}}, nil)
 	vReplaced := l.Rewind(1, 11, 0).Volumes2DInto(nil, 0)
-	if len(vReplaced) != 1 || math.Abs(float64(vReplaced[0].Shape.Circle.X)-9.0) > 1e-4 {
+	if len(vReplaced) != 1 || !(math.Abs(float64(vReplaced[0].Shape.Circle.X)-9.0) <= 1e-4) {
 		t.Fatalf("replaced tick 11 volume = %+v, want X=9", vReplaced)
 	}
 
@@ -572,7 +572,7 @@ func TestLagCompensator2DShapesShapeCastOverlapAndMultiHitbox(t *testing.T) {
 
 	// Verify multi-hitbox entity's second volume (box at Y=2..4, X=4..6 at tick 1.5) also interpolated independently.
 	_, torsoHits := l.Raycast2D(1, 1, 0.5, 1, core.Point{X: 0, Y: 3}, core.Point{X: 10, Y: 3})
-	if len(torsoHits) != 1 || torsoHits[0].Entity != 2 || math.Abs(float64(torsoHits[0].Hit.T)-0.4) > 1e-4 {
+	if len(torsoHits) != 1 || torsoHits[0].Entity != 2 || !(math.Abs(float64(torsoHits[0].Hit.T)-0.4) <= 1e-4) {
 		t.Fatalf("multi-hitbox torso ray = %+v, want Entity=2 T=0.4", torsoHits)
 	}
 
@@ -581,8 +581,8 @@ func TestLagCompensator2DShapesShapeCastOverlapAndMultiHitbox(t *testing.T) {
 	// interpolated box polygon (center X=12, W=2, left edge X=11 -> Fraction=1.0) at tick 1.5.
 	_, scHits := l.ShapeCast2D(1, 1, 0.5, 1, physics.CircleShape(physics.Circle{X: 0, Y: 0, R: 1}), 10, 0)
 	if len(scHits) != 2 ||
-		scHits[0].Entity != 2 || math.Abs(float64(scHits[0].Hit.Fraction)-0.3) > 1e-4 ||
-		scHits[1].Entity != 3 || math.Abs(float64(scHits[1].Hit.Fraction)-1.0) > 1e-4 {
+		scHits[0].Entity != 2 || !(math.Abs(float64(scHits[0].Hit.Fraction)-0.3) <= 1e-4) ||
+		scHits[1].Entity != 3 || !(math.Abs(float64(scHits[1].Hit.Fraction)-1.0) <= 1e-4) {
 		t.Fatalf("ShapeCast2D = %+v, want [Entity=2 Fraction=0.3, Entity=3 Fraction=1.0]", scHits)
 	}
 
@@ -669,7 +669,7 @@ func TestLagCompensator3DShapesOBBSlerpAndQueries(t *testing.T) {
 
 	// ShapeCast3D & SphereCast3D hit interpolated sphere at X=5 (radius 0.5) when sweeping from X=2 with radius 0.5 -> distance 2.0 along delta=6.0 -> T=2/6=1/3.
 	_, scHits := l.SphereCast3D(1, 1, 0.5, 1, physics3d.Vec3{X: 2}, 0.5, physics3d.Vec3{X: 6})
-	if len(scHits) == 0 || scHits[0].Entity != 2 || math.Abs(float64(scHits[0].Hit.T)-(1.0/3.0)) > 1e-3 {
+	if len(scHits) == 0 || scHits[0].Entity != 2 || !(math.Abs(float64(scHits[0].Hit.T)-(1.0/3.0)) <= 1e-3) {
 		t.Fatalf("SphereCast3D = %+v, want Entity=2 T=0.333", scHits)
 	}
 
@@ -683,7 +683,7 @@ func TestLagCompensator3DShapesOBBSlerpAndQueries(t *testing.T) {
 
 	// Volumes3DInto returns interpolated debug volumes excluding shooter.
 	vols := l.Rewind(1, 1, 0.5).Volumes3DInto(nil, 1)
-	if len(vols) != 5 || vols[0].Entity != 2 || math.Abs(float64(vols[0].Shape.Sphere.Center.X)-5.0) > 1e-4 {
+	if len(vols) != 5 || vols[0].Entity != 2 || !(math.Abs(float64(vols[0].Shape.Sphere.Center.X)-5.0) <= 1e-4) {
 		t.Fatalf("Volumes3DInto = %+v, want 5 volumes starting with Entity 2 at X=5", vols)
 	}
 }
@@ -705,11 +705,11 @@ func TestLagCompensator3DTaperedShapesInterpolateAndQuery(t *testing.T) {
 		t.Fatalf("Volumes3DInto = %+v, want 3 volumes", vols)
 	}
 	limb := vols[0].Shape.TaperedCapsule
-	if vols[0].Shape.Kind != physics3d.ShapeTaperedCapsule || math.Abs(float64(limb.B.X-1)) > 1e-5 || math.Abs(float64(limb.B.Y-1)) > 1e-5 {
+	if vols[0].Shape.Kind != physics3d.ShapeTaperedCapsule || !(math.Abs(float64(limb.B.X-1)) <= 1e-5) || !(math.Abs(float64(limb.B.Y-1)) <= 1e-5) {
 		t.Fatalf("rewound limb = %+v, want tip at (1, 1, 0)", vols[0].Shape)
 	}
 	cone := vols[1].Shape.TaperedCylinder
-	if vols[1].Shape.Kind != physics3d.ShapeTaperedCylinder || math.Abs(float64(cone.RadiusA-1)) > 1e-5 || cone.RadiusB != 0 || math.Abs(float64(cone.A.X-11)) > 1e-5 {
+	if vols[1].Shape.Kind != physics3d.ShapeTaperedCylinder || !(math.Abs(float64(cone.RadiusA-1)) <= 1e-5) || cone.RadiusB != 0 || !(math.Abs(float64(cone.A.X-11)) <= 1e-5) {
 		t.Fatalf("rewound cone = %+v, want base radius 1 at X=11", vols[1].Shape)
 	}
 
@@ -912,9 +912,9 @@ func TestLagCompensator3DTaperedShapesValidationAndInterpolation(t *testing.T) {
 	tc1 := physics3d.TaperedCapsuleShape(physics3d.TaperedCapsule{A: physics3d.Vec3{X: 6, Y: -1}, B: physics3d.Vec3{X: 6, Y: 1}, RadiusA: 0.8, RadiusB: 0.4})
 	midCap := lerpShape3D(&tc0, &tc1, 0.5)
 	if midCap.Kind != physics3d.ShapeTaperedCapsule ||
-		math.Abs(float64(midCap.TaperedCapsule.A.X-4)) > 1e-5 ||
-		math.Abs(float64(midCap.TaperedCapsule.RadiusA-0.6)) > 1e-5 ||
-		math.Abs(float64(midCap.TaperedCapsule.RadiusB-0.3)) > 1e-5 {
+		!(math.Abs(float64(midCap.TaperedCapsule.A.X-4)) <= 1e-5) ||
+		!(math.Abs(float64(midCap.TaperedCapsule.RadiusA-0.6)) <= 1e-5) ||
+		!(math.Abs(float64(midCap.TaperedCapsule.RadiusB-0.3)) <= 1e-5) {
 		t.Fatalf("lerpShape3D taperedCapsule = %+v", midCap.TaperedCapsule)
 	}
 
@@ -922,9 +922,9 @@ func TestLagCompensator3DTaperedShapesValidationAndInterpolation(t *testing.T) {
 	cyl1 := physics3d.TaperedCylinderShape(physics3d.TaperedCylinder{A: physics3d.Vec3{X: 6, Y: -1}, B: physics3d.Vec3{X: 6, Y: 1}, RadiusA: 1.0, RadiusB: 0.4})
 	midCyl := lerpShape3D(&cyl0, &cyl1, 0.5)
 	if midCyl.Kind != physics3d.ShapeTaperedCylinder ||
-		math.Abs(float64(midCyl.TaperedCylinder.A.X-4)) > 1e-5 ||
-		math.Abs(float64(midCyl.TaperedCylinder.RadiusA-0.8)) > 1e-5 ||
-		math.Abs(float64(midCyl.TaperedCylinder.RadiusB-0.2)) > 1e-5 {
+		!(math.Abs(float64(midCyl.TaperedCylinder.A.X-4)) <= 1e-5) ||
+		!(math.Abs(float64(midCyl.TaperedCylinder.RadiusA-0.8)) <= 1e-5) ||
+		!(math.Abs(float64(midCyl.TaperedCylinder.RadiusB-0.2)) <= 1e-5) {
 		t.Fatalf("lerpShape3D taperedCylinder = %+v", midCyl.TaperedCylinder)
 	}
 
@@ -934,7 +934,7 @@ func TestLagCompensator3DTaperedShapesValidationAndInterpolation(t *testing.T) {
 	l.Record(11, nil, []HitVolume3D{{Entity: 2, Shape: tc1}, {Entity: 3, Shape: cyl1.Translated(physics3d.Vec3{Z: 5})}})
 	ray := physics3d.Ray{Origin: physics3d.Vec3{X: 0, Y: -1, Z: 0}, Dir: physics3d.Vec3{X: 1}, MaxDist: 20}
 	_, hits := l.Raycast3D(9, 10, 0.5, 1, ray)
-	if len(hits) != 1 || hits[0].Entity != 2 || math.Abs(float64(hits[0].Hit.Distance-3.4)) > 1e-3 {
+	if len(hits) != 1 || hits[0].Entity != 2 || !(math.Abs(float64(hits[0].Hit.Distance-3.4)) <= 1e-3) {
 		t.Fatalf("rewound taperedCapsule raycast = %+v, want entity 2 dist ~3.4", hits)
 	}
 	_, ov := l.Overlap3D(9, 10, 0.5, 1, midCyl.Translated(physics3d.Vec3{Z: 5}))

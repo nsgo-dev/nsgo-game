@@ -75,7 +75,7 @@ func TestRichSDFAllTagsWithPrebakedAndDynamicFonts(t *testing.T) {
 			t.Fatalf("prebaked SDF rich placements = %d, want 9", len(lay.Placements))
 		}
 		// [scale=1.5] placement should be larger than unscaled glyph.
-		if lay.Placements[1].Scale <= lay.Placements[0].Scale {
+		if !(lay.Placements[1].Scale > lay.Placements[0].Scale) {
 			t.Fatalf("expected [scale=1.5] scale (%v) > base scale (%v)", lay.Placements[1].Scale, lay.Placements[0].Scale)
 		}
 		// [b] and [i] resolved to dedicated SDF variants (no faux bold/italic).
@@ -91,7 +91,7 @@ func TestRichSDFAllTagsWithPrebakedAndDynamicFonts(t *testing.T) {
 		}
 
 		// MeasureRich dispatches to SDF when bitmap font is nil and opts.SDFFont is set.
-		if msz := text.MeasureRich(nil, rt, opts); msz != lay.Size || msz.Width <= 0 {
+		if msz := text.MeasureRich(nil, rt, opts); msz != lay.Size || !(msz.Width > 0) {
 			t.Fatalf("MeasureRich(nil, rt, sdfOpts) = %+v, want %+v", msz, lay.Size)
 		}
 
@@ -143,7 +143,7 @@ func TestRichSDFAllTagsWithPrebakedAndDynamicFonts(t *testing.T) {
 		}
 
 		lay := reg.LayoutRich(rt, opts)
-		if len(lay.Placements) == 0 || lay.Size.Width <= 0 || lay.Size.Height <= 0 {
+		if len(lay.Placements) == 0 || !(lay.Size.Width > 0) || !(lay.Size.Height > 0) {
 			t.Fatalf("DynamicSDFFont.LayoutRich produced empty layout: %+v", lay)
 		}
 		var sawReg, sawBold, sawItalic, sawBI, sawIcon bool
@@ -274,7 +274,7 @@ func TestRichSDFFitToBoxAndEvictionRecovery(t *testing.T) {
 			FitToBox:  true,
 		},
 	})
-	if float32(lay.Size.Width) > 100.5 || float32(lay.Size.Height) > 40.5 {
+	if !(float32(lay.Size.Width) <= 100.5) || !(float32(lay.Size.Height) <= 40.5) {
 		t.Fatalf("FitToBox SDF rich layout = %+v, exceeded 100x40", lay.Size)
 	}
 
@@ -387,7 +387,7 @@ func TestRichSDFOutlineShadowPixelsAndCrossFontTabs(t *testing.T) {
 	if len(drawOps) != 2 {
 		t.Fatalf("shadow draw emitted %d image ops, want 2 (shadow + fill)", len(drawOps))
 	}
-	if math.Abs(float64(drawOps[0].X-drawOps[1].X-3)) > 0.05 || math.Abs(float64(drawOps[0].Y-drawOps[1].Y-4)) > 0.05 {
+	if !(math.Abs(float64(drawOps[0].X-drawOps[1].X-3)) <= 0.05) || !(math.Abs(float64(drawOps[0].Y-drawOps[1].Y-4)) <= 0.05) {
 		t.Fatalf("shadow offset = (%v, %v), want (3, 4)", drawOps[0].X-drawOps[1].X, drawOps[0].Y-drawOps[1].Y)
 	}
 	shadowImgs := glyphImages(dShadow)
@@ -417,7 +417,7 @@ func TestRichSDFOutlineShadowPixelsAndCrossFontTabs(t *testing.T) {
 	if len(tabLay.Placements) != 2 {
 		t.Fatalf("tab placements = %d, want 2", len(tabLay.Placements))
 	}
-	if tabLay.Placements[1].X <= tabLay.Placements[0].X+tabLay.Placements[0].W+5 {
+	if !(tabLay.Placements[1].X > tabLay.Placements[0].X+tabLay.Placements[0].W+5) {
 		t.Fatalf("expected tab to advance 'B' past 'A': A=%+v B=%+v", tabLay.Placements[0], tabLay.Placements[1])
 	}
 }

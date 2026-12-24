@@ -120,17 +120,17 @@ func TestSeqLossWindowAndLossRing(t *testing.T) {
 		}
 		w.record(seq)
 	}
-	if math.Abs(w.loss()-0.20) > 1e-9 {
+	if !(math.Abs(w.loss()-0.20) <= 1e-9) {
 		t.Fatalf("seqLossWindow 20%% loss = %v, want 0.20", w.loss())
 	}
 	// Late arrival of a missing packet reduces loss.
 	w.record(4)
-	if math.Abs(w.loss()-0.19) > 1e-9 {
+	if !(math.Abs(w.loss()-0.19) <= 1e-9) {
 		t.Fatalf("after late recovery loss = %v, want 0.19", w.loss())
 	}
 	// Large jump resets window cleanly.
 	w.record(1000)
-	if math.Abs(w.loss()-255.0/256.0) > 1e-9 {
+	if !(math.Abs(w.loss()-255.0/256.0) <= 1e-9) {
 		t.Fatalf("after jump loss = %v, want 255/256", w.loss())
 	}
 
@@ -138,7 +138,7 @@ func TestSeqLossWindowAndLossRing(t *testing.T) {
 	for i := range 300 {
 		r.record(i%4 == 0) // 25% lost
 	}
-	if math.Abs(r.loss()-0.25) > 1e-9 {
+	if !(math.Abs(r.loss()-0.25) <= 1e-9) {
 		t.Fatalf("lossRing 25%% loss = %v, want 0.25", r.loss())
 	}
 }
@@ -423,7 +423,7 @@ func TestUDPLinkStatsSequenceGapLossOverLossyProxy(t *testing.T) {
 	if !ok {
 		t.Fatal("srv.LinkStats = false")
 	}
-	if math.Abs(st.Loss-0.20) > 0.08 {
+	if !(math.Abs(st.Loss-0.20) <= 0.08) {
 		t.Fatalf("UDP server Loss = %.3f, want within 0.08 of 0.20 (recv=%d)", st.Loss, st.PacketsRecv)
 	}
 }

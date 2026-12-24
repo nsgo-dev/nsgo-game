@@ -207,7 +207,7 @@ func TestRaycastSolidOneWayNormalsFractionsAndMisses(t *testing.T) {
 		if !nearPt(hit.Normal, wantNorm, 1e-3) {
 			t.Fatalf("%s: normal=%+v, want %+v", name, hit.Normal, wantNorm)
 		}
-		if math.Abs(float64(hit.T-wantT)) > 1e-4 {
+		if !(math.Abs(float64(hit.T-wantT)) <= 1e-4) {
 			t.Fatalf("%s: T=%g, want %g", name, hit.T, wantT)
 		}
 	}
@@ -314,7 +314,7 @@ func TestRaycastSolidOneWayNormalsFractionsAndMisses(t *testing.T) {
 	inv := core.Points(-float32(1 / math.Sqrt2))
 	hit, ok := diagMap.Raycast(core.Point{X: 0, Y: 0}, core.Point{X: 32, Y: 32}, tilemap.TileSolid)
 	if !ok || hit.Col != 1 || hit.Row != 1 || !nearPt(hit.Point, core.Point{X: 16, Y: 16}, 1e-3) ||
-		!nearPt(hit.Normal, core.Point{X: inv, Y: inv}, 1e-3) || math.Abs(float64(hit.T-0.5)) > 1e-4 {
+		!nearPt(hit.Normal, core.Point{X: inv, Y: inv}, 1e-3) || !(math.Abs(float64(hit.T-0.5)) <= 1e-4) {
 		t.Fatalf("diagonal corner hit = %+v (ok=%v), want (1,1) at (16,16) norm (%g,%g) T=0.5", hit, ok, inv, inv)
 	}
 
@@ -373,9 +373,7 @@ func cellPolygonWorld(m *tilemap.Tilemap, col, row int) [][2]float64 {
 			if s <= 0 {
 				s = tw / 2
 			}
-			if s > tw {
-				s = tw
-			}
+			s = min(s, tw)
 			dx := (tw - s) / 2
 			return [][2]float64{
 				{ox + dx, oy},
@@ -389,9 +387,7 @@ func cellPolygonWorld(m *tilemap.Tilemap, col, row int) [][2]float64 {
 		if s <= 0 {
 			s = th / 2
 		}
-		if s > th {
-			s = th
-		}
+		s = min(s, th)
 		dy := (th - s) / 2
 		return [][2]float64{
 			{ox + tw/2, oy},
@@ -735,7 +731,7 @@ func TestRaycastProjectedExactEdgesAndNormals(t *testing.T) {
 		if !ok || hit.Col != 1 || hit.Row != 1 {
 			t.Fatalf("iso %s: got (%+v, %v), want hit at (1,1)", tc.name, hit, ok)
 		}
-		if !nearPt(hit.Point, tc.wantPt, 1e-3) || !nearPt(hit.Normal, tc.wantNorm, 1e-3) || math.Abs(float64(hit.T-tc.wantT)) > 1e-4 {
+		if !nearPt(hit.Point, tc.wantPt, 1e-3) || !nearPt(hit.Normal, tc.wantNorm, 1e-3) || !(math.Abs(float64(hit.T-tc.wantT)) <= 1e-4) {
 			t.Fatalf("iso %s: pt=%+v norm=%+v T=%g, want pt=%+v norm=%+v T=%g",
 				tc.name, hit.Point, hit.Normal, hit.T, tc.wantPt, tc.wantNorm, tc.wantT)
 		}
@@ -798,7 +794,7 @@ func TestRaycastProjectedExactEdgesAndNormals(t *testing.T) {
 		if !ok || hit.Col != 1 || hit.Row != 1 {
 			t.Fatalf("hexP %s: got (%+v, %v), want hit at (1,1)", tc.name, hit, ok)
 		}
-		if !nearPt(hit.Point, tc.wantPt, 1e-3) || !nearPt(hit.Normal, tc.wantNorm, 1e-3) || math.Abs(float64(hit.T-tc.wantT)) > 1e-4 {
+		if !nearPt(hit.Point, tc.wantPt, 1e-3) || !nearPt(hit.Normal, tc.wantNorm, 1e-3) || !(math.Abs(float64(hit.T-tc.wantT)) <= 1e-4) {
 			t.Fatalf("hexP %s: pt=%+v norm=%+v T=%g, want pt=%+v norm=%+v T=%g",
 				tc.name, hit.Point, hit.Normal, hit.T, tc.wantPt, tc.wantNorm, tc.wantT)
 		}
@@ -821,12 +817,12 @@ func TestRaycastProjectedExactEdgesAndNormals(t *testing.T) {
 
 	// Top horizontal edge y=18, x in [56, 68].
 	if hit, ok := hexF.Raycast(core.Point{X: 62, Y: 2}, core.Point{X: 62, Y: 34}, tilemap.TileSolid); !ok ||
-		hit.Col != 1 || hit.Row != 1 || !nearPt(hit.Point, core.Point{X: 62, Y: 18}, 1e-3) || !nearPt(hit.Normal, core.Point{X: 0, Y: -1}, 1e-3) || math.Abs(float64(hit.T-0.5)) > 1e-4 {
+		hit.Col != 1 || hit.Row != 1 || !nearPt(hit.Point, core.Point{X: 62, Y: 18}, 1e-3) || !nearPt(hit.Normal, core.Point{X: 0, Y: -1}, 1e-3) || !(math.Abs(float64(hit.T-0.5)) <= 1e-4) {
 		t.Fatalf("hexF top face = (%+v, %v)", hit, ok)
 	}
 	// Upper-left slanted edge from (44, 34) to (56, 18), midpoint (50, 26), normal (-0.8, -0.6).
 	if hit, ok := hexF.Raycast(core.Point{X: 38, Y: 26}, core.Point{X: 62, Y: 26}, tilemap.TileSolid); !ok ||
-		hit.Col != 1 || hit.Row != 1 || !nearPt(hit.Point, core.Point{X: 50, Y: 26}, 1e-3) || !nearPt(hit.Normal, core.Point{X: -0.8, Y: -0.6}, 1e-3) || math.Abs(float64(hit.T-0.5)) > 1e-4 {
+		hit.Col != 1 || hit.Row != 1 || !nearPt(hit.Point, core.Point{X: 50, Y: 26}, 1e-3) || !nearPt(hit.Normal, core.Point{X: -0.8, Y: -0.6}, 1e-3) || !(math.Abs(float64(hit.T-0.5)) <= 1e-4) {
 		t.Fatalf("hexF upper-left face = (%+v, %v)", hit, ok)
 	}
 
@@ -839,7 +835,7 @@ func TestRaycastProjectedExactEdgesAndNormals(t *testing.T) {
 		0, 1,
 	})}
 	// Shared vertex between (0,0) and (1,1) is (32, 32); horizontal ray through (32, 32) from left to right must block at (32, 32).
-	if hit, ok := isoSeam.Raycast(core.Point{X: 0, Y: 32}, core.Point{X: 64, Y: 32}, tilemap.TileSolid); !ok || !nearPt(hit.Point, core.Point{X: 32, Y: 32}, 1e-3) || math.Abs(float64(hit.T-0.5)) > 1e-4 {
+	if hit, ok := isoSeam.Raycast(core.Point{X: 0, Y: 32}, core.Point{X: 64, Y: 32}, tilemap.TileSolid); !ok || !nearPt(hit.Point, core.Point{X: 32, Y: 32}, 1e-3) || !(math.Abs(float64(hit.T-0.5)) <= 1e-4) {
 		t.Fatalf("iso diagonal seam should block at (32,32), got (%+v, %v)", hit, ok)
 	}
 
@@ -853,7 +849,7 @@ func TestRaycastProjectedExactEdgesAndNormals(t *testing.T) {
 	// Solid neighbors (0, 1) and (1, 1) share the vertical seam at x=48, y in [36, 54]; vertical ray from empty (1, 0) center (48, 18) down along x=48 must block at y=36.
 	hexSeam.SetTile(0, 0, 1, 1)
 	hexSeam.SetTile(0, 1, 1, 1)
-	if hit, ok := hexSeam.Raycast(core.Point{X: 48, Y: 18}, core.Point{X: 48, Y: 54}, tilemap.TileSolid); !ok || !nearPt(hit.Point, core.Point{X: 48, Y: 36}, 1e-3) || !nearPt(hit.Normal, core.Point{X: 0, Y: -1}, 1e-3) || math.Abs(float64(hit.T-0.5)) > 1e-4 {
+	if hit, ok := hexSeam.Raycast(core.Point{X: 48, Y: 18}, core.Point{X: 48, Y: 54}, tilemap.TileSolid); !ok || !nearPt(hit.Point, core.Point{X: 48, Y: 36}, 1e-3) || !nearPt(hit.Normal, core.Point{X: 0, Y: -1}, 1e-3) || !(math.Abs(float64(hit.T-0.5)) <= 1e-4) {
 		t.Fatalf("hex shared-edge seam should block at (48,36) norm (0,-1) T=0.5, got (%+v, %v)", hit, ok)
 	}
 }
@@ -939,7 +935,7 @@ func TestRaycastProjectedOracleAcrossOrientationsChunksAndOrigins(t *testing.T) 
 							t.Fatalf("ray %d (%+v -> %+v): got cell (%d,%d) T=%g, want (%d,%d) T=%g",
 								ri, rp.from, rp.to, got.Col, got.Row, got.T, bestCol, bestRow, bestT)
 						}
-						if math.Abs(float64(got.T)-bestT) > 1e-3 {
+						if !(math.Abs(float64(got.T)-bestT) <= 1e-3) {
 							t.Fatalf("ray %d: T=%g, want %g", ri, got.T, bestT)
 						}
 						wantPt := core.Point{
@@ -993,7 +989,7 @@ func TestRaycastProjectedDistantSparseChunk(t *testing.T) {
 			// Raycast from left of center to center hits (targetCol, targetRow) with outward normal facing left.
 			from := core.Point{X: center.X - core.Points(pc.tw*2), Y: center.Y}
 			hit, ok := m.Raycast(from, center, tilemap.TileSolid)
-			if !ok || hit.Col != targetCol || hit.Row != targetRow || hit.Normal.X >= 0 {
+			if !ok || hit.Col != targetCol || hit.Row != targetRow || !(hit.Normal.X < 0) {
 				t.Fatalf("distant Raycast = (%+v, %v), want (%d,%d) with Normal.X < 0", hit, ok, targetCol, targetRow)
 			}
 		})
@@ -1043,7 +1039,7 @@ func TestRaycastHexBrickWallCorners(t *testing.T) {
 		hit, ok := pointy.Raycast(tc.from, tc.to, tilemap.TileSolid)
 		if !ok || hit.Col != tc.wantCol || hit.Row != tc.wantRow ||
 			!nearPt(hit.Point, tc.wantPt, 1e-3) || !nearPt(hit.Normal, tc.wantNorm, 1e-3) ||
-			math.Abs(float64(hit.T-tc.wantT)) > 1e-4 {
+			!(math.Abs(float64(hit.T-tc.wantT)) <= 1e-4) {
 			t.Fatalf("%s: got (%+v, %v), want (%d,%d) pt=%+v norm=%+v T=%g",
 				tc.name, hit, ok, tc.wantCol, tc.wantRow, tc.wantPt, tc.wantNorm, tc.wantT)
 		}
@@ -1086,7 +1082,7 @@ func TestRaycastHexBrickWallCorners(t *testing.T) {
 		hit, ok := flat.Raycast(tc.from, tc.to, tilemap.TileSolid)
 		if !ok || hit.Col != tc.wantCol || hit.Row != tc.wantRow ||
 			!nearPt(hit.Point, tc.wantPt, 1e-3) || !nearPt(hit.Normal, tc.wantNorm, 1e-3) ||
-			math.Abs(float64(hit.T-tc.wantT)) > 1e-4 {
+			!(math.Abs(float64(hit.T-tc.wantT)) <= 1e-4) {
 			t.Fatalf("%s: got (%+v, %v), want (%d,%d) pt=%+v norm=%+v T=%g",
 				tc.name, hit, ok, tc.wantCol, tc.wantRow, tc.wantPt, tc.wantNorm, tc.wantT)
 		}
@@ -1119,7 +1115,7 @@ func TestRaycastDiamondExitFaceOutwardMiss(t *testing.T) {
 			t.Fatalf("orient=%d exit b=0 outward spuriously hit %+v", orient, hit)
 		}
 		// Moving INWARD from (45, 30) into (0, 0) must HIT at T=0 with bottom-right outward normal.
-		if hit, ok := m.Raycast(core.Point{X: 45, Y: 30}, core.Point{X: 35, Y: 17.5}, tilemap.TileSolid); !ok || hit.Col != 0 || hit.Row != 0 || hit.T != 0 || hit.Normal.X <= 0 || hit.Normal.Y <= 0 {
+		if hit, ok := m.Raycast(core.Point{X: 45, Y: 30}, core.Point{X: 35, Y: 17.5}, tilemap.TileSolid); !ok || hit.Col != 0 || hit.Row != 0 || hit.T != 0 || !(hit.Normal.X > 0) || !(hit.Normal.Y > 0) {
 			t.Fatalf("orient=%d inward from exit face = (%+v, %v), want T=0 hit with (+,+) normal", orient, hit, ok)
 		}
 	}
@@ -1211,7 +1207,7 @@ func TestRaycastHexOversizedSideLength(t *testing.T) {
 						if !gotOK {
 							continue
 						}
-						if got.Col != bestCol || got.Row != bestRow || math.Abs(float64(got.T)-bestT) > 1e-3 {
+						if got.Col != bestCol || got.Row != bestRow || !(math.Abs(float64(got.T)-bestT) <= 1e-3) {
 							t.Fatalf("ang %d pair %d: got (%d,%d) T=%g, want (%d,%d) T=%g",
 								ai, pi, got.Col, got.Row, got.T, bestCol, bestRow, bestT)
 						}
@@ -1242,7 +1238,7 @@ func TestRaycastHexSharedEdgeIntoSolidVertex(t *testing.T) {
 
 	if hit, ok := hexP.Raycast(core.Point{X: 48, Y: 38}, core.Point{X: 48, Y: 70}, tilemap.TileSolid); !ok ||
 		hit.Col != 1 || hit.Row != 2 || !nearPt(hit.Point, core.Point{X: 48, Y: 54}, 1e-3) ||
-		!nearPt(hit.Normal, core.Point{X: 0, Y: -1}, 1e-3) || math.Abs(float64(hit.T-0.5)) > 1e-4 {
+		!nearPt(hit.Normal, core.Point{X: 0, Y: -1}, 1e-3) || !(math.Abs(float64(hit.T-0.5)) <= 1e-4) {
 		t.Fatalf("pointy shared-edge into vertex = (%+v, %v), want (1,2) pt=(48,54) norm=(0,-1) T=0.5", hit, ok)
 	}
 
@@ -1260,7 +1256,7 @@ func TestRaycastHexSharedEdgeIntoSolidVertex(t *testing.T) {
 
 	if hit, ok := hexF.Raycast(core.Point{X: 38, Y: 48}, core.Point{X: 70, Y: 48}, tilemap.TileSolid); !ok ||
 		hit.Col != 2 || hit.Row != 1 || !nearPt(hit.Point, core.Point{X: 54, Y: 48}, 1e-3) ||
-		!nearPt(hit.Normal, core.Point{X: -1, Y: 0}, 1e-3) || math.Abs(float64(hit.T-0.5)) > 1e-4 {
+		!nearPt(hit.Normal, core.Point{X: -1, Y: 0}, 1e-3) || !(math.Abs(float64(hit.T-0.5)) <= 1e-4) {
 		t.Fatalf("flat shared-edge into vertex = (%+v, %v), want (2,1) pt=(54,48) norm=(-1,0) T=0.5", hit, ok)
 	}
 }

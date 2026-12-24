@@ -20,7 +20,7 @@ func TestKeyboardHoldsMoveUntilRelease(t *testing.T) {
 	app.KeyDown("d")
 	app.Advance(time.Second)
 	held := g.level.playerBody.Bounds().X
-	if held-startX < 60 {
+	if !(held-startX >= 60) {
 		t.Fatalf("holding D for 1s moved the explorer %.1f px, want at least 60", held-startX)
 	}
 
@@ -40,7 +40,7 @@ func TestKeyboardHoldsMoveUntilRelease(t *testing.T) {
 	app.KeyDown("left")
 	app.Advance(300 * time.Millisecond)
 	app.KeyUp("left")
-	if !g.level.facingLeft || g.level.playerBody.Bounds().X >= stopped {
+	if !g.level.facingLeft || !(g.level.playerBody.Bounds().X < stopped) {
 		t.Fatalf("left arrow did not move the explorer left: x %.1f -> %.1f, facingLeft=%v", stopped, g.level.playerBody.Bounds().X, g.level.facingLeft)
 	}
 
@@ -49,7 +49,7 @@ func TestKeyboardHoldsMoveUntilRelease(t *testing.T) {
 	tapPeak := jumpPeak(app, g, func() { app.Key("space") })
 	holdPeak := jumpPeak(app, g, func() { app.KeyDown("space") })
 	app.KeyUp("space")
-	if tapPeak <= 0 || holdPeak <= tapPeak {
+	if !(tapPeak > 0) || !(holdPeak > tapPeak) {
 		t.Fatalf("jump heights: tap %.1f px, hold %.1f px; want a held jump higher than a tapped one", tapPeak, holdPeak)
 	}
 }
@@ -155,7 +155,7 @@ func TestGamepadPlaysAndPauses(t *testing.T) {
 	full := g.level.playerBody.Bounds().X - x
 	app.SetGamepadAxis(1, gamepad.AxisLeftX, 0)
 	app.Advance(500 * time.Millisecond)
-	if full < 60 {
+	if !(full >= 60) {
 		t.Fatalf("a full stick push for 1s moved the explorer %.1f px, want at least 60", full)
 	}
 
@@ -164,7 +164,7 @@ func TestGamepadPlaysAndPauses(t *testing.T) {
 	app.SetGamepadButton(1, gamepad.ButtonDPadLeft, 1)
 	app.Advance(300 * time.Millisecond)
 	app.SetGamepadButton(1, gamepad.ButtonDPadLeft, 0)
-	if g.level.playerBody.Bounds().X >= x {
+	if !(g.level.playerBody.Bounds().X < x) {
 		t.Fatalf("D-pad left did not move the explorer left: %.1f -> %.1f", x, g.level.playerBody.Bounds().X)
 	}
 	app.Advance(500 * time.Millisecond)
@@ -172,7 +172,7 @@ func TestGamepadPlaysAndPauses(t *testing.T) {
 	// South jumps.
 	app.SetGamepadButton(1, gamepad.ButtonSouth, 1)
 	app.Advance(2 * testFrame)
-	if g.level.playerBody.VY >= 0 {
+	if !(g.level.playerBody.VY < 0) {
 		t.Fatalf("South did not start a jump: VY=%v", g.level.playerBody.VY)
 	}
 	app.SetGamepadButton(1, gamepad.ButtonSouth, 0)
@@ -235,7 +235,7 @@ func TestTouchControlsHideOnDesktopUntilTouched(t *testing.T) {
 	if !app.Exists("id:touch-jump") || !app.Exists("id:touch-move") {
 		t.Fatalf("a touch did not show the touch controls: visible=%v device=%v alpha=%v", g.touch.Visible(), g.touch.Tracker().LastDevice(), g.touch.Alpha())
 	}
-	if g.level.playerBody.VY >= 0 {
+	if !(g.level.playerBody.VY < 0) {
 		t.Fatalf("a touch on the jump button did not start a jump: VY=%v", g.level.playerBody.VY)
 	}
 	finger.Lift()
@@ -255,10 +255,10 @@ func TestTouchControlsStayInsideTheSafeArea(t *testing.T) {
 	app, g := startCaveRun(t, nsgotest.Environment(core.Environment{Idiom: core.IdiomPhone, SafeArea: core.Edges{Left: 47, Right: 47, Bottom: 21}}))
 	startPlaying(t, app, g)
 	move, jump := controlFrame(t, g, "move"), controlFrame(t, g, "jump")
-	if move.Origin.X < 47 || jump.Origin.X+jump.Size.Width > 960-47 || move.Origin.Y+move.Size.Height > 540-21 {
+	if !(move.Origin.X >= 47) || !(jump.Origin.X+jump.Size.Width <= 960-47) || !(move.Origin.Y+move.Size.Height <= 540-21) {
 		t.Fatalf("controls outside the safe area: move %+v, jump %+v", move, jump)
 	}
-	if move.Size.Width < 44 || jump.Size.Width <= move.Size.Width*0.6 {
+	if !(move.Size.Width >= 44) || !(jump.Size.Width > move.Size.Width*0.6) {
 		t.Fatalf("control sizes: move %+v, jump %+v", move.Size, jump.Size)
 	}
 }
@@ -307,14 +307,14 @@ func TestLandscapePhonePlayfieldFillsViewHeight(t *testing.T) {
 
 		size := g.currentViewSize()
 		pl := g.effectiveViewport(size).Layout(size)
-		if pl.ScaleX < 2 || pl.ScaleY < 2 {
+		if !(pl.ScaleX >= 2) || !(pl.ScaleY >= 2) {
 			t.Fatalf("landscape phone viewport scale = (%v, %v), want >= 2", pl.ScaleX, pl.ScaleY)
 		}
-		if math.Abs(float64(pl.Rect.Size.Height-size.Height)) > 0.5 {
+		if !(math.Abs(float64(pl.Rect.Size.Height-size.Height)) <= 0.5) {
 			t.Fatalf("playfield height = %v, want full view height %v", pl.Rect.Size.Height, size.Height)
 		}
 		coverage := float64(pl.Rect.Size.Width*pl.Rect.Size.Height) / float64(size.Width*size.Height)
-		if coverage < 0.75 {
+		if !(coverage >= 0.75) {
 			t.Fatalf("playfield coverage = %.2f, want >= 0.75 (rect=%+v)", coverage, pl.Rect)
 		}
 
@@ -346,14 +346,14 @@ func TestLandscapePhonePlayfieldFillsViewHeight(t *testing.T) {
 
 		size := g.currentViewSize()
 		pl := g.effectiveViewport(size).Layout(size)
-		if pl.ScaleX < 1.8 || pl.ScaleY < 1.8 {
+		if !(pl.ScaleX >= 1.8) || !(pl.ScaleY >= 1.8) {
 			t.Fatalf("750x340 viewport scale = (%v, %v), want fractional scale > 1.8 instead of 1x", pl.ScaleX, pl.ScaleY)
 		}
-		if math.Abs(float64(pl.Rect.Size.Height-size.Height)) > 0.5 {
+		if !(math.Abs(float64(pl.Rect.Size.Height-size.Height)) <= 0.5) {
 			t.Fatalf("playfield height = %v, want full view height %v", pl.Rect.Size.Height, size.Height)
 		}
 		coverage := float64(pl.Rect.Size.Width*pl.Rect.Size.Height) / float64(size.Width*size.Height)
-		if coverage < 0.75 {
+		if !(coverage >= 0.75) {
 			t.Fatalf("playfield coverage = %.2f, want >= 0.75 (rect=%+v)", coverage, pl.Rect)
 		}
 	})
@@ -379,7 +379,7 @@ func TestLandscapePhonePlayfieldFillsViewHeight(t *testing.T) {
 
 		size := g.currentViewSize()
 		pl := g.effectiveViewport(size).Layout(size)
-		if pl.ScaleX < 1.8 || math.Abs(float64(pl.Rect.Size.Height-size.Height)) > 0.5 {
+		if !(pl.ScaleX >= 1.8) || !(math.Abs(float64(pl.Rect.Size.Height-size.Height)) <= 0.5) {
 			t.Fatalf("compact desktop 750x340 placement = %+v, want fractional fill of 340pt height", pl)
 		}
 	})

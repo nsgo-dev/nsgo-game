@@ -151,7 +151,7 @@ func TestSummarizeHotCPUFunction(t *testing.T) {
 	for _, e := range sum.Entries {
 		if strings.Contains(e.Function, "deliberateHotCPUWork") {
 			found = true
-			if e.Flat <= 0 || e.Cum <= 0 || e.FlatPct <= 0 || e.CumPct <= 0 {
+			if e.Flat <= 0 || e.Cum <= 0 || !(e.FlatPct > 0) || !(e.CumPct > 0) {
 				t.Errorf("deliberateHotCPUWork expected positive flat/cum stats: %+v", e)
 			}
 			if e.File == "" || e.Line <= 0 || !strings.Contains(e.Location, ":") {

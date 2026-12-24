@@ -87,7 +87,7 @@ func TestSkeletonAndParts(t *testing.T) {
 	if len(s.Joints) != 20 || len(s.Bones) != 19 || len(s.Handles) != 4 {
 		t.Fatalf("%d joints, %d bones, %d handles", len(s.Joints), len(s.Bones), len(s.Handles))
 	}
-	if head, ankle := s.Joints["head"], s.Joints["ankleN"]; head[1] >= ankle[1] {
+	if head, ankle := s.Joints["head"], s.Joints["ankleN"]; !(head[1] < ankle[1]) {
 		t.Fatalf("the head (%v) is not above the ankle (%v)", head, ankle)
 	}
 	parts := pixelfx.PosedParts(pixelfx.Ready.Hold("sword"))
@@ -100,7 +100,7 @@ func TestSkeletonAndParts(t *testing.T) {
 			t.Errorf("PosedParts has no %s: %v", want, names)
 		}
 	}
-	if f := pixelfx.Shortfall(pixelfx.Pose{}.With(pixelfx.FX.Is(60), pixelfx.FY.Is(-30))); f < 20 {
+	if f := pixelfx.Shortfall(pixelfx.Pose{}.With(pixelfx.FX.Is(60), pixelfx.FY.Is(-30))); !(f >= 20) {
 		t.Errorf("a hand asked to reach 60 px falls %v short, want well over 20", f)
 	}
 }
@@ -116,7 +116,7 @@ func TestPoseAtStepsAndSnaps(t *testing.T) {
 	if x, _ := p.Get(pixelfx.FX); x != 17 {
 		t.Errorf("half a step later, FX is %v, want it held at 17", x)
 	}
-	if x, _ := p.Get(pixelfx.X); x <= 6 {
+	if x, _ := p.Get(pixelfx.X); !(x > 6) {
 		t.Errorf("half a step later, X is %v, want past 6", x)
 	}
 	if x, _ := pixelfx.PoseAt(track, 1.5).Get(pixelfx.FX); x != 23 {
@@ -138,7 +138,7 @@ func TestActTimingIsPlainData(t *testing.T) {
 		New: func(*pixelfx.Options) pixelfx.Instance { return &pixelfx.Funcs{} },
 	}
 	tm := pixelfx.ActTiming(e)
-	if tm.Windup != 0.3 || tm.Recovery < 0.39 || tm.Recovery > 0.41 || len(tm.Hits) != 2 || tm.Hits[0].Push != 0 || tm.Hits[1].Push != 0 || *tm.Hits[0].At != 0 {
+	if tm.Windup != 0.3 || !(tm.Recovery >= 0.39) || !(tm.Recovery <= 0.41) || len(tm.Hits) != 2 || tm.Hits[0].Push != 0 || tm.Hits[1].Push != 0 || *tm.Hits[0].At != 0 {
 		t.Fatalf("timing %+v", tm)
 	}
 	data, err := json.Marshal(tm.Poses[1].Pose)

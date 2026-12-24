@@ -620,10 +620,10 @@ func TestCameraMovesExactTargetsAndBoundsOnGameLoop(t *testing.T) {
 			Update: func(dt time.Duration) {
 				mv.Update(dt)
 				vb := cam.VisibleBounds()
-				if vb.Origin.X < bounds.Origin.X-1e-3 ||
-					vb.Origin.Y < bounds.Origin.Y-1e-3 ||
-					vb.Origin.X+vb.Size.Width > bounds.Origin.X+bounds.Size.Width+1e-3 ||
-					vb.Origin.Y+vb.Size.Height > bounds.Origin.Y+bounds.Size.Height+1e-3 {
+				if !(vb.Origin.X >= bounds.Origin.X-1e-3) ||
+					!(vb.Origin.Y >= bounds.Origin.Y-1e-3) ||
+					!(vb.Origin.X+vb.Size.Width <= bounds.Origin.X+bounds.Size.Width+1e-3) ||
+					!(vb.Origin.Y+vb.Size.Height <= bounds.Origin.Y+bounds.Size.Height+1e-3) {
 					t.Errorf("VisibleBounds %+v escaped Bounds %+v", vb, bounds)
 				}
 			},

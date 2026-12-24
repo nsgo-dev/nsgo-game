@@ -122,18 +122,18 @@ func TestTouchTwinStickMoveAimFireAndNova(t *testing.T) {
 	mt.moveTo(2, core.Point{X: aimOrigin.X, Y: aimOrigin.Y - 50})
 	app.Advance(150 * time.Millisecond)
 
-	if gc.Arena.Player.X <= startX+5 || gc.Arena.Player.Y >= startY-5 {
+	if !(gc.Arena.Player.X > startX+5) || !(gc.Arena.Player.Y < startY-5) {
 		t.Fatalf("expected diagonal up-right move stick drag to move ship (+X, -Y): start=(%.1f, %.1f) now=(%.1f, %.1f)",
 			startX, startY, gc.Arena.Player.X, gc.Arena.Player.Y)
 	}
-	if gc.Arena.Control.AimStickY >= -0.8 || math.Abs(float64(gc.Arena.Control.AimStickX)) > 0.05 {
+	if !(gc.Arena.Control.AimStickY < -0.8) || !(math.Abs(float64(gc.Arena.Control.AimStickX)) <= 0.05) {
 		t.Fatalf("aim stick dragged up got AimStick=(%v, %v), want ~(0, -1)", gc.Arena.Control.AimStickX, gc.Arena.Control.AimStickY)
 	}
 	if !gc.Arena.Control.Fire {
 		t.Fatal("expected Fire=true while aim stick is pushed past its dead zone")
 	}
 	wantUp := float32(-math.Pi / 2)
-	if diff := angleDiff(gc.Arena.Player.AimAngle, wantUp); diff > 0.05 {
+	if diff := angleDiff(gc.Arena.Player.AimAngle, wantUp); !(diff <= 0.05) {
 		t.Fatalf("AimAngle while aiming up = %v, want %v (diff %v)", gc.Arena.Player.AimAngle, wantUp, diff)
 	}
 	if gc.Arena.ActiveBullets() == 0 {
@@ -143,12 +143,12 @@ func TestTouchTwinStickMoveAimFireAndNova(t *testing.T) {
 	// 3. Drag aim stick down-left and verify AimStickX < 0, AimStickY > 0 (screen-down Y).
 	mt.moveTo(2, core.Point{X: aimOrigin.X - 45, Y: aimOrigin.Y + 45})
 	app.Advance(2 * testFrame)
-	if gc.Arena.Control.AimStickX >= -0.5 || gc.Arena.Control.AimStickY <= 0.5 {
+	if !(gc.Arena.Control.AimStickX < -0.5) || !(gc.Arena.Control.AimStickY > 0.5) {
 		t.Fatalf("aim stick dragged down-left got AimStick=(%v, %v), want (< -0.5, > 0.5)",
 			gc.Arena.Control.AimStickX, gc.Arena.Control.AimStickY)
 	}
 	wantDownLeft := float32(3 * math.Pi / 4)
-	if diff := angleDiff(gc.Arena.Player.AimAngle, wantDownLeft); diff > 0.1 {
+	if diff := angleDiff(gc.Arena.Player.AimAngle, wantDownLeft); !(diff <= 0.1) {
 		t.Fatalf("AimAngle while aiming down-left = %v, want %v (diff %v)", gc.Arena.Player.AimAngle, wantDownLeft, diff)
 	}
 
@@ -167,7 +167,7 @@ func TestTouchTwinStickMoveAimFireAndNova(t *testing.T) {
 	// Place an enemy directly to the right of the player and verify auto-aim snaps to it.
 	gc.Arena.spawnEnemyAt(EnemySwarm, gc.Arena.Player.X+60, gc.Arena.Player.Y)
 	app.Advance(2 * testFrame)
-	if diff := angleDiff(gc.Arena.Player.AimAngle, 0); diff > 0.1 {
+	if diff := angleDiff(gc.Arena.Player.AimAngle, 0); !(diff <= 0.1) {
 		t.Fatalf("after releasing aim stick, auto-aim AimAngle = %v, want ~0 toward enemy on +X", gc.Arena.Player.AimAngle)
 	}
 
@@ -176,7 +176,7 @@ func TestTouchTwinStickMoveAimFireAndNova(t *testing.T) {
 	mt.down(3, novaCenter)
 	app.Advance(2 * testFrame)
 	mt.up(3)
-	if gc.Arena.Player.NovaCooldown <= 0 {
+	if !(gc.Arena.Player.NovaCooldown > 0) {
 		t.Fatal("expected pressing touch NOVA button to trigger Nova cooldown")
 	}
 	if gc.Arena.Score <= scoreBefore {
@@ -219,7 +219,7 @@ func TestTouchNeverSetsStaleWorldAim(t *testing.T) {
 		t.Fatal("touch on open canvas set HasWorldAim")
 	}
 	wantUp := float32(-math.Pi / 2)
-	if diff := angleDiff(gc.Arena.Player.AimAngle, wantUp); diff > 0.1 {
+	if diff := angleDiff(gc.Arena.Player.AimAngle, wantUp); !(diff <= 0.1) {
 		t.Fatalf("auto-aim after touch aimed at %v, want %v (nearest enemy above, not stale touch below)", gc.Arena.Player.AimAngle, wantUp)
 	}
 
@@ -241,7 +241,7 @@ func TestTouchNeverSetsStaleWorldAim(t *testing.T) {
 	if !gc.Arena.Control.Fire {
 		t.Fatal("expected left mouse press to fire on desktop")
 	}
-	if diff := angleDiff(gc.Arena.Player.AimAngle, 0); diff > 0.1 {
+	if diff := angleDiff(gc.Arena.Player.AimAngle, 0); !(diff <= 0.1) {
 		t.Fatalf("desktop mouse aim to right of ship got AimAngle = %v, want ~0", gc.Arena.Player.AimAngle)
 	}
 	app.PressUp("arena-view")
@@ -292,10 +292,10 @@ func TestTouchControlsStayInsideSafeAreaAndLeaveShipUncovered(t *testing.T) {
 	nova := touchControlFrame(t, gc, "nova")
 
 	for name, f := range map[string]core.Bounds{"move": move, "aim": aim, "nova": nova} {
-		if f.Origin.X < safe.Left || f.Origin.X+f.Size.Width > 844-safe.Right || f.Origin.Y < safe.Top || f.Origin.Y+f.Size.Height > 390-safe.Bottom {
+		if !(f.Origin.X >= safe.Left) || !(f.Origin.X+f.Size.Width <= 844-safe.Right) || !(f.Origin.Y >= safe.Top) || !(f.Origin.Y+f.Size.Height <= 390-safe.Bottom) {
 			t.Fatalf("%s frame %+v extends outside safe area %+v", name, f, safe)
 		}
-		if f.Size.Width < 44 || f.Size.Height < 44 {
+		if !(f.Size.Width >= 44) || !(f.Size.Height >= 44) {
 			t.Fatalf("%s frame %+v is smaller than 44pt minimum touch target", name, f)
 		}
 	}
@@ -306,7 +306,7 @@ func TestTouchControlsStayInsideSafeAreaAndLeaveShipUncovered(t *testing.T) {
 	if boundsOverlap(nova, aim) {
 		t.Fatalf("nova %+v and aim %+v overlap", nova, aim)
 	}
-	if nova.Origin.Y+nova.Size.Height > aim.Origin.Y {
+	if !(nova.Origin.Y+nova.Size.Height <= aim.Origin.Y) {
 		t.Fatalf("expected nova %+v to sit above aim %+v", nova, aim)
 	}
 

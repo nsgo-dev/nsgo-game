@@ -164,7 +164,7 @@ layers:
 
 	trScout, _ := world.Hierarchy2D().Local(scout)
 	trIdle, _ := world.Hierarchy2D().Local(idle)
-	if math.Abs(float64(trScout.X-20)) > 1e-4 {
+	if !(math.Abs(float64(trScout.X-20)) <= 1e-4) {
 		t.Fatalf("scout X after v1 steps = %v, want 20", trScout.X)
 	}
 	if trIdle.X != 5 || trIdle.Y != 5 {
@@ -198,7 +198,7 @@ layers:
 		t.Fatalf("bad reload error is not structured *loaderr.Error with file/line: %v (%+v)", badReloadErr, le)
 	}
 	trScout, _ = world.Hierarchy2D().Local(scout)
-	if math.Abs(float64(trScout.X-30)) > 1e-4 {
+	if !(math.Abs(float64(trScout.X-30)) <= 1e-4) {
 		t.Fatalf("v1 did not stay active after syntax error: scout X = %v, want 30", trScout.X)
 	}
 
@@ -223,7 +223,7 @@ export function onRestoreState(ctx, prev) {
 		t.Fatalf("expected onRestoreState error, got %v", restoreThrowErr)
 	}
 	trScout, _ = world.Hierarchy2D().Local(scout)
-	if math.Abs(float64(trScout.X-40)) > 1e-4 {
+	if !(math.Abs(float64(trScout.X-40)) <= 1e-4) {
 		t.Fatalf("v1 did not stay active after onRestoreState throw: scout X = %v, want 40", trScout.X)
 	}
 
@@ -247,7 +247,7 @@ export function onRestoreState(ctx, prev) {
 	}
 	trScout, _ = world.Hierarchy2D().Local(scout)
 	// X was 40; v2 adds speed*2*0.5 = 20 -> 60; Y becomes 1.
-	if math.Abs(float64(trScout.X-60)) > 1e-4 || math.Abs(float64(trScout.Y-1)) > 1e-4 {
+	if !(math.Abs(float64(trScout.X-60)) <= 1e-4) || !(math.Abs(float64(trScout.Y-1)) <= 1e-4) {
 		t.Fatalf("scout pos after v2 step = (%v, %v), want (60, 1)", trScout.X, trScout.Y)
 	}
 	lastEv := events[len(events)-1]
@@ -360,7 +360,7 @@ export function onStep(ctx, dt) {
 		t.Fatalf("helper reload = (%v, %v), want (true, nil)", helperReloaded, helperErr)
 	}
 	tr, _ := world.Hierarchy2D().Local(e)
-	if math.Abs(float64(tr.X-22)) > 1e-4 {
+	if !(math.Abs(float64(tr.X-22)) <= 1e-4) {
 		t.Fatalf("hero X after helper hot-reload = %v, want 22", tr.X)
 	}
 }

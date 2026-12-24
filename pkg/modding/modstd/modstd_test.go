@@ -480,10 +480,10 @@ export function checkPermissions() {
 	if obj["firstNode"] != "crate" || obj["afterHide"] != nil || obj["afterLayerNode"] != "crate" {
 		t.Fatalf("raycast results = %#v", obj)
 	}
-	if n, _ := asNum(obj["sphereCount"]); n < 1 {
+	if n, _ := asNum(obj["sphereCount"]); !(n >= 1) {
 		t.Fatalf("sphereCount = %v, want >= 1", n)
 	}
-	if n, _ := asNum(obj["aabbCount"]); n < 1 {
+	if n, _ := asNum(obj["aabbCount"]); !(n >= 1) {
 		t.Fatalf("aabbCount = %v, want >= 1", n)
 	}
 	if fz, _ := asNum(obj["camForwardZ"]); !near(fz, -1, 1e-3) {

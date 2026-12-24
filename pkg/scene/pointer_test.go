@@ -240,7 +240,7 @@ func TestPointerDispatcherCaptureDragCancelAndRelease(t *testing.T) {
 	// Drag off a directly over b at view (156, 100) == world (128, 100):
 	// a keeps receiving move, b receives nothing, cursor stays Grabbing.
 	d.DispatchMove(1, core.Point{X: 156, Y: 100}, core.Modifiers{})
-	if math.Abs(float64(lastDragWorld.X)-128) > 1e-3 || math.Abs(float64(lastDragLocal.X)-36) > 1e-3 {
+	if !(math.Abs(float64(lastDragWorld.X)-128) <= 1e-3) || !(math.Abs(float64(lastDragLocal.X)-36) <= 1e-3) {
 		t.Fatalf("captured drag pos world=%+v local=%+v, want world.X=128 local.X=36", lastDragWorld, lastDragLocal)
 	}
 	if got := d.Cursor(); got != core.CursorGrabbing {
@@ -805,7 +805,7 @@ func TestPointerDispatcherTouchCleanupWheelCaptureButtonsAndRepeatDrag(t *testin
 	if lastButtons != wantBoth {
 		t.Fatalf("multi-button move Buttons = %#x, want %#x", lastButtons, wantBoth)
 	}
-	if len(dragWorldX) == 0 || math.Abs(float64(dragWorldX[len(dragWorldX)-1])-33) > 1e-3 {
+	if len(dragWorldX) == 0 || !(math.Abs(float64(dragWorldX[len(dragWorldX)-1])-33) <= 1e-3) {
 		t.Fatalf("repeated-layer captured drag WorldPos.X = %v, want 33", dragWorldX)
 	}
 	d.HandleMouseMove(core.MouseEvent{Position: core.Point{X: 135, Y: 48}, PressedButton: core.MouseButtonNone})

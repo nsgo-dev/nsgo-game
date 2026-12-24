@@ -227,7 +227,7 @@ func TestLightsFollowTheirNodesUnderAMovedRoot(t *testing.T) {
 		t.Fatalf("wisp light at %v, wisp mesh at %v", got, wisp)
 	}
 	// The wisp orbits in world space, whatever its parent's transform.
-	if r := math.Hypot(float64(wisp.X), float64(wisp.Z)); math.Abs(r-1.95) > 1e-3 {
+	if r := math.Hypot(float64(wisp.X), float64(wisp.Z)); !(math.Abs(r-1.95) <= 1e-3) {
 		t.Fatalf("wisp orbit radius = %.4f, want 1.95", r)
 	}
 
@@ -236,7 +236,7 @@ func TestLightsFollowTheirNodesUnderAMovedRoot(t *testing.T) {
 		t.Fatalf("shrine glow light at %v, shrine core at %v", got, glow)
 	}
 	// The shrine stands at the root's origin, so its glow moves with the root.
-	if math.Abs(float64(glow.X-3)) > 1e-3 || math.Abs(float64(glow.Z+2)) > 1e-3 {
+	if !(math.Abs(float64(glow.X-3)) <= 1e-3) || !(math.Abs(float64(glow.Z+2)) <= 1e-3) {
 		t.Fatalf("shrine glow at %v, want above the moved root at (3, _, -2)", glow)
 	}
 }
@@ -360,7 +360,7 @@ func TestSwitch3DTo2DAndBackWithSharedInputAndSound(t *testing.T) {
 			})
 			app.Settle()
 			app.KeyUp("d")
-			if math.Abs(float64(c.Scene.Orbit.Yaw-yawBefore-keyOrbitStep)) > 1e-4 {
+			if !(math.Abs(float64(c.Scene.Orbit.Yaw-yawBefore-keyOrbitStep)) <= 1e-4) {
 				t.Fatalf("shared Actions did not orbit 3D camera: yaw %.4f -> %.4f", yawBefore, c.Scene.Orbit.Yaw)
 			}
 
@@ -403,7 +403,7 @@ func TestSwitch3DTo2DAndBackWithSharedInputAndSound(t *testing.T) {
 			app.Advance(20 * time.Millisecond)
 
 			posAfter := c.Map.TravelerPos()
-			if posAfter.Y >= posBefore.Y-30 {
+			if !(posAfter.Y < posBefore.Y-30) {
 				t.Fatalf("shared Actions W did not move 2D traveler north: before=%v after=%v", posBefore, posAfter)
 			}
 			if !c.Map.NearPortal() {
@@ -572,7 +572,7 @@ func TestCameraOrbitAndResetChangeRenderedView(t *testing.T) {
 	app.Settle()
 	app.Advance(16 * time.Millisecond)
 
-	if math.Abs(float64(c.Scene.Orbit.Yaw-yawBefore)) < 0.4 {
+	if !(math.Abs(float64(c.Scene.Orbit.Yaw-yawBefore)) >= 0.4) {
 		t.Fatalf("camera yaw did not orbit: before=%.3f after=%.3f", yawBefore, c.Scene.Orbit.Yaw)
 	}
 	afterImg, err := app.GPUReadPixels("id:lantern-gpu")
@@ -585,9 +585,9 @@ func TestCameraOrbitAndResetChangeRenderedView(t *testing.T) {
 
 	// Reset button returns camera to default vantage point.
 	app.Press("id:btn-reset")
-	if math.Abs(float64(c.Scene.Orbit.Yaw-defaultOrbitYaw)) > 1e-3 ||
-		math.Abs(float64(c.Scene.Orbit.Pitch-defaultOrbitPitch)) > 1e-3 ||
-		math.Abs(float64(c.Scene.Orbit.Distance-defaultOrbitDist)) > 1e-3 {
+	if !(math.Abs(float64(c.Scene.Orbit.Yaw-defaultOrbitYaw)) <= 1e-3) ||
+		!(math.Abs(float64(c.Scene.Orbit.Pitch-defaultOrbitPitch)) <= 1e-3) ||
+		!(math.Abs(float64(c.Scene.Orbit.Distance-defaultOrbitDist)) <= 1e-3) {
 		t.Fatalf("Reset did not restore defaults: yaw=%.3f pitch=%.3f dist=%.3f",
 			c.Scene.Orbit.Yaw, c.Scene.Orbit.Pitch, c.Scene.Orbit.Distance)
 	}
@@ -642,10 +642,10 @@ func TestHUDControlsAndOpenAreaDragPassThrough(t *testing.T) {
 	})
 	app.Settle()
 
-	if math.Abs(float64(c.Scene.Orbit.Yaw-yawBefore)) < 0.2 {
+	if !(math.Abs(float64(c.Scene.Orbit.Yaw-yawBefore)) >= 0.2) {
 		t.Fatalf("open-area mouse drag did not change yaw: before=%.3f after=%.3f", yawBefore, c.Scene.Orbit.Yaw)
 	}
-	if math.Abs(float64(c.Scene.Orbit.Pitch-pitchBefore)) < 0.05 {
+	if !(math.Abs(float64(c.Scene.Orbit.Pitch-pitchBefore)) >= 0.05) {
 		t.Fatalf("open-area mouse drag did not change pitch: before=%.3f after=%.3f", pitchBefore, c.Scene.Orbit.Pitch)
 	}
 
@@ -662,7 +662,7 @@ func TestHUDControlsAndOpenAreaDragPassThrough(t *testing.T) {
 		}
 	})
 	app.Settle()
-	if math.Abs(float64(c.Scene.Orbit.Yaw-yawBeforeTouch)) < 0.2 {
+	if !(math.Abs(float64(c.Scene.Orbit.Yaw-yawBeforeTouch)) >= 0.2) {
 		t.Fatalf("open-area touch drag did not change yaw: before=%.3f after=%.3f", yawBeforeTouch, c.Scene.Orbit.Yaw)
 	}
 
@@ -677,7 +677,7 @@ func TestHUDControlsAndOpenAreaDragPassThrough(t *testing.T) {
 		}
 	})
 	app.Settle()
-	if c.Scene.Orbit.Distance >= distBefore-0.1 {
+	if !(c.Scene.Orbit.Distance < distBefore-0.1) {
 		t.Fatalf("mouse wheel did not zoom in: before=%.3f after=%.3f", distBefore, c.Scene.Orbit.Distance)
 	}
 
@@ -722,7 +722,7 @@ func TestPinchZoomsAndExtraFingersDoNotOrbit(t *testing.T) {
 		c.Scene.Orbit.Snap()
 	})
 	app.Settle()
-	if want := start / 2; math.Abs(float64(c.Scene.Orbit.Distance-want)) > 1e-3 {
+	if want := start / 2; !(math.Abs(float64(c.Scene.Orbit.Distance-want)) <= 1e-3) {
 		t.Fatalf("pinch to 2x: distance = %.3f, want %.3f", c.Scene.Orbit.Distance, want)
 	}
 
@@ -756,7 +756,7 @@ func TestPinchZoomsAndExtraFingersDoNotOrbit(t *testing.T) {
 		}
 	})
 	app.Settle()
-	if math.Abs(float64(c.Scene.Orbit.Yaw-yaw)) > 1e-4 {
+	if !(math.Abs(float64(c.Scene.Orbit.Yaw-yaw)) <= 1e-4) {
 		t.Fatalf("three-finger move orbited the camera: yaw %.4f -> %.4f", yaw, c.Scene.Orbit.Yaw)
 	}
 	if len(c.activeTouches) != 0 || c.Scene.Dragging {
@@ -814,22 +814,22 @@ func TestKeyboardControls(t *testing.T) {
 		for _, key := range k.keys {
 			yaw, pitch, dist := c.Scene.Orbit.Yaw, c.Scene.Orbit.Pitch, c.Scene.Orbit.Distance
 			pressAndStep(key)
-			if d := c.Scene.Orbit.Yaw - yaw; math.Abs(float64(d-k.yaw)) > 1e-4 {
+			if d := c.Scene.Orbit.Yaw - yaw; !(math.Abs(float64(d-k.yaw)) <= 1e-4) {
 				t.Errorf("%s: yaw moved %.4f, want %.4f", key, d, k.yaw)
 			}
-			if d := c.Scene.Orbit.Pitch - pitch; math.Abs(float64(d-k.pitch)) > 1e-4 {
+			if d := c.Scene.Orbit.Pitch - pitch; !(math.Abs(float64(d-k.pitch)) <= 1e-4) {
 				t.Errorf("%s: pitch moved %.4f, want %.4f", key, d, k.pitch)
 			}
-			if d := c.Scene.Orbit.Distance - dist; math.Abs(float64(d-k.zoomOutSign*keyZoomStep)) > 1e-4 {
+			if d := c.Scene.Orbit.Distance - dist; !(math.Abs(float64(d-k.zoomOutSign*keyZoomStep)) <= 1e-4) {
 				t.Errorf("%s: distance moved %.4f, want %.4f", key, d, k.zoomOutSign*keyZoomStep)
 			}
 		}
 	}
 
 	pressAndStep("r")
-	if math.Abs(float64(c.Scene.Orbit.Yaw-defaultOrbitYaw)) > 1e-3 ||
-		math.Abs(float64(c.Scene.Orbit.Pitch-defaultOrbitPitch)) > 1e-3 ||
-		math.Abs(float64(c.Scene.Orbit.Distance-defaultOrbitDist)) > 1e-3 {
+	if !(math.Abs(float64(c.Scene.Orbit.Yaw-defaultOrbitYaw)) <= 1e-3) ||
+		!(math.Abs(float64(c.Scene.Orbit.Pitch-defaultOrbitPitch)) <= 1e-3) ||
+		!(math.Abs(float64(c.Scene.Orbit.Distance-defaultOrbitDist)) <= 1e-3) {
 		t.Fatalf("R did not reset the camera: yaw=%.3f pitch=%.3f dist=%.3f", c.Scene.Orbit.Yaw, c.Scene.Orbit.Pitch, c.Scene.Orbit.Distance)
 	}
 }
@@ -1002,7 +1002,7 @@ func TestAmbientMusicUnblocksAfterFirstWebClick(t *testing.T) {
 			if c.Audio.Music.Blocked() {
 				t.Fatal("ambient music stayed blocked after first click")
 			}
-			if !p.Playing || p.Closed || !p.Loop || math.Abs(float64(p.Volume-0.45)) > 1e-3 {
+			if !p.Playing || p.Closed || !p.Loop || !(math.Abs(float64(p.Volume-0.45)) <= 1e-3) {
 				t.Fatalf("after %s: playing=%v closed=%v loop=%v vol=%v; want playing looping at 0.45", tc.name, p.Playing, p.Closed, p.Loop, p.Volume)
 			}
 		})

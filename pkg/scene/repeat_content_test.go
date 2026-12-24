@@ -140,12 +140,12 @@ func TestHitTestFindsRepeatCopyOfCentredContent(t *testing.T) {
 	if !ok || hit.Sprite != band || hit.Layer != layer {
 		t.Fatalf("HitTest at the view's right edge = %+v, %v; want the band", hit, ok)
 	}
-	if math.Abs(float64(hit.Point.X+30)) > 1e-3 {
+	if !(math.Abs(float64(hit.Point.X+30)) <= 1e-3) {
 		t.Fatalf("hit.Point.X = %v, want -30 in copy 1", hit.Point.X)
 	}
 	// Layer x 560 lies beyond the view in copy 6, which spans [550, 650].
 	hit, ok = sc.HitTest(core.Point{X: 580, Y: 25})
-	if !ok || hit.Sprite != band || math.Abs(float64(hit.Point.X+40)) > 1e-3 {
+	if !ok || hit.Sprite != band || !(math.Abs(float64(hit.Point.X+40)) <= 1e-3) {
 		t.Fatalf("HitTest beyond the view = %+v, %v; want the band at local x -40", hit, ok)
 	}
 }

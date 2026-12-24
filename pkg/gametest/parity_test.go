@@ -54,7 +54,7 @@ func TestCompareImagesIdenticalAndSubtleShift(t *testing.T) {
 	if m.SizeMismatch || m.Blank || m.RefBlank {
 		t.Fatalf("unexpected flags on identical gradient: %+v", m)
 	}
-	if m.RMSE != 0 || !math.IsInf(m.PSNR, 1) || math.Abs(m.SSIM-1.0) > 1e-9 || m.MaxChannelDiff != 0 || m.ExceedingPixels != 0 {
+	if m.RMSE != 0 || !math.IsInf(m.PSNR, 1) || !(math.Abs(m.SSIM-1.0) <= 1e-9) || m.MaxChannelDiff != 0 || m.ExceedingPixels != 0 {
 		t.Fatalf("identical metrics = %+v, want RMSE=0 PSNR=+Inf SSIM=1 MaxChannelDiff=0 Exceeding=0", m)
 	}
 	if v := CheckParity(m, DefaultBackendParityTolerance(gpu.APISoftware)); len(v) != 0 {
@@ -64,10 +64,10 @@ func TestCompareImagesIdenticalAndSubtleShift(t *testing.T) {
 	shifted := makeGradientImage(32, 24, 3)
 	tol := DefaultBackendParityTolerance(gpu.APIMetal)
 	ms := CompareImages(ref, shifted, tol)
-	if ms.RMSE <= 0 || ms.RMSE > 3.1 {
+	if !(ms.RMSE > 0) || !(ms.RMSE <= 3.1) {
 		t.Fatalf("shifted RMSE = %.3f, want in (0, 3.1]", ms.RMSE)
 	}
-	if ms.SSIM < 0.99 {
+	if !(ms.SSIM >= 0.99) {
 		t.Fatalf("shifted SSIM = %.4f, want >= 0.99", ms.SSIM)
 	}
 	if ms.MaxChannelDiff != 3 || ms.ExceedingPixels != 0 {
@@ -124,7 +124,7 @@ func TestCompareImagesSSIMEdgeCases(t *testing.T) {
 	c2 := makeSolidImage(16, 16, color.RGBA{R: 80, G: 120, B: 160, A: 255})
 	tol := ParityTolerance{MaxRMSE: 0.5, MinSSIM: 0.99, AllowBlank: true}
 	mc := CompareImages(c1, c2, tol)
-	if math.IsNaN(mc.SSIM) || math.Abs(mc.SSIM-1.0) > 1e-9 {
+	if math.IsNaN(mc.SSIM) || !(math.Abs(mc.SSIM-1.0) <= 1e-9) {
 		t.Fatalf("constant identical SSIM = %v, want 1.0", mc.SSIM)
 	}
 	if v := CheckParity(mc, tol); len(v) != 0 {
@@ -135,7 +135,7 @@ func TestCompareImagesSSIMEdgeCases(t *testing.T) {
 	tinyRef := makeGradientImage(3, 2, 0)
 	tinyAct := makeGradientImage(3, 2, 0)
 	mt := CompareImages(tinyRef, tinyAct, tol)
-	if math.IsNaN(mt.SSIM) || math.Abs(mt.SSIM-1.0) > 1e-9 {
+	if math.IsNaN(mt.SSIM) || !(math.Abs(mt.SSIM-1.0) <= 1e-9) {
 		t.Fatalf("tiny 3x2 SSIM = %v, want 1.0", mt.SSIM)
 	}
 
@@ -157,7 +157,7 @@ func TestCompareImagesSSIMEdgeCases(t *testing.T) {
 		t.Fatalf("CompareAlpha=false saw alpha diff: %+v", rgbOnly)
 	}
 	withAlpha := CompareImages(sub, subAlpha, ParityTolerance{CompareAlpha: true})
-	if withAlpha.MaxChannelDiff != 55 || withAlpha.RMSE <= 0 {
+	if withAlpha.MaxChannelDiff != 55 || !(withAlpha.RMSE > 0) {
 		t.Fatalf("CompareAlpha=true missed alpha diff: %+v", withAlpha)
 	}
 }
@@ -177,10 +177,10 @@ func TestDefaultBackendParityToleranceByAPI(t *testing.T) {
 	sw := DefaultBackendParityTolerance(gpu.APISoftware)
 	for _, api := range apis {
 		tol := DefaultBackendParityTolerance(api)
-		if tol.MaxRMSE <= 0 || tol.MinSSIM <= 0 || tol.MinSSIM > 1 || tol.MinNonDominantRatio <= 0 {
+		if !(tol.MaxRMSE > 0) || !(tol.MinSSIM > 0) || !(tol.MinSSIM <= 1) || !(tol.MinNonDominantRatio > 0) {
 			t.Errorf("DefaultBackendParityTolerance(%q) has invalid bounds: %+v", api, tol)
 		}
-		if api != gpu.APISoftware && tol.MaxRMSE < sw.MaxRMSE {
+		if api != gpu.APISoftware && !(tol.MaxRMSE >= sw.MaxRMSE) {
 			t.Errorf("backend %q MaxRMSE %.2f tighter than software %.2f", api, tol.MaxRMSE, sw.MaxRMSE)
 		}
 	}
@@ -242,7 +242,7 @@ func TestAssertBackendParityPassAndEnv(t *testing.T) {
 		API:                  gpu.APIMetal,
 		WriteArtifactsOnPass: true,
 	})
-	if m.SSIM < 0.99 {
+	if !(m.SSIM >= 0.99) {
 		t.Fatalf("unexpected SSIM %.4f", m.SSIM)
 	}
 	entries, err := os.ReadDir(dir)
@@ -276,11 +276,11 @@ func TestCompareImagesNRGBAPartialAlphaLossless(t *testing.T) {
 	}
 
 	rgbOnly := CompareImages(ref, act, ParityTolerance{CompareAlpha: false})
-	if rgbOnly.MaxChannelDiff != 0 || rgbOnly.RMSE != 0 || math.Abs(rgbOnly.SSIM-1.0) > 1e-9 {
+	if rgbOnly.MaxChannelDiff != 0 || rgbOnly.RMSE != 0 || !(math.Abs(rgbOnly.SSIM-1.0) <= 1e-9) {
 		t.Fatalf("NRGBA CompareAlpha=false corrupted RGB channels: %+v", rgbOnly)
 	}
 	withAlpha := CompareImages(ref, act, ParityTolerance{CompareAlpha: true})
-	if withAlpha.MaxChannelDiff != 127 || withAlpha.RMSE <= 0 {
+	if withAlpha.MaxChannelDiff != 127 || !(withAlpha.RMSE > 0) {
 		t.Fatalf("NRGBA CompareAlpha=true expected maxDiff=127, got %+v", withAlpha)
 	}
 }

@@ -85,7 +85,7 @@ func TestMatchTickHistogram(t *testing.T) {
 		t.Fatalf("alpha +Inf bucket = %v, want 1", got)
 	}
 	sum := labeledValue(t, samples, "nsgo_server_match_tick_seconds_sum", map[string]string{"match": "beta"})
-	if want := (502300 * time.Microsecond).Seconds(); math.Abs(sum-want) > 1e-9 {
+	if want := (502300 * time.Microsecond).Seconds(); !(math.Abs(sum-want) <= 1e-9) {
 		t.Fatalf("beta _sum = %v, want %v", sum, want)
 	}
 	if got := labeledValue(t, samples, "nsgo_server_match_tick_seconds_count", map[string]string{"match": "beta"}); got != 3 {
@@ -218,7 +218,7 @@ func TestHealthCollectors(t *testing.T) {
 		t.Fatalf("inbox reliable warnings = %v, want 1", got)
 	}
 	peerLabels := map[string]string{"transport": "loop", "peer": "2"}
-	if got := labeledValue(t, samples, "nsgo_net_link_rtt_seconds", peerLabels); math.Abs(got-0.05) > 1e-9 {
+	if got := labeledValue(t, samples, "nsgo_net_link_rtt_seconds", peerLabels); !(math.Abs(got-0.05) <= 1e-9) {
 		t.Fatalf("link rtt = %v, want 0.05", got)
 	}
 	if got := labeledValue(t, samples, "nsgo_net_link_packets_sent_total", peerLabels); got != 1 {
@@ -231,7 +231,7 @@ func TestHealthCollectors(t *testing.T) {
 		t.Fatalf("link send rate = %v, want 250000", got)
 	}
 	peer3Labels := map[string]string{"transport": "loop", "peer": "3"}
-	if got := labeledValue(t, samples, "nsgo_net_link_rtt_seconds", peer3Labels); math.Abs(got-0.05) > 1e-9 {
+	if got := labeledValue(t, samples, "nsgo_net_link_rtt_seconds", peer3Labels); !(math.Abs(got-0.05) <= 1e-9) {
 		t.Fatalf("peer 3 link rtt = %v, want 0.05", got)
 	}
 	// Verify each link metric family groups all peer samples contiguously without interleaving.
@@ -664,7 +664,7 @@ func checkHistogram(t *testing.T, samples map[string][]sample, name string) {
 		})
 		var prev float64
 		for _, s := range bs {
-			if s.value < prev {
+			if !(s.value >= prev) {
 				t.Fatalf("%s buckets are not cumulative", name)
 			}
 			prev = s.value

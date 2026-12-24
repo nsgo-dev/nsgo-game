@@ -277,7 +277,7 @@ func TestKeyboardFliesFiresBombsAndPauses(t *testing.T) {
 	app.Advance(300 * time.Millisecond)
 	app.KeyUp("left")
 	app.KeyUp("up")
-	if s.x >= x || s.y >= y {
+	if !(s.x < x) || !(s.y < y) {
 		t.Fatalf("the arrow keys did not fly the ship up and left: (%.1f, %.1f) -> (%.1f, %.1f)", x, y, s.x, s.y)
 	}
 
@@ -291,7 +291,7 @@ func TestKeyboardFliesFiresBombsAndPauses(t *testing.T) {
 	app.Advance(250 * time.Millisecond)
 	app.KeyUp("shift")
 	app.KeyCodeUp("KeyD")
-	if slow := s.x - x; slow <= 0 || slow >= fast*0.6 {
+	if slow := s.x - x; !(slow > 0) || !(slow < fast*0.6) {
 		t.Fatalf("D moved the ship %.1f, and %.1f with Shift held; want Shift to slow it", fast, slow)
 	}
 
@@ -355,7 +355,7 @@ func TestTouchDragsFiresAndBombs(t *testing.T) {
 		app.Advance(step)
 	}
 	app.Advance(100 * time.Millisecond)
-	if dx, dy := s.x-x, s.y-y; abs(dx-40) > 1 || abs(dy+30) > 1 {
+	if dx, dy := s.x-x, s.y-y; !(abs(dx-40) <= 1) || !(abs(dy+30) <= 1) {
 		t.Fatalf("dragging 40 right and 30 up moved the ship by (%.1f, %.1f)", dx, dy)
 	}
 	if g.run.shipShots.Len() == 0 {
@@ -425,7 +425,7 @@ func TestMouseDragSteersAndFires(t *testing.T) {
 		app.Advance(step)
 	}
 	app.Advance(100 * time.Millisecond)
-	if dx := s.x - x; abs(dx+50) > 1 {
+	if dx := s.x - x; !(abs(dx+50) <= 1) {
 		t.Fatalf("dragging the mouse 50 left moved the ship %.1f", dx)
 	}
 	if g.run.shipShots.Len() == 0 {

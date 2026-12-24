@@ -103,7 +103,7 @@ func TestHostHealthReadinessAndAutoMetrics(t *testing.T) {
 	if got := labeledValue(t, samples, "nsgo_server_host_running", map[string]string{"host": "ws"}); got != 1 {
 		t.Fatalf("nsgo_server_host_running while running = %v, want 1", got)
 	}
-	if got := labeledValue(t, samples, "nsgo_server_host_drains_total", map[string]string{"host": "ws"}); got < 1 {
+	if got := labeledValue(t, samples, "nsgo_server_host_drains_total", map[string]string{"host": "ws"}); !(got >= 1) {
 		t.Fatalf("nsgo_server_host_drains_total = %v, want >= 1", got)
 	}
 	if got := labeledValue(t, samples, "nsgo_server_host_last_drain_timestamp_seconds", map[string]string{"host": "ws"}); got != float64(now.Unix()) {
@@ -230,7 +230,7 @@ func TestHostCollectorStandalone(t *testing.T) {
 	if got := labeledValue(t, samples, "nsgo_server_host_running", map[string]string{"host": "udp"}); got != 1 {
 		t.Fatalf("udp host_running = %v, want 1", got)
 	}
-	if got := labeledValue(t, samples, "nsgo_server_host_drains_total", map[string]string{"host": "udp"}); got < 1 {
+	if got := labeledValue(t, samples, "nsgo_server_host_drains_total", map[string]string{"host": "udp"}); !(got >= 1) {
 		t.Fatalf("udp host_drains_total = %v, want >= 1", got)
 	}
 

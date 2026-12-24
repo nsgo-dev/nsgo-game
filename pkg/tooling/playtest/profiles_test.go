@@ -408,10 +408,10 @@ func TestTopDownExplorerFixtureDeterminism(t *testing.T) {
 			goalTime = m
 		}
 	}
-	if mapSeen == nil || mapSeen.Value <= 50 || mapSeen.Value >= 100 {
+	if mapSeen == nil || !(mapSeen.Value > 50) || !(mapSeen.Value < 100) {
 		t.Fatalf("map_seen = %+v, want partial exploration in (50, 100) due to walled grove", mapSeen)
 	}
-	if goalTime == nil || goalTime.Value <= 0 {
+	if goalTime == nil || !(goalTime.Value > 0) {
 		t.Fatalf("time_to_goal = %+v, want positive duration", goalTime)
 	}
 
@@ -652,7 +652,7 @@ func TestShooterBotFixtureDeterminismAndReactionTime(t *testing.T) {
 			puMetric = &res1.Report.Metrics[i]
 		}
 	}
-	if puMetric == nil || puMetric.Value <= 0 {
+	if puMetric == nil || !(puMetric.Value > 0) {
 		t.Fatalf("powerups_taken = %+v, want > 0%% collected", puMetric)
 	}
 	if res1.Report.Runs[0].Counters["shots_fired"] == 0 {
@@ -682,7 +682,7 @@ func TestShooterBotFixtureDeterminismAndReactionTime(t *testing.T) {
 		}
 		return sum
 	}
-	if totalHits(slowRes.Report) <= totalHits(fastRes.Report) {
+	if !(totalHits(slowRes.Report) > totalHits(fastRes.Report)) {
 		t.Fatalf("expected 500ms reaction hits (%v) > 0ms reaction hits (%v)", totalHits(slowRes.Report), totalHits(fastRes.Report))
 	}
 }
@@ -1220,7 +1220,7 @@ func TestCardAIFixtureTournamentDeterminismAndMatrix(t *testing.T) {
 				continue
 			}
 			sum := *mat.Cells[i][j] + *mat.Cells[j][i]
-			if sum > 100.01 || sum < 0 {
+			if !(sum <= 100.01) || !(sum >= 0) {
 				t.Errorf("pair (%s, %s) win rates sum to %v", decks[i], decks[j], sum)
 			}
 		}
@@ -1237,7 +1237,7 @@ func TestCardAIFixtureTournamentDeterminismAndMatrix(t *testing.T) {
 			t.Errorf("missing metric %q", name)
 			continue
 		}
-		if m.Value <= 0 {
+		if !(m.Value > 0) {
 			t.Errorf("metric %q = %v, want > 0", name, m.Value)
 		}
 	}
@@ -1335,7 +1335,7 @@ func TestCardAIOneTurnLookaheadAvoidsLethalTrap(t *testing.T) {
 	if dec.Action.ID != "defend" {
 		t.Fatalf("1-turn lookahead chose %q, want \"defend\" to survive opponent's 6-damage reply", dec.Action.ID)
 	}
-	if dec.NodesEvaluated == 0 || dec.ThinkMs <= 0 {
+	if dec.NodesEvaluated == 0 || !(dec.ThinkMs > 0) {
 		t.Fatalf("expected positive NodesEvaluated and ThinkMs, got %+v", dec)
 	}
 }

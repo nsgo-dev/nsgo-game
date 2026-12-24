@@ -117,7 +117,7 @@ func FuzzLoadLDtk(f *testing.F) {
 			limit := min(len(w.Levels), 4)
 			for i := range limit {
 				lvl := &w.Levels[i]
-				if lvl.Bounds.Size.Width < 0 || lvl.Bounds.Size.Height < 0 {
+				if !(lvl.Bounds.Size.Width >= 0) || !(lvl.Bounds.Size.Height >= 0) {
 					t.Fatalf("WorldLevel[%d] (%q) has negative bounds %+v", i, lvl.ID, lvl.Bounds)
 				}
 				if m, err := lvl.Load(); err == nil {

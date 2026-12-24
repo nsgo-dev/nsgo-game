@@ -708,11 +708,11 @@ func TestKeyAndGamepadBindingsRoundTripAndFireInGame(t *testing.T) {
 	if !firePressed {
 		t.Fatal("gamepad rightTrigger did not fire action fire")
 	}
-	if math.Abs(moveAxis-0.5) > 1e-3 {
+	if !(math.Abs(moveAxis-0.5) <= 1e-3) {
 		t.Fatalf("gamepad leftX moveAxis = %v, want ~0.5", moveAxis)
 	}
 	// RightY: axial deadZone 0.2 -> (0.6 - 0.2) / 0.8 = 0.5, sensitivity 1.5 -> 0.75, invert -> -0.75.
-	if math.Abs(aimYAxis-(-0.75)) > 1e-3 {
+	if !(math.Abs(aimYAxis-(-0.75)) <= 1e-3) {
 		t.Fatalf("gamepad rightY aimYAxis = %v, want ~-0.75", aimYAxis)
 	}
 }
@@ -745,7 +745,7 @@ func TestAnAxisAndAMotionAxisMayShareAName(t *testing.T) {
 	a.OnMotion(core.MotionSample{Sensor: core.SensorAccelerometer, Vector: core.SensorVector{X: -0.4 * g}})
 	a.OnTouch(core.TouchEvent{Phase: core.TouchStart, Touches: []core.Touch{{ID: 1, Position: core.Point{X: 150, Y: 50}, Changed: true}}})
 	a.Step()
-	if got := a.Axis("steer"); got < 0.6-1e-6 || got > 0.6+1e-6 {
+	if got := a.Axis("steer"); !(got >= 0.6-1e-6) || !(got <= 0.6+1e-6) {
 		t.Fatalf("steer = %v, want 0.6", got)
 	}
 	for _, dup := range []string{

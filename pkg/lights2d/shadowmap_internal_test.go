@@ -53,7 +53,7 @@ func TestEncodeDecodeDist16Precision(t *testing.T) {
 			t.Fatalf("encodeDist16(%v).A = %d, want 255", want, c.A)
 		}
 		got := decodeDist16(c.R, c.G)
-		if math.Abs(got-want) > 1.0/65535.0+1e-9 {
+		if !(math.Abs(got-want) <= 1.0/65535.0+1e-9) {
 			t.Errorf("decodeDist16(encodeDist16(%v)) = %v, diff=%g", want, got, math.Abs(got-want))
 		}
 	}

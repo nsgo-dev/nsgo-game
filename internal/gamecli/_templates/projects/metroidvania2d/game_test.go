@@ -273,7 +273,7 @@ func TestDeathReturnsToTheLastSavePoint(t *testing.T) {
 	}
 	w := g.world
 	b := w.body.Bounds()
-	if w.savePoint != "entry_save" || w.health != w.maxHealth || b.X+b.W/2 > 128 || b.X+b.W/2 < 112 {
+	if w.savePoint != "entry_save" || w.health != w.maxHealth || !(b.X+b.W/2 <= 128) || !(b.X+b.W/2 >= 112) {
 		t.Fatalf("after dying: save point %q, %d health, the player at %+v; want back at the entry's save point with full health", w.savePoint, w.health, b)
 	}
 	app.Find("text:Health 3/3")

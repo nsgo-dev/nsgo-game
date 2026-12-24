@@ -71,10 +71,10 @@ func TestCameraWorldViewRoundTrip(t *testing.T) {
 				minY = min(minY, c.Y)
 				maxY = max(maxY, c.Y)
 			}
-			if math.Abs(float64(vb.Origin.X-minX)) > 1e-2 ||
-				math.Abs(float64(vb.Origin.Y-minY)) > 1e-2 ||
-				math.Abs(float64(vb.Size.Width-(maxX-minX))) > 1e-2 ||
-				math.Abs(float64(vb.Size.Height-(maxY-minY))) > 1e-2 {
+			if !(math.Abs(float64(vb.Origin.X-minX)) <= 1e-2) ||
+				!(math.Abs(float64(vb.Origin.Y-minY)) <= 1e-2) ||
+				!(math.Abs(float64(vb.Size.Width-(maxX-minX))) <= 1e-2) ||
+				!(math.Abs(float64(vb.Size.Height-(maxY-minY))) <= 1e-2) {
 				t.Fatalf("zoom=%g rot=%g: VisibleBounds=%+v, corners span [%g..%g] x [%g..%g]",
 					zoom, rot, vb, minX, maxX, minY, maxY)
 			}
@@ -192,12 +192,12 @@ func TestCameraFollowConvergesDeterministicallyOnLoop(t *testing.T) {
 			t.Fatalf("step %d: non-deterministic follow %+v != %+v", i, trailA[i], trailB[i])
 		}
 		d := math.Hypot(float64(trailA[i].X-target.X), float64(trailA[i].Y-target.Y))
-		if d > prevDist {
+		if !(d <= prevDist) {
 			t.Fatalf("step %d: distance increased from %g to %g", i, prevDist, d)
 		}
 		prevDist = d
 	}
-	if prevDist > 1e-3 {
+	if !(prevDist <= 1e-3) {
 		t.Fatalf("after 2s: distance to target is %g, want <= 1e-3 (pos=%+v)", prevDist, trailA[len(trailA)-1])
 	}
 
@@ -245,10 +245,10 @@ func TestCameraClampBounds(t *testing.T) {
 			cam.Clamp()
 			vb := cam.VisibleBounds()
 			const eps = 1e-3
-			if float64(vb.Origin.X) < float64(bounds.Origin.X)-eps ||
-				float64(vb.Origin.Y) < float64(bounds.Origin.Y)-eps ||
-				float64(vb.Origin.X+vb.Size.Width) > float64(bounds.Origin.X+bounds.Size.Width)+eps ||
-				float64(vb.Origin.Y+vb.Size.Height) > float64(bounds.Origin.Y+bounds.Size.Height)+eps {
+			if !(float64(vb.Origin.X) >= float64(bounds.Origin.X)-eps) ||
+				!(float64(vb.Origin.Y) >= float64(bounds.Origin.Y)-eps) ||
+				!(float64(vb.Origin.X+vb.Size.Width) <= float64(bounds.Origin.X+bounds.Size.Width)+eps) ||
+				!(float64(vb.Origin.Y+vb.Size.Height) <= float64(bounds.Origin.Y+bounds.Size.Height)+eps) {
 				t.Fatalf("VisibleBounds %+v escaped Bounds %+v (cam at %g,%g)", vb, bounds, cam.X, cam.Y)
 			}
 		})
@@ -343,7 +343,7 @@ func TestCameraShakeOffsetsAndReturnsToExactZero(t *testing.T) {
 		if mag == 0 {
 			t.Fatalf("step %d (elapsed %dms): shake offset was 0 during duration", i, i*10)
 		}
-		if mag > 16+1e-3 {
+		if !(mag <= 16+1e-3) {
 			t.Fatalf("step %d: shake magnitude %g exceeded intensity 16", i, mag)
 		}
 	}
@@ -383,7 +383,7 @@ func TestCameraParallaxScalesPositionAndShake(t *testing.T) {
 	p := cam.Parallax(0.5, 0.25)
 	wantX := (120 + float32(shake.X)) * 0.5
 	wantY := (-80 + float32(shake.Y)) * 0.25
-	if math.Abs(float64(p.X-wantX)) > 1e-4 || math.Abs(float64(p.Y-wantY)) > 1e-4 {
+	if !(math.Abs(float64(p.X-wantX)) <= 1e-4) || !(math.Abs(float64(p.Y-wantY)) <= 1e-4) {
 		t.Fatalf("Parallax(0.5, 0.25) pos = (%g, %g), want (%g, %g)", p.X, p.Y, wantX, wantY)
 	}
 	if p.Zoom != cam.Zoom || p.Rotation != cam.Rotation || p.Width != cam.Width || p.Height != cam.Height {
@@ -420,7 +420,7 @@ func TestCameraInterpolatedPose(t *testing.T) {
 	c.BeginStep()
 	c.Rotation = -math.Pi + 0.1
 	_, _, r := c.InterpolatedPose(0.5)
-	if d := math.Remainder(float64(r)-math.Pi, 2*math.Pi); math.Abs(d) > 1e-5 {
+	if d := math.Remainder(float64(r)-math.Pi, 2*math.Pi); !(math.Abs(d) <= 1e-5) {
 		t.Fatalf("rotation halfway across the wrap = %v, want ±π", r)
 	}
 
@@ -474,14 +474,14 @@ func TestCameraZoomAtAndZoomByInvariance(t *testing.T) {
 	anchorVP := core.Point{X: 90, Y: 140}
 	before := cam.ViewToWorld(anchorVP)
 	cam.ZoomBy(anchorVP, 2)
-	if math.Abs(float64(cam.Zoom-3)) > 1e-5 {
+	if !(math.Abs(float64(cam.Zoom-3)) <= 1e-5) {
 		t.Fatalf("ZoomBy(2) Zoom = %g, want 3", cam.Zoom)
 	}
 	if after := cam.ViewToWorld(anchorVP); !nearPt(before, after, 1e-3) {
 		t.Fatalf("ZoomBy(2) shifted anchor from %+v to %+v", before, after)
 	}
 	cam.ZoomBy(anchorVP, 0.5)
-	if math.Abs(float64(cam.Zoom-1.5)) > 1e-5 {
+	if !(math.Abs(float64(cam.Zoom-1.5)) <= 1e-5) {
 		t.Fatalf("ZoomBy(0.5) Zoom = %g, want 1.5", cam.Zoom)
 	}
 	if after := cam.ViewToWorld(anchorVP); !nearPt(before, after, 1e-3) {
@@ -494,8 +494,8 @@ func TestCameraZoomAtAndZoomByInvariance(t *testing.T) {
 	bounded.ZoomAt(core.Point{X: 10, Y: 10}, 1)
 	vb := bounded.VisibleBounds()
 	const eps = 1e-3
-	if float64(vb.Origin.X) < -eps || float64(vb.Origin.Y) < -eps ||
-		float64(vb.Origin.X+vb.Size.Width) > 400+eps || float64(vb.Origin.Y+vb.Size.Height) > 200+eps {
+	if !(float64(vb.Origin.X) >= -eps) || !(float64(vb.Origin.Y) >= -eps) ||
+		!(float64(vb.Origin.X+vb.Size.Width) <= 400+eps) || !(float64(vb.Origin.Y+vb.Size.Height) <= 200+eps) {
 		t.Fatalf("bounded ZoomAt escaped Bounds: VisibleBounds=%+v", vb)
 	}
 
@@ -549,7 +549,7 @@ func TestCameraInterpolatedZoom(t *testing.T) {
 		{float32(math.NaN()), 3},
 	} {
 		got := c.InterpolatedZoom(tc.alpha)
-		if math.Abs(float64(got-tc.want)) > 1e-5 {
+		if !(math.Abs(float64(got-tc.want)) <= 1e-5) {
 			t.Errorf("InterpolatedZoom(%v) = %g, want %g", tc.alpha, got, tc.want)
 		}
 	}
@@ -627,8 +627,8 @@ func TestCameraPixelSnapAndSubpixelOffset(t *testing.T) {
 
 			// 1. SubpixelOffset strictly in [-0.5, 0.5].
 			sub := snapCam.SubpixelOffset()
-			if float64(sub.X) < -0.5-1e-6 || float64(sub.X) > 0.5+1e-6 ||
-				float64(sub.Y) < -0.5-1e-6 || float64(sub.Y) > 0.5+1e-6 {
+			if !(float64(sub.X) >= -0.5-1e-6) || !(float64(sub.X) <= 0.5+1e-6) ||
+				!(float64(sub.Y) >= -0.5-1e-6) || !(float64(sub.Y) <= 0.5+1e-6) {
 				t.Fatalf("SubpixelOffset = %+v, want both axes in [-0.5, 0.5]", sub)
 			}
 
@@ -673,10 +673,10 @@ func TestCameraPixelSnapAndSubpixelOffset(t *testing.T) {
 				minY = min(minY, c.Y)
 				maxY = max(maxY, c.Y)
 			}
-			if math.Abs(float64(vb.Origin.X-minX)) > 1e-2 ||
-				math.Abs(float64(vb.Origin.Y-minY)) > 1e-2 ||
-				math.Abs(float64(vb.Size.Width-(maxX-minX))) > 1e-2 ||
-				math.Abs(float64(vb.Size.Height-(maxY-minY))) > 1e-2 {
+			if !(math.Abs(float64(vb.Origin.X-minX)) <= 1e-2) ||
+				!(math.Abs(float64(vb.Origin.Y-minY)) <= 1e-2) ||
+				!(math.Abs(float64(vb.Size.Width-(maxX-minX))) <= 1e-2) ||
+				!(math.Abs(float64(vb.Size.Height-(maxY-minY))) <= 1e-2) {
 				t.Fatalf("PixelSnap VisibleBounds=%+v, corners span [%g..%g] x [%g..%g]",
 					vb, minX, maxX, minY, maxY)
 			}
@@ -724,7 +724,7 @@ func TestCameraZoomAndPixelSnapEdgeRegressions(t *testing.T) {
 	for range 10 {
 		snap.ZoomBy(anchorVP, 0.8)
 	}
-	if math.Abs(float64(snap.X-origX)) > 1e-2 || math.Abs(float64(snap.Y-origY)) > 1e-2 || math.Abs(float64(snap.Zoom-origZ)) > 1e-3 {
+	if !(math.Abs(float64(snap.X-origX)) <= 1e-2) || !(math.Abs(float64(snap.Y-origY)) <= 1e-2) || !(math.Abs(float64(snap.Zoom-origZ)) <= 1e-3) {
 		t.Fatalf("PixelSnap repeated ZoomBy drifted: got (%g, %g, %g), want (%g, %g, %g)",
 			snap.X, snap.Y, snap.Zoom, origX, origY, origZ)
 	}

@@ -244,7 +244,7 @@ func TestAttach3DToolsWithNSGoTest(t *testing.T) {
 	if err := json.Unmarshal(raw, &camRes); err != nil {
 		t.Fatal(err)
 	}
-	if camRes.Projection != "perspective" || camRes.FOV < 49.9 || camRes.FOV > 50.1 {
+	if camRes.Projection != "perspective" || !(camRes.FOV >= 49.9) || !(camRes.FOV <= 50.1) {
 		t.Fatalf("camera projection/fov = %+v", camRes)
 	}
 	if len(camRes.Frustum) != 6 || camRes.Frustum[0].Name != "left" || camRes.Frustum[5].Name != "far" {
@@ -566,11 +566,11 @@ func Test3DEdgeCasesSecurityAndCameraOverride(t *testing.T) {
 	}
 	for _, pl := range camRes.Frustum {
 		nLen := math.Sqrt(float64(pl.Normal.X*pl.Normal.X + pl.Normal.Y*pl.Normal.Y + pl.Normal.Z*pl.Normal.Z))
-		if math.Abs(nLen-1) > 1e-3 {
+		if !(math.Abs(nLen-1) <= 1e-3) {
 			t.Errorf("frustum plane %q not unit length: %v", pl.Name, nLen)
 		}
 		dist := pl.Normal.X*testPt.X + pl.Normal.Y*testPt.Y + pl.Normal.Z*testPt.Z + pl.Distance
-		if dist <= 0 {
+		if !(dist > 0) {
 			t.Errorf("point in front of camera has non-positive signed distance %v on plane %q", dist, pl.Name)
 		}
 	}
@@ -586,7 +586,7 @@ func Test3DEdgeCasesSecurityAndCameraOverride(t *testing.T) {
 	if err := json.Unmarshal(raw, &camRes); err != nil {
 		t.Fatal(err)
 	}
-	if math.Abs(float64(camRes.Position.X-9)) > 1e-2 || math.Abs(float64(camRes.FOV-40)) > 0.5 {
+	if !(math.Abs(float64(camRes.Position.X-9)) <= 1e-2) || !(math.Abs(float64(camRes.FOV-40)) <= 0.5) {
 		t.Fatalf("game3d_camera did not reflect override: %+v", camRes)
 	}
 	if _, err := b.CallTool(ctx, mcp.ToolCameraOverride, json.RawMessage(`{"enabled":false}`)); err != nil {
@@ -605,7 +605,7 @@ func Test3DEdgeCasesSecurityAndCameraOverride(t *testing.T) {
 	if err := json.Unmarshal(raw, &rayRes); err != nil {
 		t.Fatal(err)
 	}
-	if len(rayRes.Hits) < 2 || rayRes.Hits[0].Source != "physics3d" || rayRes.Hits[1].Source != "world3d" || rayRes.Hits[0].Distance >= rayRes.Hits[1].Distance {
+	if len(rayRes.Hits) < 2 || rayRes.Hits[0].Source != "physics3d" || rayRes.Hits[1].Source != "world3d" || !(rayRes.Hits[0].Distance < rayRes.Hits[1].Distance) {
 		t.Fatalf("expected physics3d before world3d gridmap hit, got %+v", rayRes.Hits)
 	}
 

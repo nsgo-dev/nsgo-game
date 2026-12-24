@@ -562,7 +562,7 @@ func TestTypewriterProgressionPauseSkipReset(t *testing.T) {
 		if completeCount != 1 {
 			t.Fatalf("OnComplete fired %d times, want strictly 1", completeCount)
 		}
-		if tw.Elapsed() <= prevElapsed {
+		if !(tw.Elapsed() > prevElapsed) {
 			t.Fatalf("Elapsed did not advance after completion: %v <= %v", tw.Elapsed(), prevElapsed)
 		}
 	})
@@ -661,7 +661,7 @@ func TestEvalGlyphTransformDeterminismAndEffects(t *testing.T) {
 		if dx1 != 0 || dx2 != 0 || dy1 != dy2 || col1 != nil || col2 != nil {
 			t.Fatalf("wave not deterministic: (%v,%v) vs (%v,%v)", dx1, dy1, dx2, dy2)
 		}
-		if math.Abs(float64(dy1)) > 4.0001 {
+		if !(math.Abs(float64(dy1)) <= 4.0001) {
 			t.Fatalf("wave dy %v exceeds amplitude 4", dy1)
 		}
 		_, dyOther, _ := text.EvalGlyphTransform(eff, 3, 0.75)
@@ -683,7 +683,7 @@ func TestEvalGlyphTransformDeterminismAndEffects(t *testing.T) {
 					if col != nil {
 						t.Fatalf("shake returned unexpected colorOverride %v", col)
 					}
-					if math.Abs(float64(dx)) > 2.5001 || math.Abs(float64(dy)) > 2.5001 {
+					if !(math.Abs(float64(dx)) <= 2.5001) || !(math.Abs(float64(dy)) <= 2.5001) {
 						t.Fatalf("shake (%v, %v) exceeds amplitude 2.5", dx, dy)
 					}
 					out = append(out, pt{dx, dy})
@@ -880,7 +880,7 @@ func TestUnicodeAlternateFontsAndPlatformTypewriter(t *testing.T) {
 		eff := text.GlyphEffect{Kind: text.EffectWave, Amplitude: 4, Frequency: 1, Speed: 2}
 		_, dy0, _ := text.EvalGlyphTransform(eff, 0, tw.Elapsed())
 		_, dy1, _ := text.EvalGlyphTransform(eff, 1, tw.Elapsed())
-		if math.Abs(float64((textOps[1].Y-textOps[0].Y)-(dy1-dy0))) > 1e-4 {
+		if !(math.Abs(float64((textOps[1].Y-textOps[0].Y)-(dy1-dy0))) <= 1e-4) {
 			t.Fatalf("wave delta Y = %v, want %v", textOps[1].Y-textOps[0].Y, dy1-dy0)
 		}
 	})

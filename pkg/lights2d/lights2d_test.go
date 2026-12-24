@@ -103,19 +103,19 @@ func TestSceneDrawAmbientAndLightsOps(t *testing.T) {
 			}
 			if g.X1 == pointLight.X && g.Y1 == pointLight.Y && g.R2 == pointLight.Radius {
 				pointGradOps++
-				if firstA <= 0 {
+				if !(firstA > 0) {
 					t.Errorf("expected positive point-light center alpha, got %v", firstA)
 				}
 				for i := 1; i < len(g.Stops); i++ {
 					_, _, _, prevA := g.Stops[i-1].Color.Components()
 					_, _, _, currA := g.Stops[i].Color.Components()
-					if currA > prevA+1e-6 {
+					if !(currA <= prevA+1e-6) {
 						t.Errorf("point light stop %d alpha %v increased over stop %d alpha %v", i, currA, i-1, prevA)
 					}
 				}
 			} else if g.X1 == spotLight.X && g.Y1 == spotLight.Y && g.R2 == spotLight.Radius {
 				spotGradOps++
-				if firstA <= 0 {
+				if !(firstA > 0) {
 					t.Errorf("expected positive spotlight wedge center alpha, got %v", firstA)
 				}
 			} else {
@@ -130,13 +130,13 @@ func TestSceneDrawAmbientAndLightsOps(t *testing.T) {
 				center := float64(spotLight.ConeAngle)
 				wedgeHalf := float64(op.A1-op.A0) * 0.5
 				wedgeCenter := float64(op.A0+op.A1) * 0.5
-				if math.Abs(wedgeCenter-center) > 1e-4 {
+				if !(math.Abs(wedgeCenter-center) <= 1e-4) {
 					t.Errorf("spotlight wedge center = %v, want %v", wedgeCenter, center)
 				}
-				if wedgeHalf <= 0 || wedgeHalf >= half {
+				if !(wedgeHalf > 0) || !(wedgeHalf < half) {
 					t.Errorf("spotlight wedge half-angle %v outside (0, %v)", wedgeHalf, half)
 				}
-				if wedgeHalf >= prevSpotHalf {
+				if !(wedgeHalf < prevSpotHalf) {
 					t.Errorf("spotlight wedges not nested strictly outside-in: %v after %v", wedgeHalf, prevSpotHalf)
 				}
 				prevSpotHalf = wedgeHalf
@@ -308,10 +308,10 @@ func TestLightAttenuationAndSpotlightCone(t *testing.T) {
 	a100 := omni.AttenuationAt(100, 0)
 	a120 := omni.AttenuationAt(120, 0)
 
-	if math.Abs(float64(a0-1.0)) > 1e-5 {
+	if !(math.Abs(float64(a0-1.0)) <= 1e-5) {
 		t.Errorf("at center: got %v, want 1", a0)
 	}
-	if math.Abs(float64(a50-0.25)) > 1e-5 {
+	if !(math.Abs(float64(a50-0.25)) <= 1e-5) {
 		t.Errorf("at half radius with quadratic falloff: got %v, want 0.25", a50)
 	}
 	if !(a0 > a25 && a25 > a50 && a50 > a75 && a75 > a100) {
@@ -325,7 +325,7 @@ func TestLightAttenuationAndSpotlightCone(t *testing.T) {
 	omniWide := *omni
 	omniWide.ConeSpread = 2 * math.Pi
 	for _, pt := range [][2]float32{{50, 0}, {-50, 0}, {0, 50}, {0, -50}} {
-		if got, want := omniWide.AttenuationAt(pt[0], pt[1]), omni.AttenuationAt(pt[0], pt[1]); math.Abs(float64(got-want)) > 1e-5 {
+		if got, want := omniWide.AttenuationAt(pt[0], pt[1]), omni.AttenuationAt(pt[0], pt[1]); !(math.Abs(float64(got-want)) <= 1e-5) {
 			t.Errorf("ConeSpread=2pi at %v: got %v, want %v", pt, got, want)
 		}
 	}
@@ -333,7 +333,7 @@ func TestLightAttenuationAndSpotlightCone(t *testing.T) {
 	// Linear falloff check.
 	linear := *omni
 	linear.Falloff = 1
-	if got := linear.AttenuationAt(50, 0); math.Abs(float64(got-0.5)) > 1e-5 {
+	if got := linear.AttenuationAt(50, 0); !(math.Abs(float64(got-0.5)) <= 1e-5) {
 		t.Errorf("linear falloff at half radius: got %v, want 0.5", got)
 	}
 
@@ -354,7 +354,7 @@ func TestLightAttenuationAndSpotlightCone(t *testing.T) {
 	outsidePosY := spot.AttenuationAt(0, 50)
 	behind := spot.AttenuationAt(-50, 0)
 
-	if math.Abs(float64(onAxis-0.25)) > 1e-5 {
+	if !(math.Abs(float64(onAxis-0.25)) <= 1e-5) {
 		t.Errorf("spotlight on-axis attenuation: got %v, want 0.25", onAxis)
 	}
 	if !(offAngle > 0 && offAngle < onAxis) {
@@ -371,7 +371,7 @@ func TestLightAttenuationAndSpotlightCone(t *testing.T) {
 	}
 	r, g, b := scene.EvaluateAt(50, 0)
 	ar, ag, ab, _ := scene.Ambient.Components()
-	if math.Abs(float64(r)-ar-0.25) > 1e-4 || math.Abs(float64(g)-ag-0.25) > 1e-4 || math.Abs(float64(b)-ab-0.25) > 1e-4 {
+	if !(math.Abs(float64(r)-ar-0.25) <= 1e-4) || !(math.Abs(float64(g)-ag-0.25) <= 1e-4) || !(math.Abs(float64(b)-ab-0.25) <= 1e-4) {
 		t.Errorf("EvaluateAt(50,0) = (%v,%v,%v), want (%v,%v,%v)", r, g, b, ar+0.25, ag+0.25, ab+0.25)
 	}
 }
@@ -455,14 +455,14 @@ func TestVisibilityPolygonBoxOccluderAndShadows(t *testing.T) {
 			t.Errorf("PointInPolygon(%v) = false, want true (lit side)", pt)
 		}
 		r, g, b := scene.EvaluateAt(float32(pt.X), float32(pt.Y))
-		if r <= 0 || g <= 0 || b <= 0 {
+		if !(r > 0) || !(g > 0) || !(b > 0) {
 			t.Errorf("EvaluateAt(%v) on lit side = (%v,%v,%v), want > 0", pt, r, g, b)
 		}
 	}
 
 	// DisableShadows lets the light through the occluder without touching the light.
 	scene.DisableShadows = true
-	if r, _, _ := scene.EvaluateAt(160, 100); r <= 0 {
+	if r, _, _ := scene.EvaluateAt(160, 100); !(r > 0) {
 		t.Errorf("with DisableShadows, EvaluateAt(160,100) = %v, want > 0", r)
 	}
 	if !light.CastShadows {
@@ -476,7 +476,7 @@ func TestVisibilityPolygonBoxOccluderAndShadows(t *testing.T) {
 	// Disabling CastShadows allows the light to pass through the occluder.
 	light.CastShadows = false
 	r, _, _ := scene.EvaluateAt(160, 100)
-	if r <= 0 {
+	if !(r > 0) {
 		t.Errorf("with CastShadows=false, EvaluateAt(160,100) = %v, want > 0", r)
 	}
 }
@@ -639,10 +639,10 @@ func TestShadeNormalMapHemisphereDirectionalSymmetry(t *testing.T) {
 	rightLitL := avgHalf(litRight, 0, size/2)
 	rightLitR := avgHalf(litRight, size/2, size)
 
-	if leftLitL <= leftLitR+30 {
+	if !(leftLitL > leftLitR+30) {
 		t.Errorf("left-lit hemisphere did not brighten left half over right: left=%v right=%v", leftLitL, leftLitR)
 	}
-	if rightLitR <= rightLitL+30 {
+	if !(rightLitR > rightLitL+30) {
 		t.Errorf("right-lit hemisphere did not brighten right half over left: left=%v right=%v", rightLitL, rightLitR)
 	}
 
@@ -1050,7 +1050,7 @@ func TestSceneDrawSpotlightSmoothstepMatchesEvaluateAt(t *testing.T) {
 
 					// Platform-independent op evaluation check.
 					opR, opG, opB := evalRecordedAdditiveOps(d.Ops, float64(px), float64(py))
-					if err := max(math.Abs(opR-wantR), max(math.Abs(opG-wantG), math.Abs(opB-wantB))); err > tc.tol {
+					if err := max(math.Abs(opR-wantR), max(math.Abs(opG-wantG), math.Abs(opB-wantB))); !(err <= tc.tol) {
 						t.Errorf("ops at r=%.2fR offDeg=%.1f (%d,%d): got (%.3f,%.3f,%.3f), EvaluateAt (%.3f,%.3f,%.3f), diff=%.4f > %.4f",
 							frac, offDeg, ix, iy, opR, opG, opB, wantR, wantG, wantB, err, tc.tol)
 					}
@@ -1059,7 +1059,7 @@ func TestSceneDrawSpotlightSmoothstepMatchesEvaluateAt(t *testing.T) {
 					if hasNative {
 						c := img.RGBAAt(ix, iy)
 						gotR, gotG, gotB := float64(c.R)/255, float64(c.G)/255, float64(c.B)/255
-						if err := max(math.Abs(gotR-wantR), max(math.Abs(gotG-wantG), math.Abs(gotB-wantB))); err > tc.tol {
+						if err := max(math.Abs(gotR-wantR), max(math.Abs(gotG-wantG), math.Abs(gotB-wantB))); !(err <= tc.tol) {
 							t.Errorf("rendered pixel at r=%.2fR offDeg=%.1f (%d,%d): got (%.3f,%.3f,%.3f), EvaluateAt (%.3f,%.3f,%.3f), diff=%.4f > %.4f",
 								frac, offDeg, ix, iy, gotR, gotG, gotB, wantR, wantG, wantB, err, tc.tol)
 						}
@@ -1114,10 +1114,10 @@ func TestSceneDrawSpotlightReproIssue1584AndSymmetry(t *testing.T) {
 	if !(op0 > op22 && op22 > op40 && op40 >= op50 && op50 == 0) {
 		t.Fatalf("expected monotonic smoothstep drop (0 > 22.5 > 40 >= 50 == 0), got %.3f, %.3f, %.3f, %.3f", op0, op22, op40, op50)
 	}
-	if op40 > op0*0.20 {
+	if !(op40 <= op0*0.20) {
 		t.Fatalf("40deg off-axis brightness %.3f is too high relative to on-axis %.3f (eval=%.3f vs %.3f)", op40, op0, eval40, eval0)
 	}
-	if math.Abs(op22-eval22) > 0.03 {
+	if !(math.Abs(op22-eval22) <= 0.03) {
 		t.Errorf("22.5deg off-axis op=%.3f vs eval=%.3f", op22, eval22)
 	}
 
@@ -1139,13 +1139,13 @@ func TestSceneDrawSpotlightReproIssue1584AndSymmetry(t *testing.T) {
 	if !(p0 > p22 && p22 > p40 && p40 >= p50 && p50 == 0) {
 		t.Fatalf("rendered pixels not monotonically decreasing: 0=%.3f 22.5=%.3f 40=%.3f 50=%.3f", p0, p22, p40, p50)
 	}
-	if p40 > p0*0.20 {
+	if !(p40 <= p0*0.20) {
 		t.Fatalf("rendered 40deg pixel %.3f is too bright relative to on-axis %.3f", p40, p0)
 	}
 	// Symmetry between +deg and -deg across the beam axis.
 	for _, deg := range []float64{10, 20, 30, 40} {
 		pos, neg := pixAt(deg), pixAt(-deg)
-		if math.Abs(pos-neg) > 0.02 {
+		if !(math.Abs(pos-neg) <= 0.02) {
 			t.Errorf("asymmetric spotlight at ±%.0f deg: +%.3f vs -%.3f", deg, pos, neg)
 		}
 	}
@@ -1213,13 +1213,13 @@ func TestSceneDrawSpotlightCompositeModesAndOmnidirectionalEdgeCases(t *testing.
 				wr, wg, wb := tc.want(lr, lg, lb, atten)
 
 				opR, opG, opB := evalRecordedAdditiveOps(d.Ops, float64(px), float64(py))
-				if diff := max(math.Abs(opR-wr), max(math.Abs(opG-wg), math.Abs(opB-wb))); diff > 0.05 {
+				if diff := max(math.Abs(opR-wr), max(math.Abs(opG-wg), math.Abs(opB-wb))); !(diff <= 0.05) {
 					t.Errorf("%s ops at deg=%.0f: got (%.3f,%.3f,%.3f), want (%.3f,%.3f,%.3f)", tc.name, deg, opR, opG, opB, wr, wg, wb)
 				}
 				if hasNative {
 					c := img.RGBAAt(ix, iy)
 					gr, gg, gb := float64(c.R)/255, float64(c.G)/255, float64(c.B)/255
-					if diff := max(math.Abs(gr-wr), max(math.Abs(gg-wg), math.Abs(gb-wb))); diff > 0.05 {
+					if diff := max(math.Abs(gr-wr), max(math.Abs(gg-wg), math.Abs(gb-wb))); !(diff <= 0.05) {
 						t.Errorf("%s pixel at deg=%.0f: got (%.3f,%.3f,%.3f), want (%.3f,%.3f,%.3f)", tc.name, deg, gr, gg, gb, wr, wg, wb)
 					}
 				}

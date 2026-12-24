@@ -113,7 +113,7 @@ func TestTraceCollisionKnownShapes(t *testing.T) {
 		// Every vertex should lie close to radius r from (cx, cy).
 		for _, v := range polys[0] {
 			dist := math.Hypot(v.X-cx, v.Y-cy)
-			if math.Abs(dist-r) > 2.0 {
+			if !(math.Abs(dist-r) <= 2.0) {
 				t.Fatalf("circle vertex %+v at distance %.2f from center, want within 2px of %.1f", v, dist, r)
 			}
 		}

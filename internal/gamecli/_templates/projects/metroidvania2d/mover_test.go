@@ -116,7 +116,7 @@ func TestDash(t *testing.T) {
 	if want := int(time.Duration(testMoves.DashTime) / frame); n < want || n > want+1 {
 		t.Errorf("the dash lasted %d steps, want about %d", n, want)
 	}
-	if got, want := m.ctrl.Body.Body.Bounds().X-x0, float32(testMoves.DashSpeed)*float32(time.Duration(testMoves.DashTime).Seconds()); got < want*0.9 || got > want*1.1 {
+	if got, want := m.ctrl.Body.Body.Bounds().X-x0, float32(testMoves.DashSpeed)*float32(time.Duration(testMoves.DashTime).Seconds()); !(got >= want*0.9) || !(got <= want*1.1) {
 		t.Errorf("the dash covered %v points, want about %v", got, want)
 	}
 
@@ -137,7 +137,7 @@ func TestDashStopsAtAWallAndCallsSweep(t *testing.T) {
 	swept := 0
 	m.step(moveInput{DashPressed: true}, g, frame, func(box physics.Box) {
 		swept++
-		if box.Right() <= m.ctrl.Body.Body.Bounds().Right() {
+		if !(box.Right() > m.ctrl.Body.Body.Bounds().Right()) {
 			t.Errorf("the swept box %+v does not reach ahead of the body", box)
 		}
 	})
@@ -150,7 +150,7 @@ func TestDashStopsAtAWallAndCallsSweep(t *testing.T) {
 	if swept != 1 {
 		t.Errorf("sweep called %d times on the dash's first step, want 1", swept)
 	}
-	if b := m.ctrl.Body.Body.Bounds(); b.Right() > 320 {
+	if b := m.ctrl.Body.Body.Bounds(); !(b.Right() <= 320) {
 		t.Errorf("the dash went through the wall to %+v", b)
 	}
 }

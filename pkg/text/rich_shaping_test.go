@@ -60,7 +60,7 @@ func TestRichPlatformShapesArabicRunWhole(t *testing.T) {
 		t.Fatalf("rightmost placement = %q index %d at %v width %v, want the logical first letter at 42", last.Text, last.Index, last.X, last.W)
 	}
 	for i := 1; i < len(layout.Placements); i++ {
-		if layout.Placements[i].X <= layout.Placements[i-1].X {
+		if !(layout.Placements[i].X > layout.Placements[i-1].X) {
 			t.Fatalf("placements are not left to right: %+v", layout.Placements)
 		}
 	}
@@ -132,7 +132,7 @@ func TestRichPlatformArabicEffectsKeepJoinedForms(t *testing.T) {
 		if got[i].Text != want[i] {
 			t.Fatalf("FillText[%d] = %q, want %q", i, got[i].Text, want[i])
 		}
-		if i > 0 && got[i].X >= got[i-1].X {
+		if i > 0 && !(got[i].X < got[i-1].X) {
 			t.Fatalf("logical clusters do not run right to left: %+v", got)
 		}
 	}
@@ -198,7 +198,7 @@ func TestRichPlatformMultiLineRightToLeftKeepsLineOrder(t *testing.T) {
 	style.MaxWidth = 24
 	text.DrawRichPlatform(d, text.ParseRich("אבג דהו"), core.Point{}, style, text.RichOptions{})
 	got := fillTexts(d)
-	if len(got) != 2 || !strings.Contains(got[0].Text, "אבג") || !strings.Contains(got[1].Text, "דהו") || got[1].Y <= got[0].Y {
+	if len(got) != 2 || !strings.Contains(got[0].Text, "אבג") || !strings.Contains(got[1].Text, "דהו") || !(got[1].Y > got[0].Y) {
 		t.Fatalf("FillText = %+v, want the logical first word on the first line", got)
 	}
 }

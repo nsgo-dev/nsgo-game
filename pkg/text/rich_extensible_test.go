@@ -248,7 +248,7 @@ func TestRichParagraphAlignmentIndentAndLists(t *testing.T) {
 	if layout.Lines[0].X != 0 {
 		t.Fatalf("left line X = %v, want 0", layout.Lines[0].X)
 	}
-	if layout.Lines[1].X <= layout.Lines[0].X || layout.Lines[2].X <= layout.Lines[1].X {
+	if !(layout.Lines[1].X > layout.Lines[0].X) || !(layout.Lines[2].X > layout.Lines[1].X) {
 		t.Fatalf("expected left < center < right X: %+v", layout.Lines)
 	}
 
@@ -280,7 +280,7 @@ func TestRichParagraphAlignmentIndentAndLists(t *testing.T) {
 		t.Fatalf("ol PlainText = %q", got)
 	}
 	olLayout := text.LayoutRichPlatform(d, olRT, text.PlatformStyle{Font: core.Font{Size: 10}, MaxWidth: 60, Baseline: core.BaselineTop}, text.RichOptions{})
-	if len(olLayout.Lines) < 2 || olLayout.Lines[0].X <= 0 {
+	if len(olLayout.Lines) < 2 || !(olLayout.Lines[0].X > 0) {
 		t.Fatalf("expected indented ol lines, got %+v", olLayout.Lines)
 	}
 
@@ -337,7 +337,7 @@ func TestRichTableLayoutWrappingBiDiAndLinks(t *testing.T) {
 		Direction: text.DirectionRTL,
 		Baseline:  core.BaselineTop,
 	}, text.RichOptions{})
-	if len(rtlLayout.Lines) != 2 || rtlLayout.Lines[0].X <= rtlLayout.Lines[1].X {
+	if len(rtlLayout.Lines) != 2 || !(rtlLayout.Lines[0].X > rtlLayout.Lines[1].X) {
 		t.Fatalf("expected RTL column 0 X > column 1 X, got %+v", rtlLayout.Lines)
 	}
 
@@ -472,7 +472,7 @@ func TestRichTableNestedRejectedGapZeroAutoRTLAndMaxLines(t *testing.T) {
 		Direction: text.DirectionAuto,
 		Baseline:  core.BaselineTop,
 	}, text.RichOptions{})
-	if len(autoRTLLay.Lines) != 2 || autoRTLLay.Lines[0].X <= autoRTLLay.Lines[1].X {
+	if len(autoRTLLay.Lines) != 2 || !(autoRTLLay.Lines[0].X > autoRTLLay.Lines[1].X) {
 		t.Fatalf("DirectionAuto RTL table should put col 0 right of col 1, got %+v", autoRTLLay.Lines)
 	}
 

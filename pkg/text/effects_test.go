@@ -13,7 +13,7 @@ import (
 
 func TestSDFOptionsDrawEffectsOutline(t *testing.T) {
 	st := SDFOptions{Effects: TextEffects{Outline: 2, OutlineColor: 0xff0000ff}}.styleForEm(20)
-	if math.Abs(float64(st.outline-0.1)) > 1e-6 || st.outlineColor != 0xff0000ff {
+	if !(math.Abs(float64(st.outline-0.1)) <= 1e-6) || st.outlineColor != 0xff0000ff {
 		t.Fatalf("Effects outline not converted from points to ems: %+v", st)
 	}
 	st = SDFOptions{Outline: 0.2, OutlineColor: 0x00ff00ff, Effects: TextEffects{Outline: 2, OutlineColor: 0xff0000ff}}.styleForEm(20)
@@ -168,13 +168,13 @@ func TestBitmapTextEffectsGoldenAndMetrics(t *testing.T) {
 	// Verify metric-derived underline & strike positions relative to baseline.
 	dm := bitmapDecorationMetrics(row2Y, f.LineHeight, f.Base, 1)
 	baselineY := row2Y + f.Base
-	if dm.underlineY <= baselineY {
+	if !(dm.underlineY > baselineY) {
 		t.Fatalf("underlineY (%v) must sit below baseline (%v)", dm.underlineY, baselineY)
 	}
-	if dm.strikeY >= baselineY || dm.strikeY <= row2Y {
+	if !(dm.strikeY < baselineY) || !(dm.strikeY > row2Y) {
 		t.Fatalf("strikeY (%v) must sit between line top (%v) and baseline (%v)", dm.strikeY, row2Y, baselineY)
 	}
-	if dm.thickness < 1 {
+	if !(dm.thickness >= 1) {
 		t.Fatalf("thickness (%v) must be at least 1", dm.thickness)
 	}
 
@@ -215,10 +215,10 @@ func TestSDFTextEffectsGoldenAndMetrics(t *testing.T) {
 	scale := f.emScale(20)
 	dm := bitmapDecorationMetrics(row2Y, f.LineHeight, f.Base, scale)
 	baselineY := row2Y + f.Base*scale
-	if dm.underlineY <= baselineY {
+	if !(dm.underlineY > baselineY) {
 		t.Fatalf("SDF underlineY (%v) must sit below baseline (%v)", dm.underlineY, baselineY)
 	}
-	if dm.strikeY >= baselineY || dm.strikeY <= row2Y {
+	if !(dm.strikeY < baselineY) || !(dm.strikeY > row2Y) {
 		t.Fatalf("SDF strikeY (%v) must sit between line top (%v) and baseline (%v)", dm.strikeY, row2Y, baselineY)
 	}
 
@@ -278,10 +278,10 @@ func TestPlatformTextEffectsGoldenAndMetrics(t *testing.T) {
 	// Verify metric-derived underline & strike positions from TextMetrics.
 	tm := d.TextMetrics("Mg", font)
 	dm := platformDecorationMetrics(row2Y, tm.Ascent, tm.Descent, float32(font.Size))
-	if dm.underlineY <= row2Y {
+	if !(dm.underlineY > row2Y) {
 		t.Fatalf("platform underlineY (%v) must sit below alphabetic baseline (%v)", dm.underlineY, row2Y)
 	}
-	if dm.strikeY >= row2Y || dm.strikeY <= row2Y-tm.Ascent {
+	if !(dm.strikeY < row2Y) || !(dm.strikeY > row2Y-tm.Ascent) {
 		t.Fatalf("platform strikeY (%v) must sit within ascent [%v, %v]", dm.strikeY, row2Y-tm.Ascent, row2Y)
 	}
 

@@ -296,13 +296,13 @@ func TestTwoGamepadsPlayVersus(t *testing.T) {
 	app.SetGamepadButton(1, gamepad.ButtonDPadRight, 1)
 	app.Advance(20 * frame)
 	app.SetGamepadButton(1, gamepad.ButtonDPadRight, 0)
-	if a.f.X <= ax || b.f.X != bx {
+	if !(a.f.X > ax) || b.f.X != bx {
 		t.Fatalf("pad one's D-pad moved the fighters %.1f -> %.1f and %.1f -> %.1f, want only the first forward", ax, a.f.X, bx, b.f.X)
 	}
 	app.SetGamepadAxis(2, gamepad.AxisLeftX, -1)
 	app.Advance(20 * frame)
 	app.SetGamepadAxis(2, gamepad.AxisLeftX, 0)
-	if b.f.X >= bx {
+	if !(b.f.X < bx) {
 		t.Fatalf("pad two's stick did not walk the second fighter forward: %.1f -> %.1f", bx, b.f.X)
 	}
 
@@ -412,13 +412,13 @@ func TestVersusDisconnectPausesAndReconnectRestoresPlayer(t *testing.T) {
 	app.SetGamepadButton(1, gamepad.ButtonDPadRight, 1)
 	app.Advance(20 * frame)
 	app.SetGamepadButton(1, gamepad.ButtonDPadRight, 0)
-	if a.f.X <= ax || b.f.X != bx {
+	if !(a.f.X > ax) || b.f.X != bx {
 		t.Fatalf("reconnected pad 1 moved fighters %.1f->%.1f and %.1f->%.1f, want only player 1 forward", ax, a.f.X, bx, b.f.X)
 	}
 	app.SetGamepadAxis(2, gamepad.AxisLeftX, -1)
 	app.Advance(20 * frame)
 	app.SetGamepadAxis(2, gamepad.AxisLeftX, 0)
-	if b.f.X >= bx {
+	if !(b.f.X < bx) {
 		t.Fatalf("pad 2 no longer moved player 2 after pad 1 reconnected: %.1f->%.1f", bx, b.f.X)
 	}
 }
@@ -455,7 +455,7 @@ func TestVersusDisconnectReassignsFreePadAndContinuesOnKeyboard(t *testing.T) {
 	app.SetGamepadButton(3, gamepad.ButtonDPadRight, 1)
 	app.Advance(20 * frame)
 	app.SetGamepadButton(3, gamepad.ButtonDPadRight, 0)
-	if a.f.X <= ax || b.f.X != bx {
+	if !(a.f.X > ax) || b.f.X != bx {
 		t.Fatalf("reassigned pad 3 moved fighters %.1f->%.1f and %.1f->%.1f, want only player 1", ax, a.f.X, bx, b.f.X)
 	}
 
@@ -478,7 +478,7 @@ func TestVersusDisconnectReassignsFreePadAndContinuesOnKeyboard(t *testing.T) {
 	app.KeyDown("left")
 	app.Advance(20 * frame)
 	app.KeyUp("left")
-	if b.f.X >= bx {
+	if !(b.f.X < bx) {
 		t.Fatalf("player 2 could not move on keyboard after continuing on keyboard: %.1f->%.1f", bx, b.f.X)
 	}
 
@@ -512,7 +512,7 @@ func TestVersusDisconnectReassignsFreePadAndContinuesOnKeyboard(t *testing.T) {
 	app.KeyDown("d")
 	app.Advance(20 * frame)
 	app.KeyUp("d")
-	if a.f.X <= ax || b.f.X != bx {
+	if !(a.f.X > ax) || b.f.X != bx {
 		t.Fatalf("player 1 keyboard after Enter: p1 %.1f->%.1f p2 %.1f->%.1f", ax, a.f.X, bx, b.f.X)
 	}
 }
@@ -543,14 +543,14 @@ func TestMidMatchControllerConnectDoesNotStealSlot(t *testing.T) {
 		app.SetGamepadButton(2, gamepad.ButtonDPadRight, 1)
 		app.Advance(20 * frame)
 		app.SetGamepadButton(2, gamepad.ButtonDPadRight, 0)
-		if a.f.X <= ax || b.f.X != bx {
+		if !(a.f.X > ax) || b.f.X != bx {
 			t.Fatalf("pad 2 after mid-match pad 1 connect: p1 %.1f->%.1f p2 %.1f->%.1f", ax, a.f.X, bx, b.f.X)
 		}
 		ax = a.f.X
 		app.SetGamepadButton(3, gamepad.ButtonDPadLeft, 1)
 		app.Advance(20 * frame)
 		app.SetGamepadButton(3, gamepad.ButtonDPadLeft, 0)
-		if b.f.X >= bx || a.f.X != ax {
+		if !(b.f.X < bx) || a.f.X != ax {
 			t.Fatalf("pad 3 after mid-match pad 1 connect: p1 %.1f->%.1f p2 %.1f->%.1f", ax, a.f.X, bx, b.f.X)
 		}
 	})
@@ -578,7 +578,7 @@ func TestMidMatchControllerConnectDoesNotStealSlot(t *testing.T) {
 		app.SetGamepadButton(2, gamepad.ButtonDPadRight, 1)
 		app.Advance(20 * frame)
 		app.SetGamepadButton(2, gamepad.ButtonDPadRight, 0)
-		if a.f.X <= ax || b.f.X != bx {
+		if !(a.f.X > ax) || b.f.X != bx {
 			t.Fatalf("pad 2 lost player 1 after mid-match pad 1 connect: p1 %.1f->%.1f p2 %.1f->%.1f", ax, a.f.X, bx, b.f.X)
 		}
 	})
@@ -701,7 +701,7 @@ func TestTouchPlays(t *testing.T) {
 	if !g.controls.touch[0].Visible() || !app.Exists("id:touch-light") {
 		t.Fatal("the touch controls did not show after a touch")
 	}
-	if p.f.X <= x {
+	if !(p.f.X > x) {
 		t.Fatalf("the stick pushed forward moved the fighter %.1f -> %.1f", x, p.f.X)
 	}
 
@@ -785,10 +785,10 @@ func TestTouchVersusPlaysTwoPlayersOnOnePhone(t *testing.T) {
 					t.Fatalf("P1 control %q not drawn on the first frame", id)
 				}
 				f := controlFrame(t, g, 0, id)
-				if f.Origin.X < safe.Left || f.Origin.X+f.Size.Width > mid || f.Origin.Y < safe.Top || f.Origin.Y+f.Size.Height > 390-safe.Bottom {
+				if !(f.Origin.X >= safe.Left) || !(f.Origin.X+f.Size.Width <= mid) || !(f.Origin.Y >= safe.Top) || !(f.Origin.Y+f.Size.Height <= 390-safe.Bottom) {
 					t.Errorf("P1 control %q frame %+v outside left-half safe area", id, f)
 				}
-				if f.Size.Width < 44 || f.Size.Height < 44 {
+				if !(f.Size.Width >= 44) || !(f.Size.Height >= 44) {
 					t.Errorf("P1 control %q size %+v smaller than 44pt", id, f.Size)
 				}
 				p1Frames = append(p1Frames, f)
@@ -798,10 +798,10 @@ func TestTouchVersusPlaysTwoPlayersOnOnePhone(t *testing.T) {
 					t.Fatalf("P2 control %q not drawn on the first frame", id)
 				}
 				f := controlFrame(t, g, 1, id)
-				if f.Origin.X < mid || f.Origin.X+f.Size.Width > 844-safe.Right || f.Origin.Y < safe.Top || f.Origin.Y+f.Size.Height > 390-safe.Bottom {
+				if !(f.Origin.X >= mid) || !(f.Origin.X+f.Size.Width <= 844-safe.Right) || !(f.Origin.Y >= safe.Top) || !(f.Origin.Y+f.Size.Height <= 390-safe.Bottom) {
 					t.Errorf("P2 control %q frame %+v outside right-half safe area", id, f)
 				}
-				if f.Size.Width < 44 || f.Size.Height < 44 {
+				if !(f.Size.Width >= 44) || !(f.Size.Height >= 44) {
 					t.Errorf("P2 control %q size %+v smaller than 44pt", id, f.Size)
 				}
 				p2Frames = append(p2Frames, f)
@@ -824,7 +824,7 @@ func TestTouchVersusPlaysTwoPlayersOnOnePhone(t *testing.T) {
 			f.Move(core.Point{X: p1Stick.X + 40, Y: p1Stick.Y})
 			app.Advance(15 * frame)
 			f.Lift()
-			if p1.f.X <= p1x || p2.f.X != p2x {
+			if !(p1.f.X > p1x) || p2.f.X != p2x {
 				t.Fatalf("P1 stick moved fighters %.1f -> %.1f and %.1f -> %.1f", p1x, p1.f.X, p2x, p2.f.X)
 			}
 
@@ -835,7 +835,7 @@ func TestTouchVersusPlaysTwoPlayersOnOnePhone(t *testing.T) {
 			f.Move(core.Point{X: p2Stick.X - 40, Y: p2Stick.Y})
 			app.Advance(15 * frame)
 			f.Lift()
-			if p2.f.X >= p2x || p1.f.X != p1x {
+			if !(p2.f.X < p2x) || p1.f.X != p1x {
 				t.Fatalf("P2 stick moved fighters %.1f -> %.1f and %.1f -> %.1f", p1x, p1.f.X, p2x, p2.f.X)
 			}
 

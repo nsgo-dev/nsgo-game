@@ -78,7 +78,7 @@ func checkVectors(t *testing.T, dir string, wantBlockSizes bool) {
 				}
 			}
 			t.Logf("%d frames of %d channels at %d Hz, largest difference from libvorbis %.3g", len(got)/ch, ch, rate, worst)
-			if worst > maxVectorError {
+			if !(worst <= maxVectorError) {
 				t.Fatalf("sample %d (frame %d) differs from libvorbis by %.3g, more than %.3g", at, at/ch, worst, maxVectorError)
 			}
 			rd, err := NewReader(bytes.NewReader(data))

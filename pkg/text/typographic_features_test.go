@@ -142,24 +142,24 @@ func TestAlignJustifyBMFontSDFPlatformAndRich(t *testing.T) {
 		if len(line0) != 6 || len(line1) != 2 {
 			t.Fatalf("unexpected line counts: line0=%d line1=%d", len(line0), len(line1))
 		}
-		if math.Abs(float64(line0[0].X-10)) > 1e-3 {
+		if !(math.Abs(float64(line0[0].X-10)) <= 1e-3) {
 			t.Fatalf("line0 left edge = %v, want 10", line0[0].X)
 		}
 		last0Right := line0[len(line0)-1].X + line0[len(line0)-1].Glyph.XAdvance
-		if math.Abs(float64(last0Right-100)) > 1e-3 {
+		if !(math.Abs(float64(last0Right-100)) <= 1e-3) {
 			t.Fatalf("line0 right edge = %v, want 100 (x+MaxWidth)", last0Right)
 		}
 		// Final line must NOT stretch; left-aligned at x=10 with natural width 20.
-		if math.Abs(float64(line1[0].X-10)) > 1e-3 {
+		if !(math.Abs(float64(line1[0].X-10)) <= 1e-3) {
 			t.Fatalf("line1 left edge = %v, want 10", line1[0].X)
 		}
 		last1Right := line1[len(line1)-1].X + line1[len(line1)-1].Glyph.XAdvance
-		if math.Abs(float64(last1Right-30)) > 1e-3 {
+		if !(math.Abs(float64(last1Right-30)) <= 1e-3) {
 			t.Fatalf("line1 right edge = %v, want 30 (unjustified)", last1Right)
 		}
 		// Measure reports MaxWidth because line 0 is justified to MaxWidth.
 		sz := f.Measure("AA BB CC DD", opts)
-		if math.Abs(float64(sz.Width-90)) > 1e-3 {
+		if !(math.Abs(float64(sz.Width-90)) <= 1e-3) {
 			t.Fatalf("Measure width = %v, want 90", sz.Width)
 		}
 	})
@@ -174,7 +174,7 @@ func TestAlignJustifyBMFontSDFPlatformAndRich(t *testing.T) {
 				maxR = r
 			}
 		}
-		if math.Abs(float64(maxR-46)) > 1e-3 {
+		if !(math.Abs(float64(maxR-46)) <= 1e-3) {
 			t.Fatalf("explicit-newline max right = %v, want 46 (unjustified)", maxR)
 		}
 	})
@@ -196,11 +196,11 @@ func TestAlignJustifyBMFontSDFPlatformAndRich(t *testing.T) {
 			t.Fatalf("unexpected CJK line counts: l0=%d l1=%d", len(l0), len(l1))
 		}
 		// l0 positions: 0, 18, 36; right edge = 36 + 14 = 50!
-		if math.Abs(float64(l0[0].X-0)) > 1e-3 || math.Abs(float64(l0[1].X-18)) > 1e-3 || math.Abs(float64(l0[2].X-36)) > 1e-3 {
+		if !(math.Abs(float64(l0[0].X-0)) <= 1e-3) || !(math.Abs(float64(l0[1].X-18)) <= 1e-3) || !(math.Abs(float64(l0[2].X-36)) <= 1e-3) {
 			t.Fatalf("l0 X positions = [%v %v %v], want [0 18 36]", l0[0].X, l0[1].X, l0[2].X)
 		}
 		// Final line l1 stays unjustified: 0, 14.
-		if math.Abs(float64(l1[0].X-0)) > 1e-3 || math.Abs(float64(l1[1].X-14)) > 1e-3 {
+		if !(math.Abs(float64(l1[0].X-0)) <= 1e-3) || !(math.Abs(float64(l1[1].X-14)) <= 1e-3) {
 			t.Fatalf("l1 X positions = [%v %v], want [0 14]", l1[0].X, l1[1].X)
 		}
 	})
@@ -221,15 +221,15 @@ func TestAlignJustifyBMFontSDFPlatformAndRich(t *testing.T) {
 			t.Fatalf("unexpected RTL line counts: l0=%d l1=%d", len(l0), len(l1))
 		}
 		// Line 0 spans [0, 60].
-		if math.Abs(float64(l0[0].X-0)) > 1e-3 {
+		if !(math.Abs(float64(l0[0].X-0)) <= 1e-3) {
 			t.Fatalf("RTL l0 left = %v, want 0", l0[0].X)
 		}
 		l0Right := l0[len(l0)-1].X + l0[len(l0)-1].Glyph.XAdvance
-		if math.Abs(float64(l0Right-60)) > 1e-3 {
+		if !(math.Abs(float64(l0Right-60)) <= 1e-3) {
 			t.Fatalf("RTL l0 right = %v, want 60", l0Right)
 		}
 		// Final RTL line aligns to AlignStart == AlignRight: [40, 60].
-		if math.Abs(float64(l1[0].X-40)) > 1e-3 {
+		if !(math.Abs(float64(l1[0].X-40)) <= 1e-3) {
 			t.Fatalf("RTL final line left = %v, want 40", l1[0].X)
 		}
 	})
@@ -250,7 +250,7 @@ func TestAlignJustifyBMFontSDFPlatformAndRich(t *testing.T) {
 		// Check last glyph pen end is 80 (p.X - g.XOffset + g.XAdvance == 80).
 		last := l0[len(l0)-1]
 		endX := last.X - last.Glyph.XOffset + last.Glyph.XAdvance
-		if math.Abs(float64(endX-80)) > 1e-3 {
+		if !(math.Abs(float64(endX-80)) <= 1e-3) {
 			t.Fatalf("SDF l0 endX = %v, want 80", endX)
 		}
 	})
@@ -277,14 +277,14 @@ func TestAlignJustifyBMFontSDFPlatformAndRich(t *testing.T) {
 		if len(line0Ops) != 3 {
 			t.Fatalf("expected 3 justified word draws on line 0, got %d (%+v)", len(line0Ops), line0Ops)
 		}
-		if math.Abs(float64(line0Ops[0].X-5)) > 1e-3 {
+		if !(math.Abs(float64(line0Ops[0].X-5)) <= 1e-3) {
 			t.Fatalf("first word X = %v, want 5", line0Ops[0].X)
 		}
 		lastWordRight := line0Ops[2].X + d.MeasureText(line0Ops[2].Text, style.Font)
-		if math.Abs(float64(lastWordRight-65)) > 1e-3 {
+		if !(math.Abs(float64(lastWordRight-65)) <= 1e-3) {
 			t.Fatalf("last word right = %v, want 65 (5+60)", lastWordRight)
 		}
-		if len(line1Ops) != 1 || math.Abs(float64(line1Ops[0].X-5)) > 1e-3 {
+		if len(line1Ops) != 1 || !(math.Abs(float64(line1Ops[0].X-5)) <= 1e-3) {
 			t.Fatalf("final line should draw single unjustified segment at x=5, got %+v", line1Ops)
 		}
 	})
@@ -295,10 +295,10 @@ func TestAlignJustifyBMFontSDFPlatformAndRich(t *testing.T) {
 		if len(layout.Lines) != 2 {
 			t.Fatalf("rich lines = %d, want 2", len(layout.Lines))
 		}
-		if math.Abs(float64(layout.Lines[0].Width-90)) > 1e-3 {
+		if !(math.Abs(float64(layout.Lines[0].Width-90)) <= 1e-3) {
 			t.Fatalf("rich line 0 width = %v, want 90", layout.Lines[0].Width)
 		}
-		if math.Abs(float64(layout.Lines[1].Width-20)) > 1e-3 {
+		if !(math.Abs(float64(layout.Lines[1].Width-20)) <= 1e-3) {
 			t.Fatalf("rich line 1 width = %v, want 20", layout.Lines[1].Width)
 		}
 		// Link "BB" should be shifted to the justified middle position and LinkAt must hit it there.
@@ -307,7 +307,7 @@ func TestAlignJustifyBMFontSDFPlatformAndRich(t *testing.T) {
 			t.Fatalf("link bounds = %+v, want 1 rect", lb)
 		}
 		// Left word "AA" ends at 20; extra 18px / 2 spaces = +9px per space -> space is 15px -> "BB" starts at 35!
-		if math.Abs(float64(lb[0].Origin.X-35)) > 1e-3 {
+		if !(math.Abs(float64(lb[0].Origin.X-35)) <= 1e-3) {
 			t.Fatalf("justified link X = %v, want 35", lb[0].Origin.X)
 		}
 		idx, ok := layout.LinkAt(core.Point{X: 40, Y: 5})
@@ -317,7 +317,7 @@ func TestAlignJustifyBMFontSDFPlatformAndRich(t *testing.T) {
 		// Platform rich layout should also justify line 0 and align hit-test cells.
 		d := newHeadlessPlatformDrawing()
 		pl := LayoutRichPlatform(d, rt, PlatformStyle{Font: core.Font{Size: 10}, MaxWidth: 60}, RichOptions{})
-		if len(pl.Lines) != 2 || math.Abs(float64(pl.Lines[0].Width-60)) > 1e-3 {
+		if len(pl.Lines) != 2 || !(math.Abs(float64(pl.Lines[0].Width-60)) <= 1e-3) {
 			t.Fatalf("platform rich lines = %+v, want line 0 width 60", pl.Lines)
 		}
 		plLinks := pl.LinkBounds(0)
@@ -348,10 +348,10 @@ func TestFitToBoxAutoShrinkAndOverrunFallback(t *testing.T) {
 		if sz1 != sz2 {
 			t.Fatalf("non-deterministic FitToBox measure: %+v vs %+v", sz1, sz2)
 		}
-		if float32(sz1.Width) > 50+1e-2 || float32(sz1.Width) < 48 {
+		if !(float32(sz1.Width) <= 50+1e-2) || !(float32(sz1.Width) >= 48) {
 			t.Fatalf("fitted width = %v, want in [48, 50]", sz1.Width)
 		}
-		if float32(sz1.Height) > 20+1e-2 {
+		if !(float32(sz1.Height) <= 20+1e-2) {
 			t.Fatalf("fitted height = %v, want <= 20", sz1.Height)
 		}
 	})
@@ -374,7 +374,7 @@ func TestFitToBoxAutoShrinkAndOverrunFallback(t *testing.T) {
 			t.Fatalf("last rune = %q, want '…' overrun fallback at MinScale", pls[len(pls)-1].Rune)
 		}
 		// Scale at MinScale=0.5 makes glyph W = 10 * 0.5 = 5.
-		if math.Abs(float64(pls[0].W-5)) > 1e-3 {
+		if !(math.Abs(float64(pls[0].W-5)) <= 1e-3) {
 			t.Fatalf("glyph W = %v, want 5 at MinScale 0.5", pls[0].W)
 		}
 	})
@@ -391,10 +391,10 @@ func TestFitToBoxAutoShrinkAndOverrunFallback(t *testing.T) {
 			t.Fatalf("MinScale > Scale width = %v, want 50", sz.Width)
 		}
 		// MinScale <= 0 or NaN uses default 0.1 floor and still shrinks to fit.
-		if sz := f.Measure("ABCDE", Options{MaxWidth: 25, Wrap: WrapNone, FitToBox: true, MinScale: -1}); float32(sz.Width) > 25+1e-2 {
+		if sz := f.Measure("ABCDE", Options{MaxWidth: 25, Wrap: WrapNone, FitToBox: true, MinScale: -1}); !(float32(sz.Width) <= 25+1e-2) {
 			t.Fatalf("MinScale <= 0 width = %v, want <= 25", sz.Width)
 		}
-		if sz := f.Measure("ABCDE", Options{MaxWidth: 25, Wrap: WrapNone, FitToBox: true, MinScale: nan}); float32(sz.Width) > 25+1e-2 {
+		if sz := f.Measure("ABCDE", Options{MaxWidth: 25, Wrap: WrapNone, FitToBox: true, MinScale: nan}); !(float32(sz.Width) <= 25+1e-2) {
 			t.Fatalf("MinScale NaN width = %v, want <= 25", sz.Width)
 		}
 		// NaN/Inf MaxWidth/MaxHeight treated as unbounded (no panic, no NaN size).
@@ -407,7 +407,7 @@ func TestFitToBoxAutoShrinkAndOverrunFallback(t *testing.T) {
 	t.Run("SDF, Platform, and Rich FitToBox shrink to fit", func(t *testing.T) {
 		sf := buildTypoSDFFont()
 		sdfSz := sf.Measure("ABCDEF", SDFOptions{MaxWidth: 42, Wrap: WrapNone, FitToBox: true, MinScale: 0.25})
-		if float32(sdfSz.Width) > 42+1e-2 || float32(sdfSz.Width) <= 0 {
+		if !(float32(sdfSz.Width) <= 42+1e-2) || !(float32(sdfSz.Width) > 0) {
 			t.Fatalf("SDF FitToBox width = %v, want in (0, 42]", sdfSz.Width)
 		}
 
@@ -421,7 +421,7 @@ func TestFitToBoxAutoShrinkAndOverrunFallback(t *testing.T) {
 			MinScale:  0.25,
 		}
 		pSz := MeasurePlatform(d, "Hello World Long Button", pStyle)
-		if float32(pSz.Width) > 80+1e-2 || float32(pSz.Height) > 20+1e-2 {
+		if !(float32(pSz.Width) <= 80+1e-2) || !(float32(pSz.Height) <= 20+1e-2) {
 			t.Fatalf("Platform FitToBox size = %+v, want <= (80, 20)", pSz)
 		}
 		DrawPlatform(d, "Hello World Long Button", 0, 0, pStyle)
@@ -437,12 +437,12 @@ func TestFitToBoxAutoShrinkAndOverrunFallback(t *testing.T) {
 
 		rt := ParseRich("AA BB CC DD EE FF GG HH")
 		rl := LayoutRich(f, rt, RichOptions{Options: Options{MaxWidth: 60, MaxHeight: 28, FitToBox: true, MinScale: 0.25}})
-		if float32(rl.Size.Width) > 60+1e-2 || float32(rl.Size.Height) > 28+1e-2 {
+		if !(float32(rl.Size.Width) <= 60+1e-2) || !(float32(rl.Size.Height) <= 28+1e-2) {
 			t.Fatalf("Rich FitToBox size = %+v, want <= (60, 28)", rl.Size)
 		}
 
 		pl := LayoutRichPlatform(d, rt, PlatformStyle{Font: core.Font{Size: 20}, MaxWidth: 80, MaxHeight: 30, FitToBox: true, MinScale: 0.25}, RichOptions{})
-		if float32(pl.Size.Width) > 80+1e-2 || float32(pl.Size.Height) > 30+1e-2 {
+		if !(float32(pl.Size.Width) <= 80+1e-2) || !(float32(pl.Size.Height) <= 30+1e-2) {
 			t.Fatalf("RichPlatform FitToBox size = %+v, want <= (80, 30)", pl.Size)
 		}
 	})
@@ -487,7 +487,7 @@ func TestTabStopsAcrossAllBackends(t *testing.T) {
 		// "HP"=12 -> tab to 50 -> "100"=18 (pen 68) -> tab to 120 -> "MAX"=18 -> total 138.
 		wantW := 120 + d.MeasureText("MAX", style.Font)
 		sz := MeasurePlatform(d, "HP\t100\tMAX", style)
-		if math.Abs(float64(float32(sz.Width)-wantW)) > 1e-3 {
+		if !(math.Abs(float64(float32(sz.Width)-wantW)) <= 1e-3) {
 			t.Fatalf("MeasurePlatform tab width = %v, want %v", sz.Width, wantW)
 		}
 		DrawPlatform(d, "HP\t100\tMAX", 10, 20, style)
@@ -497,7 +497,7 @@ func TestTabStopsAcrossAllBackends(t *testing.T) {
 				xs = append(xs, op.X)
 			}
 		}
-		if len(xs) != 3 || math.Abs(float64(xs[0]-10)) > 1e-3 || math.Abs(float64(xs[1]-60)) > 1e-3 || math.Abs(float64(xs[2]-130)) > 1e-3 {
+		if len(xs) != 3 || !(math.Abs(float64(xs[0]-10)) <= 1e-3) || !(math.Abs(float64(xs[1]-60)) <= 1e-3) || !(math.Abs(float64(xs[2]-130)) <= 1e-3) {
 			t.Fatalf("DrawPlatform tab segment Xs = %v, want [10 60 130]", xs)
 		}
 	})
@@ -518,7 +518,7 @@ func TestTabStopsAcrossAllBackends(t *testing.T) {
 
 		d := newHeadlessPlatformDrawing()
 		pl := LayoutRichPlatform(d, rt, PlatformStyle{Font: core.Font{Size: 10}, Baseline: core.BaselineTop, TabWidth: 40}, RichOptions{})
-		if len(pl.Placements) != 2 || math.Abs(float64(pl.Placements[1].X-40)) > 1e-3 {
+		if len(pl.Placements) != 2 || !(math.Abs(float64(pl.Placements[1].X-40)) <= 1e-3) {
 			t.Fatalf("Rich platform tab placements = %+v, want B at X=40", pl.Placements)
 		}
 		if off, ok := pl.GlyphAt(core.Point{X: 25, Y: 5}); !ok || off != 1 {
@@ -553,7 +553,7 @@ func TestTextGradientSamplingAndRendering(t *testing.T) {
 		fade := VerticalGradient(red, core.Transparent)
 		mid := fade.Sample(0.5)
 		r, gr, b, a := mid.Components()
-		if r < 0.95 || gr > 0.05 || b > 0.05 || a < 0.45 || a > 0.55 {
+		if !(r >= 0.95) || !(gr <= 0.05) || !(b <= 0.05) || !(a >= 0.45) || !(a <= 0.55) {
 			t.Fatalf("fade Sample(0.5) = (r=%.2f g=%.2f b=%.2f a=%.2f), want pure red at 50%% alpha", r, gr, b, a)
 		}
 	})
@@ -712,12 +712,12 @@ func TestVerticalCJKLayoutAcrossBackends(t *testing.T) {
 		if len(colX) < 2 {
 			t.Fatalf("expected wrapped columns, got %d", len(colX))
 		}
-		if colX[0] <= colX[1] {
+		if !(colX[0] > colX[1]) {
 			t.Fatalf("column 0 X (%v) must be > column 1 X (%v) in vertical-rl", colX[0], colX[1])
 		}
 		for ci, ys := range colYs {
 			for i := 1; i < len(ys); i++ {
-				if ys[i] <= ys[i-1] {
+				if !(ys[i] > ys[i-1]) {
 					t.Fatalf("column %d Y not strictly increasing: %v", ci, ys)
 				}
 			}
@@ -778,7 +778,7 @@ func TestVerticalCJKLayoutAcrossBackends(t *testing.T) {
 			LineSpacing: 5,
 		}
 		sz := MeasurePlatform(d, "「日本語」縦書き", style)
-		if float32(sz.Width) <= 16 || float32(sz.Height) > 65 {
+		if !(float32(sz.Width) > 16) || !(float32(sz.Height) <= 65) {
 			t.Fatalf("MeasurePlatform vertical size = %+v", sz)
 		}
 		DrawPlatform(d, "「日本語」\n縦書き", 10, 10, style)
@@ -795,7 +795,7 @@ func TestVerticalCJKLayoutAcrossBackends(t *testing.T) {
 		if !sawRotate {
 			t.Fatal("expected DrawPlatform vertical CJK to rotate '「'/'」' brackets")
 		}
-		if len(colXs) != 2 || colXs[0] <= colXs[1] {
+		if len(colXs) != 2 || !(colXs[0] > colXs[1]) {
 			t.Fatalf("expected column 0 ('日') X > column 1 ('縦') X, got %v", colXs)
 		}
 	})
@@ -807,7 +807,7 @@ func TestVerticalCJKLayoutAcrossBackends(t *testing.T) {
 		if len(rl.Lines) != 2 {
 			t.Fatalf("rich vertical columns = %d, want 2", len(rl.Lines))
 		}
-		if rl.Lines[0].X <= rl.Lines[1].X {
+		if !(rl.Lines[0].X > rl.Lines[1].X) {
 			t.Fatalf("rich vertical col 0 X (%v) must be > col 1 X (%v)", rl.Lines[0].X, rl.Lines[1].X)
 		}
 		lbs := rl.LinkBounds(0)
@@ -908,7 +908,7 @@ func TestReviewRegressionFixes(t *testing.T) {
 		if leftText != "بكم" || rightText != "مرحبا" {
 			t.Fatalf("RTL justified visual segments = [%q, %q], want logical [\"بكم\", \"مرحبا\"]", leftText, rightText)
 		}
-		if line0[0].X >= line0[1].X {
+		if !(line0[0].X < line0[1].X) {
 			t.Fatalf("expected left segment X (%v) < right segment X (%v)", line0[0].X, line0[1].X)
 		}
 		// Mixed-direction segments must be wrapped in direction marks.
@@ -983,7 +983,7 @@ func TestReviewRegressionFixes(t *testing.T) {
 			MinScale:    0.2,
 		}
 		vSz := f.Measure("日本語縦書き", vOpts)
-		if float32(vSz.Width) > 40+1e-2 || float32(vSz.Height) > 50+1e-2 {
+		if !(float32(vSz.Width) <= 40+1e-2) || !(float32(vSz.Height) <= 50+1e-2) {
 			t.Fatalf("vertical FitToBox size = %+v, want <= (40, 50)", vSz)
 		}
 
@@ -1024,7 +1024,7 @@ func TestReviewRegressionFixes(t *testing.T) {
 		}
 		// Each column has 2 characters of height 18 -> merged rect height must be 36 and width 18!
 		for i, lb := range lbs {
-			if math.Abs(float64(lb.Size.Width-18)) > 1e-3 || math.Abs(float64(lb.Size.Height-36)) > 1e-3 {
+			if !(math.Abs(float64(lb.Size.Width-18)) <= 1e-3) || !(math.Abs(float64(lb.Size.Height-36)) <= 1e-3) {
 				t.Fatalf("vertical LinkBounds[%d] size = %+v, want {18 36}", i, lb.Size)
 			}
 		}
@@ -1033,7 +1033,7 @@ func TestReviewRegressionFixes(t *testing.T) {
 			t.Fatalf("vertical SelectionBounds across 2 touching columns = %d rects (%+v), want 2", len(sbs), sbs)
 		}
 		for i, sb := range sbs {
-			if math.Abs(float64(sb.Size.Width-18)) > 1e-3 || math.Abs(float64(sb.Size.Height-36)) > 1e-3 {
+			if !(math.Abs(float64(sb.Size.Width-18)) <= 1e-3) || !(math.Abs(float64(sb.Size.Height-36)) <= 1e-3) {
 				t.Fatalf("vertical SelectionBounds[%d] size = %+v, want {18 36}", i, sb.Size)
 			}
 		}
@@ -1132,7 +1132,7 @@ func TestReviewRegressionFixes(t *testing.T) {
 			t.Fatalf("WrapArbitrary line 0 glyphs = %d, want 4", len(l0))
 		}
 		l0Right := l0[len(l0)-1].X + l0[len(l0)-1].Glyph.XAdvance
-		if math.Abs(float64(l0Right-55)) > 1e-3 {
+		if !(math.Abs(float64(l0Right-55)) <= 1e-3) {
 			t.Fatalf("WrapArbitrary justified line 0 right edge = %v, want 55", l0Right)
 		}
 
@@ -1150,7 +1150,7 @@ func TestReviewRegressionFixes(t *testing.T) {
 		rt := ParseRich("[table=2][cell]AAAAA[/cell][cell]BBBBB[/cell][cell]CCCCC[/cell][cell]DDDDD[/cell][/table]")
 		// At scale 1, table is > 100px wide and 2 rows tall (~40px). Fit into 60x24.
 		rl := LayoutRich(f, rt, RichOptions{Options: Options{MaxWidth: 60, MaxHeight: 24, FitToBox: true, MinScale: 0.2}})
-		if float32(rl.Size.Width) > 60+1e-2 || float32(rl.Size.Height) > 24+1e-2 {
+		if !(float32(rl.Size.Width) <= 60+1e-2) || !(float32(rl.Size.Height) <= 24+1e-2) {
 			t.Fatalf("Rich table FitToBox size = %+v, want <= (60, 24)", rl.Size)
 		}
 
@@ -1159,7 +1159,7 @@ func TestReviewRegressionFixes(t *testing.T) {
 			Options:   Options{MaxWidth: 100, Align: AlignJustify},
 			Direction: DirectionRTL,
 		})
-		if len(rlRTL.Placements) == 0 || rlRTL.Placements[0].X < 70 {
+		if len(rlRTL.Placements) == 0 || !(rlRTL.Placements[0].X >= 70) {
 			t.Fatalf("RTL table with AlignJustify should align right (AlignStart), got placements=%+v", rlRTL.Placements)
 		}
 	})

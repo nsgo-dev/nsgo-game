@@ -372,7 +372,7 @@ func TestSceneYSortZeroAllocs100x100(t *testing.T) {
 				sc.Draw(&d)
 			})
 			wantMax := float64(countNSGoImageOpAllocs(d.Ops))
-			if allocs > wantMax {
+			if !(allocs <= wantMax) {
 				t.Fatalf("Scene.Draw (%s) allocated %v times/frame, want <= %v (NSGo DrawImage/DrawAtlas ops only; 0 in scene/tilemap)", tc.name, allocs, wantMax)
 			}
 		})

@@ -356,7 +356,7 @@ func TestExampleGameInspection(t *testing.T) {
 	if err := json.Unmarshal(compRes.Value, &gotPos); err != nil {
 		t.Fatal(err)
 	}
-	if math.Abs(float64(gotPos.X-92)) > 0.01 || gotPos.Y != 64 {
+	if !(math.Abs(float64(gotPos.X-92)) <= 0.01) || gotPos.Y != 64 {
 		t.Fatalf("player position after 1s = %+v, want (92, 64)", gotPos)
 	}
 
@@ -524,7 +524,7 @@ func TestManagerTransitionAndSceneFuncFallback(t *testing.T) {
 	app.Advance(100 * time.Millisecond)
 
 	srTrans := callTool[mcp.ScenesListResult](t, app, cx, mcp.ToolScenesList, nil)
-	if !srTrans.Transitioning || srTrans.Progress <= 0 || srTrans.Progress >= 1 {
+	if !srTrans.Transitioning || !(srTrans.Progress > 0) || !(srTrans.Progress < 1) {
 		t.Fatalf("mid-transition scenes = %+v, want transitioning=true with 0 < progress < 1", srTrans)
 	}
 }

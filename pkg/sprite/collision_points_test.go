@@ -152,7 +152,7 @@ func TestSpritePointWorldAndShapesWorldTransforms(t *testing.T) {
 	}
 	// ShapesWorld must preserve positive CW winding even when mirrored by FlipX!
 	flippedShapes := s.ShapesWorld()
-	if len(flippedShapes) != 1 || polySignedArea(flippedShapes[0]) <= 0 {
+	if len(flippedShapes) != 1 || !(polySignedArea(flippedShapes[0]) > 0) {
 		t.Fatalf("FlipX ShapesWorld winding not positive CW: %+v (area=%v)", flippedShapes, polySignedArea(flippedShapes[0]))
 	}
 
@@ -173,7 +173,7 @@ func TestSpritePointWorldAndShapesWorldTransforms(t *testing.T) {
 		t.Fatalf("rotated+scaled muzzle = %+v, want (120, 212)", p)
 	}
 	rotShapes := s.ShapesWorld()
-	if len(rotShapes) != 1 || polySignedArea(rotShapes[0]) <= 0 {
+	if len(rotShapes) != 1 || !(polySignedArea(rotShapes[0]) > 0) {
 		t.Fatalf("rotated ShapesWorld invalid: %+v", rotShapes)
 	}
 	// Area of [2..14]x[2..16] = 12*14 = 168; scaled 2x -> 672.

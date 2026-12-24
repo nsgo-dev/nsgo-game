@@ -66,7 +66,7 @@ func TestInputBridgeReadsActionsOverAFakeDriver(t *testing.T) {
 	if got := actions.Axis("lookY"); got != 0.25 {
 		t.Fatalf("lookY = %v, want 0.25", got)
 	}
-	if got := actions.Vector("move"); math.Abs(float64(got.X)-0.6) > 1e-6 || math.Abs(float64(got.Y)+0.8) > 1e-6 {
+	if got := actions.Vector("move"); !(math.Abs(float64(got.X)-0.6) <= 1e-6) || !(math.Abs(float64(got.Y)+0.8) <= 1e-6) {
 		t.Fatalf("move = %v, want (0.6, -0.8)", got)
 	}
 	// game.yaml's contexts start enabled, so the highest one, menu, selects the set; a context without a set of its own is passed over.
@@ -156,10 +156,10 @@ func TestInputBridgeAppliesVectorInversion(t *testing.T) {
 	b.Poll()
 	actions.Step()
 	// Steam's y is positive up and the game's positive down, so an unflipped (0.6, 0.8) reads (0.6, -0.8).
-	if got := actions.Vector("aim"); math.Abs(float64(got.X)-0.6) > 1e-6 || math.Abs(float64(got.Y)-0.8) > 1e-6 {
+	if got := actions.Vector("aim"); !(math.Abs(float64(got.X)-0.6) <= 1e-6) || !(math.Abs(float64(got.Y)-0.8) <= 1e-6) {
 		t.Fatalf("aim = %v, want (0.6, 0.8) with invertY", got)
 	}
-	if got := actions.Vector("pan"); math.Abs(float64(got.X)+0.6) > 1e-6 || math.Abs(float64(got.Y)+0.8) > 1e-6 {
+	if got := actions.Vector("pan"); !(math.Abs(float64(got.X)+0.6) <= 1e-6) || !(math.Abs(float64(got.Y)+0.8) <= 1e-6) {
 		t.Fatalf("pan = %v, want (-0.6, -0.8) with invertX", got)
 	}
 }

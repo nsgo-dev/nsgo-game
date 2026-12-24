@@ -109,13 +109,13 @@ func TestTouchControlsWalkAllEightDirectionsAndEnterPortal(t *testing.T) {
 	useFrame := touchControlFrame(t, c.useTouch, "use")
 
 	// Both controls stay inside the safe area, meet the 44pt target minimum, sit in their respective halves, and clear the bottom-right HUD buttons.
-	if moveFrame.Origin.X < 47 || moveFrame.Origin.X+moveFrame.Size.Width > 844/2 || moveFrame.Origin.Y+moveFrame.Size.Height > 390-21 {
+	if !(moveFrame.Origin.X >= 47) || !(moveFrame.Origin.X+moveFrame.Size.Width <= 844/2) || !(moveFrame.Origin.Y+moveFrame.Size.Height <= 390-21) {
 		t.Fatalf("move control outside safe left half: %+v", moveFrame)
 	}
-	if useFrame.Origin.X < 844/2 || useFrame.Origin.X+useFrame.Size.Width > 844-47 || useFrame.Origin.Y+useFrame.Size.Height > 390-21 {
+	if !(useFrame.Origin.X >= 844/2) || !(useFrame.Origin.X+useFrame.Size.Width <= 844-47) || !(useFrame.Origin.Y+useFrame.Size.Height <= 390-21) {
 		t.Fatalf("use control outside safe right half: %+v", useFrame)
 	}
-	if useFrame.Size.Width < input.MinTouchTarget || useFrame.Size.Height < input.MinTouchTarget {
+	if !(useFrame.Size.Width >= input.MinTouchTarget) || !(useFrame.Size.Height >= input.MinTouchTarget) {
 		t.Fatalf("use control smaller than MinTouchTarget: %+v", useFrame)
 	}
 	for _, hudID := range []string{"id:btn-switch-scene", "id:btn-pause", "id:btn-mute"} {
@@ -177,10 +177,10 @@ func TestTouchControlsWalkAllEightDirectionsAndEnterPortal(t *testing.T) {
 		after := c.Map.TravelerPos()
 		movedX := after.X - before.X
 		movedY := after.Y - before.Y
-		if dir.wantX > 0 && movedX < 6 || dir.wantX < 0 && movedX > -6 || dir.wantX == 0 && math.Abs(float64(movedX)) > 1 {
+		if dir.wantX > 0 && !(movedX >= 6) || dir.wantX < 0 && !(movedX <= -6) || dir.wantX == 0 && !(math.Abs(float64(movedX)) <= 1) {
 			t.Fatalf("%s: movedX=%.2f (want sign %d), before=%v after=%v", dir.name, movedX, dir.wantX, before, after)
 		}
-		if dir.wantY > 0 && movedY < 6 || dir.wantY < 0 && movedY > -6 || dir.wantY == 0 && math.Abs(float64(movedY)) > 1 {
+		if dir.wantY > 0 && !(movedY >= 6) || dir.wantY < 0 && !(movedY <= -6) || dir.wantY == 0 && !(math.Abs(float64(movedY)) <= 1) {
 			t.Fatalf("%s: movedY=%.2f (want sign %d), before=%v after=%v", dir.name, movedY, dir.wantY, before, after)
 		}
 	}
@@ -262,7 +262,7 @@ func TestTouchControlsHiddenIn3DAndOnDesktopUntilTouched(t *testing.T) {
 		}
 		finger.Lift()
 		app.Advance(200 * time.Millisecond)
-		if math.Abs(float64(c.Scene.Orbit.Yaw-yawBefore)) < 0.2 {
+		if !(math.Abs(float64(c.Scene.Orbit.Yaw-yawBefore)) >= 0.2) {
 			t.Fatalf("3D 1-finger touch drag did not orbit: before=%.3f after=%.3f", yawBefore, c.Scene.Orbit.Yaw)
 		}
 
@@ -337,7 +337,7 @@ func TestSwitchTo3DMidStickDragLeavesNoHeldDirection(t *testing.T) {
 	mt.down(1, start)
 	mt.move(1, core.Point{X: start.X + 48, Y: start.Y})
 	app.Advance(150 * time.Millisecond)
-	if c.Map.TravelerPos().X <= travelerStartX+5 || c.Actions.Axis("move_x") <= 0.5 {
+	if !(c.Map.TravelerPos().X > travelerStartX+5) || !(c.Actions.Axis("move_x") > 0.5) {
 		t.Fatalf("expected active east stick drag before switch: pos=%v move_x=%v", c.Map.TravelerPos(), c.Actions.Axis("move_x"))
 	}
 
@@ -358,7 +358,7 @@ func TestSwitchTo3DMidStickDragLeavesNoHeldDirection(t *testing.T) {
 	mt.move(1, core.Point{X: start.X + 60, Y: start.Y})
 	mt.up(1)
 	app.Advance(200 * time.Millisecond)
-	if math.Abs(float64(c.Scene.Orbit.Yaw-yawBefore)) > 1e-3 {
+	if !(math.Abs(float64(c.Scene.Orbit.Yaw-yawBefore)) <= 1e-3) {
 		t.Fatalf("3D orbit yaw drifted after mid-drag switch: before=%.4f after=%.4f", yawBefore, c.Scene.Orbit.Yaw)
 	}
 

@@ -721,14 +721,14 @@ func TestIntegerScaleAndPixelSnapAlignToDevicePixels(t *testing.T) {
 						continue
 					}
 					dx, dy := float64(p.ScaleX)*r, float64(p.ScaleY)*r
-					if !integral(dx) || !integral(dy) || dx < 1 {
+					if !integral(dx) || !integral(dy) || !(dx >= 1) {
 						t.Errorf("%s %v at ratio %v: scale (%v, %v) is (%v, %v) device pixels, want a whole number >= 1", name, win, ratio, p.ScaleX, p.ScaleY, dx, dy)
 						continue
 					}
-					if w, h := 320*float64(p.ScaleX), 180*float64(p.ScaleY); w > winW+tol || h > winH+tol {
+					if w, h := 320*float64(p.ScaleX), 180*float64(p.ScaleY); !(w <= winW+tol) || !(h <= winH+tol) {
 						t.Errorf("%s %v at ratio %v: canvas %vx%v overflows the window", name, win, ratio, w, h)
 					}
-					if next := (math.Round(dx) + 1) / r; 320*next <= winW && 180*next <= winH {
+					if next := (math.Round(dx) + 1) / r; !(320*next > winW) && !(180*next > winH) {
 						t.Errorf("%s %v at ratio %v: scale %v leaves room for %v", name, win, ratio, p.ScaleX, next)
 					}
 				}
@@ -852,10 +852,10 @@ func TestSafeAreaKeepsHUDClearOfNotchAndEdges(t *testing.T) {
 		X: hudRect.Origin.X + hudRect.Size.Width,
 		Y: hudRect.Origin.Y + hudRect.Size.Height,
 	})
-	if tl.X < insets.Left-1e-3 || tl.Y < insets.Top-1e-3 {
+	if !(tl.X >= insets.Left-1e-3) || !(tl.Y >= insets.Top-1e-3) {
 		t.Fatalf("HUD top-left %v intrudes into safe-area insets %+v", tl, insets)
 	}
-	if br.X > win2532.Width-insets.Right+1e-3 || br.Y > win2532.Height-insets.Bottom+1e-3 {
+	if !(br.X <= win2532.Width-insets.Right+1e-3) || !(br.Y <= win2532.Height-insets.Bottom+1e-3) {
 		t.Fatalf("HUD bottom-right %v intrudes into safe-area insets %+v", br, insets)
 	}
 }
@@ -991,7 +991,7 @@ func TestModeKeepWidthAndKeepHeightAcrossAspectsAndRoundTrip(t *testing.T) {
 					if !ok {
 						t.Fatalf("%s ViewToGame(%v) returned false", sm, pt)
 					}
-					if g.X < 0 || g.X > 320.01 || g.Y < 0 || g.Y > pl.VirtualSize.Height+0.01 {
+					if !(g.X >= 0) || !(g.X <= 320.01) || !(g.Y >= 0) || !(g.Y <= pl.VirtualSize.Height+0.01) {
 						t.Fatalf("%s game point %v outside [0..320, 0..%v]", sm, g, pl.VirtualSize.Height)
 					}
 					back := vsm.GameToView(w.size, g)
@@ -1027,7 +1027,7 @@ func TestModeKeepWidthAndKeepHeightAcrossAspectsAndRoundTrip(t *testing.T) {
 					if !ok {
 						t.Fatalf("%s ViewToGame(%v) returned false", sm, pt)
 					}
-					if g.X < 0 || g.X > pl.VirtualSize.Width+0.01 || g.Y < 0 || g.Y > 180.01 {
+					if !(g.X >= 0) || !(g.X <= pl.VirtualSize.Width+0.01) || !(g.Y >= 0) || !(g.Y <= 180.01) {
 						t.Fatalf("%s game point %v outside [0..%v, 0..180]", sm, g, pl.VirtualSize.Width)
 					}
 					back := vsm.GameToView(w.size, g)
@@ -1321,7 +1321,7 @@ func TestStretchViewportLocksRotatedGeometryToVirtualPixelGrid(t *testing.T) {
 
 func assertNear(t *testing.T, label string, got, want float32) {
 	t.Helper()
-	if math.Abs(float64(got-want)) > 1e-3 {
+	if !(math.Abs(float64(got-want)) <= 1e-3) {
 		t.Fatalf("%s = %v, want %v", label, got, want)
 	}
 }

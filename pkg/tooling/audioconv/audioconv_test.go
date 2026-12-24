@@ -92,7 +92,7 @@ func TestDecodeWAVFormats(t *testing.T) {
 			t.Fatalf("got rate=%d ch=%d len=%d", buf.SampleRate, buf.Channels, len(buf.Samples))
 		}
 		for i, w := range want {
-			if math.Abs(buf.Samples[i]-w) > 0.01 {
+			if !(math.Abs(buf.Samples[i]-w) <= 0.01) {
 				t.Errorf("sample %d = %v, want %v", i, buf.Samples[i], w)
 			}
 		}
@@ -112,7 +112,7 @@ func TestDecodeWAVFormats(t *testing.T) {
 			t.Fatalf("got rate=%d ch=%d frames=%d", buf.SampleRate, buf.Channels, buf.Frames())
 		}
 		for i, w := range want {
-			if math.Abs(buf.Samples[i]-w) > 1e-4 {
+			if !(math.Abs(buf.Samples[i]-w) <= 1e-4) {
 				t.Errorf("sample %d = %v, want %v", i, buf.Samples[i], w)
 			}
 		}
@@ -135,7 +135,7 @@ func TestDecodeWAVFormats(t *testing.T) {
 			t.Fatalf("got rate=%d ch=%d", buf.SampleRate, buf.Channels)
 		}
 		for i, w := range want {
-			if math.Abs(buf.Samples[i]-w) > 1e-6 {
+			if !(math.Abs(buf.Samples[i]-w) <= 1e-6) {
 				t.Errorf("sample %d = %v, want %v", i, buf.Samples[i], w)
 			}
 		}
@@ -152,7 +152,7 @@ func TestDecodeWAVFormats(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, w := range want {
-			if math.Abs(buf.Samples[i]-w) > 1e-6 {
+			if !(math.Abs(buf.Samples[i]-w) <= 1e-6) {
 				t.Errorf("sample %d = %v, want %v", i, buf.Samples[i], w)
 			}
 		}
@@ -194,7 +194,7 @@ func TestNormalizePeakAndRMS(t *testing.T) {
 	t.Run("peak", func(t *testing.T) {
 		buf := sineBuffer(44100, 1, 440, 0.2, 4410)
 		buf.NormalizePeak(-3.0)
-		if diff := math.Abs(buf.PeakDBFS() - (-3.0)); diff > 1e-6 {
+		if diff := math.Abs(buf.PeakDBFS() - (-3.0)); !(diff <= 1e-6) {
 			t.Fatalf("PeakDBFS = %v, want -3.0", buf.PeakDBFS())
 		}
 	})
@@ -202,10 +202,10 @@ func TestNormalizePeakAndRMS(t *testing.T) {
 	t.Run("rms with headroom", func(t *testing.T) {
 		buf := sineBuffer(44100, 1, 440, 0.1, 4410)
 		buf.NormalizeRMS(-14.0)
-		if diff := math.Abs(buf.RMSDBFS() - (-14.0)); diff > 1e-6 {
+		if diff := math.Abs(buf.RMSDBFS() - (-14.0)); !(diff <= 1e-6) {
 			t.Fatalf("RMSDBFS = %v, want -14.0", buf.RMSDBFS())
 		}
-		if buf.Peak() > 1.0 {
+		if !(buf.Peak() <= 1.0) {
 			t.Fatalf("Peak = %v, exceeds 1.0", buf.Peak())
 		}
 	})
@@ -220,10 +220,10 @@ func TestNormalizePeakAndRMS(t *testing.T) {
 		}
 		buf := &audioconv.Buffer{SampleRate: 44100, Channels: 1, Samples: samples}
 		buf.NormalizeRMS(-3.0)
-		if buf.Peak() >= 1.0 {
+		if !(buf.Peak() < 1.0) {
 			t.Fatalf("soft limiter failed: peak = %v, want < 1.0", buf.Peak())
 		}
-		if buf.Samples[10] <= 0.9 || buf.Samples[20] >= -0.9 {
+		if !(buf.Samples[10] > 0.9) || !(buf.Samples[20] < -0.9) {
 			t.Fatalf("expected transient peaks to be smoothly limited above 0.9, got +%v and %v", buf.Samples[10], buf.Samples[20])
 		}
 	})
@@ -256,7 +256,7 @@ func TestResampleAndConvertChannels(t *testing.T) {
 				maxErr = e
 			}
 		}
-		if maxErr > 0.01 {
+		if !(maxErr <= 0.01) {
 			t.Fatalf("max resampling error = %v, want <= 0.01", maxErr)
 		}
 	})
@@ -274,7 +274,7 @@ func TestResampleAndConvertChannels(t *testing.T) {
 			t.Fatalf("got rate=%d frames=%d", up.SampleRate, up.Frames())
 		}
 		for i, s := range up.Samples {
-			if math.Abs(s-0.5) > 1e-9 {
+			if !(math.Abs(s-0.5) <= 1e-9) {
 				t.Fatalf("sample %d = %v, want 0.5", i, s)
 			}
 		}
@@ -293,7 +293,7 @@ func TestResampleAndConvertChannels(t *testing.T) {
 		if mono.Channels != 1 || len(mono.Samples) != 2 {
 			t.Fatalf("got ch=%d len=%d", mono.Channels, len(mono.Samples))
 		}
-		if math.Abs(mono.Samples[0]-0.3) > 1e-12 || math.Abs(mono.Samples[1]-0.0) > 1e-12 {
+		if !(math.Abs(mono.Samples[0]-0.3) <= 1e-12) || !(math.Abs(mono.Samples[1]-0.0) <= 1e-12) {
 			t.Fatalf("mono samples = %v, want [0.3 0]", mono.Samples)
 		}
 
@@ -303,7 +303,7 @@ func TestResampleAndConvertChannels(t *testing.T) {
 		}
 		wantBack := []float64{0.3, 0.3, 0, 0}
 		for i, w := range wantBack {
-			if math.Abs(back.Samples[i]-w) > 1e-12 {
+			if !(math.Abs(back.Samples[i]-w) <= 1e-12) {
 				t.Fatalf("back[%d] = %v, want %v", i, back.Samples[i], w)
 			}
 		}
@@ -352,7 +352,7 @@ func TestEndToEndWAVPipelineRoundtrip(t *testing.T) {
 	if decoded.Frames() != 2205 {
 		t.Fatalf("decoded frames = %d, want 2205", decoded.Frames())
 	}
-	if diff := math.Abs(decoded.PeakDBFS() - (-1.0)); diff > 0.01 {
+	if diff := math.Abs(decoded.PeakDBFS() - (-1.0)); !(diff <= 0.01) {
 		t.Fatalf("decoded PeakDBFS = %v, want -1.0 (±0.01)", decoded.PeakDBFS())
 	}
 }

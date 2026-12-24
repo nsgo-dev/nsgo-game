@@ -159,7 +159,7 @@ func TestKeyboardHotkeysAndControlGroups(t *testing.T) {
 	app.KeyDown("right")
 	app.Advance(250 * time.Millisecond)
 	app.KeyUp("right")
-	if g.cursor.X <= start.X+20 || !g.cursorShown {
+	if !(g.cursor.X > start.X+20) || !g.cursorShown {
 		t.Fatalf("holding Right moved the cursor from %v to %v", start, g.cursor)
 	}
 }
@@ -181,7 +181,7 @@ func steerCursor(t *testing.T, app *nsgotest.App, g *rootSkirmish, p math2d.Vec2
 	app.SetGamepadAxis(1, gamepad.AxisLeftX, 0)
 	app.SetGamepadAxis(1, gamepad.AxisLeftY, 0)
 	app.Advance(step)
-	if p.Dist(g.cursor) >= 3 {
+	if !(p.Dist(g.cursor) < 3) {
 		t.Fatalf("the stick did not bring the cursor to %v: it is at %v", p, g.cursor)
 	}
 }
@@ -208,7 +208,7 @@ func TestGamepadPlays(t *testing.T) {
 	ground := openGround(g)
 	steerCursor(t, app, g, ground)
 	tapPad(app, gamepad.ButtonEast)
-	if soldiers[0].order != orderAttackMove || soldiers[0].dest.Dist(ground) > 3 {
+	if soldiers[0].order != orderAttackMove || !(soldiers[0].dest.Dist(ground) <= 3) {
 		t.Fatalf("East did not send the soldier to the cursor: order %d dest %v", soldiers[0].order, soldiers[0].dest)
 	}
 	// Holding South while the stick moves drags a box, once the soldier has arrived.
@@ -261,13 +261,13 @@ func TestTouchPlays(t *testing.T) {
 	ground := openGround(g)
 	f = app.Touch("id:battlefield", g.toView(ground))
 	f.Lift()
-	if soldiers[0].order != orderAttackMove || soldiers[0].dest.Dist(ground) > 1 {
+	if soldiers[0].order != orderAttackMove || !(soldiers[0].dest.Dist(ground) <= 1) {
 		t.Fatalf("a tap on open ground did not send the soldier: order %d dest %v", soldiers[0].order, soldiers[0].dest)
 	}
 	// A browser's mouse events made up from that tap are ignored.
 	app.MouseDownAt("id:battlefield", g.toView(ground.Add(math2d.V2(0, -40))), core.MouseButtonRight)
 	app.MouseUpAt("id:battlefield", g.toView(ground.Add(math2d.V2(0, -40))), core.MouseButtonRight)
-	if soldiers[0].dest.Dist(ground) > 1 {
+	if !(soldiers[0].dest.Dist(ground) <= 1) {
 		t.Fatal("a mouse click right after a touch gave a command")
 	}
 	// A drag selects the units in its box, once the soldier has arrived.

@@ -94,7 +94,7 @@ func TestLayerTintOpacityAndSceneTint(t *testing.T) {
 			if !op.Tinted || op.Color != wantSpriteTint {
 				t.Fatalf("sprite draw tint = (tinted=%v, color=%#08x), want (true, %#08x)", op.Tinted, uint32(op.Color), uint32(wantSpriteTint))
 			}
-			if math.Abs(float64(imgAlpha-0.25)) > 1e-4 {
+			if !(math.Abs(float64(imgAlpha-0.25)) <= 1e-4) {
 				t.Fatalf("sprite draw alpha = %v, want 0.25", imgAlpha)
 			}
 		}
@@ -158,7 +158,7 @@ func TestLayerTransformScaleRotationDrawAndHitTest(t *testing.T) {
 		sumY += float64(c.Y)
 	}
 	cx, cy := sumX/4, sumY/4
-	if math.Abs(cx-50) > 1e-2 || math.Abs(cy-60) > 1e-2 {
+	if !(math.Abs(cx-50) <= 1e-2) || !(math.Abs(cy-60) <= 1e-2) {
 		t.Fatalf("drawn sprite center = (%.2f, %.2f), want (50, 60)", cx, cy)
 	}
 
@@ -185,19 +185,19 @@ func TestLayerAutoscrollWrapsWithRepeat(t *testing.T) {
 
 	// Negative scroll wraps from 0 -> -12 -> 88.
 	l.Step(time.Second)
-	if math.Abs(float64(l.OffsetX-88)) > 1e-4 {
+	if !(math.Abs(float64(l.OffsetX-88)) <= 1e-4) {
 		t.Fatalf("OffsetX after 1s = %v, want 88", l.OffsetX)
 	}
-	if math.Abs(float64(l.OffsetY-30)) > 1e-4 {
+	if !(math.Abs(float64(l.OffsetY-30)) <= 1e-4) {
 		t.Fatalf("OffsetY after 1s = %v, want 30", l.OffsetY)
 	}
 
 	// Step another 1s: X: 88 - 12 = 76, Y: 30 + 30 = 60 -> wraps to 10.
 	l.Step(time.Second)
-	if math.Abs(float64(l.OffsetX-76)) > 1e-4 {
+	if !(math.Abs(float64(l.OffsetX-76)) <= 1e-4) {
 		t.Fatalf("OffsetX after 2s = %v, want 76", l.OffsetX)
 	}
-	if math.Abs(float64(l.OffsetY-10)) > 1e-4 {
+	if !(math.Abs(float64(l.OffsetY-10)) <= 1e-4) {
 		t.Fatalf("OffsetY after 2s = %v, want 10", l.OffsetY)
 	}
 
@@ -205,17 +205,17 @@ func TestLayerAutoscrollWrapsWithRepeat(t *testing.T) {
 	sc := scene.NewScene(nil)
 	sc.AddLayer(l)
 	sc.Update(10 * time.Second)
-	if math.Abs(float64(l.OffsetX-56)) > 1e-3 {
+	if !(math.Abs(float64(l.OffsetX-56)) <= 1e-3) {
 		t.Fatalf("OffsetX after Scene.Update(10s) = %v, want 56", l.OffsetX)
 	}
-	if math.Abs(float64(l.OffsetY-10)) > 1e-3 {
+	if !(math.Abs(float64(l.OffsetY-10)) <= 1e-3) {
 		t.Fatalf("OffsetY after Scene.Update(10s) = %v, want 10", l.OffsetY)
 	}
 
 	// Non-positive dt and NaN/Inf speeds are ignored safely.
 	l.Step(0)
 	l.Step(-time.Second)
-	if math.Abs(float64(l.OffsetX-56)) > 1e-3 {
+	if !(math.Abs(float64(l.OffsetX-56)) <= 1e-3) {
 		t.Fatalf("non-positive dt changed OffsetX to %v", l.OffsetX)
 	}
 	l.AutoscrollX = float32(math.NaN())
@@ -231,7 +231,7 @@ func TestLayerAutoscrollWrapsWithRepeat(t *testing.T) {
 	l2.RepeatWidth = 0
 	l2.AutoscrollX = 20
 	l2.Step(time.Second)
-	if math.Abs(float64(l2.OffsetX-20)) > 1e-4 {
+	if !(math.Abs(float64(l2.OffsetX-20)) <= 1e-4) {
 		t.Fatalf("zero RepeatWidth OffsetX = %v, want 20", l2.OffsetX)
 	}
 
@@ -241,7 +241,7 @@ func TestLayerAutoscrollWrapsWithRepeat(t *testing.T) {
 	l3.RepeatWidth = 100
 	l3.AutoscrollX = -12
 	l3.Step(100000 * time.Hour)
-	if math.IsNaN(float64(l3.OffsetX)) || math.IsInf(float64(l3.OffsetX), 0) || l3.OffsetX < 0 || l3.OffsetX >= 100 {
+	if math.IsNaN(float64(l3.OffsetX)) || math.IsInf(float64(l3.OffsetX), 0) || !(l3.OffsetX >= 0) || !(l3.OffsetX < 100) {
 		t.Fatalf("huge dt OffsetX = %v, want finite in [0, 100)", l3.OffsetX)
 	}
 }

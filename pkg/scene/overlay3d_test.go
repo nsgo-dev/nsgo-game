@@ -584,7 +584,7 @@ func TestOverlay3DViewportScalingAndTransparentBars(t *testing.T) {
 
 	// Center of 3D view (0, 0, 0) maps to window center (80, 60) => virtual center (80, 45).
 	gx, gy, vis := ov.Project(cam.ViewProj(), 0, 0, 0, win)
-	if !vis || math.Abs(float64(gx-80)) > 1e-2 || math.Abs(float64(gy-45)) > 1e-2 {
+	if !vis || !(math.Abs(float64(gx-80)) <= 1e-2) || !(math.Abs(float64(gy-45)) <= 1e-2) {
 		t.Fatalf("Project(origin) = (%v, %v, %v), want (80, 45, true)", gx, gy, vis)
 	}
 
@@ -686,14 +686,14 @@ func TestOverlay3DProjectToOverlayAndMarkerTracking(t *testing.T) {
 	ortho := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 4, 2, 0.1, 20)
 	ox, oy, ovis := scene.ProjectToOverlay(ortho.ViewProj(), 2, 1, 0, 200, 100)
 	// OrthoHeight=4, Aspect=2 => halfW=4, halfH=2 => (2, 1) -> ndc=(0.5, 0.5) -> (150, 25).
-	if !ovis || math.Abs(float64(ox-150)) > 1e-2 || math.Abs(float64(oy-25)) > 1e-2 {
+	if !ovis || !(math.Abs(float64(ox-150)) <= 1e-2) || !(math.Abs(float64(oy-25)) <= 1e-2) {
 		t.Fatalf("ortho ProjectToOverlay = (%v, %v, %v), want (150, 25, true)", ox, oy, ovis)
 	}
 	if _, _, vis := scene.ProjectToOverlay(cam.ViewProj(), 0, 0, 10, size, size); vis {
 		t.Fatal("point behind camera reported visible == true")
 	}
 	offX, _, offVis := scene.ProjectToOverlay(cam.ViewProj(), 50, 0, 0, size, size)
-	if offVis || offX <= size {
+	if offVis || !(offX > size) {
 		t.Fatalf("off-screen right point = (%v, vis=%v), want x > %d and vis=false", offX, offVis, size)
 	}
 	if _, _, vis := scene.ProjectToOverlay([16]float32{}, target.X, target.Y, target.Z, size, size); vis {

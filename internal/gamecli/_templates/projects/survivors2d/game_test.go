@@ -227,7 +227,7 @@ func TestTouchPlaythroughLoses(t *testing.T) {
 		t.Fatal("the stick did not show under the finger")
 	}
 	finger.Lift()
-	if h.x <= x+10 || h.y >= y-10 {
+	if !(h.x > x+10) || !(h.y < y-10) {
 		t.Fatalf("pushing the stick up and right walked the hero from (%.1f, %.1f) to (%.1f, %.1f)", x, y, h.x, h.y)
 	}
 
@@ -262,7 +262,7 @@ func TestKeyboardMovesPicksAndPauses(t *testing.T) {
 	app.Advance(300 * time.Millisecond)
 	app.KeyUp("left")
 	app.KeyUp("up")
-	if h.x >= x || h.y >= y {
+	if !(h.x < x) || !(h.y < y) {
 		t.Fatalf("left and up walked the hero from (%.1f, %.1f) to (%.1f, %.1f)", x, y, h.x, h.y)
 	}
 
@@ -367,7 +367,7 @@ func TestGamepadPausesAndLetsGoOnDisconnect(t *testing.T) {
 	app.SetGamepadAxis(1, gamepad.AxisLeftY, 1)
 	app.Advance(200 * time.Millisecond)
 	app.SetGamepadAxis(1, gamepad.AxisLeftY, 0)
-	if g.run.hero.y <= y {
+	if !(g.run.hero.y > y) {
 		t.Fatalf("the stick held down walked the hero from y %.1f to %.1f", y, g.run.hero.y)
 	}
 	app.SetGamepadAxis(1, gamepad.AxisLeftX, 1)

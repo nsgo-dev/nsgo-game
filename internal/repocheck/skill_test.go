@@ -525,7 +525,7 @@ func TestAgentSkillWorkflowBuildAndVerifyThroughMCP(t *testing.T) {
 	heroRef := entList.Entities[0].Ref
 
 	stepRes := callSkillMCPTool[mcp.LoopStepResult](t, app, cx, mcp.ToolLoopStep, map[string]any{"count": 60})
-	if stepRes.StepsAdvanced != 60 || math.Abs(stepRes.DeltaSeconds-1.0) > 1e-9 {
+	if stepRes.StepsAdvanced != 60 || !(math.Abs(stepRes.DeltaSeconds-1.0) <= 1e-9) {
 		t.Fatalf("game_loop_step(60) = %+v, want steps_advanced=60 delta_seconds=1.0", stepRes)
 	}
 
@@ -550,7 +550,7 @@ func TestAgentSkillWorkflowBuildAndVerifyThroughMCP(t *testing.T) {
 	for range 60 {
 		expectedX += 120*dtSecs + float32(checkRNG.Stream("movement").Intn(3))*0.01
 	}
-	if math.Abs(float64(tr.X-expectedX)) > 1e-4 {
+	if !(math.Abs(float64(tr.X-expectedX)) <= 1e-4) {
 		t.Fatalf("hero transform2d.X = %v, want %v (seed 42, 60 steps)", tr.X, expectedX)
 	}
 

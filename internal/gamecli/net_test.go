@@ -231,7 +231,7 @@ func TestNetStatsTextYAMLAndJSON(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &st); err != nil {
 		t.Fatalf("json.Unmarshal stats: %v\n%s", err, stdout)
 	}
-	if st.TotalPackets == 0 || st.DeltaCount < 2 || st.MeanDeltaBytes <= 0 {
+	if st.TotalPackets == 0 || st.DeltaCount < 2 || !(st.MeanDeltaBytes > 0) {
 		t.Fatalf("unexpected stats summary: %+v", st)
 	}
 }

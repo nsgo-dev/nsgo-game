@@ -72,7 +72,7 @@ func TestLoopStep60AdvancesExactlyOneSecond(t *testing.T) {
 	if !st.Paused || st.StepHz != 60 || st.Steps != 0 || st.GameTimeSeconds != 0 || st.TimeScale != 1 || st.SeedConfigured {
 		t.Fatalf("status after pause = %+v", st)
 	}
-	if math.Abs(st.StepSeconds-1.0/60.0) > 1e-12 {
+	if !(math.Abs(st.StepSeconds-1.0/60.0) <= 1e-12) {
 		t.Fatalf("step_seconds = %v, want 1/60", st.StepSeconds)
 	}
 
@@ -125,7 +125,7 @@ func TestLoopStep60AdvancesExactlyOneSecond(t *testing.T) {
 
 	// Step default (omitted count -> 1) and verify incremental status.
 	oneRes := callTool[mcp.LoopStepResult](t, app, cx, mcp.ToolLoopStep, nil)
-	if oneRes.StepsAdvanced != 1 || oneRes.TotalSteps != 61 || math.Abs(oneRes.DeltaSeconds-1.0/60.0) > 1e-12 {
+	if oneRes.StepsAdvanced != 1 || oneRes.TotalSteps != 61 || !(math.Abs(oneRes.DeltaSeconds-1.0/60.0) <= 1e-12) {
 		t.Fatalf("default single step = %+v", oneRes)
 	}
 

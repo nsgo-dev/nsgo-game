@@ -138,7 +138,7 @@ func TestTriangulateConcaveAndSelfTouching(t *testing.T) {
 				want = math.Abs(polygonSignedArea(tc.pts))
 			}
 			got := trianglesTotalArea(tc.pts, tris)
-			if math.Abs(got-want) > 1e-2 {
+			if !(math.Abs(got-want) <= 1e-2) {
 				t.Fatalf("triangulated area = %v, want %v (tris=%v)", got, want, tris)
 			}
 		})
@@ -272,7 +272,7 @@ func TestTriangulatePolygonWithMultipleHolesExactArea(t *testing.T) {
 	}
 	want := 200.0*100.0 - 1800.0 - 2400.0 - 600.0
 	got := trianglesTotalArea(allPts, tris)
-	if math.Abs(got-want) > 1e-2 {
+	if !(math.Abs(got-want) <= 1e-2) {
 		t.Fatalf("multi-hole triangulated area = %v, want %v", got, want)
 	}
 }
@@ -355,7 +355,7 @@ func TestTiledLineAndPolygonAdversarialCoordinatesTerminate(t *testing.T) {
 		minU2 = min(minU2, float32(v.TexCoord.X))
 		maxU2 = max(maxU2, float32(v.TexCoord.X))
 	}
-	if minU2 > 1e-2 || maxU2 < 15.99 {
+	if !(minU2 <= 1e-2) || !(maxU2 >= 15.99) {
 		t.Fatalf("second tile U range = [%v, %v], want [0, 16]", minU2, maxU2)
 	}
 

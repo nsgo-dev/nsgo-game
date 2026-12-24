@@ -208,21 +208,21 @@ func TestSubpackageGroupLoadsThroughFakeHostWithFoldedProgress(t *testing.T) {
 	<-stepProgress
 	// 50% of subpackage * 0.5 weight = 0.25.
 	got := waitProgressAtLeast(t, app, level1, 0.25)
-	if got > 0.30 {
+	if !(got <= 0.30) {
 		t.Fatalf("mid-subpackage progress = %v, want ~0.25", got)
 	}
 
 	// Complete subpackage -> progress reaches 0.5 before assets finish.
 	close(finishSubpkg)
 	got = waitProgressAtLeast(t, app, level1, 0.50)
-	if got > 0.55 {
+	if !(got <= 0.55) {
 		t.Fatalf("post-subpackage progress = %v, want ~0.50", got)
 	}
 
 	// Complete first asset -> progress reaches 0.75.
 	close(finishAsset1)
 	got = waitProgressAtLeast(t, app, level1, 0.75)
-	if got > 0.80 {
+	if !(got <= 0.80) {
 		t.Fatalf("after 1/2 assets progress = %v, want ~0.75", got)
 	}
 

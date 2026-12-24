@@ -476,10 +476,10 @@ func TestTwentySeededRunsDeterministicAndReplayableToSameDeathPositions(t *testi
 	if coinsMetric.Goal == nil || coinsMetric.Goal.Min == nil || *coinsMetric.Goal.Min != 100 || coinsMetric.Goal.Source != "playtest.yaml" {
 		t.Fatalf("coins_taken goal = %+v, want min=100 from playtest.yaml", coinsMetric.Goal)
 	}
-	if coinsMetric.Value >= 100 {
+	if !(coinsMetric.Value < 100) {
 		t.Fatalf("coins_taken value = %v, want < 100", coinsMetric.Value)
 	}
-	if frameMetric == nil || frameMetric.Status != playtest.StatusMet || math.Abs(frameMetric.Value-4.1) > 1e-6 {
+	if frameMetric == nil || frameMetric.Status != playtest.StatusMet || !(math.Abs(frameMetric.Value-4.1) <= 1e-6) {
 		t.Fatalf("frame_time metric = %+v, want met with value 4.1 from perf readout", frameMetric)
 	}
 	summary := res1.Report.Summary()
@@ -606,7 +606,7 @@ func TestCollectorAndPerfReadout(t *testing.T) {
 	c.Inc("coins_taken")
 	c.SetStep(120)
 	dur := c.StopTimer("clear")
-	if math.Abs(dur.Seconds()-2.0) > 1e-3 {
+	if !(math.Abs(dur.Seconds()-2.0) <= 1e-3) {
 		t.Fatalf("StopTimer = %v, want ~2s", dur)
 	}
 	if sec, ok := c.Timer("clear"); !ok || sec != 2 {
@@ -622,7 +622,7 @@ func TestCollectorAndPerfReadout(t *testing.T) {
 	stats.Record(7*time.Millisecond, 4*time.Millisecond, 3*time.Millisecond)
 	c.RecordPerf(&stats, nil)
 	p := c.Perf()
-	if p == nil || p.SampleCount != 3 || math.Abs(p.FrameMs-5) > 1e-6 || math.Abs(p.P99FrameMs-7) > 1e-6 || math.Abs(p.MaxFrameMs-7) > 1e-6 {
+	if p == nil || p.SampleCount != 3 || !(math.Abs(p.FrameMs-5) <= 1e-6) || !(math.Abs(p.P99FrameMs-7) <= 1e-6) || !(math.Abs(p.MaxFrameMs-7) <= 1e-6) {
 		t.Fatalf("Perf = %+v", p)
 	}
 }

@@ -87,7 +87,7 @@ func TestVarsIsCanonicalAndOverlayOverridesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadCryptQuestConfig(extreme): %v", err)
 	}
-	if extremeCfg.playerMaxHP < 1 || extremeCfg.playerSpeed <= 0 || extremeCfg.typewriterCharsPerSec <= 0 {
+	if extremeCfg.playerMaxHP < 1 || !(extremeCfg.playerSpeed > 0) || !(extremeCfg.typewriterCharsPerSec > 0) {
 		t.Fatalf("extreme values were not clamped safely: %+v", extremeCfg)
 	}
 }

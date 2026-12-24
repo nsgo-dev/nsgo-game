@@ -657,7 +657,7 @@ func TestChunkWalkerBenchHelperSanity(t *testing.T) {
 	m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("g", 4)}
 	m.SetTile(0, -1, -1, 1)
 	wb := m.WorldBounds()
-	if math.Abs(float64(wb.Origin.X)-(-64)) > 1e-4 || math.Abs(float64(wb.Size.Width)-64) > 1e-4 {
+	if !(math.Abs(float64(wb.Origin.X)-(-64)) <= 1e-4) || !(math.Abs(float64(wb.Size.Width)-64) <= 1e-4) {
 		t.Fatalf("chunked WorldBounds = %+v, want origin (-64,-64) size 64x64", wb)
 	}
 }

@@ -63,7 +63,7 @@ func TestBasketGlidesOneLaneAPress(t *testing.T) {
 	if w.basketLane != laneCount/2-1 {
 		t.Fatalf("basket heads for lane %d, want %d", w.basketLane, laneCount/2-1)
 	}
-	if w.basketX >= w.prevX {
+	if !(w.basketX < w.prevX) {
 		t.Fatalf("basket moved from %v to %v, want left", w.prevX, w.basketX)
 	}
 	for range 10 {
@@ -138,7 +138,7 @@ func TestLoopMovesTheStarOnScreen(t *testing.T) {
 	app.Advance(time.Second)
 
 	after := starEllipse(t, app.Find("game-canvas").Ops)
-	if after.Y <= before.Y {
+	if !(after.Y > before.Y) {
 		t.Fatalf("star at y %v after a second, want below %v", after.Y, before.Y)
 	}
 	if after.X != before.X {

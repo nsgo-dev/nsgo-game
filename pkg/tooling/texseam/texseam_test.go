@@ -256,10 +256,10 @@ func TestFastPathsMatchGenericImage(t *testing.T) {
 			rFast := CheckWithThreshold(tc.img, DefaultThreshold)
 			rGen := CheckWithThreshold(gen, DefaultThreshold)
 			if rFast.Pass != rGen.Pass ||
-				math.Abs(rFast.WrapXRatio-rGen.WrapXRatio) > 1e-12 ||
-				math.Abs(rFast.WrapYRatio-rGen.WrapYRatio) > 1e-12 ||
-				math.Abs(rFast.InteriorX-rGen.InteriorX) > 1e-12 ||
-				math.Abs(rFast.InteriorY-rGen.InteriorY) > 1e-12 {
+				!(math.Abs(rFast.WrapXRatio-rGen.WrapXRatio) <= 1e-12) ||
+				!(math.Abs(rFast.WrapYRatio-rGen.WrapYRatio) <= 1e-12) ||
+				!(math.Abs(rFast.InteriorX-rGen.InteriorX) <= 1e-12) ||
+				!(math.Abs(rFast.InteriorY-rGen.InteriorY) <= 1e-12) {
 				t.Fatalf("CheckWithThreshold mismatch: fast=%+v gen=%+v", rFast, rGen)
 			}
 

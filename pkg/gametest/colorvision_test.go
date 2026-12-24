@@ -77,7 +77,7 @@ func TestRenderOpsColorVisionSimulationAndCorrection(t *testing.T) {
 
 	dBefore := gametest.ColorDistance(gametest.AverageRegionColor(rgUncorr, left), gametest.AverageRegionColor(rgUncorr, right))
 	dAfter := gametest.ColorDistance(gametest.AverageRegionColor(rgCorrSim, left), gametest.AverageRegionColor(rgCorrSim, right))
-	if dAfter <= dBefore+10 {
+	if !(dAfter > dBefore+10) {
 		t.Fatalf("expected corrected red/green distance %.1f > uncorrected %.1f + 10", dAfter, dBefore)
 	}
 

@@ -158,10 +158,10 @@ func TestOccluderCullModePointAndDirectional(t *testing.T) {
 				}
 				inR, _, _ := sc.EvaluateAt(120, 110)
 				outR, _, _ := sc.EvaluateAt(180, 110)
-				if inR < 0.25 {
+				if !(inR >= 0.25) {
 					t.Fatalf("point filter=%s: wall interior r=%v, want >= 0.25", filter, inR)
 				}
-				if outR > 0.02 {
+				if !(outR <= 0.02) {
 					t.Fatalf("point filter=%s: behind wall r=%v, want <= 0.02", filter, outR)
 				}
 
@@ -228,10 +228,10 @@ func TestOccluderCullModePointAndDirectional(t *testing.T) {
 					}
 					inR, _, _ := sc.EvaluateAt(120, 110)
 					outR, _, _ := sc.EvaluateAt(bx, by)
-					if inR < 0.9 {
+					if !(inR >= 0.9) {
 						t.Fatalf("dir ang=%v filter=%s: wall interior r=%v, want >= 0.9", ang, filter, inR)
 					}
-					if outR > 0.05 {
+					if !(outR <= 0.05) {
 						t.Fatalf("dir ang=%v filter=%s: behind wall (%v,%v) r=%v, want <= 0.05", ang, filter, bx, by, outR)
 					}
 
@@ -363,7 +363,7 @@ func TestOpenPolylineOccluder(t *testing.T) {
 	}
 	cR, _, _ := scClosed.EvaluateAt(120, 120)
 	oR, _, _ := scOpen.EvaluateAt(120, 120)
-	if cR > 0.05 || oR < 0.95 {
+	if !(cR <= 0.05) || !(oR >= 0.95) {
 		t.Fatalf("directional open vs closed mismatch: closed=%v open=%v", cR, oR)
 	}
 
@@ -373,7 +373,7 @@ func TestOpenPolylineOccluder(t *testing.T) {
 	if sdf == nil {
 		t.Fatal("BuildOccluderSDF returned nil")
 	}
-	if d := sdf.SampleSDF(120, 120); d < 0 {
+	if d := sdf.SampleSDF(120, 120); !(d >= 0) {
 		t.Fatalf("open polyline SDF inside triangle = %v, want >= 0", d)
 	}
 	nanOpen := lights2d.PolylineOccluder(
@@ -385,7 +385,7 @@ func TestOpenPolylineOccluder(t *testing.T) {
 	sdfNaN := scNaN.BuildOccluderSDF(core.Bounds{Size: core.Size{Width: 200, Height: 200}}, 64)
 	if sdfNaN != nil {
 		// If A->B were falsely bridged, SampleSDF(100, 100) would be ~0; with no valid segments it is large/positive.
-		if d := sdfNaN.SampleSDF(100, 100); d < 50 {
+		if d := sdfNaN.SampleSDF(100, 100); !(d >= 50) {
 			t.Fatalf("open polyline [A, NaN, B] falsely bridged A->B in SDF: dist=%v", d)
 		}
 	}
@@ -424,10 +424,10 @@ func TestOpenPolylineOccluder(t *testing.T) {
 	dlLeft := lights2d.NewDirectionalLight(math.Pi, core.RGB(0xffffff), 1.0) // -X (from right)
 	scFromLeft := &lights2d.Scene{DirectionalLights: []*lights2d.DirectionalLight{dlRight}, Occluders: []lights2d.Occluder{oneWayCW}}
 	scFromRight := &lights2d.Scene{DirectionalLights: []*lights2d.DirectionalLight{dlLeft}, Occluders: []lights2d.Occluder{oneWayCW}}
-	if r, _, _ := scFromLeft.EvaluateAt(150, 100); r < 0.95 {
+	if r, _, _ := scFromLeft.EvaluateAt(150, 100); !(r >= 0.95) {
 		t.Fatalf("open polyline CullClockwise directional +X: got r=%v, want >= 0.95", r)
 	}
-	if r, _, _ := scFromRight.EvaluateAt(50, 100); r > 0.05 {
+	if r, _, _ := scFromRight.EvaluateAt(50, 100); !(r <= 0.05) {
 		t.Fatalf("open polyline CullClockwise directional -X: got r=%v, want <= 0.05", r)
 	}
 
@@ -571,19 +571,19 @@ func TestLightAndDirectionalLightRangeBounds(t *testing.T) {
 
 	// Layer -1, Z -3: pt excluded (layer -1 < 0), dl excluded (z -3 < 0), unbounded included.
 	r, g, b := sc.EvaluateAtRange(50, 50, 1, lights2d.RangeFilter{HasLayer: true, Layer: -1, HasZ: true, Z: -3})
-	if r > 0.01 || g > 0.01 || b < 0.9 {
+	if !(r <= 0.01) || !(g <= 0.01) || !(b >= 0.9) {
 		t.Fatalf("layer=-1 z=-3 got (%v,%v,%v), want (0,0,1)", r, g, b)
 	}
 
 	// Layer 0, Z -3: pt included (layer 0 in [0,2], z -3 in [-5,-1]), dl excluded (z -3 < 0), unbounded included.
 	r, g, b = sc.EvaluateAtRange(50, 50, 1, lights2d.RangeFilter{HasLayer: true, Layer: 0, HasZ: true, Z: -3})
-	if r < 0.9 || g > 0.01 || b < 0.9 {
+	if !(r >= 0.9) || !(g <= 0.01) || !(b >= 0.9) {
 		t.Fatalf("layer=0 z=-3 got (%v,%v,%v), want (1,0,1)", r, g, b)
 	}
 
 	// Layer 0, Z 0: pt excluded (z 0 > -1), dl included (layer 0 in [-2,0], z 0 in [0,10]), unbounded included.
 	r, g, b = sc.EvaluateAtRange(50, 50, 1, lights2d.RangeFilter{HasLayer: true, Layer: 0, HasZ: true, Z: 0})
-	if r > 0.01 || g < 0.9 || b < 0.9 {
+	if !(r <= 0.01) || !(g >= 0.9) || !(b >= 0.9) {
 		t.Fatalf("layer=0 z=0 got (%v,%v,%v), want (0,1,1)", r, g, b)
 	}
 

@@ -144,7 +144,7 @@ func TestSpikesCostHealthAndSendBack(t *testing.T) {
 		t.Fatalf("health %d after walking into the hall's spikes, want %d", w.health, w.maxHealth-1)
 	}
 	b := w.body.Bounds()
-	if b.Right() > 416 || b.Bottom() != 352 {
+	if !(b.Right() <= 416) || b.Bottom() != 352 {
 		t.Errorf("sent back to %+v, want standing on the floor before the spikes at x 416", b)
 	}
 	for i := 0; i < 600 && !w.died; i++ {
@@ -327,7 +327,7 @@ func TestRestoreDoesNotRestAgain(t *testing.T) {
 	for range 40 {
 		w2.step(moveInput{Input: platformer.Input{Move: -1}}, frame)
 	}
-	if b := w2.body.Bounds(); b.X+b.W > 112 {
+	if b := w2.body.Bounds(); !(b.X+b.W <= 112) {
 		t.Fatalf("walking left for 40 steps left the player at %+v, still at the save point", b)
 	}
 	rested := false

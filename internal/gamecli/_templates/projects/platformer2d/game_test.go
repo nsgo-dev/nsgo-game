@@ -260,7 +260,7 @@ func TestTouchControlsHideOnDesktopUntilTouched(t *testing.T) {
 	if !g.touch.Visible() || !app.Exists("id:touch-jump") || !app.Exists("id:touch-move") {
 		t.Fatal("a touch did not show the touch controls")
 	}
-	if g.world.body.VY >= 0 {
+	if !(g.world.body.VY < 0) {
 		t.Fatalf("a touch on the jump button did not jump: VY=%v", g.world.body.VY)
 	}
 	finger.Lift()
@@ -439,11 +439,11 @@ func TestTouchControlsStayInsideSafeAreaAndOutsideLetterbox(t *testing.T) {
 			name string
 			f    core.Bounds
 		}{{"move", move}, {"jump", jump}} {
-			if c.f.Size.Width < 44 || c.f.Size.Height < 44 {
+			if !(c.f.Size.Width >= 44) || !(c.f.Size.Height >= 44) {
 				t.Errorf("%s is smaller than 44pt: %+v", c.name, c.f.Size)
 			}
-			if c.f.Origin.X < safe.Left || c.f.Origin.X+c.f.Size.Width > 844-safe.Right ||
-				c.f.Origin.Y < safe.Top || c.f.Origin.Y+c.f.Size.Height > 390-safe.Bottom {
+			if !(c.f.Origin.X >= safe.Left) || !(c.f.Origin.X+c.f.Size.Width <= 844-safe.Right) ||
+				!(c.f.Origin.Y >= safe.Top) || !(c.f.Origin.Y+c.f.Size.Height <= 390-safe.Bottom) {
 				t.Errorf("%s is outside the safe area: %+v", c.name, c.f)
 			}
 		}
@@ -454,14 +454,14 @@ func TestTouchControlsStayInsideSafeAreaAndOutsideLetterbox(t *testing.T) {
 		_, g := startGame(t, nsgotest.Size(size.Width, size.Height), nsgotest.Environment(core.Environment{Idiom: core.IdiomPhone, SafeArea: safe}))
 		playfieldBottom := g.viewport.GameToView(size, core.Point{X: core.Points(g.viewport.Width), Y: core.Points(g.viewport.Height)}).Y
 		for _, c := range g.touch.Controls() {
-			if c.Frame.Size.Width < 44 || c.Frame.Size.Height < 44 {
+			if !(c.Frame.Size.Width >= 44) || !(c.Frame.Size.Height >= 44) {
 				t.Errorf("%s is smaller than 44pt: %+v", c.ID, c.Frame.Size)
 			}
-			if c.Frame.Origin.X < safe.Left || c.Frame.Origin.X+c.Frame.Size.Width > size.Width-safe.Right ||
-				c.Frame.Origin.Y < safe.Top || c.Frame.Origin.Y+c.Frame.Size.Height > size.Height-safe.Bottom {
+			if !(c.Frame.Origin.X >= safe.Left) || !(c.Frame.Origin.X+c.Frame.Size.Width <= size.Width-safe.Right) ||
+				!(c.Frame.Origin.Y >= safe.Top) || !(c.Frame.Origin.Y+c.Frame.Size.Height <= size.Height-safe.Bottom) {
 				t.Errorf("%s is outside the safe area: %+v", c.ID, c.Frame)
 			}
-			if c.Frame.Origin.Y < playfieldBottom {
+			if !(c.Frame.Origin.Y >= playfieldBottom) {
 				t.Errorf("%s (%+v) overlaps the letterboxed playfield (bottom %.1f)", c.ID, c.Frame, playfieldBottom)
 			}
 		}
@@ -474,14 +474,14 @@ func TestDPadFingerSlideReversesDirection(t *testing.T) {
 	finger := app.Touch("id:game-view", dpadPoint(t, g, 1))
 	app.Advance(400 * time.Millisecond)
 	xRight := g.world.body.Bounds().X
-	if xRight-x0 < 20 {
+	if !(xRight-x0 >= 20) {
 		t.Fatalf("holding right on the d-pad moved %.1f points, want at least 20", xRight-x0)
 	}
 	// Slide the same finger to the left side of the d-pad without lifting.
 	finger.Move(dpadPoint(t, g, -1))
 	app.Advance(400 * time.Millisecond)
 	finger.Lift()
-	if xLeft := g.world.body.Bounds().X; xRight-xLeft < 20 {
+	if xLeft := g.world.body.Bounds().X; !(xRight-xLeft >= 20) {
 		t.Fatalf("sliding left on the d-pad moved %.1f points left, want at least 20", xRight-xLeft)
 	}
 }
@@ -575,7 +575,7 @@ func TestEachBindingMovesThePlayer(t *testing.T) {
 			x := g.world.body.Bounds().X
 			tc.dev[0](app, g)
 			app.Advance(500 * time.Millisecond)
-			if moved := (g.world.body.Bounds().X - x) * tc.dir; moved < 20 {
+			if moved := (g.world.body.Bounds().X - x) * tc.dir; !(moved >= 20) {
 				t.Fatalf("holding %s moved the player %.1f points, want at least 20 the right way", tc.name, moved)
 			}
 			if tc.dev[1] != nil {
@@ -611,7 +611,7 @@ func TestEachJumpBindingJumps(t *testing.T) {
 				app.Advance(frame)
 				top = min(top, g.world.body.Bounds().Y)
 			}
-			if rose := y - top; rose < 16 {
+			if rose := y - top; !(rose >= 16) {
 				t.Fatalf("holding %s raised the player %.1f points, want at least a tile", tc.name, rose)
 			}
 		})

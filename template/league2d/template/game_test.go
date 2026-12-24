@@ -133,7 +133,7 @@ func TestRoundScoresHitsWithACombo(t *testing.T) {
 	if got := r.Press(); got != pressHit || r.Score != cfg.HitPoints || r.Combo != 1 {
 		t.Fatalf("a press in the zone = %v with score %d combo %d, want a hit for %d", got, r.Score, r.Combo, cfg.HitPoints)
 	}
-	if r.Speed <= cfg.StartSpeed || r.ZoneWidth >= cfg.StartZone {
+	if !(r.Speed > cfg.StartSpeed) || !(r.ZoneWidth < cfg.StartZone) {
 		t.Errorf("a hit left speed %v and zone %v", r.Speed, r.ZoneWidth)
 	}
 	r.Marker = r.ZoneCenter
@@ -178,7 +178,7 @@ func TestMarkerStaysOnTheTrack(t *testing.T) {
 	r := newRound(mustRoundConfig(), 9)
 	for range 1000 {
 		r.Step(37 * time.Millisecond)
-		if r.Marker < 0 || r.Marker > 1 {
+		if !(r.Marker >= 0) || !(r.Marker <= 1) {
 			t.Fatalf("marker left the track: %v", r.Marker)
 		}
 	}

@@ -49,7 +49,7 @@ func TestDrawFighterBoxesFollowsFrameData(t *testing.T) {
 			case core.DrawRect:
 				out = append(out, op)
 			case core.DrawLineWidth:
-				if math.Abs(float64(op.W-0.5)) > 1e-4 {
+				if !(math.Abs(float64(op.W-0.5)) <= 1e-4) {
 					t.Fatalf("line width %v at zoom %v, want 0.5", op.W, zoom)
 				}
 			}

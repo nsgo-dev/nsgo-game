@@ -205,7 +205,7 @@ func TestNoiseBoundsAndDistribution(t *testing.T) {
 		count         int
 	}
 	update := func(s *stats, v float64, lo, hi float64, name string) {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < lo || v > hi {
+		if math.IsNaN(v) || math.IsInf(v, 0) || !(v >= lo) || !(v <= hi) {
 			t.Fatalf("%s out of [%v, %v]: %v", name, lo, hi, v)
 		}
 		if s.count == 0 || v < s.min {
@@ -248,11 +248,11 @@ func TestNoiseBoundsAndDistribution(t *testing.T) {
 
 	checkSymmetric := func(name string, s stats, minSpan float64) {
 		t.Helper()
-		if s.min >= 0 || s.max <= 0 || (s.max-s.min) < minSpan {
+		if !(s.min < 0) || !(s.max > 0) || !((s.max - s.min) >= minSpan) {
 			t.Fatalf("%s poor dynamic range: min=%v max=%v (want span >= %v)", name, s.min, s.max, minSpan)
 		}
 		mean := s.sum / float64(s.count)
-		if math.Abs(mean) > 0.15 {
+		if !(math.Abs(mean) <= 0.15) {
 			t.Fatalf("%s mean = %v, want near 0", name, mean)
 		}
 	}
@@ -263,13 +263,13 @@ func TestNoiseBoundsAndDistribution(t *testing.T) {
 	checkSymmetric("Simplex3D", simp3, 1.2)
 	checkSymmetric("FBM3D", fbm3, 0.8)
 
-	if billow2.min >= 0 || billow2.max <= 0 || (billow2.max-billow2.min) < 0.8 {
+	if !(billow2.min < 0) || !(billow2.max > 0) || !((billow2.max - billow2.min) >= 0.8) {
 		t.Fatalf("Billow2D poor dynamic range: min=%v max=%v", billow2.min, billow2.max)
 	}
-	if ridge2.min > 0.15 || ridge2.max < 0.85 {
+	if !(ridge2.min <= 0.15) || !(ridge2.max >= 0.85) {
 		t.Fatalf("Ridged2D poor dynamic range: min=%v max=%v", ridge2.min, ridge2.max)
 	}
-	if ridge3.min > 0.2 || ridge3.max < 0.8 {
+	if !(ridge3.min <= 0.2) || !(ridge3.max >= 0.8) {
 		t.Fatalf("Ridged3D poor dynamic range: min=%v max=%v", ridge3.min, ridge3.max)
 	}
 }
@@ -287,7 +287,7 @@ func TestNoiseContinuityAndSmoothness(t *testing.T) {
 
 		checkStep := func(name string, a, b, maxDelta float64) {
 			t.Helper()
-			if d := math.Abs(a - b); d > maxDelta {
+			if d := math.Abs(a - b); !(d <= maxDelta) {
 				t.Fatalf("%s discontinuity at (%.4f, %.4f, %.4f): |%v - %v| = %v > %v",
 					name, x, y, z, a, b, d, maxDelta)
 			}
@@ -449,7 +449,7 @@ func TestNoiseFractalConfigDefaultsAndDomainWarp(t *testing.T) {
 	lowFreq := random.FractalConfig{Octaves: 3, Frequency: 0.005, Lacunarity: 2.0, Persistence: 0.5}
 	wx, wy = n.DomainWarp2D(10.0, 20.0, 4.0, lowFreq)
 	dx, dy := wx-10.0, wy-20.0
-	if dx == 0 || dy == 0 || math.Abs(dx-dy) < 1e-3 {
+	if dx == 0 || dy == 0 || !(math.Abs(dx-dy) >= 1e-3) {
 		t.Fatalf("DomainWarp2D did not decorrelate X and Y warps: dx=%v dy=%v", dx, dy)
 	}
 }

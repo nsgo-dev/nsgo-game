@@ -53,7 +53,7 @@ func TestArrowShotFlight(t *testing.T) {
 	}
 	for i, s := range plain {
 		want := 30 + (float64(i)/fps-loose)*speed
-		if math.Abs(float64(s[1])-want) > 6 {
+		if !(math.Abs(float64(s[1])-want) <= 6) {
 			t.Errorf("frame %d: the arrow is drawn over x=%d..%d from the origin, want its head about %.1f", i, s[0], s[1], want)
 		}
 		if m := mirrored[i]; abs(m[0]+s[1]) > 1 {

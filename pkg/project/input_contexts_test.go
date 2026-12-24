@@ -144,7 +144,7 @@ func TestInputContextsVectorsTriggersRoundTripAndBindInput(t *testing.T) {
 	a.Step()
 	v := a.Vector("move")
 	u := float32(math.Sqrt2 / 2)
-	if math.Abs(float64(v.X-u)) > 1e-5 || math.Abs(float64(v.Y-u)) > 1e-5 {
+	if !(math.Abs(float64(v.X-u)) <= 1e-5) || !(math.Abs(float64(v.Y-u)) <= 1e-5) {
 		t.Fatalf("Vector(move) = %+v, want unit diagonal {%v %v}", v, u, u)
 	}
 
@@ -156,7 +156,7 @@ func TestInputContextsVectorsTriggersRoundTripAndBindInput(t *testing.T) {
 	a.OnGamepads([]gamepad.Pad{pad})
 	a.Step()
 	aim := a.Vector("rawAim")
-	if aim.X >= 0 || aim.Y >= 0 || math.Abs(float64(aim.X)) >= math.Abs(float64(aim.Y)) {
+	if !(aim.X < 0) || !(aim.Y < 0) || !(math.Abs(float64(aim.X)) < math.Abs(float64(aim.Y))) {
 		t.Fatalf("Vector(rawAim) = %+v, want swizzled & negated (|X| < |Y|, both negative)", aim)
 	}
 
@@ -172,7 +172,7 @@ func TestInputContextsVectorsTriggersRoundTripAndBindInput(t *testing.T) {
 	if !a.Pressed("charge") || a.Phase("charge") != input.PhaseTriggered {
 		t.Fatalf("charge step 6: pressed=%v phase=%v", a.Pressed("charge"), a.Phase("charge"))
 	}
-	if got := a.Axis("charge"); math.Abs(got-0.5) > 1e-6 {
+	if got := a.Axis("charge"); !(math.Abs(got-0.5) <= 1e-6) {
 		t.Fatalf("Axis(charge) with scale 0.5 = %v, want 0.5", got)
 	}
 

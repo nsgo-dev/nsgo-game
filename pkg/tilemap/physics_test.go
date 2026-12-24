@@ -57,7 +57,7 @@ func TestObjectPhysicsShape(t *testing.T) {
 				t.Fatalf("kind = %v, want %v", s.Kind, tc.kind)
 			}
 			b := s.Bounds()
-			if math.Abs(float64(b.X-tc.bounds.X)) > 1e-3 || math.Abs(float64(b.Y-tc.bounds.Y)) > 1e-3 || math.Abs(float64(b.W-tc.bounds.W)) > 1e-3 || math.Abs(float64(b.H-tc.bounds.H)) > 1e-3 {
+			if !(math.Abs(float64(b.X-tc.bounds.X)) <= 1e-3) || !(math.Abs(float64(b.Y-tc.bounds.Y)) <= 1e-3) || !(math.Abs(float64(b.W-tc.bounds.W)) <= 1e-3) || !(math.Abs(float64(b.H-tc.bounds.H)) <= 1e-3) {
 				t.Fatalf("bounds = %+v, want %+v", b, tc.bounds)
 			}
 		})

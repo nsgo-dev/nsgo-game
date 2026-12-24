@@ -475,7 +475,7 @@ func validateResponseHeaders(t *testing.T, model *v3.Document, opKey string, res
 			n, err := strconv.ParseInt(val, 10, 64)
 			if err != nil {
 				t.Errorf("%s %d: header %q = %q is not an integer", opKey, resp.StatusCode, ck, val)
-			} else if schema.Minimum != nil && float64(n) < *schema.Minimum {
+			} else if schema.Minimum != nil && !(float64(n) >= *schema.Minimum) {
 				t.Errorf("%s %d: header %q = %d below minimum %v", opKey, resp.StatusCode, ck, n, *schema.Minimum)
 			}
 		}

@@ -526,7 +526,7 @@ func TestBatchProviderSendLowAllocs(t *testing.T) {
 	allocs := testing.AllocsPerRun(50, func() {
 		_ = b2.Send(ev)
 	})
-	if allocs > 1 {
+	if !(allocs <= 1) {
 		t.Fatalf("BatchProvider.Send allocated %.2f times per event, want <= 1", allocs)
 	}
 	// The warm-up and AllocsPerRun's 51 calls were all queued, not dropped as a full queue.

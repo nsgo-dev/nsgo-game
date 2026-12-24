@@ -196,7 +196,7 @@ func TestEntityAtLetterboxedViewport(t *testing.T) {
 	if !hudRes.InViewport {
 		t.Fatalf("HUD click InViewport = false, want true")
 	}
-	if math.Abs(float64(hudRes.GameX-40)) > 1e-3 || math.Abs(float64(hudRes.GameY-25)) > 1e-3 {
+	if !(math.Abs(float64(hudRes.GameX-40)) <= 1e-3) || !(math.Abs(float64(hudRes.GameY-25)) <= 1e-3) {
 		t.Fatalf("HUD mapped game point = (%v, %v), want (40, 25)", hudRes.GameX, hudRes.GameY)
 	}
 	if hudRes.Hit == nil || hudRes.Hit.Ref != mcp.FormatEntityRef(hudEnt) || hudRes.Hit.ObjectRef != "pause_btn" || hudRes.Hit.Layer != "hud" || hudRes.Hit.Space != "screen" {
@@ -242,7 +242,7 @@ func TestEntityAtLetterboxedViewport(t *testing.T) {
 			t.Fatalf("centerAll.Hits[%d].ObjectRef = %q, want %q (all=%+v)", i, centerAll.Hits[i].ObjectRef, wantObj, centerAll.Hits)
 		}
 	}
-	if centerAll.Hits[2].Distance <= 0 || centerAll.Hits[3].Distance <= centerAll.Hits[2].Distance {
+	if !(centerAll.Hits[2].Distance > 0) || !(centerAll.Hits[3].Distance > centerAll.Hits[2].Distance) {
 		t.Fatalf("3D hit distances = (%v, %v), want 0 < near < far", centerAll.Hits[2].Distance, centerAll.Hits[3].Distance)
 	}
 
@@ -255,7 +255,7 @@ func TestEntityAtLetterboxedViewport(t *testing.T) {
 	if only3D.Hit == nil || only3D.Hit.Ref != mcp.FormatEntityRef(box3DNearEnt) || only3D.Hit.ObjectRef != "pillar_near" || only3D.Hit.Kind != "node3d" {
 		t.Fatalf("3D pick = %+v, want pillar_near", only3D.Hit)
 	}
-	if math.Abs(float64(only3D.Hit.Distance-7.0)) > 0.05 {
+	if !(math.Abs(float64(only3D.Hit.Distance-7.0)) <= 0.05) {
 		t.Fatalf("3D hit distance = %v, want ~7.0 (camera z=10 to near face z=3)", only3D.Hit.Distance)
 	}
 

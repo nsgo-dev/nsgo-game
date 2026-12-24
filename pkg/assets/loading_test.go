@@ -104,7 +104,7 @@ func TestByteWeightedProgressMonotonicWithMixedSizes(t *testing.T) {
 	close(gateSmall)
 	app.WaitUntil(time.Second, func() bool { return group.Loaded() == 1 })
 	p1 := group.Progress()
-	if p1 <= 0 || p1 >= 0.05 {
+	if !(p1 > 0) || !(p1 < 0.05) {
 		t.Fatalf("after 100-byte item: Progress() = %v, want byte-weighted ~0.0067 (much less than 1/3)", p1)
 	}
 	if got := group.BytesLoaded(); got != smallBytes {
@@ -115,7 +115,7 @@ func TestByteWeightedProgressMonotonicWithMixedSizes(t *testing.T) {
 	close(gateUnsized)
 	app.WaitUntil(time.Second, func() bool { return group.Loaded() == 2 })
 	p2 := group.Progress()
-	if p2 <= p1 || math.Abs(p2-5100.0/15000.0) > 1e-6 {
+	if !(p2 > p1) || !(math.Abs(p2-5100.0/15000.0) <= 1e-6) {
 		t.Fatalf("after unsized item: Progress() = %v, want %v", p2, 5100.0/15000.0)
 	}
 	if got := group.BytesLoaded(); got != smallBytes {
@@ -136,7 +136,7 @@ func TestByteWeightedProgressMonotonicWithMixedSizes(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	for i := 1; i < len(progressHistory); i++ {
-		if progressHistory[i] < progressHistory[i-1] {
+		if !(progressHistory[i] >= progressHistory[i-1]) {
 			t.Fatalf("progress went backward at step %d: %v", i, progressHistory)
 		}
 		if bytesHistory[i] < bytesHistory[i-1] {

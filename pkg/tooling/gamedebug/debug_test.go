@@ -710,7 +710,7 @@ func TestShapesAlignAcrossCameraZoomsAndRotations(t *testing.T) {
 				t.Fatalf("got %d line width ops, want 5", len(lineWidths))
 			}
 			for i, lw := range lineWidths {
-				if math.Abs(float64(lw-wantLW)) > 1e-4 {
+				if !(math.Abs(float64(lw-wantLW)) <= 1e-4) {
 					t.Fatalf("shape %d line width = %v at zoom %v, want %v", i, lw, zoom, wantLW)
 				}
 			}

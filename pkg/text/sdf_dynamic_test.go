@@ -336,7 +336,7 @@ func TestDynamicSDFFontBasicASCIIAndLazyRasterization(t *testing.T) {
 	}
 
 	sz := df.Measure("Hello", text.SDFOptions{Size: 24})
-	if sz.Width <= 0 || sz.Height <= 0 {
+	if !(sz.Width > 0) || !(sz.Height > 0) {
 		t.Fatalf("Measure(Hello) = %+v, want positive dimensions", sz)
 	}
 	if df.PageCount() != 1 {
@@ -455,14 +455,14 @@ func TestDynamicSDFFontKerning(t *testing.T) {
 		t.Fatalf("NewDynamicSDFFont: %v", err)
 	}
 	gotK := df.Kerning('A', 'V')
-	if math.Abs(float64(gotK-(-10))) > 0.05 {
+	if !(math.Abs(float64(gotK-(-10))) <= 0.05) {
 		t.Fatalf("Kerning(A, V) = %v, want -10", gotK)
 	}
 	wA := df.Measure("A", text.SDFOptions{})
 	wV := df.Measure("V", text.SDFOptions{})
 	wAV := df.Measure("AV", text.SDFOptions{})
 	wantW := float32(wA.Width) + float32(wV.Width) + gotK
-	if math.Abs(float64(float32(wAV.Width)-wantW)) > 0.1 {
+	if !(math.Abs(float64(float32(wAV.Width)-wantW)) <= 0.1) {
 		t.Fatalf("Measure(AV).Width = %v, want %v (A=%v V=%v kern=%v)", wAV.Width, wantW, wA.Width, wV.Width, gotK)
 	}
 
@@ -480,7 +480,7 @@ func TestDynamicSDFFontKerning(t *testing.T) {
 	if err := df2.AddFallback(kernTTF); err != nil {
 		t.Fatalf("AddFallback: %v", err)
 	}
-	if k := df2.Kerning('A', 'V'); math.Abs(float64(k-(-10))) > 0.05 {
+	if k := df2.Kerning('A', 'V'); !(math.Abs(float64(k-(-10))) <= 0.05) {
 		t.Fatalf("Kerning after fallback = %v, want -10", k)
 	}
 }
@@ -785,7 +785,7 @@ func TestDynamicSDFFontGuardsAndEdgeCases(t *testing.T) {
 		t.Fatalf("NewDynamicSDFFont(skip ink): %v", err)
 	}
 	sz := dfSkipInk.Measure("AB", text.SDFOptions{Size: 24})
-	if sz.Width <= 0 {
+	if !(sz.Width > 0) {
 		t.Fatalf("expected positive advance width even when ink is skipped, got %+v", sz)
 	}
 	if dfSkipInk.EvictionCount() != 0 {
@@ -953,7 +953,7 @@ func TestDynamicSDFFontKerningIsolationAndSurvivalAcrossEviction(t *testing.T) {
 	}
 
 	// Querying Kerning must not allocate any atlas pages.
-	if k := df.Kerning('A', 'V'); math.Abs(float64(k-(-10))) > 0.05 {
+	if k := df.Kerning('A', 'V'); !(math.Abs(float64(k-(-10))) <= 0.05) {
 		t.Fatalf("Kerning(A, V) = %v, want -10", k)
 	}
 	if df.PageCount() != 0 {
@@ -964,7 +964,7 @@ func TestDynamicSDFFontKerningIsolationAndSurvivalAcrossEviction(t *testing.T) {
 	if k := df.Kerning('A', 'X'); k != 0 {
 		t.Fatalf("cross-font Kerning(A, X) = %v, want 0", k)
 	}
-	if k := df.Kerning('W', 'X'); math.Abs(float64(k-(-7.5))) > 0.05 {
+	if k := df.Kerning('W', 'X'); !(math.Abs(float64(k-(-7.5))) <= 0.05) {
 		t.Fatalf("fallback Kerning(W, X) = %v, want -7.5", k)
 	}
 
@@ -975,7 +975,7 @@ func TestDynamicSDFFontKerningIsolationAndSurvivalAcrossEviction(t *testing.T) {
 		t.Fatal("expected eviction on 96x96 1-page atlas")
 	}
 	wAfter := df.Measure("AV", text.SDFOptions{})
-	if math.Abs(float64(wAfter.Width-wBefore.Width)) > 0.05 {
+	if !(math.Abs(float64(wAfter.Width-wBefore.Width)) <= 0.05) {
 		t.Fatalf("Measure(AV) after eviction = %v, want %v", wAfter.Width, wBefore.Width)
 	}
 }
@@ -1006,7 +1006,7 @@ func TestDynamicSDFFontFallbackBaselineAlignment(t *testing.T) {
 	// Both glyphs have yMin=0 (resting on baseline) and equal Spread padding, so bottom edges (Y+H) must align.
 	bottomA := pl[0].Y + pl[0].H
 	bottomCJK := pl[1].Y + pl[1].H
-	if math.Abs(float64(bottomA-bottomCJK)) > 1.5 {
+	if !(math.Abs(float64(bottomA-bottomCJK)) <= 1.5) {
 		t.Fatalf("baseline mismatch: primary bottom=%v fallback bottom=%v", bottomA, bottomCJK)
 	}
 }
@@ -1099,7 +1099,7 @@ func TestDynamicSDFFontKernsRightToLeftInVisualOrder(t *testing.T) {
 				want += float32(df.Measure(part, opts).Width)
 			}
 			for call := range 2 {
-				if got := float32(df.Measure(tc.s, opts).Width); math.Abs(float64(got-want)) > 0.1 {
+				if got := float32(df.Measure(tc.s, opts).Width); !(math.Abs(float64(got-want)) <= 0.1) {
 					t.Fatalf("call %d: Measure(%q, RTL).Width = %v, want %v", call, tc.s, got, want)
 				}
 			}
@@ -1152,7 +1152,7 @@ func TestDynamicSDFFontVerticalFastPathJustifyAndCacheStability(t *testing.T) {
 			maxXL = p.X + p.W
 		}
 	}
-	if maxXJ <= maxXL {
+	if !(maxXJ > maxXL) {
 		t.Fatalf("expected AlignJustify line 0 right edge (%v) > AlignLeft (%v)", maxXJ, maxXL)
 	}
 

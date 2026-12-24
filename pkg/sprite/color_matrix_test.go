@@ -12,7 +12,7 @@ func TestColorMatrix(t *testing.T) {
 		t.Fatal()
 	}
 	r, _, _, _ = Grayscale().Apply(1, 0, 0, 1)
-	if r < .2 || r > .22 {
+	if !(r >= .2) || !(r <= .22) {
 		t.Fatal(r)
 	}
 }

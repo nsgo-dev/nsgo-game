@@ -83,7 +83,7 @@ func FuzzIMAADPCMDecode(f *testing.F) {
 		}
 		for i := range count {
 			v := dst[i]
-			if v != v || v < -1.01 || v > 1.01 {
+			if v != v || !(v >= -1.01) || !(v <= 1.01) {
 				t.Fatalf("out-of-range decoded sample[%d] = %v", i, v)
 			}
 		}

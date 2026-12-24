@@ -213,7 +213,7 @@ func TestTilingSpritePackedAtlasZeroNeighborBleed(t *testing.T) {
 				t.Fatalf("expected non-empty image draws")
 			}
 			for i, dr := range draws {
-				if dr.SX < 12-1e-4 || dr.SY < 12-1e-4 || dr.SX+dr.SW > 20+1e-4 || dr.SY+dr.SH > 20+1e-4 {
+				if !(dr.SX >= 12-1e-4) || !(dr.SY >= 12-1e-4) || !(dr.SX+dr.SW <= 20+1e-4) || !(dr.SY+dr.SH <= 20+1e-4) {
 					t.Fatalf("draw %d source rect (%v,%v,%v,%v) escapes frame [12,20]x[12,20]", i, dr.SX, dr.SY, dr.SW, dr.SH)
 				}
 			}
@@ -295,7 +295,7 @@ func TestTilingSpriteTRSAlphaTintBlendMaskAndBounds(t *testing.T) {
 		t.Fatalf("expected 2 tiled draws (32/16 x 16/16), got %d", len(draws))
 	}
 	for i, dr := range draws {
-		if dr.Tint != ts.Tint || dr.Composite != core.CompositeLighter || math.Abs(float64(dr.Alpha-0.5)) > 1e-4 {
+		if dr.Tint != ts.Tint || dr.Composite != core.CompositeLighter || !(math.Abs(float64(dr.Alpha-0.5)) <= 1e-4) {
 			t.Fatalf("draw %d state = (alpha=%v, tint=%#x, blend=%v), want (0.5, %#x, lighter)", i, dr.Alpha, dr.Tint, dr.Composite, ts.Tint)
 		}
 	}
@@ -420,7 +420,7 @@ func TestTilingSpriteSmallTileFillsFullScreenBox(t *testing.T) {
 		if minX != 0 || minY != 0 || maxX != float64(tc.w) || maxY != float64(tc.h) {
 			t.Errorf("%s: tiles cover [%v,%v]x[%v,%v], want [0,%v]x[0,%v]", tc.name, minX, maxX, minY, maxY, tc.w, tc.h)
 		}
-		if want := float64(tc.w) * float64(tc.h); math.Abs(area-want) > 1e-3*want {
+		if want := float64(tc.w) * float64(tc.h); !(math.Abs(area-want) <= 1e-3*want) {
 			t.Errorf("%s: tiles cover area %v, want %v", tc.name, area, want)
 		}
 	}
@@ -502,8 +502,8 @@ func TestTilingSpriteNegativeScaleRotationBoundsExtremeOffsetsAndStateRestore(t 
 	ts.Rotation = math.Pi / 2
 	b := ts.Bounds()
 	// Local box [-10,10]x[-5,5] scaled by (-2,-3) -> [-20,20]x[-15,15], rotated 90deg -> [-15,15]x[-20,20] around (50,50).
-	if math.Abs(float64(b.X-35)) > 1e-3 || math.Abs(float64(b.Y-30)) > 1e-3 ||
-		math.Abs(float64(b.W-30)) > 1e-3 || math.Abs(float64(b.H-40)) > 1e-3 {
+	if !(math.Abs(float64(b.X-35)) <= 1e-3) || !(math.Abs(float64(b.Y-30)) <= 1e-3) ||
+		!(math.Abs(float64(b.W-30)) <= 1e-3) || !(math.Abs(float64(b.H-40)) <= 1e-3) {
 		t.Fatalf("mirrored rotated Bounds = %+v, want {35 30 30 40}", b)
 	}
 

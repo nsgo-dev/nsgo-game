@@ -35,7 +35,7 @@ func TestSpriteHitFollowsTheFramesFlip(t *testing.T) {
 				u, v := float32(3), float32(17)
 				p := core.Point{X: core.Points(m.A*u + m.C*v + m.Tx), Y: core.Points(m.B*u + m.D*v + m.Ty)}
 				got, ok := scene.SpriteToLocal(&s, p)
-				if !ok || math.Abs(float64(got.X)-3) > 1e-3 || math.Abs(float64(got.Y)-17) > 1e-3 {
+				if !ok || !(math.Abs(float64(got.X)-3) <= 1e-3) || !(math.Abs(float64(got.Y)-17) <= 1e-3) {
 					t.Errorf("frame flip %v sprite flip %v rotation %v: SpriteToLocal = %v, %v, want (3, 17)", frameFlip, spriteFlip, rot, got, ok)
 				}
 			}

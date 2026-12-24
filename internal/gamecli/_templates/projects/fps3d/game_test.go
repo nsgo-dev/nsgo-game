@@ -204,13 +204,13 @@ func TestKeysWalkTurnSwitchReloadAndPause(t *testing.T) {
 	app.KeyCodeDown("KeyW")
 	app.Advance(500 * time.Millisecond)
 	app.KeyCodeUp("KeyW")
-	if m.player.ctrl.Pos.Z > z-2 {
+	if !(m.player.ctrl.Pos.Z <= z-2) {
 		t.Fatalf("W for half a second moved the player from z %v to %v, want at least 2 m forward", z, m.player.ctrl.Pos.Z)
 	}
 	app.KeyDown("left")
 	app.Advance(250 * time.Millisecond)
 	app.KeyUp("left")
-	if m.player.yaw < 0.4 {
+	if !(m.player.yaw >= 0.4) {
 		t.Fatalf("the left arrow for a quarter second turned to yaw %v, want at least 0.4", m.player.yaw)
 	}
 	app.KeyCode("Digit2")
@@ -287,7 +287,7 @@ func TestControllerReconnectPreservesPauseAndRecoveryInput(t *testing.T) {
 	}
 	app.ConnectGamepad(1, "Xbox Wireless Controller")
 	app.Advance(2 * step)
-	if app.Exists(alert) || s.match.clock <= clock {
+	if app.Exists(alert) || !(s.match.clock > clock) {
 		t.Fatal("the original controller did not resume the match")
 	}
 
@@ -346,7 +346,7 @@ func TestTouchSticksAndButtonsPlay(t *testing.T) {
 	f.Move(core.Point{X: moveAt.X, Y: moveAt.Y - 60})
 	app.Advance(500 * time.Millisecond)
 	f.Lift()
-	if m.player.ctrl.Pos.Z > z-1.5 {
+	if !(m.player.ctrl.Pos.Z <= z-1.5) {
 		t.Fatalf("the move stick moved the player from z %v to %v, want at least 1.5 m forward", z, m.player.ctrl.Pos.Z)
 	}
 
@@ -356,7 +356,7 @@ func TestTouchSticksAndButtonsPlay(t *testing.T) {
 	f.Move(core.Point{X: lookAt.X - 60, Y: lookAt.Y})
 	app.Advance(250 * time.Millisecond)
 	f.Lift()
-	if m.player.yaw < 0.3 {
+	if !(m.player.yaw >= 0.3) {
 		t.Fatalf("the look stick turned to yaw %v, want at least 0.3 to the left", m.player.yaw)
 	}
 	pitchBefore := m.player.pitch
@@ -364,7 +364,7 @@ func TestTouchSticksAndButtonsPlay(t *testing.T) {
 	f.Move(core.Point{X: lookAt.X, Y: lookAt.Y - 60})
 	app.Advance(250 * time.Millisecond)
 	f.Lift()
-	if m.player.pitch <= pitchBefore+0.2 {
+	if !(m.player.pitch > pitchBefore+0.2) {
 		t.Fatalf("pushing the look stick up changed pitch %v -> %v, want upward tilt", pitchBefore, m.player.pitch)
 	}
 
@@ -420,10 +420,10 @@ func TestTouchControlsShowFromFirstFrameOnPhonesAndHideOnDesktop(t *testing.T) {
 					t.Fatalf("control %q is not drawn on the first frame", id)
 				}
 				f := controlFrame(t, s, id)
-				if f.Origin.X < safe.Left || f.Origin.X+f.Size.Width > 844-safe.Right || f.Origin.Y < safe.Top || f.Origin.Y+f.Size.Height > 390-safe.Bottom {
+				if !(f.Origin.X >= safe.Left) || !(f.Origin.X+f.Size.Width <= 844-safe.Right) || !(f.Origin.Y >= safe.Top) || !(f.Origin.Y+f.Size.Height <= 390-safe.Bottom) {
 					t.Errorf("control %q frame %+v is outside the safe area %+v", id, f, safe)
 				}
-				if f.Size.Width < 44 || f.Size.Height < 44 {
+				if !(f.Size.Width >= 44) || !(f.Size.Height >= 44) {
 					t.Errorf("control %q size %+v is smaller than 44pt", id, f.Size)
 				}
 			}

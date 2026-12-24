@@ -76,7 +76,7 @@ func TestPauseStopsTheWorld(t *testing.T) {
 
 	app.Press("role:button Resume")
 	app.Advance(time.Second / 2)
-	if got := s.world.items[0].y; got <= y {
+	if got := s.world.items[0].y; !(got > y) {
 		t.Fatalf("star at %v after resuming, want below %v", got, y)
 	}
 }

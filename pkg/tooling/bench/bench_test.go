@@ -487,7 +487,7 @@ func TestEvaluateComparesTimesOnlyOnTheBaselineCPU(t *testing.T) {
 		if !other.Passed() || !other.TimesNotCompared || other.BaselineCPU != epyc || other.CPU != cpu {
 			t.Fatalf("60%% slower on CPU %q failed:\n%s", cpu, other)
 		}
-		if d := other.Results[0].Delta.NsPerOp; math.Abs(d-60) > 1e-9 {
+		if d := other.Results[0].Delta.NsPerOp; !(math.Abs(d-60) <= 1e-9) {
 			t.Fatalf("ns/op delta = %v, want 60", d)
 		}
 		run := `"` + cpu + `"`
@@ -542,7 +542,7 @@ func TestEvaluateAgainstHoldsTimesToTheReference(t *testing.T) {
 	for _, res := range rep.Results {
 		byName[res.Name] = res
 	}
-	if got := byName["BenchmarkDraw"]; got.Baseline.NsPerOp != 1300 || math.Abs(got.Delta.NsPerOp-100*50.0/1300) > 1e-9 || got.Baseline.BytesPerOp != 64 {
+	if got := byName["BenchmarkDraw"]; got.Baseline.NsPerOp != 1300 || !(math.Abs(got.Delta.NsPerOp-100*50.0/1300) <= 1e-9) || got.Baseline.BytesPerOp != 64 {
 		t.Fatalf("BenchmarkDraw is not compared with the reference's time and the stored allocations: %+v", got)
 	}
 	// A benchmark the reference did not measure is reported, not held to a time.
@@ -564,7 +564,7 @@ func TestEvaluateAgainstHoldsTimesToTheReference(t *testing.T) {
 	ref.Baseline.Benchmarks = map[string]bench.Metrics{"BenchmarkDraw": {NsPerOp: 1000}}
 	b.Benchmarks["BenchmarkDraw"] = bench.Metrics{NsPerOp: 1400, BytesPerOp: 64, AllocsPerOp: 2}
 	heavier := bench.Run{Benchmarks: map[string]bench.Metrics{"BenchmarkDraw": {NsPerOp: 1820 * 1.1, BytesPerOp: 64, AllocsPerOp: 2}, "BenchmarkLoad": {NsPerOp: 650}, "BenchmarkAdded": {NsPerOp: 100}}}
-	if rep := bench.EvaluateAgainst(b, heavier, ref, false); !rep.Passed() || math.Abs(rep.Results[1].Baseline.NsPerOp-1820) > 1e-9 {
+	if rep := bench.EvaluateAgainst(b, heavier, ref, false); !rep.Passed() || !(math.Abs(rep.Results[1].Baseline.NsPerOp-1820) <= 1e-9) {
 		t.Fatalf("a recorded new cost is not the reference:\n%s", rep)
 	}
 

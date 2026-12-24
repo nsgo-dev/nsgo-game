@@ -474,7 +474,7 @@ func TestSubViewportToLocalAndToWorld(t *testing.T) {
 		if !ok {
 			t.Fatalf("ToLocal(%v) returned ok=false", tc.parent)
 		}
-		if math.Abs(float64(got.X-tc.want.X)) > 1e-3 || math.Abs(float64(got.Y-tc.want.Y)) > 1e-3 {
+		if !(math.Abs(float64(got.X-tc.want.X)) <= 1e-3) || !(math.Abs(float64(got.Y-tc.want.Y)) <= 1e-3) {
 			t.Fatalf("ToLocal(%v) = %v, want %v", tc.parent, got, tc.want)
 		}
 	}
@@ -483,12 +483,12 @@ func TestSubViewportToLocalAndToWorld(t *testing.T) {
 	cam := &tilemap.Camera{X: 500, Y: 300, Width: 10, Height: 10, Zoom: 2}
 	// Center of dst -> local (80, 45) = camera center -> world (500, 300).
 	worldCenter, ok := sv.ToWorld(dst, core.Point{X: 260, Y: 140}, cam)
-	if !ok || math.Abs(float64(worldCenter.X-500)) > 1e-3 || math.Abs(float64(worldCenter.Y-300)) > 1e-3 {
+	if !ok || !(math.Abs(float64(worldCenter.X-500)) <= 1e-3) || !(math.Abs(float64(worldCenter.Y-300)) <= 1e-3) {
 		t.Fatalf("ToWorld(center) = (%v, %v), want ((500, 300), true)", worldCenter, ok)
 	}
 	// +20 local pts at zoom 2 -> +10 world pts: parent (260+40, 140) -> local (100, 45) -> world (510, 300).
 	worldOff, ok := sv.ToWorld(dst, core.Point{X: 300, Y: 140}, cam)
-	if !ok || math.Abs(float64(worldOff.X-510)) > 1e-3 || math.Abs(float64(worldOff.Y-300)) > 1e-3 {
+	if !ok || !(math.Abs(float64(worldOff.X-510)) <= 1e-3) || !(math.Abs(float64(worldOff.Y-300)) <= 1e-3) {
 		t.Fatalf("ToWorld(offset) = (%v, %v), want ((510, 300), true)", worldOff, ok)
 	}
 	if cam.Width != 10 || cam.Height != 10 {
@@ -568,12 +568,12 @@ func TestSubViewportScaleSupersamplingAndDownsampling(t *testing.T) {
 		// ToLocal and ToWorld remain in logical [0..32, 0..24] independent of Scale.
 		dstScaled := core.Bounds{Origin: core.Point{X: 10, Y: 20}, Size: core.Size{Width: 64, Height: 48}}
 		local, ok := sv.ToLocal(dstScaled, core.Point{X: 42, Y: 44})
-		if !ok || math.Abs(float64(local.X-16)) > 1e-3 || math.Abs(float64(local.Y-12)) > 1e-3 {
+		if !ok || !(math.Abs(float64(local.X-16)) <= 1e-3) || !(math.Abs(float64(local.Y-12)) <= 1e-3) {
 			t.Fatalf("ToLocal(center) = (%v, %v), want ((16, 12), true)", local, ok)
 		}
 		cam := &tilemap.Camera{X: 100, Y: 50, Zoom: 1}
 		world, ok := sv.ToWorld(dstScaled, core.Point{X: 42, Y: 44}, cam)
-		if !ok || math.Abs(float64(world.X-100)) > 1e-3 || math.Abs(float64(world.Y-50)) > 1e-3 {
+		if !ok || !(math.Abs(float64(world.X-100)) <= 1e-3) || !(math.Abs(float64(world.Y-50)) <= 1e-3) {
 			t.Fatalf("ToWorld(center) = (%v, %v), want ((100, 50), true)", world, ok)
 		}
 		sv.Close()

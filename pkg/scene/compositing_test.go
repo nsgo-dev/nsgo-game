@@ -43,13 +43,13 @@ func TestCanvasGroupPreventsDoubleBlendingAndSupportsTintBlendColorMatrixShader(
 	// Non-overlap (6, 14) and overlap (18, 14) must BOTH have uniform ~0.5 alpha (~128)!
 	pNonOverlap := imgIso.RGBAAt(6, 14)
 	pOverlap := imgIso.RGBAAt(18, 14)
-	if math.Abs(float64(pNonOverlap.A)-128) > 4 {
+	if !(math.Abs(float64(pNonOverlap.A)-128) <= 4) {
 		t.Fatalf("CanvasGroup non-overlap alpha = %v, want ~128", pNonOverlap)
 	}
-	if math.Abs(float64(pOverlap.A)-128) > 4 {
+	if !(math.Abs(float64(pOverlap.A)-128) <= 4) {
 		t.Fatalf("CanvasGroup overlap alpha = %v, want uniform ~128 (no double-blending!)", pOverlap)
 	}
-	if math.Abs(float64(pOverlap.A)-float64(pNonOverlap.A)) > 2 {
+	if !(math.Abs(float64(pOverlap.A)-float64(pNonOverlap.A)) <= 2) {
 		t.Fatalf("CanvasGroup overlap alpha %d differs from non-overlap %d", pOverlap.A, pNonOverlap.A)
 	}
 
@@ -115,7 +115,7 @@ func TestCanvasGroupPreventsDoubleBlendingAndSupportsTintBlendColorMatrixShader(
 	dLayerIso := core.NewDrawing(nil)
 	scIso.Draw(dLayerIso)
 	imgLayerIso := renderTransitionDrawing(t, dLayerIso, 40, 32)
-	if p := imgLayerIso.RGBAAt(18, 14); math.Abs(float64(p.A)-128) > 4 {
+	if p := imgLayerIso.RGBAAt(18, 14); !(math.Abs(float64(p.A)-128) <= 4) {
 		t.Fatalf("Layer.Isolate overlap alpha = %v, want uniform ~128", p)
 	}
 
@@ -199,7 +199,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	}
 	imgNested := renderTransitionDrawing(t, dNested, 24, 24)
 	// 0.5 * 0.5 = 0.25 -> ~64 alpha.
-	if p := imgNested.RGBAAt(10, 10); math.Abs(float64(p.A)-64) > 5 {
+	if p := imgNested.RGBAAt(10, 10); !(math.Abs(float64(p.A)-64) <= 5) {
 		t.Fatalf("nested CanvasGroup pixel = %v, want ~64 alpha", p)
 	}
 
@@ -304,7 +304,7 @@ func TestCachedGroupAndLayerCacheAsTextureLifecycleAndPixels(t *testing.T) {
 	if len(dHuge.Images) != 1 || dHuge.Images[0].Offscreen == nil {
 		t.Fatal("huge-bounds CachedGroup did not clamp and render")
 	}
-	if sz := dHuge.Images[0].Offscreen.Size; sz.Width > 4096 || sz.Height > 4096 {
+	if sz := dHuge.Images[0].Offscreen.Size; !(sz.Width <= 4096) || !(sz.Height <= 4096) {
 		t.Fatalf("huge-bounds CachedGroup not clamped: got %v", sz)
 	}
 
@@ -811,7 +811,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	if bbcHuge.Image().Empty() {
 		t.Fatal("huge BackBufferCopyRect did not capture")
 	}
-	if bbcHuge.Image().Size.Width > 4096 || bbcHuge.Image().Size.Height > 4096 {
+	if !(bbcHuge.Image().Size.Width <= 4096) || !(bbcHuge.Image().Size.Height <= 4096) {
 		t.Fatalf("huge BackBufferCopyRect was not clamped: %v", bbcHuge.Image().Size)
 	}
 

@@ -196,14 +196,14 @@ func FuzzWorldKeepsItsRules(f *testing.F) {
 			if w.score < score {
 				t.Fatalf("score fell from %d to %d", score, w.score)
 			}
-			if w.basketLane < 0 || w.basketLane >= laneCount || w.basketX < laneX(0) || w.basketX > laneX(laneCount-1) {
+			if w.basketLane < 0 || w.basketLane >= laneCount || !(w.basketX >= laneX(0)) || !(w.basketX <= laneX(laneCount-1)) {
 				t.Fatalf("basket at lane %d, x %v", w.basketLane, w.basketX)
 			}
 			if w.over != (w.lives == 0) {
 				t.Fatalf("over %v with %d lives", w.over, w.lives)
 			}
 			for _, it := range w.items {
-				if it.y-itemSize/2 >= groundY {
+				if !(it.y-itemSize/2 < groundY) {
 					t.Fatalf("an item at y %v is under the ground", it.y)
 				}
 			}

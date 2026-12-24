@@ -165,10 +165,10 @@ func TestAttachUIToolsAndActivatePlaySwitchesScene(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Find(Play): %v", err)
 	}
-	if playW.Kind != "button" || !playW.Visible || !playW.Enabled || playW.Width <= 0 || playW.Height <= 0 {
+	if playW.Kind != "button" || !playW.Visible || !playW.Enabled || !(playW.Width > 0) || !(playW.Height > 0) {
 		t.Fatalf("play widget = %+v", playW)
 	}
-	if playW.GameRect == nil || playW.GameRect.Width < playW.Width*1.9 || playW.GameRect.Width > playW.Width*2.1 {
+	if playW.GameRect == nil || !(playW.GameRect.Width >= playW.Width*1.9) || !(playW.GameRect.Width <= playW.Width*2.1) {
 		t.Fatalf("expected 2x game-space rect for 1280x720 window over 640x360 virtual, got virtual=%vx%v game=%+v", playW.Width, playW.Height, playW.GameRect)
 	}
 
@@ -396,7 +396,7 @@ func TestUIEdgeCasesAmbiguousReentrantNaNAndSettingsMenu(t *testing.T) {
 			ok2Path = w.Path
 		}
 		if w.Label == "Go Gameplay" {
-			if w.GameRect == nil || w.GameRect.Width < w.Width*1.9 || w.GameRect.Width > w.Width*2.1 {
+			if w.GameRect == nil || !(w.GameRect.Width >= w.Width*1.9) || !(w.GameRect.Width <= w.Width*2.1) {
 				t.Fatalf("expected 2x screen.Viewport fallback GameRect, got virtual=%vx%v game=%+v", w.Width, w.Height, w.GameRect)
 			}
 		}

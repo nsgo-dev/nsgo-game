@@ -40,7 +40,7 @@ func TestImageDrawsReadsDrawImageAndDrawAtlasAlike(t *testing.T) {
 	for i := range want {
 		g, w := got[i], want[i]
 		for j := range w.Corners {
-			if math.Abs(float64(g.Corners[j].X-w.Corners[j].X)) > 1e-4 || math.Abs(float64(g.Corners[j].Y-w.Corners[j].Y)) > 1e-4 {
+			if !(math.Abs(float64(g.Corners[j].X-w.Corners[j].X)) <= 1e-4) || !(math.Abs(float64(g.Corners[j].Y-w.Corners[j].Y)) <= 1e-4) {
 				t.Fatalf("image draw %d is %+v, want %+v", i, g, w)
 			}
 		}

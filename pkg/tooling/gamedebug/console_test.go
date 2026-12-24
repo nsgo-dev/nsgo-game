@@ -158,7 +158,7 @@ func TestConsoleTunablesGetSetListAndRangeErrors(t *testing.T) {
 			t.Fatalf("Exec(%q) succeeded, want error", cmd)
 		}
 	}
-	if math.Abs(gravity-24.5) > 1e-9 || maxEnemies != 42 || godMode != false {
+	if !(math.Abs(gravity-24.5) <= 1e-9) || maxEnemies != 42 || godMode != false {
 		t.Fatalf("variables mutated after rejected commands: gravity=%v maxEnemies=%d godMode=%v", gravity, maxEnemies, godMode)
 	}
 }

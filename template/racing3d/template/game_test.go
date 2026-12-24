@@ -60,13 +60,13 @@ func TestCountdownStartsTheRace(t *testing.T) {
 	app.KeyDown("up")
 	app.Advance(time.Second + stepDur)
 	wantText(t, app, "countdown", "2")
-	if s := g.race.player.v.Speed(); s > 0.5 {
+	if s := g.race.player.v.Speed(); !(s <= 0.5) {
 		t.Fatalf("the player's car moved during the countdown at %v m/s", s)
 	}
 	app.Advance(2 * time.Second)
 	wantText(t, app, "countdown", "GO!")
 	app.Advance(2 * time.Second)
-	if s := g.race.player.v.Speed(); s < 5 {
+	if s := g.race.player.v.Speed(); !(s >= 5) {
 		t.Fatalf("speed %v m/s two seconds after the start with the throttle held", s)
 	}
 	app.KeyUp("up")
@@ -243,7 +243,7 @@ func TestTouchControlsDrive(t *testing.T) {
 	app.Advance(countdownSteps*stepDur + stepDur)
 	gas := app.Touch("touch-controls", centerOf(controlFrame(t, g, "gas")))
 	app.Advance(2 * time.Second)
-	if s := g.race.player.v.Speed(); s < 5 {
+	if s := g.race.player.v.Speed(); !(s >= 5) {
 		t.Fatalf("speed %v m/s after two seconds on the gas pedal", s)
 	}
 	if !g.touch.Visible() || !app.Exists("id:touch-gas") {
@@ -256,7 +256,7 @@ func TestTouchControlsDrive(t *testing.T) {
 	steer.Move(core.Point{X: at.X + 30, Y: at.Y})
 	steer.Move(core.Point{X: at.X + 60, Y: at.Y})
 	app.Advance(stepDur * 2)
-	if s := g.race.player.v.Input().Steer; s < 0.5 {
+	if s := g.race.player.v.Input().Steer; !(s >= 0.5) {
 		t.Fatalf("steer %v with the stick pushed right", s)
 	}
 	steer.Lift()
@@ -268,7 +268,7 @@ func TestTouchControlsDrive(t *testing.T) {
 	before := g.race.player.v.Speed()
 	brake := app.Touch("touch-controls", centerOf(controlFrame(t, g, "brake")))
 	app.Advance(time.Second)
-	if s := g.race.player.v.Speed(); s > before-3 {
+	if s := g.race.player.v.Speed(); !(s <= before-3) {
 		t.Fatalf("speed %v m/s after a second on the brake from %v", s, before)
 	}
 	brake.Lift()
@@ -276,10 +276,10 @@ func TestTouchControlsDrive(t *testing.T) {
 	respawn := app.Touch("touch-controls", centerOf(controlFrame(t, g, "respawn")))
 	app.Advance(stepDur * 2)
 	respawn.Lift()
-	if s := g.race.player.v.Speed(); s > 0.5 {
+	if s := g.race.player.v.Speed(); !(s <= 0.5) {
 		t.Fatalf("speed %v m/s right after a respawn", s)
 	}
-	if _, side := g.race.course.nearest(fromPhys(g.race.player.v.Body.Pos)); abs(side) > 0.5 {
+	if _, side := g.race.course.nearest(fromPhys(g.race.player.v.Body.Pos)); !(abs(side) <= 0.5) {
 		t.Fatalf("respawned %v m off the centerline", side)
 	}
 
@@ -314,10 +314,10 @@ func TestTouchControlsShowFromFirstFrameOnPhonesAndRespectSafeArea(t *testing.T)
 					t.Fatalf("control %q is not drawn on the first frame", id)
 				}
 				f := controlFrame(t, g, id)
-				if f.Origin.X < safe.Left || f.Origin.X+f.Size.Width > 844-safe.Right || f.Origin.Y < safe.Top || f.Origin.Y+f.Size.Height > 390-safe.Bottom {
+				if !(f.Origin.X >= safe.Left) || !(f.Origin.X+f.Size.Width <= 844-safe.Right) || !(f.Origin.Y >= safe.Top) || !(f.Origin.Y+f.Size.Height <= 390-safe.Bottom) {
 					t.Errorf("control %q frame %+v is outside the safe area %+v", id, f, safe)
 				}
-				if f.Size.Width < 44 || f.Size.Height < 44 {
+				if !(f.Size.Width >= 44) || !(f.Size.Height >= 44) {
 					t.Errorf("control %q size %+v is smaller than 44pt", id, f.Size)
 				}
 			}
@@ -444,7 +444,7 @@ func TestResumingGivesTheCarAnInputGrace(t *testing.T) {
 	app.Advance(countdownSteps*stepDur + time.Second)
 	app.KeyDown("up")
 	app.Advance(time.Second)
-	if s := g.race.player.v.Speed(); s < 3 {
+	if s := g.race.player.v.Speed(); !(s >= 3) {
 		t.Fatalf("speed %v m/s after a second on the throttle", s)
 	}
 	app.Press("id:pause-button")
@@ -470,7 +470,7 @@ func TestResumingGivesTheCarAnInputGrace(t *testing.T) {
 	app.Advance(stepDur)
 	app.KeyDown("up")
 	app.Advance(2 * time.Second)
-	if in := g.race.player.v.Input(); in.Throttle <= 0 {
+	if in := g.race.player.v.Input(); !(in.Throttle > 0) {
 		t.Fatalf("throttle %v after pressing the throttle again, want the controls back", in.Throttle)
 	}
 	app.KeyUp("up")

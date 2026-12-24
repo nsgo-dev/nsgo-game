@@ -470,12 +470,12 @@ func TestDistributionsAndBounds(t *testing.T) {
 	var sum64 float64
 	for range samples {
 		v := s.Float64()
-		if v < 0 || v >= 1 || math.IsNaN(v) {
+		if !(v >= 0) || !(v < 1) || math.IsNaN(v) {
 			t.Fatalf("Float64 out of [0, 1): %v", v)
 		}
 		sum64 += v
 	}
-	if mean := sum64 / samples; math.Abs(mean-0.5) > 0.02 {
+	if mean := sum64 / samples; !(math.Abs(mean-0.5) <= 0.02) {
 		t.Fatalf("Float64 mean = %v, want ~0.5", mean)
 	}
 
@@ -483,23 +483,23 @@ func TestDistributionsAndBounds(t *testing.T) {
 	var sum32 float64
 	for range samples {
 		v := s.Float32()
-		if v < 0 || v >= 1 || math.IsNaN(float64(v)) {
+		if !(v >= 0) || !(v < 1) || math.IsNaN(float64(v)) {
 			t.Fatalf("Float32 out of [0, 1): %v", v)
 		}
 		sum32 += float64(v)
 	}
-	if mean := sum32 / samples; math.Abs(mean-0.5) > 0.02 {
+	if mean := sum32 / samples; !(math.Abs(mean-0.5) <= 0.02) {
 		t.Fatalf("Float32 mean = %v, want ~0.5", mean)
 	}
 
 	// Range and Range32.
 	for range 5000 {
 		v64 := s.Range(-10.5, 2.5)
-		if v64 < -10.5 || v64 >= 2.5 {
+		if !(v64 >= -10.5) || !(v64 < 2.5) {
 			t.Fatalf("Range(-10.5, 2.5) out of bounds: %v", v64)
 		}
 		v32 := s.Range32(-5.0, 5.0)
-		if v32 < -5.0 || v32 >= 5.0 {
+		if !(v32 >= -5.0) || !(v32 < 5.0) {
 			t.Fatalf("Range32(-5, 5) out of bounds: %v", v32)
 		}
 	}
@@ -621,18 +621,18 @@ func TestNormalAndUniformPointDistributions(t *testing.T) {
 	var sum, sumSq float64
 	for range samples {
 		v := s.Normal(10, 2.5)
-		if math.IsNaN(v) || math.Abs(v-10) > 6*2.5 {
+		if math.IsNaN(v) || !(math.Abs(v-10) <= 6*2.5) {
 			t.Fatalf("Normal(10, 2.5) outside ±6 stddevs: %v", v)
 		}
 		sum += v
 		sumSq += v * v
 	}
 	mean := sum / samples
-	if math.Abs(mean-10) > 0.1 {
+	if !(math.Abs(mean-10) <= 0.1) {
 		t.Fatalf("Normal(10, 2.5) mean = %v, want ~10", mean)
 	}
 	dev := math.Sqrt(sumSq/samples - mean*mean)
-	if math.Abs(dev-2.5) > 0.06 {
+	if !(math.Abs(dev-2.5) <= 0.06) {
 		t.Fatalf("Normal(10, 2.5) stddev = %v, want ~2.5", dev)
 	}
 	// stddev 0 always returns the mean.
@@ -650,7 +650,7 @@ func TestNormalAndUniformPointDistributions(t *testing.T) {
 	for range samples {
 		x, y := s.InCircle(3)
 		r2 := x*x + y*y
-		if r2 > 9*1.000000000001 {
+		if !(r2 <= 9*1.000000000001) {
 			t.Fatalf("InCircle(3) outside radius: (%v, %v)", x, y)
 		}
 		if r2 < 4.5 {
@@ -674,7 +674,7 @@ func TestNormalAndUniformPointDistributions(t *testing.T) {
 	var octants [8]int
 	for range samples {
 		x, y := s.OnCircle()
-		if l := math.Hypot(x, y); math.Abs(l-1) > 1e-12 {
+		if l := math.Hypot(x, y); !(math.Abs(l-1) <= 1e-12) {
 			t.Fatalf("OnCircle length = %v, want 1", l)
 		}
 		oct := int(math.Floor((math.Atan2(y, x) + math.Pi) / (math.Pi / 4)))
@@ -691,7 +691,7 @@ func TestNormalAndUniformPointDistributions(t *testing.T) {
 	var rectQuadrants [4]int
 	for range samples {
 		px, py := s.InRect(-5, 10, 8, 4)
-		if px < -5 || px >= 3 || py < 10 || py >= 14 {
+		if !(px >= -5) || !(px < 3) || !(py >= 10) || !(py < 14) {
 			t.Fatalf("InRect(-5, 10, 8, 4) out of bounds: (%v, %v)", px, py)
 		}
 		rectQuadrants[(b2i(px > -1)<<1)|b2i(py > 12)]++

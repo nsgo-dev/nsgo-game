@@ -1114,7 +1114,7 @@ func TestManagerPushPopWithTransitionEdgeCasesAndInterruptions(t *testing.T) {
 		app.Advance(100 * time.Millisecond)
 
 		p := mgr.TransitionProgress()
-		if math.IsNaN(p) || p < 0 || p > 1 {
+		if math.IsNaN(p) || !(p >= 0) || !(p <= 1) {
 			t.Fatalf("TransitionProgress with NaN curve = %v, want clamped [0,1]", p)
 		}
 		// Clearing via Switch(nil, nil) mid-PushWithTransition disposes both B and A cleanly.
@@ -1349,7 +1349,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		}
 		pauseWrap := canvases[0].Parent
 		// TranslateYPercent = +50% of h=20 resolves to TranslateY = +10 points.
-		if pauseWrap.Style.Hidden || math.Abs(float64(pauseWrap.Style.Transform.TranslateY)-float64(h)*0.5) > 0.5 {
+		if pauseWrap.Style.Hidden || !(math.Abs(float64(pauseWrap.Style.Transform.TranslateY)-float64(h)*0.5) <= 0.5) {
 			t.Fatalf("pause2D wrapper at mid Slide(Up) push: hidden=%v ty=%v, want visible & ~%v",
 				pauseWrap.Style.Hidden, pauseWrap.Style.Transform.TranslateY, float64(h)*0.5)
 		}
@@ -1373,7 +1373,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		if len(canvases) != 1 {
 			t.Fatalf("expected 1 outgoing pause canvas mid-pop, got %d", len(canvases))
 		}
-		if ty := canvases[0].Parent.Style.Transform.TranslateY; math.Abs(float64(ty)-float64(h)*0.5) > 0.5 {
+		if ty := canvases[0].Parent.Style.Transform.TranslateY; !(math.Abs(float64(ty)-float64(h)*0.5) <= 0.5) {
 			t.Fatalf("pause2D wrapper at mid Slide(Down) pop: ty=%v, want ~%v", ty, float64(h)*0.5)
 		}
 
@@ -1392,12 +1392,12 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		app.Advance(100 * time.Millisecond)
 
 		baseWrap = app.Find("id:base-3d").Parent
-		if baseWrap.Style.Hidden || math.Abs(float64(baseWrap.Style.Transform.TranslateX)-(-float64(w)*0.5)) > 0.5 {
+		if baseWrap.Style.Hidden || !(math.Abs(float64(baseWrap.Style.Transform.TranslateX)-(-float64(w)*0.5)) <= 0.5) {
 			t.Fatalf("base3D wrapper at mid opaque Push(Left): hidden=%v tx=%v, want visible & %v",
 				baseWrap.Style.Hidden, baseWrap.Style.Transform.TranslateX, -float64(w)*0.5)
 		}
 		canvases = findCanvasChildren(app.Find("id:stage"), "transition-overlay")
-		if len(canvases) != 1 || math.Abs(float64(canvases[0].Parent.Style.Transform.TranslateX)-float64(w)*0.5) > 0.5 {
+		if len(canvases) != 1 || !(math.Abs(float64(canvases[0].Parent.Style.Transform.TranslateX)-float64(w)*0.5) <= 0.5) {
 			t.Fatalf("opaque2D wrapper at mid Push(Left): count=%d tx=%v, want 1 & +%v",
 				len(canvases), canvases[0].Parent.Style.Transform.TranslateX, float64(w)*0.5)
 		}
@@ -1416,7 +1416,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		app.Settle()
 		app.Advance(100 * time.Millisecond)
 		baseWrap = app.Find("id:base-3d").Parent
-		if op := baseWrap.Style.Opacity; math.Abs(float64(op)-0.5) > 0.05 {
+		if op := baseWrap.Style.Opacity; !(math.Abs(float64(op)-0.5) <= 0.05) {
 			t.Fatalf("base3D opacity during view-backed Iris pop = %v, want ~0.5", op)
 		}
 		if baseWrap.Props.PointerEvents != core.PointerEventsNone {

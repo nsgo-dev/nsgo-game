@@ -177,10 +177,10 @@ func TestProfilerChromeTrace300Frames(t *testing.T) {
 			}
 		case "X":
 			completeCount++
-			if ev.Ts == nil || *ev.Ts < 0 {
+			if ev.Ts == nil || !(*ev.Ts >= 0) {
 				t.Fatalf("complete event %+v missing valid ts", ev)
 			}
-			if ev.Dur == nil || *ev.Dur <= 0 {
+			if ev.Dur == nil || !(*ev.Dur > 0) {
 				t.Fatalf("complete event %+v missing positive dur", ev)
 			}
 			if prev, exists := scopeTIDs[ev.Name]; exists && prev != ev.TID {

@@ -58,7 +58,7 @@ func TestPlatformLetterSpacingWidensEachGap(t *testing.T) {
 		t.Fatalf("spaced draw ops = %d, want one per character: %+v", len(ops), ops)
 	}
 	for i, op := range ops {
-		if want := float32(5 + 8*i); math.Abs(float64(op.X-want)) > 1e-4 || op.Text != string("ABCD"[i]) {
+		if want := float32(5 + 8*i); !(math.Abs(float64(op.X-want)) <= 1e-4) || op.Text != string("ABCD"[i]) {
 			t.Errorf("op %d = %q at %v, want %q at %v", i, op.Text, op.X, string("ABCD"[i]), want)
 		}
 	}
@@ -70,7 +70,7 @@ func TestPlatformLetterSpacingWidensEachGap(t *testing.T) {
 	right.MaxWidth = 100
 	DrawPlatform(d, "ABCD", 0, 10, right)
 	ops = fillTextOps(d)
-	if last := ops[len(ops)-1]; math.Abs(float64(last.X+6-100)) > 1e-4 {
+	if last := ops[len(ops)-1]; !(math.Abs(float64(last.X+6-100)) <= 1e-4) {
 		t.Fatalf("right-aligned last character ends at %v, want 100", last.X+6)
 	}
 
@@ -121,7 +121,7 @@ func TestPlatformLetterSpacingJustifiesToTheBox(t *testing.T) {
 	if line0[1].X-line0[0].X != 7 {
 		t.Fatalf("characters inside a word are %v apart, want 6 + 1", line0[1].X-line0[0].X)
 	}
-	if end := line0[5].X + 6; math.Abs(float64(end-75)) > 1e-4 {
+	if end := line0[5].X + 6; !(math.Abs(float64(end-75)) <= 1e-4) {
 		t.Fatalf("justified line ends at %v, want 75", end)
 	}
 }
@@ -163,7 +163,7 @@ func TestPlatformLetterSpacingScalesWithFitToBox(t *testing.T) {
 	d := newHeadlessPlatformDrawing()
 	// At size 10 "ABCD" with 4 pt spacing is 36 pt wide; fitting it into 18 pt shrinks the glyphs and the spacing by the same factor.
 	style := PlatformStyle{Font: core.Font{Size: 10}, LetterSpacing: 4, MaxWidth: 18, Wrap: WrapNone, FitToBox: true, MinScale: 0.1}
-	if got := MeasurePlatform(d, "ABCD", style).Width; got > 18 || got < 12 {
+	if got := MeasurePlatform(d, "ABCD", style).Width; !(got <= 18) || !(got >= 12) {
 		t.Fatalf("fitted width = %v, want within (12, 18]", got)
 	}
 	DrawPlatform(d, "ABCD", 0, 10, style)
@@ -173,7 +173,7 @@ func TestPlatformLetterSpacingScalesWithFitToBox(t *testing.T) {
 	}
 	// A glyph is 0.6 of the fitted size wide and the spacing 0.4 of it, so characters sit one fitted font size apart.
 	size := float32(ops[0].Font.Size)
-	if size >= 10 || math.Abs(float64(ops[1].X-ops[0].X-size)) > 1e-4 {
+	if !(size < 10) || !(math.Abs(float64(ops[1].X-ops[0].X-size)) <= 1e-4) {
 		t.Fatalf("fitted size %v, characters %v apart; want them one font size apart below 10", size, ops[1].X-ops[0].X)
 	}
 }

@@ -79,11 +79,11 @@ func TestAFlippedFrameDrawsMirroredWithItsPivotShapesAndPoints(t *testing.T) {
 		t.Fatalf("west shapes %v, want one quad", ws)
 	}
 	for _, p := range ws[0] {
-		if p.X < 42-1e-4 || p.X > 52+1e-4 || p.Y < 40-1e-4 || p.Y > 60+1e-4 {
+		if !(p.X >= 42-1e-4) || !(p.X <= 52+1e-4) || !(p.Y >= 40-1e-4) || !(p.Y <= 60+1e-4) {
 			t.Fatalf("west shape vertex %v outside the mirrored box x 42..52, y 40..60", p)
 		}
 	}
-	if polySignedArea(ws[0]) <= 0 || polySignedArea(es[0]) <= 0 {
+	if !(polySignedArea(ws[0]) > 0) || !(polySignedArea(es[0]) > 0) {
 		t.Fatalf("shapes wind %v and %v, want clockwise on screen", polySignedArea(es[0]), polySignedArea(ws[0]))
 	}
 	if b := west.Bounds(); b != (math2d.Rect{X: 38, Y: 36, W: 16, H: 24}) {

@@ -641,7 +641,7 @@ func TestTileObjectsLayerOrderTintParallaxAlignmentAndCulling(t *testing.T) {
 		}}
 		d.Ops = d.Ops[:0]
 		tm.Draw(&d, nil)
-		if len(d.Ops) != 1 || math.Abs(float64(d.Ops[0].X-tc.wantX)) > 1e-4 || math.Abs(float64(d.Ops[0].Y-tc.wantY)) > 1e-4 {
+		if len(d.Ops) != 1 || !(math.Abs(float64(d.Ops[0].X-tc.wantX)) <= 1e-4) || !(math.Abs(float64(d.Ops[0].Y-tc.wantY)) <= 1e-4) {
 			t.Fatalf("orient=%v align=%v -> op=%+v, want (%g,%g)", tc.orient, tc.align, d.Ops, tc.wantX, tc.wantY)
 		}
 	}

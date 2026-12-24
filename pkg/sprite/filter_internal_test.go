@@ -301,7 +301,7 @@ func TestSpritePaddedBoundsRotatedOutlineAndHugeBoundsClamp(t *testing.T) {
 	xf := s.Transform()
 	for _, corner := range []math2d.Vec2{{X: -4, Y: -4}, {X: 14, Y: -4}, {X: -4, Y: 14}, {X: 14, Y: 14}} {
 		pt := xf.TransformPoint(corner)
-		if pt.X < pb.X-1e-3 || pt.X > pb.X+pb.W+1e-3 || pt.Y < pb.Y-1e-3 || pt.Y > pb.Y+pb.H+1e-3 {
+		if !(pt.X >= pb.X-1e-3) || !(pt.X <= pb.X+pb.W+1e-3) || !(pt.Y >= pb.Y-1e-3) || !(pt.Y <= pb.Y+pb.H+1e-3) {
 			t.Fatalf("rotated outline corner %v -> %v clipped outside paddedBounds %+v", corner, pt, pb)
 		}
 	}

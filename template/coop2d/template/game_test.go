@@ -288,7 +288,7 @@ func TestPlayersSpawnApartAndMoveWithinTheArena(t *testing.T) {
 	hold(t, s, "c", MoveRight|MoveDown)
 	tick(t, s, 1)
 	c := player(t, s, "c")
-	if dx, dy := c.Pos.X-10, c.Pos.Y-50; math.Abs(math.Hypot(dx, dy)-2) > 1e-9 || math.Abs(dx-dy) > 1e-9 {
+	if dx, dy := c.Pos.X-10, c.Pos.Y-50; !(math.Abs(math.Hypot(dx, dy)-2) <= 1e-9) || !(math.Abs(dx-dy) <= 1e-9) {
 		t.Fatalf("one diagonal tick moved c by %g, %g; want two units at 45 degrees", dx, dy)
 	}
 	hold(t, s, "c", MoveLeft|MoveRight)

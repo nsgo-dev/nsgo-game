@@ -69,7 +69,7 @@ func TestRemoteStreamingBytesAdvanceProgress(t *testing.T) {
 	if group.BytesTotal() != int64(len(payload)) {
 		t.Fatalf("BytesTotal() = %d, want %d", group.BytesTotal(), len(payload))
 	}
-	if midBytes <= 0 || midBytes >= int64(len(payload)) || midProg <= 0 || midProg >= 1 {
+	if midBytes <= 0 || midBytes >= int64(len(payload)) || !(midProg > 0) || !(midProg < 1) {
 		t.Fatalf("mid-stream progress = %v (%d/%d), want strictly between 0 and 1", midProg, midBytes, len(payload))
 	}
 

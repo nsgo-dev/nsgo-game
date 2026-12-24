@@ -260,7 +260,7 @@ func TestNineSliceHideCenterAlphaTintBlendAndGuards(t *testing.T) {
 		t.Fatalf("styled nine-slice emitted %d draws, want 9", len(draws))
 	}
 	for i, dr := range draws {
-		if dr.Tint != nsStyled.Tint || dr.Composite != core.CompositeMultiply || math.Abs(float64(dr.Alpha-0.5)) > 1e-4 {
+		if dr.Tint != nsStyled.Tint || dr.Composite != core.CompositeMultiply || !(math.Abs(float64(dr.Alpha-0.5)) <= 1e-4) {
 			t.Fatalf("cell %d state = (alpha=%v, tint=%#x, blend=%v), want (0.5, %#x, multiply)", i, dr.Alpha, dr.Tint, dr.Composite, nsStyled.Tint)
 		}
 	}
@@ -353,7 +353,7 @@ func TestNineSliceTiledCenterFillsFullScreenPanel(t *testing.T) {
 	if minX != 4 || minY != 4 || maxX != 1916 || maxY != 1076 {
 		t.Fatalf("center tiles cover [%v,%v]x[%v,%v], want [4,1916]x[4,1076]", minX, maxX, minY, maxY)
 	}
-	if want := 1912.0 * 1072.0; math.Abs(area-want) > 1e-3*want {
+	if want := 1912.0 * 1072.0; !(math.Abs(area-want) <= 1e-3*want) {
 		t.Fatalf("center tiles cover area %v, want %v", area, want)
 	}
 }
@@ -443,7 +443,7 @@ func TestNineSliceRestoresCanvasStateAndHandlesExtremeInsetOverflow(t *testing.T
 		t.Fatalf("extreme inset overflow emitted %d corner draws, want 4", len(overDraws))
 	}
 	for i, dr := range overDraws {
-		if math.IsNaN(float64(dr.SW)) || math.IsInf(float64(dr.SW), 0) || math.Abs(float64(dr.SW-10)) > 1e-3 {
+		if math.IsNaN(float64(dr.SW)) || math.IsInf(float64(dr.SW), 0) || !(math.Abs(float64(dr.SW-10)) <= 1e-3) {
 			t.Fatalf("corner %d SW=%v, want 10", i, dr.SW)
 		}
 	}

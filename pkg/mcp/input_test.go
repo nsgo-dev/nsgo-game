@@ -404,7 +404,7 @@ func TestInputPointerDragAndDynamicViewport(t *testing.T) {
 		"x":      10,
 		"y":      90,
 	})
-	if clipped.InViewport || math.Abs(float64(clipped.ViewX-(-100))) > 0.1 {
+	if clipped.InViewport || !(math.Abs(float64(clipped.ViewX-(-100))) <= 0.1) {
 		t.Fatalf("ModeFill clipped point = %+v, want in_viewport=false view_x~-100", clipped)
 	}
 	if clipped.Button != "none" {

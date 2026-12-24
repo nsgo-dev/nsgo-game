@@ -96,7 +96,7 @@ func TestNewAudioEffectsRunInABusChain(t *testing.T) {
 	}
 	chain.ProcessSamples(samples, 48000, 1)
 	for _, v := range samples {
-		if math.Abs(v) > 1.000001 {
+		if !(math.Abs(v) <= 1.000001) {
 			t.Fatalf("the chain left %v, want a bounded output", v)
 		}
 	}

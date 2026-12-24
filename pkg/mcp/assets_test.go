@@ -240,7 +240,7 @@ func TestAssetsListAndAtlasHotReload(t *testing.T) {
 	if !reloadRes.Reloaded || reloadRes.Error != "" || reloadRes.Key != "hero" || reloadRes.Group != "level1" || reloadRes.Kind != "atlas" {
 		t.Fatalf("reload hero = %+v", reloadRes)
 	}
-	if reloadRes.Bytes <= 0 || reloadRes.DurationMS < 0 || reloadRes.Revision != 1 {
+	if reloadRes.Bytes <= 0 || !(reloadRes.DurationMS >= 0) || reloadRes.Revision != 1 {
 		t.Fatalf("reload hero metrics = %+v", reloadRes)
 	}
 	// The exact live *sprite.Atlas pointer held by the game now has the new 24x32 frames + jump.png!

@@ -46,7 +46,7 @@ func TestFirstLaunchPromptComesBeforeTheMatch(t *testing.T) {
 		t.Fatal("dismissing the first-launch prompt did not write the settings")
 	}
 	app.Advance(2 * step)
-	if s.match.clock <= clock {
+	if !(s.match.clock > clock) {
 		t.Fatal("the match did not start after closing the first-launch prompt")
 	}
 }
@@ -166,7 +166,7 @@ func TestSettingsSaveAndSurviveARelaunch(t *testing.T) {
 	for range 4 {
 		pressSettingsPad(app, gamepad.ButtonDPadLeft)
 	}
-	if got := s.settingsMenu.Settings().Audio.Master; math.Abs(got-0.8) > 1e-3 {
+	if got := s.settingsMenu.Settings().Audio.Master; !(math.Abs(got-0.8) <= 1e-3) {
 		t.Fatalf("master volume = %v after D-pad Left, want 0.8", got)
 	}
 	pressSettingsPad(app, gamepad.ButtonEast)
@@ -182,7 +182,7 @@ func TestSettingsSaveAndSurviveARelaunch(t *testing.T) {
 	if app.Exists("id:first-launch-accessibility") {
 		t.Fatal("the first-launch prompt came back after a relaunch")
 	}
-	if got := s.settingsMenu.Settings().Audio.Master; math.Abs(got-0.8) > 1e-3 {
+	if got := s.settingsMenu.Settings().Audio.Master; !(math.Abs(got-0.8) <= 1e-3) {
 		t.Fatalf("reloaded master volume = %v, want 0.8", got)
 	}
 	if !s.assist.CaptionsEnabled() || !s.assist.SFXCaptionsEnabled() {

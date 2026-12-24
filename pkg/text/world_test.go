@@ -70,7 +70,7 @@ func TestBillboardTextFacesTheCameraAndShrinksWithDistance(t *testing.T) {
 
 	far := layoutWorld(t, f, cameraAt(math3d.Vec3{Z: 20}), label)
 	sameAffine(t, "at 20", far.Glyphs[0].Transform, math2d.Affine{A: 0.625, D: 0.625, Tx: 100 - 0.625*8, Ty: 100 - 0.625*12}, 1e-3)
-	if far.Depth <= l.Depth {
+	if !(far.Depth > l.Depth) {
 		t.Fatalf("depth at 20 = %v, not past depth at 10 = %v", far.Depth, l.Depth)
 	}
 
@@ -152,7 +152,7 @@ func TestFixedTextSeenFromBehindIsMirroredOrCulled(t *testing.T) {
 	cam := cameraAt(math3d.Vec3{Z: 10})
 	back := text.WorldText{Text: "I", Size: 2, Facing: text.FacingFixed, Rot: math3d.QuatFromAxisAngle(math3d.Vec3Up(), math.Pi)}
 	m := layoutWorld(t, f, cam, back).Glyphs[0].Transform
-	if det := m.A*m.D - m.B*m.C; det >= 0 {
+	if det := m.A*m.D - m.B*m.C; !(det < 0) {
 		t.Fatalf("seen from behind: %+v, want a mirrored transform", m)
 	}
 	back.CullBackFace = true
@@ -255,7 +255,7 @@ func TestWorldTextStaysSharpAtEveryDistance(t *testing.T) {
 			img := ops[0].Pixels
 			// The glyph is resolved at the device pixels its atlas pixels cover on average, so a pixel of the image is about a pixel of the screen.
 			want := 2 * math.Sqrt(math.Abs(float64(m.A*m.D-m.B*m.C)))
-			if got := float64(img.Rect.Dx()) / 12; math.Abs(got/want-1) > 0.03+1/(12*want) {
+			if got := float64(img.Rect.Dx()) / 12; !(math.Abs(got/want-1) <= 0.03+1/(12*want)) {
 				t.Fatalf("%v at %v: resolved at %v device pixels an atlas pixel, want %v", facing, z, got, want)
 			}
 			if partial, _, _ := edgeProfile(img, img.Rect.Dy()/2); partial > 4 {
@@ -422,13 +422,13 @@ func TestAppendWorldQuadsMatchesWorldTextOptions(t *testing.T) {
 		if q.FixedSize {
 			t.Errorf("quad[%d].FixedSize = true, want false", i)
 		}
-		if q.Size.X <= 0 || q.Size.Y <= 0 {
+		if !(q.Size.X > 0) || !(q.Size.Y > 0) {
 			t.Errorf("quad[%d].Size = %+v, want positive", i, q.Size)
 		}
-		if q.UVRect[2] <= q.UVRect[0] || q.UVRect[3] <= q.UVRect[1] {
+		if !(q.UVRect[2] > q.UVRect[0]) || !(q.UVRect[3] > q.UVRect[1]) {
 			t.Errorf("quad[%d].UVRect = %+v, want valid non-empty rect", i, q.UVRect)
 		}
-		if q.Outline <= 0 || q.OutlineColor&0xff == 0 {
+		if !(q.Outline > 0) || q.OutlineColor&0xff == 0 {
 			t.Errorf("quad[%d] outline = %v color = %#x, want active outline", i, q.Outline, q.OutlineColor)
 		}
 		if a := uint8(q.Color & 0xff); a < 126 || a > 129 {

@@ -64,7 +64,7 @@ func TestRichLayoutRTLKeepsEachTokensIndexStyleAndMirrorsBrackets(t *testing.T) 
 	if want := []int{2, 1, 0}; !reflect.DeepEqual(gotIdx, want) {
 		t.Fatalf("visual reveal indices = %v, want %v", gotIdx, want)
 	}
-	if first, last := layout.Placements[0], layout.Placements[2]; last.Style.Color == first.Style.Color || last.X < first.X {
+	if first, last := layout.Placements[0], layout.Placements[2]; last.Style.Color == first.Style.Color || !(last.X >= first.X) {
 		t.Fatalf("the red logical-first alef is not the rightmost glyph: %+v", layout.Placements)
 	}
 

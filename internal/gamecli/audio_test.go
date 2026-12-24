@@ -73,7 +73,7 @@ func TestAudioConvertsWAVWithDSPFlags(t *testing.T) {
 	if got.SampleRate != 22050 || got.Channels != 1 {
 		t.Fatalf("got rate=%d ch=%d, want 22050/1", got.SampleRate, got.Channels)
 	}
-	if diff := math.Abs(got.PeakDBFS() - (-2.0)); diff > 0.01 {
+	if diff := math.Abs(got.PeakDBFS() - (-2.0)); !(diff <= 0.01) {
 		t.Fatalf("PeakDBFS = %v, want -2.0", got.PeakDBFS())
 	}
 }
@@ -97,7 +97,7 @@ func TestAudioRMSFlagAndExternalFormats(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if diff := math.Abs(got.RMSDBFS() - (-14.0)); diff > 0.02 {
+		if diff := math.Abs(got.RMSDBFS() - (-14.0)); !(diff <= 0.02) {
 			t.Fatalf("RMSDBFS = %v, want -14.0", got.RMSDBFS())
 		}
 	})
