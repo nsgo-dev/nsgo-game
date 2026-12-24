@@ -85,6 +85,37 @@ fn scene_light_pbr(world_pos: vec3<f32>, n: vec3<f32>, base_rgb: vec3<f32>, meta
 	return scene_fog(scene_lighting(world_pos, n, base_rgb, metallic, roughness, frag_coord, visibility), world_pos);
 }
 
+// The main light is the key light of the built-in cel shading: the first directional light, or the first that casts shadows when any does, unless its mask leaves out the part's render layer. Without lighting it is absent and scene_ambient is white, so base * (ambient + light) stays the base color, as scene_lighting returns it.
+fn scene_has_main_light(visibility: vec4<u32>) -> bool {
+	return !%[1]s && lights.counts.x > 0u && light_mask_matches(light_mask_u32(lights.dir_masks, 0u), visibility.x);
+}
+
+fn scene_main_light_dir(visibility: vec4<u32>) -> vec3<f32> {
+	return select(vec3<f32>(0.0, 0.0, 0.0), lights.directional[0].to_light.xyz, scene_has_main_light(visibility));
+}
+
+fn scene_main_light_color(visibility: vec4<u32>) -> vec3<f32> {
+	return select(vec3<f32>(0.0, 0.0, 0.0), lights.directional[0].color.xyz, scene_has_main_light(visibility));
+}
+
+fn scene_main_light_visibility(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
+	if (%[1]s || scene_env.params.z <= 0.5) {
+		return 1.0;
+	}
+	return scene_dir_shadow(world_pos, n);
+}
+
+fn scene_ambient(n: vec3<f32>, frag_coord: vec4<f32>) -> vec3<f32> {
+	if %[1]s {
+		return vec3<f32>(1.0, 1.0, 1.0);
+	}
+	var ambient = lights.ambient.xyz + hemisphere_fill(n);
+	if (probe_ibl.params.x > 0.0) {
+		ambient = ambient + evaluate_probe_irradiance_sh(n) * (0.31830989 * probe_ibl.params.x);
+	}
+	return ambient * textureSampleLevel(ssao_tex, ssao_samp, frag_coord.xy * scene_env.viewport.xy, 0.0).r;
+}
+
 fn scene_output_linear() -> bool {
 	return (u32(scene_env.viewport.z) & %[2]du) == 0u;
 }
@@ -103,7 +134,7 @@ fn scene_output(rgb: vec3<f32>) -> vec4<f32> {
 `, sceneUnlitWGSL, sceneOutputSRGB, sceneOutputToneMap)
 
 // wgslCallsSceneInclude matches a call of one of the scene include's functions in comment-stripped WGSL source.
-var wgslCallsSceneInclude = regexp.MustCompile(`\bscene_(light_pbr|lighting|fog|output|output_linear|srgb_to_linear)\s*\(`)
+var wgslCallsSceneInclude = regexp.MustCompile(`\bscene_(light_pbr|lighting|main_light_dir|main_light_color|main_light_visibility|ambient|fog|output|output_linear|srgb_to_linear)\s*\(`)
 
 // customShaderUsesScene reports whether cs is a WGSL shader whose source calls a scene include function outside comments.
 func customShaderUsesScene(cs *CustomShader) bool {
