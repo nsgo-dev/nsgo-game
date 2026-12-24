@@ -1025,8 +1025,6 @@ func TestTerrainMaterialStochasticAntiTilingBreaksGridPeriodicityAndMatchesCPU(t
 	// Strong seamless periodic asymmetric albedo pattern + sloped normal map so
 	// tile repetition is obvious without stochastic blending and rotation/offset
 	// differences are unmistakable with stochastic blending enabled.
-	// Seamless periodicity at 32x32 also bounds the NSGo software renderer's
-	// repeat-border bilinear clamp bug (https://github.com/nsgo-dev/nsgo/issues/5247).
 	const texSize = 32
 	albTex := image.NewNRGBA(image.Rect(0, 0, texSize, texSize))
 	normTex := image.NewNRGBA(image.Rect(0, 0, texSize, texSize))
@@ -1436,8 +1434,7 @@ func TestTerrainMaterialStochasticTriplanarPerspectiveAndMacroEdgeCases(t *testi
 			waveTex.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: 255})
 		}
 	}
-	// Choose scales (5.0 and 1.5) so UV (0.5, 0.5) lands in the texture interior
-	// (0.5 and 0.75) away from the wrap seam affected by https://github.com/nsgo-dev/nsgo/issues/5247.
+	// Scales 5.0 and 1.5 put UV (0.5, 0.5) at micro and macro texture coordinates 2.5 and 0.75, whose colors differ strongly.
 	perspLayer := render3d.DefaultTerrainLayer("ground")
 	perspLayer.AlbedoImage = waveTex
 	perspLayer.UVScale = math3d.Vec2{X: 5, Y: 5}
