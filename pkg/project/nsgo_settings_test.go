@@ -65,7 +65,7 @@ func TestParseNSGoSettings(t *testing.T) {
 }
 
 func TestParseNSGoSettingsEveryDevTarget(t *testing.T) {
-	// Every value NSGo v0.7.0's nsgo dev -target accepts.
+	// Every value nsgo dev -target accepts (targets.DevNames).
 	devTargets := []string{
 		"native", "tui", "web", "ios", "ios_simulator", "tvos", "tvos_simulator", "watchos", "watchos_simulator", "android",
 		"miniprogram_wechat", "miniprogram_qq", "miniprogram_alipay", "miniprogram_douyin", "minigame_wechat", "minigame_douyin",
