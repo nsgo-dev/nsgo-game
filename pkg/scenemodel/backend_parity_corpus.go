@@ -553,19 +553,14 @@ func buildParityCutoutTransmissionScene(aspect float32) (BackendParityScene, err
 	stripeImg := image.NewNRGBA(image.Rect(0, 0, texSize, texSize))
 	for y := range texSize {
 		for x := range texSize {
-			// Vertical colorful stripes for the backdrop wall so refraction & cutout holes read clearly.
-			// Both outer border columns (x=0 and x=texSize-1) share the same light neutral color to work
-			// around https://github.com/nsgo-dev/nsgo/issues/5247 (NSGo v0.7.0 software 2D bilinear
-			// sampler clamps instead of wrapping under AddressRepeat at the u=0/1 seam).
+			// Vertical colorful stripes for the backdrop wall so refraction & cutout holes read clearly. The first and last columns differ, so AddressRepeat's wrap at the u=0/1 seam shows in the comparison.
 			var sc color.NRGBA
-			switch {
-			case x < 2 || x >= texSize-2:
-				sc = color.NRGBA{R: 235, G: 235, B: 242, A: 255}
-			case ((x-2)/4)%4 == 0:
+			switch (x / 4) % 4 {
+			case 0:
 				sc = color.NRGBA{R: 224, G: 68, B: 62, A: 255}
-			case ((x-2)/4)%4 == 1:
+			case 1:
 				sc = color.NRGBA{R: 245, G: 205, B: 70, A: 255}
-			case ((x-2)/4)%4 == 2:
+			case 2:
 				sc = color.NRGBA{R: 48, G: 168, B: 196, A: 255}
 			default:
 				sc = color.NRGBA{R: 235, G: 235, B: 242, A: 255}
