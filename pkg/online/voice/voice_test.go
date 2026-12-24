@@ -713,25 +713,38 @@ func TestClientControlsPTTMuteDeafenPeerMuteAndGain(t *testing.T) {
 		t.Fatalf("SetPeerGain(0.25) RMS = %v vs full %v", lQuiet, lFull)
 	}
 
+	// Mute and deafen reach the peer's sound.SoftwareVoice as SetGain(0), which fades out over the sound package's click-free ~2 ms gain ramp (32 frames at 16 kHz) instead of cutting mid-waveform. The first silenced block therefore starts with that fade, everything after it is exact silence, and the next block is silent throughout.
+	const fadeFrames = 64 // 4 ms at 16 kHz: twice the 2 ms ramp
+	assertSilenced := func(what string) {
+		t.Helper()
+		buf := make([]float32, 320*2)
+		clientB.MixInto(sw, buf, "voice")
+		if l, r := rmsStereo(buf[fadeFrames*2:]); l != 0 || r != 0 {
+			t.Fatalf("%s: RMS after the %d-frame fade = (%v, %v), want (0, 0)", what, fadeFrames, l, r)
+		}
+		clear(buf)
+		clientB.MixInto(sw, buf, "voice")
+		if l, r := rmsStereo(buf); l != 0 || r != 0 {
+			t.Fatalf("%s: next block RMS = (%v, %v), want (0, 0)", what, l, r)
+		}
+	}
+
 	// Per-peer mute silences peer 10.
 	clientB.SetPeerMuted(10, true)
-	bufMuted := make([]float32, 320*2)
-	clientB.MixInto(sw, bufMuted, "voice")
-	lMuted, rMuted := rmsStereo(bufMuted)
-	if lMuted != 0 || rMuted != 0 {
-		t.Fatalf("SetPeerMuted(true) RMS = (%v, %v), want (0, 0)", lMuted, rMuted)
-	}
+	assertSilenced("SetPeerMuted(true)")
 	clientB.SetPeerMuted(10, false)
 	clientB.SetPeerGain(10, 1)
 
+	// Unmuting restores playback, so deafen below starts from an audible voice.
+	bufRestored := make([]float32, 320*2)
+	clientB.MixInto(sw, bufRestored, "voice")
+	if lRestored, _ := rmsStereo(bufRestored); !(lRestored > 0.1) {
+		t.Fatalf("SetPeerMuted(false) RMS = %v, want > 0.1", lRestored)
+	}
+
 	// Local deafen silences playback on B.
 	clientB.SetDeafened(true)
-	bufDeaf := make([]float32, 320*2)
-	clientB.MixInto(sw, bufDeaf, "voice")
-	lDeaf, rDeaf := rmsStereo(bufDeaf)
-	if lDeaf != 0 || rDeaf != 0 {
-		t.Fatalf("SetDeafened(true) RMS = (%v, %v), want (0, 0)", lDeaf, rDeaf)
-	}
+	assertSilenced("SetDeafened(true)")
 }
 
 func TestEndToEndLoopbackJitterLossAndSpatial2D3D(t *testing.T) {
