@@ -12674,6 +12674,7 @@
 		"OpenVDBDensifyOptions.Retained": "Retained keeps a CPU shadow copy inside NSGo for device-loss recovery.",
 		"OpenVDBFile": "OpenVDBFile holds the parsed header, file-level metadata, and sparse grids of an OpenVDB (.vdb) file.",
 		"OpenVDBGrid": "OpenVDBGrid represents one sparse volumetric grid decoded from an OpenVDB file.",
+		"OpenVDBGrid.ValueType": "ValueType is empty for a grid whose GridType the reader does not decode, such as a point-data or vec3i tree: the grid keeps its name, metadata and transform, but holds no voxels and densifying it is an error.",
 		"OpenVDBGridStats": "OpenVDBGridStats reports active voxel statistics matching OpenVDB's vdb_print output.",
 		"OpenVDBMetadataValue": "OpenVDBMetadataValue stores one typed entry from a file or grid metadata dictionary. Unknown metadata types are preserved via Type and Raw with a nil Value.",
 		"OpenVDBTransform": "OpenVDBTransform describes a grid's index-to-world coordinate transform.",

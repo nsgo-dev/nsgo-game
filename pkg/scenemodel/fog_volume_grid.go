@@ -197,18 +197,24 @@ func selectOpenVDBScalarGrid(vdb *render3d.OpenVDBFile, explicitName, defaultNam
 		if g == nil {
 			return nil, fmt.Errorf("OpenVDB grid %q not found (available: %s)", explicitName, strings.Join(vdb.GridNames(), ", "))
 		}
+		if g.ValueType == "" {
+			return nil, fmt.Errorf("OpenVDB grid %q has unsupported type %s, want scalar", explicitName, g.GridType)
+		}
 		if g.ValueType.IsVector() {
 			return nil, fmt.Errorf("OpenVDB grid %q has vector type %s, want scalar", explicitName, g.ValueType)
 		}
 		return g, nil
 	}
+	scalar := func(g *render3d.OpenVDBGrid) bool {
+		return g != nil && g.ValueType != "" && !g.ValueType.IsVector()
+	}
 	if defaultName != "" {
-		if g := vdb.Grid(defaultName); g != nil && !g.ValueType.IsVector() {
+		if g := vdb.Grid(defaultName); scalar(g) {
 			return g, nil
 		}
 	}
 	for _, g := range vdb.Grids {
-		if g != nil && !g.ValueType.IsVector() {
+		if scalar(g) {
 			return g, nil
 		}
 	}

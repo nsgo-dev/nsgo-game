@@ -1,14 +1,18 @@
 package render3d
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
+	"maps"
 	"math"
 	"math/bits"
 	pathpkg "path"
+	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -264,7 +268,7 @@ func (f *OpenVDBFile) Grid(name string) *OpenVDBGrid {
 	return nil
 }
 
-// GridNames returns the display names of all decoded grids in file order.
+// GridNames returns the display names of all grids in file order, those whose tree was not decoded included.
 func (f *OpenVDBFile) GridNames() []string {
 	if f == nil || len(f.Grids) == 0 {
 		return nil
@@ -325,9 +329,10 @@ type openvdbTree struct {
 
 // OpenVDBGrid represents one sparse volumetric grid decoded from an OpenVDB file.
 type OpenVDBGrid struct {
-	Name           string
-	UniqueName     string
-	GridType       string
+	Name       string
+	UniqueName string
+	GridType   string
+	// ValueType is empty for a grid whose GridType the reader does not decode, such as a point-data or vec3i tree: the grid keeps its name, metadata and transform, but holds no voxels and densifying it is an error.
 	ValueType      OpenVDBValueType
 	InstanceParent string
 	Compression    OpenVDBCompression
@@ -405,6 +410,63 @@ func (g *OpenVDBGrid) ValueVec3(i, j, k int32) [3]float32 {
 func (g *OpenVDBGrid) IsActive(i, j, k int32) bool {
 	_, active := g.probe(i, j, k)
 	return active
+}
+
+// ActiveVoxels iterates the active voxels stored in g's leaves with their values, a scalar in component 0, at a cost that follows their number rather than the bounding box. Voxels an active tile covers are in [OpenVDBGrid.ActiveTiles] instead. Leaves come in order of their origin's X, then Y, then Z, and a leaf's voxels in the same order.
+func (g *OpenVDBGrid) ActiveVoxels() iter.Seq2[OpenVDBCoord, [3]float32] {
+	return func(yield func(OpenVDBCoord, [3]float32) bool) {
+		if g == nil || g.tree == nil {
+			return
+		}
+		isMask := g.tree.valueType == OpenVDBMask
+		for _, origin := range slices.SortedFunc(maps.Keys(g.tree.leaves), OpenVDBCoord.compare) {
+			leaf := g.tree.leaves[origin]
+			for w := range openVDBLeafMaskWords {
+				for word := leaf.valueMask[w]; word != 0; word &= word - 1 {
+					off := w*64 + bits.TrailingZeros64(word)
+					c := OpenVDBCoord{X: origin.X + int32(off>>6), Y: origin.Y + int32(off>>3&7), Z: origin.Z + int32(off&7)}
+					if !yield(c, leaf.value(off, isMask)) {
+						return
+					}
+				}
+			}
+		}
+	}
+}
+
+// ActiveTiles iterates the active tiles of g, each a box of 8, 128 or 4096 voxels a side that holds one value, with their inclusive index bounds, in order of Min's X, then Y, then Z.
+func (g *OpenVDBGrid) ActiveTiles() iter.Seq2[OpenVDBBounds, [3]float32] {
+	return func(yield func(OpenVDBBounds, [3]float32) bool) {
+		if g == nil || g.tree == nil {
+			return
+		}
+		type box struct {
+			bounds OpenVDBBounds
+			val    [3]float32
+		}
+		tiles := make([]box, 0, g.tree.activeTileCount)
+		add := func(level map[OpenVDBCoord]openvdbTile, dim int32) {
+			for o, tile := range level {
+				if tile.active {
+					tiles = append(tiles, box{OpenVDBBounds{Min: o, Max: OpenVDBCoord{X: o.X + dim - 1, Y: o.Y + dim - 1, Z: o.Z + dim - 1}}, tile.val})
+				}
+			}
+		}
+		add(g.tree.tiles8, openVDBLeafDim)
+		add(g.tree.tiles128, openVDBInternal2VoxelDim)
+		add(g.tree.tiles4096, openVDBRootTileVoxelDim)
+		slices.SortFunc(tiles, func(a, b box) int { return a.bounds.Min.compare(b.bounds.Min) })
+		for _, t := range tiles {
+			if !yield(t.bounds, t.val) {
+				return
+			}
+		}
+	}
+}
+
+// compare orders coordinates by X, then Y, then Z.
+func (c OpenVDBCoord) compare(o OpenVDBCoord) int {
+	return cmp.Or(cmp.Compare(c.X, o.X), cmp.Compare(c.Y, o.Y), cmp.Compare(c.Z, o.Z))
 }
 
 func (g *OpenVDBGrid) probe(i, j, k int32) ([3]float32, bool) {
@@ -509,6 +571,9 @@ func (g *OpenVDBGrid) Stats() OpenVDBGridStats {
 // --- Densification & GPU Upload Helpers ---
 
 func (g *OpenVDBGrid) resolveBounds(bounds *OpenVDBBounds) (OpenVDBBounds, int, int, int, error) {
+	if g != nil && g.tree == nil && g.GridType != "" {
+		return OpenVDBBounds{Empty: true}, 0, 0, 0, fmt.Errorf("%w: grid %q has unsupported type %q", ErrInvalidOpenVDB, g.Name, g.GridType)
+	}
 	if g == nil || g.tree == nil {
 		return OpenVDBBounds{Empty: true}, 0, 0, 0, fmt.Errorf("%w: nil grid", ErrInvalidOpenVDB)
 	}
@@ -1165,6 +1230,10 @@ func (r *vdbReader) readFile() (*OpenVDBFile, error) {
 		if !ok || parent == nil {
 			return nil, fmt.Errorf("%w: grid %q references missing instance parent %q", ErrInvalidOpenVDB, grid.UniqueName, grid.InstanceParent)
 		}
+		if parent.InstanceParent == "" && parent.ValueType == "" {
+			grid.ValueType = ""
+			continue
+		}
 		if parent.tree == nil {
 			return nil, fmt.Errorf("%w: grid %q references unresolved instance parent %q", ErrInvalidOpenVDB, grid.UniqueName, grid.InstanceParent)
 		}
@@ -1419,9 +1488,10 @@ func (r *vdbReader) readGrid() (*OpenVDBGrid, error) {
 		return nil, fmt.Errorf("grid %q transform: %w", uniqueName, err)
 	}
 
-	valType, fromHalf, err := parseGridType(gridType)
-	if err != nil {
-		return nil, err
+	// A type parseGridType refuses leaves valType empty: the grid is kept without its tree, which only its end offset lets the reader step over.
+	valType, fromHalf, typeErr := parseGridType(gridType)
+	if typeErr != nil && instanceParent == "" && int(endPos) <= r.pos {
+		return nil, fmt.Errorf("grid %q has no end offset to skip it by: %w", uniqueName, typeErr)
 	}
 	if !fromHalf {
 		if mv, ok := meta["is_saved_as_half_float"]; ok {
@@ -1450,6 +1520,11 @@ func (r *vdbReader) readGrid() (*OpenVDBGrid, error) {
 		if endPos > 0 && int(endPos) > r.pos {
 			r.pos = int(endPos)
 		}
+		return grid, nil
+	}
+
+	if typeErr != nil {
+		r.pos = int(endPos)
 		return grid, nil
 	}
 
