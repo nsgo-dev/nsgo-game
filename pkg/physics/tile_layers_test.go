@@ -64,7 +64,7 @@ func TestMoveAndSlideLayerMaskFiltering(t *testing.T) {
 	for range 5 {
 		physics.MoveAndSlide(player, fenceGrid, dt)
 	}
-	if player.Shape.Box.X <= 64 {
+	if !(player.Shape.Box.X > 64) {
 		t.Fatalf("player should pass through enemy-only fence, X=%v", player.Shape.Box.X)
 	}
 
@@ -75,7 +75,7 @@ func TestMoveAndSlideLayerMaskFiltering(t *testing.T) {
 		enemy.VX = 600
 		physics.MoveAndSlide(enemy, fenceGrid, dt)
 	}
-	if enemy.Shape.Box.Right() > 48.01 || !enemy.OnRightWall {
+	if !(enemy.Shape.Box.Right() <= 48.01) || !enemy.OnRightWall {
 		t.Fatalf("enemy should stop at fence X=48, right=%v onRightWall=%v", enemy.Shape.Box.Right(), enemy.OnRightWall)
 	}
 
@@ -94,7 +94,7 @@ func TestMoveAndSlideLayerMaskFiltering(t *testing.T) {
 	for range 5 {
 		physics.MoveAndSlide(walker, waterGrid, dt)
 	}
-	if walker.Shape.Box.Right() > 48.01 {
+	if !(walker.Shape.Box.Right() <= 48.01) {
 		t.Fatalf("walker should be blocked by water cell, right=%v", walker.Shape.Box.Right())
 	}
 
@@ -104,7 +104,7 @@ func TestMoveAndSlideLayerMaskFiltering(t *testing.T) {
 	for range 5 {
 		physics.MoveAndSlide(swimmer, waterGrid, dt)
 	}
-	if swimmer.Shape.Box.X <= 64 {
+	if !(swimmer.Shape.Box.X > 64) {
 		t.Fatalf("swimmer should pass through walker-only water cell, X=%v", swimmer.Shape.Box.X)
 	}
 }
@@ -178,7 +178,7 @@ func TestWorldMoveAndSlideTileLayersAndConveyor(t *testing.T) {
 	if c0.SurfaceVelocity.X != 60 || c0.SurfaceVelocity.Y != 0 {
 		t.Fatalf("SlideCollision.SurfaceVelocity = %+v, want (60, 0)", c0.SurfaceVelocity)
 	}
-	if math.Abs(float64(player.Shape.Box.Right()-160)) > 0.1 {
+	if !(math.Abs(float64(player.Shape.Box.Right()-160)) <= 0.1) {
 		t.Fatalf("player carried by conveyor should stop at wall X=160, got right=%v", player.Shape.Box.Right())
 	}
 
@@ -196,7 +196,7 @@ func TestWorldMoveAndSlideTileLayersAndConveyor(t *testing.T) {
 			t.Fatalf("idle grounded on conveyor: OnFloor=%v PlatformVelocity=%+v", res.OnFloor, res.PlatformVelocity)
 		}
 	}
-	if math.Abs(float64(idle.Shape.Box.X-startX)-30) > 0.5 {
+	if !(math.Abs(float64(idle.Shape.Box.X-startX)-30) <= 0.5) {
 		t.Fatalf("idle standing character moved %v px on 60px/s conveyor in 0.5s, want ~30", idle.Shape.Box.X-startX)
 	}
 
@@ -210,7 +210,7 @@ func TestWorldMoveAndSlideTileLayersAndConveyor(t *testing.T) {
 		enemy.VY = 120
 		w.MoveAndSlideWith(enemy, dt, physics.MoveOptions{})
 	}
-	if math.Abs(float64(enemy.Shape.Box.Right()-64)) > 0.1 {
+	if !(math.Abs(float64(enemy.Shape.Box.Right()-64)) <= 0.1) {
 		t.Fatalf("enemy should stop at fence X=64, got right=%v", enemy.Shape.Box.Right())
 	}
 }
@@ -234,7 +234,7 @@ func TestMoveAndSlideConveyorStandingCharacter(t *testing.T) {
 			t.Fatalf("expected conveyor contact, got %+v", res)
 		}
 	}
-	if math.Abs(float64(b.Shape.Box.X-16)-30) > 0.5 {
+	if !(math.Abs(float64(b.Shape.Box.X-16)-30) <= 0.5) {
 		t.Fatalf("MoveAndSlide conveyor carried %v px in 0.5s, want ~30", b.Shape.Box.X-16)
 	}
 }
@@ -278,10 +278,10 @@ func TestRigidWorldTileLayersConveyorAndMaterials(t *testing.T) {
 	for range 90 {
 		rw.Step(dt)
 	}
-	if playerBox.Y < 110 {
+	if !(playerBox.Y >= 110) {
 		t.Fatalf("player box should fall through enemy-only fence to floor Y=121, got Y=%v", playerBox.Y)
 	}
-	if enemyBox.Y > 80 {
+	if !(enemyBox.Y <= 80) {
 		t.Fatalf("enemy box should land on enemy-only fence at Y=73, got Y=%v", enemyBox.Y)
 	}
 
@@ -305,10 +305,10 @@ func TestRigidWorldTileLayersConveyorAndMaterials(t *testing.T) {
 	for range 90 { // 1.5s
 		convWorld.Step(dt)
 	}
-	if crate.VX < 70 || crate.VX > 90 {
+	if !(crate.VX >= 70) || !(crate.VX <= 90) {
 		t.Fatalf("rigid crate on 80px/s conveyor should reach ~80px/s, got VX=%v (X=%v)", crate.VX, crate.X)
 	}
-	if crate.X < 120 {
+	if !(crate.X >= 120) {
 		t.Fatalf("rigid crate should travel far right on conveyor, got X=%v", crate.X)
 	}
 
@@ -337,7 +337,7 @@ func TestRigidWorldTileLayersConveyorAndMaterials(t *testing.T) {
 	}
 	iceDist := iceBox.X - 32
 	stoneDist := stoneBox.X - 512
-	if iceDist <= stoneDist*2 {
+	if !(iceDist > stoneDist*2) {
 		t.Fatalf("ice box should slide much farther than stone box: iceDist=%v stoneDist=%v (iceVX=%v stoneVX=%v)", iceDist, stoneDist, iceBox.VX, stoneBox.VX)
 	}
 
@@ -366,10 +366,10 @@ func TestRigidWorldTileLayersConveyorAndMaterials(t *testing.T) {
 			minYAfterBounce = bouncyBall.Y
 		}
 	}
-	if !hitBottom || minYAfterBounce > 95 {
+	if !hitBottom || !(minYAfterBounce <= 95) {
 		t.Fatalf("ball on 0.9-restitution tile should bounce high, minYAfterBounce=%v (deadBall.Y=%v)", minYAfterBounce, deadBall.Y)
 	}
-	if deadBall.Y < 118 {
+	if !(deadBall.Y >= 118) {
 		t.Fatalf("ball on 0-restitution tile should stay near floor, got Y=%v", deadBall.Y)
 	}
 }
@@ -406,10 +406,10 @@ func TestRigidWorldTileLayersBulletCCD(t *testing.T) {
 
 	rw.AddBody(enemyBullet, playerBullet)
 	rw.Step(dt)
-	if enemyBullet.X > 96 {
+	if !(enemyBullet.X <= 96) {
 		t.Fatalf("enemy bullet tunneled through TileLayers wall at X=96, got X=%v", enemyBullet.X)
 	}
-	if playerBullet.X <= 112 {
+	if !(playerBullet.X > 112) {
 		t.Fatalf("player bullet should pass through enemy-only TileLayers wall, got X=%v", playerBullet.X)
 	}
 }
@@ -467,7 +467,7 @@ func TestTileSurfaceNaNInfAndClampingGuards(t *testing.T) {
 			math.IsNaN(float64(rb.VX)) || math.IsNaN(float64(rb.VY)) {
 			t.Fatalf("RigidWorld produced non-finite body state: pos=(%v,%v) vel=(%v,%v)", rb.X, rb.Y, rb.VX, rb.VY)
 		}
-		if rb.Y < 20 {
+		if !(rb.Y >= 20) {
 			t.Fatalf("clamped restitution should not gain energy above drop height Y=40, got Y=%v", rb.Y)
 		}
 	}

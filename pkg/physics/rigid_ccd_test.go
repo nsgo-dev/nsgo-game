@@ -37,7 +37,7 @@ func TestRigidFastCircleStopsAtThinWall(t *testing.T) {
 				side := func() float64 { return (float64(ball.X)-400)*cos + (float64(ball.Y)-100)*sin }
 				for i := range 60 {
 					w.Step(step)
-					if d := side(); d > -6 {
+					if d := side(); !(d <= -6) {
 						t.Fatalf("speed %v: ball %v px past the wall's near face at step %d", speed, d+6, i)
 					}
 				}
@@ -56,7 +56,7 @@ func TestRigidFastCircleBouncesOffThinWall(t *testing.T) {
 	for range 4 {
 		w.Step(step)
 	}
-	if ball.X > 400-2-6 || ball.X < 300 {
+	if !(ball.X <= 400-2-6) || !(ball.X >= 300) {
 		t.Fatalf("ball at x=%v, want rebounding from the wall face at 392", ball.X)
 	}
 	if !near(ball.VX, -5000, 1) {
@@ -91,16 +91,16 @@ func TestRigidFastBodiesOfEveryShapeStopAtThinFloor(t *testing.T) {
 			for i := range 300 {
 				x, y, angle := b.X, b.Y, b.Angle
 				w.Step(step)
-				if b.Y > 300 {
+				if !(b.Y <= 300) {
 					t.Fatalf("body fell through the floor at step %d: y=%v", i, b.Y)
 				}
 				if b.X != x || b.Y != y || b.Angle != angle {
 					stillSince = i + 1
-				} else if moving := math.Abs(float64(b.VX)) + math.Abs(float64(b.VY)) + math.Abs(float64(b.AngularVel)); i-stillSince >= 30 && moving > 1 {
+				} else if moving := math.Abs(float64(b.VX)) + math.Abs(float64(b.VY)) + math.Abs(float64(b.AngularVel)); i-stillSince >= 30 && !(moving <= 1) {
 					t.Fatalf("body held at (%v, %v, %v) since step %d while moving at (%v, %v) spin %v", b.X, b.Y, b.Angle, stillSince, b.VX, b.VY, b.AngularVel)
 				}
 			}
-			if b.Y < 280 {
+			if !(b.Y >= 280) {
 				t.Fatalf("body rests at y=%v, want on the floor at y=299", b.Y)
 			}
 		})
@@ -121,10 +121,10 @@ func TestRigidBulletIsSweptAtAnySpeed(t *testing.T) {
 			w.Step(step)
 			deepest = max(deepest, box.X+10-199)
 		}
-		if bullet && deepest > 0 {
+		if bullet && !(deepest <= 0) {
 			t.Fatalf("bullet box went %v px into the wall", deepest)
 		}
-		if !bullet && deepest <= 0 {
+		if !bullet && !(deepest > 0) {
 			t.Fatalf("plain box never entered the wall (deepest %v); the test no longer tells a bullet apart", deepest)
 		}
 	}
@@ -146,10 +146,10 @@ func TestRigidFastBodySlidesAlongFloor(t *testing.T) {
 	for range 60 {
 		w.Step(step)
 	}
-	if got := crate.X - start; math.Abs(float64(got)-3000) > 60 {
+	if got := crate.X - start; !(math.Abs(float64(got)-3000) <= 60) {
 		t.Fatalf("crate slid %v px in 1 s at 3000 px/s", got)
 	}
-	if math.Abs(float64(crate.Y)-90) > 1 {
+	if !(math.Abs(float64(crate.Y)-90) <= 1) {
 		t.Fatalf("crate left the floor: y=%v", crate.Y)
 	}
 }
@@ -167,7 +167,7 @@ func TestRigidFastBodyIgnoresFilteredStatic(t *testing.T) {
 	for range 6 {
 		w.Step(step)
 	}
-	if ball.X < 400 {
+	if !(ball.X >= 400) {
 		t.Fatalf("ball stopped at x=%v by a wall it does not collide with", ball.X)
 	}
 }
@@ -184,11 +184,11 @@ func TestRigidPointBlankShotStopsAtThinWall(t *testing.T) {
 			w.AddBody(wall, ball)
 			for i := range 10 {
 				w.Step(step)
-				if ball.X > 398-6+0.5 {
+				if !(ball.X <= 398-6+0.5) {
 					t.Fatalf("gap %v bullet %v: ball at x=%v after step %d, past the wall face at 392", gap, bullet, ball.X, i)
 				}
 			}
-			if ball.VX > 1 {
+			if !(ball.VX <= 1) {
 				t.Fatalf("gap %v bullet %v: ball keeps VX=%v into the wall", gap, bullet, ball.VX)
 			}
 		}
@@ -248,23 +248,23 @@ func TestRigidThinBodyLandingOnCornerComesToRest(t *testing.T) {
 				w.Step(step)
 				speed := math.Hypot(float64(body.VX), float64(body.VY))
 				spin := math.Abs(float64(body.AngularVel))
-				if math.IsNaN(speed) || math.IsNaN(spin) || speed > 300 || spin > 60 {
+				if math.IsNaN(speed) || math.IsNaN(spin) || !(speed <= 300) || !(spin <= 60) {
 					t.Fatalf("step %d: velocity (%v, %v) spin %v, want finite and no faster than the fall", i, body.VX, body.VY, body.AngularVel)
 				}
 				// A body spinning down within speculativeDistance of a floor it is not driven into has that floor as a support, which the sweep skips, so the regular contacts let a corner it swings in sink for one step: about 1.4 px for the compound wedge as it lands again after its first bounce. Sinking past 2 px, beyond its 1.87 px half thickness, would mean the sweep let it in.
-				if bottom := body.Shape.Bounds().Bottom(); bottom > floorTop+2 {
+				if bottom := body.Shape.Bounds().Bottom(); !(bottom <= floorTop+2) {
 					t.Fatalf("step %d: wedge reaches y=%v, %v px into the floor", i, bottom, bottom-floorTop)
 				}
 				if body.X != x || body.Y != y || body.Angle != angle {
 					stillSince = i + 1
-				} else if i-stillSince >= 10 && speed+spin > 1 {
+				} else if i-stillSince >= 10 && !(speed+spin <= 1) {
 					t.Fatalf("wedge held at (%v, %v, %v) since step %d while moving at (%v, %v) spin %v", body.X, body.Y, body.Angle, stillSince, body.VX, body.VY, body.AngularVel)
 				}
 			}
-			if rel := math.Abs(float64(body.VX-tc.platformVX)) + math.Abs(float64(body.VY)) + math.Abs(float64(body.AngularVel)); rel > 1 || (tc.platformVX == 0 && !body.Sleeping()) {
+			if rel := math.Abs(float64(body.VX-tc.platformVX)) + math.Abs(float64(body.VY)) + math.Abs(float64(body.AngularVel)); !(rel <= 1) || (tc.platformVX == 0 && !body.Sleeping()) {
 				t.Fatalf("wedge not at rest after 2 s at (%v, %v, %v) moving at (%v, %v) spin %v", body.X, body.Y, body.Angle, body.VX, body.VY, body.AngularVel)
 			}
-			if bottom := body.Shape.Bounds().Bottom(); math.Abs(float64(bottom-floorTop)) > 1 {
+			if bottom := body.Shape.Bounds().Bottom(); !(math.Abs(float64(bottom-floorTop)) <= 1) {
 				t.Fatalf("wedge rests with its bottom at y=%v, want on the floor at %v", bottom, floorTop)
 			}
 		})
@@ -324,11 +324,11 @@ func TestRigidFastBodySlidesOverSeams(t *testing.T) {
 			start := b.X
 			for i := range 60 {
 				w.Step(step)
-				if math.Abs(float64(b.Y-restY)) > 1 {
+				if !(math.Abs(float64(b.Y-restY)) <= 1) {
 					t.Fatalf("body left the ground at step %d: y=%v, rested at %v", i, b.Y, restY)
 				}
 			}
-			if got := b.X - start; math.Abs(float64(got-c.speed)) > 0.02*float64(c.speed) {
+			if got := b.X - start; !(math.Abs(float64(got-c.speed)) <= 0.02*float64(c.speed)) {
 				t.Fatalf("body slid %v px in 1 s at %v px/s", got, c.speed)
 			}
 		})
@@ -353,7 +353,7 @@ func TestRigidFastBodyStillStopsAtWallOnTiledFloor(t *testing.T) {
 	crate.VX = 6000
 	for i := range 60 {
 		w.Step(step)
-		if crate.X+10 > 798+0.5 {
+		if !(crate.X+10 <= 798+0.5) {
 			t.Fatalf("crate at x=%v after step %d, past the wall face at 798", crate.X, i)
 		}
 	}
@@ -405,7 +405,7 @@ func TestRigidBulletStopsAtThinDynamicWall(t *testing.T) {
 				dy := float64(bullet.Y) - float64(wall.Y)
 				localX := dx*cosA + dy*sinA
 				localY := -dx*sinA + dy*cosA
-				if math.Abs(localY) <= 100 && localX > 0 {
+				if !(math.Abs(localY) > 100) && !(localX <= 0) {
 					t.Fatalf("bullet tunneled past dynamic wall at step %d: bullet=(%v,%v) wall=(%v,%v) angle=%v local=(%v,%v)",
 						i, bullet.X, bullet.Y, wall.X, wall.Y, wall.Angle, localX, localY)
 				}
@@ -413,10 +413,10 @@ func TestRigidBulletStopsAtThinDynamicWall(t *testing.T) {
 			if !gotBegin {
 				t.Fatal("expected ContactBegin event for bullet vs dynamic wall")
 			}
-			if wall.VX <= tc.wallVX {
+			if !(wall.VX > tc.wallVX) {
 				t.Fatalf("expected bullet impact to transfer +X momentum to dynamic wall: wall.VX=%v, initial=%v", wall.VX, tc.wallVX)
 			}
-			if tc.rest == 1 && bullet.VX >= 0 {
+			if tc.rest == 1 && !(bullet.VX < 0) {
 				t.Fatalf("expected elastic bullet to rebound: bullet.VX=%v", bullet.VX)
 			}
 		})
@@ -433,7 +433,7 @@ func TestRigidNonBulletStillPassesThinDynamicWall(t *testing.T) {
 	for range 4 {
 		w.Step(step)
 	}
-	if ball.X <= wall.X+10 {
+	if !(ball.X > wall.X+10) {
 		t.Fatalf("non-bullet fast ball stopped at x=%v (wall x=%v); expected non-bullets to keep passing dynamic bodies", ball.X, wall.X)
 	}
 }
@@ -450,7 +450,7 @@ func TestRigidBulletStopsAtMovingKinematicPaddle(t *testing.T) {
 	for i := range 10 {
 		paddle.SetTargetPose(400-float32(i+1)*20, 100, 0)
 		w.Step(step)
-		if bullet.X > paddle.X {
+		if !(bullet.X <= paddle.X) {
 			t.Fatalf("bullet tunneled past moving kinematic paddle at step %d: bullet.X=%v paddle.X=%v", i, bullet.X, paddle.X)
 		}
 	}
@@ -467,7 +467,7 @@ func TestRigidBulletNearMissDynamicBodyDoesNotStop(t *testing.T) {
 	for range 10 {
 		w.Step(step)
 	}
-	if bullet.X < 900 {
+	if !(bullet.X >= 900) {
 		t.Fatalf("bullet flying clear of dynamic target stopped early at x=%v", bullet.X)
 	}
 }

@@ -58,7 +58,7 @@ func TestTileGridOriginMoveQueryRaycastAndDebugDraw(t *testing.T) {
 	for _, op := range d.Ops {
 		if op.Kind == core.DrawRect {
 			rectCount++
-			if op.X < -64 || op.X >= 0 || op.Y < 32 || op.Y >= 80 {
+			if !(op.X >= -64) || !(op.X < 0) || !(op.Y >= 32) || !(op.Y < 80) {
 				t.Fatalf("DrawTileGrid rect out of offset bounds: (%v,%v)", op.X, op.Y)
 			}
 		}

@@ -243,7 +243,7 @@ func TestEmitterTintAttenuatesTexturedTrail(t *testing.T) {
 		t.Fatalf("tinted textured trail drew %d images with %d alphas, want %d of each", tn, len(talphas), n)
 	}
 	for _, a := range talphas {
-		if a > float32(0x40)/255+1e-3 {
+		if !(a <= float32(0x40)/255+1e-3) {
 			t.Fatalf("textured segment alpha = %v, want at most the tint's %v", a, float32(0x40)/255)
 		}
 	}

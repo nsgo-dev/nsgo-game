@@ -51,7 +51,7 @@ func requireSpawnsOnLiftedTriangle(t *testing.T, cfg particles.Emitter3DConfig) 
 	for i := range e.Count() {
 		p := e.Particle(i).Position
 		const eps = 1e-4
-		if math.Abs(float64(p.Y-5)) > eps || p.X < 10-eps || p.X > 11+eps || p.Z < -eps || p.Z > 1+eps || p.X-10+p.Z > 1+eps {
+		if !(math.Abs(float64(p.Y-5)) <= eps) || !(p.X >= 10-eps) || !(p.X <= 11+eps) || !(p.Z >= -eps) || !(p.Z <= 1+eps) || !(p.X-10+p.Z <= 1+eps) {
 			t.Fatalf("particle %d spawned at %v, not on the mesh surface", i, p)
 		}
 	}
@@ -225,7 +225,7 @@ emitters3d:
 	em := p.Emitters3D()[0]
 	em.Burst(16)
 	for i := range em.Count() {
-		if pos := em.Particle(i).Position; math.Abs(float64(pos.Y-5)) > 1e-4 || pos.X < 10-1e-4 {
+		if pos := em.Particle(i).Position; !(math.Abs(float64(pos.Y-5)) <= 1e-4) || !(pos.X >= 10-1e-4) {
 			t.Fatalf("particle %d spawned at %v, not on the mesh surface", i, pos)
 		}
 	}
@@ -261,7 +261,7 @@ seed: 9
 		t.Fatal("mesh emitter spawned no particles")
 	}
 	for i := range e.Count() {
-		if x := e.Particle(i).Position.X; x < 120-1e-3 || x > 122+1e-3 {
+		if x := e.Particle(i).Position.X; !(x >= 120-1e-3) || !(x <= 122+1e-3) {
 			t.Fatalf("particle %d spawned at x = %g, want the scaled and offset triangle in [120, 122]", i, x)
 		}
 	}

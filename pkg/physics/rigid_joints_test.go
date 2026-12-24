@@ -74,10 +74,10 @@ func TestRigidWorldBoxStackSettlesDeterministicallyOnLoop(t *testing.T) {
 		if !near(s.y, wantY[i], 1.5) {
 			t.Fatalf("box %d Y=%v, want ~%v", i, s.y, wantY[i])
 		}
-		if math.Abs(float64(s.vy)) > 15 || math.Abs(float64(s.vx)) > 5 {
+		if !(math.Abs(float64(s.vy)) <= 15) || !(math.Abs(float64(s.vx)) <= 5) {
 			t.Fatalf("box %d did not settle: vel=(%v, %v)", i, s.vx, s.vy)
 		}
-		if math.Abs(float64(s.angle)) > 0.05 {
+		if !(math.Abs(float64(s.angle)) <= 0.05) {
 			t.Fatalf("box %d tilted unexpectedly: angle=%v", i, s.angle)
 		}
 	}
@@ -103,7 +103,7 @@ func TestRigidWorldCircleCollisionsAndLayerFiltering(t *testing.T) {
 	for range 30 {
 		rw.Step(dt)
 	}
-	if a.X < 45 || b.X != 30 {
+	if !(a.X >= 45) || b.X != 30 {
 		t.Fatalf("non-colliding layers should pass through: a.X=%v b.X=%v", a.X, b.X)
 	}
 
@@ -122,7 +122,7 @@ func TestRigidWorldCircleCollisionsAndLayerFiltering(t *testing.T) {
 	for range 30 {
 		rw2.Step(dt)
 	}
-	if c2.VX < 80 || c1.VX > 20 {
+	if !(c2.VX >= 80) || !(c1.VX <= 20) {
 		t.Fatalf("expected elastic momentum transfer: c1.VX=%v c2.VX=%v", c1.VX, c2.VX)
 	}
 }
@@ -181,7 +181,7 @@ func TestSpringJointPullsAndDampsToRestLength(t *testing.T) {
 	if !near(dist, 60, 1.0) {
 		t.Fatalf("damped spring did not settle to rest length 60: dist=%v", dist)
 	}
-	if math.Abs(float64(weight.VX)) > 2.0 {
+	if !(math.Abs(float64(weight.VX)) <= 2.0) {
 		t.Fatalf("damped spring still oscillating fast: VX=%v", weight.VX)
 	}
 }
@@ -207,15 +207,13 @@ func TestRevoluteJointKeepsHingeAnchorsCoincident(t *testing.T) {
 		pA := bracket.LocalToWorld(hinge.AnchorA)
 		pB := bar.LocalToWorld(hinge.AnchorB)
 		err := float32(math.Hypot(float64(pB.X-pA.X), float64(pB.Y-pA.Y)))
-		if err > 0.5 {
+		if !(err <= 0.5) {
 			t.Fatalf("revolute hinge drifted apart: pA=%+v pB=%+v err=%v", pA, pB, err)
 		}
-		if bar.Angle > maxAngle {
-			maxAngle = bar.Angle
-		}
+		maxAngle = max(maxAngle, bar.Angle)
 	}
 	// Bar should rotate significantly clockwise (downward in +Y down screen space) around the hinge.
-	if maxAngle < 0.8 {
+	if !(maxAngle >= 0.8) {
 		t.Fatalf("bar did not swing freely around revolute hinge: maxAngle=%v", maxAngle)
 	}
 }
@@ -238,10 +236,10 @@ func TestRigidWorldCircleRollsDownTiltedRamp(t *testing.T) {
 	for range 90 {
 		rw.Step(dt)
 	}
-	if ball.X <= 80 {
+	if !(ball.X > 80) {
 		t.Fatalf("expected ball to roll right down tilted ramp, got X=%v", ball.X)
 	}
-	if ball.AngularVel <= 0 || ball.Angle <= 0 {
+	if !(ball.AngularVel > 0) || !(ball.Angle > 0) {
 		t.Fatalf("expected friction torque to spin ball clockwise, got angle=%v av=%v", ball.Angle, ball.AngularVel)
 	}
 }
@@ -269,7 +267,7 @@ func TestDistanceJointComplianceAllowsSoftStretch(t *testing.T) {
 	if !near(rigidLen, 60, 0.25) {
 		t.Fatalf("rigid rod length = %v, want 60", rigidLen)
 	}
-	if softLen <= rigidLen+0.5 {
+	if !(softLen > rigidLen+0.5) {
 		t.Fatalf("compliant rod did not stretch more than rigid rod: soft=%v rigid=%v", softLen, rigidLen)
 	}
 }

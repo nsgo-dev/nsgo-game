@@ -37,7 +37,7 @@ func TestWorldMoveAndSlideClosedDoorAndRemoved(t *testing.T) {
 				lastDoorCol = c
 			}
 		}
-		if player.Shape.Box.Right() > 80.01 {
+		if !(player.Shape.Box.Right() <= 80.01) {
 			t.Fatalf("player penetrated closed door: right=%v", player.Shape.Box.Right())
 		}
 	}
@@ -69,7 +69,7 @@ func TestWorldMoveAndSlideClosedDoorAndRemoved(t *testing.T) {
 			t.Fatalf("unexpected wall hit after removing door: %+v", res.Collisions)
 		}
 	}
-	if player.Shape.Box.X <= 110 {
+	if !(player.Shape.Box.X > 110) {
 		t.Fatalf("player did not walk through opened door: X=%v, want > 110", player.Shape.Box.X)
 	}
 }
@@ -201,7 +201,7 @@ func TestWorldMoveAndSlideTopDown30DegreeWall(t *testing.T) {
 						// After the initial impact step, every subsequent sliding step must make
 						// smooth, uniform progress along the 30° wall without sticking or jitter.
 						if slidingSteps >= 2 {
-							if math.Abs(stepDX-wantStepDX) > 0.05 || math.Abs(stepDY-wantStepDY) > 0.05 {
+							if !(math.Abs(stepDX-wantStepDX) <= 0.05) || !(math.Abs(stepDY-wantStepDY) <= 0.05) {
 								t.Fatalf("step %d: jitter/sticking along 30° wall: step=(%.4f, %.4f), want (%.4f, %.4f)",
 									step, stepDX, stepDY, wantStepDX, wantStepDY)
 							}
@@ -242,7 +242,7 @@ func TestWorldMoveAndSlideOneWayBodyDropThrough(t *testing.T) {
 			t.Fatalf("one-way body blocked horizontal approach: %+v", res.Collisions)
 		}
 	}
-	if sideMover.Shape.Box.X < 60 {
+	if !(sideMover.Shape.Box.X >= 60) {
 		t.Fatalf("side mover did not pass through one-way body: X=%v", sideMover.Shape.Box.X)
 	}
 	w.Remove(sideMover)
@@ -487,7 +487,7 @@ func TestWorldMoveAndSlideTileSeamsAndAntiTunneling(t *testing.T) {
 			t.Fatalf("step %d: circle snagged on flat tile seam at X=%v: %+v", step, ball.Shape.Circle.X, res.Collisions)
 		}
 	}
-	if ball.Shape.Circle.X < 150 {
+	if !(ball.Shape.Circle.X >= 150) {
 		t.Fatalf("circle did not glide across tile floor: X=%v", ball.Shape.Circle.X)
 	}
 
@@ -523,7 +523,7 @@ func TestWorldMoveAndSlideCornerCrease(t *testing.T) {
 		mover.VX = 150
 		mover.VY = -150
 		w.MoveAndSlideWith(mover, dt, opts)
-		if math.Abs(float64(mover.Shape.Circle.X-settledX)) > 1e-3 || math.Abs(float64(mover.Shape.Circle.Y-settledY)) > 1e-3 {
+		if !(math.Abs(float64(mover.Shape.Circle.X-settledX)) <= 1e-3) || !(math.Abs(float64(mover.Shape.Circle.Y-settledY)) <= 1e-3) {
 			t.Fatalf("corner jitter: moved from (%v,%v) to (%v,%v)", settledX, settledY, mover.Shape.Circle.X, mover.Shape.Circle.Y)
 		}
 	}
@@ -632,7 +632,7 @@ func TestCharacterBodyWithWorldDoorOneWaySlopeAndPlatform(t *testing.T) {
 		ch.Body.VY += 600 * float32(dt.Seconds())
 		ch.MoveWorld(w, slopes, []*physics.MovingPlatform{plat}, dt)
 	}
-	if !ch.Grounded || ch.Body.Shape.Box.X < 180 || ch.Body.Shape.Box.Bottom() >= 120 {
+	if !ch.Grounded || !(ch.Body.Shape.Box.X >= 180) || !(ch.Body.Shape.Box.Bottom() < 120) {
 		t.Fatalf("failed to pass removed door and climb slope: grounded=%v box=%+v", ch.Grounded, ch.Body.Shape.Box)
 	}
 }

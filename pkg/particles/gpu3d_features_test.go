@@ -211,7 +211,7 @@ func TestGPUParticles3DGoldenAttractor(t *testing.T) {
 	for range 5 {
 		e.Step(100 * time.Millisecond)
 	}
-	if e.Particle(0).Position.X <= 0.5 {
+	if !(e.Particle(0).Position.X > 0.5) {
 		t.Fatalf("attractor did not pull particle right: pos=%v", e.Particle(0).Position)
 	}
 

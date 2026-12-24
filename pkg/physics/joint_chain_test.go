@@ -97,19 +97,17 @@ func TestRigidJointChainsDefaultSettings(t *testing.T) {
 			for step := 0; step < 600; step++ {
 				rw.Step(time.Second / 60)
 				stretch := math.Abs(measure()-rest) / rest
-				if stretch > maxStretch {
-					maxStretch = stretch
-				}
+				maxStretch = max(maxStretch, stretch)
 			}
 			for i, joint := range chain.joints {
 				pa := joint.A.LocalToWorld(joint.AnchorA)
 				pb := joint.B.LocalToWorld(joint.AnchorB)
-				if separation := math.Hypot(float64(pb.X-pa.X), float64(pb.Y-pa.Y)); separation > 0.1 {
+				if separation := math.Hypot(float64(pb.X-pa.X), float64(pb.Y-pa.Y)); !(separation <= 0.1) {
 					t.Fatalf("joint %d separation = %.4f px", i, separation)
 				}
 			}
 			got := measure()
-			if stretch := math.Abs(got-rest) / rest; stretch >= tc.tolerance || maxStretch >= tc.tolerance {
+			if stretch := math.Abs(got-rest) / rest; !(stretch < tc.tolerance) || !(maxStretch < tc.tolerance) {
 				t.Fatalf("chain length = %.4f, rest = %.1f, final stretch = %.3f%%, max stretch = %.3f%% (want < %.1f%%), sleeping=%v", got, rest, stretch*100, maxStretch*100, tc.tolerance*100, chain.bodies[tc.links-1].Sleeping())
 			}
 		})

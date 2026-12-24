@@ -39,7 +39,7 @@ collision:
 			t.Fatalf("count = %d, want 1", em.Count())
 		}
 		p := em.Particles()[0]
-		if math.Abs(float64(p.Y-100)) > 0.01 {
+		if !(math.Abs(float64(p.Y-100)) <= 0.01) {
 			t.Fatalf("particle Y = %g, want 100", p.Y)
 		}
 		if p.VY != 0 {
@@ -75,7 +75,7 @@ collision:
 			t.Fatalf("count = %d, want 1", em.Count())
 		}
 		p := em.Particles()[0]
-		if math.Abs(float64(p.Y-100)) > 0.01 {
+		if !(math.Abs(float64(p.Y-100)) <= 0.01) {
 			t.Fatalf("particle Y = %g, want 100", p.Y)
 		}
 	})
@@ -107,7 +107,7 @@ collision:
 			t.Fatalf("count = %d, want 1", em.Count())
 		}
 		p := em.Particles()[0]
-		if math.Abs(float64(p.Y-100)) > 0.05 {
+		if !(math.Abs(float64(p.Y-100)) <= 0.05) {
 			t.Fatalf("particle Y = %g, want 100", p.Y)
 		}
 	})
@@ -155,7 +155,7 @@ emitters:
 		if collisions != 1 {
 			t.Fatalf("effect collision events = %d, want 1", collisions)
 		}
-		if math.Abs(float64(hitY-100)) > 0.01 {
+		if !(math.Abs(float64(hitY-100)) <= 0.01) {
 			t.Fatalf("effect hitY = %g, want 100", hitY)
 		}
 	})
@@ -463,7 +463,7 @@ collision:
 		for range 120 {
 			em.Update(time.Second / 60)
 		}
-		if math.Abs(float64(em.Particles()[0].Y-50)) > 0.01 {
+		if !(math.Abs(float64(em.Particles()[0].Y-50)) <= 0.01) {
 			t.Fatalf("after reload to y=50, particle Y = %g, want 50", em.Particles()[0].Y)
 		}
 		// Remove colliders from file -> cleared.
@@ -634,7 +634,7 @@ func Test2DCollisionStickWorldAndLocal(t *testing.T) {
 			t.Fatalf("count = %d, want 1", em.Count())
 		}
 		p1 := em.Particles()[0]
-		if math.Abs(float64(p1.Y-50)) > 0.01 {
+		if !(math.Abs(float64(p1.Y-50)) <= 0.01) {
 			t.Fatalf("stuck Y = %g, want 50", p1.Y)
 		}
 		if p1.VX != 0 || p1.VY != 0 {
@@ -690,7 +690,7 @@ func Test2DCollisionStickWorldAndLocal(t *testing.T) {
 			em.Update(time.Second / 60)
 		}
 		pBefore := em.Particles()[0]
-		if math.Abs(float64(pBefore.Y-50)) > 0.01 {
+		if !(math.Abs(float64(pBefore.Y-50)) <= 0.01) {
 			t.Fatalf("local stuck Y = %g, want 50 (world 70 - emitter Y 20)", pBefore.Y)
 		}
 

@@ -194,7 +194,7 @@ func TestWarmStartCarriesRestingImpulse(t *testing.T) {
 	// The floor carries the crate's weight: the two points' normal impulses add up to m*g*h.
 	c := w.contacts[0]
 	sum := c.points[0].pn + c.points[1].pn
-	if want := 2 * 600.0 / 60; math.Abs(sum-want) > 0.05*want {
+	if want := 2 * 600.0 / 60; !(math.Abs(sum-want) <= 0.05*want) {
 		t.Fatalf("cached normal impulse %v, want %v", sum, want)
 	}
 	if c.points[0].id == c.points[1].id {
@@ -205,7 +205,7 @@ func TestWarmStartCarriesRestingImpulse(t *testing.T) {
 	ms := w.detectContacts(w.broadphase(), float64(w.GravityX), float64(w.GravityY), 2.0/60, 2.0/60/DefaultSubsteps, nil)
 	crate.VX, crate.VY, crate.AngularVel = 0, 0, 0
 	w.warmStart(ms, 2.0/60)
-	if got := ms[0].points[0].pn + ms[0].points[1].pn; math.Abs(got-2*sum) > 1e-4 {
+	if got := ms[0].points[0].pn + ms[0].points[1].pn; !(math.Abs(got-2*sum) <= 1e-4) {
 		t.Fatalf("warm start for a 2x step = %v, want %v", got, 2*sum)
 	}
 }
@@ -226,7 +226,7 @@ func TestWarmStartHoldsTallTower(t *testing.T) {
 	for range 180 {
 		w.Step(time.Second / 60)
 	}
-	if math.Abs(float64(top.X)-100) > 1 || math.Abs(float64(top.Y)-170) > 2 || !top.Sleeping() {
+	if !(math.Abs(float64(top.X)-100) <= 1) || !(math.Abs(float64(top.Y)-170) <= 2) || !top.Sleeping() {
 		t.Fatalf("warm-started tower top at (%v, %v) sleeping=%v, want asleep near (100, 170)", top.X, top.Y, top.Sleeping())
 	}
 	cold, coldTop := build()
@@ -234,7 +234,7 @@ func TestWarmStartHoldsTallTower(t *testing.T) {
 		cold.contacts = nil
 		cold.Step(time.Second / 60)
 	}
-	if math.Abs(float64(coldTop.Y)-170) < 2 {
+	if !(math.Abs(float64(coldTop.Y)-170) >= 2) {
 		t.Fatalf("cold tower top at (%v, %v) also stands; the test no longer shows warm starting", coldTop.X, coldTop.Y)
 	}
 }

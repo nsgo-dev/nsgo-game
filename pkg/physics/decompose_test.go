@@ -72,7 +72,7 @@ func verifyConvexDecomposition(t *testing.T, name string, pts []core.Point, radi
 		sumArea += a
 	}
 
-	if math.Abs(sumArea-wantArea) > max(1e-2, 1e-3*wantArea) {
+	if !(math.Abs(sumArea-wantArea) <= max(1e-2, 1e-3*wantArea)) {
 		t.Fatalf("%s: area mismatch: sum(pieces)=%v, input=%v", name, sumArea, wantArea)
 	}
 
@@ -301,7 +301,7 @@ func TestDecomposePolygonAdversarialEdgeCases(t *testing.T) {
 		}
 		gotArea += float64(physics.PolygonShape(p).Area())
 	}
-	if math.Abs(gotArea-wantArea) > 1e-1 {
+	if !(math.Abs(gotArea-wantArea) <= 1e-1) {
 		t.Fatalf("reflex-on-diagonal area sum = %v, want %v", gotArea, wantArea)
 	}
 }

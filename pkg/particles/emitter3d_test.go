@@ -176,12 +176,10 @@ func TestEmitter3DSpawnShapes(t *testing.T) {
 		for i := range e.Count() {
 			p := e.Particle(i).Position
 			d := p.Len()
-			if d > r+1e-4 {
+			if !(d <= r+1e-4) {
 				t.Fatalf("sphere particle %d dist=%v > %v", i, d, r)
 			}
-			if d > maxDist {
-				maxDist = d
-			}
+			maxDist = max(maxDist, d)
 			if p.Y < 0 {
 				hasNegY = true
 			}
@@ -189,7 +187,7 @@ func TestEmitter3DSpawnShapes(t *testing.T) {
 				hasPosY = true
 			}
 		}
-		if !hasNegY || !hasPosY || maxDist < r*0.7 {
+		if !hasNegY || !hasPosY || !(maxDist >= r*0.7) {
 			t.Fatalf("sphere distribution looks degenerate: negY=%v posY=%v maxDist=%v", hasNegY, hasPosY, maxDist)
 		}
 	})
@@ -206,10 +204,10 @@ func TestEmitter3DSpawnShapes(t *testing.T) {
 		e.Burst(n)
 		for i := range e.Count() {
 			p := e.Particle(i).Position
-			if p.Len() > r+1e-4 {
+			if !(p.Len() <= r+1e-4) {
 				t.Fatalf("hemisphere particle %d dist=%v > %v", i, p.Len(), r)
 			}
-			if p.Dot(dir) < -1e-4 {
+			if !(p.Dot(dir) >= -1e-4) {
 				t.Fatalf("hemisphere particle %d below equator: dot=%v", i, p.Dot(dir))
 			}
 		}
@@ -225,7 +223,7 @@ func TestEmitter3DSpawnShapes(t *testing.T) {
 		e.Burst(n)
 		for i := range e.Count() {
 			p := e.Particle(i).Position
-			if math.Abs(float64(p.X)) > 1+1e-4 || math.Abs(float64(p.Y)) > 2+1e-4 || math.Abs(float64(p.Z)) > 3+1e-4 {
+			if !(math.Abs(float64(p.X)) <= 1+1e-4) || !(math.Abs(float64(p.Y)) <= 2+1e-4) || !(math.Abs(float64(p.Z)) <= 3+1e-4) {
 				t.Fatalf("box particle %d out of bounds: %v", i, p)
 			}
 		}
@@ -246,14 +244,14 @@ func TestEmitter3DSpawnShapes(t *testing.T) {
 		e.Burst(n)
 		for i := range e.Count() {
 			pt := e.Particle(i)
-			if math.Abs(float64(pt.Position.Y)) > 1e-4 {
+			if !(math.Abs(float64(pt.Position.Y)) <= 1e-4) {
 				t.Fatalf("cone base y=%v, want 0", pt.Position.Y)
 			}
-			if pt.Position.Len() > r+1e-4 {
+			if !(pt.Position.Len() <= r+1e-4) {
 				t.Fatalf("cone base dist=%v > %v", pt.Position.Len(), r)
 			}
 			vDir := pt.Velocity.Norm()
-			if vDir.Dot(math3d.Vec3Up()) < cosLimit {
+			if !(vDir.Dot(math3d.Vec3Up()) >= cosLimit) {
 				t.Fatalf("cone vel dir %v outside angle %v", vDir, angle)
 			}
 		}
@@ -276,7 +274,7 @@ func TestEmitter3DSpawnShapes(t *testing.T) {
 			if pt.Position != (math3d.Vec3{}) {
 				t.Fatalf("zero-radius cone spawned at %v", pt.Position)
 			}
-			if pt.Velocity.Norm().Dot(math3d.Vec3UnitX()) < cosLimit {
+			if !(pt.Velocity.Norm().Dot(math3d.Vec3UnitX()) >= cosLimit) {
 				t.Fatalf("zero-radius cone vel %v outside cone", pt.Velocity)
 			}
 		}
@@ -293,10 +291,10 @@ func TestEmitter3DSpawnShapes(t *testing.T) {
 		e.Burst(n)
 		for i := range e.Count() {
 			p := e.Particle(i).Position
-			if math.Abs(float64(p.Y)) > 1e-4 {
+			if !(math.Abs(float64(p.Y)) <= 1e-4) {
 				t.Fatalf("ring particle y=%v, want 0", p.Y)
 			}
-			if math.Abs(float64(p.Len()-r)) > 1e-3 {
+			if !(math.Abs(float64(p.Len()-r)) <= 1e-3) {
 				t.Fatalf("ring particle radius=%v, want %v", p.Len(), r)
 			}
 		}
@@ -521,7 +519,7 @@ func TestEmitter3DSortByDepthBackToFront(t *testing.T) {
 	for i := 1; i < len(inst); i++ {
 		prevDepth := inst[i-1].center.Sub(camPos).Dot(camFwd)
 		curDepth := inst[i].center.Sub(camPos).Dot(camFwd)
-		if prevDepth < curDepth {
+		if !(prevDepth >= curDepth) {
 			t.Fatalf("not sorted back-to-front at %d: depth[%d]=%v < depth[%d]=%v", i, i-1, prevDepth, i, curDepth)
 		}
 	}

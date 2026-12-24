@@ -34,11 +34,11 @@ func TestEmitterReduceFlashesLimitsScheduledStrobeBursts(t *testing.T) {
 		t.Fatalf("10 Hz strobe under ReduceFlashes emitted %d particles in 1s, want 12 (3 bursts of 4)", got)
 	}
 	for i, p := range e.Particles() {
-		if p.Alpha > particles.ReducedFlashAlpha+1e-6 {
+		if !(p.Alpha <= particles.ReducedFlashAlpha+1e-6) {
 			t.Fatalf("particle %d alpha = %g, want <= %g", i, p.Alpha, particles.ReducedFlashAlpha)
 		}
 		r, g, b, _ := p.Color.Components()
-		if math.Abs(r-g) > 0.01 || math.Abs(g-b) > 0.01 {
+		if !(math.Abs(r-g) <= 0.01) || !(math.Abs(g-b) <= 0.01) {
 			t.Fatalf("particle %d red color was not desaturated: (%g, %g, %g)", i, r, g, b)
 		}
 	}
@@ -100,11 +100,11 @@ func TestEmitter3DReduceFlashesLimitsBurstsAndDesaturatesRed(t *testing.T) {
 		t.Fatalf("Emitter3D 8 bursts/s under ReduceFlashes emitted %d particles, want 9 (3 bursts of 3)", got)
 	}
 	p := e.Particle(0)
-	if p.Alpha > particles.ReducedFlashAlpha+1e-6 {
+	if !(p.Alpha <= particles.ReducedFlashAlpha+1e-6) {
 		t.Fatalf("Emitter3D reduced alpha = %g, want <= %g", p.Alpha, particles.ReducedFlashAlpha)
 	}
 	r, g, b, _ := p.Color.Components()
-	if math.Abs(r-g) > 0.01 || math.Abs(g-b) > 0.01 {
+	if !(math.Abs(r-g) <= 0.01) || !(math.Abs(g-b) <= 0.01) {
 		t.Fatalf("Emitter3D saturated red was not desaturated: (%g, %g, %g)", r, g, b)
 	}
 }
@@ -158,11 +158,11 @@ func TestEmitterReduceFlashesEdgeCasesAndSubEmitterInheritance(t *testing.T) {
 		t.Fatalf("child sub-emitter count = %d, want 6 (capped at 3 bursts of 2)", got)
 	}
 	for i, p := range children[0].Particles() {
-		if p.Alpha > particles.ReducedFlashAlpha+1e-6 {
+		if !(p.Alpha <= particles.ReducedFlashAlpha+1e-6) {
 			t.Fatalf("child particle %d alpha = %g, want <= %g", i, p.Alpha, particles.ReducedFlashAlpha)
 		}
 		r, g, b, _ := p.Color.Components()
-		if math.Abs(r-g) > 0.01 || math.Abs(g-b) > 0.01 {
+		if !(math.Abs(r-g) <= 0.01) || !(math.Abs(g-b) <= 0.01) {
 			t.Fatalf("child particle %d red color was not desaturated: (%g, %g, %g)", i, r, g, b)
 		}
 	}
@@ -216,7 +216,7 @@ func familyParticles3D(t *testing.T, root *particles.Emitter3D) (child, grandchi
 func checkReducedParticles3D(t *testing.T, what string, ps []particles.Particle3D) {
 	t.Helper()
 	for i, p := range ps {
-		if p.Alpha > particles.ReducedFlashAlpha+1e-6 {
+		if !(p.Alpha <= particles.ReducedFlashAlpha+1e-6) {
 			t.Fatalf("%s particle %d alpha = %g, want <= %g", what, i, p.Alpha, particles.ReducedFlashAlpha)
 		}
 		if r, g, b := uint8(p.Color>>24), uint8(p.Color>>16), uint8(p.Color>>8); r != g || g != b {

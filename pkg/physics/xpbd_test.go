@@ -54,12 +54,8 @@ func TestSoftWorld2DRopeAttachedToCrateSwingsWithoutStretch(t *testing.T) {
 		rw.Step(dt)
 		sw.Step(dt)
 
-		if crate.X < minCrateX {
-			minCrateX = crate.X
-		}
-		if crate.Y > maxCrateY {
-			maxCrateY = crate.Y
-		}
+		minCrateX = min(minCrateX, crate.X)
+		maxCrateY = max(maxCrateY, crate.Y)
 		if a := float32(math.Abs(float64(crate.Angle))); a > maxAbsAngle {
 			maxAbsAngle = a
 		}
@@ -74,30 +70,28 @@ func TestSoftWorld2DRopeAttachedToCrateSwingsWithoutStretch(t *testing.T) {
 		// Measure total polyline length and pin-to-anchor Euclidean distance.
 		polyLen := sw.RopeLength(rope)
 		ratio := polyLen / restLen
-		if ratio > maxStretchRatio {
-			maxStretchRatio = ratio
-		}
-		if ratio > maxFactor {
+		maxStretchRatio = max(maxStretchRatio, ratio)
+		if !(ratio <= maxFactor) {
 			t.Fatalf("step %d: rope stretched to %.4f (%.2f%% of rest length %.1f), exceeds 1%% limit",
 				step, polyLen, ratio*100, restLen)
 		}
 
 		anchorWorld := crate.LocalToWorld(anchorLocal)
 		directDist := float32(math.Hypot(float64(anchorWorld.X), float64(anchorWorld.Y)))
-		if directDist > restLen*maxFactor {
+		if !(directDist <= restLen*maxFactor) {
 			t.Fatalf("step %d: pin-to-anchor distance %.4f exceeds 1%% of rest length %.1f",
 				step, directDist, restLen)
 		}
 	}
 
 	// Verify two-way coupling caused a genuine pendulum swing and crate torque.
-	if minCrateX > -50 {
+	if !(minCrateX <= -50) {
 		t.Fatalf("crate did not swing across center: minCrateX=%.2f, want < -50", minCrateX)
 	}
-	if maxCrateY < restLen*0.8 {
+	if !(maxCrateY >= restLen*0.8) {
 		t.Fatalf("crate did not drop to bottom of swing arc: maxCrateY=%.2f", maxCrateY)
 	}
-	if maxAbsAngle < 0.05 {
+	if !(maxAbsAngle >= 0.05) {
 		t.Fatalf("offset attachment did not torque crate: maxAbsAngle=%.4f", maxAbsAngle)
 	}
 	t.Logf("2D rope+crate swing maxStretchRatio=%.5f minX=%.1f maxY=%.1f maxAngle=%.2f",
@@ -126,10 +120,10 @@ func TestSoftWorld2DCompliantAttachmentCouplesTwoWay(t *testing.T) {
 	}
 
 	// Free fall for 1.5s at g=400 would drop 0.5*400*1.5^2 = 450 units; elastic rope must hold it near Y=60.
-	if crate.Y > 120 {
+	if !(crate.Y <= 120) {
 		t.Fatalf("compliant attachment failed to support crate: Y=%.2f", crate.Y)
 	}
-	if crate.Y < 55 {
+	if !(crate.Y >= 55) {
 		t.Fatalf("crate launched upward unexpectedly: Y=%.2f", crate.Y)
 	}
 }
@@ -170,7 +164,7 @@ func TestSoftWorld2DSoftBodyPressureAndShapeMatching(t *testing.T) {
 		// Every particle must stay above the floor top edge (Y <= 110).
 		for i, idx := range body {
 			p := sw.Particles[idx]
-			if p.Y > 110.5 {
+			if !(p.Y <= 110.5) {
 				t.Fatalf("soft body particle %d penetrated floor: Y=%.2f > 110", i, p.Y)
 			}
 		}
@@ -178,7 +172,7 @@ func TestSoftWorld2DSoftBodyPressureAndShapeMatching(t *testing.T) {
 		// Area must be recovered closely.
 		finalArea := math.Abs(float64(sw.PolygonArea(body)))
 		ratio := finalArea / restArea
-		if ratio < 0.85 || ratio > 1.15 {
+		if !(ratio >= 0.85) || !(ratio <= 1.15) {
 			t.Fatalf("soft body failed to preserve area: rest=%.1f final=%.1f (ratio=%.3f)", restArea, finalArea, ratio)
 		}
 	})
@@ -212,12 +206,12 @@ func TestSoftWorld2DSoftBodyPressureAndShapeMatching(t *testing.T) {
 		}
 
 		for i, idx := range body {
-			if sw.Particles[idx].Y > 110.5 {
+			if !(sw.Particles[idx].Y <= 110.5) {
 				t.Fatalf("shape-matched particle %d penetrated floor: Y=%.2f", i, sw.Particles[idx].Y)
 			}
 		}
 		finalArea := math.Abs(float64(sw.PolygonArea(body)))
-		if ratio := finalArea / restArea; ratio < 0.85 || ratio > 1.15 {
+		if ratio := finalArea / restArea; !(ratio >= 0.85) || !(ratio <= 1.15) {
 			t.Fatalf("shape-matched body lost shape: rest=%.1f final=%.1f (ratio=%.3f)", restArea, finalArea, ratio)
 		}
 	})
@@ -246,7 +240,7 @@ func TestSoftWorld2DBendingConstraintRestoresAngle(t *testing.T) {
 
 	// Bending constraint must restore c back close to (20, 0).
 	pc := sw.Particles[c]
-	if math.Abs(float64(pc.Y)) > 1.0 || pc.X < 18.5 {
+	if !(math.Abs(float64(pc.Y)) <= 1.0) || !(pc.X >= 18.5) {
 		t.Fatalf("bending constraint did not straighten rod: c=(%.2f, %.2f), want near (20, 0)", pc.X, pc.Y)
 	}
 }
@@ -299,16 +293,16 @@ func TestSoftWorld2DTilesAndLayerFiltering(t *testing.T) {
 		sw.Step(dt)
 	}
 
-	if y := sw.Particles[pHitBox].Y; y < 27 || y > 30 {
+	if y := sw.Particles[pHitBox].Y; !(y >= 27) || !(y <= 30) {
 		t.Fatalf("pHitBox should rest on blockA top (Y~29): got Y=%.2f", y)
 	}
-	if y := sw.Particles[pHitOneWay].Y; y < 43 || y > 46 {
+	if y := sw.Particles[pHitOneWay].Y; !(y >= 43) || !(y <= 46) {
 		t.Fatalf("pHitOneWay should rest on one-way tile top (Y~45): got Y=%.2f", y)
 	}
-	if y := sw.Particles[pHitSolid].Y; y < 75 || y > 78 {
+	if y := sw.Particles[pHitSolid].Y; !(y >= 75) || !(y <= 78) {
 		t.Fatalf("pHitSolid should rest on solid tile top (Y~77): got Y=%.2f", y)
 	}
-	if y := sw.Particles[pPassThrough].Y; y < 150 {
+	if y := sw.Particles[pPassThrough].Y; !(y >= 150) {
 		t.Fatalf("pPassThrough should pass through excluded layers: got Y=%.2f", y)
 	}
 }

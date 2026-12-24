@@ -32,11 +32,11 @@ func TestMotorJointDrivesOffsetsWithinCaps(t *testing.T) {
 		rw.Step(dt)
 		fx, fy := mj.ReactionForce()
 		fMag := float32(math.Hypot(float64(fx), float64(fy)))
-		if fMag > maxForce*1.01 {
+		if !(fMag <= maxForce*1.01) {
 			t.Fatalf("step %d: MotorJoint exceeded MaxForce %v: got %v", step, maxForce, fMag)
 		}
 		tq := float32(math.Abs(float64(mj.ReactionTorque())))
-		if tq > maxTorque*1.01 {
+		if !(tq <= maxTorque*1.01) {
 			t.Fatalf("step %d: MotorJoint exceeded MaxTorque %v: got %v", step, maxTorque, tq)
 		}
 	}
@@ -57,10 +57,10 @@ func TestMotorJointDrivesOffsetsWithinCaps(t *testing.T) {
 	mj.AngularOffset = mj.AngularOffset + 2.0
 	rw.Step(dt)
 	fx, fy := mj.ReactionForce()
-	if fMag := float32(math.Hypot(float64(fx), float64(fy))); fMag > 400*1.01 || fMag < 380 {
+	if fMag := float32(math.Hypot(float64(fx), float64(fy))); !(fMag <= 400*1.01) || !(fMag >= 380) {
 		t.Fatalf("expected saturated MotorJoint force near 400, got %v", fMag)
 	}
-	if tq := float32(math.Abs(float64(mj.ReactionTorque()))); tq > 1500*1.01 || tq < 1400 {
+	if tq := float32(math.Abs(float64(mj.ReactionTorque()))); !(tq <= 1500*1.01) || !(tq >= 1400) {
 		t.Fatalf("expected saturated MotorJoint torque near 1500, got %v", tq)
 	}
 
@@ -78,7 +78,7 @@ func TestMotorJointDrivesOffsetsWithinCaps(t *testing.T) {
 		rw2.Step(dt)
 	}
 	wantPos := bodyA.LocalToWorld(mj2.LinearOffset)
-	if dist := float32(math.Hypot(float64(bodyB.X)-float64(wantPos.X), float64(bodyB.Y)-float64(wantPos.Y))); dist > 2.0 {
+	if dist := float32(math.Hypot(float64(bodyB.X)-float64(wantPos.X), float64(bodyB.Y)-float64(wantPos.Y))); !(dist <= 2.0) {
 		t.Fatalf("MotorJoint drifted from rotating bodyA offset: dist=%v", dist)
 	}
 
@@ -121,25 +121,25 @@ func TestFrictionJointBringsTopDownBodyToRestAndSleeps(t *testing.T) {
 	for step := range 180 {
 		rw.Step(dt)
 		fx, fy := fj.ReactionForce()
-		if mag := float32(math.Hypot(float64(fx), float64(fy))); mag > maxForce*1.01 {
+		if mag := float32(math.Hypot(float64(fx), float64(fy))); !(mag <= maxForce*1.01) {
 			t.Fatalf("step %d: FrictionJoint exceeded MaxForce %v: got %v", step, maxForce, mag)
 		}
-		if tq := float32(math.Abs(float64(fj.ReactionTorque()))); tq > maxTorque*1.01 {
+		if tq := float32(math.Abs(float64(fj.ReactionTorque()))); !(tq <= maxTorque*1.01) {
 			t.Fatalf("step %d: FrictionJoint exceeded MaxTorque %v: got %v", step, maxTorque, tq)
 		}
 		speed := math.Hypot(float64(puck.VX), float64(puck.VY))
 		ang := math.Abs(float64(puck.AngularVel))
-		if speed > prevSpeed+1e-3 {
+		if !(speed <= prevSpeed+1e-3) {
 			t.Fatalf("step %d: linear speed increased under friction: %v > %v", step, speed, prevSpeed)
 		}
-		if ang > prevAng+1e-3 {
+		if !(ang <= prevAng+1e-3) {
 			t.Fatalf("step %d: angular speed increased under friction: %v > %v", step, ang, prevAng)
 		}
 		prevSpeed = speed
 		prevAng = ang
 	}
 
-	if prevSpeed > 0.05 || prevAng > 0.01 {
+	if !(prevSpeed <= 0.05) || !(prevAng <= 0.01) {
 		t.Fatalf("FrictionJoint did not bring puck to rest: speed=%v angSpeed=%v", prevSpeed, prevAng)
 	}
 	if !puck.Sleeping() {
@@ -186,11 +186,11 @@ func TestGearJointAllCombinationsMaintainConstraint(t *testing.T) {
 		for step := range 120 {
 			rw.Step(dt)
 			got := rev1.JointAngle() + ratio*rev2.JointAngle()
-			if math.Abs(float64(got-gear.Constant)) > 0.02 {
+			if !(math.Abs(float64(got-gear.Constant)) <= 0.02) {
 				t.Fatalf("step %d: rev+rev gear constraint violated: c1+r*c2=%v want=%v", step, got, gear.Constant)
 			}
 		}
-		if math.Abs(float64(rev1.JointAngle())) < 1.0 {
+		if !(math.Abs(float64(rev1.JointAngle())) >= 1.0) {
 			t.Fatalf("gear 1 did not turn enough: angle=%v", rev1.JointAngle())
 		}
 		if !near(rev2.JointAngle(), -rev1.JointAngle()/ratio, 0.02) {
@@ -221,11 +221,11 @@ func TestGearJointAllCombinationsMaintainConstraint(t *testing.T) {
 		for step := range 120 {
 			rw.Step(dt)
 			got := rev.JointAngle() + ratio*pris.JointTranslation()
-			if math.Abs(float64(got-gear.Constant)) > 0.03 {
+			if !(math.Abs(float64(got-gear.Constant)) <= 0.03) {
 				t.Fatalf("step %d: rev+pris gear constraint violated: c1+r*c2=%v want=%v", step, got, gear.Constant)
 			}
 		}
-		if pris.JointTranslation() < 30 {
+		if !(pris.JointTranslation() >= 30) {
 			t.Fatalf("rack did not translate via pinion: tr=%v", pris.JointTranslation())
 		}
 	})
@@ -253,11 +253,11 @@ func TestGearJointAllCombinationsMaintainConstraint(t *testing.T) {
 		for step := range 120 {
 			rw.Step(dt)
 			got := pris.JointTranslation() + ratio*rev.JointAngle()
-			if math.Abs(float64(got-gear.Constant)) > 0.5 {
+			if !(math.Abs(float64(got-gear.Constant)) <= 0.5) {
 				t.Fatalf("step %d: pris+rev gear constraint violated: c1+r*c2=%v want=%v", step, got, gear.Constant)
 			}
 		}
-		if rev.JointAngle() < 1.0 {
+		if !(rev.JointAngle() >= 1.0) {
 			t.Fatalf("pinion did not rotate from rack: angle=%v", rev.JointAngle())
 		}
 	})
@@ -284,11 +284,11 @@ func TestGearJointAllCombinationsMaintainConstraint(t *testing.T) {
 		for step := range 90 {
 			rw.Step(dt)
 			got := p1.JointTranslation() + ratio*p2.JointTranslation()
-			if math.Abs(float64(got-gear.Constant)) > 0.5 {
+			if !(math.Abs(float64(got-gear.Constant)) <= 0.5) {
 				t.Fatalf("step %d: pris+pris gear constraint violated: c1+r*c2=%v want=%v", step, got, gear.Constant)
 			}
 		}
-		if p2.JointTranslation() > -15 {
+		if !(p2.JointTranslation() <= -15) {
 			t.Fatalf("second slider did not move oppositely: tr2=%v", p2.JointTranslation())
 		}
 	})
@@ -325,7 +325,7 @@ func TestGearJointAllCombinationsMaintainConstraint(t *testing.T) {
 			t.Fatalf("expected GearJoint to wake g2 when g1 was disturbed")
 		}
 		got := rev1.JointAngle() + rev2.JointAngle()
-		if math.Abs(float64(got-gear.Constant)) > 0.03 {
+		if !(math.Abs(float64(got-gear.Constant)) <= 0.03) {
 			t.Fatalf("shared-chassis gear constraint violated: c1+c2=%v want=%v", got, gear.Constant)
 		}
 	})
@@ -392,7 +392,7 @@ func TestGearJointInvalidSubJointsHandledCleanly(t *testing.T) {
 	for range 15 {
 		rw2.Step(dt)
 	}
-	if math.Abs(float64(c2.Angle-angleBefore)) > 1e-4 {
+	if !(math.Abs(float64(c2.Angle-angleBefore)) <= 1e-4) {
 		t.Fatalf("GearJoint stayed active after sub-joint was removed: angleBefore=%v after=%v", angleBefore, c2.Angle)
 	}
 }
@@ -436,7 +436,7 @@ func TestPulleyJointBalancesCounterweightsAndHandlesDegenerateAnchors(t *testing
 			if !near(a.Y, 150, 0.5) || !near(b.Y, 150, 0.5) {
 				t.Fatalf("balanced pulley (%s) drifted: a.Y=%v b.Y=%v want 150", tc.name, a.Y, b.Y)
 			}
-			if math.Abs(float64(a.VY)) > 0.5 || math.Abs(float64(b.VY)) > 0.5 {
+			if !(math.Abs(float64(a.VY)) <= 0.5) || !(math.Abs(float64(b.VY)) <= 0.5) {
 				t.Fatalf("balanced pulley (%s) accelerated: a.VY=%v b.VY=%v", tc.name, a.VY, b.VY)
 			}
 		})
@@ -466,11 +466,11 @@ func TestPulleyJointBalancesCounterweightsAndHandlesDegenerateAnchors(t *testing
 		for step := range 45 {
 			rw.Step(dt)
 			sum := pj.CurrentLengthA() + ratio*pj.CurrentLengthB()
-			if math.Abs(float64(sum-pj.Constant)) > 0.6 {
+			if !(math.Abs(float64(sum-pj.Constant)) <= 0.6) {
 				t.Fatalf("step %d: pulley length constraint violated: sum=%v want=%v", step, sum, pj.Constant)
 			}
 		}
-		if a.Y >= 170 || b.Y <= 125 {
+		if !(a.Y < 170) || !(b.Y > 125) {
 			t.Fatalf("expected heavier side B to descend and lift A: a.Y=%v b.Y=%v", a.Y, b.Y)
 		}
 	})
@@ -546,14 +546,14 @@ func TestRevoluteJointPositionDrive(t *testing.T) {
 
 		for step := range 180 {
 			rw.Step(dt)
-			if tq := float32(math.Abs(float64(hinge.ReactionTorque()))); tq > hinge.DriveMax*1.01 {
+			if tq := float32(math.Abs(float64(hinge.ReactionTorque()))); !(tq <= hinge.DriveMax*1.01) {
 				t.Fatalf("step %d: RevoluteJoint drive exceeded DriveMax %v: got %v", step, hinge.DriveMax, tq)
 			}
 		}
 		if !near(hinge.JointAngle(), 1.2, 0.02) {
 			t.Fatalf("RevoluteJoint drive did not settle to DriveTarget 1.2: got %v", hinge.JointAngle())
 		}
-		if math.Abs(float64(hinge.JointSpeed())) > 0.05 {
+		if !(math.Abs(float64(hinge.JointSpeed())) <= 0.05) {
 			t.Fatalf("RevoluteJoint drive did not damp speed: speed=%v", hinge.JointSpeed())
 		}
 	})
@@ -578,7 +578,7 @@ func TestRevoluteJointPositionDrive(t *testing.T) {
 
 		for step := range 120 {
 			rw.Step(dt)
-			if ang := hinge.JointAngle(); ang > hinge.UpperAngle+0.02 {
+			if ang := hinge.JointAngle(); !(ang <= hinge.UpperAngle+0.02) {
 				t.Fatalf("step %d: drive pushed past UpperAngle: angle=%v upper=%v", step, ang, hinge.UpperAngle)
 			}
 		}
@@ -689,7 +689,7 @@ func TestPrismaticJointPositionDrive(t *testing.T) {
 			fx, fy := slider.ReactionForce()
 			// Project reaction force onto slide axis (3/5, 4/5) to inspect drive force cap.
 			fAxis := float32(math.Abs(float64(fx)*0.6 + float64(fy)*0.8))
-			if fAxis > slider.DriveMax*1.02 {
+			if !(fAxis <= slider.DriveMax*1.02) {
 				t.Fatalf("step %d: PrismaticJoint drive exceeded DriveMax %v: got %v", step, slider.DriveMax, fAxis)
 			}
 		}
@@ -704,7 +704,7 @@ func TestPrismaticJointPositionDrive(t *testing.T) {
 		slider.DriveTarget = 120
 		for step := range 120 {
 			rw.Step(dt)
-			if tr := slider.JointTranslation(); tr > slider.UpperTranslation+0.5 {
+			if tr := slider.JointTranslation(); !(tr <= slider.UpperTranslation+0.5) {
 				t.Fatalf("step %d: PrismaticJoint drive pushed past UpperTranslation: tr=%v upper=%v",
 					step, tr, slider.UpperTranslation)
 			}
@@ -1299,7 +1299,7 @@ func TestNonFiniteParametersGuardedAcrossNewJointsAndDrives(t *testing.T) {
 				core.Point{X: 320, Y: 100},
 				bad.val,
 			)
-			if math.IsNaN(float64(pj.Ratio)) || math.IsInf(float64(pj.Ratio), 0) || pj.Ratio <= 0 {
+			if math.IsNaN(float64(pj.Ratio)) || math.IsInf(float64(pj.Ratio), 0) || !(pj.Ratio > 0) {
 				t.Fatalf("NewPulleyJoint did not sanitize non-finite ratio %v -> got %v", bad.val, pj.Ratio)
 			}
 			pj.GroundAnchorA = core.Point{X: core.Points(bad.val), Y: 40}
@@ -1354,10 +1354,10 @@ func TestGearJointEdgeCasesCrossWorldBrokenZeroRatioAndFourDynamicBodies(t *test
 		for range 30 {
 			rw.Step(dt)
 		}
-		if math.Abs(float64(b2.Angle)) > 1e-4 {
+		if !(math.Abs(float64(b2.Angle)) <= 1e-4) {
 			t.Fatalf("Ratio==0 GearJoint moved b2: angle=%v", b2.Angle)
 		}
-		if math.Abs(float64(b1.Angle)) < 0.5 {
+		if !(math.Abs(float64(b1.Angle)) >= 0.5) {
 			t.Fatalf("Ratio==0 GearJoint locked b1: angle=%v", b1.Angle)
 		}
 	})
@@ -1388,7 +1388,7 @@ func TestGearJointEdgeCasesCrossWorldBrokenZeroRatioAndFourDynamicBodies(t *test
 			w2.Step(dt)
 			w1.Step(dt)
 		}
-		if math.Abs(float64(b2.Angle)) > 1e-4 {
+		if !(math.Abs(float64(b2.Angle)) <= 1e-4) {
 			t.Fatalf("cross-world GearJoint leaked impulse into w2 body: b2.Angle=%v", b2.Angle)
 		}
 	})
@@ -1455,7 +1455,7 @@ func TestGearJointEdgeCasesCrossWorldBrokenZeroRatioAndFourDynamicBodies(t *test
 		for range 15 {
 			rw2.Step(dt)
 		}
-		if math.Abs(float64(c2.Angle-angBefore)) > 1e-4 {
+		if !(math.Abs(float64(c2.Angle-angBefore)) <= 1e-4) {
 			t.Fatalf("GearJoint stayed active after sub-joint broke: before=%v after=%v", angBefore, c2.Angle)
 		}
 	})

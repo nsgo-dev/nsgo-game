@@ -137,11 +137,11 @@ func TestCharacterBodyWalkUpAndDown30DegreeSlope(t *testing.T) {
 		}
 	}
 	// Character should have descended smoothly along the ramp back toward y=200.
-	if ch.Body.Shape.Box.Bottom() <= expectedY+20 {
+	if !(ch.Body.Shape.Box.Bottom() > expectedY+20) {
 		t.Fatalf("character did not descend downhill slope: bottom=%v (started at %v)", ch.Body.Shape.Box.Bottom(), expectedY)
 	}
 	rightEdgeAfter := ch.Body.Shape.Box.Right()
-	if rightEdgeAfter > 50 {
+	if !(rightEdgeAfter <= 50) {
 		wantDownY := 200 - (rightEdgeAfter-50)*float32(math.Tan(rad30))
 		if !near(ch.Body.Shape.Box.Bottom(), wantDownY, 0.5) {
 			t.Fatalf("downhill snapped bottom=%v, want ~%v", ch.Body.Shape.Box.Bottom(), wantDownY)
@@ -169,7 +169,7 @@ func TestCharacterBodyClimbsOntoSolidTileAtSlopeTop(t *testing.T) {
 			t.Fatalf("step %d: left the ground at x=%v, bottom %v", i, ch.Body.Shape.Box.X, ch.Body.Shape.Box.Bottom())
 		}
 	}
-	if b := ch.Body.Shape.Box; b.X < 80 || b.Bottom() != 32 {
+	if b := ch.Body.Shape.Box; !(b.X >= 80) || b.Bottom() != 32 {
 		t.Fatalf("ended at x=%v, bottom %v; want on the tile top at 32 past x=80", b.X, b.Bottom())
 	}
 
@@ -231,7 +231,7 @@ func TestCharacterBodyBlockedBy60DegreeSlope(t *testing.T) {
 		t.Fatalf("expected 60 deg slope to block character with OnRightWall")
 	}
 	// Right edge must remain at or left of slope base x=60 (i.e. X <= 44).
-	if ch.Body.Shape.Box.Right() > 60.1 {
+	if !(ch.Body.Shape.Box.Right() <= 60.1) {
 		t.Fatalf("character penetrated 60 deg slope: right=%v, want <= 60", ch.Body.Shape.Box.Right())
 	}
 	if !near(ch.Body.Shape.Box.Bottom(), 200, 0.5) {

@@ -257,7 +257,7 @@ func TestTurbulence2DDeterminismAndDivergenceFree(t *testing.T) {
 		_, ayP := sampleAcc(12.3, -7.4+eps, speed)
 		_, ayM := sampleAcc(12.3, -7.4-eps, speed)
 		div := (axP-axM)/(2*eps) + (ayP-ayM)/(2*eps)
-		if math.Abs(float64(div)) > 0.05 {
+		if !(math.Abs(float64(div)) <= 0.05) {
 			t.Fatalf("speed=%v: 2D curl noise divergence = %v, want ~0", speed, div)
 		}
 	}
@@ -509,7 +509,7 @@ func TestShapesLineAndAnnulus(t *testing.T) {
 		left, right := 0, 0
 		for i, p := range e.Particles() {
 			dx, dy := p.X-cx, p.Y-cy
-			if dx < -30-1e-4 || dx > 30+1e-4 || !near(dy, 0) {
+			if !(dx >= -30-1e-4) || !(dx <= 30+1e-4) || !near(dy, 0) {
 				t.Fatalf("line particle %d offset = (%v, %v), want x in [-30, 30], y=0", i, dx, dy)
 			}
 			if dx < 0 {
@@ -527,7 +527,7 @@ func TestShapesLineAndAnnulus(t *testing.T) {
 		e.Reset()
 		e.Burst(100)
 		for i, p := range e.Particles() {
-			if !near(p.X-cx, 0) || p.Y-cy < -30-1e-4 || p.Y-cy > 30+1e-4 {
+			if !near(p.X-cx, 0) || !(p.Y-cy >= -30-1e-4) || !(p.Y-cy <= 30+1e-4) {
 				t.Fatalf("rotated line particle %d offset = (%v, %v)", i, p.X-cx, p.Y-cy)
 			}
 		}
@@ -553,7 +553,7 @@ func TestShapesLineAndAnnulus(t *testing.T) {
 		innerHalf := 0
 		for i, p := range e.Particles() {
 			dist := math.Hypot(float64(p.X-cx), float64(p.Y-cy))
-			if dist < 10-1e-4 || dist > 20+1e-4 {
+			if !(dist >= 10-1e-4) || !(dist <= 20+1e-4) {
 				t.Fatalf("annulus particle %d dist = %v, want in [10, 20]", i, dist)
 			}
 			if dist < midR {

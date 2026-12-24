@@ -259,11 +259,11 @@ func TestSDFGridColliderFollowsItsTransform(t *testing.T) {
 		maxX = max(maxX, e.Particle(0).Position.X)
 	}
 	got := e.Particle(0)
-	if maxX > 4.5+1e-3 {
+	if !(maxX <= 4.5+1e-3) {
 		t.Fatalf("particle reached x = %v, past the moved surface at x = 5 less its 0.5 radius", maxX)
 	}
 	// The swept contact is refined to 1/64 of a step (about 0.003 here).
-	if math.Abs(float64(got.Position.X-4.5)) > 0.005 || got.Velocity.X > 1e-3 {
+	if !(math.Abs(float64(got.Position.X-4.5)) <= 0.005) || !(got.Velocity.X <= 1e-3) {
 		t.Fatalf("particle rests at %v with velocity %v, want it stopped against the wall at x = 4.5", got.Position, got.Velocity)
 	}
 }
@@ -286,7 +286,7 @@ func TestSDFFuncColliderFollowsItsTransform(t *testing.T) {
 	for range 40 {
 		e.Step(time.Second / 60)
 	}
-	if y := e.Particle(0).Position.Y; math.Abs(float64(y-4)) > 0.05 {
+	if y := e.Particle(0).Position.Y; !(math.Abs(float64(y-4)) <= 0.05) {
 		t.Fatalf("particle stops at y = %v, want the top of the sphere of radius 3 at (-6, 1): 4", y)
 	}
 }

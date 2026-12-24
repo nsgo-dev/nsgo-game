@@ -68,12 +68,12 @@ func TestMoveAndSlideFloorStopOnSlope(t *testing.T) {
 	if !gStop {
 		t.Fatal("FloorStopOnSlope=true: expected body to remain grounded on 30-degree slope")
 	}
-	if math.Abs(float64(exStop-sxStop)) > 1e-3 || math.Abs(float64(eyStop-syStop)) > 1e-3 {
+	if !(math.Abs(float64(exStop-sxStop)) <= 1e-3) || !(math.Abs(float64(eyStop-syStop)) <= 1e-3) {
 		t.Fatalf("FloorStopOnSlope=true drifted on 30-degree slope: start=(%v,%v) end=(%v,%v)", sxStop, syStop, exStop, eyStop)
 	}
 
 	sxSlide, _, exSlide, _, _ := runStand(false)
-	if exSlide >= sxSlide-5 {
+	if !(exSlide < sxSlide-5) {
 		t.Fatalf("FloorStopOnSlope=false expected downhill slide on 30-degree slope: startX=%v endX=%v", sxSlide, exSlide)
 	}
 
@@ -90,7 +90,7 @@ func TestMoveAndSlideFloorStopOnSlope(t *testing.T) {
 		mover.VY += 600 * dtSec
 		w.MoveAndSlideWith(mover, dt, opts)
 	}
-	if mover.Shape.Box.X <= x+30 || !mover.Grounded {
+	if !(mover.Shape.Box.X > x+30) || !mover.Grounded {
 		t.Fatalf("FloorStopOnSlope=true blocked uphill input: startX=%v endX=%v grounded=%v", x, mover.Shape.Box.X, mover.Grounded)
 	}
 	peakX := mover.Shape.Box.X
@@ -99,7 +99,7 @@ func TestMoveAndSlideFloorStopOnSlope(t *testing.T) {
 		mover.VY += 600 * dtSec
 		w.MoveAndSlideWith(mover, dt, opts)
 	}
-	if mover.Shape.Box.X >= peakX-30 || !mover.Grounded {
+	if !(mover.Shape.Box.X < peakX-30) || !mover.Grounded {
 		t.Fatalf("FloorStopOnSlope=true blocked downhill input: peakX=%v endX=%v grounded=%v", peakX, mover.Shape.Box.X, mover.Grounded)
 	}
 
@@ -125,7 +125,7 @@ func TestMoveAndSlideFloorStopOnSlope(t *testing.T) {
 		wc.MoveAndSlideWith(comp, dt, physics.MoveOptions{FloorStopOnSlope: true})
 	}
 	endB := comp.Bounds()
-	if !comp.Grounded || math.Abs(float64(endB.X-startB.X)) > 1e-3 || math.Abs(float64(endB.Y-startB.Y)) > 1e-3 {
+	if !comp.Grounded || !(math.Abs(float64(endB.X-startB.X)) <= 1e-3) || !(math.Abs(float64(endB.Y-startB.Y)) <= 1e-3) {
 		t.Fatalf("compound FloorStopOnSlope=true drifted: grounded=%v start=%+v end=%+v", comp.Grounded, startB, endB)
 	}
 }
@@ -191,24 +191,24 @@ func TestMoveAndSlideFloorConstantSpeed(t *testing.T) {
 	if !upGrounded || !downGrounded {
 		t.Fatalf("FloorConstantSpeed=true lost ground: up=%v down=%v", upGrounded, downGrounded)
 	}
-	if math.Abs(upConst-flatDist) > 0.5 || math.Abs(downConst-flatDist) > 0.5 {
+	if !(math.Abs(upConst-flatDist) <= 0.5) || !(math.Abs(downConst-flatDist) <= 0.5) {
 		t.Fatalf("FloorConstantSpeed=true surface distances: flat=%.3f up=%.3f down=%.3f, want ~%.3f", flatDist, upConst, downConst, flatDist)
 	}
 
 	// Even with FloorSnapLength=0, steady uphill and downhill walks remain grounded at constant speed.
 	upNoSnap, upNSGrounded := measureRamp(speed, true, 0)
 	downNoSnap, downNSGrounded := measureRamp(-speed, true, 0)
-	if !upNSGrounded || !downNSGrounded || math.Abs(upNoSnap-flatDist) > 0.5 || math.Abs(downNoSnap-flatDist) > 0.5 {
+	if !upNSGrounded || !downNSGrounded || !(math.Abs(upNoSnap-flatDist) <= 0.5) || !(math.Abs(downNoSnap-flatDist) <= 0.5) {
 		t.Fatalf("FloorConstantSpeed=true without snap: up=(%.3f,%v) down=(%.3f,%v), want ~(%.3f,true)", upNoSnap, upNSGrounded, downNoSnap, downNSGrounded, flatDist)
 	}
 
 	// With FloorConstantSpeed=false, uphill is slower and downhill with snap is faster.
 	upVar, _ := measureRamp(speed, false, 8)
 	downVar, _ := measureRamp(-speed, false, 8)
-	if upVar >= upConst-3 {
+	if !(upVar < upConst-3) {
 		t.Fatalf("FloorConstantSpeed=false uphill (%.3f) should be noticeably slower than constant speed (%.3f)", upVar, upConst)
 	}
-	if downVar <= downConst+3 {
+	if !(downVar > downConst+3) {
 		t.Fatalf("FloorConstantSpeed=false downhill (%.3f) should be noticeably faster than constant speed (%.3f)", downVar, downConst)
 	}
 
@@ -231,7 +231,7 @@ func TestMoveAndSlideFloorConstantSpeed(t *testing.T) {
 		ch.Move(nil, []physics.Slope{slope}, nil, dt)
 	}
 	cDist := math.Hypot(float64(ch.Body.Shape.Box.X)-c0X, float64(ch.Body.Shape.Box.Y)-c0Y)
-	if !ch.Grounded || math.Abs(cDist-flatDist) > 0.8 {
+	if !ch.Grounded || !(math.Abs(cDist-flatDist) <= 0.8) {
 		t.Fatalf("CharacterBody FloorConstantSpeed slope dist=%.3f grounded=%v, want ~%.3f", cDist, ch.Grounded, flatDist)
 	}
 }
@@ -255,9 +255,7 @@ func TestMoveAndSlideFloorBlockOnWall(t *testing.T) {
 			mover.VX = 120
 			mover.VY += 600 * dtSec
 			res := w.MoveAndSlideWith(mover, dt, opts)
-			if mover.Shape.Circle.Y < minY {
-				minY = mover.Shape.Circle.Y
-			}
+			minY = min(minY, mover.Shape.Circle.Y)
 			if res.OnRightWall {
 				hitWall = true
 			}
@@ -270,15 +268,15 @@ func TestMoveAndSlideFloorBlockOnWall(t *testing.T) {
 	if !wallBlock || !gBlock {
 		t.Fatalf("FloorBlockOnWall=true: expected wall and floor contact, got wall=%v grounded=%v", wallBlock, gBlock)
 	}
-	if sYBlock-minYBlock > 1e-2 {
+	if !(sYBlock-minYBlock <= 1e-2) {
 		t.Fatalf("FloorBlockOnWall=true climbed 60-degree wall: startY=%v minY=%v", sYBlock, minYBlock)
 	}
-	if rightBlock > 65 {
+	if !(rightBlock <= 65) {
 		t.Fatalf("FloorBlockOnWall=true penetrated 60-degree wall: right=%v", rightBlock)
 	}
 
 	sYSlide, minYSlide, _, _, _ := runSteepWall(false)
-	if sYSlide-minYSlide < 5 {
+	if !(sYSlide-minYSlide >= 5) {
 		t.Fatalf("FloorBlockOnWall=false expected upward slide along 60-degree wall: startY=%v minY=%v", sYSlide, minYSlide)
 	}
 
@@ -307,7 +305,7 @@ func TestMoveAndSlideFloorBlockOnWall(t *testing.T) {
 	if !hitVertWall {
 		t.Fatal("expected uphill mover to hit vertical wall")
 	}
-	if wallHitY-m2.Shape.Box.Y > 0.25 {
+	if !(wallHitY-m2.Shape.Box.Y <= 0.25) {
 		t.Fatalf("FloorBlockOnWall=true climbed vertical wall from 30-degree slope: hitY=%v finalY=%v", wallHitY, m2.Shape.Box.Y)
 	}
 
@@ -319,7 +317,7 @@ func TestMoveAndSlideFloorBlockOnWall(t *testing.T) {
 	jumper.VX = 120
 	jumper.VY = -240
 	res := w3.MoveAndSlideWith(jumper, dt, physics.MoveOptions{FloorBlockOnWall: true})
-	if jumper.Shape.Circle.Y >= 192-1.5 || res.OnFloor {
+	if !(jumper.Shape.Circle.Y < 192-1.5) || res.OnFloor {
 		t.Fatalf("FloorBlockOnWall=true blocked jump next to steep wall: Y=%v onFloor=%v", jumper.Shape.Circle.Y, res.OnFloor)
 	}
 }
@@ -582,14 +580,14 @@ func TestMovingPlatformRotatingCarryAndLeave(t *testing.T) {
 	footY := float64(ch.Body.Shape.Box.Bottom())
 	wantFootX := pivotX + radius*math.Cos(angle)
 	wantFootY := pivotY + radius*math.Sin(angle)
-	if math.Abs(footX-wantFootX) > 0.25 || math.Abs(footY-wantFootY) > 0.25 {
+	if !(math.Abs(footX-wantFootX) <= 0.25) || !(math.Abs(footY-wantFootY) <= 0.25) {
 		t.Fatalf("rotating carry foot=(%.3f, %.3f), want (%.3f, %.3f)", footX, footY, wantFootX, wantFootY)
 	}
 
 	// Verify PlatformVelocity matches tangential velocity v = omega x r = (-omega*ry, +omega*rx).
 	wantVX := -omega * (wantFootY - pivotY)
 	wantVY := omega * (wantFootX - pivotX)
-	if math.Abs(float64(ch.PlatformVelocity.X)-wantVX) > 0.5 || math.Abs(float64(ch.PlatformVelocity.Y)-wantVY) > 0.5 {
+	if !(math.Abs(float64(ch.PlatformVelocity.X)-wantVX) <= 0.5) || !(math.Abs(float64(ch.PlatformVelocity.Y)-wantVY) <= 0.5) {
 		t.Fatalf("PlatformVelocity=(%v,%v), want (~%.2f, ~%.2f)", ch.PlatformVelocity.X, ch.PlatformVelocity.Y, wantVX, wantVY)
 	}
 	if lastRes.PlatformVelocity != ch.PlatformVelocity {
@@ -603,7 +601,7 @@ func TestMovingPlatformRotatingCarryAndLeave(t *testing.T) {
 	if ch.Grounded {
 		t.Fatal("expected character to detach on jump from rotating platform")
 	}
-	if math.Abs(float64(ch.Body.VX)-wantVX) > 0.5 || math.Abs(float64(ch.Body.VY)-(-260+wantVY)) > 0.5 {
+	if !(math.Abs(float64(ch.Body.VX)-wantVX) <= 0.5) || !(math.Abs(float64(ch.Body.VY)-(-260+wantVY)) <= 0.5) {
 		t.Fatalf("takeoff velocity=(%v,%v), want (~%.2f, ~%.2f)", ch.Body.VX, ch.Body.VY, wantVX, -260+wantVY)
 	}
 	takeoffVX := ch.Body.VX
@@ -640,7 +638,7 @@ func TestMoveAndSlideCollideKinematicRigid(t *testing.T) {
 			player.VX = 200
 			w.MoveAndSlide(player, dt)
 		}
-		if player.Shape.Box.X < 100 {
+		if !(player.Shape.Box.X >= 100) {
 			t.Fatalf("legacy MoveAndSlide was blocked by kinematic rigid body: X=%v", player.Shape.Box.X)
 		}
 	}
@@ -746,7 +744,7 @@ func TestMoveAndSlideCollideKinematicRigid(t *testing.T) {
 			contactY := float64(player.Shape.Circle.Y) - float64(lastRes.FloorNormal.Y)*6
 			wantPVX := -float64(beam.AngularVel) * (contactY - float64(beam.Y))
 			wantPVY := float64(beam.AngularVel) * (contactX - float64(beam.X))
-			if math.Abs(float64(lastRes.PlatformVelocity.X)-wantPVX) > 2.0 || math.Abs(float64(lastRes.PlatformVelocity.Y)-wantPVY) > 2.0 {
+			if !(math.Abs(float64(lastRes.PlatformVelocity.X)-wantPVX) <= 2.0) || !(math.Abs(float64(lastRes.PlatformVelocity.Y)-wantPVY) <= 2.0) {
 				t.Fatalf("%s PlatformVelocity=(%v,%v), want (~%.2f, ~%.2f)", tc.name, lastRes.PlatformVelocity.X, lastRes.PlatformVelocity.Y, wantPVX, wantPVY)
 			}
 
@@ -758,7 +756,7 @@ func TestMoveAndSlideCollideKinematicRigid(t *testing.T) {
 			if jumpRes.OnFloor {
 				t.Fatalf("%s failed to jump off rotating beam", tc.name)
 			}
-			if math.Abs(float64(player.VY)-(-260+float64(lastRes.PlatformVelocity.Y))) > 1.5 {
+			if !(math.Abs(float64(player.VY)-(-260+float64(lastRes.PlatformVelocity.Y))) <= 1.5) {
 				t.Fatalf("%s takeoff VY=%v, want ~%.2f", tc.name, player.VY, -260+float64(lastRes.PlatformVelocity.Y))
 			}
 		})
@@ -828,7 +826,7 @@ func TestMoveAndSlideCollideKinematicRigid(t *testing.T) {
 			p2.VY += 600 * dtSec
 			w2.MoveAndSlideWith(p2, dt, physics.MoveOptions{CollideKinematicRigid: true})
 		}
-		if p2.Shape.Box.Bottom() <= 110 {
+		if !(p2.Shape.Box.Bottom() > 110) {
 			t.Fatalf("one-way kinematic drop-through failed: bottom=%v", p2.Shape.Box.Bottom())
 		}
 	}
@@ -850,7 +848,7 @@ func TestMoveAndSlidePushDynamicRigid(t *testing.T) {
 			player.VX = 180
 			w.MoveAndSlide(player, dt)
 		}
-		if player.Shape.Box.X < 100 || crate.VX != 0 {
+		if !(player.Shape.Box.X >= 100) || crate.VX != 0 {
 			t.Fatalf("legacy MoveAndSlide interacted with dynamic crate: playerX=%v crateVX=%v", player.Shape.Box.X, crate.VX)
 		}
 	}
@@ -880,17 +878,17 @@ func TestMoveAndSlidePushDynamicRigid(t *testing.T) {
 			rw.Step(dt)
 
 			crateLeft := crate.X - 10
-			if player.Shape.Box.Right() > crateLeft+0.5 {
+			if !(player.Shape.Box.Right() <= crateLeft+0.5) {
 				t.Fatalf("step %d: player interpenetrated dynamic crate: playerRight=%v crateLeft=%v", step, player.Shape.Box.Right(), crateLeft)
 			}
-			if math.Abs(float64(crate.VX)) > 250 || math.IsNaN(float64(crate.X)) {
+			if !(math.Abs(float64(crate.VX)) <= 250) || math.IsNaN(float64(crate.X)) {
 				t.Fatalf("step %d: dynamic crate exploded: X=%v VX=%v", step, crate.X, crate.VX)
 			}
 			if crate.AngularVel != 0 {
 				t.Fatalf("step %d: LockRotation crate gained AngularVel=%v", step, crate.AngularVel)
 			}
 		}
-		if crate.X <= 135 {
+		if !(crate.X > 135) {
 			t.Fatalf("crate was not pushed across floor: X=%v, want > 135", crate.X)
 		}
 	}
@@ -927,7 +925,7 @@ func TestMoveAndSlidePushDynamicRigid(t *testing.T) {
 			}
 			rw.Step(dt)
 		}
-		if !woke || crate.X <= 120 {
+		if !woke || !(crate.X > 120) {
 			t.Fatalf("pushing sleeping crate failed: woke=%v sleeping=%v X=%v", woke, crate.Sleeping(), crate.X)
 		}
 	}
@@ -953,7 +951,7 @@ func TestMoveAndSlidePushDynamicRigid(t *testing.T) {
 
 		vxCapped, _ := singleImpact(40, 2.0, true, 95)
 		// Impulse capped at 40 on mass 4 -> VX <= 10.
-		if vxCapped <= 0 || vxCapped > 10.01 {
+		if !(vxCapped > 0) || !(vxCapped <= 10.01) {
 			t.Fatalf("MaxPushImpulse=40 on mass 4 gave VX=%v, want (0, 10]", vxCapped)
 		}
 
@@ -973,7 +971,7 @@ func TestMoveAndSlidePushDynamicRigid(t *testing.T) {
 		// Non-finite / negative MaxPushImpulse and PushMassRatio stay finite and bounded.
 		for _, bad := range []float32{-5, float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1))} {
 			vxBad, avBad := singleImpact(bad, bad, false, 95)
-			if math.IsNaN(float64(vxBad)) || math.IsInf(float64(vxBad), 0) || vxBad <= 0 || vxBad > 200 ||
+			if math.IsNaN(float64(vxBad)) || math.IsInf(float64(vxBad), 0) || !(vxBad > 0) || !(vxBad <= 200) ||
 				math.IsNaN(float64(avBad)) || math.IsInf(float64(avBad), 0) {
 				t.Fatalf("non-finite/negative push params (%v): VX=%v AV=%v", bad, vxBad, avBad)
 			}
@@ -1018,7 +1016,7 @@ func TestMoveAndSlidePushDynamicRigid(t *testing.T) {
 		if sensorCrate.VX != 0 || wrongLayer.VX != 0 || excluded.VX != 0 {
 			t.Fatalf("filtered dynamic crates were pushed: sensor=%v wrongLayer=%v excluded=%v", sensorCrate.VX, wrongLayer.VX, excluded.VX)
 		}
-		if target.VX <= 0 {
+		if !(target.VX > 0) {
 			t.Fatalf("target dynamic crate was not pushed: VX=%v", target.VX)
 		}
 	}
@@ -1121,7 +1119,7 @@ func TestMoveAndSlideAndCharacterBodyZeroAllocsNewOptions(t *testing.T) {
 			w.MoveAndSlideWithInto(player, dt, opts, &res)
 		}
 		step()
-		if !res.OnFloor || len(res.Collisions) == 0 || crate.VX <= 0 {
+		if !res.OnFloor || len(res.Collisions) == 0 || !(crate.VX > 0) {
 			t.Fatalf("unexpected warmup state: onFloor=%v cols=%d crateVX=%v", res.OnFloor, len(res.Collisions), crate.VX)
 		}
 		if allocs := testing.AllocsPerRun(100, step); allocs != 0 {
@@ -1167,7 +1165,7 @@ func TestMoveAndSlideAndCharacterBodyZeroAllocsNewOptions(t *testing.T) {
 			ch.MoveWorldInto(w, nil, nil, dt, &res)
 		}
 		step()
-		if !res.Grounded || crate.VX <= 0 {
+		if !res.Grounded || !(crate.VX > 0) {
 			t.Fatalf("unexpected CharacterBody fast-path warmup: grounded=%v crateVX=%v", res.Grounded, crate.VX)
 		}
 		if allocs := testing.AllocsPerRun(100, step); allocs != 0 {
@@ -1263,7 +1261,7 @@ func TestMoveAndSlideFloorBlockOnWallWithFloorSnapAndBodyOrder(t *testing.T) {
 			if !res.OnFloor {
 				t.Fatalf("step %d: lost Grounded against 60-deg wall with FloorSnapLength=8 (pos=(%v,%v))", step, mover.Shape.Circle.X, mover.Shape.Circle.Y)
 			}
-			if startY-mover.Shape.Circle.Y > 1e-2 {
+			if !(startY-mover.Shape.Circle.Y <= 1e-2) {
 				t.Fatalf("step %d: climbed 60-deg wall: startY=%v curY=%v", step, startY, mover.Shape.Circle.Y)
 			}
 		}
@@ -1299,7 +1297,7 @@ func TestMoveAndSlideFloorBlockOnWallWithFloorSnapAndBodyOrder(t *testing.T) {
 			if !res.OnFloor {
 				t.Fatalf("step %d: lost Grounded on TileGrid floor against 60-deg wall (pos=(%v,%v))", step, mover.Shape.Circle.X, mover.Shape.Circle.Y)
 			}
-			if startY-mover.Shape.Circle.Y > 1e-2 {
+			if !(startY-mover.Shape.Circle.Y <= 1e-2) {
 				t.Fatalf("step %d: climbed 60-deg wall on TileGrid floor: startY=%v curY=%v", step, startY, mover.Shape.Circle.Y)
 			}
 		}
@@ -1449,7 +1447,7 @@ func TestFloorConstantSpeedIntoVerticalWallWithoutFloorBlockOnWall(t *testing.T)
 				hitWall = true
 				wallY = mover.Shape.Box.Y
 			}
-			if wallY-mover.Shape.Box.Y > 0.25 {
+			if !(wallY-mover.Shape.Box.Y <= 0.25) {
 				t.Fatalf("step %d: FloorConstantSpeed=true climbed vertical wall with FloorBlockOnWall=false: wallY=%v curY=%v", step, wallY, mover.Shape.Box.Y)
 			}
 		}
@@ -1492,7 +1490,7 @@ func TestPushDynamicRigidSingleStepMaxImpulseBudgetMultiFace(t *testing.T) {
 		t.Fatalf("expected multi-face collision against L-shaped compound crate, got %d collisions", len(res.Collisions))
 	}
 	totalImpulse := float64(crate.Mass) * math.Hypot(float64(crate.VX), float64(crate.VY))
-	if totalImpulse > float64(maxImp)+1e-2 {
+	if !(totalImpulse <= float64(maxImp)+1e-2) {
 		t.Fatalf("multi-face single-step impulse = %.3f, exceeded MaxPushImpulse = %v (cols=%d v=(%v,%v))", totalImpulse, maxImp, len(res.Collisions), crate.VX, crate.VY)
 	}
 }
@@ -1581,7 +1579,7 @@ func TestSafeMarginTightCorridorAndSlope(t *testing.T) {
 		}
 	}
 	dist := math.Hypot(float64(sMover.Shape.Box.X)-p0X, float64(sMover.Shape.Box.Y)-p0Y)
-	if math.Abs(dist-60) > 1.0 {
+	if !(math.Abs(dist-60) <= 1.0) {
 		t.Fatalf("SafeMargin=0.5 uphill dist=%.3f, want ~60", dist)
 	}
 }
@@ -1640,7 +1638,7 @@ func TestFloorStopOnSlopeAirborneAndInvertedUpCeilingWalk(t *testing.T) {
 		cMover.VY -= 600 * dtSec
 		wCeil.MoveAndSlideWith(cMover, dt, ceilOpts)
 	}
-	if !cMover.Grounded || math.Abs(float64(cMover.Shape.Box.X-sx)) > 1e-3 || math.Abs(float64(cMover.Shape.Box.Y-sy)) > 1e-3 {
+	if !cMover.Grounded || !(math.Abs(float64(cMover.Shape.Box.X-sx)) <= 1e-3) || !(math.Abs(float64(cMover.Shape.Box.Y-sy)) <= 1e-3) {
 		t.Fatalf("inverted UpY=+1 FloorStopOnSlope drifted: grounded=%v start=(%v,%v) end=(%v,%v)", cMover.Grounded, sx, sy, cMover.Shape.Box.X, cMover.Shape.Box.Y)
 	}
 
@@ -1715,7 +1713,7 @@ func TestRotatingMovingPlatformBlockedBySolidWallAndCeiling(t *testing.T) {
 		ch.Body.VX = 0
 		ch.Body.VY = 0
 		ch.Move(grid, nil, []*physics.MovingPlatform{plat}, dt)
-		if ch.Body.Shape.Box.Right() > 160.01 {
+		if !(ch.Body.Shape.Box.Right() <= 160.01) {
 			t.Fatalf("rotating MovingPlatform pushed character through solid wall: right=%v", ch.Body.Shape.Box.Right())
 		}
 	}
@@ -1736,7 +1734,7 @@ func TestRotatingMovingPlatformBlockedBySolidWallAndCeiling(t *testing.T) {
 		ch2.Body.VX = 0
 		ch2.Body.VY = 0
 		ch2.Move(grid, nil, []*physics.MovingPlatform{plat2}, dt)
-		if ch2.Body.Shape.Box.Top() < 95.99 {
+		if !(ch2.Body.Shape.Box.Top() >= 95.99) {
 			t.Fatalf("rotating MovingPlatform pushed character through solid ceiling: top=%v", ch2.Body.Shape.Box.Top())
 		}
 	}

@@ -40,7 +40,7 @@ func TestNewPolygonHull(t *testing.T) {
 	if p.Count != 4 {
 		t.Fatalf("Count = %d, want 4: %+v", p.Count, p.Vertices[:p.Count])
 	}
-	if a := signedArea(p); math.Abs(a-100) > 1e-9 {
+	if a := signedArea(p); !(math.Abs(a-100) <= 1e-9) {
 		t.Fatalf("signed area = %v, want +100 (clockwise on screen)", a)
 	}
 	b := p.Bounds()
@@ -82,7 +82,7 @@ func regularPolygonPoints(n int, r float64) []core.Point {
 
 func TestNewBoxPolygon(t *testing.T) {
 	p := physics.NewBoxPolygon(5, 5, 10, 4, 0)
-	if p.Count != 4 || signedArea(p) <= 0 {
+	if p.Count != 4 || !(signedArea(p) > 0) {
 		t.Fatalf("NewBoxPolygon = %+v", p)
 	}
 	if b := p.Bounds(); b != (physics.Box{X: 0, Y: 3, W: 10, H: 4}) {
@@ -209,7 +209,7 @@ func TestShapeMassProperties(t *testing.T) {
 	}
 	// A rounded polygon is heavier in area and inertia than its core.
 	rounded := physics.PolygonShape(mustPolygon(t, 0.5, 0, 0, 4, 0, 4, 2, 0, 2))
-	if rounded.Area() <= square.Area() || rounded.MomentOfInertia(3) <= square.MomentOfInertia(3) {
+	if !(rounded.Area() > square.Area()) || !(rounded.MomentOfInertia(3) > square.MomentOfInertia(3)) {
 		t.Fatalf("rounded area %v inertia %v not above the core's", rounded.Area(), rounded.MomentOfInertia(3))
 	}
 
@@ -228,7 +228,7 @@ func TestShapeMassProperties(t *testing.T) {
 	}
 	// A long thin capsule approaches a rod: m L^2 / 12.
 	rod := physics.CapsuleShape(physics.Capsule{X1: 0, Y1: 0, X2: 100, Y2: 0, R: 0.01})
-	if i := rod.MomentOfInertia(1); math.Abs(float64(i)-100*100/12.0)/(100*100/12.0) > 1e-3 {
+	if i := rod.MomentOfInertia(1); !(math.Abs(float64(i)-100*100/12.0)/(100*100/12.0) <= 1e-3) {
 		t.Fatalf("rod inertia = %v", i)
 	}
 
@@ -367,7 +367,7 @@ func TestConvexShapePairs(t *testing.T) {
 			if !tc.b.Contains(got.PointX, got.PointY) && tc.b.Kind != physics.ShapeSegment && tc.b.Kind != physics.ShapeChain {
 				// The contact point lies between the two surfaces, so within the rounded extent of b.
 				bb := tc.b.Bounds()
-				if got.PointX < bb.X-tc.depth || got.PointX > bb.X+bb.W+tc.depth || got.PointY < bb.Y-tc.depth || got.PointY > bb.Y+bb.H+tc.depth {
+				if !(got.PointX >= bb.X-tc.depth) || !(got.PointX <= bb.X+bb.W+tc.depth) || !(got.PointY >= bb.Y-tc.depth) || !(got.PointY <= bb.Y+bb.H+tc.depth) {
 					t.Fatalf("contact point (%v, %v) far from b %+v", got.PointX, got.PointY, bb)
 				}
 			}
@@ -572,13 +572,13 @@ func FuzzTestShapesConvex(f *testing.F) {
 				continue
 			}
 			l := math.Hypot(float64(ct.NormalX), float64(ct.NormalY))
-			if math.IsNaN(l) || math.Abs(l-1) > 1e-3 || !(ct.Depth > 0) || math.IsInf(float64(ct.Depth), 0) || math.IsNaN(float64(ct.PointX)) || math.IsNaN(float64(ct.PointY)) {
+			if math.IsNaN(l) || !(math.Abs(l-1) <= 1e-3) || !(ct.Depth > 0) || math.IsInf(float64(ct.Depth), 0) || math.IsNaN(float64(ct.PointX)) || math.IsNaN(float64(ct.PointY)) {
 				t.Fatalf("bad contact %+v for %+v / %+v", ct, a, b)
 			}
 		}
 		w := &physics.World{Bodies: []*physics.Body{{Shape: b}}}
 		for _, h := range w.Raycast(core.Point{X: core.Points(x), Y: core.Points(y)}, core.Point{X: core.Points(extra), Y: core.Points(size)}, physics.QueryBodies) {
-			if math.IsNaN(float64(h.T)) || h.T < 0 || h.T > 1 || math.IsNaN(float64(h.NormalX)) {
+			if math.IsNaN(float64(h.T)) || !(h.T >= 0) || !(h.T <= 1) || math.IsNaN(float64(h.NormalX)) {
 				t.Fatalf("bad raycast hit %+v", h)
 			}
 		}

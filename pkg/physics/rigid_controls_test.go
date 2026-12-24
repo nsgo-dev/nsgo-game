@@ -97,7 +97,7 @@ func TestRigidBodyLockRotation(t *testing.T) {
 		box.LockRotation = false
 		w.Step(dt)
 		wantInertia := float32(3.0 * (20.0*20.0 + 20.0*20.0) / 12.0)
-		if math.Abs(float64(box.Inertia-wantInertia)) > 1e-3 || box.InvInertia <= 0 {
+		if !(math.Abs(float64(box.Inertia-wantInertia)) <= 1e-3) || !(box.InvInertia > 0) {
 			t.Fatalf("after unlock Inertia=%v InvInertia=%v, want Inertia~%v", box.Inertia, box.InvInertia, wantInertia)
 		}
 
@@ -198,7 +198,7 @@ func TestRigidBodyCustomCenterOfMass(t *testing.T) {
 		iBoxBase := float64(box.Inertia)
 		box.SetCenterOfMass(core.Point{X: 10, Y: -5})
 		wantBoxI := iBoxBase + 4.0*(10*10+5*5)
-		if math.Abs(float64(box.Inertia)-wantBoxI) > 1e-2 {
+		if !(math.Abs(float64(box.Inertia)-wantBoxI) <= 1e-2) {
 			t.Fatalf("box Inertia = %v, want %v", box.Inertia, wantBoxI)
 		}
 		if got := box.WorldCenterOfMass(); got.X != 110 || got.Y != 95 {
@@ -207,7 +207,7 @@ func TestRigidBodyCustomCenterOfMass(t *testing.T) {
 
 		// ClearCenterOfMass restores base inertia.
 		box.ClearCenterOfMass()
-		if math.Abs(float64(box.Inertia)-iBoxBase) > 1e-2 || box.CenterOfMass != (core.Point{}) {
+		if !(math.Abs(float64(box.Inertia)-iBoxBase) <= 1e-2) || box.CenterOfMass != (core.Point{}) {
 			t.Fatalf("ClearCenterOfMass got Inertia=%v COM=%+v, want %v (0,0)", box.Inertia, box.CenterOfMass, iBoxBase)
 		}
 
@@ -225,7 +225,7 @@ func TestRigidBodyCustomCenterOfMass(t *testing.T) {
 		}
 		iPolyBase := float64(PolygonShape(poly).MomentOfInertia(3))
 		wantPolyI := iPolyBase + 3.0*(10*10)
-		if math.Abs(float64(pBody.Inertia)-wantPolyI) > 1e-1 {
+		if !(math.Abs(float64(pBody.Inertia)-wantPolyI) <= 1e-1) {
 			t.Fatalf("polygon Inertia = %v, want %v", pBody.Inertia, wantPolyI)
 		}
 
@@ -238,7 +238,7 @@ func TestRigidBodyCustomCenterOfMass(t *testing.T) {
 		iCompBase := float64(cBody.Inertia)
 		cBody.SetCenterOfMass(core.Point{X: 12, Y: 0})
 		wantCompI := iCompBase + 6.0*(12*12)
-		if math.Abs(float64(cBody.Inertia)-wantCompI) > 1e-1 {
+		if !(math.Abs(float64(cBody.Inertia)-wantCompI) <= 1e-1) {
 			t.Fatalf("compound Inertia = %v, want %v", cBody.Inertia, wantCompI)
 		}
 	})
@@ -259,7 +259,7 @@ func TestRigidBodyCustomCenterOfMass(t *testing.T) {
 
 		// Impulse at geometric origin (100, 100) has r = (-15, 0) from COM (115, 100), so +Y impulse gives negative torque.
 		b.ApplyImpulseAtPoint(0, 40, core.Point{X: 100, Y: 100})
-		if b.AngularVel >= 0 {
+		if !(b.AngularVel < 0) {
 			t.Fatalf("impulse at geometric center gave AngularVel=%v, want < 0", b.AngularVel)
 		}
 
@@ -270,10 +270,10 @@ func TestRigidBodyCustomCenterOfMass(t *testing.T) {
 			w.Step(dt)
 		}
 		comEnd := b.WorldCenterOfMass()
-		if math.Hypot(float64(comEnd.X-comStart.X), float64(comEnd.Y-comStart.Y)) > 1e-3 {
+		if !(math.Hypot(float64(comEnd.X-comStart.X), float64(comEnd.Y-comStart.Y)) <= 1e-3) {
 			t.Fatalf("WorldCenterOfMass drifted during free spin: start=%+v end=%+v", comStart, comEnd)
 		}
-		if math.Hypot(float64(b.X-100), float64(b.Y-100)) < 1.0 {
+		if !(math.Hypot(float64(b.X-100), float64(b.Y-100)) >= 1.0) {
 			t.Fatalf("geometric center (X, Y) did not orbit around WorldCenterOfMass: (%v, %v)", b.X, b.Y)
 		}
 	})
@@ -290,7 +290,7 @@ func TestRigidBodyCustomCenterOfMass(t *testing.T) {
 		for range 20 {
 			w.Step(dt)
 		}
-		if bar.Angle <= 0.05 {
+		if !(bar.Angle > 0.05) {
 			t.Fatalf("off-center COM bar did not swing under gravity: Angle=%v", bar.Angle)
 		}
 	})
@@ -310,7 +310,7 @@ func TestRigidBodyOneWayCollision(t *testing.T) {
 			w.Step(dt)
 		}
 		// Platform top is 120 - 6 = 114; box center should rest around 104.
-		if math.Abs(float64(box.Y-104)) > 1.5 {
+		if !(math.Abs(float64(box.Y-104)) <= 1.5) {
 			t.Fatalf("box falling from above did not land on one-way platform: Y=%v", box.Y)
 		}
 
@@ -325,15 +325,13 @@ func TestRigidBodyOneWayCollision(t *testing.T) {
 		minY := jumper.Y
 		for range 60 {
 			w2.Step(dt)
-			if jumper.Y < minY {
-				minY = jumper.Y
-			}
+			minY = min(minY, jumper.Y)
 		}
 		// Must never have snapped to top (Y <= 102), and should have fallen back below the platform.
-		if minY < 108 {
+		if !(minY >= 108) {
 			t.Fatalf("jumper snapped upward through one-way platform: minY=%v", minY)
 		}
-		if jumper.Y < 140 {
+		if !(jumper.Y >= 140) {
 			t.Fatalf("jumper did not fall back below platform after apex inside it: Y=%v", jumper.Y)
 		}
 
@@ -347,7 +345,7 @@ func TestRigidBodyOneWayCollision(t *testing.T) {
 		for range 120 {
 			w3.Step(dt)
 		}
-		if math.Abs(float64(hero.Y-104)) > 1.5 {
+		if !(math.Abs(float64(hero.Y-104)) <= 1.5) {
 			t.Fatalf("hero jumping through one-way platform did not land on top: Y=%v", hero.Y)
 		}
 	})
@@ -370,11 +368,11 @@ func TestRigidBodyOneWayCollision(t *testing.T) {
 			w.Step(dt)
 		}
 		// fromLeft must stop on the left side of the door (X <= 100 - 6 - 8 = 86).
-		if fromLeft.X > 88 {
+		if !(fromLeft.X <= 88) {
 			t.Fatalf("body from blocking side passed one-way door: X=%v", fromLeft.X)
 		}
 		// fromRight must pass cleanly to the left side of the door.
-		if fromRight.X > 60 {
+		if !(fromRight.X <= 60) {
 			t.Fatalf("body from behind was blocked by one-way door: X=%v", fromRight.X)
 		}
 
@@ -392,11 +390,11 @@ func TestRigidBodyOneWayCollision(t *testing.T) {
 			wRamp.Step(dt)
 		}
 		// ballAbove should stay above the ramp and slide down-left along its slope.
-		if ballAbove.Y > 130 || ballAbove.VX >= -5 {
+		if !(ballAbove.Y <= 130) || !(ballAbove.VX < -5) {
 			t.Fatalf("ballAbove did not slide along tilted one-way ramp: pos=(%v,%v) vel=(%v,%v)", ballAbove.X, ballAbove.Y, ballAbove.VX, ballAbove.VY)
 		}
 		// ballBelow should pass cleanly above the ramp center.
-		if ballBelow.Y > 105 {
+		if !(ballBelow.Y <= 105) {
 			t.Fatalf("ballBelow was blocked by tilted one-way ramp from underneath: Y=%v", ballBelow.Y)
 		}
 	})
@@ -415,7 +413,7 @@ func TestRigidBodyOneWayCollision(t *testing.T) {
 			wUp.Step(dt)
 		}
 		// After 0.5s platUp is at Y=80 (top=74); crate should be lifted above Y=70.
-		if crate.Y > 70 {
+		if !(crate.Y <= 70) {
 			t.Fatalf("rising kinematic one-way platform dropped crate: platY=%v crateY=%v", platUp.Y, crate.Y)
 		}
 
@@ -432,7 +430,7 @@ func TestRigidBodyOneWayCollision(t *testing.T) {
 			wDown.Step(dt)
 		}
 		// platDown passes from Y=80 to Y=170; target should remain untouched at Y=110.
-		if math.Abs(float64(target.Y-110)) > 1e-2 {
+		if !(math.Abs(float64(target.Y-110)) <= 1e-2) {
 			t.Fatalf("descending kinematic one-way platform disturbed body below: targetY=%v", target.Y)
 		}
 	})
@@ -452,10 +450,10 @@ func TestRigidBodyOneWayCollision(t *testing.T) {
 
 		w.AddBody(plat, down, up)
 		w.Step(dt)
-		if down.Y > 97 {
+		if !(down.Y <= 97) {
 			t.Fatalf("CCD bullet falling from front tunneled through one-way platform: Y=%v", down.Y)
 		}
-		if up.Y >= 97 {
+		if !(up.Y < 97) {
 			t.Fatalf("CCD bullet rising from behind was stopped by one-way platform: Y=%v", up.Y)
 		}
 	})
@@ -484,14 +482,14 @@ func TestRigidBodyOneWayCollision(t *testing.T) {
 		m1.VY = 300
 		w.Add(m1)
 		res := w.MoveAndSlide(m1, dt*4)
-		if !res.OnFloor || math.Abs(float64(m1.Shape.Box.Y-79)) > 0.5 {
+		if !res.OnFloor || !(math.Abs(float64(m1.Shape.Box.Y-79)) <= 0.5) {
 			t.Fatalf("mover did not land on RigidBody.OneWay: OnFloor=%v Y=%v", res.OnFloor, m1.Shape.Box.Y)
 		}
 		// OneWayDrop passes through oneWayRigid.
 		m1.OneWayDrop = true
 		m1.VY = 300
 		res = w.MoveAndSlide(m1, dt*4)
-		if res.OnFloor || m1.Shape.Box.Y <= 85 {
+		if res.OnFloor || !(m1.Shape.Box.Y > 85) {
 			t.Fatalf("OneWayDrop did not pass through RigidBody.OneWay: OnFloor=%v Y=%v", res.OnFloor, m1.Shape.Box.Y)
 		}
 
@@ -501,7 +499,7 @@ func TestRigidBodyOneWayCollision(t *testing.T) {
 		m2.VY = -600
 		w.Add(m2)
 		res = w.MoveAndSlide(m2, dt*4)
-		if len(res.Collisions) != 0 || m2.Shape.Box.Y > 85 {
+		if len(res.Collisions) != 0 || !(m2.Shape.Box.Y <= 85) {
 			t.Fatalf("mover rising through RigidBody.OneWay was blocked: colls=%d Y=%v", len(res.Collisions), m2.Shape.Box.Y)
 		}
 
@@ -510,7 +508,7 @@ func TestRigidBodyOneWayCollision(t *testing.T) {
 		mLeft.VX = 600
 		w.Add(mLeft)
 		res = w.MoveAndSlideWith(mLeft, dt*4, MoveOptions{Mode: MotionFloating})
-		if !res.OnWall || mLeft.Shape.Box.X > 184.5 {
+		if !res.OnWall || !(mLeft.Shape.Box.X <= 184.5) {
 			t.Fatalf("directional one-way Body did not block front side: OnWall=%v X=%v", res.OnWall, mLeft.Shape.Box.X)
 		}
 		w.Remove(mLeft)
@@ -519,7 +517,7 @@ func TestRigidBodyOneWayCollision(t *testing.T) {
 		mRight.VX = -600
 		w.Add(mRight)
 		res = w.MoveAndSlideWith(mRight, dt*4, MoveOptions{Mode: MotionFloating})
-		if len(res.Collisions) != 0 || mRight.Shape.Box.X > 180 {
+		if len(res.Collisions) != 0 || !(mRight.Shape.Box.X <= 180) {
 			t.Fatalf("directional one-way Body blocked back side: colls=%d X=%v", len(res.Collisions), mRight.Shape.Box.X)
 		}
 
@@ -528,7 +526,7 @@ func TestRigidBodyOneWayCollision(t *testing.T) {
 		mLeg.VY = 300
 		w.Add(mLeg)
 		res = w.MoveAndSlide(mLeg, dt*4)
-		if !res.OnFloor || math.Abs(float64(mLeg.Shape.Box.Y-84)) > 0.5 {
+		if !res.OnFloor || !(math.Abs(float64(mLeg.Shape.Box.Y-84)) <= 0.5) {
 			t.Fatalf("legacy Body.OneWay regression: OnFloor=%v Y=%v", res.OnFloor, mLeg.Shape.Box.Y)
 		}
 	})
@@ -586,7 +584,7 @@ func TestPairExceptionsIgnoreAllowCollision(t *testing.T) {
 		if !sawSensorEnd {
 			t.Fatal("ignoring active sensor pair did not emit SensorEvent ContactEnd")
 		}
-		if box.Y <= 130 {
+		if !(box.Y > 130) {
 			t.Fatalf("box did not fall through ignored floor: Y=%v", box.Y)
 		}
 
@@ -599,7 +597,7 @@ func TestPairExceptionsIgnoreAllowCollision(t *testing.T) {
 		wCCD.AddBody(wall, bullet)
 		wCCD.IgnoreCollision(wall, bullet)
 		wCCD.Step(dt)
-		if bullet.X < 140 {
+		if !(bullet.X >= 140) {
 			t.Fatalf("CCD bullet did not pass through ignored wall: X=%v", bullet.X)
 		}
 
@@ -622,7 +620,7 @@ func TestPairExceptionsIgnoreAllowCollision(t *testing.T) {
 		for range 10 {
 			wWake.Step(dt)
 		}
-		if b.X-a.X < 18 {
+		if !(b.X-a.X >= 18) {
 			t.Fatalf("pair did not separate after AllowCollision: a.X=%v b.X=%v", a.X, b.X)
 		}
 
@@ -677,7 +675,7 @@ func TestPairExceptionsIgnoreAllowCollision(t *testing.T) {
 
 		mover.VX = 600
 		res := w.MoveAndSlideWith(mover, dt*8, MoveOptions{Mode: MotionFloating})
-		if len(res.Collisions) != 0 || mover.Shape.Box.X < 60 {
+		if len(res.Collisions) != 0 || !(mover.Shape.Box.X >= 60) {
 			t.Fatalf("mover blocked by ignored body: colls=%d X=%v", len(res.Collisions), mover.Shape.Box.X)
 		}
 
@@ -685,7 +683,7 @@ func TestPairExceptionsIgnoreAllowCollision(t *testing.T) {
 		mover.Shape.Box.X = 0
 		mover.VX = 600
 		res = w.MoveAndSlideWith(mover, dt*8, MoveOptions{Mode: MotionFloating})
-		if !res.OnWall || mover.Shape.Box.X > 16.5 {
+		if !res.OnWall || !(mover.Shape.Box.X <= 16.5) {
 			t.Fatalf("mover not blocked after AllowCollision: OnWall=%v X=%v", res.OnWall, mover.Shape.Box.X)
 		}
 
@@ -742,7 +740,7 @@ func TestRigidWorldShouldCollideAndPreSolve(t *testing.T) {
 		if !sawFloorBegin {
 			t.Fatal("expected floor-box ContactBegin before suppressing")
 		}
-		if bullet.X < 270 {
+		if !(bullet.X >= 270) {
 			t.Fatalf("ShouldCollide=false did not suppress CCD bullet vs wall: X=%v", bullet.X)
 		}
 
@@ -760,7 +758,7 @@ func TestRigidWorldShouldCollideAndPreSolve(t *testing.T) {
 		if !sawEnd {
 			t.Fatal("ShouldCollide turning false did not emit ContactEnd")
 		}
-		if box.Y <= 130 {
+		if !(box.Y > 130) {
 			t.Fatalf("box did not fall after ShouldCollide returned false: Y=%v", box.Y)
 		}
 	})
@@ -784,7 +782,7 @@ func TestRigidWorldShouldCollideAndPreSolve(t *testing.T) {
 			for range 60 {
 				w.Step(dt)
 			}
-			if box.X <= 130 || box.VX < 40 {
+			if !(box.X > 130) || !(box.VX >= 40) {
 				t.Fatalf("floorFirst=%v: TangentSpeed conveyor did not drive box +X: X=%v VX=%v", floorFirst, box.X, box.VX)
 			}
 			if box.Sleeping() {
@@ -832,7 +830,7 @@ func TestRigidWorldShouldCollideAndPreSolve(t *testing.T) {
 			t.Fatalf("non-finite PreSolve overrides polluted state: pos=(%v,%v) vel=(%v,%v)", bSan.X, bSan.Y, bSan.VX, bSan.VY)
 		}
 		// Friction was clamped to 0 so horizontal speed stays close to 100.
-		if bSan.VX < 95 {
+		if !(bSan.VX >= 95) {
 			t.Fatalf("NaN Friction was not clamped to 0: VX=%v", bSan.VX)
 		}
 
@@ -868,7 +866,7 @@ func TestRigidWorldShouldCollideAndPreSolve(t *testing.T) {
 				}
 			}
 		}
-		if !sawTileEnd || bDis.Y < 105 {
+		if !sawTileEnd || !(bDis.Y >= 105) {
 			t.Fatalf("PreSolve.Disable() did not end tile contact and let body fall: sawEnd=%v Y=%v", sawTileEnd, bDis.Y)
 		}
 	})
@@ -1074,7 +1072,7 @@ func TestPreSolveDisableTileSeamNoGhostSentinel(t *testing.T) {
 		for range 15 {
 			w.Step(dt)
 		}
-		if box.Y < 110 {
+		if !(box.Y >= 110) {
 			t.Fatalf("box did not fall through disabled 2-tile seam: Y=%v", box.Y)
 		}
 	})
@@ -1167,7 +1165,7 @@ func TestOneWaySpeculativeDistancePolygonCapsuleCompound(t *testing.T) {
 				w.Step(dt)
 			}
 			// Must NOT poison oneWayPassThrough; must land on top (~Y=100.5).
-			if b.Y > 105 {
+			if !(b.Y <= 105) {
 				t.Fatalf("%s fell through one-way platform after speculative hop: Y=%v", tc.name, b.Y)
 			}
 		})
@@ -1184,7 +1182,7 @@ func TestOneWaySpeculativeDistancePolygonCapsuleCompound(t *testing.T) {
 			for range 90 {
 				w.Step(dt)
 			}
-			if b.Y > 112 || b.Y < 95 {
+			if !(b.Y <= 112) || !(b.Y >= 95) {
 				t.Fatalf("%s did not land cleanly on top after clearing one-way platform: Y=%v", tc.name, b.Y)
 			}
 		})
@@ -1233,7 +1231,7 @@ func TestCustomCenterOfMassMotorJointRevoluteLimitAndClearFreeShape(t *testing.T
 
 		startX, startY, startAng := b.X, b.Y, b.Angle
 		w.Step(dt)
-		if math.Abs(float64(b.X-startX)) > 1e-3 || math.Abs(float64(b.Y-startY)) > 1e-3 || math.Abs(float64(b.Angle-startAng)) > 1e-3 {
+		if !(math.Abs(float64(b.X-startX)) <= 1e-3) || !(math.Abs(float64(b.Y-startY)) <= 1e-3) || !(math.Abs(float64(b.Angle-startAng)) <= 1e-3) {
 			t.Fatalf("NewMotorJoint jumped custom-COM body on Step 1: start=(%v,%v,%v) got=(%v,%v,%v)", startX, startY, startAng, b.X, b.Y, b.Angle)
 		}
 	})
@@ -1259,10 +1257,10 @@ func TestCustomCenterOfMassMotorJointRevoluteLimitAndClearFreeShape(t *testing.T
 		comBefore := b.WorldCenterOfMass()
 		j.solvePosition()
 		comAfter := b.WorldCenterOfMass()
-		if math.Hypot(float64(comAfter.X-comBefore.X), float64(comAfter.Y-comBefore.Y)) > 1e-3 {
+		if !(math.Hypot(float64(comAfter.X-comBefore.X), float64(comAfter.Y-comBefore.Y)) <= 1e-3) {
 			t.Fatalf("RevoluteJoint.solvePosition angular limit shifted WorldCenterOfMass: before=%+v after=%+v", comBefore, comAfter)
 		}
-		if b.Angle > 0.21 {
+		if !(b.Angle <= 0.21) {
 			t.Fatalf("RevoluteJoint.solvePosition did not clamp angular limit: Angle=%v", b.Angle)
 		}
 	})
@@ -1278,15 +1276,15 @@ func TestCustomCenterOfMassMotorJointRevoluteLimitAndClearFreeShape(t *testing.T
 
 		pb.ClearCenterOfMass()
 		boundsAfter := pb.Shape.Bounds()
-		if math.Abs(float64(boundsAfter.X-boundsBefore.X)) > 1e-2 || math.Abs(float64(boundsAfter.Y-boundsBefore.Y)) > 1e-2 ||
-			math.Abs(float64(boundsAfter.W-boundsBefore.W)) > 1e-2 || math.Abs(float64(boundsAfter.H-boundsBefore.H)) > 1e-2 {
+		if !(math.Abs(float64(boundsAfter.X-boundsBefore.X)) <= 1e-2) || !(math.Abs(float64(boundsAfter.Y-boundsBefore.Y)) <= 1e-2) ||
+			!(math.Abs(float64(boundsAfter.W-boundsBefore.W)) <= 1e-2) || !(math.Abs(float64(boundsAfter.H-boundsBefore.H)) <= 1e-2) {
 			t.Fatalf("ClearCenterOfMass shifted polygon world bounds: before=%+v after=%+v", boundsBefore, boundsAfter)
 		}
-		if math.Abs(float64(pb.X-cxBefore)) > 1e-2 || math.Abs(float64(pb.Y-cyBefore)) > 1e-2 {
+		if !(math.Abs(float64(pb.X-cxBefore)) <= 1e-2) || !(math.Abs(float64(pb.Y-cyBefore)) <= 1e-2) {
 			t.Fatalf("ClearCenterOfMass did not recenter polygon pose: got=(%v,%v) want=(%v,%v)", pb.X, pb.Y, cxBefore, cyBefore)
 		}
 		wantPolyI := PolygonShape(poly).MomentOfInertia(3)
-		if math.Abs(float64(pb.Inertia-wantPolyI)) > 1e-1 {
+		if !(math.Abs(float64(pb.Inertia-wantPolyI)) <= 1e-1) {
 			t.Fatalf("ClearCenterOfMass polygon Inertia=%v, want %v", pb.Inertia, wantPolyI)
 		}
 
@@ -1302,14 +1300,14 @@ func TestCustomCenterOfMassMotorJointRevoluteLimitAndClearFreeShape(t *testing.T
 
 		cb.ClearCenterOfMass()
 		cBoundsAfter := cb.Shape.Bounds()
-		if math.Abs(float64(cBoundsAfter.X-cBoundsBefore.X)) > 1e-2 || math.Abs(float64(cBoundsAfter.Y-cBoundsBefore.Y)) > 1e-2 {
+		if !(math.Abs(float64(cBoundsAfter.X-cBoundsBefore.X)) <= 1e-2) || !(math.Abs(float64(cBoundsAfter.Y-cBoundsBefore.Y)) <= 1e-2) {
 			t.Fatalf("ClearCenterOfMass shifted compound world bounds: before=%+v after=%+v", cBoundsBefore, cBoundsAfter)
 		}
-		if math.Abs(float64(cb.X-cCxBefore)) > 1e-2 || math.Abs(float64(cb.Y-cCyBefore)) > 1e-2 {
+		if !(math.Abs(float64(cb.X-cCxBefore)) <= 1e-2) || !(math.Abs(float64(cb.Y-cCyBefore)) <= 1e-2) {
 			t.Fatalf("ClearCenterOfMass did not recenter compound pose: got=(%v,%v) want=(%v,%v)", cb.X, cb.Y, cCxBefore, cCyBefore)
 		}
 		wantCompI := comp.MomentOfInertia(4)
-		if math.Abs(float64(cb.Inertia-wantCompI)) > 1e-1 {
+		if !(math.Abs(float64(cb.Inertia-wantCompI)) <= 1e-1) {
 			t.Fatalf("ClearCenterOfMass compound Inertia=%v, want %v", cb.Inertia, wantCompI)
 		}
 	})
@@ -1324,7 +1322,7 @@ func TestCustomCenterOfMassMotorJointRevoluteLimitAndClearFreeShape(t *testing.T
 			CenterOfMass: core.Point{X: 4, Y: 0},
 		}
 		pb.ApplyImpulseAtPoint(0, 40, core.Point{X: 70, Y: 50})
-		if pb.InvInertia <= 0 || pb.AngularVel == 0 || pb.X != 50 || pb.Y != 50 {
+		if !(pb.InvInertia > 0) || pb.AngularVel == 0 || pb.X != 50 || pb.Y != 50 {
 			t.Fatalf("ApplyImpulseAtPoint before Step failed: X=%v Y=%v InvI=%v AngVel=%v", pb.X, pb.Y, pb.InvInertia, pb.AngularVel)
 		}
 	})
@@ -1354,7 +1352,7 @@ func TestShouldCollideAndDirectMutationsWakeSleepingBodies(t *testing.T) {
 		for range 25 {
 			w.Step(dt)
 		}
-		if box.Sleeping() || box.Y < 130 {
+		if box.Sleeping() || !(box.Y >= 130) {
 			t.Fatalf("ShouldCollide=false did not wake sleeping resting body: sleeping=%v Y=%v", box.Sleeping(), box.Y)
 		}
 	})
@@ -1375,7 +1373,7 @@ func TestShouldCollideAndDirectMutationsWakeSleepingBodies(t *testing.T) {
 
 		box.LockRotation = false
 		w.Step(dt)
-		if box.Sleeping() || box.InvInertia <= 0 {
+		if box.Sleeping() || !(box.InvInertia > 0) {
 			t.Fatalf("unlocking LockRotation did not wake sleeping body: sleeping=%v InvInertia=%v", box.Sleeping(), box.InvInertia)
 		}
 
@@ -1577,7 +1575,7 @@ func TestOneWayRigidSlideCustomUpAndCCDOrdering(t *testing.T) {
 		mDown.VY = 300
 		w.Add(mDown)
 		res := w.MoveAndSlideWith(mDown, dt*4, MoveOptions{UpX: 1, UpY: 0})
-		if len(res.Collisions) == 0 || mDown.Shape.Box.Y > 79.5 {
+		if len(res.Collisions) == 0 || !(mDown.Shape.Box.Y <= 79.5) {
 			t.Fatalf("RigidBody.OneWay at Angle=0 failed under custom Up: colls=%d Y=%v", len(res.Collisions), mDown.Shape.Box.Y)
 		}
 	})
@@ -1609,7 +1607,7 @@ func TestOneWayRigidSlideCustomUpAndCCDOrdering(t *testing.T) {
 		if sawFarInShouldCollide {
 			t.Fatal("CCD called ShouldCollide for distant body with non-overlapping swept AABB")
 		}
-		if fast.X < 140 {
+		if !(fast.X >= 140) {
 			t.Fatalf("CCD snapped back fast body whose contact was disabled by PreSolve: X=%v", fast.X)
 		}
 	})
@@ -1636,7 +1634,7 @@ func TestRigidControlsNonFiniteAndUnnormalizedInputs(t *testing.T) {
 	plat.OneWayNormalY = -10
 	plat.OneWayMargin = -5
 	ux, uy := rigidOneWayNormal(plat)
-	if math.Abs(ux) > 1e-6 || math.Abs(uy-(-1)) > 1e-6 {
+	if !(math.Abs(ux) <= 1e-6) || !(math.Abs(uy-(-1)) <= 1e-6) {
 		t.Fatalf("unnormalized OneWayNormal got (%v, %v), want (0, -1)", ux, uy)
 	}
 	if got := rigidOneWayMargin(plat); got != oneWayTileMargin {
@@ -1647,7 +1645,7 @@ func TestRigidControlsNonFiniteAndUnnormalizedInputs(t *testing.T) {
 	plat.OneWayNormalY = nan
 	plat.OneWayMargin = nan
 	ux, uy = rigidOneWayNormal(plat)
-	if math.IsNaN(ux) || math.IsNaN(uy) || math.Abs(uy-(-1)) > 1e-6 {
+	if math.IsNaN(ux) || math.IsNaN(uy) || !(math.Abs(uy-(-1)) <= 1e-6) {
 		t.Fatalf("NaN OneWayNormal did not fall back cleanly: (%v, %v)", ux, uy)
 	}
 	if got := rigidOneWayMargin(plat); math.IsNaN(got) || got != oneWayTileMargin {
@@ -1660,7 +1658,7 @@ func TestRigidControlsNonFiniteAndUnnormalizedInputs(t *testing.T) {
 	for range 45 {
 		w.Step(dt)
 	}
-	if math.IsNaN(float64(drop.X)) || math.IsNaN(float64(drop.Y)) || math.Abs(float64(drop.Y-104)) > 1.5 {
+	if math.IsNaN(float64(drop.X)) || math.IsNaN(float64(drop.Y)) || !(math.Abs(float64(drop.Y-104)) <= 1.5) {
 		t.Fatalf("box did not land cleanly on fallback one-way platform: (%v, %v)", drop.X, drop.Y)
 	}
 }

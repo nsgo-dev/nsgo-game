@@ -425,7 +425,7 @@ func TestShapes(t *testing.T) {
 		for i, p := range e.Particles() {
 			dx, dy := float64(p.X-cx), float64(p.Y-cy)
 			dist := math.Hypot(dx, dy)
-			if dist > float64(radius)+1e-4 {
+			if !(dist <= float64(radius)+1e-4) {
 				t.Fatalf("particle %d at distance %v > radius %v", i, dist, radius)
 			}
 			if dist < float64(radius)/2 {
@@ -453,7 +453,7 @@ func TestShapes(t *testing.T) {
 		}
 		for i, p := range e.Particles() {
 			dist := math.Hypot(float64(p.X-cx), float64(p.Y-cy))
-			if math.Abs(dist-float64(radius)) > 1e-4 {
+			if !(math.Abs(dist-float64(radius)) <= 1e-4) {
 				t.Fatalf("particle %d at distance %v, want %v", i, dist, radius)
 			}
 		}
@@ -475,7 +475,7 @@ func TestShapes(t *testing.T) {
 		var q [4]int
 		for i, p := range e.Particles() {
 			dx, dy := p.X-cx, p.Y-cy
-			if dx < -w/2 || dx > w/2 || dy < -h/2 || dy > h/2 {
+			if !(dx >= -w/2) || !(dx <= w/2) || !(dy >= -h/2) || !(dy <= h/2) {
 				t.Fatalf("particle %d offset (%v, %v) outside [%v, %v] x [%v, %v]", i, dx, dy, -w/2, w/2, -h/2, h/2)
 			}
 			quad := 0
@@ -792,7 +792,7 @@ func TestParticleForceRangesPickOneValuePerParticle(t *testing.T) {
 	seen := map[float32]bool{}
 	for _, p := range e.Particles() {
 		speed := float32(math.Hypot(float64(p.VX), float64(p.VY)))
-		if speed < 0 || speed > 10+1e-3 {
+		if !(speed >= 0) || !(speed <= 10+1e-3) {
 			t.Fatalf("radial speed %v outside [0, 10] for a 0..100 range over 0.1s", speed)
 		}
 		seen[speed] = true
