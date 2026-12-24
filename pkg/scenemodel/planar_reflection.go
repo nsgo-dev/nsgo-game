@@ -48,6 +48,11 @@ func (r *Renderer) hasActivePlanarReflections() bool {
 	return false
 }
 
+// drawsInPlanarReflections reports whether the planar reflection passes draw it in a view of layer mask viewMask: they draw every opaque, cutout and alpha-hashed item the main pass may draw, unculled.
+func drawsInPlanarReflections(it *render3d.DrawItem, viewMask uint32) bool {
+	return (it.Blend == render3d.BlendOpaque || it.Blend == render3d.BlendAlphaMask) && it.Shadow.DrawsMain() && it.EffectiveLayer()&viewMask != 0
+}
+
 // HasPlanarReflections reports whether the renderer has at least one visible, enabled planar reflection probe to capture and draw in the current shading mode.
 func (r *Renderer) HasPlanarReflections() bool {
 	return r.hasActivePlanarReflections()

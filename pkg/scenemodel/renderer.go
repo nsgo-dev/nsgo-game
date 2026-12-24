@@ -1423,8 +1423,9 @@ type Renderer struct {
 	// softBodyUploads counts in-place vertex rewrites of softBody3d parts and softBodyReuploads the new meshes uploaded after tearing changed a part's topology.
 	softBodyUploads   uint64
 	softBodyReuploads uint64
-	// materialSync is syncMaterialFeatures' scratch list of stale part records. materialFeatureUploads counts the feature uniforms it rewrote in place and materialRebinds the records it moved to another GPU material.
+	// materialSync is syncDrawnMaterialFeatures' scratch list of stale part records and materialSyncSlots its list of GPU materials whose undrawn holders it compares too. materialFeatureUploads counts the feature uniforms it rewrote in place and materialRebinds the records it moved to another GPU material.
 	materialSync           []materialSyncEntry
+	materialSyncSlots      []uint32
 	materialFeatureUploads uint64
 	materialRebinds        uint64
 
@@ -4551,6 +4552,35 @@ func (r *Renderer) invokeBeforeRender(cam *scene3d.Camera) {
 	r.plan.Opaque, prunedOpaque = refreshDraws(r.plan.Opaque)
 	r.plan.Transparent, prunedTrans = refreshDraws(r.plan.Transparent)
 
+	r.rebuildOpaqueBatches()
+
+	if prunedTotal := prunedOpaque + prunedTrans; prunedTotal > 0 {
+		r.plan.Stats.VisibleItems = max(0, r.plan.Stats.VisibleItems-prunedTotal)
+		r.plan.Stats.CulledItems += prunedTotal
+		r.plan.Stats.OpaqueDraws = len(r.plan.Opaque)
+		r.plan.Stats.TransparentDraws = len(r.plan.Transparent)
+		r.plan.Stats.InstancedBatches = len(r.plan.Batches)
+		r.plan.Stats.TotalDrawCalls = r.plan.Stats.InstancedBatches + r.plan.Stats.TransparentDraws
+	}
+
+	for i := range r.items[:r.baseItemCount] {
+		it := &r.items[i]
+		pr := r.partRecordFor(it.ID)
+		if pr == nil || pr.drawable == nil || pr.drawable.Node == nil {
+			continue
+		}
+		if !pr.drawable.Node.EffectiveVisible() || !pr.drawable.Node.EffectiveEnabled() {
+			it.Shadow = render3d.ShadowOff
+			continue
+		}
+		world := drawableWorldMatrix(pr.drawable)
+		it.Transform = world
+		it.WorldBounds = r.partBounds(pr).Transform(world)
+	}
+}
+
+// rebuildOpaqueBatches regroups r.plan.Opaque into r.plan.Batches, runs of consecutive draws that can be instanced together (canInstanceTogetherDraw), after invokeBeforeRender or refreshDrawMaterials changed the draws the queue batched.
+func (r *Renderer) rebuildOpaqueBatches() {
 	nOpaque := len(r.plan.Opaque)
 	if cap(r.beforeRenderTransforms) < nOpaque {
 		r.beforeRenderTransforms = make([]math3d.Mat4, nOpaque)
@@ -4582,30 +4612,6 @@ func (r *Renderer) invokeBeforeRender(cam *scene3d.Camera) {
 		i = end
 	}
 	r.plan.Batches = r.beforeRenderBatches
-
-	if prunedTotal := prunedOpaque + prunedTrans; prunedTotal > 0 {
-		r.plan.Stats.VisibleItems = max(0, r.plan.Stats.VisibleItems-prunedTotal)
-		r.plan.Stats.CulledItems += prunedTotal
-		r.plan.Stats.OpaqueDraws = len(r.plan.Opaque)
-		r.plan.Stats.TransparentDraws = len(r.plan.Transparent)
-		r.plan.Stats.InstancedBatches = len(r.plan.Batches)
-		r.plan.Stats.TotalDrawCalls = r.plan.Stats.InstancedBatches + r.plan.Stats.TransparentDraws
-	}
-
-	for i := range r.items[:r.baseItemCount] {
-		it := &r.items[i]
-		pr := r.partRecordFor(it.ID)
-		if pr == nil || pr.drawable == nil || pr.drawable.Node == nil {
-			continue
-		}
-		if !pr.drawable.Node.EffectiveVisible() || !pr.drawable.Node.EffectiveEnabled() {
-			it.Shadow = render3d.ShadowOff
-			continue
-		}
-		world := drawableWorldMatrix(pr.drawable)
-		it.Transform = world
-		it.WorldBounds = r.partBounds(pr).Transform(world)
-	}
 }
 
 // Visible reports whether any part of the scene object named objectID survived
@@ -4902,11 +4908,6 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 	}
 	r.transFrameBG = nil
 	r.syncMorphMeshes(writeGPU)
-	if writeGPU {
-		if err := r.syncMaterialFeatures(); err != nil {
-			return err
-		}
-	}
 
 	refPos := stereoReferencePos(eyes)
 	csmCam := r.stereoUnionCamera(eyes)
@@ -5610,6 +5611,12 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		r.plan = r.queue.BuildWithLODViewProj(viewProj, cam.FullViewProj(), cam.Pos, r.items, occ)
 		r.queue.LayerMask = savedQueueMask
 	}
+	// Before OnBeforeRender, as when every record was synced in prepareFrame: the pipeline variant planned for each draw follows the material as it was before the callbacks.
+	if writeGPU {
+		if err := r.syncDrawnMaterialFeatures(viewMask); err != nil {
+			return render3d.RenderStats{}, err
+		}
+	}
 	r.invokeBeforeRender(cam)
 	if writeGPU {
 		if err := r.prepareDecalsForMask(viewMask); err != nil {
@@ -5804,10 +5811,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 			uploadedOpaque[rd.ID] = struct{}{}
 		}
 		for _, it := range r.items {
-			if it.Blend != render3d.BlendOpaque && it.Blend != render3d.BlendAlphaMask {
-				continue
-			}
-			if !it.Shadow.DrawsMain() || it.EffectiveLayer()&viewMask == 0 {
+			if !drawsInPlanarReflections(&it, viewMask) {
 				continue
 			}
 			rd := render3d.ResolvedDraw{

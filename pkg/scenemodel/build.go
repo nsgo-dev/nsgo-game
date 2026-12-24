@@ -524,7 +524,7 @@ func (m Material) HasFeatures() bool {
 	return hasFeatures(&m)
 }
 
-// featureUniform, lobeUniform and hasFeatures are Material.FeatureUniform, LobeUniform and HasFeatures taking a pointer: Material is over 1.6 KB, and Renderer.syncMaterialFeatures evaluates them for every part on every frame, where the value receivers' copies dominated its cost.
+// featureUniform, lobeUniform and hasFeatures are Material.FeatureUniform, LobeUniform and HasFeatures taking a pointer: Material is over 1.6 KB, and Renderer.checkMaterialFeatures evaluates them for every drawn part on every frame, where the value receivers' copies dominated its cost.
 func featureUniform(m *Material) render3d.MaterialFeatureUniform {
 	return render3d.MaterialFeatureUniform{
 		RimAmount:          m.Rim.Amount,
