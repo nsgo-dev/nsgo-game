@@ -2006,6 +2006,16 @@ func TestOpenVDBKeepsGridsItDoesNotDecode(t *testing.T) {
 		}
 	}
 
+	odd := index
+	odd.uniqueName, odd.instanceParent = "odd", "density"
+	f, err = render3d.LoadOpenVDBBytes(buildTestVDB(224, nil, []testVDBGridSpec{tiledVDBGrid(), odd}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := f.Grid("odd"); g.ValueType != "" || g.ActiveVoxelCount() != 0 {
+		t.Errorf("an instance of a decoded grid with a type the reader does not decode = %+v, want no voxels", g)
+	}
+
 	only := buildTestVDB(224, nil, []testVDBGridSpec{index})
 	for cut := range len(only) {
 		if _, err := render3d.LoadOpenVDBBytes(only[:cut]); !errors.Is(err, render3d.ErrInvalidOpenVDB) {

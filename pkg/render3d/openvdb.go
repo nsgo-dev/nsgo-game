@@ -1230,7 +1230,8 @@ func (r *vdbReader) readFile() (*OpenVDBFile, error) {
 		if !ok || parent == nil {
 			return nil, fmt.Errorf("%w: grid %q references missing instance parent %q", ErrInvalidOpenVDB, grid.UniqueName, grid.InstanceParent)
 		}
-		if parent.InstanceParent == "" && parent.ValueType == "" {
+		// An instance whose own type or whose parent's type is not decoded holds no tree, so a non-empty tree never sits behind an empty ValueType.
+		if grid.ValueType == "" || parent.InstanceParent == "" && parent.ValueType == "" {
 			grid.ValueType = ""
 			continue
 		}
