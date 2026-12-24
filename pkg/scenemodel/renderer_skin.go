@@ -124,6 +124,7 @@ func (r *Renderer) poseSkinnedLOD(pr *partRecord, li int, writeGPU bool) {
 	}
 	lv := &p.LODs[li]
 	s.joints = append(s.joints[:0], pr.skin.posed...)
+	keepListedJoints(s.joints, lv.SkinJoints)
 	mm := lv.morph
 	if mm != nil && len(mm.Targets) != len(d.morphWeights) {
 		mm = nil
@@ -401,6 +402,7 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 					// The record of a coarser level with its own material is skinned only when the plan draws it (poseSkinnedLevelRecord), but the frame's joints already decide the winding its draw item takes (partMirrored).
 					if visible {
 						s.joints = d.Skin.JointMatrices(s.joints, n)
+						keepListedJoints(s.joints, pr.part.skinJoints)
 						if s.jointWeight == nil {
 							s.jointWeight = skinWeightPerJoint(pr.part.Skin)
 						}

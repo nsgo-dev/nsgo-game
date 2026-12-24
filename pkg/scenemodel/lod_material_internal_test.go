@@ -1,6 +1,7 @@
 package scenemodel
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -62,5 +63,20 @@ func TestSkinnedDrawableKeepsExtraLevelParts(t *testing.T) {
 	attachPartLODs(parts, [][]Part{{{Mesh: tri, MeshID: 1}, {Mesh: tri, MeshID: 2}}}, ratios, dists)
 	if len(parts[0].LODs) != 0 {
 		t.Fatalf("unbound level: %d levels, want none", len(parts[0].LODs))
+	}
+}
+
+func TestLevelPoseIgnoresUnlistedJoints(t *testing.T) {
+	// #5098: a level is skinned again only when the pose of a joint it lists changes.
+	pose := func(x0, x1 float32) []math3d.Mat4 {
+		joints := []math3d.Mat4{math3d.Translate(math3d.Vec3{X: x0}), math3d.Translate(math3d.Vec3{X: x1})}
+		keepListedJoints(joints, []int{1})
+		return joints
+	}
+	if !slices.Equal(pose(1, 2), pose(5, 2)) {
+		t.Error("moving a joint the level does not list changes its pose")
+	}
+	if slices.Equal(pose(1, 2), pose(1, 3)) {
+		t.Error("moving a joint the level lists does not change its pose")
 	}
 }

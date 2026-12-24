@@ -31,6 +31,8 @@ type PartLOD struct {
 	Vertices  uint32
 	// Skin holds the level's joint influences, indexing the drawable's Skin.Joints like the base part's, when the part is skinned; a skinned part has only skinned levels.
 	Skin *PartSkin
+	// SkinJoints, when not empty, lists the joints a coarser level of a skinned part is skinned to, as indices into the drawable's Skin.Joints: a far level bound to a smaller skeleton, whose fingers and face follow their parents. Skin still indexes the drawable's Skin.Joints, and every joint it gives a weight must be listed. Renderer skins the level again only when a listed joint moves, and ExportGLB with ExportOptions.LODs gives the level a glTF skin with these joints only when all of its parts list theirs. Build sets it for a level whose glTF skin has fewer joints than the base part's.
+	SkinJoints []int
 	// Material, when not nil, is the surface a coarser level draws with instead of the part's Material: Build sets it to the coarser glTF part's own material when that differs from the part's, such as the alpha-cutout material of a billboard card or the atlas material of a level that merges materials. Renderer and AppendDrawItems draw such a level as an item of its own, hidden at the part's other levels, and pick up edits to *Material each frame as they do Part.Material's (cutscene material tracks animate both), and ExportGLB with ExportOptions.LODs writes it as the level's material. Level 0 always draws with the part's Material.
 	Material *Material
 	// MaterialID identifies Material among the materials of one Built, as Part.MaterialID does; it is unused when Material is nil.
@@ -118,6 +120,7 @@ func lodItemPart(p *Part, k, x int) *Part {
 		MaterialID:   lv.MaterialID,
 		LODs:         p.lodItemChain(k, x),
 		Skin:         lv.Skin,
+		skinJoints:   lv.SkinJoints,
 		meshKey:      lv.meshKey,
 		materialKey:  lv.materialKey,
 		morph:        lv.morph,
@@ -171,6 +174,7 @@ func partLODEntry(p Part, minScreenRatio, maxDistance float32) PartLOD {
 		Triangles:      meshTriCount(p.Mesh),
 		Vertices:       uint32(len(p.Mesh.Positions)),
 		Skin:           p.Skin,
+		SkinJoints:     p.skinJoints,
 		meshKey:        p.meshKey,
 		morph:          p.morph,
 	}
@@ -403,8 +407,52 @@ func matchLODSkins(doc *gltf.Document, baseSkin, lodNode int, parts []Part) bool
 			}
 		}
 		parts[i].Skin = &PartSkin{Joints: joints, Weights: ps.Weights}
+		if len(remap) < len(doc.Skins[baseSkin].Joints) {
+			parts[i].skinJoints = make([]int, len(remap))
+			for k, j := range remap {
+				parts[i].skinJoints[k] = int(j)
+			}
+		}
 	}
 	return true
+}
+
+// checkSkinJoints reports why lv, a level of a drawable whose skin has joints joints, cannot be limited to its SkinJoints: an index out of range, or a vertex weighted to a joint they leave out.
+func (lv *PartLOD) checkSkinJoints(joints int) error {
+	if len(lv.SkinJoints) == 0 || lv.Skin == nil {
+		return nil
+	}
+	listed := make([]bool, joints)
+	for i, j := range lv.SkinJoints {
+		if j < 0 || j >= joints {
+			return fmt.Errorf("SkinJoints[%d] = %d is out of range for %d joints", i, j, joints)
+		}
+		listed[j] = true
+	}
+	for v, js := range lv.Skin.Joints {
+		if v >= len(lv.Skin.Weights) {
+			break
+		}
+		w := lv.Skin.Weights[v]
+		for k, wk := range [4]float32{w.X, w.Y, w.Z, w.W} {
+			if wk != 0 && (int(js[k]) >= joints || !listed[js[k]]) {
+				return fmt.Errorf("vertex %d is weighted to joint %d, which SkinJoints does not list", v, js[k])
+			}
+		}
+	}
+	return nil
+}
+
+// keepListedJoints sets each of joints that listed, when not empty, leaves out to the identity, so a level's pose changes only with the joints it uses.
+func keepListedJoints(joints []math3d.Mat4, listed []int) {
+	if len(listed) == 0 {
+		return
+	}
+	for i := range joints {
+		if !slices.Contains(listed, i) {
+			joints[i] = math3d.Mat4Identity()
+		}
+	}
 }
 
 // lodJointRemap returns, for glTF skin lodSkin, the index in baseSkin's joints of each of its joints, or nil when the two skins are the same, and reports whether every joint of lodSkin is a joint of baseSkin with the same inverse bind matrix.

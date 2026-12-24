@@ -481,6 +481,12 @@ type exportGeomKey struct {
 	anisotropyTangents bool
 }
 
+// lodSkinKey identifies the skin of a coarser LOD level by the skin it is a subset of and its joints, as fmt prints their indices.
+type lodSkinKey struct {
+	skin   *Skin
+	joints string
+}
+
 type pendingNodeSkin struct {
 	nodeIdx int
 	skin    *Skin
@@ -550,7 +556,9 @@ type glbExporter struct {
 	samplerCache        map[exportSamplerKey]int
 	texCache            map[exportTexKey]int
 	skinCache           map[*Skin]int
-	roughMRCache        map[*Texture]*Texture
+	// lodSkins maps a drawable's skin and the joint subset of a coarser level (PartLOD.SkinJoints) to the skin written for that level.
+	lodSkins     map[lodSkinKey]*Skin
+	roughMRCache map[*Texture]*Texture
 	// morphDeltaCache maps a morphDeltaHash sum of a morph delta accessor's content to the accessors written with that sum, in the order they were added.
 	morphDeltaCache map[uint64][]int
 	morphDeltaHash  maphash.Hash
@@ -634,6 +642,7 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		samplerCache:        make(map[exportSamplerKey]int),
 		texCache:            make(map[exportTexKey]int),
 		skinCache:           make(map[*Skin]int),
+		lodSkins:            make(map[lodSkinKey]*Skin),
 		roughMRCache:        make(map[*Texture]*Texture),
 		morphDeltaCache:     make(map[uint64][]int),
 		geomAccessorCache:   make(map[uint64][]int),
@@ -2725,7 +2734,11 @@ func (e *glbExporter) exportLODNodes(d *Drawable, name string, t math3d.Transfor
 		idx := len(e.nodes)
 		e.nodes = append(e.nodes, gn)
 		if skin != nil {
-			e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: idx, skin: skin})
+			levelSkin, err := e.lodLevelSkin(d, skin, k, lodLevelParts(d, k))
+			if err != nil {
+				return nil, err
+			}
+			e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: idx, skin: levelSkin})
 		}
 		out = append(out, idx)
 	}
@@ -2752,6 +2765,7 @@ func lodLevelParts(d *Drawable, level int) []Part {
 		lp := *p
 		lp.Mesh, lp.MeshID, lp.VertexColors, lp.meshKey = lv.Mesh, lv.MeshID, lv.VertexColors, lv.meshKey
 		lp.Skin, lp.morph, lp.Lightmap, lp.LODs, lp.lodLevels = lv.Skin, lv.morph, nil, nil, nil
+		lp.skinJoints = lv.SkinJoints
 		if lv.Material != nil {
 			lp.Material, lp.MaterialID, lp.materialKey, lp.materialName = *lv.Material, lv.MaterialID, lv.materialKey, lv.materialName
 		}
@@ -2774,6 +2788,68 @@ func lodLevelParts(d *Drawable, level int) []Part {
 	return out
 }
 
+// lodLevelSkin returns the skin LOD level level of d, whose parts lodLevelParts gives, is written with: skin itself, or a skin of only the joints the level's parts list (PartLOD.SkinJoints) when each of them lists some.
+func (e *glbExporter) lodLevelSkin(d *Drawable, skin *Skin, level int, parts []Part) (*Skin, error) {
+	var joints []int
+	for i := range parts {
+		p := &parts[i]
+		if p.Skin == nil || len(p.skinJoints) == 0 {
+			return skin, nil
+		}
+		lv := PartLOD{Skin: p.Skin, SkinJoints: p.skinJoints}
+		if err := lv.checkSkinJoints(len(skin.Joints)); err != nil {
+			return nil, fmt.Errorf("scenemodel: object %q LOD %d: %w", d.Object, level, err)
+		}
+		for _, j := range p.skinJoints {
+			if !slices.Contains(joints, j) {
+				joints = append(joints, j)
+			}
+		}
+	}
+	if len(joints) == 0 || len(joints) == len(skin.Joints) {
+		return skin, nil
+	}
+	key := lodSkinKey{skin: skin, joints: fmt.Sprint(joints)}
+	if s := e.lodSkins[key]; s != nil {
+		return s, nil
+	}
+	s := &Skin{}
+	if skin.Name != "" {
+		s.Name = lodLevelName(skin.Name, level)
+	}
+	for _, j := range joints {
+		bind := math3d.Mat4Identity()
+		if j < len(skin.InverseBind) {
+			bind = skin.InverseBind[j]
+		}
+		s.Joints = append(s.Joints, skin.Joints[j])
+		s.InverseBind = append(s.InverseBind, bind)
+	}
+	e.lodSkins[key] = s
+	e.exportedSkins = append(e.exportedSkins, s)
+	return s, nil
+}
+
+// remapPartSkins rewrites the joint indices of parts from from's joints to those of to, a subset of them. A joint to lacks has no weight (PartLOD.checkSkinJoints) and becomes 0.
+func remapPartSkins(parts []Part, from, to *Skin) {
+	at := make(map[*scene3d.Node]uint16, len(to.Joints))
+	for i, n := range to.Joints {
+		at[n] = uint16(i)
+	}
+	for i := range parts {
+		ps := parts[i].Skin
+		joints := make([][4]uint16, len(ps.Joints))
+		for v, js := range ps.Joints {
+			for k, j := range js {
+				if int(j) < len(from.Joints) {
+					joints[v][k] = at[from.Joints[j]]
+				}
+			}
+		}
+		parts[i].Skin = &PartSkin{Joints: joints, Weights: ps.Weights}
+	}
+}
+
 // exportDrawableLevelMesh writes the glTF mesh of LOD level level of d, level 0 being its parts themselves, shared with other drawables that have the same geometry and materials, and returns its index, or -1 when no part has the level.
 func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, error) {
 	return e.exportDrawableLevelMeshWithExtras(d, level, nil, nil)
@@ -2793,6 +2869,16 @@ func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, 
 		parts = lodLevelParts(d, level)
 		if len(parts) == 0 {
 			return -1, nil
+		}
+		if skin != nil {
+			levelSkin, err := e.lodLevelSkin(d, skin, level, parts)
+			if err != nil {
+				return -1, err
+			}
+			if levelSkin != skin {
+				remapPartSkins(parts, skin, levelSkin)
+				skin = levelSkin
+			}
 		}
 		morph = e.lodMorphExportable(d, parts, level)
 		// A LOD level the caller built without a custom attribute its level 0 has cannot write it; generated levels (render3d.SimplifyMesh) carry every one.

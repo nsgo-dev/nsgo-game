@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"math"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
@@ -20,6 +22,12 @@ import (
 
 // skinnedLODGLTF returns a .gltf model whose skinned node "Body", a 4 by 4 quad in the XY plane weighted fully to joint J0, has a coarser sibling "Body_LOD1", one triangle over the same area skinned through a second skin listing the joints in the other order, so its joint indices only match Body's after remapping, and a rigid sibling "Body_LOD2", a smaller triangle with no skin.
 func skinnedLODGLTF(t *testing.T) []byte {
+	t.Helper()
+	return skinnedLODGLTFWithSkin(t, []int{1, 0}, 1)
+}
+
+// skinnedLODGLTFWithSkin is skinnedLODGLTF with the glTF joint nodes of Body_LOD1's skin and the index among them its vertices are weighted to.
+func skinnedLODGLTFWithSkin(t *testing.T, lodJoints []int, lodJoint byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	var views, accessors []any
@@ -75,8 +83,8 @@ func skinnedLODGLTF(t *testing.T) []byte {
 	}
 	meshes := []any{
 		map[string]any{"name": "Body", "primitives": []any{prim([]float32{-2, -2, 0, 2, -2, 0, 2, 2, 0, -2, 2, 0}, []uint16{0, 1, 2, 0, 2, 3}, 0)}},
-		// Skin 1 lists J1 before J0, so joint index 1 is J0.
-		map[string]any{"name": "Body_LOD1", "primitives": []any{prim([]float32{-2, -2, 0, 2, -2, 0, 0, 2, 0}, []uint16{0, 1, 2}, 1)}},
+		// Skin 1 lists J1 before J0 in skinnedLODGLTF, so joint index 1 is J0.
+		map[string]any{"name": "Body_LOD1", "primitives": []any{prim([]float32{-2, -2, 0, 2, -2, 0, 0, 2, 0}, []uint16{0, 1, 2}, lodJoint)}},
 		map[string]any{"name": "Body_LOD2", "primitives": []any{prim([]float32{-1, -1, 0, 1, -1, 0, 0, 1, 0}, []uint16{0, 1, 2}, 255)}},
 	}
 	for buf.Len()%4 != 0 {
@@ -95,7 +103,7 @@ func skinnedLODGLTF(t *testing.T) []byte {
 			map[string]any{"name": "Body_LOD1", "mesh": 1, "skin": 1},
 			map[string]any{"name": "Body_LOD2", "mesh": 2},
 		},
-		"skins":  []any{map[string]any{"joints": []int{0, 1}}, map[string]any{"joints": []int{1, 0}}},
+		"skins":  []any{map[string]any{"joints": []int{0, 1}}, map[string]any{"joints": lodJoints}},
 		"scenes": []any{map[string]any{"nodes": []int{0, 1, 2, 3, 4}}},
 	}
 	out, err := json.Marshal(doc)
@@ -149,8 +157,13 @@ func TestSkinnedLODSiblingsAttach(t *testing.T) {
 
 // TestRendererSkinsCoarserLOD renders the skinned model close and far, before and after moving joint J0, and checks the far frame draws LOD1, the near one LOD0, and that both follow the joint: the far frame's pixels move with it, which a rigid level would not (#3866).
 func TestRendererSkinsCoarserLOD(t *testing.T) {
+	t.Run("same joints", func(t *testing.T) { testRendererSkinsCoarserLOD(t, skinnedLODGLTF(t)) })
+	t.Run("fewer joints", func(t *testing.T) { testRendererSkinsCoarserLOD(t, skinnedLODGLTFWithSkin(t, []int{0}, 0)) })
+}
+
+func testRendererSkinsCoarserLOD(t *testing.T, model []byte) {
 	const width, height = 96, 72
-	built := buildSkinSetsModel(t, skinnedLODGLTF(t))
+	built := buildSkinSetsModel(t, model)
 	body := skinnedLODBody(t, built)
 	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
 	t.Cleanup(sr.Close)
@@ -348,5 +361,50 @@ func TestSkinnedLODDifferentBindPoseLeftOut(t *testing.T) {
 	}
 	if p := skinnedLODBody(t, built).Parts[0]; len(p.LODs) != 0 {
 		t.Fatalf("Body has %d LOD levels, want none (LOD1 bound with another bind pose)", len(p.LODs))
+	}
+}
+
+// TestSkinnedLODWithFewerJoints loads a level whose glTF skin has only J0 of Body's two joints and checks that the level records them, follows J0, and is exported with a one-joint skin that loads back the same (#5098).
+func TestSkinnedLODWithFewerJoints(t *testing.T) {
+	built := buildSkinSetsModel(t, skinnedLODGLTFWithSkin(t, []int{0}, 0))
+	check := func(built *scenemodel.Built) *scenemodel.PartLOD {
+		p := &skinnedLODBody(t, built).Parts[0]
+		if len(p.LODs) != 2 || p.LODs[1].Skin == nil {
+			t.Fatalf("Body has %d LOD levels, want 2 with a skinned LOD1", len(p.LODs))
+		}
+		if len(p.LODs[0].SkinJoints) != 0 || !slices.Equal(p.LODs[1].SkinJoints, []int{0}) {
+			t.Fatalf("SkinJoints = %v and %v, want none and [0]", p.LODs[0].SkinJoints, p.LODs[1].SkinJoints)
+		}
+		return &p.LODs[1]
+	}
+	lv := check(built)
+
+	out, err := gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{LODs: true}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, level := scenemodel.FindNode(out, "Body"), scenemodel.FindNode(out, "Body_LOD1")
+	if base < 0 || level < 0 || out.Nodes[base].Skin < 0 || out.Nodes[level].Skin < 0 {
+		t.Fatal("exported GLB has no skinned Body and Body_LOD1 nodes")
+	}
+	bs, ls := out.Skins[out.Nodes[base].Skin], out.Skins[out.Nodes[level].Skin]
+	if len(bs.Joints) != 2 || len(ls.Joints) != 1 || out.Nodes[ls.Joints[0]].Name != "J0" {
+		t.Fatalf("exported joints: Body %v, Body_LOD1 %v, want two and J0 alone", bs.Joints, ls.Joints)
+	}
+	check(buildSkinSetsModel(t, exportBytes(t, built, scenemodel.ExportOptions{LODs: true})))
+
+	// A weight on a joint the list leaves out is refused by the exporter and the renderer.
+	lv.SkinJoints = []int{1}
+	if err := scenemodel.ExportGLB(built, &bytes.Buffer{}, scenemodel.ExportOptions{LODs: true}); err == nil || !strings.Contains(err.Error(), "SkinJoints does not list") {
+		t.Fatalf("ExportGLB error = %v, want the unlisted joint", err)
+	}
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{})
+	if err == nil {
+		_ = r.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "SkinJoints does not list") {
+		t.Fatalf("NewRenderer error = %v, want the unlisted joint", err)
 	}
 }

@@ -743,6 +743,12 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 					r.releaseMaterial(matSlot)
 					return rollback(fmt.Errorf("scenemodel: object %q drawable %d part %d: %w", d.Object, di, pi, err))
 				}
+				if level > 0 {
+					if err := p.LODs[level].checkSkinJoints(len(d.Skin.Joints)); err != nil {
+						r.releaseMaterial(matSlot)
+						return rollback(fmt.Errorf("scenemodel: object %q drawable %d part %d LOD %d: %w", d.Object, di, pi, level, err))
+					}
+				}
 				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshResKey{skinned: p, outlineChannel: outCh}, p.Mesh, p.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync && p.cloth == nil && p.softBody == nil)
 			} else if p.morph != nil {
 				partMM = partMorph(p)
@@ -783,6 +789,10 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 					case lv.Skin == nil || len(lv.Skin.Joints) != len(lv.Mesh.Positions) || len(lv.Skin.Weights) != len(lv.Mesh.Positions):
 						lErr = fmt.Errorf("scenemodel: object %q drawable %d part %d LOD %d: skin does not have one joint and weight entry for each of its %d vertices", d.Object, di, pi, li, len(lv.Mesh.Positions))
 					default:
+						if err := lv.checkSkinJoints(len(d.Skin.Joints)); err != nil {
+							lErr = fmt.Errorf("scenemodel: object %q drawable %d part %d LOD %d: %w", d.Object, di, pi, li, err)
+							break
+						}
 						lSlot, lPending, lErr = r.acquireMesh(d.Object, meshResKey{skinned: p, skinnedLOD: li, outlineChannel: outCh}, lv.Mesh, lv.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync)
 						lodSkins[li] = &partSkinState{}
 					}
