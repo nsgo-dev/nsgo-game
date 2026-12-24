@@ -13,7 +13,7 @@ The bilingual pages under `docs/public/en` and `docs/public/zh` were also still 
 `tools/benchmarks/module-zip-budget.json` holds two kinds of limit, and the test checks both:
 
 - **`max_non_go_bytes`, tight (about 10% headroom)**: the sum of the compressed sizes of every zip entry whose name does not end in `.go`, with `go.mod`, `go.sum` and `LICENSE` counted too. Compressed sizes are what a download pays for. When it fails, the message lists the ten largest non-Go entries, so the file that grew or arrived is named in the failure.
-- **`max_zip_bytes` and `max_files`, loose (about 30% headroom)**: sanity ceilings on the whole zip that catch a runaway, such as a huge generated Go file or a tree losing its `go.mod`, without tripping on ordinary source growth.
+- **`max_zip_bytes` and `max_files`, deliberately loose (about twice the measured size)**: sanity ceilings on the whole zip that catch a runaway, such as a huge generated Go file or a tree losing its `go.mod`, without tripping on ordinary source growth. The non-Go limit, not these, carries the bloat alarm.
 
 `docs/public` declares a nested module (`github.com/nsgo-dev/nsgo-game/docs/public`), like `docs/design`, `docs/screenshots` and `.agents`. `docs/public/schemas` keeps its own module inside it; Go stops at the nearest `go.mod`, so the two boundaries nest without conflict. The test's list of trees that must stay out of the zip includes `docs/public`.
 
@@ -31,7 +31,7 @@ The bilingual pages under `docs/public/en` and `docs/public/zh` were also still 
 
 ## Consequences
 
-- Measured on 2026-12-24 on top of main 6d27e41ee: before, 51,402,185 bytes in 10,001 files with 16,518,062 compressed non-Go bytes; after the move, 47,249,264 bytes in 9,583 files with 12,458,217 non-Go bytes. The limits are 61,400,000 bytes, 12,450 files and 13,700,000 non-Go bytes.
+- Measured on 2026-12-24 on top of main 6d27e41ee: before, 51,402,185 bytes in 10,001 files with 16,518,062 compressed non-Go bytes; after the move, 47,249,264 bytes in 9,583 files with 12,458,217 non-Go bytes. The limits first shipped as 61,400,000 bytes and 12,450 files (about 30% headroom) and 13,700,000 non-Go bytes.
 - Go source changes no longer touch the budget until the zip nears the loose ceilings, while any non-source addition of about 1.2 MB fails with the offending files named.
-- The ceilings still bound Go growth: at the rate of late December 2026 (about 3.2 MB and 390 files a day) the byte ceiling is reached in about four days and the file ceiling in about a week, and raising them is the expected response, not a decision about bloat.
+- At the rate of late December 2026 (about 3.2 MB and 390 files a day) 30% headroom would have tripped the total ceilings in about four days, bringing back the routine raises the split was meant to end. They were raised the same day to about twice the size measured on top of main 547d1e20e (47,304,477 bytes in 9,596 files, 12,479,570 non-Go): 94,600,000 bytes and 19,200 files, which lasts about two weeks of that growth. Reaching them means Go source has doubled or something ran away; either way it is worth a look, and raising them again is a deliberate choice rather than a chore.
 - A downloaded root module no longer carries the documentation pages; `README.md` links into `docs/public`, which resolve on GitHub but not in the module cache, as the screenshot links already did.
