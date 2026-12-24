@@ -480,7 +480,7 @@ func TestReferenceFixturesDirectTranscodeGolden(t *testing.T) {
 					t.Logf("%s -> %s: direct PSNR=%.2f dB, decode+encode PSNR=%.2f dB", file, tc.target, directPSNR, refPSNR)
 					// When both achieve > 43 dB (<= ~1.8/255 RMSE), small parity differences
 					// (e.g. preserving exact alpha=255 in BC7 Mode 6) are visually lossless.
-					if directPSNR < 43.0 && directPSNR < refPSNR-tc.maxDropDB {
+					if !(directPSNR >= 43.0) && !(directPSNR >= refPSNR-tc.maxDropDB) {
 						t.Fatalf("%s -> %s: direct PSNR %.2f dB trails decode+encode %.2f dB by more than %.1f dB", file, tc.target, directPSNR, refPSNR, tc.maxDropDB)
 					}
 				})
@@ -559,7 +559,7 @@ func TestReferenceFixturesDirectTranscodeGolden(t *testing.T) {
 					t.Logf("%s -> %s: direct PSNR=%.2f dB, decode+encode PSNR=%.2f dB", file, tc.target, directPSNR, refPSNR)
 					// When both achieve > 43 dB (<= ~1.8/255 RMSE), small parity differences
 					// (e.g. preserving exact alpha=255 in BC7 Mode 6) are visually lossless.
-					if directPSNR < 43.0 && directPSNR < refPSNR-tc.maxDropDB {
+					if !(directPSNR >= 43.0) && !(directPSNR >= refPSNR-tc.maxDropDB) {
 						t.Fatalf("%s -> %s: direct PSNR %.2f dB trails decode+encode %.2f dB by more than %.1f dB", file, tc.target, directPSNR, refPSNR, tc.maxDropDB)
 					}
 				})
@@ -605,7 +605,7 @@ func TestIncrementalTranscoderMatchesBatch(t *testing.T) {
 				done := tr.Step(0)
 				steps++
 				prog := tr.Progress()
-				if prog < prevProg || prog < 0 || prog > 1 {
+				if !(prog >= prevProg) || !(prog >= 0) || !(prog <= 1) {
 					t.Fatalf("step %d: invalid progress %v (prev %v)", steps, prog, prevProg)
 				}
 				prevProg = prog

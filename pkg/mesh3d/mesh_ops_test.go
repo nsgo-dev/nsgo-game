@@ -463,7 +463,7 @@ func TestTransformNormalMatrixAndReflectionWindingFlip(t *testing.T) {
 			t.Errorf("normal[%d] = %v, want %v", i, n, wantN)
 		}
 		tv := math3d.Vec3{X: tri.Tangents[i].X, Y: tri.Tangents[i].Y, Z: tri.Tangents[i].Z}
-		if math.Abs(float64(n.Dot(tv))) > 1e-5 {
+		if !(math.Abs(float64(n.Dot(tv))) <= 1e-5) {
 			t.Errorf("tangent[%d] not orthogonal to normal: dot=%v", i, n.Dot(tv))
 		}
 		if tri.Tangents[i].W != 1 {
@@ -690,7 +690,7 @@ func TestCenterBoundingSphereToNonIndexedFlipWinding(t *testing.T) {
 		},
 	}
 	largeCenter := large.Center()
-	if !largeCenter.IsFinite() || math.Abs(float64(largeCenter.X-2.5e38)) > 1e33 {
+	if !largeCenter.IsFinite() || !(math.Abs(float64(largeCenter.X-2.5e38)) <= 1e33) {
 		t.Errorf("large Center() = %v, want finite ~(2.5e38, 0.5e38, 0)", largeCenter)
 	}
 	if err := large.Validate(); err != nil {
@@ -730,7 +730,7 @@ func TestCenterBoundingSphereToNonIndexedFlipWinding(t *testing.T) {
 		}
 	}
 	wantR := float32(math.Sqrt(3))
-	if math.Abs(float64(sphere.Radius-wantR)) > 1e-4 {
+	if !(math.Abs(float64(sphere.Radius-wantR)) <= 1e-4) {
 		t.Errorf("cube BoundingSphere radius = %v, want ~%v", sphere.Radius, wantR)
 	}
 

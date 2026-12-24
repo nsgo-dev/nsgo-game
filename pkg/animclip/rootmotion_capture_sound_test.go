@@ -130,7 +130,7 @@ tracks:
 			}
 
 			// Exact end - start sums: x: 100-0=100, y: -30-10=-40, rotation: 1.5-0=1.5.
-			if math.Abs(sumX-100) > 1e-9 || math.Abs(sumY-(-40)) > 1e-9 || math.Abs(sumRot-1.5) > 1e-9 {
+			if !(math.Abs(sumX-100) <= 1e-9) || !(math.Abs(sumY-(-40)) <= 1e-9) || !(math.Abs(sumRot-1.5) <= 1e-9) {
 				t.Fatalf("sum = (%.12f, %.12f, %.12f), want (100, -40, 1.5)", sumX, sumY, sumRot)
 			}
 			// Hero's x, y, rotation must NOT have been overwritten.
@@ -138,13 +138,13 @@ tracks:
 				t.Fatalf("hero transform mutated to (%v, %v, %v), want untouched (200, 50, 0.5)", hero.Doc.X, hero.Doc.Y, hero.Doc.Rotation)
 			}
 			// Other properties on hero and other targets still applied normally.
-			if math.Abs(float64(hero.Doc.EffectiveScaleX())-2) > 1e-5 {
+			if !(math.Abs(float64(hero.Doc.EffectiveScaleX())-2) <= 1e-5) {
 				t.Fatalf("hero scaleX = %v, want 2", hero.Doc.EffectiveScaleX())
 			}
-			if math.Abs(float64(hero.Doc.EffectiveAlpha())-0.25) > 1e-5 {
+			if !(math.Abs(float64(hero.Doc.EffectiveAlpha())-0.25) <= 1e-5) {
 				t.Fatalf("hero alpha = %v, want 0.25", hero.Doc.EffectiveAlpha())
 			}
-			if math.Abs(float64(weapon.Doc.X)-60) > 1e-5 {
+			if !(math.Abs(float64(weapon.Doc.X)-60) <= 1e-5) {
 				t.Fatalf("weapon x = %v, want 60", weapon.Doc.X)
 			}
 
@@ -154,7 +154,7 @@ tracks:
 				t.Fatal("RootMotionTarget still enabled after ClearRootMotion")
 			}
 			p.Seek(500 * time.Millisecond)
-			if math.Abs(float64(hero.Doc.X)-50) > 1e-4 {
+			if !(math.Abs(float64(hero.Doc.X)-50) <= 1e-4) {
 				t.Fatalf("after ClearRootMotion Seek(0.5s) hero.X = %v, want 50", hero.Doc.X)
 			}
 		})
@@ -193,28 +193,28 @@ tracks:
 	// 0 -> 0.7s
 	p.Update(700 * time.Millisecond)
 	dx, dy, dRot := p.ConsumeRootMotion()
-	if math.Abs(dx-70) > 1e-9 || math.Abs(dy-14) > 1e-9 || math.Abs(dRot-1.4) > 1e-9 {
+	if !(math.Abs(dx-70) <= 1e-9) || !(math.Abs(dy-14) <= 1e-9) || !(math.Abs(dRot-1.4) <= 1e-9) {
 		t.Fatalf("0->0.7s = (%v,%v,%v), want (70,14,1.4)", dx, dy, dRot)
 	}
 
 	// Single wrap: 0.7 -> 1.0 (+30, +6, +0.6) + 0 -> 0.3 (+30, +6, +0.6) = (60, 12, 1.2)
 	p.Update(600 * time.Millisecond)
 	dx, dy, dRot = p.ConsumeRootMotion()
-	if math.Abs(dx-60) > 1e-9 || math.Abs(dy-12) > 1e-9 || math.Abs(dRot-1.2) > 1e-9 {
+	if !(math.Abs(dx-60) <= 1e-9) || !(math.Abs(dy-12) <= 1e-9) || !(math.Abs(dRot-1.2) <= 1e-9) {
 		t.Fatalf("single wrap = (%v,%v,%v), want (60,12,1.2)", dx, dy, dRot)
 	}
 
 	// Multi-loop large dt = 2.5s from 0.3s: (1.0-0.3) + 1*(1.0-0) + (0.8-0) = 2.5 cycles -> (250, 50, 5.0)
 	p.Update(2500 * time.Millisecond)
 	dx, dy, dRot = p.ConsumeRootMotion()
-	if math.Abs(dx-250) > 1e-9 || math.Abs(dy-50) > 1e-9 || math.Abs(dRot-5.0) > 1e-9 {
+	if !(math.Abs(dx-250) <= 1e-9) || !(math.Abs(dy-50) <= 1e-9) || !(math.Abs(dRot-5.0) <= 1e-9) {
 		t.Fatalf("multi-loop wrap (2.5 cycles) = (%v,%v,%v), want (250,50,5.0)", dx, dy, dRot)
 	}
 
 	// Larger multi-loop dt = 3.5s from 0.8s: (1.0-0.8) + 3*(1.0-0) + (0.3-0) = 3.5 cycles -> (350, 70, 7.0)
 	p.Update(3500 * time.Millisecond)
 	dx, dy, dRot = p.ConsumeRootMotion()
-	if math.Abs(dx-350) > 1e-9 || math.Abs(dy-70) > 1e-9 || math.Abs(dRot-7.0) > 1e-9 {
+	if !(math.Abs(dx-350) <= 1e-9) || !(math.Abs(dy-70) <= 1e-9) || !(math.Abs(dRot-7.0) <= 1e-9) {
 		t.Fatalf("multi-loop wrap (3.5 cycles) = (%v,%v,%v), want (350,70,7.0)", dx, dy, dRot)
 	}
 
@@ -225,7 +225,7 @@ tracks:
 	}
 	p.Update(200 * time.Millisecond)
 	dx, dy, dRot = p.ConsumeRootMotion()
-	if math.Abs(dx-20) > 1e-9 || math.Abs(dy-4) > 1e-9 || math.Abs(dRot-0.4) > 1e-9 {
+	if !(math.Abs(dx-20) <= 1e-9) || !(math.Abs(dy-4) <= 1e-9) || !(math.Abs(dRot-0.4) <= 1e-9) {
 		t.Fatalf("from Length + 0.2s = (%v,%v,%v), want (20,4,0.4)", dx, dy, dRot)
 	}
 }
@@ -261,14 +261,14 @@ tracks:
 	// Reverse across single loop wrap: 0.3->0 (-30) + 1.0->0.8 (-20) = -50; rot: -2.0.
 	p.Update(500 * time.Millisecond)
 	dx, _, dRot := p.ConsumeRootMotion()
-	if math.Abs(dx-(-50)) > 1e-9 || math.Abs(dRot-(-2.0)) > 1e-9 {
+	if !(math.Abs(dx-(-50)) <= 1e-9) || !(math.Abs(dRot-(-2.0)) <= 1e-9) {
 		t.Fatalf("reverse single wrap = (%v, %v), want (-50, -2.0)", dx, dRot)
 	}
 
 	// Reverse multi-loop large dt = 2.5s from 0.8s: -250, rot -10.0.
 	p.Update(2500 * time.Millisecond)
 	dx, _, dRot = p.ConsumeRootMotion()
-	if math.Abs(dx-(-250)) > 1e-9 || math.Abs(dRot-(-10.0)) > 1e-9 {
+	if !(math.Abs(dx-(-250)) <= 1e-9) || !(math.Abs(dRot-(-10.0)) <= 1e-9) {
 		t.Fatalf("reverse multi-loop = (%v, %v), want (-250, -10.0)", dx, dRot)
 	}
 
@@ -298,7 +298,7 @@ tracks:
 		x, _, _ := pOnce.ConsumeRootMotion()
 		sum += x
 	}
-	if math.Abs(sum-(-80)) > 1e-9 {
+	if !(math.Abs(sum-(-80)) <= 1e-9) {
 		t.Fatalf("non-looping reverse sum = %v, want -80", sum)
 	}
 
@@ -327,7 +327,7 @@ tracks:
 	for i, want := range wantQuarter {
 		pPP.Update(250 * time.Millisecond)
 		_, dy, _ := pPP.ConsumeRootMotion()
-		if math.Abs(dy-want) > 1e-6 {
+		if !(math.Abs(dy-want) <= 1e-6) {
 			t.Fatalf("pingPong quarter %d dy = %v, want %v", i, dy, want)
 		}
 	}
@@ -367,7 +367,7 @@ tracks:
 	p.Play()
 	p.Update(300 * time.Millisecond)
 	dx, _, _ := p.ConsumeRootMotion()
-	if math.Abs(dx-30) > 1e-9 {
+	if !(math.Abs(dx-30) <= 1e-9) {
 		t.Fatalf("initial 0.3s dx = %v, want 30", dx)
 	}
 
@@ -378,7 +378,7 @@ tracks:
 	}
 	p.Update(100 * time.Millisecond)
 	dx, _, _ = p.ConsumeRootMotion()
-	if math.Abs(dx-10) > 1e-9 {
+	if !(math.Abs(dx-10) <= 1e-9) {
 		t.Fatalf("after Seek 0.8->0.9s dx = %v, want 10", dx)
 	}
 
@@ -389,7 +389,7 @@ tracks:
 	}
 	p.Update(200 * time.Millisecond)
 	dx, _, _ = p.ConsumeRootMotion()
-	if math.Abs(dx-20) > 1e-9 {
+	if !(math.Abs(dx-20) <= 1e-9) {
 		t.Fatalf("after Restart 0->0.2s dx = %v, want 20", dx)
 	}
 
@@ -399,7 +399,7 @@ tracks:
 	}
 	p.Update(1300 * time.Millisecond)
 	dx, _, _ = p.ConsumeRootMotion()
-	if math.Abs(dx-100) > 1e-9 {
+	if !(math.Abs(dx-100) <= 1e-9) {
 		t.Fatalf("queue handoff dx = %v, want 100 (80 + 20, no jump spike)", dx)
 	}
 }
@@ -472,20 +472,20 @@ transitions:
 	sm.Update(100 * time.Millisecond)
 	dx2, _, _ := sm.ConsumeRootMotion()
 	// Over [0, 0.1] avg weight = 0.25 -> 10 * 0.25 = 2.5; over [0.1, 0.2] avg weight = 0.75 -> 10 * 0.75 = 7.5; total = 10.
-	if math.Abs(dx1-2.5) > 1e-6 || math.Abs(dx2-7.5) > 1e-6 {
+	if !(math.Abs(dx1-2.5) <= 1e-6) || !(math.Abs(dx2-7.5) <= 1e-6) {
 		t.Fatalf("xfade idle->lunge deltas = (%v, %v), want (2.5, 7.5)", dx1, dx2)
 	}
 	if hero.Doc.X != 200 {
 		t.Fatalf("hero.X mutated during StateMachine root motion to %v, want 200", hero.Doc.X)
 	}
-	if math.Abs(float64(hero.Doc.EffectiveAlpha())-0.5) > 1e-5 {
+	if !(math.Abs(float64(hero.Doc.EffectiveAlpha())-0.5) <= 1e-5) {
 		t.Fatalf("hero.alpha = %v, want 0.5", hero.Doc.EffectiveAlpha())
 	}
 
 	// Steady lunge step: full 100/s -> 0.1s = 10.
 	sm.Update(100 * time.Millisecond)
 	dxSteady, _, _ := sm.ConsumeRootMotion()
-	if math.Abs(dxSteady-10) > 1e-6 {
+	if !(math.Abs(dxSteady-10) <= 1e-6) {
 		t.Fatalf("steady lunge dx = %v, want 10", dxSteady)
 	}
 
@@ -493,7 +493,7 @@ transitions:
 	sm.SetBool("attack", false)
 	sm.Update(200 * time.Millisecond)
 	dxOut, _, _ := sm.ConsumeRootMotion()
-	if math.Abs(dxOut-10) > 1e-6 {
+	if !(math.Abs(dxOut-10) <= 1e-6) {
 		t.Fatalf("xfade lunge->idle dx = %v, want 10", dxOut)
 	}
 
@@ -502,7 +502,7 @@ transitions:
 	sm.SetFloat("speed", 0.5)
 	sm.Update(200 * time.Millisecond)
 	dxBlend, _, _ := sm.ConsumeRootMotion()
-	if math.Abs(dxBlend-10) > 1e-6 {
+	if !(math.Abs(dxBlend-10) <= 1e-6) {
 		t.Fatalf("blend1d root motion dx = %v, want 10", dxBlend)
 	}
 	if hero.Doc.X != 200 {
@@ -554,10 +554,10 @@ tracks:
 
 	// At 50ms (u = 0.25): x = 20 + 80*0.25 = 40; y smoothstep(0.25) = 0.15625 * 80 = 12.5.
 	p.Update(50 * time.Millisecond)
-	if math.Abs(float64(hero.Doc.X)-40) > 1e-4 {
+	if !(math.Abs(float64(hero.Doc.X)-40) <= 1e-4) {
 		t.Fatalf("at 50ms x = %v, want 40", hero.Doc.X)
 	}
-	if math.Abs(float64(hero.Doc.Y)-12.5) > 1e-4 {
+	if !(math.Abs(float64(hero.Doc.Y)-12.5) <= 1e-4) {
 		t.Fatalf("at 50ms y = %v, want 12.5 (smoothstep)", hero.Doc.Y)
 	}
 
@@ -565,7 +565,7 @@ tracks:
 	p.Pause()
 	p.Play()
 	p.Update(50 * time.Millisecond) // now at 100ms (u = 0.5)
-	if math.Abs(float64(hero.Doc.X)-60) > 1e-4 {
+	if !(math.Abs(float64(hero.Doc.X)-60) <= 1e-4) {
 		t.Fatalf("at 100ms after pause/resume x = %v, want 60", hero.Doc.X)
 	}
 	wantMidTint := core.Color(0x800080ff)
@@ -575,13 +575,13 @@ tracks:
 
 	// Reaching key 0 at 200ms hits authored key values exactly.
 	p.Update(100 * time.Millisecond)
-	if math.Abs(float64(hero.Doc.X)-100) > 1e-4 || math.Abs(float64(hero.Doc.Y)-80) > 1e-4 {
+	if !(math.Abs(float64(hero.Doc.X)-100) <= 1e-4) || !(math.Abs(float64(hero.Doc.Y)-80) <= 1e-4) {
 		t.Fatalf("at 200ms (x,y) = (%v,%v), want (100,80)", hero.Doc.X, hero.Doc.Y)
 	}
 
 	// Play to end (400ms): x = 200.
 	p.Update(200 * time.Millisecond)
-	if math.Abs(float64(hero.Doc.X)-200) > 1e-4 {
+	if !(math.Abs(float64(hero.Doc.X)-200) <= 1e-4) {
 		t.Fatalf("at 400ms x = %v, want 200", hero.Doc.X)
 	}
 
@@ -590,11 +590,11 @@ tracks:
 	hero.Doc.Y = 20
 	hero.Sync()
 	p.Restart()
-	if math.Abs(float64(hero.Doc.X)-(-60)) > 1e-4 {
+	if !(math.Abs(float64(hero.Doc.X)-(-60)) <= 1e-4) {
 		t.Fatalf("right after Restart x = %v, want -60", hero.Doc.X)
 	}
 	p.Update(100 * time.Millisecond) // halfway from -60 to 100 -> 20; y halfway from 20 to 80 -> 50
-	if math.Abs(float64(hero.Doc.X)-20) > 1e-4 || math.Abs(float64(hero.Doc.Y)-50) > 1e-4 {
+	if !(math.Abs(float64(hero.Doc.X)-20) <= 1e-4) || !(math.Abs(float64(hero.Doc.Y)-50) <= 1e-4) {
 		t.Fatalf("100ms after Restart (x,y) = (%v,%v), want (20,50)", hero.Doc.X, hero.Doc.Y)
 	}
 }
@@ -624,7 +624,7 @@ tracks:
 	pZero.WithGetter(func(_ string, _ animclip.Property) (float64, bool) { return val, true })
 	pZero.Play()
 	pZero.Update(200 * time.Millisecond)
-	if math.IsNaN(val) || math.Abs(val-70) > 1e-4 {
+	if math.IsNaN(val) || !(math.Abs(val-70) <= 1e-4) {
 		t.Fatalf("key[0].Time==0 at 200ms val = %v, want 70", val)
 	}
 
@@ -650,7 +650,7 @@ tracks:
 	}
 	pNoGet.Play()
 	pNoGet.Update(100 * time.Millisecond)
-	if math.Abs(written-100) > 1e-4 {
+	if !(math.Abs(written-100) <= 1e-4) {
 		t.Fatalf("no-getter fallback at 100ms = %v, want 100", written)
 	}
 
@@ -723,7 +723,7 @@ tracks:
 	}
 	pUI.Play()
 	pUI.Update(100 * time.Millisecond)
-	if math.Abs(float64(tr.X)-80) > 1e-4 {
+	if !(math.Abs(float64(tr.X)-80) <= 1e-4) {
 		t.Fatalf("BindScreen capture at 100ms tr.X = %v, want 80", tr.X)
 	}
 }
@@ -787,10 +787,10 @@ tracks:
 
 	// RestoreBaseline brings every track back to pre-clip runtime state, including untinted "" and frame "idle" not in clip.Frames.
 	p.RestoreBaseline()
-	if math.Abs(float64(hero.Doc.X)-15) > 1e-4 || math.Abs(float64(hero.Doc.Y)-25) > 1e-4 {
+	if !(math.Abs(float64(hero.Doc.X)-15) <= 1e-4) || !(math.Abs(float64(hero.Doc.Y)-25) <= 1e-4) {
 		t.Fatalf("restored pos = (%v, %v), want (15, 25)", hero.Doc.X, hero.Doc.Y)
 	}
-	if math.Abs(float64(hero.Doc.EffectiveAlpha())-0.8) > 1e-4 {
+	if !(math.Abs(float64(hero.Doc.EffectiveAlpha())-0.8) <= 1e-4) {
 		t.Fatalf("restored alpha = %v, want 0.8", hero.Doc.EffectiveAlpha())
 	}
 	if hero.Doc.Tint != "" {
@@ -923,10 +923,10 @@ sounds:
 	if len(baseSound.Plays) != 1 {
 		t.Fatalf("base sound plays = %d, want 1", len(baseSound.Plays))
 	}
-	if math.Abs(float64(baseSound.Plays[0].Volume)-0.4) > 1e-5 {
+	if !(math.Abs(float64(baseSound.Plays[0].Volume)-0.4) <= 1e-5) {
 		t.Fatalf("key 0 volume = %v, want 0.4", baseSound.Plays[0].Volume)
 	}
-	if math.Abs(float64(baseSound.Plays[0].Rate)-1.5) > 1e-5 {
+	if !(math.Abs(float64(baseSound.Plays[0].Rate)-1.5) <= 1e-5) {
 		t.Fatalf("key 0 rate = %v, want 1.5", baseSound.Plays[0].Rate)
 	}
 
@@ -939,18 +939,18 @@ sounds:
 	if decRate != sampleRate || decCh != 1 || len(decSamples) != 6000 {
 		t.Fatalf("trimmed WAV = %d samples @ %dHz/%dch, want 6000 @ 8000Hz/1ch", len(decSamples), decRate, decCh)
 	}
-	if math.Abs(decSamples[0]-0.5) > 1e-3 {
+	if !(math.Abs(decSamples[0]-0.5) <= 1e-3) {
 		t.Fatalf("trimmed WAV first sample = %v, want ~0.5 (post-0.25s region)", decSamples[0])
 	}
 	if len(trimmedSound.Plays) != 2 {
 		t.Fatalf("trimmed sound plays = %d, want 2 (reused cache)", len(trimmedSound.Plays))
 	}
 	// Key 2: default volume (0.8 from cue), default pitch (1.0).
-	if math.Abs(float64(trimmedSound.Plays[0].Volume)-0.8) > 1e-5 || math.Abs(float64(trimmedSound.Plays[0].Rate)-1.0) > 1e-5 {
+	if !(math.Abs(float64(trimmedSound.Plays[0].Volume)-0.8) <= 1e-5) || !(math.Abs(float64(trimmedSound.Plays[0].Rate)-1.0) <= 1e-5) {
 		t.Fatalf("key 2 voice = (vol=%v, rate=%v), want (0.8, 1.0)", trimmedSound.Plays[0].Volume, trimmedSound.Plays[0].Rate)
 	}
 	// Key 3: volume 0.8*0.5=0.4, pitch 1.25.
-	if math.Abs(float64(trimmedSound.Plays[1].Volume)-0.4) > 1e-5 || math.Abs(float64(trimmedSound.Plays[1].Rate)-1.25) > 1e-5 {
+	if !(math.Abs(float64(trimmedSound.Plays[1].Volume)-0.4) <= 1e-5) || !(math.Abs(float64(trimmedSound.Plays[1].Rate)-1.25) <= 1e-5) {
 		t.Fatalf("key 3 voice = (vol=%v, rate=%v), want (0.4, 1.25)", trimmedSound.Plays[1].Volume, trimmedSound.Plays[1].Rate)
 	}
 

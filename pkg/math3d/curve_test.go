@@ -130,7 +130,7 @@ func TestEllipseCurve3DAndArc(t *testing.T) {
 	}
 	h := math.Pow((rx-ry)/(rx+ry), 2)
 	ramanujan := math.Pi * (rx + ry) * (1 + (3*h)/(10+math.Sqrt(4-3*h)))
-	if math.Abs(float64(ellipse.Length())-ramanujan) > 1e-3 {
+	if !(math.Abs(float64(ellipse.Length())-ramanujan) <= 1e-3) {
 		t.Fatalf("ellipse Length = %v, want ~%v", ellipse.Length(), ramanujan)
 	}
 
@@ -142,11 +142,11 @@ func TestEllipseCurve3DAndArc(t *testing.T) {
 	for i := 1; i <= steps; i++ {
 		f := ellipse.FrameAtDistance(float32(i) * stepDist)
 		assertOrthonormalFrame(t, "ellipse frame", f)
-		if prevF.Up.Dot(f.Up) < 0.9 {
+		if !(prevF.Up.Dot(f.Up) >= 0.9) {
 			t.Fatalf("vertical ellipse RMF flipped at step %d: prevUp=%v curUp=%v", i, prevF.Up, f.Up)
 		}
 		chord := f.Position.Dist(prevF.Position)
-		if chord > stepDist*1.02 || chord < stepDist*0.95 {
+		if !(chord <= stepDist*1.02) || !(chord >= stepDist*0.95) {
 			t.Fatalf("step %d chord=%v not close to stepDist=%v", i, chord, stepDist)
 		}
 		prevF = f
@@ -213,10 +213,10 @@ func TestCurvePath3DMixedVerticalContinuity(t *testing.T) {
 		after := path.FrameAtDistance(cum + 1e-3)
 		assertOrthonormalFrame(t, "before junction", before)
 		assertOrthonormalFrame(t, "after junction", after)
-		if dot := before.Up.Dot(after.Up); dot < 0.999 {
+		if dot := before.Up.Dot(after.Up); !(dot >= 0.999) {
 			t.Fatalf("junction %d (s=%v) Up jumped: before=%v after=%v dot=%v", i, cum, before.Up, after.Up, dot)
 		}
-		if dot := before.Right.Dot(after.Right); dot < 0.999 {
+		if dot := before.Right.Dot(after.Right); !(dot >= 0.999) {
 			t.Fatalf("junction %d (s=%v) Right jumped: before=%v after=%v dot=%v", i, cum, before.Right, after.Right, dot)
 		}
 	}
@@ -234,12 +234,12 @@ func TestCurvePath3DMixedVerticalContinuity(t *testing.T) {
 			t.Fatalf("step %d: Point(%v)=%v != PointAtDistance(%v)=%v", i, tt, pos, float32(i)*ds, posD)
 		}
 		chord := pos.Dist(prevPos)
-		if chord > ds*1.01 || chord < ds*0.97 {
+		if !(chord <= ds*1.01) || !(chord >= ds*0.97) {
 			t.Fatalf("step %d: chord=%v not uniform for ds=%v", i, chord, ds)
 		}
 		f := path.FrameAt(tt, math3d.Vec3Up())
 		assertOrthonormalFrame(t, "sample frame", f)
-		if prevF.Up.Dot(f.Up) < 0.95 || prevF.Right.Dot(f.Right) < 0.95 {
+		if !(prevF.Up.Dot(f.Up) >= 0.95) || !(prevF.Right.Dot(f.Right) >= 0.95) {
 			t.Fatalf("step %d: frame discontinuity prev=%+v cur=%+v", i, prevF, f)
 		}
 		prevPos = pos
@@ -292,7 +292,7 @@ func TestCurvePath3DClosedLoopTwistCorrection(t *testing.T) {
 	for i := 1; i <= steps; i++ {
 		cur := loop.FrameAt(float32(i)/steps, math3d.Vec3Up())
 		assertOrthonormalFrame(t, "loop step", cur)
-		if prev.Up.Dot(cur.Up) < 0.95 || prev.Right.Dot(cur.Right) < 0.95 {
+		if !(prev.Up.Dot(cur.Up) >= 0.95) || !(prev.Right.Dot(cur.Right) >= 0.95) {
 			t.Fatalf("closed loop jump at step %d: prev=%+v cur=%+v", i, prev, cur)
 		}
 		prev = cur
@@ -368,7 +368,7 @@ func TestCurvePath3DEndpointGapAndSharpCorner(t *testing.T) {
 	after := gapPath.FrameAtDistance(2.01)
 	assertOrthonormalFrame(t, "gap before", before)
 	assertOrthonormalFrame(t, "gap after", after)
-	if dot := before.Up.Dot(after.Up); dot < 0.9999 {
+	if dot := before.Up.Dot(after.Up); !(dot >= 0.9999) {
 		t.Fatalf("perpendicular float32 junction gap flipped Up: before=%v after=%v dot=%v", before.Up, after.Up, dot)
 	}
 
@@ -383,7 +383,7 @@ func TestCurvePath3DEndpointGapAndSharpCorner(t *testing.T) {
 	assertOrthonormalFrame(t, "seam f0", f0)
 	assertOrthonormalFrame(t, "seam fMid", fMid)
 	assertOrthonormalFrame(t, "seam f1", f1)
-	if f0.Up.Dot(fMid.Up) < 0.999 || f0.Up.Dot(f1.Up) < 0.999 {
+	if !(f0.Up.Dot(fMid.Up) >= 0.999) || !(f0.Up.Dot(f1.Up) >= 0.999) {
 		t.Fatalf("perpendicular float32 closing gap flipped Up: f0=%v fMid=%v f1=%v", f0.Up, fMid.Up, f1.Up)
 	}
 
@@ -410,7 +410,7 @@ func TestCurves3DEdgeCasesAndMonotonicity(t *testing.T) {
 	single := math3d.NewCurvePath3D([]math3d.Curve3D{
 		math3d.NewCubicBezier3D(math3d.Vec3Zero(), math3d.Vec3{X: 1, Y: 2}, math3d.Vec3{X: 3, Y: -2}, math3d.Vec3{X: 4}),
 	}, false)
-	if single.SegmentCount() != 1 || single.Length() <= 4 {
+	if single.SegmentCount() != 1 || !(single.Length() > 4) {
 		t.Fatalf("single-segment CurvePath3D segs=%d len=%v", single.SegmentCount(), single.Length())
 	}
 	assertOrthonormalFrame(t, "single seg mid", single.FrameAt(0.5, math3d.Vec3Up()))
@@ -459,7 +459,7 @@ func TestCurves3DEdgeCasesAndMonotonicity(t *testing.T) {
 		prev := c.DistanceToT(0)
 		for i := 1; i <= 64; i++ {
 			cur := c.DistanceToT(l * float32(i) / 64)
-			if cur < prev {
+			if !(cur >= prev) {
 				t.Fatalf("%s DistanceToT not monotonic at step %d: %v < %v", name, i, cur, prev)
 			}
 			prev = cur

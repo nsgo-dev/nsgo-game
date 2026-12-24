@@ -54,7 +54,7 @@ func TestTubeOpenPathRadialNormalsAndCaps(t *testing.T) {
 			side++
 			l := math.Hypot(float64(p.X), float64(p.Y))
 			want := math3d.Vec3{X: float32(float64(p.X) / l), Y: float32(float64(p.Y) / l)}
-			if d := math.Abs(float64(n.X-want.X)) + math.Abs(float64(n.Y-want.Y)) + math.Abs(float64(n.Z)); d > 1e-4 {
+			if d := math.Abs(float64(n.X-want.X)) + math.Abs(float64(n.Y-want.Y)) + math.Abs(float64(n.Z)); !(d <= 1e-4) {
 				t.Errorf("rotation %d: side vertex %v has normal %v, want radial %v", rot, p, n, want)
 			}
 		}
@@ -71,7 +71,7 @@ func TestTubeUVs(t *testing.T) {
 	}
 	res := solid.ToMesh()
 	for i, uv := range res.Mesh.UVs {
-		if uv.X < -1e-6 || uv.X > 1+1e-6 || uv.Y < -1e-6 || uv.Y > 1+1e-6 {
+		if !(uv.X >= -1e-6) || !(uv.X <= 1+1e-6) || !(uv.Y >= -1e-6) || !(uv.Y <= 1+1e-6) {
 			t.Fatalf("UV %d = %v, want both in [0, 1]", i, uv)
 		}
 	}
@@ -91,7 +91,7 @@ func TestTubeJoinedClosedPathHasNoCaps(t *testing.T) {
 	}
 	res := solid.ToMesh()
 	assertValidMesh(t, res)
-	if res.Volume() <= 0 {
+	if !(res.Volume() > 0) {
 		t.Errorf("joined tube volume = %v, want > 0", res.Volume())
 	}
 	v, _, _, euler, boundary, nonManifold := meshTopology(res.Mesh)
@@ -168,7 +168,7 @@ func TestTubeFlippedWindingKeepsOutwardNormals(t *testing.T) {
 	}
 	res := solid.ToMesh()
 	assertValidMesh(t, res)
-	if res.Volume() <= 0 {
+	if !(res.Volume() > 0) {
 		t.Fatalf("volume = %v, want > 0", res.Volume())
 	}
 	for i, p := range res.Mesh.Positions {
@@ -176,7 +176,7 @@ func TestTubeFlippedWindingKeepsOutwardNormals(t *testing.T) {
 		if math.Abs(float64(n.Z)) > 0.5 {
 			continue
 		}
-		if dot := float64(n.X*p.X + n.Y*p.Y); dot <= 0 {
+		if dot := float64(n.X*p.X + n.Y*p.Y); !(dot > 0) {
 			t.Fatalf("side vertex %v has normal %v pointing inward", p, n)
 		}
 	}

@@ -22,7 +22,7 @@ func TestExtrapolateModes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		tr := resource.Track{Keys: keys, Extrapolate: tc.mode}
-		if got := tr.Eval(tc.t); math.Abs(float64(got-tc.want)) > 1e-5 {
+		if got := tr.Eval(tc.t); !(math.Abs(float64(got-tc.want)) <= 1e-5) {
 			t.Errorf("%s Eval(%v) = %v, want %v", tc.mode, tc.t, got, tc.want)
 		}
 	}

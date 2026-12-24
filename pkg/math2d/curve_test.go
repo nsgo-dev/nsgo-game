@@ -69,7 +69,7 @@ func TestLineAndBezierCurves2D(t *testing.T) {
 	step := qCurve.Length() / 16
 	for i := 1; i < len(spaced); i++ {
 		d := spaced[i].Dist(spaced[i-1])
-		if d > step*1.02 || d < step*0.95 {
+		if !(d <= step*1.02) || !(d >= step*0.95) {
 			t.Fatalf("quad spaced step %d chord=%v want ~%v", i, d, step)
 		}
 	}
@@ -97,7 +97,7 @@ func TestEllipseAndSplineCurves2D(t *testing.T) {
 	}
 	h := math.Pow((rx-ry)/(rx+ry), 2)
 	wantLen := math.Pi * (rx + ry) * (1 + (3*h)/(10+math.Sqrt(4-3*h)))
-	if math.Abs(float64(ell.Length())-wantLen) > 1e-3 {
+	if !(math.Abs(float64(ell.Length())-wantLen) <= 1e-3) {
 		t.Fatalf("ellipse Length = %v, want ~%v", ell.Length(), wantLen)
 	}
 	if pts := ell.Points(32); len(pts) != 32 {
@@ -179,7 +179,7 @@ func TestPath2DAndShape2DBuilder(t *testing.T) {
 	// Verify no consecutive duplicates or closing duplicate in outer or holes.
 	for i := range outerPts {
 		next := outerPts[(i+1)%len(outerPts)]
-		if outerPts[i].DistSq(next) <= 1e-10 {
+		if !(outerPts[i].DistSq(next) > 1e-10) {
 			t.Fatalf("duplicate adjacent outer vertices at %d: %v", i, outerPts[i])
 		}
 	}
@@ -194,7 +194,7 @@ func TestPath2DAndShape2DBuilder(t *testing.T) {
 		t.Fatal("triangulation produced non-CCW triangle")
 	}
 	wantArea := math.Abs(signedArea2D(outerPts)) - math.Abs(signedArea2D(holePts[0])) - math.Abs(signedArea2D(holePts[1]))
-	if math.Abs(triArea-wantArea) > 1e-3 {
+	if !(math.Abs(triArea-wantArea) <= 1e-3) {
 		t.Fatalf("triangulated area = %v, want %v", triArea, wantArea)
 	}
 
@@ -248,7 +248,7 @@ func TestTriangulatePolygonEdgeCases(t *testing.T) {
 		t.Fatal("non-CCW triangle produced")
 	}
 	wantArea := 100.0 - 9.0 - 12.0
-	if math.Abs(area-wantArea) > 1e-4 {
+	if !(math.Abs(area-wantArea) <= 1e-4) {
 		t.Fatalf("area = %v, want %v", area, wantArea)
 	}
 
@@ -268,7 +268,7 @@ func TestTriangulatePolygonEdgeCases(t *testing.T) {
 		t.Fatal("concave C-shape non-CCW triangle")
 	}
 	wantCArea := (100.0 - 12.0) - 6.0 - 6.0
-	if math.Abs(area-wantCArea) > 1e-4 {
+	if !(math.Abs(area-wantCArea) <= 1e-4) {
 		t.Fatalf("C-shape area = %v, want %v", area, wantCArea)
 	}
 
@@ -325,14 +325,14 @@ func TestTriangulatePolygonEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collinear outer: %v", err)
 	}
-	if area, ok := triangulatedArea2D(verts, tris); !ok || math.Abs(area-100.0) > 1e-4 {
+	if area, ok := triangulatedArea2D(verts, tris); !ok || !(math.Abs(area-100.0) <= 1e-4) {
 		t.Fatalf("collinear outer area=%v ok=%v, want 100", area, ok)
 	}
 	verts, tris, err = math2d.TriangulatePolygon(collinearOuter, [][]math2d.Vec2{holeCCW1})
 	if err != nil {
 		t.Fatalf("collinear outer with hole: %v", err)
 	}
-	if area, ok := triangulatedArea2D(verts, tris); !ok || math.Abs(area-91.0) > 1e-4 {
+	if area, ok := triangulatedArea2D(verts, tris); !ok || !(math.Abs(area-91.0) <= 1e-4) {
 		t.Fatalf("collinear outer with hole area=%v ok=%v, want 91", area, ok)
 	}
 
@@ -344,7 +344,7 @@ func TestTriangulatePolygonEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("multi-hole diagonal bridge crossing: %v", err)
 	}
-	if area, ok := triangulatedArea2D(verts, tris); !ok || math.Abs(area-(100.0-4.0-4.0)) > 1e-4 {
+	if area, ok := triangulatedArea2D(verts, tris); !ok || !(math.Abs(area-(100.0-4.0-4.0)) <= 1e-4) {
 		t.Fatalf("multi-hole diagonal bridge area=%v ok=%v, want 92", area, ok)
 	}
 
@@ -360,7 +360,7 @@ func TestTriangulatePolygonEdgeCases(t *testing.T) {
 		t.Fatalf("vertical reflex tie-breaker: %v", err)
 	}
 	wantNotch := math.Abs(signedArea2D(notchOuter)) - math.Abs(signedArea2D(smallInner))
-	if area, ok := triangulatedArea2D(verts, tris); !ok || math.Abs(area-wantNotch) > 1e-3 {
+	if area, ok := triangulatedArea2D(verts, tris); !ok || !(math.Abs(area-wantNotch) <= 1e-3) {
 		t.Fatalf("vertical reflex tie-breaker area=%v ok=%v, want %v", area, ok, wantNotch)
 	}
 }
@@ -396,7 +396,7 @@ func TestShape2DUnclosedSpacedPointsAndSplineEdgeCases(t *testing.T) {
 	dupPts := []math2d.Vec2{math2d.V2(0, 0), math2d.V2(2, 2), math2d.V2(2, 2), math2d.V2(4, 0)}
 	for _, closed := range []bool{false, true} {
 		spDup := math2d.NewSplineCurve2D(dupPts, closed)
-		if spDup.Length() <= 0 {
+		if !(spDup.Length() > 0) {
 			t.Fatalf("duplicate-point spline (closed=%v) length = %v, want > 0", closed, spDup.Length())
 		}
 		for i := 0; i <= 16; i++ {

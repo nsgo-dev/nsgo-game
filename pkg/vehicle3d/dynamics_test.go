@@ -335,7 +335,7 @@ func TestWheelSphereAndCylinderCastsClimbCurbAndSpanCrack(t *testing.T) {
 			t.Fatal(err)
 		}
 		car.Step(w, dt)
-		if car.Wheels[0].Contact || car.Wheels[0].SuspensionForce > 0 {
+		if car.Wheels[0].Contact || !(car.Wheels[0].SuspensionForce <= 0) {
 			t.Fatalf("%s treated vertical side wall as ground support: contact=%v force=%v",
 				mode, car.Wheels[0].Contact, car.Wheels[0].SuspensionForce)
 		}
@@ -359,7 +359,7 @@ func TestWheelSphereAndCylinderCastsClimbCurbAndSpanCrack(t *testing.T) {
 			t.Fatalf("%s grazing vertical guardrail lost road contact: contact=%v ground=%v (want road=%v)",
 				mode, carRoad.Wheels[0].Contact, carRoad.Wheels[0].Ground, road)
 		}
-		if carRoad.Wheels[0].SuspensionForce <= 0 {
+		if !(carRoad.Wheels[0].SuspensionForce > 0) {
 			t.Fatalf("%s grazing vertical guardrail produced zero suspension force", mode)
 		}
 	}
@@ -422,25 +422,21 @@ func TestAntiRollBarsReduceCornerRollWithoutStiffeningSymmetricBump(t *testing.T
 			right := car.Body.Rot.RotateVec(physics3d.Vec3{X: 1})
 			up := car.Up()
 			roll := float32(math.Abs(math.Atan2(float64(-right.Y), float64(up.Y))))
-			if roll > peakRoll {
-				peakRoll = roll
-			}
+			peakRoll = max(peakRoll, roll)
 			// Turning right shifts load to left (outside) wheels.
 			diff := (car.Wheels[0].SuspensionForce - car.Wheels[1].SuspensionForce) +
 				(car.Wheels[2].SuspensionForce - car.Wheels[3].SuspensionForce)
-			if diff > forceTransfer {
-				forceTransfer = diff
-			}
+			forceTransfer = max(forceTransfer, diff)
 		}
 		return peakRoll, forceTransfer
 	}
 
 	noARBRoll, _ := measureCornerRoll(0)
 	arbRoll, _ := measureCornerRoll(25000)
-	if noARBRoll <= 0.04 {
+	if !(noARBRoll > 0.04) {
 		t.Fatalf("baseline cornering roll too small to measure: %v rad", noARBRoll)
 	}
-	if arbRoll >= noARBRoll*0.75 {
+	if !(arbRoll < noARBRoll*0.75) {
 		t.Fatalf("anti-roll bars did not meaningfully reduce roll: noARB=%v rad, withARB=%v rad", noARBRoll, arbRoll)
 	}
 
@@ -465,7 +461,7 @@ func TestAntiRollBarsReduceCornerRollWithoutStiffeningSymmetricBump(t *testing.T
 	}
 	l0, r0 := measureAsymStep(0)
 	l1, r1 := measureAsymStep(15000)
-	if l1 <= l0+1000 || r1 >= r0-1000 {
+	if !(l1 > l0+1000) || !(r1 < r0-1000) {
 		t.Fatalf("anti-roll bar did not transfer load on asymmetric bump: noARB=(L=%v, R=%v), withARB=(L=%v, R=%v)", l0, r0, l1, r1)
 	}
 
@@ -493,13 +489,9 @@ func TestAntiRollBarsReduceCornerRollWithoutStiffeningSymmetricBump(t *testing.T
 			car.SetInput(vehicle3d.Input{})
 			car.Step(w, dt)
 			w.Step(dt)
-			if car.Body.Pos.Y > peakY {
-				peakY = car.Body.Pos.Y
-			}
+			peakY = max(peakY, car.Body.Pos.Y)
 			for _, wh := range car.Wheels {
-				if wh.SuspensionForce > peakForce {
-					peakForce = wh.SuspensionForce
-				}
+				peakForce = max(peakForce, wh.SuspensionForce)
 			}
 		}
 		return peakY, peakForce
@@ -528,7 +520,7 @@ func TestAntiRollBarsReduceCornerRollWithoutStiffeningSymmetricBump(t *testing.T
 		if car.Wheels[0].Contact || car.Wheels[0].SuspensionForce != 0 {
 			t.Fatalf("airborne left wheel on ARB axle got force %v (contact=%v)", car.Wheels[0].SuspensionForce, car.Wheels[0].Contact)
 		}
-		if !car.Wheels[1].Contact || car.Wheels[1].SuspensionForce <= 0 {
+		if !car.Wheels[1].Contact || !(car.Wheels[1].SuspensionForce > 0) {
 			t.Fatalf("grounded right wheel on ARB axle expected positive force, got %v (contact=%v)", car.Wheels[1].SuspensionForce, car.Wheels[1].Contact)
 		}
 	}
@@ -558,12 +550,8 @@ func TestSurfaceFrictionMetadataAndSlipTelemetry(t *testing.T) {
 			car.Step(w, dt)
 			w.Step(dt)
 			for _, wh := range car.Wheels {
-				if wh.SkidIntensity > peakSkid {
-					peakSkid = wh.SkidIntensity
-				}
-				if wh.SlipRatio < minSlipRatio {
-					minSlipRatio = wh.SlipRatio
-				}
+				peakSkid = max(peakSkid, wh.SkidIntensity)
+				minSlipRatio = min(minSlipRatio, wh.SlipRatio)
 			}
 		}
 		return startZ - car.Body.Pos.Z, peakSkid, minSlipRatio
@@ -572,16 +560,16 @@ func TestSurfaceFrictionMetadataAndSlipTelemetry(t *testing.T) {
 	asphaltDist, _, _ := runBrakeTest(0.5, false)
 	iceDist, iceSkid, iceSlip := runBrakeTest(0.05, false)
 	matIceDist, _, _ := runBrakeTest(0.05, true)
-	if iceDist <= asphaltDist*1.5 {
+	if !(iceDist > asphaltDist*1.5) {
 		t.Fatalf("ice body did not lengthen braking distance: asphalt=%v m, ice=%v m", asphaltDist, iceDist)
 	}
 	if !approx(iceDist, matIceDist, 1e-3) {
 		t.Fatalf("PhysicsMaterial friction differed from Body.Friction: body=%v m, mat=%v m", iceDist, matIceDist)
 	}
-	if iceSkid <= 0.3 {
+	if !(iceSkid > 0.3) {
 		t.Fatalf("expected high SkidIntensity on ice braking, got %v", iceSkid)
 	}
-	if iceSlip >= -0.2 {
+	if !(iceSlip < -0.2) {
 		t.Fatalf("expected negative braking SlipRatio on ice, got %v", iceSlip)
 	}
 
@@ -640,7 +628,7 @@ func TestSurfaceFrictionMetadataAndSlipTelemetry(t *testing.T) {
 	if car.Wheels[0].MaterialIndex != matMud || car.Wheels[0].Ground != mud {
 		t.Fatalf("on mud: mat=%d ground=%v", car.Wheels[0].MaterialIndex, car.Wheels[0].Ground)
 	}
-	if mudSpeed >= 10.5 {
+	if !(mudSpeed < 10.5) {
 		t.Fatalf("mud high rolling resistance did not slow coasting car: speed=%v (started at 12)", mudSpeed)
 	}
 
@@ -658,9 +646,7 @@ func TestSurfaceFrictionMetadataAndSlipTelemetry(t *testing.T) {
 			if a := float32(math.Abs(float64(wh.SlipAngle))); a > maxSlipAngle {
 				maxSlipAngle = a
 			}
-			if wh.SkidIntensity > maxSkid {
-				maxSkid = wh.SkidIntensity
-			}
+			maxSkid = max(maxSkid, wh.SkidIntensity)
 			if wh.Sliding {
 				sawSliding = true
 			}
@@ -669,7 +655,7 @@ func TestSurfaceFrictionMetadataAndSlipTelemetry(t *testing.T) {
 	if car.Wheels[0].MaterialIndex != matIce || car.Wheels[0].Ground != ice {
 		t.Fatalf("on ice: mat=%d ground=%v", car.Wheels[0].MaterialIndex, car.Wheels[0].Ground)
 	}
-	if !sawSliding || maxSlipAngle <= 0.25 || maxSkid <= 0.3 {
+	if !sawSliding || !(maxSlipAngle > 0.25) || !(maxSkid > 0.3) {
 		t.Fatalf("ice cornering telemetry too weak: sliding=%v maxSlipAngle=%v rad maxSkid=%v", sawSliding, maxSlipAngle, maxSkid)
 	}
 
@@ -746,7 +732,7 @@ func TestSurfaceFrictionMetadataAndSlipTelemetry(t *testing.T) {
 			if math.IsNaN(float64(cSan.Body.Vel.Z)) || math.IsInf(float64(cSan.Body.Vel.Z), 0) {
 				t.Fatalf("non-finite velocity after %s surface properties: %+v", name, cSan.Body.Vel)
 			}
-			if math.Abs(float64(cSan.Speed())) > 0.05 {
+			if !(math.Abs(float64(cSan.Speed())) <= 0.05) {
 				t.Fatalf("%s FrictionScale did not clamp to 0 grip: speed=%v", name, cSan.Speed())
 			}
 			wh := cSan.Wheels[0]
@@ -815,12 +801,12 @@ func TestGroundColliderFrictionRequiresSurfaceResolver(t *testing.T) {
 				f, pos, speed, yaw, basePos, baseSpeed, baseYaw)
 		}
 	}
-	if baseSpeed < 5 {
+	if !(baseSpeed >= 5) {
 		t.Fatalf("reference car barely moved after 2 s of throttle: speed=%v", baseSpeed)
 	}
 
 	// DefaultSurfaceProperties opts in to collider-friction scaling.
-	if _, speed, _ := run(0, vehicle3d.DefaultSurfaceProperties); speed > 0.5 {
+	if _, speed, _ := run(0, vehicle3d.DefaultSurfaceProperties); !(speed <= 0.5) {
 		t.Fatalf("DefaultSurfaceProperties on frictionless ground still drove the car: speed=%v", speed)
 	}
 	if _, _, yaw := run(0.8, vehicle3d.DefaultSurfaceProperties); yaw == baseYaw {
@@ -841,10 +827,10 @@ func TestAckermannAndSpeedSensitiveSteering(t *testing.T) {
 	// Right turn (Steer = +1 -> negative SteerAngle): wheel 1 (front-right, x=+0.8) is inner, wheel 0 (front-left, x=-0.8) is outer.
 	drive(w, car, vehicle3d.Input{Steer: 1}, rate)
 	flR, frR := car.Wheels[0].SteerAngle, car.Wheels[1].SteerAngle
-	if flR >= 0 || frR >= 0 {
+	if !(flR < 0) || !(frR < 0) {
 		t.Fatalf("right turn should yield negative steer angles: fl=%v fr=%v", flR, frR)
 	}
-	if math.Abs(float64(frR)) <= math.Abs(float64(flR))+0.05 {
+	if !(math.Abs(float64(frR)) > math.Abs(float64(flR))+0.05) {
 		t.Fatalf("Ackermann right turn: inner fr (%v) should steer tighter than outer fl (%v)", frR, flR)
 	}
 	// Verify exact geometric Ackermann formula (wheelbase L=2.6, half-track x=0.8, center angle 30 deg).
@@ -858,7 +844,7 @@ func TestAckermannAndSpeedSensitiveSteering(t *testing.T) {
 	// Left turn (Steer = -1 -> positive SteerAngle): wheel 0 (front-left) is inner, wheel 1 (front-right) is outer.
 	drive(w, car, vehicle3d.Input{Steer: -1}, 2*rate)
 	flL, frL := car.Wheels[0].SteerAngle, car.Wheels[1].SteerAngle
-	if flL <= 0 || frL <= 0 || flL <= frL+0.05 {
+	if !(flL > 0) || !(frL > 0) || !(flL > frL+0.05) {
 		t.Fatalf("Ackermann left turn: inner fl (%v) should steer tighter than outer fr (%v)", flL, frL)
 	}
 
@@ -940,11 +926,11 @@ func TestAckermannAndSpeedSensitiveSteering(t *testing.T) {
 	}
 	for i := range 2 {
 		a := carExt.Wheels[i].SteerAngle
-		if math.IsNaN(float64(a)) || math.Abs(float64(a)) > float64(max85)+1e-4 {
+		if math.IsNaN(float64(a)) || !(math.Abs(float64(a)) <= float64(max85)+1e-4) {
 			t.Fatalf("Ackermann extreme angle wheel %d out of bounds: %v", i, a)
 		}
 	}
-	if math.Abs(float64(carExt.Wheels[1].SteerAngle)) <= math.Abs(float64(carExt.Wheels[0].SteerAngle)) {
+	if !(math.Abs(float64(carExt.Wheels[1].SteerAngle)) > math.Abs(float64(carExt.Wheels[0].SteerAngle))) {
 		t.Fatalf("Ackermann extreme right turn: inner %v should exceed outer %v", carExt.Wheels[1].SteerAngle, carExt.Wheels[0].SteerAngle)
 	}
 }
@@ -984,7 +970,7 @@ func TestTireCurveSlipGripFalloff(t *testing.T) {
 
 	lockedDist := runBrake(false)
 	absDist := runBrake(true)
-	if absDist >= lockedDist*0.85 {
+	if !(absDist < lockedDist*0.85) {
 		t.Fatalf("expected TireCurve peak-vs-slide falloff to let ABS outbrake locked wheels: abs=%v m, locked=%v m", absDist, lockedDist)
 	}
 
@@ -1016,7 +1002,7 @@ func TestTireCurveSlipGripFalloff(t *testing.T) {
 		LateralSlideSlipAngle: 22,
 		LateralSlideGrip:      0.45,
 	})
-	if falloffDriftX <= flatDriftX+0.5 {
+	if !(falloffDriftX > flatDriftX+0.5) {
 		t.Fatalf("expected TireCurve lateral slide falloff to slide farther sideways: flat=%v m, falloff=%v m", flatDriftX, falloffDriftX)
 	}
 
@@ -1161,10 +1147,10 @@ func TestAeroDownforceIncreasesHighSpeedLoadAndGrip(t *testing.T) {
 	aeroLoad, aeroY := measureLoad(3.0)
 	// Expected extra downforce at 30 m/s: 3.0 * 900 = 2700 N.
 	deltaLoad := aeroLoad - baseLoad
-	if deltaLoad < 2200 || deltaLoad > 3200 {
+	if !(deltaLoad >= 2200) || !(deltaLoad <= 3200) {
 		t.Fatalf("downforce normal load increase = %v N (base=%v, aero=%v), want ~2700 N", deltaLoad, baseLoad, aeroLoad)
 	}
-	if aeroY >= baseY-0.015 {
+	if !(aeroY < baseY-0.015) {
 		t.Fatalf("downforce did not compress suspension at speed: baseY=%v, aeroY=%v", baseY, aeroY)
 	}
 

@@ -19,10 +19,10 @@ func TestSRGBTableMatchesTheTransferFunction(t *testing.T) {
 		if v > 0.04045 {
 			want = math.Pow((v+0.055)/1.055, 2.4)
 		}
-		if math.Abs(got-want) > 1e-12 {
+		if !(math.Abs(got-want) <= 1e-12) {
 			t.Errorf("srgbToLinear[%d] = %v, want %v", c, got, want)
 		}
-		if c > 0 && got <= srgbToLinear[c-1] {
+		if c > 0 && !(got > srgbToLinear[c-1]) {
 			t.Errorf("srgbToLinear[%d] = %v is not above srgbToLinear[%d] = %v", c, got, c-1, srgbToLinear[c-1])
 		}
 		if back := linearToSRGB(got); int(back) != c {

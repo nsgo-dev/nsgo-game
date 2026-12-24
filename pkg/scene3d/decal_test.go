@@ -85,16 +85,16 @@ func TestDecalBoxClippingAndUVs(t *testing.T) {
 	// z == 0.01, and have UVs in [0, 1] matching top-left origin.
 	var minU, maxU, minV, maxV float32 = 2, -1, 2, -1
 	for i, v := range geom.Vertices {
-		if v.Pos.X < -0.5-1e-4 || v.Pos.X > 1.5+1e-4 {
+		if !(v.Pos.X >= -0.5-1e-4) || !(v.Pos.X <= 1.5+1e-4) {
 			t.Errorf("v[%d].Pos.X = %f outside [-0.5, 1.5]", i, v.Pos.X)
 		}
-		if v.Pos.Y < -0.75-1e-4 || v.Pos.Y > 0.25+1e-4 {
+		if !(v.Pos.Y >= -0.75-1e-4) || !(v.Pos.Y <= 0.25+1e-4) {
 			t.Errorf("v[%d].Pos.Y = %f outside [-0.75, 0.25]", i, v.Pos.Y)
 		}
 		if !math3d.ApproxEqual(v.Pos.Z, d.Bias, 1e-4) {
 			t.Errorf("v[%d].Pos.Z = %f, want bias %f", i, v.Pos.Z, d.Bias)
 		}
-		if v.UV.X < -1e-5 || v.UV.X > 1+1e-5 || v.UV.Y < -1e-5 || v.UV.Y > 1+1e-5 {
+		if !(v.UV.X >= -1e-5) || !(v.UV.X <= 1+1e-5) || !(v.UV.Y >= -1e-5) || !(v.UV.Y <= 1+1e-5) {
 			t.Errorf("v[%d].UV = %+v outside [0, 1]", i, v.UV)
 		}
 		wantU := (v.Pos.X-d.Transform.Pos.X)/(2*d.HalfExtents.X) + 0.5
@@ -247,7 +247,7 @@ func TestDecalSmoothNormalsAndDepthFade(t *testing.T) {
 	if !(aNearEdge > 0 && aNearEdge < 1.0) {
 		t.Errorf("near-edge depth alpha = %f, want in (0, 1)", aNearEdge)
 	}
-	if aAtEdge >= aNearEdge {
+	if !(aAtEdge < aNearEdge) {
 		t.Errorf("edge alpha %f should be less than near-edge alpha %f", aAtEdge, aNearEdge)
 	}
 }
@@ -946,7 +946,7 @@ func TestDecalCornerAndAngleFadePixelReadback(t *testing.T) {
 	}
 	// Verify perpendicular wall received no vertices (every vertex normal must have Z > 0.1).
 	for i, v := range geom.Vertices {
-		if v.Normal.Z < 0.1 {
+		if !(v.Normal.Z >= 0.1) {
 			t.Errorf("vertex %d has perpendicular/back normal %+v", i, v.Normal)
 		}
 	}
@@ -1109,14 +1109,14 @@ func TestDecalVertexTangentFollowsDecalX(t *testing.T) {
 	}
 	want := d.Transform.Rot.RotateVec3(math3d.Vec3UnitX())
 	for i, v := range geom.Vertices {
-		if v.Tangent.Sub(want).Len() > 1e-5 {
+		if !(v.Tangent.Sub(want).Len() <= 1e-5) {
 			t.Fatalf("vertex %d Tangent = %v, want the decal's +X %v", i, v.Tangent, want)
 		}
 		// UV.X must grow along Tangent: compare two vertices' UVs against their positions.
 		for _, w := range geom.Vertices {
 			du := w.UV.X - v.UV.X
 			dp := w.Pos.Sub(v.Pos).Dot(v.Tangent) / 2
-			if math.Abs(float64(du-dp)) > 1e-4 {
+			if !(math.Abs(float64(du-dp)) <= 1e-4) {
 				t.Fatalf("UV.X difference %g does not follow Tangent (%g)", du, dp)
 			}
 		}

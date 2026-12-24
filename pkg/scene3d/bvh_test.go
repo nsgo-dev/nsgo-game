@@ -581,7 +581,7 @@ func TestBVHExactEquivalenceAgainstBruteForce(t *testing.T) {
 					t.Fatalf("%s ray[%d] hit[%d]: got (ID=%d, dist=%v), want (ID=%d, dist=%v)",
 						phase, rci, i, got[i].ID, got[i].Distance, want[i].ID, want[i].Distance)
 				}
-				if i > 0 && got[i].Distance < got[i-1].Distance {
+				if i > 0 && !(got[i].Distance >= got[i-1].Distance) {
 					t.Fatalf("%s ray[%d]: RaycastAll not sorted ascending at %d", phase, rci, i)
 				}
 			}

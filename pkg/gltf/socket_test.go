@@ -308,7 +308,7 @@ func TestDocumentSocketNodesHierarchySkinAndCycles(t *testing.T) {
 	}
 	// Unparented extras.socket.bone socket WorldMatrix must match boneWorld * socketLocal:
 	// UpperArm world pos is (1, 1, 0), ExternalSocket local translation is (0, 0.1, 0) -> (1, 1.1, 0).
-	if pos := sockets[2].WorldMatrix.TransformPoint(math3d.Vec3{}); math.Abs(float64(pos.X-1)) > 1e-4 || math.Abs(float64(pos.Y-1.1)) > 1e-4 || math.Abs(float64(pos.Z)) > 1e-4 {
+	if pos := sockets[2].WorldMatrix.TransformPoint(math3d.Vec3{}); !(math.Abs(float64(pos.X-1)) <= 1e-4) || !(math.Abs(float64(pos.Y-1.1)) <= 1e-4) || !(math.Abs(float64(pos.Z)) <= 1e-4) {
 		t.Fatalf("socket[2] world pos = %v, want (1, 1.1, 0)", pos)
 	}
 

@@ -204,7 +204,7 @@ func TestLoadPCDAllEncodingsAndFields(t *testing.T) {
 		if prim.Positions[0].X != 1.5 || prim.Positions[0].Y != -2.0 || prim.Positions[0].Z != 3.25 {
 			t.Errorf("pos[0] = %v", prim.Positions[0])
 		}
-		if len(prim.Colors0) != 2 || prim.Colors0[0].X < 0.99 || prim.Colors0[0].W != 1 || prim.Colors0[1].Y < 0.99 {
+		if len(prim.Colors0) != 2 || !(prim.Colors0[0].X >= 0.99) || prim.Colors0[0].W != 1 || !(prim.Colors0[1].Y >= 0.99) {
 			t.Errorf("unexpected colors: %+v", prim.Colors0)
 		}
 		if len(prim.Normals) != 2 || prim.Normals[0].Y != 1 || prim.Normals[1].X != 1 {
@@ -227,8 +227,8 @@ func TestLoadPCDAllEncodingsAndFields(t *testing.T) {
 		}
 		// rgba 0x80FF4020 -> R=255, G=64, B=32, A=128
 		c0 := prim.Colors0[0]
-		if math.Abs(float64(c0.X-1)) > 1e-3 || math.Abs(float64(c0.Y-64.0/255.0)) > 1e-3 ||
-			math.Abs(float64(c0.Z-32.0/255.0)) > 1e-3 || math.Abs(float64(c0.W-128.0/255.0)) > 1e-3 {
+		if !(math.Abs(float64(c0.X-1)) <= 1e-3) || !(math.Abs(float64(c0.Y-64.0/255.0)) <= 1e-3) ||
+			!(math.Abs(float64(c0.Z-32.0/255.0)) <= 1e-3) || !(math.Abs(float64(c0.W-128.0/255.0)) <= 1e-3) {
 			t.Errorf("binary rgba[0] = %v", c0)
 		}
 	})
@@ -251,7 +251,7 @@ func TestLoadPCDAllEncodingsAndFields(t *testing.T) {
 				t.Fatalf("point %d normal = %v, want (0,1,0)", i, prim.Normals[i])
 			}
 			c := prim.Colors0[i]
-			if math.Abs(float64(c.X-0x11/255.0)) > 1e-3 || math.Abs(float64(c.Y-0x22/255.0)) > 1e-3 || math.Abs(float64(c.Z-0x33/255.0)) > 1e-3 || c.W != 1 {
+			if !(math.Abs(float64(c.X-0x11/255.0)) <= 1e-3) || !(math.Abs(float64(c.Y-0x22/255.0)) <= 1e-3) || !(math.Abs(float64(c.Z-0x33/255.0)) <= 1e-3) || c.W != 1 {
 				t.Fatalf("point %d color = %v", i, c)
 			}
 		}
@@ -299,7 +299,7 @@ DATA binary_compressed
 		if len(prim.Positions) != n || prim.Positions[3].X != 4 || prim.Positions[3].Y != 13 || prim.Positions[3].Z != 103 {
 			t.Fatalf("unexpected positions: %+v", prim.Positions)
 		}
-		if len(prim.Colors0) != n || prim.Colors0[0].X < 0.99 || math.Abs(float64(prim.Colors0[0].Y-128.0/255.0)) > 1e-3 {
+		if len(prim.Colors0) != n || !(prim.Colors0[0].X >= 0.99) || !(math.Abs(float64(prim.Colors0[0].Y-128.0/255.0)) <= 1e-3) {
 			t.Fatalf("unexpected colors: %+v", prim.Colors0)
 		}
 	})

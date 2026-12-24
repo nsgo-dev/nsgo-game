@@ -457,12 +457,12 @@ func TestLoadFBX_BinaryV7400AndV7500_MultiMaterialQuadNGon(t *testing.T) {
 				b := p1.Positions[p1.Indices[i+1]]
 				c := p1.Positions[p1.Indices[i+2]]
 				cr := b.Sub(a).Cross(c.Sub(a))
-				if cr.Z < 0 {
+				if !(cr.Z >= 0) {
 					t.Fatalf("concave pentagon triangle %d has flipped winding (cross.Z=%v)", i/3, cr.Z)
 				}
 				areaSum += float64(cr.Len()) * 0.5
 			}
-			if math.Abs(areaSum-3.2) > 1e-4 {
+			if !(math.Abs(areaSum-3.2) <= 1e-4) {
 				t.Fatalf("concave pentagon area = %v, want 3.2", areaSum)
 			}
 
@@ -662,7 +662,7 @@ Connections:  {
 	b := lhPrim.Positions[lhPrim.Indices[1]]
 	c := lhPrim.Positions[lhPrim.Indices[2]]
 	// Original (+X,+Y) -> reflected (-X,+Y); flipping winding keeps cross product along +Z.
-	if cr := b.Sub(a).Cross(c.Sub(a)); cr.Z <= 0 {
+	if cr := b.Sub(a).Cross(c.Sub(a)); !(cr.Z > 0) {
 		t.Fatalf("left-handed triangle cross = %+v, want +Z after winding flip", cr)
 	}
 }

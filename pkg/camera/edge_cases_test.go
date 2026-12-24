@@ -175,7 +175,7 @@ func TestNaNInfAndHugePingPongSafety(t *testing.T) {
 	vd3.Dolly3D.Speed = 1e8
 	d3.Add(vd3, 20)
 	d3.Step(10 * time.Second)
-	if !isFiniteVec3Test(cam3.Pos) || cam3.Pos.X < -0.01 || cam3.Pos.X > 10.01 {
+	if !isFiniteVec3Test(cam3.Pos) || !(cam3.Pos.X >= -0.01) || !(cam3.Pos.X <= 10.01) {
 		t.Fatalf("Dolly3D huge ping-pong produced out-of-range/non-finite Pos: %v", cam3.Pos)
 	}
 	vd3.SetDollyProgress(nan32)
@@ -232,7 +232,7 @@ func TestNaNInfAndHugePingPongSafety(t *testing.T) {
 	vd2.Dolly2D.Speed = 1e8
 	d2.Add(vd2, 20)
 	d2.Step(10 * time.Second)
-	if math.IsNaN(float64(cam2.X)) || cam2.X < -0.1 || cam2.X > 100.1 {
+	if math.IsNaN(float64(cam2.X)) || !(cam2.X >= -0.1) || !(cam2.X <= 100.1) {
 		t.Fatalf("Dolly2D huge ping-pong produced out-of-range/NaN X: %v", cam2.X)
 	}
 }

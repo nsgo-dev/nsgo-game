@@ -66,7 +66,7 @@ func meshTopology(m mesh3d.Mesh) (vCount, eCount, fCount, euler, boundary, nonMa
 
 func assertApprox(t *testing.T, label string, got, want, tol float64) {
 	t.Helper()
-	if math.Abs(got-want) > tol {
+	if !(math.Abs(got-want) <= tol) {
 		t.Errorf("%s = %.6f, want %.6f (tol %.6f)", label, got, want, tol)
 	}
 }
@@ -81,7 +81,7 @@ func assertValidMesh(t *testing.T, res csg.Result) {
 	}
 	for i, n := range res.Mesh.Normals {
 		l := n.Len()
-		if math.Abs(float64(l-1)) > 1e-3 {
+		if !(math.Abs(float64(l-1)) <= 1e-3) {
 			t.Fatalf("normal %d = %v has len %v, want unit", i, n, l)
 		}
 	}
@@ -503,7 +503,7 @@ func TestPolygonDepthSpinPath(t *testing.T) {
 	}
 	jRes := joined.ToMesh()
 	assertValidMesh(t, jRes)
-	if jRes.Volume() <= 0 {
+	if !(jRes.Volume() > 0) {
 		t.Errorf("joined loop volume = %v, want > 0", jRes.Volume())
 	}
 	if _, _, _, euler, boundary, nonManifold := meshTopology(jRes.Mesh); boundary != 0 || nonManifold != 0 || euler != 0 {
@@ -617,7 +617,7 @@ func TestCharacterControllerWalksThroughSubtractedDoorway(t *testing.T) {
 	for range 120 {
 		cc.Move(w, physics3d.Vec3{X: 4.0}, time.Second/60)
 	}
-	if cc.Pos.X < 6.0 {
+	if !(cc.Pos.X >= 6.0) {
 		t.Fatalf("character failed to walk through doorway: pos = %v (want X >= 6.0)", cc.Pos)
 	}
 
@@ -626,7 +626,7 @@ func TestCharacterControllerWalksThroughSubtractedDoorway(t *testing.T) {
 	for range 120 {
 		blocked.Move(w, physics3d.Vec3{X: 4.0}, time.Second/60)
 	}
-	if blocked.Pos.X > 4.6 {
+	if !(blocked.Pos.X <= 4.6) {
 		t.Fatalf("character passed through solid wall: pos = %v (want X <= 4.6)", blocked.Pos)
 	}
 }
@@ -655,7 +655,7 @@ func TestInvalidInputsAndEmptyOperations(t *testing.T) {
 	}
 	empty := csg.Empty()
 	b, _ := csg.Box(math3d.Vec3{X: 1, Y: 1, Z: 1})
-	if u, err := empty.Union(b); err != nil || math.Abs(u.Volume()-1) > 1e-4 {
+	if u, err := empty.Union(b); err != nil || !(math.Abs(u.Volume()-1) <= 1e-4) {
 		t.Errorf("Empty.Union(box) = %v, %v", u, err)
 	}
 	if in, err := empty.Intersect(b); err != nil || !in.IsEmpty() {

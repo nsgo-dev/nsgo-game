@@ -286,12 +286,8 @@ func TestMultiLODMeshingDownsamplingAndBoundarySkirts(t *testing.T) {
 			if math.Abs(float64(p.X-16)) > 1e-4 {
 				atBoundary = false
 			}
-			if p.Y < minY {
-				minY = p.Y
-			}
-			if p.Y > maxY {
-				maxY = p.Y
-			}
+			minY = min(minY, p.Y)
+			maxY = max(maxY, p.Y)
 		}
 		if atBoundary && minY <= 4.0+1e-4 && maxY >= 6.0-1e-4 {
 			coversStep = true
@@ -821,7 +817,7 @@ func TestReviewRegressionFixes(t *testing.T) {
 			if cm.Mesh.Normals[i] == (math3d.Vec3{Y: -1}) && math.Abs(float64(p.Y)) < 1e-4 &&
 				p.X >= 4 && p.X <= 5 && p.Z >= 4 && p.Z <= 5 {
 				c := cm.Colors[i]
-				if c.Y > 1e-4 || c.Z > 1e-4 {
+				if !(c.Y <= 1e-4) || !(c.Z <= 1e-4) {
 					t.Fatalf("bottom-of-world red RGB washed out to %+v at %+v", c, p)
 				}
 				if c.X > 0.1 {
@@ -1199,7 +1195,7 @@ func TestReviewRegressionFixes(t *testing.T) {
 			Dir:     physics3d.Vec3{X: 1},
 			MaxDist: 20,
 		})
-		if !ok || math.Abs(float64(rh.Point.X-5.0)) > 1e-4 {
+		if !ok || !(math.Abs(float64(rh.Point.X-5.0)) <= 1e-4) {
 			t.Fatalf("VoxelCollider raycast through flower to slab failed: ok=%v hit=%+v", ok, rh)
 		}
 		probeFlower := physics3d.BoxShape(physics3d.Box{

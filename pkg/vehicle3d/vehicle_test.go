@@ -102,7 +102,7 @@ func TestHeldThrottleWakesSleepingCar(t *testing.T) {
 		car.Step(w, dt)
 		w.Step(dt)
 	}
-	if car.Body.Sleeping || car.Speed() <= 1 {
+	if car.Body.Sleeping || !(car.Speed() > 1) {
 		t.Fatalf("held throttle: sleeping %v, speed %v", car.Body.Sleeping, car.Speed())
 	}
 }
@@ -142,7 +142,7 @@ func TestSuspensionSettlesAtStaticLoadAndSleeps(t *testing.T) {
 		t.Fatal("SetInput with throttle did not wake the car")
 	}
 	drive(w, car, vehicle3d.Input{Throttle: 1}, rate)
-	if car.Speed() <= 1 {
+	if !(car.Speed() > 1) {
 		t.Fatalf("speed after 1 s of throttle = %v", car.Speed())
 	}
 }
@@ -154,17 +154,17 @@ func TestAccelerateBrakeAndReverse(t *testing.T) {
 	drive(w, car, vehicle3d.Input{Throttle: 1}, 3*rate)
 	fast := car.Speed()
 	// About 0.5 g at standstill, fading with speed: 3 s should give 9-15 m/s.
-	if fast < 9 || fast > 15 {
+	if !(fast >= 9) || !(fast <= 15) {
 		t.Fatalf("speed after 3 s full throttle = %v, want 9-15 m/s", fast)
 	}
-	if car.Body.Pos.Z >= 0 {
+	if !(car.Body.Pos.Z < 0) {
 		t.Fatalf("car drove toward +Z (z = %v); forward is -Z", car.Body.Pos.Z)
 	}
 	if x := car.Body.Pos.X; !approx(x, 0, 1e-3) {
 		t.Fatalf("car drifted sideways to x = %v driving straight", x)
 	}
 	for _, wh := range car.Wheels {
-		if wh.SpinSpeed <= 0 {
+		if !(wh.SpinSpeed > 0) {
 			t.Fatalf("wheel %s spin speed = %v while rolling forward", wh.Config.Name, wh.SpinSpeed)
 		}
 	}
@@ -178,12 +178,12 @@ func TestAccelerateBrakeAndReverse(t *testing.T) {
 	if steps > 2*rate {
 		t.Fatalf("braking from %v m/s took %d steps", fast, steps)
 	}
-	if s := car.Speed(); s < -0.05 {
+	if s := car.Speed(); !(s >= -0.05) {
 		t.Fatalf("brakes reversed the car: speed %v", s)
 	}
 
 	drive(w, car, vehicle3d.Input{Throttle: -1}, 6*rate)
-	if s := car.Speed(); s >= 0 || s < -car.Config().MaxReverseSpeed-0.01 {
+	if s := car.Speed(); !(s < 0) || !(s >= -car.Config().MaxReverseSpeed-0.01) {
 		t.Fatalf("reverse speed = %v, want in [-%v, 0)", s, car.Config().MaxReverseSpeed)
 	}
 }
@@ -191,7 +191,7 @@ func TestAccelerateBrakeAndReverse(t *testing.T) {
 func TestTopSpeedIsCapped(t *testing.T) {
 	w, car := flatWorld(t)
 	drive(w, car, vehicle3d.Input{Throttle: 1}, 60*rate)
-	if s := car.Speed(); s <= 25 || s > car.Config().MaxSpeed {
+	if s := car.Speed(); !(s > 25) || !(s <= car.Config().MaxSpeed) {
 		t.Fatalf("speed after a minute = %v, want in (25, %v]", s, car.Config().MaxSpeed)
 	}
 }
@@ -207,13 +207,13 @@ func TestSteerRightTurnsRight(t *testing.T) {
 	if a := car.Wheels[2].SteerAngle; a != 0 {
 		t.Fatalf("rear wheel steered to %v", a)
 	}
-	if f := car.Forward(); f.X <= 0.2 {
+	if f := car.Forward(); !(f.X > 0.2) {
 		t.Fatalf("forward after steering right = %+v, want a +X component", f)
 	}
-	if car.Body.AngVel.Y >= 0 {
+	if !(car.Body.AngVel.Y < 0) {
 		t.Fatalf("yaw rate = %v, want negative (clockwise from above) turning right", car.Body.AngVel.Y)
 	}
-	if up := car.Up(); up.Y < 0.95 {
+	if up := car.Up(); !(up.Y >= 0.95) {
 		t.Fatalf("car rolled over in a gentle turn: up %+v", up)
 	}
 }
@@ -236,7 +236,7 @@ func TestHandbrakeLocksRearWheels(t *testing.T) {
 		if locked && wh.SpinSpeed != 0 {
 			t.Fatalf("handbrake wheel %s spins at %v", wh.Config.Name, wh.SpinSpeed)
 		}
-		if !locked && wh.SpinSpeed <= 0 {
+		if !locked && !(wh.SpinSpeed > 0) {
 			t.Fatalf("free wheel %s stopped spinning", wh.Config.Name)
 		}
 	}
@@ -244,7 +244,7 @@ func TestHandbrakeLocksRearWheels(t *testing.T) {
 		t.Fatal("a locked rear wheel at speed is not sliding")
 	}
 	drive(w, car, vehicle3d.Input{Handbrake: true}, 4*rate)
-	if s := car.Speed(); math.Abs(float64(s)) > 0.1 {
+	if s := car.Speed(); !(math.Abs(float64(s)) <= 0.1) {
 		t.Fatalf("speed after 4 s of handbrake = %v", s)
 	}
 }
@@ -264,7 +264,7 @@ func TestAirborneCarFallsWithoutContact(t *testing.T) {
 			t.Fatalf("airborne wheel %s: length %v force %v", wh.Config.Name, wh.SuspensionLength, wh.SuspensionForce)
 		}
 	}
-	if car.Body.Pos.Y >= 10 || car.Body.Vel.Y >= 0 {
+	if !(car.Body.Pos.Y < 10) || !(car.Body.Vel.Y < 0) {
 		t.Fatalf("car did not fall: %+v", car.Body.Pos)
 	}
 	if v := car.Body.Vel; v.X != 0 || v.Z != 0 {
@@ -323,7 +323,7 @@ func TestSuspensionPushesDynamicGround(t *testing.T) {
 	if car.Wheels[0].Ground != plate {
 		t.Fatalf("wheel ground = %v, want the plate", car.Wheels[0].Ground)
 	}
-	if plate.Vel.Y >= 0 {
+	if !(plate.Vel.Y < 0) {
 		t.Fatalf("plate velocity after the car's suspension pushed it = %+v, want downward", plate.Vel)
 	}
 }
@@ -391,7 +391,7 @@ func TestWheelTransform(t *testing.T) {
 	if !approx(pos.Y-wh.Config.Radius, 0, 2e-3) {
 		t.Fatalf("wheel bottom at y = %v, want 0", pos.Y-wh.Config.Radius)
 	}
-	if rot.AngleTo(car.Body.Rot) > 1e-3 {
+	if !(rot.AngleTo(car.Body.Rot) <= 1e-3) {
 		t.Fatalf("resting wheel rotation %+v differs from chassis %+v", rot, car.Body.Rot)
 	}
 
@@ -399,7 +399,7 @@ func TestWheelTransform(t *testing.T) {
 	_, rot = car.WheelTransform(0)
 	axle := rot.RotateVec(physics3d.Vec3{X: 1})
 	// Steered left, the axle turns counter-clockwise from above: its -Z component grows.
-	if axle.Z >= -0.3 {
+	if !(axle.Z < -0.3) {
 		t.Fatalf("steered wheel axle = %+v", axle)
 	}
 }
@@ -408,7 +408,7 @@ func TestSpinAngleWraps(t *testing.T) {
 	w, car := flatWorld(t)
 	drive(w, car, vehicle3d.Input{Throttle: 1}, 5*rate)
 	for _, wh := range car.Wheels {
-		if wh.SpinAngle < -math.Pi || wh.SpinAngle > math.Pi {
+		if !(wh.SpinAngle >= -math.Pi) || !(wh.SpinAngle <= math.Pi) {
 			t.Fatalf("spin angle %v outside [-pi, pi]", wh.SpinAngle)
 		}
 	}
@@ -432,7 +432,7 @@ func TestVehicleInGameLoop(t *testing.T) {
 	if steps < rate-1 {
 		t.Fatalf("loop ran %d steps in a second", steps)
 	}
-	if car.Speed() <= 1 {
+	if !(car.Speed() > 1) {
 		t.Fatalf("speed after a second in the loop = %v", car.Speed())
 	}
 }
@@ -489,27 +489,25 @@ func TestVehicleBrakingPitchMatchesMassDistribution(t *testing.T) {
 			if step == 3 {
 				earlyPitchRad = dip
 			}
-			if dip > peakPitchRad {
-				peakPitchRad = dip
-			}
+			peakPitchRad = max(peakPitchRad, dip)
 		}
 		return earlyPitchRad, peakPitchRad, firstStepAngVelX
 	}
 
 	shortEarly, shortPeak, shortWx := measureBrakePitch(1.2, 0)
 	longEarly, longPeak, longWx := measureBrakePitch(3.5, 0)
-	if shortWx >= -0.01 || longWx >= -0.01 {
+	if !(shortWx < -0.01) || !(longWx < -0.01) {
 		t.Fatalf("expected nose-down braking angular velocity (AngVel.X < 0), got short=%v long=%v", shortWx, longWx)
 	}
-	if shortPeak <= 0.01 || longPeak <= 0.01 {
+	if !(shortPeak > 0.01) || !(longPeak > 0.01) {
 		t.Fatalf("expected measurable nose-down pitch under hard braking, got short=%v long=%v", shortPeak, longPeak)
 	}
 	// Longer chassis has much larger Ixx (proportional to hz^2), so initial
 	// braking pitch rate and early nose-dive angle are strictly smaller.
-	if -shortWx <= -longWx*2.5 {
+	if !(-shortWx > -longWx*2.5) {
 		t.Fatalf("braking pitch rate did not reflect pitch inertia distribution: shortWx=%v longWx=%v", shortWx, longWx)
 	}
-	if shortEarly <= longEarly*2.0 {
+	if !(shortEarly > longEarly*2.0) {
 		t.Fatalf("early braking pitch did not reflect pitch inertia distribution: short=%v long=%v", shortEarly, longEarly)
 	}
 
@@ -517,7 +515,7 @@ func TestVehicleBrakingPitchMatchesMassDistribution(t *testing.T) {
 	// arm above the tire contact patch, increasing peak nose-dive pitch.
 	_, basePeak, _ := measureBrakePitch(cfg.ChassisHalfExtents[2], 0)
 	_, highCGPeak, _ := measureBrakePitch(cfg.ChassisHalfExtents[2], 0.35)
-	if highCGPeak <= basePeak*1.2 {
+	if !(highCGPeak > basePeak*1.2) {
 		t.Fatalf("higher center of mass did not increase braking nose dive: base=%v highCG=%v", basePeak, highCGPeak)
 	}
 }

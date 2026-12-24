@@ -336,7 +336,7 @@ func TestAllFormatsEncodeDecodePSNRAndRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 		psnr := computePSNR(opaque, dec, false)
-		if psnr < 32.0 {
+		if !(psnr >= 32.0) {
 			t.Fatalf("BC1 2D gradient PSNR = %.2f dB, want >= 32.0 dB", psnr)
 		}
 
@@ -361,7 +361,7 @@ func TestAllFormatsEncodeDecodePSNRAndRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if rampPSNR := computePSNR(ramp, decRamp, false); rampPSNR < 40.0 {
+		if rampPSNR := computePSNR(ramp, decRamp, false); !(rampPSNR >= 40.0) {
 			t.Fatalf("BC1 1D ramp PSNR = %.2f dB, want >= 40.0 dB", rampPSNR)
 		}
 
@@ -408,7 +408,7 @@ func TestAllFormatsEncodeDecodePSNRAndRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 		psnr := computePSNR(withAlpha, dec, true)
-		if psnr < 33.0 {
+		if !(psnr >= 33.0) {
 			t.Fatalf("BC3 RGBA 2D gradient PSNR = %.2f dB, want >= 33.0 dB", psnr)
 		}
 		// Decode smallest 1x1 mip as well to verify non-multiple-of-4 handling.
@@ -434,7 +434,7 @@ func TestAllFormatsEncodeDecodePSNRAndRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 		psnr := computePSNR(opaque, dec, false)
-		if psnr < 38.0 {
+		if !(psnr >= 38.0) {
 			t.Fatalf("ETC2 smooth gradient PSNR = %.2f dB, want >= 38.0 dB", psnr)
 		}
 
@@ -458,7 +458,7 @@ func TestAllFormatsEncodeDecodePSNRAndRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 		psnrSharp := computePSNR(sharp, decSharp, false)
-		if psnrSharp < 32.0 {
+		if !(psnrSharp >= 32.0) {
 			t.Fatalf("ETC2 sharp-edge PSNR = %.2f dB, want >= 32.0 dB", psnrSharp)
 		}
 	})

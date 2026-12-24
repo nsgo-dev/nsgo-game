@@ -102,10 +102,10 @@ func TestProjectionShiftWorldToScreenAndScreenRay(t *testing.T) {
 					wantY := vp.h*0.5 + sh.shiftY*maxDim
 
 					screen, depth, visible := cam.WorldToScreen(axisPt, vp.w, vp.h)
-					if math.Abs(float64(screen.X-wantX)) > 1e-2 || math.Abs(float64(screen.Y-wantY)) > 1e-2 {
+					if !(math.Abs(float64(screen.X-wantX)) <= 1e-2) || !(math.Abs(float64(screen.Y-wantY)) <= 1e-2) {
 						t.Fatalf("WorldToScreen(axisPt) = (%v, %v), want (%v, %v)", screen.X, screen.Y, wantX, wantY)
 					}
-					if depth <= 0 || depth >= 1 {
+					if !(depth > 0) || !(depth < 1) {
 						t.Fatalf("depth = %v, want in (0, 1)", depth)
 					}
 					wantVisible := wantX >= 0 && wantX <= vp.w && wantY >= 0 && wantY <= vp.h
@@ -118,11 +118,11 @@ func TestProjectionShiftWorldToScreenAndScreenRay(t *testing.T) {
 					// Distance from axisPt to ray line.
 					toPt := axisPt.Sub(ray.Origin)
 					proj := toPt.Dot(ray.Dir)
-					if proj <= 0 {
+					if !(proj > 0) {
 						t.Fatalf("ray does not point forward toward axisPt (proj=%v)", proj)
 					}
 					closest := ray.At(proj)
-					if dist := closest.Sub(axisPt).Len(); dist > 1e-3 {
+					if dist := closest.Sub(axisPt).Len(); !(dist <= 1e-3) {
 						t.Fatalf("ScreenRay missed axisPt by %v (closest=%v, want=%v)", dist, closest, axisPt)
 					}
 				})
@@ -208,17 +208,17 @@ func TestProjectionLerpShift(t *testing.T) {
 	b.Projection.ShiftY = 0.4
 
 	mid := a.Lerp(b, 0.5)
-	if math.Abs(float64(mid.Projection.ShiftX-(-0.1))) > 1e-6 {
+	if !(math.Abs(float64(mid.Projection.ShiftX-(-0.1))) <= 1e-6) {
 		t.Fatalf("mid.Projection.ShiftX = %v, want -0.1", mid.Projection.ShiftX)
 	}
-	if math.Abs(float64(mid.Projection.ShiftY-0.2)) > 1e-6 {
+	if !(math.Abs(float64(mid.Projection.ShiftY-0.2)) <= 1e-6) {
 		t.Fatalf("mid.Projection.ShiftY = %v, want 0.2", mid.Projection.ShiftY)
 	}
 
 	// Non-finite shift on one endpoint blends from 0 rather than poisoning the interpolation.
 	a.Projection.ShiftY = float32(math.NaN())
 	midNaN := a.Lerp(b, 0.5)
-	if math.Abs(float64(midNaN.Projection.ShiftY-0.2)) > 1e-6 {
+	if !(math.Abs(float64(midNaN.Projection.ShiftY-0.2)) <= 1e-6) {
 		t.Fatalf("midNaN.Projection.ShiftY = %v, want 0.2", midNaN.Projection.ShiftY)
 	}
 }
@@ -236,7 +236,7 @@ func TestProjectionShiftComposesWithRegion(t *testing.T) {
 	regionW, regionH := (r.MaxX-r.MinX)*frameW, (r.MaxY-r.MinY)*frameH
 	rx, ry, rz := screenOf(cam.ViewProj(), pt, regionW, regionH)
 	wantX, wantY := fx-r.MinX*frameW, fy-r.MinY*frameH
-	if math.Abs(float64(rx-wantX)) > 1e-3 || math.Abs(float64(ry-wantY)) > 1e-3 || math.Abs(float64(rz-fz)) > 1e-6 {
+	if !(math.Abs(float64(rx-wantX)) <= 1e-3) || !(math.Abs(float64(ry-wantY)) <= 1e-3) || !(math.Abs(float64(rz-fz)) <= 1e-6) {
 		t.Fatalf("shifted region pixel = (%g, %g, %g), want (%g, %g, %g)", rx, ry, rz, wantX, wantY, fz)
 	}
 }

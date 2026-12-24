@@ -95,7 +95,7 @@ func TestAsymmetricProjectionFrustumAndRayRoundTrip(t *testing.T) {
 			for _, uv := range sampleUVs {
 				sx, sy := uv[0]*viewW, uv[1]*viewH
 				ray := cam.ScreenRay(sx, sy, viewW, viewH)
-				if math.Abs(float64(ray.Dir.Len()-1)) > 1e-4 {
+				if !(math.Abs(float64(ray.Dir.Len()-1)) <= 1e-4) {
 					t.Fatalf("ScreenRay dir not unit: len=%v", ray.Dir.Len())
 				}
 				pt := ray.At(12.0)
@@ -103,10 +103,10 @@ func TestAsymmetricProjectionFrustumAndRayRoundTrip(t *testing.T) {
 				if !visible {
 					t.Fatalf("uv=%v: point %v along ray reported not visible (screen=%v depth=%v)", uv, pt, gotScreen, depth)
 				}
-				if math.Abs(float64(gotScreen.X-sx)) > 1e-2 || math.Abs(float64(gotScreen.Y-sy)) > 1e-2 {
+				if !(math.Abs(float64(gotScreen.X-sx)) <= 1e-2) || !(math.Abs(float64(gotScreen.Y-sy)) <= 1e-2) {
 					t.Fatalf("uv=%v: WorldToScreen = (%v, %v), want (%v, %v)", uv, gotScreen.X, gotScreen.Y, sx, sy)
 				}
-				if depth <= 0 || depth >= 1 {
+				if !(depth > 0) || !(depth < 1) {
 					t.Fatalf("uv=%v: depth = %v, want in (0, 1)", uv, depth)
 				}
 				if !cam.Frustum().ContainsPoint(pt) {
@@ -248,11 +248,11 @@ func TestStereoCameraZeroParallaxAndParallaxSign(t *testing.T) {
 			// Eye separation equals exact IPD along center.Right().
 			delta := stereo.Right.Pos.Sub(stereo.Left.Pos)
 			wantDelta := center.Right().Scale(ipd)
-			if delta.Sub(wantDelta).Len() > 1e-5 {
+			if !(delta.Sub(wantDelta).Len() <= 1e-5) {
 				t.Fatalf("Right.Pos - Left.Pos = %v, want %v", delta, wantDelta)
 			}
 			midPos := stereo.Left.Pos.Add(stereo.Right.Pos).Scale(0.5)
-			if midPos.Sub(center.Pos).Len() > 1e-5 {
+			if !(midPos.Sub(center.Pos).Len() <= 1e-5) {
 				t.Fatalf("eye midpoint = %v, want %v", midPos, center.Pos)
 			}
 
@@ -271,13 +271,13 @@ func TestStereoCameraZeroParallaxAndParallaxSign(t *testing.T) {
 				if !lv || !rv || !cv {
 					t.Fatalf("focusPoints[%d]: expected visible in all views (L=%v R=%v C=%v)", i, lv, rv, cv)
 				}
-				if math.Abs(float64(ls.X-rs.X)) > 1e-3 || math.Abs(float64(ls.Y-rs.Y)) > 1e-3 {
+				if !(math.Abs(float64(ls.X-rs.X)) <= 1e-3) || !(math.Abs(float64(ls.Y-rs.Y)) <= 1e-3) {
 					t.Fatalf("focusPoints[%d]: non-zero parallax L=%v R=%v (center=%v)", i, ls, rs, cs)
 				}
-				if math.Abs(float64(ls.X-cs.X)) > 1e-3 || math.Abs(float64(ls.Y-cs.Y)) > 1e-3 {
+				if !(math.Abs(float64(ls.X-cs.X)) <= 1e-3) || !(math.Abs(float64(ls.Y-cs.Y)) <= 1e-3) {
 					t.Fatalf("focusPoints[%d]: eyes=%v diverge from center=%v", i, ls, cs)
 				}
-				if math.Abs(float64(ld-rd)) > 1e-5 || math.Abs(float64(ld-cd)) > 1e-5 {
+				if !(math.Abs(float64(ld-rd)) <= 1e-5) || !(math.Abs(float64(ld-cd)) <= 1e-5) {
 					t.Fatalf("focusPoints[%d]: depths L=%v R=%v C=%v", i, ld, rd, cd)
 				}
 			}
@@ -341,7 +341,7 @@ func TestStereoCameraEdgeCasesAndParentedScaledNode(t *testing.T) {
 	focusPt := math3d.Vec3{X: 0.4, Y: -0.3, Z: 5 - 6.0}
 	ls, _, _ := scAsym.Left.WorldToScreen(focusPt, 800, 600)
 	rs, _, _ := scAsym.Right.WorldToScreen(focusPt, 800, 600)
-	if math.Abs(float64(ls.X-rs.X)) > 1e-3 || math.Abs(float64(ls.Y-rs.Y)) > 1e-3 {
+	if !(math.Abs(float64(ls.X-rs.X)) <= 1e-3) || !(math.Abs(float64(ls.Y-rs.Y)) <= 1e-3) {
 		t.Fatalf("asymmetric center stereo failed zero parallax at Focus: L=%v R=%v", ls, rs)
 	}
 
@@ -368,7 +368,7 @@ func TestStereoCameraEdgeCasesAndParentedScaledNode(t *testing.T) {
 	}
 	// Parent rotated +90 deg around Y: local +X maps to world -Z.
 	eyeDir := scNode.Right.Pos.Sub(scNode.Left.Pos).Norm()
-	if eyeDir.Sub(math3d.Vec3{Z: -1}).Len() > 1e-4 {
+	if !(eyeDir.Sub(math3d.Vec3{Z: -1}).Len() <= 1e-4) {
 		t.Fatalf("parented scaled node eye axis = %v, want (0, 0, -1)", eyeDir)
 	}
 }
@@ -399,7 +399,7 @@ func TestStereoCameraCustomShiftRegionAndGuards(t *testing.T) {
 	focusPt := centerCustom.Pos.Add(centerCustom.Forward().Scale(focus)).Add(centerCustom.Right().Scale(0.6))
 	ls, _, lv := scCustom.Left.WorldToScreen(focusPt, viewW, viewH)
 	rs, _, rv := scCustom.Right.WorldToScreen(focusPt, viewW, viewH)
-	if !lv || !rv || math.Abs(float64(ls.X-rs.X)) > 1e-3 || math.Abs(float64(ls.Y-rs.Y)) > 1e-3 {
+	if !lv || !rv || !(math.Abs(float64(ls.X-rs.X)) <= 1e-3) || !(math.Abs(float64(ls.Y-rs.Y)) <= 1e-3) {
 		t.Fatalf("CustomProjection stereo zero-parallax failed: L=%v(%v) R=%v(%v)", ls, lv, rs, rv)
 	}
 
@@ -422,7 +422,7 @@ func TestStereoCameraCustomShiftRegionAndGuards(t *testing.T) {
 	ptShift := centerShift.Pos.Add(centerShift.Forward().Scale(focus))
 	ls, _, _ = scShift.Left.WorldToScreen(ptShift, viewW, viewH)
 	rs, _, _ = scShift.Right.WorldToScreen(ptShift, viewW, viewH)
-	if math.Abs(float64(ls.X-rs.X)) > 1e-3 || math.Abs(float64(ls.Y-rs.Y)) > 1e-3 {
+	if !(math.Abs(float64(ls.X-rs.X)) <= 1e-3) || !(math.Abs(float64(ls.Y-rs.Y)) <= 1e-3) {
 		t.Fatalf("shifted+region stereo zero-parallax failed: L=%v R=%v", ls, rs)
 	}
 

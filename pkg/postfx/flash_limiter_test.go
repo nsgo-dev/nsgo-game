@@ -160,7 +160,7 @@ func TestASaturatedRedFlashIsDesaturated(t *testing.T) {
 		t.Fatalf("a red flash stays %v %v %v, want gray", r, g, b)
 	}
 	// Pure red's relative luminance is 0.2126, sRGB 0.5.
-	if math.Abs(r-0.5) > 0.01 || math.Abs(a-0.5) > 0.01 {
+	if !(math.Abs(r-0.5) <= 0.01) || !(math.Abs(a-0.5) <= 0.01) {
 		t.Fatalf("a red flash became gray %g at alpha %g, want 0.5 at 0.5", r, a)
 	}
 	for name, tc := range map[string]struct {
@@ -194,25 +194,25 @@ func TestOverlappingFadingFlashReducesPeak(t *testing.T) {
 
 	// First flash runs at full requested peak.
 	app.Press("id:f1")
-	if got := value(app, f1.Amount()); math.Abs(got-0.8) > 1e-6 {
+	if got := value(app, f1.Amount()); !(math.Abs(got-0.8) <= 1e-6) {
 		t.Fatalf("first flash peak = %g, want 0.8", got)
 	}
 	// Halfway through f1's fade (200ms of 400ms remaining -> 0.5), f2 on the same shared limiter gets a reduced peak: 0.8 * (1 - 0.5*0.5) = 0.6.
 	app.Advance(200 * time.Millisecond)
 	app.Press("id:f2")
-	if got := value(app, f2.Amount()); math.Abs(got-0.6) > 1e-6 {
+	if got := value(app, f2.Amount()); !(math.Abs(got-0.6) <= 1e-6) {
 		t.Fatalf("overlapping flash on shared limiter peaked at %g, want 0.6", got)
 	}
 	// After the fade and rolling window clear, a new flash runs at full peak again.
 	app.Advance(1100 * time.Millisecond)
 	app.Press("id:f1")
-	if got := value(app, f1.Amount()); math.Abs(got-0.8) > 1e-6 {
+	if got := value(app, f1.Amount()); !(math.Abs(got-0.8) <= 1e-6) {
 		t.Fatalf("post-fade flash peak = %g, want 0.8", got)
 	}
 	// Explicit Stop clears the active fade so an immediate subsequent flash is not attenuated.
 	app.Press("id:stop1")
 	app.Press("id:f2")
-	if got := value(app, f2.Amount()); math.Abs(got-0.8) > 1e-6 {
+	if got := value(app, f2.Amount()); !(math.Abs(got-0.8) <= 1e-6) {
 		t.Fatalf("flash after Stop peaked at %g, want 0.8", got)
 	}
 }
@@ -263,7 +263,7 @@ func TestSharedLimiterPreservesLongerActiveFadeAndRejectsInvalidTriggers(t *test
 	// At t=300ms, f2 is finished but f1 still has 300/600 = 0.5 remaining -> f3 peaks at 1*(1-0.5*0.5) = 0.75.
 	app.Advance(200 * time.Millisecond)
 	app.Press("id:third")
-	if got := value(app, f3.Amount()); math.Abs(got-0.75) > 1e-6 {
+	if got := value(app, f3.Amount()); !(math.Abs(got-0.75) <= 1e-6) {
 		t.Fatalf("f3 peak while f1 still fading = %g, want 0.75", got)
 	}
 }

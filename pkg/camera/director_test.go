@@ -286,7 +286,7 @@ func TestDirectorSteadyStateZeroAllocations(t *testing.T) {
 	allocs := testing.AllocsPerRun(20, func() {
 		d3.Step(16 * time.Millisecond)
 	})
-	if allocs > 0 {
+	if !(allocs <= 0) {
 		t.Fatalf("Director3D.Step steady-state allocations = %v, want 0", allocs)
 	}
 }

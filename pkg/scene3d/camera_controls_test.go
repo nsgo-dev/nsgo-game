@@ -45,7 +45,7 @@ func TestOrbitControllerAzimuthAutoRotateAndGroundPan(t *testing.T) {
 	for range 60 {
 		autoDef.Update(cam, time.Second/60)
 	}
-	if autoDef.Yaw <= math3d.DegToRad(20) || autoDef.Yaw >= math3d.DegToRad(31) {
+	if !(autoDef.Yaw > math3d.DegToRad(20)) || !(autoDef.Yaw < math3d.DegToRad(31)) {
 		t.Fatalf("damped default AutoRotate yaw after 1s = %v deg, want in (20, 31)", math3d.RadToDeg(autoDef.Yaw))
 	}
 
@@ -69,7 +69,7 @@ func TestOrbitControllerAzimuthAutoRotateAndGroundPan(t *testing.T) {
 	}
 	// MapController pitch stays >= 0 (above ground).
 	mc.Orbit(0, -math3d.DegToRad(120))
-	if mc.Pitch < -1e-6 {
+	if !(mc.Pitch >= -1e-6) {
 		t.Fatalf("MapController pitch dropped below ground: %v", mc.Pitch)
 	}
 }
@@ -143,7 +143,7 @@ func TestOrbitControllerOrthoZoomAndZoomToCursor(t *testing.T) {
 			if !vis {
 				t.Fatalf("anchor %v not visible after ZoomToCursor", anchor)
 			}
-			if math.Abs(float64(gotScreen.X-cursorX)) > 1e-2 || math.Abs(float64(gotScreen.Y-cursorY)) > 1e-2 {
+			if !(math.Abs(float64(gotScreen.X-cursorX)) <= 1e-2) || !(math.Abs(float64(gotScreen.Y-cursorY)) <= 1e-2) {
 				t.Fatalf("anchor projected to (%v, %v), want (%v, %v)", gotScreen.X, gotScreen.Y, cursorX, cursorY)
 			}
 			if tc.panMode == scene3d.PanGroundPlane && !math3d.ApproxEqual(ctrl.Target.Y, 0, 1e-4) {
@@ -225,7 +225,7 @@ func TestArcballControllerGimbalFreeTumblingAndOrtho(t *testing.T) {
 	ab2.DragArcball(400, 300, 500, 300, 800, 600)
 	ab2.Apply(cam)
 	// Dragging pointer right orbits camera left (-X), making scene appear to spin right.
-	if cam.Pos.X >= -0.1 {
+	if !(cam.Pos.X < -0.1) {
 		t.Fatalf("DragArcball right drag placed camera at X=%v, expected < -0.1", cam.Pos.X)
 	}
 	// Hyperbolic-sheet outer drag (outside sphere radius) remains finite and normalized.
@@ -245,7 +245,7 @@ func TestArcballControllerGimbalFreeTumblingAndOrtho(t *testing.T) {
 	ab3.Pan(2, -1)
 
 	ab3.Update(orthoCam, 16*time.Millisecond)
-	if ab3.Distance <= 3 || ab3.Distance >= 6 {
+	if !(ab3.Distance > 3) || !(ab3.Distance < 6) {
 		t.Fatalf("expected partial damped distance after 16ms, got %v", ab3.Distance)
 	}
 	for range 120 {
@@ -308,7 +308,7 @@ func TestFlyController6DOFRollAndDamping(t *testing.T) {
 	fly4.Move(1, 0, 0, false, time.Second) // moves 10 units along desired forward (-X)
 
 	fly4.Update(cam, 16*time.Millisecond)
-	if fly4.Pos.Len() <= 0 || fly4.Pos.Len() >= 10 {
+	if !(fly4.Pos.Len() > 0) || !(fly4.Pos.Len() < 10) {
 		t.Fatalf("expected partial damped fly Pos after 16ms, got %v", fly4.Pos)
 	}
 	for range 120 {
@@ -375,7 +375,7 @@ func TestCameraInputAdapterPointerWheelAndTouch(t *testing.T) {
 	if !adapter.Wheel(scene3d.WheelInput{X: 600, Y: 200, ViewW: viewW, ViewH: viewH, DeltaY: -120}) {
 		t.Fatal("Wheel returned false")
 	}
-	if orbit.Distance >= distBefore {
+	if !(orbit.Distance < distBefore) {
 		t.Fatalf("negative DeltaY did not zoom in: before=%v after=%v", distBefore, orbit.Distance)
 	}
 
@@ -399,7 +399,7 @@ func TestCameraInputAdapterPointerWheelAndTouch(t *testing.T) {
 		Points: []scene3d.TouchPoint{{ID: 1, X: 340, Y: 300}, {ID: 2, X: 540, Y: 300}},
 		ViewW:  viewW, ViewH: viewH,
 	})
-	if orbit.Distance >= distBefore*0.7 {
+	if !(orbit.Distance < distBefore*0.7) {
 		t.Fatalf("2-finger pinch spread did not zoom in: before=%v after=%v", distBefore, orbit.Distance)
 	}
 	if orbit.Target == targetBefore {
@@ -461,7 +461,7 @@ func TestCameraInputAdapterFlyZoomUninitializedPanAndTouchIDs(t *testing.T) {
 
 	distSlow := flySlow.Pos.Len()
 	distFast := flyFast.Pos.Len()
-	if distSlow <= 0 || !math3d.ApproxEqual(distFast, 2*distSlow, 1e-4) {
+	if !(distSlow > 0) || !math3d.ApproxEqual(distFast, 2*distSlow, 1e-4) {
 		t.Fatalf("FlyController wheel zoom not linear in MoveSpeed: speed=5 -> %v, speed=10 -> %v (want 2x)", distSlow, distFast)
 	}
 
@@ -477,10 +477,10 @@ func TestCameraInputAdapterFlyZoomUninitializedPanAndTouchIDs(t *testing.T) {
 	aRaw.PointerMove(scene3d.PointerInput{X: 450, Y: 300, ViewW: viewW, ViewH: viewH, Button: scene3d.PointerButtonMiddle})
 	aRaw.PointerUp(scene3d.PointerInput{Button: scene3d.PointerButtonMiddle})
 	// Must remain near (10, 5, -3) (no teleport to origin) and move along desiredRot's right axis (-Z -> +Z when dragging right).
-	if rawFly.Pos.Dist(math3d.Vec3{X: 10, Y: 5, Z: -3}) > 2.0 {
+	if !(rawFly.Pos.Dist(math3d.Vec3{X: 10, Y: 5, Z: -3}) <= 2.0) {
 		t.Fatalf("uninitialized FlyController pan teleported to %v", rawFly.Pos)
 	}
-	if !math3d.ApproxEqual(rawFly.Pos.X, 10, 1e-4) || rawFly.Pos.Z <= -3 {
+	if !math3d.ApproxEqual(rawFly.Pos.X, 10, 1e-4) || !(rawFly.Pos.Z > -3) {
 		t.Fatalf("FlyController pan did not use desiredRot (+90° yaw -> right=-Z): pos=%v", rawFly.Pos)
 	}
 
@@ -538,7 +538,7 @@ func TestCameraInputAdapterFlyZoomUninitializedPanAndTouchIDs(t *testing.T) {
 	}) {
 		t.Fatal("unordered 2-finger pair [3, 2] failed to continue pinch")
 	}
-	if orbit.Distance >= distBefore {
+	if !(orbit.Distance < distBefore) {
 		t.Fatalf("unordered 2-finger spread did not zoom in: %v -> %v", distBefore, orbit.Distance)
 	}
 }

@@ -242,12 +242,12 @@ func TestBlockColorsShareOneSubMesh(t *testing.T) {
 				// The bottom faces lie in the shadow of the blocks, where Lighting leaves them black.
 			case c.X > 0 && c.Y == 0 && c.Z == 0:
 				reds++
-				if p := cm.Mesh.Positions[i]; p.X > 2 {
+				if p := cm.Mesh.Positions[i]; !(p.X <= 2) {
 					t.Errorf("%+v: red vertex at %v inside the green blocks", opts, p)
 				}
 			case c.Y > 0 && c.X == 0 && c.Z == 0:
 				greens++
-				if p := cm.Mesh.Positions[i]; p.X < 2 {
+				if p := cm.Mesh.Positions[i]; !(p.X >= 2) {
 					t.Errorf("%+v: green vertex at %v inside the red blocks", opts, p)
 				}
 			default:
@@ -287,7 +287,7 @@ func TestBlockColorsKeepGeometryAndUncoloredWorldsUnchanged(t *testing.T) {
 			ao := plain.VertexColors()
 			for i, c := range colored.Colors {
 				base := ao[i]
-				if c.X > base.X+1e-6 || c.Y > base.Y+1e-6 || c.Z > base.Z+1e-6 {
+				if !(c.X <= base.X+1e-6) || !(c.Y <= base.Y+1e-6) || !(c.Z <= base.Z+1e-6) {
 					t.Fatalf("vertex %d: colored %v brighter than its AO %v", i, c, base)
 				}
 			}
@@ -373,7 +373,7 @@ func TestBlockColorsMultiplyRGBBlockLight(t *testing.T) {
 	}
 	for k := range 4 {
 		p, c := plain.Colors[top+k], colored.Colors[top+k]
-		if p.Z <= p.X {
+		if !(p.Z > p.X) {
 			t.Fatalf("uncolored block top %v, want blue light", p)
 		}
 		if c.X != p.X || c.Y != 0 || c.Z != 0 {

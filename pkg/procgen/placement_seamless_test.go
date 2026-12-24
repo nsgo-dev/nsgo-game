@@ -64,7 +64,7 @@ func cellRuns(t *testing.T, p *procgen.Placement, in procgen.PlacementInput, n i
 				t.Fatalf("cell (%d, %d): %v", cx, cy, err)
 			}
 			for _, pt := range pts {
-				if x, y := float64(pt.X), float64(pt.Y); x < cell.MinX || x >= cell.MaxX || y < cell.MinY || y >= cell.MaxY {
+				if x, y := float64(pt.X), float64(pt.Y); !(x >= cell.MinX) || !(x < cell.MaxX) || !(y >= cell.MinY) || !(y < cell.MaxY) {
 					t.Errorf("cell (%d, %d) returned %s at (%v, %v), outside it", cx, cy, pt.ID, pt.X, pt.Y)
 				}
 				if _, dup := out[pt.ID]; dup {
@@ -116,14 +116,14 @@ func TestPlacementCellsMatchWholeArea(t *testing.T) {
 	rocks := byStep(whole, "rocks")
 	for i, a := range rocks {
 		for _, b := range rocks[i+1:] {
-			if d := dist(a, b); d < 3-1e-4 {
+			if d := dist(a, b); !(d >= 3-1e-4) {
 				t.Errorf("rocks %s and %s are %v apart, want at least 3", a.ID, b.ID, d)
 			}
 		}
 	}
 	for _, b := range byStep(whole, "bushes") {
 		for _, r := range rocks {
-			if d := dist(b, r); d < 2-1e-4 {
+			if d := dist(b, r); !(d >= 2-1e-4) {
 				t.Errorf("bush %s is %v from rock %s, want at least 2", b.ID, d, r.ID)
 			}
 		}
@@ -142,7 +142,7 @@ func TestPlacementPoissonSeamlessAcrossBorders(t *testing.T) {
 	}
 	for i, a := range all {
 		for _, b := range all[i+1:] {
-			if d := dist(a, b); d < 2-1e-4 {
+			if d := dist(a, b); !(d >= 2-1e-4) {
 				t.Errorf("%s and %s are %v apart, want at least 2", a.ID, b.ID, d)
 			}
 		}
@@ -266,14 +266,14 @@ func TestPlacementTiltAndHeightOffset(t *testing.T) {
 		}
 		leaning := 0
 		for _, pt := range pts {
-			if pt.Tilt < 0 || pt.Tilt > 20 || pt.TiltAxis < 0 || pt.TiltAxis >= 360 {
+			if !(pt.Tilt >= 0) || !(pt.Tilt <= 20) || !(pt.TiltAxis >= 0) || !(pt.TiltAxis < 360) {
 				t.Errorf("%s tilt %v about %v, want [0, 20] about [0, 360)", pt.ID, pt.Tilt, pt.TiltAxis)
 			}
-			if pt.HeightOffset < -0.3 || pt.HeightOffset > -0.1 {
+			if !(pt.HeightOffset >= -0.3) || !(pt.HeightOffset <= -0.1) {
 				t.Errorf("%s height offset %v, want [-0.3, -0.1]", pt.ID, pt.HeightOffset)
 			}
 			got := upAngle(pt.Euler3D())
-			if math.Abs(got-float64(pt.Tilt)) > 1e-3 {
+			if !(math.Abs(got-float64(pt.Tilt)) <= 1e-3) {
 				t.Errorf("%s leans its up axis %v° from world up, want its tilt %v°", pt.ID, got, pt.Tilt)
 			}
 			if pt.Tilt > 5 {
@@ -291,7 +291,7 @@ func TestPlacementTiltAndHeightOffset(t *testing.T) {
 		if pt.Tilt != 0 || pt.HeightOffset != 0 {
 			t.Errorf("%s has tilt %v and height offset %v without either set", pt.ID, pt.Tilt, pt.HeightOffset)
 		}
-		if a := upAngle(pt.Euler3D()); a > 1e-4 {
+		if a := upAngle(pt.Euler3D()); !(a <= 1e-4) {
 			t.Errorf("%s leans %v° without tilt", pt.ID, a)
 		}
 	}
@@ -311,7 +311,7 @@ func TestPlacementTiltRelativeToAlignedNormal(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, pt := range pts {
-		if a := upAngle(pt.Euler3D()); a < 35-1e-3 || a > 55+1e-3 {
+		if a := upAngle(pt.Euler3D()); !(a >= 35-1e-3) || !(a <= 55+1e-3) {
 			t.Errorf("%s leans %v° from world up, want within 10° of the 45° surface normal", pt.ID, a)
 		}
 	}

@@ -43,12 +43,12 @@ tracks:
 		t.Fatal(err)
 	}
 	pSeek.Seek(0)
-	if math.Abs(float64(hero.Doc.X)-20) > 1e-4 {
+	if !(math.Abs(float64(hero.Doc.X)-20) <= 1e-4) {
 		t.Fatalf("Seek(0) before Play overwrote live x to %v, want 20", hero.Doc.X)
 	}
 	pSeek.Play()
 	pSeek.Update(100 * time.Millisecond)
-	if math.Abs(float64(hero.Doc.X)-60) > 1e-4 {
+	if !(math.Abs(float64(hero.Doc.X)-60) <= 1e-4) {
 		t.Fatalf("Seek(0); Play(); Update(0.1s) x = %v, want 60", hero.Doc.X)
 	}
 
@@ -66,7 +66,7 @@ tracks:
 	pRev.Seek(pRev.Length()) // poses 200 after capturing 20
 	pRev.Play()
 	pRev.Update(300 * time.Millisecond) // moves 0.4s -> 0.1s (midpoint of capture [20..100] = 60)
-	if math.Abs(float64(heroRev.Doc.X)-60) > 1e-4 {
+	if !(math.Abs(float64(heroRev.Doc.X)-60) <= 1e-4) {
 		t.Fatalf("reverse Seek(Length); Play() at 0.1s x = %v, want 60", heroRev.Doc.X)
 	}
 
@@ -105,7 +105,7 @@ tracks:
 	pNest.Play()
 	// Single step crossing trigger at 0.1s to 0.2s -> overshoot 0.1s into subClip capture [30..110] = 70.
 	pNest.Update(200 * time.Millisecond)
-	if math.Abs(float64(weapon.Doc.X)-70) > 1e-4 {
+	if !(math.Abs(float64(weapon.Doc.X)-70) <= 1e-4) {
 		t.Fatalf("nested Capture track x at 0.1s overshoot = %v, want 70", weapon.Doc.X)
 	}
 
@@ -196,7 +196,7 @@ transitions:
 	smSync.Update(250 * time.Millisecond) // hold at phase 0.25, heroSync.Doc.X == 40
 	smSync.SetBool("go_sync", true)
 	smSync.Update(1 * time.Nanosecond) // transitions with switch: sync at phase ~0.25 -> captures 40, evaluates ~70
-	if math.Abs(float64(heroSync.Doc.X)-70) > 1e-2 {
+	if !(math.Abs(float64(heroSync.Doc.X)-70) <= 1e-2) {
 		t.Fatalf("StateMachine switch:sync Capture x = %v, want ~70", heroSync.Doc.X)
 	}
 
@@ -210,7 +210,7 @@ transitions:
 	smBlend.SetFloat("w", 0.5)
 	smBlend.SetBool("go_blend", true)
 	smBlend.Update(250 * time.Millisecond)
-	if math.Abs(float64(heroBlend.Doc.X)-95) > 1e-2 {
+	if !(math.Abs(float64(heroBlend.Doc.X)-95) <= 1e-2) {
 		t.Fatalf("StateMachine blend1d Capture x at 250ms = %v, want 95", heroBlend.Doc.X)
 	}
 }
@@ -261,20 +261,20 @@ tracks:
 	// RestoreBaseline while WithRootMotion is active must NOT overwrite hero's x/y/rotation,
 	// while restoring scaleX, alpha, and weapon's x.
 	p.RestoreBaseline()
-	if math.Abs(float64(hero.Doc.X)-300) > 1e-4 || math.Abs(float64(hero.Doc.Y)-100) > 1e-4 || math.Abs(float64(hero.Doc.Rotation)-1.5) > 1e-4 {
+	if !(math.Abs(float64(hero.Doc.X)-300) <= 1e-4) || !(math.Abs(float64(hero.Doc.Y)-100) <= 1e-4) || !(math.Abs(float64(hero.Doc.Rotation)-1.5) <= 1e-4) {
 		t.Fatalf("RestoreBaseline overwrote root-motion hero transform: (%v,%v,%v), want (300,100,1.5)", hero.Doc.X, hero.Doc.Y, hero.Doc.Rotation)
 	}
-	if math.Abs(float64(hero.Doc.EffectiveScaleX())-1) > 1e-4 || math.Abs(float64(hero.Doc.EffectiveAlpha())-1) > 1e-4 {
+	if !(math.Abs(float64(hero.Doc.EffectiveScaleX())-1) <= 1e-4) || !(math.Abs(float64(hero.Doc.EffectiveAlpha())-1) <= 1e-4) {
 		t.Fatalf("RestoreBaseline did not restore non-root hero props: scaleX=%v alpha=%v", hero.Doc.EffectiveScaleX(), hero.Doc.EffectiveAlpha())
 	}
-	if math.Abs(float64(weapon.Doc.X)-10) > 1e-4 {
+	if !(math.Abs(float64(weapon.Doc.X)-10) <= 1e-4) {
 		t.Fatalf("RestoreBaseline did not restore weapon.X: %v, want 10", weapon.Doc.X)
 	}
 
 	// After ClearRootMotion, RestoreBaseline restores hero's x/y/rotation too.
 	p.ClearRootMotion()
 	p.RestoreBaseline()
-	if math.Abs(float64(hero.Doc.X)-200) > 1e-4 || math.Abs(float64(hero.Doc.Y)-50) > 1e-4 || math.Abs(float64(hero.Doc.Rotation)-0.5) > 1e-4 {
+	if !(math.Abs(float64(hero.Doc.X)-200) <= 1e-4) || !(math.Abs(float64(hero.Doc.Y)-50) <= 1e-4) || !(math.Abs(float64(hero.Doc.Rotation)-0.5) <= 1e-4) {
 		t.Fatalf("after ClearRootMotion RestoreBaseline transform = (%v,%v,%v), want (200,50,0.5)", hero.Doc.X, hero.Doc.Y, hero.Doc.Rotation)
 	}
 }
@@ -348,7 +348,7 @@ events:
 	pRev.Seek(700 * time.Millisecond)
 	pRev.Play()
 	pRev.Update(500 * time.Millisecond)
-	if dx, _, _ := pRev.ConsumeRootMotion(); math.Abs(dx-10) > 1e-6 {
+	if dx, _, _ := pRev.ConsumeRootMotion(); !(math.Abs(dx-10) <= 1e-6) {
 		t.Fatalf("end-boundary reverse cue net dx = %v, want 10 (+30 - 20)", dx)
 	}
 }
@@ -418,7 +418,7 @@ transitions:
 
 	dxOne, xOne := run([]time.Duration{300 * time.Millisecond})
 	dxSplit, xSplit := run([]time.Duration{200 * time.Millisecond, 100 * time.Millisecond})
-	if math.Abs(dxOne-dxSplit) > 1e-6 {
+	if !(math.Abs(dxOne-dxSplit) <= 1e-6) {
 		t.Fatalf("xfade overshoot not step-size independent: single 300ms=%v vs 200ms+100ms=%v", dxOne, dxSplit)
 	}
 	if xOne != 250 || xSplit != 250 {
@@ -516,7 +516,7 @@ sounds:
 	if err != nil || sr != sampleRate || ch != 2 || len(dec) != 6000*2 {
 		t.Fatalf("trimmed stereo WAV = %d samples @ %dHz/%dch (err=%v), want 12000 @ 8000Hz/2ch", len(dec), sr, ch, err)
 	}
-	if math.Abs(dec[0]-0.6) > 1e-3 || math.Abs(dec[1]-(-0.4)) > 1e-3 {
+	if !(math.Abs(dec[0]-0.6) <= 1e-3) || !(math.Abs(dec[1]-(-0.4)) <= 1e-3) {
 		t.Fatalf("trimmed stereo first frame = (%v, %v), want (0.6, -0.4)", dec[0], dec[1])
 	}
 	if len(app.Sounds[1].Plays) != 2 {
@@ -541,7 +541,7 @@ sounds:
 	}
 	// Key 3 (pitch 0.8) fired BEFORE key 2 (pitch 1.2) on reverse!
 	uriPlays := app.Sounds[1].Plays
-	if len(uriPlays) != 4 || math.Abs(float64(uriPlays[2].Rate)-0.8) > 1e-5 || math.Abs(float64(uriPlays[3].Rate)-1.2) > 1e-5 {
+	if len(uriPlays) != 4 || !(math.Abs(float64(uriPlays[2].Rate)-0.8) <= 1e-5) || !(math.Abs(float64(uriPlays[3].Rate)-1.2) <= 1e-5) {
 		t.Fatalf("reverse URI rates = (%v, %v), want (0.8, 1.2)", uriPlays[2].Rate, uriPlays[3].Rate)
 	}
 	app.Post(p.Close)
@@ -586,7 +586,7 @@ states:
 	}
 	smBig.Update(1_000_000 * time.Second)
 	dx, _, dRot := smBig.ConsumeRootMotion()
-	if math.Abs(dx-10_000_000) > 1e-3 || math.Abs(dRot-8_000_000) > 1e-3 {
+	if !(math.Abs(dx-10_000_000) <= 1e-3) || !(math.Abs(dRot-8_000_000) <= 1e-3) {
 		t.Fatalf("1M cycles blend1d = (dx=%v, dRot=%v), want (1e7, 8e6)", dx, dRot)
 	}
 
@@ -606,7 +606,7 @@ states:
 	x, _, r := smTele.ConsumeRootMotion()
 	sumX += x
 	sumRot += r
-	if math.Abs(sumX-10) > 1e-6 || math.Abs(sumRot-8) > 1e-6 {
+	if !(math.Abs(sumX-10) <= 1e-6) || !(math.Abs(sumRot-8) <= 1e-6) {
 		t.Fatalf("telescoping 60fps blend1d = (%v, %v), want (10, 8)", sumX, sumRot)
 	}
 }
@@ -653,7 +653,7 @@ tracks:
 	p.Update(200 * time.Millisecond)
 
 	want := 55.0 + float64(noiseRef.Eval(0.2))
-	if math.Abs(val-want) > 1e-4 {
+	if !(math.Abs(val-want) <= 1e-4) {
 		t.Fatalf("Capture+Noise+ExtrapolateLinear at 0.2s = %v, want %v (pure capture + noise, no slope leak)", val, want)
 	}
 
@@ -669,7 +669,7 @@ tracks:
 	dx, _, _ := pRM.ConsumeRootMotion()
 	wantStart := 10.0 + float64(noiseRef.Eval(0))
 	wantDelta := want - wantStart
-	if math.Abs(dx-wantDelta) > 1e-4 {
+	if !(math.Abs(dx-wantDelta) <= 1e-4) {
 		t.Fatalf("root motion Capture+Noise+ExtrapolateLinear dx = %v, want %v", dx, wantDelta)
 	}
 }
@@ -784,7 +784,7 @@ layers:
 	// Base nested sub-machine drives x=100/s, y=50/s. So over 0.1s: dx MUST stay 10 (NOT zeroed!), dy replaced to 20!
 	sm.Update(100 * time.Millisecond)
 	dx, dy, _ := sm.ConsumeRootMotion()
-	if math.Abs(dx-10) > 1e-6 || math.Abs(dy-20) > 1e-6 {
+	if !(math.Abs(dx-10) <= 1e-6) || !(math.Abs(dy-20) <= 1e-6) {
 		t.Fatalf("inactive blend sample replace = (%v, %v), want (10, 20)", dx, dy)
 	}
 
@@ -794,7 +794,7 @@ layers:
 	sm.SetFloat("add_w", 0.5)
 	sm.Update(100 * time.Millisecond)
 	dx, dy, _ = sm.ConsumeRootMotion()
-	if math.Abs(dx-2) > 1e-6 || math.Abs(dy-5) > 1e-6 {
+	if !(math.Abs(dx-2) <= 1e-6) || !(math.Abs(dy-5) <= 1e-6) {
 		t.Fatalf("active replace + additive = (%v, %v), want (2, 5)", dx, dy)
 	}
 
@@ -803,7 +803,7 @@ layers:
 	sm.SetBool("switch_xf", true)
 	sm.Update(100 * time.Millisecond)
 	dx, _, _ = sm.ConsumeRootMotion()
-	if math.Abs(dx-2) > 1e-6 {
+	if !(math.Abs(dx-2) <= 1e-6) {
 		t.Fatalf("crossfading replace overlay dx = %v, want 2", dx)
 	}
 }
@@ -856,13 +856,13 @@ tracks:
 	p.Play()
 	p.Update(300 * time.Millisecond) // parent x: 0->30; sub_self runs 0.2s (y: 0->20); sub_weapon runs 0.2s (weapon.X -> 70)
 	dx, dy, _ := p.ConsumeRootMotion()
-	if math.Abs(dx-30) > 1e-6 || math.Abs(dy-20) > 1e-6 {
+	if !(math.Abs(dx-30) <= 1e-6) || !(math.Abs(dy-20) <= 1e-6) {
 		t.Fatalf("nested root motion = (%v, %v), want (30, 20)", dx, dy)
 	}
 	if hero.Doc.X != 200 || hero.Doc.Y != 50 {
 		t.Fatalf("nested clip overwrote hero transform to (%v, %v), want (200, 50)", hero.Doc.X, hero.Doc.Y)
 	}
-	if math.Abs(float64(weapon.Doc.X)-70) > 1e-4 {
+	if !(math.Abs(float64(weapon.Doc.X)-70) <= 1e-4) {
 		t.Fatalf("weapon.X = %v, want 70 (non-root target still driven)", weapon.Doc.X)
 	}
 
@@ -924,7 +924,7 @@ transitions:
 	// At (0.5, 0.5) on triangle (0,0)-(1,0)-(0,1): weights are (0, 0.5, 0.5) -> over 0.1s: dx=5, dy=-5.
 	sm.Update(100 * time.Millisecond)
 	dx, dy, _ = sm.ConsumeRootMotion()
-	if math.Abs(dx-5) > 1e-6 || math.Abs(dy-(-5)) > 1e-6 {
+	if !(math.Abs(dx-5) <= 1e-6) || !(math.Abs(dy-(-5)) <= 1e-6) {
 		t.Fatalf("blend2d root motion = (%v, %v), want (5, -5)", dx, dy)
 	}
 	// Start xfade b2d -> right, then interrupt mid-crossfade with right -> up (frozenFrom != nil!).
@@ -934,7 +934,7 @@ transitions:
 	sm.SetBool("to_u", true)
 	sm.Update(100 * time.Millisecond) // frozenFrom contributes 0; up (-10) weighted by avg [0..0.1]/0.2 = 0.25 -> dy = -2.5.
 	dx, dy, _ = sm.ConsumeRootMotion()
-	if math.Abs(dx) > 1e-6 || math.Abs(dy-(-2.5)) > 1e-6 {
+	if !(math.Abs(dx) <= 1e-6) || !(math.Abs(dy-(-2.5)) <= 1e-6) {
 		t.Fatalf("interrupted xfade (frozenFrom) = (%v, %v), want (0, -2.5)", dx, dy)
 	}
 }
@@ -964,7 +964,7 @@ tracks:
 		p.WithGetter(func(_ string, _ animclip.Property) (float64, bool) { return rawStart, true })
 		p.Play()
 		p.Update(100 * time.Millisecond)
-		if math.IsNaN(got) || got < 0 || got > float64(math.MaxUint32) {
+		if math.IsNaN(got) || !(got >= 0) || !(got <= float64(math.MaxUint32)) {
 			t.Fatalf("out-of-range color capture (%v) produced %v", rawStart, got)
 		}
 	}
@@ -992,7 +992,7 @@ tracks:
 	pSpan.Play()
 	pSpan.Update(time.Second)
 	dx, dy, dRot := pSpan.ConsumeRootMotion()
-	if math.Abs(dx-60) > 1e-6 || dy != 0 || math.Abs(dRot-12.566371) > 1e-4 {
+	if !(math.Abs(dx-60) <= 1e-6) || dy != 0 || !(math.Abs(dRot-12.566371) <= 1e-4) {
 		t.Fatalf("span/single-key/4pi rot = (%v, %v, %v), want (60, 0, 4pi)", dx, dy, dRot)
 	}
 
@@ -1029,11 +1029,11 @@ tracks:
 	pDoc.Play()
 	pDoc.Update(200 * time.Millisecond)
 	dx, _, _ = pDoc.ConsumeRootMotion()
-	if math.Abs(dx-40) > 1e-6 || sdoc.Layers[0].Objects[0].X != 50 {
+	if !(math.Abs(dx-40) <= 1e-6) || sdoc.Layers[0].Objects[0].X != 50 {
 		t.Fatalf("BindDoc root motion dx=%v obj.X=%v, want 40 / 50", dx, sdoc.Layers[0].Objects[0].X)
 	}
 	pDoc.RestoreBaseline()
-	if math.Abs(float64(sdoc.Layers[0].Objects[0].EffectiveAlpha())-0.75) > 1e-4 {
+	if !(math.Abs(float64(sdoc.Layers[0].Objects[0].EffectiveAlpha())-0.75) <= 1e-4) {
 		t.Fatalf("BindDoc RestoreBaseline alpha = %v, want 0.75", sdoc.Layers[0].Objects[0].EffectiveAlpha())
 	}
 
@@ -1080,11 +1080,11 @@ tracks:
 	pUI.Play()
 	pUI.Update(200 * time.Millisecond)
 	dx, _, _ = pUI.ConsumeRootMotion()
-	if math.Abs(dx-30) > 1e-6 || tr.X != 12 {
+	if !(math.Abs(dx-30) <= 1e-6) || tr.X != 12 {
 		t.Fatalf("BindScreen root motion dx=%v tr.X=%v, want 30 / 12", dx, tr.X)
 	}
 	pUI.RestoreBaseline()
-	if math.Abs(float64(tr.EffectiveAlpha())-0.9) > 1e-4 || tr.X != 12 {
+	if !(math.Abs(float64(tr.EffectiveAlpha())-0.9) <= 1e-4) || tr.X != 12 {
 		t.Fatalf("BindScreen RestoreBaseline alpha=%v x=%v, want 0.9 / 12", tr.EffectiveAlpha(), tr.X)
 	}
 }

@@ -76,7 +76,7 @@ func TestTwoBoneIKBendDirectionsAndPrecision(t *testing.T) {
 			lower, _ := skel.WorldBone("lower")
 			hand, _ := skel.WorldBone("hand")
 
-			if errDist := dist2D(hand.X, hand.Y, tx, ty); errDist > 1e-4 {
+			if errDist := dist2D(hand.X, hand.Y, tx, ty); !(errDist <= 1e-4) {
 				t.Fatalf("bend=%s target=(%v,%v): hand=(%v,%v) dist=%v > 1e-4", bend, tx, ty, hand.X, hand.Y, errDist)
 			}
 			// Bone lengths preserved exactly.
@@ -91,10 +91,10 @@ func TestTwoBoneIKBendDirectionsAndPrecision(t *testing.T) {
 			ux, uy := lower.X-upper.X, lower.Y-upper.Y
 			lx, ly := hand.X-lower.X, hand.Y-lower.Y
 			cross := ux*ly - uy*lx
-			if bend == skeletal.Clockwise && cross <= 0 {
+			if bend == skeletal.Clockwise && !(cross > 0) {
 				t.Fatalf("bend=clockwise expected positive screen cross product, got %v", cross)
 			}
-			if bend == skeletal.CounterClockwise && cross >= 0 {
+			if bend == skeletal.CounterClockwise && !(cross < 0) {
 				t.Fatalf("bend=counterclockwise expected negative screen cross product, got %v", cross)
 			}
 		}
@@ -133,7 +133,7 @@ func TestTwoBoneIKFlipXAndFlipY(t *testing.T) {
 			skel.UpdateWorldTransforms()
 			lower, _ := skel.WorldBone("lower")
 			hand, _ := skel.WorldBone("hand")
-			if errDist := dist2D(hand.X, hand.Y, tc.tx, tc.ty); errDist > 1e-4 {
+			if errDist := dist2D(hand.X, hand.Y, tc.tx, tc.ty); !(errDist <= 1e-4) {
 				t.Fatalf("%s: hand=(%v,%v), want (%v,%v), dist=%v", tc.name, hand.X, hand.Y, tc.tx, tc.ty, errDist)
 			}
 			if !near(lower.X, tc.wantMidX, 1e-4) || !near(lower.Y, tc.wantMidY, 1e-4) {
@@ -188,7 +188,7 @@ func TestTwoBoneIKOutOfReachCollapsedStretchSoftnessAndMix(t *testing.T) {
 	_ = eqSkel.SetConstraintTarget("eq", 0, 0)
 	eqSkel.UpdateWorldTransforms()
 	tipEq, _ := eqSkel.WorldBone("t")
-	if math.IsNaN(float64(tipEq.X)) || math.IsNaN(float64(tipEq.Y)) || dist2D(tipEq.X, tipEq.Y, 0, 0) > 1e-4 {
+	if math.IsNaN(float64(tipEq.X)) || math.IsNaN(float64(tipEq.Y)) || !(dist2D(tipEq.X, tipEq.Y, 0, 0) <= 1e-4) {
 		t.Fatalf("equal-length coincident target tip=%+v, want (0,0)", tipEq)
 	}
 
@@ -207,7 +207,7 @@ func TestTwoBoneIKOutOfReachCollapsedStretchSoftnessAndMix(t *testing.T) {
 	_ = stretch.SetConstraintTarget("arm_ik", 75, 0)
 	stretch.UpdateWorldTransforms()
 	sh, _ := stretch.WorldBone("hand")
-	if errDist := dist2D(sh.X, sh.Y, 75, 0); errDist > 1e-4 {
+	if errDist := dist2D(sh.X, sh.Y, 75, 0); !(errDist <= 1e-4) {
 		t.Fatalf("stretch hand=(%v,%v), want (75,0)", sh.X, sh.Y)
 	}
 	_, capped := newTwoBoneArmRig(t, skeletal.Clockwise, true, 1.2, 0)
@@ -254,7 +254,7 @@ func TestTwoBoneIKOutOfReachCollapsedStretchSoftnessAndMix(t *testing.T) {
 	// Virtual tip at local (20, 0) of lower bone.
 	tipX := lw.X + float32(math.Cos(float64(lw.Rotation)))*20
 	tipY := lw.Y + float32(math.Sin(float64(lw.Rotation)))*20
-	if errDist := dist2D(tipX, tipY, 20, 20); errDist > 1e-4 {
+	if errDist := dist2D(tipX, tipY, 20, 20); !(errDist <= 1e-4) {
 		t.Fatalf("virtual tip=(%v,%v), want (20,20)", tipX, tipY)
 	}
 }
@@ -299,7 +299,7 @@ func TestChainIKFABRIKAndCCDConvergenceAndLimits(t *testing.T) {
 
 			tip1, _ := s1.WorldBone("tip")
 			tip2, _ := s2.WorldBone("tip")
-			if errDist := dist2D(tip1.X, tip1.Y, 30, 35); errDist > 1e-3 {
+			if errDist := dist2D(tip1.X, tip1.Y, 30, 35); !(errDist <= 1e-3) {
 				t.Fatalf("%s unconstrained tip=(%v,%v), dist=%v > 1e-3", solver, tip1.X, tip1.Y, errDist)
 			}
 			if tip1 != tip2 {
@@ -310,7 +310,7 @@ func TestChainIKFABRIKAndCCDConvergenceAndLimits(t *testing.T) {
 			_ = s1.SetConstraintTarget("tail", 30, 0)
 			s1.UpdateWorldTransforms()
 			tipCol, _ := s1.WorldBone("tip")
-			if errDist := dist2D(tipCol.X, tipCol.Y, 30, 0); errDist > 1e-2 {
+			if errDist := dist2D(tipCol.X, tipCol.Y, 30, 0); !(errDist <= 1e-2) {
 				t.Fatalf("%s collinear target tip=(%v,%v), dist=%v", solver, tipCol.X, tipCol.Y, errDist)
 			}
 
@@ -330,13 +330,13 @@ func TestChainIKFABRIKAndCCDConvergenceAndLimits(t *testing.T) {
 			local0 := b0.Rotation
 			local1 := b1.Rotation - b0.Rotation
 			local2 := b2.Rotation - b1.Rotation
-			if local0 < -0.351 || local0 > 0.351 {
+			if !(local0 >= -0.351) || !(local0 <= 0.351) {
 				t.Fatalf("%s b0 local rot %v violated [-0.35, 0.35]", solver, local0)
 			}
-			if local1 < -0.451 || local1 > 0.451 {
+			if !(local1 >= -0.451) || !(local1 <= 0.451) {
 				t.Fatalf("%s b1 local rot %v violated [-0.45, 0.45]", solver, local1)
 			}
-			if local2 < -0.451 || local2 > 0.451 {
+			if !(local2 >= -0.451) || !(local2 <= 0.451) {
 				t.Fatalf("%s b2 local rot %v violated [-0.45, 0.45]", solver, local2)
 			}
 
@@ -346,7 +346,7 @@ func TestChainIKFABRIKAndCCDConvergenceAndLimits(t *testing.T) {
 			_ = sFlip.SetConstraintTarget("tail", -30, 35)
 			sFlip.UpdateWorldTransforms()
 			tipF, _ := sFlip.WorldBone("tip")
-			if errDist := dist2D(tipF.X, tipF.Y, -30, 35); errDist > 1e-3 {
+			if errDist := dist2D(tipF.X, tipF.Y, -30, 35); !(errDist <= 1e-3) {
 				t.Fatalf("%s FlipX tip=(%v,%v), dist=%v > 1e-3", solver, tipF.X, tipF.Y, errDist)
 			}
 		})
@@ -615,7 +615,7 @@ func TestSpringBoneDeterminismGravityAccelClampsResetAndMesh(t *testing.T) {
 	if !ok {
 		t.Fatal("DeformedMesh failed")
 	}
-	if verts[7] <= 2.0 {
+	if !(verts[7] > 2.0) {
 		t.Fatalf("SpringBone did not deform mesh vertex 3 downward: (%v,%v)", verts[6], verts[7])
 	}
 
@@ -624,7 +624,7 @@ func TestSpringBoneDeterminismGravityAccelClampsResetAndMesh(t *testing.T) {
 	s1.Update(-step)
 	s1.Update(10 * time.Second)
 	b1Huge, _ := s1.WorldBone("b1")
-	if math.IsNaN(float64(b1Huge.Rotation)) || math.IsInf(float64(b1Huge.Rotation), 0) || b1Huge.Rotation < -0.7001 || b1Huge.Rotation > 0.7001 {
+	if math.IsNaN(float64(b1Huge.Rotation)) || math.IsInf(float64(b1Huge.Rotation), 0) || !(b1Huge.Rotation >= -0.7001) || !(b1Huge.Rotation <= 0.7001) {
 		t.Fatalf("SpringBone unstable after huge dt: %+v", b1Huge)
 	}
 
@@ -954,7 +954,7 @@ func TestPostAnimationModifierOrderAndSpringParentAcceleration(t *testing.T) {
 	skel.X = 30
 	skel.Update(step)
 	cape, _ := skel.WorldBone("cape")
-	if cape.Rotation <= 0.05 {
+	if !(cape.Rotation > 0.05) {
 		t.Fatalf("rightward acceleration should lag hanging cape clockwise (+rot), got %v", cape.Rotation)
 	}
 
@@ -1079,13 +1079,13 @@ func TestTwoBoneIKSoftnessStretchContinuityDiagonalAndNegativeParent(t *testing.
 		skel.UpdateWorldTransforms()
 		hand, _ := skel.WorldBone("hand")
 		mid, _ := skel.WorldBone("lower")
-		if errDist := dist2D(hand.X, hand.Y, tx, 0); errDist > 1e-4 {
+		if errDist := dist2D(hand.X, hand.Y, tx, 0); !(errDist <= 1e-4) {
 			t.Fatalf("tx=%v: hand=(%v,%v), want (%v,0), err=%v", tx, hand.X, hand.Y, tx, errDist)
 		}
 		if prevDist >= 0 {
 			// Adjacent 0.5pt target steps must not cause a discontinuous jump in mid joint.
 			jump := float32(math.Abs(float64(mid.X - prevMidX)))
-			if jump > 1.5 {
+			if !(jump <= 1.5) {
 				t.Fatalf("discontinuous jump in mid.X at tx=%v: prev=%v cur=%v jump=%v", tx, prevMidX, mid.X, jump)
 			}
 		}
@@ -1113,7 +1113,7 @@ func TestTwoBoneIKSoftnessStretchContinuityDiagonalAndNegativeParent(t *testing.
 	}
 	sDiag.UpdateWorldTransforms()
 	h, _ := sDiag.WorldBone("hand")
-	if errDist := dist2D(h.X, h.Y, -5, 30); errDist > 1e-4 {
+	if errDist := dist2D(h.X, h.Y, -5, 30); !(errDist <= 1e-4) {
 		t.Fatalf("diagonal/reflected-parent TwoBoneIK hand=(%v,%v), want (-5,30), dist=%v", h.X, h.Y, errDist)
 	}
 }
@@ -1267,7 +1267,7 @@ func TestSpringBoneSpawnLagSpikeMixZeroToOneAndLimits(t *testing.T) {
 	lag.X = 61 // 60 pts in 1s = still 60 pts/s!
 	lag.Update(time.Second)
 	capeLag, _ := lag.WorldBone("cape")
-	if math.Abs(float64(capeLag.Rotation)) > 0.3 {
+	if !(math.Abs(float64(capeLag.Rotation)) <= 0.3) {
 		t.Fatalf("constant-velocity 1s lag spike over-amplified acceleration: rot=%v", capeLag.Rotation)
 	}
 
@@ -1330,7 +1330,7 @@ func TestSpringBoneSpawnLagSpikeMixZeroToOneAndLimits(t *testing.T) {
 	// worldRot = 0 - localRot => worldRot must clamp at -0.8 (localRot == +0.8), NOT -0.2!
 	hw, _ := asym.WorldBone("hair")
 	localRot := -hw.Rotation
-	if localRot < -0.2001 || localRot > 0.8001 || localRot < 0.5 {
+	if !(localRot >= -0.2001) || !(localRot <= 0.8001) || !(localRot >= 0.5) {
 		t.Fatalf("FlipX asymmetric SpringBone localRot=%v (worldRot=%v), want clamped near +0.8 within [-0.2, 0.8]", localRot, hw.Rotation)
 	}
 }
@@ -1372,7 +1372,7 @@ func TestChainIKCollinearWithLockedAndOneSidedLimits(t *testing.T) {
 			}
 			skel.UpdateWorldTransforms()
 			tip, _ := skel.WorldBone("tip")
-			if errDist := dist2D(tip.X, tip.Y, 30, 0); errDist > 1e-1 {
+			if errDist := dist2D(tip.X, tip.Y, 30, 0); !(errDist <= 1e-1) {
 				t.Fatalf("%s failed to break collinearity with locked b1 & one-sided b2: tip=(%v,%v) dist=%v", solver, tip.X, tip.Y, errDist)
 			}
 			b0, _ := skel.WorldBone("b0")
@@ -1382,7 +1382,7 @@ func TestChainIKCollinearWithLockedAndOneSidedLimits(t *testing.T) {
 				t.Fatalf("%s violated locked b1 limit [0,0]: delta=%v", solver, b1.Rotation-b0.Rotation)
 			}
 			d2 := b2.Rotation - b1.Rotation
-			if d2 < -2.501 || d2 > 0.001 {
+			if !(d2 >= -2.501) || !(d2 <= 0.001) {
 				t.Fatalf("%s violated one-sided b2 limit [-2.5,0]: delta=%v", solver, d2)
 			}
 		})
@@ -1416,7 +1416,7 @@ func TestModifiersDirectMutationInvalidatesEnsureWorldTransforms(t *testing.T) {
 		t.Fatalf("DeformedMesh did not invalidate after direct Modifiers().Add/SetTarget: tipY=%v bindTipY=%v", afterVerts[7], bindTipY)
 	}
 	bounds := skel.Bounds()
-	if bounds.H < 30 {
+	if !(bounds.H >= 30) {
 		t.Fatalf("Bounds did not reflect direct Modifiers() mutation: %+v", bounds)
 	}
 	d := core.NewDrawing(nil)

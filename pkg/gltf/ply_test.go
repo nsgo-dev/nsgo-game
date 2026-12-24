@@ -123,7 +123,7 @@ func TestLoadPLYBinaryLEAndBEQuadAndAttributes(t *testing.T) {
 				}
 			}
 			// Check ushort color normalization.
-			if got := prim.Colors0[1]; math.Abs(float64(got.Y-1)) > 1e-6 || math.Abs(float64(got.W-32768.0/65535.0)) > 1e-5 {
+			if got := prim.Colors0[1]; !(math.Abs(float64(got.Y-1)) <= 1e-6) || !(math.Abs(float64(got.W-32768.0/65535.0)) <= 1e-5) {
 				t.Fatalf("color[1] = %+v", got)
 			}
 			if got := prim.TexCoords0[2]; got != (math3d.Vec2{X: 1, Y: 1}) {
@@ -357,7 +357,7 @@ func TestLoadPLYEdgeCasesCRLFOrderObjInfoSignedColorsAndBudget(t *testing.T) {
 	if prim.Positions[1] != (math3d.Vec3{X: 1, Y: 0, Z: 0}) {
 		t.Fatalf("pos[1] = %+v, want (1,0,0)", prim.Positions[1])
 	}
-	if c := prim.Colors0[0]; math.Abs(float64(c.X-1)) > 1e-6 || math.Abs(float64(c.Y-1)) > 1e-6 || c.Z != 0 || c.W != 1 {
+	if c := prim.Colors0[0]; !(math.Abs(float64(c.X-1)) <= 1e-6) || !(math.Abs(float64(c.Y-1)) <= 1e-6) || c.Z != 0 || c.W != 1 {
 		t.Fatalf("signed color normalization = %+v, want (1, 1, 0, 1)", c)
 	}
 

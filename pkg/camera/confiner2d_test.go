@@ -123,7 +123,7 @@ func TestConfiner2DPolygonKeepsWholeViewInside(t *testing.T) {
 	}
 
 	// With no view size the center is projected onto the nearest edge: (300, -100) lands on the bottom edge y = 0.
-	if got := c.Clamp(camera.Pose2D{X: 300, Y: -100, Zoom: 1}, 0, 0); math.Abs(float64(got.X-300)) > 1e-3 || math.Abs(float64(got.Y)) > 1e-3 {
+	if got := c.Clamp(camera.Pose2D{X: 300, Y: -100, Zoom: 1}, 0, 0); !(math.Abs(float64(got.X-300)) <= 1e-3) || !(math.Abs(float64(got.Y)) <= 1e-3) {
 		t.Fatalf("point clamp = (%v, %v), want (300, 0)", got.X, got.Y)
 	}
 }
@@ -135,7 +135,7 @@ func TestConfiner2DPolygonCentersOversizedView(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := c.Clamp(camera.Pose2D{X: 900, Y: -300, Zoom: 1}, 400, 300)
-	if math.Abs(float64(got.X-100)) > 0.05 || math.Abs(float64(got.Y-50)) > 0.05 {
+	if !(math.Abs(float64(got.X-100)) <= 0.05) || !(math.Abs(float64(got.Y-50)) <= 0.05) {
 		t.Fatalf("oversized view = (%v, %v), want centered at (100, 50)", got.X, got.Y)
 	}
 }
@@ -159,7 +159,7 @@ func TestConfiner2DSmoothing(t *testing.T) {
 	for range 200 {
 		got = c.Step(camera.Pose2D{X: 600, Y: 220, Zoom: 1}, view, view, 16*time.Millisecond)
 	}
-	if math.Abs(float64(got.X-350)) > 0.01 {
+	if !(math.Abs(float64(got.X-350)) <= 0.01) {
 		t.Fatalf("converged X = %v, want 350", got.X)
 	}
 	if snap := c.Snap(camera.Pose2D{X: -100, Y: -100, Zoom: 1}, view, view); snap.X != 50 || snap.Y != 50 {
@@ -191,7 +191,7 @@ func TestDirector2DBlendsBetweenConfinedCameras(t *testing.T) {
 	prev := cam2d.X
 	for range 40 {
 		dir.Step(16 * time.Millisecond)
-		if cam2d.X < prev-1e-3 || cam2d.X-prev > 30 {
+		if !(cam2d.X >= prev-1e-3) || !(cam2d.X-prev <= 30) {
 			t.Fatalf("blend moved X from %v to %v; want a steady move toward room_b", prev, cam2d.X)
 		}
 		prev = cam2d.X
@@ -221,7 +221,7 @@ func TestDirector2DPolygonConfinerSteadyStateZeroAllocations(t *testing.T) {
 		x += 37
 		dir.Step(16 * time.Millisecond)
 	})
-	if allocs > 0 {
+	if !(allocs <= 0) {
 		t.Fatalf("Director2D.Step with a polygon Confiner2D allocates %v times per step, want 0", allocs)
 	}
 }

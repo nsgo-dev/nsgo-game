@@ -558,12 +558,12 @@ func TestSphericalAndCylindrical(t *testing.T) {
 	// Pole clamping keeps Phi strictly inside (0, pi) and safe for LookAt.
 	for _, rawPhi := range []float32{-0.5, 0, math.Pi, math.Pi + 0.5} {
 		clamped := (math3d.Spherical{Radius: 5, Phi: rawPhi, Theta: 0.7}).ClampPoles()
-		if clamped.Phi <= 0 || clamped.Phi >= float32(math.Pi) {
+		if !(clamped.Phi > 0) || !(clamped.Phi < float32(math.Pi)) {
 			t.Fatalf("ClampPoles(phi=%v) = %v, want strictly inside (0, pi)", rawPhi, clamped.Phi)
 		}
 		dir := clamped.ToVec3().Norm()
 		// Cross product with world up must stay above LookAt's 1e-12 singularity threshold.
-		if dir.Cross(math3d.Vec3Up()).LenSq() <= 1e-12 {
+		if !(dir.Cross(math3d.Vec3Up()).LenSq() > 1e-12) {
 			t.Fatalf("ClampPoles(phi=%v) direction %v still hits LookAt pole singularity", rawPhi, dir)
 		}
 	}
@@ -641,7 +641,7 @@ func TestPlaneSphereAABBRayQueryHelpers(t *testing.T) {
 			t.Fatalf("transformed sample %v has SignedDist=%v, want 0", sample, d)
 		}
 	}
-	if d := pt.SignedDist(planeMat.TransformPoint(math3d.Vec3{X: 1, Y: 5, Z: -2})); d <= 0 {
+	if d := pt.SignedDist(planeMat.TransformPoint(math3d.Vec3{X: 1, Y: 5, Z: -2})); !(d > 0) {
 		t.Fatalf("Plane.Transform failed to preserve positive half-space: SignedDist=%v", d)
 	}
 	// Reflection matrix keeps transformed points on plane and preserves positive half-space.
@@ -654,7 +654,7 @@ func TestPlaneSphereAABBRayQueryHelpers(t *testing.T) {
 	if d := refPlane.SignedDist(reflectX.TransformPoint(math3d.Vec3{X: 1})); !math3d.ApproxEqual(d, 0, eps) {
 		t.Fatalf("reflected on-plane point SignedDist=%v, want 0", d)
 	}
-	if d := refPlane.SignedDist(reflectX.TransformPoint(math3d.Vec3{X: 3})); d <= 0 {
+	if d := refPlane.SignedDist(reflectX.TransformPoint(math3d.Vec3{X: 3})); !(d > 0) {
 		t.Fatalf("reflected positive half-space point SignedDist=%v, want > 0", d)
 	}
 	if sing := p.Transform(math3d.Scale(math3d.Vec3{X: 1, Y: 0, Z: 1})); sing != (math3d.Plane{}) {
@@ -702,7 +702,7 @@ func TestPlaneSphereAABBRayQueryHelpers(t *testing.T) {
 	if !bs.Contains(box.Min) || !bs.Contains(box.Max) {
 		t.Fatalf("BoundingSphere does not contain corners")
 	}
-	if math3d.AABBEmpty().BoundingSphere().Radius >= 0 {
+	if !(math3d.AABBEmpty().BoundingSphere().Radius < 0) {
 		t.Fatalf("empty AABB BoundingSphere should have negative radius")
 	}
 	if got := box.ClampPoint(math3d.Vec3{X: 10, Y: -10, Z: 1}); !got.ApproxEqual(math3d.Vec3{X: 3, Y: -2, Z: 1}, eps) {

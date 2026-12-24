@@ -166,7 +166,7 @@ func TestMeshColliderCullBackfacesAndMirroredAndSmallScale(t *testing.T) {
 			if !vec3Approx(hit.Normal, tc.wantNormal, 1e-4) {
 				t.Fatalf("Normal = %v, want %v", hit.Normal, tc.wantNormal)
 			}
-			if frontRay.Dir.Dot(hit.Normal) >= 0 {
+			if !(frontRay.Dir.Dot(hit.Normal) < 0) {
 				t.Fatalf("front hit normal %v does not oppose ray dir %v", hit.Normal, frontRay.Dir)
 			}
 
@@ -213,7 +213,7 @@ func TestMeshColliderFlatAxisAlignedQuadBoundary(t *testing.T) {
 		if !ok {
 			t.Fatalf("axis-aligned ray at %v missed flat quad BVH", pt)
 		}
-		if math.Abs(float64(ch.T-3)) > 1e-4 {
+		if !(math.Abs(float64(ch.T-3)) <= 1e-4) {
 			t.Fatalf("T = %v, want 3", ch.T)
 		}
 	}
@@ -291,7 +291,7 @@ func TestMeshColliderLargeBVHParityAndInvalidation(t *testing.T) {
 		}
 		if gotOK {
 			hitsChecked++
-			if math.Abs(float64(got.T-wantT)) > 1e-4 {
+			if !(math.Abs(float64(got.T-wantT)) <= 1e-4) {
 				t.Fatalf("ray %d: T=%v want=%v (tri %d vs %d)", i, got.T, wantT, got.TriangleIndex, wantTri)
 			}
 			if !got.HasUV || !got.HasBarycentric {
@@ -314,7 +314,7 @@ func TestMeshColliderLargeBVHParityAndInvalidation(t *testing.T) {
 	if !ok {
 		t.Fatal("expected hit on shifted mesh after SetTriangles")
 	}
-	if pt := ray.At(hit.T); pt.Y < 18 {
+	if pt := ray.At(hit.T); !(pt.Y >= 18) {
 		t.Fatalf("expected hit near shifted Y~20, got %v", pt)
 	}
 }
@@ -429,7 +429,7 @@ func TestAnisotropicScaleNormalsPixelThresholdAndEdgeCases(t *testing.T) {
 		Projection: scene3d.AsymmetricPerspectiveProjection(-0.5, 0.5, -0.2, 0.8, 0.1, 100),
 	}
 	wTh, aTh := scene3d.PixelPickThreshold(asymCam, 10, 200)
-	if wTh != 0 || math.Abs(float64(aTh-0.05)) > 1e-5 {
+	if wTh != 0 || !(math.Abs(float64(aTh-0.05)) <= 1e-5) {
 		t.Fatalf("asymmetric PixelPickThreshold = (%v, %v), want (0, 0.05)", wTh, aTh)
 	}
 	badCam := scene3d.NewPerspectiveCamera(math3d.Vec3{}, math.Pi, 1, 0.1, 100)
@@ -564,17 +564,17 @@ func TestLineColliderTopologiesThresholdAndBVH(t *testing.T) {
 	if hit.TriangleIndex != 0 || hit.ElementIndex != 0 || hit.InstanceID != -1 {
 		t.Fatalf("segment 0 indices = (tri=%d elem=%d inst=%d), want (0, 0, -1)", hit.TriangleIndex, hit.ElementIndex, hit.InstanceID)
 	}
-	if !hit.HasBarycentric || math.Abs(float64(hit.Barycentric.X-0.5)) > 1e-4 {
+	if !hit.HasBarycentric || !(math.Abs(float64(hit.Barycentric.X-0.5)) <= 1e-4) {
 		t.Fatalf("Barycentric = %v Has=%v, want X=0.5", hit.Barycentric, hit.HasBarycentric)
 	}
-	if math.Abs(float64(hit.T-4)) > 1e-4 {
+	if !(math.Abs(float64(hit.T-4)) <= 1e-4) {
 		t.Fatalf("T = %v, want 4", hit.T)
 	}
 
 	// Hit segment 2 at t_seg = 0.75 (y = 1.5).
 	ray2 := math3d.Ray{Origin: math3d.Vec3{X: 2.04, Y: 1.5, Z: 4}, Dir: math3d.Vec3{Z: -1}}
 	hit2, ok := sc.RaycastFirst(ray2, scene3d.LayerAll)
-	if !ok || hit2.ElementIndex != 2 || math.Abs(float64(hit2.Barycentric.X-0.75)) > 1e-4 {
+	if !ok || hit2.ElementIndex != 2 || !(math.Abs(float64(hit2.Barycentric.X-0.75)) <= 1e-4) {
 		t.Fatalf("segment 2 hit = %+v ok=%v, want elem=2 tSeg=0.75", hit2, ok)
 	}
 
@@ -587,7 +587,7 @@ func TestLineColliderTopologiesThresholdAndBVH(t *testing.T) {
 	// LineLoop closing segment (points 2 -> 0) and screen-space angular threshold.
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 10}, math3d.DegToRad(60), 1, 0.1, 100)
 	_, angTh := scene3d.PixelPickThreshold(cam, 8, 200)
-	if angTh <= 0 {
+	if !(angTh > 0) {
 		t.Fatalf("expected positive angular threshold, got %v", angTh)
 	}
 	loop := &scene3d.LineCollider{

@@ -43,7 +43,7 @@ func TestCRTCurvesTheFrameAndDrawsScanlinesAsTheReferencePictureDoes(t *testing.
 	// Along the vertical center (zero horizontal curvature), even rows are bright scanline peaks and odd rows are darkened troughs.
 	bright := luma(got.RGBAAt(32, 2))
 	dark := luma(got.RGBAAt(32, 3))
-	if bright <= dark+20 {
+	if !(bright > dark+20) {
 		t.Errorf("center scanline peak %.1f vs trough %.1f: want alternating bright and dark rows", bright, dark)
 	}
 }

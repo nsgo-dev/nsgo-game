@@ -13,11 +13,11 @@ import (
 func TestFOVYFromFocalLength(t *testing.T) {
 	for _, fit := range []scene3d.SensorFit{scene3d.SensorFitAuto, ""} {
 		got := math3d.RadToDeg(scene3d.FOVYFromFocalLength(50, 36, 24, fit, 16.0/9.0))
-		if math.Abs(float64(got-22.895)) > 0.01 {
+		if !(math.Abs(float64(got-22.895)) <= 0.01) {
 			t.Fatalf("fit=%q 16:9 FOVY = %v, want about 22.895", fit, got)
 		}
 		got = math3d.RadToDeg(scene3d.FOVYFromFocalLength(50, 36, 24, fit, 9.0/16.0))
-		if math.Abs(float64(got-39.598)) > 0.01 {
+		if !(math.Abs(float64(got-39.598)) <= 0.01) {
 			t.Fatalf("fit=%q 9:16 FOVY = %v, want about 39.598", fit, got)
 		}
 	}
@@ -25,11 +25,11 @@ func TestFOVYFromFocalLength(t *testing.T) {
 	const f, sw, sh, aspect = 35.0, 36.0, 24.0, 2.0
 	fovX := 2 * math.Atan(sw/(2*f))
 	wantH := 2 * math.Atan(math.Tan(fovX/2)/aspect)
-	if got := scene3d.FOVYFromFocalLength(f, sw, sh, scene3d.SensorFitHorizontal, aspect); math.Abs(float64(got)-wantH) > 1e-5 {
+	if got := scene3d.FOVYFromFocalLength(f, sw, sh, scene3d.SensorFitHorizontal, aspect); !(math.Abs(float64(got)-wantH) <= 1e-5) {
 		t.Fatalf("horizontal fit = %v, want %v", got, wantH)
 	}
 	wantV := 2 * math.Atan(sh/(2*f))
-	if got := scene3d.FOVYFromFocalLength(f, sw, sh, scene3d.SensorFitVertical, aspect); math.Abs(float64(got)-wantV) > 1e-5 {
+	if got := scene3d.FOVYFromFocalLength(f, sw, sh, scene3d.SensorFitVertical, aspect); !(math.Abs(float64(got)-wantV) <= 1e-5) {
 		t.Fatalf("vertical fit = %v, want %v", got, wantV)
 	}
 
@@ -197,10 +197,10 @@ func TestCameraInterpolatedOnGameLoop(t *testing.T) {
 		},
 		Draw: func(alpha float64) {
 			drawn := prev.Lerp(cam, float32(alpha))
-			if drawn.Pos.X < prev.Pos.X-eps || drawn.Pos.X > cam.Pos.X+eps {
+			if !(drawn.Pos.X >= prev.Pos.X-eps) || !(drawn.Pos.X <= cam.Pos.X+eps) {
 				t.Errorf("drawn X %v outside [%v, %v]", drawn.Pos.X, prev.Pos.X, cam.Pos.X)
 			}
-			if drawn.Pos.X < lastX-eps {
+			if !(drawn.Pos.X >= lastX-eps) {
 				t.Errorf("drawn X went back from %v to %v", lastX, drawn.Pos.X)
 			}
 			want := math3d.Lerp(prev.Pos.X, cam.Pos.X, float32(alpha))

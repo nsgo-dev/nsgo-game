@@ -203,7 +203,7 @@ func TestDirectionalConeProjectedOrientations(t *testing.T) {
 					dx := float64(pt.X - originPt.X)
 					dy := float64(pt.Y - originPt.Y)
 					ang := math.Atan2(dy, dx)
-					if math.Abs(ang) > math.Pi/4+1e-3 {
+					if !(math.Abs(ang) <= math.Pi/4+1e-3) {
 						t.Fatalf("visible cell (%d,%d) has world angle %.4f rad outside east ±pi/4 cone", col, row, ang)
 					}
 					if dx > 0 {

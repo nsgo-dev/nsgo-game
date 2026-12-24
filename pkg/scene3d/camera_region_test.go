@@ -60,11 +60,11 @@ func TestProjectionRegionMatchesFullFrame(t *testing.T) {
 				fx, fy, fz := screenOf(full, pt, frameW, frameH)
 				rx, ry, rz := screenOf(region, pt, regionW, regionH)
 				wantX, wantY := fx-r.MinX*frameW, fy-r.MinY*frameH
-				if math.Abs(float64(rx-wantX)) > 1e-3 || math.Abs(float64(ry-wantY)) > 1e-3 || math.Abs(float64(rz-fz)) > 1e-6 {
+				if !(math.Abs(float64(rx-wantX)) <= 1e-3) || !(math.Abs(float64(ry-wantY)) <= 1e-3) || !(math.Abs(float64(rz-fz)) <= 1e-6) {
 					t.Errorf("%s region %+v point %v: region pixel (%g, %g, depth %g), want the full-frame pixel shifted to (%g, %g, depth %g)", name, r, pt, rx, ry, rz, wantX, wantY, fz)
 				}
 				sx, _, _ := cam.WorldToScreen(pt, regionW, regionH)
-				if math.Abs(float64(sx.X-rx)) > 1e-3 || math.Abs(float64(sx.Y-ry)) > 1e-3 {
+				if !(math.Abs(float64(sx.X-rx)) <= 1e-3) || !(math.Abs(float64(sx.Y-ry)) <= 1e-3) {
 					t.Errorf("%s region %+v point %v: WorldToScreen = %v, want region pixel (%g, %g)", name, r, pt, sx, rx, ry)
 				}
 			}

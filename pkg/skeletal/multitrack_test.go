@@ -997,7 +997,7 @@ constraints:
 	// Verify ModifierStack runs AFTER multi-track mixing (tip still solves to target (20, 20)).
 	sk.Update(50 * ms)
 	tip, _ := sk.WorldBone("tip")
-	if d := float32(math.Hypot(float64(tip.X-20), float64(tip.Y-20))); d > 0.05 {
+	if d := float32(math.Hypot(float64(tip.X-20), float64(tip.Y-20))); !(d <= 0.05) {
 		t.Fatalf("IK tip after multi-track = (%v,%v) dist=%v, want (20,20)", tip.X, tip.Y, d)
 	}
 

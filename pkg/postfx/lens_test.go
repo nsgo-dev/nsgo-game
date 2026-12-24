@@ -254,7 +254,7 @@ func TestFilmGrainIdentityDeterminismAndZeroMean(t *testing.T) {
 		t.Fatal("film grain produced no variation on gray frame")
 	}
 	meanShift := math.Abs(sum/(64*64) - 128)
-	if meanShift > 2.0 {
+	if !(meanShift <= 2.0) {
 		t.Fatalf("mean luminance shift = %.3f levels on flat gray, want <= 2.0 (zero-mean noise)", meanShift)
 	}
 
@@ -341,7 +341,7 @@ func TestLensEffectsTranslateToAllShaderBackendsAndMountOnView(t *testing.T) {
 							}
 						}
 					}
-					if float64(diffs)/(64*36) > 0.02 {
+					if !(float64(diffs)/(64*36) <= 0.02) {
 						t.Fatalf("%s GPU output differed from Reference on %d/%d pixels", tc.name, diffs, 64*36)
 					}
 				}

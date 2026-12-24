@@ -204,7 +204,7 @@ func assertValidCCWMesh(t *testing.T, cm voxel.ChunkMesh) {
 		v2 := cm.Mesh.Positions[i2]
 		n := cm.Mesh.Normals[i0]
 		cross := v1.Sub(v0).Cross(v2.Sub(v0))
-		if dot := cross.Dot(n); dot <= 0 {
+		if dot := cross.Dot(n); !(dot > 0) {
 			t.Fatalf("triangle %d has non-CCW winding: cross=%+v normal=%+v dot=%v", i/3, cross, n, dot)
 		}
 	}
@@ -347,7 +347,7 @@ func TestAmbientOcclusionAndCrossChunkAO(t *testing.T) {
 		t.Fatalf("removing cross-chunk AO occluder dirtied %v, want both (0,0,0) and (1,0,0)", w.DirtyChunks())
 	}
 
-	if voxel.AOFactor(0) >= voxel.AOFactor(1) || voxel.AOFactor(1) >= voxel.AOFactor(2) || voxel.AOFactor(2) >= voxel.AOFactor(3) {
+	if !(voxel.AOFactor(0) < voxel.AOFactor(1)) || !(voxel.AOFactor(1) < voxel.AOFactor(2)) || !(voxel.AOFactor(2) < voxel.AOFactor(3)) {
 		t.Fatal("AOFactor must be strictly increasing from 0 to 3")
 	}
 }

@@ -316,7 +316,7 @@ func TestDraw(t *testing.T) {
 	for _, op := range d.Ops {
 		if op.Kind == core.DrawRect {
 			rects++
-			if op.X < 20 {
+			if !(op.X >= 20) {
 				t.Fatalf("culled draw covered x=%v", op.X)
 			}
 		}

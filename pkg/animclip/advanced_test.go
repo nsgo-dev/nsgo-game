@@ -133,13 +133,13 @@ tracks:
 		at := time.Duration(ms) * time.Millisecond
 		p.Seek(at)
 		want := float64(clip.Tracks[0].Eval(float32(at.Seconds())))
-		if math.Abs(gotY-want) > 1e-4 {
+		if !(math.Abs(gotY-want) <= 1e-4) {
 			t.Errorf("at %dms: player y = %.6f, resource.Eval = %.6f", ms, gotY, want)
 		}
 	}
 	// Peak at t = 0.2s is analytically -9.
 	p.Seek(200 * time.Millisecond)
-	if math.Abs(gotY-(-9)) > 1e-4 {
+	if !(math.Abs(gotY-(-9)) <= 1e-4) {
 		t.Fatalf("at 200ms: y = %.6f, want -9", gotY)
 	}
 }
@@ -353,10 +353,10 @@ layers:
 		50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond,
 		50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond,
 	})
-	if math.Abs(xBig-40) > 1e-4 || math.Abs(xInc-40) > 1e-4 {
+	if !(math.Abs(xBig-40) <= 1e-4) || !(math.Abs(xInc-40) <= 1e-4) {
 		t.Fatalf("hero x big=%v inc=%v, want 40", xBig, xInc)
 	}
-	if math.Abs(alphaBig-0.5) > 1e-4 || math.Abs(alphaInc-0.5) > 1e-4 {
+	if !(math.Abs(alphaBig-0.5) <= 1e-4) || !(math.Abs(alphaInc-0.5) <= 1e-4) {
 		t.Fatalf("weapon alpha big=%v inc=%v, want 0.5", alphaBig, alphaInc)
 	}
 
@@ -464,12 +464,12 @@ events:
 	// Negative speed plays backwards and fires events in reverse order.
 	p.SetSpeed(-2)
 	p.Restart() // starts at Length (1.0s) when speed < 0
-	if p.Time() != time.Second || math.Abs(xVal-100) > 1e-4 {
+	if p.Time() != time.Second || !(math.Abs(xVal-100) <= 1e-4) {
 		t.Fatalf("Restart in reverse: time=%v x=%v, want 1s and 100", p.Time(), xVal)
 	}
 	// At speed -2, 250ms real dt advances 500ms backwards: 1.0s -> 0.5s.
 	p.Update(250 * time.Millisecond)
-	if p.Time() != 500*time.Millisecond || math.Abs(xVal-50) > 1e-4 {
+	if p.Time() != 500*time.Millisecond || !(math.Abs(xVal-50) <= 1e-4) {
 		t.Fatalf("after 250ms at -2x: time=%v x=%v, want 500ms and 50", p.Time(), xVal)
 	}
 	if want := []string{"e3", "e2b", "e2a"}; !slices.Equal(events, want) {
@@ -477,7 +477,7 @@ events:
 	}
 	// Next 250ms real dt advances 500ms backwards: 0.5s -> 0s.
 	p.Update(250 * time.Millisecond)
-	if !p.Done() || p.Time() != 0 || math.Abs(xVal) > 1e-4 {
+	if !p.Done() || p.Time() != 0 || !(math.Abs(xVal) <= 1e-4) {
 		t.Fatalf("after 500ms at -2x: done=%v time=%v x=%v", p.Done(), p.Time(), xVal)
 	}
 	if want := []string{"e3", "e2b", "e2a", "e1"}; !slices.Equal(events, want) {
@@ -534,12 +534,12 @@ events:
 
 	// Advance 1.25s: finishes clip1 (1.0s) and lands at 0.25s of clip2 (x = 250).
 	p.Update(1250 * time.Millisecond)
-	if p.Done() || p.Clip() != clip2 || p.Time() != 250*time.Millisecond || math.Abs(xVal-250) > 1e-4 {
+	if p.Done() || p.Clip() != clip2 || p.Time() != 250*time.Millisecond || !(math.Abs(xVal-250) <= 1e-4) {
 		t.Fatalf("after 1.25s: done=%v clip=%v time=%v x=%v", p.Done(), p.Clip() == clip2, p.Time(), xVal)
 	}
 	// Advance another 1.0s: finishes clip2 (0.25s left) and clip3 (0.5s).
 	p.Update(1000 * time.Millisecond)
-	if !p.Done() || p.Clip() != clip3 || math.Abs(xVal-500) > 1e-4 {
+	if !p.Done() || p.Clip() != clip3 || !(math.Abs(xVal-500) <= 1e-4) {
 		t.Fatalf("after 2.25s: done=%v clip=%v x=%v", p.Done(), p.Clip() == clip3, xVal)
 	}
 	if want := []string{"e1", "e2a", "e2b", "e3", "q2_mid", "q3_end"}; !slices.Equal(events, want) {
@@ -616,7 +616,7 @@ clips:
 	pWrap.Play() // starts at t == 0 on a looping clip, wraps to 1.0s then steps to 0.5s
 	pWrap.Update(500 * time.Millisecond)
 	// Triggered at 0.8s while stepping 1.0s -> 0.5s: overshoot is 0.3s -> childX = 30.
-	if math.Abs(childX-30) > 1e-4 {
+	if !(math.Abs(childX-30) <= 1e-4) {
 		t.Fatalf("reverse loop wrap nested clip childX = %v, want 30", childX)
 	}
 
@@ -666,7 +666,7 @@ clips:
 	pRe.Play()
 	pRe.Update(100 * time.Millisecond) // spawns child sub-player at t=0
 	pRe.Update(500 * time.Millisecond) // crosses "halt" at 0.2s, calls Seek(0) + Pause()
-	if subX != -1 || math.Abs(parentX-10) > 1e-4 || seenUnreachable {
+	if subX != -1 || !(math.Abs(parentX-10) <= 1e-4) || seenUnreachable {
 		t.Fatalf("re-entrant Seek/Pause leaked sub-player or event: subX=%v parentX=%v unreachable=%v", subX, parentX, seenUnreachable)
 	}
 
@@ -703,7 +703,7 @@ length: 1.0
 	pQ.SetSpeed(-1)
 	pQ.Play() // at t == 0, non-looping reverse finishes qFirst immediately and hands full 250ms to qNext (1.0s -> 0.75s)
 	pQ.Update(250 * time.Millisecond)
-	if pQ.Clip() != qNext || pQ.Time() != 750*time.Millisecond || math.Abs(qX-75) > 1e-4 {
+	if pQ.Clip() != qNext || pQ.Time() != 750*time.Millisecond || !(math.Abs(qX-75) <= 1e-4) {
 		t.Fatalf("reverse queue handoff from t=0: clip=%v time=%v x=%v, want qNext 750ms 75", pQ.Clip() == qNext, pQ.Time(), qX)
 	}
 

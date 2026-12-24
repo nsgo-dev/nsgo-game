@@ -310,7 +310,7 @@ func TestPlayerPlaysWhatSampleComputes(t *testing.T) {
 				// Sample keeps the unrounded number, and float32 time can put it on the other side of a half.
 				continue
 			}
-			if g := got[key]; math.Abs(g-w) > 1e-5 {
+			if g := got[key]; !(math.Abs(g-w) <= 1e-5) {
 				t.Fatalf("at %v %s = %v, Sample gives %v", at, key, got[key], w)
 			}
 		}
@@ -586,7 +586,7 @@ func FuzzPlayerSeek(f *testing.F) {
 			prop, _ := animclip.Lookup(reg, tr.Property)
 			if prop.Kind == animclip.KindFrame {
 				v, ok := got[tr.Target+"/"+tr.Property]
-				if !ok || math.IsNaN(v) || v < 0 || v >= float64(len(tr.Frames)) {
+				if !ok || math.IsNaN(v) || !(v >= 0) || !(v < float64(len(tr.Frames))) {
 					t.Fatalf("frame track %d at %v = %v (written %t), outside [0, %d)", i, p.Time(), v, ok, len(tr.Frames))
 				}
 				continue
@@ -599,7 +599,7 @@ func FuzzPlayerSeek(f *testing.F) {
 			lo, hi = prop.Convert(lo), prop.Convert(hi)
 			tol := 1e-9 * (math.Abs(lo) + math.Abs(hi) + 1)
 			v, ok := got[tr.Target+"/"+tr.Property]
-			if !ok || math.IsNaN(v) || v < lo-tol || v > hi+tol {
+			if !ok || math.IsNaN(v) || !(v >= lo-tol) || !(v <= hi+tol) {
 				t.Fatalf("track %d at %v = %v (written %t), outside its keys' [%v, %v]", i, p.Time(), v, ok, lo, hi)
 			}
 		}

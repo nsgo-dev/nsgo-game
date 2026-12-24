@@ -983,7 +983,7 @@ func TestAngledFrustumAndEdgeCases(t *testing.T) {
 	// Projective AABB.Transform (exercises 8-corner path).
 	box := math3d.AABB{Min: math3d.Vec3{X: -1, Y: -1, Z: -10}, Max: math3d.Vec3{X: 1, Y: 1, Z: -2}}
 	ndcBox := box.Transform(math3d.Perspective(math3d.DegToRad(90), 1, 1, 100))
-	if ndcBox.Empty() || ndcBox.Min.Z < 0 || ndcBox.Max.Z > 1 {
+	if ndcBox.Empty() || !(ndcBox.Min.Z >= 0) || !(ndcBox.Max.Z <= 1) {
 		t.Fatalf("projective AABB.Transform produced unexpected NDC box: %v", ndcBox)
 	}
 
@@ -1044,7 +1044,7 @@ func TestDecomposeRefusesShearAndAcceptsTinyScale(t *testing.T) {
 	if !ok {
 		t.Fatal("tiny-scale matrix was refused")
 	}
-	if scale.X < 9e-9 || scale.X > 1.1e-8 {
+	if !(scale.X >= 9e-9) || !(scale.X <= 1.1e-8) {
 		t.Fatalf("scale = %+v, want ~1e-8", scale)
 	}
 	rebuild := math3d.TRS(pos, rot, scale)

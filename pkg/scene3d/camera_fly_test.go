@@ -15,14 +15,14 @@ func TestFlyControllerLookAtAndMaxLookDelta(t *testing.T) {
 
 	wantDir := target.Sub(pos).Norm()
 	gotDir := ctrl.Forward()
-	if dot := wantDir.Dot(gotDir); dot < 0.9999 {
+	if dot := wantDir.Dot(gotDir); !(dot >= 0.9999) {
 		t.Fatalf("Forward() = %v, want direction %v (dot=%v)", gotDir, wantDir, dot)
 	}
 
 	// Normal look delta applies cleanly.
 	yawBefore, pitchBefore := ctrl.Yaw, ctrl.Pitch
 	ctrl.Look(0.1, -0.05)
-	if math.Abs(float64(ctrl.Yaw-(yawBefore+0.1))) > 1e-5 || math.Abs(float64(ctrl.Pitch-(pitchBefore-0.05))) > 1e-5 {
+	if !(math.Abs(float64(ctrl.Yaw-(yawBefore+0.1))) <= 1e-5) || !(math.Abs(float64(ctrl.Pitch-(pitchBefore-0.05))) <= 1e-5) {
 		t.Fatalf("normal Look did not apply: got (%v, %v)", ctrl.Yaw, ctrl.Pitch)
 	}
 
@@ -68,7 +68,7 @@ func TestFlyControllerLookAtAndMaxLookDelta(t *testing.T) {
 	if ctrl.Yaw != yawBefore {
 		t.Fatalf("straight-up LookAt snapped Yaw from %v to %v", yawBefore, ctrl.Yaw)
 	}
-	if ctrl.Pitch <= 0 {
+	if !(ctrl.Pitch > 0) {
 		t.Fatalf("straight-up LookAt Pitch = %v, want positive", ctrl.Pitch)
 	}
 

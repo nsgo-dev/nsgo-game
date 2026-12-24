@@ -306,7 +306,7 @@ func TestShadeBooleanBoxMinusCylinder(t *testing.T) {
 		if len(ns) != 1 {
 			t.Fatalf("hole wall position %v has %d normals %v, want 1 smooth normal", k, len(ns), ns)
 		}
-		if math.Abs(float64(ns[0].Y)) > 1e-3 {
+		if !(math.Abs(float64(ns[0].Y)) <= 1e-3) {
 			t.Fatalf("hole wall position %v normal = %v, want horizontal inward radial", k, ns[0])
 		}
 	}

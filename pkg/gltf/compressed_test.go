@@ -157,7 +157,7 @@ func TestDracoKhronosSamplesMatchUncompressed(t *testing.T) {
 					ptol.position = max(2*float64(max(size.X, size.Y, size.Z))/(1<<11-1), 1e-6)
 					ptol.texcoord = max(2*uvRange(wp)/(1<<10-1), 1e-6)
 					requireSameGeometry(t, fmt.Sprintf("mesh %d primitive %d", mi, pi), wp, gp, ptol)
-					if gp.Bounds.Min.Sub(wp.Bounds.Min).Len() > float32(2*ptol.position) || gp.Bounds.Max.Sub(wp.Bounds.Max).Len() > float32(2*ptol.position) {
+					if !(gp.Bounds.Min.Sub(wp.Bounds.Min).Len() <= float32(2*ptol.position)) || !(gp.Bounds.Max.Sub(wp.Bounds.Max).Len() <= float32(2*ptol.position)) {
 						t.Fatalf("mesh %d primitive %d: bounds %v, want %v", mi, pi, gp.Bounds, wp.Bounds)
 					}
 				}
@@ -354,17 +354,17 @@ func requireSameMeshopt(t *testing.T, want, got *gltf.Document) {
 				t.Fatalf("%s: attribute counts differ", name)
 			}
 			for i := range wp.Positions {
-				if d := gp.Positions[i].Sub(wp.Positions[i]).Len(); d > 1e-3*max(1, wp.Positions[i].Len()) {
+				if d := gp.Positions[i].Sub(wp.Positions[i]).Len(); !(d <= 1e-3*max(1, wp.Positions[i].Len())) {
 					t.Fatalf("%s: position %d is %v, want %v", name, i, gp.Positions[i], wp.Positions[i])
 				}
 			}
 			for i := range wp.Normals {
-				if d := gp.Normals[i].Sub(wp.Normals[i]).Len(); d > 2*filterTol {
+				if d := gp.Normals[i].Sub(wp.Normals[i]).Len(); !(d <= 2*filterTol) {
 					t.Fatalf("%s: normal %d is %v, want %v", name, i, gp.Normals[i], wp.Normals[i])
 				}
 			}
 			for i := range wp.Colors0 {
-				if d := gp.Colors0[i].Sub(wp.Colors0[i]).Len(); d > 2*filterTol {
+				if d := gp.Colors0[i].Sub(wp.Colors0[i]).Len(); !(d <= 2*filterTol) {
 					t.Fatalf("%s: color %d is %v, want %v", name, i, gp.Colors0[i], wp.Colors0[i])
 				}
 			}
@@ -380,7 +380,7 @@ func requireSameMeshopt(t *testing.T, want, got *gltf.Document) {
 				t.Fatalf("animation %d channel %d: keyframes differ", ai, ci)
 			}
 			for k := range wc.Values {
-				if math.Abs(float64(gc.Values[k]-wc.Values[k])) > 1e-3 {
+				if !(math.Abs(float64(gc.Values[k]-wc.Values[k])) <= 1e-3) {
 					t.Fatalf("animation %d channel %d value %d is %v, want %v", ai, ci, k, gc.Values[k], wc.Values[k])
 				}
 			}

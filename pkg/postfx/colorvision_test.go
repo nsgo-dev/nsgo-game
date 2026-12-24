@@ -115,7 +115,7 @@ func TestColorVisionCorrectionRaisesSimulatedSeparation(t *testing.T) {
 
 			distBefore := srgbDistRGBA(uncorrSim.RGBAAt(0, 0), uncorrSim.RGBAAt(1, 0))
 			distAfter := srgbDistRGBA(corrSim.RGBAAt(0, 0), corrSim.RGBAAt(1, 0))
-			if distAfter <= distBefore+5.0 {
+			if !(distAfter > distBefore+5.0) {
 				t.Errorf("%s: correction did not raise simulated separation: before=%.1f (%v vs %v), after=%.1f (%v vs %v)",
 					tc.name, distBefore, uncorrSim.RGBAAt(0, 0), uncorrSim.RGBAAt(1, 0),
 					distAfter, corrSim.RGBAAt(0, 0), corrSim.RGBAAt(1, 0))
@@ -159,7 +159,7 @@ func TestColorVisionSeverityNeutralGrayAndAlpha(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if d := srgbDistRGBA(got.RGBAAt(0, 0), frame.RGBAAt(0, 0)); d > 2.0 {
+			if d := srgbDistRGBA(got.RGBAAt(0, 0), frame.RGBAAt(0, 0)); !(d <= 2.0) {
 				t.Errorf("%s correct=%v: neutral gray drifted by %.2f (%v -> %v)", mode, correct, d, frame.RGBAAt(0, 0), got.RGBAAt(0, 0))
 			}
 			if px := got.RGBAAt(1, 0); px != (color.RGBA{0, 0, 0, 0}) {
@@ -252,14 +252,14 @@ func TestColorVisionAchromatopsiaKeepsOnlyLuminance(t *testing.T) {
 	lum := [3]float64{0.2126, 0.7152, 0.0722}
 	for r := range 3 {
 		for c := range 3 {
-			if math.Abs(full[r][c]-lum[c]) > 1e-12 {
+			if !(math.Abs(full[r][c]-lum[c]) <= 1e-12) {
 				t.Errorf("full[%d][%d] = %v, want %v", r, c, full[r][c], lum[c])
 			}
 			id := 0.0
 			if r == c {
 				id = 1
 			}
-			if want := (id + lum[c]) / 2; math.Abs(half[r][c]-want) > 1e-12 {
+			if want := (id + lum[c]) / 2; !(math.Abs(half[r][c]-want) <= 1e-12) {
 				t.Errorf("half[%d][%d] = %v, want %v", r, c, half[r][c], want)
 			}
 		}

@@ -39,7 +39,7 @@ func TestConfiner3DBoxAndSmoothing(t *testing.T) {
 	}
 	// Moving outside should stay inside and approach wall (4, 5, 0) smoothly over steps.
 	p2 := c.Step(math3d.Vec3{X: 10, Y: 5, Z: 0}, 16*time.Millisecond)
-	if p2.X <= 2 || p2.X >= 4 {
+	if !(p2.X > 2) || !(p2.X < 4) {
 		t.Fatalf("smoothed outside step X = %v, want strictly in (2, 4)", p2.X)
 	}
 	for range 120 {

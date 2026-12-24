@@ -150,7 +150,7 @@ func TestExportOBJRoundTripWithTransformsAndMTL(t *testing.T) {
 	wantUV := []math3d.Vec2{{X: 0, Y: 1}, {X: 1, Y: 1}, {X: 0, Y: 0}}
 	for i, w := range wantUV {
 		got := prim.TexCoords0[prim.Indices[i]]
-		if math.Abs(float64(got.X-w.X)) > 1e-4 || math.Abs(float64(got.Y-w.Y)) > 1e-4 {
+		if !(math.Abs(float64(got.X-w.X)) <= 1e-4) || !(math.Abs(float64(got.Y-w.Y)) <= 1e-4) {
 			t.Fatalf("uv[%d] = %+v, want %+v", i, got, w)
 		}
 	}
@@ -162,7 +162,7 @@ func TestExportOBJRoundTripWithTransformsAndMTL(t *testing.T) {
 	if mat.AlphaMode != AlphaBlend {
 		t.Fatalf("AlphaMode = %v, want BLEND", mat.AlphaMode)
 	}
-	if math.Abs(float64(mat.RoughnessFactor-0.6)) > 1e-4 || math.Abs(float64(mat.MetallicFactor-0.25)) > 1e-4 {
+	if !(math.Abs(float64(mat.RoughnessFactor-0.6)) <= 1e-4) || !(math.Abs(float64(mat.MetallicFactor-0.25)) <= 1e-4) {
 		t.Fatalf("roughness=%v metallic=%v", mat.RoughnessFactor, mat.MetallicFactor)
 	}
 	if !mat.EmissiveFactor.ApproxEqual(math3d.Vec3{X: 0.1, Y: 0.2, Z: 0.3}, 1e-4) {
@@ -172,11 +172,11 @@ func TestExportOBJRoundTripWithTransformsAndMTL(t *testing.T) {
 		t.Fatalf("expected BaseColorTexture with KHR_texture_transform")
 	}
 	tt := mat.BaseColorTexture.Transform
-	if math.Abs(float64(tt.Scale[0]-2)) > 1e-4 || math.Abs(float64(tt.Scale[1]-3)) > 1e-4 ||
-		math.Abs(float64(tt.Offset[0]-0.1)) > 1e-4 || math.Abs(float64(tt.Offset[1]-0.25)) > 1e-4 {
+	if !(math.Abs(float64(tt.Scale[0]-2)) <= 1e-4) || !(math.Abs(float64(tt.Scale[1]-3)) <= 1e-4) ||
+		!(math.Abs(float64(tt.Offset[0]-0.1)) <= 1e-4) || !(math.Abs(float64(tt.Offset[1]-0.25)) <= 1e-4) {
 		t.Fatalf("KHR_texture_transform = %+v, want scale [2,3] offset [0.1,0.25]", tt)
 	}
-	if mat.EmissiveTexture == nil || mat.NormalTexture == nil || math.Abs(float64(mat.NormalTexture.Scale-0.75)) > 1e-4 {
+	if mat.EmissiveTexture == nil || mat.NormalTexture == nil || !(math.Abs(float64(mat.NormalTexture.Scale-0.75)) <= 1e-4) {
 		t.Fatalf("emissive=%+v normal=%+v", mat.EmissiveTexture, mat.NormalTexture)
 	}
 }
@@ -342,7 +342,7 @@ func TestExportPLYRoundTripAllFormatsMeshAndPointCloud(t *testing.T) {
 			if tc.opts.FloatColors {
 				tol = 1e-6
 			}
-			if math.Abs(float64(prim.Colors0[1].W-0.5)) > tol {
+			if !(math.Abs(float64(prim.Colors0[1].W-0.5)) <= tol) {
 				t.Fatalf("color[1].W = %v, want ~0.5", prim.Colors0[1].W)
 			}
 			if prim.TexCoords0[0] != (math3d.Vec2{X: 0, Y: 1}) {

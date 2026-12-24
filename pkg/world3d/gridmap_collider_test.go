@@ -115,10 +115,10 @@ func TestGridMapMergedCollidersMatchUnmergedPhysics(t *testing.T) {
 	for i := range drops {
 		pM := mergedDyn[i].Pos
 		pC := perCellDyn[i].Pos
-		if math.Abs(float64(pM.Y-wantY[i])) > 0.05 {
+		if !(math.Abs(float64(pM.Y-wantY[i])) <= 0.05) {
 			t.Fatalf("drop[%d] merged Y = %v, want ~%v", i, pM.Y, wantY[i])
 		}
-		if math.Abs(float64(pM.X-pC.X)) > 0.05 || math.Abs(float64(pM.Y-pC.Y)) > 0.05 || math.Abs(float64(pM.Z-pC.Z)) > 0.05 {
+		if !(math.Abs(float64(pM.X-pC.X)) <= 0.05) || !(math.Abs(float64(pM.Y-pC.Y)) <= 0.05) || !(math.Abs(float64(pM.Z-pC.Z)) <= 0.05) {
 			t.Fatalf("drop[%d] merged pos %v diverged from per-cell pos %v", i, pM, pC)
 		}
 	}
@@ -138,12 +138,12 @@ func TestGridMapMergedCollidersMatchUnmergedPhysics(t *testing.T) {
 			t.Fatalf("ray[%d] hit mismatch: merged=%v perCell=%v", i, okM, okC)
 		}
 		if okM {
-			if math.Abs(float64(hM.Distance-hC.Distance)) > 1e-3 {
+			if !(math.Abs(float64(hM.Distance-hC.Distance)) <= 1e-3) {
 				t.Fatalf("ray[%d] distance mismatch: merged=%v perCell=%v", i, hM.Distance, hC.Distance)
 			}
-			if math.Abs(float64(hM.Normal.X-hC.Normal.X)) > 1e-3 ||
-				math.Abs(float64(hM.Normal.Y-hC.Normal.Y)) > 1e-3 ||
-				math.Abs(float64(hM.Normal.Z-hC.Normal.Z)) > 1e-3 {
+			if !(math.Abs(float64(hM.Normal.X-hC.Normal.X)) <= 1e-3) ||
+				!(math.Abs(float64(hM.Normal.Y-hC.Normal.Y)) <= 1e-3) ||
+				!(math.Abs(float64(hM.Normal.Z-hC.Normal.Z)) <= 1e-3) {
 				t.Fatalf("ray[%d] normal mismatch: merged=%v perCell=%v", i, hM.Normal, hC.Normal)
 			}
 		}
@@ -159,7 +159,7 @@ func TestGridMapMergedCollidersMatchUnmergedPhysics(t *testing.T) {
 	if !ccM.Grounded || !ccM.OnWall {
 		t.Fatalf("merged character expected Grounded=true OnWall=true, got (%v, %v) pos=%v", ccM.Grounded, ccM.OnWall, ccM.Pos)
 	}
-	if math.Abs(float64(ccM.Pos.X-ccC.Pos.X)) > 0.05 || math.Abs(float64(ccM.Pos.Y-ccC.Pos.Y)) > 0.05 {
+	if !(math.Abs(float64(ccM.Pos.X-ccC.Pos.X)) <= 0.05) || !(math.Abs(float64(ccM.Pos.Y-ccC.Pos.Y)) <= 0.05) {
 		t.Fatalf("character merged pos %v diverged from per-cell pos %v", ccM.Pos, ccC.Pos)
 	}
 }
@@ -184,7 +184,7 @@ func TestHeightmapColliderBridge(t *testing.T) {
 
 	// Height is Origin.Y (1) + 0.4*5 (2) = 3.0.
 	hit, ok := w.RaycastFirst(physics3d.Vec3{X: 0, Y: 10, Z: 0}, physics3d.Vec3{X: 0, Y: -5, Z: 0})
-	if !ok || math.Abs(float64(hit.Point.Y-3.0)) > 1e-3 {
+	if !ok || !(math.Abs(float64(hit.Point.Y-3.0)) <= 1e-3) {
 		t.Fatalf("Heightmap.Collider raycast = (%+v, %v), want Y=3.0", hit, ok)
 	}
 }

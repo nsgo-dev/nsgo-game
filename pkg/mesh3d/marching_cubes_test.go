@@ -193,20 +193,20 @@ func TestMarchingCubesSphereSDF(t *testing.T) {
 	radTol := cellSize * 0.5
 	for i, p := range m.Positions {
 		r := float64(p.Len())
-		if math.Abs(r-float64(radius)) > radTol {
+		if !(math.Abs(r-float64(radius)) <= radTol) {
 			t.Fatalf("vertex %d radius %.5f deviates from %.5f by more than %.5f", i, r, radius, radTol)
 		}
 		nrm := m.Normals[i]
 		nLen := float64(nrm.Len())
-		if math.Abs(nLen-1.0) > 1e-4 {
+		if !(math.Abs(nLen-1.0) <= 1e-4) {
 			t.Fatalf("vertex %d normal length %.6f, want 1", i, nLen)
 		}
 		outDot := nrm.Dot(p.Norm())
-		if outDot <= 0.98 {
+		if !(outDot > 0.98) {
 			t.Fatalf("vertex %d outward normal alignment %.5f <= 0.98 (pos=%v nrm=%v)", i, outDot, p, nrm)
 		}
 		uv := m.UVs[i]
-		if uv.X < -1e-5 || uv.X > 1+1e-5 || uv.Y < -1e-5 || uv.Y > 1+1e-5 {
+		if !(uv.X >= -1e-5) || !(uv.X <= 1+1e-5) || !(uv.Y >= -1e-5) || !(uv.Y <= 1+1e-5) {
 			t.Fatalf("vertex %d UV %v out of [0, 1]", i, uv)
 		}
 	}
@@ -217,17 +217,17 @@ func TestMarchingCubesSphereSDF(t *testing.T) {
 		p2 := m.Positions[m.Indices[ti+2]]
 		fn := p1.Sub(p0).Cross(p2.Sub(p0)).Norm()
 		cen := p0.Add(p1).Add(p2).Scale(1.0 / 3.0).Norm()
-		if dot := fn.Dot(cen); dot <= 0.85 {
+		if dot := fn.Dot(cen); !(dot > 0.85) {
 			t.Fatalf("triangle %d geometric normal dot radial = %.4f <= 0.85", ti/3, dot)
 		}
 	}
 
 	wantArea := 4 * math.Pi * float64(radius) * float64(radius)
 	wantVol := (4.0 / 3.0) * math.Pi * float64(radius) * float64(radius) * float64(radius)
-	if rel := math.Abs(st.area-wantArea) / wantArea; rel > 0.02 {
+	if rel := math.Abs(st.area-wantArea) / wantArea; !(rel <= 0.02) {
 		t.Fatalf("sphere area %.5f differs from 4*pi*r^2 = %.5f by %.2f%%", st.area, wantArea, rel*100)
 	}
-	if rel := math.Abs(st.volume-wantVol) / wantVol; rel > 0.02 {
+	if rel := math.Abs(st.volume-wantVol) / wantVol; !(rel <= 0.02) {
 		t.Fatalf("sphere volume %.5f differs from 4/3*pi*r^3 = %.5f by %.2f%%", st.volume, wantVol, rel*100)
 	}
 }
@@ -261,7 +261,7 @@ func TestMarchingCubesTorusGyroidAndRandomWatertight(t *testing.T) {
 			t.Fatalf("torus Euler characteristic = %d, want 0", st.euler)
 		}
 		wantVol := 2 * math.Pi * math.Pi * R * r0 * r0
-		if rel := math.Abs(st.volume-wantVol) / wantVol; rel > 0.05 {
+		if rel := math.Abs(st.volume-wantVol) / wantVol; !(rel <= 0.05) {
 			t.Fatalf("torus volume %.5f vs analytical %.5f (%.2f%%)", st.volume, wantVol, rel*100)
 		}
 	})
@@ -286,7 +286,7 @@ func TestMarchingCubesTorusGyroidAndRandomWatertight(t *testing.T) {
 		if st.boundaryE != 0 || st.nonManifoldE != 0 || st.degenerateTri != 0 {
 			t.Fatalf("gyroid not watertight: boundary=%d nonManifold=%d degen=%d", st.boundaryE, st.nonManifoldE, st.degenerateTri)
 		}
-		if st.volume <= 0 {
+		if !(st.volume > 0) {
 			t.Fatalf("gyroid signed volume %.5f <= 0 (inverted winding)", st.volume)
 		}
 	})
@@ -317,7 +317,7 @@ func TestMarchingCubesTorusGyroidAndRandomWatertight(t *testing.T) {
 		if st.boundaryE != 0 || st.nonManifoldE != 0 || st.degenerateTri != 0 {
 			t.Fatalf("random grid not watertight: boundary=%d nonManifold=%d degen=%d", st.boundaryE, st.nonManifoldE, st.degenerateTri)
 		}
-		if st.tris == 0 || st.volume <= 0 {
+		if st.tris == 0 || !(st.volume > 0) {
 			t.Fatalf("random grid produced tris=%d vol=%.5f, want positive closed volume", st.tris, st.volume)
 		}
 	})
@@ -353,11 +353,11 @@ func TestMarchingCubesSignConventionsAndIsoLevel(t *testing.T) {
 	if sSDF.tris != sIso.tris || sSDF.tris != sGreater.tris {
 		t.Fatalf("triangle counts differ across equivalent sign/iso conventions: sdf=%d iso=%d greater=%d", sSDF.tris, sIso.tris, sGreater.tris)
 	}
-	if math.Abs(sSDF.volume-sGreater.volume) > 1e-4 {
+	if !(math.Abs(sSDF.volume-sGreater.volume) <= 1e-4) {
 		t.Fatalf("volumes differ: sdf=%.5f greater=%.5f", sSDF.volume, sGreater.volume)
 	}
 	for i, p := range mGreater.Positions {
-		if dot := mGreater.Normals[i].Dot(p.Norm()); dot <= 0.97 {
+		if dot := mGreater.Normals[i].Dot(p.Norm()); !(dot > 0.97) {
 			t.Fatalf("InsideGreater normal %d alignment %.4f <= 0.97", i, dot)
 		}
 	}
@@ -394,7 +394,7 @@ func TestMarchingCubesExactIsoNoDegenerateTriangles(t *testing.T) {
 	}
 	wantDir := math3d.Vec3{X: 1, Y: 1, Z: 1}.Norm()
 	for i, nrm := range mPlane.Normals {
-		if dot := nrm.Dot(wantDir); dot < 0.99 {
+		if dot := nrm.Dot(wantDir); !(dot >= 0.99) {
 			t.Fatalf("plane normal %d = %v, want near %v (dot=%.4f)", i, nrm, wantDir, dot)
 		}
 	}
@@ -443,12 +443,12 @@ func TestMarchingCubesModesColorsNonUniformAndFallbackNormals(t *testing.T) {
 	}
 	for i, p := range mSmooth.Positions {
 		dir := p.Sub(center).Norm()
-		if dot := mSmooth.Normals[i].Dot(dir); dot < 0.96 {
+		if dot := mSmooth.Normals[i].Dot(dir); !(dot >= 0.96) {
 			t.Fatalf("anisotropic normal %d dot=%.4f < 0.96", i, dot)
 		}
 		wantR := (p.X - bounds.Min.X) / (bounds.Max.X - bounds.Min.X)
 		c := mSmooth.LinearColors[i]
-		if math.Abs(float64(c.X-wantR)) > 1e-3 || math.Abs(float64(c.Z-(1-wantR))) > 1e-3 {
+		if !(math.Abs(float64(c.X-wantR)) <= 1e-3) || !(math.Abs(float64(c.Z-(1-wantR))) <= 1e-3) {
 			t.Fatalf("vertex %d interpolated color %v, want R≈%.4f B≈%.4f", i, c, wantR, 1-wantR)
 		}
 	}
@@ -473,7 +473,7 @@ func TestMarchingCubesModesColorsNonUniformAndFallbackNormals(t *testing.T) {
 		p0, p1, p2 := mFlat.Positions[ti*3], mFlat.Positions[ti*3+1], mFlat.Positions[ti*3+2]
 		wantN := p1.Sub(p0).Cross(p2.Sub(p0)).Norm()
 		for c := range 3 {
-			if dot := mFlat.Normals[ti*3+c].Dot(wantN); dot < 0.9999 {
+			if dot := mFlat.Normals[ti*3+c].Dot(wantN); !(dot >= 0.9999) {
 				t.Fatalf("flat tri %d corner %d normal %v != face normal %v", ti, c, mFlat.Normals[ti*3+c], wantN)
 			}
 		}
@@ -514,7 +514,7 @@ func TestMarchingCubesModesColorsNonUniformAndFallbackNormals(t *testing.T) {
 		t.Fatalf("zero-gradient Validate: %v", err)
 	}
 	for i, nrm := range mFallback.Normals {
-		if l := nrm.Len(); math.Abs(float64(l-1)) > 1e-4 {
+		if l := nrm.Len(); !(math.Abs(float64(l-1)) <= 1e-4) {
 			t.Fatalf("fallback vertex %d normal %v is not unit length (len=%v)", i, nrm, l)
 		}
 	}
@@ -545,7 +545,7 @@ func TestMarchingCubesModesColorsNonUniformAndFallbackNormals(t *testing.T) {
 	}
 	for i, p := range mClip.Positions {
 		dir := p.Sub(math3d.Vec3{X: -1}).Norm()
-		if dot := mClip.Normals[i].Dot(dir); dot < 0.85 {
+		if dot := mClip.Normals[i].Dot(dir); !(dot >= 0.85) {
 			t.Fatalf("clipped boundary vertex %d normal dot=%.4f < 0.85", i, dot)
 		}
 	}
@@ -637,7 +637,7 @@ func TestMetaballFieldPrimitivesMergingAndColors(t *testing.T) {
 		t.Fatalf("Extract capsule+box: %v", err)
 	}
 	stCombo := inspectManifold(t, mCombo)
-	if stCombo.boundaryE != 0 || stCombo.nonManifoldE != 0 || stCombo.volume <= 0 {
+	if stCombo.boundaryE != 0 || stCombo.nonManifoldE != 0 || !(stCombo.volume > 0) {
 		t.Fatalf("capsule+box invalid manifold: %+v", stCombo)
 	}
 
@@ -656,10 +656,10 @@ func TestMetaballFieldPrimitivesMergingAndColors(t *testing.T) {
 		t.Fatalf("planeY Validate: %v", err)
 	}
 	for i, p := range mFloor.Positions {
-		if math.Abs(float64(p.Y-0.1)) > 0.05 {
+		if !(math.Abs(float64(p.Y-0.1)) <= 0.05) {
 			t.Fatalf("planeY vertex %d Y=%.4f, want ≈0.1", i, p.Y)
 		}
-		if mFloor.Normals[i].Y < 0.99 {
+		if !(mFloor.Normals[i].Y >= 0.99) {
 			t.Fatalf("planeY vertex %d normal %v, want +Y", i, mFloor.Normals[i])
 		}
 	}
@@ -704,7 +704,7 @@ func TestMetaballFieldPrimitivesMergingAndColors(t *testing.T) {
 	if carvedStats.boundaryE != 0 || carvedStats.nonManifoldE != 0 {
 		t.Fatalf("carved metaball not watertight: %+v", carvedStats)
 	}
-	if carvedStats.volume >= fullStats.volume*0.95 {
+	if !(carvedStats.volume < fullStats.volume*0.95) {
 		t.Fatalf("carved volume %.5f did not shrink below full volume %.5f", carvedStats.volume, fullStats.volume)
 	}
 }
@@ -755,10 +755,10 @@ func TestMarchingCubesLiquidDomainSurfaceSDF(t *testing.T) {
 
 	sdf := dom.SurfaceSDF(nil, 0)
 	wantVol := dom.SurfaceVolume(sdf)
-	if st.volume <= 0 {
+	if !(st.volume > 0) {
 		t.Fatalf("liquid surface volume %.5f <= 0", st.volume)
 	}
-	if rel := math.Abs(st.volume-wantVol) / wantVol; rel > 0.25 {
+	if rel := math.Abs(st.volume-wantVol) / wantVol; !(rel <= 0.25) {
 		t.Fatalf("liquid mesh volume %.5f deviates too far from SurfaceVolume %.5f (%.1f%%)", st.volume, wantVol, rel*100)
 	}
 
@@ -1052,7 +1052,7 @@ func TestMarchingCubesReviewRegressions(t *testing.T) {
 			t.Fatalf("Validate: %v", err)
 		}
 		for i, nrm := range m.Normals {
-			if dot := nrm.Dot(wantN); dot < 0.999 {
+			if dot := nrm.Dot(wantN); !(dot >= 0.999) {
 				t.Fatalf("vertex %d anisotropic normal %v, want %v (dot=%.6f)", i, nrm, wantN, dot)
 			}
 		}
@@ -1148,7 +1148,7 @@ func TestMarchingCubesReviewRegressions(t *testing.T) {
 			t.Fatalf("small ball failed: %+v", stSmall)
 		}
 		for i, p := range mSmallBall.Positions {
-			if math.Abs(float64(p.Len()-rSmall)) > 0.0001 {
+			if !(math.Abs(float64(p.Len()-rSmall)) <= 0.0001) {
 				t.Fatalf("small ball vertex %d radius %.6f, want ≈%.6f", i, p.Len(), rSmall)
 			}
 		}
@@ -1184,7 +1184,7 @@ func TestMarchingCubesReviewRegressions(t *testing.T) {
 			t.Fatalf("Evaluate zero-len capsule: %v", err)
 		}
 		for i := range ballVals {
-			if math.Abs(float64(ballVals[i]-capVals[i])) > 1e-5 {
+			if !(math.Abs(float64(ballVals[i]-capVals[i])) <= 1e-5) {
 				t.Fatalf("zero-len capsule sample %d = %v, ball = %v", i, capVals[i], ballVals[i])
 			}
 		}
@@ -1214,7 +1214,7 @@ func TestMarchingCubesReviewRegressions(t *testing.T) {
 			t.Fatalf("EvaluateWithColors carved: %v", err)
 		}
 		for i, c := range carvedCols {
-			if math.Abs(float64(c.X-1)) > 1e-5 || math.Abs(float64(c.Y)) > 1e-5 || math.Abs(float64(c.W-1)) > 1e-5 {
+			if !(math.Abs(float64(c.X-1)) <= 1e-5) || !(math.Abs(float64(c.Y)) <= 1e-5) || !(math.Abs(float64(c.W-1)) <= 1e-5) {
 				t.Fatalf("carved sample %d color %v, want pure positive red (1,0,0,1)", i, c)
 			}
 		}
@@ -1247,10 +1247,10 @@ func TestMarchingCubesReviewRegressions(t *testing.T) {
 		}
 		wantPlaneN := math3d.Vec3{X: 2.0 / 7.0, Y: 3.0 / 7.0, Z: 6.0 / 7.0}
 		for i, p := range mOblique.Positions {
-			if dist := math.Abs(float64(p.Dot(wantPlaneN) - 0.1)); dist > 0.02 {
+			if dist := math.Abs(float64(p.Dot(wantPlaneN) - 0.1)); !(dist <= 0.02) {
 				t.Fatalf("oblique plane vertex %d signed distance %.5f > 0.02", i, dist)
 			}
-			if dot := mOblique.Normals[i].Dot(wantPlaneN); dot < 0.98 {
+			if dot := mOblique.Normals[i].Dot(wantPlaneN); !(dot >= 0.98) {
 				t.Fatalf("oblique plane vertex %d normal %v, want %v (dot=%.4f)", i, mOblique.Normals[i], wantPlaneN, dot)
 			}
 		}

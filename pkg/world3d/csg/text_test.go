@@ -61,7 +61,7 @@ func TestTextGlyphTopology(t *testing.T) {
 			if euler != tc.wantEuler {
 				t.Errorf("Euler V-E+F = %d, want %d", euler, tc.wantEuler)
 			}
-			if v := s.Volume(); v <= 0 {
+			if v := s.Volume(); !(v > 0) {
 				t.Errorf("volume = %v, want positive", v)
 			}
 			assertApprox(t, "mesh volume", res.Volume(), s.Volume(), 1e-4)
@@ -95,7 +95,7 @@ func TestTextLayout(t *testing.T) {
 	minX, minY, minZ, maxX, maxY, maxZ := meshBounds(res.Mesh)
 	assertApprox(t, "min z", minZ, -0.25, 1e-5)
 	assertApprox(t, "max z", maxZ, 0.25, 1e-5)
-	if minX < 0 || minX > 0.4 {
+	if !(minX >= 0) || !(minX <= 0.4) {
 		t.Errorf("left-aligned text starts at x=%v, want just right of the origin", minX)
 	}
 	// Capitals sit on the baseline and rise to about 0.73 em in Go Regular.
@@ -111,7 +111,7 @@ func TestTextLayout(t *testing.T) {
 	_, right := buildText(t, csg.Text{Text: "NSGO", Size: 2, Depth: 0.5, Align: csg.TextAlignRight})
 	rMinX, _, _, rMaxX, _, _ := meshBounds(right.Mesh)
 	assertApprox(t, "right-aligned width", rMaxX-rMinX, width, 1e-4)
-	if rMaxX > 0 || rMaxX < -0.4 {
+	if !(rMaxX <= 0) || !(rMaxX >= -0.4) {
 		t.Errorf("right-aligned text ends at x=%v, want just left of the origin", rMaxX)
 	}
 
@@ -135,7 +135,7 @@ func TestTextMultiline(t *testing.T) {
 	assertApprox(t, "top line", maxY, oneMaxY, 1e-5)
 	// The default spacing is Go Regular's line height, (ascent + descent + gap) / unitsPerEm.
 	lineHeight := oneMinY - minY
-	if lineHeight < 1 || lineHeight > 1.4 {
+	if !(lineHeight >= 1) || !(lineHeight <= 1.4) {
 		t.Errorf("default line spacing = %v, want the font's line height of about 1.15 em", lineHeight)
 	}
 

@@ -205,7 +205,7 @@ func TestLoadColladaHierarchyAxesMaterialsAndPrimitives(t *testing.T) {
 			len(polyPrim.Positions), len(polyPrim.Normals), len(polyPrim.TexCoords0), len(polyPrim.Colors0))
 	}
 	// UV V-flip check: vertex with UV (0, 0) in Collada becomes (0, 1) in glTF.
-	if math.Abs(float64(polyPrim.TexCoords0[0].Y-1.0)) > 1e-5 {
+	if !(math.Abs(float64(polyPrim.TexCoords0[0].Y-1.0)) <= 1e-5) {
 		t.Errorf("UV V not flipped: got %v, want (0, 1)", polyPrim.TexCoords0[0])
 	}
 	// Z_UP + cm (0.01) check: Collada (0, 0, 200) -> glTF (0, +2.0, 0) in local mesh space.
@@ -214,7 +214,7 @@ func TestLoadColladaHierarchyAxesMaterialsAndPrimitives(t *testing.T) {
 		t.Fatalf("lines primitive: mode=%d indices=%d, want ModeLines with 2 indices", linePrim.Mode, len(linePrim.Indices))
 	}
 	pTop := linePrim.Positions[1]
-	if math.Abs(float64(pTop.X)) > 1e-5 || math.Abs(float64(pTop.Y-2.0)) > 1e-5 || math.Abs(float64(pTop.Z)) > 1e-5 {
+	if !(math.Abs(float64(pTop.X)) <= 1e-5) || !(math.Abs(float64(pTop.Y-2.0)) <= 1e-5) || !(math.Abs(float64(pTop.Z)) <= 1e-5) {
 		t.Errorf("Z_UP cm point (0,0,200) mapped to %v, want (0,2,0)", pTop)
 	}
 
@@ -223,11 +223,11 @@ func TestLoadColladaHierarchyAxesMaterialsAndPrimitives(t *testing.T) {
 	if phongMat.BaseColorTexture == nil {
 		t.Fatal("MatPhong missing baseColorTexture")
 	}
-	if phongMat.AlphaMode != gltf.AlphaBlend || math.Abs(float64(phongMat.BaseColorFactor.W-0.5)) > 1e-4 {
+	if phongMat.AlphaMode != gltf.AlphaBlend || !(math.Abs(float64(phongMat.BaseColorFactor.W-0.5)) <= 1e-4) {
 		t.Errorf("MatPhong alpha unexpected: mode=%s factor=%v", phongMat.AlphaMode, phongMat.BaseColorFactor)
 	}
 	wantRough := float32(math.Sqrt(2.0 / 50.0)) // shininess=48 -> sqrt(2/(48+2)) = 0.2
-	if math.Abs(float64(phongMat.RoughnessFactor-wantRough)) > 1e-4 {
+	if !(math.Abs(float64(phongMat.RoughnessFactor-wantRough)) <= 1e-4) {
 		t.Errorf("MatPhong roughness = %v, want %v", phongMat.RoughnessFactor, wantRough)
 	}
 	unlitMat := doc.Materials[linePrim.Material]
@@ -241,7 +241,7 @@ func TestLoadColladaHierarchyAxesMaterialsAndPrimitives(t *testing.T) {
 	// In glTF Y_UP m: (1.0, 1.0, 0.0)!
 	leafNode := doc.Nodes[1]
 	wp := leafNode.WorldMatrix.TransformPoint(math3d.Vec3{})
-	if math.Abs(float64(wp.X-1.0)) > 1e-4 || math.Abs(float64(wp.Y-1.0)) > 1e-4 || math.Abs(float64(wp.Z)) > 1e-4 {
+	if !(math.Abs(float64(wp.X-1.0)) <= 1e-4) || !(math.Abs(float64(wp.Y-1.0)) <= 1e-4) || !(math.Abs(float64(wp.Z)) <= 1e-4) {
 		t.Errorf("SharedLeaf world origin = %v, want (1, 1, 0)", wp)
 	}
 }
@@ -297,8 +297,8 @@ func TestLoadColladaXUpAndPolygonsAndMatrix(t *testing.T) {
 	}
 	wantMin := math3d.Vec3{X: -4, Y: 3, Z: 4}
 	wantMax := math3d.Vec3{X: -3, Y: 3, Z: 5}
-	if math.Abs(float64(box.Min.X-wantMin.X)) > 1e-4 || math.Abs(float64(box.Min.Y-wantMin.Y)) > 1e-4 || math.Abs(float64(box.Min.Z-wantMin.Z)) > 1e-4 ||
-		math.Abs(float64(box.Max.X-wantMax.X)) > 1e-4 || math.Abs(float64(box.Max.Y-wantMax.Y)) > 1e-4 || math.Abs(float64(box.Max.Z-wantMax.Z)) > 1e-4 {
+	if !(math.Abs(float64(box.Min.X-wantMin.X)) <= 1e-4) || !(math.Abs(float64(box.Min.Y-wantMin.Y)) <= 1e-4) || !(math.Abs(float64(box.Min.Z-wantMin.Z)) <= 1e-4) ||
+		!(math.Abs(float64(box.Max.X-wantMax.X)) <= 1e-4) || !(math.Abs(float64(box.Max.Y-wantMax.Y)) <= 1e-4) || !(math.Abs(float64(box.Max.Z-wantMax.Z)) <= 1e-4) {
 		t.Errorf("X_UP world AABB = [%v, %v], want [%v, %v]", box.Min, box.Max, wantMin, wantMax)
 	}
 }
@@ -519,15 +519,15 @@ func TestLoadColladaConstantEmissionTexAndOpaqueModes(t *testing.T) {
 		t.Errorf("<constant> emission texture material unexpected: %+v", mc)
 	}
 	// RGB_ZERO: alpha = 1 - 0.5*0.5 = 0.75
-	if math.Abs(float64(doc.Materials[1].BaseColorFactor.W-0.75)) > 1e-4 {
+	if !(math.Abs(float64(doc.Materials[1].BaseColorFactor.W-0.75)) <= 1e-4) {
 		t.Errorf("RGB_ZERO alpha = %v, want 0.75", doc.Materials[1].BaseColorFactor.W)
 	}
 	// RGB_ONE: alpha = 0.5*0.5 = 0.25
-	if math.Abs(float64(doc.Materials[2].BaseColorFactor.W-0.25)) > 1e-4 {
+	if !(math.Abs(float64(doc.Materials[2].BaseColorFactor.W-0.25)) <= 1e-4) {
 		t.Errorf("RGB_ONE alpha = %v, want 0.25", doc.Materials[2].BaseColorFactor.W)
 	}
 	// A_ZERO: alpha = 1 - 0.4*1.0 = 0.6
-	if math.Abs(float64(doc.Materials[3].BaseColorFactor.W-0.6)) > 1e-4 {
+	if !(math.Abs(float64(doc.Materials[3].BaseColorFactor.W-0.6)) <= 1e-4) {
 		t.Errorf("A_ZERO alpha = %v, want 0.6", doc.Materials[3].BaseColorFactor.W)
 	}
 }

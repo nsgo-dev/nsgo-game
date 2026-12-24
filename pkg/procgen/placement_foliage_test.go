@@ -120,7 +120,7 @@ func TestPlacementFromFoliageMatchesScatter(t *testing.T) {
 	}
 
 	for _, pt := range byStep(pts, "reeds") {
-		if pt.Height > 0 {
+		if !(pt.Height <= 0) {
 			t.Errorf("reeds point at height %v above maxHeight 0", pt.Height)
 		}
 	}

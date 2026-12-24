@@ -49,7 +49,7 @@ func sampleInto(t *testing.T, src string, at time.Duration) map[string]float64 {
 func assertMatches(t *testing.T, label string, got, want map[string]float64) {
 	t.Helper()
 	for k, w := range want {
-		if g, ok := got[k]; !ok || math.Abs(g-w) > 1e-4 {
+		if g, ok := got[k]; !ok || !(math.Abs(g-w) <= 1e-4) {
 			t.Fatalf("%s: %s = %v (set %t), want %v", label, k, g, ok, w)
 		}
 	}
@@ -83,7 +83,7 @@ func TestPlayerSeekExtrapolatesLikeSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Seek(3 * time.Second)
-	if math.Abs(got["/x"]-1) > 1e-4 || math.Abs(got["/y"]-0.5) > 1e-4 {
+	if !(math.Abs(got["/x"]-1) <= 1e-4) || !(math.Abs(got["/y"]-0.5) <= 1e-4) {
 		t.Fatalf("Seek(3s) x, y = %v, %v, want 1, 0.5", got["/x"], got["/y"])
 	}
 }
@@ -107,7 +107,7 @@ func TestPlayerUpdateExtrapolatesLikeSeek(t *testing.T) {
 	}
 	// Restart writes the start pose, including a cycleOffset track that extrapolates back before its first key.
 	p.Restart()
-	if math.Abs(played["/rotation"]+1) > 1e-4 {
+	if !(math.Abs(played["/rotation"]+1) <= 1e-4) {
 		t.Fatalf("rotation after Restart = %v, want -1", played["/rotation"])
 	}
 }
@@ -146,7 +146,7 @@ tracks:
 	}
 	// The queued clip's cycle track must not write x while the first clip plays.
 	p.Seek(800 * time.Millisecond)
-	if math.Abs(got["/x"]-8) > 1e-4 {
+	if !(math.Abs(got["/x"]-8) <= 1e-4) {
 		t.Fatalf("x at 0.8s of the first clip = %v, want 8", got["/x"])
 	}
 	p.Play()
@@ -155,7 +155,7 @@ tracks:
 	}
 	// Now on the queued clip: its cycle track repeats past its last key.
 	p.Seek(750 * time.Millisecond)
-	if math.Abs(got["/x"]-150) > 1e-4 {
+	if !(math.Abs(got["/x"]-150) <= 1e-4) {
 		t.Fatalf("x at 0.75s of the queued clip = %v, want 150", got["/x"])
 	}
 
@@ -217,7 +217,7 @@ tracks:
 		{500 * time.Millisecond, 0}, {1500 * time.Millisecond, 5}, {2250 * time.Millisecond, 2.5}, {3500 * time.Millisecond, 5}, {4500 * time.Millisecond, 10},
 	} {
 		p.Seek(tc.at)
-		if math.Abs(got["/x"]-tc.want) > 1e-4 {
+		if !(math.Abs(got["/x"]-tc.want) <= 1e-4) {
 			t.Errorf("Seek(%v) x = %v, want %v", tc.at, got["/x"], tc.want)
 		}
 		assertMatches(t, "Seek("+tc.at.String()+")", got, sampleInto(t, clip, tc.at))
@@ -245,7 +245,7 @@ tracks:
 	p.WithRootMotion("")
 	p.Play()
 	p.Update(250 * time.Millisecond)
-	if dx, _, _ := p.ConsumeRootMotion(); math.Abs(dx-5) > 1e-4 {
+	if dx, _, _ := p.ConsumeRootMotion(); !(math.Abs(dx-5) <= 1e-4) {
 		t.Fatalf("root motion dx over the extrapolated first 0.25s = %v, want 5", dx)
 	}
 }

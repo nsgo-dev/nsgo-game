@@ -346,7 +346,7 @@ func TestCameraMatricesAndScreenRayRoundTrip(t *testing.T) {
 	}
 	for _, pt := range samplePoints {
 		scr, depth, vis := cam.WorldToScreen(pt, viewW, viewH)
-		if !vis || depth < 0 || depth > 1 {
+		if !vis || !(depth >= 0) || !(depth <= 1) {
 			t.Fatalf("WorldToScreen(%v) = (%v, depth=%v, vis=%v), want visible", pt, scr, depth, vis)
 		}
 		ray := cam.ScreenRay(scr.X, scr.Y, viewW, viewH)
@@ -427,7 +427,7 @@ func TestOrbitControllerOnGameLoop(t *testing.T) {
 
 	// After 1 frame (~16.7ms), camera should have moved partially toward desired state.
 	app.Advance(17 * time.Millisecond)
-	if orbit.Yaw <= 0 || orbit.Yaw >= math3d.DegToRad(90) {
+	if !(orbit.Yaw > 0) || !(orbit.Yaw < math3d.DegToRad(90)) {
 		t.Fatalf("expected partial damped yaw after 1 frame, got %v deg", math3d.RadToDeg(orbit.Yaw))
 	}
 
@@ -558,7 +558,7 @@ func TestThirdPersonControllerSmoothingAndWallObstruction(t *testing.T) {
 
 	// After 1 frame, camera has moved smoothly partway (not snapped instantaneously).
 	app.Advance(17 * time.Millisecond)
-	if cam.Pos.X <= 0.1 || cam.Pos.X >= 9.9 {
+	if !(cam.Pos.X > 0.1) || !(cam.Pos.X < 9.9) {
 		t.Fatalf("expected partial smooth convergence after 1 frame, got cam.Pos.X = %v", cam.Pos.X)
 	}
 
@@ -572,17 +572,17 @@ func TestThirdPersonControllerSmoothingAndWallObstruction(t *testing.T) {
 	// Wall front face lies at z = 2.25; camera must pull cleanly in front of z = 2.25.
 	wall.Visible = true
 	app.Advance(17 * time.Millisecond)
-	if cam.Pos.Z >= 2.25 {
+	if !(cam.Pos.Z < 2.25) {
 		t.Fatalf("camera failed to pull in front of wall: cam.Pos = %v, wall front Z = 2.25", cam.Pos)
 	}
-	if cam.Pos.Z <= 0.5 {
+	if !(cam.Pos.Z > 0.5) {
 		t.Fatalf("camera pulled too far inside player: cam.Pos = %v", cam.Pos)
 	}
 
 	// Remove the wall and confirm the camera smoothly eases back out to Z = 5.
 	wall.Visible = false
 	app.Advance(17 * time.Millisecond)
-	if cam.Pos.Z >= 4.5 {
+	if !(cam.Pos.Z < 4.5) {
 		t.Fatalf("expected smooth ease-out after wall removal, got Z = %v", cam.Pos.Z)
 	}
 	app.Advance(2 * time.Second)
@@ -812,7 +812,7 @@ func TestWorldBoundsUnionsMeshAndCollider(t *testing.T) {
 	n.SetLocalBounds(mesh)
 	n.SetCollider(&scene3d.SphereCollider{Radius: 3})
 	wb := n.WorldBounds()
-	if wb.Max.X < 2.99 || wb.Min.X > -2.99 {
+	if !(wb.Max.X >= 2.99) || !(wb.Min.X <= -2.99) {
 		t.Fatalf("WorldBounds = [%v, %v], want the collider's ±3", wb.Min, wb.Max)
 	}
 }

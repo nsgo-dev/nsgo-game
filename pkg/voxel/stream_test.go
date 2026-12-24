@@ -718,7 +718,7 @@ func TestStreamPhysicsColliderWakeOnRemoveChunk(t *testing.T) {
 	for range 60 {
 		phys.Step(dt)
 	}
-	if body.Pos.Y >= restY-1.0 {
+	if !(body.Pos.Y < restY-1.0) {
 		t.Fatalf("body did not fall after RemoveChunk: y=%v (was resting at %v)", body.Pos.Y, restY)
 	}
 }

@@ -53,12 +53,12 @@ func TestBloomBrightensHighlightsAsTheReferencePictureDoes(t *testing.T) {
 		{"below the window", 23, 6},
 		{"left of the window", 18, 3},
 	} {
-		if a, b := luma(frame.RGBAAt(tc.x, tc.y)), luma(got.RGBAAt(tc.x, tc.y)); b <= a+8 {
+		if a, b := luma(frame.RGBAAt(tc.x, tc.y)), luma(got.RGBAAt(tc.x, tc.y)); !(b > a+8) {
 			t.Errorf("%s (%d, %d): luminance %.1f, want brighter than the frame's %.1f", tc.name, tc.x, tc.y, b, a)
 		}
 	}
 	// The glow fades with distance: a pixel 1 off the lamp glows more than one 3 off.
-	if near, far := luma(got.RGBAAt(10, 5)), luma(got.RGBAAt(12, 5)); near <= far {
+	if near, far := luma(got.RGBAAt(10, 5)), luma(got.RGBAAt(12, 5)); !(near > far) {
 		t.Errorf("1 pixel off the lamp %.1f, 3 off %.1f: want the nearer brighter", near, far)
 	}
 	for _, tc := range []struct {
@@ -153,7 +153,7 @@ func TestBloomsRadiusIsHowFarTheGlowReaches(t *testing.T) {
 	if px := at(2); px != frame.RGBAAt(13, 5) {
 		t.Errorf("a radius of 2 reached 3.5 pixels: %v", px)
 	}
-	if px := at(8); luma(px) <= luma(frame.RGBAAt(13, 5)) {
+	if px := at(8); !(luma(px) > luma(frame.RGBAAt(13, 5))) {
 		t.Errorf("a radius of 8 did not reach 3.5 pixels: %v", px)
 	}
 }

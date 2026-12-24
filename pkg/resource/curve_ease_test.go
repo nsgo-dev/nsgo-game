@@ -74,7 +74,7 @@ func TestInterpNamedEasesReferenceValues(t *testing.T) {
 		if got := tc.interp.Eval(0); got != tc.at0 {
 			t.Errorf("%s.Eval(0) = %v, want %v", tc.interp, got, tc.at0)
 		}
-		if got := tc.interp.Eval(0.5); math.Abs(got-tc.atHalf) > eps {
+		if got := tc.interp.Eval(0.5); !(math.Abs(got-tc.atHalf) <= eps) {
 			t.Errorf("%s.Eval(0.5) = %.9f, want %.9f", tc.interp, got, tc.atHalf)
 		}
 		if got := tc.interp.Eval(1); got != tc.at1 {
@@ -108,7 +108,7 @@ func TestInterpNamedEasesReferenceValues(t *testing.T) {
 			t.Errorf("%s Curve.Eval(0) = %v, want 10", tc.interp, got)
 		}
 		wantMid := 10 + 100*tc.atHalf
-		if got := float64(parsed.Eval(1)); math.Abs(got-wantMid) > 1e-4 {
+		if got := float64(parsed.Eval(1)); !(math.Abs(got-wantMid) <= 1e-4) {
 			t.Errorf("%s Curve.Eval(1) = %.6f, want %.6f", tc.interp, got, wantMid)
 		}
 		if got := parsed.Eval(2); got != 110 {
@@ -139,10 +139,10 @@ tracks:
 	if err != nil {
 		t.Fatalf("ParseAs legacy clip: %v", err)
 	}
-	if got := clip.Tracks[0].Eval(0.25); math.Abs(float64(got)-25) > 1e-5 {
+	if got := clip.Tracks[0].Eval(0.25); !(math.Abs(float64(got)-25) <= 1e-5) {
 		t.Errorf("legacy linear midpoint = %v, want 25", got)
 	}
-	if got := clip.Tracks[0].Eval(0.75); math.Abs(float64(got)-75) > 1e-5 {
+	if got := clip.Tracks[0].Eval(0.75); !(math.Abs(float64(got)-75) <= 1e-5) {
 		t.Errorf("legacy smooth midpoint = %v, want 75", got)
 	}
 	for _, bad := range []resource.Interp{"", "cubic", "backOut", "back-out", "bounce_out_in"} {

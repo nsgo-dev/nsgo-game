@@ -62,7 +62,7 @@ func TestHeightmap16BitPNGPrecisionNoBanding(t *testing.T) {
 		prev := loaded.SampleHeight(c-1, 0)
 		curr := loaded.SampleHeight(c, 0)
 		diff := curr - prev
-		if diff <= 0 || math.Abs(float64(diff-wantStep)) > 1e-4 {
+		if !(diff > 0) || !(math.Abs(float64(diff-wantStep)) <= 1e-4) {
 			t.Fatalf("slope step at col %d = %v, want %v (8-bit banding detected)", c, diff, wantStep)
 		}
 	}
@@ -159,21 +159,21 @@ foliage:
 
 	// Left side (x=1, z=8) is pure grass; right side (x=15, z=8) is pure rock.
 	left, ok := hm.LayerAt(1, 8)
-	if !ok || left.Name != "grass" || left.Weight(0) < 0.99 {
+	if !ok || left.Name != "grass" || !(left.Weight(0) >= 0.99) {
 		t.Fatalf("left LayerAt = (%+v, %v), want grass ~1.0", left, ok)
 	}
 	right, ok := hm.LayerAt(15, 8)
-	if !ok || right.Name != "rock" || right.Weight(1) < 0.99 {
+	if !ok || right.Name != "rock" || !(right.Weight(1) >= 0.99) {
 		t.Fatalf("right LayerAt = (%+v, %v), want rock ~1.0", right, ok)
 	}
 
 	// Foliage density map is attached and queryable via FoliageDensityAt.
 	topDens, ok := hm.FoliageDensityAt("fern", 8, 1)
-	if !ok || topDens < 0.99 {
+	if !ok || !(topDens >= 0.99) {
 		t.Fatalf("top FoliageDensityAt = (%v, %v), want ~1.0", topDens, ok)
 	}
 	botDens, ok := hm.FoliageDensityAt("fern", 8, 15)
-	if !ok || botDens > 0.01 {
+	if !ok || !(botDens <= 0.01) {
 		t.Fatalf("bottom FoliageDensityAt = (%v, %v), want ~0.0", botDens, ok)
 	}
 

@@ -312,7 +312,7 @@ states:
 	sm.SetFloat("aim.x", 0.25)
 	sm.SetFloat("aim.y", 0.25)
 	sm.Update(16 * time.Millisecond)
-	if got := cap.nums["x"]; math.Abs(got-75) > 1e-3 {
+	if got := cap.nums["x"]; !(math.Abs(got-75) <= 1e-3) {
 		t.Fatalf("barycentric x = %v, want 75", got)
 	}
 	if got := animclip.FormatColor(cap.colors[animclip.PropertyTint]); got != "#400040" {
@@ -327,7 +327,7 @@ states:
 	sm.SetFloat("aim.x", 1)
 	sm.SetFloat("aim.y", 1)
 	sm.Update(16 * time.Millisecond)
-	if got := cap.nums["x"]; math.Abs(got-150) > 1e-3 {
+	if got := cap.nums["x"]; !(math.Abs(got-150) <= 1e-3) {
 		t.Fatalf("clamped hull x = %v, want 150", got)
 	}
 	if got := animclip.FormatColor(cap.colors[animclip.PropertyTint]); got != "#800080" {
@@ -378,7 +378,7 @@ states:
 
 	sm.SetFloat("speed", 0.25)
 	sm.Update(16 * time.Millisecond)
-	if got := cap.nums["x"]; math.Abs(got-25) > 1e-3 {
+	if got := cap.nums["x"]; !(math.Abs(got-25) <= 1e-3) {
 		t.Fatalf("blend1d x at 0.25 = %v, want 25", got)
 	}
 	if got := animclip.FormatColor(cap.colors[animclip.PropertyTint]); got != "#404040" {
@@ -388,7 +388,7 @@ states:
 	// Clamps above maximum sample coordinate.
 	sm.SetFloat("speed", 3.0)
 	sm.Update(16 * time.Millisecond)
-	if got := cap.nums["x"]; math.Abs(got-100) > 1e-3 {
+	if got := cap.nums["x"]; !(math.Abs(got-100) <= 1e-3) {
 		t.Fatalf("blend1d clamped x = %v, want 100", got)
 	}
 
@@ -545,7 +545,7 @@ transitions:
 		if got := sm.StateTime(); got != 300*time.Millisecond {
 			t.Fatalf("synced StateTime() = %v, want 300ms", got)
 		}
-		if got := cap.nums["x"]; math.Abs(got-60) > 1e-3 {
+		if got := cap.nums["x"]; !(math.Abs(got-60) <= 1e-3) {
 			t.Fatalf("synced x = %v, want 60", got)
 		}
 	})
@@ -588,10 +588,10 @@ transitions:
 
 		// 50ms of 200ms -> alpha = 0.25: x = 25, tint = #404040, frame still frame_a (< 0.5).
 		sm.Update(50 * time.Millisecond)
-		if !sm.IsBlending() || math.Abs(sm.BlendProgress()-0.25) > 1e-6 {
+		if !sm.IsBlending() || !(math.Abs(sm.BlendProgress()-0.25) <= 1e-6) {
 			t.Fatalf("IsBlending=%v progress=%v, want true / 0.25", sm.IsBlending(), sm.BlendProgress())
 		}
-		if math.Abs(cap.nums["x"]-25) > 1e-3 {
+		if !(math.Abs(cap.nums["x"]-25) <= 1e-3) {
 			t.Fatalf("x at 0.25 = %v, want 25", cap.nums["x"])
 		}
 		if got := animclip.FormatColor(cap.colors[animclip.PropertyTint]); got != "#404040" {
@@ -603,7 +603,7 @@ transitions:
 
 		// 100ms of 200ms -> alpha = 0.5: x = 50, tint = #808080, discrete frame switches to frame_b at midpoint.
 		sm.Update(50 * time.Millisecond)
-		if math.Abs(cap.nums["x"]-50) > 1e-3 {
+		if !(math.Abs(cap.nums["x"]-50) <= 1e-3) {
 			t.Fatalf("x at 0.50 = %v, want 50", cap.nums["x"])
 		}
 		if got := animclip.FormatColor(cap.colors[animclip.PropertyTint]); got != "#808080" {
@@ -618,7 +618,7 @@ transitions:
 		if sm.IsBlending() {
 			t.Fatal("expected IsBlending() == false after xfade completes")
 		}
-		if math.Abs(cap.nums["x"]-100) > 1e-3 {
+		if !(math.Abs(cap.nums["x"]-100) <= 1e-3) {
 			t.Fatalf("x at 1.00 = %v, want 100", cap.nums["x"])
 		}
 	})
@@ -902,7 +902,7 @@ layers:
 		t.Fatalf("layers = %d %v", sm.LayerCount(), sm.LayerNames())
 	}
 	// Initial pose: base x=10, y=20 (not overwritten by tint_blue's filtered y=999!), tint = lerp(#000000, #0000ff, 0.5) = #000080.
-	if math.Abs(cap.nums["x"]-10) > 1e-3 || math.Abs(cap.nums["y"]-20) > 1e-3 {
+	if !(math.Abs(cap.nums["x"]-10) <= 1e-3) || !(math.Abs(cap.nums["y"]-20) <= 1e-3) {
 		t.Fatalf("initial x=%v y=%v, want 10, 20", cap.nums["x"], cap.nums["y"])
 	}
 	if got := animclip.FormatColor(cap.colors[animclip.PropertyTint]); got != "#000080" {
@@ -924,7 +924,7 @@ layers:
 	if got := animclip.FormatColor(cap.colors[animclip.PropertyTint]); got != "#800000" {
 		t.Fatalf("hit flash tint at w=0.5 = %s, want #800000", got)
 	}
-	if math.Abs(cap.nums["x"]-14) > 1e-3 {
+	if !(math.Abs(cap.nums["x"]-14) <= 1e-3) {
 		t.Fatalf("additive recoil x = %v, want 14", cap.nums["x"])
 	}
 	if _, leaked := cap.nums["weapon.x"]; leaked {
@@ -1155,7 +1155,7 @@ states:
 		sm.SetFloat("px", -10)
 		sm.SetFloat("py", 99)
 		sm.Update(16 * time.Millisecond)
-		if math.Abs(cap.nums["x"]-42) > 1e-6 {
+		if !(math.Abs(cap.nums["x"]-42) <= 1e-6) {
 			t.Fatalf("1-sample x = %v, want 42", cap.nums["x"])
 		}
 	})
@@ -1185,7 +1185,7 @@ states:
 		sm.SetFloat("px", 0.5)
 		sm.SetFloat("py", 5)
 		sm.Update(16 * time.Millisecond)
-		if math.Abs(cap.nums["x"]-25) > 1e-3 {
+		if !(math.Abs(cap.nums["x"]-25) <= 1e-3) {
 			t.Fatalf("2-sample x = %v, want 25", cap.nums["x"])
 		}
 	})
@@ -1218,7 +1218,7 @@ states:
 		sm.SetFloat("px", 1.5)
 		sm.SetFloat("py", 1.5)
 		sm.Update(16 * time.Millisecond)
-		if math.Abs(cap.nums["x"]-200) > 1e-3 {
+		if !(math.Abs(cap.nums["x"]-200) <= 1e-3) {
 			t.Fatalf("collinear x at (1.5,1.5) = %v, want 200", cap.nums["x"])
 		}
 	})
@@ -1252,7 +1252,7 @@ states:
 		sm.SetFloat("px", 0)
 		sm.SetFloat("py", 0)
 		sm.Update(16 * time.Millisecond)
-		if math.Abs(cap.nums["x"]-50) > 1e-3 {
+		if !(math.Abs(cap.nums["x"]-50) <= 1e-3) {
 			t.Fatalf("coincident samples x = %v, want 50", cap.nums["x"])
 		}
 	})
@@ -1301,21 +1301,21 @@ states:
 		sm.SetFloat("px", 0)
 		sm.SetFloat("py", 0)
 		sm.Update(16 * time.Millisecond)
-		if math.Abs(cap.nums["x"]-0) > 1e-3 {
+		if !(math.Abs(cap.nums["x"]-0) <= 1e-3) {
 			t.Fatalf("center x = %v, want 0", cap.nums["x"])
 		}
 		// Midpoint between center(0,0) and e(1,0) must return 50.
 		sm.SetFloat("px", 0.5)
 		sm.SetFloat("py", 0)
 		sm.Update(16 * time.Millisecond)
-		if math.Abs(cap.nums["x"]-50) > 1e-3 {
+		if !(math.Abs(cap.nums["x"]-50) <= 1e-3) {
 			t.Fatalf("midpoint center-e x = %v, want 50", cap.nums["x"])
 		}
 		// Point inside (center, e, ne) triangle at (0.5, 0.25): barycentric (0.5, 0.25, 0.25) -> 0*0.5 + 100*0.25 + 200*0.25 = 75.
 		sm.SetFloat("px", 0.5)
 		sm.SetFloat("py", 0.25)
 		sm.Update(16 * time.Millisecond)
-		if math.Abs(cap.nums["x"]-75) > 1e-3 {
+		if !(math.Abs(cap.nums["x"]-75) <= 1e-3) {
 			t.Fatalf("8-dir quadrant x = %v, want 75", cap.nums["x"])
 		}
 	})
@@ -1358,7 +1358,7 @@ states:
 		sm.SetFloat("px", 0.00025)
 		sm.SetFloat("py", 0.00025)
 		sm.Update(16 * time.Millisecond)
-		if math.Abs(cap.nums["x"]-50) > 1e-2 {
+		if !(math.Abs(cap.nums["x"]-50) <= 1e-2) {
 			t.Fatalf("small-scale interior x = %v, want 50 (interior center sample must be triangulated)", cap.nums["x"])
 		}
 	})
@@ -1455,7 +1455,7 @@ states:
 	// Switch to non-looping sample and step 100ms -> should sync to 0.5 and advance to 0.6 (x = 60), NOT reset to 0.1!
 	sm.SetFloat("mode", 1)
 	sm.Update(100 * time.Millisecond)
-	if math.Abs(cap.nums["x"]-60) > 1e-3 {
+	if !(math.Abs(cap.nums["x"]-60) <= 1e-3) {
 		t.Fatalf("x after looping->non-looping switch = %v, want 60", cap.nums["x"])
 	}
 }
@@ -1494,7 +1494,7 @@ transitions:
 		// Start A->B (200ms), advance 100ms -> x = 50.
 		sm.Trigger("to_b")
 		sm.Update(100 * time.Millisecond)
-		if math.Abs(cap.nums["x"]-50) > 1e-3 {
+		if !(math.Abs(cap.nums["x"]-50) <= 1e-3) {
 			t.Fatalf("mid A->B x = %v, want 50", cap.nums["x"])
 		}
 
@@ -1504,7 +1504,7 @@ transitions:
 		if sm.State() != "c" || !sm.IsBlending() {
 			t.Fatalf("state=%q blending=%v, want c / true", sm.State(), sm.IsBlending())
 		}
-		if math.Abs(cap.nums["x"]-125) > 1e-3 {
+		if !(math.Abs(cap.nums["x"]-125) <= 1e-3) {
 			t.Fatalf("interrupted B->C x = %v, want 125", cap.nums["x"])
 		}
 
@@ -1514,7 +1514,7 @@ transitions:
 		sm.Update(100 * time.Millisecond)
 		sm.Trigger("to_a")
 		sm.Update(100 * time.Millisecond)
-		if sm.State() != "a" || math.Abs(cap.nums["x"]-25) > 1e-3 {
+		if sm.State() != "a" || !(math.Abs(cap.nums["x"]-25) <= 1e-3) {
 			t.Fatalf("interrupted B->A state=%q x=%v, want a / 25", sm.State(), cap.nums["x"])
 		}
 	})

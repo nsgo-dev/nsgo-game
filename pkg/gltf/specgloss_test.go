@@ -80,11 +80,11 @@ func TestSpecularGlossinessMetalUsesSpecularColour(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	m := doc.Materials[0]
-	if m.MetallicFactor < 0.99 {
+	if !(m.MetallicFactor >= 0.99) {
 		t.Fatalf("metallic = %v, want ~1 for a black-diffuse coloured-specular material", m.MetallicFactor)
 	}
 	c := m.BaseColorFactor
-	if math.Abs(float64(c.X-0.95)) > 0.01 || math.Abs(float64(c.Y-0.64)) > 0.01 || math.Abs(float64(c.Z-0.54)) > 0.01 {
+	if !(math.Abs(float64(c.X-0.95)) <= 0.01) || !(math.Abs(float64(c.Y-0.64)) <= 0.01) || !(math.Abs(float64(c.Z-0.54)) <= 0.01) {
 		t.Fatalf("BaseColorFactor = %+v, want the specular colour", c)
 	}
 }
@@ -146,7 +146,7 @@ func TestSpecularGlossinessTextureAverageFoldsIntoFactors(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	m := doc.Materials[0]
-	if m.MetallicFactor != 0 || math.Abs(float64(m.RoughnessFactor)-(1-128.0/255)) > 1e-3 || !near(m.BaseColorFactor.X, 0.6*(1-0.003035)/0.96) {
+	if m.MetallicFactor != 0 || !(math.Abs(float64(m.RoughnessFactor)-(1-128.0/255)) <= 1e-3) || !near(m.BaseColorFactor.X, 0.6*(1-0.003035)/0.96) {
 		t.Fatalf("textured material = %+v, want metallic 0, roughness ~0.498, base ~0.623", m)
 	}
 	if m.MetallicRoughnessTexture != nil {

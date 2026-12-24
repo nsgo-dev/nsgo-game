@@ -93,18 +93,18 @@ func TestNURBSCurveExactCircularArc(t *testing.T) {
 	for i := 0; i <= samples; i++ {
 		u := float32(i) / float32(samples)
 		p := c.Point(u)
-		if errR := float32(math.Abs(float64(p.Len() - R))); errR >= 1e-5 {
+		if errR := float32(math.Abs(float64(p.Len() - R))); !(errR < 1e-5) {
 			t.Fatalf("t=%v: radius=%v (err=%g >= 1e-5)", u, p.Len(), errR)
 		}
 		tan := c.Tangent(u)
 		if !math3d.ApproxEqual(tan.Len(), 1, 1e-5) {
 			t.Fatalf("t=%v: tangent not unit: len=%v", u, tan.Len())
 		}
-		if dot := tan.Dot(p.Norm()); float32(math.Abs(float64(dot))) > 1e-5 {
+		if dot := tan.Dot(p.Norm()); !(float32(math.Abs(float64(dot))) <= 1e-5) {
 			t.Fatalf("t=%v: tangent %v not orthogonal to radius %v (dot=%v)", u, tan, p.Norm(), dot)
 		}
 		// Tangent points CCW (+Y at t=0, -X at t=1).
-		if p.Cross(tan).Z <= 0 {
+		if !(p.Cross(tan).Z > 0) {
 			t.Fatalf("t=%v: tangent %v has wrong orientation", u, tan)
 		}
 	}
@@ -165,7 +165,7 @@ func TestNURBSCurveFullCircleAndAnalyticalDerivatives(t *testing.T) {
 	for i := 0; i <= 100; i++ {
 		u := float32(i) / 100
 		p := c.Point(u)
-		if errR := float32(math.Abs(float64(p.Len() - R))); errR >= 1e-5 {
+		if errR := float32(math.Abs(float64(p.Len() - R))); !(errR < 1e-5) {
 			t.Fatalf("full circle t=%v: radius err=%g", u, errR)
 		}
 		if u > 0.02 && u < 0.98 && !math3d.ApproxEqual(u, 0.25, 0.01) &&
@@ -250,7 +250,7 @@ func TestNURBSCurveMatchesCubicBezierAndHighDegree(t *testing.T) {
 	if !hi.Point(0).ApproxEqual(hiPts[0], 1e-5) || !hi.Point(1).ApproxEqual(hiPts[8], 1e-5) {
 		t.Fatal("degree 8 endpoints failed")
 	}
-	if hi.Tangent(0.5).Len() < 0.99 {
+	if !(hi.Tangent(0.5).Len() >= 0.99) {
 		t.Fatal("degree 8 tangent failed")
 	}
 
@@ -364,7 +364,7 @@ func TestNURBSSurfaceRationalCylinder(t *testing.T) {
 			v := float32(iv) / 10
 			p := surf.Point(u, v)
 			rad := float32(math.Hypot(float64(p.X), float64(p.Z)))
-			if errR := float32(math.Abs(float64(rad - R))); errR >= 1e-5 {
+			if errR := float32(math.Abs(float64(rad - R))); !(errR < 1e-5) {
 				t.Fatalf("(%v,%v): radius=%v (err=%g >= 1e-5)", u, v, rad, errR)
 			}
 			if !math3d.ApproxEqual(p.Y, v*H, 1e-5) {
@@ -382,7 +382,7 @@ func TestNURBSSurfaceRationalCylinder(t *testing.T) {
 			if !n.ApproxEqual(wantN, 1e-5) {
 				t.Fatalf("(%v,%v): Normal=%v, want radial %v", u, v, n, wantN)
 			}
-			if !math3d.ApproxEqual(tu.Len(), 1, 1e-5) || float32(math.Abs(float64(tu.Dot(n)))) > 1e-5 {
+			if !math3d.ApproxEqual(tu.Len(), 1, 1e-5) || !(float32(math.Abs(float64(tu.Dot(n)))) <= 1e-5) {
 				t.Fatalf("(%v,%v): TangentU=%v not unit/orthogonal to Normal=%v", u, v, tu, n)
 			}
 		}
@@ -436,10 +436,10 @@ func TestNURBSSurfaceBicubicPatchAndPoleNormal(t *testing.T) {
 			if !math3d.ApproxEqual(n.Len(), 1, 1e-5) {
 				t.Fatalf("(%v,%v): Normal not unit: %v", u, v, n)
 			}
-			if float32(math.Abs(float64(n.Dot(tu)))) > 1e-5 || float32(math.Abs(float64(n.Dot(tv)))) > 1e-5 {
+			if !(float32(math.Abs(float64(n.Dot(tu)))) <= 1e-5) || !(float32(math.Abs(float64(n.Dot(tv)))) <= 1e-5) {
 				t.Fatalf("(%v,%v): Normal %v not perpendicular to tangents %v, %v", u, v, n, tu, tv)
 			}
-			if tu.Cross(tv).Dot(n) <= 0 {
+			if !(tu.Cross(tv).Dot(n) > 0) {
 				t.Fatalf("(%v,%v): Normal orientation mismatch", u, v)
 			}
 		}

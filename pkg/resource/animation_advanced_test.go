@@ -116,7 +116,7 @@ tracks:
 		t.Fatalf("Eval(0) = %v, want 0", got)
 	}
 	// Symmetric handles: at t = 0.2, s = 0.5 -> B(0.5) = 3*(0.25)*(0.5)*(-12)*2 = -9.
-	if got := tr.Eval(0.2); math.Abs(float64(got)-(-9)) > 1e-4 {
+	if got := tr.Eval(0.2); !(math.Abs(float64(got)-(-9)) <= 1e-4) {
 		t.Fatalf("Eval(0.2) = %v, want -9", got)
 	}
 	if got := tr.Eval(0.4); got != 0 {
@@ -124,7 +124,7 @@ tracks:
 	}
 	// Asymmetric sample point t = 0.1 must match analytical B_y(s) where B_x(s) = 0.1.
 	gotQ := float64(tr.Eval(0.1))
-	if math.IsNaN(gotQ) || gotQ >= 0 || gotQ <= -9 {
+	if math.IsNaN(gotQ) || !(gotQ < 0) || !(gotQ > -9) {
 		t.Fatalf("Eval(0.1) = %v, want strictly between -9 and 0", gotQ)
 	}
 
@@ -132,13 +132,13 @@ tracks:
 	outFull := [2]float32{1, 10}
 	inFull := [2]float32{-1, -10}
 	mid := resource.EvalBezierSegment(1, 0, 100, &outFull, &inFull, 0.5)
-	if math.IsNaN(mid) || math.IsInf(mid, 0) || math.Abs(mid-50) > 1e-5 {
+	if math.IsNaN(mid) || math.IsInf(mid, 0) || !(math.Abs(mid-50) <= 1e-5) {
 		t.Fatalf("degenerate midpoint = %v, want 50", mid)
 	}
 	// Zero handles [0, 0] degrade cleanly to linear interpolation.
 	zero := [2]float32{0, 0}
 	lin := resource.EvalBezierSegment(1, 10, 50, &zero, &zero, 0.25)
-	if math.Abs(lin-20) > 1e-5 {
+	if !(math.Abs(lin-20) <= 1e-5) {
 		t.Fatalf("zero-handle Bezier(0.25) = %v, want 20", lin)
 	}
 	// Non-finite handles passed directly to EvalBezierSegment never produce NaN/Inf.

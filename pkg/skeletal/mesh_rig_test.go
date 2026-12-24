@@ -660,7 +660,7 @@ func TestSkeletonMeshZeroAllocs(t *testing.T) {
 			r.Draw(d2)
 		}
 	})
-	if drawAllocs > bareAllocs {
+	if !(drawAllocs <= bareAllocs) {
 		t.Fatalf("10 rigs Draw allocs = %v > bare DrawVertices allocs = %v", drawAllocs, bareAllocs)
 	}
 }

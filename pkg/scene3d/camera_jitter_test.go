@@ -56,7 +56,7 @@ func TestProjectionJitterFromPixels(t *testing.T) {
 
 	// Positive Y offset shifts image down -> negative NDC Y.
 	down := scene3d.ProjectionJitterFromPixels(0, 0.5, w, h)
-	if down.X != 0 || down.Y >= 0 {
+	if down.X != 0 || !(down.Y < 0) {
 		t.Fatalf("ProjectionJitterFromPixels(0, 0.5) = %+v, want X=0 and Y<0", down)
 	}
 
@@ -166,10 +166,10 @@ func TestProjectionJitterWorldToScreenScreenRayAndDepth(t *testing.T) {
 					}
 					wantX := baseScreen.X + off[0]
 					wantY := baseScreen.Y + off[1]
-					if math.Abs(float64(gotScreen.X-wantX)) > 1e-3 || math.Abs(float64(gotScreen.Y-wantY)) > 1e-3 {
+					if !(math.Abs(float64(gotScreen.X-wantX)) <= 1e-3) || !(math.Abs(float64(gotScreen.Y-wantY)) <= 1e-3) {
 						t.Errorf("%s shift=%v offset=%v pt=%v: WorldToScreen = (%g, %g), want (%g, %g)", name, withShift, off, pt, gotScreen.X, gotScreen.Y, wantX, wantY)
 					}
-					if math.Abs(float64(gotDepth-baseDepth)) > 1e-6 {
+					if !(math.Abs(float64(gotDepth-baseDepth)) <= 1e-6) {
 						t.Errorf("%s shift=%v offset=%v pt=%v: depth = %g, want unchanged %g", name, withShift, off, pt, gotDepth, baseDepth)
 					}
 
@@ -177,10 +177,10 @@ func TestProjectionJitterWorldToScreenScreenRayAndDepth(t *testing.T) {
 					ray := cam.ScreenRay(gotScreen.X, gotScreen.Y, w, h)
 					toPt := pt.Sub(ray.Origin)
 					projDist := toPt.Dot(ray.Dir)
-					if projDist <= 0 {
+					if !(projDist > 0) {
 						t.Fatalf("%s shift=%v offset=%v pt=%v: ScreenRay does not point forward", name, withShift, off, pt)
 					}
-					if dist := ray.At(projDist).Sub(pt).Len(); dist > 1e-3 {
+					if dist := ray.At(projDist).Sub(pt).Len(); !(dist <= 1e-3) {
 						t.Errorf("%s shift=%v offset=%v pt=%v: ScreenRay missed pt by %g", name, withShift, off, pt, dist)
 					}
 				}
@@ -241,7 +241,7 @@ func TestProjectionJitterComposesWithRegionAndInvalidRegion(t *testing.T) {
 			fx, fy, fz := screenOf(fullCam.ViewProj(), pt, frameW, frameH)
 			rx, ry, rz := screenOf(regionCam.ViewProj(), pt, regionW, regionH)
 			wantX, wantY := fx-r.MinX*frameW, fy-r.MinY*frameH
-			if math.Abs(float64(rx-wantX)) > 1e-3 || math.Abs(float64(ry-wantY)) > 1e-3 || math.Abs(float64(rz-fz)) > 1e-6 {
+			if !(math.Abs(float64(rx-wantX)) <= 1e-3) || !(math.Abs(float64(ry-wantY)) <= 1e-3) || !(math.Abs(float64(rz-fz)) <= 1e-6) {
 				t.Errorf("%s jitter+region pt %v: got (%g, %g, depth %g), want (%g, %g, depth %g)", name, pt, rx, ry, rz, wantX, wantY, fz)
 			}
 		}
@@ -261,14 +261,14 @@ func TestProjectionLerpJitter(t *testing.T) {
 	b.Jitter = math3d.Vec2{X: 0.02, Y: -0.04}
 
 	mid := a.Lerp(b, 0.5)
-	if math.Abs(float64(mid.Jitter.X-0.01)) > 1e-6 || math.Abs(float64(mid.Jitter.Y-(-0.02))) > 1e-6 {
+	if !(math.Abs(float64(mid.Jitter.X-0.01)) <= 1e-6) || !(math.Abs(float64(mid.Jitter.Y-(-0.02))) <= 1e-6) {
 		t.Fatalf("Lerp jitter = %+v, want (0.01, -0.02)", mid.Jitter)
 	}
 
 	// Non-finite jitter on one endpoint blends from 0 rather than poisoning the result.
 	a.Jitter = math3d.Vec2{X: float32(math.NaN()), Y: float32(math.Inf(1))}
 	midNaN := a.Lerp(b, 0.5)
-	if math.Abs(float64(midNaN.Jitter.X-0.01)) > 1e-6 || math.Abs(float64(midNaN.Jitter.Y-(-0.02))) > 1e-6 {
+	if !(math.Abs(float64(midNaN.Jitter.X-0.01)) <= 1e-6) || !(math.Abs(float64(midNaN.Jitter.Y-(-0.02))) <= 1e-6) {
 		t.Fatalf("Lerp with non-finite endpoint = %+v, want (0.01, -0.02)", midNaN.Jitter)
 	}
 }

@@ -17,7 +17,7 @@ func TestAnimationNoiseIsDeterministicAndBounded(t *testing.T) {
 	values := make([]float32, len(times))
 	for i, at := range times {
 		values[i] = a.Tracks[0].Eval(at)
-		if math.Abs(float64(values[i]-1)) > 0.250001 {
+		if !(math.Abs(float64(values[i]-1)) <= 0.250001) {
 			t.Fatalf("noise at %v = %v, outside amplitude", at, values[i])
 		}
 	}

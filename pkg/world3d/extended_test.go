@@ -386,7 +386,7 @@ func TestFoliageScatterDeterminismSlopeHeightAndDensityMap(t *testing.T) {
 			t.Fatalf("instance %d matrix failed Decompose", i)
 		}
 		// Must lie on left half where DensityMap > 0 (allowing 1 texel bilinear transition around X=16).
-		if pos.X > 17.1 {
+		if !(pos.X <= 17.1) {
 			t.Fatalf("instance %d placed in zero-density region at X=%v", i, pos.X)
 		}
 		// Must match exact terrain height and height bounds.
@@ -394,12 +394,12 @@ func TestFoliageScatterDeterminismSlopeHeightAndDensityMap(t *testing.T) {
 		if !inBounds || !math3d.ApproxEqual(pos.Y, wantY, 1e-3) {
 			t.Fatalf("instance %d Y=%v disagrees with HeightAt=%v", i, pos.Y, wantY)
 		}
-		if pos.Y < *layer.MinHeight || pos.Y > *layer.MaxHeight {
+		if !(pos.Y >= *layer.MinHeight) || !(pos.Y <= *layer.MaxHeight) {
 			t.Fatalf("instance %d height %v outside [%v, %v]", i, pos.Y, *layer.MinHeight, *layer.MaxHeight)
 		}
 		// Must satisfy slope limit and normal alignment.
 		n := hm.NormalAt(pos.X, pos.Z)
-		if n.Y < minNormalY {
+		if !(n.Y >= minNormalY) {
 			t.Fatalf("instance %d placed on steep slope (normal.Y=%v < %v)", i, n.Y, minNormalY)
 		}
 		upAxis := inst.Transform.Col(1).XYZ().Norm()
@@ -407,7 +407,7 @@ func TestFoliageScatterDeterminismSlopeHeightAndDensityMap(t *testing.T) {
 			t.Fatalf("instance %d local +Y %v not aligned with terrain normal %v", i, upAxis, n)
 		}
 		// Scale within [MinScale, MaxScale].
-		if scale.X < layer.MinScale-eps || scale.X > layer.MaxScale+eps {
+		if !(scale.X >= layer.MinScale-eps) || !(scale.X <= layer.MaxScale+eps) {
 			t.Fatalf("instance %d scale %v outside [%v, %v]", i, scale.X, layer.MinScale, layer.MaxScale)
 		}
 	}
@@ -473,7 +473,7 @@ func TestFoliageQualityLevelsFadeAndFrustum(t *testing.T) {
 	for _, inst := range out {
 		pos := math3d.Vec3{X: inst.Transform[12], Y: inst.Transform[13], Z: inst.Transform[14]}
 		d := pos.Dist(camPos)
-		if d >= fadeProf.MaxDistance {
+		if !(d < fadeProf.MaxDistance) {
 			t.Fatalf("instance at dist %v exceeded MaxDistance %v", d, fadeProf.MaxDistance)
 		}
 		if d <= 29.9 {
@@ -483,12 +483,12 @@ func TestFoliageQualityLevelsFadeAndFrustum(t *testing.T) {
 			}
 		} else if d >= 30.1 && d <= 59.9 {
 			sawFading = true
-			if inst.Fade <= 0 || inst.Fade >= 1 {
+			if !(inst.Fade > 0) || !(inst.Fade < 1) {
 				t.Fatalf("instance at dist %v in fade band has Fade=%v, want in (0,1)", d, inst.Fade)
 			}
 		}
 		// Must not be behind the camera (looking toward -Z from Z=45).
-		if pos.Z > camPos.Z+1.1 {
+		if !(pos.Z <= camPos.Z+1.1) {
 			t.Fatalf("instance behind camera at Z=%v was not frustum-culled", pos.Z)
 		}
 	}
@@ -594,17 +594,15 @@ func TestFloatingOriginWalk20Km(t *testing.T) {
 			}
 		}
 
-		if localDist := float64(playerLocal.Len()); localDist > threshold+1e-3 {
+		if localDist := float64(playerLocal.Len()); !(localDist <= threshold+1e-3) {
 			t.Fatalf("step %d: local distance %v exceeded threshold %v", i, localDist, threshold)
 		}
 
 		curWorld := fo.LocalToWorld(playerLocal)
 		stepDelta := curWorld.Dist(prevWorld)
 		jitter := math.Abs(stepDelta - stepDist)
-		if jitter > maxStepJitter {
-			maxStepJitter = jitter
-		}
-		if jitter >= 1e-4 {
+		maxStepJitter = max(maxStepJitter, jitter)
+		if !(jitter < 1e-4) {
 			t.Fatalf("step %d (dist=%.1fm): step jitter = %g >= 1e-4m", i, float64(i)*stepDist, jitter)
 		}
 	}
@@ -615,14 +613,14 @@ func TestFloatingOriginWalk20Km(t *testing.T) {
 
 	finalWorld := fo.LocalToWorld(playerLocal)
 	totalWalked := finalWorld.Dist(world3d.WorldPos64{})
-	if math.Abs(totalWalked-totalDist) > 1.0 {
+	if !(math.Abs(totalWalked-totalDist) <= 1.0) {
 		t.Fatalf("total walked = %.3fm, want ~%.1fm", totalWalked, totalDist)
 	}
 
 	// Verify WorldToLocal / LocalToWorld round-trip at 20 km preserves sub-millimeter accuracy.
 	localLandmark := fo.WorldToLocal(destLandmarkWorld)
 	roundTrip := fo.LocalToWorld(localLandmark)
-	if errDist := roundTrip.Dist(destLandmarkWorld); errDist > 1e-4 {
+	if errDist := roundTrip.Dist(destLandmarkWorld); !(errDist <= 1e-4) {
 		t.Fatalf("20km WorldToLocal/LocalToWorld round-trip error = %g m, want <= 1e-4 m", errDist)
 	}
 
@@ -631,7 +629,7 @@ func TestFloatingOriginWalk20Km(t *testing.T) {
 	if !matPos.ApproxEqual(activePropLocal, 1e-3) {
 		t.Fatalf("rebased activePropMat pos = %v, want %v", matPos, activePropLocal)
 	}
-	if errDist := fo.LocalToWorld(activePropLocal).Dist(activePropWorld); errDist > 1e-2 {
+	if errDist := fo.LocalToWorld(activePropLocal).Dist(activePropWorld); !(errDist <= 1e-2) {
 		t.Fatalf("active prop world drift after %d rebases = %g m", rebaseCount, errDist)
 	}
 }
@@ -781,13 +779,13 @@ func TestGridMapBoundsFollowLibraryRevision(t *testing.T) {
 	}})
 	g := world3d.NewGridMap(math3d.Vec3{X: 1, Y: 1, Z: 1}, lib)
 	g.SetCell(world3d.GridCoord{}, id, 0)
-	if got := g.Bounds().Max.X; got > 1 {
+	if got := g.Bounds().Max.X; !(got <= 1) {
 		t.Fatalf("bounds before replacement = %v, want <= 1", got)
 	}
 	lib.Add(world3d.MeshTileDef{ID: id, LocalBounds: math3d.AABB{
 		Min: math3d.Vec3{X: -2, Y: -2, Z: -2}, Max: math3d.Vec3{X: 2, Y: 2, Z: 2},
 	}})
-	if got := g.Bounds().Max.X; got < 2 {
+	if got := g.Bounds().Max.X; !(got >= 2) {
 		t.Fatalf("bounds after replacement = %v, want the new ±2 bounds", got)
 	}
 }
@@ -808,10 +806,10 @@ func TestFoliageBoundingRadiusKeepsLargeInstancesInRange(t *testing.T) {
 	}
 	for _, inst := range trees {
 		d := math3d.Vec3{X: inst.Transform[12], Y: inst.Transform[13], Z: inst.Transform[14]}.Dist(camPos)
-		if d-15 >= 40 {
+		if !(d-15 < 40) {
 			t.Fatalf("tree whose nearest point is %v away exceeds MaxDistance 40", d-15)
 		}
-		if d-15 <= 19.9 && inst.Fade != 1 {
+		if !(d-15 > 19.9) && inst.Fade != 1 {
 			t.Fatalf("tree whose nearest point is %v away has Fade %v, want 1", d-15, inst.Fade)
 		}
 	}
@@ -825,7 +823,7 @@ func TestHeightmapRaycastSeesTerrainAboveCachedRange(t *testing.T) {
 	}
 	hm.Heights[4] = 5 // raised in place: the raycast must see it without any cache refresh
 	hit, ok := hm.Raycast(ray, 100)
-	if !ok || hit.Point.Y < 4 {
+	if !ok || !(hit.Point.Y >= 4) {
 		t.Fatalf("ray after raising the center sample = %+v, %v; want a hit on the raised peak", hit, ok)
 	}
 }

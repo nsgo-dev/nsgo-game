@@ -158,7 +158,7 @@ func TestHeightmapRaycastHillsAndValleys(t *testing.T) {
 	if !ok {
 		t.Fatalf("horizontal ray missed near hill")
 	}
-	if hit.Point.X >= 2.1 || hit.Point.X <= 0 {
+	if !(hit.Point.X < 2.1) || !(hit.Point.X > 0) {
 		t.Fatalf("horizontal ray hit X = %v, expected near side of hill 1 in (0, 2.1)", hit.Point.X)
 	}
 	surfaceY, inBounds := hm.HeightAt(hit.Point.X, hit.Point.Z)
@@ -212,11 +212,11 @@ func TestHeightmapBuildMeshChunks(t *testing.T) {
 		if !ok || !math3d.ApproxEqual(p.Y, y, eps) {
 			t.Fatalf("vertex %d pos %v disagrees with HeightAt=%v (ok=%v)", i, p, y, ok)
 		}
-		if !math3d.ApproxEqual(mesh.Normals[i].Len(), 1, eps) || mesh.Normals[i].Y <= 0 {
+		if !math3d.ApproxEqual(mesh.Normals[i].Len(), 1, eps) || !(mesh.Normals[i].Y > 0) {
 			t.Fatalf("vertex %d invalid normal %v", i, mesh.Normals[i])
 		}
 		uv := mesh.UVs[i]
-		if uv.X < 0 || uv.X > 1 || uv.Y < 0 || uv.Y > 1 {
+		if !(uv.X >= 0) || !(uv.X <= 1) || !(uv.Y >= 0) || !(uv.Y <= 1) {
 			t.Fatalf("vertex %d UV out of [0,1]: %v", i, uv)
 		}
 	}
@@ -229,7 +229,7 @@ func TestHeightmapBuildMeshChunks(t *testing.T) {
 		}
 		v0, v1, v2 := mesh.Positions[i0], mesh.Positions[i1], mesh.Positions[i2]
 		faceNormal := v1.Sub(v0).Cross(v2.Sub(v0))
-		if faceNormal.Y <= 0 {
+		if !(faceNormal.Y > 0) {
 			t.Fatalf("triangle %d has downward winding normal %v", i/3, faceNormal)
 		}
 	}

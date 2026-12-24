@@ -559,15 +559,15 @@ func TestLoadModelFSMTLTextureTransformScaleOffset(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := uvs[prim.Indices[0]]
-	if abs32(got.X-0.5) > 1e-5 || abs32(got.Y-0.65) > 1e-5 {
+	if !(abs32(got.X-0.5) <= 1e-5) || !(abs32(got.Y-0.65) <= 1e-5) {
 		t.Fatalf("transformed UV = %+v, want (0.5, 0.65)", got)
 	}
 
 	nRef := doc.Materials[0].NormalTexture
-	if nRef == nil || nRef.Transform == nil || abs32(nRef.Scale-0.4) > 1e-5 {
+	if nRef == nil || nRef.Transform == nil || !(abs32(nRef.Scale-0.4) <= 1e-5) {
 		t.Fatalf("NormalTexture = %+v", nRef)
 	}
-	if nRef.Transform.Scale != [2]float32{3, 3} || abs32(nRef.Transform.Offset[0]-(-0.25)) > 1e-5 || abs32(nRef.Transform.Offset[1]-(-2.5)) > 1e-5 {
+	if nRef.Transform.Scale != [2]float32{3, 3} || !(abs32(nRef.Transform.Offset[0]-(-0.25)) <= 1e-5) || !(abs32(nRef.Transform.Offset[1]-(-2.5)) <= 1e-5) {
 		t.Fatalf("NormalTexture transform = %+v", nRef.Transform)
 	}
 }
@@ -598,16 +598,16 @@ func TestLoadModelFSMTLNsAndKsRoughnessFallback(t *testing.T) {
 		byName[m.Name] = m
 	}
 	// sqrt(2 / (98 + 2)) = sqrt(0.02) ~= 0.14142135
-	if got := byName["ns_only"].RoughnessFactor; abs32(got-0.14142135) > 1e-4 {
+	if got := byName["ns_only"].RoughnessFactor; !(abs32(got-0.14142135) <= 1e-4) {
 		t.Fatalf("ns_only roughness = %v, want ~0.1414", got)
 	}
-	if got := byName["pr_wins"].RoughnessFactor; abs32(got-0.75) > 1e-5 {
+	if got := byName["pr_wins"].RoughnessFactor; !(abs32(got-0.75) <= 1e-5) {
 		t.Fatalf("pr_wins roughness = %v, want 0.75", got)
 	}
-	if got := byName["ns_zero_ks"].RoughnessFactor; abs32(got-1) > 1e-5 {
+	if got := byName["ns_zero_ks"].RoughnessFactor; !(abs32(got-1) <= 1e-5) {
 		t.Fatalf("ns_zero_ks roughness = %v, want 1", got)
 	}
-	if got := byName["ks_only"].RoughnessFactor; abs32(got-0.4) > 1e-5 {
+	if got := byName["ks_only"].RoughnessFactor; !(abs32(got-0.4) <= 1e-5) {
 		t.Fatalf("ks_only roughness = %v, want 0.4", got)
 	}
 }
@@ -682,15 +682,15 @@ func TestLoadModelFSOBJSmoothingGroups(t *testing.T) {
 	wantSharedZ := float32(2.0 / 2.2360679775)
 	for _, vi := range []uint32{prim.Indices[0], prim.Indices[1]} {
 		n := prim.Normals[vi]
-		if abs32(n.X) > 1e-5 || abs32(n.Y-wantSharedY) > 1e-4 || abs32(n.Z-wantSharedZ) > 1e-4 {
+		if !(abs32(n.X) <= 1e-5) || !(abs32(n.Y-wantSharedY) <= 1e-4) || !(abs32(n.Z-wantSharedZ) <= 1e-4) {
 			t.Fatalf("shared vertex %d normal = %+v, want area-weighted (0, %v, %v)", vi, n, wantSharedY, wantSharedZ)
 		}
 	}
 	// Unshared vertices keep their own face normal.
-	if n := prim.Normals[prim.Indices[2]]; abs32(n.Z-1) > 1e-5 {
+	if n := prim.Normals[prim.Indices[2]]; !(abs32(n.Z-1) <= 1e-5) {
 		t.Fatalf("unshared tri1 vertex normal = %+v, want (0,0,1)", n)
 	}
-	if n := prim.Normals[prim.Indices[4]]; abs32(n.Y-1) > 1e-5 {
+	if n := prim.Normals[prim.Indices[4]]; !(abs32(n.Y-1) <= 1e-5) {
 		t.Fatalf("unshared tri2 vertex normal = %+v, want (0,1,0)", n)
 	}
 
@@ -701,10 +701,10 @@ func TestLoadModelFSOBJSmoothingGroups(t *testing.T) {
 	if len(sPrim.Positions) != 6 {
 		t.Fatalf("different smoothing groups should split shared edge (got %d positions, want 6)", len(sPrim.Positions))
 	}
-	if n := sPrim.Normals[sPrim.Indices[0]]; abs32(n.Z-1) > 1e-5 {
+	if n := sPrim.Normals[sPrim.Indices[0]]; !(abs32(n.Z-1) <= 1e-5) {
 		t.Fatalf("s 1 normal = %+v, want (0,0,1)", n)
 	}
-	if n := sPrim.Normals[sPrim.Indices[3]]; abs32(n.Y-1) > 1e-5 {
+	if n := sPrim.Normals[sPrim.Indices[3]]; !(abs32(n.Y-1) <= 1e-5) {
 		t.Fatalf("s 2 normal = %+v, want (0,1,0)", n)
 	}
 
@@ -715,7 +715,7 @@ func TestLoadModelFSOBJSmoothingGroups(t *testing.T) {
 	if len(onPrim.Positions) != 4 {
 		t.Fatalf("s on positions = %d, want 4", len(onPrim.Positions))
 	}
-	if n := onPrim.Normals[onPrim.Indices[0]]; abs32(n.Y-0.70710678) > 1e-4 || abs32(n.Z-0.70710678) > 1e-4 {
+	if n := onPrim.Normals[onPrim.Indices[0]]; !(abs32(n.Y-0.70710678) <= 1e-4) || !(abs32(n.Z-0.70710678) <= 1e-4) {
 		t.Fatalf("s on shared normal = %+v, want (0, 0.7071, 0.7071)", n)
 	}
 }
@@ -804,10 +804,10 @@ func TestLoadModelFSMTLAndOBJSmoothingEdgeCases(t *testing.T) {
 	// Both UV-seam copies of v1 (at tri 0 corner 0 and tri 1 corner 0) must share the smooth diagonal normal (0, 1/sqrt(2), 1/sqrt(2)).
 	n0 := sPrim.Normals[sPrim.Indices[0]]
 	n1 := sPrim.Normals[sPrim.Indices[3]]
-	if abs32(n0.Y-0.70710678) > 1e-4 || abs32(n0.Z-0.70710678) > 1e-4 {
+	if !(abs32(n0.Y-0.70710678) <= 1e-4) || !(abs32(n0.Z-0.70710678) <= 1e-4) {
 		t.Fatalf("UV seam vertex copy 0 normal = %+v, want (0, 0.7071, 0.7071)", n0)
 	}
-	if abs32(n1.Y-0.70710678) > 1e-4 || abs32(n1.Z-0.70710678) > 1e-4 {
+	if !(abs32(n1.Y-0.70710678) <= 1e-4) || !(abs32(n1.Z-0.70710678) <= 1e-4) {
 		t.Fatalf("UV seam vertex copy 1 normal = %+v, want (0, 0.7071, 0.7071)", n1)
 	}
 }

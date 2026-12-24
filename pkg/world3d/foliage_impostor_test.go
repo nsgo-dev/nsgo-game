@@ -60,7 +60,7 @@ func TestFoliageCollectVisibleTiersSplitAndCrossFade(t *testing.T) {
 	for _, m := range meshes {
 		p := math3d.Vec3{X: m.Transform[12], Y: m.Transform[13], Z: m.Transform[14]}
 		d := p.Dist(camPos)
-		if d > 60.01 {
+		if !(d <= 60.01) {
 			t.Fatalf("near mesh emitted beyond ImpostorStartDistance: dist=%v", d)
 		}
 		if m.Fade < 1 {
@@ -70,10 +70,10 @@ func TestFoliageCollectVisibleTiersSplitAndCrossFade(t *testing.T) {
 	for _, imp := range impostors {
 		p := math3d.Vec3{X: imp.Transform[12], Y: imp.Transform[13], Z: imp.Transform[14]}
 		d := p.Dist(camPos)
-		if d < 47.99 || d > 220.01 {
+		if !(d >= 47.99) || !(d <= 220.01) {
 			t.Fatalf("impostor emitted outside [48, 220]: dist=%v", d)
 		}
-		if imp.Fade <= 0 || imp.Fade > 1 {
+		if !(imp.Fade > 0) || !(imp.Fade <= 1) {
 			t.Fatalf("impostor fade out of (0, 1]: %v", imp.Fade)
 		}
 		if imp.CrossFadeIn {
@@ -110,7 +110,7 @@ func TestFoliageCollectVisibleTiersSplitAndCrossFade(t *testing.T) {
 			if !ok {
 				t.Fatalf("cross-fade impostor at %v missing matching mesh instance", key)
 			}
-			if math.Abs(float64(mf+imp.Fade-1)) > 1e-4 {
+			if !(math.Abs(float64(mf+imp.Fade-1)) <= 1e-4) {
 				t.Fatalf("cross-fade sum at %v: mesh=%v + imp=%v != 1", key, mf, imp.Fade)
 			}
 		}
