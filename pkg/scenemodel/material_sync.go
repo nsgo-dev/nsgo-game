@@ -48,7 +48,7 @@ func (r *Renderer) syncMaterialFeatures() error {
 			feat := drawsFeatures(mat)
 			var fk materialFeatureKey
 			if feat {
-				fk = makeMaterialFeatureKey(*mat)
+				fk = makeMaterialFeatureKey(mat)
 			}
 			if fk == sm.key.features && (feat && drawsLobeMaps(mat)) == (sm.lobeMaps != nil) && (!feat && drawsClearcoatMaps(mat)) == (sm.clearcoatMaps != nil) {
 				continue

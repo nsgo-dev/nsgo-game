@@ -241,7 +241,7 @@ func liveFeatureKey(mat *Material) materialFeatureKey {
 	if !drawsFeatures(mat) {
 		return materialFeatureKey{}
 	}
-	return makeMaterialFeatureKey(*mat)
+	return makeMaterialFeatureKey(mat)
 }
 
 // transmissionTexture returns the transmission map Renderer samples for m: its TransmissionTexture when Renderer draws m as transmissive, otherwise nil.

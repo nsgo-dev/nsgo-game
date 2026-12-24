@@ -509,6 +509,21 @@ type OutlineWidthSource struct {
 
 // FeatureUniform returns the render3d.MaterialFeatureUniform carrying m's rim, backlight and anisotropy settings.
 func (m Material) FeatureUniform() render3d.MaterialFeatureUniform {
+	return featureUniform(&m)
+}
+
+// LobeUniform returns the render3d.MaterialLobeUniform carrying m's sheen and subsurface settings.
+func (m Material) LobeUniform() render3d.MaterialLobeUniform {
+	return lobeUniform(&m)
+}
+
+// HasFeatures reports whether m enables any optional lit-pass shading feature (rim, backlight, anisotropy, sheen, subsurface or a tint mask).
+func (m Material) HasFeatures() bool {
+	return hasFeatures(&m)
+}
+
+// featureUniform, lobeUniform and hasFeatures are Material.FeatureUniform, LobeUniform and HasFeatures taking a pointer: Material is over 1.6 KB, and Renderer.syncMaterialFeatures evaluates them for every part on every frame, where the value receivers' copies dominated its cost.
+func featureUniform(m *Material) render3d.MaterialFeatureUniform {
 	return render3d.MaterialFeatureUniform{
 		RimAmount:          m.Rim.Amount,
 		RimTint:            m.Rim.Tint,
@@ -518,14 +533,12 @@ func (m Material) FeatureUniform() render3d.MaterialFeatureUniform {
 	}
 }
 
-// LobeUniform returns the render3d.MaterialLobeUniform carrying m's sheen and subsurface settings.
-func (m Material) LobeUniform() render3d.MaterialLobeUniform {
+func lobeUniform(m *Material) render3d.MaterialLobeUniform {
 	return render3d.MaterialLobeUniform{Sheen: m.Sheen, Subsurface: m.Subsurface}
 }
 
-// HasFeatures reports whether m enables any optional lit-pass shading feature (rim, backlight, anisotropy, sheen, subsurface or a tint mask).
-func (m Material) HasFeatures() bool {
-	return m.FeatureUniform().Enabled() || m.LobeUniform().Enabled() || m.TintMaskTexture != nil
+func hasFeatures(m *Material) bool {
+	return featureUniform(m).Enabled() || lobeUniform(m).Enabled() || m.TintMaskTexture != nil
 }
 
 // HasOutline reports whether m draws an inverted-hull outline: no custom Shader, opaque, cutout or alpha-hashed mode (not AlphaBlend), finite positive OutlineWidth, and positive finite OutlineColor alpha.
@@ -1726,11 +1739,11 @@ type materialFeatureKey struct {
 	lobes     [render3d.MaterialLobeUniformSize / 4]uint32
 }
 
-func makeMaterialFeatureKey(m Material) materialFeatureKey {
+func makeMaterialFeatureKey(m *Material) materialFeatureKey {
 	var buf [render3d.MaterialFeatureUniformSize]byte
-	encoded := m.FeatureUniform().Encode(buf[:])
+	encoded := featureUniform(m).Encode(buf[:])
 	var lobeBuf [render3d.MaterialLobeUniformSize]byte
-	lobeEncoded := m.LobeUniform().Encode(lobeBuf[:])
+	lobeEncoded := lobeUniform(m).Encode(lobeBuf[:])
 	var lobes [render3d.MaterialLobeUniformSize / 4]uint32
 	for i := range lobes {
 		lobes[i] = binary.LittleEndian.Uint32(lobeEncoded[4*i:])
@@ -3064,7 +3077,7 @@ func (g *gltfObject) overlayMaterial(m Material, key materialKey) (Material, uin
 	}
 	m = overlayShading(m, over)
 	key.overlay, key.local = g.override, overKey.local
-	key.unlit, key.features = m.Unlit, makeMaterialFeatureKey(m)
+	key.unlit, key.features = m.Unlit, makeMaterialFeatureKey(&m)
 	return m, g.materialID(key), key, nil
 }
 
@@ -4352,7 +4365,7 @@ func (g *gltfObject) gltfTexture(ti int) (*Texture, error) {
 // fileMaterial returns the material of the material file at path, loaded through the ModelResolver's sceneformat.MaterialResolver.
 func (b *builder) fileMaterial(path string) (Material, uint32, materialKey, error) {
 	if m, ok := b.fileMats[path]; ok {
-		key := materialKey{file: path, index: -1, unlit: m.Unlit, shaderHash: customShaderKeyHash(&m), features: makeMaterialFeatureKey(m), valid: true}
+		key := materialKey{file: path, index: -1, unlit: m.Unlit, shaderHash: customShaderKeyHash(&m), features: makeMaterialFeatureKey(&m), valid: true}
 		return m, b.materialID(key), key, nil
 	}
 	mr, ok := b.models.(sceneformat.MaterialResolver)
@@ -4368,7 +4381,7 @@ func (b *builder) fileMaterial(path string) (Material, uint32, materialKey, erro
 		return Material{}, 0, materialKey{}, &materialBuildError{err: fmt.Errorf("material %q: %w", path, err)}
 	}
 	b.fileMats[path] = m
-	key := materialKey{file: path, index: -1, unlit: m.Unlit, shaderHash: customShaderKeyHash(&m), features: makeMaterialFeatureKey(m), valid: true}
+	key := materialKey{file: path, index: -1, unlit: m.Unlit, shaderHash: customShaderKeyHash(&m), features: makeMaterialFeatureKey(&m), valid: true}
 	return m, b.materialID(key), key, nil
 }
 
