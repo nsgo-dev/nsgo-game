@@ -575,6 +575,8 @@ type glbExporter struct {
 	skinnedMeshRoots []int
 	// lodSiblings maps the index of a node carrying a drawable's mesh in the hierarchy to the nodes of its coarser LOD levels (ExportOptions.LODs), which go right after it among its siblings.
 	lodSiblings map[int][]int
+	// skinnedMeshLODs maps the index of an identity root node carrying a skinned mesh split off or moved out of the hierarchy to the root nodes of its coarser LOD levels, so a visibility pointer track reaches them.
+	skinnedMeshLODs map[int][]int
 	// splitTransformNodes maps the source name of each glTF-sourced skinned node split into a mesh root and a transform node to the transform node's index, so a channel naming it targets the transform node.
 	splitTransformNodes map[string]int
 	// keepLayerTree, which only the deprecated EncodeGLB sets, exports every node reached from Built.Layers, with each layer node as a scene root, under the names layerTree records.
@@ -642,6 +644,7 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		lightIndex:          make(map[*Light]int),
 		meshNodeOf:          make(map[int]int),
 		lodSiblings:         make(map[int][]int),
+		skinnedMeshLODs:     make(map[int][]int),
 		instanceCache:       make(map[*Instances]map[string]any),
 	}
 }
@@ -1188,7 +1191,7 @@ func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.No
 				required = append(required, ch.Node)
 			}
 		}
-		// A pointer naming a node keeps it as a channel on that node does, and a transform track splits a skinned node as a transform channel does, so it lands on the node keeping the transform, which glTF does not ignore.
+		// A pointer naming a node keeps it as a channel on that node does, and a transform track splits a skinned node as a transform channel does, so it lands on the node keeping the transform, which glTF does not ignore. A weights or visibility track alone acts on the mesh, so it leaves a glTF-skinned node to gltfSkinOnRoot.
 		for _, p := range e.opts.Animations[ai].Pointers {
 			t := p.Target
 			if t == nil || t.Node == nil {
@@ -1197,7 +1200,7 @@ func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.No
 			if isNodeTransformPath(t.Path) {
 				e.animatedNodes[t.Node] = true
 			}
-			if e.nodeIncluded(t.Node) && !e.requiredNodes[t.Node] && (t.Path != string(GLBPathWeights) || !e.drawsGLTFSkin(t.Node)) {
+			if e.nodeIncluded(t.Node) && !e.requiredNodes[t.Node] && (t.Path != string(GLBPathWeights) && t.Path != nodeVisibilityPath || !e.drawsGLTFSkin(t.Node)) {
 				e.requiredNodes[t.Node] = true
 				required = append(required, t.Node)
 			}
@@ -1742,14 +1745,43 @@ func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPoint
 			e.addSkip("animation_channel", pointer, fmt.Sprintf("animation %q pointer targets nothing in the exported GLB", anim.Name))
 			continue
 		}
-		if p.Target != nil {
+		var mirrors []int
+		if t := p.Target; t != nil {
+			if t.Node != nil && t.Path == nodeVisibilityPath {
+				mirrors = e.geometryNodesOutside(e.nodeIndex[t.Node])
+			}
 			resolved := *p
 			resolved.Pointer, resolved.Target = pointer, nil
 			p = &resolved
 		}
 		out = append(out, p)
+		// The track is repeated, as the pointer strings it would take, on every node outside the target's subtree that draws its geometry, which KHR_node_visibility would otherwise leave visible.
+		for _, mi := range mirrors {
+			mirror := *p
+			mirror.Pointer = "/nodes/" + strconv.Itoa(mi) + "/" + nodeVisibilityPath
+			if seen[mirror.Pointer] {
+				return nil, fmt.Errorf("scenemodel: animation %d (%q) has duplicate pointer %q", ai, anim.Name, mirror.Pointer)
+			}
+			seen[mirror.Pointer] = true
+			out = append(out, &mirror)
+		}
 	}
 	return out, nil
+}
+
+// nodeVisibilityPath is the GLBPointerTarget Path of a node's KHR_node_visibility visible property.
+const nodeVisibilityPath = "extensions/" + gltf.ExtNodeVisibility + "/visible"
+
+// geometryNodesOutside returns, for exported node idx, the nodes outside its subtree that carry its drawable's geometry: the root node holding a split skinned mesh, and the nodes of the coarser LOD levels of that mesh or of a mesh idx carries itself, which go beside it rather than under it.
+func (e *glbExporter) geometryNodesOutside(idx int) []int {
+	var out []int
+	meshIdx := idx
+	if mi, split := e.meshNodeOf[idx]; split {
+		out = append(out, mi)
+		meshIdx = mi
+	}
+	out = append(out, e.skinnedMeshLODs[meshIdx]...)
+	return append(out, e.lodSiblings[idx]...)
 }
 
 // resolvePointerTarget returns the JSON pointer t names in the GLB being written, or "" when the GLB does not hold its object, and the object's name for ExportReport.Skipped.
@@ -2006,6 +2038,9 @@ func (e *glbExporter) exportGLTFSkinRoots(r *scene3d.Node) error {
 		if err != nil {
 			return err
 		}
+		if len(lods) > 0 {
+			e.skinnedMeshLODs[idx] = lods
+		}
 		e.skinnedMeshRoots = append(e.skinnedMeshRoots, lods...)
 	}
 	for _, c := range r.Children() {
@@ -2190,6 +2225,9 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 		lods, err := e.exportLODNodes(drawable, meshName, math3d.TransformIdentity(), drawable.Skin, true)
 		if err != nil {
 			return -1, false, err
+		}
+		if len(lods) > 0 {
+			e.skinnedMeshLODs[meshNodeIdx] = lods
 		}
 		e.skinnedMeshRoots = append(e.skinnedMeshRoots, lods...)
 	} else if drawable != nil {
