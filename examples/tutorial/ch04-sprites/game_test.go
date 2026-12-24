@@ -64,7 +64,7 @@ func TestBasketGlidesOneLaneAPress(t *testing.T) {
 	if w.basketLane != laneCount/2-1 {
 		t.Fatalf("basket heads for lane %d, want %d", w.basketLane, laneCount/2-1)
 	}
-	if w.basketX >= w.prevX {
+	if !(w.basketX < w.prevX) {
 		t.Fatalf("basket moved from %v to %v, want left", w.prevX, w.basketX)
 	}
 	for range 10 {
@@ -153,7 +153,7 @@ func TestLoopMovesTheStarSprite(t *testing.T) {
 	if after[0].Corners != before[0].Corners {
 		t.Fatalf("basket moved from %v to %v without input", before[0].Corners[0], after[0].Corners[0])
 	}
-	if s.star.Y <= starY {
+	if !(s.star.Y > starY) {
 		t.Fatalf("star sprite at y %v after a second, want below %v", s.star.Y, starY)
 	}
 }

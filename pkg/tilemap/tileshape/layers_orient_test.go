@@ -157,10 +157,10 @@ tiles:
 		enemy.VX, enemy.VY = 0, 120
 		pw.MoveAndSlideWith(enemy, dt, physics.MoveOptions{})
 	}
-	if player.Shape.Box.X <= 80 {
+	if !(player.Shape.Box.X > 80) {
 		t.Fatalf("player should ride conveyor past enemy-only fence X=80, got X=%v", player.Shape.Box.X)
 	}
-	if math.Abs(float64(enemy.Shape.Box.Right()-64)) > 0.1 {
+	if !(math.Abs(float64(enemy.Shape.Box.Right()-64)) <= 0.1) {
 		t.Fatalf("enemy should stop at fence X=64, got right=%v", enemy.Shape.Box.Right())
 	}
 
@@ -189,12 +189,12 @@ tiles:
 	for range 60 {
 		rw.Step(dt)
 	}
-	if convBox.X < 60 {
+	if !(convBox.X >= 60) {
 		t.Fatalf("rigid box on conveyor StaticRigidBodies should ride right, got X=%v (VX=%v)", convBox.X, convBox.VX)
 	}
 	iceTravel := iceBox.X - 176
 	stoneTravel := stoneBox.X - 336
-	if iceTravel <= stoneTravel*1.8 {
+	if !(iceTravel > stoneTravel*1.8) {
 		t.Fatalf("ice StaticRigidBodies box should slide much farther than stone: ice=%v stone=%v", iceTravel, stoneTravel)
 	}
 }
@@ -319,7 +319,7 @@ func TestIsometricStaggeredAndHexCollisionOutlines(t *testing.T) {
 					rw.Step(time.Second / 60)
 				}
 				// Ball should rest on top of the hex instead of falling past its center.
-				if ball.Y >= float32(center.Y) {
+				if !(ball.Y < float32(center.Y)) {
 					t.Fatalf("ball fell through hex collider: ball.Y=%v hexCenter.Y=%v", ball.Y, center.Y)
 				}
 			})

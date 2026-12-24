@@ -175,10 +175,10 @@ func TestSettingsMenuGamepadAloneChangesSavesAndReloads(t *testing.T) {
 	}
 
 	// Verify live subsystems received every saved setting.
-	if math.Abs(float64(g.mixer.Master())-0.80) > 1e-3 ||
-		math.Abs(float64(g.mixer.Volume(soundGroupMusic))-0.70) > 1e-3 ||
-		math.Abs(float64(g.mixer.Volume(soundGroupSFX))-0.60) > 1e-3 ||
-		math.Abs(float64(g.mixer.Volume("ui"))-0.50) > 1e-3 {
+	if !(math.Abs(float64(g.mixer.Master())-0.80) <= 1e-3) ||
+		!(math.Abs(float64(g.mixer.Volume(soundGroupMusic))-0.70) <= 1e-3) ||
+		!(math.Abs(float64(g.mixer.Volume(soundGroupSFX))-0.60) <= 1e-3) ||
+		!(math.Abs(float64(g.mixer.Volume("ui"))-0.50) <= 1e-3) {
 		t.Fatalf("live mixer = master:%v music:%v sfx:%v ui:%v",
 			g.mixer.Master(), g.mixer.Volume(soundGroupMusic), g.mixer.Volume(soundGroupSFX), g.mixer.Volume("ui"))
 	}
@@ -196,7 +196,7 @@ func TestSettingsMenuGamepadAloneChangesSavesAndReloads(t *testing.T) {
 	}
 	if !g.a11y.Captions || !g.a11y.SFXCaptions || !g.a11y.HighContrast || !g.a11y.ReduceMotion || !g.reduceFlashes ||
 		!g.a11y.ReduceFlashes || !g.a11y.Invincibility || !g.a11y.AutoAim || !g.a11y.HoldToToggle ||
-		g.a11y.ColorBlindMode != "protanopia" || math.Abs(g.a11y.GameSpeed-0.75) > 1e-4 {
+		g.a11y.ColorBlindMode != "protanopia" || !(math.Abs(g.a11y.GameSpeed-0.75) <= 1e-4) {
 		t.Fatalf("live a11y = %+v, reduceFlashes=%v", g.a11y, g.reduceFlashes)
 	}
 	if g.level.shakeScale != 0 {
@@ -227,7 +227,7 @@ func TestSettingsMenuGamepadAloneChangesSavesAndReloads(t *testing.T) {
 	}
 	app.SetGamepadButton(1, gamepad.ButtonRB, 1)
 	app.Advance(2 * testFrame)
-	if g.level.playerBody.VY >= 0 {
+	if !(g.level.playerBody.VY < 0) {
 		t.Fatalf("rebound jump button (RB) did not trigger jump: VY=%v", g.level.playerBody.VY)
 	}
 	app.SetGamepadButton(1, gamepad.ButtonRB, 0)
@@ -302,7 +302,7 @@ func TestSavedSettingsRestoreOnStartup(t *testing.T) {
 	if err := g.levelErr.Get(); err != nil {
 		t.Fatalf("level group failed to load: %v", err)
 	}
-	if math.Abs(float64(g.mixer.Master())-0.65) > 1e-3 || math.Abs(float64(g.mixer.Volume(soundGroupMusic))-0.40) > 1e-3 {
+	if !(math.Abs(float64(g.mixer.Master())-0.65) <= 1e-3) || !(math.Abs(float64(g.mixer.Volume(soundGroupMusic))-0.40) <= 1e-3) {
 		t.Fatalf("restored audio = master:%v music:%v", g.mixer.Master(), g.mixer.Volume(soundGroupMusic))
 	}
 	if g.quality.Level() != quality.High || g.loop.DrawRate != 60 || g.resolution != "1920x1080" {

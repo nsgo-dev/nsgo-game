@@ -95,7 +95,7 @@ func TestEnemyPathfindsAroundWallsWithAStar(t *testing.T) {
 	// Advance simulation so the skeleton actively navigates around the wall.
 	app.Advance(1800 * time.Millisecond)
 	movedPos := warden.Center()
-	if distPoints(startPos, movedPos) < 24 {
+	if !(distPoints(startPos, movedPos) >= 24) {
 		t.Fatalf("expected chasing enemy to move substantially along A* path: start=%+v end=%+v", startPos, movedPos)
 	}
 	if cap(warden.Path) != initialCap {
@@ -246,7 +246,7 @@ func TestSaveAndLoadSurvivesAppRestart(t *testing.T) {
 	app2.Press("id:btn-load")
 
 	restoredPos := g2.PlayerCenter()
-	if math.Abs(float64(restoredPos.X-savedPos.X)) > 0.01 || math.Abs(float64(restoredPos.Y-savedPos.Y)) > 0.01 {
+	if !(math.Abs(float64(restoredPos.X-savedPos.X)) <= 0.01) || !(math.Abs(float64(restoredPos.Y-savedPos.Y)) <= 0.01) {
 		t.Fatalf("restored player pos = %+v, want %+v", restoredPos, savedPos)
 	}
 	if !g2.HasRelic || !g2.DoorUnlocked {
@@ -366,7 +366,7 @@ func TestTouchStickMovesCardinallyAndDiagonallyWithOneThumb(t *testing.T) {
 	finger.Move(core.Point{X: stickCenter.X + 48, Y: stickCenter.Y})
 	app.Advance(250 * time.Millisecond)
 	afterRight := g.PlayerCenter()
-	if afterRight.X <= startPos.X+10 {
+	if !(afterRight.X > startPos.X+10) {
 		t.Fatalf("dragging stick right did not move hero right: start=%+v after=%+v", startPos, afterRight)
 	}
 
@@ -374,7 +374,7 @@ func TestTouchStickMovesCardinallyAndDiagonallyWithOneThumb(t *testing.T) {
 	finger.Move(core.Point{X: stickCenter.X + 40, Y: stickCenter.Y - 40})
 	app.Advance(250 * time.Millisecond)
 	afterUpRight := g.PlayerCenter()
-	if afterUpRight.X <= afterRight.X+6 || afterUpRight.Y >= afterRight.Y-6 {
+	if !(afterUpRight.X > afterRight.X+6) || !(afterUpRight.Y < afterRight.Y-6) {
 		t.Fatalf("dragging stick up-right did not move hero diagonally up-right: before=%+v after=%+v", afterRight, afterUpRight)
 	}
 
@@ -382,7 +382,7 @@ func TestTouchStickMovesCardinallyAndDiagonallyWithOneThumb(t *testing.T) {
 	finger.Move(core.Point{X: stickCenter.X - 40, Y: stickCenter.Y + 40})
 	app.Advance(250 * time.Millisecond)
 	afterDownLeft := g.PlayerCenter()
-	if afterDownLeft.X >= afterUpRight.X-6 || afterDownLeft.Y <= afterUpRight.Y+6 {
+	if !(afterDownLeft.X < afterUpRight.X-6) || !(afterDownLeft.Y > afterUpRight.Y+6) {
 		t.Fatalf("dragging stick down-left did not move hero diagonally down-left: before=%+v after=%+v", afterUpRight, afterDownLeft)
 	}
 
@@ -458,7 +458,7 @@ func TestTouchButtonsAttackInteractAndHideDuringDialogue(t *testing.T) {
 	if !g.Enemies[0].Defeated || g.Enemies[0].State.Current() != EnemyDefeated {
 		t.Fatalf("touch ATTACK did not defeat Bone Warden: state=%q defeated=%v", g.Enemies[0].State.Current(), g.Enemies[0].Defeated)
 	}
-	if gotX := g.PlayerCenter().X; gotX <= startX+2 {
+	if gotX := g.PlayerCenter().X; !(gotX > startX+2) {
 		t.Fatalf("simultaneous stick drag did not move hero right while attacking: startX=%.1f endX=%.1f", startX, gotX)
 	}
 
@@ -571,10 +571,10 @@ func TestTouchControlsPhoneSafeAreaSizesAndHUDLayout(t *testing.T) {
 			statusFrame := app.Find("id:status-bar").Frame
 			stageFrame := app.Find("id:stage-container").Frame
 
-			if stageFrame.Size.Width <= 0 || stageFrame.Size.Height <= 0 {
+			if !(stageFrame.Size.Width > 0) || !(stageFrame.Size.Height > 0) {
 				t.Fatalf("invalid stage frame %+v", stageFrame)
 			}
-			if hudFrame.Size.Width > tc.w || statusFrame.Origin.Y+statusFrame.Size.Height > tc.h {
+			if !(hudFrame.Size.Width <= tc.w) || !(statusFrame.Origin.Y+statusFrame.Size.Height <= tc.h) {
 				t.Fatalf("chrome exceeds window %vx%v: hud=%+v status=%+v", tc.w, tc.h, hudFrame, statusFrame)
 			}
 			if overlaps(hudFrame, stageFrame) {
@@ -588,7 +588,7 @@ func TestTouchControlsPhoneSafeAreaSizesAndHUDLayout(t *testing.T) {
 					t.Fatalf("touch control %q not visible", id)
 				}
 				f := controlFrame(t, g, id)
-				if f.Size.Width < 44 || f.Size.Height < 44 {
+				if !(f.Size.Width >= 44) || !(f.Size.Height >= 44) {
 					t.Fatalf("control %q smaller than 44pt minimum: %+v", id, f.Size)
 				}
 				wf := core.Bounds{
@@ -596,10 +596,10 @@ func TestTouchControlsPhoneSafeAreaSizesAndHUDLayout(t *testing.T) {
 					Size:   f.Size,
 				}
 				winFrames[id] = wf
-				if wf.Origin.X < tc.safe.Left ||
-					wf.Origin.Y < tc.safe.Top ||
-					wf.Origin.X+wf.Size.Width > tc.w-tc.safe.Right ||
-					wf.Origin.Y+wf.Size.Height > tc.h-tc.safe.Bottom {
+				if !(wf.Origin.X >= tc.safe.Left) ||
+					!(wf.Origin.Y >= tc.safe.Top) ||
+					!(wf.Origin.X+wf.Size.Width <= tc.w-tc.safe.Right) ||
+					!(wf.Origin.Y+wf.Size.Height <= tc.h-tc.safe.Bottom) {
 					t.Fatalf("control %q frame %+v falls outside safe area %+v of %vx%v", id, wf, tc.safe, tc.w, tc.h)
 				}
 				if overlaps(wf, hudFrame) {
@@ -610,7 +610,7 @@ func TestTouchControlsPhoneSafeAreaSizesAndHUDLayout(t *testing.T) {
 				}
 			}
 
-			if winFrames["attack"].Size.Width <= winFrames["interact"].Size.Width {
+			if !(winFrames["attack"].Size.Width > winFrames["interact"].Size.Width) {
 				t.Fatalf("ATTACK button (%+v) should be larger than USE button (%+v)", winFrames["attack"].Size, winFrames["interact"].Size)
 			}
 			for i := 0; i < len(ids); i++ {

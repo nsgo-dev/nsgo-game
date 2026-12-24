@@ -87,7 +87,7 @@ func TestVarsIsCanonicalAndOverlayOverridesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadStarburstConfig(extreme): %v", err)
 	}
-	if extremeCfg.playerMaxHP < 1 || extremeCfg.novaCooldownSec <= 0 || extremeCfg.orbMagnetRadius <= 0 || extremeCfg.spawnRateScale <= 0 {
+	if extremeCfg.playerMaxHP < 1 || !(extremeCfg.novaCooldownSec > 0) || !(extremeCfg.orbMagnetRadius > 0) || !(extremeCfg.spawnRateScale > 0) {
 		t.Fatalf("extreme values were not clamped safely: %+v", extremeCfg)
 	}
 }

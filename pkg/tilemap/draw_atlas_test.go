@@ -41,7 +41,7 @@ func TestDrawLayerBatchesVisiblePlainTiles(t *testing.T) {
 		d.Ops = d.Ops[:0]
 		m.DrawLayer(&d, &m.Layers[0], cam)
 	})
-	if allocs > 3 {
+	if !(allocs <= 3) {
 		t.Fatalf("steady-state DrawLayer allocated %v times, want only NSGo's 3 DrawAtlas allocations", allocs)
 	}
 }

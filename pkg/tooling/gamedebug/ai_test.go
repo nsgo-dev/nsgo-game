@@ -190,7 +190,7 @@ func TestDrawSteeringAndPrimitivesRespectZoomAndVisibility(t *testing.T) {
 				lines++
 			case core.DrawLineWidth:
 				lineWidths++
-				if math.Abs(float64(op.W-wantLW)) > 1e-4 {
+				if !(math.Abs(float64(op.W-wantLW)) <= 1e-4) {
 					t.Fatalf("zoom %v: line width = %v, want %v", zoom, op.W, wantLW)
 				}
 			}

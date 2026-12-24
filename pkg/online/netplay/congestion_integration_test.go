@@ -297,13 +297,13 @@ func TestPacedUDPOver2Mbit50ms1PctLoss5MBWith60HzUnreliable(t *testing.T) {
 			t.Logf("elapsed=%v goodput=%.0f B/s (%.1f%% of 2Mbit/s) unrel=%d/%d meanAdded=%v maxAdded=%v retx=%.2f%% (%d/%d)",
 				elapsed, goodput, 100*goodput/linkBandwidth, unrelRecv, unrelSent, meanAddedLatency, maxAddedLatency, 100*retxRatio, wireRelSent-uniqueRelSent, uniqueRelSent)
 
-			if goodput < 0.80*linkBandwidth {
+			if !(goodput >= 0.80*linkBandwidth) {
 				t.Fatalf("goodput = %.0f B/s (%.1f%%), want >= 80%% (%.0f B/s)", goodput, 100*goodput/linkBandwidth, 0.80*linkBandwidth)
 			}
 			if maxAddedLatency >= 100*time.Millisecond {
 				t.Fatalf("unreliable max added latency = %v (mean %v), want < 100ms", maxAddedLatency, meanAddedLatency)
 			}
-			if retxRatio >= 0.05 {
+			if !(retxRatio < 0.05) {
 				t.Fatalf("retransmit ratio = %.2f%%, want < 5%%", 100*retxRatio)
 			}
 			if observedRateInFlight <= 0 || observedQueueInFlight <= 0 || observedDrainInFlight <= 0 {
@@ -417,13 +417,13 @@ func TestPacedRelayOver2Mbit50ms1PctLoss5MBWith60HzUnreliable(t *testing.T) {
 	if !ok || st.SendRate <= 0 {
 		t.Fatalf("rtA.LinkStats(3) = (%+v, %v)", st, ok)
 	}
-	if goodput < 0.80*linkBandwidth {
+	if !(goodput >= 0.80*linkBandwidth) {
 		t.Fatalf("relay goodput = %.0f B/s (%.1f%%), want >= 80%%", goodput, 100*goodput/linkBandwidth)
 	}
 	if maxAddedLatency >= 100*time.Millisecond {
 		t.Fatalf("relay unreliable max added latency = %v, want < 100ms", maxAddedLatency)
 	}
-	if st.Loss >= 0.05 {
+	if !(st.Loss < 0.05) {
 		t.Fatalf("relay loss/retransmit ratio = %.2f%%, want < 5%%", 100*st.Loss)
 	}
 }
@@ -515,7 +515,7 @@ func Test60HzReliableStreamPacketCountRatio(t *testing.T) {
 	totalWire := stA.PacketsSent + stB.PacketsSent
 	totalData := uint64(frames * 2)
 	ratio := float64(totalWire) / float64(totalData)
-	if ratio > 1.1 {
+	if !(ratio <= 1.1) {
 		t.Fatalf("60 Hz bidirectional reliable packet ratio = %.3f (wire=%d data=%d), want <= 1.100", ratio, totalWire, totalData)
 	}
 }
@@ -832,7 +832,7 @@ func TestRateControllerPerLaneRecoveryIsolation(t *testing.T) {
 	rc.onLoss(now.Add(100*time.Millisecond), ReliableLane(0), 995, 1000, false)
 	rateBeforeRTO := rc.rate
 	rc.onLoss(now.Add(110*time.Millisecond), ChannelReliableOrdered, 2, 6, true)
-	if rc.rate >= rateBeforeRTO {
+	if !(rc.rate < rateBeforeRTO) {
 		t.Fatalf("RTO on ChannelReliableOrdered was suppressed by ReliableLane(0) recoverySeq: before=%.0f after=%.0f", rateBeforeRTO, rc.rate)
 	}
 }

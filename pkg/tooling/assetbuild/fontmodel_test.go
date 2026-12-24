@@ -129,10 +129,10 @@ func TestFontTargetBakesABitmapFont(t *testing.T) {
 	if f.Size != 16 || f.Face != "Go" || len(f.Glyphs) != 4 || len(f.Pages) != 1 {
 		t.Fatalf("font = size %v, face %q, %d glyphs, %d pages", f.Size, f.Face, len(f.Glyphs), len(f.Pages))
 	}
-	if g := f.Glyphs[' ']; g.Frame.W != 0 || g.XAdvance <= 0 {
+	if g := f.Glyphs[' ']; g.Frame.W != 0 || !(g.XAdvance > 0) {
 		t.Fatalf("space = %+v, want no ink and an advance", g)
 	}
-	if g := f.Glyphs['A']; g.Frame.W <= 0 || g.Frame.H <= 0 || g.YOffset < 0 || g.YOffset+g.Frame.H > f.Base+1 {
+	if g := f.Glyphs['A']; !(g.Frame.W > 0) || !(g.Frame.H > 0) || !(g.YOffset >= 0) || !(g.YOffset+g.Frame.H <= f.Base+1) {
 		t.Fatalf("A = %+v, base %v", g, f.Base)
 	}
 	// The kerning between the baked characters is the font's, at the baked size in whole pixels.
@@ -164,7 +164,7 @@ func TestFontTargetBakesABitmapFont(t *testing.T) {
 			}
 		}
 	}
-	if f.LineHeight < 16 || f.Base <= 0 || f.Base > f.LineHeight {
+	if !(f.LineHeight >= 16) || !(f.Base > 0) || !(f.Base <= f.LineHeight) {
 		t.Fatalf("line height %v, base %v", f.LineHeight, f.Base)
 	}
 }
@@ -207,7 +207,7 @@ func TestEditingAFontSidecarRebakesIt(t *testing.T) {
 	writeFile(t, sidecar, []byte("version: 1\nfont:\n  size: 32\n  chars: '0123456789'\n  padding: 3\n"))
 	wantStatuses(t, build(t, root, assetbuild.Builder{}), map[string]assetbuild.Status{fontID: assetbuild.Built, modelID: assetbuild.UpToDate})
 	after := loadFont(t, root, "assets/fonts/hud.fnt")
-	if after.Size != 32 || len(after.Glyphs) != 10 || after.LineHeight <= before.LineHeight {
+	if after.Size != 32 || len(after.Glyphs) != 10 || !(after.LineHeight > before.LineHeight) {
 		t.Fatalf("with the sidecar: size %v, %d glyphs, line height %v (was %v)", after.Size, len(after.Glyphs), after.LineHeight, before.LineHeight)
 	}
 	if _, ok := after.Glyphs['A']; ok {
@@ -368,7 +368,7 @@ func TestEditingAModelSidecarRepacksIt(t *testing.T) {
 	if top.Scale != (math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}) || len(top.Children) != 1 || doc.Nodes[top.Children[0]].Name != "tri" {
 		t.Fatalf("scene root = %+v", top)
 	}
-	if w := doc.Nodes[top.Children[0]].WorldMatrix; math.Abs(float64(w[0])-0.5) > 1e-6 {
+	if w := doc.Nodes[top.Children[0]].WorldMatrix; !(math.Abs(float64(w[0])-0.5) <= 1e-6) {
 		t.Fatalf("the triangle's world matrix is not scaled by 0.5: %v", w)
 	}
 

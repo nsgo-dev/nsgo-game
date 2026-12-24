@@ -181,7 +181,7 @@ func TestAbilityHitCueAndFuryActiveCueEndToEnd(t *testing.T) {
 	})
 	app.Settle()
 
-	if _, alpha, ok := runner.FlashState("hero"); !ok || alpha <= 0 {
+	if _, alpha, ok := runner.FlashState("hero"); !ok || !(alpha > 0) {
 		t.Fatalf("expected active hit flash after cleave, got ok=%v alpha=%v", ok, alpha)
 	}
 	if sx, sy := runner.ShakeOffset(); sx == 0 && sy == 0 {

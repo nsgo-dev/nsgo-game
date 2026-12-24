@@ -234,7 +234,7 @@ func TestBlendFloat64AndSlerpQuatEdgeCases(t *testing.T) {
 	mid := slerp(a, bNeg, 0.5)
 	wantSin := math.Sin(math.Pi / 8)
 	wantCos := math.Cos(math.Pi / 8)
-	if math.Abs(float64(mid.Z)-wantSin) > 1e-4 || math.Abs(float64(mid.W)-wantCos) > 1e-4 {
+	if !(math.Abs(float64(mid.Z)-wantSin) <= 1e-4) || !(math.Abs(float64(mid.W)-wantCos) <= 1e-4) {
 		t.Fatalf("slerp midpoint = %+v, want Z=%v W=%v", mid, wantSin, wantCos)
 	}
 	// NaN quaternion falls back to finite peer without producing NaN.

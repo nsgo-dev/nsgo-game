@@ -456,7 +456,7 @@ func TestDrawPlatformAndVirtualResolutionTransform(t *testing.T) {
 
 	// MeasurePlatform: max line width = 5*6 = 30, 2 lines of 12 + 2 spacing = 26.
 	wantSize := core.Size{Width: 30, Height: 26}
-	if math.Abs(float64(measured.Width-wantSize.Width)) > 1e-4 || math.Abs(float64(measured.Height-wantSize.Height)) > 1e-4 {
+	if !(math.Abs(float64(measured.Width-wantSize.Width)) <= 1e-4) || !(math.Abs(float64(measured.Height-wantSize.Height)) <= 1e-4) {
 		t.Fatalf("MeasurePlatform = %+v, want %+v", measured, wantSize)
 	}
 }

@@ -257,12 +257,12 @@ func TestSDFGlyphEdgesStaySharpAcrossScales(t *testing.T) {
 			s := float64(size/testFontSize) * float64(pixelScale)
 			// The image is resolved at a scale within 2^(1/32) of s and spans the glyph's 12x24 rectangle in points.
 			q := float64(img.Rect.Dx()) / 12
-			if math.Abs(q/s-1) > 0.03+1/(12*s) {
+			if !(math.Abs(q/s-1) <= 0.03+1/(12*s)) {
 				t.Fatalf("size %v scale %v: resolved %d pixels wide, want about %v", size, pixelScale, img.Rect.Dx(), 12*s)
 			}
 			// The image is whole pixels, so it may reach up to a pixel past the glyph's rectangle.
 			em := float64(size) / testFontSize
-			if w := float64(glyphOp(d).W); w < 12*em-1e-3 || w > 12*em+1.05/float64(pixelScale) {
+			if w := float64(glyphOp(d).W); !(w >= 12*em-1e-3) || !(w <= 12*em+1.05/float64(pixelScale)) {
 				t.Fatalf("size %v: drawn %v points wide, want %v", size, w, 12*em)
 			}
 			mid := img.Rect.Dy() / 2
@@ -273,10 +273,10 @@ func TestSDFGlyphEdgesStaySharpAcrossScales(t *testing.T) {
 			}
 			// q is the scale the image was resolved at: its pixels over the points it is drawn across, in atlas pixels.
 			q = float64(img.Rect.Dx()) * em / float64(glyphOp(d).W)
-			if math.Abs(total-barWidth*q) > 0.6 {
+			if !(math.Abs(total-barWidth*q) <= 0.6) {
 				t.Fatalf("size %v scale %v: bar covers %.2f pixels, want %.2f", size, pixelScale, total, barWidth*q)
 			}
-			if math.Abs(left-barLeft*q) > 0.6 {
+			if !(math.Abs(left-barLeft*q) <= 0.6) {
 				t.Fatalf("size %v scale %v: bar starts at %.2f, want %.2f", size, pixelScale, left, barLeft*q)
 			}
 		}
@@ -295,7 +295,7 @@ func TestSDFDiskStaysRoundWhenEnlarged(t *testing.T) {
 			ax, ay := (float64(x)+0.5)/q+16, (float64(y)+0.5)/q
 			dist := (diskRadius - math.Hypot(ax-diskCenterX, ay-diskCenterY)) * q
 			c := coverage(img, x, y)
-			if dist > 1 && c < 0.99 || dist < -1 && c > 0.01 {
+			if !(dist <= 1) && !(c >= 0.99) || !(dist >= -1) && !(c <= 0.01) {
 				t.Fatalf("pixel (%d, %d) %.2f pixels from the outline has coverage %.2f", x, y, dist, c)
 			}
 		}

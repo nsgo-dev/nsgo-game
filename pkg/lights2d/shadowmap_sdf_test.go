@@ -145,7 +145,7 @@ func TestPointLightPCF5AndPCF13SmoothPenumbraMonotonic(t *testing.T) {
 	umbraEval, _, _ := scEval.EvaluateAt(190, 130)
 	for y := 61; y <= 125; y++ {
 		cur, _, _ := scEval.EvaluateAt(190, float32(y))
-		if cur > prevEval+0.01 {
+		if !(cur <= prevEval+0.01) {
 			t.Errorf("EvaluateAt PCF13 non-monotonic at y=%d: prev=%.4f cur=%.4f", y, prevEval, cur)
 		}
 		if cur > umbraEval+0.03 && cur < litEval-0.03 {
@@ -377,7 +377,7 @@ func TestPointLightOccluderOnCenterAndZeroOccluders(t *testing.T) {
 		Occluders: []lights2d.Occluder{onCenterWall},
 	}
 	r, g, b := sc.EvaluateAt(60, 40)
-	if math.IsNaN(float64(r)) || math.IsNaN(float64(g)) || math.IsNaN(float64(b)) || r <= 0.1 {
+	if math.IsNaN(float64(r)) || math.IsNaN(float64(g)) || math.IsNaN(float64(b)) || !(r > 0.1) {
 		t.Fatalf("occluder on light center produced bad lighting at (60,40): (%v,%v,%v)", r, g, b)
 	}
 	d := core.NewDrawing(nil)
@@ -513,7 +513,7 @@ func TestNormalSpriteGPUShadowedMatchesCPU(t *testing.T) {
 				}
 			}
 			meanErr := float64(sumAbsErr) / float64(max(1, count))
-			if meanErr > 4.0 {
+			if !(meanErr <= 4.0) {
 				t.Errorf("%s: GPU vs CPU mean channel error = %.2f (> 4.0/255)", tc.name, meanErr)
 			}
 			if interiorMaxErr > 6 {
@@ -582,35 +582,35 @@ func TestBuildOccluderSDFAccuracyAndShaderDecode(t *testing.T) {
 		t.Fatalf("SDF bounds = %+v, want %+v", sdf.Bounds(), bounds)
 	}
 	wantMaxDist := float32(math.Hypot(200, 100))
-	if math.Abs(float64(sdf.MaxDist()-wantMaxDist)) > 1e-3 {
+	if !(math.Abs(float64(sdf.MaxDist()-wantMaxDist)) <= 1e-3) {
 		t.Fatalf("SDF MaxDist = %v, want %v", sdf.MaxDist(), wantMaxDist)
 	}
 
 	// 1. Inside closed rect center (40, 50): exact signed distance is -20.
-	if d := sdf.SampleSDF(40, 50); math.Abs(float64(d)-(-20)) > 0.75 {
+	if d := sdf.SampleSDF(40, 50); !(math.Abs(float64(d)-(-20)) <= 0.75) {
 		t.Errorf("SampleSDF(rect center 40,50) = %.3f, want ~ -20", d)
 	}
 	// 2. On rect edge (20, 50): ~0.
-	if d := sdf.SampleSDF(20, 50); math.Abs(float64(d)) > 0.75 {
+	if d := sdf.SampleSDF(20, 50); !(math.Abs(float64(d)) <= 0.75) {
 		t.Errorf("SampleSDF(rect edge 20,50) = %.3f, want ~ 0", d)
 	}
 	// 3. Outside rect at (10, 50): +10.
-	if d := sdf.SampleSDF(10, 50); math.Abs(float64(d)-10) > 0.75 {
+	if d := sdf.SampleSDF(10, 50); !(math.Abs(float64(d)-10) <= 0.75) {
 		t.Errorf("SampleSDF(outside rect 10,50) = %.3f, want ~ +10", d)
 	}
 	// 4. Inside circle center (120, 50): ~ -15.
-	if d := sdf.SampleSDF(120, 50); math.Abs(float64(d)-(-15)) > 0.9 {
+	if d := sdf.SampleSDF(120, 50); !(math.Abs(float64(d)-(-15)) <= 0.9) {
 		t.Errorf("SampleSDF(circle center 120,50) = %.3f, want ~ -15", d)
 	}
 	// 5. On circle boundary (135, 50): ~ 0.
-	if d := sdf.SampleSDF(135, 50); math.Abs(float64(d)) > 0.9 {
+	if d := sdf.SampleSDF(135, 50); !(math.Abs(float64(d)) <= 0.9) {
 		t.Errorf("SampleSDF(circle edge 135,50) = %.3f, want ~ 0", d)
 	}
 	// 6. Near open segment (165, 20): must be non-negative (~0 on segment, +5 at y=25).
-	if d := sdf.SampleSDF(165, 20); d < -1e-4 || d > 0.75 {
+	if d := sdf.SampleSDF(165, 20); !(d >= -1e-4) || !(d <= 0.75) {
 		t.Errorf("SampleSDF(open segment 165,20) = %.3f, want in [0, 0.75]", d)
 	}
-	if d := sdf.SampleSDF(165, 25); math.Abs(float64(d)-5) > 0.75 {
+	if d := sdf.SampleSDF(165, 25); !(math.Abs(float64(d)-5) <= 0.75) {
 		t.Errorf("SampleSDF(near open segment 165,25) = %.3f, want ~ +5", d)
 	}
 
@@ -630,14 +630,14 @@ func TestBuildOccluderSDFAccuracyAndShaderDecode(t *testing.T) {
 	}
 	normIn := float64(uint16(cIn.R)<<8|uint16(cIn.G)) / 65535.0
 	decIn := (normIn*2.0 - 1.0) * float64(sdf.MaxDist())
-	if math.Abs(decIn-(-19.5)) > 0.6 {
+	if !(math.Abs(decIn-(-19.5)) <= 0.6) {
 		t.Errorf("16-bit RG8 decoded inside rect = %.3f, want ~ -19.5", decIn)
 	}
 	// Check texel (10, 50) -> world (10.5, 50.5) outside rect (~ +9.5).
 	cOut := pix.RGBAAt(10, 50)
 	normOut := float64(uint16(cOut.R)<<8|uint16(cOut.G)) / 65535.0
 	decOut := (normOut*2.0 - 1.0) * float64(sdf.MaxDist())
-	if math.Abs(decOut-9.5) > 0.6 {
+	if !(math.Abs(decOut-9.5) <= 0.6) {
 		t.Errorf("16-bit RG8 decoded outside rect = %.3f, want ~ +9.5", decOut)
 	}
 
@@ -674,7 +674,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	// 9. Out-of-bounds SampleSDF queries stay finite and monotonic outside bounds.
 	outNear := sdf.SampleSDF(-5, 50)
 	outFar := sdf.SampleSDF(-25, 50)
-	if outNear <= 0 || outFar <= outNear+15 {
+	if !(outNear > 0) || !(outFar > outNear+15) {
 		t.Errorf("out-of-bounds SampleSDF not monotonically increasing: near=%.2f far=%.2f", outNear, outFar)
 	}
 }
@@ -720,7 +720,7 @@ func TestBuildOccluderSDFEdgeGuards(t *testing.T) {
 	if emptySDF == nil {
 		t.Fatal("empty occluders BuildOccluderSDF returned nil")
 	}
-	if d := emptySDF.SampleSDF(50, 50); math.Abs(float64(d-emptySDF.MaxDist())) > 1e-3 {
+	if d := emptySDF.SampleSDF(50, 50); !(math.Abs(float64(d-emptySDF.MaxDist())) <= 1e-3) {
 		t.Errorf("empty SDF SampleSDF = %v, want MaxDist %v", d, emptySDF.MaxDist())
 	}
 	// NaN/Inf SampleSDF queries return 0 safely.
@@ -762,7 +762,7 @@ func TestBuildOccluderSDFEdgeGuards(t *testing.T) {
 		}
 	}
 	// Left lobe of bowtie (45, 60) is inside the bowtie -> negative signed distance.
-	if d := degSDF.SampleSDF(45, 60); d >= 0 {
+	if d := degSDF.SampleSDF(45, 60); !(d < 0) {
 		t.Errorf("bowtie interior (45,60) = %.3f, want negative", d)
 	}
 }
@@ -951,10 +951,10 @@ func TestDirectionalDownwindOccludersAndLargeWorldEvaluateAt(t *testing.T) {
 	}
 	rShad, _, _ := largeScene.EvaluateAt(530, 500)
 	rLit, _, _ := largeScene.EvaluateAt(530, 512)
-	if rShad > 0.25 {
+	if !(rShad <= 0.25) {
 		t.Errorf("10000x10000 world behind thin 4px wall EvaluateAt = %.3f, want dark shadow (<= 0.25)", rShad)
 	}
-	if rLit < 0.85 {
+	if !(rLit >= 0.85) {
 		t.Errorf("10000x10000 world beside thin 4px wall EvaluateAt = %.3f, want full lit (>= 0.85)", rLit)
 	}
 }
@@ -1384,10 +1384,10 @@ func TestBuildOccluderSDFNegativeOriginWindingAndConcave(t *testing.T) {
 	} {
 		dCCW := sdfCCW.SampleSDF(pt.x, pt.y)
 		dCW := sdfCW.SampleSDF(pt.x, pt.y)
-		if math.Abs(float64(dCCW-dCW)) > 1e-4 {
+		if !(math.Abs(float64(dCCW-dCW)) <= 1e-4) {
 			t.Errorf("%s: CW (%.4f) != CCW (%.4f)", pt.name, dCW, dCCW)
 		}
-		if math.Abs(float64(dCCW)-pt.wantExact) > pt.tol {
+		if !(math.Abs(float64(dCCW)-pt.wantExact) <= pt.tol) {
 			t.Errorf("%s (%v,%v): SampleSDF = %.3f, want %.3f ± %.2f", pt.name, pt.x, pt.y, dCCW, pt.wantExact, pt.tol)
 		}
 	}

@@ -23,7 +23,7 @@ func TestCrowdRoomRunsDrawsAndTogglesObstacle(t *testing.T) {
 	if c.Loop.Steps() == 0 {
 		t.Fatal("expected simulation steps to advance")
 	}
-	if ov := c.Scene.MaxOverlap(); ov > 0.10*AgentRadius {
+	if ov := c.Scene.MaxOverlap(); !(ov <= 0.10*AgentRadius) {
 		t.Fatalf("MaxOverlap = %.4f > %.4f", ov, 0.10*AgentRadius)
 	}
 	for i, u := range c.Scene.Units {
@@ -44,7 +44,7 @@ func TestCrowdRoomRunsDrawsAndTogglesObstacle(t *testing.T) {
 	if !c.Scene.Obstacle {
 		t.Fatal("expected dynamic obstacle to be enabled")
 	}
-	if ov := c.Scene.MaxOverlap(); ov > 0.10*AgentRadius {
+	if ov := c.Scene.MaxOverlap(); !(ov <= 0.10*AgentRadius) {
 		t.Fatalf("MaxOverlap with dynamic obstacle = %.4f > %.4f", ov, 0.10*AgentRadius)
 	}
 }

@@ -782,7 +782,7 @@ func TestMultichannelAudioNeedsADownmix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Channels != 2 || got.PeakDBFS() < -1.01 {
+	if got.Channels != 2 || !(got.PeakDBFS() >= -1.01) {
 		t.Fatalf("converted %d channels peaking at %.2f dBFS; want the centre downmixed to stereo and normalized to -1", got.Channels, got.PeakDBFS())
 	}
 }

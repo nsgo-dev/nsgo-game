@@ -144,7 +144,7 @@ func TestChargeMoveNeedsTheCharge(t *testing.T) {
 	}
 	x := p.f.X
 	run(m, 15, neutral, neutral)
-	if p.f.X-x < 40 {
+	if !(p.f.X-x >= 40) {
 		t.Fatalf("ram moved %.1f points forward, want at least 40", p.f.X-x)
 	}
 }
@@ -341,7 +341,7 @@ func TestFightersFaceEachOtherAndStayApart(t *testing.T) {
 	place(m, 100)
 	a, b := m.players[0], m.players[1]
 	run(m, 120, rel(a, fighting.Forward), rel(b, fighting.Forward))
-	if gap := b.f.X - a.f.X; gap < m.rules.PushWidth-0.01 {
+	if gap := b.f.X - a.f.X; !(gap >= m.rules.PushWidth-0.01) {
 		t.Fatalf("walking into each other left them %.1f apart, want at least %v", gap, m.rules.PushWidth)
 	}
 	// A jump over the other fighter turns both around once they land.

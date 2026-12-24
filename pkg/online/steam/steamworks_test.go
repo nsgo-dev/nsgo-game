@@ -65,7 +65,7 @@ func TestNewClientDriverBridgesSharedSteamworksClient(t *testing.T) {
 		gotFloat = v
 	})
 	app.Advance(0)
-	if gotInt != 7 || gotFloat < 0.94 || gotFloat > 0.96 {
+	if gotInt != 7 || !(gotFloat >= 0.94) || !(gotFloat <= 0.96) {
 		t.Fatalf("GetStatInt=%d GetStatFloat=%v", gotInt, gotFloat)
 	}
 

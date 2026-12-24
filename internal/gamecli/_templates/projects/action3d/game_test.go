@@ -152,7 +152,7 @@ func TestTheDoorBlocksTheGateUntilTheKeyOpensIt(t *testing.T) {
 	for range 90 {
 		g.step(controls{moveY: 1}, step)
 	}
-	if g.hero.pos.Z < -4.5 {
+	if !(g.hero.pos.Z >= -4.5) {
 		t.Fatalf("walked through the locked door to %v", g.hero.pos)
 	}
 	// Picking up the key fires the scene's collected event, whose connection unlocks the door.
@@ -166,7 +166,7 @@ func TestTheDoorBlocksTheGateUntilTheKeyOpensIt(t *testing.T) {
 	for range 90 {
 		g.step(controls{moveY: 1}, step)
 	}
-	if g.hero.pos.Z > -6 {
+	if !(g.hero.pos.Z <= -6) {
 		t.Fatalf("the open gate still stops the hero at %v", g.hero.pos)
 	}
 }
@@ -235,7 +235,7 @@ func TestActorsPushApartOnlyWhenTheirCapsulesMeet(t *testing.T) {
 	beside := e.pos.Add(math3d.Vec3{X: 0.2})
 	place(g.hero, beside)
 	g.separate()
-	if gap := flat(g.hero.pos.Sub(e.pos)).Len(); gap < g.hero.tune.Radius+e.tune.Radius-1e-3 {
+	if gap := flat(g.hero.pos.Sub(e.pos)).Len(); !(gap >= g.hero.tune.Radius+e.tune.Radius-1e-3) {
 		t.Fatalf("overlapping capsules left %v apart", gap)
 	}
 }
@@ -295,15 +295,15 @@ func TestTheCameraSpringArmClearsACorner(t *testing.T) {
 	if _, ok := g.world.RaycastFirst(p3(target), p3(want.Pos)); ok {
 		t.Fatal("a ray along the arm hits the pillar, so the corner no longer tests what a ray misses")
 	}
-	if gap := boxGap(want.Pos, center, half); gap > cameraProbeRadius {
+	if gap := boxGap(want.Pos, center, half); !(gap <= cameraProbeRadius) {
 		t.Fatalf("the unpulled camera sits %v from the pillar, beyond the probe's %v", gap, cameraProbeRadius)
 	}
 
 	cam := g.camera(1, 1)
-	if pulled := target.Sub(cam.Pos).Len(); pulled >= cameraDistance {
+	if pulled := target.Sub(cam.Pos).Len(); !(pulled < cameraDistance) {
 		t.Fatalf("the camera stayed %v from the hero, want it pulled in from %v", pulled, cameraDistance)
 	}
-	if gap := boxGap(cam.Pos, center, half); gap < cameraProbeRadius-0.01 {
+	if gap := boxGap(cam.Pos, center, half); !(gap >= cameraProbeRadius-0.01) {
 		t.Fatalf("the camera sits %v from the pillar, inside the probe's %v", gap, cameraProbeRadius)
 	}
 }

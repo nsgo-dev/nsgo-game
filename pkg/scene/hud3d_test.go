@@ -468,7 +468,7 @@ func TestHUD3DSafeAreaInsetsAndAnchors(t *testing.T) {
 
 	near := func(name string, got, want core.Points) {
 		t.Helper()
-		if math.Abs(float64(got-want)) > 0.5 {
+		if !(math.Abs(float64(got-want)) <= 0.5) {
 			t.Errorf("%s = %v, want %v", name, got, want)
 		}
 	}

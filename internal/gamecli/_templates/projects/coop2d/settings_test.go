@@ -144,7 +144,7 @@ func TestSettingsSaveAndSurviveARelaunch(t *testing.T) {
 	for range 4 {
 		pressSettingsPad(app, gamepad.ButtonDPadLeft)
 	}
-	if got := c.settingsMenu.Settings().Audio.Master; math.Abs(got-0.8) > 1e-3 {
+	if got := c.settingsMenu.Settings().Audio.Master; !(math.Abs(got-0.8) <= 1e-3) {
 		t.Fatalf("master volume = %v after D-pad Left, want 0.8", got)
 	}
 	pressSettingsPad(app, gamepad.ButtonEast)
@@ -160,7 +160,7 @@ func TestSettingsSaveAndSurviveARelaunch(t *testing.T) {
 	if app.Exists("id:first-launch-accessibility") {
 		t.Fatal("the first-launch prompt came back after a relaunch")
 	}
-	if got := c.settingsMenu.Settings().Audio.Master; math.Abs(got-0.8) > 1e-3 {
+	if got := c.settingsMenu.Settings().Audio.Master; !(math.Abs(got-0.8) <= 1e-3) {
 		t.Fatalf("the relaunched settings hold master %v, want 0.8", got)
 	}
 	if !c.assist.CaptionsEnabled() || !c.assist.SFXCaptionsEnabled() {

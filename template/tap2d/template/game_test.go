@@ -139,7 +139,7 @@ func TestRunDifficultyRampsAndRetryIsImmediate(t *testing.T) {
 	if r.Score != 5 {
 		t.Fatalf("score = %d, want 5", r.Score)
 	}
-	if r.speed() <= r.Difficulty.StartSpeed {
+	if !(r.speed() > r.Difficulty.StartSpeed) {
 		t.Fatal("speed did not ramp")
 	}
 	r.GameOver = true
@@ -156,7 +156,7 @@ func TestRunAdvancesObstacles(t *testing.T) {
 	r := newRun(defaultDifficulty())
 	before := r.Obstacles[0].X
 	r.Step(time.Second)
-	if r.Obstacles[0].X >= before {
+	if !(r.Obstacles[0].X < before) {
 		t.Fatalf("obstacle did not move: %v >= %v", r.Obstacles[0].X, before)
 	}
 }

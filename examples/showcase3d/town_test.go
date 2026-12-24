@@ -69,7 +69,7 @@ func TestTownLoadsTheSquare(t *testing.T) {
 		t.Errorf("solid footprints = %d, want the houses, stalls, trees and lanterns", len(tw.solids))
 	}
 	for _, f := range tw.solids {
-		if f.minX < 1.5 && f.maxX > -1.5 && f.minZ < 4.5 && f.maxZ > 2.5 {
+		if !(f.minX >= 1.5) && !(f.maxX <= -1.5) && !(f.minZ >= 4.5) && !(f.maxZ <= 2.5) {
 			t.Errorf("a footprint %+v covers the hero's start", f)
 		}
 	}
@@ -83,10 +83,10 @@ func TestHeroWalksAwayFromTheCameraAndStopsAtTheFountain(t *testing.T) {
 	for range stepRate * 4 {
 		tw.step(controls{moveY: 1}, step)
 	}
-	if tw.heroPos.Z >= start.Z-0.5 {
+	if !(tw.heroPos.Z < start.Z-0.5) {
 		t.Fatalf("hero at %v after walking forward from %v, want them north of the start", tw.heroPos, start)
 	}
-	if r := math.Hypot(float64(tw.heroPos.X), float64(tw.heroPos.Z)); r < 1.6 {
+	if r := math.Hypot(float64(tw.heroPos.X), float64(tw.heroPos.Z)); !(r >= 1.6) {
 		t.Fatalf("hero at %v is inside the fountain", tw.heroPos)
 	}
 	if tw.hero.clip != "walk" {
@@ -104,7 +104,7 @@ func TestSprintIsFasterThanWalking(t *testing.T) {
 		walk.step(controls{moveY: -1}, step)
 		run.step(controls{moveY: -1, sprint: true}, step)
 	}
-	if dw, dr := walk.heroPos.Sub(walk.prevHeroPos).Len(), run.heroPos.Sub(run.prevHeroPos).Len(); dr <= dw*1.5 {
+	if dw, dr := walk.heroPos.Sub(walk.prevHeroPos).Len(), run.heroPos.Sub(run.prevHeroPos).Len(); !(dr > dw*1.5) {
 		t.Fatalf("sprint step %v, walk step %v; want sprinting much faster", dr, dw)
 	}
 	if run.hero.clip != "sprint" {
@@ -116,27 +116,27 @@ func TestSprintIsFasterThanWalking(t *testing.T) {
 func TestNightLightsTheLanterns(t *testing.T) {
 	tw := loadTestTown(t)
 	tw.setHour(15)
-	if tw.Light.ToSun.Y <= 0.3 || tw.Light.Night != 0 || *tw.lamps[0].Doc.Intensity != 0 {
+	if !(tw.Light.ToSun.Y > 0.3) || tw.Light.Night != 0 || *tw.lamps[0].Doc.Intensity != 0 {
 		t.Fatalf("15:00: sun %v, night %v, lantern %v; want the sun up and the lanterns off", tw.Light.ToSun, tw.Light.Night, *tw.lamps[0].Doc.Intensity)
 	}
 	tw.setHour(22)
-	if tw.Light.ToSun.Y >= 0 || tw.Light.Night != 1 || *tw.lamps[0].Doc.Intensity < tw.lampIntensity*0.9 {
+	if !(tw.Light.ToSun.Y < 0) || tw.Light.Night != 1 || !(*tw.lamps[0].Doc.Intensity >= tw.lampIntensity*0.9) {
 		t.Fatalf("22:00: sun %v, night %v, lantern %v; want night and the lanterns on", tw.Light.ToSun, tw.Light.Night, *tw.lamps[0].Doc.Intensity)
 	}
-	if fwd := tw.sun.Node.WorldTransform().Rot.RotateVec3(math3d.Vec3Forward()); fwd.Sub(moonDirection.Scale(-1)).Len() > 1e-3 {
+	if fwd := tw.sun.Node.WorldTransform().Rot.RotateVec3(math3d.Vec3Forward()); !(fwd.Sub(moonDirection.Scale(-1)).Len() <= 1e-3) {
 		t.Errorf("key light shines along %v at night, want away from the moon %v", fwd, moonDirection.Scale(-1))
 	}
 	tw.step(controls{timeScale: 1}, time.Hour/3600)
-	if tw.Hour <= 22 {
+	if !(tw.Hour > 22) {
 		t.Errorf("hour = %v after a step forward in time, want after 22", tw.Hour)
 	}
 }
 
 func TestSunPath(t *testing.T) {
-	if d := sunDirection(12); d.Y < 0.8 || d.Z <= 0 {
+	if d := sunDirection(12); !(d.Y >= 0.8) || !(d.Z > 0) {
 		t.Errorf("noon sun %v, want high in the south", d)
 	}
-	if d := sunDirection(sunsetHour); math.Abs(float64(d.Y)) > 1e-5 || d.X >= 0 {
+	if d := sunDirection(sunsetHour); !(math.Abs(float64(d.Y)) <= 1e-5) || !(d.X < 0) {
 		t.Errorf("sunset sun %v, want on the western horizon", d)
 	}
 	if got := formatClock(19.75); got != "19:45" {
@@ -172,20 +172,20 @@ func TestAttractTake(t *testing.T) {
 	tw := loadTestTown(t)
 	var a attract
 	tw.startAttract(&a)
-	if math.Abs(tw.Hour-attractStartHour) > 1e-9 {
+	if !(math.Abs(tw.Hour-attractStartHour) <= 1e-9) {
 		t.Fatalf("take starts at %v, want %v", tw.Hour, attractStartHour)
 	}
 	for range attractSteps - 1 {
 		tw.stepAttract(&a, step)
-		if cam := attractCamera(a.progress(), 16.0/9); cam.Pos.Y < 1 || math.Hypot(float64(cam.Pos.X), float64(cam.Pos.Z)) < 6 {
+		if cam := attractCamera(a.progress(), 16.0/9); !(cam.Pos.Y >= 1) || !(math.Hypot(float64(cam.Pos.X), float64(cam.Pos.Z)) >= 6) {
 			t.Fatalf("camera at %v at step %d, want it above the ground and outside the square's middle", cam.Pos, a.steps)
 		}
 	}
-	if math.Abs(tw.Hour-attractEndHour) > 0.05 {
+	if !(math.Abs(tw.Hour-attractEndHour) <= 0.05) {
 		t.Fatalf("take ends at %v, want about %v", tw.Hour, attractEndHour)
 	}
 	tw.stepAttract(&a, step)
-	if a.steps != 0 || math.Abs(tw.Hour-attractStartHour) > 1e-9 {
+	if a.steps != 0 || !(math.Abs(tw.Hour-attractStartHour) <= 1e-9) {
 		t.Fatalf("after the last step the take is at step %d, %v; want it to start over", a.steps, tw.Hour)
 	}
 }

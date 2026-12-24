@@ -355,18 +355,18 @@ func TestEnemiesInViewMoveEveryStep(t *testing.T) {
 		{Width: 2400, Height: 1080}, // a sideways 20:9 phone
 	} {
 		v := viewport.Layout(window).VirtualSize
-		if reach := math.Hypot(float64(v.Width)/2, float64(v.Height)/2); reach > screenReach {
+		if reach := math.Hypot(float64(v.Width)/2, float64(v.Height)/2); !(reach <= screenReach) {
 			t.Errorf("a %vx%v window shows %vx%v, whose corners are %.0f points from the hero, beyond screenReach %v", window.Width, window.Height, v.Width, v.Height, reach, screenReach)
 		}
 	}
 	ring := math.Hypot(arenaHalf, arenaHalf) + spawnMargin
-	if ring <= screenReach {
+	if !(ring > screenReach) {
 		t.Fatalf("the spawn ring at %.0f points is within screenReach %v, so enemies appear in view", ring, screenReach)
 	}
 	level := 0
 	for d := float32(ring); d >= 0; d-- {
 		level = entities.ResolveLOD(level, d, lodBands, lodHysteresis)
-		if d <= screenReach && level != 0 {
+		if !(d > screenReach) && level != 0 {
 			t.Fatalf("an enemy %v points from the hero, in view, is at level of detail %d", d, level)
 		}
 	}

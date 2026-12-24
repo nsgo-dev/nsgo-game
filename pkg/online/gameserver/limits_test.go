@@ -123,7 +123,7 @@ func TestGuardProgressiveStrikesAndDecay(t *testing.T) {
 	if len(events) != 3 {
 		t.Fatalf("OnViolation emitted %d events, want 3", len(events))
 	}
-	if events[2].Action != gameserver.GuardDisconnect || events[2].Kind != gameserver.ViolationClockSkew || events[2].Score < 5 {
+	if events[2].Action != gameserver.GuardDisconnect || events[2].Kind != gameserver.ViolationClockSkew || !(events[2].Score >= 5) {
 		t.Fatalf("final ViolationEvent = %+v", events[2])
 	}
 }
@@ -194,7 +194,7 @@ func TestGuardNaNAndInfThresholdsCannotBypassDisconnect(t *testing.T) {
 			if action != gameserver.GuardDisconnect || !errors.Is(err, gameserver.ErrMessageTooLarge) {
 				t.Fatalf("action=%v err=%v, want GuardDisconnect + ErrMessageTooLarge", action, err)
 			}
-			if score := g.Score(1); math.IsNaN(score) || math.IsInf(score, 0) || score <= 0 {
+			if score := g.Score(1); math.IsNaN(score) || math.IsInf(score, 0) || !(score > 0) {
 				t.Fatalf("score = %v, want finite positive score", score)
 			}
 		})

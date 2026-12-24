@@ -84,7 +84,7 @@ func TestEloReferenceVectorsAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !almostEqual(ffa3[0]+ffa3[1]+ffa3[2], 4500, 1e-9) || !almostEqual(ffa3[1], ffa3[2], 1e-9) || ffa3[0] <= 1500 {
+	if !almostEqual(ffa3[0]+ffa3[1]+ffa3[2], 4500, 1e-9) || !almostEqual(ffa3[1], ffa3[2], 1e-9) || !(ffa3[0] > 1500) {
 		t.Fatalf("FFA N=3 with tie = %v", ffa3)
 	}
 
@@ -142,7 +142,7 @@ func TestGlicko2InactiveClampingExtremeAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if inactive.Rating != 1600 || inactive.Volatility != 0.06 || inactive.RD <= 100 || inactive.RD > 350 {
+	if inactive.Rating != 1600 || inactive.Volatility != 0.06 || !(inactive.RD > 100) || !(inactive.RD <= 350) {
 		t.Fatalf("inactive update = %+v", inactive)
 	}
 
@@ -171,7 +171,7 @@ func TestGlicko2InactiveClampingExtremeAndGuards(t *testing.T) {
 	if math.IsNaN(extreme.Rating) || math.IsInf(extreme.Rating, 0) || math.IsNaN(extreme.RD) || math.IsNaN(extreme.Volatility) {
 		t.Fatalf("extreme gap produced non-finite output: %+v", extreme)
 	}
-	if extreme.Volatility <= 0.06 {
+	if !(extreme.Volatility > 0.06) {
 		t.Fatalf("extreme upset volatility did not increase cleanly: got %v, want > 0.06", extreme.Volatility)
 	}
 

@@ -712,7 +712,7 @@ func TestFilterStackOverflowPaddingBuiltinsDisposeAndResizeReuse(t *testing.T) {
 			t.Fatalf("NaN DropShadowFilter should be inactive with zero padding")
 		}
 		dsInf := &sprite.DropShadowFilter{OffsetX: inf, OffsetY: negInf, Blur: inf, Alpha: inf}
-		if p := dsInf.Padding(); p.Left > 256 || p.Right > 256 || p.Top > 256 || p.Bottom > 256 {
+		if p := dsInf.Padding(); !(p.Left <= 256) || !(p.Right <= 256) || !(p.Top <= 256) || !(p.Bottom <= 256) {
 			t.Fatalf("Inf DropShadowFilter padding not safely clamped: %+v", p)
 		}
 

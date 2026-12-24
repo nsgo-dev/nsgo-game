@@ -130,7 +130,7 @@ layers:
 	app.Settle()
 
 	tr, _ := world.Hierarchy2D().Local(guard)
-	if math.Abs(float64(tr.X-20)) > 1e-4 {
+	if !(math.Abs(float64(tr.X-20)) <= 1e-4) {
 		t.Fatalf("X after v1 = %v, want 20", tr.X)
 	}
 
@@ -153,7 +153,7 @@ layers:
 	app.Post(func() { host.Step(1.0) })
 	app.Settle()
 	tr, _ = world.Hierarchy2D().Local(guard)
-	if math.Abs(float64(tr.X-30)) > 1e-4 {
+	if !(math.Abs(float64(tr.X-30)) <= 1e-4) {
 		t.Fatalf("v1 did not stay active during broken edit: X = %v, want 30", tr.X)
 	}
 
@@ -172,7 +172,7 @@ layers:
 	app.Settle()
 
 	tr, _ = world.Hierarchy2D().Local(guard)
-	if math.Abs(float64(tr.X-60)) > 1e-4 || math.Abs(float64(tr.Y-103)) > 1e-4 {
+	if !(math.Abs(float64(tr.X-60)) <= 1e-4) || !(math.Abs(float64(tr.Y-103)) <= 1e-4) {
 		t.Fatalf("after v2 reload + step: pos = (%v, %v), want (60, 103)", tr.X, tr.Y)
 	}
 	if !world.Alive(guard) {

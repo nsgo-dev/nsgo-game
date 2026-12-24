@@ -81,7 +81,7 @@ func TestBufferCaptureAndFuncCapture(t *testing.T) {
 	if err != nil || n != 64 {
 		t.Fatalf("Read = (%d, %v), want (64, nil)", n, err)
 	}
-	if math.Abs(float64(out[50])) > 1e-6 {
+	if !(math.Abs(float64(out[50])) <= 1e-6) {
 		t.Fatalf("out[50] = %v, want 0", out[50])
 	}
 
@@ -216,18 +216,18 @@ func TestVADHangoverAndNoiseGateEnvelope(t *testing.T) {
 		t.Fatal("NoiseGate did not open on loud speech")
 	}
 	// First sample should still be mid-attack (< 1.0 full gain), last sample should reach 1.0 (20ms frame > 10ms attack).
-	if gate.Gain() < 0.99 {
+	if !(gate.Gain() >= 0.99) {
 		t.Fatalf("NoiseGate did not reach unity gain after 20ms attack frame: %v", gate.Gain())
 	}
 
 	// Drop to quiet: holds for 1 frame (20ms), then releases over the next frame (20ms) down to 0.
 	copy(quiet, silence)
 	gate.Process(quiet) // hold phase
-	if gate.Gain() < 0.99 {
+	if !(gate.Gain() >= 0.99) {
 		t.Fatalf("NoiseGate released prematurely during hold phase: gain=%v", gate.Gain())
 	}
 	gate.Process(quiet) // release phase
-	if gate.Gain() > 0.01 {
+	if !(gate.Gain() <= 0.01) {
 		t.Fatalf("NoiseGate did not finish releasing after release window: gain=%v", gate.Gain())
 	}
 }
@@ -267,7 +267,7 @@ func TestIMAADPCMAndPCM16RoundTripSNRAndIndependentPackets(t *testing.T) {
 		t.Fatalf("independent Decode = (%d, %v), want (%d, nil)", dn, err, fs)
 	}
 	snr := computeSNR(frame7Ref, dec)
-	if snr < 26.0 {
+	if !(snr >= 26.0) {
 		t.Fatalf("IMA-ADPCM independent frame SNR = %.2f dB, want >= 26 dB", snr)
 	}
 
@@ -296,7 +296,7 @@ func TestIMAADPCMAndPCM16RoundTripSNRAndIndependentPackets(t *testing.T) {
 	if err != nil || dn16 != fs {
 		t.Fatalf("PCM16 Decode = (%d, %v)", dn16, err)
 	}
-	if snr16 := computeSNR(src, dec); snr16 < 70.0 {
+	if snr16 := computeSNR(src, dec); !(snr16 >= 70.0) {
 		t.Fatalf("PCM16 SNR = %.2f dB, want >= 70 dB", snr16)
 	}
 
@@ -419,7 +419,7 @@ func TestJitterBufferWraparoundOrderingAdaptiveDelayAndPLC(t *testing.T) {
 		if kind != voice.PopAudio {
 			t.Fatalf("pop %d kind = %v, want PopAudio", i, kind)
 		}
-		if math.Abs(float64(out[fs/2]-want)) > 1e-5 {
+		if !(math.Abs(float64(out[fs/2]-want)) <= 1e-5) {
 			t.Fatalf("pop %d sample = %v, want %v", i, out[fs/2], want)
 		}
 	}
@@ -1715,7 +1715,7 @@ func TestNonFiniteSanitizationPacketOverlapAndPCM16Cap(t *testing.T) {
 		MinZeroCrossRate: float32(math.Inf(1)),
 		MaxZeroCrossRate: float32(math.Inf(1)),
 	})
-	if vad.Config().MinZeroCrossRate > 1 || vad.Config().MaxZeroCrossRate > 1 {
+	if !(vad.Config().MinZeroCrossRate <= 1) || !(vad.Config().MaxZeroCrossRate <= 1) {
 		t.Fatalf("VAD ZCR bounds not clamped: %+v", vad.Config())
 	}
 

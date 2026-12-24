@@ -28,7 +28,7 @@ func TestProceduralAtlasZeroExternalAssets(t *testing.T) {
 		if !ok {
 			t.Fatalf("atlas missing required frame %q", name)
 		}
-		if f.W <= 0 || f.H <= 0 {
+		if !(f.W > 0) || !(f.H > 0) {
 			t.Fatalf("frame %q has invalid size %vx%v", name, f.W, f.H)
 		}
 		// Verify at least one visible pixel exists inside the frame bounds.
@@ -211,7 +211,7 @@ func TestHUDControlsPauseRestartAndInput(t *testing.T) {
 	startX := gc.Arena.Player.X
 	app.Key("d")
 	app.Advance(200 * time.Millisecond)
-	if gc.Arena.Player.X <= startX+5 {
+	if !(gc.Arena.Player.X > startX+5) {
 		t.Fatalf("expected 'd' key to move player right: startX=%v now=%v", startX, gc.Arena.Player.X)
 	}
 
@@ -229,7 +229,7 @@ func TestHUDControlsPauseRestartAndInput(t *testing.T) {
 	finger.Move(core.Point{X: moveCenter.X - 60, Y: moveCenter.Y})
 	app.Advance(250 * time.Millisecond)
 	finger.Lift()
-	if gc.Arena.Player.X >= xBeforeTouch {
+	if !(gc.Arena.Player.X < xBeforeTouch) {
 		t.Fatalf("expected move stick drag left to move player left: before=%v after=%v", xBeforeTouch, gc.Arena.Player.X)
 	}
 	if gc.Arena.Control.HasWorldAim {

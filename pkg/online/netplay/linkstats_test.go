@@ -47,7 +47,7 @@ func TestLoopbackLinkStatsLatencyLossAndCounters(t *testing.T) {
 	if st0.RTTVar != 6*time.Millisecond {
 		t.Fatalf("initial RTTVar = %v, want 6ms", st0.RTTVar)
 	}
-	if math.Abs(st0.Loss-0.20) > 1e-9 {
+	if !(math.Abs(st0.Loss-0.20) <= 1e-9) {
 		t.Fatalf("initial Loss = %v, want 0.20", st0.Loss)
 	}
 
@@ -86,7 +86,7 @@ func TestLoopbackLinkStatsLatencyLossAndCounters(t *testing.T) {
 	if st1.RTT != 80*time.Millisecond || st1.RTTVar != 6*time.Millisecond {
 		t.Fatalf("p1 RTT=%v RTTVar=%v, want 80ms / 6ms", st1.RTT, st1.RTTVar)
 	}
-	if math.Abs(st1.Loss-0.20) > 0.08 {
+	if !(math.Abs(st1.Loss-0.20) <= 0.08) {
 		t.Fatalf("p1 Loss = %.3f, want within 0.08 of 0.20", st1.Loss)
 	}
 	if st1.PacketsSent != n || st1.BytesSent != uint64(n*len(payload)) {
@@ -100,7 +100,7 @@ func TestLoopbackLinkStatsLatencyLossAndCounters(t *testing.T) {
 	if !ok {
 		t.Fatal("p2.LinkStats(1) = false")
 	}
-	if math.Abs(st2.Loss-0.20) > 0.08 {
+	if !(math.Abs(st2.Loss-0.20) <= 0.08) {
 		t.Fatalf("p2 Loss = %.3f, want within 0.08 of 0.20", st2.Loss)
 	}
 	if st2.PacketsRecv != recv2 {
@@ -243,7 +243,7 @@ func TestRelayTransportLinkStatsRTTLossAndCounters(t *testing.T) {
 	if st2.PacketsSent == 0 || st2.BytesSent == 0 || st2.PacketsRecv == 0 || st2.BytesRecv == 0 {
 		t.Fatalf("expected non-zero relay counters: %+v", st2)
 	}
-	if st2.Loss < 0 || st2.Loss > 1 || math.IsNaN(st2.Loss) {
+	if !(st2.Loss >= 0) || !(st2.Loss <= 1) || math.IsNaN(st2.Loss) {
 		t.Fatalf("invalid relay Loss = %v", st2.Loss)
 	}
 	if _, ok := r2.LinkStats(99); ok {

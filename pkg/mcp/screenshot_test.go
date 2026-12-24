@@ -630,7 +630,7 @@ func TestScreenshotValidationAndGracefulNilHandling(t *testing.T) {
 		}
 		return core.View{}
 	})
-	if win.Width <= 0 || win.Height <= 0 {
+	if !(win.Width > 0) || !(win.Height > 0) {
 		t.Fatalf("test window size = %v", win)
 	}
 

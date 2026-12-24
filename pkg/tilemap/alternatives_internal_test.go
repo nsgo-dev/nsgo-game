@@ -33,7 +33,7 @@ func TestComposeFlipFlagsMatchesMatrixMultiplication(t *testing.T) {
 
 				gotX := ma*p[0] + mc*p[1] + me
 				gotY := mb*p[0] + md*p[1] + mf
-				if math.Abs(float64(gotX-wantX)) > 1e-4 || math.Abs(float64(gotY-wantY)) > 1e-4 {
+				if !(math.Abs(float64(gotX-wantX)) <= 1e-4) || !(math.Abs(float64(gotY-wantY)) <= 1e-4) {
 					t.Fatalf("composeFlipFlags(%#x, %#x) = %#x: pt %v got (%v,%v) want (%v,%v)",
 						altF, cellF, composed, p, gotX, gotY, wantX, wantY)
 				}

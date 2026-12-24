@@ -68,7 +68,7 @@ func TestBuildUpgradeAndSell(t *testing.T) {
 	if err := w.Upgrade(tower); err != nil {
 		t.Fatal(err)
 	}
-	if tower.Level != 1 || tower.Stats.Value(statDamage) <= damage {
+	if tower.Level != 1 || !(tower.Stats.Value(statDamage) > damage) {
 		t.Fatalf("after an upgrade: level %d, damage %v (was %v)", tower.Level, tower.Stats.Value(statDamage), damage)
 	}
 	spent := bolt.Cost + bolt.Upgrades[0].Cost
@@ -177,7 +177,7 @@ func TestFrostSlowsAndMortarSplashes(t *testing.T) {
 		for _, e := range w.Enemies {
 			if e.Chilled() {
 				slowed = true
-				if e.Stats.Value(statSpeed) >= e.Stats.Base(statSpeed) {
+				if !(e.Stats.Value(statSpeed) < e.Stats.Base(statSpeed)) {
 					t.Fatalf("a chilled enemy walks at %v, its full speed", e.Stats.Value(statSpeed))
 				}
 			}
@@ -205,7 +205,7 @@ func TestFrostSlowsAndMortarSplashes(t *testing.T) {
 			break
 		}
 	}
-	if len(w.Enemies) != 2 || w.Enemies[1].Health >= w.Enemies[1].Stats.Value(statHealth) {
+	if len(w.Enemies) != 2 || !(w.Enemies[1].Health < w.Enemies[1].Stats.Value(statHealth)) {
 		t.Fatalf("the mortar's first hit did not splash both enemies (tower aims %v)", tower.Aim)
 	}
 }

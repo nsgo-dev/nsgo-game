@@ -552,7 +552,7 @@ func TestAssetCatalogCheckMissing(t *testing.T) {
 		if !slices.Equal(got.Missing, tc.missing) {
 			t.Errorf("reports[%d] (%s) Missing = %v, want %v", i, tc.locale, got.Missing, tc.missing)
 		}
-		if math.Abs(got.Coverage-tc.coverage) > 1e-9 {
+		if !(math.Abs(got.Coverage-tc.coverage) <= 1e-9) {
 			t.Errorf("reports[%d] (%s) Coverage = %v, want %v", i, tc.locale, got.Coverage, tc.coverage)
 		}
 		if got.Complete() != tc.complete {

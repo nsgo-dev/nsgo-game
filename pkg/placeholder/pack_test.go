@@ -340,11 +340,11 @@ func TestFont(t *testing.T) {
 			t.Errorf("no glyph for %q", r)
 			continue
 		}
-		if g.XAdvance < 2 || g.XAdvance > 6 {
+		if !(g.XAdvance >= 2) || !(g.XAdvance <= 6) {
 			t.Errorf("%q advances %v, want 2 to 6", r, g.XAdvance)
 		}
 	}
-	if f.Glyphs['i'].XAdvance >= f.Glyphs['m'].XAdvance {
+	if !(f.Glyphs['i'].XAdvance < f.Glyphs['m'].XAdvance) {
 		t.Error("the font is not proportional: i is as wide as m")
 	}
 }
@@ -429,7 +429,7 @@ func TestSounds(t *testing.T) {
 		for _, s := range pcm {
 			peak = max(peak, s, -s)
 		}
-		if peak < 0.75 || peak > 0.85 {
+		if !(peak >= 0.75) || !(peak <= 0.85) {
 			t.Errorf("%s: peak %.3f, want 0.8", name, peak)
 		}
 		if name == "music_loop" {
@@ -437,7 +437,7 @@ func TestSounds(t *testing.T) {
 				t.Errorf("music loop is %d samples, want %d beats, %d", len(pcm), gen.MusicBeats, want)
 			}
 			// Every note fades to silence, so the loop's end meets its start without a click.
-			if first, last := pcm[0], pcm[len(pcm)-1]; first*first > 1e-4 || last*last > 1e-4 {
+			if first, last := pcm[0], pcm[len(pcm)-1]; !(first*first <= 1e-4) || !(last*last <= 1e-4) {
 				t.Errorf("music loop starts at %v and ends at %v, want both silent", first, last)
 			}
 		}

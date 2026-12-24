@@ -62,7 +62,7 @@ func TestRunnerLoadSlowUpdateFlipsBusyAndRecoversWithHysteresis(t *testing.T) {
 		if !load.Busy {
 			t.Fatalf("expected Busy after slow window, got %+v", load)
 		}
-		if load.OverrunRatio < 0.99 {
+		if !(load.OverrunRatio >= 0.99) {
 			t.Fatalf("OverrunRatio = %v, want ~1.0", load.OverrunRatio)
 		}
 		if load.P50 != 80*time.Millisecond || load.P99 != 80*time.Millisecond {
@@ -545,7 +545,7 @@ func TestHealthWithLoadReadinessFollowsRunnerAndExportsMetrics(t *testing.T) {
 		if got := labeledValue(t, samples, "nsgo_server_load_busy", nil); got != 1 {
 			t.Fatalf("overloaded nsgo_server_load_busy = %v, want 1", got)
 		}
-		if got := labeledValue(t, samples, "nsgo_server_load_overrun_ratio", nil); got <= 0.05 {
+		if got := labeledValue(t, samples, "nsgo_server_load_overrun_ratio", nil); !(got > 0.05) {
 			t.Fatalf("overloaded nsgo_server_load_overrun_ratio = %v, want > 0.05", got)
 		}
 		if got := labeledValue(t, samples, "nsgo_server_match_tick_p99_seconds", map[string]string{"match": "match-a"}); got != 0.08 {

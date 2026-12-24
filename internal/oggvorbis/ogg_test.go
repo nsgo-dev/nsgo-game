@@ -285,13 +285,13 @@ func TestStereoDownmix(t *testing.T) {
 	if n := Stereo(dst, src, 6); n != 6 {
 		t.Fatalf("Stereo wrote %d samples, want 6", n)
 	}
-	if dst[1] != 0 || dst[0] <= 0 {
+	if dst[1] != 0 || !(dst[0] > 0) {
 		t.Errorf("front left alone mixes to %v, want left only", dst[:2])
 	}
-	if dst[2] != dst[3] || dst[2] <= 0 {
+	if dst[2] != dst[3] || !(dst[2] > 0) {
 		t.Errorf("center alone mixes to %v, want both sides equally", dst[2:4])
 	}
-	if d := dst[4] - 1; d > 1e-6 || d < -1e-6 || dst[4] != dst[5] {
+	if d := dst[4] - 1; !(d <= 1e-6) || !(d >= -1e-6) || dst[4] != dst[5] {
 		t.Errorf("every channel at full scale mixes to %v, want 1 on both sides", dst[4:6])
 	}
 	mono := make([]float32, 4)
@@ -323,7 +323,7 @@ func FuzzDecode(f *testing.F) {
 			n, err := rd.Read(dst)
 			total += n
 			for _, v := range dst[:n] {
-				if v != v || v > 1 || v < -1 {
+				if v != v || !(v <= 1) || !(v >= -1) {
 					t.Fatalf("sample %v outside [-1, 1]", v)
 				}
 			}

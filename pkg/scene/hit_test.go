@@ -49,7 +49,7 @@ func TestSpriteToLocalAndHitTestWithSkew(t *testing.T) {
 					if !ok {
 						t.Fatalf("flip=(%v,%v) frameFlipX=%v lp=%+v: SpriteToLocal returned false", flipX, flipY, frameFlipX, lp)
 					}
-					if math.Abs(float64(got.X)-float64(lp.X)) > 1e-3 || math.Abs(float64(got.Y)-float64(lp.Y)) > 1e-3 {
+					if !(math.Abs(float64(got.X)-float64(lp.X)) <= 1e-3) || !(math.Abs(float64(got.Y)-float64(lp.Y)) <= 1e-3) {
 						t.Fatalf("flip=(%v,%v) frameFlipX=%v: SpriteToLocal = %+v, want %+v", flipX, flipY, frameFlipX, got, lp)
 					}
 				}

@@ -219,7 +219,7 @@ func TestCheckPassRateDropRollingMedianAndCommits(t *testing.T) {
 	if len(alert.Tasks) != 1 || alert.Tasks[0].TaskID != "add-menu" {
 		t.Fatalf("unexpected dropped tasks: %+v", alert.Tasks)
 	}
-	if alert.Tasks[0].MedianPassRate != 1.0 || math.Abs(alert.Tasks[0].Drop-0.67) > 1e-9 || alert.Tasks[0].BaselineRuns != 4 {
+	if alert.Tasks[0].MedianPassRate != 1.0 || !(math.Abs(alert.Tasks[0].Drop-0.67) <= 1e-9) || alert.Tasks[0].BaselineRuns != 4 {
 		t.Fatalf("unexpected drop stats: %+v", alert.Tasks[0])
 	}
 	if len(alert.ChangedCriteria) != 1 || alert.ChangedCriteria[0].Criterion != "builds_cleanly" {

@@ -67,14 +67,14 @@ func TestPlayerWalksJumpsAndIsStoppedByWalls(t *testing.T) {
 	for range 30 {
 		m.step(controls{moveY: 1}, step)
 	}
-	if d := start.Z - m.player.ctrl.Pos.Z; d < 2 {
+	if d := start.Z - m.player.ctrl.Pos.Z; !(d >= 2) {
 		t.Fatalf("walking forward for half a second moved %v m along -Z, want at least 2", d)
 	}
 	m.step(controls{jump: true}, step)
 	for range 10 {
 		m.step(controls{}, step)
 	}
-	if m.player.ctrl.Pos.Y < 0.3 {
+	if !(m.player.ctrl.Pos.Y >= 0.3) {
 		t.Fatalf("a jump reached %v m, want at least 0.3", m.player.ctrl.Pos.Y)
 	}
 	// Run east for five seconds: the wall at the east edge stops the player inside the arena.
@@ -83,7 +83,7 @@ func TestPlayerWalksJumpsAndIsStoppedByWalls(t *testing.T) {
 		m.step(controls{moveX: 1}, step)
 	}
 	east := float32(len(arena.Layout[0])-1) * arena.CellSize
-	if x := m.player.ctrl.Pos.X; x > east-arena.Player.Radius+0.01 {
+	if x := m.player.ctrl.Pos.X; !(x <= east-arena.Player.Radius+0.01) {
 		t.Fatalf("running east ended at x %v, past the wall at %v", x, east)
 	}
 }
@@ -130,7 +130,7 @@ func TestReloadRefillsTheMagazineFromTheReserve(t *testing.T) {
 	w.mag = 3
 	reserve := w.reserve
 	m.step(controls{reload: true}, step)
-	if m.player.reloading <= 0 {
+	if !(m.player.reloading > 0) {
 		t.Fatal("reload did not start")
 	}
 	for range int(w.cfg.ReloadTime*60) + 2 {
@@ -304,7 +304,7 @@ func TestALeadOnACrateStillMovesTheHunterAndExpires(t *testing.T) {
 	if e.hasLead {
 		t.Fatalf("after a minute the drone at %+v still hunts the lead on the crate", e.ctrl.Pos)
 	}
-	if closest > 2*m.arena.CellSize {
+	if !(closest <= 2*m.arena.CellSize) {
 		t.Fatalf("the drone came no closer than %v m to the lead on the crate, want it to walk up to the crate", closest)
 	}
 	m.step(controls{}, step)

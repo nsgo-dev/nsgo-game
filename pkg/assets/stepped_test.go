@@ -102,7 +102,7 @@ func TestGroupAddSteppedSpreadsWorkAndReportsProgress(t *testing.T) {
 	// Progress should have intermediate steps between 0 and 1, strictly non-decreasing.
 	sawIntermediate := false
 	for i := 1; i < len(progresses); i++ {
-		if progresses[i] < progresses[i-1] {
+		if !(progresses[i] >= progresses[i-1]) {
 			t.Fatalf("progress went backwards: %v", progresses)
 		}
 		if progresses[i] > 0 && progresses[i] < 1 {

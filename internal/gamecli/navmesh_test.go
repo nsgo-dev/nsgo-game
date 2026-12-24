@@ -97,7 +97,7 @@ func TestNavmeshBakesEveryAgentType(t *testing.T) {
 		t.Fatal("no path across the room")
 	}
 	for _, p := range path {
-		if p.X > 3.9 && p.X < 6.1 && p.Z > 3.9 && p.Z < 6.1 {
+		if !(p.X <= 3.9) && !(p.X >= 6.1) && !(p.Z <= 3.9) && !(p.Z >= 6.1) {
 			t.Fatalf("path %v passes through the pillar", path)
 		}
 	}

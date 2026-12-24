@@ -20,7 +20,7 @@ func TestQuitPausesAnUnfinishedMatch(t *testing.T) {
 	app.Key("Escape")
 	app.WaitForGone("id:quit-confirmation", time.Second)
 	app.Advance(250 * time.Millisecond)
-	if game.match.timer >= timer || app.Quits != 0 {
+	if !(game.match.timer < timer) || app.Quits != 0 {
 		t.Fatal("cancel did not resume the match")
 	}
 	app.RequestQuit(false)

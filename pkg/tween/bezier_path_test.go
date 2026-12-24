@@ -116,7 +116,7 @@ func TestBezierPathMultiSegmentArcLength(t *testing.T) {
 		}
 		wantCirc := 2 * math.Pi * r
 		relErr := math.Abs(float64(circle.Length())-wantCirc) / wantCirc
-		if relErr > 0.0005 {
+		if !(relErr <= 0.0005) {
 			t.Fatalf("circle Length() = %g, want ~%g (relErr=%g)", circle.Length(), wantCirc, relErr)
 		}
 
@@ -155,7 +155,7 @@ func TestBezierPathMultiSegmentArcLength(t *testing.T) {
 			t.Fatalf("negative interval got %g, want %g", fallback.BakeInterval(), tween.DefaultBezierBakeInterval)
 		}
 		tiny := tween.NewBezierPathWithInterval(pts, false, 1e-12)
-		if tiny.BakeInterval() < 1e-3 || !near(float64(tiny.Length()), float64(fine.Length()), 1e-3) {
+		if !(tiny.BakeInterval() >= 1e-3) || !near(float64(tiny.Length()), float64(fine.Length()), 1e-3) {
 			t.Fatalf("tiny bake interval unexpected: interval=%g len=%g", tiny.BakeInterval(), tiny.Length())
 		}
 	})
@@ -217,7 +217,7 @@ func TestBezierPathClosestQueries(t *testing.T) {
 					minBrute = dd
 				}
 			}
-			if gotDist > minBrute+1e-2 {
+			if !(gotDist <= minBrute+1e-2) {
 				t.Fatalf("query %+v: ClosestPoint dist %g > brute-force min %g", q, gotDist, minBrute)
 			}
 		}
@@ -265,7 +265,7 @@ func TestBezierPathClosestQueries(t *testing.T) {
 		q := core.Point{X: 0, Y: 0.25}
 		cp := curve.ClosestPoint(q)
 		cd := curve.ClosestDistance(q)
-		if gotDist := pointDist(q, cp); gotDist > 0.01 {
+		if gotDist := pointDist(q, cp); !(gotDist <= 0.01) {
 			t.Fatalf("ClosestPoint near zero-handle anchor = %+v (dist %g), want dist < 0.01", cp, gotDist)
 		}
 		assertPointNear(t, "zero-handle PointAtDistance", curve.PointAtDistance(cd), cp, 1e-3)
@@ -314,7 +314,7 @@ func TestBezierPathEvenPoints(t *testing.T) {
 			t.Fatalf("len(closed EvenPoints(50)) = %d, want 8", len(pts))
 		}
 		// Last point must not equal first point, and wrap gap equals 50.
-		if pointDist(pts[0], pts[len(pts)-1]) < 49 {
+		if !(pointDist(pts[0], pts[len(pts)-1]) >= 49) {
 			t.Fatalf("closed EvenPoints duplicated seam: first=%+v last=%+v", pts[0], pts[len(pts)-1])
 		}
 		for i := range pts {

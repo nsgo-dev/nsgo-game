@@ -70,8 +70,8 @@ func TestMesh2DDrawTexturedVertexColoredTransformAndContains(t *testing.T) {
 
 	// Bounds & Contains with translation and mask.
 	b := m.Bounds()
-	if math.Abs(float64(b.X)-10) > 1e-3 || math.Abs(float64(b.Y)-12) > 1e-3 ||
-		math.Abs(float64(b.W)-40) > 1e-3 || math.Abs(float64(b.H)-40) > 1e-3 {
+	if !(math.Abs(float64(b.X)-10) <= 1e-3) || !(math.Abs(float64(b.Y)-12) <= 1e-3) ||
+		!(math.Abs(float64(b.W)-40) <= 1e-3) || !(math.Abs(float64(b.H)-40) <= 1e-3) {
 		t.Fatalf("Mesh2D Bounds = %+v, want {10 12 40 40}", b)
 	}
 	if !m.Contains(math2d.Vec2{X: 30, Y: 32}) {
@@ -194,7 +194,7 @@ func TestMeshPlaneGridDeformationResetAndZeroAllocs(t *testing.T) {
 	if got := len(plane.Indices); got != 4*3*2*3 {
 		t.Fatalf("MeshPlane Indices = %d, want 72", got)
 	}
-	if uv := plane.UVs[len(plane.UVs)-1]; math.Abs(float64(uv.X)-1) > 1e-5 || math.Abs(float64(uv.Y)-1) > 1e-5 {
+	if uv := plane.UVs[len(plane.UVs)-1]; !(math.Abs(float64(uv.X)-1) <= 1e-5) || !(math.Abs(float64(uv.Y)-1) <= 1e-5) {
 		t.Fatalf("MeshPlane bottom-right UV = %+v, want {1 1}", uv)
 	}
 
@@ -569,7 +569,7 @@ func TestLineDashTextureOffsetAndAntialiased(t *testing.T) {
 			t.Fatalf("TextureOffset scroll mismatch: off=0 %v, off=+8 %v, off=-8 %v", p0, p1, p2)
 		}
 		for i, v := range l.Vertices() {
-			if v.TexCoord.X < -1e-3 || v.TexCoord.X > 16+1e-3 {
+			if !(v.TexCoord.X >= -1e-3) || !(v.TexCoord.X <= 16+1e-3) {
 				t.Fatalf("scrolled tile vert %d TexCoord.X = %v outside [0, 16]", i, v.TexCoord.X)
 			}
 		}
@@ -578,7 +578,7 @@ func TestLineDashTextureOffsetAndAntialiased(t *testing.T) {
 		l.TextureMode = sprite.LineTextureStretch
 		l.TextureOffset = 32
 		for i, v := range l.Vertices() {
-			if v.TexCoord.X < -1e-3 || v.TexCoord.X > 16+1e-3 {
+			if !(v.TexCoord.X >= -1e-3) || !(v.TexCoord.X <= 16+1e-3) {
 				t.Fatalf("scrolled stretch vert %d TexCoord.X = %v outside [0, 16]", i, v.TexCoord.X)
 			}
 		}
@@ -648,8 +648,8 @@ func TestMesh2DNegativeScaleOriginRotation(t *testing.T) {
 	m.Rotation = math.Pi / 2 // 90 deg CW: local (40x20) scaled to (60x40) rotated becomes (40x60) centered at (50,50)
 
 	b := m.Bounds()
-	if math.Abs(float64(b.X)-30) > 1e-2 || math.Abs(float64(b.Y)-20) > 1e-2 ||
-		math.Abs(float64(b.W)-40) > 1e-2 || math.Abs(float64(b.H)-60) > 1e-2 {
+	if !(math.Abs(float64(b.X)-30) <= 1e-2) || !(math.Abs(float64(b.Y)-20) <= 1e-2) ||
+		!(math.Abs(float64(b.W)-40) <= 1e-2) || !(math.Abs(float64(b.H)-60) <= 1e-2) {
 		t.Fatalf("mirrored+rotated Mesh2D Bounds = %+v, want {30 20 40 60}", b)
 	}
 	if !m.Contains(math2d.Vec2{X: 50, Y: 50}) || !m.Contains(math2d.Vec2{X: 50, Y: 75}) {
@@ -714,7 +714,7 @@ func TestMeshRopeSharpBendMiterClampAndWidthsEdgeCases(t *testing.T) {
 	rope := sprite.NewMeshRope(bendPts, 10)
 	b := rope.Bounds()
 	// Half-width is 5; max miter ratio is 2.0 => max offset from (80,50) is <= 10.
-	if b.X+b.W > 95 || b.Y < 35 {
+	if !(b.X+b.W <= 95) || !(b.Y >= 35) {
 		t.Fatalf("179-deg bend MeshRope bounds spiked: %+v", b)
 	}
 	d := core.NewDrawing(nil)

@@ -205,17 +205,17 @@ func TestReplicationSpawnUpdateDespawnAndInterpolation(t *testing.T) {
 	if len(interp) != 2 {
 		t.Fatalf("interpolated count = %d, want 2", len(interp))
 	}
-	if math.Abs(float64(interp[0].X-25.0)) > 1e-4 || math.Abs(float64(interp[0].Y-15.0)) > 1e-4 {
+	if !(math.Abs(float64(interp[0].X-25.0)) <= 1e-4) || !(math.Abs(float64(interp[0].Y-15.0)) <= 1e-4) {
 		t.Fatalf("interpolated e1 pos at 2.5 = (%f, %f), want (25, 15)", interp[0].X, interp[0].Y)
 	}
-	if math.Abs(float64(interp[0].Rotation-0.625)) > 1e-4 {
+	if !(math.Abs(float64(interp[0].Rotation-0.625)) <= 1e-4) {
 		t.Fatalf("interpolated e1 rot at 2.5 = %f, want 0.625", interp[0].Rotation)
 	}
 
 	// Verify shortest-arc rotation interpolation across +pi/-pi at tick 3.5.
 	interpWrap := cli.Interpolate(3.5)
 	// Halfway between +3.0 and -3.0 via +pi is ~3.14159265.
-	if math.Abs(float64(interpWrap[1].Rotation)-math.Pi) > 1e-3 {
+	if !(math.Abs(float64(interpWrap[1].Rotation)-math.Pi) <= 1e-3) {
 		t.Fatalf("expected shortest-arc wrap near pi, got %f", interpWrap[1].Rotation)
 	}
 
@@ -281,10 +281,10 @@ func TestReplicationPredictionAndReconciliation(t *testing.T) {
 	_ = srv.Step(3)
 	cli.Poll()
 	pred, _ = cli.PredictedState(playerID)
-	if math.Abs(float64(pred.X-12)) > 1e-4 {
+	if !(math.Abs(float64(pred.X-12)) <= 1e-4) {
 		t.Fatalf("reconciled X = %f, want 12", pred.X)
 	}
-	if math.Abs(float64(cli.LastReconcileError()-3)) > 1e-4 {
+	if !(math.Abs(float64(cli.LastReconcileError()-3)) <= 1e-4) {
 		t.Fatalf("reconcile error = %f, want 3", cli.LastReconcileError())
 	}
 	if cli.PendingPredictions(playerID) != 1 {
@@ -352,7 +352,7 @@ func TestReplication16EntityBandwidth(t *testing.T) {
 	if stats.DeltaSnapshotsSent < ticks-5 {
 		t.Fatalf("expected predominantly delta snapshots, got full=%d delta=%d", stats.FullSnapshotsSent, stats.DeltaSnapshotsSent)
 	}
-	if bytesPerTick > 512 {
+	if !(bytesPerTick <= 512) {
 		t.Fatalf("16-entity delta bandwidth too high: %.1f B/tick (want <= 512 B/tick)", bytesPerTick)
 	}
 }

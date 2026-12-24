@@ -166,7 +166,7 @@ func TestPredictionInputAckHandshakeUnder80msRTT20msJitter5PctLoss(t *testing.T)
 		cli.StepPredictionSmoothing(dt)
 	}
 
-	if maxSteadyReconcileErr > 1e-3 {
+	if !(maxSteadyReconcileErr <= 1e-3) {
 		t.Fatalf("expected zero reconciliation drift under matching physics with 80ms RTT + 20ms jitter + 5%% loss, got max error %f", maxSteadyReconcileErr)
 	}
 	if acked, ok := cli.LastProcessedInputSeq(); !ok || acked != 120 {
@@ -177,10 +177,10 @@ func TestPredictionInputAckHandshakeUnder80msRTT20msJitter5PctLoss(t *testing.T)
 	}
 	srvHero, _ := srv.Entity(heroID)
 	predHero, _ := cli.PredictedState(heroID)
-	if math.Abs(float64(predHero.X)-totalExpectedDX) > 1e-2 || math.Abs(float64(predHero.Y)-totalExpectedDY) > 1e-2 {
+	if !(math.Abs(float64(predHero.X)-totalExpectedDX) <= 1e-2) || !(math.Abs(float64(predHero.Y)-totalExpectedDY) <= 1e-2) {
 		t.Fatalf("predicted hero = (%f, %f), want (%f, %f)", predHero.X, predHero.Y, totalExpectedDX, totalExpectedDY)
 	}
-	if math.Abs(float64(predHero.X-srvHero.X)) > 1e-3 || math.Abs(float64(predHero.Y-srvHero.Y)) > 1e-3 {
+	if !(math.Abs(float64(predHero.X-srvHero.X)) <= 1e-3) || !(math.Abs(float64(predHero.Y-srvHero.Y)) <= 1e-3) {
 		t.Fatalf("client (%f,%f) diverged from server (%f,%f)", predHero.X, predHero.Y, srvHero.X, srvHero.Y)
 	}
 
@@ -206,16 +206,16 @@ func TestPredictionInputAckHandshakeUnder80msRTT20msJitter5PctLoss(t *testing.T)
 
 	exactAfter, _ := cli.PredictedState(heroID)
 	renderImmediate, _ := cli.PredictedRenderState(heroID)
-	if math.Abs(float64(exactAfter.X-srvHero.X)) > 1e-3 {
+	if !(math.Abs(float64(exactAfter.X-srvHero.X)) <= 1e-3) {
 		t.Fatalf("exact sim X = %f, want %f", exactAfter.X, srvHero.X)
 	}
 	// Immediately after reconciliation (before StepPredictionSmoothing), render state
 	// should remain continuous with the pre-reconcile render pose (zero jarring pop).
-	if math.Abs(float64(renderImmediate.X-beforeRender.X)) > 1e-3 {
+	if !(math.Abs(float64(renderImmediate.X-beforeRender.X)) <= 1e-3) {
 		t.Fatalf("jarring visual snap on small misprediction: immediate render X = %f, prev render X = %f", renderImmediate.X, beforeRender.X)
 	}
 	dxOff, _, _ := cli.PredictionErrorOffset(heroID)
-	if math.Abs(float64(dxOff+3.0)) > 1e-3 {
+	if !(math.Abs(float64(dxOff+3.0)) <= 1e-3) {
 		t.Fatalf("initial visual offset dx = %f, want -3.0", dxOff)
 	}
 
@@ -225,12 +225,12 @@ func TestPredictionInputAckHandshakeUnder80msRTT20msJitter5PctLoss(t *testing.T)
 		cli.StepPredictionSmoothing(dt)
 		curRender, _ := cli.PredictedRenderState(heroID)
 		dist := math.Abs(float64(curRender.X - exactAfter.X))
-		if dist > prevDist+1e-5 {
+		if !(dist <= prevDist+1e-5) {
 			t.Fatalf("visual error increased during decay: %f -> %f", prevDist, dist)
 		}
 		prevDist = dist
 	}
-	if prevDist > 1e-3 {
+	if !(prevDist <= 1e-3) {
 		t.Fatalf("visual error did not converge after 750ms: remaining %f", prevDist)
 	}
 
@@ -252,7 +252,7 @@ func TestPredictionInputAckHandshakeUnder80msRTT20msJitter5PctLoss(t *testing.T)
 		t.Fatal("teleport snapshot never reconciled on client")
 	}
 	renderAfterTeleport, _ := cli.PredictedRenderState(heroID)
-	if math.Abs(float64(renderAfterTeleport.X-srvHero.X)) > 1e-3 {
+	if !(math.Abs(float64(renderAfterTeleport.X-srvHero.X)) <= 1e-3) {
 		t.Fatalf("teleport above MaxSmoothDistance did not snap immediately: render X = %f, want %f", renderAfterTeleport.X, srvHero.X)
 	}
 	if dx, dy, dr := cli.PredictionErrorOffset(heroID); dx != 0 || dy != 0 || dr != 0 {
@@ -425,10 +425,10 @@ func TestInterpolateHermiteOutperformsLinearOnCurvedTrajectories(t *testing.T) {
 	linCircErr /= float64(samples)
 	hermCircErr /= float64(samples)
 
-	if hermParabErr > 1e-4 {
+	if !(hermParabErr <= 1e-4) {
 		t.Fatalf("cubic Hermite should reproduce parabola exactly, got avg err %f (linear=%f)", hermParabErr, linParabErr)
 	}
-	if hermCircErr*10 >= linCircErr {
+	if !(hermCircErr*10 < linCircErr) {
 		t.Fatalf("expected cubic Hermite to outperform linear by >10x on circle: hermite=%f linear=%f", hermCircErr, linCircErr)
 	}
 
@@ -472,12 +472,12 @@ func TestInterpolateBoundedExtrapolationAndSmoothConvergence(t *testing.T) {
 		ConvergenceTicks:      3,
 	})
 	ex2 := cli.Interpolate(12.0)
-	if math.Abs(float64(ex2[0].X-12.0)) > 1e-4 {
+	if !(math.Abs(float64(ex2[0].X-12.0)) <= 1e-4) {
 		t.Fatalf("extrapolated X at +2 ticks = %f, want 12", ex2[0].X)
 	}
 	// Beyond MaxExtrapolationTicks=4, dead-reckoning must stay bounded at 10+4=14.
 	ex10 := cli.Interpolate(20.0)
-	if math.Abs(float64(ex10[0].X-14.0)) > 1e-4 {
+	if !(math.Abs(float64(ex10[0].X-14.0)) <= 1e-4) {
 		t.Fatalf("bounded extrapolated X at +10 ticks = %f, want capped at 14", ex10[0].X)
 	}
 
@@ -492,16 +492,16 @@ func TestInterpolateBoundedExtrapolationAndSmoothConvergence(t *testing.T) {
 	// On the first recovery frame (u=0), convergence holds the extrapolated pose (14, 0)
 	// with zero discontinuity, then smoothly converges to exact authoritative interpolation by 16.0.
 	rec0 := cli.Interpolate(13.0)
-	if math.Abs(float64(rec0[0].X-14.0)) > 1e-3 || math.Abs(float64(rec0[0].Y-0.0)) > 1e-3 {
+	if !(math.Abs(float64(rec0[0].X-14.0)) <= 1e-3) || !(math.Abs(float64(rec0[0].Y-0.0)) <= 1e-3) {
 		t.Fatalf("expected C0 continuity at convergence start (14, 0), got (%f, %f)", rec0[0].X, rec0[0].Y)
 	}
 	recMid := cli.Interpolate(14.5) // u = 0.5 -> smoothstep weight 0.5
 	// Authoritative linear at 14.5 is X=11.5, Y=3.0; halfway blend from offset (+3, -2) -> X=13.0, Y=2.0.
-	if math.Abs(float64(recMid[0].X-13.0)) > 1e-2 || math.Abs(float64(recMid[0].Y-2.0)) > 1e-2 {
+	if !(math.Abs(float64(recMid[0].X-13.0)) <= 1e-2) || !(math.Abs(float64(recMid[0].Y-2.0)) <= 1e-2) {
 		t.Fatalf("expected smooth midpoint convergence ~(13, 2), got (%f, %f)", recMid[0].X, recMid[0].Y)
 	}
 	recDone := cli.Interpolate(16.0) // u = 1.0 -> fully converged to (12, 4).
-	if math.Abs(float64(recDone[0].X-12.0)) > 1e-3 || math.Abs(float64(recDone[0].Y-4.0)) > 1e-3 {
+	if !(math.Abs(float64(recDone[0].X-12.0)) <= 1e-3) || !(math.Abs(float64(recDone[0].Y-4.0)) <= 1e-3) {
 		t.Fatalf("expected full convergence to (12, 4), got (%f, %f)", recDone[0].X, recDone[0].Y)
 	}
 }
@@ -692,7 +692,7 @@ func TestHermiteNonFiniteVelocityAndSmallDampingPrecision(t *testing.T) {
 		ExtrapolationVelocityDamping: 1e-12,
 	})
 	ex := cli.Interpolate(5.0) // +2 ticks = 2/60s -> +2.0 units
-	if math.Abs(float64(ex[0].X-102.0)) > 1e-4 {
+	if !(math.Abs(float64(ex[0].X-102.0)) <= 1e-4) {
 		t.Fatalf("small damping lost precision: got X=%f, want ~102.0", ex[0].X)
 	}
 }

@@ -428,7 +428,7 @@ func TestPlayersMoveReviveAndClearTheObjectiveOverTheNetwork(t *testing.T) {
 	until(t, "b reaches a", func() bool { return steer(b, idA, float32(netConfig.ReviveRadius)-2) }, a, b)
 	b.Client().SetInput(0)
 	until(t, "b revives a", func() bool { p, ok := viewOf(b, idA); return ok && !p.Downed }, a, b)
-	if p, _ := viewOf(b, idA); p.X < 40 {
+	if p, _ := viewOf(b, idA); !(p.X >= 40) {
 		t.Fatalf("a got up at %g, %g, want where it fell", p.X, p.Y)
 	}
 }

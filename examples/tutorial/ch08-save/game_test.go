@@ -79,7 +79,7 @@ func TestPauseStopsTheWorld(t *testing.T) {
 
 	app.Press("role:button Resume")
 	app.Advance(time.Second / 2)
-	if got := s.world.items[0].y; got <= y {
+	if got := s.world.items[0].y; !(got > y) {
 		t.Fatalf("star at %v after resuming, want below %v", got, y)
 	}
 }
@@ -224,7 +224,7 @@ func TestSoundsAreShortAndInRange(t *testing.T) {
 		if d := time.Duration(len(samples)) * time.Second / sampleRate; d <= 0 || d > time.Second {
 			t.Fatalf("event %d lasts %v, want under a second", e, d)
 		}
-		if last := samples[len(samples)-1]; last > 0.01 || last < -0.01 {
+		if last := samples[len(samples)-1]; !(last <= 0.01) || !(last >= -0.01) {
 			t.Fatalf("event %d ends at %v, want silence", e, last)
 		}
 	}

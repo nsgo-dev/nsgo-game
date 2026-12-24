@@ -150,7 +150,7 @@ func TestPerfMemoryAssetsTool(t *testing.T) {
 		if all.Assets[0].Name != "skybox.png" || all.Assets[1].Name != "theme.pcm" || all.Assets[2].Name != "hero.atlas" || all.Assets[3].Name != "ui.ttf" {
 			t.Fatalf("default order = %+v", all.Assets)
 		}
-		if all.Assets[0].Share <= 50 {
+		if !(all.Assets[0].Share > 50) {
 			t.Fatalf("expected skybox share > 50%%, got %.2f", all.Assets[0].Share)
 		}
 

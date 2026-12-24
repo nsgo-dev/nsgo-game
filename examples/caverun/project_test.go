@@ -95,7 +95,7 @@ func TestVarsIsCanonicalAndOverlayOverridesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadCaveRunConfig(extreme): %v", err)
 	}
-	if extremeCfg.maxHearts < 1 || extremeCfg.playerMoveSpeed <= 0 || extremeCfg.playerJumpVel >= 0 {
+	if extremeCfg.maxHearts < 1 || !(extremeCfg.playerMoveSpeed > 0) || !(extremeCfg.playerJumpVel < 0) {
 		t.Fatalf("extreme values were not clamped safely: %+v", extremeCfg)
 	}
 }

@@ -150,7 +150,7 @@ func TestUpgradesMultiplyAndFeed(t *testing.T) {
 	if got := h.rate(); got.Cmp(base) != 0 {
 		t.Fatalf("rate after spark upgrades %v, want %v", got, base)
 	}
-	if h.netFuel() <= 0 {
+	if !(h.netFuel() > 0) {
 		t.Fatalf("every fuel upgrade together still burns %v/s faster than it feeds", -h.netFuel())
 	}
 }

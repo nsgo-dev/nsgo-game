@@ -166,23 +166,23 @@ func TestLightAndShadowMasks(t *testing.T) {
 	// On mask 1: red light hits front (62, 60) but is blocked by wallA at (100, 60); green light excluded.
 	r1Front, g1Front, _ := sc.EvaluateAtMask(62, 60, 1)
 	r1Back, g1Back, _ := sc.EvaluateAtMask(100, 60, 1)
-	if r1Front < 0.5 || g1Front > 0.1 {
+	if !(r1Front >= 0.5) || !(g1Front <= 0.1) {
 		t.Errorf("mask 1 front = (r=%.2f, g=%.2f), want red only", r1Front, g1Front)
 	}
-	if r1Back > 0.1 || g1Back > 0.1 {
+	if !(r1Back <= 0.1) || !(g1Back <= 0.1) {
 		t.Errorf("mask 1 behind wallA = (r=%.2f, g=%.2f), want shadowed ambient", r1Back, g1Back)
 	}
 
 	// On mask 2: green light passes through wallA (LightMask=1 doesn't match ShadowMask=2); red light excluded.
 	r2Back, g2Back, _ := sc.EvaluateAtMask(100, 60, 2)
-	if r2Back > 0.1 || g2Back < 0.15 {
+	if !(r2Back <= 0.1) || !(g2Back >= 0.15) {
 		t.Errorf("mask 2 behind wallA = (r=%.2f, g=%.2f), want unshadowed green", r2Back, g2Back)
 	}
 
 	// Adding wallB (LightMask=2) now blocks green light on mask 2.
 	sc.Occluders = append(sc.Occluders, wallB)
 	_, g2Blocked, _ := sc.EvaluateAtMask(100, 60, 2)
-	if g2Blocked > 0.1 {
+	if !(g2Blocked <= 0.1) {
 		t.Errorf("mask 2 behind wallB = g=%.2f, want shadowed ambient", g2Blocked)
 	}
 
@@ -293,10 +293,10 @@ func TestDirectionalLightShadowsAndMaxDistance(t *testing.T) {
 	// Beyond MaxDistance from wall2's back edge x=80 + 60 = 140 -> at x=165, y=60: lit again!
 	farR, _, farB := sc.EvaluateAt(165, 60)
 
-	if litB <= shadB+0.4 {
+	if !(litB > shadB+0.4) {
 		t.Fatalf("EvaluateAt directional: lit=(%.2f,%.2f) shad=(%.2f,%.2f)", litR, litB, shadR, shadB)
 	}
-	if farB <= shadB+0.4 {
+	if !(farB > shadB+0.4) {
 		t.Fatalf("EvaluateAt beyond MaxDistance: far=(%.2f,%.2f) shad=(%.2f,%.2f)", farR, farB, shadR, shadB)
 	}
 
@@ -343,10 +343,10 @@ func TestBlendModesAddSubtractMix(t *testing.T) {
 	ambR, _, _ := sc.EvaluateAt(10, 10)
 	subR, _, _ := sc.EvaluateAt(60, 60)
 	mixR, mixG, _ := sc.EvaluateAt(140, 60)
-	if subR >= ambR-0.4 {
+	if !(subR < ambR-0.4) {
 		t.Errorf("BlendSubtract EvaluateAt center r=%.2f, want much darker than ambient %.2f", subR, ambR)
 	}
-	if mixG <= mixR+0.25 {
+	if !(mixG > mixR+0.25) {
 		t.Errorf("BlendMix EvaluateAt center = (r=%.2f, g=%.2f), want green tint replacing gray ambient", mixR, mixG)
 	}
 

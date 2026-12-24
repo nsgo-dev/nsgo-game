@@ -417,7 +417,7 @@ func TestASubRectOfARotatedOrMeshFrameDrawsAsTheSamePartPackedUpright(t *testing
 		t.Fatalf("SubRect of the rotated frame = %+v, want the 3 by 3 part turned at 6, 3", sub)
 	}
 	for _, v := range sub.Mesh.Vertices {
-		if v.X < 0 || v.X > 3 || v.Y < 0 || v.Y > 3 {
+		if !(v.X >= 0) || !(v.X <= 3) || !(v.Y >= 0) || !(v.Y <= 3) {
 			t.Fatalf("clipped mesh vertex %v lies outside the 3 by 3 part", v)
 		}
 	}

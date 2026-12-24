@@ -88,7 +88,7 @@ func TestPauseOverlayAnimatesOverLiveSceneWithoutAdvancingGameSteps(t *testing.T
 	if c.Scene.PauseSteps != 30 {
 		t.Fatalf("PauseSteps after 500ms paused = %d, want 30", c.Scene.PauseSteps)
 	}
-	if c.Scene.PausePulsePhase <= 0 {
+	if !(c.Scene.PausePulsePhase > 0) {
 		t.Fatalf("PausePulsePhase = %v, want > 0", c.Scene.PausePulsePhase)
 	}
 	if c.Scene.RealPulses == 0 {

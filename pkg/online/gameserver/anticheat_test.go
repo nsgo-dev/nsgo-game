@@ -36,7 +36,7 @@ func TestClockSkewMonitorTolerates80msJitterAndFlagsSpeedhack(t *testing.T) {
 		res := mon.ObserveAt(2, tick, arrival)
 		if res.Flagged {
 			flagged = true
-			if res.SkewRatio < 1.10 {
+			if !(res.SkewRatio >= 1.10) {
 				t.Fatalf("expected skew ratio >= 1.10, got %.3f", res.SkewRatio)
 			}
 			break
@@ -170,7 +170,7 @@ func TestMovementValidatorOwnerUpdateIntegration(t *testing.T) {
 	now = now.Add(100 * time.Millisecond)
 	cli.Publish(hero, netplay.EntityState{ComponentState: netplay.ComponentState{Kind: 1, X: 0.9, Y: 0}})
 	_ = srv.Step(2)
-	if e, _ := srv.Entity(hero); math.Abs(float64(e.X)-0.9) > 1e-4 {
+	if e, _ := srv.Entity(hero); !(math.Abs(float64(e.X)-0.9) <= 1e-4) {
 		t.Fatalf("after valid owner update X = %v, want 0.9", e.X)
 	}
 
@@ -178,7 +178,7 @@ func TestMovementValidatorOwnerUpdateIntegration(t *testing.T) {
 	now = now.Add(100 * time.Millisecond)
 	cli.Publish(hero, netplay.EntityState{ComponentState: netplay.ComponentState{Kind: 1, X: 99, Y: 0}})
 	_ = srv.Step(3)
-	if e, _ := srv.Entity(hero); math.Abs(float64(e.X)-0.9) > 1e-4 {
+	if e, _ := srv.Entity(hero); !(math.Abs(float64(e.X)-0.9) <= 1e-4) {
 		t.Fatalf("after teleport attempt X = %v, want rubberbanded 0.9", e.X)
 	}
 
@@ -186,7 +186,7 @@ func TestMovementValidatorOwnerUpdateIntegration(t *testing.T) {
 	now = now.Add(100 * time.Millisecond)
 	cli.Publish(hero, netplay.EntityState{ComponentState: netplay.ComponentState{Kind: 1, X: 1.0, Y: 0, Rotation: float32(math.NaN())}})
 	_ = srv.Step(4)
-	if e, _ := srv.Entity(hero); math.Abs(float64(e.X)-0.9) > 1e-4 {
+	if e, _ := srv.Entity(hero); !(math.Abs(float64(e.X)-0.9) <= 1e-4) {
 		t.Fatalf("after NaN rotation X = %v, want 0.9", e.X)
 	}
 }
@@ -328,7 +328,7 @@ func TestLagCompensatorRewindsWithinRTTAndRejectsOccludedShots(t *testing.T) {
 		MaxDistance: 20,
 		ShotTime:    now.Add(20 * time.Millisecond),
 	}, now.Add(20*time.Millisecond))
-	if !res.Hit || res.Entity != 9 || math.Abs(res.Distance-4.0) > 1e-6 {
+	if !res.Hit || res.Entity != 9 || !(math.Abs(res.Distance-4.0) <= 1e-6) {
 		t.Fatalf("sphere hit = %+v, want Hit=true Entity=9 Distance=4", res)
 	}
 }

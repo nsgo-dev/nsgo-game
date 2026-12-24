@@ -904,11 +904,11 @@ func TestSpriteFlashReduceFlashes(t *testing.T) {
 		ReduceFlashes: func() bool { return true },
 	}
 	u := redFx.Uniforms(frame, 1, 0, 1)
-	if got := u["FlashStrength"].(float64); math.Abs(got-float64(sprite.ReducedFlashStrength)) > 1e-6 {
+	if got := u["FlashStrength"].(float64); !(math.Abs(got-float64(sprite.ReducedFlashStrength)) <= 1e-6) {
 		t.Fatalf("Uniforms FlashStrength = %g, want %g", got, sprite.ReducedFlashStrength)
 	}
 	fc := u["FlashColor"].([]float64)
-	if math.Abs(fc[0]-fc[1]) > 1e-3 || math.Abs(fc[1]-fc[2]) > 1e-3 || math.Abs(fc[0]-0.5) > 0.02 {
+	if !(math.Abs(fc[0]-fc[1]) <= 1e-3) || !(math.Abs(fc[1]-fc[2]) <= 1e-3) || !(math.Abs(fc[0]-0.5) <= 0.02) {
 		t.Fatalf("reduced saturated-red FlashColor = %v, want mid gray (~0.5)", fc)
 	}
 

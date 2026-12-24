@@ -17,8 +17,8 @@ func TestGraphicsPrimitivesAndBoundsContains(t *testing.T) {
 	ctx := sprite.NewGraphicsContext()
 	ctx.Rect(10, 20, 40, 30).Fill(core.RGB(0x2266ff))
 	b := ctx.Bounds()
-	if math.Abs(float64(b.X-10)) > 1e-3 || math.Abs(float64(b.Y-20)) > 1e-3 ||
-		math.Abs(float64(b.W-40)) > 1e-3 || math.Abs(float64(b.H-30)) > 1e-3 {
+	if !(math.Abs(float64(b.X-10)) <= 1e-3) || !(math.Abs(float64(b.Y-20)) <= 1e-3) ||
+		!(math.Abs(float64(b.W-40)) <= 1e-3) || !(math.Abs(float64(b.H-30)) <= 1e-3) {
 		t.Fatalf("Rect Bounds = %+v, want (10, 20, 40, 30)", b)
 	}
 	if !ctx.Contains(math2d.Vec2{X: 30, Y: 35}) {
@@ -43,8 +43,8 @@ func TestGraphicsPrimitivesAndBoundsContains(t *testing.T) {
 	// Circle
 	circ := sprite.NewGraphicsContext().Circle(50, 50, 20).Fill(core.RGB(0xff4400))
 	cb := circ.Bounds()
-	if math.Abs(float64(cb.X-30)) > 0.5 || math.Abs(float64(cb.Y-30)) > 0.5 ||
-		math.Abs(float64(cb.W-40)) > 0.5 || math.Abs(float64(cb.H-40)) > 0.5 {
+	if !(math.Abs(float64(cb.X-30)) <= 0.5) || !(math.Abs(float64(cb.Y-30)) <= 0.5) ||
+		!(math.Abs(float64(cb.W-40)) <= 0.5) || !(math.Abs(float64(cb.H-40)) <= 0.5) {
 		t.Fatalf("Circle Bounds = %+v, want ~(30, 30, 40, 40)", cb)
 	}
 	if !circ.Contains(math2d.Vec2{X: 50, Y: 50}) || !circ.Contains(math2d.Vec2{X: 65, Y: 50}) {
@@ -57,8 +57,8 @@ func TestGraphicsPrimitivesAndBoundsContains(t *testing.T) {
 	// Ellipse
 	el := sprite.NewGraphicsContext().Ellipse(0, 0, 40, 20).Fill(core.RGB(0x8844ff))
 	eb := el.Bounds()
-	if math.Abs(float64(eb.X+40)) > 0.5 || math.Abs(float64(eb.Y+20)) > 0.5 ||
-		math.Abs(float64(eb.W-80)) > 0.5 || math.Abs(float64(eb.H-40)) > 0.5 {
+	if !(math.Abs(float64(eb.X+40)) <= 0.5) || !(math.Abs(float64(eb.Y+20)) <= 0.5) ||
+		!(math.Abs(float64(eb.W-80)) <= 0.5) || !(math.Abs(float64(eb.H-40)) <= 0.5) {
 		t.Fatalf("Ellipse Bounds = %+v, want ~(-40, -20, 80, 40)", eb)
 	}
 	if !el.Contains(math2d.Vec2{X: 35, Y: 0}) || el.Contains(math2d.Vec2{X: 0, Y: 25}) {
@@ -152,7 +152,7 @@ func TestGraphicsSharedContextIndependentInstances(t *testing.T) {
 	b2 := g2.Bounds()
 	cx := b2.X + b2.W*0.5
 	cy := b2.Y + b2.H*0.5
-	if math.Abs(float64(cx-90)) > 0.5 || math.Abs(float64(cy-60)) > 0.5 {
+	if !(math.Abs(float64(cx-90)) <= 0.5) || !(math.Abs(float64(cy-60)) <= 0.5) {
 		t.Fatalf("g2 rotated bounds center = (%v, %v), want (90, 60)", cx, cy)
 	}
 
@@ -251,7 +251,7 @@ func TestGraphicsGradientsAndStrokes(t *testing.T) {
 		t.Fatal("point past square start cap should not hit")
 	}
 	lb := line.Bounds()
-	if math.Abs(float64(lb.X+5)) > 0.1 || math.Abs(float64(lb.Y+5)) > 0.1 {
+	if !(math.Abs(float64(lb.X+5)) <= 0.1) || !(math.Abs(float64(lb.Y+5)) <= 0.1) {
 		t.Fatalf("square-capped line Bounds = %+v, want X=-5 Y=-5", lb)
 	}
 }
@@ -551,7 +551,7 @@ func TestGraphicsDashBudgetCapAndCachedContainsZeroAllocs(t *testing.T) {
 		Dash:  []float32{0.0001, 0.0001},
 	})
 	b := huge.Bounds()
-	if b.W < 10000 || b.H < 10000 {
+	if !(b.W >= 10000) || !(b.H >= 10000) {
 		t.Fatalf("capped dash stroke bounds = %+v, want >= 10000x10000", b)
 	}
 	if !huge.Contains(math2d.Vec2{X: 5000, Y: 0}) {
@@ -581,7 +581,7 @@ func TestGraphicsCloseThenLineToGeometry(t *testing.T) {
 	g := sprite.NewGraphics()
 	g.MoveTo(0, 0).LineTo(10, 0).LineTo(10, 10).Close().LineTo(0, 50).Stroke(core.RGB(0xff0000), 2)
 	b := g.Bounds()
-	if b.Y+b.H < 49.5 {
+	if !(b.Y+b.H >= 49.5) {
 		t.Fatalf("Close().LineTo() bounds = %+v, want bottom >= 50", b)
 	}
 	if !g.Contains(math2d.Vec2{X: 0, Y: 30}) {
@@ -674,7 +674,7 @@ func TestGraphicsArcOverTwoPiAndZeroRadius(t *testing.T) {
 	zr := sprite.NewGraphics()
 	zr.MoveTo(10, 10).Arc(50, 50, 0, 0, math.Pi, false).LineTo(20, 10).Stroke(core.RGB(0xff0000), 2)
 	b := zr.Bounds()
-	if b.X+b.W > 22 {
+	if !(b.X+b.W <= 22) {
 		t.Fatalf("r == 0 Arc pulled bounds toward (50, 50): %+v", b)
 	}
 }

@@ -270,7 +270,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 			t.Fatalf("clamped >4096 Shader offscreen size = %v, want 4096x2048", hugeOff.Size)
 		}
 		if len(hugeOff.Drawing.Ops) == 0 || hugeOff.Drawing.Ops[0].Kind != core.DrawScale ||
-			math.Abs(float64(hugeOff.Drawing.Ops[0].X-0.5)) > 1e-4 || math.Abs(float64(hugeOff.Drawing.Ops[0].Y-1)) > 1e-4 {
+			!(math.Abs(float64(hugeOff.Drawing.Ops[0].X-0.5)) <= 1e-4) || !(math.Abs(float64(hugeOff.Drawing.Ops[0].Y-1)) <= 1e-4) {
 			t.Fatalf("clamped >4096 Shader offscreen missing Scale(0.5, 1) op: %+v", hugeOff.Drawing.Ops)
 		}
 	}

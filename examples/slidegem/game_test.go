@@ -345,7 +345,7 @@ func TestInvalidSwapBounceBackTimeline(t *testing.T) {
 		app.Advance(testFrameStep)
 	}
 	moved := math.Hypot(float64(va.x-float32(pa.X)), float64(va.y-float32(pa.Y)))
-	if moved < 5 {
+	if !(moved >= 5) {
 		t.Fatalf("expected bounced tile to displace during Timeline lunge, moved=%v", moved)
 	}
 
@@ -361,7 +361,7 @@ func TestInvalidSwapBounceBackTimeline(t *testing.T) {
 	if g.board.Score() != 0 || g.board.MovesLeft() != InitialMoves {
 		t.Fatalf("invalid swap altered score=%d or moves=%d", g.board.Score(), g.board.MovesLeft())
 	}
-	if math.Abs(float64(va.x-float32(pa.X))) > 0.5 || math.Abs(float64(va.y-float32(pa.Y))) > 0.5 {
+	if !(math.Abs(float64(va.x-float32(pa.X))) <= 0.5) || !(math.Abs(float64(va.y-float32(pa.Y))) <= 0.5) {
 		t.Fatalf("tile did not bounce back to origin: got (%v,%v), want (%v,%v)", va.x, va.y, pa.X, pa.Y)
 	}
 }
@@ -443,7 +443,7 @@ func TestSafeAreaHUDAndProceduralAssets(t *testing.T) {
 		t.Fatal("hud-overlay not found")
 	}
 	hudBounds := hud.Bounds()
-	if hudBounds.Origin.Y < insets.Top-0.5 || hudBounds.Origin.X < insets.Left-0.5 {
+	if !(hudBounds.Origin.Y >= insets.Top-0.5) || !(hudBounds.Origin.X >= insets.Left-0.5) {
 		t.Fatalf("hud-overlay bounds %+v do not respect safe area %+v", hudBounds, insets)
 	}
 

@@ -234,7 +234,7 @@ func TestWorldMirrorECSPrediction2DAnd3DUnder80msRTT20msJitter5PctLoss(t *testin
 		mirror.StepPredictionSmoothing(dt)
 	}
 
-	if maxSteadyErr > 1e-3 {
+	if !(maxSteadyErr <= 1e-3) {
 		t.Fatalf("expected zero steady-state ECS reconciliation error, got %f", maxSteadyErr)
 	}
 	if acked, ok := mirror.LastProcessedInputSeq(); !ok || acked != 90 {
@@ -244,7 +244,7 @@ func TestWorldMirrorECSPrediction2DAnd3DUnder80msRTT20msJitter5PctLoss(t *testin
 		t.Fatalf("pending = %d, want 0", mirror.PendingPredictions(heroNetID))
 	}
 	got3D, _ := entities.Get[transform3D](cliWorld, cliHero)
-	if math.Abs(float64(got3D.X)-wantX) > 1e-2 || math.Abs(float64(got3D.Y)-wantY) > 1e-2 || math.Abs(float64(got3D.Z)-wantZ) > 1e-2 {
+	if !(math.Abs(float64(got3D.X)-wantX) <= 1e-2) || !(math.Abs(float64(got3D.Y)-wantY) <= 1e-2) || !(math.Abs(float64(got3D.Z)-wantZ) <= 1e-2) {
 		t.Fatalf("client 3D sim = %+v, want (%f, %f, %f)", *got3D, wantX, wantY, wantZ)
 	}
 	// Verify remote NPC is alive and mirrored.
@@ -277,19 +277,19 @@ func TestWorldMirrorECSPrediction2DAnd3DUnder80msRTT20msJitter5PctLoss(t *testin
 		t.Fatal("wall collision ack never reached mirror")
 	}
 	exactAfterWall, _ := entities.Get[transform3D](cliWorld, cliHero)
-	if math.Abs(float64(exactAfterWall.X-wallPos.X)) > 1e-3 {
+	if !(math.Abs(float64(exactAfterWall.X-wallPos.X)) <= 1e-3) {
 		t.Fatalf("exact sim did not reconcile back to wall (sameBytes bug): got X=%f, want %f", exactAfterWall.X, wallPos.X)
 	}
 	// Visual render state should remain continuous with beforeWallRender (error=2 <= MaxSmoothDistance=8).
 	renderImmediate, _ := worldsync.PredictedRenderState[transform3D](mirror, heroNetID)
-	if math.Abs(float64(renderImmediate.X-beforeWallRender.X)) > 1e-3 {
+	if !(math.Abs(float64(renderImmediate.X-beforeWallRender.X)) <= 1e-3) {
 		t.Fatalf("expected smooth visual continuity on 3D wall pushback: immediate=%f prev=%f", renderImmediate.X, beforeWallRender.X)
 	}
 	for range 45 {
 		mirror.StepPredictionSmoothing(dt)
 	}
 	renderSettled, _ := worldsync.PredictedRenderState[transform3D](mirror, heroNetID)
-	if math.Abs(float64(renderSettled.X-wallPos.X)) > 1e-3 {
+	if !(math.Abs(float64(renderSettled.X-wallPos.X)) <= 1e-3) {
 		t.Fatalf("3D visual render state did not settle to wall: got %f, want %f", renderSettled.X, wallPos.X)
 	}
 
@@ -313,7 +313,7 @@ func TestWorldMirrorECSPrediction2DAnd3DUnder80msRTT20msJitter5PctLoss(t *testin
 		t.Fatal("3D teleport never reconciled")
 	}
 	renderAfterTele, _ := worldsync.PredictedRenderState[transform3D](mirror, heroNetID)
-	if math.Abs(float64(renderAfterTele.Z-(wallPos.Z+30))) > 1e-3 {
+	if !(math.Abs(float64(renderAfterTele.Z-(wallPos.Z+30))) <= 1e-3) {
 		t.Fatalf("3D teleport above MaxSmoothDistance did not snap: render Z=%f want %f", renderAfterTele.Z, wallPos.Z+30)
 	}
 }
@@ -422,10 +422,10 @@ func TestWorldMirrorHermiteAndExtrapolation3D(t *testing.T) {
 	catmullErr /= float64(count)
 	hermErr /= float64(count)
 
-	if catmullErr*3 >= linErr {
+	if !(catmullErr*3 < linErr) {
 		t.Fatalf("expected Catmull-Rom Hermite on Transform3D to beat linear by >3x: catmull=%f linear=%f", catmullErr, linErr)
 	}
-	if hermErr*10 >= linErr {
+	if !(hermErr*10 < linErr) {
 		t.Fatalf("expected velocity Hermite on Kinematic3D to beat linear by >10x: hermite=%f linear=%f", hermErr, linErr)
 	}
 
@@ -438,18 +438,18 @@ func TestWorldMirrorHermiteAndExtrapolation3D(t *testing.T) {
 	mirror.Interpolate(38.0) // +2 ticks = 0.1s
 	exK, _ := entities.Get[kinematic3D](cliWorld, cliE)
 	wantExX := lastK3.X + lastK3.VX*0.1
-	if math.Abs(float64(exK.X-wantExX)) > 1e-3 {
+	if !(math.Abs(float64(exK.X-wantExX)) <= 1e-3) {
 		t.Fatalf("3D custom extrapolated X = %f, want %f", exK.X, wantExX)
 	}
 	// Extrapolating far past MaxExtrapolationTicks=4 caps at 4 ticks (0.2s).
 	mirror.Interpolate(50.0)
 	exCapK, _ := entities.Get[kinematic3D](cliWorld, cliE)
 	wantCapX := lastK3.X + lastK3.VX*0.2
-	if math.Abs(float64(exCapK.X-wantCapX)) > 1e-3 {
+	if !(math.Abs(float64(exCapK.X-wantCapX)) <= 1e-3) {
 		t.Fatalf("3D bounded extrapolated X = %f, want capped %f", exCapK.X, wantCapX)
 	}
 	exCapT3, _ := entities.Get[transform3D](cliWorld, cliE)
-	if exCapT3.Y <= lastT3.Y {
+	if !(exCapT3.Y > lastT3.Y) {
 		t.Fatalf("3D auto-extrapolated Transform3D.Y did not advance: got %f, last %f", exCapT3.Y, lastT3.Y)
 	}
 
@@ -461,12 +461,12 @@ func TestWorldMirrorHermiteAndExtrapolation3D(t *testing.T) {
 
 	mirror.Interpolate(40.0) // start of convergence -> should remain continuous at extrapolated pose
 	conv0, _ := entities.Get[kinematic3D](cliWorld, cliE)
-	if math.Abs(float64(conv0.X-exCapK.X)) > 1e-2 {
+	if !(math.Abs(float64(conv0.X-exCapK.X)) <= 1e-2) {
 		t.Fatalf("expected C0 continuity at 3D convergence start: got %f, want %f", conv0.X, exCapK.X)
 	}
 	mirror.Interpolate(44.0) // elapsed = 4 ticks == ConvergenceTicks -> fully converged to (0, lastY+4, 0)
 	convDone, _ := entities.Get[kinematic3D](cliWorld, cliE)
-	if math.Abs(float64(convDone.X)) > 1e-3 || math.Abs(float64(convDone.Z)) > 1e-3 {
+	if !(math.Abs(float64(convDone.X)) <= 1e-3) || !(math.Abs(float64(convDone.Z)) <= 1e-3) {
 		t.Fatalf("expected full 3D convergence to (0, _, 0), got %+v", *convDone)
 	}
 }
@@ -666,7 +666,7 @@ func TestWorldMirrorCustomWithLerpNotBypassedByHermiteOrExtrapolation(t *testing
 	}
 	qHerm, _ := entities.Get[quat4](cliWorld, cliE)
 	norm := math.Sqrt(float64(qHerm.X*qHerm.X + qHerm.Y*qHerm.Y + qHerm.Z*qHerm.Z + qHerm.W*qHerm.W))
-	if math.Abs(norm-1.0) > 1e-4 {
+	if !(math.Abs(norm-1.0) <= 1e-4) {
 		t.Fatalf("quaternion under InterpolateHermite not unit length: norm=%f (%+v)", norm, *qHerm)
 	}
 
@@ -675,7 +675,7 @@ func TestWorldMirrorCustomWithLerpNotBypassedByHermiteOrExtrapolation(t *testing
 	wantLatest := quat4{Y: float32(math.Sin(3 * math.Pi / 8)), W: float32(math.Cos(3 * math.Pi / 8))}
 	mirror.Interpolate(7.0)
 	qEx, _ := entities.Get[quat4](cliWorld, cliE)
-	if math.Abs(float64(qEx.Y-wantLatest.Y)) > 1e-4 || math.Abs(float64(qEx.W-wantLatest.W)) > 1e-4 {
+	if !(math.Abs(float64(qEx.Y-wantLatest.Y)) <= 1e-4) || !(math.Abs(float64(qEx.W-wantLatest.W)) <= 1e-4) {
 		t.Fatalf("custom WithLerp quaternion was Euclidean-extrapolated: got %+v, want held latest %+v", *qEx, wantLatest)
 	}
 }
@@ -725,7 +725,7 @@ func TestWorldMirrorWithExtrapolateAloneAndNilValidation(t *testing.T) {
 	mirror.Interpolate(3.0) // +2 ticks at 10Hz = 0.2s -> +4.0 X
 	cliE, _ := mirror.Entity(netID)
 	got, _ := entities.Get[pos2D](cliWorld, cliE)
-	if math.Abs(float64(got.X-14.0)) > 1e-4 {
+	if !(math.Abs(float64(got.X-14.0)) <= 1e-4) {
 		t.Fatalf("WithExtrapolate alone got X=%f, want 14.0", got.X)
 	}
 }

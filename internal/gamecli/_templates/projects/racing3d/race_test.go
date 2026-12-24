@@ -104,7 +104,7 @@ func TestGhostRacesFlyingLaps(t *testing.T) {
 		t.Fatal("the ghost does not show on lap 2")
 	}
 	line := next.course.checkpoint(0)
-	if d := fromPhys(pos).Sub(line).Len(); d > next.track.Width {
+	if d := fromPhys(pos).Sub(line).Len(); !(d <= next.track.Width) {
 		t.Fatalf("the ghost starts lap 2 %v m from the line", d)
 	}
 }
@@ -156,7 +156,7 @@ func TestLargeTrackStaysOnTheGround(t *testing.T) {
 		}
 		r.Step(pilot.drive(r.player.v), false)
 		for _, c := range r.cars {
-			if p := c.v.Body.Pos; p.Y < -1 || abs(p.X) > groundHalf || abs(p.Z) > groundHalf {
+			if p := c.v.Body.Pos; !(p.Y >= -1) || !(abs(p.X) <= groundHalf) || !(abs(p.Z) <= groundHalf) {
 				t.Fatalf("step %d: %s at %v is off the ground", i, c.name, p)
 			}
 		}
@@ -171,7 +171,7 @@ func TestLargeTrackStaysOnTheGround(t *testing.T) {
 	for range 2 * stepRate {
 		r.Step(vehicle3d.Input{}, false)
 	}
-	if p := off.v.Body.Pos; p.Y < 0 || abs(p.X) > groundHalf {
+	if p := off.v.Body.Pos; !(p.Y >= 0) || !(abs(p.X) <= groundHalf) {
 		t.Fatalf("a car off the ground's edge is at %v, not back on the road", p)
 	}
 }

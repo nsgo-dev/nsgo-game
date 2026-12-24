@@ -152,23 +152,23 @@ func TestBitPackedMultiScalarAndSmallestThreeQuatLayoutCodecs(t *testing.T) {
 	}
 	gotPos10, _ := entities.Get[compactPos3](cliWorld, cliE)
 	pos10Tol := float64(posHi-posLo) / float64((1<<10)-1)
-	if math.Abs(float64(gotPos10.X)-125.5) > pos10Tol ||
-		math.Abs(float64(gotPos10.Y)-(-42.25)) > pos10Tol ||
-		math.Abs(float64(gotPos10.Z)-310.75) > pos10Tol {
+	if !(math.Abs(float64(gotPos10.X)-125.5) <= pos10Tol) ||
+		!(math.Abs(float64(gotPos10.Y)-(-42.25)) <= pos10Tol) ||
+		!(math.Abs(float64(gotPos10.Z)-310.75) <= pos10Tol) {
 		t.Fatalf("pos10 round-trip = %+v, exceeds tol %v", gotPos10, pos10Tol)
 	}
 
 	gotPos12, _ := entities.Get[compactPos3F64](cliWorld, cliE)
 	pos12Tol := float64(posHi-posLo) / float64((1<<12)-1)
-	if math.Abs(gotPos12.X-(-200.5)) > pos12Tol ||
-		math.Abs(gotPos12.Y-88.25) > pos12Tol ||
-		math.Abs(gotPos12.Z-412.5) > pos12Tol {
+	if !(math.Abs(gotPos12.X-(-200.5)) <= pos12Tol) ||
+		!(math.Abs(gotPos12.Y-88.25) <= pos12Tol) ||
+		!(math.Abs(gotPos12.Z-412.5) <= pos12Tol) {
 		t.Fatalf("pos12 round-trip = %+v, exceeds tol %v", gotPos12, pos12Tol)
 	}
 
 	gotAim, _ := entities.Get[compactAim](cliWorld, cliE)
 	aimTol := (angHi - angLo) / float64((1<<12)-1)
-	if math.Abs(float64(gotAim.Yaw)-1.25) > aimTol || math.Abs(float64(gotAim.Pitch)-(-0.75)) > aimTol {
+	if !(math.Abs(float64(gotAim.Yaw)-1.25) <= aimTol) || !(math.Abs(float64(gotAim.Pitch)-(-0.75)) <= aimTol) {
 		t.Fatalf("aim12 round-trip = %+v, exceeds tol %v", gotAim, aimTol)
 	}
 
@@ -177,7 +177,7 @@ func TestBitPackedMultiScalarAndSmallestThreeQuatLayoutCodecs(t *testing.T) {
 	if dot10 > 1 {
 		dot10 = 1
 	}
-	if angErr := 2 * math.Acos(dot10); angErr > 0.005 {
+	if angErr := 2 * math.Acos(dot10); !(angErr <= 0.005) {
 		t.Fatalf("rot10 angular error = %v rad, want < 0.005 rad (got %+v)", angErr, gotRot10)
 	}
 
@@ -186,7 +186,7 @@ func TestBitPackedMultiScalarAndSmallestThreeQuatLayoutCodecs(t *testing.T) {
 	if dot12 > 1 {
 		dot12 = 1
 	}
-	if angErr := 2 * math.Acos(dot12); angErr > 0.0015 {
+	if angErr := 2 * math.Acos(dot12); !(angErr <= 0.0015) {
 		t.Fatalf("rotDefault(12-bit) angular error = %v rad, want < 0.0015 rad (got %+v)", angErr, gotRot12)
 	}
 }
@@ -288,7 +288,7 @@ func TestWireFormatV2OrdinalsCutBytesAndRejectSchemaMismatch(t *testing.T) {
 		}
 		srvE, _ := rep.Entity(netID)
 		gotAim, _ := entities.Get[compactAim](srvWorld, srvE)
-		if math.Abs(float64(gotAim.Yaw)-42) > 1.0 || math.Abs(float64(gotAim.Pitch)-(-15)) > 1.0 {
+		if !(math.Abs(float64(gotAim.Yaw)-42) <= 1.0) || !(math.Abs(float64(gotAim.Pitch)-(-15)) <= 1.0) {
 			t.Fatalf("ver=%d server aim after PublishEntity = %+v, want ~(42, -15)", ver, gotAim)
 		}
 		return propsBytes

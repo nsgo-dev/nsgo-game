@@ -543,13 +543,13 @@ model:
 	if !readLoop(idle) {
 		t.Fatal("idle loop = false, want true")
 	}
-	if math.Abs(float64(idle.Duration-1.0)) > 1e-4 {
+	if !(math.Abs(float64(idle.Duration-1.0)) <= 1e-4) {
 		t.Fatalf("idle duration = %v, want 1.0", idle.Duration)
 	}
 	if len(idle.Channels[0].Times) != 11 {
 		t.Fatalf("idle keyframes = %d, want 11", len(idle.Channels[0].Times))
 	}
-	if s0, s1 := idle.Channels[0].Sample(0).Translation.X, idle.Channels[0].Sample(1.0).Translation.X; math.Abs(float64(s0)) > 1e-4 || math.Abs(float64(s1-1.0)) > 1e-4 {
+	if s0, s1 := idle.Channels[0].Sample(0).Translation.X, idle.Channels[0].Sample(1.0).Translation.X; !(math.Abs(float64(s0)) <= 1e-4) || !(math.Abs(float64(s1-1.0)) <= 1e-4) {
 		t.Fatalf("idle translation X = (%v..%v), want (0..1)", s0, s1)
 	}
 
@@ -561,7 +561,7 @@ model:
 	if len(attack.Channels[0].Times) != 11 {
 		t.Fatalf("attack keyframes = %d, want 11", len(attack.Channels[0].Times))
 	}
-	if s0, s1 := attack.Channels[0].Sample(0).Translation.X, attack.Channels[0].Sample(1.0).Translation.X; math.Abs(float64(s0-1.5)) > 1e-4 || math.Abs(float64(s1-2.5)) > 1e-4 {
+	if s0, s1 := attack.Channels[0].Sample(0).Translation.X, attack.Channels[0].Sample(1.0).Translation.X; !(math.Abs(float64(s0-1.5)) <= 1e-4) || !(math.Abs(float64(s1-2.5)) <= 1e-4) {
 		t.Fatalf("attack translation X = (%v..%v), want (1.5..2.5)", s0, s1)
 	}
 
@@ -573,7 +573,7 @@ model:
 	if len(die.Channels[0].Times) != 11 {
 		t.Fatalf("die keyframes = %d, want 11", len(die.Channels[0].Times))
 	}
-	if sMid := die.Channels[0].Sample(0.5).Scale.X; math.Abs(float64(sMid-0.5)) > 1e-4 {
+	if sMid := die.Channels[0].Sample(0.5).Scale.X; !(math.Abs(float64(sMid-0.5)) <= 1e-4) {
 		t.Fatalf("die scale at 0.5s = %v, want 0.5", sMid)
 	}
 
@@ -776,7 +776,7 @@ assets:
 			t.Fatalf("fps=%s times range = [%v..%v] (len=%d)", fps, times[0], times[len(times)-1], len(times))
 		}
 		for i := 1; i < len(times); i++ {
-			if times[i] <= times[i-1] {
+			if !(times[i] > times[i-1]) {
 				t.Fatalf("fps=%s non-increasing timestamps at %d: %v <= %v", fps, i, times[i], times[i-1])
 			}
 		}
@@ -901,7 +901,7 @@ model:
 	if transCh.Interpolation != gltf.InterpolationLinear {
 		t.Fatalf("translation interp = %s, want LINEAR", transCh.Interpolation)
 	}
-	if got := transCh.Sample(0.5).Translation.X; math.Abs(float64(got-0.3125)) > 1e-4 {
+	if got := transCh.Sample(0.5).Translation.X; !(math.Abs(float64(got-0.3125)) <= 1e-4) {
 		t.Fatalf("cubic spline X at 0.5s = %v, want 0.3125", got)
 	}
 	// STEP preserved.
@@ -913,13 +913,13 @@ model:
 	for k := 1; k < len(anim.Channels[2].Times); k++ {
 		p, c := (k-1)*4, k*4
 		dot := rotVals[p]*rotVals[c] + rotVals[p+1]*rotVals[c+1] + rotVals[p+2]*rotVals[c+2] + rotVals[p+3]*rotVals[c+3]
-		if dot < 0 {
+		if !(dot >= 0) {
 			t.Fatalf("quaternion flipped hemisphere between key %d and %d (dot=%v)", k-1, k, dot)
 		}
 	}
 	// Non-rotation nested pointer /nodes/0/extensions/custom/rotation was NOT normalized as a unit quaternion.
 	ptrVals := anim.Pointers[0].Values
-	if math.Abs(float64(ptrVals[0]-1)) > 1e-4 || math.Abs(float64(ptrVals[3]-4)) > 1e-4 {
+	if !(math.Abs(float64(ptrVals[0]-1)) <= 1e-4) || !(math.Abs(float64(ptrVals[3]-4)) <= 1e-4) {
 		t.Fatalf("nested custom/rotation pointer was altered: got %v, want [1 2 3 4 ...]", ptrVals[:4])
 	}
 }
@@ -967,7 +967,7 @@ func TestModelSkipNodesLODSpringBoneSkeletonDuplicatesAndMissing(t *testing.T) {
 		if !slices.Equal(doc.Nodes[0].LODs, []int{1}) {
 			t.Fatalf("LODs = %v, want [1]", doc.Nodes[0].LODs)
 		}
-		if len(doc.Nodes[0].LODScreenCoverage) != 2 || math.Abs(float64(doc.Nodes[0].LODScreenCoverage[0]-0.8)) > 1e-4 || math.Abs(float64(doc.Nodes[0].LODScreenCoverage[1]-0.1)) > 1e-4 {
+		if len(doc.Nodes[0].LODScreenCoverage) != 2 || !(math.Abs(float64(doc.Nodes[0].LODScreenCoverage[0]-0.8)) <= 1e-4) || !(math.Abs(float64(doc.Nodes[0].LODScreenCoverage[1]-0.1)) <= 1e-4) {
 			t.Fatalf("LODScreenCoverage = %v, want [0.8 0.1]", doc.Nodes[0].LODScreenCoverage)
 		}
 

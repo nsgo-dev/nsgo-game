@@ -208,7 +208,7 @@ func TestUnfedFireIsALoss(t *testing.T) {
 	}
 	app.Press("overlay-button")
 	app.Advance(2 * frame)
-	if g.h.cold || app.Exists("overlay") || g.h.fuel < g.h.data.Fuel.Capacity-1 || g.h.ash.Cmp(idle.New(2)) != 0 || g.h.runs != 1 {
+	if g.h.cold || app.Exists("overlay") || !(g.h.fuel >= g.h.data.Fuel.Capacity-1) || g.h.ash.Cmp(idle.New(2)) != 0 || g.h.runs != 1 {
 		t.Fatalf("Rekindle: cold %v, overlay %v, fuel %v, ash %v, runs %d", g.h.cold, app.Exists("overlay"), g.h.fuel, g.h.ash, g.h.runs)
 	}
 }
@@ -380,7 +380,7 @@ func TestSaveKeepsTheGameAndCreditsTheTimeAway(t *testing.T) {
 		entries[k], _ = storage.GetItem(k)
 	}
 	app2, g2 := startGame(t, nsgotest.Storage(entries), nsgotest.WallTime(closed.Add(3*time.Hour)))
-	if g2.h.owned[1] != 1 || g2.h.ash.Cmp(g.h.ash) != 0 || g2.format.Notation != idle.Scientific || g2.h.netFuel() <= 0 {
+	if g2.h.owned[1] != 1 || g2.h.ash.Cmp(g.h.ash) != 0 || g2.format.Notation != idle.Scientific || !(g2.h.netFuel() > 0) {
 		t.Fatalf("reloaded: kindling %d, ash %v, notation %v, net fuel %v", g2.h.owned[1], g2.h.ash, g2.format.Notation, g2.h.netFuel())
 	}
 	want := embers.Add(rate.Scale(3 * 3600 * g.h.data.Offline.Efficiency))

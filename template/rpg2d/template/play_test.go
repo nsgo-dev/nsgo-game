@@ -633,14 +633,14 @@ func TestTouchControlsStayInsideSafeAreaAndOutsideLetterbox(t *testing.T) {
 		controls := p.a.touch.Controls()
 		playfieldBottom := p.a.viewport.GameToView(size, core.Point{X: core.Points(p.a.viewport.Width), Y: core.Points(p.a.viewport.Height)}).Y
 		for i, c := range controls {
-			if c.Frame.Size.Width < 44 || c.Frame.Size.Height < 44 {
+			if !(c.Frame.Size.Width >= 44) || !(c.Frame.Size.Height >= 44) {
 				t.Errorf("%s is smaller than 44pt: %+v", c.ID, c.Frame.Size)
 			}
-			if c.Frame.Origin.X < safe.Left || c.Frame.Origin.X+c.Frame.Size.Width > size.Width-safe.Right ||
-				c.Frame.Origin.Y < safe.Top || c.Frame.Origin.Y+c.Frame.Size.Height > size.Height-safe.Bottom {
+			if !(c.Frame.Origin.X >= safe.Left) || !(c.Frame.Origin.X+c.Frame.Size.Width <= size.Width-safe.Right) ||
+				!(c.Frame.Origin.Y >= safe.Top) || !(c.Frame.Origin.Y+c.Frame.Size.Height <= size.Height-safe.Bottom) {
 				t.Errorf("%s is outside the safe area: %+v", c.ID, c.Frame)
 			}
-			if checkLetterbox && c.Frame.Origin.Y < playfieldBottom {
+			if checkLetterbox && !(c.Frame.Origin.Y >= playfieldBottom) {
 				t.Errorf("%s (%+v) overlaps the letterboxed playfield (bottom %.1f)", c.ID, c.Frame, playfieldBottom)
 			}
 			for j := i + 1; j < len(controls); j++ {

@@ -85,7 +85,7 @@ func TestUDPServerClient60HzReliablePacketRatio(t *testing.T) {
 	sentMsgs := uint64(frames * 2)
 	ratio := float64(wire) / float64(sentMsgs)
 	t.Logf("UDP 60Hz bidirectional: totalWire=%d dataDgrams=%d msgs=%d ratio=%.3f", wire, dataDgrams.Load(), sentMsgs, ratio)
-	if ratio > 1.1 {
+	if !(ratio <= 1.1) {
 		t.Fatalf("UDP 60 Hz reliable packet ratio = %.3f (wire=%d msgs=%d), want <= 1.100", ratio, wire, sentMsgs)
 	}
 	sSt, ok := srv.LinkStats(cliID)

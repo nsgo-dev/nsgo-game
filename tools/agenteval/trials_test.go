@@ -17,7 +17,7 @@ func TestAggregateTaskReports(t *testing.T) {
 		{ID: "x", Score: 80, Passed: false, DurationMS: 20, AgentTurns: 2, AgentPromptTokens: 7, AgentTimedOut: true, Criteria: []CriterionResult{{Name: "broken", Passed: false}}},
 		{ID: "x", Score: 90, Passed: true, DurationMS: 30, AgentTurns: 3, AgentPromptTokens: 9},
 	})
-	if got.Trials != 3 || got.PassRate != 2.0/3.0 || got.MeanScore != 90 || got.Score != 90 || math.Abs(got.StdDev-math.Sqrt(200.0/3.0)) > 1e-9 {
+	if got.Trials != 3 || got.PassRate != 2.0/3.0 || got.MeanScore != 90 || got.Score != 90 || !(math.Abs(got.StdDev-math.Sqrt(200.0/3.0)) <= 1e-9) {
 		t.Fatalf("aggregate = %+v", got)
 	}
 	if got.Passed {

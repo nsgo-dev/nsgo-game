@@ -612,7 +612,7 @@ func TestLayoutCodecAndQuantizedLayoutDocumentAndFallback(t *testing.T) {
 	if hp, _ := entities.Get[Health](cliWorld, ce); hp.HP != 77 {
 		t.Fatalf("Health = %+v, want HP=77", hp)
 	}
-	if tr, _ := entities.Get[Transform3D](cliWorld, ce); math.Abs(float64(tr.X-123.5)) > 0.05 || math.Abs(float64(tr.Y+45.25)) > 0.05 || math.Abs(float64(tr.Z-200.0)) > 0.05 {
+	if tr, _ := entities.Get[Transform3D](cliWorld, ce); !(math.Abs(float64(tr.X-123.5)) <= 0.05) || !(math.Abs(float64(tr.Y+45.25)) <= 0.05) || !(math.Abs(float64(tr.Z-200.0)) <= 0.05) {
 		t.Fatalf("quantized Transform3D = %+v, want ~{123.5 -45.25 200}", tr)
 	}
 	if aim, _ := entities.Get[Aim](cliWorld, ce); aim.Yaw != 1.25 || aim.Pitch != -0.5 {
@@ -902,7 +902,7 @@ components:
 	mirror.Interpolate(15.0)
 	ce, _ := mirror.Entity(id)
 	tr, _ := entities.Get[Transform3D](cliWorld, ce)
-	if math.Abs(float64(tr.X-50)) > 1e-4 || math.Abs(float64(tr.Y-10)) > 1e-4 || math.Abs(float64(tr.Z+20)) > 1e-4 {
+	if !(math.Abs(float64(tr.X-50)) <= 1e-4) || !(math.Abs(float64(tr.Y-10)) <= 1e-4) || !(math.Abs(float64(tr.Z+20)) <= 1e-4) {
 		t.Fatalf("Interpolate(15.0) = %+v, want {50 10 -20}", tr)
 	}
 }
@@ -1221,7 +1221,7 @@ func TestWorldMirrorLifecycleResetInterpolateAndRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	ce, _ := mirror.Entity(id)
-	if tr, _ := entities.Get[Transform3D](cliWorld, ce); math.Abs(float64(tr.X-50)) > 1e-4 {
+	if tr, _ := entities.Get[Transform3D](cliWorld, ce); !(math.Abs(float64(tr.X-50)) <= 1e-4) {
 		t.Fatalf("idle Poll overwrote interpolated Transform3D: got %+v, want X=50", tr)
 	}
 
@@ -1265,7 +1265,7 @@ func TestWorldMirrorLifecycleResetInterpolateAndRemoval(t *testing.T) {
 	if !ok {
 		t.Fatal("entity missing after Reset + new epoch")
 	}
-	if tr, _ := entities.Get[Transform3D](cliWorld, ce2); math.Abs(float64(tr.X-20)) > 1e-4 {
+	if tr, _ := entities.Get[Transform3D](cliWorld, ce2); !(math.Abs(float64(tr.X-20)) <= 1e-4) {
 		t.Fatalf("Interpolate(3.0) after Reset = %+v, want X=20", tr)
 	}
 

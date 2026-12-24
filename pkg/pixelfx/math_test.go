@@ -51,11 +51,11 @@ func TestNoiseMatchesPixelfx(t *testing.T) {
 		{"TileNoise", pixelfx.TileNoise(3.3, 7.1, 4, 8, 1), 0.7714577751037779},
 		{"LoopNoise", pixelfx.LoopNoise(0.3, 1, 2), 0.5303838996587982},
 	} {
-		if math.Abs(c.got-c.want) > 1e-12 {
+		if !(math.Abs(c.got-c.want) <= 1e-12) {
 			t.Errorf("%s = %v, want %v", c.name, c.got, c.want)
 		}
 	}
-	if a, b := pixelfx.LoopNoise(0, 1.5, 7), pixelfx.LoopNoise(1, 1.5, 7); math.Abs(a-b) > 1e-12 {
+	if a, b := pixelfx.LoopNoise(0, 1.5, 7), pixelfx.LoopNoise(1, 1.5, 7); !(math.Abs(a-b) <= 1e-12) {
 		t.Errorf("LoopNoise is %v at phase 0 and %v at 1, want the same", a, b)
 	}
 }
@@ -97,7 +97,7 @@ func TestEasing(t *testing.T) {
 		{"InOutCubic", pixelfx.Ease.InOutCubic(0.7), 0.8919999999999999},
 		{"OutBack", pixelfx.Ease.OutBack(0.5), 1.0876975},
 	} {
-		if math.Abs(c.got-c.want) > 1e-12 {
+		if !(math.Abs(c.got-c.want) <= 1e-12) {
 			t.Errorf("%s = %v, want %v", c.name, c.got, c.want)
 		}
 	}
@@ -116,7 +116,7 @@ func TestCycleRepeatsEveryPeriod(t *testing.T) {
 		t.Fatalf("%d and %d particles a period apart", len(a), len(b))
 	}
 	for i := range a {
-		if math.Abs(a[i]-b[i]) > 1e-12 {
+		if !(math.Abs(a[i]-b[i]) <= 1e-12) {
 			t.Fatalf("particle values differ a period apart: %v and %v", a, b)
 		}
 	}

@@ -36,19 +36,19 @@ func TestCameraRigDeadZoneSilenceAndEdges(t *testing.T) {
 
 	// Crossing each of the four edges drags the camera by the overshoot past that edge.
 	rig.Step(core.Point{X: 150, Y: 100}, core.Point{}, 0, dt) // +10 past right edge (140)
-	if math.Abs(float64(cam.X-110)) > 1e-4 || cam.Y != 100 {
+	if !(math.Abs(float64(cam.X-110)) <= 1e-4) || cam.Y != 100 {
 		t.Fatalf("after right edge overshoot: pos = (%g, %g), want (110, 100)", cam.X, cam.Y)
 	}
 	rig.Step(core.Point{X: 60, Y: 100}, core.Point{}, 0, dt) // -10 past left edge (110-40=70)
-	if math.Abs(float64(cam.X-100)) > 1e-4 || cam.Y != 100 {
+	if !(math.Abs(float64(cam.X-100)) <= 1e-4) || cam.Y != 100 {
 		t.Fatalf("after left edge overshoot: pos = (%g, %g), want (100, 100)", cam.X, cam.Y)
 	}
 	rig.Step(core.Point{X: 100, Y: 130}, core.Point{}, 0, dt) // +7.5 past bottom edge (122.5)
-	if cam.X != 100 || math.Abs(float64(cam.Y-107.5)) > 1e-4 {
+	if cam.X != 100 || !(math.Abs(float64(cam.Y-107.5)) <= 1e-4) {
 		t.Fatalf("after bottom edge overshoot: pos = (%g, %g), want (100, 107.5)", cam.X, cam.Y)
 	}
 	rig.Step(core.Point{X: 100, Y: 80}, core.Point{}, 0, dt) // -5 past top edge (107.5-22.5=85)
-	if cam.X != 100 || math.Abs(float64(cam.Y-102.5)) > 1e-4 {
+	if cam.X != 100 || !(math.Abs(float64(cam.Y-102.5)) <= 1e-4) {
 		t.Fatalf("after top edge overshoot: pos = (%g, %g), want (100, 102.5)", cam.X, cam.Y)
 	}
 
@@ -63,7 +63,7 @@ func TestCameraRigDeadZoneSilenceAndEdges(t *testing.T) {
 		t.Fatalf("inside asymmetric dead zone: moved to (%g, %g), want (200, 200)", asymCam.X, asymCam.Y)
 	}
 	asymRig.Step(core.Point{X: 160, Y: 185}, core.Point{}, 0, dt) // left overshoot -8 (168->160), top overshoot -6 (191->185)
-	if math.Abs(float64(asymCam.X-192)) > 1e-3 || math.Abs(float64(asymCam.Y-194)) > 1e-3 {
+	if !(math.Abs(float64(asymCam.X-192)) <= 1e-3) || !(math.Abs(float64(asymCam.Y-194)) <= 1e-3) {
 		t.Fatalf("asymmetric overshoot: pos = (%g, %g), want (192, 194)", asymCam.X, asymCam.Y)
 	}
 }
@@ -87,7 +87,7 @@ func TestCameraRigOffsetAndLookAheadClamping(t *testing.T) {
 	}
 	wantX := float32(100 + 10 + 30)
 	wantY := float32(100 - 20 + 40)
-	if math.Abs(float64(cam.X-wantX)) > 1e-2 || math.Abs(float64(cam.Y-wantY)) > 1e-2 {
+	if !(math.Abs(float64(cam.X-wantX)) <= 1e-2) || !(math.Abs(float64(cam.Y-wantY)) <= 1e-2) {
 		t.Fatalf("after moving with capped look-ahead: pos = (%g, %g), want (%g, %g)", cam.X, cam.Y, wantX, wantY)
 	}
 
@@ -95,7 +95,7 @@ func TestCameraRigOffsetAndLookAheadClamping(t *testing.T) {
 	for range 240 {
 		rig.Step(target, core.Point{}, 0, dt)
 	}
-	if math.Abs(float64(cam.X-110)) > 1e-2 || math.Abs(float64(cam.Y-80)) > 1e-2 {
+	if !(math.Abs(float64(cam.X-110)) <= 1e-2) || !(math.Abs(float64(cam.Y-80)) <= 1e-2) {
 		t.Fatalf("after stopping: pos = (%g, %g), want (110, 80)", cam.X, cam.Y)
 	}
 }
@@ -121,11 +121,11 @@ func TestCameraRigRotationWrapAndFollowFlag(t *testing.T) {
 		rigWrap.Step(core.Point{}, core.Point{}, targetRot, dt)
 		// Every intermediate angle must stay within 0.11 rad of ±π (never swinging through 0).
 		distFromPi := math.Abs(math.Remainder(float64(camWrap.Rotation)-math.Pi, 2*math.Pi))
-		if distFromPi > 0.11 {
+		if !(distFromPi <= 0.11) {
 			t.Fatalf("step %d: rotation %g swung away from ±π (dist=%g)", i, camWrap.Rotation, distFromPi)
 		}
 	}
-	if diff := math.Abs(math.Remainder(float64(camWrap.Rotation-targetRot), 2*math.Pi)); diff > 1e-3 {
+	if diff := math.Abs(math.Remainder(float64(camWrap.Rotation-targetRot), 2*math.Pi)); !(diff <= 1e-3) {
 		t.Fatalf("after wrap convergence: rotation = %g, want %g (diff=%g)", camWrap.Rotation, targetRot, diff)
 	}
 }
@@ -150,10 +150,10 @@ func TestCameraRigZoomAndFrameRateIndependence(t *testing.T) {
 
 	x60, y60, r60, z60 := run(60, 500*time.Millisecond)
 	x120, y120, r120, z120 := run(120, 500*time.Millisecond)
-	if math.Abs(float64(x60-x120)) > 1e-3 ||
-		math.Abs(float64(y60-y120)) > 1e-3 ||
-		math.Abs(float64(r60-r120)) > 1e-4 ||
-		math.Abs(float64(z60-z120)) > 1e-4 {
+	if !(math.Abs(float64(x60-x120)) <= 1e-3) ||
+		!(math.Abs(float64(y60-y120)) <= 1e-3) ||
+		!(math.Abs(float64(r60-r120)) <= 1e-4) ||
+		!(math.Abs(float64(z60-z120)) <= 1e-4) {
 		t.Fatalf("frame-rate mismatch: 60Hz=(%g,%g,%g,%g) vs 120Hz=(%g,%g,%g,%g)",
 			x60, y60, r60, z60, x120, y120, r120, z120)
 	}
@@ -169,7 +169,7 @@ func TestCameraRigZoomAndFrameRateIndependence(t *testing.T) {
 	for range 180 {
 		rig.Step(core.Point{}, core.Point{}, 0, time.Second/60)
 	}
-	if math.Abs(float64(cam.Zoom-2.0)) > 1e-3 {
+	if !(math.Abs(float64(cam.Zoom-2.0)) <= 1e-3) {
 		t.Fatalf("zoom after convergence = %g, want 2.0", cam.Zoom)
 	}
 }
@@ -195,19 +195,19 @@ func TestCameraRigSmoothedLimitsOnBoundsChange(t *testing.T) {
 	// Switch Bounds to Room B (target clamped X is 800 = 640 + 160).
 	cam.Bounds = &roomB
 	rig.Step(core.Point{X: 660, Y: 180}, core.Point{}, 0, dt)
-	if cam.X <= 480 || cam.X >= 750 {
+	if !(cam.X > 480) || !(cam.X < 750) {
 		t.Fatalf("first step after bounds change jumped to %g, want smooth intermediate between 480 and 750", cam.X)
 	}
 
 	prevX := cam.X
 	for range 240 {
 		rig.Step(core.Point{X: 660, Y: 180}, core.Point{}, 0, dt)
-		if cam.X < prevX-1e-4 {
+		if !(cam.X >= prevX-1e-4) {
 			t.Fatalf("camera moved backward during smoothed limit transition: %g -> %g", prevX, cam.X)
 		}
 		prevX = cam.X
 	}
-	if math.Abs(float64(cam.X-800)) > 1e-2 {
+	if !(math.Abs(float64(cam.X-800)) <= 1e-2) {
 		t.Fatalf("after limit convergence: cam.X = %g, want 800", cam.X)
 	}
 
@@ -237,7 +237,7 @@ func TestCameraTraumaShakeAccumulationSmoothnessAndDeterminism(t *testing.T) {
 		}
 		cam.AddTrauma(0.4)
 		cam.AddTrauma(0.4) // additive -> 0.8
-		if math.Abs(float64(cam.Trauma()-0.8)) > 1e-5 {
+		if !(math.Abs(float64(cam.Trauma()-0.8)) <= 1e-5) {
 			t.Fatalf("additive trauma = %g, want 0.8", cam.Trauma())
 		}
 		cam.AddTrauma(0.5) // clamped to 1.0
@@ -253,10 +253,10 @@ func TestCameraTraumaShakeAccumulationSmoothnessAndDeterminism(t *testing.T) {
 		vb := cam.VisibleBounds()
 		for _, vc := range []core.Point{{X: 0, Y: 0}, {X: 320, Y: 0}, {X: 0, Y: 180}, {X: 320, Y: 180}} {
 			wc := cam.ViewToWorld(vc)
-			if float64(wc.X) < float64(vb.Origin.X)-1e-2 ||
-				float64(wc.Y) < float64(vb.Origin.Y)-1e-2 ||
-				float64(wc.X) > float64(vb.Origin.X+vb.Size.Width)+1e-2 ||
-				float64(wc.Y) > float64(vb.Origin.Y+vb.Size.Height)+1e-2 {
+			if !(float64(wc.X) >= float64(vb.Origin.X)-1e-2) ||
+				!(float64(wc.Y) >= float64(vb.Origin.Y)-1e-2) ||
+				!(float64(wc.X) <= float64(vb.Origin.X+vb.Size.Width)+1e-2) ||
+				!(float64(wc.Y) <= float64(vb.Origin.Y+vb.Size.Height)+1e-2) {
 				t.Fatalf("view corner %+v -> %+v escaped VisibleBounds %+v", vc, wc, vb)
 			}
 		}
@@ -290,10 +290,10 @@ func TestCameraTraumaShakeAccumulationSmoothnessAndDeterminism(t *testing.T) {
 	for i := 0; i < 45; i++ {
 		s := a[i]
 		sq := float64(s.trauma) * float64(s.trauma)
-		if math.Abs(float64(s.off.X)) > 20*sq+1e-3 || math.Abs(float64(s.off.Y)) > 20*sq+1e-3 {
+		if !(math.Abs(float64(s.off.X)) <= 20*sq+1e-3) || !(math.Abs(float64(s.off.Y)) <= 20*sq+1e-3) {
 			t.Fatalf("step %d: offset %+v exceeded quadratic bound %g", i, s.off, 20*sq)
 		}
-		if math.Abs(float64(s.roll)) > 0.1*sq+1e-4 {
+		if !(math.Abs(float64(s.roll)) <= 0.1*sq+1e-4) {
 			t.Fatalf("step %d: roll %g exceeded quadratic bound %g", i, s.roll, 0.1*sq)
 		}
 		if s.off.X != 0 || s.off.Y != 0 {
@@ -306,7 +306,7 @@ func TestCameraTraumaShakeAccumulationSmoothnessAndDeterminism(t *testing.T) {
 			// At freq=10 Hz and dt=0.01 s, dx=0.1, so smooth noise changes smoothly between frames.
 			dx := math.Abs(float64(s.off.X - a[i-1].off.X))
 			dy := math.Abs(float64(s.off.Y - a[i-1].off.Y))
-			if dx > 10 || dy > 10 {
+			if !(dx <= 10) || !(dy <= 10) {
 				t.Fatalf("step %d: excessive jump (%g, %g) between adjacent smooth-noise frames", i, dx, dy)
 			}
 		}
@@ -341,7 +341,7 @@ func TestCameraTraumaApplyAndParallax(t *testing.T) {
 	}
 
 	p := cam.Parallax(0.5, 0.25)
-	if math.Abs(float64(p.Rotation-(cam.Rotation+roll))) > 1e-5 {
+	if !(math.Abs(float64(p.Rotation-(cam.Rotation+roll))) <= 1e-5) {
 		t.Fatalf("Parallax rotation = %g, want %g", p.Rotation, cam.Rotation+roll)
 	}
 
@@ -413,7 +413,7 @@ func TestCameraRigGuardsNonFiniteAndZeroOrHugeDT(t *testing.T) {
 	// Huge dt converges cleanly without NaN or Inf.
 	rig.SetZoom(2)
 	rig.Step(core.Point{X: 300, Y: -100}, core.Point{}, 0.5, 1000*time.Hour)
-	if math.Abs(float64(cam.X-300)) > 1e-3 || math.Abs(float64(cam.Y+100)) > 1e-3 || math.Abs(float64(cam.Zoom-2)) > 1e-3 || math.Abs(float64(cam.Rotation-0.5)) > 1e-3 {
+	if !(math.Abs(float64(cam.X-300)) <= 1e-3) || !(math.Abs(float64(cam.Y+100)) <= 1e-3) || !(math.Abs(float64(cam.Zoom-2)) <= 1e-3) || !(math.Abs(float64(cam.Rotation-0.5)) <= 1e-3) {
 		t.Fatalf("huge dt did not converge cleanly: (%g,%g,z=%g,r=%g)", cam.X, cam.Y, cam.Zoom, cam.Rotation)
 	}
 }
@@ -470,25 +470,25 @@ func TestCameraRigRotatedDeadZoneAndDragMarginsClamping(t *testing.T) {
 
 	// Moving +50 in world Y overshoots the rotated view-X edge (+40) by +10 in world Y.
 	rig.Step(core.Point{X: 100, Y: 150}, core.Point{}, 0, dt)
-	if math.Abs(float64(cam.X-100)) > 1e-3 || math.Abs(float64(cam.Y-110)) > 1e-3 {
+	if !(math.Abs(float64(cam.X-100)) <= 1e-3) || !(math.Abs(float64(cam.Y-110)) <= 1e-3) {
 		t.Fatalf("rotated world-Y overshoot: pos = (%g, %g), want (100, 110)", cam.X, cam.Y)
 	}
 	// Moving +32.5 in world X overshoots the rotated view-Y edge (+22.5) by +10 in world X.
 	rig.Step(core.Point{X: 132.5, Y: 110}, core.Point{}, 0, dt)
-	if math.Abs(float64(cam.X-110)) > 1e-3 || math.Abs(float64(cam.Y-110)) > 1e-3 {
+	if !(math.Abs(float64(cam.X-110)) <= 1e-3) || !(math.Abs(float64(cam.Y-110)) <= 1e-3) {
 		t.Fatalf("rotated world-X overshoot: pos = (%g, %g), want (110, 110)", cam.X, cam.Y)
 	}
 
 	// DragMargins clamps negative/NaN/Inf to 0 and scales opposite sums > 1 proportionally to 1.
 	nan := float32(math.NaN())
 	dz := tilemap.DragMargins(0.8, 0.8, -0.5, nan)
-	if math.Abs(float64(dz.Size.Width-1)) > 1e-5 || math.Abs(float64(dz.Origin.X)) > 1e-5 ||
+	if !(math.Abs(float64(dz.Size.Width-1)) <= 1e-5) || !(math.Abs(float64(dz.Origin.X)) <= 1e-5) ||
 		dz.Size.Height != 0 || dz.Origin.Y != 0 {
 		t.Fatalf("DragMargins(0.8, 0.8, -0.5, NaN) = %+v, want width=1 originX=0 height=0 originY=0", dz)
 	}
 	dzAsym := tilemap.DragMargins(0.9, 0.3, 0.6, 0.6) // 0.9+0.3=1.2 -> 0.75, 0.25 -> originX=-0.25
-	if math.Abs(float64(dzAsym.Size.Width-1)) > 1e-5 || math.Abs(float64(dzAsym.Origin.X-(-0.25))) > 1e-5 ||
-		math.Abs(float64(dzAsym.Size.Height-1)) > 1e-5 || math.Abs(float64(dzAsym.Origin.Y)) > 1e-5 {
+	if !(math.Abs(float64(dzAsym.Size.Width-1)) <= 1e-5) || !(math.Abs(float64(dzAsym.Origin.X-(-0.25))) <= 1e-5) ||
+		!(math.Abs(float64(dzAsym.Size.Height-1)) <= 1e-5) || !(math.Abs(float64(dzAsym.Origin.Y)) <= 1e-5) {
 		t.Fatalf("DragMargins(0.9, 0.3, 0.6, 0.6) = %+v", dzAsym)
 	}
 }
@@ -512,13 +512,13 @@ func TestCameraRigBoundsNilTransitionsAndSmallBoundsCentering(t *testing.T) {
 	smallRoom := core.Bounds{Origin: core.Point{X: 700, Y: 200}, Size: core.Size{Width: 100, Height: 80}}
 	cam.Bounds = &smallRoom
 	rig.Step(core.Point{X: 100, Y: 100}, core.Point{}, 0, dt)
-	if cam.X <= 100 || cam.X >= 600 || math.IsNaN(float64(cam.X)) || math.IsNaN(float64(cam.Y)) {
+	if !(cam.X > 100) || !(cam.X < 600) || math.IsNaN(float64(cam.X)) || math.IsNaN(float64(cam.Y)) {
 		t.Fatalf("first step nil->smallBounds jumped or corrupted: (%g, %g)", cam.X, cam.Y)
 	}
 	for range 240 {
 		rig.Step(core.Point{X: 100, Y: 100}, core.Point{}, 0, dt)
 	}
-	if math.Abs(float64(cam.X-750)) > 1e-1 || math.Abs(float64(cam.Y-240)) > 1e-1 {
+	if !(math.Abs(float64(cam.X-750)) <= 1e-1) || !(math.Abs(float64(cam.Y-240)) <= 1e-1) {
 		t.Fatalf("converged smallBounds pos = (%g, %g), want centered (750, 240)", cam.X, cam.Y)
 	}
 
@@ -526,13 +526,13 @@ func TestCameraRigBoundsNilTransitionsAndSmallBoundsCentering(t *testing.T) {
 	rig.PositionSpeed = 8
 	cam.Bounds = nil
 	rig.Step(core.Point{X: 100, Y: 100}, core.Point{}, 0, dt)
-	if cam.X >= 750 || cam.X <= 100 || math.IsNaN(float64(cam.X)) {
+	if !(cam.X < 750) || !(cam.X > 100) || math.IsNaN(float64(cam.X)) {
 		t.Fatalf("first step bounds->nil = (%g, %g), want smooth release toward (100, 100)", cam.X, cam.Y)
 	}
 	for range 240 {
 		rig.Step(core.Point{X: 100, Y: 100}, core.Point{}, 0, dt)
 	}
-	if math.Abs(float64(cam.X-100)) > 1e-1 || math.Abs(float64(cam.Y-100)) > 1e-1 {
+	if !(math.Abs(float64(cam.X-100)) <= 1e-1) || !(math.Abs(float64(cam.Y-100)) <= 1e-1) {
 		t.Fatalf("after bounds->nil convergence: (%g, %g), want (100, 100)", cam.X, cam.Y)
 	}
 }

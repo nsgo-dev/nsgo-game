@@ -25,7 +25,7 @@ func TestDecodeOgg(t *testing.T) {
 	if buf.SampleRate != 22050 || buf.Channels != 2 || buf.Frames() != 6615 {
 		t.Fatalf("DecodeOgg = %d Hz, %d channels, %d frames; want 22050 Hz stereo, 6615 frames", buf.SampleRate, buf.Channels, buf.Frames())
 	}
-	if peak := buf.Peak(); peak < 0.1 || peak > 1 {
+	if peak := buf.Peak(); !(peak >= 0.1) || !(peak <= 1) {
 		t.Fatalf("peak %v, want an audible chime within [-1, 1]", peak)
 	}
 
@@ -79,7 +79,7 @@ func TestConvertFileReadsOgg(t *testing.T) {
 	if frames := got.Frames(); frames < 3300 || frames > 3315 {
 		t.Fatalf("converted WAV holds %d frames, want about 0.3 s at 11025 Hz", frames)
 	}
-	if got.Peak() < 0.05 {
+	if !(got.Peak() >= 0.05) {
 		t.Fatalf("converted WAV peak %v, want audible", got.Peak())
 	}
 }

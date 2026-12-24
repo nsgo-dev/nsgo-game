@@ -135,7 +135,7 @@ func TestAudioReadsTheSidecarBesideItsInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.SampleRate != 8000 || got.Channels != 1 || math.Abs(got.PeakDBFS()+3) > 0.01 || !reflect.DeepEqual(got.Loop, &audioconv.Loop{Start: 200, End: 600}) {
+	if got.SampleRate != 8000 || got.Channels != 1 || !(math.Abs(got.PeakDBFS()+3) <= 0.01) || !reflect.DeepEqual(got.Loop, &audioconv.Loop{Start: 200, End: 600}) {
 		t.Fatalf("with the sidecar: %d Hz, %d channels, peak %.2f dBFS, loop %+v", got.SampleRate, got.Channels, got.PeakDBFS(), got.Loop)
 	}
 
@@ -146,7 +146,7 @@ func TestAudioReadsTheSidecarBesideItsInput(t *testing.T) {
 	if got, err = audioconv.ReadWAVFile(out); err != nil {
 		t.Fatal(err)
 	}
-	if got.SampleRate != 4000 || got.Channels != 1 || math.Abs(got.PeakDBFS()+3) < 0.5 || !reflect.DeepEqual(got.Loop, &audioconv.Loop{Start: 100, End: 300}) {
+	if got.SampleRate != 4000 || got.Channels != 1 || !(math.Abs(got.PeakDBFS()+3) >= 0.5) || !reflect.DeepEqual(got.Loop, &audioconv.Loop{Start: 100, End: 300}) {
 		t.Fatalf("with flags over the sidecar: %d Hz, %d channels, peak %.2f dBFS, loop %+v", got.SampleRate, got.Channels, got.PeakDBFS(), got.Loop)
 	}
 

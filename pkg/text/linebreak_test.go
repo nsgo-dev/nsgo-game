@@ -202,7 +202,7 @@ func TestThaiAndSoutheastAsianBreaking(t *testing.T) {
 		t.Fatalf("rejoined Thai lines = %q, want %q", strings.Join(res.Lines, ""), sentence)
 	}
 	for i, line := range res.Lines {
-		if w := measureThai(line); w > 80 {
+		if w := measureThai(line); !(w <= 80) {
 			t.Fatalf("Thai line %d %q has width %v > 80", i, line, w)
 		}
 		first, _ := utf8.DecodeRuneInString(line)
@@ -352,7 +352,7 @@ func TestEllipsisAndMaxLinesBitmapSDFRichAndPlatformIncludingRTL(t *testing.T) {
 		if !strings.HasSuffix(got, "…") {
 			t.Fatalf("bitmap with ellipsis glyph = %q, want trailing …", got)
 		}
-		if sz := fWith.Measure("Hello world friend", text.Options{MaxWidth: 80, MaxLines: 1, Overrun: text.OverrunEllipsis}); float32(sz.Width) > 80 {
+		if sz := fWith.Measure("Hello world friend", text.Options{MaxWidth: 80, MaxLines: 1, Overrun: text.OverrunEllipsis}); !(float32(sz.Width) <= 80) {
 			t.Fatalf("ellipsized bitmap width = %v > 80", sz.Width)
 		}
 
@@ -413,7 +413,7 @@ func TestEllipsisAndMaxLinesBitmapSDFRichAndPlatformIncludingRTL(t *testing.T) {
 			t.Fatalf("expected leftmost visual glyph in RTL bitmap to be '…', got %q (all: %q)", ps[0].Rune, placementsToRunes(ps))
 		}
 		for i := 1; i < len(ps); i++ {
-			if ps[i].X < ps[0].X {
+			if !(ps[i].X >= ps[0].X) {
 				t.Fatalf("glyph %d (%q) at X=%v is left of ellipsis at X=%v", i, ps[i].Rune, ps[i].X, ps[0].X)
 			}
 		}
@@ -543,7 +543,7 @@ func TestEllipsisAndMaxLinesBitmapSDFRichAndPlatformIncludingRTL(t *testing.T) {
 		if len(drawn) != 1 || !strings.HasSuffix(drawn[0], "…") {
 			t.Fatalf("DrawPlatform ellipsis ops = %q, want 1 line ending with …", drawn)
 		}
-		if sz := text.MeasurePlatform(d, "Hello world friend", style); float32(sz.Width) > 50 {
+		if sz := text.MeasurePlatform(d, "Hello world friend", style); !(float32(sz.Width) <= 50) {
 			t.Fatalf("MeasurePlatform ellipsized width = %v > 50", sz.Width)
 		}
 
@@ -613,7 +613,7 @@ func TestLayoutLinesEdgeCasesNonFiniteSoftHyphenAndSEATrailingMarks(t *testing.T
 			MaxWidth: 50,
 			Wrap:     text.WrapWordSmart,
 		}, measure10)
-		if smart.MaxLineWidth > 50 {
+		if !(smart.MaxLineWidth <= 50) {
 			t.Fatalf("WrapWordSmart soft hyphen overflowed MaxWidth=50: %+v", smart)
 		}
 		if !slices.Equal(smart.Lines, []string{"super", "cali"}) {

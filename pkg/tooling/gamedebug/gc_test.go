@@ -57,7 +57,7 @@ func TestGCMonitorSamplesAndDetectsHitch(t *testing.T) {
 	if allocSample.AllocsDelta == 0 || allocSample.AllocBytesDelta == 0 {
 		t.Fatalf("expected non-zero AllocsDelta/AllocBytesDelta after heap allocation, got %+v", allocSample)
 	}
-	if m.AllocsPerFrame() <= 0 || m.AllocBytesPerFrame() <= 0 {
+	if !(m.AllocsPerFrame() > 0) || !(m.AllocBytesPerFrame() > 0) {
 		t.Fatalf("AllocsPerFrame=%v AllocBytesPerFrame=%v, want > 0", m.AllocsPerFrame(), m.AllocBytesPerFrame())
 	}
 
@@ -83,7 +83,7 @@ func TestMeasureAllocsHelper(t *testing.T) {
 		t.Fatalf("MeasureAllocs(non-alloc) = %v, want 0", got)
 	}
 	var escape []byte
-	if got := gamedebug.MeasureAllocs(50, func() { escape = make([]byte, 256) }); got < 1 {
+	if got := gamedebug.MeasureAllocs(50, func() { escape = make([]byte, 256) }); !(got >= 1) {
 		t.Fatalf("MeasureAllocs(alloc) = %v, want >= 1 (len=%d)", got, len(escape))
 	}
 }

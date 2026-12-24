@@ -150,13 +150,13 @@ func TestConvertChannelsBS775Downmix(t *testing.T) {
 			}
 			const tol = 1e-4
 			for frame, sign := range []float64{1, -1} {
-				if got := mono.Samples[frame]; math.Abs(got-sign*want.mono) > tol {
+				if got := mono.Samples[frame]; !(math.Abs(got-sign*want.mono) <= tol) {
 					t.Errorf("frame %d mono = %v, want %v", frame, got, sign*want.mono)
 				}
-				if got := stereo.Samples[2*frame]; math.Abs(got-sign*want.left) > tol {
+				if got := stereo.Samples[2*frame]; !(math.Abs(got-sign*want.left) <= tol) {
 					t.Errorf("frame %d left = %v, want %v", frame, got, sign*want.left)
 				}
-				if got := stereo.Samples[2*frame+1]; math.Abs(got-sign*want.right) > tol {
+				if got := stereo.Samples[2*frame+1]; !(math.Abs(got-sign*want.right) <= tol) {
 					t.Errorf("frame %d right = %v, want %v", frame, got, sign*want.right)
 				}
 			}
@@ -171,7 +171,7 @@ func TestConvertChannelsWithoutSpeakerLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []float64{0.3, -0.1}; math.Abs(mono.Samples[0]-want[0]) > 1e-12 || math.Abs(mono.Samples[1]-want[1]) > 1e-12 {
+	if want := []float64{0.3, -0.1}; !(math.Abs(mono.Samples[0]-want[0]) <= 1e-12) || !(math.Abs(mono.Samples[1]-want[1]) <= 1e-12) {
 		t.Fatalf("mono = %v, want %v", mono.Samples, want)
 	}
 	if _, err := buf.ConvertChannels(2); err == nil {
@@ -179,7 +179,7 @@ func TestConvertChannelsWithoutSpeakerLayout(t *testing.T) {
 	}
 	// A layout with a position BS.775 does not cover also falls back to the mean.
 	buf.ChannelMask = audioconv.SpeakerFrontLeft | audioconv.SpeakerFrontRight | audioconv.SpeakerFrontCenter | audioconv.SpeakerBackCenter
-	if mono, err = buf.ConvertChannels(1); err != nil || math.Abs(mono.Samples[0]-0.3) > 1e-12 {
+	if mono, err = buf.ConvertChannels(1); err != nil || !(math.Abs(mono.Samples[0]-0.3) <= 1e-12) {
 		t.Fatalf("mono with a back centre = %v, %v, want mean 0.3", mono, err)
 	}
 }
@@ -283,7 +283,7 @@ func TestProcessMultichannel(t *testing.T) {
 		t.Fatalf("resampled ch=%d mask=%#x frames=%d", kept.Channels, kept.ChannelMask, kept.Frames())
 	}
 	for ch, want := range []float64{0.1, 0.2, 0.3, 0.9, -0.1, 0.05} {
-		if got := kept.Samples[120*6+ch]; math.Abs(got-want) > 1e-9 {
+		if got := kept.Samples[120*6+ch]; !(math.Abs(got-want) <= 1e-9) {
 			t.Fatalf("resampled channel %d = %v, want %v", ch, got, want)
 		}
 	}
@@ -292,7 +292,7 @@ func TestProcessMultichannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := math.Sqrt2/2*(0.1+0.2) + 0.3 + 0.5*(-0.1+0.05)
-	if mono.Channels != 1 || math.Abs(mono.Samples[120]-want) > 1e-9 {
+	if mono.Channels != 1 || !(math.Abs(mono.Samples[120]-want) <= 1e-9) {
 		t.Fatalf("mono ch=%d sample=%v, want 1 and %v", mono.Channels, mono.Samples[120], want)
 	}
 }

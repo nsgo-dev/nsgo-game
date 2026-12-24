@@ -72,30 +72,30 @@ func TestCourseGeometry(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := newCourse(track, cfg.MaxSpeed)
-	if c.length < 200 || c.length > 600 {
+	if !(c.length >= 200) || !(c.length <= 600) {
 		t.Fatalf("loop length %v m, want a short circuit", c.length)
 	}
-	if len(c.samples)%2 != 0 || c.spacing > sampleSpacing {
+	if len(c.samples)%2 != 0 || !(c.spacing <= sampleSpacing) {
 		t.Fatalf("%d samples %v m apart", len(c.samples), c.spacing)
 	}
 	for i, s := range c.samples {
-		if d := s.pos.Dist(c.samples[c.wrap(i+1)].pos); d > 2*c.spacing {
+		if d := s.pos.Dist(c.samples[c.wrap(i+1)].pos); !(d <= 2*c.spacing) {
 			t.Fatalf("samples %d and %d are %v m apart", i, i+1, d)
 		}
 	}
 	gap := c.length / float32(track.Checkpoints)
 	for i := range track.Checkpoints {
-		if d := c.checkpoint(i).Dist(c.checkpoint((i + 1) % track.Checkpoints)); d < gap/3 {
+		if d := c.checkpoint(i).Dist(c.checkpoint((i + 1) % track.Checkpoints)); !(d >= gap/3) {
 			t.Fatalf("checkpoints %d and %d are %v m apart", i, i+1, d)
 		}
 	}
 	line := c.at(track.Start)
 	for i := range len(track.Rivals) + 1 {
 		pos, fwd := c.slot(i)
-		if ahead := pos.Sub(line.pos).Dot(line.forward); ahead >= 0 {
+		if ahead := pos.Sub(line.pos).Dot(line.forward); !(ahead < 0) {
 			t.Fatalf("grid slot %d is %v m past the start line", i, ahead)
 		}
-		if fwd.Dot(line.forward) < 0.9 {
+		if !(fwd.Dot(line.forward) >= 0.9) {
 			t.Fatalf("grid slot %d faces %v, the start line %v", i, fwd, line.forward)
 		}
 	}
@@ -103,7 +103,7 @@ func TestCourseGeometry(t *testing.T) {
 	for _, s := range c.samples {
 		slowest, fastest = min(slowest, s.speed), max(fastest, s.speed)
 	}
-	if slowest < 5 || fastest < 1.5*slowest {
+	if !(slowest >= 5) || !(fastest >= 1.5*slowest) {
 		t.Fatalf("racing line speeds %v to %v m/s, want slower corners than straights", slowest, fastest)
 	}
 }

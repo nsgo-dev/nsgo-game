@@ -39,10 +39,10 @@ func TestNormalizeWithHoles(t *testing.T) {
 				if err != nil {
 					t.Fatalf("NormalizeWithHoles: %v", err)
 				}
-				if len(out) != 4 || signedArea2(out) <= 0 {
+				if len(out) != 4 || !(signedArea2(out) > 0) {
 					t.Fatalf("outline not CCW: len=%d area2=%v", len(out), signedArea2(out))
 				}
-				if len(holes) != 1 || len(holes[0]) != 4 || signedArea2(holes[0]) >= 0 {
+				if len(holes) != 1 || len(holes[0]) != 4 || !(signedArea2(holes[0]) < 0) {
 					t.Fatalf("hole not CW: len=%d area2=%v", len(holes), signedArea2(holes[0]))
 				}
 			})
@@ -61,7 +61,7 @@ func TestNormalizeWithHoles(t *testing.T) {
 			t.Fatalf("got outline %d, holes %d, want 6 and 3", len(out), len(holes))
 		}
 		for i, h := range holes {
-			if signedArea2(h) >= 0 {
+			if !(signedArea2(h) < 0) {
 				t.Errorf("hole %d area2=%v, want < 0 (CW)", i, signedArea2(h))
 			}
 		}

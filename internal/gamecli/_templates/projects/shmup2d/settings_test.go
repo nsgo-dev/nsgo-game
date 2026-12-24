@@ -168,7 +168,7 @@ func TestSettingsSaveAndSurviveARelaunch(t *testing.T) {
 	if err := g.settingsMenu.Err(); err != nil {
 		t.Fatalf("saving the settings: %v", err)
 	}
-	if got := g.sounds.mixer.Master(); math.Abs(float64(got)-0.8) > 1e-3 {
+	if got := g.sounds.mixer.Master(); !(math.Abs(float64(got)-0.8) <= 1e-3) {
 		t.Fatalf("master volume = %v after four steps down, want 0.8", got)
 	}
 
@@ -181,10 +181,10 @@ func TestSettingsSaveAndSurviveARelaunch(t *testing.T) {
 	if app.Exists("id:first-launch-accessibility") || !app.Exists("id:title-menu") {
 		t.Fatal("the first-launch prompt came back after a relaunch")
 	}
-	if got := g.settingsMenu.Settings().Audio.Master; math.Abs(got-0.8) > 1e-3 {
+	if got := g.settingsMenu.Settings().Audio.Master; !(math.Abs(got-0.8) <= 1e-3) {
 		t.Fatalf("the relaunched settings hold master %v, want 0.8", got)
 	}
-	if got := g.sounds.mixer.Master(); math.Abs(float64(got)-0.8) > 1e-3 {
+	if got := g.sounds.mixer.Master(); !(math.Abs(float64(got)-0.8) <= 1e-3) {
 		t.Fatalf("the relaunched mixer plays at master %v, want 0.8", got)
 	}
 	if !g.assist.CaptionsEnabled() || !g.assist.SFXCaptionsEnabled() {

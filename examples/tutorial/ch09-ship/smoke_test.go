@@ -59,7 +59,7 @@ func TestMobileSmoke(t *testing.T) {
 	beforeRatio := assertSmokeFrameNonBlank(t, "before", beforeImg)
 
 	viewBounds := app.Find("id:game-view").Bounds()
-	if viewBounds.Size.Width <= 0 || viewBounds.Size.Height <= 0 {
+	if !(viewBounds.Size.Width > 0) || !(viewBounds.Size.Height > 0) {
 		t.Fatalf("game-view has empty bounds %+v", viewBounds)
 	}
 	rightTouch := core.Point{
@@ -84,7 +84,7 @@ func TestMobileSmoke(t *testing.T) {
 	if phaseVal != phasePlaying {
 		t.Fatalf("phase after touch input = %v, want phasePlaying", phaseVal)
 	}
-	if movedLane <= startLane || movedX <= startX+2 {
+	if movedLane <= startLane || !(movedX > startX+2) {
 		t.Fatalf("touch input on right half did not move the basket: lane %d->%d, x %.1f->%.1f (touch=%+v)",
 			startLane, movedLane, startX, movedX, rightTouch)
 	}
@@ -92,7 +92,7 @@ func TestMobileSmoke(t *testing.T) {
 	afterImg := decodeSmokePNG(t, "after", app.CapturePNG())
 	afterRatio := assertSmokeFrameNonBlank(t, "after", afterImg)
 	diff := smokeFrameDiffRatio(beforeImg, afterImg)
-	if diff < smokeMinFrameDiff {
+	if !(diff >= smokeMinFrameDiff) {
 		t.Fatalf("captured frame barely changed after touch input (diff=%.4f, want >= %.4f)", diff, smokeMinFrameDiff)
 	}
 	t.Logf("ch09-ship smoke ok on %s: lane %d->%d x %.1f->%.1f nonBlank=%.3f/%.3f diff=%.4f",
@@ -120,7 +120,7 @@ func decodeSmokePNG(t *testing.T, label string, raw []byte) image.Image {
 func assertSmokeFrameNonBlank(t *testing.T, label string, img image.Image) float64 {
 	t.Helper()
 	ratio := smokeNonDominantRatio(img)
-	if ratio < smokeMinNonBlankRatio {
+	if !(ratio >= smokeMinNonBlankRatio) {
 		t.Fatalf("%s frame looks blank or uniform (non-dominant pixel share %.4f < %.4f)", label, ratio, smokeMinNonBlankRatio)
 	}
 	return ratio
@@ -220,10 +220,10 @@ func TestFrameBlankCheckHelpers(t *testing.T) {
 			scene.SetRGBA(x, y, c)
 		}
 	}
-	if r := smokeNonDominantRatio(scene); r < smokeMinNonBlankRatio {
+	if r := smokeNonDominantRatio(scene); !(r >= smokeMinNonBlankRatio) {
 		t.Fatalf("scene frame ratio = %.4f, want >= %.4f", r, smokeMinNonBlankRatio)
 	}
-	if d := smokeFrameDiffRatio(solid, scene); d < smokeMinFrameDiff {
+	if d := smokeFrameDiffRatio(solid, scene); !(d >= smokeMinFrameDiff) {
 		t.Fatalf("frame diff ratio = %.4f, want >= %.4f", d, smokeMinFrameDiff)
 	}
 }

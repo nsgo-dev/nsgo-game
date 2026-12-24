@@ -90,7 +90,7 @@ func TestQFloatProperties(t *testing.T) {
 				deq := wire.DequantizeFloat(q, minV, maxV, bits)
 				diff := math.Abs(float64(deq) - float64(v))
 				tol := step*0.5001 + 1e-5*math.Abs(float64(maxV-minV))
-				if diff > tol {
+				if !(diff <= tol) {
 					t.Fatalf("[%v,%v] bits=%d: v=%v q=%d deq=%v err=%v > tol=%v", minV, maxV, bits, v, q, deq, diff, tol)
 				}
 			}
@@ -283,11 +283,11 @@ func TestQuantizeQuatSmallestThree(t *testing.T) {
 
 			dx, dy, dz, dw := wire.DequantizeQuat(unpacked, bits)
 			norm := math.Sqrt(float64(dx)*float64(dx) + float64(dy)*float64(dy) + float64(dz)*float64(dz) + float64(dw)*float64(dw))
-			if math.Abs(norm-1.0) > 1e-4 {
+			if !(math.Abs(norm-1.0) <= 1e-4) {
 				t.Fatalf("bits=%d case %d: dequantized norm = %v, want 1", bits, i, norm)
 			}
 			angErr := quatAngularErrorRad(q[0], q[1], q[2], q[3], dx, dy, dz, dw)
-			if angErr > maxAngleTol {
+			if !(angErr <= maxAngleTol) {
 				t.Fatalf("bits=%d case %d (%v): angular error = %v rad > tol %v rad (got %v,%v,%v,%v)",
 					bits, i, q, angErr, maxAngleTol, dx, dy, dz, dw)
 			}

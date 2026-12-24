@@ -446,7 +446,7 @@ experiments:
 	}
 	for variant, target := range wantFrac {
 		got := float64(counts[variant]) / float64(total)
-		if math.Abs(got-target) > 0.015 {
+		if !(math.Abs(got-target) <= 0.015) {
 			t.Errorf("variant %q share = %.4f (%d/%d), want %.2f +/- 0.015", variant, got, counts[variant], total, target)
 		}
 	}

@@ -51,7 +51,7 @@ func TestLaunchDirsMatchTheAngles(t *testing.T) {
 	for i, d := range launchDirs {
 		angle := minAngle + i
 		sin, cos := math.Sincos(float64(angle) * math.Pi / 180)
-		if math.Abs(d[0]-cos) > 1e-15 || math.Abs(d[1]-sin) > 1e-15 {
+		if !(math.Abs(d[0]-cos) <= 1e-15) || !(math.Abs(d[1]-sin) <= 1e-15) {
 			t.Errorf("%d degrees: the table holds cos %v and sin %v, want %v and %v", angle, d[0], d[1], cos, sin)
 		}
 	}
@@ -140,7 +140,7 @@ func TestFullPowerShotDoesNotTunnel(t *testing.T) {
 		}
 		for range Physics.World.SettleSteps {
 			s.Step()
-			if b := s.Projectile(); b != nil && b.X > wallX {
+			if b := s.Projectile(); b != nil && !(b.X <= wallX) {
 				t.Fatalf("at %v px a substep, the projectile passed the wall to x %.1f", math.Round(perSubstep), b.X)
 			}
 			if s.Ready() {
@@ -183,7 +183,7 @@ func TestFullPowerShotDoesNotTunnelAPlank(t *testing.T) {
 			if b == nil {
 				t.Fatalf("at %v px a substep, the projectile left the stage before striking anything", math.Round(perSubstep))
 			}
-			if b.X > plankX+halfWidth {
+			if !(b.X <= plankX+halfWidth) {
 				t.Fatalf("at %v px a substep, the projectile passed the plank to x %.1f before striking anything", math.Round(perSubstep), b.X)
 			}
 		}
@@ -211,7 +211,7 @@ func TestPreviewFollowsTheFlight(t *testing.T) {
 				s.Step()
 			}
 			b := s.Projectile()
-			if dx, dy := float64(b.X)-float64(d.X), float64(b.Y)-float64(d.Y); math.Hypot(dx, dy) > 2 {
+			if dx, dy := float64(b.X)-float64(d.X), float64(b.Y)-float64(d.Y); !(math.Hypot(dx, dy) <= 2) {
 				t.Fatalf("%v: dot %d at (%.1f, %.1f), the projectile at (%.1f, %.1f)", aim, k+1, d.X, d.Y, b.X, b.Y)
 			}
 		}

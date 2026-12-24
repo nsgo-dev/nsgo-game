@@ -233,7 +233,7 @@ func TestTiledImportMapsCollisionObjectTypesToPhysicsLayers(t *testing.T) {
 			t.Fatalf("%s: PhysicsLayers = %+v, want [world, water, fence]", label, pls)
 		}
 		w, ok := m.TilePhysics(1, "world")
-		if !ok || len(w.Shapes) != 1 || w.VelocityX != 45 || !w.Material.HasFriction || math.Abs(float64(w.Material.Friction-0.15)) > 1e-5 {
+		if !ok || len(w.Shapes) != 1 || w.VelocityX != 45 || !w.Material.HasFriction || !(math.Abs(float64(w.Material.Friction-0.15)) <= 1e-5) {
 			t.Fatalf("%s: tile 0 world = %+v, %v", label, w, ok)
 		}
 		wt, ok := m.TilePhysics(1, "water")

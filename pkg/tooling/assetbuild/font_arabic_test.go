@@ -46,15 +46,15 @@ func TestFontBakesArabicPresentationForms(t *testing.T) {
 			t.Errorf("no glyph for %U (%+v)", form.Rune, form)
 			continue
 		}
-		if g.XAdvance <= 0 || g.Frame.W <= 0 || g.Frame.H <= 0 {
+		if !(g.XAdvance > 0) || !(g.Frame.W > 0) || !(g.Frame.H > 0) {
 			t.Errorf("glyph for %U = %+v, want ink and an advance", form.Rune, g)
 		}
 	}
 	// Joined forms are not the isolated letter: seen's initial form drops its final bowl, and the lam-alef ligature is one glyph narrower than lam and alef apart.
-	if iso, ini := f.Glyphs[0xFEB1], f.Glyphs[0xFEB3]; ini.XAdvance >= iso.XAdvance {
+	if iso, ini := f.Glyphs[0xFEB1], f.Glyphs[0xFEB3]; !(ini.XAdvance < iso.XAdvance) {
 		t.Errorf("seen: initial advance %v, isolated %v; want the initial narrower", ini.XAdvance, iso.XAdvance)
 	}
-	if lig, lam, alef := f.Glyphs[0xFEFB], f.Glyphs['ل'], f.Glyphs['ا']; lig.XAdvance >= lam.XAdvance+alef.XAdvance {
+	if lig, lam, alef := f.Glyphs[0xFEFB], f.Glyphs['ل'], f.Glyphs['ا']; !(lig.XAdvance < lam.XAdvance+alef.XAdvance) {
 		t.Errorf("lam-alef advance %v, lam %v + alef %v; want the ligature narrower", lig.XAdvance, lam.XAdvance, alef.XAdvance)
 	}
 	var got []rune

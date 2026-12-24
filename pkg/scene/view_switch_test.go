@@ -336,7 +336,7 @@ func TestManagerSwitch2DTo3DAndBackWithSharedInputAndSound(t *testing.T) {
 			if !mgr.Transitioning() {
 				t.Fatal("fade ended prematurely at 100ms")
 			}
-			if a, col, ok := overlayFillAlpha(app.Find("id:transition-overlay").Ops); !ok || col != core.RGB(0x000000) || math.Abs(float64(a-0.5)) > 0.1 {
+			if a, col, ok := overlayFillAlpha(app.Find("id:transition-overlay").Ops); !ok || col != core.RGB(0x000000) || !(math.Abs(float64(a-0.5)) <= 0.1) {
 				t.Fatalf("at p=0.25 transition overlay = (alpha=%v, color=%#x, ok=%v), want ~0.5 black", a, col, ok)
 			}
 			if got := len(app.Query("id:scene-3d-gpu")); got != 0 {
@@ -356,7 +356,7 @@ func TestManagerSwitch2DTo3DAndBackWithSharedInputAndSound(t *testing.T) {
 			if gpuNode.Parent.Style.Hidden {
 				t.Fatalf("at p=0.50 3D wrapper Hidden = %v, want false", gpuNode.Parent.Style.Hidden)
 			}
-			if a, _, ok := overlayFillAlpha(app.Find("id:transition-overlay").Ops); !ok || math.Abs(float64(a-1.0)) > 0.1 {
+			if a, _, ok := overlayFillAlpha(app.Find("id:transition-overlay").Ops); !ok || !(math.Abs(float64(a-1.0)) <= 0.1) {
 				t.Fatalf("at p=0.50 transition overlay alpha = %v (ok=%v), want ~1.0", a, ok)
 			}
 
@@ -505,7 +505,7 @@ func TestManagerCrossfadeBetween2DAnd3D(t *testing.T) {
 	}
 	oldAlpha := canvases[0].Parent.Style.Opacity
 	newAlpha := app.Find("id:xfade-3d").Parent.Style.Opacity
-	if math.Abs(float64(oldAlpha-0.75)) > 0.05 || math.Abs(float64(newAlpha-0.25)) > 0.05 {
+	if !(math.Abs(float64(oldAlpha-0.75)) <= 0.05) || !(math.Abs(float64(newAlpha-0.25)) <= 0.05) {
 		t.Fatalf("at p=0.25 opacities = (old=%v, new=%v), want (0.75, 0.25)", oldAlpha, newAlpha)
 	}
 	if ops := len(app.Find("id:transition-overlay").Ops); ops != 0 {
@@ -516,7 +516,7 @@ func TestManagerCrossfadeBetween2DAnd3D(t *testing.T) {
 	app.Advance(200 * time.Millisecond)
 	oldAlpha = findCanvasChildren(app.Find("id:stage"), "transition-overlay")[0].Parent.Style.Opacity
 	newAlpha = app.Find("id:xfade-3d").Parent.Style.Opacity
-	if math.Abs(float64(oldAlpha-0.25)) > 0.05 || math.Abs(float64(newAlpha-0.75)) > 0.05 {
+	if !(math.Abs(float64(oldAlpha-0.25)) <= 0.05) || !(math.Abs(float64(newAlpha-0.75)) <= 0.05) {
 		t.Fatalf("at p=0.75 opacities = (old=%v, new=%v), want (0.25, 0.75)", oldAlpha, newAlpha)
 	}
 

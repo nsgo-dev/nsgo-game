@@ -301,7 +301,7 @@ func TestSpawnEditStepAndDestroyLifecycle(t *testing.T) {
 	if err := json.Unmarshal(posAfter.Value, &gotPos); err != nil {
 		t.Fatal(err)
 	}
-	if math.Abs(float64(gotPos.X-100)) > 0.01 || gotPos.Y != 60 {
+	if !(math.Abs(float64(gotPos.X-100)) <= 0.01) || gotPos.Y != 60 {
 		t.Fatalf("position after 1 step at vx=120 = %+v, want (100, 60)", gotPos)
 	}
 

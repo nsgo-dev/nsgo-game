@@ -177,7 +177,7 @@ func TestSpringRetargetImpulseSnapAndOnSettle(t *testing.T) {
 	s.Update(60 * ms)
 	valBefore := s.Value()
 	velBefore := s.Velocity()
-	if velBefore <= 0 {
+	if !(velBefore > 0) {
 		t.Fatalf("expected positive mid-flight velocity, got %g", velBefore)
 	}
 
@@ -221,7 +221,7 @@ func TestSpringRetargetImpulseSnapAndOnSettle(t *testing.T) {
 		t.Fatalf("after Impulse: done=%v vel=%g, want false 250", s.Done(), s.Velocity())
 	}
 	s.Update(16 * ms)
-	if s.Value() <= -50 {
+	if !(s.Value() > -50) {
 		t.Fatalf("positive impulse should kick value above -50, got %g", s.Value())
 	}
 	for range 400 {
@@ -394,7 +394,7 @@ func TestSpringAngleShortestArcAndMidFlightRetargetAcrossPi(t *testing.T) {
 		s.SetTarget(-math.Pi + 0.1)
 		for range 120 {
 			s.Update(10 * ms)
-			if angleDist(s.Value(), math.Pi) > 0.15 {
+			if !(angleDist(s.Value(), math.Pi) <= 0.15) {
 				t.Fatalf("SpringAngle took long arc across ±π: val=%g (dist from π = %g)", s.Value(), angleDist(s.Value(), math.Pi))
 			}
 			if s.Done() {
@@ -412,7 +412,7 @@ func TestSpringAngleShortestArcAndMidFlightRetargetAcrossPi(t *testing.T) {
 		s.SetTarget(math.Pi - 0.1)
 		for range 120 {
 			s.Update(10 * ms)
-			if angleDist(s.Value(), math.Pi) > 0.15 {
+			if !(angleDist(s.Value(), math.Pi) <= 0.15) {
 				t.Fatalf("SpringAngle took long arc across ±π: val=%g", s.Value())
 			}
 			if s.Done() {
@@ -438,10 +438,10 @@ func TestSpringAngleShortestArcAndMidFlightRetargetAcrossPi(t *testing.T) {
 		v1, vel1 := run(1, 100*ms)
 		v10, vel10 := run(10, 10*ms)
 		v100, vel100 := run(100, 1*ms)
-		if angleDist(v10, v1) > 1e-5 || !near(vel10, vel1, 1e-5) {
+		if !(angleDist(v10, v1) <= 1e-5) || !near(vel10, vel1, 1e-5) {
 			t.Fatalf("10x10ms=(%g, %g) != 1x100ms=(%g, %g)", v10, vel10, v1, vel1)
 		}
-		if angleDist(v100, v1) > 1e-5 || !near(vel100, vel1, 1e-5) {
+		if !(angleDist(v100, v1) <= 1e-5) || !near(vel100, vel1, 1e-5) {
 			t.Fatalf("100x1ms=(%g, %g) != 1x100ms=(%g, %g)", v100, vel100, v1, vel1)
 		}
 	})
@@ -453,13 +453,13 @@ func TestSpringAngleShortestArcAndMidFlightRetargetAcrossPi(t *testing.T) {
 		s.Update(40 * ms)
 		valBefore := s.Value()
 		velBefore := s.Velocity()
-		if velBefore <= 0 {
+		if !(velBefore > 0) {
 			t.Fatalf("expected positive angular velocity crossing +π, got %g", velBefore)
 		}
 
 		// Retarget further across the seam while moving positively.
 		s.SetTarget(-math.Pi + 0.8)
-		if angleDist(s.Value(), valBefore) > 1e-12 {
+		if !(angleDist(s.Value(), valBefore) <= 1e-12) {
 			t.Fatalf("C0 discontinuity on SetTarget: before=%g after=%g", valBefore, s.Value())
 		}
 		if s.Velocity() != velBefore {
@@ -602,7 +602,7 @@ func TestAngleTweenAndCameraRotateShortestArc(t *testing.T) {
 		tw := tween.Angle(from, to, 200*ms, core.Linear, func(v float32) { got = v })
 
 		tw.Update(100 * ms)
-		if angleDist(float64(got), math.Pi) > 1e-5 {
+		if !(angleDist(float64(got), math.Pi) <= 1e-5) {
 			t.Fatalf("midpoint = %g, want π (shortest arc)", got)
 		}
 		if !tw.Update(100*ms) || got != to {
@@ -617,7 +617,7 @@ func TestAngleTweenAndCameraRotateShortestArc(t *testing.T) {
 		tw := tween.Angle(from, to, 200*ms, core.Linear, func(v float32) { got = v })
 
 		tw.Update(100 * ms)
-		if angleDist(float64(got), -math.Pi) > 1e-5 {
+		if !(angleDist(float64(got), -math.Pi) <= 1e-5) {
 			t.Fatalf("midpoint = %g, want -π (shortest arc)", got)
 		}
 		if !tw.Update(100*ms) || got != to {
@@ -683,7 +683,7 @@ func TestAngleTweenAndCameraRotateShortestArc(t *testing.T) {
 		cam := &tilemap.Camera{Rotation: float32(math.Pi - 0.1), Zoom: 1}
 		rot := tween.CameraRotate(cam, float32(-math.Pi+0.1), 200*ms, core.Linear)
 		rot.Update(100 * ms)
-		if angleDist(float64(cam.Rotation), math.Pi) > 1e-5 {
+		if !(angleDist(float64(cam.Rotation), math.Pi) <= 1e-5) {
 			t.Fatalf("CameraRotate midpoint = %g, want π", cam.Rotation)
 		}
 		if !rot.Update(100*ms) || cam.Rotation != float32(-math.Pi+0.1) {
@@ -694,7 +694,7 @@ func TestAngleTweenAndCameraRotateShortestArc(t *testing.T) {
 		cam.Rotation = float32(-math.Pi + 0.1)
 		rotBack := tween.CameraRotate(cam, float32(math.Pi-0.1), 200*ms, core.Linear)
 		rotBack.Update(100 * ms)
-		if angleDist(float64(cam.Rotation), -math.Pi) > 1e-5 {
+		if !(angleDist(float64(cam.Rotation), -math.Pi) <= 1e-5) {
 			t.Fatalf("CameraRotate reverse midpoint = %g, want -π", cam.Rotation)
 		}
 		if !rotBack.Update(100*ms) || cam.Rotation != float32(math.Pi-0.1) {
@@ -705,7 +705,7 @@ func TestAngleTweenAndCameraRotateShortestArc(t *testing.T) {
 		cam.Rotation = float32(math.Pi - 0.2)
 		mv := tween.CameraMove(cam, 100, 50, 2, float32(-math.Pi+0.2), 200*ms, core.Linear)
 		mv.Update(100 * ms)
-		if angleDist(float64(cam.Rotation), math.Pi) > 1e-5 {
+		if !(angleDist(float64(cam.Rotation), math.Pi) <= 1e-5) {
 			t.Fatalf("CameraMove rotation midpoint = %g, want π", cam.Rotation)
 		}
 		if !mv.Update(100*ms) || cam.Rotation != float32(-math.Pi+0.2) {
@@ -772,7 +772,7 @@ func TestSpringAdversarialInputsAndZeroAllocs(t *testing.T) {
 				t.Fatalf("zeta=%g dt=%v produced non-finite state: val=%g vel=%g", zeta, dt, s.Value(), s.Velocity())
 			}
 		}
-		if zeta > 0 && (!s.Done() || s.Value() != 100 || s.Velocity() != 0) {
+		if !(zeta <= 0) && (!s.Done() || s.Value() != 100 || s.Velocity() != 0) {
 			t.Fatalf("zeta=%g huge dt should settle at 100: done=%v val=%g vel=%g", zeta, s.Done(), s.Value(), s.Velocity())
 		}
 	}
@@ -934,7 +934,7 @@ func TestSpringSettleGuardsZeroCrossingAndPeak(t *testing.T) {
 	if sZero.Update(time.Duration(tZeroSec * float64(time.Second))) {
 		t.Fatalf("settled prematurely at zero crossing: val=%g vel=%g", sZero.Value(), sZero.Velocity())
 	}
-	if math.Abs(sZero.Value()-10) > cfg.RestEpsilon || math.Abs(sZero.Velocity()) <= cfg.VelEpsilon {
+	if !(math.Abs(sZero.Value()-10) <= cfg.RestEpsilon) || !(math.Abs(sZero.Velocity()) > cfg.VelEpsilon) {
 		t.Fatalf("zero-crossing probe not at crossing: d=%g v=%g", sZero.Value()-10, sZero.Velocity())
 	}
 
@@ -944,7 +944,7 @@ func TestSpringSettleGuardsZeroCrossingAndPeak(t *testing.T) {
 	if sPeak.Update(time.Duration(tPeakSec * float64(time.Second))) {
 		t.Fatalf("settled prematurely at overshoot peak: val=%g vel=%g", sPeak.Value(), sPeak.Velocity())
 	}
-	if math.Abs(sPeak.Velocity()) > cfg.VelEpsilon || math.Abs(sPeak.Value()-10) <= cfg.RestEpsilon {
+	if !(math.Abs(sPeak.Velocity()) <= cfg.VelEpsilon) || !(math.Abs(sPeak.Value()-10) > cfg.RestEpsilon) {
 		t.Fatalf("peak probe not at peak: d=%g v=%g", sPeak.Value()-10, sPeak.Velocity())
 	}
 }
@@ -1278,7 +1278,7 @@ func TestSpringExtremeConfigsLargeTargetAndCancelingImpulse(t *testing.T) {
 		// Large multi-turn from=1000 to=-1000 still interpolates along shortest arc (|delta| <= pi).
 		big := tween.Angle(1000, -1000, 100*ms, core.Linear, func(v float32) { got = v })
 		big.Update(50 * ms)
-		if math.Abs(float64(got)-1000) > math.Pi/2+1e-3 {
+		if !(math.Abs(float64(got)-1000) <= math.Pi/2+1e-3) {
 			t.Fatalf("Angle(1000, -1000) midpoint = %g, moved more than pi/2 from 1000", got)
 		}
 		if !big.Update(50*ms) || got != -1000 {

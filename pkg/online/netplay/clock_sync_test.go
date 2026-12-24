@@ -49,7 +49,7 @@ func TestClientWorldServerTickConvergesOverLoopback(t *testing.T) {
 		if math.IsNaN(est) || math.IsInf(est, 0) {
 			t.Fatalf("tick %d: non-finite ServerTick %v", tick, est)
 		}
-		if est < prevServerTick-1e-6 {
+		if !(est >= prevServerTick-1e-6) {
 			t.Fatalf("tick %d: ServerTick moved backward from %v to %v", tick, prevServerTick, est)
 		}
 		prevServerTick = est
@@ -57,7 +57,7 @@ func TestClientWorldServerTickConvergesOverLoopback(t *testing.T) {
 
 	// After 120 ticks (2 seconds), estimated ServerTick should be close to true server tick 120 (within 1.5 ticks).
 	got := cw.ServerTick()
-	if math.Abs(got-120.0) > 1.5 {
+	if !(math.Abs(got-120.0) <= 1.5) {
 		t.Fatalf("ServerTick() = %.2f, want within 1.5 of 120.0", got)
 	}
 }
@@ -81,7 +81,7 @@ func TestClientWorldServerTickAutoEstimatesTickRate(t *testing.T) {
 	}
 
 	got := cw.ServerTick()
-	if math.Abs(got-80.0) > 1.5 {
+	if !(math.Abs(got-80.0) <= 1.5) {
 		t.Fatalf("auto-rate 20Hz ServerTick() = %.2f, want within 1.5 of 80.0", got)
 	}
 }
@@ -123,7 +123,7 @@ func TestClientWorldRenderTickAdaptsToJitterAndStaysBounded(t *testing.T) {
 				st, _ := clientTx.LinkStats(1)
 				snapTick := cw.ServerTick() - 0.5*st.RTT.Seconds()*60.0
 				lastDelay = snapTick - rt
-				if lastDelay < opts.MinDelay-1e-6 || lastDelay > opts.MaxDelay+1e-6 {
+				if !(lastDelay >= opts.MinDelay-1e-6) || !(lastDelay <= opts.MaxDelay+1e-6) {
 					t.Fatalf("tick %d: delay %.3f outside [%.1f, %.1f] (latest=%d rt=%.2f)", tick, lastDelay, opts.MinDelay, opts.MaxDelay, latest, rt)
 				}
 			}
@@ -133,7 +133,7 @@ func TestClientWorldRenderTickAdaptsToJitterAndStaysBounded(t *testing.T) {
 
 	// Phase 1: Zero jitter -> delay stays near MinDelay (2 ticks).
 	calmDelay := advanceTicks(60)
-	if calmDelay > 2.5 {
+	if !(calmDelay <= 2.5) {
 		t.Fatalf("calm delay = %.2f, want <= 2.5", calmDelay)
 	}
 
@@ -143,7 +143,7 @@ func TestClientWorldRenderTickAdaptsToJitterAndStaysBounded(t *testing.T) {
 		Jitter:  35 * time.Millisecond,
 	})
 	jitterDelay := advanceTicks(80)
-	if jitterDelay <= calmDelay+1.0 {
+	if !(jitterDelay > calmDelay+1.0) {
 		t.Fatalf("jitter delay = %.2f did not widen over calm delay %.2f", jitterDelay, calmDelay)
 	}
 
@@ -153,7 +153,7 @@ func TestClientWorldRenderTickAdaptsToJitterAndStaysBounded(t *testing.T) {
 		Jitter:  200 * time.Millisecond,
 	})
 	extremeDelay := advanceTicks(60)
-	if extremeDelay > opts.MaxDelay+1e-6 {
+	if !(extremeDelay <= opts.MaxDelay+1e-6) {
 		t.Fatalf("extreme delay = %.2f exceeded MaxDelay %.1f", extremeDelay, opts.MaxDelay)
 	}
 
@@ -163,7 +163,7 @@ func TestClientWorldRenderTickAdaptsToJitterAndStaysBounded(t *testing.T) {
 		Jitter:  0,
 	})
 	recoveredDelay := advanceTicks(100)
-	if recoveredDelay >= jitterDelay {
+	if !(recoveredDelay < jitterDelay) {
 		t.Fatalf("recovered delay = %.2f did not decrease below jitter delay %.2f", recoveredDelay, jitterDelay)
 	}
 }
@@ -188,7 +188,7 @@ func TestClientWorldClockGuardsNaNRewindAndReset(t *testing.T) {
 	// Rewind clock backward by 5 seconds: ServerTick and RenderTick must stay finite and not go backward.
 	now = now.Add(-5 * time.Second)
 	t2 := cw.ServerTick()
-	if math.IsNaN(t2) || math.IsInf(t2, 0) || t2 < t1-1e-6 {
+	if math.IsNaN(t2) || math.IsInf(t2, 0) || !(t2 >= t1-1e-6) {
 		t.Fatalf("clock rewind corrupted ServerTick: before=%v after=%v", t1, t2)
 	}
 
@@ -209,7 +209,7 @@ func TestClientWorldClockGuardsNaNRewindAndReset(t *testing.T) {
 		MaxDelay: 10,
 		TickRate: 20,
 	})
-	if math.IsNaN(rtOverride) || math.IsInf(rtOverride, 0) || rtOverride > 8.0+1e-6 || rtOverride < 0 {
+	if math.IsNaN(rtOverride) || math.IsInf(rtOverride, 0) || !(rtOverride <= 8.0+1e-6) || !(rtOverride >= 0) {
 		t.Fatalf("RenderTick with TickRate override = %v, want <= 8.0 (at least MinDelay=2 behind tick 10)", rtOverride)
 	}
 
@@ -261,11 +261,11 @@ func TestClientWorldRenderViewAndServerPeerInspectors(t *testing.T) {
 	}
 
 	rt := cw.RenderTick(netplay.RenderTickOptions{MinDelay: 2, MaxDelay: 10})
-	if delay := cw.InterpolationDelay(); delay < 2 || delay > 10 {
+	if delay := cw.InterpolationDelay(); !(delay >= 2) || !(delay <= 10) {
 		t.Fatalf("InterpolationDelay() = %v, want in [2, 10]", delay)
 	}
 	tick, alpha, ok := cw.RenderView(rt)
-	if !ok || alpha < 0 || alpha >= 1 {
+	if !ok || !(alpha >= 0) || !(alpha < 1) {
 		t.Fatalf("RenderView(%v) = (%d, %v, %v), want valid tick and alpha in [0,1)", rt, tick, alpha, ok)
 	}
 
@@ -275,7 +275,7 @@ func TestClientWorldRenderViewAndServerPeerInspectors(t *testing.T) {
 	if !ok {
 		t.Fatal("expected ok=true for wraparound RenderView")
 	}
-	if wt != math.MaxUint32 || math.Abs(float64(wa)-0.25) > 1e-5 {
+	if wt != math.MaxUint32 || !(math.Abs(float64(wa)-0.25) <= 1e-5) {
 		t.Fatalf("wraparound RenderView = (%d, %v), want (%d, 0.25)", wt, wa, uint32(math.MaxUint32))
 	}
 

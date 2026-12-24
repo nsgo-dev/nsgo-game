@@ -784,7 +784,7 @@ func TestTextBoxKeepsClearOfTheSafeArea(t *testing.T) {
 	app, n := startNovel(t, nsgotest.Environment(core.Environment{Locale: "en", SafeArea: core.Edges{Left: 47, Right: 47, Bottom: 21}}))
 	key(app, "enter")()
 	box := n.styleFor(n.size).Layout(n.size, 0).Box
-	if box.Origin.X < 47 || box.Origin.X+box.Size.Width > n.size.Width-47 || box.Origin.Y+box.Size.Height > n.size.Height-21 {
+	if !(box.Origin.X >= 47) || !(box.Origin.X+box.Size.Width <= n.size.Width-47) || !(box.Origin.Y+box.Size.Height <= n.size.Height-21) {
 		t.Fatalf("text box %+v on a %+v stage reaches into the safe area", box, n.size)
 	}
 }

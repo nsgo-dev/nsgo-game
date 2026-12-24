@@ -81,7 +81,7 @@ func TestSoundReadoutMatchesMixerAndOverlay(t *testing.T) {
 			musicDuck = b.DuckGain
 		}
 	}
-	if musicDuck < 0.59 || musicDuck > 0.61 {
+	if !(musicDuck >= 0.59) || !(musicDuck <= 0.61) {
 		t.Fatalf("music duck_gain = %v, want 0.6", musicDuck)
 	}
 }

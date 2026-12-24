@@ -408,7 +408,7 @@ func TestYSortZeroAllocs100x100(t *testing.T) {
 		d.Ops = d.Ops[:0]
 		m.DrawLayer(&d, layer, nil)
 	})
-	if fullDrawAllocs > 3*float64(len(d.Ops)) {
+	if !(fullDrawAllocs <= 3*float64(len(d.Ops))) {
 		t.Fatalf("full 100x100 Y-sorted DrawLayer allocated %v times for %d DrawAtlas ops (want <= %d)", fullDrawAllocs, len(d.Ops), 3*len(d.Ops))
 	}
 
@@ -418,7 +418,7 @@ func TestYSortZeroAllocs100x100(t *testing.T) {
 		d.Ops = d.Ops[:0]
 		m.Draw(&d, cam)
 	})
-	if culledDrawAllocs > 3*float64(len(d.Ops)) {
+	if !(culledDrawAllocs <= 3*float64(len(d.Ops))) {
 		t.Fatalf("culled 100x100 Y-sorted Draw allocated %v times for %d DrawAtlas ops (want <= %d)", culledDrawAllocs, len(d.Ops), 3*len(d.Ops))
 	}
 }

@@ -700,7 +700,7 @@ func TestFadeCrossfadeDrawsExpectedAlphaAndDisposesOldScene(t *testing.T) {
 
 	// Halfway (200ms): progress = 0.5, both scenes drawn at alpha 0.5, old scene still alive.
 	app.Advance(200 * time.Millisecond)
-	if !mgr.Transitioning() || math.Abs(mgr.TransitionProgress()-0.5) > 1e-4 {
+	if !mgr.Transitioning() || !(math.Abs(mgr.TransitionProgress()-0.5) <= 1e-4) {
 		t.Fatalf("at t=200ms: transitioning=%v progress=%v", mgr.Transitioning(), mgr.TransitionProgress())
 	}
 	if oldExited || oldCleaned || oldScope.Disposed() {
@@ -908,7 +908,7 @@ func TestCustomTransitionAndInterruptDisposesPreviousScenes(t *testing.T) {
 	app.Settle()
 
 	app.Advance(100 * time.Millisecond) // halfway through A -> B
-	if len(seenProgress) < 2 || seenProgress[0] != 0 || math.Abs(seenProgress[len(seenProgress)-1]-0.5) > 1e-4 {
+	if len(seenProgress) < 2 || seenProgress[0] != 0 || !(math.Abs(seenProgress[len(seenProgress)-1]-0.5) <= 1e-4) {
 		t.Fatalf("unexpected custom transition progress samples: %v", seenProgress)
 	}
 	if seenSize != (core.Size{Width: 100, Height: 80}) {

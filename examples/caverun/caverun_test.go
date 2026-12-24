@@ -516,7 +516,7 @@ func TestHUDAndPauseMenu(t *testing.T) {
 	app.Advance(2 * testFrame)
 
 	movedX := g.level.playerBody.Bounds().X
-	if movedX <= startX+15 {
+	if !(movedX > startX+15) {
 		t.Fatalf("expected the d-pad's right arrow to move the player: startX=%.1f movedX=%.1f", startX, movedX)
 	}
 
@@ -599,7 +599,7 @@ func TestHUDAndPauseMenu(t *testing.T) {
 	}
 	resetX := g.level.playerBody.Bounds().X
 	wantSpawnX := g.level.spawnX - playerSpriteOX
-	if math.Abs(float64(resetX-wantSpawnX)) > 2 {
+	if !(math.Abs(float64(resetX-wantSpawnX)) <= 2) {
 		t.Fatalf("after restart player X = %.1f, want near spawn %.1f", resetX, wantSpawnX)
 	}
 	if g.level.score != 0 || g.level.hearts != maxHearts {
@@ -831,7 +831,7 @@ func TestPolylineRampIsTerrain(t *testing.T) {
 		l.update(time.Second/60, stepInput{})
 	}
 	pb := l.playerBody.Bounds()
-	if !l.playerBody.Grounded || math.Abs(float64(pb.Bottom()-176)) > 0.5 {
+	if !l.playerBody.Grounded || !(math.Abs(float64(pb.Bottom()-176)) <= 0.5) {
 		t.Fatalf("the body rests at bottom %v (grounded %v), want the ramp's landing at y 176", pb.Bottom(), l.playerBody.Grounded)
 	}
 	if l.hearts != maxHearts {

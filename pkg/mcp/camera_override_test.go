@@ -221,7 +221,7 @@ func TestCameraOverride3DRestoresExactStateAndPicksThroughOverride(t *testing.T)
 	if overrideCam == gameCam3D {
 		t.Fatal("Bridge.Camera3D() returned gameCam3D while overridden")
 	}
-	if math.Abs(float64(math3d.RadToDeg(overrideCam.Projection.FOVY)-75)) > 1e-3 {
+	if !(math.Abs(float64(math3d.RadToDeg(overrideCam.Projection.FOVY)-75)) <= 1e-3) {
 		t.Fatalf("overrideCam FOV = %v deg, want 75", math3d.RadToDeg(overrideCam.Projection.FOVY))
 	}
 	hitRes := callJSONTool[mcp.EntityAtResult](t, bridge, mcp.ToolEntityAt, map[string]any{"x": 320, "y": 180})
@@ -231,7 +231,7 @@ func TestCameraOverride3DRestoresExactStateAndPicksThroughOverride(t *testing.T)
 
 	// Stepping while overridden moves gameCam3D normally without touching overrideCam.
 	callJSONTool[mcp.LoopStepResult](t, bridge, mcp.ToolLoopStep, map[string]any{"count": 4})
-	if math.Abs(float64(gameCam3D.Pos.Z-8.0)) > 1e-4 {
+	if !(math.Abs(float64(gameCam3D.Pos.Z-8.0)) <= 1e-4) {
 		t.Fatalf("gameCam3D.Pos.Z after 4 steps = %v, want 8.0", gameCam3D.Pos.Z)
 	}
 	if overrideCam.Pos.X != 50 || overrideCam.Pos.Z != 6 {

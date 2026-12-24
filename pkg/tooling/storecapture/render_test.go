@@ -144,7 +144,7 @@ shots:
 	if len(recordedSteps) != 30 {
 		t.Fatalf("arena_action ran %d steps for time: 0.5 at 60 Hz, want 30", len(recordedSteps))
 	}
-	if heroFinalX <= 40 {
+	if !(heroFinalX > 40) {
 		t.Fatalf("hero X = %v after 30 steps pressing 'right', want > 40", heroFinalX)
 	}
 

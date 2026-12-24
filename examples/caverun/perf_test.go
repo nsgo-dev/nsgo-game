@@ -42,7 +42,7 @@ func TestGameCanvasDrawsTwoPixelsPerGamePixel(t *testing.T) {
 			size := g.currentViewSize()
 			pl := g.effectiveViewport(size).Layout(size)
 			scale := max(pl.ScaleX, pl.ScaleY)
-			if got := app.CanvasScale("id:game-canvas") * scale; math.Abs(float64(got-tc.perGamePixel)) > 0.01 {
+			if got := app.CanvasScale("id:game-canvas") * scale; !(math.Abs(float64(got-tc.perGamePixel)) <= 0.01) {
 				t.Fatalf("game canvas draws %v pixels per virtual pixel at scale %v, want %v", got, scale, tc.perGamePixel)
 			}
 			if got := app.Find("id:game-canvas").CanvasSampling; got != core.ImageSamplingNearest {
@@ -60,7 +60,7 @@ func TestGameCanvasDrawsTwoPixelsPerGamePixel(t *testing.T) {
 		app.Resize(1920, 1080)
 		app.Advance(2 * testFrame)
 		// 1920x1080 holds the 320x180 canvas six times over: 12 device pixels per virtual pixel, drawn with 2.
-		if got, want := app.CanvasScale("id:game-canvas"), float32(canvasPixelsPerGamePixel)/6; math.Abs(float64(got-want)) > 0.001 {
+		if got, want := app.CanvasScale("id:game-canvas"), float32(canvasPixelsPerGamePixel)/6; !(math.Abs(float64(got-want)) <= 0.001) {
 			t.Fatalf("game canvas draws %v pixels per point at 1920x1080, want %v", got, want)
 		}
 	})
@@ -78,7 +78,7 @@ func TestTouchControlsDrawOnTheirOwnCanvas(t *testing.T) {
 	}
 	finger := app.Touch("id:game-view", centerOf(controlFrame(t, g, "jump")))
 	app.Advance(2 * testFrame)
-	if g.level.playerBody.VY >= 0 {
+	if !(g.level.playerBody.VY < 0) {
 		t.Fatalf("a touch on the jump button through the touch canvas did not start a jump: VY=%v", g.level.playerBody.VY)
 	}
 	finger.Lift()

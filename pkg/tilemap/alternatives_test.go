@@ -505,7 +505,7 @@ tiles:
 		t.Fatalf("CacheStaticLayer: %v", err)
 	}
 	got := rgba.RGBAAt(8, 8)
-	if math.Abs(float64(got.R)-0x40) > 1 || math.Abs(float64(got.G)-0x80) > 1 || math.Abs(float64(got.B)-0xc0) > 1 || got.A != 255 {
+	if !(math.Abs(float64(got.R)-0x40) <= 1) || !(math.Abs(float64(got.G)-0x80) <= 1) || !(math.Abs(float64(got.B)-0xc0) <= 1) || got.A != 255 {
 		t.Fatalf("cached pixel = %+v, want ~{64 128 192 255}", got)
 	}
 }

@@ -115,7 +115,7 @@ func TestGroupAddResourceProgressSharingAndRelease(t *testing.T) {
 	})
 	app.Advance(50 * time.Millisecond)
 
-	if p := group.Progress(); p <= 0 || p >= 1 {
+	if p := group.Progress(); !(p > 0) || !(p < 1) {
 		t.Fatalf("intermediate Progress() = %v, want strictly in (0, 1)", p)
 	}
 	if group.Total() != 3 || group.Loaded() != 2 {

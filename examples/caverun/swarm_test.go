@@ -69,10 +69,10 @@ func TestFireflySwarmDraws1000MovingSpritesInOneAtlasCall(t *testing.T) {
 	view := g.level.cam.VisibleBounds()
 	for i := range g.level.swarm.sprites {
 		s := &g.level.swarm.sprites[i]
-		if float64(s.X) < float64(view.Origin.X)-float64(swarmMargin)-1 || float64(s.X) > float64(view.Origin.X+view.Size.Width)+float64(swarmMargin)+1 {
+		if !(float64(s.X) >= float64(view.Origin.X)-float64(swarmMargin)-1) || !(float64(s.X) <= float64(view.Origin.X+view.Size.Width)+float64(swarmMargin)+1) {
 			t.Fatalf("firefly %d at x=%.1f is outside the view %v", i, s.X, view)
 		}
-		if float64(s.Y) < float64(view.Origin.Y)-float64(swarmMargin)-1 || float64(s.Y) > float64(view.Origin.Y+view.Size.Height)+float64(swarmMargin)+1 {
+		if !(float64(s.Y) >= float64(view.Origin.Y)-float64(swarmMargin)-1) || !(float64(s.Y) <= float64(view.Origin.Y+view.Size.Height)+float64(swarmMargin)+1) {
 			t.Fatalf("firefly %d at y=%.1f is outside the view %v", i, s.Y, view)
 		}
 	}
@@ -102,7 +102,7 @@ func TestFireflySwarmIsDeterministic(t *testing.T) {
 		if a[i] != b[i] {
 			t.Fatalf("firefly %d ended at %v and %v in two runs of the same seed", i, a[i], b[i])
 		}
-		if x, y := a[i][0], a[i][1]; x < -swarmMargin || x >= virtualWidth+swarmMargin || y < -swarmMargin || y >= virtualHeight+swarmMargin {
+		if x, y := a[i][0], a[i][1]; !(x >= -swarmMargin) || !(x < virtualWidth+swarmMargin) || !(y >= -swarmMargin) || !(y < virtualHeight+swarmMargin) {
 			t.Fatalf("firefly %d drifted out of the wrapped view to (%.1f, %.1f)", i, x, y)
 		}
 	}
@@ -161,7 +161,7 @@ func TestSwarmAddsNoAllocations(t *testing.T) {
 	drawWithout := draw()
 	l.setSwarm(true)
 	drawWith := draw()
-	if extra := drawWith - drawWithout; extra > maxSwarmDrawAllocs {
+	if extra := drawWith - drawWithout; !(extra <= maxSwarmDrawAllocs) {
 		t.Fatalf("drawing the swarm's %d fireflies added %v allocations per frame (%v with, %v without), want at most %d", swarmSize, extra, drawWith, drawWithout, maxSwarmDrawAllocs)
 	}
 }

@@ -139,7 +139,7 @@ func walkAcross(t *testing.T, v *tileshape.View, surface func(float64) float64, 
 			if !body.Grounded {
 				t.Fatalf("walking %v: left the ground at x=%.2f, bottom %.2f", dir, x, b.Bottom())
 			}
-			if want := supportY(surface, x, float64(b.W)); math.Abs(float64(b.Bottom())-want) > 0.6 {
+			if want := supportY(surface, x, float64(b.W)); !(math.Abs(float64(b.Bottom())-want) <= 0.6) {
 				t.Fatalf("walking %v: bottom %.3f at x=%.2f, want the ground at %.3f", dir, b.Bottom(), x, want)
 			}
 			if until(x) {
@@ -237,7 +237,7 @@ func TestOutlineMergesCellsAndShapes(t *testing.T) {
 	for _, s := range got {
 		n := s.Normal()
 		mid := core.Point{X: (s.A.X+s.B.X)/2 + n.X, Y: (s.A.Y+s.B.Y)/2 + n.Y}
-		if mid.X > 10 && mid.X < 40 && mid.Y > 10 && mid.Y < 30 {
+		if !(mid.X <= 10) && !(mid.X >= 40) && !(mid.Y <= 10) && !(mid.Y >= 30) {
 			t.Errorf("Normal of %v points into the solid", s)
 		}
 	}
@@ -1211,7 +1211,7 @@ func TestStaticShapesMergesPartialBoxesAndConvexSlopesAcrossNeighbors(t *testing
 	for range 60 {
 		rw.Step(step)
 	}
-	if crate.Y >= 96 {
+	if !(crate.Y < 96) {
 		t.Fatalf("crate fell through StaticShapes slope: y=%v", crate.Y)
 	}
 

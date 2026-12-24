@@ -58,7 +58,7 @@ func TestProjectionOrthogonalIsometricStaggeredRoundTrip(t *testing.T) {
 			}
 
 			wb := m.WorldBounds()
-			if wb.Size.Width <= 0 || wb.Size.Height <= 0 {
+			if !(wb.Size.Width > 0) || !(wb.Size.Height > 0) {
 				t.Fatalf("WorldBounds = %+v, want positive size", wb)
 			}
 		})
@@ -108,7 +108,7 @@ func TestIsometricAndStaggeredDrawOrderAndCulling(t *testing.T) {
 		t.Fatalf("iso-full drew %d ops, want 400", len(isoFull))
 	}
 	for i := 1; i < len(isoFull); i++ {
-		if isoFull[i].Y < isoFull[i-1].Y {
+		if !(isoFull[i].Y >= isoFull[i-1].Y) {
 			t.Fatalf("iso-full broke painter's order at op %d: Y=%g < prev Y=%g", i, isoFull[i].Y, isoFull[i-1].Y)
 		}
 	}
@@ -118,7 +118,7 @@ func TestIsometricAndStaggeredDrawOrderAndCulling(t *testing.T) {
 		t.Fatalf("iso-culled drew %d ops, want >0 and <30 (culled from 400)", len(isoCulled))
 	}
 	for i := 1; i < len(isoCulled); i++ {
-		if isoCulled[i].Y < isoCulled[i-1].Y {
+		if !(isoCulled[i].Y >= isoCulled[i-1].Y) {
 			t.Fatalf("iso-culled broke painter's order at op %d: Y=%g < prev Y=%g", i, isoCulled[i].Y, isoCulled[i-1].Y)
 		}
 	}
@@ -128,7 +128,7 @@ func TestIsometricAndStaggeredDrawOrderAndCulling(t *testing.T) {
 		t.Fatalf("stagx-full drew %d ops, want 16", len(stagOps))
 	}
 	for i := 1; i < len(stagOps); i++ {
-		if stagOps[i].Y < stagOps[i-1].Y {
+		if !(stagOps[i].Y >= stagOps[i-1].Y) {
 			t.Fatalf("stagx-full broke painter's order at op %d: Y=%g < prev Y=%g", i, stagOps[i].Y, stagOps[i-1].Y)
 		}
 	}
@@ -235,7 +235,7 @@ func TestHexagonalProjectionNeighborsDistanceAndDraw(t *testing.T) {
 		t.Fatalf("culled hex drew %d ops, want >0 and <40 (from 144)", len(ops))
 	}
 	for i := 1; i < len(ops); i++ {
-		if ops[i].Y < ops[i-1].Y {
+		if !(ops[i].Y >= ops[i-1].Y) {
 			t.Fatalf("hex draw broke painter's order at op %d: Y=%g < prev Y=%g", i, ops[i].Y, ops[i-1].Y)
 		}
 	}
@@ -446,7 +446,7 @@ func TestLoadTiledInfiniteImageAndNestedGroupLayers(t *testing.T) {
 		t.Fatalf("sky layer = %+v", sky)
 	}
 	fog := m.ImageLayer("fog")
-	if fog == nil || fog.OffsetX != 16 || fog.OffsetY != 9 || math.Abs(float64(fog.Opacity-0.2)) > 1e-5 {
+	if fog == nil || fog.OffsetX != 16 || fog.OffsetY != 9 || !(math.Abs(float64(fog.Opacity-0.2)) <= 1e-5) {
 		t.Fatalf("nested group fog layer = %+v, want offset (16,9) opacity 0.2", fog)
 	}
 

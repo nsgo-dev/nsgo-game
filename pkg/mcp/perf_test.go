@@ -178,7 +178,7 @@ func TestPerfReadoutMatchesDebugOverlay(t *testing.T) {
 		t.Fatalf("allocs/frame = (%v, %v), want (%v, %v)",
 			res.AllocsPerFrame, res.AllocBytesPerFrame, gcMon.AllocsPerFrame(), gcMon.AllocBytesPerFrame())
 	}
-	if res.AllocsPerFrame <= 0 || res.AllocBytesPerFrame <= 0 {
+	if !(res.AllocsPerFrame > 0) || !(res.AllocBytesPerFrame > 0) {
 		t.Fatalf("expected positive allocations per frame after deliberate heap allocs, got (%v, %v)",
 			res.AllocsPerFrame, res.AllocBytesPerFrame)
 	}

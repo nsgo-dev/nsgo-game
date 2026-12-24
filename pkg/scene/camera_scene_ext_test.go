@@ -202,7 +202,7 @@ func TestParallaxHitTestMatchesTransform(t *testing.T) {
 	if !ok || hit.Sprite != &cloud || hit.Layer != layer {
 		t.Fatalf("HitTest(220, 110) = %+v, %v; want cloud", hit, ok)
 	}
-	if math.Abs(float64(hit.Point.X-100)) > 1e-3 || math.Abs(float64(hit.Point.Y-25)) > 1e-3 {
+	if !(math.Abs(float64(hit.Point.X-100)) <= 1e-3) || !(math.Abs(float64(hit.Point.Y-25)) <= 1e-3) {
 		t.Fatalf("hit.Point = %+v, want (100, 25)", hit.Point)
 	}
 
@@ -276,7 +276,7 @@ func TestRepeatingParallaxTilesCoverViewportAndHitTest(t *testing.T) {
 	if !ok || hit.Sprite != &cloud {
 		t.Fatalf("HitTest on col 1 repeated cloud = %+v, %v; want cloud", hit, ok)
 	}
-	if math.Abs(float64(hit.Point.X-28)) > 1e-3 || math.Abs(float64(hit.Point.Y-48)) > 1e-3 {
+	if !(math.Abs(float64(hit.Point.X-28)) <= 1e-3) || !(math.Abs(float64(hit.Point.Y-48)) <= 1e-3) {
 		t.Fatalf("repeated hit local point = %+v, want (28, 48)", hit.Point)
 	}
 

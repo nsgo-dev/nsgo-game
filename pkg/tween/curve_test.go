@@ -19,7 +19,7 @@ func pointDist(a, b core.Point) float64 {
 
 func assertPointNear(t *testing.T, label string, got, want core.Point, tol float64) {
 	t.Helper()
-	if d := pointDist(got, want); d > tol || math.IsNaN(d) {
+	if d := pointDist(got, want); !(d <= tol) || math.IsNaN(d) {
 		t.Fatalf("%s: got %+v, want %+v (dist=%g > %g)", label, got, want, d, tol)
 	}
 }
@@ -99,7 +99,7 @@ func TestBezierAnalyticAccuracy(t *testing.T) {
 		wantQuarterCircle := 0.5 * math.Pi * r
 		// Standard cubic approximation matches pi*R/2 to within 0.02%.
 		relErr := math.Abs(float64(c.Length())-wantQuarterCircle) / wantQuarterCircle
-		if relErr > 0.0005 {
+		if !(relErr <= 0.0005) {
 			t.Fatalf("quarter-circle Length() = %g, want ~%g (relErr=%g)", c.Length(), wantQuarterCircle, relErr)
 		}
 		mid := r * math.Sqrt2 / 2
@@ -160,7 +160,7 @@ func TestCatmullRomInterpolationAndContinuity(t *testing.T) {
 		if c.Closed() {
 			t.Fatal("open CatmullRom Closed() = true, want false")
 		}
-		if c.Length() <= 0 {
+		if !(c.Length() > 0) {
 			t.Fatalf("Length() = %g, want > 0", c.Length())
 		}
 
@@ -176,7 +176,7 @@ func TestCatmullRomInterpolationAndContinuity(t *testing.T) {
 			tt := float32(i) / segs
 			left := c.Tangent(tt - eps)
 			right := c.Tangent(tt + eps)
-			if d := pointDist(left, right); d > 1e-2 {
+			if d := pointDist(left, right); !(d <= 1e-2) {
 				t.Fatalf("joint %d tangent discontinuity: left=%+v right=%+v (diff=%g)", i, left, right, d)
 			}
 		}
@@ -194,7 +194,7 @@ func TestCatmullRomInterpolationAndContinuity(t *testing.T) {
 			t.Fatal("closed CatmullRom Closed() = false, want true")
 		}
 		// Closed smooth loop around a 100x100 square has perimeter > 400.
-		if c.Length() <= 400 {
+		if !(c.Length() > 400) {
 			t.Fatalf("closed square CatmullRom Length() = %g, want > 400", c.Length())
 		}
 		for i, want := range pts {
@@ -207,7 +207,7 @@ func TestCatmullRomInterpolationAndContinuity(t *testing.T) {
 		// Seam tangent continuity across t=0 and t=1.
 		tStart := c.Tangent(0)
 		tEnd := c.Tangent(1)
-		if d := pointDist(tStart, tEnd); d > 1e-3 {
+		if d := pointDist(tStart, tEnd); !(d <= 1e-3) {
 			t.Fatalf("closed seam tangent mismatch: start=%+v end=%+v", tStart, tEnd)
 		}
 	})
@@ -252,7 +252,7 @@ func TestCatmullRomInterpolationAndContinuity(t *testing.T) {
 			{X: 40, Y: 0},
 			{X: 40, Y: 30},
 		}, false)
-		if dup.Length() <= 50 {
+		if !(dup.Length() > 50) {
 			t.Fatalf("duplicate-filtered CatmullRom Length() = %g, want > 50", dup.Length())
 		}
 		if math.IsNaN(float64(dup.Point(0.5).X)) || math.IsNaN(float64(dup.Tangent(0.5).X)) {
@@ -321,7 +321,7 @@ func TestPathFollowerConstantSpeedOnSkewedCubicBezier(t *testing.T) {
 	// Confirm the raw parametric curve IS heavily non-uniform (sanity check on the test setup).
 	rawStepStart := pointDist(curve.Point(0), curve.Point(0.05))
 	rawStepEnd := pointDist(curve.Point(0.95), curve.Point(1.0))
-	if rawStepEnd/rawStepStart < 20 {
+	if !(rawStepEnd/rawStepStart >= 20) {
 		t.Fatalf("expected heavily skewed parametric speed ratio > 20, got %g", rawStepEnd/rawStepStart)
 	}
 
@@ -343,7 +343,7 @@ func TestPathFollowerConstantSpeedOnSkewedCubicBezier(t *testing.T) {
 		if !f.Done() {
 			moved := pointDist(prev, cur)
 			relErr := math.Abs(moved-want) / want
-			if relErr >= 0.01 {
+			if !(relErr < 0.01) {
 				t.Fatalf("step %d: moved %g units, want %g (relErr=%.4f%% >= 1%%)", steps, moved, want, relErr*100)
 			}
 			steps++

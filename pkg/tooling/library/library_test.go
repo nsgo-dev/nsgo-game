@@ -327,7 +327,7 @@ func TestCharacterPackModelsREADMEAndAnimGraph(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s missing clip %q listed in README.md", name, clipName)
 			}
-			if math.Abs(gotDur-wantDur) > 1e-3 {
+			if !(math.Abs(gotDur-wantDur) <= 1e-3) {
 				t.Fatalf("%s clip %q duration = %.4f, README = %.3f", name, clipName, gotDur, wantDur)
 			}
 		}

@@ -142,13 +142,13 @@ func TestTouchPlaythroughUpdatesStats(t *testing.T) {
 	arena := h.app.Find("id:arena").Frame
 	finger := h.app.Touch("id:arena", core.Point{X: arena.Size.Width * 0.1, Y: arena.Size.Height / 2})
 	h.app.Advance(time.Second / 2)
-	if p.run.ShipX >= gameTuning.Arena.Width/2 {
+	if !(p.run.ShipX < gameTuning.Arena.Width/2) {
 		t.Fatalf("a finger held on the arena's left did not steer the ship left before it lifted: x %v", p.run.ShipX)
 	}
 	x := p.run.ShipX
 	finger.Move(core.Point{X: arena.Size.Width * 0.9, Y: arena.Size.Height / 2})
 	h.app.Advance(time.Second / 2)
-	if p.run.ShipX <= x {
+	if !(p.run.ShipX > x) {
 		t.Fatalf("the ship did not follow the finger sliding right: x %v from %v", p.run.ShipX, x)
 	}
 	finger.Lift()
@@ -201,7 +201,7 @@ func TestKeyboardSettingsOverTheGame(t *testing.T) {
 	h.app.Focus("id:volume-master")
 	h.app.Key("left")
 	h.app.Advance(step)
-	if got := h.s.mixer.Master(); math.Abs(float64(got)-float64(before-0.05)) > 1e-3 {
+	if got := h.s.mixer.Master(); !(math.Abs(float64(got)-float64(before-0.05)) <= 1e-3) {
 		t.Fatalf("master volume = %v after Left on its slider, want %v", got, before-0.05)
 	}
 
@@ -226,7 +226,7 @@ func TestKeyboardSettingsOverTheGame(t *testing.T) {
 	h.app.KeyDown("j")
 	h.app.Advance(time.Second / 4)
 	h.app.KeyUp("j")
-	if p.run.ShipX >= x {
+	if !(p.run.ShipX < x) {
 		t.Fatalf("J, rebound to Move left, did not steer left: x %v from %v", p.run.ShipX, x)
 	}
 	if p.run.Steps <= steps {
@@ -265,7 +265,7 @@ func TestRebindingTakesThePositionToo(t *testing.T) {
 	h.app.KeyCodeDown("KeyA")
 	h.app.Advance(time.Second / 4)
 	h.app.KeyCodeUp("KeyA")
-	if p.run.ShipX <= x {
+	if !(p.run.ShipX > x) {
 		t.Fatalf("A, rebound to Move right, did not steer right: x %v from %v", p.run.ShipX, x)
 	}
 }
@@ -320,7 +320,7 @@ func TestControllerLeavesAndContinues(t *testing.T) {
 	h.app.SetGamepadButton(1, gamepad.ButtonWest, 1)
 	h.app.Advance(time.Second / 4)
 	h.app.SetGamepadButton(1, gamepad.ButtonWest, 0)
-	if p.run.ShipX >= x {
+	if !(p.run.ShipX < x) {
 		t.Fatalf("West, rebound to Move left, did not steer left: x %v from %v", p.run.ShipX, x)
 	}
 

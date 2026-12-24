@@ -149,7 +149,7 @@ func TestLineJointAndCapGeometry(t *testing.T) {
 		t.Fatalf("box cap vertices = %d, want 18", got)
 	}
 	bb := boxCap.Bounds()
-	if math.Abs(float64(bb.Origin.X)-15) > 1e-3 || math.Abs(float64(bb.Size.Width)-70) > 1e-3 {
+	if !(math.Abs(float64(bb.Origin.X)-15) <= 1e-3) || !(math.Abs(float64(bb.Size.Width)-70) <= 1e-3) {
 		t.Fatalf("box cap bounds = %+v, want X=15 Width=70", bb)
 	}
 
@@ -193,7 +193,7 @@ func TestLineUVAndCurveGradientGeneration(t *testing.T) {
 		minU = min(minU, float64(v.TexCoord.X))
 		maxU = max(maxU, float64(v.TexCoord.X))
 	}
-	if math.Abs(minU-0) > 1e-3 || math.Abs(maxU-16) > 1e-3 {
+	if !(math.Abs(minU-0) <= 1e-3) || !(math.Abs(maxU-16) <= 1e-3) {
 		t.Fatalf("stretch U range = [%v, %v], want [0, 16]", minU, maxU)
 	}
 
@@ -210,7 +210,7 @@ func TestLineUVAndCurveGradientGeneration(t *testing.T) {
 		t.Fatalf("tile vertices = %d, want 24 (4 tiles)", len(tv))
 	}
 	for i, v := range tv {
-		if v.TexCoord.X < -1e-3 || v.TexCoord.X > 16+1e-3 {
+		if !(v.TexCoord.X >= -1e-3) || !(v.TexCoord.X <= 16+1e-3) {
 			t.Fatalf("tile vert %d TexCoord.X = %v outside [0, 16]", i, v.TexCoord.X)
 		}
 	}
@@ -270,7 +270,7 @@ func TestPolygonUVDerivationTilingAndInvert(t *testing.T) {
 		t.Fatalf("expected tiled terrain quad to split across texture tiles, got %d verts", len(tv))
 	}
 	for i, v := range tv {
-		if v.TexCoord.X < -1e-2 || v.TexCoord.X > 16+1e-2 || v.TexCoord.Y < -1e-2 || v.TexCoord.Y > 16+1e-2 {
+		if !(v.TexCoord.X >= -1e-2) || !(v.TexCoord.X <= 16+1e-2) || !(v.TexCoord.Y >= -1e-2) || !(v.TexCoord.Y <= 16+1e-2) {
 			t.Fatalf("tiled polygon vert %d TexCoord = %v outside [0, 16]", i, v.TexCoord)
 		}
 	}
@@ -323,7 +323,7 @@ func TestLineAndPolygonNoAllocsWhenUnchanged(t *testing.T) {
 	lineAllocs := testing.AllocsPerRun(100, func() {
 		v := line.Vertices()
 		b := line.Bounds()
-		if len(v) == 0 || b.Size.Width <= 0 {
+		if len(v) == 0 || !(b.Size.Width > 0) {
 			t.Fatal("empty line mesh")
 		}
 	})
@@ -334,7 +334,7 @@ func TestLineAndPolygonNoAllocsWhenUnchanged(t *testing.T) {
 	polyAllocs := testing.AllocsPerRun(100, func() {
 		v := poly.Vertices()
 		b := poly.Bounds()
-		if len(v) == 0 || b.Size.Width <= 0 {
+		if len(v) == 0 || !(b.Size.Width > 0) {
 			t.Fatal("empty polygon mesh")
 		}
 	})
@@ -354,7 +354,7 @@ func TestLineAndPolygonNoAllocsWhenUnchanged(t *testing.T) {
 		d2.Reset()
 		line.Draw(d2)
 	})
-	if drawAllocs > bareAllocs {
+	if !(drawAllocs <= bareAllocs) {
 		t.Fatalf("Line.Draw allocs = %v > bare DrawVertices allocs = %v", drawAllocs, bareAllocs)
 	}
 
@@ -367,7 +367,7 @@ func TestLineAndPolygonNoAllocsWhenUnchanged(t *testing.T) {
 		d2.Reset()
 		poly.Draw(d2)
 	})
-	if drawPolyAllocs > barePolyAllocs {
+	if !(drawPolyAllocs <= barePolyAllocs) {
 		t.Fatalf("Polygon.Draw allocs = %v > bare DrawVertices allocs = %v", drawPolyAllocs, barePolyAllocs)
 	}
 }

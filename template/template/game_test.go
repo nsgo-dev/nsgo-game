@@ -91,7 +91,7 @@ func TestSpriteStaysInsideArenaAndReversesOnTap(t *testing.T) {
 	step := time.Second / 60
 	for range 600 {
 		g.update(step)
-		if g.x < half || g.x > g.width-half || g.y < half || g.y > g.height-half {
+		if !(g.x >= half) || !(g.x <= g.width-half) || !(g.y >= half) || !(g.y <= g.height-half) {
 			t.Fatalf("sprite left arena: (%v, %v) outside [%v,%v]x[%v,%v]", g.x, g.y, half, g.width-half, half, g.height-half)
 		}
 	}

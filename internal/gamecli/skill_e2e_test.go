@@ -268,7 +268,7 @@ func TestAgentSkillCLIScaffoldGenerateCheckAndMCP(t *testing.T) {
 	if err := json.Unmarshal(comp.Value, &tr); err != nil {
 		t.Fatal(err)
 	}
-	if tr.X < 69.9 || tr.X > 70.1 {
+	if !(tr.X >= 69.9) || !(tr.X <= 70.1) {
 		t.Fatalf("player X after 60 steps = %v, want ~70", tr.X)
 	}
 }

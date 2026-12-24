@@ -113,7 +113,7 @@ func TestKeyboardJumpsSwingsAndTurnsTheCamera(t *testing.T) {
 	app.KeyDown("space")
 	app.Advance(150 * time.Millisecond)
 	app.KeyUp("space")
-	if p.g.hero.pos.Y < 0.3 {
+	if !(p.g.hero.pos.Y >= 0.3) {
 		t.Fatalf("space did not jump: hero at %v", p.g.hero.pos)
 	}
 	app.Advance(time.Second)
@@ -129,7 +129,7 @@ func TestKeyboardJumpsSwingsAndTurnsTheCamera(t *testing.T) {
 	app.KeyCodeDown("KeyE")
 	app.Advance(300 * time.Millisecond)
 	app.KeyCodeUp("KeyE")
-	if p.g.camYaw >= yaw {
+	if !(p.g.camYaw < yaw) {
 		t.Fatalf("E did not turn the camera right: yaw %v, was %v", p.g.camYaw, yaw)
 	}
 }
@@ -140,7 +140,7 @@ func TestMouseDragTurnsTheCamera(t *testing.T) {
 	app.MouseDownAt("id:game-view", core.Point{X: 300, Y: 200}, core.MouseButtonLeft)
 	app.HoverAt("id:game-view", core.Point{X: 200, Y: 200})
 	app.MouseUpAt("id:game-view", core.Point{X: 200, Y: 200}, core.MouseButtonLeft)
-	if p.g.camYaw <= yaw {
+	if !(p.g.camYaw > yaw) {
 		t.Fatalf("dragging left did not turn the camera left: yaw %v, was %v", p.g.camYaw, yaw)
 	}
 }
@@ -186,7 +186,7 @@ func TestTouchControlsMoveAndAttack(t *testing.T) {
 	finger := app.Touch("id:game-view", moveAt)
 	finger.Move(core.Point{X: moveAt.X, Y: moveAt.Y - 60})
 	finger.Hold(600 * time.Millisecond)
-	if p.g.hero.pos.Z > start.Z-1 {
+	if !(p.g.hero.pos.Z <= start.Z-1) {
 		t.Fatalf("pushing the stick forward moved the hero from %v to %v", start, p.g.hero.pos)
 	}
 	if ops := app.Find("id:touch-controls").Ops; len(ops) == 0 || !app.Exists("id:touch-attack") {
@@ -219,7 +219,7 @@ func TestTouchJumpsAndTurnsTheCamera(t *testing.T) {
 	tap := app.Touch("id:game-view", centerOf(controlFrame(t, p, "jump")))
 	app.Advance(150 * time.Millisecond)
 	tap.Lift()
-	if p.g.hero.pos.Y < 0.3 {
+	if !(p.g.hero.pos.Y >= 0.3) {
 		t.Fatalf("tapping Jump did not jump: hero at %v", p.g.hero.pos)
 	}
 	app.Advance(time.Second)
@@ -230,7 +230,7 @@ func TestTouchJumpsAndTurnsTheCamera(t *testing.T) {
 	finger.Move(core.Point{X: lookAt.X + 50, Y: lookAt.Y})
 	finger.Hold(300 * time.Millisecond)
 	finger.Lift()
-	if p.g.camYaw >= yaw {
+	if !(p.g.camYaw < yaw) {
 		t.Fatalf("dragging the camera stick right did not turn the camera right: yaw %v, was %v", p.g.camYaw, yaw)
 	}
 }
@@ -256,10 +256,10 @@ func TestTouchControlsShowFromFirstFrameOnPhonesAndRespectSafeArea(t *testing.T)
 					t.Fatalf("control %q is not drawn on the first frame", id)
 				}
 				f := controlFrame(t, p, id)
-				if f.Origin.X < safe.Left || f.Origin.X+f.Size.Width > 844-safe.Right || f.Origin.Y < safe.Top || f.Origin.Y+f.Size.Height > 390-safe.Bottom {
+				if !(f.Origin.X >= safe.Left) || !(f.Origin.X+f.Size.Width <= 844-safe.Right) || !(f.Origin.Y >= safe.Top) || !(f.Origin.Y+f.Size.Height <= 390-safe.Bottom) {
 					t.Errorf("control %q frame %+v is outside the safe area %+v", id, f, safe)
 				}
-				if f.Size.Width < 44 || f.Size.Height < 44 {
+				if !(f.Size.Width >= 44) || !(f.Size.Height >= 44) {
 					t.Errorf("control %q size %+v is smaller than 44pt", id, f.Size)
 				}
 			}
@@ -277,7 +277,7 @@ func TestGamepadTurnsTheCameraWithTheRightStickAndShoulders(t *testing.T) {
 	app.SetGamepadAxis(1, gamepad.AxisRightX, 1)
 	app.Advance(300 * time.Millisecond)
 	app.SetGamepadAxis(1, gamepad.AxisRightX, 0)
-	if p.g.camYaw >= yaw {
+	if !(p.g.camYaw < yaw) {
 		t.Fatalf("the right stick did not turn the camera right: yaw %v, was %v", p.g.camYaw, yaw)
 	}
 
@@ -285,7 +285,7 @@ func TestGamepadTurnsTheCameraWithTheRightStickAndShoulders(t *testing.T) {
 	app.SetGamepadButton(1, gamepad.ButtonLB, 1)
 	app.Advance(300 * time.Millisecond)
 	app.SetGamepadButton(1, gamepad.ButtonLB, 0)
-	if p.g.camYaw <= yaw {
+	if !(p.g.camYaw > yaw) {
 		t.Fatalf("the left shoulder did not turn the camera left: yaw %v, was %v", p.g.camYaw, yaw)
 	}
 
@@ -293,7 +293,7 @@ func TestGamepadTurnsTheCameraWithTheRightStickAndShoulders(t *testing.T) {
 	app.SetGamepadButton(1, gamepad.ButtonRB, 1)
 	app.Advance(300 * time.Millisecond)
 	app.SetGamepadButton(1, gamepad.ButtonRB, 0)
-	if p.g.camYaw >= yaw {
+	if !(p.g.camYaw < yaw) {
 		t.Fatalf("the right shoulder did not turn the camera right: yaw %v, was %v", p.g.camYaw, yaw)
 	}
 }
@@ -317,7 +317,7 @@ func TestArrowKeysMoveTheHero(t *testing.T) {
 		want math3d.Vec3
 	}{{"up", forward}, {"down", forward.Scale(-1)}, {"left", right.Scale(-1)}, {"right", right}} {
 		dx, dz := walk(tc.key)
-		if moved := dx*tc.want.X + dz*tc.want.Z; moved < 0.5 {
+		if moved := dx*tc.want.X + dz*tc.want.Z; !(moved >= 0.5) {
 			t.Errorf("the %s arrow moved the hero %v m that way (%v, %v)", tc.key, moved, dx, dz)
 		}
 	}
@@ -329,7 +329,7 @@ func TestNoGPUSaysSoAndStillPlays(t *testing.T) {
 	app.KeyCodeDown("KeyW")
 	app.Advance(500 * time.Millisecond)
 	app.KeyCodeUp("KeyW")
-	if p.g.hero.pos.Z >= p.g.level.spawn.Z-1 {
+	if !(p.g.hero.pos.Z < p.g.level.spawn.Z-1) {
 		t.Fatalf("the hero did not move without a GPU: %v", p.g.hero.pos)
 	}
 }
@@ -435,7 +435,7 @@ func TestResumingGivesTheHeroAnInputGrace(t *testing.T) {
 	app.Advance(step)
 	app.KeyCodeDown("KeyW")
 	app.Advance(time.Second)
-	if p.g.hero.pos.Z >= p.g.level.spawn.Z-1 {
+	if !(p.g.hero.pos.Z < p.g.level.spawn.Z-1) {
 		t.Fatalf("the hero did not walk forward: %v", p.g.hero.pos)
 	}
 	app.Press("id:pause-button")
@@ -450,14 +450,14 @@ func TestResumingGivesTheHeroAnInputGrace(t *testing.T) {
 	}
 	from := p.g.hero.pos
 	app.Advance(15 * step)
-	if moved := flat(p.g.hero.pos.Sub(from)).Len(); moved > 0.01 {
+	if moved := flat(p.g.hero.pos.Sub(from)).Len(); !(moved <= 0.01) {
 		t.Fatalf("the hero moved %v m during the resume grace while W was still held", moved)
 	}
 	app.KeyCodeUp("KeyW")
 	app.Advance(step)
 	app.KeyCodeDown("KeyW")
 	app.Advance(time.Second)
-	if moved := flat(p.g.hero.pos.Sub(from)).Len(); moved < 0.5 {
+	if moved := flat(p.g.hero.pos.Sub(from)).Len(); !(moved >= 0.5) {
 		t.Fatalf("the hero moved %v m after pressing W again, want the controls back", moved)
 	}
 	app.KeyCodeUp("KeyW")

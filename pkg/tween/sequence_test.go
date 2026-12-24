@@ -69,7 +69,7 @@ func TestNamedEasesMatchReferenceValues(t *testing.T) {
 			if got := tc.e(1); got != 1 {
 				t.Fatalf("%s(1) = %g, want exact 1", tc.name, got)
 			}
-			if got := tc.e(0.5); math.Abs(float64(got)-tc.mid) > 1e-6 {
+			if got := tc.e(0.5); !(math.Abs(float64(got)-tc.mid) <= 1e-6) {
 				t.Fatalf("%s(0.5) = %g, want %g", tc.name, got, tc.mid)
 			}
 		})
