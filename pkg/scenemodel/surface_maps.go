@@ -1587,7 +1587,7 @@ func (r *Renderer) syncSurfaceMapPart(pr *partRecord, rd render3d.ResolvedDraw, 
 		st.parts[pr.part] = sp
 	}
 
-	// Ensure UV2 buffer for this mesh (or LOD mesh) if any slot uses UVSet 1 and UV2s is present.
+	// Ensure UV2 buffer for this mesh (or LOD mesh) if any slot uses UVSet 1 and UV2s is present. It is cached per GPU mesh, which parts share only under one mesh key, so their UV2 are the same: the one kind of part whose UV2 is its own under a shared key, one a lightmap sidecar gave UV2 without expanding it per corner, carries a lightmap and draws through the lightmap path with a lightmap mesh of its own, never reaching here (pr.draw.lm; TestSidecarUV2PartsSharingAMeshNeverReachSurfaceMapUV2).
 	resolvedUVs := resolveMaterialSlotUVs(m)
 	var uv2Buf *gpu.Buffer
 	if resolvedUVs.UsesUV2() && len(srcMesh.UV2s) == len(srcMesh.Positions) && len(srcMesh.UV2s) > 0 {
