@@ -1022,3 +1022,42 @@ func TestEffectObjectTintFollowsMaterialOpacityHotReload(t *testing.T) {
 		t.Fatalf("effect Tint after the material edit = %#08x, want its 0.25 opacity as 0xffffff40", uint32(got))
 	}
 }
+
+// TestLocalMaterialHotReloadMergesGLTFFields checks that a reload that only changes the per-texture UVs, the clear coat normal map, the anisotropy map, specular or volume reaches local copies, and that an object's own edit survives it (#5066).
+func TestLocalMaterialHotReloadMergesGLTFFields(t *testing.T) {
+	file := func(uv, tex, factor string) []byte {
+		return []byte("type: material\nversion: 1\ntexture: textures/c.png\ntextureUV: {rotation: " + uv + "}\normMap: textures/o.png\normMapUV: {rotation: " + uv + "}\nnormalMap: {texture: textures/n.png, uv: {rotation: " + uv + "}}\nclearcoatNormalMap: {texture: " + tex + "}\nanisotropy: {strength: 0.5, map: {texture: " + tex + "}}\nspecular: {factor: " + factor + ", map: {texture: " + tex + "}}\nvolume: {thickness: " + factor + ", attenuationDistance: " + factor + ", thicknessMap: {texture: " + tex + "}}\n")
+	}
+	lib := resource.NewLibrary(fstest.MapFS{"materials/m.material.yaml": &fstest.MapFile{Data: file("0.1", "textures/a.png", "0.2")}})
+	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Name: "GLTFFields", Layers: []sceneformat.LayerDoc{{Name: "actors", Objects: []sceneformat.ObjectDoc{
+		{ID: "edited", Material: "materials/m.material.yaml", LocalMaterial: true},
+		{ID: "untouched", Material: "materials/m.material.yaml", LocalMaterial: true},
+	}}}}
+	built, err := sceneformat.Build(doc, materialResolver{AtlasMap: caveResolver, Library: lib})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	edited, untouched := built.Object("edited").Material, built.Object("untouched").Material
+	*edited.Specular.Factor = 0.9
+	edited.Volume.Thickness = 7
+	if loaded, err := lib.Reload("materials/m.material.yaml", file("0.3", "textures/b.png", "0.4")); !loaded || err != nil {
+		t.Fatalf("Reload: %v, %v", loaded, err)
+	}
+	built.SyncMaterials()
+	for _, m := range []*resource.Material{edited, untouched} {
+		if m.TextureUV.Rotation != 0.3 || m.ORMMapUV.Rotation != 0.3 || m.NormalMap.UV.Rotation != 0.3 {
+			t.Errorf("UVs after reload = %+v %+v %+v, want rotation 0.3", m.TextureUV, m.ORMMapUV, m.NormalMap.UV)
+		}
+		for _, l := range m.LayerMaps() {
+			if l.Map.Texture != "textures/b.png" {
+				t.Errorf("%v after reload = %q, want textures/b.png", l.Path, l.Map.Texture)
+			}
+		}
+		if *m.Volume.AttenuationDistance != 0.4 {
+			t.Errorf("attenuationDistance after reload = %v, want 0.4", *m.Volume.AttenuationDistance)
+		}
+	}
+	if *untouched.Specular.Factor != 0.4 || untouched.Volume.Thickness != 0.4 || *edited.Specular.Factor != 0.9 || edited.Volume.Thickness != 7 {
+		t.Errorf("factor and thickness = %v %v, edited %v %v, want the file's 0.4 and the object's own 0.9 and 7", *untouched.Specular.Factor, untouched.Volume.Thickness, *edited.Specular.Factor, edited.Volume.Thickness)
+	}
+}

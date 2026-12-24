@@ -188,6 +188,7 @@ func cloneTextureMap(tm *resource.TextureMap) *resource.TextureMap {
 	cp.Scale = cloneFloat32Ptr(tm.Scale)
 	cp.Strength = cloneFloat32Ptr(tm.Strength)
 	cp.Repeat = clonePtr(tm.Repeat)
+	cp.UV = clonePtr(tm.UV)
 	return &cp
 }
 
@@ -247,6 +248,8 @@ func cloneMaterial(m resource.Material) resource.Material {
 	out.EmissiveMap = cloneTextureMap(m.EmissiveMap)
 	out.ClearcoatMap = cloneTextureMap(m.ClearcoatMap)
 	out.ClearcoatRoughnessMap = cloneTextureMap(m.ClearcoatRoughnessMap)
+	out.ClearcoatNormalMap = cloneTextureMap(m.ClearcoatNormalMap)
+	out.TextureUV, out.ORMMapUV = clonePtr(m.TextureUV), clonePtr(m.ORMMapUV)
 	out.TransmissionMap = cloneTextureMap(m.TransmissionMap)
 	if m.HeightMap != nil {
 		cp := *m.HeightMap
@@ -289,7 +292,18 @@ func cloneMaterial(m resource.Material) resource.Material {
 	}
 	if m.Anisotropy != nil {
 		cp := *m.Anisotropy
+		cp.Map = cloneTextureMap(cp.Map)
 		out.Anisotropy = &cp
+	}
+	if m.Specular != nil {
+		cp := *m.Specular
+		cp.Factor, cp.Map, cp.ColorMap = cloneFloat32Ptr(cp.Factor), cloneTextureMap(cp.Map), cloneTextureMap(cp.ColorMap)
+		out.Specular = &cp
+	}
+	if m.Volume != nil {
+		cp := *m.Volume
+		cp.ThicknessMap, cp.AttenuationDistance = cloneTextureMap(cp.ThicknessMap), cloneFloat32Ptr(cp.AttenuationDistance)
+		out.Volume = &cp
 	}
 	out.Bevel = clonePtr(m.Bevel)
 	if m.AmbientOcclusion != nil {

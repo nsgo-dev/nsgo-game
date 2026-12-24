@@ -52,6 +52,28 @@ type TextureMap struct {
 	Strength *float32 `yaml:"strength,omitempty"`
 	// Repeat wraps this map's texture coordinates outside [0, 1] when true and clamps them when false, so a tiling detail map and a clamped decal can share a material; nil takes the material's repeat.
 	Repeat *bool `yaml:"repeat,omitempty"`
+	// UVSet is the mesh UV set the map is sampled at, 0 (glTF TEXCOORD_0) or 1 (TEXCOORD_1); only normalMap and emissiveMap take it.
+	UVSet int `yaml:"uvSet,omitempty" schema:"minimum=0,maximum=1"`
+	// UV is the map's own scale, offset and rotation, replacing the material's uv for this map; only normalMap and emissiveMap take it.
+	UV *UVTransform `yaml:"uv,omitempty"`
+}
+
+// UVTransform scales, rotates and offsets one map's texture coordinates, as glTF's KHR_texture_transform. One that changes nothing takes the material's uv.
+type UVTransform struct {
+	// Scale multiplies texture coordinates; [0, 0] is unset, which is [1, 1].
+	Scale [2]float32 `yaml:"scale,flow,omitempty"`
+	// Offset is added to texture coordinates after Scale and Rotation.
+	Offset [2]float32 `yaml:"offset,flow,omitempty"`
+	// Rotation turns the texture coordinates about their origin, in radians, as KHR_texture_transform's rotation.
+	Rotation float32 `yaml:"rotation,omitempty"`
+}
+
+// TextureUV selects the UV set and transform of a map the material names by its path alone, such as texture.
+type TextureUV struct {
+	// UVSet is the mesh UV set the map is sampled at, 0 (glTF TEXCOORD_0) or 1 (TEXCOORD_1).
+	UVSet int `yaml:"uvSet,omitempty" schema:"minimum=0,maximum=1"`
+	// UVTransform is the map's own scale, offset and rotation.
+	UVTransform `yaml:",inline"`
 }
 
 // Parallax layer counts a HeightMap takes when it leaves them unset, and the most it may ask for.
@@ -464,6 +486,67 @@ type AnisotropySettings struct {
 	Strength float32 `yaml:"strength,omitempty"`
 	// Rotation rotates the tangent direction in the surface plane, in radians, as KHR_materials_anisotropy's anisotropyRotation.
 	Rotation float32 `yaml:"rotation,omitempty"`
+	// Map is an optional linear image whose red and green hold the highlight direction in tangent space and whose blue multiplies Strength, as glTF's anisotropyTexture.
+	Map *TextureMap `yaml:"map,omitempty"`
+}
+
+// SpecularSettings contains the optional dielectric specular control of a lit 3D material, as glTF's KHR_materials_specular.
+type SpecularSettings struct {
+	// Factor is the strength of the dielectric specular reflection, from 0 to 1; nil is 1.
+	Factor *float32 `yaml:"factor,omitempty" schema:"minimum=0,maximum=1"`
+	// Color is a CSS color (sRGB converted to linear light) that tints the dielectric reflection seen head-on; empty is white.
+	Color string `yaml:"color,omitempty"`
+	// Map is an optional linear image whose alpha multiplies Factor, as glTF's specularTexture.
+	Map *TextureMap `yaml:"map,omitempty"`
+	// ColorMap is an optional sRGB image whose RGB multiplies Color, as glTF's specularColorTexture.
+	ColorMap *TextureMap `yaml:"colorMap,omitempty"`
+}
+
+// EffectiveFactor returns Factor, 1 when it is nil.
+func (s *SpecularSettings) EffectiveFactor() float32 {
+	if s == nil || s.Factor == nil {
+		return 1
+	}
+	return *s.Factor
+}
+
+// ParsedColor returns the parsed specular color, white when it is empty or invalid.
+func (s *SpecularSettings) ParsedColor() core.Color {
+	if s == nil {
+		return core.RGB(0xFFFFFF)
+	}
+	return parsedColorOrWhite(s.Color)
+}
+
+// VolumeSettings contains the optional interior of a transmissive 3D material, as glTF's KHR_materials_volume.
+type VolumeSettings struct {
+	// Thickness is the depth of the volume beneath the surface, in mesh units, 0 or more; 0 is a thin surface.
+	Thickness float32 `yaml:"thickness,omitempty" schema:"minimum=0"`
+	// ThicknessMap is an optional linear image whose green channel multiplies Thickness, as glTF's thicknessTexture.
+	ThicknessMap *TextureMap `yaml:"thicknessMap,omitempty"`
+	// AttenuationColor is the CSS color (sRGB converted to linear light) white light turns after AttenuationDistance; empty is white.
+	AttenuationColor string `yaml:"attenuationColor,omitempty"`
+	// AttenuationDistance is how far light travels inside before it takes AttenuationColor, in world units, more than 0; nil absorbs nothing.
+	AttenuationDistance *float32 `yaml:"attenuationDistance,omitempty" schema:"exclusiveMinimum=0"`
+}
+
+// ParsedAttenuationColor returns the parsed attenuation color, white when it is empty or invalid.
+func (v *VolumeSettings) ParsedAttenuationColor() core.Color {
+	if v == nil {
+		return core.RGB(0xFFFFFF)
+	}
+	return parsedColorOrWhite(v.AttenuationColor)
+}
+
+func parsedColorOrWhite(s string) core.Color {
+	if s == "" {
+		return core.RGB(0xFFFFFF)
+	}
+	c, err := csscolor.Parse(s)
+	if err != nil {
+		return core.RGB(0xFFFFFF)
+	}
+	return c
 }
 
 // DefaultSheenRoughness is the roughness of a sheen block that leaves it unset.
@@ -578,6 +661,31 @@ func (s *SubsurfaceSettings) ParsedColor() core.Color {
 	return parsedOrWhite(s.Color)
 }
 
+// LayerMap is one of a material's optional layer maps and the YAML path of its block.
+type LayerMap struct {
+	// Path is the map's YAML keys, such as sheen, colorMap.
+	Path []string
+	Map  *TextureMap
+}
+
+// LayerMaps lists the maps m sets on its clearcoat, transmission, sheen, anisotropy, specular and volume layers.
+func (m *Material) LayerMaps() []LayerMap {
+	all := []LayerMap{{[]string{"clearcoatMap"}, m.ClearcoatMap}, {[]string{"clearcoatRoughnessMap"}, m.ClearcoatRoughnessMap}, {[]string{"clearcoatNormalMap"}, m.ClearcoatNormalMap}, {[]string{"transmissionMap"}, m.TransmissionMap}}
+	if s := m.Sheen; s != nil {
+		all = append(all, LayerMap{[]string{"sheen", "colorMap"}, s.ColorMap}, LayerMap{[]string{"sheen", "roughnessMap"}, s.RoughnessMap})
+	}
+	if a := m.Anisotropy; a != nil {
+		all = append(all, LayerMap{[]string{"anisotropy", "map"}, a.Map})
+	}
+	if s := m.Specular; s != nil {
+		all = append(all, LayerMap{[]string{"specular", "map"}, s.Map}, LayerMap{[]string{"specular", "colorMap"}, s.ColorMap})
+	}
+	if v := m.Volume; v != nil {
+		all = append(all, LayerMap{[]string{"volume", "thicknessMap"}, v.ThicknessMap})
+	}
+	return slices.DeleteFunc(all, func(l LayerMap) bool { return l.Map == nil })
+}
+
 // maxDepthLayer is the largest magnitude Material.DepthLayer takes, render3d.MaxDepthLayer.
 const maxDepthLayer = 16
 
@@ -590,6 +698,8 @@ type Material struct {
 	BaseColor string `yaml:"baseColor,omitempty"`
 	// Texture is an optional slash-separated path to the surface's image, relative to the project root.
 	Texture string `yaml:"texture,omitempty"`
+	// TextureUV optionally gives Texture or Procedural its own UV set, scale, offset and rotation in place of UV's; a 3D renderer reads it.
+	TextureUV *TextureUV `yaml:"textureUV,omitempty"`
 	// Procedural optionally generates the base color texture from a spec instead of reading an image; it may not be combined with Texture or Shader.
 	Procedural *ProceduralTexture `yaml:"procedural,omitempty"`
 	// Opacity multiplies the alpha of everything drawn with the material, from 0 to 1; nil is 1.
@@ -606,6 +716,8 @@ type Material struct {
 	ClearcoatMap *TextureMap `yaml:"clearcoatMap,omitempty"`
 	// ClearcoatRoughnessMap is an optional linear image whose green channel multiplies ClearcoatRoughness, as glTF's clearcoatRoughnessTexture.
 	ClearcoatRoughnessMap *TextureMap `yaml:"clearcoatRoughnessMap,omitempty"`
+	// ClearcoatNormalMap is an optional tangent-space normal map that bends only the clearcoat layer, as glTF's clearcoatNormalTexture; its scale is the normal scale.
+	ClearcoatNormalMap *TextureMap `yaml:"clearcoatNormalMap,omitempty"`
 	// Roughness is the PBR roughness from 0 to 1; nil is 1.
 	Roughness *float32 `yaml:"roughness,omitempty"`
 	// Transmission is the fraction of light transmitted through the surface, from 0 to 1.
@@ -622,7 +734,7 @@ type Material struct {
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.
 	Unlit bool `yaml:"unlit,omitempty"`
-	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set ShaderGraph or the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, clearcoatMap, clearcoatRoughnessMap, roughness, transmission, transmissionMap, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion, vertexColors and depthLayer).
+	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set ShaderGraph or the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, clearcoatMap, clearcoatRoughnessMap, clearcoatNormalMap, roughness, transmission, transmissionMap, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, specular, volume, sheen, subsurface, bevel, ambientOcclusion, vertexColors and depthLayer).
 	Shader string `yaml:"shader,omitempty"`
 	// ShaderGraph is an optional slash-separated path, relative to the project root, to a declarative *.shadergraph.yaml file; a material that sets it may not set Shader or the built-in PBR fields listed on Shader, and may pass parameter overrides through Params.
 	ShaderGraph string `yaml:"shaderGraph,omitempty"`
@@ -634,6 +746,8 @@ type Material struct {
 	NormalMap *TextureMap `yaml:"normalMap,omitempty"`
 	// ORMMap is an optional occlusion-roughness-metallic map.
 	ORMMap string `yaml:"ormMap,omitempty"`
+	// ORMMapUV optionally gives ORMMap its own UV set, scale, offset and rotation in place of UV's.
+	ORMMapUV *TextureUV `yaml:"ormMapUV,omitempty"`
 	// MetallicMap is an optional separate metallic map.
 	MetallicMap string `yaml:"metallicMap,omitempty"`
 	// RoughnessMap is an optional separate roughness map.
@@ -674,6 +788,10 @@ type Material struct {
 	Backlight *BacklightSettings `yaml:"backlight,omitempty"`
 	// Anisotropy holds optional anisotropic specular highlight controls for lit 3D surfaces.
 	Anisotropy *AnisotropySettings `yaml:"anisotropy,omitempty"`
+	// Specular holds optional dielectric specular strength and tint for lit 3D surfaces.
+	Specular *SpecularSettings `yaml:"specular,omitempty"`
+	// Volume holds the optional thickness and absorption of a transmissive 3D surface.
+	Volume *VolumeSettings `yaml:"volume,omitempty"`
 	// Sheen holds an optional sheen layer for lit 3D surfaces.
 	Sheen *SheenSettings `yaml:"sheen,omitempty"`
 	// Subsurface holds optional subsurface scattering for lit 3D surfaces.
@@ -775,10 +893,10 @@ func (m *Material) Validate() error {
 			set  bool
 		}{
 			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"clearcoat", m.Clearcoat != 0}, {"clearcoatRoughness", m.ClearcoatRoughness != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"emissiveStrength", m.EmissiveStrength != nil}, {"unlit", m.Unlit},
-			{"clearcoatMap", m.ClearcoatMap != nil}, {"clearcoatRoughnessMap", m.ClearcoatRoughnessMap != nil}, {"transmissionMap", m.TransmissionMap != nil},
+			{"clearcoatMap", m.ClearcoatMap != nil}, {"clearcoatRoughnessMap", m.ClearcoatRoughnessMap != nil}, {"clearcoatNormalMap", m.ClearcoatNormalMap != nil}, {"textureUV", m.TextureUV != nil}, {"ormMapUV", m.ORMMapUV != nil}, {"transmissionMap", m.TransmissionMap != nil},
 			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil}, {"heightMap", m.HeightMap != nil}, {"displacement", m.Displacement != nil}, {"tintMask", m.TintMask != nil},
 			{"vertexColors", m.VertexColors}, {"depthLayer", m.DepthLayer != 0}, {"shading", m.Shading != ""}, {"toon", !m.Toon.isZero()}, {"outline", m.Outline != nil},
-			{"rim", m.Rim != nil}, {"backlight", m.Backlight != nil}, {"anisotropy", m.Anisotropy != nil}, {"sheen", m.Sheen != nil}, {"subsurface", m.Subsurface != nil},
+			{"rim", m.Rim != nil}, {"backlight", m.Backlight != nil}, {"anisotropy", m.Anisotropy != nil}, {"specular", m.Specular != nil}, {"volume", m.Volume != nil}, {"sheen", m.Sheen != nil}, {"subsurface", m.Subsurface != nil},
 			{"bevel", m.Bevel != nil}, {"ambientOcclusion", m.AmbientOcclusion != nil},
 		} {
 			if f.set {
@@ -859,6 +977,26 @@ func (m *Material) Validate() error {
 			}
 		}
 	}
+	if m.TextureUV != nil {
+		if err := validateTextureUV("textureUV", "textureUV", m.TextureUV.UVSet, m.TextureUV.UVTransform); err != nil {
+			return err
+		}
+	}
+	if m.ORMMapUV != nil {
+		if err := validateTextureUV("ormMapUV", "ormMapUV", m.ORMMapUV.UVSet, m.ORMMapUV.UVTransform); err != nil {
+			return err
+		}
+	}
+	if m.UV.Triplanar {
+		for _, f := range []struct {
+			field string
+			set   bool
+		}{{"textureUV", m.TextureUV != nil}, {"ormMapUV", m.ORMMapUV != nil}, {"normalMap.uvSet", m.NormalMap != nil && m.NormalMap.UVSet != 0}, {"normalMap.uv", m.NormalMap != nil && m.NormalMap.UV != nil}, {"emissiveMap.uvSet", m.EmissiveMap != nil && m.EmissiveMap.UVSet != 0}, {"emissiveMap.uv", m.EmissiveMap != nil && m.EmissiveMap.UV != nil}} {
+			if f.set {
+				return loaderr.Errorf(f.field, "remove "+f.field+" or uv.triplanar: triplanar projection reads no mesh UVs", "resource: material %s cannot be combined with uv.triplanar", f.field)
+			}
+		}
+	}
 	if m.NormalMap != nil {
 		if err := validateTextureMap("normalMap", m.NormalMap); err != nil {
 			return err
@@ -874,6 +1012,17 @@ func (m *Material) Validate() error {
 		m     *TextureMap
 	}{{"clearcoatMap", m.ClearcoatMap}, {"clearcoatRoughnessMap", m.ClearcoatRoughnessMap}, {"transmissionMap", m.TransmissionMap}} {
 		if err := validateLayerMap(f.field, f.m); err != nil {
+			return err
+		}
+	}
+	if m.ClearcoatNormalMap != nil {
+		if err := validateNoMapUV("clearcoatNormalMap", m.ClearcoatNormalMap); err != nil {
+			return err
+		}
+		if m.ClearcoatNormalMap.Strength != nil {
+			return loaderr.Errorf("clearcoatNormalMap.strength", "remove clearcoatNormalMap.strength: use scale for a normal map", "resource: material clearcoatNormalMap takes no strength")
+		}
+		if err := validateTextureMap("clearcoatNormalMap", m.ClearcoatNormalMap); err != nil {
 			return err
 		}
 	}
@@ -986,6 +1135,15 @@ func (m *Material) Validate() error {
 		if !isFinite(m.Anisotropy.Rotation) {
 			return loaderr.Errorf("anisotropy.rotation", "set anisotropy.rotation to a finite angle in radians", "resource: material anisotropy rotation %v must be finite", m.Anisotropy.Rotation)
 		}
+		if err := validateLayerMap("anisotropy.map", m.Anisotropy.Map); err != nil {
+			return err
+		}
+	}
+	if err := validateSpecular(m.Specular); err != nil {
+		return err
+	}
+	if err := validateVolume(m.Volume); err != nil {
+		return err
 	}
 	if m.Sheen != nil {
 		if m.Sheen.Color != "" {
@@ -1278,7 +1436,82 @@ func validateToonFaceShadow(f *ToonFaceShadowSettings) error {
 	return nil
 }
 
+func validateSpecular(s *SpecularSettings) error {
+	if s == nil {
+		return nil
+	}
+	if s.Factor != nil {
+		if err := checkUnit("specular.factor", "material specular factor", *s.Factor); err != nil {
+			return err
+		}
+	}
+	if s.Color != "" {
+		if _, err := csscolor.Parse(s.Color); err != nil {
+			return loaderr.Errorf("specular.color", "set specular.color to a valid CSS color such as #ffffff", "resource: material specular color %q: %w", s.Color, err)
+		}
+	}
+	if err := validateLayerMap("specular.map", s.Map); err != nil {
+		return err
+	}
+	return validateLayerMap("specular.colorMap", s.ColorMap)
+}
+
+func validateVolume(v *VolumeSettings) error {
+	if v == nil {
+		return nil
+	}
+	if err := checkNonNegative("volume.thickness", "material volume thickness", v.Thickness); err != nil {
+		return err
+	}
+	if v.AttenuationColor != "" {
+		if _, err := csscolor.Parse(v.AttenuationColor); err != nil {
+			return loaderr.Errorf("volume.attenuationColor", "set volume.attenuationColor to a valid CSS color such as #ffffff", "resource: material volume attenuationColor %q: %w", v.AttenuationColor, err)
+		}
+	}
+	if d := v.AttenuationDistance; d != nil && (!isFinite(*d) || *d <= 0) {
+		return loaderr.Errorf("volume.attenuationDistance", "set volume.attenuationDistance to a finite number above 0, or remove it to absorb nothing", "resource: material volume attenuationDistance %v must be above 0", *d)
+	}
+	return validateLayerMap("volume.thicknessMap", v.ThicknessMap)
+}
+
+// validateTextureUV checks a map's UV set, reported at set.uvSet, and its transform, reported at transform's fields.
+func validateTextureUV(set, transform string, uvSet int, u UVTransform) error {
+	if uvSet != 0 && uvSet != 1 {
+		return loaderr.Errorf(set+".uvSet", "set "+set+".uvSet to 0 or 1", "resource: material %s uvSet %d must be 0 or 1", set, uvSet)
+	}
+	for _, f := range []struct {
+		name string
+		v    float32
+	}{{"scale[0]", u.Scale[0]}, {"scale[1]", u.Scale[1]}, {"offset[0]", u.Offset[0]}, {"offset[1]", u.Offset[1]}, {"rotation", u.Rotation}} {
+		if field := transform + "." + f.name; !isFinite(f.v) {
+			return loaderr.Errorf(field, "set "+field+" to a finite number", "resource: material %s %v must be finite", field, f.v)
+		}
+	}
+	return nil
+}
+
+// validateNoMapUV refuses a UV set or transform on a map the renderer samples at the material's UVs.
+func validateNoMapUV(field string, m *TextureMap) error {
+	name := ""
+	switch {
+	case m.UVSet != 0:
+		name = field + ".uvSet"
+	case m.UV != nil:
+		name = field + ".uv"
+	default:
+		return nil
+	}
+	return loaderr.Errorf(name, "remove "+name+": only normalMap and emissiveMap take their own UVs, and texture and ormMap through textureUV and ormMapUV", "resource: material %s is not supported", name)
+}
+
 func validateTextureMap(field string, m *TextureMap) error {
+	var uv UVTransform
+	if m.UV != nil {
+		uv = *m.UV
+	}
+	if err := validateTextureUV(field, field+".uv", m.UVSet, uv); err != nil {
+		return err
+	}
 	if m.Texture == "" || !fs.ValidPath(m.Texture) || m.Texture == "." {
 		return loaderr.Errorf(field+".texture", "set a slash-separated texture path relative to the project root", "resource: material %s texture %q is invalid", field, m.Texture)
 	}
@@ -1316,10 +1549,13 @@ func validateLayerMap(field string, m *TextureMap) error {
 		return nil
 	}
 	if m.Scale != nil {
-		return loaderr.Errorf(field+".scale", "remove "+field+".scale: only normalMap takes a scale", "resource: material %s takes no scale", field)
+		return loaderr.Errorf(field+".scale", "remove "+field+".scale: only normalMap and clearcoatNormalMap take a scale", "resource: material %s takes no scale", field)
 	}
 	if m.Strength != nil {
 		return loaderr.Errorf(field+".strength", "remove "+field+".strength: only emissiveMap takes a strength", "resource: material %s takes no strength", field)
+	}
+	if err := validateNoMapUV(field, m); err != nil {
+		return err
 	}
 	return validateTextureMap(field, m)
 }

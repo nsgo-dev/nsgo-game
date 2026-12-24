@@ -4459,7 +4459,7 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the emissive color times emissiveStrength, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) subsurface (its amount, its color converted to linear light, defaulting to white, and its radius) and tintMask's colors (sRGB converted to linear light, white for a region without one) as TintMask.Colors (Build loads its texture), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness, toon.specularStrands, toon.rimColor (sRGB converted to linear light, as CelRimColor), toon.rimThreshold, toon.rimSmoothness and toon.faceShadow's axes, node and smoothness (Build loads its texture and toon.ramp's) as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, depthLayer as DepthLayer, outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen, and outline.widthVertexChannel and outline.widthMap.channel as OutlineWidthSource's channels. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the emissive color times emissiveStrength, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, specular (its factor and its color, sRGB converted to linear light) and volume (its thickness, attenuation color, sRGB converted to linear light, and attenuation distance, +Inf when unset), the UV sets and transforms of textureUV, ormMapUV, normalMap and emissiveMap as SlotUVs, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) subsurface (its amount, its color converted to linear light, defaulting to white, and its radius) and tintMask's colors (sRGB converted to linear light, white for a region without one) as TintMask.Colors (Build loads its texture), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness, toon.specularStrands, toon.rimColor (sRGB converted to linear light, as CelRimColor), toon.rimThreshold, toon.rimSmoothness and toon.faceShadow's axes, node and smoothness (Build loads its texture and toon.ramp's) as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, depthLayer as DepthLayer, outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen, and outline.widthVertexChannel and outline.widthMap.channel as OutlineWidthSource's channels. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -4529,6 +4529,7 @@ func MaterialFromFile(rm *resource.Material) Material {
 	if rm.UV.Scale != [2]float32{} || rm.UV.Offset != [2]float32{} {
 		m.UVTransform = render3d.UVTransform{Scale: rm.UV.Scale, Offset: rm.UV.Offset}.Normalized()
 	}
+	m.SlotUVs = materialFileSlotUVs(rm)
 	if c, ok := rm.EmissiveColor(); ok {
 		er, eg, eb, _ := c.Components()
 		m.Emissive = math3d.Vec3{X: srgbToLinear(er), Y: srgbToLinear(eg), Z: srgbToLinear(eb)}.Scale(rm.EffectiveEmissiveStrength())
@@ -4606,6 +4607,17 @@ func MaterialFromFile(rm *resource.Material) Material {
 	if rm.Anisotropy != nil {
 		m.Anisotropy = render3d.AnisotropyFeature{Strength: rm.Anisotropy.Strength, Rotation: rm.Anisotropy.Rotation}
 	}
+	if rm.Specular != nil {
+		sr, sg, sb, _ := rm.Specular.ParsedColor().Components()
+		m.Specular = MaterialSpecular{Enabled: true, Factor: rm.Specular.EffectiveFactor(), Color: math3d.Vec3{X: srgbToLinear(sr), Y: srgbToLinear(sg), Z: srgbToLinear(sb)}}
+	}
+	if v := rm.Volume; v != nil {
+		vr, vg, vb, _ := v.ParsedAttenuationColor().Components()
+		m.Volume = MaterialVolume{ThicknessFactor: v.Thickness, AttenuationDistance: float32(math.Inf(1)), AttenuationColor: math3d.Vec3{X: srgbToLinear(vr), Y: srgbToLinear(vg), Z: srgbToLinear(vb)}}
+		if v.AttenuationDistance != nil {
+			m.Volume.AttenuationDistance = *v.AttenuationDistance
+		}
+	}
 	if rm.Sheen != nil {
 		sr, sg, sb, _ := rm.Sheen.ParsedColor().Components()
 		s := rm.Sheen.EffectiveStrength()
@@ -4641,6 +4653,32 @@ func MaterialFromFile(rm *resource.Material) Material {
 		}
 	}
 	return m
+}
+
+// materialFileSlotUVs returns the UV sets and transforms rm gives its single maps, zero for a map that takes the material's uv.
+func materialFileSlotUVs(rm *resource.Material) render3d.MaterialSlotUVs {
+	slot := func(set int, u *resource.UVTransform) render3d.TextureUV {
+		out := render3d.TextureUV{UVSet: uint8(set)}
+		if u != nil {
+			out.Transform = render3d.UVTransform{Scale: u.Scale, Offset: u.Offset, Rotation: u.Rotation}.Normalized()
+		}
+		return out
+	}
+	var s render3d.MaterialSlotUVs
+	if u := rm.TextureUV; u != nil {
+		s.BaseColor = slot(u.UVSet, &u.UVTransform)
+	}
+	if u := rm.ORMMapUV; u != nil {
+		s.MetallicRoughness = slot(u.UVSet, &u.UVTransform)
+		s.Occlusion = s.MetallicRoughness
+	}
+	if tm := rm.NormalMap; tm != nil {
+		s.Normal = slot(tm.UVSet, tm.UV)
+	}
+	if tm := rm.EmissiveMap; tm != nil {
+		s.Emissive = slot(tm.UVSet, tm.UV)
+	}
+	return s
 }
 
 // validateMaterialToon reports a toon.bands that is not 0 or an integer in [render3d.MinToonBands, render3d.MaxToonBands], which resource.Parse lets through, on a shading: toon material file.
@@ -4820,7 +4858,12 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 	}{
 		{"clearcoatMap", rm.ClearcoatMap, &m.ClearcoatTexture},
 		{"clearcoatRoughnessMap", rm.ClearcoatRoughnessMap, &m.ClearcoatRoughnessTexture},
+		{"clearcoatNormalMap", rm.ClearcoatNormalMap, &m.ClearcoatNormalTexture},
 		{"transmissionMap", rm.TransmissionMap, &m.TransmissionTexture},
+		{"anisotropy.map", anisotropyMap(rm.Anisotropy), &m.AnisotropyTexture},
+		{"specular.map", specularMap(rm.Specular, false), &m.SpecularTexture},
+		{"specular.colorMap", specularMap(rm.Specular, true), &m.SpecularColorTexture},
+		{"volume.thicknessMap", thicknessMap(rm.Volume), &m.ThicknessTexture},
 		{"sheen.colorMap", sheenMap(rm.Sheen, false), &m.SheenColorTexture},
 		{"sheen.roughnessMap", sheenMap(rm.Sheen, true), &m.SheenRoughnessTexture},
 	} {
@@ -4832,6 +4875,12 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 			return Material{}, fmt.Errorf("%s %q: %w", lm.field, lm.src.Texture, err)
 		}
 		*lm.dst = tex
+	}
+	if rm.ClearcoatNormalMap != nil {
+		m.ClearcoatNormalScale = 1
+		if rm.ClearcoatNormalMap.Scale != nil {
+			m.ClearcoatNormalScale = *rm.ClearcoatNormalMap.Scale
+		}
 	}
 	if rm.EmissiveMap != nil {
 		tex, err := b.fileTexture(rm.EmissiveMap.Texture, mapSampler(opts, rm.EmissiveMap), mips, explicitFilter)
@@ -4872,6 +4921,33 @@ func sheenMap(s *resource.SheenSettings, roughness bool) *resource.TextureMap {
 		return s.RoughnessMap
 	}
 	return s.ColorMap
+}
+
+// anisotropyMap returns a's direction and strength map, nil when a is nil.
+func anisotropyMap(a *resource.AnisotropySettings) *resource.TextureMap {
+	if a == nil {
+		return nil
+	}
+	return a.Map
+}
+
+// specularMap returns the specular block's color map when color is set, its strength map otherwise, nil when s is nil.
+func specularMap(s *resource.SpecularSettings, color bool) *resource.TextureMap {
+	if s == nil {
+		return nil
+	}
+	if color {
+		return s.ColorMap
+	}
+	return s.Map
+}
+
+// thicknessMap returns v's thickness map, nil when v is nil.
+func thicknessMap(v *resource.VolumeSettings) *resource.TextureMap {
+	if v == nil {
+		return nil
+	}
+	return v.ThicknessMap
 }
 
 func (b *builder) fileTexture(texPath string, baseOpts render3d.SamplerOptions, baseMips, explicitFilter bool) (*Texture, error) {
