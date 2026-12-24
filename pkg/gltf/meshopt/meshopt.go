@@ -13,15 +13,15 @@ import (
 var ErrLayout = impl.ErrLayout
 
 // ExpMode selects how [EncodeFilterExp] shares exponents between values.
-type ExpMode = impl.ExpMode
+type ExpMode int
 
 const (
 	// ExpSeparate gives every value its own exponent, bounding the relative error.
-	ExpSeparate = impl.ExpSeparate
+	ExpSeparate ExpMode = iota
 	// ExpSharedVector gives the components of one element a common exponent.
-	ExpSharedVector = impl.ExpSharedVector
+	ExpSharedVector
 	// ExpSharedComponent gives each component a common exponent across all elements, so values land on one grid per component and equal inputs stay equal.
-	ExpSharedComponent = impl.ExpSharedComponent
+	ExpSharedComponent
 )
 
 // EncodeVertexBuffer encodes count elements of size bytes (a multiple of 4, at most 256) from src with version 0 or 1 of the attribute codec, the bufferView mode ATTRIBUTES. Decoding gives back src byte for byte. Version 1 needs KHR_meshopt_compression; EXT_meshopt_compression reads only version 0.
@@ -51,7 +51,7 @@ func EncodeFilterQuat(dst []byte, count, stride, nbits int, src []float32) error
 
 // EncodeFilterExp writes into dst count elements of stride bytes, each stride/4 floats from src, as 32-bit values with an 8-bit exponent and a signed mantissa of nbits bits (1 to 24), the input of the EXPONENTIAL filter. A value is within half a step of the mantissa at its exponent: 2^(e-nbits) for the exponent e that mode picks.
 func EncodeFilterExp(dst []byte, count, stride, nbits int, src []float32, mode ExpMode) error {
-	return impl.EncodeFilterExp(dst, count, stride, nbits, src, mode)
+	return impl.EncodeFilterExp(dst, count, stride, nbits, src, impl.ExpMode(mode))
 }
 
 // EncodeFilterColor writes into dst count colors, 4 floats (r, g, b, a) in [0, 1] each from src, as YCoCg with nbits bits (2 to 8 for stride 4, 2 to 16 for stride 8) and alpha with nbits-1 bits, the input of the COLOR filter, which needs KHR_meshopt_compression. Red and green are within 1 step of nbits bits after rounding, blue within half a step, alpha within half a step of nbits-1 bits.
