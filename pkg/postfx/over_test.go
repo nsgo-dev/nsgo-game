@@ -344,8 +344,9 @@ func TestOverSpriteBatchCanvasMatchesReferenceAndPreservesTouches(t *testing.T) 
 		{
 			name:         "builtin-bloom",
 			effects:      []postfx.Effect{postfx.Bloom()},
-			uniforms:     []core.Uniforms{{"Threshold": 0.4, "Intensity": 1.2, "Radius": 3.0}},
-			wantOverflow: 3,
+			// Radius 2.5 keeps every tap off a texel edge. At an odd whole Radius such as 3 the inner ring's axis taps land half a radius (1.5) from a pixel center, exactly on an edge, where a nearest read takes whichever neighbour the GPU's float rounding gives (AMD Metal differs from Apple and from Reference).
+			uniforms:     []core.Uniforms{{"Threshold": 0.4, "Intensity": 1.2, "Radius": 2.5}},
+			wantOverflow: 2.5,
 			wantMaxDiff:  3,
 		},
 		{

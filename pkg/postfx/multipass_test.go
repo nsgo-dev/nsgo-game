@@ -199,22 +199,24 @@ func TestMultiPassResolutionScaleAndLifecycleGuards(t *testing.T) {
 		t.Fatalf("PassCount=%d scales=(%v, %v), want 2 (0.5, 1)", pipe.PassCount(), pipe.PassScale(0), pipe.PassScale(1))
 	}
 
-	frame := makeRichScene(32, 24)
+	// An odd frame keeps the half-scale stage off the frame's texel edges: a 2:1 downscale of an even frame puts every stage pixel center on the corner of four frame texels (pos = 2*px + 1), where a nearest read takes whichever neighbour the GPU's float rounding gives (AMD Metal takes a different one from Apple's and from Reference). 33x25 maps to a 17x13 stage, whose centers sit at least 1/34 of a texel from any edge in both directions.
+	const w, h = 33, 25
+	frame := makeRichScene(w, h)
 	uniforms := []core.Uniforms{
 		{"Radius": 2.0, "Direction": []float32{1, 0}},
 		{"Amount": 0.25, "Color": core.RGB(0x80c0ff)},
 	}
-	ref, err := pipe.Reference(frame, 32, 24, uniforms)
+	ref, err := pipe.Reference(frame, w, h, uniforms)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if hasShaderCompiler && supportsWindowlessCanvasShaders(t) {
-		gpu := renderPipelineGPU(t, pipe, frame, 32, 24, uniforms, nil)
+		gpu := renderPipelineGPU(t, pipe, frame, w, h, uniforms, nil)
 		assertImageNear(t, "half-scale-then-full GPU vs Reference", gpu, ref, 2)
 	}
 
 	// Resize lifecycle tracking + edge-case Draw guards.
-	src := core.ImageSource{Pixels: frame, Size: core.Size{Width: 32, Height: 24}, Version: 1}
+	src := core.ImageSource{Pixels: frame, Size: core.Size{Width: w, Height: h}, Version: 1}
 	d := &core.Drawing{}
 	// Zero/negative/NaN/Inf target dimensions are safe no-ops.
 	for _, b := range []core.Bounds{
@@ -229,13 +231,13 @@ func TestMultiPassResolutionScaleAndLifecycleGuards(t *testing.T) {
 		t.Fatalf("invalid bounds recorded %d ops, want 0", len(d.Ops))
 	}
 	// Zero ImageSource & nil Drawing are safe no-ops.
-	pipe.Draw(nil, src, core.Bounds{Size: core.Size{Width: 32, Height: 24}}, uniforms, nil)
-	pipe.Draw(d, core.ImageSource{}, core.Bounds{Size: core.Size{Width: 32, Height: 24}}, uniforms, nil)
+	pipe.Draw(nil, src, core.Bounds{Size: core.Size{Width: w, Height: h}}, uniforms, nil)
+	pipe.Draw(d, core.ImageSource{}, core.Bounds{Size: core.Size{Width: w, Height: h}}, uniforms, nil)
 
 	// Same size repeated -> ResizeCount stays 0.
-	pipe.Draw(d, src, core.Bounds{Size: core.Size{Width: 32, Height: 24}}, uniforms, nil)
+	pipe.Draw(d, src, core.Bounds{Size: core.Size{Width: w, Height: h}}, uniforms, nil)
 	beforeResize := pipe.ResizeCount()
-	pipe.Draw(d, src, core.Bounds{Size: core.Size{Width: 32, Height: 24}}, uniforms, nil)
+	pipe.Draw(d, src, core.Bounds{Size: core.Size{Width: w, Height: h}}, uniforms, nil)
 	if pipe.ResizeCount() != beforeResize {
 		t.Fatalf("same-size Draw incremented ResizeCount: %d -> %d", beforeResize, pipe.ResizeCount())
 	}
@@ -250,23 +252,23 @@ func TestMultiPassResolutionScaleAndLifecycleGuards(t *testing.T) {
 	onlyHalf.ResolutionScale = 0.5
 	halfPipe := postfx.MustCompilePipeline(onlyHalf)
 	defer halfPipe.Dispose()
-	refHalf, err := halfPipe.Reference(frame, 32, 24, []core.Uniforms{{"Radius": 2.0, "Direction": []float32{1, 0}}})
+	refHalf, err := halfPipe.Reference(frame, w, h, []core.Uniforms{{"Radius": 2.0, "Direction": []float32{1, 0}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if hasShaderCompiler && supportsWindowlessCanvasShaders(t) {
-		gpuHalf := renderPipelineGPU(t, halfPipe, frame, 32, 24, []core.Uniforms{{"Radius": 2.0, "Direction": []float32{1, 0}}}, nil)
+		gpuHalf := renderPipelineGPU(t, halfPipe, frame, w, h, []core.Uniforms{{"Radius": 2.0, "Direction": []float32{1, 0}}}, nil)
 		assertImageNear(t, "final-stage half-scale GPU vs Reference", gpuHalf, refHalf, 2)
 	}
 
 	// Empty pipeline & nil pipeline safety.
 	emptyPipe := postfx.MustCompilePipeline()
-	emptyRef, err := emptyPipe.Reference(frame, 32, 24, nil)
+	emptyRef, err := emptyPipe.Reference(frame, w, h, nil)
 	if err != nil || !slices.Equal(emptyRef.Pix, frame.Pix) {
 		t.Fatalf("empty pipeline Reference err=%v, equal=%v", err, emptyRef != nil && slices.Equal(emptyRef.Pix, frame.Pix))
 	}
 	dEmpty := &core.Drawing{}
-	emptyPipe.Draw(dEmpty, src, core.Bounds{Size: core.Size{Width: 32, Height: 24}}, nil, nil)
+	emptyPipe.Draw(dEmpty, src, core.Bounds{Size: core.Size{Width: w, Height: h}}, nil, nil)
 	if len(dEmpty.Ops) == 0 || dEmpty.Shaded() {
 		t.Fatalf("empty pipeline Draw ops=%d shaded=%v, want plain unshaded DrawImageIn", len(dEmpty.Ops), dEmpty.Shaded())
 	}
@@ -415,6 +417,43 @@ func TestBlurGaussianAndKawase(t *testing.T) {
 
 		gpuK := renderPipelineGPU(t, pk, frame, w, h, uk, nil)
 		assertImageNear(t, "Kawase blur GPU vs Reference", gpuK, gk, 2)
+	}
+}
+
+func TestKawaseBlurKeepsMirrorSymmetryAtWholeOffsetEdges(t *testing.T) {
+	// Radius 3 over 2 passes gives Offset 1.5, so Offset+0.5 is whole and the downsample's outer taps fell exactly on pixel edges. Reference then read the pixel past the edge on both sides, reaching 2.5 pixels right and down but 1.5 left and up, and a GPU read either neighbour by its float rounding. A mirror-symmetric frame must blur to a mirror-symmetric picture; the tolerance of 1 only absorbs the order in which mirrored taps are summed.
+	const w, h = 32, 24
+	frame := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(frame, frame.Rect, image.NewUniform(color.RGBA{A: 255}), image.Point{}, draw.Src)
+	draw.Draw(frame, image.Rect(w/2-2, h/2-2, w/2+2, h/2+2), image.NewUniform(color.RGBA{R: 255, G: 255, B: 255, A: 255}), image.Point{}, draw.Src)
+	near := func(a, b color.RGBA) bool {
+		d := func(x, y uint8) int { return max(int(x)-int(y), int(y)-int(x)) }
+		return max(d(a.R, b.R), d(a.G, b.G), d(a.B, b.B), d(a.A, b.A)) <= 1
+	}
+	for _, offsetCase := range []struct {
+		radius float32
+		passes int
+	}{{3, 2}, {1, 2}, {4.5, 3}} {
+		p, u, err := postfx.NewBlurPipeline(postfx.BlurConfig{Mode: postfx.BlurKawase, Radius: offsetCase.radius, Passes: offsetCase.passes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := p.Reference(frame, w, h, u)
+		p.Dispose()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for y := range h {
+			for x := range w {
+				c := got.RGBAAt(x, y)
+				if m := got.RGBAAt(w-1-x, y); !near(m, c) {
+					t.Fatalf("radius %v over %d passes: (%d,%d)=%v but its horizontal mirror (%d,%d)=%v", offsetCase.radius, offsetCase.passes, x, y, c, w-1-x, y, m)
+				}
+				if m := got.RGBAAt(x, h-1-y); !near(m, c) {
+					t.Fatalf("radius %v over %d passes: (%d,%d)=%v but its vertical mirror (%d,%d)=%v", offsetCase.radius, offsetCase.passes, x, y, c, x, h-1-y, m)
+				}
+			}
+		}
 	}
 }
 

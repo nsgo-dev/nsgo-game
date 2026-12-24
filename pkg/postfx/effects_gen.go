@@ -228,7 +228,7 @@ var gaussianBlurTemplate = effectTemplate{
 var kawaseDownTemplate = effectTemplate{
 	uniforms: []string{"Offset"},
 	segments: []effectSegment{
-		{kind: segLiteral, text: "// Offset is the outer tap distance in input pixels; 0 or less, NaN, or Inf passes the input through unchanged. Clamped to 64.\nvar "},
+		{kind: segLiteral, text: "// Offset is the outer tap distance in input pixels: the outer taps read the pixel centers nearest Offset + 0.5 away. 0 or less, NaN, or Inf passes the input through unchanged. Clamped to 64.\nvar "},
 		{kind: segUniform, text: "Offset"},
 		{kind: segLiteral, text: " float\n\nfunc "},
 		{kind: segDecl, text: "Effect"},
@@ -238,7 +238,7 @@ var kawaseDownTemplate = effectTemplate{
 		{kind: segUniform, text: "Offset"},
 		{kind: segLiteral, text: "\n\tif !(off > 0.0) || !(off < 1e30) {\n\t\treturn c\n\t}\n\tif off > 64.0 {\n\t\toff = 64.0\n\t}\n\tsize := "},
 		{kind: segInputSize},
-		{kind: segLiteral, text: "()\n\tif !(size.x > 0.0 && size.y > 0.0) {\n\t\treturn c\n\t}\n\tlo := vec2(0.5, 0.5)\n\thi := max(size-vec2(0.5, 0.5), lo)\n\tb := off + 0.5\n\tinner := "},
+		{kind: segLiteral, text: "()\n\tif !(size.x > 0.0 && size.y > 0.0) {\n\t\treturn c\n\t}\n\tlo := vec2(0.5, 0.5)\n\thi := max(size-vec2(0.5, 0.5), lo)\n\tb := floor(off+0.5) + 0.5\n\tinner := "},
 		{kind: segInput},
 		{kind: segLiteral, text: "(clamp(pos+vec2(-0.5, -0.5), lo, hi))\n\tinner += "},
 		{kind: segInput},
