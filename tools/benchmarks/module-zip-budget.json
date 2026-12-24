@@ -1,6 +1,6 @@
 {
-  "max_zip_bytes": 61400000,
-  "max_files": 12450,
+  "max_zip_bytes": 94600000,
+  "max_files": 19200,
   "max_non_go_bytes": 13700000,
-  "note": "Root module zip budget for github.com/nsgo-dev/nsgo-game, built with golang.org/x/mod/zip from the repository root. max_non_go_bytes is the tight limit: the sum of the compressed sizes of every zip entry not ending in .go (go.mod, go.sum and LICENSE included), so assets, documents and other non-source files cannot grow unnoticed; max_zip_bytes and max_files are loose ceilings that Go source growth moves. Measured on 2026-12-24 on top of main 6d27e41ee after docs/public became a nested module: 47,249,264 bytes in 9,583 files, 12,458,217 of them non-Go (before the move: 51,402,185 bytes in 10,001 files, 16,518,062 non-Go). The ceilings keep about 30% headroom and the non-Go limit about 10%."
+  "note": "Root module zip budget for github.com/nsgo-dev/nsgo-game, built with golang.org/x/mod/zip from the repository root. max_non_go_bytes is the tight limit that carries the bloat alarm: the sum of the compressed sizes of every zip entry not ending in .go (go.mod, go.sum and LICENSE included), so assets, documents and other non-source files cannot grow unnoticed. max_zip_bytes and max_files are deliberately loose sanity ceilings, about twice the measured size, so routine Go source growth does not trip them; they catch only a runaway such as a huge generated file or a tree losing its go.mod. Measured on 2026-12-24 on top of main 547d1e20e: 47,304,477 bytes in 9,596 files, 12,479,570 of them non-Go (before docs/public became a nested module: 51,402,185 bytes in 10,001 files, 16,518,062 non-Go). The non-Go limit keeps about 10% headroom."
 }
