@@ -156,7 +156,7 @@ func TestExportGLBSharesIdenticalGeometryAccessors(t *testing.T) {
 	}
 	for mi, m := range meshes {
 		p := loaded.Meshes[mi].Primitives[0]
-		if !slices.Equal(p.Positions, m.Positions) || !slices.Equal(p.Normals, m.Normals) || !slices.Equal(p.UVs, m.UVs) || !slices.Equal(p.Indices, m.Indices) {
+		if !slices.Equal(p.Positions, m.Positions) || !slices.Equal(p.Normals, m.Normals) || !slices.Equal(p.TexCoords0, m.UVs) || !slices.Equal(p.Indices, m.Indices) {
 			t.Fatalf("mesh %d loads back as %+v", mi, p)
 		}
 	}
