@@ -20,14 +20,14 @@
       "numWarnings": 0
     },
     "composite.glb": {
-      "sha256": "9147ed7c0eab2f3bca0525c1da7ad77fcff82c498673b0e91a00371af0798a86",
-      "byteLength": 46920,
+      "sha256": "306ae51e1ca250f747ae1dfc6606fea7b3c080ae14a49133b71c82a076470549",
+      "byteLength": 41784,
       "numErrors": 0,
       "numWarnings": 0
     },
     "morph_targets.glb": {
-      "sha256": "dbc791029bfe92cf17de5eee2bcea006592de9d18989e86aec7f896b9eea40d2",
-      "byteLength": 5328,
+      "sha256": "fc2c109ffd377f38ca0fdf1d0dbe289cd5e5183b6ae370779bf8a829a9a0b92e",
+      "byteLength": 3932,
       "numErrors": 0,
       "numWarnings": 0
     },
@@ -38,8 +38,8 @@
       "numWarnings": 0
     },
     "morph_shared.glb": {
-      "sha256": "50a868b1d4e145dd0f533842f80f9cef35fffa496bafbc61961d1636f2ad8852",
-      "byteLength": 5988,
+      "sha256": "7a8254f4b6ebc898244acf74448a42fbbf39ca0c31f7853522a73308473f551c",
+      "byteLength": 4592,
       "numErrors": 0,
       "numWarnings": 0
     },
@@ -50,8 +50,8 @@
       "numWarnings": 0
     },
     "meshopt.glb": {
-      "sha256": "1b8bc47f21152762ca65d19d136d775db90e3d5e955ec651f29d98a166006abc",
-      "byteLength": 28644,
+      "sha256": "c0f87e96cbf87ee5249b832e6c1e5413176efe986bd6ac26e88ac3a6f08ff408",
+      "byteLength": 22972,
       "numErrors": 0,
       "numWarnings": 0
     },
@@ -62,14 +62,14 @@
       "numWarnings": 0
     },
     "variants.glb": {
-      "sha256": "c39c96a05f870f086915d79a654d7fe43f27ee71766feb02e40f1812cd774743",
-      "byteLength": 4852,
+      "sha256": "4de9fb507fefc92771774501550494bcff92a7dad1914055faca04fbd791e30f",
+      "byteLength": 3924,
       "numErrors": 0,
       "numWarnings": 0
     },
     "material_layers.glb": {
-      "sha256": "9d3033029b30c5dd609b527bae7fcd3f4a8bf600b64d05f62cb2d7c98c0c82c3",
-      "byteLength": 7736,
+      "sha256": "06ec973a1ec2c085b37e26c86e28f443f6c5bd3d5b3b4701ae8afb008553a99f",
+      "byteLength": 6292,
       "numErrors": 0,
       "numWarnings": 0
     },
@@ -80,8 +80,8 @@
       "numWarnings": 0
     },
     "scenes_skin_joints.glb": {
-      "sha256": "518ab8ba763d4d49fd3c6d8638114e9f1d6050c10461bf109342a5b542941bd9",
-      "byteLength": 4740,
+      "sha256": "09d8c2d44446a88b7e7d6fea33bdcccd3c67fbf76e4f82f7ab4e41d7e5dfc656",
+      "byteLength": 3352,
       "numErrors": 0,
       "numWarnings": 0
     }
