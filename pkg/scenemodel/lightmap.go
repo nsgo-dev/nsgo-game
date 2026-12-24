@@ -392,6 +392,7 @@ func (b *builder) applyLightmapSidecar(doc *sceneformat.SceneDoc, opts BuildOpti
 				if len(uv2s) != len(part.Mesh.Positions) {
 					return fmt.Errorf("scenemodel: lightmap sidecar %q object %q uv2 count %d does not match vertex count %d", sidecarPath, entry.Object, len(uv2s), len(part.Mesh.Positions))
 				}
+				// The part keeps its canonical mesh key, sharing the GPU mesh of the same geometry: only its lightmap mesh, built per part, carries these UV2, and a lightmapped part never reads the surface map UV2 cached per GPU mesh (syncSurfaceMapPart).
 				part.Mesh.UV2s = uv2s
 			}
 			part.MeshID = meshID

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"image/png"
+	"slices"
 	"testing"
 	"testing/fstest"
 
@@ -121,5 +122,128 @@ layers:
 		if g.Valid() {
 			t.Errorf("lightmap draw bind group %d still valid after Renderer.Close", i)
 		}
+	}
+}
+
+// TestSidecarUV2PartsSharingAMeshNeverReachSurfaceMapUV2 checks why the surface map UV2 buffers cached per GPU mesh (surfaceMapRendererState.uv2Bufs) cannot hand one part another's UV2: two boxes whose sidecar UV2 differ keep the shared box key and share one GPU mesh, and with a material reading UV set 1 they would read the cache, but as lightmapped parts they draw through the lightmap path, each with its own lightmap mesh, and never sync surface maps. Without the sidecar the same boxes do sync them.
+func TestSidecarUV2PartsSharingAMeshNeverReachSurfaceMapUV2(t *testing.T) {
+	const lmSize = 4
+	var pngBuf bytes.Buffer
+	rgbmImg, err := render3d.EncodeRGBMImage(make([]math3d.Vec3, lmSize*lmSize), lmSize, lmSize, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(&pngBuf, rgbmImg); err != nil {
+		t.Fatal(err)
+	}
+	box, err := PrimitiveMesh("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	halved := make([]math3d.Vec2, len(box.UVs))
+	for i, uv := range box.UVs {
+		halved[i] = uv.Scale(0.5)
+	}
+	leftUV2, err := render3d.EncodeUV2Buffer(box.UVs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rightUV2, err := render3d.EncodeUV2Buffer(halved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: left
+        mesh: box
+        x: -1
+        lightmap: {static: true}
+      - id: right
+        mesh: box
+        x: 1
+        lightmap: {static: true}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uv2Doc := func(buf string) render3d.LightmapUV2Doc {
+		return render3d.LightmapUV2Doc{Source: render3d.LightmapUV2Bin, Buffer: buf, VertexCount: len(box.UVs)}
+	}
+	sidecar, err := render3d.EncodeLightmapSidecar(&render3d.LightmapSidecarDoc{
+		Version:   render3d.LightmapSidecarVersion,
+		SceneHash: sceneformat.LightmapSceneHash(doc),
+		Atlases:   []render3d.LightmapAtlasDoc{{ID: "a0", Path: "scenes/boxes.lm.png", Width: lmSize, Height: lmSize, Encoding: "rgbm", RGBMMaxRange: 8}},
+		Objects: []render3d.LightmapObjectDoc{
+			{Object: "left", Atlas: "a0", Scale: render3d.LightmapVec2{1, 1}, Intensity: 1, UV2: uv2Doc("scenes/left.uv2.bin")},
+			{Object: "right", Atlas: "a0", Scale: render3d.LightmapVec2{1, 1}, Intensity: 1, UV2: uv2Doc("scenes/right.uv2.bin")},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsys := fstest.MapFS{
+		"scenes/boxes.lightmaps.yaml": {Data: sidecar},
+		"scenes/boxes.lm.png":         {Data: pngBuf.Bytes()},
+		"scenes/left.uv2.bin":         {Data: leftUV2},
+		"scenes/right.uv2.bin":        {Data: rightUV2},
+	}
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 2, Z: 5}, math3d.DegToRad(60), 1, 0.1, 100)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	// render builds the boxes, with the sidecar when scenePath names it, gives both a material reading UV set 1, and prepares a frame; it returns the renderer and the boxes' part records.
+	render := func(scenePath string) (*Renderer, []*partRecord) {
+		t.Helper()
+		built, err := BuildWith(doc, scene3d.NewNode("root"), NewAssets(fsys), BuildOptions{ScenePath: scenePath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range built.Drawables {
+			d.Parts[0].Material.UVTexCoord = 1
+			if !drawsSurfaceMaps(&d.Parts[0].Material) {
+				t.Fatal("a material reading UV set 1 does not draw surface maps")
+			}
+		}
+		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{Label: "lm-uv2"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		r.SetViewport(16, 16)
+		if _, err := r.PrepareScene(cam); err != nil {
+			t.Fatal(err)
+		}
+		var prs []*partRecord
+		for slot := range r.handles {
+			for i := range r.handles[slot].parts {
+				prs = append(prs, &r.handles[slot].parts[i])
+			}
+		}
+		if len(prs) != 2 {
+			t.Fatalf("%d part records, want the two boxes'", len(prs))
+		}
+		return r, prs
+	}
+
+	r, prs := render("scenes/boxes.scene.yaml")
+	a, b := prs[0], prs[1]
+	if slices.Equal(a.part.Mesh.UV2s, b.part.Mesh.UV2s) || len(a.part.Mesh.UV2s) != len(box.UVs) {
+		t.Fatal("the boxes do not carry their own sidecar UV2")
+	}
+	if a.meshSlot != b.meshSlot {
+		t.Fatalf("the boxes draw from GPU meshes %d and %d, want the one shared box mesh", a.meshSlot, b.meshSlot)
+	}
+	if a.draw.lm == nil || b.draw.lm == nil || a.lmMesh == nil || a.lmMesh == b.lmMesh {
+		t.Fatal("the boxes do not each draw through the lightmap path with a lightmap mesh of their own")
+	}
+	if st := r.surfaceMaps; st != nil && (len(st.uv2Bufs) != 0 || st.parts[a.part] != nil || st.parts[b.part] != nil) {
+		t.Fatalf("lightmapped boxes synced surface maps: %d UV2 buffers", len(st.uv2Bufs))
+	}
+
+	r, prs = render("")
+	if st := r.surfaceMaps; st == nil || st.parts[prs[0].part] == nil || st.parts[prs[1].part] == nil {
+		t.Fatal("without the sidecar the boxes do not sync surface maps, so the check above shows nothing")
 	}
 }
