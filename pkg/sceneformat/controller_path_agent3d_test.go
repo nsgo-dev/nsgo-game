@@ -314,3 +314,133 @@ func TestPathAgent3DWalksOnFromWhereGameCodeMovesIt(t *testing.T) {
 		t.Fatalf("arrived events %+v at %v, want one at (4, 0, -4)", run.arrived, guardPos(run.built))
 	}
 }
+
+// crossingNavMeshYAML is a flat floor of six squares with a strip across the middle: mud for z < 4 and road beyond it, so the straight way over the strip is through mud.
+const crossingNavMeshYAML = `version: 1
+settings:
+  cellSize: 0.3
+  cellHeight: 0.2
+  minRegionArea: 1
+  maxEdgeLength: 12
+  maxSimplificationError: 0.4
+  maxVertsPerPoly: 6
+  detailSampleDistance: 1.8
+  detailSampleMaxError: 0.2
+  layerMask: 4294967295
+areas:
+  - id: 1
+    name: road
+    cost: 0.5
+  - id: 3
+    name: mud
+    MUD
+meshes:
+  - agent:
+      name: humanoid
+      radius: 0.4
+      height: 2
+      maxSlope: 45
+      maxClimb: 0.9
+    vertices:
+      - [-10, 0, -10]
+      - [-10, 0, 4]
+      - [-10, 0, 10]
+      - [-2, 0, -10]
+      - [-2, 0, 4]
+      - [-2, 0, 10]
+      - [2, 0, -10]
+      - [2, 0, 4]
+      - [2, 0, 10]
+      - [10, 0, -10]
+      - [10, 0, 4]
+      - [10, 0, 10]
+    polygons:
+      - vertices: [0, 1, 4, 3]
+        triangles: [[0, 1, 2], [0, 2, 3]]
+      - vertices: [1, 2, 5, 4]
+        triangles: [[0, 1, 2], [0, 2, 3]]
+      - vertices: [3, 4, 7, 6]
+        area: 3
+        triangles: [[0, 1, 2], [0, 2, 3]]
+      - vertices: [4, 5, 8, 7]
+        area: 1
+        triangles: [[0, 1, 2], [0, 2, 3]]
+      - vertices: [6, 7, 10, 9]
+        triangles: [[0, 1, 2], [0, 2, 3]]
+      - vertices: [7, 8, 11, 10]
+        triangles: [[0, 1, 2], [0, 2, 3]]
+`
+
+func crossingNavMesh(t *testing.T, mud string) (*pathfind3d.NavMesh, *pathfind3d.NavFilter) {
+	t.Helper()
+	f, err := navbake3d.Parse([]byte(strings.Replace(crossingNavMeshYAML, "MUD", mud, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter := f.NavFilter()
+	return f.Meshes[0].NavMesh(), &filter
+}
+
+// walkCrossing steps built until the guard reaches (8, 0, 0) and reports whether it stood in the mud on the way.
+func walkCrossing(t *testing.T, run *patrolRun) bool {
+	t.Helper()
+	mud := false
+	for range 60 * 30 {
+		run.built.Step(time.Second / 60)
+		if p := guardPos(run.built); p.X > -1.9 && p.X < 1.9 && p.Z < 3.9 {
+			mud = true
+		}
+		if len(run.arrived) > 0 {
+			return mud
+		}
+	}
+	t.Fatalf("the guard did not cross the strip; it stands at %v", guardPos(run.built))
+	return false
+}
+
+func TestPathAgent3DFollowsSceneNavFilter(t *testing.T) {
+	for _, tc := range []struct {
+		name, mud, agent string
+		noFilter, inMud  bool
+	}{
+		{name: "without the file's filter", mud: "cost: 4", noFilter: true, inMud: true},
+		{name: "area costs", mud: "cost: 4"},
+		{name: "the agent's own cost wins", mud: "cost: 4", agent: ", areaCosts: {mud: 0.1}", inMud: true},
+		{name: "the agent's other fields keep the scene's costs", mud: "cost: 4", agent: ", areaCosts: {water: 9}, excludeFlags: 2"},
+		{name: "an excluded area stays excluded", mud: "excluded: true", agent: ", areaCosts: {mud: 0.1}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nav, filter := crossingNavMesh(t, tc.mud)
+			scene := strings.Replace(patrolScene3D("          path_agent: {version: 1, maxSpeed: 4, radius: 0.4"+tc.agent+"}\n"), "x: -4\n        posZ: -4", "x: -8\n        posZ: 0", 1)
+			run := startPatrol(t, scene, nav)
+			if !tc.noFilter {
+				run.built.NavFilter3D = filter
+			}
+			if !run.built.PathAgentMoveTo3D("guard", math3d.Vec3{X: 8}) {
+				t.Fatal("PathAgentMoveTo3D returned false")
+			}
+			if got := walkCrossing(t, run); got != tc.inMud {
+				t.Fatalf("crossed the mud = %v, want %v", got, tc.inMud)
+			}
+		})
+	}
+}
+
+func TestPathAgent3DPicksUpAReplacedSceneNavFilter(t *testing.T) {
+	nav, filter := crossingNavMesh(t, "excluded: true")
+	scene := strings.Replace(patrolScene3D("          path_agent: {version: 1, maxSpeed: 4, radius: 0.4}\n"), "x: -4\n        posZ: -4", "x: -8\n        posZ: 0", 1)
+	run := startPatrol(t, scene, nav)
+	if !run.built.PathAgentMoveTo3D("guard", math3d.Vec3{X: 8}) {
+		t.Fatal("PathAgentMoveTo3D returned false")
+	}
+	for range 30 {
+		run.built.Step(time.Second / 60)
+	}
+	if p := guardPos(run.built); !(p.X > -8 && p.X < -2) {
+		t.Fatalf("the guard stands at %v, want it on its way before the strip", p)
+	}
+	run.built.NavFilter3D = filter
+	if walkCrossing(t, run) {
+		t.Fatal("the guard walked through the area the new filter excludes")
+	}
+}

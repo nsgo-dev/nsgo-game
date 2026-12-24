@@ -39,7 +39,7 @@ func (pa *pathAgentRuntime) stop() {
 	}
 }
 
-// ensureAgent3D returns the agent of a 3D path_agent on s.NavMesh3D, creating it at bo's 3D world position the first time a mesh is available and moving it onto a replaced mesh, or nil while s.NavMesh3D is nil.
+// ensureAgent3D returns the agent of a 3D path_agent on s.NavMesh3D, creating it at bo's 3D world position the first time a mesh is available and moving it onto a replaced mesh or scene filter, or nil while s.NavMesh3D is nil.
 func (pa *pathAgentRuntime) ensureAgent3D(s *BuiltScene, bo *BuiltObject) *pathfind3d.NavAgent {
 	if s == nil || bo == nil || bo.Doc == nil || s.NavMesh3D == nil || !pa.is3D {
 		return nil
@@ -51,10 +51,11 @@ func (pa *pathAgentRuntime) ensureAgent3D(s *BuiltScene, bo *BuiltObject) *pathf
 			Radius:           pa.radius,
 			StoppingDistance: pa.stoppingDistance,
 			ArrivalRadius:    pa.arrivalRadius,
-			Filter:           cloneNavFilterPtr(pa.filter),
+			Filter:           layerNavFilter(s.NavFilter3D, pa.filter),
 		}
 		pa.agent3D = pathfind3d.NewNavAgent(s.NavMesh3D, builtObjectWorldTransform3D(bo).Pos, cfg)
 		pa.mesh3D = s.NavMesh3D
+		pa.sceneFilter3D = s.NavFilter3D
 		if pa.hasPending {
 			pa.agent3D.SetTarget(math3d.Vec3{X: pa.pendingX, Y: pa.pendingY, Z: pa.pendingZ})
 			pa.hasPending = false
@@ -66,7 +67,38 @@ func (pa *pathAgentRuntime) ensureAgent3D(s *BuiltScene, bo *BuiltObject) *pathf
 		pa.agent3D.SetMesh(s.NavMesh3D)
 		pa.mesh3D = s.NavMesh3D
 	}
+	if pa.sceneFilter3D != s.NavFilter3D {
+		pa.agent3D.SetFilter(layerNavFilter(s.NavFilter3D, pa.filter))
+		pa.sceneFilter3D = s.NavFilter3D
+	}
 	return pa.agent3D
+}
+
+// layerNavFilter returns a new filter with a path_agent's own filter layered over the scene's: the agent's area costs and include flags replace the scene's, while what either one excludes stays excluded. It returns nil when both are nil.
+func layerNavFilter(scene, own *pathfind3d.NavFilter) *pathfind3d.NavFilter {
+	if scene == nil {
+		return cloneNavFilterPtr(own)
+	}
+	f := cloneNavFilterPtr(scene)
+	if own == nil {
+		return f
+	}
+	if own.IncludeFlags != pathfind3d.NavFlagAll {
+		f.IncludeFlags = own.IncludeFlags
+	}
+	f.ExcludeFlags |= own.ExcludeFlags
+	for area, cost := range own.AreaCosts {
+		f.SetAreaCost(area, cost)
+	}
+	for area, cost := range own.AreaEnterCosts {
+		f.SetAreaEnterCost(area, cost)
+	}
+	for area, excluded := range own.ExcludedAreas {
+		if excluded {
+			f.ExcludeArea(area)
+		}
+	}
+	return f
 }
 
 // pathPoints3D returns the world-space points of the path3d on object id and whether the path is closed, or false when id names no live object with a path3d.

@@ -171,8 +171,10 @@ type BuiltScene struct {
 	NavMesh2D *pathfind.NavMesh
 	// TiledNavMesh2D is the runtime tiled 2D navigation mesh constructed from NavBake2D when any navregion2d sets tileSize > 0 or any nav_obstacle2d component exists on a visible world-space layer, supporting incremental per-tile dynamic obstacle carving and marking.
 	TiledNavMesh2D *pathfind.TiledNavMesh
-	// NavMesh3D is the runtime 3D navigation mesh that path_agent components walk in a 3D scene (SceneDoc.Has3D). Build leaves it nil: load the scene's navMesh file with navbake3d.LoadFS and set it to the agent type's Mesh.NavMesh(); path agents pick up a replaced mesh on their next step.
+	// NavMesh3D is the runtime 3D navigation mesh that path_agent components walk in a 3D scene (SceneDoc.Has3D). Build leaves it nil: load the scene's navMesh file with navbake3d.LoadFS and set it to the agent type's Mesh.NavMesh(); path agents pick up a replaced mesh on their next step. The mesh carries polygon areas but not their costs, so set NavFilter3D from the same file.
 	NavMesh3D *pathfind3d.NavMesh
+	// NavFilter3D is the filter every path_agent component of a 3D scene starts from, or nil for pathfind3d.DefaultNavFilter. Build leaves it nil: set it to the navMesh file's File.NavFilter, which holds its area costs and excluded areas. An agent's own areaCosts, areaEnterCosts and includeFlags replace the scene's values, but an area or flag excluded here stays excluded. Path agents pick up a replaced filter on their next step; assign a new one rather than changing it in place.
+	NavFilter3D *pathfind3d.NavFilter
 	// Camera is the active camera transform for world-space layers; nil leaves world space untransformed.
 	Camera *CameraDoc
 	// Layers are the scene's layers in draw order (lowest Order first, ties in document order).

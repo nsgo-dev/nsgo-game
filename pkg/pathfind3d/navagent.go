@@ -594,6 +594,15 @@ func (a *NavAgent) SetTiledMesh(mesh *TiledNavMesh) {
 	a.setNavMesh(m)
 }
 
+// SetFilter replaces the filter that restricts and prices the polygons the agent travels, nil for DefaultNavFilter, and invalidates any existing corridor so the agent replans. The agent keeps filter without copying it.
+func (a *NavAgent) SetFilter(filter *NavFilter) {
+	if a == nil {
+		return
+	}
+	a.cfg.Filter = filter
+	a.setNavMesh(a.mesh)
+}
+
 func (a *NavAgent) setNavMesh(mesh navAgentMesh) {
 	a.unwatch()
 	a.mesh = mesh
