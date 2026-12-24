@@ -85,6 +85,13 @@ func TestOpticalFeaturesValidationAndUniforms(t *testing.T) {
 		t.Fatalf("valid optical material failed Validate: %v", err)
 	}
 
+	// KHR_materials_iridescence allows a minimum thickness above the maximum, which inverts the thickness map.
+	inverted := render3d.DefaultMaterial()
+	inverted.Features.Iridescence = &render3d.IridescenceFeature{IridescenceFactor: 1, IridescenceThicknessMin: 400, IridescenceThicknessMax: 100}
+	if err := inverted.Validate(); err != nil {
+		t.Fatalf("inverted iridescence thickness range should be valid: %v", err)
+	}
+
 	// Zero AttenuationDistance (infinite) is valid; negative and NaN are rejected.
 	zeroDist := render3d.DefaultVolumeFeature()
 	zeroDist.AttenuationDistance = 0
@@ -126,8 +133,8 @@ func TestOpticalFeaturesValidationAndUniforms(t *testing.T) {
 		{"Iridescence IOR < 1", func(m *render3d.Material) {
 			m.Features.Iridescence = &render3d.IridescenceFeature{IridescenceIOR: 0.8}
 		}},
-		{"Iridescence max < min", func(m *render3d.Material) {
-			m.Features.Iridescence = &render3d.IridescenceFeature{IridescenceThicknessMin: 400, IridescenceThicknessMax: 100}
+		{"Iridescence negative max", func(m *render3d.Material) {
+			m.Features.Iridescence = &render3d.IridescenceFeature{IridescenceThicknessMin: 100, IridescenceThicknessMax: -1}
 		}},
 		{"Dispersion negative", func(m *render3d.Material) {
 			m.Features.Dispersion = &render3d.DispersionFeature{Dispersion: -0.5}
