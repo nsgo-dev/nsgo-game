@@ -36,6 +36,17 @@ import (
 //
 // [Mesh.GenerateTangents] is the faster, non-MikkTSpace alternative.
 func (m *Mesh) GenerateMikkTSpaceTangents() error {
+	return m.generateMikkTSpaceTangents(nil)
+}
+
+// GenerateMikkTSpaceTangentsReport is [Mesh.GenerateMikkTSpaceTangents] that also returns, in ascending order, the vertices given an arbitrary tangent because no triangle gives them one: a normal map shades there in a direction unrelated to the UVs.
+func (m *Mesh) GenerateMikkTSpaceTangentsReport() (fallback []uint32, err error) {
+	err = m.generateMikkTSpaceTangents(&fallback)
+	return fallback, err
+}
+
+// generateMikkTSpaceTangents appends the vertices it gives a fallback tangent to fallback, unless that is nil.
+func (m *Mesh) generateMikkTSpaceTangents(fallback *[]uint32) error {
 	if m == nil {
 		return fmt.Errorf("%w: nil mesh", ErrInvalidMesh)
 	}
@@ -86,6 +97,9 @@ func (m *Mesh) GenerateMikkTSpaceTangents() error {
 		if !done[v] {
 			t := orthogonalTangent(n)
 			m.Tangents[v] = math3d.Vec4{X: t.X, Y: t.Y, Z: t.Z, W: 1}
+			if fallback != nil {
+				*fallback = append(*fallback, uint32(v))
+			}
 		}
 	}
 	return nil
@@ -98,10 +112,21 @@ func GenerateMikkTSpaceCorners(faces [][]uint32, positions, normals []math3d.Vec
 	return GenerateMikkTSpaceCornersWithThreshold(faces, positions, normals, uvs, 180)
 }
 
+// GenerateMikkTSpaceCornersReport is [GenerateMikkTSpaceCorners] that also returns, in ascending order, the corners given an arbitrary tangent, as indices into tangents.
+func GenerateMikkTSpaceCornersReport(faces [][]uint32, positions, normals []math3d.Vec3, uvs []math3d.Vec2) (tangents []math3d.Vec4, fallback []uint32, err error) {
+	tangents, err = generateMikkTSpaceCorners(faces, positions, normals, uvs, 180, &fallback)
+	return tangents, fallback, err
+}
+
 // GenerateMikkTSpaceCornersWithThreshold computes per-corner MikkTSpace tangents for triangles and quads, splitting tangent-space subgroups at a vertex when adjacent faces' projected derivatives differ by more than angularThreshold degrees (in [0, 180]; 180 is the MikkTSpace default).
 //
 // See [GenerateMikkTSpaceCorners] for the output order, quad handling, glTF handedness convention, and fallback behavior. Every validation error wraps [ErrInvalidMesh].
 func GenerateMikkTSpaceCornersWithThreshold(faces [][]uint32, positions, normals []math3d.Vec3, uvs []math3d.Vec2, angularThreshold float32) ([]math3d.Vec4, error) {
+	return generateMikkTSpaceCorners(faces, positions, normals, uvs, angularThreshold, nil)
+}
+
+// generateMikkTSpaceCorners appends the corners it gives a fallback tangent to fallback, unless that is nil.
+func generateMikkTSpaceCorners(faces [][]uint32, positions, normals []math3d.Vec3, uvs []math3d.Vec2, angularThreshold float32, fallback *[]uint32) ([]math3d.Vec4, error) {
 	if len(faces) == 0 {
 		return nil, fmt.Errorf("%w: no faces", ErrInvalidMesh)
 	}
@@ -214,6 +239,9 @@ func GenerateMikkTSpaceCornersWithThreshold(faces [][]uint32, positions, normals
 		} else {
 			t := orthogonalTangent(normals[cornerVerts[c]])
 			out[c] = math3d.Vec4{X: t.X, Y: t.Y, Z: t.Z, W: 1}
+			if fallback != nil {
+				*fallback = append(*fallback, uint32(c))
+			}
 		}
 	}
 	return out, nil

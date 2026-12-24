@@ -3,6 +3,7 @@ package mesh3d_test
 import (
 	"errors"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -444,5 +445,58 @@ func TestGenerateMikkTSpaceCornersValidation(t *testing.T) {
 				t.Fatalf("got err %v, want ErrInvalidMesh", err)
 			}
 		})
+	}
+}
+
+func TestGenerateMikkTSpaceReportsFallbacks(t *testing.T) {
+	up := math3d.Vec3{Z: 1}
+	quad := func(x float32) []math3d.Vec3 {
+		return []math3d.Vec3{{X: x}, {X: x + 1}, {X: x + 1, Y: 1}, {X: x, Y: 1}}
+	}
+	mapped := []math3d.Vec2{{Y: 1}, {X: 1, Y: 1}, {X: 1}, {}}
+	collapsed := []math3d.Vec2{{X: .5, Y: .5}, {X: .5, Y: .5}, {X: .5, Y: .5}, {X: .5, Y: .5}}
+	normals := func(n int) []math3d.Vec3 { return slices.Repeat([]math3d.Vec3{up}, n) }
+
+	// A mapped quad, one whose UVs coincide, and a vertex no triangle uses.
+	m := &mesh3d.Mesh{
+		Positions: append(append(quad(0), quad(3)...), math3d.Vec3{X: 9}),
+		Normals:   normals(9),
+		UVs:       append(append(slices.Clone(mapped), collapsed...), math3d.Vec2{}),
+		Indices:   []uint32{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7},
+	}
+	plain := *m
+	if err := plain.GenerateMikkTSpaceTangents(); err != nil {
+		t.Fatal(err)
+	}
+	fallback, err := m.GenerateMikkTSpaceTangentsReport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []uint32{4, 5, 6, 7, 8}; !slices.Equal(fallback, want) {
+		t.Errorf("fallback vertices = %v, want %v", fallback, want)
+	}
+	if !slices.Equal(m.Tangents, plain.Tangents) {
+		t.Errorf("tangents = %v, want those of GenerateMikkTSpaceTangents, %v", m.Tangents, plain.Tangents)
+	}
+
+	faces := [][]uint32{{0, 1, 2, 3}, {4, 5, 6, 7}}
+	corners, fallback, err := mesh3d.GenerateMikkTSpaceCornersReport(faces, m.Positions, m.Normals, m.UVs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []uint32{4, 5, 6, 7}; !slices.Equal(fallback, want) {
+		t.Errorf("fallback corners = %v, want %v", fallback, want)
+	}
+	plainCorners, err := mesh3d.GenerateMikkTSpaceCorners(faces, m.Positions, m.Normals, m.UVs)
+	if err != nil || !slices.Equal(corners, plainCorners) {
+		t.Errorf("corners = %v, want those of GenerateMikkTSpaceCorners, %v (%v)", corners, plainCorners, err)
+	}
+
+	whole := &mesh3d.Mesh{Positions: quad(0), Normals: normals(4), UVs: mapped, Indices: []uint32{0, 1, 2, 0, 2, 3}}
+	if fallback, err := whole.GenerateMikkTSpaceTangentsReport(); err != nil || len(fallback) != 0 {
+		t.Errorf("a well-mapped quad has fallback vertices %v (%v), want none", fallback, err)
+	}
+	if _, fallback, err := mesh3d.GenerateMikkTSpaceCornersReport(faces[:1], whole.Positions, whole.Normals, whole.UVs); err != nil || len(fallback) != 0 {
+		t.Errorf("a well-mapped quad has fallback corners %v (%v), want none", fallback, err)
 	}
 }
