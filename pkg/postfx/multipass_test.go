@@ -15,17 +15,13 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-// renderPipelineGPU executes p's compiled Kage shader stages on the real Metal GPU
-// via nsgotest.Render. For single-pass scale==1 pipelines it renders Pipeline.Draw
-// directly; for multi-pass / sub-resolution pipelines it delegates to
-// postfx.RenderPipelineStagesForTest (workaround for
-// https://github.com/nsgo-dev/nsgo/issues/5272, where nested OffscreenCanvas
-// DrawShader inputs drop host.image and race with OnMain(endCanvasPass) under -race).
+// renderPipelineGPU renders p.Draw, its whole OffscreenCanvas stage graph, through nsgotest.Render on the real GPU.
 func renderPipelineGPU(t *testing.T, p *postfx.Pipeline, frame *image.RGBA, w, h int, uniforms []core.Uniforms, textures []core.ImageSource) *image.RGBA {
 	t.Helper()
-	out, err := postfx.RenderPipelineStagesForTest(p, frame, w, h, uniforms, textures, func(d *core.Drawing, sw, sh int) (*image.RGBA, error) {
-		return nsgotest.Render(d, core.Size{Width: core.Points(sw), Height: core.Points(sh)}, 1)
-	})
+	size := core.Size{Width: core.Points(w), Height: core.Points(h)}
+	d := &core.Drawing{}
+	p.Draw(d, core.ImageSource{Pixels: frame, Size: size, Version: 1}, core.Bounds{Size: size}, uniforms, textures)
+	out, err := nsgotest.Render(d, size, 1)
 	if err != nil {
 		t.Fatalf("nsgotest.Render pipeline: %v", err)
 	}
@@ -34,9 +30,10 @@ func renderPipelineGPU(t *testing.T, p *postfx.Pipeline, frame *image.RGBA, w, h
 
 func renderBloomGPU(t *testing.T, bp *postfx.BloomPipeline, frame *image.RGBA, w, h int) *image.RGBA {
 	t.Helper()
-	out, err := postfx.RenderBloomStagesForTest(bp, frame, w, h, func(d *core.Drawing, sw, sh int) (*image.RGBA, error) {
-		return nsgotest.Render(d, core.Size{Width: core.Points(sw), Height: core.Points(sh)}, 1)
-	})
+	size := core.Size{Width: core.Points(w), Height: core.Points(h)}
+	d := &core.Drawing{}
+	bp.Draw(d, core.ImageSource{Pixels: frame, Size: size, Version: 1}, core.Bounds{Size: size})
+	out, err := nsgotest.Render(d, size, 1)
 	if err != nil {
 		t.Fatalf("nsgotest.Render bloom pipeline: %v", err)
 	}
