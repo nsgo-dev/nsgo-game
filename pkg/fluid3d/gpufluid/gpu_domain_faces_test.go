@@ -120,6 +120,40 @@ func TestFaceVelocityRoundTripIsBitIdentical(t *testing.T) {
 	})
 }
 
+// TestWriteFaceVelocityReplacesOneAxis writes values the domain does not hold, one axis at a time, and checks that every face of that axis, walls included, reads back as written and the other axes keep theirs (#5038).
+func TestWriteFaceVelocityReplacesOneAxis(t *testing.T) {
+	forEachDomainPath(t, func(t *testing.T, sr testRenderer, submit func(func(*gpu.Encoder))) {
+		gd := newFacesDomain(t, sr, gridTestConfig())
+		src := fluid3d.SourceFromLocalBounds(fluid3d.SourceSphere, [3]float32{0, -0.2, 0}, [3]float32{0.5, 0.4, 0.5}, 2, 1.5, [3]float32{0.3, 0.8, -0.2})
+		submit(func(enc *gpu.Encoder) {
+			if err := gd.Step(enc, src); err != nil {
+				t.Fatalf("Step: %v", err)
+			}
+		})
+		want := readFaces(t, sr, gd)
+		for i, axis := range []gpufluid.GridField{gpufluid.GridVelX, gpufluid.GridVelY, gpufluid.GridVelZ} {
+			vel := []*[]float32{&want.VelX, &want.VelY, &want.VelZ}[i]
+			data := make([]float32, len(*vel))
+			for j := range data {
+				data[j] = float32(i+1)*10 + float32(j)/8
+				if data[j] == (*vel)[j] {
+					t.Fatalf("%s face %d already holds %v", axis, j, data[j])
+				}
+			}
+			submit(func(enc *gpu.Encoder) {
+				if err := gd.WriteFaceVelocity(enc, axis, data); err != nil {
+					t.Fatalf("WriteFaceVelocity(%s): %v", axis, err)
+				}
+			})
+			*vel = data
+			got := readFaces(t, sr, gd)
+			if !slices.Equal(got.VelX, want.VelX) || !slices.Equal(got.VelY, want.VelY) || !slices.Equal(got.VelZ, want.VelZ) {
+				t.Fatalf("faces after writing %s are not the written values beside the other axes' old ones", axis)
+			}
+		}
+	})
+}
+
 // TestAddGridAndWriteGridMax stamps density and temperature over an existing state (#5038).
 func TestAddGridAndWriteGridMax(t *testing.T) {
 	forEachDomainPath(t, func(t *testing.T, sr testRenderer, submit func(func(*gpu.Encoder))) {
