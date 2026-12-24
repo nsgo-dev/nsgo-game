@@ -416,53 +416,14 @@ func TestColorMatrixOnSpriteAndBatchGPUAndCPUFallback(t *testing.T) {
 	})
 }
 
-// renderFilteredSpriteGPU executes the FilterStack's capture and filter stages
-// through nsgotest.Render on the real GPU using Pixels-backed stage handoffs.
-// Workaround for https://github.com/nsgo-dev/nsgo/issues/5272, where macOS
-// windowless nsgotest.Render drops host.image inside offscreenImage and races
-// with OnMain(endCanvasPass) under -race when an OffscreenCanvas draws images.
+// renderFilteredSpriteGPU renders fs.Draw, its capture and filter OffscreenCanvas stages, through nsgotest.Render on the real GPU.
 func renderFilteredSpriteGPU(t *testing.T, canvasW, canvasH int, fs *sprite.FilterStack, bounds math2d.Rect, drawContent func(d *core.Drawing)) *image.RGBA {
 	t.Helper()
-	pad := fs.Padding()
-	x0 := float32(math.Floor(float64(bounds.X) - float64(pad.Left)))
-	y0 := float32(math.Floor(float64(bounds.Y) - float64(pad.Top)))
-	x1 := float32(math.Ceil(float64(bounds.X) + float64(bounds.W) + float64(pad.Right)))
-	y1 := float32(math.Ceil(float64(bounds.Y) + float64(bounds.H) + float64(pad.Bottom)))
-	w, h := int(math.Ceil(float64(x1-x0))), int(math.Ceil(float64(y1-y0)))
-
-	capDraw := core.NewDrawing(nil)
-	if x0 != 0 || y0 != 0 {
-		capDraw.Translate(-x0, -y0)
-	}
-	drawContent(capDraw)
-	capImg, err := nsgotest.Render(capDraw, core.Size{Width: core.Points(w), Height: core.Points(h)}, 1)
+	d := core.NewDrawing(nil)
+	fs.Draw(d, bounds, drawContent)
+	out, err := nsgotest.Render(d, core.Size{Width: core.Points(canvasW), Height: core.Points(canvasH)}, 1)
 	if err != nil {
-		t.Fatalf("nsgotest.Render capture: %v", err)
-	}
-
-	curImg := capImg
-	capSize := core.Size{Width: core.Points(w), Height: core.Points(h)}
-	for i, f := range fs.Filters {
-		if f == nil || !f.Active() {
-			continue
-		}
-		passDraw := core.NewDrawing(nil)
-		src := core.ImageSource{Pixels: curImg, Size: capSize, Version: uint64(i + 1)}
-		if !f.Apply(passDraw, src, 0, 0, float32(w), float32(h)) {
-			continue
-		}
-		nextImg, err := nsgotest.Render(passDraw, capSize, 1)
-		if err != nil {
-			t.Fatalf("nsgotest.Render filter %d: %v", i, err)
-		}
-		curImg = nextImg
-	}
-
-	finalDraw := core.NewDrawing(nil)
-	finalDraw.DrawImageIn(core.ImageSource{Pixels: curImg, Size: capSize, Version: 999}, x0, y0, float32(w), float32(h))
-	out, err := nsgotest.Render(finalDraw, core.Size{Width: core.Points(canvasW), Height: core.Points(canvasH)}, 1)
-	if err != nil {
-		t.Fatalf("nsgotest.Render final composite: %v", err)
+		t.Fatalf("nsgotest.Render filter stack: %v", err)
 	}
 	return out
 }
