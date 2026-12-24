@@ -400,6 +400,42 @@ func TestRenderTimelineRejectsInvalidFlags(t *testing.T) {
 	}
 }
 
+// TestRenderPathTraceSceneCameraOptics renders a scene camera whose file gives it a panorama and motion blur, which move the camera's node through a timeline.
+func TestRenderPathTraceSceneCameraOptics(t *testing.T) {
+	dir := writeRenderProject(t)
+	timeline := writeRenderTimeline(t, dir, "pan.cutscene.yaml", renderTestPan)
+	writeScene := func(name, camera string) string {
+		path := filepath.Join(dir, "scenes", name)
+		if err := os.WriteFile(path, []byte(strings.Replace(renderTestScene, "          current: true\n", "          current: true\n"+camera, 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	plain := writeScene("plain.scene.yaml", "")
+	panorama := writeScene("panorama.scene.yaml", "          panorama: {kind: equirectangular}\n")
+	render := func(out string, args ...string) []byte {
+		t.Helper()
+		a, _, stderr := newTestApp(t)
+		if code := run(append([]string{"render", "-in", dir, "-renderer", "pathtrace", "-spp", "2", "-bounces", "0", "-size", "32x16", "-out", out}, args...), a); code != 0 {
+			t.Fatalf("render %v exit %d (stderr: %s)", args, code, stderr.String())
+		}
+		data, err := os.ReadFile(filepath.Join(dir, out))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	if bytes.Equal(render("plain.png", plain), render("panorama.png", panorama)) {
+		t.Error("the panorama renders as the perspective camera does")
+	}
+	a, _, stderr := newTestApp(t)
+	if code := run([]string{"render", "-in", dir, "-size", "32x16", panorama}, a); code != 1 || !strings.Contains(stderr.String(), "only the path tracer draws") {
+		t.Errorf("raster panorama exit %d (stderr: %s), want a refusal", code, stderr.String())
+	}
+	// The path tracer reads the frame rate of a still's motion blur from -fps.
+	render("fps.png", "-camera", "cam", "-timeline", timeline, "-time", "0.5", "-fps", "12", plain)
+}
+
 func TestRenderPathTraceTimeline(t *testing.T) {
 	dir := writeRenderProject(t)
 	timeline := writeRenderTimeline(t, dir, "pan.cutscene.yaml", renderTestPan)

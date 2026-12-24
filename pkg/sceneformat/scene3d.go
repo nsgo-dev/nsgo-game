@@ -413,6 +413,10 @@ type DOFDoc struct {
 	FStop float32 `yaml:"fStop,omitempty" schema:"exclusiveMinimum=0"`
 	// FocusObject names a scene object whose world position, measured along the view direction, is the focus distance; it excludes focusDistance.
 	FocusObject string `yaml:"focusObject,omitempty"`
+	// Blades is the number of sides of a polygonal lens opening, at least 3; 0 leaves it round. Only the path tracer (lightbake) shapes the bokeh with it.
+	Blades int `yaml:"blades,omitempty" schema:"minimum=0"`
+	// BladeRotation turns the polygon counterclockwise in the image, in degrees; at 0 the middle of one side faces right, as in Blender. It needs blades.
+	BladeRotation float32 `yaml:"bladeRotation,omitempty"`
 }
 
 // Camera3DDoc configures a 3D camera attached to an object (ObjectDoc.Camera). Its world position and orientation (looking down local -Z with +Y up) come from the object's 3D transform. Version 4.
@@ -454,6 +458,10 @@ type Camera3DDoc struct {
 	Current bool `yaml:"current,omitempty"`
 	// DOF optionally configures depth of field for this camera; nil leaves it disabled.
 	DOF *DOFDoc `yaml:"dof,omitempty"`
+	// Panorama replaces a perspective camera's projection with a panoramic one in path-traced renders; the rasterizer's image renders refuse the camera.
+	Panorama *PanoramaDoc `yaml:"panorama,omitempty"`
+	// MotionBlur blurs what moves while the shutter is open in path-traced renders of a moving scene; the rasterizer ignores it.
+	MotionBlur *MotionBlurDoc `yaml:"motionBlur,omitempty"`
 }
 
 // EffectiveProjection returns c.Projection, defaulting to ProjectionPerspective when empty.
@@ -572,6 +580,8 @@ func (c *Camera3DDoc) Clone() *Camera3DDoc {
 		dof := *c.DOF
 		out.DOF = &dof
 	}
+	out.Panorama = clonePtr(c.Panorama)
+	out.MotionBlur = clonePtr(c.MotionBlur)
 	return &out
 }
 
@@ -2242,8 +2252,20 @@ func validateCamera3D(version int, p []string, where string, c *Camera3DDoc) err
 		if c.DOF.FocusObject != "" && c.DOF.FocusDistance > 0 {
 			return fieldErr(at(cp, "dof", "focusDistance"), "sceneformat: %s camera depth-of-field focusObject and focusDistance are mutually exclusive", where)
 		}
+		if c.DOF.Blades < 0 || c.DOF.Blades == 1 || c.DOF.Blades == 2 {
+			return fieldErr(at(cp, "dof", "blades"), "sceneformat: %s camera depth-of-field blades %d must be 0 or at least 3", where, c.DOF.Blades)
+		}
+		if !isFinite(c.DOF.BladeRotation) {
+			return fieldErr(at(cp, "dof", "bladeRotation"), "sceneformat: %s camera depth-of-field bladeRotation must be finite", where)
+		}
+		if c.DOF.BladeRotation != 0 && c.DOF.Blades == 0 {
+			return fieldErr(at(cp, "dof", "bladeRotation"), "sceneformat: %s camera depth-of-field bladeRotation needs blades", where)
+		}
 	}
-	return nil
+	if err := validatePanorama(at(cp, "panorama"), where, c); err != nil {
+		return err
+	}
+	return validateMotionBlur(at(cp, "motionBlur"), where, c.MotionBlur)
 }
 
 // CheckObjectLight checks o.Light as Validate checks it in a version 4 scene.

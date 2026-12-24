@@ -986,6 +986,22 @@
               "$ref": "#/definitions/DOFDoc"
             }
           ]
+        },
+        "panorama": {
+          "description": "Panorama replaces a perspective camera's projection with a panoramic one in path-traced renders; the rasterizer's image renders refuse the camera.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PanoramaDoc"
+            }
+          ]
+        },
+        "motionBlur": {
+          "description": "MotionBlur blurs what moves while the shutter is open in path-traced renders of a moving scene; the rasterizer ignores it.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/MotionBlurDoc"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -1812,6 +1828,18 @@
         "focusObject": {
           "description": "FocusObject names a scene object whose world position, measured along the view direction, is the focus distance; it excludes focusDistance.",
           "type": "string"
+        },
+        "blades": {
+          "description": "Blades is the number of sides of a polygonal lens opening, at least 3; 0 leaves it round. Only the path tracer (lightbake) shapes the bokeh with it.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "bladeRotation": {
+          "description": "BladeRotation turns the polygon counterclockwise in the image, in degrees; at 0 the middle of one side faces right, as in Blender. It needs blades.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
         }
       },
       "additionalProperties": false
@@ -5955,6 +5983,38 @@
       },
       "additionalProperties": false
     },
+    "MotionBlurDoc": {
+      "description": "MotionBlurDoc configures a camera's motion blur (Camera3DDoc.MotionBlur).",
+      "type": "object",
+      "properties": {
+        "shutter": {
+          "description": "Shutter is how long the shutter is open, in frames; 0.5 is a 180 degree shutter.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "position": {
+          "description": "Position places the open shutter around the frame; empty defaults to center.",
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end"
+          ]
+        },
+        "steps": {
+          "description": "Steps is how many times the scene is posed while the shutter is open, 2 to 129; 0 uses 3. What turns fast or swings on a joint needs more.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 129
+        }
+      },
+      "required": [
+        "shutter"
+      ],
+      "additionalProperties": false
+    },
     "MoveToComponent": {
       "description": "Moves the object directly toward a destination coordinate with optional acceleration and solid stopping.",
       "type": "object",
@@ -8516,6 +8576,122 @@
           "description": "When false, BuiltScene.Step pauses this behavior.",
           "type": "boolean",
           "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "PanoramaDoc": {
+      "description": "PanoramaDoc makes a perspective camera panoramic in path-traced renders (Camera3DDoc.Panorama), with the options of lightbake.CameraPanorama. The camera keeps its position, orientation and near distance, while fov, zoom, lens shift and far do not apply. Angles are in degrees from the view direction, right and up positive, and a field the kind does not use is refused.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Kind selects the mapping.",
+          "type": "string",
+          "enum": [
+            "equirectangular",
+            "fisheye-equidistant",
+            "fisheye-equisolid",
+            "fisheye-polynomial",
+            "mirror-ball",
+            "cylindrical"
+          ]
+        },
+        "longitudeMin": {
+          "description": "LongitudeMin and LongitudeMax are the longitudes of the image's left and right edges, for equirectangular and cylindrical; they span at most 360, and both 0 use -180 and 180.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "longitudeMax": {
+          "description": "LongitudeMin and LongitudeMax are the longitudes of the image's left and right edges, for equirectangular and cylindrical; they span at most 360, and both 0 use -180 and 180.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "latitudeMin": {
+          "description": "LatitudeMin and LatitudeMax are the latitudes of the image's bottom and top edges, for equirectangular; both 0 use -90 and 90.",
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+        },
+        "latitudeMax": {
+          "description": "LatitudeMin and LatitudeMax are the latitudes of the image's bottom and top edges, for equirectangular; both 0 use -90 and 90.",
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+        },
+        "heightMin": {
+          "description": "HeightMin and HeightMax are the heights of the image's bottom and top edges on a cylinder of radius 1, for cylindrical, within 10000 of the horizon; both 0 use -1 and 1.",
+          "type": "number",
+          "minimum": -10000,
+          "maximum": 10000
+        },
+        "heightMax": {
+          "description": "HeightMin and HeightMax are the heights of the image's bottom and top edges on a cylinder of radius 1, for cylindrical, within 10000 of the horizon; both 0 use -1 and 1.",
+          "type": "number",
+          "minimum": -10000,
+          "maximum": 10000
+        },
+        "fieldOfView": {
+          "description": "FieldOfView is the full angle of view across a fisheye's circle, at most 360; 0 uses 180.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 360
+        },
+        "focalLength": {
+          "description": "FocalLength is the focal length of fisheye-equisolid in millimetres; 0 uses 10.5.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "sensorSize": {
+          "description": "SensorSize is how many millimetres of the sensor the larger side of the image covers, for fisheye-equisolid and fisheye-polynomial; 0 uses 36.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "polynomial": {
+          "description": "Polynomial holds the lens coefficients of fisheye-polynomial.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PanoramaPolynomialDoc"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "PanoramaPolynomialDoc": {
+      "description": "PanoramaPolynomialDoc gives the angle from the view direction, in radians, as k0 + k1*r + k2*r^2 + k3*r^3 + k4*r^4 at r millimetres from the middle of the sensor (PanoramaDoc.Polynomial). Blender's coefficients are these negated. At least one of k1 to k4 must be set, and depth of field needs k1.",
+      "type": "object",
+      "properties": {
+        "k0": {
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "k1": {
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "k2": {
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "k3": {
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "k4": {
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
         }
       },
       "additionalProperties": false

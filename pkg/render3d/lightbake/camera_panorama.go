@@ -257,27 +257,16 @@ func newPanoramaCamera(cam *scene3d.Camera, opts CameraRenderOptions) *panoramaC
 	if j := cam.Projection.Jitter; isFinite32(j.Y) {
 		p.y0 += float64(j.Y) / 2 * p.height
 	}
-	// stepX and stepY are the angles a pixel spans on the axis of a fisheye or the horizon of a cylinder.
-	var stepX, stepY float64
 	switch p.Kind {
 	case PanoramaFisheyeEquidistant:
 		p.scale, p.radius = 2/min(p.width, p.height), 1
-		stepX = p.scale * p.FieldOfView / 2
 	case PanoramaFisheyeEquisolid:
 		p.scale = p.SensorSize / max(p.width, p.height)
 		p.radius = 2 * p.FocalLength * math.Sin(p.FieldOfView/4)
-		stepX = p.scale / p.FocalLength
 	case PanoramaFisheyePolynomial:
 		p.scale = p.SensorSize / max(p.width, p.height)
-		stepX = p.scale * math.Abs(p.Polynomial[1])
 	case PanoramaMirrorBall:
 		p.scale, p.radius = 2/min(p.width, p.height), 1
-	case PanoramaCylindrical:
-		stepX = (p.LongitudeMax - p.LongitudeMin) / p.width
-	}
-	stepY = stepX
-	if p.Kind == PanoramaCylindrical {
-		stepY = (p.HeightMax - p.HeightMin) / p.height
 	}
 	d := opts.DepthOfField
 	if d == nil || (d.MaxBlurRadius == 0 && d.LensBlur == 0) || d.FocusDistance <= p.near {
@@ -289,9 +278,25 @@ func newPanoramaCamera(cam *scene3d.Camera, opts CameraRenderOptions) *panoramaC
 	if d.LensBlur > 0 {
 		size = float64(d.LensBlur) * p.height * focus
 	}
+	stepX, stepY := p.axisSteps()
 	p.lens = cameraLens{enabled: true, focus: d.FocusDistance, dx: math3d.Vec3{X: float32(size * stepX)}, dy: math3d.Vec3{Y: float32(size * stepY)}}
 	opts.Aperture.apply(&p.lens)
 	return p
+}
+
+// axisSteps returns the angles a pixel spans across and up the image, on the axis of a fisheye or the horizon of a cylinder; both are 0 for a kind without a lens.
+func (p *panoramaCamera) axisSteps() (x, y float64) {
+	switch p.Kind {
+	case PanoramaFisheyeEquidistant:
+		x = p.scale * p.FieldOfView / 2
+	case PanoramaFisheyeEquisolid:
+		x = p.scale / p.FocalLength
+	case PanoramaFisheyePolynomial:
+		x = p.scale * math.Abs(p.Polynomial[1])
+	case PanoramaCylindrical:
+		return (p.LongitudeMax - p.LongitudeMin) / p.width, (p.HeightMax - p.HeightMin) / p.height
+	}
+	return x, x
 }
 
 // direction returns the direction seen at (x, y) pixels from the middle of the full frame, y down, as unit components along the camera's right, up and forward. It reports false outside the circle of a circular kind.

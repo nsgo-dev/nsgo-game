@@ -2909,6 +2909,8 @@ func (m *sceneMerger) mergeCamera3D(st *sideTracker, ctx conflictCtx, prefix str
 		LayerMask:    mergeScalar(m, st, ctx, prefix+".layerMask", b.LayerMask, ours.LayerMask, theirs.LayerMask),
 		Current:      mergeScalar(m, st, ctx, prefix+".current", b.Current, ours.Current, theirs.Current),
 		DOF:          mergePtr(m, st, ctx, prefix+".dof", b.DOF, ours.DOF, theirs.DOF),
+		Panorama:     mergePtr(m, st, ctx, prefix+".panorama", b.Panorama, ours.Panorama, theirs.Panorama),
+		MotionBlur:   mergePtr(m, st, ctx, prefix+".motionBlur", b.MotionBlur, ours.MotionBlur, theirs.MotionBlur),
 	}
 }
 
@@ -5034,7 +5036,9 @@ func camera3DEqual(a, b *Camera3DDoc) bool {
 		ptrEqual(a.ShiftY, b.ShiftY) &&
 		a.LayerMask == b.LayerMask &&
 		a.Current == b.Current &&
-		ptrEqual(a.DOF, b.DOF)
+		ptrEqual(a.DOF, b.DOF) &&
+		ptrEqual(a.Panorama, b.Panorama) &&
+		ptrEqual(a.MotionBlur, b.MotionBlur)
 }
 
 func reflectionProbeEqual(a, b *ReflectionProbeDoc) bool {

@@ -491,6 +491,21 @@ if err := r.RecordDepthPrepass(enc); err != nil {
 
 `RecordDepthPrepass` 将不透明几何体以纯深度方式绘制到渲染器持有的单采样 `gpu.FormatDepth32Float` 纹理（尺寸由 `SetViewport` 决定），并在网格、地形、毛发与植被上遵循 alpha 遮罩裁剪、alpha-hash 抖动、可见性溶解、面剔除、镜像绕序与深度写入状态，运行 `render3d.SSAOPass.ComputeAO`，再将模糊后的 AO 纹理绑定到主渲染通道。当场景未设置 `environment.ssao`、已关闭、处于 `ShadingUnlit` 或辅助 AOV 模式（`ShadingDepth`、`ShadingNormal`、`ShadingObjectID`），或调用方在该帧未调用 `RecordDepthPrepass` 时，渲染器会绑定 1×1 白色回退 AO 纹理，使渲染结果与未开启 SSAO 时逐字节一致。预通道的绘制会计入该帧 `RenderStats` 的总数以及 `DepthPrepassDraws`、`DepthPrepassTriangles` 与 `DepthPrepassVertices`，由 `Plan().Stats` 与 `ImageRenderer.LastStats` 报告；`PrepareScene` 返回的统计不含预通道。
 
+### 路径追踪的相机光学
+
+透视相机可以带有只有路径追踪器才绘制的光学设置，通过 `lightbake` 的 `CameraRenderOptions.ApplySceneCamera` 或 `game render -renderer pathtrace` 使用：
+
+```yaml
+camera:
+  dof: {fStop: 1.4, focusDistance: 3, blades: 6, bladeRotation: 15}
+  panorama: {kind: fisheye-equisolid, focalLength: 10.5, sensorSize: 36, fieldOfView: 180}
+  motionBlur: {shutter: 0.5, position: center}
+```
+
+- `dof.blades`（至少为 3）把散景变成多边形，并按 `bladeRotation` 的角度逆时针旋转。光栅化器的散景仍为圆形。
+- `panorama.kind` 可取 `equirectangular`（`longitudeMin`/`longitudeMax`、`latitudeMin`/`latitudeMax`）、`fisheye-equidistant`（`fieldOfView`）、`fisheye-equisolid`（`fieldOfView`、`focalLength`、`sensorSize`）、`fisheye-polynomial`（`fieldOfView`、`sensorSize`，以及含 `k0` 到 `k4` 的 `polynomial`，与 Blender 的系数符号相反）、`mirror-ball` 或 `cylindrical`（经度范围，以及 `heightMin`/`heightMax`）。角度以度为单位，只有 `polynomial` 给出的角度是弧度；该类型不使用的字段会被拒绝。等距柱状和镜面球相机没有镜头，因此 `dof` 对它们不起作用。`RenderImage`、`ImageRenderer.RenderSceneCamera` 和 3D 子视口遇到全景相机会返回错误；把它的 `SceneCamera` 交给 `Renderer` 时绘制的是透视视图。
+- `motionBlur.shutter` 是快门打开的时长，以帧为单位，因此 0.5 就是 180 度快门；`position` 指定快门在该帧打开（`start`）、以该帧为中心（`center`，默认）还是在该帧关闭（`end`）；`steps`（2 到 129，默认 3）是其间摆放场景的次数。光栅化器忽略它。
+
 ### 景深
 
 `Camera.DepthOfField(cam, pixelScale)` 把相机的 `dof` 解析为针对 `cam` 的 `render3d.DepthOfFieldConfig`。`cam` 是用 `SceneCamera` 从该相机构建的 `*scene3d.Camera`，它的投影提供裁剪面以及深度是否为正交。省略的 `focusDistance` 与 `focusRange` 取 5 和 2。`maxBlur` 是以输出像素计的半径，渲染目标为输出分辨率的 `pixelScale` 倍时乘以 `pixelScale`（0 或更小的值按 1 处理）。相机没有 `dof`，或 `maxBlur` 与 `fStop` 都未设置时返回 false。`Built.ActiveDepthOfField(aspect, pixelScale)` 对当前活动相机做同样的解析。

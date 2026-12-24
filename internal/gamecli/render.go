@@ -41,7 +41,7 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 	msaaArg := fs.Int("msaa", 1, "software renderer sample count")
 	timelineArg := fs.String("timeline", "", "timeline cutscene file that poses the scene")
 	timeArg := fs.String("time", "", "timeline position to render, in seconds or as a fraction such as 3/24")
-	fpsArg := fs.Int("fps", 0, "frame rate of a -frames sequence")
+	fpsArg := fs.Int("fps", 0, "frame rate of a -frames sequence, or of the motion blur of a path-traced still (default the scene's render.fps, or 24)")
 	framesArg := fs.Int("frames", 0, "number of timeline frames to write; frame k is posed at k/fps seconds")
 	rendererArg := fs.String("renderer", "raster", "renderer: raster (software GPU) or pathtrace (experimental offline path tracer)")
 	sppArg := fs.Int("spp", 64, "path tracer samples per pixel")
@@ -99,7 +99,9 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 				return usagef("-time renders one frame; -frames poses frame k at k/fps, so pass one or the other")
 			case *framesArg > 0 && *fpsArg <= 0:
 				return usagef("-frames needs a positive -fps")
-			case *framesArg == 0 && *fpsArg != 0:
+			case *fpsArg < 0:
+				return usagef("-fps must be positive")
+			case *framesArg == 0 && *fpsArg != 0 && !strings.EqualFold(strings.TrimSpace(*rendererArg), "pathtrace"):
 				return usagef("-fps needs -frames")
 			case *framesArg > 0 && !set["out"]:
 				return usagef("-frames needs -out naming the directory to write the frames into")
@@ -234,19 +236,30 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 		renderAt := func(at time.Duration) (*image.RGBA, error) {
 			player.Seek(at)
 			if pathtrace {
-				var cam *scene3d.Camera
 				if timelineCamera {
-					if c3d, ok := player.Camera3D(); ok {
-						cam = &c3d
+					// As in a raster render, the timeline's own camera has none of a scene camera's optics.
+					if cam, ok := player.Camera3D(); ok {
+						return lightbake.RenderCameraImage(built, &cam, ptOpts)
 					}
 				}
-				if cam == nil {
-					var err error
-					if cam, err = resolveBuiltCamera(built, *cameraArg, aspect); err != nil {
-						return nil, err
-					}
+				c, err := resolveBuiltCamera(built, *cameraArg)
+				if err != nil {
+					return nil, err
 				}
-				return lightbake.RenderCameraImage(built, cam, ptOpts)
+				fps := float64(defaultMotionBlurFPS)
+				if *fpsArg > 0 {
+					fps = float64(*fpsArg)
+				} else if r := resolved.Render; r != nil && r.FPS != nil {
+					fps = float64(*r.FPS)
+				}
+				cam, frameOpts := c.SceneCamera(aspect), ptOpts
+				if err := frameOpts.ApplySceneCamera(c, cam, func(frames float64) (*scene3d.Camera, error) {
+					player.Seek(max(0, at+time.Duration(math.Round(frames*float64(time.Second)/fps))))
+					return c.SceneCamera(aspect), nil
+				}); err != nil {
+					return nil, err
+				}
+				return lightbake.RenderCameraImage(built, cam, frameOpts)
 			}
 			if timelineCamera {
 				if cam, ok := player.Camera3D(); ok {
@@ -330,31 +343,38 @@ func writeRenderPNG(path string, img image.Image) error {
 	return f.Close()
 }
 
+// defaultMotionBlurFPS is the frame rate a path-traced still reads a camera's motionBlur at without -fps or the scene's render.fps.
+const defaultMotionBlurFPS = 24
+
 // renderPathTraced builds doc and path-traces the camera named cameraID, or the scene's active camera when it is empty, with lightbake.RenderCameraImage.
 func renderPathTraced(doc *sceneformat.SceneDoc, assets scenemodel.ModelResolver, cameraID string, opts lightbake.CameraRenderOptions) (*image.RGBA, error) {
 	built, err := renderBuild(doc, scene3d.NewScene().Root(), assets)
 	if err != nil {
 		return nil, err
 	}
-	cam, err := resolveBuiltCamera(built, cameraID, doc.Render.EffectiveAspect(opts.Width, opts.Height))
+	c, err := resolveBuiltCamera(built, cameraID)
 	if err != nil {
+		return nil, err
+	}
+	cam := c.SceneCamera(doc.Render.EffectiveAspect(opts.Width, opts.Height))
+	if err := opts.ApplySceneCamera(c, cam, nil); err != nil {
 		return nil, err
 	}
 	return lightbake.RenderCameraImage(built, cam, opts)
 }
 
-func resolveBuiltCamera(built *scenemodel.Built, cameraID string, aspect float32) (*scene3d.Camera, error) {
+func resolveBuiltCamera(built *scenemodel.Built, cameraID string) (*scenemodel.Camera, error) {
 	if cameraID != "" {
 		for _, c := range built.Cameras {
 			if c != nil && c.Object == cameraID {
-				return c.SceneCamera(aspect), nil
+				return c, nil
 			}
 		}
 		return nil, errors.New("camera not found: " + cameraID)
 	}
-	cam, ok := built.ActiveCamera(aspect)
+	c, ok := built.ActiveCameraObject()
 	if !ok {
 		return nil, errors.New("scene has no active camera")
 	}
-	return cam, nil
+	return c, nil
 }

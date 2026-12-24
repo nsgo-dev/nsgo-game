@@ -491,6 +491,21 @@ if err := r.RecordDepthPrepass(enc); err != nil {
 
 `RecordDepthPrepass` draws opaque geometry depth-only into a single-sampled `gpu.FormatDepth32Float` texture owned by the renderer (sized by `SetViewport`), honoring alpha-mask cutouts, alpha-hash dithering, visibility dissolve, face culling, mirrored winding and depth-write state across meshes, terrain, fur and foliage, runs `render3d.SSAOPass.ComputeAO`, and binds the blurred AO texture for the main pass. When `environment.ssao` is absent, disabled, in `ShadingUnlit` or auxiliary AOV modes (`ShadingDepth`, `ShadingNormal`, `ShadingObjectID`), or when a caller never calls `RecordDepthPrepass` for the frame, the renderer binds a 1×1 white fallback AO texture so output is byte-identical to rendering without SSAO. The prepass draws count toward the frame's `RenderStats` totals and its `DepthPrepassDraws`, `DepthPrepassTriangles` and `DepthPrepassVertices`, which `Plan().Stats` and `ImageRenderer.LastStats` report; the stats `PrepareScene` returned are from before the prepass.
 
+### Path-traced camera optics
+
+A perspective camera can carry optics that only the path tracer draws, through `lightbake`'s `CameraRenderOptions.ApplySceneCamera` or `game render -renderer pathtrace`:
+
+```yaml
+camera:
+  dof: {fStop: 1.4, focusDistance: 3, blades: 6, bladeRotation: 15}
+  panorama: {kind: fisheye-equisolid, focalLength: 10.5, sensorSize: 36, fieldOfView: 180}
+  motionBlur: {shutter: 0.5, position: center}
+```
+
+- `dof.blades` (at least 3) shapes the bokeh as a polygon, turned counterclockwise by `bladeRotation` degrees. The rasterizer's bokeh stays round.
+- `panorama.kind` is `equirectangular` (`longitudeMin`/`longitudeMax`, `latitudeMin`/`latitudeMax`), `fisheye-equidistant` (`fieldOfView`), `fisheye-equisolid` (`fieldOfView`, `focalLength`, `sensorSize`), `fisheye-polynomial` (`fieldOfView`, `sensorSize`, `polynomial` with `k0` to `k4`, Blender's negated), `mirror-ball` or `cylindrical` (longitudes, `heightMin`/`heightMax`). Angles are in degrees, except those `polynomial` gives in radians, and a field the kind does not use is refused. Equirectangular and mirror-ball cameras have no lens, so their `dof` has no effect. `RenderImage`, `ImageRenderer.RenderSceneCamera` and 3D subviewports return an error for a panoramic camera; a `Renderer` given its `SceneCamera` draws the perspective view.
+- `motionBlur.shutter` is how long the shutter is open in frames, so 0.5 is a 180 degree shutter; `position` opens it at the frame (`start`), around it (`center`, the default) or closes it there (`end`); `steps` (2 to 129, default 3) is how many times the scene is posed meanwhile. The rasterizer ignores it.
+
 ### Depth of field
 
 `Camera.DepthOfField(cam, pixelScale)` resolves a camera's `dof` into a `render3d.DepthOfFieldConfig` for `cam`, the `*scene3d.Camera` built from it with `SceneCamera`, whose projection supplies the clip planes and whether depth is orthographic. Omitted `focusDistance` and `focusRange` use 5 and 2. `maxBlur` is a radius in output pixels, multiplied by `pixelScale` for a target rendered at `pixelScale` times the output resolution (a value of 0 or less means 1). It returns false when the camera has no `dof`, or neither `maxBlur` nor `fStop` is set. `Built.ActiveDepthOfField(aspect, pixelScale)` does the same for the active camera.
