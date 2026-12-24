@@ -454,7 +454,7 @@ func TestExportGLBNullExtrasWriteNone(t *testing.T) {
 	}
 }
 
-// skinScenesYAML holds a skinned body under level_a whose joints sit under level_b.
+// skinScenesYAML holds a skinned body under level_a whose joints sit under level_b. The body is a box whose envelope radius reaches both joints, so every product behind the vertices, normals, distances and weights Build bakes is exact and the golden is the same on every architecture, where arm64 fuses multiply-adds: a capsule's normalized normals differ there in the last bit, and so do its inverse-square fallback distances to two joints that tie, which swaps their JOINTS_0 order.
 const skinScenesYAML = `version: 4
 layers:
   - name: main
@@ -462,8 +462,8 @@ layers:
       - id: level_a
         children:
           - id: body
-            mesh: capsule
-            skin: {joints: [hip, knee]}
+            mesh: box
+            skin: {joints: [hip, knee], radius: 20}
       - id: level_b
         x: 10
         children:
