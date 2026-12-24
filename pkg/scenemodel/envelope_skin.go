@@ -434,7 +434,7 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 				return nil, fmt.Errorf("skin mesh part %d: %w", pi, err)
 			}
 		}
-		// Replace the drawable part's mesh with its world-space rest mesh, attach PartSkin, clear LODs (skinned parts never have LODs), and assign a unique unshared MeshID.
+		// Replace the drawable part's mesh with its world-space rest mesh, attach PartSkin, clear LODs (skinned parts never have LODs), and give it a MeshID of its own (replacedMeshID).
 		bakedMesh := render3d.Mesh{
 			Positions:    worldPosParts[pi],
 			Normals:      worldNrmParts[pi],
@@ -463,7 +463,7 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 		}
 		part.LODs = nil
 		part.lodLevels = nil
-		part.MeshID = b.allocUniqueMeshID()
+		part.MeshID = b.replacedMeshID(part.MeshID, part.meshKey)
 		part.meshKey = meshKey{}
 	}
 

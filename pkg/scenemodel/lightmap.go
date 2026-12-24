@@ -375,6 +375,8 @@ func (b *builder) applyLightmapSidecar(doc *sceneformat.SceneDoc, opts BuildOpti
 			if err != nil {
 				return fmt.Errorf("scenemodel: lightmap sidecar %q object %q uv2: %w", sidecarPath, entry.Object, err)
 			}
+			// Chosen before the per-corner expansion drops the canonical mesh key it tells apart.
+			meshID := b.replacedMeshID(part.MeshID, part.meshKey)
 			if entry.UV2.PerCorner {
 				expanded, err := expandMeshWithCornerUV2(part.Mesh, uv2s)
 				if err != nil {
@@ -392,7 +394,7 @@ func (b *builder) applyLightmapSidecar(doc *sceneformat.SceneDoc, opts BuildOpti
 				}
 				part.Mesh.UV2s = uv2s
 			}
-			part.MeshID = b.allocUniqueMeshID()
+			part.MeshID = meshID
 		}
 		part.Lightmap = &PartLightmap{
 			Texture:            atlas.tex,

@@ -595,3 +595,80 @@ layers:
 		t.Fatal("restoring left_box Part.Material did not match initial render")
 	}
 }
+
+// TestSidecarUV2OnDeformedPartKeepsItsMeshID checks that a lightmap sidecar's UV2 on a deformed plane replaces the geometry under the MeshID the deform already gave it alone, rather than taking another, while an undeformed plane keeps the shared plane ID.
+func TestSidecarUV2OnDeformedPartKeepsItsMeshID(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: main
+    objects:
+      - id: ground
+        mesh: plane
+        deform: [{kind: bend, angle: 30}]
+        lightmap: {static: true}
+      - id: other
+        mesh: plane
+        x: 3
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawable := func(b *scenemodel.Built, id string) *scenemodel.Drawable {
+		t.Helper()
+		for _, d := range b.Drawables {
+			if d.Object == id {
+				return d
+			}
+		}
+		t.Fatalf("no drawable for %q", id)
+		return nil
+	}
+	plain, err := scenemodel.BuildWith(doc, scene3d.NewNode("root"), scenemodel.NewAssets(fstest.MapFS{}), scenemodel.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ground := drawable(plain, "ground").Parts[0]
+	uv2, err := render3d.EncodeUV2Buffer(ground.Mesh.UVs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lm bytes.Buffer
+	if err := png.Encode(&lm, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	sidecar, err := render3d.EncodeLightmapSidecar(&render3d.LightmapSidecarDoc{
+		Version:   render3d.LightmapSidecarVersion,
+		SceneHash: sceneformat.LightmapSceneHash(doc),
+		Atlases:   []render3d.LightmapAtlasDoc{{ID: "a0", Path: "scenes/bent.lm.png", Width: 4, Height: 4, Encoding: "rgbm", RGBMMaxRange: 8}},
+		Objects: []render3d.LightmapObjectDoc{{
+			Object:    "ground",
+			Atlas:     "a0",
+			Scale:     render3d.LightmapVec2{1, 1},
+			Intensity: 1,
+			UV2:       render3d.LightmapUV2Doc{Source: render3d.LightmapUV2Bin, Buffer: "scenes/bent.uv2.bin", VertexCount: len(ground.Mesh.UVs)},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const scenePath = "scenes/bent.scene.yaml"
+	assets := fstest.MapFS{
+		render3d.LightmapSidecarPath(scenePath): {Data: sidecar},
+		"scenes/bent.lm.png":                    {Data: lm.Bytes()},
+		"scenes/bent.uv2.bin":                   {Data: uv2},
+	}
+	built, err := scenemodel.BuildWith(doc, scene3d.NewNode("root"), scenemodel.NewAssets(assets), scenemodel.BuildOptions{ScenePath: scenePath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lit, other := drawable(built, "ground").Parts[0], drawable(built, "other").Parts[0]
+	if lit.Lightmap == nil || len(lit.Mesh.UV2s) != len(lit.Mesh.Positions) {
+		t.Fatal("the deformed plane did not take the sidecar's lightmap and UV2")
+	}
+	if lit.MeshID != ground.MeshID || lit.MeshID == other.MeshID {
+		t.Fatalf("lightmapped ground MeshID %d, want the deformed plane's own %d, apart from the shared plane's %d", lit.MeshID, ground.MeshID, other.MeshID)
+	}
+	if built.Meshes != plain.Meshes {
+		t.Fatalf("Meshes = %d with the sidecar, want %d as without it", built.Meshes, plain.Meshes)
+	}
+}
