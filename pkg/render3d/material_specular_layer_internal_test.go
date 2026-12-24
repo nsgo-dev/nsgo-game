@@ -102,7 +102,7 @@ fn fs_main() -> @location(0) vec4<f32> {
 	return vec4<f32>(` + call + fmt.Sprintf(" * %g, 1.0);\n}\n", scale)
 				got := renderSpecularLayerProbe(t, sr, src)
 				for i, pair := range [3][2]float32{{float32(got.R), want.X}, {float32(got.G), want.Y}, {float32(got.B), want.Z}} {
-					if d := math.Abs(float64(pair[0]) - math.Round(float64(pair[1]*scale)*255)); d > 2 {
+					if d := math.Abs(float64(pair[0]) - math.Round(float64(pair[1]*scale)*255)); !(d <= 2) {
 						t.Fatalf("channel %d: GPU pixel %v (scale %g), CPU EvaluatePBRSpecularLayer %v", i, got, scale, want)
 					}
 				}
@@ -253,7 +253,7 @@ func TestProbeIBLSpecularLayerWGSLMatchesCPU(t *testing.T) {
 			want := EvaluateProbeIBLSpecularLayer(sh, ProbeBlendResult{}, skyPref, 1, math3d.Vec3Zero(), math3d.Vec3{Z: 1}, math3d.Vec3{Z: 1}, c.mat, 1, c.layer)
 			srgb := LinearToSRGB(math3d.Vec3{X: want[0], Y: want[1], Z: want[2]})
 			for i, pair := range [3][2]float32{{float32(got.R), srgb.X}, {float32(got.G), srgb.Y}, {float32(got.B), srgb.Z}} {
-				if d := math.Abs(float64(pair[0]) - math.Round(float64(math3d.Clamp(pair[1], 0, 1))*255)); d > 2 {
+				if d := math.Abs(float64(pair[0]) - math.Round(float64(math3d.Clamp(pair[1], 0, 1))*255)); !(d <= 2) {
 					t.Fatalf("channel %d: GPU pixel %v, CPU EvaluateProbeIBLSpecularLayer %v (sRGB %v)", i, got, want, srgb)
 				}
 			}
@@ -283,7 +283,7 @@ func TestSpecularLayerDefaultsMatchIOR(t *testing.T) {
 		gotIBL := EvaluateProbeIBLSpecularLayer(sh, ProbeBlendResult{}, nil, 1, math3d.Vec3Zero(), n, v, mat, 1, DefaultSpecularLayer())
 		wantIBL := EvaluateProbeIBL(sh, ProbeBlendResult{}, nil, 1, math3d.Vec3Zero(), n, v, [3]float32{mat.BaseColor.X, mat.BaseColor.Y, mat.BaseColor.Z}, mat.Metallic, mat.Roughness, 1)
 		for i := range gotIBL {
-			if math.Abs(float64(gotIBL[i]-wantIBL[i])) > 1e-5 {
+			if !(math.Abs(float64(gotIBL[i]-wantIBL[i])) <= 1e-5) {
 				t.Fatalf("%+v: EvaluateProbeIBLSpecularLayer(default) = %v, EvaluateProbeIBL %v", mat, gotIBL, wantIBL)
 			}
 		}
@@ -314,7 +314,7 @@ func TestSpecularLayerUniformEncode(t *testing.T) {
 	// A minimum above the thickness stays: glTF lets an inverted range invert the thickness map.
 	want := []float32{0.5, 0, 0, 1, 0.5, 1, 400, 300, dielectricF0FromIOR(2), 0, 0, 0}
 	for i, w := range want {
-		if got := f(i); math.Abs(float64(got-w)) > 1e-6 {
+		if got := f(i); !(math.Abs(float64(got-w)) <= 1e-6) {
 			t.Fatalf("float %d = %v, want %v (all %v)", i, got, w, out)
 		}
 	}
