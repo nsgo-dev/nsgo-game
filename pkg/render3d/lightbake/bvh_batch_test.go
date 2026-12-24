@@ -1,6 +1,7 @@
 package lightbake
 
 import (
+	"encoding/binary"
 	"math"
 	"math/rand/v2"
 	"sync"
@@ -35,6 +36,104 @@ func TestBatchTraceWGSLCompiles(t *testing.T) {
 	}
 	if _, err := gpu.CompileWGSL(lightingWGSL); err != nil {
 		t.Fatalf("CompileWGSL(lightingWGSL): %v", err)
+	}
+}
+
+// The slab test's inverse direction must be exactly the chosen lane. A vector select lowered to mix returned 0 or NaN for these lanes on AMD GPUs and NaN for the zero lanes on Apple GPUs (nsgo-dev/nsgo#5629, #5031).
+func TestRayInverseWGSLReturnsChosenLanes(t *testing.T) {
+	hw := openTestGPU(t)
+	dev := hw.Device()
+	const src = tracePrelude + `
+@fragment
+fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+ let lane = u32(p.x);
+ let bits = bitcast<u32>(rayInverse(rays[lane/3u].xyz)[lane%3u]) + u32(tree[0].w);
+ return vec4<f32>(f32(bits & 255u), f32((bits >> 8u) & 255u), f32((bits >> 16u) & 255u), f32(bits >> 24u))/255.0;
+}
+`
+	dirs := []math3d.Vec3{{Z: -1}, {X: 0.5, Y: -2}, {X: 4, Z: 1}, {X: 0.125, Y: -0.25, Z: -8}}
+	var want []float32
+	rays := make([]byte, 0, 16*len(dirs))
+	for _, d := range dirs {
+		for _, c := range [...]float32{d.X, d.Y, d.Z, 0} {
+			rays = binary.LittleEndian.AppendUint32(rays, math.Float32bits(c))
+		}
+		for _, c := range [...]float32{d.X, d.Y, d.Z} {
+			if c == 0 {
+				want = append(want, 1e30)
+			} else {
+				want = append(want, 1/c)
+			}
+		}
+	}
+	mod, err := gpu.CompileWGSL(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := dev.CreateBuffer(nil, gpu.BufferDesc{Size: 16, Usage: gpu.UsageStorage, Data: make([]byte, 16)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tree.Close()
+	rayBuf, err := dev.CreateBuffer(nil, gpu.BufferDesc{Size: uint64(len(rays)), Usage: gpu.UsageStorage, Data: rays})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rayBuf.Close()
+	tex, err := dev.CreateTexture(nil, gpu.TextureDesc{Width: uint32(len(want)), Height: 1, Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureRenderAttachment | gpu.TextureCopySrc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tex.Close()
+	layout, err := dev.CreateBindGroupLayout(nil, []gpu.BindGroupLayoutEntry{
+		{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingStorageRead},
+		{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingStorageRead},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer layout.Close()
+	group, err := dev.CreateBindGroup(nil, layout, []gpu.BindGroupEntry{{Binding: 0, Buffer: tree}, {Binding: 1, Buffer: rayBuf}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer group.Close()
+	pipe, err := dev.CreatePipeline(nil, gpu.PipelineDesc{
+		Vertex:      gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+		Fragment:    gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+		Layouts:     []*gpu.BindGroupLayout{layout},
+		Primitive:   gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, CullMode: gpu.CullNone},
+		Targets:     []gpu.ColorTargetState{{Format: gpu.FormatRGBA8Unorm, WriteMask: gpu.ColorWriteAll}},
+		SampleCount: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pipe.Close()
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{Texture: tex, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}}})
+	pass.SetPipeline(pipe)
+	pass.SetBindGroup(0, group)
+	pass.Draw(3, 0)
+	pass.End()
+	dev.Submit(enc.Finish())
+	var pixels []byte
+	var readErr error
+	dev.ReadTexture(tex, gpu.TextureRegion{}, func(data []byte, e error) { pixels, readErr = data, e })
+	hw.WaitIdle()
+	if err := hw.LastError(); err != nil {
+		t.Fatal(err)
+	}
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(pixels) != 4*len(want) {
+		t.Fatalf("read %d bytes, want %d", len(pixels), 4*len(want))
+	}
+	for i, w := range want {
+		if got := math.Float32frombits(binary.LittleEndian.Uint32(pixels[4*i:])); got != w {
+			t.Errorf("direction %v lane %d: rayInverse = %v, want %v", dirs[i/3], i%3, got, w)
+		}
 	}
 }
 
