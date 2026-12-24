@@ -35,6 +35,11 @@ type HostOptions struct {
 	Alpha func() float64
 	// Viewport optionally scales and clips 2D scenes rendered by the host through screen.Viewport. Transparent pushed 2D overlays treat a zero BarColor as core.Transparent so underlying 3D views remain visible in margin areas.
 	Viewport *screen.Viewport
+	// ResolutionScale, ResolutionScaleFunc, Sampling and SamplingFunc are core.Canvas's, set on every canvas the host draws 2D scenes on and on the transition overlay, so a game whose quality tier lowers its resolution, such as by quality.Selector.CanvasScale, keeps it across scenes and transitions. Controller.View scenes and Children are not scaled.
+	ResolutionScale     float32
+	ResolutionScaleFunc func() float32
+	Sampling            core.ImageSampling
+	SamplingFunc        func() core.ImageSampling
 	// Children are optional persistent native views (such as a global HUD, audio controls, or debug overlay) mounted above all scenes and transitions.
 	Children []core.Node
 }
@@ -97,8 +102,12 @@ func (m *Manager) View(opts HostOptions) core.Node {
 
 	// The overlay only repeats the scenes' pixels, so it is hidden from assistive technology whatever CanvasElementsHidden says.
 	transitionOverlay := core.Canvas{
-		TestID:         opts.TransitionTestID,
-		ElementsHidden: true,
+		TestID:              opts.TransitionTestID,
+		ElementsHidden:      true,
+		ResolutionScale:     opts.ResolutionScale,
+		ResolutionScaleFunc: opts.ResolutionScaleFunc,
+		Sampling:            opts.Sampling,
+		SamplingFunc:        opts.SamplingFunc,
 		Style: core.Style{
 			Position:      core.Absolute,
 			Top:           core.Pt(0),
@@ -517,8 +526,12 @@ func (m *Manager) buildSceneEntryView(rowScope *core.Scope, ms *managedScene, op
 			canvasStyle.PointerEvents = core.PointerEventsNone
 		}
 		canvas := core.Canvas{
-			Style:          canvasStyle,
-			ElementsHidden: opts.CanvasElementsHidden,
+			Style:               canvasStyle,
+			ElementsHidden:      opts.CanvasElementsHidden,
+			ResolutionScale:     opts.ResolutionScale,
+			ResolutionScaleFunc: opts.ResolutionScaleFunc,
+			Sampling:            opts.Sampling,
+			SamplingFunc:        opts.SamplingFunc,
 			Draw: func(d *core.Drawing, size core.Size) {
 				if m.rev != nil {
 					_ = m.rev.Get()

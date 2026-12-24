@@ -52,6 +52,15 @@ canvas := core.Canvas{
 }
 ```
 
+A game drawn by `scene.Manager.View` sets the same two on its `HostOptions`, which passes them to every 2D scene's canvas and the transition overlay:
+
+```go
+host := mgr.View(scene.HostOptions{
+	ResolutionScaleFunc: scale.Get,
+	SamplingFunc:        sampling.Get,
+})
+```
+
 ## The starting level
 
 `DeviceFromEnv(cx.Env())` reads the operating system, idiom, device model, OS version and CPU count; the count is 0 on the web, where Go always reports 1. It leaves `Device.GPU` nil. A game whose `gpu.View` gets its device in `OnReady` passes it to `DeviceFromView(cx.Env(), dev)`, which returns the same `Device` with `GPU` set from `dev.Capabilities()`:
