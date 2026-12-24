@@ -223,7 +223,7 @@ func TestTransmissionBounces(t *testing.T) {
 	}
 	// Each pane passes (1 - 0.04)^2 of the light straight on.
 	want := math.Pow(0.96, 20)
-	if m := mean(CameraRenderOptions{Bounces: 24, DiffuseBounces: 1, GlossyBounces: 1, TransmissionBounces: 24}); math.Abs(m-want) > 0.08 {
+	if m := mean(CameraRenderOptions{Bounces: 24, DiffuseBounces: 1, GlossyBounces: 1, TransmissionBounces: 24}); !(math.Abs(m-want) <= 0.08) {
 		t.Errorf("24 transmission bounces see %v through ten panes, want about %v", m, want)
 	}
 }
@@ -250,7 +250,7 @@ func TestDiffuseBounces(t *testing.T) {
 	limited := mean(CameraRenderOptions{Bounces: 8, DiffuseBounces: 1, GlossyBounces: 1})
 	t.Logf("Bounces 1 %.4f, Bounces 8 %.4f, limited %.4f", one, long, limited)
 	// The rough specular lobe that is left, Schlick's rise at grazing angles, adds its own bounce.
-	if !(long > 1.5*one) || math.Abs(limited/one-1) > 0.08 {
+	if !(long > 1.5*one) || !(math.Abs(limited/one-1) <= 0.08) {
 		t.Errorf("DiffuseBounces 1 gives %v, want Bounces 1's %v and well under Bounces 8's %v", limited, one, long)
 	}
 }
@@ -326,7 +326,7 @@ func TestExhaustedLobesKeepDirectLight(t *testing.T) {
 		for _, limits := range tc.limits {
 			got := mean(limits, 2)
 			t.Logf("%s %v: %.4f, light sampling alone %.4f", name, limits, got, want)
-			if !(want > 0.1) || math.Abs(got/want-1) > 0.02 {
+			if !(want > 0.1) || !(math.Abs(got/want-1) <= 0.02) {
 				t.Errorf("%s: limits %v give %v, want %v", name, limits, got, want)
 			}
 		}
@@ -335,7 +335,7 @@ func TestExhaustedLobesKeepDirectLight(t *testing.T) {
 
 func TestClampLuminance(t *testing.T) {
 	c := clampLuminance(math3d.Vec3{X: 40, Y: 20, Z: 10}, 2)
-	if relErr(luminance(c), 2) > 1e-5 || relErr(c.X, 4*c.Z) > 1e-5 {
+	if !(relErr(luminance(c), 2) <= 1e-5) || !(relErr(c.X, 4*c.Z) <= 1e-5) {
 		t.Errorf("clamped to %v (luminance %v), want luminance 2 and the same hue", c, luminance(c))
 	}
 	dim := math3d.Vec3{X: 1, Y: 1, Z: 1}
@@ -343,7 +343,7 @@ func TestClampLuminance(t *testing.T) {
 		t.Errorf("dim light changed to %v", got)
 	}
 	inf := float32(math.Inf(1))
-	if got := clampLuminance(math3d.Vec3{X: inf, Y: 1}, 2); !isFiniteVec3(got) || luminance(got) > 2.001 {
+	if got := clampLuminance(math3d.Vec3{X: inf, Y: 1}, 2); !isFiniteVec3(got) || !(luminance(got) <= 2.001) {
 		t.Errorf("infinite light clamps to %v", got)
 	}
 	// A term left at 0 keeps the default limit after a diffuse bounce, and infinity removes it.
@@ -423,7 +423,7 @@ func TestClampDirect(t *testing.T) {
 	scene.Lights[0].Direction = math3d.Vec3{Z: -1}
 	o.ClampDirect = 0.5
 	for i, c := range renderPaths(t, scene, floorCamera(), o).Pix {
-		if relErr(luminance(c), 0.5) > 1e-4 {
+		if !(relErr(luminance(c), 0.5) <= 1e-4) {
 			t.Fatalf("sunlit pixel %d has luminance %v, want ClampDirect's 0.5", i, luminance(c))
 		}
 	}
@@ -447,7 +447,7 @@ func TestRefractionPdf(t *testing.T) {
 				refracted++
 			}
 		}
-		if got, want := sum/count, refracted/count; math.Abs(got/want-1) > 0.02 {
+		if got, want := sum/count, refracted/count; !(math.Abs(got/want-1) <= 0.02) {
 			t.Errorf("eta %v: density integrates to %v, want %v", eta, got, want)
 		}
 	}
@@ -462,11 +462,11 @@ func TestFilterGlossy(t *testing.T) {
 	}
 	ps.advance(diffuseBounce, false, 0.2)
 	want := float32(math.Sqrt(0.5 * math.Sqrt(0.8)))
-	if got := ps.widen(mirror); relErr(got.Roughness, want) > 1e-5 || mirror.Roughness != 0 {
+	if got := ps.widen(mirror); !(relErr(got.Roughness, want) <= 1e-5) || mirror.Roughness != 0 {
 		t.Errorf("roughness after a diffuse bounce = %v, want %v on a copy", got.Roughness, want)
 	}
 	ps.advance(glossyBounce, true, 5000)
-	if got := ps.widen(&Material{Roughness: 0.9}); got.Roughness != 0.9 || relErr(got.ClearcoatRoughness, want) > 1e-5 {
+	if got := ps.widen(&Material{Roughness: 0.9}); got.Roughness != 0.9 || !(relErr(got.ClearcoatRoughness, want) <= 1e-5) {
 		t.Errorf("a rough lobe became %v with coat %v", got.Roughness, got.ClearcoatRoughness)
 	}
 
@@ -547,7 +547,7 @@ func TestCausticToggles(t *testing.T) {
 			t.Errorf("DisableRefractiveCaustics leaves luminance %v from the mirror", m)
 		}
 		o.DisableReflectiveCaustics = true
-		if m := maxLuminance(renderPaths(t, scene, floorCamera(), o)); m > 1e-3 {
+		if m := maxLuminance(renderPaths(t, scene, floorCamera(), o)); !(m <= 1e-3) {
 			t.Errorf("DisableReflectiveCaustics leaves luminance %v from the mirror", m)
 		}
 	})
@@ -561,19 +561,19 @@ func TestEvalMatte(t *testing.T) {
 	s := newSurface(&m, m.BaseColor, n.Dot(v))
 	glossy := s
 	s.dropGlossy()
-	if s.pSpec != 0 || s.pCoat != 0 || relErr(s.pDiffuse+s.pTrans, 1) > 1e-5 {
+	if s.pSpec != 0 || s.pCoat != 0 || !(relErr(s.pDiffuse+s.pTrans, 1) <= 1e-5) {
 		t.Fatalf("lobe probabilities %v %v %v %v", s.pDiffuse, s.pSpec, s.pCoat, s.pTrans)
 	}
 	for _, l := range []math3d.Vec3{{X: -0.5, Z: 1}, {X: 0.3, Y: 0.8, Z: 0.4}, {X: -0.9, Z: 0.1}} {
 		l = l.Norm()
 		want, _ := pbrLobes(n, v, l, &glossy.pbr)
-		if got := s.evalReflect(n, v, l); got.Sub(want).Len() > 1e-5 {
+		if got := s.evalReflect(n, v, l); !(got.Sub(want).Len() <= 1e-5) {
 			t.Errorf("toward %v: %v, want %v", l, got, want)
 		}
 	}
 	bare := s.evalReflect(n, v, n)
 	s.pbr.Sheen = render3d.SheenFeature{Color: [3]float32{0, 0, 1}, Roughness: 0.5}
-	if got := s.evalReflect(n, v, n); !(got.Z > bare.Z) || got.X > bare.X {
+	if got := s.evalReflect(n, v, n); !(got.Z > bare.Z) || !(got.X <= bare.X) {
 		t.Errorf("with blue sheen %v, without %v", got, bare)
 	}
 }
@@ -648,7 +648,7 @@ func TestExhaustedEmittersSeeShapedLightsWithTransmissiveShadows(t *testing.T) {
 			want, _ := rt.exhaustedEmitters(r, pdf, nil, &linkPath{}, nil, nil)
 			rt.transmissiveShadows = true
 			got, _ := rt.exhaustedEmitters(r, pdf, nil, &linkPath{}, nil, nil)
-			if !(luminance(want) > 0) || math.Abs(float64(luminance(got)/luminance(want))-1) > 1e-4 {
+			if !(luminance(want) > 0) || !(math.Abs(float64(luminance(got)/luminance(want))-1) <= 1e-4) {
 				t.Errorf("light %d, pdf %v: with TransmissiveShadows %v, without %v", i, pdf, got, want)
 			}
 		}

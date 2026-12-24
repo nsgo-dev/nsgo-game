@@ -640,7 +640,7 @@ func TestSampledRaysFindLightBehindGlass(t *testing.T) {
 		sampled, unsampled := sum(0.3), sum(0)
 		scene.Meshes = append(scene.Meshes, glassPane(t))
 		for _, c := range [][2]float32{{sum(0.3), sampled}, {sum(0), unsampled}} {
-			if want := c[1] * 0.96 * 0.96; !(want > 0) || math.Abs(float64(c[0]/want)-1) > 0.01 {
+			if want := c[1] * 0.96 * 0.96; !(want > 0) || !(math.Abs(float64(c[0]/want)-1) <= 0.01) {
 				t.Errorf("%s: %v behind glass, want %v", name, c[0], want)
 			}
 		}
@@ -809,7 +809,7 @@ func TestFibersBesideGlassWithTransmissiveShadows(t *testing.T) {
 	opts := CameraRenderOptions{Width: 8, Height: 8, Samples: 256, Bounces: 3, TransmissiveShadows: true}
 	want := luminance(meanPix(renderHair(t, scene, opts)))
 	scene.Meshes = append(scene.Meshes, StaticMesh{Object: "glass", Mesh: unitCube(t), World: math3d.Translate(math3d.Vec3{X: 30}), Material: Material{BaseColor: math3d.Vec3One(), Transmission: 1, IOR: 1.5}})
-	if got := luminance(meanPix(renderHair(t, scene, opts))); !(want > 0) || math.Abs(float64(got/want)-1) > 0.02 {
+	if got := luminance(meanPix(renderHair(t, scene, opts))); !(want > 0) || !(math.Abs(float64(got/want)-1) <= 0.02) {
 		t.Errorf("radiance %v beside glass, want %v", got, want)
 	}
 }
