@@ -2693,18 +2693,18 @@ func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, 
 		if err != nil {
 			return -1, fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
 		}
-		if tc := p.Material.UVTexCoord; tc > 0 {
+		if field, tc := exportedUVSet(&p.Material); tc > 0 {
 			attrName := fmt.Sprintf("TEXCOORD_%d", tc)
 			if _, ok := acc.attrs[attrName]; !ok {
-				return -1, fmt.Errorf("scenemodel: object %q part %d: material %q UVTexCoord = %d requires %s on mesh", d.Object, pi, p.MaterialExportName(), tc, attrName)
+				return -1, fmt.Errorf("scenemodel: object %q part %d: material %q %s = %d requires %s on mesh", d.Object, pi, p.MaterialExportName(), field, tc, attrName)
 			}
 		}
 		for vi := range p.Variants {
 			v := &p.Variants[vi]
-			if tc := v.Material.UVTexCoord; tc > 0 {
+			if field, tc := exportedUVSet(&v.Material); tc > 0 {
 				attrName := fmt.Sprintf("TEXCOORD_%d", tc)
 				if _, ok := acc.attrs[attrName]; !ok {
-					return -1, fmt.Errorf("scenemodel: object %q part %d: variant %d material %q UVTexCoord = %d requires %s on mesh", d.Object, pi, v.Variant, v.MaterialExportName(), tc, attrName)
+					return -1, fmt.Errorf("scenemodel: object %q part %d: variant %d material %q %s = %d requires %s on mesh", d.Object, pi, v.Variant, v.MaterialExportName(), field, tc, attrName)
 				}
 			}
 		}
@@ -3727,26 +3727,19 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			return nil
 		}
 		if uvExt == nil {
-			tr := exportGLTFTextureTransform{}
-			off := [2]float32{cleanFloat32(uvNorm.Offset[0]), cleanFloat32(uvNorm.Offset[1])}
-			sc := [2]float32{cleanFloat32(uvNorm.Scale[0]), cleanFloat32(uvNorm.Scale[1])}
-			if off != [2]float32{0, 0} {
-				tr.Offset = &off
-			}
-			if uvRot != 0 {
-				tr.Rotation = uvRot
-			}
-			if sc != [2]float32{1, 1} {
-				tr.Scale = &sc
-			}
-			if uvTexCoord > 0 {
-				tc := uvTexCoord
-				tr.TexCoord = &tc
-			}
-			uvExt = map[string]any{"KHR_texture_transform": tr}
-			e.extUsed["KHR_texture_transform"] = true
+			uvExt = e.textureTransformExt(uvNorm.Offset, uvNorm.Scale, uvRot, uvTexCoord)
 		}
 		return uvExt
+	}
+
+	// slotUVExt returns the texture transform of a core texture whose own UVs are slot: the material's when slot sets none, or when it turns about a Center, which glTF cannot write.
+	resolvedUVs := resolveMaterialSlotUVs(&m)
+	slotUVExt := func(slot, resolved render3d.TextureUV) map[string]any {
+		if slot.Sanitized().IsIdentity() && m.SlotUVs.BaseColor.Sanitized().IsIdentity() || resolved.Transform.Center != (math3d.Vec2{}) {
+			return makeUVExt()
+		}
+		n := resolved.Transform.Normalized()
+		return e.textureTransformExt(n.Offset, n.Scale, n.Rotation, int(resolved.UVSet))
 	}
 
 	exportedAnyTex := false
@@ -3770,7 +3763,7 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 	} else if ok {
 		gm.PBRMetallicRoughness.BaseColorTexture = &exportGLTFTextureInfo{
 			Index:      texIdx,
-			Extensions: makeUVExt(),
+			Extensions: slotUVExt(m.SlotUVs.BaseColor, resolvedUVs.BaseColor),
 		}
 	}
 
@@ -3780,7 +3773,7 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 	} else if ok {
 		gm.PBRMetallicRoughness.MetallicRoughnessTexture = &exportGLTFTextureInfo{
 			Index:      texIdx,
-			Extensions: makeUVExt(),
+			Extensions: slotUVExt(m.SlotUVs.MetallicRoughness, resolvedUVs.MetallicRoughness),
 		}
 		exportedMRTex = true
 	}
@@ -3795,7 +3788,7 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			exportedAnyTex = true
 			gm.PBRMetallicRoughness.MetallicRoughnessTexture = &exportGLTFTextureInfo{
 				Index:      texIdx,
-				Extensions: makeUVExt(),
+				Extensions: slotUVExt(m.SlotUVs.MetallicRoughness, resolvedUVs.MetallicRoughness),
 			}
 		case rt.KTX2 != nil:
 			dec, err := ktx2.DecodeRGBA(rt.KTX2.Bytes, 0)
@@ -3817,7 +3810,7 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			exportedAnyTex = true
 			gm.PBRMetallicRoughness.MetallicRoughnessTexture = &exportGLTFTextureInfo{
 				Index:      texIdx,
-				Extensions: makeUVExt(),
+				Extensions: slotUVExt(m.SlotUVs.MetallicRoughness, resolvedUVs.MetallicRoughness),
 			}
 		case rt.Encoded != nil && len(rt.Encoded.Bytes) > 0:
 			dec, _, err := image.Decode(bytes.NewReader(rt.Encoded.Bytes))
@@ -3839,7 +3832,7 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			exportedAnyTex = true
 			gm.PBRMetallicRoughness.MetallicRoughnessTexture = &exportGLTFTextureInfo{
 				Index:      texIdx,
-				Extensions: makeUVExt(),
+				Extensions: slotUVExt(m.SlotUVs.MetallicRoughness, resolvedUVs.MetallicRoughness),
 			}
 		}
 	}
@@ -3849,7 +3842,7 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 	} else if ok {
 		info := &exportGLTFNormalTextureInfo{
 			Index:      texIdx,
-			Extensions: makeUVExt(),
+			Extensions: slotUVExt(m.SlotUVs.Normal, resolvedUVs.Normal),
 		}
 		if sc := cleanFloat32(m.NormalScale); sc != 1 {
 			info.Scale = &sc
@@ -3862,7 +3855,7 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 	} else if ok {
 		info := &exportGLTFOcclusionTextureInfo{
 			Index:      texIdx,
-			Extensions: makeUVExt(),
+			Extensions: slotUVExt(m.SlotUVs.Occlusion, resolvedUVs.Occlusion),
 		}
 		if st := cleanFloat32(m.OcclusionStrength); st != 1 {
 			info.Strength = &st
@@ -3875,7 +3868,7 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 	} else if ok {
 		gm.EmissiveTexture = &exportGLTFTextureInfo{
 			Index:      texIdx,
-			Extensions: makeUVExt(),
+			Extensions: slotUVExt(m.SlotUVs.Emissive, resolvedUVs.Emissive),
 		}
 	}
 
@@ -4055,6 +4048,50 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 	idx := len(e.materials)
 	e.materials = append(e.materials, gm)
 	return idx, nil
+}
+
+// exportedUVSet returns the UV set above 0 that m's exported textures read and the Material field that selects it, or 0 when every one reads TEXCOORD_0.
+func exportedUVSet(m *Material) (field string, set int) {
+	if m.UVTexCoord > 0 {
+		return "UVTexCoord", m.UVTexCoord
+	}
+	for _, s := range []struct {
+		field string
+		tex   *Texture
+		uv    render3d.TextureUV
+	}{
+		{"SlotUVs.BaseColor.UVSet", m.BaseColorTexture, m.SlotUVs.BaseColor},
+		{"SlotUVs.MetallicRoughness.UVSet", m.MetallicRoughnessTexture, m.SlotUVs.MetallicRoughness},
+		{"SlotUVs.Normal.UVSet", m.NormalTexture, m.SlotUVs.Normal},
+		{"SlotUVs.Occlusion.UVSet", m.OcclusionTexture, m.SlotUVs.Occlusion},
+		{"SlotUVs.Emissive.UVSet", m.EmissiveTexture, m.SlotUVs.Emissive},
+	} {
+		if s.tex != nil && s.uv.UVSet == 1 {
+			return s.field, 1
+		}
+	}
+	return "", 0
+}
+
+// textureTransformExt returns the KHR_texture_transform extension of a texture sampled at UV set texCoord with offset, scale and rotation, nil when they change nothing.
+func (e *glbExporter) textureTransformExt(offset, scale [2]float32, rotation float32, texCoord int) map[string]any {
+	off := [2]float32{cleanFloat32(offset[0]), cleanFloat32(offset[1])}
+	sc := [2]float32{cleanFloat32(scale[0]), cleanFloat32(scale[1])}
+	tr := exportGLTFTextureTransform{Rotation: cleanFloat32(rotation)}
+	if off != [2]float32{0, 0} {
+		tr.Offset = &off
+	}
+	if sc != [2]float32{1, 1} {
+		tr.Scale = &sc
+	}
+	if texCoord > 0 {
+		tr.TexCoord = &texCoord
+	}
+	if tr == (exportGLTFTextureTransform{}) {
+		return nil
+	}
+	e.extUsed["KHR_texture_transform"] = true
+	return map[string]any{"KHR_texture_transform": tr}
 }
 
 // droppedMaterialProperties lists the Material settings Renderer or the path tracer draws that ExportGLB has no glTF 2.0 property or ratified extension to write, each named after its material file key; a material that sets one is recorded as a "material_property" skip. A setting of the built-in lit shading counts only where Renderer would draw it (see the Material field docs). A setting the exporter learns to write leaves this list.

@@ -2346,16 +2346,8 @@ func (s *sceneCheck) materialFile(p string) {
 		s.yamlError(p, data, err)
 		return
 	}
-	type layerMap struct {
-		path []string
-		m    *resource.TextureMap
-	}
-	layerMaps := []layerMap{{[]string{"clearcoatMap", "texture"}, mat.ClearcoatMap}, {[]string{"clearcoatRoughnessMap", "texture"}, mat.ClearcoatRoughnessMap}, {[]string{"transmissionMap", "texture"}, mat.TransmissionMap}}
-	if mat.Sheen != nil {
-		layerMaps = append(layerMaps, layerMap{[]string{"sheen", "colorMap", "texture"}, mat.Sheen.ColorMap}, layerMap{[]string{"sheen", "roughnessMap", "texture"}, mat.Sheen.RoughnessMap})
-	}
-	hasLayerMap := slices.ContainsFunc(layerMaps, func(l layerMap) bool { return l.m != nil })
-	if mat.ShaderGraph != "" || mat.Texture != "" || mat.NormalMap != nil || mat.ORMMap != "" || mat.MetallicMap != "" || mat.RoughnessMap != "" || mat.EmissiveMap != nil || mat.HeightMap != nil || mat.TintMask != nil || mat.Displacement != nil || mat.Outline != nil && mat.Outline.WidthMap.Texture != "" || mat.Toon.FaceShadow != nil || mat.Toon.Ramp != "" || hasLayerMap {
+	layerMaps := mat.LayerMaps()
+	if mat.ShaderGraph != "" || mat.Texture != "" || mat.NormalMap != nil || mat.ORMMap != "" || mat.MetallicMap != "" || mat.RoughnessMap != "" || mat.EmissiveMap != nil || mat.HeightMap != nil || mat.TintMask != nil || mat.Displacement != nil || mat.Outline != nil && mat.Outline.WidthMap.Texture != "" || mat.Toon.FaceShadow != nil || mat.Toon.Ramp != "" || len(layerMaps) > 0 {
 		var root yaml.Node
 		if err := yaml.Unmarshal(data, &root); err != nil {
 			s.yamlError(p, data, err) // ParseAs read it, so this does not happen.
@@ -2396,9 +2388,7 @@ func (s *sceneCheck) materialFile(p string) {
 			s.imageRef(p, yamlLine(&root, []string{"toon", "ramp"}), s.project, mat.Toon.Ramp, "toon ramp")
 		}
 		for _, l := range layerMaps {
-			if l.m != nil {
-				s.imageRef(p, yamlLine(&root, l.path), s.project, l.m.Texture, strings.Join(l.path[:len(l.path)-1], ".")+" texture")
-			}
+			s.imageRef(p, yamlLine(&root, append(slices.Clone(l.Path), "texture")), s.project, l.Map.Texture, strings.Join(l.Path, ".")+" texture")
 		}
 	}
 }

@@ -1261,6 +1261,12 @@ func clearBuiltinShading(m *resource.Material) {
 	m.Metallic = 0
 	m.Clearcoat = 0
 	m.ClearcoatRoughness = 0
+	m.ClearcoatMap = nil
+	m.ClearcoatRoughnessMap = nil
+	m.ClearcoatNormalMap = nil
+	m.TransmissionMap = nil
+	m.TextureUV = nil
+	m.ORMMapUV = nil
 	m.Roughness = nil
 	m.Transmission = 0
 	m.IOR = 0
@@ -1281,6 +1287,10 @@ func clearBuiltinShading(m *resource.Material) {
 	m.Rim = nil
 	m.Backlight = nil
 	m.Anisotropy = nil
+	m.Specular = nil
+	m.Volume = nil
+	m.Sheen = nil
+	m.Subsurface = nil
 	m.Bevel = nil
 	m.AmbientOcclusion = nil
 	m.VertexColors = false

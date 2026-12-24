@@ -32,6 +32,9 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalScalar(&local.ClearcoatRoughness, b.ClearcoatRoughness, src.ClearcoatRoughness)
 	mergeLocalTextureMap(&local.ClearcoatMap, b.ClearcoatMap, src.ClearcoatMap)
 	mergeLocalTextureMap(&local.ClearcoatRoughnessMap, b.ClearcoatRoughnessMap, src.ClearcoatRoughnessMap)
+	mergeLocalTextureMap(&local.ClearcoatNormalMap, b.ClearcoatNormalMap, src.ClearcoatNormalMap)
+	mergeLocalPtr(&local.TextureUV, b.TextureUV, src.TextureUV)
+	mergeLocalPtr(&local.ORMMapUV, b.ORMMapUV, src.ORMMapUV)
 	mergeLocalPtr(&local.Roughness, b.Roughness, src.Roughness)
 	mergeLocalScalar(&local.Transmission, b.Transmission, src.Transmission)
 	mergeLocalTextureMap(&local.TransmissionMap, b.TransmissionMap, src.TransmissionMap)
@@ -89,6 +92,8 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalRim(&local.Rim, b.Rim, src.Rim)
 	mergeLocalBacklight(&local.Backlight, b.Backlight, src.Backlight)
 	mergeLocalAnisotropy(&local.Anisotropy, b.Anisotropy, src.Anisotropy)
+	mergeLocalSpecular(&local.Specular, b.Specular, src.Specular)
+	mergeLocalVolume(&local.Volume, b.Volume, src.Volume)
 	mergeLocalSheen(&local.Sheen, b.Sheen, src.Sheen)
 	mergeLocalSubsurface(&local.Subsurface, b.Subsurface, src.Subsurface)
 	mergeLocalBevel(&local.Bevel, b.Bevel, src.Bevel)
@@ -135,7 +140,11 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 	out.Outline = clonePtr(m.Outline)
 	out.Rim = clonePtr(m.Rim)
 	out.Backlight = cloneBacklightCopy(m.Backlight)
-	out.Anisotropy = clonePtr(m.Anisotropy)
+	out.Anisotropy = cloneAnisotropyCopy(m.Anisotropy)
+	out.Specular = cloneSpecularCopy(m.Specular)
+	out.Volume = cloneVolumeCopy(m.Volume)
+	out.ClearcoatNormalMap = cloneTextureMapCopy(m.ClearcoatNormalMap)
+	out.TextureUV, out.ORMMapUV = clonePtr(m.TextureUV), clonePtr(m.ORMMapUV)
 	out.Sheen = cloneSheenCopy(m.Sheen)
 	out.Subsurface = clonePtr(m.Subsurface)
 	out.Bevel = clonePtr(m.Bevel)
@@ -181,6 +190,8 @@ func cloneTextureMapCopy(m *resource.TextureMap) *resource.TextureMap {
 		Scale:    clonePtr(m.Scale),
 		Strength: clonePtr(m.Strength),
 		Repeat:   clonePtr(m.Repeat),
+		UVSet:    m.UVSet,
+		UV:       clonePtr(m.UV),
 	}
 }
 
@@ -205,7 +216,7 @@ func textureMapsEqual(a, b *resource.TextureMap) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	return a.Texture == b.Texture && ptrEqual(a.Scale, b.Scale) && ptrEqual(a.Strength, b.Strength) && ptrEqual(a.Repeat, b.Repeat)
+	return a.Texture == b.Texture && ptrEqual(a.Scale, b.Scale) && ptrEqual(a.Strength, b.Strength) && ptrEqual(a.Repeat, b.Repeat) && a.UVSet == b.UVSet && ptrEqual(a.UV, b.UV)
 }
 
 func cloneHeightMapCopy(m *resource.HeightMap) *resource.HeightMap {
@@ -284,15 +295,92 @@ func mergeLocalBacklight(local **resource.BacklightSettings, base, src *resource
 }
 
 func mergeLocalAnisotropy(local **resource.AnisotropySettings, base, src *resource.AnisotropySettings) {
-	if ptrEqual(*local, base) {
-		if !ptrEqual(src, base) {
-			*local = clonePtr(src)
+	if anisotropyEqual(*local, base) {
+		if !anisotropyEqual(src, base) {
+			*local = cloneAnisotropyCopy(src)
 		}
 		return
 	}
 	if *local != nil && base != nil && src != nil {
 		mergeLocalScalar(&(*local).Strength, base.Strength, src.Strength)
 		mergeLocalScalar(&(*local).Rotation, base.Rotation, src.Rotation)
+		mergeLocalTextureMap(&(*local).Map, base.Map, src.Map)
+	}
+}
+
+func cloneAnisotropyCopy(a *resource.AnisotropySettings) *resource.AnisotropySettings {
+	if a == nil {
+		return nil
+	}
+	out := *a
+	out.Map = cloneTextureMapCopy(a.Map)
+	return &out
+}
+
+func anisotropyEqual(a, b *resource.AnisotropySettings) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Strength == b.Strength && a.Rotation == b.Rotation && textureMapsEqual(a.Map, b.Map)
+}
+
+func cloneSpecularCopy(s *resource.SpecularSettings) *resource.SpecularSettings {
+	if s == nil {
+		return nil
+	}
+	return &resource.SpecularSettings{Factor: clonePtr(s.Factor), Color: s.Color, Map: cloneTextureMapCopy(s.Map), ColorMap: cloneTextureMapCopy(s.ColorMap)}
+}
+
+func specularEqual(a, b *resource.SpecularSettings) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return ptrEqual(a.Factor, b.Factor) && a.Color == b.Color && textureMapsEqual(a.Map, b.Map) && textureMapsEqual(a.ColorMap, b.ColorMap)
+}
+
+func mergeLocalSpecular(local **resource.SpecularSettings, base, src *resource.SpecularSettings) {
+	if specularEqual(*local, base) {
+		if !specularEqual(src, base) {
+			*local = cloneSpecularCopy(src)
+		}
+		return
+	}
+	if *local != nil && base != nil && src != nil {
+		mergeLocalPtr(&(*local).Factor, base.Factor, src.Factor)
+		mergeLocalScalar(&(*local).Color, base.Color, src.Color)
+		mergeLocalTextureMap(&(*local).Map, base.Map, src.Map)
+		mergeLocalTextureMap(&(*local).ColorMap, base.ColorMap, src.ColorMap)
+	}
+}
+
+func cloneVolumeCopy(v *resource.VolumeSettings) *resource.VolumeSettings {
+	if v == nil {
+		return nil
+	}
+	out := *v
+	out.ThicknessMap, out.AttenuationDistance = cloneTextureMapCopy(v.ThicknessMap), clonePtr(v.AttenuationDistance)
+	return &out
+}
+
+func volumeEqual(a, b *resource.VolumeSettings) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Thickness == b.Thickness && a.AttenuationColor == b.AttenuationColor && ptrEqual(a.AttenuationDistance, b.AttenuationDistance) && textureMapsEqual(a.ThicknessMap, b.ThicknessMap)
+}
+
+func mergeLocalVolume(local **resource.VolumeSettings, base, src *resource.VolumeSettings) {
+	if volumeEqual(*local, base) {
+		if !volumeEqual(src, base) {
+			*local = cloneVolumeCopy(src)
+		}
+		return
+	}
+	if *local != nil && base != nil && src != nil {
+		mergeLocalScalar(&(*local).Thickness, base.Thickness, src.Thickness)
+		mergeLocalScalar(&(*local).AttenuationColor, base.AttenuationColor, src.AttenuationColor)
+		mergeLocalPtr(&(*local).AttenuationDistance, base.AttenuationDistance, src.AttenuationDistance)
+		mergeLocalTextureMap(&(*local).ThicknessMap, base.ThicknessMap, src.ThicknessMap)
 	}
 }
 
@@ -396,6 +484,8 @@ func mergeLocalTextureMap(local **resource.TextureMap, base, src *resource.Textu
 		mergeLocalPtr(&(*local).Scale, base.Scale, src.Scale)
 		mergeLocalPtr(&(*local).Strength, base.Strength, src.Strength)
 		mergeLocalPtr(&(*local).Repeat, base.Repeat, src.Repeat)
+		mergeLocalScalar(&(*local).UVSet, base.UVSet, src.UVSet)
+		mergeLocalPtr(&(*local).UV, base.UV, src.UV)
 	}
 }
 
@@ -538,6 +628,9 @@ func materialsEqual(a, b *resource.Material) bool {
 		a.ClearcoatRoughness == b.ClearcoatRoughness &&
 		textureMapsEqual(a.ClearcoatMap, b.ClearcoatMap) &&
 		textureMapsEqual(a.ClearcoatRoughnessMap, b.ClearcoatRoughnessMap) &&
+		textureMapsEqual(a.ClearcoatNormalMap, b.ClearcoatNormalMap) &&
+		ptrEqual(a.TextureUV, b.TextureUV) &&
+		ptrEqual(a.ORMMapUV, b.ORMMapUV) &&
 		ptrEqual(a.Roughness, b.Roughness) &&
 		a.Transmission == b.Transmission &&
 		textureMapsEqual(a.TransmissionMap, b.TransmissionMap) &&
@@ -595,7 +688,9 @@ func materialsEqual(a, b *resource.Material) bool {
 		ptrEqual(a.Outline, b.Outline) &&
 		ptrEqual(a.Rim, b.Rim) &&
 		backlightEqual(a.Backlight, b.Backlight) &&
-		ptrEqual(a.Anisotropy, b.Anisotropy) &&
+		anisotropyEqual(a.Anisotropy, b.Anisotropy) &&
+		specularEqual(a.Specular, b.Specular) &&
+		volumeEqual(a.Volume, b.Volume) &&
 		sheenEqual(a.Sheen, b.Sheen) &&
 		ptrEqual(a.Subsurface, b.Subsurface) &&
 		ptrEqual(a.Bevel, b.Bevel) &&

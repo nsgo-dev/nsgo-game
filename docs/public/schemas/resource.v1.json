@@ -34,6 +34,14 @@
           "description": "Texture is an optional slash-separated path to the surface's image, relative to the project root.",
           "type": "string"
         },
+        "textureUV": {
+          "description": "TextureUV optionally gives Texture or Procedural its own UV set, scale, offset and rotation in place of UV's; a 3D renderer reads it.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TextureUV"
+            }
+          ]
+        },
         "procedural": {
           "description": "Procedural optionally generates the base color texture from a spec instead of reading an image; it may not be combined with Texture or Shader.",
           "allOf": [
@@ -86,6 +94,14 @@
             }
           ]
         },
+        "clearcoatNormalMap": {
+          "description": "ClearcoatNormalMap is an optional tangent-space normal map that bends only the clearcoat layer, as glTF's clearcoatNormalTexture; its scale is the normal scale.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TextureMap"
+            }
+          ]
+        },
         "roughness": {
           "description": "Roughness is the PBR roughness from 0 to 1; nil is 1.",
           "type": "number",
@@ -131,7 +147,7 @@
           "type": "boolean"
         },
         "shader": {
-          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set ShaderGraph or the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, clearcoatMap, clearcoatRoughnessMap, roughness, transmission, transmissionMap, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion, vertexColors and depthLayer).",
+          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set ShaderGraph or the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, clearcoatMap, clearcoatRoughnessMap, clearcoatNormalMap, roughness, transmission, transmissionMap, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, specular, volume, sheen, subsurface, bevel, ambientOcclusion, vertexColors and depthLayer).",
           "type": "string"
         },
         "shaderGraph": {
@@ -164,6 +180,14 @@
         "ormMap": {
           "description": "ORMMap is an optional occlusion-roughness-metallic map.",
           "type": "string"
+        },
+        "ormMapUV": {
+          "description": "ORMMapUV optionally gives ORMMap its own UV set, scale, offset and rotation in place of UV's.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TextureUV"
+            }
+          ]
         },
         "metallicMap": {
           "description": "MetallicMap is an optional separate metallic map.",
@@ -295,6 +319,22 @@
             }
           ]
         },
+        "specular": {
+          "description": "Specular holds optional dielectric specular strength and tint for lit 3D surfaces.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SpecularSettings"
+            }
+          ]
+        },
+        "volume": {
+          "description": "Volume holds the optional thickness and absorption of a transmissive 3D surface.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/VolumeSettings"
+            }
+          ]
+        },
         "sheen": {
           "description": "Sheen holds an optional sheen layer for lit 3D surfaces.",
           "allOf": [
@@ -411,6 +451,14 @@
               "type": "number",
               "minimum": -3.4028234663852886e+38,
               "maximum": 3.4028234663852886e+38
+            },
+            "map": {
+              "description": "Map is an optional linear image whose red and green hold the highlight direction in tangent space and whose blue multiplies Strength, as glTF's anisotropyTexture.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TextureMap"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -781,6 +829,39 @@
           },
           "additionalProperties": false
         },
+        "SpecularSettings": {
+          "description": "SpecularSettings contains the optional dielectric specular control of a lit 3D material, as glTF's KHR_materials_specular.",
+          "type": "object",
+          "properties": {
+            "factor": {
+              "description": "Factor is the strength of the dielectric specular reflection, from 0 to 1; nil is 1.",
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "color": {
+              "description": "Color is a CSS color (sRGB converted to linear light) that tints the dielectric reflection seen head-on; empty is white.",
+              "type": "string"
+            },
+            "map": {
+              "description": "Map is an optional linear image whose alpha multiplies Factor, as glTF's specularTexture.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TextureMap"
+                }
+              ]
+            },
+            "colorMap": {
+              "description": "ColorMap is an optional sRGB image whose RGB multiplies Color, as glTF's specularColorTexture.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TextureMap"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
         "SubsurfaceSettings": {
           "description": "SubsurfaceSettings contains the optional subsurface scattering of a lit 3D material, for skin, wax, fruit and leaves: a fraction of the diffuse light enters the surface and comes back tinted and spread, imported and exported as glTF's KHR_materials_diffuse_transmission and KHR_materials_volume.",
           "type": "object",
@@ -827,6 +908,57 @@
             "repeat": {
               "description": "Repeat wraps this map's texture coordinates outside [0, 1] when true and clamps them when false, so a tiling detail map and a clamped decal can share a material; nil takes the material's repeat.",
               "type": "boolean"
+            },
+            "uvSet": {
+              "description": "UVSet is the mesh UV set the map is sampled at, 0 (glTF TEXCOORD_0) or 1 (TEXCOORD_1); only normalMap and emissiveMap take it.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "uv": {
+              "description": "UV is the map's own scale, offset and rotation, replacing the material's uv for this map; only normalMap and emissiveMap take it.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/UVTransform"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "TextureUV": {
+          "description": "TextureUV selects the UV set and transform of a map the material names by its path alone, such as texture.",
+          "type": "object",
+          "properties": {
+            "uvSet": {
+              "description": "UVSet is the mesh UV set the map is sampled at, 0 (glTF TEXCOORD_0) or 1 (TEXCOORD_1).",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "scale": {
+              "description": "Scale multiplies texture coordinates; [0, 0] is unset, which is [1, 1].",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": -3.4028234663852886e+38,
+                "maximum": 3.4028234663852886e+38
+              }
+            },
+            "offset": {
+              "description": "Offset is added to texture coordinates after Scale and Rotation.",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": -3.4028234663852886e+38,
+                "maximum": 3.4028234663852886e+38
+              }
+            },
+            "rotation": {
+              "description": "Rotation turns the texture coordinates about their origin, in radians, as KHR_texture_transform's rotation.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
             }
           },
           "additionalProperties": false
@@ -1015,6 +1147,69 @@
             "triplanar": {
               "description": "Triplanar projects textures along the three object-space axes instead of reading texture coordinates.",
               "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "UVTransform": {
+          "description": "UVTransform scales, rotates and offsets one map's texture coordinates, as glTF's KHR_texture_transform. One that changes nothing takes the material's uv.",
+          "type": "object",
+          "properties": {
+            "scale": {
+              "description": "Scale multiplies texture coordinates; [0, 0] is unset, which is [1, 1].",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": -3.4028234663852886e+38,
+                "maximum": 3.4028234663852886e+38
+              }
+            },
+            "offset": {
+              "description": "Offset is added to texture coordinates after Scale and Rotation.",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": -3.4028234663852886e+38,
+                "maximum": 3.4028234663852886e+38
+              }
+            },
+            "rotation": {
+              "description": "Rotation turns the texture coordinates about their origin, in radians, as KHR_texture_transform's rotation.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            }
+          },
+          "additionalProperties": false
+        },
+        "VolumeSettings": {
+          "description": "VolumeSettings contains the optional interior of a transmissive 3D material, as glTF's KHR_materials_volume.",
+          "type": "object",
+          "properties": {
+            "thickness": {
+              "description": "Thickness is the depth of the volume beneath the surface, in mesh units, 0 or more; 0 is a thin surface.",
+              "type": "number",
+              "minimum": 0,
+              "maximum": 3.4028234663852886e+38
+            },
+            "thicknessMap": {
+              "description": "ThicknessMap is an optional linear image whose green channel multiplies Thickness, as glTF's thicknessTexture.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TextureMap"
+                }
+              ]
+            },
+            "attenuationColor": {
+              "description": "AttenuationColor is the CSS color (sRGB converted to linear light) white light turns after AttenuationDistance; empty is white.",
+              "type": "string"
+            },
+            "attenuationDistance": {
+              "description": "AttenuationDistance is how far light travels inside before it takes AttenuationColor, in world units, more than 0; nil absorbs nothing.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "exclusiveMinimum": 0,
+              "maximum": 3.4028234663852886e+38
             }
           },
           "additionalProperties": false
@@ -5185,6 +5380,14 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        },
+        "map": {
+          "description": "Map is an optional linear image whose red and green hold the highlight direction in tangent space and whose blue multiplies Strength, as glTF's anisotropyTexture.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TextureMap"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -6526,6 +6729,39 @@
       },
       "additionalProperties": false
     },
+    "SpecularSettings": {
+      "description": "SpecularSettings contains the optional dielectric specular control of a lit 3D material, as glTF's KHR_materials_specular.",
+      "type": "object",
+      "properties": {
+        "factor": {
+          "description": "Factor is the strength of the dielectric specular reflection, from 0 to 1; nil is 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "color": {
+          "description": "Color is a CSS color (sRGB converted to linear light) that tints the dielectric reflection seen head-on; empty is white.",
+          "type": "string"
+        },
+        "map": {
+          "description": "Map is an optional linear image whose alpha multiplies Factor, as glTF's specularTexture.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TextureMap"
+            }
+          ]
+        },
+        "colorMap": {
+          "description": "ColorMap is an optional sRGB image whose RGB multiplies Color, as glTF's specularColorTexture.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TextureMap"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "StereoWidthEffect": {
       "description": "StereoWidthEffect narrows or widens a stereo signal.",
       "type": "object",
@@ -6799,6 +7035,57 @@
         "repeat": {
           "description": "Repeat wraps this map's texture coordinates outside [0, 1] when true and clamps them when false, so a tiling detail map and a clamped decal can share a material; nil takes the material's repeat.",
           "type": "boolean"
+        },
+        "uvSet": {
+          "description": "UVSet is the mesh UV set the map is sampled at, 0 (glTF TEXCOORD_0) or 1 (TEXCOORD_1); only normalMap and emissiveMap take it.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "uv": {
+          "description": "UV is the map's own scale, offset and rotation, replacing the material's uv for this map; only normalMap and emissiveMap take it.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/UVTransform"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TextureUV": {
+      "description": "TextureUV selects the UV set and transform of a map the material names by its path alone, such as texture.",
+      "type": "object",
+      "properties": {
+        "uvSet": {
+          "description": "UVSet is the mesh UV set the map is sampled at, 0 (glTF TEXCOORD_0) or 1 (TEXCOORD_1).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "scale": {
+          "description": "Scale multiplies texture coordinates; [0, 0] is unset, which is [1, 1].",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "offset": {
+          "description": "Offset is added to texture coordinates after Scale and Rotation.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "rotation": {
+          "description": "Rotation turns the texture coordinates about their origin, in radians, as KHR_texture_transform's rotation.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
         }
       },
       "additionalProperties": false
@@ -7275,6 +7562,69 @@
         "triplanar": {
           "description": "Triplanar projects textures along the three object-space axes instead of reading texture coordinates.",
           "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "UVTransform": {
+      "description": "UVTransform scales, rotates and offsets one map's texture coordinates, as glTF's KHR_texture_transform. One that changes nothing takes the material's uv.",
+      "type": "object",
+      "properties": {
+        "scale": {
+          "description": "Scale multiplies texture coordinates; [0, 0] is unset, which is [1, 1].",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "offset": {
+          "description": "Offset is added to texture coordinates after Scale and Rotation.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "rotation": {
+          "description": "Rotation turns the texture coordinates about their origin, in radians, as KHR_texture_transform's rotation.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
+    "VolumeSettings": {
+      "description": "VolumeSettings contains the optional interior of a transmissive 3D material, as glTF's KHR_materials_volume.",
+      "type": "object",
+      "properties": {
+        "thickness": {
+          "description": "Thickness is the depth of the volume beneath the surface, in mesh units, 0 or more; 0 is a thin surface.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "thicknessMap": {
+          "description": "ThicknessMap is an optional linear image whose green channel multiplies Thickness, as glTF's thicknessTexture.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TextureMap"
+            }
+          ]
+        },
+        "attenuationColor": {
+          "description": "AttenuationColor is the CSS color (sRGB converted to linear light) white light turns after AttenuationDistance; empty is white.",
+          "type": "string"
+        },
+        "attenuationDistance": {
+          "description": "AttenuationDistance is how far light travels inside before it takes AttenuationColor, in world units, more than 0; nil absorbs nothing.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
         }
       },
       "additionalProperties": false
