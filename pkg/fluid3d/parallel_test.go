@@ -189,3 +189,19 @@ func TestLiquidDomainNonMultipleOf256CellsBitIdentical(t *testing.T) {
 		}
 	}
 }
+
+func TestLiquidSurfaceSDFZeroSteadyStateAllocations(t *testing.T) {
+	for _, workers := range []int{1, 4} {
+		dom, err := fluid3d.NewLiquidDomain(fluid3d.LiquidConfig{Resolution: 10, Size: [3]float32{1, 1, 1}, Workers: workers})
+		if err != nil {
+			t.Fatalf("NewLiquidDomain: %v", err)
+		}
+		if _, err := dom.Fill(fluid3d.LiquidSource{Shape: fluid3d.SourceSphere, HalfExtents: [3]float32{0.3, 0.3, 0.3}}); err != nil {
+			t.Fatalf("Fill: %v", err)
+		}
+		sdf := dom.SurfaceSDF(nil, 0)
+		if allocs := testing.AllocsPerRun(10, func() { sdf = dom.SurfaceSDF(sdf, 0) }); allocs != 0 {
+			t.Fatalf("Workers=%d SurfaceSDF allocated %.1f times/run, want 0", workers, allocs)
+		}
+	}
+}
