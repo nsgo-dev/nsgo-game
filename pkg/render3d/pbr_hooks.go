@@ -1269,6 +1269,7 @@ func emitHookedPBRForwardWGSL(hooks PBRShaderHooks, opts HookedPBRCompileOptions
 	}
 
 	lib.WriteString(hookedPBRCommonHelpersWGSL)
+	lib.WriteString(renderStateHelpersWGSL)
 	if !opts.LinearOutput {
 		switch opts.ToneMap {
 		case ToneMapACES:
@@ -1412,6 +1413,10 @@ func emitHookedPBRForwardWGSL(hooks PBRShaderHooks, opts HookedPBRCompileOptions
 	tail.WriteString("var _r3d_geom_n = _r3d_hook_safe_norm3(in.world_normal);\n")
 	tail.WriteString("if (_r3d_pbr.flags.y > 0.5 && !front_facing) {\n")
 	tail.WriteString("_r3d_geom_n = -_r3d_geom_n;\n")
+	tail.WriteString("}\n")
+	// Material.FlatShading is MaterialFlagFlatShading in _r3d_pbr.visibility.z: shade with the face normal, as MaterialWGSL does, before any normal map perturbs it.
+	tail.WriteString("if ((_r3d_pbr.visibility.z & 8u) != 0u) {\n")
+	tail.WriteString("_r3d_geom_n = r3d_flat_normal(_r3d_geom_n, _r3d_dp1, _r3d_dp2);\n")
 	tail.WriteString("}\n")
 	tail.WriteString("let geom_normal = _r3d_geom_n;\n")
 	tail.WriteString("var normal = geom_normal;\n")
@@ -1574,21 +1579,24 @@ func emitHookedPBRForwardWGSL(hooks PBRShaderHooks, opts HookedPBRCompileOptions
 		tail.WriteString("}\n")
 	}
 
-	switch {
-	case opts.LinearOutput:
+	if opts.LinearOutput {
 		tail.WriteString("let _r3d_final_rgb = _r3d_lit;\n")
-	case opts.ToneMap == ToneMapACES && opts.SkipSRGBEncode:
-		tail.WriteString("let _r3d_final_rgb = _r3d_hook_tonemap_aces(_r3d_lit);\n")
-	case opts.ToneMap == ToneMapACES:
-		tail.WriteString("let _r3d_final_rgb = linear_to_srgb(_r3d_hook_tonemap_aces(_r3d_lit));\n")
-	case opts.ToneMap == ToneMapReinhard && opts.SkipSRGBEncode:
-		tail.WriteString("let _r3d_final_rgb = _r3d_hook_tonemap_reinhard(_r3d_lit);\n")
-	case opts.ToneMap == ToneMapReinhard:
-		tail.WriteString("let _r3d_final_rgb = linear_to_srgb(_r3d_hook_tonemap_reinhard(_r3d_lit));\n")
-	case opts.SkipSRGBEncode:
-		tail.WriteString("let _r3d_final_rgb = clamp(_r3d_lit, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));\n")
-	default:
-		tail.WriteString("let _r3d_final_rgb = linear_to_srgb(_r3d_lit);\n")
+	} else {
+		// Material.NoToneMap is MaterialFlagNoToneMap in _r3d_pbr.visibility.z: it skips the ToneMap operator and keeps the output encoding, so the result matches ToneMapNone.
+		tail.WriteString("var _r3d_mapped = clamp(_r3d_lit, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));\n")
+		switch opts.ToneMap {
+		case ToneMapACES:
+			tail.WriteString("if ((_r3d_pbr.visibility.z & 4u) == 0u) {\n_r3d_mapped = _r3d_hook_tonemap_aces(_r3d_lit);\n}\n")
+		case ToneMapReinhard:
+			tail.WriteString("if ((_r3d_pbr.visibility.z & 4u) == 0u) {\n_r3d_mapped = _r3d_hook_tonemap_reinhard(_r3d_lit);\n}\n")
+		}
+		if opts.SkipSRGBEncode {
+			tail.WriteString("let _r3d_final_rgb = _r3d_mapped;\n")
+		} else {
+			// Material.Dithering is MaterialFlagDithering: 8-bit debanding of the shader-encoded sRGB color, as material_encode_output applies it. Linear and hardware-encoded outputs skip it, like the other linear-output modules.
+			tail.WriteString("var _r3d_final_rgb = linear_to_srgb(_r3d_mapped);\n")
+			tail.WriteString("if ((_r3d_pbr.visibility.z & 16u) != 0u) {\n_r3d_final_rgb = r3d_dither_8bit(_r3d_final_rgb, frag_coord.xy);\n}\n")
+		}
 	}
 
 	tail.WriteString("var _r3d_out_a: f32 = 1.0;\n")
