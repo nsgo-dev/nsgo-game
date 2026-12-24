@@ -2,6 +2,7 @@ package input_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,7 +57,7 @@ var touchkitImage = core.ImageSource{URI: "ui/touchkit.png"}
 
 // touchkitRegions is the atlas behind skinLayoutYAML: every region is a 64-point square at its own X, so a drawn op's source names its region, and button-a is packed trimmed to its middle 32 points.
 var touchkitRegions = func() map[string]input.TouchSkinRegion {
-	names := []string{"dpad", "dpad-pressed", "dpad-up", "dpad-down", "dpad-left", "dpad-right", "stick-base", "stick-base-pressed", "stick-knob", "stick-knob-pressed", "button-a", "button-a-pressed", "ring", "ring-pressed"}
+	names := []string{"dpad", "dpad-pressed", "dpad-up", "dpad-down", "dpad-left", "dpad-right", "stick-base", "stick-base-pressed", "stick-knob", "stick-knob-pressed", "button-a", "button-a-pressed", "ring", "ring-pressed", "dpad-up-right"}
 	m := make(map[string]input.TouchSkinRegion, len(names))
 	for i, n := range names {
 		m[n] = input.TouchSkinRegion{Image: touchkitImage, X: float32(i) * 64, W: 64, H: 64}
@@ -141,6 +142,8 @@ func TestTouchLayoutRefusesBadSkins(t *testing.T) {
 		{"button with a direction", head + button + "{idle: a, up: b}}\n", "controls[0].skin.up"},
 		{"stick without a knob", head + stick + "{idle: a}}\n", "controls[0].skin.knobIdle"},
 		{"stick with a direction", head + stick + "{idle: a, knobIdle: b, left: c}}\n", "controls[0].skin.left"},
+		{"4-way dpad with a diagonal", head + dpad + "{idle: a, upRight: b}}\n", "controls[0].skin.upRight"},
+		{"button with a diagonal", head + "  - {id: a, kind: button, anchor: top, size: {width: 50, height: 50}, action: jump, skin: {idle: a, upLeft: b}}\n", "controls[0].skin.upLeft"},
 		{"dpad with a knob", head + dpad + "{idle: a, knobPressed: b}}\n", "controls[0].skin.knobPressed"},
 		{"absolute atlas", "version: 1\nreference: {width: 1, height: 1}\natlas: /ui/touchkit.json\n", "atlas"},
 		{"backslash atlas", "version: 1\nreference: {width: 1, height: 1}\natlas: 'ui\\touchkit.json'\n", "atlas"},
@@ -440,5 +443,41 @@ func TestTouchControlsKeepTheirOwnSkins(t *testing.T) {
 	got := drawnRegions(t, &d)
 	if len(got) == 0 || got[len(got)-1].name != "button-a" {
 		t.Fatalf("after the caller renamed its skin's region, drew %v", got)
+	}
+}
+
+func TestTouchControlsDrawDiagonalSkinRegions(t *testing.T) {
+	draw := func(t *testing.T, diagonal string, dx, dy core.Points) []string {
+		t.Helper()
+		tc := newTestControls(t, "version: 1\nreference: {width: 400, height: 300}\ncontrols:\n  - {id: move, kind: dpad, ways: 8, anchor: topLeft, size: {width: 120, height: 120}, up: up, down: down, left: left, right: right, skin: {idle: dpad, up: dpad-up, down: dpad-down, left: dpad-left, right: dpad-right"+diagonal+"}}\n")
+		if err := tc.SetSkinRegions(touchkit); err != nil {
+			t.Fatal(err)
+		}
+		tc.SetVisible(true)
+		c := frameOf(t, tc, "move").Origin
+		tc.DPad("move").OnTouch(touchAt(core.TouchStart, 1, c.X+60, c.Y+60))
+		tc.DPad("move").OnTouch(touchAt(core.TouchMove, 1, c.X+60+dx, c.Y+60+dy))
+		rec := core.NewDrawing(nil)
+		tc.Draw(rec)
+		var names []string
+		for _, r := range drawnRegions(t, rec) {
+			names = append(names, r.name)
+		}
+		return names
+	}
+	const upRight = ", upRight: dpad-up-right"
+	for _, c := range []struct {
+		name, diagonal string
+		dx, dy         core.Points
+		want           []string
+	}{
+		{"the diagonal's region replaces both directions", upRight, 40, -40, []string{"dpad", "dpad-up-right"}},
+		{"one direction keeps its own", upRight, 0, -50, []string{"dpad", "dpad-up"}},
+		{"a diagonal without a region draws both", upRight, -40, -40, []string{"dpad", "dpad-up", "dpad-left"}},
+		{"a skin without diagonals draws both", "", 40, -40, []string{"dpad", "dpad-up", "dpad-right"}},
+	} {
+		if got := draw(t, c.diagonal, c.dx, c.dy); !slices.Equal(got, c.want) {
+			t.Errorf("%s: drew %v, want %v", c.name, got, c.want)
+		}
 	}
 }

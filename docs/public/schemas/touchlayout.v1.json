@@ -258,19 +258,35 @@
           "type": "string"
         },
         "up": {
-          "description": "Up, Down, Left and Right are regions a d-pad draws over its base while that direction is selected, both of a diagonal's on an 8-way pad; an empty one draws nothing.",
+          "description": "Up, Down, Left and Right are regions a d-pad draws over its base while that direction is selected, both of a diagonal's on an 8-way pad whose skin has no region for that diagonal; an empty one draws nothing.",
           "type": "string"
         },
         "down": {
-          "description": "Up, Down, Left and Right are regions a d-pad draws over its base while that direction is selected, both of a diagonal's on an 8-way pad; an empty one draws nothing.",
+          "description": "Up, Down, Left and Right are regions a d-pad draws over its base while that direction is selected, both of a diagonal's on an 8-way pad whose skin has no region for that diagonal; an empty one draws nothing.",
           "type": "string"
         },
         "left": {
-          "description": "Up, Down, Left and Right are regions a d-pad draws over its base while that direction is selected, both of a diagonal's on an 8-way pad; an empty one draws nothing.",
+          "description": "Up, Down, Left and Right are regions a d-pad draws over its base while that direction is selected, both of a diagonal's on an 8-way pad whose skin has no region for that diagonal; an empty one draws nothing.",
           "type": "string"
         },
         "right": {
-          "description": "Up, Down, Left and Right are regions a d-pad draws over its base while that direction is selected, both of a diagonal's on an 8-way pad; an empty one draws nothing.",
+          "description": "Up, Down, Left and Right are regions a d-pad draws over its base while that direction is selected, both of a diagonal's on an 8-way pad whose skin has no region for that diagonal; an empty one draws nothing.",
+          "type": "string"
+        },
+        "upLeft": {
+          "description": "UpLeft, UpRight, DownLeft and DownRight are regions an 8-way d-pad draws over its base while that diagonal is selected, in place of its two directions' regions; an empty one keeps those.",
+          "type": "string"
+        },
+        "upRight": {
+          "description": "UpLeft, UpRight, DownLeft and DownRight are regions an 8-way d-pad draws over its base while that diagonal is selected, in place of its two directions' regions; an empty one keeps those.",
+          "type": "string"
+        },
+        "downLeft": {
+          "description": "UpLeft, UpRight, DownLeft and DownRight are regions an 8-way d-pad draws over its base while that diagonal is selected, in place of its two directions' regions; an empty one keeps those.",
+          "type": "string"
+        },
+        "downRight": {
+          "description": "UpLeft, UpRight, DownLeft and DownRight are regions an 8-way d-pad draws over its base while that diagonal is selected, in place of its two directions' regions; an empty one keeps those.",
           "type": "string"
         }
       },

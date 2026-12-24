@@ -853,6 +853,12 @@ func (t *TouchControls) drawSkin(d *core.Drawing, e *touchEntry) bool {
 			return false
 		}
 		drawSkinRegion(d, base, frame)
+		if name := skin.diagonal(p.Direction()); name != "" {
+			if r, ok := t.regions(name); ok {
+				drawSkinRegion(d, r, frame)
+			}
+			return true
+		}
 		for _, dir := range [...]struct {
 			dir    DPadDirection
 			region string
