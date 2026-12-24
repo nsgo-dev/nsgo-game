@@ -635,7 +635,7 @@ func isValidPipelineVertexAttr(s string) bool {
 
 func isValidPipelineMaterialFeature(s string) bool {
 	switch s {
-	case "lightmap", "clearcoat", "clearcoat_maps", "sheen", "transmission", "iridescence",
+	case "lightmap", "clearcoat", "clearcoat_maps", "sheen", "transmission", "specular", "iridescence",
 		"anisotropy", "rim", "backlight", "subsurface", "lobe_maps", "mtoon",
 		"alpha_mask", "alpha_blend", "alpha_hash", "double_sided", "triplanar",
 		"emissive", "ibl", "fog", "shadows", "csm", "clustered",

@@ -233,7 +233,7 @@ blender --background --python tools/blender/export_glb.py -- \
 - **`KHR_materials_pbrSpecularGlossiness`**（已归档，常见于 2021 年以前导出的模型）：没有 `pbrMetallicRoughness` 的材质在加载时按 Babylon.js 的近似转换为金属度-粗糙度：`diffuseTexture` 成为 `BaseColorTexture`，粗糙度为 `1 - glossiness`，金属度与基础色由漫反射色和镜面色求解。`specularGlossinessTexture` 以其平均镜面色和光泽度计入这些因子，而不是作为贴图使用。`Material.ConvertedFrom` 记录该扩展名，供工具报告这次转换。
 - **`VRMC_materials_mtoon`**（VRM 1.0，`specVersion: "1.0"`）：解析到 `Material.MToon`（`*MToon`），完整包含 `TransparentWithZWrite`、`RenderQueueOffsetNumber`（`[-9, 9]`）、`ShadeColorFactor`、`ShadeMultiplyTexture`、`ShadingShiftFactor`、`ShadingShiftTexture`（`TextureRef` 与 `Scale`）、`ShadingToonyFactor`（默认 `0.9`）、`GIEqualizationFactor`（默认 `0.9`）、`MatcapFactor`（默认 `[1, 1, 1]`）、`MatcapTexture`、`ParametricRimColorFactor`、`ParametricRimFresnelPowerFactor`（默认 `5.0`）、`ParametricRimLiftFactor`、`RimMultiplyTexture`、`RimLightingMixFactor`（默认 `1.0`）、`OutlineWidthMode`（`"none"`、`"worldCoordinates"`、`"screenCoordinates"`）、`OutlineWidthFactor`、`OutlineWidthMultiplyTexture`、`OutlineColorFactor`、`OutlineLightingMixFactor`（默认 `1.0`）、`UVAnimationMaskTexture`、`UVAnimationScrollXSpeedFactor`、`UVAnimationScrollYSpeedFactor` 与 `UVAnimationRotationSpeedFactor`。当 `scenemodel.Build` 构建未设置对象级 `material` 覆盖的 glTF 或 `.vrm` 模型时，每个 MToon 材质会按 `MaterialToon` 导入（与 `KHR_materials_unlit` 并存时优先采用 MToon），并在 GPU 上完整求值上述贴图与参数。
 
-渲染器暂不绘制镜面反射、虹彩与色散；构建的场景把它们保存在 `scenemodel.Material` 中，导出 GLB 时连同贴图写回全部四个扩展。
+`scenemodel.Renderer` 在受光部件上绘制镜面反射与虹彩（[scenemodel](scenemodel.md)），暂不绘制色散；构建的场景把它们保存在 `scenemodel.Material` 中，导出 GLB 时连同贴图写回全部四个扩展。
 
 ## 烘焙光照贴图
 

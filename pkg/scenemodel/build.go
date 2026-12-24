@@ -367,13 +367,13 @@ type Material struct {
 	AmbientOcclusion MaterialAmbientOcclusion
 	// AnisotropyTexture is glTF's anisotropyTexture, a linear image whose red and green hold the highlight direction in tangent space and whose blue multiplies Anisotropy.Strength, or nil for none. Renderer does not sample it; ExportGLB writes it back with KHR_materials_anisotropy.
 	AnisotropyTexture *Texture
-	// Specular carries KHR_materials_specular. Renderer does not draw it; Build fills it from a glTF model so ExportGLB writes it back.
+	// Specular carries KHR_materials_specular, which Build fills from a glTF model and ExportGLB writes back. Renderer draws a part whose Specular changes the reflection (HasSpecularLayer) with the specular-layer variant of its feature pipeline, which scales and tints the dielectric reflection as render3d.EvaluatePBRSpecularLayer does and lays the material's clearcoat factor over it; lightmapped, transmissive, toon and terrain parts ignore it.
 	Specular MaterialSpecular
-	// SpecularTexture is glTF's specularTexture, a linear image whose alpha multiplies Specular.Factor, and SpecularColorTexture its specularColorTexture, an sRGB image whose RGB multiplies Specular.Color; each is nil for none and needs Specular.Enabled. Renderer does not sample them.
+	// SpecularTexture is glTF's specularTexture, a linear image whose alpha multiplies Specular.Factor, and SpecularColorTexture its specularColorTexture, an sRGB image whose RGB multiplies Specular.Color; each is nil for none and needs Specular.Enabled. Renderer samples them where it draws Specular, at the UVs and UVTransform of the other maps.
 	SpecularTexture, SpecularColorTexture *Texture
-	// Iridescence carries KHR_materials_iridescence; the zero value means none. Renderer does not draw it; Build fills it from a glTF model so ExportGLB writes it back.
+	// Iridescence carries KHR_materials_iridescence; the zero value means none. Build fills it from a glTF model and ExportGLB writes it back. Renderer draws a part with a film (HasSpecularLayer) as it draws Specular, with the thin-film interference render3d.EvaluatePBRSpecularLayer evaluates.
 	Iridescence MaterialIridescence
-	// IridescenceTexture is glTF's iridescenceTexture, a linear image whose red multiplies Iridescence.Factor, and IridescenceThicknessTexture its iridescenceThicknessTexture, a linear image whose green picks the film thickness between Iridescence.ThicknessMinimum and ThicknessMaximum; each is nil for none. Renderer does not sample them.
+	// IridescenceTexture is glTF's iridescenceTexture, a linear image whose red multiplies Iridescence.Factor, and IridescenceThicknessTexture its iridescenceThicknessTexture, a linear image whose green picks the film thickness between Iridescence.ThicknessMinimum and ThicknessMaximum; each is nil for none. Renderer samples them where it draws Iridescence.
 	IridescenceTexture, IridescenceThicknessTexture *Texture
 	// Dispersion is KHR_materials_dispersion's dispersion, 20 divided by the Abbe number of the volume's material, 0 or more; 0 means none. Renderer does not draw it.
 	Dispersion float32
@@ -460,7 +460,7 @@ type MaterialIridescence struct {
 	Factor float32
 	// IOR is iridescenceIor, the film's index of refraction, 1 or more; 0 uses glTF's default 1.3.
 	IOR float32
-	// ThicknessMinimum and ThicknessMaximum are the film's thickness range in nanometers, each 0 or more; the film is ThicknessMaximum thick without IridescenceThicknessTexture.
+	// ThicknessMinimum and ThicknessMaximum are the film's thickness range in nanometers, each 0 or more; the film is ThicknessMaximum thick without IridescenceThicknessTexture, and mix(ThicknessMinimum, ThicknessMaximum, green) thick with it, so a minimum above the maximum, which glTF allows, inverts the map.
 	ThicknessMinimum, ThicknessMaximum float32
 }
 
@@ -517,7 +517,7 @@ func (m Material) LobeUniform() render3d.MaterialLobeUniform {
 	return lobeUniform(&m)
 }
 
-// HasFeatures reports whether m enables any optional lit-pass shading feature (rim, backlight, anisotropy, sheen, subsurface or a tint mask).
+// HasFeatures reports whether m enables any optional lit-pass shading feature (rim, backlight, anisotropy, sheen, subsurface, a tint mask, or a specular layer as HasSpecularLayer reports it).
 func (m Material) HasFeatures() bool {
 	return hasFeatures(&m)
 }
@@ -538,7 +538,46 @@ func lobeUniform(m *Material) render3d.MaterialLobeUniform {
 }
 
 func hasFeatures(m *Material) bool {
-	return featureUniform(m).Enabled() || lobeUniform(m).Enabled() || m.TintMaskTexture != nil
+	return featureUniform(m).Enabled() || lobeUniform(m).Enabled() || m.TintMaskTexture != nil || hasSpecularLayer(m)
+}
+
+// HasSpecularLayer reports whether m's KHR_materials_specular or KHR_materials_iridescence changes the reflection its IOR alone gives: Specular.Enabled with a Factor other than 1, a Color other than white or a specular texture, or a film with an Iridescence.Factor above 0 that is thick somewhere (ThicknessMaximum above 0, or ThicknessMinimum above 0 with an IridescenceThicknessTexture). Spelled-out defaults report false, so such a part keeps the pipeline it draws with without the extensions.
+func (m Material) HasSpecularLayer() bool {
+	return hasSpecularLayer(&m)
+}
+
+// SpecularLayerUniform returns the render3d.SpecularLayerUniform carrying m's specular and iridescence settings and its effective IOR: glTF's defaults (factor 1, white) when Specular.Enabled is off, and no film unless HasSpecularLayer finds one.
+func (m Material) SpecularLayerUniform() render3d.SpecularLayerUniform {
+	return specularLayerUniform(&m)
+}
+
+// hasSpecularLayer and specularLayerUniform are Material.HasSpecularLayer and SpecularLayerUniform taking a pointer, for the same reason as featureUniform.
+func hasSpecularLayer(m *Material) bool {
+	s := &m.Specular
+	if s.Enabled && (s.Factor != 1 || s.Color != (math3d.Vec3{X: 1, Y: 1, Z: 1}) || m.SpecularTexture != nil || m.SpecularColorTexture != nil) {
+		return true
+	}
+	return hasFilm(m)
+}
+
+// hasFilm reports whether m's iridescence film covers some of the surface and is thick somewhere its thickness map may leave it.
+func hasFilm(m *Material) bool {
+	ir := &m.Iridescence
+	return ir.Factor > 0 && (ir.ThicknessMaximum > 0 || (m.IridescenceThicknessTexture != nil && ir.ThicknessMinimum > 0))
+}
+
+func specularLayerUniform(m *Material) render3d.SpecularLayerUniform {
+	l := render3d.DefaultSpecularLayer()
+	if s := &m.Specular; s.Enabled {
+		l.SpecularFactor, l.SpecularColor = s.Factor, [3]float32{s.Color.X, s.Color.Y, s.Color.Z}
+	}
+	u := render3d.SpecularLayerUniform{IOR: m.EffectiveIOR()}
+	if ir := &m.Iridescence; hasFilm(m) {
+		l.IridescenceFactor, l.IridescenceIOR, l.IridescenceThickness = ir.Factor, ir.IOR, ir.ThicknessMaximum
+		u.ThicknessMin = ir.ThicknessMinimum
+	}
+	u.Layer = l
+	return u
 }
 
 // HasOutline reports whether m draws an inverted-hull outline: no custom Shader, opaque, cutout or alpha-hashed mode (not AlphaBlend), finite positive OutlineWidth, and positive finite OutlineColor alpha.
@@ -1729,7 +1768,7 @@ type meshKey struct {
 	valid    bool
 }
 
-// materialFeatureKey identifies a material's optional lit-pass shading features using canonical IEEE-754 bits of the sanitized uniform so NaN, Inf and -0 never split or poison map keys, and parts differing only in rim, backlight, anisotropy, sheen or subsurface never share a MaterialID.
+// materialFeatureKey identifies a material's optional lit-pass shading features using canonical IEEE-754 bits of the sanitized uniform so NaN, Inf and -0 never split or poison map keys, and parts differing only in rim, backlight, anisotropy, sheen, subsurface or specular layer never share a MaterialID.
 type materialFeatureKey struct {
 	rimAmount uint32
 	rimTint   uint32
@@ -1737,6 +1776,8 @@ type materialFeatureKey struct {
 	anisoRot  uint32
 	backlight [3]uint32
 	lobes     [render3d.MaterialLobeUniformSize / 4]uint32
+	// specLayer is the encoded SpecularLayerUniform of a material with a specular layer, zero otherwise.
+	specLayer [render3d.SpecularLayerUniformSize / 4]uint32
 }
 
 func makeMaterialFeatureKey(m *Material) materialFeatureKey {
@@ -1748,8 +1789,17 @@ func makeMaterialFeatureKey(m *Material) materialFeatureKey {
 	for i := range lobes {
 		lobes[i] = binary.LittleEndian.Uint32(lobeEncoded[4*i:])
 	}
+	var specLayer [render3d.SpecularLayerUniformSize / 4]uint32
+	if hasSpecularLayer(m) {
+		var specBuf [render3d.SpecularLayerUniformSize]byte
+		specEncoded := specularLayerUniform(m).Encode(specBuf[:])
+		for i := range specLayer {
+			specLayer[i] = binary.LittleEndian.Uint32(specEncoded[4*i:])
+		}
+	}
 	return materialFeatureKey{
 		lobes:     lobes,
+		specLayer: specLayer,
 		rimAmount: binary.LittleEndian.Uint32(encoded[0:]),
 		rimTint:   binary.LittleEndian.Uint32(encoded[4:]),
 		anisoStr:  binary.LittleEndian.Uint32(encoded[8:]),

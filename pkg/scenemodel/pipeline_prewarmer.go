@@ -250,6 +250,9 @@ func (r *Renderer) captureCompiledVariants() {
 			if p := r.featureLobePipes[fv][idx]; p != nil {
 				addBase(p, makePartVariant(render3d.PipelineKindMesh, ShadingLit, id, colored, normal, "sheen", "lobe_maps"))
 			}
+			if p := r.featureLobePipes[featureLobeVariant(colored, normal, true)][idx]; p != nil {
+				addBase(p, makePartVariant(render3d.PipelineKindMesh, ShadingLit, id, colored, normal, "sheen", "lobe_maps", "specular"))
+			}
 			if p := r.clearcoatPipes[fv][idx]; p != nil {
 				addBase(p, makePartVariant(render3d.PipelineKindMesh, ShadingLit, id, colored, normal, "clearcoat", "clearcoat_maps"))
 			}
@@ -631,6 +634,14 @@ func DerivePipelineManifest(scenes, prefabs []*sceneformat.SceneDoc, materials [
 				}
 				if mat.Subsurface.Amount > 0 {
 					feats = append(feats, "subsurface")
+				}
+				if drawsSpecularLayer(&mat) {
+					if mat.Specular.Enabled {
+						feats = append(feats, "specular")
+					}
+					if hasFilm(&mat) {
+						feats = append(feats, "iridescence")
+					}
 				}
 				if drawsLobeMaps(&mat) {
 					feats = append(feats, "lobe_maps")
@@ -1191,7 +1202,8 @@ func (r *Renderer) prewarmVariant(v render3d.PipelineVariant) error {
 	instanced := slices.Contains(v.VertexAttributes, "instanced")
 	lightmap := slices.Contains(v.MaterialFeatures, "lightmap")
 	unlitMat := slices.Contains(v.MaterialFeatures, "unlit_material")
-	lobeMapped := slices.Contains(v.MaterialFeatures, "lobe_maps")
+	specularLayer := slices.Contains(v.MaterialFeatures, "specular") || slices.Contains(v.MaterialFeatures, "iridescence")
+	lobeMapped := specularLayer || slices.Contains(v.MaterialFeatures, "lobe_maps")
 	clearcoatMapped := slices.Contains(v.MaterialFeatures, "clearcoat_maps")
 	hasFeatures := lobeMapped ||
 		slices.Contains(v.MaterialFeatures, "rim") ||
@@ -1253,12 +1265,12 @@ func (r *Renderer) prewarmVariant(v render3d.PipelineVariant) error {
 					basePipe = r.lmPipes[litIdx]
 				}
 			case hasFeatures:
-				if err := r.ensureFeaturePipelineGroups(gBit, colored, normalMapped, lobeMapped); err != nil {
+				if err := r.ensureFeaturePipelineGroups(gBit, colored, normalMapped, lobeMapped, specularLayer); err != nil {
 					return err
 				}
 				switch {
 				case lobeMapped:
-					basePipe = r.featureLobePipes[featurePipeVariant(colored, normalMapped)][litIdx]
+					basePipe = r.featureLobePipes[featureLobeVariant(colored, normalMapped, specularLayer)][litIdx]
 				case colored && normalMapped:
 					basePipe = r.featureNormalColoredPipes[litIdx]
 				case colored:

@@ -8,7 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// materialSyncEntry is a part record whose live Material no longer matches the rim, backlight, anisotropy, sheen, subsurface or clearcoat map fields of the key of the GPU material it draws with, and want is that key with those fields brought up to date (setMaterialFeatureResKey).
+// materialSyncEntry is a part record whose live Material no longer matches the rim, backlight, anisotropy, sheen, subsurface, specular, iridescence or clearcoat map fields of the key of the GPU material it draws with, and want is that key with those fields brought up to date (setMaterialFeatureResKey).
 type materialSyncEntry struct {
 	pr    *partRecord
 	hSlot uint32
@@ -85,7 +85,7 @@ func (r *Renderer) syncMaterialFeatures() error {
 	return nil
 }
 
-// updateMaterialInPlace rewrites the feature uniform of sm, held only by records drawing mat, and keys sm by want, when want differs from sm.key in the feature uniform alone, sm already has the feature buffer mat needs, and no other GPU material is keyed by want. It reports whether it did.
+// updateMaterialInPlace rewrites the feature uniform of sm, held only by records drawing mat, and keys sm by want, when want differs from sm.key in the feature uniform alone, sm already has the feature buffer, of the size, mat needs, and no other GPU material is keyed by want. It reports whether it did.
 func (r *Renderer) updateMaterialInPlace(slot uint32, sm *sharedMaterial, want materialResKey, mat *Material) bool {
 	same := want
 	same.features = sm.key.features
@@ -93,7 +93,8 @@ func (r *Renderer) updateMaterialInPlace(slot uint32, sm *sharedMaterial, want m
 		return false
 	}
 	features := drawsFeatures(mat)
-	if features && sm.featureBuf == nil {
+	// A specular layer appearing or going changes the feature uniform's size and the pipeline variant its bind groups follow.
+	if features && (sm.featureBuf == nil || sm.featureBuf.Size() != featureUniformBytes(mat)) {
 		return false
 	}
 	// Records reaching the values another GPU material already holds share it rather than keep a copy.

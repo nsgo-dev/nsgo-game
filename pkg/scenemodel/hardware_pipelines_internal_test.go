@@ -37,9 +37,10 @@ func TestToonAndFeaturePipelinesCompileOnHardware(t *testing.T) {
 				t.Fatalf("toon pipelines (linear=%v colored=%v): %v", linear, colored, err)
 			}
 			for _, normalMapped := range []bool{false, true} {
-				for _, lobeMapped := range []bool{false, true} {
-					if err := r.ensureFeaturePipelineGroups(group0, colored, normalMapped, lobeMapped); err != nil {
-						t.Fatalf("feature pipelines (linear=%v colored=%v normalMapped=%v lobeMapped=%v): %v", linear, colored, normalMapped, lobeMapped, err)
+				for v := range 3 {
+					lobeMapped, specularLayer := v > 0, v > 1
+					if err := r.ensureFeaturePipelineGroups(group0, colored, normalMapped, lobeMapped, specularLayer); err != nil {
+						t.Fatalf("feature pipelines (linear=%v colored=%v normalMapped=%v lobeMapped=%v specularLayer=%v): %v", linear, colored, normalMapped, lobeMapped, specularLayer, err)
 					}
 				}
 			}
