@@ -88,11 +88,13 @@ type GPUDomain struct {
 	pipeCommit  *gpu.ComputePipeline
 	pipePack    *gpu.ComputePipeline
 	pipeWrite   *gpu.ComputePipeline
+	pipeRead    *gpu.ComputePipeline
 	// pipeVort* are compiled only when Config.Vorticity > 0.
 	pipeVortCurl  *gpu.ComputePipeline
 	pipeVortForce *gpu.ComputePipeline
 	pipeVortApply *gpu.ComputePipeline
 	writeLayout   *gpu.BindGroupLayout
+	readLayout    *gpu.BindGroupLayout
 
 	paramsBuf *gpu.Buffer
 	// substepBuf holds one jitter seed slot per substep, bound with a dynamic offset.
@@ -113,12 +115,17 @@ type GPUDomain struct {
 	// retired keeps buffers and bind groups replaced by a larger mask buffer alive until Close, because encoders recorded before the growth may still reference them.
 	retired []interface{ Close() error }
 
-	// uniformAlign is the dynamic uniform offset stride; writeFieldBuf holds one GridField index per slot.
+	// uniformAlign is the dynamic uniform offset stride; writeFieldBuf holds one GridField index and write operation per slot.
 	uniformAlign  uint32
 	writeFieldBuf *gpu.Buffer
 	// stageBuf and writeGroup are allocated by the first WriteGrid.
 	stageBuf   *gpu.Buffer
 	writeGroup *gpu.BindGroup
+	// faceStageBuf is allocated by the first WriteFaceVelocity.
+	faceStageBuf *gpu.Buffer
+	// readBuf holds the scalar grids ReadGridFields unpacks from scalarA, one after another; it and readGroup are allocated by the first call that needs them.
+	readBuf   *gpu.Buffer
+	readGroup *gpu.BindGroup
 
 	simGroup  *gpu.BindGroup
 	packGroup *gpu.BindGroup
@@ -300,6 +307,9 @@ func (g *GPUDomain) initGPU() error {
 	if g.writeLayout, err = dev.CreateBindGroupLayoutDesc(cx, domainWriteLayoutDesc(g.label)); err != nil {
 		return err
 	}
+	if g.readLayout, err = dev.CreateBindGroupLayoutDesc(cx, domainReadLayoutDesc(g.label)); err != nil {
+		return err
+	}
 	g.uniformAlign = max(256, dev.Limits().MinUniformBufferAlignment)
 
 	type pipeSpec struct {
@@ -321,6 +331,7 @@ func (g *GPUDomain) initGPU() error {
 		{&g.pipeCommit, "commit_state", gpuDomainSimBindingsWGSL + "\n" + gpuDomainCommitWGSL, g.simLayout},
 		{&g.pipePack, "pack_volume", gpuDomainPackBindingsWGSL + "\n" + gpuDomainPackVolumeWGSL, g.packLayout},
 		{&g.pipeWrite, "write_grid", gpuDomainWriteGridWGSL, g.writeLayout},
+		{&g.pipeRead, "read_scalar", gpuDomainReadScalarWGSL, g.readLayout},
 	}
 	if g.cfg.Vorticity > 0 {
 		specs = append(specs,
@@ -368,7 +379,7 @@ func (g *GPUDomain) initGPU() error {
 	if g.velA, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label: g.label + " velA",
 		Size:  faces * 4,
-		Usage: gpu.UsageStorage | gpu.UsageCopySrc,
+		Usage: gpu.UsageStorage | gpu.UsageCopySrc | gpu.UsageCopyDst,
 	}); err != nil {
 		return err
 	}
@@ -409,7 +420,7 @@ func (g *GPUDomain) initGPU() error {
 	}
 	if g.writeFieldBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label: g.label + " write fields",
-		Size:  uint64(gridFieldCount) * uint64(g.uniformAlign),
+		Size:  uint64(gridFieldCount*gridWriteOps) * uint64(g.uniformAlign),
 		Usage: gpu.UsageUniform | gpu.UsageCopyDst,
 	}); err != nil {
 		return err
@@ -797,14 +808,14 @@ func (g *GPUDomain) Close() error {
 		_ = r.Close()
 	}
 	g.retired = nil
-	for _, bg := range []**gpu.BindGroup{&g.writeGroup, &g.packGroup, &g.simGroup} {
+	for _, bg := range []**gpu.BindGroup{&g.readGroup, &g.writeGroup, &g.packGroup, &g.simGroup} {
 		if *bg != nil {
 			_ = (*bg).Close()
 			*bg = nil
 		}
 	}
 	for _, b := range []**gpu.Buffer{
-		&g.substepBuf, &g.maskBuf, &g.stageBuf, &g.writeFieldBuf, &g.packBuf, &g.sourcesBuf, &g.pressBuf, &g.divBuf,
+		&g.substepBuf, &g.maskBuf, &g.readBuf, &g.faceStageBuf, &g.stageBuf, &g.writeFieldBuf, &g.packBuf, &g.sourcesBuf, &g.pressBuf, &g.divBuf,
 		&g.scalarB, &g.scalarA, &g.velB, &g.velA, &g.paramsBuf,
 	} {
 		if *b != nil {
@@ -813,7 +824,7 @@ func (g *GPUDomain) Close() error {
 		}
 	}
 	for _, p := range []**gpu.ComputePipeline{
-		&g.pipeVortApply, &g.pipeVortForce, &g.pipeVortCurl, &g.pipeWrite, &g.pipePack, &g.pipeCommit, &g.pipeAdvScal, &g.pipeProj,
+		&g.pipeVortApply, &g.pipeVortForce, &g.pipeVortCurl, &g.pipeRead, &g.pipeWrite, &g.pipePack, &g.pipeCommit, &g.pipeAdvScal, &g.pipeProj,
 		&g.pipeRBBlack, &g.pipeRBRed, &g.pipeDiv, &g.pipeInjVel, &g.pipeInjScal, &g.pipeAdvVel, &g.pipeClear,
 	} {
 		if *p != nil {
@@ -821,7 +832,7 @@ func (g *GPUDomain) Close() error {
 			*p = nil
 		}
 	}
-	for _, l := range []**gpu.BindGroupLayout{&g.writeLayout, &g.packLayout, &g.simLayout} {
+	for _, l := range []**gpu.BindGroupLayout{&g.readLayout, &g.writeLayout, &g.packLayout, &g.simLayout} {
 		if *l != nil {
 			_ = (*l).Close()
 			*l = nil
@@ -903,6 +914,9 @@ func encodeGPUSources(sources []fluid3d.Source, cells int, fire bool) ([]byte, i
 		putF32LE(rec[92:], float32(src.Mode))
 		binary.LittleEndian.PutUint64(rec[96:], uint64(sIdx)*jitterSrcMul)
 		binary.LittleEndian.PutUint32(rec[104:], uint32(maskOffset))
+		if src.NoJitter {
+			binary.LittleEndian.PutUint32(rec[108:], 1)
+		}
 		out = append(out, rec...)
 		count++
 	}
