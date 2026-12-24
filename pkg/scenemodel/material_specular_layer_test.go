@@ -45,7 +45,7 @@ func specularLayerRig(t *testing.T, built *scenemodel.Built) render3d.LightRig {
 		t.Fatalf("scene lights = %+v, want two directional lights", rig)
 	}
 	for _, dl := range rig.Directional {
-		if toLight := dl.Direction.Scale(-1).Norm(); toLight.Z < 0.3 {
+		if toLight := dl.Direction.Scale(-1).Norm(); !(toLight.Z >= 0.3) {
 			t.Fatalf("light arrives from %v, want it in front of the spheres", toLight)
 		}
 	}
@@ -167,7 +167,7 @@ func checkSpecularLayerGolden(t *testing.T, golden string, spheres []specularLay
 		smooth := 0
 		for _, n := range normals {
 			px, py := projectToPixel(cam, c.Add(n.Scale(0.5)), w, h)
-			if p, _, ok := pixelHit(px, py, c); !ok || p.Sub(c.Add(n.Scale(0.5))).Len() > 0.05 {
+			if p, _, ok := pixelHit(px, py, c); !ok || !(p.Sub(c.Add(n.Scale(0.5))).Len() <= 0.05) {
 				t.Fatalf("sphere %d: pixel (%d, %d) sees %v, not the point at normal %v", i, px, py, p, n)
 			}
 			want, _ := shade(px, py)

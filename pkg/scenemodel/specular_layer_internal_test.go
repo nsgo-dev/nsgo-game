@@ -162,7 +162,7 @@ layers:
 	}
 	want := []float32{1, 0.5, 0.25, 0.5, 1, 1.4, 100, 500, 0.0532544, 0, 0, 1}
 	for i, w := range want {
-		if got := f(enc, featureUniformSize+4*i); math.Abs(float64(got-w)) > 1e-6 {
+		if got := f(enc, featureUniformSize+4*i); !(math.Abs(float64(got-w)) <= 1e-6) {
 			t.Errorf("spec_layer float %d = %v, want %v", i, got, w)
 		}
 	}
