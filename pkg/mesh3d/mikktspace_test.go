@@ -16,9 +16,9 @@ func assertMikkCornersClose(t *testing.T, got, want []math3d.Vec4, tol float64) 
 	}
 	for i := range got {
 		g, w := got[i], want[i]
-		if math.Abs(float64(g.X-w.X)) > tol ||
-			math.Abs(float64(g.Y-w.Y)) > tol ||
-			math.Abs(float64(g.Z-w.Z)) > tol ||
+		if !(math.Abs(float64(g.X-w.X)) <= tol) ||
+			!(math.Abs(float64(g.Y-w.Y)) <= tol) ||
+			!(math.Abs(float64(g.Z-w.Z)) <= tol) ||
 			g.W != w.W {
 			t.Errorf("corner %d: got %v, want %v (tol %g)", i, g, w, tol)
 		}
@@ -28,7 +28,7 @@ func assertMikkCornersClose(t *testing.T, got, want []math3d.Vec4, tol float64) 
 func assertOrthonormalTangent(t *testing.T, label string, tg math3d.Vec4, n math3d.Vec3) {
 	t.Helper()
 	tan := math3d.Vec3{X: tg.X, Y: tg.Y, Z: tg.Z}
-	if d := tan.Dot(n); math.Abs(float64(d)) > 1e-5 || math.Abs(float64(tan.Len()-1)) > 1e-5 {
+	if d := tan.Dot(n); !(math.Abs(float64(d)) <= 1e-5) || !(math.Abs(float64(tan.Len()-1)) <= 1e-5) {
 		t.Errorf("%s: tangent %v is not a unit vector orthogonal to normal %v", label, tg, n)
 	}
 	if tg.W != 1 && tg.W != -1 {

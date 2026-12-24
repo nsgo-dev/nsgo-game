@@ -52,7 +52,7 @@ keys:
 	for _, seg := range penner {
 		for _, x := range []float64{0.1, 0.3, 0.5, 0.7, 0.9} {
 			want := float64(seg.start) + seg.ease(x)
-			if got := float64(c.Eval(seg.start + float32(x))); math.Abs(got-want) > 1e-5 {
+			if got := float64(c.Eval(seg.start + float32(x))); !(math.Abs(got-want) <= 1e-5) {
 				t.Errorf("segment %v at %v: Eval = %v, want %v", seg.start, x, got, want)
 			}
 		}
@@ -229,7 +229,7 @@ noise:
 		if want := track.Eval(at); got != want {
 			t.Fatalf("curve Eval(%v) = %v, track with the same keys and noise = %v", at, got, want)
 		}
-		if math.Abs(float64(got-1)) > 0.5+1e-6 {
+		if !(math.Abs(float64(got-1)) <= 0.5+1e-6) {
 			t.Fatalf("Eval(%v) = %v, outside the 0.5 amplitude around 1", at, got)
 		}
 		if got != 1 {

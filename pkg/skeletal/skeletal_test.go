@@ -597,7 +597,7 @@ func TestAnimationPlaybackOnGameLoop(t *testing.T) {
 	// At 100ms: walker's bezier [0.25, 0.1, 0.25, 1.0] eases out rapidly (past linear midpoint -19).
 	app.Advance(50 * ms)
 	wt, _ := walker.WorldBone("torso")
-	if wt.Y >= -19.2 || wt.Y <= -20 {
+	if !(wt.Y < -19.2) || !(wt.Y > -20) {
 		t.Fatalf("walker bezier torso Y at 100ms = %v, want between -20 and -19.2", wt.Y)
 	}
 	// Jumper hits peak launch at 100ms: Y = -18 + (-12) = -30.

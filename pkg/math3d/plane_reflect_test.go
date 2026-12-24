@@ -164,7 +164,7 @@ func TestObliqueProjectionClippingAllModes(t *testing.T) {
 
 				ndcZ := func(p Vec3) float32 {
 					c := ob.MulVec4(p.Vec4(1))
-					if c.W <= 0 {
+					if !(c.W > 0) {
 						t.Fatalf("unexpected clip.W <= 0 (%v) for point %v", c.W, p)
 					}
 					return c.Z / c.W

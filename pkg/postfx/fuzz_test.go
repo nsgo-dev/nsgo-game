@@ -92,7 +92,7 @@ func FuzzScreenEffects(f *testing.F) {
 			}
 		}
 		x, y := postfx.ShakeOffset(amplitude, seconds, frequency, [4]float64{phase, -phase, 2 * phase, 0})
-		if limit := math.Abs(amplitude) * (1 + 1e-9); math.Abs(x) > limit || math.Abs(y) > limit {
+		if limit := math.Abs(amplitude) * (1 + 1e-9); !(math.Abs(x) <= limit) || !(math.Abs(y) <= limit) {
 			t.Fatalf("offset (%g, %g) past amplitude %g", x, y, amplitude)
 		}
 		// A uniform that is not finite leaves the frame where it is.

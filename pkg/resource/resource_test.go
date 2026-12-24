@@ -272,7 +272,7 @@ func TestCurveEval(t *testing.T) {
 		{float32(math.NaN()), 0},
 	}
 	for _, tc := range cases {
-		if got := c.Eval(tc.t); math.Abs(float64(got-tc.want)) > 1e-6 {
+		if got := c.Eval(tc.t); !(math.Abs(float64(got-tc.want)) <= 1e-6) {
 			t.Fatalf("Eval(%v) = %v, want %v", tc.t, got, tc.want)
 		}
 	}
@@ -287,10 +287,10 @@ func TestAnimationSample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := a.ClipTime(2); math.Abs(float64(got-0.5)) > 1e-6 {
+	if got := a.ClipTime(2); !(math.Abs(float64(got-0.5)) <= 1e-6) {
 		t.Fatalf("ClipTime(2) = %v, want 0.5", got)
 	}
-	if got := a.ClipTime(-0.5); math.Abs(float64(got-1)) > 1e-6 {
+	if got := a.ClipTime(-0.5); !(math.Abs(float64(got-1)) <= 1e-6) {
 		t.Fatalf("ClipTime(-0.5) = %v, want 1", got)
 	}
 	type sample struct {
@@ -299,7 +299,7 @@ func TestAnimationSample(t *testing.T) {
 	}
 	var got []sample
 	a.Sample(0.75+1.5, func(target, property string, v float32) { got = append(got, sample{target, property, v}) })
-	if len(got) != 2 || got[0].target != "flame" || got[0].property != "alpha" || math.Abs(float64(got[0].value-0.6)) > 1e-6 || got[1].target != "" || got[1].property != "rotation" {
+	if len(got) != 2 || got[0].target != "flame" || got[0].property != "alpha" || !(math.Abs(float64(got[0].value-0.6)) <= 1e-6) || got[1].target != "" || got[1].property != "rotation" {
 		t.Fatalf("Sample = %+v", got)
 	}
 	once := *a

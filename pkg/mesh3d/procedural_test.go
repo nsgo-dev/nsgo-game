@@ -26,7 +26,7 @@ func assertProceduralValid(t *testing.T, name string, m mesh3d.Mesh) {
 	}
 	for i, n := range m.Normals {
 		l := float64(n.Len())
-		if math.IsNaN(l) || math.Abs(l-1.0) > 1e-3 {
+		if math.IsNaN(l) || !(math.Abs(l-1.0) <= 1e-3) {
 			t.Fatalf("%s: normal[%d]=%v length=%v, want unit", name, i, n, l)
 		}
 	}
@@ -50,7 +50,7 @@ func assertProceduralValid(t *testing.T, name string, m mesh3d.Mesh) {
 		}
 		fnUnit := fn.Scale(float32(1 / fl))
 		avgN := m.Normals[a].Add(m.Normals[b]).Add(m.Normals[c])
-		if fnUnit.Dot(avgN) <= 0 {
+		if !(fnUnit.Dot(avgN) > 0) {
 			t.Fatalf("%s: triangle %d winding normal %v opposes vertex normals %v", name, i/3, fnUnit, avgN)
 		}
 	}
@@ -115,7 +115,7 @@ func assertWatertight(t *testing.T, name string, m mesh3d.Mesh, wantEuler int) f
 		t.Errorf("%s: V=%d E=%d F=%d euler=%d boundary=%d nonManifold=%d, want euler=%d boundary=0 nonManifold=0",
 			name, v, e, f, euler, boundary, nonManifold, wantEuler)
 	}
-	if vol <= 0 {
+	if !(vol > 0) {
 		t.Errorf("%s: signed volume = %v, want > 0 (outward winding)", name, vol)
 	}
 	return vol
@@ -145,7 +145,7 @@ func TestPlaneAndBoxMesh(t *testing.T) {
 		t.Fatalf("BoxMesh: %v", err)
 	}
 	vol := assertWatertight(t, "BoxMesh", box, 2)
-	if math.Abs(vol-24.0) > 1e-4 {
+	if !(math.Abs(vol-24.0) <= 1e-4) {
 		t.Errorf("BoxMesh volume = %v, want 24", vol)
 	}
 	if got := len(box.Indices) / 3; got != 4*(2*3+3*4+4*2) {
@@ -193,7 +193,7 @@ func TestSphereCylinderConeMesh(t *testing.T) {
 	}
 	vol := assertWatertight(t, "SphereMesh full", sphere, 2)
 	wantVol := 4.0 / 3.0 * math.Pi * 1.5 * 1.5 * 1.5
-	if math.Abs(vol-wantVol) > 0.35 {
+	if !(math.Abs(vol-wantVol) <= 0.35) {
 		t.Errorf("SphereMesh volume = %v, want ~%v", vol, wantVol)
 	}
 
@@ -214,7 +214,7 @@ func TestSphereCylinderConeMesh(t *testing.T) {
 		t.Fatalf("CylinderMesh: %v", err)
 	}
 	cylVol := assertWatertight(t, "CylinderMesh full", cyl, 2)
-	if math.Abs(cylVol-math.Pi*3) > 0.15 {
+	if !(math.Abs(cylVol-math.Pi*3) <= 0.15) {
 		t.Errorf("CylinderMesh volume = %v, want ~%v", cylVol, math.Pi*3)
 	}
 
@@ -233,7 +233,7 @@ func TestSphereCylinderConeMesh(t *testing.T) {
 		t.Fatalf("ConeMesh: %v", err)
 	}
 	coneVol := assertWatertight(t, "ConeMesh full", cone, 2)
-	if math.Abs(coneVol-math.Pi) > 0.1 {
+	if !(math.Abs(coneVol-math.Pi) <= 0.1) {
 		t.Errorf("ConeMesh volume = %v, want ~%v", coneVol, math.Pi)
 	}
 
@@ -249,7 +249,7 @@ func TestSphereCylinderConeMesh(t *testing.T) {
 		t.Fatalf("CylinderMesh inverted cone: %v", err)
 	}
 	invConeVol := assertWatertight(t, "CylinderMesh inverted cone", invCone, 2)
-	if math.Abs(invConeVol-math.Pi) > 0.1 {
+	if !(math.Abs(invConeVol-math.Pi) <= 0.1) {
 		t.Errorf("inverted cone volume = %v, want ~%v", invConeVol, math.Pi)
 	}
 
@@ -259,7 +259,7 @@ func TestSphereCylinderConeMesh(t *testing.T) {
 		t.Fatalf("SphereMesh southern hemisphere: %v", err)
 	}
 	assertProceduralValid(t, "SphereMesh southern hemisphere", southHemi)
-	if southHemi.Bounds().Max.Y > 1e-5 {
+	if !(southHemi.Bounds().Max.Y <= 1e-5) {
 		t.Errorf("southern hemisphere max Y = %v, want <= 0", southHemi.Bounds().Max.Y)
 	}
 }
@@ -288,7 +288,7 @@ func TestPlatonicSolidsWatertight(t *testing.T) {
 				t.Errorf("%s(detail=%d) tris = %d, want %d", b.name, detail, got, wantTris)
 			}
 			for i, p := range m.Positions {
-				if math.Abs(float64(p.Len())-2.0) > 1e-4 {
+				if !(math.Abs(float64(p.Len())-2.0) <= 1e-4) {
 					t.Fatalf("%s(detail=%d) vertex %d radius = %v, want 2.0", b.name, detail, i, p.Len())
 				}
 			}
@@ -317,11 +317,11 @@ func TestLatheMeshAnalyticPositionsAndNormals(t *testing.T) {
 	assertProceduralValid(t, "LatheMesh cylinder", cyl)
 	for i, p := range cyl.Positions {
 		r := math.Hypot(float64(p.X), float64(p.Z))
-		if math.Abs(r-2.0) > 1e-4 {
+		if !(math.Abs(r-2.0) <= 1e-4) {
 			t.Fatalf("vertex %d radius = %v, want 2", i, r)
 		}
 		wantN := math3d.Vec3{X: p.X / 2, Y: 0, Z: p.Z / 2}
-		if cyl.Normals[i].Sub(wantN).Len() > 1e-4 {
+		if !(cyl.Normals[i].Sub(wantN).Len() <= 1e-4) {
 			t.Fatalf("vertex %d normal = %v, want %v", i, cyl.Normals[i], wantN)
 		}
 	}
@@ -359,7 +359,7 @@ func TestLatheMeshAnalyticPositionsAndNormals(t *testing.T) {
 	assertWatertight(t, "LatheMesh sphere", latheSphere, 2)
 	for i, p := range latheSphere.Positions {
 		wantN := p.Norm()
-		if latheSphere.Normals[i].Dot(wantN) < 0.99 {
+		if !(latheSphere.Normals[i].Dot(wantN) >= 0.99) {
 			t.Fatalf("LatheMesh sphere vertex %d normal %v diverges from analytic %v", i, latheSphere.Normals[i], wantN)
 		}
 	}
@@ -381,11 +381,11 @@ func TestParametricMeshAnalyticPositionsAndNormals(t *testing.T) {
 	for i, p := range m.Positions {
 		uv := m.UVs[i]
 		wantP := paraboloid(uv.X, uv.Y)
-		if p.Sub(wantP).Len() > 1e-6 {
+		if !(p.Sub(wantP).Len() <= 1e-6) {
 			t.Fatalf("vertex %d pos = %v, want %v", i, p, wantP)
 		}
 		wantN := math3d.Vec3{X: -2 * p.X, Y: 1, Z: -2 * p.Z}.Norm()
-		if m.Normals[i].Sub(wantN).Len() > 2e-3 {
+		if !(m.Normals[i].Sub(wantN).Len() <= 2e-3) {
 			t.Fatalf("vertex %d normal = %v, want analytic %v", i, m.Normals[i], wantN)
 		}
 	}
@@ -409,7 +409,7 @@ func TestParametricMeshAnalyticPositionsAndNormals(t *testing.T) {
 	assertProceduralValid(t, "ParametricMesh sphere", sm)
 	for i, p := range sm.Positions {
 		wantN := p.Norm()
-		if sm.Normals[i].Dot(wantN) < 0.995 {
+		if !(sm.Normals[i].Dot(wantN) >= 0.995) {
 			t.Fatalf("ParametricMesh sphere vertex %d pos=%v normal=%v, want %v", i, p, sm.Normals[i], wantN)
 		}
 	}
@@ -436,7 +436,7 @@ func TestShapeMeshAndShape2DMesh(t *testing.T) {
 		a, b, c := m.Positions[m.Indices[i]], m.Positions[m.Indices[i+1]], m.Positions[m.Indices[i+2]]
 		area += float64(b.Sub(a).Cross(c.Sub(a)).Z) * 0.5
 	}
-	if math.Abs(area-14.0) > 1e-4 {
+	if !(math.Abs(area-14.0) <= 1e-4) {
 		t.Errorf("ShapeMesh area = %v, want 14", area)
 	}
 
@@ -465,7 +465,7 @@ func TestConvexMeshWatertightAndUnbounded(t *testing.T) {
 		t.Fatalf("ConvexMesh cube: %v", err)
 	}
 	vol := assertWatertight(t, "ConvexMesh cube", cubeHull, 2)
-	if math.Abs(vol-8.0) > 1e-4 {
+	if !(math.Abs(vol-8.0) <= 1e-4) {
 		t.Errorf("ConvexMesh cube volume = %v, want 8", vol)
 	}
 
@@ -496,7 +496,7 @@ func TestConvexMeshWatertightAndUnbounded(t *testing.T) {
 		t.Errorf("ConvexMesh 400-pt sphere kept only %d unique vertices, want > 256 (unbounded)", vCount)
 	}
 	wantSphereVol := 4.0 / 3.0 * math.Pi
-	if math.Abs(sVol-wantSphereVol) > 0.15 {
+	if !(math.Abs(sVol-wantSphereVol) <= 0.15) {
 		t.Errorf("ConvexMesh 400-pt sphere volume = %v, want ~%v", sVol, wantSphereVol)
 	}
 	// Every input point must lie on or inside every face plane of the convex hull.
@@ -505,7 +505,7 @@ func TestConvexMeshWatertightAndUnbounded(t *testing.T) {
 		p0 := sphereHull.Positions[ia]
 		n := sphereHull.Normals[ia]
 		for pi, q := range spherePts {
-			if dist := q.Sub(p0).Dot(n); dist > 1e-4 {
+			if dist := q.Sub(p0).Dot(n); !(dist <= 1e-4) {
 				t.Fatalf("input point %d lies outside hull face %d by %v", pi, i/3, dist)
 			}
 		}
@@ -663,7 +663,7 @@ func TestProceduralReviewRegressions(t *testing.T) {
 		t.Fatalf("TorusKnotMesh tiny Validate: %v", err)
 	}
 	for i, n := range tinyKnot.Normals {
-		if math.Abs(float64(n.Len())-1) > 1e-3 {
+		if !(math.Abs(float64(n.Len())-1) <= 1e-3) {
 			t.Fatalf("tiny TorusKnot normal[%d]=%v len=%v, want unit", i, n, n.Len())
 		}
 	}
@@ -677,7 +677,7 @@ func TestProceduralReviewRegressions(t *testing.T) {
 	}
 	assertProceduralValid(t, "LatheMesh duplicate/descending", dupLathe)
 	// Descending vertical segment (1,1)->(1,0) must have inward (-radial) normals.
-	if dupLathe.Normals[0].Dot(math3d.Vec3{X: dupLathe.Positions[0].X, Z: dupLathe.Positions[0].Z}) >= 0 {
+	if !(dupLathe.Normals[0].Dot(math3d.Vec3{X: dupLathe.Positions[0].X, Z: dupLathe.Positions[0].Z}) < 0) {
 		t.Errorf("descending lathe profile normal %v at %v should point inward", dupLathe.Normals[0], dupLathe.Positions[0])
 	}
 
@@ -694,7 +694,7 @@ func TestProceduralReviewRegressions(t *testing.T) {
 	for i, uv := range sm.UVs {
 		// du = s*(1, 2u, 0), dv = s*(0, 2v, -1) -> du x dv = s^2*(-2u, 1, 2v)
 		wantN := math3d.Vec3{X: -2 * uv.X, Y: 1, Z: 2 * uv.Y}.Norm()
-		if sm.Normals[i].Sub(wantN).Len() > 2e-3 {
+		if !(sm.Normals[i].Sub(wantN).Len() <= 2e-3) {
 			t.Fatalf("small-scale parametric normal[%d]=%v, want %v", i, sm.Normals[i], wantN)
 		}
 	}
@@ -724,7 +724,7 @@ func TestProceduralReviewRegressions(t *testing.T) {
 		t.Fatalf("ConvexMesh rotated 3x3x3 grid: %v", err)
 	}
 	gridVol := assertWatertight(t, "ConvexMesh rotated 3x3x3 grid", gridHull, 2)
-	if math.Abs(gridVol-8.0) > 1e-3 {
+	if !(math.Abs(gridVol-8.0) <= 1e-3) {
 		t.Errorf("ConvexMesh rotated 3x3x3 volume = %v, want 8", gridVol)
 	}
 
@@ -756,7 +756,7 @@ func TestProceduralReviewRegressions(t *testing.T) {
 		u1 := float64(octa.UVs[octa.Indices[i+1]].X)
 		u2 := float64(octa.UVs[octa.Indices[i+2]].X)
 		span := max(u0, u1, u2) - min(u0, u1, u2)
-		if span > 0.55 {
+		if !(span <= 0.55) {
 			t.Fatalf("Octahedron triangle %d UVs (%v, %v, %v) span %v across seam", i/3, u0, u1, u2, span)
 		}
 	}

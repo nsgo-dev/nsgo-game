@@ -232,7 +232,7 @@ func TestDragControlsCameraPlaneCustomPlaneSnapAndRollback(t *testing.T) {
 	}
 	// Verify motion stayed strictly orthogonal to camera forward.
 	planeOffset := movedWorld.Sub(savedWorld).Dot(cam.Forward())
-	if math.Abs(float64(planeOffset)) > 1e-2 {
+	if !(math.Abs(float64(planeOffset)) <= 1e-2) {
 		t.Fatalf("camera-plane drag drifted along view axis by %v", planeOffset)
 	}
 	// Cancel rolls back exact local transform.
@@ -402,7 +402,7 @@ func TestTransformControlsHorizonZeroScaleAndMidDragReparent(t *testing.T) {
 	}
 	tc.PointerMove(cam, viewW*0.5, 0, viewW, viewH)
 	// Must not teleport behind camera (Z > 8).
-	if node.Local.Pos.Z > 4 {
+	if !(node.Local.Pos.Z <= 4) {
 		t.Fatalf("horizon drag teleported node behind camera: pos=%v", node.Local.Pos)
 	}
 	// Switching Mode mid-drag must still execute startMode (Translate) rather than mutating Scale/Rot.

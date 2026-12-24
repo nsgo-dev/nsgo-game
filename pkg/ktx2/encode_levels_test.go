@@ -321,7 +321,7 @@ func TestOneAndTwoChannelFormats(t *testing.T) {
 			}
 			for ch := range 2 {
 				if ch < len(tc.channels) {
-					if p := channelPSNR(src, dec, ch); p < tc.minPSNR {
+					if p := channelPSNR(src, dec, ch); !(p >= tc.minPSNR) {
 						t.Fatalf("channel %d PSNR = %.2f dB, want >= %.0f", ch, p, tc.minPSNR)
 					}
 				} else if dec.Pix[ch] != 0 {

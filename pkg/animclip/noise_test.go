@@ -46,7 +46,7 @@ func TestPlayerAddsTrackNoiseLikeSample(t *testing.T) {
 			want[target+"/"+property] = float64(v)
 		})
 		for key, w := range want {
-			if g, ok := got[key]; !ok || math.Abs(g-w) > 1e-4 {
+			if g, ok := got[key]; !ok || !(math.Abs(g-w) <= 1e-4) {
 				t.Fatalf("at %v %s = %v (set %t), Sample gives %v", at, key, g, ok, w)
 			}
 		}

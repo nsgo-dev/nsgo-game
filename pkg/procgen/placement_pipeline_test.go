@@ -101,11 +101,11 @@ func TestPlacementPoissonKeepsMinimumDistance(t *testing.T) {
 		t.Fatalf("poisson gave %d points over 30x20 at distance 1.5, want a filled area", len(pts))
 	}
 	for i, a := range pts {
-		if a.X < 0 || a.X >= 30 || a.Y < 0 || a.Y >= 20 {
+		if !(a.X >= 0) || !(a.X < 30) || !(a.Y >= 0) || !(a.Y < 20) {
 			t.Fatalf("point %v outside the area", a)
 		}
 		for _, b := range pts[i+1:] {
-			if d := dist(a, b); d < 1.5-1e-4 {
+			if d := dist(a, b); !(d >= 1.5-1e-4) {
 				t.Fatalf("points %v and %v are %v apart, want at least 1.5", a, b, d)
 			}
 		}
@@ -120,7 +120,7 @@ func TestPlacementPoissonKeepsMinimumDistance(t *testing.T) {
 		}
 	}
 	for i := 1; i < len(pts); i++ {
-		if a, b := pts[i-1], pts[i]; b.Y < a.Y || (b.Y == a.Y && b.X < a.X) {
+		if a, b := pts[i-1], pts[i]; !(b.Y >= a.Y) || (b.Y == a.Y && !(b.X >= a.X)) {
 			t.Fatalf("points not ordered by Y then X at %d: %v then %v", i, a, b)
 		}
 	}
@@ -157,7 +157,7 @@ steps:
 			inCircle++
 		}
 		for _, b := range pts[i+1:] {
-			if dist(a, b) < 0.5-1e-4 {
+			if !(dist(a, b) >= 0.5-1e-4) {
 				t.Fatalf("points %v and %v are closer than 0.5", a, b)
 			}
 		}
@@ -218,7 +218,7 @@ func TestPlacementDistanceToFilter(t *testing.T) {
 		t.Fatalf("minDistance 2 kept %d points, want 96", len(pts))
 	}
 	for _, pt := range pts {
-		if math.Hypot(float64(pt.X), float64(pt.Y)) < 2 {
+		if !(math.Hypot(float64(pt.X), float64(pt.Y)) >= 2) {
 			t.Fatalf("minDistance 2 kept %v", pt)
 		}
 	}
@@ -237,10 +237,10 @@ func TestPlacementSubtractFilter(t *testing.T) {
 	pts := pointsT(t, p, 10, 10)
 	for _, pt := range pts {
 		x, y := float64(pt.X), float64(pt.Y)
-		if math.Hypot(x-5, y-5) <= 2 {
+		if !(math.Hypot(x-5, y-5) > 2) {
 			t.Fatalf("kept %v inside the circle", pt)
 		}
-		if x+y < 3 {
+		if !(x+y >= 3) {
 			t.Fatalf("kept %v inside the triangle", pt)
 		}
 	}
@@ -275,7 +275,7 @@ steps:
 		if pt.X != base[i].X || pt.Y != base[i].Y {
 			t.Fatalf("rotation, scale and spawn moved point %d from %v to %v", i, base[i], pt)
 		}
-		if pt.Rotation < -45 || pt.Rotation > 45 || pt.Scale < 0.5 || pt.Scale > 2 {
+		if !(pt.Rotation >= -45) || !(pt.Rotation <= 45) || !(pt.Scale >= 0.5) || !(pt.Scale <= 2) {
 			t.Fatalf("point %v outside the rotation or scale range", pt)
 		}
 		counts[pt.Prefab]++
@@ -291,7 +291,7 @@ steps:
 	jittered := parsePlacementT(t, "version: 1\nseed: 11\nsteps:\n  - id: s\n    sampler: grid\n    spacing: 5\n    jitter: 1\n    prefab: p\n")
 	for _, pt := range pointsT(t, jittered, 20, 20) {
 		cx, cy := math.Round(float64(pt.X)/5)*5, math.Round(float64(pt.Y)/5)*5
-		if math.Hypot(float64(pt.X)-cx, float64(pt.Y)-cy) > 1 {
+		if !(math.Hypot(float64(pt.X)-cx, float64(pt.Y)-cy) <= 1) {
 			t.Fatalf("jitter 1 moved %v more than 1 from its lattice point", pt)
 		}
 	}

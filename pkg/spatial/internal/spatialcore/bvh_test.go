@@ -153,10 +153,10 @@ func TestGeomExtremePrecisionAndNaNGuards(t *testing.T) {
 	if !r.Valid {
 		t.Fatal("MakeRay(1.5e308, 1.5e308) should be valid")
 	}
-	if math.Abs(r.UX-math.Sqrt2/2) > 1e-12 || math.Abs(r.UY-math.Sqrt2/2) > 1e-12 {
+	if !(math.Abs(r.UX-math.Sqrt2/2) <= 1e-12) || !(math.Abs(r.UY-math.Sqrt2/2) <= 1e-12) {
 		t.Fatalf("MakeRay normalized dir = (%v, %v), want (%v, %v)", r.UX, r.UY, math.Sqrt2/2, math.Sqrt2/2)
 	}
-	if hitT, _, _, ok := RayAABB(r, AABB{MinX: 10, MinY: 10, MaxX: 20, MaxY: 20}); !ok || math.Abs(hitT-math.Hypot(10, 10)) > 1e-12 {
+	if hitT, _, _, ok := RayAABB(r, AABB{MinX: 10, MinY: 10, MaxX: 20, MaxY: 20}); !ok || !(math.Abs(hitT-math.Hypot(10, 10)) <= 1e-12) {
 		t.Fatalf("RayAABB extreme dir = (%v, %v), want (%v, true)", hitT, ok, math.Hypot(10, 10))
 	}
 

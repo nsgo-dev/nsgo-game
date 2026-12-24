@@ -88,7 +88,7 @@ func TestMarchingCubesTablesExhaustiveManifold(t *testing.T) {
 			pa, pb, pc := edgeMid[a], edgeMid[b], edgeMid[c]
 			cr := pb.sub(pa).cross(pc.sub(pa))
 			area2 := cr.len()
-			if area2 <= 1e-9 || math.IsNaN(area2) {
+			if !(area2 > 1e-9) || math.IsNaN(area2) {
 				t.Fatalf("mask %d: zero-area triangle (%d, %d, %d)", mask, a, b, c)
 			}
 			nrm := vec3d{x: cr.x / area2, y: cr.y / area2, z: cr.z / area2}
@@ -96,7 +96,7 @@ func TestMarchingCubesTablesExhaustiveManifold(t *testing.T) {
 			g := trilinearGrad(mask, cen)
 			if gl := g.len(); gl > 1e-9 {
 				align := nrm.dot(g) / gl
-				if align < 0.4 {
+				if !(align >= 0.4) {
 					t.Fatalf("mask %d: triangle (%d,%d,%d) outward alignment %.4f < 0.4", mask, a, b, c, align)
 				}
 			}

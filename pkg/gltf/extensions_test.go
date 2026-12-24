@@ -147,7 +147,7 @@ func TestTextureTransformKhronosSample(t *testing.T) {
 		t.Helper()
 		ref := doc.Materials[doc.Meshes[meshIdx].Primitives[0].Material].BaseColorTexture
 		correctUV := ref.ApplyUV(localToUV(nodeByName(correctMarker).Translation))
-		if d := correctUV.Sub(markerUVRef).Len(); d > tol {
+		if d := correctUV.Sub(markerUVRef).Len(); !(d <= tol) {
 			t.Fatalf("%s (%s): transformed UV = %v, distance %v > %v from reference %v", name, correctMarker, correctUV, d, tol, markerUVRef)
 		}
 		// Compute the point on the quad that maps 0.77 of the way to the marker in texture space, and verify it hits the black arrow.
@@ -157,7 +157,7 @@ func TestTextureTransformKhronosSample(t *testing.T) {
 		}
 		for _, wrong := range wrongMarkers {
 			wrongUV := ref.ApplyUV(localToUV(nodeByName(wrong).Translation))
-			if wrongUV.Sub(markerUVRef).Len() < 0.15 {
+			if !(wrongUV.Sub(markerUVRef).Len() >= 0.15) {
 				t.Fatalf("%s (%s): wrong marker unexpectedly landed near reference (%v vs %v)", name, wrong, wrongUV, markerUVRef)
 			}
 		}
@@ -279,7 +279,7 @@ func TestTextureTransformMultiKhronosSample(t *testing.T) {
 							maxDiff = d
 						}
 					}
-					if maxDiff < 0.15 {
+					if !(maxDiff >= 0.15) {
 						t.Fatalf("%sUV1: transforming TEXCOORD_0 stayed within %v of reference, expected divergence", slot.prefix, maxDiff)
 					}
 				}

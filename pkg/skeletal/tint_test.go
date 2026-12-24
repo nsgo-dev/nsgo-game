@@ -60,7 +60,7 @@ skins:
 				t.Fatalf("tinted skeleton color = (tinted=%v, %#08x), want (true, %#08x)", op.Tinted, uint32(op.Color), uint32(core.RGB(0xff8040)))
 			}
 			wantAlpha := float32(0.5) * (128.0 / 255.0)
-			if math.Abs(float64(lastAlpha-wantAlpha)) > 1e-3 {
+			if !(math.Abs(float64(lastAlpha-wantAlpha)) <= 1e-3) {
 				t.Fatalf("tinted skeleton alpha = %v, want %v", lastAlpha, wantAlpha)
 			}
 		}

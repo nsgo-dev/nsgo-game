@@ -631,7 +631,7 @@ func TestQueriesEdgeCases(t *testing.T) {
 			}
 			for _, fc := range faces {
 				id, dist, normal, ok := idx.QueryRayFirst(fc.origin, fc.dir, math.Inf(1))
-				if !ok || id != 1 || math.Abs(dist-fc.wantT) > 1e-12 || normal != fc.wantN {
+				if !ok || id != 1 || !(math.Abs(dist-fc.wantT) <= 1e-12) || normal != fc.wantN {
 					t.Fatalf("face %s: got (%d, %v, %+v, %v), want (1, %v, %+v, true)", fc.name, id, dist, normal, ok, fc.wantT, fc.wantN)
 				}
 			}
@@ -821,7 +821,7 @@ func TestReviewRegressionCases(t *testing.T) {
 	{
 		sh := NewHash[int](0.1)
 		sh.Insert(1, makeBounds(1.7, 1.0, 0.5, 0.5))
-		if id, dist, _, ok := sh.QueryRayFirst(Point{1.7, 0}, Point{0, 1}, 10); !ok || id != 1 || math.Abs(dist-1.0) > 1e-12 {
+		if id, dist, _, ok := sh.QueryRayFirst(Point{1.7, 0}, Point{0, 1}, 10); !ok || id != 1 || !(math.Abs(dist-1.0) <= 1e-12) {
 			t.Fatalf("Hash(0.1) vertical ray at x=1.7: got (%d, %v, %v), want (1, 1, true)", id, dist, ok)
 		}
 		if hits := sh.QueryRay(Point{1.7, 0}, Point{0, 1}, 10, nil); len(hits) != 1 || hits[0].ID != 1 {

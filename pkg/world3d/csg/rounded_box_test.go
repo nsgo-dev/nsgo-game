@@ -49,7 +49,7 @@ func TestRoundedBoxWatertightAndVolume(t *testing.T) {
 		assertValidMesh(t, res)
 		assertApprox(t, "solid volume", s.Volume(), want, tc.tol)
 		assertApprox(t, "mesh volume", res.Volume(), want, tc.tol)
-		if tc.segments != 1 && (s.Volume() <= chamferedBoxVolume(x, y, z, r) || s.Volume() >= want) {
+		if tc.segments != 1 && (!(s.Volume() > chamferedBoxVolume(x, y, z, r)) || !(s.Volume() < want)) {
 			t.Errorf("segments %d: volume %v not between the chamfered and the exact rounded volume %v", tc.segments, s.Volume(), want)
 		}
 		if _, _, _, euler, boundary, nonManifold := meshTopology(res.Mesh); boundary != 0 || nonManifold != 0 || euler != 2 {

@@ -41,7 +41,7 @@ func TestFlattenGlyphCurves(t *testing.T) {
 				t.Errorf("%s steps %d: %d points, want %d", tc.name, steps, got, want)
 			}
 			// The font's Y axis points down, so a circle drawn counter-clockwise on screen comes back clockwise with Y up.
-			if a, want := -cs[0].area, math.Pi*r*r; math.Abs(a-want) > want*0.25 {
+			if a, want := -cs[0].area, math.Pi*r*r; !(math.Abs(a-want) <= want*0.25) {
 				t.Errorf("%s steps %d: area %v, want about %v", tc.name, steps, a, want)
 			}
 		}
@@ -79,7 +79,7 @@ func TestFlattenGlyphDegenerateInputs(t *testing.T) {
 	if len(decimated) < 16 {
 		t.Fatalf("simplifyContour collapsed dense circle to %d points", len(decimated))
 	}
-	if area, want := contourArea(decimated), math.Pi*radius*radius; math.Abs(area-want) > want*0.05 {
+	if area, want := contourArea(decimated), math.Pi*radius*radius; !(math.Abs(area-want) <= want*0.05) {
 		t.Errorf("decimated circle area = %v, want about %v", area, want)
 	}
 }
@@ -125,7 +125,7 @@ func TestBridgeHoleIgnoresUpwardBridgeEdges(t *testing.T) {
 				gotArea += cross2D(pts[tr[0]], pts[tr[1]], pts[tr[2]]) / 2
 			}
 			wantArea := contourArea(outer) + contourArea(hole1) + contourArea(tc.hole2)
-			if math.Abs(gotArea-wantArea) > 1e-6 {
+			if !(math.Abs(gotArea-wantArea) <= 1e-6) {
 				t.Errorf("triangulated area = %v, want %v", gotArea, wantArea)
 			}
 		})

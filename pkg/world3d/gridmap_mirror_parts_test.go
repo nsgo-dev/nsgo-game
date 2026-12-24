@@ -243,7 +243,7 @@ func TestNewMeshLibraryFromNodesMatchesLoader(t *testing.T) {
 		for j := range want[i].Parts {
 			a, b := got[i].Parts[j].Transform, want[i].Parts[j].Transform
 			for k := range a {
-				if math.Abs(float64(a[k]-b[k])) > 1e-5 {
+				if !(math.Abs(float64(a[k]-b[k])) <= 1e-5) {
 					t.Fatalf("tile %q part %d transform = %v, want %v", want[i].Name, j, a, b)
 				}
 			}

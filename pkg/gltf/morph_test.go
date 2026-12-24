@@ -47,7 +47,7 @@ func TestAnimatedMorphCubePlayback(t *testing.T) {
 		t.Fatalf("animations = %+v, want 1 animation named Square", doc.Animations)
 	}
 	anim := doc.Animations[0]
-	if anim.Duration < 4.0 {
+	if !(anim.Duration >= 4.0) {
 		t.Fatalf("animation duration = %v, want > 4.0s", anim.Duration)
 	}
 
@@ -73,7 +73,7 @@ func TestAnimatedMorphCubePlayback(t *testing.T) {
 			peak1T = ts
 		}
 	}
-	if maxW0 < 0.9 || maxW1 < 0.9 {
+	if !(maxW0 >= 0.9) || !(maxW1 >= 0.9) {
 		t.Fatalf("expected both targets to reach near 1.0, got maxW0=%v maxW1=%v", maxW0, maxW1)
 	}
 

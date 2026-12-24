@@ -81,7 +81,7 @@ func verifyChunkMeshInvariants(t *testing.T, label string, hm *world3d.Heightmap
 
 		v0, v1, v2 := mesh.Positions[i0], mesh.Positions[i1], mesh.Positions[i2]
 		cross := v1.Sub(v0).Cross(v2.Sub(v0))
-		if cross.Y <= 0 {
+		if !(cross.Y > 0) {
 			t.Fatalf("%s: triangle %d (%v, %v, %v) has non-upward winding cross=%v", label, i/3, v0, v1, v2, cross)
 		}
 		totalAreaXZ += 0.5 * float64(cross.Y)
@@ -99,7 +99,7 @@ func verifyChunkMeshInvariants(t *testing.T, label string, hm *world3d.Heightmap
 	}
 
 	wantAreaXZ := float64(nx) * float64(nz) * float64(hm.CellSize) * float64(hm.CellSize)
-	if math.Abs(totalAreaXZ-wantAreaXZ) > 1e-2 {
+	if !(math.Abs(totalAreaXZ-wantAreaXZ) <= 1e-2) {
 		t.Fatalf("%s: projected XZ area = %v, want %v (holes or overlaps detected)", label, totalAreaXZ, wantAreaXZ)
 	}
 
@@ -360,8 +360,8 @@ func TestTerrainLODHysteresisPreventsThrashing(t *testing.T) {
 
 func TestTerrainLODQualityPresetBias(t *testing.T) {
 	// Verify TerrainLODBiasFor mapping matches quality presets.
-	if world3d.TerrainLODBiasFor(quality.Low) <= world3d.TerrainLODBiasFor(quality.Medium) ||
-		world3d.TerrainLODBiasFor(quality.Medium) <= world3d.TerrainLODBiasFor(quality.High) {
+	if !(world3d.TerrainLODBiasFor(quality.Low) > world3d.TerrainLODBiasFor(quality.Medium)) ||
+		!(world3d.TerrainLODBiasFor(quality.Medium) > world3d.TerrainLODBiasFor(quality.High)) {
 		t.Fatalf("expected Low bias > Medium bias > High bias, got Low=%v Med=%v High=%v",
 			world3d.TerrainLODBiasFor(quality.Low),
 			world3d.TerrainLODBiasFor(quality.Medium),
@@ -487,9 +487,9 @@ func TestTerrainLODFrustumFloatingOriginAndStreaming(t *testing.T) {
 		// Every transformed vertex must lie inside the chunk's local-space Bounds.
 		for _, p := range ch.Mesh.Positions {
 			lp := ch.Transform.MulVec4(p.Vec4(1)).XYZ()
-			if lp.X < ch.Bounds.Min.X-1e-2 || lp.X > ch.Bounds.Max.X+1e-2 ||
-				lp.Y < ch.Bounds.Min.Y-1e-2 || lp.Y > ch.Bounds.Max.Y+1e-2 ||
-				lp.Z < ch.Bounds.Min.Z-1e-2 || lp.Z > ch.Bounds.Max.Z+1e-2 {
+			if !(lp.X >= ch.Bounds.Min.X-1e-2) || !(lp.X <= ch.Bounds.Max.X+1e-2) ||
+				!(lp.Y >= ch.Bounds.Min.Y-1e-2) || !(lp.Y <= ch.Bounds.Max.Y+1e-2) ||
+				!(lp.Z >= ch.Bounds.Min.Z-1e-2) || !(lp.Z <= ch.Bounds.Max.Z+1e-2) {
 				t.Fatalf("chunk %v transformed vertex %v outside local bounds %v", ch.Coord, lp, ch.Bounds)
 			}
 		}
@@ -519,9 +519,9 @@ func TestTerrainLODFrustumFloatingOriginAndStreaming(t *testing.T) {
 		}
 		for _, p := range ch.Mesh.Positions {
 			lp := ch.Transform.MulVec4(p.Vec4(1)).XYZ()
-			if lp.X < ch.Bounds.Min.X-1e-2 || lp.X > ch.Bounds.Max.X+1e-2 ||
-				lp.Y < ch.Bounds.Min.Y-1e-2 || lp.Y > ch.Bounds.Max.Y+1e-2 ||
-				lp.Z < ch.Bounds.Min.Z-1e-2 || lp.Z > ch.Bounds.Max.Z+1e-2 {
+			if !(lp.X >= ch.Bounds.Min.X-1e-2) || !(lp.X <= ch.Bounds.Max.X+1e-2) ||
+				!(lp.Y >= ch.Bounds.Min.Y-1e-2) || !(lp.Y <= ch.Bounds.Max.Y+1e-2) ||
+				!(lp.Z >= ch.Bounds.Min.Z-1e-2) || !(lp.Z <= ch.Bounds.Max.Z+1e-2) {
 				t.Fatalf("after rebase: chunk %v transformed vertex %v outside local bounds %v", ch.Coord, lp, ch.Bounds)
 			}
 		}
@@ -648,7 +648,7 @@ func TestTerrainLODEdgeCasesAndInvalidation(t *testing.T) {
 	hm.Heights[8*hm.Cols+8] = 50.0 // world Y = 500
 	tlod.InvalidateChunk(c0)
 	bUpdated, _ := tlod.ChunkBounds(c0)
-	if bUpdated.Max.Y < 499 {
+	if !(bUpdated.Max.Y >= 499) {
 		t.Fatalf("InvalidateChunk did not update AABB Max.Y: got %v, want ~500", bUpdated.Max.Y)
 	}
 	vis = tlod.Update(math3d.Vec3{X: 8, Y: 0, Z: 8}, nil)

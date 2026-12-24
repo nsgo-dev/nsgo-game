@@ -64,7 +64,7 @@ func TestVoxelWorldColliderImmediateSetBlockAndNonSolid(t *testing.T) {
 		Dir:     physics3d.Vec3{X: 1},
 		MaxDist: 20,
 	})
-	if !ok || math.Abs(float64(rh.Point.X-6.0)) > 1e-4 || rh.Normal != (physics3d.Vec3{X: -1}) {
+	if !ok || !(math.Abs(float64(rh.Point.X-6.0)) <= 1e-4) || rh.Normal != (physics3d.Vec3{X: -1}) {
 		t.Fatalf("unexpected raycast through water: ok=%v hit=%+v", ok, rh)
 	}
 
@@ -76,14 +76,14 @@ func TestVoxelWorldColliderImmediateSetBlockAndNonSolid(t *testing.T) {
 		Dir:     physics3d.Vec3{X: 1},
 		MaxDist: 20,
 	})
-	if !ok || math.Abs(float64(rh2.Point.X-3.0)) > 1e-4 {
+	if !ok || !(math.Abs(float64(rh2.Point.X-3.0)) <= 1e-4) {
 		t.Fatalf("SetBlock edit not reflected immediately in Raycast: ok=%v hit=%+v", ok, rh2)
 	}
 	sh, ok := vc.Sweep(physics3d.BoxShape(physics3d.Box{
 		Center:      physics3d.Vec3{X: 0.5, Y: 1.5, Z: 0.5},
 		HalfExtents: physics3d.Vec3{X: 0.3, Y: 0.3, Z: 0.3},
 	}), physics3d.Vec3{X: 10})
-	if !ok || sh.BlockX != 3 || sh.BlockY != 1 || sh.BlockZ != 0 || math.Abs(float64(sh.Distance-2.2)) > 1e-3 {
+	if !ok || sh.BlockX != 3 || sh.BlockY != 1 || sh.BlockZ != 0 || !(math.Abs(float64(sh.Distance-2.2)) <= 1e-3) {
 		t.Fatalf("SetBlock edit not reflected immediately in Sweep: ok=%v hit=%+v", ok, sh)
 	}
 
@@ -132,10 +132,10 @@ func TestVoxelCrateRestAndFallOnSetBlock(t *testing.T) {
 	if !crate1.Sleeping || !crate2.Sleeping || !farCrate.Sleeping {
 		t.Fatalf("crates did not settle to sleep: c1=%v c2=%v far=%v", crate1.Sleeping, crate2.Sleeping, farCrate.Sleeping)
 	}
-	if math.Abs(float64(crate1.Pos.Y-1.4)) > 0.02 {
+	if !(math.Abs(float64(crate1.Pos.Y-1.4)) <= 0.02) {
 		t.Fatalf("crate1 resting Y=%.4f, want ~1.4", crate1.Pos.Y)
 	}
-	if math.Abs(float64(crate2.Pos.Y-2.2)) > 0.03 {
+	if !(math.Abs(float64(crate2.Pos.Y-2.2)) <= 0.03) {
 		t.Fatalf("crate2 resting Y=%.4f, want ~2.2", crate2.Pos.Y)
 	}
 
@@ -153,13 +153,13 @@ func TestVoxelCrateRestAndFallOnSetBlock(t *testing.T) {
 	for range 90 {
 		phys.Step(dt)
 	}
-	if crate1.Pos.Y >= 0.0 {
+	if !(crate1.Pos.Y < 0.0) {
 		t.Fatalf("crate1 did not fall after block removal: Y=%.3f", crate1.Pos.Y)
 	}
-	if crate2.Pos.Y >= 0.5 {
+	if !(crate2.Pos.Y < 0.5) {
 		t.Fatalf("crate2 did not fall after block removal: Y=%.3f", crate2.Pos.Y)
 	}
-	if !farCrate.Sleeping || math.Abs(float64(farCrate.Pos.Y-1.4)) > 0.02 {
+	if !farCrate.Sleeping || !(math.Abs(float64(farCrate.Pos.Y-1.4)) <= 0.02) {
 		t.Fatalf("farCrate disturbed: sleeping=%v Y=%.4f", farCrate.Sleeping, farCrate.Pos.Y)
 	}
 }
@@ -192,11 +192,11 @@ func TestVoxelCharacterControllerWalkStepUpJumpOnGeneratedTerrain(t *testing.T) 
 	if stepUps < 2 {
 		t.Fatalf("expected >= 2 single-block step-ups, got %d (pos=%+v)", stepUps, cc.Pos)
 	}
-	if math.Abs(float64(cc.Pos.Y-3.0)) > 0.03 {
+	if !(math.Abs(float64(cc.Pos.Y-3.0)) <= 0.03) {
 		t.Fatalf("expected character on top of 2nd ledge (Y=3.0), got Y=%.4f (X=%.3f)", cc.Pos.Y, cc.Pos.X)
 	}
 	// Stopped by wall at x = 15 (feet X <= 15 - 0.3 = 14.7).
-	if cc.Pos.X > 14.75 || !cc.OnWall {
+	if !(cc.Pos.X <= 14.75) || !cc.OnWall {
 		t.Fatalf("expected character blocked by 3-block wall at x=15: pos=%+v onWall=%v", cc.Pos, cc.OnWall)
 	}
 
@@ -208,14 +208,12 @@ func TestVoxelCharacterControllerWalkStepUpJumpOnGeneratedTerrain(t *testing.T) 
 	peakY := cc.Pos.Y
 	for range 120 {
 		cc.Move(phys, physics3d.Vec3{}, dt)
-		if cc.Pos.Y > peakY {
-			peakY = cc.Pos.Y
-		}
+		peakY = max(peakY, cc.Pos.Y)
 	}
-	if peakY < 4.5 {
+	if !(peakY >= 4.5) {
 		t.Fatalf("jump apex too low: peakY=%.3f (want >= 4.5)", peakY)
 	}
-	if !cc.Grounded || math.Abs(float64(cc.Pos.Y-3.0)) > 0.03 {
+	if !cc.Grounded || !(math.Abs(float64(cc.Pos.Y-3.0)) <= 0.03) {
 		t.Fatalf("character did not land cleanly after jump: grounded=%v pos=%+v", cc.Grounded, cc.Pos)
 	}
 }
@@ -239,14 +237,14 @@ func TestVoxelCharacterMoverWalkStepUpJumpAndCeiling(t *testing.T) {
 		if res.OnCeiling {
 			hitCeiling = true
 		}
-		if cm.Pos.Y+cm.Height > 3.001 {
+		if !(cm.Pos.Y+cm.Height <= 3.001) {
 			t.Fatalf("character penetrated ceiling: top=%.4f > 3.0", cm.Pos.Y+cm.Height)
 		}
 	}
 	if !hitCeiling {
 		t.Fatal("expected ceiling hit under overhang")
 	}
-	if !cm.Grounded || math.Abs(float64(cm.Pos.Y-1.0)) > 1e-4 {
+	if !cm.Grounded || !(math.Abs(float64(cm.Pos.Y-1.0)) <= 1e-4) {
 		t.Fatalf("character did not return to floor y=1.0: grounded=%v pos=%+v", cm.Grounded, cm.Pos)
 	}
 
@@ -262,10 +260,10 @@ func TestVoxelCharacterMoverWalkStepUpJumpAndCeiling(t *testing.T) {
 	if stepUps != 2 {
 		t.Fatalf("expected exactly 2 single-block step-ups, got %d (pos=%+v)", stepUps, cm.Pos)
 	}
-	if math.Abs(float64(cm.Pos.Y-3.0)) > 1e-4 {
+	if !(math.Abs(float64(cm.Pos.Y-3.0)) <= 1e-4) {
 		t.Fatalf("expected Y=3.0 on second ledge, got %.5f", cm.Pos.Y)
 	}
-	if math.Abs(float64(cm.Pos.X-14.7)) > 1e-3 || !cm.OnWall || cm.WallNormal != (math3d.Vec3{X: -1}) {
+	if !(math.Abs(float64(cm.Pos.X-14.7)) <= 1e-3) || !cm.OnWall || cm.WallNormal != (math3d.Vec3{X: -1}) {
 		t.Fatalf("expected wall block at x=14.7 with normal -X: pos=%+v onWall=%v wallN=%+v", cm.Pos, cm.OnWall, cm.WallNormal)
 	}
 
@@ -277,14 +275,12 @@ func TestVoxelCharacterMoverWalkStepUpJumpAndCeiling(t *testing.T) {
 	peakY := cm.Pos.Y
 	for range 120 {
 		cm.Move(w, math3d.Vec3{}, dt)
-		if cm.Pos.Y > peakY {
-			peakY = cm.Pos.Y
-		}
+		peakY = max(peakY, cm.Pos.Y)
 	}
-	if peakY < 4.5 {
+	if !(peakY >= 4.5) {
 		t.Fatalf("CharacterMover jump apex too low: %.3f", peakY)
 	}
-	if !cm.Grounded || math.Abs(float64(cm.Pos.Y-3.0)) > 1e-4 {
+	if !cm.Grounded || !(math.Abs(float64(cm.Pos.Y-3.0)) <= 1e-4) {
 		t.Fatalf("CharacterMover failed to land cleanly: grounded=%v pos=%+v", cm.Grounded, cm.Pos)
 	}
 
@@ -294,7 +290,7 @@ func TestVoxelCharacterMoverWalkStepUpJumpAndCeiling(t *testing.T) {
 	for range 45 {
 		cm.Move(w, math3d.Vec3{}, dt)
 	}
-	if cm.Pos.Y >= 2.5 {
+	if !(cm.Pos.Y < 2.5) {
 		t.Fatalf("CharacterMover did not fall after supporting block removed: Y=%.3f", cm.Pos.Y)
 	}
 }
@@ -319,7 +315,7 @@ func TestVoxelStepUpBlockedByLowCeiling(t *testing.T) {
 			t.Fatalf("stepped up despite insufficient headroom: pos=%+v", cm.Pos)
 		}
 	}
-	if cm.Pos.X > 2.75 || cm.Pos.Y > 1.01 {
+	if !(cm.Pos.X <= 2.75) || !(cm.Pos.Y <= 1.01) {
 		t.Fatalf("character squeezed under low ceiling: pos=%+v", cm.Pos)
 	}
 }
@@ -430,11 +426,11 @@ func TestVoxelMoveAndSlideDiagonalWallNonUnitScaleAndClearWake(t *testing.T) {
 	if !stepped {
 		t.Fatalf("expected 0.5-voxel step-up, got pos=%+v", cm.Pos)
 	}
-	if math.Abs(float64(cm.Pos.Y-1.0)) > 1e-3 {
+	if !(math.Abs(float64(cm.Pos.Y-1.0)) <= 1e-3) {
 		t.Fatalf("expected Y=1.0 on 0.5-unit ledge, got %.4f", cm.Pos.Y)
 	}
 	// Wall starts at x = 7*0.5 = 3.5 -> max center X = 3.5 - 0.2 = 3.3, while Z kept sliding cleanly.
-	if math.Abs(float64(cm.Pos.X-3.3)) > 1e-3 || cm.Pos.Z < 1.5 {
+	if !(math.Abs(float64(cm.Pos.X-3.3)) <= 1e-3) || !(cm.Pos.Z >= 1.5) {
 		t.Fatalf("diagonal wall slide failed at half-voxel scale: pos=%+v", cm.Pos)
 	}
 
@@ -449,7 +445,7 @@ func TestVoxelMoveAndSlideDiagonalWallNonUnitScaleAndClearWake(t *testing.T) {
 	for range 180 {
 		phys.Step(dt)
 	}
-	if !crate.Sleeping || math.Abs(float64(crate.Pos.Y-0.7)) > 0.02 {
+	if !crate.Sleeping || !(math.Abs(float64(crate.Pos.Y-0.7)) <= 0.02) {
 		t.Fatalf("crate did not settle on 0.5-voxel floor: sleeping=%v pos=%+v", crate.Sleeping, crate.Pos)
 	}
 	w.Clear()
@@ -459,7 +455,7 @@ func TestVoxelMoveAndSlideDiagonalWallNonUnitScaleAndClearWake(t *testing.T) {
 	for range 60 {
 		phys.Step(dt)
 	}
-	if crate.Pos.Y >= 0.0 {
+	if !(crate.Pos.Y < 0.0) {
 		t.Fatalf("crate did not fall after World.Clear: Y=%.3f", crate.Pos.Y)
 	}
 }

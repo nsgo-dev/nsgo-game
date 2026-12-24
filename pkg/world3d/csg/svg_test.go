@@ -45,11 +45,11 @@ func meshArea2D(m mesh3d.Mesh) float64 {
 
 func assertContourWinding(t *testing.T, label string, c csg.SVGContour) {
 	t.Helper()
-	if a := signedArea2D(c.Outer); a <= 0 {
+	if a := signedArea2D(c.Outer); !(a > 0) {
 		t.Errorf("%s outer contour area = %v, want CCW (> 0)", label, a)
 	}
 	for hi, h := range c.Holes {
-		if a := signedArea2D(h); a >= 0 {
+		if a := signedArea2D(h); !(a < 0) {
 			t.Errorf("%s hole %d area = %v, want CW (< 0)", label, hi, a)
 		}
 	}
@@ -198,7 +198,7 @@ func TestSVGPathAllCommandsAndCompactGrammar(t *testing.T) {
 		smallA := contourNetArea(smallArc[0])
 		largeA := contourNetArea(largeArc[0])
 		assertApprox(t, "small + large circular segments = full circle", smallA+largeA, math.Pi*100, 0.5)
-		if smallA >= largeA {
+		if !(smallA < largeA) {
 			t.Errorf("expected smallArc area (%v) < largeArc area (%v)", smallA, largeA)
 		}
 

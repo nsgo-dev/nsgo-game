@@ -157,18 +157,18 @@ func TestLoad3MFMultiComponentUnitsAndMaterials(t *testing.T) {
 			switch m.Name {
 			case "Red":
 				foundRed = true
-				if math.Abs(float64(m.BaseColorFactor.X-1)) > 1e-4 || m.BaseColorFactor.Y > 1e-4 || m.AlphaMode != gltf.AlphaOpaque {
+				if !(math.Abs(float64(m.BaseColorFactor.X-1)) <= 1e-4) || !(m.BaseColorFactor.Y <= 1e-4) || m.AlphaMode != gltf.AlphaOpaque {
 					t.Errorf("Red material unexpected: %+v", m)
 				}
 			case "GlassGreen":
 				foundGreen = true
-				if math.Abs(float64(m.BaseColorFactor.Y-1)) > 1e-4 || math.Abs(float64(m.BaseColorFactor.W-128.0/255.0)) > 1e-3 || m.AlphaMode != gltf.AlphaBlend {
+				if !(math.Abs(float64(m.BaseColorFactor.Y-1)) <= 1e-4) || !(math.Abs(float64(m.BaseColorFactor.W-128.0/255.0)) <= 1e-3) || m.AlphaMode != gltf.AlphaBlend {
 					t.Errorf("GlassGreen material unexpected: %+v", m)
 				}
 			}
 		} else if len(p.Colors0) == 3 {
 			foundVCol = true
-			if p.Colors0[0].X < 0.99 || p.Colors0[1].Y < 0.99 || p.Colors0[2].Z < 0.99 {
+			if !(p.Colors0[0].X >= 0.99) || !(p.Colors0[1].Y >= 0.99) || !(p.Colors0[2].Z >= 0.99) {
 				t.Errorf("unexpected colorgroup Colors0: %+v", p.Colors0)
 			}
 		}
@@ -184,7 +184,7 @@ func TestLoad3MFMultiComponentUnitsAndMaterials(t *testing.T) {
 	triNode := doc.Nodes[1]
 	wp := triNode.WorldMatrix.TransformPoint(math3d.Vec3{X: 1, Y: 0, Z: 0}) // vertex (100,0,0) cm = (1,0,0) m
 	want := math3d.Vec3{X: 2.1, Y: 0.2, Z: 0.3}
-	if math.Abs(float64(wp.X-want.X)) > 1e-4 || math.Abs(float64(wp.Y-want.Y)) > 1e-4 || math.Abs(float64(wp.Z-want.Z)) > 1e-4 {
+	if !(math.Abs(float64(wp.X-want.X)) <= 1e-4) || !(math.Abs(float64(wp.Y-want.Y)) <= 1e-4) || !(math.Abs(float64(wp.Z-want.Z)) <= 1e-4) {
 		t.Errorf("TriMesh world point = %v, want %v", wp, want)
 	}
 
@@ -195,7 +195,7 @@ func TestLoad3MFMultiComponentUnitsAndMaterials(t *testing.T) {
 	subNode := doc.Nodes[2]
 	subWP := subNode.WorldMatrix.TransformPoint(math3d.Vec3{X: 1, Y: 0, Z: 0})
 	wantSub := math3d.Vec3{X: 1.0, Y: 1.0, Z: 0.5}
-	if math.Abs(float64(subWP.X-wantSub.X)) > 1e-4 || math.Abs(float64(subWP.Y-wantSub.Y)) > 1e-4 || math.Abs(float64(subWP.Z-wantSub.Z)) > 1e-4 {
+	if !(math.Abs(float64(subWP.X-wantSub.X)) <= 1e-4) || !(math.Abs(float64(subWP.Y-wantSub.Y)) <= 1e-4) || !(math.Abs(float64(subWP.Z-wantSub.Z)) <= 1e-4) {
 		t.Errorf("SubTri world point = %v, want %v", subWP, wantSub)
 	}
 }
@@ -241,7 +241,7 @@ func TestLoad3MFUnitConversions(t *testing.T) {
 		}
 		got := doc.Meshes[0].Primitives[0].Positions[1].X
 		want := 10 * tc.scale
-		if math.Abs(float64(got-want)) > 1e-6 {
+		if !(math.Abs(float64(got-want)) <= 1e-6) {
 			t.Errorf("unit=%q: vertex X = %v, want %v", tc.unit, got, want)
 		}
 	}
@@ -433,7 +433,7 @@ func TestLoad3MFColorGroupAlphaBlendAndReflection(t *testing.T) {
 	if prim.Material < 0 || doc.Materials[prim.Material].AlphaMode != gltf.AlphaBlend {
 		t.Fatalf("expected BLEND material for translucent colorgroup primitive, got mat=%d", prim.Material)
 	}
-	if det := doc.Nodes[0].WorldMatrix.Det(); det >= 0 {
+	if det := doc.Nodes[0].WorldMatrix.Det(); !(det < 0) {
 		t.Errorf("expected negative determinant on mirrored build item, got %v", det)
 	}
 }

@@ -75,7 +75,7 @@ func TestPlayerNamedEasesMatchTweenAndReferenceValues(t *testing.T) {
 		for _, frac := range []float32{0, 0.25, 0.5, 0.75, 1} {
 			p.Seek(time.Duration(float64(frac) * float64(time.Second)))
 			want := float64(tc.ease(frac)) * 100
-			if math.Abs(got-want) > 1e-4 {
+			if !(math.Abs(got-want) <= 1e-4) {
 				t.Errorf("%s at t=%v: player=%v, tween=%v", tc.interp, frac, got, want)
 			}
 		}
@@ -234,13 +234,13 @@ events:
 	if !slices.Equal(events, []string{"fanfare", "button_ready"}) {
 		t.Fatalf("events at 250ms = %v, want [fanfare button_ready]", events)
 	}
-	if titleTr.EffectiveScaleX() <= 1.0 {
+	if !(titleTr.EffectiveScaleX() > 1.0) {
 		t.Fatalf("t=250ms title scaleX = %v, want overshoot > 1.0 from back_out", titleTr.EffectiveScaleX())
 	}
-	if math.Abs(float64(titleTr.EffectiveAlpha()-0.75)) > 1e-4 {
+	if !(math.Abs(float64(titleTr.EffectiveAlpha()-0.75)) <= 1e-4) {
 		t.Fatalf("t=250ms title alpha = %v, want 0.75 from quad_out", titleTr.EffectiveAlpha())
 	}
-	if math.Abs(float64(bannerTr.Y-(-80.0/32.0))) > 1e-3 {
+	if !(math.Abs(float64(bannerTr.Y-(-80.0/32.0))) <= 1e-3) {
 		t.Fatalf("t=250ms banner.Y = %v, want %v from expo_out", bannerTr.Y, -80.0/32.0)
 	}
 	if claimBtn.Hidden {

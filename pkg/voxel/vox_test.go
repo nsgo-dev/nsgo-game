@@ -287,19 +287,19 @@ func TestParseVoxCustomRGBAAndMaterials(t *testing.T) {
 	}
 
 	m1 := scene.Materials[1]
-	if !m1.Defined || m1.Kind != voxel.VoxDiffuse || math.Abs(float64(m1.EffectiveRoughness()-0.85)) > 1e-5 {
+	if !m1.Defined || m1.Kind != voxel.VoxDiffuse || !(math.Abs(float64(m1.EffectiveRoughness()-0.85)) <= 1e-5) {
 		t.Errorf("unexpected diffuse material: %+v", m1)
 	}
 	m2 := scene.Materials[2]
-	if m2.Kind != voxel.VoxMetal || math.Abs(float64(m2.EffectiveMetallic()-0.95)) > 1e-5 || math.Abs(float64(m2.EffectiveRoughness()-0.15)) > 1e-5 {
+	if m2.Kind != voxel.VoxMetal || !(math.Abs(float64(m2.EffectiveMetallic()-0.95)) <= 1e-5) || !(math.Abs(float64(m2.EffectiveRoughness()-0.15)) <= 1e-5) {
 		t.Errorf("unexpected metal material: %+v", m2)
 	}
 	m3 := scene.Materials[3]
-	if m3.Kind != voxel.VoxGlass || !m3.IsTransparent(255) || math.Abs(float64(m3.EffectiveTransparency()-0.8)) > 1e-5 || math.Abs(float64(m3.RefractiveIndex-1.52)) > 1e-4 {
+	if m3.Kind != voxel.VoxGlass || !m3.IsTransparent(255) || !(math.Abs(float64(m3.EffectiveTransparency()-0.8)) <= 1e-5) || !(math.Abs(float64(m3.RefractiveIndex-1.52)) <= 1e-4) {
 		t.Errorf("unexpected glass material: %+v", m3)
 	}
 	m255 := scene.Materials[255]
-	if m255.Kind != voxel.VoxEmit || math.Abs(float64(m255.EffectiveEmission()-2.4)) > 1e-5 || math.Abs(float64(m255.LDR-0.25)) > 1e-5 {
+	if m255.Kind != voxel.VoxEmit || !(math.Abs(float64(m255.EffectiveEmission()-2.4)) <= 1e-5) || !(math.Abs(float64(m255.LDR-0.25)) <= 1e-5) {
 		t.Errorf("unexpected emit material: %+v", m255)
 	}
 
@@ -620,7 +620,7 @@ func TestVoxGreedyMeshColorsAndSubMeshes(t *testing.T) {
 			t.Fatalf("submesh 0 vertex %d color = 0x%08x, want 0x%08x", idx, uint32(vm.Mesh.Colors[idx]), uint32(wantRed))
 		}
 		lin := vm.Mesh.LinearColors[idx]
-		if lin.X < 0.99 || lin.Y > 0.01 || lin.Z > 0.01 || lin.W < 0.99 {
+		if !(lin.X >= 0.99) || !(lin.Y <= 0.01) || !(lin.Z <= 0.01) || !(lin.W >= 0.99) {
 			t.Fatalf("submesh 0 vertex %d linear color = %v, want red", idx, lin)
 		}
 	}
@@ -629,7 +629,7 @@ func TestVoxGreedyMeshColorsAndSubMeshes(t *testing.T) {
 			t.Fatalf("submesh 1 vertex %d color = 0x%08x, want 0x%08x", idx, uint32(vm.Mesh.Colors[idx]), uint32(wantGreen))
 		}
 		lin := vm.Mesh.LinearColors[idx]
-		if lin.X > 0.01 || lin.Y < 0.99 || lin.Z > 0.01 || lin.W < 0.99 {
+		if !(lin.X <= 0.01) || !(lin.Y >= 0.99) || !(lin.Z <= 0.01) || !(lin.W >= 0.99) {
 			t.Fatalf("submesh 1 vertex %d linear color = %v, want green", idx, lin)
 		}
 	}
@@ -1325,7 +1325,7 @@ func TestVoxTransparentGlassCullingAndAlphaColors(t *testing.T) {
 	}
 	// Verify _trans fallback preserved raw Properties and populated Alpha.
 	m3 := scene.Materials[3]
-	if !m3.HasAlpha || math.Abs(float64(m3.EffectiveTransparency()-0.75)) > 1e-5 || m3.Properties["_trans"] != "0.75" {
+	if !m3.HasAlpha || !(math.Abs(float64(m3.EffectiveTransparency()-0.75)) <= 1e-5) || m3.Properties["_trans"] != "0.75" {
 		t.Fatalf("_trans fallback mismatch: %+v", m3)
 	}
 
@@ -1363,7 +1363,7 @@ func TestVoxTransparentGlassCullingAndAlphaColors(t *testing.T) {
 			t.Errorf("mat %d sRGB alpha = %d, want %d", matID, gotByte, wantByte)
 		}
 		wantLin := float32(wantByte) / 255.0
-		if math.Abs(float64(vm.Mesh.LinearColors[idx].W-wantLin)) > 1e-4 {
+		if !(math.Abs(float64(vm.Mesh.LinearColors[idx].W-wantLin)) <= 1e-4) {
 			t.Errorf("mat %d LinearColors.W = %v, want %v", matID, vm.Mesh.LinearColors[idx].W, wantLin)
 		}
 	}
@@ -1405,15 +1405,15 @@ func TestVoxBlendMediaMaterialsAndOffsetBounds(t *testing.T) {
 	}
 	m1 := scene.Materials[1]
 	if m1.Kind != voxel.VoxBlend ||
-		math.Abs(float64(m1.EffectiveMetallic()-0.6)) > 1e-5 ||
-		math.Abs(float64(m1.EffectiveEmission()-1.0)) > 1e-5 ||
-		math.Abs(float64(m1.EffectiveTransparency()-0.4)) > 1e-5 ||
+		!(math.Abs(float64(m1.EffectiveMetallic()-0.6)) <= 1e-5) ||
+		!(math.Abs(float64(m1.EffectiveEmission()-1.0)) <= 1e-5) ||
+		!(math.Abs(float64(m1.EffectiveTransparency()-0.4)) <= 1e-5) ||
 		!m1.IsTransparent(255) {
 		t.Errorf("unexpected _blend material: %+v", m1)
 	}
 	m2 := scene.Materials[2]
 	if m2.Kind != voxel.VoxMedia ||
-		math.Abs(float64(m2.EffectiveTransparency()-0.7)) > 1e-5 ||
+		!(math.Abs(float64(m2.EffectiveTransparency()-0.7)) <= 1e-5) ||
 		!m2.IsTransparent(255) {
 		t.Errorf("unexpected _media material: %+v", m2)
 	}

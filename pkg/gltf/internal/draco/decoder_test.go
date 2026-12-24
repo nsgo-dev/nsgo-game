@@ -93,13 +93,13 @@ func TestDecodeKhronosBox(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Every corner of the unit box lies at ±0.5 on each axis, up to quantization.
-			if math.Abs(math.Abs(v)-0.5) > 1e-3 {
+			if !(math.Abs(math.Abs(v)-0.5) <= 1e-3) {
 				t.Fatalf("point %d component %d = %v, want ±0.5", p, c, v)
 			}
 			n, _ := nrm.Value(p, c)
 			length += n * n
 		}
-		if math.Abs(length-1) > 1e-3 {
+		if !(math.Abs(length-1) <= 1e-3) {
 			t.Fatalf("normal of point %d has length² %v, want 1", p, length)
 		}
 	}

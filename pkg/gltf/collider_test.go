@@ -97,10 +97,10 @@ func TestParseNodeColliderExtras(t *testing.T) {
 		if !info.HasHalfExtents || info.HalfExtents != (math3d.Vec3{X: 2, Y: 1, Z: 3}) {
 			t.Fatalf("HalfExtents = (%v, %v), want (2,1,3)", info.HasHalfExtents, info.HalfExtents)
 		}
-		if !info.HasFriction || math.Abs(float64(info.Friction-0.8)) > 1e-6 {
+		if !info.HasFriction || !(math.Abs(float64(info.Friction-0.8)) <= 1e-6) {
 			t.Fatalf("Friction = (%v, %v)", info.HasFriction, info.Friction)
 		}
-		if !info.HasRestitution || math.Abs(float64(info.Restitution-0.25)) > 1e-6 {
+		if !info.HasRestitution || !(math.Abs(float64(info.Restitution-0.25)) <= 1e-6) {
 			t.Fatalf("Restitution = (%v, %v)", info.HasRestitution, info.Restitution)
 		}
 		if !info.HasLayer || info.Layer != 4 || !info.HasMask || info.Mask != 7 {

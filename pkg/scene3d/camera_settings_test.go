@@ -11,7 +11,7 @@ import (
 func TestApplyCameraSettings(t *testing.T) {
 	cam := NewPerspectiveCamera(math3d.Vec3{}, 0, 1, 0.1, 100)
 	cam.ApplyCameraSettings(save.CameraSettings{FieldOfView: 110, MotionBlur: true})
-	if math.Abs(float64(cam.Projection.FOVY-math.Pi*110/180)) > 1e-5 {
+	if !(math.Abs(float64(cam.Projection.FOVY-math.Pi*110/180)) <= 1e-5) {
 		t.Fatalf("FOVY = %v", cam.Projection.FOVY)
 	}
 	if !cam.MotionBlur {

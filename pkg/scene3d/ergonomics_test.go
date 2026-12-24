@@ -578,7 +578,7 @@ func TestCameraLayerMaskAndOpticalZoom(t *testing.T) {
 		cam.Projection.Jitter = scene3d.ProjectionJitterFromPixels(0.25, -0.5, 640, 480)
 		worldPt := math3d.Vec3{X: 0.5, Y: 1.2, Z: 2}
 		scr, depth, vis := cam.WorldToScreen(worldPt, 640, 480)
-		if !vis || depth < 0 || depth > 1 {
+		if !vis || !(depth >= 0) || !(depth <= 1) {
 			t.Fatalf("revZ=%v WorldToScreen(%v) = (%v, %v, %v)", revZ, worldPt, scr, depth, vis)
 		}
 		ray := cam.ScreenRay(scr.X, scr.Y, 640, 480)

@@ -114,7 +114,7 @@ func TestHeightmapHolesHeightAtRaycastBuildMeshAndFoliage(t *testing.T) {
 	}
 	for _, inst := range vis {
 		x, z := inst.Transform[12], inst.Transform[14]
-		if x >= 6.0 && x < 10.0 && z >= 6.0 && z < 10.0 {
+		if !(x < 6.0) && !(x >= 10.0) && !(z < 6.0) && !(z >= 10.0) {
 			t.Fatalf("foliage instance scattered inside carved hole at (%v, %v)", x, z)
 		}
 	}
@@ -179,7 +179,7 @@ func TestHeightmapAndColliderDiagonalParitySteepSaddle(t *testing.T) {
 			if vok != pok {
 				t.Fatalf("HeightAt(%v,%v) ok mismatch: visual=%v physics=%v", x, z, vok, pok)
 			}
-			if vok && math.Abs(float64(vy-py)) > 1e-5 {
+			if vok && !(math.Abs(float64(vy-py)) <= 1e-5) {
 				t.Fatalf("HeightAt(%v,%v) diagonal mismatch: visual=%v physics=%v (diff=%v)", x, z, vy, py, vy-py)
 			}
 
@@ -195,7 +195,7 @@ func TestHeightmapAndColliderDiagonalParitySteepSaddle(t *testing.T) {
 			if vHit != pHit {
 				t.Fatalf("Raycast(%v,%v) hit mismatch: visual=%v physics=%v", x, z, vHit, pHit)
 			}
-			if vHit && math.Abs(float64(vh.Point.Y-ph.Point.Y)) > 1e-4 {
+			if vHit && !(math.Abs(float64(vh.Point.Y-ph.Point.Y)) <= 1e-4) {
 				t.Fatalf("Raycast(%v,%v) Y mismatch: visual=%v physics=%v", x, z, vh.Point.Y, ph.Point.Y)
 			}
 		}
@@ -242,7 +242,7 @@ func verifyHoleChunkInvariants(t *testing.T, label string, hm *world3d.Heightmap
 		used[i0], used[i1], used[i2] = true, true, true
 		v0, v1, v2 := mesh.Positions[i0], mesh.Positions[i1], mesh.Positions[i2]
 		cross := v1.Sub(v0).Cross(v2.Sub(v0))
-		if cross.Y <= 0 {
+		if !(cross.Y > 0) {
 			t.Fatalf("%s: triangle %d has non-upward winding cross=%v", label, i/3, cross)
 		}
 		totalAreaXZ += 0.5 * float64(cross.Y)
@@ -259,7 +259,7 @@ func verifyHoleChunkInvariants(t *testing.T, label string, hm *world3d.Heightmap
 	}
 
 	wantArea := float64(solidCells) * float64(hm.CellSize) * float64(hm.CellSize)
-	if math.Abs(totalAreaXZ-wantArea) > 1e-2 {
+	if !(math.Abs(totalAreaXZ-wantArea) <= 1e-2) {
 		t.Fatalf("%s: solid XZ area = %v, want %v (solidCells=%d)", label, totalAreaXZ, wantArea, solidCells)
 	}
 
@@ -600,7 +600,7 @@ func TestHeightmapSyncColliderRegion(t *testing.T) {
 	for range 120 {
 		w.Step(dt)
 	}
-	if ball.Pos.Y > 0.0 {
+	if !(ball.Pos.Y <= 0.0) {
 		t.Fatalf("ball did not fall through synced hole: Y=%v", ball.Pos.Y)
 	}
 }
@@ -645,7 +645,7 @@ func TestGenerateAutoSplatMapNoCliffSpikesAroundHoles(t *testing.T) {
 			u := (float32(px) + 0.5) / float32(hmHoled.Cols)
 			got := splatHoled.SampleUV(u, v)
 			want := splatSolid.SampleUV(u, v)
-			if math.Abs(float64(got.Weight(0)-want.Weight(0))) > 1e-4 || math.Abs(float64(got.Weight(1)-want.Weight(1))) > 1e-4 {
+			if !(math.Abs(float64(got.Weight(0)-want.Weight(0))) <= 1e-4) || !(math.Abs(float64(got.Weight(1)-want.Weight(1))) <= 1e-4) {
 				t.Fatalf("texel (%d,%d) splat around hole = (grass=%v, cliff=%v), want (grass=%v, cliff=%v)",
 					px, py, got.Weight(0), got.Weight(1), want.Weight(0), want.Weight(1))
 			}

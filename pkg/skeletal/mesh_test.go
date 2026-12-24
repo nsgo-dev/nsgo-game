@@ -32,7 +32,7 @@ func TestDeformMeshCheckedRotatesAndBlends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if math.Abs(float64(v[0]+1)) > 1e-5 || math.Abs(float64(v[1]-2)) > 1e-5 {
+	if !(math.Abs(float64(v[0]+1)) <= 1e-5) || !(math.Abs(float64(v[1]-2)) <= 1e-5) {
 		t.Fatalf("blended rotation = %v", v)
 	}
 }

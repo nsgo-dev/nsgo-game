@@ -564,7 +564,7 @@ func TestMeshVertexLightAndRender3DColoredMesh(t *testing.T) {
 		t.Fatalf("LightFactor endpoints = (%v, %v), want (0, 1)", voxel.LightFactor(0), voxel.LightFactor(voxel.MaxLightLevel))
 	}
 	for l := uint8(0); l < voxel.MaxLightLevel; l++ {
-		if voxel.LightFactor(l) >= voxel.LightFactor(l+1) {
+		if !(voxel.LightFactor(l) < voxel.LightFactor(l+1)) {
 			t.Fatalf("LightFactor(%d)=%v >= LightFactor(%d)=%v", l, voxel.LightFactor(l), l+1, voxel.LightFactor(l+1))
 		}
 	}

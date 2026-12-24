@@ -219,10 +219,10 @@ func TestFoliageInstancePhaseDeterministicAndBounded(t *testing.T) {
 		if visA[i] != visB[i] {
 			t.Fatalf("instance %d not deterministic: %+v != %+v", i, visA[i], visB[i])
 		}
-		if visA[i].Phase < 0 || visA[i].Phase >= 2*math.Pi || math.IsNaN(float64(visA[i].Phase)) {
+		if !(visA[i].Phase >= 0) || !(visA[i].Phase < 2*math.Pi) || math.IsNaN(float64(visA[i].Phase)) {
 			t.Fatalf("instance %d phase %v out of [0, 2*pi)", i, visA[i].Phase)
 		}
-		if visA[i].Fade < 0 || visA[i].Fade > 1 {
+		if !(visA[i].Fade >= 0) || !(visA[i].Fade <= 1) {
 			t.Fatalf("instance %d fade %v out of [0, 1]", i, visA[i].Fade)
 		}
 		if visA[i].Fade > 0 && visA[i].Fade < 1 {
@@ -247,7 +247,7 @@ func TestFoliageInstancePhaseDeterministicAndBounded(t *testing.T) {
 		if explicitA[i].Phase != explicitB[i].Phase {
 			t.Fatalf("explicit instance %d phase changed with Seed: %v != %v", i, explicitA[i].Phase, explicitB[i].Phase)
 		}
-		if explicitA[i].Phase < 0 || explicitA[i].Phase >= 2*math.Pi {
+		if !(explicitA[i].Phase >= 0) || !(explicitA[i].Phase < 2*math.Pi) {
 			t.Fatalf("explicit instance %d phase %v out of [0, 2*pi)", i, explicitA[i].Phase)
 		}
 		if explicitA[i].Fade != 1 {

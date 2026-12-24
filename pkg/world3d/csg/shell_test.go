@@ -146,7 +146,7 @@ func TestConvexShellRoundPrimitivesKeepUniformWalls(t *testing.T) {
 			if boundary != 0 || nonManifold != 0 || euler != tc.wantEuler {
 				t.Errorf("topology: euler=%d boundary=%d nonManifold=%d, want %d/0/0", euler, boundary, nonManifold, tc.wantEuler)
 			}
-			if v := res.Volume(); v <= 0 || v >= outer.Volume() {
+			if v := res.Volume(); !(v > 0) || !(v < outer.Volume()) {
 				t.Errorf("volume %.5f, want between 0 and the solid's %.5f", v, outer.Volume())
 			}
 			assertWallThickness(t, outer, res, th)

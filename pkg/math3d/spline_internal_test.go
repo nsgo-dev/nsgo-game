@@ -23,7 +23,7 @@ func TestDistanceToTPrecisionIsRelativeToTableInterval(t *testing.T) {
 		tt := core.distanceToT(float32(target))
 		u := float64(tt)*float64(len(core.segments)) - float64(seg)
 		got := float64(core.table[lo].s) + integrateCubic(core.segments[seg], 0, u)
-		if rel := math.Abs(got-target) / interval; rel > 0.01 {
+		if rel := math.Abs(got-target) / interval; !(rel <= 0.01) {
 			t.Fatalf("segment %d: arc length at DistanceToT(d) misses d by %.1f%% of a table interval", seg, rel*100)
 		}
 	}
@@ -35,7 +35,7 @@ func TestToEulerKeepsRollNearGimbalPole(t *testing.T) {
 		q := QuatFromEuler(pitch, 0.7, 0.3)
 		p, y, r := q.ToEuler()
 		back := QuatFromEuler(p, y, r)
-		if absf(back.Dot(q)) < 1-1e-6 {
+		if !(absf(back.Dot(q)) >= 1-1e-6) {
 			t.Fatalf("pitch pi/2-%v: ToEuler round trip = (%v, %v, %v), quaternion error %v", off, p, y, r, 1-absf(back.Dot(q)))
 		}
 	}
@@ -92,7 +92,7 @@ func TestHermiteMissingTangentsKeepMoving(t *testing.T) {
 	c := NewHermiteSpline3D(points, nil, false)
 	for i := range points {
 		tt := float32(i) / float32(len(points)-1)
-		if d := c.Derivative(tt); d.LenSq() < 1e-6 {
+		if d := c.Derivative(tt); !(d.LenSq() >= 1e-6) {
 			t.Fatalf("missing tangent at point %d stopped the curve (derivative %v)", i, d)
 		}
 	}

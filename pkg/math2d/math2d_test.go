@@ -164,7 +164,7 @@ func TestVec2LengthDistanceNormalize(t *testing.T) {
 		t.Fatalf("DistSq = %v, want 25", got)
 	}
 	// Large components should not overflow float32 during Len.
-	if got := math2d.V2(3e20, 4e20).Len(); math.Abs(float64(got-5e20))/5e20 > 1e-6 {
+	if got := math2d.V2(3e20, 4e20).Len(); !(math.Abs(float64(got-5e20))/5e20 <= 1e-6) {
 		t.Fatalf("Len(3e20, 4e20) = %v, want 5e20", got)
 	}
 
@@ -266,7 +266,7 @@ func TestVec2AngleRotatePerpReflectProjectMinMaxClamp(t *testing.T) {
 	if got := math2d.Zero().Angle(); got != 0 {
 		t.Fatalf("Zero.Angle() = %v, want 0", got)
 	}
-	if got := math2d.UnitY().Angle(); math.Abs(float64(got-math.Pi/2)) > float64(eps) {
+	if got := math2d.UnitY().Angle(); !(math.Abs(float64(got-math.Pi/2)) <= float64(eps)) {
 		t.Fatalf("UnitY.Angle() = %v, want pi/2", got)
 	}
 	v := math2d.V2(-3, 4)

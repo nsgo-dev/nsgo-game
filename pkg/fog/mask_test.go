@@ -90,7 +90,7 @@ func TestFogMaskTemporalInterpolationExponentialAndLinear(t *testing.T) {
 		f.Update()
 
 		mask.Step(0.25)
-		if got := mask.VisibilityAt(blue, 0, 0); math.Abs(float64(got-0.5)) > 1e-4 {
+		if got := mask.VisibilityAt(blue, 0, 0); !(math.Abs(float64(got-0.5)) <= 1e-4) {
 			t.Fatalf("linear fade after 0.25s at speed 2 = %v, want 0.5", got)
 		}
 		mask.Step(0.25)

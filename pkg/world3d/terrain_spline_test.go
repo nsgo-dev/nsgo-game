@@ -98,7 +98,7 @@ func TestStampSplineRoadConformSplatFoliageAndDirtyRect(t *testing.T) {
 			wx := hm.Origin.X + float32(c)
 			idx := r*cols + c
 			if hm.Heights[idx] != origHeights[idx] {
-				if wx < dirty.MinX-1e-4 || wx > dirty.MaxX+1e-4 || wz < dirty.MinZ-1e-4 || wz > dirty.MaxZ+1e-4 {
+				if !(wx >= dirty.MinX-1e-4) || !(wx <= dirty.MaxX+1e-4) || !(wz >= dirty.MinZ-1e-4) || !(wz <= dirty.MaxZ+1e-4) {
 					t.Fatalf("modified vertex (%v,%v) lies outside dirty rect %+v", wx, wz, dirty)
 				}
 			}
@@ -410,7 +410,7 @@ func TestStampSplinePartialStrengthSelfIntersectingAndClippedRect(t *testing.T) 
 	if err != nil || !dirty.Valid {
 		t.Fatalf("StampSpline(extending past bounds): dirty=%+v err=%v", dirty, err)
 	}
-	if dirty.MinX < 0 || dirty.MaxX > 20 || dirty.MinZ < 0 || dirty.MaxZ > 20 {
+	if !(dirty.MinX >= 0) || !(dirty.MaxX <= 20) || !(dirty.MinZ >= 0) || !(dirty.MaxZ <= 20) {
 		t.Fatalf("dirty rect %+v exceeded terrain bounds [0,20]x[0,20]", dirty)
 	}
 }

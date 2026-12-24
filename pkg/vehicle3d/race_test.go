@@ -219,7 +219,7 @@ func TestAddCheckpointAt(t *testing.T) {
 	if normed.Rot != wantNorm {
 		t.Fatalf("AddCheckpointAt unnormalized rot = %v, want %v", normed.Rot, wantNorm)
 	}
-	if math.Abs(float64(normed.Rot.LenSq()-1)) > 1e-5 {
+	if !(math.Abs(float64(normed.Rot.LenSq()-1)) <= 1e-5) {
 		t.Fatalf("normalized rot LenSq = %v, want 1", normed.Rot.LenSq())
 	}
 
@@ -235,7 +235,7 @@ func TestAddCheckpointAt(t *testing.T) {
 	if negRotated.Rot != negRot45 {
 		t.Fatalf("AddCheckpointAt negative-W rot = %v, want %v", negRotated.Rot, negRot45)
 	}
-	if angle := negRotated.Rot.AngleTo(rot45); angle > 1e-5 {
+	if angle := negRotated.Rot.AngleTo(rot45); !(angle <= 1e-5) {
 		t.Fatalf("negative-W rot angular diff from rot45 = %v, want ~0", angle)
 	}
 
@@ -245,7 +245,7 @@ func TestAddCheckpointAt(t *testing.T) {
 	if halfTurn.Rot != rot180 {
 		t.Fatalf("AddCheckpointAt 180-deg rot = %v, want %v", halfTurn.Rot, rot180)
 	}
-	if got := halfTurn.Rot.RotateVec(physics3d.Vec3{Z: -1}); got.Sub(physics3d.Vec3{Z: 1}).Len() > 1e-5 {
+	if got := halfTurn.Rot.RotateVec(physics3d.Vec3{Z: -1}); !(got.Sub(physics3d.Vec3{Z: 1}).Len() <= 1e-5) {
 		t.Fatalf("180-deg rot transformed -Z to %v, want (0, 0, 1)", got)
 	}
 
@@ -387,20 +387,20 @@ func TestAddCheckpointAtRotatedGateRace(t *testing.T) {
 		// Inside the rotated gate near its edge (offset 5.5 + chassis half-width 0.9 < gate half-width 7.0):
 		// triggers once right at the rotated gate plane (not at world Z == 0, which would be localZ ≈ 5.5).
 		inEnters, inLocalZ, inEnd := driveStraight(5.5)
-		if inEnd <= 10 {
+		if !(inEnd > 10) {
 			t.Fatalf("inside car only reached forward=%v, expected > 10", inEnd)
 		}
 		if inEnters != 1 {
 			t.Fatalf("inside rotated gate ContactEnter count = %d, want 1 (localZ=%v)", inEnters, inLocalZ)
 		}
-		if math.Abs(float64(inLocalZ[0])) > 2.8 {
+		if !(math.Abs(float64(inLocalZ[0])) <= 2.8) {
 			t.Fatalf("inside rotated gate triggered at localZ=%v, expected near gate plane (<= 2.8)", inLocalZ[0])
 		}
 
 		// Parallel just outside the rotated gate (offset 8.5 > gate half-width 7.0 + chassis half-width 0.9):
 		// must not trigger the gate even though the car passes alongside it.
 		outEnters, outLocalZ, outEnd := driveStraight(8.5)
-		if outEnd <= 10 {
+		if !(outEnd > 10) {
 			t.Fatalf("outside car only reached forward=%v, expected > 10", outEnd)
 		}
 		if outEnters != 0 {

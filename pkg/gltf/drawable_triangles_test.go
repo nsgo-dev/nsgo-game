@@ -37,7 +37,7 @@ func TestDrawableTriangles(t *testing.T) {
 	}
 	for i := 0; i < len(indices); i += 3 {
 		a, b, c := positions[indices[i]], positions[indices[i+1]], positions[indices[i+2]]
-		if n := b.Sub(a).Cross(c.Sub(a)); n.Y <= 0 {
+		if n := b.Sub(a).Cross(c.Sub(a)); !(n.Y > 0) {
 			t.Errorf("triangle %d (%v, %v, %v) faces %v, want +Y", i/3, a, b, c, n)
 		}
 		wantY := float32(5)
@@ -51,7 +51,7 @@ func TestDrawableTriangles(t *testing.T) {
 		}
 	}
 	for _, p := range positions[7:] {
-		if p.X > 0 {
+		if !(p.X <= 0) {
 			t.Errorf("mirrored node vertex %v, want x <= 0", p)
 		}
 	}

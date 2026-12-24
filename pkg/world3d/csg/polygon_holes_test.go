@@ -96,12 +96,12 @@ func TestPolygonHolesDepthMode(t *testing.T) {
 		distFromCenter := math.Hypot(cx, cy)
 		if distFromCenter < 0.7 {
 			holeWallTris++
-			if dotFromCenter >= -0.3 {
+			if !(dotFromCenter < -0.3) {
 				t.Errorf("hole wall tri at (%.2f, %.2f) has normal %v not pointing toward hole center", cx, cy, n)
 			}
 		} else {
 			outerWallTris++
-			if dotFromCenter <= 0.3 {
+			if !(dotFromCenter > 0.3) {
 				t.Errorf("outer wall tri at (%.2f, %.2f) has normal %v not pointing outward", cx, cy, n)
 			}
 		}
@@ -325,7 +325,7 @@ func TestPolygonHolesSpinMode(t *testing.T) {
 		dot := toCenterX*float64(n.X) + toCenterY*float64(n.Y) + toCenterZ*float64(n.Z)
 		if math.Abs(dot) > 0.1 {
 			holeWallChecks++
-			if dot <= 0 {
+			if !(dot > 0) {
 				t.Errorf("spin hole wall at (%.2f,%.2f,%.2f) normal %v points away from hole center", cx, cy, cz, n)
 			}
 		}
@@ -406,7 +406,7 @@ func TestPolygonHolesPathMode(t *testing.T) {
 	if euler := assertClosedConsistentlyWound(t, "curved hollow pipe", pipeRes.Mesh); euler != 0 {
 		t.Errorf("curved hollow pipe Euler = %d, want 0", euler)
 	}
-	if pipeRes.Volume() <= 0 {
+	if !(pipeRes.Volume() > 0) {
 		t.Errorf("curved hollow pipe volume = %v, want > 0", pipeRes.Volume())
 	}
 
@@ -434,7 +434,7 @@ func TestPolygonHolesPathMode(t *testing.T) {
 	if euler := assertClosedConsistentlyWound(t, "joined hollow loop", jRes.Mesh); euler != 0 {
 		t.Errorf("joined hollow loop Euler = %d, want 0", euler)
 	}
-	if jRes.Volume() <= 0 {
+	if !(jRes.Volume() > 0) {
 		t.Errorf("joined hollow loop volume = %v, want > 0", jRes.Volume())
 	}
 }

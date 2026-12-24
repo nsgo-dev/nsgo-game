@@ -225,7 +225,7 @@ func TestTerrainSplatHeightWeightedBlending(t *testing.T) {
 	if hb.Dominant != 1 || hb.Name != "rock" {
 		t.Fatalf("height-blended dominant = (%d, %q), want (1, rock)", hb.Dominant, hb.Name)
 	}
-	if hb.Weights[1] < 0.95 {
+	if !(hb.Weights[1] >= 0.95) {
 		t.Fatalf("height-blended rock weight = %v, expected > 0.95 (got %v)", hb.Weights[1], hb.Weights[:2])
 	}
 

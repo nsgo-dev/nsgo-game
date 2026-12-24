@@ -156,11 +156,11 @@ def Xform "Root"
 	if root.Name != "Root" {
 		t.Fatalf("root name = %q, want Root", root.Name)
 	}
-	if math.Abs(float64(root.Translation.X-1)) > 1e-5 || math.Abs(float64(root.Translation.Y-2)) > 1e-5 || math.Abs(float64(root.Translation.Z-3)) > 1e-5 {
+	if !(math.Abs(float64(root.Translation.X-1)) <= 1e-5) || !(math.Abs(float64(root.Translation.Y-2)) <= 1e-5) || !(math.Abs(float64(root.Translation.Z-3)) <= 1e-5) {
 		t.Fatalf("root translation = %v, want (1,2,3)", root.Translation)
 	}
 	// USD quatf (w=0.7071, x=0, y=0.7071, z=0) -> glTF (x=0, y=0.7071, z=0, w=0.7071)
-	if math.Abs(float64(root.Rotation.Y-0.70710677)) > 1e-4 || math.Abs(float64(root.Rotation.W-0.70710677)) > 1e-4 {
+	if !(math.Abs(float64(root.Rotation.Y-0.70710677)) <= 1e-4) || !(math.Abs(float64(root.Rotation.W-0.70710677)) <= 1e-4) {
 		t.Fatalf("root rotation = %v, want (0, 0.7071, 0, 0.7071)", root.Rotation)
 	}
 	if root.Scale != (math3d.Vec3{X: 2, Y: 2, Z: 2}) {
@@ -198,21 +198,21 @@ def Xform "Root"
 	if !mat.DoubleSided {
 		t.Fatalf("expected doubleSided = true")
 	}
-	if mat.AlphaMode != gltf.AlphaBlend || math.Abs(float64(mat.BaseColorFactor.W-0.75)) > 1e-4 {
+	if mat.AlphaMode != gltf.AlphaBlend || !(math.Abs(float64(mat.BaseColorFactor.W-0.75)) <= 1e-4) {
 		t.Fatalf("alpha = (%s, %v), want (BLEND, 0.75)", mat.AlphaMode, mat.BaseColorFactor.W)
 	}
-	if math.Abs(float64(mat.MetallicFactor-0.8)) > 1e-4 || math.Abs(float64(mat.RoughnessFactor-0.25)) > 1e-4 {
+	if !(math.Abs(float64(mat.MetallicFactor-0.8)) <= 1e-4) || !(math.Abs(float64(mat.RoughnessFactor-0.25)) <= 1e-4) {
 		t.Fatalf("metallic/roughness = (%v, %v), want (0.8, 0.25)", mat.MetallicFactor, mat.RoughnessFactor)
 	}
-	if mat.Clearcoat == nil || math.Abs(float64(mat.Clearcoat.Factor-0.9)) > 1e-4 || math.Abs(float64(mat.Clearcoat.RoughnessFactor-0.1)) > 1e-4 {
+	if mat.Clearcoat == nil || !(math.Abs(float64(mat.Clearcoat.Factor-0.9)) <= 1e-4) || !(math.Abs(float64(mat.Clearcoat.RoughnessFactor-0.1)) <= 1e-4) {
 		t.Fatalf("clearcoat = %+v, want (0.9, 0.1)", mat.Clearcoat)
 	}
 	ior, err := mat.IOR()
-	if err != nil || math.Abs(float64(ior-1.65)) > 1e-4 {
+	if err != nil || !(math.Abs(float64(ior-1.65)) <= 1e-4) {
 		t.Fatalf("IOR = (%v, %v), want 1.65", ior, err)
 	}
 	emStrength, err := mat.EmissiveStrength()
-	if err != nil || math.Abs(float64(emStrength-2.0)) > 1e-4 {
+	if err != nil || !(math.Abs(float64(emStrength-2.0)) <= 1e-4) {
 		t.Fatalf("EmissiveStrength = (%v, %v), want 2.0", emStrength, err)
 	}
 	if mat.BaseColorTexture == nil {
@@ -283,7 +283,7 @@ def Mesh "Mover"
 		t.Fatalf("Z-up cm->m conversion failed: positions = %v", prim.Positions)
 	}
 	// Verify leftHanded flipped flat normal points along -Y (vs +Y for rightHanded).
-	if prim.Normals[0].Y > -0.99 {
+	if !(prim.Normals[0].Y <= -0.99) {
 		t.Fatalf("leftHanded winding flip normal = %v, want (0,-1,0)", prim.Normals[0])
 	}
 
@@ -292,17 +292,17 @@ def Mesh "Mover"
 		t.Fatalf("expected 1 animation with 1 channel, got %+v", doc.Animations)
 	}
 	anim := &doc.Animations[0]
-	if math.Abs(float64(anim.Duration-1.0)) > 1e-5 {
+	if !(math.Abs(float64(anim.Duration-1.0)) <= 1e-5) {
 		t.Fatalf("animation duration = %v, want 1.0", anim.Duration)
 	}
 	// At t=0: (0, 0, 100) cm Z-up -> (0, 1, 0) m Y-up.
 	s0 := anim.Sample(0)[0]
-	if math.Abs(float64(s0.Translation.Y-1.0)) > 1e-5 {
+	if !(math.Abs(float64(s0.Translation.Y-1.0)) <= 1e-5) {
 		t.Fatalf("t=0 translation = %v, want (0,1,0)", s0.Translation)
 	}
 	// At t=1: (200, 100, 300) cm Z-up -> (2, 3, -1) m Y-up.
 	s1 := anim.Sample(1)[0]
-	if math.Abs(float64(s1.Translation.X-2)) > 1e-5 || math.Abs(float64(s1.Translation.Y-3)) > 1e-5 || math.Abs(float64(s1.Translation.Z+1)) > 1e-5 {
+	if !(math.Abs(float64(s1.Translation.X-2)) <= 1e-5) || !(math.Abs(float64(s1.Translation.Y-3)) <= 1e-5) || !(math.Abs(float64(s1.Translation.Z+1)) <= 1e-5) {
 		t.Fatalf("t=1 translation = %v, want (2,3,-1)", s1.Translation)
 	}
 }
@@ -754,7 +754,7 @@ func TestLoadUSDCBinaryCrate(t *testing.T) {
 	rot := doc.Nodes[0].Rotation
 	wantS := float32(math.Sin(math.Pi / 4))
 	wantC := float32(math.Cos(math.Pi / 4))
-	if math.Abs(float64(rot.Y-wantS)) > 1e-4 || math.Abs(float64(rot.W-wantC)) > 1e-4 {
+	if !(math.Abs(float64(rot.Y-wantS)) <= 1e-4) || !(math.Abs(float64(rot.W-wantC)) <= 1e-4) {
 		t.Fatalf("USDC Box rotation = %v, want (0, %v, 0, %v)", rot, wantS, wantC)
 	}
 	if len(doc.Meshes) != 1 || len(doc.Meshes[0].Primitives[0].Indices) != 48 {
@@ -764,7 +764,7 @@ func TestLoadUSDCBinaryCrate(t *testing.T) {
 		t.Fatalf("USDC expected 1 animation with 1 channel, got %+v", doc.Animations)
 	}
 	sEnd := doc.Animations[0].Sample(1.0)[0]
-	if math.Abs(float64(sEnd.Translation.X-5.0)) > 1e-4 {
+	if !(math.Abs(float64(sEnd.Translation.X-5.0)) <= 1e-4) {
 		t.Fatalf("USDC animation t=1 translation = %v, want (5,0,0)", sEnd.Translation)
 	}
 
@@ -1447,7 +1447,7 @@ def Xform "Root" {
 		t.Fatalf("LoadUSDZBytes: %v", err)
 	}
 	mat := doc.Materials[0]
-	if math.Abs(float64(mat.RoughnessFactor-0.7)) > 1e-4 {
+	if !(math.Abs(float64(mat.RoughnessFactor-0.7)) <= 1e-4) {
 		t.Fatalf("RoughnessFactor = %v, want 0.7", mat.RoughnessFactor)
 	}
 	if mat.MetallicRoughnessTexture == nil {
@@ -1463,10 +1463,10 @@ def Xform "Root" {
 		t.Fatalf("packed MR pixel = (R=%d G=%d B=%d), want G=255 B=204", px.R, px.G, px.B)
 	}
 
-	if mat.NormalTexture == nil || math.Abs(float64(mat.NormalTexture.Scale-0.5)) > 1e-4 {
+	if mat.NormalTexture == nil || !(math.Abs(float64(mat.NormalTexture.Scale-0.5)) <= 1e-4) {
 		t.Fatalf("NormalTexture = %+v, want Scale=0.5", mat.NormalTexture)
 	}
-	if mat.OcclusionTexture == nil || math.Abs(float64(mat.OcclusionTexture.Strength-0.5)) > 1e-4 {
+	if mat.OcclusionTexture == nil || !(math.Abs(float64(mat.OcclusionTexture.Strength-0.5)) <= 1e-4) {
 		t.Fatalf("OcclusionTexture = %+v, want Strength=0.5", mat.OcclusionTexture)
 	}
 	if mat.BaseColorTexture == nil {
@@ -1479,13 +1479,13 @@ def Xform "Root" {
 	if tr == nil {
 		t.Fatalf("expected KHR_texture_transform on BaseColorTexture")
 	}
-	if math.Abs(float64(tr.Offset[0]-0.1)) > 1e-4 || math.Abs(float64(tr.Offset[1]-0.2)) > 1e-4 {
+	if !(math.Abs(float64(tr.Offset[0]-0.1)) <= 1e-4) || !(math.Abs(float64(tr.Offset[1]-0.2)) <= 1e-4) {
 		t.Fatalf("transform Offset = %v, want [0.1, 0.2]", tr.Offset)
 	}
-	if math.Abs(float64(tr.Scale[0]-2)) > 1e-4 || math.Abs(float64(tr.Scale[1]-3)) > 1e-4 {
+	if !(math.Abs(float64(tr.Scale[0]-2)) <= 1e-4) || !(math.Abs(float64(tr.Scale[1]-3)) <= 1e-4) {
 		t.Fatalf("transform Scale = %v, want [2, 3]", tr.Scale)
 	}
-	if math.Abs(float64(tr.Rotation-float32(math.Pi/2))) > 1e-4 {
+	if !(math.Abs(float64(tr.Rotation-float32(math.Pi/2))) <= 1e-4) {
 		t.Fatalf("transform Rotation = %v, want pi/2", tr.Rotation)
 	}
 }

@@ -72,7 +72,7 @@ func TestQuartQuintCircMatchPenner(t *testing.T) {
 		}
 		for i := 0; i <= 40; i++ {
 			x := float64(i) / 40
-			if got, w := mode.Eval(x), want(x); math.Abs(got-w) > 1e-12 {
+			if got, w := mode.Eval(x), want(x); !(math.Abs(got-w) <= 1e-12) {
 				t.Errorf("%q.Eval(%v) = %v, want %v", mode, x, got, w)
 			}
 		}

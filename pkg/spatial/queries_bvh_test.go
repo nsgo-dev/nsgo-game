@@ -240,8 +240,8 @@ func TestSpatialDynamicBVHMixedScaleAndBounds(t *testing.T) {
 	bvh.Insert(5, nearestBounds(0, 0, 0, 0))
 
 	root := bvh.Bounds()
-	if root.Origin.X > -100000 || root.Origin.Y > -100000 ||
-		root.Origin.X+root.Size.Width < 5000 || root.Origin.Y+root.Size.Height < 5000 {
+	if !(root.Origin.X <= -100000) || !(root.Origin.Y <= -100000) ||
+		!(root.Origin.X+root.Size.Width >= 5000) || !(root.Origin.Y+root.Size.Height >= 5000) {
 		t.Fatalf("Bounds() = %+v does not enclose mixed-scale items", root)
 	}
 	if hits := bvh.QueryPoint(core.Point{X: 0.5, Y: 0.5}, nil); !slices.Equal(sortedCopy(hits), []int{1, 2}) {

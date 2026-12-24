@@ -167,7 +167,7 @@ func TestVCamGroupFraming3DAnd2D(t *testing.T) {
 	distClose := cam.Pos.Z
 	p2.X = 12
 	d.Step(16 * time.Millisecond)
-	if cam.Pos.Z <= distClose {
+	if !(cam.Pos.Z > distClose) {
 		t.Fatalf("expected Group3D to pull back when targets spread: before=%v after=%v", distClose, cam.Pos.Z)
 	}
 	if _, _, vis1 := cam.WorldToScreen(p1, 1280, 720); !vis1 {
@@ -183,7 +183,7 @@ func TestVCamGroupFraming3DAnd2D(t *testing.T) {
 	vGroup.Group3D.MinFOV = math3d.DegToRad(20)
 	vGroup.Group3D.MaxFOV = math3d.DegToRad(110)
 	d.Step(16 * time.Millisecond)
-	if cam.Projection.FOVY <= math3d.DegToRad(60) {
+	if !(cam.Projection.FOVY > math3d.DegToRad(60)) {
 		t.Fatalf("expected GroupFrameFOV to widen FOVY > 60deg, got %v rad", cam.Projection.FOVY)
 	}
 
@@ -206,7 +206,7 @@ func TestVCamGroupFraming3DAnd2D(t *testing.T) {
 	}
 	// Both targets (with radius 10 + pad 20 => halfW=130 -> width=260, view=320 -> zoom ~ 320/260 ~ 1.23) fit inside VisibleBounds!
 	vb := cam2.VisibleBounds()
-	if float32(t1.X) < float32(vb.Origin.X) || float32(t2.X) > float32(vb.Origin.X+vb.Size.Width) {
+	if !(float32(t1.X) >= float32(vb.Origin.X)) || !(float32(t2.X) <= float32(vb.Origin.X+vb.Size.Width)) {
 		t.Fatalf("Group2D targets outside VisibleBounds: vb=%+v", vb)
 	}
 }

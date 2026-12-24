@@ -193,7 +193,7 @@ func TestCubicBezierQuarterCircleAnalytic(t *testing.T) {
 
 	wantLen := float32(math.Pi * float64(R) / 2.0)
 	// Cubic Bézier quarter-circle arc length differs from pi*R/2 by ~0.015%.
-	if relErr := math.Abs(float64(c.Length()-wantLen)) / float64(wantLen); relErr > 5e-4 {
+	if relErr := math.Abs(float64(c.Length()-wantLen)) / float64(wantLen); !(relErr <= 5e-4) {
 		t.Fatalf("quarter-circle Length() = %v, want %v (relErr = %v)", c.Length(), wantLen, relErr)
 	}
 
@@ -498,7 +498,7 @@ func TestConstantSpeedArcLengthSampling(t *testing.T) {
 	for _, tc := range curves {
 		t.Run(tc.name, func(t *testing.T) {
 			L := tc.curve.Length()
-			if L <= 0 {
+			if !(L > 0) {
 				t.Fatalf("Length() = %v, want > 0", L)
 			}
 			expectedStep := L / float32(N)
@@ -562,10 +562,10 @@ func TestCurveFrameVerticalClimbNoFlip(t *testing.T) {
 			t.Fatalf("t=%v: Right = %v, want (0, 0, 1)", u, f.Right)
 		}
 		// Smoothness check: no sudden flip between adjacent frames.
-		if dot := prev.Up.Dot(f.Up); dot < 0.99 {
+		if dot := prev.Up.Dot(f.Up); !(dot >= 0.99) {
 			t.Fatalf("t=%v: Up flipped/jumped (prev·curr = %v)", u, dot)
 		}
-		if dot := prev.Right.Dot(f.Right); dot < 0.99 {
+		if dot := prev.Right.Dot(f.Right); !(dot >= 0.99) {
 			t.Fatalf("t=%v: Right flipped/jumped (prev·curr = %v)", u, dot)
 		}
 		prev = f
@@ -601,10 +601,10 @@ func TestCurveFrameSCurveInflectionNoFlip(t *testing.T) {
 		if !f.Up.ApproxEqual(math3d.Vec3Up(), 1e-3) {
 			t.Fatalf("d=%v: Up = %v, want (0, 1, 0) through inflection", d, f.Up)
 		}
-		if dot := prev.Up.Dot(f.Up); dot < 0.999 {
+		if dot := prev.Up.Dot(f.Up); !(dot >= 0.999) {
 			t.Fatalf("d=%v: Up discontinuity (dot=%v)", d, dot)
 		}
-		if dot := prev.Right.Dot(f.Right); dot < 0.95 {
+		if dot := prev.Right.Dot(f.Right); !(dot >= 0.95) {
 			t.Fatalf("d=%v: Right flip (dot=%v)", d, dot)
 		}
 		prev = f
@@ -644,7 +644,7 @@ func TestCurveFrameClosed3DLoopHolonomyAndCustomWorldUp(t *testing.T) {
 		u := float32(i) / float32(N)
 		f := loop.FrameAt(u, math3d.Vec3Up())
 		assertOrthonormalFrame(t, "loop", f)
-		if dot := prev.Up.Dot(f.Up); dot < 0.95 {
+		if dot := prev.Up.Dot(f.Up); !(dot >= 0.95) {
 			t.Fatalf("loop t=%v: Up jumped (dot=%v)", u, dot)
 		}
 		prev = f
@@ -858,10 +858,10 @@ func TestCurveFrameWithCoincidentFirstPoints(t *testing.T) {
 		math3d.Vec3{X: 2, Y: 3, Z: 0})
 	for _, tt := range []float32{0, 0.1, 0.5, 1} {
 		f := curve.FrameAt(tt, math3d.Vec3Up())
-		if f.Tangent.LenSq() < 1e-6 || f.Up.LenSq() < 1e-6 || f.Right.LenSq() < 1e-6 {
+		if !(f.Tangent.LenSq() >= 1e-6) || !(f.Up.LenSq() >= 1e-6) || !(f.Right.LenSq() >= 1e-6) {
 			t.Fatalf("frame(%v) = tan:%+v up:%+v right:%+v, want non-zero axes", tt, f.Tangent, f.Up, f.Right)
 		}
-		if dot := f.Tangent.Dot(f.Up); dot > 1e-4 || dot < -1e-4 {
+		if dot := f.Tangent.Dot(f.Up); !(dot <= 1e-4) || !(dot >= -1e-4) {
 			t.Fatalf("frame(%v) axes not orthogonal: dot = %v", tt, dot)
 		}
 	}

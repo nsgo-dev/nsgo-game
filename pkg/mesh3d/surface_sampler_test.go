@@ -31,10 +31,10 @@ func TestMeshSurfaceSamplerAreaUniformityChiSquared(t *testing.T) {
 	if s.TriangleCount() != 2 {
 		t.Fatalf("TriangleCount = %d, want 2", s.TriangleCount())
 	}
-	if math.Abs(s.TotalArea()-5.0) > 1e-6 {
+	if !(math.Abs(s.TotalArea()-5.0) <= 1e-6) {
 		t.Fatalf("TotalArea = %v, want 5.0", s.TotalArea())
 	}
-	if math.Abs(s.TotalWeight()-5.0) > 1e-6 {
+	if !(math.Abs(s.TotalWeight()-5.0) <= 1e-6) {
 		t.Fatalf("TotalWeight = %v, want 5.0", s.TotalWeight())
 	}
 
@@ -54,7 +54,7 @@ func TestMeshSurfaceSamplerAreaUniformityChiSquared(t *testing.T) {
 		default:
 			t.Fatalf("sample %d has unexpected TriangleIndex %d", i, smp.TriangleIndex)
 		}
-		if math.Abs(float64(smp.FaceNormal.Y-1)) > 1e-5 {
+		if !(math.Abs(float64(smp.FaceNormal.Y-1)) <= 1e-5) {
 			t.Fatalf("sample %d FaceNormal = %v, want +Y", i, smp.FaceNormal)
 		}
 		if smp.SmoothNormal != smp.FaceNormal {
@@ -65,7 +65,7 @@ func TestMeshSurfaceSamplerAreaUniformityChiSquared(t *testing.T) {
 			t.Fatalf("sample %d default Color = %v, want %v", i, smp.Color, wantColor)
 		}
 		barySum := smp.Barycentric.X + smp.Barycentric.Y + smp.Barycentric.Z
-		if math.Abs(float64(barySum-1)) > 1e-5 {
+		if !(math.Abs(float64(barySum-1)) <= 1e-5) {
 			t.Fatalf("sample %d barycentric sum = %v, want 1", i, barySum)
 		}
 	}
@@ -73,7 +73,7 @@ func TestMeshSurfaceSamplerAreaUniformityChiSquared(t *testing.T) {
 	// Pearson chi-squared test with df=1 (critical value at p=0.001 is 10.83).
 	exp0, exp1 := 0.1*n, 0.9*n
 	chi2 := math.Pow(float64(counts[0])-exp0, 2)/exp0 + math.Pow(float64(counts[1])-exp1, 2)/exp1
-	if chi2 > 10.83 {
+	if !(chi2 <= 10.83) {
 		t.Fatalf("area uniformity chi2 = %.3f > 10.83 (counts=%v, expected=[%.0f %.0f])", chi2, counts, exp0, exp1)
 	}
 }
@@ -123,7 +123,7 @@ func TestMeshSurfaceSamplerPerVertexWeightsAndZeroRegion(t *testing.T) {
 	}
 	exp1, exp2 := 0.25*n, 0.75*n
 	chi2 := math.Pow(float64(c1)-exp1, 2)/exp1 + math.Pow(float64(c2)-exp2, 2)/exp2
-	if chi2 > 10.83 {
+	if !(chi2 <= 10.83) {
 		t.Fatalf("weight proportionality chi2 = %.3f > 10.83 (c1=%d, c2=%d)", chi2, c1, c2)
 	}
 
@@ -199,14 +199,14 @@ func TestMeshSurfaceSamplerExactBarycentricInterpolation(t *testing.T) {
 		t.Fatalf("FaceNormal = %v, want (0,1,0)", smp.FaceNormal)
 	}
 	wantUV := math3d.Vec2{X: wC, Y: wB}
-	if math.Abs(float64(smp.UV.X-wantUV.X)) > 1e-5 || math.Abs(float64(smp.UV.Y-wantUV.Y)) > 1e-5 {
+	if !(math.Abs(float64(smp.UV.X-wantUV.X)) <= 1e-5) || !(math.Abs(float64(smp.UV.Y-wantUV.Y)) <= 1e-5) {
 		t.Fatalf("UV = %v, want %v", smp.UV, wantUV)
 	}
 	wantCol := math3d.Vec4{X: wA, Y: wB, Z: wC, W: 1*wA + 0.5*wB + 0.25*wC}
-	if math.Abs(float64(smp.Color.X-wantCol.X)) > 1e-5 ||
-		math.Abs(float64(smp.Color.Y-wantCol.Y)) > 1e-5 ||
-		math.Abs(float64(smp.Color.Z-wantCol.Z)) > 1e-5 ||
-		math.Abs(float64(smp.Color.W-wantCol.W)) > 1e-5 {
+	if !(math.Abs(float64(smp.Color.X-wantCol.X)) <= 1e-5) ||
+		!(math.Abs(float64(smp.Color.Y-wantCol.Y)) <= 1e-5) ||
+		!(math.Abs(float64(smp.Color.Z-wantCol.Z)) <= 1e-5) ||
+		!(math.Abs(float64(smp.Color.W-wantCol.W)) <= 1e-5) {
 		t.Fatalf("Color = %v, want %v", smp.Color, wantCol)
 	}
 
@@ -239,7 +239,7 @@ func TestMeshSurfaceSamplerExactBarycentricInterpolation(t *testing.T) {
 		t.Fatal("sRGB SampleWith failed")
 	}
 	// sRGB 128/255 ≈ 0.50196 -> linear ≈ 0.21586
-	if smpSRGB.Color.X < 0.20 || smpSRGB.Color.X > 0.23 || math.Abs(float64(smpSRGB.Color.W-1)) > 1e-5 {
+	if !(smpSRGB.Color.X >= 0.20) || !(smpSRGB.Color.X <= 0.23) || !(math.Abs(float64(smpSRGB.Color.W-1)) <= 1e-5) {
 		t.Fatalf("sRGB decoded linear color = %v, want (~0.216, ~0.216, ~0.216, 1)", smpSRGB.Color)
 	}
 }
@@ -356,7 +356,7 @@ func TestMeshSurfaceSamplerBoundariesAttributesAlphaAndConcurrency(t *testing.T)
 		t.Fatal("SampleWith tri 0 failed")
 	}
 	wantAlpha := float64(0x80) / 255.0
-	if smpTri0.Color.X < 0.20 || smpTri0.Color.X > 0.23 || math.Abs(float64(smpTri0.Color.W)-wantAlpha) > 1e-4 {
+	if !(smpTri0.Color.X >= 0.20) || !(smpTri0.Color.X <= 0.23) || !(math.Abs(float64(smpTri0.Color.W)-wantAlpha) <= 1e-4) {
 		t.Fatalf("0x80808080 decoded color = %v, want RGB~0.216, W~%.4f", smpTri0.Color, wantAlpha)
 	}
 	// Vertex 3 of tri 1 (index 1 in tri 1 -> u1=1, u2=0 -> wB=1) is core.Transparent.

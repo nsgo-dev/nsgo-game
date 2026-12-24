@@ -21,7 +21,7 @@ func runReferenceLaps(t *testing.T, laps int) (*testTrack, *driver) {
 			t.Fatalf("car did not finish %d laps in %d steps: %+v", laps, maxRaceSteps, tt.pose())
 		}
 		tt.step(d)
-		if up := tt.car.Up(); up.Y < 0.95 {
+		if up := tt.car.Up(); !(up.Y >= 0.95) {
 			t.Fatalf("step %d: car tilted to up %+v", i, up)
 		}
 	}

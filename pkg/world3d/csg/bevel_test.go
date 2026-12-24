@@ -81,13 +81,13 @@ func TestPolygonBevelWatertightAndVolume(t *testing.T) {
 			if _, _, _, euler, boundary, nonManifold := meshTopology(res.Mesh); boundary != 0 || nonManifold != 0 || euler != tc.wantEuler {
 				t.Errorf("euler=%d boundary=%d nonManifold=%d, want %d/0/0", euler, boundary, nonManifold, tc.wantEuler)
 			}
-			if s.Volume() <= 0 || res.Volume() <= 0 {
+			if !(s.Volume() > 0) || !(res.Volume() > 0) {
 				t.Errorf("volumes solid=%v mesh=%v, want > 0", s.Volume(), res.Volume())
 			}
 			// Z bounds match ±(Depth/2 + BevelThickness).
 			b := res.Mesh.Bounds()
 			wantHalfZ := tc.poly.Depth*0.5 + tc.poly.BevelThickness
-			if math.Abs(float64(b.Max.Z-wantHalfZ)) > 1e-4 || math.Abs(float64(b.Min.Z+wantHalfZ)) > 1e-4 {
+			if !(math.Abs(float64(b.Max.Z-wantHalfZ)) <= 1e-4) || !(math.Abs(float64(b.Min.Z+wantHalfZ)) <= 1e-4) {
 				t.Errorf("Z bounds = [%v, %v], want [%v, %v]", b.Min.Z, b.Max.Z, -wantHalfZ, wantHalfZ)
 			}
 		})
@@ -237,7 +237,7 @@ func TestTextBevelWatertight(t *testing.T) {
 			if _, _, _, euler, boundary, nonManifold := meshTopology(res.Mesh); boundary != 0 || nonManifold != 0 || euler != tc.wantEuler {
 				t.Errorf("euler=%d boundary=%d nonManifold=%d, want %d/0/0", euler, boundary, nonManifold, tc.wantEuler)
 			}
-			if s.Volume() <= 0 || res.Volume() <= 0 {
+			if !(s.Volume() > 0) || !(res.Volume() > 0) {
 				t.Errorf("volumes solid=%v mesh=%v, want > 0", s.Volume(), res.Volume())
 			}
 		})

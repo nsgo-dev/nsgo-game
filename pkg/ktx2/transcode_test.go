@@ -68,7 +68,7 @@ func TestUASTCEncodeDecodePSNRAndModes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if psnr := computePSNR(opaque, dec, false); psnr < 33.0 {
+		if psnr := computePSNR(opaque, dec, false); !(psnr >= 33.0) {
 			t.Fatalf("UASTC opaque 2D gradient PSNR = %.2f dB, want >= 33.0 dB", psnr)
 		}
 
@@ -93,7 +93,7 @@ func TestUASTCEncodeDecodePSNRAndModes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if psnr := computePSNR(ramp, decRamp, false); psnr < 45.0 {
+		if psnr := computePSNR(ramp, decRamp, false); !(psnr >= 45.0) {
 			t.Fatalf("UASTC 1D ramp PSNR = %.2f dB, want >= 45.0 dB", psnr)
 		}
 	})
@@ -108,7 +108,7 @@ func TestUASTCEncodeDecodePSNRAndModes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if psnr := computePSNR(alphaImg, dec, true); psnr < 33.5 {
+		if psnr := computePSNR(alphaImg, dec, true); !(psnr >= 33.5) {
 			t.Fatalf("UASTC RGBA 2D gradient PSNR = %.2f dB, want >= 33.5 dB", psnr)
 		}
 	})
@@ -134,7 +134,7 @@ func TestBC7ETC2RGBAAndASTC4x4RoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if psnr := computePSNR(withAlpha, dec, true); psnr < 34.0 {
+		if psnr := computePSNR(withAlpha, dec, true); !(psnr >= 34.0) {
 			t.Fatalf("BC7 RGBA 2D gradient PSNR = %.2f dB, want >= 34.0 dB", psnr)
 		}
 	})
@@ -155,7 +155,7 @@ func TestBC7ETC2RGBAAndASTC4x4RoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if psnr := computePSNR(withAlpha, dec, true); psnr < 36.0 {
+		if psnr := computePSNR(withAlpha, dec, true); !(psnr >= 36.0) {
 			t.Fatalf("ETC2 RGBA8 gradient PSNR = %.2f dB, want >= 36.0 dB", psnr)
 		}
 	})
@@ -188,7 +188,7 @@ func TestBC7ETC2RGBAAndASTC4x4RoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if psnr := computePSNR(opaque, decOpaque, false); psnr < 33.0 {
+		if psnr := computePSNR(opaque, decOpaque, false); !(psnr >= 33.0) {
 			t.Fatalf("ASTC opaque 2D gradient PSNR = %.2f dB, want >= 33.0 dB", psnr)
 		}
 
@@ -200,7 +200,7 @@ func TestBC7ETC2RGBAAndASTC4x4RoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if psnr := computePSNR(withAlpha, decAlpha, true); psnr < 33.5 {
+		if psnr := computePSNR(withAlpha, decAlpha, true); !(psnr >= 33.5) {
 			t.Fatalf("ASTC alpha 2D gradient PSNR = %.2f dB, want >= 33.5 dB", psnr)
 		}
 	})
@@ -278,7 +278,7 @@ func TestSupercompressionZLIBAndZstd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if psnr := computePSNR(img, dec, true); psnr < 33.5 {
+		if psnr := computePSNR(img, dec, true); !(psnr >= 33.5) {
 			t.Fatalf("ZLIB UASTC PSNR = %.2f dB, want >= 33.5 dB", psnr)
 		}
 	})

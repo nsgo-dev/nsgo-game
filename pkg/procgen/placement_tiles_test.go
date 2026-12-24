@@ -181,7 +181,7 @@ func TestPlacementAttributeFilterCells(t *testing.T) {
 	}
 	for _, pt := range kept {
 		c := [2]int{int(pt.X), int(pt.Y)}
-		if pt.X < 0 || pt.Y < 0 || !slices.Contains(sand, c) {
+		if !(pt.X >= 0) || !(pt.Y >= 0) || !slices.Contains(sand, c) {
 			t.Errorf("kept point (%v, %v) is not on sand", pt.X, pt.Y)
 		}
 	}

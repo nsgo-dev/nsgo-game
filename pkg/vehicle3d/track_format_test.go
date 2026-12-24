@@ -423,7 +423,7 @@ func TestTrackAddToWorldAndNewRaceFromTrack(t *testing.T) {
 		if cp.Shape.Kind != physics3d.ShapeBox || cp.Shape.Box.HalfExtents != (physics3d.Vec3{X: g.HalfExtents[0], Y: g.HalfExtents[1], Z: g.HalfExtents[2]}) {
 			t.Fatalf("checkpoint %d Shape = %+v", i, cp.Shape)
 		}
-		if cp.Rot.AngleTo(g.Quat()) > 1e-5 {
+		if !(cp.Rot.AngleTo(g.Quat()) <= 1e-5) {
 			t.Fatalf("checkpoint %d Rot = %v, want %v", i, cp.Rot, g.Quat())
 		}
 	}

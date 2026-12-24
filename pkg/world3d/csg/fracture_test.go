@@ -78,7 +78,7 @@ func assertWatertightDirected(t *testing.T, res csg.Result) {
 	if unmatched != 0 || nonManifold != 0 {
 		t.Fatalf("mesh is not a closed oriented 2-manifold: unmatchedDirectedEdges=%d duplicateDirectedEdges=%d (tris=%d)", unmatched, nonManifold, triCount)
 	}
-	if vol := res.Volume(); vol <= 0 {
+	if vol := res.Volume(); !(vol > 0) {
 		t.Fatalf("mesh signed volume = %v, want > 0 (outward winding)", vol)
 	}
 }
@@ -97,16 +97,16 @@ func assertCapTriangles(t *testing.T, res csg.Result, wantMat int, wantNormal ma
 		p0, p1, p2 := m.Positions[i0], m.Positions[i1], m.Positions[i2]
 		fnRaw := p1.Sub(p0).Cross(p2.Sub(p0))
 		fn := fnRaw.Norm()
-		if dot := fn.Dot(wantNormal); dot < 1-1e-3 {
+		if dot := fn.Dot(wantNormal); !(dot >= 1-1e-3) {
 			t.Fatalf("cap triangle %d (area=%.3e, p0=%v p1=%v p2=%v) geometric normal %v dot want %v = %v, want ~1",
 				ti, 0.5*fnRaw.Len(), p0, p1, p2, fn, wantNormal, dot)
 		}
 		for _, idx := range [3]uint32{i0, i1, i2} {
-			if dot := m.Normals[idx].Dot(wantNormal); dot < 1-1e-3 {
+			if dot := m.Normals[idx].Dot(wantNormal); !(dot >= 1-1e-3) {
 				t.Fatalf("cap vertex %d normal %v dot want %v = %v, want ~1", idx, m.Normals[idx], wantNormal, dot)
 			}
 			uv := m.UVs[idx]
-			if normalizedUV && (uv.X < -1e-4 || uv.X > 1+1e-4 || uv.Y < -1e-4 || uv.Y > 1+1e-4) {
+			if normalizedUV && (!(uv.X >= -1e-4) || !(uv.X <= 1+1e-4) || !(uv.Y >= -1e-4) || !(uv.Y <= 1+1e-4)) {
 				t.Fatalf("normalized cap UV %v outside [0, 1]", uv)
 			}
 		}
@@ -402,10 +402,10 @@ func TestSliceMeshEdgeCases(t *testing.T) {
 		}
 		assertWatertightDirected(t, front)
 		assertWatertightDirected(t, back)
-		if c := front.Mesh.Bounds().Center(); c.Len() > 1e-4 {
+		if c := front.Mesh.Bounds().Center(); !(c.Len() <= 1e-4) {
 			t.Errorf("centered front bounds center = %v, want ~(0,0,0)", c)
 		}
-		if c := back.Mesh.Bounds().Center(); c.Len() > 1e-4 {
+		if c := back.Mesh.Bounds().Center(); !(c.Len() <= 1e-4) {
 			t.Errorf("centered back bounds center = %v, want ~(0,0,0)", c)
 		}
 	})
@@ -501,7 +501,7 @@ func assertVoronoiPartition(t *testing.T, orig csg.Result, sites []math3d.Vec3, 
 		sumVol += meshVol
 
 		gotBounds := sh.Mesh.Bounds()
-		if gotBounds.Min.Sub(sh.Bounds.Min).Len() > 1e-5 || gotBounds.Max.Sub(sh.Bounds.Max).Len() > 1e-5 {
+		if !(gotBounds.Min.Sub(sh.Bounds.Min).Len() <= 1e-5) || !(gotBounds.Max.Sub(sh.Bounds.Max).Len() <= 1e-5) {
 			t.Fatalf("shard %d Bounds %v != Mesh.Bounds() %v", si, sh.Bounds, gotBounds)
 		}
 
@@ -522,7 +522,7 @@ func assertVoronoiPartition(t *testing.T, orig csg.Result, sites []math3d.Vec3, 
 			sz := sh.Bounds.Size()
 			shExt := max(float32(1e-9), max(sz.X, max(sz.Y, sz.Z)))
 			localCentroid := cSum.Scale(float32(1.0 / (4.0 * v6Sum)))
-			if localCentroid.Len() > 2e-3*shExt {
+			if !(localCentroid.Len() <= 2e-3*shExt) {
 				t.Errorf("shard %d centered centroid = %v, want ~(0,0,0)", si, localCentroid)
 			}
 		}
@@ -541,7 +541,7 @@ func assertVoronoiPartition(t *testing.T, orig csg.Result, sites []math3d.Vec3, 
 			dOwn := wp.Dist(ownSite)
 			for j, other := range sites {
 				dOther := wp.Dist(other)
-				if dOwn > dOther+ownTol {
+				if !(dOwn <= dOther+ownTol) {
 					t.Fatalf("shard %d (site %d) vertex %d world=%v is closer to site %d (dist %.5f) than own site (dist %.5f)",
 						si, sh.SiteIndex, vi, wp, j, dOther, dOwn)
 				}
@@ -702,8 +702,8 @@ func TestFractureVoronoiEdgeCasesAndDeterminism(t *testing.T) {
 			}
 			bLocal := centered[i].Bounds
 			bWorld := world[i].Bounds
-			if bLocal.Min.Add(centered[i].Offset).Sub(bWorld.Min).Len() > 1e-4 ||
-				bLocal.Max.Add(centered[i].Offset).Sub(bWorld.Max).Len() > 1e-4 {
+			if !(bLocal.Min.Add(centered[i].Offset).Sub(bWorld.Min).Len() <= 1e-4) ||
+				!(bLocal.Max.Add(centered[i].Offset).Sub(bWorld.Max).Len() <= 1e-4) {
 				t.Errorf("shard %d bounds mismatch between centered+offset and world space", i)
 			}
 		}
@@ -1101,7 +1101,7 @@ func TestSliceAndFractureReviewRegressions(t *testing.T) {
 			t.Fatalf("single site KeepWorldSpace: len=%d err=%v", len(singleWorld), err)
 		}
 		assertWatertightDirected(t, singleWorld[0].Result())
-		if singleWorld[0].Bounds.Min.Sub(boxRes.Mesh.Bounds().Min).Len() > 1e-4 {
+		if !(singleWorld[0].Bounds.Min.Sub(boxRes.Mesh.Bounds().Min).Len() <= 1e-4) {
 			t.Errorf("single site KeepWorldSpace bounds = %v, want %v", singleWorld[0].Bounds, boxRes.Mesh.Bounds())
 		}
 

@@ -56,7 +56,7 @@ tracks:
 	p.Play()
 
 	p.Update(1200 * time.Millisecond)
-	if got := values["embers"]; math.Abs(got-30) > 1e-6 {
+	if got := values["embers"]; !(math.Abs(got-30) <= 1e-6) {
 		t.Fatalf("embers x past parent end = %v, want 30 (0.3s into burst)", got)
 	}
 	if p.Done() {
@@ -64,7 +64,7 @@ tracks:
 	}
 
 	p.Update(100 * time.Millisecond)
-	if got := values["embers"]; math.Abs(got-40) > 1e-6 {
+	if got := values["embers"]; !(math.Abs(got-40) <= 1e-6) {
 		t.Fatalf("embers x after a further step = %v, want 40", got)
 	}
 	if p.Done() {
@@ -72,7 +72,7 @@ tracks:
 	}
 
 	p.Update(200 * time.Millisecond)
-	if got := values["embers"]; math.Abs(got-50) > 1e-6 {
+	if got := values["embers"]; !(math.Abs(got-50) <= 1e-6) {
 		t.Fatalf("embers x at burst end = %v, want 50", got)
 	}
 	if !p.Done() {
@@ -218,7 +218,7 @@ sounds:
 		t.Fatalf("played %d times, want 12", len(plays))
 	}
 	for i, v := range plays {
-		if v.Rate < 0.9-1e-6 || v.Rate > 1.1+1e-6 {
+		if !(v.Rate >= 0.9-1e-6) || !(v.Rate <= 1.1+1e-6) {
 			t.Fatalf("play %d rate = %v, want within the sound's pitch range [0.9, 1.1]", i, v.Rate)
 		}
 	}

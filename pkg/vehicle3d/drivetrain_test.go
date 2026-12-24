@@ -458,22 +458,22 @@ func TestDifferentialsOpenVsLSDVsLockedOnSplitMu(t *testing.T) {
 	lockSpd, lockL, lockR := runSplitMu(vehicle3d.DifferentialConfig{LeftWheel: 2, RightWheel: 3, Locked: true})
 
 	// Open diff caps the high-grip wheel to the low-grip wheel (~1:1, total ~2x ice wheel).
-	if openL <= 0 || !approx(openR/openL, 1.0, 0.15) {
+	if !(openL > 0) || !approx(openR/openL, 1.0, 0.15) {
 		t.Fatalf("open diff impulse ratio R/L = %v (L=%v R=%v), want ~1.0", openR/openL, openL, openR)
 	}
 	// LSD transfers up to LimitedSlipRatio (3x) times the ice wheel's capacity to the tarmac wheel.
-	if ratio := lsdR / lsdL; ratio < 2.2 || ratio > 3.5 {
+	if ratio := lsdR / lsdL; !(ratio >= 2.2) || !(ratio <= 3.5) {
 		t.Fatalf("LSD (3.0) impulse ratio R/L = %v (L=%v R=%v), want ~3.0", ratio, lsdL, lsdR)
 	}
 	// Locked diff drives the tarmac wheel strongly, well beyond LSD, while still delivering ice-wheel traction.
-	if lockL <= 0 || lockR <= lsdR*1.8 {
+	if !(lockL > 0) || !(lockR > lsdR*1.8) {
 		t.Fatalf("locked diff impulses L=%v R=%v, want L>0 and R >> LSD (%v)", lockL, lockR, lsdR)
 	}
 	// Strictly monotonic acceleration: open < LSD < locked.
 	if !(openSpd < lsdSpd && lsdSpd < lockSpd) {
 		t.Fatalf("split-mu speeds not monotonic: open=%v lsd=%v locked=%v", openSpd, lsdSpd, lockSpd)
 	}
-	if lockSpd <= openSpd*2.5 {
+	if !(lockSpd > openSpd*2.5) {
 		t.Fatalf("locked speed %v did not substantially beat open speed %v on split-mu", lockSpd, openSpd)
 	}
 }
@@ -498,7 +498,7 @@ func TestDifferentialsAWDTorqueSplit(t *testing.T) {
 	frontJ := car.Wheels[0].DriveImpulse + car.Wheels[1].DriveImpulse
 	rearJ := car.Wheels[2].DriveImpulse + car.Wheels[3].DriveImpulse
 	total := frontJ + rearJ
-	if total <= 0 {
+	if !(total > 0) {
 		t.Fatalf("zero total AWD drive impulse")
 	}
 	if !approx(frontJ/total, 0.3, 0.02) || !approx(rearJ/total, 0.7, 0.02) {
@@ -530,7 +530,7 @@ func TestMultiGearTransmissionAutoAndManual(t *testing.T) {
 			car.SetInput(vehicle3d.Input{Throttle: 1})
 			car.Step(w, dt)
 			w.Step(dt)
-			if car.EngineRPM() < cfg.Transmission.MinRPM-1 || car.EngineRPM() > cfg.Transmission.MaxRPM+1 {
+			if !(car.EngineRPM() >= cfg.Transmission.MinRPM-1) || !(car.EngineRPM() <= cfg.Transmission.MaxRPM+1) {
 				t.Fatalf("RPM %v out of [%v, %v]", car.EngineRPM(), cfg.Transmission.MinRPM, cfg.Transmission.MaxRPM)
 			}
 			if car.Gear() > maxGear {
@@ -583,7 +583,7 @@ func TestMultiGearTransmissionAutoAndManual(t *testing.T) {
 		if car.Gear() != -1 {
 			t.Fatalf("gear under reverse throttle = %d, want -1", car.Gear())
 		}
-		if car.Speed() >= -1 {
+		if !(car.Speed() < -1) {
 			t.Fatalf("reverse speed = %v, want < -1", car.Speed())
 		}
 	})
@@ -618,7 +618,7 @@ func TestMultiGearTransmissionAutoAndManual(t *testing.T) {
 		}
 		car.Body.Vel = physics3d.Vec3{}
 		drive(w, car, vehicle3d.Input{Throttle: 1}, rate)
-		if abs32Test(car.Speed()) > 0.1 {
+		if !(abs32Test(car.Speed()) <= 0.1) {
 			t.Fatalf("car accelerated in neutral: speed=%v", car.Speed())
 		}
 
@@ -667,12 +667,8 @@ func TestAssistsABSTCSESC(t *testing.T) {
 				if car.Assists().ABSActive {
 					sawABS = true
 				}
-				if car.Wheels[0].SpinSpeed < minSpin {
-					minSpin = car.Wheels[0].SpinSpeed
-				}
-				if car.Wheels[0].SlipRatio < minSlip {
-					minSlip = car.Wheels[0].SlipRatio
-				}
+				minSpin = min(minSpin, car.Wheels[0].SpinSpeed)
+				minSlip = min(minSlip, car.Wheels[0].SlipRatio)
 				w.Step(dt)
 			}
 			return minSpin, minSlip, car.Forward().X, sawABS
@@ -683,16 +679,16 @@ func TestAssistsABSTCSESC(t *testing.T) {
 		if offABS || !onABS {
 			t.Fatalf("ABSActive off=%v on=%v, want false/true", offABS, onABS)
 		}
-		if offSpin > 1 {
+		if !(offSpin <= 1) {
 			t.Fatalf("expected locked wheel without ABS, got minSpin=%v", offSpin)
 		}
-		if onSpin < 10 {
+		if !(onSpin >= 10) {
 			t.Fatalf("expected wheel to keep spinning with ABS, got minSpin=%v", onSpin)
 		}
-		if onSlip <= offSlip+0.4 {
+		if !(onSlip > offSlip+0.4) {
 			t.Fatalf("ABS did not reduce braking slip: off=%v on=%v", offSlip, onSlip)
 		}
-		if onTurn <= offTurn*1.3 {
+		if !(onTurn > offTurn*1.3) {
 			t.Fatalf("ABS did not preserve steering under hard braking: offTurn=%v onTurn=%v", offTurn, onTurn)
 		}
 	})
@@ -720,13 +716,9 @@ func TestAssistsABSTCSESC(t *testing.T) {
 				if st.TCSActive {
 					sawTCS = true
 				}
-				if st.TCSCut > peakCut {
-					peakCut = st.TCSCut
-				}
+				peakCut = max(peakCut, st.TCSCut)
 				wh := car.Wheels[2]
-				if wh.SlipRatio > maxSlip {
-					maxSlip = wh.SlipRatio
-				}
+				maxSlip = max(maxSlip, wh.SlipRatio)
 				freeSpin := car.Speed() / wh.Config.Radius
 				if ex := wh.SpinSpeed - freeSpin; ex > maxSpinExcess {
 					maxSpinExcess = ex
@@ -738,13 +730,13 @@ func TestAssistsABSTCSESC(t *testing.T) {
 
 		offSlip, offEx, offTCS, _ := runSlipperyLaunch(false)
 		onSlip, onEx, onTCS, peakCut := runSlipperyLaunch(true)
-		if offTCS || !onTCS || peakCut <= 0.2 {
+		if offTCS || !onTCS || !(peakCut > 0.2) {
 			t.Fatalf("TCS telemetry: off=%v on=%v peakCut=%v", offTCS, onTCS, peakCut)
 		}
-		if onSlip >= offSlip*0.4 {
+		if !(onSlip < offSlip*0.4) {
 			t.Fatalf("TCS did not reduce wheel slip ratio: off=%v on=%v", offSlip, onSlip)
 		}
-		if onEx >= offEx*0.4 {
+		if !(onEx < offEx*0.4) {
 			t.Fatalf("TCS did not reduce wheelspin excess: off=%v on=%v", offEx, onEx)
 		}
 	})
@@ -789,7 +781,7 @@ func TestAssistsABSTCSESC(t *testing.T) {
 		if offESC || !onESC {
 			t.Fatalf("ESCActive off=%v on=%v, want false/true", offESC, onESC)
 		}
-		if onDev >= offDev*0.85 {
+		if !(onDev < offDev*0.85) {
 			t.Fatalf("ESC did not measurably reduce spin-out deviation: off=%v rad on=%v rad", offDev, onDev)
 		}
 	})
@@ -814,7 +806,7 @@ func TestTrackedVehiclePivotAndDrive(t *testing.T) {
 		t.Fatal("steer input did not wake sleeping tank")
 	}
 	leftSpd, rightSpd := car.TrackSpeeds()
-	if leftSpd <= 0 || rightSpd >= 0 {
+	if !(leftSpd > 0) || !(rightSpd < 0) {
 		t.Fatalf("pivot right track speeds = (%v, %v), want (+, -)", leftSpd, rightSpd)
 	}
 	// All road wheels on each belt share the exact same angular speed.
@@ -831,12 +823,12 @@ func TestTrackedVehiclePivotAndDrive(t *testing.T) {
 	// Heading rotated substantially right (clockwise from above, +X component) while staying near origin.
 	fwd := car.Forward()
 	yawAngle := math.Atan2(float64(fwd.X), float64(-fwd.Z))
-	if yawAngle < 0.7 {
+	if !(yawAngle >= 0.7) {
 		t.Fatalf("neutral-steer pivot right rotated only %v rad (fwd=%+v), want >= 0.7 rad", yawAngle, fwd)
 	}
 	dx := car.Body.Pos.X - startPos.X
 	dz := car.Body.Pos.Z - startPos.Z
-	if disp := float32(math.Hypot(float64(dx), float64(dz))); disp > 0.5 {
+	if disp := float32(math.Hypot(float64(dx), float64(dz))); !(disp <= 0.5) {
 		t.Fatalf("neutral-steer pivot drifted %v m from start, want <= 0.5 m", disp)
 	}
 
@@ -844,7 +836,7 @@ func TestTrackedVehiclePivotAndDrive(t *testing.T) {
 	car.Reset(physics3d.Vec3{Y: 0.8}, physics3d.QuatIdentity())
 	drive(w, car, vehicle3d.Input{}, rate/2)
 	drive(w, car, vehicle3d.Input{Throttle: 1}, 2*rate)
-	if car.Speed() < 5 {
+	if !(car.Speed() >= 5) {
 		t.Fatalf("tank forward speed = %v, want >= 5 m/s", car.Speed())
 	}
 	if !approx(car.Body.Pos.X, 0, 0.02) {
@@ -854,7 +846,7 @@ func TestTrackedVehiclePivotAndDrive(t *testing.T) {
 	car.Reset(physics3d.Vec3{Y: 0.8}, physics3d.QuatIdentity())
 	drive(w, car, vehicle3d.Input{}, rate/2)
 	drive(w, car, vehicle3d.Input{Steer: -1}, rate)
-	if car.Body.AngVel.Y <= 0.2 {
+	if !(car.Body.AngVel.Y > 0.2) {
 		t.Fatalf("pivot left yaw rate = %v, want > 0.2", car.Body.AngVel.Y)
 	}
 }
@@ -868,16 +860,16 @@ func TestMotorcycleLeanStabilityAndCounterSteer(t *testing.T) {
 
 	// 1. Settles upright at rest without falling over.
 	drive(w, bike, vehicle3d.Input{}, 2*rate)
-	if up := bike.Up(); up.Y < 0.99 {
+	if up := bike.Up(); !(up.Y >= 0.99) {
 		t.Fatalf("motorcycle tipped at rest: up=%+v lean=%v", up, bike.LeanAngle())
 	}
 
 	// 2. Accelerate straight ahead to cruising speed (~15 m/s) staying upright.
 	drive(w, bike, vehicle3d.Input{Throttle: 0.8}, 2*rate)
-	if bike.Speed() < 10 {
+	if !(bike.Speed() >= 10) {
 		t.Fatalf("motorcycle speed = %v, want >= 10 m/s", bike.Speed())
 	}
-	if up := bike.Up(); up.Y < 0.99 {
+	if up := bike.Up(); !(up.Y >= 0.99) {
 		t.Fatalf("motorcycle tilted driving straight: up=%+v", up)
 	}
 
@@ -892,28 +884,26 @@ func TestMotorcycleLeanStabilityAndCounterSteer(t *testing.T) {
 		bike.SetInput(vehicle3d.Input{Throttle: 0.4, Steer: 1})
 		bike.Step(w, dt)
 		w.Step(dt)
-		if up := bike.Up(); up.Y < 0.6 {
+		if up := bike.Up(); !(up.Y >= 0.6) {
 			t.Fatalf("motorcycle fell over in right corner at step %d: up=%+v lean=%v", step, up, bike.LeanAngle())
 		}
-		if bike.LeanAngle() > maxLean {
-			maxLean = bike.LeanAngle()
-		}
+		maxLean = max(maxLean, bike.LeanAngle())
 	}
 	steadySteer := bike.Wheels[0].SteerAngle
 	// During initiation, counter-steer biases SteerAngle more positive (less right) than steady state.
-	if earlySteer <= steadySteer {
+	if !(earlySteer > steadySteer) {
 		t.Fatalf("expected counter-steer transient on lean initiation: early=%v steady=%v", earlySteer, steadySteer)
 	}
-	if maxLean < 0.15 {
+	if !(maxLean >= 0.15) {
 		t.Fatalf("motorcycle did not lean into right turn: maxLean=%v rad", maxLean)
 	}
-	if bike.Forward().X <= 0.3 {
+	if !(bike.Forward().X > 0.3) {
 		t.Fatalf("motorcycle did not turn right: forward=%+v", bike.Forward())
 	}
 
 	// 4. Straighten out and confirm it recovers upright cleanly.
 	drive(w, bike, vehicle3d.Input{Throttle: 0.3, Steer: 0}, 2*rate)
-	if abs32Test(bike.LeanAngle()) > 0.08 || bike.Up().Y < 0.98 {
+	if !(abs32Test(bike.LeanAngle()) <= 0.08) || !(bike.Up().Y >= 0.98) {
 		t.Fatalf("motorcycle failed to recover upright: lean=%v up=%+v", bike.LeanAngle(), bike.Up())
 	}
 
@@ -922,11 +912,11 @@ func TestMotorcycleLeanStabilityAndCounterSteer(t *testing.T) {
 		bike.SetInput(vehicle3d.Input{Throttle: 0.4, Steer: -1})
 		bike.Step(w, dt)
 		w.Step(dt)
-		if up := bike.Up(); up.Y < 0.6 {
+		if up := bike.Up(); !(up.Y >= 0.6) {
 			t.Fatalf("motorcycle fell over in left corner at step %d: up=%+v", step, up)
 		}
 	}
-	if bike.LeanAngle() > -0.15 {
+	if !(bike.LeanAngle() <= -0.15) {
 		t.Fatalf("motorcycle did not lean left: lean=%v rad", bike.LeanAngle())
 	}
 }
@@ -1123,10 +1113,10 @@ func TestDifferentialsAirborneWheelAndReverse(t *testing.T) {
 
 		openSpd, openR := runAirborne(vehicle3d.DifferentialConfig{LeftWheel: 2, RightWheel: 3, LimitedSlipRatio: 1})
 		lockSpd, lockR := runAirborne(vehicle3d.DifferentialConfig{LeftWheel: 2, RightWheel: 3, Locked: true})
-		if openR != 0 || openSpd > 0.05 {
+		if openR != 0 || !(openSpd <= 0.05) {
 			t.Fatalf("open diff drove with airborne wheel: speed=%v rightImpulse=%v", openSpd, openR)
 		}
-		if lockR <= 50 || lockSpd < 1.0 {
+		if !(lockR > 50) || !(lockSpd >= 1.0) {
 			t.Fatalf("locked diff failed to drive grounded wheel with opposite wheel airborne: speed=%v rightImpulse=%v", lockSpd, lockR)
 		}
 	})
@@ -1188,7 +1178,7 @@ func TestESCReverseAndPastNinetySpinOut(t *testing.T) {
 		if offESC || !onESC {
 			t.Fatalf("reverse ESCActive off=%v on=%v, want false/true", offESC, onESC)
 		}
-		if onYaw >= offYaw {
+		if !(onYaw < offYaw) {
 			t.Fatalf("ESC amplified or failed to damp reverse yaw rate: off=%v on=%v", offYaw, onYaw)
 		}
 	})
@@ -1226,7 +1216,7 @@ func TestESCReverseAndPastNinetySpinOut(t *testing.T) {
 		if !onESC {
 			t.Fatal("ESC did not activate during >90 deg spin-out")
 		}
-		if onYaw >= offYaw {
+		if !(onYaw < offYaw) {
 			t.Fatalf("ESC amplified >90 deg spin-out instead of damping: off=%v on=%v", offYaw, onYaw)
 		}
 	})
@@ -1247,7 +1237,7 @@ func TestABSMinSpeedStopAndSlipThreshold(t *testing.T) {
 	drive(w, car, vehicle3d.Input{}, rate/2)
 	car.Body.Vel = physics3d.Vec3{Z: -10}
 	drive(w, car, vehicle3d.Input{Brake: 1}, 3*rate)
-	if abs32Test(car.Speed()) > 0.05 {
+	if !(abs32Test(car.Speed()) <= 0.05) {
 		t.Fatalf("ABS prevented full stop below MinSpeed: speed=%v", car.Speed())
 	}
 	if car.Assists().ABSActive {
@@ -1328,10 +1318,10 @@ func TestTCSReverseAndDriveImpulseWithBrake(t *testing.T) {
 	for _, idx := range []int{2, 3} {
 		wh := car2.Wheels[idx]
 		maxJ := wh.Config.Friction * wh.SuspensionForce * float32(dt.Seconds())
-		if abs32Test(wh.DriveImpulse) > maxJ+1e-4 {
+		if !(abs32Test(wh.DriveImpulse) <= maxJ+1e-4) {
 			t.Fatalf("wheel %d DriveImpulse %v exceeded maxJ %v under throttle+brake", idx, wh.DriveImpulse, maxJ)
 		}
-		if wh.DriveImpulse > 0 {
+		if !(wh.DriveImpulse <= 0) {
 			t.Fatalf("wheel %d reported positive DriveImpulse %v while heavy brakes dominated", idx, wh.DriveImpulse)
 		}
 	}
@@ -1364,7 +1354,7 @@ func TestTransmissionEdgeCasesSetGearCooldownAndImmediateShift(t *testing.T) {
 	car.SetGear(2) // triggers cooldown
 	beforeSpeed := car.Speed()
 	drive(w, car, vehicle3d.Input{Throttle: -1}, 10)
-	if car.Speed() >= beforeSpeed-0.5 {
+	if !(car.Speed() < beforeSpeed-0.5) {
 		t.Fatalf("auto-brake did not slow car during shiftCooldown: before=%v after=%v", beforeSpeed, car.Speed())
 	}
 }
@@ -1405,17 +1395,17 @@ func TestTrackedAsymmetricAirborneNeutralAndIdlerWheel(t *testing.T) {
 		t.Fatal("SetGear(0) failed")
 	}
 	drive(wM, tankM, vehicle3d.Input{Steer: 1}, rate/2)
-	if abs32Test(tankM.Body.AngVel.Y) > 0.05 {
+	if !(abs32Test(tankM.Body.AngVel.Y) <= 0.05) {
 		t.Fatalf("tracked vehicle pivoted in neutral gear: angVel.Y=%v", tankM.Body.AngVel.Y)
 	}
 
 	// Coasting turn above PivotSpeedThreshold with Transmission in gear 1 still turns via differential belts.
 	drive(w, tank, vehicle3d.Input{Throttle: 1}, rate)
-	if tank.Wheels[6].SpinSpeed <= 1 {
+	if !(tank.Wheels[6].SpinSpeed > 1) {
 		t.Fatalf("unlisted idler wheel did not spin while driving: spin=%v", tank.Wheels[6].SpinSpeed)
 	}
 	drive(w, tank, vehicle3d.Input{Throttle: 0, Steer: 1}, rate/2)
-	if tank.Body.AngVel.Y >= -0.1 {
+	if !(tank.Body.AngVel.Y < -0.1) {
 		t.Fatalf("coasting differential turn with transmission failed to turn right: angVel.Y=%v", tank.Body.AngVel.Y)
 	}
 
@@ -1503,7 +1493,7 @@ func TestRestoreValidationAndLegacyV1Compatibility(t *testing.T) {
 	}
 	// Stepping after legacy restore succeeds cleanly and shifts into 1st gear under throttle.
 	drive(w, car, vehicle3d.Input{Throttle: 1}, 20)
-	if car.Gear() != 1 || car.Speed() <= 0 {
+	if car.Gear() != 1 || !(car.Speed() > 0) {
 		t.Fatalf("post-legacy-restore stepping failed: gear=%d speed=%v", car.Gear(), car.Speed())
 	}
 }

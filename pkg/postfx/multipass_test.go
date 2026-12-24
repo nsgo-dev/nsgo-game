@@ -666,7 +666,7 @@ func TestColorLUTStripAndHaldCLUT(t *testing.T) {
 	}
 	// Strip and Hald swap LUTs must agree within 1 LSB AND swap R<->B on pixel (0,0).
 	assertImageNear(t, "swap Strip vs Hald", stripRef, haldRef, 1)
-	if px := stripRef.RGBAAt(0, 0); math.Abs(float64(px.R)-30) > 2 || math.Abs(float64(px.G)-100) > 2 || math.Abs(float64(px.B)-220) > 2 {
+	if px := stripRef.RGBAAt(0, 0); !(math.Abs(float64(px.R)-30) <= 2) || !(math.Abs(float64(px.G)-100) <= 2) || !(math.Abs(float64(px.B)-220) <= 2) {
 		t.Fatalf("swap LUT pixel (0,0) = %v, want ~(30, 100, 220, 255)", px)
 	}
 	// Half intensity blends halfway between original R=220 and swapped R=30 -> ~125.
@@ -674,7 +674,7 @@ func TestColorLUTStripAndHaldCLUT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if px := halfRef.RGBAAt(0, 0); math.Abs(float64(px.R)-125) > 2 {
+	if px := halfRef.RGBAAt(0, 0); !(math.Abs(float64(px.R)-125) <= 2) {
 		t.Fatalf("half-intensity LUT pixel (0,0) = %v, want R~125", px)
 	}
 	// Invalid/nil LUT dimensions safely return input unchanged.
@@ -1057,7 +1057,7 @@ func TestBlurGaussianResolutionScaleIsotropicAndHugeDirection(t *testing.T) {
 	for _, dist := range []int{2, 5, 8} {
 		hPx := 0.5 * (luma(got.RGBAAt(23-dist, 24)) + luma(got.RGBAAt(24+dist, 24)))
 		vPx := 0.5 * (luma(got.RGBAAt(24, 23-dist)) + luma(got.RGBAAt(24, 24+dist)))
-		if math.Abs(hPx-vPx) > 4.0 {
+		if !(math.Abs(hPx-vPx) <= 4.0) {
 			t.Fatalf("anisotropic Gaussian blur at ResolutionScale=0.5 dist=%d: horiz=%.1f vert=%.1f", dist, hPx, vPx)
 		}
 	}

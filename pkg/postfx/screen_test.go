@@ -157,7 +157,7 @@ func TestTheVignetteTurnsTheCornersAndLeavesTheCenter(t *testing.T) {
 	if a, b, c := px(soft, 8, 4)[2], px(soft, 4, 2)[2], px(soft, 0, 0)[2]; !(a > b && b > c && c == 0) {
 		t.Fatalf("blue toward the corner %g, %g, %g: want falling to 0", a, b, c)
 	}
-	if got, want := px(half, 0, 0)[2], px(frame, 0, 0)[2]/2; math.Abs(got-want) > 1 {
+	if got, want := px(half, 0, 0)[2], px(frame, 0, 0)[2]/2; !(math.Abs(got-want) <= 1) {
 		t.Fatalf("half the strength left blue %g at the corner, want %g", got, want)
 	}
 }
@@ -196,7 +196,7 @@ func TestTheShakeMovesTheFrameByItsOffset(t *testing.T) {
 	// At Time 0 with phases a quarter turn on, the frame moves by Amplitude along both directions.
 	phase := []float64{math.Pi / 2, math.Pi / 2, math.Pi / 2, math.Pi / 2}
 	x, y := postfx.ShakeOffset(4, 0, 12, [4]float64(phase))
-	if math.Abs(x-4) > 1e-9 || math.Abs(y-4) > 1e-9 {
+	if !(math.Abs(x-4) <= 1e-9) || !(math.Abs(y-4) <= 1e-9) {
 		t.Fatalf("offset (%g, %g), want (4, 4)", x, y)
 	}
 	got, err := postfx.MustCompile(postfx.ShakeEffect()).Reference(frame, 32, 18, []core.Uniforms{{"Amplitude": 4, "Frequency": 12, "Phase": phase}})
@@ -223,7 +223,7 @@ func TestTheShakeMovesTheFrameByItsOffset(t *testing.T) {
 		x, y := postfx.ShakeOffset(1, float64(i)/48, 12, [4]float64{0.3, 1.7, 2.9, 4.1})
 		a, b = append(a, x), append(b, y)
 	}
-	if slices.Min(a) > -0.2 || slices.Max(a) < 0.2 || slices.Min(b) > -0.2 || slices.Max(b) < 0.2 {
+	if !(slices.Min(a) <= -0.2) || !(slices.Max(a) >= 0.2) || !(slices.Min(b) <= -0.2) || !(slices.Max(b) >= 0.2) {
 		t.Fatalf("the offset hardly sways over a cycle: %v, %v", a, b)
 	}
 }
@@ -354,7 +354,7 @@ func TestTheFlashAndShakeFadeOnTheFrameClock(t *testing.T) {
 		t.Fatalf("halfway the flash is %g and the shake %g, want between", f, a)
 	}
 	clock := shake.Uniforms()["Time"].(core.AnimatedNode)
-	if got := value(app, clock); math.Abs(got-0.2) > 0.02 {
+	if got := value(app, clock); !(math.Abs(got-0.2) <= 0.02) {
 		t.Fatalf("the shake's time is %g after 200 ms", got)
 	}
 	app.Advance(400 * time.Millisecond)
@@ -393,11 +393,11 @@ func TestATriggerRestartsAFadingFlashAndShake(t *testing.T) {
 	}
 	// A trigger while the previous flash is still fading clamps peak to 1 and reduces it proportionally to the remaining fade (300ms/400ms = 0.75 -> 1*(1-0.5*0.75) = 0.625), while the shake starts over at its new amplitude and time 0.
 	app.Press("id:again")
-	if f, a, c := value(app, flash.Amount()), value(app, shake.Amplitude()), value(app, clock); math.Abs(f-0.625) > 1e-6 || a != 3 || c != 0 {
+	if f, a, c := value(app, flash.Amount()), value(app, shake.Amplitude()), value(app, clock); !(math.Abs(f-0.625) <= 1e-6) || a != 3 || c != 0 {
 		t.Fatalf("a second trigger while fading left the flash at %g, the shake at %g and its time at %g, want 0.625, 3 and 0", f, a, c)
 	}
 	app.Advance(100 * time.Millisecond)
-	if c := value(app, clock); math.Abs(c-0.1) > 0.02 {
+	if c := value(app, clock); !(math.Abs(c-0.1) <= 0.02) {
 		t.Fatalf("the restarted shake's time is %g after 100 ms", c)
 	}
 	// Once the previous fade finishes, an infinite peak clamps to 1 with no overlap reduction.
@@ -435,7 +435,7 @@ func TestTheShakesPhasesFollowItsSeed(t *testing.T) {
 	}
 	for _, p := range a {
 		for _, v := range p {
-			if v < 0 || v >= 2*math.Pi {
+			if !(v >= 0) || !(v < 2*math.Pi) {
 				t.Fatalf("a phase %g outside a turn", v)
 			}
 		}

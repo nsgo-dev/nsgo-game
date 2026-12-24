@@ -238,7 +238,7 @@ func TestEncodeCubemapRoundTrip(t *testing.T) {
 				if err != nil {
 					t.Fatalf("DecodeFaceRGBA(3, %d): %v", face, err)
 				}
-				if r := top.NRGBAAt(0, 0).R; math.Abs(float64(r)-float64(face*40)) > 4 {
+				if r := top.NRGBAAt(0, 0).R; !(math.Abs(float64(r)-float64(face*40)) <= 4) {
 					t.Errorf("face %d 1x1 mip red = %d, want about %d", face, r, face*40)
 				}
 			}

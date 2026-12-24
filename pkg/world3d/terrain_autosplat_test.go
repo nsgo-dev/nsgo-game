@@ -83,7 +83,7 @@ func TestGenerateAutoSplatMapElevationSlopeAndEightLayerNormalization(t *testing
 	if s, ok := hm.LayerAt(0, 0); !ok || s.Name != "rock" {
 		t.Fatalf("cliff LayerAt(0,0) = (%+v, ok=%v), want rock", s, ok)
 	}
-	if s, ok := hm.LayerAt(0, 12); !ok || s.Name != "snow" || s.Weight(7) <= 0.05 {
+	if s, ok := hm.LayerAt(0, 12); !ok || s.Name != "snow" || !(s.Weight(7) > 0.05) {
 		t.Fatalf("peak LayerAt(0,12) = (%+v, ok=%v), want dominant snow with non-zero ice (layer 7)", s, ok)
 	}
 }
@@ -275,7 +275,7 @@ func TestGenerateAutoSplatMapFallbackAspectWrapAndBoundaryCurvature(t *testing.T
 		}
 		for y := range rows {
 			for x := range cols {
-				if smWrap.TexelWeight(1, x, y) < 0.95 {
+				if !(smWrap.TexelWeight(1, x, y) >= 0.95) {
 					t.Fatalf("scale=%v aspect wrap texel (%d,%d) south weight = %v, want > 0.95", scale, x, y, smWrap.TexelWeight(1, x, y))
 				}
 			}

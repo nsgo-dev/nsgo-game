@@ -189,7 +189,7 @@ func TestCompressGLBRoundTrip(t *testing.T) {
 			v := [3]float32{pv.X, pv.Y, pv.Z}
 			for c := 0; c < 3; c++ {
 				// 16 mantissa bits under an exponent shared by values below 4: half a step is 2^-14.
-				if d := math.Abs(float64(v[c] - f.positions[3*i+c])); d > 1.0/(1<<14) {
+				if d := math.Abs(float64(v[c] - f.positions[3*i+c])); !(d <= 1.0/(1<<14)) {
 					t.Fatalf("KHR %v: position %d component %d off by %g", khr, i, c, d)
 				}
 			}
@@ -197,7 +197,7 @@ func TestCompressGLBRoundTrip(t *testing.T) {
 		for i, nv := range p.Normals {
 			v := [3]float32{nv.X, nv.Y, nv.Z}
 			for c := 0; c < 3; c++ {
-				if d := math.Abs(float64(v[c] - f.normals[3*i+c])); d > 3.2/127 {
+				if d := math.Abs(float64(v[c] - f.normals[3*i+c])); !(d <= 3.2/127) {
 					t.Fatalf("KHR %v: normal %d component %d off by %g", khr, i, c, d)
 				}
 			}
@@ -205,7 +205,7 @@ func TestCompressGLBRoundTrip(t *testing.T) {
 		for i, tv := range p.Tangents {
 			v := [4]float32{tv.X, tv.Y, tv.Z, tv.W}
 			for c := 0; c < 3; c++ {
-				if d := math.Abs(float64(v[c] - f.tangents[4*i+c])); d > 3.2/127 {
+				if d := math.Abs(float64(v[c] - f.tangents[4*i+c])); !(d <= 3.2/127) {
 					t.Fatalf("KHR %v: tangent %d component %d off by %g", khr, i, c, d)
 				}
 			}
@@ -238,7 +238,7 @@ func TestCompressGLBRoundTrip(t *testing.T) {
 			case gltf.PathRotation:
 				for i, v := range ch.Values {
 					// 12 bits: within 1/2047 per component, plus the 16-bit storage.
-					if d := math.Abs(float64(v - f.rotations[i])); d > 1.0/2047+1.0/32767 {
+					if d := math.Abs(float64(v - f.rotations[i])); !(d <= 1.0/2047+1.0/32767) {
 						t.Fatalf("KHR %v: rotation value %d is %g, want %g", khr, i, v, f.rotations[i])
 					}
 				}

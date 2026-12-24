@@ -121,10 +121,10 @@ func TestPlacementHillsideGolden(t *testing.T) {
 		if pt.Mesh != "models/pine.glb" && pt.Mesh != "models/oak.glb" {
 			t.Errorf("tree %s mesh = %q, want pine or oak", pt.ID, pt.Mesh)
 		}
-		if pt.Height < 1.5 || pt.Height > 8.5 {
+		if !(pt.Height >= 1.5) || !(pt.Height <= 8.5) {
 			t.Errorf("tree %s height %v outside [1.5, 8.5]", pt.ID, pt.Height)
 		}
-		if pt.Normal.Y <= 0 || pt.Normal.Y > 1.0001 {
+		if !(pt.Normal.Y > 0) || !(pt.Normal.Y <= 1.0001) {
 			t.Errorf("tree %s normal %v invalid", pt.ID, pt.Normal)
 		}
 	}
@@ -152,7 +152,7 @@ func TestPlacementSurfaceSamplers(t *testing.T) {
 			if !ok {
 				t.Fatalf("point (%v, %v) outside heightmap", pt.X, pt.Y)
 			}
-			if math.Abs(float64(pt.Height-h)) > 1e-4 {
+			if !(math.Abs(float64(pt.Height-h)) <= 1e-4) {
 				t.Fatalf("point (%v, %v) height = %v, want %v", pt.X, pt.Y, pt.Height, h)
 			}
 			// alignToNormal omitted -> upright (0, 1, 0).
@@ -184,7 +184,7 @@ func TestPlacementSurfaceSamplers(t *testing.T) {
 		}
 		for i := range pts {
 			for j := i + 1; j < len(pts); j++ {
-				if d := dist(pts[i], pts[j]); d < 4-1e-4 {
+				if d := dist(pts[i], pts[j]); !(d >= 4-1e-4) {
 					t.Fatalf("surface poisson points %d and %d are %v apart, below 4", i, j, d)
 				}
 			}
@@ -264,27 +264,27 @@ steps:
 		t.Fatalf("expected non-empty flat/gentle/steep sets, got %d/%d/%d", len(byStep(pts, "flat")), len(byStep(pts, "gentle")), len(byStep(pts, "steep")))
 	}
 	for _, pt := range byStep(pts, "flat") {
-		if pt.X >= 4 {
+		if !(pt.X < 4) {
 			t.Errorf("flat point at x=%v should be in [0, 4)", pt.X)
 		}
 	}
 	for _, pt := range byStep(pts, "gentle") {
-		if pt.X < 4 || pt.X >= 8 {
+		if !(pt.X >= 4) || !(pt.X < 8) {
 			t.Errorf("gentle point at x=%v should be in [4, 8)", pt.X)
 		}
 	}
 	for _, pt := range byStep(pts, "steep") {
-		if pt.X < 8 {
+		if !(pt.X >= 8) {
 			t.Errorf("steep point at x=%v should be >= 8", pt.X)
 		}
 	}
 	for _, pt := range byStep(pts, "underwater") {
-		if pt.Height < -6 || pt.Height > -4.5 {
+		if !(pt.Height >= -6) || !(pt.Height <= -4.5) {
 			t.Errorf("underwater point height %v out of [-6, -4.5]", pt.Height)
 		}
 	}
 	for _, pt := range byStep(pts, "high") {
-		if pt.Height < 0 {
+		if !(pt.Height >= 0) {
 			t.Errorf("high point height %v < 0", pt.Height)
 		}
 	}
@@ -399,13 +399,13 @@ steps:
 		t.Errorf("upright normal = %v, want (0,1,0)", up.Normal)
 	}
 	invSqrt2 := float32(1 / math.Sqrt2)
-	if math.Abs(float64(full.Normal.X+invSqrt2)) > 1e-4 || math.Abs(float64(full.Normal.Y-invSqrt2)) > 1e-4 {
+	if !(math.Abs(float64(full.Normal.X+invSqrt2)) <= 1e-4) || !(math.Abs(float64(full.Normal.Y-invSqrt2)) <= 1e-4) {
 		t.Errorf("full normal = %v, want (%v, %v, 0)", full.Normal, -invSqrt2, invSqrt2)
 	}
 	if chained.Normal != full.Normal {
 		t.Errorf("chained filter lost alignToNormal: got %v, want %v", chained.Normal, full.Normal)
 	}
-	if half.Normal.Y <= full.Normal.Y || half.Normal.Y >= up.Normal.Y {
+	if !(half.Normal.Y > full.Normal.Y) || !(half.Normal.Y < up.Normal.Y) {
 		t.Errorf("half normal Y (%v) should lie strictly between full (%v) and upright (%v)", half.Normal.Y, full.Normal.Y, up.Normal.Y)
 	}
 
@@ -416,7 +416,7 @@ steps:
 			Mul(math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, ry)).
 			Mul(math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, rx))
 		gotUp := q.RotateVec3(math3d.Vec3Up())
-		if gotUp.Sub(tc.Normal).Len() > 1e-4 {
+		if !(gotUp.Sub(tc.Normal).Len() <= 1e-4) {
 			t.Errorf("%s Euler3D(%v,%v,%v) rotates +Y to %v, want %v", tc.ID, rx, ry, rz, gotUp, tc.Normal)
 		}
 	}
@@ -469,12 +469,12 @@ steps:
 	}
 	for i, pt := range posts {
 		wantX := float32(i * 5)
-		if math.Abs(float64(pt.X-wantX)) > 1e-3 || math.Abs(float64(pt.Y-12)) > 1e-3 {
+		if !(math.Abs(float64(pt.X-wantX)) <= 1e-3) || !(math.Abs(float64(pt.Y-12)) <= 1e-3) {
 			t.Errorf("post %d = (%v, %v), want (%v, 12)", i, pt.X, pt.Y, wantX)
 		}
 	}
 	left := byStep(pts, "left")
-	if len(left) != 3 || math.Abs(float64(left[0].Y-7)) > 1e-3 {
+	if len(left) != 3 || !(math.Abs(float64(left[0].Y-7)) <= 1e-3) {
 		t.Errorf("left posts = %+v, want 3 points at y=7", left)
 	}
 	// Closed perimeter 40 with spacing 10 must produce 4 points (0, 10, 20, 30), NOT a duplicate at 40.
@@ -515,7 +515,7 @@ steps:
 				t.Fatalf("cell (%d,%d): %v", cx, cy, err)
 			}
 			for _, pt := range pts {
-				if float64(pt.X) < cell.MinX || float64(pt.X) >= cell.MaxX || float64(pt.Y) < cell.MinY || float64(pt.Y) >= cell.MaxY {
+				if !(float64(pt.X) >= cell.MinX) || !(float64(pt.X) < cell.MaxX) || !(float64(pt.Y) >= cell.MinY) || !(float64(pt.Y) < cell.MaxY) {
 					t.Errorf("point %s (%v, %v) escaped cell %+v", pt.ID, pt.X, pt.Y, cell)
 				}
 				if seenIDs[pt.ID] {
@@ -649,7 +649,7 @@ func TestPlacementFromFoliage(t *testing.T) {
 		if pt.Mesh != "models/pine.glb" {
 			t.Errorf("forest point mesh = %q, want models/pine.glb", pt.Mesh)
 		}
-		if pt.Height < 1.5 || pt.Height > 8.0 {
+		if !(pt.Height >= 1.5) || !(pt.Height <= 8.0) {
 			t.Errorf("forest point height %v outside [1.5, 8.0]", pt.Height)
 		}
 	}

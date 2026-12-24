@@ -245,7 +245,7 @@ func TestEncodeFilterOctErrorBound(t *testing.T) {
 		for i := 0; i < count; i++ {
 			e := dst[i*tc.stride:]
 			for c := 0; c < 3; c++ {
-				if d := math.Abs(float64(readSnorm(e, tc.stride, c) - src[4*i+c])); d > bound {
+				if d := math.Abs(float64(readSnorm(e, tc.stride, c) - src[4*i+c])); !(d <= bound) {
 					t.Fatalf("stride %d bits %d: vector %d component %d off by %g, bound %g", tc.stride, tc.bits, i, c, d, bound)
 				}
 			}
@@ -291,7 +291,7 @@ func TestEncodeFilterQuatErrorBound(t *testing.T) {
 				sign = -1
 			}
 			for c := 0; c < 4; c++ {
-				if d := math.Abs(float64(readSnorm(dst[i*8:], 8, c) - sign*src[4*i+c])); d > bound {
+				if d := math.Abs(float64(readSnorm(dst[i*8:], 8, c) - sign*src[4*i+c])); !(d <= bound) {
 					t.Fatalf("bits %d: quaternion %d component %d off by %g, bound %g", bits, i, c, d, bound)
 				}
 			}
@@ -324,11 +324,11 @@ func TestEncodeFilterExpErrorBound(t *testing.T) {
 				got := math.Float32frombits(binary.LittleEndian.Uint32(dst[4*i:]))
 				// Half a mantissa step at the chosen exponent, or one step when the mantissa clamps at 24 bits.
 				step := math.Ldexp(1, int(exps[i]))
-				if d := math.Abs(float64(got - want)); d > step {
+				if d := math.Abs(float64(got - want)); !(d <= step) {
 					t.Fatalf("mode %d bits %d: value %d is %g, want %g within %g", mode, bits, i, got, want, step)
 				}
 				if mode == ExpSeparate && want != 0 && math.Abs(float64(want)) > 1e-29 {
-					if rel := math.Abs(float64(got-want)) / math.Abs(float64(want)); rel > math.Ldexp(1, 1-bits) {
+					if rel := math.Abs(float64(got-want)) / math.Abs(float64(want)); !(rel <= math.Ldexp(1, 1-bits)) {
 						t.Fatalf("separate bits %d: value %d relative error %g", bits, i, rel)
 					}
 				}
@@ -367,7 +367,7 @@ func TestEncodeFilterColorErrorBound(t *testing.T) {
 				if c == 3 {
 					bound = 0.5*alphaStep + step + 0.5/full
 				}
-				if d := math.Abs(raw/full - float64(src[4*i+c])); d > bound {
+				if d := math.Abs(raw/full - float64(src[4*i+c])); !(d <= bound) {
 					t.Fatalf("stride %d bits %d: color %d channel %d off by %g, bound %g", tc.stride, tc.bits, i, c, d, bound)
 				}
 			}

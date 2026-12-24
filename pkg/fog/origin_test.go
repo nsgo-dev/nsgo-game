@@ -49,7 +49,7 @@ func TestFogOriginFromTilemapDrawAndSnapshot(t *testing.T) {
 	for _, op := range d.Ops {
 		if op.Kind == core.DrawRect {
 			rectCount++
-			if op.X < 64 || op.Y < -32 {
+			if !(op.X >= 64) || !(op.Y >= -32) {
 				t.Fatalf("DrawRect emitted outside Origin (64,-32): (%v, %v)", op.X, op.Y)
 			}
 		}
