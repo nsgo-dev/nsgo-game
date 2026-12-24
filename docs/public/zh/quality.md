@@ -52,6 +52,15 @@ canvas := core.Canvas{
 }
 ```
 
+用 `scene.Manager.View` 绘制的游戏把同样两项设在 `HostOptions` 上，它会传给每个 2D 场景的画布和转场叠加层：
+
+```go
+host := mgr.View(scene.HostOptions{
+	ResolutionScaleFunc: scale.Get,
+	SamplingFunc:        sampling.Get,
+})
+```
+
 ## 起始档位
 
 `DeviceFromEnv(cx.Env())` 读取操作系统、设备类型、设备型号、系统版本和 CPU 数量；在 Web 上 Go 总是报告 1，因此 CPU 数量为 0。它不填写 `Device.GPU`。`gpu.View` 在 `OnReady` 中拿到设备的游戏把它传给 `DeviceFromView(cx.Env(), dev)`，该函数返回同一个 `Device`，并把 `GPU` 设为 `dev.Capabilities()`：
