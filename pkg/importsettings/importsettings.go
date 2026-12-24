@@ -636,7 +636,7 @@ type Audio struct {
 	RMSDB *float64 `yaml:"rmsDB,omitempty"`
 	// Bitrate is the AAC or MP3 bitrate in kbps.
 	Bitrate int `yaml:"bitrate,omitempty" schema:"minimum=0"`
-	// Loop is the region a player repeats, written into a WAV output's smpl chunk; AAC and MP3 carry no loop points, so a sound with a loop must be converted to WAV.
+	// Loop is the region a player repeats, written into a WAV output's smpl chunk. AAC and MP3 carry no loop points, so the asset manifest records the loop of a sound converted to one of them; without a manifest that lists the output, the sound must be converted to WAV.
 	Loop *Loop `yaml:"loop,omitempty"`
 }
 
@@ -1368,9 +1368,6 @@ func (a *Audio) validate() error {
 		}
 		if l.End != 0 && l.End <= l.Start {
 			return loaderr.Errorf("audio.loop.end", "set audio.loop.end greater than audio.loop.start, or 0 for the end of the sound", "importsettings: audio: loop: end %d must be after start %d, or 0 for the end of the sound", l.End, l.Start)
-		}
-		if a.Format != "" && a.Format != "wav" {
-			return loaderr.Errorf("audio.format", "set audio.format to wav (or omit it) when using audio.loop", "importsettings: audio: loop: %s carries no loop points; convert a looping sound to wav", a.Format)
 		}
 	}
 	return nil

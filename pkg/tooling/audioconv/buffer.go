@@ -103,6 +103,27 @@ func (l *Loop) scale(ratio float64, frames int) *Loop {
 	return &Loop{Start: start, End: end}
 }
 
+// LoopAt returns b's Loop in frames of b resampled to rate, as Resample scales it, or nil when b has none. A rate of 0 is b's own.
+func (b *Buffer) LoopAt(rate int) *Loop {
+	if b == nil || b.SampleRate <= 0 || rate <= 0 || rate == b.SampleRate {
+		if b == nil {
+			return nil
+		}
+		return b.Loop.clone()
+	}
+	ratio, frames := b.resampled(rate)
+	return b.Loop.scale(ratio, frames)
+}
+
+// resampled returns the ratio of rate to b's sample rate and the frames b has at rate.
+func (b *Buffer) resampled(rate int) (ratio float64, frames int) {
+	ratio = float64(rate) / float64(b.SampleRate)
+	if b.Frames() == 0 {
+		return ratio, 0
+	}
+	return ratio, max(1, int(math.Round(float64(b.Frames())*ratio)))
+}
+
 // Peak returns the maximum absolute sample amplitude in b.
 func (b *Buffer) Peak() float64 {
 	if b == nil || len(b.Samples) == 0 {

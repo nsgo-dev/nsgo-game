@@ -152,8 +152,7 @@ func Resample(buf *Buffer, targetRate int) (*Buffer, error) {
 		}, nil
 	}
 
-	ratio := float64(targetRate) / float64(buf.SampleRate)
-	outFrames := max(1, int(math.Round(float64(srcFrames)*ratio)))
+	ratio, outFrames := buf.resampled(targetRate)
 	out := make([]float64, outFrames*buf.Channels)
 
 	// Apply low-pass cutoff at the target Nyquist frequency when downsampling.

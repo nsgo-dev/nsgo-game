@@ -11,12 +11,14 @@ import (
 	"go/format"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -85,6 +87,13 @@ type Options struct {
 	EmbedDir string
 	// Header is the comment line at the top of the generated file (a standard generated-file notice when empty).
 	Header string
+	// Loops holds the loops of sounds whose files carry none, such as AAC and MP3 ones, by their slash-separated path relative to the scanned directory. The generated file registers each with sound.RegisterAuthoredLoop, so sound.AuthoredLoop and Music.PlayAuthoredLoop find it.
+	Loops map[string]Loop
+}
+
+// Loop is the region of a sound a player repeats, as times in the decoded audio, from Start up to, but not including, End.
+type Loop struct {
+	Start, End time.Duration
 }
 
 // DefaultOptions returns Options with the generator's defaults: package "assets", URI prefix "asset:" and URI mode.
@@ -535,6 +544,10 @@ func formatEntries(entries []Entry, groups []byte, cfg Options) ([]byte, error) 
 	fmt.Fprintf(&buf, "package %s\n", cfg.Package)
 
 	needEmbed := cfg.Embed && len(entries) > 0
+	loops, err := loopEntries(entries, cfg.Loops)
+	if err != nil {
+		return nil, err
+	}
 	if needEmbed || hasImage || hasAudio {
 		fmt.Fprintln(&buf)
 		fmt.Fprintln(&buf, "import (")
@@ -543,6 +556,9 @@ func formatEntries(entries []Entry, groups []byte, cfg Options) ([]byte, error) 
 			if hasImage || hasAudio {
 				fmt.Fprintln(&buf)
 			}
+		}
+		if len(loops) > 0 {
+			fmt.Fprintln(&buf, "\t\"github.com/nsgo-dev/nsgo-game/pkg/sound\"")
 		}
 		if hasAudio {
 			fmt.Fprintln(&buf, "\t\"github.com/nsgo-dev/nsgo/audio\"")
@@ -640,6 +656,17 @@ func formatEntries(entries []Entry, groups []byte, cfg Options) ([]byte, error) 
 		fmt.Fprintln(&buf, "}")
 	}
 
+	if len(loops) > 0 {
+		fmt.Fprintln(&buf)
+		fmt.Fprintln(&buf, "// The loops of sounds whose files carry no loop points, as nanoseconds of the decoded audio; sound.AuthoredLoop and Music.PlayAuthoredLoop find them.")
+		fmt.Fprintln(&buf, "func init() {")
+		for _, e := range loops {
+			l := cfg.Loops[e.Path]
+			fmt.Fprintf(&buf, "\tsound.RegisterAuthoredLoop(%q, %s, %d, %d) // %v to %v\n", e.URI, e.Ident, l.Start.Nanoseconds(), l.End.Nanoseconds(), l.Start, l.End)
+		}
+		fmt.Fprintln(&buf, "}")
+	}
+
 	if groups != nil {
 		fmt.Fprintln(&buf)
 		fmt.Fprintf(&buf, "// GroupsYAML is the asset groups manifest (%s) of the assets directory; parse it with assets.ParseGroups and register its groups with assets.Manager.LoadGroupsFileURIs(f, All).\n", assets.GroupsFileName)
@@ -651,6 +678,29 @@ func formatEntries(entries []Entry, groups []byte, cfg Options) ([]byte, error) 
 		return nil, fmt.Errorf("manifest: format generated source: %w", err)
 	}
 	return formatted, nil
+}
+
+// loopEntries returns the entries with a loop in loops, in entries' order, or an error for a loop that is empty or whose sound is not an audio entry.
+func loopEntries(entries []Entry, loops map[string]Loop) ([]Entry, error) {
+	var out []Entry
+	for _, e := range entries {
+		l, ok := loops[e.Path]
+		if !ok || e.Kind != KindAudio {
+			continue
+		}
+		if l.Start < 0 || l.End <= l.Start {
+			return nil, fmt.Errorf("manifest: %s: loop from %v to %v is empty or negative", e.Path, l.Start, l.End)
+		}
+		out = append(out, e)
+	}
+	if len(out) != len(loops) {
+		for _, p := range slices.Sorted(maps.Keys(loops)) {
+			if !slices.ContainsFunc(out, func(e Entry) bool { return e.Path == p }) {
+				return nil, fmt.Errorf("manifest: %s has a loop to record, but the manifest lists no such sound", p)
+			}
+		}
+	}
+	return out, nil
 }
 
 // goStringLiteral returns s as a raw string literal when it can be one, so the embedded YAML stays readable, and as an interpreted literal otherwise.

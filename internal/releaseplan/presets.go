@@ -308,6 +308,12 @@ func PreparePresetBuild(dir string, assets *project.Assets, pb PresetBuild) (cle
 			}
 			inAbs := filepath.Join(dir, filepath.FromSlash(m.In))
 			if st, serr := os.Stat(inAbs); serr == nil && st.IsDir() {
+				loops, gerr := (&assetbuild.Builder{Root: dir}).ManifestLoops(assets, keep)
+				if gerr != nil {
+					_ = runCleanups()
+					return nil, gerr
+				}
+				mOpts.Loops = loops
 				src, gerr := manifest.GenerateFilter(inAbs, mOpts, keep)
 				if gerr != nil {
 					_ = runCleanups()

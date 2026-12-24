@@ -167,7 +167,6 @@ func TestParseRefuses(t *testing.T) {
 		{"nan", "version: 1\naudio: {peakDB: .nan}\n", "finite"},
 		{"loop order", "version: 1\naudio: {loop: {start: 10, end: 10}}\n", "after start"},
 		{"loop negative", "version: 1\naudio: {loop: {start: -1}}\n", "negative"},
-		{"loop lossy", "version: 1\naudio: {format: aac, loop: {start: 0}}\n", "aac carries no loop"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := importsettings.Parse([]byte(tc.yaml))
