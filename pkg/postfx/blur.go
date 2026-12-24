@@ -100,13 +100,10 @@ func Effect(pos vec2) vec4 {
 }
 `
 
-// kawaseDownSource is KawaseDownEffect's symmetric 16-tap [1,3,3,1]x[1,3,3,1]/64
-// Dual-Kawase downsample Kage program. Sampling at ±0.5 and ±(Offset+0.5) hits exact
-// pixel centers during 2x downsampling (where pos = 2*px + 1.0) with strictly
-// monotonic falloff and zero integer-boundary rounding drift.
+// kawaseDownSource is KawaseDownEffect's symmetric 16-tap [1,3,3,1]x[1,3,3,1]/64 Dual-Kawase downsample Kage program. During a 2x downsample pos sits on the corner of four input pixels (pos = 2*px + 1.0), so the inner taps at ±0.5 read pixel centers, and the outer taps read the pixel centers nearest ±(Offset+0.5), at ±(floor(Offset+0.5)+0.5). Without that rounding a whole-number Offset+0.5 (Offset 0.5 or 1.5, which NewBlurPipeline and NewBloomPipeline produce) puts every outer tap on a pixel edge, where a nearest read takes either neighbour depending on the GPU's float rounding and the kernel reaches a pixel farther on one side than on the other.
 const kawaseDownSource = `package main
 
-// Offset is the outer tap distance in input pixels; 0 or less, NaN, or Inf passes the input through unchanged. Clamped to 64.
+// Offset is the outer tap distance in input pixels: the outer taps read the pixel centers nearest Offset + 0.5 away. 0 or less, NaN, or Inf passes the input through unchanged. Clamped to 64.
 var Offset float
 
 func Effect(pos vec2) vec4 {
@@ -124,7 +121,7 @@ func Effect(pos vec2) vec4 {
 	}
 	lo := vec2(0.5, 0.5)
 	hi := max(size-vec2(0.5, 0.5), lo)
-	b := off + 0.5
+	b := floor(off+0.5) + 0.5
 	inner := Input(clamp(pos+vec2(-0.5, -0.5), lo, hi))
 	inner += Input(clamp(pos+vec2(0.5, -0.5), lo, hi))
 	inner += Input(clamp(pos+vec2(-0.5, 0.5), lo, hi))
@@ -421,7 +418,7 @@ func kawaseDownReference(in Input, u core.Uniforms, x, y float64) [4]float64 {
 	at := func(px, py float64) [4]float64 {
 		return in.At(clampRange(px, 0.5, maxX), clampRange(py, 0.5, maxY))
 	}
-	b := off + 0.5
+	b := math.Floor(off+0.5) + 0.5
 	inners := [4][4]float64{
 		at(x-0.5, y-0.5), at(x+0.5, y-0.5), at(x-0.5, y+0.5), at(x+0.5, y+0.5),
 	}
