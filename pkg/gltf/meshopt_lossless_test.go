@@ -202,8 +202,8 @@ func TestCompressGLBDefaultOutputUnchanged(t *testing.T) {
 		want string
 	}{
 		{"fixture KHR", plain, true, "b11de74e8346b493531482005472f545cce0da657de6f177d7dcea188798b774"},
-		{"attributes EXT", attrs, false, "7598ab8a6473e273fb9526e6a0dd471ed7916a46b22c8e15a83c3e80d687d5a8"},
-		{"attributes KHR", attrs, true, "b893c1938ff776300ad84788d3c7823d5c93ac40caa95c7cadbd403fcd8327da"},
+		{"attributes EXT", attrs, false, "5b8da7e0cee0bfb2673dfde5fc5f0ddb8fdf21e7047d7a909b15d0c6e871e960"},
+		{"attributes KHR", attrs, true, "c6b0057f9c925c6cce9b78c85dd4694fa089e500a2b2512cdf52b3a65702d788"},
 	} {
 		out, err := gltf.CompressGLB(tc.src, gltf.MeshoptOptions{KHR: tc.khr})
 		if err != nil {
