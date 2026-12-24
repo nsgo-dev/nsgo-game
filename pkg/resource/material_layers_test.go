@@ -79,6 +79,8 @@ func TestMaterialLayerMapsAndToonRimRefuseBadValues(t *testing.T) {
 		{"rim threshold above 1", "toon:\n  rimThreshold: 1.5\n", "toon.rimThreshold"},
 		{"NaN rim threshold", "toon:\n  rimThreshold: .nan\n", "toon.rimThreshold"},
 		{"rim smoothness above 0.5", "toon:\n  rimSmoothness: 0.6\n", "toon.rimSmoothness"},
+		{"unknown ramp range", "toon:\n  rampRange: half\n", "toon.rampRange"},
+		{"rim lighting mix above 1", "toon:\n  rimLightingMix: 1.5\n", "toon.rimLightingMix"},
 		{"negative rim smoothness", "toon:\n  rimSmoothness: -0.1\n", "toon.rimSmoothness"},
 		{"clearcoat map without texture", "clearcoatMap:\n  repeat: true\n", "clearcoatMap.texture"},
 		{"clearcoat map scale", "clearcoatMap:\n  texture: textures/c.png\n  scale: 2\n", "clearcoatMap.scale"},

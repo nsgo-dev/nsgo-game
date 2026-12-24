@@ -306,3 +306,72 @@ func TestImportSettingsMaterialsReplaceNamedGLTFMaterials(t *testing.T) {
 		t.Fatalf("Build with a misspelt material name = %v, want an error naming it", err)
 	}
 }
+
+// TestToonRampFullRangeShadesTheShadowedSide draws a white toon sphere with a red-to-white ramp and checks that rampRange full grades the side facing away from the light, which lit leaves at the ramp's red end, and that lit draws what leaving the field out does (#5071).
+func TestToonRampFullRangeShadesTheShadowedSide(t *testing.T) {
+	cols := make([]color.RGBA, 256)
+	for i := range cols {
+		cols[i] = color.RGBA{R: 255, G: uint8(i), B: uint8(i), A: 255}
+	}
+	ramp := columnsPNG(t, 256, 1, cols...)
+	draw := func(field string) *image.RGBA {
+		return renderToonScene(t, buildToonSphereFS(t, "type: material\nversion: 1\nbaseColor: '#ffffff'\nshading: toon\ntoon:\n  ramp: textures/ramp.png\n"+field, fstest.MapFS{"textures/ramp.png": {Data: ramp}}), scenemodel.ShadingLit)
+	}
+	unset, lit, full := draw(""), draw("  rampRange: lit\n"), draw("  rampRange: full\n")
+	if !bytes.Equal(unset.Pix, lit.Pix) {
+		t.Error("rampRange lit draws differently from an unset one")
+	}
+	// Half-Lambert never reads left of clamp(N·L, 0, 1), so no pixel loses green, and the red pixels past the terminator spread over the ramp's left half.
+	red, graded := 0, 0
+	for y := range renderHeight {
+		for x := range renderWidth {
+			a, b := lit.RGBAAt(x, y), full.RGBAAt(x, y)
+			if int(b.G) < int(a.G)-2 {
+				t.Fatalf("pixel (%d, %d) = %v with the full range, darker than %v", x, y, b, a)
+			}
+			if nearRGBA(a, color.RGBA{R: 255, A: 255}, 2) {
+				red++
+				if b.G > 10 && b.G < 190 {
+					graded++
+				}
+			}
+		}
+	}
+	if red < 200 || graded < red/2 {
+		t.Errorf("%d of the %d pixels facing away from the light are graded, want most of at least 200", graded, red)
+	}
+}
+
+// TestToonRimLightingMixFollowsTheLight checks that toon.rimLightingMix 1 leaves the rim only where the light reaches, and 0 draws what leaving the field out does (#5071).
+func TestToonRimLightingMixFollowsTheLight(t *testing.T) {
+	const base = "type: material\nversion: 1\nbaseColor: '#3c8ce6'\nshading: toon\ntoon:\n  bands: 3\n"
+	draw := func(fields string) *image.RGBA {
+		return renderToonScene(t, buildToonSphereFS(t, base+fields, fstest.MapFS{}), scenemodel.ShadingLit)
+	}
+	const rim = "  rim: 1\n  rimColor: '#ff0000'\n"
+	plain, unlit, zero, mixed := draw("  rim: 0\n"), draw(rim), draw(rim+"  rimLightingMix: 0\n"), draw(rim+"  rimLightingMix: 1\n")
+	if !bytes.Equal(unlit.Pix, zero.Pix) {
+		t.Error("rimLightingMix 0 draws differently from an unset one")
+	}
+	// The scene has no ambient light, so the sphere is black where its one light does not reach.
+	dark, lit := 0, 0
+	for y := range renderHeight {
+		for x := range renderWidth {
+			p, u, m := plain.RGBAAt(x, y), unlit.RGBAAt(x, y), mixed.RGBAAt(x, y)
+			if int(u.R)-int(p.R) <= 40 {
+				continue
+			}
+			if p.B < 3 {
+				dark++
+				if !nearRGBA(m, p, 2) {
+					t.Fatalf("pixel (%d, %d) = %v on the side away from the light, want no rim over %v", x, y, m, p)
+				}
+			} else if int(m.R)-int(p.R) > 40 {
+				lit++
+			}
+		}
+	}
+	if dark < 50 || lit < 20 {
+		t.Errorf("the rim covers %d unlit pixels and keeps its color on %d lit ones, want at least 50 and 20", dark, lit)
+	}
+}

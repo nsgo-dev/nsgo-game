@@ -159,6 +159,8 @@ type ToonShading struct {
 	RimThreshold, RimSmoothness *float32
 	// Ramp, when not nil, is an sRGB ramp image each light's share is read from instead of the bands (#4233): the color of its middle row at U = clamp(N·L, 0, 1), times the cast shadow's share (toonShadowStep), or at the face shadow map's lit share when FaceShadow has one, so Bands, Threshold, ShadowColor and ShadowColorKeyOnly do not apply to the diffuse light. Renderer binds it, clamped, in place of the metallic-roughness texture, which toon parts do not sample.
 	Ramp *Texture
+	// RampFullRange reads Ramp at U = N·L * 0.5 + 0.5, half-Lambert, instead of clamp(N·L, 0, 1), so its left half shades the side facing away from each light; a cast shadow still moves the lookup to the left end.
+	RampFullRange bool
 	// Smoothness softens each band edge, and the edge of a cast shadow, as render3d.ToonQuantizeBand's smoothness does: 0 draws hard steps, 0.5 blends across a whole band; the renderer clamps it to [0, 0.5].
 	Smoothness float32
 	// Threshold, when not nil, is the N·L, in [-1, 1), at which the darkest band ends, the other edges spacing the rest of the range evenly; nil puts the edges at N·L = 1/Bands, 2/Bands and so on, as render3d.ToonQuantizeBand does. 0 puts the first edge on the terminator.
@@ -197,7 +199,7 @@ type ToonShading struct {
 	RimFresnelPower float32
 	// RimLift is MToon's parametricRimLiftFactor offsetting the Fresnel term.
 	RimLift float32
-	// RimLightingMix is MToon's rimLightingMixFactor in [0, 1], blending rim light between unlit (0) and scene lighting (1).
+	// RimLightingMix is MToon's rimLightingMixFactor in [0, 1], blending rim light between unlit (0) and scene lighting (1). It applies to the cel rim Rim draws as well as to MToon's parametric rim.
 	RimLightingMix float32
 	// OutlineLightingMix is MToon's outlineLightingMixFactor in [0, 1], blending outline color between unlit (0) and scene lighting (1).
 	OutlineLightingMix float32
@@ -4539,7 +4541,7 @@ func MaterialFromFile(rm *resource.Material) Material {
 	}
 	if rm.Shading == "toon" {
 		m.Shading = MaterialToon
-		m.Toon = ToonShading{Bands: render3d.DefaultToonBands, Rim: rm.Toon.Rim, Smoothness: rm.Toon.Smoothness, ShadowColorKeyOnly: rm.Toon.ShadowColorKeyOnly}
+		m.Toon = ToonShading{Bands: render3d.DefaultToonBands, Rim: rm.Toon.Rim, Smoothness: rm.Toon.Smoothness, ShadowColorKeyOnly: rm.Toon.ShadowColorKeyOnly, RampFullRange: rm.Toon.RampRange == "full", RimLightingMix: rm.Toon.RimLightingMix}
 		if rm.Toon.Bands != 0 {
 			m.Toon.Bands = int(rm.Toon.Bands)
 		}

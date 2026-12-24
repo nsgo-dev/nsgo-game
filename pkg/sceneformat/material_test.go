@@ -778,7 +778,7 @@ func TestLocalMaterialHotReloadMergesToonEdge(t *testing.T) {
 // TestLocalMaterialHotReloadMergesToonRimRampAndLayerMaps checks that a reload that only changes toon.rimColor, toon.rimThreshold, toon.rimSmoothness, toon.ramp, a layer map or a map's repeat reaches local copies, that copies do not share those maps with each other, and that an object's own edit to one of them survives the reload (#4233).
 func TestLocalMaterialHotReloadMergesToonRimRampAndLayerMaps(t *testing.T) {
 	v1 := "type: material\nversion: 1\nclearcoat: 1\nclearcoatMap:\n  texture: textures/cc_a.png\ntransmission: 0.5\ntransmissionMap:\n  texture: textures/tr_a.png\nsheen:\n  colorMap:\n    texture: textures/sheen_a.png\nshading: toon\ntoon:\n  rim: 1\n  rimColor: '#ff0000'\n  rimThreshold: 0.5\n  ramp: textures/ramp_a.png\n"
-	v2 := "type: material\nversion: 1\nclearcoat: 1\nclearcoatMap:\n  texture: textures/cc_b.png\n  repeat: false\nclearcoatRoughnessMap:\n  texture: textures/ccr_b.png\ntransmission: 0.5\ntransmissionMap:\n  texture: textures/tr_b.png\nsheen:\n  colorMap:\n    texture: textures/sheen_b.png\n  roughnessMap:\n    texture: textures/sheen_r_b.png\nshading: toon\ntoon:\n  rim: 1\n  rimColor: '#00ff00'\n  rimThreshold: 0.3\n  rimSmoothness: 0\n  ramp: textures/ramp_b.png\n"
+	v2 := "type: material\nversion: 1\nclearcoat: 1\nclearcoatMap:\n  texture: textures/cc_b.png\n  repeat: false\nclearcoatRoughnessMap:\n  texture: textures/ccr_b.png\ntransmission: 0.5\ntransmissionMap:\n  texture: textures/tr_b.png\nsheen:\n  colorMap:\n    texture: textures/sheen_b.png\n  roughnessMap:\n    texture: textures/sheen_r_b.png\nshading: toon\ntoon:\n  rim: 1\n  rimColor: '#00ff00'\n  rimThreshold: 0.3\n  rimSmoothness: 0\n  rimLightingMix: 0.5\n  ramp: textures/ramp_b.png\n  rampRange: full\n"
 
 	lib := resource.NewLibrary(fstest.MapFS{
 		"materials/layers.material.yaml": &fstest.MapFile{Data: []byte(v1)},
@@ -813,7 +813,7 @@ func TestLocalMaterialHotReloadMergesToonRimRampAndLayerMaps(t *testing.T) {
 	}
 	built.SyncMaterials()
 
-	if got := untouched.Toon; got.RimColor != "#00ff00" || got.RimThreshold == nil || !near(*got.RimThreshold, 0.3) || got.RimSmoothness == nil || *got.RimSmoothness != 0 || got.Ramp != "textures/ramp_b.png" {
+	if got := untouched.Toon; got.RimColor != "#00ff00" || got.RimThreshold == nil || !near(*got.RimThreshold, 0.3) || got.RimSmoothness == nil || *got.RimSmoothness != 0 || got.Ramp != "textures/ramp_b.png" || got.RimLightingMix != 0.5 || got.RampRange != "full" {
 		t.Errorf("untouched toon after reload = %+v, want the file's rim and ramp", got)
 	}
 	if m := untouched.ClearcoatMap; m == nil || m.Texture != "textures/cc_b.png" || m.Repeat == nil || *m.Repeat {

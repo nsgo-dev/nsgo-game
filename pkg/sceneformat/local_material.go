@@ -71,7 +71,9 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalScalar(&local.Toon.RimColor, b.Toon.RimColor, src.Toon.RimColor)
 	mergeLocalPtr(&local.Toon.RimThreshold, b.Toon.RimThreshold, src.Toon.RimThreshold)
 	mergeLocalPtr(&local.Toon.RimSmoothness, b.Toon.RimSmoothness, src.Toon.RimSmoothness)
+	mergeLocalScalar(&local.Toon.RimLightingMix, b.Toon.RimLightingMix, src.Toon.RimLightingMix)
 	mergeLocalScalar(&local.Toon.Ramp, b.Toon.Ramp, src.Toon.Ramp)
+	mergeLocalScalar(&local.Toon.RampRange, b.Toon.RampRange, src.Toon.RampRange)
 	mergeLocalScalar(&local.Toon.Smoothness, b.Toon.Smoothness, src.Toon.Smoothness)
 	mergeLocalPtr(&local.Toon.Threshold, b.Toon.Threshold, src.Toon.Threshold)
 	mergeLocalScalar(&local.Toon.ShadowColor, b.Toon.ShadowColor, src.Toon.ShadowColor)
@@ -578,7 +580,9 @@ func materialsEqual(a, b *resource.Material) bool {
 		a.Toon.RimColor == b.Toon.RimColor &&
 		ptrEqual(a.Toon.RimThreshold, b.Toon.RimThreshold) &&
 		ptrEqual(a.Toon.RimSmoothness, b.Toon.RimSmoothness) &&
+		a.Toon.RimLightingMix == b.Toon.RimLightingMix &&
 		a.Toon.Ramp == b.Toon.Ramp &&
+		a.Toon.RampRange == b.Toon.RampRange &&
 		a.Toon.Smoothness == b.Toon.Smoothness &&
 		ptrEqual(a.Toon.Threshold, b.Toon.Threshold) &&
 		a.Toon.ShadowColor == b.Toon.ShadowColor &&
