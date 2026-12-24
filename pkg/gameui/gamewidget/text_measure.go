@@ -105,7 +105,7 @@ func spacedLineWidth(d *core.Drawing, line string, f core.Font, w, letterSpacing
 	if d != nil {
 		return float32(text.MeasurePlatform(d, line, text.PlatformStyle{Font: f, LetterSpacing: letterSpacing}).Width)
 	}
-	return w + letterSpacing*float32(text.LetterSpacingGaps(line))
+	return w + float32(letterSpacing*float32(text.LetterSpacingGaps(line)))
 }
 
 type textMeasureKey struct {
