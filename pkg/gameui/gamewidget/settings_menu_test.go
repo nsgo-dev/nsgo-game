@@ -568,8 +568,8 @@ func TestSettingsMenuHidesWindowModeWhenPlatformCannotFullScreen(t *testing.T) {
 		{"web phone", core.Environment{OS: core.OSWeb, Idiom: core.IdiomPhone}, false, 4},
 		{"ios phone", core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}, false, 4},
 		{"android phone", core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}, false, 4},
-		{"web desktop", core.Environment{OS: core.OSWeb, Idiom: core.IdiomDesktop}, true, 5},
-		{"macos desktop", core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}, true, 6},
+		{"web desktop", core.Environment{OS: core.OSWeb, Idiom: core.IdiomDesktop, CanFullScreen: true}, true, 5},
+		{"macos desktop", core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanFullScreen: true}, true, 6},
 	}
 
 	bounds := core.Bounds{Size: core.Size{Width: 960, Height: 540}}
@@ -628,7 +628,7 @@ func TestSettingsMenuWebSyncsWindowModeWithEnvFullScreen(t *testing.T) {
 
 	var applied []bool
 	var menu *gamewidget.SettingsMenu
-	webEnv := core.Environment{OS: core.OSWeb, Idiom: core.IdiomDesktop, FullScreen: false}
+	webEnv := core.Environment{OS: core.OSWeb, Idiom: core.IdiomDesktop, CanFullScreen: true, FullScreen: false}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		menu = gamewidget.NewSettingsMenu(gamewidget.SettingsMenuConfig{
 			Store:     store,
@@ -714,14 +714,14 @@ func TestSettingsMenuHidesResolutionOnPhonesAndWeb(t *testing.T) {
 		hideResolution bool
 		wantCount      int
 	}{
-		{"macos_desktop", core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}, false, 6},
-		{"windows_desktop", core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}, false, 6},
-		{"linux_desktop", core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop}, false, 6},
+		{"macos_desktop", core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanFullScreen: true}, false, 6},
+		{"windows_desktop", core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, CanFullScreen: true}, false, 6},
+		{"linux_desktop", core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop, CanFullScreen: true}, false, 6},
 		{"ios_phone", core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}, false, 4},
 		{"android_phone", core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}, false, 4},
-		{"web", core.Environment{OS: core.OSWeb, Idiom: core.IdiomDesktop}, false, 5},
-		{"simulated_macos", core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Simulated: true}, false, 5},
-		{"explicit_hide_on_desktop", core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}, true, 5},
+		{"web", core.Environment{OS: core.OSWeb, Idiom: core.IdiomDesktop, CanFullScreen: true}, false, 5},
+		{"simulated_macos", core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Simulated: true, CanFullScreen: true}, false, 5},
+		{"explicit_hide_on_desktop", core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanFullScreen: true}, true, 5},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -765,8 +765,9 @@ func TestSettingsMenuAppliesResolutionToVideo(t *testing.T) {
 		})
 		return core.View{}
 	}, nsgotest.Size(960, 540), nsgotest.Environment(core.Environment{
-		OS:    core.OSMacOS,
-		Idiom: core.IdiomDesktop,
+		OS:            core.OSMacOS,
+		Idiom:         core.IdiomDesktop,
+		CanFullScreen: true,
 		Displays: []core.DisplayInfo{
 			{ID: "main", Main: true, Frame: core.Bounds{Size: core.Size{Width: 1920, Height: 1080}}},
 		},

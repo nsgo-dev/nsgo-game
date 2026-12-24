@@ -637,11 +637,16 @@ func UnlitMaterialFromGLTF(doc *gltf.Document, matIndex int, tex *GPUTexture, sa
 //   - binding 1: sampled 2D base-color texture (fragment visible)
 //   - binding 2: sampler (fragment visible)
 func UnlitMaterialBindGroupLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindGroupLayout, error) {
+	return unlitMaterialBindGroupLayout(cx, dev, false)
+}
+
+func unlitMaterialBindGroupLayout(cx *core.Scope, dev *gpu.Device, retained bool) (*gpu.BindGroupLayout, error) {
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
 	return dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-		Label: "render3d.unlit.material",
+		Label:    "render3d.unlit.material",
+		Retained: retained,
 		Entries: []gpu.BindGroupLayoutEntry{
 			{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
 			{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
@@ -674,7 +679,7 @@ func NewGPUUnlitMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDefa
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
-	if !defaults.Valid() || !defaults.UnlitLayout().Valid() {
+	if !defaults.Valid() {
 		return nil, fmt.Errorf("%w: material defaults are not valid", ErrInvalidUnlitMaterial)
 	}
 	return newGPUUnlitMaterial(cx, dev, defaults, m, opts, nil, nil)
@@ -756,7 +761,7 @@ func UploadGLTFUnlitMaterial(cx *core.Scope, dev *gpu.Device, defaults *Material
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
-	if !defaults.Valid() || !defaults.UnlitLayout().Valid() {
+	if !defaults.Valid() {
 		return nil, fmt.Errorf("%w: material defaults are not valid", ErrInvalidUnlitMaterial)
 	}
 

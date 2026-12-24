@@ -566,7 +566,7 @@ fps.Pitch += actions.Delta("pitch")
 - The view hears motion only while it holds the lock: `Attach` forwards its `OnPointerDelta` to `actions.OnPointerDelta`.
 - `LockPointer(cx, &ref)` returns `false` and does nothing when `cx.Env().CanLockPointer()` is false or the view has been removed. Call it from every press, since browsers grant the lock only during a user gesture; locking again replaces the previous lock. Linux on Wayland needs a compositor with pointer constraints and relative motion.
 - `UnlockPointer()` releases the lock, and the platform shows the pointer again where it was. Motion heard before the release still reaches the next step. `Reset()` keeps the lock.
-- Escape, the window losing focus and hiding or removing the view also release the lock, but NSGo does not report that to the app. `PointerLockRequested()` therefore reports only whether `actions` holds a request that `UnlockPointer` has not released, not whether the platform still holds the lock, so do not use it to decide whether to lock again or to show a resume prompt. The next press locks again.
+- Escape, the window losing focus and hiding or removing the view also release the lock. `PointerLocked()` reports whether the platform holds the lock now and is reactive, so use it to show a resume prompt; `PointerLockRequested()` reports only whether `actions` holds a request that `UnlockPointer` has not released. The next press locks again.
 
 Pointer axes are saved and loaded with the other bindings.
 

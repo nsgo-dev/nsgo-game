@@ -773,14 +773,9 @@ type copyBGKey struct {
 	param *gpu.Buffer // nil for fast-path 2D mip 0
 }
 
-type copyBGEntry struct {
-	bg    *gpu.BindGroup
-	owner *core.Scope
-}
-
 // CopyColorPass copies a sampleable color [*gpu.Texture] into a renderable color attachment via a fullscreen render pass inside the active [*gpu.Encoder] or [*gpu.Frame].
 //
-// Unlike [gpu.Encoder.CopyTextureToTexture], which executes before render passes on NSGo (nsgo-dev/nsgo#3286), CopyColorPass runs strictly in render-pass order between the passes recorded before and after it.
+// It runs in render-pass order between the passes recorded before and after it, and unlike [gpu.Encoder.CopyTextureToTexture] it can change format and size and needs only a sampled source.
 type CopyColorPass struct {
 	cx       *core.Scope
 	dev      *gpu.Device
@@ -794,7 +789,7 @@ type CopyColorPass struct {
 	paramLayout *gpu.BindGroupLayout
 	pipes       map[copyPipeKey]*gpu.Pipeline
 	paramBufs   map[copyParamKey]*gpu.Buffer
-	bindGroups  map[copyBGKey]copyBGEntry
+	bindGroups  map[copyBGKey]*gpu.BindGroup
 	closed      bool
 }
 
@@ -865,7 +860,7 @@ func (p *CopyColorPass) initBase(dev *gpu.Device) error {
 	}
 	p.pipes = make(map[copyPipeKey]*gpu.Pipeline, 4)
 	p.paramBufs = make(map[copyParamKey]*gpu.Buffer, 4)
-	p.bindGroups = make(map[copyBGKey]copyBGEntry, 8)
+	p.bindGroups = make(map[copyBGKey]*gpu.BindGroup, 8)
 	p.dev = dev
 	p.devEpoch = dev.Epoch()
 	return nil
@@ -878,11 +873,8 @@ func (p *CopyColorPass) resetResources() error {
 			first = err
 		}
 	}
-	for _, entry := range p.bindGroups {
-		if entry.bg != nil {
-			record(entry.bg.Close())
-		}
-		disposeScope(entry.owner)
+	for _, bg := range p.bindGroups {
+		record(bg.Close())
 	}
 	p.bindGroups = nil
 	for _, buf := range p.paramBufs {
@@ -1013,16 +1005,13 @@ func (p *CopyColorPass) ensureParamBuffer(mip, layer uint32) (*gpu.Buffer, error
 
 func (p *CopyColorPass) ensureBindGroup(src *gpu.Texture, paramBuf *gpu.Buffer) (*gpu.BindGroup, error) {
 	key := copyBGKey{tex: src, param: paramBuf}
-	if entry, ok := p.bindGroups[key]; ok && entry.bg.Valid() {
-		return entry.bg, nil
+	if bg, ok := p.bindGroups[key]; ok && bg.Valid() {
+		return bg, nil
 	}
-	// Prune stale bind groups and dispose their child scopes so repeated resizes do not accumulate cleanups on p.cx (nsgo-dev/nsgo#2339).
+	// Prune bind groups whose source texture or parameter buffer is gone so repeated resizes do not keep them.
 	for k, existing := range p.bindGroups {
-		if !k.tex.Valid() || (k.param != nil && !k.param.Valid()) || !existing.bg.Valid() {
-			if existing.bg != nil {
-				_ = existing.bg.Close()
-			}
-			disposeScope(existing.owner)
+		if !k.tex.Valid() || (k.param != nil && !k.param.Valid()) || !existing.Valid() {
+			_ = existing.Close()
 			delete(p.bindGroups, k)
 		}
 	}
@@ -1044,17 +1033,15 @@ func (p *CopyColorPass) ensureBindGroup(src *gpu.Texture, paramBuf *gpu.Buffer) 
 			{Binding: 2, Buffer: paramBuf, Size: 16},
 		}
 	}
-	bgOwner := childScope(p.cx)
-	bg, err := p.dev.CreateBindGroupDesc(bgOwner, gpu.BindGroupDesc{
+	bg, err := p.dev.CreateBindGroupDesc(p.cx, gpu.BindGroupDesc{
 		Label:   p.label + ".group",
 		Layout:  layout,
 		Entries: entries,
 	})
 	if err != nil {
-		disposeScope(bgOwner)
 		return nil, err
 	}
-	p.bindGroups[key] = copyBGEntry{bg: bg, owner: bgOwner}
+	p.bindGroups[key] = bg
 	return bg, nil
 }
 
@@ -1187,7 +1174,7 @@ func (o FramebufferSnapshotOptions) Validate() error {
 
 // FramebufferSnapshot manages a reusable, sampleable mid-frame color copy texture populated by a pass-ordered fullscreen blit inside the active [*gpu.Encoder] or [*gpu.Frame].
 //
-// Because [gpu.Encoder.CopyTextureToTexture] runs before render passes on NSGo (nsgo-dev/nsgo#3286), FramebufferSnapshot uses a fullscreen render pass so subsequent passes in the SAME encoder (refraction, heat haze, water distortion, feedback shaders) sample the exact pixels rendered up to the point [FramebufferSnapshot.Capture] was called.
+// FramebufferSnapshot uses a fullscreen render pass, which can scale the copy, so subsequent passes in the SAME encoder (refraction, heat haze, water distortion, feedback shaders) sample the exact pixels rendered up to the point [FramebufferSnapshot.Capture] was called.
 type FramebufferSnapshot struct {
 	cx              *core.Scope
 	owner           *core.Scope

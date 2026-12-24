@@ -240,7 +240,7 @@ mixer.SetBalance(-0.3)   // 关闭单声道时将立体声声像向左偏移 0.3
 - **单声道模式**：当 `mixer.Mono()` 为 `true` 时，混音器启动或更新的每个声音都会以声像 `0` 播放，同时完整保留距离、后方头影和定向声源锥衰减；双耳 HRTF 处理（`BinauralVoice`、`SoftwareVoice`、`SoftwareMixer` 与 `Mixer`）会平滑交叉淡出并干净绕过，避免单声道合混引入梳状滤波染色。`Mixer` 也会将单声道切换同步到 `audio.SetMonoOutput`。`Listener2D.Pan`、`Listener3D.Pan` 与 `Playback3D.Pan()` 仍返回听者计算出的真实几何方向，因此方向性字幕（`a11y.CaptionTrack.ShowSFXAt`）仍能保留声音原本的方向。
 - **左右平衡**：`SetBalance(float32)` 设置 `[-1, 1]` 内的平衡偏移（`-1` 极左、`0` 居中、`+1` 极右；越界值会被截断，`NaN` 归 `0`）。未开启单声道时，每个声音的声像会叠加 `Balance()` 并截断到 `[-1, 1]`；开启单声道时声音始终以声像 `0` 播放，但已设置的平衡值会保留，待关闭单声道后继续生效。
 - **系统开关与玩家设置**：在显式调用 `SetMono` 之前，`NewMixer` 会跟随平台的单声道音频开关，调用 `FollowSystemMono()` 可重新恢复跟随系统。单声道、左右平衡与耳机 HRTF 偏好均保存在 `save.AudioSettings`（`Mono *bool`，`nil` 表示跟随系统；`Balance float64` 范围 `[-1, 1]`；`HeadphoneMode bool`）中，由 `save.Apply` 应用到 `SettingsTargets.Sound`，并在 `gameui.SettingsMenu` 的音频标签页中提供 **Mono Audio** 与 **Balance** 两行控件。
-- **立体声资源与 NSGo 后续能力**：在 NSGo 支持将最终输出混音为单声道（`nsgo-dev/nsgo#2676`）之前，立体声音频文件（如立体声配乐或环境音）仍保持原有声道；跟随系统单声道开关会在 NSGo 为 `Env` 暴露 `MonoAudio`（`nsgo-dev/nsgo#2677`）后自动生效（NSGo v0.3.4 上默认为 `false`）。
+- **立体声资源**：开启单声道时，混音器还会开启 `audio.SetMonoOutput`，把立体声音频文件（如立体声配乐或环境音）混为单声道；只有由它开启的单声道输出才会由它关闭。
 
 ## Music 与交叉淡化
 
@@ -304,7 +304,7 @@ music.PlayWithIntro(sound.SectionedTrack{
 在 Web 平台上，浏览器在页面收到首次用户交互前会拒绝播放音频（`audio.NotAllowed`）。你仍可以像在原生平台上一样在初始化阶段直接调用 `music.Play`（或 `PlayLooped` / `PlaySections`）：
 
 - 当音乐播放器因 `audio.NotAllowed` 失败时，该音轨会保持为当前音轨并停在位置 `0`，完整保留其分组音量、交叉淡化进度、循环设置以及已就绪的前奏衔接，`music.Blocked()` 会返回 `true`。其他错误（如解码失败）仍会照常结束该音轨。
-- 在浏览器允许播放后调用 `mixer.Unblock()` 重试受阻音轨——把混音器赋给 [`input.Actions`](input.md) 的 `actions.Mixer = mixer`，即可在玩家首次点击、触摸或按键时自动重试；对于不经过 `input.Actions` 的独立按压回调（如 HUD 按钮），也可以直接调用 `mixer.Unblock()`。
+- 平台一允许播放（`audio.OnAllowed`），混音器就会自行调用 `Unblock()`。同时把混音器赋给 [`input.Actions`](input.md) 的 `actions.Mixer = mixer`，即可在中断后于点击、触摸或按键时重试；对于不经过 `input.Actions` 的独立按压回调（如 HUD 按钮），也可以直接调用 `mixer.Unblock()`。
 - `music.Blocked()` 是响应式的，在视图中读取它即可展示“点击开启声音”提示，并在解锁后自动隐藏：
 
 ```go

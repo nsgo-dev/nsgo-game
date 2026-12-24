@@ -144,18 +144,18 @@ func buildTerrainShaderPreludeWGSL(fallback bool) string {
 	if fallback {
 		localLightsWGSL = render3d.ClusteredFallbackLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
 	}
-	return stripWGSLFunctions(render3d.CameraWGSL+
-		render3d.LightWGSL+"\n"+
-		localLightsWGSL+"\n"+
-		render3d.FogWGSL+"\n"+
-		render3d.FogCameraWGSL+"\n"+
-		sceneEnvDeclWGSL+"\n"+
-		dirShadowWGSL+"\n"+
-		spotShadowWGSL+"\n"+
-		pointShadowWGSL+"\n"+
-		sceneTonemapWGSL+"\n"+
-		render3d.TerrainMaterialBindingsWGSL+"\n"+
-		render3d.TerrainVertexStageWGSL, sceneUnusedWGSLFunctions...)
+	return render3d.CameraWGSL +
+		render3d.LightWGSL + "\n" +
+		localLightsWGSL + "\n" +
+		render3d.FogWGSL + "\n" +
+		render3d.FogCameraWGSL + "\n" +
+		sceneEnvDeclWGSL + "\n" +
+		dirShadowWGSL + "\n" +
+		spotShadowWGSL + "\n" +
+		pointShadowWGSL + "\n" +
+		sceneTonemapWGSL + "\n" +
+		render3d.TerrainMaterialBindingsWGSL + "\n" +
+		render3d.TerrainVertexStageWGSL
 }
 
 const (
@@ -281,17 +281,17 @@ func buildFoliageShaderPreludeWGSL(fallback bool) string {
 		localLightsWGSL = render3d.ClusteredFallbackLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
 	}
 
-	return stripWGSLFunctions(render3d.CameraWGSL+
-		render3d.LightWGSL+"\n"+
-		localLightsWGSL+"\n"+
-		render3d.FogWGSL+"\n"+
-		render3d.FogCameraWGSL+"\n"+
-		sceneEnvDeclWGSL+"\n"+
-		probeIBLWGSL+"\n"+
-		dirShadowWGSL+"\n"+
-		spotShadowWGSL+"\n"+
-		pointShadowWGSL+"\n"+
-		sceneTonemapWGSL+`
+	return render3d.CameraWGSL +
+		render3d.LightWGSL + "\n" +
+		localLightsWGSL + "\n" +
+		render3d.FogWGSL + "\n" +
+		render3d.FogCameraWGSL + "\n" +
+		sceneEnvDeclWGSL + "\n" +
+		probeIBLWGSL + "\n" +
+		dirShadowWGSL + "\n" +
+		spotShadowWGSL + "\n" +
+		pointShadowWGSL + "\n" +
+		sceneTonemapWGSL + `
 struct PBRDrawUniform {
 	model: mat4x4<f32>,
 	normal_matrix: mat4x4<f32>,
@@ -312,7 +312,7 @@ struct PBRDrawUniform {
 @group(3) @binding(5) var occlusion_samp: sampler;
 @group(3) @binding(6) var emissive_tex: texture_2d<f32>;
 @group(3) @binding(7) var emissive_samp: sampler;
-`+foliageAnimWGSLAt(render3d.PBRDrawGroup)+`
+` + foliageAnimWGSLAt(render3d.PBRDrawGroup) + `
 struct FoliageVertexIn {
 	@location(0) pos: vec3<f32>,
 	@location(1) normal: vec3<f32>,
@@ -361,7 +361,7 @@ fn vs_main(in: FoliageVertexIn) -> VertexOut {
 	out.color = instance_color_linear(in.inst_color);
 	return out;
 }
-`+triplanarWeightsWGSL+baseColorSampleWGSL+pbrMapsSampleWGSL, sceneUnusedWGSLFunctions...)
+` + triplanarWeightsWGSL + baseColorSampleWGSL + pbrMapsSampleWGSL
 }
 
 func foliageShaderPreludeWGSL(fallback bool) string {

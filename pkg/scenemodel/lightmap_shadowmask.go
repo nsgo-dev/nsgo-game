@@ -70,7 +70,6 @@ func lmSceneDirShadowWGSL() string {
 	}
 	csm = strings.ReplaceAll(csm, "csm_shadow_map", "shadow_map")
 	csm = strings.ReplaceAll(csm, "csm_shadow_sampler", "shadow_sampler")
-	csm = stripWGSLFunctions(csm, "csm_debug_tint", "csm_cascade_tint", "sample_csm_shadow", "csm_view_depth")
 
 	envDecl := fmt.Sprintf(`struct LMSceneEnvUniform {
 	params: vec4<f32>,
@@ -245,31 +244,9 @@ func sceneLightmapColoredStagesHeadWGSL() string {
 
 // sceneLightmapWGSL builds the complete portable WGSL source for scenemodel's lightmapped PBR pipelines
 // (with directional lightmaps, shadowmask + CSM/directional dynamic shadows, reflection-probe/sky specular IBL,
-// and optional lit decals), staying well under NSGo's 65,536-byte WGSL source budget.
+// and optional lit decals).
 func sceneLightmapWGSL(colored, linear, litDecals bool) (string, error) {
-	lightsWGSL := stripWGSLFunctions(render3d.LightWGSL,
-		"pbr_apply_clearcoat",
-		"pbr_brdf_clearcoat",
-		"shade_pbr_layered_shadows_ao",
-		"shade_pbr_layered_spots_ao",
-		"shade_pbr_layered_spots",
-		"shade_pbr_layered_ao",
-		"shade_pbr_layered",
-		"shade_pbr_clearcoat_layered_shadows",
-		"shade_pbr_clearcoat_layered_spots",
-		"shade_pbr_clearcoat_layered",
-		"shade_pbr_visibility_spots",
-		"shade_pbr_visibility",
-		"shade_pbr_shadowed",
-		"shade_pbr",
-		"spot_shadow_tile_for_slot",
-		"spot_vis_for_tile",
-		"point_shadow_tile_for_slot",
-		"point_vis_for_tile",
-		"visibility_dither_threshold",
-		"visibility_dither_discard",
-		"alpha_hash_threshold",
-	)
+	lightsWGSL := render3d.LightWGSL
 	lmBindings := stripWGSLFunctions(render3d.PBRLightmapBindingsWGSL, "shade_pbr_direct", "shade_pbr_direct_layered")
 	head := sceneLightmapStagesHeadWGSL
 	if colored {

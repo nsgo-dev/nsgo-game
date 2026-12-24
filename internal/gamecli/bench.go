@@ -71,7 +71,7 @@ func defineBench(a *app, fs *flag.FlagSet) func() error {
 						hasRef = true
 					}
 				}
-				// nsgo test v0.3.0 prints only the first result of a benchmark run with -count above 1, because go test -json attributes the later results to the package rather than the benchmark, so each run is a process of its own with -count=1 (nsgo-dev/nsgo#2273).
+				// Each round is a process of its own with -count=1, so that with -against the two checkouts can take turns round by round.
 				for i := range *count {
 					args := []string{"test", "-json", "-bench", *pattern, dir, "-benchmem", "-benchtime=" + *benchtime, "-count=1"}
 					runHead := func() error {

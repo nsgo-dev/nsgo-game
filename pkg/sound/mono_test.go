@@ -112,7 +112,7 @@ func TestMixerMonoCentersPositionalAndDirectVoicesKeepingGain(t *testing.T) {
 		t.Fatalf("mono Play3D = %+v, want pan 0 vol %v", plays[6], wantRight3DVol)
 	}
 
-	// FollowSystemMono returns to platform default (false on NSGo v0.3.4) and restores stereo panning.
+	// FollowSystemMono returns to the platform setting (core.Env.MonoAudio, off here) and restores stereo panning.
 	m.mixer.FollowSystemMono()
 	if m.mixer.Mono() {
 		t.Fatal("Mono() = true after FollowSystemMono on default environment")

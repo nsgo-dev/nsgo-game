@@ -2775,69 +2775,10 @@ func mipChainByteSize(width, height, mipLevels uint32, format gpu.TextureFormat)
 	return total
 }
 
-// VirtualTextureHelpersWGSL declares portable WGSL math helpers shared by
-// feedback, SVT sampling, and RVT sampling shaders. Every helper avoids the
-// log2 builtin (for NSGo software GPU / WebGL 2 parity) and declares callees
-// before callers for MSL compatibility.
-const VirtualTextureHelpersWGSL = `// Portable log2 over [2^-14, 2^14] without the log2 builtin so software GPU and WebGL 2 evaluate identically.
-fn vt_fast_log2(v: f32) -> f32 {
-	var m = clamp(v, 0.000061035156, 16384.0);
-	var e: f32 = 0.0;
-	if (m >= 256.0) {
-		m = m * 0.00390625;
-		e = e + 8.0;
-	}
-	if (m >= 16.0) {
-		m = m * 0.0625;
-		e = e + 4.0;
-	}
-	if (m >= 4.0) {
-		m = m * 0.25;
-		e = e + 2.0;
-	}
-	if (m >= 2.0) {
-		m = m * 0.5;
-		e = e + 1.0;
-	}
-	if (m < 0.00390625) {
-		m = m * 256.0;
-		e = e - 8.0;
-	}
-	if (m < 0.0625) {
-		m = m * 16.0;
-		e = e - 4.0;
-	}
-	if (m < 0.25) {
-		m = m * 4.0;
-		e = e - 2.0;
-	}
-	if (m < 0.5) {
-		m = m * 2.0;
-		e = e - 1.0;
-	}
-	if (m < 1.0) {
-		m = m * 2.0;
-		e = e - 1.0;
-	}
-	if (m >= 1.41421356) {
-		m = m * 0.5;
-		e = e + 1.0;
-	}
-	let t = (m - 1.0) / (m + 1.0);
-	let t2 = t * t;
-	let poly = 1.0 + t2 * (0.33333334 + t2 * (0.2 + t2 * 0.14285715));
-	return e + 2.88539008 * t * poly;
-}
-
+// VirtualTextureHelpersWGSL declares the WGSL math helpers shared by feedback, SVT sampling, and RVT sampling shaders.
+const VirtualTextureHelpersWGSL = `
 fn vt_pow2_mip(mip: u32) -> f32 {
-	var scale: f32 = 1.0;
-	for (var i: u32 = 0u; i < 16u; i = i + 1u) {
-		if (i >= mip) {
-			break;
-		}
-		scale = scale * 2.0;
-	}
-	return scale;
+	return exp2(f32(min(mip, 16u)));
 }
 
 fn vt_compute_mip(duv_dx: vec2<f32>, duv_dy: vec2<f32>, virt_size: vec2<f32>, max_mip: f32, mip_bias: f32) -> f32 {
@@ -2845,7 +2786,7 @@ fn vt_compute_mip(duv_dx: vec2<f32>, duv_dy: vec2<f32>, virt_size: vec2<f32>, ma
 	let dy = duv_dy * virt_size;
 	let rho_sq = max(dot(dx, dx), dot(dy, dy));
 	let rho = sqrt(max(rho_sq, 1e-8));
-	let lod = vt_fast_log2(rho) + mip_bias;
+	let lod = log2(clamp(rho, 0.000061035156, 16384.0)) + mip_bias;
 	return clamp(floor(max(lod, 0.0) + 0.5), 0.0, max_mip);
 }
 

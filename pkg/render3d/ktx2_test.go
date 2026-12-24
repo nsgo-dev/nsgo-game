@@ -172,7 +172,7 @@ func TestLoadKTX2CompressedNativeOrDecoded(t *testing.T) {
 		{"bc1 native", ktx2.FormatBC1, false, func() *gpu.SoftwareRenderer { return gpu.NewSoftwareRenderer(size, size, gpu.FormatUndefined) }, gpu.FormatBC1RGBAUnorm, color.RGBA{R: 40, G: 160, B: 220, A: 255}},
 		{"bc3 native srgb", ktx2.FormatBC3, true, func() *gpu.SoftwareRenderer { return gpu.NewSoftwareRenderer(size, size, gpu.FormatUndefined) }, gpu.FormatBC3RGBAUnormSRGB, color.RGBA{R: 5, G: 91, B: 181, A: 255}},
 		{"etc2 native", ktx2.FormatETC2, false, func() *gpu.SoftwareRenderer { return gpu.NewSoftwareRenderer(size, size, gpu.FormatUndefined) }, gpu.FormatETC2RGB8Unorm, color.RGBA{R: 40, G: 160, B: 220, A: 255}},
-		{"etc2 srgb decoded", ktx2.FormatETC2, true, func() *gpu.SoftwareRenderer { return gpu.NewSoftwareRenderer(size, size, gpu.FormatUndefined) }, gpu.FormatRGBA8UnormSRGB, color.RGBA{R: 5, G: 91, B: 181, A: 255}},
+		{"etc2 native srgb", ktx2.FormatETC2, true, func() *gpu.SoftwareRenderer { return gpu.NewSoftwareRenderer(size, size, gpu.FormatUndefined) }, gpu.FormatETC2RGB8UnormSRGB, color.RGBA{R: 5, G: 91, B: 181, A: 255}},
 		{"bc1 decoded", ktx2.FormatBC1, false, noCompression, gpu.FormatRGBA8Unorm, color.RGBA{R: 40, G: 160, B: 220, A: 255}},
 		{"etc2 decoded", ktx2.FormatETC2, false, noCompression, gpu.FormatRGBA8Unorm, color.RGBA{R: 40, G: 160, B: 220, A: 255}},
 	} {
@@ -289,7 +289,7 @@ func TestLoadKTX2TranscodesUASTC(t *testing.T) {
 		{"bc srgb", features(true, false, false), true, 255, gpu.FormatBC7RGBAUnormSRGB},
 		{"etc2 opaque", features(false, true, false), false, 255, gpu.FormatETC2RGB8Unorm},
 		{"etc2 alpha", features(false, true, false), false, 200, gpu.FormatETC2RGBA8Unorm},
-		{"etc2 srgb decoded", features(false, true, false), true, 255, gpu.FormatRGBA8UnormSRGB},
+		{"etc2 srgb", features(false, true, false), true, 255, gpu.FormatETC2RGB8UnormSRGB},
 		{"astc opaque", features(false, false, true), false, 255, gpu.FormatASTC4x4Unorm},
 		{"astc srgb", features(false, false, true), true, 255, gpu.FormatASTC4x4UnormSRGB},
 		{"none decoded", features(false, false, false), false, 255, gpu.FormatRGBA8Unorm},
@@ -302,11 +302,15 @@ func TestLoadKTX2TranscodesUASTC(t *testing.T) {
 				t.Fatalf("texture = %s with %d levels, want %s with 5", tex.Format(), tex.MipLevels(), tc.want)
 			}
 			if tc.alpha == 255 {
-				want := linear
+				want, tol := linear, uint8(4)
 				if tc.srgb {
 					want = srgb
 				}
-				assertSameQuadrants(t, img, want, 4)
+				if tc.srgb && tc.want == gpu.FormatETC2RGB8UnormSRGB {
+					// ETC2's block error lands in sRGB space, and decoding to linear about doubles it for bright channels.
+					tol = 8
+				}
+				assertSameQuadrants(t, img, want, tol)
 			}
 		})
 	}
@@ -416,10 +420,11 @@ func TestLoadKTX2TranscodesETC1S(t *testing.T) {
 		want     gpu.TextureFormat
 	}{
 		{"opaque_srgb_bc", "etc1s_opaque_srgb.ktx2", features(true, false, false), gpu.FormatBC7RGBAUnormSRGB},
-		{"opaque_srgb_etc2_fallback", "etc1s_opaque_srgb.ktx2", features(false, true, false), gpu.FormatRGBA8UnormSRGB},
+		{"opaque_srgb_etc2", "etc1s_opaque_srgb.ktx2", features(false, true, false), gpu.FormatETC2RGB8UnormSRGB},
 		{"opaque_srgb_astc", "etc1s_opaque_srgb.ktx2", features(false, false, true), gpu.FormatASTC4x4UnormSRGB},
 		{"opaque_srgb_uncompressed", "etc1s_opaque_srgb.ktx2", features(false, false, false), gpu.FormatRGBA8UnormSRGB},
 		{"alpha_srgb_bc", "etc1s_alpha_srgb.ktx2", features(true, false, false), gpu.FormatBC7RGBAUnormSRGB},
+		{"alpha_srgb_etc2", "etc1s_alpha_srgb.ktx2", features(false, true, false), gpu.FormatETC2RGBA8UnormSRGB},
 		{"alpha_srgb_astc", "etc1s_alpha_srgb.ktx2", features(false, false, true), gpu.FormatASTC4x4UnormSRGB},
 		{"alpha_srgb_uncompressed", "etc1s_alpha_srgb.ktx2", features(false, false, false), gpu.FormatRGBA8UnormSRGB},
 	} {

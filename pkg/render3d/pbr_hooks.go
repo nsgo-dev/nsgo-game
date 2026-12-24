@@ -839,7 +839,7 @@ fn _r3d_hook_sheen_albedo(ndotv: f32, roughness: f32) -> f32 {
 		b = 44.0 * r2 - 23.7 * r + 3.26;
 		c = 0.0;
 	}
-	return clamp((pow(2.718281828, clamp(a * nv + b, -80.0, 40.0)) + c) / 3.14159265, 0.0, 1.0);
+	return clamp((exp(clamp(a * nv + b, -80.0, 40.0)) + c) / 3.14159265, 0.0, 1.0);
 }
 
 fn _r3d_hook_sheen_charlie(ndoth: f32, ndotv: f32, ndotl: f32, roughness: f32) -> f32 {
@@ -926,7 +926,7 @@ fn _r3d_hook_inline_env_brdf(f0: vec3<f32>, roughness: f32, n_dot_v: f32) -> vec
 	let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
 	let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
 	let r = roughness * c0 + c1;
-	let a004 = min(r.x * r.x, pow(2.0, -9.28 * n_dot_v)) * r.x + r.y;
+	let a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
 	let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
 	return f0 * ab.x + vec3<f32>(ab.y, ab.y, ab.y);
 }

@@ -364,22 +364,9 @@ func computeCustomLayoutAt(label string, params []ShaderParamDesc, baseBinding u
 	}
 
 	offset := 0
-	prevVec3 := ""
 	for i, p := range params {
 		if p.Kind.IsUniform() {
 			align, size := p.Kind.UniformLayout()
-			// WGSL packs a 4-byte member into the last 4 bytes of a preceding vec3, but NSGo's Metal backend declares the struct with float3 members, which take 16 bytes, so every member after that would be read from the wrong offset on macOS and iOS (nsgo-dev/nsgo#2340).
-			if prevVec3 != "" && align == 4 {
-				return CustomUniformLayout{}, &CustomMaterialError{
-					Material: label,
-					Param:    p.Name,
-					Message:  fmt.Sprintf("a %s parameter cannot directly follow vec3 parameter %q, because Metal pads vec3 to 16 bytes; declare it before the vec3 or after a vec2/vec4 parameter, or make %q a ParamVec4", p.Kind, prevVec3, prevVec3),
-				}
-			}
-			prevVec3 = ""
-			if p.Kind == ParamVec3 {
-				prevVec3 = p.Name
-			}
 			offset = alignUp(offset, align)
 			out.Params[i] = CustomParamLayout{
 				Name:   p.Name,

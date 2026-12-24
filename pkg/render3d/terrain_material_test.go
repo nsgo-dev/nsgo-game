@@ -5,7 +5,6 @@ import (
 	"image"
 	"image/color"
 	"math"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -61,10 +60,8 @@ func terrainAssertGolden(t *testing.T, name string, got *image.RGBA) {
 	}
 }
 
-// TestTerrainMaterialWGSLCompilesAndHasNoForwardCalls verifies that every
-// terrain WGSL shader variant compiles cleanly and declares every helper
-// function before any caller (required for WGSL -> MSL compilation).
-func TestTerrainMaterialWGSLCompilesAndHasNoForwardCalls(t *testing.T) {
+// TestTerrainMaterialWGSLCompiles verifies that every terrain WGSL shader variant compiles cleanly.
+func TestTerrainMaterialWGSLCompiles(t *testing.T) {
 	shaders := map[string]string{
 		"TerrainMaterialWGSL":       render3d.TerrainMaterialWGSL,
 		"TerrainMaterialShadowWGSL": render3d.TerrainMaterialShadowWGSL,
@@ -72,7 +69,6 @@ func TestTerrainMaterialWGSLCompilesAndHasNoForwardCalls(t *testing.T) {
 		"TerrainMaterialFogWGSL":    render3d.TerrainMaterialFogWGSL,
 	}
 
-	fnDeclRe := regexp.MustCompile(`(?m)^\s*fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 	for name, src := range shaders {
 		mod, err := gpu.CompileWGSL(src)
 		if err != nil {
@@ -80,28 +76,6 @@ func TestTerrainMaterialWGSLCompilesAndHasNoForwardCalls(t *testing.T) {
 		}
 		if !mod.HasVertexEntry("vs_main") || !mod.HasFragmentEntry("fs_main") {
 			t.Fatalf("%s missing vs_main or fs_main entry points", name)
-		}
-
-		// Check function declaration ordering: no function body may call a user-defined function declared later.
-		matches := fnDeclRe.FindAllStringSubmatchIndex(src, -1)
-		fnNames := make([]string, len(matches))
-		fnStarts := make([]int, len(matches))
-		for i, m := range matches {
-			fnNames[i] = src[m[2]:m[3]]
-			fnStarts[i] = m[0]
-		}
-		for i := range matches {
-			end := len(src)
-			if i+1 < len(matches) {
-				end = fnStarts[i+1]
-			}
-			body := src[fnStarts[i]:end]
-			for j := i + 1; j < len(matches); j++ {
-				callRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(fnNames[j]) + `\s*\(`)
-				if callRe.FindStringIndex(body) != nil {
-					t.Errorf("%s: function %q calls forward-declared function %q (breaks WGSL -> MSL)", name, fnNames[i], fnNames[j])
-				}
-			}
 		}
 	}
 }

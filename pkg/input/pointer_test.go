@@ -141,12 +141,18 @@ func TestUnlockPointerRestoresThePointer(t *testing.T) {
 	if got := h.step(); got.dx != 1 || !got.requested {
 		t.Fatalf("relocked: got %+v", got)
 	}
+	if !h.actions.PointerLocked() {
+		t.Fatal("PointerLocked = false while the view holds the lock")
+	}
 	h.app.Focus("id:game")
 	h.app.Key("Escape")
 	if len(h.keys) != 1 {
 		t.Fatalf("a held lock let Escape through: %q", h.keys)
 	}
-	// NSGo does not tell the app that Escape released the lock, so the request stays while no motion arrives.
+	// Escape releases the lock: PointerLocked turns false, the request stays, and no motion arrives.
+	if h.actions.PointerLocked() {
+		t.Fatal("PointerLocked = true after Escape released the lock")
+	}
 	h.app.PointerDelta(5, 5)
 	if got := h.step(); got != (lookStep{requested: true}) {
 		t.Fatalf("motion after Escape: got %+v, want no motion and the stale request", got)
@@ -154,6 +160,9 @@ func TestUnlockPointerRestoresThePointer(t *testing.T) {
 
 	// The next press locks again without UnlockPointer first.
 	h.app.Press("id:game")
+	if !h.actions.PointerLocked() {
+		t.Fatal("PointerLocked = false after the press locked again")
+	}
 	h.app.PointerDelta(2, 0)
 	if got := h.step(); got.dx != 2 || !got.requested {
 		t.Fatalf("relocked after Escape: got %+v", got)

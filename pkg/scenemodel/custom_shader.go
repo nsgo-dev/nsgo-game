@@ -52,7 +52,7 @@ type CustomShader struct {
 	Source string
 	// ManualBindings reports whether a WGSL source declares @group(1) bindings itself rather than using render3d's auto-generated MaterialParams and texture declarations.
 	ManualBindings bool
-	// Params holds the typed parameter values in the deterministic ShaderParamDesc order (vec4, color, vec2, float, vec3, texture; sorted by name within each kind), guaranteed to satisfy render3d.ComputeUniformLayout on every backend.
+	// Params holds the typed parameter values in the deterministic ShaderParamDesc order (vec4, color, vec2, float, vec3, texture; sorted by name within each kind).
 	Params []ShaderParam
 	// VertexInputs are the extra mesh vertex attributes a WGSL shader reads at @location(3) onward, in order, from the material file's vertexInputs (render3d.CustomShaderDesc.VertexInputs). Renderer uploads them per mesh from Part.Mesh (UV2s, LinearColors or Part.VertexColors, Custom) and Part.Skin.
 	VertexInputs []render3d.VertexInput
@@ -154,7 +154,7 @@ func checkFiniteFloat32(kind, name string, vals ...float32) error {
 	return nil
 }
 
-// buildCustomShaderParams converts resource.ShaderParams into the deterministic ShaderParam slice: vec4, color, vec2, float, vec3, then texture, sorted by name within each kind. Placing vec3 after float guarantees a 4-byte uniform never directly follows a vec3, which render3d.ComputeUniformLayout requires on every backend.
+// buildCustomShaderParams converts resource.ShaderParams into the deterministic ShaderParam slice: vec4, color, vec2, float, vec3, then texture, sorted by name within each kind.
 func buildCustomShaderParams(p resource.ShaderParams, loadTex func(texPath string, precision render3d.TexturePrecision) (*Texture, error)) ([]ShaderParam, error) {
 	total := len(p.Vec4) + len(p.Colors) + len(p.Vec2) + len(p.Scalars) + len(p.Vec3) + len(p.Textures)
 	if total == 0 {

@@ -85,11 +85,6 @@ fn vs_fog_volume(in: FogVolVertexIn) -> FogVolVertexOut {
 	return out;
 }
 
-// pow with base e instead of exp for NSGo software GPU VM compatibility (matching FogWGSL).
-fn fv_exp(x: f32) -> f32 {
-	return pow(2.718281828, x);
-}
-
 fn fv_phase_hg(cos_theta: f32, anisotropy: f32) -> f32 {
 	let g = clamp(anisotropy, -0.95, 0.95);
 	let ct = clamp(cos_theta, -1.0, 1.0);
@@ -314,9 +309,9 @@ fn fv_eval_fog(clip_xy: vec2<f32>) -> vec4<f32> {
 			let u2 = u * u;
 			avg_exp = 1.0 - 0.5 * u + u2 / 6.0 - (u2 * u) / 24.0;
 		} else {
-			avg_exp = (1.0 - fv_exp(-min(u, 80.0))) / u;
+			avg_exp = (1.0 - exp(-min(u, 80.0))) / u;
 		}
-		height_integral = fv_exp(clamp(-falloff * h_min, -80.0, 0.0)) * avg_exp;
+		height_integral = exp(clamp(-falloff * h_min, -80.0, 0.0)) * avg_exp;
 	}
 
 	var edge_factor: f32 = 1.0;
@@ -334,7 +329,7 @@ fn fv_eval_fog(clip_xy: vec2<f32>) -> vec4<f32> {
 	}
 
 	let tau = clamp(density * seg_len * height_integral * edge_factor, 0.0, 80.0);
-	let transmittance = clamp(fv_exp(-tau), 0.0, 1.0);
+	let transmittance = clamp(exp(-tau), 0.0, 1.0);
 	let alpha = clamp(1.0 - transmittance, 0.0, 1.0);
 	if (alpha <= 0.0) {
 		return vec4<f32>(0.0, 0.0, 0.0, 0.0);

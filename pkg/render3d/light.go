@@ -331,7 +331,6 @@ const PBRReflectWGSL = `fn pbr_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, ba
 	return diff + spec;
 }
 
-// Declare helpers before callers for NSGo v0.6.0 shader backends (https://github.com/nsgo-dev/nsgo/issues/4252).
 fn pbr_apply_clearcoat(base: vec3<f32>, nc: vec3<f32>, v: vec3<f32>, l: vec3<f32>, clearcoat: f32, clearcoat_roughness: f32) -> vec3<f32> {
 	let cc = clamp(clearcoat, 0.0, 1.0);
 	if (cc <= 0.0) {

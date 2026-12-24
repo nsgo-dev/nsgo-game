@@ -1622,7 +1622,7 @@ func TestMRTViewportRendererAndGenerateMipmaps(t *testing.T) {
 	}
 
 	enc := dev.BeginEncoder()
-	if err := vr.RenderEncoder(dev, enc, render3d.SurfaceDesc{HasDepth: true}, views, func(ctx render3d.ViewportContext) {
+	if err := vr.RenderEncoder(enc, render3d.SurfaceDesc{HasDepth: true}, views, func(ctx render3d.ViewportContext) {
 		if ctx.View.Name == "mrt-init" {
 			mat.Draw(ctx.Pass, quad)
 		}

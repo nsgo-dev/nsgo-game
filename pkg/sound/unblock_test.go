@@ -66,6 +66,27 @@ func TestMusicBlockedByNotAllowedPlaysAfterUnblock(t *testing.T) {
 	}
 }
 
+// The page's first trusted gesture allows audio output, and the mixer retries music refused before it without the game calling Unblock.
+func TestMixerUnblocksMusicOnceAudioIsAllowed(t *testing.T) {
+	env := playsAudio
+	env.AudioRequiresGesture = true
+	m := startMixed(t, nsgotest.Environment(env), func(a *nsgotest.App) {
+		a.RefusePlayback = true
+	})
+	m.music.Loop = true
+	m.music.Play(audio.Source{URI: trackA}, 0)
+	if p := m.player(t, 0); p.Playing || !m.music.Blocked() {
+		t.Fatalf("before audio is allowed: playing=%v blocked=%v; want false, true", p.Playing, m.music.Blocked())
+	}
+
+	m.app.RefusePlayback = false
+	m.app.AllowAudio()
+	expectPlayer(t, m.player(t, 0), true, 1)
+	if m.music.Blocked() {
+		t.Fatal("music.Blocked() = true after audio was allowed")
+	}
+}
+
 func TestMusicBlockedPreservesCrossfadeAndDecodeStillEnds(t *testing.T) {
 	// 1. Fade-in interrupted by NotAllowed resumes mid-fade at the current level and finishes at full group volume.
 	m := startMixed(t, func(a *nsgotest.App) {

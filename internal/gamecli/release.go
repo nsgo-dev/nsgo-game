@@ -22,6 +22,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/credits"
+	nsgotargets "github.com/nsgo-dev/nsgo/targets"
 )
 
 // releaseCommand builds a game's release packages for every platform in one run of nsgo build.
@@ -54,20 +55,10 @@ const gameFileVersion = project.CurrentVersion
 // exportPlatforms are the platforms a game.yaml export preset may name, each a name nsgo build -target accepts.
 var exportPlatforms = []string{"macos", "windows", "linux", "ios", "tvos", "watchos", "android", "harmonyos", "web", "miniprogram", "minigame"}
 
-// exportTargets are the NSGo v0.3.0 build targets a preset may list, from the unexported targets list in its cmd/nsgo/build.go, since NSGo exports none; each belongs to the platform before its first underscore (nsgo-dev/nsgo#2259).
-var exportTargets = []string{
-	"macos_arm64", "macos_x64", "macos_universal",
-	"windows_arm64", "windows_x64",
-	"linux_arm64", "linux_x64",
-	"ios", "ios_simulator",
-	"tvos", "tvos_simulator",
-	"watchos", "watchos_simulator",
-	"android_arm64", "android_x64",
-	"harmonyos",
-	"web",
-	"miniprogram_wechat", "miniprogram_qq", "miniprogram_alipay", "miniprogram_douyin",
-	"minigame_wechat", "minigame_douyin",
-}
+// exportTargets are the build targets a preset may list: those nsgo build accepts (package targets of NSGo) that belong to an export platform, the platform before a target's first underscore.
+var exportTargets = slices.DeleteFunc(nsgotargets.Names(), func(t string) bool {
+	return !slices.Contains(exportPlatforms, platformOf(t))
+})
 
 // runNSGo runs the go command with args and env overrides, writing its output to stdout and stderr; tests replace it.
 var runNSGo = func(args, env []string, stdout, stderr io.Writer) error {

@@ -468,7 +468,7 @@ func TestRenderTextureMSAA4xSampledAsMaterial(t *testing.T) {
 		{Name: "off", Camera: cam, Target: rt, LayerMask: 1, ClearColor: core.RGB(0x101010)},
 		{Name: "main", Camera: cam, LayerMask: 2, ClearColor: core.RGB(0x000000)},
 	}
-	err = renderer.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true}, views, func(ctx render3d.ViewportContext) {
+	err = renderer.RenderEncoder(enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true}, views, func(ctx render3d.ViewportContext) {
 		if ctx.LayerMask == 1 {
 			ctx.Pass.SetPipeline(solidPipe)
 			ctx.Pass.SetBindGroup(1, yellowBG)
@@ -767,7 +767,7 @@ func TestPictureInPictureResetDepth(t *testing.T) {
 		{Name: "main", Camera: cam, Viewport: render3d.FullViewport(), LayerMask: 1, Priority: 0, ClearColor: core.RGB(0x000000)},
 		{Name: "pip", Camera: cam, Viewport: pipRect, LayerMask: 2, Priority: 10, ResetDepth: true},
 	}
-	err = renderer.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true}, views, func(ctx render3d.ViewportContext) {
+	err = renderer.RenderEncoder(enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true}, views, func(ctx render3d.ViewportContext) {
 		ctx.Pass.SetPipeline(pipe)
 		if ctx.LayerMask == 1 {
 			ctx.Pass.SetBindGroup(1, redBG)
@@ -854,7 +854,7 @@ func TestInterleavedOffscreenTargetsKeepEarlierViews(t *testing.T) {
 	colors := []*gpu.BindGroup{redBG, greenBG, blueBG}
 
 	enc := dev.BeginEncoder()
-	err = renderer.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true}, views, func(ctx render3d.ViewportContext) {
+	err = renderer.RenderEncoder(enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true}, views, func(ctx render3d.ViewportContext) {
 		if ctx.View.Target == nil {
 			ctx.Pass.SetPipeline(texPipe)
 			ctx.Pass.SetBindGroup(1, atlasBG)
@@ -1456,7 +1456,7 @@ func TestRenderTextureAndViewportValidationAndNilSafety(t *testing.T) {
 	}
 	enc := dev.BeginEncoder()
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 5}, math3d.DegToRad(60), 1, 0.1, 50)
-	if err := r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 32, Height: 32}, []render3d.CameraView{{Name: "nil-cam"}}, nil); !errors.Is(err, render3d.ErrInvalidViewport) {
+	if err := r.RenderEncoder(enc, render3d.SurfaceDesc{Width: 32, Height: 32}, []render3d.CameraView{{Name: "nil-cam"}}, nil); !errors.Is(err, render3d.ErrInvalidViewport) {
 		t.Errorf("nil camera = %v, want ErrInvalidViewport", err)
 	}
 	closedRT, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{Width: 16, Height: 16})
@@ -1464,24 +1464,24 @@ func TestRenderTextureAndViewportValidationAndNilSafety(t *testing.T) {
 		t.Fatalf("NewRenderTexture: %v", err)
 	}
 	_ = closedRT.Close()
-	if err := r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 32, Height: 32}, []render3d.CameraView{{Camera: cam, Target: closedRT}}, nil); !errors.Is(err, render3d.ErrInvalidRenderTexture) {
+	if err := r.RenderEncoder(enc, render3d.SurfaceDesc{Width: 32, Height: 32}, []render3d.CameraView{{Camera: cam, Target: closedRT}}, nil); !errors.Is(err, render3d.ErrInvalidRenderTexture) {
 		t.Errorf("closed target = %v, want ErrInvalidRenderTexture", err)
 	}
-	if err := r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 0, Height: 32}, []render3d.CameraView{{Camera: cam}}, nil); !errors.Is(err, render3d.ErrInvalidViewport) {
+	if err := r.RenderEncoder(enc, render3d.SurfaceDesc{Width: 0, Height: 32}, []render3d.CameraView{{Camera: cam}}, nil); !errors.Is(err, render3d.ErrInvalidViewport) {
 		t.Errorf("zero surface = %v, want ErrInvalidViewport", err)
 	}
-	if err := r.RenderEncoder(nil, enc, render3d.SurfaceDesc{Width: 32, Height: 32}, []render3d.CameraView{{Camera: cam}}, nil); !errors.Is(err, gpu.ErrDeviceLost) {
-		t.Errorf("nil device = %v, want ErrDeviceLost", err)
+	if err := r.RenderEncoder(nil, render3d.SurfaceDesc{Width: 32, Height: 32}, []render3d.CameraView{{Camera: cam}}, nil); !errors.Is(err, gpu.ErrDeviceLost) {
+		t.Errorf("nil encoder = %v, want ErrDeviceLost", err)
 	}
 	// Empty / all-disabled views succeed as no-op.
-	if err := r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 32, Height: 32}, []render3d.CameraView{{Disabled: true}}, nil); err != nil {
+	if err := r.RenderEncoder(enc, render3d.SurfaceDesc{Width: 32, Height: 32}, []render3d.CameraView{{Disabled: true}}, nil); err != nil {
 		t.Errorf("disabled view = %v, want nil", err)
 	}
 	_ = r.Close()
 	if err := r.Close(); err != nil {
 		t.Errorf("second Close = %v, want nil", err)
 	}
-	if err := r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 32, Height: 32}, []render3d.CameraView{{Camera: cam}}, nil); !errors.Is(err, render3d.ErrInvalidViewport) {
+	if err := r.RenderEncoder(enc, render3d.SurfaceDesc{Width: 32, Height: 32}, []render3d.CameraView{{Camera: cam}}, nil); !errors.Is(err, render3d.ErrInvalidViewport) {
 		t.Errorf("closed renderer = %v, want ErrInvalidViewport", err)
 	}
 }
@@ -1523,7 +1523,7 @@ func TestViewportRendererSyncsCameraLayerMask(t *testing.T) {
 	var gotCtxMasks []uint32
 	var gotCamMasks []uint32
 	enc := dev.BeginEncoder()
-	if err := r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 32, Height: 32}, views, func(ctx render3d.ViewportContext) {
+	if err := r.RenderEncoder(enc, render3d.SurfaceDesc{Width: 32, Height: 32}, views, func(ctx render3d.ViewportContext) {
 		gotCtxMasks = append(gotCtxMasks, ctx.LayerMask)
 		gotCamMasks = append(gotCamMasks, ctx.Camera.LayerMask)
 	}); err != nil {
@@ -1612,7 +1612,7 @@ func TestViewportRendererDecoupledScissorAndClamping(t *testing.T) {
 	subScissor := render3d.ViewportRect{X: 0.25, Y: 0.25, Width: 0.5, Height: 0.5}
 	var gotVP, gotSc render3d.PixelViewport
 	enc := dev.BeginEncoder()
-	err = r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true, ClearColor: clearBlue}, []render3d.CameraView{
+	err = r.RenderEncoder(enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true, ClearColor: clearBlue}, []render3d.CameraView{
 		{Name: "clipped", Camera: cam, Viewport: render3d.FullViewport(), Scissor: &subScissor},
 	}, func(ctx render3d.ViewportContext) {
 		gotVP = ctx.Viewport
@@ -1650,7 +1650,7 @@ func TestViewportRendererDecoupledScissorAndClamping(t *testing.T) {
 	// Scissor X=-0.25, Width=0.5 -> clamped to [0..16] on 64px wide target.
 	partialScissor := render3d.ViewportRect{X: -0.25, Y: 0, Width: 0.5, Height: 1}
 	enc = dev.BeginEncoder()
-	err = r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true, ClearColor: clearBlue}, []render3d.CameraView{
+	err = r.RenderEncoder(enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true, ClearColor: clearBlue}, []render3d.CameraView{
 		{Name: "partial", Camera: cam, Viewport: render3d.FullViewport(), Scissor: &partialScissor},
 	}, func(ctx render3d.ViewportContext) {
 		if ctx.Scissor.X != 0 || ctx.Scissor.Width != 16 {
@@ -1682,7 +1682,7 @@ func TestViewportRendererDecoupledScissorAndClamping(t *testing.T) {
 		scCopy := sc
 		drawCalls := 0
 		enc = dev.BeginEncoder()
-		err = r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true, ClearColor: clearBlue}, []render3d.CameraView{
+		err = r.RenderEncoder(enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true, ClearColor: clearBlue}, []render3d.CameraView{
 			{Name: "empty-scissor", Camera: cam, Viewport: render3d.FullViewport(), Scissor: &scCopy},
 		}, func(ctx render3d.ViewportContext) {
 			drawCalls++
@@ -1725,7 +1725,7 @@ func TestViewportRendererDecoupledScissorAndClamping(t *testing.T) {
 	} {
 		badCopy := bad
 		enc = dev.BeginEncoder()
-		err = r.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true}, []render3d.CameraView{
+		err = r.RenderEncoder(enc, render3d.SurfaceDesc{Width: 64, Height: 64, HasDepth: true}, []render3d.CameraView{
 			{Name: "bad", Camera: cam, Scissor: &badCopy},
 		}, nil)
 		_ = enc.Finish()
@@ -1760,7 +1760,7 @@ func TestViewportRendererExplicitTransparentBlackClear(t *testing.T) {
 
 	// Backward compatibility: HasClearColor == false + ClearColor == 0 falls back to SurfaceDesc.ClearColor.
 	enc := dev.BeginEncoder()
-	if err := r.RenderEncoder(dev, enc, surf, []render3d.CameraView{{Name: "fallback", Camera: cam}}, nil); err != nil {
+	if err := r.RenderEncoder(enc, surf, []render3d.CameraView{{Name: "fallback", Camera: cam}}, nil); err != nil {
 		t.Fatalf("RenderEncoder fallback: %v", err)
 	}
 	dev.Submit(enc.Finish())
@@ -1772,7 +1772,7 @@ func TestViewportRendererExplicitTransparentBlackClear(t *testing.T) {
 
 	// Explicit transparent black: HasClearColor == true + ClearColor == 0 writes (0, 0, 0, 0) despite blue SurfaceDesc.
 	enc = dev.BeginEncoder()
-	if err := r.RenderEncoder(dev, enc, surf, []render3d.CameraView{
+	if err := r.RenderEncoder(enc, surf, []render3d.CameraView{
 		{Name: "transparent-black", Camera: cam, ClearColor: 0, HasClearColor: true},
 	}, nil); err != nil {
 		t.Fatalf("RenderEncoder transparent black: %v", err)
@@ -1858,7 +1858,7 @@ func TestViewportRendererReversedZClearDepthZero(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			enc := dev.BeginEncoder()
-			err := r.RenderEncoder(dev, enc, tc.surf, []render3d.CameraView{tc.view}, func(ctx render3d.ViewportContext) {
+			err := r.RenderEncoder(enc, tc.surf, []render3d.CameraView{tc.view}, func(ctx render3d.ViewportContext) {
 				ctx.Pass.SetPipeline(revPipe)
 				// Draw near (red) first, then far (green). Under reversed-Z (near > far > 0),
 				// near must pass against 0.0 and far must be rejected by CompareGreater.
@@ -1945,7 +1945,7 @@ func TestViewportRendererLoadDepthAndStencilControls(t *testing.T) {
 	// Pass 2 (view 1, same target, ResetDepth=true, ResetStencil=false): preserves color AND stencil=1, clears depth=1,
 	// draws fullFar green where stencil == 1 -> center turns green (depth cleared so z=-5 passes!), border stays black (stencil == 0)!
 	enc := dev.BeginEncoder()
-	err = r.RenderEncoder(dev, enc, surf, []render3d.CameraView{
+	err = r.RenderEncoder(enc, surf, []render3d.CameraView{
 		{Name: "mask", Camera: cam, Target: rt, ClearColor: core.RGB(0x000000), HasClearColor: true, ClearDepth: 1, ClearStencil: 0},
 		{Name: "inside-mask", Camera: cam, Target: rt, ResetDepth: true, ClearDepth: 1},
 	}, func(ctx render3d.ViewportContext) {
@@ -1986,7 +1986,7 @@ func TestViewportRendererLoadDepthAndStencilControls(t *testing.T) {
 	// Separate RenderEncoder call testing LoadColor=LoadLoad, LoadDepth=LoadLoad, LoadStencil=LoadLoad,
 	// followed by a continuation view with ResetStencil=true, ClearStencil=2 (preserving depth!).
 	enc = dev.BeginEncoder()
-	err = r.RenderEncoder(dev, enc, surf, []render3d.CameraView{
+	err = r.RenderEncoder(enc, surf, []render3d.CameraView{
 		{
 			Name:        "preserve-all",
 			Camera:      cam,

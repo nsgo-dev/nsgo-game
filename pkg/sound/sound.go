@@ -89,28 +89,19 @@ type Mixer struct {
 //
 // The mixer mutes everything while cx's window is in the background (core.Env.Lifecycle), that is hidden, minimized or covered on a desktop and the app in the background on a phone: it silences the effects playing, pauses the music and, as the window shows again, restores the effects still playing and plays the music on from there.
 //
-// Until SetMono is called, the mixer follows the platform's mono audio setting once NSGo exposes it on core.Env (nsgo-dev/nsgo#2677; false on NSGo v0.3.4).
+// Until SetMono is called, the mixer follows the platform's mono audio setting (core.Env.MonoAudio).
+//
+// Once the platform allows audio output (audio.OnAllowed: at once outside the web, after the page's first trusted user gesture on the web), the mixer calls Unblock, so music refused before that gesture starts playing.
 func NewMixer(cx *core.Scope, key string) *Mixer {
 	m := &Mixer{cx: cx, store: cx.Storage(), key: key, sounds: map[*Effect]struct{}{}}
 	cx.Effect(func() {
 		env := cx.Env()
 		m.background = env.Lifecycle() == core.LifecycleBackground
-		m.systemMono = envMonoAudio(env)
+		m.systemMono = env.MonoAudio()
 		m.apply()
 	})
+	audio.OnAllowed(cx, m.Unblock)
 	return m
-}
-
-// envMonoAudio reads the platform's mono audio switch from env once NSGo exposes
-// Env.MonoAudio (nsgo-dev/nsgo#2677); on NSGo v0.3.4 it returns false.
-func envMonoAudio(env *core.Env) bool {
-	if env == nil {
-		return false
-	}
-	if m, ok := any(env).(interface{ MonoAudio() bool }); ok {
-		return m.MonoAudio()
-	}
-	return false
 }
 
 // SetDefaultMaster sets the master volume the mixer has until SetMaster keeps one, clamped to 0 to 1, such as a project file's. It keeps nothing in the storage, so a volume the player set wins; set it before the game reads volumes, as it changes no subscribed computation.
@@ -232,7 +223,7 @@ func (m *Mixer) Suspended() bool { return m.suspends > 0 }
 //
 // While mono is active, every voice the mixer starts (via Effect.Play, Effect.PlayAt, Effect.PlayAt3D, Effect.Play3D, and Cue variants) or updates plays centered at pan 0 while keeping distance, rear, and cone attenuation unchanged, so distance cues remain and listeners still report the true direction for directional captions.
 //
-// Stereo audio files (such as stereo music or ambiences) keep their channels until NSGo supports mixing the output down to mono (nsgo-dev/nsgo#2676). Call FollowSystemMono to clear the override and follow the platform setting again.
+// While mono is active the mixer also turns on audio.SetMonoOutput, which mixes stereo audio files (such as stereo music or ambiences) down to mono. Call FollowSystemMono to clear the override and follow the platform setting again.
 func (m *Mixer) SetMono(mono bool) {
 	if m == nil {
 		return
@@ -245,7 +236,7 @@ func (m *Mixer) SetMono(mono bool) {
 	m.apply()
 }
 
-// Mono reports whether mono voice panning is currently active on the mixer, either from SetMono or from the platform's mono audio switch (nsgo-dev/nsgo#2677).
+// Mono reports whether mono voice panning is currently active on the mixer, either from SetMono or from the platform's mono audio switch (core.Env.MonoAudio).
 func (m *Mixer) Mono() bool {
 	if m == nil {
 		return false
@@ -256,7 +247,7 @@ func (m *Mixer) Mono() bool {
 	return m.systemMono
 }
 
-// FollowSystemMono clears any explicit SetMono override so the mixer follows the platform's mono audio setting (nsgo-dev/nsgo#2677; false on NSGo v0.3.4).
+// FollowSystemMono clears any explicit SetMono override so the mixer follows the platform's mono audio setting (core.Env.MonoAudio).
 func (m *Mixer) FollowSystemMono() {
 	if m == nil || !m.monoSet {
 		return
@@ -388,7 +379,7 @@ func setPlaybackPan(p voicePlayback, pan float32) {
 
 // Unblock retries any music tracks whose playback was refused with audio.NotAllowed, such as tracks started before the page's first user gesture on the web. Blocked tracks keep their group volume, crossfade level, loop settings and any armed intro handoff, starting from position 0 once audible; tracks in a silent, paused, suspended or backgrounded mixer clear their blocked state and start as soon as the group becomes audible. Calling Unblock when no track is blocked does nothing.
 //
-// Call Unblock from a press, touch or key handler, or assign the mixer to input.Actions.Mixer so the first press, touch or key press retries automatically until NSGo reports audio unlock directly (nsgo-dev/nsgo#2675).
+// The mixer calls Unblock itself once the platform allows audio output (audio.OnAllowed); call it from a press, touch or key handler, or assign the mixer to input.Actions.Mixer, to retry tracks refused for another reason and resume a software output a system interruption left paused.
 func (m *Mixer) Unblock() {
 	if m == nil {
 		return

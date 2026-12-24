@@ -377,32 +377,42 @@ func (g *GPUEmitter3D) createResources() error {
 	type pipeline struct {
 		dst    **gpu.ComputePipeline
 		entry  string
-		src    string
+		mod    int // index into srcs
 		layout *gpu.BindGroupLayout
 	}
+	// The entries that share the Params and particle bindings live in one module; sort_step and compact_step bind the scratch buffer and get their own.
+	simSrc := gpuSimCommonWGSL + "\n" + gpuSimClearWGSL + "\n" + gpuSimStepWGSL + "\n" + gpuSimSpawnWGSL + "\n" + gpuSimPackWGSL
 	pipes := []pipeline{
-		{&g.pipeClear, "clear_particles", gpuSimCommonWGSL + "\n" + gpuSimClearWGSL, g.layout},
-		{&g.pipeSim, "simulate", gpuSimCommonWGSL + "\n" + gpuSimStepWGSL, g.layout},
-		{&g.pipeSpawn, "spawn", gpuSimCommonWGSL + "\n" + gpuSimSpawnWGSL, g.layout},
-		{&g.pipePack, "pack", gpuSimCommonWGSL + "\n" + gpuSimPackWGSL, g.layout},
+		{&g.pipeClear, "clear_particles", 0, g.layout},
+		{&g.pipeSim, "simulate", 0, g.layout},
+		{&g.pipeSpawn, "spawn", 0, g.layout},
+		{&g.pipePack, "pack", 0, g.layout},
 	}
+	var srcs []string
 	if sorts {
+		srcs = []string{simSrc + "\n" + gpuSimSortKeysWGSL, gpuSimSortStepWGSL}
 		pipes = append(pipes,
-			pipeline{&g.pipeKeys, "sort_keys", gpuSimCommonWGSL + "\n" + gpuSimSortKeysWGSL, g.layout},
-			pipeline{&g.pipeSort, "sort_step", gpuSimSortStepWGSL, g.sortLay})
+			pipeline{&g.pipeKeys, "sort_keys", 0, g.layout},
+			pipeline{&g.pipeSort, "sort_step", 1, g.sortLay})
 	} else {
+		srcs = []string{simSrc + "\n" + gpuSimCompactInitWGSL, gpuSimCompactStepWGSL}
 		pipes = append(pipes,
-			pipeline{&g.pipeCompactInit, "compact_init", gpuSimCommonWGSL + "\n" + gpuSimCompactInitWGSL, g.layout},
-			pipeline{&g.pipeCompactStep, "compact_step", gpuSimCompactStepWGSL, g.sortLay})
+			pipeline{&g.pipeCompactInit, "compact_init", 0, g.layout},
+			pipeline{&g.pipeCompactStep, "compact_step", 1, g.sortLay})
+	}
+	mods := make([]*gpu.ShaderModule, len(srcs))
+	for i, src := range srcs {
+		mod, err := gpu.CompileWGSL(src)
+		if err != nil {
+			return fmt.Errorf("particles: compile GPU simulation shader: %w", err)
+		}
+		mods[i] = mod
 	}
 	for _, p := range pipes {
-		mod, err := gpu.CompileWGSL(p.src)
-		if err != nil {
-			return fmt.Errorf("particles: compile GPU simulation shader %s: %w", p.entry, err)
-		}
+		var err error
 		if *p.dst, err = dev.CreateComputePipeline(cx, gpu.ComputePipelineDesc{
 			Label:   g.label + " " + p.entry,
-			Compute: gpu.ShaderStage{Module: mod, EntryPoint: p.entry},
+			Compute: gpu.ShaderStage{Module: mods[p.mod], EntryPoint: p.entry},
 			Layouts: []*gpu.BindGroupLayout{p.layout},
 		}); err != nil {
 			return err

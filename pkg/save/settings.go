@@ -65,8 +65,7 @@ type AudioSettings struct {
 	Groups map[string]float64 `json:"groups,omitempty"`
 	// Muted silences all audio without discarding the stored Master level.
 	Muted bool `json:"muted"`
-	// Mono forces positional voices to play centered at pan 0. Nil (the default) follows the
-	// platform's mono audio switch (nsgo-dev/nsgo#2677); a non-nil pointer overrides it explicitly.
+	// Mono plays audio in mono. Nil (the default) follows the platform's mono audio switch; a non-nil pointer overrides it explicitly.
 	Mono *bool `json:"mono,omitempty"`
 	// Balance shifts stereo voice panning in [-1, 1] (-1 full left, 0 centered, +1 full right)
 	// when mono audio is off.
@@ -608,21 +607,13 @@ func (a *AccessibilitySettings) ClearCaptions() {
 }
 
 // EffectiveCaptions reports whether captions are enabled, using the player's
-// explicit choice when Captions or CaptionsSet is true and otherwise checking
-// the platform caption preference when exposed by env (nsgo-dev/nsgo#2677).
+// explicit choice when Captions or CaptionsSet is true and otherwise the
+// platform caption preference env reports, false without env.
 func (a AccessibilitySettings) EffectiveCaptions(env *core.Env) bool {
 	if a.Captions || a.CaptionsSet {
 		return a.Captions
 	}
-	if env != nil {
-		if p, ok := any(env).(interface{ ClosedCaptions() bool }); ok {
-			return p.ClosedCaptions()
-		}
-		if p, ok := any(env).(interface{ Captions() bool }); ok {
-			return p.Captions()
-		}
-	}
-	return false
+	return env != nil && env.Captions()
 }
 
 // SetSoundCaptions updates both SFXCaptions and Caption.Sounds together so

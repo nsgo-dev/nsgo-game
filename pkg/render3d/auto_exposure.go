@@ -157,64 +157,13 @@ fn ae_sanitize(x: f32) -> f32 {
 	return 0.0;
 }
 
-// Portable log2 over [2^-14, 2^14] with no log2 builtin so NSGo's software GPU
-// VM and WebGL 2 evaluate identically (nsgo-dev/nsgo#2334).
-fn ae_fast_log2(v: f32) -> f32 {
-	var m = clamp(v, 0.000061035156, 16384.0);
-	var e: f32 = 0.0;
-	if (m >= 256.0) {
-		m = m * 0.00390625;
-		e = e + 8.0;
-	}
-	if (m >= 16.0) {
-		m = m * 0.0625;
-		e = e + 4.0;
-	}
-	if (m >= 4.0) {
-		m = m * 0.25;
-		e = e + 2.0;
-	}
-	if (m >= 2.0) {
-		m = m * 0.5;
-		e = e + 1.0;
-	}
-	if (m < 0.00390625) {
-		m = m * 256.0;
-		e = e - 8.0;
-	}
-	if (m < 0.0625) {
-		m = m * 16.0;
-		e = e - 4.0;
-	}
-	if (m < 0.25) {
-		m = m * 4.0;
-		e = e - 2.0;
-	}
-	if (m < 0.5) {
-		m = m * 2.0;
-		e = e - 1.0;
-	}
-	if (m < 1.0) {
-		m = m * 2.0;
-		e = e - 1.0;
-	}
-	if (m >= 1.41421356) {
-		m = m * 0.5;
-		e = e + 1.0;
-	}
-	let t = (m - 1.0) / (m + 1.0);
-	let t2 = t * t;
-	let poly = 1.0 + t2 * (0.33333334 + t2 * (0.2 + t2 * 0.14285715));
-	return e + 2.88539008 * t * poly;
-}
-
 fn ae_sample_norm_log(uv: vec2<f32>) -> f32 {
 	let c = textureSampleLevel(src_tex, src_samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
 	let r = ae_sanitize(c.r);
 	let g = ae_sanitize(c.g);
 	let b = ae_sanitize(c.b);
 	let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-	let l2 = ae_fast_log2(lum);
+	let l2 = log2(clamp(lum, 0.000061035156, 16384.0));
 	return clamp((l2 + 14.0) / 28.0, 0.0, 1.0);
 }
 

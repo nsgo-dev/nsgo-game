@@ -201,13 +201,6 @@ func Compile(effects ...Effect) (*Chain, error) {
 
 // compileFused fuses effects into a single Kage program. indexBase offsets effect indices in error messages.
 func compileFused(effects []Effect, indexBase int) (*Chain, error) {
-	return compileFusedWithTexMask(effects, indexBase, ^uint8(0))
-}
-
-// compileFusedWithTexMask fuses effects into a single Kage program, binding auxiliary
-// texture slot k (1-based) to the next consecutive image1..image3 only when bit (k-1)
-// of boundMask is set, and routing unbound textured effects to a 0x0 transparent stub.
-func compileFusedWithTexMask(effects []Effect, indexBase int, boundMask uint8) (*Chain, error) {
 	c := &Chain{
 		effects:  slices.Clone(effects),
 		uniforms: make([]map[string]bool, len(effects)),
@@ -215,7 +208,6 @@ func compileFusedWithTexMask(effects []Effect, indexBase int, boundMask uint8) (
 	}
 	var fused strings.Builder
 	fused.WriteString("package main\n")
-	origSlot := 0
 	for i, e := range effects {
 		errIdx := indexBase + i
 		if math.IsNaN(e.MaxSampleOffset) || math.IsInf(e.MaxSampleOffset, 0) || e.MaxSampleOffset < 0 {
@@ -235,19 +227,14 @@ func compileFusedWithTexMask(effects []Effect, indexBase int, boundMask uint8) (
 		}
 		slot := 0
 		if tmpl.usesTexture {
-			origSlot++
-			if origSlot > maxEffectImages {
+			c.texCount++
+			if c.texCount > maxEffectImages {
 				return nil, fmt.Errorf("postfx: %s: a chain reads at most %d effect textures besides the frame", e.label(errIdx), maxEffectImages)
 			}
-			if boundMask&(1<<uint(origSlot-1)) != 0 {
-				c.texCount++
-				slot = c.texCount
-				c.texSlots[i] = slot
-			} else {
-				slot = -1
-			}
+			slot = c.texCount
+			c.texSlots[i] = slot
 		}
-		if !isBuiltin && boundMask == ^uint8(0) {
+		if !isBuiltin {
 			// The effect alone, with the frame as its input, keeps its source's lines and columns in the compiler's errors.
 			suffix := alone
 			if slot > 0 {
@@ -258,9 +245,6 @@ func compileFusedWithTexMask(effects []Effect, indexBase int, boundMask uint8) (
 			}
 		}
 		c.uniforms[i] = tmpl.uniformMap()
-		if slot < 0 {
-			fmt.Fprintf(&fused, "\nfunc %semptyTexAt(pos vec2) vec4 { return vec4(0.0) }\nfunc %semptyTexSize() vec2 { return vec2(0.0, 0.0) }\n", declPrefix(i), declPrefix(i))
-		}
 		fmt.Fprintf(&fused, "\n// Effect %d.\n%s\n", i, tmpl.render(i, slot, params))
 	}
 	last := inputOf(len(effects))

@@ -62,9 +62,6 @@ func TestClearcoatMappedShadersCompileAndRespectBudgets(t *testing.T) {
 						if tex > webGPUStageBindingLimit || samp > webGPUStageBindingLimit {
 							t.Errorf("%s%s: %d textures and %d samplers, over WebGPU's %d per stage", name, variant, tex, samp, webGPUStageBindingLimit)
 						}
-						if calls := wgslLaterCalls(s); len(calls) > 0 {
-							t.Errorf("%s%s: calls functions declared later: %s", name, variant, strings.Join(calls, ", "))
-						}
 						if deriv := wgslDerivativeCall.FindString(stripWGSLComments(s)); deriv != "" {
 							t.Errorf("%s%s: unexpected screen-space derivative call %q", name, variant, deriv)
 						}
