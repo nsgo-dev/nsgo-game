@@ -552,6 +552,9 @@ type glbExporter struct {
 	// morphDeltaCache maps a morphDeltaHash sum of a morph delta accessor's content to the accessors written with that sum, in the order they were added.
 	morphDeltaCache map[uint64][]int
 	morphDeltaHash  maphash.Hash
+	// geomAccessorCache maps a geomAccessorHash sum of a vertex attribute or index accessor's content to the accessors addGeometryAccessor wrote with that sum, in the order they were added.
+	geomAccessorCache map[uint64][]int
+	geomAccessorHash  maphash.Hash
 	// materialNames holds the names given to exported materials so far.
 	materialNames map[string]bool
 	// variantsUsed reports whether an exported primitive has KHR_materials_variants mappings, so write lists Built.Variants.
@@ -631,6 +634,7 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		skinCache:           make(map[*Skin]int),
 		roughMRCache:        make(map[*Texture]*Texture),
 		morphDeltaCache:     make(map[uint64][]int),
+		geomAccessorCache:   make(map[uint64][]int),
 		requiredJoints:      make(map[*scene3d.Node]bool),
 		requiredNodes:       make(map[*scene3d.Node]bool),
 		requiredAncestors:   make(map[*scene3d.Node]bool),
@@ -3005,15 +3009,13 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 		binary.LittleEndian.PutUint32(posBuf[i*12+4:], math.Float32bits(y))
 		binary.LittleEndian.PutUint32(posBuf[i*12+8:], math.Float32bits(z))
 	}
-	posBV := e.addBufferView(posBuf, 34962) // ARRAY_BUFFER
-	posAcc := e.addAccessor(exportGLTFAccessor{
-		BufferView:    posBV,
+	posAcc := e.addGeometryAccessor(exportGLTFAccessor{
 		ComponentType: int(gltf.ComponentFloat),
 		Count:         n,
 		Type:          string(gltf.AccessorVec3),
 		Min:           []float32{minP[0], minP[1], minP[2]},
 		Max:           []float32{maxP[0], maxP[1], maxP[2]},
-	})
+	}, posBuf, 34962, 0) // ARRAY_BUFFER
 
 	attrs := map[string]int{"POSITION": posAcc}
 
@@ -3025,13 +3027,11 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 			binary.LittleEndian.PutUint32(nrmBuf[i*12+4:], math.Float32bits(cleanFloat32(nrm.Y)))
 			binary.LittleEndian.PutUint32(nrmBuf[i*12+8:], math.Float32bits(cleanFloat32(nrm.Z)))
 		}
-		nrmBV := e.addBufferView(nrmBuf, 34962)
-		attrs["NORMAL"] = e.addAccessor(exportGLTFAccessor{
-			BufferView:    nrmBV,
+		attrs["NORMAL"] = e.addGeometryAccessor(exportGLTFAccessor{
 			ComponentType: int(gltf.ComponentFloat),
 			Count:         n,
 			Type:          string(gltf.AccessorVec3),
-		})
+		}, nrmBuf, 34962, 0)
 	}
 
 	if len(m.UVs) == n {
@@ -3040,13 +3040,11 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 			binary.LittleEndian.PutUint32(uvBuf[i*8+0:], math.Float32bits(cleanFloat32(uv.X)))
 			binary.LittleEndian.PutUint32(uvBuf[i*8+4:], math.Float32bits(cleanFloat32(uv.Y)))
 		}
-		uvBV := e.addBufferView(uvBuf, 34962)
-		attrs["TEXCOORD_0"] = e.addAccessor(exportGLTFAccessor{
-			BufferView:    uvBV,
+		attrs["TEXCOORD_0"] = e.addGeometryAccessor(exportGLTFAccessor{
 			ComponentType: int(gltf.ComponentFloat),
 			Count:         n,
 			Type:          string(gltf.AccessorVec2),
-		})
+		}, uvBuf, 34962, 0)
 	}
 
 	// glTF requires TEXCOORD_n sets to be numbered from 0, so the second UV set is written only beside the first and each extra set only after every lower one; exportDrawableLevelMesh reports the sets left out.
@@ -3056,13 +3054,11 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 			binary.LittleEndian.PutUint32(uv2Buf[i*8+0:], math.Float32bits(cleanFloat32(uv.X)))
 			binary.LittleEndian.PutUint32(uv2Buf[i*8+4:], math.Float32bits(cleanFloat32(uv.Y)))
 		}
-		uv2BV := e.addBufferView(uv2Buf, 34962)
-		attrs["TEXCOORD_1"] = e.addAccessor(exportGLTFAccessor{
-			BufferView:    uv2BV,
+		attrs["TEXCOORD_1"] = e.addGeometryAccessor(exportGLTFAccessor{
 			ComponentType: int(gltf.ComponentFloat),
 			Count:         n,
 			Type:          string(gltf.AccessorVec2),
-		})
+		}, uv2Buf, 34962, 0)
 	}
 	e.exportExtraUVs(&m, attrs)
 
@@ -3079,13 +3075,11 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 			binary.LittleEndian.PutUint32(tanBuf[i*16+8:], math.Float32bits(cleanFloat32(v.Z)))
 			binary.LittleEndian.PutUint32(tanBuf[i*16+12:], math.Float32bits(w))
 		}
-		tanBV := e.addBufferView(tanBuf, 34962)
-		attrs["TANGENT"] = e.addAccessor(exportGLTFAccessor{
-			BufferView:    tanBV,
+		attrs["TANGENT"] = e.addGeometryAccessor(exportGLTFAccessor{
 			ComponentType: int(gltf.ComponentFloat),
 			Count:         n,
 			Type:          string(gltf.AccessorVec4),
-		})
+		}, tanBuf, 34962, 0)
 	}
 
 	if len(colors) == n {
@@ -3096,13 +3090,11 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 			binary.LittleEndian.PutUint32(colBuf[i*16+8:], math.Float32bits(cleanFloat32(c.Z)))
 			binary.LittleEndian.PutUint32(colBuf[i*16+12:], math.Float32bits(cleanFloat32(c.W)))
 		}
-		colBV := e.addBufferView(colBuf, 34962)
-		attrs["COLOR_0"] = e.addAccessor(exportGLTFAccessor{
-			BufferView:    colBV,
+		attrs["COLOR_0"] = e.addGeometryAccessor(exportGLTFAccessor{
 			ComponentType: int(gltf.ComponentFloat),
 			Count:         n,
 			Type:          string(gltf.AccessorVec4),
-		})
+		}, colBuf, 34962, 0)
 	}
 	e.exportExtraColors(&m, len(colors) == n, attrs)
 
@@ -3151,13 +3143,11 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 				jointBuf[i*4+3] = byte(js[3])
 			}
 		}
-		jointBV := e.addBufferView(jointBuf, 34962)
-		attrs["JOINTS_0"] = e.addAccessor(exportGLTFAccessor{
-			BufferView:    jointBV,
+		attrs["JOINTS_0"] = e.addGeometryAccessor(exportGLTFAccessor{
 			ComponentType: jointCompType,
 			Count:         n,
 			Type:          string(gltf.AccessorVec4),
-		})
+		}, jointBuf, 34962, 0)
 
 		var weightBuf []byte
 		weightCompType := int(gltf.ComponentFloat)
@@ -3187,14 +3177,12 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 				binary.LittleEndian.PutUint32(weightBuf[i*16+12:], math.Float32bits(w.W))
 			}
 		}
-		weightBV := e.addBufferView(weightBuf, 34962)
-		attrs["WEIGHTS_0"] = e.addAccessor(exportGLTFAccessor{
-			BufferView:    weightBV,
+		attrs["WEIGHTS_0"] = e.addGeometryAccessor(exportGLTFAccessor{
 			ComponentType: weightCompType,
 			Count:         n,
 			Type:          string(gltf.AccessorVec4),
 			Normalized:    weightCompType != int(gltf.ComponentFloat),
-		})
+		}, weightBuf, 34962, 0)
 	}
 
 	var idxAccPtr *int
@@ -3214,13 +3202,11 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 				binary.LittleEndian.PutUint32(idxBuf[i*4:], idx)
 			}
 		}
-		idxBV := e.addBufferView(idxBuf, 34963) // ELEMENT_ARRAY_BUFFER
-		idxAcc := e.addAccessor(exportGLTFAccessor{
-			BufferView:    idxBV,
+		idxAcc := e.addGeometryAccessor(exportGLTFAccessor{
 			ComponentType: idxCompType,
 			Count:         len(m.Indices),
 			Type:          string(gltf.AccessorScalar),
-		})
+		}, idxBuf, 34963, 0) // ELEMENT_ARRAY_BUFFER
 		idxAccPtr = &idxAcc
 	}
 
@@ -4740,6 +4726,37 @@ func (e *glbExporter) sameMorphDelta(a, b exportGLTFAccessor, dense, idx, vals [
 		return a.Sparse.Count == b.Sparse.Count && a.Sparse.Indices.ComponentType == b.Sparse.Indices.ComponentType && bytes.Equal(e.bufferViewBytes(a.Sparse.Indices.BufferView), idx) && bytes.Equal(e.bufferViewBytes(a.Sparse.Values.BufferView), vals)
 	}
 	return a.BufferView < 0 || bytes.Equal(e.bufferViewBytes(a.BufferView), dense)
+}
+
+// addGeometryAccessor adds acc, a vertex attribute or index accessor, writing data as its bufferView with target and byte stride stride (0 leaves it out). An accessor already added this way with the same component type, type, count, normalization, bounds, target, stride and bytes is returned instead, so meshes with different MeshIDs that repeat an index buffer or attribute, such as resized, mirrored or recolored copies of one shape, store it once (#5036). The first accessor written owns the data, so the output stays deterministic, and with no such accessor it is what writing acc directly gives. The match covers bounds and target, so a POSITION never takes the accessor of a NORMAL with its bytes, nor an attribute that of an index list; instancing attributes and morph deltas (addMorphDeltaAccessor) are kept apart.
+func (e *glbExporter) addGeometryAccessor(acc exportGLTFAccessor, data []byte, target, stride int) int {
+	h := &e.geomAccessorHash
+	h.Reset()
+	var hdr [16]byte
+	binary.LittleEndian.PutUint64(hdr[0:], uint64(acc.Count))
+	binary.LittleEndian.PutUint64(hdr[8:], uint64(len(data)))
+	h.Write(hdr[:])
+	h.Write(data)
+	sum := h.Sum64()
+	for _, ai := range e.geomAccessorCache[sum] {
+		if e.sameGeometryAccessor(e.accessors[ai], acc, data, target, stride) {
+			return ai
+		}
+	}
+	acc.BufferView = e.addStridedBufferView(data, target, stride)
+	ai := e.addAccessor(acc)
+	e.geomAccessorCache[sum] = append(e.geomAccessorCache[sum], ai)
+	return ai
+}
+
+// sameGeometryAccessor reports whether the accessor a, written by addGeometryAccessor, holds exactly what it would write for b with data, target and stride, comparing bounds bit for bit and data against the BIN chunk.
+func (e *glbExporter) sameGeometryAccessor(a, b exportGLTFAccessor, data []byte, target, stride int) bool {
+	sameBits := func(x, y float32) bool { return math.Float32bits(x) == math.Float32bits(y) }
+	if a.Count != b.Count || a.Type != b.Type || a.ComponentType != b.ComponentType || a.Normalized != b.Normalized || !slices.EqualFunc(a.Min, b.Min, sameBits) || !slices.EqualFunc(a.Max, b.Max, sameBits) {
+		return false
+	}
+	v := e.bufferViews[a.BufferView]
+	return v.Target == target && v.ByteStride == stride && bytes.Equal(e.bufferViewBytes(a.BufferView), data)
 }
 
 // bufferViewBytes returns the bytes bufferView i holds in the BIN chunk written so far.

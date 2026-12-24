@@ -121,6 +121,10 @@ func (e *glbExporter) writeCustomAttributes(custom map[string]render3d.VertexAtt
 		if stride != elem {
 			byteStride = stride
 		}
+		if vertex {
+			attrs[name] = e.addGeometryAccessor(acc, buf, target, byteStride)
+			continue
+		}
 		acc.BufferView = e.addStridedBufferView(buf, target, byteStride)
 		attrs[name] = e.addAccessor(acc)
 	}

@@ -143,11 +143,10 @@ func (e *glbExporter) exportExtraColors(m *render3d.Mesh, hasColor0 bool, attrs 
 			binary.LittleEndian.PutUint32(buf[i*16+8:], math.Float32bits(cleanFloat32(c.Z)))
 			binary.LittleEndian.PutUint32(buf[i*16+12:], math.Float32bits(cleanFloat32(c.W)))
 		}
-		attrs[fmt.Sprintf("COLOR_%d", k+1)] = e.addAccessor(exportGLTFAccessor{
-			BufferView:    e.addBufferView(buf, 34962),
+		attrs[fmt.Sprintf("COLOR_%d", k+1)] = e.addGeometryAccessor(exportGLTFAccessor{
 			ComponentType: int(gltf.ComponentFloat),
 			Count:         n,
 			Type:          string(gltf.AccessorVec4),
-		})
+		}, buf, 34962, 0)
 	}
 }
