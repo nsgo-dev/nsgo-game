@@ -1288,7 +1288,7 @@ func TestOverflowKillOldestMixedLifetimesLargeBatchAndDirectMutation(t *testing.
 	wave1Kept, wave2Kept, wave3Kept := 0, 0, 0
 	for _, p := range big.Particles() {
 		switch {
-		case !(p.Position.X < 1) && p.Position.X <= 40:
+		case p.Position.X >= 1 && p.Position.X <= 40:
 			t.Fatalf("large-batch sort path failed to evict oldest particle X=%v", p.Position.X)
 		case p.Position.X >= 41 && p.Position.X <= 50:
 			wave1Kept++
