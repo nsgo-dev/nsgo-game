@@ -2004,6 +2004,9 @@ func TestOpenVDBKeepsGridsItDoesNotDecode(t *testing.T) {
 		if _, _, err := g.DensifyFloat32(nil); !errors.Is(err, render3d.ErrInvalidOpenVDB) || !strings.Contains(err.Error(), g.GridType) {
 			t.Errorf("densifying %s: %v, want ErrInvalidOpenVDB naming its type", name, err)
 		}
+		if _, err := g.DensifyTexture3DDesc(render3d.OpenVDBDensifyOptions{}); !errors.Is(err, render3d.ErrInvalidOpenVDB) || !strings.Contains(err.Error(), g.GridType) || strings.Contains(err.Error(), "nil grid") {
+			t.Errorf("densifying %s into a texture: %v, want ErrInvalidOpenVDB naming its type", name, err)
+		}
 	}
 
 	odd := index
