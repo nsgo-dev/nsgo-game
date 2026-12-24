@@ -8,14 +8,25 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
-// TestExportGLBVisibilityPointerHidesSkinnedMesh checks that a KHR_node_visibility pointer track naming a skinned node reaches every node that draws it: a glTF-skinned node it alone animates stays a transform-less mesh root instead of being split, and a node split for a transform channel, or drawing coarser LOD levels on nodes of their own, gets the track on the node keeping its transform and on each node carrying its mesh, so hiding it hides the mesh as KHR_node_visibility hides a node's subtree. The written pointers fed back as strings export the same bytes.
+// TestExportGLBVisibilityPointerHidesSkinnedMesh checks that a KHR_node_visibility pointer track naming a skinned node reaches every node that draws it: a glTF-skinned node it alone animates stays a transform-less mesh root instead of being split, and a node split for a transform channel, or drawing coarser LOD levels on nodes of their own (as a rigid node's LOD siblings are too), gets the track on the node keeping its transform and on each node carrying its mesh, so hiding it hides the mesh as KHR_node_visibility hides a node's subtree. The written pointers fed back as strings export the same bytes.
 func TestExportGLBVisibilityPointerHidesSkinnedMesh(t *testing.T) {
 	skinned := pointerSkinnedCases(t)
 	lodBuilt := buildSkinSetsModel(t, skinnedLODGLTF(t))
 	body := skinnedLODBody(t, lodBuilt).Node
+	crateDoc, _, _ := twoLODModelDoc(t, "Crate")
+	crateScene := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "prop", Model: "models/crate.glb"}}}}}
+	crateBuilt, err := scenemodel.Build(crateScene, scene3d.NewScene().Root(), &mapModelResolver{models: map[string]*gltf.Document{"models/crate.glb": crateDoc}})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	crate := crateBuilt.Objects["prop"].FindByName("Crate")
+	if crate == nil {
+		t.Fatal("no Crate node")
+	}
 	cases := []struct {
 		name    string
 		built   *scenemodel.Built
@@ -29,6 +40,7 @@ func TestExportGLBVisibilityPointerHidesSkinnedMesh(t *testing.T) {
 		{name: "envelope skin", built: skinned["envelope skin"].built, node: skinned["envelope skin"].node, targets: []string{"leg"}},
 		{name: "envelope skin split", built: skinned["envelope skin"].built, node: skinned["envelope skin"].node, split: true, targets: []string{"leg", "leg_mesh"}},
 		{name: "skinned lods", built: lodBuilt, node: body, lods: true, targets: []string{"Body", "Body_LOD1"}},
+		{name: "rigid lods", built: crateBuilt, node: crate, lods: true, targets: []string{"Crate", "Crate_LOD1"}},
 		{name: "skinned lods split", built: lodBuilt, node: body, lods: true, split: true, targets: []string{"Body_transform", "Body", "Body_LOD1"}},
 	}
 	for _, tc := range cases {
@@ -68,7 +80,7 @@ func TestExportGLBVisibilityPointerHidesSkinnedMesh(t *testing.T) {
 			if !slices.Equal(got, tc.targets) {
 				t.Fatalf("visibility pointers target %q, want %q", got, tc.targets)
 			}
-			if !drawsMesh {
+			if !drawsMesh && tc.built != crateBuilt {
 				t.Fatalf("no visibility pointer targets a node carrying the skinned mesh")
 			}
 			if !tc.split {
