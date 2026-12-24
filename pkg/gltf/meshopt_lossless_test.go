@@ -65,10 +65,11 @@ func attributeFixtureGLB(t testing.TB) ([]byte, map[string]int) {
 	var col8, joints []uint8
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			fx, fy := float32(x)*0.41-1.2, float32(y)*0.33-0.7
+			// Every product is converted on its own so arm64 cannot fuse it into a multiply-add and the fixture's bytes are the same on every architecture.
+			fx, fy := float32(float32(x)*0.41)-1.2, float32(float32(y)*0.33)-0.7
 			pos = append(pos, fx, fy, float32(float32(fx*fy)*0.5))
 			nx, ny, nz := float64(fx)*0.2, float64(fy)*0.5, 1.0
-			l := math.Sqrt(nx*nx + ny*ny + nz*nz)
+			l := math.Sqrt(float64(nx*nx) + float64(ny*ny) + float64(nz*nz))
 			nrm = append(nrm, float32(nx/l), float32(ny/l), float32(nz/l))
 			tan = append(tan, float32(nz/l), 0, float32(-nx/l), float32(1-2*(x%2)))
 			uv = append(uv, float32(x)/(w-1), float32(y)/(h-1))
