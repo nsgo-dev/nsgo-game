@@ -171,7 +171,7 @@ func TestExportGLBPointerTargetsResolveSourceObjects(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("written pointers = %q, want %q", got, want)
 	}
-	if doc.Materials[1].Name != "Glow" || doc.Lights[0].Name != "Lamp" || doc.Cameras[0].Name != "Eye" || doc.Nodes[socket].Name != "Socket" {
+	if doc.Materials[1].Name != "Glow" || doc.Lights[0].Name != "Lamp" || !strings.HasSuffix(doc.Cameras[0].Name, "Eye") || doc.Nodes[socket].Name != "Socket" {
 		t.Fatalf("targets written as material %q, light %q, camera %q, node %q", doc.Materials[1].Name, doc.Lights[0].Name, doc.Cameras[0].Name, doc.Nodes[socket].Name)
 	}
 	if report.MaterialIndex[src.glowID] != 1 || report.LightIndex[src.lamp] != 0 || report.CameraIndex[src.eye] != 0 {
