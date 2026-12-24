@@ -102,7 +102,9 @@ func TestFiltersMatchCompressGLB(t *testing.T) {
 	}{
 		{"oct", 8, func(d []byte) error { return meshopt.EncodeFilterOct(d, n, 8, 12, vecs) }, func(d []byte) error { return impl.EncodeFilterOct(d, n, 8, 12, vecs) }, func(d []byte) error { return impl.DecodeFilterOct(d, n, 8) }},
 		{"quat", 8, func(d []byte) error { return meshopt.EncodeFilterQuat(d, n, 8, 12, quats) }, func(d []byte) error { return impl.EncodeFilterQuat(d, n, 8, 12, quats) }, func(d []byte) error { return impl.DecodeFilterQuat(d, n, 8) }},
-		{"exp", 16, func(d []byte) error { return meshopt.EncodeFilterExp(d, n, 16, 15, vecs, meshopt.ExpSharedComponent) }, func(d []byte) error { return impl.EncodeFilterExp(d, n, 16, 15, vecs, impl.ExpSharedComponent) }, func(d []byte) error { return impl.DecodeFilterExp(d, n, 16) }},
+		{"exp separate", 16, func(d []byte) error { return meshopt.EncodeFilterExp(d, n, 16, 15, vecs, meshopt.ExpSeparate) }, func(d []byte) error { return impl.EncodeFilterExp(d, n, 16, 15, vecs, impl.ExpSeparate) }, func(d []byte) error { return impl.DecodeFilterExp(d, n, 16) }},
+		{"exp shared vector", 16, func(d []byte) error { return meshopt.EncodeFilterExp(d, n, 16, 15, vecs, meshopt.ExpSharedVector) }, func(d []byte) error { return impl.EncodeFilterExp(d, n, 16, 15, vecs, impl.ExpSharedVector) }, func(d []byte) error { return impl.DecodeFilterExp(d, n, 16) }},
+		{"exp shared component", 16, func(d []byte) error { return meshopt.EncodeFilterExp(d, n, 16, 15, vecs, meshopt.ExpSharedComponent) }, func(d []byte) error { return impl.EncodeFilterExp(d, n, 16, 15, vecs, impl.ExpSharedComponent) }, func(d []byte) error { return impl.DecodeFilterExp(d, n, 16) }},
 		{"color", 4, func(d []byte) error { return meshopt.EncodeFilterColor(d, n, 4, 8, colors) }, func(d []byte) error { return impl.EncodeFilterColor(d, n, 4, 8, colors) }, func(d []byte) error { return impl.DecodeFilterColor(d, n, 4) }},
 	} {
 		got, want := make([]byte, n*tc.stride), make([]byte, n*tc.stride)
@@ -118,6 +120,9 @@ func TestFiltersMatchCompressGLB(t *testing.T) {
 		if err := tc.decode(got); err != nil {
 			t.Fatalf("%s: decode: %v", tc.name, err)
 		}
+	}
+	if err := meshopt.EncodeFilterExp(make([]byte, 4), 1, 4, 15, vecs, meshopt.ExpSharedComponent+1); !errors.Is(err, meshopt.ErrLayout) {
+		t.Fatalf("exp with an unknown mode: got %v, want ErrLayout", err)
 	}
 	if err := meshopt.EncodeFilterOct(make([]byte, 4), 1, 4, 9, vecs); !errors.Is(err, meshopt.ErrLayout) {
 		t.Fatalf("oct with 9 bits in bytes: got %v, want ErrLayout", err)
