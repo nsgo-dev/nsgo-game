@@ -395,6 +395,13 @@ func (b *builder) applyLightmapSidecar(doc *sceneformat.SceneDoc, opts BuildOpti
 				part.Mesh.UV2s = uv2s
 			}
 			part.MeshID = meshID
+			if len(part.LODs) > 0 {
+				// Level 0 mirrors the part (PartLOD), and Renderer draws it from the level's own Mesh, MeshID and mesh key.
+				lv := &part.LODs[0]
+				lv.Mesh, lv.MeshID, lv.VertexColors, lv.Skin, lv.meshKey = part.Mesh, part.MeshID, part.VertexColors, part.Skin, part.meshKey
+				lv.Triangles, lv.Vertices = meshTriCount(part.Mesh), uint32(len(part.Mesh.Positions))
+				setPartLODLevels(part)
+			}
 		}
 		part.Lightmap = &PartLightmap{
 			Texture:            atlas.tex,

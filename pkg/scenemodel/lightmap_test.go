@@ -672,3 +672,96 @@ layers:
 		t.Fatalf("Meshes = %d with the sidecar, want %d as without it", built.Meshes, plain.Meshes)
 	}
 }
+
+// TestSidecarUV2KeepsLODZeroInStepWithItsPart checks that a lightmap sidecar's per-corner UV2 on a part with generated LODs updates level 0 with the part: Renderer draws level 0 from PartLOD's Mesh, MeshID and mesh key, so a stale level 0 would draw the geometry before the expansion under the old ID, with its vertex count and without UV2.
+func TestSidecarUV2KeepsLODZeroInStepWithItsPart(t *testing.T) {
+	glb := texturedSphereGLB(t, makeSubdividedUVSphere(16, 12), lodCheckerTexturePNG(t))
+	importSettings := []byte("version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - ratio: 0.25\n")
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name:    "world",
+			Objects: []sceneformat.ObjectDoc{{ID: "statue", Model: "models/statue.glb", Lightmap: &sceneformat.LightmapDoc{Static: true}}},
+		}},
+	}
+	assets := fstest.MapFS{
+		"models/statue.glb":             {Data: glb},
+		"models/statue.glb.import.yaml": {Data: importSettings},
+	}
+	plain, err := scenemodel.BuildWith(doc, scene3d.NewNode("root"), scenemodel.NewAssets(assets), scenemodel.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := plain.Drawables[0].Parts[0]
+	if len(before.LODs) != 2 || len(before.Mesh.Indices) == 0 {
+		t.Fatalf("statue part has %d LODs and %d indices, want 2 levels of an indexed mesh", len(before.LODs), len(before.Mesh.Indices))
+	}
+	corners := make([]math3d.Vec2, len(before.Mesh.Indices))
+	for i := range corners {
+		corners[i] = math3d.Vec2{X: float32(i%7) / 7, Y: float32(i%5) / 5}
+	}
+	uv2, err := render3d.EncodeUV2Buffer(corners)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lm bytes.Buffer
+	if err := png.Encode(&lm, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	sidecar, err := render3d.EncodeLightmapSidecar(&render3d.LightmapSidecarDoc{
+		Version:   render3d.LightmapSidecarVersion,
+		SceneHash: sceneformat.LightmapSceneHash(doc),
+		Atlases:   []render3d.LightmapAtlasDoc{{ID: "a0", Path: "scenes/statue.lm.png", Width: 4, Height: 4, Encoding: "rgbm", RGBMMaxRange: 8}},
+		Objects: []render3d.LightmapObjectDoc{{
+			Object:    "statue",
+			Atlas:     "a0",
+			Scale:     render3d.LightmapVec2{1, 1},
+			Intensity: 1,
+			UV2:       render3d.LightmapUV2Doc{Source: render3d.LightmapUV2Bin, Buffer: "scenes/statue.uv2.bin", VertexCount: len(corners), PerCorner: true},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const scenePath = "scenes/statue.scene.yaml"
+	assets[render3d.LightmapSidecarPath(scenePath)] = &fstest.MapFile{Data: sidecar}
+	assets["scenes/statue.lm.png"] = &fstest.MapFile{Data: lm.Bytes()}
+	assets["scenes/statue.uv2.bin"] = &fstest.MapFile{Data: uv2}
+	built, err := scenemodel.BuildWith(doc, scene3d.NewNode("root"), scenemodel.NewAssets(assets), scenemodel.BuildOptions{ScenePath: scenePath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := built.Drawables[0].Parts[0]
+	if p.Lightmap == nil || len(p.Mesh.Positions) != len(corners) || len(p.Mesh.UV2s) != len(corners) {
+		t.Fatalf("part has lightmap %v and %d vertices with %d UV2s, want the sidecar's %d corners", p.Lightmap != nil, len(p.Mesh.Positions), len(p.Mesh.UV2s), len(corners))
+	}
+	lv := p.LODs[0]
+	if lv.MeshID != p.MeshID || len(lv.Mesh.Positions) != len(p.Mesh.Positions) || len(lv.Mesh.UV2s) != len(p.Mesh.UV2s) || lv.Vertices != uint32(len(p.Mesh.Positions)) {
+		t.Fatalf("LOD 0 has MeshID %d, %d vertices (%d counted) and %d UV2s, want the part's %d, %d and %d", lv.MeshID, len(lv.Mesh.Positions), lv.Vertices, len(lv.Mesh.UV2s), p.MeshID, len(p.Mesh.Positions), len(p.Mesh.UV2s))
+	}
+	items := built.AppendDrawItems(nil)
+	if len(items) != 1 || len(items[0].LODs) != 2 {
+		t.Fatalf("%d draw items, want 1 with 2 LOD levels", len(items))
+	}
+	if got := items[0].LODs[0]; got.MeshID != p.MeshID || got.Vertices != uint32(len(p.Mesh.Positions)) {
+		t.Fatalf("draw item LOD 0 has MeshID %d and %d vertices, want the part's %d and %d", got.MeshID, got.Vertices, p.MeshID, len(p.Mesh.Positions))
+	}
+
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "lm-lod0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	r.SetViewport(32, 32)
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 1.5}, math3d.DegToRad(60), 1, 0.1, 100)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	stats, err := r.PrepareScene(cam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Vertices != uint64(len(p.Mesh.Positions)) {
+		t.Fatalf("Renderer drew %d vertices up close, want LOD 0's %d", stats.Vertices, len(p.Mesh.Positions))
+	}
+}
