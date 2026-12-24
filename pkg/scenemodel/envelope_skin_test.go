@@ -1728,3 +1728,64 @@ layers:
 		t.Fatalf("Meshes = %d, want 3: one for the sphere and one for each skinned copy", built.Meshes)
 	}
 }
+
+// TestDeformedEnvelopeSkinTakesOneMeshID checks that each copy of a deformed, envelope-skinned box takes one MeshID across the deform and the skin bake, while a deformed box without a skin still trades the shared box ID for one of its own and an undeformed box keeps the shared one.
+func TestDeformedEnvelopeSkinTakesOneMeshID(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: main
+    objects:
+      - id: j_left
+        x: -1
+      - id: j_right
+        x: 1
+      - id: bent_skin
+        mesh: box
+        array: {count: 2, offset: [3, 0, 0]}
+        deform: [{kind: bend, angle: 90}]
+        skin:
+          joints: [j_left, j_right]
+      - id: bent
+        mesh: box
+        x: -3
+        deform: [{kind: bend, angle: 90}]
+      - id: ball
+        mesh: sphere
+        "y": 2
+      - id: crate
+        mesh: box
+        "y": -2
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make(map[uint32]string)
+	byObject := make(map[string]uint32)
+	skinned := 0
+	for _, d := range built.Drawables {
+		for _, p := range d.Parts {
+			if prev, ok := ids[p.MeshID]; ok {
+				t.Fatalf("MeshID %d names parts of %q and %q", p.MeshID, prev, d.Object)
+			}
+			ids[p.MeshID] = d.Object
+			byObject[d.Object] = p.MeshID
+			if p.Skin != nil {
+				skinned++
+			}
+		}
+	}
+	if skinned != 2 || len(ids) != 5 {
+		t.Fatalf("%d skinned parts and %d MeshIDs, want 2 skinned copies and 5 IDs", skinned, len(ids))
+	}
+	// The deformed box still reserves the shared box ID that crate draws with, so there is no gap: one ID per skinned copy, the box, the deformed box and the sphere.
+	if built.Meshes != 5 {
+		t.Fatalf("Meshes = %d, want 5: one for each skinned copy, the shared box, the deformed box and the sphere", built.Meshes)
+	}
+	if byObject["bent"] == byObject["crate"] {
+		t.Fatalf("the deformed box draws with the shared box MeshID %d", byObject["crate"])
+	}
+}

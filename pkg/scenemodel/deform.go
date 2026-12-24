@@ -8,7 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
-// deformObject applies o.Deform to the geometry built for o: every part of the drawables from startDrawables on, each of their LOD levels, and the CSG collision meshes queued from startColliders on. Every deform measures its bounds once over the parts' finest meshes, so all parts, LOD levels and colliders of the object bend as one shape. Each deformed mesh is a fresh copy with its own MeshID and no canonical mesh key, so the shared primitive and CSG caches, and the GPU meshes the renderer shares through them, are never changed.
+// deformObject applies o.Deform to the geometry built for o: every part of the drawables from startDrawables on, each of their LOD levels, and the CSG collision meshes queued from startColliders on. Every deform measures its bounds once over the parts' finest meshes, so all parts, LOD levels and colliders of the object bend as one shape. Each deformed mesh is a fresh copy with a MeshID of its own (the one it already held alone, or a new one in place of a shared canonical ID, see replacedMeshID) and no canonical mesh key, so the shared primitive and CSG caches, and the GPU meshes the renderer shares through them, are never changed.
 func (b *builder) deformObject(o *sceneformat.ObjectDoc, startDrawables, startColliders int) {
 	drawables := b.built.Drawables[startDrawables:]
 	colliders := b.pendingCSGColliders[startColliders:]
@@ -60,7 +60,7 @@ func (b *builder) deformObject(o *sceneformat.ObjectDoc, startDrawables, startCo
 		bounds := math3d.AABBEmpty()
 		for i := range d.Parts {
 			p := &d.Parts[i]
-			refreshPartGeometry(p, b.allocUniqueMeshID)
+			refreshPartGeometry(p, b.replacedMeshID)
 			bounds = bounds.Union(p.Mesh.Bounds())
 		}
 		if d.Node != nil {

@@ -2121,7 +2121,7 @@ func (b *builder) meshOrModel(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 				return &objectFieldError{field: "subdivide", err: fmt.Errorf("scenemodel: subdivide %s: %w", o.Mesh, err)}
 			}
 		}
-		// The part gets its MeshID in finalizeEnvelopeSkins, which gives every envelope-skinned part a fresh one once its geometry is baked.
+		mid = b.allocUniqueMeshID()
 	} else {
 		mesh, err = b.shape(o.Mesh, levels)
 		if err != nil {
@@ -2282,6 +2282,17 @@ func (b *builder) allocUniqueMeshID() uint32 {
 	id := b.nextMeshID
 	b.nextMeshID++
 	return id
+}
+
+// replacedMeshID returns the MeshID for geometry the build replaces on a part (or LOD level) holding id under key: a part keeps an ID allocUniqueMeshID gave it, which no other part holds and no Renderer has seen yet, and takes a fresh one in place of a shared canonical ID. Steps that replace geometry one after another (deform, a lightmap sidecar's UV2, an envelope skin) so give the part one ID between them.
+func (b *builder) replacedMeshID(id uint32, key meshKey) uint32 {
+	if !key.valid {
+		return id
+	}
+	if canonical, ok := b.meshIDs[key]; ok && canonical != id {
+		return id
+	}
+	return b.allocUniqueMeshID()
 }
 
 // materialID returns the ID of the material k, giving it the next one on first use.

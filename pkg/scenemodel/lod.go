@@ -152,7 +152,8 @@ func (b *Built) GeometryChanged(d *Drawable) {
 				lv.morph = partMorph(&Part{Mesh: lv.Mesh, morph: lv.morph})
 			}
 		}
-		refreshPartGeometry(p, func() uint32 {
+		// A Renderer may hold the old geometry under any of the IDs, so every one is fresh.
+		refreshPartGeometry(p, func(uint32, meshKey) uint32 {
 			id := uint32(b.Meshes)
 			b.Meshes++
 			return id
@@ -167,16 +168,16 @@ func (b *Built) GeometryChanged(d *Drawable) {
 	}
 }
 
-// refreshPartGeometry gives p and its LODs fresh MeshIDs from alloc, drops their shared mesh keys, syncs level 0 with p, recounts each level and rebuilds the level chains of a rigid part (setPartLODLevels).
-func refreshPartGeometry(p *Part, alloc func() uint32) {
-	p.MeshID = alloc()
+// refreshPartGeometry gives p and its LODs the MeshIDs newID returns for their current IDs and mesh keys, drops their shared mesh keys, syncs level 0 with p, recounts each level and rebuilds the level chains of a rigid part (setPartLODLevels).
+func refreshPartGeometry(p *Part, newID func(id uint32, key meshKey) uint32) {
+	p.MeshID = newID(p.MeshID, p.meshKey)
 	p.meshKey = meshKey{}
 	for k := range p.LODs {
 		lv := &p.LODs[k]
 		if k == 0 {
 			lv.Mesh, lv.MeshID, lv.VertexColors = p.Mesh, p.MeshID, p.VertexColors
 		} else {
-			lv.MeshID = alloc()
+			lv.MeshID = newID(lv.MeshID, lv.meshKey)
 		}
 		lv.meshKey = meshKey{}
 		lv.Triangles, lv.Vertices = meshTriCount(lv.Mesh), uint32(len(lv.Mesh.Positions))
