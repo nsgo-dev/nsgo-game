@@ -921,9 +921,23 @@
               "minimum": -3.4028234663852886e+38,
               "maximum": 3.4028234663852886e+38
             },
+            "rimLightingMix": {
+              "description": "RimLightingMix is how far the rim follows the scene's lighting, from 0, the same on every side, to 1, multiplied by the ambient light and the directional lights that reach the surface, so it goes dark where none does.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
             "ramp": {
               "description": "Ramp is the slash-separated path, relative to the project root, of an sRGB ramp image, such as a 256x1 gradient, that each light's share is read from instead of the bands: the color of its middle row at U = clamp(N·L, 0, 1), from its left end where the light grazes or misses the surface to its right end facing the light, always clamped. A cast shadow moves the lookup to the left end (softened by smoothness) and a face shadow map's lit share takes the place of N·L, so bands, threshold, shadowColor and shadowColorKeyOnly do not apply; empty draws bands.",
               "type": "string"
+            },
+            "rampRange": {
+              "description": "RampRange is the part of N·L Ramp covers: \"lit\", or empty, reads it at U = clamp(N·L, 0, 1), so every surface facing away from a light takes its left end; \"full\" reads it at U = N·L * 0.5 + 0.5, half-Lambert, so its left half shades the side facing away, from the opposite of the light to the terminator. Each light then adds its share there too.",
+              "type": "string",
+              "enum": [
+                "lit",
+                "full"
+              ]
             },
             "smoothness": {
               "description": "Smoothness softens each edge between two bands, and the edge of a cast shadow, from 0 (hard steps) to 0.5 (a blend as wide as a band), measured in bands on each side of the edge.",
@@ -7027,9 +7041,23 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "rimLightingMix": {
+          "description": "RimLightingMix is how far the rim follows the scene's lighting, from 0, the same on every side, to 1, multiplied by the ambient light and the directional lights that reach the surface, so it goes dark where none does.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
         "ramp": {
           "description": "Ramp is the slash-separated path, relative to the project root, of an sRGB ramp image, such as a 256x1 gradient, that each light's share is read from instead of the bands: the color of its middle row at U = clamp(N·L, 0, 1), from its left end where the light grazes or misses the surface to its right end facing the light, always clamped. A cast shadow moves the lookup to the left end (softened by smoothness) and a face shadow map's lit share takes the place of N·L, so bands, threshold, shadowColor and shadowColorKeyOnly do not apply; empty draws bands.",
           "type": "string"
+        },
+        "rampRange": {
+          "description": "RampRange is the part of N·L Ramp covers: \"lit\", or empty, reads it at U = clamp(N·L, 0, 1), so every surface facing away from a light takes its left end; \"full\" reads it at U = N·L * 0.5 + 0.5, half-Lambert, so its left half shades the side facing away, from the opposite of the light to the terminator. Each light then adds its share there too.",
+          "type": "string",
+          "enum": [
+            "lit",
+            "full"
+          ]
         },
         "smoothness": {
           "description": "Smoothness softens each edge between two bands, and the edge of a cast shadow, from 0 (hard steps) to 0.5 (a blend as wide as a band), measured in bands on each side of the edge.",

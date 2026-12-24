@@ -141,6 +141,16 @@ func TestToonRampCoord(t *testing.T) {
 			t.Fatalf("toonRampCoord(N·L %v, visibility %v) = %v, want %v", tc.ndl, tc.vis, got, tc.want)
 		}
 	}
+	ts.RampFullRange = true
+	for _, tc := range []struct{ ndl, vis, want float32 }{{1, 1, 1}, {0, 1, 0.5}, {-0.5, 1, 0.25}, {-1, 1, 0}, {0.8, 0, 0}} {
+		if got := toonRampCoord(ts, tc.ndl, tc.vis); !(math.Abs(float64(got-tc.want)) <= 1e-6) {
+			t.Fatalf("full-range toonRampCoord(N·L %v, visibility %v) = %v, want %v", tc.ndl, tc.vis, got, tc.want)
+		}
+	}
+	m := &Material{Shading: MaterialToon, Toon: ToonShading{Ramp: &Texture{Name: "ramp"}, RampFullRange: true}}
+	if _, ext := toonDrawExt(m); ext[1] != 2 {
+		t.Fatalf("full-range ramp flag = %v, want 2", ext[1])
+	}
 }
 
 // TestMapSamplerRepeatOverride checks that a map's repeat replaces the material's address modes and an unset one keeps them.

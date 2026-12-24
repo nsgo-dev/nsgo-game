@@ -311,8 +311,12 @@ type ToonSettings struct {
 	RimThreshold *float32 `yaml:"rimThreshold,omitempty"`
 	// RimSmoothness softens the rim's edge, in 1 - N·V on each side of RimThreshold, from 0 (hard) to 0.5; nil is DefaultToonRimSmoothness.
 	RimSmoothness *float32 `yaml:"rimSmoothness,omitempty"`
+	// RimLightingMix is how far the rim follows the scene's lighting, from 0, the same on every side, to 1, multiplied by the ambient light and the directional lights that reach the surface, so it goes dark where none does.
+	RimLightingMix float32 `yaml:"rimLightingMix,omitempty"`
 	// Ramp is the slash-separated path, relative to the project root, of an sRGB ramp image, such as a 256x1 gradient, that each light's share is read from instead of the bands: the color of its middle row at U = clamp(N·L, 0, 1), from its left end where the light grazes or misses the surface to its right end facing the light, always clamped. A cast shadow moves the lookup to the left end (softened by smoothness) and a face shadow map's lit share takes the place of N·L, so bands, threshold, shadowColor and shadowColorKeyOnly do not apply; empty draws bands.
 	Ramp string `yaml:"ramp,omitempty"`
+	// RampRange is the part of N·L Ramp covers: "lit", or empty, reads it at U = clamp(N·L, 0, 1), so every surface facing away from a light takes its left end; "full" reads it at U = N·L * 0.5 + 0.5, half-Lambert, so its left half shades the side facing away, from the opposite of the light to the terminator. Each light then adds its share there too.
+	RampRange string `yaml:"rampRange,omitempty" schema:"enum=lit|full"`
 	// Smoothness softens each edge between two bands, and the edge of a cast shadow, from 0 (hard steps) to 0.5 (a blend as wide as a band), measured in bands on each side of the edge.
 	Smoothness float32 `yaml:"smoothness,omitempty"`
 	// Threshold is the N·L at which the darkest band ends, from -1 up to but not including 1, the brighter bands sharing the rest of the range evenly; unset spaces every edge evenly, the first at 1/bands. 0 puts it on the terminator, where a light stops reaching the surface.
@@ -1320,8 +1324,14 @@ func validateLayerMap(field string, m *TextureMap) error {
 	return validateTextureMap(field, m)
 }
 
-// validateToonRim checks toon.rimColor, toon.rimThreshold in [0, 1] and toon.rimSmoothness in [0, 0.5].
+// validateToonRim checks toon.rampRange, toon.rimColor, toon.rimThreshold and toon.rimLightingMix in [0, 1] and toon.rimSmoothness in [0, 0.5].
 func validateToonRim(t *ToonSettings) error {
+	if t.RampRange != "" && !contains([]string{"lit", "full"}, t.RampRange) {
+		return loaderr.Errorf("toon.rampRange", "set toon.rampRange to lit or full", "resource: material toon rampRange %q is unknown", t.RampRange)
+	}
+	if err := checkUnit("toon.rimLightingMix", "material toon rimLightingMix", t.RimLightingMix); err != nil {
+		return err
+	}
 	if t.RimColor != "" {
 		if _, err := csscolor.Parse(t.RimColor); err != nil {
 			return loaderr.Errorf("toon.rimColor", "set toon.rimColor to a valid CSS color such as #ff4040", "resource: material toon rimColor %q: %w", t.RimColor, err)

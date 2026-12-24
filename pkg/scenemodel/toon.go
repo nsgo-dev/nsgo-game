@@ -175,8 +175,11 @@ func toonRim(t ToonShading, ndv float32) math3d.Vec3 {
 	return toonRimColor(t).Scale(strength * f)
 }
 
-// toonRampCoord returns the U at which the toon shader reads t's ramp for a light at ndl = N·L (unclamped) with filtered shadow visibility shadowVis, on a part without a face shadow map: clamp(ndl, 0, 1) times the share of the light the cast shadow leaves (toonShadowStep at t's smoothness), so a shadowed surface reads the ramp's left end.
+// toonRampCoord returns the U at which the toon shader reads t's ramp for a light at ndl = N·L (unclamped) with filtered shadow visibility shadowVis, on a part without a face shadow map: clamp(ndl, 0, 1), or ndl * 0.5 + 0.5 with t.RampFullRange, times the share of the light the cast shadow leaves (toonShadowStep at t's smoothness), so a shadowed surface reads the ramp's left end.
 func toonRampCoord(t ToonShading, ndl, shadowVis float32) float32 {
+	if t.RampFullRange {
+		ndl = ndl*0.5 + 0.5
+	}
 	return min(max(ndl, 0), 1) * toonShadowStep(shadowVis, toonExtParams(t)[3])
 }
 
@@ -188,7 +191,7 @@ func toonRampMap(m *Material) *Texture {
 	return m.Toon.Ramp
 }
 
-// toonDrawExt returns the toon_rim and toon_ext vectors the toon shader reads after ext_params for material m: toonRimColor in toon_rim.xyz and toonRimShape's edge in its w, the softness in toon_ext.x and 1 in toon_ext.y when m has a ramp Renderer draws (toonRampMap).
+// toonDrawExt returns the toon_rim and toon_ext vectors the toon shader reads after ext_params for material m: toonRimColor in toon_rim.xyz and toonRimShape's edge in its w, the softness in toon_ext.x and 1, or 2 with RampFullRange, in toon_ext.y when m has a ramp Renderer draws (toonRampMap).
 func toonDrawExt(m *Material) (rim, ext [4]float32) {
 	c := toonRimColor(m.Toon)
 	threshold, smooth := toonRimShape(m.Toon)
@@ -196,6 +199,9 @@ func toonDrawExt(m *Material) (rim, ext [4]float32) {
 	ext[0] = smooth
 	if toonRampMap(m) != nil {
 		ext[1] = 1
+		if m.Toon.RampFullRange {
+			ext[1] = 2
+		}
 	}
 	return rim, ext
 }
@@ -456,6 +462,7 @@ struct SmToonParams {
 	shade_direct_on: bool,
 	shade_direct: vec3<f32>,
 	ramp_on: bool,
+	ramp_full: bool,
 }
 
 // sm_toon_oct_decode matches octDecode24.
@@ -588,7 +595,9 @@ fn sm_toon_light(n: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, vis: f32, base
 	if (p.face_on) {
 		band = min(sm_toon_face(l, p), sm_toon_shadow(vis, p));
 	} else if (p.ramp_on) {
-		band = clamp(dot(n, l), 0.0, 1.0) * sm_toon_shadow(vis, p);
+		// toonRampCoord.
+		let ndl = dot(n, l);
+		band = clamp(select(ndl, ndl * 0.5 + 0.5, p.ramp_full), 0.0, 1.0) * sm_toon_shadow(vis, p);
 	} else {
 		band = sm_toon_band(dot(n, l), vis, p);
 	}
@@ -829,8 +838,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	toon.face_map_left = face_map_left;
 	toon.shade_direct_on = false;
 	toon.shade_direct = vec3<f32>(0.0, 0.0, 0.0);
-	// toon_rim and toon_ext hold toonDrawExt: the rim color and edge, the rim softness and the ramp flag.
+	// toon_rim and toon_ext hold toonDrawExt: the rim color and edge, the rim softness, and 1 for a ramp or 2 for one over the full N·L range.
 	toon.ramp_on = pbr_draw.toon_ext.y > 0.5;
+	toon.ramp_full = pbr_draw.toon_ext.y > 1.5;
 	let rim_strength = f32((pbr_draw.visibility.w >> 4u) & 4095u) / 4095.0;
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
 	var lit = shade_toon_clustered_layered(in.world_pos, n, base.rgb, toon, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ssao);
@@ -1202,6 +1212,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let shade_lin = select(vec3<f32>(1.0, 1.0, 1.0), sm_mtoon_srgb_to_linear(shade_raw.rgb), mtoon.layers.x > 0.5);
 	toon.shade_direct = mtoon.shade_color.rgb * shade_lin;
 	toon.ramp_on = pbr_draw.toon_ext.y > 0.5;
+	toon.ramp_full = pbr_draw.toon_ext.y > 1.5;
 
 	let rim_strength = f32((pbr_draw.visibility.w >> 4u) & 4095u) / 4095.0;
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
@@ -1214,7 +1225,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 		sh_gi_contrib = sh_gi * (0.31830989 * probe_ibl.params.x * ssao);
 		lit = lit + base.rgb * sh_gi_contrib;
 	}
-	if (mtoon.shift_rimlift.z > 0.5) {
+	let parametric_rim = mtoon.shift_rimlift.z > 0.5;
+	if (parametric_rim || rim_strength > 0.0) {
 		let rim_fresnel = pow(clamp(1.0 - clamp(dot(n, view_dir), 0.0, 1.0) + mtoon.shift_rimlift.y, 0.0, 1.0), max(mtoon.rim_params.w, 0.00001));
 		let rim_lin = select(vec3<f32>(1.0, 1.0, 1.0), sm_mtoon_srgb_to_linear(rim_raw.rgb), mtoon.layers.w > 0.5);
 		var rim_light = (lights.ambient.xyz + hemisphere_fill(n)) * ssao + sh_gi_contrib;
@@ -1239,9 +1251,11 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 			rim_light = rim_light + rad * dl_band;
 		}
 		let rim_mix = mix(vec3<f32>(1.0, 1.0, 1.0), rim_light, mtoon.layers2.y);
-		lit = lit + mtoon.rim_params.xyz * rim_lin * rim_fresnel * rim_mix;
-	} else if (rim_strength > 0.0) {
-		lit = lit + sm_toon_rim(n, view_dir, rim_strength);
+		var rim = mtoon.rim_params.xyz * rim_lin * rim_fresnel;
+		if (!parametric_rim) {
+			rim = sm_toon_rim(n, view_dir, rim_strength);
+		}
+		lit = lit + rim * rim_mix;
 	}
 	if (mtoon.shift_rimlift.w > 0.5) {
 		let mc_lin = sm_mtoon_srgb_to_linear(matcap_raw.rgb);
