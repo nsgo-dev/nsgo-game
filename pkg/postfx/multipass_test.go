@@ -958,10 +958,13 @@ func TestMultiPassChainProgramNilAndEffectImagesAndResizeSlotReuse(t *testing.T)
 	defer pipe.Dispose()
 	u := []core.Uniforms{{"Intensity": 1.0}, {"Intensity": 1.0}}
 	if hasShaderCompiler {
+		// The frame grows with the view, as a game's frame does. Drawing the 16x12 frame over 24x18 instead puts the centers of every third row and column exactly on a frame texel edge (1.5 / 18 * 12 = 1.0), where the texel a GPU reads depends on the last bit of its float32 arithmetic, which neither GLSL (division may be 2.5 ULP off) nor the shader compilers pin down: Linux's OpenGL reads the row above there, while Reference and Metal read the row below, one gradient step (20) apart.
+		frame24 := makeRichScene(24, 18)
+		frame24Src := core.ImageSource{Pixels: frame24, Version: 2}
 		d1 := &core.Drawing{}
 		pipe.Draw(d1, frameSrc, core.Bounds{Size: core.Size{Width: 16, Height: 12}}, u, nil)
 		d2 := &core.Drawing{}
-		pipe.Draw(d2, frameSrc, core.Bounds{Size: core.Size{Width: 24, Height: 18}}, u, nil)
+		pipe.Draw(d2, frame24Src, core.Bounds{Size: core.Size{Width: 24, Height: 18}}, u, nil)
 		if pipe.ResizeCount() != 1 {
 			t.Fatalf("ResizeCount = %d, want 1", pipe.ResizeCount())
 		}
@@ -969,12 +972,12 @@ func TestMultiPassChainProgramNilAndEffectImagesAndResizeSlotReuse(t *testing.T)
 			t.Fatal("expected shaded drawings before and after resize")
 		}
 		// Verify GPU parity after resize too!
-		ref24, err := pipe.Reference(frame, 24, 18, u)
+		ref24, err := pipe.Reference(frame24, 24, 18, u)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if supportsWindowlessCanvasShaders(t) {
-			gpu24 := renderPipelineGPU(t, pipe, frame, 24, 18, u, nil)
+			gpu24 := renderPipelineGPU(t, pipe, frame24, 24, 18, u, nil)
 			assertImageNear(t, "multi-tex resized GPU vs Reference", gpu24, ref24, 2)
 		}
 	}
