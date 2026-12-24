@@ -201,9 +201,11 @@ func Physics3D(b Physics3DBindings) modding.ModModule {
 				if err != nil {
 					return err
 				}
-				return applyPhysicsWithFiniteCheck(body, func() {
-					body.ApplyImpulse(imp)
-				})
+				if err := checkLinearImpulse(body, imp); err != nil {
+					return err
+				}
+				body.ApplyImpulse(imp)
+				return nil
 			},
 			"applyImpulseAtPoint": func(cx *core.Scope, bodyID float64, impulse, worldPoint Vec3) error {
 				if _, err := requireCap(cx, CapPhysics3DForce, ModulePhysics3D, "applyImpulseAtPoint"); err != nil {
@@ -225,9 +227,11 @@ func Physics3D(b Physics3DBindings) modding.ModModule {
 				if err != nil {
 					return err
 				}
-				return applyPhysicsWithFiniteCheck(body, func() {
-					body.ApplyImpulseAtPoint(imp, pt)
-				})
+				if err := checkImpulseAtPoint(body, imp, pt); err != nil {
+					return err
+				}
+				body.ApplyImpulseAtPoint(imp, pt)
+				return nil
 			},
 			"applyAngularImpulse": func(cx *core.Scope, bodyID float64, impulse Vec3) error {
 				if _, err := requireCap(cx, CapPhysics3DForce, ModulePhysics3D, "applyAngularImpulse"); err != nil {
@@ -245,9 +249,11 @@ func Physics3D(b Physics3DBindings) modding.ModModule {
 				if err != nil {
 					return err
 				}
-				return applyPhysicsWithFiniteCheck(body, func() {
-					body.ApplyAngularImpulse(imp)
-				})
+				if err := checkAngularImpulse(body, imp); err != nil {
+					return err
+				}
+				body.ApplyAngularImpulse(imp)
+				return nil
 			},
 			"applyForce": func(cx *core.Scope, bodyID float64, force Vec3, dt float64) error {
 				if _, err := requireCap(cx, CapPhysics3DForce, ModulePhysics3D, "applyForce"); err != nil {
@@ -265,9 +271,11 @@ func Physics3D(b Physics3DBindings) modding.ModModule {
 				if err != nil {
 					return err
 				}
-				return applyPhysicsWithFiniteCheck(body, func() {
-					body.ApplyImpulse(imp)
-				})
+				if err := checkLinearImpulse(body, imp); err != nil {
+					return err
+				}
+				body.ApplyImpulse(imp)
+				return nil
 			},
 			"applyForceAtPoint": func(cx *core.Scope, bodyID float64, force, worldPoint Vec3, dt float64) error {
 				if _, err := requireCap(cx, CapPhysics3DForce, ModulePhysics3D, "applyForceAtPoint"); err != nil {
@@ -289,9 +297,11 @@ func Physics3D(b Physics3DBindings) modding.ModModule {
 				if err != nil {
 					return err
 				}
-				return applyPhysicsWithFiniteCheck(body, func() {
-					body.ApplyImpulseAtPoint(imp, pt)
-				})
+				if err := checkImpulseAtPoint(body, imp, pt); err != nil {
+					return err
+				}
+				body.ApplyImpulseAtPoint(imp, pt)
+				return nil
 			},
 		},
 	}
@@ -326,18 +336,48 @@ func isFinitePhysicsVec3(v physics3d.Vec3) bool {
 	return isFinite32(v.X) && isFinite32(v.Y) && isFinite32(v.Z)
 }
 
-func applyPhysicsWithFiniteCheck(body *physics3d.Body, fn func()) error {
-	prevVel := body.Vel
-	prevAngVel := body.AngVel
-	prevSleeping := body.Sleeping
-	fn()
-	if !isFinitePhysicsVec3(body.Vel) || !isFinitePhysicsVec3(body.AngVel) {
-		body.Vel = prevVel
-		body.AngVel = prevAngVel
-		body.Sleeping = prevSleeping
-		return fmt.Errorf("modstd: physics3d body %d impulse/force overflowed velocity", body.ID)
+// physics3d.Body's ApplyImpulse, ApplyAngularImpulse, and ApplyImpulseAtPoint silently skip any part whose float32 velocity change would be non-finite, so the body is never poisoned but the caller cannot tell its call was dropped. The checks below repeat that arithmetic with the same FMA-free physics3d.Vec3 and SymMat3 operations so a mod's overflowing call is refused with an error before the body is touched, instead of half-applying or silently doing nothing.
+
+// checkLinearImpulse refuses imp when its velocity change on b's unlocked linear axes, or the resulting velocity, overflows float32.
+func checkLinearImpulse(b *physics3d.Body, imp physics3d.Vec3) error {
+	if b.AllowedDOFs&physics3d.LockLinearX != 0 {
+		imp.X = 0
+	}
+	if b.AllowedDOFs&physics3d.LockLinearY != 0 {
+		imp.Y = 0
+	}
+	if b.AllowedDOFs&physics3d.LockLinearZ != 0 {
+		imp.Z = 0
+	}
+	dv := imp.Scale(b.InvMass)
+	if !isFinitePhysicsVec3(dv) || !isFinitePhysicsVec3(b.Vel.Add(dv)) {
+		return fmt.Errorf("modstd: physics3d body %d impulse/force overflows velocity", b.ID)
 	}
 	return nil
+}
+
+// checkAngularImpulse refuses angImp when b can rotate and angImp, its angular velocity change, or the resulting angular velocity overflows float32. WorldInvInertiaTensor already zeroes locked axes' rows and columns, so a finite angImp needs no separate masking.
+func checkAngularImpulse(b *physics3d.Body, angImp physics3d.Vec3) error {
+	invT := b.WorldInvInertiaTensor()
+	if invT.IsZero() {
+		return nil
+	}
+	if !isFinitePhysicsVec3(angImp) {
+		return fmt.Errorf("modstd: physics3d body %d angular impulse/torque overflows float32", b.ID)
+	}
+	dw := invT.MulVec(angImp)
+	if !isFinitePhysicsVec3(dw) || !isFinitePhysicsVec3(b.AngVel.Add(dw)) {
+		return fmt.Errorf("modstd: physics3d body %d impulse/force overflows angular velocity", b.ID)
+	}
+	return nil
+}
+
+// checkImpulseAtPoint refuses imp applied at worldPoint when either its linear part or its torque about b's center of mass would overflow, keeping the call all-or-nothing.
+func checkImpulseAtPoint(b *physics3d.Body, imp, worldPoint physics3d.Vec3) error {
+	if err := checkLinearImpulse(b, imp); err != nil {
+		return err
+	}
+	return checkAngularImpulse(b, worldPoint.Sub(b.WorldCenterOfMass()).Cross(imp))
 }
 
 func parsePhysicsRay(from, to Vec3, opts *PhysicsRaycastOptions) (physics3d.Vec3, physics3d.Vec3, physics3d.LayerMask, error) {
