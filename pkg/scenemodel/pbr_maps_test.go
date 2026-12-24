@@ -234,6 +234,10 @@ func assertStripeOnly(t *testing.T, name string, img *image.RGBA) {
 	}
 	lit := 0
 	for row, l := range rows {
+		if math.IsNaN(l) {
+			t.Errorf("%s: row %d luma is NaN", name, row)
+			continue
+		}
 		switch {
 		case row == 3 || row == 4:
 			if l > 200 {
@@ -241,7 +245,7 @@ func assertStripeOnly(t *testing.T, name string, img *image.RGBA) {
 			} else if !(l <= 10) {
 				t.Errorf("%s: row %d luma %.1f is neither the stripe nor dark", name, row, l)
 			}
-		case !(l <= 10):
+		case l > 10:
 			t.Errorf("%s: row %d luma %.1f glows outside the emissive map's stripe", name, row, l)
 		}
 	}

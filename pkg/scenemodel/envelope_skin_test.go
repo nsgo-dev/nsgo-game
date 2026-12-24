@@ -119,23 +119,26 @@ func TestSkinEnvelopeWeightsAndDeterminism(t *testing.T) {
 			}
 			return acc
 		}
+		if math.IsNaN(float64(pos.Y)) {
+			t.Fatalf("vertex %d has a NaN height", i)
+		}
 		switch {
-		case !(pos.Y <= 0.90):
+		case pos.Y > 0.90:
 			hipHits++
 			if !(weightFor(0) >= 0.9) {
 				t.Errorf("vertex %d near hip (y=%.3f): hip weight = %.3f, want >= 0.9 (joints=%v weights=%v)", i, pos.Y, weightFor(0), j, w)
 			}
-		case !(math.Abs(float64(pos.Y-0.62)) >= 0.03):
+		case math.Abs(float64(pos.Y-0.62)) < 0.03:
 			kneeHits++
 			if !(weightFor(0) > 0.1) || !(weightFor(1) > 0.1) {
 				t.Errorf("vertex %d near knee (y=%.3f): hip=%.3f knee=%.3f, want both > 0.1", i, pos.Y, weightFor(0), weightFor(1))
 			}
-		case !(pos.Y <= 0.36) && !(pos.Y >= 0.48):
+		case pos.Y > 0.36 && pos.Y < 0.48:
 			shinHits++
 			if !(weightFor(1) >= 0.8) {
 				t.Errorf("vertex %d on shin (y=%.3f): knee weight = %.3f, want >= 0.8", i, pos.Y, weightFor(1))
 			}
-		case !(pos.Y >= 0.25):
+		case pos.Y < 0.25:
 			ankleHits++
 			if !(weightFor(2) >= 0.4) {
 				t.Errorf("vertex %d near ankle (y=%.3f): ankle weight = %.3f, want >= 0.4 (joints=%v weights=%v)", i, pos.Y, weightFor(2), j, w)

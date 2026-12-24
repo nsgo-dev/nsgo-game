@@ -618,9 +618,12 @@ func TestBevelRoundsRandomWalkExits(t *testing.T) {
 		}
 		// The two larger coordinates of a point on the box say how far the nearest edge is.
 		c := []float64{math.Abs(float64(exit.pos.X)), math.Abs(float64(exit.pos.Y)), math.Abs(float64(exit.pos.Z))}
+		if slices.ContainsFunc(c, math.IsNaN) {
+			t.Fatalf("exit at %v has a NaN coordinate", exit.pos)
+		}
 		slices.Sort(c)
 		switch edge := half - c[1]; {
-		case !(edge <= radius+1e-4):
+		case edge > radius+1e-4:
 			if exit.n != exit.geomN {
 				t.Fatalf("exit %v from an edge leaves by %v, want %v", edge, exit.n, exit.geomN)
 			}
