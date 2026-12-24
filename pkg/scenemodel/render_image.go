@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -357,18 +358,23 @@ func (ir *ImageRenderer) Close() {
 	}
 }
 
+// imageCameraObject returns the camera object an image render draws from. It refuses one with a panorama, which a rasterized frame cannot show.
 func imageCameraObject(built *Built, cameraID string) (*Camera, error) {
+	var c *Camera
 	if cameraID != "" {
-		for _, c := range built.Cameras {
-			if c != nil && c.Object == cameraID {
-				return c, nil
-			}
+		i := slices.IndexFunc(built.Cameras, func(c *Camera) bool { return c != nil && c.Object == cameraID })
+		if i < 0 {
+			return nil, errors.New("scenemodel: camera not found: " + cameraID)
 		}
-		return nil, errors.New("scenemodel: camera not found: " + cameraID)
+		c = built.Cameras[i]
+	} else {
+		var ok bool
+		if c, ok = built.ActiveCameraObject(); !ok {
+			return nil, errors.New("scenemodel: scene has no active camera")
+		}
 	}
-	c, ok := built.ActiveCameraObject()
-	if !ok {
-		return nil, errors.New("scenemodel: scene has no active camera")
+	if p := c.Doc.Panorama; p != nil {
+		return nil, fmt.Errorf("scenemodel: camera %q has a %s panorama, which only the path tracer draws (lightbake.RenderCamera, or game render -renderer pathtrace)", c.Object, p.Kind)
 	}
 	return c, nil
 }

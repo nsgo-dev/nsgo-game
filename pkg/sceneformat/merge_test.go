@@ -770,7 +770,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.ParticlesAttach2D]():         2,
 		reflect.TypeFor[sceneformat.ParticlesFollowDoc]():        3,
 		reflect.TypeFor[sceneformat.LightDoc]():                  24,
-		reflect.TypeFor[sceneformat.Camera3DDoc]():               19,
+		reflect.TypeFor[sceneformat.Camera3DDoc]():               21,
 		reflect.TypeFor[sceneformat.ReflectionProbeDoc]():        11,
 		reflect.TypeFor[sceneformat.PlanarReflectionProbeDoc]():  11,
 		reflect.TypeFor[sceneformat.LightProbeGridDoc]():         5,
@@ -1258,11 +1258,13 @@ func TestMergeKeepsSkyLightingCSGAndSoundFields(t *testing.T) {
 	ours.Environment.Glow = &sceneformat.GlowDoc{Intensity: sceneformat.Float32(0.5)}
 	ours.Layers[0].Objects[0].Light.Bake = "static"
 	ours.Layers[0].Objects[1].Camera.DOF = &sceneformat.DOFDoc{FocusDistance: 4}
+	ours.Layers[0].Objects[1].Camera.Panorama = &sceneformat.PanoramaDoc{Kind: "equirectangular"}
 	ours.Layers[0].Objects[3].Sound = &sceneformat.SoundEmitterDoc{Sound: "sfx/hum.ogg", Loop: true}
 
 	theirs.Environment.Sky.Update = "incremental"
 	theirs.Environment.Antialiasing = "fxaa"
 	theirs.Layers[0].Objects[0].Light.Shadow = sceneformat.ShadowSettings{Bias: 0.01}
+	theirs.Layers[0].Objects[1].Camera.MotionBlur = &sceneformat.MotionBlurDoc{Shutter: 0.5}
 	theirs.Layers[0].Objects[2].CSG.Size = [3]float32{2, 1, 1}
 	theirs.Layers[0].Objects[3].Lightmap = &sceneformat.LightmapDoc{Static: true}
 	door := theirs.Overrides["door"]
@@ -1286,6 +1288,9 @@ func TestMergeKeepsSkyLightingCSGAndSoundFields(t *testing.T) {
 	objs := res.Doc.Layers[0].Objects
 	if l := objs[0].Light; l.Bake != "static" || l.Shadow.Bias != 0.01 {
 		t.Errorf("merged light = %+v", l)
+	}
+	if c := objs[1].Camera; c.Panorama == nil || c.Panorama.Kind != "equirectangular" || c.MotionBlur == nil || c.MotionBlur.Shutter != 0.5 {
+		t.Errorf("merged camera panorama = %+v, motion blur %+v", c.Panorama, c.MotionBlur)
 	}
 	if c := objs[1].Camera; c.DOF == nil || c.DOF.FocusDistance != 4 {
 		t.Errorf("merged camera = %+v", c)
