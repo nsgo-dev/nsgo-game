@@ -29,6 +29,10 @@ type LineDrawable struct {
 	// Material supplies the line's base color, emissive color, alpha mode,
 	// alpha cutoff, render queue offset, and depth state.
 	Material Material
+	// MaterialID identifies Material among the materials of one Built, as Part.MaterialID does, when HasMaterialID is true. ExportGLB writes one glTF material per ID, shared by the parts, point clouds and lines of that ID, so give every drawable of one ID the same Material; lines with equal geometry and ID share one glTF mesh. Build sets it for glTF line primitives.
+	MaterialID uint32
+	// HasMaterialID reports whether MaterialID is set. Without it ExportGLB writes Material as a glTF material of this line's own.
+	HasMaterialID bool
 	// LocalBounds is the object-space AABB enclosing Mesh.
 	LocalBounds math3d.AABB
 	// Custom holds application-specific per-vertex attributes (names starting
@@ -36,10 +40,8 @@ type LineDrawable struct {
 	// POSITION, COLOR_0, and indices.
 	Custom map[string]render3d.VertexAttribute
 
-	hasMaterialID bool
-	materialID    uint32
-	materialKey   materialKey
-	materialName  string
+	materialKey  materialKey
+	materialName string
 }
 
 // appendMeshLines ingests glTF ModeLines, ModeLineStrip, and ModeLineLoop
@@ -123,10 +125,10 @@ func (g *gltfObject) appendMeshLines(id string, at *scene3d.Node, mi int) error 
 			Object:        id,
 			Mesh:          lm,
 			Material:      mat,
+			MaterialID:    matID,
+			HasMaterialID: true,
 			LocalBounds:   bounds,
 			Custom:        custom,
-			hasMaterialID: true,
-			materialID:    matID,
 			materialKey:   matKey,
 			materialName:  matName,
 		})

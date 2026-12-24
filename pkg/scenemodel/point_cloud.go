@@ -31,6 +31,10 @@ type PointCloudDrawable struct {
 	// Material supplies base color, emissive color, optional sprite texture,
 	// alpha mode, alpha cutoff, render queue offset, and depth state.
 	Material Material
+	// MaterialID identifies Material among the materials of one Built, as Part.MaterialID does, when HasMaterialID is true. ExportGLB writes one glTF material per ID, shared by the parts, point clouds and lines of that ID, so give every drawable of one ID the same Material; point clouds with equal points and ID share one glTF mesh. Build sets it for glTF point primitives.
+	MaterialID uint32
+	// HasMaterialID reports whether MaterialID is set. Without it ExportGLB writes Material as a glTF material of this point cloud's own.
+	HasMaterialID bool
 	// Size is the point diameter in pixels when SizeAttenuation is false, or in
 	// world units when SizeAttenuation is true. Zero defaults to
 	// [render3d.DefaultPointSize].
@@ -47,10 +51,8 @@ type PointCloudDrawable struct {
 	// POSITION, COLOR_0, and _RADIUS/_SIZE.
 	Custom map[string]render3d.VertexAttribute
 
-	hasMaterialID bool
-	materialID    uint32
-	materialKey   materialKey
-	materialName  string
+	materialKey  materialKey
+	materialName string
 }
 
 const (
@@ -157,8 +159,8 @@ func (g *gltfObject) appendMeshPoints(id string, at *scene3d.Node, mi int) error
 			SizeAttenuation: sizeAttenuation,
 			LocalBounds:     bounds,
 			Custom:          custom,
-			hasMaterialID:   true,
-			materialID:      matID,
+			MaterialID:      matID,
+			HasMaterialID:   true,
 			materialKey:     matKey,
 			materialName:    matName,
 		})

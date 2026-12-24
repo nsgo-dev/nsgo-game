@@ -1023,3 +1023,115 @@ func TestExportGLBFlattenSkinnedJointNodeSplitsPointCloud(t *testing.T) {
 		t.Fatalf("skinnedNodes=%d pointNodes=%d, want 1/1", skinnedNodes, pointNodes)
 	}
 }
+
+// codeBuiltSharedMaterialScene returns a Built whose two point clouds and two lines, each pair with equal geometry on its own node, and one triangle part all draw mat; withID gives the clouds, lines and part MaterialID 3.
+func codeBuiltSharedMaterialScene(withID bool) *scenemodel.Built {
+	mat := scenemodel.Material{
+		Name:      "Shared",
+		BaseColor: math3d.Vec4{X: 0.2, Y: 0.4, Z: 0.6, W: 1},
+		Roughness: 1,
+	}
+	positions := []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}}
+	built := &scenemodel.Built{}
+	for i, name := range []string{"CloudA", "CloudB"} {
+		n := scene3d.NewNode(name)
+		n.Local.Pos = math3d.Vec3{X: float32(i)}
+		built.PointClouds = append(built.PointClouds, &scenemodel.PointCloudDrawable{
+			Node:          n,
+			Object:        name,
+			Cloud:         render3d.PointCloud{Positions: positions},
+			Material:      mat,
+			Size:          4,
+			MaterialID:    3,
+			HasMaterialID: withID,
+		})
+	}
+	for i, name := range []string{"LineA", "LineB"} {
+		n := scene3d.NewNode(name)
+		n.Local.Pos = math3d.Vec3{Y: float32(i)}
+		built.Lines = append(built.Lines, &scenemodel.LineDrawable{
+			Node:          n,
+			Object:        name,
+			Mesh:          render3d.LineMesh{Mode: render3d.LineModeStrip, Positions: positions},
+			Material:      mat,
+			MaterialID:    3,
+			HasMaterialID: withID,
+		})
+	}
+	tri := scene3d.NewNode("Tri")
+	tri.Local.Pos = math3d.Vec3{Z: 1}
+	built.Drawables = append(built.Drawables, &scenemodel.Drawable{
+		Node:   tri,
+		Object: "Tri",
+		Parts: []scenemodel.Part{{
+			Mesh: render3d.Mesh{
+				Positions: positions,
+				Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+				Indices:   []uint32{0, 1, 2},
+			},
+			MeshID:     1,
+			Material:   mat,
+			MaterialID: 3,
+		}},
+	})
+	return built
+}
+
+// exportedNodeMeshes exports built and returns the loaded document with the mesh index of each named node.
+func exportedNodeMeshes(t *testing.T, built *scenemodel.Built) (*gltf.Document, map[string]int) {
+	t.Helper()
+	var report scenemodel.ExportReport
+	data := exportBytes(t, built, scenemodel.ExportOptions{Report: &report})
+	validateGLBSpec(t, data)
+	if len(report.Skipped) != 0 {
+		t.Fatalf("unexpected skipped: %+v", report.Skipped)
+	}
+	doc, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meshes := make(map[string]int, len(doc.Nodes))
+	for _, n := range doc.Nodes {
+		meshes[n.Name] = n.Mesh
+	}
+	return doc, meshes
+}
+
+// TestExportGLBCodeBuiltMaterialIDSharesMaterialAndMesh checks that point clouds and lines built in code with HasMaterialID share one glTF material with the part of the same MaterialID, and that copies with equal geometry share one mesh (#5070).
+func TestExportGLBCodeBuiltMaterialIDSharesMaterialAndMesh(t *testing.T) {
+	doc, meshes := exportedNodeMeshes(t, codeBuiltSharedMaterialScene(true))
+	if len(doc.Materials) != 1 || doc.Materials[0].Name != "Shared" {
+		t.Fatalf("materials = %+v, want one named Shared", doc.Materials)
+	}
+	if meshes["CloudA"] < 0 || meshes["CloudA"] != meshes["CloudB"] {
+		t.Fatalf("cloud meshes = %d, %d, want one shared mesh", meshes["CloudA"], meshes["CloudB"])
+	}
+	if meshes["LineA"] < 0 || meshes["LineA"] != meshes["LineB"] {
+		t.Fatalf("line meshes = %d, %d, want one shared mesh", meshes["LineA"], meshes["LineB"])
+	}
+	if len(doc.Meshes) != 3 {
+		t.Fatalf("got %d meshes, want 3 (part, points, lines)", len(doc.Meshes))
+	}
+	for name, mode := range map[string]gltf.PrimitiveMode{"CloudA": gltf.ModePoints, "LineA": gltf.ModeLineStrip, "Tri": gltf.ModeTriangles} {
+		prims := doc.Meshes[meshes[name]].Primitives
+		if len(prims) != 1 || prims[0].Mode != mode || prims[0].Material != 0 {
+			t.Fatalf("%s primitives = %+v, want one mode %d primitive with material 0", name, prims, mode)
+		}
+	}
+}
+
+// TestExportGLBCodeBuiltWithoutMaterialIDWritesOwnMaterials checks that point clouds and lines built in code without HasMaterialID keep writing one glTF material and one mesh each, apart from the part's material, even when they share a Material value and MaterialID (#5070).
+func TestExportGLBCodeBuiltWithoutMaterialIDWritesOwnMaterials(t *testing.T) {
+	doc, meshes := exportedNodeMeshes(t, codeBuiltSharedMaterialScene(false))
+	if len(doc.Materials) != 5 {
+		t.Fatalf("got %d materials, want 5 (part, two clouds, two lines)", len(doc.Materials))
+	}
+	seen := map[int]string{}
+	for _, name := range []string{"CloudA", "CloudB", "LineA", "LineB", "Tri"} {
+		mi := meshes[name]
+		if other, ok := seen[mi]; ok || mi < 0 {
+			t.Fatalf("%s mesh %d is shared with %q", name, mi, other)
+		}
+		seen[mi] = name
+	}
+}
