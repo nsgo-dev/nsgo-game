@@ -105,7 +105,7 @@ func TestApplySceneCameraFStopPanorama(t *testing.T) {
 	// The thin lens of the perspective camera also moves the image plane back, which the angles of a panorama leave out: focus/(focus-focal).
 	want := float64(apply(lens).DepthOfField.LensBlur) * (5 - 0.3) / 5
 	got := float64(apply(lens + ", panorama: {kind: fisheye-equisolid, focalLength: 300, sensorSize: 24}").DepthOfField.LensBlur)
-	if math.Abs(got/want-1) > 0.01 {
+	if !(math.Abs(got/want-1) <= 0.01) {
 		t.Errorf("fisheye LensBlur %v, want about %v", got, want)
 	}
 
