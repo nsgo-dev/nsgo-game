@@ -98,7 +98,7 @@ func pcacheComponent(name string) (pcacheAttr, int) {
 	return pcacheIgnored, 0
 }
 
-// ParsePointCache decodes a Unity VFX Graph point cache (.pcache), in its ascii or binary_little_endian form, version 1.0.
+// ParsePointCache decodes a Unity VFX Graph point cache (.pcache), in its ascii or binary form, version 1.0. Binary data is little-endian, as the format defines it; the header may also call it binary_little_endian.
 //
 // It reads position.x/y/z (required), normal.x/y/z, color.r/g/b with optional color.a (or color.x/y/z/w), and uv.x/y (or uv.u/v), in float, int or uchar properties; uchar values are normalized to [0, 1] and colors are clamped to [0, 1]. Other properties are skipped. It refuses a missing or repeated header line, an unknown property type, a partial normal, color or UV, no points, non-finite values, and a body shorter or longer than its elements.
 func ParsePointCache(data []byte) (PointCache, error) {
@@ -131,11 +131,11 @@ func ParsePointCache(data []byte) (PointCache, error) {
 				return PointCache{}, errors.New("particles: point cache declares its format twice")
 			}
 			if len(fields) != 3 || fields[2] != "1.0" {
-				return PointCache{}, fmt.Errorf("particles: point cache format line %q must be \"format ascii 1.0\" or \"format binary_little_endian 1.0\"", line)
+				return PointCache{}, fmt.Errorf("particles: point cache format line %q must be \"format ascii 1.0\" or \"format binary 1.0\"", line)
 			}
 			switch fields[1] {
 			case "ascii":
-			case "binary_little_endian":
+			case "binary", "binary_little_endian":
 				binaryBody = true
 			default:
 				return PointCache{}, fmt.Errorf("particles: unsupported point cache format %q", fields[1])
