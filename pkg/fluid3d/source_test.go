@@ -132,3 +132,31 @@ func TestSourceEnumStrings(t *testing.T) {
 		t.Fatal("unexpected enum strings")
 	}
 }
+
+// TestSourceNoJitterAddsNoVelocity checks that vorticity's seeded perturbation moves the air around a still source, and that NoJitter leaves the air exactly at rest (#5038).
+func TestSourceNoJitterAddsNoVelocity(t *testing.T) {
+	moving := func(noJitter bool) int {
+		d, err := fluid3d.NewDomain(fluid3d.Config{NX: 8, NY: 8, NZ: 8, StepRate: 24, Substeps: 1, Seed: 5, Vorticity: 1, PressureIterations: 4})
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := fluid3d.SourceFromLocalBounds(fluid3d.SourceSphere, [3]float32{}, [3]float32{0.6, 0.6, 0.6}, 2, 0, [3]float32{})
+		src.NoJitter = noJitter
+		d.Step(src)
+		n := 0
+		for _, grid := range [][]float32{d.VelX(), d.VelY(), d.VelZ()} {
+			for _, v := range grid {
+				if v != 0 {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	if n := moving(false); n == 0 {
+		t.Fatal("the jittered source moved no air, so the test shows nothing")
+	}
+	if n := moving(true); n != 0 {
+		t.Fatalf("%d faces move around a NoJitter source, want none", n)
+	}
+}

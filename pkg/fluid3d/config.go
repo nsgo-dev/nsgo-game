@@ -133,7 +133,7 @@ type Config struct {
 	StepRate float32
 	// Substeps splits each fixed step into this many sub-steps; zero defaults to 1.
 	Substeps int
-	// Seed initializes deterministic per-step curl perturbation inside active sources.
+	// Seed initializes deterministic per-step curl perturbation inside active sources that do not set NoJitter.
 	Seed uint64
 	// Boundary selects BoundaryClosed or BoundaryOpen.
 	Boundary Boundary
@@ -191,6 +191,8 @@ type Source struct {
 	Velocity [3]float32
 	// Fuel is the fuel injection rate per second; it is ignored by domains whose Config.ReactionSpeed is zero.
 	Fuel float32
+	// NoJitter leaves out the seeded curl perturbation Config.Vorticity adds to the source's cells, so the source adds exactly its own velocity.
+	NoJitter bool
 }
 
 // GridDims computes aspect-matched grid dimensions (nx, ny, nz) for a domain with the given

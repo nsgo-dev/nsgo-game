@@ -31,7 +31,7 @@ struct GPUSource {
 	m3: vec4<f32>,              // DomainToSource column 3
 	vel_rate: vec4<f32>,        // xyz = velocity, w = rate (EmitAdd) or density (EmitReplace)
 	temp_fuel: vec4<f32>,       // x = temperature, y = fuel, z = shape (0=sphere, 1=box, 2=mask), w = mode (0=add, 1=replace)
-	extra: vec4<u32>,           // xy = source index * jitterSrcMul (u64 lo, hi), z = first mask weight in masks (SourceMask only)
+	extra: vec4<u32>,           // xy = source index * jitterSrcMul (u64 lo, hi), z = first mask weight in masks (SourceMask only), w = 1 without jitter
 }
 
 struct SourceBlock {
@@ -255,7 +255,7 @@ fn source_face_half(s: u32, axis: u32, x: u32, y: u32, z: u32) -> f32 {
 	}
 	let src = sources.items[s];
 	var jit = 0.0;
-	if (params.vort.y > 0.0) {
+	if (params.vort.y > 0.0 && src.extra.w == 0u) {
 		let scale = params.vort.y * w;
 		let u = jitter_unit(jitter_base(s, x, y, z), axis + 1u);
 		if (axis == 1u) {
@@ -922,7 +922,7 @@ fn pack_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
 // WriteGrid stage bindings: 2 uniform buffers (params, dynamic field slot) + 3 storage buffers (1 ro, 2 rw).
 const gpuDomainWriteGridWGSL = gpuDomainTypesWGSL + `
 struct WriteField {
-	field: vec4<u32>,           // x = GridField index
+	field: vec4<u32>,           // x = GridField index, y = operation (0 = replace, 1 = add, 2 = max; scalar grids only)
 }
 
 @group(0) @binding(0) var<uniform> params: FluidParams;
@@ -930,6 +930,16 @@ struct WriteField {
 @group(0) @binding(2) var<storage, read> stage: array<f32>;
 @group(0) @binding(3) var<storage, read_write> scalar_in: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> vel_a: array<f32>;
+
+fn combine(old: f32, val: f32) -> f32 {
+	if (wfield.field.y == 1u) {
+		return old + val;
+	}
+	if (wfield.field.y == 2u) {
+		return max(old, val);
+	}
+	return val;
+}
 
 // face_value is the value WriteGrid gives a face from the cell grid at stage offset base: the mean of the two cells it separates, or its only cell's value on the domain wall, as the CPU fallback writes fluid3d.Domain's faces.
 fn face_value(base: u32, lo: u32, hi: u32, pos: u32, n_axis: u32) -> f32 {
@@ -963,13 +973,13 @@ fn write_grid(@builtin(global_invocation_id) gid: vec3<u32>) {
 		let val = stage[base + idx];
 		var s = scalar_in[idx];
 		if (f == 0u) {
-			s.x = val;
+			s.x = combine(s.x, val);
 		} else if (f == 1u) {
-			s.y = val;
+			s.y = combine(s.y, val);
 		} else if (f == 2u) {
-			s.z = val;
+			s.z = combine(s.z, val);
 		} else {
-			s.w = val;
+			s.w = combine(s.w, val);
 		}
 		scalar_in[idx] = s;
 		return;
@@ -981,5 +991,39 @@ fn write_grid(@builtin(global_invocation_id) gid: vec3<u32>) {
 	} else if (f == 6u && i < nx && j < ny) {
 		vel_a[params.faces.y + i + nx * (j + ny * k)] = face_value(base, cell_idx(i, j, max(k, 1u) - 1u), cell_idx(i, j, min(k, nz - 1u)), k, nz);
 	}
+}
+`
+
+// ReadGridFields stage bindings: 2 uniform buffers (params, dynamic field slot) + 2 storage buffers (1 ro, 1 rw). read_scalar copies one scalar grid out of the interleaved scalars, so a caller that wants one grid reads back 4 bytes per cell.
+const gpuDomainReadScalarWGSL = gpuDomainTypesWGSL + `
+struct ReadField {
+	field: vec4<u32>,           // x = GridField index
+}
+
+@group(0) @binding(0) var<uniform> params: FluidParams;
+@group(0) @binding(1) var<uniform> rfield: ReadField;
+@group(0) @binding(2) var<storage, read> scalar_in: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> read_out: array<f32>;
+
+@compute @workgroup_size(4, 4, 4)
+fn read_scalar(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let nx = params.dims.x;
+	let ny = params.dims.y;
+	let nz = params.dims.z;
+	if (gid.x >= nx || gid.y >= ny || gid.z >= nz) {
+		return;
+	}
+	let idx = cell_idx(gid.x, gid.y, gid.z);
+	let s = scalar_in[idx];
+	let f = rfield.field.x;
+	var val = s.x;
+	if (f == 1u) {
+		val = s.y;
+	} else if (f == 2u) {
+		val = s.z;
+	} else if (f == 3u) {
+		val = s.w;
+	}
+	read_out[f * nx * ny * nz + idx] = val;
 }
 `

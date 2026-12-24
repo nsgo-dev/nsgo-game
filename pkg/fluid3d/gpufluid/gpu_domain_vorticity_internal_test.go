@@ -359,11 +359,9 @@ func testVorticityConfinementKernelMatchesReference(t *testing.T, sr probeRender
 		return math.Float32frombits(uint32(params[off]) | uint32(params[off+1])<<8 | uint32(params[off+2])<<16 | uint32(params[off+3])<<24)
 	}
 	u, v, w := cellsToFaces(cfg.NX, cfg.NY, cfg.NZ, vel)
-	before := [3][]float32{}
-	before[0], before[1], before[2] = cellVelocities(cfg.NX, cfg.NY, cfg.NZ, u, v, w)
+	before := cellVelocities(cfg.NX, cfg.NY, cfg.NZ, u, v, w)
 	wu, wv, ww := refConfinement(cfg.NX, cfg.NY, cfg.NZ, [3]float32{f32(32), f32(36), f32(40)}, f32(112), u, v, w)
-	want := [3][]float32{}
-	want[0], want[1], want[2] = cellVelocities(cfg.NX, cfg.NY, cfg.NZ, wu, wv, ww)
+	want := cellVelocities(cfg.NX, cfg.NY, cfg.NZ, wu, wv, ww)
 	have := [3][]float32{got.VelX, got.VelY, got.VelZ}
 	var maxDelta, maxErr float64
 	for a := range 3 {
@@ -380,4 +378,9 @@ func testVorticityConfinementKernelMatchesReference(t *testing.T, sr probeRender
 	if !(maxErr <= 1e-5) {
 		t.Fatalf("max |GPU - reference| = %.3g, want <= 1e-5", maxErr)
 	}
+}
+
+// cellVelocities averages all three axes of MAC faces onto cell centers.
+func cellVelocities(nx, ny, nz int, u, v, w []float32) [3][]float32 {
+	return [3][]float32{cellVelocity(nx, ny, nz, GridVelX, u), cellVelocity(nx, ny, nz, GridVelY, v), cellVelocity(nx, ny, nz, GridVelZ, w)}
 }

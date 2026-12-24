@@ -683,6 +683,9 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64, ho
 		velAlpha := velRate / (1 + velRate)
 		// Seeded curl perturbation breaks symmetry in centered plumes when vorticity is enabled.
 		jitterAmp := float32(float32(d.cfg.Vorticity*3.0) * dt)
+		if src.NoJitter {
+			jitterAmp = 0
+		}
 
 		for k := k0; k < k1; k++ {
 			pz := float32((float32(k)+0.5)*invNZ) - 0.5
