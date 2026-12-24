@@ -143,7 +143,13 @@ nav := mesh.NavMesh()
 path, ok := nav.FindPath(start, goal)
 ```
 
-`File.NavFilter` returns the `pathfind3d.NavFilter` the file's `areas` describe, and `File.NavMeshSet` and `File.TiledNavMeshSet` install it as the set's `Filter`, so `NavMeshSet.FindPath` and the agents `NavMeshSet.NewAgent` creates without a filter of their own prefer a road at cost 0.25 and never enter an excluded area. With a single mesh, pass it in `NavAgentConfig.Filter` or to `FindPathWithFilter`.
+`File.NavFilter` returns the `pathfind3d.NavFilter` the file's `areas` describe, and `File.NavMeshSet` and `File.TiledNavMeshSet` install it as the set's `Filter`, so `NavMeshSet.FindPath` and the agents `NavMeshSet.NewAgent` creates without a filter of their own prefer a road at cost 0.25 and never enter an excluded area. With a single mesh, pass it in `NavAgentConfig.Filter` or to `FindPathWithFilter`; for the `path_agent` components of a scene, set it as `BuiltScene.NavFilter3D` beside `NavMesh3D`:
+
+```go
+filter := file.NavFilter()
+built.NavMesh3D = mesh.NavMesh()
+built.NavFilter3D = &filter
+```
 
 `Mesh.NavMesh` turns each coarse convex `Polygon` into one `NavPoly` with its area and flags, linked across shared edges, attaching its baked height triangulation as a `pathfind3d.PolyDetail` whenever the surface is non-planar so A\* stays compact while `HeightAt`, `GetPolyHeight`, `MoveAlongSurface`, and `FindPath` follow ramps, stairs, and terrain at the exact baked heights and keep stacked floors apart. Its `VerticalTolerance` is the larger of the agent's height and climb, so `FindPolygon` snaps a point to the surface under or over it within that distance. For dynamic obstacles and chunk streaming, call `Mesh.TiledNavMesh(tileSize)` to build a `*pathfind3d.TiledNavMesh`, or call `navbake3d.BakeTile(g, settings, agent, coord, tileSize, origin)` to voxel-bake a single `*pathfind3d.NavTile` aligned to a `world3d.ChunkCoord` with an erosion border.
 

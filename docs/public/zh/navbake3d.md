@@ -143,7 +143,13 @@ nav := mesh.NavMesh()
 path, ok := nav.FindPath(start, goal)
 ```
 
-`File.NavFilter` 返回文件 `areas` 描述的 `pathfind3d.NavFilter`，`File.NavMeshSet` 和 `File.TiledNavMeshSet` 把它设为集合的 `Filter`，因此 `NavMeshSet.FindPath` 以及 `NavMeshSet.NewAgent` 创建的未自带过滤器的代理会优先走代价 0.25 的道路，并且从不进入被排除的区域。只用单个网格时，把它传给 `NavAgentConfig.Filter` 或 `FindPathWithFilter`。
+`File.NavFilter` 返回文件 `areas` 描述的 `pathfind3d.NavFilter`，`File.NavMeshSet` 和 `File.TiledNavMeshSet` 把它设为集合的 `Filter`，因此 `NavMeshSet.FindPath` 以及 `NavMeshSet.NewAgent` 创建的未自带过滤器的代理会优先走代价 0.25 的道路，并且从不进入被排除的区域。只用单个网格时，把它传给 `NavAgentConfig.Filter` 或 `FindPathWithFilter`；要用于场景的 `path_agent` 组件，就把它和 `NavMesh3D` 一起设为 `BuiltScene.NavFilter3D`：
+
+```go
+filter := file.NavFilter()
+built.NavMesh3D = mesh.NavMesh()
+built.NavFilter3D = &filter
+```
 
 `Mesh.NavMesh` 将每个粗粒度凸 `Polygon` 转为 `NavMesh` 中带有其区域和标志的一个 `NavPoly` 并通过共享边连接，仅在表面非共面时将烘焙出的高度三角剖分作为 `pathfind3d.PolyDetail` 附加其上，使 A\* 图保持紧凑的同时，让 `HeightAt`、`GetPolyHeight`、`MoveAlongSurface` 与 `FindPath` 按精确烘焙高度沿坡道、台阶和地形行进并保持叠层分离。其 `VerticalTolerance` 取代理身高与可攀爬高度中的较大者，所以 `FindPolygon` 会把一个点吸附到其上方或下方该距离以内的表面上。如需运行时动态障碍物与区块流式加载，可调用 `Mesh.TiledNavMesh(tileSize)` 构建 `*pathfind3d.TiledNavMesh`，或调用 `navbake3d.BakeTile(g, settings, agent, coord, tileSize, origin)` 按 `world3d.ChunkCoord` 带边界外扩地独立体素烘焙单个 `*pathfind3d.NavTile`。
 

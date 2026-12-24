@@ -711,9 +711,11 @@ type pathAgentRuntime struct {
 	pendingZ              float32
 
 	// is3D selects BuiltScene.NavMesh3D and pathfind3d.NavAgent; it is fixed when the controller is built.
-	is3D    bool
-	mesh3D  *pathfind3d.NavMesh
-	agent3D *pathfind3d.NavAgent
+	is3D   bool
+	mesh3D *pathfind3d.NavMesh
+	// sceneFilter3D is the BuiltScene.NavFilter3D that agent3D's filter was layered over.
+	sceneFilter3D *pathfind3d.NavFilter
+	agent3D       *pathfind3d.NavAgent
 
 	// awaitArrival is set while agent3D walks toward a target whose arrival has not been handled yet, so a target the agent already stands on still counts as reached.
 	awaitArrival bool
