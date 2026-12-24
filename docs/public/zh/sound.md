@@ -484,6 +484,8 @@ func startAdaptiveMusic(mixer *sound.Mixer, lib *resource.Library) (*sound.Inter
 
 当 `audio.CanSchedule` 为真且音频片段在引擎的 `audio.SoundLimits` 范围内时，`InteractiveMusic` 通过 `audio.Now` 与 `audio.Voice.StartAt` 调度切换、`via` 过门及同步 stem，使切换精准落在下一拍/下一小节，且各 stem 在同一采样时刻起播；当 `audio.CanSchedule` 为假（或长曲目超出 `SoundLimits`）时，自动回退到基于最近引擎帧的 `audio.Player`，同样支持 `Blocked()` / `Mixer.Unblock()`、暂停与总线闪避。可使用 `FadeStemVolume` 平滑淡入淡出单条 stem，使用 `PlayPlaylist` / `SetPlaylistSeed` 运行顺序或按种子确定性乱序的交叉淡化播放列表（跨循环无相邻重复），并通过 `SetTiming`（或 `InteractiveOptions.Timing`）接入变速/变拍的 `*rhythm.Timing`。完整示例见 [`examples/adaptivemusic`](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/adaptivemusic)。
 
+设置了 `loop: true` 的片段可以只循环一个区间：给出 `loopStart` 与 `loopEnd`（单位为秒，`loopEnd` 默认为片段结尾）时，第一遍从片段开头播放到 `loopEnd`，之后每一遍都从 `loopStart` 开始，因此前奏只播放一次，无需单独成为一个片段。所有 stem 使用同一区间。两者都未设置时，如果第一个音源是内存中的 WAV 且带有制作时写入的循环点，则循环该区间，与 `PlayAuthoredLoop` 相同。`Beat` 与 `Bar` 在循环中持续累加，而 `at: beat | bar | clipEnd` 与 `enter: sameTime | sameBar` 按区间内的位置计算。
+
 切换的 `enter`（`MusicTransition.Enter`）决定目标片段从哪里开始：`start`（默认）从头播放；`sameTime` 从离场片段已播放到的位置开始，按目标片段长度取模；`sameBar` 从同一小节开始（按目标片段的完整小节数取模），并落在该小节内已到达的整拍上。这样共享小节网格的各强度层会接着当前乐句继续，而不是从头重来。经过 `via` 时，播放位置在过门期间继续推进。`audio.Voice` 无法从中途开始播放声音，因此从非开头位置进入的目标片段改用 `audio.Player` 播放：所有 stem 定位到同一位置，并在最近的引擎帧上一起起播；恰好落在循环点上的仍按精确采样调度。
 
 `Stinger(clip, at)` 在当前音乐之上，于下一拍或下一小节（或立即）播放一次不循环的片段；`audio.CanSchedule` 为真时精确调度到该拍。音乐保持原有音量继续播放，`Beat`、`OnBeat`、`OnBar` 与排队中的切换都不受影响。`at` 为空时取该片段在 `stingers` 中的设置，否则为下一拍。叠加片段在节拍时钟暂停时一同等待，`Stop`、`Play` 与 `PlayPlaylist` 会停止它。

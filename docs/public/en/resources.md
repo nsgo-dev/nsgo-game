@@ -270,7 +270,7 @@ buses:
 
 ### music
 
-An adaptive music piece (`*.music.yaml`) with tempo (`bpm`), meter (`beatsPerBar`), named `clips` (single `source` or synchronized `stems`, optional `loop` and `next`), `transitions` (`from` clip name or `"*"`, `to`, `at: immediate | beat | bar | clipEnd`, `enter: start | sameTime | sameBar`, `fadeOut`, `fadeIn`, optional `via` stinger), `stingers` played over the music (`clip` naming a clip without `loop`, default `at: immediate | beat | bar`), and an optional `playlist` (`order: linear | sequential | shuffle`, `crossfade`, `seed`).
+An adaptive music piece (`*.music.yaml`) with tempo (`bpm`), meter (`beatsPerBar`), named `clips` (single `source` or synchronized `stems`, optional `loop`, with `loopStart` and `loopEnd` in seconds, and `next`), `transitions` (`from` clip name or `"*"`, `to`, `at: immediate | beat | bar | clipEnd`, `enter: start | sameTime | sameBar`, `fadeOut`, `fadeIn`, optional `via` stinger), `stingers` played over the music (`clip` naming a clip without `loop`, default `at: immediate | beat | bar`), and an optional `playlist` (`order: linear | sequential | shuffle`, `crossfade`, `seed`).
 
 ```yaml
 type: music

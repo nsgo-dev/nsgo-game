@@ -3,6 +3,7 @@ package resource
 import (
 	"fmt"
 	"io/fs"
+	"math"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -21,13 +22,16 @@ type Music struct {
 	Playlist    *MusicPlaylist    `yaml:"playlist,omitempty"`
 }
 
-// MusicClip is one named section of a piece of music: one source file or several stems played together, whether it loops, and the clip that follows it.
+// MusicClip is one named section of a piece of music: one source file or several stems played together, whether it loops and between which points, and the clip that follows it.
 type MusicClip struct {
 	Name   string   `yaml:"name"`
 	Source string   `yaml:"source,omitempty"`
 	Stems  []string `yaml:"stems,omitempty"`
 	Loop   bool     `yaml:"loop,omitempty"`
-	Next   string   `yaml:"next,omitempty"`
+	// LoopStart and LoopEnd are the seconds between which a clip with Loop repeats: the first pass plays from the clip's start to LoopEnd and every later one from LoopStart, so an intro before LoopStart is heard once. LoopEnd 0 is the clip's end. With neither, a clip whose first source is a WAV file with an authored loop repeats that loop, and any other its whole length.
+	LoopStart float64 `yaml:"loopStart,omitempty" schema:"minimum=0"`
+	LoopEnd   float64 `yaml:"loopEnd,omitempty" schema:"minimum=0"`
+	Next      string  `yaml:"next,omitempty"`
 }
 
 // MusicTransition moves from clip From to clip To at the next point At names, such as a beat or a bar, entering To where Enter says (start, the default, sameTime or sameBar), fading the old clip out and the new one in over the given seconds, optionally through the clip Via.
@@ -71,11 +75,13 @@ func (m *Music) MusicPiece() sound.MusicPiece {
 		piece.Clips = make([]sound.MusicClip, len(m.Clips))
 		for i, c := range m.Clips {
 			piece.Clips[i] = sound.MusicClip{
-				Name:   c.Name,
-				Source: c.Source,
-				Stems:  slices.Clone(c.Stems),
-				Loop:   c.Loop,
-				Next:   c.Next,
+				Name:      c.Name,
+				Source:    c.Source,
+				Stems:     slices.Clone(c.Stems),
+				Loop:      c.Loop,
+				LoopStart: c.LoopStart,
+				LoopEnd:   c.LoopEnd,
+				Next:      c.Next,
 			}
 		}
 	}
@@ -109,7 +115,7 @@ func (m *Music) MusicPiece() sound.MusicPiece {
 	return piece
 }
 
-// Validate checks the header, that the tempo and bar length are positive, that clips have unique names and either a source or stems with valid paths, that every clip a clip, transition or stinger names exists, that transition points, entries and fades are valid, that each stinger names a distinct clip that does not loop at a valid point, and that the playlist is valid, returning a *loaderr.Error naming the field at fault.
+// Validate checks the header, that the tempo and bar length are positive, that clips have unique names and either a source or stems with valid paths and a loop region only where they loop, that every clip a clip, transition or stinger names exists, that transition points, entries and fades are valid, that each stinger names a distinct clip that does not loop at a valid point, and that the playlist is valid, returning a *loaderr.Error naming the field at fault.
 func (m *Music) Validate() error {
 	if m == nil {
 		return loaderr.Errorf("", "provide music", "resource: nil music")
@@ -143,6 +149,18 @@ func (m *Music) Validate() error {
 			if !validResourcePath(p) {
 				return loaderr.Errorf(fmt.Sprintf("%s.stems[%d]", path, j), "set the stem to a slash-separated project-relative audio path", "resource: music stem %q is invalid", p)
 			}
+		}
+		if !(c.LoopStart >= 0) || math.IsInf(c.LoopStart, 0) {
+			return loaderr.Errorf(path+".loopStart", "set loopStart to finite, non-negative seconds", "resource: music clip %q loopStart %v must be finite and not negative", c.Name, c.LoopStart)
+		}
+		if !(c.LoopEnd >= 0) || math.IsInf(c.LoopEnd, 0) {
+			return loaderr.Errorf(path+".loopEnd", "set loopEnd to finite, non-negative seconds", "resource: music clip %q loopEnd %v must be finite and not negative", c.Name, c.LoopEnd)
+		}
+		if c.LoopEnd != 0 && c.LoopEnd <= c.LoopStart {
+			return loaderr.Errorf(path+".loopEnd", "set loopEnd after loopStart, or omit it for the clip's end", "resource: music clip %q loopEnd %v is not after loopStart %v", c.Name, c.LoopEnd, c.LoopStart)
+		}
+		if !c.Loop && (c.LoopStart != 0 || c.LoopEnd != 0) {
+			return loaderr.Errorf(path+".loop", "set loop: true on the clip, or remove loopStart and loopEnd", "resource: music clip %q has a loop region but does not loop", c.Name)
 		}
 	}
 	for i, c := range m.Clips {
