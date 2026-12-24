@@ -716,11 +716,15 @@ var featureWrapperWGSLFunctions = []string{
 // featureUniformSize is the byte size of a feature-enabled part's material uniform: render3d.MaterialFeatureUniform followed by render3d.MaterialLobeUniform, as SceneMaterialFeatures declares them.
 const featureUniformSize = render3d.MaterialFeatureUniformSize + render3d.MaterialLobeUniformSize
 
-// encodeFeatureUniform writes m's feature and lobe uniforms into dst, which holds at least featureUniformSize bytes, and returns dst[:featureUniformSize].
+// encodeFeatureUniform writes m's feature and lobe uniforms, followed by its specular layer when drawsSpecularLayer, into dst, which holds at least featureUniformBytes(&m) bytes, and returns dst[:featureUniformBytes(&m)].
 func encodeFeatureUniform(m Material, dst []byte) []byte {
 	m.FeatureUniform().Encode(dst[:render3d.MaterialFeatureUniformSize])
 	m.LobeUniform().Encode(dst[render3d.MaterialFeatureUniformSize:featureUniformSize])
-	return dst[:featureUniformSize]
+	n := featureUniformBytes(&m)
+	if n > featureUniformSize {
+		m.SpecularLayerUniform().Encode(dst[featureUniformSize:n])
+	}
+	return dst[:n]
 }
 
 const sceneMaterialFeaturesWGSL = `struct SceneMaterialFeatures {
@@ -1290,8 +1294,8 @@ type Renderer struct {
 	featureColoredPipes       [litPipelineIDs]*gpu.Pipeline
 	featureNormalPipes        [litPipelineIDs]*gpu.Pipeline
 	featureNormalColoredPipes [litPipelineIDs]*gpu.Pipeline
-	// featureLobePipes holds the lobe-mapped variants of the four, indexed by featurePipeVariant.
-	featureLobePipes [4][litPipelineIDs]*gpu.Pipeline
+	// featureLobePipes holds the lobe-mapped variants of the four and their specular-layer variants, indexed by featureLobeVariant.
+	featureLobePipes [8][litPipelineIDs]*gpu.Pipeline
 	// clearcoatPipes holds the clearcoat-mapped variants of the lit pipeline, indexed by featurePipeVariant.
 	clearcoatPipes [4][litPipelineIDs]*gpu.Pipeline
 	outlinePipes   [2][2]*gpu.Pipeline
@@ -1481,7 +1485,7 @@ type Renderer struct {
 	transDrawScratch       [sceneTransDrawUniformSize]byte
 	tintDrawScratch        [tintDrawUniformSize]byte
 	probeScratch           [render3d.ProbeIBLUniformSize]byte
-	featureScratch         [featureUniformSize]byte
+	featureScratch         [specularLayerFeatureUniformSize]byte
 	outlineScratch         [outlineUniformSize]byte
 	outlineViewportScratch [outlineViewportUniformSize]byte
 	dirShadowScratch       []byte
@@ -3563,12 +3567,13 @@ func featureLitShader(fallback, linearOutput, colored bool) (src, suffix string)
 	return src, suffix
 }
 
-// ensureFeaturePipelineGroups lazily creates the lit feature-enabled pipeline variants (rim, backlight, anisotropy, sheen, subsurface) for every pipeline group whose bit is set in groups, for the requested vertex-color, normal-map and lobe-map combination.
-func (r *Renderer) ensureFeaturePipelineGroups(groups uint16, colored, normalMapped, lobeMapped bool) error {
+// ensureFeaturePipelineGroups lazily creates the lit feature-enabled pipeline variants (rim, backlight, anisotropy, sheen, subsurface, specular layer) for every pipeline group whose bit is set in groups, for the requested vertex-color, normal-map, lobe-map and specular-layer combination; a specular layer implies lobe maps.
+func (r *Renderer) ensureFeaturePipelineGroups(groups uint16, colored, normalMapped, lobeMapped, specularLayer bool) error {
+	lobeMapped = lobeMapped || specularLayer
 	var dst *[litPipelineIDs]*gpu.Pipeline
 	switch {
 	case lobeMapped:
-		dst = &r.featureLobePipes[featurePipeVariant(colored, normalMapped)]
+		dst = &r.featureLobePipes[featureLobeVariant(colored, normalMapped, specularLayer)]
 	case colored && normalMapped:
 		dst = &r.featureNormalColoredPipes
 	case colored:
@@ -3613,6 +3618,13 @@ func (r *Renderer) ensureFeaturePipelineGroups(groups uint16, colored, normalMap
 			return err
 		}
 		suffix += ".lobemaps"
+	}
+	if specularLayer {
+		var err error
+		if src, err = specularLayerFeaturesWGSL(src); err != nil {
+			return err
+		}
+		suffix += ".speclayer"
 	}
 	if normalMapped {
 		var err error
@@ -5304,7 +5316,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 	var groups, coloredGroups uint16
 	var unlitGroups, unlitColoredGroups, normalGroups, normalColoredGroups uint16
 	var featureGroups, featureColoredGroups, featureNormalGroups, featureNormalColoredGroups uint16
-	var featureLobeGroups [4]uint16
+	var featureLobeGroups [8]uint16
 	var clearcoatMapGroups [4]uint16
 	var (
 		syncDrawable *Drawable
@@ -5426,7 +5438,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				pipeline |= featurePipelineBit
 				switch {
 				case drawsLobeMaps(&p.Material):
-					featureLobeGroups[featurePipeVariant(pipeline&coloredPipelineBit != 0, pipeline&normalMapPipelineBit != 0)] |= gBit
+					featureLobeGroups[featureLobeVariant(pipeline&coloredPipelineBit != 0, pipeline&normalMapPipelineBit != 0, drawsSpecularLayer(&p.Material))] |= gBit
 				case pipeline&coloredPipelineBit != 0 && pipeline&normalMapPipelineBit != 0:
 					featureNormalColoredGroups |= gBit
 				case pipeline&coloredPipelineBit != 0:
@@ -5510,22 +5522,22 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 	r.normalPipeGroups |= normalGroups
 	r.normalColoredPipeGroups |= normalColoredGroups
 	if featureGroups != 0 {
-		if err := r.ensureFeaturePipelineGroups(featureGroups, false, false, false); err != nil {
+		if err := r.ensureFeaturePipelineGroups(featureGroups, false, false, false, false); err != nil {
 			return fmt.Errorf("scenemodel: feature pipelines: %w", err)
 		}
 	}
 	if featureColoredGroups != 0 {
-		if err := r.ensureFeaturePipelineGroups(featureColoredGroups, true, false, false); err != nil {
+		if err := r.ensureFeaturePipelineGroups(featureColoredGroups, true, false, false, false); err != nil {
 			return fmt.Errorf("scenemodel: colored feature pipelines: %w", err)
 		}
 	}
 	if featureNormalGroups != 0 {
-		if err := r.ensureFeaturePipelineGroups(featureNormalGroups, false, true, false); err != nil {
+		if err := r.ensureFeaturePipelineGroups(featureNormalGroups, false, true, false, false); err != nil {
 			return fmt.Errorf("scenemodel: normal-mapped feature pipelines: %w", err)
 		}
 	}
 	if featureNormalColoredGroups != 0 {
-		if err := r.ensureFeaturePipelineGroups(featureNormalColoredGroups, true, true, false); err != nil {
+		if err := r.ensureFeaturePipelineGroups(featureNormalColoredGroups, true, true, false, false); err != nil {
 			return fmt.Errorf("scenemodel: colored normal-mapped feature pipelines: %w", err)
 		}
 	}
@@ -5533,7 +5545,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 		if g == 0 {
 			continue
 		}
-		if err := r.ensureFeaturePipelineGroups(g, v&1 != 0, v&2 != 0, true); err != nil {
+		if err := r.ensureFeaturePipelineGroups(g, v&1 != 0, v&2 != 0, true, v&4 != 0); err != nil {
 			return fmt.Errorf("scenemodel: lobe-mapped feature pipelines: %w", err)
 		}
 	}
@@ -7600,7 +7612,7 @@ func (r *Renderer) Close() error {
 	}
 	err = errors.Join(err, r.closeGPUSkinResources())
 	err = errors.Join(err, r.closeMToonResources())
-	for _, set := range [12]*[litPipelineIDs]*gpu.Pipeline{&r.featurePipes, &r.featureColoredPipes, &r.featureNormalPipes, &r.featureNormalColoredPipes, &r.featureLobePipes[0], &r.featureLobePipes[1], &r.featureLobePipes[2], &r.featureLobePipes[3], &r.clearcoatPipes[0], &r.clearcoatPipes[1], &r.clearcoatPipes[2], &r.clearcoatPipes[3]} {
+	for _, set := range [16]*[litPipelineIDs]*gpu.Pipeline{&r.featurePipes, &r.featureColoredPipes, &r.featureNormalPipes, &r.featureNormalColoredPipes, &r.featureLobePipes[0], &r.featureLobePipes[1], &r.featureLobePipes[2], &r.featureLobePipes[3], &r.featureLobePipes[4], &r.featureLobePipes[5], &r.featureLobePipes[6], &r.featureLobePipes[7], &r.clearcoatPipes[0], &r.clearcoatPipes[1], &r.clearcoatPipes[2], &r.clearcoatPipes[3]} {
 		for _, p := range set {
 			if p != nil {
 				err = errors.Join(err, p.Close())

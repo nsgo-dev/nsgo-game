@@ -110,7 +110,7 @@ type materialResKey struct {
 	shaderHash [32]byte
 	// features keeps materials differing only in rim, backlight or anisotropy apart.
 	features materialFeatureKey
-	// lobeMaps are the keys of the sheen, subsurface and thickness textures Renderer samples (lobeTextures).
+	// lobeMaps are the keys of the sheen, subsurface, thickness, specular and iridescence textures Renderer samples (lobeTextures).
 	lobeMaps [lobeTexCount]textureResKey
 	// clearcoatMaps and clearcoatNormalScale keep materials differing only in clearcoat textures or coat normal scale apart.
 	clearcoatMaps        [clearcoatTexCount]textureResKey
@@ -214,7 +214,7 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 	return k
 }
 
-// setMaterialFeatureResKey sets the fields of k that follow mat's rim, backlight, anisotropy, sheen and subsurface settings: features and lobeMaps, and clearcoatMaps and clearcoatNormalScale, which a material drawn on the feature pipelines leaves empty. Renderer.syncMaterialFeatures re-keys and re-uploads a part's GPU material from these fields when they change after Renderer.Add, so a lobe whose values the feature uniform carries belongs in materialFeatureKey, and one whose maps the feature pipelines sample belongs in lobeTextures.
+// setMaterialFeatureResKey sets the fields of k that follow mat's rim, backlight, anisotropy, sheen, subsurface, specular and iridescence settings: features and lobeMaps, and clearcoatMaps and clearcoatNormalScale, which a material drawn on the feature pipelines leaves empty. Renderer.syncMaterialFeatures re-keys and re-uploads a part's GPU material from these fields when they change after Renderer.Add, so a lobe whose values the feature uniform carries belongs in materialFeatureKey, and one whose maps the feature pipelines sample belongs in lobeTextures.
 func setMaterialFeatureResKey(k *materialResKey, mat *Material) {
 	k.features = liveFeatureKey(mat)
 	k.lobeMaps = [lobeTexCount]textureResKey{}
@@ -2071,7 +2071,7 @@ func (r *Renderer) bindMaterialFeatures(sm *sharedMaterial) error {
 	layout := r.featureTexLayout
 	baseCount := uint32(2 * (1 + materialMapCount))
 	entries := append(r.materialBaseEntries(sm),
-		gpu.BindGroupEntry{Binding: baseCount, Buffer: sm.featureBuf, Size: featureUniformSize},
+		gpu.BindGroupEntry{Binding: baseCount, Buffer: sm.featureBuf, Size: sm.featureBuf.Size()},
 	)
 	if sm.lobeMaps != nil {
 		var err error
@@ -2094,7 +2094,7 @@ func (r *Renderer) bindMaterialFeatures(sm *sharedMaterial) error {
 			return err
 		}
 		nEntries := append(append(r.materialBaseEntries(sm), r.normalMapEntries(sm.normal)...),
-			gpu.BindGroupEntry{Binding: baseCount + 5, Buffer: sm.featureBuf, Size: featureUniformSize},
+			gpu.BindGroupEntry{Binding: baseCount + 5, Buffer: sm.featureBuf, Size: sm.featureBuf.Size()},
 		)
 		nLayout := r.featureNormalTexLayout
 		if sm.lobeMaps != nil {
@@ -2239,7 +2239,7 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		encodeLobeMapLayers(enc, sm.lobeMaps)
 		sm.featureBuf, err = r.dev.CreateBuffer(nil, gpu.BufferDesc{
 			Label:    fmt.Sprintf("%s.mat.features.%s", r.label, obj),
-			Size:     featureUniformSize,
+			Size:     uint64(len(enc)),
 			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
 			Data:     enc,
 			Retained: r.opts.Retained,
@@ -2285,7 +2285,7 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 			r.residentBufferBytes += outlineUniformSize
 		}
 		if sm.featureBuf != nil {
-			r.residentBufferBytes += featureUniformSize
+			r.residentBufferBytes += sm.featureBuf.Size()
 		}
 		ts := sm.textures()
 		for i, st := range ts {
@@ -2358,7 +2358,7 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		r.residentBufferBytes += outlineUniformSize
 	}
 	if sm.featureBuf != nil {
-		r.residentBufferBytes += featureUniformSize
+		r.residentBufferBytes += sm.featureBuf.Size()
 	}
 	return slot, false, nil
 }
@@ -2714,10 +2714,11 @@ func (r *Renderer) releaseMaterial(slot uint32) {
 		sm.clearcoatNormalGroup = nil
 	}
 	if sm.featureBuf != nil {
+		size := sm.featureBuf.Size()
 		_ = sm.featureBuf.Close()
 		sm.featureBuf = nil
-		if r.residentBufferBytes >= featureUniformSize {
-			r.residentBufferBytes -= featureUniformSize
+		if r.residentBufferBytes >= size {
+			r.residentBufferBytes -= size
 		} else {
 			r.residentBufferBytes = 0
 		}

@@ -14,7 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// A part whose sheen or subsurface samples textures, or whose base color has a tint mask, draws with the lobe-mapped variant of its feature pipeline, which adds one texture array and its sampler after the feature uniform: @group(3) @binding(9) and (10), or (14) and (15) next to a normal map. One array keeps the lit fragment stage within WebGPU's 16 sampled textures per stage, which the normal-mapped feature variant with lit decals already nearly fills, and the variant is compiled only for parts that need it, so other feature parts keep their bindings and cost.
+// A part whose sheen or subsurface samples textures, whose base color has a tint mask, or that has a specular layer (Material.HasSpecularLayer), draws with the lobe-mapped variant of its feature pipeline, which adds one texture array and its sampler after the feature uniform: @group(3) @binding(9) and (10), or (14) and (15) next to a normal map. One array keeps the lit fragment stage within WebGPU's 16 sampled textures per stage, which the normal-mapped feature variant with lit decals already nearly fills, and the variant is compiled only for parts that need it, so other feature parts keep their bindings and cost.
 
 // The lobe textures of a Material, in the order lobeTextures returns them.
 const (
@@ -24,19 +24,26 @@ const (
 	lobeTexSubsurfaceColor
 	lobeTexThickness
 	lobeTexTintMask
+	lobeTexSpecular
+	lobeTexSpecularColor
+	lobeTexIridescence
+	lobeTexIridescenceThickness
 	lobeTexCount
 )
 
-// The layers of a lobe map array, each RGBA8 sRGB so color sits in RGB and linear data in alpha: sheen color and roughness, subsurface color and amount, thickness in alpha, and the tint mask, whose linear red, green and blue are stored sRGB encoded (lobeMaskSRGB) so the array's decoding gives them back.
+// The layers of a lobe map array, each RGBA8 sRGB so color sits in RGB and linear data in alpha: sheen color and roughness, subsurface color and amount, thickness in alpha, the tint mask, whose linear red, green and blue are stored sRGB encoded (lobeMaskSRGB) so the array's decoding gives them back, specular color and factor, the iridescence factor in alpha and the iridescence thickness in alpha.
 const (
 	lobeLayerSheen = iota
 	lobeLayerSubsurface
 	lobeLayerThickness
 	lobeLayerTint
+	lobeLayerSpecular
+	lobeLayerIridescence
+	lobeLayerIridescenceThickness
 	lobeLayerCount
 )
 
-// lobeTextures returns the sheen color, sheen roughness, subsurface, subsurface color, thickness and tint mask textures Renderer samples for m: those of the lobes m shades on its feature pipeline and its tint mask, nil for the rest. A thickness map only matters to a solid subsurface.
+// lobeTextures returns the sheen color, sheen roughness, subsurface, subsurface color, thickness, tint mask, specular, specular color, iridescence and iridescence thickness textures Renderer samples for m: those of the lobes m shades on its feature pipeline and its tint mask, nil for the rest. A thickness map only matters to a solid subsurface, and the specular and iridescence maps only to a part with a specular layer (drawsSpecularLayer), the specular ones with Specular.Enabled and the iridescence ones with a film.
 func lobeTextures(m *Material) [lobeTexCount]*Texture {
 	var ts [lobeTexCount]*Texture
 	if !drawsFeatures(m) {
@@ -52,11 +59,27 @@ func lobeTextures(m *Material) [lobeTexCount]*Texture {
 		}
 	}
 	ts[lobeTexTintMask] = m.TintMaskTexture
+	if drawsSpecularLayer(m) {
+		if m.Specular.Enabled {
+			ts[lobeTexSpecular], ts[lobeTexSpecularColor] = m.SpecularTexture, m.SpecularColorTexture
+		}
+		if hasFilm(m) {
+			ts[lobeTexIridescence], ts[lobeTexIridescenceThickness] = m.IridescenceTexture, m.IridescenceThicknessTexture
+		}
+	}
 	return ts
 }
 
-// drawsLobeMaps reports whether Renderer draws m with the lobe-mapped feature pipeline.
+// drawsSpecularLayer reports whether Renderer draws m with the specular-layer variant of its lobe-mapped feature pipeline: the gate between the pipelines that know KHR_materials_specular and KHR_materials_iridescence and those that do not, so a part without a specular layer keeps the shader, uniform layout and output it has without the extensions.
+func drawsSpecularLayer(m *Material) bool {
+	return drawsFeatures(m) && hasSpecularLayer(m)
+}
+
+// drawsLobeMaps reports whether Renderer draws m with the lobe-mapped feature pipeline: with lobe textures, or with a specular layer, whose variant always binds a lobe map array.
 func drawsLobeMaps(m *Material) bool {
+	if drawsSpecularLayer(m) {
+		return true
+	}
 	for _, t := range lobeTextures(m) {
 		if t != nil {
 			return true
@@ -69,18 +92,23 @@ func drawsLobeMaps(m *Material) bool {
 type lobeMapArray struct {
 	tex     *gpu.Texture
 	sampler *sharedSampler
-	// layers is each lobe's layer plus one, 0 when the lobe has no map, as SceneMaterialFeatures.subsurface_radius.yzw carries the sheen, subsurface and thickness layers and backlight.w the tint mask's.
+	// layers is each lobe's layer plus one, 0 when the lobe has no map, as SceneMaterialFeatures.subsurface_radius.yzw carries the sheen, subsurface and thickness layers, backlight.w the tint mask's, and spec_layer.params.yzw the specular, iridescence and iridescence thickness layers.
 	layers [lobeLayerCount]float32
 	bytes  uint64
+	// specularLayer is set for a material drawn with the specular-layer variant (drawsSpecularLayer), whose feature uniform carries its SpecularLayerUniform.
+	specularLayer bool
 }
 
 // lobeLayerSources returns which layer each lobe texture of ts goes to, -1 for none, and how many layers the array has.
 func lobeLayerSources(ts [lobeTexCount]*Texture) (layers [lobeLayerCount]int, n int) {
 	present := [lobeLayerCount]bool{
-		lobeLayerSheen:      ts[lobeTexSheenColor] != nil || ts[lobeTexSheenRoughness] != nil,
-		lobeLayerSubsurface: ts[lobeTexSubsurface] != nil || ts[lobeTexSubsurfaceColor] != nil,
-		lobeLayerThickness:  ts[lobeTexThickness] != nil,
-		lobeLayerTint:       ts[lobeTexTintMask] != nil,
+		lobeLayerSheen:                ts[lobeTexSheenColor] != nil || ts[lobeTexSheenRoughness] != nil,
+		lobeLayerSubsurface:           ts[lobeTexSubsurface] != nil || ts[lobeTexSubsurfaceColor] != nil,
+		lobeLayerThickness:            ts[lobeTexThickness] != nil,
+		lobeLayerTint:                 ts[lobeTexTintMask] != nil,
+		lobeLayerSpecular:             ts[lobeTexSpecular] != nil || ts[lobeTexSpecularColor] != nil,
+		lobeLayerIridescence:          ts[lobeTexIridescence] != nil,
+		lobeLayerIridescenceThickness: ts[lobeTexIridescenceThickness] != nil,
 	}
 	for i, p := range present {
 		layers[i] = -1
@@ -92,16 +120,17 @@ func lobeLayerSources(ts [lobeTexCount]*Texture) (layers [lobeLayerCount]int, n 
 	return layers, n
 }
 
-// createLobeMaps packs m's lobe textures into one array, resampling each to the largest width and height among them (halved until the device takes it), and acquires the sampler of the first. It returns nil when m has none.
+// createLobeMaps packs m's lobe textures into one array, resampling each to the largest width and height among them (halved until the device takes it), and acquires the sampler of the first. It returns nil when m has none, except that a material with a specular layer, whose pipeline always binds an array, gets one white 1 by 1 layer that no lobe reads.
 func (r *Renderer) createLobeMaps(obj string, m *Material) (*lobeMapArray, error) {
 	ts := lobeTextures(m)
 	layerOf, n := lobeLayerSources(ts)
-	if n == 0 {
+	specLayer := drawsSpecularLayer(m)
+	if n == 0 && !specLayer {
 		return nil, nil
 	}
 	var imgs [lobeTexCount]image.Image
 	var first *Texture
-	w, h, mips := 1, 1, false
+	w, h, mips, layerCount := 1, 1, false, max(n, 1)
 	for i, t := range ts {
 		if t == nil {
 			continue
@@ -129,7 +158,7 @@ func (r *Renderer) createLobeMaps(obj string, m *Material) (*lobeMapArray, error
 			w, h = max(w/2, 1), max(h/2, 1)
 		}
 	}
-	layers := make([][]byte, n)
+	layers := make([][]byte, layerCount)
 	for i := range layers {
 		layers[i] = make([]byte, w*h*4)
 		for j := range layers[i] {
@@ -167,6 +196,18 @@ func (r *Renderer) createLobeMaps(obj string, m *Material) (*lobeMapArray, error
 			copyChannel(lobeTexTintMask, l, c, c)
 		}
 	}
+	if l := layerOf[lobeLayerSpecular]; l >= 0 {
+		copyChannel(lobeTexSpecularColor, l, 0, 0)
+		copyChannel(lobeTexSpecularColor, l, 1, 1)
+		copyChannel(lobeTexSpecularColor, l, 2, 2)
+		copyChannel(lobeTexSpecular, l, 3, 3)
+	}
+	if l := layerOf[lobeLayerIridescence]; l >= 0 {
+		copyChannel(lobeTexIridescence, l, 0, 3)
+	}
+	if l := layerOf[lobeLayerIridescenceThickness]; l >= 0 {
+		copyChannel(lobeTexIridescenceThickness, l, 1, 3)
+	}
 	levels := uint32(1)
 	if mips {
 		levels = gpu.MaxMipLevels(uint32(w), uint32(h))
@@ -176,7 +217,7 @@ func (r *Renderer) createLobeMaps(obj string, m *Material) (*lobeMapArray, error
 		Dimension: gpu.Dim2DArray,
 		Width:     uint32(w),
 		Height:    uint32(h),
-		Layers:    uint32(n),
+		Layers:    uint32(layerCount),
 		MipLevels: levels,
 		Format:    gpu.FormatRGBA8UnormSRGB,
 		Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
@@ -193,12 +234,16 @@ func (r *Renderer) createLobeMaps(obj string, m *Material) (*lobeMapArray, error
 			bytes += uint64(len(img.Pix))
 		}
 	}
-	ss, err := r.acquireSampler(first.Sampler)
+	samp, sampName := render3d.SamplerLinearRepeat(), "lobe maps"
+	if first != nil {
+		samp, sampName = first.Sampler, first.Name
+	}
+	ss, err := r.acquireSampler(samp)
 	if err != nil {
 		_ = tex.Close()
-		return nil, fmt.Errorf("scenemodel: object %q texture %s sampler: %w", obj, first.Name, err)
+		return nil, fmt.Errorf("scenemodel: object %q texture %s sampler: %w", obj, sampName, err)
 	}
-	lm := &lobeMapArray{tex: tex, sampler: ss, bytes: bytes}
+	lm := &lobeMapArray{tex: tex, sampler: ss, bytes: bytes, specularLayer: specLayer}
 	for i, l := range layerOf {
 		lm.layers[i] = float32(l + 1)
 	}
@@ -274,7 +319,7 @@ func lobeMapPixels(img image.Image, w, h int) []byte {
 	return dst
 }
 
-// encodeLobeMapLayers writes lm's sheen, subsurface and thickness layer numbers into the y, z and w of SceneMaterialFeatures.subsurface_radius in the feature uniform enc, which render3d.MaterialLobeUniform.Encode leaves zero, and its tint mask layer into backlight.w, which render3d.MaterialFeatureUniform.Encode leaves zero.
+// encodeLobeMapLayers writes lm's sheen, subsurface and thickness layer numbers into the y, z and w of SceneMaterialFeatures.subsurface_radius in the feature uniform enc, which render3d.MaterialLobeUniform.Encode leaves zero, its tint mask layer into backlight.w, which render3d.MaterialFeatureUniform.Encode leaves zero, and, for a specular-layer material, its specular, iridescence and iridescence thickness layers into spec_layer.params.yzw, which render3d.SpecularLayerUniform.Encode leaves zero.
 func encodeLobeMapLayers(enc []byte, lm *lobeMapArray) {
 	if lm == nil {
 		return
@@ -284,6 +329,12 @@ func encodeLobeMapLayers(enc []byte, lm *lobeMapArray) {
 		binary.LittleEndian.PutUint32(enc[off+4*i:], math.Float32bits(l))
 	}
 	binary.LittleEndian.PutUint32(enc[28:], math.Float32bits(lm.layers[lobeLayerTint]))
+	if lm.specularLayer {
+		off := featureUniformSize + 36
+		for i, l := range lm.layers[lobeLayerSpecular:] {
+			binary.LittleEndian.PutUint32(enc[off+4*i:], math.Float32bits(l))
+		}
+	}
 }
 
 // lobeMaskSRGB maps a linear mask byte to the sRGB-encoded byte whose decoded value is nearest to it, so a tint mask stored in a lobe map array's sRGB red, green and blue samples back as its linear weights: exactly at 0 and 1, and within half an sRGB step between them.
@@ -367,7 +418,7 @@ func (r *Renderer) ensureFeatureLobeTexLayout(normalMapped bool) (*gpu.BindGroup
 	return l, nil
 }
 
-// featurePipeVariant indexes r.featureLobePipes by vertex colors and normal map.
+// featurePipeVariant indexes r.clearcoatPipes, and with featureLobeVariant r.featureLobePipes, by vertex colors and normal map.
 func featurePipeVariant(colored, normalMapped bool) int {
 	v := 0
 	if colored {
@@ -379,10 +430,19 @@ func featurePipeVariant(colored, normalMapped bool) int {
 	return v
 }
 
-// featurePipe returns the lit feature pipeline at lit index i for a part drawn with mat: the lobe-mapped variant when mat has lobe maps.
+// featureLobeVariant indexes r.featureLobePipes by vertex colors, normal map and specular layer.
+func featureLobeVariant(colored, normalMapped, specularLayer bool) int {
+	v := featurePipeVariant(colored, normalMapped)
+	if specularLayer {
+		v |= 4
+	}
+	return v
+}
+
+// featurePipe returns the lit feature pipeline at lit index i for a part drawn with mat: the lobe-mapped variant when mat has lobe maps, with a specular layer when mat has one.
 func (r *Renderer) featurePipe(mat *sharedMaterial, colored, normalMapped bool, i int) *gpu.Pipeline {
-	if mat.lobeMaps != nil {
-		return r.featureLobePipes[featurePipeVariant(colored, normalMapped)][i]
+	if lm := mat.lobeMaps; lm != nil {
+		return r.featureLobePipes[featureLobeVariant(colored, normalMapped, lm.specularLayer)][i]
 	}
 	switch {
 	case colored && normalMapped:

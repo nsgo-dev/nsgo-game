@@ -1,0 +1,31 @@
+# Agent Note: real-time KHR_materials_specular and KHR_materials_iridescence
+
+Status: implemented
+
+## Problem
+
+`scenemodel.Material` carries `Specular`, `Iridescence` and their four textures from glTF, and `lightbake`'s path tracer shades them (`pkg/render3d/lightbake/specular.go`, `iridescence.go`), but `Renderer` drew every part with the Fresnel term its IOR gives, so a tinted or dimmed specular and a soap-bubble film showed only in bakes and offline renders (#5008). render3d's opt-in `GPUOpticalMaterial` path evaluates the film at n·v only and is not part of the scene renderer's pipelines.
+
+## Decision
+
+1. **A part draws a specular layer only when the extensions change its reflection** (`Material.HasSpecularLayer`): `Specular.Enabled` with a factor other than 1, a color other than white or a specular texture, or a film with a factor above 0 that is thick somewhere. `drawsSpecularLayer` (`pkg/scenemodel/lobemaps.go`) adds the feature pipeline's own conditions and is the one gate the pipelines, the uniform size and the lobe maps read, so post-build material changes toggle the layer through it: `materialFeatureKey` carries the encoded layer and `lobeTextures` its maps, which `setMaterialFeatureResKey` reads, and `Renderer.updateMaterialInPlace` refuses a change whose feature uniform size differs from the buffer's, so a part gaining or losing the layer moves to a GPU material of the right variant instead of being rewritten in place.
+2. **The layer is a variant of the lobe-mapped feature pipeline** (`specularLayerFeaturesWGSL`, `pkg/scenemodel/specular_layer.go`), `featureLobePipes` growing from 4 to 8 entries indexed by `featureLobeVariant`. Its feature uniform appends the 48-byte `render3d.SpecularLayerUniform` (`specularLayerFeatureUniformSize`, 128 bytes), and its lobe map array holds the specular color and factor, iridescence factor and thickness layers next to the sheen and subsurface ones, a white 1 by 1 layer when the part has no map, so the bindings and the 16-texture budget stay those of the lobe-mapped variant. Other parts never compile it and keep their shaders, uniforms and pictures.
+3. **The variant redefines `pbr_brdf_features_lobes`**, through which every directional, point, spot and clustered light of the feature shader goes, to call `pbr_brdf_specular_layer` with the fragment's layer, which `fs_main` resolves once into a `var<private>`. Image-based light calls `evaluate_probe_ibl_specular_layer`. Both live in `pkg/render3d/material_specular_layer.go` (`SpecularLayerWGSL`, `ProbeIBLSpecularLayerWGSL`) with `EvaluatePBRSpecularLayer` and `EvaluateProbeIBLSpecularLayer` as CPU references.
+4. **The math is lightbake's**: dielectric F0 is `min(F0(IOR) × color, 1) × factor` and F90 the factor, Schlick at v·h, and the diffuse light keeps 1 minus the Fresnel term of F0's largest channel. The film follows Belcour and Barla (2017) as glTF's sample viewer does, at v·h for lights and at n·v for image-based light, with the film IOR faded in over its first 0.03 nm, and the diffuse light loses the film's largest channel at v·h or at n·v where that is more. This variant uses the IOR's F0 where the feature pipeline otherwise uses 0.04, and it draws the part's clearcoat factor and roughness on the geometric normal, which the feature pipeline otherwise ignores.
+5. **An inverted thickness range stays inverted**: glTF lets `iridescenceThicknessMinimum` exceed the maximum, and lightbake's `scaleIridescence` already maps a thickness texel t to `min + (max − min) t`. `render3d.Material.Validate` no longer rejects such a range, and `MaterialOpticalUniform` and `SpecularLayerUniform` encode it as given, so `mix(min, max, t)` in both shaders inverts the map as glTF and lightbake do.
+
+## Alternatives considered
+
+### Extend the shared feature uniform and shader for every feature part
+
+Rejected because it would change the uniform layout and WGSL of every rim, sheen and subsurface part, and the default layer reproduces EvaluatePBR only up to float rounding, so their pictures would not stay byte-identical.
+
+### Reuse render3d's `GPUOpticalMaterial` path
+
+Rejected because it is a separate pipeline family without clustered lights, shadows, probes, decals or the scene renderer's bindings, and it evaluates the film at n·v for lights, which disagrees with lightbake.
+
+## Consequences
+
+- **Benefits**: glTF files with KHR_materials_specular or KHR_materials_iridescence render in `Renderer` as they bake, in the static, CPU-skinned, morphed, batched, clustered (storage and fallback), shadowed, probe-lit, vertex-colored and normal-mapped variants, since each draws feature parts through the same feature pipeline.
+- **Costs**: area lights keep the IOR's Fresnel term; clearcoat maps, which the feature pipeline never binds, are not drawn on such parts; GPU-skinned parts fall back to CPU skinning and batched ones draw one by one, as every feature part does, and foliage-instanced drawables and lightmapped, transmissive, toon and terrain parts ignore the layer.
+- **Verification**: `TestSpecularLayerWGSLMatchesCPU` and `TestProbeIBLSpecularLayerWGSLMatchesCPU` (`pkg/render3d`) compare the WGSL with the CPU references on the software GPU; `TestRealtimeSpecularLayerMatchesBSDF` (`pkg/render3d/lightbake`) compares `EvaluatePBRSpecularLayer` with lightbake's `evalReflect`; `TestMaterialSpecularAndIridescenceGoldenAndCPUParity` and `TestMaterialSpecularAndIridescenceMapsGoldenAndCPUParity` (`pkg/scenemodel`) check sphere pixels on both rasterizers and through `lightbake.RenderCamera` against the CPU reference, an inverted thickness range included, and the goldens `material_specular_iridescence.png` and `material_specular_iridescence_maps.png`; `TestMaterialSpecularDefaultsKeepPlainPicture` checks that spelled-out defaults draw the plain picture exactly; `TestRendererSwitchesToSpecularLayerVariantAfterBuild` adds and removes the layer after `Renderer.Add` on a sheen part and a plain one and checks the variant switch, in-place updates and the restored picture; `TestLobeMappedFeatureShadersCompile` covers the variant's size and texture budget, and the existing goldens are unchanged. Related: `2026-12-24-anim-pointer-material-extensions-5002.md` animates these fields.

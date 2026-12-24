@@ -10,6 +10,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -24,17 +25,23 @@ var (
 	wgslSamplerDecl = regexp.MustCompile(`(?m)^@group\(\d+\) @binding\(\d+\) var \w+: sampler`)
 )
 
-// TestLobeMappedFeatureShadersCompile turns every feature shader variant into its lobe-mapped variant, with and without a normal map and lit decals, and checks that it compiles within NSGo's source limit and within WebGPU's 16 sampled textures and 16 samplers per stage.
+// TestLobeMappedFeatureShadersCompile turns every feature shader variant into its lobe-mapped variant, with and without a specular layer, a normal map and lit decals, and checks that it compiles within NSGo's source limit and within WebGPU's 16 sampled textures and 16 samplers per stage.
 func TestLobeMappedFeatureShadersCompile(t *testing.T) {
 	for _, fallback := range []bool{false, true} {
 		for _, linear := range []bool{false, true} {
 			for _, colored := range []bool{false, true} {
-				for _, normal := range []bool{false, true} {
-					name := fmt.Sprintf("fallback=%v linear=%v colored=%v normal=%v", fallback, linear, colored, normal)
+				for _, v := range []int{0, 1, 2, 3} {
+					normal, specLayer := v&1 != 0, v&2 != 0
+					name := fmt.Sprintf("fallback=%v linear=%v colored=%v normal=%v speclayer=%v", fallback, linear, colored, normal, specLayer)
 					src, _ := featureLitShader(fallback, linear, colored)
 					src, err := lobeMappedFeaturesWGSL(src, normal)
 					if err != nil {
 						t.Fatalf("%s: %v", name, err)
+					}
+					if specLayer {
+						if src, err = specularLayerFeaturesWGSL(src); err != nil {
+							t.Fatalf("%s: %v", name, err)
+						}
 					}
 					if normal {
 						if src, err = normalMappedFeaturesWGSL(src, colored); err != nil {
@@ -74,7 +81,8 @@ func TestLobeMappedFeatureShadersCompile(t *testing.T) {
 func TestLobeTexturesFollowTheShadedLobes(t *testing.T) {
 	tex := func(name string) *Texture { return &Texture{Name: name, Image: image.NewNRGBA(image.Rect(0, 0, 1, 1))} }
 	sheenC, sheenR, ss, ssC, thick, mask := tex("sheen color"), tex("sheen roughness"), tex("subsurface"), tex("subsurface color"), tex("thickness"), tex("tint mask")
-	all := Material{SheenColorTexture: sheenC, SheenRoughnessTexture: sheenR, SubsurfaceTexture: ss, SubsurfaceColorTexture: ssC, ThicknessTexture: thick}
+	spec, specC, irid, iridT := tex("specular"), tex("specular color"), tex("iridescence"), tex("iridescence thickness")
+	all := Material{SheenColorTexture: sheenC, SheenRoughnessTexture: sheenR, SubsurfaceTexture: ss, SubsurfaceColorTexture: ssC, ThicknessTexture: thick, SpecularTexture: spec, SpecularColorTexture: specC, IridescenceTexture: irid, IridescenceThicknessTexture: iridT}
 	sheen := render3d.SheenFeature{Color: [3]float32{1, 1, 1}, Roughness: 0.5}
 	thin := render3d.SubsurfaceFeature{Amount: 0.5, Color: [3]float32{1, 1, 1}}
 	solid := thin
@@ -85,14 +93,33 @@ func TestLobeTexturesFollowTheShadedLobes(t *testing.T) {
 		want   [lobeTexCount]*Texture
 		layers [lobeLayerCount]int
 	}{
-		{"no lobes", func(m *Material) { m.Rim.Amount = 0.5 }, [lobeTexCount]*Texture{}, [lobeLayerCount]int{-1, -1, -1, -1}},
-		{"sheen", func(m *Material) { m.Sheen = sheen }, [lobeTexCount]*Texture{sheenC, sheenR, nil, nil, nil}, [lobeLayerCount]int{0, -1, -1, -1}},
-		{"thin subsurface", func(m *Material) { m.Subsurface = thin }, [lobeTexCount]*Texture{nil, nil, ss, ssC, nil}, [lobeLayerCount]int{-1, 0, -1, -1}},
-		{"solid subsurface", func(m *Material) { m.Subsurface = solid }, [lobeTexCount]*Texture{nil, nil, ss, ssC, thick}, [lobeLayerCount]int{-1, 0, 1, -1}},
-		{"both", func(m *Material) { m.Sheen, m.Subsurface = sheen, solid }, [lobeTexCount]*Texture{sheenC, sheenR, ss, ssC, thick}, [lobeLayerCount]int{0, 1, 2, -1}},
-		{"tint mask", func(m *Material) { m.TintMaskTexture = mask }, [lobeTexCount]*Texture{lobeTexTintMask: mask}, [lobeLayerCount]int{-1, -1, -1, 0}},
-		{"both and a tint mask", func(m *Material) { m.Sheen, m.Subsurface, m.TintMaskTexture = sheen, solid, mask }, [lobeTexCount]*Texture{sheenC, sheenR, ss, ssC, thick, mask}, [lobeLayerCount]int{0, 1, 2, 3}},
-		{"transmissive", func(m *Material) { m.Sheen, m.Subsurface, m.TintMaskTexture, m.Transmission = sheen, solid, mask, 1 }, [lobeTexCount]*Texture{}, [lobeLayerCount]int{-1, -1, -1, -1}},
+		{"no lobes", func(m *Material) { m.Rim.Amount = 0.5 }, [lobeTexCount]*Texture{}, [lobeLayerCount]int{-1, -1, -1, -1, -1, -1, -1}},
+		{"sheen", func(m *Material) { m.Sheen = sheen }, [lobeTexCount]*Texture{sheenC, sheenR, nil, nil, nil}, [lobeLayerCount]int{0, -1, -1, -1, -1, -1, -1}},
+		{"thin subsurface", func(m *Material) { m.Subsurface = thin }, [lobeTexCount]*Texture{nil, nil, ss, ssC, nil}, [lobeLayerCount]int{-1, 0, -1, -1, -1, -1, -1}},
+		{"solid subsurface", func(m *Material) { m.Subsurface = solid }, [lobeTexCount]*Texture{nil, nil, ss, ssC, thick}, [lobeLayerCount]int{-1, 0, 1, -1, -1, -1, -1}},
+		{"both", func(m *Material) { m.Sheen, m.Subsurface = sheen, solid }, [lobeTexCount]*Texture{sheenC, sheenR, ss, ssC, thick}, [lobeLayerCount]int{0, 1, 2, -1, -1, -1, -1}},
+		{"tint mask", func(m *Material) { m.TintMaskTexture = mask }, [lobeTexCount]*Texture{lobeTexTintMask: mask}, [lobeLayerCount]int{-1, -1, -1, 0, -1, -1, -1}},
+		{"both and a tint mask", func(m *Material) { m.Sheen, m.Subsurface, m.TintMaskTexture = sheen, solid, mask }, [lobeTexCount]*Texture{sheenC, sheenR, ss, ssC, thick, mask}, [lobeLayerCount]int{0, 1, 2, 3, -1, -1, -1}},
+		{"transmissive", func(m *Material) { m.Sheen, m.Subsurface, m.TintMaskTexture, m.Transmission = sheen, solid, mask, 1 }, [lobeTexCount]*Texture{}, [lobeLayerCount]int{-1, -1, -1, -1, -1, -1, -1}},
+		{"specular maps without a specular layer", func(m *Material) {
+			m.Rim.Amount, m.Specular = 0.5, MaterialSpecular{Enabled: true, Factor: 1, Color: math3d.Vec3{X: 1, Y: 1, Z: 1}}
+			m.SpecularTexture, m.SpecularColorTexture = nil, nil
+			m.Iridescence = MaterialIridescence{Factor: 1}
+		}, [lobeTexCount]*Texture{}, [lobeLayerCount]int{-1, -1, -1, -1, -1, -1, -1}},
+		{"specular and film", func(m *Material) {
+			m.Specular = MaterialSpecular{Enabled: true, Factor: 0.5, Color: math3d.Vec3{X: 1, Y: 1, Z: 1}}
+			m.Iridescence = MaterialIridescence{Factor: 1, ThicknessMinimum: 100, ThicknessMaximum: 400}
+		}, [lobeTexCount]*Texture{lobeTexSpecular: spec, lobeTexSpecularColor: specC, lobeTexIridescence: irid, lobeTexIridescenceThickness: iridT}, [lobeLayerCount]int{-1, -1, -1, -1, 0, 1, 2}},
+		{"film without specular", func(m *Material) {
+			m.Iridescence = MaterialIridescence{Factor: 1, ThicknessMaximum: 400}
+		}, [lobeTexCount]*Texture{lobeTexIridescence: irid, lobeTexIridescenceThickness: iridT}, [lobeLayerCount]int{-1, -1, -1, -1, -1, 0, 1}},
+		{"specular without a film", func(m *Material) {
+			m.Specular = MaterialSpecular{Enabled: true, Factor: 1, Color: math3d.Vec3{X: 1, Y: 0.5, Z: 1}}
+			m.Iridescence = MaterialIridescence{Factor: 1}
+		}, [lobeTexCount]*Texture{lobeTexSpecular: spec, lobeTexSpecularColor: specC}, [lobeLayerCount]int{-1, -1, -1, -1, 0, -1, -1}},
+		{"transmissive specular", func(m *Material) {
+			m.Specular, m.Transmission = MaterialSpecular{Enabled: true, Factor: 0.5}, 1
+		}, [lobeTexCount]*Texture{}, [lobeLayerCount]int{-1, -1, -1, -1, -1, -1, -1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := all
@@ -104,7 +131,7 @@ func TestLobeTexturesFollowTheShadedLobes(t *testing.T) {
 			if layers, _ := lobeLayerSources(got); layers != tc.layers {
 				t.Errorf("layers = %v, want %v", layers, tc.layers)
 			}
-			if drawsLobeMaps(&m) != (tc.want != [lobeTexCount]*Texture{}) {
+			if drawsLobeMaps(&m) != (tc.want != [lobeTexCount]*Texture{} || drawsSpecularLayer(&m)) {
 				t.Errorf("drawsLobeMaps = %v", drawsLobeMaps(&m))
 			}
 		})
