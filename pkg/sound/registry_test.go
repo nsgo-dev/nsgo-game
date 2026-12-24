@@ -36,7 +36,7 @@ func TestRegisterEffectAndBuild(t *testing.T) {
 		default:
 			return nil, errors.New("factor must be numeric")
 		}
-		if factor < 0 {
+		if !(factor >= 0) {
 			return nil, errors.New("factor must be non-negative")
 		}
 		// Mutate the map received by the factory to verify callers' maps are isolated.

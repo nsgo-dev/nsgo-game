@@ -258,7 +258,7 @@ func TestSpotCookieEdgeCases(t *testing.T) {
 		for idx, ck := range cookies {
 			left := ck.eval(math3d.Vec3{X: -1.5, Y: 0, Z: 0})
 			right := ck.eval(math3d.Vec3{X: 1.5, Y: 0, Z: 0})
-			if !(left.X <= 0.01) || right.X < 0.99 {
+			if !(left.X <= 0.01) || !(right.X >= 0.99) {
 				t.Errorf("cookie[%d] left=%v right=%v, want left~0 right~1", idx, left, right)
 			}
 		}
@@ -278,10 +278,10 @@ func TestSpotCookieEdgeCases(t *testing.T) {
 			t.Fatalf("expected shared projector to reuse cached pixel slice")
 		}
 		// Opposite Up vectors invert which half (+X vs -X) is lit.
-		if cookies[0].eval(math3d.Vec3{X: 1, Z: 0}).X < 0.99 || !(cookies[0].eval(math3d.Vec3{X: -1, Z: 0}).X <= 0.01) {
+		if !(cookies[0].eval(math3d.Vec3{X: 1, Z: 0}).X >= 0.99) || !(cookies[0].eval(math3d.Vec3{X: -1, Z: 0}).X <= 0.01) {
 			t.Errorf("spot 0 cookie mismatch")
 		}
-		if cookies[1].eval(math3d.Vec3{X: -1, Z: 0}).X < 0.99 || !(cookies[1].eval(math3d.Vec3{X: 1, Z: 0}).X <= 0.01) {
+		if !(cookies[1].eval(math3d.Vec3{X: -1, Z: 0}).X >= 0.99) || !(cookies[1].eval(math3d.Vec3{X: 1, Z: 0}).X <= 0.01) {
 			t.Errorf("spot 1 cookie mismatch")
 		}
 	})
@@ -438,7 +438,7 @@ func TestRenderCameraSpotCookieCPUAndGPU(t *testing.T) {
 					Projector:      bwGPU,
 				}
 				cookieRef := render3d.EvaluateSpotCookie(rSpot, tc.litWorld)
-				if cookieRef.X < 0.99 {
+				if !(cookieRef.X >= 0.99) {
 					t.Fatalf("sanity: EvaluateSpotCookie at %v = %v, want ~1", tc.litWorld, cookieRef)
 				}
 				toLight := light.Position.Sub(tc.litWorld)
@@ -628,7 +628,7 @@ func TestCausticsSpotCookie(t *testing.T) {
 		if !(luminance(darkSide) <= 1e-4) {
 			t.Errorf("dark half received caustic %v, want ~0", darkSide)
 		}
-		if luminance(litSide) < 0.5 {
+		if !(luminance(litSide) >= 0.5) {
 			t.Errorf("lit half received caustic %v, want bright caustic > 0.5", litSide)
 		}
 	})

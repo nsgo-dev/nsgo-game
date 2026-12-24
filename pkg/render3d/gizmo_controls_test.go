@@ -28,7 +28,7 @@ func TestGizmoLocalOrientationPlanarScaleAndScreenRotateRing(t *testing.T) {
 		Dir:    math3d.Vec3{X: -1},
 	}
 	axis, hitT := g.PickAxis(localXRay, origin, scale, render3d.GizmoTranslate)
-	if axis != render3d.AxisX || hitT <= 0 {
+	if axis != render3d.AxisX || !(hitT > 0) {
 		t.Fatalf("local translate PickAxis = (%v, %v), want AxisX", axis, hitT)
 	}
 	r0 := math3d.Ray{Origin: origin.Add(math3d.Vec3{X: 5, Z: -1.0}), Dir: math3d.Vec3{X: -1}}

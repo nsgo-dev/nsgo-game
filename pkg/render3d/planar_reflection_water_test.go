@@ -603,7 +603,7 @@ func TestWaterPassFresnelAbsorptionFoamRipplesAndReversedZ(t *testing.T) {
 
 			shallowLuma := avgLuma(imgAbs, shallowY0, shallowY1)
 			deepLuma := avgLuma(imgAbs, 10, 20)
-			if shallowLuma <= deepLuma+30 {
+			if !(shallowLuma > deepLuma+30) {
 				t.Fatalf("expected shallow shoreline + foam luma (%.1f) significantly brighter than deep absorption luma (%.1f)", shallowLuma, deepLuma)
 			}
 
@@ -612,13 +612,13 @@ func TestWaterPassFresnelAbsorptionFoamRipplesAndReversedZ(t *testing.T) {
 			noFoamOpts.FoamDepth = 0
 			imgNoFoam := renderFrame(camMid, noFoamOpts, false)
 			noFoamShallowLuma := avgLuma(imgNoFoam, shallowY0, shallowY1)
-			if shallowLuma <= noFoamShallowLuma+25 {
+			if !(shallowLuma > noFoamShallowLuma+25) {
 				t.Fatalf("expected shoreline foam luma (%.1f) brighter than foam-disabled luma (%.1f)", shallowLuma, noFoamShallowLuma)
 			}
 
 			// Even with foam disabled, Beer-Lambert depth absorption must make shallow water brighter than deep water.
 			noFoamDeepLuma := avgLuma(imgNoFoam, 10, 20)
-			if noFoamShallowLuma <= noFoamDeepLuma+25 {
+			if !(noFoamShallowLuma > noFoamDeepLuma+25) {
 				t.Fatalf("expected Beer-Lambert shallow luma (%.1f) brighter than deep luma (%.1f)", noFoamShallowLuma, noFoamDeepLuma)
 			}
 

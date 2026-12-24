@@ -136,7 +136,7 @@ func TestTransparentBounces(t *testing.T) {
 			t.Errorf("Bounces %d: 19 pass-throughs show light %v behind 20 cards", bounces, m)
 		}
 		o.TransparentBounces = 20
-		if m, want := meanLuminance(renderPaths(t, cards(20), cornerCamera(), o)), meanLuminance(clear); m < 0.5*want {
+		if m, want := meanLuminance(renderPaths(t, cards(20), cornerCamera(), o)), meanLuminance(clear); !(m >= 0.5*want) {
 			t.Errorf("Bounces %d: 20 pass-throughs show mean %v behind 20 cards, want most of %v", bounces, m, want)
 		}
 	}
@@ -394,7 +394,7 @@ func TestClampIndirectRemovesFireflies(t *testing.T) {
 	if !(excess(plain) > 0.3) || !(excess(clamped) < 0.25*excess(plain)) {
 		t.Errorf("ClampIndirect leaves an excess of %v out of %v", excess(clamped), excess(plain))
 	}
-	if d := meanLuminance(clamped)/meanLuminance(lit) - 1; d < -0.03 {
+	if d := meanLuminance(clamped)/meanLuminance(lit) - 1; !(d >= -0.03) {
 		t.Errorf("ClampIndirect changed the direct light by %.1f%%", 100*d)
 	}
 	// Direct light alone does not answer to ClampIndirect at all.

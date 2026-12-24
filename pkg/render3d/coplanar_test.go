@@ -208,13 +208,13 @@ func TestResolveCrossMaterialDepthLayerInference(t *testing.T) {
 	if slots[0].DepthLayer != 0 {
 		t.Fatalf("ground slot 0 DepthLayer = %v, want 0", slots[0].DepthLayer)
 	}
-	if slots[1].DepthLayer <= slots[0].DepthLayer {
+	if !(slots[1].DepthLayer > slots[0].DepthLayer) {
 		t.Fatalf("road asphalt slot 1 DepthLayer = %v, want > %v", slots[1].DepthLayer, slots[0].DepthLayer)
 	}
-	if slots[2].DepthLayer <= slots[1].DepthLayer {
+	if !(slots[2].DepthLayer > slots[1].DepthLayer) {
 		t.Fatalf("lane paint slot 2 DepthLayer = %v, want > %v", slots[2].DepthLayer, slots[1].DepthLayer)
 	}
-	if slots[3].DepthLayer <= slots[1].DepthLayer {
+	if !(slots[3].DepthLayer > slots[1].DepthLayer) {
 		t.Fatalf("AlphaMask stencil slot 3 DepthLayer = %v, want > %v", slots[3].DepthLayer, slots[1].DepthLayer)
 	}
 	if slots[4].DepthLayer != 2.0 {
@@ -248,7 +248,7 @@ func TestResolveCrossMaterialDepthLayerInference(t *testing.T) {
 		t.Fatalf("BuildStaticMegaBatch(ResolveCoplanar): %v", err)
 	}
 	t.Cleanup(func() { _ = batch.Close() })
-	if slots[2].DepthLayer <= slots[1].DepthLayer || slots[1].DepthLayer <= 0 {
+	if !(slots[2].DepthLayer > slots[1].DepthLayer) || !(slots[1].DepthLayer > 0) {
 		t.Fatalf("BuildStaticMegaBatch did not update inferred DepthLayers: slot1=%v slot2=%v", slots[1].DepthLayer, slots[2].DepthLayer)
 	}
 }
@@ -303,10 +303,10 @@ func TestResolveCoplanarQuantizedNormalJitterAndFarWorldOffset(t *testing.T) {
 	}
 	zSlash := (rWorld.TransformPoint(triPos(resolved[0].Mesh, 0)).Z + rWorld.TransformPoint(triPos(resolved[0].Mesh, 4)).Z) * 0.5
 	zBack := (rWorld.TransformPoint(triPos(resolved[0].Mesh, 6)).Z + rWorld.TransformPoint(triPos(resolved[0].Mesh, 10)).Z) * 0.5
-	if math.Abs(float64(zSlash-zBack)) < 0.008 {
+	if !(math.Abs(float64(zSlash-zBack)) >= 0.008) {
 		t.Fatalf("quantized jittered diagrid at far offset was not separated: zSlash=%v zBack=%v", zSlash, zBack)
 	}
-	if slots[2].DepthLayer <= slots[1].DepthLayer {
+	if !(slots[2].DepthLayer > slots[1].DepthLayer) {
 		t.Fatalf("far-offset coplanar decal on 24km ground not layered: slot1=%v slot2=%v", slots[1].DepthLayer, slots[2].DepthLayer)
 	}
 }
@@ -397,7 +397,7 @@ func TestResolveCoplanarInstancedRotatedScalePerf(t *testing.T) {
 		p0 := rWorld.TransformPoint(resolved[idx].Mesh.Positions[0])
 		p1 := rWorld.TransformPoint(resolved[idx].Mesh.Positions[6])
 		sep := p1.Sub(p0).Dot(resolved[idx].World.TransformDir(math3d.Vec3{Z: 1}).Norm())
-		if math.Abs(float64(sep)) < 0.008 {
+		if !(math.Abs(float64(sep)) >= 0.008) {
 			t.Fatalf("instance %d rotated diagrid beam normal sep = %v, want >= 0.008", idx, sep)
 		}
 	}
@@ -471,7 +471,7 @@ func TestResolveCoplanarDenseCurvedMeshPerf(t *testing.T) {
 		t.Fatalf("smooth curved sphere mesh was unexpectedly modified")
 	}
 	sep := math.Abs(float64(resolved[1].Mesh.Positions[0].Z - resolved[1].Mesh.Positions[6].Z))
-	if sep < 0.008 {
+	if !(sep >= 0.008) {
 		t.Fatalf("crossing diagrid Z separation = %v, want >= 0.008", sep)
 	}
 }

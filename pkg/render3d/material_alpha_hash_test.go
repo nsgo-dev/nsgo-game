@@ -187,7 +187,7 @@ func TestMaterialPipelineAlphaHashDeterministic(t *testing.T) {
 	}
 	total := discarded + kept
 	ratio := float64(discarded) / float64(total)
-	if ratio < 0.40 || !(ratio <= 0.60) {
+	if !(ratio >= 0.40) || !(ratio <= 0.60) {
 		t.Fatalf("discarded ratio = %.3f (%d/%d), want ~0.50", ratio, discarded, total)
 	}
 }

@@ -165,7 +165,7 @@ func TestWorldShiftOriginPreservesSleepingStackAndContacts(t *testing.T) {
 	for range 45 {
 		w.Step(dt)
 	}
-	if !stack[len(stack)-1].Sleeping && ball.Pos.Y < 0 {
+	if !stack[len(stack)-1].Sleeping && !(ball.Pos.Y >= 0) {
 		t.Fatalf("dropped ball tunnelled through rebased stack: pos=%v", ball.Pos)
 	}
 	if stack[len(stack)-1].Sleeping {
@@ -427,7 +427,7 @@ func TestWorldShiftOriginStaticCollidersAndSoftWorld(t *testing.T) {
 	for range 60 {
 		w.Step(dt)
 	}
-	if drop.Pos.Y < 1.15 || !(drop.Pos.Y <= 1.4) {
+	if !(drop.Pos.Y >= 1.15) || !(drop.Pos.Y <= 1.4) {
 		t.Fatalf("sphere dropped onto rebased voxel settled at y=%v, want ~1.25", drop.Pos.Y)
 	}
 

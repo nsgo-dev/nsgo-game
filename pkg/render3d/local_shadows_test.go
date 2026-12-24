@@ -528,7 +528,7 @@ func TestPointShadowFaceProjectionConsistency(t *testing.T) {
 			t.Fatalf("offset %v selected face %d, want %d", tc.offset, face, tc.wantFace)
 		}
 		clip := u.FaceViewProj(face).MulVec4(u.Position.Add(tc.offset).Vec4(1))
-		if clip.W <= 0 {
+		if !(clip.W > 0) {
 			t.Fatalf("face %d clip.W = %v, want > 0", face, clip.W)
 		}
 		gotU := clip.X/clip.W*0.5 + 0.5
@@ -663,7 +663,7 @@ func TestSpotShadowMatchesReferenceAndGolden(t *testing.T) {
 	}{{"pcf", pcf}, {"hard", hard}} {
 		for _, tc := range probes {
 			vis := render3d.EvaluateSpotShadow(r.res.uniform, r.res.depth, 128, tc.world, up)
-			if vis < tc.wantVisLo || !(vis <= tc.wantVisHi) {
+			if !(vis >= tc.wantVisLo) || !(vis <= tc.wantVisHi) {
 				t.Errorf("%s %s: CPU visibility = %.3f, want in [%.2f, %.2f]", r.name, tc.name, vis, tc.wantVisLo, tc.wantVisHi)
 			}
 			want := localShadowExpected(r.res.cam, tc.world, up, localShadowFloorMat, r.res.rig, render3d.LightVisibility{Directional0: 1, Point0: 1, Spot0: vis})
@@ -837,7 +837,7 @@ func TestPointShadowMatchesReferenceAndGolden(t *testing.T) {
 				t.Errorf("%s: cube face = %d, want %d", tc.name, gotFace, tc.wantFace)
 			}
 			vis := render3d.EvaluatePointShadow(r.res.uniform, r.res.depth, 64, tc.world, tc.normal)
-			if vis < tc.wantVisLo || !(vis <= tc.wantVisHi) {
+			if !(vis >= tc.wantVisLo) || !(vis <= tc.wantVisHi) {
 				t.Errorf("%s %s: CPU visibility = %.3f, want in [%.2f, %.2f]", r.name, tc.name, vis, tc.wantVisLo, tc.wantVisHi)
 			}
 			want := localShadowExpected(r.res.cam, tc.world, tc.normal, localShadowFloorMat, r.res.rig, render3d.LightVisibility{Directional0: 1, Point0: vis, Spot0: 1})

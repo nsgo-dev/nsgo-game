@@ -128,7 +128,7 @@ func TestLitPBRLinearOutputThroughToneMap(t *testing.T) {
 	ray := cam.ScreenRay(w/2+0.5, h/2+0.5, w, h)
 	hit := ray.At(-ray.Origin.Z / ray.Dir.Z)
 	lin := render3d.ShadePoint(hit, math3d.Vec3{Z: 1}, cam.Pos.Sub(hit).Norm(), mat, rig)
-	if max(lin.X, lin.Y, lin.Z) <= 1 {
+	if !(max(lin.X, lin.Y, lin.Z) > 1) {
 		t.Fatalf("test scene radiance %v does not exceed 1", lin)
 	}
 
@@ -205,7 +205,7 @@ func TestMaterialLinearOutputThroughToneMap(t *testing.T) {
 	t.Cleanup(func() { _ = gm.Close() })
 	eval := render3d.EvaluateMaterial(render3d.MaterialEvalInput{Material: m, Normal: math3d.Vec3{Z: 1}, ViewDir: math3d.Vec3{Z: 1}, FrontFacing: true})
 	lin := math3d.Vec3{X: eval.Linear.X, Y: eval.Linear.Y, Z: eval.Linear.Z}
-	if lin.X <= 1 {
+	if !(lin.X > 1) {
 		t.Fatalf("test material radiance %v does not exceed 1", lin)
 	}
 

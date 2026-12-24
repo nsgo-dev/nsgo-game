@@ -37,7 +37,7 @@ func FuzzNewConvexHull(f *testing.F) {
 			}
 			return
 		}
-		if h.Volume() <= 0 || h.NumVertices() < 4 {
+		if !(h.Volume() > 0) || h.NumVertices() < 4 {
 			t.Fatalf("hull with volume %v and %d vertices", h.Volume(), h.NumVertices())
 		}
 		verts := h.Vertices()

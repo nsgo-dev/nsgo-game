@@ -776,7 +776,7 @@ func TestBoneTextureAndInstancedSameEncoderFrame2Isolation(t *testing.T) {
 
 	leftPx := readPixelRGBA(img2, 16, 16)
 	rightPx := readPixelRGBA(img2, 48, 16)
-	if pixelLuma(leftPx) < 40 || pixelLuma(rightPx) < 40 {
+	if !(pixelLuma(leftPx) >= 40) || !(pixelLuma(rightPx) >= 40) {
 		t.Fatalf("Frame 2 Draw 1 clobbered or Draw 2 missing: left=%+v right=%+v", leftPx, rightPx)
 	}
 }
@@ -852,7 +852,7 @@ func TestInstancedSkinnedMeshSharedBoneTextureBindsOwnPoses(t *testing.T) {
 			left.Draw(pass, render3d.SkinGroup)
 		})
 		l, r := readPixelRGBA(img, 16, 16), readPixelRGBA(img, 48, 16)
-		if pixelLuma(l) < 40 || !(pixelLuma(r) <= 10) {
+		if !(pixelLuma(l) >= 40) || !(pixelLuma(r) <= 10) {
 			t.Fatalf("frame %d: left crowd drawn with the wrong poses: left=%+v right=%+v", frame, l, r)
 		}
 	}
@@ -1208,7 +1208,7 @@ func TestInstancedSkinnedSharedBoneTextureTwoCrowdsSameEncoder(t *testing.T) {
 	})
 	leftPx := readPixelRGBA(img, 16, 16)
 	rightPx := readPixelRGBA(img, 48, 16)
-	if pixelLuma(leftPx) < 40 || pixelLuma(rightPx) < 40 {
+	if !(pixelLuma(leftPx) >= 40) || !(pixelLuma(rightPx) >= 40) {
 		t.Fatalf("two crowds sharing GPUBoneTexture clobbered each other: left=%+v right=%+v", leftPx, rightPx)
 	}
 
@@ -1241,7 +1241,7 @@ func TestInstancedSkinnedSharedBoneTextureTwoCrowdsSameEncoder(t *testing.T) {
 		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
 		crowdA.Draw(pass, render3d.SkinGroup)
 	})
-	if pixelLuma(readPixelRGBA(imgShared, 16, 16)) < 40 || pixelLuma(readPixelRGBA(imgShared, 48, 16)) < 40 {
+	if !(pixelLuma(readPixelRGBA(imgShared, 16, 16)) >= 40) || !(pixelLuma(readPixelRGBA(imgShared, 48, 16)) >= 40) {
 		t.Fatalf("pre-uploaded shared poses via SetMultiSkinnedMesh failed: left=%+v right=%+v",
 			readPixelRGBA(imgShared, 16, 16), readPixelRGBA(imgShared, 48, 16))
 	}
@@ -1391,10 +1391,10 @@ func TestGPUBoneTextureKeepsEachUploadInOneEncoder(t *testing.T) {
 		bones.Bind(pass, render3d.SkinGroup)
 		gpuMesh.Draw(pass)
 	})
-	if left := readPixelRGBA(img, 16, 16); pixelLuma(left) < 40 {
+	if left := readPixelRGBA(img, 16, 16); !(pixelLuma(left) >= 40) {
 		t.Fatalf("the first draw is not on the left: the second bone upload overwrote the first one's bytes (left=%+v right=%+v)", left, readPixelRGBA(img, 48, 16))
 	}
-	if right := readPixelRGBA(img, 48, 16); pixelLuma(right) < 40 {
+	if right := readPixelRGBA(img, 48, 16); !(pixelLuma(right) >= 40) {
 		t.Fatalf("the second draw is not on the right: %+v", right)
 	}
 }

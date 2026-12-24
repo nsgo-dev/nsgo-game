@@ -74,7 +74,7 @@ func TestDomainStaticSolidWallBlocksAndDeflectsPlume(t *testing.T) {
 	if solidCells == 0 {
 		t.Fatal("expected solid wall cells to be voxelized")
 	}
-	if bottomDens <= 1.0 {
+	if !(bottomDens > 1.0) {
 		t.Fatalf("expected substantial smoke below wall, got %.4f", bottomDens)
 	}
 	if !(topDens <= 1e-6) {
@@ -135,7 +135,7 @@ func TestDomainStaticSolidWallBlocksAndDeflectsPlume(t *testing.T) {
 			}
 		}
 	}
-	if lateralBaffle <= lateralOpen {
+	if !(lateralBaffle > lateralOpen) {
 		t.Fatalf("expected baffle to deflect smoke laterally: baffle=%.4f <= open=%.4f", lateralBaffle, lateralOpen)
 	}
 }
@@ -210,7 +210,7 @@ func TestDomainMovingSolidSweepsSmoke(t *testing.T) {
 	if h1 != h4 {
 		t.Fatalf("moving obstacle domain hash differs by Workers: 0x%016x vs 0x%016x", h1, h4)
 	}
-	if cxMove1 <= cxStatic+0.05 {
+	if !(cxMove1 > cxStatic+0.05) {
 		t.Fatalf("expected moving solid to sweep smoke +X: moved=%.4f static=%.4f", cxMove1, cxStatic)
 	}
 	if cxMove1 != cxMove4 {
@@ -327,13 +327,13 @@ func TestLiquidMovingObstacleSplashesAndTransfersVelocity(t *testing.T) {
 		}
 		dom.Step()
 		for i, p := range dom.Positions() {
-			if d := dom.ObstacleDistance(p); d < -0.02 {
+			if d := dom.ObstacleDistance(p); !(d >= -0.02) {
 				t.Fatalf("step %d: particle %d penetrated moving obstacle by %.4f m", step, i, -d)
 			}
 			maxYAfter = max(maxYAfter, p[1])
 		}
 	}
-	if maxYAfter <= maxYBefore+0.03 {
+	if !(maxYAfter > maxYBefore+0.03) {
 		t.Fatalf("expected plunging obstacle to splash liquid upward: before=%.4f after=%.4f", maxYBefore, maxYAfter)
 	}
 }

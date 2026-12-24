@@ -290,7 +290,7 @@ func TestToonVRMMToonExtendedPropertiesGPU(t *testing.T) {
 		ViewDir:    math3d.Vec3{Z: 1},
 		LightColor: math3d.Vec3{X: 1, Y: 0, Z: 0},
 	})
-	if evalLit[0] < 0.9 || !(evalLit[1] <= 0.01) || !(evalLit[2] <= 0.01) {
+	if !(evalLit[0] >= 0.9) || !(evalLit[1] <= 0.01) || !(evalLit[2] <= 0.01) {
 		t.Errorf("EvaluateToon(RimLightingMixFactor=1) = %v, want ~(1, 0, 0)", evalLit)
 	}
 }

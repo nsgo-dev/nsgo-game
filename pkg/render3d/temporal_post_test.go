@@ -272,7 +272,7 @@ func TestAAModeTAAAndHaltonJitter(t *testing.T) {
 	var pts [16][2]float32
 	for i := range uint64(16) {
 		dx, dy := render3d.HaltonJitter(i)
-		if dx < -0.5 || !(dx <= 0.5) || dy < -0.5 || !(dy <= 0.5) {
+		if !(dx >= -0.5) || !(dx <= 0.5) || !(dy >= -0.5) || !(dy <= 0.5) {
 			t.Fatalf("HaltonJitter(%d) = (%v, %v) outside [-0.5, 0.5]", i, dx, dy)
 		}
 		if i == 0 && dx == 0 && dy == 0 {
@@ -535,7 +535,7 @@ func TestVelocityPassCameraDepthReprojectionAllProjections(t *testing.T) {
 				dev.Submit(enc2.Finish())
 				sr.WaitIdle()
 				skyRot := readTextureRGBA16F(t, dev, sr, vp.Texture())[2*w+2]
-				if math.IsNaN(float64(skyRot[0])) || math.Abs(float64(skyRot[0])) < 0.02 {
+				if math.IsNaN(float64(skyRot[0])) || !(math.Abs(float64(skyRot[0])) >= 0.02) {
 					t.Errorf("InfiniteReversedZ rotated sky vel.x = %v, want significant finite rotation velocity", skyRot[0])
 				}
 			}
@@ -1621,7 +1621,7 @@ func TestTAAPassHDRSaturatedNeighborsNoBlowup(t *testing.T) {
 	for i, px := range pixels {
 		for c := range 3 {
 			v := float64(px[c])
-			if math.IsNaN(v) || math.IsInf(v, 0) || v < -1e-3 || !(v <= 20.5) {
+			if math.IsNaN(v) || math.IsInf(v, 0) || !(v >= -1e-3) || !(v <= 20.5) {
 				t.Fatalf("HDR saturated TAA pixel %d channel %d blew up: %v (full=%v)", i, c, v, px)
 			}
 		}
@@ -1629,7 +1629,7 @@ func TestTAAPassHDRSaturatedNeighborsNoBlowup(t *testing.T) {
 	// Verify blue side stays bright blue (~20) and green side stays bright green (~5).
 	blueSide := pixels[(h/2)*w+4]
 	greenSide := pixels[(h/2)*w+(w-4)]
-	if blueSide[2] < 18.0 || greenSide[1] < 4.5 {
+	if !(blueSide[2] >= 18.0) || !(greenSide[1] >= 4.5) {
 		t.Errorf("HDR saturated interiors distorted: blue=%v green=%v", blueSide, greenSide)
 	}
 }

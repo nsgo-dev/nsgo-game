@@ -76,7 +76,7 @@ func TestCCD3DSphereStopsAtThinStaticWall(t *testing.T) {
 				for i := range 30 {
 					w.Step(dt)
 					localPos := invWallRot.RotateVec(ball.Pos)
-					if math.Abs(float64(localPos.Y)) <= 5 && math.Abs(float64(localPos.Z)) <= 5 && !(localPos.X <= 0) {
+					if !(math.Abs(float64(localPos.Y)) > 5) && !(math.Abs(float64(localPos.Z)) > 5) && !(localPos.X <= 0) {
 						t.Fatalf("speed %v m/s: sphere tunneled past 2 cm static wall at step %d: pos=%+v local=%+v", speed, i, ball.Pos, localPos)
 					}
 				}
@@ -144,7 +144,7 @@ func TestCCD3DSpinningPlankDoesNotPassPillar(t *testing.T) {
 	for i := range 15 {
 		w.Step(dt)
 		tip := plank.Pos.Add(plank.Rot.RotateVec(physics3d.Vec3{X: 1.0}))
-		if tip.Z < -0.35 {
+		if !(tip.Z >= -0.35) {
 			t.Fatalf("spinning 2 m plank at 30 rad/s passed through pillar at step %d: tip=%+v angVel=%+v", i, tip, plank.AngVel)
 		}
 	}
@@ -214,7 +214,7 @@ func TestCCD3DBulletStopsAtThinDynamicWall(t *testing.T) {
 				// Check bullet center in wall's local frame (+X is through the wall, Y/Z span [-5, 5]).
 				invRot := wall.Rot.Conjugate()
 				localPos := invRot.RotateVec(bullet.Pos.Sub(wall.Pos))
-				if math.Abs(float64(localPos.Y)) <= 5 && math.Abs(float64(localPos.Z)) <= 5 && !(localPos.X <= 0) {
+				if !(math.Abs(float64(localPos.Y)) > 5) && !(math.Abs(float64(localPos.Z)) > 5) && !(localPos.X <= 0) {
 					t.Fatalf("bullet tunneled past dynamic wall at step %d: bullet=%+v wall=%+v local=%+v",
 						i, bullet.Pos, wall.Pos, localPos)
 				}
@@ -222,7 +222,7 @@ func TestCCD3DBulletStopsAtThinDynamicWall(t *testing.T) {
 			if !gotEnter {
 				t.Fatal("expected ContactEnter event for 3D bullet vs dynamic wall")
 			}
-			if wall.Vel.X <= tc.wallVelX {
+			if !(wall.Vel.X > tc.wallVelX) {
 				t.Fatalf("expected bullet impact to transfer +X momentum to dynamic wall: wall.Vel.X=%v initial=%v", wall.Vel.X, tc.wallVelX)
 			}
 			if tc.rest == 1 && !(bullet.Vel.X < 0) {
@@ -257,7 +257,7 @@ func TestCCD3DNonBulletStillPassesThinDynamicWall(t *testing.T) {
 		for range 5 {
 			w.Step(dt)
 		}
-		if sphere.Pos.X <= wall.Pos.X+1 {
+		if !(sphere.Pos.X > wall.Pos.X+1) {
 			t.Fatalf("speed %v m/s: non-bullet stopped at X=%v (wall X=%v); expected non-bullets to keep passing dynamic bodies",
 				speed, sphere.Pos.X, wall.Pos.X)
 		}
@@ -300,7 +300,7 @@ func TestCCD3DSlidingOverTiledFloorSeams(t *testing.T) {
 		}
 	}
 	// Must have slid across all tiles up to the wall at X=30 without catching on tile seams.
-	if crate.Pos.X < 29 {
+	if !(crate.Pos.X >= 29) {
 		t.Fatalf("sliding crate snagged on tiled floor seams at X=%v, want near wall X=29.74", crate.Pos.X)
 	}
 }

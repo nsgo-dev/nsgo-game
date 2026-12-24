@@ -104,7 +104,7 @@ func TestRenderCameraHairRefusesShadowCatcherFur(t *testing.T) {
 func TestRenderCameraHairGlowsBacklit(t *testing.T) {
 	yaml := strings.ReplaceAll(strings.Replace(furBallSceneYAML, "id: sun,", "id: sun, rotY: 3.1415927,", 1), "#ff00ff", "#e0c090")
 	built := buildTestScene(t, yaml, nil)
-	if d := sunDirection(t, built, "sun"); d.Z < 0.99 {
+	if d := sunDirection(t, built, "sun"); !(d.Z >= 0.99) {
 		t.Fatalf("the sun shines along %v, want +Z", d)
 	}
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 4}, math3d.DegToRad(30), 1, 0.1, 50)
@@ -129,7 +129,7 @@ func TestRenderCameraHairGlowsBacklit(t *testing.T) {
 	}
 	ribbons, round, flat := rim(nil), rim(&lightbake.HairOptions{}), rim(&lightbake.HairOptions{Shape: lightbake.HairRibbon})
 	t.Logf("light past the silhouette: %.2f from ribbons, %.2f from round fibers, %.2f from flat ones", ribbons, round, flat)
-	if round < 2*ribbons || !(absDiff(round, flat) <= 0.15*round) {
+	if !(round >= 2*ribbons) || !(absDiff(round, flat) <= 0.15*round) {
 		t.Errorf("light past the silhouette: %v from ribbons, %v from round fibers, %v from flat ones; want fibers to glow alike", ribbons, round, flat)
 	}
 }

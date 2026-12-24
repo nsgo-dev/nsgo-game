@@ -335,7 +335,7 @@ func (h *materialShadowHarness) checkCastShadow(t *testing.T, unshadowed, shadow
 		return math3d.Vec2{X: s.X, Y: s.Y}
 	}
 	lit, dark := materialLuma(unshadowed, at(shadowCenter)), materialLuma(shadowed, at(shadowCenter))
-	if lit-dark < minDarker {
+	if !(lit-dark >= minDarker) {
 		t.Fatalf("shadow center luma %.1f lit vs %.1f shadowed; want the shadow at least %.0f darker", lit, dark, minDarker)
 	}
 	if a, b := materialLuma(unshadowed, at(far)), materialLuma(shadowed, at(far)); !(math.Abs(a-b) <= 2) {
@@ -368,7 +368,7 @@ func TestMaterialShadowFollowsShadowDirection(t *testing.T) {
 	if !visible {
 		t.Fatalf("floor point %v is off screen", far)
 	}
-	if a, b := materialLuma(plain, math3d.Vec2{X: s.X, Y: s.Y}), materialLuma(unshadowed, math3d.Vec2{X: s.X, Y: s.Y}); a-b < 3 {
+	if a, b := materialLuma(plain, math3d.Vec2{X: s.X, Y: s.Y}), materialLuma(unshadowed, math3d.Vec2{X: s.X, Y: s.Y}); !(a-b >= 3) {
 		t.Fatalf("floor luma %.1f with the built-in key light vs %.1f at shadow strength 0 with a lower light; want the key light to follow the shadow direction and the floor at least 3 darker", a, b)
 	}
 	h.checkCastShadow(t, unshadowed, shadowed, dir, 25) // the lower light leaves less direct light for the shadow to take away

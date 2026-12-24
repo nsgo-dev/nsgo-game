@@ -172,7 +172,7 @@ transitions:
 
 	// Halfway through explore's 0.5s fadeOut.
 	h.app.Advance(250 * time.Millisecond)
-	if vol := exploreSound.Playbacks[0].Volume; vol <= 0.2 || !(vol < 0.8) {
+	if vol := exploreSound.Playbacks[0].Volume; !(vol > 0.2) || !(vol < 0.8) {
 		t.Fatalf("explore mid-fadeOut volume = %v, want near 0.5", vol)
 	}
 
@@ -194,7 +194,7 @@ transitions:
 	// Smoothly fade in the lead stem over 400ms.
 	im.FadeStemVolume("combat", 1, 0.8, 400*time.Millisecond)
 	h.app.Advance(200 * time.Millisecond)
-	if v := leadSound.Playbacks[0].Volume; v < 0.25 || !(v <= 0.55) {
+	if v := leadSound.Playbacks[0].Volume; !(v >= 0.25) || !(v <= 0.55) {
 		t.Fatalf("lead stem mid-fade volume = %v, want near 0.4", v)
 	}
 	h.app.Advance(250 * time.Millisecond)
@@ -495,7 +495,7 @@ func TestInteractivePlaylistDeterministicShuffleLinearAndCrossfade(t *testing.T)
 	if t1Sound.Playbacks[0].Ended {
 		t.Fatal("t1 ended before crossfade finished")
 	}
-	if v := t2Sound.Playbacks[0].Volume; v < 0.25 || !(v <= 0.75) {
+	if v := t2Sound.Playbacks[0].Volume; !(v >= 0.25) || !(v <= 0.75) {
 		t.Fatalf("t2 mid-crossfade volume = %v, want near 0.5", v)
 	}
 	h.app.Advance(250 * time.Millisecond)
@@ -1207,7 +1207,7 @@ func TestInteractivePlaylistBeatsMonotonicAndSmallShuffle(t *testing.T) {
 	for range 9 {
 		h.app.Advance(500 * time.Millisecond)
 		cur := im.Beat()
-		if cur < prevBeat-1e-6 {
+		if !(cur >= prevBeat-1e-6) {
 			t.Fatalf("Beat() moved backwards across playlist advance: %v -> %v", prevBeat, cur)
 		}
 		prevBeat = cur

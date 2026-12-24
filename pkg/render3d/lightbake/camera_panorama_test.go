@@ -159,7 +159,7 @@ func TestPanoramaEquirectangularSeam(t *testing.T) {
 			if wrap := steps[w-1]; !(wrap <= largest*1.05+1e-3) {
 				t.Errorf("%v, row %d: the wrap jumps by %v, the largest step within the image is %v", filter, y, wrap, largest)
 			}
-			if y == h/2 && largest < 0.02 {
+			if y == h/2 && !(largest >= 0.02) {
 				t.Errorf("the sky hardly varies along the horizon: %v", largest)
 			}
 		}
@@ -191,7 +191,7 @@ func TestPanoramaFisheyeCircle(t *testing.T) {
 			if near := math.Hypot(max(x-0.5, 0), max(y-0.5, 0)); !(near <= c.radius+1e-6) && (a != 0 || img.Pix[i] != (math3d.Vec3{})) {
 				t.Fatalf("%v: pixel %d outside the circle is %v with alpha %v", c.p.Kind, i, img.Pix[i], a)
 			}
-			if far := math.Hypot(x+0.5, y+0.5); far < c.radius-1e-6 && a != 1 {
+			if far := math.Hypot(x+0.5, y+0.5); !(far >= c.radius-1e-6) && a != 1 {
 				t.Fatalf("%v: pixel %d inside the circle has alpha %v", c.p.Kind, i, a)
 			}
 			if d := img.Pix[i].Sub(sky.Sky.SolidColor.Scale(a)).Len(); !(d <= 1e-5) {
@@ -451,7 +451,7 @@ func TestPanoramaLens(t *testing.T) {
 					reach = max(reach, float64(offset.Len()))
 				}
 				// The ratio leaves the height, so the opening reaches as far as its vertical half axis.
-				if want := float64(blurred.lens.dy.Y); !(reach <= want*1.0001) || reach < want*0.8 {
+				if want := float64(blurred.lens.dy.Y); !(reach <= want*1.0001) || !(reach >= want*0.8) {
 					t.Errorf("%v at (%v, %v): the lens reaches %v, want about %v", p.Kind, x, y, reach, want)
 				}
 			}
@@ -553,7 +553,7 @@ func TestPanoramaAdaptiveCoverage(t *testing.T) {
 			continue
 		}
 		edge++
-		if a < 0.6 && n < 40 {
+		if !(a >= 0.6) && n < 40 {
 			t.Errorf("edge pixel %d with alpha %v stopped after %d samples", i, a, n)
 		}
 	}

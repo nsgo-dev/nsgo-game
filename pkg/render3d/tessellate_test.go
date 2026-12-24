@@ -71,7 +71,7 @@ func assertNoTJunctions(t *testing.T, m render3d.Mesh) {
 					continue
 				}
 				closest := a.Add(ab.Scale(proj))
-				if v.Sub(closest).Len() < 1e-4 {
+				if !(v.Sub(closest).Len() >= 1e-4) {
 					t.Fatalf("T-junction detected: vertex %v lies strictly inside edge (%v -> %v) at t=%v", v, a, b, proj)
 				}
 			}
@@ -132,7 +132,7 @@ func TestTessellateMeshPreservesFlatPlanesSharpCornersAndEdgeBound(t *testing.T)
 		a, b, c := got.Positions[i0], got.Positions[i1], got.Positions[i2]
 		fn := b.Sub(a).Cross(c.Sub(a)).Norm()
 		for _, vi := range []uint32{i0, i1, i2} {
-			if fn.Dot(got.Normals[vi]) < 0.9999 {
+			if !(fn.Dot(got.Normals[vi]) >= 0.9999) {
 				t.Fatalf("tri %d vertex %d normal %v blurred across sharp cube seam (face normal %v)", k/3, vi, got.Normals[vi], fn)
 			}
 		}
@@ -211,11 +211,11 @@ func TestTessellateMeshMixedSplitsWatertightAndSeamPreservation(t *testing.T) {
 	// Verify UV/color/normal/custom seam was NEVER blended across the two faces!
 	for i, n := range full.Normals {
 		if !(n.Z <= 0) {
-			if !(full.UVs[i].X <= 0.45) || full.LinearColors[i].X < 0.99 || !(full.Custom["_ID"].Data[i] <= 0.01) {
+			if !(full.UVs[i].X <= 0.45) || !(full.LinearColors[i].X >= 0.99) || !(full.Custom["_ID"].Data[i] <= 0.01) {
 				t.Fatalf("face 0 vertex %d leaked face 1 seam attributes: uv=%v col=%v _ID=%v", i, full.UVs[i], full.LinearColors[i], full.Custom["_ID"].Data[i])
 			}
 		} else {
-			if full.UVs[i].X < 0.55 || full.LinearColors[i].Z < 0.99 || full.Custom["_ID"].Data[i] < 0.99 {
+			if !(full.UVs[i].X >= 0.55) || !(full.LinearColors[i].Z >= 0.99) || !(full.Custom["_ID"].Data[i] >= 0.99) {
 				t.Fatalf("face 1 vertex %d leaked face 0 seam attributes: uv=%v col=%v _ID=%v", i, full.UVs[i], full.LinearColors[i], full.Custom["_ID"].Data[i])
 			}
 		}

@@ -96,7 +96,7 @@ func TestSolveSplineIKOpenCurveReturningToItsStart(t *testing.T) {
 	out := SolveSplineIK(in, circleSpline{}, 0)
 	checkBoneLengths(t, in, out, 1e-4)
 	// Past the end the joint lies on the tangent line x = 1.
-	if !(math.Abs(float64(out[1].X-1)) <= 1e-4) || out[1].Y <= 0 {
+	if !(math.Abs(float64(out[1].X-1)) <= 1e-4) || !(out[1].Y > 0) {
 		t.Fatalf("joint 1 = %+v, want on the end tangent x = 1, y > 0", out[1])
 	}
 }

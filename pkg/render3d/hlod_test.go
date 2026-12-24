@@ -292,7 +292,7 @@ func TestHLODBake24MultiMaterialPropsAndGLB(t *testing.T) {
 
 	// Verify all proxy UVs stay inside [0, 1]^2 and charts do not overlap.
 	for i, uv := range proxy.Mesh.UVs {
-		if uv.X < 0 || !(uv.X <= 1) || uv.Y < 0 || !(uv.Y <= 1) {
+		if !(uv.X >= 0) || !(uv.X <= 1) || !(uv.Y >= 0) || !(uv.Y <= 1) {
 			t.Fatalf("proxy UV[%d] = %v out of [0, 1]^2", i, uv)
 		}
 	}
@@ -474,7 +474,7 @@ func TestHLODBakeNormalMapEmissiveAndOcclusion(t *testing.T) {
 	pB := pN.Cross(pT).Scale(pT4.W).Norm()
 	reconWorldN := pT.Scale(ts.X).Add(pB.Scale(ts.Y)).Add(pN.Scale(ts.Z)).Norm()
 	wantWorldN := math3d.Vec3{X: 0.6, Y: 0, Z: 0.8}.Norm()
-	if reconWorldN.Dot(wantWorldN) < 0.98 {
+	if !(reconWorldN.Dot(wantWorldN) >= 0.98) {
 		t.Fatalf("reconstructed baked world normal = %v, want ~%v (dot=%v)", reconWorldN, wantWorldN, reconWorldN.Dot(wantWorldN))
 	}
 
@@ -539,7 +539,7 @@ func TestHLODBakeMirroredTransformWindingAndNormals(t *testing.T) {
 		p2 := proxy.Mesh.Positions[proxy.Mesh.Indices[ti+2]]
 		centroid := p0.Add(p1).Add(p2).Scale(1.0 / 3.0)
 		fn := p1.Sub(p0).Cross(p2.Sub(p0))
-		if centroid.Dot(fn) <= 0 {
+		if !(centroid.Dot(fn) > 0) {
 			t.Fatalf("mirrored proxy triangle %d has inward winding: centroid=%v faceN=%v", ti/3, centroid, fn)
 		}
 	}
@@ -781,7 +781,7 @@ func TestHLODMirroredAndUVTransformNormalMaps(t *testing.T) {
 	}
 	gotMirror := evalBakedWorldNormal(t, prMirror)
 	wantMirror := math3d.Vec3{X: -0.6, Y: 0, Z: 0.8}.Norm()
-	if gotMirror.Dot(wantMirror) < 0.98 {
+	if !(gotMirror.Dot(wantMirror) >= 0.98) {
 		t.Fatalf("mirrored normal map world normal = %v, want ~%v", gotMirror, wantMirror)
 	}
 
@@ -798,7 +798,7 @@ func TestHLODMirroredAndUVTransformNormalMaps(t *testing.T) {
 		t.Fatalf("BakeHLODCluster flipped-U normal map: %v", err)
 	}
 	gotFlipUV := evalBakedWorldNormal(t, prFlipUV)
-	if gotFlipUV.Dot(wantMirror) < 0.98 {
+	if !(gotFlipUV.Dot(wantMirror) >= 0.98) {
 		t.Fatalf("UVTransform(-1,1) normal map world normal = %v, want ~%v", gotFlipUV, wantMirror)
 	}
 
@@ -817,7 +817,7 @@ func TestHLODMirroredAndUVTransformNormalMaps(t *testing.T) {
 	gotRotUV := evalBakedWorldNormal(t, prRotUV)
 	// Under +pi/2 KHR_texture_transform, increasing transformed U moves along -Y in world space on this quad.
 	wantRot := math3d.Vec3{X: 0, Y: -0.6, Z: 0.8}.Norm()
-	if gotRotUV.Dot(wantRot) < 0.98 {
+	if !(gotRotUV.Dot(wantRot) >= 0.98) {
 		t.Fatalf("UVRotation(pi/2) normal map world normal = %v, want ~%v", gotRotUV, wantRot)
 	}
 }

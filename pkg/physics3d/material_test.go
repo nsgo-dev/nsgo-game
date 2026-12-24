@@ -44,7 +44,7 @@ func TestPhysicsMaterialRestitutionHighVsLow(t *testing.T) {
 	lowBounce := drop(&physics3d.PhysicsMaterial{Friction: 0.4, Restitution: 0.0})
 	highBounce := drop(&physics3d.PhysicsMaterial{Friction: 0.4, Restitution: 0.9})
 
-	if highBounce <= lowBounce+1.5 {
+	if !(highBounce > lowBounce+1.5) {
 		t.Fatalf("expected high-restitution material to rebound significantly higher: high=%v low=%v", highBounce, lowBounce)
 	}
 }
@@ -79,7 +79,7 @@ func TestPhysicsMaterialFrictionHighVsLow(t *testing.T) {
 	icy := slide(&physics3d.PhysicsMaterial{Friction: 0.02, Restitution: 0, LinearDamping: 0})
 	grippy := slide(&physics3d.PhysicsMaterial{Friction: 0.95, Restitution: 0, LinearDamping: 0})
 
-	if icy <= grippy+2.0 {
+	if !(icy > grippy+2.0) {
 		t.Fatalf("expected low-friction material to slide much farther: icy=%v grippy=%v", icy, grippy)
 	}
 }

@@ -85,7 +85,7 @@ func avgImageRadiance(img *CameraImage) math3d.Vec3 {
 func assertAllPixelsFiniteNonNegative(t *testing.T, img *CameraImage) {
 	t.Helper()
 	for i, c := range img.Pix {
-		if !isFiniteVec3(c) || c.X < 0 || c.Y < 0 || c.Z < 0 {
+		if !isFiniteVec3(c) || !(c.X >= 0) || !(c.Y >= 0) || !(c.Z >= 0) {
 			t.Fatalf("pixel %d = %v, want finite non-negative radiance", i, c)
 		}
 	}
@@ -143,7 +143,7 @@ func TestRandomWalkSubsurfaceSemiInfiniteSlabReflectance(t *testing.T) {
 					t.Fatalf("albedo 0 gave %v, want 0", got)
 				}
 			case 1:
-				if got.X < 0.90 || got.Y < 0.90 || got.Z < 0.90 {
+				if !(got.X >= 0.90) || !(got.Y >= 0.90) || !(got.Z >= 0.90) {
 					t.Fatalf("albedo 1 gave %v, want in [0.90, 1.0]", got)
 				}
 			default:

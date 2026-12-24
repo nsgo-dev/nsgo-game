@@ -441,7 +441,7 @@ func TestOggOpusStreamAndSeek(t *testing.T) {
 				normGot += g * g
 			}
 			corr := dot / (math.Sqrt(normRef*normGot) + 1e-12)
-			if corr < 0.99 {
+			if !(corr >= 0.99) {
 				t.Fatalf("Opus post-seek correlation = %.4f, want >= 0.99", corr)
 			}
 		})
@@ -491,7 +491,7 @@ func TestSincResamplerAttenuatesNyquistAlias96kTo48k(t *testing.T) {
 	linAlias := goertzelMag(linOut[128:got-128], dstRate, 12000)
 	sincAlias := goertzelMag(sincOut[128:got-128], dstRate, 12000)
 	attenuationDB := 20 * math.Log10(linAlias/max(sincAlias, 1e-12))
-	if attenuationDB < 40 {
+	if !(attenuationDB >= 40) {
 		t.Fatalf("96k->48k Nyquist alias attenuation = %.1f dB (lin=%g, sinc=%g), want >= 40 dB", attenuationDB, linAlias, sincAlias)
 	}
 
@@ -745,7 +745,7 @@ func TestMusicAndInteractiveMultiStemSoftwareStreaming(t *testing.T) {
 	}
 	renderBuf := make([]float32, 512*2)
 	mixer.RenderSoftware(renderBuf)
-	if peakAbs(renderBuf) < 0.1 {
+	if !(peakAbs(renderBuf) >= 0.1) {
 		t.Fatalf("Music.PlayStems rendered silence")
 	}
 	mu.SetStemVolume(1, 0.8)
@@ -789,7 +789,7 @@ func TestMusicAndInteractiveMultiStemSoftwareStreaming(t *testing.T) {
 			totalPeak = p
 		}
 	}
-	if totalPeak < 0.2 {
+	if !(totalPeak >= 0.2) {
 		t.Fatalf("InteractiveMusic streamed multi-stem peak = %v, want > 0.2", totalPeak)
 	}
 	if len(app.Players) != 0 {
@@ -844,7 +844,7 @@ func TestMultiStemMixedSampleRateSeekAndLoop(t *testing.T) {
 	// If the two stems are phase-locked (0.25 + 0.25 = 0.50 amplitude), peak of last block is ~0.50.
 	// If they drifted out of phase, destructive interference drops the peak or distorts correlation.
 	p := peakAbs(last)
-	if p < 0.45 || !(p <= 0.55) {
+	if !(p >= 0.45) || !(p <= 0.55) {
 		t.Fatalf("mixed-rate multi-stem peak after seek+loop = %v, want ~0.50", p)
 	}
 }
@@ -925,7 +925,7 @@ func TestMultiStemShortChunkLinearVolumeRamp(t *testing.T) {
 	if _, err := ms.ReadFrames(buf); err != nil {
 		t.Fatalf("ReadFrames post-ramp: %v", err)
 	}
-	if p := peakAbs(buf); p < 0.95 {
+	if p := peakAbs(buf); !(p >= 0.95) {
 		t.Fatalf("post-ramp peak across 32-frame chunks = %v, want >= 0.95", p)
 	}
 }

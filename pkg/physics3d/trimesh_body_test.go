@@ -148,10 +148,10 @@ func TestTriMeshKinematicPushesDynamicConvexBodies(t *testing.T) {
 
 		// After 1.5s at 4 u/s, paddle front face is at -2 + 6 + 0.25 = 4.25.
 		for _, tc := range targets {
-			if tc.body.Pos.X < 4.2 {
+			if !(tc.body.Pos.X >= 4.2) {
 				t.Errorf("%s not pushed past paddle: Pos.X=%v (want >= 4.2), Vel=%+v", tc.name, tc.body.Pos.X, tc.body.Vel)
 			}
-			if tc.body.Vel.X <= 0 {
+			if !(tc.body.Vel.X > 0) {
 				t.Errorf("%s did not gain +X velocity from kinematic trimesh: Vel=%+v", tc.name, tc.body.Vel)
 			}
 		}
@@ -262,7 +262,7 @@ func TestTriMeshDynamicConcaveBowlHoldsSphereDeterministically(t *testing.T) {
 			}
 
 			// Bowl rests stably on the Y=0 plane.
-			if bPos1.Y < -0.05 || !(bPos1.Y <= 0.12) {
+			if !(bPos1.Y >= -0.05) || !(bPos1.Y <= 0.12) {
 				t.Fatalf("bowl did not rest stably on plane: Pos=%+v Rot=%+v", bPos1, bRot1)
 			}
 
@@ -273,7 +273,7 @@ func TestTriMeshDynamicConcaveBowlHoldsSphereDeterministically(t *testing.T) {
 			if !(horizDist <= 0.75) {
 				t.Fatalf("sphere escaped bowl horizontally: rel=%+v (dist=%v)", rel, horizDist)
 			}
-			if rel.Y < 0.25 || !(rel.Y <= 0.55) {
+			if !(rel.Y >= 0.25) || !(rel.Y <= 0.55) {
 				t.Fatalf("sphere not resting on bowl inner floor: rel=%+v (bowl=%+v, sphere=%+v)", rel, bPos1, sPos1)
 			}
 			if !(sVel1.Len() <= 0.5) {
@@ -300,10 +300,10 @@ func TestTriMeshVsTriMeshDynamicCollision(t *testing.T) {
 		w.Step(dt)
 	}
 
-	if lower.Pos.Y < 0.4 || !(lower.Pos.Y <= 0.6) {
+	if !(lower.Pos.Y >= 0.4) || !(lower.Pos.Y <= 0.6) {
 		t.Fatalf("lower trimesh box Y = %v, want ~0.5", lower.Pos.Y)
 	}
-	if upper.Pos.Y < 1.35 || !(upper.Pos.Y <= 1.65) {
+	if !(upper.Pos.Y >= 1.35) || !(upper.Pos.Y <= 1.65) {
 		t.Fatalf("upper trimesh box Y = %v, want resting atop lower (~1.5)", upper.Pos.Y)
 	}
 }
@@ -334,7 +334,7 @@ func TestTriMeshMassPropertiesAndExplicitInertia(t *testing.T) {
 		t.Fatalf("open quad Volume() = %v, want 0", quad.Volume())
 	}
 	qI := quad.InertiaTensor(3)
-	if qI[0].X <= 0 || qI[1].Y <= 0 || qI[2].Z <= 0 {
+	if !(qI[0].X > 0) || !(qI[1].Y > 0) || !(qI[2].Z > 0) {
 		t.Fatalf("open quad InertiaTensor(3) = %+v, want positive diagonal", qI)
 	}
 
@@ -410,7 +410,7 @@ func TestTriMeshEdgeCasesAndSnapshot(t *testing.T) {
 			pusher.Pos = pusher.Pos.Add(pusher.Vel.Scale(float32(dt.Seconds())))
 			w.Step(dt)
 		}
-		if dyn.Sleeping || dyn.Pos.X <= 0.1 {
+		if dyn.Sleeping || !(dyn.Pos.X > 0.1) {
 			t.Fatalf("kinematic trimesh did not wake/push sleeping dynamic trimesh: Sleeping=%v Pos=%+v", dyn.Sleeping, dyn.Pos)
 		}
 	})
@@ -469,7 +469,7 @@ func TestTriMeshReviewRegressions(t *testing.T) {
 			t.Fatalf("open 5-sided box Volume() = %v, want 0", openBox.Volume())
 		}
 		it := openBox.InertiaTensor(6)
-		if it[0].X <= 0 || it[1].Y <= 0 || it[2].Z <= 0 {
+		if !(it[0].X > 0) || !(it[1].Y > 0) || !(it[2].Z > 0) {
 			t.Fatalf("open 5-sided box InertiaTensor(6) = %+v, want positive diagonal", it)
 		}
 	})
@@ -534,7 +534,7 @@ func TestTriMeshReviewRegressions(t *testing.T) {
 		for range 150 {
 			w1.Step(time.Second / 60)
 		}
-		if b1.Pos.Y < 0.4 || !(b1.Pos.Y <= 0.65) {
+		if !(b1.Pos.Y >= 0.4) || !(b1.Pos.Y <= 0.65) {
 			t.Fatalf("tilted trimesh on static trimesh floor Y = %v, want ~0.5", b1.Pos.Y)
 		}
 
@@ -549,7 +549,7 @@ func TestTriMeshReviewRegressions(t *testing.T) {
 		for range 150 {
 			w2.Step(time.Second / 60)
 		}
-		if b2.Pos.Y < 0.4 || !(b2.Pos.Y <= 0.65) {
+		if !(b2.Pos.Y >= 0.4) || !(b2.Pos.Y <= 0.65) {
 			t.Fatalf("tilted trimesh on flat heightfield Y = %v, want ~0.5", b2.Pos.Y)
 		}
 	})
@@ -604,7 +604,7 @@ func TestTriMeshReviewRegressions(t *testing.T) {
 				maxImpulse = max(maxImpulse, ev.NormalImpulse)
 			}
 		}
-		if maxImpulse <= 0 {
+		if !(maxImpulse > 0) {
 			t.Fatalf("expected positive ContactEvent.NormalImpulse for ShapeTriMesh body-body collision, got %v", maxImpulse)
 		}
 	})

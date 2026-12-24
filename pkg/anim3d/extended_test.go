@@ -156,7 +156,7 @@ func TestBlendSpace2DDirectionalAndFootPhaseSync(t *testing.T) {
 		ws := bs.Weights(pt[0], pt[1])
 		var sum float32
 		for _, w := range ws {
-			if w < -1e-6 || math.IsNaN(float64(w)) {
+			if !(w >= -1e-6) || math.IsNaN(float64(w)) {
 				t.Fatalf("point %v produced invalid weight %v in %v", pt, w, ws)
 			}
 			sum += w

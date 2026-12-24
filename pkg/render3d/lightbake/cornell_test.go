@@ -223,7 +223,7 @@ func TestCornellBoxEnergyColorBleedAndDeterminism(t *testing.T) {
 	floorRaw := meanFloor(rawRes)
 	floorDenoised := meanFloor(res4)
 	floorRef := meanFloor(refRes)
-	if floorRef.X <= 0.3 {
+	if !(floorRef.X > 0.3) {
 		t.Fatalf("reference floor mean unexpectedly dark: %v", floorRef)
 	}
 	for ch, pair := range [3][2]float32{{floorRaw.X, floorRef.X}, {floorRaw.Y, floorRef.Y}, {floorRaw.Z, floorRef.Z}} {
@@ -242,10 +242,10 @@ func TestCornellBoxEnergyColorBleedAndDeterminism(t *testing.T) {
 	// 3. Color bleeding: floor near red wall (u=0.12) must be warmer (R > G), near green wall (u=0.88) must be greener (G > R).
 	nearRed := sampleObjectUV(res4, 0, 0.12, 0.5)
 	nearGreen := sampleObjectUV(res4, 0, 0.88, 0.5)
-	if nearRed.X <= nearRed.Y*1.08 {
+	if !(nearRed.X > nearRed.Y*1.08) {
 		t.Errorf("expected red color bleed near red wall, got %v", nearRed)
 	}
-	if nearGreen.Y <= nearGreen.X*1.08 {
+	if !(nearGreen.Y > nearGreen.X*1.08) {
 		t.Errorf("expected green color bleed near green wall, got %v", nearGreen)
 	}
 
@@ -255,7 +255,7 @@ func TestCornellBoxEnergyColorBleedAndDeterminism(t *testing.T) {
 	cx := int((0.5*bo.Scale[0] + bo.Offset[0]) * float32(a.Width))
 	cy := int((0.5*bo.Scale[1] + bo.Offset[1]) * float32(a.Height))
 	domDir := a.Direction[cy*a.Width+cx]
-	if domDir.Y < 0.5 {
+	if !(domDir.Y >= 0.5) {
 		t.Errorf("floor center dominant light direction = %v, want Y >= 0.5 (toward ceiling light)", domDir)
 	}
 }

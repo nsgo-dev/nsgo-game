@@ -391,7 +391,7 @@ func TestRayQueryBakeLightProbeGridMatchesCPU(t *testing.T) {
 			}
 		}
 	}
-	if totalCPU <= 0 || !(totalDiff <= 0.12*totalCPU) {
+	if !(totalCPU > 0) || !(totalDiff <= 0.12*totalCPU) {
 		t.Fatalf("GPU RayQuery probe grid differed too much from CPU: diff=%v over total=%v (%.2f%%)", totalDiff, totalCPU, 100*totalDiff/max(totalCPU, 1e-6))
 	}
 
@@ -549,7 +549,7 @@ func TestRayQueryAlphaMaskEdgeCasesAndCameraModes(t *testing.T) {
 		}
 		cpuMean := meanAtlasRGB(cpuRes.Atlases[0])
 		gpuMean := meanAtlasRGB(gpuRes.Atlases[0])
-		if gpuMean.X < 0.8 || !(math.Abs(float64(cpuMean.X-gpuMean.X)) <= 0.1) {
+		if !(gpuMean.X >= 0.8) || !(math.Abs(float64(cpuMean.X-gpuMean.X)) <= 0.1) {
 			t.Fatalf("Alpha=0 AlphaMask should pass light: cpu=%v gpu=%v", cpuMean, gpuMean)
 		}
 	})
@@ -664,7 +664,7 @@ func TestRayQueryAlphaMaskEdgeCasesAndCameraModes(t *testing.T) {
 		}
 		cDown := cpuGrid.Probes[0].Evaluate(math3d.Vec3{Y: -1})
 		gDown := gpuGrid.Probes[0].Evaluate(math3d.Vec3{Y: -1})
-		if gDown[0] < 0.2 || !(gDown[1] <= gDown[0]*0.25) {
+		if !(gDown[0] >= 0.2) || !(gDown[1] <= gDown[0]*0.25) {
 			t.Fatalf("expected red diffuse bounce from constant-red AlphaMask texture: cpu=%v gpu=%v", cDown, gDown)
 		}
 		if !(math.Abs(float64(cDown[0]-gDown[0])) <= 0.25*max(float64(cDown[0]), 0.1)) {
@@ -1310,7 +1310,7 @@ func TestRayQueryBakeTexturedVertexColorTriplanarSpotCookieMatchesCPU(t *testing
 				}
 			}
 		}
-		if totalCPU <= 0 || !(totalDiff <= 0.12*totalCPU) {
+		if !(totalCPU > 0) || !(totalDiff <= 0.12*totalCPU) {
 			t.Fatalf("GPU RayQuery textured probe grid differed from CPU: diff=%v total=%v (%.2f%%)",
 				totalDiff, totalCPU, 100*totalDiff/max(totalCPU, 1e-6))
 		}

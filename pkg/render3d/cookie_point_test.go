@@ -1015,7 +1015,7 @@ func TestPointCookieIESParseBakeAndRender(t *testing.T) {
 		Range:     12,
 		Projector: iesTex,
 	}
-	if cFloor := render3d.EvaluatePointCookie(pt, math3d.Vec3{Y: -2}); cFloor.X < 0.95 {
+	if cFloor := render3d.EvaluatePointCookie(pt, math3d.Vec3{Y: -2}); !(cFloor.X >= 0.95) {
 		t.Errorf("IES cookie at floor (-Y) = %v, want near 1", cFloor)
 	}
 	if cCeil := render3d.EvaluatePointCookie(pt, math3d.Vec3{Y: 2}); !(cCeil.X <= 0.01) {

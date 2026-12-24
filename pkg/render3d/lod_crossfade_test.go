@@ -347,7 +347,7 @@ func TestQueueBuildLODCrossFadeAndVisibilityComposition(t *testing.T) {
 	}
 	planUF := q.Build(vp, cam.Pos, []render3d.DrawItem{underflowItem})
 	for _, rd := range planUF.Opaque {
-		if rd.Fade <= 0 {
+		if !(rd.Fade > 0) {
 			t.Fatalf("underflow emitted draw with non-positive Fade=%v: %+v", rd.Fade, rd)
 		}
 	}

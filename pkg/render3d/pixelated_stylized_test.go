@@ -179,7 +179,7 @@ func TestPixelatedTexelSnappingHelpers(t *testing.T) {
 	// Fractional translation inside one texel keeps snappedPos identical and advances subTexelOffset in [0, 1).
 	basePos := math3d.Vec3{X: 10, Y: 10, Z: 10}
 	s0, sx0, sy0 := render3d.SnapOrthoCameraToTexels(basePos, right, up, fwd, orthoW, orthoH, lowW, lowH)
-	if sx0 < 0 || !(sx0 < 1) || sy0 < 0 || !(sy0 < 1) {
+	if !(sx0 >= 0) || !(sx0 < 1) || !(sy0 >= 0) || !(sy0 < 1) {
 		t.Fatalf("sub-texel offsets out of [0,1): (%v, %v)", sx0, sy0)
 	}
 	// Shift from snapped origin by 0.25 and 0.75 texels along right and 0.4 texels along up.
@@ -1878,7 +1878,7 @@ func TestPixelatedReviewRegressions(t *testing.T) {
 		}
 		// TexelSnappedCameraAt matches explicit focusDist.
 		atCam, atX, atY := render3d.TexelSnappedCameraAt(cam, focusDist, lowW, lowH)
-		if !(atCam.Pos.Sub(baseSnapped.Pos).Len() <= 1e-4) || atX < 0 || !(atX < 1) || atY < 0 || !(atY < 1) {
+		if !(atCam.Pos.Sub(baseSnapped.Pos).Len() <= 1e-4) || !(atX >= 0) || !(atX < 1) || !(atY >= 0) || !(atY < 1) {
 			t.Fatalf("TexelSnappedCameraAt mismatch: at=%v base=%v (%v,%v)", atCam.Pos, baseSnapped.Pos, atX, atY)
 		}
 

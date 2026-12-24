@@ -439,7 +439,7 @@ func TestLTCRectAreaLightMatchesMonteCarloGGXAndGPU(t *testing.T) {
 
 			mcLuma := float64(0.2126*mc.X + 0.7152*mc.Y + 0.0722*mc.Z)
 			cpuLuma := float64(0.2126*cpu.X + 0.7152*cpu.Y + 0.0722*cpu.Z)
-			if mcLuma < 0.01 {
+			if !(mcLuma >= 0.01) {
 				t.Fatalf("reference radiance too dim (%v) for meaningful comparison", mc)
 			}
 			relErr := math.Abs(cpuLuma-mcLuma) / mcLuma
@@ -751,10 +751,10 @@ func TestAreaLightTubeAndSphereGPUParityAndShapes(t *testing.T) {
 					}
 				}
 				aspect := float64(maxX-minX+1) / float64(max(1, maxY-minY+1))
-				if lc.name == "tube" && aspect < 1.8 {
+				if lc.name == "tube" && !(aspect >= 1.8) {
 					t.Errorf("tube highlight aspect = %.2f (span %dx%d), want >= 1.8", aspect, maxX-minX+1, maxY-minY+1)
 				}
-				if lc.name == "sphere" && (aspect < 0.8 || !(aspect <= 1.25)) {
+				if lc.name == "sphere" && (!(aspect >= 0.8) || !(aspect <= 1.25)) {
 					t.Errorf("sphere highlight aspect = %.2f (span %dx%d), want near 1.0", aspect, maxX-minX+1, maxY-minY+1)
 				}
 			}
@@ -830,7 +830,7 @@ func TestAreaLightTwoSidedGPUAndCPU(t *testing.T) {
 
 		// Two-sided: brightly lit behind emitter, matching CPU parity.
 		wantBack := render3d.ShadeClusteredPoint(backPos, backN, eye.Sub(backPos), mat, rig, []render3d.ClusterLight{twoSided})
-		if wantBack.X < 0.05 {
+		if !(wantBack.X >= 0.05) {
 			t.Fatalf("shape %d two-sided back CPU too dim: %v", shape, wantBack)
 		}
 		clusterTestUpdate(t, sys, dev, cam, viewW, viewH, rig, []render3d.ClusterLight{twoSided})
@@ -1105,7 +1105,7 @@ func TestAreaLightSphereProjectorInteriorAndPolesFinite(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cpu := render3d.ShadeClusteredPoint(tc.pos, tc.n, tc.eye.Sub(tc.pos), mat, rig, lights)
 			for _, ch := range []float32{cpu.X, cpu.Y, cpu.Z} {
-				if math.IsNaN(float64(ch)) || math.IsInf(float64(ch), 0) || ch < 0 {
+				if math.IsNaN(float64(ch)) || math.IsInf(float64(ch), 0) || !(ch >= 0) {
 					t.Fatalf("CPU produced non-finite/negative radiance: %v", cpu)
 				}
 			}
@@ -1186,7 +1186,7 @@ func TestAreaLightGrazingAwaySpecularCookieNoCornerBias(t *testing.T) {
 	v := math3d.Vec3{X: 0.4, Y: 0.9, Z: 0}.Norm()
 	mat := render3d.PBRMaterial{BaseColor: math3d.Vec3One(), Metallic: 1.0, Roughness: 0.7}
 	got := render3d.ShadeClusteredPoint(pos, n, v, mat, render3d.LightRig{}, []render3d.ClusterLight{area})
-	if got.Y <= got.X*2.0 {
+	if !(got.Y > got.X*2.0) {
 		t.Errorf("expected green-dominated blurred fallback (G > 2*R) when reflection points away from emitter plane, got %v (corner red bias)", got)
 	}
 }

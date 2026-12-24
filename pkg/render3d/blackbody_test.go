@@ -37,7 +37,7 @@ func TestBlackbodyColorMatchesCIEReference(t *testing.T) {
 func checkBlackbodyShape(t *testing.T, kelvin float32, c math3d.Vec3) {
 	t.Helper()
 	for i, v := range []float32{c.X, c.Y, c.Z} {
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 || !(v <= 1) {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || !(v >= 0) || !(v <= 1) {
 			t.Fatalf("BlackbodyColor(%v) channel %d = %v, want finite in [0, 1]", kelvin, i, v)
 		}
 	}
@@ -59,7 +59,7 @@ func TestBlackbodyColorOrdering(t *testing.T) {
 			t.Errorf("BlackbodyColor(%v) = %v, want B > G and B > R", k, c)
 		}
 	}
-	if c := render3d.BlackbodyColor(6500); c.X < 0.9 || c.Y < 0.9 || c.Z < 0.9 {
+	if c := render3d.BlackbodyColor(6500); !(c.X >= 0.9) || !(c.Y >= 0.9) || !(c.Z >= 0.9) {
 		t.Errorf("BlackbodyColor(6500) = %v, want every channel >= 0.9", c)
 	}
 }
@@ -70,7 +70,7 @@ func TestBlackbodyColorBlueToRedRatioIsMonotonic(t *testing.T) {
 		c := render3d.BlackbodyColor(k)
 		checkBlackbodyShape(t, k, c)
 		ratio := float64(c.Z) / float64(c.X)
-		if ratio < prev {
+		if !(ratio >= prev) {
 			t.Fatalf("B/R ratio fell from %v to %v at %v K", prev, ratio, k)
 		}
 		prev = ratio

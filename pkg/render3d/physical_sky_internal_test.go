@@ -114,7 +114,7 @@ func TestPhysicalSkyMatchesReferenceIntegral(t *testing.T) {
 				want := referenceSingleScatter(tc.atm, dir, a.sun, sunColor)
 				got := lut.lookup(dir, a.sun)
 				for c := range 3 {
-					if want[c] <= 0 {
+					if !(want[c] > 0) {
 						t.Fatalf("%s: sun %v deg, view %v: reference channel %d is %v, want a lit sky", tc.name, sunElev, view, c, want[c])
 					}
 					if rel := math.Abs(got[c]-want[c]) / want[c]; !(rel <= tc.tolerance) {
@@ -133,7 +133,7 @@ func TestPhysicalSkyNightSideGroundGetsNoSkyLight(t *testing.T) {
 	sun := physDirection(30*math.Pi/180, 0)
 	p := PhysicalSky{SunDirection: math3d.Vec3{X: float32(sun[0]), Y: float32(sun[1]), Z: float32(sun[2])}, SunColor: [3]float32{1, 1, 1}, GroundColor: [3]float32{1, 1, 1}, Atmosphere: &atm}
 	a := newPhysSkyAtmosphere(p)
-	if a.skyIrradiance[2] <= 0 {
+	if !(a.skyIrradiance[2] > 0) {
 		t.Fatalf("sky irradiance below the observer %v, want daylight", a.skyIrradiance)
 	}
 	// The sun is 30 degrees up below the observer. A ground point 40 degrees of arc away from the sun has it 10 degrees below its horizon, short of the 11.4 degrees at which a 20 km atmosphere over a 1000 km planet falls into the planet's shadow, so it still gets sky light; 60 degrees away the sun is 30 degrees down and it gets none.
@@ -163,7 +163,7 @@ func TestPhysicalSkyLowerLUTRowZeroHitsGround(t *testing.T) {
 	darkLUT := newPhysSkyAtmosphere(base).buildLUT()
 	base.GroundColor = [3]float32{0.5, 0.5, 0.5}
 	litLUT := newPhysSkyAtmosphere(base).buildLUT()
-	if litLUT.lower[0][0][0] <= darkLUT.lower[0][0][0] {
+	if !(litLUT.lower[0][0][0] > darkLUT.lower[0][0][0]) {
 		t.Fatalf("lower LUT row 0 did not hit ground: lit=%v dark=%v", litLUT.lower[0][0], darkLUT.lower[0][0])
 	}
 }

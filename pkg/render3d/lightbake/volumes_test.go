@@ -68,7 +68,7 @@ layers:
 	}
 	built := buildTestScene(t, scene+fmt.Sprintf(fog, "#ffffff"), nil)
 	o.DirectOnly = false
-	if got := light(renderVolumeScene(t, built, cam, o), 0); got < 0.3 || !(got <= 0.9) {
+	if got := light(renderVolumeScene(t, built, cam, o), 0); !(got >= 0.3) || !(got <= 0.9) {
 		t.Errorf("the ground under white fog keeps %.3f of the sunlight, want it darkened", got)
 	}
 	o.DirectOnly, o.Volumes = true, nil
@@ -105,7 +105,7 @@ layers:
 		return sum
 	}
 	even, forward := mean(0), mean(0.6)
-	if !(even > 0.01) || forward < 4*even {
+	if !(even > 0.01) || !(forward >= 4*even) {
 		t.Errorf("fog toward the sun shines %v with anisotropy 0.6, %v with 0", forward, even)
 	}
 }

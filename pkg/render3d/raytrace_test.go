@@ -656,12 +656,12 @@ func TestRTShadowPassHardSoftAlphaMaskAndShadowMask(t *testing.T) {
 
 			// Open center (0, 0): both lights fully lit.
 			open := sampleAt(0, 0)
-			if open[0] < 0.9 || open[1] < 0.9 {
+			if !(open[0] >= 0.9) || !(open[1] >= 0.9) {
 				t.Fatalf("open center visibility = %v, want (~1, ~1)", open)
 			}
 			// Under opaque blocker (-2, 0): light 0 shadowed, light 1 lit (mask 0x02 ignores mask 0x01).
 			opaque := sampleAt(-2, 0)
-			if !(opaque[0] <= 0.1) || opaque[1] < 0.9 {
+			if !(opaque[0] <= 0.1) || !(opaque[1] >= 0.9) {
 				t.Fatalf("under opaque blocker visibility = %v, want (0, 1)", opaque)
 			}
 			// Under AlphaMask opaque half (x=1.4, z=0): light 0 shadowed!
@@ -671,17 +671,17 @@ func TestRTShadowPassHardSoftAlphaMaskAndShadowMask(t *testing.T) {
 			}
 			// Under AlphaMask transparent cutout half (x=2.6, z=0): ray passes through -> lit!
 			alphaHole := sampleAt(2.6, 0)
-			if alphaHole[0] < 0.9 {
+			if !(alphaHole[0] >= 0.9) {
 				t.Fatalf("under AlphaMask transparent cutout visibility = %v, want R > 0.9", alphaHole)
 			}
 			// Under ShadowOff blocker (x=0, z=2.5): must remain lit!
 			shadowOff := sampleAt(0, 2.5)
-			if shadowOff[0] < 0.9 {
+			if !(shadowOff[0] >= 0.9) {
 				t.Fatalf("under ShadowOff blocker visibility = %v, want R > 0.9", shadowOff)
 			}
 			// Under Mask 0x02 blocker (x=0, z=-2.5): light 0 lit, light 1 shadowed!
 			mask02 := sampleAt(0, -2.5)
-			if mask02[0] < 0.9 || !(mask02[1] <= 0.1) {
+			if !(mask02[0] >= 0.9) || !(mask02[1] <= 0.1) {
 				t.Fatalf("under Mask 0x02 blocker visibility = %v, want (1, 0)", mask02)
 			}
 
@@ -716,7 +716,7 @@ func TestRTShadowPassHardSoftAlphaMaskAndShadowMask(t *testing.T) {
 			// Right on the opaque blocker boundary (x=-1.0, z=0), angular diameter produces partial penumbra.
 			pxEdge, pyEdge := worldToPix(-1.0, 0)
 			edgeVal := softPix[pyEdge*int(w)+pxEdge]
-			if edgeVal[0] <= 0.05 || !(edgeVal[0] < 0.95) {
+			if !(edgeVal[0] > 0.05) || !(edgeVal[0] < 0.95) {
 				t.Fatalf("soft shadow edge visibility = %.3f, expected partial penumbra in (0.05, 0.95)", edgeVal[0])
 			}
 			// Directly under the blocker at (-2, 0), point, spot, and area lights should all be shadowed.
@@ -834,12 +834,12 @@ func TestRTReflectionPassOffScreenGeometryAndSkyMiss(t *testing.T) {
 	pixels := rtReadRGBA16F(t, sr, outTex)
 	// Left side of mirror (x = w/4, y = h/2): reflects ray toward (-x, 0, +z) -> hits off-screen red panel behind camera!
 	leftPix := pixels[int(h/2)*int(w)+int(w/4)]
-	if leftPix[0] < 0.7 || leftPix[0] <= leftPix[2]*2.0 || leftPix[3] < 0.9 {
+	if !(leftPix[0] >= 0.7) || !(leftPix[0] > leftPix[2]*2.0) || !(leftPix[3] >= 0.9) {
 		t.Fatalf("off-screen reflection pixel = %v, want strong red reflection from behind-camera panel", leftPix)
 	}
 	// Right side of mirror (x = 3*w/4, y = h/2): reflects ray toward (+x, 0, +z) -> misses all geometry -> blue sky fallback!
 	rightPix := pixels[int(h/2)*int(w)+int(3*w/4)]
-	if rightPix[2] < 0.5 || rightPix[2] <= rightPix[0]*2.0 || rightPix[3] < 0.9 {
+	if !(rightPix[2] >= 0.5) || !(rightPix[2] > rightPix[0]*2.0) || !(rightPix[3] >= 0.9) {
 		t.Fatalf("sky-miss reflection pixel = %v, want blue sky fallback", rightPix)
 	}
 
@@ -963,7 +963,7 @@ func TestRTAOPassOccludedCornerVsOpenPlane(t *testing.T) {
 	ox, oy := worldToPix(2.0, 0)
 	aoCorner := pixels[cy*int(w)+cx][0]
 	aoOpen := pixels[oy*int(w)+ox][0]
-	if aoOpen < 0.85 {
+	if !(aoOpen >= 0.85) {
 		t.Fatalf("open plane RTAO = %.3f, want >= 0.85", aoOpen)
 	}
 	if !(aoCorner < aoOpen-0.25) || !(aoCorner <= 0.6) {
@@ -1355,7 +1355,7 @@ func TestRayTracingUnsupportedFallbackSameEncoderAndScopeLifecycle(t *testing.T)
 	pixB := rtReadRGBA16F(t, sr, outB)
 	centerA := pixA[8*16+8][0]
 	centerB := pixB[8*16+8][0]
-	if !(centerA <= 0.1) || centerB < 0.9 {
+	if !(centerA <= 0.1) || !(centerB >= 0.9) {
 		t.Fatalf("same-encoder multi-call uniform isolation failed: A=%.3f (want 0), B=%.3f (want 1)", centerA, centerB)
 	}
 
@@ -1449,7 +1449,7 @@ func TestRTDepthDerivedNormalsBorderSilhouetteAndDistantForwardZ(t *testing.T) {
 	}
 	for _, c := range borderCoords {
 		v := pix[c[1]*int(w)+c[0]][0]
-		if v < 0.9 {
+		if !(v >= 0.9) {
 			t.Fatalf("border pixel (%d,%d) depth-derived normal failed: visibility=%.3f, want >= 0.9", c[0], c[1], v)
 		}
 	}
@@ -1501,7 +1501,7 @@ func TestRTDepthDerivedNormalsBorderSilhouetteAndDistantForwardZ(t *testing.T) {
 
 	silPix := rtReadRGBA16F(t, sr, outSil)
 	silVal := silPix[8*int(w)+8][0]
-	if math.IsNaN(float64(silVal)) || math.IsInf(float64(silVal), 0) || silVal < 0.9 {
+	if math.IsNaN(float64(silVal)) || math.IsInf(float64(silVal), 0) || !(silVal >= 0.9) {
 		t.Fatalf("1px infinite reversed-Z silhouette pixel = %.3f, want finite >= 0.9", silVal)
 	}
 
@@ -1675,7 +1675,7 @@ func TestSVGFForwardBackwardTranslationHDRNaNAndFailedResize(t *testing.T) {
 	centerVal := transPix[8*int(w)+8][0]
 	// Without temporal history preservation under forward Z translation, frame 3 output would equal 1.1.
 	// With temporal accumulation preserved (4 frames alternating 0.5, 1.1, 0.5, 1.1), center must be well below 0.98.
-	if !(centerVal <= 0.98) || centerVal < 0.62 {
+	if !(centerVal <= 0.98) || !(centerVal >= 0.62) {
 		t.Fatalf("SVGF dropped history during forward camera translation: center=%.3f (raw=1.1, expected blended near ~0.8)", centerVal)
 	}
 
@@ -1717,12 +1717,12 @@ func TestSVGFForwardBackwardTranslationHDRNaNAndFailedResize(t *testing.T) {
 	hdrOut := rtReadRGBA16F(t, sr, lastOut)
 	for i, p := range hdrOut {
 		for c := range 4 {
-			if math.IsNaN(float64(p[c])) || math.IsInf(float64(p[c]), 0) || p[c] < 0 {
+			if math.IsNaN(float64(p[c])) || math.IsInf(float64(p[c]), 0) || !(p[c] >= 0) {
 				t.Fatalf("SVGF HDR/NaN output pixel %d channel %d = %v, want finite >= 0", i, c, p[c])
 			}
 		}
 	}
-	if hdrOut[8*int(w)+8][0] < 300 {
+	if !(hdrOut[8*int(w)+8][0] >= 300) {
 		t.Fatalf("SVGF HDR center = %.1f, want >= 300 preserved", hdrOut[8*int(w)+8][0])
 	}
 
@@ -1907,7 +1907,7 @@ func TestRTAlphaAtlasGutterSameEncoderUpdateBLASAndValidation(t *testing.T) {
 	if !(pix[row*int(w)+opaquePx][0] <= 0.1) {
 		t.Fatalf("opaque mask edge (u=0.99) bled transparent: vis=%.3f, want < 0.1", pix[row*int(w)+opaquePx][0])
 	}
-	if pix[row*int(w)+clearPx][0] < 0.9 {
+	if !(pix[row*int(w)+clearPx][0] >= 0.9) {
 		t.Fatalf("transparent mask edge (u=0.01) bled opaque: vis=%.3f, want > 0.9", pix[row*int(w)+clearPx][0])
 	}
 
@@ -2057,7 +2057,7 @@ func TestRTAlphaAtlasGutterSameEncoderUpdateBLASAndValidation(t *testing.T) {
 	pixA := rtReadRGBA16F(t, sr, outA)
 	pixB := rtReadRGBA16F(t, sr, outB)
 	midX, midY := worldToPix(0, 0)
-	if !(pixA[midY*int(w)+midX][0] <= 0.1) || pixB[midY*int(w)+midX][0] < 0.9 {
+	if !(pixA[midY*int(w)+midX][0] <= 0.1) || !(pixB[midY*int(w)+midX][0] >= 0.9) {
 		t.Fatalf("same-encoder UpdateBLASMesh clobbered earlier dispatch: outA=%.3f (want 0), outB=%.3f (want 1)",
 			pixA[midY*int(w)+midX][0], pixB[midY*int(w)+midX][0])
 	}
@@ -2114,7 +2114,7 @@ func TestRTAlphaAtlasGutterSameEncoderUpdateBLASAndValidation(t *testing.T) {
 	cullPix := rtReadRGBA16F(t, sr, outCull)
 	lx, ly := worldToPix(-2, 0)
 	rx, ry := worldToPix(2, 0)
-	if cullPix[ly*int(w)+lx][0] < 0.9 || !(cullPix[ry*int(w)+rx][0] <= 0.1) {
+	if !(cullPix[ly*int(w)+lx][0] >= 0.9) || !(cullPix[ry*int(w)+rx][0] <= 0.1) {
 		t.Fatalf("CullBackFaces/DoubleSided mismatch: singleSided=%.3f (want >0.9), doubleSided=%.3f (want <0.1)",
 			cullPix[ly*int(w)+lx][0], cullPix[ry*int(w)+rx][0])
 	}

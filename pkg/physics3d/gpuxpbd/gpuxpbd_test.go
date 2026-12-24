@@ -170,10 +170,10 @@ func TestGPUSoftSimClothComputeAndColliders(t *testing.T) {
 		if math.IsNaN(float64(pos.X)) || math.IsNaN(float64(pos.Y)) || math.IsNaN(float64(pos.Z)) {
 			t.Fatalf("particle %d has NaN position: %+v", i, pos)
 		}
-		if pos.Y < 0.18 {
+		if !(pos.Y >= 0.18) {
 			t.Fatalf("particle %d penetrated raised floor plane (offset=0.2): %+v", i, pos)
 		}
-		if d := pos.Dist(sphereCenter); d < sphereRadius-0.02 {
+		if d := pos.Dist(sphereCenter); !(d >= sphereRadius-0.02) {
 			t.Fatalf("particle %d penetrated sphere collider: dist=%.4f < %.2f", i, d, sphereRadius)
 		}
 		nLen := norm.Len()
@@ -244,10 +244,10 @@ func TestGPUSoftSimCPUFallbackCollidersAndFriction(t *testing.T) {
 	}
 	for i := range len(sw.Particles) {
 		pos, norm, _, _ := readVertex(sim.CPUVertices(), i)
-		if pos.Y < 0.39 {
+		if !(pos.Y >= 0.39) {
 			t.Fatalf("CPU fallback particle %d penetrated plane (offset=0.4): %+v", i, pos)
 		}
-		if d := pos.Dist(sphereCenter); d < sphereRadius-0.02 {
+		if d := pos.Dist(sphereCenter); !(d >= sphereRadius-0.02) {
 			t.Fatalf("CPU fallback particle %d penetrated sphere: dist=%.4f < %.2f", i, d, sphereRadius)
 		}
 		if !(math.Abs(float64(norm.Len()-1)) <= 1e-3) {
@@ -268,7 +268,7 @@ func TestGPUSoftSimCPUFallbackCollidersAndFriction(t *testing.T) {
 	}
 	for i := range len(sw.Particles) {
 		pos, _, _, _ := readVertex(sim.CPUVertices(), i)
-		if pos.Y < 0.89 {
+		if !(pos.Y >= 0.89) {
 			t.Fatalf("CPU fallback particle %d below updated plane (offset=0.9): %+v", i, pos)
 		}
 	}

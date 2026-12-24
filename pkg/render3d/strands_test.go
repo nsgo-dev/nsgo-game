@@ -84,7 +84,7 @@ func TestAppendStrandRibbonsCameraFacingAndTaper(t *testing.T) {
 	p1, _, _ := decodeMeshVertex(verts, int(indices[1]))
 	p2, _, _ := decodeMeshVertex(verts, int(indices[2]))
 	triNormal := p1.Sub(p0).Cross(p2.Sub(p0))
-	if triNormal.Dot(camPos.Sub(p0)) <= 0 {
+	if !(triNormal.Dot(camPos.Sub(p0)) > 0) {
 		t.Fatalf("first ribbon triangle does not face camera: normal=%v", triNormal)
 	}
 }

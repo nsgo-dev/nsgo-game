@@ -1324,7 +1324,7 @@ func TestTextureProjectorUpdateRegionAndMips(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpdateRegion(Projector): %v", err)
 	}
-	if got := render3d.EvaluateSpotCookie(spot, center); got.X < 0.95 || !(got.Y <= 0.05) || !(got.Z <= 0.05) {
+	if got := render3d.EvaluateSpotCookie(spot, center); !(got.X >= 0.95) || !(got.Y <= 0.05) || !(got.Z <= 0.05) {
 		t.Fatalf("projector center after UpdateRegion(red) = %v, want ~(1,0,0)", got)
 	}
 
@@ -1334,7 +1334,7 @@ func TestTextureProjectorUpdateRegionAndMips(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpdateMip(0, Projector): %v", err)
 	}
-	if got := render3d.EvaluateSpotCookie(spot, center); !(got.X <= 0.05) || got.Y < 0.95 || !(got.Z <= 0.05) {
+	if got := render3d.EvaluateSpotCookie(spot, center); !(got.X <= 0.05) || !(got.Y >= 0.95) || !(got.Z <= 0.05) {
 		t.Fatalf("projector center after UpdateMip(0, green) = %v, want ~(0,1,0)", got)
 	}
 }

@@ -331,7 +331,7 @@ func TestVolumeFilmBehindFog(t *testing.T) {
 		switch {
 		case a > 0.99:
 			// The ball, left of x = -0.3, or its shadow.
-			if foggy.Alpha[i] < 0.97 {
+			if !(foggy.Alpha[i] >= 0.97) {
 				t.Errorf("pixel %d: alpha %v behind fog where the catcher gets no light, want 1", i, foggy.Alpha[i])
 			}
 			if i%w >= 7 {
@@ -342,7 +342,7 @@ func TestVolumeFilmBehindFog(t *testing.T) {
 			sum += foggy.Alpha[i]
 		}
 	}
-	if shaded < 4 || lit < 20 {
+	if shaded < 4 || !(lit >= 20) {
 		t.Fatalf("%d pixels of the ball's shadow and %v of lit catcher", shaded, lit)
 	}
 	if got := sum / lit; !(absDiff32(got, scattered) <= 0.04) {
@@ -445,7 +445,7 @@ func TestVolumeDeterminism(t *testing.T) {
 				t.Error("renders with the same seed differ")
 			}
 			for i, p := range one.Pix {
-				if !isFiniteVec3(p) || p.X < 0 {
+				if !isFiniteVec3(p) || !(p.X >= 0) {
 					t.Fatalf("pixel %d is %v", i, p)
 				}
 			}

@@ -317,7 +317,7 @@ func TestColorAdjustGoldensAndParity(t *testing.T) {
 		return o
 	})
 	assertReference(t, "grading_brightness", brightImg)
-	if meanLuma(brightImg) <= meanLuma(baseImg)+0.05 {
+	if !(meanLuma(brightImg) > meanLuma(baseImg)+0.05) {
 		t.Errorf("brightness 1.45 mean luma %.3f did not exceed baseline %.3f", meanLuma(brightImg), meanLuma(baseImg))
 	}
 
@@ -711,7 +711,7 @@ func TestAutoExposureDarkRoomAdaptationAndGolden(t *testing.T) {
 	const dt = float32(1.0 / 20.0)
 	for frame := 1; frame <= 24; frame++ {
 		img, st := renderFrame(darkVB, darkCount, core.RGB(0x040508), dt)
-		if st.EV < prevEV-1e-3 {
+		if !(st.EV >= prevEV-1e-3) {
 			t.Fatalf("frame %d EV regressed from %.3f to %.3f", frame, prevEV, st.EV)
 		}
 		prevEV = st.EV
@@ -730,12 +730,12 @@ func TestAutoExposureDarkRoomAdaptationAndGolden(t *testing.T) {
 	if !(frame1EV < frame8EV && frame8EV < frame24EV) {
 		t.Errorf("EV did not adapt smoothly upward: f1=%.3f f8=%.3f f24=%.3f", frame1EV, frame8EV, frame24EV)
 	}
-	if frame24EV < 1.5 {
+	if !(frame24EV >= 1.5) {
 		t.Errorf("adapted dark-room EV = %.3f, want >= 1.5", frame24EV)
 	}
 	luma1 := meanLuma(frame1Img)
 	luma24 := meanLuma(frame24Img)
-	if luma24 <= luma1+0.15 {
+	if !(luma24 > luma1+0.15) {
 		t.Errorf("dark room did not visibly brighten: frame1 luma=%.3f, frame24 luma=%.3f", luma1, luma24)
 	}
 	assertReference(t, "auto_exposure_dark_room_adapted", frame24Img)
@@ -1101,7 +1101,7 @@ func TestGradingAutoExposureSSRProfiles(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GPUReadPixels: %v", err)
 			}
-			if meanLuma(img) < 0.05 {
+			if !(meanLuma(img) >= 0.05) {
 				t.Errorf("frame appears black (mean luma %.4f)", meanLuma(img))
 			}
 

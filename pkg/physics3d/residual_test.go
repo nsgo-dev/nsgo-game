@@ -58,7 +58,7 @@ func TestStacksSleepWithoutResidualPenetration(t *testing.T) {
 				t.Error("stack never fell asleep")
 			}
 			// Each resting contact keeps about a millimeter of overlap, so the stack may sink at most 2 mm per box.
-			if want := float32(tc.n) - 0.5; top.Pos.Y < want-0.002*float32(tc.n) || !(top.Pos.Y <= want+0.001) {
+			if want := float32(tc.n) - 0.5; !(top.Pos.Y >= want-0.002*float32(tc.n)) || !(top.Pos.Y <= want+0.001) {
 				t.Errorf("top box rests at y = %v, want within %v below %v", top.Pos.Y, 0.002*float32(tc.n), want)
 			}
 		})
@@ -104,7 +104,7 @@ func TestBodyDoesNotSleepWhilePenetrating(t *testing.T) {
 		if box.Sleeping {
 			t.Fatal("box fell asleep while overlapping both walls by 5 cm")
 		}
-		if box.Pos.Y < 0.49 {
+		if !(box.Pos.Y >= 0.49) {
 			t.Fatalf("box sank to y = %v, want it resting on the floor at 0.5", box.Pos.Y)
 		}
 	})
@@ -129,7 +129,7 @@ func TestStackSleepsUnderSidewaysGravity(t *testing.T) {
 	if !light.Sleeping || !heavy.Sleeping {
 		t.Errorf("sleeping = %v, %v; want both asleep", light.Sleeping, heavy.Sleeping)
 	}
-	if heavy.Pos.X < 1.5-0.004 {
+	if !(heavy.Pos.X >= 1.5-0.004) {
 		t.Errorf("heavy box rests at x = %v, want within 4 mm of 1.5", heavy.Pos.X)
 	}
 }
@@ -192,7 +192,7 @@ func TestSphereBelowHeightfieldSurfacesInOneStep(t *testing.T) {
 	w.AddHeightfield(physics3d.NewHeightfieldCollider(5, 5, 1, physics3d.Vec3{X: -2, Z: -2}, make([]float32, 25)))
 	ball := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.5}), physics3d.Vec3{X: 0.2, Y: -0.3, Z: 0.3}, 1))
 	w.Step(step60)
-	if ball.Pos.Y < 0.45 {
+	if !(ball.Pos.Y >= 0.45) {
 		t.Fatalf("sphere sunk 0.3 below the terrain is at y = %v after one step, want it resting on top near 0.5", ball.Pos.Y)
 	}
 }

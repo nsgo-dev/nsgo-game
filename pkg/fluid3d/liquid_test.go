@@ -77,7 +77,7 @@ func TestLiquidDamBreakConservesParticlesAndVolume(t *testing.T) {
 		}
 	}
 	// The column starts at x <= -0.2 and collapses toward the +X wall within half a second.
-	if front < 0.3 {
+	if !(front >= 0.3) {
 		t.Fatalf("liquid front at x=%.3f after 0.5 s, want the column collapsed past 0.3", front)
 	}
 	// Negated so a NaN, which max propagates, fails the check instead of passing it.
@@ -128,7 +128,7 @@ func TestLiquidParticlesStayOutOfObstacles(t *testing.T) {
 		}
 		prev = dom.ParticleCount()
 		for i, p := range dom.Positions() {
-			if d := dom.ObstacleDistance(p); d < 0 {
+			if d := dom.ObstacleDistance(p); !(d >= 0) {
 				t.Fatalf("step %d: particle %d at %v is %.4f m inside the grid obstacle field", step, i, p, -d)
 			}
 			if sphere.SignedDistance(p) < h || cube.SignedDistance(p) < h {
@@ -136,7 +136,7 @@ func TestLiquidParticlesStayOutOfObstacles(t *testing.T) {
 			}
 			// The exact shapes may differ from the grid-resolved field by interpolation error only.
 			for _, o := range []fluid3d.Obstacle{sphere, box, cube} {
-				if d := o.SignedDistance(p); d < -0.25*h {
+				if d := o.SignedDistance(p); !(d >= -0.25*h) {
 					t.Fatalf("step %d: particle %d at %v is %.4f m inside %T", step, i, p, -d, o)
 				}
 			}
@@ -228,7 +228,7 @@ func TestLiquidFillSeedsInsideSubCells(t *testing.T) {
 		for a := range 3 {
 			sub := float64(p[a]+0.5) * res * ppa
 			frac := sub - math.Floor(sub)
-			if frac < 0.25-1e-4 || !(frac <= 0.75+1e-4) {
+			if !(frac >= 0.25-1e-4) || !(frac <= 0.75+1e-4) {
 				t.Fatalf("particle %d axis %d sits at sub-cell offset %v, want within [0.25, 0.75]", i, a, frac)
 			}
 		}

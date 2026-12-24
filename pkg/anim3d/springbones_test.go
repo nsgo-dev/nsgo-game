@@ -136,7 +136,7 @@ func TestSpringBonesSwingsAndSettlesAfterRootMove(t *testing.T) {
 		lag := pos[2].X - pos[6].X
 		maxLag = max(maxLag, lag)
 	}
-	if maxLag < 0.05 {
+	if !(maxLag >= 0.05) {
 		t.Fatalf("expected noticeable trailing swing after root move, got maxLag=%v", maxLag)
 	}
 
@@ -183,7 +183,7 @@ func TestSpringBonesSphereCapsulePlaneColliders(t *testing.T) {
 			sphereCenter := pos[1].Add(sphereOff)
 			for j := 3; j <= 6; j++ {
 				dist := pos[j].Dist(sphereCenter)
-				if dist < minAllowed {
+				if !(dist >= minAllowed) {
 					t.Fatalf("step %d joint %d penetrated sphere: dist=%v < %v", step, j, dist, minAllowed)
 				}
 			}
@@ -252,7 +252,7 @@ func TestSpringBonesSphereCapsulePlaneColliders(t *testing.T) {
 			for j := 3; j <= 6; j++ {
 				u := math3d.Clamp(pos[j].Sub(a).Dot(seg)/seg.LenSq(), 0, 1)
 				closest := a.Add(seg.Scale(u))
-				if dist := pos[j].Dist(closest); dist < minAllowed {
+				if dist := pos[j].Dist(closest); !(dist >= minAllowed) {
 					t.Fatalf("step %d joint %d penetrated capsule: dist=%v < %v", step, j, dist, minAllowed)
 				}
 			}
@@ -284,7 +284,7 @@ func TestSpringBonesSphereCapsulePlaneColliders(t *testing.T) {
 			p0 := pos[1].Add(planeOff)
 			for j := 3; j <= 6; j++ {
 				sd := pos[j].Sub(p0).Dot(planeNorm)
-				if sd < hitRadius-1e-4 {
+				if !(sd >= hitRadius-1e-4) {
 					t.Fatalf("step %d joint %d penetrated plane: signedDist=%v < %v", step, j, sd, hitRadius)
 				}
 			}
@@ -316,7 +316,7 @@ func TestSpringBonesColliderGroups(t *testing.T) {
 		out = springs.Apply(rest, mw, 1.0/60.0)
 	}
 	pos := rigWorldPositions(rig, out, mw)
-	if pos[6].X <= 0.10 {
+	if !(pos[6].X > 0.10) {
 		t.Fatalf("chain should ignore unrelated collider group, got tip X=%v", pos[6].X)
 	}
 }
@@ -357,7 +357,7 @@ func TestSpringBonesResetRemovesVelocity(t *testing.T) {
 		t.Fatalf("after Reset, tip=%v want rest=%v", resetPos[6], restTeleportPos[6])
 	}
 	// Without Reset(), teleporting must create a large trailing deflection.
-	if noResetPos[6].Dist(restTeleportPos[6]) < 0.2 {
+	if !(noResetPos[6].Dist(restTeleportPos[6]) >= 0.2) {
 		t.Fatalf("expected large deflection without Reset, got dist=%v", noResetPos[6].Dist(restTeleportPos[6]))
 	}
 }
@@ -395,7 +395,7 @@ func TestSpringBonesWindAndDeterminism(t *testing.T) {
 	mw := math3d.Translate(math3d.Vec3{Z: 44 * 0.01})
 	pos := rigWorldPositions(rig, a, mw)
 	restPos := rigWorldPositions(rig, rest, mw)
-	if pos[6].X <= restPos[6].X+0.05 {
+	if !(pos[6].X > restPos[6].X+0.05) {
 		t.Fatalf("wind along +X did not displace tip: got X=%v rest X=%v", pos[6].X, restPos[6].X)
 	}
 }
@@ -420,7 +420,7 @@ func TestSpringBonesRotationAxisConstraint(t *testing.T) {
 	}
 	pos := rigWorldPositions(rig, out, mw)
 	// Z must displace significantly, while X must stay strictly near 0.
-	if math.Abs(float64(pos[6].Z)) < 0.05 {
+	if !(math.Abs(float64(pos[6].Z)) >= 0.05) {
 		t.Fatalf("expected hinge motion in Z, got tip=%v", pos[6])
 	}
 	for j := 2; j <= 6; j++ {
@@ -470,7 +470,7 @@ func TestSpringBonesModifierStackIntegration(t *testing.T) {
 	}
 	fullPos := rigWorldPositions(rig, full, mw)
 	restPos := rigWorldPositions(rig, rest, mw)
-	if fullPos[6].X <= restPos[6].X+0.05 {
+	if !(fullPos[6].X > restPos[6].X+0.05) {
 		t.Fatalf("expected modifier stack spring displacement, got %v", fullPos[6])
 	}
 
@@ -628,7 +628,7 @@ func TestSpringBonesFromGLTFFixture(t *testing.T) {
 				pos := rigWorldPositions(springs.Rig(), out, mw)
 				sphereCenter := pos[1].Add(math3d.Vec3{X: 0.1, Y: -0.15, Z: 0})
 				for j := 3; j <= 5; j++ {
-					if dist := pos[j].Dist(sphereCenter); dist < 0.12+0.02-1e-4 {
+					if dist := pos[j].Dist(sphereCenter); !(dist >= 0.12+0.02-1e-4) {
 						t.Fatalf("step %d joint %d penetrated VRM sphere collider: dist=%v", step, j, dist)
 					}
 				}
@@ -974,7 +974,7 @@ modifiers:
 	}
 	pos := rigWorldPositions(g.Rig(), pose, mw)
 	restPos := rigWorldPositions(g.Rig(), basePose, mw)
-	if pos[4].X <= restPos[4].X+0.02 {
+	if !(pos[4].X > restPos[4].X+0.02) {
 		t.Fatalf("expected graph YAML springBones wind displacement, got tip=%v rest=%v", pos[4], restPos[4])
 	}
 
@@ -1003,7 +1003,7 @@ modifiers:
 		pose2 = g2.ApplyModifiers(basePose2, mw, dt)
 	}
 	pos2 := rigWorldPositions(g2.Rig(), pose2, mw)
-	if pos2[4].Z <= restPos[4].Z+0.03 {
+	if !(pos2[4].Z > restPos[4].Z+0.03) {
 		t.Fatalf("expected fromGLTF graph springBones wind displacement in Z, got tip=%v", pos2[4])
 	}
 
@@ -1099,7 +1099,7 @@ func TestSpringBonesHingeWithOffAxisColliderAndEdgeCases(t *testing.T) {
 				if !(math.Abs(float64(pos[j].X)) <= 1e-4) {
 					t.Fatalf("step %d joint %d violated hinge plane: pos=%v", step, j, pos[j])
 				}
-				if dist := pos[j].Dist(sphereCenter); dist < minAllowed {
+				if dist := pos[j].Dist(sphereCenter); !(dist >= minAllowed) {
 					t.Fatalf("step %d joint %d penetrated sphere on hinge plane: dist=%v < %v", step, j, dist, minAllowed)
 				}
 			}
@@ -1212,7 +1212,7 @@ func TestSpringBonesHingeWithOffAxisColliderAndEdgeCases(t *testing.T) {
 			}
 			// Zero-length capsule at Head + (0.1, -0.1, 0), radius 0.12 + hitRadius 0.02.
 			capCenter := pos[1].Add(math3d.Vec3{X: 0.1, Y: -0.1})
-			if dist := pos[3].Dist(capCenter); dist < 0.14-1e-4 {
+			if dist := pos[3].Dist(capCenter); !(dist >= 0.14-1e-4) {
 				t.Fatalf("joint penetrated zero-length capsule: dist=%v", dist)
 			}
 		}

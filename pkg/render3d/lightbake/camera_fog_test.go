@@ -258,7 +258,7 @@ layers:
 		for _, img := range []*lightbake.CameraImage{img, render(0.1)} {
 			for i, c := range img.Pix {
 				for _, c := range []math3d.Vec3{c, img.Passes.Environment[i], img.Passes.Transmission.Direct[i], img.Passes.Transmission.Indirect[i]} {
-					if min(c.X, c.Y, c.Z) < 0 {
+					if !(min(c.X, c.Y, c.Z) >= 0) {
 						t.Fatalf("%s: pixel %d has negative light %v", glass, i, c)
 					}
 				}

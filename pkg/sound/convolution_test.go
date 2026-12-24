@@ -280,7 +280,7 @@ func measureRT60(t *testing.T, x []float64, rate int) float64 {
 		sxx += ts * ts
 		sxy += ts * db
 	}
-	if n < 2 {
+	if !(n >= 2) {
 		t.Fatal("energy decay curve does not span -5 to -35 dB")
 	}
 	slope := (n*sxy - sx*sy) / (n*sxx - sx*sx)

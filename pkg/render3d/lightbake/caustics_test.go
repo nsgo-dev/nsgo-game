@@ -405,7 +405,7 @@ func TestCausticsGlassSphereFocalDistanceAndFlux(t *testing.T) {
 		}
 		// Due to spherical aberration of a full-aperture n=1.5 ball lens, the circle of least confusion
 		// sits just inside paraxial s_i (between ~0.72*s_i and 1.15*s_i, bracketing efl=0.75 and s_i=0.857).
-		if bestD < 0.70*paraxialSi || !(bestD <= 1.15*paraxialSi) {
+		if !(bestD >= 0.70*paraxialSi) || !(bestD <= 1.15*paraxialSi) {
 			t.Errorf("caustic peak distance %.3f outside tolerance [%.3f, %.3f] around ball lens focus %.3f (EFL=%.3f)",
 				bestD, 0.70*paraxialSi, 1.15*paraxialSi, paraxialSi, efl)
 		}
@@ -874,7 +874,7 @@ func TestCausticsEdgeCasesAndValidation(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, c := range img.Pix {
-			if !isFiniteVec3(c) || c.X < 0 || c.Y < 0 || c.Z < 0 {
+			if !isFiniteVec3(c) || !(c.X >= 0) || !(c.Y >= 0) || !(c.Z >= 0) {
 				t.Fatalf("pixel %d = %v, want finite non-negative radiance", i, c)
 			}
 		}
@@ -933,7 +933,7 @@ func TestCausticsRoughGlassEnergyConservation(t *testing.T) {
 			var totalFlux, maxFlux float64
 			for _, p := range cm.photons {
 				f := float64(luminance(p.flux))
-				if !isFiniteVec3(p.flux) || f < 0 {
+				if !isFiniteVec3(p.flux) || !(f >= 0) {
 					t.Fatalf("rough=%.1f deposited invalid flux %v", rough, p.flux)
 				}
 				totalFlux += f
@@ -945,7 +945,7 @@ func TestCausticsRoughGlassEnergyConservation(t *testing.T) {
 			if !(ratio <= 1.03) {
 				t.Errorf("rough=%.1f created energy: deposited/incident = %.4f (want <= 1.03)", rough, ratio)
 			}
-			if ratio < 0.45 {
+			if !(ratio >= 0.45) {
 				t.Errorf("rough=%.1f lost excessive energy: deposited/incident = %.4f (want >= 0.45)", rough, ratio)
 			}
 			if !(maxFlux <= initFlux*1.05) {
@@ -975,7 +975,7 @@ func TestCausticsExtremeRadiusAndIOR(t *testing.T) {
 		for _, eta := range []float32{1e-38, 1e-20, 1e-6, 1, 1.5, 1e6, 1e20, 1e38, float32(math.NaN()), float32(math.Inf(1)), -1} {
 			for _, cosI := range []float32{0, 0.5, 1, float32(math.NaN())} {
 				f := fresnelDielectric(cosI, eta)
-				if !isFinite32(f) || f < 0 || !(f <= 1) {
+				if !isFinite32(f) || !(f >= 0) || !(f <= 1) {
 					t.Errorf("fresnelDielectric(%g, %g) = %v, want finite in [0, 1]", cosI, eta, f)
 				}
 			}
@@ -1007,7 +1007,7 @@ func TestCausticsExtremeRadiusAndIOR(t *testing.T) {
 				t.Fatalf("ior=%g: %v", ior, err)
 			}
 			for i, c := range img.Pix {
-				if !isFiniteVec3(c) || c.X < 0 || c.Y < 0 || c.Z < 0 {
+				if !isFiniteVec3(c) || !(c.X >= 0) || !(c.Y >= 0) || !(c.Z >= 0) {
 					t.Fatalf("ior=%g pixel %d = %v, want finite non-negative", ior, i, c)
 				}
 			}

@@ -77,7 +77,7 @@ func TestHairBSDFSampling(t *testing.T) {
 			for range n {
 				s, p := b.sample(rng.float32(), rng.float32(), rng.float32(), rng.float32())
 				f, pdf := b.eval(s, p)
-				if !(pdf > 0) || s < -1 || !(s <= 1) {
+				if !(pdf > 0) || !(s >= -1) || !(s <= 1) {
 					t.Fatalf("%+v %v: sampled sin %v phi %v with density %v", o, c, s, p, pdf)
 				}
 				for i := range sum {
@@ -199,7 +199,7 @@ func TestCurvePieceIntersection(t *testing.T) {
 			continue
 		}
 		d = d.scale(1 / d.length())
-		if curvePieceDistance(&p, o) < 0 {
+		if !(curvePieceDistance(&p, o) >= 0) {
 			inside++
 			if dist, ok := p.intersectRound(o, d); ok && !(dist <= 1e-9) {
 				t.Fatalf("case %d: a ray from inside hits at %v", i, dist)
@@ -223,7 +223,7 @@ func TestCurvePieceIntersection(t *testing.T) {
 			if e := curvePieceDistance(&p, o.add(d.scale(got))); !(math.Abs(e) <= 1e-7) {
 				t.Fatalf("case %d: hit is %v from the surface of %+v", i, e, p)
 			}
-			if got < s-1e-6 || (reached && !(got <= s+1e-3)) {
+			if !(got >= s-1e-6) || (reached && !(got <= s+1e-3)) {
 				t.Fatalf("case %d: hit at %v, the distance field says %v", i, got, s)
 			}
 			hits++
@@ -257,7 +257,7 @@ func TestStrandPieces(t *testing.T) {
 		if got[i].p0 != got[i-1].p1 || !(absVec(got[i].t0.Sub(got[i-1].t1)) <= 1e-5) || !(absDiff32(got[i].u0, got[i-1].u1) <= 1e-6) || !(absDiff32(got[i].r0, got[i-1].r1) <= 1e-6) {
 			t.Errorf("pieces %d and %d do not join: %+v, %+v", i-1, i, got[i-1], got[i])
 		}
-		if turn := got[i].p1.Sub(got[i].p0).Norm().Dot(got[i-1].p1.Sub(got[i-1].p0).Norm()); turn < 0.9 {
+		if turn := got[i].p1.Sub(got[i].p0).Norm().Dot(got[i-1].p1.Sub(got[i-1].p0).Norm()); !(turn >= 0.9) {
 			t.Errorf("piece %d turns by a cosine of %v", i, turn)
 		}
 	}
@@ -375,10 +375,10 @@ func TestFiberBacklitTransmission(t *testing.T) {
 	if want := float32(farField(0)) * cover; !(absDiff32(front, want) <= 0.03*want) {
 		t.Errorf("front-lit fiber sends %v to the camera, the far field says %v", front, want)
 	}
-	if tt, all := farField(math.Pi, 1), farField(math.Pi); tt < 0.8*all {
+	if tt, all := farField(math.Pi, 1), farField(math.Pi); !(tt >= 0.8*all) {
 		t.Errorf("transmission is only %v of the %v that reach the camera from behind", tt, all)
 	}
-	if back < 3*front {
+	if !(back >= 3*front) {
 		t.Errorf("back-lit fiber sends %v, front-lit %v; want the transmission to be much brighter", back, front)
 	}
 	brown, black := render(toCamera, white, HairOptions{Melanin: 1.3}), render(toCamera, white, HairOptions{Melanin: 100})
@@ -575,7 +575,7 @@ func TestHairDeterminism(t *testing.T) {
 				t.Error("renders with the same seed differ")
 			}
 			for i, p := range one.Pix {
-				if !isFiniteVec3(p) || p.X < 0 {
+				if !isFiniteVec3(p) || !(p.X >= 0) {
 					t.Fatalf("pixel %d is %v", i, p)
 				}
 			}
@@ -757,7 +757,7 @@ func TestHairThroughGlass(t *testing.T) {
 	}
 	o.TransmissiveShadows = true
 	through := mean([]StaticMesh{pane}, o)
-	if through < 0.85*open || !(through <= 0.99*open) {
+	if !(through >= 0.85*open) || !(through <= 0.99*open) {
 		t.Errorf("a glass pane leaves %v of %v, want its transmittance of about 0.96", through, open)
 	}
 	o.Caustics = &CausticsOptions{Photons: 1000}

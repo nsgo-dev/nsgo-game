@@ -85,7 +85,7 @@ func TestVoxelColliderOverlapAndSeamFiltering(t *testing.T) {
 		t.Fatalf("expected >= 2 floor contacts across seam, got %d", len(contacts))
 	}
 	for i, c := range contacts {
-		if !(abs32(c.Normal.X) <= 1e-4) || !(abs32(c.Normal.Z) <= 1e-4) || c.Normal.Y < 0.999 {
+		if !(abs32(c.Normal.X) <= 1e-4) || !(abs32(c.Normal.Z) <= 1e-4) || !(c.Normal.Y >= 0.999) {
 			t.Fatalf("box contact %d had phantom seam normal %+v (want +Y)", i, c.Normal)
 		}
 	}
@@ -93,7 +93,7 @@ func TestVoxelColliderOverlapAndSeamFiltering(t *testing.T) {
 	// Sphere straddling the seam x = 1.0 slightly sunk into the floor:
 	sph := SphereShape(Sphere{Center: Vec3{X: 0.99, Y: 1.298, Z: 0.5}, Radius: 0.3})
 	for i, c := range vc.CollectContacts(sph, nil) {
-		if !(abs32(c.Normal.X) <= 1e-4) || !(abs32(c.Normal.Z) <= 1e-4) || c.Normal.Y < 0.999 {
+		if !(abs32(c.Normal.X) <= 1e-4) || !(abs32(c.Normal.Z) <= 1e-4) || !(c.Normal.Y >= 0.999) {
 			t.Fatalf("sphere contact %d had phantom seam normal %+v (want +Y)", i, c.Normal)
 		}
 	}
@@ -101,7 +101,7 @@ func TestVoxelColliderOverlapAndSeamFiltering(t *testing.T) {
 	// Capsule straddling the seam x = 1.0:
 	cap := CapsuleShape(VerticalCapsule(Vec3{X: 0.99, Y: 1.898, Z: 0.5}, 0.3, 1.8))
 	for i, c := range vc.CollectContacts(cap, nil) {
-		if !(abs32(c.Normal.X) <= 1e-4) || !(abs32(c.Normal.Z) <= 1e-4) || c.Normal.Y < 0.999 {
+		if !(abs32(c.Normal.X) <= 1e-4) || !(abs32(c.Normal.Z) <= 1e-4) || !(c.Normal.Y >= 0.999) {
 			t.Fatalf("capsule contact %d had phantom seam normal %+v (want +Y)", i, c.Normal)
 		}
 	}
@@ -122,7 +122,7 @@ func TestVoxelColliderOverlapAndSeamFiltering(t *testing.T) {
 	for range 90 {
 		w.Step(dt)
 	}
-	if crate.Pos.X < 8.0 {
+	if !(crate.Pos.X >= 8.0) {
 		t.Fatalf("sliding crate snagged on flat voxel seams: final X = %.3f (want >= 8.0)", crate.Pos.X)
 	}
 	if !(abs32(crate.Pos.Y-1.4) <= 0.02) {
@@ -309,7 +309,7 @@ func TestVoxelColliderCharacterControllerStepUpAndJump(t *testing.T) {
 	if !(abs32(cc.Pos.Y-2.0) <= 0.03) {
 		t.Fatalf("character should stand on y=2.0 ledge, got Y=%.4f (X=%.3f)", cc.Pos.Y, cc.Pos.X)
 	}
-	if cc.Pos.X < 4.5 || !(cc.Pos.X <= 7.75) {
+	if !(cc.Pos.X >= 4.5) || !(cc.Pos.X <= 7.75) {
 		t.Fatalf("character X out of expected ledge range [4.5, 7.75]: X=%.3f", cc.Pos.X)
 	}
 
@@ -323,7 +323,7 @@ func TestVoxelColliderCharacterControllerStepUpAndJump(t *testing.T) {
 		cc.Move(w, Vec3{}, dt)
 		peakY = max(peakY, cc.Pos.Y)
 	}
-	if peakY < 3.0 {
+	if !(peakY >= 3.0) {
 		t.Fatalf("jump apex too low: peakY=%.3f (want >= 3.0)", peakY)
 	}
 	if !cc.Grounded || !(abs32(cc.Pos.Y-2.0) <= 0.03) {

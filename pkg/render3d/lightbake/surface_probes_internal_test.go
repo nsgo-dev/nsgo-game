@@ -108,7 +108,7 @@ func TestBevelNormalLeavesFlatSurfacesAlone(t *testing.T) {
 	if n, hit := normalAt(box, Ray{Origin: math3d.Vec3{X: 0.7, Y: 0.1, Z: 3}, Dir: math3d.Vec3{Z: -1}}); n != hit.Normal {
 		t.Errorf("normal away from edges = %v, want the hit's %v", n, hit.Normal)
 	}
-	if n, _ := normalAt(box, Ray{Origin: math3d.Vec3{X: 0.999, Y: 0.1, Z: 3}, Dir: math3d.Vec3{Z: -1}}); !(math.Abs(float64(n.X-n.Z)) <= 0.15) || n.Z < 0.6 {
+	if n, _ := normalAt(box, Ray{Origin: math3d.Vec3{X: 0.999, Y: 0.1, Z: 3}, Dir: math3d.Vec3{Z: -1}}); !(math.Abs(float64(n.X-n.Z)) <= 0.15) || !(n.Z >= 0.6) {
 		t.Errorf("normal at an edge = %v, want about halfway between +X and +Z", n)
 	}
 
@@ -270,7 +270,7 @@ func TestRenderCameraBevelHighlightsEdges(t *testing.T) {
 	}
 	narrow, wide := profile(0.05), profile(0.1)
 	for name, p := range map[string][w]float64{"0.05": narrow, "0.1": wide} {
-		if edge := (p[w/2-1] + p[w/2]) / 2; edge < 10*slices.Max(sharp[:]) || edge < 1 {
+		if edge := (p[w/2-1] + p[w/2]) / 2; !(edge >= 10*slices.Max(sharp[:])) || !(edge >= 1) {
 			t.Errorf("radius %s: the edge reaches %v, want a highlight over the sharp faces' %v", name, edge, slices.Max(sharp[:]))
 		}
 		if !(p[0] <= p[w/2]/2) {
@@ -352,7 +352,7 @@ func TestRenderCameraMaterialAODarkensInnerCorners(t *testing.T) {
 	for px := range w {
 		x := xAt(px)
 		halfPixel := worldHalfWidth(t, cam) / scale / 2
-		if !(x <= halfPixel) || x < -radius-halfPixel {
+		if !(x <= halfPixel) || !(x >= -radius-halfPixel) {
 			for py := range h {
 				if occluded.At(px, py) != plain.At(px, py) {
 					t.Fatalf("pixel (%d, %d) at x = %v changed from %v to %v, want it untouched", px, py, x, plain.At(px, py), occluded.At(px, py))
@@ -613,7 +613,7 @@ func TestBevelRoundsRandomWalkExits(t *testing.T) {
 		if !exit.ok {
 			continue
 		}
-		if exit.geomN.Dot(exit.fn) < 1-1e-5 {
+		if !(exit.geomN.Dot(exit.fn) >= 1-1e-5) {
 			t.Fatalf("exit at %v matches photons by %v, want its face's %v", exit.pos, exit.geomN, exit.fn)
 		}
 		// The two larger coordinates of a point on the box say how far the nearest edge is.

@@ -119,7 +119,7 @@ func TestApplyDepthLayerProjectionsAndScreenInvariance(t *testing.T) {
 	nearClip := persp.MulVec4(math3d.Vec4{X: 0, Y: 0, Z: -0.6, W: 1})
 	nearBiased := render3d.ApplyDepthLayer(nearClip, persp, 1)
 	nearDeltaNDC := (nearClip.Z - nearBiased.Z) / nearClip.W
-	if nearDeltaNDC <= 0 || !(nearDeltaNDC <= 4.01e-6) {
+	if !(nearDeltaNDC > 0) || !(nearDeltaNDC <= 4.01e-6) {
 		t.Fatalf("close-up NDC delta = %g, want in (0, 4.01e-6]", nearDeltaNDC)
 	}
 
@@ -127,7 +127,7 @@ func TestApplyDepthLayerProjectionsAndScreenInvariance(t *testing.T) {
 	farClip := persp.MulVec4(math3d.Vec4{X: 0, Y: 0, Z: -500.0, W: 1})
 	farBiased := render3d.ApplyDepthLayer(farClip, persp, 1)
 	farDeltaNDC := (farClip.Z - farBiased.Z) / farClip.W
-	if farDeltaNDC < 4.5e-7 {
+	if !(farDeltaNDC >= 4.5e-7) {
 		t.Fatalf("far-horizon NDC delta = %g, want >= 4.5e-7", farDeltaNDC)
 	}
 

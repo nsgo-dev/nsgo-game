@@ -75,7 +75,7 @@ func TestTaperedCapsuleBoundsAndSwallowed(t *testing.T) {
 
 	// Pointed teardrop (RadiusB == 0) has positive volume and valid contact/raycast.
 	drop := physics3d.TaperedCapsule{A: physics3d.Vec3{}, B: physics3d.Vec3{Y: 2}, RadiusA: 0.5, RadiusB: 0}
-	if drop.Volume() <= 0 {
+	if !(drop.Volume() > 0) {
 		t.Fatalf("pointed teardrop volume = %v, want > 0", drop.Volume())
 	}
 	if h, ok := physics3d.RaycastShape(physics3d.Ray{Origin: physics3d.Vec3{Y: 4}, Dir: physics3d.Vec3{Y: -1}, MaxDist: 10}, physics3d.TaperedCapsuleShape(drop)); !ok || !approxF32(h.Distance, 2, 1e-4) || !approxVec32(h.Normal, physics3d.Vec3{Y: 1}, 1e-4) {
@@ -232,7 +232,7 @@ func TestTaperedShapesGJKContactsAndClosestPoints(t *testing.T) {
 				t.Errorf("%s vs %s: expected overlap hit", a.name, o.name)
 				continue
 			}
-			if !approxF32(c.Normal.Len(), 1, 1e-3) || c.Depth <= 0 {
+			if !approxF32(c.Normal.Len(), 1, 1e-3) || !(c.Depth > 0) {
 				t.Errorf("%s vs %s: bad contact normal=%v depth=%v", a.name, o.name, c.Normal, c.Depth)
 				continue
 			}
@@ -248,7 +248,7 @@ func TestTaperedShapesGJKContactsAndClosestPoints(t *testing.T) {
 				t.Errorf("%s vs %s: unexpected far hit %+v", a.name, o.name, cf)
 			}
 			_, _, dist, ov := physics3d.ClosestPoints(a.shape, bFar)
-			if ov || dist <= 1.0 {
+			if ov || !(dist > 1.0) {
 				t.Errorf("%s vs %s far ClosestPoints = (dist=%v, overlap=%v), want > 1 and false", a.name, o.name, dist, ov)
 			}
 		}
@@ -262,7 +262,7 @@ func TestTaperedShapesGJKContactsAndClosestPoints(t *testing.T) {
 		w.Step(time.Second / 60)
 	}
 	// Cone half-height is 1.0, floor top is Y=0 => cone center should rest around Y=1.0.
-	if coneBody.Pos.Y < 0.85 || !(coneBody.Pos.Y <= 1.15) {
+	if !(coneBody.Pos.Y >= 0.85) || !(coneBody.Pos.Y <= 1.15) {
 		t.Fatalf("resting cone Y = %v, want ~1.0", coneBody.Pos.Y)
 	}
 }
@@ -354,7 +354,7 @@ func TestTaperedShapesShapeCast(t *testing.T) {
 	w := physics3d.NewWorld()
 	targetBody := w.AddBody(physics3d.NewStaticBody(cone, physics3d.Vec3{X: 4}))
 	wh, ok := w.ShapeCast(tCap, physics3d.Vec3{}, physics3d.QuatIdentity(), physics3d.Vec3{X: 10})
-	if !ok || wh.Body != targetBody || wh.T <= 0 || !(wh.T < 0.4) {
+	if !ok || wh.Body != targetBody || !(wh.T > 0) || !(wh.T < 0.4) {
 		t.Fatalf("World.ShapeCast taperedCapsule vs cone = (%+v, %v)", wh, ok)
 	}
 
@@ -391,7 +391,7 @@ func TestTaperedShapesBuoyancyAndAreaContainment(t *testing.T) {
 	dt := time.Second / 10
 	w.Step(dt)
 	// Net accel on cone = -10 + 5 = -5 -> after 0.1s, vel.Y ~ -0.5.
-	if !(coneBody.Vel.Y <= -0.35) || coneBody.Vel.Y < -0.65 {
+	if !(coneBody.Vel.Y <= -0.35) || !(coneBody.Vel.Y >= -0.65) {
 		t.Fatalf("buoyant cone Vel.Y = %v, want ~ -0.5 (half gravity cancelled)", coneBody.Vel.Y)
 	}
 	// Net accel on neutrally buoyant tapered capsule = 0 -> Vel.Y ~ 0.
@@ -573,7 +573,7 @@ func TestTaperedRaycastNearParallelGeneratorAndApex(t *testing.T) {
 	nearGen := physics3d.Vec3{X: -1 + 1e-5, Y: 2, Z: 0}.Norm()
 	nearOrigin := physics3d.Vec3{X: 0.4, Y: 0.0, Z: 0}.Add(nearGen.Scale(2.0))
 	h, ok = physics3d.RaycastShape(physics3d.Ray{Origin: nearOrigin, Dir: nearGen.Scale(-1), MaxDist: 10}, coneShape)
-	if !ok || h.Distance <= 0 || !approxF32(h.Normal.Len(), 1.0, 1e-3) {
+	if !ok || !(h.Distance > 0) || !approxF32(h.Normal.Len(), 1.0, 1e-3) {
 		t.Fatalf("near-generator-parallel cone raycast = (%+v, %v), want finite hit with unit normal", h, ok)
 	}
 
@@ -590,7 +590,7 @@ func TestTaperedRaycastNearParallelGeneratorAndApex(t *testing.T) {
 	tcGen := physics3d.Vec3{X: -0.3 + 1e-5, Y: float32(math.Sqrt(0.91)), Z: 0}.Norm()
 	tcOrig := physics3d.Vec3{X: 0.2, Y: 0.0, Z: 0}.Add(tcGen.Scale(3.0))
 	h, ok = physics3d.RaycastShape(physics3d.Ray{Origin: tcOrig, Dir: tcGen.Scale(-1), MaxDist: 10}, physics3d.TaperedCapsuleShape(tc))
-	if !ok || h.Distance <= 0 || !approxF32(h.Normal.Len(), 1.0, 1e-3) {
+	if !ok || !(h.Distance > 0) || !approxF32(h.Normal.Len(), 1.0, 1e-3) {
 		t.Fatalf("near-generator-parallel taperedCapsule raycast = (%+v, %v), want finite hit", h, ok)
 	}
 }
@@ -648,7 +648,7 @@ func TestShapeCastEdgeCasesAndConvexCylinder(t *testing.T) {
 	// 3. Oblique sweep of a sphere against a tapered capsule (margin-only overshoot bisection path).
 	sph := physics3d.SphereShape(physics3d.Sphere{Center: physics3d.Vec3{X: -3, Y: 0.4}, Radius: 0.4})
 	hObl, ok := physics3d.ShapeCastShape(sph, physics3d.Vec3{X: 6, Y: -0.3}, tCap)
-	if !ok || hObl.T <= 0 || !(hObl.T < 1) {
+	if !ok || !(hObl.T > 0) || !(hObl.T < 1) {
 		t.Fatalf("oblique sphere vs taperedCapsule ShapeCast = (%+v, %v), want T in (0, 1)", hObl, ok)
 	}
 	// Just before hObl.T, shapes must not deeply interpenetrate.

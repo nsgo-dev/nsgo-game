@@ -298,7 +298,7 @@ func TestSpecularGlassFurnace(t *testing.T) {
 		if !(maxChannel(mean) <= 1.005) || !(min(mean.X, mean.Y, mean.Z) > 0.85) {
 			t.Errorf("%+v returns %v, want nearly all of 1 and no more", spec, mean)
 		}
-		if spec.Enabled && spec.Factor == 0 && mean.X < 0.985 {
+		if spec.Enabled && spec.Factor == 0 && !(mean.X >= 0.985) {
 			t.Errorf("factor 0 returns %v, want 1 but for microfacet masking", mean)
 		}
 	}
@@ -375,7 +375,7 @@ func TestSpecularTextures(t *testing.T) {
 		if d := imageDifference(t, scalar, textured); !(d <= 1e-3) {
 			t.Errorf("transmission %v: textures and scalars differ by %v", transmission, d)
 		}
-		if d := imageDifference(t, scalar, render(func(*Material) {})); d < 1e-3 {
+		if d := imageDifference(t, scalar, render(func(*Material) {})); !(d >= 1e-3) {
 			t.Errorf("transmission %v: the inputs changed the render by only %v", transmission, d)
 		}
 	}

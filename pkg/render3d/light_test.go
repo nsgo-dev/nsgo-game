@@ -290,7 +290,7 @@ func TestEvaluatePBRPhysics(t *testing.T) {
 	// Roughness sweep: smoother material produces a stronger on-axis peak than rougher material.
 	smooth := render3d.EvaluatePBR(n, v, lUp, render3d.PBRMaterial{BaseColor: math3d.Vec3One(), Metallic: 0, Roughness: 0.15})
 	rough := render3d.EvaluatePBR(n, v, lUp, render3d.PBRMaterial{BaseColor: math3d.Vec3One(), Metallic: 0, Roughness: 0.85})
-	if smooth.X <= rough.X*5 {
+	if !(smooth.X > rough.X*5) {
 		t.Errorf("smooth on-axis specular %v not dramatically stronger than rough %v", smooth.X, rough.X)
 	}
 
@@ -299,7 +299,7 @@ func TestEvaluatePBRPhysics(t *testing.T) {
 	upRig := render3d.LightRig{Directional: []render3d.DirectionalLight{{Direction: math3d.Vec3{Y: 1}, Color: math3d.Vec3One(), Intensity: 2}}}
 	litDown := render3d.ShadePoint(math3d.Vec3Zero(), n, v, redPlastic, downRig)
 	litUp := render3d.ShadePoint(math3d.Vec3Zero(), n, v, redPlastic, upRig)
-	if litDown.X <= 0 || litUp != math3d.Vec3Zero() {
+	if !(litDown.X > 0) || litUp != math3d.Vec3Zero() {
 		t.Errorf("directional sign check failed: down=%v up=%v", litDown, litUp)
 	}
 

@@ -180,7 +180,7 @@ func TestSimplifyMeshUVSphereRatios(t *testing.T) {
 				t.Fatalf("ratio=%v: degenerate zero-area triangle %d", ratio, i/3)
 			}
 			centroid := a.Add(b).Add(c).Scale(1.0 / 3.0)
-			if n.Dot(centroid) <= 0 {
+			if !(n.Dot(centroid) > 0) {
 				t.Fatalf("ratio=%v: inverted face %d: centroid=%v normal=%v", ratio, i/3, centroid, n)
 			}
 		}
@@ -228,7 +228,7 @@ func TestSimplifyMeshPreservesUVSeams(t *testing.T) {
 		}
 		// Check hard normal preservation: all three vertices of the triangle share the face's exact axis-aligned normal.
 		n0, n1, n2 := out.Normals[i0], out.Normals[i1], out.Normals[i2]
-		if n0.Dot(n1) < 0.999 || n0.Dot(n2) < 0.999 {
+		if !(n0.Dot(n1) >= 0.999) || !(n0.Dot(n2) >= 0.999) {
 			t.Fatalf("triangle %d lost hard face normal: %v, %v, %v", i/3, n0, n1, n2)
 		}
 	}
@@ -624,7 +624,7 @@ func TestSimplifySkinnedMeshAttributesParityAndDeterminism(t *testing.T) {
 		t.Fatal("SimplifySkinnedMesh output is not deterministic across repeated runs")
 	}
 	for i, uv2 := range runA.UV2s {
-		if uv2.X < -1e-4 || !(uv2.X <= 0.5+1e-4) || uv2.Y < 0.25-1e-4 || !(uv2.Y <= 0.75+1e-4) {
+		if !(uv2.X >= -1e-4) || !(uv2.X <= 0.5+1e-4) || !(uv2.Y >= 0.25-1e-4) || !(uv2.Y <= 0.75+1e-4) {
 			t.Fatalf("UV2[%d] = %v out of interpolated source range", i, uv2)
 		}
 	}

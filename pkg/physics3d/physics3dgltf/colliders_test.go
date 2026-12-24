@@ -189,7 +189,7 @@ func TestNewTriMeshFromPrimitiveModesAndTransforms(t *testing.T) {
 	}
 	// Both strip triangles should face +Y.
 	for i, tri := range tmStrip.Triangles {
-		if tri.Normal().Y < 0.99 {
+		if !(tri.Normal().Y >= 0.99) {
 			t.Fatalf("strip tri[%d] normal = %v, want +Y", i, tri.Normal())
 		}
 	}
@@ -212,7 +212,7 @@ func TestNewTriMeshFromPrimitiveModesAndTransforms(t *testing.T) {
 	mirror := math3d.Scale(math3d.Vec3{X: -1, Y: 1, Z: 1})
 	tmMirror := physics3dgltf.NewTriMeshFromPrimitive(strip, mirror)
 	for i, tri := range tmMirror.Triangles {
-		if tri.Normal().Y < 0.99 {
+		if !(tri.Normal().Y >= 0.99) {
 			t.Fatalf("mirrored tri[%d] normal = %v, want +Y", i, tri.Normal())
 		}
 	}
@@ -318,7 +318,7 @@ func TestGLTFLevelColOnlyWalkableAndExcludedFromDrawables(t *testing.T) {
 		t.Fatalf("character Y = %v, want ~1.0 (Floor-colonly top)", cc.Pos.Y)
 	}
 	// Wall-boxcolonly left face is at X=4.5, character radius is 0.35 -> stops around X <= 4.16.
-	if cc.Pos.X < 3.8 || !(cc.Pos.X <= 4.2) {
+	if !(cc.Pos.X >= 3.8) || !(cc.Pos.X <= 4.2) {
 		t.Fatalf("character X = %v, want stopped against Wall-boxcolonly near 4.15", cc.Pos.X)
 	}
 	if !cc.OnWall {

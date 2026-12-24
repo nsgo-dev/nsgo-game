@@ -469,7 +469,7 @@ func TestEvaluateMaterialCPUProperties(t *testing.T) {
 	mirror.MetallicFactor = 1
 	mirror.RoughnessFactor = 0
 	mRes := render3d.EvaluateMaterial(render3d.MaterialEvalInput{Material: mirror, Normal: norm, ViewDir: view, FrontFacing: true})
-	if mRes.Roughness < 0.044 || !(mRes.Roughness <= 0.046) {
+	if !(mRes.Roughness >= 0.044) || !(mRes.Roughness <= 0.046) {
 		t.Errorf("mirror Roughness = %v, want ~0.045", mRes.Roughness)
 	}
 
@@ -505,7 +505,7 @@ func TestEvaluateMaterialCPUProperties(t *testing.T) {
 		FrontFacing: true,
 		Light:       light,
 	})
-	if goldRes.Linear.X <= goldRes.Linear.Z*2 {
+	if !(goldRes.Linear.X > goldRes.Linear.Z*2) {
 		t.Errorf("metallic gold specular = %v, want strongly warm-tinted (R >> B)", goldRes.Linear)
 	}
 
@@ -537,7 +537,7 @@ func TestEvaluateMaterialCPUProperties(t *testing.T) {
 		FrontFacing:     true,
 		Light:           sideLight,
 	})
-	if tiltRight.Linear.X <= tiltLeft.Linear.X*1.5 {
+	if !(tiltRight.Linear.X > tiltLeft.Linear.X*1.5) {
 		t.Errorf("normal map tilt right (%v) did not brighten vs tilt left (%v)", tiltRight.Linear.X, tiltLeft.Linear.X)
 	}
 }

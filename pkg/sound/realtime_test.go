@@ -298,7 +298,7 @@ func TestRealtimeMixerLivePlayback3DCutoffPanAndDoppler(t *testing.T) {
 		leftCh[i] = approachStereo[i*2]
 		rightCh[i] = approachStereo[i*2+1]
 	}
-	if !(rmsFloat32(leftCh) <= 1e-4) || rmsFloat32(rightCh) < 0.3 {
+	if !(rmsFloat32(leftCh) <= 1e-4) || !(rmsFloat32(rightCh) >= 0.3) {
 		t.Fatalf("full-right pan energy unexpected: left=%v right=%v", rmsFloat32(leftCh), rmsFloat32(rightCh))
 	}
 	approachHz := zeroCrossingHz32(rightCh, sr)
@@ -351,7 +351,7 @@ func TestRealtimeMixerZoneRouterReverbSendAndPureReverbZone(t *testing.T) {
 	// Render impulse block + subsequent silent blocks -> audible reverb tail must ring out!
 	renderBlocks(out, 2, 256, 2)
 	tail := renderBlocks(out, 12, 256, 2)
-	if rmsFloat32(tail) < 1e-3 {
+	if !(rmsFloat32(tail) >= 1e-3) {
 		t.Fatalf("expected audible live reverb tail in cave zone, got RMS=%v", rmsFloat32(tail))
 	}
 
@@ -376,7 +376,7 @@ func TestRealtimeMixerZoneRouterReverbSendAndPureReverbZone(t *testing.T) {
 	}
 	renderBlocks(out2, 2, 256, 2)
 	tail2 := renderBlocks(out2, 12, 256, 2)
-	if rmsFloat32(tail2) < 1e-3 {
+	if !(rmsFloat32(tail2) >= 1e-3) {
 		t.Fatalf("expected audible live reverb tail in reverb-only zone, got RMS=%v", rmsFloat32(tail2))
 	}
 }
@@ -487,7 +487,7 @@ func TestRealtimeMixerLifecyclePauseSuspendInterruptMonoAndDecodeHook(t *testing
 			t.Fatalf("mono frame %d L=%v != R=%v", i/2, monoBuf[i], monoBuf[i+1])
 		}
 	}
-	if rmsFloat32(monoBuf) < 0.1 {
+	if !(rmsFloat32(monoBuf) >= 0.1) {
 		t.Fatalf("mono output unexpectedly silent: rms=%v", rmsFloat32(monoBuf))
 	}
 	mixer.SetMono(false)
@@ -506,7 +506,7 @@ func TestRealtimeMixerLifecyclePauseSuspendInterruptMonoAndDecodeHook(t *testing
 		t.Fatal("pause-exempt ui effect did not play while paused")
 	}
 	uiBuf := renderBlocks(out, 2, 256, 2)
-	if rmsFloat32(uiBuf) < 0.2 {
+	if !(rmsFloat32(uiBuf) >= 0.2) {
 		t.Fatalf("pause-exempt ui effect was silent while paused: rms=%v", rmsFloat32(uiBuf))
 	}
 	uiFX.Stop()
@@ -528,7 +528,7 @@ func TestRealtimeMixerLifecyclePauseSuspendInterruptMonoAndDecodeHook(t *testing
 		t.Fatal("output did not resume on LifecycleActive")
 	}
 	fgBuf := renderBlocks(out, 2, 256, 2)
-	if rmsFloat32(fgBuf) < 0.2 {
+	if !(rmsFloat32(fgBuf) >= 0.2) {
 		t.Fatalf("audio did not resume after foregrounding: rms=%v", rmsFloat32(fgBuf))
 	}
 
@@ -558,7 +558,7 @@ func TestRealtimeMixerLifecyclePauseSuspendInterruptMonoAndDecodeHook(t *testing
 	if !out.started.Load() {
 		t.Fatal("output did not resume on InterruptionEnded(ShouldResume=true)")
 	}
-	if rmsFloat32(renderBlocks(out, 2, 256, 2)) < 0.2 {
+	if !(rmsFloat32(renderBlocks(out, 2, 256, 2)) >= 0.2) {
 		t.Fatal("audio did not resume after InterruptionEnded")
 	}
 

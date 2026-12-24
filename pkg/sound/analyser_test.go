@@ -82,7 +82,7 @@ func TestAnalyserSineLocalizationAcrossFFTSizes(t *testing.T) {
 				t.Fatalf("bin-aligned peak dB = %.3f, want %.3f (±0.05 dB)", gotDB, wantDB)
 			}
 			normPeakBin, normPeak := peakBinOf(norm)
-			if normPeakBin != targetBin || normPeak < 0.9 || !(normPeak <= 1.0) {
+			if normPeakBin != targetBin || !(normPeak >= 0.9) || !(normPeak <= 1.0) {
 				t.Fatalf("normalized peak bin=%d val=%.4f, want bin %d near 0.94", normPeakBin, normPeak, targetBin)
 			}
 
@@ -235,7 +235,7 @@ func TestAnalyserExponentialSmoothing(t *testing.T) {
 				if !(math.Abs(gotLin-wantLin) <= 1e-3) {
 					t.Fatalf("attack step %d: linear mag=%.6f, want %.6f", step, gotLin, wantLin)
 				}
-				if !(alpha <= 0) && gotLin <= prev {
+				if !(alpha <= 0) && !(gotLin > prev) {
 					t.Fatalf("attack step %d not strictly monotonic: got %.6f <= prev %.6f", step, gotLin, prev)
 				}
 				prev = gotLin
@@ -355,7 +355,7 @@ func TestAnalyserBandEnergyAndAverageFrequency(t *testing.T) {
 	}
 
 	// Narrow sub-bin query at 8000 Hz should return high energy at the nearest bin.
-	if narrow := a.BandEnergy(7999, 8001); narrow < 0.8 {
+	if narrow := a.BandEnergy(7999, 8001); !(narrow >= 0.8) {
 		t.Fatalf("narrow 8000 Hz query = %.4f, want >= 0.8", narrow)
 	}
 }
@@ -514,7 +514,7 @@ func TestAnalyserSoftwareMixerAndVoiceBitIdentical(t *testing.T) {
 	if !(math.Abs(float64(gotDB)-20*math.Log10(0.5)) <= 0.1) {
 		t.Fatalf("bus peak dB = %.2f, want ~-6.02", gotDB)
 	}
-	if an.BandEnergy(freqHz-150, freqHz+150) <= an.BandEnergy(5000, 12000)*10 {
+	if !(an.BandEnergy(freqHz-150, freqHz+150) > an.BandEnergy(5000, 12000)*10) {
 		t.Fatalf("bus BandEnergy did not isolate tone around %.1f Hz", freqHz)
 	}
 	if !(math.Abs(float64(an.RMS())-0.5/math.Sqrt2) <= 1e-3) {
@@ -707,7 +707,7 @@ func TestAnalyserZeroAllocAndConcurrentRace(t *testing.T) {
 					return
 				}
 				for _, v := range fg {
-					if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 || !(v <= 1) {
+					if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || !(v >= 0) || !(v <= 1) {
 						t.Errorf("invalid concurrent FrequencyData value %v", v)
 						return
 					}
@@ -724,19 +724,19 @@ func TestAnalyserZeroAllocAndConcurrentRace(t *testing.T) {
 						return
 					}
 				}
-				if math.IsNaN(float64(avg)) || math.IsInf(float64(avg), 0) || avg < 0 || !(avg <= 1) {
+				if math.IsNaN(float64(avg)) || math.IsInf(float64(avg), 0) || !(avg >= 0) || !(avg <= 1) {
 					t.Errorf("invalid concurrent AverageFrequency %v", avg)
 					return
 				}
-				if math.IsNaN(float64(band)) || math.IsInf(float64(band), 0) || band < 0 || !(band <= 1) {
+				if math.IsNaN(float64(band)) || math.IsInf(float64(band), 0) || !(band >= 0) || !(band <= 1) {
 					t.Errorf("invalid concurrent BandEnergy %v", band)
 					return
 				}
-				if math.IsNaN(float64(rms)) || math.IsInf(float64(rms), 0) || rms < 0 {
+				if math.IsNaN(float64(rms)) || math.IsInf(float64(rms), 0) || !(rms >= 0) {
 					t.Errorf("invalid concurrent RMS %v", rms)
 					return
 				}
-				if math.IsNaN(float64(pk)) || math.IsInf(float64(pk), 0) || pk < 0 {
+				if math.IsNaN(float64(pk)) || math.IsInf(float64(pk), 0) || !(pk >= 0) {
 					t.Errorf("invalid concurrent Peak %v", pk)
 					return
 				}
@@ -793,7 +793,7 @@ func TestAnalyserEdgeCasesAndSanitization(t *testing.T) {
 	}
 	an.Push(bad)
 	for i, v := range an.FrequencyData(nil) {
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 || !(v <= 1) {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || !(v >= 0) || !(v <= 1) {
 			t.Fatalf("corrupt norm[%d] = %v", i, v)
 		}
 	}
@@ -1152,7 +1152,7 @@ func TestAnalyserPartialFramesChannelMismatchBandEdgesAndZeroValue(t *testing.T)
 		dc[i] = 0.5
 	}
 	bandAn.Push(dc)
-	if e := bandAn.BandEnergy(0, 0); e < 0.9 || !(e <= 1.0) {
+	if e := bandAn.BandEnergy(0, 0); !(e >= 0.9) || !(e <= 1.0) {
 		t.Fatalf("DC BandEnergy(0, 0) = %v, want ~0.94", e)
 	}
 	if e := bandAn.BandEnergy(-100, 200); !(e > 0) || !(e <= 1) {
@@ -1164,7 +1164,7 @@ func TestAnalyserPartialFramesChannelMismatchBandEdgesAndZeroValue(t *testing.T)
 	tone1k := genAnalyserSine(sr, 1, n, float64(21)*float64(sr)/float64(n), 0.5)
 	freq1k := float64(21) * float64(sr) / float64(n)
 	bandAn.Push(tone1k)
-	if e := bandAn.BandEnergy(freq1k, freq1k); e < 0.9 {
+	if e := bandAn.BandEnergy(freq1k, freq1k); !(e >= 0.9) {
 		t.Fatalf("exact bin BandEnergy(%.2f, %.2f) = %v, want >= 0.9", freq1k, freq1k, e)
 	}
 	if e := bandAn.BandEnergy(500, 40000); !(e > 0) || !(e <= 1) {
@@ -1174,7 +1174,7 @@ func TestAnalyserPartialFramesChannelMismatchBandEdgesAndZeroValue(t *testing.T)
 	bandAn.Reset()
 	topFreq := float64(n/2-1) * float64(sr) / float64(n)
 	bandAn.Push(genAnalyserSine(sr, 1, n, topFreq, 0.5))
-	if e := bandAn.BandEnergy(23990, 23999); e < 0.9 || math.IsNaN(float64(e)) {
+	if e := bandAn.BandEnergy(23990, 23999); !(e >= 0.9) || math.IsNaN(float64(e)) {
 		t.Fatalf("near-Nyquist BandEnergy(23990, 23999) = %v, want >= 0.9 (nearest bin %d)", e, n/2-1)
 	}
 

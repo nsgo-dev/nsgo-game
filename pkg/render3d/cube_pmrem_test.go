@@ -507,7 +507,7 @@ func TestGPUPMREMGeneratorMatchesCPUAndIncremental(t *testing.T) {
 	mip0 := sampleGPUCubemapDirection(t, sr, dstRT.GPUCubemap(), upDir, 0)
 	mip2 := sampleGPUCubemapDirection(t, sr, dstRT.GPUCubemap(), upDir, 2)
 	mip4 := sampleGPUCubemapDirection(t, sr, dstRT.GPUCubemap(), upDir, 4)
-	if mip0[0] <= 5.0 {
+	if !(mip0[0] > 5.0) {
 		t.Fatalf("mip 0 overhead softbox = %v, want sharp HDR peak > 5.0", mip0)
 	}
 	if !(mip0[0] > mip2[0] && mip2[0] > mip4[0]) {
@@ -633,10 +633,10 @@ func TestStudioEnvironmentHDRCubemap(t *testing.T) {
 			}
 		}
 	}
-	if minVal <= 0 {
+	if !(minVal > 0) {
 		t.Fatalf("expected strictly positive room bounce, min = %v", minVal)
 	}
-	if maxVal <= 3.0 {
+	if !(maxVal > 3.0) {
 		t.Fatalf("expected HDR softbox peaks > 3.0, max = %v", maxVal)
 	}
 
@@ -1008,7 +1008,7 @@ func TestCubeRenderTargetResizeAlwaysDefersAndTracksFlipPipeline(t *testing.T) {
 	}
 	// Sampling oldView must still succeed before BeginFrame releases it.
 	got := sampleGPUCubemapDirection(t, sr, oldView, math3d.Vec3{X: 1}, 0)
-	if got[0] < 0.8 || !(got[1] <= 0.1) {
+	if !(got[0] >= 0.8) || !(got[1] <= 0.1) {
 		t.Fatalf("sampled deferred cubemap +X = %v, want red", got)
 	}
 	// BeginFrame flushes the retired cubemap.
@@ -1155,7 +1155,7 @@ func TestUpdateGPUCubemapHDRFillsPartialMips(t *testing.T) {
 
 	for _, lod := range []float32{0, 1, 2, 3} {
 		got := sampleGPUCubemapDirection(t, sr, dst, math3d.Vec3{X: 1}, lod)
-		if !(got[0] <= 0.1) || got[2] < 1.8 {
+		if !(got[0] <= 0.1) || !(got[2] >= 1.8) {
 			t.Fatalf("UpdateGPUCubemapHDR partial mips lod=%v got=%v, want blue (~0,0,2)", lod, got)
 		}
 	}

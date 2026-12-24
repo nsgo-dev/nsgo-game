@@ -180,7 +180,7 @@ func TestHiddenLODLevelCrossFadesWithItsPair(t *testing.T) {
 	if coarse.ID != 2 || coarse.LODIndex != 1 || coarse.MeshID != 2 || !coarse.InvertDither {
 		t.Errorf("item 2 draw = %+v, want level 1 with inverted dither", coarse)
 	}
-	if fine.Fade <= 0 || coarse.Fade <= 0 || !(math.Abs(float64(fine.Fade+coarse.Fade-1)) <= 1e-5) {
+	if !(fine.Fade > 0) || !(coarse.Fade > 0) || !(math.Abs(float64(fine.Fade+coarse.Fade-1)) <= 1e-5) {
 		t.Errorf("fades %v and %v, want complementary shares inside the band", fine.Fade, coarse.Fade)
 	}
 }
@@ -321,7 +321,7 @@ func TestTransparentBackToFrontSorting(t *testing.T) {
 		if plan.Transparent[i].ID != want {
 			t.Fatalf("Transparent[%d].ID = %d, want %d", i, plan.Transparent[i].ID, want)
 		}
-		if i > 0 && plan.Transparent[i-1].DistanceSq < plan.Transparent[i].DistanceSq {
+		if i > 0 && !(plan.Transparent[i-1].DistanceSq >= plan.Transparent[i].DistanceSq) {
 			t.Fatalf("Transparent not strictly back-to-front at %d", i)
 		}
 	}
@@ -672,7 +672,7 @@ func TestGizmoSegmentsPickingAndDragging(t *testing.T) {
 			if axis != tc.want {
 				t.Fatalf("PickAxis = %v (t=%v), want %v", axis, hitT, tc.want)
 			}
-			if tc.want != render3d.AxisNone && hitT <= 0 {
+			if tc.want != render3d.AxisNone && !(hitT > 0) {
 				t.Fatalf("expected positive hitT, got %v", hitT)
 			}
 		})

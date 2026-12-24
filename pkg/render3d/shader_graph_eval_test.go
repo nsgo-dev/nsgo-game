@@ -116,7 +116,7 @@ func TestShaderGraphDCCInputNodesAndValidation(t *testing.T) {
 		r1 := render3d.ShaderGraphObjectRandom("crate_01")
 		r2 := render3d.ShaderGraphObjectRandom("crate_01")
 		r3 := render3d.ShaderGraphObjectRandom("crate_02")
-		if r1 != r2 || r1 < 0 || !(r1 < 1) || r3 < 0 || !(r3 < 1) || r1 == r3 {
+		if r1 != r2 || !(r1 >= 0) || !(r1 < 1) || !(r3 >= 0) || !(r3 < 1) || r1 == r3 {
 			t.Fatalf("ObjectRandom unexpected: r1=%v r2=%v r3=%v", r1, r2, r3)
 		}
 		if render3d.ShaderGraphObjectRandom("") != 0 {

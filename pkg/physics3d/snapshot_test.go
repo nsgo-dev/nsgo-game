@@ -693,7 +693,7 @@ func TestWorldRestorePreservesSharedMaterialIdentity(t *testing.T) {
 	for range 60 {
 		w.Step(dt)
 	}
-	if box.Pos.X <= grippyX+2.0 {
+	if !(box.Pos.X > grippyX+2.0) {
 		t.Fatalf("solver did not use mutated ice friction after in-place Restore: slipperyX=%v grippyX=%v", box.Pos.X, grippyX)
 	}
 
@@ -734,7 +734,7 @@ func TestWorldRestorePreservesSharedMaterialIdentity(t *testing.T) {
 	for range 60 {
 		fresh.Step(dt)
 	}
-	if freshBox.Pos.X <= grippyX+2.0 {
+	if !(freshBox.Pos.X > grippyX+2.0) {
 		t.Fatalf("solver did not use mutated shared material in fresh world: slipperyX=%v grippyX=%v", freshBox.Pos.X, grippyX)
 	}
 }

@@ -237,7 +237,7 @@ func TestDebugDrawHelpersGeometryAndDegenerates(t *testing.T) {
 			// Up-triangle apex (last line's A) must lie strictly above the near plane top edge (+Y).
 			nearTopY := dd.Lines()[2].A.Y
 			apexY := dd.Lines()[14].A.Y
-			if apexY <= nearTopY {
+			if !(apexY > nearTopY) {
 				t.Fatalf("revZ=%v: CameraFrustum up-triangle apex Y (%v) not above near top (%v)", revZ, apexY, nearTopY)
 			}
 		}
@@ -973,7 +973,7 @@ func TestViewHelperProjectionHitTestTargetOrientationsAndSnap(t *testing.T) {
 	vh.SetCameraRotation(math3d.QuatIdentity(), vp)
 	handles := vh.Handles()
 	for i := 1; i < len(handles); i++ {
-		if handles[i].Depth < handles[i-1].Depth {
+		if !(handles[i].Depth >= handles[i-1].Depth) {
 			t.Fatalf("handles not sorted back-to-front: %+v", handles)
 		}
 	}
@@ -1619,7 +1619,7 @@ func TestViewHelperEdgeCasesAndAntipodalSlerp(t *testing.T) {
 		t.Fatal("expected mid antipodal slerp to remain active")
 	}
 	midDot := qMid.RotateVec3(math3d.Vec3Forward()).Dot(target.RotateVec3(math3d.Vec3Forward()))
-	if midDot < 0.98 {
+	if !(midDot >= 0.98) {
 		t.Fatalf("antipodal slerp mid forward dot target = %v, want >= 0.98 (took long arc?)", midDot)
 	}
 

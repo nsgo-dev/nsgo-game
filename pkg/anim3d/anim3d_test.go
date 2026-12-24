@@ -229,7 +229,7 @@ func TestStateMachineCrossfadeOnGameLoop(t *testing.T) {
 		t.Fatalf("interrupted state=%q blending=%v, want idle blending", sm.CurrentState(), sm.IsBlending())
 	}
 	// Y was ~1.5 before interrupt; after ~1/6 of a 100ms blend toward 0 it should be ~1.25 (smooth, not snapped to 2 or 0).
-	if !(lastPose.Joints[0].Pos.Y <= poseBeforeInterrupt.Joints[0].Pos.Y+0.05) || lastPose.Joints[0].Pos.Y < 0.8 {
+	if !(lastPose.Joints[0].Pos.Y <= poseBeforeInterrupt.Joints[0].Pos.Y+0.05) || !(lastPose.Joints[0].Pos.Y >= 0.8) {
 		t.Fatalf("interrupted blend popped: before=%v after=%v", poseBeforeInterrupt.Joints[0].Pos.Y, lastPose.Joints[0].Pos.Y)
 	}
 
@@ -273,7 +273,7 @@ func TestSolveTwoBoneIK(t *testing.T) {
 			t.Fatalf("lower length = %v, want %v", newMid.Dist(newEnd), l2)
 		}
 		// Knee should bend toward +Z pole.
-		if newMid.Z <= 0 {
+		if !(newMid.Z > 0) {
 			t.Fatalf("expected newMid to bend toward +Z pole, got %v", newMid)
 		}
 		// Verify returned rotations reproduce newMid and newEnd.

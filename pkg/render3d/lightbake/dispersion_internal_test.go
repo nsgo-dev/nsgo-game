@@ -123,7 +123,7 @@ func TestDispersionCauchyIndex(t *testing.T) {
 		t.Errorf("index %v at 700 nm, want it kept at air's 1", n)
 	}
 	strong.Dispersion = math.MaxFloat32
-	if n := strong.iorAt(400); !isFinite32(n) || n < 1 {
+	if n := strong.iorAt(400); !isFinite32(n) || !(n >= 1) {
 		t.Errorf("index %v under the largest dispersion, want it finite", n)
 	}
 }
@@ -135,7 +135,7 @@ func TestDispersionSpectrumIsWhite(t *testing.T) {
 	last := wavelength(0)
 	for i := range draws {
 		w, c := spectrum().sample((float32(i) + 0.5) / draws)
-		if !(w >= last && w >= spectrumStart && w <= wavelength(spectrumStart+spectrumBins)) || min(c.X, c.Y, c.Z) < 0 || !(maxChannel(c) <= 3.0001) {
+		if !(w >= last && w >= spectrumStart && w <= wavelength(spectrumStart+spectrumBins)) || !(min(c.X, c.Y, c.Z) >= 0) || !(maxChannel(c) <= 3.0001) {
 			t.Fatalf("draw %d: %v nm of color %v after %v nm", i, w, c, last)
 		}
 		last = w
@@ -246,7 +246,7 @@ func TestDispersionPrismSpectrum(t *testing.T) {
 	}
 	_, deviationBlue, _ := throughPrism(cauchy(ior, dispersion, blue), 0)
 	_, deviationRed, _ := throughPrism(cauchy(ior, dispersion, red), 0)
-	if spread := (deviationBlue - deviationRed) * 180 / math.Pi; spread < 8 {
+	if spread := (deviationBlue - deviationRed) * 180 / math.Pi; !(spread >= 8) {
 		t.Fatalf("the ends lie only %v degrees apart, too close to tell", spread)
 	}
 
@@ -500,7 +500,7 @@ func TestDispersionRendersAreDeterministic(t *testing.T) {
 	assertImagesBitIdentical(t, one, renderProbes(t, scene(), cornerCamera(), o))
 	o.Workers = 8
 	assertImagesBitIdentical(t, one, renderProbes(t, scene(), cornerCamera(), o))
-	if d := imageDifference(t, renderProbes(t, layeredCorner(), cornerCamera(), o), one); d < 0.01 {
+	if d := imageDifference(t, renderProbes(t, layeredCorner(), cornerCamera(), o), one); !(d >= 0.01) {
 		t.Errorf("dispersion changed the render by only %v", d)
 	}
 

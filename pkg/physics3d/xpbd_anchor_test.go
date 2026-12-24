@@ -58,14 +58,14 @@ func TestAnchorMaxDistanceAndBackstop(t *testing.T) {
 		if d := sw.Particles[held].Pos.Dist(anchor); !(d <= maxDist+1e-5) {
 			t.Fatalf("step %d: held particle %v from its anchor, past max distance %v", i, d, maxDist)
 		}
-		if y := sw.Particles[backed].Pos.Y; y < -backstop-1e-5 {
+		if y := sw.Particles[backed].Pos.Y; !(y >= -backstop-1e-5) {
 			t.Fatalf("step %d: backed particle at y=%v, behind its backstop at %v", i, y, -backstop)
 		}
 	}
 	if y := sw.Particles[free].Pos.Y; !(y <= -1) {
 		t.Fatalf("free particle at y=%v after 2 s, want it to have fallen", y)
 	}
-	if d := sw.Particles[held].Pos.Dist(sw.Anchors[heldA].Anchor); d < maxDist*0.99 {
+	if d := sw.Particles[held].Pos.Dist(sw.Anchors[heldA].Anchor); !(d >= maxDist*0.99) {
 		t.Fatalf("held particle %v from its anchor, want it hanging at the max distance %v", d, maxDist)
 	}
 	if y := sw.Particles[backed].Pos.Y; !(math.Abs(float64(y+backstop)) <= 1e-4) {
@@ -113,7 +113,7 @@ func TestAnchorsWorkersMatchSequential(t *testing.T) {
 				if d := p.Dist(a.Anchor); !(d <= a.MaxDistance+1e-5) {
 					t.Fatalf("workers %d step %d: anchor %d particle %v from its anchor, past max distance %v", workers, s, k, d, a.MaxDistance)
 				}
-				if back := p.Y - a.Anchor.Y; back < -a.BackstopDistance-1e-5 {
+				if back := p.Y - a.Anchor.Y; !(back >= -a.BackstopDistance-1e-5) {
 					t.Fatalf("workers %d step %d: anchor %d particle %v behind its anchor, past backstop %v", workers, s, k, -back, a.BackstopDistance)
 				}
 			}

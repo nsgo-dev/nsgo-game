@@ -121,7 +121,7 @@ func TestRenderCameraTracesTerrain(t *testing.T) {
 	} {
 		tr, ra := blockMean(t, cam, w, h, 2, p.at, img.At), blockMean(t, cam, w, h, 2, p.at, raster)
 		t.Logf("%s: pathtrace %.3f, raster %.3f", p.name, tr, ra)
-		if tr.X+tr.Y+tr.Z < 0.05 {
+		if !(tr.X+tr.Y+tr.Z >= 0.05) {
 			t.Errorf("%s: pathtrace %.3f, want the terrain", p.name, tr)
 		}
 		if !channelsMatch(tr, ra) {
@@ -230,7 +230,7 @@ func TestRenderCameraTracesFoliage(t *testing.T) {
 	nt, tNear := matched(traced, drawn)
 	nd, dNear := matched(drawn, traced)
 	t.Logf("shrub pixels: path traced %d (%d near rasterized ones), rasterized %d (%d near path-traced ones)", nt, tNear, nd, dNear)
-	if nd < 20 || float64(tNear) < 0.95*float64(nt) || float64(dNear) < 0.95*float64(nd) {
+	if nd < 20 || !(float64(tNear) >= 0.95*float64(nt)) || !(float64(dNear) >= 0.95*float64(nd)) {
 		t.Errorf("shrub pixels: path traced %d (%d near rasterized ones), rasterized %d (%d near path-traced ones); want at least 20 rasterized and 95%% of each near the other's", nt, tNear, nd, dNear)
 	}
 	if c := blockMean(t, cam, w, h, 0, math3d.Vec3{X: -4, Y: 1.2, Z: 2}, img.At); !magenta(c) {

@@ -116,7 +116,7 @@ func TestConvexHullOfCube(t *testing.T) {
 	for i, f := range faces {
 		n := h.FaceNormals()[i]
 		a, b, c := verts[f[0]], verts[f[1]], verts[f[2]]
-		if b.Sub(a).Cross(c.Sub(a)).Dot(n) <= 0 || a.Dot(n) <= 0 {
+		if !(b.Sub(a).Cross(c.Sub(a)).Dot(n) > 0) || !(a.Dot(n) > 0) {
 			t.Fatalf("face %d %v with normal %v is not counter-clockwise and outward", i, f, n)
 		}
 	}
@@ -159,7 +159,7 @@ func TestConvexHullVertexLimit(t *testing.T) {
 				t.Fatalf("limit %d: vertex %v is not an input point", limit, v)
 			}
 		}
-		if !(h.Volume() <= full.Volume()*1.0001) || h.Volume() < full.Volume()*0.3 {
+		if !(h.Volume() <= full.Volume()*1.0001) || !(h.Volume() >= full.Volume()*0.3) {
 			t.Fatalf("limit %d: volume %v against the full hull's %v", limit, h.Volume(), full.Volume())
 		}
 	}
@@ -215,7 +215,7 @@ func TestConvexHullFromMesh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if all.NumVertices() <= 4 || all.Volume() <= 8 {
+	if all.NumVertices() <= 4 || !(all.Volume() > 8) {
 		t.Fatalf("hull from every position should reach the far vertex: %d vertices, volume %v", all.NumVertices(), all.Volume())
 	}
 	if _, err := physics3d.ConvexHullFromMesh(positions, []uint32{0, 1, 99}, 0); err == nil {
@@ -346,7 +346,7 @@ func TestConvexShapePairs(t *testing.T) {
 			if !c.hit {
 				return
 			}
-			if got.Normal.Dot(c.normal) < 0.999 || !near(got.Depth, c.depth, 2e-3) {
+			if !(got.Normal.Dot(c.normal) >= 0.999) || !near(got.Depth, c.depth, 2e-3) {
 				t.Fatalf("normal %v depth %v, want %v and %v", got.Normal, got.Depth, c.normal, c.depth)
 			}
 			if !near(got.Normal.Len(), 1, 1e-4) {
@@ -403,7 +403,7 @@ func TestConvexAgainstTrianglesAndHeightfield(t *testing.T) {
 			"triangle":    physics3d.TestShapeTriangle(s, tri),
 			"heightfield": hf.TestShape(s),
 		} {
-			if !c.Hit || c.Normal.Dot(v3{Y: 1}) < 0.999 || !near(c.Depth, 0.05, 2e-3) {
+			if !c.Hit || !(c.Normal.Dot(v3{Y: 1}) >= 0.999) || !near(c.Depth, 0.05, 2e-3) {
 				t.Errorf("%s on %s: %+v, want normal +Y depth 0.05", name, which, c)
 			}
 		}
@@ -411,7 +411,7 @@ func TestConvexAgainstTrianglesAndHeightfield(t *testing.T) {
 			t.Errorf("%s above the triangle hit it: %+v", name, c)
 		}
 		// Sunk below a heightfield cell, a shape is pushed up, not down through the terrain.
-		if c := hf.TestShape(s.Translated(v3{Y: -0.6})); !c.Hit || c.Normal.Y < 0.999 || !near(c.Depth, 0.65, 5e-3) {
+		if c := hf.TestShape(s.Translated(v3{Y: -0.6})); !c.Hit || !(c.Normal.Y >= 0.999) || !near(c.Depth, 0.65, 5e-3) {
 			t.Errorf("%s under the heightfield: %+v, want normal +Y depth 0.65", name, c)
 		}
 	}
@@ -440,11 +440,11 @@ func TestConvexGrazesLedgeEdge(t *testing.T) {
 	hf := physics3d.NewHeightfieldCollider(n, n, 0.1, v3{X: -1, Z: -1}, h)
 	for name, s := range shapes {
 		for _, tri := range []physics3d.Triangle{{A: ledge[0], B: ledge[1], C: ledge[2]}, {A: ledge[0], B: ledge[2], C: ledge[3]}} {
-			if c := physics3d.TestShapeTriangle(s, tri); c.Hit && (c.Normal.Dot(v3{X: -1}) < 0.999 || !near(c.Depth, 0.01, 2e-3)) {
+			if c := physics3d.TestShapeTriangle(s, tri); c.Hit && (!(c.Normal.Dot(v3{X: -1}) >= 0.999) || !near(c.Depth, 0.01, 2e-3)) {
 				t.Errorf("%s grazing a ledge triangle: %+v, want normal -X depth 0.01", name, c)
 			}
 		}
-		if c := mesh.TestShape(s); !c.Hit || c.Normal.Dot(v3{X: -1}) < 0.999 || !near(c.Depth, 0.01, 2e-3) {
+		if c := mesh.TestShape(s); !c.Hit || !(c.Normal.Dot(v3{X: -1}) >= 0.999) || !near(c.Depth, 0.01, 2e-3) {
 			t.Errorf("%s grazing a ledge mesh: %+v, want normal -X depth 0.01", name, c)
 		}
 		// Beside the plateau, overlapping its top by 0.01 and the cliff below it by a few centimetres, the shape is pushed back from the cliff, not lifted 0.3 onto the plateau.
@@ -452,7 +452,7 @@ func TestConvexGrazesLedgeEdge(t *testing.T) {
 			t.Errorf("%s beside a plateau: %+v, want a sideways push of a few centimetres", name, c)
 		}
 		// Resting on the ledge with its centroid over it, the shape still gets the ledge's face normal.
-		if c := mesh.TestShape(s.Translated(v3{X: 1, Y: 0.69})); !c.Hit || c.Normal.Dot(v3{Y: 1}) < 0.999 || !near(c.Depth, 0.01, 2e-3) {
+		if c := mesh.TestShape(s.Translated(v3{X: 1, Y: 0.69})); !c.Hit || !(c.Normal.Dot(v3{Y: 1}) >= 0.999) || !near(c.Depth, 0.01, 2e-3) {
 			t.Errorf("%s on the ledge: %+v, want normal +Y depth 0.01", name, c)
 		}
 	}

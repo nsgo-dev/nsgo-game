@@ -86,7 +86,7 @@ func TestEQPeakingAndShelfBands(t *testing.T) {
 		out := append([]float64(nil), in...)
 		eq.ProcessSamples(out, rate, 1)
 		ratio := rmsLevel(out[rate/8:]) / rmsLevel(in[rate/8:])
-		if ratio < tc.minRatio || !(ratio <= tc.maxRatio) {
+		if !(ratio >= tc.minRatio) || !(ratio <= tc.maxRatio) {
 			t.Errorf("offline %s (%g Hz): gain ratio = %v, want [%v, %v]", tc.name, tc.hz, ratio, tc.minRatio, tc.maxRatio)
 		}
 
@@ -94,7 +94,7 @@ func TestEQPeakingAndShelfBands(t *testing.T) {
 		in32 := sineFloat32(tc.hz, rate/2, rate, 1)
 		out32 := runStreamed(eq, in32, rate, 1, 256)
 		ratio32 := rmsFloat32(out32[rate/8:]) / rmsFloat32(in32[rate/8:])
-		if ratio32 < tc.minRatio || !(ratio32 <= tc.maxRatio) {
+		if !(ratio32 >= tc.minRatio) || !(ratio32 <= tc.maxRatio) {
 			t.Errorf("stateful %s (%g Hz): gain ratio = %v, want [%v, %v]", tc.name, tc.hz, ratio32, tc.minRatio, tc.maxRatio)
 		}
 	}
@@ -177,7 +177,7 @@ func TestAllBuiltinEffectsStatefulContinuity(t *testing.T) {
 	revIn := make([]float32, 4096)
 	revIn[0] = 1
 	revOut := runStreamed(sound.Reverb(0.8, 0.3, 0.8), revIn, rate, 1, 256)
-	if rmsFloat32(revOut[2048:]) < 1e-4 {
+	if !(rmsFloat32(revOut[2048:]) >= 1e-4) {
 		t.Fatalf("stateful reverb tail died out across blocks: rms=%v", rmsFloat32(revOut[2048:]))
 	}
 
@@ -217,7 +217,7 @@ func TestAllBuiltinEffectsStatefulContinuity(t *testing.T) {
 		if p := peakFloat32(out); !(p <= 1.5) {
 			t.Errorf("stateful %s peak = %v, want bounded", name, p)
 		}
-		if r := rmsFloat32(out); r < 0.2 {
+		if r := rmsFloat32(out); !(r >= 0.2) {
 			t.Errorf("stateful %s rms = %v, want non-silent", name, r)
 		}
 	}
@@ -297,7 +297,7 @@ func TestSoftwareMixerSidechainDucking(t *testing.T) {
 		m.MixBuses(dst, map[string][]float32{"music": musicIn})
 		recoveredRMS = rmsFloat32(dst)
 	}
-	if recoveredRMS < baselineRMS*0.9 {
+	if !(recoveredRMS >= baselineRMS*0.9) {
 		t.Fatalf("music did not recover after dialogue stopped: baseline=%v recovered=%v", baselineRMS, recoveredRMS)
 	}
 }
@@ -365,7 +365,7 @@ func TestSoftwareMixerSidechainSequentialMixAndMultiHop(t *testing.T) {
 		}
 		ambWithDlg[i] = dstWithDlg[i] - dstMusicDlg[i]
 	}
-	if rmsFloat32(ambWithDlg) <= rmsFloat32(ambNoDlg)*1.1 {
+	if !(rmsFloat32(ambWithDlg) > rmsFloat32(ambNoDlg)*1.1) {
 		t.Fatalf("multi-hop sidechain order failed: ambience RMS without dialogue=%v, with dialogue=%v (expected louder when music is ducked)", rmsFloat32(ambNoDlg), rmsFloat32(ambWithDlg))
 	}
 

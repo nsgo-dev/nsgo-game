@@ -165,7 +165,7 @@ func TestContactImpulseBetweenDynamicBodies(t *testing.T) {
 				continue
 			}
 			hit = true
-			if ev.NormalImpulse <= 0 {
+			if !(ev.NormalImpulse > 0) {
 				t.Fatalf("lightFirst=%v: ContactEnter NormalImpulse = %g, want > 0", lightFirst, ev.NormalImpulse)
 			}
 			checkMomentum(t, w, ev, light, beforeLight)

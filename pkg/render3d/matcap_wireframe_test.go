@@ -182,7 +182,7 @@ func TestMatcapUVMathAndPoleGuard(t *testing.T) {
 	// Pole guard: |viewDir.Y| > 0.999 must not produce NaN or Inf.
 	for _, vd := range []math3d.Vec3{{Y: 1}, {Y: -1}, {X: 1e-6, Y: 0.99999, Z: 0}, {}} {
 		uv := render3d.EvaluateMatcapUV(vd, math3d.Vec3{X: 0.3, Y: 0.4, Z: 0.86})
-		if math.IsNaN(float64(uv.X)) || math.IsNaN(float64(uv.Y)) || uv.X < 0 || !(uv.X <= 1) || uv.Y < 0 || !(uv.Y <= 1) {
+		if math.IsNaN(float64(uv.X)) || math.IsNaN(float64(uv.Y)) || !(uv.X >= 0) || !(uv.X <= 1) || !(uv.Y >= 0) || !(uv.Y <= 1) {
 			t.Fatalf("pole/degenerate viewDir=%v produced invalid UV=%v", vd, uv)
 		}
 	}
@@ -331,7 +331,7 @@ func TestMatcapPipelineLiveGPUParityAndNormalMap(t *testing.T) {
 	// Verify normal map actually changed pixel relative to unperturbed front normal.
 	uvUnperturbed := render3d.EvaluateMatcapUV(viewDir, flatN)
 	wantUnperturbed := render3d.ShadeMatcapCPU(mat2, mcSampleNRGBALinear(mcImg, uvUnperturbed), viewDir, flatN).RGBA8()
-	if math.Abs(float64(int(got2.R)-int(wantUnperturbed.R))) < 20 {
+	if !(math.Abs(float64(int(got2.R)-int(wantUnperturbed.R))) >= 20) {
 		t.Errorf("normal map had no visible effect: got=%v unperturbed=%v", got2, wantUnperturbed)
 	}
 

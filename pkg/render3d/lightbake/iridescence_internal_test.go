@@ -202,7 +202,7 @@ func TestIridescenceSphereColors(t *testing.T) {
 			}
 			colors = append(colors, got)
 		}
-		if d := maxDifference(colors[0], colors[size/4+2]); d < 0.05 {
+		if d := maxDifference(colors[0], colors[size/4+2]); !(d >= 0.05) {
 			t.Errorf("%s: %v head-on and %v aslant, want the color to change with the angle", name, colors[0], colors[size/4+2])
 		}
 	}
@@ -234,7 +234,7 @@ func TestIridescenceThicknessSweep(t *testing.T) {
 		}
 		lead = now
 	}
-	if math.Abs(turns) < 4 {
+	if !(math.Abs(turns) >= 4) {
 		t.Errorf("the hue went around %v times, want several", turns)
 	}
 	if leading[0] < 3 || leading[1] < 3 || leading[2] < 2 {
@@ -334,7 +334,7 @@ func TestIridescenceGlassExit(t *testing.T) {
 	film := thinFilm(2.4, 270)
 	r := film.over(math3d.Vec3{}, math3d.Vec3{X: 0.04, Y: 0.04, Z: 0.04}, 1)
 	p := maxChannel(r)
-	if !(p > 0.2) || maxDifference(r, math3d.Vec3{X: p, Y: p, Z: p}) < 0.1 {
+	if !(p > 0.2) || !(maxDifference(r, math3d.Vec3{X: p, Y: p, Z: p}) >= 0.1) {
 		t.Fatalf("the film reflects %v, want a strong color", r)
 	}
 	for bounces, want := range map[int]math3d.Vec3{1: {X: 1 - p, Y: 1 - p, Z: 1 - p}, 2: math3d.Vec3One().Add(r).Scale(1 - p)} {
@@ -407,7 +407,7 @@ func TestIridescenceTextures(t *testing.T) {
 			if d := imageDifference(t, scalar, textured); !(d <= 2e-3) {
 				t.Errorf("transmission %v, %v nm: textures and scalars differ by %v", transmission, bounds, d)
 			}
-			if d := imageDifference(t, scalar, plain); d < 0.01 {
+			if d := imageDifference(t, scalar, plain); !(d >= 0.01) {
 				t.Errorf("transmission %v, %v nm: the film changed the render by only %v", transmission, bounds, d)
 			}
 		}
@@ -452,7 +452,7 @@ func TestIridescenceGlassShadowsAndCaustics(t *testing.T) {
 	bare = flux(metal)
 	metal.Iridescence = film
 	under = flux(metal)
-	if !(maxChannel(under) <= 1.03) || !(maxChannel(bare) > 0) || maxDifference(under.Scale(1/maxChannel(under)), math3d.Vec3One()) < 0.1 {
+	if !(maxChannel(under) <= 1.03) || !(maxChannel(bare) > 0) || !(maxDifference(under.Scale(1/maxChannel(under)), math3d.Vec3One()) >= 0.1) {
 		t.Errorf("photons off a gray metal under the film deposit %v and %v without it, want them colored", under, bare)
 	}
 }
@@ -475,10 +475,10 @@ func TestIridescenceDarkFilmStaysSampled(t *testing.T) {
 	m := Material{BaseColor: math3d.Vec3One(), Roughness: 1, Transmission: 1, IOR: 1.5, Specular: specular(0, 1, 1, 1), Iridescence: thinFilm(1.3, 1)}
 	s := newSurface(&m, m.BaseColor, 1)
 	reflected, _, _ := s.fresnel(1)
-	if grazing, _, _ := s.fresnel(0.1); !(luminance(reflected) <= 3e-3) || luminance(grazing) < 0.1 {
+	if grazing, _, _ := s.fresnel(0.1); !(luminance(reflected) <= 3e-3) || !(luminance(grazing) >= 0.1) {
 		t.Fatalf("the film reflects %v head-on and %v aslant, want it dark and bright", reflected, grazing)
 	}
-	if s.pSpec < 0.005 {
+	if !(s.pSpec >= 0.005) {
 		t.Errorf("specular probability %v, want it sampled", s.pSpec)
 	}
 }

@@ -16,7 +16,7 @@ func TestMeshGenerateNormalsAndTangents(t *testing.T) {
 	if err := m.GenerateNormals(true, 0); err != nil {
 		t.Fatal(err)
 	}
-	if m.Normals[0].Z < .99 {
+	if !(m.Normals[0].Z >= .99) {
 		t.Fatal(m.Normals)
 	}
 	if err := m.GenerateTangents(); err != nil {
@@ -37,7 +37,7 @@ func TestMeshGenerateTangentsFollowsUV(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, tg := range m.Tangents {
-		if tg.Y < .99 || tg.W != 1 {
+		if !(tg.Y >= .99) || tg.W != 1 {
 			t.Fatalf("tangent %d = %v, want +Y with W = 1", i, tg)
 		}
 	}
@@ -49,7 +49,7 @@ func TestMeshGenerateTangentsFollowsUV(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, tg := range m.Tangents {
-		if tg.Y < .99 || tg.W != -1 {
+		if !(tg.Y >= .99) || tg.W != -1 {
 			t.Fatalf("mirrored tangent %d = %v, want +Y with W = -1", i, tg)
 		}
 	}
@@ -65,7 +65,7 @@ func TestMeshGenerateTangentsDegenerateUVAndInvalidMesh(t *testing.T) {
 	}
 	for i, tg := range m.Tangents {
 		n := m.Normals[i]
-		if d := tg.X*n.X + tg.Y*n.Y + tg.Z*n.Z; !(d <= 1e-5) || d < -1e-5 || tg.W != 1 {
+		if d := tg.X*n.X + tg.Y*n.Y + tg.Z*n.Z; !(d <= 1e-5) || !(d >= -1e-5) || tg.W != 1 {
 			t.Fatalf("fallback tangent %d = %v is not orthogonal to %v with W = 1", i, tg, n)
 		}
 	}
@@ -155,7 +155,7 @@ func TestGenerateNormalsCreaseSplittingOnCube(t *testing.T) {
 		if !(math.Abs(float64(n.Len()-1)) <= 1e-5) {
 			t.Errorf("smooth normal[%d] = %v is not unit length", i, n)
 		}
-		if n.X*p.X <= 0 || n.Y*p.Y <= 0 || n.Z*p.Z <= 0 {
+		if !(n.X*p.X > 0) || !(n.Y*p.Y > 0) || !(n.Z*p.Z > 0) {
 			t.Errorf("smooth normal[%d] at %v = %v does not blend all three incident faces", i, p, n)
 		}
 	}

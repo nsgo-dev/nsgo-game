@@ -39,7 +39,7 @@ func TestCompoundTableStandsTipsAndRestsOnSide(t *testing.T) {
 	if !(math.Abs(float64(table.Mass-9)) <= 1e-4) {
 		t.Fatalf("table mass = %v, want 9 (sum of children)", table.Mass)
 	}
-	if table.CenterOfMass.Y <= 0.5 || !(table.CenterOfMass.Y < 0.6) {
+	if !(table.CenterOfMass.Y > 0.5) || !(table.CenterOfMass.Y < 0.6) {
 		t.Fatalf("table CenterOfMass.Y = %v, expected near 0.55", table.CenterOfMass.Y)
 	}
 
@@ -48,7 +48,7 @@ func TestCompoundTableStandsTipsAndRestsOnSide(t *testing.T) {
 		w.Step(dt)
 	}
 	up := table.Rot.RotateVec(physics3d.Vec3{Y: 1})
-	if up.Y < 0.99 {
+	if !(up.Y >= 0.99) {
 		t.Fatalf("standing table tilted: up = %+v", up)
 	}
 	if !(abs32f(table.Pos.Y) <= 0.02) {
@@ -74,7 +74,7 @@ func TestCompoundTableStandsTipsAndRestsOnSide(t *testing.T) {
 		t.Fatalf("tipped table should rest on its side (local +Y near horizontal), got up = %+v", upAfter)
 	}
 	bounds := table.WorldShape().Bounds()
-	if bounds.Min().Y < -0.05 || !(bounds.Min().Y <= 0.05) {
+	if !(bounds.Min().Y >= -0.05) || !(bounds.Min().Y <= 0.05) {
 		t.Fatalf("tipped table bounds.Min().Y = %v, want near floor 0", bounds.Min().Y)
 	}
 	if !table.Sleeping {
@@ -134,7 +134,7 @@ func TestCompoundMassCenterAndInertia(t *testing.T) {
 		physics3d.CompoundChild{Shape: capS, Offset: physics3d.Vec3{Y: 1}, Density: 2},
 	)
 	mProps := physics3d.ComputeCompoundMassProperties(mixed.Children, 0)
-	if mProps.Mass <= 0 || mProps.InvInertia.IsZero() || mProps.ScalarInvI <= 0 {
+	if !(mProps.Mass > 0) || mProps.InvInertia.IsZero() || !(mProps.ScalarInvI > 0) {
 		t.Fatalf("mixed compound mass properties invalid: %+v", mProps)
 	}
 
@@ -245,7 +245,7 @@ func TestCompoundBoundsCoversEveryChild(t *testing.T) {
 	for i, child := range shape.Children {
 		cb := child.WorldShape(b.Pos, b.Rot).Bounds()
 		cMin, cMax := cb.Min(), cb.Max()
-		if cMin.X < tMin.X-1e-4 || cMin.Y < tMin.Y-1e-4 || cMin.Z < tMin.Z-1e-4 ||
+		if !(cMin.X >= tMin.X-1e-4) || !(cMin.Y >= tMin.Y-1e-4) || !(cMin.Z >= tMin.Z-1e-4) ||
 			!(cMax.X <= tMax.X+1e-4) || !(cMax.Y <= tMax.Y+1e-4) || !(cMax.Z <= tMax.Z+1e-4) {
 			t.Fatalf("child %d bounds [%+v, %+v] not contained in compound bounds [%+v, %+v]", i, cMin, cMax, tMin, tMax)
 		}
@@ -443,7 +443,7 @@ func TestCompoundPerChildTriggerAndLayer(t *testing.T) {
 	if !(fighter.Vel.Len() <= 1e-5) || !(fighter.AngVel.Len() <= 1e-5) {
 		t.Fatalf("trigger child should not impart impulse to parent body: vel=%+v angVel=%+v", fighter.Vel, fighter.AngVel)
 	}
-	if bullet.Pos.X < 1.0 {
+	if !(bullet.Pos.X >= 1.0) {
 		t.Fatalf("bullet should pass freely through trigger child, got X=%v", bullet.Pos.X)
 	}
 
@@ -464,7 +464,7 @@ func TestCompoundPerChildTriggerAndLayer(t *testing.T) {
 	for range 60 {
 		ccHigh.Move(w, physics3d.Vec3{X: 3.0}, dt)
 	}
-	if ccHigh.Pos.X < 1.0 {
+	if !(ccHigh.Pos.X >= 1.0) {
 		t.Fatalf("CharacterController should pass through trigger head child, got Pos=%+v", ccHigh.Pos)
 	}
 }
@@ -586,7 +586,7 @@ func TestCompoundStaticCollidersCCDAndAreas(t *testing.T) {
 		for range 120 {
 			w.Step(dt)
 		}
-		if table.Pos.Y < -0.05 || !(table.Pos.Y <= 0.1) {
+		if !(table.Pos.Y >= -0.05) || !(table.Pos.Y <= 0.1) {
 			t.Fatalf("compound on TriMesh Pos.Y = %v, want near 0", table.Pos.Y)
 		}
 	}
@@ -600,7 +600,7 @@ func TestCompoundStaticCollidersCCDAndAreas(t *testing.T) {
 		for range 120 {
 			w.Step(dt)
 		}
-		if table.Pos.Y < -0.05 || !(table.Pos.Y <= 0.1) {
+		if !(table.Pos.Y >= -0.05) || !(table.Pos.Y <= 0.1) {
 			t.Fatalf("compound on Heightfield Pos.Y = %v, want near 0", table.Pos.Y)
 		}
 	}
@@ -614,7 +614,7 @@ func TestCompoundStaticCollidersCCDAndAreas(t *testing.T) {
 		for range 120 {
 			w.Step(dt)
 		}
-		if table.Pos.Y < -0.05 || !(table.Pos.Y <= 0.1) {
+		if !(table.Pos.Y >= -0.05) || !(table.Pos.Y <= 0.1) {
 			t.Fatalf("compound on VoxelCollider Pos.Y = %v, want near 0", table.Pos.Y)
 		}
 	}
@@ -664,7 +664,7 @@ func TestCompoundStaticCollidersCCDAndAreas(t *testing.T) {
 		for range 180 {
 			w.Step(dt)
 		}
-		if raft.Pos.Y < -0.6 || !(raft.Pos.Y <= 0.6) {
+		if !(raft.Pos.Y >= -0.6) || !(raft.Pos.Y <= 0.6) {
 			t.Fatalf("buoyant compound raft should float near surface Y=0, got Y=%v", raft.Pos.Y)
 		}
 	}
@@ -864,7 +864,7 @@ func TestCompoundNestedTriggerIgnoredInSolidStep(t *testing.T) {
 	}
 	// If the nested trigger sphere were treated as solid, b would rest around Y=2.0;
 	// because it is skipped, b rests on its solid box around Y=0.5.
-	if !(b.Pos.Y <= 0.7) || b.Pos.Y < 0.3 {
+	if !(b.Pos.Y <= 0.7) || !(b.Pos.Y >= 0.3) {
 		t.Fatalf("nested-trigger body settled at Y=%.3f, want ~0.5 (nested trigger must not block solid floor)", b.Pos.Y)
 	}
 }

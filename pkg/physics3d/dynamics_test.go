@@ -105,7 +105,7 @@ func TestContactFrictionMakesSphereRoll(t *testing.T) {
 	if slip := ball.Vel.X + ball.AngVel.Z*0.5; !(math.Abs(float64(slip)) <= 0.05) {
 		t.Fatalf("contact slip v + ωr = %v after 1 s, want rolling without slipping", slip)
 	}
-	if ball.Vel.X <= 0 {
+	if !(ball.Vel.X > 0) {
 		t.Fatalf("ball stopped (%v) instead of rolling on", ball.Vel)
 	}
 }
@@ -123,10 +123,10 @@ func TestBoxOnItsEdgeTipsOver(t *testing.T) {
 	up := b.Rot.RotateVec(physics3d.Vec3{Y: 1})
 	right := b.Rot.RotateVec(physics3d.Vec3{X: 1})
 	flat := max(math.Abs(float64(up.Y)), math.Abs(float64(right.Y)))
-	if flat < 0.99 {
+	if !(flat >= 0.99) {
 		t.Fatalf("box still tilted after 5 s (up %v, right %v), want it to tip onto a face", up, right)
 	}
-	if b.Pos.Y < 0.45 || !(b.Pos.Y <= 0.6) {
+	if !(b.Pos.Y >= 0.45) || !(b.Pos.Y <= 0.6) {
 		t.Fatalf("box rests at y = %v, want about 0.5", b.Pos.Y)
 	}
 }
@@ -153,7 +153,7 @@ func TestKinematicBodyWakesAndPushesSleepingBody(t *testing.T) {
 		pusher.Pos.X += 0.05 // moved directly, with no velocity
 		w.Step(step60)
 	}
-	if box.Pos.X < pusher.Pos.X+0.9 {
+	if !(box.Pos.X >= pusher.Pos.X+0.9) {
 		t.Fatalf("kinematic pusher at x = %v passed through the box at x = %v", pusher.Pos.X, box.Pos.X)
 	}
 }
@@ -227,7 +227,7 @@ func TestFastSphereDoesNotTunnelThroughThinBox(t *testing.T) {
 	for range 60 {
 		w.Step(step60)
 	}
-	if ball.Pos.Y < 0.1 {
+	if !(ball.Pos.Y >= 0.1) {
 		t.Fatalf("sphere at -40 m/s ended at y = %v, below the 0.2 m slab", ball.Pos.Y)
 	}
 }
@@ -240,7 +240,7 @@ func TestFastSphereDoesNotTunnelThroughTriMesh(t *testing.T) {
 	for range 60 {
 		w.Step(step60)
 	}
-	if ball.Pos.Y < 0 {
+	if !(ball.Pos.Y >= 0) {
 		t.Fatalf("sphere at -60 m/s ended at y = %v, under the mesh", ball.Pos.Y)
 	}
 }
@@ -264,10 +264,10 @@ func TestFastBodySlidingOnFloorIsNotHeldBack(t *testing.T) {
 	sphere := physics3d.SphereShape(physics3d.Sphere{Radius: 0.5})
 	box := physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}})
 	for _, v := range []float32{20, 40} {
-		if got := slideOnFloor(t, sphere, 0.5, v); got < 0.95*v {
+		if got := slideOnFloor(t, sphere, 0.5, v); !(got >= 0.95*v) {
 			t.Errorf("sphere sliding at %v m/s travelled %v m in 1 s, want about %v", v, got, v)
 		}
-		if got := slideOnFloor(t, box, 0.5, v); got < 0.95*v {
+		if got := slideOnFloor(t, box, 0.5, v); !(got >= 0.95*v) {
 			t.Errorf("box sliding at %v m/s travelled %v m in 1 s, want about %v", v, got, v)
 		}
 	}
@@ -363,7 +363,7 @@ func TestCoincidentCapsuleContactsUsePerpendicularNormals(t *testing.T) {
 	a := physics3d.Capsule{A: physics3d.Vec3{X: -1}, B: physics3d.Vec3{X: 1}, Radius: 0.2}
 	b := physics3d.Capsule{A: physics3d.Vec3{Z: -1}, B: physics3d.Vec3{Z: 1}, Radius: 0.2}
 	c := physics3d.TestCapsuleCapsule(a, b)
-	if !c.Hit || math.Abs(float64(c.Normal.Y)) < 0.999 {
+	if !c.Hit || !(math.Abs(float64(c.Normal.Y)) >= 0.999) {
 		t.Fatalf("crossing capsules normal = %+v, want ±Y", c)
 	}
 	// A sphere centered on a vertical capsule's axis is pushed out sideways, perpendicular to the axis.
@@ -410,12 +410,12 @@ func TestHingeAngleContinuesPastPi(t *testing.T) {
 	for range 240 {
 		w.Step(step60)
 		a := hinge.Angle()
-		if a < prev-0.2 {
+		if !(a >= prev-0.2) {
 			t.Fatalf("hinge angle jumped back from %v to %v", prev, a)
 		}
 		prev = a
 	}
-	if prev < 2*math.Pi {
+	if !(prev >= 2*math.Pi) {
 		t.Fatalf("motor turning for 4 s at 3 rad/s reached only %v rad", prev)
 	}
 	if !(prev <= 3*math.Pi+0.1) {
@@ -458,7 +458,7 @@ func TestHingeBetweenDifferentlyOrientedBodiesUsesOneWorldAxis(t *testing.T) {
 	if av := door.AngVel; !approx(av.X, 0, 0.05) || !approx(av.Z, 0, 0.05) || !approx(av.Y, 2, 0.1) {
 		t.Fatalf("door angular velocity = %v, want the motor's 2 rad/s about +Y only", av)
 	}
-	if a := hinge.Angle(); a < 3.5 {
+	if a := hinge.Angle(); !(a >= 3.5) {
 		t.Fatalf("door turned only %v rad about the hinge in 2 s at 2 rad/s", a)
 	}
 }
@@ -502,7 +502,7 @@ func TestCharacterPushesDynamicBody(t *testing.T) {
 		t.Fatalf("without PushForce the crate moved to %v and the character reached %v", blockedCrate, blockedChar)
 	}
 	pushedCrate, pushedChar := run(400)
-	if pushedCrate < 2 || pushedChar < blockedChar+0.4 {
+	if !(pushedCrate >= 2) || !(pushedChar >= blockedChar+0.4) {
 		t.Fatalf("with PushForce the crate reached %v and the character %v (blocked: %v)", pushedCrate, pushedChar, blockedChar)
 	}
 }

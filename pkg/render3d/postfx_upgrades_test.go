@@ -228,7 +228,7 @@ func TestBloomPyramidSmoothWideHalo(t *testing.T) {
 	gaussImg := sr.Image()
 	gaussFar := ringMean(gaussImg, 20, 36)
 	pyrFar := ringMean(pyrImg, 20, 36)
-	if pyrFar <= gaussFar*2.0 {
+	if !(pyrFar > gaussFar*2.0) {
 		t.Errorf("pyramid wide halo (%.4f) did not exceed Gaussian far ring (%.4f) by 2x", pyrFar, gaussFar)
 	}
 }
@@ -312,7 +312,7 @@ func TestBloomPyramidKarisFireflySuppression(t *testing.T) {
 
 	ffNo := fireflyHalo(noKaris)
 	ffYes := fireflyHalo(withKaris)
-	if ffNo <= 1.0 {
+	if !(ffNo > 1.0) {
 		t.Fatalf("expected strong firefly halo without Karis, got %.3f", ffNo)
 	}
 	if !(ffYes < ffNo*0.45) {
@@ -321,7 +321,7 @@ func TestBloomPyramidKarisFireflySuppression(t *testing.T) {
 
 	pNo := patchHalo(noKaris)
 	pYes := patchHalo(withKaris)
-	if pYes < pNo*0.6 {
+	if !(pYes >= pNo*0.6) {
 		t.Errorf("KarisAverage unexpectedly dimmed uniform patch halo: withKaris=%.3f vs noKaris=%.3f", pYes, pNo)
 	}
 }
@@ -827,7 +827,7 @@ func TestSSAOHalfResBilateralEliminatesDepthEdgeHalo(t *testing.T) {
 	// must NOT suffer dark AO bleeding from the foreground crease; compare against far-right open wall.
 	openWall := post3dRegionLumaMean(img, w-16, h/2-4, w-6, h/2+4)
 	edgeWall := post3dRegionLumaMean(img, w/2+1, h/2-4, w/2+4, h/2+4)
-	if edgeWall < openWall-0.03 {
+	if !(edgeWall >= openWall-0.03) {
 		t.Errorf("HalfRes SSAO bilateral upsampling bled dark halo onto background wall: edge=%.4f vs open=%.4f", edgeWall, openWall)
 	}
 }
@@ -1173,7 +1173,7 @@ func TestGTAOCreaseMultiBounceHalfResAndDepthModes(t *testing.T) {
 					cnt++
 				}
 			}
-			if mbR <= monoR {
+			if !(mbR > monoR) {
 				t.Errorf("%s: MultiBounce did not brighten red crevice bounce: mbR=%.1f <= monoR=%.1f", tc.name, mbR, monoR)
 			}
 		})
@@ -1225,7 +1225,7 @@ func TestGTAOHalfResBilateralEliminatesDepthEdgeHalo(t *testing.T) {
 
 	openWall := post3dRegionLumaMean(img, w-16, h/2-4, w-6, h/2+4)
 	edgeWall := post3dRegionLumaMean(img, w/2+1, h/2-4, w/2+4, h/2+4)
-	if edgeWall < openWall-0.03 {
+	if !(edgeWall >= openWall-0.03) {
 		t.Errorf("HalfRes GTAO bilateral upsampling bled dark halo onto background wall: edge=%.4f vs open=%.4f", edgeWall, openWall)
 	}
 }
@@ -1472,7 +1472,7 @@ func TestGTAOOrthographicAndNegativeNear(t *testing.T) {
 	if !(creaseL < openL-0.04) {
 		t.Errorf("ortho GTAO crease luma %.4f not darker than open floor %.4f", creaseL, openL)
 	}
-	if openL < 0.55 {
+	if !(openL >= 0.55) {
 		t.Errorf("ortho GTAO open floor darkened unexpectedly (V tilt/inversion?): openL=%.4f", openL)
 	}
 
@@ -1492,7 +1492,7 @@ func TestGTAOOrthographicAndNegativeNear(t *testing.T) {
 	}
 	mbImg := sr.Image()
 	mbCreaseL := post3dRegionLumaMean(mbImg, max(0, cx-2), max(0, cy-2), min(w, cx+3), min(h, cy+3))
-	if mbCreaseL <= creaseL+0.02 {
+	if !(mbCreaseL > creaseL+0.02) {
 		t.Errorf("ortho GTAO MultiBounce did not lift crease: mb=%.4f vs mono=%.4f", mbCreaseL, creaseL)
 	}
 }
@@ -1691,10 +1691,10 @@ func TestSMAADiagonalSmoothingAndCheckerboardSharpnessVsFXAA(t *testing.T) {
 
 	smaaContrast := checkerContrast(smaaCheckImg)
 	fxaaContrast := checkerContrast(fxaaCheckImg)
-	if smaaContrast <= fxaaContrast+40.0 {
+	if !(smaaContrast > fxaaContrast+40.0) {
 		t.Errorf("SMAA checkerboard contrast (%.1f) not meaningfully sharper than FXAA (%.1f)", smaaContrast, fxaaContrast)
 	}
-	if smaaContrast < 190.0 {
+	if !(smaaContrast >= 190.0) {
 		t.Errorf("SMAA checkerboard contrast = %.1f, expected near-original sharpness (>= 190)", smaaContrast)
 	}
 }

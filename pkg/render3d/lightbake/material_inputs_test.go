@@ -540,10 +540,10 @@ layers:
 		t.Fatalf("plain dielectric specular = %v, want neutral gray", blackPlain)
 	}
 	chroma400 := max(film400.X, film400.Y, film400.Z) - min(film400.X, film400.Y, film400.Z)
-	if chroma400 < 0.05 {
+	if !(chroma400 >= 0.05) {
 		t.Errorf("400 nm film reflection = %v, want chromatic interference", film400)
 	}
-	if film400.Sub(film250).Len() < 0.1 {
+	if !(film400.Sub(film250).Len() >= 0.1) {
 		t.Errorf("400 nm (%v) and 250 nm (%v) films look too similar", film400, film250)
 	}
 
@@ -585,7 +585,7 @@ layers:
 		"iridescenceThicknessMinimum": 100,
 		"iridescenceThicknessMaximum": 400,
 	}, nil).At(w/2, h/2)
-	if glassFilm.Sub(glassPlain).Len() < 0.05 {
+	if !(glassFilm.Sub(glassPlain).Len() >= 0.05) {
 		t.Errorf("transmissive glass film = %v, plain = %v, want visible thin-film shift", glassFilm, glassPlain)
 	}
 }
@@ -635,7 +635,7 @@ layers:
 	}
 	plain, split := chroma(glass), chroma(render(1, 5))
 	t.Logf("mean chroma: %.4f without dispersion, %.4f with", plain, split)
-	if !(plain <= 0.01) || split < plain+0.02 {
+	if !(plain <= 0.01) || !(split >= plain+0.02) {
 		t.Errorf("mean chroma = %v without dispersion and %v with, want gray and colored", plain, split)
 	}
 }

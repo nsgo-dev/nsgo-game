@@ -224,7 +224,7 @@ func TestPlaySectionsCrossfadeAndMidFadeHandoff(t *testing.T) {
 	if !intro.Closed {
 		t.Fatal("short intro did not close on mid-fade handoff")
 	}
-	if !loop.Playing || loop.Volume <= 0 || !(loop.Volume < 0.45) {
+	if !loop.Playing || !(loop.Volume > 0) || !(loop.Volume < 0.45) {
 		t.Fatalf("mid-fade loop: playing=%v volume=%v, want playing mid-fade", loop.Playing, loop.Volume)
 	}
 
@@ -412,7 +412,7 @@ func TestPlayLoopedCrossfadesStopsAndRespectsMixerState(t *testing.T) {
 	// Stop(fade) fades out and closes the PlayLooped player.
 	m.music.Stop(500 * time.Millisecond)
 	m.app.Advance(250 * time.Millisecond)
-	if looped.Closed || looped.Volume <= 0 || !(looped.Volume < 0.45) {
+	if looped.Closed || !(looped.Volume > 0) || !(looped.Volume < 0.45) {
 		t.Fatalf("mid-stop PlayLooped: closed=%v vol=%v", looped.Closed, looped.Volume)
 	}
 	m.app.Advance(350 * time.Millisecond)
@@ -608,7 +608,7 @@ func TestLowPassAttenuatesHighFrequenciesAndPassesLowFrequencies(t *testing.T) {
 	lp.ProcessSamples(high, sr, 1)
 	highRatio := rms(high[frames/2:]) / highIn
 
-	if lowRatio < 0.95 {
+	if !(lowRatio >= 0.95) {
 		t.Fatalf("LowPass attenuated 200 Hz too much: ratio=%v, want >= 0.95", lowRatio)
 	}
 	if !(highRatio <= 0.08) {
@@ -634,7 +634,7 @@ func TestHighPassAttenuatesLowFrequenciesAndPassesHighFrequencies(t *testing.T) 
 	if !(lowRatio <= 0.08) {
 		t.Fatalf("HighPass failed to attenuate 200 Hz: ratio=%v, want <= 0.08", lowRatio)
 	}
-	if highRatio < 0.95 {
+	if !(highRatio >= 0.95) {
 		t.Fatalf("HighPass attenuated 6000 Hz too much: ratio=%v, want >= 0.95", highRatio)
 	}
 }
@@ -697,7 +697,7 @@ func TestReverbProducesDecayingTail(t *testing.T) {
 	w1 := rms(samples[2*(sr/20) : 2*(sr/4)])  // 50ms .. 250ms
 	w2 := rms(samples[2*(sr/2) : 2*(3*sr/4)]) // 500ms .. 750ms
 	w3 := rms(samples[2*(sr) : 2*(3*sr/2)])   // 1000ms .. 1500ms
-	if w1 <= 1e-4 {
+	if !(w1 > 1e-4) {
 		t.Fatalf("reverb produced negligible early tail: w1=%v", w1)
 	}
 	if !(w1 > w2 && w2 > w3 && w3 > 0) {

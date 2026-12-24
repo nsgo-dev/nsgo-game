@@ -683,7 +683,7 @@ func TestCustomMaterialShadowEntryCastsDisplacedShadow(t *testing.T) {
 				up := math3d.Vec3Up()
 				under := render3d.EvaluateDirectionalShadow(math3d.Vec3{X: tg.shift}, up, u, grid)
 				vacated := render3d.EvaluateDirectionalShadow(math3d.Vec3{}, up, u, grid)
-				if !(under <= 0.01) || vacated < 0.99 {
+				if !(under <= 0.01) || !(vacated >= 0.99) {
 					t.Errorf("ground visibility under the moved plane %g and under its rest position %g, want 0 and 1", under, vacated)
 				}
 			}

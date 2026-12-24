@@ -47,7 +47,7 @@ func TestBodyGravityScale3D(t *testing.T) {
 	}
 
 	drop := 10 - normal.Pos.Y
-	if drop <= 0.5 {
+	if !(drop > 0.5) {
 		t.Fatalf("expected normal body to fall, drop=%v", drop)
 	}
 	if !near32(litDefault.Pos.Y, normal.Pos.Y, 1e-4) {
@@ -278,7 +278,7 @@ func TestAreaPointGravityFallAndOrbit3D(t *testing.T) {
 			t.Fatalf("orbiting body never visited XZ quadrant %d (minR=%v maxR=%v)", q, minR, maxR)
 		}
 	}
-	if minR < 9.0 || !(maxR <= 11.0) {
+	if !(minR >= 9.0) || !(maxR <= 11.0) {
 		t.Fatalf("3D orbit drifted outside [9, 11]: minR=%v maxR=%v", minR, maxR)
 	}
 }
@@ -414,7 +414,7 @@ func TestAreaBuoyancyFloatingCrateAndSinking3D(t *testing.T) {
 	for range 120 {
 		w.Step(dt)
 	}
-	if half.Pos.X <= startX+2.0 {
+	if !(half.Pos.X > startX+2.0) {
 		t.Fatalf("expected fluid current to carry crate in +X: startX=%v endX=%v", startX, half.Pos.X)
 	}
 }
@@ -454,7 +454,7 @@ func TestAreaWakesSleepingBody3D(t *testing.T) {
 	for range 40 {
 		w.Step(dt)
 	}
-	if crate.Sleeping || crate.Pos.Y <= 1.5 {
+	if crate.Sleeping || !(crate.Pos.Y > 1.5) {
 		t.Fatalf("expected anti-gravity area to wake and lift crate, sleeping=%v Pos.Y=%v", crate.Sleeping, crate.Pos.Y)
 	}
 }
@@ -528,13 +528,13 @@ func TestCharacterControllerRespectsAreaGravity3D(t *testing.T) {
 	if !(ccNormal.Pos.Y < ccLow.Pos.Y-0.5) {
 		t.Fatalf("expected ccNormal (%v) to fall further than ccLow (%v)", ccNormal.Pos.Y, ccLow.Pos.Y)
 	}
-	if ccAnti.Pos.Y <= 0.5 || ccAnti.Grounded {
+	if !(ccAnti.Pos.Y > 0.5) || ccAnti.Grounded {
 		t.Fatalf("expected ccAnti to lift off floor, Pos.Y=%v Grounded=%v", ccAnti.Pos.Y, ccAnti.Grounded)
 	}
 	if !near32(ccZero.Pos.Y, 8, 1e-4) {
 		t.Fatalf("expected weightless character to remain at Y=8, got %v", ccZero.Pos.Y)
 	}
-	if ccPoint.Pos.X <= 22.5 {
+	if !(ccPoint.Pos.X > 22.5) {
 		t.Fatalf("expected point-gravity area to pull character toward +X center, Pos.X=%v", ccPoint.Pos.X)
 	}
 }

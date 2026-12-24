@@ -77,7 +77,7 @@ func TestEvaluatePBRAndShadePointLobes(t *testing.T) {
 	sheen.Sheen = render3d.SheenFeature{Color: [3]float32{1, 1, 1}, Roughness: 1}
 	centerGain := render3d.EvaluatePBR(n, vCenter, l, sheen).X - render3d.EvaluatePBR(n, vCenter, l, base).X
 	edgeGain := render3d.EvaluatePBR(n, vEdge, l, sheen).X - render3d.EvaluatePBR(n, vEdge, l, base).X
-	if !(edgeGain > 0.04) || edgeGain <= centerGain {
+	if !(edgeGain > 0.04) || !(edgeGain > centerGain) {
 		t.Fatalf("sheen gain at the edge %v, head on %v: want a clear gain growing toward grazing", edgeGain, centerGain)
 	}
 

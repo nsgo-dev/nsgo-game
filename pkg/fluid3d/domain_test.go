@@ -55,7 +55,7 @@ func TestDomainDeterminism48Steps(t *testing.T) {
 		if dom.StepCount() != 48 {
 			t.Fatalf("StepCount = %d, want 48", dom.StepCount())
 		}
-		if dom.TotalDensity() <= 0 {
+		if !(dom.TotalDensity() > 0) {
 			t.Fatal("expected positive smoke density after 48 steps")
 		}
 		return dom.Hash()
@@ -143,7 +143,7 @@ func TestDomainSourceEdgeCasesAndRestoreGuards(t *testing.T) {
 	// Huge enclosing source must not overflow int cell bounds and get skipped.
 	hugeSrc := fluid3d.SourceFromLocalBounds(fluid3d.SourceBox, [3]float32{}, [3]float32{1e20, 1e20, 1e20}, 2, 0, [3]float32{})
 	dom.Step(hugeSrc)
-	if dom.TotalDensity() <= 0 {
+	if !(dom.TotalDensity() > 0) {
 		t.Fatal("huge enclosing source injected zero density (cell AABB overflow)")
 	}
 
@@ -189,7 +189,7 @@ func TestDomainClosedMassConservation(t *testing.T) {
 		}
 	}
 	initial := dom.TotalDensity()
-	if initial <= 0 {
+	if !(initial > 0) {
 		t.Fatal("initial density must be positive")
 	}
 	for range 24 {
@@ -237,7 +237,7 @@ func TestDomainHotPlumeRisesAndDivergenceBounded(t *testing.T) {
 		dom.Step(src)
 	}
 	cLate := dom.DensityCentroid()
-	if cLate[1] <= cEarly[1]+0.15 {
+	if !(cLate[1] > cEarly[1]+0.15) {
 		t.Fatalf("expected rising plume centroid: earlyY=%.4f lateY=%.4f", cEarly[1], cLate[1])
 	}
 
@@ -271,7 +271,7 @@ func TestDomainMovingSourceChangesInjection(t *testing.T) {
 	if !(cLeft[0] < -0.15) {
 		t.Fatalf("expected left-biased centroid before moving source, got X=%.4f", cLeft[0])
 	}
-	if cMoved[0] <= cLeft[0]+0.2 {
+	if !(cMoved[0] > cLeft[0]+0.2) {
 		t.Fatalf("expected centroid to shift right after moving source: before=%.4f after=%.4f", cLeft[0], cMoved[0])
 	}
 }
@@ -325,7 +325,7 @@ func TestDomainLightTransmittanceSelfShadowing(t *testing.T) {
 	nx, ny, _ := dom.Dims()
 	topCell := trans[8+nx*(14+ny*8)]
 	bottomCell := trans[8+nx*(1+ny*8)]
-	if topCell < 0.9 {
+	if !(topCell >= 0.9) {
 		t.Fatalf("sunlit top cell transmittance = %.4f, want >= 0.9", topCell)
 	}
 	if !(bottomCell < topCell-0.3) {

@@ -358,7 +358,7 @@ func TestCSMSplitsPracticalScheme(t *testing.T) {
 		t.Errorf("endpoints = [%v, %v], want [%v, %v]", prac[0], prac[4], near, far)
 	}
 	for i := 1; i < 4; i++ {
-		if prac[i] <= prac[i-1] || !(prac[i] < prac[i+1]) {
+		if !(prac[i] > prac[i-1]) || !(prac[i] < prac[i+1]) {
 			t.Errorf("practical splits not strictly monotonic at %d: %v", i, prac)
 		}
 		if !(prac[i] > logS[i] && prac[i] < uni[i]) {
@@ -551,7 +551,7 @@ func TestCSMCascadeSelectionBlendAndCasterPadding(t *testing.T) {
 	// Verify CasterPadding captures a tall caster 20 units above the frustum along -lightDir (+Y).
 	offFrustumCaster := math3d.Vec3{X: 0, Y: 20, Z: -2}
 	ndc := frame.Cascades[0].LightViewProj.TransformPoint(offFrustumCaster)
-	if ndc.Z < 0 || !(ndc.Z <= 1) {
+	if !(ndc.Z >= 0) || !(ndc.Z <= 1) {
 		t.Errorf("off-frustum caster at Y=20 projected outside light depth [0,1]: ndc.Z = %v", ndc.Z)
 	}
 
@@ -792,7 +792,7 @@ func TestCSMLargeSceneReferenceRender(t *testing.T) {
 	singleCfg.CascadeCount = 1
 	singleFrame := render3d.FitCascadesFromCamera(scene.cam, scene.lightDir, singleCfg)
 	densityGain := singleFrame.Cascades[0].TexelSize / csmFrame.Cascades[0].TexelSize
-	if densityGain < 3.0 {
+	if !(densityGain >= 3.0) {
 		t.Fatalf("near cascade texel density gain = %.2fx (csm=%v, single=%v), want >= 3.0x",
 			densityGain, csmFrame.Cascades[0].TexelSize, singleFrame.Cascades[0].TexelSize)
 	}
@@ -967,7 +967,7 @@ func TestCSMLargeSceneReferenceRender(t *testing.T) {
 				if pr.wantShadow && !(cpuShadow <= 0.35) {
 					t.Errorf("probe %q: CPU shadow factor = %.3f, want <= 0.35 (in shadow)", pr.name, cpuShadow)
 				}
-				if !pr.wantShadow && cpuShadow < 0.85 {
+				if !pr.wantShadow && !(cpuShadow >= 0.85) {
 					t.Errorf("probe %q: CPU shadow factor = %.3f, want >= 0.85 (lit)", pr.name, cpuShadow)
 				}
 
@@ -1266,7 +1266,7 @@ func TestCSMOrthographicCamera(t *testing.T) {
 				wp := inv.TransformPoint(math3d.Vec3{X: xy[0], Y: xy[1], Z: -d})
 				ndc := c.LightViewProj.TransformPoint(wp)
 				const eps = 1e-3
-				if ndc.X < -1-eps || !(ndc.X <= 1+eps) || ndc.Y < -1-eps || !(ndc.Y <= 1+eps) || ndc.Z < -eps || !(ndc.Z <= 1+eps) {
+				if !(ndc.X >= -1-eps) || !(ndc.X <= 1+eps) || !(ndc.Y >= -1-eps) || !(ndc.Y <= 1+eps) || !(ndc.Z >= -eps) || !(ndc.Z <= 1+eps) {
 					t.Errorf("cascade %d: frustum corner %v at depth %v projects to %v, outside the cascade", i, xy, d, ndc)
 				}
 			}

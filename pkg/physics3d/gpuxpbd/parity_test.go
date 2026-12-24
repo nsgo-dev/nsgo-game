@@ -119,7 +119,7 @@ func checkEffect(t *testing.T, what string, with, without []physics3d.Vec3, tol 
 	t.Helper()
 	effect := maxGap(t, with, without)
 	t.Logf("%s: moves the cloth by %.3g m", what, effect)
-	if effect < 20*tol {
+	if !(effect >= 20*tol) {
 		t.Fatalf("%s moves the cloth only %.4g m; the fixture no longer exercises it", what, effect)
 	}
 }
@@ -372,7 +372,7 @@ func TestGPUSoftSimMeshColliderMatchesSoftWorld(t *testing.T) {
 	checkEffect(t, "mesh collider", softPositions(ref), softPositions(falling), meshTol)
 	top := center.Y + half.Y
 	for i, p := range got {
-		if math.Abs(float64(p.X)) < float64(half.X) && math.Abs(float64(p.Z)) < float64(half.Z) && p.Y < top+0.04-0.01 {
+		if !(math.Abs(float64(p.X)) >= float64(half.X)) && !(math.Abs(float64(p.Z)) >= float64(half.Z)) && !(p.Y >= top+0.04-0.01) {
 			t.Fatalf("particle %d at %+v sank into the box top at y=%.2f", i, p, top)
 		}
 	}

@@ -91,7 +91,7 @@ func TestTerrainShadingMatchesReferenceMacroAndStochastic(t *testing.T) {
 				}
 			}
 			// shade keeps a blended normal only where it faces the ray.
-			if d := sp.n.Sub(want.Normal).Len(); want.Normal.Dot(r.Dir) < 0 && !(d <= eps) {
+			if d := sp.n.Sub(want.Normal).Len(); !(want.Normal.Dot(r.Dir) >= 0) && !(d <= eps) {
 				t.Errorf("camY %v uv %v: normal = %v, want %v", camY, uv, sp.n, want.Normal)
 			}
 		}

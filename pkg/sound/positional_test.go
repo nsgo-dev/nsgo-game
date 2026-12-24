@@ -221,7 +221,7 @@ func FuzzListener2D(f *testing.F) {
 		if !(sp.Pan >= -1 && sp.Pan <= 1) {
 			t.Fatalf("Spatialize Pan = %v, want in [-1, 1]", sp.Pan)
 		}
-		if math.IsNaN(float64(sp.Distance)) || math.IsInf(float64(sp.Distance), 0) || sp.Distance < 0 {
+		if math.IsNaN(float64(sp.Distance)) || math.IsInf(float64(sp.Distance), 0) || !(sp.Distance >= 0) {
 			t.Fatalf("Spatialize Distance = %v, want finite >= 0", sp.Distance)
 		}
 		if vw := l.VoiceWithOptions(pos, audio.Voice{}, opts); vw.Volume != sp.Gain || vw.Muted != (sp.Gain == 0) || vw.Pan != sp.Pan {
@@ -454,7 +454,7 @@ func TestPlayback2DSetOcclusionAndRealtimeLowPass(t *testing.T) {
 	fakeOut.render(bufClear)
 	fakeOut.render(bufClear)
 	rmsClear := rms(bufClear)
-	if rmsClear < 0.3 {
+	if !(rmsClear >= 0.3) {
 		t.Fatalf("unobstructed 6 kHz RMS = %v, want > 0.3", rmsClear)
 	}
 
@@ -501,7 +501,7 @@ func TestPlayback2DSetOcclusionAndRealtimeLowPass(t *testing.T) {
 	bufRestored := make([]float32, 1024*2)
 	fakeOut.render(bufRestored)
 	fakeOut.render(bufRestored)
-	if rmsRestored := rms(bufRestored); rmsRestored < rmsClear*0.8 {
+	if rmsRestored := rms(bufRestored); !(rmsRestored >= rmsClear*0.8) {
 		t.Fatalf("restored RMS = %v, want close to clear RMS %v", rmsRestored, rmsClear)
 	}
 	pb.Stop()

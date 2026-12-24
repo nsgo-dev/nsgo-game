@@ -1256,7 +1256,7 @@ func TestDamagedHelmetSamplesTexturesAtGLTFUVs(t *testing.T) {
 		t.Errorf("render differs from the base color image by %.2f of 255 on average, want <= 1.5", meanErr[0])
 	}
 	for h := 1; h < len(hypotheses); h++ {
-		if meanErr[h] < max(4, 5*meanErr[0]) {
+		if !(meanErr[h] >= max(4, 5*meanErr[0])) {
 			t.Errorf("%s predicts the render about as well as glTF's convention (%.2f vs %.2f): the check cannot tell them apart", hypotheses[h].name, meanErr[h], meanErr[0])
 		}
 	}

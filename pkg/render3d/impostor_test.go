@@ -35,18 +35,18 @@ func TestOctahedralEncodeDecodeRoundTrip(t *testing.T) {
 	for i, raw := range dirs {
 		d := raw.Norm()
 		uv := render3d.OctahedralEncode(d, render3d.ImpostorHemiOctahedral)
-		if uv.X < 0 || !(uv.X <= 1) || uv.Y < 0 || !(uv.Y <= 1) {
+		if !(uv.X >= 0) || !(uv.X <= 1) || !(uv.Y >= 0) || !(uv.Y <= 1) {
 			t.Fatalf("hemi dir[%d] %v encoded out of [0,1]^2: %v", i, d, uv)
 		}
 		dec := render3d.OctahedralDecode(uv, render3d.ImpostorHemiOctahedral)
 		if !(math.Abs(float64(dec.Len()-1)) <= 1e-5) {
 			t.Fatalf("hemi decoded dir[%d] not unit: %v (len=%v)", i, dec, dec.Len())
 		}
-		if dec.Y < -1e-6 {
+		if !(dec.Y >= -1e-6) {
 			t.Fatalf("hemi decoded dir[%d] has negative Y: %v", i, dec)
 		}
 		if !(d.Y < 0) {
-			if dot := d.Dot(dec); dot < 0.99999 {
+			if dot := d.Dot(dec); !(dot >= 0.99999) {
 				t.Errorf("hemi round-trip dir[%d] %v -> uv=%v -> %v (dot=%v)", i, d, uv, dec, dot)
 			}
 		}
@@ -56,14 +56,14 @@ func TestOctahedralEncodeDecodeRoundTrip(t *testing.T) {
 	for i, raw := range dirs {
 		d := raw.Norm()
 		uv := render3d.OctahedralEncode(d, render3d.ImpostorFullOctahedral)
-		if uv.X < 0 || !(uv.X <= 1) || uv.Y < 0 || !(uv.Y <= 1) {
+		if !(uv.X >= 0) || !(uv.X <= 1) || !(uv.Y >= 0) || !(uv.Y <= 1) {
 			t.Fatalf("full dir[%d] %v encoded out of [0,1]^2: %v", i, d, uv)
 		}
 		dec := render3d.OctahedralDecode(uv, render3d.ImpostorFullOctahedral)
 		if !(math.Abs(float64(dec.Len()-1)) <= 1e-5) {
 			t.Fatalf("full decoded dir[%d] not unit: %v (len=%v)", i, dec, dec.Len())
 		}
-		if dot := d.Dot(dec); dot < 0.99999 {
+		if dot := d.Dot(dec); !(dot >= 0.99999) {
 			t.Errorf("full round-trip dir[%d] %v -> uv=%v -> %v (dot=%v)", i, d, uv, dec, dot)
 		}
 	}
@@ -84,7 +84,7 @@ func TestOctahedralEncodeDecodeRoundTrip(t *testing.T) {
 				}.Norm()
 				uv := render3d.OctahedralEncode(d, mode)
 				dec := render3d.OctahedralDecode(uv, mode)
-				if dot := d.Dot(dec); dot < 0.99995 {
+				if dot := d.Dot(dec); !(dot >= 0.99995) {
 					t.Fatalf("mode=%s el=%d az=%d round-trip dot=%v (d=%v dec=%v)", mode, el, az, dot, d, dec)
 				}
 			}
@@ -119,7 +119,7 @@ func TestOctahedralBarycentricWeightsAndBasis(t *testing.T) {
 						t.Fatalf("mode=%s grid=%d cell=(%d,%d) weight sum=%v != 1", mode, grid, col, row, sum)
 					}
 					for k := range 3 {
-						if s.Weights[k] < -1e-6 || !(s.Weights[k] <= 1+1e-6) {
+						if !(s.Weights[k] >= -1e-6) || !(s.Weights[k] <= 1+1e-6) {
 							t.Fatalf("mode=%s grid=%d out-of-range weight %v", mode, grid, s.Weights[k])
 						}
 						c := s.Cells[k]
@@ -244,7 +244,7 @@ func TestBakeImpostorAsymmetricPropHemiAndFull(t *testing.T) {
 		if atlas.AtlasSize() != 256 {
 			t.Fatalf("AtlasSize() = %d, want 256", atlas.AtlasSize())
 		}
-		if atlas.BoundsRadius <= 0.8 {
+		if !(atlas.BoundsRadius > 0.8) {
 			t.Fatalf("BoundsRadius = %v, want > 0.8", atlas.BoundsRadius)
 		}
 
@@ -512,7 +512,7 @@ func TestImpostorRendererMultiAngleLightingFogAndDither(t *testing.T) {
 		},
 	})
 	_, _, _, _, backLuma := countRGBBuckets(backLitImg)
-	if frontLuma <= backLuma*1.8 {
+	if !(frontLuma > backLuma*1.8) {
 		t.Fatalf("lighting not responsive to surface normals: frontLuma=%.1f backLuma=%.1f", frontLuma, backLuma)
 	}
 
@@ -537,7 +537,7 @@ func TestImpostorRendererMultiAngleLightingFogAndDither(t *testing.T) {
 			}
 		}
 	}
-	if fogBlueSum <= frontBlueSum*2.0 {
+	if !(fogBlueSum > frontBlueSum*2.0) {
 		t.Fatalf("fog did not tint impostor toward blue: frontBlue=%.1f fogBlue=%.1f", frontBlueSum, fogBlueSum)
 	}
 
@@ -1046,7 +1046,7 @@ func TestBakeImpostorTangentNormalMapSignAndMirroredSubmeshAndOverflow(t *testin
 		nd := atlas.NormalDepth.NRGBAAt(cx, cy)
 		ny := float32(nd.G)*(2.0/255.0) - 1.0
 		nz := float32(nd.B)*(2.0/255.0) - 1.0
-		if ny < 0.5 || nz < 0.5 {
+		if !(ny >= 0.5) || !(nz >= 0.5) {
 			t.Fatalf("normal-map +Y green must tilt normal toward +Y (glTF -dP/dv): got ny=%.3f nz=%.3f raw=%+v", ny, nz, nd)
 		}
 	})

@@ -64,12 +64,12 @@ func TestDomainFuelBurnsIntoConfinedFlameAndSmoke(t *testing.T) {
 	flame, temp, dens := dom.Flame(), dom.Temperature(), dom.Density()
 	flameCells, smokeCells := 0, 0
 	for i, f := range flame {
-		if f < 0 || !(f <= 1) {
+		if !(f >= 0) || !(f <= 1) {
 			t.Fatalf("flame[%d] = %v, want within [0, 1]", i, f)
 		}
 		if !(f <= 0) {
 			flameCells++
-			if temp[i] < fireIgnition {
+			if !(temp[i] >= fireIgnition) {
 				t.Fatalf("flame[%d] = %v in a cell at temperature %v below ignition %v", i, f, temp[i], fireIgnition)
 			}
 		}
@@ -96,7 +96,7 @@ func TestDomainFuelBurnsIntoConfinedFlameAndSmoke(t *testing.T) {
 	if total := sum(dom.Fuel()); !(total < 0.5*fuelAtCutoff) {
 		t.Fatalf("fuel total %v after burn-out, want under half the %v at cutoff", total, fuelAtCutoff)
 	}
-	if dom.TotalDensity() <= 0 {
+	if !(dom.TotalDensity() > 0) {
 		t.Fatal("expected burnt fuel to leave smoke")
 	}
 }
@@ -113,7 +113,7 @@ func TestDomainFuelBelowIgnitionDoesNotBurn(t *testing.T) {
 	if dom.TotalDensity() != 0 {
 		t.Fatalf("density %v below ignition, want 0 from a smokeless fuel source", dom.TotalDensity())
 	}
-	if sum(dom.Fuel()) <= 0 {
+	if !(sum(dom.Fuel()) > 0) {
 		t.Fatal("expected unburnt fuel to accumulate")
 	}
 }

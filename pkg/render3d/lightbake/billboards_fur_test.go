@@ -95,7 +95,7 @@ func TestRenderCameraTracesLabelsAndSprites(t *testing.T) {
 	nt, tNear := pixelsNear(w, h, traced, drawn)
 	nd, dNear := pixelsNear(w, h, drawn, traced)
 	t.Logf("label pixels: path traced %d (%d near rasterized ones), rasterized %d (%d near path-traced ones)", nt, tNear, nd, dNear)
-	if nd < 40 || float64(tNear) < 0.95*float64(nt) || float64(dNear) < 0.95*float64(nd) {
+	if nd < 40 || !(float64(tNear) >= 0.95*float64(nt)) || !(float64(dNear) >= 0.95*float64(nd)) {
 		t.Errorf("label pixels: path traced %d (%d near rasterized ones), rasterized %d (%d near path-traced ones); want at least 40 rasterized and 95%% of each near the other's", nt, tNear, nd, dNear)
 	}
 }
@@ -184,7 +184,7 @@ func TestRenderCameraTracesFur(t *testing.T) {
 	nt, tNear := pixelsNear(w, h, traced, drawn)
 	nd, dNear := pixelsNear(w, h, drawn, traced)
 	t.Logf("fur pixels: path traced %d (%d near rasterized ones), rasterized %d (%d near path-traced ones)", nt, tNear, nd, dNear)
-	if nd < 200 || float64(tNear) < 0.9*float64(nt) || float64(dNear) < 0.9*float64(nd) {
+	if nd < 200 || !(float64(tNear) >= 0.9*float64(nt)) || !(float64(dNear) >= 0.9*float64(nd)) {
 		t.Fatalf("fur pixels: path traced %d (%d near rasterized ones), rasterized %d (%d near path-traced ones); want at least 200 rasterized and 90%% of each near the other's", nt, tNear, nd, dNear)
 	}
 	meanT, meanD := sumT.Scale(1/float32(nt)), sumD.Scale(1/float32(nd))
@@ -328,10 +328,10 @@ func TestRenderCameraFurLitThroughRootNormal(t *testing.T) {
 	}
 	ts, rs := beyond(img.At), beyond(raster)
 	t.Logf("fur light past the silhouette: pathtrace %.2f, raster %.2f", ts, rs)
-	if rs < 5 {
+	if !(rs >= 5) {
 		t.Fatalf("rasterizer lit fur past the silhouette with %.2f; the test scene is wrong", rs)
 	}
-	if d := ts/rs - 1; !(d <= 0.2) || d < -0.2 {
+	if d := ts/rs - 1; !(d <= 0.2) || !(d >= -0.2) {
 		t.Errorf("fur past the silhouette reflects %.2f path traced, %.2f rasterized, want within 20%%", ts, rs)
 	}
 }

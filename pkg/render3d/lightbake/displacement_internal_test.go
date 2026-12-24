@@ -216,7 +216,7 @@ func TestAdaptiveDicingFollowsTheView(t *testing.T) {
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 1}, fov, 4.0/3, 0.1, 100)
 	cam.LookAt(math3d.Vec3{Y: 10}, math3d.Vec3{Z: 1})
 	m, stats := displaceMesh(t, StaticMesh{Mesh: cameraQuad(30), Material: displacedMaterial(lumpyImage(), 1e-5)}, cam, DisplacementOptions{PixelEdge: target})
-	if stats.BudgetLimited || !(stats.LongestEdge <= target) || stats.LongestEdge < target/2 {
+	if stats.BudgetLimited || !(stats.LongestEdge <= target) || !(stats.LongestEdge >= target/2) {
 		t.Fatalf("stats = %+v, want edges just under %v pixels", stats, target)
 	}
 	pixelAtUnitDepth := 2 * math.Tan(float64(fov)/2) / h
@@ -265,12 +265,12 @@ func TestAdaptiveDicingFollowsTheView(t *testing.T) {
 	}
 	lo, hi := math.Inf(1), 0.0
 	for j, b := range bands {
-		if b.n < 100 || b.nAcross < 20 {
+		if !(b.n >= 100) || !(b.nAcross >= 20) {
 			t.Fatalf("band %d has %v edges, %v across the view", j, b.n, b.nAcross)
 		}
 		mean, across := b.faceOn/b.n, b.across/b.nAcross
 		t.Logf("band %d: %.0f edges, face-on mean %.2f px, across-view mean %.2f px, world mean %.4f", j, b.n, mean, across, b.world/b.n)
-		if across < target/2.5 || !(across <= target*1.1) {
+		if !(across >= target/2.5) || !(across <= target*1.1) {
 			t.Errorf("band %d: edges across the view measure %.2f pixels on screen, want about %v", j, across, target)
 		}
 		lo, hi = min(lo, mean), max(hi, mean)
@@ -278,10 +278,10 @@ func TestAdaptiveDicingFollowsTheView(t *testing.T) {
 	if !(hi <= 1.3*lo) {
 		t.Errorf("mean edge length varies from %.2f to %.2f pixels with depth, want it roughly constant", lo, hi)
 	}
-	if near, far := bands[0].world/bands[0].n, bands[2].world/bands[2].n; far < 3*near {
+	if near, far := bands[0].world/bands[0].n, bands[2].world/bands[2].n; !(far >= 3*near) {
 		t.Errorf("world edge length grows only from %v to %v, want it to follow the depth", near, far)
 	}
-	if besideN < 20 || beside/besideN < 1.7*hi {
+	if !(besideN >= 20) || !(beside/besideN >= 1.7*hi) {
 		t.Errorf("edges beside the view measure %.2f pixels (%v of them), want them clearly coarser than the %.2f in view", beside/besideN, besideN, hi)
 	}
 }
@@ -335,7 +335,7 @@ func TestDicingBudget(t *testing.T) {
 	}
 	for _, budget := range []int{1, 2, 3, 100, 1234, free.Triangles - 1} {
 		_, stats := displaceMesh(t, sm, cam, DisplacementOptions{PixelEdge: 2, MaxTriangles: budget})
-		if !stats.BudgetLimited || stats.MaxTriangles != budget || stats.Triangles > max(budget, 2) || stats.LongestEdge <= 2 {
+		if !stats.BudgetLimited || stats.MaxTriangles != budget || stats.Triangles > max(budget, 2) || !(stats.LongestEdge > 2) {
 			t.Errorf("budget %d: stats = %+v", budget, stats)
 		}
 		if budget >= 100 && stats.Triangles < budget*9/10 {
@@ -379,7 +379,7 @@ func TestDisplacementSubdividesControlMesh(t *testing.T) {
 		}
 		return hi / lo
 	}
-	if cube, smooth := spread(0), spread(3); cube < 1.7 || !(smooth <= 1.35) {
+	if cube, smooth := spread(0), spread(3); !(cube >= 1.7) || !(smooth <= 1.35) {
 		t.Fatalf("furthest over nearest distance is %v for the box and %v subdivided, want about 1.73 and well under it", cube, smooth)
 	}
 }
@@ -419,7 +419,7 @@ func TestDisplacementRecomputesNormals(t *testing.T) {
 				if !(m.Normals[i].Sub(want).Len() <= 2e-3) {
 					t.Fatalf("normal at %v = %v, want %v", p, m.Normals[i], want)
 				}
-				if tan := m.Tangents[i].XYZ(); !(absDiff32(tan.Dot(want), 0) <= 2e-3) || tan.X < 0.8 {
+				if tan := m.Tangents[i].XYZ(); !(absDiff32(tan.Dot(want), 0) <= 2e-3) || !(tan.X >= 0.8) {
 					t.Fatalf("tangent at %v = %v, want it along +X in the ramp", p, tan)
 				}
 			}
@@ -520,7 +520,7 @@ func TestSubdividedDisplacementKeepsHandedness(t *testing.T) {
 			return sum.Scale(1 / float32(len(m.Positions))), m.Tangents[0].W
 		}
 		plain, w := center(0)
-		if absDiff32(plain.Y, 0) < 0.15 {
+		if !(absDiff32(plain.Y, 0) >= 0.15) {
 			t.Fatalf("mirrored %v: the plane moved to %v, want 0.2 along Y", mirrored, plain)
 		}
 		smooth, smoothW := center(2)
@@ -540,7 +540,7 @@ func TestDicingFarFromTheOrigin(t *testing.T) {
 		return stats
 	}
 	const far = 1 << 14 // Coordinates here are 1/512 apart.
-	if stats := at(far, DisplacementOptions{EdgeLength: 0.001}); stats.BudgetLimited || !(stats.LongestEdge <= 1./64) || stats.LongestEdge < 1./512 {
+	if stats := at(far, DisplacementOptions{EdgeLength: 0.001}); stats.BudgetLimited || !(stats.LongestEdge <= 1./64) || !(stats.LongestEdge >= 1./512) {
 		t.Errorf("stats = %+v, want edges of a few steps between coordinates, within the budget", stats)
 	}
 	near, away := at(0, DisplacementOptions{PixelEdge: 8}), at(far, DisplacementOptions{PixelEdge: 8})
@@ -587,7 +587,7 @@ func TestDisplacementSeparatesBackToBackSheets(t *testing.T) {
 	}
 	m, _ := displaceMesh(t, StaticMesh{Mesh: mesh, Material: displacedMaterial(heightImage(1, 1, func(int, int) float64 { return 1 }), 0.1)}, frontCamera(), DisplacementOptions{EdgeLength: 0.3})
 	for i, p := range m.Positions {
-		if !(absDiff32(p.Z, 0.1*m.Normals[i].Z) <= 1e-6) || absDiff32(m.Normals[i].Z, 0) < 0.999 {
+		if !(absDiff32(p.Z, 0.1*m.Normals[i].Z) <= 1e-6) || !(absDiff32(m.Normals[i].Z, 0) >= 0.999) {
 			t.Fatalf("vertex %v with normal %v, want each sheet 0.1 along its own normal", p, m.Normals[i])
 		}
 	}

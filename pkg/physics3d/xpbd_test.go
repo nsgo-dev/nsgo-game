@@ -80,7 +80,7 @@ func TestSoftWorld3DRopeAttachedToCrateSwingsWithoutStretch(t *testing.T) {
 	if !(minY <= pinPos.Y-restLen*0.8) {
 		t.Fatalf("3D crate did not descend along swing arc: minY=%.2f", minY)
 	}
-	if maxRotAngle < 0.05 {
+	if !(maxRotAngle >= 0.05) {
 		t.Fatalf("offset attachment did not torque 3D crate: maxRotAngle=%.4f", maxRotAngle)
 	}
 	t.Logf("3D rope+crate swing maxStretchRatio=%.5f minX=%.2f minY=%.2f maxRot=%.2f",
@@ -130,7 +130,7 @@ func TestSoftWorld3DClothDrapesOverSphereWithoutPassThrough(t *testing.T) {
 		for idx, pIdx := range cloth.Particles {
 			p := sw.Particles[pIdx]
 			dist := p.Pos.Dist(sphereCenter)
-			if dist < sphereRadius-1e-3 {
+			if !(dist >= sphereRadius-1e-3) {
 				t.Fatalf("step %d: cloth particle %d penetrated sphere: dist=%.4f < radius=%.2f (pos=%+v)",
 					step, idx, dist, sphereRadius, p.Pos)
 			}
@@ -142,7 +142,7 @@ func TestSoftWorld3DClothDrapesOverSphereWithoutPassThrough(t *testing.T) {
 				a := sw.Particles[cloth.Index(c, r)].Pos
 				b := sw.Particles[cloth.Index(c+1, r)].Pos
 				mid := a.Add(b).Scale(0.5)
-				if d := mid.Dist(sphereCenter); d < sphereRadius-0.02 {
+				if d := mid.Dist(sphereCenter); !(d >= sphereRadius-0.02) {
 					t.Fatalf("step %d: cloth horizontal edge (%d,%d) passed through sphere: midDist=%.4f", step, c, r, d)
 				}
 			}
@@ -152,7 +152,7 @@ func TestSoftWorld3DClothDrapesOverSphereWithoutPassThrough(t *testing.T) {
 				a := sw.Particles[cloth.Index(c, r)].Pos
 				b := sw.Particles[cloth.Index(c, r+1)].Pos
 				mid := a.Add(b).Scale(0.5)
-				if d := mid.Dist(sphereCenter); d < sphereRadius-0.02 {
+				if d := mid.Dist(sphereCenter); !(d >= sphereRadius-0.02) {
 					t.Fatalf("step %d: cloth vertical edge (%d,%d) passed through sphere: midDist=%.4f", step, c, r, d)
 				}
 			}
@@ -168,7 +168,7 @@ func TestSoftWorld3DClothDrapesOverSphereWithoutPassThrough(t *testing.T) {
 	if !(bl.Y <= 1.8) || !(br.Y <= 1.8) {
 		t.Fatalf("unpinned cloth corners did not drape down: bl=%+v br=%+v", bl, br)
 	}
-	if center.Y < sphereCenter.Y+sphereRadius-0.05 {
+	if !(center.Y >= sphereCenter.Y+sphereRadius-0.05) {
 		t.Fatalf("cloth center fell through sphere crown: center=%+v", center)
 	}
 	// Verify pinned corners stayed fixed.
@@ -211,14 +211,14 @@ func TestSoftWorld3DSoftBoxPreservesVolumeOnFloor(t *testing.T) {
 	maxY := float32(-math.MaxFloat32)
 	for i, idx := range boxParticles {
 		y := sw.Particles[idx].Pos.Y
-		if y < -0.01 {
+		if !(y >= -0.01) {
 			t.Fatalf("soft box particle %d penetrated ground: Y=%.4f", i, y)
 		}
 		minY = min(minY, y)
 		maxY = max(maxY, y)
 	}
 	height := maxY - minY
-	if height < 0.65 || !(height <= 0.95) {
+	if !(height >= 0.65) || !(height <= 0.95) {
 		t.Fatalf("soft box collapsed or exploded: height=%.3f, want ~0.8", height)
 	}
 }
@@ -273,10 +273,10 @@ func TestSoftWorld3DTriMeshHeightfieldAndLayerFiltering(t *testing.T) {
 		sw.Step(dt)
 	}
 
-	if y := sw.Particles[pMesh].Pos.Y; y < 2.05 || !(y <= 2.2) {
+	if y := sw.Particles[pMesh].Pos.Y; !(y >= 2.05) || !(y <= 2.2) {
 		t.Fatalf("pMesh should rest on TriMesh at Y~2.1: got %.3f", y)
 	}
-	if y := sw.Particles[pTerrain].Pos.Y; y < 0.55 || !(y <= 0.7) {
+	if y := sw.Particles[pTerrain].Pos.Y; !(y >= 0.55) || !(y <= 0.7) {
 		t.Fatalf("pTerrain should rest on Heightfield at Y~0.6: got %.3f", y)
 	}
 	if y := sw.Particles[pGhost].Pos.Y; !(y <= -5) {
@@ -471,7 +471,7 @@ func TestSweptSelfContact(t *testing.T) {
 			if got := w.Particles[1].Pos.X; !(math.Abs(float64(got-tc.want)) < 1e-5) || w.Particles[0].Pos.X != 0 {
 				t.Fatalf("got %g, want %g", got, tc.want)
 			}
-			if tc.want < 0 {
+			if !(tc.want >= 0) {
 				w.Step(20 * time.Millisecond)
 				if p := w.Particles[1]; !(math.Abs(float64(p.Pos.X-tc.want)) <= 1e-5) || !(math.Abs(float64(p.Vel.X)) <= 1e-4) {
 					t.Fatalf("lost contact on next frame: %+v", p)
@@ -544,7 +544,7 @@ func TestMeshSelfContactFace(t *testing.T) {
 					t.Fatal(p)
 				}
 				if tc.filtered {
-					if p.Z <= 0 {
+					if !(p.Z > 0) {
 						t.Fatal(p)
 					}
 				} else if !(p.Z < 0 && p.Z > -.001) {
@@ -593,7 +593,7 @@ func testCrossingEdges(t *testing.T, moving bool) {
 				t.Fatalf("moving edge endpoint %d at %g", i, z)
 			}
 		}
-		if w.Particles[0].Pos.Z <= w.Particles[3].Pos.Z {
+		if !(w.Particles[0].Pos.Z > w.Particles[3].Pos.Z) {
 			t.Fatal("edges exchanged sides")
 		}
 		return

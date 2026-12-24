@@ -184,7 +184,7 @@ func TestToonQuantizeBandAndSmoothness(t *testing.T) {
 		for i := 0; i <= 300; i++ {
 			ndl := float32(i) / 300.0
 			got := render3d.ToonQuantizeBand(ndl, 3, smooth)
-			if got < prev-1e-6 {
+			if !(got >= prev-1e-6) {
 				t.Fatalf("smooth=%g: non-monotonic at ndl=%g (%g < %g)", smooth, ndl, got, prev)
 			}
 			if got > 0.05 && got < 0.45 {

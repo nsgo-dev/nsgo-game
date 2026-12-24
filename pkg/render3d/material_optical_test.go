@@ -279,10 +279,10 @@ func TestOpticalCPUReferenceMath(t *testing.T) {
 	ir150 := render3d.EvalIridescence(1.0, 1.6, 0.9, 150, math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8})
 	ir320 := render3d.EvalIridescence(1.0, 1.6, 0.9, 320, math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8})
 	irGrazing := render3d.EvalIridescence(1.0, 1.6, 0.3, 320, math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8})
-	if ir150.Sub(ir320).Len() < 0.1 {
+	if !(ir150.Sub(ir320).Len() >= 0.1) {
 		t.Fatalf("expected strong spectral shift between 150nm (%v) and 320nm (%v)", ir150, ir320)
 	}
-	if ir320.Sub(irGrazing).Len() < 0.05 {
+	if !(ir320.Sub(irGrazing).Len() >= 0.05) {
 		t.Fatalf("expected measurable angular shift between cosTheta=0.9 (%v) and cosTheta=0.3 (%v)", ir320, irGrazing)
 	}
 
@@ -311,10 +311,10 @@ func TestOpticalCPUReferenceMath(t *testing.T) {
 	tiltedN := math3d.Vec3{X: 0.6, Y: 0, Z: 0.8}.Norm()
 	off15 := render3d.RefractionUVOffset(math3d.Vec3Zero(), tiltedN, math3d.Vec3{Z: 1}, 1.5, 0.5, vp)
 	off20 := render3d.RefractionUVOffset(math3d.Vec3Zero(), tiltedN, math3d.Vec3{Z: 1}, 2.0, 0.5, vp)
-	if math.Abs(float64(off15.X)) < 0.02 {
+	if !(math.Abs(float64(off15.X)) >= 0.02) {
 		t.Fatalf("tilted IOR 1.5 refraction offset = %v, want non-trivial X shift", off15)
 	}
-	if math.Abs(float64(off20.X)) <= math.Abs(float64(off15.X)) {
+	if !(math.Abs(float64(off20.X)) > math.Abs(float64(off15.X))) {
 		t.Fatalf("higher IOR offset %v should exceed lower IOR offset %v", off20, off15)
 	}
 }

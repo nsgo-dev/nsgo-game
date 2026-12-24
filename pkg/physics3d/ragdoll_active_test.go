@@ -90,7 +90,7 @@ func TestRagdollActiveTracksAnimationAndRecoversFromHit(t *testing.T) {
 	}
 
 	curPos, curRot := rd.WritePose()
-	if curPos[0].Y < 1.15 {
+	if !(curPos[0].Y >= 1.15) {
 		t.Fatalf("active ragdoll pelvis sagged under gravity: Y=%v, want >= 1.15", curPos[0].Y)
 	}
 	if err := curPos[0].Dist(animPos[0]); !(err <= 0.15) {
@@ -148,7 +148,7 @@ func TestRagdollActiveTracksAnimationAndRecoversFromHit(t *testing.T) {
 			peakDeflection = d
 		}
 	}
-	if peakDeflection < 0.25 {
+	if !(peakDeflection >= 0.25) {
 		t.Fatalf("active ragdoll arm did not recoil physically on hit: peakDeflection=%v rad, want >= 0.25", peakDeflection)
 	}
 
@@ -287,7 +287,7 @@ func TestRagdollPartialBodySubtreeAndGroupModes(t *testing.T) {
 	if !(hitPos[0].Dist(animPos[0]) <= 1e-4) {
 		t.Fatalf("kinematic pelvis moved on torso hit: dist=%v", hitPos[0].Dist(animPos[0]))
 	}
-	if hitRot[1].AngleTo(animRot[1]) < 0.08 {
+	if !(hitRot[1].AngleTo(animRot[1]) >= 0.08) {
 		t.Fatalf("active torso did not recoil on hit: err=%v rad", hitRot[1].AngleTo(animRot[1]))
 	}
 
@@ -428,10 +428,10 @@ func TestRagdollIsSettledAndRecoveryRootPoseFaceUpVsFaceDown(t *testing.T) {
 		}
 		wantFwdUp := qYawUp.RotateVec(physics3d.Vec3{Z: -1})
 		gotFwdUp := recUp.RootRot.RotateVec(physics3d.Vec3{Z: -1})
-		if gotFwdUp.Dot(wantFwdUp) < 0.999 {
+		if !(gotFwdUp.Dot(wantFwdUp) >= 0.999) {
 			t.Fatalf("FaceUp RootRot forward = %v, want %v (yaw=%v)", gotFwdUp, wantFwdUp, recUp.Yaw)
 		}
-		if recUp.RootRot.RotateVec(physics3d.Vec3{Y: 1}).Dot(physics3d.Vec3{Y: 1}) < 0.9999 {
+		if !(recUp.RootRot.RotateVec(physics3d.Vec3{Y: 1}).Dot(physics3d.Vec3{Y: 1}) >= 0.9999) {
 			t.Fatalf("FaceUp RootRot is not upright: up=%v", recUp.RootRot.RotateVec(physics3d.Vec3{Y: 1}))
 		}
 
@@ -462,7 +462,7 @@ func TestRagdollIsSettledAndRecoveryRootPoseFaceUpVsFaceDown(t *testing.T) {
 		}
 		wantFwdDown := qYawDown.RotateVec(physics3d.Vec3{Z: -1})
 		gotFwdDown := recDown.RootRot.RotateVec(physics3d.Vec3{Z: -1})
-		if gotFwdDown.Dot(wantFwdDown) < 0.999 {
+		if !(gotFwdDown.Dot(wantFwdDown) >= 0.999) {
 			t.Fatalf("FaceDown RootRot forward = %v, want %v (yaw=%v)", gotFwdDown, wantFwdDown, recDown.Yaw)
 		}
 	})
@@ -705,7 +705,7 @@ func TestRagdollRootDriveSaveRestoreScenarios(t *testing.T) {
 			w.Step(dt)
 		}
 		curPos, _ := rd.WritePose()
-		if curPos[0].Y < 1.25 {
+		if !(curPos[0].Y >= 1.25) {
 			t.Fatalf("re-activated root drive did not hold pelvis after Restore: Y=%v", curPos[0].Y)
 		}
 	})
@@ -785,7 +785,7 @@ func TestRagdollRecoveryEdgeCases(t *testing.T) {
 		rec := rd.RecoveryRootPose(physics3d.RagdollRecoveryOptions{FacingBone: "torso", HeadBone: "head"})
 		wantFwd := qYaw.RotateVec(physics3d.Vec3{Z: -1})
 		gotFwd := rec.RootRot.RotateVec(physics3d.Vec3{Z: -1})
-		if gotFwd.Dot(wantFwd) < 0.99 {
+		if !(gotFwd.Dot(wantFwd) >= 0.99) {
 			t.Fatalf("upright sideways lean spun yaw: gotFwd=%v wantFwd=%v yaw=%v", gotFwd, wantFwd, rec.Yaw)
 		}
 
@@ -796,7 +796,7 @@ func TestRagdollRecoveryEdgeCases(t *testing.T) {
 			rd.SyncFromPose(tp, tr)
 			recTilt := rd.RecoveryRootPose(physics3d.RagdollRecoveryOptions{FacingBone: "torso", HeadBone: "head"})
 			fwd := recTilt.RootRot.RotateVec(physics3d.Vec3{Z: -1})
-			if fwd.Dot(wantFwd) < 0.99 {
+			if !(fwd.Dot(wantFwd) >= 0.99) {
 				t.Fatalf("upright pitch %v flipped yaw: gotFwd=%v wantFwd=%v", pitch, fwd, wantFwd)
 			}
 		}
@@ -812,7 +812,7 @@ func TestRagdollRecoveryEdgeCases(t *testing.T) {
 		if !isFiniteVec(rec.RootPos) || !isFiniteQuat(rec.RootRot) || math.IsNaN(float64(rec.Yaw)) {
 			t.Fatalf("side-lying recovery produced non-finite pose: %+v", rec)
 		}
-		if rec.RootRot.RotateVec(physics3d.Vec3{Y: 1}).Dot(physics3d.Vec3{Y: 1}) < 0.9999 {
+		if !(rec.RootRot.RotateVec(physics3d.Vec3{Y: 1}).Dot(physics3d.Vec3{Y: 1}) >= 0.9999) {
 			t.Fatalf("side-lying recovery RootRot not upright: %+v", rec.RootRot)
 		}
 	})
@@ -950,7 +950,7 @@ func TestRagdollDestroyOffCenterImpulseInvalidModesAndHingeWrapClamp(t *testing.
 		if !rd.ApplyBoneImpulseByName("torso", physics3d.Vec3{Z: 5.0}, hitPt) {
 			t.Fatal("off-center ApplyBoneImpulseByName failed")
 		}
-		if torso.Vel.Z <= 0 {
+		if !(torso.Vel.Z > 0) {
 			t.Fatalf("off-center impulse did not produce +Z linear velocity: %v", torso.Vel)
 		}
 		if !(torso.AngVel.Y < -0.1) {

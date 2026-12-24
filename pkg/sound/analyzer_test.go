@@ -179,7 +179,7 @@ func TestAnalyzerTruePeakInterSample(t *testing.T) {
 	feedBlocks(t, an.Process, pcm, 256, 1)
 	snap := an.Snapshot()
 	// Sample peak is -3.01 dBFS; 4x Lanczos-4 true peak must detect the inter-sample peak near 0 dBFS.
-	if snap.TruePeakDB < -0.5 || !(snap.TruePeakDB <= 0.5) {
+	if !(snap.TruePeakDB >= -0.5) || !(snap.TruePeakDB <= 0.5) {
 		t.Fatalf("inter-sample TruePeakDB = %.2f dBFS, want ~0.0 dBFS (±0.5 dB)", snap.TruePeakDB)
 	}
 }
@@ -382,7 +382,7 @@ func TestVisemeClassificationLiveAndOffline(t *testing.T) {
 	if aaSample.Dominant != sound.VisemeAA {
 		t.Fatalf("vowel sample dominant = %s (aa=%.3f, oh=%.3f, E=%.3f), want aa", aaSample.Dominant, aaSample.Weight(sound.VisemeAA), aaSample.Weight(sound.VisemeOH), aaSample.Weight(sound.VisemeE))
 	}
-	if aaSample.JawOpen < 0.45 {
+	if !(aaSample.JawOpen >= 0.45) {
 		t.Fatalf("vowel sample JawOpen = %.3f, want >= 0.45", aaSample.JawOpen)
 	}
 
@@ -426,7 +426,7 @@ func TestVisemeClassificationLiveAndOffline(t *testing.T) {
 	}
 	feedBlocks(t, live.Process, toF32(genVowelAA(sr, segFrames, 0.5)), 256, 1)
 	vLive := live.Snapshot().Visemes
-	if vLive.Dominant != sound.VisemeAA || vLive.JawOpen < 0.45 {
+	if vLive.Dominant != sound.VisemeAA || !(vLive.JawOpen >= 0.45) {
 		t.Fatalf("live vowel = dominant %s jawOpen %.3f, want aa / >= 0.45", vLive.Dominant, vLive.JawOpen)
 	}
 
@@ -449,7 +449,7 @@ func TestAnalyzerResetConcurrentAndAttached(t *testing.T) {
 	an := sound.NewAnalyzer(sound.AnalyzerOptions{SampleRate: sr, Channels: ch, FFTSize: 512, HopSize: 128})
 	loud := genSineInterleaved32(sr, ch, 1024, 1000, 0.8)
 	feedBlocks(t, an.Process, loud, 128, ch)
-	if before := an.Snapshot(); before.RMSDB < -20 || before.Sequence == 0 {
+	if before := an.Snapshot(); !(before.RMSDB >= -20) || before.Sequence == 0 {
 		t.Fatalf("expected non-silent snapshot before Reset, got RMSDB=%.2f seq=%d", before.RMSDB, before.Sequence)
 	}
 
@@ -481,7 +481,7 @@ func TestAnalyzerResetConcurrentAndAttached(t *testing.T) {
 		clear(dst)
 		mix.Mix(dst, block, "voice")
 	}
-	if busAn.Snapshot().RMSDB < -20 {
+	if !(busAn.Snapshot().RMSDB >= -20) {
 		t.Fatalf("bus analyzer did not measure signal: %.2f", busAn.Snapshot().RMSDB)
 	}
 	busAn.Reset()
@@ -490,7 +490,7 @@ func TestAnalyzerResetConcurrentAndAttached(t *testing.T) {
 	}
 	clear(dst)
 	mix.Mix(dst, block, "voice")
-	if s := busAn.Snapshot(); s.Sequence == 0 || s.RMSDB <= sound.MinMeterDB {
+	if s := busAn.Snapshot(); s.Sequence == 0 || !(s.RMSDB > sound.MinMeterDB) {
 		t.Fatalf("bus analyzer disconnected after Reset: seq=%d RMSDB=%.2f", s.Sequence, s.RMSDB)
 	}
 
@@ -503,7 +503,7 @@ func TestAnalyzerResetConcurrentAndAttached(t *testing.T) {
 		copy(vBuf, block)
 		voice.Process(vBuf)
 	}
-	if voiceAn.Snapshot().RMSDB < -20 {
+	if !(voiceAn.Snapshot().RMSDB >= -20) {
 		t.Fatalf("voice analyzer did not measure signal: %.2f", voiceAn.Snapshot().RMSDB)
 	}
 	voice.Reset()
@@ -680,7 +680,7 @@ func TestAnalyzerNaNInfAndExtremePCMRecovery(t *testing.T) {
 	}
 	feedBlocks(t, an.Process, vowel32, 256, 1)
 	sRec := an.Snapshot()
-	if sRec.Visemes.Dominant != sound.VisemeAA || sRec.Visemes.JawOpen < 0.45 {
+	if sRec.Visemes.Dominant != sound.VisemeAA || !(sRec.Visemes.JawOpen >= 0.45) {
 		t.Fatalf("Analyzer failed to recover after corrupt PCM: dominant=%s jaw=%.3f", sRec.Visemes.Dominant, sRec.Visemes.JawOpen)
 	}
 

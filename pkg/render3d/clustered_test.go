@@ -290,7 +290,7 @@ func TestClusterLightFromPointAndSpotMatchLightRigAttenuation(t *testing.T) {
 	}
 	unboundedSpot := spot
 	unboundedSpot.Range = 0
-	if c, err := render3d.ClusterLightFromSpot(unboundedSpot); err != nil || c.Range <= 0 {
+	if c, err := render3d.ClusterLightFromSpot(unboundedSpot); err != nil || !(c.Range > 0) {
 		t.Fatalf("ClusterLightFromSpot(unbounded) = %+v, %v; want a positive range", c, err)
 	}
 	dark, err := render3d.ClusterLightFromPoint(render3d.PointLight{Color: math3d.Vec3{X: 1}})
