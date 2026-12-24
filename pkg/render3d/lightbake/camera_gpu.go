@@ -102,7 +102,8 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 fn traverseRange(origin:vec3<f32>,tMin:f32,dir:vec3<f32>,tMax:f32,shadow:bool,anyHit:bool,masks:bool)->vec4<f32>{
  var hit = vec4<f32>(-1.0, tMax, 0.0, 0.0);
 
- let inv = select(vec3<f32>(1e30),vec3<f32>(1.0)/dir,abs(dir)>vec3<f32>(1e-30));
+ // One select per component: with a vector condition nsgo emits mix, which cancels 1e30 to 0 on AMD GPUs (https://github.com/nsgo-dev/nsgo/issues/5629).
+ let inv = vec3<f32>(select(1e30,1.0/dir.x,abs(dir.x)>1e-30),select(1e30,1.0/dir.y,abs(dir.y)>1e-30),select(1e30,1.0/dir.z,abs(dir.z)>1e-30));
  var i = 1u;
  let end = u32(tree[0].x);
  loop {
