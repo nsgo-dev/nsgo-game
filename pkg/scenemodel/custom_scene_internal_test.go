@@ -10,7 +10,7 @@ import (
 
 // TestCustomScenePreludeFitsWGSLLimit checks that the scene include for a shader calling every include function and scene_decals_draw, pruned and compacted, leaves at least 64 KiB of the pinned NSGo's 256 KiB WGSL pipeline source limit to the shader on every kind of renderer, and that pruning drops the lighting functions a shader calling only scene_output does not reach.
 func TestCustomScenePreludeFitsWGSLLimit(t *testing.T) {
-	const all = "scene_light_pbr(p, n, c, m, r, f, v); scene_lighting(p, n, c, m, r, f, v); scene_fog(c, p); scene_output(c); scene_output_linear(); scene_srgb_to_linear(c); scene_decals_draw(p, n, c, v);"
+	const all = "scene_light_pbr(p, n, c, m, r, f, v); scene_lighting(p, n, c, m, r, f, v); scene_main_light_dir(v); scene_main_light_color(v); scene_main_light_visibility(p, n); scene_ambient(n, f); scene_fog(c, p); scene_output(c); scene_output_linear(); scene_srgb_to_linear(c); scene_decals_draw(p, n, c, v);"
 	for _, fallback := range []bool{false, true} {
 		for _, litDecals := range []bool{false, true} {
 			src := pruneWGSLFunctions(customScenePreludeWGSL(fallback, true, litDecals), all)
@@ -77,6 +77,10 @@ func TestCustomShaderUsesScene(t *testing.T) {
 		{"return scene_output(rgb);", false, true},
 		{"let c = scene_light_pbr (p, n, c, m, r, f, v);", false, true},
 		{"if (scene_output_linear()) {}", false, true},
+		{"let l = scene_main_light_dir(v);", false, true},
+		{"let l = scene_main_light_color(v);", false, true},
+		{"let s = scene_main_light_visibility(p, n);", false, true},
+		{"let a = scene_ambient(n, f);", false, true},
 		{"// scene_output(rgb)\n/* scene_light_pbr( */ return rgb;", false, false},
 		{"let my_scene_output = 1.0;", false, false},
 		{"return scene_output(rgb)", true, false},

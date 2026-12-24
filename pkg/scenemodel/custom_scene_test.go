@@ -401,3 +401,75 @@ func TestCustomShaderSceneNameClash(t *testing.T) {
 		t.Fatalf("Build error = %v, want a *render3d.CustomMaterialError", err)
 	}
 }
+
+// sceneMainLightToonWGSL replaces sceneLitShaderWGSL's lighting line with the two-band cel shading of a built-in toon material with bands: 2, from the scene include's main light and ambient functions alone.
+const sceneMainLightToonWGSL = `	let l = scene_main_light_dir(pbr_draw.visibility);
+	let vis = smoothstep(0.4, 0.6, scene_main_light_visibility(in.world_pos, n));
+	let band = min(select(0.0, 1.0, dot(n, l) >= 0.5), vis);
+	let rgb = scene_fog(base * (scene_ambient(n, in.clip) + scene_main_light_color(pbr_draw.visibility) * band), in.world_pos);
+`
+
+// TestCustomShaderMainLightMatchesBuiltinToon checks that a custom WGSL cel shader built only on scene_main_light_dir, scene_main_light_color, scene_main_light_visibility and scene_ambient draws what the built-in toon material does under a shadowing sun, sky light and fog, on the storage-buffer and the fallback device, wherever the sun is and without one, and the base color in ShadingUnlit (#5052).
+func TestCustomShaderMainLightMatchesBuiltinToon(t *testing.T) {
+	const lit = "	let rgb = scene_light_pbr(in.world_pos, n, base, material.metallic, material.roughness, in.clip, pbr_draw.visibility);\n"
+	src := fmt.Sprintf(sceneLitShaderWGSL, "", sceneLitOutputWGSL)
+	if strings.Count(src, lit) != 1 {
+		t.Fatal("sceneLitShaderWGSL has no lighting line to replace")
+	}
+	assets := scenemodel.NewAssets(fstest.MapFS{
+		"materials/toon.material.yaml":   {Data: []byte("type: material\nversion: 1\nname: Toon\nbaseColor: '#c08040'\nshading: toon\ntoon:\n  bands: 2\n")},
+		"materials/custom.material.yaml": {Data: []byte(sceneLitCustomMaterialYAML)},
+		"shaders/lit.wgsl":               {Data: []byte(strings.Replace(src, lit, sceneMainLightToonWGSL, 1))},
+	})
+	draw := func(t *testing.T, material string, rotY float32, storage bool, shading scenemodel.Shading, sun bool) *image.RGBA {
+		t.Helper()
+		doc := sceneLitDoc(t, material, false)
+		objs := doc.Layers[0].Objects[:0]
+		for _, o := range doc.Layers[0].Objects {
+			if o.ID == "sun" {
+				o.RotY = rotY
+			}
+			if o.ID != "lamp" && (o.ID != "sun" || sun) {
+				objs = append(objs, o)
+			}
+		}
+		doc.Layers[0].Objects = objs
+		return renderSceneLit(t, buildDoc(t, doc, assets), shading, storage, gpu.FormatRGBA8Unorm)
+	}
+	differing := func(a, b *image.RGBA, by int) int {
+		n := 0
+		for i := 0; i < len(a.Pix); i += 4 {
+			for c := range 3 {
+				if absInt(int(a.Pix[i+c])-int(b.Pix[i+c])) > by {
+					n++
+					break
+				}
+			}
+		}
+		return n
+	}
+	for _, prof := range aovProfiles {
+		t.Run(prof.name, func(t *testing.T) {
+			var prev *image.RGBA
+			for _, rotY := range []float32{0.45, -1.2} {
+				want := draw(t, "toon.material.yaml", rotY, prof.storage, scenemodel.ShadingLit, true)
+				got := draw(t, "custom.material.yaml", rotY, prof.storage, scenemodel.ShadingLit, true)
+				// A pixel on a band's edge may fall either side of it: the built-in material quantizes its edge.
+				if n := differing(got, want, 2); n > 5 {
+					t.Errorf("sun at %v: %d pixels differ from the built-in toon material", rotY, n)
+				}
+				if prev != nil && differing(got, prev, 20) < 50 {
+					t.Error("moving the sun hardly changes the custom part")
+				}
+				prev = got
+			}
+			if n := differing(prev, draw(t, "custom.material.yaml", 0, prof.storage, scenemodel.ShadingLit, false), 20); n < 200 {
+				t.Errorf("removing the sun changes %d pixels, want its light gone", n)
+			}
+			unlit := draw(t, "custom.material.yaml", 0.45, prof.storage, scenemodel.ShadingUnlit, true)
+			if n := differing(unlit, draw(t, "toon.material.yaml", 0.45, prof.storage, scenemodel.ShadingUnlit, true), 2); n != 0 {
+				t.Errorf("%d pixels differ from the built-in material in ShadingUnlit", n)
+			}
+		})
+	}
+}
