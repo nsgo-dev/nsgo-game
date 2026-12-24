@@ -158,7 +158,7 @@ func TestRendererSkinsOwnMaterialLODOnlyWhenDrawn(t *testing.T) {
 	if skinned, lod, _ := frame(8); skinned != 1 || lod != 0 {
 		t.Fatalf("near frame after moving J0 skinned %d parts and drew LOD %d, want 1 part and LOD0", skinned, lod)
 	}
-	if _, lod, x := frame(60); lod != 1 || x-farX < 2 {
+	if _, lod, x := frame(60); lod != 1 || !(x-farX >= 2) {
 		t.Fatalf("far frame after moving J0: LOD %d, mean x %.1f from %.1f, want LOD1 moved right", lod, x, farX)
 	}
 }

@@ -118,10 +118,10 @@ layers:
 	if !shadowInfo.Directional.Active {
 		t.Fatal("ShadowInfo.Directional.Active = false, want true")
 	}
-	if shadowInfo.Directional.Resolution == 0 || shadowInfo.Directional.Extent <= 0 || shadowInfo.Directional.TexelSize <= 0 {
+	if shadowInfo.Directional.Resolution == 0 || !(shadowInfo.Directional.Extent > 0) || !(shadowInfo.Directional.TexelSize > 0) {
 		t.Fatalf("ShadowInfo.Directional = %+v, want resolution, extent and texel size", shadowInfo.Directional)
 	}
-	if got := shadowInfo.Directional.Extent / float32(shadowInfo.Directional.Resolution); math.Abs(float64(got-shadowInfo.Directional.TexelSize)) > 1e-6 {
+	if got := shadowInfo.Directional.Extent / float32(shadowInfo.Directional.Resolution); !(math.Abs(float64(got-shadowInfo.Directional.TexelSize)) <= 1e-6) {
 		t.Fatalf("ShadowInfo directional texel size = %v, want extent/resolution = %v", shadowInfo.Directional.TexelSize, got)
 	}
 

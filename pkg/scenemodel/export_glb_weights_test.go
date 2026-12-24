@@ -104,7 +104,7 @@ func TestExportGLBWeightFormat(t *testing.T) {
 			for i, w := range want {
 				ws := [4]float32{w.X, w.Y, w.Z, w.W}
 				for k := range 4 {
-					if d := math.Abs(float64(got[i*4+k] - ws[k])); d > step+1e-6 {
+					if d := math.Abs(float64(got[i*4+k] - ws[k])); !(d <= step+1e-6) {
 						t.Fatalf("vertex %d weight[%d] = %v, want %v within %g", i, k, got[i*4+k], ws[k], step)
 					}
 				}

@@ -166,11 +166,11 @@ func TestRenderImageSubPixelJitterShiftsDeterministically(t *testing.T) {
 				}
 				cx, cy, weight := litCentroid(imgA)
 				dx, dy := cx-baseCX, cy-baseCY
-				if math.Abs(dx-float64(off[0])) > 0.1 || math.Abs(dy-float64(off[1])) > 0.1 {
+				if !(math.Abs(dx-float64(off[0])) <= 0.1) || !(math.Abs(dy-float64(off[1])) <= 0.1) {
 					t.Errorf("offset (%g, %g): centroid shift = (%.3f, %.3f), want within 0.1 px of (%g, %g)", off[0], off[1], dx, dy, off[0], off[1])
 				}
 				// Total covered pixel count should stay nearly invariant under a sub-pixel shift.
-				if rel := math.Abs(weight-baseW) / baseW; rel > 0.02 {
+				if rel := math.Abs(weight-baseW) / baseW; !(rel <= 0.02) {
 					t.Errorf("offset (%g, %g): total brightness changed by %.2f%%, want <= 2%%", off[0], off[1], rel*100)
 				}
 			}

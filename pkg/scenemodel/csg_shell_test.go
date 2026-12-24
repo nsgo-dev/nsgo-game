@@ -96,7 +96,7 @@ func TestCSGShellBuildsTheCsgPackageShell(t *testing.T) {
 		if !reflect.DeepEqual(got.Positions, want.Positions) || !reflect.DeepEqual(got.Indices, want.Indices) {
 			t.Errorf("%s mesh differs from csg's ConvexShell", tc.shape)
 		}
-		if math.Abs(meshVolume(got)-shell.Volume()) > 1e-4 || meshVolume(got) >= solid.Volume()-1e-4 {
+		if !(math.Abs(meshVolume(got)-shell.Volume()) <= 1e-4) || !(meshVolume(got) < solid.Volume()-1e-4) {
 			t.Errorf("%s volume %v, want the shell's %v, below the solid's %v", tc.shape, meshVolume(got), shell.Volume(), solid.Volume())
 		}
 	}
@@ -156,7 +156,7 @@ func TestCSGShellColliderAndBakeAreHollow(t *testing.T) {
 		vol += meshVolume(render3d.Mesh{Positions: prim.Positions, Indices: prim.Indices})
 	}
 	want := (1 - 0.84*0.84*0.84) - (0.5*0.5*0.7 - 0.42*0.42*0.62)
-	if math.Abs(vol-want) > 1e-4 {
+	if !(math.Abs(vol-want) <= 1e-4) {
 		t.Fatalf("crate volume = %v, want %v", vol, want)
 	}
 }

@@ -116,13 +116,13 @@ func TestRenderImageFStopBlurScalesWithApertureAndResolution(t *testing.T) {
 		return float64(regionDiff(blurred, sharp, r)) / float64(3*255*r.Dy())
 	}
 	base := blur(2, 64, 36)
-	if base < 1 {
+	if !(base >= 1) {
 		t.Fatalf("f/2 spreads %.2f pixels per row, want a visible blur", base)
 	}
-	if wide := blur(1, 64, 36); wide < 1.6*base || wide > 2.5*base {
+	if wide := blur(1, 64, 36); !(wide >= 1.6*base) || !(wide <= 2.5*base) {
 		t.Fatalf("f/1 spreads %.2f pixels per row against %.2f at f/2, want about twice", wide, base)
 	}
-	if large := blur(2, 128, 72); large < 1.6*base || large > 2.5*base {
+	if large := blur(2, 128, 72); !(large >= 1.6*base) || !(large <= 2.5*base) {
 		t.Fatalf("f/2 at 128x72 spreads %.2f pixels per row against %.2f at 64x36, want about twice", large, base)
 	}
 	a, _ := render(2, 64, 36)
@@ -153,10 +153,10 @@ func TestRenderImageFStopMatchesEquivalentPracticalBlur(t *testing.T) {
 		return float64(regionDiff(renderImage(t, doc, nil, opts), sharp, r)) / float64(3*255*r.Dy())
 	}
 	want := spread(practical)
-	if want < 1 {
+	if !(want >= 1) {
 		t.Fatalf("practical blur of %.1f pixels spreads %.2f pixels per row, want a visible blur", cfg.LensBlur*h, want)
 	}
-	if got := spread(lens); got < 0.8*want || got > 1.25*want {
+	if got := spread(lens); !(got >= 0.8*want) || !(got <= 1.25*want) {
 		t.Fatalf("fStop spreads %.2f pixels per row, want about the %.2f of the equivalent practical blur", got, want)
 	}
 }
@@ -199,7 +199,7 @@ func TestRenderSceneCameraFocusObjectKeepsMovingObjectSharp(t *testing.T) {
 		cardRect := image.Rect(0, 0, w/2, h)
 		trackedBlur, fixedBlur := regionDiff(imgs[0], imgs[2], cardRect), regionDiff(imgs[1], imgs[2], cardRect)
 		// The bokeh gather spreads a sharp edge by a faint pixel over the blurred black behind it, so the tracked card is held to a sixth of the fixed-focus blur rather than none.
-		if z > 1 && trackedBlur*6 > fixedBlur {
+		if !(z <= 1) && trackedBlur*6 > fixedBlur {
 			t.Fatalf("frame %d: the tracked card differs by %d from the sharp render, and by %d with focus fixed at 1 m", frame, trackedBlur, fixedBlur)
 		}
 		if got, want := imgs[0].RGBAAt(cardCenterX, h/2), imgs[2].RGBAAt(cardCenterX, h/2); got != want {

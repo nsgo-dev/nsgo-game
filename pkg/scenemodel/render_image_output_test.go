@@ -216,7 +216,7 @@ func TestImageRendererRenderLinearMatchesToneMap(t *testing.T) {
 			}
 		}
 	}
-	if brightest <= 1 {
+	if !(brightest > 1) {
 		t.Fatalf("brightest linear channel = %v, want HDR values above 1", brightest)
 	}
 

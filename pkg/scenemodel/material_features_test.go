@@ -44,7 +44,7 @@ func TestMaterialFromFileCarriesRimBacklightAndAnisotropy(t *testing.T) {
 		render3d.SRGBToLinearChannel(float32(bb)) * 2,
 	}
 	for i := range 3 {
-		if math.Abs(float64(m.Backlight.Color[i]-wantBL[i])) > 1e-6 {
+		if !(math.Abs(float64(m.Backlight.Color[i]-wantBL[i])) <= 1e-6) {
 			t.Fatalf("Backlight.Color[%d] = %v, want %v", i, m.Backlight.Color[i], wantBL[i])
 		}
 	}
@@ -62,7 +62,7 @@ func TestMaterialFromFileCarriesRimBacklightAndAnisotropy(t *testing.T) {
 	}
 	mDef := scenemodel.MaterialFromFile(rmDefault)
 	for i := range 3 {
-		if math.Abs(float64(mDef.Backlight.Color[i]-1)) > 1e-6 {
+		if !(math.Abs(float64(mDef.Backlight.Color[i]-1)) <= 1e-6) {
 			t.Fatalf("default strength Backlight.Color[%d] = %v, want 1", i, mDef.Backlight.Color[i])
 		}
 	}

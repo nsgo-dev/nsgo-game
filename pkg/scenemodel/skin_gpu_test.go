@@ -396,7 +396,7 @@ func TestRendererGPUSkinningFallbackToCPUOnColliderAttachPreservesPose(t *testin
 	}
 	mcBounds := mc.LocalBounds()
 	// Quad [-0.8,+0.8] shifted by +1.0 -> X in [0.2, 1.8].
-	if math.Abs(float64(mcBounds.Min.X-0.2)) > 1e-3 || math.Abs(float64(mcBounds.Max.X-1.8)) > 1e-3 {
+	if !(math.Abs(float64(mcBounds.Min.X-0.2)) <= 1e-3) || !(math.Abs(float64(mcBounds.Max.X-1.8)) <= 1e-3) {
 		t.Fatalf("MeshCollider bounds after GPU->CPU fallback = %+v, want X in [0.2, 1.8]", mcBounds)
 	}
 

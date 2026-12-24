@@ -83,7 +83,7 @@ layers:
 			t.Fatalf("SeekTo: %v", err)
 		}
 		pos := built.Objects["crate"].WorldTransform().Pos
-		if math.Abs(float64(pos.X)) > 1e-4 || math.Abs(float64(pos.Y-10)) > 1e-4 || math.Abs(float64(pos.Z)) > 1e-4 {
+		if !(math.Abs(float64(pos.X)) <= 1e-4) || !(math.Abs(float64(pos.Y-10)) <= 1e-4) || !(math.Abs(float64(pos.Z)) <= 1e-4) {
 			t.Fatalf("crate moved in zero gravity: %v, want (0, 10, 0)", pos)
 		}
 	})
@@ -119,13 +119,13 @@ layers:
 		lunarY := lunarBuilt.Objects["crate"].WorldTransform().Pos.Y
 		earthY := earthBuilt.Objects["crate"].WorldTransform().Pos.Y
 		// After 1s from y=10: lunar falls ~0.81m (y ≈ 9.19), earth falls ~4.90m (y ≈ 5.10).
-		if lunarY >= 9.9 || lunarY <= 8.5 {
+		if !(lunarY < 9.9) || !(lunarY > 8.5) {
 			t.Fatalf("lunar crate Y = %v after 1s, expected around 9.19", lunarY)
 		}
-		if earthY >= 6.0 {
+		if !(earthY < 6.0) {
 			t.Fatalf("earth crate Y = %v after 1s, expected around 5.10", earthY)
 		}
-		if lunarY <= earthY {
+		if !(lunarY > earthY) {
 			t.Fatalf("expected lunar crate (%v) higher than earth crate (%v)", lunarY, earthY)
 		}
 	})

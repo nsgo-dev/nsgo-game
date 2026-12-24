@@ -126,7 +126,7 @@ func TestCloth3DRendererPrepareRewritesOnlyClothBufferAndUpdatesBoundsAndShadows
 		t.Fatal("non-cloth drawables had their GPU meshes replaced")
 	}
 	boundsT2 := clothGPU.Bounds()
-	if boundsT2 == boundsT0 || boundsT2.Min.Y >= boundsT0.Min.Y-0.2 {
+	if boundsT2 == boundsT0 || !(boundsT2.Min.Y < boundsT0.Min.Y-0.2) {
 		t.Fatalf("cloth GPUMesh.Bounds did not update: t0=%+v t2=%+v", boundsT0, boundsT2)
 	}
 
@@ -264,7 +264,7 @@ func TestCloth3DRendererPrepareRewritesOnlyClothBufferAndUpdatesBoundsAndShadows
 		if !srdr.dirShadowActive {
 			t.Fatal("directional shadow map was not active")
 		}
-		if clothBounds1 == clothBounds0 || clothBounds1.Max.Z <= clothBounds0.Max.Z+0.5 {
+		if clothBounds1 == clothBounds0 || !(clothBounds1.Max.Z > clothBounds0.Max.Z+0.5) {
 			t.Fatalf("cloth worldBounds did not reflect wind deformation: b0=%+v b1=%+v", clothBounds0, clothBounds1)
 		}
 		// Count dark shadowed pixels on the floor region (excluding cloth silhouette).

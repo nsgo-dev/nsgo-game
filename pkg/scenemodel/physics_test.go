@@ -400,23 +400,23 @@ layers:
 				t.Fatal("expected trigger contact enter event when dyn_sphere fell into triggers")
 			}
 			// dyn_sphere collides with floor_box (top at y=0), so it stays above y=0.
-			if y := built.Objects["dyn_sphere"].Local.Pos.Y; y < 0.3 || y > 3.0 {
+			if y := built.Objects["dyn_sphere"].Local.Pos.Y; !(y >= 0.3) || !(y <= 3.0) {
 				t.Fatalf("dyn_sphere Y = %v, want resting/bouncing above floor y=0", y)
 			}
 			// ghost_box is on layer ghost (mask [ghost]), so it falls right through floor_box.
-			if y := built.Objects["ghost_box"].Local.Pos.Y; y > -5.0 {
+			if y := built.Objects["ghost_box"].Local.Pos.Y; !(y <= -5.0) {
 				t.Fatalf("ghost_box Y = %v, want fallen through world floor", y)
 			}
 			// trimesh_ball lands on trimesh_platform (crate top at y=0.5).
-			if y := built.Objects["trimesh_ball"].Local.Pos.Y; y < 0.8 || y > 1.3 {
+			if y := built.Objects["trimesh_ball"].Local.Pos.Y; !(y >= 0.8) || !(y <= 1.3) {
 				t.Fatalf("trimesh_ball Y = %v, want resting on trimesh_platform (~1.0)", y)
 			}
 			// terrain_ball lands on flat heightfield (height = 128/255 * 2 ~= 1.004, ball radius 0.5 -> y ~= 1.504).
-			if y := built.Objects["terrain_ball"].Local.Pos.Y; y < 1.3 || y > 1.8 {
+			if y := built.Objects["terrain_ball"].Local.Pos.Y; !(y >= 1.3) || !(y <= 1.8) {
 				t.Fatalf("terrain_ball Y = %v, want resting on terrain heightfield (~1.5)", y)
 			}
 			// kin_mover advanced by vx=3 over 2s -> x ~= 6.
-			if x := built.Objects["kin_mover"].Local.Pos.X; math.Abs(float64(x-6.0)) > 0.1 {
+			if x := built.Objects["kin_mover"].Local.Pos.X; !(math.Abs(float64(x-6.0)) <= 0.1) {
 				t.Fatalf("kin_mover X = %v, want ~6.0", x)
 			}
 		})
@@ -477,10 +477,10 @@ layers:
 		t.Fatalf("SeekTo: %v", err)
 	}
 	pos := built.Objects["ball"].Local.Pos
-	if pos.X <= 2.0 {
+	if !(pos.X > 2.0) {
 		t.Fatalf("sphere pos = %v after 2.5s on CSG ramp, want X > 2.0 (rolled off the +X side)", pos)
 	}
-	if math.Abs(float64(pos.Z)) > 0.5 {
+	if !(math.Abs(float64(pos.Z)) <= 0.5) {
 		t.Fatalf("sphere Z = %v, want close to 0 while rolling straight down ramp", pos.Z)
 	}
 
@@ -543,10 +543,10 @@ layers:
 	if err := phys2.SeekTo(1500 * time.Millisecond); err != nil {
 		t.Fatalf("SeekTo layer scene: %v", err)
 	}
-	if y := built2.Objects["blocked_ball"].Local.Pos.Y; y < 0.3 || y > 1.0 {
+	if y := built2.Objects["blocked_ball"].Local.Pos.Y; !(y >= 0.3) || !(y <= 1.0) {
 		t.Fatalf("blocked_ball Y = %v, want resting on CSG ramp (~0.6)", y)
 	}
-	if y := built2.Objects["ghost_ball"].Local.Pos.Y; y > -2.0 {
+	if y := built2.Objects["ghost_ball"].Local.Pos.Y; !(y <= -2.0) {
 		t.Fatalf("ghost_ball Y = %v, want passed through CSG ramp due to collisionMask", y)
 	}
 }
@@ -629,12 +629,12 @@ layers:
 
 		wt := node.WorldTransform()
 		bodyPos := math3d.Vec3{X: body.Pos.X, Y: body.Pos.Y, Z: body.Pos.Z}
-		if wt.Pos.Sub(bodyPos).Len() > 1e-4 {
+		if !(wt.Pos.Sub(bodyPos).Len() <= 1e-4) {
 			t.Fatalf("%s world pos = %v, body.Pos = %v", id, wt.Pos, bodyPos)
 		}
 		bodyRot := math3d.Quat{X: body.Rot.X, Y: body.Rot.Y, Z: body.Rot.Z, W: body.Rot.W}.Norm()
 		dot := math.Abs(float64(wt.Rot.X*bodyRot.X + wt.Rot.Y*bodyRot.Y + wt.Rot.Z*bodyRot.Z + wt.Rot.W*bodyRot.W))
-		if dot < 0.9999 {
+		if !(dot >= 0.9999) {
 			t.Fatalf("%s world rot = %v, body.Rot = %v (|dot|=%v)", id, wt.Rot, bodyRot, dot)
 		}
 		if node.Local.Scale != (math3d.Vec3{X: 1, Y: 1, Z: 1}) {
@@ -645,15 +645,15 @@ layers:
 			t.Fatalf("%s ObjectDoc pos = %v, node.Local.Pos = %v", id, docLocal.Pos, node.Local.Pos)
 		}
 		docDot := math.Abs(float64(docLocal.Rot.X*node.Local.Rot.X + docLocal.Rot.Y*node.Local.Rot.Y + docLocal.Rot.Z*node.Local.Rot.Z + docLocal.Rot.W*node.Local.Rot.W))
-		if docDot < 0.9999 {
+		if !(docDot >= 0.9999) {
 			t.Fatalf("%s ObjectDoc rot = %v, node.Local.Rot = %v (|dot|=%v)", id, docLocal.Rot, node.Local.Rot, docDot)
 		}
 	}
 	// Verify child_box actually fell and child_kin moved in world +X.
-	if built.Objects["child_box"].WorldTransform().Pos.Y >= 5.5 {
+	if !(built.Objects["child_box"].WorldTransform().Pos.Y < 5.5) {
 		t.Fatalf("child_box did not fall: world Y = %v", built.Objects["child_box"].WorldTransform().Pos.Y)
 	}
-	if built.Objects["child_kin"].WorldTransform().Pos.X < 5.0 {
+	if !(built.Objects["child_kin"].WorldTransform().Pos.X >= 5.0) {
 		t.Fatalf("child_kin did not move in +X: world X = %v", built.Objects["child_kin"].WorldTransform().Pos.X)
 	}
 }
@@ -946,14 +946,14 @@ layers:
 	}
 
 	// Verify the translating kinematic paddle pushed crate significantly in +X and stopped at x=1.
-	if got := refBuilt.Objects["crate"].Local.Pos.X; got <= 1.5 {
+	if got := refBuilt.Objects["crate"].Local.Pos.X; !(got > 1.5) {
 		t.Fatalf("crate X = %v after kinematic paddle sweep, want > 1.5", got)
 	}
-	if got := refBuilt.Objects["paddle"].Local.Pos.X; math.Abs(float64(got-1.0)) > 1e-4 {
+	if got := refBuilt.Objects["paddle"].Local.Pos.X; !(math.Abs(float64(got-1.0)) <= 1e-4) {
 		t.Fatalf("paddle X = %v after hold, want 1.0", got)
 	}
 	// Verify the rotating kinematic spinner moved spun_crate.
-	if spunPos := refBuilt.Objects["spun_crate"].Local.Pos; spunPos.Sub(math3d.Vec3{X: 0.9, Y: 0.5, Z: 4.3}).Len() < 0.2 {
+	if spunPos := refBuilt.Objects["spun_crate"].Local.Pos; !(spunPos.Sub(math3d.Vec3{X: 0.9, Y: 0.5, Z: 4.3}).Len() >= 0.2) {
 		t.Fatalf("spun_crate barely moved (%v), expected rotating kinematic spinner to push it", spunPos)
 	}
 
@@ -1163,7 +1163,7 @@ func TestBuildPhysicsValidationAndEdgeCases(t *testing.T) {
 	if err := soloPhys.SeekTo(500 * time.Millisecond); err != nil {
 		t.Fatalf("SeekTo solo: %v", err)
 	}
-	if soloBuilt.Objects["solo"].Local.Pos.Y >= 2.5 {
+	if !(soloBuilt.Objects["solo"].Local.Pos.Y < 2.5) {
 		t.Fatalf("solo object did not fall: Y = %v", soloBuilt.Objects["solo"].Local.Pos.Y)
 	}
 }
@@ -1235,10 +1235,10 @@ layers:
 	}
 	// Door must have swung around the hinge within [min, max] without falling freely.
 	ang := hj.Angle()
-	if ang <= 0.1 || ang > 1.62 {
+	if !(ang > 0.1) || !(ang <= 1.62) {
 		t.Fatalf("hinge angle at 150 steps = %v, want in (0.1, 1.62]", ang)
 	}
-	if math.Abs(float64(built.Objects["door"].Local.Pos.Y-1.0)) > 0.05 {
+	if !(math.Abs(float64(built.Objects["door"].Local.Pos.Y-1.0)) <= 0.05) {
 		t.Fatalf("door fell off hinge: Y = %v, want ~1.0", built.Objects["door"].Local.Pos.Y)
 	}
 
@@ -1448,7 +1448,7 @@ layers:
 		name      string
 		got, want float32
 	}{{"thigh_l Y", left.Y, 1}, {"thigh_r Y", right.Y, 1}, {"thigh_l X", left.X, -0.2}, {"thigh_r X", right.X, 0.2}} {
-		if math.Abs(float64(c.got-c.want)) > 0.05 {
+		if !(math.Abs(float64(c.got-c.want)) <= 0.05) {
 			t.Fatalf("%s = %v, want %v", c.name, c.got, c.want)
 		}
 	}
@@ -1538,10 +1538,10 @@ layers:
 	}
 	cratePos := built.Objects["crate"].Local.Pos
 	meshPos := built.Objects["falling_mesh"].Local.Pos
-	if cratePos.X < 2.0 {
+	if !(cratePos.X >= 2.0) {
 		t.Fatalf("kinematic trimesh pusher did not push crate: cratePos=%+v", cratePos)
 	}
-	if meshPos.Y < 0.35 || meshPos.Y > 0.65 {
+	if !(meshPos.Y >= 0.35) || !(meshPos.Y <= 0.65) {
 		t.Fatalf("dynamic trimesh did not land on floor: meshPos=%+v", meshPos)
 	}
 

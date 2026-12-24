@@ -52,7 +52,7 @@ func checkNormals(t *testing.T, m render3d.Mesh, minCos float32) {
 		}
 		face = face.Norm()
 		for _, vi := range m.Indices[k : k+3] {
-			if d := face.Dot(m.Normals[vi]); d < minCos {
+			if d := face.Dot(m.Normals[vi]); !(d >= minCos) {
 				t.Fatalf("triangle %d vertex %d normal %v is %v from its face normal %v", k/3, vi, m.Normals[vi], d, face)
 			}
 		}
@@ -96,7 +96,7 @@ func checkTwistNormals(t *testing.T, m render3d.Mesh) {
 		if dot3(want, [3]float64{float64(n.X), float64(n.Y), float64(n.Z)}) < 0 {
 			want = [3]float64{-want[0], -want[1], -want[2]}
 		}
-		if d := dot3(want, [3]float64{float64(n.X), float64(n.Y), float64(n.Z)}); d < 0.999 {
+		if d := dot3(want, [3]float64{float64(n.X), float64(n.Y), float64(n.Z)}); !(d >= 0.999) {
 			t.Fatalf("vertex %v normal %v, want the twisted surface's %v", p, n, want)
 		}
 		checked++
@@ -173,7 +173,7 @@ func TestDeformBendCylinder(t *testing.T) {
 			continue
 		}
 		d := math3d.Vec3{X: p.X - r, Y: p.Y + 0.5}.Len()
-		if d < r-0.51 || d > r+0.51 {
+		if !(d >= r-0.51) || !(d <= r+0.51) {
 			t.Fatalf("vertex %v is %v from the bend centre, outside the bent cylinder", p, d)
 		}
 	}
@@ -211,11 +211,11 @@ func TestDeformLimits(t *testing.T) {
 	got := deformed(t, box, sceneformat.DeformDoc{Kind: sceneformat.DeformTwist, Angle: 90, Limits: &[2]float32{0.25, 0.75}, Slices: 4})
 	for _, p := range got.Positions {
 		switch {
-		case p.Y < -0.25-1e-5:
+		case !(p.Y >= -0.25-1e-5):
 			if !near(max(abs32(p.X), abs32(p.Z)), 0.5, 1e-5) || (!near(abs32(p.X), 0.5, 1e-5) && !near(abs32(p.Z), 0.5, 1e-5)) {
 				t.Fatalf("vertex %v below the limit moved", p)
 			}
-		case p.Y > 0.25+1e-5:
+		case !(p.Y <= 0.25+1e-5):
 			// Above the limits the box follows rigidly, turned the full 90 degrees.
 			u := rotateY(p, -90)
 			if !near(max(abs32(u.X), abs32(u.Z)), 0.5, 1e-4) {
@@ -225,7 +225,7 @@ func TestDeformLimits(t *testing.T) {
 	}
 	bend := deformed(t, cylinderMesh(), sceneformat.DeformDoc{Kind: sceneformat.DeformBend, Angle: 90, Limits: &[2]float32{0.5, 1}, Slices: 8})
 	for _, p := range bend.Positions {
-		if p.Y < -1e-5 && (math3d.Vec3{X: p.X, Z: p.Z}).Len() > 0.5+1e-4 {
+		if !(p.Y >= -1e-5) && !((math3d.Vec3{X: p.X, Z: p.Z}).Len() <= 0.5+1e-4) {
 			t.Fatalf("vertex %v in the lower half moved", p)
 		}
 	}
@@ -259,7 +259,7 @@ func TestDeformSliceInterpolatesAttributes(t *testing.T) {
 	// Winding is kept: every triangle still faces +Z.
 	for k := 0; k < len(got.Indices); k += 3 {
 		a, b, c := got.Positions[got.Indices[k]], got.Positions[got.Indices[k+1]], got.Positions[got.Indices[k+2]]
-		if b.Sub(a).Cross(c.Sub(a)).Z <= 0 {
+		if !(b.Sub(a).Cross(c.Sub(a)).Z > 0) {
 			t.Errorf("triangle %d flipped", k/3)
 		}
 	}
@@ -291,7 +291,7 @@ func TestDeformObjectLODs(t *testing.T) {
 	if !slices.Equal(p.Mesh.Positions, wantFine.Positions) {
 		t.Fatal("finest level differs from the deformed cylinder")
 	}
-	if c := p.LODs[1].Mesh.Bounds(); c.Max.X < 0.6 {
+	if c := p.LODs[1].Mesh.Bounds(); !(c.Max.X >= 0.6) {
 		t.Fatalf("coarse level bounds %v, want it bent like the finest", c)
 	}
 	if got, want := n.LocalBounds, wantFine.Bounds(); got != want {

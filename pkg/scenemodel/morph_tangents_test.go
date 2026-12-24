@@ -127,7 +127,7 @@ func wantTangents(t *testing.T, what string, got []math3d.Vec4, want math3d.Vec4
 		t.Fatalf("%s: %d tangents, want 4", what, len(got))
 	}
 	for i, g := range got {
-		if math.Abs(float64(g.X-want.X)) > 1e-5 || math.Abs(float64(g.Y-want.Y)) > 1e-5 || math.Abs(float64(g.Z-want.Z)) > 1e-5 || g.W != want.W {
+		if !(math.Abs(float64(g.X-want.X)) <= 1e-5) || !(math.Abs(float64(g.Y-want.Y)) <= 1e-5) || !(math.Abs(float64(g.Z-want.Z)) <= 1e-5) || g.W != want.W {
 			t.Fatalf("%s: tangent %d = %+v, want %+v", what, i, g, want)
 		}
 	}

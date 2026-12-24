@@ -156,7 +156,7 @@ func TestSubViewport3DGoldenTransparentCompositingAndAspectPreservation(t *testi
 	}
 	sqW := float64(sqMaxX - sqMinX + 1)
 	sqH := float64(sqMaxY - sqMinY + 1)
-	if math.Abs(sqW-sqH) > 2 {
+	if !(math.Abs(sqW-sqH) <= 2) {
 		t.Fatalf("square cube silhouette = %.0fx%.0f, want ~1:1", sqW, sqH)
 	}
 
@@ -172,10 +172,10 @@ func TestSubViewport3DGoldenTransparentCompositingAndAspectPreservation(t *testi
 	}
 	wideW := float64(wMaxX - wMinX + 1)
 	wideH := float64(wMaxY - wMinY + 1)
-	if math.Abs(wideW-wideH) > 2 {
+	if !(math.Abs(wideW-wideH) <= 2) {
 		t.Fatalf("wide 2:1 viewport stretched cube silhouette to %.0fx%.0f (want square ~%.0fx%.0f)", wideW, wideH, sqW, sqH)
 	}
-	if math.Abs(wideH-sqH) > 2 {
+	if !(math.Abs(wideH-sqH) <= 2) {
 		t.Fatalf("wide viewport cube height %.0f differs from square height %.0f", wideH, sqH)
 	}
 	if renderer.LastStats().VisibleItems == 0 {

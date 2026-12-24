@@ -168,10 +168,10 @@ func TestSoftBodyBridgeAllModesSyncAndReset(t *testing.T) {
 
 	// Reset must restore rest vertex positions cleanly.
 	br.Reset()
-	if math.Abs(float64(ball.Drawable.Parts[0].Mesh.Positions[0].Y-restBallY)) > 1e-5 {
+	if !(math.Abs(float64(ball.Drawable.Parts[0].Mesh.Positions[0].Y-restBallY)) <= 1e-5) {
 		t.Fatalf("ball did not reset to rest pose: got %v want %v", ball.Drawable.Parts[0].Mesh.Positions[0].Y, restBallY)
 	}
-	if math.Abs(float64(cushion.Drawable.Parts[0].Mesh.Positions[0].Y-restCushionY)) > 1e-5 {
+	if !(math.Abs(float64(cushion.Drawable.Parts[0].Mesh.Positions[0].Y-restCushionY)) <= 1e-5) {
 		t.Fatalf("cushion did not reset to rest pose: got %v want %v", cushion.Drawable.Parts[0].Mesh.Positions[0].Y, restCushionY)
 	}
 }
@@ -223,7 +223,7 @@ func TestSoftBodyBridgeTwoWayTrampolineWithPhysicsWorld(t *testing.T) {
 		if sphere.Pos.Y < 1.4 && sphere.Vel.Y > 0.5 {
 			rebounded = true
 		}
-		if sphere.Pos.Y < -0.5 {
+		if !(sphere.Pos.Y >= -0.5) {
 			t.Fatalf("sphere fell through trampoline: Y=%.3f", sphere.Pos.Y)
 		}
 	}
@@ -336,7 +336,7 @@ func TestSoftBodyBridgeExplicitZeroDefaultsSubstepsAndRestitution(t *testing.T) 
 		if p.Friction != 0 {
 			t.Fatalf("particle %d friction = %v, want explicit 0", i, p.Friction)
 		}
-		if math.Abs(float64(p.Restitution-0.45)) > 1e-6 {
+		if !(math.Abs(float64(p.Restitution-0.45)) <= 1e-6) {
 			t.Fatalf("particle %d restitution = %v, want 0.45", i, p.Restitution)
 		}
 	}
@@ -360,7 +360,7 @@ func TestSoftBodyBridgeExplicitZeroDefaultsSubstepsAndRestitution(t *testing.T) 
 		t.Fatalf("UV count %d != particle count %d", len(uvs), len(sb.Tearable.Particles))
 	}
 	lastUV := uvs[len(uvs)-1]
-	if math.Abs(float64(lastUV.X-0.5)) > 1e-5 || math.Abs(float64(lastUV.Y-0.5)) > 1e-5 {
+	if !(math.Abs(float64(lastUV.X-0.5)) <= 1e-5) || !(math.Abs(float64(lastUV.Y-0.5)) <= 1e-5) {
 		t.Fatalf("duplicated pinch vertex UV = %+v, want (0.5, 0.5)", lastUV)
 	}
 	// Reset restores clean rest state without panics.

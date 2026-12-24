@@ -140,7 +140,7 @@ func TestRendererGPUTimerLabelsPassesAndPopulatesRenderStats(t *testing.T) {
 			t.Errorf("stats.Passes[%d].Frame = %d, want 1", i, stats.Passes[i].Frame)
 		}
 	}
-	if stats.GPUMs <= 0 {
+	if !(stats.GPUMs > 0) {
 		t.Errorf("stats.GPUMs = %v, want > 0", stats.GPUMs)
 	}
 

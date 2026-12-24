@@ -117,7 +117,7 @@ func TestOutlineWidthSourceUniformAndWeights(t *testing.T) {
 		t.Fatalf("smoothOutlineMesh: %v", err)
 	}
 	for i, want := range []float32{1, 0.5, 0, 0.25} {
-		if got := out.Normals[i].Len(); math.Abs(float64(got-want)) > 1e-6 {
+		if got := out.Normals[i].Len(); !(math.Abs(float64(got-want)) <= 1e-6) {
 			t.Errorf("normal %d length = %v, want %v", i, got, want)
 		}
 	}

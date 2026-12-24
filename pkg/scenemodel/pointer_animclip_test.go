@@ -185,10 +185,10 @@ func TestModelAndBuiltApplyPointersLiveWithoutMutatingGLTFDoc(t *testing.T) {
 	if !part.Material.BaseColor.ApproxEqual(wantBase, 1e-5) {
 		t.Fatalf("BaseColor = %v, want %v", part.Material.BaseColor, wantBase)
 	}
-	if math.Abs(float64(part.Material.Metallic-0.5)) > 1e-5 {
+	if !(math.Abs(float64(part.Material.Metallic-0.5)) <= 1e-5) {
 		t.Fatalf("Metallic = %v, want 0.5", part.Material.Metallic)
 	}
-	if math.Abs(float64(part.Material.Roughness-0.2)) > 1e-5 {
+	if !(math.Abs(float64(part.Material.Roughness-0.2)) <= 1e-5) {
 		t.Fatalf("Roughness (STEP @1s) = %v, want 0.2", part.Material.Roughness)
 	}
 	// emissiveFactor @1s = (0.5, 0.25, 0), emissiveStrength @1s = 4 => Emissive = (2, 1, 0)
@@ -196,19 +196,19 @@ func TestModelAndBuiltApplyPointersLiveWithoutMutatingGLTFDoc(t *testing.T) {
 	if !part.Material.Emissive.ApproxEqual(wantEm, 1e-5) {
 		t.Fatalf("Emissive = %v, want %v", part.Material.Emissive, wantEm)
 	}
-	if math.Abs(float64(part.Material.AlphaCutoff-0.7)) > 1e-5 {
+	if !(math.Abs(float64(part.Material.AlphaCutoff-0.7)) <= 1e-5) {
 		t.Fatalf("AlphaCutoff = %v, want 0.7", part.Material.AlphaCutoff)
 	}
-	if math.Abs(float64(part.Material.NormalScale-1.5)) > 1e-5 {
+	if !(math.Abs(float64(part.Material.NormalScale-1.5)) <= 1e-5) {
 		t.Fatalf("NormalScale = %v, want 1.5", part.Material.NormalScale)
 	}
-	if math.Abs(float64(part.Material.OcclusionStrength-0.6)) > 1e-5 {
+	if !(math.Abs(float64(part.Material.OcclusionStrength-0.6)) <= 1e-5) {
 		t.Fatalf("OcclusionStrength = %v, want 0.6", part.Material.OcclusionStrength)
 	}
 	if part.Material.UVTransform.Offset != [2]float32{0.25, -0.125} || part.Material.UVTransform.Scale != [2]float32{2, 1.5} {
 		t.Fatalf("UVTransform = %+v, want Offset=[0.25 -0.125] Scale=[2 1.5]", part.Material.UVTransform)
 	}
-	if math.Abs(float64(part.Material.UVRotation-0.75)) > 1e-5 {
+	if !(math.Abs(float64(part.Material.UVRotation-0.75)) <= 1e-5) {
 		t.Fatalf("UVRotation = %v, want 0.75", part.Material.UVRotation)
 	}
 
@@ -217,17 +217,17 @@ func TestModelAndBuiltApplyPointersLiveWithoutMutatingGLTFDoc(t *testing.T) {
 		t.Fatalf("len(built.Lights) = %d, want 1", len(built.Lights))
 	}
 	l := built.Lights[0]
-	if math.Abs(float64(l.Doc.EffectiveIntensity()-8)) > 1e-4 {
+	if !(math.Abs(float64(l.Doc.EffectiveIntensity()-8)) <= 1e-4) {
 		t.Fatalf("light intensity = %v, want 8", l.Doc.EffectiveIntensity())
 	}
-	if math.Abs(float64(l.Doc.Range-21)) > 1e-4 {
+	if !(math.Abs(float64(l.Doc.Range-21)) <= 1e-4) {
 		t.Fatalf("light range = %v, want 21", l.Doc.Range)
 	}
-	if math.Abs(float64(l.Doc.InnerCone-15)) > 1e-4 || math.Abs(float64(l.Doc.EffectiveOuterCone()-40)) > 1e-4 {
+	if !(math.Abs(float64(l.Doc.InnerCone-15)) <= 1e-4) || !(math.Abs(float64(l.Doc.EffectiveOuterCone()-40)) <= 1e-4) {
 		t.Fatalf("light cones = (%v, %v), want (15, 40)", l.Doc.InnerCone, l.Doc.EffectiveOuterCone())
 	}
 	rig := built.LightRig()
-	if len(rig.Spot) != 1 || math.Abs(float64(rig.Spot[0].Intensity-8)) > 1e-4 {
+	if len(rig.Spot) != 1 || !(math.Abs(float64(rig.Spot[0].Intensity-8)) <= 1e-4) {
 		t.Fatalf("LightRig spot = %+v, want intensity 8", rig.Spot)
 	}
 
@@ -244,14 +244,14 @@ func TestModelAndBuiltApplyPointersLiveWithoutMutatingGLTFDoc(t *testing.T) {
 	if perspCam == nil || orthoCam == nil {
 		t.Fatalf("expected both model cameras, got %+v", built.Cameras)
 	}
-	if math.Abs(float64(perspCam.Doc.EffectiveFOV()-45)) > 1e-4 {
+	if !(math.Abs(float64(perspCam.Doc.EffectiveFOV()-45)) <= 1e-4) {
 		t.Fatalf("persp FOV = %v, want 45", perspCam.Doc.EffectiveFOV())
 	}
-	if math.Abs(float64(perspCam.Doc.EffectiveNear()-0.3)) > 1e-4 || math.Abs(float64(perspCam.Doc.EffectiveFar()-200)) > 1e-4 {
+	if !(math.Abs(float64(perspCam.Doc.EffectiveNear()-0.3)) <= 1e-4) || !(math.Abs(float64(perspCam.Doc.EffectiveFar()-200)) <= 1e-4) {
 		t.Fatalf("persp planes = (%v, %v), want (0.3, 200)", perspCam.Doc.EffectiveNear(), perspCam.Doc.EffectiveFar())
 	}
 	// ymag @1s = 3.5 => OrthoHeight = 7.0
-	if math.Abs(float64(orthoCam.Doc.EffectiveOrthoHeight()-7)) > 1e-4 {
+	if !(math.Abs(float64(orthoCam.Doc.EffectiveOrthoHeight()-7)) <= 1e-4) {
 		t.Fatalf("ortho height = %v, want 7", orthoCam.Doc.EffectiveOrthoHeight())
 	}
 
@@ -274,7 +274,7 @@ func TestModelAndBuiltApplyPointersLiveWithoutMutatingGLTFDoc(t *testing.T) {
 	if !built.Drawables[0].Parts[0].Material.BaseColor.ApproxEqual(math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, 1e-5) {
 		t.Fatalf("post-Stop BaseColor = %v, want white", built.Drawables[0].Parts[0].Material.BaseColor)
 	}
-	if math.Abs(float64(perspCam.Doc.EffectiveFOV()-60)) > 1e-4 {
+	if !(math.Abs(float64(perspCam.Doc.EffectiveFOV()-60)) <= 1e-4) {
 		t.Fatalf("post-Stop persp FOV = %v, want 60", perspCam.Doc.EffectiveFOV())
 	}
 }
@@ -397,16 +397,16 @@ func TestBindAnimClipDrives3DTransformsMaterialsUVsMorphsLightsAndCameras(t *tes
 	if boxPart == nil || heroDrawable == nil {
 		t.Fatal("missing box part or hero drawable")
 	}
-	if math.Abs(float64(boxPart.Material.Metallic-0.5)) > 1e-4 || math.Abs(float64(boxPart.Material.Roughness-0.6)) > 1e-4 {
+	if !(math.Abs(float64(boxPart.Material.Metallic-0.5)) <= 1e-4) || !(math.Abs(float64(boxPart.Material.Roughness-0.6)) <= 1e-4) {
 		t.Fatalf("box mat metallic/roughness @1s = (%v, %v), want (0.5, 0.6)", boxPart.Material.Metallic, boxPart.Material.Roughness)
 	}
-	if boxPart.Material.AlphaMode != render3d.AlphaBlend || boxPart.Material.BaseColor.W >= 1 {
+	if boxPart.Material.AlphaMode != render3d.AlphaBlend || !(boxPart.Material.BaseColor.W < 1) {
 		t.Fatalf("box alpha @1s = (%v, %v), want AlphaBlend < 1", boxPart.Material.AlphaMode, boxPart.Material.BaseColor.W)
 	}
 	if boxPart.Material.UVTransform.Offset != [2]float32{0.25, -0.125} || boxPart.Material.UVTransform.Scale != [2]float32{2, 1.5} {
 		t.Fatalf("box UVTransform @1s = %+v, want Offset=[0.25 -0.125] Scale=[2 1.5]", boxPart.Material.UVTransform)
 	}
-	if math.Abs(float64(boxPart.Material.UVRotation-0.6)) > 1e-4 {
+	if !(math.Abs(float64(boxPart.Material.UVRotation-0.6)) <= 1e-4) {
 		t.Fatalf("box UVRotation @1s = %v, want 0.6", boxPart.Material.UVRotation)
 	}
 
@@ -416,7 +416,7 @@ func TestBindAnimClipDrives3DTransformsMaterialsUVsMorphsLightsAndCameras(t *tes
 		t.Fatalf("box Emissive @2s = %v, want (4,4,4)", boxPart.Material.Emissive)
 	}
 	mw := heroDrawable.MorphWeights()
-	if len(mw) != 2 || math.Abs(float64(mw[0]-0.8)) > 1e-4 || math.Abs(float64(mw[1]-0.4)) > 1e-4 {
+	if len(mw) != 2 || !(math.Abs(float64(mw[0]-0.8)) <= 1e-4) || !(math.Abs(float64(mw[1]-0.4)) <= 1e-4) {
 		t.Fatalf("hero morph weights @2s = %v, want [0.8 0.4]", mw)
 	}
 	var lampLight *scenemodel.Light
@@ -426,10 +426,10 @@ func TestBindAnimClipDrives3DTransformsMaterialsUVsMorphsLightsAndCameras(t *tes
 		}
 	}
 	if lampLight == nil || lampLight.Doc.Color != "#00ff00" ||
-		math.Abs(float64(lampLight.Doc.EffectiveIntensity()-9)) > 1e-4 ||
-		math.Abs(float64(lampLight.Doc.Range-30)) > 1e-4 ||
-		math.Abs(float64(lampLight.Doc.InnerCone-25)) > 1e-4 ||
-		math.Abs(float64(lampLight.Doc.EffectiveOuterCone()-60)) > 1e-4 {
+		!(math.Abs(float64(lampLight.Doc.EffectiveIntensity()-9)) <= 1e-4) ||
+		!(math.Abs(float64(lampLight.Doc.Range-30)) <= 1e-4) ||
+		!(math.Abs(float64(lampLight.Doc.InnerCone-25)) <= 1e-4) ||
+		!(math.Abs(float64(lampLight.Doc.EffectiveOuterCone()-60)) <= 1e-4) {
 		t.Fatalf("lamp @2s = %+v", lampLight.Doc)
 	}
 	var persp, ortho *scenemodel.Camera
@@ -441,12 +441,12 @@ func TestBindAnimClipDrives3DTransformsMaterialsUVsMorphsLightsAndCameras(t *tes
 			ortho = c
 		}
 	}
-	if math.Abs(float64(persp.Doc.EffectiveFOV()-30)) > 1e-4 ||
-		math.Abs(float64(persp.Doc.EffectiveNear()-0.5)) > 1e-4 ||
-		math.Abs(float64(persp.Doc.EffectiveFar()-500)) > 1e-4 {
+	if !(math.Abs(float64(persp.Doc.EffectiveFOV()-30)) <= 1e-4) ||
+		!(math.Abs(float64(persp.Doc.EffectiveNear()-0.5)) <= 1e-4) ||
+		!(math.Abs(float64(persp.Doc.EffectiveFar()-500)) <= 1e-4) {
 		t.Fatalf("persp cam @2s = %+v", persp.Doc)
 	}
-	if math.Abs(float64(ortho.Doc.EffectiveOrthoHeight()-4)) > 1e-4 {
+	if !(math.Abs(float64(ortho.Doc.EffectiveOrthoHeight()-4)) <= 1e-4) {
 		t.Fatalf("ortho cam @2s = %v, want 4", ortho.Doc.EffectiveOrthoHeight())
 	}
 	boxDoc := boxNode.UserData.(*sceneformat.ObjectDoc)
@@ -564,22 +564,22 @@ func TestBindAnimClipCaptureAndBaselineRestore(t *testing.T) {
 	// Halfway (t=0.5s): capture tracks must interpolate halfway from live initial value to key[0].
 	player.Seek(500 * time.Millisecond)
 	boxNode := built.Objects["box"]
-	if math.Abs(float64(boxNode.Local.Pos.X-6)) > 1e-3 {
+	if !(math.Abs(float64(boxNode.Local.Pos.X-6)) <= 1e-3) {
 		t.Fatalf("capture x @0.5s = %v, want 6 (halfway 2->10)", boxNode.Local.Pos.X)
 	}
-	if math.Abs(float64(boxNode.Local.Scale.X-4)) > 1e-3 {
+	if !(math.Abs(float64(boxNode.Local.Scale.X-4)) <= 1e-3) {
 		t.Fatalf("capture scaleX @0.5s = %v, want 4 (halfway 2->6)", boxNode.Local.Scale.X)
 	}
-	if math.Abs(float64(boxPart.Material.Metallic-0.6)) > 1e-3 {
+	if !(math.Abs(float64(boxPart.Material.Metallic-0.6)) <= 1e-3) {
 		t.Fatalf("capture metallic @0.5s = %v, want 0.6 (halfway 0.2->1.0)", boxPart.Material.Metallic)
 	}
-	if math.Abs(float64(boxPart.Material.UVRotation-0.9)) > 1e-3 {
+	if !(math.Abs(float64(boxPart.Material.UVRotation-0.9)) <= 1e-3) {
 		t.Fatalf("capture uvRotation @0.5s = %v, want 0.9 (halfway 0.4->1.4)", boxPart.Material.UVRotation)
 	}
-	if math.Abs(float64(heroDraw.MorphWeights()[0]-0.6)) > 1e-3 {
+	if !(math.Abs(float64(heroDraw.MorphWeights()[0]-0.6)) <= 1e-3) {
 		t.Fatalf("capture morph.blink @0.5s = %v, want 0.6 (halfway 0.2->1.0)", heroDraw.MorphWeights()[0])
 	}
-	if math.Abs(float64(built.Lights[0].Doc.EffectiveIntensity()-6)) > 1e-3 {
+	if !(math.Abs(float64(built.Lights[0].Doc.EffectiveIntensity()-6)) <= 1e-3) {
 		t.Fatalf("capture light.intensity @0.5s = %v, want 6 (halfway 2->10)", built.Lights[0].Doc.EffectiveIntensity())
 	}
 	var sceneCam *scenemodel.Camera
@@ -592,11 +592,11 @@ func TestBindAnimClipCaptureAndBaselineRestore(t *testing.T) {
 	if sceneCam == nil {
 		t.Fatal("missing scene camera cam")
 	}
-	if math.Abs(float64(sceneCam.Doc.EffectiveFOV()-70)) > 1e-3 {
+	if !(math.Abs(float64(sceneCam.Doc.EffectiveFOV()-70)) <= 1e-3) {
 		t.Fatalf("capture camera.fov @0.5s = %v, want 70 (halfway 50->90)", sceneCam.Doc.EffectiveFOV())
 	}
 	boxDoc := boxNode.UserData.(*sceneformat.ObjectDoc)
-	if got := boxDoc.Components["stats"].(map[string]any)["charge"].(float64); math.Abs(got-30) > 1e-3 {
+	if got := boxDoc.Components["stats"].(map[string]any)["charge"].(float64); !(math.Abs(got-30) <= 1e-3) {
 		t.Fatalf("capture stats.charge @0.5s = %v, want 30 (halfway 10->50)", got)
 	}
 
@@ -607,10 +607,10 @@ func TestBindAnimClipCaptureAndBaselineRestore(t *testing.T) {
 	}
 	player.RestoreBaseline()
 
-	if math.Abs(float64(boxNode.Local.Pos.X-2)) > 1e-4 {
+	if !(math.Abs(float64(boxNode.Local.Pos.X-2)) <= 1e-4) {
 		t.Fatalf("restored x = %v, want 2", boxNode.Local.Pos.X)
 	}
-	if math.Abs(float64(boxNode.Local.Scale.X-2)) > 1e-4 {
+	if !(math.Abs(float64(boxNode.Local.Scale.X-2)) <= 1e-4) {
 		t.Fatalf("restored scaleX = %v, want 2", boxNode.Local.Scale.X)
 	}
 	if !boxNode.Visible {
@@ -619,22 +619,22 @@ func TestBindAnimClipCaptureAndBaselineRestore(t *testing.T) {
 	if boxDoc.Tint != "#00ff00" {
 		t.Fatalf("restored tint = %q, want #00ff00", boxDoc.Tint)
 	}
-	if math.Abs(float64(boxPart.Material.Metallic-0.2)) > 1e-4 {
+	if !(math.Abs(float64(boxPart.Material.Metallic-0.2)) <= 1e-4) {
 		t.Fatalf("restored metallic = %v, want 0.2", boxPart.Material.Metallic)
 	}
-	if math.Abs(float64(boxPart.Material.UVRotation-0.4)) > 1e-4 {
+	if !(math.Abs(float64(boxPart.Material.UVRotation-0.4)) <= 1e-4) {
 		t.Fatalf("restored uvRotation = %v, want 0.4", boxPart.Material.UVRotation)
 	}
-	if math.Abs(float64(heroDraw.MorphWeights()[0]-0.2)) > 1e-4 {
+	if !(math.Abs(float64(heroDraw.MorphWeights()[0]-0.2)) <= 1e-4) {
 		t.Fatalf("restored morph.blink = %v, want 0.2", heroDraw.MorphWeights()[0])
 	}
-	if math.Abs(float64(built.Lights[0].Doc.EffectiveIntensity()-2)) > 1e-4 {
+	if !(math.Abs(float64(built.Lights[0].Doc.EffectiveIntensity()-2)) <= 1e-4) {
 		t.Fatalf("restored light.intensity = %v, want 2", built.Lights[0].Doc.EffectiveIntensity())
 	}
-	if math.Abs(float64(sceneCam.Doc.EffectiveFOV()-50)) > 1e-4 {
+	if !(math.Abs(float64(sceneCam.Doc.EffectiveFOV()-50)) <= 1e-4) {
 		t.Fatalf("restored camera.fov = %v, want 50", sceneCam.Doc.EffectiveFOV())
 	}
-	if got := boxDoc.Components["stats"].(map[string]any)["charge"].(float64); math.Abs(got-10) > 1e-4 {
+	if got := boxDoc.Components["stats"].(map[string]any)["charge"].(float64); !(math.Abs(got-10) <= 1e-4) {
 		t.Fatalf("restored stats.charge = %v, want 10", got)
 	}
 }
@@ -786,7 +786,7 @@ func TestUVRotationAndTintRenderVisibly(t *testing.T) {
 		t.Fatalf("NewPlayer(subTint): %v", err)
 	}
 	pSubTint.Seek(0)
-	if got := built.Drawables[0].Parts[0].Material.BaseColor; got.X < 0.99 || got.Y > 0.01 || got.Z > 0.01 {
+	if got := built.Drawables[0].Parts[0].Material.BaseColor; !(got.X >= 0.99) || !(got.Y <= 0.01) || !(got.Z <= 0.01) {
 		t.Fatalf("sub-node tint BaseColor = %v, want red (1, 0, 0)", got)
 	}
 
@@ -889,7 +889,7 @@ func TestApplyPointersPartialEmissiveAndCameraCleanup(t *testing.T) {
 		Pointer: "/cameras/1/orthographic/ymag",
 		Values:  []float32{6},
 	}})
-	if math.Abs(float64(orthoCam.Doc.EffectiveOrthoHeight()-12)) > 1e-4 {
+	if !(math.Abs(float64(orthoCam.Doc.EffectiveOrthoHeight()-12)) <= 1e-4) {
 		t.Fatalf("after ymag=6 OrthoHeight = %v, want 12", orthoCam.Doc.EffectiveOrthoHeight())
 	}
 	// origXMag=4, origYMag=2 => xmag=8 maps to ymag=4 => OrthoHeight=8.
@@ -897,7 +897,7 @@ func TestApplyPointersPartialEmissiveAndCameraCleanup(t *testing.T) {
 		Pointer: "/cameras/1/orthographic/xmag",
 		Values:  []float32{8},
 	}})
-	if math.Abs(float64(orthoCam.Doc.EffectiveOrthoHeight()-8)) > 1e-4 {
+	if !(math.Abs(float64(orthoCam.Doc.EffectiveOrthoHeight()-8)) <= 1e-4) {
 		t.Fatalf("subsequent xmag-only OrthoHeight = %v, want 8", orthoCam.Doc.EffectiveOrthoHeight())
 	}
 }

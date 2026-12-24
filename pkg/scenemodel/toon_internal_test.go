@@ -248,7 +248,7 @@ func TestToonBand(t *testing.T) {
 		t.Fatalf("toonBand(ndl -0.5, lit) = %v, want 0: the shadow cannot brighten a band", got)
 	}
 	// Smoothness widens the shadow edge too.
-	if hard, smooth := toonBand(two, 0.8, 0.35), toonBand(soft, 0.8, 0.35); hard != 0 || smooth <= 0.1 {
+	if hard, smooth := toonBand(two, 0.8, 0.35), toonBand(soft, 0.8, 0.35); hard != 0 || !(smooth > 0.1) {
 		t.Fatalf("shadow edge at visibility 0.35 = %v hard, %v smooth; want 0 and a blend", hard, smooth)
 	}
 }

@@ -429,7 +429,7 @@ layers:
 	// Allow a few silhouette/rasterization-edge pixels to differ due to float rounding after rigid transformation, while requiring the interior texture pattern to match.
 	_, mismatched := gametest.DiffImageTolerant(frame1, frame2, 6)
 	total := renderWidth * renderHeight
-	if float64(mismatched)/float64(total) > 0.02 {
+	if !(float64(mismatched)/float64(total) <= 0.02) {
 		t.Fatalf("object-space triplanar moved frame differed from original at %d/%d pixels (%.2f%%), texture swam", mismatched, total, 100*float64(mismatched)/float64(total))
 	}
 }

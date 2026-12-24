@@ -103,10 +103,10 @@ func TestSkinEnvelopeWeightsAndDeterminism(t *testing.T) {
 		w := sm.Weights[i]
 		j := sm.Joints[i]
 		sum := w.X + w.Y + w.Z + w.W
-		if math.Abs(float64(sum-1)) > 1e-4 {
+		if !(math.Abs(float64(sum-1)) <= 1e-4) {
 			t.Fatalf("vertex %d weights sum = %g, want 1 (%v)", i, sum, w)
 		}
-		if w.X <= 0 && w.Y <= 0 && w.Z <= 0 && w.W <= 0 {
+		if !(w.X > 0) && !(w.Y > 0) && !(w.Z > 0) && !(w.W > 0) {
 			t.Fatalf("vertex %d has no positive weight", i)
 		}
 		weightFor := func(joint uint16) float32 {
@@ -120,24 +120,24 @@ func TestSkinEnvelopeWeightsAndDeterminism(t *testing.T) {
 			return acc
 		}
 		switch {
-		case pos.Y > 0.90:
+		case !(pos.Y <= 0.90):
 			hipHits++
-			if weightFor(0) < 0.9 {
+			if !(weightFor(0) >= 0.9) {
 				t.Errorf("vertex %d near hip (y=%.3f): hip weight = %.3f, want >= 0.9 (joints=%v weights=%v)", i, pos.Y, weightFor(0), j, w)
 			}
-		case math.Abs(float64(pos.Y-0.62)) < 0.03:
+		case !(math.Abs(float64(pos.Y-0.62)) >= 0.03):
 			kneeHits++
-			if weightFor(0) <= 0.1 || weightFor(1) <= 0.1 {
+			if !(weightFor(0) > 0.1) || !(weightFor(1) > 0.1) {
 				t.Errorf("vertex %d near knee (y=%.3f): hip=%.3f knee=%.3f, want both > 0.1", i, pos.Y, weightFor(0), weightFor(1))
 			}
-		case pos.Y > 0.36 && pos.Y < 0.48:
+		case !(pos.Y <= 0.36) && !(pos.Y >= 0.48):
 			shinHits++
-			if weightFor(1) < 0.8 {
+			if !(weightFor(1) >= 0.8) {
 				t.Errorf("vertex %d on shin (y=%.3f): knee weight = %.3f, want >= 0.8", i, pos.Y, weightFor(1))
 			}
-		case pos.Y < 0.25:
+		case !(pos.Y >= 0.25):
 			ankleHits++
-			if weightFor(2) < 0.4 {
+			if !(weightFor(2) >= 0.4) {
 				t.Errorf("vertex %d near ankle (y=%.3f): ankle weight = %.3f, want >= 0.4 (joints=%v weights=%v)", i, pos.Y, weightFor(2), j, w)
 			}
 		}
@@ -182,13 +182,13 @@ layers:
 	sm := built.Skins[0].PartSkinnedMesh(0)
 	for i, w := range sm.Weights {
 		sum := w.X + w.Y + w.Z + w.W
-		if math.Abs(float64(sum-1)) > 1e-4 {
+		if !(math.Abs(float64(sum-1)) <= 1e-4) {
 			t.Fatalf("vertex %d fallback weight sum = %g, want 1", i, sum)
 		}
-		if sm.Positions[i].X < 0 && sm.Joints[i][0] != 0 {
+		if !(sm.Positions[i].X >= 0) && sm.Joints[i][0] != 0 {
 			t.Errorf("left vertex %d dominant joint = %d, want 0", i, sm.Joints[i][0])
 		}
-		if sm.Positions[i].X > 0 && sm.Joints[i][0] != 1 {
+		if !(sm.Positions[i].X <= 0) && sm.Joints[i][0] != 1 {
 			t.Errorf("right vertex %d dominant joint = %d, want 1", i, sm.Joints[i][0])
 		}
 	}
@@ -245,7 +245,7 @@ layers:
 	// Moving the joint moves the skinned bounds.
 	built.Objects["root_j"].SetPosition(math3d.Vec3{X: 3, Y: 0.5, Z: 0})
 	afterJointMove := skin.WorldBounds(nil)
-	if math.Abs(float64(afterJointMove.Center().X-(before.Center().X+3))) > 1e-3 {
+	if !(math.Abs(float64(afterJointMove.Center().X-(before.Center().X+3))) <= 1e-3) {
 		t.Fatalf("after moving joint by +3 X, skin center = %v, want x=%.3f", afterJointMove.Center(), before.Center().X+3)
 	}
 }
@@ -541,11 +541,11 @@ layers:
 
 			// Built.WorldBounds and Built.AppendDrawItems must also reflect the posed bounds.
 			wb, ok := built.WorldBounds()
-			if !ok || wb.Max.X < 0.7 {
+			if !ok || !(wb.Max.X >= 0.7) {
 				t.Fatalf("Built.WorldBounds = %v (ok=%v), want Max.X >= 0.7", wb, ok)
 			}
 			items := built.AppendDrawItems(nil)
-			if len(items) != 1 || items[0].WorldBounds.Max.X < 0.7 {
+			if len(items) != 1 || !(items[0].WorldBounds.Max.X >= 0.7) {
 				t.Fatalf("AppendDrawItems WorldBounds = %+v, want Max.X >= 0.7", items)
 			}
 		})
@@ -826,7 +826,7 @@ layers:
 		}
 		for vi, w := range sm.Weights {
 			sum := w.X + w.Y + w.Z + w.W
-			if math.IsNaN(float64(sum)) || math.Abs(float64(sum-1)) > 1e-4 {
+			if math.IsNaN(float64(sum)) || !(math.Abs(float64(sum-1)) <= 1e-4) {
 				t.Fatalf("skin %d vertex %d weight sum = %v, want 1", si, vi, sum)
 			}
 		}
@@ -949,7 +949,7 @@ func TestEnvelopeWeightsAPI(t *testing.T) {
 			}
 			for i, w := range ws {
 				sum := w.X + w.Y + w.Z + w.W
-				if math.IsNaN(float64(sum)) || math.Abs(float64(sum-1)) > 1e-5 {
+				if math.IsNaN(float64(sum)) || !(math.Abs(float64(sum-1)) <= 1e-5) {
 					t.Fatalf("radius=%v vertex %d weight sum = %v, want 1", r, i, sum)
 				}
 			}
@@ -970,10 +970,10 @@ func TestEnvelopeWeightsAPI(t *testing.T) {
 		if js[0] != ([4]uint16{0, 1, 0, 0}) {
 			t.Fatalf("midpoint joints = %v, want [0 1 0 0]", js[0])
 		}
-		if math.Abs(float64(ws[0].X-0.84375)) > 1e-5 || math.Abs(float64(ws[0].Y-0.15625)) > 1e-5 || ws[0].Z != 0 || ws[0].W != 0 {
+		if !(math.Abs(float64(ws[0].X-0.84375)) <= 1e-5) || !(math.Abs(float64(ws[0].Y-0.15625)) <= 1e-5) || ws[0].Z != 0 || ws[0].W != 0 {
 			t.Fatalf("midpoint weights = %v, want (0.84375, 0.15625, 0, 0)", ws[0])
 		}
-		if js[1] != ([4]uint16{0, 0, 0, 0}) || math.Abs(float64(ws[1].X-1)) > 1e-6 {
+		if js[1] != ([4]uint16{0, 0, 0, 0}) || !(math.Abs(float64(ws[1].X-1)) <= 1e-6) {
 			t.Fatalf("endpoint-clamped vertex = (%v, %v), want joint 0 weight 1", js[1], ws[1])
 		}
 	})
@@ -992,7 +992,7 @@ func TestEnvelopeWeightsAPI(t *testing.T) {
 		if !(w.X > w.Y && w.Y > w.Z && w.Z > w.W && w.W > 0) {
 			t.Fatalf("top-4 weights not strictly descending positive: %v", w)
 		}
-		if sum := w.X + w.Y + w.Z + w.W; math.Abs(float64(sum-1)) > 1e-5 {
+		if sum := w.X + w.Y + w.Z + w.W; !(math.Abs(float64(sum-1)) <= 1e-5) {
 			t.Fatalf("top-4 weight sum = %v, want 1", sum)
 		}
 	})
@@ -1219,10 +1219,10 @@ layers:
 	if p0.Skin == nil || p1.Skin == nil {
 		t.Fatal("expected Part.Skin populated on every primitive part")
 	}
-	if p0.Material.BaseColorTexture == nil || math.Abs(float64(p0.Material.Metallic-0.2)) > 1e-5 || math.Abs(float64(p0.Material.Roughness-0.4)) > 1e-5 {
+	if p0.Material.BaseColorTexture == nil || !(math.Abs(float64(p0.Material.Metallic-0.2)) <= 1e-5) || !(math.Abs(float64(p0.Material.Roughness-0.4)) <= 1e-5) {
 		t.Fatalf("part 0 lost material properties: tex=%v metallic=%v roughness=%v", p0.Material.BaseColorTexture != nil, p0.Material.Metallic, p0.Material.Roughness)
 	}
-	if math.Abs(float64(p1.Material.Roughness-0.8)) > 1e-5 {
+	if !(math.Abs(float64(p1.Material.Roughness-0.8)) <= 1e-5) {
 		t.Fatalf("part 1 roughness = %v, want 0.8", p1.Material.Roughness)
 	}
 	if len(p1.VertexColors) != len(p1.Mesh.Positions) {
@@ -1230,10 +1230,10 @@ layers:
 	}
 	for i, pos := range p1.Mesh.Positions {
 		c := p1.VertexColors[i]
-		if pos.X < 0 && !(c.X > 0.9 && c.Z < 0.2) {
+		if !(pos.X >= 0) && !(c.X > 0.9 && c.Z < 0.2) {
 			t.Fatalf("part 1 left vertex %d color = %v, want red", i, c)
 		}
-		if pos.X >= 0 && !(c.Z > 0.9 && c.X < 0.2) {
+		if !(pos.X < 0) && !(c.Z > 0.9 && c.X < 0.2) {
 			t.Fatalf("part 1 right vertex %d color = %v, want blue", i, c)
 		}
 	}
@@ -1282,7 +1282,7 @@ layers:
 	beforeBounds := skin.WorldBounds(nil)
 	built.Objects["knee"].SetRotation(math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 1.2))
 	afterBounds := skin.WorldBounds(nil)
-	if afterBounds.Max.X <= beforeBounds.Max.X+0.15 {
+	if !(afterBounds.Max.X > beforeBounds.Max.X+0.15) {
 		t.Fatalf("knee rotation did not swing lower bounds along +X: before=%v after=%v", beforeBounds, afterBounds)
 	}
 	bentFrame := renderBuiltFrame(t, built, r, sr, w, h)
@@ -1431,19 +1431,19 @@ layers:
 	if len(skin.Drawable.Parts) != 2 {
 		t.Fatalf("len(Parts) = %d, want 2 (only Body mesh)", len(skin.Drawable.Parts))
 	}
-	if math.Abs(float64(skin.Drawable.Parts[0].Material.Roughness-0.3)) > 1e-5 {
+	if !(math.Abs(float64(skin.Drawable.Parts[0].Material.Roughness-0.3)) <= 1e-5) {
 		t.Fatalf("part 0 roughness = %v, want 0.3", skin.Drawable.Parts[0].Material.Roughness)
 	}
 	if len(skin.Drawable.Parts[1].VertexColors) != len(skin.Drawable.Parts[1].Mesh.Positions) {
 		t.Fatalf("part 1 VertexColors len = %d, want %d", len(skin.Drawable.Parts[1].VertexColors), len(skin.Drawable.Parts[1].Mesh.Positions))
 	}
 	wb := skin.WorldBounds(nil)
-	if wb.Max.X > 1.0 {
+	if !(wb.Max.X <= 1.0) {
 		t.Fatalf("WorldBounds included Decoy mesh: %v", wb)
 	}
 	built.Objects["root_j"].SetPosition(math3d.Vec3{X: 2, Y: 0.9, Z: 0})
 	moved := skin.WorldBounds(nil)
-	if math.Abs(float64(moved.Center().X-(wb.Center().X+2))) > 1e-3 {
+	if !(math.Abs(float64(moved.Center().X-(wb.Center().X+2))) <= 1e-3) {
 		t.Fatalf("moving root_j by +2 X gave center %v, want x=%.3f", moved.Center(), wb.Center().X+2)
 	}
 }

@@ -548,7 +548,7 @@ layers:
 		t.Fatalf("prepareScene(dry): %v", err)
 	}
 	dryInfo := r.ShadowInfo()
-	if !dryInfo.Directional.Active || dryInfo.Directional.Extent <= 0 {
+	if !dryInfo.Directional.Active || !(dryInfo.Directional.Extent > 0) {
 		t.Fatalf("prepareScene(dry) ShadowInfo.Directional = %+v, want Active=true Extent>0", dryInfo.Directional)
 	}
 

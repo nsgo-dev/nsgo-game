@@ -229,7 +229,7 @@ layers:
 	for i, w := range want {
 		g := got[i]
 		moved := w.Pos.Add(physics3d.Vec3{X: 1})
-		if g.Tag != "row" || g.Pos.Sub(moved).Len() > 1e-5 || g.Shape.Box.HalfExtents.Sub(w.Shape.Box.HalfExtents).Len() > 1e-6 {
+		if g.Tag != "row" || !(g.Pos.Sub(moved).Len() <= 1e-5) || !(g.Shape.Box.HalfExtents.Sub(w.Shape.Box.HalfExtents).Len() <= 1e-6) {
 			t.Fatalf("row body %d = (tag %q, pos %v, half %v), want (row, %v moved 1 along X, %v)", i, g.Tag, g.Pos, g.Shape.Box.HalfExtents, w.Pos, w.Shape.Box.HalfExtents)
 		}
 	}

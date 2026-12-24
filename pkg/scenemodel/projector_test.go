@@ -588,11 +588,11 @@ layers:
 		wantUp := q.RotateVec3(math3d.Vec3Up())
 
 		rig := built.LightRig()
-		if len(rig.Spot) != 1 || rig.Spot[0].Up.Sub(wantUp).Len() > 1e-5 {
+		if len(rig.Spot) != 1 || !(rig.Spot[0].Up.Sub(wantUp).Len() <= 1e-5) {
 			t.Fatalf("rotX=%v: LightRig.Spot[0].Up = %v, want %v", rotX, rig.Spot[0].Up, wantUp)
 		}
 		_, local := built.SceneLights()
-		if len(local) != 1 || local[0].Up.Sub(wantUp).Len() > 1e-5 {
+		if len(local) != 1 || !(local[0].Up.Sub(wantUp).Len() <= 1e-5) {
 			t.Fatalf("rotX=%v: SceneLights local[0].Up = %v, want %v", rotX, local[0].Up, wantUp)
 		}
 	}
@@ -601,7 +601,7 @@ layers:
 	built.Lights[0].Doc.Shadows = true
 	spotNode.Local.Rot = math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, float32(-math.Pi/2))
 	_, _, shadowSpot := built.ShadowLights()
-	if shadowSpot == nil || shadowSpot.Up.Sub(math3d.Vec3{Z: -1}).Len() > 1e-5 {
+	if shadowSpot == nil || !(shadowSpot.Up.Sub(math3d.Vec3{Z: -1}).Len() <= 1e-5) {
 		t.Fatalf("ShadowLights spot Up = %v, want (0,0,-1)", shadowSpot)
 	}
 
@@ -702,13 +702,13 @@ layers:
 				t.Fatalf("%s: non-finite axis dir=%v up=%v", label, dir, up)
 			}
 		}
-		if math.Abs(float64(dir.Len()-1)) > 1e-5 {
+		if !(math.Abs(float64(dir.Len()-1)) <= 1e-5) {
 			t.Errorf("%s: |dir| = %v, want 1 (dir=%v)", label, dir.Len(), dir)
 		}
-		if math.Abs(float64(up.Len()-1)) > 1e-5 {
+		if !(math.Abs(float64(up.Len()-1)) <= 1e-5) {
 			t.Errorf("%s: |up| = %v, want 1 (up=%v)", label, up.Len(), up)
 		}
-		if math.Abs(float64(dir.Dot(up))) > 1e-5 {
+		if !(math.Abs(float64(dir.Dot(up))) <= 1e-5) {
 			t.Errorf("%s: dir.Dot(up) = %v, want 0 (dir=%v, up=%v)", label, dir.Dot(up), dir, up)
 		}
 	}

@@ -219,7 +219,7 @@ func TestRendererLODCrossFadeZeroHolesStandardAndReversedZ(t *testing.T) {
 						gotNormal = true
 					}
 				}
-				if !gotNormal || !gotInvert || math.Abs(float64(fadeSum-1)) > 1e-5 {
+				if !gotNormal || !gotInvert || !(math.Abs(float64(fadeSum-1)) <= 1e-5) {
 					t.Fatalf("z=17.5 draws = %+v, want complementary normal+invert summing to 1", planMid.Opaque)
 				}
 				if !revZ {

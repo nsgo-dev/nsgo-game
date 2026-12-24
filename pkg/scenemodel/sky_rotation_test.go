@@ -130,7 +130,7 @@ func assertIrradianceRotated(t *testing.T, plain, rotated render3d.IrradianceSH,
 		got := rotated.Evaluate(n)
 		want := plain.Evaluate(inverse.TransformDir(n))
 		for ch := range 3 {
-			if d := got[ch] - want[ch]; d > tol*scale || d < -tol*scale {
+			if d := got[ch] - want[ch]; !(d <= tol*scale) || !(d >= -tol*scale) {
 				t.Fatalf("irradiance at %v channel %d = %v, want %v (the unrotated SH rotated by the sky rotation)", n, ch, got[ch], want[ch])
 			}
 		}
@@ -142,7 +142,7 @@ func TestBuildEnvironmentRotatesHDRSkyAndIBL(t *testing.T) {
 	for _, radianceSize := range []uint32{0, 64} {
 		plain := buildSkyEnvironment(t, sceneformat.SkyDoc{Kind: sceneformat.SkyHDR, HDR: "env/spot.hdr", RadianceSize: radianceSize})
 		const cosTol = 0.97 // about 14 degrees: a few texels of the 16-texel prefilter base level
-		if d := peakDirection(plain.SkyCubemap).Dot(skySpotDir); d < cosTol {
+		if d := peakDirection(plain.SkyCubemap).Dot(skySpotDir); !(d >= cosTol) {
 			t.Fatalf("radianceSize %d: unrotated sky peak is %v from the spot (dot %v)", radianceSize, peakDirection(plain.SkyCubemap), d)
 		}
 		for _, angles := range [][3]float32{{0, math.Pi / 2, 0}, {math.Pi / 2, 0, 0}, {0, 0, math.Pi / 2}, {0.4, 1.1, -0.3}} {
@@ -152,10 +152,10 @@ func TestBuildEnvironmentRotatesHDRSkyAndIBL(t *testing.T) {
 			}
 			want := rotation.TransformDir(skySpotDir)
 			env := buildSkyEnvironment(t, sceneformat.SkyDoc{Kind: sceneformat.SkyHDR, HDR: "env/spot.hdr", Rotation: angles, RadianceSize: radianceSize})
-			if got := peakDirection(env.SkyCubemap); got.Dot(want) < cosTol {
+			if got := peakDirection(env.SkyCubemap); !(got.Dot(want) >= cosTol) {
 				t.Errorf("radianceSize %d rotation %v: skybox peak %v, want %v", radianceSize, angles, got, want)
 			}
-			if got := peakDirection(env.IBLPrefilter); got.Dot(want) < cosTol {
+			if got := peakDirection(env.IBLPrefilter); !(got.Dot(want) >= cosTol) {
 				t.Errorf("radianceSize %d rotation %v: prefilter peak %v, want %v with the skybox", radianceSize, angles, got, want)
 			}
 			assertIrradianceRotated(t, plain.IBLIrradiance, env.IBLIrradiance, rotation, 0.05)
@@ -168,7 +168,7 @@ func TestBuildEnvironmentRotatesGradientSkyAndIBL(t *testing.T) {
 	plain := buildSkyEnvironment(t, sky)
 	zenith := plain.SkyCubemap.Sample(math3d.Vec3{Y: 1})
 	ground := plain.SkyCubemap.Sample(math3d.Vec3{Y: -1})
-	if zenith[0] <= zenith[2] || ground[2] <= ground[0] {
+	if !(zenith[0] > zenith[2]) || !(ground[2] > ground[0]) {
 		t.Fatalf("unrotated gradient zenith %v ground %v, want a red zenith and a blue ground", zenith, ground)
 	}
 	for _, angles := range [][3]float32{{math.Pi / 2, 0, 0}, {0, 0, math.Pi / 2}, {math.Pi, 0, 0}, {0.4, 1.1, -0.3}} {

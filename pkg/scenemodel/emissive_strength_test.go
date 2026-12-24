@@ -58,7 +58,7 @@ layers:
 	}
 	got := emissiveByObject(built)
 	plain := got["lamp"]
-	if plain.X < 0.99 || plain.X > 1 {
+	if !(plain.X >= 0.99) || !(plain.X <= 1) {
 		t.Fatalf("lamp emissive = %v, want a red channel of 1 for #ffd28a", plain)
 	}
 	assertVec3Near(t, "lamp_hdr emissive", got["lamp_hdr"], plain.Scale(2.5), 1e-6)
@@ -100,7 +100,7 @@ layers:
 	if err != nil {
 		t.Fatalf("EmissiveStrength: %v", err)
 	}
-	if math.Abs(float64(strength-2.5)) > 1e-5 {
+	if !(math.Abs(float64(strength-2.5)) <= 1e-5) {
 		t.Fatalf("emissiveStrength = %v, want 2.5", strength)
 	}
 	assertVec3Near(t, "exported emissiveFactor x strength", gm.EmissiveFactor.Scale(strength), want, 1e-5)

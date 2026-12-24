@@ -318,12 +318,12 @@ seed: 11
 		t.Fatal("attached handle should be alive")
 	}
 	sp := hAtt.resolve()
-	if sp.emitter.Position.Sub(math3d.Vec3{X: 3, Y: 5, Z: 5}).Len() > 1e-4 {
+	if !(sp.emitter.Position.Sub(math3d.Vec3{X: 3, Y: 5, Z: 5}).Len() <= 1e-4) {
 		t.Fatalf("attached spawn pos = %v, want (3,5,5)", sp.emitter.Position)
 	}
 	node.SetPosition(math3d.Vec3{X: 10, Y: 4, Z: 5})
 	r.StepParticles(dt)
-	if sp.emitter.Position.Sub(math3d.Vec3{X: 10, Y: 5, Z: 5}).Len() > 1e-4 {
+	if !(sp.emitter.Position.Sub(math3d.Vec3{X: 10, Y: 5, Z: 5}).Len() <= 1e-4) {
 		t.Fatalf("attached spawn pos after move = %v, want (10,5,5)", sp.emitter.Position)
 	}
 	hAtt.StopAndClear()
@@ -521,21 +521,21 @@ seed: 77
 	built.StepParticles(10 * time.Millisecond)
 
 	// 1) Default attach follows hand bone world position and rotation, ignores scale.
-	if fxHand.Emitter.Position.Sub(math3d.Vec3{X: 4, Y: 5, Z: 6}).Len() > 1e-4 {
+	if !(fxHand.Emitter.Position.Sub(math3d.Vec3{X: 4, Y: 5, Z: 6}).Len() <= 1e-4) {
 		t.Fatalf("fx_hand pos = %v, want (4,5,6)", fxHand.Emitter.Position)
 	}
 	// +Y rotated 90deg around +Z is (-1, 0, 0).
 	dirHand := fxHand.Emitter.Rotation.RotateVec3(math3d.Vec3{Y: 1})
-	if dirHand.Sub(math3d.Vec3{X: -1, Y: 0, Z: 0}).Len() > 1e-4 {
+	if !(dirHand.Sub(math3d.Vec3{X: -1, Y: 0, Z: 0}).Len() <= 1e-4) {
 		t.Fatalf("fx_hand emission dir = %v, want (-1,0,0)", dirHand)
 	}
 
 	// 2) follow: {rotation: false} keeps emission world-aligned (+Y) while bone rotates.
-	if fxNoRot.Emitter.Position.Sub(math3d.Vec3{X: 4, Y: 5, Z: 6}).Len() > 1e-4 {
+	if !(fxNoRot.Emitter.Position.Sub(math3d.Vec3{X: 4, Y: 5, Z: 6}).Len() <= 1e-4) {
 		t.Fatalf("fx_norot pos = %v, want (4,5,6)", fxNoRot.Emitter.Position)
 	}
 	dirNoRot := fxNoRot.Emitter.Rotation.RotateVec3(math3d.Vec3{Y: 1})
-	if dirNoRot.Sub(math3d.Vec3{X: 0, Y: 1, Z: 0}).Len() > 1e-4 {
+	if !(dirNoRot.Sub(math3d.Vec3{X: 0, Y: 1, Z: 0}).Len() <= 1e-4) {
 		t.Fatalf("fx_norot emission dir = %v, want (0,1,0)", dirNoRot)
 	}
 
@@ -553,17 +553,17 @@ seed: 77
 	}
 	pBase := readVec3(rawBase, 0).Sub(fxHand.Emitter.Position).Len()
 	pScaled := readVec3(rawScaled, 0).Sub(fxScaled.Emitter.Position).Len()
-	if math.Abs(float64(pScaled-2*pBase)) > 1e-3 {
+	if !(math.Abs(float64(pScaled-2*pBase)) <= 1e-3) {
 		t.Fatalf("follow.scale radius = %v, want 2x %v (%v)", pScaled, pBase, 2*pBase)
 	}
 	sBase := readVec3(rawBase, 12).Len()
 	sScaled := readVec3(rawScaled, 12).Len()
-	if math.Abs(float64(sScaled-2*sBase)) > 1e-3 {
+	if !(math.Abs(float64(sScaled-2*sBase)) <= 1e-3) {
 		t.Fatalf("follow.scale particle size = %v, want 2x %v (%v)", sScaled, sBase, 2*sBase)
 	}
 
 	// 4) glTF socket attachment follows Socket_HandR (normalized name "HandR").
-	if fxSocket.Emitter.Position.Sub(math3d.Vec3{X: 0.5, Y: 2.5, Z: 0}).Len() > 1e-4 {
+	if !(fxSocket.Emitter.Position.Sub(math3d.Vec3{X: 0.5, Y: 2.5, Z: 0}).Len() <= 1e-4) {
 		t.Fatalf("fx_socket pos = %v, want (0.5,2.5,0)", fxSocket.Emitter.Position)
 	}
 

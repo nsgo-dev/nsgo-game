@@ -129,7 +129,7 @@ layers:
 	if int(litOff)-int(centerOff) > 10 {
 		t.Fatalf("expected unshadowed direct lighting when receiveShadow=false: lit=%d center=%d", litOff, centerOff)
 	}
-	if math.Abs(float64(centerOff)-float64(litOn)) > 15 {
+	if !(math.Abs(float64(centerOff)-float64(litOn)) <= 15) {
 		t.Fatalf("expected receiveShadow=false center (%d) to match lit floor (%d)", centerOff, litOn)
 	}
 }
@@ -571,7 +571,7 @@ layers:
 	center := img.RGBAAt(48, 48)
 	lit := img.RGBAAt(12, 48)
 	// Must remain unshadowed (no collision with decal owner bit) and must skip its own red decal (neutral gray, not red).
-	if math.Abs(float64(center.R)-float64(lit.R)) > 15 {
+	if !(math.Abs(float64(center.R)-float64(lit.R)) <= 15) {
 		t.Fatalf("expected unshadowed floor center (%d) to match lit floor (%d)", center.R, lit.R)
 	}
 	if int(center.R)-int(center.G) > 15 {

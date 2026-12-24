@@ -204,7 +204,7 @@ func TestExportGLBMaterialLayersFromCode(t *testing.T) {
 					t.Fatalf("TANGENT has %d values, want 3", len(tangents))
 				}
 				for i, tg := range tangents {
-					if math.Abs(float64(tg.X-tc.want.X)) > 1e-5 || math.Abs(float64(tg.Y)) > 1e-5 || math.Abs(float64(tg.Z)) > 1e-5 || tg.W != tc.want.W {
+					if !(math.Abs(float64(tg.X-tc.want.X)) <= 1e-5) || !(math.Abs(float64(tg.Y)) <= 1e-5) || !(math.Abs(float64(tg.Z)) <= 1e-5) || tg.W != tc.want.W {
 						t.Errorf("tangent %d = %+v, want %+v", i, tg, tc.want)
 					}
 				}

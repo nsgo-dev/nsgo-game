@@ -187,9 +187,7 @@ layers:
 		for _, inst := range visAll {
 			p := math3d.Vec3{X: inst.Transform[12], Y: inst.Transform[13], Z: inst.Transform[14]}
 			d := p.Sub(cam.Pos).Len() - 0.5*1.4
-			if d < minDist {
-				minDist = d
-			}
+			minDist = min(minDist, d)
 		}
 		// Place minDist at 93% through a 2 m fade span so smoothstep fade is ~0.014 < 0.03125 (0.5/16).
 		return world3d.QualityProfile{DensityScale: 1, MaxDistance: minDist + 0.14, FadeStartRatio: (minDist - 1.86) / (minDist + 0.14)}
@@ -219,7 +217,7 @@ layers:
 			t.Fatalf("%s: tinyQ produced 0 uploaded instances; want >0 uploaded with 0 < Fade < 0.03125", name)
 		}
 		for _, inst := range visTiny {
-			if inst.Fade <= 0 || inst.Fade >= 0.03125 {
+			if !(inst.Fade > 0) || !(inst.Fade < 0.03125) {
 				t.Fatalf("%s: tinyQ instance Fade=%v, want in (0, 0.03125) to test GPU Bayer full discard", name, inst.Fade)
 			}
 		}
@@ -428,10 +426,10 @@ layers:
 	}
 	tipSpan := maxTipX - minTipX
 	baseSpan := maxBaseX - minBaseX
-	if tipSpan < 4.0 {
+	if !(tipSpan >= 4.0) {
 		t.Fatalf("wind sway tip X span = %.2f px (want >= 4.0 px)", tipSpan)
 	}
-	if baseSpan >= tipSpan*0.5 {
+	if !(baseSpan < tipSpan*0.5) {
 		t.Fatalf("stem base moved too much relative to tip: baseSpan=%.2f px, tipSpan=%.2f px", baseSpan, tipSpan)
 	}
 }
@@ -551,7 +549,7 @@ layers:
 		Strength: 1.4,
 	}})
 	pushRightX := tipCenterX(renderSoftFrame(t, sr, r, cam, core.RGB(0x000000)))
-	if pushRightX <= neutralX+3.0 {
+	if !(pushRightX > neutralX+3.0) {
 		t.Fatalf("left sphere failed to bend tip right: neutralX=%.2f pushRightX=%.2f", neutralX, pushRightX)
 	}
 
@@ -562,7 +560,7 @@ layers:
 		Strength: 1.4,
 	}})
 	pushLeftX := tipCenterX(renderSoftFrame(t, sr, r, cam, core.RGB(0x000000)))
-	if pushLeftX >= neutralX-3.0 {
+	if !(pushLeftX < neutralX-3.0) {
 		t.Fatalf("right sphere failed to bend tip left: neutralX=%.2f pushLeftX=%.2f", neutralX, pushLeftX)
 	}
 
@@ -575,7 +573,7 @@ layers:
 		Strength:    1.4,
 	}})
 	capsuleRightX := tipCenterX(renderSoftFrame(t, sr, r, cam, core.RGB(0x000000)))
-	if capsuleRightX <= neutralX+3.0 {
+	if !(capsuleRightX > neutralX+3.0) {
 		t.Fatalf("left capsule failed to bend tip right: neutralX=%.2f capsuleRightX=%.2f", neutralX, capsuleRightX)
 	}
 
@@ -760,10 +758,10 @@ layers:
 			rightOn := sampleFloorAt(imgOn, cam, rightPt)
 			leftOff := sampleFloorAt(imgOff, cam, leftPt)
 
-			if leftOff-leftOn < 100 {
+			if !(leftOff-leftOn >= 100) {
 				t.Fatalf("%s: expected foliage to cast shadow on left floor: leftOn=%.1f leftOff=%.1f (rightOn=%.1f)", tc.name, leftOn, leftOff, rightOn)
 			}
-			if rightOn-leftOn < 100 {
+			if !(rightOn-leftOn >= 100) {
 				t.Fatalf("%s: expected alpha-cutout right floor to stay lit vs shadowed left floor: leftOn=%.1f rightOn=%.1f", tc.name, leftOn, rightOn)
 			}
 
@@ -814,10 +812,10 @@ layers:
 		leftBent := sampleFloorAt(imgBent, cam, leftPt)
 		farRightBent := sampleFloorAt(imgBent, cam, farRightPt)
 
-		if leftBent <= leftRest+100 {
+		if !(leftBent > leftRest+100) {
 			t.Fatalf("bent canopy shadow did not uncover left floor: leftRest=%.1f leftBent=%.1f", leftRest, leftBent)
 		}
-		if farRightRest-farRightBent < 100 {
+		if !(farRightRest-farRightBent >= 100) {
 			t.Fatalf("bent canopy shadow did not shift onto far-right floor: farRightRest=%.1f farRightBent=%.1f", farRightRest, farRightBent)
 		}
 	})
@@ -1022,7 +1020,7 @@ layers:
 	}
 	topRestX := topRestSum / float64(topRestCnt)
 	topWindX := topWindSum / float64(topWindCnt)
-	if math.Abs(topWindX-topRestX) < 3.0 {
+	if !(math.Abs(topWindX-topRestX) >= 3.0) {
 		t.Fatalf("rotated canopy with local_pos.y==0 failed to sway via local_y_row: restX=%.2f windX=%.2f", topRestX, topWindX)
 	}
 
@@ -1035,7 +1033,7 @@ layers:
 	}
 	aboveX := aboveSum / float64(aboveCnt)
 	belowX := belowSum / float64(belowCnt)
-	if math.Abs(aboveX-belowX) > 2.5 {
+	if !(math.Abs(aboveX-belowX) <= 2.5) {
 		t.Fatalf("trunk/canopy tore apart at seam: canopyBottomX=%.2f trunkTopX=%.2f", aboveX, belowX)
 	}
 }
@@ -1278,10 +1276,10 @@ layers:
 	gCnt1, gSum1 := countGreenPixels(imgLayer, 0, h/2)
 	rCnt1, rSum1 := countRed(imgLayer)
 	gLayerX, rLayerX := gSum1/float64(gCnt1), rSum1/float64(rCnt1)
-	if math.Abs(gLayerX-gRestX) < 3.0 {
+	if !(math.Abs(gLayerX-gRestX) >= 3.0) {
 		t.Fatalf("wind layer with [1e20, 0] direction failed to sway: restX=%.2f layerX=%.2f", gRestX, gLayerX)
 	}
-	if math.Abs(rLayerX-rRestX) > 0.5 {
+	if !(math.Abs(rLayerX-rRestX) <= 0.5) {
 		t.Fatalf("static layer unexpectedly moved without global fallback: restX=%.2f layerX=%.2f", rRestX, rLayerX)
 	}
 
@@ -1291,7 +1289,7 @@ layers:
 	imgFallback := renderSoftFrame(t, sr, r, cam, core.RGB(0x000000))
 	gCnt2, gSum2 := countGreenPixels(imgFallback, 0, h/2)
 	gFallbackX := gSum2 / float64(gCnt2)
-	if (gFallbackX-gRestX)*(gLayerX-gRestX) >= 0 {
+	if !((gFallbackX-gRestX)*(gLayerX-gRestX) < 0) {
 		t.Fatalf("invalid layer direction did not fall back to opposite global.Direction: restX=%.2f +X=%.2f fallback-X=%.2f", gRestX, gLayerX, gFallbackX)
 	}
 
@@ -1309,7 +1307,7 @@ layers:
 	if rCntCap < 8 {
 		t.Fatalf("degenerate zero-length capsule produced invalid rendering: red pixels=%d", rCntCap)
 	}
-	if rCapX := rSumCap / float64(rCntCap); rCapX <= rRestX+2.0 {
+	if rCapX := rSumCap / float64(rCntCap); !(rCapX > rRestX+2.0) {
 		t.Fatalf("degenerate zero-length capsule on left of red blade did not push it right: restX=%.2f capX=%.2f", rRestX, rCapX)
 	}
 }
@@ -1582,7 +1580,7 @@ layers:
 			t.Fatalf("expected equal canopy count for faded shadow check: solid=%d faded=%d", len(visSolid), len(visFaded))
 		}
 		for i, inst := range visFaded {
-			if inst.Fade <= 0 || inst.Fade >= 0.75 {
+			if !(inst.Fade > 0) || !(inst.Fade < 0.75) {
 				t.Fatalf("visFaded[%d].Fade = %v, want in (0, 0.75)", i, inst.Fade)
 			}
 		}
@@ -1648,7 +1646,7 @@ layers:
 		if !infoSway.Active || math.IsNaN(float64(infoSway.Extent)) || math.IsInf(float64(infoSway.Extent), 0) {
 			t.Fatalf("non-finite BoundingRadius/Scale poisoned directional shadow info: %+v", infoSway)
 		}
-		if infoSway.Extent <= extentRest {
+		if !(infoSway.Extent > extentRest) {
 			t.Fatalf("horizontal wind sway did not expand directional shadow extent: rest=%.3f sway=%.3f", extentRest, infoSway.Extent)
 		}
 	})

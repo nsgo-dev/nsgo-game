@@ -101,7 +101,7 @@ layers:
 	}
 	// World scale: X = 2 * 1.5 = 3 -> width = 2 * 3 = 6 -> halfWidth = 3.
 	// Y = 3 * 0.5 = 1.5 -> height = 1 * 1.5 = 1.5 -> halfHeight = 0.75.
-	if math.Abs(float64(cl.HalfWidth-3.0)) > 1e-4 || math.Abs(float64(cl.HalfHeight-0.75)) > 1e-4 {
+	if !(math.Abs(float64(cl.HalfWidth-3.0)) <= 1e-4) || !(math.Abs(float64(cl.HalfHeight-0.75)) <= 1e-4) {
 		t.Fatalf("half extents = (%v, %v), want (3, 0.75)", cl.HalfWidth, cl.HalfHeight)
 	}
 	if !cl.Direction.ApproxEqual(math3d.Vec3{Y: -1}, 1e-3) {

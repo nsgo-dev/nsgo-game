@@ -161,7 +161,7 @@ func TestExportGLBChannelTimesAndInterpolation(t *testing.T) {
 	if got := anim.Channels[1].Sample(0.75).Scale; got != (math3d.Vec3{X: 1, Y: 1, Z: 1}) {
 		t.Errorf("STEP scale at 0.75s = %v, want the held first key", got)
 	}
-	if got := anim.Channels[2].Sample(0.5).Rotation; got.Y <= 0 || got.W <= 0 {
+	if got := anim.Channels[2].Sample(0.5).Rotation; !(got.Y > 0) || !(got.W > 0) {
 		t.Errorf("CUBICSPLINE rotation at 0.5s = %v, want between its two keys", got)
 	}
 
@@ -305,7 +305,7 @@ func TestExportUSDZChannelTimesAndInterpolation(t *testing.T) {
 		t.Fatalf("loaded animations = %+v, want one with the translation channel", doc.Animations)
 	}
 	ch := doc.Animations[0].Channels[0]
-	if ch.Path != gltf.PathTranslation || len(ch.Times) != 2 || math.Abs(float64(ch.Times[1]-2)) > 1e-6 {
+	if ch.Path != gltf.PathTranslation || len(ch.Times) != 2 || !(math.Abs(float64(ch.Times[1]-2)) <= 1e-6) {
 		t.Errorf("translation channel = %s times %v, want its own times [0 2]", ch.Path, ch.Times)
 	}
 	assertExportVec3Near(t, "translation at 1s", ch.Sample(1).Translation, math3d.Vec3{X: 2}, 1e-5)

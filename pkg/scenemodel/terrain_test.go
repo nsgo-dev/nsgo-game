@@ -404,7 +404,7 @@ func TestSceneTerrainFourLayerGoldenFullAndNoGPUCompute(t *testing.T) {
 		}
 	}
 	matchRatio := float64(matchedPixels) / float64(totalPixels)
-	if matchRatio < 0.85 {
+	if !(matchRatio >= 0.85) {
 		t.Fatalf("scene terrain matched only %.1f%% of terrain_four_layer.png pixels (want >= 85%%)", matchRatio*100)
 	}
 
@@ -731,7 +731,7 @@ func TestSceneTerrainHeightfieldColliderSharesHeightmap(t *testing.T) {
 	}
 	body := ps.Bodies3D["sphere"]
 	// Ground height is 3.0, sphere radius is 0.5 -> resting Y ~3.5.
-	if math.Abs(float64(body.Pos.Y-3.5)) > 0.15 {
+	if !(math.Abs(float64(body.Pos.Y-3.5)) <= 0.15) {
 		t.Fatalf("sphere resting Y = %.3f, want ~3.5", body.Pos.Y)
 	}
 }
@@ -978,7 +978,7 @@ func TestTerrainSetHoleAndInvalidateWorldRectSyncsVisualAndPhysics(t *testing.T)
 	for range 120 {
 		w.Step(dt)
 	}
-	if ballHole.Pos.Y > 0.0 {
+	if !(ballHole.Pos.Y <= 0.0) {
 		t.Fatalf("dynamic sphere did not fall through Terrain.SetHole cutout: Y=%v", ballHole.Pos.Y)
 	}
 
@@ -990,13 +990,13 @@ func TestTerrainSetHoleAndInvalidateWorldRectSyncsVisualAndPhysics(t *testing.T)
 		}
 	}
 	tr.InvalidateWorldRect(2.0, 2.0, 4.0, 4.0)
-	if node.LocalBounds.Max.Y < 11.9 {
+	if !(node.LocalBounds.Max.Y >= 11.9) {
 		t.Fatalf("Node.LocalBounds.Max.Y = %v, want >= 12.0", node.LocalBounds.Max.Y)
 	}
-	if tr.Collider.Bounds.Max().Y < 12.0 {
+	if !(tr.Collider.Bounds.Max().Y >= 12.0) {
 		t.Fatalf("Collider.Bounds.Max().Y = %v, want >= 12.0", tr.Collider.Bounds.Max().Y)
 	}
-	if py, ok := tr.Collider.HeightAt(3.0, 3.0); !ok || math.Abs(float64(py-12.0)) > 1e-4 {
+	if py, ok := tr.Collider.HeightAt(3.0, 3.0); !ok || !(math.Abs(float64(py-12.0)) <= 1e-4) {
 		t.Fatalf("Collider.HeightAt(3,3) after InvalidateWorldRect = (%v, %v), want (12.0, true)", py, ok)
 	}
 }

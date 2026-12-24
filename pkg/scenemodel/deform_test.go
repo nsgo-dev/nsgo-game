@@ -147,7 +147,7 @@ layers:
 	if got, want := d.Node.LocalBounds, mesh.Bounds(); got != want {
 		t.Fatalf("LocalBounds %v, want the deformed mesh's %v", got, want)
 	}
-	if d.Node.LocalBounds.Max.X < 0.6 {
+	if !(d.Node.LocalBounds.Max.X >= 0.6) {
 		t.Fatalf("LocalBounds %v do not reach the bent pipe's end", d.Node.LocalBounds)
 	}
 	mc, ok := d.Node.Collider.(*scene3d.MeshCollider)

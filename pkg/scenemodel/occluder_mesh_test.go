@@ -289,7 +289,7 @@ func TestMeshOccluderPlacement(t *testing.T) {
 			if len(built.Occluders) != 1 {
 				t.Fatalf("len(built.Occluders) = %d, want 1", len(built.Occluders))
 			}
-			if got := built.Occluders[0].LocalBounds.Center(); got.Sub(tc.center).Len() > 1e-5 {
+			if got := built.Occluders[0].LocalBounds.Center(); !(got.Sub(tc.center).Len() <= 1e-5) {
 				t.Fatalf("occluder center = %v, want %v", got, tc.center)
 			}
 			if len(objectDrawables(built, "building")) != 1 {

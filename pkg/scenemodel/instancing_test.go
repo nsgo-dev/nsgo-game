@@ -153,10 +153,10 @@ func TestInstancedModelDrawsEveryInstanceInOneDrawCall(t *testing.T) {
 	if d.Instances == nil || len(d.Instances.Transforms) != 1000 || d.Instances.Transforms[999].Pos != translations[999] {
 		t.Fatalf("Instances = %+v, want the 1000 translations", d.Instances)
 	}
-	if b := d.Node.LocalBounds; b.Min.X > -39.4 || b.Max.X < 39.4 || b.Min.Z > -24.4 || b.Max.Z < 24.4 {
+	if b := d.Node.LocalBounds; !(b.Min.X <= -39.4) || !(b.Max.X >= 39.4) || !(b.Min.Z <= -24.4) || !(b.Max.Z >= 24.4) {
 		t.Fatalf("LocalBounds = %+v, want every instance", b)
 	}
-	if wb, ok := built.WorldBounds(); !ok || wb.Min.X > -39.4 || wb.Max.X < 39.4 || wb.Min.Z > -24.4 || wb.Max.Z < 24.4 {
+	if wb, ok := built.WorldBounds(); !ok || !(wb.Min.X <= -39.4) || !(wb.Max.X >= 39.4) || !(wb.Min.Z <= -24.4) || !(wb.Max.Z >= 24.4) {
 		t.Fatalf("WorldBounds = %+v, %v, want every instance", wb, ok)
 	}
 	if items := built.AppendDrawItems(nil); len(items) != 0 {
@@ -204,7 +204,7 @@ func TestInstancedModelBoundsAfterGeometryChanged(t *testing.T) {
 	built := buildInstanced(t, glb, false)
 	d := built.Drawables[0]
 	built.GeometryChanged(d)
-	if b := d.Node.LocalBounds; b.Min.X > -5.4 || b.Max.X < 5.4 {
+	if b := d.Node.LocalBounds; !(b.Min.X <= -5.4) || !(b.Max.X >= 5.4) {
 		t.Fatalf("LocalBounds after GeometryChanged = %+v, want both instances", b)
 	}
 }

@@ -249,11 +249,11 @@ layers:
 	if g.NX != 2 || g.NY != 2 || g.NZ != 2 || len(g.Density) != 8 || len(g.Temperature) != 8 {
 		t.Fatalf("unexpected grid dims/len: %dx%dx%d d=%d t=%d", g.NX, g.NY, g.NZ, len(g.Density), len(g.Temperature))
 	}
-	if math.Abs(float64(g.Density[7]-0.8)) > 1e-6 {
+	if !(math.Abs(float64(g.Density[7]-0.8)) <= 1e-6) {
 		t.Fatalf("g.Density[7] = %v, want 0.8", g.Density[7])
 	}
 	// Voxel 7: u8=64/255 (~0.251), u16=(7*8191)/65535 (~0.875) -> max should be ~0.875.
-	if g.Temperature[7] < 0.85 {
+	if !(g.Temperature[7] >= 0.85) {
 		t.Fatalf("g.Temperature[7] = %v, want max(temp, flame) ~0.875", g.Temperature[7])
 	}
 
@@ -280,7 +280,7 @@ layers:
 	if err != nil {
 		t.Fatalf("Build zlib: %v", err)
 	}
-	if math.Abs(float64(builtZ.FogVolumes[0].DensityGrid.Density[3]-0.4)) > 1e-6 {
+	if !(math.Abs(float64(builtZ.FogVolumes[0].DensityGrid.Density[3]-0.4)) <= 1e-6) {
 		t.Fatalf("zlib Density[3] = %v, want 0.4", builtZ.FogVolumes[0].DensityGrid.Density[3])
 	}
 
@@ -317,11 +317,11 @@ layers:
 		t.Fatalf("VDB dims = %dx%dx%d, want 4x4x4", vg.NX, vg.NY, vg.NZ)
 	}
 	// Voxel (1,1,1) -> index 1 + 4*(1 + 4*1) = 21 should hold flame=0.85.
-	if math.Abs(float64(vg.Temperature[21]-0.85)) > 1e-5 {
+	if !(math.Abs(float64(vg.Temperature[21]-0.85)) <= 1e-5) {
 		t.Fatalf("VDB flame at (1,1,1) = %v, want 0.85", vg.Temperature[21])
 	}
 	// Voxel (3,3,3) -> index 63 should hold density=0.9 and flame=0.
-	if math.Abs(float64(vg.Density[63]-0.9)) > 1e-5 || vg.Temperature[63] != 0 {
+	if !(math.Abs(float64(vg.Density[63]-0.9)) <= 1e-5) || vg.Temperature[63] != 0 {
 		t.Fatalf("VDB at (3,3,3): d=%v t=%v, want 0.9 and 0", vg.Density[63], vg.Temperature[63])
 	}
 
@@ -890,7 +890,7 @@ func TestLoadFogVolumeDensityGridOverflowEmptyNegativeAndFieldAttribution(t *tes
 		if err != nil {
 			t.Fatalf("LoadFogVolumeDensityGrid vdb: %v", err)
 		}
-		if gVDB.Density[0] != 0 || math.Abs(float64(gVDB.Density[1]-0.6)) > 1e-6 {
+		if gVDB.Density[0] != 0 || !(math.Abs(float64(gVDB.Density[1]-0.6)) <= 1e-6) {
 			t.Fatalf("vdb Density = %v, want [0, 0.6]", gVDB.Density)
 		}
 	})

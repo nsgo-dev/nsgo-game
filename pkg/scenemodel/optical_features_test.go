@@ -56,7 +56,7 @@ func TestOpticalTransmissiveShaderBudgetAndBridge(t *testing.T) {
 		},
 	}
 	thick, invDist, col = scenemodel.EncodeVolumeTransmissionParams(mFin)
-	if thick != 2.0 || math.Abs(float64(invDist-2.0)) > 1e-6 || col != [3]float32{0.1, 0.9, 0.2} {
+	if thick != 2.0 || !(math.Abs(float64(invDist-2.0)) <= 1e-6) || col != [3]float32{0.1, 0.9, 0.2} {
 		t.Fatalf("finite distance encode = (%v, %v, %v), want (2, 2, [0.1 0.9 0.2])", thick, invDist, col)
 	}
 

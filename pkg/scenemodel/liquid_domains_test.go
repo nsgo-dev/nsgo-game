@@ -134,7 +134,7 @@ func TestBuildLiquidDomainsSeekAndCouplePhysics(t *testing.T) {
 		}
 		w.Step(time.Second / 24)
 	}
-	if floater.Pos.Y < 0.05 {
+	if !(floater.Pos.Y >= 0.05) {
 		t.Fatalf("expected coupled buoyant body to float in tank (tank center y=0.5), got y=%.4f", floater.Pos.Y)
 	}
 }
@@ -263,10 +263,10 @@ layers:
 	ld := domains[0]
 	// A 0.7x0.1 bar rotated +45 deg around Y extends along (cos 45, 0, -sin 45) to ~0.35m from center.
 	// Point (0.20, 0, -0.20) lies inside the rotated bar, whereas unrotated tip (0.30, 0, 0) lies outside.
-	if d := ld.Sim().ObstacleDistance([3]float32{0.20, 0, -0.20}); d >= 0 {
+	if d := ld.Sim().ObstacleDistance([3]float32{0.20, 0, -0.20}); !(d < 0) {
 		t.Fatalf("expected rotated bar SDF < 0 at (0.20, 0, -0.20), got %v", d)
 	}
-	if d := ld.Sim().ObstacleDistance([3]float32{0.30, 0, 0}); d <= 0 {
+	if d := ld.Sim().ObstacleDistance([3]float32{0.30, 0, 0}); !(d > 0) {
 		t.Fatalf("expected rotated bar SDF > 0 at unrotated axis tip (0.30, 0, 0), got %v", d)
 	}
 }

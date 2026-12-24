@@ -199,7 +199,7 @@ func TestAlphaHashCastsPartialShadow(t *testing.T) {
 			}
 			ratio := transmitted / full
 			t.Logf("average transmission under the alpha-hashed card: %.3f", ratio)
-			if ratio < 0.45 || ratio > 0.55 {
+			if !(ratio >= 0.45) || !(ratio <= 0.55) {
 				t.Errorf("average transmission = %.3f, want 0.5 within 0.05", ratio)
 			}
 		})
@@ -233,7 +233,7 @@ func TestCutoutShadowMatchesPathTracer(t *testing.T) {
 			}
 			traced := traceAt(withCard) / traceAt(noCard)
 			t.Logf("floor through the transparent half relative to no card: raster %.3f, path tracer %.3f", raster, traced)
-			if d := raster/traced - 1; d > 0.05 || d < -0.05 {
+			if d := raster/traced - 1; !(d <= 0.05) || !(d >= -0.05) {
 				t.Errorf("floor through the transparent half: raster %.3f, path tracer %.3f, want within 5%%", raster, traced)
 			}
 		})

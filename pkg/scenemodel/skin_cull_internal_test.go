@@ -134,7 +134,7 @@ func TestSkinCullSkipsPartsOutOfView(t *testing.T) {
 		if pr.skin.valid {
 			t.Fatal("the culled cylinder was skinned")
 		}
-		if b := r.partBounds(pr).Transform(drawableWorldMatrix(pr.drawable)); b.Center().X < 490 {
+		if b := r.partBounds(pr).Transform(drawableWorldMatrix(pr.drawable)); !(b.Center().X >= 490) {
 			t.Fatalf("culled cylinder bounds %+v, want its joints' reach 500 m away", b)
 		}
 	}
@@ -191,7 +191,7 @@ func TestSkinCullShadowReachFollowsShadowMap(t *testing.T) {
 				f := &r.csmFrame
 				coarsest = f.Cascades[f.CascadeCount-1].TexelSize
 			}
-			if want := coarsest * 5; c.dirReach < want {
+			if want := coarsest * 5; !(c.dirReach >= want) {
 				t.Fatalf("directional reach %v, want at least %v", c.dirReach, want)
 			}
 			if !(c.dirReach > 0.06) {
@@ -312,7 +312,7 @@ func TestSkinCullParallelMatchesSerial(t *testing.T) {
 			}
 			const eps = 1e-4
 			for _, p := range pr.skin.pos {
-				if p.X < reach.Min.X-eps || p.Y < reach.Min.Y-eps || p.Z < reach.Min.Z-eps || p.X > reach.Max.X+eps || p.Y > reach.Max.Y+eps || p.Z > reach.Max.Z+eps {
+				if !(p.X >= reach.Min.X-eps) || !(p.Y >= reach.Min.Y-eps) || !(p.Z >= reach.Min.Z-eps) || !(p.X <= reach.Max.X+eps) || !(p.Y <= reach.Max.Y+eps) || !(p.Z <= reach.Max.Z+eps) {
 					t.Fatalf("%s vertex %v outside its reach %+v", id, p, reach)
 				}
 			}

@@ -94,7 +94,7 @@ func TestLabel3DWrapsToWidthAndAligns(t *testing.T) {
 	const bearing, overhang = 0.03, 0.02
 
 	_, unbounded := labelBox(t, `text: "`+label3DSentence+`", size: 0.25`)
-	if lines := labelLines(unbounded, size*0.6); len(lines) != 1 || lines[0].x1-lines[0].x0-2*pad < 2 {
+	if lines := labelLines(unbounded, size*0.6); len(lines) != 1 || !(lines[0].x1-lines[0].x0-2*pad >= 2) {
 		t.Fatalf("label without width laid out %d lines, %+v, want one line over 2 units wide", len(lines), lines)
 	}
 
@@ -115,30 +115,30 @@ func TestLabel3DWrapsToWidthAndAligns(t *testing.T) {
 			var lefts, rights, mids, widths []float32
 			for i, ln := range lines {
 				l, r := ln.x0+pad, ln.x1-pad
-				if l < -0.5-overhang || r > 0.5+overhang {
+				if !(l >= -0.5-overhang) || !(r <= 0.5+overhang) {
 					t.Errorf("line %d spans [%.3f, %.3f], want it within [-0.5, 0.5]", i, l, r)
 				}
 				lefts, rights, mids, widths = append(lefts, l), append(rights, r), append(mids, (l+r)/2), append(widths, r-l)
 			}
-			if spread(widths) < 0.1 {
+			if !(spread(widths) >= 0.1) {
 				t.Fatalf("line widths %v are too alike to tell the alignments apart", widths)
 			}
 			switch align {
 			case "left":
 				for i, l := range lefts {
-					if l > -0.5+bearing {
+					if !(l <= -0.5+bearing) {
 						t.Errorf("left-aligned line %d starts at %.3f, want it at the box's left edge -0.5", i, l)
 					}
 				}
 			case "right":
 				for i, r := range rights {
-					if r < 0.5-bearing {
+					if !(r >= 0.5-bearing) {
 						t.Errorf("right-aligned line %d ends at %.3f, want it at the box's right edge 0.5", i, r)
 					}
 				}
 			default:
 				for i, m := range mids {
-					if m < -bearing || m > bearing {
+					if !(m >= -bearing) || !(m <= bearing) {
 						t.Errorf("centered line %d has its middle at %.3f, want it on the node at 0", i, m)
 					}
 				}
@@ -161,12 +161,12 @@ func TestLabel3DWidthFollowsNodeScale(t *testing.T) {
 	var widest float32
 	for i, ln := range wl {
 		l, r := ln.x0+pad, ln.x1-pad
-		if l < -1-0.02 || r > 1+0.02 {
+		if !(l >= -1-0.02) || !(r <= 1+0.02) {
 			t.Errorf("line %d spans [%.3f, %.3f], want it within [-1, 1]", i, l, r)
 		}
 		widest = max(widest, r-l)
 	}
-	if widest <= 1 {
+	if !(widest > 1) {
 		t.Errorf("widest line at scaleX 2 is %.3f units, want it past the unscaled 1-unit box", widest)
 	}
 }
@@ -179,7 +179,7 @@ func TestLabel3DFitShrinksIntoBox(t *testing.T) {
 
 	_, unfit := labelBox(t, `text: "`+long+`", size: 0.25, width: 1`)
 	ul := labelLines(unfit, size*0.6)
-	if top, bottom := ul[0].y1-pad, ul[len(ul)-1].y0+pad; top-bottom <= 0.4 {
+	if top, bottom := ul[0].y1-pad, ul[len(ul)-1].y0+pad; !(top-bottom > 0.4) {
 		t.Fatalf("unfitted text is %.3f units tall, want it taller than the 0.4-unit box", top-bottom)
 	}
 
@@ -188,11 +188,11 @@ func TestLabel3DFitShrinksIntoBox(t *testing.T) {
 		t.Fatalf("fitted label has %d glyphs, want %d", len(fit), len(unfit))
 	}
 	ratio := fit[0].Size.Y / unfit[0].Size.Y
-	if !(ratio < 0.9) || ratio < 0.1-1e-4 {
+	if !(ratio < 0.9) || !(ratio >= 0.1-1e-4) {
 		t.Fatalf("fit scaled the glyphs by %.3f, want them shrunk, to no less than 0.1", ratio)
 	}
 	for i := range fit {
-		if r := fit[i].Size.Y / unfit[i].Size.Y; math.Abs(float64(r-ratio)) > 1e-3 || math.Abs(float64(fit[i].Size.X/unfit[i].Size.X-ratio)) > 1e-3 {
+		if r := fit[i].Size.Y / unfit[i].Size.Y; !(math.Abs(float64(r-ratio)) <= 1e-3) || !(math.Abs(float64(fit[i].Size.X/unfit[i].Size.X-ratio)) <= 1e-3) {
 			t.Fatalf("glyph %d scaled by %.4f x %.4f, want every glyph scaled uniformly by %.4f", i, fit[i].Size.X/unfit[i].Size.X, r, ratio)
 		}
 	}
@@ -201,7 +201,7 @@ func TestLabel3DFitShrinksIntoBox(t *testing.T) {
 		cx, cy := -q.Size.X*q.Pivot.X, -q.Size.Y*q.Pivot.Y
 		x0, x1 := cx-q.Size.X/2+fpad, cx+q.Size.X/2-fpad
 		y0, y1 := cy-q.Size.Y/2+fpad, cy+q.Size.Y/2-fpad
-		if x0 < -0.5-0.005 || x1 > 0.5+0.005 || y0 < -0.2-0.005 || y1 > 0.2+0.005 {
+		if !(x0 >= -0.5-0.005) || !(x1 <= 0.5+0.005) || !(y0 >= -0.2-0.005) || !(y1 <= 0.2+0.005) {
 			t.Errorf("glyph %d covers [%.3f, %.3f] x [%.3f, %.3f], want it inside the 1 x 0.4 box centered on the node", i, x0, x1, y0, y1)
 		}
 	}
@@ -241,10 +241,10 @@ func TestLabel3DLineSpacingMultipliesLineHeight(t *testing.T) {
 	if one := gap(", lineSpacing: 1"); one != base {
 		t.Errorf("lineSpacing 1 gap = %v, want the default %v", one, base)
 	}
-	if double := gap(", lineSpacing: 2"); math.Abs(float64(double-2*base)) > 1e-4 {
+	if double := gap(", lineSpacing: 2"); !(math.Abs(float64(double-2*base)) <= 1e-4) {
 		t.Errorf("lineSpacing 2 gap = %.4f, want twice the default %.4f", double, 2*base)
 	}
-	if tight := gap(", lineSpacing: 0.5"); math.Abs(float64(tight-base/2)) > 1e-4 {
+	if tight := gap(", lineSpacing: 0.5"); !(math.Abs(float64(tight-base/2)) <= 1e-4) {
 		t.Errorf("lineSpacing 0.5 gap = %.4f, want half the default %.4f", tight, base/2)
 	}
 }

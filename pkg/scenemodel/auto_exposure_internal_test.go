@@ -90,7 +90,7 @@ func TestRendererAdvanceAutoExposure(t *testing.T) {
 	}
 	skyEV := frame("cam_sky")
 	floorEV := frame("cam_floor")
-	if skyEV-floorEV < 2 {
+	if !(skyEV-floorEV >= 2) {
 		t.Fatalf("converged EVs sky %v and floor %v: the dark sky should need at least 2 more stops", skyEV, floorEV)
 	}
 	// Ignored times leave the next frame converging.
@@ -104,7 +104,7 @@ func TestRendererAdvanceAutoExposure(t *testing.T) {
 	r.AdvanceAutoExposure(0.2)
 	r.AdvanceAutoExposure(0.1)
 	want := built.Environment.AutoExposure.AdaptEV(floorEV, skyEV, 0.3)
-	if got := frame("cam_sky"); math.Abs(float64(got-want)) > 0.002 {
+	if got := frame("cam_sky"); !(math.Abs(float64(got-want)) <= 0.002) {
 		t.Errorf("EV after 0.3 s toward the sky = %v, want %v (from %v toward %v at speed %v)", got, want, floorEV, skyEV, built.Environment.AutoExposure.Speed)
 	}
 	if got := frame("cam_sky"); got != skyEV {

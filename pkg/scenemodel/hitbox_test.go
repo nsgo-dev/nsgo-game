@@ -133,7 +133,7 @@ layers:
 		if !ok {
 			t.Fatalf("frame %d: no hit on the arm along its animated direction", frame)
 		}
-		if d := p.Sub(joint).Len(); d < 0.9 || d > 1.2 {
+		if d := p.Sub(joint).Len(); !(d >= 0.9) || !(d <= 1.2) {
 			t.Fatalf("frame %d: hit %v is %v from the joint, want the tip about 1 m out", frame, p, d)
 		}
 	}
@@ -199,11 +199,11 @@ func TestBuildPhysicsHitboxesFollowDynamicBody(t *testing.T) {
 	for frame := 1; frame <= 30; frame++ {
 		ph.Step(time.Second / 60)
 		want := joint.WorldTransform().Pos
-		if d := (physics3d.Vec3{X: arm.Pos.X - want.X, Y: arm.Pos.Y - want.Y, Z: arm.Pos.Z - want.Z}).Len(); d > 1e-4 {
+		if d := (physics3d.Vec3{X: arm.Pos.X - want.X, Y: arm.Pos.Y - want.Y, Z: arm.Pos.Z - want.Z}).Len(); !(d <= 1e-4) {
 			t.Fatalf("frame %d: hitbox at %v, joint at %v after Step", frame, arm.Pos, want)
 		}
 	}
-	if y := ph.Bodies["hero"].Pos.Y; y > -0.1 {
+	if y := ph.Bodies["hero"].Pos.Y; !(y <= -0.1) {
 		t.Fatalf("hero body at y = %v after half a second, want it falling", y)
 	}
 }
@@ -228,7 +228,7 @@ func TestBuildPhysicsHitboxesPosedInBeforeStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, ok := ph.World.RaycastFirstLayerFilter(physics3d.Vec3{X: 7, Y: 1.6}, physics3d.Vec3{X: 3, Y: 1.6}, physics3d.LayerAll, func(h physics3d.RaycastHit) bool { return h.Body != nil && h.Body.Tag == "hero/Arm" })
-	if !ok || math.Abs(float64(h.Point.X-5.1)) > 0.02 {
+	if !ok || !(math.Abs(float64(h.Point.X-5.1)) <= 0.02) {
 		t.Fatalf("after SeekTo: sideways ray hit %v (%v), want the raised arm's side at x = 5.1", h.Point, ok)
 	}
 }

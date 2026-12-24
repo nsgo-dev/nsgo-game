@@ -97,7 +97,7 @@ func TestSoftBodyRendererUploadsDeformedAndTornMeshes(t *testing.T) {
 	if r.meshes[ballPR.meshSlot].gpu != ballGPU {
 		t.Fatal("ball GPU mesh was replaced; expected an in-place vertex rewrite")
 	}
-	if got := ballGPU.Bounds(); got.Min.Y >= ballBounds.Min.Y-0.1 {
+	if got := ballGPU.Bounds(); !(got.Min.Y < ballBounds.Min.Y-0.1) {
 		t.Fatalf("ball GPU bounds did not follow the simulation: before %+v after %+v", ballBounds, got)
 	}
 	if r.meshes[cratePR.meshSlot].gpu != crateGPU {

@@ -152,7 +152,7 @@ func TestCloth3DReproBuildAndDrapeGolden(t *testing.T) {
 			}
 			seenGround = true
 		case "ball":
-			if b.Shape.Kind != physics3d.ShapeSphere || math.Abs(float64(b.Shape.Sphere.Radius-0.5)) > 1e-5 {
+			if b.Shape.Kind != physics3d.ShapeSphere || !(math.Abs(float64(b.Shape.Sphere.Radius-0.5)) <= 1e-5) {
 				t.Errorf("ball collider = %+v, want sphere r=0.5", b.Shape)
 			}
 			seenBall = true
@@ -179,7 +179,7 @@ func TestCloth3DReproBuildAndDrapeGolden(t *testing.T) {
 
 	// Verify flat rest positions at t = 0.
 	for i, p := range cloth.SoftWorld.Particles {
-		if math.Abs(float64(p.Pos.Y-1.3)) > 1e-5 {
+		if !(math.Abs(float64(p.Pos.Y-1.3)) <= 1e-5) {
 			t.Fatalf("t=0 particle %d Y = %v, want 1.3", i, p.Pos.Y)
 		}
 	}
@@ -195,26 +195,22 @@ func TestCloth3DReproBuildAndDrapeGolden(t *testing.T) {
 	var minY float32 = math.MaxFloat32
 	var maxY float32 = -math.MaxFloat32
 	for i, p := range cloth.SoftWorld.Particles {
-		if p.Pos.Y < 0 {
+		if !(p.Pos.Y >= 0) {
 			t.Fatalf("t=2s particle %d fell below ground plane: pos=%+v", i, p.Pos)
 		}
 		dist := p.Pos.Dist(ballCenter)
-		if dist < ballRadius-particleRadius {
+		if !(dist >= ballRadius-particleRadius) {
 			t.Fatalf("t=2s particle %d penetrated sphere by more than particleRadius: dist=%v min=%v pos=%+v",
 				i, dist, ballRadius-particleRadius, p.Pos)
 		}
-		if p.Pos.Y < minY {
-			minY = p.Pos.Y
-		}
-		if p.Pos.Y > maxY {
-			maxY = p.Pos.Y
-		}
+		minY = min(minY, p.Pos.Y)
+		maxY = max(maxY, p.Pos.Y)
 	}
 	// Center of sheet rests on top of the ball (~1.04) while outer corners sag below the crown.
-	if maxY < 0.95 || maxY > 1.15 {
+	if !(maxY >= 0.95) || !(maxY <= 1.15) {
 		t.Fatalf("t=2s draped sheet maxY = %v, expected on top of the ball (~1.04)", maxY)
 	}
-	if minY >= maxY-0.05 {
+	if !(minY < maxY-0.05) {
 		t.Fatalf("t=2s draped sheet minY = %v, maxY = %v, expected edges to drape below the ball crown", minY, maxY)
 	}
 	t.Logf("repro (bendCompliance=0.02) t=2s: minY=%.4f maxY=%.4f", minY, maxY)
@@ -244,23 +240,19 @@ func TestCloth3DReproBuildAndDrapeGolden(t *testing.T) {
 		var sMinY float32 = math.MaxFloat32
 		var sMaxY float32 = -math.MaxFloat32
 		for i, p := range sc.SoftWorld.Particles {
-			if p.Pos.Y < 0 {
+			if !(p.Pos.Y >= 0) {
 				t.Fatalf("soft drape particle %d below ground: pos=%+v", i, p.Pos)
 			}
-			if dist := p.Pos.Dist(ballCenter); dist < ballRadius-particleRadius {
+			if dist := p.Pos.Dist(ballCenter); !(dist >= ballRadius-particleRadius) {
 				t.Fatalf("soft drape particle %d inside sphere: dist=%v pos=%+v", i, dist, p.Pos)
 			}
-			if p.Pos.Y < sMinY {
-				sMinY = p.Pos.Y
-			}
-			if p.Pos.Y > sMaxY {
-				sMaxY = p.Pos.Y
-			}
+			sMinY = min(sMinY, p.Pos.Y)
+			sMaxY = max(sMaxY, p.Pos.Y)
 		}
-		if sMaxY < 0.95 || sMaxY > 1.15 {
+		if !(sMaxY >= 0.95) || !(sMaxY <= 1.15) {
 			t.Fatalf("soft drape maxY = %v, want on top of ball (~1.04)", sMaxY)
 		}
-		if sMinY > 0.35 {
+		if !(sMinY <= 0.35) {
 			t.Fatalf("soft drape minY = %v, want edges draped down near ground", sMinY)
 		}
 		sCam, _ := sb.ActiveCamera(float32(w) / h)
@@ -334,7 +326,7 @@ func TestCloth3DCurtainPinsAndWind(t *testing.T) {
 					topIdx := cloth.Grid.Index(col, 0)
 					got := cloth.SoftWorld.Particles[idx].Pos
 					topY := cloth.SoftWorld.Particles[topIdx].Pos.Y
-					if got.Y >= topY {
+					if !(got.Y < topY) {
 						t.Fatalf("particle (col=%d, row=%d) Y=%v is not below top edge Y=%v", col, row, got.Y, topY)
 					}
 				}
@@ -352,7 +344,7 @@ func TestCloth3DCurtainPinsAndWind(t *testing.T) {
 		cc := calm.Cloths["curtain"]
 		wc := windy.Cloths["curtain"]
 		bottomMid := cc.Grid.Index(cc.Grid.Cols/2, cc.Grid.Rows)
-		if wc.SoftWorld.Particles[bottomMid].Pos.Z <= cc.SoftWorld.Particles[bottomMid].Pos.Z+0.1 {
+		if !(wc.SoftWorld.Particles[bottomMid].Pos.Z > cc.SoftWorld.Particles[bottomMid].Pos.Z+0.1) {
 			t.Fatalf("windy bottom center Z=%v did not deflect +Z past calm Z=%v",
 				wc.SoftWorld.Particles[bottomMid].Pos.Z, cc.SoftWorld.Particles[bottomMid].Pos.Z)
 		}
@@ -451,7 +443,7 @@ func TestCloth3DDeterminism(t *testing.T) {
 		t.Fatalf("Steps after SimulateTo(0) = %d, want 0", b1.Cloths["sheet"].Steps())
 	}
 	for i, p := range b1.Cloths["sheet"].SoftWorld.Particles {
-		if math.Abs(float64(p.Pos.Y-1.3)) > 1e-6 {
+		if !(math.Abs(float64(p.Pos.Y-1.3)) <= 1e-6) {
 			t.Fatalf("particle %d after SimulateTo(0) Y = %v, want 1.3", i, p.Pos.Y)
 		}
 	}
@@ -574,7 +566,7 @@ func TestCloth3DStaticCollidersCSGAndLayers(t *testing.T) {
 	// Simulate and verify cloth lands on CSG table (top surface y = 0.6).
 	built.SimulateTo(1 * time.Second)
 	center := cloth.SoftWorld.Particles[cloth.Grid.Index(4, 4)].Pos
-	if center.Y < 0.55 || center.Y > 0.75 {
+	if !(center.Y >= 0.55) || !(center.Y <= 0.75) {
 		t.Fatalf("cloth center Y = %v after draping onto CSG table at y=0.6", center.Y)
 	}
 }
@@ -662,7 +654,7 @@ func TestCloth3DZeroFrictionAndBendComplianceHonored(t *testing.T) {
 	if !ok {
 		t.Fatal("WorldBounds after SimulateTo returned false")
 	}
-	if b1.Min.Y >= b0.Min.Y-0.5 {
+	if !(b1.Min.Y < b0.Min.Y-0.5) {
 		t.Fatalf("WorldBounds did not move down after unpinned fall: before=%+v after=%+v", b0, b1)
 	}
 	_ = math3d.Vec3Zero()
@@ -745,10 +737,10 @@ layers:
 	}
 	want := append([]physics3d.Particle(nil), sw.Particles...)
 	tip := fall.Grid.Index(1, 1)
-	if want[tip].Pos.X <= 0 || want[tip].Pos.Y < 0 || want[tip].Pos.Y > .01 || want[0].Pos.Y != 0 {
+	if !(want[tip].Pos.X > 0) || !(want[tip].Pos.Y >= 0) || !(want[tip].Pos.Y <= .01) || want[0].Pos.Y != 0 {
 		t.Fatalf("falling sheet missed pinned floor: %+v", want[tip])
 	}
-	if p := fall.Drawable.Parts[0].Mesh.Positions[4]; math.Abs(float64(p.Y+.4-want[tip].Pos.Y)) > 1e-6 {
+	if p := fall.Drawable.Parts[0].Mesh.Positions[4]; !(math.Abs(float64(p.Y+.4-want[tip].Pos.Y)) <= 1e-6) {
 		t.Fatal("mesh not in local coordinates")
 	}
 	b.SimulateTo(at)
@@ -757,7 +749,7 @@ layers:
 	}
 	for _, name := range []string{"separate", "isolated"} {
 		c := b.Cloths[name]
-		if c.SoftWorld == sw || c.SoftWorld.Particles[c.Grid.Index(1, 1)].Pos.Y >= 0 {
+		if c.SoftWorld == sw || !(c.SoftWorld.Particles[c.Grid.Index(1, 1)].Pos.Y < 0) {
 			t.Fatal("unrelated sheet collided", name)
 		}
 	}
@@ -779,7 +771,7 @@ layers:
 		sw.Particles[i].Mask = 2
 	}
 	fall.SimulateTo(at)
-	if sw.Particles[tip].Pos.Y >= 0 {
+	if !(sw.Particles[tip].Pos.Y < 0) {
 		t.Fatal("masked contact blocked the falling sheet")
 	}
 }
@@ -837,7 +829,7 @@ layers:
 	}
 	moving := clothTravel(aero, fc, 9*time.Second, 10*time.Second)
 	t.Logf("mean particle travel over 9-10 s with drag and turbulence: %.4f m", moving)
-	if moving < 0.2 {
+	if !(moving >= 0.2) {
 		t.Fatalf("aerodynamic flag travelled %.4f m in its tenth second, want it still moving", moving)
 	}
 
@@ -886,7 +878,7 @@ layers:
 	facing := deflection(curtain("[0, 0, 5]"))
 	edgeOn := deflection(curtain("[5, 0, 0]"))
 	t.Logf("bottom-center deflection after 1 s: facing %.4f m, edge-on %.4f m", facing, edgeOn)
-	if facing < 0.2 || edgeOn > facing/4 {
+	if !(facing >= 0.2) || !(edgeOn <= facing/4) {
 		t.Fatalf("deflection facing %.4f m, edge-on %.4f m: want the facing curtain pushed much further", facing, edgeOn)
 	}
 }

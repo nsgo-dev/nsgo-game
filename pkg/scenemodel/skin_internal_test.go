@@ -198,7 +198,7 @@ func TestSkinnedPoseReachesTheShadowFit(t *testing.T) {
 		t.Fatalf("PrepareScene: %v", err)
 	}
 	bounds, ok := r.worldBounds()
-	if !ok || bounds.Center().Len() < 40 {
+	if !ok || !(bounds.Center().Len() >= 40) {
 		t.Fatalf("shadow-fit bounds %+v do not reach the posed cylinder 50 m away", bounds)
 	}
 }

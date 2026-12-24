@@ -412,7 +412,7 @@ func TestExportGLBPhysicsRoundTrip(t *testing.T) {
 			t.Fatalf("flatten=%v: crate inertia = %+v", flatten, cm.InertiaDiagonal)
 		}
 		wantQ := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.5)
-		if math.Abs(float64(cm.InertiaOrientation.X-wantQ.X)) > 1e-4 || math.Abs(float64(cm.InertiaOrientation.Y-wantQ.Y)) > 1e-4 || math.Abs(float64(cm.InertiaOrientation.Z-wantQ.Z)) > 1e-4 || math.Abs(float64(cm.InertiaOrientation.W-wantQ.W)) > 1e-4 {
+		if !(math.Abs(float64(cm.InertiaOrientation.X-wantQ.X)) <= 1e-4) || !(math.Abs(float64(cm.InertiaOrientation.Y-wantQ.Y)) <= 1e-4) || !(math.Abs(float64(cm.InertiaOrientation.Z-wantQ.Z)) <= 1e-4) || !(math.Abs(float64(cm.InertiaOrientation.W-wantQ.W)) <= 1e-4) {
 			t.Fatalf("flatten=%v: crate inertiaOrientation = %+v, want %+v", flatten, cm.InertiaOrientation, wantQ)
 		}
 		if !vec3Approx(cm.LinearVelocity, math3d.Vec3{X: 1.5, Y: -0.5, Z: 0.25}) || !vec3Approx(cm.AngularVelocity, math3d.Vec3{X: 0.1, Y: 0.2, Z: 0.3}) {
@@ -920,7 +920,7 @@ layers:
 	if len(tj.Limits) != 2 || !slices.Equal(tj.Limits[1].AngularAxes, []int{1}) || !approx32(tj.Limits[1].Min, -0.5) || !approx32(tj.Limits[1].Max, 0.5) {
 		t.Fatalf("twist_only limits = %+v, want linear lock + twist limit only", tj.Limits)
 	}
-	if len(tj.Drives) != 1 || tj.Drives[0].Axis != 1 || !approx32(tj.Drives[0].VelocityTarget, 3.0) || tj.Drives[0].Damping <= 0 || !tj.Drives[0].HasMaxForce || !approx32(tj.Drives[0].MaxForce, 15) {
+	if len(tj.Drives) != 1 || tj.Drives[0].Axis != 1 || !approx32(tj.Drives[0].VelocityTarget, 3.0) || !(tj.Drives[0].Damping > 0) || !tj.Drives[0].HasMaxForce || !approx32(tj.Drives[0].MaxForce, 15) {
 		t.Fatalf("twist_only motor drive = %+v", tj.Drives)
 	}
 
@@ -1106,7 +1106,7 @@ layers:
 	}
 
 	mh := joints["motor_hinge"]
-	if len(mh.Drives) != 1 || !approx32(mh.Drives[0].VelocityTarget, 4.0) || mh.Drives[0].Damping <= 0 || mh.Drives[0].Stiffness != 0 || !approx32(mh.Drives[0].MaxForce, 30) {
+	if len(mh.Drives) != 1 || !approx32(mh.Drives[0].VelocityTarget, 4.0) || !(mh.Drives[0].Damping > 0) || mh.Drives[0].Stiffness != 0 || !approx32(mh.Drives[0].MaxForce, 30) {
 		t.Fatalf("motor_hinge drives = %+v", mh.Drives)
 	}
 

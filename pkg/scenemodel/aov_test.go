@@ -518,7 +518,7 @@ foliage:
 						t.Fatalf("depth pixel (%d, %d) = %v, want a non-black gray", x, y, d)
 					}
 					n := decodeNormal(pixelRGB(normals, x, y))
-					if l := n.Len(); l < 0.97 || l > 1.03 || n.Y < -0.02 {
+					if l := n.Len(); !(l >= 0.97) || !(l <= 1.03) || !(n.Y >= -0.02) {
 						t.Fatalf("normal pixel (%d, %d) decodes to %v, want a unit normal of a surface seen from above", x, y, n)
 					}
 				}

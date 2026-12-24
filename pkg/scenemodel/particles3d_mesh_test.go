@@ -64,7 +64,7 @@ func TestBuildParticles3DMeshShapeEmitsFromModel(t *testing.T) {
 		t.Fatal("mesh emitter spawned no particles")
 	}
 	for i, p := range ps {
-		if pos := p.Position; math.Abs(float64(pos.Y-5)) > 1e-4 || pos.X < -1e-4 || pos.Z < -1e-4 || pos.X+pos.Z > 1+1e-4 {
+		if pos := p.Position; !(math.Abs(float64(pos.Y-5)) <= 1e-4) || !(pos.X >= -1e-4) || !(pos.Z >= -1e-4) || !(pos.X+pos.Z <= 1+1e-4) {
 			t.Fatalf("particle %d at %v, not on the model's triangle", i, pos)
 		}
 	}

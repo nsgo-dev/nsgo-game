@@ -162,7 +162,7 @@ layers:
 	for _, d := range kBuilt.Drawables {
 		kByID[d.Object] = d.Parts[0].Material
 	}
-	if m := kByID["cc_uv0"]; m.Clearcoat != 1 || math.Abs(float64(m.ClearcoatRoughness-0.03)) > 1e-4 || m.ClearcoatTexture == nil {
+	if m := kByID["cc_uv0"]; m.Clearcoat != 1 || !(math.Abs(float64(m.ClearcoatRoughness-0.03)) <= 1e-4) || m.ClearcoatTexture == nil {
 		t.Errorf("Khronos ClearcoatUV0 = (Clearcoat=%v, ClearcoatRoughness=%v, ClearcoatTexture=%v), want (1, ~0.03, non-nil)", m.Clearcoat, m.ClearcoatRoughness, m.ClearcoatTexture)
 	}
 	if m := kByID["cc_rough_uv0"]; m.Clearcoat != 1 || m.ClearcoatRoughness != 1 || m.ClearcoatRoughnessTexture == nil {
@@ -301,10 +301,10 @@ layers:
 	}
 	plainX, plainY, plainPeak := peak(plain)
 	mappedX, mappedY, mappedPeak := peak(mapped)
-	if plainPeak < 120 {
+	if !(plainPeak >= 120) {
 		t.Fatalf("coat highlight peak luma %.1f, want a sharp coat highlight of at least 120", plainPeak)
 	}
-	if dx, dy := mappedX-plainX, mappedY-plainY; dx*dx+dy*dy > 2 || math.Abs(mappedPeak-plainPeak) > 12 {
+	if dx, dy := mappedX-plainX, mappedY-plainY; dx*dx+dy*dy > 2 || !(math.Abs(mappedPeak-plainPeak) <= 12) {
 		t.Errorf("normal-mapped coat highlight at (%d, %d) luma %.1f, want it where the unmapped one is, (%d, %d) luma %.1f", mappedX, mappedY, mappedPeak, plainX, plainY, plainPeak)
 	}
 	var maxDiff float64
@@ -315,7 +315,7 @@ layers:
 			}
 		}
 	}
-	if maxDiff > 48 {
+	if !(maxDiff <= 48) {
 		t.Errorf("normal-mapped coated sphere differs from the unmapped one by up to %.1f luma, want at most 48 (the base specular alone moves with the normal map): the coat follows the base normal map", maxDiff)
 	}
 }
@@ -391,7 +391,7 @@ layers:
 			}
 		}
 	}
-	if maxRight <= maxLeft+40 {
+	if !(maxRight > maxLeft+40) {
 		t.Errorf("clearcoat sphere peak luma %.1f did not exceed uncoated sphere %.1f by >40", maxRight, maxLeft)
 	}
 	assertReference(t, gametest.GoldenPath("", "clearcoat_carpaint"), img)
@@ -710,7 +710,7 @@ func TestClearcoatGLTFModelGoldenMatchesRender3D(t *testing.T) {
 			}
 		}
 	}
-	if ratio := float64(matchedExact) / float64(width*height); ratio < 0.995 {
+	if ratio := float64(matchedExact) / float64(width*height); !(ratio >= 0.995) {
 		t.Errorf("scenemodel vs render3d ExtendedMaterialLitWGSL matched %.2f%% of pixels within 3/255, want >= 99.5%%", ratio*100)
 	}
 
@@ -759,13 +759,13 @@ func TestClearcoatGLTFModelGoldenMatchesRender3D(t *testing.T) {
 			}
 		}
 	}
-	if ratio := float64(topLeftMatched) / float64(topLeftTotal); ratio < 0.99 {
+	if ratio := float64(topLeftMatched) / float64(topLeftTotal); !(ratio >= 0.99) {
 		t.Errorf("top-left (uncoated sphere + bg) matched %.2f%% of khronos_clearcoat.png, want >= 99%%", ratio*100)
 	}
-	if gotPeakRight <= gotPeakLeft+25 {
+	if !(gotPeakRight > gotPeakLeft+25) {
 		t.Errorf("glTF clearcoated sphere peak luma %.1f did not exceed uncoated sphere %.1f by >25", gotPeakRight, gotPeakLeft)
 	}
-	if math.Abs(gotPeakRight-refPeakRight) > 30 {
+	if !(math.Abs(gotPeakRight-refPeakRight) <= 30) {
 		t.Errorf("glTF clearcoated sphere peak luma %.1f differs from khronos_clearcoat.png %.1f by >30", gotPeakRight, refPeakRight)
 	}
 	// Whole-image channel mean difference vs khronos_clearcoat.png stays small.
@@ -778,7 +778,7 @@ func TestClearcoatGLTFModelGoldenMatchesRender3D(t *testing.T) {
 		}
 	}
 	meanDiff := totalMAD / float64(width*height*3)
-	if meanDiff > 8.0 {
+	if !(meanDiff <= 8.0) {
 		t.Errorf("mean channel difference vs khronos_clearcoat.png = %.2f/255, want <= 8.0", meanDiff)
 	}
 }
@@ -946,7 +946,7 @@ layers:
 					}
 				}
 			}
-			if maxRight <= maxLeft+30 {
+			if !(maxRight > maxLeft+30) {
 				t.Errorf("%s: coated sphere peak luma %.1f did not exceed uncoated %.1f by >30", prof.name, maxRight, maxLeft)
 			}
 		})
@@ -1066,7 +1066,7 @@ layers:
 `
 	localUncoated := peakLuma(renderCase(t, localOnlyYAML, ""))
 	localCoated := peakLuma(renderCase(t, localOnlyYAML, "clearcoat: 1\nclearcoatRoughness: 0.12\n"))
-	if localCoated <= localUncoated+40 {
+	if !(localCoated > localUncoated+40) {
 		t.Errorf("local point light clearcoat peak %.1f did not exceed uncoated %.1f by >40", localCoated, localUncoated)
 	}
 
@@ -1097,7 +1097,7 @@ layers:
 `
 	iblUncoated := peakLuma(renderCase(t, iblOnlyYAML, ""))
 	iblCoated := peakLuma(renderCase(t, iblOnlyYAML, "clearcoat: 1\nclearcoatRoughness: 0.05\n"))
-	if iblCoated <= iblUncoated+15 {
+	if !(iblCoated > iblUncoated+15) {
 		t.Errorf("probe/sky IBL clearcoat peak %.1f did not exceed uncoated %.1f by >15", iblCoated, iblUncoated)
 	}
 }
@@ -1146,7 +1146,7 @@ layers:
 		return best
 	}
 	uncoated, coated := render("0"), render("1")
-	if coated <= uncoated+30 {
+	if !(coated > uncoated+30) {
 		t.Errorf("coated sphere under an area light peaks at luma %.1f, uncoated at %.1f, want the coat to add more than 30", coated, uncoated)
 	}
 }
@@ -1273,7 +1273,7 @@ layers:
 	})
 	fullPeak, fullX, fullY := peakAndPos(fullCoat)
 	zeroPeak, _, _ := peakAndPos(zeroCoat)
-	if fullPeak <= zeroPeak+40 {
+	if !(fullPeak > zeroPeak+40) {
 		t.Fatalf("ClearcoatTexture peak luma: full=%.1f vs zero=%.1f, want full > zero+40", fullPeak, zeroPeak)
 	}
 
@@ -1288,7 +1288,7 @@ layers:
 	})
 	sharpPeak, _, _ := peakAndPos(sharpCoat)
 	roughPeak, _, _ := peakAndPos(roughCoat)
-	if sharpPeak <= roughPeak+30 {
+	if !(sharpPeak > roughPeak+30) {
 		t.Fatalf("ClearcoatRoughnessTexture peak luma: sharp=%.1f vs rough=%.1f, want sharp > rough+30", sharpPeak, roughPeak)
 	}
 
@@ -1298,10 +1298,10 @@ layers:
 		m.ClearcoatNormalScale = 1
 	})
 	tiltedPeak, tiltX, tiltY := peakAndPos(tiltedCoat)
-	if tiltedPeak < 50 {
+	if !(tiltedPeak >= 50) {
 		t.Fatalf("tilted ClearcoatNormalTexture peak luma = %.1f, want visible highlight >= 50", tiltedPeak)
 	}
-	if math.Abs(float64(tiltX-fullX))+math.Abs(float64(tiltY-fullY)) < 3 {
+	if !(math.Abs(float64(tiltX-fullX))+math.Abs(float64(tiltY-fullY)) >= 3) {
 		t.Fatalf("ClearcoatNormalTexture did not move highlight: tilted=(%d,%d) vs full=(%d,%d)", tiltX, tiltY, fullX, fullY)
 	}
 
@@ -1322,11 +1322,11 @@ layers:
 		m.ClearcoatNormalScale = 1
 	})
 	bothPeak, bothX, bothY := peakAndPos(bothNormals)
-	if bothPeak < 50 {
+	if !(bothPeak >= 50) {
 		t.Fatalf("combined base+clearcoat normal peak luma = %.1f, want >= 50", bothPeak)
 	}
 	// On a black fully rough base, the specular peak comes purely from the coat and must stay at the coat normal's shifted position.
-	if math.Abs(float64(bothX-tiltX))+math.Abs(float64(bothY-tiltY)) > 1 {
+	if !(math.Abs(float64(bothX-tiltX))+math.Abs(float64(bothY-tiltY)) <= 1) {
 		t.Fatalf("combined normal highlight at (%d,%d), want coat-shifted (%d,%d)", bothX, bothY, tiltX, tiltY)
 	}
 }

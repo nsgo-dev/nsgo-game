@@ -56,10 +56,10 @@ func TestLightFade(t *testing.T) {
 			if math.IsNaN(float64(light)) || math.IsNaN(float64(shadow)) {
 				t.Fatalf("LightFade(%+v, %v) returned NaN: (%v, %v)", tc.fade, tc.distance, light, shadow)
 			}
-			if math.Abs(float64(light-tc.wantLight)) > 1e-6 || math.Abs(float64(shadow-tc.wantShadow)) > 1e-6 {
+			if !(math.Abs(float64(light-tc.wantLight)) <= 1e-6) || !(math.Abs(float64(shadow-tc.wantShadow)) <= 1e-6) {
 				t.Fatalf("LightFade(%+v, %v) = (%v, %v), want (%v, %v)", tc.fade, tc.distance, light, shadow, tc.wantLight, tc.wantShadow)
 			}
-			if shadow > light+1e-6 {
+			if !(shadow <= light+1e-6) {
 				t.Fatalf("shadow fade %v exceeds light fade %v", shadow, light)
 			}
 		})
@@ -153,7 +153,7 @@ layers:
 	if len(rig.Point) != 2 {
 		t.Fatalf("len(LightRig().Point) = %d, want 2 (lamp-far faded out)", len(rig.Point))
 	}
-	if math.Abs(float64(rig.Point[0].Intensity-4)) > 1e-5 || math.Abs(float64(rig.Point[1].Intensity-2)) > 1e-5 {
+	if !(math.Abs(float64(rig.Point[0].Intensity-4)) <= 1e-5) || !(math.Abs(float64(rig.Point[1].Intensity-2)) <= 1e-5) {
 		t.Fatalf("LightRig().Point intensities = (%v, %v), want (4, 2)", rig.Point[0].Intensity, rig.Point[1].Intensity)
 	}
 	if len(rig.Spot) != 2 || rig.Spot[0].Position.Z != 0 || rig.Spot[1].Position.Z != -6 {
@@ -181,7 +181,7 @@ layers:
 	if len(local) != 3 {
 		t.Fatalf("len(SceneLights().local) = %d, want 3 (lamp-near, lamp-mid, spot-shadow-faded; lamp-far dropped)", len(local))
 	}
-	if math.Abs(float64(local[0].Intensity-4)) > 1e-5 || math.Abs(float64(local[1].Intensity-2)) > 1e-5 {
+	if !(math.Abs(float64(local[0].Intensity-4)) <= 1e-5) || !(math.Abs(float64(local[1].Intensity-2)) <= 1e-5) {
 		t.Fatalf("SceneLights() point cluster intensities = (%v, %v), want (4, 2)", local[0].Intensity, local[1].Intensity)
 	}
 
@@ -457,26 +457,26 @@ func TestLightFadeReproFullAndNoGPUCompute(t *testing.T) {
 
 			nearFaded := avgLumaPatch(faded, nearX, nearY, 2)
 			nearUnfaded := avgLumaPatch(unfaded, nearX, nearY, 2)
-			if math.Abs(nearFaded-nearUnfaded) > 3 {
+			if !(math.Abs(nearFaded-nearUnfaded) <= 3) {
 				t.Fatalf("lamp-near luma faded=%.1f unfaded=%.1f, want unchanged within 3", nearFaded, nearUnfaded)
 			}
 
 			midFaded := avgLumaPatch(faded, midX, midY, 2)
 			midUnfaded := avgLumaPatch(unfaded, midX, midY, 2)
-			if midFaded >= midUnfaded-12 {
+			if !(midFaded < midUnfaded-12) {
 				t.Fatalf("lamp-mid luma faded=%.1f unfaded=%.1f, want visibly dimmer with fade", midFaded, midUnfaded)
 			}
-			if midFaded < 10 {
+			if !(midFaded >= 10) {
 				t.Fatalf("lamp-mid luma faded=%.1f, want still visibly lit at midpoint", midFaded)
 			}
 
 			farFaded := avgLumaPatch(faded, farX, farY, 2)
 			farUnfaded := avgLumaPatch(unfaded, farX, farY, 2)
 			farRemoved := avgLumaPatch(withoutFar, farX, farY, 2)
-			if farUnfaded < farRemoved+15 {
+			if !(farUnfaded >= farRemoved+15) {
 				t.Fatalf("lamp-far unfaded luma=%.1f removed=%.1f, want visibly lit without fade", farUnfaded, farRemoved)
 			}
-			if math.Abs(farFaded-farRemoved) > 1 {
+			if !(math.Abs(farFaded-farRemoved) <= 1) {
 				t.Fatalf("lamp-far faded luma=%.1f removed=%.1f, want lamp-far completely faded out", farFaded, farRemoved)
 			}
 		})
@@ -535,7 +535,7 @@ layers:
 			}
 			lumaFaded := avgLumaPatch(faded, sx, sy, 2)
 			lumaUnfaded := avgLumaPatch(unfaded, sx, sy, 2)
-			if lumaFaded <= lumaUnfaded+15 {
+			if !(lumaFaded > lumaUnfaded+15) {
 				t.Fatalf("spot shadow under blocker: faded=%.1f unfaded=%.1f, want faded shadow visibly lighter", lumaFaded, lumaUnfaded)
 			}
 		})

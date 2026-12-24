@@ -41,7 +41,7 @@ func srgbHexToLinear(r, g, b uint8) math3d.Vec3 {
 func assertLightColor(t *testing.T, what string, got, want math3d.Vec3) {
 	t.Helper()
 	for i, p := range [][2]float32{{got.X, want.X}, {got.Y, want.Y}, {got.Z, want.Z}} {
-		if math.Abs(float64(p[0]-p[1])) > 1e-6 {
+		if !(math.Abs(float64(p[0]-p[1])) <= 1e-6) {
 			t.Errorf("%s color = %v, want %v (channel %d)", what, got, want, i)
 			return
 		}

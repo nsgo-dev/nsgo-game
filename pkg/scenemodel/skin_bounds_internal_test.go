@@ -205,7 +205,7 @@ func TestWorldBoundsFollowsPosedSkinsAndMatchesRenderer(t *testing.T) {
 			}
 
 			info := r.ShadowInfo().Directional
-			if !info.Active || info.Extent <= 0 {
+			if !info.Active || !(info.Extent > 0) {
 				t.Fatalf("ShadowInfo().Directional = %+v, want an active map", info)
 			}
 			region, padding, ok := DirectionalShadowRegion(bounds, cam.Pos, 0)
@@ -278,7 +278,7 @@ func TestUpdateSkinBoundsPicksPosedGLTFLimb(t *testing.T) {
 					best, target, normal = dist, centroid, n.Norm()
 				}
 			}
-			if best < 0.5 {
+			if !(best >= 0.5) {
 				t.Fatalf("no posed triangle lies clearly outside the rest bounds (farthest %v)", best)
 			}
 			const standoff = 2
@@ -296,7 +296,7 @@ func TestUpdateSkinBoundsPicksPosedGLTFLimb(t *testing.T) {
 			if !ok {
 				t.Fatalf("RaycastFirst toward the posed limb at %v = %+v, want a hit on the cylinder within %v m", target, hit, standoff)
 			}
-			if pickColliders && math.Abs(float64(hit.T-standoff)) > 1e-2 {
+			if pickColliders && !(math.Abs(float64(hit.T-standoff)) <= 1e-2) {
 				t.Fatalf("mesh collider hit at T=%v, want the posed triangle at %v", hit.T, standoff)
 			}
 		})

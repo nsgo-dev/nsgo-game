@@ -39,7 +39,7 @@ func TestActiveCameraResolvesFocalLengthAndShift(t *testing.T) {
 		if !ok {
 			t.Fatal("no active camera")
 		}
-		if got := float64(cam.Projection.FOVY) * 180 / math.Pi; math.Abs(got-tc.wantDeg) > 0.01 {
+		if got := float64(cam.Projection.FOVY) * 180 / math.Pi; !(math.Abs(got-tc.wantDeg) <= 0.01) {
 			t.Fatalf("aspect %v: FOVY = %v degrees, want about %v", tc.aspect, got, tc.wantDeg)
 		}
 		if cam.Projection.ShiftX != 0 || cam.Projection.ShiftY != 0.2 {

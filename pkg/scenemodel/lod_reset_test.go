@@ -85,7 +85,7 @@ func TestRendererResetLODHistoryMakesFrameIndependent(t *testing.T) {
 	if lastZ == 0 {
 		t.Fatal("test setup: no camera distance puts the model inside the LOD deadband")
 	}
-	if ratio := render3d.ProjectScreenRatio(bounds, camAt(dolly[0]).ViewProj()); ratio < threshold {
+	if ratio := render3d.ProjectScreenRatio(bounds, camAt(dolly[0]).ViewProj()); !(ratio >= threshold) {
 		t.Fatalf("test setup: first frame ratio = %v, want >= %v", ratio, threshold)
 	}
 

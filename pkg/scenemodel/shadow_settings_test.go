@@ -227,7 +227,7 @@ func TestRendererLightShadowMaxDistanceFitsMapNearCamera(t *testing.T) {
 	if nearFar {
 		t.Fatal("with maxDistance 8 a point 90 m from the camera must fall outside the shadow map")
 	}
-	if near < 8*whole {
+	if !(near >= 8*whole) {
 		t.Fatalf("texels per meter: %v with maxDistance 8, %v without; want at least 8x sharper", near, whole)
 	}
 }
@@ -248,7 +248,7 @@ func TestDirectionalShadowRegionMatchesRendererFit(t *testing.T) {
 				t.Fatalf("PrepareScene: %v", err)
 			}
 			info := r.ShadowInfo().Directional
-			if !info.Active || info.Extent <= 0 {
+			if !info.Active || !(info.Extent > 0) {
 				t.Fatalf("ShadowInfo().Directional = %+v, want an active map with an extent", info)
 			}
 
@@ -356,10 +356,10 @@ func TestRendererLocalShadowFadeStrengthAndFallback(t *testing.T) {
 	}
 	_, wantSpotFade := LightFade(spotFade, math3d.Vec3{Y: 6}.Sub(cam.Pos).Len())
 	_, wantPtFade := LightFade(ptFade, math3d.Vec3{X: 30, Y: 4}.Sub(cam.Pos).Len())
-	if got, want := tileStrength(r, 0), wantSpotFade*0.8; math.Abs(float64(got-want)) > 1e-5 {
+	if got, want := tileStrength(r, 0), wantSpotFade*0.8; !(math.Abs(float64(got-want)) <= 1e-5) {
 		t.Fatalf("spot shadow strength = %v, want %v", got, want)
 	}
-	if got, want := f32(r.ptShadowScratch[16+44:]), wantPtFade*0.5; math.Abs(float64(got-want)) > 1e-5 {
+	if got, want := f32(r.ptShadowScratch[16+44:]), wantPtFade*0.5; !(math.Abs(float64(got-want)) <= 1e-5) {
 		t.Fatalf("point shadow strength = %v, want %v", got, want)
 	}
 
@@ -421,7 +421,7 @@ layers:
 	if !hr.ShadowInfo().Spot.Active || hr.ShadowInfo().Spot.TileCount != 1 {
 		t.Fatalf("expected second spot caster to take tile 0, got %+v", hr.ShadowInfo().Spot)
 	}
-	if got := tileStrength(hr, 0); math.Abs(float64(got-0.7)) > 1e-5 {
+	if got := tileStrength(hr, 0); !(math.Abs(float64(got-0.7)) <= 1e-5) {
 		t.Fatalf("handoff spot strength = %v, want 0.7 (from spot_second)", got)
 	}
 	if len(hr.clusterLights) != 1 || hr.clusterLights[0].ShadowTile != -1 {
@@ -523,7 +523,7 @@ layers:
 	}
 	wantStrengths := [4]float32{0.4, 0.6, 0.8, 1.0}
 	for i, want := range wantStrengths {
-		if got := tileStrength(hr5, i); math.Abs(float64(got-want)) > 1e-5 {
+		if got := tileStrength(hr5, i); !(math.Abs(float64(got-want)) <= 1e-5) {
 			t.Errorf("5-spot handoff tile %d strength = %v, want %v", i, got, want)
 		}
 	}

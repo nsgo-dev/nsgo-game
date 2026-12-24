@@ -57,9 +57,9 @@ layers:
 
 func assertExportVec3Near(t *testing.T, label string, got, want math3d.Vec3, tol float64) {
 	t.Helper()
-	if math.Abs(float64(got.X-want.X)) > tol ||
-		math.Abs(float64(got.Y-want.Y)) > tol ||
-		math.Abs(float64(got.Z-want.Z)) > tol {
+	if !(math.Abs(float64(got.X-want.X)) <= tol) ||
+		!(math.Abs(float64(got.Y-want.Y)) <= tol) ||
+		!(math.Abs(float64(got.Z-want.Z)) <= tol) {
 		t.Fatalf("%s = %v, want %v (tol %g)", label, got, want, tol)
 	}
 }
@@ -69,7 +69,7 @@ func assertExportQuatNear(t *testing.T, label string, got, want math3d.Quat, tol
 	gn := got.Norm()
 	wn := want.Norm()
 	dot := math.Abs(float64(gn.X*wn.X + gn.Y*wn.Y + gn.Z*wn.Z + gn.W*wn.W))
-	if 1-dot > tol {
+	if !(1-dot <= tol) {
 		t.Fatalf("%s = %v, want %v (1-|dot|=%g > %g)", label, gn, wn, 1-dot, tol)
 	}
 }
@@ -490,7 +490,7 @@ tracks:
 		t.Fatal("exported GLB missing arm node")
 	}
 	assertExportTransformNear(t, "posed arm", armNode.Transform(), posedArm, 1e-6)
-	if math.Abs(float64(armNode.Translation.X-authoredArm.Pos.X)) < 0.1 {
+	if !(math.Abs(float64(armNode.Translation.X-authoredArm.Pos.X)) >= 0.1) {
 		t.Fatalf("exported arm translation %v still matches authored %v", armNode.Translation, authoredArm.Pos)
 	}
 }
@@ -579,7 +579,7 @@ func assertImagesWithinTolerance(t *testing.T, label string, got, want *image.RG
 		}
 	}
 	ratio := float64(mismatched) / float64(total)
-	if ratio > maxRatio {
+	if !(ratio <= maxRatio) {
 		t.Fatalf("%s: %d/%d pixels (%.4f > %.4f) exceed channel tolerance %d (max diff %d)", label, mismatched, total, ratio, maxRatio, channelTol, maxDiff)
 	}
 }
@@ -684,7 +684,7 @@ layers:
 	if m0.NormalTexture == nil {
 		t.Fatal("FullMaps missing normalTexture")
 	}
-	if math.Abs(float64(m0.NormalTexture.Scale-0.8)) > 1e-5 {
+	if !(math.Abs(float64(m0.NormalTexture.Scale-0.8)) <= 1e-5) {
 		t.Fatalf("FullMaps normalTexture.scale = %v, want 0.8", m0.NormalTexture.Scale)
 	}
 	if m0.MetallicRoughnessTexture == nil {
@@ -693,7 +693,7 @@ layers:
 	if m0.OcclusionTexture == nil {
 		t.Fatal("FullMaps missing occlusionTexture")
 	}
-	if math.Abs(float64(m0.OcclusionTexture.Strength-1)) > 1e-5 {
+	if !(math.Abs(float64(m0.OcclusionTexture.Strength-1)) <= 1e-5) {
 		t.Fatalf("FullMaps occlusionTexture.strength = %v, want 1", m0.OcclusionTexture.Strength)
 	}
 	if m0.MetallicRoughnessTexture.TextureIndex != m0.OcclusionTexture.TextureIndex {
@@ -705,14 +705,14 @@ layers:
 	if !m0.DoubleSided {
 		t.Fatal("FullMaps doubleSided = false, want true")
 	}
-	if math.Abs(float64(m0.MetallicFactor-0.3)) > 1e-5 || math.Abs(float64(m0.RoughnessFactor-0.6)) > 1e-5 {
+	if !(math.Abs(float64(m0.MetallicFactor-0.3)) <= 1e-5) || !(math.Abs(float64(m0.RoughnessFactor-0.6)) <= 1e-5) {
 		t.Fatalf("FullMaps metallic/roughness = (%v, %v), want (0.3, 0.6)", m0.MetallicFactor, m0.RoughnessFactor)
 	}
 	emStrength, err := m0.EmissiveStrength()
 	if err != nil {
 		t.Fatalf("FullMaps EmissiveStrength: %v", err)
 	}
-	if math.Abs(float64(emStrength-2.5)) > 1e-4 {
+	if !(math.Abs(float64(emStrength-2.5)) <= 1e-4) {
 		t.Fatalf("FullMaps emissiveStrength = %v, want 2.5", emStrength)
 	}
 	samp := loaded.Samplers[loaded.Textures[m0.BaseColorTexture.TextureIndex].Sampler]
@@ -740,14 +740,14 @@ layers:
 
 	// Material 3: mask_tri — AlphaMask with alphaCutoff 0.35, plus TANGENT and COLOR_0 on its mesh.
 	m3 := loaded.Materials[3]
-	if m3.AlphaMode != gltf.AlphaMask || math.Abs(float64(m3.AlphaCutoff-0.35)) > 1e-5 || !m3.DoubleSided {
+	if m3.AlphaMode != gltf.AlphaMask || !(math.Abs(float64(m3.AlphaCutoff-0.35)) <= 1e-5) || !m3.DoubleSided {
 		t.Fatalf("mask_tri material = %+v, want MASK cutoff 0.35 doubleSided", m3)
 	}
 	maskPrim := loaded.Meshes[loaded.Nodes[3].Mesh].Primitives[0]
 	if len(maskPrim.Tangents) != 3 {
 		t.Fatalf("mask_tri tangents = %d, want 3", len(maskPrim.Tangents))
 	}
-	if len(maskPrim.Colors0) != 3 || math.Abs(float64(maskPrim.Colors0[1].W-0.5)) > 1e-5 {
+	if len(maskPrim.Colors0) != 3 || !(math.Abs(float64(maskPrim.Colors0[1].W-0.5)) <= 1e-5) {
 		t.Fatalf("mask_tri colors0 = %+v, want 3 linear RGBA colors", maskPrim.Colors0)
 	}
 
@@ -1051,15 +1051,15 @@ func TestExportGLBEdgeCasesAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gltf.Load extreme normals/quat: %v", err)
 	}
-	if gotLen := extremeLoaded.Nodes[0].Rotation.Len(); math.Abs(float64(gotLen-1)) > 1e-5 {
+	if gotLen := extremeLoaded.Nodes[0].Rotation.Len(); !(math.Abs(float64(gotLen-1)) <= 1e-5) {
 		t.Fatalf("extreme node rotation len = %v, want 1", gotLen)
 	}
 	extPrim := extremeLoaded.Meshes[0].Primitives[0]
-	if gotLen := extPrim.Normals[0].Len(); math.Abs(float64(gotLen-1)) > 1e-5 {
+	if gotLen := extPrim.Normals[0].Len(); !(math.Abs(float64(gotLen-1)) <= 1e-5) {
 		t.Fatalf("extreme normal len = %v, want 1", gotLen)
 	}
 	extTan := math3d.Vec3{X: extPrim.Tangents[0].X, Y: extPrim.Tangents[0].Y, Z: extPrim.Tangents[0].Z}
-	if gotLen := extTan.Len(); math.Abs(float64(gotLen-1)) > 1e-5 {
+	if gotLen := extTan.Len(); !(math.Abs(float64(gotLen-1)) <= 1e-5) {
 		t.Fatalf("extreme tangent xyz len = %v, want 1", gotLen)
 	}
 }
@@ -1101,7 +1101,7 @@ func parseExportedGLBJSON(t *testing.T, data []byte) map[string]any {
 func assertMat4Near(t *testing.T, label string, got, want math3d.Mat4, tol float64) {
 	t.Helper()
 	for i := range 16 {
-		if math.Abs(float64(got[i]-want[i])) > tol {
+		if !(math.Abs(float64(got[i]-want[i])) <= tol) {
 			t.Fatalf("%s[%d] = %v, want %v (tol %g)\ngot:  %v\nwant: %v", label, i, got[i], want[i], tol, got, want)
 		}
 	}
@@ -1246,10 +1246,10 @@ layers:
 	if m0.MetallicRoughnessTexture.TextureIndex != m0.OcclusionTexture.TextureIndex {
 		t.Fatalf("ORMMat MR tex %d != occlusion tex %d, want shared texture", m0.MetallicRoughnessTexture.TextureIndex, m0.OcclusionTexture.TextureIndex)
 	}
-	if math.Abs(float64(m0.NormalTexture.Scale-0.65)) > 1e-5 {
+	if !(math.Abs(float64(m0.NormalTexture.Scale-0.65)) <= 1e-5) {
 		t.Fatalf("ORMMat normalTexture.scale = %v, want 0.65", m0.NormalTexture.Scale)
 	}
-	if math.Abs(float64(m0.OcclusionTexture.Strength-1)) > 1e-5 {
+	if !(math.Abs(float64(m0.OcclusionTexture.Strength-1)) <= 1e-5) {
 		t.Fatalf("ORMMat occlusionTexture.strength = %v, want 1", m0.OcclusionTexture.Strength)
 	}
 	for slotName, ref := range map[string]*gltf.TextureRef{
@@ -1262,10 +1262,10 @@ layers:
 		if ref.Transform == nil {
 			t.Fatalf("ORMMat %s missing KHR_texture_transform", slotName)
 		}
-		if math.Abs(float64(ref.Transform.Scale[0]-2)) > 1e-5 || math.Abs(float64(ref.Transform.Scale[1]-3)) > 1e-5 {
+		if !(math.Abs(float64(ref.Transform.Scale[0]-2)) <= 1e-5) || !(math.Abs(float64(ref.Transform.Scale[1]-3)) <= 1e-5) {
 			t.Fatalf("ORMMat %s transform scale = %v, want [2 3]", slotName, ref.Transform.Scale)
 		}
-		if math.Abs(float64(ref.Transform.Offset[0]-0.1)) > 1e-5 || math.Abs(float64(ref.Transform.Offset[1]-0.2)) > 1e-5 {
+		if !(math.Abs(float64(ref.Transform.Offset[0]-0.1)) <= 1e-5) || !(math.Abs(float64(ref.Transform.Offset[1]-0.2)) <= 1e-5) {
 			t.Fatalf("ORMMat %s transform offset = %v, want [0.1 0.2]", slotName, ref.Transform.Offset)
 		}
 	}
@@ -1313,7 +1313,7 @@ layers:
 
 	// Verify Material 3 (custom_occ): OcclusionStrength 0.45 and standalone RoughnessTexture composed into a metallic-roughness map (red channel as roughness in green, metalness left to metallicFactor).
 	m3 := loaded.Materials[3]
-	if m3.OcclusionTexture == nil || math.Abs(float64(m3.OcclusionTexture.Strength-0.45)) > 1e-5 {
+	if m3.OcclusionTexture == nil || !(math.Abs(float64(m3.OcclusionTexture.Strength-0.45)) <= 1e-5) {
 		t.Fatalf("custom_occ occlusionTexture = %+v, want strength 0.45", m3.OcclusionTexture)
 	}
 	checkTexPixel("occ_only", m3.OcclusionTexture, occOnlyColor)
@@ -1470,16 +1470,16 @@ func TestExportGLBEnvelopeSkinRoundTrip(t *testing.T) {
 	}
 	for i := range prim.Weights0 {
 		wGot, wWant := prim.Weights0[i], origPartSkin.Weights[i]
-		if math.Abs(float64(wGot.X-wWant.X)) > 1e-5 ||
-			math.Abs(float64(wGot.Y-wWant.Y)) > 1e-5 ||
-			math.Abs(float64(wGot.Z-wWant.Z)) > 1e-5 ||
-			math.Abs(float64(wGot.W-wWant.W)) > 1e-5 {
+		if !(math.Abs(float64(wGot.X-wWant.X)) <= 1e-5) ||
+			!(math.Abs(float64(wGot.Y-wWant.Y)) <= 1e-5) ||
+			!(math.Abs(float64(wGot.Z-wWant.Z)) <= 1e-5) ||
+			!(math.Abs(float64(wGot.W-wWant.W)) <= 1e-5) {
 			t.Fatalf("vertex %d weights = %v, want %v", i, wGot, wWant)
 		}
 		jGot, jWant := prim.Joints0[i], origPartSkin.Joints[i]
 		ws := [4]float32{wWant.X, wWant.Y, wWant.Z, wWant.W}
 		for k := range 4 {
-			if ws[k] > 0 && jGot[k] != jWant[k] {
+			if !(ws[k] <= 0) && jGot[k] != jWant[k] {
 				t.Fatalf("vertex %d joint[%d] = %d, want %d", i, k, jGot[k], jWant[k])
 			}
 			if ws[k] == 0 && jGot[k] != 0 {

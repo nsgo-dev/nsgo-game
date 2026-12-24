@@ -150,7 +150,7 @@ func TestModelCameraInfiniteFarStaysPastNear(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if d := built.Cameras[0].Doc; d.EffectiveFar() <= d.EffectiveNear() {
+	if d := built.Cameras[0].Doc; !(d.EffectiveFar() > d.EffectiveNear()) {
 		t.Fatalf("far %v, want past near %v", d.EffectiveFar(), d.EffectiveNear())
 	}
 }

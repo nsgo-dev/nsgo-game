@@ -59,13 +59,13 @@ func TestEXRSkyMatchesRGBE(t *testing.T) {
 			step := float64(max(c[0], c[1], c[2])) / 128
 			for ch := range 3 {
 				want := float64(b.Faces[face][i][ch])
-				if d := math.Abs(float64(c[ch]) - want); d > step+1e-6 {
+				if d := math.Abs(float64(c[ch]) - want); !(d <= step+1e-6) {
 					t.Fatalf("face %d texel %d channel %d: EXR %v, RGBE %v", face, i, ch, c[ch], want)
 				}
 			}
 		}
 	}
-	if pa, pb := peakDirection(a), peakDirection(b); pa.Sub(pb).Len() > 1e-4 {
+	if pa, pb := peakDirection(a), peakDirection(b); !(pa.Sub(pb).Len() <= 1e-4) {
 		t.Fatalf("sun direction EXR %v, RGBE %v", pa, pb)
 	}
 }

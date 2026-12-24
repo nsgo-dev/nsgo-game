@@ -176,7 +176,7 @@ func TestSetGradientSkyWithSkyUpdate(t *testing.T) {
 	}
 	built := buildDoc(t, withIBL(runtimeEnvDoc(t, day, "#b8c8d8", "0.02", "1")), nil)
 	want := buildDoc(t, withIBL(runtimeEnvDoc(t, night, "#b8c8d8", "0.02", "1")), nil).Environment
-	if built.Environment.IBLIntensity <= 0 {
+	if !(built.Environment.IBLIntensity > 0) {
 		t.Fatalf("IBLIntensity = %v, want > 0 so sky.update re-bakes the sky", built.Environment.IBLIntensity)
 	}
 

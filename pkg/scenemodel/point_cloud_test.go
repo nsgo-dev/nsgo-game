@@ -483,7 +483,7 @@ func TestGLTFModePointsBuildRenderAndDynamicLifecycle(t *testing.T) {
 	yBefore := findRedMeanY(img)
 	built.PointClouds[0].Node.SetPosition(math3d.Vec3{X: 0, Y: 0.8, Z: 0})
 	yAfter := findRedMeanY(renderFrame())
-	if yAfter < 0 || yAfter >= yBefore-8 {
+	if !(yAfter >= 0) || !(yAfter < yBefore-8) {
 		t.Fatalf("node transform failed to move ModePoints upward: yBefore=%.1f, yAfter=%.1f", yBefore, yAfter)
 	}
 
@@ -1128,13 +1128,13 @@ func TestGLTFModePointsPerPointSizesRender(t *testing.T) {
 	if !slices.Equal(radCloud.Cloud.Sizes, []float32{0.24, 0.90}) {
 		t.Fatalf("_RADIUS cloud Sizes = %v, want [0.24 0.9]", radCloud.Cloud.Sizes)
 	}
-	if math.Abs(float64(radCloud.LocalBounds.Min.X-(-0.9))) > 1e-5 || math.Abs(float64(radCloud.LocalBounds.Max.X-0.9)) > 1e-5 {
+	if !(math.Abs(float64(radCloud.LocalBounds.Min.X-(-0.9))) <= 1e-5) || !(math.Abs(float64(radCloud.LocalBounds.Max.X-0.9)) <= 1e-5) {
 		t.Fatalf("_RADIUS drawable LocalBounds = %+v, want unpadded centers", radCloud.LocalBounds)
 	}
 	nb := radCloud.Node.LocalBounds
-	if math.Abs(float64(nb.Min.X-(-1.35))) > 1e-5 || math.Abs(float64(nb.Max.X-1.35)) > 1e-5 ||
-		math.Abs(float64(nb.Min.Y-0.25)) > 1e-5 || math.Abs(float64(nb.Max.Y-1.15)) > 1e-5 ||
-		math.Abs(float64(nb.Min.Z-(-0.45))) > 1e-5 || math.Abs(float64(nb.Max.Z-0.45)) > 1e-5 {
+	if !(math.Abs(float64(nb.Min.X-(-1.35))) <= 1e-5) || !(math.Abs(float64(nb.Max.X-1.35)) <= 1e-5) ||
+		!(math.Abs(float64(nb.Min.Y-0.25)) <= 1e-5) || !(math.Abs(float64(nb.Max.Y-1.15)) <= 1e-5) ||
+		!(math.Abs(float64(nb.Min.Z-(-0.45))) <= 1e-5) || !(math.Abs(float64(nb.Max.Z-0.45)) <= 1e-5) {
 		t.Fatalf("_RADIUS Node.LocalBounds = %+v, want padded by maxRadius 0.45", nb)
 	}
 
@@ -1655,7 +1655,7 @@ func TestGLTFModePointsNormalizedSizeAndFrustumEdge(t *testing.T) {
 
 	// Verify normalized UNSIGNED_BYTE _RADIUS decoded and scaled to diameters.
 	gotRad := built.PointClouds[0].Cloud.Sizes
-	if len(gotRad) != 2 || math.Abs(float64(gotRad[0]-0.4)) > 1e-5 || math.Abs(float64(gotRad[1]-2.0)) > 1e-5 {
+	if len(gotRad) != 2 || !(math.Abs(float64(gotRad[0]-0.4)) <= 1e-5) || !(math.Abs(float64(gotRad[1]-2.0)) <= 1e-5) {
 		t.Fatalf("normalized u8 _RADIUS Sizes = %v, want [0.4 2.0]", gotRad)
 	}
 	if built.PointClouds[0].Size != 1 || !built.PointClouds[0].SizeAttenuation {
@@ -1666,7 +1666,7 @@ func TestGLTFModePointsNormalizedSizeAndFrustumEdge(t *testing.T) {
 	// Verify normalized UNSIGNED_SHORT _SIZE decoded as multipliers.
 	gotSize := built.PointClouds[1].Cloud.Sizes
 	wantFirst := float32(16384.0 / 65535.0)
-	if len(gotSize) != 2 || math.Abs(float64(gotSize[0]-wantFirst)) > 1e-5 || math.Abs(float64(gotSize[1]-1.0)) > 1e-5 {
+	if len(gotSize) != 2 || !(math.Abs(float64(gotSize[0]-wantFirst)) <= 1e-5) || !(math.Abs(float64(gotSize[1]-1.0)) <= 1e-5) {
 		t.Fatalf("normalized u16 _SIZE Sizes = %v, want [%v 1]", gotSize, wantFirst)
 	}
 	if built.PointClouds[1].Size != render3d.DefaultPointSize || built.PointClouds[1].SizeAttenuation {

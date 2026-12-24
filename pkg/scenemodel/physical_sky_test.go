@@ -104,7 +104,7 @@ func assertSunNear(t *testing.T, cm *render3d.HDRCubemap, want math3d.Vec3) {
 	t.Helper()
 	got := brightestSkyDirection(cm)
 	// One texel of a 32-texel face spans under 3 degrees.
-	if angle := math.Acos(math.Min(1, float64(got.Dot(want.Norm())))); angle > 4*math.Pi/180 {
+	if angle := math.Acos(math.Min(1, float64(got.Dot(want.Norm())))); !(angle <= 4*math.Pi/180) {
 		t.Fatalf("sun drawn toward %v, want %v (%.1f degrees off)", got, want, angle*180/math.Pi)
 	}
 }
@@ -122,7 +122,7 @@ func TestBuildPhysicalSkyBakesSkyAndIBL(t *testing.T) {
 		t.Fatalf("IBLIntensity = %v, want the physical sky default 1", env.IBLIntensity)
 	}
 	up := env.IBLIrradiance.Evaluate(math3d.Vec3{Y: 1})
-	if up[0] <= 0 || up[1] <= 0 || up[2] <= up[0] {
+	if !(up[0] > 0) || !(up[1] > 0) || !(up[2] > up[0]) {
 		t.Fatalf("sky irradiance from above %v is not a non-zero blue-tinted light", up)
 	}
 	if env.IBLPrefilter == nil {
@@ -177,7 +177,7 @@ func TestBuildPhysicalSkyFollowsLightTemperature(t *testing.T) {
 	}
 	warm := buildWithTemp(2500)
 	cool := buildWithTemp(9000)
-	if warm[0]/warm[2] <= cool[0]/cool[2] {
+	if !(warm[0]/warm[2] > cool[0]/cool[2]) {
 		t.Fatalf("2500K sky zenith %v is not warmer than 9000K %v", warm, cool)
 	}
 }
@@ -193,7 +193,7 @@ func TestBuildPhysicalSkyAtmosphere(t *testing.T) {
 
 	lum := func(c [3]float32) float32 { return 0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2] }
 	zenith := math3d.Vec3{Y: 1}
-	if a, b := lum(planet.Sample(zenith)), lum(earth.Sample(zenith)); a >= b/10 {
+	if a, b := lum(planet.Sample(zenith)), lum(earth.Sample(zenith)); !(a < b/10) {
 		t.Errorf("zenith luminance %v is not much darker than Earth's %v", a, b)
 	}
 	// Earth's ground starts at the horizontal; the small planet's horizon dips about 17.8 degrees, so 5 degrees down is still black space and 30 degrees down is the planet.
@@ -201,10 +201,10 @@ func TestBuildPhysicalSkyAtmosphere(t *testing.T) {
 		e := deg * math.Pi / 180
 		return math3d.Vec3{Y: float32(math.Sin(e)), Z: float32(math.Cos(e))}
 	}
-	if a, b := planet.Sample(elevated(-5)), earth.Sample(elevated(-5)); a != [3]float32{} || lum(b) <= 0 {
+	if a, b := planet.Sample(elevated(-5)), earth.Sample(elevated(-5)); a != [3]float32{} || !(lum(b) > 0) {
 		t.Errorf("5 degrees down: small planet %v, Earth %v; want black space and Earth's ground", a, b)
 	}
-	if a := planet.Sample(elevated(-30)); lum(a) <= 0 {
+	if a := planet.Sample(elevated(-30)); !(lum(a) > 0) {
 		t.Errorf("30 degrees down: small planet %v, want its lit ground", a)
 	}
 

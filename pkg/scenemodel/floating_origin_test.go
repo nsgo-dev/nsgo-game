@@ -143,7 +143,7 @@ func TestRendererFloatingOriginAccessorsAndGuards(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected SampleLightProbes hit after shift")
 	}
-	if math.Abs(float64(beforeSH.Coeff[0][0]-afterSH.Coeff[0][0])) > 1e-4 {
+	if !(math.Abs(float64(beforeSH.Coeff[0][0]-afterSH.Coeff[0][0])) <= 1e-4) {
 		t.Fatalf("SampleLightProbes drifted across shift: before=%v after=%v", beforeSH.Coeff[0], afterSH.Coeff[0])
 	}
 
@@ -513,7 +513,7 @@ func TestFloatingOriginEndToEndIntegration(t *testing.T) {
 				t.Fatalf("step %d: stack box %d woke after rebase", step, i)
 			}
 			want := preStackPos[i].Add(pShift)
-			if math.Abs(float64(b.Pos.X-want.X)) > 1e-3 || math.Abs(float64(b.Pos.Y-want.Y)) > 1e-3 || math.Abs(float64(b.Pos.Z-want.Z)) > 1e-3 {
+			if !(math.Abs(float64(b.Pos.X-want.X)) <= 1e-3) || !(math.Abs(float64(b.Pos.Y-want.Y)) <= 1e-3) || !(math.Abs(float64(b.Pos.Z-want.Z)) <= 1e-3) {
 				t.Fatalf("step %d: stack box %d drifted: got %v, want %v", step, i, b.Pos, want)
 			}
 		}
@@ -524,7 +524,7 @@ func TestFloatingOriginEndToEndIntegration(t *testing.T) {
 	if kin.Pos != (physics3d.Vec3{X: 15, Y: 0.5, Z: 0}) {
 		t.Fatalf("rebased kinematic pos = %v", kin.Pos)
 	}
-	if math.Abs(float64(pendulum.Pos.Dist(dj.LocalAnchorA)-2)) > 0.1 {
+	if !(math.Abs(float64(pendulum.Pos.Dist(dj.LocalAnchorA)-2)) <= 0.1) {
 		t.Fatalf("rebased world-anchored distance joint drifted: dist=%v", pendulum.Pos.Dist(dj.LocalAnchorA))
 	}
 
@@ -569,11 +569,11 @@ func TestFloatingOriginEndToEndIntegration(t *testing.T) {
 	// Verify E: previously-committed cells shifted accurately, and newly-streamed
 	// cell commits directly at exact rebased coordinates.
 	nearObj := streamer.Scene().Objects["near_cell_prop"]
-	if nearObj == nil || nearObj.Doc == nil || math.Abs(float64(nearObj.Doc.X-12)) > 1e-3 || math.Abs(float64(nearObj.Doc.Y-3)) > 1e-3 || math.Abs(float64(nearObj.Doc.PosZ-8)) > 1e-3 {
+	if nearObj == nil || nearObj.Doc == nil || !(math.Abs(float64(nearObj.Doc.X-12)) <= 1e-3) || !(math.Abs(float64(nearObj.Doc.Y-3)) <= 1e-3) || !(math.Abs(float64(nearObj.Doc.PosZ-8)) <= 1e-3) {
 		t.Fatalf("previously-committed near_cell_prop = %+v, want (12, 3, 8)", nearObj)
 	}
 	alwaysObj := streamer.Scene().Objects["always_monument"]
-	if alwaysObj == nil || alwaysObj.Doc == nil || math.Abs(float64(alwaysObj.Doc.X-5)) > 1e-3 || math.Abs(float64(alwaysObj.Doc.Y-2)) > 1e-3 || math.Abs(float64(alwaysObj.Doc.PosZ+5)) > 1e-3 {
+	if alwaysObj == nil || alwaysObj.Doc == nil || !(math.Abs(float64(alwaysObj.Doc.X-5)) <= 1e-3) || !(math.Abs(float64(alwaysObj.Doc.Y-2)) <= 1e-3) || !(math.Abs(float64(alwaysObj.Doc.PosZ+5)) <= 1e-3) {
 		t.Fatalf("always_monument = %+v, want (5, 2, -5)", alwaysObj)
 	}
 
@@ -586,7 +586,7 @@ func TestFloatingOriginEndToEndIntegration(t *testing.T) {
 	if laterObj == nil || laterObj.Doc == nil {
 		t.Fatalf("expected later_cell_prop to load after rebase")
 	}
-	if math.Abs(float64(laterObj.Doc.X-320)) > 1e-3 || math.Abs(float64(laterObj.Doc.Y-4)) > 1e-3 || math.Abs(float64(laterObj.Doc.PosZ+16)) > 1e-3 {
+	if !(math.Abs(float64(laterObj.Doc.X-320)) <= 1e-3) || !(math.Abs(float64(laterObj.Doc.Y-4)) <= 1e-3) || !(math.Abs(float64(laterObj.Doc.PosZ+16)) <= 1e-3) {
 		t.Fatalf("newly-streamed later_cell_prop = (%v, %v, %v), want (320, 4, -16)", laterObj.Doc.X, laterObj.Doc.Y, laterObj.Doc.PosZ)
 	}
 
@@ -599,7 +599,7 @@ func TestFloatingOriginEndToEndIntegration(t *testing.T) {
 	}
 	streamer.ShiftOrigin(shift2)
 	laterObj = streamer.Scene().Objects["later_cell_prop"]
-	if laterObj == nil || laterObj.Doc == nil || math.Abs(float64(laterObj.Doc.X)) > 1e-3 || math.Abs(float64(laterObj.Doc.Y-4)) > 1e-3 || math.Abs(float64(laterObj.Doc.PosZ+16)) > 1e-3 {
+	if laterObj == nil || laterObj.Doc == nil || !(math.Abs(float64(laterObj.Doc.X)) <= 1e-3) || !(math.Abs(float64(laterObj.Doc.Y-4)) <= 1e-3) || !(math.Abs(float64(laterObj.Doc.PosZ+16)) <= 1e-3) {
 		t.Fatalf("later_cell_prop after second rebase = (%v, %v, %v), want (0, 4, -16)", laterObj.Doc.X, laterObj.Doc.Y, laterObj.Doc.PosZ)
 	}
 }
@@ -690,7 +690,7 @@ layers:
 
 	// User-owned CSG collider must be centered at (0, 0, 0), NOT double-shifted to (-10000, 0, +10000).
 	hit, ok := userWorld.RaycastFirst(physics3d.Vec3{X: 0, Y: 5, Z: 0}, physics3d.Vec3{X: 0, Y: -5, Z: 0})
-	if !ok || math.Abs(float64(hit.Point.Y-0.5)) > 1e-2 {
+	if !ok || !(math.Abs(float64(hit.Point.Y-0.5)) <= 1e-2) {
 		t.Fatalf("userWorld CSG raycast after rebase = (%+v, %v), want hit at y=0.5 (no double-shift)", hit, ok)
 	}
 
@@ -705,7 +705,7 @@ layers:
 				minY = y
 			}
 		}
-		if minY < 0.4 {
+		if !(minY >= 0.4) {
 			t.Fatalf("%s fell through rebased CSG table: minY=%v, want >= 0.4", id, minY)
 		}
 	}
@@ -876,7 +876,7 @@ func TestRendererFloatingOriginRotatedScaledTerrainAndFractionalShifts(t *testin
 	if !refShadow.Active || !foShadow.Active {
 		t.Fatalf("expected active directional shadow: ref=%+v fo=%+v", refShadow, foShadow)
 	}
-	if math.Abs(float64(refShadow.Extent-foShadow.Extent)) > 1e-2 {
+	if !(math.Abs(float64(refShadow.Extent-foShadow.Extent)) <= 1e-2) {
 		t.Fatalf("directional shadow extent diverged after fractional shifts: ref=%v fo=%v", refShadow.Extent, foShadow.Extent)
 	}
 }

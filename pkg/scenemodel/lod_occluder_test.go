@@ -150,7 +150,7 @@ func TestLODNodeNameConventionAndSidecarThresholds(t *testing.T) {
 	nearCam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 3}, math3d.DegToRad(45), 160.0/120.0, 0.1, 100)
 	nearCam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
 	nearRatio := render3d.ProjectScreenRatio(items[0].WorldBounds, nearCam.ViewProj())
-	if nearRatio < 0.30 {
+	if !(nearRatio >= 0.30) {
 		t.Fatalf("test setup: nearRatio = %v, want >= 0.30", nearRatio)
 	}
 	nearStats, err := r.Prepare(nearCam, levelLights)
@@ -186,7 +186,7 @@ func TestLODNodeNameConventionAndSidecarThresholds(t *testing.T) {
 	farCam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 12}, math3d.DegToRad(45), 160.0/120.0, 0.1, 100)
 	farCam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
 	farRatio := render3d.ProjectScreenRatio(items[0].WorldBounds, farCam.ViewProj())
-	if farRatio >= 0.30 {
+	if !(farRatio < 0.30) {
 		t.Fatalf("test setup: farRatio = %v, want < 0.30", farRatio)
 	}
 	farStats, err := r.Prepare(farCam, levelLights)
@@ -555,7 +555,7 @@ func TestOnlyModelKeepsLODHysteresisAndVisibility(t *testing.T) {
 				hi = mid
 			}
 		}
-		if got := ratioAt(lo); got < want-0.005 || got > want+0.005 {
+		if got := ratioAt(lo); !(got >= want-0.005) || !(got <= want+0.005) {
 			t.Fatalf("test setup: no camera distance gives screen ratio %v (got %v)", want, got)
 		}
 		return camAt(lo)
