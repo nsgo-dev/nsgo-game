@@ -148,11 +148,31 @@ type TouchSkin struct {
 	KnobIdle string `yaml:"knobIdle,omitempty"`
 	// KnobPressed is the region of a stick's knob while a finger moves it; empty keeps KnobIdle.
 	KnobPressed string `yaml:"knobPressed,omitempty"`
-	// Up, Down, Left and Right are regions a d-pad draws over its base while that direction is selected, both of a diagonal's on an 8-way pad; an empty one draws nothing.
+	// Up, Down, Left and Right are regions a d-pad draws over its base while that direction is selected, both of a diagonal's on an 8-way pad whose skin has no region for that diagonal; an empty one draws nothing.
 	Up    string `yaml:"up,omitempty"`
 	Down  string `yaml:"down,omitempty"`
 	Left  string `yaml:"left,omitempty"`
 	Right string `yaml:"right,omitempty"`
+	// UpLeft, UpRight, DownLeft and DownRight are regions an 8-way d-pad draws over its base while that diagonal is selected, in place of its two directions' regions; an empty one keeps those.
+	UpLeft    string `yaml:"upLeft,omitempty"`
+	UpRight   string `yaml:"upRight,omitempty"`
+	DownLeft  string `yaml:"downLeft,omitempty"`
+	DownRight string `yaml:"downRight,omitempty"`
+}
+
+// diagonal returns the region of dir when dir is a diagonal, or "".
+func (s *TouchSkin) diagonal(dir DPadDirection) string {
+	switch dir {
+	case DPadUp | DPadLeft:
+		return s.UpLeft
+	case DPadUp | DPadRight:
+		return s.UpRight
+	case DPadDown | DPadLeft:
+		return s.DownLeft
+	case DPadDown | DPadRight:
+		return s.DownRight
+	}
+	return ""
 }
 
 // regions calls yield with the field name and region of every region s names, in the schema's field order, until yield returns false.
@@ -163,6 +183,7 @@ func (s *TouchSkin) regions(yield func(field, region string) bool) {
 	for _, r := range [...]struct{ field, region string }{
 		{"idle", s.Idle}, {"pressed", s.Pressed}, {"knobIdle", s.KnobIdle}, {"knobPressed", s.KnobPressed},
 		{"up", s.Up}, {"down", s.Down}, {"left", s.Left}, {"right", s.Right},
+		{"upLeft", s.UpLeft}, {"upRight", s.UpRight}, {"downLeft", s.DownLeft}, {"downRight", s.DownRight},
 	} {
 		if r.region != "" && !yield(r.field, r.region) {
 			return
@@ -411,6 +432,11 @@ func validateTouchSkin(c TouchControlSpec, i int) error {
 		takes = map[string]bool{"idle": true, "pressed": true}
 	case TouchKindDPad:
 		takes = map[string]bool{"idle": true, "pressed": true, "up": true, "down": true, "left": true, "right": true}
+		if c.Ways == 8 {
+			for _, name := range [...]string{"upLeft", "upRight", "downLeft", "downRight"} {
+				takes[name] = true
+			}
+		}
 	case TouchKindStick:
 		if s.KnobIdle == "" {
 			return loaderr.Errorf(field("knobIdle"), "name the atlas region of the stick's knob at rest", "a stick's skin needs knobIdle")
@@ -421,7 +447,9 @@ func validateTouchSkin(c TouchControlSpec, i int) error {
 	}
 	var err error
 	s.regions(func(name, _ string) bool {
-		if !takes[name] {
+		if !takes[name] && c.Kind == TouchKindDPad && (name == "upLeft" || name == "upRight" || name == "downLeft" || name == "downRight") {
+			err = loaderr.Errorf(field(name), "set ways: 8 or remove the region", "a 4-way dpad's skin does not take %s", name)
+		} else if !takes[name] {
 			err = loaderr.Errorf(field(name), "remove the region; this kind does not draw it", "a %s's skin does not take %s", c.Kind, name)
 		}
 		return err == nil

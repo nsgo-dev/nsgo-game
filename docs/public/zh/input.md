@@ -320,7 +320,7 @@ err = touch.SetSkinRegions(func(name string) (input.TouchSkinRegion, bool) {
 | 种类 | 区域 |
 | --- | --- |
 | `button` | `idle`，按住或切换为开时用 `pressed`，拉伸铺满它的位置；`text` 或 `icon` 画在上面 |
-| `dpad` | `idle`，被手指占有时用 `pressed`，选中某个方向时在上面叠加 `up`、`down`、`left`、`right` |
+| `dpad` | `idle`，被手指占有时用 `pressed`，选中某个方向时在上面叠加 `up`、`down`、`left`、`right`；`ways: 8` 时，`upLeft`、`upRight`、`downLeft`、`downRight` 取代该斜向的两个方向 |
 | `stick` | 底座用 `idle` 和 `pressed`，摇杆头用 `knobIdle`（必填）和 `knobPressed`，各自铺满当前位置的圆 |
 | 插件种类 | `idle`，按下某个动作时用 `pressed`，铺满它的位置；其余区域由工厂按自己的文档读取 |
 

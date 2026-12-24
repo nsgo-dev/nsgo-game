@@ -320,7 +320,7 @@ err = touch.SetSkinRegions(func(name string) (input.TouchSkinRegion, bool) {
 | Kind | Regions |
 | --- | --- |
 | `button` | `idle`, `pressed` while held or toggled on, stretched over its frame; its `text` or `icon` draws on top |
-| `dpad` | `idle`, `pressed` while a finger owns it, and `up`, `down`, `left`, `right` drawn over it while selected |
+| `dpad` | `idle`, `pressed` while a finger owns it, and `up`, `down`, `left`, `right` drawn over it while selected; with `ways: 8`, `upLeft`, `upRight`, `downLeft`, `downRight` drawn in place of a diagonal's two |
 | `stick` | `idle` and `pressed` for the base, `knobIdle` (required) and `knobPressed` for the knob, each over its circle where it is |
 | a plugin's | `idle`, `pressed` while it presses an action, over its frame; the factory reads the others it documents |
 
