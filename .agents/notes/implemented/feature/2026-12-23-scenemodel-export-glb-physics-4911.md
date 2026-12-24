@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-`ExportOptions.Physics` opts into writing `KHR_physics_rigid_bodies` and `KHR_implicit_shapes` in `pkg/scenemodel/export_glb_physics.go`, matching the `Cameras` / `Lights` / `LODs` opt-in convention so default `ExportGLB` output remains byte-identical when `Physics` is false.
+`ExportOptions.Physics` opts into writing `KHR_physics_rigid_bodies` and `KHR_implicit_shapes` in `pkg/scenemodel/export_glb_physics.go`, matching the `Cameras` / `Lights` / `LODs` opt-in convention so default `ExportGLB` output remains byte-identical when `Physics` is false. The JSON property structs live in `internal/khrphysics`, shared with `gltf.SetPhysicsRigidBodies` ([GLB writer](2026-12-24-gltf-set-physics-rigid-bodies-5064.md)).
 
 - **Node retention**: when `Physics` is enabled, `preparePhysicsNodes` marks every visible, enabled object carrying `body3d`, `collider3d`, or `trigger3d`—and the body nodes referenced by `joint3d`—as required nodes so collision-only and trigger-only objects survive node pruning.
 - **Bodies and materials**: dynamic and kinematic `body3d` components emit `motion` (`isKinematic`, `mass`, `centerOfMass`, `inertiaDiagonal`, `inertiaOrientation`, `linearVelocity`, `angularVelocity`, `gravityFactor`); static bodies omit `motion`. Surface properties from `body3d` and optional `.physics.yaml` resources emit deduplicated `physicsMaterials`, and `layer`/`mask` emit deduplicated `collisionFilters`.
