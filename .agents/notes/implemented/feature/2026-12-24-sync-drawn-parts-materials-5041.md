@@ -31,10 +31,14 @@ Cheaper than `addUndrawnHolders`, because it needs no walk over the records. Rej
 
 `Queue.BuildWithLODViewProj` would sort and batch the draws by their new materials. Rejected because a second build repeats culling, LOD selection and sorting over every item and runs the queue's LOD and visibility range hysteresis twice in one frame; patching the draws and regrouping the batches, as `invokeBeforeRender` already does after its callbacks, costs one pass over the draws and leaves that state alone.
 
+### Walk every record in memory order once the view draws most of them
+
+Reaching records through the planned draws visits them out of memory order, and a first set of runs put that at up to 1.4 times the old pass with every part drawn. Rejected because a version that walked every active record in order once the view drew at least half of the visible records measured no consistent difference over three alternating runs on the build host: the medians favored the planned walk at 1,000 parts and the ordered walk at 10,000, both within the host's run-to-run spread of up to two times, and the fastest planned-walk runs matched the old pass. It would have added a second walk and an equivalence test for no measured gain.
+
 ## Consequences
 
 - **Benefits**: on frames without changes, the sync costs per drawn record. `BenchmarkSyncMaterialFeaturesUnchanged` with about 100 of 10,000 instances drawn takes 7 to 15 µs for plain parts and 20 to 70 µs for sheen and anisotropy parts, about what 100 of 1,000 drawn take, where comparing every record took 2.2 to 6.8 ms and 5.4 to 23 ms (three runs each, Ryzen 9 3900X, shared and heavily loaded build host).
-- **Costs and known limits**: with every part drawn it costs about what comparing every record did, up to 1.4 times as much at 1,000 parts by the fastest of three runs (103 against 74 µs plain, 271 against 212 µs with features), since it reaches records through the planned draws instead of in memory order. The draw item loop in `prepareFrame` still reads every visible record's `Material` once per frame. Planar reflections draw unculled, so a scene with an active one compares every opaque record it draws. A material changed from an `OnBeforeRender` callback reaches the GPU on the next frame that draws the record, as before. A frame that rebinds records draws the opaque list in the order culling sorted it by the old materials, regrouped but not re-sorted.
+- **Costs and known limits**: with every part drawn it costs about what comparing every record did: the fastest of three runs at 1,000 parts was 77 against 74 µs plain and 225 against 212 µs with features, and single runs on the shared host vary by up to twice that. The draw item loop in `prepareFrame` still reads every visible record's `Material` once per frame. Planar reflections draw unculled, so a scene with an active one compares every opaque record it draws. A material changed from an `OnBeforeRender` callback reaches the GPU on the next frame that draws the record, as before. A frame that rebinds records draws the opaque list in the order culling sorted it by the old materials, regrouped but not re-sorted.
 
 ## Verification
 
