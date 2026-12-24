@@ -595,7 +595,7 @@ func TestTilingSpriteAndNineSliceSyncModulateAndRuntimeInstantiateFree(t *testin
 		t.Fatal("expected tiling sprite draws")
 	}
 	for _, dr := range draws {
-		if math.Abs(float64(dr.Alpha-0.5)) > 1e-2 {
+		if !(math.Abs(float64(dr.Alpha-0.5)) <= 1e-2) {
 			t.Fatalf("modulated draw alpha = %v, want ~0.5", dr.Alpha)
 		}
 	}

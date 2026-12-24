@@ -182,10 +182,10 @@ layers:
 		t.Helper()
 		file, effect := built.Object(prefix+"file"), built.Object(prefix+"effect")
 		fe, ee := file.Emitter, effect.Effect.Emitters()[0]
-		if math.Abs(float64(fe.X-wantX)) > 1e-3 || math.Abs(float64(fe.Y-wantY)) > 1e-3 {
+		if !(math.Abs(float64(fe.X-wantX)) <= 1e-3) || !(math.Abs(float64(fe.Y-wantY)) <= 1e-3) {
 			t.Fatalf("file emitter at (%v, %v), want (%v, %v)", fe.X, fe.Y, wantX, wantY)
 		}
-		if math.Abs(float64(ee.X-fe.X)) > 1e-3 || math.Abs(float64(ee.Y-fe.Y)) > 1e-3 || math.Abs(float64(ee.Rotation-fe.Rotation)) > 1e-6 {
+		if !(math.Abs(float64(ee.X-fe.X)) <= 1e-3) || !(math.Abs(float64(ee.Y-fe.Y)) <= 1e-3) || !(math.Abs(float64(ee.Rotation-fe.Rotation)) <= 1e-6) {
 			t.Fatalf("effect emitter at (%v, %v) rot %v, file emitter at (%v, %v) rot %v", ee.X, ee.Y, ee.Rotation, fe.X, fe.Y, fe.Rotation)
 		}
 	}

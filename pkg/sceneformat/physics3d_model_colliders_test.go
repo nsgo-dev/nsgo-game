@@ -143,11 +143,11 @@ func TestBuildPhysics3DModelCollidersMakeDynamicCompound(t *testing.T) {
 		t.Fatalf("cup body is not dynamic: %+v", cup)
 	}
 	stepPhysics(ps, 4)
-	if got := ps.Bodies3D["cup"].Pos.Y; math.Abs(float64(got)) > 0.05 {
+	if got := ps.Bodies3D["cup"].Pos.Y; !(math.Abs(float64(got)) <= 0.05) {
 		t.Fatalf("cup rests at y = %v, want 0 (standing on the floor)", got)
 	}
 	// The ball rests on the cup's floor (0.2 + 0.2) inside the walls, not on a single hull's top (1 + 0.2).
-	if got := ps.Bodies3D["ball"].Pos.Y; math.Abs(float64(got)-0.4) > 0.06 {
+	if got := ps.Bodies3D["ball"].Pos.Y; !(math.Abs(float64(got)-0.4) <= 0.06) {
 		t.Fatalf("ball rests at y = %v, want 0.4 inside the cup", got)
 	}
 }
@@ -214,7 +214,7 @@ func TestBuildPhysics3DModelCollidersStaticTriMeshAndDynamicHull(t *testing.T) {
 	}
 	stepPhysics(ps, 3)
 	// The slab's top is at 0.5 and the crate, its -colonly node scaled by 0.25, spans y 0 to 0.125 from its origin.
-	if got := ps.Bodies3D["crate"].Pos.Y; math.Abs(float64(got)-0.5) > 0.05 {
+	if got := ps.Bodies3D["crate"].Pos.Y; !(math.Abs(float64(got)-0.5) <= 0.05) {
 		t.Fatalf("crate rests at y = %v, want 0.5 on the slab", got)
 	}
 }
@@ -249,7 +249,7 @@ func TestBuildPhysics3DCollider3DShapesCompound(t *testing.T) {
 		t.Fatalf("dumbbell shape = %+v, want a compound of 3 children", db)
 	}
 	stepPhysics(ps, 3)
-	if got := ps.Bodies3D["dumbbell"].Pos.Y; math.Abs(float64(got)-0.3) > 0.05 {
+	if got := ps.Bodies3D["dumbbell"].Pos.Y; !(math.Abs(float64(got)-0.3) <= 0.05) {
 		t.Fatalf("dumbbell rests at y = %v, want 0.3 on its spheres", got)
 	}
 
@@ -258,7 +258,7 @@ func TestBuildPhysics3DCollider3DShapesCompound(t *testing.T) {
 		t.Fatalf("walls shape = %+v, want a compound of 2 hulls", walls)
 	}
 	left := walls.Shape.Children[0].LocalShape().Bounds()
-	if math.Abs(float64(left.Min().X)+1) > 1e-4 || math.Abs(float64(left.Max().X)+0.5) > 1e-4 || math.Abs(float64(left.Max().Y)-1) > 1e-4 {
+	if !(math.Abs(float64(left.Min().X)+1) <= 1e-4) || !(math.Abs(float64(left.Max().X)+0.5) <= 1e-4) || !(math.Abs(float64(left.Max().Y)-1) <= 1e-4) {
 		t.Fatalf("left wall hull bounds = %+v, want x -1..-0.5 and top at y 1", left)
 	}
 	if !walls.Shape.Children[1].Trigger || walls.Shape.Children[0].Trigger {
@@ -340,15 +340,15 @@ func TestBuildPhysics3DModelCollidersPerNodeSurfaces(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Without per-node values the road's own friction stops the crate on the left half, as before.
 			_, _, _, endX, endVX := slideCrateAcrossRoad(t, roadGLTF(tc.suffix, ""))
-			if endX > -2 || math.Abs(float64(endVX)) > 0.05 {
+			if !(endX <= -2) || !(math.Abs(float64(endVX)) <= 0.05) {
 				t.Fatalf("crate on a plain road ends at x %v moving %v, want it stopped on the left half", endX, endVX)
 			}
 
 			ps, midX, midVX, endX, endVX := slideCrateAcrossRoad(t, roadGLTF(tc.suffix, surfaced))
-			if midX > -2 || midVX < 3.9 {
+			if !(midX <= -2) || !(midVX >= 3.9) {
 				t.Fatalf("crate on the ice is at x %v moving %v after 0.5 s, want it still sliding at about 4 m/s", midX, midVX)
 			}
-			if endX < 0.3 || endX > 3 || math.Abs(float64(endVX)) > 0.05 {
+			if !(endX >= 0.3) || !(endX <= 3) || !(math.Abs(float64(endVX)) <= 0.05) {
 				t.Fatalf("crate ends at x %v moving %v, want it stopped on the gravel near the seam", endX, endVX)
 			}
 			for _, probe := range []struct {

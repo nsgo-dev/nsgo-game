@@ -132,7 +132,7 @@ func TestLights2DSceneParseRoundTripAndBuild(t *testing.T) {
 	}
 	// Spotlight combines object rotation (0.5) + local direction (0.25) = 0.75 rad.
 	spot := built.Lights2D.Lights[1]
-	if math.Abs(float64(spot.ConeAngle-0.75)) > 1e-4 || math.Abs(float64(spot.ConeSpread-1.0)) > 1e-4 {
+	if !(math.Abs(float64(spot.ConeAngle-0.75)) <= 1e-4) || !(math.Abs(float64(spot.ConeSpread-1.0)) <= 1e-4) {
 		t.Fatalf("spot ConeAngle=%v ConeSpread=%v, want 0.75 and 1.0", spot.ConeAngle, spot.ConeSpread)
 	}
 
@@ -144,7 +144,7 @@ func TestLights2DSceneParseRoundTripAndBuild(t *testing.T) {
 	}
 	litR, _, _ := onlyTorch.EvaluateAt(110, 90)
 	shadR, _, _ := onlyTorch.EvaluateAt(180, 90)
-	if litR <= shadR+0.2 {
+	if !(litR > shadR+0.2) {
 		t.Fatalf("expected front of pillar (r=%v) to be significantly brighter than shadowed side (r=%v)", litR, shadR)
 	}
 }
@@ -249,7 +249,7 @@ layers:
 	// point (24, 40) is lit, point (64, 40) is in shadow.
 	frontR, _, _ := built.Lights2D.EvaluateAt(24, 40)
 	backR, _, _ := built.Lights2D.EvaluateAt(64, 40)
-	if frontR <= backR+0.2 {
+	if !(frontR > backR+0.2) {
 		t.Fatalf("expected tilemap occluder to cast shadow: front=%v back=%v", frontR, backR)
 	}
 }
@@ -668,7 +668,7 @@ func TestLights2DComponentV2RoundTripBuildAndDeps(t *testing.T) {
 	}
 
 	moon := built.Lights2D.DirectionalLights[0]
-	if math.Abs(float64(moon.Angle-0.6)) > 1e-4 || moon.Energy != 0.6 || moon.MaxDistance != 240 || moon.ItemMask != 3 || moon.ShadowMask != 1 {
+	if !(math.Abs(float64(moon.Angle-0.6)) <= 1e-4) || moon.Energy != 0.6 || moon.MaxDistance != 240 || moon.ItemMask != 3 || moon.ShadowMask != 1 {
 		t.Errorf("moon directional light = %+v", moon)
 	}
 	if built.Lights2D.Occluders[0].LightMask != 1 || built.Lights2D.Occluders[1].LightMask != 2 {

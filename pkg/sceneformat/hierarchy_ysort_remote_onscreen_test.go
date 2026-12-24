@@ -117,7 +117,7 @@ animations:
 
 func assertNearF32(t *testing.T, label string, got, want, eps float32) {
 	t.Helper()
-	if math.Abs(float64(got-want)) > float64(eps) {
+	if !(math.Abs(float64(got-want)) <= float64(eps)) {
 		t.Fatalf("%s = %v, want %v (±%v)", label, got, want, eps)
 	}
 }
@@ -1220,25 +1220,25 @@ func TestOnScreenSubtreeAllTargetsNestedAndFree(t *testing.T) {
 	if torch.Emitter.Particles()[0].Age <= 0 {
 		t.Fatal("on-screen descendant particles did not resume")
 	}
-	if bone, _ := rig.Skeleton.LocalBone("root"); bone.X <= 0 {
+	if bone, _ := rig.Skeleton.LocalBone("root"); !(bone.X > 0) {
 		t.Fatal("on-screen descendant skeleton did not resume")
 	}
-	if mover.Doc.X <= 0 {
+	if !(mover.Doc.X > 0) {
 		t.Fatal("on-screen descendant bullet did not resume")
 	}
-	if walker.Doc.X <= 0 {
+	if !(walker.Doc.X > 0) {
 		t.Fatal("on-screen descendant eight_direction did not resume")
 	}
-	if follower.Doc.X <= 0 {
+	if !(follower.Doc.X > 0) {
 		t.Fatal("on-screen descendant path_follow2d did not resume")
 	}
 	if !hum.SoundEmitter.Playing() {
 		t.Fatal("on-screen descendant sound emitter did not resume")
 	}
-	if ps.RigidBodies2D["dyn_box"].X <= dynStartX {
+	if !(ps.RigidBodies2D["dyn_box"].X > dynStartX) {
 		t.Fatalf("on-screen dynamic body did not resume (X=%v, start=%v)", ps.RigidBodies2D["dyn_box"].X, dynStartX)
 	}
-	if ps.Bodies2D["kin_box"].Shape.Bounds().X <= kinStartX {
+	if !(ps.Bodies2D["kin_box"].Shape.Bounds().X > kinStartX) {
 		t.Fatalf("on-screen kinematic body did not resume (X=%v, start=%v)", ps.Bodies2D["kin_box"].Shape.Bounds().X, kinStartX)
 	}
 
@@ -1377,10 +1377,10 @@ func TestOnScreenNestedOverlappingNotifiersNoDoublePause(t *testing.T) {
 		built.Step(dt)
 		ps.Step(dt)
 	}
-	if actor.Doc.X <= 0 {
+	if !(actor.Doc.X > 0) {
 		t.Fatal("actor behavior did not resume when both nested notifiers on-screen")
 	}
-	if ps.RigidBodies2D["actor"].X <= startDynX {
+	if !(ps.RigidBodies2D["actor"].X > startDynX) {
 		t.Fatalf("actor physics did not resume with preserved velocity: X=%v start=%v", ps.RigidBodies2D["actor"].X, startDynX)
 	}
 }
@@ -1521,7 +1521,7 @@ func TestOnScreenPhysicsMultiBindingDataLayerAndNoOverwrite(t *testing.T) {
 	for range 10 {
 		ps.Step(dt)
 	}
-	if ps.RigidBodies2D["combo"].X <= startX {
+	if !(ps.RigidBodies2D["combo"].X > startX) {
 		t.Fatalf("resumed combo dynamic body did not advance: X=%v start=%v", ps.RigidBodies2D["combo"].X, startX)
 	}
 }

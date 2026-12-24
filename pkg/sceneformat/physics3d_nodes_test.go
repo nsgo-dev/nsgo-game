@@ -78,7 +78,7 @@ layers:
 	crateNode := nodes.Objects["crate"]
 	crateDoc := crateNode.UserData.(*sceneformat.ObjectDoc)
 	sceneformat.SyncNode3DFromWorldPose(crateNode, crateDoc, crateBody.Pos, crateBody.Rot)
-	if wt := crateNode.WorldTransform().Pos; wt.Sub(math3d.Vec3{X: crateBody.Pos.X, Y: crateBody.Pos.Y, Z: crateBody.Pos.Z}).Len() > 1e-4 {
+	if wt := crateNode.WorldTransform().Pos; !(wt.Sub(math3d.Vec3{X: crateBody.Pos.X, Y: crateBody.Pos.Y, Z: crateBody.Pos.Z}).Len() <= 1e-4) {
 		t.Fatalf("synced world pos = %v, body.Pos = %v", wt, crateBody.Pos)
 	}
 	if crateDoc.X != crateNode.Local.Pos.X || crateDoc.Y != crateNode.Local.Pos.Y || crateDoc.PosZ != crateNode.Local.Pos.Z {

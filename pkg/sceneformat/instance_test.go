@@ -320,10 +320,10 @@ layers:
 		t.Fatal("parent links not wired properly")
 	}
 	// Local (10+5, 0) = (15, 0) scaled by 2 = (30, 0), rotated +90deg = (0, 30), translated +(100, 50) = (100, 80).
-	if math.Abs(float64(barrel.Sprite.X-100)) > 1e-3 || math.Abs(float64(barrel.Sprite.Y-80)) > 1e-3 {
+	if !(math.Abs(float64(barrel.Sprite.X-100)) <= 1e-3) || !(math.Abs(float64(barrel.Sprite.Y-80)) <= 1e-3) {
 		t.Fatalf("barrel sprite world pos = (%v, %v), want (100, 80)", barrel.Sprite.X, barrel.Sprite.Y)
 	}
-	if math.Abs(float64(barrel.WorldAlpha-0.25)) > 1e-5 || math.Abs(float64(barrel.Sprite.Alpha-0.25)) > 1e-5 {
+	if !(math.Abs(float64(barrel.WorldAlpha-0.25)) <= 1e-5) || !(math.Abs(float64(barrel.Sprite.Alpha-0.25)) <= 1e-5) {
 		t.Fatalf("barrel alpha = %v (sprite=%v), want 0.25", barrel.WorldAlpha, barrel.Sprite.Alpha)
 	}
 
@@ -332,7 +332,7 @@ layers:
 	if !ship.Sync() {
 		t.Fatal("ship.Sync returned false")
 	}
-	if math.Abs(float64(barrel.Sprite.X-120)) > 1e-3 || math.Abs(float64(barrel.Sprite.Y-80)) > 1e-3 {
+	if !(math.Abs(float64(barrel.Sprite.X-120)) <= 1e-3) || !(math.Abs(float64(barrel.Sprite.Y-80)) <= 1e-3) {
 		t.Fatalf("after ship.Sync barrel pos = (%v, %v), want (120, 80)", barrel.Sprite.X, barrel.Sprite.Y)
 	}
 
@@ -1619,14 +1619,14 @@ func TestInstancePoolDynamicPhysicsEdgeCasesAndReentrantOnDestroy(t *testing.T) 
 	}
 	boxID := inst.Prefix + "/box"
 	rb := ps.RigidBodies2D[boxID]
-	if rb == nil || rb.InvMass <= 0 || rb.UserData != built.Object(boxID) {
+	if rb == nil || !(rb.InvMass > 0) || rb.UserData != built.Object(boxID) {
 		t.Fatalf("pooled dynamic RigidBody not initialized properly: %+v", rb)
 	}
 	startY := built.Object(boxID).Doc.Y
 	for i := 0; i < 10; i++ {
 		ps.Step(16 * time.Millisecond)
 	}
-	if built.Object(boxID).Doc.Y <= startY {
+	if !(built.Object(boxID).Doc.Y > startY) {
 		t.Fatalf("pooled dynamic body did not fall under gravity: startY=%v after=%v", startY, built.Object(boxID).Doc.Y)
 	}
 

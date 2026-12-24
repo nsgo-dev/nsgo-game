@@ -50,7 +50,7 @@ layers:
 	assertFloat32Near(t, "door.Pos.Y", door.Pos.Y, 1, 0.05)
 	radius := float32(math.Hypot(float64(door.Pos.X-1), float64(door.Pos.Z)))
 	assertFloat32Near(t, "door distance from the hinge axis", radius, 0.5, 0.05)
-	if a := j.Angle(); math.Abs(float64(a)) < 0.5 {
+	if a := j.Angle(); !(math.Abs(float64(a)) >= 0.5) {
 		t.Fatalf("hinge angle = %v, want the door to swing about its world axis", a)
 	}
 }
@@ -117,14 +117,14 @@ func TestJoint3DStaticFrameCollideConnected(t *testing.T) {
 	if !ps.World3D.IsStaticCollisionIgnored(ps.Bodies3D["door"], ps.TriMeshes3D["frame"].ID) {
 		t.Fatal("collideConnected false did not disable door-frame collision")
 	}
-	if free < 2.5 {
+	if !(free >= 2.5) {
 		t.Fatalf("door jointed to its frame swung %v rad, want it to pass through the frame (> 2.5)", free)
 	}
 	blocked, _, ps := swingThroughFrame(t, true)
 	if ps.World3D.IsStaticCollisionIgnored(ps.Bodies3D["door"], ps.TriMeshes3D["frame"].ID) {
 		t.Fatal("collideConnected true disabled door-frame collision")
 	}
-	if blocked > 2 {
+	if !(blocked <= 2) {
 		t.Fatalf("door colliding with its frame swung %v rad, want the frame to stop it near a quarter turn", blocked)
 	}
 
@@ -213,10 +213,10 @@ layers:
 }
 
 func TestBody3DCenterOfMassRightsTippedBox(t *testing.T) {
-	if up := tipBox(t, "{ version: 1, kind: dynamic, mass: 5, friction: 0.8, centerOfMass: [0, -0.9, 0] }"); up < 0.95 {
+	if up := tipBox(t, "{ version: 1, kind: dynamic, mass: 5, friction: 0.8, centerOfMass: [0, -0.9, 0] }"); !(up >= 0.95) {
 		t.Fatalf("box with a low centre of mass ends with up.y = %v, want it to right itself", up)
 	}
-	if up := tipBox(t, "{ version: 1, kind: dynamic, mass: 5, friction: 0.8 }"); up > 0.3 {
+	if up := tipBox(t, "{ version: 1, kind: dynamic, mass: 5, friction: 0.8 }"); !(up <= 0.3) {
 		t.Fatalf("box with the default centre of mass ends with up.y = %v, want it to fall over", up)
 	}
 }
@@ -363,7 +363,7 @@ layers:
 	}
 	// Ice on rubber with frictionCombine min slides with mu 0.1: 4^2 / (2 * 0.1 * 9.81) ~ 8.2 m, where the default geometric mean (~0.32) would stop it within about 2.6 m.
 	slid := puck.Pos.X + 15
-	if want := float32(16 / (2 * 0.1 * 9.81)); math.Abs(float64(slid-want)) > 0.15*float64(want) {
+	if want := float32(16 / (2 * 0.1 * 9.81)); !(math.Abs(float64(slid-want)) <= 0.15*float64(want)) {
 		t.Fatalf("ice puck slid %v m on rubber, want about %v m", slid, want)
 	}
 }

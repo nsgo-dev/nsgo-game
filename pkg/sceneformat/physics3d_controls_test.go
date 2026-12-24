@@ -118,10 +118,10 @@ layers:
 	for range 60 {
 		ps.Step(dt)
 	}
-	if math.Abs(float64(crate.Pos.Z-2.0)) > 1e-4 {
+	if !(math.Abs(float64(crate.Pos.Z-2.0)) <= 1e-4) {
 		t.Fatalf("locked Z drifted to %v", crate.Pos.Z)
 	}
-	if crate.Pos.X < 1.5 {
+	if !(crate.Pos.X >= 1.5) {
 		t.Fatalf("conveyor did not move crate in +X: Pos=%+v Vel=%+v", crate.Pos, crate.Vel)
 	}
 	if crate.Sleeping {

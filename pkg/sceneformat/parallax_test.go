@@ -139,7 +139,7 @@ func TestParallaxLayerHalfSpeedMatchesScenePackage(t *testing.T) {
 	wantDX := []float32{0, -50, -100, -150, 0}
 	for i, want := range wantDX {
 		got := float32(imgs2[i].Corners[0].X - imgs1[i].Corners[0].X)
-		if math.Abs(float64(got-want)) > 1e-3 {
+		if !(math.Abs(float64(got-want)) <= 1e-3) {
 			t.Errorf("layer %d delta X = %v, want %v", i, got, want)
 		}
 	}
@@ -181,7 +181,7 @@ func TestParallaxRepeatLayerTiling(t *testing.T) {
 	wantX := []float32{-20, 80, 180}
 	for i, wx := range wantX {
 		got := float32(imgs[i].Corners[0].X)
-		if math.Abs(float64(got-wx)) > 1e-3 {
+		if !(math.Abs(float64(got-wx)) <= 1e-3) {
 			t.Errorf("repeat copy %d drawn at X=%v, want %v", i, got, wx)
 		}
 	}

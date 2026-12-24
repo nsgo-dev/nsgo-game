@@ -408,7 +408,7 @@ func TestBuildPhysicsPerSceneGravityAndFallback(t *testing.T) {
 			ps.Step(time.Second / 60)
 		}
 		pos := ps.Bodies3D["crate"].Pos
-		if math.Abs(float64(pos.X)) > 1e-4 || math.Abs(float64(pos.Y-10)) > 1e-4 || math.Abs(float64(pos.Z)) > 1e-4 {
+		if !(math.Abs(float64(pos.X)) <= 1e-4) || !(math.Abs(float64(pos.Y-10)) <= 1e-4) || !(math.Abs(float64(pos.Z)) <= 1e-4) {
 			t.Fatalf("zero-gravity crate drifted to %v, want (0, 10, 0)", pos)
 		}
 	})
@@ -433,7 +433,7 @@ func TestBuildPhysicsPerSceneGravityAndFallback(t *testing.T) {
 			ps.Step(time.Second / 60)
 		}
 		pos := ps.Bodies3D["crate"].Pos
-		if pos.X <= 0.5 || math.Abs(float64(pos.Y-10)) > 1e-3 {
+		if !(pos.X > 0.5) || !(math.Abs(float64(pos.Y-10)) <= 1e-3) {
 			t.Fatalf("sideways-gravity crate at %v, want X > 0.5 and Y ≈ 10", pos)
 		}
 

@@ -124,8 +124,8 @@ func TestExtractNavLinks2DAnd3DWithHierarchyAndInstancing(t *testing.T) {
 	if len(links2D) != 1 {
 		t.Fatalf("got %d 2D links, want 1", len(links2D))
 	}
-	if math.Hypot(float64(links2D[0].Start.X-9), float64(links2D[0].Start.Y-5)) > 1e-4 ||
-		math.Hypot(float64(links2D[0].End.X-21), float64(links2D[0].End.Y-5)) > 1e-4 {
+	if !(math.Hypot(float64(links2D[0].Start.X-9), float64(links2D[0].Start.Y-5)) <= 1e-4) ||
+		!(math.Hypot(float64(links2D[0].End.X-21), float64(links2D[0].End.Y-5)) <= 1e-4) {
 		t.Fatalf("2D transformed endpoints = %v -> %v, want (9,5)->(21,5)", links2D[0].Start, links2D[0].End)
 	}
 

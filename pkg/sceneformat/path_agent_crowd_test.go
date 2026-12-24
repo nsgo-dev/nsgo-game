@@ -149,7 +149,7 @@ layers:
 				assertInsideNav2D(t, built, tiled, "a", oa.X, oa.Y)
 				assertInsideNav2D(t, built, tiled, "b", ob.X, ob.Y)
 				d := dist2D(oa.X, oa.Y, ob.X, ob.Y)
-				if overlap := 2*radius - d; overlap > maxAllowedOverlap {
+				if overlap := 2*radius - d; !(overlap <= maxAllowedOverlap) {
 					t.Fatalf("step %d: head-on overlap %.3f > %.3f (a=(%v,%v) b=(%v,%v))",
 						step, overlap, maxAllowedOverlap, oa.X, oa.Y, ob.X, ob.Y)
 				}
@@ -164,7 +164,7 @@ layers:
 				t.Fatalf("head-on agents did not both arrive: arrived=%v a=(%v,%v) b=(%v,%v)",
 					arrived, built.Object("a").Doc.X, built.Object("a").Doc.Y, built.Object("b").Doc.X, built.Object("b").Doc.Y)
 			}
-			if maxDeflection < 2.0 {
+			if !(maxDeflection >= 2.0) {
 				t.Fatalf("expected visible ORCA lateral avoidance deflection, got %.3f", maxDeflection)
 			}
 		})
@@ -225,7 +225,7 @@ layers:
 					assertInsideNav2D(t, built, tiled, idA, oa.X, oa.Y)
 					for j := i + 1; j < len(ids); j++ {
 						ob := built.Object(ids[j]).Doc
-						if overlap := 2*radius - dist2D(oa.X, oa.Y, ob.X, ob.Y); overlap > maxAllowedOverlap {
+						if overlap := 2*radius - dist2D(oa.X, oa.Y, ob.X, ob.Y); !(overlap <= maxAllowedOverlap) {
 							t.Fatalf("step %d: shared-goal agents %s and %s overlapped by %.3f > %.3f",
 								step, idA, ids[j], overlap, maxAllowedOverlap)
 						}
@@ -235,7 +235,7 @@ layers:
 			// Every unit converged near the shared goal without stacking on the same pixel.
 			for _, id := range ids {
 				o := built.Object(id).Doc
-				if d := dist2D(o.X, o.Y, 100, 60); d > 35 {
+				if d := dist2D(o.X, o.Y, 100, 60); !(d <= 35) {
 					t.Fatalf("unit %s did not converge near shared goal (100,60): pos=(%v,%v) dist=%.2f", id, o.X, o.Y, d)
 				}
 			}
@@ -293,7 +293,7 @@ layers:
 	dt := time.Second / 60
 	for range 360 {
 		built.Step(dt)
-		if math.Abs(float64(built.Object("l1").Doc.Y-25)) > 1e-2 || math.Abs(float64(built.Object("l2").Doc.Y-25)) > 1e-2 {
+		if !(math.Abs(float64(built.Object("l1").Doc.Y-25)) <= 1e-2) || !(math.Abs(float64(built.Object("l2").Doc.Y-25)) <= 1e-2) {
 			t.Fatalf("disjoint avoidance layers deflected: l1=(%v,%v) l2=(%v,%v)",
 				built.Object("l1").Doc.X, built.Object("l1").Doc.Y,
 				built.Object("l2").Doc.X, built.Object("l2").Doc.Y)
@@ -305,7 +305,7 @@ layers:
 			gruntMaxDY = dy
 		}
 	}
-	if gruntMaxDY <= vipMaxDY*2.0 {
+	if !(gruntMaxDY > vipMaxDY*2.0) {
 		t.Fatalf("expected low-priority grunt to deflect much more than high-priority vip: gruntMaxDY=%.3f vipMaxDY=%.3f",
 			gruntMaxDY, vipMaxDY)
 	}
@@ -386,7 +386,7 @@ connections:
 		if g.X != 100 || g.Y != 40 {
 			t.Fatalf("stationary guard moved to (%v, %v)", g.X, g.Y)
 		}
-		if d := dist2D(g.X, g.Y, w.X, w.Y); d < (8+6)-0.15*8 {
+		if d := dist2D(g.X, g.Y, w.X, w.Y); !(d >= (8+6)-0.15*8) {
 			t.Fatalf("walker overlapped stationary guard: dist=%.2f w=(%v,%v)", d, w.X, w.Y)
 		}
 		if st, _ := built2.PathAgentState("walker"); st.State == pathfind.NavAgentArrived {
@@ -508,7 +508,7 @@ layers:
 	for range 400 {
 		built.Step(dt)
 		r := built.Object("runner").Doc
-		if d := dist2D(r.X, r.Y, 100, 50); d < 10 {
+		if d := dist2D(r.X, r.Y, 100, 50); !(d >= 10) {
 			t.Fatalf("runner penetrated avoidance-enabled circle nav_obstacle2d: dist=%.2f pos=(%v,%v)", d, r.X, r.Y)
 		}
 		if dy := math.Abs(float64(r.Y - 50)); dy > maxDeflect {
@@ -518,7 +518,7 @@ layers:
 			break
 		}
 	}
-	if maxDeflect < 6.0 {
+	if !(maxDeflect >= 6.0) {
 		t.Fatalf("expected ORCA deflection around avoidance-enabled nav_obstacle2d, got %.2f", maxDeflect)
 	}
 
@@ -533,7 +533,7 @@ layers:
 			break
 		}
 	}
-	if math.Abs(float64(built.Object("runner").Doc.Y-50)) > 2.0 {
+	if !(math.Abs(float64(built.Object("runner").Doc.Y-50)) <= 2.0) {
 		t.Fatalf("runner deflected even after pillar moved away via Sync: pos=(%v,%v)",
 			built.Object("runner").Doc.X, built.Object("runner").Doc.Y)
 	}
@@ -547,7 +547,7 @@ layers:
 	built.PathAgentMoveTo("runner", 180, 50)
 	for range 400 {
 		built.Step(dt)
-		if math.Abs(float64(built.Object("runner").Doc.Y-50)) > 1.5 {
+		if !(math.Abs(float64(built.Object("runner").Doc.Y-50)) <= 1.5) {
 			t.Fatalf("inactive DataLayer obstacle still deflected runner: pos=(%v,%v)",
 				built.Object("runner").Doc.X, built.Object("runner").Doc.Y)
 		}
@@ -596,7 +596,7 @@ layers:
 			break
 		}
 	}
-	if pooledDeflect < 5.0 {
+	if !(pooledDeflect >= 5.0) {
 		t.Fatalf("expected deflection around pooled avoidance box obstacle, got %.2f", pooledDeflect)
 	}
 	if !pool.Free(inst) {
@@ -605,7 +605,7 @@ layers:
 	built.PathAgentMoveTo("runner", 180, 50)
 	for range 400 {
 		built.Step(dt)
-		if math.Abs(float64(built.Object("runner").Doc.Y-50)) > 1.5 {
+		if !(math.Abs(float64(built.Object("runner").Doc.Y-50)) <= 1.5) {
 			t.Fatalf("freed pooled obstacle still deflected runner: pos=(%v,%v)",
 				built.Object("runner").Doc.X, built.Object("runner").Doc.Y)
 		}
@@ -707,16 +707,14 @@ layers:
 		built.Step(dt)
 		for id := range minY {
 			y := built.Object(id).Doc.Y
-			if y < minY[id] {
-				minY[id] = y
-			}
+			minY[id] = min(minY[id], y)
 		}
 	}
-	if minY["plain"] < 35 {
+	if !(minY["plain"] >= 35) {
 		t.Fatalf("plain agent unexpectedly detoured to y=%v instead of taking direct mud bridge", minY["plain"])
 	}
 	for _, id := range []string{"cost_named", "cost_numeric", "enter_cost", "no_swim"} {
-		if minY[id] > 25 {
+		if !(minY[id] <= 25) {
 			t.Fatalf("agent %q did not detour via road_detour (minY=%v, want <= 25)", id, minY[id])
 		}
 		if st, _ := built.PathAgentState(id); st.State != pathfind.NavAgentArrived {
@@ -725,7 +723,7 @@ layers:
 	}
 	// early_stop should have stopped ~22 units short of (140, 50).
 	es := built.Object("early_stop").Doc
-	if d := dist2D(es.X, es.Y, 140, 50); d < 15 || d > 25 {
+	if d := dist2D(es.X, es.Y, 140, 50); !(d >= 15) || !(d <= 25) {
 		t.Fatalf("early_stop stopped at distance %.2f from target (pos=(%v,%v)), want in [15, 25]", d, es.X, es.Y)
 	}
 }
@@ -868,8 +866,8 @@ layers:
 			if ev.ObjectID != "jumper" || ev.LinkID != 42 || ev.Area != 7 || ev.Flags&8 == 0 || ev.UserData != "jump_gap" || !ev.OffMesh {
 				t.Fatalf("unexpected link_entered payload: %+v", ev)
 			}
-			if math.Abs(float64(ev.Start.X-55)) > 1 || math.Abs(float64(ev.Start.Y-30)) > 1 ||
-				math.Abs(float64(ev.End.X-105)) > 1 || math.Abs(float64(ev.End.Y-30)) > 1 {
+			if !(math.Abs(float64(ev.Start.X-55)) <= 1) || !(math.Abs(float64(ev.Start.Y-30)) <= 1) ||
+				!(math.Abs(float64(ev.End.X-105)) <= 1) || !(math.Abs(float64(ev.End.Y-30)) <= 1) {
 				t.Fatalf("unexpected link_entered endpoints: start=%v end=%v", ev.Start, ev.End)
 			}
 			if len(shortLinks) != 1 {
@@ -1049,7 +1047,7 @@ layers:
 	for range 20 {
 		built.Step(dt)
 	}
-	if bot.World.Tx >= 160 {
+	if !(bot.World.Tx < 160) {
 		t.Fatalf("pooled agent did not move toward target: World.Tx=%v", bot.World.Tx)
 	}
 	if !pool.Free(pInst) {
@@ -1594,7 +1592,7 @@ layers:
 				break
 			}
 		}
-		if maxDeflect < 6.0 {
+		if !(maxDeflect >= 6.0) {
 			t.Fatalf("expected walker to deflect around obsB via ORCA after obsA.Sync(), maxDeflect=%.2f", maxDeflect)
 		}
 	})

@@ -148,7 +148,7 @@ func TestBuiltSceneCanvasGroupIsolationNoDoubleBlendAndLayerIsolate(t *testing.T
 	imgPix := renderBuiltDrawing(t, dPix, 48, 36)
 	pNonOverlap := imgPix.RGBAAt(6, 14)
 	pOverlap := imgPix.RGBAAt(18, 14)
-	if math.Abs(float64(pNonOverlap.A)-128) > 4 || math.Abs(float64(pOverlap.A)-128) > 4 {
+	if !(math.Abs(float64(pNonOverlap.A)-128) <= 4) || !(math.Abs(float64(pOverlap.A)-128) <= 4) {
 		t.Fatalf("BuiltScene CanvasGroup pixels: non-overlap=%v overlap=%v, want uniform ~128 alpha", pNonOverlap, pOverlap)
 	}
 
@@ -192,7 +192,7 @@ func TestBuiltSceneCanvasGroupIsolationNoDoubleBlendAndLayerIsolate(t *testing.T
 	dIso := core.NewDrawing(nil)
 	builtIso.Draw(dIso)
 	imgIso := renderBuiltDrawing(t, dIso, 48, 36)
-	if p := imgIso.RGBAAt(18, 14); math.Abs(float64(p.A)-128) > 4 {
+	if p := imgIso.RGBAAt(18, 14); !(math.Abs(float64(p.A)-128) <= 4) {
 		t.Fatalf("BuiltLayer.Isolate overlap pixel = %v, want uniform ~128 alpha", p)
 	}
 }
@@ -707,7 +707,7 @@ func TestBuiltSceneCompositingEdgeCasesAndLifecycleRegressions(t *testing.T) {
 		t.Fatal("opacity-0 layer must not capture BackBufferCopy")
 	}
 	imgSkip := renderBuiltDrawing(t, dSkip, 48, 36)
-	if p := imgSkip.RGBAAt(24, 18); math.Abs(float64(p.R)-0x22) > 4 || math.Abs(float64(p.G)-0xaa) > 4 || math.Abs(float64(p.B)-0x44) > 4 || p.A != 255 {
+	if p := imgSkip.RGBAAt(24, 18); !(math.Abs(float64(p.R)-0x22) <= 4) || !(math.Abs(float64(p.G)-0xaa) <= 4) || !(math.Abs(float64(p.B)-0x44) <= 4) || p.A != 255 {
 		t.Fatalf("skipped BBC layer background pixel = %v, want ~(34,170,68,255)", p)
 	}
 
@@ -874,7 +874,7 @@ layers:
 	}
 	builtSkel.Update(200 * time.Millisecond)
 	afterBone, _ := runner.Skeleton.WorldBone("arm")
-	if math.Abs(float64(afterBone.Rotation-beforeBone.Rotation)) < 0.1 {
+	if !(math.Abs(float64(afterBone.Rotation-beforeBone.Rotation)) >= 0.1) {
 		t.Fatalf("skeleton inside CanvasGroup did not advance on Update: before=%+v after=%+v", beforeBone, afterBone)
 	}
 
@@ -931,7 +931,7 @@ layers:
 	builtDyn.Draw(dInst)
 	imgInst := renderBuiltDrawing(t, dInst, 48, 32)
 	// Overlap (14, 12): uniform ~128 alpha, blue on top!
-	if p := imgInst.RGBAAt(14, 12); math.Abs(float64(p.A)-128) > 5 || math.Abs(float64(p.B)-128) > 5 || p.R > 5 {
+	if p := imgInst.RGBAAt(14, 12); !(math.Abs(float64(p.A)-128) <= 5) || !(math.Abs(float64(p.B)-128) <= 5) || p.R > 5 {
 		t.Fatalf("instantiated child inside CanvasGroup overlap = %v, want blue ~128 alpha", p)
 	}
 	// Free child_a: left non-overlap region (4, 12) must vanish immediately.
@@ -944,7 +944,7 @@ layers:
 	if p := imgFree.RGBAAt(4, 12); p.A != 0 {
 		t.Fatalf("freed child_a inside CanvasGroup still rendered: pixel = %v, want A=0", p)
 	}
-	if p := imgFree.RGBAAt(18, 12); math.Abs(float64(p.A)-128) > 5 {
+	if p := imgFree.RGBAAt(18, 12); !(math.Abs(float64(p.A)-128) <= 5) {
 		t.Fatalf("remaining child inside CanvasGroup after Free = %v, want ~128 alpha", p)
 	}
 
@@ -1115,7 +1115,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	dSemiBBC := core.NewDrawing(nil)
 	builtSemiBBC.Draw(dSemiBBC)
 	imgSemiBBC := renderBuiltDrawing(t, dSemiBBC, 48, 36)
-	if p := imgSemiBBC.RGBAAt(16, 16); math.Abs(float64(p.A)-128) > 5 {
+	if p := imgSemiBBC.RGBAAt(16, 16); !(math.Abs(float64(p.A)-128) <= 5) {
 		t.Fatalf("BuiltScene semi-transparent prior before BBC pixel = %v, want ~128 alpha (no double-blend)", p)
 	}
 
@@ -1155,10 +1155,10 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	dSemiCG := core.NewDrawing(nil)
 	builtSemiCG.Draw(dSemiCG)
 	imgSemiCG := renderBuiltDrawing(t, dSemiCG, 48, 32)
-	if p := imgSemiCG.RGBAAt(8, 12); math.Abs(float64(p.A)-64) > 5 || math.Abs(float64(p.R)-64) > 5 || p.G > 5 || p.B > 5 {
+	if p := imgSemiCG.RGBAAt(8, 12); !(math.Abs(float64(p.A)-64) <= 5) || !(math.Abs(float64(p.R)-64) <= 5) || p.G > 5 || p.B > 5 {
 		t.Fatalf("BuiltScene semi child non-overlap = %v, want red ~64 alpha", p)
 	}
-	if p := imgSemiCG.RGBAAt(18, 12); math.Abs(float64(p.A)-96) > 5 || math.Abs(float64(p.R)-96) > 5 || p.G > 5 || p.B > 5 {
+	if p := imgSemiCG.RGBAAt(18, 12); !(math.Abs(float64(p.A)-96) <= 5) || !(math.Abs(float64(p.R)-96) <= 5) || p.G > 5 || p.B > 5 {
 		t.Fatalf("BuiltScene semi child overlap = %v, want red ~96 alpha", p)
 	}
 }

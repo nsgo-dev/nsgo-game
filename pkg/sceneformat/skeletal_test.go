@@ -130,9 +130,9 @@ layers:
 		t.Fatal("missing arm bone")
 	}
 	wantBone, _ := standalone.WorldBone("arm")
-	if math.Abs(float64(gotBone.X-wantBone.X)) > 1e-4 ||
-		math.Abs(float64(gotBone.Y-wantBone.Y)) > 1e-4 ||
-		math.Abs(float64(gotBone.Rotation-wantBone.Rotation)) > 1e-4 {
+	if !(math.Abs(float64(gotBone.X-wantBone.X)) <= 1e-4) ||
+		!(math.Abs(float64(gotBone.Y-wantBone.Y)) <= 1e-4) ||
+		!(math.Abs(float64(gotBone.Rotation-wantBone.Rotation)) <= 1e-4) {
 		t.Fatalf("world bone = %+v, want %+v", gotBone, wantBone)
 	}
 
@@ -149,7 +149,7 @@ layers:
 		t.Fatal("Sync returned false")
 	}
 	moved, _ := bo.Skeleton.WorldBone("arm")
-	if math.Abs(float64(moved.X-124)) > 1e-4 {
+	if !(math.Abs(float64(moved.X-124)) <= 1e-4) {
 		t.Fatalf("after Sync arm.X = %v, want 124", moved.X)
 	}
 }

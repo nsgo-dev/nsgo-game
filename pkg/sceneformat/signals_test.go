@@ -361,7 +361,7 @@ func TestEnqueueFlushAllocatesNoMoreThanEmit(t *testing.T) {
 	}
 	queued()
 	queued()
-	if q, e := testing.AllocsPerRun(100, queued), testing.AllocsPerRun(100, emitted); q > e {
+	if q, e := testing.AllocsPerRun(100, queued), testing.AllocsPerRun(100, emitted); !(q <= e) {
 		t.Fatalf("a queued step allocates %v times, emitting it %v", q, e)
 	}
 }

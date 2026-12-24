@@ -135,24 +135,24 @@ func TestParticles2DBoneAttachmentAndFollowRules(t *testing.T) {
 		t.Fatal("hand bone missing")
 	}
 
-	if math.Abs(float64(defObj.Emitter.X-bt.X)) > 1e-3 || math.Abs(float64(defObj.Emitter.Y-bt.Y)) > 1e-3 {
+	if !(math.Abs(float64(defObj.Emitter.X-bt.X)) <= 1e-3) || !(math.Abs(float64(defObj.Emitter.Y-bt.Y)) <= 1e-3) {
 		t.Fatalf("default attached pos = (%v,%v), want bone (%v,%v)", defObj.Emitter.X, defObj.Emitter.Y, bt.X, bt.Y)
 	}
-	if math.Abs(float64(defObj.Emitter.Rotation-bt.Rotation)) > 1e-3 {
+	if !(math.Abs(float64(defObj.Emitter.Rotation-bt.Rotation)) <= 1e-3) {
 		t.Fatalf("default attached rotation = %v, want bone %v", defObj.Emitter.Rotation, bt.Rotation)
 	}
-	if math.Abs(float64(defObj.Emitter.Scale-1)) > 1e-3 {
+	if !(math.Abs(float64(defObj.Emitter.Scale-1)) <= 1e-3) {
 		t.Fatalf("default attached scale = %v, want 1", defObj.Emitter.Scale)
 	}
 
 	// follow: {rotation: false, scale: true}
-	if math.Abs(float64(noRotObj.Emitter.X-bt.X)) > 1e-3 || math.Abs(float64(noRotObj.Emitter.Y-bt.Y)) > 1e-3 {
+	if !(math.Abs(float64(noRotObj.Emitter.X-bt.X)) <= 1e-3) || !(math.Abs(float64(noRotObj.Emitter.Y-bt.Y)) <= 1e-3) {
 		t.Fatalf("noRot attached pos = (%v,%v), want bone (%v,%v)", noRotObj.Emitter.X, noRotObj.Emitter.Y, bt.X, bt.Y)
 	}
-	if math.Abs(float64(noRotObj.Emitter.Rotation)) > 1e-3 {
+	if !(math.Abs(float64(noRotObj.Emitter.Rotation)) <= 1e-3) {
 		t.Fatalf("noRot attached rotation = %v, want 0 (world-aligned)", noRotObj.Emitter.Rotation)
 	}
-	if math.Abs(float64(noRotObj.Emitter.Scale-1.5)) > 1e-3 {
+	if !(math.Abs(float64(noRotObj.Emitter.Scale-1.5)) <= 1e-3) {
 		t.Fatalf("scaled attached scale = %v, want 1.5", noRotObj.Emitter.Scale)
 	}
 }
@@ -331,7 +331,7 @@ func TestParticles2DAttachedEffectDefersPlayUntilBound(t *testing.T) {
 		t.Fatal("expected burst particles from attached effect")
 	}
 	for i, p := range ps {
-		if math.Abs(float64(p.X-bt.X)) > 1e-2 || math.Abs(float64(p.Y-bt.Y)) > 1e-2 {
+		if !(math.Abs(float64(p.X-bt.X)) <= 1e-2) || !(math.Abs(float64(p.Y-bt.Y)) <= 1e-2) {
 			t.Fatalf("particle %d spawned at (%v,%v), want bone (%v,%v)", i, p.X, p.Y, bt.X, bt.Y)
 		}
 	}

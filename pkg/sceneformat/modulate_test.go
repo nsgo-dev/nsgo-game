@@ -147,7 +147,7 @@ func TestModulateCompositionThreeLevelsAndSelfModulate(t *testing.T) {
 		if bo.Sprite.Tint != wantTint {
 			t.Errorf("%s Sprite.Tint = %#08x, want %#08x", id, uint32(bo.Sprite.Tint), uint32(wantTint))
 		}
-		if math.Abs(float64(bo.Sprite.Alpha-wantAlpha)) > 1e-3 {
+		if !(math.Abs(float64(bo.Sprite.Alpha-wantAlpha)) <= 1e-3) {
 			t.Errorf("%s Sprite.Alpha = %v, want %v", id, bo.Sprite.Alpha, wantAlpha)
 		}
 	}
@@ -410,7 +410,7 @@ func TestLayerTintOpacityAutoscrollTransformAndCullMask(t *testing.T) {
 
 	// Step autoscroll through BuiltScene.Update: -12 * 1s wrapped into [0, 100) -> 88.
 	built.Update(time.Second)
-	if math.Abs(float64(clouds.OffsetX-88)) > 1e-4 {
+	if !(math.Abs(float64(clouds.OffsetX-88)) <= 1e-4) {
 		t.Fatalf("clouds.OffsetX after 1s = %v, want 88", clouds.OffsetX)
 	}
 
@@ -643,7 +643,7 @@ func TestAlphaTimesModulateNoDoubleMultiplyAndVisibilityTableOverflow(t *testing
 	}
 	hero := built.Object("hero")
 	wantAlpha := float32(0.5) * (128.0 / 255.0)
-	if math.Abs(float64(hero.Sprite.Alpha-wantAlpha)) > 1e-4 {
+	if !(math.Abs(float64(hero.Sprite.Alpha-wantAlpha)) <= 1e-4) {
 		t.Fatalf("Sprite.Alpha = %v, want %v (no double multiply)", hero.Sprite.Alpha, wantAlpha)
 	}
 	if hero.Sprite.Tint != core.RGB(0xff8040) {

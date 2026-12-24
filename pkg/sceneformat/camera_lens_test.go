@@ -102,17 +102,17 @@ func TestCameraFOVYDegrees(t *testing.T) {
 	for _, tc := range []struct {
 		aspect, want float32
 	}{{16.0 / 9, 22.895}, {9.0 / 16, 39.598}} {
-		if got := lens.FOVYDegrees(tc.aspect); math.Abs(float64(got-tc.want)) > 0.01 {
+		if got := lens.FOVYDegrees(tc.aspect); !(math.Abs(float64(got-tc.want)) <= 0.01) {
 			t.Fatalf("50 mm FOVYDegrees(%v) = %v, want about %v", tc.aspect, got, tc.want)
 		}
 	}
 	vertical := &sceneformat.Camera3DDoc{FocalLength: sceneformat.Float32(24), SensorHeight: sceneformat.Float32(24), SensorFit: scene3d.SensorFitVertical}
-	if got, want := vertical.FOVYDegrees(16.0/9), float32(2*math.Atan(0.5)*180/math.Pi); math.Abs(float64(got-want)) > 1e-3 {
+	if got, want := vertical.FOVYDegrees(16.0/9), float32(2*math.Atan(0.5)*180/math.Pi); !(math.Abs(float64(got-want)) <= 1e-3) {
 		t.Fatalf("vertical fit FOVYDegrees = %v, want %v", got, want)
 	}
 	horiz := &sceneformat.Camera3DDoc{FocalLength: sceneformat.Float32(50), SensorWidth: sceneformat.Float32(36), SensorFit: scene3d.SensorFitHorizontal}
 	wantH := float32(2 * math.Atan(36.0/(2*50.0*(9.0/16.0))) * 180 / math.Pi)
-	if got := horiz.FOVYDegrees(9.0 / 16); math.Abs(float64(got-wantH)) > 1e-3 {
+	if got := horiz.FOVYDegrees(9.0 / 16); !(math.Abs(float64(got-wantH)) <= 1e-3) {
 		t.Fatalf("horizontal fit 9:16 FOVYDegrees = %v, want %v", got, wantH)
 	}
 }

@@ -116,10 +116,10 @@ layers:
 			entered = true
 		}
 		sys.Step(16 * time.Millisecond)
-		if !entered && (cam2d.X < 160 || cam2d.X > 480) {
+		if !entered && (!(cam2d.X >= 160) || !(cam2d.X <= 480)) {
 			t.Fatalf("hero at %v in room_a: view center X = %v leaves room_a [160, 480]", x, cam2d.X)
 		}
-		if math.Abs(float64(cam2d.X-prev)) > 24 {
+		if !(math.Abs(float64(cam2d.X-prev)) <= 24) {
 			t.Fatalf("hero at %v: view jumped from X %v to %v", x, prev, cam2d.X)
 		}
 		if cam2d.Y != 180 {
@@ -252,7 +252,7 @@ layers:
 		t.Fatalf("BuildVCamDirector: %v", err)
 	}
 	for _, p := range sys.VCams["cam"].Confiner2D.Polygon {
-		if p.X < -1e-3 || p.X > 1000+1e-3 || p.Y < -1e-3 || p.Y > 1000+1e-3 {
+		if !(p.X >= -1e-3) || !(p.X <= 1000+1e-3) || !(p.Y >= -1e-3) || !(p.Y <= 1000+1e-3) {
 			t.Fatalf("Confiner2D.Polygon vertex %v lies outside the scene bounds", p)
 		}
 	}
@@ -378,7 +378,7 @@ layers:
 
 	// The wedge is x + z <= 10 for y in [0, 5]: (8, 2, 8) clamps to the nearest point of its slanted face, (5, 2, 5).
 	sys.Director.Snap()
-	if pos := sys.Director.Pose3D().Pos; pos.Sub(math3d.Vec3{X: 5, Y: 2, Z: 5}).Len() > 1e-3 {
+	if pos := sys.Director.Pose3D().Pos; !(pos.Sub(math3d.Vec3{X: 5, Y: 2, Z: 5}).Len() <= 1e-3) {
 		t.Fatalf("wedge_cam position = %v, want (5, 2, 5)", pos)
 	}
 
@@ -386,7 +386,7 @@ layers:
 	sys.Director.SetPriority(sys.VCams["silo_cam"], 20)
 	sys.Director.Snap()
 	pos := sys.Director.Pose3D().Pos
-	if r := math.Hypot(float64(pos.X), float64(pos.Z)); r > 5+1e-3 || r < 4.8 {
+	if r := math.Hypot(float64(pos.X), float64(pos.Z)); !(r <= 5+1e-3) || !(r >= 4.8) {
 		t.Fatalf("silo_cam position = %v at radius %v, want on the silo wall (radius in [4.8, 5])", pos, r)
 	}
 }

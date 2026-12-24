@@ -109,7 +109,7 @@ func TestBuildPhysicsGridMapCollidersBoxesMatchAddCollidersToWorld(t *testing.T)
 	}
 	for i, w := range want {
 		p := world.TransformPoint(math3d.Vec3{X: w.Pos.X, Y: w.Pos.Y, Z: w.Pos.Z})
-		if g := got[i]; !nearPhysics3(g.Pos, physics3d.Vec3{X: p.X, Y: p.Y, Z: p.Z}, 1e-4) || math.Abs(float64(g.Rot.Dot(rot))) < 1-1e-6 || !nearPhysics3(g.Shape.Box.HalfExtents, w.Shape.Box.HalfExtents, 1e-6) {
+		if g := got[i]; !nearPhysics3(g.Pos, physics3d.Vec3{X: p.X, Y: p.Y, Z: p.Z}, 1e-4) || !(math.Abs(float64(g.Rot.Dot(rot))) >= 1-1e-6) || !nearPhysics3(g.Shape.Box.HalfExtents, w.Shape.Box.HalfExtents, 1e-6) {
 			t.Fatalf("moved body %d = (pos %v, rot %v), want (%v, %v)", i, g.Pos, g.Rot, p, rot)
 		}
 	}
@@ -117,7 +117,7 @@ func TestBuildPhysicsGridMapCollidersBoxesMatchAddCollidersToWorld(t *testing.T)
 	// A ball dropped on the row comes to rest on top of it, at y = 1 + radius.
 	ball := ps.World3D.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.25}), physics3d.Vec3{X: 1.5, Y: 3, Z: 0.5}, 1))
 	stepPhysics(ps, 3)
-	if y := ball.Pos.Y; math.Abs(float64(y)-1.25) > 0.05 {
+	if y := ball.Pos.Y; !(math.Abs(float64(y)-1.25) <= 0.05) {
 		t.Fatalf("ball rests at y = %v, want 1.25 on the grid map's colliders", y)
 	}
 }
@@ -161,7 +161,7 @@ layers:
 				continue
 			}
 			faces++
-			if n := tri.B.Sub(tri.A).Cross(tri.C.Sub(tri.A)); n.Dot(c.Sub(center)) <= 0 {
+			if n := tri.B.Sub(tri.A).Cross(tri.C.Sub(tri.A)); !(n.Dot(c.Sub(center)) > 0) {
 				t.Fatalf("triangle %v of the cube at %v faces inward", tri, center)
 			}
 		}

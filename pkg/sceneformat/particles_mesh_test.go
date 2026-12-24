@@ -79,7 +79,7 @@ lifetimeMax: 1s
 			t.Fatalf("3D emitter %d spawned no particles", i)
 		}
 		for j := range em.Count() {
-			if p := em.Particle(j).Position; math.Abs(float64(p.Y-5)) > 1e-4 {
+			if p := em.Particle(j).Position; !(math.Abs(float64(p.Y-5)) <= 1e-4) {
 				t.Fatalf("3D emitter %d particle %d at %v, not on the model's triangle", i, j, p)
 			}
 		}

@@ -78,10 +78,10 @@ func TestExtractCoverPoints3DUsesYUpTransforms(t *testing.T) {
 		if p.ID != uint64(i+1) {
 			t.Errorf("point %d ID = %d, want %d", i, p.ID, i+1)
 		}
-		if math.Abs(float64(p.Pos.X-w.pos[0])) > 1e-5 || math.Abs(float64(p.Pos.Y-w.pos[1])) > 1e-5 || math.Abs(float64(p.Elevation-w.elevation)) > 1e-5 {
+		if !(math.Abs(float64(p.Pos.X-w.pos[0])) <= 1e-5) || !(math.Abs(float64(p.Pos.Y-w.pos[1])) <= 1e-5) || !(math.Abs(float64(p.Elevation-w.elevation)) <= 1e-5) {
 			t.Errorf("point %d at XZ (%v, %v) elevation %v, want XZ %v elevation %v", i, p.Pos.X, p.Pos.Y, p.Elevation, w.pos, w.elevation)
 		}
-		if math.Abs(float64(p.Facing.X-w.facing[0])) > 1e-5 || math.Abs(float64(p.Facing.Y-w.facing[1])) > 1e-5 {
+		if !(math.Abs(float64(p.Facing.X-w.facing[0])) <= 1e-5) || !(math.Abs(float64(p.Facing.Y-w.facing[1])) <= 1e-5) {
 			t.Errorf("point %d facing %v, want %v", i, p.Facing, w.facing)
 		}
 		if p.Height != w.height {
@@ -208,7 +208,7 @@ func TestExtractSmartObjects3DKeepsSlotHeight(t *testing.T) {
 		t.Fatalf("bench = %+v, want enabled at (2, 0, 5)", bench)
 	}
 	wantRot := math3d.QuatFromAxisAngle(math3d.Vec3UnitY(), 1.5707964)
-	if math.Abs(float64(bench.Rotation.Dot(wantRot))) < 1-1e-6 {
+	if !(math.Abs(float64(bench.Rotation.Dot(wantRot))) >= 1-1e-6) {
 		t.Fatalf("bench rotation = %v, want %v", bench.Rotation, wantRot)
 	}
 	sit := bench.Slots[0]

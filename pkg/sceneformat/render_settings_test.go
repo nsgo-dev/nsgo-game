@@ -57,10 +57,10 @@ layers:
 		t.Errorf("EffectivePixelAspect = %v, want 2", got)
 	}
 	wantAspect := float32(1920) * 2 / float32(1080)
-	if got := doc.Render.EffectiveAspect(1920, 1080); math.Abs(float64(got-wantAspect)) > 1e-5 {
+	if got := doc.Render.EffectiveAspect(1920, 1080); !(math.Abs(float64(got-wantAspect)) <= 1e-5) {
 		t.Errorf("EffectiveAspect(1920, 1080) = %v, want %v", got, wantAspect)
 	}
-	if got := doc.Render.EffectiveAspect(0, 0); math.Abs(float64(got-wantAspect)) > 1e-5 {
+	if got := doc.Render.EffectiveAspect(0, 0); !(math.Abs(float64(got-wantAspect)) <= 1e-5) {
 		t.Errorf("EffectiveAspect(0, 0) = %v, want %v (from Resolution)", got, wantAspect)
 	}
 
@@ -73,7 +73,7 @@ layers:
 	if got := nilRender.EffectivePixelAspect(); got != 1 {
 		t.Errorf("nil.EffectivePixelAspect = %v, want 1", got)
 	}
-	if got := nilRender.EffectiveAspect(640, 480); math.Abs(float64(got-640.0/480.0)) > 1e-5 {
+	if got := nilRender.EffectiveAspect(640, 480); !(math.Abs(float64(got-640.0/480.0)) <= 1e-5) {
 		t.Errorf("nil.EffectiveAspect(640, 480) = %v, want %v", got, 640.0/480.0)
 	}
 	if got := nilRender.EffectiveAspect(0, 0); got != 1 {

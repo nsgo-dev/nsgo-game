@@ -67,7 +67,7 @@ func TestTrigger3DAreaSettingsFromScene(t *testing.T) {
 	if !area.Area.PointGravity || area.Area.GravityFalloff != physics3d.GravityFalloffInverseSquare || area.Area.GravityStrength != 9.8 || area.Area.GravityUnitDistance != 2 {
 		t.Fatalf("point gravity not mapped: %+v", area.Area)
 	}
-	if area.Area.GravityPoint.Dist(physics3d.Vec3{X: 11, Y: 4, Z: -3}) > 1e-5 {
+	if !(area.Area.GravityPoint.Dist(physics3d.Vec3{X: 11, Y: 4, Z: -3}) <= 1e-5) {
 		t.Fatalf("local point was not offset by the trigger position: %+v", area.Area.GravityPoint)
 	}
 	if area.Area.LinearDampingMode != physics3d.AreaOverrideAdd || area.Area.LinearDamping != 0.4 || area.Area.AngularDampingMode != physics3d.AreaOverrideCombine || area.Area.AngularDamping != 0.2 {
@@ -125,7 +125,7 @@ func TestTrigger3DPointGravityUnderRotatedScaledParent(t *testing.T) {
 	ps := buildAreaScene(t, parent)
 	area := ps.Bodies3D["area"].Area
 	// The child sits at local (1, 0, 0) of a parent scaled by 2 and turned 90 degrees about Z, so it lands at (10, 4, -3); its local centre (1, 0, 0) lands 2 units further along world +Y.
-	if area.GravityPoint.Dist(physics3d.Vec3{X: 10, Y: 6, Z: -3}) > 1e-4 {
+	if !(area.GravityPoint.Dist(physics3d.Vec3{X: 10, Y: 6, Z: -3}) <= 1e-4) {
 		t.Fatalf("GravityPoint = %+v, want (10, 6, -3)", area.GravityPoint)
 	}
 	if area.GravityUnitDistance != 3 {
@@ -133,7 +133,7 @@ func TestTrigger3DPointGravityUnderRotatedScaledParent(t *testing.T) {
 	}
 	// At the trigger's centre, 2 units from the gravity point with a cutoff of 3, linear falloff leaves a third of the strength pointing at +Y.
 	g := ps.World3D.GravityAt(physics3d.Vec3{X: 10, Y: 4, Z: -3})
-	if g.Dist(physics3d.Vec3{Y: 5.0 / 3}) > 1e-4 {
+	if !(g.Dist(physics3d.Vec3{Y: 5.0 / 3}) <= 1e-4) {
 		t.Fatalf("GravityAt = %+v, want (0, 5/3, 0)", g)
 	}
 }
@@ -146,7 +146,7 @@ func TestTrigger3DPointGravityFollowsShapeUnderMirroredScale(t *testing.T) {
 	trig.ScaleX = &mirror
 	area := buildAreaScene(t, trig).Bodies3D["area"].Area
 	// The shape offset uses the absolute axis scale, so local (1, 0, 0) is 2 units along +X for both the shape centre and the gravity point.
-	if area.GravityPoint.Dist(physics3d.Vec3{X: 5}) > 1e-5 {
+	if !(area.GravityPoint.Dist(physics3d.Vec3{X: 5}) <= 1e-5) {
 		t.Fatalf("GravityPoint = %+v, want (5, 0, 0) at the shape centre", area.GravityPoint)
 	}
 }
@@ -164,10 +164,10 @@ func TestTrigger3DInvertedGravityMovesBallUp(t *testing.T) {
 		return ps.Bodies3D["ball"].Pos.Y, ps.World3D.Checksum()
 	}
 	up, sum := run(true)
-	if up <= 1 {
+	if !(up > 1) {
 		t.Fatalf("ball Y with inverted gravity = %v, want it to rise", up)
 	}
-	if down, _ := run(false); down >= -1 {
+	if down, _ := run(false); !(down < -1) {
 		t.Fatalf("ball Y without the area = %v, want it to fall", down)
 	}
 	if again, sum2 := run(true); again != up || sum2 != sum {
@@ -191,7 +191,7 @@ func TestTrigger3DAreaDampingMatchesBodyDamping(t *testing.T) {
 	if a.Vel != b.Vel || a.Pos != b.Pos {
 		t.Fatalf("area damping gave vel %+v pos %+v, body damping gave vel %+v pos %+v", a.Vel, a.Pos, b.Vel, b.Pos)
 	}
-	if a.Vel.X >= 4 {
+	if !(a.Vel.X < 4) {
 		t.Fatalf("ball was not damped: vel %+v", a.Vel)
 	}
 }
@@ -206,7 +206,7 @@ func TestTrigger3DBuoyancySettlesAtDensityRatio(t *testing.T) {
 	for range 600 {
 		ps.Step(time.Second / 60)
 	}
-	if y := ps.Bodies3D["box"].Pos.Y; math.Abs(float64(y)) > 0.05 {
+	if y := ps.Bodies3D["box"].Pos.Y; !(math.Abs(float64(y)) <= 0.05) {
 		t.Fatalf("box centre Y = %v, want about 0 (half submerged)", y)
 	}
 }
@@ -484,7 +484,7 @@ func TestBuildPhysics2DPlayerWallAndCoinTrigger(t *testing.T) {
 	}
 	// Player (width 16, half-width 8) must be stopped by wall at x=150 (width 16, left edge 142 => player max center 134).
 	playerX := built.Object("player").Doc.X
-	if playerX <= 115 || playerX > 136 {
+	if !(playerX > 115) || !(playerX <= 136) {
 		t.Fatalf("player X = %v, expected stopped near wall left face (~134)", playerX)
 	}
 }
@@ -538,7 +538,7 @@ func TestBuildPhysics2DKinematicPlayerStopsAtWall(t *testing.T) {
 	if !entered {
 		t.Fatal("kinematic player did not trigger coin")
 	}
-	if px := built.Object("player").Doc.X; px < 90 || px > 95 {
+	if px := built.Object("player").Doc.X; !(px >= 90) || !(px <= 95) {
 		t.Fatalf("kinematic player X = %v, want stopped at wall (~94)", px)
 	}
 }
@@ -643,7 +643,7 @@ func TestBuildPhysics3DPlayerWallAndTriggerAndMaterial(t *testing.T) {
 		t.Fatal("expected 3D coin trigger enter event")
 	}
 	// With restitution 0.85 against the wall at X=5 (left face 4.5), player should have bounced back below X=4.1!
-	if px := built.Object("player").Doc.X; px >= 4.1 {
+	if px := built.Object("player").Doc.X; !(px < 4.1) {
 		t.Fatalf("3D player X = %v, expected collision and rebound off wall at x=5", px)
 	}
 }
@@ -688,11 +688,11 @@ func TestBuildPhysicsParentChildSync2DAnd3D(t *testing.T) {
 	child2D := built2D.Object("child2d")
 	// Re-composing parent.World with child local transform must match simulated world position and angle.
 	gotWorld2D := child2D.World.TransformPoint(math2d.Vec2{})
-	if math.Abs(float64(gotWorld2D.X-rb.X)) > 1e-3 || math.Abs(float64(gotWorld2D.Y-rb.Y)) > 1e-3 {
+	if !(math.Abs(float64(gotWorld2D.X-rb.X)) <= 1e-3) || !(math.Abs(float64(gotWorld2D.Y-rb.Y)) <= 1e-3) {
 		t.Fatalf("2D child world pos = (%v,%v), want (%v,%v)", gotWorld2D.X, gotWorld2D.Y, rb.X, rb.Y)
 	}
 	wantLocalRot := rb.Angle - float32(math.Pi/2)
-	if math.Abs(float64(child2D.Doc.Rotation-wantLocalRot)) > 1e-3 {
+	if !(math.Abs(float64(child2D.Doc.Rotation-wantLocalRot)) <= 1e-3) {
 		t.Fatalf("2D child local rotation = %v, want %v (world=%v)", child2D.Doc.Rotation, wantLocalRot, rb.Angle)
 	}
 
@@ -736,13 +736,13 @@ func TestBuildPhysicsParentChildSync2DAnd3D(t *testing.T) {
 	parentTr := sceneformat.ObjectLocalTransform3D(built3D.Object("parent3d").Doc)
 	childLocalTr := sceneformat.ObjectLocalTransform3D(built3D.Object("child3d").Doc)
 	composed := parentTr.Mul(childLocalTr)
-	if math.Abs(float64(composed.Pos.X-b3.Pos.X)) > 1e-3 ||
-		math.Abs(float64(composed.Pos.Y-b3.Pos.Y)) > 1e-3 ||
-		math.Abs(float64(composed.Pos.Z-b3.Pos.Z)) > 1e-3 {
+	if !(math.Abs(float64(composed.Pos.X-b3.Pos.X)) <= 1e-3) ||
+		!(math.Abs(float64(composed.Pos.Y-b3.Pos.Y)) <= 1e-3) ||
+		!(math.Abs(float64(composed.Pos.Z-b3.Pos.Z)) <= 1e-3) {
 		t.Fatalf("3D child composed world pos = %+v, want %+v (local=%+v)", composed.Pos, b3.Pos, childLocalTr.Pos)
 	}
 	dot := math.Abs(float64(composed.Rot.X*b3.Rot.X + composed.Rot.Y*b3.Rot.Y + composed.Rot.Z*b3.Rot.Z + composed.Rot.W*b3.Rot.W))
-	if dot < 0.999 {
+	if !(dot >= 0.999) {
 		t.Fatalf("3D child composed world rot = %+v, want %+v (|dot|=%v)", composed.Rot, b3.Rot, dot)
 	}
 }
@@ -791,11 +791,11 @@ func TestBuildPhysics2DCapsuleAndSegmentShapes(t *testing.T) {
 		ps.Step(time.Second / 60)
 	}
 	p := built.Object("player").Doc
-	if p.X < 39 || p.X > 41 {
+	if !(p.X >= 39) || !(p.X <= 41) {
 		t.Fatalf("player X = %v, want it to stay near 40 while moving down", p.X)
 	}
 	// The capsule's bottom (center + 6 + 4) rests on the floor at y = 100.
-	if p.Y < 85 || p.Y > 92 {
+	if !(p.Y >= 85) || !(p.Y <= 92) {
 		t.Fatalf("player Y = %v, want it resting on the segment floor near 90", p.Y)
 	}
 }
@@ -892,7 +892,7 @@ func TestTrigger2DAreaSettingsFromSceneAndValidation(t *testing.T) {
 		t.Fatalf("point gravity not mapped: %+v", tr.Area)
 	}
 	// Parent at (100, 50) rotated +90 deg scaled by 2 places child at (100, 70), and local gravityPoint (5, 0) lands at (100, 80).
-	if math.Abs(float64(tr.Area.GravityPointX-100)) > 1e-3 || math.Abs(float64(tr.Area.GravityPointY-80)) > 1e-3 {
+	if !(math.Abs(float64(tr.Area.GravityPointX-100)) <= 1e-3) || !(math.Abs(float64(tr.Area.GravityPointY-80)) <= 1e-3) {
 		t.Fatalf("GravityPoint = (%v, %v), want (100, 80)", tr.Area.GravityPointX, tr.Area.GravityPointY)
 	}
 	if tr.Area.LinearDampingMode != physics.AreaOverrideAdd || tr.Area.LinearDamping != 0.4 || tr.Area.AngularDampingMode != physics.AreaOverrideCombine || tr.Area.AngularDamping != 0.2 {
@@ -980,17 +980,17 @@ func TestTrigger2DAreaOverridesRigidAndCharacterBodies(t *testing.T) {
 		if hero == nil || hero.World != ps.World2D {
 			t.Fatalf("hero CharacterBody missing or World not wired: %+v", hero)
 		}
-		if _, gy := hero.EffectiveGravity(); math.Abs(float64(gy-(-400))) > 1e-3 {
+		if _, gy := hero.EffectiveGravity(); !(math.Abs(float64(gy-(-400))) <= 1e-3) {
 			t.Fatalf("hero EffectiveGravity Y = %v, want -400 from priority 5 area", gy)
 		}
 		for range 30 {
 			ps.Step(dt)
 			hero.Move(nil, nil, nil, dt)
 		}
-		if ps.RigidBodies2D["crate"].Y >= -20 {
+		if !(ps.RigidBodies2D["crate"].Y < -20) {
 			t.Fatalf("crate Y = %v, want upward rise under high-priority antigrav", ps.RigidBodies2D["crate"].Y)
 		}
-		if hero.Body.Shape.Box.Y >= -20 {
+		if !(hero.Body.Shape.Box.Y < -20) {
 			t.Fatalf("character Y = %v, want upward rise under high-priority antigrav", hero.Body.Shape.Box.Y)
 		}
 	})
@@ -1041,10 +1041,10 @@ func TestTrigger2DAreaOverridesRigidAndCharacterBodies(t *testing.T) {
 			astro.Move(nil, nil, nil, dt)
 		}
 		probe := ps.RigidBodies2D["probe"]
-		if dist := math.Hypot(float64(probe.X), float64(probe.Y)); dist >= 120 {
+		if dist := math.Hypot(float64(probe.X), float64(probe.Y)); !(dist < 120) {
 			t.Fatalf("probe did not fall toward point gravity center: dist=%v (start 150)", dist)
 		}
-		if astro.Body.Shape.Box.X <= -100 {
+		if !(astro.Body.Shape.Box.X > -100) {
 			t.Fatalf("character did not accelerate toward point gravity center: X=%v (start -125)", astro.Body.Shape.Box.X)
 		}
 	})
@@ -1096,10 +1096,10 @@ func TestTrigger2DAreaOverridesRigidAndCharacterBodies(t *testing.T) {
 			ps.Step(dt)
 			runner.Move(nil, nil, nil, dt)
 		}
-		if spinner.VX >= 20 || spinner.AngularVel >= 1.0 {
+		if !(spinner.VX < 20) || !(spinner.AngularVel < 1.0) {
 			t.Fatalf("rigid body not damped by mud area: VX=%v AngularVel=%v", spinner.VX, spinner.AngularVel)
 		}
-		if runner.Body.VX >= 20 {
+		if !(runner.Body.VX < 20) {
 			t.Fatalf("character body not damped by mud area: VX=%v", runner.Body.VX)
 		}
 	})
@@ -1154,13 +1154,13 @@ func TestTrigger2DAreaOverridesRigidAndCharacterBodies(t *testing.T) {
 			swimmer.Move(nil, nil, nil, dt)
 		}
 		floater := ps.RigidBodies2D["floater"]
-		if math.Abs(float64(floater.Y-100)) > 1.5 {
+		if !(math.Abs(float64(floater.Y-100)) <= 1.5) {
 			t.Fatalf("floating crate Y = %v, want ~100 (half submerged)", floater.Y)
 		}
-		if floater.X <= 80 {
+		if !(floater.X > 80) {
 			t.Fatalf("fluid current did not carry floating crate right: X=%v", floater.X)
 		}
-		if swimmer.Body.Shape.Box.X <= 80 {
+		if !(swimmer.Body.Shape.Box.X > 80) {
 			t.Fatalf("fluid current did not carry character right: X=%v", swimmer.Body.Shape.Box.X)
 		}
 	})
@@ -1206,7 +1206,7 @@ func TestBody2DBulletConveyorAndCollider2DOneWay(t *testing.T) {
 		for range 5 {
 			ps.Step(dt)
 		}
-		if ps.RigidBodies2D["shot"].X >= 100 {
+		if !(ps.RigidBodies2D["shot"].X < 100) {
 			t.Fatalf("bullet tunneled past thin wall at X=100: shot.X=%v", ps.RigidBodies2D["shot"].X)
 		}
 	})
@@ -1255,7 +1255,7 @@ func TestBody2DBulletConveyorAndCollider2DOneWay(t *testing.T) {
 		for range 60 {
 			ps.Step(dt)
 		}
-		if ps.RigidBodies2D["crate"].X <= 90 {
+		if !(ps.RigidBodies2D["crate"].X > 90) {
 			t.Fatalf("conveyor did not push crate right: X=%v (started at 40)", ps.RigidBodies2D["crate"].X)
 		}
 	})
@@ -1308,11 +1308,11 @@ func TestBody2DBulletConveyorAndCollider2DOneWay(t *testing.T) {
 			ps.Step(dt)
 		}
 		// Falling box (height 16) lands on ledge top (Y = 95) -> center Y ~ 87.
-		if falling := ps.RigidBodies2D["falling"]; falling.Y < 84 || falling.Y > 91 {
+		if falling := ps.RigidBodies2D["falling"]; !(falling.Y >= 84) || !(falling.Y <= 91) {
 			t.Fatalf("falling body did not land on oneWay ledge: Y=%v (want ~87)", falling.Y)
 		}
 		// Rising box starts below at Y=130 with vy=-250 and passes cleanly above Y=95.
-		if rising := ps.RigidBodies2D["rising"]; rising.Y >= 80 {
+		if rising := ps.RigidBodies2D["rising"]; !(rising.Y < 80) {
 			t.Fatalf("rising body was blocked by oneWay ledge from below: Y=%v", rising.Y)
 		}
 	})
@@ -1407,7 +1407,7 @@ func TestPlatformBuiltSceneStepParityAndTriggerAreaOverrides(t *testing.T) {
 			}, refWorld, nil, nil, dt)
 
 			gotBody := ps.Bodies2D["player"]
-			if gotBody.VY > cfg.MaxFallSpeed+1e-4 {
+			if !(gotBody.VY <= cfg.MaxFallSpeed+1e-4) {
 				t.Fatalf("step %d: VY=%v exceeded MaxFallSpeed=%v (double gravity leak)", step, gotBody.VY, cfg.MaxFallSpeed)
 			}
 			if gotBody.VY == cfg.MaxFallSpeed {
@@ -1478,7 +1478,7 @@ func TestPlatformBuiltSceneStepParityAndTriggerAreaOverrides(t *testing.T) {
 		}
 		heroBody := ps.Bodies2D["hero"]
 		// Under replace gravityY=-300 for 0.25s, VY ~ -75 and hero rises above Y=100.
-		if heroBody.VY >= -50 || built.Object("hero").Doc.Y >= 95 {
+		if !(heroBody.VY < -50) || !(built.Object("hero").Doc.Y < 95) {
 			t.Fatalf("platform character did not rise in updraft trigger: Y=%v VY=%v", built.Object("hero").Doc.Y, heroBody.VY)
 		}
 	})
@@ -1515,10 +1515,10 @@ func TestTrigger2DPointGravityReflectionRotationAndSpriteMultiHull(t *testing.T)
 		}
 		tr := ps.Triggers2D["mirrorWell"]
 		// (100 + (-2)*10, 50 + 1*5) = (80, 55), UnitDistance = 20 * 2 = 40.
-		if math.Abs(float64(tr.Area.GravityPointX-80)) > 1e-3 || math.Abs(float64(tr.Area.GravityPointY-55)) > 1e-3 {
+		if !(math.Abs(float64(tr.Area.GravityPointX-80)) <= 1e-3) || !(math.Abs(float64(tr.Area.GravityPointY-55)) <= 1e-3) {
 			t.Fatalf("reflected GravityPoint = (%v, %v), want (80, 55)", tr.Area.GravityPointX, tr.Area.GravityPointY)
 		}
-		if math.Abs(float64(tr.Area.GravityUnitDistance-40)) > 1e-3 {
+		if !(math.Abs(float64(tr.Area.GravityUnitDistance-40)) <= 1e-3) {
 			t.Fatalf("reflected GravityUnitDistance = %v, want 40", tr.Area.GravityUnitDistance)
 		}
 	})
@@ -1550,7 +1550,7 @@ func TestTrigger2DPointGravityReflectionRotationAndSpriteMultiHull(t *testing.T)
 			t.Fatalf("BuildPhysics: %v", err)
 		}
 		tr := ps.Triggers2D["rotor"]
-		if math.Abs(float64(tr.Area.GravityPointX-120)) > 1e-3 || math.Abs(float64(tr.Area.GravityPointY-100)) > 1e-3 {
+		if !(math.Abs(float64(tr.Area.GravityPointX-120)) <= 1e-3) || !(math.Abs(float64(tr.Area.GravityPointY-100)) <= 1e-3) {
 			t.Fatalf("initial GravityPoint = (%v, %v), want (120, 100)", tr.Area.GravityPointX, tr.Area.GravityPointY)
 		}
 		bo := built.Object("rotor")
@@ -1558,7 +1558,7 @@ func TestTrigger2DPointGravityReflectionRotationAndSpriteMultiHull(t *testing.T)
 		bo.Sync()
 		ps.Step(time.Second / 60)
 		// Local (20, 0) rotated +pi/2 -> (0, 20) => world (100, 120).
-		if math.Abs(float64(tr.Area.GravityPointX-100)) > 1e-3 || math.Abs(float64(tr.Area.GravityPointY-120)) > 1e-3 {
+		if !(math.Abs(float64(tr.Area.GravityPointX-100)) <= 1e-3) || !(math.Abs(float64(tr.Area.GravityPointY-120)) <= 1e-3) {
 			t.Fatalf("rotated GravityPoint = (%v, %v), want (100, 120)", tr.Area.GravityPointX, tr.Area.GravityPointY)
 		}
 	})
@@ -1607,8 +1607,8 @@ func TestTrigger2DPointGravityReflectionRotationAndSpriteMultiHull(t *testing.T)
 		for i, tr := range ps.World2D.Triggers {
 			// Local (12, 0) rotated +pi/2 around (200, 150) -> (200, 162).
 			if !tr.Area.PointGravity || tr.Area.FluidDensity != 2.5 ||
-				math.Abs(float64(tr.Area.GravityPointX-200)) > 1e-3 ||
-				math.Abs(float64(tr.Area.GravityPointY-162)) > 1e-3 {
+				!(math.Abs(float64(tr.Area.GravityPointX-200)) <= 1e-3) ||
+				!(math.Abs(float64(tr.Area.GravityPointY-162)) <= 1e-3) {
 				t.Fatalf("trigger part %d lost or failed to sync Area: %+v", i, tr.Area)
 			}
 		}
@@ -1706,7 +1706,7 @@ func TestKinematic2DSpriteMultiHullOneWayPerPartPrevBottom(t *testing.T) {
 	// 240 * (1/60) = 4; without landing, mover Y would become 104 and hull 1 bottom would be 96 (below ledge top 94).
 	// With per-part prevBottom, hull 1 lands on ledge top Y=94 -> mover Y == 102 and VY == 0.
 	gotY := built.Object("mover").Doc.Y
-	if math.Abs(float64(gotY-102)) > 0.25 || ps.Bodies2D["mover"].VY != 0 {
+	if !(math.Abs(float64(gotY-102)) <= 0.25) || ps.Bodies2D["mover"].VY != 0 {
 		t.Fatalf("multi-hull kinematic mover fell through oneWay ledge: Y=%v VY=%v (want Y~102 VY=0)", gotY, ps.Bodies2D["mover"].VY)
 	}
 }

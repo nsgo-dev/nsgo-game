@@ -321,7 +321,7 @@ layers:
 	if !ok || len(path) < 2 {
 		t.Fatalf("FindPath across nav_link = (%v, %v), want path across bridge", path, ok)
 	}
-	if math.Abs(float64(path[len(path)-1].X)-220) > 1e-3 {
+	if !(math.Abs(float64(path[len(path)-1].X)-220) <= 1e-3) {
 		t.Fatalf("path goal = %v, want (220, 40)", path[len(path)-1])
 	}
 

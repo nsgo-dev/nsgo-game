@@ -103,7 +103,7 @@ func TestCollider2DConcavePolygonSplitsIntoConvexPiecesCoveringTheOutline(t *tes
 		}
 		area += float64(rb.Shape.Area())
 	}
-	if math.Abs(area-5200) > 0.01 {
+	if !(math.Abs(area-5200) <= 0.01) {
 		t.Fatalf("parts cover %v square points, want the outline's 5200", area)
 	}
 	for y := 2.5; y < 100; y += 5 {
@@ -143,11 +143,11 @@ func TestCollider2DConcavePolygonCollidesLikeConvexPiecesBuiltInGo(t *testing.T)
 	for i := range 300 {
 		w.Step(polygonStep)
 		ps.Step(polygonStep)
-		if dx, dy := ball.X-goBall.X, ball.Y-goBall.Y; dx*dx+dy*dy > 0.25 {
+		if dx, dy := ball.X-goBall.X, ball.Y-goBall.Y; !(dx*dx+dy*dy <= 0.25) {
 			t.Fatalf("step %d: scene ball at (%v, %v), Go ball at (%v, %v)", i, ball.X, ball.Y, goBall.X, goBall.Y)
 		}
 	}
-	if p := built.Object("ball").Doc; p.X < 120 || p.X > 180 || p.Y < 265 || p.Y > 273 {
+	if p := built.Object("ball").Doc; !(p.X >= 120) || !(p.X <= 180) || !(p.Y >= 265) || !(p.Y <= 273) {
 		t.Fatalf("ball object at (%v, %v), want it resting inside the cup on its floor at y = 272", p.X, p.Y)
 	}
 }
@@ -194,7 +194,7 @@ layers:
 				t.Fatalf("%s %s shape = %+v, want %+v", tc.id, name, got, tc.want)
 			}
 			for i, p := range got.Chain.Points {
-				if q := tc.want.Chain.Points[i]; math.Abs(float64(p.X-q.X)) > 1e-3 || math.Abs(float64(p.Y-q.Y)) > 1e-3 {
+				if q := tc.want.Chain.Points[i]; !(math.Abs(float64(p.X-q.X)) <= 1e-3) || !(math.Abs(float64(p.Y-q.Y)) <= 1e-3) {
 					t.Fatalf("%s %s point %d = %v, want %v", tc.id, name, i, p, q)
 				}
 			}
@@ -212,7 +212,7 @@ layers:
 	rb.Restitution = 0.8
 	for i := range 600 {
 		ps2.Step(polygonStep)
-		if rb.X < 100 || rb.X > 300 || rb.Y < 100 || rb.Y > 300 {
+		if !(rb.X >= 100) || !(rb.X <= 300) || !(rb.Y >= 100) || !(rb.Y <= 300) {
 			t.Fatalf("step %d: ball escaped the looped chain to (%v, %v)", i, rb.X, rb.Y)
 		}
 	}
@@ -237,12 +237,12 @@ func TestCollider2DBallRollsAlongLoopedChainWithoutCatching(t *testing.T) {
 		var xs []float32
 		for i := range 180 {
 			ps.Step(polygonStep)
-			if i > 10 && (ball.Y < 91.8 || ball.Y > 92.2 || ball.VY < -5) {
+			if i > 10 && (!(ball.Y >= 91.8) || !(ball.Y <= 92.2) || !(ball.VY >= -5)) {
 				t.Fatalf("segments of %v: step %d: ball hopped at x=%v y=%v vy=%v", seg, i, ball.X, ball.Y, ball.VY)
 			}
 			xs = append(xs, ball.X)
 		}
-		if ball.AngularVel <= 0 {
+		if !(ball.AngularVel > 0) {
 			t.Fatalf("segments of %v: ball is not rolling: angular velocity %v", seg, ball.AngularVel)
 		}
 		return xs
@@ -250,11 +250,11 @@ func TestCollider2DBallRollsAlongLoopedChainWithoutCatching(t *testing.T) {
 	seamless := roll(2100)
 	seamed := roll(10)
 	for i := range seamless {
-		if d := seamed[i] - seamless[i]; d > 0.5 || d < -0.5 {
+		if d := seamed[i] - seamless[i]; !(d <= 0.5) || !(d >= -0.5) {
 			t.Fatalf("step %d: ball on a chain of short segments at x=%v, on one long segment at %v", i, seamed[i], seamless[i])
 		}
 	}
-	if last := seamed[len(seamed)-1]; last < 300 {
+	if last := seamed[len(seamed)-1]; !(last >= 300) {
 		t.Fatalf("ball only rolled to x=%v", last)
 	}
 }
@@ -374,11 +374,11 @@ func TestCollider2DConcavePolygonFollowsKinematicAndRotatedObjects(t *testing.T)
 		ps.Step(polygonStep)
 	}
 	moved := built.Object("cup").Doc.X - 100
-	if math.Abs(float64(moved-60)) > 0.01 {
+	if !(math.Abs(float64(moved-60)) <= 0.01) {
 		t.Fatalf("cup moved %v, want 60", moved)
 	}
 	for i, b := range taggedBodies(ps, "cup") {
-		if d := b.Shape.Bounds().X - before[i]; math.Abs(float64(d-moved)) > 0.01 {
+		if d := b.Shape.Bounds().X - before[i]; !(math.Abs(float64(d-moved)) <= 0.01) {
 			t.Fatalf("query part %d moved %v, want %v with the object", i, d, moved)
 		}
 	}
@@ -512,7 +512,7 @@ func TestCollider2DLongWavyPolygonSplitsIntoPiecesCoveringItsArea(t *testing.T) 
 		}
 		area += float64(rb.Shape.Area())
 	}
-	if want := math.Abs(a2) / 2; math.Abs(area-want) > want*1e-4 {
+	if want := math.Abs(a2) / 2; !(math.Abs(area-want) <= want*1e-4) {
 		t.Fatalf("parts cover %v square points, want the outline's %v", area, want)
 	}
 }
