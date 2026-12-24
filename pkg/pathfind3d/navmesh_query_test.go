@@ -93,13 +93,13 @@ func TestNavMesh3DNearestPointStackedFloorsAndFilter(t *testing.T) {
 
 	// Near lower floor: selects poly 0 at Y=0.
 	pt, poly, ok := nm.NearestPoint(math3d.Vec3{X: 5, Y: 0.6, Z: 5}, math3d.Vec3{X: 2, Y: 1.0, Z: 2})
-	if !ok || poly != 0 || math.Abs(float64(pt.Y)) > 1e-4 {
+	if !ok || poly != 0 || !(math.Abs(float64(pt.Y)) <= 1e-4) {
 		t.Fatalf("lower floor NearestPoint = (%v, %d, %v), want poly 0 at Y=0", pt, poly, ok)
 	}
 
 	// Near upper stacked floor: selects poly 4 at Y=4.
 	pt, poly, ok = nm.NearestPoint(math3d.Vec3{X: 5, Y: 3.4, Z: 5}, math3d.Vec3{X: 2, Y: 1.0, Z: 2})
-	if !ok || poly != 4 || math.Abs(float64(pt.Y-4)) > 1e-4 {
+	if !ok || poly != 4 || !(math.Abs(float64(pt.Y-4)) <= 1e-4) {
 		t.Fatalf("upper floor NearestPoint = (%v, %d, %v), want poly 4 at Y=4", pt, poly, ok)
 	}
 
@@ -110,7 +110,7 @@ func TestNavMesh3DNearestPointStackedFloorsAndFilter(t *testing.T) {
 
 	// Outside horizontally within extent snaps to upper deck edge at X=0, Y=4.
 	pt, poly, ok = nm.NearestPoint(math3d.Vec3{X: -1.5, Y: 4.1, Z: 5}, math3d.Vec3{X: 2.0, Y: 0.5, Z: 2.0})
-	if !ok || poly != 4 || math.Abs(float64(pt.X)) > 1e-4 || math.Abs(float64(pt.Y-4)) > 1e-4 {
+	if !ok || poly != 4 || !(math.Abs(float64(pt.X)) <= 1e-4) || !(math.Abs(float64(pt.Y-4)) <= 1e-4) {
 		t.Fatalf("upper edge NearestPoint = (%v, %d, %v), want (0,4,5) poly 4", pt, poly, ok)
 	}
 
@@ -127,16 +127,16 @@ func TestNavMesh3DNearestPointStackedFloorsAndFilter(t *testing.T) {
 	if !ok || poly != 2 {
 		t.Fatalf("clipped ramp NearestPoint = (%v, %d, %v), want poly 2", pt, poly, ok)
 	}
-	if math.Abs(float64(pt.X-qPos.X)) > float64(qExt.X)+1e-3 ||
-		math.Abs(float64(pt.Y-qPos.Y)) > float64(qExt.Y)+1e-3 ||
-		math.Abs(float64(pt.Z-qPos.Z)) > float64(qExt.Z)+1e-3 {
+	if !(math.Abs(float64(pt.X-qPos.X)) <= float64(qExt.X)+1e-3) ||
+		!(math.Abs(float64(pt.Y-qPos.Y)) <= float64(qExt.Y)+1e-3) ||
+		!(math.Abs(float64(pt.Z-qPos.Z)) <= float64(qExt.Z)+1e-3) {
 		t.Fatalf("clipped ramp NearestPoint %v escaped extent %v around %v", pt, qExt, qPos)
 	}
 
 	// Filter excludes disabled upper floor; larger vertical extent falls through to lower floor.
 	nm.AddPolygonFlags(4, NavFlagDisabled)
 	pt, poly, ok = nm.NearestPoint(math3d.Vec3{X: 5, Y: 3.5, Z: 5}, math3d.Vec3{X: 2, Y: 4.0, Z: 2})
-	if !ok || poly != 0 || math.Abs(float64(pt.Y)) > 1e-4 {
+	if !ok || poly != 0 || !(math.Abs(float64(pt.Y)) <= 1e-4) {
 		t.Fatalf("disabled upper deck fallback = (%v, %d, %v), want poly 0 at Y=0", pt, poly, ok)
 	}
 	nm.ClearPolygonFlags(4, NavFlagDisabled)
@@ -156,7 +156,7 @@ func TestNavMesh3DRaycastStackedFloorsRampAndFilter(t *testing.T) {
 
 	// Ray on lower floor from poly 0 -> poly 1 passes directly beneath upper overpass (poly 5) without changing level.
 	hit, obstructed := nm.Raycast(math3d.Vec3{X: 2, Y: 0, Z: 5}, math3d.Vec3{X: 18, Y: 0, Z: 5})
-	if obstructed || hit.Hit || hit.Poly != 1 || math.Abs(float64(hit.Point.Y)) > 1e-4 {
+	if obstructed || hit.Hit || hit.Poly != 1 || !(math.Abs(float64(hit.Point.Y)) <= 1e-4) {
 		t.Fatalf("lower floor raycast = (%+v, %v), want clear hit on poly 1 at Y=0", hit, obstructed)
 	}
 
@@ -165,16 +165,16 @@ func TestNavMesh3DRaycastStackedFloorsRampAndFilter(t *testing.T) {
 	if !obstructed || !hit.Hit || hit.Poly != 5 {
 		t.Fatalf("upper overpass railing raycast = (%+v, %v), want hit on poly 5", hit, obstructed)
 	}
-	if math.Abs(float64(hit.Point.X-10)) > 1e-3 || math.Abs(float64(hit.Point.Y-4)) > 1e-3 {
+	if !(math.Abs(float64(hit.Point.X-10)) <= 1e-3) || !(math.Abs(float64(hit.Point.Y-4)) <= 1e-3) {
 		t.Fatalf("upper overpass hit point = %v, want (10, 4, 5)", hit.Point)
 	}
-	if math.Abs(float64(hit.Normal.X-(-1))) > 1e-3 || math.Abs(float64(hit.Normal.Y)) > 1e-3 || math.Abs(float64(hit.Normal.Z)) > 1e-3 {
+	if !(math.Abs(float64(hit.Normal.X-(-1))) <= 1e-3) || !(math.Abs(float64(hit.Normal.Y)) <= 1e-3) || !(math.Abs(float64(hit.Normal.Z)) <= 1e-3) {
 		t.Fatalf("upper overpass hit normal = %v, want (-1, 0, 0)", hit.Normal)
 	}
 
 	// Ray climbing the ramp from poly 1 (Y=0) across poly 2 (ramp) onto poly 3 (Y=4).
 	hit, obstructed = nm.Raycast(math3d.Vec3{X: 15, Y: 0, Z: 5}, math3d.Vec3{X: 15, Y: 4, Z: 25})
-	if obstructed || hit.Hit || hit.Poly != 3 || math.Abs(float64(hit.Point.Y-4)) > 1e-3 {
+	if obstructed || hit.Hit || hit.Poly != 3 || !(math.Abs(float64(hit.Point.Y-4)) <= 1e-3) {
 		t.Fatalf("ramp climb raycast = (%+v, %v), want clear on poly 3 at Y=4", hit, obstructed)
 	}
 
@@ -183,17 +183,17 @@ func TestNavMesh3DRaycastStackedFloorsRampAndFilter(t *testing.T) {
 	if !obstructed || !hit.Hit || hit.Poly != 2 {
 		t.Fatalf("ramp side raycast = (%+v, %v), want hit on ramp poly 2", hit, obstructed)
 	}
-	if math.Abs(float64(hit.Point.X-20)) > 1e-3 || math.Abs(float64(hit.Point.Y-2)) > 1e-3 {
+	if !(math.Abs(float64(hit.Point.X-20)) <= 1e-3) || !(math.Abs(float64(hit.Point.Y-2)) <= 1e-3) {
 		t.Fatalf("ramp side hit point = %v, want (20, 2, 15)", hit.Point)
 	}
-	if math.Abs(float64(hit.Normal.Dot(nm.Polys[2].Normal))) > 1e-3 {
+	if !(math.Abs(float64(hit.Normal.Dot(nm.Polys[2].Normal))) <= 1e-3) {
 		t.Fatalf("ramp side hit normal %v not tangent to ramp plane (normal %v)", hit.Normal, nm.Polys[2].Normal)
 	}
 
 	// Disabling the ramp blocks the ray at Z=10.
 	nm.AddPolygonFlags(2, NavFlagDisabled)
 	hit, obstructed = nm.Raycast(math3d.Vec3{X: 15, Y: 0, Z: 5}, math3d.Vec3{X: 15, Y: 4, Z: 25})
-	if !obstructed || !hit.Hit || hit.Poly != 1 || math.Abs(float64(hit.Point.Z-10)) > 1e-3 {
+	if !obstructed || !hit.Hit || hit.Poly != 1 || !(math.Abs(float64(hit.Point.Z-10)) <= 1e-3) {
 		t.Fatalf("disabled ramp raycast = (%+v, %v), want hit at Z=10 on poly 1", hit, obstructed)
 	}
 	nm.ClearPolygonFlags(2, NavFlagDisabled)
@@ -201,7 +201,7 @@ func TestNavMesh3DRaycastStackedFloorsRampAndFilter(t *testing.T) {
 	// Corner grazing across a 2x2 3D grid passes cleanly.
 	grid := buildGridNavMesh3D(2, 2, 10)
 	hit, obstructed = grid.Raycast(math3d.Vec3{X: 2, Y: 0, Z: 2}, math3d.Vec3{X: 18, Y: 0, Z: 18})
-	if obstructed || hit.Hit || math.Abs(float64(hit.T-1)) > 1e-4 {
+	if obstructed || hit.Hit || !(math.Abs(float64(hit.T-1)) <= 1e-4) {
 		t.Fatalf("3D diagonal corner-grazing raycast failed: (%+v, %v)", hit, obstructed)
 	}
 }
@@ -214,7 +214,7 @@ func TestNavMesh3DMoveAlongSurfaceStackedFloorsRampAndDiagonal(t *testing.T) {
 	if !ok || !res.HitBoundary {
 		t.Fatalf("upper overpass slide = (%+v, %v), want HitBoundary=true", res, ok)
 	}
-	if math.Abs(float64(res.Point.Y-4)) > 1e-3 {
+	if !(math.Abs(float64(res.Point.Y-4)) <= 1e-3) {
 		t.Fatalf("upper overpass slide fell off upper floor: Y=%v, want 4", res.Point.Y)
 	}
 	if !nm.Polys[res.Poly].ContainsXZ(res.Point.X, res.Point.Z) {
@@ -223,7 +223,7 @@ func TestNavMesh3DMoveAlongSurfaceStackedFloorsRampAndDiagonal(t *testing.T) {
 
 	// Climb ramp smoothly tracking Y height.
 	res, ok = nm.MoveAlongSurface(math3d.Vec3{X: 15, Y: 0, Z: 5}, math3d.Vec3{X: 15, Y: 4, Z: 15})
-	if !ok || res.HitBoundary || res.Poly != 2 || math.Abs(float64(res.Point.Y-2)) > 1e-3 {
+	if !ok || res.HitBoundary || res.Poly != 2 || !(math.Abs(float64(res.Point.Y-2)) <= 1e-3) {
 		t.Fatalf("ramp MoveAlongSurface = (%+v, %v), want poly 2 at Y=2", res, ok)
 	}
 
@@ -235,7 +235,7 @@ func TestNavMesh3DMoveAlongSurfaceStackedFloorsRampAndDiagonal(t *testing.T) {
 	if !ok || !res.HitBoundary {
 		t.Fatalf("3D diagonal slide = (%+v, %v), want HitBoundary=true", res, ok)
 	}
-	if math.Abs(float64(res.Point.X-7)) > 0.05 || math.Abs(float64(res.Point.Z-3)) > 0.05 {
+	if !(math.Abs(float64(res.Point.X-7)) <= 0.05) || !(math.Abs(float64(res.Point.Z-3)) <= 0.05) {
 		t.Fatalf("3D diagonal slide Point = %v, want ~(7, 0, 3)", res.Point)
 	}
 }
@@ -264,11 +264,11 @@ func TestNavMesh3DRandomPointDeterminismSurfaceAreaAndStackedReachability(t *tes
 		if polyA == 4 {
 			t.Fatalf("disconnected upper deck poly 4 must never be returned by RandomPointAround from lower floor")
 		}
-		if pA.Dist(center) > radius+1e-3 {
+		if !(pA.Dist(center) <= radius+1e-3) {
 			t.Fatalf("3D RandomPointAround point %v exceeded 3D radius %v from %v", pA, radius, center)
 		}
 		if !disconnected.Polys[polyA].ContainsXZ(pA.X, pA.Z) ||
-			math.Abs(float64(pA.Y-disconnected.Polys[polyA].HeightAt(pA.X, pA.Z))) > 1e-3 {
+			!(math.Abs(float64(pA.Y-disconnected.Polys[polyA].HeightAt(pA.X, pA.Z))) <= 1e-3) {
 			t.Fatalf("3D RandomPointAround point %v not on poly %d surface", pA, polyA)
 		}
 	}
@@ -293,14 +293,14 @@ func TestNavMesh3DRandomPointDeterminismSurfaceAreaAndStackedReachability(t *tes
 		if poly == 1 {
 			rampHits++
 		}
-		if math.Abs(float64(pt.Y-areaMesh.Polys[poly].HeightAt(pt.X, pt.Z))) > 1e-3 {
+		if !(math.Abs(float64(pt.Y-areaMesh.Polys[poly].HeightAt(pt.X, pt.Z))) <= 1e-3) {
 			t.Fatalf("sampled 3D point %v not on surface of poly %d", pt, poly)
 		}
 	}
 	slopeArea := 10.0 * math.Hypot(10, 8)
 	expected := slopeArea / (100.0 + slopeArea)
 	got := float64(rampHits) / float64(samples)
-	if math.Abs(got-expected) > 0.03 {
+	if !(math.Abs(got-expected) <= 0.03) {
 		t.Fatalf("3D surface-area weighting ratio = %.4f, want %.4f ± 0.03", got, expected)
 	}
 

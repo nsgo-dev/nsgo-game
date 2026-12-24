@@ -57,10 +57,8 @@ func TestORCAHeadOnPassWithoutOverlap(t *testing.T) {
 		}
 		solver.Step(agents, nil, orcaStep)
 		d := float64(agents[0].Pos.Dist(agents[1].Pos))
-		if d < minSep {
-			minSep = d
-		}
-		if d < float64(agents[0].Radius+agents[1].Radius)-1e-2 {
+		minSep = min(minSep, d)
+		if !(d >= float64(agents[0].Radius+agents[1].Radius)-1e-2) {
 			t.Fatalf("step %d: head-on agents overlapped: dist=%.4f < %.4f (pos=%v, %v)",
 				step, d, agents[0].Radius+agents[1].Radius, agents[0].Pos, agents[1].Pos)
 		}
@@ -72,11 +70,11 @@ func TestORCAHeadOnPassWithoutOverlap(t *testing.T) {
 		}
 	}
 	for i := range agents {
-		if d := agents[i].Pos.Dist(goals[i]); d > 0.1 {
+		if d := agents[i].Pos.Dist(goals[i]); !(d <= 0.1) {
 			t.Fatalf("agent %d did not reach goal: pos=%v goal=%v dist=%.3f", i, agents[i].Pos, goals[i], d)
 		}
 	}
-	if maxLat < 0.3 {
+	if !(maxLat >= 0.3) {
 		t.Fatalf("expected lateral pass-around deflection, got max |Y|=%.4f", maxLat)
 	}
 	t.Logf("head-on pass succeeded: minSep=%.4f (required >= 1.0), maxLat=%.4f", minSep, maxLat)
@@ -122,16 +120,14 @@ func TestORCACircleSwapWithoutOverlap(t *testing.T) {
 				}
 				solver.Step(agents, nil, orcaStep)
 				for i := range agents {
-					if agents[i].Vel.Len() > agents[i].MaxSpeed+1e-3 {
+					if !(agents[i].Vel.Len() <= agents[i].MaxSpeed+1e-3) {
 						t.Fatalf("step %d: agent %d exceeded MaxSpeed: %.4f > %.4f", step, i, agents[i].Vel.Len(), agents[i].MaxSpeed)
 					}
 					for j := i + 1; j < len(agents); j++ {
 						d := float64(agents[i].Pos.Dist(agents[j].Pos))
-						if d < minSep {
-							minSep = d
-						}
+						minSep = min(minSep, d)
 						minAllowed := float64(agents[i].Radius+agents[j].Radius) - 0.03
-						if d < minAllowed {
+						if !(d >= minAllowed) {
 							t.Fatalf("step %d: agents %d and %d overlapped: dist=%.4f < %.4f", step, i, j, d, minAllowed)
 						}
 					}
@@ -203,7 +199,7 @@ func TestORCAStaticObstacleDoorwayNoClipping(t *testing.T) {
 			for i, a := range agents {
 				for _, obs := range obstacles {
 					d := distPointToSeg2D(a.Pos, obs.A, obs.B)
-					if d < float64(a.Radius)-0.03 {
+					if !(d >= float64(a.Radius)-0.03) {
 						t.Fatalf("orientation %d step %d: agent %d clipped wall: dist=%.4f < radius=%.4f at %v",
 							oi, step, i, d, a.Radius, a.Pos)
 					}
@@ -211,7 +207,7 @@ func TestORCAStaticObstacleDoorwayNoClipping(t *testing.T) {
 			}
 		}
 		for i := range agents {
-			if d := agents[i].Pos.Dist(goals[i]); d > 0.35 {
+			if d := agents[i].Pos.Dist(goals[i]); !(d <= 0.35) {
 				t.Fatalf("orientation %d: agent %d stalled at %v (dist %.3f from goal %v)", oi, i, agents[i].Pos, d, goals[i])
 			}
 		}
@@ -251,15 +247,15 @@ func TestORCALayersAndMasks(t *testing.T) {
 			}
 			solver.Step(agents, nil, orcaStep)
 			// Air unit should travel strictly straight along Y == 0.
-			if math.Abs(float64(agents[1].Pos.Y)) > 1e-4 {
+			if !(math.Abs(float64(agents[1].Pos.Y)) <= 1e-4) {
 				t.Fatalf("step %d: ignoring air agent deflected laterally to Y=%v", step, agents[1].Pos.Y)
 			}
 			// Ground unit must keep completely clear of Air unit without Air helping.
-			if d := agents[0].Pos.Dist(agents[1].Pos); d < agents[0].Radius+agents[1].Radius-0.02 {
+			if d := agents[0].Pos.Dist(agents[1].Pos); !(d >= agents[0].Radius+agents[1].Radius-0.02) {
 				t.Fatalf("step %d: ground unit failed to avoid non-cooperative air unit: dist=%.4f", step, d)
 			}
 		}
-		if agents[0].Pos.Dist(goals[0]) > 0.2 || agents[1].Pos.Dist(goals[1]) > 0.2 {
+		if !(agents[0].Pos.Dist(goals[0]) <= 0.2) || !(agents[1].Pos.Dist(goals[1]) <= 0.2) {
 			t.Fatalf("agents did not reach goals: %v, %v", agents[0].Pos, agents[1].Pos)
 		}
 	})
@@ -274,7 +270,7 @@ func TestORCALayersAndMasks(t *testing.T) {
 
 		vGround := solver.SolveAgent(ground, nil, groundWall, orcaStep)
 		vAir := solver.SolveAgent(air, nil, groundWall, orcaStep)
-		if vGround.X >= 3.5 {
+		if !(vGround.X < 3.5) {
 			t.Fatalf("ground agent ignored ground wall: v=%v", vGround)
 		}
 		if vAir != air.PrefVel {
@@ -299,11 +295,11 @@ func TestORCAPriorityAndStationaryHolding(t *testing.T) {
 			if agents[0].Pos != blockerPos || agents[0].Vel != (math2d.Vec2{}) {
 				t.Fatalf("step %d: stationary agent moved: pos=%v vel=%v", step, agents[0].Pos, agents[0].Vel)
 			}
-			if d := agents[0].Pos.Dist(agents[1].Pos); d < agents[0].Radius+agents[1].Radius-0.02 {
+			if d := agents[0].Pos.Dist(agents[1].Pos); !(d >= agents[0].Radius+agents[1].Radius-0.02) {
 				t.Fatalf("step %d: moving agent clipped stationary agent: dist=%.4f", step, d)
 			}
 		}
-		if d := agents[1].Pos.Dist(goal); d > 0.2 {
+		if d := agents[1].Pos.Dist(goal); !(d <= 0.2) {
 			t.Fatalf("moving agent failed to pass stationary agent and reach goal: pos=%v dist=%.3f", agents[1].Pos, d)
 		}
 	})
@@ -322,16 +318,16 @@ func TestORCAPriorityAndStationaryHolding(t *testing.T) {
 				agents[i].PrefVel = prefToward(agents[i].Pos, goals[i], agents[i].MaxSpeed, 0.3)
 			}
 			solver.Step(agents, nil, orcaStep)
-			if d := agents[0].Pos.Dist(agents[1].Pos); d < agents[0].Radius+agents[1].Radius-0.02 {
+			if d := agents[0].Pos.Dist(agents[1].Pos); !(d >= agents[0].Radius+agents[1].Radius-0.02) {
 				t.Fatalf("step %d: priority agents overlapped: dist=%.4f", step, d)
 			}
 			maxLatHigh = max(maxLatHigh, math.Abs(float64(agents[0].Pos.Y)))
 			maxLatLow = max(maxLatLow, math.Abs(float64(agents[1].Pos.Y)))
 		}
-		if maxLatHigh >= maxLatLow*0.35 {
+		if !(maxLatHigh < maxLatLow*0.35) {
 			t.Fatalf("expected high-priority agent to yield much less: high=%.4f low=%.4f", maxLatHigh, maxLatLow)
 		}
-		if agents[0].Pos.Dist(goals[0]) > 0.2 || agents[1].Pos.Dist(goals[1]) > 0.2 {
+		if !(agents[0].Pos.Dist(goals[0]) <= 0.2) || !(agents[1].Pos.Dist(goals[1]) <= 0.2) {
 			t.Fatalf("agents did not reach goals: %v, %v", agents[0].Pos, agents[1].Pos)
 		}
 	})
@@ -348,14 +344,14 @@ func TestORCAPriorityAndStationaryHolding(t *testing.T) {
 			agents[0].PrefVel = math2d.Vec2{}
 			agents[1].PrefVel = prefToward(agents[1].Pos, goal, agents[1].MaxSpeed, 0.3)
 			solver.Step(agents, nil, orcaStep)
-			if agents[0].Pos.Dist(holdPos) > 1e-4 {
+			if !(agents[0].Pos.Dist(holdPos) <= 1e-4) {
 				t.Fatalf("step %d: holding unit (priority 1 vs 0) yielded to %v", step, agents[0].Pos)
 			}
-			if d := agents[0].Pos.Dist(agents[1].Pos); d < agents[0].Radius+agents[1].Radius-0.02 {
+			if d := agents[0].Pos.Dist(agents[1].Pos); !(d >= agents[0].Radius+agents[1].Radius-0.02) {
 				t.Fatalf("step %d: moving unit overlapped holding unit: dist=%.4f", step, d)
 			}
 		}
-		if d := agents[1].Pos.Dist(goal); d > 0.2 {
+		if d := agents[1].Pos.Dist(goal); !(d <= 0.2) {
 			t.Fatalf("moving unit failed to steer around holding unit: pos=%v", agents[1].Pos)
 		}
 	})
@@ -415,7 +411,7 @@ func TestORCA3DXZPlane(t *testing.T) {
 			for j := i + 1; j < len(agents); j++ {
 				dx := float64(agents[i].Pos.X - agents[j].Pos.X)
 				dz := float64(agents[i].Pos.Z - agents[j].Pos.Z)
-				if d := math.Hypot(dx, dz); d < float64(agents[i].Radius+agents[j].Radius)-0.03 {
+				if d := math.Hypot(dx, dz); !(d >= float64(agents[i].Radius+agents[j].Radius)-0.03) {
 					t.Fatalf("step %d: XZ agents %d and %d overlapped: dist=%.4f", step, i, j, d)
 				}
 			}
@@ -424,7 +420,7 @@ func TestORCA3DXZPlane(t *testing.T) {
 	for i := range agents {
 		dx := float64(goals[i].X - agents[i].Pos.X)
 		dz := float64(goals[i].Z - agents[i].Pos.Z)
-		if d := math.Hypot(dx, dz); d > 0.2 {
+		if d := math.Hypot(dx, dz); !(d <= 0.2) {
 			t.Fatalf("XZ agent %d did not reach antipodal goal: dist=%.3f", i, d)
 		}
 	}
@@ -450,11 +446,11 @@ func TestORCAInfeasibleLP3Fallback(t *testing.T) {
 	if math.IsNaN(float64(v.X)) || math.IsNaN(float64(v.Y)) || math.IsInf(float64(v.X), 0) || math.IsInf(float64(v.Y), 0) {
 		t.Fatalf("LP3 fallback produced non-finite velocity: %v", v)
 	}
-	if v.Len() > agent.MaxSpeed+1e-3 {
+	if !(v.Len() <= agent.MaxSpeed+1e-3) {
 		t.Fatalf("LP3 fallback exceeded MaxSpeed: %.4f > %.4f", v.Len(), agent.MaxSpeed)
 	}
 	// Hard wall constraint must keep the agent from moving deeper into the wall (x = -1).
-	if v.X < -0.5 {
+	if !(v.X >= -0.5) {
 		t.Fatalf("LP3 fallback violated hard obstacle wall constraint: v=%v", v)
 	}
 }
@@ -666,7 +662,7 @@ func TestORCAEdgeCases(t *testing.T) {
 	}
 	for i := range stacked {
 		for j := i + 1; j < len(stacked); j++ {
-			if d := stacked[i].Pos.Dist(stacked[j].Pos); d < 0.8 || math.IsNaN(float64(d)) {
+			if d := stacked[i].Pos.Dist(stacked[j].Pos); !(d >= 0.8) || math.IsNaN(float64(d)) {
 				t.Fatalf("stacked agents %d and %d did not separate: dist=%v", i, j, d)
 			}
 		}

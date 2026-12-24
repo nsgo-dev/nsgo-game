@@ -55,10 +55,10 @@ func TestSmart3DFindClaimPoseDisableAndSnapshot(t *testing.T) {
 	if !ok {
 		t.Fatal("SlotWorldPose failed")
 	}
-	if math.Abs(float64(wpos.X-12)) > 1e-4 || math.Abs(float64(wpos.Y-2)) > 1e-4 || math.Abs(float64(wpos.Z)) > 1e-4 {
+	if !(math.Abs(float64(wpos.X-12)) <= 1e-4) || !(math.Abs(float64(wpos.Y-2)) <= 1e-4) || !(math.Abs(float64(wpos.Z)) <= 1e-4) {
 		t.Fatalf("wpos = %+v, want (12, 2, 0)", wpos)
 	}
-	if math.Abs(float64(wface.X+1)) > 1e-4 || math.Abs(float64(wface.Y)) > 1e-4 || math.Abs(float64(wface.Z)) > 1e-4 {
+	if !(math.Abs(float64(wface.X+1)) <= 1e-4) || !(math.Abs(float64(wface.Y)) <= 1e-4) || !(math.Abs(float64(wface.Z)) <= 1e-4) {
 		t.Fatalf("wface = %+v, want (-1, 0, 0)", wface)
 	}
 

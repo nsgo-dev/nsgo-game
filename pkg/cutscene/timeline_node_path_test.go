@@ -263,7 +263,7 @@ tracks:
 	posedJointMats := skinnedDrawable.Skin.JointMatrices(nil, skinnedDrawable.Node)
 	posedSkinnedPos, _ := render3d.SkinVertex(restFootVert, math3d.Vec3{Z: 1}, skinnedDrawable.Parts[0].Skin.Joints[4], skinnedDrawable.Parts[0].Skin.Weights[4], posedJointMats)
 	// Vertex 4 was at (-0.08, 0, 0) relative to Foot; after posing it must move close to pedal (distance <= 0.1).
-	if dist := posedSkinnedPos.Dist(math3d.Vec3{X: 0.35, Y: 0.35, Z: 0}); dist > 0.1 {
+	if dist := posedSkinnedPos.Dist(math3d.Vec3{X: 0.35, Y: 0.35, Z: 0}); !(dist <= 0.1) {
 		t.Fatalf("skinned foot vertex = %v (dist %v from pedal), expected to follow Foot joint", posedSkinnedPos, dist)
 	}
 
@@ -351,11 +351,11 @@ tracks:
 	tl.Seek(500 * time.Millisecond)
 	assertVec3Near(t, "thigh pos at 0.5s", thigh.Local.Pos, math3d.Vec3{X: 0, Y: 1.25, Z: 0}, 1e-4)
 	wantThighRot := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, float32(math.Pi/4))
-	if dot := math.Abs(float64(thigh.Local.Rot.Dot(wantThighRot))); dot < 0.9999 {
+	if dot := math.Abs(float64(thigh.Local.Rot.Dot(wantThighRot))); !(dot >= 0.9999) {
 		t.Fatalf("thigh rot = %v, want %v (dot=%v)", thigh.Local.Rot, wantThighRot, dot)
 	}
 	wantShinRot := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 0.25)
-	if dot := math.Abs(float64(shin.Local.Rot.Dot(wantShinRot))); dot < 0.9999 {
+	if dot := math.Abs(float64(shin.Local.Rot.Dot(wantShinRot))); !(dot >= 0.9999) {
 		t.Fatalf("shin rot = %v, want %v (dot=%v)", shin.Local.Rot, wantShinRot, dot)
 	}
 	assertVec3Near(t, "foot scale at 0.5s", foot.Local.Scale, math3d.Vec3{X: 1, Y: 1.5, Z: 1}, 1e-4)
@@ -364,7 +364,7 @@ tracks:
 	tl.Seek(1500 * time.Millisecond)
 	assertVec3Near(t, "thigh pos restored", thigh.Local.Pos, math3d.Vec3{X: 0, Y: 1, Z: 0}, 1e-4)
 	assertVec3Near(t, "foot scale restored", foot.Local.Scale, math3d.Vec3One(), 1e-4)
-	if dot := math.Abs(float64(shin.Local.Rot.Dot(math3d.QuatIdentity()))); dot < 0.9999 {
+	if dot := math.Abs(float64(shin.Local.Rot.Dot(math3d.QuatIdentity()))); !(dot >= 0.9999) {
 		t.Fatalf("shin rot not restored: %v", shin.Local.Rot)
 	}
 }
@@ -472,13 +472,13 @@ tracks:
 
 	// Spring: gravity (-Y) pulls Tail2 below its initial Y=0.8 (verifies Tail1 intermediate node was auto-resolved!).
 	tail2 := built.Node("squad_1/hero/Tail2")
-	if y := tail2.WorldMatrix().TransformPoint(math3d.Vec3Zero()).Y; y >= 0.79 {
+	if y := tail2.WorldMatrix().TransformPoint(math3d.Vec3Zero()).Y; !(y < 0.79) {
 		t.Fatalf("spring Tail2 Y = %v, expected gravity droop below 0.79", y)
 	}
 
 	// Driver: Bone.001.x = Hand's initial x (0.5) + 1 = 1.5 (driver runs before copy).
 	bone001 := built.Node("squad_1/hero/Bone.001")
-	if math.Abs(float64(bone001.Local.Pos.X-1.5)) > 1e-4 {
+	if !(math.Abs(float64(bone001.Local.Pos.X-1.5)) <= 1e-4) {
 		t.Fatalf("driver Bone.001.x = %v, want 1.5", bone001.Local.Pos.X)
 	}
 

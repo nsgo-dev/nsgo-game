@@ -93,10 +93,8 @@ func TestNavCrowd2D64AgentsDoorwaySwap(t *testing.T) {
 			for j := i + 1; j < len(agents); j++ {
 				d := distPoint2D(pos, agents[j].Pos())
 				overlap := 2*radius - d
-				if overlap > maxObservedOverlap {
-					maxObservedOverlap = overlap
-				}
-				if overlap > maxAllowedOverlap {
+				maxObservedOverlap = max(maxObservedOverlap, overlap)
+				if !(overlap <= maxAllowedOverlap) {
 					t.Fatalf("step %d: agents %d (%v) and %d (%v) overlapped by %.4f (> %.4f = 10%% of radius)",
 						step, i, pos, j, agents[j].Pos(), overlap, maxAllowedOverlap)
 				}
@@ -150,7 +148,7 @@ func TestNavCrowd2DHeadOnCorridorPass(t *testing.T) {
 			t.Fatalf("step %d: agent left corridor: a=%v b=%v", step, a.Pos(), b.Pos())
 		}
 		d := distPoint2D(a.Pos(), b.Pos())
-		if overlap := float64(2*radius) - d; overlap > maxAllowedOverlap {
+		if overlap := float64(2*radius) - d; !(overlap <= maxAllowedOverlap) {
 			t.Fatalf("step %d: head-on overlap %.4f > %.4f (a=%v b=%v)", step, overlap, maxAllowedOverlap, a.Pos(), b.Pos())
 		}
 		if a.State() == pathfind.NavAgentArrived && b.State() == pathfind.NavAgentArrived {
@@ -247,7 +245,7 @@ func TestNavCrowd2DTiledNavMeshDynamicObstacleAndReplanBudget(t *testing.T) {
 				allArrived = false
 			}
 			for j := i + 1; j < len(agents); j++ {
-				if overlap := float64(2*radius) - distPoint2D(a.Pos(), agents[j].Pos()); overlap > maxAllowedOverlap {
+				if overlap := float64(2*radius) - distPoint2D(a.Pos(), agents[j].Pos()); !(overlap <= maxAllowedOverlap) {
 					t.Fatalf("step %d: tiled crowd overlap %.4f > %.4f", step, overlap, maxAllowedOverlap)
 				}
 			}
@@ -279,7 +277,7 @@ func TestNavCrowd2DLayersPrioritiesStationaryAndOffMeshLink(t *testing.T) {
 	dt := time.Second / 60
 	for range 300 {
 		crowd.Step(dt)
-		if math.Abs(float64(g1.Pos().Y-3)) > 1e-3 || math.Abs(float64(g2.Pos().Y-3)) > 1e-3 {
+		if !(math.Abs(float64(g1.Pos().Y-3)) <= 1e-3) || !(math.Abs(float64(g2.Pos().Y-3)) <= 1e-3) {
 			t.Fatalf("disjoint layers deflected: g1=%v g2=%v", g1.Pos(), g2.Pos())
 		}
 		if g1.State() == pathfind.NavAgentArrived && g2.State() == pathfind.NavAgentArrived {
@@ -303,7 +301,7 @@ func TestNavCrowd2DLayersPrioritiesStationaryAndOffMeshLink(t *testing.T) {
 		if guard.Pos() != guardStart {
 			t.Fatalf("stationary guard moved from %v to %v", guardStart, guard.Pos())
 		}
-		if distPoint2D(guard.Pos(), walker.Pos()) < float64(2*cfg.Radius)-0.10*float64(cfg.Radius) {
+		if !(distPoint2D(guard.Pos(), walker.Pos()) >= float64(2*cfg.Radius)-0.10*float64(cfg.Radius)) {
 			t.Fatalf("walker overlapped stationary guard: guard=%v walker=%v", guard.Pos(), walker.Pos())
 		}
 		if walker.State() == pathfind.NavAgentArrived {
@@ -500,7 +498,7 @@ func TestNavCrowd2DCoincidentSeparationAndMaxBoundaryRadius(t *testing.T) {
 	if mesh.FindPolygon(a.Pos()) < 0 || mesh.FindPolygon(b.Pos()) < 0 || mesh.FindPolygon(farAgent.Pos()) < 0 {
 		t.Fatalf("agents left mesh after separation: a=%v b=%v far=%v", a.Pos(), b.Pos(), farAgent.Pos())
 	}
-	if d := distPoint2D(a.Pos(), b.Pos()); d < float64(2*cfg.Radius)-0.10*float64(cfg.Radius) {
+	if d := distPoint2D(a.Pos(), b.Pos()); !(d >= float64(2*cfg.Radius)-0.10*float64(cfg.Radius)) {
 		t.Fatalf("coincident agents did not separate under grid-overflow fallback: d=%.4f (a=%v b=%v)", d, a.Pos(), b.Pos())
 	}
 }
@@ -582,7 +580,7 @@ func TestNavCrowd2DDisableAvoidanceStationaryToggleAndInvalidateBoundaries(t *te
 	dt := time.Second / 60
 	for range 400 {
 		crowd.Step(dt)
-		if math.Abs(float64(ghostA.Pos().Y-4)) > 1e-3 || math.Abs(float64(ghostB.Pos().Y-4)) > 1e-3 {
+		if !(math.Abs(float64(ghostA.Pos().Y-4)) <= 1e-3) || !(math.Abs(float64(ghostB.Pos().Y-4)) <= 1e-3) {
 			t.Fatalf("DisableAvoidance agents deflected off y=4: a=%v b=%v", ghostA.Pos(), ghostB.Pos())
 		}
 		if ghostA.State() == pathfind.NavAgentArrived && ghostB.State() == pathfind.NavAgentArrived {
@@ -602,7 +600,7 @@ func TestNavCrowd2DDisableAvoidanceStationaryToggleAndInvalidateBoundaries(t *te
 	walker.SetTarget(core.Point{X: 28, Y: 4})
 	for range 400 {
 		crowd.Step(dt)
-		if math.Abs(float64(walker.Pos().Y-4)) > 1e-3 {
+		if !(math.Abs(float64(walker.Pos().Y-4)) <= 1e-3) {
 			t.Fatalf("avoiding walker deflected around DisableAvoidance bystander: walker=%v", walker.Pos())
 		}
 		if walker.State() == pathfind.NavAgentArrived {
@@ -824,7 +822,7 @@ func TestNavCrowd2DStationarySkipsOffMeshLinkEntryAndFinishesInProgressLink(t *t
 		t.Fatal("in-progress off-mesh link traversal did not finish while Stationary=true")
 	}
 	exitPos := agent.Pos()
-	if math.Hypot(float64(exitPos.X-22), float64(exitPos.Y-5)) > 0.5 {
+	if !(math.Hypot(float64(exitPos.X-22), float64(exitPos.Y-5)) <= 0.5) {
 		t.Fatalf("expected agent to finish link near (22, 5), got %v", exitPos)
 	}
 	for range 10 {

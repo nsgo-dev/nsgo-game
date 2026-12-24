@@ -217,7 +217,7 @@ func TestNavMeshSetFilterReachesPathsAndAgents(t *testing.T) {
 	if f := set.Filter(); f.IncludeFlags != pathfind3d.NavFlagAll || f.ExcludeFlags != pathfind3d.NavFlagDisabled || len(f.AreaCosts) != 0 {
 		t.Fatalf("default Filter = %+v, want DefaultNavFilter", f)
 	}
-	if path, ok := set.FindPath(req, start, goal); !ok || farthestZ(path) > 2 {
+	if path, ok := set.FindPath(req, start, goal); !ok || !(farthestZ(path) <= 2) {
 		t.Fatalf("FindPath under the default filter = %v, %v; want the mud strip", path, ok)
 	}
 
@@ -230,7 +230,7 @@ func TestNavMeshSetFilterReachesPathsAndAgents(t *testing.T) {
 	}
 	copied := set.Filter()
 	copied.SetAreaCost(pathfind3d.NavAreaMud, 1) // Filter returns a copy.
-	if path, ok := set.FindPath(req, start, goal); !ok || farthestZ(path) < 8 {
+	if path, ok := set.FindPath(req, start, goal); !ok || !(farthestZ(path) >= 8) {
 		t.Fatalf("FindPath with costly mud = %v, %v; want the road detour", path, ok)
 	}
 
@@ -239,7 +239,7 @@ func TestNavMeshSetFilterReachesPathsAndAgents(t *testing.T) {
 		t.Fatal("NewAgent failed")
 	}
 	agent.SetTarget(goal)
-	if path := agent.Path(); farthestZ(path) < 8 {
+	if path := agent.Path(); !(farthestZ(path) >= 8) {
 		t.Fatalf("agent path with costly mud = %v, want the road detour", path)
 	}
 	own := pathfind3d.DefaultNavFilter()
@@ -248,7 +248,7 @@ func TestNavMeshSetFilterReachesPathsAndAgents(t *testing.T) {
 		t.Fatal("NewAgent failed")
 	}
 	agent.SetTarget(goal)
-	if path := agent.Path(); len(path) == 0 || farthestZ(path) > 2 {
+	if path := agent.Path(); len(path) == 0 || !(farthestZ(path) <= 2) {
 		t.Fatalf("agent path with its own filter = %v, want the mud strip", path)
 	}
 

@@ -28,7 +28,7 @@ func TestBuiltScreenCanvasNodesExposeWidgetsAndDispatchActions(t *testing.T) {
 		t.Fatalf("CanvasNodes len = %d, want 5", len(nodes))
 	}
 	for i := 1; i < len(nodes); i++ {
-		if nodes[i-1].Bounds.Origin.Y > nodes[i].Bounds.Origin.Y {
+		if !(nodes[i-1].Bounds.Origin.Y <= nodes[i].Bounds.Origin.Y) {
 			t.Fatalf("nodes are not ordered top-to-bottom: %#v", nodes)
 		}
 	}

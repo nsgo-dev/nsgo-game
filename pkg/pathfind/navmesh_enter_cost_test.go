@@ -424,7 +424,7 @@ func TestPostProcessCornerRadiusAndSimplifyRespectFlushEnterCost(t *testing.T) {
 				frac := core.Points(s) / 8.0
 				px := a.X + (b.X-a.X)*frac
 				py := a.Y + (b.Y-a.Y)*frac
-				if px > 40.2 && px < 79.8 && py < 19.8 {
+				if !(px <= 40.2) && !(px >= 79.8) && !(py >= 19.8) {
 					t.Fatalf("%s clipped into flush Hazard at (%v, %v); path=%v", label, px, py, path)
 				}
 			}

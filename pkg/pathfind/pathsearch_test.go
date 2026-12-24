@@ -49,7 +49,7 @@ func assertGridResultEqual(t *testing.T, label string, got, want pathfind.GridPa
 			label, got.Found, got.Partial, got.Exhausted, got.Expansions,
 			want.Found, want.Partial, want.Exhausted, want.Expansions)
 	}
-	if math.Abs(got.Cost-want.Cost) > 1e-12 {
+	if !(math.Abs(got.Cost-want.Cost) <= 1e-12) {
 		t.Fatalf("%s cost = %v, want %v", label, got.Cost, want.Cost)
 	}
 	if !slices.Equal(got.Path, want.Path) {
@@ -98,7 +98,7 @@ func TestAStarPartialPathWalledOffGoal(t *testing.T) {
 	if len(res.Path) == 0 || res.Path[len(res.Path)-1] != wantEnd {
 		t.Fatalf("partial path end = %v, want %v (full path: %v)", res.Path, wantEnd, res.Path)
 	}
-	if math.Abs(res.Cost-6) > 1e-9 {
+	if !(math.Abs(res.Cost-6) <= 1e-9) {
 		t.Fatalf("partial path cost = %v, want 6", res.Cost)
 	}
 	verifyWalkablePath(t, g, res.Path, start, false, true)

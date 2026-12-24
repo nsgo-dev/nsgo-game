@@ -314,7 +314,7 @@ func TestRotatedCardStraightensWhileHeldAndHitsFollowRotation(t *testing.T) {
 	_ = b.Add(left, hand, -1)
 	_ = b.Add(right, hand, -1)
 	r := right.Pose()
-	if r.Rot <= 0 {
+	if !(r.Rot > 0) {
 		t.Fatalf("right card rotation %g, want clockwise", r.Rot)
 	}
 	// A point inside the card's upright bounds but outside its rotated body misses it.

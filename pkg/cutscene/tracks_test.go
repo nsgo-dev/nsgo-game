@@ -89,10 +89,10 @@ func TestAnimationTrackAdditiveBlend(t *testing.T) {
 	}
 	tp.Seek(500 * time.Millisecond)
 	knight := &doc.Layers[0].Objects[0]
-	if math.Abs(float64(knight.X-7)) > 1e-4 || math.Abs(float64(knight.Y-21)) > 1e-4 {
+	if !(math.Abs(float64(knight.X-7)) <= 1e-4) || !(math.Abs(float64(knight.Y-21)) <= 1e-4) {
 		t.Fatalf("additive pose x=%v y=%v, want 7, 21", knight.X, knight.Y)
 	}
-	if got := knight.EffectiveScaleX(); math.Abs(float64(got-1.25)) > 1e-4 {
+	if got := knight.EffectiveScaleX(); !(math.Abs(float64(got-1.25)) <= 1e-4) {
 		t.Fatalf("additive scaleX=%v, want 1.25", got)
 	}
 }
@@ -433,11 +433,11 @@ func TestAnimationClipRetiming(t *testing.T) {
 	}
 	knight := &doc.Layers[0].Objects[0]
 	tp.Seek(time.Second)
-	if math.Abs(float64(knight.X-75)) > 1e-4 {
+	if !(math.Abs(float64(knight.X-75)) <= 1e-4) {
 		t.Fatalf("t=1s x=%v, want 75", knight.X)
 	}
 	tp.Seek(2 * time.Second)
-	if math.Abs(float64(knight.X-25)) > 1e-4 {
+	if !(math.Abs(float64(knight.X-25)) <= 1e-4) {
 		t.Fatalf("t=2s x=%v, want 25", knight.X)
 	}
 }
@@ -519,7 +519,7 @@ func TestAnimationTrackEaseInOutHoldAndScrubbing(t *testing.T) {
 
 	// t=1.5s (local=0.5s, easeIn weight=0.5): x blends 10 -> 110 = 60, frame=wave_0.
 	tp.Seek(1500 * time.Millisecond)
-	if math.Abs(float64(knight.X-60)) > 1e-4 {
+	if !(math.Abs(float64(knight.X-60)) <= 1e-4) {
 		t.Fatalf("t=1.5s knight x=%v, want 60", knight.X)
 	}
 	if knight.Sprite.Frame != "wave_0" {
@@ -528,19 +528,19 @@ func TestAnimationTrackEaseInOutHoldAndScrubbing(t *testing.T) {
 
 	// t=3.0s (local=2.0s, weight=1.0): x=110, rotation=2, frame=wave_1, glow.intensity=1.0.
 	tp.Seek(3 * time.Second)
-	if math.Abs(float64(knight.X-110)) > 1e-4 || math.Abs(float64(knight.Rotation-2)) > 1e-4 {
+	if !(math.Abs(float64(knight.X-110)) <= 1e-4) || !(math.Abs(float64(knight.Rotation-2)) <= 1e-4) {
 		t.Fatalf("t=3.0s knight x=%v rot=%v, want 110, 2", knight.X, knight.Rotation)
 	}
 	if knight.Sprite.Frame != "wave_1" {
 		t.Fatalf("t=3.0s knight frame=%q, want wave_1", knight.Sprite.Frame)
 	}
-	if gotGlow := knight.Components["glow"].(map[string]any)["intensity"].(float64); math.Abs(gotGlow-1.0) > 1e-6 {
+	if gotGlow := knight.Components["glow"].(map[string]any)["intensity"].(float64); !(math.Abs(gotGlow-1.0) <= 1e-6) {
 		t.Fatalf("t=3.0s glow.intensity=%v, want 1.0", gotGlow)
 	}
 
 	// t=4.5s (local=3.5s, rem=0.5s, easeOut weight=0.5): x blends 10 -> 110 = 60.
 	tp.Seek(4500 * time.Millisecond)
-	if math.Abs(float64(knight.X-60)) > 1e-4 {
+	if !(math.Abs(float64(knight.X-60)) <= 1e-4) {
 		t.Fatalf("t=4.5s knight x=%v, want 60", knight.X)
 	}
 
@@ -549,7 +549,7 @@ func TestAnimationTrackEaseInOutHoldAndScrubbing(t *testing.T) {
 	if knight.X != 10 || knight.Rotation != 0 || knight.Sprite.Frame != "idle_0" {
 		t.Fatalf("t=5.5s not restored: x=%v rot=%v frame=%q", knight.X, knight.Rotation, knight.Sprite.Frame)
 	}
-	if gotGlow := knight.Components["glow"].(map[string]any)["intensity"].(float64); math.Abs(gotGlow-0.25) > 1e-6 {
+	if gotGlow := knight.Components["glow"].(map[string]any)["intensity"].(float64); !(math.Abs(gotGlow-0.25) <= 1e-6) {
 		t.Fatalf("t=5.5s glow.intensity=%v, want 0.25", gotGlow)
 	}
 
@@ -575,7 +575,7 @@ func TestAnimationTrackEaseInOutHoldAndScrubbing(t *testing.T) {
 		t.Fatalf("NewTimelinePlayer hold: %v", err)
 	}
 	tpHold.Seek(4 * time.Second)
-	if math.Abs(float64(knight.X-110)) > 1e-4 || math.Abs(float64(knight.Rotation-2)) > 1e-4 || knight.Sprite.Frame != "wave_1" {
+	if !(math.Abs(float64(knight.X-110)) <= 1e-4) || !(math.Abs(float64(knight.Rotation-2)) <= 1e-4) || knight.Sprite.Frame != "wave_1" {
 		t.Fatalf("hold after clip failed: x=%v rot=%v frame=%q", knight.X, knight.Rotation, knight.Sprite.Frame)
 	}
 	tpHold.Seek(500 * time.Millisecond)
@@ -628,7 +628,7 @@ tracks:
 	knight := &doc.Layers[0].Objects[0]
 
 	tp.Seek(1500 * time.Millisecond)
-	if math.Abs(float64(knight.X-110)) > 1e-3 {
+	if !(math.Abs(float64(knight.X-110)) <= 1e-3) {
 		t.Fatalf("Seek inside nested clip set X=%v, want 110", knight.X)
 	}
 	tp.Seek(500 * time.Millisecond)
@@ -718,7 +718,7 @@ tracks:
 
 	// Seek inside nested clip (parent t=2s -> child local t=1s -> knight X=110, dialogue active, ZERO signals).
 	tp.Seek(2 * time.Second)
-	if math.Abs(float64(knight.X-110)) > 1e-3 {
+	if !(math.Abs(float64(knight.X-110)) <= 1e-3) {
 		t.Fatalf("Seek(2s) knight.X = %v, want 110", knight.X)
 	}
 	if dl := tp.ActiveDialogue(); !dl.Active || dl.Text != "Nested line!" {
@@ -1088,11 +1088,11 @@ tracks:
 		t.Fatal("expected custom factory to construct live evaluator")
 	}
 	tp.Seek(1250 * time.Millisecond) // local=250ms, easeIn=500ms -> weight=0.5 -> intensity=0.75
-	if lastLightSample.t != 250*time.Millisecond || math.Abs(lastLightSample.weight-0.5) > 1e-6 || math.Abs(lastLightSample.intensity-0.75) > 1e-6 {
+	if lastLightSample.t != 250*time.Millisecond || !(math.Abs(lastLightSample.weight-0.5) <= 1e-6) || !(math.Abs(lastLightSample.intensity-0.75) <= 1e-6) {
 		t.Fatalf("t=1.25s sample = %+v, want t=250ms weight=0.5 intensity=0.75", lastLightSample)
 	}
 	tp.Seek(2 * time.Second) // local=1s, weight=1.0 -> intensity=1.5
-	if math.Abs(lastLightSample.weight-1.0) > 1e-6 || math.Abs(lastLightSample.intensity-1.5) > 1e-6 {
+	if !(math.Abs(lastLightSample.weight-1.0) <= 1e-6) || !(math.Abs(lastLightSample.intensity-1.5) <= 1e-6) {
 		t.Fatalf("t=2.0s sample = %+v", lastLightSample)
 	}
 	tp.Seek(4 * time.Second) // outside clip -> Reset() called
@@ -1464,7 +1464,7 @@ func TestAnimationClipRetimingHoldPastEnd(t *testing.T) {
 	knight := &doc.Layers[0].Objects[0]
 	tp.Seek(3 * time.Second)
 	// Held at local = duration: 0.1 + 1 * 0.5 = 0.6 resource seconds.
-	if math.Abs(float64(knight.X-60)) > 1e-3 || knight.Sprite.Frame != "b" {
+	if !(math.Abs(float64(knight.X-60)) <= 1e-3) || knight.Sprite.Frame != "b" {
 		t.Fatalf("held x=%v frame=%q, want 60 and b", knight.X, knight.Sprite.Frame)
 	}
 }

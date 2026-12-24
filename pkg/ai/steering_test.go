@@ -33,18 +33,18 @@ func TestSteeringSeekMovesTowardTarget(t *testing.T) {
 
 	for range 120 {
 		f := ai.Seek(a, target)
-		if ptLen(f) > float64(a.MaxForce)+1e-3 {
+		if !(ptLen(f) <= float64(a.MaxForce)+1e-3) {
 			t.Fatalf("seek force magnitude %v exceeds MaxForce %v", ptLen(f), a.MaxForce)
 		}
 		a.Step(f, dt)
-		if ptLen(a.Vel) > float64(a.MaxSpeed)+1e-3 {
+		if !(ptLen(a.Vel) <= float64(a.MaxSpeed)+1e-3) {
 			t.Fatalf("speed %v exceeds MaxSpeed %v", ptLen(a.Vel), a.MaxSpeed)
 		}
 	}
-	if a.Pos.X <= 80 {
+	if !(a.Pos.X > 80) {
 		t.Fatalf("agent did not seek toward target: pos = %v", a.Pos)
 	}
-	if math.Abs(float64(a.Pos.Y)) > 1e-3 {
+	if !(math.Abs(float64(a.Pos.Y)) <= 1e-3) {
 		t.Fatalf("agent drifted off axis: pos = %v", a.Pos)
 	}
 }
@@ -63,7 +63,7 @@ func TestSteeringFleeRespectsPanicRadius(t *testing.T) {
 	for range 30 {
 		near.Step(ai.Flee(near, threat, 50), dt)
 	}
-	if near.Pos.X <= 15 {
+	if !(near.Pos.X > 15) {
 		t.Fatalf("agent did not flee from threat: pos = %v", near.Pos)
 	}
 
@@ -79,7 +79,7 @@ func TestSteeringArriveSlowsAndStopsAtTarget(t *testing.T) {
 	// Verify linear speed ramp inside slowRadius directly.
 	probe := ai.Agent{Pos: pt(80, 0), Vel: pt(0, 0), MaxSpeed: 60, MaxForce: 200}
 	halfForce := ai.Arrive(probe, pt(100, 0), 40) // d=20, slowRadius=40 -> desired speed = 30
-	if math.Abs(float64(halfForce.X)-30) > 1e-3 || math.Abs(float64(halfForce.Y)) > 1e-3 {
+	if !(math.Abs(float64(halfForce.X)-30) <= 1e-3) || !(math.Abs(float64(halfForce.Y)) <= 1e-3) {
 		t.Fatalf("Arrive at half slowRadius = %v, want (30, 0)", halfForce)
 	}
 
@@ -98,13 +98,13 @@ func TestSteeringArriveSlowsAndStopsAtTarget(t *testing.T) {
 		a.Step(f, dt)
 		maxSpeedSeen = max(maxSpeedSeen, ptLen(a.Vel))
 	}
-	if maxSpeedSeen < 50 {
+	if !(maxSpeedSeen >= 50) {
 		t.Fatalf("agent never reached cruising speed: maxSpeed = %v", maxSpeedSeen)
 	}
-	if d := ptDist(a.Pos, target); d > 0.5 {
+	if d := ptDist(a.Pos, target); !(d <= 0.5) {
 		t.Fatalf("agent did not settle at target: pos = %v (dist %v)", a.Pos, d)
 	}
-	if s := ptLen(a.Vel); s > 0.5 {
+	if s := ptLen(a.Vel); !(s <= 0.5) {
 		t.Fatalf("agent did not come to rest: vel = %v (speed %v)", a.Vel, s)
 	}
 }
@@ -127,7 +127,7 @@ func TestSteeringWanderIsDeterministic(t *testing.T) {
 	if r1 != r2 {
 		t.Fatalf("wander is not deterministic: run1=%+v run2=%+v", r1, r2)
 	}
-	if ptDist(r1.Pos, pt(0, 0)) < 10 {
+	if !(ptDist(r1.Pos, pt(0, 0)) >= 10) {
 		t.Fatalf("wander barely moved agent: pos=%v", r1.Pos)
 	}
 }
@@ -138,13 +138,13 @@ func TestSteeringSeparationPushesApart(t *testing.T) {
 
 	// Single close neighbor on +X pushes strictly toward -X.
 	f := ai.Separation(a, []ai.Agent{a, neighbor}, 20)
-	if f.X >= 0 || math.Abs(float64(f.Y)) > 1e-4 {
+	if !(f.X < 0) || !(math.Abs(float64(f.Y)) <= 1e-4) {
 		t.Fatalf("separation force = %v, want negative X and zero Y", f)
 	}
 
 	// Symmetric neighbors cancel to zero.
 	left := ai.Agent{Pos: pt(-5, 0), Radius: 10}
-	if sym := ai.Separation(a, []ai.Agent{left, neighbor}, 20); ptLen(sym) > 1e-4 {
+	if sym := ai.Separation(a, []ai.Agent{left, neighbor}, 20); !(ptLen(sym) <= 1e-4) {
 		t.Fatalf("symmetric separation = %v, want zero", sym)
 	}
 
@@ -179,7 +179,7 @@ func TestSteeringFollowPathLinearAndLooping(t *testing.T) {
 	if !reached1 || !st.Done || st.Index != 2 {
 		t.Fatalf("linear FollowPath state = %+v (reached1=%v), pos=%v", st, reached1, a.Pos)
 	}
-	if d := ptDist(a.Pos, path[2]); d > 1 {
+	if d := ptDist(a.Pos, path[2]); !(d <= 1) {
 		t.Fatalf("agent did not finish at final waypoint: pos=%v (dist %v)", a.Pos, d)
 	}
 
@@ -207,7 +207,7 @@ func TestSteeringCombineAndLoopDeterminism(t *testing.T) {
 		ai.WeightedForce{Force: pt(20, 0), Weight: 1},
 		ai.WeightedForce{Force: pt(0, 20), Weight: 1},
 	)
-	if math.Abs(ptLen(combined)-10) > 1e-4 {
+	if !(math.Abs(ptLen(combined)-10) <= 1e-4) {
 		t.Fatalf("Combine magnitude = %v, want 10", ptLen(combined))
 	}
 
@@ -241,7 +241,7 @@ func TestSteeringCombineAndLoopDeterminism(t *testing.T) {
 	if a1 != a2 {
 		t.Fatalf("steering across gameloop.Loop steps is not deterministic: %+v != %+v", a1, a2)
 	}
-	if a1.Pos.X <= 50 {
+	if !(a1.Pos.X > 50) {
 		t.Fatalf("agent did not progress during loop run: pos = %v", a1.Pos)
 	}
 }

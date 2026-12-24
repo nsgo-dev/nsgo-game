@@ -79,7 +79,7 @@ func TestSightConeOccluderAndHearing(t *testing.T) {
 	sys.PostNoise(perception3d.Noise{Source: 31, Team: teamIntrude, Pos: math3d.Vec3{X: 30, Y: 1.5}, Loudness: 2})
 	sys.Step(step, nil)
 	m, ok := g.Memory(30)
-	if !ok || m.Pos != (math3d.Vec3{X: 3, Y: 1.5}) || m.Sense != ai.SenseHearing || m.Vel != (math3d.Vec3{}) || math.Abs(float64(m.Strength)-0.7) > 1e-6 {
+	if !ok || m.Pos != (math3d.Vec3{X: 3, Y: 1.5}) || m.Sense != ai.SenseHearing || m.Vel != (math3d.Vec3{}) || !(math.Abs(float64(m.Strength)-0.7) <= 1e-6) {
 		t.Fatalf("heard memory %+v %v", m, ok)
 	}
 	if _, ok := g.Memory(31); ok {
@@ -387,16 +387,16 @@ func TestAcousticOcclusionAndAttenuation(t *testing.T) {
 	sys.PostNoise(perception3d.Noise{Source: 13, Team: teamIntrude, Pos: math3d.Vec3{Y: 1.5, Z: -12}, Loudness: 4})
 	sys.Step(step, nil)
 
-	if m, ok := g.Memory(10); !ok || math.Abs(float64(m.Strength)-0.8) > 1e-5 {
+	if m, ok := g.Memory(10); !ok || !(math.Abs(float64(m.Strength)-0.8) <= 1e-5) {
 		t.Fatalf("open noise = %+v %v", m, ok)
 	}
-	if m, ok := g.Memory(11); !ok || math.Abs(float64(m.Strength)-0.2) > 1e-5 {
+	if m, ok := g.Memory(11); !ok || !(math.Abs(float64(m.Strength)-0.2) <= 1e-5) {
 		t.Fatalf("1-wall noise = %+v %v", m, ok)
 	}
 	if _, ok := g.Memory(12); ok {
 		t.Fatal("2-wall quiet noise should be muffled")
 	}
-	if m, ok := g.Memory(13); !ok || math.Abs(float64(m.Strength)-0.4) > 1e-5 {
+	if m, ok := g.Memory(13); !ok || !(math.Abs(float64(m.Strength)-0.4) <= 1e-5) {
 		t.Fatalf("2-wall loud noise = %+v %v", m, ok)
 	}
 
@@ -420,7 +420,7 @@ func TestAcousticOcclusionAndAttenuation(t *testing.T) {
 		sys.PostNoise(perception3d.Noise{Source: ai.StimulusID(100 + i), Team: teamIntrude, Pos: math3d.Vec3{Y: 1.5, Z: -10}, Loudness: 1})
 		sys.Step(step, nil)
 		m, ok := g.Memory(ai.StimulusID(100 + i))
-		if ok != tc.want || (ok && math.Abs(float64(m.Strength)-tc.str) > 1e-5) {
+		if ok != tc.want || (ok && !(math.Abs(float64(m.Strength)-tc.str) <= 1e-5)) {
 			t.Fatalf("case %d (ret=%v): got (%+v, %v), want heard=%v str=%v", i, tc.ret, m, ok, tc.want, tc.str)
 		}
 	}
@@ -441,7 +441,7 @@ func TestAcousticOcclusionAndAttenuation(t *testing.T) {
 	// wall1 is excluded, so only wall2 (0.75) applies -> reach = 15, dist = 12 -> strength = 1 - 12/15 = 0.2.
 	sys.PostNoise(perception3d.Noise{Source: 200, Team: teamIntrude, Pos: math3d.Vec3{Y: 1.5, Z: -12}, Loudness: 1})
 	sys.Step(step, nil)
-	if m, ok := g.Memory(200); !ok || math.Abs(float64(m.Strength)-0.2) > 1e-5 {
+	if m, ok := g.Memory(200); !ok || !(math.Abs(float64(m.Strength)-0.2) <= 1e-5) {
 		t.Fatalf("material/exclude noise = %+v %v", m, ok)
 	}
 	if tr := perception3d.PhysicsSoundOcclusion(nil, 0, 0)(math3d.Vec3{}, math3d.Vec3{Z: -5}); tr != 1 {
@@ -614,7 +614,7 @@ func TestDamageAndTouchSenses(t *testing.T) {
 	sys.PostTouch(perception3d.Touch{Observer: 0, Source: 21, Team: teamIntrude, Pos: math3d.Vec3{X: 1.5, Z: 0}})
 	sys.Step(step, nil)
 
-	if m, ok := g1.Memory(10); !ok || m.Sense != ai.SenseDamage || m.Pos != (math3d.Vec3{Z: 8}) || math.Abs(float64(m.Strength)-0.5) > 1e-5 {
+	if m, ok := g1.Memory(10); !ok || m.Sense != ai.SenseDamage || m.Pos != (math3d.Vec3{Z: 8}) || !(math.Abs(float64(m.Strength)-0.5) <= 1e-5) {
 		t.Fatalf("damage 10 = %+v %v", m, ok)
 	}
 	if m, ok := g1.Memory(11); !ok || m.Sense != ai.SenseDamage || m.Pos != (math3d.Vec3{Y: 1.5, Z: 1}) || m.Strength != 1 {
@@ -728,7 +728,7 @@ func TestShareStimuliImmediateDelayedAndSquad(t *testing.T) {
 		t.Fatalf("delivered = %d, want 1", delivered)
 	}
 	mB, ok := gB.Memory(50)
-	if !ok || mB.Visible || mB.Pos != (math3d.Vec3{Z: -10}) || mB.Vel != (math3d.Vec3{X: 2}) || math.Abs(float64(mB.Strength)-0.8) > 1e-5 {
+	if !ok || mB.Visible || mB.Pos != (math3d.Vec3{Z: -10}) || mB.Vel != (math3d.Vec3{X: 2}) || !(math.Abs(float64(mB.Strength)-0.8) <= 1e-5) {
 		t.Fatalf("gB shared memory = %+v %v", mB, ok)
 	}
 	if len(gB.Events()) != 1 || gB.Events()[0].Kind != ai.EventGained {
@@ -765,7 +765,7 @@ func TestShareStimuliImmediateDelayedAndSquad(t *testing.T) {
 			}
 		}
 		if cur, ok := gB.Memory(50); ok {
-			if cur.Strength > prevStrB+1e-6 {
+			if !(cur.Strength <= prevStrB+1e-6) {
 				t.Fatalf("step %d: gB strength inflated from %v to %v", i, prevStrB, cur.Strength)
 			}
 			prevStrB = cur.Strength
@@ -791,7 +791,7 @@ func TestShareStimuliImmediateDelayedAndSquad(t *testing.T) {
 	}
 	sys.Step(150*time.Millisecond, nil)
 	mB, ok = gB.Memory(60)
-	if !ok || math.Abs(float64(mB.Strength)-0.75) > 1e-5 {
+	if !ok || !(math.Abs(float64(mB.Strength)-0.75) <= 1e-5) {
 		t.Fatalf("delayed share at 250ms = %+v %v", mB, ok)
 	}
 	if _, ok := gC.Memory(60); ok {
@@ -956,7 +956,7 @@ func TestShareStimuliDelayedEchoLoopMovingTargetAndOrder(t *testing.T) {
 			t.Fatalf("first delayed arrival = %+v %v", m1, ok)
 		}
 		// PredictedPos(0) must account for the 200ms transit age: 0 + 10*0.2 = 2.0.
-		if pred := m1.PredictedPos(0); math.Abs(float64(pred.X)-2.0) > 1e-5 {
+		if pred := m1.PredictedPos(0); !(math.Abs(float64(pred.X)-2.0) <= 1e-5) {
 			t.Fatalf("first arrival PredictedPos(0) = %v, want X=2", pred)
 		}
 
@@ -1211,10 +1211,10 @@ func TestReviewRegressionEdgeCases(t *testing.T) {
 		if got := occIgnore(trigFrom, trigTo); got != 1 {
 			t.Fatalf("sound occlusion across compound trigger child = %v, want 1", got)
 		}
-		if got := occIgnore(solidFrom, solidTo); math.Abs(float64(got)-0.5) > 1e-5 {
+		if got := occIgnore(solidFrom, solidTo); !(math.Abs(float64(got)-0.5) <= 1e-5) {
 			t.Fatalf("sound occlusion across compound solid child = %v, want 0.5", got)
 		}
-		if got := occKeep(trigFrom, trigTo); math.Abs(float64(got)-0.5) > 1e-5 {
+		if got := occKeep(trigFrom, trigTo); !(math.Abs(float64(got)-0.5) <= 1e-5) {
 			t.Fatalf("sound occlusion IgnoreTriggers=false across trigger child = %v, want 0.5", got)
 		}
 		if got := occIgnore(trigFrom, trigFrom); got != 1 {

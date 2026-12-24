@@ -316,7 +316,7 @@ func TestNavMeshClearanceInsetAndNarrowPortalClamping(t *testing.T) {
 	start, goal := ppPt(4, 16), ppPt(24, 36)
 
 	tight := mesh.FindPathWithOptions(start, goal, pathfind.PathOptions{})
-	if len(tight.Path) != 3 || ppDist(tight.Path[1], ppPt(20, 20)) > 1e-3 {
+	if len(tight.Path) != 3 || !(ppDist(tight.Path[1], ppPt(20, 20)) <= 1e-3) {
 		t.Fatalf("expected tight funnel to hug corner (20,20), got %v", tight.Path)
 	}
 
@@ -338,7 +338,7 @@ func TestNavMeshClearanceInsetAndNarrowPortalClamping(t *testing.T) {
 
 	// Every interior waypoint must stay at least ~Clearance away from reflex wall corner (20, 20).
 	for i := 1; i < len(resMesh.Path)-1; i++ {
-		if d := ppDist(resMesh.Path[i], ppPt(20, 20)); d < 3.9 {
+		if d := ppDist(resMesh.Path[i], ppPt(20, 20)); !(d >= 3.9) {
 			t.Fatalf("waypoint[%d]=%v too close to reflex wall corner (20,20): dist=%v, want >= 4", i, resMesh.Path[i], d)
 		}
 	}
@@ -464,7 +464,7 @@ func TestNavMeshClearanceRespectsInteriorVerticesAndDisallowedOrCostBlockedAreas
 			}
 			assertNavMeshPathWalkable(t, "NavMesh "+tc.name+" clearance", mesh, tc.filter, rClr.Path, rClr.Links)
 			for i := 1; i < len(rClr.Path)-1; i++ {
-				if d := ppDist(rClr.Path[i], ppPt(20, 20)); d < 3.9 {
+				if d := ppDist(rClr.Path[i], ppPt(20, 20)); !(d >= 3.9) {
 					t.Fatalf("NavMesh %s clearance waypoint[%d]=%v hugs blocked corner (20,20): dist=%v", tc.name, i, rClr.Path[i], d)
 				}
 			}
@@ -868,7 +868,7 @@ func TestNavMeshPostProcessTJunctionQueueAndAgentDynamic(t *testing.T) {
 	tStart, tGoal := ppPt(4, 16), ppPt(36, 8)
 
 	tTight := tMesh.FindPathWithOptions(tStart, tGoal, pathfind.PathOptions{})
-	if len(tTight.Path) != 3 || ppDist(tTight.Path[1], ppPt(20, 10)) > 1e-3 {
+	if len(tTight.Path) != 3 || !(ppDist(tTight.Path[1], ppPt(20, 10)) <= 1e-3) {
 		t.Fatalf("expected tight funnel around T-junction (20,10), got %v", tTight.Path)
 	}
 
@@ -877,7 +877,7 @@ func TestNavMeshPostProcessTJunctionQueueAndAgentDynamic(t *testing.T) {
 	assertNavMeshPathWalkable(t, "T-junction Clearance NavMesh", tMesh, filter, tClr.Path, tClr.Links)
 	assertTiledPathWalkable(t, "T-junction Clearance TiledNavMesh", tTM, filter, tTMClr.Path, tTMClr.Links)
 	assertPointsIdentical(t, "T-junction Clearance NavMesh vs TiledNavMesh", tClr.Path, tTMClr.Path)
-	if len(tClr.Path) != 3 || ppDist(tClr.Path[1], ppPt(20, 7)) > 1e-2 {
+	if len(tClr.Path) != 3 || !(ppDist(tClr.Path[1], ppPt(20, 7)) <= 1e-2) {
 		t.Fatalf("expected T-junction vertex (20,10) inset to (20,7), got %v", tClr.Path)
 	}
 
@@ -898,7 +898,7 @@ func TestNavMeshPostProcessTJunctionQueueAndAgentDynamic(t *testing.T) {
 		Clearance:   10, // > portal width 5; (10,0) is boundary, (10,5) is interior -> collapses to (10,5)
 	})
 	assertNavMeshPathWalkable(t, "One-sided Clearance clamping", osMesh, filter, osRes.Path, osRes.Links)
-	if len(osRes.Path) != 3 || ppDist(osRes.Path[1], ppPt(10, 5)) > 1e-3 {
+	if len(osRes.Path) != 3 || !(ppDist(osRes.Path[1], ppPt(10, 5)) <= 1e-3) {
 		t.Fatalf("one-sided boundary Clearance>width should clamp to interior vertex (10,5), got %v", osRes.Path)
 	}
 
@@ -989,7 +989,7 @@ func TestNavMeshPostProcessMixedCostStartMudAvoidsSecondMudPit(t *testing.T) {
 				u := float32(s) / 16.0
 				px := float32(a.X) + (float32(b.X)-float32(a.X))*u
 				py := float32(a.Y) + (float32(b.Y)-float32(a.Y))*u
-				if px > 20.05 && px < 39.95 && py >= 0 && py < 19.95 {
+				if !(px <= 20.05) && !(px >= 39.95) && !(py < 0) && !(py >= 19.95) {
 					t.Fatalf("%s: segment[%d] %v->%v cut into avoided Mud pit 2 at (%.2f, %.2f); full path=%v", label, i, a, b, px, py, path)
 				}
 			}
@@ -1055,7 +1055,7 @@ func TestNavMeshPostProcessSub005BoundaryGapAndSliver(t *testing.T) {
 		t.Fatalf("NavMesh sub-0.05 sliver should detour around sliver corner (20,20), got %v", rMesh.Path)
 	}
 	for i := 1; i < len(rMesh.Path)-1; i++ {
-		if d := ppDist(rMesh.Path[i], ppPt(20, 20)); d < 2.9 {
+		if d := ppDist(rMesh.Path[i], ppPt(20, 20)); !(d >= 2.9) {
 			t.Fatalf("NavMesh sub-0.05 sliver waypoint[%d]=%v did not inset from (20,20): dist=%v (path=%v)", i, rMesh.Path[i], d, rMesh.Path)
 		}
 	}
@@ -1069,7 +1069,7 @@ func TestNavMeshPostProcessSub005BoundaryGapAndSliver(t *testing.T) {
 		t.Fatalf("TiledNavMesh sub-0.05 sliver should detour around sliver corner (20,20), got %v", rTiled.Path)
 	}
 	for i := 1; i < len(rTiled.Path)-1; i++ {
-		if d := ppDist(rTiled.Path[i], ppPt(20, 20)); d < 2.9 {
+		if d := ppDist(rTiled.Path[i], ppPt(20, 20)); !(d >= 2.9) {
 			t.Fatalf("TiledNavMesh sub-0.05 sliver waypoint[%d]=%v did not inset from (20,20): dist=%v (path=%v)", i, rTiled.Path[i], d, rTiled.Path)
 		}
 	}

@@ -108,7 +108,7 @@ func TestVectorNormalizesDiagonals(t *testing.T) {
 	a.OnKeyDown(core.KeyEvent{Key: "s", Code: "KeyS"})
 	a.Step()
 	v := a.Vector("move")
-	if math.Abs(float64(v.X)-math.Sqrt2/2) > 1e-6 || math.Abs(float64(v.Y)-math.Sqrt2/2) > 1e-6 {
+	if !(math.Abs(float64(v.X)-math.Sqrt2/2) <= 1e-6) || !(math.Abs(float64(v.Y)-math.Sqrt2/2) <= 1e-6) {
 		t.Fatalf("Vector(move) = %+v, want a unit diagonal", v)
 	}
 	if raw := a.Vector("move_raw"); raw.X != 1 || raw.Y != 1 {
@@ -120,7 +120,7 @@ func TestVectorNormalizesDiagonals(t *testing.T) {
 	a.SetAxis("stick_y", -0.4)
 	a.BindVector("stick", input.VectorBinding{X: "stick_x", Y: "stick_y"})
 	a.Step()
-	if s := a.Vector("stick"); math.Abs(float64(s.X)-0.3) > 1e-6 || math.Abs(float64(s.Y)+0.4) > 1e-6 {
+	if s := a.Vector("stick"); !(math.Abs(float64(s.X)-0.3) <= 1e-6) || !(math.Abs(float64(s.Y)+0.4) <= 1e-6) {
 		t.Fatalf("Vector(stick) = %+v, want {0.3 -0.4}", s)
 	}
 

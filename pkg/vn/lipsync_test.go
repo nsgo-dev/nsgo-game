@@ -167,7 +167,7 @@ Plain: No lip-sync config here. #voice:aiko_01
 		t.Fatal(err)
 	}
 	pts = p.Portraits()
-	if pts[0].Frame != "aiko_aa" || pts[0].Viseme != sound.VisemeAA || pts[0].JawOpen < 0.45 {
+	if pts[0].Frame != "aiko_aa" || pts[0].Viseme != sound.VisemeAA || !(pts[0].JawOpen >= 0.45) {
 		t.Fatalf("at 750ms portrait = %+v, want Frame=aiko_aa Viseme=aa JawOpen>=0.45", pts[0])
 	}
 

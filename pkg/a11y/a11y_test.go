@@ -222,7 +222,7 @@ func TestPalettesMeetWCAGContrastAndStayDistinguishableUnderSimulation(t *testin
 
 			// Foreground vs Background must exceed WCAG AA (4.5) and AAA (7.0).
 			fgRatio := a11y.ContrastRatio(p.Foreground, p.Background)
-			if fgRatio < 7.0 {
+			if !(fgRatio >= 7.0) {
 				t.Errorf("%s: Foreground/Background contrast = %.2f, want >= 7.0", mode, fgRatio)
 			}
 
@@ -241,7 +241,7 @@ func TestPalettesMeetWCAGContrastAndStayDistinguishableUnderSimulation(t *testin
 				{"Accent", p.Accent},
 			}
 			for _, r := range roles {
-				if cr := a11y.ContrastRatio(r.color, p.Background); cr < 4.5 {
+				if cr := a11y.ContrastRatio(r.color, p.Background); !(cr >= 4.5) {
 					t.Errorf("%s: %s contrast vs Background = %.2f, want >= 4.5", mode, r.name, cr)
 				}
 			}
@@ -266,7 +266,7 @@ func TestPalettesMeetWCAGContrastAndStayDistinguishableUnderSimulation(t *testin
 					si := a11y.Simulate(entities[i].color, mode)
 					sj := a11y.Simulate(entities[j].color, mode)
 					dist := srgbDistance(si, sj)
-					if dist < minSimulatedDist {
+					if !(dist >= minSimulatedDist) {
 						t.Errorf("%s: simulated %s (%08x) and %s (%08x) distance = %.1f, want >= %.1f",
 							mode, entities[i].name, uint32(si), entities[j].name, uint32(sj), dist, minSimulatedDist)
 					}
@@ -283,7 +283,7 @@ func TestRelativeLuminanceFollowsWCAG(t *testing.T) {
 		{0.5, 0.21404114},
 		{1, 1},
 	} {
-		if got := a11y.SRGBToLinear(c.in); math.Abs(got-c.want) > 1e-6 {
+		if got := a11y.SRGBToLinear(c.in); !(math.Abs(got-c.want) <= 1e-6) {
 			t.Errorf("SRGBToLinear(%g) = %g, want %g", c.in, got, c.want)
 		}
 	}
@@ -297,7 +297,7 @@ func TestRelativeLuminanceFollowsWCAG(t *testing.T) {
 		{core.RGB(0x00FF00), 0.7152},
 		{core.RGBA(0x0000FF, 0.25), 0.0722}, // alpha is ignored
 	} {
-		if got := a11y.RelativeLuminance(c.color); math.Abs(got-c.want) > 1e-9 {
+		if got := a11y.RelativeLuminance(c.color); !(math.Abs(got-c.want) <= 1e-9) {
 			t.Errorf("RelativeLuminance(%08x) = %g, want %g", uint32(c.color), got, c.want)
 		}
 	}
@@ -307,10 +307,10 @@ func TestSimulateContrastRatioAndEnsureContrast(t *testing.T) {
 	black := core.RGB(0x000000)
 	white := core.RGB(0xFFFFFF)
 
-	if r := a11y.ContrastRatio(white, black); math.Abs(r-21.0) > 1e-6 {
+	if r := a11y.ContrastRatio(white, black); !(math.Abs(r-21.0) <= 1e-6) {
 		t.Fatalf("ContrastRatio(white, black) = %.6f, want 21.0", r)
 	}
-	if r := a11y.ContrastRatio(black, black); math.Abs(r-1.0) > 1e-6 {
+	if r := a11y.ContrastRatio(black, black); !(math.Abs(r-1.0) <= 1e-6) {
 		t.Fatalf("ContrastRatio(black, black) = %.6f, want 1.0", r)
 	}
 
@@ -321,7 +321,7 @@ func TestSimulateContrastRatioAndEnsureContrast(t *testing.T) {
 		if sim&0xff != gray&0xff {
 			t.Errorf("%s: alpha changed from %02x to %02x", mode, gray&0xff, sim&0xff)
 		}
-		if d := srgbDistance(sim, gray); d > 2.0 {
+		if d := srgbDistance(sim, gray); !(d <= 2.0) {
 			t.Errorf("%s: neutral gray drifted by %.2f (%08x -> %08x)", mode, d, uint32(gray), uint32(sim))
 		}
 	}
@@ -332,7 +332,7 @@ func TestSimulateContrastRatioAndEnsureContrast(t *testing.T) {
 	origDist := srgbDistance(red, green)
 	for _, mode := range []a11y.ColorVision{a11y.VisionProtanopia, a11y.VisionDeuteranopia} {
 		simDist := srgbDistance(a11y.Simulate(red, mode), a11y.Simulate(green, mode))
-		if simDist >= origDist*0.6 {
+		if !(simDist < origDist*0.6) {
 			t.Errorf("%s: expected red/green confusion, origDist=%.1f simDist=%.1f", mode, origDist, simDist)
 		}
 	}
@@ -349,7 +349,7 @@ func TestSimulateContrastRatioAndEnsureContrast(t *testing.T) {
 	}
 	for _, tc := range cases {
 		adj := a11y.EnsureContrast(tc.fg, tc.bg, tc.min)
-		if got := a11y.ContrastRatio(adj, tc.bg); got < tc.min {
+		if got := a11y.ContrastRatio(adj, tc.bg); !(got >= tc.min) {
 			t.Errorf("EnsureContrast(%08x, %08x, %.1f) -> %08x contrast = %.2f", uint32(tc.fg), uint32(tc.bg), tc.min, uint32(adj), got)
 		}
 	}
@@ -460,7 +460,7 @@ func TestAssistPersistsAcrossRestartRespectsReduceMotionAndScalesDT(t *testing.T
 
 	// Advance 1 second of real time at 0.5x speed -> ~500ms of scaled simulation time.
 	app2.Advance(time.Second)
-	if math.Abs(float64(simElapsed-500*time.Millisecond)) > float64(2*time.Millisecond) {
+	if !(math.Abs(float64(simElapsed-500*time.Millisecond)) <= float64(2*time.Millisecond)) {
 		t.Fatalf("scaled simElapsed after 1s at 0.5x = %v, want ~500ms", simElapsed)
 	}
 
@@ -731,7 +731,7 @@ func TestAssistMigratesLegacyStorageKeysOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Load: %v", err)
 	}
-	if reloaded.Locale != "ja" || math.Abs(reloaded.Audio.Master-0.6) > 1e-6 {
+	if reloaded.Locale != "ja" || !(math.Abs(reloaded.Audio.Master-0.6) <= 1e-6) {
 		t.Fatalf("unrelated settings overwritten by migration: locale=%q master=%v", reloaded.Locale, reloaded.Audio.Master)
 	}
 	if !reloaded.Accessibility.ReduceMotionSet || reloaded.Accessibility.ReduceMotion {
@@ -827,7 +827,7 @@ func TestAssistFromSettingsReactsToStoreAndPreservesOtherSectionsOnReset(t *test
 	if err != nil {
 		t.Fatalf("store.Load after Reset: %v", err)
 	}
-	if afterReset.Locale != "zh-Hans" || math.Abs(afterReset.Audio.Master-0.4) > 1e-6 {
+	if afterReset.Locale != "zh-Hans" || !(math.Abs(afterReset.Audio.Master-0.4) <= 1e-6) {
 		t.Fatalf("Assist.Reset clobbered non-a11y settings: locale=%q master=%v", afterReset.Locale, afterReset.Audio.Master)
 	}
 }

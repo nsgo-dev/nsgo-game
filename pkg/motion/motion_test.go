@@ -380,7 +380,7 @@ func TestZeroAllocHotPaths(t *testing.T) {
 		_ = fa.Step(dt)
 		_ = fl.Step(dt)
 	})
-	if allocs > 0 {
+	if !(allocs <= 0) {
 		t.Fatalf("motion hot path allocated %v times per step, want 0", allocs)
 	}
 }

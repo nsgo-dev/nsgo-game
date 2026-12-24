@@ -107,7 +107,7 @@ func assertSameRotations(t *testing.T, label string, got, want []math3d.Quat) {
 	for i := range want {
 		// q and -q are the same rotation.
 		d := math.Abs(float64(got[i].Dot(want[i])))
-		if 1-d > 1e-5 && math.Abs(float64(got[i].X-want[i].X))+math.Abs(float64(got[i].Y-want[i].Y))+math.Abs(float64(got[i].Z-want[i].Z))+math.Abs(float64(got[i].W-want[i].W)) > 1e-5 {
+		if !(1-d <= 1e-5) && !(math.Abs(float64(got[i].X-want[i].X))+math.Abs(float64(got[i].Y-want[i].Y))+math.Abs(float64(got[i].Z-want[i].Z))+math.Abs(float64(got[i].W-want[i].W)) <= 1e-5) {
 			t.Fatalf("%s: joint %s rotation %+v, want %+v", label, springTailJoints[i], got[i], want[i])
 		}
 	}
@@ -152,7 +152,7 @@ tracks:
 	for _, at := range []time.Duration{0, 100 * time.Millisecond, time.Second, 2 * time.Second} {
 		p.Seek(at)
 		for _, id := range []string{"a", "b"} {
-			if q := built.Objects[id].Local.Rot; 1-math.Abs(float64(q.Dot(math3d.QuatIdentity()))) > 1e-6 {
+			if q := built.Objects[id].Local.Rot; !(1-math.Abs(float64(q.Dot(math3d.QuatIdentity()))) <= 1e-6) {
 				t.Fatalf("Seek(%v): %s rotated to %+v, want it at rest", at, id, q)
 			}
 		}
@@ -170,7 +170,7 @@ func TestTimelineSpringTailLagsSwingsAndSettles(t *testing.T) {
 		for i := range rest {
 			a := built.Objects[springTailJoints[i]].WorldMatrix().TransformPoint(math3d.Vec3{})
 			b := built.Objects[springTailJoints[i+1]].WorldMatrix().TransformPoint(math3d.Vec3{})
-			if d := b.Sub(a).Len(); math.Abs(float64(d-rest[i])) > 1e-4 {
+			if d := b.Sub(a).Len(); !(math.Abs(float64(d-rest[i])) <= 1e-4) {
 				t.Fatalf("at %v: segment %s-%s has length %v, want %v", at, springTailJoints[i], springTailJoints[i+1], d, rest[i])
 			}
 		}
@@ -179,7 +179,7 @@ func TestTimelineSpringTailLagsSwingsAndSettles(t *testing.T) {
 	p.Seek(500 * time.Millisecond)
 	checkLengths(500 * time.Millisecond)
 	body := built.Objects["body"].WorldTransform().Pos
-	if tip := tipWorld(built); tip.X > body.X-0.5 {
+	if tip := tipWorld(built); !(tip.X <= body.X-0.5) {
 		t.Fatalf("at 0.5s the tail tip is at x=%v with the body at x=%v; want it trailing well behind (the rest offset is 0)", tip.X, body.X)
 	}
 
@@ -187,7 +187,7 @@ func TestTimelineSpringTailLagsSwingsAndSettles(t *testing.T) {
 	stopX := tipWorld(built).X
 	p.Seek(1300 * time.Millisecond)
 	checkLengths(1300 * time.Millisecond)
-	if swing := tipWorld(built).X; swing < stopX+0.5 {
+	if swing := tipWorld(built).X; !(swing >= stopX+0.5) {
 		t.Fatalf("after the stop the tip only moved from x=%v to x=%v; want it to swing on towards the body", stopX, swing)
 	}
 
@@ -198,7 +198,7 @@ func TestTimelineSpringTailLagsSwingsAndSettles(t *testing.T) {
 	checkLengths(4 * time.Second)
 	got := tipWorld(built)
 	want := tipWorld(stillBuilt)
-	if d := got.Sub(want).Len(); d > 0.01 {
+	if d := got.Sub(want).Len(); !(d <= 0.01) {
 		t.Fatalf("at 4s the tip is at %+v, want it settled near %+v (distance %v)", got, want, d)
 	}
 }
@@ -292,7 +292,7 @@ tracks:
 		free.Update(time.Second / 60)
 		for _, id := range []string{"b", "c", "d"} {
 			pos := built.Objects[id].WorldMatrix().TransformPoint(math3d.Vec3{})
-			if d := pos.Sub(center).Len(); d < 0.4-1e-3 {
+			if d := pos.Sub(center).Len(); !(d >= 0.4-1e-3) {
 				t.Fatalf("step %d: joint %s is %v from the collider's center, inside its radius 0.4", step, id, d)
 			}
 			if d := freeBuilt.Objects[id].WorldMatrix().TransformPoint(math3d.Vec3{}).Sub(center).Len(); d < 0.4 {
@@ -330,7 +330,7 @@ tracks:
 	for _, at := range []time.Duration{0, 250 * time.Millisecond, 2500 * time.Millisecond, 3 * time.Second, 4 * time.Second} {
 		p.Seek(at)
 		for _, id := range springTailJoints {
-			if q := built.Objects[id].Local.Rot; 1-math.Abs(float64(q.Dot(math3d.QuatIdentity()))) > 1e-6 {
+			if q := built.Objects[id].Local.Rot; !(1-math.Abs(float64(q.Dot(math3d.QuatIdentity()))) <= 1e-6) {
 				t.Fatalf("Seek(%v) outside the clip: %s rotated to %+v, want its unsimulated rotation", at, id, q)
 			}
 		}
@@ -350,7 +350,7 @@ tracks:
 		}
 		want[len(want)-1] = math3d.QuatIdentity()
 		assertSameRotations(t, "blend at "+tc.at.String(), got, want)
-		if tc.weight < 1 && 1-math.Abs(float64(sim[0].Dot(math3d.QuatIdentity()))) < 1e-4 {
+		if !(tc.weight >= 1) && !(1-math.Abs(float64(sim[0].Dot(math3d.QuatIdentity()))) >= 1e-4) {
 			t.Fatalf("at %v the simulated root barely rotates (%+v); the blend check does not exercise the ease", tc.at, sim[0])
 		}
 	}
@@ -457,12 +457,12 @@ func TestTimelineSpringOnSceneDocumentWithoutNodes(t *testing.T) {
 		for _, id := range springTailJoints {
 			got := sceneformat.ObjectLocalTransform3D(objects[id]).Rot
 			want := refBuilt.Objects[id].Local.Rot
-			if 1-math.Abs(float64(got.Dot(want))) > 1e-4 {
+			if !(1-math.Abs(float64(got.Dot(want))) <= 1e-4) {
 				t.Fatalf("Seek(%v) on a scene document: %s rotation %+v, want %+v as on the built scene", at, id, got, want)
 			}
 		}
 	}
-	if q := sceneformat.ObjectLocalTransform3D(objects["tail0"]).Rot; 1-math.Abs(float64(q.Dot(math3d.QuatIdentity()))) < 1e-4 {
+	if q := sceneformat.ObjectLocalTransform3D(objects["tail0"]).Rot; !(1-math.Abs(float64(q.Dot(math3d.QuatIdentity()))) >= 1e-4) {
 		t.Fatalf("tail0 of a scene document stayed at rest (%+v); want the spring to turn it", q)
 	}
 }
@@ -733,7 +733,7 @@ tracks:
 		}
 		// inner's simulation steps never see outer's output, so its frame output must not either.
 		got, want := bothBuilt.Objects["tail2"].Local.Rot, aloneBuilt.Objects["tail2"].Local.Rot
-		if 1-math.Abs(float64(got.Dot(want))) > 1e-5 {
+		if !(1-math.Abs(float64(got.Dot(want))) <= 1e-5) {
 			t.Fatalf("at %v: inner tail2 rotation %+v with outer chain, want %+v as without it", at, got, want)
 		}
 	}

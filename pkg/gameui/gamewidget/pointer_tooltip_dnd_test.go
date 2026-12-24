@@ -279,22 +279,22 @@ func TestTooltipDelayPlacementSafeAreaAndNonModalLayer(t *testing.T) {
 	if !res.FlippedX || !res.FlippedY {
 		t.Fatalf("expected X and Y flip near bottom-right corner, got %+v", res)
 	}
-	if res.Bounds.Origin.X < safe.Origin.X || res.Bounds.Origin.Y < safe.Origin.Y ||
-		res.Bounds.Origin.X+res.Bounds.Size.Width > safe.Origin.X+safe.Size.Width ||
-		res.Bounds.Origin.Y+res.Bounds.Size.Height > safe.Origin.Y+safe.Size.Height {
+	if !(res.Bounds.Origin.X >= safe.Origin.X) || !(res.Bounds.Origin.Y >= safe.Origin.Y) ||
+		!(res.Bounds.Origin.X+res.Bounds.Size.Width <= safe.Origin.X+safe.Size.Width) ||
+		!(res.Bounds.Origin.Y+res.Bounds.Size.Height <= safe.Origin.Y+safe.Size.Height) {
 		t.Fatalf("tooltip %+v escaped safe area %+v", res.Bounds, safe)
 	}
 
 	// Anchor widget near bottom edge flips above the widget.
 	bottomAnchor := core.Bounds{Origin: core.Point{X: 80, Y: 118}, Size: core.Size{Width: 60, Height: 22}}
 	anc := gamewidget.PlaceTooltip(tipSize, bottomAnchor, core.Point{}, gamewidget.TooltipAnchorWidget, core.Point{}, safe)
-	if !anc.FlippedY || anc.Bounds.Origin.Y+anc.Bounds.Size.Height > bottomAnchor.Origin.Y {
+	if !anc.FlippedY || !(anc.Bounds.Origin.Y+anc.Bounds.Size.Height <= bottomAnchor.Origin.Y) {
 		t.Fatalf("expected anchored tooltip to flip above bottom widget, got %+v", anc)
 	}
 
 	// Non-finite pointer falls back safely inside safe area.
 	nanRes := gamewidget.PlaceTooltip(tipSize, bottomAnchor, core.Point{X: core.Points(math.NaN()), Y: core.Points(math.Inf(1))}, gamewidget.TooltipFollowPointer, core.Point{X: core.Points(math.NaN())}, safe)
-	if nanRes.Bounds.Origin.X < safe.Origin.X || nanRes.Bounds.Origin.Y < safe.Origin.Y {
+	if !(nanRes.Bounds.Origin.X >= safe.Origin.X) || !(nanRes.Bounds.Origin.Y >= safe.Origin.Y) {
 		t.Fatalf("non-finite PlaceTooltip escaped safe area: %+v", nanRes.Bounds)
 	}
 
@@ -365,7 +365,7 @@ func TestTooltipDelayPlacementSafeAreaAndNonModalLayer(t *testing.T) {
 		t.Fatalf("tooltip layer stole focus: got %v", root.Focused())
 	}
 	tb := root.TooltipBounds()
-	if tb.Origin.X < 12 || tb.Origin.Y < 16 || tb.Origin.X+tb.Size.Width > 320-12 || tb.Origin.Y+tb.Size.Height > 160-16 {
+	if !(tb.Origin.X >= 12) || !(tb.Origin.Y >= 16) || !(tb.Origin.X+tb.Size.Width <= 320-12) || !(tb.Origin.Y+tb.Size.Height <= 160-16) {
 		t.Fatalf("tooltip bounds %+v escaped SafeInsets", tb)
 	}
 	// Clicking through the non-modal tooltip layer still activates swordBtn and dismisses the tooltip.
@@ -627,7 +627,7 @@ func TestDragAndDropBetweenTwoGridsPointerTouchAndGamepad(t *testing.T) {
 	if !root.DragReturning() {
 		t.Fatal("return animation finished too early at 60ms/120ms")
 	}
-	if float32(afterHalf.Origin.X) >= float32(midBounds.Origin.X) {
+	if !(float32(afterHalf.Origin.X) < float32(midBounds.Origin.X)) {
 		t.Fatalf("return animation should move preview back toward bag1: startX=%v midX=%v", midBounds.Origin.X, afterHalf.Origin.X)
 	}
 	layers.Update(70 * time.Millisecond)

@@ -114,7 +114,7 @@ func timelineCamera(t *testing.T, p *cutscene.TimelinePlayer) scene3d.Camera {
 
 func assertNear(t *testing.T, what string, got, want float32) {
 	t.Helper()
-	if math.Abs(float64(got-want)) > 1e-3 {
+	if !(math.Abs(float64(got-want)) <= 1e-3) {
 		t.Fatalf("%s = %v, want %v", what, got, want)
 	}
 }
@@ -232,7 +232,7 @@ func TestTimeline3DCameraAnimationClampsBezierOvershoot(t *testing.T) {
 		resource.Key{Time: 0, Value: 170, Interp: resource.InterpBezier, Out: &[2]float32{0.3, 60}},
 		resource.Key{Time: 1, Value: 179, In: &[2]float32{-0.3, 60}},
 	)
-	if v := sampleAt(anim, "camera.fov", 0.5); v <= 180 {
+	if v := sampleAt(anim, "camera.fov", 0.5); !(v > 180) {
 		t.Fatalf("test curve samples %v at 0.5s, want an overshoot past 180", v)
 	}
 	doc := lensSceneDoc(sceneformat.Camera3DDoc{FOV: f32Ptr(60)})
@@ -240,7 +240,7 @@ func TestTimeline3DCameraAnimationClampsBezierOvershoot(t *testing.T) {
 	p.Seek(500 * time.Millisecond)
 	cam := timelineCamera(t, p)
 	got := fovDeg(cam)
-	if math.IsNaN(float64(got)) || got >= 180 || got < 179 {
+	if math.IsNaN(float64(got)) || !(got < 180) || !(got >= 179) {
 		t.Fatalf("fov = %v, want clamped just below 180", got)
 	}
 	for _, v := range cam.ViewProj() {

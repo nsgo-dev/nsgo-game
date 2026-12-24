@@ -498,7 +498,7 @@ func TestEffectsKeepAnimatingAfterReveal(t *testing.T) {
 	if err := p.Update(step); err != nil {
 		t.Fatal(err)
 	}
-	if tw.Elapsed() <= e0 {
+	if !(tw.Elapsed() > e0) {
 		t.Fatal("the typewriter's clock stopped once the line had appeared")
 	}
 	if err := p.Advance(); err != nil {
@@ -511,7 +511,7 @@ func TestEffectsKeepAnimatingAfterReveal(t *testing.T) {
 	if err := p.Update(step); err != nil {
 		t.Fatal(err)
 	}
-	if tw.Elapsed() <= e1 {
+	if !(tw.Elapsed() > e1) {
 		t.Fatal("the typewriter's clock stopped while choices wait")
 	}
 }

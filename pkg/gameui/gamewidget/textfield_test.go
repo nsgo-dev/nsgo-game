@@ -435,7 +435,7 @@ func TestTextFieldKeyboardAvoidanceAcrossPlatforms(t *testing.T) {
 			app.Settle()
 
 			offset := root.KeyboardOffset()
-			if tc.wantShift && offset <= 0 {
+			if tc.wantShift && !(offset > 0) {
 				t.Fatalf("%s: expected positive KeyboardOffset when keyboard covers field, got %v", tc.name, offset)
 			}
 			if !tc.wantShift && offset != 0 {
@@ -445,17 +445,17 @@ func TestTextFieldKeyboardAvoidanceAcrossPlatforms(t *testing.T) {
 			winRect := root.FieldWindowBounds(field)
 			fieldBottom := winRect.Origin.Y + winRect.Size.Height
 			keyboardTop := tc.winH - tc.env.KeyboardHeight
-			if fieldBottom > keyboardTop+0.5 {
+			if !(fieldBottom <= keyboardTop+0.5) {
 				t.Fatalf("%s: focused field bottom (%v) covered by system keyboard top (%v)", tc.name, fieldBottom, keyboardTop)
 			}
-			if winRect.Origin.Y < tc.env.SafeArea.Top-0.5 {
+			if !(winRect.Origin.Y >= tc.env.SafeArea.Top-0.5) {
 				t.Fatalf("%s: focused field top (%v) pushed above top safe area (%v)", tc.name, winRect.Origin.Y, tc.env.SafeArea.Top)
 			}
 
 			// Native input frame matches the keyboard-avoided field bounds.
 			inView := app.Find("id:bottom_input")
 			nativeBottom := inView.Frame.Origin.Y + inView.Frame.Size.Height
-			if nativeBottom > keyboardTop+0.5 {
+			if !(nativeBottom <= keyboardTop+0.5) {
 				t.Fatalf("%s: native input bottom (%v) covered by keyboard top (%v)", tc.name, nativeBottom, keyboardTop)
 			}
 

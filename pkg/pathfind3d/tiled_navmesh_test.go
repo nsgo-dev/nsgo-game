@@ -85,7 +85,7 @@ func TestTiledNavMesh3DBoxObstacleDetourAndRestore(t *testing.T) {
 	if !ok {
 		t.Fatal("expected 3D detour path around box")
 	}
-	if len(detour) <= 2 || pathLen3D(detour) <= origLen+1.0 {
+	if len(detour) <= 2 || !(pathLen3D(detour) > origLen+1.0) {
 		t.Fatalf("expected longer detour around box, got %v", detour)
 	}
 	for i := 1; i < len(detour); i++ {
@@ -158,7 +158,7 @@ func TestTiledNavMesh3DMatchesUntiledAcrossBordersAndRamps(t *testing.T) {
 			}
 			uLen := pathLen3D(up)
 			tLen := pathLen3D(tp)
-			if math.Abs(uLen-tLen) > 2e-2 {
+			if !(math.Abs(uLen-tLen) <= 2e-2) {
 				t.Fatalf("3D path length mismatch: untiled=%.4f (%v) vs tiled=%.4f (%v)", uLen, up, tLen, tp)
 			}
 			if len(up) != len(tp) {
@@ -194,7 +194,7 @@ func TestTiledNavMesh3DMultiLevelVerticalSeparation(t *testing.T) {
 		t.Fatal("upper bridge should remain unaffected by ground-floor obstacle")
 	}
 	for _, pt := range bridgePath {
-		if math.Abs(float64(pt.Y-8)) > 1e-2 {
+		if !(math.Abs(float64(pt.Y-8)) <= 1e-2) {
 			t.Fatalf("expected bridge path at y=8, got %v", pt)
 		}
 	}
@@ -216,7 +216,7 @@ func TestTiledNavMesh3DCylinderPolygonAndMarkObstacles(t *testing.T) {
 		t.Fatal("cylinder interior should be unwalkable")
 	}
 	p, ok := tm.FindPath(v3(10, 0, 40), v3(110, 0, 40))
-	if !ok || pathLen3D(p) <= 100.5 {
+	if !ok || !(pathLen3D(p) > 100.5) {
 		t.Fatalf("expected detour around cylinder, got ok=%v len=%.2f", ok, pathLen3D(p))
 	}
 	tm.RemoveObstacle(cid)

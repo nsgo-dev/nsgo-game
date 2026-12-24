@@ -522,7 +522,7 @@ func FuzzGamepadAxis(f *testing.F) {
 		a.Step()
 		vx, vy := a.Axis("x"), a.Axis("y")
 		for _, v := range []float64{vx, vy} {
-			if math.IsNaN(v) || v < -1 || v > 1 {
+			if math.IsNaN(v) || !(v >= -1) || !(v <= 1) {
 				t.Fatalf("axis value %v outside [-1, 1] for x=%v y=%v opts=%+v", v, x, y, opts)
 			}
 		}
@@ -532,7 +532,7 @@ func FuzzGamepadAxis(f *testing.F) {
 			dz = input.DefaultGamepadDeadZone
 		}
 		fx, fy := float64(x), float64(y)
-		if !axial && dz > 0 && dz < 1 && !math.IsNaN(fx) && !math.IsNaN(fy) && math.Hypot(fx, fy) <= dz && (vx != 0 || vy != 0) {
+		if !axial && !(dz <= 0) && !(dz >= 1) && !math.IsNaN(fx) && !math.IsNaN(fy) && !(math.Hypot(fx, fy) > dz) && (vx != 0 || vy != 0) {
 			t.Fatalf("stick (%v, %v) inside dead zone %v read (%v, %v)", x, y, dz, vx, vy)
 		}
 	})

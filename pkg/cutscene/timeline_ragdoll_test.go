@@ -414,14 +414,14 @@ func TestRagdollReproSimulationFloorContactsAndJointLimits(t *testing.T) {
 	// 2. Inside the clip (1.5s and 4s): bones move under gravity.
 	tl.Seek(1500 * time.Millisecond)
 	midHipsY := built.Objects["hips"].WorldTransform().Pos.Y
-	if midHipsY >= initHipsY-0.05 {
+	if !(midHipsY < initHipsY-0.05) {
 		t.Fatalf("hips did not fall under gravity at 1.5s: initY=%v midY=%v", initHipsY, midHipsY)
 	}
 
 	tl.Seek(4 * time.Second)
 	endHips := built.Objects["hips"].WorldTransform().Pos
 	endHead := built.Objects["head"].WorldTransform().Pos
-	if endHips.Y >= initHipsY-0.3 || endHead.Y >= initHeadY-0.5 {
+	if !(endHips.Y < initHipsY-0.3) || !(endHead.Y < initHeadY-0.5) {
 		t.Fatalf("ragdoll did not collapse by 4s: hipsY=%v (init %v), headY=%v (init %v)", endHips.Y, initHipsY, endHead.Y, initHeadY)
 	}
 
@@ -457,9 +457,7 @@ func TestRagdollReproSimulationFloorContactsAndJointLimits(t *testing.T) {
 				for _, sy := range []float32{-hy, hy} {
 					for _, sz := range []float32{-hz, hz} {
 						corner := wt.Pos.Add(wt.Rot.Norm().RotateVec3(math3d.Vec3{X: sx, Y: sy, Z: sz}))
-						if corner.Y < minY {
-							minY = corner.Y
-						}
+						minY = min(minY, corner.Y)
 					}
 				}
 			}
@@ -471,7 +469,7 @@ func TestRagdollReproSimulationFloorContactsAndJointLimits(t *testing.T) {
 			endB := center.Add(wt.Rot.Norm().RotateVec3(spec.dir.Scale(halfSeg)))
 			minY = min(endA.Y, endB.Y) - boneRadius
 		}
-		if minY < floorY-maxSlop {
+		if !(minY >= floorY-maxSlop) {
 			t.Fatalf("bone %q penetrated floor at 4s: lowestY=%.5f m (floor=%.3f, slop=%.3f)", id, minY, floorY, maxSlop)
 		}
 	}
@@ -488,10 +486,10 @@ func TestRagdollReproSimulationFloorContactsAndJointLimits(t *testing.T) {
 	}
 	for id, axis := range childAxes {
 		swing, twist := decomposeSwingTwist(built.Objects[id].Local.Rot, axis)
-		if swing > 0.8+limitTol {
+		if !(swing <= 0.8+limitTol) {
 			t.Fatalf("joint %q swing = %.4f rad, want <= %.4f rad", id, swing, 0.8+limitTol)
 		}
-		if twist > 0.4+limitTol {
+		if !(twist <= 0.4+limitTol) {
 			t.Fatalf("joint %q twist = %.4f rad, want <= %.4f rad", id, twist, 0.4+limitTol)
 		}
 	}
@@ -558,7 +556,7 @@ func TestRagdollVelocityControlsFallDirection(t *testing.T) {
 	tlNeg.Seek(4 * time.Second)
 	hipsNeg := builtNeg.Objects["hips"].WorldTransform().Pos
 	headNeg := builtNeg.Objects["head"].WorldTransform().Pos
-	if headNeg.Z >= hipsNeg.Z {
+	if !(headNeg.Z < hipsNeg.Z) {
 		t.Fatalf("velocity [0,0,-1.5]: head.Z=%.4f >= hips.Z=%.4f, want head on -Z side of hips", headNeg.Z, hipsNeg.Z)
 	}
 
@@ -566,7 +564,7 @@ func TestRagdollVelocityControlsFallDirection(t *testing.T) {
 	tlPos.Seek(4 * time.Second)
 	hipsPos := builtPos.Objects["hips"].WorldTransform().Pos
 	headPos := builtPos.Objects["head"].WorldTransform().Pos
-	if headPos.Z <= hipsPos.Z {
+	if !(headPos.Z > hipsPos.Z) {
 		t.Fatalf("velocity [0,0,1.5]: head.Z=%.4f <= hips.Z=%.4f, want head on +Z side of hips", headPos.Z, hipsPos.Z)
 	}
 }
@@ -592,10 +590,10 @@ tracks:
 		before := built.Objects["hips"].WorldTransform().Pos
 		tl.Seek(1000 * time.Millisecond)
 		atStart := built.Objects["hips"].WorldTransform().Pos
-		if atStart.Sub(before).Len() > 0.02 {
+		if !(atStart.Sub(before).Len() <= 0.02) {
 			t.Fatalf("pop at clip start with easeIn: before=%v atStart=%v", before, atStart)
 		}
-		if math.Abs(float64(atStart.X-1.5)) > 1e-4 {
+		if !(math.Abs(float64(atStart.X-1.5)) <= 1e-4) {
 			t.Fatalf("atStart.X = %v, want 1.5 (from actor track)", atStart.X)
 		}
 	})
@@ -649,7 +647,7 @@ tracks:
 		tlHold.Seek(3500 * time.Millisecond)
 		afterHoldBits := snapshotBoneBits(builtHold, reproBoneIDs)
 		assertBoneBitsEqual(t, "hold: true keeps final pose", reproBoneIDs, afterHoldBits, atEndBits)
-		if builtHold.Objects["hips"].WorldTransform().Pos.Y > 0.7 {
+		if !(builtHold.Objects["hips"].WorldTransform().Pos.Y <= 0.7) {
 			t.Fatalf("held hips should remain fallen, got Y=%v", builtHold.Objects["hips"].WorldTransform().Pos.Y)
 		}
 
@@ -661,7 +659,7 @@ tracks:
 		tlNoHold, builtNoHold, _ := newRagdollPlayer(t, ragdollReproSceneYAML, noHoldCut, nil)
 		initNoHold := snapshotBoneBits(builtNoHold, reproBoneIDs)
 		tlNoHold.Seek(2 * time.Second)
-		if builtNoHold.Objects["hips"].WorldTransform().Pos.Y > 0.7 {
+		if !(builtNoHold.Objects["hips"].WorldTransform().Pos.Y <= 0.7) {
 			t.Fatalf("ragdoll should have fallen at 2s, got Y=%v", builtNoHold.Objects["hips"].WorldTransform().Pos.Y)
 		}
 		tlNoHold.Seek(3500 * time.Millisecond)
@@ -798,11 +796,11 @@ layers:
 		tl.Seek(4 * time.Second)
 		for _, id := range reproBoneIDs {
 			y := built.Objects[id].WorldTransform().Pos.Y
-			if y < -0.05 {
+			if !(y >= -0.05) {
 				t.Fatalf("bone %q fell through CSG floor: y=%v", id, y)
 			}
 		}
-		if built.Objects["hips"].WorldTransform().Pos.Y > 0.7 {
+		if !(built.Objects["hips"].WorldTransform().Pos.Y <= 0.7) {
 			t.Fatalf("hips did not fall onto CSG floor: y=%v", built.Objects["hips"].WorldTransform().Pos.Y)
 		}
 	})
@@ -824,7 +822,7 @@ tracks:
 		tl, built, _ := newRagdollPlayer(t, ragdollReproSceneYAML, cut, zeroGrav)
 		tl.Seek(2 * time.Second)
 		hipsY := built.Objects["hips"].WorldTransform().Pos.Y
-		if math.Abs(float64(hipsY-1.0)) > 0.2 {
+		if !(math.Abs(float64(hipsY-1.0)) <= 0.2) {
 			t.Fatalf("with zero gravity hipsY=%v, want near 1.0", hipsY)
 		}
 	})
@@ -909,16 +907,16 @@ tracks:
 			t.Fatalf("%s: floor x = %v at 4 s, want 0 after the actor track", name, x)
 		}
 		for _, id := range reproBoneIDs {
-			if y := built.Objects[id].WorldTransform().Pos.Y; y < -0.05 {
+			if y := built.Objects[id].WorldTransform().Pos.Y; !(y >= -0.05) {
 				t.Fatalf("%s: bone %q fell through the moved floor: y = %v", name, id, y)
 			}
 		}
 		hipsY[name] = built.Objects["hips"].WorldTransform().Pos.Y
-		if hipsY[name] > 0.7 {
+		if !(hipsY[name] <= 0.7) {
 			t.Fatalf("%s: hips did not fall onto the floor: y = %v", name, hipsY[name])
 		}
 	}
-	if d := math.Abs(float64(hipsY["csg"] - hipsY["collider3d"])); d > 0.1 {
+	if d := math.Abs(float64(hipsY["csg"] - hipsY["collider3d"])); !(d <= 0.1) {
 		t.Fatalf("hips rest at y = %v on the CSG floor and %v on the collider3d floor, want within 0.1", hipsY["csg"], hipsY["collider3d"])
 	}
 }
@@ -1004,12 +1002,12 @@ tracks:
 		t.Fatal("Camera3D returned ok=false")
 	}
 	headPos := built.Objects["head"].WorldTransform().Pos
-	if headPos.Y > 1.2 {
+	if !(headPos.Y <= 1.2) {
 		t.Fatalf("head did not fall: %v", headPos)
 	}
 	wantDir := headPos.Sub(cam.Pos).Norm()
 	gotDir := cam.Rot.Norm().RotateVec3(math3d.Vec3Forward()).Norm()
-	if dot := gotDir.Dot(wantDir); dot < 0.999 {
+	if dot := gotDir.Dot(wantDir); !(dot >= 0.999) {
 		t.Fatalf("camera forward %v does not point at fallen head %v (want dir %v, dot=%v)", gotDir, headPos, wantDir, dot)
 	}
 
@@ -1021,14 +1019,14 @@ tracks:
 	distToGoal := goalPos.Sub(thighPos).Len()
 	footErr := footPos.Sub(goalPos).Len()
 	if distToGoal <= maxReach {
-		if footErr > 0.02 {
+		if !(footErr <= 0.02) {
 			t.Fatalf("IK foot_l %v missed reachable goal %v from fallen thigh_l %v (err=%v)", footPos, goalPos, thighPos, footErr)
 		}
 	} else {
 		// Unreachable: foot_l should still point along thigh_l -> goal.
 		dirGoal := goalPos.Sub(thighPos).Norm()
 		dirFoot := footPos.Sub(thighPos).Norm()
-		if dot := dirGoal.Dot(dirFoot); dot < 0.99 {
+		if dot := dirGoal.Dot(dirFoot); !(dot >= 0.99) {
 			t.Fatalf("IK foot_l did not aim at goal from fallen thigh_l: dot=%v", dot)
 		}
 	}

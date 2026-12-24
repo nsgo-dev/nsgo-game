@@ -448,7 +448,7 @@ tracks:
 	assertQuatNear(t, "reset rot", pivot.Local.Rot, initRot, 1e-5)
 	assertVec3Near(t, "reset scale", pivot.Local.Scale, initScale, 1e-5)
 	obj := doc.Layers[0].Objects[0]
-	if math.Abs(float64(obj.RotZ-0.25)) > 1e-5 || obj.EffectiveScaleX() != initSX || obj.EffectiveScaleY() != initSY || obj.EffectiveScaleZ() != initSZ {
+	if !(math.Abs(float64(obj.RotZ-0.25)) <= 1e-5) || obj.EffectiveScaleX() != initSX || obj.EffectiveScaleY() != initSY || obj.EffectiveScaleZ() != initSZ {
 		t.Fatalf("Reset did not restore ObjectDoc: rotZ=%v scale=[%v,%v,%v]", obj.RotZ, obj.EffectiveScaleX(), obj.EffectiveScaleY(), obj.EffectiveScaleZ())
 	}
 }

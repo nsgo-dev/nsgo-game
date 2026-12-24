@@ -46,7 +46,7 @@ func TestNavAgentTiledDoorObstacleDetourAndShortenOnRemove(t *testing.T) {
 		for range 25 {
 			agent.Step(dt)
 		}
-		if agent.Pos().X >= 15 {
+		if !(agent.Pos().X < 15) {
 			t.Fatalf("expected agent still in tile (0,0) before obstacle, pos=%v", agent.Pos())
 		}
 
@@ -65,7 +65,7 @@ func TestNavAgentTiledDoorObstacleDetourAndShortenOnRemove(t *testing.T) {
 		}
 		detourPath := agent.Path()
 		detourLen := pathLen2D(detourPath)
-		if detourLen <= straightLen+1.5 {
+		if !(detourLen > straightLen+1.5) {
 			t.Fatalf("expected detour path longer than straight line: detour=%.2f straight=%.2f path=%v", detourLen, straightLen, detourPath)
 		}
 
@@ -78,7 +78,7 @@ func TestNavAgentTiledDoorObstacleDetourAndShortenOnRemove(t *testing.T) {
 		}
 		lenBeforeRemove := pathLen2D(agent.Path())
 		directNow := dist2D(agent.Pos(), goal)
-		if lenBeforeRemove <= directNow+0.5 {
+		if !(lenBeforeRemove > directNow+0.5) {
 			t.Fatalf("expected agent still detouring before obstacle removal: pathLen=%.2f direct=%.2f", lenBeforeRemove, directNow)
 		}
 
@@ -89,10 +89,10 @@ func TestNavAgentTiledDoorObstacleDetourAndShortenOnRemove(t *testing.T) {
 		agent.Step(dt)
 		shortPath := agent.Path()
 		shortLen := pathLen2D(shortPath)
-		if shortLen >= lenBeforeRemove-0.4 {
+		if !(shortLen < lenBeforeRemove-0.4) {
 			t.Fatalf("removing obstacle did not shorten path: after=%.2f before=%.2f path=%v", shortLen, lenBeforeRemove, shortPath)
 		}
-		if math.Abs(shortLen-dist2D(agent.Pos(), goal)) > 0.25 {
+		if !(math.Abs(shortLen-dist2D(agent.Pos(), goal)) <= 0.25) {
 			t.Fatalf("expected direct shortened path after removal: len=%.2f direct=%.2f path=%v", shortLen, dist2D(agent.Pos(), goal), shortPath)
 		}
 
@@ -191,7 +191,7 @@ func TestNavAgentTiledDoorObstacleDetourAndShortenOnRemove(t *testing.T) {
 		}
 		agent.Step(dt)
 		detourLen := pathLen2D(agent.Path())
-		if detourLen <= dist2D(agent.Pos(), goal)+8.0 {
+		if !(detourLen > dist2D(agent.Pos(), goal)+8.0) {
 			t.Fatalf("expected long bypass detour through upper corridor, len=%.2f direct=%.2f", detourLen, dist2D(agent.Pos(), goal))
 		}
 		for range 20 {
@@ -205,7 +205,7 @@ func TestNavAgentTiledDoorObstacleDetourAndShortenOnRemove(t *testing.T) {
 		}
 		agent.Step(dt)
 		lenAfterReopen := pathLen2D(agent.Path())
-		if lenAfterReopen >= lenBeforeReopen-5.0 {
+		if !(lenAfterReopen < lenBeforeReopen-5.0) {
 			t.Fatalf("reopening sealed door tile did not shorten path: after=%.2f before=%.2f path=%v", lenAfterReopen, lenBeforeReopen, agent.Path())
 		}
 
@@ -249,7 +249,7 @@ func TestNavAgentTiledUnloadedTileAheadStopsAtEdgeAndResumes(t *testing.T) {
 	for range 20 {
 		agent.Step(dt)
 	}
-	if agent.Pos().X >= 14 {
+	if !(agent.Pos().X < 14) {
 		t.Fatalf("expected agent inside tile (0,0) before unload, pos=%v", agent.Pos())
 	}
 
@@ -271,7 +271,7 @@ func TestNavAgentTiledUnloadedTileAheadStopsAtEdgeAndResumes(t *testing.T) {
 	if agent.State() != pathfind.NavAgentUnreachable {
 		t.Fatalf("state after reaching unloaded edge = %v, want unreachable (pos=%v)", agent.State(), agent.Pos())
 	}
-	if edgeDist := math.Abs(float64(agent.Pos().X) - 16.0); edgeDist > 0.35 {
+	if edgeDist := math.Abs(float64(agent.Pos().X) - 16.0); !(edgeDist <= 0.35) {
 		t.Fatalf("agent did not stop at tile edge x=16: pos=%v", agent.Pos())
 	}
 	if speed2D(agent.Vel()) != 0 {
@@ -343,7 +343,7 @@ func TestNavAgentTiledCarvedUnderFootRecoversOrReportsUnreachable(t *testing.T) 
 		if !tm.Contains(agent.Pos()) {
 			t.Fatalf("recovered position %v is not inside walkable mesh", agent.Pos())
 		}
-		if d := dist2D(posBefore, agent.Pos()); d > 3.0+1e-3 {
+		if d := dist2D(posBefore, agent.Pos()); !(d <= 3.0+1e-3) {
 			t.Fatalf("recovery moved agent %.2f units (> RecoveryRadius 3.0)", d)
 		}
 
@@ -631,7 +631,7 @@ func TestNavAgentTiledEdgeCasesPerFrameSetTargetMultiTileAndNilSafety(t *testing
 				break
 			}
 		}
-		if agent.Pos().Y <= 17 {
+		if !(agent.Pos().Y > 17) {
 			t.Fatalf("expected agent in tile (0,1) on bypass, pos=%v", agent.Pos())
 		}
 		lenBeforeReopen := pathLen2D(agent.Path())
@@ -644,7 +644,7 @@ func TestNavAgentTiledEdgeCasesPerFrameSetTargetMultiTileAndNilSafety(t *testing
 		agent.SetTarget(goal)
 		agent.Step(dt)
 		lenAfterReopen := pathLen2D(agent.Path())
-		if lenAfterReopen >= lenBeforeReopen-2.0 {
+		if !(lenAfterReopen < lenBeforeReopen-2.0) {
 			t.Fatalf("expected path shortening after multi-tile same-frame reopen: after=%.2f before=%.2f", lenAfterReopen, lenBeforeReopen)
 		}
 		crossedDoor := false
@@ -694,7 +694,7 @@ func TestNavAgentTiledEdgeCasesPerFrameSetTargetMultiTileAndNilSafety(t *testing
 		if agent.State() != pathfind.NavAgentUnreachable {
 			t.Fatalf("expected unreachable at unloaded edge, got %v (pos=%v)", agent.State(), agent.Pos())
 		}
-		if math.Abs(float64(agent.Pos().X)-16.0) > 0.35 {
+		if !(math.Abs(float64(agent.Pos().X)-16.0) <= 0.35) {
 			t.Fatalf("expected stop at tile edge x=16, pos=%v", agent.Pos())
 		}
 		if refs := agent.CorridorRefs(); len(refs) != 0 {
@@ -721,7 +721,7 @@ func TestNavAgentTiledEdgeCasesPerFrameSetTargetMultiTileAndNilSafety(t *testing
 				MaxRepairDepth: -3,
 			})
 			cfg := a.Config()
-			if cfg.RecoveryRadius <= 0 || math.IsNaN(float64(cfg.RecoveryRadius)) || math.IsInf(float64(cfg.RecoveryRadius), 0) {
+			if !(cfg.RecoveryRadius > 0) || math.IsNaN(float64(cfg.RecoveryRadius)) || math.IsInf(float64(cfg.RecoveryRadius), 0) {
 				t.Fatalf("RecoveryRadius(%v) sanitized to %v", r, cfg.RecoveryRadius)
 			}
 			if cfg.MaxRepairDepth != 2 {

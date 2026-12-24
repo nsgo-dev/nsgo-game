@@ -87,7 +87,7 @@ func TestAStar8WayAndCornerCutting(t *testing.T) {
 	if !ok {
 		t.Fatal("expected diagonal squeeze when NoCornerCutting is false")
 	}
-	if math.Abs(cost-math.Sqrt2) > 1e-9 {
+	if !(math.Abs(cost-math.Sqrt2) <= 1e-9) {
 		t.Fatalf("cost = %v, want sqrt(2) (%v)", cost, math.Sqrt2)
 	}
 	if !slices.Equal(path, []pathfind.Cell{start, goal}) {
@@ -105,7 +105,7 @@ func TestAStar8WayAndCornerCutting(t *testing.T) {
 	if !ok2 {
 		t.Fatal("expected path around single corner")
 	}
-	if math.Abs(c2-3.0) > 1e-9 {
+	if !(math.Abs(c2-3.0) <= 1e-9) {
 		t.Fatalf("cost = %v, want 3", c2)
 	}
 	verifyPath(t, g2, p2, pathfind.Cell{Col: 0, Row: 0}, pathfind.Cell{Col: 2, Row: 1}, true, true)
@@ -127,7 +127,7 @@ func TestAStarWeightedTerrainCostMap(t *testing.T) {
 	if !ok {
 		t.Fatal("expected weighted path")
 	}
-	if math.Abs(cost-6) > 1e-9 {
+	if !(math.Abs(cost-6) <= 1e-9) {
 		t.Fatalf("cost = %v, want 6 (detour around mud)", cost)
 	}
 	for _, cell := range path {
@@ -144,7 +144,7 @@ func TestAStarWeightedTerrainCostMap(t *testing.T) {
 	if !ok2 {
 		t.Fatal("expected straight mud path")
 	}
-	if math.Abs(cost2-4.6) > 1e-9 {
+	if !(math.Abs(cost2-4.6) <= 1e-9) {
 		t.Fatalf("cost = %v, want 4.6", cost2)
 	}
 	if len(path2) != 5 {
@@ -175,7 +175,7 @@ func TestAStarGridFuncAdapter(t *testing.T) {
 		t.Fatal("expected path through GridFunc")
 	}
 	// Optimal avoids (1,1) cost 4: (0,0)->(0,1)->(0,2)->(1,2)->(2,2)->(3,2)->(3,1)->(3,0) = 7.
-	if math.Abs(cost-7) > 1e-9 {
+	if !(math.Abs(cost-7) <= 1e-9) {
 		t.Fatalf("cost = %v, want 7 (path %v)", cost, path)
 	}
 }
@@ -251,7 +251,7 @@ func TestAStarReusesBuffersWithZeroAllocations(t *testing.T) {
 	allocs := testing.AllocsPerRun(50, func() {
 		var cost float64
 		buf, cost, ok = a.FindInto(buf[:0], g, start, goal)
-		if !ok || cost <= 0 {
+		if !ok || !(cost > 0) {
 			t.Fatal("search failed during alloc check")
 		}
 	})
@@ -329,7 +329,7 @@ func TestAStarClampsSubUnitTerrainCosts(t *testing.T) {
 	if !ok {
 		t.Fatal("expected a path")
 	}
-	if math.Abs(cost-2) > 1e-9 {
+	if !(math.Abs(cost-2) <= 1e-9) {
 		t.Fatalf("cost = %v, want 2 for a two-step path", cost)
 	}
 	if len(path) != 3 {

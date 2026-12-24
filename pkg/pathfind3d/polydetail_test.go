@@ -61,7 +61,7 @@ func TestPolyDetailHeightAtAndGetPolyHeight(t *testing.T) {
 	if poly.Detail == nil || len(poly.Detail.Triangles) != 4 {
 		t.Fatalf("expected attached PolyDetail with 4 triangles, got %+v", poly.Detail)
 	}
-	if poly.Bounds.Max.Y < 1.99 {
+	if !(poly.Bounds.Max.Y >= 1.99) {
 		t.Fatalf("expected poly.Bounds.Max.Y to include detail peak 2.0, got %v", poly.Bounds.Max.Y)
 	}
 
@@ -85,14 +85,14 @@ func TestPolyDetailHeightAtAndGetPolyHeight(t *testing.T) {
 		if !ok {
 			t.Fatalf("DetailHeightAt(%v, %v) returned false, want true", s[0], s[1])
 		}
-		if math.Abs(float64(got-want)) > 1e-3 {
+		if !(math.Abs(float64(got-want)) <= 1e-3) {
 			t.Fatalf("DetailHeightAt(%v, %v) = %v, want %v", s[0], s[1], got, want)
 		}
 		got2, ok2 := nm.GetPolyHeight(0, s[0], s[1])
-		if !ok2 || math.Abs(float64(got2-want)) > 1e-3 {
+		if !ok2 || !(math.Abs(float64(got2-want)) <= 1e-3) {
 			t.Fatalf("GetPolyHeight(0, %v, %v) = (%v, %v), want (%v, true)", s[0], s[1], got2, ok2, want)
 		}
-		if h := poly.HeightAt(s[0], s[1]); math.Abs(float64(h-want)) > 1e-3 {
+		if h := poly.HeightAt(s[0], s[1]); !(math.Abs(float64(h-want)) <= 1e-3) {
 			t.Fatalf("HeightAt(%v, %v) = %v, want %v", s[0], s[1], h, want)
 		}
 	}
@@ -140,7 +140,7 @@ func TestPolyDetailReversedWindingRemapsIndices(t *testing.T) {
 	}
 	// Peak at (5,5) is 2.0; corner (10,10) is 1.0 -> midpoint (7.5, 7.5) is 1.5.
 	got, ok := nm.GetPolyHeight(0, 7.5, 7.5)
-	if !ok || math.Abs(float64(got-1.5)) > 1e-3 {
+	if !ok || !(math.Abs(float64(got-1.5)) <= 1e-3) {
 		t.Fatalf("GetPolyHeight(0, 7.5, 7.5) = (%v, %v), want (1.5, true)", got, ok)
 	}
 }
@@ -167,14 +167,14 @@ func TestPolyDetailQueriesPathAndMoveAlongSurfaceNavMeshAndTiled(t *testing.T) {
 
 	// Verify ClosestPoint / NearestPoint on detail peak returns exact peak Y (not flat base plane y=0).
 	ptNM, polyIdx, okNM := nm.NearestPoint(math3d.Vec3{X: 5, Y: 2.5, Z: 5}, math3d.Vec3{X: 2, Y: 2, Z: 2})
-	if !okNM || polyIdx != 0 || math.Abs(float64(ptNM.Y-1.8)) > 1e-2 {
+	if !okNM || polyIdx != 0 || !(math.Abs(float64(ptNM.Y-1.8)) <= 1e-2) {
 		t.Fatalf("NavMesh.NearestPoint near peak = (%v, %d, %v), want Y~=1.8 on poly 0", ptNM, polyIdx, okNM)
 	}
 	ptTM, refTM, okTM := tm.NearestPoint(math3d.Vec3{X: 5, Y: 2.5, Z: 5}, math3d.Vec3{X: 2, Y: 2, Z: 2})
-	if !okTM || math.Abs(float64(ptTM.Y-1.8)) > 1e-2 {
+	if !okTM || !(math.Abs(float64(ptTM.Y-1.8)) <= 1e-2) {
 		t.Fatalf("TiledNavMesh.NearestPoint near peak = (%v, %v, %v), want Y~=1.8", ptTM, refTM, okTM)
 	}
-	if h, ok := tm.GetPolyHeight(refTM, 5, 5); !ok || math.Abs(float64(h-1.8)) > 1e-3 {
+	if h, ok := tm.GetPolyHeight(refTM, 5, 5); !ok || !(math.Abs(float64(h-1.8)) <= 1e-3) {
 		t.Fatalf("TiledNavMesh.GetPolyHeight at peak = (%v, %v), want (1.8, true)", h, ok)
 	}
 
@@ -184,20 +184,20 @@ func TestPolyDetailQueriesPathAndMoveAlongSurfaceNavMeshAndTiled(t *testing.T) {
 	goal := math3d.Vec3{X: 19, Y: 0.3, Z: 5}
 
 	moveNM, ok := nm.MoveAlongSurface(start, mid)
-	if !ok || math.Abs(float64(moveNM.Point.Y-1.8)) > 1e-2 {
+	if !ok || !(math.Abs(float64(moveNM.Point.Y-1.8)) <= 1e-2) {
 		t.Fatalf("NavMesh.MoveAlongSurface to peak = (%+v, %v), want Y~=1.8", moveNM, ok)
 	}
 	moveTM, ok := tm.MoveAlongSurface(start, mid)
-	if !ok || math.Abs(float64(moveTM.Point.Y-1.8)) > 1e-2 {
+	if !ok || !(math.Abs(float64(moveTM.Point.Y-1.8)) <= 1e-2) {
 		t.Fatalf("TiledNavMesh.MoveAlongSurface to peak = (%+v, %v), want Y~=1.8", moveTM, ok)
 	}
 
 	rayNM, blockedNM := nm.Raycast(start, mid)
-	if blockedNM || math.Abs(float64(rayNM.Point.Y-1.8)) > 1e-2 {
+	if blockedNM || !(math.Abs(float64(rayNM.Point.Y-1.8)) <= 1e-2) {
 		t.Fatalf("NavMesh.Raycast to peak = (%+v, %v), want unobstructed at Y~=1.8", rayNM, blockedNM)
 	}
 	rayTM, blockedTM := tm.Raycast(start, mid)
-	if blockedTM || math.Abs(float64(rayTM.Point.Y-1.8)) > 1e-2 {
+	if blockedTM || !(math.Abs(float64(rayTM.Point.Y-1.8)) <= 1e-2) {
 		t.Fatalf("TiledNavMesh.Raycast to peak = (%+v, %v), want unobstructed at Y~=1.8", rayTM, blockedTM)
 	}
 
@@ -217,21 +217,19 @@ func TestPolyDetailQueriesPathAndMoveAlongSurfaceNavMeshAndTiled(t *testing.T) {
 			a, b := path[i-1], path[i]
 			for s := 0; s <= 20; s++ {
 				p := a.Lerp(b, float32(s)/20)
-				if p.Y > maxPeakY {
-					maxPeakY = p.Y
-				}
+				maxPeakY = max(maxPeakY, p.Y)
 				var want float32
 				if p.X <= 10 {
 					want = hillExactY(0, 0, 10, 0, 1.8, p.X, p.Z)
 				} else {
 					want = hillExactY(10, 0, 10, 0, 1.5, p.X, p.Z)
 				}
-				if math.Abs(float64(p.Y-want)) > 0.05 {
+				if !(math.Abs(float64(p.Y-want)) <= 0.05) {
 					t.Fatalf("%s path sample %v has Y=%v, want exact detail height %v (full path: %v)", name, p, p.Y, want, path)
 				}
 			}
 		}
-		if maxPeakY < 1.75 {
+		if !(maxPeakY >= 1.75) {
 			t.Fatalf("%s path tunneled under hill peak: max Y=%v, want >= 1.75 (path: %v)", name, maxPeakY, path)
 		}
 	}
@@ -244,14 +242,14 @@ func TestPolyDetailQueriesPathAndMoveAlongSurfaceNavMeshAndTiled(t *testing.T) {
 		if !ok {
 			t.Fatal("NavMesh.RandomPointAround failed")
 		}
-		if h, okH := nm.GetPolyHeight(idx, pNM.X, pNM.Z); !okH || math.Abs(float64(pNM.Y-h)) > 0.02 {
+		if h, okH := nm.GetPolyHeight(idx, pNM.X, pNM.Z); !okH || !(math.Abs(float64(pNM.Y-h)) <= 0.02) {
 			t.Fatalf("NavMesh.RandomPointAround %v deviates from detail height %v", pNM, h)
 		}
 		pTM, ref, ok := tm.RandomPointAround(mid, 4, rng2)
 		if !ok {
 			t.Fatal("TiledNavMesh.RandomPointAround failed")
 		}
-		if h, okH := tm.GetPolyHeight(ref, pTM.X, pTM.Z); !okH || math.Abs(float64(pTM.Y-h)) > 0.02 {
+		if h, okH := tm.GetPolyHeight(ref, pTM.X, pTM.Z); !okH || !(math.Abs(float64(pTM.Y-h)) <= 0.02) {
 			t.Fatalf("TiledNavMesh.RandomPointAround %v deviates from detail height %v", pTM, h)
 		}
 	}
@@ -282,11 +280,11 @@ func TestTiledNavMeshCarvingPreservesPolyDetailAndLinksTJunctions(t *testing.T) 
 		t.Fatalf("expected detour path around carved hill obstacle, got %+v", res)
 	}
 	for _, pt := range res.Path {
-		if pt.X > 6.05 && pt.X < 9.95 && pt.Z > 6.05 && pt.Z < 9.95 {
+		if !(pt.X <= 6.05) && !(pt.X >= 9.95) && !(pt.Z <= 6.05) && !(pt.Z >= 9.95) {
 			t.Fatalf("path entered carved obstacle at %v", pt)
 		}
 		wantY := hillExactY(0, 0, 16, 0, 2.0, pt.X, pt.Z)
-		if math.Abs(float64(pt.Y-wantY)) > 0.05 {
+		if !(math.Abs(float64(pt.Y-wantY)) <= 0.05) {
 			t.Fatalf("carved detail waypoint %v has Y=%v, want exact hill Y=%v", pt, pt.Y, wantY)
 		}
 	}
@@ -372,11 +370,11 @@ func TestInvalidPolyDetailSanitizationAndFallback(t *testing.T) {
 				Detail: tc.detail,
 			}
 			yDetail, ok := pathfind3d.DetailHeightAt(&manualPoly, 5, 5)
-			if !ok || math.IsNaN(float64(yDetail)) || math.IsInf(float64(yDetail), 0) || math.Abs(float64(yDetail-2)) > 1e-4 {
+			if !ok || math.IsNaN(float64(yDetail)) || math.IsInf(float64(yDetail), 0) || !(math.Abs(float64(yDetail-2)) <= 1e-4) {
 				t.Fatalf("DetailHeightAt fallback got (%v, %v), want (2, true)", yDetail, ok)
 			}
 			yHeight := manualPoly.HeightAt(5, 5)
-			if math.IsNaN(float64(yHeight)) || math.IsInf(float64(yHeight), 0) || math.Abs(float64(yHeight-2)) > 1e-4 {
+			if math.IsNaN(float64(yHeight)) || math.IsInf(float64(yHeight), 0) || !(math.Abs(float64(yHeight-2)) <= 1e-4) {
 				t.Fatalf("HeightAt fallback got %v, want 2", yHeight)
 			}
 			if _, okOut := pathfind3d.DetailHeightAt(&manualPoly, 25, 25); okOut {
@@ -397,7 +395,7 @@ func TestInvalidPolyDetailSanitizationAndFallback(t *testing.T) {
 			if nm.Polys[0].Detail != nil {
 				t.Fatalf("expected invalid PolyDetail to be sanitized to nil in NavMesh, got %+v", nm.Polys[0].Detail)
 			}
-			if h, okH := nm.GetPolyHeight(0, 5, 5); !okH || math.Abs(float64(h-2)) > 1e-4 {
+			if h, okH := nm.GetPolyHeight(0, 5, 5); !okH || !(math.Abs(float64(h-2)) <= 1e-4) {
 				t.Fatalf("NavMesh.GetPolyHeight got (%v, %v), want (2, true)", h, okH)
 			}
 
@@ -408,7 +406,7 @@ func TestInvalidPolyDetailSanitizationAndFallback(t *testing.T) {
 				t.Fatalf("expected 1 sanitized polygon in TiledNavMesh, got %d", tm.PolygonCount())
 			}
 			np, ref, okN := tm.NearestPoint(math3d.Vec3{X: 5, Y: 2, Z: 5}, math3d.Vec3{X: 2, Y: 2, Z: 2})
-			if !okN || math.Abs(float64(np.Y-2)) > 1e-4 {
+			if !okN || !(math.Abs(float64(np.Y-2)) <= 1e-4) {
 				t.Fatalf("TiledNavMesh.NearestPoint got (%v, %v, %v), want Y=2", np, ref, okN)
 			}
 		})
@@ -422,11 +420,11 @@ func TestTiledNavMeshCarvingMarkOverlappingAndValleyPolyDetail(t *testing.T) {
 	if len(nm.Polys) != 1 {
 		t.Fatalf("expected 1 valley polygon, got %d", len(nm.Polys))
 	}
-	if nm.Polys[0].Bounds.Min.Y > -1.49 {
+	if !(nm.Polys[0].Bounds.Min.Y <= -1.49) {
 		t.Fatalf("NavMesh valley Bounds.Min.Y=%v, want <= -1.5", nm.Polys[0].Bounds.Min.Y)
 	}
 	nearNM, _, okNM := nm.NearestPoint(math3d.Vec3{X: 8, Y: -3, Z: 8}, math3d.Vec3{X: 2, Y: 3, Z: 2})
-	if !okNM || math.Abs(float64(nearNM.Y-(-1.5))) > 0.05 {
+	if !okNM || !(math.Abs(float64(nearNM.Y-(-1.5))) <= 0.05) {
 		t.Fatalf("NavMesh valley NearestPoint from below got %v, want Y=-1.5", nearNM)
 	}
 
@@ -434,7 +432,7 @@ func TestTiledNavMeshCarvingMarkOverlappingAndValleyPolyDetail(t *testing.T) {
 	tile := pathfind3d.BakeNavTile(world3d.ChunkCoord{X: 0, Z: 0}, 16, math3d.Vec3{}, []pathfind3d.NavPolygonInput{valley}, math3d.DegToRad(45))
 	tm.SetTile(world3d.ChunkCoord{X: 0, Z: 0}, tile)
 	nearTM, refTM, okTM := tm.NearestPoint(math3d.Vec3{X: 8, Y: -3, Z: 8}, math3d.Vec3{X: 2, Y: 3, Z: 2})
-	if !okTM || math.Abs(float64(nearTM.Y-(-1.5))) > 0.05 {
+	if !okTM || !(math.Abs(float64(nearTM.Y-(-1.5))) <= 0.05) {
 		t.Fatalf("TiledNavMesh valley NearestPoint from below got %v (ref=%v), want Y=-1.5", nearTM, refTM)
 	}
 
@@ -463,7 +461,7 @@ func TestTiledNavMeshCarvingMarkOverlappingAndValleyPolyDetail(t *testing.T) {
 	if !ok {
 		t.Fatal("marked valley center not found under DefaultNavFilter")
 	}
-	if h, okH := tm.GetPolyHeight(centerRef, 8, 8); !okH || math.Abs(float64(h-(-1.5))) > 0.05 {
+	if h, okH := tm.GetPolyHeight(centerRef, 8, 8); !okH || !(math.Abs(float64(h-(-1.5))) <= 0.05) {
 		t.Fatalf("marked valley center GetPolyHeight got (%v, %v), want (-1.5, true)", h, okH)
 	}
 	// A filter excluding markArea must detour around the marked zone while preserving valley elevation.
@@ -476,11 +474,11 @@ func TestTiledNavMeshCarvingMarkOverlappingAndValleyPolyDetail(t *testing.T) {
 		t.Fatalf("expected detour around marked valley zone, got %+v", resMark)
 	}
 	for _, pt := range resMark.Path {
-		if pt.X > 6.05 && pt.X < 9.95 && pt.Z > 6.05 && pt.Z < 9.95 {
+		if !(pt.X <= 6.05) && !(pt.X >= 9.95) && !(pt.Z <= 6.05) && !(pt.Z >= 9.95) {
 			t.Fatalf("path entered cost-blocked marked area at %v", pt)
 		}
 		wantY := hillExactY(0, 0, 16, 2.0, -1.5, pt.X, pt.Z)
-		if math.Abs(float64(pt.Y-wantY)) > 0.08 {
+		if !(math.Abs(float64(pt.Y-wantY)) <= 0.08) {
 			t.Fatalf("marked valley path waypoint %v has Y=%v, want %v", pt, pt.Y, wantY)
 		}
 	}
@@ -500,12 +498,12 @@ func TestTiledNavMeshCarvingMarkOverlappingAndValleyPolyDetail(t *testing.T) {
 		t.Fatalf("expected valid path around overlapping obstacles, got %+v", resCarve)
 	}
 	for _, pt := range resCarve.Path {
-		if (pt.X > 4.05 && pt.X < 8.95 && pt.Z > 4.05 && pt.Z < 8.95) ||
-			(pt.X > 7.05 && pt.X < 11.95 && pt.Z > 7.05 && pt.Z < 11.95) {
+		if (!(pt.X <= 4.05) && !(pt.X >= 8.95) && !(pt.Z <= 4.05) && !(pt.Z >= 8.95)) ||
+			(!(pt.X <= 7.05) && !(pt.X >= 11.95) && !(pt.Z <= 7.05) && !(pt.Z >= 11.95)) {
 			t.Fatalf("path entered overlapping carved obstacle at %v", pt)
 		}
 		wantY := hillExactY(0, 0, 16, 2.0, -1.5, pt.X, pt.Z)
-		if math.Abs(float64(pt.Y-wantY)) > 0.08 {
+		if !(math.Abs(float64(pt.Y-wantY)) <= 0.08) {
 			t.Fatalf("multi-carved valley waypoint %v has Y=%v, want %v", pt, pt.Y, wantY)
 		}
 	}
@@ -526,10 +524,10 @@ func TestRandomPointAroundDetailFallbackStaysOnSurface(t *testing.T) {
 		if !ok {
 			t.Fatalf("seed %d: NavMesh.RandomPointAround failed", seed)
 		}
-		if d := pNM.Sub(center).Len(); d > radius+1e-3 {
+		if d := pNM.Sub(center).Len(); !(d <= radius+1e-3) {
 			t.Fatalf("seed %d: NavMesh point %v exceeded radius %v (dist=%v)", seed, pNM, radius, d)
 		}
-		if h, okH := nm.GetPolyHeight(idx, pNM.X, pNM.Z); !okH || math.Abs(float64(pNM.Y-h)) > 1e-3 {
+		if h, okH := nm.GetPolyHeight(idx, pNM.X, pNM.Z); !okH || !(math.Abs(float64(pNM.Y-h)) <= 1e-3) {
 			t.Fatalf("seed %d: NavMesh point %v off detail surface (h=%v, ok=%v)", seed, pNM, h, okH)
 		}
 
@@ -537,10 +535,10 @@ func TestRandomPointAroundDetailFallbackStaysOnSurface(t *testing.T) {
 		if !ok {
 			t.Fatalf("seed %d: TiledNavMesh.RandomPointAround failed", seed)
 		}
-		if d := pTM.Sub(center).Len(); d > radius+1e-3 {
+		if d := pTM.Sub(center).Len(); !(d <= radius+1e-3) {
 			t.Fatalf("seed %d: TiledNavMesh point %v exceeded radius %v (dist=%v)", seed, pTM, radius, d)
 		}
-		if h, okH := tm.GetPolyHeight(ref, pTM.X, pTM.Z); !okH || math.Abs(float64(pTM.Y-h)) > 1e-3 {
+		if h, okH := tm.GetPolyHeight(ref, pTM.X, pTM.Z); !okH || !(math.Abs(float64(pTM.Y-h)) <= 1e-3) {
 			t.Fatalf("seed %d: TiledNavMesh point %v off detail surface (h=%v, ok=%v)", seed, pTM, h, okH)
 		}
 	}

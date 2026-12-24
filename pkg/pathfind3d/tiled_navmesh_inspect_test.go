@@ -45,18 +45,18 @@ func TestTiledNavMeshInspectAccessors(t *testing.T) {
 			upperRef = r
 		}
 		n, ok := tm.PolygonNormal(r)
-		if !ok || n.Y < 0.99 {
+		if !ok || !(n.Y >= 0.99) {
 			t.Fatalf("PolygonNormal(%v) = (%v, %v), want +Y", r, n, ok)
 		}
 		b, ok := tm.PolygonBounds(r)
-		if !ok || b.Max.X < 9.9 {
+		if !ok || !(b.Max.X >= 9.9) {
 			t.Fatalf("PolygonBounds(%v) = (%v, %v)", r, b, ok)
 		}
 		if !tm.PolygonContainsXZ(r, 5, 5) || tm.PolygonContainsXZ(r, 15, 5) {
 			t.Fatalf("PolygonContainsXZ unexpected result for %v", r)
 		}
 		h, ok := tm.PolygonHeightAt(r, 5, 5)
-		if !ok || (center.Y < 1 && h != 0) || (center.Y > 1 && h != 4) {
+		if !ok || (!(center.Y >= 1) && h != 0) || (!(center.Y <= 1) && h != 4) {
 			t.Fatalf("PolygonHeightAt(%v) = (%v, %v)", r, h, ok)
 		}
 	}

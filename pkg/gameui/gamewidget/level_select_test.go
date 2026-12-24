@@ -62,7 +62,7 @@ func TestLevelSelectVirtualizationAndJumpToCurrent(t *testing.T) {
 	}
 	b := ls.ItemBounds(240)
 	centerY := float32(b.Origin.Y) + float32(b.Size.Height)/2
-	if math.Abs(float64(centerY-170)) > 2.0 {
+	if !(math.Abs(float64(centerY-170)) <= 2.0) {
 		t.Fatalf("JumpToCurrent(ScrollCenter) placed current tile at Y center %.1f, want ~170", centerY)
 	}
 }

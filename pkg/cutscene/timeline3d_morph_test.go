@@ -153,7 +153,7 @@ func TestTimeline3DMorphTracksSeekUpdateAndRestore(t *testing.T) {
 
 	// Seek right before clip end (1999ms): thin ~= 1.
 	f.tl.Seek(1999 * time.Millisecond)
-	if got := cube.MorphWeights(); got[0] < 0.99 || !near32(got[1], 1, 1e-4) {
+	if got := cube.MorphWeights(); !(got[0] >= 0.99) || !near32(got[1], 1, 1e-4) {
 		t.Fatalf("weights @1.999s = %v, want [~1 1]", got)
 	}
 
@@ -566,7 +566,7 @@ tracks:
 	if !slices.Equal(gotSeek, gotStep) {
 		t.Fatalf("Seek vs Update weights mismatch: seek=%v step=%v", gotSeek, gotStep)
 	}
-	if math.Abs(float64(gotSeek[0]-0.4)) > 1e-4 || math.Abs(float64(gotSeek[1]-1.0)) > 1e-4 {
+	if !(math.Abs(float64(gotSeek[0]-0.4)) <= 1e-4) || !(math.Abs(float64(gotSeek[1]-1.0)) <= 1e-4) {
 		t.Fatalf("additive morph weights @1s = %v, want [0.4 1.0]", gotSeek)
 	}
 }

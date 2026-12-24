@@ -176,8 +176,8 @@ nodes:
 		t.Fatalf("phone status origin = (%v, %v), want (56, 12)", statusB.Origin.X, statusB.Origin.Y)
 	}
 	// Verify status stays strictly inside safe area [44, 736] x [0, 340].
-	if float32(statusB.Origin.X) < float32(phone.SafeArea.Left) ||
-		float32(statusB.Origin.X+statusB.Size.Width) > phone.Width-float32(phone.SafeArea.Right) {
+	if !(float32(statusB.Origin.X) >= float32(phone.SafeArea.Left)) ||
+		!(float32(statusB.Origin.X+statusB.Size.Width) <= phone.Width-float32(phone.SafeArea.Right)) {
 		t.Fatalf("phone status %+v violates horizontal safe area", statusB)
 	}
 
@@ -187,8 +187,8 @@ nodes:
 	if jumpB.Origin.X != 660 || jumpB.Origin.Y != 260 || jumpB.Size.Width != 52 || jumpB.Size.Height != 52 {
 		t.Fatalf("phone jump bounds = %+v, want origin (660,260) size (52,52)", jumpB)
 	}
-	if float32(jumpB.Origin.X+jumpB.Size.Width) > phone.Width-float32(phone.SafeArea.Right) ||
-		float32(jumpB.Origin.Y+jumpB.Size.Height) > phone.Height-float32(phone.SafeArea.Bottom) {
+	if !(float32(jumpB.Origin.X+jumpB.Size.Width) <= phone.Width-float32(phone.SafeArea.Right)) ||
+		!(float32(jumpB.Origin.Y+jumpB.Size.Height) <= phone.Height-float32(phone.SafeArea.Bottom)) {
 		t.Fatalf("phone jump %+v violates safe area", jumpB)
 	}
 
@@ -336,7 +336,7 @@ nodes:
 	built.ApplyCatalog(cat, "zh")
 	built.Layout(core.Bounds{Size: core.Size{Width: 640, Height: 360}})
 	zhWidth := first.Bounds().Size.Width
-	if zhWidth <= enWidth {
+	if !(zhWidth > enWidth) {
 		t.Fatalf("expected fit_text width in zh (%v) > en (%v)", zhWidth, enWidth)
 	}
 }

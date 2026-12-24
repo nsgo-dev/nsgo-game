@@ -34,7 +34,7 @@ func TestClipBlendWeightStaysInUnitRangeWithOvershootingEasing(t *testing.T) {
 	for _, easing := range []Easing{"back_in_out", "back_in", "back_out", "elastic_in", "elastic_out", "elastic_in_out"} {
 		for local := time.Duration(0); local <= dur; local += 10 * time.Millisecond {
 			w := clipBlendWeight(local, dur, 800*time.Millisecond, 800*time.Millisecond, easing)
-			if w < 0 || w > 1 {
+			if !(w >= 0) || !(w <= 1) {
 				t.Fatalf("%s: weight at %v = %v, want [0, 1]", easing, local, w)
 			}
 		}

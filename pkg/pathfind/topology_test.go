@@ -147,7 +147,7 @@ func TestAStarHexShortestPathMatchesHexDistance(t *testing.T) {
 							if len(path)-1 != wantSteps {
 								t.Fatalf("%v->%v: steps = %d, want HexDistance %d (path %v)", start, goal, len(path)-1, wantSteps, path)
 							}
-							if math.Abs(cost-float64(wantSteps)) > 1e-9 {
+							if !(math.Abs(cost-float64(wantSteps)) <= 1e-9) {
 								t.Fatalf("%v->%v: cost = %v, want %d", start, goal, cost, wantSteps)
 							}
 							if path[0] != start || path[len(path)-1] != goal {
@@ -195,7 +195,7 @@ func TestAStarHexObstaclesAndWeightedTerrain(t *testing.T) {
 	if !reachable {
 		t.Fatal("reference Dijkstra found goal unreachable")
 	}
-	if math.Abs(cost-wantCost) > 1e-9 {
+	if !(math.Abs(cost-wantCost) <= 1e-9) {
 		t.Fatalf("hex A* cost = %v, want brute-force Dijkstra %v (path %v)", cost, wantCost, path)
 	}
 	for i := 1; i < len(path); i++ {
@@ -236,7 +236,7 @@ func TestAStarStaggeredIsometricPaths(t *testing.T) {
 						nc := m.TileToWorld(nb.Col, nb.Row)
 						dx := math.Abs(float64(nc.X - center.X))
 						dy := math.Abs(float64(nc.Y - center.Y))
-						if math.Abs(dx-32) > 1e-4 || math.Abs(dy-16) > 1e-4 {
+						if !(math.Abs(dx-32) <= 1e-4) || !(math.Abs(dy-16) <= 1e-4) {
 							t.Fatalf("staggered neighbor %v of (%d,%d) has world delta (%v,%v), want (32,16)", nb, c, r, dx, dy)
 						}
 					}
@@ -264,7 +264,7 @@ func TestAStarStaggeredIsometricPaths(t *testing.T) {
 					if ok != wantOK {
 						t.Fatalf("diag=%v noCut=%v: ok=%v, want %v", diagonal, noCut, ok, wantOK)
 					}
-					if ok && math.Abs(cost-wantCost) > 1e-9 {
+					if ok && !(math.Abs(cost-wantCost) <= 1e-9) {
 						t.Fatalf("diag=%v noCut=%v: cost=%v, want %v (path %v)", diagonal, noCut, cost, wantCost, path)
 					}
 				}
@@ -482,12 +482,12 @@ func TestMovementRangeMatchesBruteForceDijkstraOnRandomCostMaps(t *testing.T) {
 					if !ok {
 						t.Fatalf("trial %d: unexpected cell %v in MovementRange", trial, rc.Cell)
 					}
-					if math.Abs(rc.Cost-wc) > 1e-9 {
+					if !(math.Abs(rc.Cost-wc) <= 1e-9) {
 						t.Fatalf("trial %d: cell %v cost=%v, want %v", trial, rc.Cell, rc.Cost, wc)
 					}
 					if i > 0 {
 						prev := got[i-1]
-						if rc.Cost < prev.Cost-1e-12 {
+						if !(rc.Cost >= prev.Cost-1e-12) {
 							t.Fatalf("trial %d: results not sorted by ascending cost: %v before %v", trial, prev, rc)
 						}
 					}
@@ -530,7 +530,7 @@ func TestMovementRangeWithEdgeCostsAndEdgeCases(t *testing.T) {
 		t.Fatalf("ReachableCells len=%d, want %d: %v", len(got), len(want), got)
 	}
 	for _, rc := range got {
-		if wc, ok := want[rc.Cell]; !ok || math.Abs(rc.Cost-wc) > 1e-9 {
+		if wc, ok := want[rc.Cell]; !ok || !(math.Abs(rc.Cost-wc) <= 1e-9) {
 			t.Fatalf("cell %v cost=%v, want %v (ok=%v)", rc.Cell, rc.Cost, wc, ok)
 		}
 	}
@@ -779,7 +779,7 @@ func TestMovementRangeRandomizedZeroCostOrderingProperty(t *testing.T) {
 				}
 				for _, rc := range got {
 					wc, ok := ref[rc.Cell]
-					if !ok || math.Abs(rc.Cost-wc) > 1e-9 {
+					if !ok || !(math.Abs(rc.Cost-wc) <= 1e-9) {
 						t.Fatalf("trial %d: cell %v cost=%v, want %v (ok=%v)", trial, rc.Cell, rc.Cost, wc, ok)
 					}
 				}

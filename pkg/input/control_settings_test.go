@@ -31,19 +31,19 @@ func TestApplyControlSettingsScalesAndInvertsLookAxes(t *testing.T) {
 	lookX, lookY, mouseX, mouseY := read()
 
 	// A zero dead zone passes the stick through, so look_x reads 0.5 * 0.5 * 2, and look_y reads 0.25 * 2 with the declared inversion flipped back to positive.
-	if math.Abs(lookX-0.5) > 1e-6 || math.Abs(lookY-0.5) > 1e-6 {
+	if !(math.Abs(lookX-0.5) <= 1e-6) || !(math.Abs(lookY-0.5) <= 1e-6) {
 		t.Fatalf("stick axes = (%v, %v), want (0.5, 0.5); before settings (%v, %v)", lookX, lookY, baseX, baseY)
 	}
-	if baseY >= 0 {
+	if !(baseY < 0) {
 		t.Fatalf("declared inverted look_y read %v before settings, want negative", baseY)
 	}
-	if math.Abs(mouseX-3*baseMX) > 1e-9 || math.Abs(mouseY+3*baseMY) > 1e-9 {
+	if !(math.Abs(mouseX-3*baseMX) <= 1e-9) || !(math.Abs(mouseY+3*baseMY) <= 1e-9) {
 		t.Fatalf("pointer deltas = (%v, %v), want (%v, %v)", mouseX, mouseY, 3*baseMX, -3*baseMY)
 	}
 
 	// Applying again replaces the preferences rather than compounding them, and leaves the declared binding options unchanged.
 	input.ApplyControlSettings(actions, settings)
-	if x, _, _, _ := read(); math.Abs(x-lookX) > 1e-9 {
+	if x, _, _, _ := read(); !(math.Abs(x-lookX) <= 1e-9) {
 		t.Fatalf("look_x after second apply = %v, want %v", x, lookX)
 	}
 	if _, opts, ok := actions.GamepadAxisBinding("look_x"); !ok || opts.Sensitivity != 0.5 || opts.DeadZone != 0.1 || opts.Invert {

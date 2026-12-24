@@ -148,7 +148,7 @@ func TestBufferedJumpFiresOnLanding(t *testing.T) {
 			if pressed < 0 || i == pressed {
 				t.Fatalf("jump on step %d was not buffered (press on step %d)", i, pressed)
 			}
-			if c.Body.Body.VY >= 0 || c.Body.Grounded {
+			if !(c.Body.Body.VY < 0) || c.Body.Grounded {
 				t.Fatalf("buffered jump did not leave the ground: VY=%v grounded=%v", c.Body.Body.VY, c.Body.Grounded)
 			}
 			return
@@ -694,7 +694,7 @@ func TestControllerStepWorldDoorOneWayAndSlopes(t *testing.T) {
 		plat.DeltaX, plat.DeltaY = 0, 0
 		c.StepWorld(platformer.Input{Move: 1}, w, nil, []*physics.MovingPlatform{plat}, dt)
 	}
-	if c.Body.Body.Shape.Box.X <= 110 {
+	if !(c.Body.Body.Shape.Box.X > 110) {
 		t.Fatalf("controller did not walk through removed door: X=%v", c.Body.Body.Shape.Box.X)
 	}
 }

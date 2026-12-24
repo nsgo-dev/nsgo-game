@@ -145,7 +145,7 @@ func TestTimingConvertsAcrossTempoChanges(t *testing.T) {
 	}
 	// 140 bpm from 62.5: 65.5 beats later at 60/140 s each.
 	want := 0.12 + 62.5*0.5 + 65.5*60.0/140
-	if got := tm.Seconds(128); math.Abs(got-want) > 1e-12 {
+	if got := tm.Seconds(128); !(math.Abs(got-want) <= 1e-12) {
 		t.Fatalf("beat 128 at %v s, want %v", got, want)
 	}
 	if got := tm.BPM(100); got != 140 {
@@ -159,7 +159,7 @@ func TestTimingConvertsAcrossTempoChanges(t *testing.T) {
 		t.Fatalf("beat -1 at %v", got)
 	}
 	for _, beat := range []float64{-4, -0.25, 0, 3.75, 62.5, 64, 100.125, 128, 1000} {
-		if got := tm.Beat(tm.Time(beat)); math.Abs(got-beat) > 1e-6 {
+		if got := tm.Beat(tm.Time(beat)); !(math.Abs(got-beat) <= 1e-6) {
 			t.Fatalf("Beat(Time(%v)) = %v", beat, got)
 		}
 	}
@@ -185,7 +185,7 @@ func TestTimingCountsBarsAcrossMeterChanges(t *testing.T) {
 	}
 	for _, c := range cases {
 		bar, in := tm.Bar(c.beat)
-		if bar != c.bar || math.Abs(in-c.inBar) > 1e-12 || tm.BeatsPerBar(c.beat) != c.per {
+		if bar != c.bar || !(math.Abs(in-c.inBar) <= 1e-12) || tm.BeatsPerBar(c.beat) != c.per {
 			t.Errorf("beat %v: bar %d +%v of %d, want bar %d +%v of %d", c.beat, bar, in, tm.BeatsPerBar(c.beat), c.bar, c.inBar, c.per)
 		}
 	}

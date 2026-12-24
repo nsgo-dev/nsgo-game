@@ -103,7 +103,7 @@ func TestPhysicsTriMeshAndHeightfield(t *testing.T) {
 	if !ok {
 		t.Fatal("no path from the heightfield up the ramp")
 	}
-	if end := path[len(path)-1]; end.Y < 0.6 || end.Y > 0.95 {
+	if end := path[len(path)-1]; !(end.Y >= 0.6) || !(end.Y <= 0.95) {
 		t.Fatalf("path ends at height %v on the ramp, want about 0.75", end.Y)
 	}
 }
@@ -169,10 +169,10 @@ func TestGridMapColliderBoxes(t *testing.T) {
 	}
 	nm := m.NavMesh()
 	// The floor tiles' tops are at y 0.2; the block replacing the middle tile fills its cell from y 0 to 2.
-	if i, ok := nm.FindPolygon(v3(1, 0.2, 1)); !ok || nm.Polys[i].HeightAt(1, 1) < 0.1 {
+	if i, ok := nm.FindPolygon(v3(1, 0.2, 1)); !ok || !(nm.Polys[i].HeightAt(1, 1) >= 0.1) {
 		t.Fatal("the floor tiles are not walkable")
 	}
-	if i, ok := nm.FindPolygon(v3(5, 0.2, 5)); ok && nm.Polys[i].HeightAt(5, 5) < 1 {
+	if i, ok := nm.FindPolygon(v3(5, 0.2, 5)); ok && !(nm.Polys[i].HeightAt(5, 5) >= 1) {
 		t.Fatal("the floor under the block is walkable")
 	}
 }

@@ -212,10 +212,10 @@ func TestRichLabelWrappedMeasurementInVBoxAndScroll(t *testing.T) {
 	root.Layout(core.Bounds{Size: core.Size{Width: 140, Height: 80}})
 
 	narrowH := float32(rl.Bounds().Size.Height)
-	if narrowH <= 60 {
+	if !(narrowH > 60) {
 		t.Fatalf("expected wrapped RichLabel height > 60 at 140pt width, got %v", narrowH)
 	}
-	if scroll.MaxScrollY() <= 0 {
+	if !(scroll.MaxScrollY() > 0) {
 		t.Fatalf("expected Scroll to become vertically scrollable for tall wrapped RichLabel, MaxScrollY=%v", scroll.MaxScrollY())
 	}
 
@@ -223,7 +223,7 @@ func TestRichLabelWrappedMeasurementInVBoxAndScroll(t *testing.T) {
 	scroll.Width = 600
 	root.Layout(core.Bounds{Size: core.Size{Width: 600, Height: 80}})
 	wideH := float32(rl.Bounds().Size.Height)
-	if wideH >= narrowH {
+	if !(wideH < narrowH) {
 		t.Fatalf("expected wider RichLabel height (%v) < narrow height (%v)", wideH, narrowH)
 	}
 }
@@ -367,7 +367,7 @@ func TestRichLabelHeightForWidthHonorsNarrowerWidth(t *testing.T) {
 	th := DefaultTheme()
 	wideH := rl.heightForWidth(300, &th)
 	narrowH := rl.heightForWidth(120, &th)
-	if narrowH <= wideH {
+	if !(narrowH > wideH) {
 		t.Fatalf("expected heightForWidth(120) (%v) > heightForWidth(300) (%v) even when Width=300", narrowH, wideH)
 	}
 }

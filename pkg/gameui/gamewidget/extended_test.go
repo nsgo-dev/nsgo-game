@@ -303,7 +303,7 @@ func TestNineSliceFrameAndBitmapTextDrawer(t *testing.T) {
 	for _, op := range tinyOps {
 		if op.Kind == core.DrawImage {
 			tinyImages++
-			if op.W <= 0 || op.H <= 0 {
+			if !(op.W > 0) || !(op.H > 0) {
 				t.Fatalf("clamped nine-slice emitted non-positive patch size: %+v", op)
 			}
 		}
@@ -1089,8 +1089,8 @@ func TestWorldAnchoredNativeViews(t *testing.T) {
 		// while verifying exact sub-pixel precision on overlay.ScreenPosition.
 		wantLayoutX := float32(math.Round(float64(wantX)))
 		wantLayoutY := float32(math.Round(float64(wantY)))
-		if math.Abs(float64(float32(gotBounds.Origin.X)-wantLayoutX)) > 1e-3 ||
-			math.Abs(float64(float32(gotBounds.Origin.Y)-wantLayoutY)) > 1e-3 {
+		if !(math.Abs(float64(float32(gotBounds.Origin.X)-wantLayoutX)) <= 1e-3) ||
+			!(math.Abs(float64(float32(gotBounds.Origin.Y)-wantLayoutY)) <= 1e-3) {
 			t.Fatalf("%s: anchored view origin = (%v, %v), want exact (%v, %v) (raw %v, %v)",
 				tc.name, gotBounds.Origin.X, gotBounds.Origin.Y, wantLayoutX, wantLayoutY, wantX, wantY)
 		}

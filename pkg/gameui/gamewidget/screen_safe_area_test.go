@@ -26,7 +26,7 @@ func TestPortraitReferenceDevicesAndScaling(t *testing.T) {
 	if portrait.Width != 360 || portrait.Height != 780 {
 		t.Fatalf("portrait size = %v×%v, want 360×780", portrait.Width, portrait.Height)
 	}
-	if portrait.SafeArea.Top <= 0 || portrait.SafeArea.Bottom <= 0 {
+	if !(portrait.SafeArea.Top > 0) || !(portrait.SafeArea.Bottom > 0) {
 		t.Fatalf("portrait profile must have top and bottom insets, got %+v", portrait.SafeArea)
 	}
 
@@ -36,7 +36,7 @@ func TestPortraitReferenceDevicesAndScaling(t *testing.T) {
 	if browser.Width != 360 || browser.Height != 780 {
 		t.Fatalf("browser size = %v×%v, want 360×780", browser.Width, browser.Height)
 	}
-	if browser.SafeArea.Top <= portrait.SafeArea.Top || browser.SafeArea.Bottom <= portrait.SafeArea.Bottom {
+	if !(browser.SafeArea.Top > portrait.SafeArea.Top) || !(browser.SafeArea.Bottom > portrait.SafeArea.Bottom) {
 		t.Fatalf("mobile-browser toolbar insets (%+v) should exceed native portrait insets (%+v)", browser.SafeArea, portrait.SafeArea)
 	}
 

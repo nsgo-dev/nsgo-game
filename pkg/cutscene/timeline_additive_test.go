@@ -180,7 +180,7 @@ tracks:
 	if box.X != 12 {
 		t.Errorf("x = %v, want 10 + 0.5*4 = 12", box.X)
 	}
-	if got := box.EffectiveScaleX(); math.Abs(float64(got-2.5)) > 1e-6 {
+	if got := box.EffectiveScaleX(); !(math.Abs(float64(got-2.5)) <= 1e-6) {
 		t.Errorf("scaleX = %v, want 2 * 1.25 = 2.5", got)
 	}
 	if got := box.EffectiveScaleY(); got != 3 {
@@ -193,7 +193,7 @@ tracks:
 		t.Errorf("dim alpha = %v, want 0.2 - 0.5 clamped to 0", got)
 	}
 	glow := box.Components["glow"].(map[string]any)
-	if got := glow["intensity"].(float64); math.Abs(got-0.5) > 1e-6 {
+	if got := glow["intensity"].(float64); !(math.Abs(got-0.5) <= 1e-6) {
 		t.Errorf("glow.intensity = %v, want 0.25 + 0.5*0.5 = 0.5", got)
 	}
 	if got := glow["level"].(int); got != 5 {
@@ -552,7 +552,7 @@ tracks:
 		if doc.Range != 0 {
 			t.Errorf("range = %v, want 8 - 20 clamped to 0", doc.Range)
 		}
-		if outer := doc.EffectiveOuterCone(); doc.InnerCone >= outer {
+		if outer := doc.EffectiveOuterCone(); !(doc.InnerCone < outer) {
 			t.Errorf("innerCone = %v, want it pinned below outerCone %v", doc.InnerCone, outer)
 		}
 	})

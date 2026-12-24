@@ -44,7 +44,7 @@ func TestPromptOverflowProbe(t *testing.T) {
 	hint := built.Widget("hint").(*gamewidget.HBox)
 	label := hint.Children[1].(*gamewidget.Label)
 	needed, _ := gamewidget.MeasureScreenText(label.Text, 14)
-	if needed <= float32(hint.Bounds().Size.Width) {
+	if !(needed > float32(hint.Bounds().Size.Width)) {
 		t.Fatalf("runtime text width %v fits prompt width %v", needed, hint.Bounds().Size.Width)
 	}
 }

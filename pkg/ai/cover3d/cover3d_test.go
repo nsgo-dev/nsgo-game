@@ -87,10 +87,10 @@ func TestFromWorld(t *testing.T) {
 		if cp.HasTag("dynamic") {
 			t.Fatalf("dynamic body should be skipped when IncludeDynamic=false: %+v", cp)
 		}
-		if math.Abs(float64(cp.Facing.Len()-1)) > 1e-3 {
+		if !(math.Abs(float64(cp.Facing.Len()-1)) <= 1e-3) {
 			t.Fatalf("non-unit facing %v on cover %+v", cp.Facing, cp)
 		}
-		if math.Abs(float64(cp.Elevation)) > 1e-3 {
+		if !(math.Abs(float64(cp.Elevation)) <= 1e-3) {
 			t.Fatalf("expected floor elevation ~0, got %v on %+v", cp.Elevation, cp)
 		}
 		if cp.HasTag("crate") && cp.Height == ai.CoverHalf {
@@ -104,7 +104,7 @@ func TestFromWorld(t *testing.T) {
 		}
 		if cp.HasTag("column") && cp.Height == ai.CoverFull {
 			sawColumnFull = true
-			if d := cp.Pos.Sub(math2d.V2(5, 6)).Len(); math.Abs(float64(d-1.1)) > 1e-3 {
+			if d := cp.Pos.Sub(math2d.V2(5, 6)).Len(); !(math.Abs(float64(d-1.1)) <= 1e-3) {
 				t.Fatalf("column cover %+v is %v from the column's axis, want radius + standoff 1.1", cp, d)
 			}
 		}
@@ -137,7 +137,7 @@ func TestFromWorld(t *testing.T) {
 	if !ok {
 		t.Fatal("expected valid 3D crate cover point")
 	}
-	if best.Pos.Y >= 0 || best.Facing.Y < 0.9 {
+	if !(best.Pos.Y < 0) || !(best.Facing.Y >= 0.9) {
 		t.Fatalf("expected cover on -Z side facing +Z, got pos=%v facing=%v", best.Pos, best.Facing)
 	}
 }
@@ -156,7 +156,7 @@ func TestFromWorldCompound(t *testing.T) {
 		t.Fatal("expected cover points generated from static compound barricade")
 	}
 	for _, pt := range pts {
-		if pt.Pos.X > 6 {
+		if !(pt.Pos.X <= 6) {
 			t.Fatalf("trigger child should not generate cover points, got %+v", pt)
 		}
 	}

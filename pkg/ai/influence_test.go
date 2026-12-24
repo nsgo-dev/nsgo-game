@@ -273,12 +273,12 @@ func TestInfluenceSpreadMomentumWithTrackedSources(t *testing.T) {
 	for step := range 60 {
 		l.Spread(grid, ai.SpreadOptions{Decay: 0.2, Momentum: 0.5, Iterations: 1})
 		_, peak, _ := l.Highest(grid)
-		if peak > prevPeak*0.9001 {
+		if !(peak <= prevPeak*0.9001) {
 			t.Fatalf("step %d: peak %v exceeded expected decay bound %v", step, peak, prevPeak*0.9)
 		}
 		prevPeak = peak
 	}
-	if prevPeak >= 0.02 {
+	if !(prevPeak < 0.02) {
 		t.Fatalf("after removing source and 60 momentum steps, peak = %v, want < 0.02", prevPeak)
 	}
 }
@@ -403,10 +403,10 @@ func TestInfluenceLayerCombinationsAndTacticalMaps(t *testing.T) {
 	// Control = friendly - enemy
 	control := ai.NewInfluenceLayerForGrid(grid, math2d.Zero(), 16)
 	control.Subtract(friendly, enemy)
-	if control.At(1, 2) <= 0 {
+	if !(control.At(1, 2) > 0) {
 		t.Errorf("friendly base control (1,2) = %v, want > 0", control.At(1, 2))
 	}
-	if control.At(8, 2) >= 0 {
+	if !(control.At(8, 2) < 0) {
 		t.Errorf("enemy base control (8,2) = %v, want < 0", control.At(8, 2))
 	}
 
@@ -428,7 +428,7 @@ func TestInfluenceLayerCombinationsAndTacticalMaps(t *testing.T) {
 	absControl.Abs()
 	vuln := ai.NewInfluenceLayerForGrid(grid, math2d.Zero(), 16)
 	vuln.Subtract(tension, absControl)
-	if vuln.At(5, 2) <= 0 {
+	if !(vuln.At(5, 2) > 0) {
 		t.Errorf("contested midpoint vulnerability (5,2) = %v, want > 0", vuln.At(5, 2))
 	}
 	if vuln.At(1, 2) != 0 {
@@ -438,7 +438,7 @@ func TestInfluenceLayerCombinationsAndTacticalMaps(t *testing.T) {
 	// Multiply: contested product (friendly * enemy) is non-zero only where both overlap.
 	overlap := ai.NewInfluenceLayerForGrid(grid, math2d.Zero(), 16)
 	overlap.Multiply(friendly, enemy)
-	if overlap.At(5, 2) <= 0 || overlap.At(1, 2) != 0 || overlap.At(8, 2) != 0 {
+	if !(overlap.At(5, 2) > 0) || overlap.At(1, 2) != 0 || overlap.At(8, 2) != 0 {
 		t.Errorf("overlap unexpected: (5,2)=%v (1,2)=%v (8,2)=%v", overlap.At(5, 2), overlap.At(1, 2), overlap.At(8, 2))
 	}
 
@@ -551,7 +551,7 @@ func TestInfluenceLeastThreatenedReachableCell(t *testing.T) {
 		Grid:      grid,
 		Reachable: true,
 	})
-	if !ok || peakCell != (pathfind.Cell{Col: 2, Row: 2}) || peakVal <= 10 {
+	if !ok || peakCell != (pathfind.Cell{Col: 2, Row: 2}) || !(peakVal > 10) {
 		t.Fatalf("HighestInRadius = (%v, %v, %v), want ({2 2}, >10, true)", peakCell, peakVal, ok)
 	}
 

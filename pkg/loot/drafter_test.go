@@ -293,11 +293,11 @@ options:
 	}
 
 	firstProbs := []float64{0.50, 0.30, 0.15, 0.05}
-	if x := chiSquare(firstObs, firstProbs, n); x > chiCritical[3] {
+	if x := chiSquare(firstObs, firstProbs, n); !(x <= chiCritical[3]) {
 		t.Errorf("first-slot chi-square %.2f over %v exceeds %.2f", x, firstObs, chiCritical[3])
 	}
 	// 11 degrees of freedom, 0.1% upper tail critical value is 31.264.
-	if x := chiSquare(pairObs, pairProb, n); x > 31.264 {
+	if x := chiSquare(pairObs, pairProb, n); !(x <= 31.264) {
 		t.Errorf("ordered-pair chi-square %.2f over %v exceeds 31.264", x, pairObs)
 	}
 }
@@ -362,7 +362,7 @@ options:
 			t.Fatalf("unexpected rarity %q at wave 1", o.Choices[0].Rarity)
 		}
 	}
-	if x := chiSquare(obsWave1, []float64{0.80, 0.20}, n); x > chiCritical[1] {
+	if x := chiSquare(obsWave1, []float64{0.80, 0.20}, n); !(x <= chiCritical[1]) {
 		t.Errorf("wave 1 rarity chi-square %.2f over %v exceeds %.2f", x, obsWave1, chiCritical[1])
 	}
 
@@ -387,7 +387,7 @@ options:
 			obsWave5[2]++
 		}
 	}
-	if x := chiSquare(obsWave5, []float64{0.50, 0.35, 0.15}, n); x > chiCritical[2] {
+	if x := chiSquare(obsWave5, []float64{0.50, 0.35, 0.15}, n); !(x <= chiCritical[2]) {
 		t.Errorf("wave 5 rarity chi-square %.2f over %v exceeds %.2f", x, obsWave5, chiCritical[2])
 	}
 }
@@ -421,7 +421,7 @@ options:
 		}
 	}
 	want := []float64{2.0 / 12.0, 10.0 / 12.0}
-	if x := chiSquare(obs, want, n); x > chiCritical[1] {
+	if x := chiSquare(obs, want, n); !(x <= chiCritical[1]) {
 		t.Errorf("depleted-stock chi-square %.2f over %v exceeds %.2f", x, obs, chiCritical[1])
 	}
 

@@ -69,7 +69,7 @@ func TestSettingsMenuLayoutNoOverlapAllTabsAndDraw(t *testing.T) {
 
 		for i, w := range items {
 			b := w.Bounds()
-			if b.Size.Width <= 0 || b.Size.Height <= 0 {
+			if !(b.Size.Width > 0) || !(b.Size.Height > 0) {
 				t.Fatalf("tab %s widget %d has non-positive bounds: %+v", tab, i, b)
 			}
 			if !boundsInside(b, bounds) {
@@ -350,22 +350,22 @@ func TestSettingsMenuGamepadAloneChangesAndSavesEverySetting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Load: %v", err)
 	}
-	if math.Abs(reloaded.Audio.Master-0.80) > 1e-4 {
+	if !(math.Abs(reloaded.Audio.Master-0.80) <= 1e-4) {
 		t.Fatalf("Audio.Master = %v, want 0.80", reloaded.Audio.Master)
 	}
-	if math.Abs(reloaded.Audio.Groups["music"]-0.70) > 1e-4 {
+	if !(math.Abs(reloaded.Audio.Groups["music"]-0.70) <= 1e-4) {
 		t.Fatalf("Audio.Groups[music] = %v, want 0.70", reloaded.Audio.Groups["music"])
 	}
-	if math.Abs(reloaded.Audio.Groups["sfx"]-0.60) > 1e-4 {
+	if !(math.Abs(reloaded.Audio.Groups["sfx"]-0.60) <= 1e-4) {
 		t.Fatalf("Audio.Groups[sfx] = %v, want 0.60", reloaded.Audio.Groups["sfx"])
 	}
-	if math.Abs(reloaded.Audio.Groups["ui"]-0.50) > 1e-4 {
+	if !(math.Abs(reloaded.Audio.Groups["ui"]-0.50) <= 1e-4) {
 		t.Fatalf("Audio.Groups[ui] = %v, want 0.50", reloaded.Audio.Groups["ui"])
 	}
 	if reloaded.Audio.Mono == nil || !*reloaded.Audio.Mono {
 		t.Fatalf("Audio.Mono = %v, want true", reloaded.Audio.Mono)
 	}
-	if math.Abs(reloaded.Audio.Balance-0.30) > 1e-4 {
+	if !(math.Abs(reloaded.Audio.Balance-0.30) <= 1e-4) {
 		t.Fatalf("Audio.Balance = %v, want 0.30", reloaded.Audio.Balance)
 	}
 	if !reloaded.Display.Fullscreen || gamewidget.SettingsResolutionFrom(reloaded) != "1280x720" ||
@@ -389,16 +389,16 @@ func TestSettingsMenuGamepadAloneChangesAndSavesEverySetting(t *testing.T) {
 		!reloaded.Accessibility.EffectiveSoundCaptions() ||
 		reloaded.Accessibility.Caption.Size != save.CaptionSizeLarge ||
 		reloaded.Accessibility.Caption.Background != save.CaptionBackgroundBlue ||
-		math.Abs(reloaded.Accessibility.Caption.EffectiveBackgroundOpacity()-0.5) > 1e-4 ||
+		!(math.Abs(reloaded.Accessibility.Caption.EffectiveBackgroundOpacity()-0.5) <= 1e-4) ||
 		reloaded.Accessibility.Caption.TextColor != save.CaptionTextYellow ||
 		reloaded.Accessibility.Caption.EffectiveSpeakerColors() ||
-		math.Abs(reloaded.Accessibility.CaptionScale-1.5) > 1e-4 ||
+		!(math.Abs(reloaded.Accessibility.CaptionScale-1.5) <= 1e-4) ||
 		!reloaded.Accessibility.HighContrast ||
 		!reloaded.Accessibility.ReduceMotion ||
-		math.Abs(reloaded.Accessibility.ScreenShake-0.5) > 1e-4 ||
+		!(math.Abs(reloaded.Accessibility.ScreenShake-0.5) <= 1e-4) ||
 		!reloaded.Accessibility.ReduceFlashes ||
 		reloaded.Accessibility.ColorBlindMode != "deuteranopia" ||
-		math.Abs(reloaded.Accessibility.GameSpeed-0.75) > 1e-4 ||
+		!(math.Abs(reloaded.Accessibility.GameSpeed-0.75) <= 1e-4) ||
 		!reloaded.Accessibility.Invincibility ||
 		!reloaded.Accessibility.AutoAim ||
 		!reloaded.Accessibility.HoldToToggle {
@@ -406,10 +406,10 @@ func TestSettingsMenuGamepadAloneChangesAndSavesEverySetting(t *testing.T) {
 	}
 
 	// Verify Targets were applied too!
-	if math.Abs(float64(mixer.Master())-0.80) > 1e-3 || math.Abs(float64(mixer.Volume("music"))-0.70) > 1e-3 {
+	if !(math.Abs(float64(mixer.Master())-0.80) <= 1e-3) || !(math.Abs(float64(mixer.Volume("music"))-0.70) <= 1e-3) {
 		t.Fatalf("mixer master=%v music=%v, want 0.80, 0.70", mixer.Master(), mixer.Volume("music"))
 	}
-	if !mixer.Mono() || math.Abs(float64(mixer.Balance())-0.30) > 1e-3 {
+	if !mixer.Mono() || !(math.Abs(float64(mixer.Balance())-0.30) <= 1e-3) {
 		t.Fatalf("mixer mono=%v balance=%v, want true, 0.30", mixer.Mono(), mixer.Balance())
 	}
 	if appliedDisplay.Quality != "medium" || appliedLocale != "zh-Hans" || !appliedA11y.HighContrast {
@@ -471,7 +471,7 @@ func TestSettingsMenuMouseTouchAndKeyboardInteraction(t *testing.T) {
 	menu.OnTouch(core.TouchEvent{Phase: core.TouchStart, Touches: []core.Touch{{ID: 9, Position: tr.Origin, Changed: true}}})
 	menu.OnTouch(core.TouchEvent{Phase: core.TouchMove, Touches: []core.Touch{{ID: 9, Position: midPt, Changed: true}}})
 	menu.OnTouch(core.TouchEvent{Phase: core.TouchEnd, Touches: []core.Touch{{ID: 9, Position: midPt, Changed: true}}})
-	if math.Abs(menu.Settings().Audio.Master-0.5) > 0.05 {
+	if !(math.Abs(menu.Settings().Audio.Master-0.5) <= 0.05) {
 		t.Fatalf("Audio.Master after touch drag = %v, want ~0.5", menu.Settings().Audio.Master)
 	}
 
@@ -604,7 +604,7 @@ func TestSettingsMenuHidesWindowModeWhenPlatformCannotFullScreen(t *testing.T) {
 			// Verify layout bounds remain non-overlapping and inside bounds.
 			for i, w := range controls {
 				b := w.Bounds()
-				if b.Size.Width <= 0 || b.Size.Height <= 0 || !boundsInside(b, bounds) {
+				if !(b.Size.Width > 0) || !(b.Size.Height > 0) || !boundsInside(b, bounds) {
 					t.Fatalf("%s: control %d invalid bounds %+v", tc.name, i, b)
 				}
 				for j := i + 1; j < len(controls); j++ {
@@ -947,10 +947,10 @@ func TestSettingsMenuSaveUpdatesAssistCaptionsViewAndFlash(t *testing.T) {
 		// Assist observes every saved change immediately.
 		if !assist.CaptionsEnabled() || !assist.ChatterCaptionsEnabled() || !assist.SFXCaptionsEnabled() ||
 			assist.CaptionBackground() != save.CaptionBackgroundGray ||
-			math.Abs(assist.CaptionBackgroundOpacity()-0.7) > 1e-4 ||
+			!(math.Abs(assist.CaptionBackgroundOpacity()-0.7) <= 1e-4) ||
 			assist.TextScale() != 1.5 || !assist.ReduceMotion() ||
 			!assist.ReduceFlashes() || assist.ColorVision() != a11y.VisionProtanopia ||
-			math.Abs(assist.ColorBlindSeverity()-0.8) > 1e-4 ||
+			!(math.Abs(assist.ColorBlindSeverity()-0.8) <= 1e-4) ||
 			!assist.Invincibility() || !assist.AutoAim() || !assist.HoldToToggle() {
 			t.Fatalf("Assist did not observe SettingsMenu.Save: snap=%+v caption=%+v severity=%v", assist.Snapshot(), assist.CaptionSettings(), assist.ColorBlindSeverity())
 		}
@@ -1019,7 +1019,7 @@ func TestSettingsMenuAccessibilityFollowsPlatformAndOverrides(t *testing.T) {
 	textScale := controls[9].(*gamewidget.Slider)
 	highContrast := controls[10].(*gamewidget.Toggle)
 	reduceMotion := controls[11].(*gamewidget.Toggle)
-	if math.Abs(float64(textScale.Value)-1.5) > 1e-4 || !highContrast.Checked || !reduceMotion.Checked {
+	if !(math.Abs(float64(textScale.Value)-1.5) <= 1e-4) || !highContrast.Checked || !reduceMotion.Checked {
 		t.Fatalf("controls did not reflect platform env: scale=%v hc=%v rm=%v", textScale.Value, highContrast.Checked, reduceMotion.Checked)
 	}
 
@@ -1122,13 +1122,13 @@ func TestSettingsMenuAudioMonoAndBalanceControls(t *testing.T) {
 	menu.Navigator().SetFocus(balSlider)
 	menu.HandleAction(gamewidget.NavLeft)
 	menu.HandleAction(gamewidget.NavLeft)
-	if math.Abs(menu.Settings().Audio.Balance-(-0.2)) > 1e-4 || balSlider.Label != "Balance: L 20%" || math.Abs(float64(mixer.Balance())-(-0.2)) > 1e-3 {
+	if !(math.Abs(menu.Settings().Audio.Balance-(-0.2)) <= 1e-4) || balSlider.Label != "Balance: L 20%" || !(math.Abs(float64(mixer.Balance())-(-0.2)) <= 1e-3) {
 		t.Fatalf("after 2 left steps: bal=%v label=%q mixer=%v", menu.Settings().Audio.Balance, balSlider.Label, mixer.Balance())
 	}
 	for range 5 {
 		menu.HandleAction(gamewidget.NavRight)
 	}
-	if math.Abs(menu.Settings().Audio.Balance-0.3) > 1e-4 || balSlider.Label != "Balance: R 30%" || math.Abs(float64(mixer.Balance())-0.3) > 1e-3 {
+	if !(math.Abs(menu.Settings().Audio.Balance-0.3) <= 1e-4) || balSlider.Label != "Balance: R 30%" || !(math.Abs(float64(mixer.Balance())-0.3) <= 1e-3) {
 		t.Fatalf("after 5 right steps: bal=%v label=%q mixer=%v", menu.Settings().Audio.Balance, balSlider.Label, mixer.Balance())
 	}
 
@@ -1165,7 +1165,7 @@ func TestSettingsMenuControlsTabLookAndCameraRows(t *testing.T) {
 	}
 	for i, w := range controls {
 		b := w.Bounds()
-		if b.Size.Width <= 0 || b.Size.Height <= 0 || !boundsInside(b, bounds) {
+		if !(b.Size.Width > 0) || !(b.Size.Height > 0) || !boundsInside(b, bounds) {
 			t.Fatalf("control %d out of bounds: %+v", i, b)
 		}
 		for j := i + 1; j < len(controls); j++ {
@@ -1257,7 +1257,7 @@ func TestSettingsMenuControlsTabMotorAssists(t *testing.T) {
 	// Verify zero overlap and full containment in 960x540 viewport.
 	for i, w := range controls {
 		b := w.Bounds()
-		if b.Size.Width <= 0 || b.Size.Height <= 0 || !boundsInside(b, bounds) {
+		if !(b.Size.Width > 0) || !(b.Size.Height > 0) || !boundsInside(b, bounds) {
 			t.Fatalf("control %d out of bounds: %+v", i, b)
 		}
 		for j := i + 1; j < len(controls); j++ {

@@ -147,7 +147,7 @@ func TestFlowFieldSampleIgnoresWalls(t *testing.T) {
 	f.Build(g, pathfind.Cell{Col: 5, Row: 0})
 	// Beside the wall, the blend must still lead down around it, never into it.
 	dir, ok := f.Sample(math2d.Vec2{X: 2.95, Y: 1.5})
-	if !ok || dir.Y <= 0 {
+	if !ok || !(dir.Y > 0) {
 		t.Fatalf("Sample beside the wall = %v, %v; want downward", dir, ok)
 	}
 }

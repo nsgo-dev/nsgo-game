@@ -119,13 +119,13 @@ func TestImageProgressRadialPieClip(t *testing.T) {
 			a0 := -math.Pi / 2
 			wantLX := cx + r*float32(math.Cos(a0))
 			wantLY := cy + r*float32(math.Sin(a0))
-			if math.Abs(float64(line.X-wantLX)) > 1e-4 || math.Abs(float64(line.Y-wantLY)) > 1e-4 {
+			if !(math.Abs(float64(line.X-wantLX)) <= 1e-4) || !(math.Abs(float64(line.Y-wantLY)) <= 1e-4) {
 				t.Fatalf("pie LineTo = (%v,%v), want ray endpoint (%v,%v)", line.X, line.Y, wantLX, wantLY)
 			}
-			if arc.X != cx || arc.Y != cy || math.Abs(float64(arc.R-r)) > 1e-4 {
+			if arc.X != cx || arc.Y != cy || !(math.Abs(float64(arc.R-r)) <= 1e-4) {
 				t.Fatalf("arc center/radius = (%v,%v,%v), want (%v,%v,%v)", arc.X, arc.Y, arc.R, cx, cy, r)
 			}
-			if math.Abs(float64(arc.A0)-a0) > 1e-6 || math.Abs(float64(arc.A1)-tt.a1) > 1e-6 {
+			if !(math.Abs(float64(arc.A0)-a0) <= 1e-6) || !(math.Abs(float64(arc.A1)-tt.a1) <= 1e-6) {
 				t.Fatalf("arc angles = (%v,%v), want (%v,%v)", arc.A0, arc.A1, a0, tt.a1)
 			}
 			if arc.CCW != tt.ccw {
@@ -166,7 +166,7 @@ func TestImageProgressFractionGoldenOps(t *testing.T) {
 				clips++
 			}
 		}
-		if f.clipW < 0 {
+		if !(f.clipW >= 0) {
 			if clips != 0 {
 				t.Fatalf("fraction %v drew progress ops, want none", f.value)
 			}

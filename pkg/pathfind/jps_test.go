@@ -50,10 +50,10 @@ func TestJPSMatchesAStarExactOptimalRandomized(t *testing.T) {
 				}
 				verifyPath(t, g, path, start, goal, true, noCut)
 				computed := computePathCost(g, path, true)
-				if math.Abs(jpsCost-computed) > 1e-6 {
+				if !(math.Abs(jpsCost-computed) <= 1e-6) {
 					t.Fatalf("noCut=%v trial=%d: reported cost %v != path cost %v", noCut, trial, jpsCost, computed)
 				}
-				if math.Abs(jpsCost-optCost) > 1e-6 {
+				if !(math.Abs(jpsCost-optCost) <= 1e-6) {
 					t.Fatalf("noCut=%v density=%.2f trial=%d (%dx%d %v->%v): jpsCost=%.9f != astarCost=%.9f",
 						noCut, density, trial, cols, rows, start, goal, jpsCost, optCost)
 				}
@@ -84,7 +84,7 @@ func TestJPSCustomGridFuncAndCornerCases(t *testing.T) {
 	cut := pathfind.NewJPS()
 	cut.NoCornerCutting = false
 	path, cost, ok := cut.Find(gf, pathfind.Cell{Col: 0, Row: 0}, pathfind.Cell{Col: 1, Row: 1})
-	if !ok || math.Abs(cost-math.Sqrt2) > 1e-9 || !slices.Equal(path, []pathfind.Cell{{Col: 0, Row: 0}, {Col: 1, Row: 1}}) {
+	if !ok || !(math.Abs(cost-math.Sqrt2) <= 1e-9) || !slices.Equal(path, []pathfind.Cell{{Col: 0, Row: 0}, {Col: 1, Row: 1}}) {
 		t.Fatalf("corner cut gave (%v, %v, %v)", path, cost, ok)
 	}
 

@@ -724,19 +724,19 @@ tracks:
 
 	tl.Seek(800 * time.Millisecond)
 	doorPos := built.Objects["door"].Local.Pos
-	if doorPos.Y >= 1.95 {
+	if !(doorPos.Y < 1.95) {
 		t.Fatalf("hinged door did not swing down under gravity, y = %v", doorPos.Y)
 	}
 	shadowPos := built.Objects["shadow"].Local.Pos
-	if math.Abs(float64(shadowPos.X-doorPos.X)) > 1e-4 || math.Abs(float64(shadowPos.Z-doorPos.Z)) > 1e-4 {
+	if !(math.Abs(float64(shadowPos.X-doorPos.X)) <= 1e-4) || !(math.Abs(float64(shadowPos.Z-doorPos.Z)) <= 1e-4) {
 		t.Fatalf("copy track shadow xz = (%v, %v), want door xz (%v, %v)", shadowPos.X, shadowPos.Z, doorPos.X, doorPos.Z)
 	}
 	gaugeY := built.Objects["gauge"].Local.Pos.Y
-	if math.Abs(float64(gaugeY-doorPos.Y*0.5)) > 1e-3 {
+	if !(math.Abs(float64(gaugeY-doorPos.Y*0.5)) <= 1e-3) {
 		t.Fatalf("driver track gauge.y = %v, want %v", gaugeY, doorPos.Y*0.5)
 	}
 	badgeYAt800 := built.Objects["badge"].Local.Pos.Y
-	if math.Abs(float64(badgeYAt800-2.5)) < 1e-3 {
+	if !(math.Abs(float64(badgeYAt800-2.5)) >= 1e-3) {
 		t.Fatalf("parent track badge did not follow swinging door, y = %v", badgeYAt800)
 	}
 
@@ -795,7 +795,7 @@ tracks:
 			tl.Seek(250 * time.Millisecond)
 			crateNode := rig.built.Objects["crate"]
 			floorNode := rig.built.Objects["floor"]
-			if math.Abs(float64(crateNode.Local.Pos.Y-4)) > 1e-4 {
+			if !(math.Abs(float64(crateNode.Local.Pos.Y-4)) <= 1e-4) {
 				t.Fatalf("before start: crate node y = %v, want 4", crateNode.Local.Pos.Y)
 			}
 			if rig.world.Checksum() != initChecksum {
@@ -807,7 +807,7 @@ tracks:
 			endPos := crateNode.Local.Pos
 			endRot := crateNode.Local.Rot
 			endChecksum := rig.world.Checksum()
-			if endPos.Y >= 3.5 {
+			if !(endPos.Y < 3.5) {
 				t.Fatalf("at clip end: expected crate to have fallen, got y = %v", endPos.Y)
 			}
 			// Floor keeps its authored scale.
@@ -824,7 +824,7 @@ tracks:
 			}
 			// Scene doc was updated alongside the scene3d.Node.
 			crateDoc := &rig.doc.Layers[0].Objects[1]
-			if math.Abs(float64(crateDoc.Y-endPos.Y)) > 1e-4 {
+			if !(math.Abs(float64(crateDoc.Y-endPos.Y)) <= 1e-4) {
 				t.Fatalf("crate ObjectDoc.Y = %v, want %v", crateDoc.Y, endPos.Y)
 			}
 
@@ -833,10 +833,10 @@ tracks:
 			if rig.world.Checksum() != initChecksum {
 				t.Fatalf("after Reset: checksum %#x != init %#x", rig.world.Checksum(), initChecksum)
 			}
-			if math.Abs(float64(crateNode.Local.Pos.Y-4)) > 1e-4 {
+			if !(math.Abs(float64(crateNode.Local.Pos.Y-4)) <= 1e-4) {
 				t.Fatalf("after Reset: crate node y = %v, want 4", crateNode.Local.Pos.Y)
 			}
-			if math.Abs(float64(crateDoc.Y-4)) > 1e-4 {
+			if !(math.Abs(float64(crateDoc.Y-4)) <= 1e-4) {
 				t.Fatalf("after Reset: crate doc y = %v, want 4", crateDoc.Y)
 			}
 
@@ -862,7 +862,7 @@ tracks:
 		crateNode := rig.built.Objects["crate"]
 
 		tl.Seek(1500 * time.Millisecond)
-		if crateNode.Local.Pos.Y >= 3.5 {
+		if !(crateNode.Local.Pos.Y < 3.5) {
 			t.Fatalf("mid-clip crate should have fallen, got y = %v", crateNode.Local.Pos.Y)
 		}
 
@@ -870,10 +870,10 @@ tracks:
 		if rig.world.Checksum() != initChecksum {
 			t.Fatalf("after clip with hold=false: checksum %#x != init %#x", rig.world.Checksum(), initChecksum)
 		}
-		if math.Abs(float64(crateNode.Local.Pos.Y-4)) > 1e-4 {
+		if !(math.Abs(float64(crateNode.Local.Pos.Y-4)) <= 1e-4) {
 			t.Fatalf("after clip with hold=false: crate node y = %v, want 4", crateNode.Local.Pos.Y)
 		}
-		if math.Abs(float64(rig.doc.Layers[0].Objects[1].Y-4)) > 1e-4 {
+		if !(math.Abs(float64(rig.doc.Layers[0].Objects[1].Y-4)) <= 1e-4) {
 			t.Fatalf("after clip with hold=false: crate doc y = %v, want 4", rig.doc.Layers[0].Objects[1].Y)
 		}
 	})
@@ -901,11 +901,11 @@ tracks:
 			t.Fatalf("NewTimelinePlayer: %v", err)
 		}
 		tl.Seek(1500 * time.Millisecond)
-		if crateNode.Local.Pos.Y >= 3.5 {
+		if !(crateNode.Local.Pos.Y < 3.5) {
 			t.Fatalf("custom Node crate y = %v, want < 3.5", crateNode.Local.Pos.Y)
 		}
 		tl.Seek(250 * time.Millisecond)
-		if math.Abs(float64(crateNode.Local.Pos.Y-4)) > 1e-4 {
+		if !(math.Abs(float64(crateNode.Local.Pos.Y-4)) <= 1e-4) {
 			t.Fatalf("custom Node before start y = %v, want 4", crateNode.Local.Pos.Y)
 		}
 	})
@@ -954,17 +954,17 @@ tracks:
 
 		// Before animation clip (0.5s): physics pose wins.
 		tl.Seek(500 * time.Millisecond)
-		if crateNode.Local.Pos.Y >= 3.8 {
+		if !(crateNode.Local.Pos.Y < 3.8) {
 			t.Fatalf("at 0.5s expected simulated fall, got y = %v", crateNode.Local.Pos.Y)
 		}
 		// During animation clip (1.5s): animation overwrites physics pose to y = 9.
 		tl.Seek(1500 * time.Millisecond)
-		if math.Abs(float64(crateNode.Local.Pos.Y-9)) > 1e-3 {
+		if !(math.Abs(float64(crateNode.Local.Pos.Y-9)) <= 1e-3) {
 			t.Fatalf("at 1.5s expected animation override y=9, got %v", crateNode.Local.Pos.Y)
 		}
 		// After animation clip (2.5s): physics pose is visible again (crate rested near floor).
 		tl.Seek(2500 * time.Millisecond)
-		if crateNode.Local.Pos.Y >= 2.0 {
+		if !(crateNode.Local.Pos.Y < 2.0) {
 			t.Fatalf("at 2.5s expected simulated crate near floor, got y = %v", crateNode.Local.Pos.Y)
 		}
 	})
@@ -1055,10 +1055,10 @@ tracks:
 		tl1.Play()
 		stepPlayerTo(tl1, 1*time.Second)
 
-		if cr1.Pos.X < 1.5 {
+		if !(cr1.Pos.X >= 1.5) {
 			t.Fatalf("expected kinematic pusher to push crate to x >= 1.5, got x = %v", cr1.Pos.X)
 		}
-		if math.Abs(float64(b1.Objects["pusher"].Local.Pos.X-1.5)) > 1e-3 {
+		if !(math.Abs(float64(b1.Objects["pusher"].Local.Pos.X-1.5)) <= 1e-3) {
 			t.Fatalf("pusher node x = %v, want 1.5", b1.Objects["pusher"].Local.Pos.X)
 		}
 
@@ -1209,7 +1209,7 @@ tracks:
 		t.Fatalf("after the movers stop, pusher Vel = %+v and spinner AngVel = %+v, want zero", stepped.pusher.Vel, stepped.spinner.AngVel)
 	}
 	// The pusher stops touching the crate at x = 3; a crate launched at 4 m/s slides on well past that.
-	if stepped.crate.Pos.X < 3.3 {
+	if !(stepped.crate.Pos.X >= 3.3) {
 		t.Fatalf("crate x at 2s = %v, want the pusher to launch it beyond 3.3", stepped.crate.Pos.X)
 	}
 

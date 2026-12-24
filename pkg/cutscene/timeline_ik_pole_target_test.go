@@ -104,7 +104,7 @@ func TestTimelineIKPoleTargetChainSeekMatchesStepping(t *testing.T) {
 			}
 			n := built.Objects
 			assertKneeTowardsPole(t, "stepped", worldPos(n["hip"]), worldPos(n["knee"]), worldPos(n["ankle"]), worldPos(n["kneePole"]))
-			if kneeSide(built) <= 0 {
+			if !(kneeSide(built) > 0) {
 				t.Fatal("knee bends backwards")
 			}
 			tl.Seek(time.Second)

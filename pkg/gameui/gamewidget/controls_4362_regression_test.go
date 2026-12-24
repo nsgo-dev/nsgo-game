@@ -328,7 +328,7 @@ func TestColorPickerHexEditKeysHue360CompactBoundsAndCyclePart(t *testing.T) {
 			"alpha": cp.AlphaBounds(),
 			"hex":   cp.HexBounds(),
 		} {
-			if float32(r.Origin.Y+r.Size.Height) > float32(compact.Size.Height)+0.5 {
+			if !(float32(r.Origin.Y+r.Size.Height) <= float32(compact.Size.Height)+0.5) {
 				t.Fatalf("compact ColorPicker %s rect %+v overflows bounds %+v", name, r, compact)
 			}
 		}
@@ -342,7 +342,7 @@ func TestColorPickerHexEditKeysHue360CompactBoundsAndCyclePart(t *testing.T) {
 		root.OnPointerDown(core.Point{X: hb.Origin.X + hb.Size.Width - 0.1, Y: hb.Origin.Y + hb.Size.Height/2})
 		root.OnPointerMove(core.Point{X: hb.Origin.X + hb.Size.Width + 10, Y: hb.Origin.Y + hb.Size.Height/2})
 		h, _, _, _ := cp.HSV()
-		if math.Abs(float64(h-360)) > 1e-2 {
+		if !(math.Abs(float64(h-360)) <= 1e-2) {
 			t.Fatalf("Hue at right edge = %v, want 360", h)
 		}
 		root.OnPointerUp(boundsCenter(hb))
@@ -433,7 +433,7 @@ func TestSpinBoxEditingKeysArrowEscapeBlurCommitAndTinyStep(t *testing.T) {
 	// Tiny step with Precision == 0 must not round back to 0, and huge value must not overflow roundForStep.
 	tiny := NewSpinBox(0, 1, 1e-8)
 	tiny.StepBy(1)
-	if tiny.Value <= 0 {
+	if !(tiny.Value > 0) {
 		t.Fatalf("tiny step rounded back to 0: %v", tiny.Value)
 	}
 	huge := &SpinBox{Min: 0, Max: 1e305, Step: 1, Precision: 8, Value: 1e304}
@@ -510,7 +510,7 @@ func TestSplitContainerOffsetModeNegativeRatioThinGrabberAndA11y(t *testing.T) {
 		t.Fatalf("SetSplitOffset(0) before layout got FirstWidth=%v, want 0", scOff.FirstBounds().Size.Width)
 	}
 	scOff.StepSplit(1)
-	if !scOff.offsetSet || scOff.SplitOffset <= 0 {
+	if !scOff.offsetSet || !(scOff.SplitOffset > 0) {
 		t.Fatalf("StepSplit should stay in offset mode: offsetSet=%v SplitOffset=%v", scOff.offsetSet, scOff.SplitOffset)
 	}
 	// Thin grabber draw should not panic and should keep grip bar inside grabberBounds.

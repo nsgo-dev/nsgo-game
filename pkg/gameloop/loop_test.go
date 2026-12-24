@@ -65,7 +65,7 @@ func TestASecondRunsRateUpdatesAtTheFixedStep(t *testing.T) {
 				},
 				Draw: func(alpha float64) {
 					draws++
-					if alpha < 0 || alpha >= 1 {
+					if !(alpha >= 0) || !(alpha < 1) {
 						t.Errorf("draw %d: alpha %v, want it in [0, 1)", draws, alpha)
 					}
 				},
@@ -272,7 +272,7 @@ func TestDrawGetsHowFarTheFrameFallsIntoTheNextStep(t *testing.T) {
 		t.Fatalf("alphas %v, want %v", alphas, want)
 	}
 	for i := range want {
-		if math.Abs(alphas[i]-want[i]) > 1e-3 {
+		if !(math.Abs(alphas[i]-want[i]) <= 1e-3) {
 			t.Fatalf("alphas %v, want %v", alphas, want)
 		}
 	}
@@ -301,7 +301,7 @@ func TestAFrameAddsTheTimeSinceTheLastFrameUnsmoothed(t *testing.T) {
 	} {
 		app.Advance(frame.length)
 		got := alphas[len(alphas)-1]
-		if updates != frame.updates || math.Abs(got-frame.alpha) > 1e-9 {
+		if updates != frame.updates || !(math.Abs(got-frame.alpha) <= 1e-9) {
 			t.Fatalf("after a %v frame: %d updates and alpha %v, want %d and %v", frame.length, updates, got, frame.updates, frame.alpha)
 		}
 	}
@@ -344,7 +344,7 @@ func TestAFrameAddsTheGapBetweenTheDisplaysStamps(t *testing.T) {
 			t.Fatalf("the graph clock moved to %v", cx.Now().Sub(resumed))
 		}
 		got := alphas[len(alphas)-1]
-		if updates != frame.updates || math.Abs(got-frame.alpha) > 1e-9 {
+		if updates != frame.updates || !(math.Abs(got-frame.alpha) <= 1e-9) {
 			t.Fatalf("frame %s: %d updates and alpha %v, want %d and %v", frame.name, updates, got, frame.updates, frame.alpha)
 		}
 	}
@@ -511,7 +511,7 @@ func TestChangingRateOrMaxStepsInUpdateEnforcesCapMidFrame(t *testing.T) {
 				},
 				Draw: func(alpha float64) {
 					draws++
-					if alpha < 0 || alpha >= 1 {
+					if !(alpha >= 0) || !(alpha < 1) {
 						t.Errorf("draw %d: alpha %v, want it in [0, 1)", draws, alpha)
 					}
 				},
@@ -552,7 +552,7 @@ func TestMidFrameCapDropKeepsSubStepRemainder(t *testing.T) {
 	app := start(t, l)
 	// 50 whole 10 ms steps plus 4 ms remainder.
 	app.FastForward(504 * time.Millisecond)
-	if updates != 6 || len(alphas) != 1 || math.Abs(alphas[0]-0.4) > 1e-9 {
+	if updates != 6 || len(alphas) != 1 || !(math.Abs(alphas[0]-0.4) <= 1e-9) {
 		t.Fatalf("after hitch: updates=%d alphas=%v, want 6 and [0.4]", updates, alphas)
 	}
 	for i, dt := range dts {
@@ -562,7 +562,7 @@ func TestMidFrameCapDropKeepsSubStepRemainder(t *testing.T) {
 	}
 	// Next frame at the new 50 Hz (20 ms step): 4 ms carried remainder + 16 ms = 1 exact step, alpha 0.
 	app.FastForward(16 * time.Millisecond)
-	if updates != 7 || len(alphas) != 2 || math.Abs(alphas[1]) > 1e-9 {
+	if updates != 7 || len(alphas) != 2 || !(math.Abs(alphas[1]) <= 1e-9) {
 		t.Fatalf("after 16 ms at 50 Hz: updates=%d alphas=%v, want 7 and [0.4 0]", updates, alphas)
 	}
 	if dts[6] != 20*time.Millisecond {
@@ -782,7 +782,7 @@ func TestPauseFromUpdateEndsTheFramesUpdates(t *testing.T) {
 		},
 		Draw: func(alpha float64) {
 			draws++
-			if alpha < 0 || alpha >= 1 {
+			if !(alpha >= 0) || !(alpha < 1) {
 				t.Errorf("draw %d: alpha %v, want it in [0, 1)", draws, alpha)
 			}
 		},
@@ -826,7 +826,7 @@ func TestTimeScaleScalesSimulationWithTheFixedStep(t *testing.T) {
 				},
 				Draw: func(alpha float64) {
 					draws++
-					if alpha < 0 || alpha >= 1 {
+					if !(alpha >= 0) || !(alpha < 1) {
 						t.Errorf("draw %d: alpha %v, want it in [0, 1)", draws, alpha)
 					}
 				},

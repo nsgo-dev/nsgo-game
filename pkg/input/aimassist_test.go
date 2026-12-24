@@ -52,7 +52,7 @@ func TestAimAssist3DMagnetismAndSnap(t *testing.T) {
 	if !result.Found || result.Target.ID != "enemy" {
 		t.Fatalf("target = %#v", result.Target)
 	}
-	if result.Direction.X <= 0 || result.Direction.Z >= 0 {
+	if !(result.Direction.X > 0) || !(result.Direction.Z < 0) {
 		t.Fatalf("direction = %v, want pulled toward target", result.Direction)
 	}
 	snap := input.AimAssist{Strength: 1, OuterRadius: 0.5, Snap: true, SnapAngle: 0.3}

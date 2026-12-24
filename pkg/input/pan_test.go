@@ -304,7 +304,7 @@ func TestGestureSecondPinchStartsWithoutScaleJump(t *testing.T) {
 	g.OnTouch(twoTouches(core.TouchStart, 50, 50, 150, 50))
 	g.OnTouch(twoTouches(core.TouchMove, 25, 50, 175, 50))
 	g.Update(time.Millisecond)
-	if got := g.PinchStepScale(); math.Abs(got-1.5) > 1e-6 {
+	if got := g.PinchStepScale(); !(math.Abs(got-1.5) <= 1e-6) {
 		t.Fatalf("move-before-update PinchStepScale = %v, want 1.5", got)
 	}
 }
@@ -487,7 +487,7 @@ controls:
 	f1.Move(pt(140, 100))
 	f2.Move(pt(260, 100))
 	step()
-	if math.Abs(float64(cam.Zoom)-3) > 0.01 {
+	if !(math.Abs(float64(cam.Zoom)-3) <= 0.01) {
 		t.Fatalf("after pinch Zoom = %v, want 3", cam.Zoom)
 	}
 	if got := cam.ViewToWorld(midpoint); !nearPoint(beforePinch, got, 0.05) {

@@ -89,14 +89,14 @@ func TestCoarsePolyDetailReducesGraphOver3xAndPreservesTerrainElevation(t *testi
 		t.Fatalf("NavMesh.PolygonCount() = %d, want coarse len(m.Polygons) = %d", nm.PolygonCount(), len(m.Polygons))
 	}
 	ratio := float64(totalDetailTris) / float64(max(nm.PolygonCount(), 1))
-	if ratio < 3.0 {
+	if !(ratio >= 3.0) {
 		t.Fatalf("expected coarse NavPolys to reduce A* node count by >3x on undulating terrain, got %.2fx (%d polys vs %d detail tris)", ratio, nm.PolygonCount(), totalDetailTris)
 	}
 
 	// Verify TiledNavMesh also keeps coarse polygon count far below exploded detail triangle count.
 	tm := m.TiledNavMesh(8)
 	tiledRatio := float64(totalDetailTris) / float64(max(tm.PolygonCount(), 1))
-	if tiledRatio < 2.5 {
+	if !(tiledRatio >= 2.5) {
 		t.Fatalf("expected TiledNavMesh coarse polygons to stay well below detail tris, got %.2fx (%d tiled polys vs %d detail tris)", tiledRatio, tm.PolygonCount(), totalDetailTris)
 	}
 
@@ -118,7 +118,7 @@ func TestCoarsePolyDetailReducesGraphOver3xAndPreservesTerrainElevation(t *testi
 			t.Fatalf("NavMesh.FindPolygon(%v) failed", q)
 		}
 		hNM, okH := nm.GetPolyHeight(pi, pt[0], pt[1])
-		if !okH || math.Abs(float64(hNM-bakedY)) > 1e-2 || math.Abs(float64(hNM-want)) > float64(tol) {
+		if !okH || !(math.Abs(float64(hNM-bakedY)) <= 1e-2) || !(math.Abs(float64(hNM-want)) <= float64(tol)) {
 			t.Fatalf("NavMesh.GetPolyHeight(%v) = (%v, %v), want baked=%v terrain=%v +- %v", pt, hNM, okH, bakedY, want, tol)
 		}
 
@@ -127,7 +127,7 @@ func TestCoarsePolyDetailReducesGraphOver3xAndPreservesTerrainElevation(t *testi
 			t.Fatalf("TiledNavMesh.FindPolygon(%v) failed", q)
 		}
 		hTM, okH := tm.GetPolyHeight(ref, pt[0], pt[1])
-		if !okH || math.Abs(float64(hTM-bakedY)) > 1e-2 || math.Abs(float64(hTM-want)) > float64(tol) {
+		if !okH || !(math.Abs(float64(hTM-bakedY)) <= 1e-2) || !(math.Abs(float64(hTM-want)) <= float64(tol)) {
 			t.Fatalf("TiledNavMesh.GetPolyHeight(%v) = (%v, %v), want baked=%v terrain=%v +- %v", pt, hTM, okH, bakedY, want, tol)
 		}
 	}
@@ -136,7 +136,7 @@ func TestCoarsePolyDetailReducesGraphOver3xAndPreservesTerrainElevation(t *testi
 	start := math3d.Vec3{X: 2.5, Y: exactY(2.5, 2.5), Z: 2.5}
 	goal := math3d.Vec3{X: 13.5, Y: exactY(13.5, 13.5), Z: 13.5}
 	moveRes, ok := nm.MoveAlongSurface(start, math3d.Vec3{X: 8, Y: exactY(8, 8), Z: 8})
-	if !ok || math.Abs(float64(moveRes.Point.Y-exactY(moveRes.Point.X, moveRes.Point.Z))) > float64(tol) {
+	if !ok || !(math.Abs(float64(moveRes.Point.Y-exactY(moveRes.Point.X, moveRes.Point.Z))) <= float64(tol)) {
 		t.Fatalf("MoveAlongSurface on baked terrain = (%+v, %v), want Y near %v", moveRes, ok, exactY(moveRes.Point.X, moveRes.Point.Z))
 	}
 
@@ -150,10 +150,10 @@ func TestCoarsePolyDetailReducesGraphOver3xAndPreservesTerrainElevation(t *testi
 			t.Fatalf("NavMesh terrain FindPathWithPostProcess(%+v) failed", mode)
 		}
 		for _, wp := range resNM.Path {
-			if by, okB := bakedDetailHeightAt(m, wp.X, wp.Z); okB && math.Abs(float64(wp.Y-by)) > 0.02 {
+			if by, okB := bakedDetailHeightAt(m, wp.X, wp.Z); okB && !(math.Abs(float64(wp.Y-by)) <= 0.02) {
 				t.Fatalf("NavMesh terrain waypoint %v deviates from baked detail Y=%v (mode=%+v)", wp, by, mode)
 			}
-			if math.Abs(float64(wp.Y-exactY(wp.X, wp.Z))) > float64(tol) {
+			if !(math.Abs(float64(wp.Y-exactY(wp.X, wp.Z))) <= float64(tol)) {
 				t.Fatalf("NavMesh terrain waypoint %v deviates from terrain Y=%v (mode=%+v)", wp, exactY(wp.X, wp.Z), mode)
 			}
 		}
@@ -162,10 +162,10 @@ func TestCoarsePolyDetailReducesGraphOver3xAndPreservesTerrainElevation(t *testi
 			t.Fatalf("TiledNavMesh terrain FindPathWithPostProcess(%+v) failed", mode)
 		}
 		for _, wp := range resTM.Path {
-			if by, okB := bakedDetailHeightAt(m, wp.X, wp.Z); okB && math.Abs(float64(wp.Y-by)) > 0.02 {
+			if by, okB := bakedDetailHeightAt(m, wp.X, wp.Z); okB && !(math.Abs(float64(wp.Y-by)) <= 0.02) {
 				t.Fatalf("TiledNavMesh terrain waypoint %v deviates from baked detail Y=%v (mode=%+v)", wp, by, mode)
 			}
-			if math.Abs(float64(wp.Y-exactY(wp.X, wp.Z))) > float64(tol) {
+			if !(math.Abs(float64(wp.Y-exactY(wp.X, wp.Z))) <= float64(tol)) {
 				t.Fatalf("TiledNavMesh terrain waypoint %v deviates from terrain Y=%v (mode=%+v)", wp, exactY(wp.X, wp.Z), mode)
 			}
 		}
@@ -200,11 +200,11 @@ func TestCoarsePolyDetailReducesGraphOver3xAndPreservesTerrainElevation(t *testi
 		t.Fatal("expected detour path around obstacle on baked terrain")
 	}
 	for _, wp := range detour {
-		if wp.X > 6.6 && wp.X < 9.4 && wp.Z > 6.6 && wp.Z < 9.4 {
+		if !(wp.X <= 6.6) && !(wp.X >= 9.4) && !(wp.Z <= 6.6) && !(wp.Z >= 9.4) {
 			t.Fatalf("detour entered carved terrain obstacle at %v", wp)
 		}
 		by, okB := bakedDetailHeightAt(m, wp.X, wp.Z)
-		if !okB || math.Abs(float64(wp.Y-by)) > 0.02 {
+		if !okB || !(math.Abs(float64(wp.Y-by)) <= 0.02) {
 			t.Fatalf("carved terrain waypoint %v deviates from baked detail Y=%v (ok=%v)", wp, by, okB)
 		}
 	}

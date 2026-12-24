@@ -94,7 +94,7 @@ func TestTiledNavAgentArrivesDeterministically(t *testing.T) {
 			t.Fatalf("step %d: replay %v, want %v", i, second[i], first[i])
 		}
 	}
-	if got := first[len(first)-1]; got.Dist(math3d.Vec3{X: 14, Z: 4}) > 0.1 {
+	if got := first[len(first)-1]; !(got.Dist(math3d.Vec3{X: 14, Z: 4}) <= 0.1) {
 		t.Fatalf("final position %v, want target", got)
 	}
 }

@@ -74,7 +74,7 @@ func TestModifierValidationAndApply(t *testing.T) {
 		{Kind: input.ModifierScale, X: 0.5, Y: 3},
 		{Kind: input.ModifierNegate},
 	})
-	if math.Abs(float64(got.X)+1) > 1e-6 || math.Abs(float64(got.Y)+3) > 1e-6 {
+	if !(math.Abs(float64(got.X)+1) <= 1e-6) || !(math.Abs(float64(got.Y)+3) <= 1e-6) {
 		t.Fatalf("ApplyModifiers = %+v, want {-1 -3}", got)
 	}
 	// Non-finite / negative scale factors must be ignored safely without producing NaN/Inf.
@@ -443,7 +443,7 @@ func TestVectorSpecFourActionsStickAndModifiers(t *testing.T) {
 	a.Step()
 	v := a.Vector("move")
 	want := float32(math.Sqrt2 / 4) // unit diagonal * 0.5
-	if math.Abs(float64(v.X-want)) > 1e-5 || math.Abs(float64(v.Y-want)) > 1e-5 {
+	if !(math.Abs(float64(v.X-want)) <= 1e-5) || !(math.Abs(float64(v.Y-want)) <= 1e-5) {
 		t.Fatalf("Vector(move) = %+v, want {%v %v}", v, want, want)
 	}
 
@@ -457,7 +457,7 @@ func TestVectorSpecFourActionsStickAndModifiers(t *testing.T) {
 	a.OnGamepads([]gamepad.Pad{pad})
 	a.Step()
 	v = a.Vector("move")
-	if math.Abs(float64(v.X)-0.5) > 1e-5 || math.Abs(float64(v.Y)) > 1e-5 {
+	if !(math.Abs(float64(v.X)-0.5) <= 1e-5) || !(math.Abs(float64(v.Y)) <= 1e-5) {
 		t.Fatalf("Vector(move) stick = %+v, want {0.5 0}", v)
 	}
 
@@ -473,7 +473,7 @@ func TestVectorSpecFourActionsStickAndModifiers(t *testing.T) {
 	a.Step()
 	av := a.Vector("aim")
 	u := float32(math.Sqrt2 / 2)
-	if math.Abs(float64(av.X-u)) > 1e-5 || math.Abs(float64(av.Y+u)) > 1e-5 {
+	if !(math.Abs(float64(av.X-u)) <= 1e-5) || !(math.Abs(float64(av.Y+u)) <= 1e-5) {
 		t.Fatalf("Vector(aim) = %+v, want {%v %v}", av, u, -u)
 	}
 }
@@ -606,7 +606,7 @@ func TestPlayerContextsVectorAndPhaseIsolation(t *testing.T) {
 	if p0.Phase("hold") != input.PhaseStarted || p1.Phase("hold") != input.PhaseNone {
 		t.Fatalf("phases: p0=%v p1=%v", p0.Phase("hold"), p1.Phase("hold"))
 	}
-	if v0, v1 := p0.Vector("move"), p1.Vector("move"); v0.X <= 0 || v1.X != 0 {
+	if v0, v1 := p0.Vector("move"), p1.Vector("move"); !(v0.X > 0) || v1.X != 0 {
 		t.Fatalf("vectors: p0=%+v p1=%+v", v0, v1)
 	}
 	if !slices.Equal(p0.Contexts(), []string{"play"}) || len(p1.Contexts()) != 0 {
@@ -650,7 +650,7 @@ func TestStepZeroAllocsWithContextsTriggersAndVectors(t *testing.T) {
 		_ = a.Pressed("repeat")
 		_ = a.Vector("move")
 	})
-	if allocs > 0 {
+	if !(allocs <= 0) {
 		t.Fatalf("steady-state Step() + Phase + Vector allocated %v times per run, want 0", allocs)
 	}
 }
@@ -695,12 +695,12 @@ func TestVectorSpecStickSnapshotsOnStep(t *testing.T) {
 		t.Fatalf("Vector before Step() = %+v, want {0 0}", v)
 	}
 	a.Step()
-	if v := a.Vector("move"); math.Abs(float64(v.X)-1) > 1e-5 || v.Y != 0 {
+	if v := a.Vector("move"); !(math.Abs(float64(v.X)-1) <= 1e-5) || v.Y != 0 {
 		t.Fatalf("Vector after Step() = %+v, want {1 0}", v)
 	}
 	// Mid-step OnGamepads update must not mutate current step's snapshot.
 	a.OnGamepads(nil)
-	if v := a.Vector("move"); math.Abs(float64(v.X)-1) > 1e-5 || v.Y != 0 {
+	if v := a.Vector("move"); !(math.Abs(float64(v.X)-1) <= 1e-5) || v.Y != 0 {
 		t.Fatalf("Vector mid-step after OnGamepads(nil) = %+v, want {1 0}", v)
 	}
 	a.Step()

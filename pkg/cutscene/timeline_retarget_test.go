@@ -102,7 +102,7 @@ func TestGLTFClipRetargetsAClipFromAnotherModel(t *testing.T) {
 		tl.Seek(time.Duration(ms) * time.Millisecond)
 		for _, b := range bones {
 			src, dst := dir("walker", b[0], b[1]), dir("mannequin", b[2], b[3])
-			if d := src.Sub(dst).Len(); d > 2e-3 {
+			if d := src.Sub(dst).Len(); !(d <= 2e-3) {
 				t.Errorf("%dms: %s points %v, the walker's %s %v (off by %v)", ms, b[2], dst, b[0], src, d)
 			}
 		}

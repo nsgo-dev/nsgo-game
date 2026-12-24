@@ -92,7 +92,7 @@ func TestSweepFollowsSine(t *testing.T) {
 		shot := b.Shot
 		tSec := (time.Duration(shot) * interval).Seconds()
 		want := angle + float64(shot)*spin + sweep*math.Sin(2*math.Pi*tSec/period.Seconds()) + float64(i%2)*180
-		if d := angleDiff(float64(degrees(b.Heading)), want); math.Abs(d) > 1e-3 {
+		if d := angleDiff(float64(degrees(b.Heading)), want); !(math.Abs(d) <= 1e-3) {
 			t.Errorf("shot %d bullet %d heading %v°, want %v°", shot, i%2, degrees(b.Heading), math.Remainder(want, 360))
 		}
 		if i >= 2 && i%2 == 0 && angleDiff(float64(degrees(b.Heading)), float64(degrees(f.Bullets()[i-2].Heading))) < 0 {
@@ -113,7 +113,7 @@ func TestSweepFollowsSine(t *testing.T) {
 	}
 	for _, b := range f.Bullets() {
 		want := 30 * math.Sin(2*math.Pi*float64(b.Shot%3)/3)
-		if h := float64(degrees(b.Heading)); math.Abs(angleDiff(h, want)) > 1e-3 {
+		if h := float64(degrees(b.Heading)); !(math.Abs(angleDiff(h, want)) <= 1e-3) {
 			t.Fatalf("shot %d heading %v°, want %v°", b.Shot, h, want)
 		}
 	}
@@ -201,12 +201,12 @@ patterns:
 	}
 	// The shell moved down at 100 points a second for exactly its 500ms lifetime before it split.
 	splitAt := math2d.Vec2{X: 30, Y: 90}
-	if last.Y >= splitAt.Y || last.Y < splitAt.Y-100*float32(step.Seconds())-1e-3 {
+	if !(last.Y < splitAt.Y) || !(last.Y >= splitAt.Y-100*float32(step.Seconds())-1e-3) {
 		t.Fatalf("shell last seen at %v, want within a step before %v", last, splitAt)
 	}
 	for i, b := range f.Bullets() {
 		// The ring is turned to the shell's heading, 90°.
-		if want := float64(90 + i*90); math.Abs(angleDiff(float64(degrees(b.Heading)), want)) > 1e-3 {
+		if want := float64(90 + i*90); !(math.Abs(angleDiff(float64(degrees(b.Heading)), want)) <= 1e-3) {
 			t.Errorf("child %d heading %v°, want %v°", i, degrees(b.Heading), math.Remainder(want, 360))
 		}
 		from := b.Pos().Sub(math2d.Vec2{X: b.Velocity().X * float32(b.Age.Seconds()), Y: b.Velocity().Y * float32(b.Age.Seconds())})
@@ -298,7 +298,7 @@ func TestSplitChainsAndRunsWholeSubPattern(t *testing.T) {
 		e.Update(step)
 	}
 	for i, want := range []float64{25, 35, 45} {
-		if h := float64(degrees(f.Bullets()[i].Heading)); math.Abs(angleDiff(h, want)) > 1e-3 {
+		if h := float64(degrees(f.Bullets()[i].Heading)); !(math.Abs(angleDiff(h, want)) <= 1e-3) {
 			t.Errorf("fan bullet %d heading %v°, want %v°", i, h, want)
 		}
 	}

@@ -40,7 +40,7 @@ func TestNewNormalizes(t *testing.T) {
 	}
 	for _, c := range cases {
 		n := idle.New(c.in)
-		if n.Exponent() != c.e || math.Abs(n.Mantissa()-c.m) > 1e-14 {
+		if n.Exponent() != c.e || !(math.Abs(n.Mantissa()-c.m) <= 1e-14) {
 			t.Errorf("New(%g) = %g×10^%d, want %g×10^%d", c.in, n.Mantissa(), n.Exponent(), c.m, c.e)
 		}
 		if got := n.String(); c.text != "" && got != c.text {
@@ -139,7 +139,7 @@ func TestDivByZeroPanics(t *testing.T) {
 func TestSaturation(t *testing.T) {
 	top := idle.NewExp(9, idle.MaxExponent)
 	got := top.Mul(idle.New(100))
-	if got.Exponent() != idle.MaxExponent || got.Mantissa() >= 10 || got.Mantissa() < 9.99 {
+	if got.Exponent() != idle.MaxExponent || !(got.Mantissa() < 10) || !(got.Mantissa() >= 9.99) {
 		t.Errorf("overflow = %g×10^%d, want saturation", got.Mantissa(), got.Exponent())
 	}
 	if got := top.Neg().Mul(top); got.Sign() != -1 || got.Exponent() != idle.MaxExponent {
@@ -467,7 +467,7 @@ func FuzzParse(f *testing.F) {
 		if back != n || back.String() != text {
 			t.Fatalf("Parse(%q) = %v does not round trip through %q: %v", s, n, text, back)
 		}
-		if n.Sign() != 0 && (n.Abs().Mantissa() < 1 || n.Abs().Mantissa() >= 10) {
+		if n.Sign() != 0 && (!(n.Abs().Mantissa() >= 1) || !(n.Abs().Mantissa() < 10)) {
 			t.Fatalf("Parse(%q) mantissa %g is not normalized", s, n.Mantissa())
 		}
 	})

@@ -109,7 +109,7 @@ func FuzzBake(f *testing.F) {
 				for k := range 32 {
 					a := float64(k) * math.Pi / 16
 					q := [2]float64{c[0] + rr*math.Cos(a), c[1] + rr*math.Sin(a)}
-					if rr > 0 && !onEdge(src, q, band) && (!inside(src.Outlines, q) || inside(src.Obstacles, q)) {
+					if !(rr <= 0) && !onEdge(src, q, band) && (!inside(src.Outlines, q) || inside(src.Obstacles, q)) {
 						t.Fatalf("polygon %d centroid %v is within %v of the blocked point %v, want at least %v", i, c, rr, q, radius)
 					}
 				}

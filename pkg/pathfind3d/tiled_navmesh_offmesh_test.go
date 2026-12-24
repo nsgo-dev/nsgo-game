@@ -76,7 +76,7 @@ func TestTiledNavMesh3DOffMeshOneWayLedgeDropNeverReversed(t *testing.T) {
 	}
 
 	// Raycast must ignore off-mesh links and stop at the ledge edge.
-	if hit, blocked := tm.Raycast(start, goal); !blocked || !hit.Hit || hit.Point.X > 8.05 {
+	if hit, blocked := tm.Raycast(start, goal); !blocked || !hit.Hit || !(hit.Point.X <= 8.05) {
 		t.Fatalf("Raycast should stop at ledge edge, got hit=%+v blocked=%v", hit, blocked)
 	}
 }

@@ -32,9 +32,9 @@ func vec3Ptr(x, y, z float32) *[3]float32 { return &[3]float32{x, y, z} }
 
 func assertVec3Near(t *testing.T, label string, got, want math3d.Vec3, tol float32) {
 	t.Helper()
-	if math.Abs(float64(got.X-want.X)) > float64(tol) ||
-		math.Abs(float64(got.Y-want.Y)) > float64(tol) ||
-		math.Abs(float64(got.Z-want.Z)) > float64(tol) {
+	if !(math.Abs(float64(got.X-want.X)) <= float64(tol)) ||
+		!(math.Abs(float64(got.Y-want.Y)) <= float64(tol)) ||
+		!(math.Abs(float64(got.Z-want.Z)) <= float64(tol)) {
 		t.Fatalf("%s = %v, want %v (tol %v)", label, got, want, tol)
 	}
 }
@@ -46,10 +46,10 @@ func assertQuatNear(t *testing.T, label string, got, want math3d.Quat, tol float
 	if dot < 0 {
 		w = math3d.Quat{X: -w.X, Y: -w.Y, Z: -w.Z, W: -w.W}
 	}
-	if math.Abs(float64(g.X-w.X)) > float64(tol) ||
-		math.Abs(float64(g.Y-w.Y)) > float64(tol) ||
-		math.Abs(float64(g.Z-w.Z)) > float64(tol) ||
-		math.Abs(float64(g.W-w.W)) > float64(tol) {
+	if !(math.Abs(float64(g.X-w.X)) <= float64(tol)) ||
+		!(math.Abs(float64(g.Y-w.Y)) <= float64(tol)) ||
+		!(math.Abs(float64(g.Z-w.Z)) <= float64(tol)) ||
+		!(math.Abs(float64(g.W-w.W)) <= float64(tol)) {
 		t.Fatalf("%s = %v, want %v (tol %v)", label, g, w, tol)
 	}
 }
@@ -58,10 +58,10 @@ func assertCamNear(t *testing.T, label string, got, want scene3d.Camera, tol flo
 	t.Helper()
 	assertVec3Near(t, label+".Pos", got.Pos, want.Pos, tol)
 	assertQuatNear(t, label+".Rot", got.Rot, want.Rot, tol)
-	if math.Abs(float64(got.Projection.FOVY-want.Projection.FOVY)) > float64(tol) {
+	if !(math.Abs(float64(got.Projection.FOVY-want.Projection.FOVY)) <= float64(tol)) {
 		t.Fatalf("%s.FOVY = %v, want %v", label, got.Projection.FOVY, want.Projection.FOVY)
 	}
-	if math.Abs(float64(got.Projection.Aspect-want.Projection.Aspect)) > float64(tol) {
+	if !(math.Abs(float64(got.Projection.Aspect-want.Projection.Aspect)) <= float64(tol)) {
 		t.Fatalf("%s.Aspect = %v, want %v", label, got.Projection.Aspect, want.Projection.Aspect)
 	}
 }
@@ -331,7 +331,7 @@ func TestTimeline3DCameraActionsActorsBlendOutAndSeekEquality(t *testing.T) {
 		t.Fatal("Camera3D returned false")
 	}
 	assertVec3Near(t, "shot1.Pos", cam1.Pos, math3d.Vec3{X: 0, Y: 4, Z: 12}, 1e-3)
-	if math.Abs(float64(cam1.Projection.FOVY-math3d.DegToRad(55))) > 1e-4 {
+	if !(math.Abs(float64(cam1.Projection.FOVY-math3d.DegToRad(55))) <= 1e-4) {
 		t.Fatalf("shot1.FOVY = %v, want 55deg", cam1.Projection.FOVY)
 	}
 	heroZ1 := float32(6 * (1 - cutscene.EaseInOut.At(0.25)))
@@ -351,7 +351,7 @@ func TestTimeline3DCameraActionsActorsBlendOutAndSeekEquality(t *testing.T) {
 	stepTo(3 * time.Second)
 	cam3, _ := stepPlayer.Camera3D()
 	assertVec3Near(t, "move1@3s.Pos", cam3.Pos, math3d.Vec3{X: 1.5, Y: 3.5, Z: 9}, 1e-3)
-	if math.Abs(float64(cam3.Projection.FOVY-math3d.DegToRad(50))) > 1e-3 {
+	if !(math.Abs(float64(cam3.Projection.FOVY-math3d.DegToRad(50))) <= 1e-3) {
 		t.Fatalf("move1@3s.FOVY = %v, want 50deg", cam3.Projection.FOVY)
 	}
 	seekPlayer.Seek(3 * time.Second)
@@ -387,7 +387,7 @@ func TestTimeline3DCameraActionsActorsBlendOutAndSeekEquality(t *testing.T) {
 		t.Fatal("ActorPose3D(hero) returned false")
 	}
 	assertVec3Near(t, "hero_path@7s.Pos", heroPos7, math3d.Vec3{X: 1, Y: 0, Z: 0}, 1e-2)
-	if math.Abs(float64(heroYaw7-(-math.Pi/2))) > 1e-2 {
+	if !(math.Abs(float64(heroYaw7-(-math.Pi/2))) <= 1e-2) {
 		t.Fatalf("hero_path@7s.Yaw = %v, want -pi/2 (facing +X)", heroYaw7)
 	}
 	seekPlayer.Seek(7 * time.Second)
@@ -398,7 +398,7 @@ func TestTimeline3DCameraActionsActorsBlendOutAndSeekEquality(t *testing.T) {
 	stepTo(8500 * time.Millisecond)
 	cam85, _ := stepPlayer.Camera3D()
 	assertVec3Near(t, "useCamera@8.5s.Pos", cam85.Pos, math3d.Vec3{X: 0, Y: 5, Z: -8}, 1e-3)
-	if math.Abs(float64(cam85.Projection.FOVY-math3d.DegToRad(40))) > 1e-4 {
+	if !(math.Abs(float64(cam85.Projection.FOVY-math3d.DegToRad(40))) <= 1e-4) {
 		t.Fatalf("useCamera@8.5s.FOVY = %v, want 40deg", cam85.Projection.FOVY)
 	}
 
@@ -1011,7 +1011,7 @@ func TestTimeline3DDegenerateGeometryBlendOutShortestArcAndSceneIs3D(t *testing.
 	// Shortest-arc check at t = 1s (midpoint of 170 -> -170 deg is +-180 deg = +-pi rad, NOT 0).
 	tl.Seek(time.Second)
 	_, midYaw, _ := tl.ActorPose3D("hero")
-	if math.Abs(math.Abs(float64(midYaw))-math.Pi) > 1e-3 {
+	if !(math.Abs(math.Abs(float64(midYaw))-math.Pi) <= 1e-3) {
 		t.Fatalf("shortest-arc midYaw = %v rad, want +-pi", midYaw)
 	}
 
@@ -1391,7 +1391,7 @@ func TestTimeline3DUseCameraCarriesLensShift(t *testing.T) {
 	if !ok {
 		t.Fatal("Camera3D() returned ok=false during blendOut")
 	}
-	if math.Abs(float64(mid.Projection.ShiftX-0.1)) > 1e-5 || math.Abs(float64(mid.Projection.ShiftY-0.15)) > 1e-5 {
+	if !(math.Abs(float64(mid.Projection.ShiftX-0.1)) <= 1e-5) || !(math.Abs(float64(mid.Projection.ShiftY-0.15)) <= 1e-5) {
 		t.Fatalf("blendOut midpoint shift = (%v, %v), want (0.1, 0.15)", mid.Projection.ShiftX, mid.Projection.ShiftY)
 	}
 }

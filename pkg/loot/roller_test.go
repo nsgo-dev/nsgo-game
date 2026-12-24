@@ -74,7 +74,7 @@ func TestDropsFollowWeights(t *testing.T) {
 	probs := lib.Chances("chest")
 	want := []float64{0.5, 0.3, 0.15, 0.04, 0.01}
 	for i := range want {
-		if math.Abs(probs[i]-want[i]) > 1e-12 {
+		if !(math.Abs(probs[i]-want[i]) <= 1e-12) {
 			t.Fatalf("Chances = %v, want %v", probs, want)
 		}
 	}
@@ -102,7 +102,7 @@ func TestDropsFollowWeights(t *testing.T) {
 				t.Fatalf("one pick produced %d drops", len(buf))
 			}
 		}
-		if x := chiSquare(observed, want, n); x > chiCritical[len(want)-1] {
+		if x := chiSquare(observed, want, n); !(x <= chiCritical[len(want)-1]) {
 			t.Errorf("seed %d: chi-square %.2f over %v exceeds %.2f", seed, x, observed, chiCritical[len(want)-1])
 		}
 	}
@@ -180,10 +180,10 @@ func TestNestedTablesFollowCombinedWeights(t *testing.T) {
 		}
 		gemRolls[gems]++
 	}
-	if x := chiSquare(observed, want, 2*n); x > chiCritical[2] {
+	if x := chiSquare(observed, want, 2*n); !(x <= chiCritical[2]) {
 		t.Errorf("chi-square %.2f over %v exceeds %.2f", x, observed, chiCritical[2])
 	}
-	if x := chiSquare(gemRolls, []float64{1.0 / 3, 1.0 / 3, 1.0 / 3}, n); x > chiCritical[2] {
+	if x := chiSquare(gemRolls, []float64{1.0 / 3, 1.0 / 3, 1.0 / 3}, n); !(x <= chiCritical[2]) {
 		t.Errorf("gem rolls %v are not uniform over 0..2 (chi-square %.2f)", gemRolls, x)
 	}
 }
@@ -289,7 +289,7 @@ tables:
 	for _, g := range gaps[1:] {
 		total += g
 	}
-	if x := chiSquare(gaps[1:], want, total); x > chiCritical[4] {
+	if x := chiSquare(gaps[1:], want, total); !(x <= chiCritical[4]) {
 		t.Errorf("gap distribution %v (chi-square %.2f) does not match %v", gaps[1:], x, want)
 	}
 }
@@ -336,7 +336,7 @@ tables:
 		p := (1 + ramp) / (100 + ramp)
 		got := float64(hits[n]) / float64(reached[n])
 		se := math.Sqrt(p * (1 - p) / float64(reached[n]))
-		if z := math.Abs(got-p) / se; z > 4.5 {
+		if z := math.Abs(got-p) / se; !(z <= 4.5) {
 			t.Errorf("pick %d: hit rate %.4f over %d, want %.4f (z=%.2f)", n, got, reached[n], p, z)
 		}
 	}

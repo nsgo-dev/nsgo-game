@@ -95,7 +95,7 @@ func TestTiledNavMeshBoxObstacleDetourAndRestore(t *testing.T) {
 	if len(detour) <= 2 {
 		t.Fatalf("expected detour with corners around box, got %v", detour)
 	}
-	if pathLen2D(detour) <= origLen+1.0 {
+	if !(pathLen2D(detour) > origLen+1.0) {
 		t.Fatalf("expected detour longer than straight path: detour=%v orig=%v", pathLen2D(detour), origLen)
 	}
 	for i := 1; i < len(detour); i++ {
@@ -171,7 +171,7 @@ func TestTiledNavMeshMatchesUntiledPathsAcrossBorders(t *testing.T) {
 			}
 			uLen := pathLen2D(up)
 			tLen := pathLen2D(tp)
-			if math.Abs(uLen-tLen) > 1e-2 {
+			if !(math.Abs(uLen-tLen) <= 1e-2) {
 				t.Fatalf("path length mismatch: untiled=%.4f (%v) vs tiled=%.4f (%v)", uLen, up, tLen, tp)
 			}
 			if len(up) != len(tp) {
@@ -199,7 +199,7 @@ func TestTiledNavMeshObstacleShapesAndModes(t *testing.T) {
 		t.Fatal("circle center should be unwalkable")
 	}
 	path, ok := tm.FindPath(pt2(10, 40), pt2(110, 40))
-	if !ok || pathLen2D(path) <= 100.5 {
+	if !ok || !(pathLen2D(path) > 100.5) {
 		t.Fatalf("expected detour around circle, got ok=%v len=%.2f path=%v", ok, pathLen2D(path), path)
 	}
 	tm.RemoveObstacle(cid)
@@ -398,8 +398,8 @@ func TestTiledNavMeshSpatialQueriesAndRaycast(t *testing.T) {
 	if !ok || !ref.Valid() {
 		t.Fatal("NearestPoint inside obstacle failed")
 	}
-	if math.Abs(float64(pt.X-70)) > 0.1 && math.Abs(float64(pt.X-90)) > 0.1 &&
-		math.Abs(float64(pt.Y-70)) > 0.1 && math.Abs(float64(pt.Y-90)) > 0.1 {
+	if !(math.Abs(float64(pt.X-70)) <= 0.1) && !(math.Abs(float64(pt.X-90)) <= 0.1) &&
+		!(math.Abs(float64(pt.Y-70)) <= 0.1) && !(math.Abs(float64(pt.Y-90)) <= 0.1) {
 		t.Fatalf("expected snapped point on obstacle boundary, got %v", pt)
 	}
 
@@ -415,7 +415,7 @@ func TestTiledNavMeshSpatialQueriesAndRaycast(t *testing.T) {
 		t.Fatalf("expected clear raycast across tiles, got %+v", hitClear)
 	}
 	hitBlocked, obsBlocked := tm.Raycast(pt2(10, 80), pt2(150, 80))
-	if !obsBlocked || !hitBlocked.Hit || math.Abs(float64(hitBlocked.Point.X-70)) > 0.2 {
+	if !obsBlocked || !hitBlocked.Hit || !(math.Abs(float64(hitBlocked.Point.X-70)) <= 0.2) {
 		t.Fatalf("expected raycast to hit box at x=70, got %+v", hitBlocked)
 	}
 }
@@ -549,7 +549,7 @@ func TestTiledNavMeshTightenRespectsCheapRoadCost(t *testing.T) {
 		t.Fatalf("tightenTiledPath2D erroneously shortcut across higher-cost implicit NavAreaDefault: %v", res.Path)
 	}
 	for _, p := range res.Path {
-		if p.X < 21 && p.Y > 11 && p.Y < 21 {
+		if !(p.X >= 21) && !(p.Y <= 11) && !(p.Y >= 21) {
 			t.Fatalf("path entered expensive default interior at %v: %v", p, res.Path)
 		}
 	}

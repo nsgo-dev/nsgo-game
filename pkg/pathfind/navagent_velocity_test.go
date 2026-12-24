@@ -39,7 +39,7 @@ func TestNavAgentStepWithDesiredVelocityMatchesStep(t *testing.T) {
 	for step := range 600 {
 		ref.Step(dt)
 		ext.StepWithVelocity(ext.DesiredVelocity(), dt)
-		if d := dist2D(ref.Pos(), ext.Pos()); d > 1e-3 {
+		if d := dist2D(ref.Pos(), ext.Pos()); !(d <= 1e-3) {
 			t.Fatalf("step %d: StepWithVelocity(DesiredVelocity()) at %v diverged from Step at %v by %.5f", step, ext.Pos(), ref.Pos(), d)
 		}
 		if ref.State() != ext.State() {
@@ -65,14 +65,14 @@ func TestNavAgentDesiredVelocityPointsAtNextCorner(t *testing.T) {
 	agent.SetTarget(pt(9, 1))
 	v := agent.DesiredVelocity()
 	corner, _ := agent.NextCorner()
-	if s := speed2D(v); math.Abs(s-10) > 1e-3 {
+	if s := speed2D(v); !(math.Abs(s-10) <= 1e-3) {
 		t.Fatalf("DesiredVelocity speed = %.4f, want MaxSpeed 10", s)
 	}
 	dx, dy := float64(corner.X-agent.Pos().X), float64(corner.Y-agent.Pos().Y)
 	vx, vy := float64(v.X), float64(v.Y)
 	cross := (vx*dy - vy*dx) / (math.Hypot(vx, vy) * math.Hypot(dx, dy))
 	dot := vx*dx + vy*dy
-	if math.Abs(cross) > 1e-3 || dot <= 0 {
+	if !(math.Abs(cross) <= 1e-3) || !(dot > 0) {
 		t.Fatalf("DesiredVelocity %v does not point at next corner %v", v, corner)
 	}
 }
@@ -87,7 +87,7 @@ func TestNavAgentStepWithVelocityClampsAndStaysOnMesh(t *testing.T) {
 	// An avoidance result far above MaxSpeed pointing out of the mesh through the left wall.
 	push := pt(-1000, 0)
 	agent.StepWithVelocity(push, dt)
-	if s, maxS := speed2D(agent.Vel()), float64(cfg.MaxAcceleration)*dt.Seconds()+1e-4; s > maxS {
+	if s, maxS := speed2D(agent.Vel()), float64(cfg.MaxAcceleration)*dt.Seconds()+1e-4; !(s <= maxS) {
 		t.Fatalf("speed after one step = %.4f, want <= MaxAcceleration*dt %.4f", s, maxS)
 	}
 	for step := range 120 {
@@ -95,7 +95,7 @@ func TestNavAgentStepWithVelocityClampsAndStaysOnMesh(t *testing.T) {
 		if !mesh.Contains(agent.Pos()) {
 			t.Fatalf("step %d: agent left navmesh at %v", step, agent.Pos())
 		}
-		if s := speed2D(agent.Vel()); s > float64(cfg.MaxSpeed)+1e-4 {
+		if s := speed2D(agent.Vel()); !(s <= float64(cfg.MaxSpeed)+1e-4) {
 			t.Fatalf("step %d: speed %.4f exceeds MaxSpeed", step, s)
 		}
 	}
@@ -103,7 +103,7 @@ func TestNavAgentStepWithVelocityClampsAndStaysOnMesh(t *testing.T) {
 	// Non-finite velocities are treated as zero: the agent decelerates instead of jumping.
 	before := agent.Pos()
 	agent.StepWithVelocity(pt(float32(math.NaN()), float32(math.Inf(1))), dt)
-	if p := agent.Pos(); math.IsNaN(float64(p.X)) || math.IsNaN(float64(p.Y)) || dist2D(p, before) > float64(cfg.MaxSpeed)*dt.Seconds()+1e-4 {
+	if p := agent.Pos(); math.IsNaN(float64(p.X)) || math.IsNaN(float64(p.Y)) || !(dist2D(p, before) <= float64(cfg.MaxSpeed)*dt.Seconds()+1e-4) {
 		t.Fatalf("non-finite velocity moved agent from %v to %v", before, p)
 	}
 
@@ -174,10 +174,10 @@ func TestNavAgentCollectBoundarySegmentsAndZeroAllocs(t *testing.T) {
 	}
 	// The doorway opening [4,6] on x=10 must NOT be covered by a wall segment.
 	for _, s := range segs {
-		if math.Abs(float64(s.A.X-10)) < 1e-3 && math.Abs(float64(s.B.X-10)) < 1e-3 {
+		if !(math.Abs(float64(s.A.X-10)) >= 1e-3) && !(math.Abs(float64(s.B.X-10)) >= 1e-3) {
 			lo := min(float64(s.A.Y), float64(s.B.Y))
 			hi := max(float64(s.A.Y), float64(s.B.Y))
-			if hi > 4.01 && lo < 5.99 {
+			if !(hi <= 4.01) && !(lo >= 5.99) {
 				t.Fatalf("doorway opening was falsely emitted as boundary wall: %v -> %v", s.A, s.B)
 			}
 		}
@@ -219,12 +219,12 @@ func TestNavAgentMoveOnSurfaceAndGroupStepWithVelocities(t *testing.T) {
 
 	// Move across shared edge into polygon 1.
 	p := a.MoveOnSurface(pt(11, 5))
-	if math.Abs(float64(p.X-11)) > 1e-3 || math.Abs(float64(p.Y-5)) > 1e-3 {
+	if !(math.Abs(float64(p.X-11)) <= 1e-3) || !(math.Abs(float64(p.Y-5)) <= 1e-3) {
 		t.Fatalf("MoveOnSurface across portal = %v, want (11,5)", p)
 	}
 	// Pushing outside the mesh must clamp strictly onto the boundary.
 	clamped := a.MoveOnSurface(pt(11, -5))
-	if mesh.FindPolygon(clamped) < 0 || math.Abs(float64(clamped.Y)) > 1e-3 {
+	if mesh.FindPolygon(clamped) < 0 || !(math.Abs(float64(clamped.Y)) <= 1e-3) {
 		t.Fatalf("MoveOnSurface out-of-mesh did not clamp to wall: %v", clamped)
 	}
 	// Non-finite target leaves position unchanged.

@@ -355,16 +355,16 @@ func TestCustomContainerRadialLayoutAndSpatialNavigation(t *testing.T) {
 	southX, southY := centerOf(buttons[1].Bounds())
 	westX, westY := centerOf(buttons[2].Bounds())
 	northX, northY := centerOf(buttons[3].Bounds())
-	if math.Abs(float64(eastX-200)) > 1 || math.Abs(float64(eastY-120)) > 1 {
+	if !(math.Abs(float64(eastX-200)) <= 1) || !(math.Abs(float64(eastY-120)) <= 1) {
 		t.Fatalf("east center = (%v,%v), want ~(200,120)", eastX, eastY)
 	}
-	if math.Abs(float64(southX-120)) > 1 || math.Abs(float64(southY-200)) > 1 {
+	if !(math.Abs(float64(southX-120)) <= 1) || !(math.Abs(float64(southY-200)) <= 1) {
 		t.Fatalf("south center = (%v,%v), want ~(120,200)", southX, southY)
 	}
-	if math.Abs(float64(westX-40)) > 1 || math.Abs(float64(westY-120)) > 1 {
+	if !(math.Abs(float64(westX-40)) <= 1) || !(math.Abs(float64(westY-120)) <= 1) {
 		t.Fatalf("west center = (%v,%v), want ~(40,120)", westX, westY)
 	}
-	if math.Abs(float64(northX-120)) > 1 || math.Abs(float64(northY-40)) > 1 {
+	if !(math.Abs(float64(northX-120)) <= 1) || !(math.Abs(float64(northY-40)) <= 1) {
 		t.Fatalf("north center = (%v,%v), want ~(120,40)", northX, northY)
 	}
 

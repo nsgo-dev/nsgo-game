@@ -51,13 +51,13 @@ func TestNavMesh2DNearestPointExtentAndFilter(t *testing.T) {
 
 	// Inside polygon returns the point itself.
 	pt, poly, ok := mesh.NearestPoint(core.Point{X: 3, Y: 4}, core.Point{X: 1, Y: 1})
-	if !ok || poly != 0 || math.Abs(float64(pt.X-3)) > 1e-4 || math.Abs(float64(pt.Y-4)) > 1e-4 {
+	if !ok || poly != 0 || !(math.Abs(float64(pt.X-3)) <= 1e-4) || !(math.Abs(float64(pt.Y-4)) <= 1e-4) {
 		t.Fatalf("inside NearestPoint = (%v, %d, %v), want ((3,4), 0, true)", pt, poly, ok)
 	}
 
 	// Outside within extent snaps to closest boundary edge.
 	pt, poly, ok = mesh.NearestPoint(core.Point{X: 11.5, Y: 5}, core.Point{X: 2, Y: 2})
-	if !ok || poly != 0 || math.Abs(float64(pt.X-10)) > 1e-4 || math.Abs(float64(pt.Y-5)) > 1e-4 {
+	if !ok || poly != 0 || !(math.Abs(float64(pt.X-10)) <= 1e-4) || !(math.Abs(float64(pt.Y-5)) <= 1e-4) {
 		t.Fatalf("nearby NearestPoint = (%v, %d, %v), want ((10,5), 0, true)", pt, poly, ok)
 	}
 
@@ -70,7 +70,7 @@ func TestNavMesh2DNearestPointExtentAndFilter(t *testing.T) {
 	landFilter := DefaultNavFilter()
 	landFilter.ExcludeFlags |= NavFlagSwim
 	pt, poly, ok = mesh.NearestPointWithFilter(core.Point{X: 15, Y: 5}, core.Point{X: 6, Y: 2}, landFilter)
-	if !ok || poly != 0 || math.Abs(float64(pt.X-10)) > 1e-4 {
+	if !ok || poly != 0 || !(math.Abs(float64(pt.X-10)) <= 1e-4) {
 		t.Fatalf("filtered NearestPoint = (%v, %d, %v), want grass poly 0 at x=10", pt, poly, ok)
 	}
 
@@ -89,8 +89,8 @@ func TestNavMesh2DNearestPointExtentAndFilter(t *testing.T) {
 	if !ok || poly != 2 {
 		t.Fatalf("clipped extent NearestPoint = (%v, %d, %v), want poly 2", pt, poly, ok)
 	}
-	if math.Abs(float64(pt.X-queryCenter.X)) > float64(queryExtent.X)+1e-3 ||
-		math.Abs(float64(pt.Y-queryCenter.Y)) > float64(queryExtent.Y)+1e-3 {
+	if !(math.Abs(float64(pt.X-queryCenter.X)) <= float64(queryExtent.X)+1e-3) ||
+		!(math.Abs(float64(pt.Y-queryCenter.Y)) <= float64(queryExtent.Y)+1e-3) {
 		t.Fatalf("clipped NearestPoint %v escaped search extent %v around %v", pt, queryExtent, queryCenter)
 	}
 	if !mesh.Contains(pt) {
@@ -140,7 +140,7 @@ func TestNavMesh2DRaycastObstaclesCornersAndFilter(t *testing.T) {
 
 	// Unobstructed ray across bottom row (3 polygons).
 	hit, obstructed := mesh.Raycast(core.Point{X: 2, Y: 5}, core.Point{X: 28, Y: 5})
-	if obstructed || hit.Hit || math.Abs(float64(hit.T-1)) > 1e-4 || hit.Poly < 0 {
+	if obstructed || hit.Hit || !(math.Abs(float64(hit.T-1)) <= 1e-4) || hit.Poly < 0 {
 		t.Fatalf("clear raycast = (%+v, %v), want unobstructed T=1", hit, obstructed)
 	}
 
@@ -149,20 +149,20 @@ func TestNavMesh2DRaycastObstaclesCornersAndFilter(t *testing.T) {
 	if !obstructed || !hit.Hit {
 		t.Fatalf("ray across central hole should hit, got %+v", hit)
 	}
-	if math.Abs(float64(hit.Point.X-10)) > 1e-3 || math.Abs(float64(hit.Point.Y-15)) > 1e-3 {
+	if !(math.Abs(float64(hit.Point.X-10)) <= 1e-3) || !(math.Abs(float64(hit.Point.Y-15)) <= 1e-3) {
 		t.Fatalf("hole hit point = %v, want (10, 15)", hit.Point)
 	}
-	if math.Abs(float64(hit.T-0.25)) > 1e-3 {
+	if !(math.Abs(float64(hit.T-0.25)) <= 1e-3) {
 		t.Fatalf("hole hit T = %v, want 0.25", hit.T)
 	}
-	if math.Abs(float64(hit.Normal.X-(-1))) > 1e-3 || math.Abs(float64(hit.Normal.Y)) > 1e-3 {
+	if !(math.Abs(float64(hit.Normal.X-(-1))) <= 1e-3) || !(math.Abs(float64(hit.Normal.Y)) <= 1e-3) {
 		t.Fatalf("hole hit normal = %v, want (-1, 0)", hit.Normal)
 	}
 
 	// Closing the door blocks a vertical ray along the right column; reopening restores line of sight.
 	mesh.AddPolygonFlags(doorPoly, NavFlagDisabled)
 	hit, obstructed = mesh.Raycast(core.Point{X: 25, Y: 5}, core.Point{X: 25, Y: 25})
-	if !obstructed || !hit.Hit || math.Abs(float64(hit.Point.Y-10)) > 1e-3 {
+	if !obstructed || !hit.Hit || !(math.Abs(float64(hit.Point.Y-10)) <= 1e-3) {
 		t.Fatalf("closed door raycast = (%+v, %v), want hit at y=10", hit, obstructed)
 	}
 	mesh.ClearPolygonFlags(doorPoly, NavFlagDisabled)
@@ -174,7 +174,7 @@ func TestNavMesh2DRaycastObstaclesCornersAndFilter(t *testing.T) {
 	// Ray grazing an interior shared corner of a 2x2 grid must pass cleanly without false hits.
 	grid2x2 := buildGridNavMesh2D(2, 2, 10)
 	hit, obstructed = grid2x2.Raycast(core.Point{X: 2, Y: 2}, core.Point{X: 18, Y: 18})
-	if obstructed || hit.Hit || math.Abs(float64(hit.T-1)) > 1e-4 {
+	if obstructed || hit.Hit || !(math.Abs(float64(hit.T-1)) <= 1e-4) {
 		t.Fatalf("diagonal corner-grazing raycast failed: (%+v, %v)", hit, obstructed)
 	}
 
@@ -189,7 +189,7 @@ func TestNavMesh2DRaycastObstaclesCornersAndFilter(t *testing.T) {
 	if !obstructed || !hit.Hit {
 		t.Fatalf("corner wall raycast should hit")
 	}
-	if math.Abs(float64(hit.Normal.X-(-1))) > 1e-3 || math.Abs(float64(hit.Normal.Y)) > 1e-3 {
+	if !(math.Abs(float64(hit.Normal.X-(-1))) <= 1e-3) || !(math.Abs(float64(hit.Normal.Y)) <= 1e-3) {
 		t.Fatalf("corner wall hit normal = %v, want wall normal (-1, 0), not portal normal", hit.Normal)
 	}
 
@@ -218,7 +218,7 @@ func TestNavMesh2DMoveAlongSurfaceSlidingAndDiagonalWall(t *testing.T) {
 	if !ok || !res.HitBoundary || res.Poly != 1 {
 		t.Fatalf("wall slide MoveAlongSurface = (%+v, %v), want Poly=1 HitBoundary=true", res, ok)
 	}
-	if math.Abs(float64(res.Point.X-10)) > 1e-3 || math.Abs(float64(res.Point.Y-15)) > 1e-2 {
+	if !(math.Abs(float64(res.Point.X-10)) <= 1e-3) || !(math.Abs(float64(res.Point.Y-15)) <= 1e-2) {
 		t.Fatalf("wall slide Point = %v, want ~(10, 15)", res.Point)
 	}
 	if !strip.Contains(res.Point) {
@@ -234,7 +234,7 @@ func TestNavMesh2DMoveAlongSurfaceSlidingAndDiagonalWall(t *testing.T) {
 		t.Fatalf("diagonal wall slide = (%+v, %v), want HitBoundary=true on mesh", res, ok)
 	}
 	// Expected projection of (10,6) onto hypotenuse x+y=10 is (7, 3).
-	if math.Abs(float64(res.Point.X-7)) > 0.05 || math.Abs(float64(res.Point.Y-3)) > 0.05 {
+	if !(math.Abs(float64(res.Point.X-7)) <= 0.05) || !(math.Abs(float64(res.Point.Y-3)) <= 0.05) {
 		t.Fatalf("diagonal wall slide Point = %v, want ~(7, 3)", res.Point)
 	}
 
@@ -244,7 +244,7 @@ func TestNavMesh2DMoveAlongSurfaceSlidingAndDiagonalWall(t *testing.T) {
 		{Vertices: []core.Point{{X: 10, Y: 0}, {X: 20, Y: 0}, {X: 20, Y: 10}, {X: 10, Y: 10}}, Area: NavAreaDoor, Flags: NavFlagWalk | NavFlagDisabled},
 	})
 	res, ok = doorMesh.MoveAlongSurface(core.Point{X: 5, Y: 2}, core.Point{X: 15, Y: 8})
-	if !ok || !res.HitBoundary || res.Poly != 0 || math.Abs(float64(res.Point.X-10)) > 1e-3 || math.Abs(float64(res.Point.Y-8)) > 1e-2 {
+	if !ok || !res.HitBoundary || res.Poly != 0 || !(math.Abs(float64(res.Point.X-10)) <= 1e-3) || !(math.Abs(float64(res.Point.Y-8)) <= 1e-2) {
 		t.Fatalf("door-blocked MoveAlongSurface = (%+v, %v), want ~(10, 8) on poly 0", res, ok)
 	}
 }
@@ -294,7 +294,7 @@ func TestNavMesh2DRandomPointDeterminismAreaWeightAndReachability(t *testing.T) 
 	}
 	ratioPoly1 := float64(counts[1]) / float64(samples)
 	expectedRatio := 900.0 / 1100.0
-	if math.Abs(ratioPoly1-expectedRatio) > 0.03 {
+	if !(math.Abs(ratioPoly1-expectedRatio) <= 0.03) {
 		t.Fatalf("area-weighted ratio for poly 1 = %.4f, want %.4f ± 0.03 (counts=%v)", ratioPoly1, expectedRatio, counts)
 	}
 
@@ -327,7 +327,7 @@ func TestNavMesh2DRandomPointDeterminismAreaWeightAndReachability(t *testing.T) 
 		}
 		dx := float64(pA.X - center.X)
 		dy := float64(pA.Y - center.Y)
-		if math.Hypot(dx, dy) > float64(radius)+1e-4 {
+		if !(math.Hypot(dx, dy) <= float64(radius)+1e-4) {
 			t.Fatalf("RandomPointAround point %v exceeded radius %v from %v", pA, radius, center)
 		}
 		if !polyContains(&mesh.polys[polyA], toVec2(pA)) {
@@ -383,7 +383,7 @@ func TestNavMesh2DFindPathIntoCorridorIntoAndZeroAllocs(t *testing.T) {
 		t.Fatalf("FindPathInto len=%d ok=%v, want len=%d", len(gotPath), ok, len(refPath))
 	}
 	for i := range refPath {
-		if math.Abs(float64(gotPath[i].X-refPath[i].X)) > 1e-4 || math.Abs(float64(gotPath[i].Y-refPath[i].Y)) > 1e-4 {
+		if !(math.Abs(float64(gotPath[i].X-refPath[i].X)) <= 1e-4) || !(math.Abs(float64(gotPath[i].Y-refPath[i].Y)) <= 1e-4) {
 			t.Fatalf("FindPathInto[%d] = %v, want %v", i, gotPath[i], refPath[i])
 		}
 	}
@@ -432,7 +432,7 @@ func TestNavMesh2DFindPathIntoCorridorIntoAndZeroAllocs(t *testing.T) {
 	if !partRes.Found || !partRes.Partial || len(partRes.Path) < 2 {
 		t.Fatalf("partial FindPathWithFilterAndOptionsInto = %+v, want Found=true Partial=true", partRes)
 	}
-	if math.Abs(float64(partRes.Path[len(partRes.Path)-1].X-30)) > 1e-3 {
+	if !(math.Abs(float64(partRes.Path[len(partRes.Path)-1].X-30)) <= 1e-3) {
 		t.Fatalf("partial path endpoint = %v, want x=30", partRes.Path[len(partRes.Path)-1])
 	}
 
@@ -614,7 +614,7 @@ func TestNavMeshQueryPathLength(t *testing.T) {
 	q := NewNavMeshQuery(mesh)
 
 	got, ok := q.PathLength(core.Point{X: 1, Y: 5}, core.Point{X: 19, Y: 5})
-	if !ok || math.Abs(got-18) > 1e-6 {
+	if !ok || !(math.Abs(got-18) <= 1e-6) {
 		t.Fatalf("PathLength across both polygons = %v, %v; want 18, true", got, ok)
 	}
 	if _, ok := q.PathLength(core.Point{X: 1, Y: 5}, core.Point{X: 30, Y: 5}); ok {

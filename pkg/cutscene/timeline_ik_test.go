@@ -72,7 +72,7 @@ func assertKneeTowardsPole(t *testing.T, label string, hip, knee, end, pole math
 		v := p.Sub(hip)
 		return v.Sub(axis.Scale(v.Dot(axis)))
 	}
-	if d := off(knee).Dot(off(pole)); d <= 0 {
+	if d := off(knee).Dot(off(pole)); !(d > 0) {
 		t.Fatalf("%s: knee %v bends away from pole %v (dot %v)", label, knee, pole, d)
 	}
 }
@@ -105,12 +105,12 @@ func TestTimelineIKReachesTargetAndFollowsItInTheSameFrame(t *testing.T) {
 		hip, knee, ankle := worldPos(n["hip"]), worldPos(n["knee"]), worldPos(n["ankle"])
 		assertVec3Near(t, "ankle at "+at.String(), ankle, worldPos(n["goal"]), 1e-3)
 		assertVec3Near(t, "hip stays at "+at.String(), hip, math3d.Vec3{Y: 1}, 1e-5)
-		if l1, l2 := knee.Sub(hip).Len(), ankle.Sub(knee).Len(); math.Abs(float64(l1-0.5)) > 1e-4 || math.Abs(float64(l2-0.5)) > 1e-4 {
+		if l1, l2 := knee.Sub(hip).Len(), ankle.Sub(knee).Len(); !(math.Abs(float64(l1-0.5)) <= 1e-4) || !(math.Abs(float64(l2-0.5)) <= 1e-4) {
 			t.Fatalf("bone lengths at %v = %v, %v, want 0.5, 0.5", at, l1, l2)
 		}
 		assertKneeTowardsPole(t, "at "+at.String(), hip, knee, ankle, pole)
 	}
-	if got := worldPos(n["goal"]); got.X > -0.29 {
+	if got := worldPos(n["goal"]); !(got.X <= -0.29) {
 		t.Fatalf("goal at 4s = %v, want moved by its actor track", got)
 	}
 }
@@ -204,7 +204,7 @@ func clampedAnalyticAnkleDist(built *scenemodel.Built, goal, pole math3d.Vec3, u
 func assertIKBoneLengths(t *testing.T, label string, built *scenemodel.Built) {
 	t.Helper()
 	hip, knee, ankle := worldPos(built.Objects["hip"]), worldPos(built.Objects["knee"]), worldPos(built.Objects["ankle"])
-	if l1, l2 := knee.Sub(hip).Len(), ankle.Sub(knee).Len(); math.Abs(float64(l1-0.5)) > 1e-4 || math.Abs(float64(l2-0.5)) > 1e-4 {
+	if l1, l2 := knee.Sub(hip).Len(), ankle.Sub(knee).Len(); !(math.Abs(float64(l1-0.5)) <= 1e-4) || !(math.Abs(float64(l2-0.5)) <= 1e-4) {
 		t.Fatalf("%s: bone lengths = %v, %v, want 0.5, 0.5", label, l1, l2)
 	}
 }
@@ -216,7 +216,7 @@ func TestTimelineIKClampsTheKneeToAHingeRange(t *testing.T) {
 	free := buildIKRig(t)
 	newIKPlayer(t, ikLimitDoc("", ""), free).Seek(time.Second)
 	assertVec3Near(t, "unlimited ankle", worldPos(free.Objects["ankle"]), goal, 1e-3)
-	if deg, _ := hingeAngle(free.Objects["knee"].Local.Rot, xAxis); deg > -60 {
+	if deg, _ := hingeAngle(free.Objects["knee"].Local.Rot, xAxis); !(deg <= -60) {
 		t.Fatalf("unlimited knee angle = %g degrees, want a bend past -60 for the limit to clamp", deg)
 	}
 
@@ -229,15 +229,15 @@ func TestTimelineIKClampsTheKneeToAHingeRange(t *testing.T) {
 	built := buildIKRig(t)
 	newIKPlayer(t, ikLimitDoc("    limits:\n      - {joint: knee, axis: [1, 0, 0], min: -30, max: 0}\n", ""), built).Seek(time.Second)
 	deg, off := hingeAngle(built.Objects["knee"].Local.Rot, xAxis)
-	if math.Abs(deg+30) > 0.05 || off > 1e-4 {
+	if !(math.Abs(deg+30) <= 0.05) || !(off <= 1e-4) {
 		t.Fatalf("limited knee = %g degrees about X with %g off the axis, want -30 and 0", deg, off)
 	}
 	assertIKBoneLengths(t, "unreachable hinge", built)
 	gotDist := worldPos(built.Objects["ankle"]).Dist(goal)
-	if gotDist < 0.05 {
+	if !(gotDist >= 0.05) {
 		t.Fatalf("limited ankle is %g from the goal, want the clamp to keep it short", gotDist)
 	}
-	if gotDist >= clampedOnlyDist-0.05 {
+	if !(gotDist < clampedOnlyDist-0.05) {
 		t.Fatalf("CCD ankle dist = %g, clamped-only dist = %g; want CCD strictly closer", gotDist, clampedOnlyDist)
 	}
 }
@@ -249,20 +249,20 @@ func TestTimelineIKReproHingeLimitReachesGoalAndBendsForwards(t *testing.T) {
 	// Issue #3260 repro: pole behind the leg, knee limited to [0, 150] about +X.
 	unlimited := buildIKRig(t)
 	newIKPlayer(t, ikLimitDoc("", ""), unlimited).Seek(500 * time.Millisecond)
-	if deg, _ := hingeAngle(unlimited.Objects["knee"].Local.Rot, xAxis); deg >= 0 {
+	if deg, _ := hingeAngle(unlimited.Objects["knee"].Local.Rot, xAxis); !(deg < 0) {
 		t.Fatalf("unlimited knee angle = %g degrees, want negative (hyperextended backwards)", deg)
 	}
-	if worldPos(unlimited.Objects["knee"]).Z >= 0 {
+	if !(worldPos(unlimited.Objects["knee"]).Z < 0) {
 		t.Fatalf("unlimited knee world pos = %v, want Z < 0 (behind leg)", worldPos(unlimited.Objects["knee"]))
 	}
 
 	limited := buildIKRig(t)
 	newIKPlayer(t, ikLimitDoc("    limits:\n      - {joint: knee, axis: [1, 0, 0], min: 0, max: 150}\n", ""), limited).Seek(500 * time.Millisecond)
 	deg, off := hingeAngle(limited.Objects["knee"].Local.Rot, xAxis)
-	if deg < -1e-3 || deg > 150+1e-3 || off > 1e-4 {
+	if !(deg >= -1e-3) || !(deg <= 150+1e-3) || !(off <= 1e-4) {
 		t.Fatalf("limited knee = %g degrees about X with %g off the axis, want in [0, 150] and off <= 1e-4", deg, off)
 	}
-	if worldPos(limited.Objects["knee"]).Z <= 0.05 {
+	if !(worldPos(limited.Objects["knee"]).Z > 0.05) {
 		t.Fatalf("limited knee world pos = %v, want Z > 0 (bending forwards)", worldPos(limited.Objects["knee"]))
 	}
 	assertVec3Near(t, "limited ankle reaches goal", worldPos(limited.Objects["ankle"]), goal, 1e-3)
@@ -285,7 +285,7 @@ tracks:
 	side := buildIKRig(t)
 	newIKPlayer(t, sidePoleDoc, side).Seek(500 * time.Millisecond)
 	deg, off = hingeAngle(side.Objects["knee"].Local.Rot, xAxis)
-	if deg < -1e-3 || deg > 150+1e-3 || off > 1e-4 {
+	if !(deg >= -1e-3) || !(deg <= 150+1e-3) || !(off <= 1e-4) {
 		t.Fatalf("sideways-pole knee = %g degrees with %g off axis, want in [0, 150]", deg, off)
 	}
 	assertVec3Near(t, "sideways-pole ankle reaches goal", worldPos(side.Objects["ankle"]), goal, 1e-3)
@@ -324,7 +324,7 @@ tracks:
 		tl.Seek(at)
 		rel := restKnee.Inverse().Mul(built.Objects["knee"].Local.Rot).Norm()
 		deg, off := hingeAngle(rel, xAxis)
-		if deg < -1e-3 || deg > 120+1e-3 || off > 1e-4 {
+		if !(deg >= -1e-3) || !(deg <= 120+1e-3) || !(off <= 1e-4) {
 			t.Fatalf("at %v: knee rel = %g deg, off = %g, want in [0, 120] and off <= 1e-4", at, deg, off)
 		}
 		assertVec3Near(t, "ankle at "+at.String(), worldPos(built.Objects["ankle"]), worldPos(built.Objects["goal"]), 1e-3)
@@ -349,14 +349,14 @@ func TestTimelineIKClampsTheHipToASwingCone(t *testing.T) {
 	pole := math3d.Vec3{Y: 0.5, Z: -2}
 	free := buildIKRig(t)
 	newIKPlayer(t, ikLimitDoc("", ""), free).Seek(time.Second)
-	if a := swingAngle(free.Objects["hip"].Local.Rot); a < 20 {
+	if a := swingAngle(free.Objects["hip"].Local.Rot); !(a >= 20) {
 		t.Fatalf("unlimited hip swing = %g degrees, want more than the 10 degree cone", a)
 	}
 
 	// With max: 10, the goal is reachable within the cone (hip swings ~6.5 degrees forwards) and CCD lands ankle on goal.
 	reachable := buildIKRig(t)
 	newIKPlayer(t, ikLimitDoc("    limits:\n      - {joint: hip, max: 10}\n", ""), reachable).Seek(time.Second)
-	if a := swingAngle(reachable.Objects["hip"].Local.Rot); a > 10+1e-3 {
+	if a := swingAngle(reachable.Objects["hip"].Local.Rot); !(a <= 10+1e-3) {
 		t.Fatalf("reachable cone hip swing = %g degrees, want <= 10", a)
 	}
 	assertVec3Near(t, "reachable cone ankle", worldPos(reachable.Objects["ankle"]), goal, 1e-3)
@@ -369,12 +369,12 @@ func TestTimelineIKClampsTheHipToASwingCone(t *testing.T) {
 	}, nil)
 	tight := buildIKRig(t)
 	newIKPlayer(t, ikLimitDoc("    limits:\n      - {joint: hip, max: 4}\n", ""), tight).Seek(time.Second)
-	if a := swingAngle(tight.Objects["hip"].Local.Rot); a > 4+1e-3 {
+	if a := swingAngle(tight.Objects["hip"].Local.Rot); !(a <= 4+1e-3) {
 		t.Fatalf("tight cone hip swing = %g degrees, want <= 4", a)
 	}
 	assertIKBoneLengths(t, "tight cone", tight)
 	gotDist := worldPos(tight.Objects["ankle"]).Dist(goal)
-	if gotDist >= clampedOnlyDist-0.1 {
+	if !(gotDist < clampedOnlyDist-0.1) {
 		t.Fatalf("tight cone CCD dist = %g, clamped-only dist = %g; want CCD strictly closer", gotDist, clampedOnlyDist)
 	}
 }
@@ -388,10 +388,10 @@ func TestTimelineIKLimitsBlendSeekMatchesSteppingAndResetRestores(t *testing.T) 
 
 	tl.Seek(time.Second)
 	fullHip, fullKnee := hip.Local.Rot, knee.Local.Rot
-	if a := swingAngle(fullHip); a > 10+1e-3 {
+	if a := swingAngle(fullHip); !(a <= 10+1e-3) {
 		t.Fatalf("hip at full weight = %g degrees, want <= 10", a)
 	}
-	if deg, off := hingeAngle(fullKnee, math3d.Vec3{X: 1}); deg < -30-1e-3 || deg > 1e-3 || off > 1e-4 {
+	if deg, off := hingeAngle(fullKnee, math3d.Vec3{X: 1}); !(deg >= -30-1e-3) || !(deg <= 1e-3) || !(off <= 1e-4) {
 		t.Fatalf("knee at full weight = %g degrees (off %g), want in [-30, 0]", deg, off)
 	}
 	tl.Seek(250 * time.Millisecond)
@@ -608,10 +608,10 @@ tracks:
 			}
 			tl.Seek(500 * time.Millisecond)
 			kneeZ := worldPos(built.Objects["knee"]).Z
-			if tc.wantForwardZ && kneeZ <= 0.05 {
+			if tc.wantForwardZ && !(kneeZ > 0.05) {
 				t.Fatalf("limited knee Z = %g, want > 0.05 (forwards)", kneeZ)
 			}
-			if !tc.wantForwardZ && kneeZ >= -0.05 {
+			if !tc.wantForwardZ && !(kneeZ < -0.05) {
 				t.Fatalf("unlimited knee Z = %g, want < -0.05 (backwards)", kneeZ)
 			}
 			assertVec3Near(t, "ankle at goal", worldPos(built.Objects["ankle"]), worldPos(built.Objects["goal"]), 1e-3)

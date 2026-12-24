@@ -585,7 +585,7 @@ func TestSchedulerDrivenByGameLoop(t *testing.T) {
 		t.Fatalf("hero lost Position")
 	}
 	// 60 units/sec * 1 sec = 60.
-	if pos.X < 59.9 || pos.X > 60.1 {
+	if !(pos.X >= 59.9) || !(pos.X <= 60.1) {
 		t.Fatalf("hero.X = %v after 1s, want ~60", pos.X)
 	}
 	if len(stepLog) != 120 {
@@ -1045,7 +1045,7 @@ func TestWorldSnapshotRestoresHierarchy(t *testing.T) {
 	if !ok {
 		t.Fatal("child has no world transform after restore")
 	}
-	if math.Abs(float64(wt.X-13)) > 1e-5 || math.Abs(float64(wt.Y)) > 1e-5 {
+	if !(math.Abs(float64(wt.X-13)) <= 1e-5) || !(math.Abs(float64(wt.Y)) <= 1e-5) {
 		t.Fatalf("restored world transform = (%v, %v), want (13, 0)", wt.X, wt.Y)
 	}
 }

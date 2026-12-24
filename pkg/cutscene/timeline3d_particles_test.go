@@ -748,7 +748,7 @@ tracks:
 		t.Fatalf("emitter Position = %v, want %v", ems[0].Position, wantPos)
 	}
 	wantRot := wantWorld.Rot.Norm()
-	if math.Abs(float64(ems[0].Rotation.Dot(wantRot))) < 0.9999 {
+	if !(math.Abs(float64(ems[0].Rotation.Dot(wantRot))) >= 0.9999) {
 		t.Fatalf("emitter Rotation = %v, want %v", ems[0].Rotation, wantRot)
 	}
 

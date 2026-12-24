@@ -114,7 +114,7 @@ func TestAutoLinkConfigDetectsLedgeDropsAndRejectsObstructedOrOverHeight(t *test
 			if l.Bidirectional || l.UserData != "drop" {
 				t.Fatalf("unexpected drop link metadata: %+v", l)
 			}
-			if drop := l.Start[1] - l.End[1]; drop <= agent.MaxClimb || drop > baseSettings.AutoLinks.MaxDropHeight+0.3 {
+			if drop := l.Start[1] - l.End[1]; !(drop > agent.MaxClimb) || !(drop <= baseSettings.AutoLinks.MaxDropHeight+0.3) {
 				t.Fatalf("drop height out of bounds: %v (link=%+v)", drop, l)
 			}
 		}
@@ -200,7 +200,7 @@ func TestAutoLinkConfigDetectsLedgeDropsAndRejectsObstructedOrOverHeight(t *test
 			t.Fatalf("BakeMesh: %v", err)
 		}
 		for _, l := range m.Links {
-			if l.Start[1] < 3.6 && l.End[1] < 0.6 {
+			if !(l.Start[1] >= 3.6) && !(l.End[1] >= 0.6) {
 				t.Fatalf("unexpected drop link under low ceiling from y=3 to y=0: %+v", l)
 			}
 		}
@@ -245,7 +245,7 @@ func TestAutoLinkConfigDetectsGapJumpsAndRejectsWideOrBlocked(t *testing.T) {
 				t.Fatalf("unexpected jump link userData: %+v", l)
 			}
 			dXZ := math.Hypot(float64(l.End[0]-l.Start[0]), float64(l.End[2]-l.Start[2]))
-			if dXZ > float64(jumpSettings.AutoLinks.MaxJumpDistance)+0.05 {
+			if !(dXZ <= float64(jumpSettings.AutoLinks.MaxJumpDistance)+0.05) {
 				t.Fatalf("jump distance %v exceeded MaxJumpDistance %v", dXZ, jumpSettings.AutoLinks.MaxJumpDistance)
 			}
 			if l.Bidirectional {
@@ -433,7 +433,7 @@ func TestNavBake3DFileNavMeshSetTiledSetAndRebake(t *testing.T) {
 			t.Fatalf("%s: small agent path failed", name)
 		}
 		for _, pt := range sp {
-			if pt.Z > 4.5 {
+			if !(pt.Z <= 4.5) {
 				t.Fatalf("%s: small agent detoured to wide doorway instead of narrow one: %v", name, sp)
 			}
 		}

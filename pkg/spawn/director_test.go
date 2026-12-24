@@ -107,7 +107,7 @@ func TestAllDeadSequentialWavesAndRewards(t *testing.T) {
 	}
 	// Intermission of 4s before wave 1.
 	wIdx, wait, ok = dir.NextWaveIn()
-	if !ok || wIdx != 1 || math.Abs(wait-4) > 1e-9 {
+	if !ok || wIdx != 1 || !(math.Abs(wait-4) <= 1e-9) {
 		t.Fatalf("NextWaveIn = (%d, %v, %v), want (1, 4, true)", wIdx, wait, ok)
 	}
 	if got := dir.Step(3.5, view, Vec2{}); len(got) != 0 {
@@ -521,7 +521,7 @@ func TestRectEdgePositionDegenerateAndBadMargins(t *testing.T) {
 	inv := Rect{Min: Vec2{X: 20, Y: 10}, Max: Vec2{X: 0, Y: -10}}
 	for range 50 {
 		p := RectEdgePosition(s, inv, 2, "any")
-		if p.X < -2 || p.X > 22 || p.Y < -12 || p.Y > 12 {
+		if !(p.X >= -2) || !(p.X <= 22) || !(p.Y >= -12) || !(p.Y <= 12) {
 			t.Fatalf("inverted rect produced out-of-bounds %+v", p)
 		}
 	}
@@ -529,7 +529,7 @@ func TestRectEdgePositionDegenerateAndBadMargins(t *testing.T) {
 	wide := Rect{Min: Vec2{X: 0, Y: 0}, Max: Vec2{X: 1e16, Y: 1.5}}
 	for range 100 {
 		p := RectEdgePosition(s, wide, 0, "any")
-		if p.X < 0 || p.X > 1e16 || p.Y < 0 || p.Y > 1.5 {
+		if !(p.X >= 0) || !(p.X <= 1e16) || !(p.Y >= 0) || !(p.Y <= 1.5) {
 			t.Fatalf("extreme aspect ratio rect produced out-of-bounds %+v", p)
 		}
 	}

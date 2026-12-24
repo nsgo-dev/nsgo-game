@@ -22,7 +22,7 @@ func assertPathPoints(t *testing.T, got, want []core.Point, eps float64) {
 	for i := range want {
 		dx := float64(got[i].X - want[i].X)
 		dy := float64(got[i].Y - want[i].Y)
-		if math.Hypot(dx, dy) > eps {
+		if !(math.Hypot(dx, dy) <= eps) {
 			t.Fatalf("path[%d] = %v, want %v (full got=%v)", i, got[i], want[i], got)
 		}
 	}

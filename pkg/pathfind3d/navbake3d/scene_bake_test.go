@@ -194,7 +194,7 @@ func TestSceneFileRampSecondFloorAndWallRadius(t *testing.T) {
 	if !ok {
 		t.Fatal("no path from ground floor up ramp to second floor")
 	}
-	if end := path[len(path)-1]; end.Y < 1.8 || end.Y > 2.25 {
+	if end := path[len(path)-1]; !(end.Y >= 1.8) || !(end.Y <= 2.25) {
 		t.Fatalf("path ends at Y=%v, want ~2.0 on second floor", end.Y)
 	}
 	var sawRampHeight bool
@@ -214,7 +214,7 @@ func TestSceneFileRampSecondFloorAndWallRadius(t *testing.T) {
 	}
 	tol := settings.CellSize
 	for _, p := range sampleSegments(wallPath, 0.05) {
-		if d := distXZ(wallFootprint, p.X, p.Z); d < agent.Radius-tol {
+		if d := distXZ(wallFootprint, p.X, p.Z); !(d >= agent.Radius-tol) {
 			t.Fatalf("path point %v is %v from wall, closer than agent radius %v (tol %v)", p, d, agent.Radius, tol)
 		}
 	}

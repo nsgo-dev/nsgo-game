@@ -411,7 +411,7 @@ func TestPerStepBudgetStrictlyBounded(t *testing.T) {
 	}
 	// Because preliminary Angle + Distance scores ran before LOS, the top candidates (including the bunker left face)
 	// were evaluated first within the 5-raycast budget!
-	if best.Facing.X < 0.9 {
+	if !(best.Facing.X >= 0.9) {
 		t.Fatalf("expected preliminary scoring to prioritize threat-facing cover under tight budget, got %+v", best)
 	}
 }
@@ -541,7 +541,7 @@ func TestGeneratorsAndTests(t *testing.T) {
 			if !mesh.Contains(c.Pos.Point()) {
 				t.Fatalf("navmesh candidate %v outside mesh", c.Pos)
 			}
-			if c.Pos.X >= 180 {
+			if !(c.Pos.X < 180) {
 				t.Fatalf("far-room candidate %v should have been filtered by PathDistanceTest <= 120", c.Pos)
 			}
 		}
@@ -605,7 +605,7 @@ func TestCoverGenerationFromPhysics2DAndGrid(t *testing.T) {
 				t.Fatalf("cover point %+v landed inside box %d (%+v)", cp, i, b)
 			}
 		}
-		if math.Abs(float64(cp.Facing.Len()-1)) > 1e-4 {
+		if !(math.Abs(float64(cp.Facing.Len()-1)) <= 1e-4) {
 			t.Fatalf("non-unit facing %v on cover %d", cp.Facing, cp.ID)
 		}
 	}

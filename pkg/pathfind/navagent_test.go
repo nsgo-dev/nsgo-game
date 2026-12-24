@@ -45,7 +45,7 @@ func TestNavAgentFollowsCorridorAndSlowsToArrive(t *testing.T) {
 		t.Fatalf("initial corridor = %v, want 3 polygons", agent.Corridor())
 	}
 	corner, ok := agent.NextCorner()
-	if !ok || dist2D(corner, pt(2, 8)) > 1e-3 {
+	if !ok || !(dist2D(corner, pt(2, 8)) <= 1e-3) {
 		t.Fatalf("initial NextCorner = (%v, %v), want (2, 8)", corner, ok)
 	}
 	if path := agent.Path(); len(path) != 4 {
@@ -63,9 +63,7 @@ func TestNavAgentFollowsCorridorAndSlowsToArrive(t *testing.T) {
 			t.Fatalf("step %d: agent left navmesh at %v", step, agent.Pos())
 		}
 		spd := speed2D(agent.Vel())
-		if spd > maxCruiseSpeed {
-			maxCruiseSpeed = spd
-		}
+		maxCruiseSpeed = max(maxCruiseSpeed, spd)
 		d := dist2D(agent.Pos(), goal)
 		if len(agent.Corridor()) == 1 && d < 1.2 && d > 0.4 && !recordedSlow {
 			slowSpeed = spd
@@ -79,13 +77,13 @@ func TestNavAgentFollowsCorridorAndSlowsToArrive(t *testing.T) {
 	if agent.State() != pathfind.NavAgentArrived {
 		t.Fatalf("did not arrive: state=%v pos=%v dist=%.3f", agent.State(), agent.Pos(), dist2D(agent.Pos(), goal))
 	}
-	if dist2D(agent.Pos(), goal) > 0.25+1e-4 {
+	if !(dist2D(agent.Pos(), goal) <= 0.25+1e-4) {
 		t.Fatalf("arrived too far from goal: pos=%v dist=%.4f", agent.Pos(), dist2D(agent.Pos(), goal))
 	}
 	if speed2D(agent.Vel()) != 0 {
 		t.Fatalf("expected zero velocity on arrival, got %v", agent.Vel())
 	}
-	if !recordedSlow || slowSpeed >= maxCruiseSpeed*0.85 {
+	if !recordedSlow || !(slowSpeed < maxCruiseSpeed*0.85) {
 		t.Fatalf("expected agent to slow inside ArrivalRadius (cruise=%.2f, nearGoal=%.2f, recorded=%v)", maxCruiseSpeed, slowSpeed, recordedSlow)
 	}
 	if agent.ReplanCount() != 1 {

@@ -38,7 +38,7 @@ func TestNavAgent3DStepWithDesiredVelocityMatchesStep(t *testing.T) {
 			t.Fatalf("step %d: DesiredVelocity %v has a vertical component", step, v)
 		}
 		ext.StepWithVelocity(v, dt)
-		if d := ref.Pos().Dist(ext.Pos()); d > 1e-3 {
+		if d := ref.Pos().Dist(ext.Pos()); !(d <= 1e-3) {
 			t.Fatalf("step %d: StepWithVelocity(DesiredVelocity()) at %v diverged from Step at %v by %.5f", step, ext.Pos(), ref.Pos(), d)
 		}
 		if ref.State() != ext.State() {
@@ -69,7 +69,7 @@ func TestNavAgent3DStepWithVelocityClampsAndTracksSurface(t *testing.T) {
 	// An avoidance result far above MaxSpeed, with a vertical component that must be ignored, pushing south out of the mesh.
 	push := math3d.Vec3{X: 0, Y: 500, Z: -1000}
 	agent.StepWithVelocity(push, dt)
-	if s, maxS := speedXZ(agent.Vel()), float64(cfg.MaxAcceleration)*dt.Seconds()+1e-4; s > maxS {
+	if s, maxS := speedXZ(agent.Vel()), float64(cfg.MaxAcceleration)*dt.Seconds()+1e-4; !(s <= maxS) {
 		t.Fatalf("speed after one step = %.4f, want <= MaxAcceleration*dt %.4f", s, maxS)
 	}
 	for step := range 120 {
@@ -82,7 +82,7 @@ func TestNavAgent3DStepWithVelocityClampsAndTracksSurface(t *testing.T) {
 		if surfY := nm.Polys[poly].HeightAt(p.X, p.Z); !math3d.ApproxEqual(p.Y, surfY, 1e-2) {
 			t.Fatalf("step %d: Y = %v, want surface %v", step, p.Y, surfY)
 		}
-		if s := speedXZ(agent.Vel()); s > float64(cfg.MaxSpeed)+1e-4 {
+		if s := speedXZ(agent.Vel()); !(s <= float64(cfg.MaxSpeed)+1e-4) {
 			t.Fatalf("step %d: speed %.4f exceeds MaxSpeed", step, s)
 		}
 	}
@@ -90,7 +90,7 @@ func TestNavAgent3DStepWithVelocityClampsAndTracksSurface(t *testing.T) {
 	before := agent.Pos()
 	nan := float32(math.NaN())
 	agent.StepWithVelocity(math3d.Vec3{X: nan, Z: float32(math.Inf(-1))}, dt)
-	if p := agent.Pos(); math.IsNaN(float64(p.X)) || math.IsNaN(float64(p.Z)) || float64(p.Dist(before)) > float64(cfg.MaxSpeed)*dt.Seconds()+1e-3 {
+	if p := agent.Pos(); math.IsNaN(float64(p.X)) || math.IsNaN(float64(p.Z)) || !(float64(p.Dist(before)) <= float64(cfg.MaxSpeed)*dt.Seconds()+1e-3) {
 		t.Fatalf("non-finite velocity moved agent from %v to %v", before, p)
 	}
 

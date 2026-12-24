@@ -104,7 +104,7 @@ func TestNavAgent3DClimbsRampAndMultiLevelBridge(t *testing.T) {
 	if agent.State() != pathfind3d.NavAgentArrived {
 		t.Fatalf("agent did not arrive on bridge deck: state=%v pos=%v", agent.State(), agent.Pos())
 	}
-	if agent.Pos().Dist(goal) > 0.3+1e-3 {
+	if !(agent.Pos().Dist(goal) <= 0.3+1e-3) {
 		t.Fatalf("arrived too far from goal: pos=%v dist=%.4f", agent.Pos(), agent.Pos().Dist(goal))
 	}
 	if agent.Vel().Len() != 0 {

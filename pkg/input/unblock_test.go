@@ -79,7 +79,7 @@ func TestActionsMixerUnblocksOnFirstWebGesture(t *testing.T) {
 				t.Fatal("music remained blocked after first gesture")
 			}
 			p := app.Players[0]
-			if !p.Playing || p.Closed || !p.Loop || p.Volume < 0.59 || p.Volume > 0.61 {
+			if !p.Playing || p.Closed || !p.Loop || !(p.Volume >= 0.59) || !(p.Volume <= 0.61) {
 				t.Fatalf("after %s: playing=%v closed=%v loop=%v vol=%v; want playing looping at 0.6", tc.name, p.Playing, p.Closed, p.Loop, p.Volume)
 			}
 		})
