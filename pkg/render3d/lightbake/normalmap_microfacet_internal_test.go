@@ -39,7 +39,10 @@ func TestMicrosurfaceEvalAndPdfMatchSampling(t *testing.T) {
 				for i := range n {
 					rng := newTexelRNG(7, uint64(i), 0, 0)
 					r, w, pdf, _, ok := ms.sample(math3d.Vec3{}, ms.ng, 1.5, 1, &rng)
-					if ok && !(pdf <= 0) {
+					if ok && math.IsNaN(float64(pdf)) {
+						t.Fatalf("sample %d reports a NaN density", i)
+					}
+					if ok && pdf > 0 {
 						sampled = sampled.Add(w)
 						share++
 						if d := ms.pdf(r.Dir); d != pdf {

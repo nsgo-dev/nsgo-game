@@ -125,7 +125,10 @@ func TestBillboardAxialStaysOnItsAxis(t *testing.T) {
 				}
 				toCam := cam.ToCamera(q.Center)
 				proj := toCam.Sub(want.Scale(toCam.Dot(want)))
-				if !(proj.Len() <= 1e-3) {
+				if math.IsNaN(float64(proj.Len())) {
+					t.Fatalf("axial projected view %+v is NaN (axis %+v, yaw %v, pitch %v)", proj, axis, yawDeg, pitchDeg)
+				}
+				if proj.Len() > 1e-3 {
 					// Away from the axis the quad must face the camera as far as the axis allows.
 					if dot := q.Normal.Dot(proj.Norm()); !math3d.ApproxEqual(dot, 1, 1e-4) {
 						t.Fatalf("axial normal %+v does not face projected view %+v (axis %+v, yaw %v, pitch %v)", q.Normal, proj, axis, yawDeg, pitchDeg)

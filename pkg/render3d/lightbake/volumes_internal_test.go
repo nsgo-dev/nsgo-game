@@ -449,7 +449,7 @@ func TestVolumeDeterminism(t *testing.T) {
 					t.Fatalf("pixel %d is %v", i, p)
 				}
 			}
-			if !(o.AdaptiveError <= 0) {
+			if o.AdaptiveError > 0 {
 				o.AdaptiveError, o.SamplePlan = 0, one.SamplePlan
 				if !slices.Equal(one.Pix, render(o, 3).Pix) {
 					t.Error("replaying the sample plan changes the render")

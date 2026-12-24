@@ -171,7 +171,10 @@ func TestTimelineCopyRepro(t *testing.T) {
 		if !nearQuat(lRot, wantRot, 1e-4) {
 			t.Fatalf("at %v: lamp rot = %v, want %v (cart yaw %v rad)", at, lRot, wantRot, cYaw)
 		}
-		if !(math.Abs(math.Cos(float64(cYaw))) <= 1e-2) {
+		if math.IsNaN(float64(cYaw)) {
+			t.Fatalf("at %v: cart yaw is NaN", at)
+		}
+		if math.Abs(math.Cos(float64(cYaw))) > 1e-2 {
 			lPitch, lYaw, lRoll := sceneEulerFromQuatTest(lRot)
 			if !nearAngleRad(lYaw, cYaw, 1e-3) {
 				t.Fatalf("at %v: lamp yaw = %v rad, want cart yaw %v rad", at, lYaw, cYaw)

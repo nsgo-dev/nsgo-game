@@ -210,7 +210,10 @@ func TestTessellateMeshMixedSplitsWatertightAndSeamPreservation(t *testing.T) {
 
 	// Verify UV/color/normal/custom seam was NEVER blended across the two faces!
 	for i, n := range full.Normals {
-		if !(n.Z <= 0) {
+		if math.IsNaN(float64(n.Z)) {
+			t.Fatalf("vertex %d normal = %v, want finite", i, n)
+		}
+		if n.Z > 0 {
 			if !(full.UVs[i].X <= 0.45) || !(full.LinearColors[i].X >= 0.99) || !(full.Custom["_ID"].Data[i] <= 0.01) {
 				t.Fatalf("face 0 vertex %d leaked face 1 seam attributes: uv=%v col=%v _ID=%v", i, full.UVs[i], full.LinearColors[i], full.Custom["_ID"].Data[i])
 			}

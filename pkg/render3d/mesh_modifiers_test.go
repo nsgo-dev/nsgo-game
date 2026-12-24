@@ -288,7 +288,7 @@ func TestDeformAlongCurveQuarterCircleArcLengthAndNormals(t *testing.T) {
 		if !(radial >= float64(R)-0.15) || !(radial <= float64(R)+0.15) {
 			t.Fatalf("vert %d deformed pos %v has radial %v outside [%v, %v]", i, p, radial, R-0.15, R+0.15)
 		}
-		if !(orig.X <= arcLen*0.5-1e-4) && !(math.Abs(float64(bar.Normals[i].X-1)) >= 1e-4) {
+		if orig.X > arcLen*0.5-1e-4 && math.Abs(float64(bar.Normals[i].X-1)) < 1e-4 {
 			endCapFound = true
 			// Tangent at t=1 points along -X; +X cap normal must now point along -X.
 			if !(got.Normals[i].Dot(math3d.Vec3{X: -1}) >= 0.99) {
@@ -540,13 +540,13 @@ func TestDeformAlongCurveBoundaryNormalsWrapExtendAndNon2PiTwist(t *testing.T) {
 		startChecked, endChecked := 0, 0
 		halfLen := arc.Length() * 0.5
 		for i, orig := range arcBar.Positions {
-			if !(orig.X >= -halfLen+1e-4) && !(arcBar.Normals[i].X >= -0.99) {
+			if orig.X < -halfLen+1e-4 && arcBar.Normals[i].X < -0.99 {
 				startChecked++
 				if dot := got.Normals[i].Dot(math3d.Vec3{Z: -1}); !(dot >= 0.99) {
 					t.Fatalf("start cap vert %d normal %v, want (0,0,-1) (dot=%v)", i, got.Normals[i], dot)
 				}
 			}
-			if !(orig.X <= halfLen-1e-4) && !(arcBar.Normals[i].X <= 0.99) {
+			if orig.X > halfLen-1e-4 && arcBar.Normals[i].X > 0.99 {
 				endChecked++
 				if dot := got.Normals[i].Dot(math3d.Vec3{X: -1}); !(dot >= 0.99) {
 					t.Fatalf("end cap vert %d normal %v, want (-1,0,0) (dot=%v)", i, got.Normals[i], dot)
@@ -582,12 +582,12 @@ func TestDeformAlongCurveBoundaryNormalsWrapExtendAndNon2PiTwist(t *testing.T) {
 			t1 := loop.Tangent(1)
 			halfL := loop.Length() * 0.5
 			for i, orig := range barZ.Positions {
-				if !(orig.Z >= -halfL+1e-4) && !(barZ.Normals[i].Z >= -0.99) {
+				if orig.Z < -halfL+1e-4 && barZ.Normals[i].Z < -0.99 {
 					if dot := got.Normals[i].Dot(t0.Neg()); !(dot >= 0.99) {
 						t.Fatalf("twist=%v s=0 cap vert %d normal %v, want %v (dot=%v)", twistAngle, i, got.Normals[i], t0.Neg(), dot)
 					}
 				}
-				if !(orig.Z <= halfL-1e-4) && !(barZ.Normals[i].Z <= 0.99) {
+				if orig.Z > halfL-1e-4 && barZ.Normals[i].Z > 0.99 {
 					if dot := got.Normals[i].Dot(t1); !(dot >= 0.99) {
 						t.Fatalf("twist=%v s=L cap vert %d normal %v, want %v (dot=%v)", twistAngle, i, got.Normals[i], t1, dot)
 					}

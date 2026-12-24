@@ -260,7 +260,7 @@ func TestEnsureValidReflection(t *testing.T) {
 		}
 		got := ensureValidReflection(ng, v, n)
 		threshold := min(0.9*v.Dot(ng), 0.01)
-		if !(n.Scale(2*n.Dot(v)).Sub(v).Dot(ng) < threshold) {
+		if n.Scale(2*n.Dot(v)).Sub(v).Dot(ng) >= threshold {
 			if got != n {
 				t.Fatalf("v %v, n %v: valid normal changed to %v", v, n, got)
 			}

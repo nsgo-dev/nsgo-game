@@ -259,7 +259,7 @@ func newMaterialShadowHarness(t *testing.T) *materialShadowHarness {
 func (h *materialShadowHarness) render(t *testing.T, pipe *gpu.Pipeline, strength float32, dir math3d.Vec3) *image.RGBA {
 	t.Helper()
 	enc := h.dev.BeginEncoder()
-	if !(strength < 0) {
+	if strength >= 0 {
 		cfg := render3d.DefaultDirectionalShadowConfig()
 		cfg.Direction = dir
 		cfg.Resolution = 256

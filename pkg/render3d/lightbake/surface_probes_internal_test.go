@@ -352,7 +352,7 @@ func TestRenderCameraMaterialAODarkensInnerCorners(t *testing.T) {
 	for px := range w {
 		x := xAt(px)
 		halfPixel := worldHalfWidth(t, cam) / scale / 2
-		if !(x <= halfPixel) || !(x >= -radius-halfPixel) {
+		if x > halfPixel || x < -radius-halfPixel {
 			for py := range h {
 				if occluded.At(px, py) != plain.At(px, py) {
 					t.Fatalf("pixel (%d, %d) at x = %v changed from %v to %v, want it untouched", px, py, x, plain.At(px, py), occluded.At(px, py))

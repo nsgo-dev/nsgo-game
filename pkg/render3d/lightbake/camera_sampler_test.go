@@ -413,7 +413,7 @@ func TestCameraSamplerDefaultsAndDeterminism(t *testing.T) {
 				o.Workers = 7
 				b := render(o)
 				assertImagesBitIdentical(t, a, b)
-				if !(o.AdaptiveError <= 0) {
+				if o.AdaptiveError > 0 {
 					if !slices.Equal(a.SamplePlan.Counts, b.SamplePlan.Counts) {
 						t.Fatal("worker-dependent sample plan")
 					}

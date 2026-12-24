@@ -1246,7 +1246,7 @@ func TestPathJointCornerReverseOvershootDuplicatesAndNonFiniteQueries(t *testing
 
 				// Step 1: soft spring must accelerate an overshot rider inward toward [0, 3].
 				w.Step(dt)
-				if !(stiffness <= 0) {
+				if stiffness > 0 {
 					if !(startX >= 0) && !(rider.Vel.X > 0) {
 						t.Fatalf("stiffness=%v startX=%v: soft limit did not accelerate inward (+X), Vel.X=%v", stiffness, startX, rider.Vel.X)
 					}

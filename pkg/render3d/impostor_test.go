@@ -45,7 +45,7 @@ func TestOctahedralEncodeDecodeRoundTrip(t *testing.T) {
 		if !(dec.Y >= -1e-6) {
 			t.Fatalf("hemi decoded dir[%d] has negative Y: %v", i, dec)
 		}
-		if !(d.Y < 0) {
+		if d.Y >= 0 {
 			if dot := d.Dot(dec); !(dot >= 0.99999) {
 				t.Errorf("hemi round-trip dir[%d] %v -> uv=%v -> %v (dot=%v)", i, d, uv, dec, dot)
 			}

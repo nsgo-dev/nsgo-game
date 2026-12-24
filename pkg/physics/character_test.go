@@ -141,7 +141,10 @@ func TestCharacterBodyWalkUpAndDown30DegreeSlope(t *testing.T) {
 		t.Fatalf("character did not descend downhill slope: bottom=%v (started at %v)", ch.Body.Shape.Box.Bottom(), expectedY)
 	}
 	rightEdgeAfter := ch.Body.Shape.Box.Right()
-	if !(rightEdgeAfter <= 50) {
+	if math.IsNaN(float64(rightEdgeAfter)) {
+		t.Fatalf("character right edge is NaN after descending")
+	}
+	if rightEdgeAfter > 50 {
 		wantDownY := 200 - (rightEdgeAfter-50)*float32(math.Tan(rad30))
 		if !near(ch.Body.Shape.Box.Bottom(), wantDownY, 0.5) {
 			t.Fatalf("downhill snapped bottom=%v, want ~%v", ch.Body.Shape.Box.Bottom(), wantDownY)
