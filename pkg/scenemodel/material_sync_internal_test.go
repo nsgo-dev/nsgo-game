@@ -464,3 +464,133 @@ func TestRendererLeavesUnchangedMaterialsAlone(t *testing.T) {
 		t.Errorf("base color animation: %d uploads and %d rebinds, want none", v.r.materialFeatureUploads, v.r.materialRebinds)
 	}
 }
+
+// draws reports whether the view the last Prepare planned draws pr.
+func (v *matSyncView) draws(pr *partRecord) bool {
+	for _, rd := range v.r.plan.Opaque {
+		if v.r.partRecordFor(rd.ID) == pr {
+			return true
+		}
+	}
+	return false
+}
+
+// TestRendererSyncsACulledPartWhenDrawnAgain changes the sheen of a part, by writing its Material directly, while the camera looks away from it, and checks that the culled frames leave its GPU material stale and that the first frame drawing it again uploads the change and draws what a renderer built with the changed material draws (#5041).
+func TestRendererSyncsACulledPartWhenDrawnAgain(t *testing.T) {
+	sheen := [3]float32{1, 0.9, 0.8}
+	built := buildMatSyncScene(t, matSyncGLTF(t, 0, nil), "ball")
+	v := newMatSyncView(t, built, 96, 72)
+	pr := v.record("ball")
+	sm := v.r.materials[pr.matSlot]
+	before := v.frame()
+	if !v.draws(pr) {
+		t.Fatal("the camera does not draw the ball")
+	}
+	toward := v.cam
+	away := *toward
+	away.LookAt(toward.Pos.Add(math3d.Vec3{Z: 1}), math3d.Vec3{Y: 1})
+	v.cam = &away
+
+	pr.part.Material.Sheen.Color = sheen
+	for range 2 {
+		v.frame()
+		if v.draws(pr) {
+			t.Fatal("the camera looking away still draws the ball")
+		}
+	}
+	if v.r.materialFeatureUploads != 0 || v.r.materialRebinds != 0 {
+		t.Errorf("culled frames: %d uploads and %d rebinds, want none", v.r.materialFeatureUploads, v.r.materialRebinds)
+	}
+	if sm.key.features == makeMaterialFeatureKey(&pr.part.Material) {
+		t.Error("a culled frame brought the GPU material up to date")
+	}
+
+	v.cam = toward
+	img := v.frame()
+	if v.r.materials[pr.matSlot] != sm || v.r.materialFeatureUploads != 1 || v.r.materialRebinds != 0 {
+		t.Fatalf("drawn again: %d uploads and %d rebinds, same material %v, want 1, 0 and true", v.r.materialFeatureUploads, v.r.materialRebinds, v.r.materials[pr.matSlot] == sm)
+	}
+	if sm.key.features != makeMaterialFeatureKey(&pr.part.Material) {
+		t.Error("the frame drawing the ball again did not upload its live sheen")
+	}
+	if n := matSyncPixelsDiffering(before, img, 0, 96, 1); n < 20 {
+		t.Errorf("only %d pixels changed, want at least 20", n)
+	}
+	fresh := buildMatSyncScene(t, matSyncGLTF(t, 0, nil), "ball")
+	fresh.Drawables[0].Parts[0].Material.Sheen.Color = sheen
+	if want := newMatSyncView(t, fresh, 96, 72).frame(); !bytes.Equal(img.Pix, want.Pix) {
+		t.Errorf("%d pixels differ from a renderer built with the changed sheen, want none", matSyncPixelsDiffering(want, img, 0, 96, 0))
+	}
+}
+
+// TestRendererSyncsAPartOnlyAPlanarReflectionDraws changes the sheen of a part outside the camera's view, which only a planar reflection pass draws, and checks that its GPU material follows once the reflection is active and not before (#5041).
+func TestRendererSyncsAPartOnlyAPlanarReflectionDraws(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version:     sceneformat.CurrentVersion,
+		Name:        "MaterialSyncMirror",
+		Environment: &sceneformat.EnvironmentDoc{IBLIntensity: sceneformat.Float32(0), Tonemapping: sceneformat.TonemapNone},
+		Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{
+			{ID: "ball", Model: "models/ball.gltf", X: 40},
+			{ID: "mirror", Y: -1, PlanarReflectionProbe: &sceneformat.PlanarReflectionProbeDoc{}},
+		}}},
+	}
+	built, err := Build(doc, scene3d.NewScene().Root(), NewAssets(fstest.MapFS{"models/ball.gltf": {Data: matSyncGLTF(t, 0, nil)}}))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(built.PlanarReflectionProbes) != 1 {
+		t.Fatalf("%d planar reflection probes, want 1", len(built.PlanarReflectionProbes))
+	}
+	mirror := built.PlanarReflectionProbes[0].Node
+	mirror.SetVisible(false)
+	v := newMatSyncView(t, built, 96, 72)
+	pr := v.record("ball")
+	sm := v.r.materials[pr.matSlot]
+	v.frame()
+	if v.draws(pr) {
+		t.Fatal("the camera draws the ball, want it culled")
+	}
+
+	pr.part.Material.Sheen.Color = [3]float32{1, 0.9, 0.8}
+	v.frame()
+	if v.r.materialFeatureUploads != 0 || sm.key.features == makeMaterialFeatureKey(&pr.part.Material) {
+		t.Fatalf("without the reflection: %d uploads, GPU material up to date %v, want 0 and false", v.r.materialFeatureUploads, sm.key.features == makeMaterialFeatureKey(&pr.part.Material))
+	}
+
+	mirror.SetVisible(true)
+	if !v.r.HasPlanarReflections() {
+		t.Fatal("the planar reflection is not active")
+	}
+	v.frame()
+	if v.draws(pr) {
+		t.Fatal("the camera draws the ball, want it culled")
+	}
+	if v.r.materials[pr.matSlot] != sm || v.r.materialFeatureUploads != 1 || sm.key.features != makeMaterialFeatureKey(&pr.part.Material) {
+		t.Errorf("with the reflection: %d uploads, same material %v, GPU material up to date %v, want 1, true and true", v.r.materialFeatureUploads, v.r.materials[pr.matSlot] == sm, sm.key.features == makeMaterialFeatureKey(&pr.part.Material))
+	}
+}
+
+// TestRendererRewritesASharedMaterialInPlaceWhenAHolderIsCulled changes the sheen of two instances sharing one GPU material in step while the camera draws only one of them, and checks that the shared material is rewritten in place for both rather than the drawn one moving to a material of its own (#5041).
+func TestRendererRewritesASharedMaterialInPlaceWhenAHolderIsCulled(t *testing.T) {
+	built := buildMatSyncScene(t, matSyncGLTF(t, 0, nil), "a", "b")
+	v := newMatSyncView(t, built, 96, 72)
+	v.cam = scene3d.NewPerspectiveCamera(math3d.Vec3{X: -0.6, Z: 3}, math3d.DegToRad(10), 96.0/72, 0.1, 20)
+	v.cam.LookAt(math3d.Vec3{X: -0.6}, math3d.Vec3{Y: 1})
+	ra, rb := v.record("a"), v.record("b")
+	shared := ra.matSlot
+	v.frame()
+	if rb.matSlot != shared || !v.draws(ra) || v.draws(rb) {
+		t.Fatalf("slots %d and %d, a drawn %v, b drawn %v, want one shared slot with only a drawn", ra.matSlot, rb.matSlot, v.draws(ra), v.draws(rb))
+	}
+
+	for _, pr := range []*partRecord{ra, rb} {
+		pr.part.Material.Sheen.Color = [3]float32{1, 0.9, 0.8}
+	}
+	v.frame()
+	if ra.matSlot != shared || rb.matSlot != shared || v.r.materialFeatureUploads != 1 || v.r.materialRebinds != 0 {
+		t.Errorf("slots %d and %d, %d uploads, %d rebinds, want both %d, 1 and 0", ra.matSlot, rb.matSlot, v.r.materialFeatureUploads, v.r.materialRebinds, shared)
+	}
+	if v.r.materials[shared].key.features != makeMaterialFeatureKey(&rb.part.Material) {
+		t.Error("the shared material does not carry the new sheen")
+	}
+}

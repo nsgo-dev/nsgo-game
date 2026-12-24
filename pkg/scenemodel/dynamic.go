@@ -214,7 +214,7 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 	return k
 }
 
-// setMaterialFeatureResKey sets the fields of k that follow mat's rim, backlight, anisotropy, sheen, subsurface, specular and iridescence settings: features and lobeMaps, and clearcoatMaps and clearcoatNormalScale, which a material drawn on the feature pipelines leaves empty. Renderer.syncMaterialFeatures re-keys and re-uploads a part's GPU material from these fields when they change after Renderer.Add, so a lobe whose values the feature uniform carries belongs in materialFeatureKey, and one whose maps the feature pipelines sample belongs in lobeTextures.
+// setMaterialFeatureResKey sets the fields of k that follow mat's rim, backlight, anisotropy, sheen, subsurface, specular and iridescence settings: features and lobeMaps, and clearcoatMaps and clearcoatNormalScale, which a material drawn on the feature pipelines leaves empty. Renderer.syncDrawnMaterialFeatures re-keys and re-uploads a part's GPU material from these fields when they change after Renderer.Add, so a lobe whose values the feature uniform carries belongs in materialFeatureKey, and one whose maps the feature pipelines sample belongs in lobeTextures.
 func setMaterialFeatureResKey(k *materialResKey, mat *Material) {
 	k.features = liveFeatureKey(mat)
 	k.lobeMaps = [lobeTexCount]textureResKey{}
@@ -429,6 +429,8 @@ type partRecord struct {
 	// lodSrc, for the record of coarser level lodLevel of a part with a material of its own (lodItemPart), is that part: Prepare copies the level's Material into the record's part each frame, so edits to PartLOD.Material, such as cutscene material tracks, reach it as edits to Part.Material reach a part's record.
 	lodSrc   *Part
 	lodLevel int
+	// matSyncSeq is the Renderer.frameSeq of the frame whose material sync last compared the record's live Material with its GPU material (checkMaterialFeatures), so a record that several views draw is compared once per frame.
+	matSyncSeq uint64
 	// shaderParams records whether the last Prepare found per-object shader parameter values for the part's custom material (its object's ObjectDoc.ShaderParams), so the part draws with the instance in shaderInsts for the custom material variant in use rather than with the variant itself.
 	shaderParams  bool
 	shaderInsts   []partShaderInstance
