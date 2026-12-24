@@ -232,7 +232,10 @@ func TestMeshOpsPreserveExtraColorsAndMAT4(t *testing.T) {
 		t.Fatalf("TessellateMesh verts=%d extraColors=%v", len(tess.Positions), len(tess.ExtraColors[0]))
 	}
 	for i, p := range tess.Positions {
-		if !(math.Abs(float64(p.X-1)) >= 1e-5) && !(math.Abs(float64(p.Y)) >= 1e-5) {
+		if math.IsNaN(float64(p.X)) || math.IsNaN(float64(p.Y)) {
+			t.Fatalf("TessellateMesh position %d = %v, want finite", i, p)
+		}
+		if math.Abs(float64(p.X-1)) < 1e-5 && math.Abs(float64(p.Y)) < 1e-5 {
 			if !(math.Abs(float64(tess.ExtraColors[0][i].X-0.5)) <= 1e-5) {
 				t.Fatalf("TessellateMesh midpoint ExtraColors = %v, want X=0.5", tess.ExtraColors[0][i])
 			}

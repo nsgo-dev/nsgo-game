@@ -102,7 +102,7 @@ func FuzzConvexContactSeparates(f *testing.F) {
 				t.Fatalf("shape %d: moving by %v*%v leaves depth %v", i, c.Normal, c.Depth, moved.Depth)
 			}
 			// The depth is not overstated: moving by most of it along the normal still leaves the shapes overlapping.
-			if !(c.Depth <= 0.05) {
+			if c.Depth > 0.05 {
 				if short := physics3d.TestShapes(a.Translated(c.Normal.Scale(c.Depth*0.9)), b); !short.Hit {
 					t.Fatalf("shape %d: moving by %v*0.9*%v already separates the shapes", i, c.Normal, c.Depth)
 				}

@@ -166,7 +166,7 @@ func TestImageProgressFractionGoldenOps(t *testing.T) {
 				clips++
 			}
 		}
-		if !(f.clipW >= 0) {
+		if f.clipW < 0 {
 			if clips != 0 {
 				t.Fatalf("fraction %v drew progress ops, want none", f.value)
 			}

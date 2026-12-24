@@ -471,7 +471,7 @@ func TestSweptSelfContact(t *testing.T) {
 			if got := w.Particles[1].Pos.X; !(math.Abs(float64(got-tc.want)) < 1e-5) || w.Particles[0].Pos.X != 0 {
 				t.Fatalf("got %g, want %g", got, tc.want)
 			}
-			if !(tc.want >= 0) {
+			if tc.want < 0 {
 				w.Step(20 * time.Millisecond)
 				if p := w.Particles[1]; !(math.Abs(float64(p.Pos.X-tc.want)) <= 1e-5) || !(math.Abs(float64(p.Vel.X)) <= 1e-4) {
 					t.Fatalf("lost contact on next frame: %+v", p)

@@ -448,7 +448,7 @@ func TestPathGuidingWithOtherOptions(t *testing.T) {
 					t.Fatalf("a second render with %d workers differs", workers)
 				}
 			}
-			if !(o.AdaptiveError <= 0) {
+			if o.AdaptiveError > 0 {
 				o.AdaptiveError, o.SamplePlan = 0, img.SamplePlan
 				if replay := renderPaths(t, c.scene, c.cam, o); !reflect.DeepEqual(img, replay) {
 					t.Fatal("a replayed sample plan gives another image")

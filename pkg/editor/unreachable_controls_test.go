@@ -401,7 +401,7 @@ func TestViewportChromeNoOverlapAtCompactAndDesktopSizes(t *testing.T) {
 			app.Post(func() { ed.SetViewMode(editor.ViewMode3D) })
 			app.Settle()
 
-			if !(sz.w < 1440) {
+			if sz.w >= 1440 {
 				topBar3D := app.Find("id:view3d-bar").Bounds()
 				axes3D := app.Find("id:view3d-axes-panel").Bounds()
 				if !(topBar3D.Origin.X+topBar3D.Size.Width <= axes3D.Origin.X) {

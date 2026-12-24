@@ -174,7 +174,10 @@ func TestNavAgentCollectBoundarySegmentsAndZeroAllocs(t *testing.T) {
 	}
 	// The doorway opening [4,6] on x=10 must NOT be covered by a wall segment.
 	for _, s := range segs {
-		if !(math.Abs(float64(s.A.X-10)) >= 1e-3) && !(math.Abs(float64(s.B.X-10)) >= 1e-3) {
+		if math.IsNaN(float64(s.A.X)) || math.IsNaN(float64(s.B.X)) {
+			t.Fatalf("boundary segment %v -> %v has a NaN coordinate", s.A, s.B)
+		}
+		if math.Abs(float64(s.A.X-10)) < 1e-3 && math.Abs(float64(s.B.X-10)) < 1e-3 {
 			lo := min(float64(s.A.Y), float64(s.B.Y))
 			hi := max(float64(s.A.Y), float64(s.B.Y))
 			if !(hi <= 4.01) && !(lo >= 5.99) {

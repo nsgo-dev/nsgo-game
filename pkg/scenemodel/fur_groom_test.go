@@ -64,8 +64,11 @@ func TestFurCombLeansEveryStrandTowardTheComb(t *testing.T) {
 			t.Fatalf("strand %d root moved from %v to %v", s, plainRoot, root)
 		}
 		n := got.Strands.Normals[s]
+		if math.IsNaN(float64(n.X)) || math.IsNaN(float64(n.Y)) {
+			t.Fatalf("strand %d normal = %v, want finite", s, n)
+		}
 		dx := tip.X - root.X
-		if !(math.Abs(float64(n.X)) >= 0.99) {
+		if math.Abs(float64(n.X)) < 0.99 {
 			// Off the X poles the comb has a tangential part, so the tip leans further toward +X than the uncombed strand.
 			if !(dx > plainTip.X-plainRoot.X+1e-4) {
 				t.Fatalf("strand %d (normal %v) tip dx = %v, uncombed %v: not leaned toward +X", s, n, dx, plainTip.X-plainRoot.X)
@@ -81,7 +84,7 @@ func TestFurCombLeansEveryStrandTowardTheComb(t *testing.T) {
 	}
 	// On top of the sphere a unit comb tilts strands 45 degrees.
 	for s := range got.Strands.Count() {
-		if n := got.Strands.Normals[s]; !(n.Y <= 0.999) {
+		if n := got.Strands.Normals[s]; n.Y > 0.999 {
 			root, tip := strandEnds(got, s)
 			d := tip.Sub(root).Norm()
 			if !(math.Abs(float64(d.X-d.Y)) <= 0.05) {

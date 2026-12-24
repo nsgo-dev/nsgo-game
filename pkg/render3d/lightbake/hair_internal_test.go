@@ -220,7 +220,10 @@ func TestCurvePieceIntersection(t *testing.T) {
 			}
 		}
 		got, ok := p.intersectRound(o, d)
-		if ok && !(got <= 0) {
+		if ok && math.IsNaN(got) {
+			t.Fatalf("case %d: hit distance is NaN for %+v", i, p)
+		}
+		if ok && got > 0 {
 			if e := curvePieceDistance(&p, o.add(d.scale(got))); !(math.Abs(e) <= 1e-7) {
 				t.Fatalf("case %d: hit is %v from the surface of %+v", i, e, p)
 			}
@@ -580,7 +583,7 @@ func TestHairDeterminism(t *testing.T) {
 					t.Fatalf("pixel %d is %v", i, p)
 				}
 			}
-			if !(o.AdaptiveError <= 0) {
+			if o.AdaptiveError > 0 {
 				o.AdaptiveError, o.SamplePlan = 0, one.SamplePlan
 				if !slices.Equal(one.Pix, render(o, 3).Pix) {
 					t.Error("replaying the sample plan changes the render")
