@@ -81,14 +81,7 @@ func ReadNSGoSettings(dir string) (NSGoSettings, error) {
 	return s, nil
 }
 
-// devTargets mirror the targets NSGo v0.7.0's nsgo dev -target accepts besides the mini programs and mini games (its flag help in cmd/nsgo/flags.go), since NSGo exports no list of them (https://github.com/nsgo-dev/nsgo/issues/5189).
-var devTargets = []string{"native", "tui", "web", "ios", "ios_simulator", "tvos", "tvos_simulator", "watchos", "watchos_simulator", "android"}
-
-// ValidDevTarget reports whether nsgo dev -target accepts target: native, tui, web, the Apple device and simulator targets, android, or a mini program or mini game target nsgo build accepts.
+// ValidDevTarget reports whether nsgo dev -target accepts target (targets.DevNames): native, tui, web, the Apple device and simulator targets, android, or a mini program or mini game target.
 func ValidDevTarget(target string) bool {
-	if slices.Contains(devTargets, target) {
-		return true
-	}
-	p := platformOf(target)
-	return (p == "miniprogram" || p == "minigame") && slices.Contains(targets.Names(), target)
+	return slices.Contains(targets.DevNames(), target)
 }
