@@ -226,10 +226,14 @@ func TestAreaSpreadNarrowsFootprint(t *testing.T) {
 				if got > 0 {
 					count++
 				}
+				if math.IsNaN(got) || math.IsNaN(want) {
+					t.Errorf("%v, spread %v: floor at %.2f has radiance %v, the full spread's %v", shape, spread, x, got, want)
+					continue
+				}
 				switch {
-				case x < edge-size-0.06 && !(math.Abs(got/want-1) <= 0.02):
+				case x < edge-size-0.06 && math.Abs(got/want-1) > 0.02:
 					t.Errorf("%v, spread %v: floor at %.2f, inside the cone's edge at %.2f, has radiance %.4f, want the full spread's %.4f", shape, spread, x, edge, got, want)
-				case !(x <= edge+size+0.06) && got != 0:
+				case x > edge+size+0.06 && got != 0:
 					t.Errorf("%v, spread %v: floor at %.2f, outside the cone's edge at %.2f, has radiance %.4f", shape, spread, x, edge, got)
 				}
 			}

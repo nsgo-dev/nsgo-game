@@ -325,8 +325,11 @@ func TestVolumeFilmBehindFog(t *testing.T) {
 	var lit, sum float32
 	shaded := 0
 	for i, a := range bare.Alpha {
+		if math.IsNaN(float64(a)) {
+			t.Fatalf("pixel %d: alpha is NaN without fog", i)
+		}
 		switch {
-		case !(a <= 0.99):
+		case a > 0.99:
 			// The ball, left of x = -0.3, or its shadow.
 			if foggy.Alpha[i] < 0.97 {
 				t.Errorf("pixel %d: alpha %v behind fog where the catcher gets no light, want 1", i, foggy.Alpha[i])

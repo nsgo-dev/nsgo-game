@@ -210,12 +210,15 @@ func TestDeformLimits(t *testing.T) {
 	box := boxMesh()
 	got := deformed(t, box, sceneformat.DeformDoc{Kind: sceneformat.DeformTwist, Angle: 90, Limits: &[2]float32{0.25, 0.75}, Slices: 4})
 	for _, p := range got.Positions {
+		if math.IsNaN(float64(p.Y)) {
+			t.Fatalf("vertex %v has a NaN height", p)
+		}
 		switch {
-		case !(p.Y >= -0.25-1e-5):
+		case p.Y < -0.25-1e-5:
 			if !near(max(abs32(p.X), abs32(p.Z)), 0.5, 1e-5) || (!near(abs32(p.X), 0.5, 1e-5) && !near(abs32(p.Z), 0.5, 1e-5)) {
 				t.Fatalf("vertex %v below the limit moved", p)
 			}
-		case !(p.Y <= 0.25+1e-5):
+		case p.Y > 0.25+1e-5:
 			// Above the limits the box follows rigidly, turned the full 90 degrees.
 			u := rotateY(p, -90)
 			if !near(max(abs32(u.X), abs32(u.Z)), 0.5, 1e-4) {
