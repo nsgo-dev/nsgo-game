@@ -44,14 +44,24 @@ type GLBChannel struct {
 	Interpolation gltf.Interpolation
 }
 
-// GLBPointerChannel is one sampled KHR_animation_pointer track. Pointer is the JSON pointer of the animated property in the exported GLB, such as "/materials/0/emissiveFactor", so its index counts the materials, cameras or nodes ExportGLB writes. Values holds the property's components for each key time (Times, or GLBAnimation.Times when Times is empty), key after key: one to four per key, or any number for a morph weights array such as "/nodes/0/weights", which is written as a SCALAR output. With CUBICSPLINE each key holds the in-tangent, value and out-tangent components in that order.
+// GLBPointerChannel is one sampled KHR_animation_pointer track. Pointer is the JSON pointer of the animated property in the exported GLB, such as "/materials/0/emissiveFactor", so its index counts the materials, cameras or nodes ExportGLB writes; Target instead names the animated object in the Built and lets ExportGLB fill in its index, and exactly one of the two must be set. Values holds the property's components for each key time (Times, or GLBAnimation.Times when Times is empty), key after key: one to four per key, or any number for a morph weights array such as "/nodes/0/weights", which is written as a SCALAR output. With CUBICSPLINE each key holds the in-tangent, value and out-tangent components in that order.
 type GLBPointerChannel struct {
 	Pointer string
+	Target  *GLBPointerTarget
 	Values  []float32
 	// Times, when non-empty, holds the track's own key times, as GLBChannel.Times does.
 	Times []float32
 	// Interpolation is written to the track's sampler, as GLBChannel.Interpolation is.
 	Interpolation gltf.Interpolation
+}
+
+// GLBPointerTarget names the object a GLBPointerChannel animates by the Built's own objects, so the caller need not know the indices ExportGLB gives them. Exactly one of Node, MaterialID, Camera and Light must be set; a Camera or Light, from Built.Cameras or Built.Lights, is written only with ExportOptions.Cameras or ExportOptions.Lights. Path is the property's JSON pointer after the object's index, with ~0 and ~1 escapes, such as "emissiveFactor", "extensions/KHR_materials_emissive_strength/emissiveStrength", "intensity" or "perspective/yfov". A Node is exported with its ancestors as a GLBChannel's node is, and a "weights" Path on a split skinned node animates the root node carrying its mesh. ExportReport.NodeIndex, MaterialIndex, CameraIndex and LightIndex list the indices targets resolve to.
+type GLBPointerTarget struct {
+	Node       *scene3d.Node
+	MaterialID *uint32
+	Camera     *Camera
+	Light      *Light
+	Path       string
 }
 
 // GLBCameraNode describes an extra root camera node emitted alongside the scene's own nodes,
