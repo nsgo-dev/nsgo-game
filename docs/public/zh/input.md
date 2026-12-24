@@ -566,7 +566,7 @@ fps.Pitch += actions.Delta("pitch")
 - 视图只在持有锁定时才收到移动：`Attach` 会把它的 `OnPointerDelta` 转发给 `actions.OnPointerDelta`。
 - 当 `cx.Env().CanLockPointer()` 为 false 或视图已被移除时，`LockPointer(cx, &ref)` 返回 `false` 且不做任何事。请在每次按下时调用它，因为浏览器只在用户手势期间授予锁定；再次锁定会替换之前的锁定。Wayland 下的 Linux 需要支持指针约束与相对移动的合成器。
 - `UnlockPointer()` 释放锁定，平台会在原来的位置重新显示指针。释放前收到的移动仍会计入下一步。`Reset()` 不会释放锁定。
-- 按下 Escape、窗口失去焦点、隐藏或移除视图同样会释放锁定，但 NSGo 不会通知应用。因此 `PointerLockRequested()` 只报告 `actions` 是否持有一个尚未被 `UnlockPointer` 释放的请求，而不是平台是否仍持有锁定，请不要用它来决定是否重新锁定或显示恢复提示。下一次按下会重新锁定。
+- 按下 Escape、窗口失去焦点、隐藏或移除视图同样会释放锁定。`PointerLocked()` 报告平台当前是否持有锁定，且是响应式的，可用来显示恢复提示；`PointerLockRequested()` 只报告 `actions` 是否持有一个尚未被 `UnlockPointer` 释放的请求。下一次按下会重新锁定。
 
 指针轴会与其他绑定一起保存和加载。
 

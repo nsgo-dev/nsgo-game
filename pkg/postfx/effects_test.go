@@ -413,7 +413,23 @@ func TestTheViewFollowsItsFrameAndUniformsFuncs(t *testing.T) {
 	if !slices.Contains(app.FindMounted("id:game").Shader.Lanes, 0.25) {
 		t.Fatalf("lanes %v, want the amount 0.25", app.FindMounted("id:game").Shader.Lanes)
 	}
+	// The frame is the shader's image0, at the version FrameFunc gives.
+	image0 := func(id string) core.ImageSource {
+		t.Helper()
+		images := app.FindMounted("id:" + id).Shader.Images
+		if len(images) == 0 || images[0].Pixels == nil {
+			t.Fatalf("%s's shader images %v, want the frame as image0", id, images)
+		}
+		return images[0]
+	}
+	if v := image0("game").Version; v != 1 {
+		t.Fatalf("the frame's version %d, want 1", v)
+	}
+	image0("plain")
 	app.Press("id:more")
+	if v := image0("game").Version; v != 2 {
+		t.Fatalf("the frame's version after FrameFunc changed %d, want 2", v)
+	}
 	lanes := app.FindMounted("id:game").Shader.Lanes
 	if !slices.Contains(lanes, 0.75) {
 		t.Fatalf("lanes %v, want the amount 0.75", lanes)
@@ -423,7 +439,7 @@ func TestTheViewFollowsItsFrameAndUniformsFuncs(t *testing.T) {
 	}
 }
 
-// nsgotest's mounted shader does not list the images it reads (nsgotest.Shader has no Images, nsgo-dev/nsgo#2251), so the view's own shader shows that the frame is its image0.
+// The view renders a core.Shader whose image0 is its frame, or whose ImagesFunc follows its FrameFunc.
 func TestTheViewsFrameIsItsShadersImage(t *testing.T) {
 	chain := postfx.MustCompile(invert)
 	frame := testFrame()

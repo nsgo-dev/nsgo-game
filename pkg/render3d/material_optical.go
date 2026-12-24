@@ -1459,7 +1459,6 @@ func NewOpticalMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matL
 }
 
 // OpticalBRDFWGSL declares binding-independent, portable WGSL functions for KHR_materials_volume (Beer-Lambert absorption & screen-space IOR refraction offset), KHR_materials_specular (dielectric F0/F90 & energy-conserving diffuse), KHR_materials_iridescence (Belcour & Barla 2017 thin-film interference), and KHR_materials_dispersion (per-channel RGB IOR spread).
-// Every callee is declared before its callers for Metal/MSL compatibility.
 const OpticalBRDFWGSL = `struct MaterialOpticalUniform {
 	volume_params: vec4<f32>,
 	attenuation_specular: vec4<f32>,

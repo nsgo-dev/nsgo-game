@@ -70,11 +70,6 @@ struct WaterVertexOut {
 	@location(3) uv: vec2<f32>,
 }
 
-// pow with base e instead of exp so the software GPU VM evaluates Beer-Lambert absorption accurately (nsgo-dev/nsgo#2334).
-fn water_exp(x: f32) -> f32 {
-	return pow(2.718281828, x);
-}
-
 @vertex
 fn vs_water(in: WaterVertexIn) -> WaterVertexOut {
 	var out: WaterVertexOut;
@@ -182,7 +177,7 @@ fn fs_water(in: WaterVertexOut) -> @location(0) vec4<f32> {
 	}
 
 	// Beer-Lambert depth absorption: transmittance = exp(-depth / absorption_depth).
-	let transmittance = water_exp(-min(refract_depth / abs_depth, 80.0));
+	let transmittance = exp(-min(refract_depth / abs_depth, 80.0));
 	var underwater = mix(u.deep_color.rgb, u.shallow_color.rgb, transmittance);
 	if (has_scene_color) {
 		let bg = textureSampleLevel(scene_color_tex, linear_clamp_samp, refract_uv, 0.0).rgb;

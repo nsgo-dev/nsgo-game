@@ -77,8 +77,6 @@ func sceneDirShadowWGSL() string {
 	}
 	csm = strings.ReplaceAll(csm, "csm_shadow_map", "shadow_map")
 	csm = strings.ReplaceAll(csm, "csm_shadow_sampler", "shadow_sampler")
-	// scenemodel never draws the cascade debug tint and computes the view depth in scene_dir_shadow; dropping the helpers keeps the shaders under the 64 KiB WGSL source limit (https://github.com/nsgo-dev/nsgo/issues/3308).
-	csm = stripWGSLFunctions(csm, "csm_debug_tint", "csm_cascade_tint", "sample_csm_shadow", "csm_view_depth")
 	return dir + "\n" + csm + sceneDirShadowFnWGSL
 }
 
@@ -136,24 +134,6 @@ fn sm_tonemap_neutral(color: vec3<f32>) -> vec3<f32> {
 	return clamp(mix(c, vec3<f32>(new_peak, new_peak, new_peak), vec3<f32>(g, g, g)), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
 }
 
-fn sm_fast_log2_agx(v: f32) -> f32 {
-	var m = clamp(v, 0.0001757761, 16.291573);
-	var e: f32 = 0.0;
-	if (m >= 16.0) { m = m * 0.0625; e = e + 4.0; }
-	if (m >= 4.0) { m = m * 0.25; e = e + 2.0; }
-	if (m >= 2.0) { m = m * 0.5; e = e + 1.0; }
-	if (m < 0.00390625) { m = m * 256.0; e = e - 8.0; }
-	if (m < 0.0625) { m = m * 16.0; e = e - 4.0; }
-	if (m < 0.25) { m = m * 4.0; e = e - 2.0; }
-	if (m < 0.5) { m = m * 2.0; e = e - 1.0; }
-	if (m < 1.0) { m = m * 2.0; e = e - 1.0; }
-	if (m >= 1.41421356) { m = m * 0.5; e = e + 1.0; }
-	let t = (m - 1.0) / (m + 1.0);
-	let t2 = t * t;
-	let poly = 1.0 + t2 * (0.33333334 + t2 * (0.2 + t2 * 0.14285715));
-	return e + 2.88539008 * t * poly;
-}
-
 fn sm_agx_curve(x: vec3<f32>) -> vec3<f32> {
 	let x2 = x * x;
 	let x4 = x2 * x2;
@@ -174,9 +154,9 @@ fn sm_tonemap_agx(c: vec3<f32>) -> vec3<f32> {
 	);
 	let min_ev = -12.47393;
 	let inv_range = 0.06060606;
-	let lx = clamp((sm_fast_log2_agx(inset.x) - min_ev) * inv_range, 0.0, 1.0);
-	let ly = clamp((sm_fast_log2_agx(inset.y) - min_ev) * inv_range, 0.0, 1.0);
-	let lz = clamp((sm_fast_log2_agx(inset.z) - min_ev) * inv_range, 0.0, 1.0);
+	let lx = clamp((log2(clamp(inset.x, 0.0001757761, 16.291573)) - min_ev) * inv_range, 0.0, 1.0);
+	let ly = clamp((log2(clamp(inset.y, 0.0001757761, 16.291573)) - min_ev) * inv_range, 0.0, 1.0);
+	let lz = clamp((log2(clamp(inset.z, 0.0001757761, 16.291573)) - min_ev) * inv_range, 0.0, 1.0);
 	let curved = sm_agx_curve(vec3<f32>(lx, ly, lz));
 	let outset = vec3<f32>(
 		1.19687901 * curved.x - 0.09802088 * curved.y - 0.09902974 * curved.z,
@@ -314,18 +294,18 @@ fn vs_main(in: VertexIn) -> VertexOut {
 `
 	}
 
-	return stripWGSLFunctions(render3d.CameraWGSL+
-		render3d.DepthLayerWGSL+"\n"+
-		render3d.LightWGSL+"\n"+
-		localLightsWGSL+"\n"+
-		render3d.FogWGSL+"\n"+
-		render3d.FogCameraWGSL+"\n"+
-		sceneEnvDeclWGSL+"\n"+
-		probeIBLWGSL+"\n"+
-		dirShadowWGSL+"\n"+
-		spotShadowWGSL+"\n"+
-		pointShadowWGSL+"\n"+
-		sceneTonemapWGSL+`
+	return render3d.CameraWGSL +
+		render3d.DepthLayerWGSL + "\n" +
+		render3d.LightWGSL + "\n" +
+		localLightsWGSL + "\n" +
+		render3d.FogWGSL + "\n" +
+		render3d.FogCameraWGSL + "\n" +
+		sceneEnvDeclWGSL + "\n" +
+		probeIBLWGSL + "\n" +
+		dirShadowWGSL + "\n" +
+		spotShadowWGSL + "\n" +
+		pointShadowWGSL + "\n" +
+		sceneTonemapWGSL + `
 struct PBRDrawUniform {
 	model: mat4x4<f32>,
 	normal_matrix: mat4x4<f32>,
@@ -347,7 +327,7 @@ struct PBRDrawUniform {
 @group(3) @binding(5) var occlusion_samp: sampler;
 @group(3) @binding(6) var emissive_tex: texture_2d<f32>;
 @group(3) @binding(7) var emissive_samp: sampler;
-`+uvTransformWGSL+vertexStage+triplanarWeightsWGSL+baseColorSampleWGSL+pbrMapsSampleWGSL, sceneUnusedWGSLFunctions...)
+` + uvTransformWGSL + vertexStage + triplanarWeightsWGSL + baseColorSampleWGSL + pbrMapsSampleWGSL
 }
 
 // uvTransformWGSL transforms mesh UVs in glTF KHR_texture_transform order (T * R * S),
@@ -367,33 +347,6 @@ fn sm_transform_uv(uv: vec2<f32>, uv_transform: vec4<f32>, emissive_w: f32) -> v
 	return s + uv_transform.zw;
 }
 `
-
-// sceneUnusedWGSLFunctions are the legacy non-clearcoat/unlayered convenience wrappers render3d's LightWGSL and clustered WGSL declare that scenemodel's shaders never call; stripping them keeps every shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
-var sceneUnusedWGSLFunctions = []string{
-	"shade_pbr_layered_spots_ao",
-	"shade_pbr_layered_spots",
-	"shade_pbr_layered_ao",
-	"shade_pbr_layered",
-	"shade_pbr_clearcoat_layered_spots",
-	"shade_pbr_clearcoat_layered",
-	"shade_pbr_visibility_spots",
-	"shade_pbr_visibility",
-	"shade_pbr_shadowed",
-	"shade_pbr",
-	"cluster_light_radiance_shadowed",
-	"cluster_light_radiance",
-	"cluster_light_radiance_clearcoat_shadowed",
-	"cluster_light_radiance_clearcoat",
-	"shade_pbr_clustered_layered_spots_ao",
-	"shade_pbr_clustered_layered_spots",
-	"shade_pbr_clustered_layered_ao",
-	"shade_pbr_clustered_layered",
-	"shade_pbr_clustered_clearcoat_layered_spots",
-	"shade_pbr_clustered_clearcoat_layered",
-	"shade_pbr_clustered_visibility_spots",
-	"shade_pbr_clustered_visibility",
-	"shade_pbr_clustered",
-}
 
 // triplanarWeightsWGSL computes normalized pow(abs(n), sharpness) weights (sharpness 4.0, matching render3d.DefaultTerrainTriplanarSharp) from an object-space normal with guards for degenerate, zero or overflowing normals, and packs the three projected plane UVs and blend weights into TriplanarSample.
 const triplanarWeightsWGSL = `
@@ -686,33 +639,6 @@ func featuresShaderPreludeWGSL(fallback, colored bool) string {
 // ShaderWGSL is the clustered-lighting shader module Renderer draws with in ShadingLit on devices with storage buffers: render3d metallic-roughness PBR lighting with directional/point/spot lights, clustered local lights, optional directional/point/spot shadows, per-object reflection probes and light probe SH irradiance (falling back to scene sky IBL), distance and height fog, exposure, tone mapping, and a base color texture.
 var ShaderWGSL = shaderPreludeWGSL(false, false) + litFragmentBodyWGSL + litFragmentTailWGSL
 
-// featureUnusedWGSLFunctions are the remaining clearcoat helpers kept by buildShaderPreludeWGSL that the feature shader does not call; stripping them keeps every feature shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
-var featureUnusedWGSLFunctions = []string{
-	"pbr_brdf_clearcoat",
-	"shade_pbr_clearcoat_layered_shadows",
-	"cluster_light_radiance_clearcoat_shadows",
-	"shade_pbr_clustered_clearcoat_layered_shadows",
-	"evaluate_probe_ibl_clearcoat",
-	"shade_pbr_clustered_layered_shadows_ao",
-	"shade_pbr_layered_shadows_ao",
-	"cluster_light_radiance_shadows",
-	"pbr_brdf",
-}
-
-// featureWrapperWGSLFunctions are render3d's feature shading functions that call their _lobes variants with sheen and subsurface off; the feature shader calls the _lobes variants directly, and dropping the wrappers keeps it under the same 64 KiB limit.
-var featureWrapperWGSLFunctions = []string{
-	"pbr_brdf_features",
-	"shade_pbr_features_lobes_layered_spots_ao",
-	"shade_pbr_features_layered_spots_ao",
-	"shade_pbr_features_layered",
-	"cluster_light_radiance_features_lobes_shadowed",
-	"cluster_light_radiance_features_shadowed",
-	"cluster_light_radiance_features",
-	"shade_pbr_clustered_features_lobes_layered_spots_ao",
-	"shade_pbr_clustered_features_layered_spots_ao",
-	"shade_pbr_clustered_features_layered",
-}
-
 // featureUniformSize is the byte size of a feature-enabled part's material uniform: render3d.MaterialFeatureUniform followed by render3d.MaterialLobeUniform, as SceneMaterialFeatures declares them.
 const featureUniformSize = render3d.MaterialFeatureUniformSize + render3d.MaterialLobeUniformSize
 
@@ -737,8 +663,8 @@ const sceneMaterialFeaturesWGSL = `struct SceneMaterialFeatures {
 `
 
 func buildFeaturesShaderPreludeWGSL(fallback, colored bool) string {
-	return stripWGSLFunctions(shaderPreludeWGSL(fallback, colored), featureUnusedWGSLFunctions...) +
-		stripWGSLFunctions(render3d.MaterialFeaturesWGSL+"\n"+render3d.ClusteredFeaturesWGSL(fallback)+"\n", featureWrapperWGSLFunctions...) +
+	return shaderPreludeWGSL(fallback, colored) +
+		render3d.MaterialFeaturesWGSL + "\n" + render3d.ClusteredFeaturesWGSL(fallback) + "\n" +
 		render3d.ProbeIBLLobesWGSL +
 		sceneMaterialFeaturesWGSL +
 		`@group(3) @binding(8) var<uniform> mat_features: SceneMaterialFeatures;

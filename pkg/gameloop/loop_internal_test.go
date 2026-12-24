@@ -1,7 +1,6 @@
 package gameloop
 
 import (
-	"slices"
 	"testing"
 	"time"
 
@@ -108,70 +107,57 @@ func TestMatchDisplayToRateRequestsTheSimulationRate(t *testing.T) {
 	}
 }
 
-// recordImmersive replaces setImmersive for the test with one that records each request, which NSGo's nsgotest does not (nsgotest.StatusBarConfig has no Immersive field, nsgo-dev/nsgo#2255).
-func recordImmersive(t *testing.T) *[]bool {
+// expectImmersive checks whether the app has the system bars hidden, as the loop last set them with mobile.Immersive.
+func expectImmersive(t *testing.T, app *nsgotest.App, want bool) {
 	t.Helper()
-	var asked []bool
-	orig := setImmersive
-	setImmersive = func(cx *core.Scope, on bool) {
-		asked = append(asked, on)
-		orig(cx, on)
-	}
-	t.Cleanup(func() { setImmersive = orig })
-	return &asked
-}
-
-func expectImmersive(t *testing.T, asked *[]bool, want ...bool) {
-	t.Helper()
-	if !slices.Equal(*asked, want) {
-		t.Fatalf("immersive requests %v, want %v", *asked, want)
+	app.Settle()
+	if got := app.StatusBar.Immersive; got != want {
+		t.Fatalf("immersive %v, want %v", got, want)
 	}
 }
 
 func TestImmersiveHidesTheBarsWhilePlayingAndShowsThemInMenus(t *testing.T) {
-	asked := recordImmersive(t)
 	l := &Loop{Immersive: true}
 	var stop func()
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		stop = l.Run(cx)
 		return core.View{}
 	})
-	expectImmersive(t, asked, true)
+	expectImmersive(t, app, true)
 
 	app.Advance(time.Second)
-	expectImmersive(t, asked, true)
+	expectImmersive(t, app, true)
 
 	// A pause menu brings the bars back on the next frame, and leaving it hides them again.
 	app.Post(func() { l.SetPaused(true) })
 	app.Settle()
 	app.Advance(time.Second / 60)
-	expectImmersive(t, asked, true, false)
+	expectImmersive(t, app, false)
 	app.Advance(time.Second)
-	expectImmersive(t, asked, true, false)
+	expectImmersive(t, app, false)
 	app.Post(func() { l.SetPaused(false) })
 	app.Settle()
 	app.Advance(time.Second / 60)
-	expectImmersive(t, asked, true, false, true)
+	expectImmersive(t, app, true)
 
-	// The background leaves the bars as they are, and coming back asks for nothing new.
+	// The background leaves the bars as they are, and coming back keeps them hidden.
 	app.SetEnvironment(core.Environment{Lifecycle: core.LifecycleBackground})
 	app.Advance(time.Second)
 	app.SetEnvironment(core.Environment{Lifecycle: core.LifecycleActive})
 	app.Advance(time.Second / 60)
-	expectImmersive(t, asked, true, false, true)
+	expectImmersive(t, app, true)
 
-	// Stopping shows the bars once, and later changes ask for nothing.
+	// Stopping shows the bars, and later changes leave them shown.
 	app.Post(stop)
 	app.Settle()
-	expectImmersive(t, asked, true, false, true, false)
+	expectImmersive(t, app, false)
 	app.Post(func() { l.SetPaused(true); l.SetPaused(false); stop() })
 	app.Settle()
 	app.Advance(time.Second)
-	expectImmersive(t, asked, true, false, true, false)
+	expectImmersive(t, app, false)
 }
 
 func TestImmersiveFollowsAPauseFromUpdateInTheSameFrame(t *testing.T) {
-	asked := recordImmersive(t)
 	updates := 0
 	var l *Loop
 	l = &Loop{Immersive: true, Update: func(time.Duration) {
@@ -184,36 +170,35 @@ func TestImmersiveFollowsAPauseFromUpdateInTheSameFrame(t *testing.T) {
 		l.Run(cx)
 		return core.View{}
 	})
+	expectImmersive(t, app, true)
 	app.FastForward(5 * l.step())
 	if updates != 3 {
 		t.Fatalf("%d updates, want 3", updates)
 	}
-	expectImmersive(t, asked, true, false)
+	expectImmersive(t, app, false)
 }
 
 func TestImmersiveTogglesWhileRunning(t *testing.T) {
-	asked := recordImmersive(t)
 	l := &Loop{}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		l.Run(cx)
 		return core.View{}
 	})
 	app.Advance(time.Second)
-	expectImmersive(t, asked)
+	expectImmersive(t, app, false)
 
 	app.Post(func() { l.Immersive = true })
 	app.Settle()
 	app.Advance(time.Second / 60)
-	expectImmersive(t, asked, true)
+	expectImmersive(t, app, true)
 
 	app.Post(func() { l.Immersive = false })
 	app.Settle()
 	app.Advance(time.Second / 60)
-	expectImmersive(t, asked, true, false)
+	expectImmersive(t, app, false)
 }
 
 func TestImmersiveWaitsForTheForegroundAndAPausedStart(t *testing.T) {
-	asked := recordImmersive(t)
 	l := &Loop{Immersive: true, Paused: true}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		l.Run(cx)
@@ -222,14 +207,13 @@ func TestImmersiveWaitsForTheForegroundAndAPausedStart(t *testing.T) {
 	app.Post(func() { l.SetPaused(false) })
 	app.Settle()
 	app.Advance(time.Second)
-	expectImmersive(t, asked)
+	expectImmersive(t, app, false)
 
 	app.SetEnvironment(core.Environment{Lifecycle: core.LifecycleActive})
-	expectImmersive(t, asked, true)
+	expectImmersive(t, app, true)
 }
 
 func TestDisposingTheScopeShowsTheBars(t *testing.T) {
-	asked := recordImmersive(t)
 	l := &Loop{Immersive: true}
 	var shown *core.Signal[bool]
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -239,28 +223,27 @@ func TestDisposingTheScopeShowsTheBars(t *testing.T) {
 			return core.View{}
 		}}
 	})
-	expectImmersive(t, asked, true)
+	expectImmersive(t, app, true)
 	app.Post(func() { shown.Set(false) })
 	app.Settle()
 	app.Advance(time.Second)
-	expectImmersive(t, asked, true, false)
+	expectImmersive(t, app, false)
 }
 
 func TestStopFromUpdateShowsTheBars(t *testing.T) {
-	asked := recordImmersive(t)
 	var stop func()
 	l := &Loop{Immersive: true, Update: func(time.Duration) { stop() }}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		stop = l.Run(cx)
 		return core.View{}
 	})
+	expectImmersive(t, app, true)
 	app.FastForward(20 * time.Millisecond)
 	app.Advance(time.Second)
-	expectImmersive(t, asked, true, false)
+	expectImmersive(t, app, false)
 }
 
 func TestRunsInAWindowShareTheBars(t *testing.T) {
-	asked := recordImmersive(t)
 	a := &Loop{Immersive: true}
 	b := &Loop{Immersive: true}
 	var showA *core.Signal[bool]
@@ -274,13 +257,13 @@ func TestRunsInAWindowShareTheBars(t *testing.T) {
 			return core.View{}
 		}}
 	})
-	expectImmersive(t, asked, true)
+	expectImmersive(t, app, true)
 
 	// A second loop starting while the first plays asks for nothing new, as a scene entering under a transition would.
 	app.Post(func() { stopB = b.Run(root) })
 	app.Settle()
 	app.Advance(time.Second / 60)
-	expectImmersive(t, asked, true)
+	expectImmersive(t, app, true)
 
 	// Disposing the first loop's scope, or pausing it as a pushed scene's Pause would, leaves the bars hidden while the second plays.
 	app.Post(func() { a.SetPaused(true) })
@@ -289,12 +272,12 @@ func TestRunsInAWindowShareTheBars(t *testing.T) {
 	app.Post(func() { showA.Set(false) })
 	app.Settle()
 	app.Advance(time.Second)
-	expectImmersive(t, asked, true)
+	expectImmersive(t, app, true)
 
 	// The last run that wants them hidden brings them back.
 	app.Post(stopB)
 	app.Settle()
-	expectImmersive(t, asked, true, false)
+	expectImmersive(t, app, false)
 }
 
 func TestHandleLeave(t *testing.T) {

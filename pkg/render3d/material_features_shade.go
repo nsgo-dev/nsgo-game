@@ -394,7 +394,6 @@ fn material_tangent_frame(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: ve
 	return t;
 }
 
-// Keep callees before wrappers for NSGo v0.6.0 (https://github.com/nsgo-dev/nsgo/issues/4252).
 fn pbr_brdf_optical(
 	n: vec3<f32>,
 	t_vec: vec3<f32>,

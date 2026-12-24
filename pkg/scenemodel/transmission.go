@@ -451,21 +451,21 @@ func buildTransmissiveShaderPreludeWGSL(fallback bool) string {
 		clusteredTransShade = transmissiveFallbackShadeWGSL
 	}
 
-	return stripWGSLFunctions(render3d.CameraWGSL+
-		render3d.LightWGSL+"\n"+
-		localLightsWGSL+"\n"+
-		render3d.FogWGSL+"\n"+
-		render3d.FogCameraWGSL+"\n"+
-		sceneEnvDeclWGSL+"\n"+
-		probeIBLWGSL+"\n"+
-		dirShadowWGSL+"\n"+
-		spotShadowWGSL+"\n"+
-		pointShadowWGSL+"\n"+
-		render3d.TransmissionBackgroundWGSL+"\n"+
-		render3d.DepthLayerWGSL+"\n"+
-		sceneTonemapWGSL+"\n"+
-		transmissiveHelpersWGSL+"\n"+
-		clusteredTransShade+`
+	return render3d.CameraWGSL +
+		render3d.LightWGSL + "\n" +
+		localLightsWGSL + "\n" +
+		render3d.FogWGSL + "\n" +
+		render3d.FogCameraWGSL + "\n" +
+		sceneEnvDeclWGSL + "\n" +
+		probeIBLWGSL + "\n" +
+		dirShadowWGSL + "\n" +
+		spotShadowWGSL + "\n" +
+		pointShadowWGSL + "\n" +
+		render3d.TransmissionBackgroundWGSL + "\n" +
+		render3d.DepthLayerWGSL + "\n" +
+		sceneTonemapWGSL + "\n" +
+		transmissiveHelpersWGSL + "\n" +
+		clusteredTransShade + `
 struct TransPBRDrawUniform {
 	model: mat4x4<f32>,
 	normal_matrix: mat4x4<f32>,
@@ -509,7 +509,7 @@ struct VertexOut {
 	@location(4) local_normal: vec3<f32>,
 }
 
-`+uvTransformWGSL+`
+` + uvTransformWGSL + `
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
 	var out: VertexOut;
@@ -522,7 +522,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	out.local_normal = in.normal;
 	return out;
 }
-`+triplanarWeightsWGSL+baseColorSampleWGSL+pbrMapsSampleWGSL+`
+` + triplanarWeightsWGSL + baseColorSampleWGSL + pbrMapsSampleWGSL + `
 fn sample_trans(uv: vec2<f32>, local_pos: vec3<f32>, local_normal: vec3<f32>) -> vec4<f32> {
 	if ((pbr_draw.visibility.y & 131072u) != 0u) {
 		let s = triplanar_sample(local_pos, local_normal);
@@ -538,45 +538,10 @@ fn sample_thickness(uv: vec2<f32>, local_pos: vec3<f32>, local_normal: vec3<f32>
 	}
 	return textureSample(thickness_tex, thickness_samp, uv);
 }
-`, transmissiveUnusedWGSLFunctions...)
+`
 }
 
-// transmissiveUnusedWGSLFunctions are the clearcoat helpers render3d's light, clustered and probe WGSL declare; the transmissive shader does not shade the coat, and dropping them keeps its source under the shader compiler's 64 KiB limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
-var transmissiveUnusedWGSLFunctions = []string{
-	"pbr_brdf_clearcoat",
-	"shade_pbr_clearcoat_layered_shadows",
-	"shade_pbr_clearcoat_layered_spots",
-	"shade_pbr_clearcoat_layered",
-	"cluster_light_radiance_clearcoat_shadows",
-	"cluster_light_radiance_clearcoat_shadowed",
-	"cluster_light_radiance_clearcoat",
-	"shade_pbr_clustered_clearcoat_layered_shadows",
-	"shade_pbr_clustered_clearcoat_layered_spots",
-	"shade_pbr_clustered_clearcoat_layered",
-	"evaluate_probe_ibl_clearcoat",
-	"shade_pbr_layered_shadows_ao",
-	"shade_pbr_layered_spots_ao",
-	"shade_pbr_layered_spots",
-	"shade_pbr_layered_ao",
-	"shade_pbr_layered",
-	"shade_pbr_visibility_spots",
-	"shade_pbr_visibility",
-	"shade_pbr_shadowed",
-	"shade_pbr",
-	"cluster_light_radiance_shadows",
-	"cluster_light_radiance_shadowed",
-	"cluster_light_radiance",
-	"shade_pbr_clustered_layered_shadows_ao",
-	"shade_pbr_clustered_layered_spots_ao",
-	"shade_pbr_clustered_layered_spots",
-	"shade_pbr_clustered_layered_ao",
-	"shade_pbr_clustered_layered",
-	"shade_pbr_clustered_visibility_spots",
-	"shade_pbr_clustered_visibility",
-	"shade_pbr_clustered",
-}
-
-// stripWGSLFunctions removes every top-level declaration of each named function from src, from its "fn name(" line through the closing brace at the start of a line. It panics when a name is not declared, so a renamed render3d helper fails instead of silently keeping its bytes. It exists to work around https://github.com/nsgo-dev/nsgo/issues/3308 (NSGo's 64 KiB WGSL source limit); remove it with its callers once that is fixed.
+// stripWGSLFunctions removes every top-level declaration of each named function from src, from its "fn name(" line through the closing brace at the start of a line. It panics when a name is not declared, so a renamed render3d helper fails instead of silently keeping its bytes.
 func stripWGSLFunctions(src string, names ...string) string {
 	type byteSpan struct{ lo, hi int }
 	spans := make([]byteSpan, 0, len(names))
@@ -1146,7 +1111,7 @@ func (r *Renderer) ensureTransCopyPipeline(format gpu.TextureFormat) error {
 	return nil
 }
 
-// copyOpaqueSnapshot copies desc's color attachment (or its resolve target) into the renderer's snapshot texture with a fullscreen render pass, so the copy runs strictly between the opaque and transmissive passes of one gpu.Encoder or gpu.Frame: NSGo runs a frame's texture copies before all its passes (https://github.com/nsgo-dev/nsgo/issues/3286), so CopyTextureToTexture would read the target before the opaque pass drew it. It returns nil when snapshotSource finds nothing to copy.
+// copyOpaqueSnapshot copies desc's color attachment (or its resolve target) into the renderer's snapshot texture with a fullscreen render pass, so the copy runs strictly between the opaque and transmissive passes of one gpu.Encoder or gpu.Frame and needs only the sampled usage the transmissive pass reads the snapshot with. It returns nil when snapshotSource finds nothing to copy.
 func (r *Renderer) copyOpaqueSnapshot(target render3d.ShadowPassTarget, desc gpu.RenderPassDesc) *gpu.Texture {
 	src := snapshotSource(desc)
 	if src == nil {

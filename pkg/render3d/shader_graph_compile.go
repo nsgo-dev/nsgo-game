@@ -45,7 +45,7 @@ type ShaderGraphParamLayout struct {
 	Type    ShaderSocketType
 	Offset  int    // byte offset inside @group(1) @binding(0) uniform buffer (uniform params only)
 	Align   int    // std140 alignment in bytes (uniform params only)
-	Size    int    // byte size inside uniform buffer (uniform params only; Vec3 is 16 bytes as vec4<f32>)
+	Size    int    // byte size inside uniform buffer (uniform params only)
 	Binding uint32 // @group(1) @binding index (Texture2D and Sampler params only)
 	Stages  gpu.ShaderStageFlags
 }
@@ -383,7 +383,7 @@ func compileAnalyzedGraph(ag *analyzedGraph, opts ShaderGraphCompileOptions) (*C
 	}
 
 	// Sort uniform params by descending alignment (16 -> 8 -> 4), then ascending name.
-	// This yields zero padding holes, avoids Metal vec3 drift (Vec3 uses vec4<f32>), and is 100% deterministic.
+	// This leaves padding only where WGSL alignment needs it after a vec3 (a 4-byte param packs into its last 4 bytes), and is deterministic.
 	slices.SortFunc(uniformParams, func(a, b ShaderParam) int {
 		aa, as := a.Type.UniformLayout()
 		ba, bs := b.Type.UniformLayout()
@@ -691,7 +691,9 @@ func (g *sgCodegen) emitMaterialBindings(b *strings.Builder) {
 			wgslTy = "u32"
 		case SocketVec2:
 			wgslTy = "vec2<f32>"
-		case SocketVec3, SocketVec4, SocketColor:
+		case SocketVec3:
+			wgslTy = "vec3<f32>"
+		case SocketVec4, SocketColor:
 			wgslTy = "vec4<f32>"
 		case SocketMat4:
 			wgslTy = "mat4x4<f32>"
@@ -1467,8 +1469,6 @@ func (g *sgCodegen) emitNodeExpr(b *strings.Builder, id, vname string, varNames 
 			return
 		}
 		switch p.Type {
-		case SocketVec3:
-			fmt.Fprintf(b, "\tlet %s = sg_params.p_%s.xyz;\n", vname, p.Name)
 		case SocketBool:
 			fmt.Fprintf(b, "\tlet %s = (sg_params.p_%s != 0u);\n", vname, p.Name)
 		default:

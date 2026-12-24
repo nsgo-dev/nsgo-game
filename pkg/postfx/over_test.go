@@ -2,10 +2,10 @@ package postfx_test
 
 import (
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"math"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -251,9 +251,7 @@ var (
 	windowlessCanvasShaderErr  error
 )
 
-// supportsWindowlessCanvasShaders probes whether nsgotest.Render executes Kage DrawShader ops on this OS.
-// Workaround for https://github.com/nsgo-dev/nsgo/issues/3447: nsgotest.Render enables canvas shaders on macOS (#3376),
-// while Linux and Windows leave shadeCanvas unset in windowless rendering and produce transparent black for DrawShader.
+// supportsWindowlessCanvasShaders probes whether nsgotest.Render can execute Kage DrawShader ops here: false in an nsgo_noshader build or without a renderer (nsgotest.ErrNoPlayer). A renderer that draws but skips the shader fails the test.
 func supportsWindowlessCanvasShaders(t *testing.T) bool {
 	t.Helper()
 	windowlessCanvasShaderOnce.Do(func() {
@@ -279,12 +277,12 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		}
 		c := img.RGBAAt(2, 2)
 		windowlessCanvasShaderOK = c.R > 200 && c.A > 200
+		if !windowlessCanvasShaderOK {
+			windowlessCanvasShaderErr = fmt.Errorf("nsgotest.Render drew %v for a red DrawShader", c)
+		}
 	})
 	if windowlessCanvasShaderErr != nil {
 		t.Fatalf("probe windowless canvas shader support: %v", windowlessCanvasShaderErr)
-	}
-	if !windowlessCanvasShaderOK && runtime.GOOS == "darwin" {
-		t.Fatal("nsgotest.Render failed to execute DrawShader on macOS (expected supported since nsgo-dev/nsgo#3376)")
 	}
 	return windowlessCanvasShaderOK
 }

@@ -574,11 +574,15 @@ func TestScoresUsesPlatformIDAndQuery(t *testing.T) {
 		t.Fatalf("global top 2 = %+v", rows)
 	}
 
-	// nsgotest's fake game service ignores the time scope (nsgo-dev/nsgo#2250), so this checks only that a Week query reaches the platform and answers.
+	// nsgotest's fake game service does not filter by time scope, so this checks that a friends' Week query reaches the platform with both scopes and answers.
 	svc.Scores("high-score", leaderboard.Query{Players: leaderboard.Friends, Time: leaderboard.Week}, func(e []leaderboard.Entry, e2 error) { rows, err = e, e2 })
 	app.Settle()
 	if err != nil || len(rows) != 2 || rows[0].PlayerID != "p2" || rows[1].PlayerID != "p1" {
 		t.Fatalf("friends = %+v, %v", rows, err)
+	}
+	queries := app.GameServicesScoreQueries()
+	if q := queries[len(queries)-1]; q.LeaderboardID != highScorePG || q.PlayerScope != leaderboard.Friends || q.TimeScope != leaderboard.Week {
+		t.Fatalf("last score query = %+v, want %s for friends this week", q, highScorePG)
 	}
 }
 

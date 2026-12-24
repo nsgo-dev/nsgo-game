@@ -55,23 +55,15 @@ func (t *effectTemplate) render(i, slot int, params []string) string {
 		case segInputSize:
 			b.WriteString("image0Size")
 		case segTexture:
-			switch {
-			case slot > 0:
+			if slot > 0 {
 				fmt.Fprintf(&b, "image%dAt", slot)
-			case slot < 0:
-				b.WriteString(declPrefix(i))
-				b.WriteString("emptyTexAt")
-			default:
+			} else {
 				b.WriteString(textureName)
 			}
 		case segTextureSize:
-			switch {
-			case slot > 0:
+			if slot > 0 {
 				fmt.Fprintf(&b, "image%dSize", slot)
-			case slot < 0:
-				b.WriteString(declPrefix(i))
-				b.WriteString("emptyTexSize")
-			default:
+			} else {
 				b.WriteString(textureSizeName)
 			}
 		case segParam:

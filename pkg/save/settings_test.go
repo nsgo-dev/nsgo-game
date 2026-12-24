@@ -1637,3 +1637,23 @@ func TestCaptionSettingsNormalizeValidateAndRoundTrip(t *testing.T) {
 		t.Fatalf("SetSoundCaptions(false) did not turn off sound captions: %+v", reloaded.Accessibility)
 	}
 }
+
+func TestEffectiveCaptionsFollowsThePlatformUntilSet(t *testing.T) {
+	var env *core.Env
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		env = cx.Env()
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{Captions: true}))
+
+	var a save.AccessibilitySettings
+	if !a.EffectiveCaptions(env) {
+		t.Fatal("EffectiveCaptions = false with the platform's captions on and no choice made")
+	}
+	if a.EffectiveCaptions(nil) {
+		t.Fatal("EffectiveCaptions(nil) = true with no choice made")
+	}
+	a.Captions, a.CaptionsSet = false, true
+	if a.EffectiveCaptions(env) {
+		t.Fatal("EffectiveCaptions = true after the player turned captions off")
+	}
+}

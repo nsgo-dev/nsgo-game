@@ -9,15 +9,6 @@ import (
 // DefaultLowPowerCap is the frame cap Video drops to while the system is constrained, when Video.LowPowerCap is 0.
 const DefaultLowPowerCap = 30
 
-// setFullScreen sends the window's full-screen request. Tests replace it because nsgotest's window request log has no entry for driver.WindowSetFullScreen and keeps no display ID, so the real request cannot be observed there; remove this seam once nsgotest records both (nsgo-dev/nsgo#2258).
-var setFullScreen = func(cx *core.Scope, on bool, displayID string) {
-	if displayID == "" {
-		cx.SetFullScreen(on)
-		return
-	}
-	cx.SetFullScreen(on, displayID)
-}
-
 // Video applies a player's video settings (save.DisplaySettings) and windowed resolution to a scope's window and a Loop: windowed or full screen on the chosen display, desktop windowed resolution centered on the current display, a cap on how many frames Loop draws a second, and, with AutoDropLowPower, a lower cap while the system is in low-power mode or under serious thermal pressure. It ships no UI: a settings screen edits save.Settings, saves it, and applies it, and the game applies the saved settings at start with save.DefaultSettingsStore.LoadAndApply and Video.Apply as save.SettingsTargets.ApplyDisplay.
 //
 // Video asks the window to change full screen, display, or windowed size only when the settings change them, or on the first Apply/ApplyResolution when they differ from the window, so applying other settings does not undo a player leaving full screen or resizing the window with the system's own controls. On the web, a saved full-screen setting applied at start is deferred until the next user press (via Attach or ApplyPending) so the browser does not reject it outside a user gesture. While Run is active, Video also watches Env.FullScreen and updates its held settings (and calls OnWindowChanged) when the window enters or leaves full screen outside a Video request. save.DisplaySettings.VSync is currently ignored because NSGo v0.3.4 exposes no swap-interval control.
@@ -282,19 +273,9 @@ func Constrained(lowPower core.LowPowerMode, thermal core.ThermalState) bool {
 	return lowPower == core.LowPowerOn || thermal >= core.ThermalSerious
 }
 
-// CanFullScreen reports whether the platform in env can enter full screen: macOS, Windows, Linux, and non-phone web browsers return true; iOS, Android, and phone web browsers (such as iPhone Safari, until NSGo exposes a capability in nsgo-dev/nsgo#2690) return false. A nil env or an unset OS returns true.
+// CanFullScreen reports whether the surface env describes can enter full screen, as core.Env.CanFullScreen reports it: true for an app's own desktop window on macOS, Windows and Linux, and on the web where the browser allows full screen; false on phones, in a browser or iframe that forbids it, and for embedded views, panels and tray views. A nil env returns true.
 func CanFullScreen(env *core.Env) bool {
-	if env == nil {
-		return true
-	}
-	switch env.OS() {
-	case core.OSIOS, core.OSAndroid:
-		return false
-	case core.OSWeb:
-		return env.Idiom() != core.IdiomPhone
-	default:
-		return true
-	}
+	return env == nil || env.CanFullScreen()
 }
 
 // SupportsWindowResolution reports whether env runs in a resizable desktop window (macOS, Windows, or Linux, not simulated; or, in headless tests with an empty OS, IdiomDesktop or IdiomMac). Phones, tablets, and the web return false.
@@ -361,7 +342,8 @@ func (v *Video) applyFullScreen() {
 }
 
 func (v *Video) requestFullScreen(full bool, display string, windowFull bool) {
-	setFullScreen(v.cx, full, display)
+	// An empty display enters full screen on the window's current display.
+	v.cx.SetFullScreen(full, display)
 	v.lastFull, v.lastDisplay, v.sent = full, display, true
 	v.pending = false
 	if full != windowFull {

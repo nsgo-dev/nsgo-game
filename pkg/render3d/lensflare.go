@@ -627,16 +627,10 @@ type lensflarePipeKey struct {
 	sampleCount int
 }
 
-type lensflareScopedBG struct {
+type lensflareCachedBG struct {
 	tex   *gpu.Texture
 	epoch uint32
-	scope *core.Scope
 	group *gpu.BindGroup
-}
-
-type lensflareRetiredBG struct {
-	group *gpu.BindGroup
-	scope *core.Scope
 }
 
 type lensflareRetiredParam struct {
@@ -690,15 +684,13 @@ type LensflarePass struct {
 	procGroup [lensflareShapeCount]*gpu.BindGroup
 
 	// Bounded caches for scene depth bind groups and custom element texture bind groups.
-	// Each entry owns a child scope so replacing or evicting a texture never accumulates
-	// cleanups on p.cx (nsgo-dev/nsgo#2339).
-	depthCache []lensflareScopedBG
-	texCache   []lensflareScopedBG
+	depthCache []lensflareCachedBG
+	texCache   []lensflareCachedBG
 
 	frameStarted  bool
 	drawnSinceBF  bool
 	retiredParams []lensflareRetiredParam
-	retiredBGs    []lensflareRetiredBG
+	retiredBGs    []*gpu.BindGroup
 	retiredBytes  uint64
 
 	paramTrackID   uint64
@@ -962,23 +954,20 @@ func (p *LensflarePass) BeginFrame() {
 	p.frameStarted = true
 }
 
-func (p *LensflarePass) pruneCache(cache *[]lensflareScopedBG, deferRetire bool) {
+func (p *LensflarePass) pruneCache(cache *[]lensflareCachedBG, deferRetire bool) {
 	s := *cache
 	out := s[:0]
 	for _, e := range s {
 		if e.tex != nil && e.tex.Valid() && e.tex.Epoch() == e.epoch && e.group != nil && e.group.Valid() {
 			out = append(out, e)
 		} else if deferRetire {
-			p.retireScopedBG(e)
-		} else {
-			if e.group != nil {
-				_ = e.group.Close()
-			}
-			disposeScope(e.scope)
+			p.retireCachedBG(e)
+		} else if e.group != nil {
+			_ = e.group.Close()
 		}
 	}
 	for i := len(out); i < len(s); i++ {
-		s[i] = lensflareScopedBG{}
+		s[i] = lensflareCachedBG{}
 	}
 	*cache = out
 }
@@ -1007,32 +996,24 @@ func (p *LensflarePass) retireParam(buf *gpu.Buffer, group *gpu.BindGroup, scope
 	}
 }
 
-func (p *LensflarePass) retireScopedBG(e lensflareScopedBG) {
-	if e.group == nil && e.scope == nil {
+func (p *LensflarePass) retireCachedBG(e lensflareCachedBG) {
+	if e.group == nil {
 		return
 	}
 	if !p.drawnSinceBF {
-		if e.group != nil {
-			_ = e.group.Close()
-		}
-		disposeScope(e.scope)
+		_ = e.group.Close()
 		return
 	}
-	p.retiredBGs = append(p.retiredBGs, lensflareRetiredBG{group: e.group, scope: e.scope})
+	p.retiredBGs = append(p.retiredBGs, e.group)
 	// When the caller never calls BeginFrame(), keep recent unframed bind groups alive
 	// for in-flight encoders while draining older half past a generous bound.
 	if !p.frameStarted && len(p.retiredBGs) > maxLensflareUnframedRetired {
 		drain := len(p.retiredBGs) / 2
 		for i := range drain {
-			if p.retiredBGs[i].group != nil {
-				_ = p.retiredBGs[i].group.Close()
-			}
-			disposeScope(p.retiredBGs[i].scope)
+			_ = p.retiredBGs[i].Close()
 		}
 		rem := copy(p.retiredBGs, p.retiredBGs[drain:])
-		for i := rem; i < len(p.retiredBGs); i++ {
-			p.retiredBGs[i] = lensflareRetiredBG{}
-		}
+		clear(p.retiredBGs[rem:])
 		p.retiredBGs = p.retiredBGs[:rem]
 	}
 }
@@ -1040,11 +1021,8 @@ func (p *LensflarePass) retireScopedBG(e lensflareScopedBG) {
 func (p *LensflarePass) flushRetired() error {
 	var err error
 	for i := range p.retiredBGs {
-		if p.retiredBGs[i].group != nil {
-			err = errors.Join(err, p.retiredBGs[i].group.Close())
-		}
-		disposeScope(p.retiredBGs[i].scope)
-		p.retiredBGs[i] = lensflareRetiredBG{}
+		err = errors.Join(err, p.retiredBGs[i].Close())
+		p.retiredBGs[i] = nil
 	}
 	p.retiredBGs = p.retiredBGs[:0]
 
@@ -1155,7 +1133,7 @@ func (p *LensflarePass) ensureProceduralGroup(shape LensflareElementShape) (*gpu
 	return bg, nil
 }
 
-func (p *LensflarePass) ensureCachedTexGroup(cache *[]lensflareScopedBG, maxCap int, layout *gpu.BindGroupLayout, samp *gpu.Sampler, tex *gpu.Texture, label string) (*gpu.BindGroup, error) {
+func (p *LensflarePass) ensureCachedTexGroup(cache *[]lensflareCachedBG, maxCap int, layout *gpu.BindGroupLayout, samp *gpu.Sampler, tex *gpu.Texture, label string) (*gpu.BindGroup, error) {
 	epoch := tex.Epoch()
 	s := *cache
 	for i := range s {
@@ -1167,8 +1145,7 @@ func (p *LensflarePass) ensureCachedTexGroup(cache *[]lensflareScopedBG, maxCap 
 	p.pruneCache(cache, true)
 	s = *cache
 
-	sc := childScope(p.baseScope)
-	bg, err := p.dev.CreateBindGroupDesc(sc, gpu.BindGroupDesc{
+	bg, err := p.dev.CreateBindGroupDesc(p.baseScope, gpu.BindGroupDesc{
 		Label:  label,
 		Layout: layout,
 		Entries: []gpu.BindGroupEntry{
@@ -1177,16 +1154,15 @@ func (p *LensflarePass) ensureCachedTexGroup(cache *[]lensflareScopedBG, maxCap 
 		},
 	})
 	if err != nil {
-		disposeScope(sc)
 		return nil, err
 	}
 	if len(s) >= maxCap {
-		p.retireScopedBG(s[0])
+		p.retireCachedBG(s[0])
 		copy(s, s[1:])
-		s[len(s)-1] = lensflareScopedBG{tex: tex, epoch: epoch, scope: sc, group: bg}
+		s[len(s)-1] = lensflareCachedBG{tex: tex, epoch: epoch, group: bg}
 		return bg, nil
 	}
-	*cache = append(s, lensflareScopedBG{tex: tex, epoch: epoch, scope: sc, group: bg})
+	*cache = append(s, lensflareCachedBG{tex: tex, epoch: epoch, group: bg})
 	return bg, nil
 }
 
@@ -1649,7 +1625,6 @@ func (p *LensflarePass) Close() error {
 		if p.depthCache[i].group != nil {
 			err = errors.Join(err, p.depthCache[i].group.Close())
 		}
-		disposeScope(p.depthCache[i].scope)
 	}
 	p.depthCache = nil
 
@@ -1657,7 +1632,6 @@ func (p *LensflarePass) Close() error {
 		if p.texCache[i].group != nil {
 			err = errors.Join(err, p.texCache[i].group.Close())
 		}
-		disposeScope(p.texCache[i].scope)
 	}
 	p.texCache = nil
 

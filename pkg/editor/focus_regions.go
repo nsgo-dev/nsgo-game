@@ -512,9 +512,7 @@ func (c *focusRegionController) captureDialogOpener() *core.Ref {
 }
 
 // bindDialogFocusRestore hooks a modal dialog's open/close lifecycle so that:
-//   - while open, Tab / Shift-Tab stay strictly trapped inside the topmost modal via
-//     core.MoveFocus (bridging NSGo v0.3.0's nsgotest.App.moveFocus which does not
-//     scope Tab traversal to KindModal), and
+//   - while open, dialogFocusTrapView keeps Tab / Shift-Tab trapped inside the topmost modal, and
 //   - when closed (Esc, Cancel, or confirmation), keyboard focus returns to the exact
 //     control that opened the dialog once the modal has dismissed.
 //

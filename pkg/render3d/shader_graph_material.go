@@ -428,7 +428,6 @@ func (m *NodeMaterial) applyDefaultUniformParam(pl ShaderGraphParamLayout, p Sha
 		m.putFloat32At(pl.Offset, x)
 		m.putFloat32At(pl.Offset+4, y)
 		m.putFloat32At(pl.Offset+8, z)
-		m.putFloat32At(pl.Offset+12, 0)
 	case SocketVec4:
 		var v [4]float32
 		if len(p.Default) == 4 {
@@ -755,7 +754,6 @@ func (m *NodeMaterial) SetVec3(name string, v math3d.Vec3) error {
 	m.putFloat32At(pl.Offset, v.X)
 	m.putFloat32At(pl.Offset+4, v.Y)
 	m.putFloat32At(pl.Offset+8, v.Z)
-	m.putFloat32At(pl.Offset+12, 0)
 	return nil
 }
 

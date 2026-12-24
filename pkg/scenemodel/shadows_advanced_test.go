@@ -2,7 +2,6 @@ package scenemodel
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -425,9 +424,6 @@ func TestAdvancedShadowShadersRespectWebGPUBudgetsAndOrder(t *testing.T) {
 		samp := len(wgslSamplerDecl.FindAllString(src, -1))
 		if tex > webGPUStageBindingLimit || samp > webGPUStageBindingLimit {
 			t.Errorf("%s: %d textures and %d samplers exceed WebGPU %d per-stage limit", name, tex, samp, webGPUStageBindingLimit)
-		}
-		if calls := wgslLaterCalls(src); len(calls) > 0 {
-			t.Errorf("%s: calls functions declared later: %s", name, strings.Join(calls, ", "))
 		}
 	}
 

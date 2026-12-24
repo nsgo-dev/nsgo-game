@@ -178,7 +178,7 @@ func bindSceneFileHooks(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 		return ed.windowTitle(dirty.Get().either())
 	})
 	cx.Effect(func() { desktop.SetTitle(cx, title.Get()) })
-	// On macOS the window's close button closes the window, which ends the app as its last window goes, without asking OnQuitRequest, which Windows and Linux ask then too (core.Window.requestClose in NSGo v0.3.0). Asking here covers every platform; once the edits are saved or discarded the window closes without asking again.
+	// The window's close button asks here before NSGo asks OnQuitRequest, so unsaved edits are offered for saving whether or not this is the last window; once the edits are saved or discarded the window closes without asking again.
 	if w := desktop.CurrentWindow(cx); w != nil {
 		w.OnClosing(cx, func(c *desktop.WindowClosing) {
 			// The view is kept whether or not the edits are, so the scene opens where it was left next time.

@@ -539,10 +539,6 @@ fn vs_fog_volume_density(in: FogVolVertexIn) -> FogVolVertexOut {
 	return out;
 }
 
-fn fvd_exp(x: f32) -> f32 {
-	return pow(2.718281828, x);
-}
-
 fn fvd_phase_hg(cos_theta: f32, anisotropy: f32) -> f32 {
 	let g = clamp(anisotropy, -0.95, 0.95);
 	let ct = clamp(cos_theta, -1.0, 1.0);
@@ -724,7 +720,7 @@ fn fvd_eval_volume(clip_xy: vec2<f32>) -> vec4<f32> {
 		let light_t = clamp(sample.z, 0.0, 1.0);
 
 		let step_tau = clamp(density_scale * raw_d * ds, 0.0, 80.0);
-		let step_trans = clamp(fvd_exp(-step_tau), 0.0, 1.0);
+		let step_trans = clamp(exp(-step_tau), 0.0, 1.0);
 		let step_alpha = 1.0 - step_trans;
 
 		var light_rgb = ambient_rgb;

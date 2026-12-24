@@ -1406,6 +1406,36 @@ func TestRetainedUnlitMaterialAndColoredMeshAfterDeviceLoss(t *testing.T) {
 	unlitWantPixel(t, img3, 32, 32, want3, 2)
 }
 
+func TestRetainedMaterialDefaultsLayoutsSurviveDeviceLossWithoutMaterials(t *testing.T) {
+	var defs *render3d.MaterialDefaults
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return gpu.View(cx, gpu.ViewProps{
+			TestID: "viewport",
+			Style:  core.Style{Width: core.Pt(8), Height: core.Pt(8)},
+			OnReady: func(dev *gpu.Device) {
+				if defs == nil {
+					defs = unlitDefaults(t, cx, dev, true)
+				}
+			},
+		})
+	}, nsgotest.Size(8, 8), nsgotest.ManualFrames())
+	app.Advance(16 * time.Millisecond)
+	if !defs.Valid() || !defs.UnlitLayout().Valid() {
+		t.Fatalf("defaults before loss: Valid=%v UnlitLayout valid=%v", defs.Valid(), defs.UnlitLayout().Valid())
+	}
+
+	app.TriggerGPUDeviceLost("id:viewport", nsgotest.GPULostContextLost, "context lost")
+	if defs.Valid() {
+		t.Fatal("defaults still valid during device loss")
+	}
+
+	// No material binds either layout, so only the layouts' own retention brings them back.
+	app.RestoreGPUDevice("id:viewport")
+	if !defs.Valid() || !defs.Layout().Valid() || !defs.UnlitLayout().Valid() {
+		t.Fatalf("retained defaults after restore: Valid=%v Layout valid=%v UnlitLayout valid=%v", defs.Valid(), defs.Layout().Valid(), defs.UnlitLayout().Valid())
+	}
+}
+
 func TestUnlitScopeDisposalValidationAndLifecycle(t *testing.T) {
 	// 1. Scope disposal releases GPUColoredMesh and GPUUnlitMaterial.
 	var (

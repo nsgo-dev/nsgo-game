@@ -20,14 +20,15 @@ type fullScreenRequest struct {
 	Display string
 }
 
-// recordFullScreen records the full-screen requests sent until the test ends.
-func recordFullScreen(t *testing.T) *[]fullScreenRequest {
-	t.Helper()
+// fullScreenRequests returns the full-screen requests app's window has been sent, oldest first.
+func fullScreenRequests(app *nsgotest.App) []fullScreenRequest {
 	var got []fullScreenRequest
-	t.Cleanup(screen.SetFullScreenHook(func(_ *core.Scope, on bool, displayID string) {
-		got = append(got, fullScreenRequest{On: on, Display: displayID})
-	}))
-	return &got
+	for _, r := range app.Window {
+		if r.Action == nsgotest.WindowSetFullScreen {
+			got = append(got, fullScreenRequest{On: r.On, Display: r.DisplayID})
+		}
+	}
+	return got
 }
 
 var twoDisplays = core.Environment{Displays: []core.DisplayInfo{
@@ -55,14 +56,13 @@ func apply(app *nsgotest.App, v *screen.Video, s save.DisplaySettings) {
 }
 
 func TestVideoMovesTheWindowWhenFullScreenOrDisplayChanges(t *testing.T) {
-	got := recordFullScreen(t)
 	v := &screen.Video{}
 	app := startVideo(t, v, nil)
 	s := save.DefaultSettings().Display
 
 	apply(app, v, s)
-	if len(*got) != 0 {
-		t.Fatalf("windowed settings on a windowed window sent %v, want nothing", *got)
+	if len(fullScreenRequests(app)) != 0 {
+		t.Fatalf("windowed settings on a windowed window sent %v, want nothing", fullScreenRequests(app))
 	}
 	s.Fullscreen = true
 	s.DisplayID = "side"
@@ -73,26 +73,24 @@ func TestVideoMovesTheWindowWhenFullScreenOrDisplayChanges(t *testing.T) {
 	s.Fullscreen = false
 	apply(app, v, s)
 	want := []fullScreenRequest{{true, "side"}, {true, "main"}, {false, ""}}
-	if !slices.Equal(*got, want) {
-		t.Fatalf("requests %v, want %v", *got, want)
+	if !slices.Equal(fullScreenRequests(app), want) {
+		t.Fatalf("requests %v, want %v", fullScreenRequests(app), want)
 	}
 }
 
 func TestVideoLeavesAFullScreenWindowOnFirstApply(t *testing.T) {
-	got := recordFullScreen(t)
 	v := &screen.Video{}
 	app := startVideo(t, v, nil)
 	env := twoDisplays
 	env.FullScreen = true
 	app.SetEnvironment(env)
 	apply(app, v, save.DefaultSettings().Display)
-	if want := []fullScreenRequest{{false, ""}}; !slices.Equal(*got, want) {
-		t.Fatalf("requests %v, want %v", *got, want)
+	if want := []fullScreenRequest{{false, ""}}; !slices.Equal(fullScreenRequests(app), want) {
+		t.Fatalf("requests %v, want %v", fullScreenRequests(app), want)
 	}
 }
 
 func TestVideoKeepsAFullScreenWindowOnFirstApply(t *testing.T) {
-	got := recordFullScreen(t)
 	v := &screen.Video{}
 	app := startVideo(t, v, nil)
 	env := twoDisplays
@@ -101,13 +99,12 @@ func TestVideoKeepsAFullScreenWindowOnFirstApply(t *testing.T) {
 	s := save.DefaultSettings().Display
 	s.Fullscreen, s.DisplayIndex = true, 5 // no display to move to
 	apply(app, v, s)
-	if len(*got) != 0 {
-		t.Fatalf("full-screen settings on a full-screen window sent %v, want nothing", *got)
+	if len(fullScreenRequests(app)) != 0 {
+		t.Fatalf("full-screen settings on a full-screen window sent %v, want nothing", fullScreenRequests(app))
 	}
 }
 
 func TestVideoReappliesTheWindowWhenRunAfterStop(t *testing.T) {
-	got := recordFullScreen(t)
 	v := &screen.Video{}
 	var root *core.Scope
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -119,15 +116,15 @@ func TestVideoReappliesTheWindowWhenRunAfterStop(t *testing.T) {
 	s := save.DefaultSettings().Display
 	s.Fullscreen = true
 	apply(app, v, s)
-	if want := []fullScreenRequest{{true, "main"}}; !slices.Equal(*got, want) {
-		t.Fatalf("requests %v, want %v", *got, want)
+	if want := []fullScreenRequest{{true, "main"}}; !slices.Equal(fullScreenRequests(app), want) {
+		t.Fatalf("requests %v, want %v", fullScreenRequests(app), want)
 	}
 	// The player leaves full screen with the system's own controls while the video is stopped, so the next Run restores the settings.
 	app.SetEnvironment(twoDisplays)
 	app.Post(func() { v.Run(root) })
 	app.Settle()
-	if want := []fullScreenRequest{{true, "main"}, {true, "main"}}; !slices.Equal(*got, want) {
-		t.Fatalf("requests after Run again %v, want %v", *got, want)
+	if want := []fullScreenRequest{{true, "main"}, {true, "main"}}; !slices.Equal(fullScreenRequests(app), want) {
+		t.Fatalf("requests after Run again %v, want %v", fullScreenRequests(app), want)
 	}
 }
 
@@ -141,7 +138,6 @@ func TestVideoSettingsAreRestoredOnTheNextLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := recordFullScreen(t)
 	l := &gameloop.Loop{}
 	v := &screen.Video{Loop: l}
 	var loadErr error
@@ -155,8 +151,8 @@ func TestVideoSettingsAreRestoredOnTheNextLaunch(t *testing.T) {
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
-	if want := []fullScreenRequest{{true, "side"}}; !slices.Equal(*got, want) {
-		t.Fatalf("requests at launch %v, want %v", *got, want)
+	if want := []fullScreenRequest{{true, "side"}}; !slices.Equal(fullScreenRequests(app), want) {
+		t.Fatalf("requests at launch %v, want %v", fullScreenRequests(app), want)
 	}
 	if l.DrawRate != 45 {
 		t.Fatalf("DrawRate %d at launch, want 45", l.DrawRate)
@@ -164,7 +160,6 @@ func TestVideoSettingsAreRestoredOnTheNextLaunch(t *testing.T) {
 }
 
 func TestVideoSettingsAppliedBeforeRunTakeEffectWhenItStarts(t *testing.T) {
-	got := recordFullScreen(t)
 	l := &gameloop.Loop{}
 	v := &screen.Video{Loop: l}
 	s := save.DefaultSettings().Display
@@ -175,12 +170,12 @@ func TestVideoSettingsAppliedBeforeRunTakeEffectWhenItStarts(t *testing.T) {
 	if l.DrawRate != 20 {
 		t.Fatalf("DrawRate %d, want 20", l.DrawRate)
 	}
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		v.Run(cx)
 		return core.View{}
 	}, nsgotest.Environment(twoDisplays))
-	if want := []fullScreenRequest{{true, "side"}}; !slices.Equal(*got, want) {
-		t.Fatalf("requests %v, want %v", *got, want)
+	if want := []fullScreenRequest{{true, "side"}}; !slices.Equal(fullScreenRequests(app), want) {
+		t.Fatalf("requests %v, want %v", fullScreenRequests(app), want)
 	}
 }
 
@@ -344,7 +339,6 @@ func TestStopReleasesTheDrop(t *testing.T) {
 }
 
 func TestDisposingTheOwnerReleasesTheDropAndTheWindow(t *testing.T) {
-	got := recordFullScreen(t)
 	l := &gameloop.Loop{}
 	v := &screen.Video{Loop: l}
 	var root *core.Scope
@@ -371,8 +365,8 @@ func TestDisposingTheOwnerReleasesTheDropAndTheWindow(t *testing.T) {
 	s := save.DefaultSettings().Display
 	s.Fullscreen = true
 	apply(app, v, s)
-	if len(*got) != 0 {
-		t.Fatalf("Apply after dispose sent %v, want nothing", *got)
+	if len(fullScreenRequests(app)) != 0 {
+		t.Fatalf("Apply after dispose sent %v, want nothing", fullScreenRequests(app))
 	}
 }
 
@@ -415,7 +409,6 @@ func TestVideoDefersSavedFullScreenOnWebUntilFirstPress(t *testing.T) {
 	}
 
 	t.Run("Attach sends on first press", func(t *testing.T) {
-		got := recordFullScreen(t)
 		v := &screen.Video{}
 		saved := save.DefaultSettings().Display
 		saved.Fullscreen = true
@@ -432,16 +425,16 @@ func TestVideoDefersSavedFullScreenOnWebUntilFirstPress(t *testing.T) {
 			return view
 		}, nsgotest.Environment(webEnv))
 
-		if len(*got) != 0 {
-			t.Fatalf("saved fullscreen on web requested at start: %v, want nothing", *got)
+		if len(fullScreenRequests(app)) != 0 {
+			t.Fatalf("saved fullscreen on web requested at start: %v, want nothing", fullScreenRequests(app))
 		}
 		if !v.PendingFullScreen() {
 			t.Fatal("PendingFullScreen() = false at start on web, want true")
 		}
 
 		app.Press("id:game")
-		if want := []fullScreenRequest{{true, "main"}}; !slices.Equal(*got, want) {
-			t.Fatalf("requests after first press = %v, want %v", *got, want)
+		if want := []fullScreenRequest{{true, "main"}}; !slices.Equal(fullScreenRequests(app), want) {
+			t.Fatalf("requests after first press = %v, want %v", fullScreenRequests(app), want)
 		}
 		if v.PendingFullScreen() {
 			t.Fatal("PendingFullScreen() = true after first press, want false")
@@ -449,13 +442,12 @@ func TestVideoDefersSavedFullScreenOnWebUntilFirstPress(t *testing.T) {
 
 		// A second press does not send another request.
 		app.Press("id:game")
-		if len(*got) != 1 {
-			t.Fatalf("requests after second press = %v, want 1", *got)
+		if len(fullScreenRequests(app)) != 1 {
+			t.Fatalf("requests after second press = %v, want 1", fullScreenRequests(app))
 		}
 	})
 
 	t.Run("ApplyPending in press handler sends on first press", func(t *testing.T) {
-		got := recordFullScreen(t)
 		v := &screen.Video{}
 		saved := save.DefaultSettings().Display
 		saved.Fullscreen = true
@@ -471,21 +463,20 @@ func TestVideoDefersSavedFullScreenOnWebUntilFirstPress(t *testing.T) {
 			}
 		}, nsgotest.Environment(webEnv))
 
-		if len(*got) != 0 {
-			t.Fatalf("requests at start = %v, want nothing", *got)
+		if len(fullScreenRequests(app)) != 0 {
+			t.Fatalf("requests at start = %v, want nothing", fullScreenRequests(app))
 		}
 		if !v.PendingFullScreen() {
 			t.Fatal("PendingFullScreen() = false, want true")
 		}
 
 		app.Press("id:play")
-		if want := []fullScreenRequest{{true, "main"}}; !slices.Equal(*got, want) {
-			t.Fatalf("requests after press = %v, want %v", *got, want)
+		if want := []fullScreenRequest{{true, "main"}}; !slices.Equal(fullScreenRequests(app), want) {
+			t.Fatalf("requests after press = %v, want %v", fullScreenRequests(app), want)
 		}
 	})
 
 	t.Run("Attach sends on first key press", func(t *testing.T) {
-		got := recordFullScreen(t)
 		v := &screen.Video{}
 		saved := save.DefaultSettings().Display
 		saved.Fullscreen = true
@@ -506,18 +497,17 @@ func TestVideoDefersSavedFullScreenOnWebUntilFirstPress(t *testing.T) {
 		app.Post(ref.Focus)
 		app.Settle()
 
-		if len(*got) != 0 {
-			t.Fatalf("requests at start = %v, want nothing", *got)
+		if len(fullScreenRequests(app)) != 0 {
+			t.Fatalf("requests at start = %v, want nothing", fullScreenRequests(app))
 		}
 		app.Key("a")
-		if want := []fullScreenRequest{{true, "main"}}; !slices.Equal(*got, want) {
-			t.Fatalf("requests after key press = %v, want %v", *got, want)
+		if want := []fullScreenRequest{{true, "main"}}; !slices.Equal(fullScreenRequests(app), want) {
+			t.Fatalf("requests after key press = %v, want %v", fullScreenRequests(app), want)
 		}
 	})
 }
 
 func TestVideoWebWindowedApplyClearsPendingFullScreen(t *testing.T) {
-	got := recordFullScreen(t)
 	v := &screen.Video{}
 	webEnv := core.Environment{OS: core.OSWeb, Idiom: core.IdiomDesktop, Displays: twoDisplays.Displays}
 
@@ -542,13 +532,12 @@ func TestVideoWebWindowedApplyClearsPendingFullScreen(t *testing.T) {
 		t.Fatal("expected windowed Apply to clear PendingFullScreen")
 	}
 	app.Press("id:game")
-	if len(*got) != 0 {
-		t.Fatalf("expected no fullscreen request after clearing pending, got %v", *got)
+	if len(fullScreenRequests(app)) != 0 {
+		t.Fatalf("expected no fullscreen request after clearing pending, got %v", fullScreenRequests(app))
 	}
 }
 
 func TestVideoTracksExternalFullScreenChangesAndCallsOnWindowChanged(t *testing.T) {
-	got := recordFullScreen(t)
 	var changes []save.DisplaySettings
 	v := &screen.Video{
 		OnWindowChanged: func(d save.DisplaySettings) {
@@ -570,8 +559,8 @@ func TestVideoTracksExternalFullScreenChangesAndCallsOnWindowChanged(t *testing.
 	apply(app, v, s)
 	s.Fullscreen = true
 	apply(app, v, s)
-	if want := []fullScreenRequest{{true, "main"}}; !slices.Equal(*got, want) {
-		t.Fatalf("requests = %v, want %v", *got, want)
+	if want := []fullScreenRequest{{true, "main"}}; !slices.Equal(fullScreenRequests(app), want) {
+		t.Fatalf("requests = %v, want %v", fullScreenRequests(app), want)
 	}
 
 	// Browser confirms entering full screen: our own request, so OnWindowChanged does not fire.
@@ -593,8 +582,8 @@ func TestVideoTracksExternalFullScreenChangesAndCallsOnWindowChanged(t *testing.
 
 	// Re-applying Fullscreen: true requests full screen again in one shot (no stale lastFull).
 	apply(app, v, s)
-	if want := []fullScreenRequest{{true, "main"}, {true, "main"}}; !slices.Equal(*got, want) {
-		t.Fatalf("requests after re-enter = %v, want %v", *got, want)
+	if want := []fullScreenRequest{{true, "main"}, {true, "main"}}; !slices.Equal(fullScreenRequests(app), want) {
+		t.Fatalf("requests after re-enter = %v, want %v", fullScreenRequests(app), want)
 	}
 
 	// Browser confirms entry again; then external entry from windowed updates settings to true.
@@ -615,11 +604,11 @@ func TestVideoTracksExternalFullScreenChangesAndCallsOnWindowChanged(t *testing.
 }
 
 func TestVideoWebMenuToggleEntersFullScreenInOnePress(t *testing.T) {
-	got := recordFullScreen(t)
 	webEnv := core.Environment{
-		OS:       core.OSWeb,
-		Idiom:    core.IdiomDesktop,
-		Displays: twoDisplays.Displays,
+		OS:            core.OSWeb,
+		Idiom:         core.IdiomDesktop,
+		CanFullScreen: true,
+		Displays:      twoDisplays.Displays,
 	}
 
 	var (
@@ -671,8 +660,8 @@ func TestVideoWebMenuToggleEntersFullScreenInOnePress(t *testing.T) {
 	}, nsgotest.Size(960, 540), nsgotest.Environment(webEnv))
 
 	// At start on the web, nothing was requested and the menu reports Windowed.
-	if len(*got) != 0 {
-		t.Fatalf("requests at start = %v, want nothing", *got)
+	if len(fullScreenRequests(app)) != 0 {
+		t.Fatalf("requests at start = %v, want nothing", fullScreenRequests(app))
 	}
 	if menu.Settings().Display.Fullscreen {
 		t.Fatal("menu reported Fullscreen=true on windowed web page")
@@ -683,8 +672,8 @@ func TestVideoWebMenuToggleEntersFullScreenInOnePress(t *testing.T) {
 	b := winBtn.Bounds()
 	center := core.Point{X: b.Origin.X + b.Size.Width/2, Y: b.Origin.Y + b.Size.Height/2}
 	app.PressAt("id:menu-host", center)
-	if want := []fullScreenRequest{{true, "main"}}; !slices.Equal(*got, want) {
-		t.Fatalf("requests after one menu toggle = %v, want %v", *got, want)
+	if want := []fullScreenRequest{{true, "main"}}; !slices.Equal(fullScreenRequests(app), want) {
+		t.Fatalf("requests after one menu toggle = %v, want %v", fullScreenRequests(app), want)
 	}
 	if !menu.Settings().Display.Fullscreen {
 		t.Fatal("menu Fullscreen = false after toggle, want true")
@@ -704,8 +693,8 @@ func TestVideoWebMenuToggleEntersFullScreenInOnePress(t *testing.T) {
 
 	// Pressing Window Mode once enters full screen again.
 	app.PressAt("id:menu-host", center)
-	if want := []fullScreenRequest{{true, "main"}, {true, "main"}}; !slices.Equal(*got, want) {
-		t.Fatalf("requests after second menu toggle = %v, want %v", *got, want)
+	if want := []fullScreenRequest{{true, "main"}, {true, "main"}}; !slices.Equal(fullScreenRequests(app), want) {
+		t.Fatalf("requests after second menu toggle = %v, want %v", fullScreenRequests(app), want)
 	}
 }
 
@@ -718,15 +707,10 @@ func TestCanFullScreen(t *testing.T) {
 		env  core.Environment
 		want bool
 	}{
-		{"unset OS", core.Environment{}, true},
-		{"macos", core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}, true},
-		{"windows", core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}, true},
-		{"linux", core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop}, true},
-		{"web desktop", core.Environment{OS: core.OSWeb, Idiom: core.IdiomDesktop}, true},
-		{"web tablet", core.Environment{OS: core.OSWeb, Idiom: core.IdiomTablet}, true},
-		{"web phone", core.Environment{OS: core.OSWeb, Idiom: core.IdiomPhone}, false},
-		{"ios phone", core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}, false},
-		{"android phone", core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}, false},
+		{"desktop window", core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanFullScreen: true}, true},
+		{"web allowing full screen", core.Environment{OS: core.OSWeb, Idiom: core.IdiomDesktop, CanFullScreen: true}, true},
+		{"web forbidding full screen", core.Environment{OS: core.OSWeb, Idiom: core.IdiomDesktop}, false},
+		{"phone", core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -869,7 +853,6 @@ func TestVideoNativeRestoresInitialWindowSizeAndClampsOversizedOrigin(t *testing
 }
 
 func TestVideoDefersResolutionWhileFullscreenAndAppliesWhenWindowed(t *testing.T) {
-	gotFull := recordFullScreen(t)
 	desktopEnv := core.Environment{
 		OS:    core.OSLinux,
 		Idiom: core.IdiomDesktop,
@@ -898,8 +881,8 @@ func TestVideoDefersResolutionWhileFullscreenAndAppliesWhenWindowed(t *testing.T
 	s.Fullscreen = false
 	apply(app, v, s)
 	wantFull := []fullScreenRequest{{true, "main"}, {false, ""}}
-	if !slices.Equal(*gotFull, wantFull) {
-		t.Fatalf("fullscreen requests = %+v, want %+v", *gotFull, wantFull)
+	if !slices.Equal(fullScreenRequests(app), wantFull) {
+		t.Fatalf("fullscreen requests = %+v, want %+v", fullScreenRequests(app), wantFull)
 	}
 	wantFrames := []core.WindowFrame{
 		{X: 320, Y: 180, Move: true, Width: 1280, Height: 720},

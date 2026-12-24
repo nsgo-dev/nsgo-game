@@ -1549,7 +1549,7 @@ struct VSOut {
 	fc.Arm(render3d.FrameCaptureOptions{MaxThumbnailWidth: 8, MaxThumbnailHeight: 8})
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 3}, math3d.DegToRad(45), 1, 0.1, 100)
 	enc := dev.BeginEncoder()
-	if err := vpRenderer.RenderEncoder(dev, enc, render3d.SurfaceDesc{Width: 16, Height: 16}, []render3d.CameraView{{
+	if err := vpRenderer.RenderEncoder(enc, render3d.SurfaceDesc{Width: 16, Height: 16}, []render3d.CameraView{{
 		Name:   "depth-only-view",
 		Camera: cam,
 		Target: depthRT,

@@ -360,7 +360,7 @@ func clearcoatMappedWGSL(src string, normalMapped bool) (string, error) {
 	b := clearcoatMapBinding(normalMapped)
 	decl := fmt.Sprintf("%s%s@group(3) @binding(%d) var cc_maps_tex: texture_2d_array<f32>;\n@group(3) @binding(%d) var cc_maps_samp: sampler;\n@group(3) @binding(%d) var<uniform> cc_params: ClearcoatMapParams;\n", declAnchor, clearcoatMapParamsWGSL, b, b+1, b+2)
 	src = strings.Replace(src, declAnchor, decl, 1)
-	// Emit helper functions after triplanar_sample and resource bindings so MSL compiles without forward declarations.
+	// Emit helper functions after triplanar_sample and the resource bindings they use.
 	src = strings.Replace(src, fragAnchor, "\n"+clearcoatMapHelpersWGSL+fragAnchor, 1)
 
 	const sampleRepl = sampleAnchor + "\tlet cc_maps = sample_cc_maps(in.uv, in.local_pos, in.local_normal);\n"

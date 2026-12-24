@@ -504,11 +504,17 @@ func (u *MaterialUniforms) Encode(dst []byte) []byte {
 
 // MaterialBindGroupLayout creates the uniform [MaterialGroup] bind group layout shared by every [GPUMaterial]: one fragment uniform buffer at binding 0 followed by five sampled 2D texture/sampler pairs (base color, metallic-roughness, normal, occlusion, emissive) at bindings 1..10, the [TintMaskFeature] mask and its sampler at bindings 11 and 12, and its tint colour uniform at binding 13.
 func MaterialBindGroupLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindGroupLayout, error) {
+	return materialBindGroupLayout(cx, dev, false)
+}
+
+// materialBindGroupLayout is [MaterialBindGroupLayout] with the layout's own device-loss retention, which [NewMaterialDefaults] sets so the layout comes back even while no retained bind group uses it.
+func materialBindGroupLayout(cx *core.Scope, dev *gpu.Device, retained bool) (*gpu.BindGroupLayout, error) {
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
 	return dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-		Label: "render3d.material",
+		Label:    "render3d.material",
+		Retained: retained,
 		Entries: []gpu.BindGroupLayoutEntry{
 			{Binding: MaterialUniformBinding, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
 			{Binding: MaterialBaseColorTextureBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
@@ -566,11 +572,11 @@ func NewMaterialDefaults(cx *core.Scope, dev *gpu.Device, opts MaterialDefaultsO
 		return nil, err
 	}
 	var err error
-	d.layout, err = MaterialBindGroupLayout(cx, dev)
+	d.layout, err = materialBindGroupLayout(cx, dev, opts.Retained)
 	if err != nil {
 		return cleanup(err)
 	}
-	d.unlitLayout, err = UnlitMaterialBindGroupLayout(cx, dev)
+	d.unlitLayout, err = unlitMaterialBindGroupLayout(cx, dev, opts.Retained)
 	if err != nil {
 		return cleanup(err)
 	}
@@ -625,8 +631,6 @@ func (d *MaterialDefaults) Layout() *gpu.BindGroupLayout {
 }
 
 // UnlitLayout returns the [MaterialGroup] bind group layout shared by every [GPUUnlitMaterial] created with d, for [NewUnlitPipeline].
-//
-// [MaterialDefaults.Valid] does not cover it: NSGo restores a bind group layout after a device loss only when a restored bind group uses it, so this layout comes back only while a retained [GPUUnlitMaterial] exists (nsgo-dev/nsgo#2338). Check its Valid method before building an unlit pipeline after a restore.
 func (d *MaterialDefaults) UnlitLayout() *gpu.BindGroupLayout {
 	if d == nil {
 		return nil
@@ -682,10 +686,11 @@ func (d *MaterialDefaults) ByteSize() uint64 {
 	return d.whiteSRGB.ByteSize() + d.whiteLinear.ByteSize() + d.flatNormal.ByteSize() + d.black.ByteSize()
 }
 
-// Valid reports whether all fallback resources and the metallic-roughness bind group layout are open on a live device.
+// Valid reports whether all fallback resources and both material bind group layouts are open on a live device.
 func (d *MaterialDefaults) Valid() bool {
 	return d != nil &&
 		d.layout != nil && d.layout.Valid() &&
+		d.unlitLayout != nil && d.unlitLayout.Valid() &&
 		d.whiteSRGB.Valid() &&
 		d.whiteLinear.Valid() &&
 		d.flatNormal.Valid() &&

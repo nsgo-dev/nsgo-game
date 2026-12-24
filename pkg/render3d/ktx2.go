@@ -58,7 +58,7 @@ func resolveKTX2SRGB(fileSRGB bool, cs KTX2ColorSpace) (bool, error) {
 
 // LoadKTX2 uploads the 2D texture in data, a KTX2 file such as game assets and game tex write or a Basis Universal UASTC or BasisLZ/ETC1S file, to dev, scoped to cx, or with [KTX2Upload].Array the 2D texture array in it, and returns it with the sampler to draw it with: opts.Sampler with its filters set from the file's [KTX2FilterKey], as [KTX2Sampler] sets them, so an image's import settings decide whether it is drawn sharp or smooth.
 //
-// Every mip level the file holds is uploaded, in its sRGB or linear format, after undoing the file's BasisLZ, Zstandard or ZLIB supercompression. A block-compressed level (BC1, BC3, BC7, ETC2 RGB8 or RGBA8, or ASTC 4x4) is uploaded compressed when dev supports its format ([gpu.Device.SupportsCompressedFormat]) and otherwise decoded to RGBA8 on the CPU, so the texture loads on every backend. A BC4, BC5, EAC R11 or EAC RG11 level has no GPU format and is always decoded to RGBA8 on the CPU, with its red (and green) channel as stored, the other color channels 0 and alpha 255, so a level larger than 8192x8192 in one of them does not load. A UASTC or BasisLZ/ETC1S level is transcoded directly to the best block format dev supports, in the order BC7, BC1 for an opaque texture, BC3, ETC2 (linear only) and ASTC 4x4, and decoded to RGBA8 when dev supports none of them or the base level's width or height is not a multiple of 4. To spread transcoding across several frames on single-threaded targets such as js/wasm, use [StartLoadKTX2] (or pass it to assets.Group.AddStepped).
+// Every mip level the file holds is uploaded, in its sRGB or linear format, after undoing the file's BasisLZ, Zstandard or ZLIB supercompression. A block-compressed level (BC1, BC3, BC7, ETC2 RGB8 or RGBA8, or ASTC 4x4) is uploaded compressed when dev supports its format ([gpu.Device.SupportsCompressedFormat]) and otherwise decoded to RGBA8 on the CPU, so the texture loads on every backend. A BC4, BC5, EAC R11 or EAC RG11 level has no GPU format and is always decoded to RGBA8 on the CPU, with its red (and green) channel as stored, the other color channels 0 and alpha 255, so a level larger than 8192x8192 in one of them does not load. A UASTC or BasisLZ/ETC1S level is transcoded directly to the best block format dev supports, in the order BC7, BC1 for an opaque texture, BC3, ETC2 and ASTC 4x4, and decoded to RGBA8 when dev supports none of them or the base level's width or height is not a multiple of 4. To spread transcoding across several frames on single-threaded targets such as js/wasm, use [StartLoadKTX2] (or pass it to assets.Group.AddStepped).
 //
 // A file that is not a valid 2D KTX2 texture or texture array in one of those formats, such as a linear RGBA16F or RGBA32F file, a texture array without [KTX2Upload].Array, or a file whose filter is unknown returns an error wrapping [ErrInvalidTexture] before anything is created; a device error is returned as the [gpu.Error] NSGo reports.
 func LoadKTX2(cx *core.Scope, dev *gpu.Device, data []byte, opts KTX2Upload) (*GPUTexture, SamplerOptions, error) {
@@ -381,6 +381,8 @@ var ktx2UniversalTargets = []struct {
 	{ktx2.FormatBC7, gpu.FormatBC7RGBAUnormSRGB, true, true},
 	{ktx2.FormatBC1, gpu.FormatBC1RGBAUnormSRGB, true, false},
 	{ktx2.FormatBC3, gpu.FormatBC3RGBAUnormSRGB, true, true},
+	{ktx2.FormatETC2, gpu.FormatETC2RGB8UnormSRGB, true, false},
+	{ktx2.FormatETC2RGBA, gpu.FormatETC2RGBA8UnormSRGB, true, true},
 	{ktx2.FormatASTC4x4, gpu.FormatASTC4x4UnormSRGB, true, true},
 	{ktx2.FormatBC7, gpu.FormatBC7RGBAUnorm, false, true},
 	{ktx2.FormatBC1, gpu.FormatBC1RGBAUnorm, false, false},
@@ -390,7 +392,7 @@ var ktx2UniversalTargets = []struct {
 	{ktx2.FormatASTC4x4, gpu.FormatASTC4x4Unorm, false, true},
 }
 
-// ktx2GPUFormat returns the GPU format a KTX2 format uploads as without decoding, and false when NSGo has none, as for sRGB ETC2 and for UASTC.
+// ktx2GPUFormat returns the GPU format a KTX2 format uploads as without decoding, and false when NSGo has none, as for UASTC.
 func ktx2GPUFormat(f ktx2.Format, srgb bool) (gpu.TextureFormat, bool) {
 	switch {
 	case f == ktx2.FormatRGBA8 && srgb:
@@ -409,9 +411,13 @@ func ktx2GPUFormat(f ktx2.Format, srgb bool) (gpu.TextureFormat, bool) {
 		return gpu.FormatBC7RGBAUnormSRGB, true
 	case f == ktx2.FormatBC7:
 		return gpu.FormatBC7RGBAUnorm, true
-	case f == ktx2.FormatETC2 && !srgb:
+	case f == ktx2.FormatETC2 && srgb:
+		return gpu.FormatETC2RGB8UnormSRGB, true
+	case f == ktx2.FormatETC2:
 		return gpu.FormatETC2RGB8Unorm, true
-	case f == ktx2.FormatETC2RGBA && !srgb:
+	case f == ktx2.FormatETC2RGBA && srgb:
+		return gpu.FormatETC2RGBA8UnormSRGB, true
+	case f == ktx2.FormatETC2RGBA:
 		return gpu.FormatETC2RGBA8Unorm, true
 	case f == ktx2.FormatASTC4x4 && srgb:
 		return gpu.FormatASTC4x4UnormSRGB, true

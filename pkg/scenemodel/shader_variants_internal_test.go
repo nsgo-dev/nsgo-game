@@ -2,42 +2,12 @@ package scenemodel
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
-
-var (
-	wgslFnDecl = regexp.MustCompile(`\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
-	wgslCall   = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
-)
-
-// wgslLaterCalls returns "caller -> callee" for every call in src to a function declared after the function that makes it. WGSL allows it, but the MSL NSGo generates for Metal does not forward-declare functions (nsgo-dev/nsgo#4252), so such a shader fails to compile on the hardware device (#3940).
-func wgslLaterCalls(src string) []string {
-	src = stripWGSLComments(src)
-	decls := wgslFnDecl.FindAllStringSubmatchIndex(src, -1)
-	declared := make(map[string]int, len(decls))
-	for i, d := range decls {
-		declared[src[d[2]:d[3]]] = i
-	}
-	var out []string
-	for i, d := range decls {
-		end := len(src)
-		if i+1 < len(decls) {
-			end = decls[i+1][0]
-		}
-		seen := map[string]bool{}
-		for _, m := range wgslCall.FindAllStringSubmatch(src[d[1]:end], -1) {
-			if j, ok := declared[m[1]]; ok && j > i && !seen[m[1]] {
-				seen[m[1]] = true
-				out = append(out, src[d[2]:d[3]]+" -> "+m[1])
-			}
-		}
-	}
-	return out
-}
 
 // sceneShaderVariants returns the assembled source of every shader variant Renderer compiles for its part, feature, toon, terrain, foliage, transmissive, lightmap, outline, depth prepass and sky pipelines, with and without lit decals.
 func sceneShaderVariants(t *testing.T) map[string]string {
@@ -168,8 +138,8 @@ func sceneShaderVariants(t *testing.T) map[string]string {
 	return srcs
 }
 
-// TestShaderFunctionsAreDeclaredBeforeUse checks that no function in any shader variant Renderer compiles calls a function declared after it (#3940).
-func TestShaderFunctionsAreDeclaredBeforeUse(t *testing.T) {
+// TestEverySceneShaderVariantCompiles checks that every shader variant Renderer compiles is accepted by NSGo's WGSL compiler, within its source limit.
+func TestEverySceneShaderVariantCompiles(t *testing.T) {
 	srcs := sceneShaderVariants(t)
 	for _, name := range []string{
 		"lit fallback=false linear=false colored=false",
@@ -189,18 +159,11 @@ func TestShaderFunctionsAreDeclaredBeforeUse(t *testing.T) {
 		}
 	}
 	for name, src := range srcs {
-		if !wgslFnDecl.MatchString(src) {
-			t.Errorf("%s: no function found", name)
+		if len(src) > litDecalShaderSizeLimit {
+			t.Errorf("%s: %d bytes, over NSGo's %d", name, len(src), litDecalShaderSizeLimit)
 		}
-		if calls := wgslLaterCalls(src); len(calls) > 0 {
-			t.Errorf("%s calls functions declared later: %s", name, strings.Join(calls, ", "))
+		if _, err := gpu.CompileWGSL(src); err != nil {
+			t.Errorf("%s: CompileWGSL: %v", name, err)
 		}
-	}
-}
-
-func TestWGSLLaterCalls(t *testing.T) {
-	src := "fn a() -> f32 { return b(); } // c()\nfn b() -> f32 { return 1.0; }\nfn c() -> f32 { return a() + b(); }"
-	if got := wgslLaterCalls(src); len(got) != 1 || got[0] != "a -> b" {
-		t.Fatalf("wgslLaterCalls = %v, want [a -> b]", got)
 	}
 }

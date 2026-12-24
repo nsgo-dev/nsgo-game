@@ -2,11 +2,11 @@ package scene_test
 
 import (
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"math"
 	"reflect"
-	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -25,9 +25,7 @@ var (
 	sceneShaderProbeErr  error
 )
 
-// supportsWindowlessCanvasShaders probes whether nsgotest.Render executes Kage DrawShader ops on this OS.
-// Workaround for https://github.com/nsgo-dev/nsgo/issues/3447: macOS executes DrawShader in nsgotest.Render,
-// while Linux/Windows windowless rendering leaves canvas shaders unset.
+// supportsWindowlessCanvasShaders probes whether nsgotest.Render can execute Kage DrawShader ops here: false in an nsgo_noshader build or without a renderer (nsgotest.ErrNoPlayer). A renderer that draws but skips the shader fails the test.
 func supportsWindowlessCanvasShaders(t *testing.T) bool {
 	t.Helper()
 	sceneShaderProbeOnce.Do(func() {
@@ -55,16 +53,12 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		}
 		c := img.RGBAAt(2, 2)
 		sceneShaderProbeOK = c.R > 200 && c.A > 200
+		if !sceneShaderProbeOK {
+			sceneShaderProbeErr = fmt.Errorf("nsgotest.Render drew %v for a red DrawShader", c)
+		}
 	})
 	if sceneShaderProbeErr != nil {
 		t.Fatalf("probe windowless canvas shader support: %v", sceneShaderProbeErr)
-	}
-	if !sceneShaderProbeOK && runtime.GOOS == "darwin" {
-		if _, err := core.CompileShader(`package main
-func Fragment(dst vec4, pos vec2) vec4 { return vec4(1) }
-`); !errors.Is(err, errors.ErrUnsupported) {
-			t.Fatal("nsgotest.Render failed to execute DrawShader on macOS")
-		}
 	}
 	return sceneShaderProbeOK
 }

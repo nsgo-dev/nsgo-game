@@ -75,7 +75,7 @@ type Actions struct {
 	MapPoint func(core.Point) (core.Point, bool)
 	// Wake, when set (for example to loop.MarkDirty on an OnDemand gameloop.Loop), is called whenever input arrives so an idle loop wakes to run a Step and draw the result.
 	Wake func()
-	// Mixer, when set, has its Unblock called on a press, touch or key press a sees, retrying any music tracks blocked by browser autoplay policies (audio.NotAllowed) until NSGo signals audio unlock directly (nsgo-dev/nsgo#2675).
+	// Mixer, when set, has its Unblock called on a press, touch or key press a sees, retrying music tracks still refused with audio.NotAllowed and resuming a software output a system interruption left paused. The mixer already unblocks itself once the platform allows audio output (audio.OnAllowed).
 	Mixer *sound.Mixer
 	// OnControllerLost runs when a previously connected controller disappears.
 	// OnControllerRestored runs when that controller ID appears again.
@@ -100,10 +100,12 @@ type Actions struct {
 	pointerAxes        map[string]pointerAxisBinding
 	unboundPointerAxes map[string]bool
 	unlockPointer      func()
-	pendingDX          float64
-	pendingDY          float64
-	stepDX             float64
-	stepDY             float64
+	// lockRef is the view of the current LockPointer request, nil without one.
+	lockRef   *core.Ref
+	pendingDX float64
+	pendingDY float64
+	stepDX    float64
+	stepDY    float64
 
 	// Game controllers: the scope polled on each Step, the last state read, the selected controller and the stick axes bound with BindGamepadAxis.
 	gpScope       *core.Scope

@@ -34,11 +34,6 @@ type pipelineStage struct {
 	auxStage   int
 }
 
-type maskedProgramKey struct {
-	stage int
-	mask  uint8
-}
-
 // Pipeline executes a single-pass or multi-pass sequence of post-processing stages
 // using reusable core.OffscreenCanvas intermediate targets and Drawing.DrawShader,
 // with exact CPU parity via Reference and ReferenceWithTextures.
@@ -48,19 +43,18 @@ type maskedProgramKey struct {
 // and avoiding cycle conflicts in platforms that guard recursive OffscreenCanvas
 // evaluation by ID. Call Dispose when the pipeline is no longer needed.
 type Pipeline struct {
-	effects        []Effect
-	stages         []pipelineStage
-	uniforms       []map[string]bool
-	hasTex         []bool
-	slotIDs        []uint64
-	maskedPrograms map[maskedProgramKey]*core.ShaderProgram
-	version        uint64
-	lastW          int
-	lastH          int
-	resizeCount    int
-	cpuFallback    *image.RGBA
-	cpuVersion     uint64
-	disposed       bool
+	effects     []Effect
+	stages      []pipelineStage
+	uniforms    []map[string]bool
+	hasTex      []bool
+	slotIDs     []uint64
+	version     uint64
+	lastW       int
+	lastH       int
+	resizeCount int
+	cpuFallback *image.RGBA
+	cpuVersion  uint64
+	disposed    bool
 }
 
 // CompilePipeline compiles effects into a reusable multi-pass Pipeline.
@@ -245,7 +239,6 @@ func (p *Pipeline) Dispose() {
 	}
 	p.disposed = true
 	p.slotIDs = nil
-	p.maskedPrograms = nil
 	p.cpuFallback = nil
 	p.lastW = 0
 	p.lastH = 0
@@ -372,8 +365,7 @@ func (p *Pipeline) Draw(d *core.Drawing, src core.ImageSource, bounds core.Bound
 			stex = bindStageAuxTexture(st.chain, stex, auxSrc)
 		}
 		u := st.chain.Uniforms(su)
-		prog, imgs := p.resolveStagePaintInputs(i, st, st.chain.Images(inSrc, stex))
-		paint := prog.Paint(u, imgs...)
+		paint := st.chain.program.Paint(u, st.chain.Images(inSrc, stex)...)
 
 		if i == lastIdx && st.scale == 1 {
 			d.DrawShader(paint, float32(bx), float32(by), float32(bw), float32(bh))
@@ -435,55 +427,6 @@ func bindStageAuxTexture(sc *Chain, existing []core.ImageSource, aux core.ImageS
 		}
 	}
 	return out
-}
-
-// resolveStagePaintInputs avoids passing zero ImageSource entries in pass.Images.
-// Trailing zero auxiliary slots are trimmed so platforms bind a 0x0 blank texture.
-// When an interior auxiliary slot is zero while a later slot is bound (workaround for
-// https://github.com/nsgo-dev/nsgo/issues/5276, where windowless RenderDrawing fails
-// with "imageload: empty source" on interior zero slots), the stage is compiled once
-// with a bound-slot mask that compacts active textures into image1..imageK and routes
-// unbound Texture/TextureSize calls to exact 0x0 transparent stubs.
-func (p *Pipeline) resolveStagePaintInputs(stageIdx int, st pipelineStage, imgs []core.ImageSource) (*core.ShaderProgram, []core.ImageSource) {
-	end := len(imgs)
-	for end > 1 && isZeroImageSource(imgs[end-1]) {
-		end--
-	}
-	trimmed := imgs[:end]
-	hasInteriorZero := false
-	for i := 1; i < len(trimmed); i++ {
-		if isZeroImageSource(trimmed[i]) {
-			hasInteriorZero = true
-			break
-		}
-	}
-	if !hasInteriorZero {
-		return st.chain.program, trimmed
-	}
-
-	var mask uint8
-	compact := make([]core.ImageSource, 1, len(trimmed))
-	compact[0] = trimmed[0]
-	for i := 1; i < len(trimmed); i++ {
-		if !isZeroImageSource(trimmed[i]) {
-			mask |= 1 << uint(i-1)
-			compact = append(compact, trimmed[i])
-		}
-	}
-	key := maskedProgramKey{stage: stageIdx, mask: mask}
-	if p.maskedPrograms == nil {
-		p.maskedPrograms = map[maskedProgramKey]*core.ShaderProgram{}
-	}
-	prog, ok := p.maskedPrograms[key]
-	if !ok {
-		if mc, err := compileFusedWithTexMask(st.chain.effects, st.start, mask); err == nil && mc.program != nil {
-			prog = mc.program
-			p.maskedPrograms[key] = prog
-		} else {
-			return st.chain.program, trimmed
-		}
-	}
-	return prog, compact
 }
 
 // Reference executes the pipeline on the CPU into a width by height RGBA picture,

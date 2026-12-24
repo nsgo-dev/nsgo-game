@@ -139,29 +139,32 @@ func TestKeyCodeFollowsThePositionNotTheLayout(t *testing.T) {
 func TestKeysReleasedWhenWindowLosesFocus(t *testing.T) {
 	for _, path := range []string{"watched", "focused"} {
 		t.Run(path, func(t *testing.T) {
-			// The keys are held by name: nsgotest's BlurWindow (nsgotest/pointer.go in the pinned NSGo) sends the key-up of a key KeyCodeDown holds with its position as the key's name and no position, so neither core.KeyCodesDown nor OnKeyUp hears that key come up, and a KeyCode binding cannot be checked here until NSGo fixes it (nsgo-dev/nsgo#2248).
 			bind := func(a *input.Actions) {
 				a.Bind("left", input.Key("left"))
 				a.Bind("right", input.Key("right"))
+				a.Bind("up", input.KeyCode("KeyW"))
 				a.BindAxis("move_x", "left", "right")
 			}
 			var h *harness
 			var presses int
 			if path == "watched" {
-				h = watchKeys(t, []string{"left", "right"}, bind)
+				h = watchKeys(t, []string{"left", "right", "up"}, bind)
 			} else {
-				h = focusedKeys(t, []string{"left", "right"}, &presses, bind)
+				h = focusedKeys(t, []string{"left", "right", "up"}, &presses, bind)
 			}
 			h.app.KeyDown("left")
 			h.app.KeyDown("right")
+			h.app.KeyCodeDown("KeyW")
 			h.step()
 			expectState(t, "left before blur", h.last("left"), stepState{pressed: true, justPressed: true})
 			expectState(t, "right before blur", h.last("right"), stepState{pressed: true, justPressed: true})
+			expectState(t, "KeyW before blur", h.last("up"), stepState{pressed: true, justPressed: true})
 
 			h.app.BlurWindow()
 			h.step()
 			expectState(t, "left after blur", h.last("left"), stepState{justReleased: true})
 			expectState(t, "right after blur", h.last("right"), stepState{justReleased: true})
+			expectState(t, "KeyW after blur", h.last("up"), stepState{justReleased: true})
 			if got := h.actions.Axis("move_x"); got != 0 {
 				t.Fatalf("Axis after blur = %v, want 0", got)
 			}

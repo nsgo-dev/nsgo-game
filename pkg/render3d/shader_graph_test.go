@@ -222,8 +222,8 @@ func TestShaderGraphDeterministicCodegenAndUniformLayout(t *testing.T) {
 		t.Fatalf("UniformSize %d is not 16-byte aligned", c1.UniformSize)
 	}
 	for _, p := range c1.Params {
-		if p.Type == render3d.SocketVec3 && (p.Align != 16 || p.Size != 16) {
-			t.Fatalf("Vec3 param %q layout = (align %d, size %d), want (16, 16) for Metal portability", p.Name, p.Align, p.Size)
+		if p.Type == render3d.SocketVec3 && (p.Align != 16 || p.Size != 12) {
+			t.Fatalf("Vec3 param %q layout = (align %d, size %d), want WGSL's (16, 12)", p.Name, p.Align, p.Size)
 		}
 	}
 }
@@ -1397,6 +1397,84 @@ func TestNodeMaterialSameEncoderMultiDrawUniformIsolation(t *testing.T) {
 	}
 	if got := countRes(); got != before {
 		t.Fatalf("Resources() leaked after ring growth + Close: got %d, want %d", got, before)
+	}
+}
+
+func TestNodeMaterialPacksFloatAfterVec3(t *testing.T) {
+	const width, height = 32, 32
+	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	t.Cleanup(func() { _ = camBuf.Close() })
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{X: 0, Y: 0, Z: 5}, 2.0, 1, 0.1, 10)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	camBuf.WriteCamera(cam)
+
+	quadMesh, err := render3d.UploadMesh(nil, dev, sgTallQuadMesh(0.9, 0.9), render3d.MeshUpload{Label: "vec3-float-quad"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	t.Cleanup(func() { _ = quadMesh.Close() })
+
+	g := render3d.NewShaderGraph("vec3-then-float", render3d.ShaderOutputUnlit)
+	g.AddParam(render3d.ShaderParam{Name: "tint", Type: render3d.SocketVec3, Default: render3d.ShaderFloatList{1, 0, 0}})
+	g.AddParam(render3d.ShaderParam{Name: "gain", Type: render3d.SocketFloat, Default: render3d.ShaderFloatList{1}})
+	g.AddNode(render3d.ShaderNode{ID: "pTint", Kind: render3d.NodeParam, Param: "tint"})
+	g.AddNode(render3d.ShaderNode{ID: "pGain", Kind: render3d.NodeParam, Param: "gain"})
+	g.AddNode(render3d.ShaderNode{ID: "mul", Kind: render3d.NodeMul})
+	g.AddNode(render3d.ShaderNode{ID: "out", Kind: render3d.NodeOutputUnlit})
+	g.Connect("pTint", "out", "mul", "a").Connect("pGain", "out", "mul", "b").Connect("mul", "out", "out", "color")
+
+	compiled, err := g.Compile()
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	tint, gain := compiled.ParamByName["tint"], compiled.ParamByName["gain"]
+	if gain.Offset != tint.Offset+12 {
+		t.Fatalf("gain offset = %d, want tint offset %d + 12 (WGSL packs a scalar into a vec3's last 4 bytes)", gain.Offset, tint.Offset)
+	}
+
+	mat, err := render3d.NewNodeMaterial(nil, dev, g, render3d.NodeMaterialOptions{
+		CameraLayout: camBuf.Layout(),
+		DepthFormat:  gpu.FormatDepth24Plus,
+		LinearOutput: true,
+	})
+	if err != nil {
+		t.Fatalf("NewNodeMaterial: %v", err)
+	}
+	t.Cleanup(func() { _ = mat.Close() })
+
+	// Setting the vec3 after the float must leave the float in the vec3's last 4 bytes intact.
+	if err := mat.SetFloat("gain", 1); err != nil {
+		t.Fatalf("SetFloat: %v", err)
+	}
+	if err := mat.SetVec3("tint", math3d.Vec3{Z: 1}); err != nil {
+		t.Fatalf("SetVec3: %v", err)
+	}
+	if err := mat.UpdateUniforms(dev); err != nil {
+		t.Fatalf("UpdateUniforms: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		Label:            "sg-vec3-float",
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	mat.Draw(pass, quadMesh)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+	if px := sr.Image().RGBAAt(width/2, height/2); px.B < 220 || px.R > 20 || px.G > 20 {
+		t.Fatalf("center = %v, want bright blue (tint (0,0,1) times gain 1)", px)
 	}
 }
 

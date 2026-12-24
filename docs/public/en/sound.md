@@ -240,7 +240,7 @@ mixer.SetBalance(-0.3)   // shift stereo panning left by 0.3 when mono is off (c
 - **Mono mode**: when `mixer.Mono()` is `true`, every voice the mixer starts or updates uses pan `0` while keeping distance, rear head-shadow, and source-cone attenuation unchanged, and binaural HRTF processing (`BinauralVoice`, `SoftwareVoice`, `SoftwareMixer`, and `Mixer`) is cleanly bypassed with smooth crossfading so summing to mono never introduces comb-filtering coloration. `Mixer` also forwards mono toggles to `audio.SetMonoOutput`. `Listener2D.Pan`, `Listener3D.Pan`, and `Playback3D.Pan()` still report the listener's geometric direction, so directional captions (`a11y.CaptionTrack.ShowSFXAt`) keep the direction the sound would have had.
 - **Left/right balance**: `SetBalance(float32)` sets an offset in `[-1, 1]` (`-1` full left, `0` centered, `+1` full right; out-of-range values clamp and `NaN` resets to `0`). When mono is off, each voice adds `Balance()` to its pan and clamps to `[-1, 1]`. While mono is on, every voice plays at pan `0` and the configured balance is retained for when mono is turned off.
 - **Platform switch and settings**: `NewMixer` follows the platform's mono audio switch until `SetMono` is called, and `FollowSystemMono()` restores follow-system mode. Persist mono, balance, and headphone HRTF preferences in `save.AudioSettings` (`Mono *bool`, `nil` to follow system; `Balance float64` in `[-1, 1]`; `HeadphoneMode bool`), which `save.Apply` applies to `SettingsTargets.Sound` and `gameui.SettingsMenu`'s Audio tab exposes as **Mono Audio** and **Balance** rows.
-- **Stereo assets and NSGo follow-ups**: stereo audio files (such as stereo music or ambience tracks) keep their channels until NSGo supports mixing the output down to mono (`nsgo-dev/nsgo#2676`), and following the OS mono audio switch automatically activates once NSGo exposes `Env.MonoAudio` (`nsgo-dev/nsgo#2677`; defaults to `false` on NSGo v0.3.4).
+- **Stereo assets**: while mono is on, the mixer also turns on `audio.SetMonoOutput`, which mixes stereo audio files (such as stereo music or ambience tracks) down to mono; it turns it off again only if it turned it on.
 
 ## Music and crossfades
 
@@ -304,7 +304,7 @@ music.PlayWithIntro(sound.SectionedTrack{
 On the web, browsers refuse audio playback (`audio.NotAllowed`) until the page has received a user gesture. You can still call `music.Play` (or `PlayLooped` / `PlaySections`) during setup as on native targets:
 
 - When a music player fails with `audio.NotAllowed`, the track stays current at position `0` with its group volume, crossfade level, loop settings and any armed intro handoff intact, and `music.Blocked()` reports `true`. Other failures (such as a decode error) still end the track.
-- Call `mixer.Unblock()` once audio is allowed — assign `actions.Mixer = mixer` on [`input.Actions`](input.md) so the first press, touch or key press retries automatically, and call `mixer.Unblock()` from any standalone press handler (such as a HUD button) that does not route through `input.Actions`.
+- The mixer calls `Unblock()` itself as soon as the platform allows audio (`audio.OnAllowed`). Assign `actions.Mixer = mixer` on [`input.Actions`](input.md) as well so a press, touch or key press retries after an interruption, and call `mixer.Unblock()` from any standalone press handler (such as a HUD button) that does not route through `input.Actions`.
 - `music.Blocked()` is reactive, so reading it inside a view lets you show a "Tap for sound" hint that disappears as soon as playback unblocks:
 
 ```go

@@ -160,15 +160,15 @@ func (t ShaderSocketType) WGSLType() string {
 }
 
 // UniformLayout returns the portable std140 alignment and byte size of t inside the ShaderGraphParams uniform struct.
-//
-// SocketVec3 is stored as a 16-byte vec4<f32> (.xyz payload) rather than vec3<f32> so Metal's 16-byte float3 struct layout matches WGSL, HLSL, GLSL, and the software GPU rasterizer byte-for-byte without trailing-word drift.
 func (t ShaderSocketType) UniformLayout() (align, size int) {
 	switch t {
 	case SocketFloat, SocketBool:
 		return 4, 4
 	case SocketVec2:
 		return 8, 8
-	case SocketVec3, SocketVec4, SocketColor:
+	case SocketVec3:
+		return 16, 12
+	case SocketVec4, SocketColor:
 		return 16, 16
 	case SocketMat4:
 		return 16, 64

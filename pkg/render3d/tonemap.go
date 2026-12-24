@@ -796,34 +796,13 @@ fn apply_white_balance(rgb: vec3<f32>, coeffs: vec3<f32>) -> vec3<f32> {
 	);
 }
 
-// Portable 2^ev over [-16, 16] with no exp/exp2 builtins (nsgo-dev/nsgo#2334).
-fn fast_exp2_ev(ev_in: f32) -> f32 {
-	let ev = clamp(ev_in, -16.0, 16.0);
-	let k = floor(ev + 0.5);
-	let f = ev - k;
-	let x = f * 0.69314718;
-	var p = 1.0 + x * (1.0 + x * (0.5 + x * (0.16666667 + x * (0.041666668 + x * 0.008333334))));
-	var ki = i32(k);
-	if (ki >= 16) { p = p * 65536.0; ki = ki - 16; }
-	if (ki >= 8)  { p = p * 256.0;   ki = ki - 8; }
-	if (ki >= 4)  { p = p * 16.0;    ki = ki - 4; }
-	if (ki >= 2)  { p = p * 4.0;     ki = ki - 2; }
-	if (ki >= 1)  { p = p * 2.0;     ki = ki - 1; }
-	if (ki <= -16) { p = p * 0.000015258789; ki = ki + 16; }
-	if (ki <= -8)  { p = p * 0.00390625;     ki = ki + 8; }
-	if (ki <= -4)  { p = p * 0.0625;         ki = ki + 4; }
-	if (ki <= -2)  { p = p * 0.25;           ki = ki + 2; }
-	if (ki <= -1)  { p = p * 0.5;            ki = ki + 1; }
-	return p;
-}
-
 fn decode_auto_exposure() -> f32 {
 	let s = textureSampleLevel(exp_tex, lut_samp, vec2<f32>(0.5, 0.5), 0.0);
 	let hi = floor(clamp(s.r, 0.0, 1.0) * 255.0 + 0.5);
 	let lo = floor(clamp(s.g, 0.0, 1.0) * 255.0 + 0.5);
 	let norm = clamp((hi * 256.0 + lo) / 65534.0, 0.0, 1.0);
 	let ev = norm * 32.0 - 16.0;
-	return fast_exp2_ev(ev);
+	return exp2(ev);
 }
 
 fn apply_color_adjust(c_in: vec3<f32>, bcs: vec3<f32>) -> vec3<f32> {
@@ -923,52 +902,6 @@ fn tonemap_neutral_hdr(color: vec3<f32>, peak_ratio: f32) -> vec3<f32> {
 	return clamp(mix(c, vec3<f32>(new_peak, new_peak, new_peak), vec3<f32>(g, g, g)), zero3, peak3);
 }
 
-// fast_log2_agx computes log2 over AgX's input range with power-of-two range reduction and an atanh series, because NSGo v0.3.0's software GPU has no case for the log2, exp2, log and exp builtins and silently returns 0 for them (nsgo-dev/nsgo#2334).
-fn fast_log2_agx(v: f32) -> f32 {
-	var m = clamp(v, 0.0001757761, 16.291573);
-	var e: f32 = 0.0;
-	if (m >= 16.0) {
-		m = m * 0.0625;
-		e = e + 4.0;
-	}
-	if (m >= 4.0) {
-		m = m * 0.25;
-		e = e + 2.0;
-	}
-	if (m >= 2.0) {
-		m = m * 0.5;
-		e = e + 1.0;
-	}
-	if (m < 0.00390625) {
-		m = m * 256.0;
-		e = e - 8.0;
-	}
-	if (m < 0.0625) {
-		m = m * 16.0;
-		e = e - 4.0;
-	}
-	if (m < 0.25) {
-		m = m * 4.0;
-		e = e - 2.0;
-	}
-	if (m < 0.5) {
-		m = m * 2.0;
-		e = e - 1.0;
-	}
-	if (m < 1.0) {
-		m = m * 2.0;
-		e = e - 1.0;
-	}
-	if (m >= 1.41421356) {
-		m = m * 0.5;
-		e = e + 1.0;
-	}
-	let t = (m - 1.0) / (m + 1.0);
-	let t2 = t * t;
-	let poly = 1.0 + t2 * (0.33333334 + t2 * (0.2 + t2 * 0.14285715));
-	return e + 2.88539008 * t * poly;
-}
-
 fn agx_curve(x: vec3<f32>) -> vec3<f32> {
 	let x2 = x * x;
 	let x4 = x2 * x2;
@@ -989,9 +922,9 @@ fn tonemap_agx(c: vec3<f32>) -> vec3<f32> {
 	);
 	let min_ev = -12.47393;
 	let inv_range = 0.06060606;
-	let lx = clamp((fast_log2_agx(inset.x) - min_ev) * inv_range, 0.0, 1.0);
-	let ly = clamp((fast_log2_agx(inset.y) - min_ev) * inv_range, 0.0, 1.0);
-	let lz = clamp((fast_log2_agx(inset.z) - min_ev) * inv_range, 0.0, 1.0);
+	let lx = clamp((log2(clamp(inset.x, 0.0001757761, 16.291573)) - min_ev) * inv_range, 0.0, 1.0);
+	let ly = clamp((log2(clamp(inset.y, 0.0001757761, 16.291573)) - min_ev) * inv_range, 0.0, 1.0);
+	let lz = clamp((log2(clamp(inset.z, 0.0001757761, 16.291573)) - min_ev) * inv_range, 0.0, 1.0);
 	let curved = agx_curve(vec3<f32>(lx, ly, lz));
 	let outset = vec3<f32>(
 		1.19687901 * curved.x - 0.09802088 * curved.y - 0.09902974 * curved.z,
@@ -1023,7 +956,7 @@ fn tonemap_agx_hdr(c: vec3<f32>, peak_ratio: f32) -> vec3<f32> {
 	return sdr * ((sdr_peak + extra) / sdr_peak);
 }
 
-// sanitize_hdr maps NaN and non-positive values to 0 and clamps the rest to the largest finite half float, so overflowed RGBA16Float highlights (+Inf) and extreme exposures never reach the operators as Inf or NaN. It tests NaN with a strict comparison, which is false for NaN under IEEE 754, instead of relying on how max and min treat NaN; NSGo v0.3.0's software VM also treats NaN as equal to every value, so >= and <= would let it through there (nsgo-dev/nsgo#2335).
+// sanitize_hdr maps NaN and non-positive values to 0 and clamps the rest to the largest finite half float, so overflowed RGBA16Float highlights (+Inf) and extreme exposures never reach the operators as Inf or NaN. It tests NaN with a strict comparison, which is false for NaN under IEEE 754, instead of relying on how max and min treat NaN.
 fn sanitize_hdr(x: f32) -> f32 {
 	if (x > 0.0) {
 		return min(x, 65504.0);

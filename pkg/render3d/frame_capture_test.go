@@ -130,7 +130,7 @@ struct VSOut {
 			MaxDraws:           maxDraws,
 		})
 		enc := dev.BeginEncoder()
-		err := vpRenderer.RenderEncoder(dev, enc, render3d.SurfaceDesc{
+		err := vpRenderer.RenderEncoder(enc, render3d.SurfaceDesc{
 			Width:    64,
 			Height:   64,
 			HasDepth: true,

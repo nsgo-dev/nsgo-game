@@ -2,9 +2,7 @@ package particles
 
 // The compute modules behind [GPUEmitter3D]: clear_particles zeroes every slot, simulate ages and integrates live slots, spawn scatters the particles the CPU emitted into their slots, sort_keys and sort_step order the slots back to front for alpha-blended effects, compact_init and compact_step run a ping-pong prefix sum over alive flags for additive effects, and pack compacts live particles into [0, liveCount) of the instance buffer, zeroes trailing slots, and writes the 20-byte DrawIndexedIndirect arguments ({6, liveCount, 0, 0, 0}) on the GPU with no CPU readback. Their arithmetic mirrors Emitter3D.step and Emitter3D.AppendInstances operation for operation, so the two simulators agree within float rounding.
 //
-// Additive alive-list compaction uses a log2(N) Hillis-Steele prefix sum instead of atomicAdd because NSGo's WGSL compiler does not yet support atomic<u32> or atomic* built-ins in compute shaders (https://github.com/nsgo-dev/nsgo/issues/3389). Once compute atomics land, compact_init/compact_step can be replaced by a single-pass atomic append.
-//
-// Each entry point is its own module, gpuSimCommonWGSL followed by the entry, because NSGo's WGSL compiler lowers only a module's first @compute entry point (nsgo v0.4.1, internal/shader/wgsl/pipeline.go), so a pipeline naming any later entry runs the first.
+// Additive alive-list compaction uses a log2(N) Hillis-Steele prefix sum rather than an atomicAdd append, because the prefix sum keeps live particles in slot order, as Emitter3D.AppendInstances does, while an atomic append would order them by thread scheduling.
 
 // gpuSimCommonWGSL declares the bindings and helpers every entry point shares.
 const gpuSimCommonWGSL = `struct Params {
@@ -260,19 +258,17 @@ fn spawn(@builtin(global_invocation_id) gid: vec3<u32>) {
 `
 
 // gpuSimSortKeysWGSL writes one (key, slot) pair per entry of the padded sort range: live slots key on their depth along the camera's forward axis so that ascending keys run back to front, as Emitter3D.SortByDepth's float32SortKeyDesc does, and dead slots and padding take the largest key so they sort last.
-//
-// It complements bits with an XOR against all ones rather than the ~ operator, because NSGo's software renderer does not evaluate ~ (shaderir.ComplementOp falls through the unary switch in internal/driver/gpu_software.go and yields zero, nsgo v0.4.1), which would key every live particle 0 under nsgotest.
 const gpuSimSortKeysWGSL = `fn depth_key_desc(d: f32) -> u32 {
 	if (d != d) {
 		return 0xffffffffu;
 	}
 	var u = bitcast<u32>(d);
 	if ((u >> 31u) != 0u) {
-		u = u ^ 0xffffffffu;
+		u = ~u;
 	} else {
 		u = u ^ 0x80000000u;
 	}
-	return u ^ 0xffffffffu;
+	return ~u;
 }
 
 @compute @workgroup_size(64)
@@ -293,7 +289,7 @@ fn sort_keys(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `
 
-// gpuSimCompactInitWGSL writes 1 for each live slot and 0 for each dead slot into the first half of keys so compact_step can run an inclusive prefix sum without compute atomics (https://github.com/nsgo-dev/nsgo/issues/3389).
+// gpuSimCompactInitWGSL writes 1 for each live slot and 0 for each dead slot into the first half of keys so compact_step can run an inclusive prefix sum.
 const gpuSimCompactInitWGSL = `@compute @workgroup_size(64)
 fn compact_init(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let i = gid.x;

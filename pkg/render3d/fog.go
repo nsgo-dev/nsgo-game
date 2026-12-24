@@ -37,11 +37,6 @@ const FogWGSL = `struct Fog {
 	height_params: vec4<f32>,
 }
 
-// pow with base e instead of exp: NSGo v0.3.0's software GPU VM evaluates exp, exp2, log, log2 and atan as 0 (internal/driver/gpu_software.go evalCall has no case for them) (nsgo-dev/nsgo#2334). Switch back to exp once NSGo handles it.
-fn fog_exp(x: f32) -> f32 {
-	return pow(2.718281828, x);
-}
-
 fn fog_factor(cam_pos: vec3<f32>, world_pos: vec3<f32>, fog: Fog) -> f32 {
 	let d = length(world_pos - cam_pos);
 	var f_dist: f32 = 0.0;
@@ -60,13 +55,13 @@ fn fog_factor(cam_pos: vec3<f32>, world_pos: vec3<f32>, fog: Fog) -> f32 {
 		let density = max(fog.distance_params.w, 0.0);
 		if density > 0.0 {
 			let x = max(d * density, 0.0);
-			f_dist = clamp(1.0 - fog_exp(-min(x, 80.0)), 0.0, 1.0);
+			f_dist = clamp(1.0 - exp(-min(x, 80.0)), 0.0, 1.0);
 		}
 	} else if mode >= 2.5 {
 		let density = max(fog.distance_params.w, 0.0);
 		if density > 0.0 {
 			let x = max(d * density, 0.0);
-			f_dist = clamp(1.0 - fog_exp(-min(x * x, 80.0)), 0.0, 1.0);
+			f_dist = clamp(1.0 - exp(-min(x * x, 80.0)), 0.0, 1.0);
 		}
 	}
 
@@ -86,11 +81,11 @@ fn fog_factor(cam_pos: vec3<f32>, world_pos: vec3<f32>, fog: Fog) -> f32 {
 				let u2 = u * u;
 				integral = 1.0 - 0.5 * u + u2 / 6.0 - (u2 * u) / 24.0;
 			} else {
-				integral = (1.0 - fog_exp(-min(u, 80.0))) / u;
+				integral = (1.0 - exp(-min(u, 80.0))) / u;
 			}
 			let exp_arg = clamp(-h_falloff * h_min, -80.0, 40.0);
-			let tau = max(h_density * d * fog_exp(exp_arg) * integral, 0.0);
-			f_height = clamp(1.0 - fog_exp(-min(tau, 80.0)), 0.0, 1.0);
+			let tau = max(h_density * d * exp(exp_arg) * integral, 0.0);
+			f_height = clamp(1.0 - exp(-min(tau, 80.0)), 0.0, 1.0);
 		}
 	}
 
