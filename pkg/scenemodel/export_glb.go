@@ -1188,9 +1188,16 @@ func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.No
 				required = append(required, ch.Node)
 			}
 		}
-		// A pointer naming a node keeps it as a channel on that node does.
+		// A pointer naming a node keeps it as a channel on that node does, and a transform track splits a skinned node as a transform channel does, so it lands on the node keeping the transform, which glTF does not ignore.
 		for _, p := range e.opts.Animations[ai].Pointers {
-			if t := p.Target; t != nil && t.Node != nil && e.nodeIncluded(t.Node) && !e.requiredNodes[t.Node] && (t.Path != string(GLBPathWeights) || !e.drawsGLTFSkin(t.Node)) {
+			t := p.Target
+			if t == nil || t.Node == nil {
+				continue
+			}
+			if isNodeTransformPath(t.Path) {
+				e.animatedNodes[t.Node] = true
+			}
+			if e.nodeIncluded(t.Node) && !e.requiredNodes[t.Node] && (t.Path != string(GLBPathWeights) || !e.drawsGLTFSkin(t.Node)) {
 				e.requiredNodes[t.Node] = true
 				required = append(required, t.Node)
 			}
@@ -1914,9 +1921,18 @@ func (e *glbExporter) subtreeHasDrawable(n *scene3d.Node) bool {
 	return false
 }
 
-// nodeAnimated reports that an animation channel of opts.Animations targets n, by node, by Built.Objects ID or by name.
+// nodeAnimated reports that an animation channel of opts.Animations targets n, by node, by Built.Objects ID or by name, or that a pointer track's Target animates n's translation, rotation or scale.
 func (e *glbExporter) nodeAnimated(n *scene3d.Node) bool {
 	return e.animatedNodes[n] || e.animatedNames[n.Name]
+}
+
+// isNodeTransformPath reports whether a GLBPointerTarget Path names a node's translation, rotation or scale.
+func isNodeTransformPath(path string) bool {
+	switch GLBPath(path) {
+	case GLBPathTranslation, GLBPathRotation, GLBPathScale:
+		return true
+	}
+	return false
 }
 
 // nodeTransformAnimated reports that an animation channel of opts.Animations other than a weights channel targets n, by node, by Built.Objects ID or by name, as nodeAnimated matches them.
@@ -2015,7 +2031,7 @@ func (e *glbExporter) subtreeNeeded(n *scene3d.Node) bool {
 
 // visitHierarchical exports n and its needed descendants with their local transforms and returns n's node index; root reports that n is a scene root of the export.
 //
-// A WorldSpace skin (ObjectDoc.Skin) draws its world-space vertices with an identity model matrix, which glTF matches because it ignores a skinned mesh node's transform. For viewers that apply that transform anyway, and to satisfy the Khronos validator, the skinned mesh must sit on a root node without a transform. A skinned node that is a root without exported children, camera, animation channels or joint role is written in place with an identity transform; any other one keeps its transform, children, camera and channels without the mesh, and its mesh and skin go on a new identity root node named after it with a "_mesh" suffix, listed in the scene right after the export root it came from.
+// A WorldSpace skin (ObjectDoc.Skin) draws its world-space vertices with an identity model matrix, which glTF matches because it ignores a skinned mesh node's transform. For viewers that apply that transform anyway, and to satisfy the Khronos validator, the skinned mesh must sit on a root node without a transform. A skinned node that is a root without exported children, camera, animation channels, pointer tracks moving its transform or joint role is written in place with an identity transform; any other one keeps its transform, children, camera and channels without the mesh, and its mesh and skin go on a new identity root node named after it with a "_mesh" suffix, listed in the scene right after the export root it came from.
 //
 // A glTF-sourced skin evaluates the same wherever its mesh node sits, since its joint matrices undo the node's world transform at run time. A glTF-sourced skinned node with nothing else to export leaves the hierarchy (see gltfSkinOnRoot); one with exported children, a camera, animation channels other than weights or a joint role is visited here and split the other way round: the mesh and skin go on a new identity root node under the source name, which name lookups and re-import expect, and the node keeping the transform, children, camera and channels is renamed with a "_transform" suffix.
 //
