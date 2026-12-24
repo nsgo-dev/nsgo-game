@@ -199,7 +199,8 @@ func TestCurvePieceIntersection(t *testing.T) {
 			continue
 		}
 		d = d.scale(1 / d.length())
-		if !(curvePieceDistance(&p, o) >= 0) {
+		// Not negated: a NaN distance is not inside, so it goes on to the sphere tracing checks below.
+		if curvePieceDistance(&p, o) < 0 {
 			inside++
 			if dist, ok := p.intersectRound(o, d); ok && !(dist <= 1e-9) {
 				t.Fatalf("case %d: a ray from inside hits at %v", i, dist)
