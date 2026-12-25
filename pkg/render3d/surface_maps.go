@@ -200,7 +200,9 @@ func (u TextureUV) Apply(uv0, uv1 math3d.Vec2) math3d.Vec2 {
 // EncodeRows packs u into 32 little-endian bytes (two vec4<f32> rows):
 //
 //	row0 = [m00, m01, m02, float32(UVSet)]
-//	row1 = [m10, m11, m12, 0]
+//	row1 = [m10, m11, m12, mirror]
+//
+// mirror is 1 when the transform's U scale is negative, plus 2 when its V scale is, which the matrix alone does not tell from a half turn.
 func (u TextureUV) EncodeRows(dst []byte) []byte {
 	s := u.Sanitized()
 	m := s.Transform.Affine2x3()
@@ -214,7 +216,15 @@ func (u TextureUV) EncodeRows(dst []byte) []byte {
 	putF32(16, m[3])
 	putF32(20, m[4])
 	putF32(24, m[5])
-	putF32(28, 0)
+	var mirror float32
+	scale := s.Transform.Normalized().Scale
+	if scale[0] < 0 {
+		mirror++
+	}
+	if scale[1] < 0 {
+		mirror += 2
+	}
+	putF32(28, mirror)
 	return dst[:32]
 }
 
@@ -1203,6 +1213,15 @@ fn sm_fallback_tangent(geom_n: vec3<f32>) -> vec3<f32> {
 	return sm_safe_normalize(cross(up_ref, geom_n), vec3<f32>(1.0, 0.0, 0.0));
 }
 
+// A negative scale mirrors the map along U or V (TextureUV.EncodeRows).
+fn sm_u_sign(mirror: f32) -> f32 {
+	return select(1.0, -1.0, (mirror > 0.5 && mirror < 1.5) || mirror > 2.5);
+}
+
+fn sm_v_sign(mirror: f32) -> f32 {
+	return select(1.0, -1.0, mirror > 1.5);
+}
+
 fn sm_cotangent_basis_t(geom_n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> vec3<f32> {
 	let det = duv1.x * duv2.y - duv1.y * duv2.x;
 	if (abs(det) > 1e-10) {
@@ -1572,8 +1591,10 @@ fn fs_main(in: SMVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 
 	let dp1 = dpdx(in.world_pos);
 	let dp2 = dpdy(in.world_pos);
-	let duv1 = dpdx(norm_uv);
-	let duv2 = dpdy(norm_uv);
+	// The normal map's tangents follow its UV set before the transform.
+	let norm_raw = select(in.uv0, uv1, sm_mat.uv_rows[4].w > 0.5);
+	let duv1 = dpdx(norm_raw);
+	let duv2 = dpdy(norm_raw);
 `)
 	if flags&SurfaceMapFlagAlphaMap != 0 {
 		sb.WriteString(`	let alpha_uv = sm_select_uv(in.uv0, uv1, sm_mat.uv_rows[10], sm_mat.uv_rows[11]);
@@ -1654,14 +1675,6 @@ fn fs_main(in: SMVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 		if (sm_mat.uv_rows[4].w < 0.5) {
 			norm_t = t0;
 			norm_b = b0;
-			let nr0 = sm_mat.uv_rows[4];
-			let nr1 = sm_mat.uv_rows[5];
-			let n_det = nr0.x * nr1.y - nr0.y * nr1.x;
-			if (abs(n_det) > 1e-10) {
-				let n_sign = select(-1.0, 1.0, n_det >= 0.0);
-				norm_t = sm_safe_normalize((t0 * nr1.y - b0 * nr1.x) * n_sign, t0);
-				norm_b = sm_safe_normalize((b0 * nr0.x - t0 * nr0.y) * n_sign, b0);
-			}
 		}
 	}
 `)
@@ -1673,7 +1686,9 @@ fn fs_main(in: SMVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 `)
 	}
 
-	sb.WriteString(`	var n_ts = vec3<f32>(0.0, 0.0, 1.0);
+	sb.WriteString(`	norm_t = norm_t * sm_u_sign(sm_mat.uv_rows[5].w);
+	norm_b = norm_b * sm_v_sign(sm_mat.uv_rows[5].w);
+	var n_ts = vec3<f32>(0.0, 0.0, 1.0);
 	var has_ts_normal = false;
 	if (sm_mat.flags.z > 0.5) {
 		let nu = norm_sample.xyz * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
@@ -1792,7 +1807,7 @@ type SurfaceMapDraw struct {
 	ColoredMesh *GPUColoredMesh
 	// UV2Buffer is an optional vertex buffer uploaded with [UploadUV2Buffer] for TEXCOORD_1.
 	UV2Buffer *gpu.Buffer
-	// TangentBuffer is an optional vec4 tangent vertex buffer.
+	// TangentBuffer is an optional vec4 tangent vertex buffer, for the mesh's first UV set. A normal map on TEXCOORD_1, or without the buffer, takes its tangents from the screen-space derivatives of its UV set. In either case a transform's rotation does not turn them.
 	TangentBuffer *gpu.Buffer
 	// Model is the object-to-world transform (zero defaults to identity).
 	Model math3d.Mat4

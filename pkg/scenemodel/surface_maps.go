@@ -417,6 +417,15 @@ fn sm_select_uv(uv0: vec2<f32>, uv1: vec2<f32>, row0: vec4<f32>, row1: vec4<f32>
 	);
 }
 
+// A negative scale mirrors the map along U or V (render3d.TextureUV.EncodeRows).
+fn sm_u_sign(mirror: f32) -> f32 {
+	return select(1.0, -1.0, (mirror > 0.5 && mirror < 1.5) || mirror > 2.5);
+}
+
+fn sm_v_sign(mirror: f32) -> f32 {
+	return select(1.0, -1.0, mirror > 1.5);
+}
+
 fn sm_pow5(x: f32) -> f32 {
 	let c = clamp(x, 0.0, 1.0);
 	let c2 = c * c;
@@ -754,8 +763,10 @@ fn fs_main(in: SMSceneVout, @builtin(front_facing) front_facing: bool) -> @locat
 
 	let dp1 = dpdx(in.world_pos);
 	let dp2 = dpdy(in.world_pos);
-	let duv1 = dpdx(norm_uv);
-	let duv2 = dpdy(norm_uv);
+	// The normal map's tangents follow its UV set before the transform, as on the standard pipelines.
+	let norm_raw = select(in.uv0, uv1, sm_draw.uv_rows[4].w > 0.5);
+	let duv1 = dpdx(norm_raw);
+	let duv2 = dpdy(norm_raw);
 `)
 	if flags&render3d.SurfaceMapFlagAlphaMap != 0 {
 		sb.WriteString(`	let alpha_uv = sm_select_uv(in.uv0, uv1, sm_draw.uv_rows[10], sm_draw.uv_rows[11]);
@@ -836,18 +847,8 @@ fn fs_main(in: SMSceneVout, @builtin(front_facing) front_facing: bool) -> @locat
 			}
 			t_vec = t0;
 			b_vec = b0;
-			if (sm_draw.uv_rows[4].w < 0.5) {
-				norm_t = t0;
-				norm_b = b0;
-				let nr0 = sm_draw.uv_rows[4];
-				let nr1 = sm_draw.uv_rows[5];
-				let n_det = nr0.x * nr1.y - nr0.y * nr1.x;
-				if (abs(n_det) > 1e-10) {
-					let n_sign = select(-1.0, 1.0, n_det >= 0.0);
-					norm_t = sm_safe_norm((t0 * nr1.y - b0 * nr1.x) * n_sign, t0);
-					norm_b = sm_safe_norm((b0 * nr0.x - t0 * nr0.y) * n_sign, b0);
-				}
-			}
+			norm_t = t0;
+			norm_b = b0;
 		}
 `)
 	} else {
@@ -857,7 +858,9 @@ fn fs_main(in: SMSceneVout, @builtin(front_facing) front_facing: bool) -> @locat
 		var norm_b = b_vec;
 `)
 	}
-	sb.WriteString(`		var n_ts = vec3<f32>(0.0, 0.0, 1.0);
+	sb.WriteString(`		norm_t = norm_t * sm_u_sign(sm_draw.uv_rows[5].w);
+		norm_b = norm_b * sm_v_sign(sm_draw.uv_rows[5].w);
+		var n_ts = vec3<f32>(0.0, 0.0, 1.0);
 		var has_ts_n = false;
 		if (sm_draw.flags.z > 0.5) {
 			let nu = norm_texel.xyz * 2.0 - vec3<f32>(1.0, 1.0, 1.0);

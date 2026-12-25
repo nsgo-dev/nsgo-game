@@ -44,6 +44,7 @@ type uvSetScene struct {
 	transform *gltf.TextureTransform
 	noCoat    bool
 	noBlocker bool
+	noShadows bool
 }
 
 // uvSetDecoy returns coordinates that draw a different picture than uvs do.
@@ -173,7 +174,7 @@ environment: {ambientColor: '#445566', ambientIntensity: 1}
 layers:
   - name: main
     objects:
-      - {id: sun, rotX: -0.82, rotY: 3.39, light: {kind: directional, color: '#ffffff', intensity: 3, shadows: true}}
+      - {id: sun, rotX: -0.82, rotY: 3.39, light: {kind: directional, color: '#ffffff', intensity: 3, shadows: ` + fmt.Sprint(!s.noShadows) + `}}
       - {id: floor, y: -0.6, scaleX: 6, scaleZ: 6, mesh: plane}
       - {id: grid, model: grid.glb}
 `
