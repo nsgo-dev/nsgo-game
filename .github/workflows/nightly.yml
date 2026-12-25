@@ -387,7 +387,7 @@ jobs:
               (
                 cd "$base_dir"
                 go run ./cmd/game release -target web -output "$base_root/base-web" examples/caverun >/dev/null 2>&1
-                base_wasm=$(find "$base_root/base-web" -type f -name '*.wasm' -print -quit)
+                base_wasm=$(find "$base_root/base-web" -type f -name 'app.*.wasm' -print -quit)
                 [ -n "$base_wasm" ]
                 go tool game size -kind wasm -budget tools/benchmarks/caverun-web-budget.json -wasm "$base_wasm" -json > "$candidate" 2>/dev/null
               ) || true
@@ -397,7 +397,7 @@ jobs:
             fi
           fi
           go run ./cmd/game release -target web -output examples/caverun/.sizecheck-web examples/caverun
-          wasm=$(find examples/caverun/.sizecheck-web -type f -name '*.wasm' -print -quit)
+          wasm=$(find examples/caverun/.sizecheck-web -type f -name 'app.*.wasm' -print -quit)
           if [ -z "$wasm" ]; then
             echo "no Cave Run WebAssembly binary produced" >&2
             exit 1
@@ -450,7 +450,7 @@ jobs:
               (
                 cd "$base_dir"
                 go run ./cmd/game release -target web -output "$base_root/base-web" template/tap2d/template >/dev/null 2>&1
-                base_wasm=$(find "$base_root/base-web" -type f -name '*.wasm' -print -quit)
+                base_wasm=$(find "$base_root/base-web" -type f -name 'app.*.wasm' -print -quit)
                 [ -n "$base_wasm" ]
                 go tool game size -kind wasm -budget tools/benchmarks/tap2d-web-budget.json -wasm "$base_wasm" -json > "$candidate" 2>/dev/null
               ) || true
@@ -460,7 +460,7 @@ jobs:
             fi
           fi
           go run ./cmd/game release -target web -output template/tap2d/template/.sizecheck-web template/tap2d/template
-          wasm=$(find template/tap2d/template/.sizecheck-web -type f -name '*.wasm' -print -quit)
+          wasm=$(find template/tap2d/template/.sizecheck-web -type f -name 'app.*.wasm' -print -quit)
           if [ -z "$wasm" ]; then
             echo "no Tap2D WebAssembly binary produced" >&2
             exit 1
