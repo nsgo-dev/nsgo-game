@@ -653,26 +653,38 @@ func (n *Node) SetSkipFrustumCull(skip bool) {
 	}
 }
 
-// SetLocal replaces n.Local and marks n and all descendants dirty.
+// SetLocal replaces n.Local and marks n and all descendants dirty when the transform changes.
 func (n *Node) SetLocal(t math3d.Transform) {
+	if n.Local == t && (!n.initialized || n.dirty || n.Local == n.cachedLocal) {
+		return
+	}
 	n.Local = t
 	n.MarkDirty()
 }
 
-// SetPosition updates n.Local.Pos and marks n and all descendants dirty.
+// SetPosition updates n.Local.Pos and marks n and all descendants dirty when the position changes.
 func (n *Node) SetPosition(pos math3d.Vec3) {
+	if n.Local.Pos == pos && (!n.initialized || n.dirty || n.Local == n.cachedLocal) {
+		return
+	}
 	n.Local.Pos = pos
 	n.MarkDirty()
 }
 
-// SetRotation updates n.Local.Rot and marks n and all descendants dirty.
+// SetRotation updates n.Local.Rot and marks n and all descendants dirty when the rotation changes.
 func (n *Node) SetRotation(rot math3d.Quat) {
+	if n.Local.Rot == rot && (!n.initialized || n.dirty || n.Local == n.cachedLocal) {
+		return
+	}
 	n.Local.Rot = rot
 	n.MarkDirty()
 }
 
-// SetScale updates n.Local.Scale and marks n and all descendants dirty.
+// SetScale updates n.Local.Scale and marks n and all descendants dirty when the scale changes.
 func (n *Node) SetScale(scale math3d.Vec3) {
+	if n.Local.Scale == scale && (!n.initialized || n.dirty || n.Local == n.cachedLocal) {
+		return
+	}
 	n.Local.Scale = scale
 	n.MarkDirty()
 }

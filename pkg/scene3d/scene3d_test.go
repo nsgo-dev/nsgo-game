@@ -856,3 +856,87 @@ func TestReparentKeepWorldNonUniformRotatedParent(t *testing.T) {
 		t.Fatalf("ReparentKeepWorld(singular) = %v, want ErrNotDecomposable", err)
 	}
 }
+
+func TestSetTransformUnchangedSkipsDirty(t *testing.T) {
+	scene := scene3d.NewScene()
+	parent := scene3d.NewNode("parent")
+	child := scene3d.NewNode("child")
+	_ = scene.Root().AddChild(parent)
+	_ = parent.AddChild(child)
+
+	pos := math3d.Vec3{X: 1, Y: 2, Z: 3}
+	rot := math3d.QuatFromAxisAngle(math3d.Vec3Up(), math3d.DegToRad(30))
+	scale := math3d.Vec3{X: 2, Y: 2, Z: 2}
+	parent.SetPosition(pos)
+	parent.SetRotation(rot)
+	parent.SetScale(scale)
+	scene.UpdateTransforms()
+
+	pUpdates := parent.DirtyUpdates()
+	cUpdates := child.DirtyUpdates()
+
+	// Unchanged setters must not re-dirty the node or its descendants.
+	parent.SetPosition(pos)
+	parent.SetRotation(rot)
+	parent.SetScale(scale)
+	parent.SetLocal(parent.Local)
+	if parent.IsDirty() || child.IsDirty() {
+		t.Fatalf("unchanged setters dirtied nodes: parent=%v child=%v", parent.IsDirty(), child.IsDirty())
+	}
+	_ = child.WorldMatrix()
+	if parent.DirtyUpdates() != pUpdates || child.DirtyUpdates() != cUpdates {
+		t.Fatalf("unchanged setters triggered recomputation: parent %d->%d child %d->%d", pUpdates, parent.DirtyUpdates(), cUpdates, child.DirtyUpdates())
+	}
+
+	// Changing a component must dirty both parent and child.
+	parent.SetPosition(math3d.Vec3{X: 4, Y: 2, Z: 3})
+	if !parent.IsDirty() || !child.IsDirty() {
+		t.Fatal("changed SetPosition did not dirty parent and child")
+	}
+	_ = child.WorldMatrix()
+	if parent.DirtyUpdates() != pUpdates+1 || child.DirtyUpdates() != cUpdates+1 {
+		t.Fatalf("changed SetPosition dirty updates = (%d, %d), want (%d, %d)", parent.DirtyUpdates(), child.DirtyUpdates(), pUpdates+1, cUpdates+1)
+	}
+
+	// Direct mutation followed by a setter with the mutated value must still propagate dirty.
+	parent.Local.Pos = math3d.Vec3{X: 9, Y: 2, Z: 3}
+	parent.SetPosition(math3d.Vec3{X: 9, Y: 2, Z: 3})
+	if !parent.IsDirty() || !child.IsDirty() {
+		t.Fatal("direct Local mutation followed by SetPosition did not propagate dirty to child")
+	}
+	if got := child.WorldTransform().Pos.X; got != 9 {
+		t.Fatalf("child world X = %v, want 9", got)
+	}
+}
+
+func BenchmarkSetTransformUnchanged(b *testing.B) {
+	scene := scene3d.NewScene()
+	parent := scene3d.NewNode("parent")
+	parent.SetLocalBounds(math3d.AABB{Min: math3d.Vec3{X: -1, Y: -1, Z: -1}, Max: math3d.Vec3{X: 1, Y: 1, Z: 1}})
+	_ = scene.Root().AddChild(parent)
+	cur := parent
+	for range 20 {
+		child := scene3d.NewNode("child")
+		child.SetLocalBounds(math3d.AABB{Min: math3d.Vec3{X: -0.5, Y: -0.5, Z: -0.5}, Max: math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}})
+		_ = cur.AddChild(child)
+		cur = child
+	}
+	pos := math3d.Vec3{X: 1, Y: 2, Z: 3}
+	rot := math3d.QuatFromAxisAngle(math3d.Vec3Up(), math3d.DegToRad(45))
+	scale := math3d.Vec3{X: 1, Y: 1, Z: 1}
+	parent.SetPosition(pos)
+	parent.SetRotation(rot)
+	parent.SetScale(scale)
+	scene.UpdateTransforms()
+	local := parent.Local
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		parent.SetPosition(pos)
+		parent.SetRotation(rot)
+		parent.SetScale(scale)
+		parent.SetLocal(local)
+		_ = cur.WorldMatrix()
+	}
+}
