@@ -18,6 +18,9 @@ func (b *builder) deformObject(o *sceneformat.ObjectDoc, startDrawables, startCo
 	for _, doc := range o.Deform {
 		bounds := math3d.AABBEmpty()
 		for _, d := range drawables {
+			if d.LODLevel() > 0 {
+				continue
+			}
 			for i := range d.Parts {
 				bounds = bounds.Union(d.Parts[i].Mesh.Bounds())
 			}

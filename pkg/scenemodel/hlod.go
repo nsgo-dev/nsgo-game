@@ -284,7 +284,7 @@ func BakeSceneHLOD(b *Built, opts SceneHLODOptions) (*SceneHLODResult, error) {
 	}
 
 	for di, d := range b.Drawables {
-		if d == nil || d.Node == nil {
+		if d == nil || d.Node == nil || d.LODLevel() > 0 {
 			continue
 		}
 		objID := d.Object

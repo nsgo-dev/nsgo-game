@@ -338,7 +338,7 @@ func cameraScene(built *scenemodel.Built, cam *scene3d.Camera, caches *cameraCac
 	decals := cameraDecals(built, caches.textures)
 	scene.decals = decals
 	for _, d := range built.Drawables {
-		if d == nil || d.Node == nil || !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
+		if d == nil || d.Node == nil || !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() || d.LODLevel() > 0 {
 			continue
 		}
 		onto := decalsOn(decals, d)

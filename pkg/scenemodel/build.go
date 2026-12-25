@@ -697,6 +697,8 @@ type Part struct {
 
 	// lodLevels is the prebuilt render3d.LODLevel slice for AppendDrawItems so frame submission does not allocate.
 	lodLevels []render3d.LODLevel
+	// lodGate, when not nil, limits the part to one level of its drawable's lodGroup; LODs is then empty.
+	lodGate *lodGate
 	// skinJoints is the PartLOD.SkinJoints of the LOD level the part is built from or stands for (attachPartLODs, lodItemPart), nil for a drawable's own part.
 	skinJoints []int
 	// skinUnbound marks a part built from a glTF primitive with joint influences that no skin poses, which attachPartLODs does not take for a rigid level of a skinned part (matchLODSkins).
@@ -773,6 +775,9 @@ type Drawable struct {
 
 	// visObject is the drawable's object when it takes part in an HLOD hand-off, and visParent the HLOD parent the object names; both nil otherwise (#4086).
 	visObject, visParent *visibilityObject
+
+	// lodGroup is the MSFT_lod chain d switches level with together with other drawables, nil when it switches on its own or not at all.
+	lodGroup *lodGroup
 
 	// morphRawNames holds the raw glTF morph target names ("" for unnamed targets), nil when the drawable has no morph targets.
 	morphRawNames []string
@@ -1321,6 +1326,8 @@ type Model struct {
 	Nodes []*scene3d.Node
 	// SkinInfluenceLoss reports the weight Build dropped from skinned vertices with more than four non-zero joint influences across their JOINTS_n / WEIGHTS_n sets, each of which keeps its four largest influences (render3d.GLTFSkinInfluences). It counts every vertex of each skinned primitive Build drew once, however many nodes draw it, and is zero when no vertex lost an influence.
 	SkinInfluenceLoss render3d.SkinInfluenceLoss
+	// LODProblems describes what Build left out below the MSFT_lod alternates of the nodes it drew for the object (LODAlternateProblems), and is nil when it drew every mesh there.
+	LODProblems []string
 
 	drawables           []*Drawable
 	lights              map[int][]*Light
@@ -2591,7 +2598,11 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 	if g.occluderNode, g.hasOccluderNode, err = ownOccluderNode(o, doc, sidecarLODs); err != nil {
 		return err
 	}
+	if o.Skin != nil {
+		g.lodAlternatesOff = "the object's skin deforms its finest level only"
+	}
 	if len(sidecarLODs) > 0 && hasExplicitLODTargets(sidecarLODs) {
+		g.lodAlternatesOff = "the model's import settings choose its LOD levels"
 		return g.buildExplicitSidecarLODs(o, n, sidecarLODs)
 	}
 	switch {
@@ -2864,6 +2875,10 @@ type gltfObject struct {
 	// occluderNode is the glTF node whose subtree the object's "mesh" occluder takes from its own model, which is not built or drawn, when hasOccluderNode is set.
 	occluderNode    int
 	hasOccluderNode bool
+	// lodScope is the MSFT_lod chain the nodes being built switch level with, lodAlternatesOff why the object draws nothing below MSFT_lod alternates, or "", and lodProblems what is left out there, for Model.LODProblems.
+	lodScope         lodScope
+	lodAlternatesOff string
+	lodProblems      []string
 }
 
 func (g *gltfObject) attachDrawable(id string, n *scene3d.Node, parts []Part) *Drawable {
@@ -2889,6 +2904,7 @@ func (g *gltfObject) recordModel(objNode *scene3d.Node) {
 		Doc:                 g.doc,
 		Nodes:               nodes,
 		SkinInfluenceLoss:   g.skinLoss,
+		LODProblems:         g.lodProblems,
 		drawables:           g.drawables,
 		lights:              g.lights,
 		cameras:             g.cameras,
@@ -3059,7 +3075,11 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 	if len(gn.Extras) > 0 {
 		at.SetAttachment(ExtrasAttachmentKey, slices.Clone(gn.Extras))
 	}
-	if g.modelLights && gn.Light >= 0 && gn.Light < len(g.doc.Lights) {
+	outer := g.lodScope
+	defer func() { g.lodScope = outer }()
+	// Below an MSFT_lod alternate only meshes are used: a light or camera would add to the finest level's at every distance (planLODAlternates reports them).
+	belowAlternate := outer.level > 0
+	if g.modelLights && !belowAlternate && gn.Light >= 0 && gn.Light < len(g.doc.Lights) {
 		gl := g.doc.Lights[gn.Light]
 		// glTF light colors are linear and may exceed 1, while LightDoc.Color is an 8-bit sRGB CSS color, so the brightest channel above 1 moves into the intensity.
 		color, scale := gl.Color, float32(1)
@@ -3094,6 +3114,33 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 	if !hasExplicitLODTargets(g.sidecarLODs) {
 		thresholdSidecar = g.sidecarLODs
 	}
+	coarseNodes, screenCoverage := nodeCoarseLODs(g.doc, ni, primary)
+	var (
+		ratios, dists []float32
+		group         *lodGroup
+		alternates    map[int]int
+	)
+	if belowAlternate {
+		coarseNodes = nil
+		drawable = drawable && gn.Instances == nil
+	} else if len(coarseNodes) > 0 {
+		// A node with levels of its own keeps switching them on its own, with everything below it.
+		g.lodScope = lodScope{}
+		ratios, dists = resolveThresholds(1+len(coarseNodes), thresholdSidecar, screenCoverage)
+		if !isSocket {
+			group, alternates = g.lodAlternateGroup(ni, consumed, ratios, dists)
+		}
+	}
+	// joinLODs makes d, which the node draws, switch level with the chain it belongs to.
+	joinLODs := func(d *Drawable) {
+		switch {
+		case group != nil:
+			d.lodGroup = group
+		case g.lodScope.group != nil && gn.Instances == nil:
+			d.setLODGate(g.lodScope.group, g.lodScope.level)
+		}
+	}
+	drawn := false
 	if drawable && gn.Mesh >= 0 && gn.Mesh < len(g.doc.Meshes) && gn.Skin >= 0 && gn.Skin < len(g.doc.Skins) {
 		if gn.Instances != nil {
 			return fmt.Errorf("model node %d (%q) is skinned and instanced with %s, which Renderer cannot draw", ni, gn.Name, gltf.ExtMeshGPUInstancing)
@@ -3103,7 +3150,7 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
 		}
 		// A coarser _LOD sibling or MSFT_lod alternate is a level when it is skinned to joints of this node's skin, and is then skinned with this node's joint matrices, or when it has no joint influences, and is then drawn rigidly at this node; any other one stays consumed and is not drawn (game check warns about it).
-		if coarseNodes, screenCoverage := nodeCoarseLODs(g.doc, ni, primary); len(coarseNodes) > 0 {
+		if len(coarseNodes) > 0 {
 			coarseParts := make([][]Part, len(coarseNodes))
 			for k, cni := range coarseNodes {
 				if g.doc.Nodes[cni].Mesh < 0 || g.doc.Nodes[cni].Mesh >= len(g.doc.Meshes) {
@@ -3116,26 +3163,24 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 				matchLODSkins(g.doc, gn.Skin, cni, cp)
 				coarseParts[k] = cp
 			}
-			ratios, dists := resolveThresholds(1+len(coarseNodes), thresholdSidecar, screenCoverage)
+			if group != nil {
+				hideEmptyLevels(coarseParts)
+			}
 			attachPartLODs(parts, coarseParts, ratios, dists)
 		}
 		if d := g.attachDrawable(g.object, at, parts); d != nil {
 			d.LightMask = lightMask
 			d.ShadowMask = shadowMask
+			joinLODs(d)
+			drawn = true
 			g.skinned = append(g.skinned, pendingSkin{drawable: d, node: ni, skin: gn.Skin, mesh: gn.Mesh})
-		}
-		if err := g.appendMeshLines(g.object, at, gn.Mesh); err != nil {
-			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
-		}
-		if err := g.appendMeshPoints(g.object, at, gn.Mesh); err != nil {
-			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
 		}
 	} else if drawable && gn.Mesh >= 0 && gn.Mesh < len(g.doc.Meshes) {
 		parts, err := g.meshParts(gn.Mesh, gn.Weights)
 		if err != nil {
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
 		}
-		if coarseNodes, screenCoverage := nodeCoarseLODs(g.doc, ni, primary); len(coarseNodes) > 0 {
+		if len(coarseNodes) > 0 {
 			coarseParts := make([][]Part, len(coarseNodes))
 			for k, cni := range coarseNodes {
 				cn := &g.doc.Nodes[cni]
@@ -3148,34 +3193,53 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 				}
 				coarseParts[k] = cp
 			}
-			ratios, dists := resolveThresholds(1+len(coarseNodes), thresholdSidecar, screenCoverage)
+			if group != nil {
+				hideEmptyLevels(coarseParts)
+			}
 			attachPartLODs(parts, coarseParts, ratios, dists)
 		}
 		if d := g.attachDrawable(g.object, at, parts); d != nil {
 			d.LightMask = lightMask
 			d.ShadowMask = shadowMask
+			joinLODs(d)
+			drawn = true
 			if gn.Instances != nil {
 				d.setInstances(instancesFromGLTF(gn.Instances))
 			}
 		}
-		if err := g.appendMeshLines(g.object, at, gn.Mesh); err != nil {
-			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
+	}
+	if !belowAlternate {
+		if drawable && gn.Mesh >= 0 && gn.Mesh < len(g.doc.Meshes) {
+			if err := g.appendMeshLines(g.object, at, gn.Mesh); err != nil {
+				return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
+			}
+			if err := g.appendMeshPoints(g.object, at, gn.Mesh); err != nil {
+				return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
+			}
 		}
-		if err := g.appendMeshPoints(g.object, at, gn.Mesh); err != nil {
-			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
+		if err := g.appendModelCamera(ni, at); err != nil {
+			return err
 		}
 	}
-	if err := g.appendModelCamera(ni, at); err != nil {
-		return err
+	if group != nil {
+		g.lodScope = lodScope{group: group}
 	}
 	childPrimary, childConsumed := groupSiblingLODs(g.doc, gn.Children, consumed)
 	for _, c := range gn.Children {
 		if consumed[c] || childConsumed[c] {
 			continue
 		}
+		if belowAlternate {
+			if _, ok := outer.nodes[c]; !ok {
+				continue
+			}
+		}
 		if err := g.nodeWithConsumedInSocket(c, at, true, consumed, childPrimary, isSocket, lightMask, shadowMask); err != nil {
 			return err
 		}
+	}
+	if group != nil {
+		return g.buildLODAlternates(ni, at, coarseNodes, group, alternates, consumed, drawn, isSocket, lightMask, shadowMask)
 	}
 	return nil
 }
@@ -5400,54 +5464,35 @@ func srgbToLinear(c float64) float32 {
 	return render3d.SRGBToLinearChannel(float32(c))
 }
 
-// AppendDrawItems appends a render3d.DrawItem for every part of every drawable whose node is visible and enabled, in Drawables order, and returns the extended slice for render3d.Queue.Build. An item's ID holds the drawable's index in Drawables plus one in its high 32 bits and the part's index in its low 32 bits (DrawItemID), so no item's ID is 0, which render3d.Queue reads as no ID; its PipelineID is DrawPipeline of the part's material; its Transform is the node's world matrix and WorldBounds the part's bounds under it at the drawable's current morph weights, for a skinned part a conservative box around its morphed vertices at the joints' current pose (render3d.SkinnedBounds), so a posed character is not culled by its bind pose. A rigid part's coarser LOD level with its own material (PartLOD.Material) gets an item of its own right after the part's, with the part's ID, the level's MeshID, MaterialID and pipeline, and LODs hidden at every other level, which the part's item hides in turn, so ResolvedDraw.LODIndex and Part.LODMaterial name what a drawn item shows. A drawable with Instances has no items, since a render3d.DrawItem draws one copy; Renderer draws its parts instanced. When a part of a drawable is hidden at some level, every item of the drawable takes the box around all of its parts and such levels as WorldBounds, so they are culled together and switch level together.
+// AppendDrawItems appends a render3d.DrawItem for every part of every drawable whose node is visible and enabled, in Drawables order, and returns the extended slice for render3d.Queue.Build. An item's ID holds the drawable's index in Drawables plus one in its high 32 bits and the part's index in its low 32 bits (DrawItemID), so no item's ID is 0, which render3d.Queue reads as no ID; its PipelineID is DrawPipeline of the part's material; its Transform is the node's world matrix and WorldBounds the part's bounds under it at the drawable's current morph weights, for a skinned part a conservative box around its morphed vertices at the joints' current pose (render3d.SkinnedBounds), so a posed character is not culled by its bind pose. A rigid part's coarser LOD level with its own material (PartLOD.Material) gets an item of its own right after the part's, with the part's ID, the level's MeshID, MaterialID and pipeline, and LODs hidden at every other level, which the part's item hides in turn, so ResolvedDraw.LODIndex and Part.LODMaterial name what a drawn item shows. A drawable with Instances has no items, since a render3d.DrawItem draws one copy; Renderer draws its parts instanced. When a part of a drawable is hidden at some level, every item of the drawable takes the box around all of its parts and such levels as WorldBounds, so they are culled together and switch level together. The drawables of a glTF node whose MSFT_lod alternates bring drawables of their own (Drawable.LODLevel) share one box in the same way, each item hidden at the levels its drawable does not draw; when the node's own drawable is skinned they stay at the finest level with it, and those of coarser levels have no items.
 func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 	if b == nil {
 		return dst
 	}
 	var skinMatBuf [render3d.MaxSkinJoints]math3d.Mat4
+	var group *lodGroup
+	var groupBounds math3d.AABB
 	for di, d := range b.Drawables {
 		if d.Instances != nil || !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
 			continue
 		}
-		var world math3d.Mat4
-		var jointMats []math3d.Mat4
-		worldSkin := d.Skin != nil && d.Skin.WorldSpace
-		gltfSkin := d.Skin != nil && !d.Skin.WorldSpace
-		switch {
-		case worldSkin:
-			world = math3d.Mat4Identity()
-			jointMats = d.Skin.JointMatrices(skinMatBuf[:0], nil)
-		case gltfSkin:
-			world = d.Node.WorldMatrix()
-			jointMats = d.Skin.JointMatrices(skinMatBuf[:0], d.Node)
-		default:
-			world = d.Node.WorldMatrix()
+		grouped := d.lodGroup != nil && !d.lodGroup.skinned
+		if !grouped && d.LODLevel() > 0 {
+			continue
 		}
-		partBounds := func(pi int) math3d.AABB {
-			p := &d.Parts[pi]
-			switch {
-			case worldSkin:
-				return d.Skin.PartWorldBounds(pi, jointMats)
-			case gltfSkin && p.Skin != nil:
-				return render3d.SkinnedBounds(d.drawnBounds(&p.Mesh, p.morph, &p.morphBounds), jointMats).Transform(world)
-			default:
-				return d.drawnBounds(&p.Mesh, p.morph, &p.morphBounds).Transform(world)
-			}
+		if grouped && d.lodGroup != group {
+			group, groupBounds = d.lodGroup, b.lodGroupBounds(d.lodGroup, skinMatBuf[:0])
 		}
+		world, jointMats := d.drawPose(skinMatBuf[:0])
+		partBounds := func(pi int) math3d.AABB { return d.partDrawBounds(pi, world, jointMats) }
 		// The items of a drawable whose parts are hidden at some level share one box, around every part and every level drawn as an item of its own, so render3d.Queue culls them together and selects the same level for all of them.
 		synced := lodSynced(d)
 		var syncedBounds math3d.AABB
 		if synced {
-			syncedBounds = math3d.AABBEmpty()
-			for pi := range d.Parts {
-				syncedBounds = syncedBounds.Union(partBounds(pi))
-				d.Parts[pi].ownLODItems(func(_, _ int, lv *PartLOD) {
-					if lv.drawLevels != nil {
-						syncedBounds = syncedBounds.Union(d.drawnBounds(&lv.Mesh, lv.morph, &lv.morphBounds).Transform(world))
-					}
-				})
-			}
+			syncedBounds = d.syncedDrawBounds(world, jointMats)
+		}
+		if grouped {
+			synced, syncedBounds = true, groupBounds
 		}
 		for pi := range d.Parts {
 			p := &d.Parts[pi]
@@ -5458,6 +5503,10 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 			worldBounds := syncedBounds
 			if !synced {
 				worldBounds = partBounds(pi)
+			}
+			lods := p.lodLevels
+			if !grouped && p.lodGate != nil {
+				lods = nil
 			}
 			dst = append(dst, render3d.DrawItem{
 				ID:                DrawItemID(di, pi),
@@ -5479,7 +5528,7 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 				WorldBounds:       worldBounds,
 				Triangles:         tris,
 				Vertices:          uint32(len(p.Mesh.Positions)),
-				LODs:              p.lodLevels,
+				LODs:              lods,
 			})
 			p.ownLODItems(func(_, _ int, lv *PartLOD) {
 				if lv.drawLevels == nil {
@@ -5510,6 +5559,56 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 		}
 	}
 	return dst
+}
+
+// drawPose returns the model matrix AppendDrawItems places d with and, when d is skinned, its skin's joint matrices, appended to buf.
+func (d *Drawable) drawPose(buf []math3d.Mat4) (math3d.Mat4, []math3d.Mat4) {
+	switch {
+	case d.Skin == nil:
+		return d.Node.WorldMatrix(), nil
+	case d.Skin.WorldSpace:
+		return math3d.Mat4Identity(), d.Skin.JointMatrices(buf, nil)
+	}
+	return d.Node.WorldMatrix(), d.Skin.JointMatrices(buf, d.Node)
+}
+
+// partDrawBounds returns the world bounds AppendDrawItems gives part pi of d, posed by drawPose's world and joints.
+func (d *Drawable) partDrawBounds(pi int, world math3d.Mat4, joints []math3d.Mat4) math3d.AABB {
+	p := &d.Parts[pi]
+	switch {
+	case d.Skin != nil && d.Skin.WorldSpace:
+		return d.Skin.PartWorldBounds(pi, joints)
+	case d.Skin != nil && p.Skin != nil:
+		return render3d.SkinnedBounds(d.drawnBounds(&p.Mesh, p.morph, &p.morphBounds), joints).Transform(world)
+	default:
+		return d.drawnBounds(&p.Mesh, p.morph, &p.morphBounds).Transform(world)
+	}
+}
+
+// syncedDrawBounds returns the world box around every part of d and every level drawn as an item of its own, posed by drawPose's world and joints.
+func (d *Drawable) syncedDrawBounds(world math3d.Mat4, joints []math3d.Mat4) math3d.AABB {
+	bounds := math3d.AABBEmpty()
+	for pi := range d.Parts {
+		bounds = bounds.Union(d.partDrawBounds(pi, world, joints))
+		d.Parts[pi].ownLODItems(func(_, _ int, lv *PartLOD) {
+			if lv.drawLevels != nil {
+				bounds = bounds.Union(d.drawnBounds(&lv.Mesh, lv.morph, &lv.morphBounds).Transform(world))
+			}
+		})
+	}
+	return bounds
+}
+
+// lodGroupBounds returns the world box around every visible drawable of group, using buf for joint matrices.
+func (b *Built) lodGroupBounds(group *lodGroup, buf []math3d.Mat4) math3d.AABB {
+	bounds := math3d.AABBEmpty()
+	for _, d := range b.Drawables {
+		if d.lodGroup == group && d.Node.EffectiveVisible() && d.Node.EffectiveEnabled() {
+			world, joints := d.drawPose(buf)
+			bounds = bounds.Union(d.syncedDrawBounds(world, joints))
+		}
+	}
+	return bounds
 }
 
 // morphBoundsCache holds the bounds drawnBounds measured for a mesh: src and gen are the targets and the drawable's morphGen it measured them at, src nil before the first time. pos holds the blended vertices too once drawnPositions has asked for them, and stays nil in a part only its bounds are read of.

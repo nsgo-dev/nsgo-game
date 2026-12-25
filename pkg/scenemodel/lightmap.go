@@ -332,6 +332,10 @@ func (b *builder) applyLightmapSidecar(doc *sceneformat.SceneDoc, opts BuildOpti
 	}
 	objParts := make(map[string][]partLoc)
 	for di, d := range b.built.Drawables {
+		// A light bake leaves out drawables of a coarser level and does not count their parts.
+		if d.LODLevel() > 0 {
+			continue
+		}
 		for pi := range d.Parts {
 			objParts[d.Object] = append(objParts[d.Object], partLoc{di: di, pi: pi})
 		}
@@ -401,8 +405,8 @@ func (b *builder) applyLightmapSidecar(doc *sceneformat.SceneDoc, opts BuildOpti
 				lv := &part.LODs[0]
 				lv.Mesh, lv.MeshID, lv.VertexColors, lv.Skin, lv.meshKey = part.Mesh, part.MeshID, part.VertexColors, part.Skin, part.meshKey
 				lv.Triangles, lv.Vertices = meshTriCount(part.Mesh), uint32(len(part.Mesh.Positions))
-				setPartLODLevels(part)
 			}
+			setPartLODLevels(part)
 		}
 		part.Lightmap = &PartLightmap{
 			Texture:            atlas.tex,

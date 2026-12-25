@@ -91,3 +91,33 @@ func TestSkinnedMSFTLODWarns(t *testing.T) {
 		t.Errorf("warnings for an MSFT_lod alt on the same joints = %q, want none", got)
 	}
 }
+
+// TestLODAlternateChildrenWarn checks that game check warns, without failing, about a node below an MSFT_lod alternate that scenemodel cannot draw in full, and stays silent for one it draws (#5160).
+func TestLODAlternateChildrenWarn(t *testing.T) {
+	scene := "version: 4\nname: Rig\nlayers:\n  - name: main\n    objects:\n      - id: body\n        model: models/rig.gltf\n"
+	base := skinnedSetsGLTF([4]byte{0, 1, 0, 0}, [4]byte{0, 0, 0, 0}, [4]float32{0.5, 0.5, 0, 0}, [4]float32{0, 0, 0, 0})
+	base = strings.Replace(base, `{"name": "Body", "mesh": 0, "skin": 0}`, `{"name": "Body", "mesh": 0, "skin": 0, "extensions": {"MSFT_lod": {"ids": [7]}}}`, 1)
+	for _, tc := range []struct{ name, extensions, want string }{
+		{name: "drawn"},
+		{name: "alternates of its own", extensions: `, "extensions": {"MSFT_lod": {"ids": [9]}}`, want: `node "Decals_LOD1" below MSFT_lod alternate "Body_LOD1" of node "Body" has MSFT_lod alternates of its own`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := project(t)
+			fsys["scenes/rig.scene.yaml"] = &fstest.MapFile{Data: []byte(scene)}
+			fsys["models/rig.gltf"] = &fstest.MapFile{Data: []byte(strings.Replace(base, `{"name": "J5"}`, `{"name": "J5"}, {"name": "Body_LOD1", "mesh": 0, "skin": 0, "children": [8]}, {"name": "Decals_LOD1", "mesh": 0, "skin": 0`+tc.extensions+`}, {"name": "Decals_Far", "mesh": 0, "skin": 0}`, 1))}
+			r := mustCheck(t, fsys)
+			if !r.OK() {
+				t.Fatalf("problems:\n%s", problems(r))
+			}
+			var got []string
+			for _, w := range r.Warnings {
+				if w.File == "models/rig.gltf" && strings.Contains(w.Message, "LOD") {
+					got = append(got, w.Message)
+				}
+			}
+			if tc.want == "" && len(got) != 0 || tc.want != "" && (len(got) != 1 || !strings.HasPrefix(got[0], tc.want)) {
+				t.Errorf("warnings are %q, want one starting with %q or none for \"\"", got, tc.want)
+			}
+		})
+	}
+}

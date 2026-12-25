@@ -611,7 +611,7 @@ type glbExporter struct {
 func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 	drawableByNode := make(map[*scene3d.Node]*Drawable, len(b.Drawables))
 	for _, d := range b.Drawables {
-		if d != nil && d.Node != nil {
+		if d != nil && d.Node != nil && d.LODLevel() == 0 {
 			drawableByNode[d.Node] = d
 		}
 	}
@@ -676,6 +676,11 @@ func (e *glbExporter) export(w io.Writer) error {
 	}
 	if err := e.build(); err != nil {
 		return err
+	}
+	for _, d := range e.built.Drawables {
+		if d.LODLevel() > 0 && e.nodeIncluded(d.Node) {
+			e.addSkip("lod", d.Object, coarserLODSkip(d))
+		}
 	}
 	if err := e.write(w); err != nil {
 		return err

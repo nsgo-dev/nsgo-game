@@ -1387,6 +1387,7 @@ type Renderer struct {
 	occ                    *render3d.OcclusionBuffer
 	occluders              []render3d.Occluder
 	items                  []render3d.DrawItem
+	lodGroupBoxes          map[*lodGroup]math3d.AABB // measureLODGroups, poseSkinnedParts
 	plan                   render3d.RenderPlan
 	clusterLights          []render3d.ClusterLight
 	lightScratch           sceneLightScratch
@@ -5273,6 +5274,9 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
 		he.preparedSeq = r.planSeq
+		if he.lodGroups {
+			r.measureLODGroups(he.parts)
+		}
 		for pi := range he.parts {
 			pr := &he.parts[pi]
 			d := pr.drawable
@@ -5344,12 +5348,17 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 					}
 				}
 			}
-			bounds := r.partBounds(pr)
-			if pr.lodSync {
+			var worldBounds math3d.AABB
+			switch {
+			case d.lodGroup != nil:
+				worldBounds = r.lodGroupBoxes[d.lodGroup]
+			case pr.lodSync:
 				if d != syncDrawable {
 					syncDrawable, syncBounds = d, r.lodSyncBounds(he.parts, pi)
 				}
-				bounds = syncBounds
+				worldBounds = syncBounds.Transform(world)
+			default:
+				worldBounds = r.partBounds(pr).Transform(world)
 			}
 			gBit := uint16(1) << pipelineGroup(pipeline)
 			if r.hasActivePlanarReflections() {
@@ -5416,7 +5425,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				Visibility:        d.VisibilityRange,
 				VisibilityOrigins: visibilityOrigins(d.visObject, d.visParent),
 				Transform:         world,
-				WorldBounds:       bounds.Transform(world),
+				WorldBounds:       worldBounds,
 				Triangles:         pr.triangles,
 				Vertices:          pr.vertices,
 				LODs:              pr.lodLevels,

@@ -136,7 +136,7 @@ func GPUPickEntriesFromBuilt(b *Built) []GPUPickEntry {
 	}
 	out := make([]GPUPickEntry, 0, len(b.Drawables))
 	for i, d := range b.Drawables {
-		if d == nil || len(d.Parts) == 0 {
+		if d == nil || len(d.Parts) == 0 || d.LODLevel() > 0 {
 			continue
 		}
 		if d.Node != nil && (!d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled()) {
