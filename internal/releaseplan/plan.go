@@ -2,6 +2,7 @@
 package releaseplan
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -194,13 +195,13 @@ func FormatSkippedTarget(s SkippedTarget) string {
 	return fmt.Sprintf("game release: skipped %s: %s", s.Target, s.Reason)
 }
 
-// UnsignedTarget describes a target built without store/device signing configuration in nsgo.yaml.
+// UnsignedTarget describes a target built without the signing configuration it needs to be installed or distributed.
 type UnsignedTarget struct {
 	Target string
 	Detail string
 }
 
-// FormatUnsignedNote formats the single-line note printed when a release target such as ios builds unsigned because nsgo.yaml lacks signing configuration.
+// FormatUnsignedNote formats the single-line note printed when a release target such as ios or macos_arm64 builds unsigned for lack of signing configuration.
 func FormatUnsignedNote(u UnsignedTarget) string {
 	return fmt.Sprintf("game release: note: %s is unsigned (%s)", u.Target, u.Detail)
 }
@@ -847,7 +848,7 @@ type Plan struct {
 	Targets []string
 	// Skipped lists preset or default targets omitted because Options.Host cannot build them.
 	Skipped []SkippedTarget
-	// Unsigned lists build targets (such as ios without sign.profile) that will be produced unsigned rather than dropped.
+	// Unsigned lists build targets (ios without sign.profile, macOS without a signing identity) that will be produced unsigned rather than dropped.
 	Unsigned []UnsignedTarget
 	// Experimental lists the unique experimental platforms referenced by Targets, in first-seen order.
 	Experimental []ExperimentalInfo
@@ -927,7 +928,7 @@ func Build(dir string, opts Options, settings Settings) (*Plan, error) {
 	if opts.Strict && len(exp) > 0 {
 		return nil, &ExperimentalTargetsError{Platforms: exp}
 	}
-	unsigned := collectUnsignedTargets(targets, nsgo)
+	unsigned := collectUnsignedTargets(targets, opts, nsgo)
 	args, err := buildArgs(absDir, opts, settings, targets)
 	if err != nil {
 		return nil, err
@@ -1066,14 +1067,25 @@ func mergeExcludedWithPruned(excluded, pruned []string, assets *project.Assets) 
 	return out
 }
 
-func collectUnsignedTargets(targets []string, nsgo NSGoSettings) []UnsignedTarget {
-	if slices.Contains(targets, "ios") && strings.TrimSpace(nsgo.SignProfile) == "" {
-		return []UnsignedTarget{{
-			Target: "ios",
-			Detail: "no sign.profile in nsgo.yaml; building an unsigned IPA — set sign.profile to install on devices or upload to App Store Connect",
-		}}
+func collectUnsignedTargets(targets []string, opts Options, nsgo NSGoSettings) []UnsignedTarget {
+	// The store channel signs macOS apps with sign.macos_profile's identity, or ad hoc without a profile, and never reads sign.identity.
+	macUnsigned := cmp.Or(opts.Channel, nsgo.Channel) != "store" && opts.Sign == "" && strings.TrimSpace(nsgo.Sign.Identity) == ""
+	var unsigned []UnsignedTarget
+	for _, target := range targets {
+		switch {
+		case target == "ios" && strings.TrimSpace(nsgo.SignProfile) == "":
+			unsigned = append(unsigned, UnsignedTarget{
+				Target: target,
+				Detail: "no sign.profile in nsgo.yaml; building an unsigned IPA — set sign.profile to install on devices or upload to App Store Connect",
+			})
+		case PlatformOf(target) == "macos" && macUnsigned:
+			unsigned = append(unsigned, UnsignedTarget{
+				Target: target,
+				Detail: "no sign.identity in nsgo.yaml; building an unsigned app — set sign.identity or pass -sign to distribute it, or -sign - to sign it ad hoc for local testing",
+			})
+		}
 	}
-	return nil
+	return unsigned
 }
 
 func populatePlanCredits(p *Plan, absDir, outDir string, settings Settings) error {
@@ -1255,7 +1267,7 @@ func buildNamedPresetPlan(absDir, appVersion string, opts Options, settings Sett
 		PrunedAssets:     slices.Clone(pb.PrunedAssets),
 		Targets:          slices.Clone(pb.Targets),
 		Skipped:          skipped,
-		Unsigned:         collectUnsignedTargets(targets, nsgo),
+		Unsigned:         collectUnsignedTargets(targets, opts, nsgo),
 		Experimental:     exp,
 		Env:              slices.Clone(pb.Env),
 		Args:             slices.Clone(pb.Args),
@@ -1323,7 +1335,7 @@ func buildSplitPresetsPlan(absDir, appVersion string, opts Options, settings Set
 		AppVersion:       appVersion,
 		Targets:          allTargets,
 		Skipped:          allSkipped,
-		Unsigned:         collectUnsignedTargets(allTargets, nsgo),
+		Unsigned:         collectUnsignedTargets(allTargets, opts, nsgo),
 		Experimental:     ExperimentalPlatforms(allTargets),
 		Env:              slices.Clone(first.Env),
 		Args:             slices.Clone(first.Args),

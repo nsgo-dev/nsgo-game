@@ -346,7 +346,7 @@ func TestBuildHostFilteringAndUnsignedIOS(t *testing.T) {
 			t.Fatalf("Skipped = %+v, want %+v", plan.Skipped, wantSkipped)
 		}
 		if len(plan.Unsigned) != 0 {
-			t.Fatalf("Unsigned = %+v, want none when ios was skipped", plan.Unsigned)
+			t.Fatalf("Unsigned = %+v, want none when macOS and ios were skipped", plan.Unsigned)
 		}
 		if !strings.Contains(plan.CommandLine, "-target windows_x64,linux_x64,linux_arm64,android_arm64,web") {
 			t.Fatalf("CommandLine = %q", plan.CommandLine)
@@ -400,7 +400,7 @@ func TestBuildHostFilteringAndUnsignedIOS(t *testing.T) {
 		}
 	})
 
-	t.Run("macOS with Xcode reports ios without sign.profile as unsigned instead of dropping", func(t *testing.T) {
+	t.Run("macOS with Xcode reports macOS and ios without signing configuration as unsigned instead of dropping", func(t *testing.T) {
 		plan, err := Build(dir, Options{Host: AllTargetsHost()}, allPresets)
 		if err != nil {
 			t.Fatalf("Build on macOS with Xcode: %v", err)
@@ -411,27 +411,78 @@ func TestBuildHostFilteringAndUnsignedIOS(t *testing.T) {
 		if len(plan.Skipped) != 0 {
 			t.Fatalf("Skipped = %+v, want none", plan.Skipped)
 		}
-		if len(plan.Unsigned) != 1 || plan.Unsigned[0].Target != "ios" {
-			t.Fatalf("Unsigned = %+v, want one ios entry", plan.Unsigned)
+		if got := unsignedTargets(plan); !reflect.DeepEqual(got, []string{"macos_arm64", "ios"}) {
+			t.Fatalf("Unsigned = %+v, want macos_arm64 and ios", plan.Unsigned)
 		}
-		if note := FormatUnsignedNote(plan.Unsigned[0]); !strings.Contains(note, "sign.profile") || !strings.Contains(note, "unsigned") {
+		if note := FormatUnsignedNote(plan.Unsigned[0]); !strings.Contains(note, "sign.identity") || !strings.Contains(note, "-sign -") {
+			t.Fatalf("FormatUnsignedNote = %q", note)
+		}
+		if note := FormatUnsignedNote(plan.Unsigned[1]); !strings.Contains(note, "sign.profile") || !strings.Contains(note, "unsigned") {
 			t.Fatalf("FormatUnsignedNote = %q", note)
 		}
 	})
 
-	t.Run("macOS with Xcode and sign.profile reports no unsigned note", func(t *testing.T) {
+	t.Run("macOS with Xcode, sign.identity and sign.profile reports no unsigned note", func(t *testing.T) {
 		signedDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(signedDir, project.NSGoFileName), []byte("name: Demo\nid: dev.example.demo\nversion: 1.0.0\nsign:\n  profile: certs/appstore.mobileprovision\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(signedDir, project.NSGoFileName), []byte("name: Demo\nid: dev.example.demo\nversion: 1.0.0\nsign:\n  identity: Developer ID Application\n  profile: certs/appstore.mobileprovision\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		plan, err := Build(signedDir, Options{Host: AllTargetsHost()}, allPresets)
 		if err != nil {
-			t.Fatalf("Build with sign.profile: %v", err)
+			t.Fatalf("Build with signing configured: %v", err)
 		}
 		if len(plan.Unsigned) != 0 {
-			t.Fatalf("Unsigned = %+v, want none when sign.profile is configured", plan.Unsigned)
+			t.Fatalf("Unsigned = %+v, want none when both are configured", plan.Unsigned)
 		}
 	})
+}
+
+func unsignedTargets(p *Plan) []string {
+	var out []string
+	for _, u := range p.Unsigned {
+		out = append(out, u.Target)
+	}
+	return out
+}
+
+// TestBuildReportsUnsignedMacOS covers every plan shape: nsgo build leaves a macOS app unsigned without an identity, except on the store channel.
+func TestBuildReportsUnsignedMacOS(t *testing.T) {
+	twoPresets := Settings{Presets: []project.Preset{
+		{Name: "mac", Platform: "macos", Targets: []string{"macos_arm64", "macos_x64"}, Tags: []string{"full"}},
+		{Name: "web", Platform: "web"},
+	}}
+	for _, tc := range []struct {
+		name     string
+		nsgo     string
+		opts     Options
+		settings Settings
+		want     []string
+	}{
+		{name: "each target", opts: Options{Targets: "macos,macos_arm64,macos_universal,web"}, want: []string{"macos", "macos_arm64", "macos_universal"}},
+		{name: "steam channel", opts: Options{Targets: "macos", Channel: "steam"}, want: []string{"macos"}},
+		{name: "one preset", opts: Options{Preset: "mac"}, settings: twoPresets, want: []string{"macos_arm64", "macos_x64"}},
+		{name: "split presets", settings: twoPresets, want: []string{"macos_arm64", "macos_x64"}},
+		{name: "-channel over updates.channel", nsgo: "updates:\n  channel: store\n", opts: Options{Targets: "macos", Channel: "direct"}, want: []string{"macos"}},
+		{name: "-sign", opts: Options{Targets: "macos", Sign: "Developer ID Application"}},
+		{name: "-sign ad hoc", opts: Options{Targets: "macos", Sign: "-"}},
+		{name: "sign.identity", nsgo: "sign:\n  identity: Developer ID Application\n", opts: Options{Targets: "macos"}},
+		{name: "-channel store", opts: Options{Targets: "macos", Channel: "store"}},
+		{name: "updates.channel store", nsgo: "updates:\n  channel: store\n", opts: Options{Targets: "macos"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, project.NSGoFileName), []byte("name: Demo\nid: dev.example.demo\nversion: 1.0.0\n"+tc.nsgo), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := Build(dir, tc.opts, tc.settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := unsignedTargets(plan); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("Unsigned = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestBuildVersionAndSigningOverrides(t *testing.T) {
