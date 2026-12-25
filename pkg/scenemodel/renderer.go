@@ -1573,7 +1573,7 @@ func (t *timedShadowTarget) InsertDebugMarker(label string) {
 	}
 }
 
-// NewRenderer uploads every mesh, texture, material, sky cubemap, IBL prefilter and shadow map of b to dev, scoped to cx, and creates the buffers and pipelines that draw them, through the pipeline cache attached to dev, or one render3d.AttachPipelineCache attaches when dev has none. b's nodes may move, hide and show at any time, and additional objects or prefabs may be added and removed at run time with Renderer.Add and Renderer.Remove.
+// NewRenderer uploads every mesh, texture, material, sky cubemap, IBL prefilter and shadow map of b to dev, scoped to cx, and creates the buffers and pipelines that draw them, through the pipeline cache attached to dev, or one render3d.AttachPipelineCache attaches when dev has none and is not the software GPU. b's nodes may move, hide and show at any time, and additional objects or prefabs may be added and removed at run time with Renderer.Add and Renderer.Remove.
 func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions) (*Renderer, error) {
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "scenemodel: nil device"}
@@ -1613,9 +1613,9 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 	r.initEnvControls()
 	var initErr error
 	runInScope(cx, func() {
-		// Keep a cache the game attached (render3d.AttachPipelineCache or its own), so several renderers share one cache instead of each reloading the directory and replacing the last.
+		// Keep a cache the game attached (render3d.AttachPipelineCache or its own), so several renderers share one cache instead of each reloading the directory and replacing the last. Attach one only to a device that runs native shader sources: the software GPU interprets the shader IR and never reads a cache's sources, and with a cache attached NSGo still translates every pipeline into each linked backend's language, which made pipeline creation most of the cost of a software render.
 		cache := dev.PipelineCache()
-		if cache == nil {
+		if cache == nil && dev.Capabilities().Adapter.API != gpu.APISoftware {
 			var err error
 			if cache, err = render3d.AttachPipelineCache(cx, dev); err != nil {
 				initErr = fmt.Errorf("scenemodel: pipeline cache: %w", err)
