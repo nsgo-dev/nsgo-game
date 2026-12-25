@@ -40,7 +40,19 @@ func (p *PointerChannel) Sample(t float32) []float32 {
 		Values:        p.Values,
 		Stride:        p.Stride,
 	}
-	if p.Interpolation != InterpolationCubicSpline && IsNodeVisibilityPointer(p.Pointer) {
+	if IsNodeVisibilityPointer(p.Pointer) {
+		if p.Interpolation == InterpolationCubicSpline {
+			// Step through the key values alone: a CUBICSPLINE key is in-tangent, value, out-tangent.
+			n := len(p.Times)
+			if p.Stride <= 0 || len(p.Values) < n*3*p.Stride {
+				return nil
+			}
+			vals := make([]float32, n*p.Stride)
+			for k := range n {
+				copy(vals[k*p.Stride:(k+1)*p.Stride], p.Values[(k*3+1)*p.Stride:])
+			}
+			ch.Values = vals
+		}
 		ch.Interpolation = InterpolationStep
 	}
 	if p.Stride == 4 && isNodeRotationPointer(p.Pointer) {
