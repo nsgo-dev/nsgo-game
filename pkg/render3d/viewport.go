@@ -664,7 +664,7 @@ func (rt *RenderTexture) SamplerOptions() SamplerOptions {
 	return opts
 }
 
-// Sampler returns a lazily created [*GPUSampler] configured with [RenderTexture.SamplerOptions] (linear min/mag/mipmap filtering by default so minification samples mip > 0). The sampler is owned by rt and released by [RenderTexture.Close].
+// Sampler returns a lazily created [*GPUSampler] configured with [RenderTexture.SamplerOptions] (linear min/mag/mipmap filtering by default so minification samples mip > 0). The sampler is owned by rt and released by [RenderTexture.Close]. It returns [gpu.ErrUnsupported] when dev's samplers cannot read the color format, which can still be drawn to, read back and read with textureLoad.
 func (rt *RenderTexture) Sampler(dev *gpu.Device) (*GPUSampler, error) {
 	if rt == nil || !rt.Valid() {
 		return nil, fmt.Errorf("%w: render texture is not valid", ErrInvalidRenderTexture)
@@ -672,6 +672,24 @@ func (rt *RenderTexture) Sampler(dev *gpu.Device) (*GPUSampler, error) {
 	if dev == nil || dev.IsLost() {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
+	if !rt.depthOnly {
+		if err := checkRenderTextureSampling(dev, rt.colorFormat); err != nil {
+			return nil, err
+		}
+	}
+	return rt.sharedSampler(dev)
+}
+
+// checkRenderTextureSampling returns [gpu.ErrUnsupported] when dev's samplers cannot read a color attachment of format.
+func checkRenderTextureSampling(dev *gpu.Device, format gpu.TextureFormat) error {
+	if samplerReadsFormat(dev, format) {
+		return nil
+	}
+	return gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: samplers cannot read render texture format %s on this device", format)}
+}
+
+// sharedSampler returns the sampler of [RenderTexture.Sampler], which attachments of other formats may share, without checking a format.
+func (rt *RenderTexture) sharedSampler(dev *gpu.Device) (*GPUSampler, error) {
 	if rt.sampler != nil && rt.sampler.Valid() {
 		return rt.sampler, nil
 	}

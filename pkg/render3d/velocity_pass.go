@@ -323,8 +323,9 @@ func velocityResolveFormat(dev *gpu.Device, f gpu.TextureFormat) (gpu.TextureFor
 	}
 	switch f {
 	case gpu.FormatRGBA16Float, gpu.FormatRGBA32Float, gpu.FormatRGBA8Unorm:
-		if dev != nil && !dev.SupportsFormat(f) {
-			return gpu.FormatUndefined, gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: device does not support velocity format %s", f)}
+		// TAA, TAAU and motion blur read the velocity through a sampler.
+		if dev != nil && !samplerReadsFormat(dev, f) {
+			return gpu.FormatUndefined, gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: samplers cannot read velocity format %s on this device", f)}
 		}
 		return f, nil
 	default:

@@ -565,11 +565,7 @@ func (rt *RenderTexture) ColorSamplerOptions(index int) SamplerOptions {
 	return opts
 }
 
-// ColorSampler returns a lazily created [*GPUSampler] configured with
-// [RenderTexture.ColorSamplerOptions](index). Attachments sharing the parent
-// sampler configuration reuse [RenderTexture.Sampler]; attachments with an
-// explicit override or a different format-default filter mode cache their own
-// sampler. All samplers are owned by rt and released by [RenderTexture.Close].
+// ColorSampler returns a lazily created [*GPUSampler] configured with [RenderTexture.ColorSamplerOptions](index). Attachments sharing the parent sampler configuration reuse [RenderTexture.Sampler]; attachments with an explicit override or a different format-default filter mode cache their own sampler. All samplers are owned by rt and released by [RenderTexture.Close]. It returns [gpu.ErrUnsupported] when dev's samplers cannot read the attachment's format, which can still be drawn to, read back and read with textureLoad.
 func (rt *RenderTexture) ColorSampler(dev *gpu.Device, index int) (*GPUSampler, error) {
 	if rt == nil || !rt.Valid() {
 		return nil, fmt.Errorf("%w: render texture is not valid", ErrInvalidRenderTexture)
@@ -581,9 +577,12 @@ func (rt *RenderTexture) ColorSampler(dev *gpu.Device, index int) (*GPUSampler, 
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
 	spec := rt.specs[index]
+	if err := checkRenderTextureSampling(dev, spec.format); err != nil {
+		return nil, err
+	}
 	sharesDefault := !spec.hasSamplerOpts && (rt.hasSamplerOpts || isFloat32ColorFormat(spec.format) == isFloat32ColorFormat(rt.colorFormat))
 	if sharesDefault {
-		return rt.Sampler(dev)
+		return rt.sharedSampler(dev)
 	}
 	if len(rt.attSamplers) < len(rt.specs) {
 		grown := make([]*GPUSampler, len(rt.specs))

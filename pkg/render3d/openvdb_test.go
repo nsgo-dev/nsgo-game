@@ -1176,6 +1176,27 @@ func TestOpenVDBDensifyAndLiveGPUUpload3D(t *testing.T) {
 	if !tex2.Valid() || tex2.Width() != 4 {
 		t.Fatalf("UploadOpenVDBTexture3D invalid handle")
 	}
+
+	// A scalar grid keeps R32Float where samplers read it. Without 32-bit floats it becomes RGBA16Float, unless the caller asked for R32Float.
+	full, err := render3d.UploadOpenVDBTexture3D(scope, dev, g, render3d.OpenVDBDensifyOptions{})
+	if err != nil {
+		t.Fatalf("UploadOpenVDBTexture3D(default): %v", err)
+	}
+	if full.Format() != gpu.FormatR32Float {
+		t.Errorf("default format = %s, want R32Float", full.Format())
+	}
+	half := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, gpu.Features{Texture3D: true})
+	defer half.Close()
+	fallback, err := render3d.UploadOpenVDBTexture3D(scope, half.Device(), g, render3d.OpenVDBDensifyOptions{})
+	if err != nil {
+		t.Fatalf("UploadOpenVDBTexture3D(default) without 32-bit floats: %v", err)
+	}
+	if fallback.Format() != gpu.FormatRGBA16Float {
+		t.Errorf("default format without 32-bit floats = %s, want RGBA16Float", fallback.Format())
+	}
+	if _, err := render3d.UploadOpenVDBTexture3D(scope, half.Device(), g, render3d.OpenVDBDensifyOptions{Format: gpu.FormatR32Float}); !errors.Is(err, gpu.ErrUnsupported) {
+		t.Errorf("UploadOpenVDBTexture3D(R32Float) without 32-bit floats = %v, want ErrUnsupported", err)
+	}
 }
 
 func TestOpenVDBMalformedTruncatedAndSecurityBounds(t *testing.T) {

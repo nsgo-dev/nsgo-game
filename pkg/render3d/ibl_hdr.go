@@ -1456,7 +1456,7 @@ func EvaluateIBLHDR(
 
 // UploadCubemapHDR validates cm and uploads all six faces and their mip chain to dev as a linear floating-point [GPUCubemap], scoped to cx.
 //
-// When opts.Format is [gpu.FormatUndefined], [gpu.FormatRGBA16Float] is used whenever dev supports it (preserving HDR radiance up to 65504.0 per channel), falling back to [gpu.FormatRGBA8Unorm] only on devices that lack half-float texture support. Explicit opts.Format may select [gpu.FormatRGBA16Float], [gpu.FormatRGBA32Float] (when supported by dev), or [gpu.FormatRGBA8Unorm]. When opts.GenerateMips is true and cm has no precomputed Mips, a linear-light 2x2 box-filtered mip chain is built on the CPU before uploading.
+// When opts.Format is [gpu.FormatUndefined], [gpu.FormatRGBA16Float] is used whenever dev supports it (preserving HDR radiance up to 65504.0 per channel), falling back to [gpu.FormatRGBA8Unorm] only on devices that lack half-float texture support. Explicit opts.Format may select [gpu.FormatRGBA16Float], [gpu.FormatRGBA32Float] (when dev's samplers can read it), or [gpu.FormatRGBA8Unorm]. When opts.GenerateMips is true and cm has no precomputed Mips, a linear-light 2x2 box-filtered mip chain is built on the CPU before uploading.
 func UploadCubemapHDR(cx *core.Scope, dev *gpu.Device, cm *HDRCubemap, opts CubemapUpload) (*GPUCubemap, error) {
 	if err := cm.Validate(); err != nil {
 		return nil, err
@@ -1474,8 +1474,8 @@ func UploadCubemapHDR(cx *core.Scope, dev *gpu.Device, cm *HDRCubemap, opts Cube
 	}
 	switch format {
 	case gpu.FormatRGBA16Float, gpu.FormatRGBA32Float:
-		if !dev.SupportsFormat(format) {
-			return nil, fmt.Errorf("%w: upload format %s is not supported by this device", ErrInvalidCubemap, format)
+		if !samplerReadsFormat(dev, format) {
+			return nil, fmt.Errorf("%w: samplers cannot read upload format %s on this device", ErrInvalidCubemap, format)
 		}
 	case gpu.FormatRGBA8Unorm:
 	default:

@@ -504,6 +504,9 @@ func NewPlanarReflectionPass(cx *core.Scope, dev *gpu.Device, opts PlanarReflect
 			colorFmt = gpu.FormatRGBA8Unorm
 		}
 	}
+	if !samplerReadsFormat(dev, colorFmt) {
+		return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: samplers on this device cannot read planar reflection color format %s", colorFmt)}
+	}
 	depthFmt := opts.DepthFormat
 	if depthFmt == gpu.FormatUndefined {
 		if opts.ReversedZ {

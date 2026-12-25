@@ -806,10 +806,7 @@ type OpenVDBDensifyOptions struct {
 	// Bounds optionally restricts densification to an explicit inclusive IJK
 	// region; nil uses the grid's active [OpenVDBGrid.Bounds].
 	Bounds *OpenVDBBounds
-	// Format selects the 3D texture format. [gpu.FormatUndefined] defaults to
-	// [gpu.FormatRGBA16Float] for vector grids and [gpu.FormatR32Float] for
-	// scalar grids. Supported formats: [gpu.FormatR8Unorm], [gpu.FormatR32Float],
-	// [gpu.FormatRGBA16Float], and [gpu.FormatRGBA32Float].
+	// Format selects the 3D texture format. [gpu.FormatUndefined] defaults to [gpu.FormatRGBA16Float] for vector grids and [gpu.FormatR32Float] for scalar grids, which [UploadOpenVDBTexture3D] replaces with RGBA16Float where the device's samplers cannot read R32Float. Supported formats: [gpu.FormatR8Unorm], [gpu.FormatR32Float], [gpu.FormatRGBA16Float], and [gpu.FormatRGBA32Float].
 	Format gpu.TextureFormat
 	// MinValue and MaxValue configure normalization when Format is
 	// [gpu.FormatR8Unorm]. When MinValue >= MaxValue, the sampled region's own
@@ -975,6 +972,9 @@ func (g *OpenVDBGrid) DensifyTexture3DDesc(opts OpenVDBDensifyOptions) (Texture3
 // UploadOpenVDBTexture3D densifies grid according to opts and uploads it as a
 // scope-owned [*GPUTexture3D] via [UploadTexture3D].
 func UploadOpenVDBTexture3D(cx *core.Scope, dev *gpu.Device, grid *OpenVDBGrid, opts OpenVDBDensifyOptions) (*GPUTexture3D, error) {
+	if opts.Format == gpu.FormatUndefined && !samplerReadsFormat(dev, gpu.FormatR32Float) {
+		opts.Format = gpu.FormatRGBA16Float
+	}
 	desc, err := grid.DensifyTexture3DDesc(opts)
 	if err != nil {
 		return nil, err

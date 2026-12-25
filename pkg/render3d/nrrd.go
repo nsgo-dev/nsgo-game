@@ -362,9 +362,7 @@ type NRRDUploadOptions struct {
 	Retained bool
 }
 
-// UploadNRRDTexture3D creates a [gpu.Dim3D] texture on dev scoped to cx and
-// uploads vol's scalar voxels. Returns [gpu.ErrUnsupported] when
-// dev.SupportsTexture3D() is false or when an extended format is unsupported.
+// UploadNRRDTexture3D creates a [gpu.Dim3D] texture on dev scoped to cx and uploads vol's scalar voxels. Returns [gpu.ErrUnsupported] when dev.SupportsTexture3D() is false or dev's samplers cannot read opts.Format.
 func UploadNRRDTexture3D(cx *core.Scope, dev *gpu.Device, vol *NRRDVolume, opts NRRDUploadOptions) (*gpu.Texture, error) {
 	if err := vol.Validate(); err != nil {
 		return nil, err
@@ -397,8 +395,8 @@ func UploadNRRDTexture3D(cx *core.Scope, dev *gpu.Device, vol *NRRDVolume, opts 
 		data, err = vol.ToRGBA16F()
 		bpp = 8
 	case gpu.FormatR32Float:
-		if !dev.SupportsFormat(gpu.FormatR32Float) {
-			return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: FormatR32Float is not supported on this device"}
+		if !samplerReadsFormat(dev, gpu.FormatR32Float) {
+			return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: samplers cannot read FormatR32Float on this device"}
 		}
 		data, err = vol.ToR32F()
 		bpp = 4

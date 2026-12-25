@@ -423,6 +423,9 @@ func (m *mipDownsampler) Close() error {
 
 func (m *mipDownsampler) ensure(dev *gpu.Device, tex *gpu.Texture) error {
 	td := tex.Desc()
+	if !samplerReadsFormat(dev, td.Format) {
+		return gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: samplers cannot read format %s to generate mipmaps on this device", td.Format)}
+	}
 	mips := max(td.MipLevels, 1)
 	layers := max(td.Layers, 1)
 	isArray := td.Dimension == gpu.Dim2DArray
@@ -1077,6 +1080,9 @@ func (p *CopyColorPass) CopySubresource(target RenderPassTarget, src *gpu.Textur
 	if sd.Usage&gpu.TextureSampled == 0 || sd.SampleCount > 1 || sd.Format.IsDepthStencil() {
 		return fmt.Errorf("%w: copy source texture must be a single-sampled color texture with TextureSampled usage", ErrInvalidRenderTexture)
 	}
+	if !samplerReadsFormat(p.dev, sd.Format) {
+		return gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: samplers on this device cannot read copy source format %s", sd.Format)}
+	}
 	if sd.Dimension != gpu.Dim2D && sd.Dimension != gpu.Dim2DArray {
 		return fmt.Errorf("%w: copy source texture dimension must be Dim2D or Dim2DArray", ErrInvalidRenderTexture)
 	}
@@ -1371,6 +1377,9 @@ func (s *FramebufferSnapshot) Capture(target RenderPassTarget, src *gpu.Texture)
 	}
 	if src == s.tex {
 		return fmt.Errorf("%w: snapshot source must not be the snapshot's own texture", ErrInvalidRenderTexture)
+	}
+	if !samplerReadsFormat(s.dev, td.Format) {
+		return gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: samplers on this device cannot read snapshot source format %s", td.Format)}
 	}
 	if err := s.ensureTexture(td.Width, td.Height, td.Format); err != nil {
 		return err

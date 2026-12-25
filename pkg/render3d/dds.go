@@ -1139,7 +1139,7 @@ func planDDSUpload(dev *gpu.Device, srcFormat DDSFormat, premultiplied bool, wid
 		}
 		return ddsUploadPlan{gpuFmt: gpu.FormatRGBA8UnormSRGB, mode: ddsUploadDecodeRGBA8, effective: eff}, nil
 	case DDSFormatRGBA32F:
-		if dev.SupportsFormatUsage(gpu.FormatRGBA32Float, gpu.FormatUsageSampled|gpu.FormatUsageFilterable) {
+		if samplerReadsFormat(dev, gpu.FormatRGBA32Float) {
 			return ddsUploadPlan{gpuFmt: gpu.FormatRGBA32Float, mode: ddsUploadRaw, effective: eff}, nil
 		}
 		if dev.SupportsFormat(gpu.FormatRGBA16Float) {
