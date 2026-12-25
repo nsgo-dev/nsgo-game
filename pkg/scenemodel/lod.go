@@ -40,7 +40,7 @@ type PartLOD struct {
 
 	// meshKey carries the canonical mesh cache key from Build/BuildObject/BuildPrefab.
 	meshKey meshKey
-	// morph carries the base mesh and morph targets when this LOD level has morph targets, from the model, from SetMorphTargets on level 0 or from Drawable.SetLODMorphTargets on a coarser level.
+	// morph carries the base mesh and morph targets when this LOD level has morph targets, from the model, from SetMorphTargets on level 0, from Drawable.SetLODMorphTargets on a coarser level or from Drawable.SetLODExtraMorphTargets on an Extra part.
 	morph *render3d.MorphMesh
 	// morphBounds caches the bounds of Mesh at the drawable's morph weights for AppendDrawItems.
 	morphBounds morphBoundsCache
@@ -48,7 +48,7 @@ type PartLOD struct {
 	materialKey       materialKey
 	materialName      string
 	gltfMatIndexPlus1 int
-	// Extra holds the parts of a coarser level beyond the drawable's own part count, such as the further quads of an impostor or the pieces of a level split under a vertex limit. Build puts them on the drawable's first part, and they are drawn only at this level. Each has Mesh, MeshID, VertexColors, Triangles, Vertices, Material, MaterialID and, at a skinned level, Skin set; its thresholds are the level's, and its own MinScreenRatio, MaxDistance and Extra are ignored.
+	// Extra holds the parts of a coarser level beyond the drawable's own part count, such as the further quads of an impostor or the pieces of a level split under a vertex limit. Build puts them on the drawable's first part, and they are drawn only at this level. Each has Mesh, MeshID, VertexColors, Triangles, Vertices, Material, MaterialID and, at a skinned level, Skin set; its thresholds are the level's, and its own MinScreenRatio, MaxDistance and Extra are ignored. Drawable.SetLODExtraMorphTargets gives one morph targets.
 	Extra []PartLOD
 	// drawLevels is the prebuilt render3d.LODLevel chain AppendDrawItems hands out with the item of a rigid part's level that has its own Material, or of one of its Extra parts: every other level is hidden.
 	drawLevels []render3d.LODLevel
