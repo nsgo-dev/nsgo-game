@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"image/color"
 	"slices"
 	"strings"
 	"testing"
@@ -193,5 +194,75 @@ func TestExportGLBReportsExtraUVSetGaps(t *testing.T) {
 		if got := loaded.Meshes[n.Mesh].Primitives[0].TexCoords[2]; !slices.Equal(got, want) {
 			t.Fatalf("node %q TEXCOORD_2 = %v, want %v", n.Name, got, want)
 		}
+	}
+}
+
+// TestExportGLBWritesTexCoordWithoutExtension exports textures on TEXCOORD_1: the set is core texCoord, KHR_texture_transform is there only for the texture with a transform, and the material reads back with the UVs it had (#5172).
+func TestExportGLBWritesTexCoordWithoutExtension(t *testing.T) {
+	built := uvSetsBuilt("quad", uvSetQuad(0, 1))
+	mat := &built.Drawables[0].Parts[0].Material
+	for _, slot := range []**scenemodel.Texture{&mat.BaseColorTexture, &mat.NormalTexture, &mat.OcclusionTexture, &mat.EmissiveTexture} {
+		*slot = &scenemodel.Texture{Image: solidNRGBAImage(2, 2, color.NRGBA{R: 90, G: 120, B: 200, A: 255}), Sampler: render3d.SamplerLinearRepeat()}
+	}
+	mat.NormalScale, mat.OcclusionStrength, mat.Emissive = 1, 1, math3d.Vec3One()
+	mat.SlotUVs.BaseColor.UVSet = 1
+	mat.SlotUVs.Normal.UVSet = 1
+	mat.SlotUVs.Occlusion.UVSet = 1
+	want := mat.SlotUVs
+
+	export := func() (map[string]any, scenemodel.Material) {
+		t.Helper()
+		data := exportBytes(t, built, scenemodel.ExportOptions{})
+		validateGLBSpec(t, data)
+		doc, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: quad\n        model: quad.glb\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{"quad.glb": {Data: data}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parseExportedGLBJSON(t, data), loaded.Drawables[0].Parts[0].Material
+	}
+	ref := func(js map[string]any, name string) map[string]any {
+		m := js["materials"].([]any)[0].(map[string]any)
+		if name == "baseColorTexture" {
+			m = m["pbrMetallicRoughness"].(map[string]any)
+		}
+		return m[name].(map[string]any)
+	}
+
+	js, got := export()
+	if used := js["extensionsUsed"]; used != nil {
+		t.Errorf("extensionsUsed = %v, want none for textures that only select a UV set", used)
+	}
+	for name, set := range map[string]any{"baseColorTexture": float64(1), "normalTexture": float64(1), "occlusionTexture": float64(1), "emissiveTexture": nil} {
+		if r := ref(js, name); r["texCoord"] != set || r["extensions"] != nil {
+			t.Errorf("%s = %v, want texCoord %v and no extension", name, r, set)
+		}
+	}
+	for name, slots := range map[string][2]render3d.TextureUV{
+		"base color": {got.SlotUVs.BaseColor, want.BaseColor},
+		"normal":     {got.SlotUVs.Normal, want.Normal},
+		"occlusion":  {got.SlotUVs.Occlusion, want.Occlusion},
+		"emissive":   {got.SlotUVs.Emissive, want.Emissive},
+	} {
+		if slots[0].UVSet != slots[1].UVSet || !slots[0].Transform.IsIdentity() {
+			t.Errorf("%s reads back at %+v, want %+v", name, slots[0], slots[1])
+		}
+	}
+
+	mat.SlotUVs.Normal.Transform = render3d.UVTransform{Scale: [2]float32{2, 3}}
+	js, got = export()
+	r := ref(js, "normalTexture")
+	ext, _ := r["extensions"].(map[string]any)["KHR_texture_transform"].(map[string]any)
+	if r["texCoord"] != float64(1) || ext["scale"] == nil || ext["texCoord"] != nil {
+		t.Errorf("normalTexture = %v, want texCoord 1 and a scale in the extension", r)
+	}
+	if n := got.SlotUVs.Normal; n.UVSet != 1 || n.Transform.Scale != [2]float32{2, 3} {
+		t.Errorf("the normal map reads back at %+v, want set 1 scaled by [2 3]", n)
+	}
+	if b := ref(js, "baseColorTexture"); b["texCoord"] != float64(1) || b["extensions"] != nil {
+		t.Errorf("baseColorTexture = %v, want texCoord 1 and no extension", b)
 	}
 }

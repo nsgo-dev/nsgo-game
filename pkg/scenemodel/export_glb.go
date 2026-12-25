@@ -130,7 +130,7 @@ type ExportSkipped struct {
 //
 // A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas, and its TEXCOORD_n and COLOR_n deltas for the UV and color sets the primitive writes, as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
-// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), KHR_materials_ior when the effective IOR is not glTF's default 1.5, KHR_materials_specular (specularFactor, specularColorFactor and their textures) when Specular.Enabled is set, KHR_materials_anisotropy (anisotropyStrength, anisotropyRotation and anisotropyTexture, a negative Strength written as the tangent turned a quarter turn, and TANGENT derived for its primitives that have normals but no tangents) when Anisotropy.Strength is not 0 or AnisotropyTexture is set, KHR_materials_iridescence (its factor, IOR, thickness range and textures) when Iridescence or one of its textures is set, and KHR_materials_dispersion when Dispersion is above 0. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface, thickness, specular, anisotropy and iridescence textures of the extensions it writes are embedded as deduplicated images with their glTF samplers and optional KHR_texture_transform for Material.UVTransform, Material.UVRotation, and Material.UVTexCoord: textures with Texture.KTX2 write KTX2 containers via KHR_texture_basisu, textures whose unmodified Texture.Encoded carries PNG, JPEG, or WebP write their original bytes unchanged (WebP via EXT_texture_webp), and modified, procedural, or other textures are encoded as PNG. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. A part's Variants are written as its primitive's KHR_materials_variants mappings, their materials exported and shared as the parts' own are, and Built.Variants as the root variants list when any exported primitive has mappings, so a file without them is unchanged. A variant Build left out of Part.Variants because its material reads other UVs than the part's mesh carries is recorded as "material_variant". Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
+// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), KHR_materials_ior when the effective IOR is not glTF's default 1.5, KHR_materials_specular (specularFactor, specularColorFactor and their textures) when Specular.Enabled is set, KHR_materials_anisotropy (anisotropyStrength, anisotropyRotation and anisotropyTexture, a negative Strength written as the tangent turned a quarter turn, and TANGENT derived for its primitives that have normals but no tangents) when Anisotropy.Strength is not 0 or AnisotropyTexture is set, KHR_materials_iridescence (its factor, IOR, thickness range and textures) when Iridescence or one of its textures is set, and KHR_materials_dispersion when Dispersion is above 0. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface, thickness, specular, anisotropy and iridescence textures of the extensions it writes are embedded as deduplicated images with their glTF samplers and the UV sets and KHR_texture_transform of Material.UVTransform, Material.UVRotation, Material.UVTexCoord and Material.SlotUVs: textures with Texture.KTX2 write KTX2 containers via KHR_texture_basisu, textures whose unmodified Texture.Encoded carries PNG, JPEG, or WebP write their original bytes unchanged (WebP via EXT_texture_webp), and modified, procedural, or other textures are encoded as PNG. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. A part's Variants are written as its primitive's KHR_materials_variants mappings, their materials exported and shared as the parts' own are, and Built.Variants as the root variants list when any exported primitive has mappings, so a file without them is unchanged. A variant Build left out of Part.Variants because its material reads other UVs than the part's mesh carries is recorded as "material_variant". Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
 // opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras, opts.Lights adds its lights, and opts.KeepNodes and opts.KeepSkeleton keep nodes that would otherwise be pruned, such as sockets and the skeleton joints a coarser skin dropped, and opts.Skins adds skins no drawable uses; with all of them unset the output is the same as without them. opts.NodeVisibility writes hidden nodes marked hidden with KHR_node_visibility and opts.NodeExtras writes each node's ExtrasAttachmentKey attachment as its extras, so a hidden part and node metadata survive export and load; with both unset the output is the same as without them. opts.ResourceExtras writes the extras of materials, meshes, cameras, lights and skins, each GLBAnimation's Extras become its animation's, and opts.Scenes writes several glTF scenes sharing one set of meshes, materials and accessors; with ResourceExtras and Scenes unset and no animation Extras the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
@@ -224,24 +224,29 @@ type exportGLTFTextureTransform struct {
 	Offset   *[2]float32 `json:"offset,omitempty"`
 	Rotation float32     `json:"rotation,omitempty"`
 	Scale    *[2]float32 `json:"scale,omitempty"`
-	TexCoord *int        `json:"texCoord,omitempty"`
+}
+
+// exportGLTFTextureUV is where a texture reads its UVs: the core texCoord selects the set, and the KHR_texture_transform extension holds a transform.
+type exportGLTFTextureUV struct {
+	TexCoord   int            `json:"texCoord,omitempty"`
+	Extensions map[string]any `json:"extensions,omitempty"`
 }
 
 type exportGLTFTextureInfo struct {
-	Index      int            `json:"index"`
-	Extensions map[string]any `json:"extensions,omitempty"`
+	Index int `json:"index"`
+	exportGLTFTextureUV
 }
 
 type exportGLTFNormalTextureInfo struct {
-	Index      int            `json:"index"`
-	Scale      *float32       `json:"scale,omitempty"`
-	Extensions map[string]any `json:"extensions,omitempty"`
+	Index int      `json:"index"`
+	Scale *float32 `json:"scale,omitempty"`
+	exportGLTFTextureUV
 }
 
 type exportGLTFOcclusionTextureInfo struct {
-	Index      int            `json:"index"`
-	Strength   *float32       `json:"strength,omitempty"`
-	Extensions map[string]any `json:"extensions,omitempty"`
+	Index    int      `json:"index"`
+	Strength *float32 `json:"strength,omitempty"`
+	exportGLTFTextureUV
 }
 
 type exportGLTFPBR struct {
@@ -3992,25 +3997,18 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 		uvTexCoord = int(sb.UVSet)
 		hasUVTransform = uvNorm.Scale != [2]float32{1, 1} || uvNorm.Offset != [2]float32{0, 0} || uvRot != 0 || uvTexCoord != 0
 	}
-	var uvExt map[string]any
-	makeUVExt := func() map[string]any {
-		if !hasUVTransform {
-			return nil
-		}
-		if uvExt == nil {
-			uvExt = e.textureTransformExt(uvNorm.Offset, uvNorm.Scale, uvRot, uvTexCoord)
-		}
-		return uvExt
+	materialUV := func() exportGLTFTextureUV {
+		return e.textureUV(uvNorm.Offset, uvNorm.Scale, uvRot, uvTexCoord)
 	}
 
-	// slotUVExt returns the texture transform of a core texture whose own UVs are slot: the material's when slot sets none, or when it turns about a Center, which glTF cannot write.
+	// slotUV returns the UV set and transform of a core texture whose own UVs are slot: the material's when slot sets none, or when it turns about a Center, which glTF cannot write.
 	resolvedUVs := resolveMaterialSlotUVs(&m)
-	slotUVExt := func(slot, resolved render3d.TextureUV) map[string]any {
+	slotUV := func(slot, resolved render3d.TextureUV) exportGLTFTextureUV {
 		if slot.Sanitized().IsIdentity() && m.SlotUVs.BaseColor.Sanitized().IsIdentity() || resolved.Transform.Center != (math3d.Vec2{}) {
-			return makeUVExt()
+			return materialUV()
 		}
 		n := resolved.Transform.Normalized()
-		return e.textureTransformExt(n.Offset, n.Scale, n.Rotation, int(resolved.UVSet))
+		return e.textureUV(n.Offset, n.Scale, n.Rotation, int(resolved.UVSet))
 	}
 
 	exportedAnyTex := false
@@ -4033,8 +4031,8 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 		return -1, err
 	} else if ok {
 		gm.PBRMetallicRoughness.BaseColorTexture = &exportGLTFTextureInfo{
-			Index:      texIdx,
-			Extensions: slotUVExt(m.SlotUVs.BaseColor, resolvedUVs.BaseColor),
+			Index:               texIdx,
+			exportGLTFTextureUV: slotUV(m.SlotUVs.BaseColor, resolvedUVs.BaseColor),
 		}
 	}
 
@@ -4043,8 +4041,8 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 		return -1, err
 	} else if ok {
 		gm.PBRMetallicRoughness.MetallicRoughnessTexture = &exportGLTFTextureInfo{
-			Index:      texIdx,
-			Extensions: slotUVExt(m.SlotUVs.MetallicRoughness, resolvedUVs.MetallicRoughness),
+			Index:               texIdx,
+			exportGLTFTextureUV: slotUV(m.SlotUVs.MetallicRoughness, resolvedUVs.MetallicRoughness),
 		}
 		exportedMRTex = true
 	}
@@ -4058,8 +4056,8 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			}
 			exportedAnyTex = true
 			gm.PBRMetallicRoughness.MetallicRoughnessTexture = &exportGLTFTextureInfo{
-				Index:      texIdx,
-				Extensions: slotUVExt(m.SlotUVs.MetallicRoughness, resolvedUVs.MetallicRoughness),
+				Index:               texIdx,
+				exportGLTFTextureUV: slotUV(m.SlotUVs.MetallicRoughness, resolvedUVs.MetallicRoughness),
 			}
 		case rt.KTX2 != nil:
 			dec, err := ktx2.DecodeRGBA(rt.KTX2.Bytes, 0)
@@ -4080,8 +4078,8 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			}
 			exportedAnyTex = true
 			gm.PBRMetallicRoughness.MetallicRoughnessTexture = &exportGLTFTextureInfo{
-				Index:      texIdx,
-				Extensions: slotUVExt(m.SlotUVs.MetallicRoughness, resolvedUVs.MetallicRoughness),
+				Index:               texIdx,
+				exportGLTFTextureUV: slotUV(m.SlotUVs.MetallicRoughness, resolvedUVs.MetallicRoughness),
 			}
 		case rt.Encoded != nil && len(rt.Encoded.Bytes) > 0:
 			dec, _, err := image.Decode(bytes.NewReader(rt.Encoded.Bytes))
@@ -4102,8 +4100,8 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			}
 			exportedAnyTex = true
 			gm.PBRMetallicRoughness.MetallicRoughnessTexture = &exportGLTFTextureInfo{
-				Index:      texIdx,
-				Extensions: slotUVExt(m.SlotUVs.MetallicRoughness, resolvedUVs.MetallicRoughness),
+				Index:               texIdx,
+				exportGLTFTextureUV: slotUV(m.SlotUVs.MetallicRoughness, resolvedUVs.MetallicRoughness),
 			}
 		}
 	}
@@ -4112,8 +4110,8 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 		return -1, err
 	} else if ok {
 		info := &exportGLTFNormalTextureInfo{
-			Index:      texIdx,
-			Extensions: slotUVExt(m.SlotUVs.Normal, resolvedUVs.Normal),
+			Index:               texIdx,
+			exportGLTFTextureUV: slotUV(m.SlotUVs.Normal, resolvedUVs.Normal),
 		}
 		if sc := cleanFloat32(m.NormalScale); sc != 1 {
 			info.Scale = &sc
@@ -4125,8 +4123,8 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 		return -1, err
 	} else if ok {
 		info := &exportGLTFOcclusionTextureInfo{
-			Index:      texIdx,
-			Extensions: slotUVExt(m.SlotUVs.Occlusion, resolvedUVs.Occlusion),
+			Index:               texIdx,
+			exportGLTFTextureUV: slotUV(m.SlotUVs.Occlusion, resolvedUVs.Occlusion),
 		}
 		if st := cleanFloat32(m.OcclusionStrength); st != 1 {
 			info.Strength = &st
@@ -4138,8 +4136,8 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 		return -1, err
 	} else if ok {
 		gm.EmissiveTexture = &exportGLTFTextureInfo{
-			Index:      texIdx,
-			Extensions: slotUVExt(m.SlotUVs.Emissive, resolvedUVs.Emissive),
+			Index:               texIdx,
+			exportGLTFTextureUV: slotUV(m.SlotUVs.Emissive, resolvedUVs.Emissive),
 		}
 	}
 
@@ -4150,8 +4148,8 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			return -1, err
 		} else if ok {
 			tr.TransmissionTexture = &exportGLTFTextureInfo{
-				Index:      texIdx,
-				Extensions: makeUVExt(),
+				Index:               texIdx,
+				exportGLTFTextureUV: materialUV(),
 			}
 		}
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_transmission", tr)
@@ -4163,7 +4161,7 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 		if err != nil || !ok {
 			return nil, err
 		}
-		return &exportGLTFTextureInfo{Index: texIdx, Extensions: makeUVExt()}, nil
+		return &exportGLTFTextureInfo{Index: texIdx, exportGLTFTextureUV: materialUV()}, nil
 	}
 	if m.Clearcoat > 0 || m.ClearcoatTexture != nil || m.ClearcoatRoughnessTexture != nil || m.ClearcoatNormalTexture != nil {
 		cc := exportGLTFClearcoat{
@@ -4181,8 +4179,8 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			return -1, err
 		} else if ok {
 			info := &exportGLTFNormalTextureInfo{
-				Index:      texIdx,
-				Extensions: makeUVExt(),
+				Index:               texIdx,
+				exportGLTFTextureUV: materialUV(),
 			}
 			if sc := cleanFloat32(m.ClearcoatNormalScale); sc != 1 {
 				info.Scale = &sc
@@ -4344,8 +4342,8 @@ func exportedUVSet(m *Material) (field string, set int) {
 	return "", 0
 }
 
-// textureTransformExt returns the KHR_texture_transform extension of a texture sampled at UV set texCoord with offset, scale and rotation, nil when they change nothing.
-func (e *glbExporter) textureTransformExt(offset, scale [2]float32, rotation float32, texCoord int) map[string]any {
+// textureUV returns the UVs of a texture sampled at UV set texCoord with offset, scale and rotation, without the extension when those three change nothing, so that a viewer without KHR_texture_transform still reads the right set.
+func (e *glbExporter) textureUV(offset, scale [2]float32, rotation float32, texCoord int) exportGLTFTextureUV {
 	off := [2]float32{cleanFloat32(offset[0]), cleanFloat32(offset[1])}
 	sc := [2]float32{cleanFloat32(scale[0]), cleanFloat32(scale[1])}
 	tr := exportGLTFTextureTransform{Rotation: cleanFloat32(rotation)}
@@ -4355,14 +4353,12 @@ func (e *glbExporter) textureTransformExt(offset, scale [2]float32, rotation flo
 	if sc != [2]float32{1, 1} {
 		tr.Scale = &sc
 	}
-	if texCoord > 0 {
-		tr.TexCoord = &texCoord
+	uv := exportGLTFTextureUV{TexCoord: texCoord}
+	if tr != (exportGLTFTextureTransform{}) {
+		e.extUsed["KHR_texture_transform"] = true
+		uv.Extensions = map[string]any{"KHR_texture_transform": tr}
 	}
-	if tr == (exportGLTFTextureTransform{}) {
-		return nil
-	}
-	e.extUsed["KHR_texture_transform"] = true
-	return map[string]any{"KHR_texture_transform": tr}
+	return uv
 }
 
 // droppedMaterialProperties lists the Material settings Renderer or the path tracer draws that ExportGLB has no glTF 2.0 property or ratified extension to write, each named after its material file key; a material that sets one is recorded as a "material_property" skip. A setting of the built-in lit shading counts only where Renderer would draw it (see the Material field docs). A setting the exporter learns to write leaves this list.

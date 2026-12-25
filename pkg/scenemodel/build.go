@@ -313,7 +313,7 @@ type Material struct {
 	UVTransform render3d.UVTransform
 	// UVRotation is an optional counter-clockwise UV rotation in radians written to KHR_texture_transform by ExportGLB; zero means no rotation.
 	UVRotation float32
-	// UVTexCoord is an optional non-negative UV set index written as KHR_texture_transform.texCoord by ExportGLB when non-zero; zero uses TEXCOORD_0.
+	// UVTexCoord is an optional non-negative UV set index ExportGLB writes as the texCoord of each texture when non-zero; zero uses TEXCOORD_0.
 	UVTexCoord int
 	// Shader is non-nil when the material comes from a material file with a custom .wgsl or .kage shader; Renderer draws it through render3d.CustomMaterial instead of the built-in PBR pipeline. It is a pointer so Material stays comparable.
 	Shader *CustomShader
