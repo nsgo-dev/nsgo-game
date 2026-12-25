@@ -1715,6 +1715,7 @@ func isWeightsPointer(pointer string) bool {
 func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPointerChannel, error) {
 	var out []*GLBPointerChannel
 	seen := make(map[string]bool, len(anim.Pointers))
+	mirrored := false
 	for pi := range anim.Pointers {
 		p := &anim.Pointers[pi]
 		// pointer is empty for a Target the GLB does not hold, which target then names.
@@ -1775,40 +1776,125 @@ func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPoint
 		var mirrors []int
 		if t := p.Target; t != nil {
 			if t.Node != nil && t.Path == nodeVisibilityPath {
-				mirrors = e.geometryNodesOutside(e.nodeIndex[t.Node])
+				mirrors = e.geometryNodesOutside(t.Node)
 			}
 			resolved := *p
 			resolved.Pointer, resolved.Target = pointer, nil
 			p = &resolved
 		}
 		out = append(out, p)
-		// The track is repeated, as the pointer strings it would take, on every node outside the target's subtree that draws its geometry, which KHR_node_visibility would otherwise leave visible.
+		// The track is repeated, as the pointer strings it would take, on every node outside the target's subtree that draws its geometry or a descendant's, which KHR_node_visibility would otherwise leave visible.
 		for _, mi := range mirrors {
 			mirror := *p
 			mirror.Pointer = "/nodes/" + strconv.Itoa(mi) + "/" + nodeVisibilityPath
-			if seen[mirror.Pointer] {
-				return nil, fmt.Errorf("scenemodel: animation %d (%q) has duplicate pointer %q", ai, anim.Name, mirror.Pointer)
-			}
-			seen[mirror.Pointer] = true
 			out = append(out, &mirror)
+			mirrored = true
 		}
 	}
-	return out, nil
+	if !mirrored {
+		return out, nil
+	}
+	return combineVisibilityPointers(ai, anim, out)
 }
 
 // nodeVisibilityPath is the GLBPointerTarget Path of a node's KHR_node_visibility visible property.
 const nodeVisibilityPath = "extensions/" + gltf.ExtNodeVisibility + "/visible"
 
-// geometryNodesOutside returns, for exported node idx, the nodes outside its subtree that carry its drawable's geometry: the root node holding a split skinned mesh, and the nodes of the coarser LOD levels of that mesh or of a mesh idx carries itself, which go beside it rather than under it.
-func (e *glbExporter) geometryNodesOutside(idx int) []int {
-	var out []int
-	meshIdx := idx
-	if mi, split := e.meshNodeOf[idx]; split {
-		out = append(out, mi)
-		meshIdx = mi
+// geometryNodesOutside returns the exported nodes outside the subtree of n's exported node that carry the geometry of n or of a node under it, in n's subtree order: a glTF-skinned mesh gltfSkinOnRoot moved to a scene root, the root node holding a split skinned mesh, the nodes of the coarser LOD levels of such a mesh, and the LOD siblings of n's own mesh. As decorateNode does for static visibility, with ExportOptions.NodeVisibility it leaves out the geometry of every node that one other than n hides or disables, since those root nodes are written hidden and a visibility track on them would show them.
+func (e *glbExporter) geometryNodesOutside(n *scene3d.Node) []int {
+	if e.opts.NodeVisibility {
+		for a := n.Parent(); a != nil; a = a.Parent() {
+			if !a.Visible || !a.Enabled {
+				return nil
+			}
+		}
 	}
-	out = append(out, e.skinnedMeshLODs[meshIdx]...)
-	return append(out, e.lodSiblings[idx]...)
+	inside := map[int]bool{}
+	var markInside func(int)
+	markInside = func(i int) {
+		inside[i] = true
+		for _, c := range e.nodes[i].Children {
+			markInside(c)
+		}
+	}
+	markInside(e.nodeIndex[n])
+	var out []int
+	add := func(idxs ...int) {
+		for _, i := range idxs {
+			if !inside[i] {
+				inside[i] = true
+				out = append(out, i)
+			}
+		}
+	}
+	var visit func(d *scene3d.Node)
+	visit = func(d *scene3d.Node) {
+		if d != n && e.opts.NodeVisibility && (!d.Visible || !d.Enabled) {
+			return
+		}
+		if idx, ok := e.nodeIndex[d]; ok {
+			meshIdx := idx
+			add(idx)
+			if mi, split := e.meshNodeOf[idx]; split {
+				add(mi)
+				meshIdx = mi
+			}
+			add(e.skinnedMeshLODs[meshIdx]...)
+			add(e.lodSiblings[idx]...)
+		}
+		for _, c := range d.Children() {
+			visit(c)
+		}
+	}
+	visit(n)
+	return out
+}
+
+// combineVisibilityPointers replaces the tracks of out writing the same pointer, which happens only when geometryNodesOutside copies a visibility track onto a node that another target's copy or the node's own visibility track also animates, with one track at the first one's place that is visible only while every one of them is, as KHR_node_visibility shows a node only while it and all its ancestors are visible. The combined track is keyed at every key time of the tracks it replaces, which must each be STEP with one value per key, as a bool property's tracks are.
+func combineVisibilityPointers(ai int, anim *GLBAnimation, out []*GLBPointerChannel) ([]*GLBPointerChannel, error) {
+	byPointer := make(map[string][]*GLBPointerChannel, len(out))
+	for _, p := range out {
+		byPointer[p.Pointer] = append(byPointer[p.Pointer], p)
+	}
+	if len(byPointer) == len(out) {
+		return out, nil
+	}
+	combined := make([]*GLBPointerChannel, 0, len(byPointer))
+	for _, p := range out {
+		tracks := byPointer[p.Pointer]
+		switch {
+		case len(tracks) == 1:
+			combined = append(combined, p)
+		case tracks[0] == p:
+			var times []float32
+			for _, tr := range tracks {
+				own := glbKeyTimes(anim, tr.Times)
+				if tr.Interpolation != gltf.InterpolationStep || len(tr.Values) != len(own) {
+					return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q is written by %d visibility tracks (a node's own and its ancestors'), which can only be combined when each is STEP with one value per key", ai, anim.Name, p.Pointer, len(tracks))
+				}
+				times = append(times, own...)
+			}
+			slices.Sort(times)
+			times = slices.Compact(times)
+			values := make([]float32, len(times))
+			for k, at := range times {
+				values[k] = 1
+				for _, tr := range tracks {
+					own := glbKeyTimes(anim, tr.Times)
+					// A STEP track holds a key's value until the next key, and its first value before it.
+					i, _ := slices.BinarySearch(own, at)
+					if i == len(own) || own[i] != at {
+						i = max(i-1, 0)
+					}
+					if tr.Values[i] == 0 {
+						values[k] = 0
+					}
+				}
+			}
+			combined = append(combined, &GLBPointerChannel{Pointer: p.Pointer, Values: values, Times: times, Interpolation: gltf.InterpolationStep})
+		}
+	}
+	return combined, nil
 }
 
 // resolvePointerTarget returns the JSON pointer t names in the GLB being written, or "" when the GLB does not hold its object, and the object's name for ExportReport.Skipped.
