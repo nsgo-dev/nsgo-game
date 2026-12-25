@@ -84,6 +84,12 @@
       "byteLength": 3352,
       "numErrors": 0,
       "numWarnings": 0
+    },
+    "anim_visibility.glb": {
+      "sha256": "7e2c03c7889822db3436b02442375090934aa5919c0fd8605753625cad4d294c",
+      "byteLength": 12404,
+      "numErrors": 0,
+      "numWarnings": 0
     }
   }
 }
