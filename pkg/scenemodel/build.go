@@ -762,7 +762,7 @@ type Drawable struct {
 	Instances *Instances
 	// MeshExtras, when not empty, is the JSON ExportGLB with ExportOptions.ResourceExtras writes as the extras of the glTF mesh of the drawable's LOD level 0, which gltf.Load reads into gltf.Mesh.Extras; Build leaves it empty. Node extras are the ExtrasAttachmentKey attachment of Node instead.
 	MeshExtras json.RawMessage
-	// MeshName, when not empty, is the name ExportGLB gives the glTF mesh of the drawable; a coarser LOD level's mesh gets it with an _LOD<n> suffix. Build sets it to the name of the glTF mesh the parts come from. Empty names the mesh after Node, or after Object when Node has no name.
+	// MeshName, when not empty, is the name ExportGLB gives the glTF mesh of the drawable. A coarser LOD level's mesh gets it with an _LOD<n> suffix, but drawables whose levels are identical share one mesh, named after the first of them, even when their MeshNames differ. Build sets it to the name of the glTF mesh the parts come from. Empty names the mesh after Node, or after Object when Node has no name.
 	MeshName string
 
 	// visObject is the drawable's object when it takes part in an HLOD hand-off, and visParent the HLOD parent the object names; both nil otherwise (#4086).
