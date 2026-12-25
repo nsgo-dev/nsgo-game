@@ -216,6 +216,115 @@ func TestAppendDrawItemsSyncedBoundsHoldMorphedLevel(t *testing.T) {
 	}
 }
 
+// TestMorphBoundsOfMergedPartsWithOwnTargetCounts envelope-skins a model of two meshes, one with the target "slide" and one with "slide" and "lift", which become parts of one drawable with one weight list, and requires each part's draw item and Skin.WorldBounds to hold the shape PosedMesh returns, whichever mesh comes first.
+func TestMorphBoundsOfMergedPartsWithOwnTargetCounts(t *testing.T) {
+	sphere, err := scenemodel.PrimitiveMesh(sceneformat.MeshSphere)
+	if err != nil {
+		t.Fatal(err)
+	}
+	move := func(by math3d.Vec3) gltf.MorphTarget {
+		return gltf.MorphTarget{Positions: slices.Repeat([]math3d.Vec3{by}, len(sphere.Positions))}
+	}
+	one, two := gltfMeshFromRender3D("One", sphere), gltfMeshFromRender3D("Two", sphere)
+	one.Primitives[0].Targets = []gltf.MorphTarget{move(math3d.Vec3{X: 20})}
+	two.Primitives[0].Targets = []gltf.MorphTarget{move(math3d.Vec3{X: 20}), move(math3d.Vec3{Y: 1})}
+	// Built lifted, the second mesh draws unlifted when the drawable has a single weight.
+	two.Weights = []float32{0, 1}
+	scene, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: main
+    objects:
+      - id: hip
+      - id: body
+        model: models/body.glb
+        skin:
+          joints: [hip]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		meshes []gltf.Mesh
+	}{{"one target first", []gltf.Mesh{one, two}}, {"two targets first", []gltf.Mesh{two, one}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := func(mi int) gltf.Node {
+				return gltf.Node{Name: tc.meshes[mi].Name, Mesh: mi, Parent: -1, Skin: -1, Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity()}
+			}
+			model := &gltf.Document{Scenes: []gltf.Scene{{Roots: []int{0, 1}}}, Nodes: []gltf.Node{node(0), node(1)}, Meshes: tc.meshes}
+			built, err := scenemodel.Build(scene, scene3d.NewScene().Root(), docMapResolver{"models/body.glb": model})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(built.Drawables) != 1 || len(built.Drawables[0].Parts) != 2 {
+				t.Fatalf("Build gave %d drawables, want one with both meshes as parts", len(built.Drawables))
+			}
+			d := built.Drawables[0]
+			check := func(when string, at float32) {
+				t.Helper()
+				union := math3d.AABBEmpty()
+				for pi, it := range built.AppendDrawItems(nil) {
+					posed, world := d.PosedMesh(pi)
+					want := posed.Bounds().Transform(world)
+					union = union.Union(want)
+					if !sameBox(it.WorldBounds, want) {
+						t.Errorf("%s: part %d has bounds %v, want %v", when, pi, it.WorldBounds, want)
+					}
+				}
+				if got := d.Skin.WorldBounds(nil); !sameBox(got, union) {
+					t.Errorf("%s: Skin.WorldBounds is %v, want %v", when, got, union)
+				}
+				for _, x := range []float32{0, 20} {
+					want := 0
+					if x == at {
+						want = 2
+					}
+					if got := queuedFrom(built, x); got != want {
+						t.Errorf("%s: the queue keeps %d items around x = %v, want %d", when, got, x, want)
+					}
+				}
+			}
+			check("as built", 0)
+			if err := d.SetMorphWeights([]float32{1}); err != nil {
+				t.Fatal(err)
+			}
+			check("slid", 20)
+		})
+	}
+}
+
+// TestAppendDrawItemsLevelWithOwnTargetCount gives LOD 1 of a model, which draws as an item of its own, more targets than the model's mesh has, so the drawable's weights do not drive it, and requires the box both items share to hold the slid level 0 and LOD 1 where it was built.
+func TestAppendDrawItemsLevelWithOwnTargetCount(t *testing.T) {
+	doc, _, _ := twoLODModelDoc(t, "Tree")
+	doc.Materials = []gltf.Material{
+		unlitGLTFMaterial("Stone", math3d.Vec4{X: 1, W: 1}),
+		unlitGLTFMaterial("Baked", math3d.Vec4{Z: 1, W: 1}),
+	}
+	for mi := range doc.Meshes {
+		prim := &doc.Meshes[mi].Primitives[0]
+		prim.Material = mi
+		slide := gltf.MorphTarget{Positions: slices.Repeat([]math3d.Vec3{{X: 20}}, len(prim.Positions))}
+		prim.Targets = slices.Repeat([]gltf.MorphTarget{slide}, mi+1)
+	}
+	built := buildTreeModel(t, doc)
+	d := built.Drawables[0]
+	if err := d.SetMorphWeights([]float32{1}); err != nil {
+		t.Fatal(err)
+	}
+	p := &d.Parts[0]
+	rest, by := p.Mesh.Bounds(), math3d.Vec3{X: 20}
+	want := p.LODs[1].Mesh.Bounds().Union(math3d.AABB{Min: rest.Min.Add(by), Max: rest.Max.Add(by)})
+	items := built.AppendDrawItems(nil)
+	if len(items) != 2 {
+		t.Fatalf("AppendDrawItems gave %d items, want the part's and one for LOD 1", len(items))
+	}
+	for i, it := range items {
+		if !sameBox(it.WorldBounds, want) {
+			t.Errorf("item %d: bounds %v, want %v", i, it.WorldBounds, want)
+		}
+	}
+}
+
 // TestAppendDrawItemsAllocatesNothing checks that appending the items of a static drawable, and of a morphed one whose weights did not change, allocates nothing, so the vertices are not blended again (#5151).
 func TestAppendDrawItemsAllocatesNothing(t *testing.T) {
 	for _, morphed := range []bool{false, true} {

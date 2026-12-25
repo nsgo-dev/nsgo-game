@@ -5479,7 +5479,7 @@ type morphBoundsCache struct {
 // drawnBounds returns the bounds of mesh, the geometry of a part of d or of one of its LOD levels, with its morph targets mm (nil for none) at d's weights and before any skin moves it, in the space mesh is in. It blends the vertices again only after the weights or the targets change, or refreshPartGeometry clears c.
 func (d *Drawable) drawnBounds(mesh *render3d.Mesh, mm *render3d.MorphMesh, c *morphBoundsCache) math3d.AABB {
 	// mesh holds the shape at the weights it was built at, so zero weights still need a blend when those are not zero.
-	if mm == nil || len(mm.Targets) != len(d.morphWeights) || !anyNonZero(d.morphWeights) && !anyNonZero(mm.Weights) {
+	if mm == nil || !d.drivesTargets(mm) || !anyNonZero(d.morphWeights) && !anyNonZero(mm.Weights) {
 		return mesh.Bounds()
 	}
 	if c.src != mm || c.gen != d.morphGen {
@@ -5493,6 +5493,19 @@ func (d *Drawable) drawnBounds(mesh *render3d.Mesh, mm *render3d.MorphMesh, c *m
 		}
 	}
 	return c.bounds
+}
+
+// drivesTargets reports whether d's weights move mm, the targets of a part of d or of one of its LOD levels. A coarser level with a target count of its own stays at the weights it was built at, while a part always takes the weights by index as far as both go: the parts an envelope skin merges from several glTF meshes can have different counts.
+func (d *Drawable) drivesTargets(mm *render3d.MorphMesh) bool {
+	if len(mm.Targets) == len(d.morphWeights) {
+		return true
+	}
+	for i := range d.Parts {
+		if d.Parts[i].morph == mm {
+			return true
+		}
+	}
+	return false
 }
 
 // drawnPositions returns the vertices of p, a part of d, with its morph targets at d's weights and before any skin moves them, in the space p.Mesh is in: p.Mesh.Positions itself when no target moves them. The result is read-only. It is kept in p.morphBounds, so the vertices are blended again only when drawnBounds would measure them again.
