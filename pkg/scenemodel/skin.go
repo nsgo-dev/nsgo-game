@@ -134,7 +134,7 @@ func (s *Skin) PartSkinnedMesh(partIndex int) render3d.SkinnedMesh {
 	return sm
 }
 
-// PartWorldBounds returns the conservative world-space AABB of part partIndex under jointMatrices via render3d.SkinnedBounds. When jointMatrices is nil, s's current world-space JointMatrices are evaluated first. It needs s.Drawable, so it returns an empty box for a glTF skin, which several drawables may share; Built.WorldBounds gives their posed bounds.
+// PartWorldBounds returns the conservative world-space AABB of part partIndex, at s.Drawable's current morph weights, under jointMatrices via render3d.SkinnedBounds. When jointMatrices is nil, s's current world-space JointMatrices are evaluated first. It needs s.Drawable, so it returns an empty box for a glTF skin, which several drawables may share; Built.WorldBounds gives their posed bounds.
 func (s *Skin) PartWorldBounds(partIndex int, jointMatrices []math3d.Mat4) math3d.AABB {
 	if s == nil {
 		return math3d.AABBEmpty()
@@ -147,6 +147,12 @@ func (s *Skin) PartWorldBounds(partIndex int, jointMatrices []math3d.Mat4) math3
 		bind = s.Drawable.Parts[partIndex].Mesh.Bounds()
 	default:
 		return math3d.AABBEmpty()
+	}
+	// Morph targets move the vertices before the joints do, so the rest box does not hold them.
+	if s.Drawable != nil && partIndex < len(s.Drawable.Parts) {
+		if p := &s.Drawable.Parts[partIndex]; p.morph != nil {
+			bind = s.Drawable.drawnBounds(&p.Mesh, p.morph, &p.morphBounds)
+		}
 	}
 	if jointMatrices == nil {
 		var matBuf [render3d.MaxSkinJoints]math3d.Mat4
