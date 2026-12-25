@@ -37,5 +37,6 @@ The finest level's children become scene roots, so they would be drawn over the 
 - `Build` still leaves out a level whose alternate has neither a mesh nor drawables below it.
 - A visibility track is copied onto the alternates of its own node only: an ancestor's visibility reaches them through the node they replace.
 - The Khronos validator warns about skinned meshes that keep their place, as it does with `KeepSkinnedInPlace`.
+- `TestExportGLBLODGoldens` pins the bytes of both forms: `testdata/export/lod_msft.glb`, and `lod_siblings.glb`, written by the exporter as it was before this change. glTF-Validator accepts both without errors or warnings, but does not know `MSFT_lod`, so it reports the alternates as unused nodes.
 - Tests: `pkg/scenemodel/export_glb_lod_test.go`.
 - Related notes: [reading `MSFT_lod`](2026-12-14-scenemodel-msft-lod-3918.md), [nodes below an alternate](2026-12-26-msft-lod-children-5160.md), [rigid levels](2026-12-26-rigid-lod-on-skinned-5159.md), [skinned meshes in place](2026-12-23-glb-keep-skinned-in-place-4971.md).
