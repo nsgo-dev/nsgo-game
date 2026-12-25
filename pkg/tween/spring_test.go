@@ -772,11 +772,8 @@ func TestSpringAdversarialInputsAndZeroAllocs(t *testing.T) {
 				t.Fatalf("zeta=%g dt=%v produced non-finite state: val=%g vel=%g", zeta, dt, s.Value(), s.Velocity())
 			}
 		}
-		// Only a damped spring settles; zeta selects the cases rather than checking a result.
-		if zeta > 0 {
-			if !s.Done() || s.Value() != 100 || s.Velocity() != 0 {
-				t.Fatalf("zeta=%g huge dt should settle at 100: done=%v val=%g vel=%g", zeta, s.Done(), s.Value(), s.Velocity())
-			}
+		if zeta > 0 && (!s.Done() || s.Value() != 100 || s.Velocity() != 0) {
+			t.Fatalf("zeta=%g huge dt should settle at 100: done=%v val=%g vel=%g", zeta, s.Done(), s.Value(), s.Velocity())
 		}
 	}
 
