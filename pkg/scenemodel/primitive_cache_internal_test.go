@@ -7,12 +7,14 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"reflect"
 	"slices"
 	"testing"
 	"testing/fstest"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -379,7 +381,7 @@ func TestGLTFPrimitiveCacheFlatShadedAndMorphSkin(t *testing.T) {
 		assertPartsBitIdentical(t, fmt.Sprintf("flat_%d", i), flatBuilt.Drawables[i].Parts[0], flatBuilt.Drawables[0].Parts[0])
 	}
 
-	// Morph + skinned primitive: PartSkin is cached across instances while each instance gets its own morph mesh.
+	// Morph + skinned primitive: the skin influences are computed once and each instance gets its own copy and morph mesh.
 	morphDoc := makeNormalMappedSkinnedDoc(t, 8, 6)
 	nVerts := len(morphDoc.Meshes[0].Primitives[0].Positions)
 	deltas := make([]math3d.Vec3, nVerts)
@@ -409,8 +411,105 @@ func TestGLTFPrimitiveCacheFlatShadedAndMorphSkin(t *testing.T) {
 		if b.built.Drawables[i].Parts[0].MeshID == b.built.Drawables[0].Parts[0].MeshID {
 			t.Fatalf("morph instance %d shares MeshID with instance 0", i)
 		}
-		if b.built.Drawables[i].Parts[0].Skin != b.built.Drawables[0].Parts[0].Skin {
-			t.Fatalf("morph instance %d did not reuse cached PartSkin", i)
+		got, first := b.built.Drawables[i].Parts[0].Skin, b.built.Drawables[0].Parts[0].Skin
+		if !slices.Equal(got.Joints, first.Joints) || !slices.Equal(got.Weights, first.Weights) {
+			t.Fatalf("morph instance %d has other skin influences than instance 0", i)
 		}
+	}
+}
+
+// overwritePart sets every element of the slices p owns: all of them when flat, and for a part with authored normals those that do not alias the glTF document, which its UVs do unless bakedUVs.
+func overwritePart(p *Part, flat, bakedUVs bool) {
+	fill := func(vs []math3d.Vec4) {
+		for i := range vs {
+			vs[i] = math3d.Vec4{X: 9, Y: 9, Z: 9, W: 9}
+		}
+	}
+	fill(p.VertexColors)
+	fill(p.Mesh.Tangents)
+	if p.Skin != nil {
+		fill(p.Skin.Weights)
+		for i := range p.Skin.Joints {
+			p.Skin.Joints[i] = [4]uint16{7, 7, 7, 7}
+		}
+	}
+	if flat || bakedUVs {
+		for i := range p.Mesh.UVs {
+			p.Mesh.UVs[i] = math3d.Vec2{X: 9, Y: 9}
+		}
+	}
+	p.Mesh.Custom["_EXTRA"] = render3d.VertexAttribute{Components: 1, Data: make([]float32, len(p.Mesh.Positions))}
+	if !flat {
+		return
+	}
+	for i := range p.Mesh.Positions {
+		p.Mesh.Positions[i] = math3d.Vec3{X: 9, Y: 9, Z: 9}
+		p.Mesh.Normals[i] = math3d.Vec3{X: 1}
+		p.Mesh.UV2s[i] = math3d.Vec2{X: 9, Y: 9}
+		p.Mesh.ExtraUVs[0][i] = math3d.Vec2{X: 9, Y: 9}
+		p.Mesh.ExtraColors[0][i] = math3d.Vec4{X: 9, Y: 9, Z: 9, W: 9}
+		p.Mesh.Custom["_MASK"].Data[i] = 9
+	}
+}
+
+// TestGLTFPrimitiveCacheInstancesOwnTheirData checks that editing one instance's part in place, as Built.GeometryChanged allows, leaves every other instance of the model as a build of its own gives it, whichever instance the cached mesh was built for and whether or not its material has tangents.
+func TestGLTFPrimitiveCacheInstancesOwnTheirData(t *testing.T) {
+	for variant := range 16 {
+		flat, bakedUVs, edited := variant&1 != 0, variant&2 != 0, variant>>2
+		t.Run(fmt.Sprintf("flat=%v/bakedUVs=%v/edited=%d", flat, bakedUVs, edited), func(t *testing.T) {
+			doc := makeNormalMappedSkinnedDoc(t, 8, 6)
+			prim := &doc.Meshes[0].Primitives[0]
+			n := len(prim.Positions)
+			prim.TexCoords1 = slices.Clone(prim.TexCoords0)
+			prim.TexCoords = [][]math3d.Vec2{prim.TexCoords0, prim.TexCoords1, slices.Clone(prim.TexCoords0)}
+			prim.Colors = [][]math3d.Vec4{prim.Colors0, slices.Clone(prim.Colors0)}
+			mask := make([]float32, n)
+			for i := range mask {
+				mask[i] = float32(i) / float32(n)
+			}
+			prim.Custom = map[string]gltf.CustomAttribute{"_MASK": {Components: 1, ComponentType: gltf.ComponentFloat, Data: mask}}
+			if flat {
+				prim.Normals = nil
+			}
+			if bakedUVs {
+				// A skinned part bakes the base color's transformed UVs into its mesh, and one with a material file of its own does not.
+				doc.Materials[0].BaseColorTexture = &gltf.TextureRef{TextureIndex: 0, Transform: &gltf.TextureTransform{Offset: [2]float32{0.25, 0}, Scale: [2]float32{2, 2}}}
+			}
+			resolver := modelAndMaterialResolver{
+				models: map[string]*gltf.Document{"models/hero.glb": doc},
+				mats:   resource.NewLibrary(fstest.MapFS{"materials/plain.material.yaml": {Data: []byte("type: material\nversion: 1\nname: Plain\nbaseColor: '#cccccc'\n")}}),
+			}
+			scene := makeRepeatedInstancesScene("models/hero.glb", 4)
+			for i := 1; i < 4; i += 2 {
+				scene.Layers[0].Objects[i].Material = "materials/plain.material.yaml"
+			}
+			build := func(s *sceneformat.SceneDoc) *Built {
+				t.Helper()
+				built, err := Build(s, scene3d.NewScene().Root(), resolver)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return built
+			}
+			built := build(scene)
+			if got := len(built.Drawables[0].Parts[0].Mesh.Tangents); got == 0 {
+				t.Fatal("instance 0 has no tangents")
+			}
+			overwritePart(&built.Drawables[edited].Parts[0], flat, bakedUVs && edited%2 == 0)
+			for i, d := range built.Drawables {
+				if i == edited {
+					continue
+				}
+				alone := *scene
+				alone.Layers = []sceneformat.LayerDoc{{Name: "world", Objects: scene.Layers[0].Objects[i : i+1]}}
+				want := build(&alone).Drawables[0].Parts[0]
+				got := d.Parts[0]
+				want.MeshID = got.MeshID
+				assertPartsBitIdentical(t, fmt.Sprintf("instance %d", i), got, want)
+				if !reflect.DeepEqual(got.Mesh, want.Mesh) {
+					t.Fatalf("instance %d: mesh changed with instance %d", i, edited)
+				}
+			}
+		})
 	}
 }
