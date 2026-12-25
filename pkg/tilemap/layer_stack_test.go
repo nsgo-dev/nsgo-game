@@ -97,3 +97,43 @@ func TestLayerStackListsAddedLayers(t *testing.T) {
 		t.Errorf("nil map: LayerStack = %v, want nil", got)
 	}
 }
+
+// TestLayerStackTiledGroupsRoundTrip checks that LayerStack follows Tiled document order through nested groups, and that EncodeTiled keeps that order on reload.
+func TestLayerStackTiledGroupsRoundTrip(t *testing.T) {
+	raw := []byte(`{
+		"type": "map", "version": "1.10", "orientation": "orthogonal", "renderorder": "right-down",
+		"width": 2, "height": 1, "tilewidth": 16, "tileheight": 16, "infinite": false,
+		"tilesets": [],
+		"layers": [
+			{"name": "sky", "type": "imagelayer", "image": "", "opacity": 1, "visible": true},
+			{"name": "spawns", "type": "objectgroup", "objects": [], "opacity": 1, "visible": true},
+			{"name": "outer", "type": "group", "opacity": 1, "visible": true, "layers": [
+				{"name": "ground", "type": "tilelayer", "width": 2, "height": 1, "data": [0, 0], "opacity": 1, "visible": true},
+				{"name": "inner", "type": "group", "opacity": 1, "visible": true, "layers": [
+					{"name": "props", "type": "objectgroup", "objects": [], "opacity": 1, "visible": true},
+					{"name": "haze", "type": "imagelayer", "image": "", "opacity": 1, "visible": true}
+				]}
+			]},
+			{"name": "roof", "type": "tilelayer", "width": 2, "height": 1, "data": [0, 0], "opacity": 1, "visible": true}
+		]
+	}`)
+	want := []string{"image:sky", "object:spawns", "tile:ground", "object:props", "image:haze", "tile:roof"}
+	m, err := tilemap.LoadTiled(raw, tilemap.TilesetLoader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stackNames(t, m); !slices.Equal(got, want) {
+		t.Fatalf("LayerStack = %v, want %v", got, want)
+	}
+	out, err := tilemap.EncodeTiled(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := tilemap.LoadTiled(out, tilemap.TilesetLoader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stackNames(t, back); !slices.Equal(got, want) {
+		t.Errorf("LayerStack after EncodeTiled and LoadTiled = %v, want %v", got, want)
+	}
+}
