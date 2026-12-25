@@ -211,7 +211,7 @@ To write meshopt, pass a `.glb` to `gltf.CompressGLB`, or set `Meshopt` in `scen
 
 ## GPU instancing
 
-A node with `EXT_mesh_gpu_instancing` loads its TRANSLATION, ROTATION and SCALE into `Node.Instances`, with `_`-prefixed attributes as custom attributes, and becomes one `scenemodel.Drawable` whose `Instances` the `Renderer` draws in one call per primitive, tinting each copy by a `_COLOR` attribute. Picking and bounds cover every copy, and `ExportGLB` writes the extension back. Instanced parts cast no shadows and skip vertex colors, normal maps, lightmaps, coarser LODs and custom shaders, and an instanced node cannot be skinned.
+A node with `EXT_mesh_gpu_instancing` loads its TRANSLATION, ROTATION and SCALE into `Node.Instances`, with `_`-prefixed attributes as custom attributes, and becomes one `scenemodel.Drawable` whose `Instances` the `Renderer` draws in one call per primitive, tinting each copy by a `_COLOR` attribute. All copies share the drawable's morph weights. Picking and bounds cover every copy at those weights, and `ExportGLB` writes the extension back. Instanced parts cast no shadows and skip vertex colors, normal maps, lightmaps, coarser LODs and custom shaders, and an instanced node cannot be skinned.
 
 ## Material extensions
 

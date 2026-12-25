@@ -211,7 +211,7 @@ blender --background --python tools/blender/export_glb.py -- \
 
 ## GPU 实例化
 
-带 `EXT_mesh_gpu_instancing` 的节点会把 TRANSLATION、ROTATION 和 SCALE 读入 `Node.Instances`，以 `_` 开头的属性作为自定义属性，并成为一个 `scenemodel.Drawable`，`Renderer` 按每个图元一次绘制调用画出其 `Instances`，并用 `_COLOR` 属性为每个副本着色。拾取和包围盒覆盖所有副本，`ExportGLB` 会写回该扩展。实例化部件不投射阴影，不使用顶点色、法线贴图、光照贴图、更粗的 LOD 和自定义着色器，实例化节点也不能带蒙皮。
+带 `EXT_mesh_gpu_instancing` 的节点会把 TRANSLATION、ROTATION 和 SCALE 读入 `Node.Instances`，以 `_` 开头的属性作为自定义属性，并成为一个 `scenemodel.Drawable`，`Renderer` 按每个图元一次绘制调用画出其 `Instances`，并用 `_COLOR` 属性为每个副本着色。所有副本共用该 drawable 的变形权重。拾取和包围盒按这些权重覆盖所有副本，`ExportGLB` 会写回该扩展。实例化部件不投射阴影，不使用顶点色、法线贴图、光照贴图、更粗的 LOD 和自定义着色器，实例化节点也不能带蒙皮。
 
 ## 材质扩展
 

@@ -10,7 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// gpuInstancedPart is one part of an instanced drawable: its shared mesh and material slots and its draw uniform, drawn with the foliage pipelines for every instance in the drawable's instance buffers.
+// gpuInstancedPart is one part of an instanced drawable: its mesh and material slots, shared except for the morph mesh of a part with targets, and its draw uniform, drawn with the foliage pipelines for every instance in the drawable's instance buffers.
 type gpuInstancedPart struct {
 	part       *Part
 	meshSlot   uint32
@@ -30,12 +30,14 @@ type gpuInstanced struct {
 	src    *Drawable
 	objIdx uint64
 	parts  []gpuInstancedPart
-	// localBounds holds the drawable's parts at every instance in its node's space, computed once at setup so culling does not walk the instances every frame.
+	// localBounds holds the drawable's parts at every instance in its node's space (instancedBounds), measured at setup and when the morph weights change so culling does not walk the instances every frame.
 	localBounds math3d.AABB
-	inst        *render3d.InstanceBuffer
-	mirrored    *render3d.InstanceBuffer
-	count       uint32
-	mirCount    uint32
+	// morphGen is the drawable's morphGen its parts' morph meshes were last blended for (syncInstancedMorphs).
+	morphGen uint64
+	inst     *render3d.InstanceBuffer
+	mirrored *render3d.InstanceBuffer
+	count    uint32
+	mirCount uint32
 	// world is the node world matrix the instance buffers were last filled for; uploaded is false until the first fill.
 	world      math3d.Mat4
 	uploaded   bool
@@ -52,7 +54,7 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 		return err
 	}
 	he := &r.handles[slot]
-	gi := gpuInstanced{src: d, objIdx: r.internObjectName(d.Object), parts: make([]gpuInstancedPart, 0, len(d.Parts)), localBounds: math3d.AABBEmpty()}
+	gi := gpuInstanced{src: d, objIdx: r.internObjectName(d.Object), parts: make([]gpuInstancedPart, 0, len(d.Parts)), morphGen: d.morphGen}
 	fail := func(err error) error {
 		r.releaseInstanced(&gi)
 		return err
@@ -65,7 +67,6 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 		if !p.materialKey.valid && b.Materials > 0 && int(p.MaterialID) >= b.Materials {
 			return fail(fmt.Errorf("scenemodel: object %q material ID %d is out of range for %d materials", d.Object, p.MaterialID, b.Materials))
 		}
-		gi.localBounds = gi.localBounds.Union(p.Mesh.Bounds())
 		gp := gpuInstancedPart{part: p, pipelineID: DrawPipeline(p.Material), vertices: uint32(len(p.Mesh.Positions))}
 		gp.triangles = uint32(len(p.Mesh.Indices) / 3)
 		if len(p.Mesh.Indices) == 0 {
@@ -76,7 +77,13 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 			return fail(err)
 		}
 		gp.matSlot, gp.hasMat = matSlot, true
-		meshSlot, _, err := r.acquireMesh(d.Object, makeMeshResKey(b, p.meshKey, p.MeshID, false), p.Mesh, nil, false, false, needsTangents(&p.Material), handleRef{}, false)
+		var meshSlot uint32
+		if p.morph != nil {
+			// The mesh is the drawable's own, since another drawable may draw the same MeshID at other weights. The instanced pipelines read no tangents, vertex colors or outline, so it goes without them.
+			meshSlot, err = r.acquireMorphMesh(d.Object, *partMorph(p), d.morphWeights, p.Mesh, nil, false, false, nil)
+		} else {
+			meshSlot, _, err = r.acquireMesh(d.Object, makeMeshResKey(b, p.meshKey, p.MeshID, false), p.Mesh, nil, false, false, needsTangents(&p.Material), handleRef{}, false)
+		}
 		if err != nil {
 			r.releaseMaterial(matSlot)
 			return fail(err)
@@ -125,7 +132,7 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 			return fail(fmt.Errorf("scenemodel: object %q instanced draw bind group: %w", d.Object, err))
 		}
 	}
-	gi.localBounds = d.Instances.bounds(gi.localBounds)
+	gi.localBounds = r.instancedBounds(&gi)
 	inst, err := render3d.NewInstanceBuffer(nil, r.dev, render3d.InstanceBufferOptions{
 		Label:    fmt.Sprintf("%s.instanced.%d.%s", r.label, slot, d.Object),
 		Capacity: max(1, len(d.Instances.Transforms)),
@@ -137,6 +144,45 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 	gi.inst = inst
 	he.instanced = append(he.instanced, gi)
 	return nil
+}
+
+// instancedBounds returns the bounds of gi's parts, at the weights their morph meshes hold, placed at every instance, in the space of the drawable's node.
+func (r *Renderer) instancedBounds(gi *gpuInstanced) math3d.AABB {
+	local := math3d.AABBEmpty()
+	for i := range gi.parts {
+		gp := &gi.parts[i]
+		if sm := r.meshes[gp.meshSlot]; sm != nil && sm.morph != nil {
+			local = local.Union(sm.morph.Bounds())
+			continue
+		}
+		local = local.Union(gp.part.Mesh.Bounds())
+	}
+	return gi.src.Instances.bounds(local)
+}
+
+// syncInstancedMorphs gives the morph meshes of he's instanced drawables their drawable's current weights, which all of its instances share, measures the bounds again when they changed, and with writeGPU uploads the blended vertices. Every pass that draws instances draws from these meshes.
+func (r *Renderer) syncInstancedMorphs(he *handleEntry, writeGPU bool) {
+	for ii := range he.instanced {
+		gi := &he.instanced[ii]
+		changed := gi.morphGen != gi.src.morphGen
+		for pi := range gi.parts {
+			sm := r.meshes[gi.parts[pi].meshSlot]
+			if sm == nil || sm.morph == nil {
+				continue
+			}
+			if changed {
+				r.morphedParts++
+				_ = sm.morph.SetWeights(gi.src.morphWeights)
+			}
+			if writeGPU {
+				sm.morph.Update(r.dev)
+			}
+		}
+		if changed {
+			gi.morphGen = gi.src.morphGen
+			gi.localBounds = r.instancedBounds(gi)
+		}
+	}
 }
 
 // releaseInstanced releases the GPU resources and the shared mesh and material references of gi.

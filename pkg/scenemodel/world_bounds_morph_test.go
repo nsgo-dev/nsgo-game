@@ -99,8 +99,8 @@ func TestWorldBoundsHoldsMorphedVertices(t *testing.T) {
 	}
 }
 
-// TestWorldBoundsHoldsInstancedBuiltShape moves every vertex of an instanced drawable away by a morph target and requires WorldBounds to hold both the shape its Mesh has, which Renderer draws at every instance whatever the weights, and the morphed one PosedMesh returns.
-func TestWorldBoundsHoldsInstancedBuiltShape(t *testing.T) {
+// TestWorldBoundsHoldsOnlyMorphedInstances moves every vertex of an instanced drawable away by a morph target and requires WorldBounds to be the box of the morphed instances, which Renderer draws, without the shape the mesh was built at.
+func TestWorldBoundsHoldsOnlyMorphedInstances(t *testing.T) {
 	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{
 		{ID: "ball", Mesh: sceneformat.MeshSphere},
 	}}}}
@@ -129,9 +129,9 @@ func TestWorldBoundsHoldsInstancedBuiltShape(t *testing.T) {
 			t.Fatal(err)
 		}
 		by := math3d.Vec3{X: 10 * w}
-		want := rest.Union(math3d.AABB{Min: rest.Min.Add(by), Max: rest.Max.Add(by)})
+		want := math3d.AABB{Min: rest.Min.Add(by), Max: rest.Max.Add(by)}
 		got, ok := built.WorldBounds()
-		if !ok || got.Min.Dist(want.Min) > 1e-4 || got.Max.Dist(want.Max) > 1e-4 {
+		if !ok || !(got.Min.Dist(want.Min) <= 1e-4) || !(got.Max.Dist(want.Max) <= 1e-4) {
 			t.Errorf("weight %v: WorldBounds = %v, %v, want %v", w, got, ok, want)
 		}
 	}
