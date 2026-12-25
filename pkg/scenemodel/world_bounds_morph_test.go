@@ -63,7 +63,7 @@ func TestWorldBoundsHoldsMorphedVertices(t *testing.T) {
 				for _, m := range places {
 					for _, v := range mesh.Positions {
 						p := m.TransformPoint(v)
-						if grown := got.ExpandPoint(p); grown.Min.Dist(got.Min) > 1e-4 || grown.Max.Dist(got.Max) > 1e-4 {
+						if grown := got.ExpandPoint(p); !(grown.Min.Dist(got.Min) <= 1e-4) || !(grown.Max.Dist(got.Max) <= 1e-4) {
 							t.Fatalf("%s: WorldBounds %v leaves out the drawn vertex %v", when, got, p)
 						}
 					}
@@ -86,7 +86,7 @@ func TestWorldBoundsHoldsMorphedVertices(t *testing.T) {
 			if err := d.SetMorphWeights([]float32{1}); err != nil {
 				t.Fatal(err)
 			}
-			if got := check("full weight"); got.Max.Sub(got.Min).Len() < rest.Max.Sub(rest.Min).Len()+0.5 {
+			if got := check("full weight"); !(got.Max.Sub(got.Min).Len() >= rest.Max.Sub(rest.Min).Len()+0.5) {
 				t.Errorf("bounds at weight 1 = %v, hardly larger than at rest %v", got, rest)
 			}
 			if err := d.SetMorphWeights(nil); err != nil {

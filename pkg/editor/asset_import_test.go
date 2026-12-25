@@ -677,9 +677,9 @@ layers:
 	if err := ed.SetAudioImportLoop("audio/jump.wav", &importsettings.Loop{Start: 100, End: 500}); err != nil {
 		t.Fatal(err)
 	}
-	// Switching format to mp3 while a loop is set must be refused by importsettings validation.
-	if err := ed.SetAudioImportFormat("audio/jump.wav", "mp3"); err == nil {
-		t.Fatal("expected validation error setting format=mp3 while loop is configured")
+	// Switching to mp3 keeps the loop, which the asset manifest records because an MP3 cannot.
+	if err := ed.SetAudioImportFormat("audio/jump.wav", "mp3"); err != nil {
+		t.Fatal(err)
 	}
 	rawAudio, err := os.ReadFile(filepath.Join(dir, "audio", "jump.wav.import.yaml"))
 	if err != nil {
@@ -689,7 +689,7 @@ layers:
 	if err != nil {
 		t.Fatalf("parse audio sidecar: %v", err)
 	}
-	if parsedAudio.Audio == nil || parsedAudio.Audio.Format != "wav" || parsedAudio.Audio.Channels != 2 || parsedAudio.Audio.Loop == nil || parsedAudio.Audio.Loop.End != 500 {
+	if parsedAudio.Audio == nil || parsedAudio.Audio.Format != "mp3" || parsedAudio.Audio.Channels != 2 || parsedAudio.Audio.Loop == nil || parsedAudio.Audio.Loop.End != 500 {
 		t.Fatalf("unexpected audio sidecar: %+v", parsedAudio.Audio)
 	}
 	app.Settle()
