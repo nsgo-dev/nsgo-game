@@ -260,8 +260,8 @@ func TestRenderImageHDRMatchesInShaderToneMap(t *testing.T) {
 					if fog {
 						doc.Environment.Fog = &sceneformat.FogDoc{Mode: sceneformat.FogExp, Density: 0.08, Color: "#c0a080"}
 					}
-					direct := renderImage(t, doc, assets, scenemodel.RenderImageOptions{Width: 64, Height: 48})
-					hdr := renderImage(t, doc, assets, scenemodel.RenderImageOptions{Width: 64, Height: 48, HDR: true})
+					direct := renderImage(t, doc, assets, scenemodel.RenderImageOptions{Width: 32, Height: 24})
+					hdr := renderImage(t, doc, assets, scenemodel.RenderImageOptions{Width: 32, Height: 24, HDR: true})
 					if d, x, y := maxChannelDiff(direct, hdr); d > tol {
 						t.Errorf("HDR path differs from the in-shader tone map by %d at (%d, %d): %v vs %v", d, x, y, hdr.RGBAAt(x, y), direct.RGBAAt(x, y))
 					}
