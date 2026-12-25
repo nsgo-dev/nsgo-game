@@ -294,6 +294,8 @@ type NSGoIconConfig struct {
 	Apple string `yaml:"apple"`
 	// PNG is icon.png, the square PNG icon fallback used across targets including iOS.
 	PNG string `yaml:"png"`
+	// SVG is icon.svg, which takes icon.png's place; NSGo refuses a file that sets both.
+	SVG string `yaml:"svg"`
 }
 
 // NSGoSignConfig holds the signing settings in nsgo.yaml read by release readiness checks.
