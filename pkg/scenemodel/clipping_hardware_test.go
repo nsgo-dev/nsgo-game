@@ -20,7 +20,7 @@ func TestClipPlanesOnHardwareMatchSoftware(t *testing.T) {
 		t.Helper()
 		built, _, char, cam := build256JointSkinnedScene(t)
 		if toon {
-			char.Parts[0].Material.Toon = scenemodel.ToonShading{Bands: 3}
+			char.Parts[0].Material.Shading, char.Parts[0].Material.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3}
 		}
 		r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{DepthFormat: gpu.FormatDepth32Float, ShadowResolution: 128})
 		if err != nil {
