@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -132,7 +133,7 @@ func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
 	}{
 		{name: "toon outline ssao", setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
 			m := &d.Parts[0].Material
-			m.Toon = scenemodel.ToonShading{Bands: 3, Rim: 0.5}
+			m.Shading, m.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3, Rim: 0.5}
 			outline(m)
 			ssao(b)
 		}},
@@ -142,11 +143,44 @@ func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
 			m.OutlineScreen, m.OutlineWidth = false, 0.12
 		}},
 		{name: "toon clipped", prepare: clip, setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
-			d.Parts[0].Material.Toon = scenemodel.ToonShading{Bands: 3}
+			m := &d.Parts[0].Material
+			m.Shading, m.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3}
 		}},
 		{name: "ssr", setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
 			d.Parts[0].Material.Roughness = 0.1
 			b.Environment.HasSSR, b.Environment.SSR = true, render3d.DefaultSSRConfig()
+		}},
+		{name: "mtoon outline ssao", setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
+			m := &d.Parts[0].Material
+			m.Shading, m.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3, ShadeColor: math3d.Vec3{X: 0.2, Y: 0.1, Z: 0.6}, RimColor: math3d.Vec3{Z: 1}}
+			outline(m)
+			ssao(b)
+		}},
+		{name: "mtoon uncolored clipped", prepare: clip, setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
+			m := &d.Parts[0].Material
+			m.Shading, m.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3, ShadeColor: math3d.Vec3{X: 0.2, Y: 0.1, Z: 0.6}}
+			d.Parts[0].VertexColors = nil
+		}},
+		{name: "toon added double-sided", setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
+			m := &d.Parts[0].Material
+			m.Shading, m.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3}
+			m.AlphaMode, m.BaseColor.W, m.Blend, m.DoubleSided = render3d.AlphaBlend, 0.6, scenemodel.MaterialBlendAdd, true
+		}},
+		{name: "toon outline ssao on a stretched joint", setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
+			m := &d.Parts[0].Material
+			m.Shading, m.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3, Rim: 0.5}
+			outline(m)
+			ssao(b)
+			d.Skin.Joints[255].SetScale(math3d.Vec3{X: 1.4, Y: 0.7, Z: 0.5})
+		}},
+		{name: "toon outline ssr on mirrored joints", setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
+			m := &d.Parts[0].Material
+			m.Shading, m.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3, Rim: 0.5}
+			m.Roughness = 0.1
+			outline(m)
+			b.Environment.HasSSR, b.Environment.SSR = true, render3d.DefaultSSRConfig()
+			d.Skin.Joints[0].SetScale(math3d.Vec3{X: -1, Y: 1, Z: 1})
+			d.Skin.Joints[255].SetScale(math3d.Vec3{X: -1, Y: 1, Z: 1})
 		}},
 		{name: "masked ssao directional", setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
 			mask(&d.Parts[0].Material)
@@ -186,6 +220,16 @@ func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
 			if n := pixelsDiffer(gpuImg, cpuImg, 8); n > 12 {
 				t.Errorf("%d pixels differ between GPU and CPU skinning", n)
 			}
+			// A cel-shaded case must draw with cel shading on the GPU path, not with the PBR pipelines it had before.
+			if strings.Contains(tc.name, "toon") {
+				pbr, _ := skinPassFrame(t, false, scenemodel.RendererOptions{}, func(b *scenemodel.Built, d *scenemodel.Drawable) {
+					tc.setup(b, d)
+					d.Parts[0].Material.Shading = scenemodel.MaterialPBR
+				}, tc.prepare)
+				if n := pixelsDiffer(gpuImg, pbr, 8); n < 40 {
+					t.Errorf("only %d pixels differ from PBR shading, want cel shading", n)
+				}
+			}
 			// The passes under test must show: without the character the picture is another one.
 			empty, _ := skinPassFrame(t, true, scenemodel.RendererOptions{}, func(b *scenemodel.Built, d *scenemodel.Drawable) {
 				tc.setup(b, d)
@@ -195,6 +239,43 @@ func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
 				t.Errorf("only %d pixels show the character", n)
 			}
 		})
+	}
+}
+
+// TestGPUSkinnedPassesMatchCPUAtCoarserLOD requires a character drawn at a coarser level to be the same picture on both skinning paths in the cel-shaded, outline, depth prepass, SSR and masked shadow passes.
+func TestGPUSkinnedPassesMatchCPUAtCoarserLOD(t *testing.T) {
+	setup := func(lod bool) func(*scenemodel.Built, *scenemodel.Drawable) {
+		return func(b *scenemodel.Built, d *scenemodel.Drawable) {
+			p := &d.Parts[0]
+			m := &p.Material
+			m.Shading, m.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3, Rim: 0.5}
+			m.OutlineColor, m.OutlineWidth, m.OutlineScreen = math3d.Vec4{Y: 1, W: 1}, 3, true
+			m.BaseColorTexture, m.AlphaMode, m.AlphaCutoff = skinPassHoles(), render3d.AlphaMask, 0.5
+			m.Roughness = 0.1
+			b.Environment.HasSSAO, b.Environment.SSAO = true, render3d.DefaultSSAOConfig()
+			b.Environment.HasSSR, b.Environment.SSR = true, render3d.DefaultSSRConfig()
+			if !lod {
+				return
+			}
+			// The coarser level is narrower, and the camera is past the distance the finest one is drawn to.
+			level := scenemodel.PartLOD{Mesh: clipBoxMesh(0.9, 1.4, 0.6), VertexColors: p.VertexColors, Skin: p.Skin}
+			p.LODs = []scenemodel.PartLOD{{Mesh: p.Mesh, VertexColors: p.VertexColors, Skin: p.Skin, MaxDistance: 0.1}, level}
+		}
+	}
+	gpuImg, gr := skinPassFrame(t, false, scenemodel.RendererOptions{}, setup(true), nil)
+	cpuImg, _ := skinPassFrame(t, true, scenemodel.RendererOptions{}, setup(true), nil)
+	if n := gr.SkinVertexUploadCount(); n != 0 {
+		t.Errorf("GPU skinning uploaded vertices %d times", n)
+	}
+	if s := gr.FramePrepStats(); s.CPUSkinnedParts != 0 {
+		t.Errorf("CPU-skinned parts %d by reason %v, want none", s.CPUSkinnedParts, s.CPUSkinnedBy)
+	}
+	if n := pixelsDiffer(gpuImg, cpuImg, 8); n > 12 {
+		t.Errorf("%d pixels differ between GPU and CPU skinning", n)
+	}
+	finest, _ := skinPassFrame(t, true, scenemodel.RendererOptions{}, setup(false), nil)
+	if n := pixelsDiffer(cpuImg, finest, 8); n < 100 {
+		t.Errorf("only %d pixels differ from the finest level, want the coarser one drawn", n)
 	}
 }
 
