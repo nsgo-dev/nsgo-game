@@ -19,7 +19,7 @@ import (
 	"testing"
 )
 
-// TestFloatChecksFailOnNaN keeps every float tolerance check in the repository's tests failing on NaN. Every ordered comparison with NaN is false, so `if math.Abs(got-want) > tol { t.Errorf(...) }` passes silently when got is NaN; the check is written `!(math.Abs(got-want) <= tol)` instead, or guards the operand with math.IsNaN in the same condition (#5017, #5034). Only an if whose body does nothing but fail counts as a check: one that also sets a flag, counts or picks which assertions run, and one whose else branch can fail too, classifies the value, and a NaN guard belongs before it. A running maximum or minimum in a loop, `if d > worst { worst = d }`, skips NaN the same way when a later check reads worst, and is written `if math.IsNaN(d) || d > worst`. The test type-checks every test package of the workspace's modules (the root, examples, templates and tools) for the host platform, so integer and Duration comparisons are told apart from float ones. The light CI lane skips it, as it compiles the whole workspace.
+// TestFloatChecksFailOnNaN keeps every float tolerance check in the repository's tests failing on NaN. Every ordered comparison with NaN is false, so `if math.Abs(got-want) > tol { t.Errorf(...) }` passes silently when got is NaN; the check is written `!(math.Abs(got-want) <= tol)` instead, or guards the operand with math.IsNaN in the same condition (#5017, #5034). Only an if whose body does nothing but fail counts as a check: one that also sets a flag, counts or picks which assertions run, and one whose else branch can fail too, classifies the value, and a NaN guard belongs before it. A running maximum or minimum in a loop, `if d > worst { worst = d }`, skips NaN the same way when a later check reads worst, and is written `if math.IsNaN(d) || d > worst`. A comparison of operands that cannot be NaN (constants, and range values over a literal of constants) is never reported, so a selector on test inputs such as `zeta > 0 && ...` keeps its form; any other operand of && is reported with the advice to nest a selector rather than negate it. The test type-checks every test package of the workspace's modules (the root, examples, templates and tools) for the host platform, so integer and Duration comparisons are told apart from float ones. The light CI lane skips it, as it compiles the whole workspace.
 func TestFloatChecksFailOnNaN(t *testing.T) {
 	const mod = "github.com/nsgo-dev/nsgo-game/"
 	findings, err := nanBlindChecks("./...", mod+"examples/...", mod+"template/...", mod+"tools/...", mod+"pkg/launcher/launcherassets/...")
@@ -29,13 +29,15 @@ func TestFloatChecksFailOnNaN(t *testing.T) {
 	for _, f := range findings {
 		if f.acc {
 			t.Errorf("%s: %s keeps a running maximum or minimum that a check reads, but skips NaN; write it as %s", f.pos, f.old, f.fix)
+		} else if f.conj {
+			t.Errorf("%s: %s is false for NaN, which skips the check; if it decides whether the check fails, write it as %s, and if it only selects which cases are checked, move it to an outer if around the check or test its operand with math.IsNaN, never negate it", f.pos, f.old, f.fix)
 		} else {
 			t.Errorf("%s: %s reports a test failure but is false for NaN; write it as %s", f.pos, f.old, f.fix)
 		}
 	}
 }
 
-// TestFloatChecksFailOnNaNFixture runs the check on a fixture whose lines marked `// want` must be reported and whose other comparisons must not.
+// TestFloatChecksFailOnNaNFixture runs the check on a fixture whose lines marked `// want` must be reported (`// want conj` as an operand of &&) and whose other comparisons must not.
 func TestFloatChecksFailOnNaNFixture(t *testing.T) {
 	const dir = "internal/repocheck/testdata/nancheck"
 	findings, err := nanBlindChecks("./" + dir)
@@ -44,7 +46,11 @@ func TestFloatChecksFailOnNaNFixture(t *testing.T) {
 	}
 	var got []string
 	for _, f := range findings {
-		got = append(got, fmt.Sprintf("%s:%d", filepath.Base(f.pos.Filename), f.pos.Line))
+		g := fmt.Sprintf("%s:%d", filepath.Base(f.pos.Filename), f.pos.Line)
+		if f.conj {
+			g += " conj"
+		}
+		got = append(got, g)
 	}
 	var want []string
 	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
@@ -59,6 +65,8 @@ func TestFloatChecksFailOnNaNFixture(t *testing.T) {
 		for i, line := range strings.Split(string(src), "\n") {
 			if strings.HasSuffix(line, "// want") {
 				want = append(want, fmt.Sprintf("%s:%d", filepath.Base(name), i+1))
+			} else if strings.HasSuffix(line, "// want conj") {
+				want = append(want, fmt.Sprintf("%s:%d conj", filepath.Base(name), i+1))
 			}
 		}
 	}
@@ -75,6 +83,7 @@ type nanFinding struct {
 	end      int // byte offset of the end of old
 	old, fix string
 	acc      bool // a running maximum or minimum rather than a check
+	conj     bool // an operand of &&, which may only select the cases the check applies to
 }
 
 type nanListPkg struct {
@@ -216,16 +225,24 @@ func nanCheckPackage(fset *token.FileSet, root string, p nanListPkg, exports map
 				default:
 					return true
 				}
-				// An earlier `if math.IsNaN(d) { t.Fatal(...) }` or `{ return ... }` in the same block guards the statements after it.
+				// An earlier `if math.IsNaN(d) { t.Fatal(...) }` or `{ return ... }` in the same block guards the statements after it, until a statement between them may change d.
 				var guarded []ast.Expr
 				for _, st := range list {
 					ifs, ok := st.(*ast.IfStmt)
 					if !ok {
+						guarded = c.unchanged(guarded, st)
 						continue
 					}
 					c.ifChain(ifs, guarded)
+					guarded = c.unchanged(guarded, st)
 					if ifs.Else == nil && c.terminates(ifs.Body.List) {
-						guarded = append(guarded, c.nanTests(ifs.Cond)...)
+						// A variable the if's init statement declares goes out of scope with the if, so a later operand spelled the same names another variable.
+						scoped := c.writes(ifs.Init)
+						for _, e := range c.nanTests(ifs.Cond) {
+							if !c.refersTo(e, scoped) {
+								guarded = append(guarded, e)
+							}
+						}
 					}
 				}
 				return true
@@ -246,6 +263,7 @@ type nanChecker struct {
 
 // ifChain checks an if statement and the else-if arms after it. tested holds the operands that earlier statements of the block, or earlier arms of the chain, already sent away when NaN: `if math.IsNaN(e) { t.Fatal(...) } else if e > tol { t.Fatal(...) }` reaches the comparison only for a non-NaN e.
 func (c *nanChecker) ifChain(n *ast.IfStmt, tested []ast.Expr) {
+	tested = c.unchanged(tested, n.Init)
 	if next, ok := n.Else.(*ast.IfStmt); ok {
 		c.ifChain(next, append(slices.Clip(tested), c.nanTests(n.Cond)...))
 	}
@@ -254,13 +272,13 @@ func (c *nanChecker) ifChain(n *ast.IfStmt, tested []ast.Expr) {
 		return
 	}
 	if c.onlyFails(n.Body.List) {
-		c.comparisons(n.Cond, append(slices.Clip(tested), c.allNaNTests(n.Cond)...))
+		c.comparisons(n.Cond, append(slices.Clip(tested), c.allNaNTests(n.Cond)...), false)
 		return
 	}
 	c.accumulator(n, append(slices.Clip(tested), c.orNaNTests(n.Cond)...))
 }
 
-// terminates reports whether the statements end the path through them for the value they test: they report a test failure, or end in a return, continue, break or goto.
+// terminates reports whether the statements end the path through them for the value they test: they report a test failure unconditionally, as one of the statements themselves rather than under a nested condition, or end in a return, continue, break or goto.
 func (c *nanChecker) terminates(stmts []ast.Stmt) bool {
 	if len(stmts) == 0 {
 		return false
@@ -269,7 +287,128 @@ func (c *nanChecker) terminates(stmts []ast.Stmt) bool {
 	case *ast.ReturnStmt, *ast.BranchStmt:
 		return true
 	}
-	return c.reportsFailure(stmts)
+	return slices.ContainsFunc(stmts, func(st ast.Stmt) bool { return nanFailMethods[c.testingCall(st)] })
+}
+
+// unchanged returns the NaN-tested expressions that st cannot change: st neither assigns, declares, increments nor takes the address of a variable they read, and, for an expression that reads more than plain variables (a field, an element, a call result), st makes no call other than a testing method or a conversion. It returns a new slice.
+func (c *nanChecker) unchanged(tested []ast.Expr, st ast.Stmt) []ast.Expr {
+	if st == nil || len(tested) == 0 {
+		return slices.Clip(tested)
+	}
+	written := c.writes(st)
+	calls := c.calls(st)
+	var kept []ast.Expr
+	for _, e := range tested {
+		if c.refersTo(e, written) {
+			continue
+		}
+		if calls {
+			if _, plain := e.(*ast.Ident); !plain {
+				continue
+			}
+		}
+		kept = append(kept, e)
+	}
+	return kept
+}
+
+// writes returns the names of the variables that n assigns, declares, increments or decrements, ranges into, or takes the address of.
+func (c *nanChecker) writes(n ast.Node) map[string]bool {
+	names := map[string]bool{}
+	if n == nil {
+		return names
+	}
+	add := func(e ast.Expr) {
+		if id, ok := nanRoot(e).(*ast.Ident); ok {
+			names[id.Name] = true
+		}
+	}
+	ast.Inspect(n, func(m ast.Node) bool {
+		switch x := m.(type) {
+		case *ast.AssignStmt:
+			for _, l := range x.Lhs {
+				add(l)
+			}
+		case *ast.IncDecStmt:
+			add(x.X)
+		case *ast.RangeStmt:
+			if x.Key != nil {
+				add(x.Key)
+			}
+			if x.Value != nil {
+				add(x.Value)
+			}
+		case *ast.ValueSpec:
+			for _, id := range x.Names {
+				names[id.Name] = true
+			}
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				add(x.X)
+			}
+		}
+		return true
+	})
+	return names
+}
+
+// calls reports whether n calls a function or method other than a method on a testing value, a conversion or a builtin.
+func (c *nanChecker) calls(n ast.Node) bool {
+	found := false
+	ast.Inspect(n, func(m ast.Node) bool {
+		call, ok := m.(*ast.CallExpr)
+		if found || !ok {
+			return !found
+		}
+		if tv := c.info.Types[call.Fun]; tv.IsType() || tv.IsBuiltin() {
+			return true
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+			if tv, ok := c.info.Types[sel.X]; ok && fromTestingPkg(tv.Type) {
+				return true
+			}
+			// Package math's functions are pure.
+			if fn, ok := c.info.Uses[sel.Sel].(*types.Func); ok && fn.Pkg() != nil && fn.Pkg().Path() == "math" {
+				return true
+			}
+		}
+		found = true
+		return false
+	})
+	return found
+}
+
+// refersTo reports whether e reads a variable named in names.
+func (c *nanChecker) refersTo(e ast.Expr, names map[string]bool) bool {
+	if len(names) == 0 {
+		return false
+	}
+	found := false
+	ast.Inspect(e, func(m ast.Node) bool {
+		if id, ok := m.(*ast.Ident); ok && names[id.Name] {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// nanRoot strips parentheses, field selections, indexing and dereferences down to the variable they start from.
+func nanRoot(e ast.Expr) ast.Expr {
+	for {
+		switch x := e.(type) {
+		case *ast.ParenExpr:
+			e = x.X
+		case *ast.SelectorExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.StarExpr:
+			e = x.X
+		default:
+			return e
+		}
+	}
 }
 
 // accumulator reports `if v > acc { acc = v }` and `if v < acc { acc = v }` (the body may also assign an index or count beside acc) when NaN skips the update and a later check in the function reads acc: the check then sees the largest or smallest non-NaN value and passes. A clamp against a constant (`if v > 1 { v = 1 }`) is not an accumulator.
@@ -507,31 +646,73 @@ func fromTestingPkg(t types.Type) bool {
 var nanNegated = map[token.Token]string{token.GTR: "<=", token.GEQ: "<", token.LSS: ">=", token.LEQ: ">"}
 
 // comparisons reports the float ordering comparisons reachable from e through parentheses, && and ||, whose operands are not among the NaN-tested expressions. A comparison under ! is already true for NaN.
-func (c *nanChecker) comparisons(e ast.Expr, tested []ast.Expr) {
+func (c *nanChecker) comparisons(e ast.Expr, tested []ast.Expr, conj bool) {
 	switch x := e.(type) {
 	case *ast.ParenExpr:
-		c.comparisons(x.X, tested)
+		c.comparisons(x.X, tested, conj)
 	case *ast.BinaryExpr:
 		switch x.Op {
 		case token.LOR, token.LAND:
-			c.comparisons(x.X, tested)
-			c.comparisons(x.Y, tested)
+			c.comparisons(x.X, tested, conj || x.Op == token.LAND)
+			c.comparisons(x.Y, tested, conj || x.Op == token.LAND)
 		case token.GTR, token.GEQ, token.LSS, token.LEQ:
 			tx, ty := c.info.Types[x.X], c.info.Types[x.Y]
-			if !isBasic(tx.Type, types.IsFloat) || !isBasic(ty.Type, types.IsFloat) || (tx.Value != nil && ty.Value != nil) {
+			if !isBasic(tx.Type, types.IsFloat) || !isBasic(ty.Type, types.IsFloat) || (c.nanFree(x.X) && c.nanFree(x.Y)) {
 				return
 			}
 			if c.isTested(tested, x.X) || c.isTested(tested, x.Y) {
 				return
 			}
 			c.findings = append(c.findings, nanFinding{
-				pos: c.fset.Position(x.Pos()),
-				end: c.fset.Position(x.End()).Offset,
-				old: c.text(x),
-				fix: "!(" + c.text(x.X) + " " + nanNegated[x.Op] + " " + c.text(x.Y) + ")",
+				pos:  c.fset.Position(x.Pos()),
+				end:  c.fset.Position(x.End()).Offset,
+				old:  c.text(x),
+				fix:  "!(" + c.text(x.X) + " " + nanNegated[x.Op] + " " + c.text(x.Y) + ")",
+				conj: conj,
 			})
 		}
 	}
+}
+
+// nanFree reports whether e cannot be NaN: it is a constant, or, conversions aside, the value variable of a range over a composite literal of constants that the loop body never assigns, such as `for _, zeta := range []float64{0, 0.3, 1}`. A comparison of two such operands picks test inputs rather than checking a result.
+func (c *nanChecker) nanFree(e ast.Expr) bool {
+	if c.info.Types[e].Value != nil {
+		return true
+	}
+	e = c.unconvert(e)
+	if c.info.Types[e].Value != nil {
+		return true
+	}
+	id, ok := e.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	obj, ok := c.info.Uses[id].(*types.Var)
+	if !ok {
+		return false
+	}
+	free := false
+	ast.Inspect(c.fn, func(n ast.Node) bool {
+		r, ok := n.(*ast.RangeStmt)
+		if !ok || r.Tok != token.DEFINE || r.Value == nil || r.Value.Pos() != obj.Pos() {
+			return true
+		}
+		lit, ok := ast.Unparen(r.X).(*ast.CompositeLit)
+		if !ok || len(lit.Elts) == 0 || c.writes(r.Body)[id.Name] {
+			return false
+		}
+		free = true
+		for _, el := range lit.Elts {
+			if kv, ok := el.(*ast.KeyValueExpr); ok {
+				el = kv.Value
+			}
+			if c.info.Types[el].Value == nil {
+				free = false
+			}
+		}
+		return false
+	})
+	return free
 }
 
 // isTested reports whether operand, without conversions, is spelled like one of the tested expressions.
@@ -573,10 +754,13 @@ func (c *nanChecker) isNaNArg(e ast.Expr) ast.Expr {
 	return c.unconvert(call.Args[0])
 }
 
-// allNaNTests returns the arguments of every math.IsNaN call in cond, which guards the comparisons beside it.
+// allNaNTests returns the arguments of the math.IsNaN calls in cond, which guard the comparisons beside it, except under !: `!math.IsNaN(d) && d > tol` is false for a NaN d.
 func (c *nanChecker) allNaNTests(cond ast.Expr) []ast.Expr {
 	var args []ast.Expr
 	ast.Inspect(cond, func(n ast.Node) bool {
+		if u, ok := n.(*ast.UnaryExpr); ok && u.Op == token.NOT {
+			return false
+		}
 		if e, ok := n.(ast.Expr); ok {
 			if arg := c.isNaNArg(e); arg != nil {
 				args = append(args, arg)

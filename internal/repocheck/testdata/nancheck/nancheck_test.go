@@ -110,7 +110,58 @@ func TestTolerances(t *testing.T) {
 	if err := compare(got, want); err != nil {
 		t.Error(err)
 	}
+	// A comparison of test inputs that cannot be NaN selects cases and keeps its form; one that reads a result, or an input that can be NaN, is reported.
+	for _, zeta := range []float64{0, 0.5, 2} {
+		if zeta > 0 && (got != want) {
+			t.Errorf("zeta %v: got %v", zeta, got)
+		}
+		if zeta > 0 && got > want+1 { // want conj
+			t.Errorf("zeta %v: got %v", zeta, got)
+		}
+	}
+	for _, zeta := range []float64{0, math.NaN()} {
+		if zeta > 0 && got != want { // want conj
+			t.Errorf("zeta %v: got %v", zeta, got)
+		}
+	}
+	// A NaN test guards nothing under !, under a nested condition, after its operand changes, or out of its if's scope.
+	if !math.IsNaN(got) && got > 6 { // want conj
+		t.Errorf("got = %v", got)
+	}
+	if math.IsNaN(got) {
+		if found {
+			t.Fatal("got is NaN")
+		}
+	}
+	if got > 7 { // want
+		t.Errorf("got = %v", got)
+	}
+	again := got
+	if math.IsNaN(again) {
+		t.Fatal("again is NaN")
+	}
+	again = got * 3
+	if again > 8 { // want
+		t.Errorf("again = %v", again)
+	}
+	scoped := got
+	if scoped := got - 1; math.IsNaN(scoped) {
+		t.Fatal("scoped is NaN")
+	}
+	if scoped > 9 { // want
+		t.Errorf("scoped = %v", scoped)
+	}
+	vals := []float64{got}
+	if math.IsNaN(vals[0]) {
+		t.Fatal("vals[0] is NaN")
+	}
+	refill(vals)
+	if vals[0] > 10 { // want
+		t.Errorf("vals[0] = %v", vals[0])
+	}
 }
+
+func refill(v []float64) { v[0] = math.NaN() }
 
 // TestAccumulators covers running maxima and minima: NaN skips `if d > worst { worst = d }`, so a check that reads worst later passes.
 func TestAccumulators(t *testing.T) {
