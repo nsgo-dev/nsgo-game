@@ -323,7 +323,7 @@ go tool game render [flags] <scene.yaml>
 | --- | --- | --- |
 | `-bounces int` | `3` | path tracer indirect bounces |
 | `-camera string` |  | camera object ID |
-| `-fps int` |  | frame rate of a -frames sequence |
+| `-fps int` |  | frame rate of a -frames sequence, or of the motion blur of a path-traced still (default the scene's render.fps, or 24) |
 | `-frames int` |  | number of timeline frames to write; frame k is posed at k/fps seconds |
 | `-in string` |  | project directory from which the scene's paths start |
 | `-msaa int` | `1` | software renderer sample count |
