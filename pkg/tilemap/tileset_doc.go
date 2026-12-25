@@ -374,6 +374,48 @@ func (m *Tilemap) ApplyTerrainRect(layerIndex, col, row, w, h int, terrainName s
 	return true
 }
 
+// ApplyTerrainCorners paints the cells of [col, col+w) × [row, row+h) in layerIndex with the named corner-mode terrain from the corners that hold it, using ApplyCornerAutotile, returning false when no tileset of m defines the terrain, its mode is not AutotileCorner, corner is nil or layerIndex is out of range.
+//
+// To change some corners of a painted map, pass a corner function that returns their new state and TerrainCorner for the others, with a rectangle holding every cell that touches them.
+func (m *Tilemap) ApplyTerrainCorners(layerIndex, col, row, w, h int, terrainName string, corner func(col, row int) bool) bool {
+	if m == nil || layerIndex < 0 || layerIndex >= len(m.Layers) || corner == nil {
+		return false
+	}
+	t := m.Terrain(terrainName)
+	if t == nil || t.Autotile.Mode != AutotileCorner {
+		return false
+	}
+	m.ApplyCornerAutotile(layerIndex, col, row, w, h, t.Autotile, corner, t.Contains)
+	return true
+}
+
+// TerrainCorner reports whether the top-left corner of cell (col, row) holds the named corner-mode terrain, as ApplyCornerAutotile numbers corners, read from the tiles painted in the cells that share it. It is false when no tileset of m defines the terrain or its mode is not AutotileCorner.
+func (m *Tilemap) TerrainCorner(layerIndex, col, row int, terrainName string) bool {
+	if m == nil || layerIndex < 0 || layerIndex >= len(m.Layers) {
+		return false
+	}
+	t := m.Terrain(terrainName)
+	if t == nil || t.Autotile.Mode != AutotileCorner {
+		return false
+	}
+	near := m.AutotileNeighbors(col, row)
+	for _, c := range [4]struct {
+		cell [2]int
+		bit  uint8
+	}{{[2]int{col, row}, MaskNorthWest}, {near[0], MaskSouthWest}, {near[6], MaskNorthEast}, {near[7], MaskSouthEast}} {
+		gid := m.TileAt(layerIndex, c.cell[0], c.cell[1])
+		if gid == 0 {
+			continue
+		}
+		for mask, g := range t.Autotile.Tiles {
+			if g == gid && mask&c.bit != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ReconcileChunkTerrain stitches autotile seams around coord for the named terrain in layerIndex using ReconcileChunkAutotile, returning false when the terrain is not defined on any tileset of m or layerIndex is out of range.
 func (m *Tilemap) ReconcileChunkTerrain(layerIndex int, coord ChunkCoord, terrainName string) bool {
 	if m == nil || layerIndex < 0 || layerIndex >= len(m.Layers) {
