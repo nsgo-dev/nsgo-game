@@ -11,6 +11,8 @@ import (
 
 // lodGroup is the level chain of a glTF node whose MSFT_lod alternates have drawables below them. The node's own drawable and every drawable below the node and its alternates point to it (Drawable.lodGroup), so render3d.Queue culls and LOD-selects them by one box around them all and they switch level together.
 type lodGroup struct {
+	// node is the scene3d node of that glTF node, which the nodes below its alternates are built under.
+	node *scene3d.Node
 	// ratios and dists are each level's PartLOD.MinScreenRatio and MaxDistance, level 0 first.
 	ratios, dists []float32
 	// skinned reports that the node's own drawable is skinned. AppendDrawItems gives such a drawable no levels, so it keeps the whole group at level 0.
@@ -221,8 +223,8 @@ type lodScope struct {
 	nodes map[int]int
 }
 
-// lodAlternateGroup returns the group of node ni, whose coarser levels coarse switch at ratios and dists, and the nodes to build below its alternates, or nil when the alternates bring no drawables. It records what is left out in g.lodProblems.
-func (g *gltfObject) lodAlternateGroup(ni int, consumed map[int]bool, ratios, dists []float32) (*lodGroup, map[int]int) {
+// lodAlternateGroup returns the group of node ni, built as at, whose coarser levels coarse switch at ratios and dists, and the nodes to build below its alternates, or nil when the alternates bring no drawables. It records what is left out in g.lodProblems.
+func (g *gltfObject) lodAlternateGroup(ni int, at *scene3d.Node, consumed map[int]bool, ratios, dists []float32) (*lodGroup, map[int]int) {
 	plan := planLODAlternates(g.doc, ni, consumed)
 	gn := &g.doc.Nodes[ni]
 	if len(plan.parents) > 0 && g.lodAlternatesOff != "" {
@@ -234,7 +236,7 @@ func (g *gltfObject) lodAlternateGroup(ni int, consumed map[int]bool, ratios, di
 		return nil, nil
 	}
 	skinned := lodNodeDraws(g.doc, ni) && gn.Skin >= 0 && gn.Skin < len(g.doc.Skins)
-	return &lodGroup{ratios: ratios, dists: dists, skinned: skinned}, plan.parents
+	return &lodGroup{node: at, ratios: ratios, dists: dists, skinned: skinned}, plan.parents
 }
 
 // hideEmptyLevels makes attachPartLODs hide a node of a lodGroup at the levels whose alternate has no geometry of its own, rather than leave them out: the drawables below the alternate stand for the whole node there.

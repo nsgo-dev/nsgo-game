@@ -3167,7 +3167,7 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 		g.lodScope = lodScope{}
 		ratios, dists = resolveThresholds(1+len(coarseNodes), thresholdSidecar, screenCoverage)
 		if !isSocket {
-			group, alternates = g.lodAlternateGroup(ni, consumed, ratios, dists)
+			group, alternates = g.lodAlternateGroup(ni, at, consumed, ratios, dists)
 		}
 	}
 	// joinLODs makes d, which the node draws, switch level with the chain it belongs to.
