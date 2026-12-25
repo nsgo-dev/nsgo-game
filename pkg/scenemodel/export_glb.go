@@ -2903,13 +2903,19 @@ func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, 
 		sig.Write(d.MeshExtras)
 	}
 
+	if level == 0 && d.MeshName != "" {
+		// Drawables share a mesh only when they agree on its name.
+		sig.WriteString(":n")
+		sig.WriteString(strconv.Quote(d.MeshName))
+	}
+
 	key := sig.String()
 	if idx, ok := e.meshCache[key]; ok {
 		return idx, nil
 	}
 	meshIdx := len(e.meshes)
-	name := ""
-	if d.Node != nil {
+	name := d.MeshName
+	if name == "" && d.Node != nil {
 		name = d.Node.Name
 	}
 	if name == "" {

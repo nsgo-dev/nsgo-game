@@ -186,6 +186,9 @@ func (b *builder) queueEnvelopeSkins(o *sceneformat.ObjectDoc, n *scene3d.Node, 
 			ExtraCullMargin: first.ExtraCullMargin,
 			SkipOcclusion:   first.SkipOcclusion,
 		}
+		if len(g.drawables) == 1 {
+			consolidated.MeshName = first.MeshName
+		}
 		for _, d := range g.drawables {
 			if len(consolidated.morphRawNames) == 0 && len(d.morphRawNames) > 0 {
 				consolidated.morphRawNames = d.morphRawNames

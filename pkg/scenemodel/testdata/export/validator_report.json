@@ -20,8 +20,8 @@
       "numWarnings": 0
     },
     "composite.glb": {
-      "sha256": "306ae51e1ca250f747ae1dfc6606fea7b3c080ae14a49133b71c82a076470549",
-      "byteLength": 41784,
+      "sha256": "7433710446c6f774324f72a62ae5bc0f7c62d98a193c15071987321e6d697ecc",
+      "byteLength": 41772,
       "numErrors": 0,
       "numWarnings": 0
     },
@@ -50,8 +50,8 @@
       "numWarnings": 0
     },
     "meshopt.glb": {
-      "sha256": "c0f87e96cbf87ee5249b832e6c1e5413176efe986bd6ac26e88ac3a6f08ff408",
-      "byteLength": 22972,
+      "sha256": "d063fa9fd06e5520683d1900a95b33b1b28de7a40bc4395274473dbd8401f128",
+      "byteLength": 22960,
       "numErrors": 0,
       "numWarnings": 0
     },
@@ -62,14 +62,14 @@
       "numWarnings": 0
     },
     "variants.glb": {
-      "sha256": "4de9fb507fefc92771774501550494bcff92a7dad1914055faca04fbd791e30f",
-      "byteLength": 3924,
+      "sha256": "553408a19651fb93f5d25ac404a236cd18c9feb4602cacc0bbc708a642d1c9c9",
+      "byteLength": 3932,
       "numErrors": 0,
       "numWarnings": 0
     },
     "material_layers.glb": {
-      "sha256": "06ec973a1ec2c085b37e26c86e28f443f6c5bd3d5b3b4701ae8afb008553a99f",
-      "byteLength": 6292,
+      "sha256": "effbe42b99714b4d830845a956d6e972cfc79c1c4a9b12a65d2240e6dc50d309",
+      "byteLength": 6300,
       "numErrors": 0,
       "numWarnings": 0
     },
