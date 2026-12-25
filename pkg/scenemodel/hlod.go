@@ -569,11 +569,15 @@ func buildHLODVisibilityWiring(
 }
 
 func hlodBakePartFromScenePart(objectID string, p *Part, worldMat math3d.Mat4) render3d.HLODBakePart {
-	mesh := p.Mesh
+	m := &p.Material
+	mesh := withVertexUVs(p.Mesh, vertexUVSet(m))
 	if len(p.VertexColors) == len(mesh.Positions) && len(mesh.LinearColors) == 0 {
 		mesh.LinearColors = p.VertexColors
 	}
-	m := &p.Material
+	uvTransform, uvRotation := m.UVTransform, m.UVRotation
+	if _, ok := sharedUVs(m); ok {
+		uvTransform, uvRotation = materialUVTransform(m)
+	}
 	texImg := func(t *Texture) image.Image {
 		if t == nil {
 			return nil
@@ -605,8 +609,8 @@ func hlodBakePartFromScenePart(objectID string, p *Part, worldMat math3d.Mat4) r
 		EmissiveTexture:   texImg(m.EmissiveTexture),
 		OcclusionTexture:  texImg(m.OcclusionTexture),
 		OcclusionStrength: clampUnit(m.OcclusionStrength),
-		UVTransform:       m.UVTransform,
-		UVRotation:        m.UVRotation,
+		UVTransform:       uvTransform,
+		UVRotation:        uvRotation,
 		AlphaMode:         m.AlphaMode,
 		AlphaCutoff:       clampUnit(m.AlphaCutoff),
 		DoubleSided:       m.DoubleSided,

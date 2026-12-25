@@ -1234,7 +1234,7 @@ func (p *GPUPicker) prepareDraws(entries []GPUPickEntry, _ bool) ([]gpuPickDraw,
 				alphaMask := part.Material.AlphaMode == render3d.AlphaMask || e.AlphaMask
 				alphaFac := part.Material.BaseColor.W
 				alphaCut := sanitizeAlphaCutoff(part.Material.AlphaCutoff)
-				uvTrans := part.Material.UVTransform
+				uvTrans, _ := materialUVTransform(&part.Material)
 				var texBG *gpu.BindGroup
 				if alphaMask {
 					if e.HasAlphaFactor {

@@ -24,5 +24,5 @@ Status: implemented
 ## Consequences
 
 - Turned textures and `TEXCOORD_1` maps match between the rasterizer and the path tracer, and lightmaps bounce light off the right texels.
-- A skinned part whose maps use different transforms, or a base color on set 1 with other maps on set 0, still loses the raw first set when the loader bakes the UVs (#5170).
+- [A UV set all maps share](2026-12-26-shared-uv-set-5170.md) draws on the standard path. A skinned part whose maps use different transforms, or a base color on set 1 with other maps on set 0, still loses the raw first set when the loader bakes the UVs (#5170).
 - Testing: `map_uvs_internal_test.go` compares each map, the alpha mask on every GPU path and displacement with the same maps on a mesh whose UVs were mapped beforehand, and `slot_uv_tangents_test.go` checks the loader.

@@ -738,9 +738,13 @@ func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, p
 			col[2] *= c.Z
 			col = sanitizePerMatColor(col, col[3])
 		}
+		uvTransform := sanitizeUVTransform(m.UVTransform)
 		var uvRot float32
 		if isFinite32(m.UVRotation) {
 			uvRot = m.UVRotation
+		}
+		if _, ok := sharedUVs(m); ok {
+			uvTransform, uvRot = materialUVTransform(m)
 		}
 		dw := aKey.depthWrite
 		mcMat := render3d.MatcapMaterial{
@@ -754,7 +758,7 @@ func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, p
 			DoubleSided:   m.DoubleSided,
 			DepthWrite:    &dw,
 			NoDepthTest:   m.NoDepthTest,
-			UVTransform:   sanitizeUVTransform(m.UVTransform),
+			UVTransform:   uvTransform,
 			UVRotation:    uvRot,
 		}
 		var err error

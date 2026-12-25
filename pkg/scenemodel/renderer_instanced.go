@@ -12,11 +12,13 @@ import (
 
 // gpuInstancedPart is one part of an instanced drawable: its mesh and material slots, shared except for the morph mesh of a part with targets, and its draw uniform, drawn with the foliage pipelines for every instance in the drawable's instance buffers.
 type gpuInstancedPart struct {
-	part       *Part
-	meshSlot   uint32
-	matSlot    uint32
-	hasMesh    bool
-	hasMat     bool
+	part     *Part
+	meshSlot uint32
+	matSlot  uint32
+	hasMesh  bool
+	hasMat   bool
+	// uvSet is the UV set the mesh holds as its vertex UVs (vertexUVSet).
+	uvSet      uint8
 	pipelineID uint32
 	draw       partDraw
 	// animBuf is the all-zero FoliageAnimUniform the foliage pipelines read, which leaves the instances undeformed by foliage wind and interactors.
@@ -67,7 +69,7 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 		if !p.materialKey.valid && b.Materials > 0 && int(p.MaterialID) >= b.Materials {
 			return fail(fmt.Errorf("scenemodel: object %q material ID %d is out of range for %d materials", d.Object, p.MaterialID, b.Materials))
 		}
-		gp := gpuInstancedPart{part: p, pipelineID: DrawPipeline(p.Material), vertices: uint32(len(p.Mesh.Positions))}
+		gp := gpuInstancedPart{part: p, pipelineID: DrawPipeline(p.Material), uvSet: vertexUVSet(&p.Material), vertices: uint32(len(p.Mesh.Positions))}
 		gp.triangles = uint32(len(p.Mesh.Indices) / 3)
 		if len(p.Mesh.Indices) == 0 {
 			gp.triangles = uint32(len(p.Mesh.Positions) / 3)
@@ -80,9 +82,9 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 		var meshSlot uint32
 		if p.morph != nil {
 			// The mesh is the drawable's own, since another drawable may draw the same MeshID at other weights. The instanced pipelines read no tangents, vertex colors or outline, so it goes without them.
-			meshSlot, err = r.acquireMorphMesh(d.Object, *partMorph(p), d.morphWeights, p.Mesh, nil, false, false, nil)
+			meshSlot, err = r.acquireMorphMesh(d.Object, *partMorph(p), d.morphWeights, p.Mesh, nil, false, false, nil, gp.uvSet)
 		} else {
-			meshSlot, _, err = r.acquireMesh(d.Object, makeMeshResKey(b, p.meshKey, p.MeshID, false), p.Mesh, nil, false, false, needsTangents(&p.Material), handleRef{}, false)
+			meshSlot, _, err = r.acquireMesh(d.Object, makeMeshResKey(b, p.meshKey, p.MeshID, false).withVertexUVSet(p), p.Mesh, nil, false, false, needsTangents(&p.Material), handleRef{}, false)
 		}
 		if err != nil {
 			r.releaseMaterial(matSlot)

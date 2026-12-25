@@ -567,7 +567,7 @@ func (r *Renderer) setupTerrains(label string, opts RendererOptions) error {
 					gp.matSlot = matSlot
 					gp.hasMat = true
 
-					meshSlot, _, err := r.acquireMesh(t.Object, makeMeshResKey(r.built, fp.meshKey, fp.MeshID, false), fp.Mesh, nil, false, false, needsTangents(&fp.Material), handleRef{}, false)
+					meshSlot, _, err := r.acquireMesh(t.Object, makeMeshResKey(r.built, fp.meshKey, fp.MeshID, false).withVertexUVSet(&fp.Part), fp.Mesh, nil, false, false, needsTangents(&fp.Material), handleRef{}, false)
 					if err != nil {
 						return fmt.Errorf("scenemodel: terrain %q foliage %q mesh: %w", t.Object, fl.Name, err)
 					}
@@ -666,7 +666,7 @@ func foliageDrawUniform(p *Part) render3d.PBRDrawUniform {
 		u.Emissive.W = 1
 	}
 	u.AlphaHash = m.AlphaHash && m.AlphaMode != render3d.AlphaBlend
-	u.UVTransform = sanitizeUVTransform(m.UVTransform)
+	u.UVTransform, _ = materialUVTransform(m)
 	u.Triplanar = m.Triplanar
 	u.NoReceiveShadow = p.NoReceiveShadow || m.NoReceiveShadow
 	return u

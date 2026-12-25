@@ -21,6 +21,47 @@ func meshUVSet(m *render3d.Mesh, set int) []math3d.Vec2 {
 	return nil
 }
 
+// drawnUVSet returns the UV set of m a part whose vertex UVs hold set set is drawn with: set, or 0 when m does not have it for every vertex.
+func drawnUVSet(m *render3d.Mesh, set uint8) int {
+	if set != 0 && len(meshUVSet(m, int(set))) == len(m.Positions) {
+		return int(set)
+	}
+	return 0
+}
+
+// vertexUVs returns the UVs of m a part whose vertex UVs hold set set uploads (drawnUVSet).
+func vertexUVs(m *render3d.Mesh, set uint8) []math3d.Vec2 {
+	return meshUVSet(m, drawnUVSet(m, set))
+}
+
+// withVertexUVs returns m with the UVs vertexUVs returns for set.
+func withVertexUVs(m render3d.Mesh, set uint8) render3d.Mesh {
+	m.UVs = vertexUVs(&m, set)
+	return m
+}
+
+// morphWithVertexUVs returns mm with the UVs vertexUVs returns for set as its base's UVs, and their deltas as those of set 0, which render3d.GPUMorphMesh draws.
+func morphWithVertexUVs(mm render3d.MorphMesh, set uint8) render3d.MorphMesh {
+	s := drawnUVSet(&mm.Base, set)
+	if s == 0 {
+		return mm
+	}
+	mm.Base = withVertexUVs(mm.Base, set)
+	mm.Targets = slices.Clone(mm.Targets)
+	for i := range mm.Targets {
+		t := &mm.Targets[i]
+		var deltas []math3d.Vec2
+		if s < len(t.TexCoords) {
+			deltas = t.TexCoords[s]
+		}
+		if len(t.TexCoords) != 0 {
+			t.TexCoords = slices.Clone(t.TexCoords)
+			t.TexCoords[0] = deltas
+		}
+	}
+	return mm
+}
+
 // setMeshUVSet makes uvs UV set set of m, as meshUVSet numbers it, copying ExtraUVs first so a mesh sharing it is not changed. A set m does not have is left out.
 func setMeshUVSet(m *render3d.Mesh, set int, uvs []math3d.Vec2) {
 	switch {

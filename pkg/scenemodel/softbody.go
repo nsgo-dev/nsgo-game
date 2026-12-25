@@ -277,14 +277,15 @@ func (r *Renderer) syncSoftBodyPart(pr *partRecord, ref handleRef) error {
 		return nil
 	}
 	if pr.softTopo == sb.topology && sm.colored == nil && sm.gpu != nil && sm.gpu.Valid() {
-		scratch, err := sm.gpu.UpdateVertices(r.dev, p.Mesh, r.clothVertexScratch)
+		mesh := withVertexUVs(p.Mesh, pr.uvSet)
+		scratch, err := sm.gpu.UpdateVertices(r.dev, mesh, r.clothVertexScratch)
 		if err != nil {
 			return fmt.Errorf("scenemodel: softBody3d %q vertices: %w", d.Object, err)
 		}
 		r.clothVertexScratch = scratch
 		if sm.outlineGPU != nil && sm.outlineGPU.Valid() {
-			outlineMesh := p.Mesh
-			if smoothed, sErr := render3d.SmoothOutlineNormals(p.Mesh); sErr == nil {
+			outlineMesh := mesh
+			if smoothed, sErr := render3d.SmoothOutlineNormals(mesh); sErr == nil {
 				outlineMesh = smoothed
 			}
 			scratch, err = sm.outlineGPU.UpdateVertices(r.dev, outlineMesh, r.clothVertexScratch)

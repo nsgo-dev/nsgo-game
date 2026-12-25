@@ -2127,6 +2127,48 @@ func (r *Renderer) ensureColoredLightmapPipelines(groups uint16) error {
 	return nil
 }
 
+// lmMeshKey names a lightmap mesh of a handle: the mesh it was made from, whether it carries vertex colors and the UV set its vertex UVs hold.
+type lmMeshKey struct {
+	meshID  uint32
+	colored bool
+	uvSet   uint8
+}
+
+// handleLightmapMesh returns the lightmap mesh of p, a part of object obj in he, whose vertex UVs hold UV set uvSet, uploading it the first time a part of the handle needs it. The handle owns it until it is released, so a part whose material moves between two sets takes back the one it had.
+func (r *Renderer) handleLightmapMesh(he *handleEntry, obj string, p *Part, uvSet uint8) (*render3d.GPULightmapMesh, error) {
+	key := lmMeshKey{meshID: p.MeshID, colored: drawsVertexColors(p), uvSet: uvSet}
+	if m := he.lmMeshes[key]; m != nil {
+		return m, nil
+	}
+	mesh := render3d.LightmapMeshFromAttributes(p.Mesh.Positions, p.Mesh.Normals, vertexUVs(&p.Mesh, uvSet), p.Mesh.UV2s, p.Mesh.Indices)
+	upload, kind := render3d.UploadLightmapMesh, "mesh"
+	if key.colored {
+		mesh.Colors = p.VertexColors
+		upload, kind = render3d.UploadColoredLightmapMesh, "colored.mesh"
+	}
+	m, err := upload(nil, r.dev, mesh, render3d.MeshUpload{
+		Label:    fmt.Sprintf("%s.lm.%s.%s.%d", r.label, kind, obj, p.MeshID),
+		Retained: r.opts.Retained,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: object %q lightmap mesh: %w", obj, err)
+	}
+	if he.lmMeshes == nil {
+		he.lmMeshes = make(map[lmMeshKey]*render3d.GPULightmapMesh)
+	}
+	he.lmMeshes[key] = m
+	return m, nil
+}
+
+// lightmapTextureTransform returns the transform the lightmap pipelines give the vertex UVs of a part drawing m for its maps.
+func lightmapTextureTransform(m *Material) render3d.UVTransform {
+	if _, ok := sharedUVs(m); ok {
+		tf, _ := materialUVTransform(m)
+		return tf
+	}
+	return m.UVTransform
+}
+
 // setupHandleLightmaps uploads the GPULightmapMeshes, full PBR GPUMaterials, baked lightmap textures and per-part GPUPBRLightmap bindings of every part of the handle in slot carrying a baked lightmap. The handle owns them, and releaseHandle closes them.
 func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 	if err := r.ensureLightmapPipelines(r.pipeGroups | 1); err != nil {
@@ -2136,11 +2178,6 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 	he := &r.handles[slot]
 	var err error
 
-	type lmMeshKey struct {
-		meshID  uint32
-		colored bool
-	}
-	lmMeshes := make(map[lmMeshKey]*render3d.GPULightmapMesh)
 	var coloredLMGroups uint16
 	lmMaterials := make(map[uint32]*render3d.GPUMaterial)
 	// uploadedTex keys a texture by its alpha coverage cutoff too: a cutout base color's mips differ from the same image's plain box-filtered ones.
@@ -2232,27 +2269,9 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 			continue
 		}
 		colored := drawsVertexColors(p)
-		mk := lmMeshKey{meshID: p.MeshID, colored: colored}
-		lmMesh := lmMeshes[mk]
-		if lmMesh == nil {
-			mesh := render3d.LightmapMeshFromAttributes(p.Mesh.Positions, p.Mesh.Normals, p.Mesh.UVs, p.Mesh.UV2s, p.Mesh.Indices)
-			if colored {
-				mesh.Colors = p.VertexColors
-				lmMesh, err = render3d.UploadColoredLightmapMesh(nil, dev, mesh, render3d.MeshUpload{
-					Label:    fmt.Sprintf("%s.lm.colored.mesh.%d.%d", label, slot, p.MeshID),
-					Retained: retained,
-				})
-			} else {
-				lmMesh, err = render3d.UploadLightmapMesh(nil, dev, mesh, render3d.MeshUpload{
-					Label:    fmt.Sprintf("%s.lm.mesh.%d.%d", label, slot, p.MeshID),
-					Retained: retained,
-				})
-			}
-			if err != nil {
-				return fmt.Errorf("scenemodel: object %q lightmap mesh: %w", d.Object, err)
-			}
-			lmMeshes[mk] = lmMesh
-			he.lmMeshes = append(he.lmMeshes, lmMesh)
+		lmMesh, err := r.handleLightmapMesh(he, d.Object, p, pr.uvSet)
+		if err != nil {
+			return err
 		}
 		if colored {
 			coloredLMGroups |= 1 << pipelineGroup(partPipeline(p))
@@ -2331,7 +2350,7 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 			Shadowmask:          smTex,
 			ShadowmaskChannels:  r.resolvePartShadowmaskChannels(p.Lightmap),
 			// The material's own UV transform, apart from the lightmap atlas transform above.
-			TextureUVTransform: p.Material.UVTransform,
+			TextureUVTransform: lightmapTextureTransform(&p.Material),
 		}
 		gpuLM, err := render3d.NewGPUPBRLightmap(nil, dev, cfg, render3d.PBRLightmapOptions{
 			Label:                      fmt.Sprintf("%s.lm.draw.%d.%d", label, slot, i),
@@ -2384,8 +2403,7 @@ func (r *Renderer) releaseHandleLightmaps(he *handleEntry) {
 	for _, s := range he.lmSamplers {
 		_ = s.Close()
 	}
-	clear(he.lmMeshes)
-	he.lmMeshes = he.lmMeshes[:0]
+	he.lmMeshes = nil
 	clear(he.lmMaterials)
 	he.lmMaterials = he.lmMaterials[:0]
 	clear(he.lmTextures)
@@ -4244,12 +4262,7 @@ func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRD
 	u.AlphaHash = m.AlphaHash && m.AlphaMode != render3d.AlphaBlend
 	u.Layer = layer
 	u.Fade = fade
-	u.UVTransform = sanitizeUVTransform(m.UVTransform)
-	if isFinite32(m.UVRotation) && m.UVRotation != 0 {
-		u.UVRotation = m.UVRotation
-	} else if isFinite32(m.UVTransform.Rotation) {
-		u.UVRotation = m.UVTransform.Rotation
-	}
+	u.UVTransform, u.UVRotation = materialUVTransform(m)
 	u.ObjectID = objectIDHash(d.Object)
 	u.Triplanar = m.Triplanar
 	u.NoReceiveShadow = d.NoReceiveShadow || p.NoReceiveShadow || m.NoReceiveShadow
@@ -4910,6 +4923,11 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 		return err
 	}
 	r.transFrameBG = nil
+	if writeGPU {
+		if err := r.syncVertexUVSets(); err != nil {
+			return err
+		}
+	}
 	r.syncMorphMeshes(writeGPU)
 
 	refPos := stereoReferencePos(eyes)
@@ -5269,21 +5287,22 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				if writeGPU && int(pr.meshSlot) < len(r.meshes) {
 					// A cloth part drawn with vertex colors, such as a mesh cloth keeping its glTF COLOR_0, draws from the colored mesh, and from the plain one, when present, in the passes that ignore colors.
 					if sm := r.meshes[pr.meshSlot]; sm != nil && (sm.gpu != nil && sm.gpu.Valid() || sm.colored != nil && sm.colored.Valid()) {
+						mesh := withVertexUVs(p.Mesh, pr.uvSet)
 						if sm.gpu != nil && sm.gpu.Valid() {
-							scratch, err := sm.gpu.UpdateVertices(r.dev, p.Mesh, r.clothVertexScratch)
+							scratch, err := sm.gpu.UpdateVertices(r.dev, mesh, r.clothVertexScratch)
 							if err != nil {
 								return fmt.Errorf("scenemodel: cloth %q vertices: %w", d.Object, err)
 							}
 							r.clothVertexScratch = scratch
 						}
 						if sm.colored != nil && sm.colored.Valid() {
-							cm := render3d.ColoredMesh{Positions: p.Mesh.Positions, Normals: p.Mesh.Normals, UVs: p.Mesh.UVs, Colors: p.VertexColors, Indices: p.Mesh.Indices}
+							cm := render3d.ColoredMesh{Positions: mesh.Positions, Normals: mesh.Normals, UVs: mesh.UVs, Colors: p.VertexColors, Indices: mesh.Indices}
 							r.clothVertexScratch = cm.AppendVertexData(r.clothVertexScratch[:0])
 							r.dev.WriteBuffer(sm.colored.VertexBuffer(), 0, r.clothVertexScratch)
 						}
 						if sm.outlineGPU != nil && sm.outlineGPU.Valid() {
-							outlineMesh := p.Mesh
-							if smoothed, sErr := smoothOutlineMesh(p.Mesh, sm.outlineWeights); sErr == nil {
+							outlineMesh := mesh
+							if smoothed, sErr := smoothOutlineMesh(mesh, sm.outlineWeights); sErr == nil {
 								outlineMesh = smoothed
 							}
 							scratch, err := sm.outlineGPU.UpdateVertices(r.dev, outlineMesh, r.clothVertexScratch)
@@ -5793,7 +5812,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		if writeGPU {
 			r.dev.WriteBuffer(pd.probeBuf, 0, probeEncoded)
 		}
-		if r.shading == ShadingLit && !pr.trans && pr.draw.lm == nil && !drawsToon(&p.Material) && (pr.skin == nil || !pr.skin.gpuActive() || pr.isUnskinnedLOD(rd.LODIndex)) && drawsSurfaceMaps(&p.Material) {
+		if r.shading == ShadingLit && !pr.trans && pr.draw.lm == nil && !drawsToon(&p.Material) && (pr.skin == nil || !pr.skin.gpuActive() || pr.isUnskinnedLOD(rd.LODIndex)) && pr.drawsSurfaceMaps() {
 			if err := r.syncSurfaceMapPart(pr, rd, world, &u, &pu, skyCube, writeGPU); err != nil {
 				return fmt.Errorf("scenemodel: surface maps for %q: %w", d.Object, err)
 			}
@@ -6210,12 +6229,13 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 // shadowCutout returns the mesh and alpha the alpha-masked or alpha-hashed part pr, drawn with mesh slot sm, is drawn with as a shadow cutout caster: its colored mesh when it draws vertex colors, and the base color texture, sampler, alpha, cutoff, hash and UV mapping its main pass discards fragments by.
 func (r *Renderer) shadowCutout(pr *partRecord, sm *sharedMesh) (render3d.ShadowCutoutMesh, render3d.ShadowCutout) {
 	m := &pr.part.Material
+	uvTransform, _ := materialUVTransform(m)
 	cut := render3d.ShadowCutout{
 		Texture:     r.white,
 		Sampler:     r.defaultSampler,
 		Alpha:       min(max(m.BaseColor.W, 0), 1),
 		Hash:        m.AlphaHash && m.AlphaMode != render3d.AlphaBlend,
-		UVTransform: sanitizeUVTransform(m.UVTransform),
+		UVTransform: uvTransform,
 		Triplanar:   m.Triplanar,
 	}
 	if m.AlphaMode == render3d.AlphaMask {
