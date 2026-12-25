@@ -366,10 +366,11 @@ func cellGID(v int64) uint32 {
 	return uint32(v & int64(tilemap.TileIDMask))
 }
 
-// applyTerrainCell places (placed=true) or removes (placed=false) terrain t at (col, row) in values (w x h)
-// and updates that cell and its 8 surrounding terrain neighbors using the exact same rules as tilemap.Tilemap.SetAutotile.
+// applyTerrainCell places (placed=true) or removes (placed=false) terrain t at (col, row) in values, the cells of the grid tm,
+// and updates that cell and its surrounding terrain neighbors using the exact same rules as tilemap.Tilemap.SetAutotile.
 // It updates values in place and returns only the cells whose tile value changed.
-func applyTerrainCell(values []int64, w, h, col, row int, placed bool, t *tilemap.Terrain) []tileChange {
+func applyTerrainCell(values []int64, tm *sceneformat.TilemapDoc, col, row int, placed bool, t *tilemap.Terrain) []tileChange {
+	w, h := tm.Width, tm.Height
 	if t == nil || col < 0 || row < 0 || col >= w || row >= h || len(values) != w*h {
 		return nil
 	}
@@ -377,28 +378,12 @@ func applyTerrainCell(values []int64, w, h, col, row int, placed bool, t *tilema
 		return c >= 0 && r >= 0 && c < w && r < h
 	}
 	extend := t.Autotile.Edge == tilemap.AutotileEdgeExtend
+	grid := tm.Projection()
 
-	// Snapshot the 5x5 neighborhood around (col, row) so the target and its 8 neighbors all evaluate against consistent post-edit membership.
-	var grid [5][5]bool
-	for dy := -2; dy <= 2; dy++ {
-		for dx := -2; dx <= 2; dx++ {
-			nc, nr := col+dx, row+dy
-			if dx == 0 && dy == 0 {
-				grid[dy+2][dx+2] = placed
-				continue
-			}
-			if inBounds(nc, nr) {
-				grid[dy+2][dx+2] = t.Contains(cellGID(values[nr*w+nc]))
-			} else {
-				grid[dy+2][dx+2] = extend
-			}
-		}
-	}
-
+	// Membership after the edit, so the target and its neighbors all evaluate against it.
 	match := func(c, r int) bool {
-		dx, dy := c-col, r-row
-		if dx >= -2 && dx <= 2 && dy >= -2 && dy <= 2 {
-			return grid[dy+2][dx+2]
+		if c == col && r == row {
+			return placed
 		}
 		if !inBounds(c, r) {
 			return extend
@@ -406,36 +391,26 @@ func applyTerrainCell(values []int64, w, h, col, row int, placed bool, t *tilema
 		return t.Contains(cellGID(values[r*w+c]))
 	}
 
-	var changes []tileChange
+	// Compute every tile before writing so edits never disturb neighbor evaluation.
+	changes := make([]tileChange, 0, 9)
 	setCell := func(c, r int, newGID int64) {
 		idx := r*w + c
-		oldGID := values[idx]
-		if oldGID == newGID {
-			return
+		if values[idx] != newGID {
+			changes = append(changes, tileChange{index: idx, oldGID: values[idx], newGID: newGID})
 		}
-		values[idx] = newGID
-		changes = append(changes, tileChange{index: idx, oldGID: oldGID, newGID: newGID})
 	}
-
 	if !placed {
 		setCell(col, row, 0)
 	} else {
-		mask := t.Autotile.ComputeMask(match, col, row)
-		setCell(col, row, int64(t.Autotile.Tile(mask)))
+		setCell(col, row, int64(t.Autotile.Tile(grid.AutotileMask(t.Autotile, match, col, row))))
 	}
-
-	for dy := -1; dy <= 1; dy++ {
-		for dx := -1; dx <= 1; dx++ {
-			if dx == 0 && dy == 0 {
-				continue
-			}
-			nc, nr := col+dx, row+dy
-			if !inBounds(nc, nr) || !grid[dy+2][dx+2] {
-				continue
-			}
-			mask := t.Autotile.ComputeMask(match, nc, nr)
-			setCell(nc, nr, int64(t.Autotile.Tile(mask)))
+	for _, n := range grid.AutotileNeighbors(col, row) {
+		if inBounds(n[0], n[1]) && match(n[0], n[1]) {
+			setCell(n[0], n[1], int64(t.Autotile.Tile(grid.AutotileMask(t.Autotile, match, n[0], n[1]))))
 		}
+	}
+	for _, c := range changes {
+		values[c.index] = c.newGID
 	}
 	return changes
 }
@@ -467,7 +442,7 @@ func (e *Editor) editTerrainCell(layer string, col, row int, terrainName string,
 	}
 	e.exitTileReviewBeforePreview()
 	values := g.values()
-	changes := applyTerrainCell(values, g.tm.Width, g.tm.Height, col, row, placed, t)
+	changes := applyTerrainCell(values, g.tm, col, row, placed, t)
 	if len(changes) == 0 {
 		return nil
 	}

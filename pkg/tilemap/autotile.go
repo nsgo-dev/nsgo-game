@@ -144,7 +144,7 @@ func ComputeMaskCorner(match func(col, row int) bool, col, row int) uint8 {
 	return mask
 }
 
-// ComputeMask computes the neighbor bitmask at (col, row) using s.Mode (ComputeMask4 for Autotile4, ComputeMask8 for Autotile8, ComputeMaskCorner for AutotileCorner).
+// ComputeMask computes the neighbor bitmask at (col, row) using s.Mode (ComputeMask4 for Autotile4, ComputeMask8 for Autotile8, ComputeMaskCorner for AutotileCorner), on a grid whose rows and columns are not staggered; Tilemap.AutotileMask follows a map's Orientation.
 func (s AutotileSet) ComputeMask(match func(col, row int) bool, col, row int) uint8 {
 	switch s.Mode {
 	case Autotile8:
@@ -155,8 +155,63 @@ func (s AutotileSet) ComputeMask(match func(col, row int) bool, col, row int) ui
 	return ComputeMask4(match, col, row)
 }
 
-func (s AutotileSet) computeMask(match func(col, row int) bool, col, row int) uint8 {
-	return s.ComputeMask(match, col, row)
+// autotileOffsets are the cells around (0, 0) on an unstaggered grid, clockwise from north.
+var autotileOffsets = [8][2]int{{0, -1}, {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}}
+
+// AutotileNeighbors returns the 8 cells whose terrain shapes the tile of (col, row), and whose tiles it shapes in turn, clockwise from the one mask bit MaskNorth stands for: north, northeast, east, southeast, south, southwest, west, northwest.
+//
+// On orthogonal and isometric maps these are the 8 cells around (col, row) in the grid. On staggered and hexagonal maps they are the ones Tiled's terrain brush uses, whatever shape the hexagons have: north, east, south and west are the cells to the upper right, lower right, lower left and upper left, as the sides of a diamond are named on an isometric map, and the other four are the cells across its right, bottom, left and top corners.
+func (m *Tilemap) AutotileNeighbors(col, row int) [8][2]int {
+	if !m.staggers() {
+		out := autotileOffsets
+		for i := range out {
+			out[i][0] += col
+			out[i][1] += row
+		}
+		return out
+	}
+	if m.StaggerAxis == StaggerX {
+		// up is the row of the upper neighbors in the columns beside col.
+		up := row - 1
+		if isStaggered(col, m.StaggerIndex) {
+			up = row
+		}
+		return [8][2]int{{col + 1, up}, {col + 2, row}, {col + 1, up + 1}, {col, row + 1}, {col - 1, up + 1}, {col - 2, row}, {col - 1, up}, {col, row - 1}}
+	}
+	// left is the column of the left neighbors in the rows beside row.
+	left := col - 1
+	if isStaggered(row, m.StaggerIndex) {
+		left = col
+	}
+	return [8][2]int{{left + 1, row - 1}, {col + 1, row}, {left + 1, row + 1}, {col, row + 2}, {left, row + 1}, {col - 1, row}, {left, row - 1}, {col, row - 2}}
+}
+
+// AutotileMask computes the neighbor bitmask of cell (col, row) for set as AutotileSet.ComputeMask does, reading the cells AutotileNeighbors gives for the map's Orientation.
+func (m *Tilemap) AutotileMask(set AutotileSet, match func(col, row int) bool, col, row int) uint8 {
+	if match == nil || !m.staggers() {
+		return set.ComputeMask(match, col, row)
+	}
+	near := m.AutotileNeighbors(col, row)
+	return set.ComputeMask(func(dc, dr int) bool {
+		for i, o := range autotileOffsets {
+			if o[0] == dc && o[1] == dr {
+				return match(near[i][0], near[i][1])
+			}
+		}
+		return false
+	}, 0, 0)
+}
+
+func (m *Tilemap) staggers() bool {
+	return m.Orientation == OrientationStaggered || m.Orientation == OrientationHexagonal
+}
+
+// autotileReach is the largest column or row distance of an AutotileNeighbors cell.
+func (m *Tilemap) autotileReach() int {
+	if m.staggers() {
+		return 2
+	}
+	return 1
 }
 
 // ValidTerrainMask reports whether mask is a valid neighbor bitmask for mode: for Autotile4 only the four cardinal bits (N, E, S, W) may be set; for AutotileCorner only the four corner bits (NE, SE, SW, NW) may be set; for Autotile8 each diagonal corner bit may only be set when both adjacent cardinal bits are also set.
@@ -311,7 +366,7 @@ func (m *Tilemap) ApplyAutotile(layerIndex int, set AutotileSet, terrainID func(
 			return member[cellKey{col: c, row: r}]
 		}
 		for _, k := range cells {
-			mask := set.computeMask(match, k.col, k.row)
+			mask := m.AutotileMask(set, match, k.col, k.row)
 			m.SetTile(layerIndex, k.col, k.row, set.Tile(mask))
 		}
 		return
@@ -346,19 +401,19 @@ func (m *Tilemap) ApplyAutotile(layerIndex int, set AutotileSet, terrainID func(
 			if !member[rowStart+c] {
 				continue
 			}
-			mask := set.computeMask(match, c, r)
+			mask := m.AutotileMask(set, match, c, r)
 			m.SetTile(layerIndex, c, r, set.Tile(mask))
 		}
 	}
 }
 
 // ApplyAutotileRect updates every terrain cell inside the rectangle [col, col+w) × [row, row+h) in layerIndex
-// using set's bitmask-to-GID mapping while reading neighbor cells up to 1 tile outside the rectangle across
+// using set's bitmask-to-GID mapping while reading neighbor cells outside the rectangle, up to 1 tile away or 2 on staggered and hexagonal maps, across
 // loaded chunk boundaries (on chunked layers) or clamped to layer bounds (on dense layers).
 //
 // On a dense layer, cells beyond the layer's edge count as the terrain when set.Edge is AutotileEdgeExtend, and as empty otherwise, as in ApplyAutotile.
 //
-// Unrelated chunks outside the 1-tile padded rectangle are never scanned or modified.
+// Unrelated chunks outside that padded rectangle are never scanned or modified.
 // terrainID reports whether a raw tile GID belongs to the terrain (nil treats any non-zero GID as terrain).
 func (m *Tilemap) ApplyAutotileRect(layerIndex, col, row, w, h int, set AutotileSet, terrainID func(gid uint32) bool) {
 	if m == nil || layerIndex < 0 || layerIndex >= len(m.Layers) || w <= 0 || h <= 0 {
@@ -396,9 +451,10 @@ func (m *Tilemap) ApplyAutotileRect(layerIndex, col, row, w, h int, set Autotile
 			return
 		}
 
-		// Snapshot terrain membership only in the 1-tile padded window around the target rect.
-		px0, py0 := x0-1, y0-1
-		px1, py1 := x1+1, y1+1
+		// Snapshot terrain membership only in the padded window around the target rect.
+		pad := m.autotileReach()
+		px0, py0 := x0-pad, y0-pad
+		px1, py1 := x1+pad, y1+pad
 		pw, ph := px1-px0, py1-py0
 		member := make([]bool, pw*ph)
 		padMinCX := px0 >> g.shift
@@ -442,7 +498,7 @@ func (m *Tilemap) ApplyAutotileRect(layerIndex, col, row, w, h int, set Autotile
 				if !member[mRow+(c-px0)] {
 					continue
 				}
-				mask := set.computeMask(match, c, r)
+				mask := m.AutotileMask(set, match, c, r)
 				if nextGID := set.Tile(mask); m.TileAt(layerIndex, c, r) != nextGID {
 					m.SetTile(layerIndex, c, r, nextGID)
 				}
@@ -462,10 +518,11 @@ func (m *Tilemap) ApplyAutotileRect(layerIndex, col, row, w, h int, set Autotile
 	if x0 >= x1 || y0 >= y1 {
 		return
 	}
-	px0 := max(0, x0-1)
-	py0 := max(0, y0-1)
-	px1 := min(lw, x1+1)
-	py1 := min(lh, y1+1)
+	pad := m.autotileReach()
+	px0 := max(0, x0-pad)
+	py0 := max(0, y0-pad)
+	px1 := min(lw, x1+pad)
+	py1 := min(lh, y1+pad)
 	pw, ph := px1-px0, py1-py0
 	member := make([]bool, pw*ph)
 	for r := py0; r < py1; r++ {
@@ -494,7 +551,7 @@ func (m *Tilemap) ApplyAutotileRect(layerIndex, col, row, w, h int, set Autotile
 			if !member[mRow+(c-px0)] {
 				continue
 			}
-			mask := set.computeMask(match, c, r)
+			mask := m.AutotileMask(set, match, c, r)
 			m.SetTile(layerIndex, c, r, set.Tile(mask))
 		}
 	}
@@ -506,6 +563,8 @@ func (m *Tilemap) ApplyAutotileRect(layerIndex, col, row, w, h int, set Autotile
 //   - the 1-tile perimeter of coord (when coord is loaded),
 //   - the adjacent 1-tile border strips of its 4 orthogonal loaded neighbors, and
 //   - for Autotile8 (47-tile blob) and AutotileCorner (16-tile corner), the single touching corner cell of each of its 4 diagonal loaded neighbors.
+//
+// On staggered and hexagonal maps, whose masks reach 2 cells, it updates the 2-tile band on each side of coord's border instead.
 //
 // Interior tiles of coord and unrelated chunks are never scanned or modified.
 // terrainID reports whether a raw tile GID belongs to the terrain (nil treats any non-zero GID as terrain).
@@ -541,57 +600,73 @@ func (m *Tilemap) ReconcileChunkAutotile(layerIndex int, coord ChunkCoord, set A
 		}
 	}
 
-	// 1. 1-tile perimeter of coord itself (if loaded).
-	if ch := g.chunks[coord]; ch != nil && ch.nonEmpty > 0 {
-		for lx := range sz {
-			addChunkCell(ch, lx, 0, baseCol+lx, baseRow)
+	if reach := m.autotileReach(); reach > 1 {
+		// A mask reads cells up to reach away here, so the seam is a band that wide on both sides of coord's border.
+		for ly := -reach; ly < sz+reach; ly++ {
+			for lx := -reach; lx < sz+reach; lx++ {
+				if lx == reach && ly >= reach && ly < sz-reach && sz > 2*reach {
+					lx = sz - reach
+				}
+				col, row := baseCol+lx, baseRow+ly
+				cc, cx, cy := g.tileToChunk(col, row)
+				if ch := g.chunks[cc]; ch != nil && ch.nonEmpty > 0 {
+					addChunkCell(ch, cx, cy, col, row)
+				}
+			}
 		}
-		if sz > 1 {
+	} else {
+		// 1. 1-tile perimeter of coord itself (if loaded).
+		if ch := g.chunks[coord]; ch != nil && ch.nonEmpty > 0 {
 			for lx := range sz {
-				addChunkCell(ch, lx, sz-1, baseCol+lx, baseRow+sz-1)
+				addChunkCell(ch, lx, 0, baseCol+lx, baseRow)
 			}
-			for ly := 1; ly < sz-1; ly++ {
-				addChunkCell(ch, 0, ly, baseCol, baseRow+ly)
-				addChunkCell(ch, sz-1, ly, baseCol+sz-1, baseRow+ly)
+			if sz > 1 {
+				for lx := range sz {
+					addChunkCell(ch, lx, sz-1, baseCol+lx, baseRow+sz-1)
+				}
+				for ly := 1; ly < sz-1; ly++ {
+					addChunkCell(ch, 0, ly, baseCol, baseRow+ly)
+					addChunkCell(ch, sz-1, ly, baseCol+sz-1, baseRow+ly)
+				}
 			}
 		}
-	}
 
-	// 2. Adjacent 1-tile border strips of the 4 orthogonal loaded neighbors.
-	if ch := g.chunks[ChunkCoord{X: coord.X, Y: coord.Y - 1}]; ch != nil && ch.nonEmpty > 0 {
-		for lx := range sz {
-			addChunkCell(ch, lx, sz-1, baseCol+lx, baseRow-1)
+		// 2. Adjacent 1-tile border strips of the 4 orthogonal loaded neighbors.
+		if ch := g.chunks[ChunkCoord{X: coord.X, Y: coord.Y - 1}]; ch != nil && ch.nonEmpty > 0 {
+			for lx := range sz {
+				addChunkCell(ch, lx, sz-1, baseCol+lx, baseRow-1)
+			}
 		}
-	}
-	if ch := g.chunks[ChunkCoord{X: coord.X, Y: coord.Y + 1}]; ch != nil && ch.nonEmpty > 0 {
-		for lx := range sz {
-			addChunkCell(ch, lx, 0, baseCol+lx, baseRow+sz)
+		if ch := g.chunks[ChunkCoord{X: coord.X, Y: coord.Y + 1}]; ch != nil && ch.nonEmpty > 0 {
+			for lx := range sz {
+				addChunkCell(ch, lx, 0, baseCol+lx, baseRow+sz)
+			}
 		}
-	}
-	if ch := g.chunks[ChunkCoord{X: coord.X - 1, Y: coord.Y}]; ch != nil && ch.nonEmpty > 0 {
-		for ly := range sz {
-			addChunkCell(ch, sz-1, ly, baseCol-1, baseRow+ly)
+		if ch := g.chunks[ChunkCoord{X: coord.X - 1, Y: coord.Y}]; ch != nil && ch.nonEmpty > 0 {
+			for ly := range sz {
+				addChunkCell(ch, sz-1, ly, baseCol-1, baseRow+ly)
+			}
 		}
-	}
-	if ch := g.chunks[ChunkCoord{X: coord.X + 1, Y: coord.Y}]; ch != nil && ch.nonEmpty > 0 {
-		for ly := range sz {
-			addChunkCell(ch, 0, ly, baseCol+sz, baseRow+ly)
+		if ch := g.chunks[ChunkCoord{X: coord.X + 1, Y: coord.Y}]; ch != nil && ch.nonEmpty > 0 {
+			for ly := range sz {
+				addChunkCell(ch, 0, ly, baseCol+sz, baseRow+ly)
+			}
 		}
-	}
 
-	// 3. Touching corner cells of the 4 diagonal loaded neighbors (Autotile8 and AutotileCorner, whose masks read diagonal cells).
-	if set.Mode == Autotile8 || set.Mode == AutotileCorner {
-		if ch := g.chunks[ChunkCoord{X: coord.X - 1, Y: coord.Y - 1}]; ch != nil && ch.nonEmpty > 0 {
-			addChunkCell(ch, sz-1, sz-1, baseCol-1, baseRow-1)
-		}
-		if ch := g.chunks[ChunkCoord{X: coord.X + 1, Y: coord.Y - 1}]; ch != nil && ch.nonEmpty > 0 {
-			addChunkCell(ch, 0, sz-1, baseCol+sz, baseRow-1)
-		}
-		if ch := g.chunks[ChunkCoord{X: coord.X - 1, Y: coord.Y + 1}]; ch != nil && ch.nonEmpty > 0 {
-			addChunkCell(ch, sz-1, 0, baseCol-1, baseRow+sz)
-		}
-		if ch := g.chunks[ChunkCoord{X: coord.X + 1, Y: coord.Y + 1}]; ch != nil && ch.nonEmpty > 0 {
-			addChunkCell(ch, 0, 0, baseCol+sz, baseRow+sz)
+		// 3. Touching corner cells of the 4 diagonal loaded neighbors (Autotile8 and AutotileCorner, whose masks read diagonal cells).
+		if set.Mode == Autotile8 || set.Mode == AutotileCorner {
+			if ch := g.chunks[ChunkCoord{X: coord.X - 1, Y: coord.Y - 1}]; ch != nil && ch.nonEmpty > 0 {
+				addChunkCell(ch, sz-1, sz-1, baseCol-1, baseRow-1)
+			}
+			if ch := g.chunks[ChunkCoord{X: coord.X + 1, Y: coord.Y - 1}]; ch != nil && ch.nonEmpty > 0 {
+				addChunkCell(ch, 0, sz-1, baseCol+sz, baseRow-1)
+			}
+			if ch := g.chunks[ChunkCoord{X: coord.X - 1, Y: coord.Y + 1}]; ch != nil && ch.nonEmpty > 0 {
+				addChunkCell(ch, sz-1, 0, baseCol-1, baseRow+sz)
+			}
+			if ch := g.chunks[ChunkCoord{X: coord.X + 1, Y: coord.Y + 1}]; ch != nil && ch.nonEmpty > 0 {
+				addChunkCell(ch, 0, 0, baseCol+sz, baseRow+sz)
+			}
 		}
 	}
 
@@ -620,7 +695,7 @@ func (m *Tilemap) ReconcileChunkAutotile(layerIndex int, coord ChunkCoord, set A
 	// Compute all masks before writing so edits never disturb neighbor evaluation.
 	masks := make([]uint8, len(targets))
 	for i, k := range targets {
-		masks[i] = set.computeMask(match, k.col, k.row)
+		masks[i] = m.AutotileMask(set, match, k.col, k.row)
 	}
 	for i, k := range targets {
 		if nextGID := set.Tile(masks[i]); m.TileAt(layerIndex, k.col, k.row) != nextGID {
@@ -629,7 +704,7 @@ func (m *Tilemap) ReconcileChunkAutotile(layerIndex int, coord ChunkCoord, set A
 	}
 }
 
-// SetAutotile places (placed=true) or removes (placed=false) a terrain tile at (col, row) in layerIndex and updates that cell and all 8 surrounding terrain neighbors cleanly.
+// SetAutotile places (placed=true) or removes (placed=false) a terrain tile at (col, row) in layerIndex and updates that cell and its terrain neighbors (AutotileNeighbors) cleanly.
 //
 // Cells beyond a bounded layer's edge count as the terrain when set.Edge is AutotileEdgeExtend, and as empty otherwise.
 //
@@ -652,27 +727,10 @@ func (m *Tilemap) SetAutotile(layerIndex, col, row int, placed bool, set Autotil
 	}
 	extend := set.Edge == AutotileEdgeExtend
 
-	// Snapshot the 5x5 neighborhood around (col, row) so the target and its 8 neighbors all evaluate against consistent post-edit membership.
-	var grid [5][5]bool
-	for dy := -2; dy <= 2; dy++ {
-		for dx := -2; dx <= 2; dx++ {
-			nc, nr := col+dx, row+dy
-			if dx == 0 && dy == 0 {
-				grid[dy+2][dx+2] = placed
-				continue
-			}
-			if inBounds(nc, nr) {
-				grid[dy+2][dx+2] = terrainID(m.TileAt(layerIndex, nc, nr))
-			} else {
-				grid[dy+2][dx+2] = extend
-			}
-		}
-	}
-
+	// Membership after the edit, so the target and its neighbors all evaluate against it.
 	match := func(c, r int) bool {
-		dx, dy := c-col, r-row
-		if dx >= -2 && dx <= 2 && dy >= -2 && dy <= 2 {
-			return grid[dy+2][dx+2]
+		if c == col && r == row {
+			return placed
 		}
 		if !inBounds(c, r) {
 			return extend
@@ -680,27 +738,22 @@ func (m *Tilemap) SetAutotile(layerIndex, col, row int, placed bool, set Autotil
 		return terrainID(m.TileAt(layerIndex, c, r))
 	}
 
-	if !placed {
-		m.SetTile(layerIndex, col, row, 0)
-	} else {
-		mask := set.computeMask(match, col, row)
-		m.SetTile(layerIndex, col, row, set.Tile(mask))
+	// Compute every mask before writing so edits never disturb neighbor evaluation.
+	type edit struct {
+		col, row int
+		gid      uint32
 	}
-
-	for dy := -1; dy <= 1; dy++ {
-		for dx := -1; dx <= 1; dx++ {
-			if dx == 0 && dy == 0 {
-				continue
-			}
-			nc, nr := col+dx, row+dy
-			if !inBounds(nc, nr) {
-				continue
-			}
-			if !grid[dy+2][dx+2] {
-				continue
-			}
-			mask := set.computeMask(match, nc, nr)
-			m.SetTile(layerIndex, nc, nr, set.Tile(mask))
+	edits := make([]edit, 1, 9)
+	edits[0] = edit{col: col, row: row}
+	if placed {
+		edits[0].gid = set.Tile(m.AutotileMask(set, match, col, row))
+	}
+	for _, n := range m.AutotileNeighbors(col, row) {
+		if inBounds(n[0], n[1]) && match(n[0], n[1]) {
+			edits = append(edits, edit{col: n[0], row: n[1], gid: set.Tile(m.AutotileMask(set, match, n[0], n[1]))})
 		}
+	}
+	for _, e := range edits {
+		m.SetTile(layerIndex, e.col, e.row, e.gid)
 	}
 }
