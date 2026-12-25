@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-`Drawable.morphedPartBounds` blends a part at the drawable's weights under the same condition as `PosedMesh`, and `WorldBounds` uses it for every part that no skin moves: those of plain and instanced drawables, and an unskinned part of a skinned drawable. A part with no active target still costs only its rest bounds.
+`Drawable.morphedPartBounds` blends a part at the drawable's weights under the same condition as `PosedMesh`, and `WorldBounds` uses it for every part that no skin moves: those of plain and instanced drawables, and, through `Drawable.posePart`, an unskinned part of a skinned drawable. A part with no active target still costs only its rest bounds.
 
 An instanced drawable contributes only its morphed shape at every instance, which is what Renderer [draws](2026-12-25-instanced-morph-weights-5150.md).
 

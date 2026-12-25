@@ -184,7 +184,7 @@ func (s *Skin) WorldBounds(jointMatrices []math3d.Mat4) math3d.AABB {
 	return out
 }
 
-// SyncNodeBounds updates s.Node's LocalBounds (and any attached *scene3d.MeshCollider) to enclose the current posed mesh, so scene3d picking and BVH raycasts follow the deformed pose. When jointMatrices is nil, s's current JointMatrices are evaluated first.
+// SyncNodeBounds updates s.Node's LocalBounds (and any attached *scene3d.MeshCollider) to enclose the current posed mesh at s.Drawable's current morph weights, so scene3d picking and BVH raycasts follow the deformed pose. When jointMatrices is nil, s's current JointMatrices are evaluated first.
 func (s *Skin) SyncNodeBounds(jointMatrices []math3d.Mat4) {
 	if s == nil || s.Node == nil || s.Drawable == nil || len(s.Drawable.Parts) == 0 {
 		return
@@ -225,6 +225,7 @@ func (s *Skin) syncNodeBoundsWithDeformed(deformedWorldBounds math3d.AABB, defor
 	s.Node.SetLocalBounds(deformedWorldBounds.Transform(invW))
 }
 
+// updateMeshCollider refills mc with the triangles of s.Drawable's parts in s.Node's space, whose inverse world matrix is invW, and returns the world-space bounds of their vertices. A part's vertices are those in deformedParts, already morphed and skinned, or else its vertices at the current morph weights skinned by jointMatrices.
 func (s *Skin) updateMeshCollider(mc *scene3d.MeshCollider, invW math3d.Mat4, jointMatrices []math3d.Mat4, deformedParts [][]math3d.Vec3) math3d.AABB {
 	if s.Drawable == nil {
 		return math3d.AABBEmpty()
@@ -253,15 +254,15 @@ func (s *Skin) updateMeshCollider(mc *scene3d.MeshCollider, invW math3d.Mat4, jo
 		if pi < len(deformedParts) && len(deformedParts[pi]) == len(m.Positions) {
 			preDeformed = deformedParts[pi]
 		}
+		src := preDeformed
+		if src == nil {
+			// The joints move the morphed vertices, so at their rest pose the part still draws morphed.
+			src = s.Drawable.drawnPositions(p)
+		}
 		posAt := func(vi uint32) math3d.Vec3 {
-			var pos math3d.Vec3
-			switch {
-			case preDeformed != nil:
-				pos = preDeformed[vi]
-			case !allIdent && p.Skin != nil:
-				pos, _ = render3d.SkinVertex(m.Positions[vi], math3d.Vec3{}, p.Skin.Joints[vi], p.Skin.Weights[vi], jointMatrices)
-			default:
-				pos = m.Positions[vi]
+			pos := src[vi]
+			if preDeformed == nil && !allIdent && p.Skin != nil {
+				pos, _ = render3d.SkinVertex(pos, math3d.Vec3{}, p.Skin.Joints[vi], p.Skin.Weights[vi], jointMatrices)
 			}
 			worldBounds = worldBounds.ExpandPoint(pos)
 			return invW.TransformPoint(pos)
@@ -282,7 +283,7 @@ func (s *Skin) updateMeshCollider(mc *scene3d.MeshCollider, invW math3d.Mat4, jo
 	return worldBounds
 }
 
-// UpdateSkinBounds updates the LocalBounds (and any attached *scene3d.MeshCollider) of every skinned node in b to follow its joints' current pose, so scene3d picking and raycasts reflect joint motion even without calling Renderer.Prepare. It covers the envelope skins in b.Skins and every drawable skinned by a glTF skin (Drawable.Skin), whose node gets the bounds and triangles of its parts posed as Renderer poses them.
+// UpdateSkinBounds updates the LocalBounds (and any attached *scene3d.MeshCollider) of every skinned node in b to follow its joints' current pose and its drawable's morph weights, so scene3d picking and raycasts reflect both even without calling Renderer.Prepare. It covers the envelope skins in b.Skins and every drawable skinned by a glTF skin (Drawable.Skin), whose node gets the bounds and triangles of its parts posed as Renderer poses them.
 func (b *Built) UpdateSkinBounds() {
 	if b == nil {
 		return
@@ -305,12 +306,13 @@ type skinScratch struct {
 	pos, nrm, morphPos, morphNrm []math3d.Vec3
 }
 
-// posePart returns the positions of part pi of d skinned by joints, after its morph targets when it has them, as Renderer.poseSkinnedPart poses them, and their bounds, in d's draw space (its node's space, or world space for a WorldSpace skin). joints are d.Skin.JointMatrices(_, d.Node). The positions live in sc until the next call. A part without a PartSkin, or whose PartSkin does not cover every vertex, gives its rest mesh.
+// posePart returns the positions of part pi of d skinned by joints, after its morph targets when it has them, as Renderer.poseSkinnedPart poses them, and their bounds, in d's draw space (its node's space, or world space for a WorldSpace skin). joints are d.Skin.JointMatrices(_, d.Node). The positions live in sc until the next call. A part without a PartSkin, or whose PartSkin does not cover every vertex, gives its vertices at the morph weights, which no joint moves.
 func (d *Drawable) posePart(pi int, joints []math3d.Mat4, sc *skinScratch) ([]math3d.Vec3, math3d.AABB) {
 	p := &d.Parts[pi]
 	n := len(p.Mesh.Positions)
 	if p.Skin == nil || len(p.Skin.Joints) != n || len(p.Skin.Weights) != n {
-		return p.Mesh.Positions, p.Mesh.Bounds()
+		pos := d.morphedPartPositions(pi, sc)
+		return pos, render3d.Mesh{Positions: pos}.Bounds()
 	}
 	src := &p.Mesh
 	if p.morph != nil {

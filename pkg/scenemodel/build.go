@@ -708,7 +708,7 @@ type Part struct {
 	materialKey   materialKey
 	morph         *render3d.MorphMesh
 	morphRawNames []string
-	// morphBounds caches the bounds of Mesh at the drawable's morph weights for AppendDrawItems.
+	// morphBounds caches the bounds of Mesh at the drawable's morph weights for AppendDrawItems, and its vertices for the mesh collider of an envelope skin.
 	morphBounds morphBoundsCache
 	// materialName is the source glTF material's name, which ExportGLB writes and SourceMaterialName returns; it is empty for unnamed and default glTF materials and for material files.
 	materialName string
@@ -5431,11 +5431,12 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 	return dst
 }
 
-// morphBoundsCache holds the bounds drawnBounds measured for a mesh: src and gen are the targets and the drawable's morphGen it measured them at, src nil before the first time.
+// morphBoundsCache holds the bounds drawnBounds measured for a mesh: src and gen are the targets and the drawable's morphGen it measured them at, src nil before the first time. pos holds the blended vertices too once drawnPositions has asked for them, and stays nil in a part only its bounds are read of.
 type morphBoundsCache struct {
 	src    *render3d.MorphMesh
 	gen    uint64
 	bounds math3d.AABB
+	pos    []math3d.Vec3
 }
 
 // drawnBounds returns the bounds of mesh, the geometry of a part of d or of one of its LOD levels, with its morph targets mm (nil for none) at d's weights and before any skin moves it, in the space mesh is in. It blends the vertices again only after the weights or the targets change, or refreshPartGeometry clears c.
@@ -5445,13 +5446,32 @@ func (d *Drawable) drawnBounds(mesh *render3d.Mesh, mm *render3d.MorphMesh, c *m
 		return mesh.Bounds()
 	}
 	if c.src != mm || c.gen != d.morphGen {
-		pos, _ := evalMorphMeshCPU(partMorph(&Part{Mesh: *mesh, morph: mm}), d.morphWeights, nil, nil)
+		pos, _ := evalMorphMeshCPU(partMorph(&Part{Mesh: *mesh, morph: mm}), d.morphWeights, c.pos, nil)
 		if len(pos) != len(mesh.Positions) {
 			return mesh.Bounds()
 		}
-		*c = morphBoundsCache{src: mm, gen: d.morphGen, bounds: render3d.Mesh{Positions: pos}.Bounds()}
+		c.src, c.gen, c.bounds = mm, d.morphGen, render3d.Mesh{Positions: pos}.Bounds()
+		if c.pos != nil {
+			c.pos = pos
+		}
 	}
 	return c.bounds
+}
+
+// drawnPositions returns the vertices of p, a part of d, with its morph targets at d's weights and before any skin moves them, in the space p.Mesh is in: p.Mesh.Positions itself when no target moves them. The result is read-only. It is kept in p.morphBounds, so the vertices are blended again only when drawnBounds would measure them again.
+func (d *Drawable) drawnPositions(p *Part) []math3d.Vec3 {
+	mm, c := p.morph, &p.morphBounds
+	if mm == nil || !anyNonZero(d.morphWeights) && !anyNonZero(mm.Weights) {
+		return p.Mesh.Positions
+	}
+	if c.src != mm || c.gen != d.morphGen || len(c.pos) != len(p.Mesh.Positions) {
+		pos, _ := evalMorphMeshCPU(partMorph(p), d.morphWeights, c.pos, nil)
+		if len(pos) != len(p.Mesh.Positions) {
+			return p.Mesh.Positions
+		}
+		*c = morphBoundsCache{src: mm, gen: d.morphGen, bounds: render3d.Mesh{Positions: pos}.Bounds(), pos: pos}
+	}
+	return c.pos
 }
 
 // lodSynced reports whether the parts of d switch LOD level together because one of them is hidden at some level: a coarser level has fewer or more parts than d, or one of its levels draws with its own material as an item of its own (setPartLODLevels).

@@ -12,7 +12,7 @@ Status: implemented
 
 The result is cached in the `Part` or `PartLOD` under the targets and the drawable's `morphGen`, so vertices are blended once for each change of the weights or targets. An edit to the geometry changes neither, so `refreshPartGeometry` clears the cache for `Built.GeometryChanged`. The cache makes `AppendDrawItems` write to the `Built`; it already did, through `scene3d.Node.WorldMatrix`, so it was never safe to call concurrently.
 
-A skinned part takes the same measured box as the bind box `render3d.SkinnedBounds` moves by the joints. For an envelope skin that happens in `Skin.PartWorldBounds`, so `Skin.WorldBounds` and the node bounds `SyncNodeBounds` sets hold the morphed shape too.
+A skinned part takes the same measured box as the bind box `render3d.SkinnedBounds` moves by the joints. For an envelope skin that happens in `Skin.PartWorldBounds`, so `Skin.WorldBounds` and the node bounds `SyncNodeBounds` sets hold the morphed shape too. A node with a mesh collider takes its bounds from the collider's [morphed triangles](2026-12-25-skin-collider-morph-5168.md), whose vertices share this cache.
 
 ## Alternatives considered
 
