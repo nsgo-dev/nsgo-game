@@ -315,7 +315,11 @@ func TestMSFTLODAlternateBuildProblems(t *testing.T) {
 		want string
 	}{
 		{name: "import settings", doc: lodChildDoc(false, false), lods: []importsettings.ModelLOD{{MinScreenRatio: 0.3}, {Mesh: "Mid"}}, want: `the nodes below the MSFT_lod alternates of node "Body" are not drawn, because the model's import settings choose its LOD levels`},
-		{name: "object skin", doc: lodChildDoc(false, false), obj: sceneformat.ObjectDoc{Skin: &sceneformat.SkinDoc{Joints: []string{"hip"}}}, want: `the nodes below the MSFT_lod alternates of node "Body" are not drawn, because the object's skin deforms its finest level only`},
+		{name: "object skin", doc: func() *gltf.Document {
+			doc := lodChildDoc(false, false)
+			doc.Skins = nil // Build refuses an object skin on a model that has one of its own.
+			return doc
+		}(), obj: sceneformat.ObjectDoc{Skin: &sceneformat.SkinDoc{Joints: []string{"hip"}}}, want: `the nodes below the MSFT_lod alternates of node "Body" are not drawn, because the object's skin deforms its finest level only`},
 		{name: "joint that is not built", doc: func() *gltf.Document {
 			doc := lodChildDoc(true, false)
 			doc.Nodes = append(doc.Nodes, lodMaterialNode("Loose", -1))
