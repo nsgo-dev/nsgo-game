@@ -104,6 +104,23 @@ func gridTriangles(w, h int) []uint32 {
 	return idx
 }
 
+// joinedPieces returns n grids of different sizes joined into one list, each numbering its vertices from 0 in order of first use, so every piece starts at (0, 1, 2).
+func joinedPieces(n int) (joined []uint32, pieces [][]uint32) {
+	for p := 0; p < n; p++ {
+		piece := gridTriangles(6+p%5, 4+p%3)
+		ids := map[uint32]uint32{}
+		for i, v := range piece {
+			if _, ok := ids[v]; !ok {
+				ids[v] = uint32(len(ids))
+			}
+			piece[i] = ids[v]
+		}
+		pieces = append(pieces, piece)
+		joined = append(joined, piece...)
+	}
+	return joined, pieces
+}
+
 func sameTrianglesUpToRotation(got, want []uint32) bool {
 	if len(got) != len(want) {
 		return false
@@ -130,6 +147,7 @@ func TestEncodeIndexBufferRoundTrip(t *testing.T) {
 		large[i] = uint32(rng.IntN(1 << 30))
 	}
 	repeat := []uint32{0, 1, 2, 2, 1, 0, 0, 1, 2, 5, 5, 5, 0, 0, 0, 7, 3, 1}
+	joined, _ := joinedPieces(8)
 	cases := map[string][]uint32{
 		"empty":  nil,
 		"grid":   gridTriangles(40, 30),
@@ -138,10 +156,15 @@ func TestEncodeIndexBufferRoundTrip(t *testing.T) {
 		"repeat": repeat,
 		"tricky": {0, 1, 2, 2, 1, 3, 0, 1, 2, 2, 1, 5, 2, 1, 4},
 		"fans":   {0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 9, 8, 7, 100, 101, 102, 101, 100, 50},
+		"joined": joined,
+		// After the restart, 3 is both the next vertex and a FIFO entry of the first piece, and 9 is only a FIFO entry.
+		"stale": {0, 1, 2, 3, 4, 5, 9, 4, 3, 0, 1, 2, 2, 1, 3, 9, 4, 3, 3, 4, 5, 0, 1, 2, 0, 1, 2},
+		// The index that fills an empty FIFO.
+		"max": {0, 1, 2, 3, 4, 5, 0, 1, 2, 7, 9, math.MaxUint32, 2, 1, math.MaxUint32},
 	}
 	for name, idx := range cases {
 		for _, size := range []int{2, 4} {
-			if size == 2 && name == "large" {
+			if size == 2 && (name == "large" || name == "max") {
 				continue
 			}
 			enc, err := EncodeIndexBuffer(indexBytes(idx, size), len(idx), size)
@@ -161,6 +184,76 @@ func TestEncodeIndexBufferRoundTrip(t *testing.T) {
 	enc, _ := EncodeIndexBuffer(indexBytes(grid, 4), len(grid), 4)
 	if len(enc) > len(grid) {
 		t.Fatalf("grid: %d bytes for %d indices, want at most one byte per index", len(enc), len(grid))
+	}
+}
+
+func TestEncodeIndexBufferRestartMatchesReference(t *testing.T) {
+	idx := []uint32{0, 1, 2, 2, 1, 3, 4, 5, 6, 0, 1, 2, 2, 1, 3, 4, 5, 6}
+	want := append([]byte{0xe1, 0xf0, 0x10, 0xf0, 0xfe, 0x10, 0xf0, 0x00}, codeAux[:]...)
+	for _, size := range []int{2, 4} {
+		got, err := EncodeIndexBuffer(indexBytes(idx, size), len(idx), size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("size %d: encoded %x, want meshoptimizer's %x", size, got, want)
+		}
+	}
+}
+
+func TestEncodeIndexBufferJoinedPieces(t *testing.T) {
+	joined, pieces := joinedPieces(20)
+	for _, size := range []int{2, 4} {
+		enc, err := EncodeIndexBuffer(indexBytes(joined, size), len(joined), size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		separate := 0
+		for _, piece := range pieces {
+			e, err := EncodeIndexBuffer(indexBytes(piece, size), len(piece), size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			separate += len(e)
+		}
+		if len(enc) > separate {
+			t.Fatalf("size %d: %d bytes joined, want at most the %d of the pieces encoded separately", size, len(enc), separate)
+		}
+	}
+}
+
+// TestEncodeIndexBufferWithoutRestartUnchanged pins the output, taken before the encoder wrote restarts, for lists where none applies.
+func TestEncodeIndexBufferWithoutRestartUnchanged(t *testing.T) {
+	rng := rand.New(rand.NewPCG(19, 20))
+	random := make([]uint32, 3*500)
+	for i := range random {
+		random[i] = uint32(3 + rng.IntN(300))
+	}
+	h := sha256.New()
+	for _, idx := range [][]uint32{
+		gridTriangles(40, 30),
+		random,
+		// The first triangle, with next still at 0.
+		{0, 1, 2, 0, 2, 3, 0, 3, 4, 9, 8, 7, 100, 101, 102},
+		// (0, 1, 2) sharing an edge with a recent triangle.
+		{0, 1, 2, 2, 1, 0, 0, 1, 2, 5, 5, 5, 3, 4, 6},
+		// The same triangle rotated, or wound the other way.
+		{0, 1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 0, 9, 10, 11, 12, 13, 14, 2, 0, 1, 15, 16, 17, 0, 2, 1},
+		// (0, 1, 2) holding the next vertex, 1 or 2.
+		{0, 7, 8, 0, 1, 2, 3, 4, 5},
+		{0, 1, 7, 9, 0, 8, 0, 1, 2, 3, 4, 5},
+	} {
+		for _, size := range []int{2, 4} {
+			enc, err := EncodeIndexBuffer(indexBytes(idx, size), len(idx), size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Write(enc)
+		}
+	}
+	const want = "f6a8d614258a37a8b53f29441d41109811b131ad4a1603e1b506876405282981"
+	if got := hex.EncodeToString(h.Sum(nil)); got != want {
+		t.Fatalf("encoder output hash %s, want %s", got, want)
 	}
 }
 
@@ -441,6 +534,8 @@ func TestEncodeGolden(t *testing.T) {
 func FuzzEncodeIndexBuffer(f *testing.F) {
 	f.Add([]byte{0, 1, 2, 2, 1, 3, 0, 1, 2, 2, 1, 5, 2, 1, 4})
 	f.Add([]byte{0, 1, 2, 0, 2, 3, 0, 3, 4, 9, 8, 7, 5, 5, 5, 0, 0, 0})
+	f.Add([]byte{0, 1, 2, 2, 1, 3, 4, 5, 6, 0, 1, 2, 2, 1, 3, 6, 5, 4, 0, 1, 2, 3, 4, 5})
+	f.Add([]byte{0, 1, 2, 3, 4, 5, 9, 4, 3, 0, 1, 2, 9, 4, 3, 3, 4, 5, 0, 1, 2, 0, 1, 2})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		idx := make([]uint32, len(data)/3*3)
 		for i := range idx {
