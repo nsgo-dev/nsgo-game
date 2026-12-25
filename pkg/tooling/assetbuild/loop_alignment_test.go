@@ -140,14 +140,13 @@ func TestCompressedLoopsLandWhereAuthored(t *testing.T) {
 		format, ext string
 		srcRate     int
 		rate        int // the audio target's rate; 0 keeps the source's
-		bitrate     int // the audio target's bitrate in kbps; 0 for the default of 128, which afconvert refuses for mono AAC at 22050 Hz
 	}{
-		{"aac", "m4a", 44100, 0, 0},
-		{"aac", "m4a", 44100, 48000, 0},
-		{"aac", "m4a", 48000, 22050, 64},
-		{"mp3", "mp3", 44100, 0, 0},
-		{"mp3", "mp3", 44100, 48000, 0},
-		{"mp3", "mp3", 48000, 22050, 64},
+		{"aac", "m4a", 44100, 0},
+		{"aac", "m4a", 44100, 48000},
+		{"aac", "m4a", 48000, 22050},
+		{"mp3", "mp3", 44100, 0},
+		{"mp3", "mp3", 44100, 48000},
+		{"mp3", "mp3", 48000, 22050},
 	}
 	for _, c := range cases {
 		t.Run(fmt.Sprintf("%s %d to %d", c.format, c.srcRate, cmp.Or(c.rate, c.srcRate)), func(t *testing.T) {
@@ -167,9 +166,6 @@ func TestCompressedLoopsLandWhereAuthored(t *testing.T) {
 			target := "    - in: sfx/theme.wav\n      out: " + out + "\n      format: " + c.format + "\n"
 			if c.rate != 0 {
 				target += fmt.Sprintf("      rate: %d\n", c.rate)
-			}
-			if c.bitrate != 0 {
-				target += fmt.Sprintf("      bitrate: %d\n", c.bitrate)
 			}
 			writeFile(t, filepath.Join(root, "game.yaml"), []byte("version: 2\nname: Loop\nid: dev.example.loop\nappVersion: '1'\nwindow: {width: 320, height: 240}\nassets:\n  audio:\n"+target+"  manifest:\n    in: assets\n    out: gen/assets_gen.go\n"))
 			writeFile(t, filepath.Join(root, "sfx/theme.wav.import.yaml"), fmt.Appendf(nil, "version: 1\naudio: {format: %s, loop: {start: %d, end: %d}}\n", c.format, loop.Start, loop.End))
