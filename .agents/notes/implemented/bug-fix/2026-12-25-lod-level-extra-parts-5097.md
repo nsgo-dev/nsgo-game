@@ -29,5 +29,5 @@ The geometry would still be missing.
 ## Consequences
 
 - `Part.LODMaterial` names only the level's paired part; code that maps an `AppendDrawItems` item back to its geometry matches `MeshID` to find an extra part.
-- `SetLODMorphTargets` cannot give an extra part targets; those it loads from glTF work.
+- An extra part's morph targets have accessors of their own, `Drawable.LODExtraMorphTargets` and `SetLODExtraMorphTargets` ([level morph targets](../feature/2026-12-21-scenemodel-lod-morph-targets-4080.md)).
 - A `model` occluder takes the coarsest level's extra parts as well as its paired part, each as an occluder of its own.
