@@ -242,6 +242,55 @@ func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
 	}
 }
 
+// TestGPUSkinnedClippedShadowsMatchCPU requires clipping planes with ClipShadows to cut a GPU-skinned character's shadow as they cut a CPU-skinned one's in each shadow map, for an opaque caster, which casts through the cutout pipelines only because it is clipped, and for a masked one.
+func TestGPUSkinnedClippedShadowsMatchCPU(t *testing.T) {
+	light := func(b *scenemodel.Built, kind sceneformat.LightKind, pos math3d.Vec3) {
+		b.Lights[0].Doc = sceneformat.LightDoc{Kind: kind, Intensity: sceneformat.Float32(40), Range: 20, Shadows: true}
+		b.Lights[0].Node.SetPosition(pos)
+		b.Lights[0].Node.SetRotation(math3d.QuatIdentity())
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(*scenemodel.Built)
+	}{
+		{"directional", func(*scenemodel.Built) {}},
+		{"cascades", func(b *scenemodel.Built) { b.Lights[0].Doc.Shadow.Cascades = 2 }},
+		{"spot", func(b *scenemodel.Built) { light(b, sceneformat.LightSpot, math3d.Vec3{X: 1.5, Z: 4}) }},
+		{"point", func(b *scenemodel.Built) { light(b, sceneformat.LightPoint, math3d.Vec3{X: 1.5, Z: 3}) }},
+	} {
+		for _, masked := range []bool{false, true} {
+			name := tc.name
+			if masked {
+				name += " masked"
+			}
+			t.Run(name, func(t *testing.T) {
+				frame := func(disableGPU, clipShadows bool) (*image.RGBA, *scenemodel.Renderer) {
+					return skinPassFrame(t, disableGPU, scenemodel.RendererOptions{}, func(b *scenemodel.Built, d *scenemodel.Drawable) {
+						tc.setup(b)
+						if m := &d.Parts[0].Material; masked {
+							m.BaseColorTexture, m.AlphaMode, m.AlphaCutoff = skinPassHoles(), render3d.AlphaMask, 0.5
+						}
+					}, func(r *scenemodel.Renderer) {
+						r.SetClipPlanes(render3d.ClipPlanes{Planes: []render3d.ClipPlane{{Normal: math3d.Vec3{Y: -1}, Distance: 0.1}}, ClipShadows: clipShadows})
+					})
+				}
+				gpuImg, gr := frame(false, true)
+				cpuImg, _ := frame(true, true)
+				if s := gr.FramePrepStats(); s.CPUSkinnedParts != 0 {
+					t.Errorf("CPU-skinned parts %d by reason %v, want none", s.CPUSkinnedParts, s.CPUSkinnedBy)
+				}
+				if n := pixelsDiffer(gpuImg, cpuImg, 8); n > 12 {
+					t.Errorf("%d pixels differ between GPU and CPU skinning", n)
+				}
+				full, _ := frame(true, false)
+				if n := pixelsDiffer(cpuImg, full, 8); n < 40 {
+					t.Errorf("clipping the shadow changes %d pixels, want a visibly cut shadow", n)
+				}
+			})
+		}
+	}
+}
+
 // TestGPUSkinnedPassesMatchCPUAtCoarserLOD requires a character drawn at a coarser level with a subset of the joints to be the same picture on both skinning paths in the cel-shaded, outline, depth prepass, SSR and masked shadow passes.
 func TestGPUSkinnedPassesMatchCPUAtCoarserLOD(t *testing.T) {
 	setup := func(lod bool) func(*scenemodel.Built, *scenemodel.Drawable) {
