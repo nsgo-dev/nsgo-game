@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"math"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"testing"
@@ -578,35 +579,27 @@ func makeUnindexedFrom(src Input) Input {
 	return out
 }
 
-func float32ULPDiff(a, b float32) uint32 {
-	if a == b {
-		return 0
-	}
-	ua, ub := math.Float32bits(a), math.Float32bits(b)
-	// Map IEEE-754 float32 bits to lexicographically ordered uint32.
-	order := func(u uint32) uint32 {
-		if u&0x80000000 != 0 {
-			return ^u
-		}
-		return u | 0x80000000
-	}
-	oa, ob := order(ua), order(ub)
-	if oa > ob {
-		return oa - ob
-	}
-	return ob - oa
-}
-
-func assertVec3SlicesClose(t *testing.T, name string, got, want []math3d.Vec3, maxULP uint32) {
-	t.Helper()
-	if len(got) != len(want) {
-		t.Fatalf("%s len = %d, want %d", name, len(got), len(want))
-	}
-	for i := range got {
-		if d := max(float32ULPDiff(got[i].X, want[i].X), float32ULPDiff(got[i].Y, want[i].Y), float32ULPDiff(got[i].Z, want[i].Z)); d > maxULP {
-			t.Fatalf("%s[%d] = %v, want %v (ULP diff %d > %d)", name, i, got[i], want[i], d, maxULP)
+// makeTriangleSoup returns nTri triangles over nv scattered vertices with repeated corners and shared edges as they fall: edges of more than two triangles, degenerate triangles, attributes meeting several positions and, over many vertices, close to three edges per triangle, which outgrow the edge and midpoint tables.
+func makeTriangleSoup(nv, nTri int, skinned bool) Input {
+	r := rand.New(rand.NewPCG(uint64(nv), uint64(nTri)))
+	f := func() float32 { return r.Float32()*4 - 2 }
+	in := Input{Custom: []Attribute{{Components: 3}}}
+	for range nv {
+		in.Positions = append(in.Positions, math3d.Vec3{X: f(), Y: f(), Z: f()})
+		in.UVs = append(in.UVs, math3d.Vec2{X: f(), Y: f()})
+		in.UV2s = append(in.UV2s, math3d.Vec2{X: f(), Y: f()})
+		in.Colors = append(in.Colors, core.Color(r.Uint32()))
+		in.LinearColors = append(in.LinearColors, math3d.Vec4{X: f(), Y: f(), Z: f(), W: 1})
+		in.Custom[0].Data = append(in.Custom[0].Data, f(), f(), f())
+		if skinned {
+			in.Joints = append(in.Joints, [4]uint16{uint16(r.IntN(9)), uint16(r.IntN(9)), uint16(r.IntN(MaxJoints)), MaxJoints - 1})
+			in.Weights = append(in.Weights, math3d.Vec4{X: r.Float32(), Y: r.Float32(), Z: r.Float32()})
 		}
 	}
+	for range nTri * 3 {
+		in.Indices = append(in.Indices, uint32(r.IntN(nv)))
+	}
+	return in
 }
 
 func TestSubdivideBitExactParity(t *testing.T) {
@@ -626,8 +619,13 @@ func TestSubdivideBitExactParity(t *testing.T) {
 		{"open_grid_skinned_l2", makeOpenGrid(6, 5, true), 2},
 		{"unindexed_static_l2", makeUnindexedFrom(makeOpenGrid(5, 4, false)), 2},
 		{"unindexed_skinned_l2", makeUnindexedFrom(makeOpenGrid(5, 4, true)), 2},
+		{"unindexed_sphere_l1", makeUnindexedFrom(makeBenchSphere(12, 11, false)), 1},
 		{"degenerate_l1", makeDegenerateInput(), 1},
 		{"degenerate_l2", makeDegenerateInput(), 2},
+		{"nonmanifold_soup_l3", makeTriangleSoup(12, 40, false), 3},
+		{"nonmanifold_soup_skinned_l2", makeTriangleSoup(12, 40, true), 2},
+		{"sparse_soup_l2", makeTriangleSoup(3000, 1000, false), 2},
+		{"sparse_soup_skinned_l1", makeTriangleSoup(3000, 1000, true), 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -644,14 +642,11 @@ func TestSubdivideBitExactParity(t *testing.T) {
 				} else if h != firstHash {
 					t.Fatalf("pooled run %d hash %s != cold run hash %s", run, h, firstHash)
 				}
-				assertVec3SlicesClose(t, "Positions", got.Positions, want.Positions, 2)
-				if len(got.Normals) != len(want.Normals) {
-					t.Fatalf("run %d: Normals len = %d, want %d", run, len(got.Normals), len(want.Normals))
+				if !reflect.DeepEqual(got.Positions, want.Positions) {
+					t.Fatalf("run %d: Positions mismatch", run)
 				}
-				for i := range got.Normals {
-					if d := got.Normals[i].Sub(want.Normals[i]).Len(); d > 1e-6 {
-						t.Fatalf("run %d: Normals[%d] = %v, want %v (dist %g > 1e-6)", run, i, got.Normals[i], want.Normals[i], d)
-					}
+				if !reflect.DeepEqual(got.Normals, want.Normals) {
+					t.Fatalf("run %d: Normals mismatch", run)
 				}
 				if !reflect.DeepEqual(got.UVs, want.UVs) {
 					t.Fatalf("run %d: UVs mismatch", run)
