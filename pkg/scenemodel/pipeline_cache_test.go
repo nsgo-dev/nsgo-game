@@ -34,6 +34,25 @@ func TestNewRendererKeepsTheAttachedPipelineCache(t *testing.T) {
 	}
 }
 
+// TestNewRendererAttachesNoCacheToTheSoftwareGPU checks that NewRenderer leaves a software device without a pipeline cache: the software GPU runs the shader IR, so a cache would only translate every pipeline into the native backends' languages for nothing.
+func TestNewRendererAttachesNoCacheToTheSoftwareGPU(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+	_, built := buildLevel(t)
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	if dev.PipelineCache() != nil {
+		t.Fatal("NewRenderer attached a pipeline cache to the software GPU")
+	}
+	if got := r.PipelineCacheStats(); got != (gpu.PipelineCacheStats{}) {
+		t.Fatalf("PipelineCacheStats = %+v, want zero without a cache", got)
+	}
+}
+
 func TestSecondRendererOnTheSameCacheDirectoryCompilesNothing(t *testing.T) {
 	dir := t.TempDir()
 	first, err := gpu.NewPipelineCache(dir)
