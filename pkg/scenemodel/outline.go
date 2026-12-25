@@ -608,7 +608,15 @@ func (r *Renderer) drawOutlines(pass *gpu.RenderPass) {
 			continue
 		}
 		pd := r.partDrawFor(pr, rd)
+		var skinMesh *render3d.GPUFullSkinnedMesh
 		drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe)
+		if pr.gpuSkinned(rd.LODIndex) {
+			skinMesh = pr.skin.outlineMeshFor(rd.LODIndex)
+			drawPipe, drawBG = r.skinnedPassDraw(pr, pd, rd, pipe)
+			if skinMesh == nil {
+				continue
+			}
+		}
 		if drawPipe == nil || drawBG == nil {
 			continue
 		}
@@ -625,8 +633,13 @@ func (r *Renderer) drawOutlines(pass *gpu.RenderPass) {
 			pass.SetPipeline(drawPipe)
 			lastPipe = drawPipe
 		}
-		pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 		pass.SetBindGroup(BaseColorGroup, mat.outlineGroup)
+		if skinMesh != nil {
+			pr.skin.bindDraw(pass, render3d.PBRDrawGroup, drawBG)
+			skinMesh.Draw(pass)
+			continue
+		}
+		pass.SetBindGroup(render3d.PBRDrawGroup, drawBG)
 		mesh.outlineGPU.Draw(pass)
 	}
 	if boundCommon {

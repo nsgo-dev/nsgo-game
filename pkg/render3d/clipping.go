@@ -786,8 +786,8 @@ type shadowClipState struct {
 	capacity     int
 	used         int
 	slots        map[shadowClipUniformKey]uint32
-	pipes        [2][shadowCutoutPipeCount]*gpu.Pipeline
-	pipeTrackIDs [2][shadowCutoutPipeCount]uint64
+	pipes        [shadowCutoutVertexCount][shadowCutoutPipeCount]*gpu.Pipeline
+	pipeTrackIDs [shadowCutoutVertexCount][shadowCutoutPipeCount]uint64
 	retired      []shadowClipRetiredBuf
 	initialized  bool
 }
@@ -974,8 +974,8 @@ func (s *shadowClipState) slotOffset(cx *core.Scope, dev *gpu.Device, label stri
 	return off, true
 }
 
-func (s *shadowClipState) pipeline(cx *core.Scope, dev *gpu.Device, label string, base gpu.PipelineDesc, pre []*gpu.BindGroupLayout, casterLayout, texLayout *gpu.BindGroupLayout, colored bool, mode ShadowMode, mirrored bool) *gpu.Pipeline {
-	if dev == nil || dev.IsLost() || (cx != nil && cx.Disposed()) {
+func (s *shadowClipState) pipeline(cx *core.Scope, dev *gpu.Device, label string, base gpu.PipelineDesc, pre []*gpu.BindGroupLayout, casterLayout, texLayout *gpu.BindGroupLayout, v shadowCutoutVertex, mode ShadowMode, mirrored bool) *gpu.Pipeline {
+	if dev == nil || texLayout == nil || dev.IsLost() || (cx != nil && cx.Disposed()) {
 		return nil
 	}
 	variant := shadowCutoutPipeCull
@@ -986,32 +986,27 @@ func (s *shadowClipState) pipeline(cx *core.Scope, dev *gpu.Device, label string
 			variant = shadowCutoutPipeMirrored
 		}
 	}
-	ci := 0
-	if colored {
-		ci = 1
-	}
-	if p := s.pipes[ci][variant]; p != nil {
+	if p := s.pipes[v][variant]; p != nil {
 		if p.Valid() {
 			return p
 		}
 		_ = p.Close()
-		s.pipes[ci][variant] = nil
-		if id := s.pipeTrackIDs[ci][variant]; id != 0 {
+		s.pipes[v][variant] = nil
+		if id := s.pipeTrackIDs[v][variant]; id != 0 {
 			untrackGPUResource(id)
-			s.pipeTrackIDs[ci][variant] = 0
+			s.pipeTrackIDs[v][variant] = 0
 		}
 	}
-	mod, err := compileCachedWGSL(s.shader)
+	src, vertexEntry, layout, suffix, err := v.stage(s.shader, len(pre)+1)
+	if err != nil {
+		return nil
+	}
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil
 	}
 	desc := base
-	desc.Label = label + " clip pipeline"
-	vertexEntry, layout := "vs_shadow_cutout", MeshVertexLayout()
-	if colored {
-		vertexEntry, layout = "vs_shadow_cutout_colored", ColoredVertexLayout()
-		desc.Label += " colored"
-	}
+	desc.Label = label + " clip pipeline" + suffix
 	desc.Vertex = gpu.ShaderStage{Module: mod, EntryPoint: vertexEntry}
 	desc.Fragment = gpu.ShaderStage{Module: mod, EntryPoint: "fs_shadow_cutout"}
 	desc.VertexBuffers = []gpu.VertexBufferLayout{layout}
@@ -1031,8 +1026,8 @@ func (s *shadowClipState) pipeline(cx *core.Scope, dev *gpu.Device, label string
 	if err != nil || p == nil {
 		return nil
 	}
-	s.pipes[ci][variant] = p
-	s.pipeTrackIDs[ci][variant] = trackGPUResource(cx, GPUResource{
+	s.pipes[v][variant] = p
+	s.pipeTrackIDs[v][variant] = trackGPUResource(cx, GPUResource{
 		Label: desc.Label,
 		Kind:  GPUResourcePipeline,
 		Owner: "shadow_map",

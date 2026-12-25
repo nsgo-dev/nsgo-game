@@ -32,15 +32,77 @@ type ShadowCutout struct {
 	SecondaryClipPlanes *ClipPlanes
 }
 
-// ShadowCutoutMesh is a mesh a shadow map draws as a [ShadowCutout] caster: a [*GPUMesh], or a [*GPUColoredMesh] whose vertex color alpha multiplies the caster's alpha.
+// ShadowCutoutMesh is a mesh a shadow map draws as a [ShadowCutout] caster: a [*GPUMesh], a [*GPUColoredMesh] whose vertex color alpha multiplies the caster's alpha, or a [*SkinnedShadowCutoutMesh] the GPU skins.
 type ShadowCutoutMesh interface {
 	Valid() bool
 	Draw(pass *gpu.RenderPass)
 	shadowCutoutColored() bool
+	// shadowCutoutBones returns the bone texture the mesh is skinned with, or nil for a mesh drawn as it is.
+	shadowCutoutBones() *GPUBoneTexture
 }
 
 func (g *GPUMesh) shadowCutoutColored() bool        { return false }
 func (g *GPUColoredMesh) shadowCutoutColored() bool { return true }
+
+func (g *GPUMesh) shadowCutoutBones() *GPUBoneTexture        { return nil }
+func (g *GPUColoredMesh) shadowCutoutBones() *GPUBoneTexture { return nil }
+
+// SkinnedShadowCutoutMesh is a [ShadowCutoutMesh] that Bones poses in the vertex stage.
+type SkinnedShadowCutoutMesh struct {
+	Mesh  *GPUFullSkinnedMesh
+	Bones *GPUBoneTexture
+	// Colored multiplies the caster's alpha by Mesh's vertex color alpha, as a [*GPUColoredMesh] does.
+	Colored bool
+}
+
+// Valid reports whether m has a mesh and a bone texture to draw with.
+func (m *SkinnedShadowCutoutMesh) Valid() bool {
+	return m != nil && m.Mesh.Valid() && m.Bones.Valid()
+}
+
+// Draw binds m's vertices and draws them; the shadow map has bound the bones.
+func (m *SkinnedShadowCutoutMesh) Draw(pass *gpu.RenderPass) {
+	if m.Valid() {
+		m.Mesh.Draw(pass)
+	}
+}
+
+func (m *SkinnedShadowCutoutMesh) shadowCutoutColored() bool          { return m.Colored }
+func (m *SkinnedShadowCutoutMesh) shadowCutoutBones() *GPUBoneTexture { return m.Bones }
+
+// shadowCutoutVertex indexes a cutout caster's pipelines by the vertices it reads: bit 0 is set for vertex colors and bit 1 for a skinned mesh.
+type shadowCutoutVertex int
+
+const (
+	shadowCutoutVertexColored shadowCutoutVertex = 1
+	shadowCutoutVertexSkinned shadowCutoutVertex = 2
+	shadowCutoutVertexCount                      = 4
+)
+
+func shadowCutoutVertexOf(mesh ShadowCutoutMesh) shadowCutoutVertex {
+	var v shadowCutoutVertex
+	if mesh.shadowCutoutColored() {
+		v |= shadowCutoutVertexColored
+	}
+	if mesh.shadowCutoutBones() != nil {
+		v |= shadowCutoutVertexSkinned
+	}
+	return v
+}
+
+// stage returns v's vertex entry point and layout, and the shader holding it, of the cutout casters whose unskinned shader is shader and whose textures and bones are at @group(texGroup).
+func (v shadowCutoutVertex) stage(shader string, texGroup int) (src, entry string, layout gpu.VertexBufferLayout, label string, err error) {
+	src, entry, layout = shader, "vs_shadow_cutout", MeshVertexLayout()
+	if v&shadowCutoutVertexColored != 0 {
+		entry, layout, label = "vs_shadow_cutout_colored", ColoredVertexLayout(), " colored"
+	}
+	if v&shadowCutoutVertexSkinned != 0 {
+		layout = FullSkinnedVertexLayout()
+		label += " skinned"
+		src, err = SkinVertexStageWGSL(shader, entry, BoneTextureWGSLAt(uint32(texGroup), 2, 3), false)
+	}
+	return src, entry, layout, label, err
+}
 
 // shadowCutoutDataSize is the byte size of the cutout block that follows a caster's matrices in its uniform slot: params (alpha, cutoff, triplanar, hash) and the UV transform.
 const shadowCutoutDataSize = 32
@@ -179,6 +241,9 @@ const (
 type shadowCutoutTexKey struct {
 	tex  *gpu.Texture
 	samp *gpu.Sampler
+	// boneBuf and boneTex are a skinned caster's bone bindings, nil for the others.
+	boneBuf *gpu.Buffer
+	boneTex *gpu.Texture
 }
 
 // shadowCutoutCasters draws a shadow map's [ShadowCutout] casters with a depth pipeline that has a fragment stage. Its layouts, caster bind group, pipelines, texture bind groups and fallback texture are created on the first cutout caster, so a map that draws only opaque casters keeps its vertex-only pipeline and owns none of them.
@@ -197,11 +262,13 @@ type shadowCutoutCasters struct {
 	casterLayout *gpu.BindGroupLayout
 	casterGroup  *gpu.BindGroup
 	texLayout    *gpu.BindGroupLayout
-	pipes        [2][shadowCutoutPipeCount]*gpu.Pipeline
-	groups       map[shadowCutoutTexKey]*gpu.BindGroup
-	white        *GPUTexture
-	whiteSampler *GPUSampler
-	clip         shadowClipState
+	// skinTexLayout is texLayout followed by the bone bindings of a skinned caster, which share its group because the maps already use all four; created with the first skinned caster.
+	skinTexLayout *gpu.BindGroupLayout
+	pipes         [shadowCutoutVertexCount][shadowCutoutPipeCount]*gpu.Pipeline
+	groups        map[shadowCutoutTexKey]*gpu.BindGroup
+	white         *GPUTexture
+	whiteSampler  *GPUSampler
+	clip          shadowClipState
 }
 
 func newShadowCutoutCasters(cx *core.Scope, label, casterWGSL string, casterBuf *gpu.Buffer, casterSize uint64, base gpu.PipelineDesc, pre ...*gpu.BindGroupLayout) *shadowCutoutCasters {
@@ -260,8 +327,31 @@ func (c *shadowCutoutCasters) prepare(dev *gpu.Device) bool {
 	return true
 }
 
-// pipeline returns the cutout pipeline for a caster drawn with colored vertices, mode and winding mirrored, creating it on first use, or nil when it cannot be created.
-func (c *shadowCutoutCasters) pipeline(dev *gpu.Device, colored bool, mode ShadowMode, mirrored bool) *gpu.Pipeline {
+// textureLayout returns the layout of the texture group of casters drawn with v, creating a skinned caster's on first use, or nil when it cannot be created.
+func (c *shadowCutoutCasters) textureLayout(dev *gpu.Device, v shadowCutoutVertex) *gpu.BindGroupLayout {
+	if v&shadowCutoutVertexSkinned == 0 {
+		return c.texLayout
+	}
+	if c.skinTexLayout == nil {
+		l, err := dev.CreateBindGroupLayoutDesc(c.cx, gpu.BindGroupLayoutDesc{
+			Label: c.label + " skinned texture layout",
+			Entries: []gpu.BindGroupLayoutEntry{
+				{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+				{Binding: 2, Visibility: gpu.StageVertex, Type: gpu.BindingUniform, HasDynamicOffset: true},
+				{Binding: 3, Visibility: gpu.StageVertex, Type: gpu.BindingTexture},
+			},
+		})
+		if err != nil {
+			return nil
+		}
+		c.skinTexLayout = l
+	}
+	return c.skinTexLayout
+}
+
+// pipeline returns the cutout pipeline for a caster drawn with the vertices of v, mode and winding mirrored, creating it on first use, or nil when it cannot be created.
+func (c *shadowCutoutCasters) pipeline(dev *gpu.Device, v shadowCutoutVertex, mode ShadowMode, mirrored bool) *gpu.Pipeline {
 	variant := shadowCutoutPipeCull
 	if c.base.Primitive.CullMode != gpu.CullNone {
 		if mode.DoubleSided() {
@@ -270,28 +360,27 @@ func (c *shadowCutoutCasters) pipeline(dev *gpu.Device, colored bool, mode Shado
 			variant = shadowCutoutPipeMirrored
 		}
 	}
-	ci := 0
-	if colored {
-		ci = 1
-	}
-	if p := c.pipes[ci][variant]; p != nil {
+	if p := c.pipes[v][variant]; p != nil {
 		return p
 	}
-	mod, err := compileCachedWGSL(c.shader)
+	texLayout := c.textureLayout(dev, v)
+	if texLayout == nil {
+		return nil
+	}
+	src, vertexEntry, layout, suffix, err := v.stage(c.shader, len(c.pre)+1)
+	if err != nil {
+		return nil
+	}
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil
 	}
 	desc := c.base
-	desc.Label = c.label + " pipeline"
-	vertexEntry, layout := "vs_shadow_cutout", MeshVertexLayout()
-	if colored {
-		vertexEntry, layout = "vs_shadow_cutout_colored", ColoredVertexLayout()
-		desc.Label += " colored"
-	}
+	desc.Label = c.label + " pipeline" + suffix
 	desc.Vertex = gpu.ShaderStage{Module: mod, EntryPoint: vertexEntry}
 	desc.Fragment = gpu.ShaderStage{Module: mod, EntryPoint: "fs_shadow_cutout"}
 	desc.VertexBuffers = []gpu.VertexBufferLayout{layout}
-	desc.Layouts = append(append([]*gpu.BindGroupLayout(nil), c.pre...), c.casterLayout, c.texLayout)
+	desc.Layouts = append(append([]*gpu.BindGroupLayout(nil), c.pre...), c.casterLayout, texLayout)
 	switch variant {
 	case shadowCutoutPipeDoubleSided:
 		desc.Label += " double-sided"
@@ -304,12 +393,12 @@ func (c *shadowCutoutCasters) pipeline(dev *gpu.Device, colored bool, mode Shado
 	if err != nil {
 		return nil
 	}
-	c.pipes[ci][variant] = p
+	c.pipes[v][variant] = p
 	return p
 }
 
-// textureGroup returns the bind group of cut's texture and sampler, creating it on first use, or nil when they are closed or cannot be bound. Creating a group drops those whose texture or sampler has since been closed.
-func (c *shadowCutoutCasters) textureGroup(dev *gpu.Device, cut ShadowCutout) *gpu.BindGroup {
+// textureGroup returns the bind group of cut's texture and sampler, with the bones of a skinned caster when bones is not nil, creating it on first use, or nil when they are closed or cannot be bound. Creating a group drops those whose texture or sampler has since been closed.
+func (c *shadowCutoutCasters) textureGroup(dev *gpu.Device, cut ShadowCutout, bones *GPUBoneTexture) *gpu.BindGroup {
 	tex, samp := cut.Texture, cut.Sampler
 	if tex == nil {
 		if c.white == nil {
@@ -338,23 +427,30 @@ func (c *shadowCutoutCasters) textureGroup(dev *gpu.Device, cut ShadowCutout) *g
 		return nil
 	}
 	key := shadowCutoutTexKey{tex: tex.Texture(), samp: samp.Sampler()}
+	layout := c.texLayout
+	if bones != nil {
+		key.boneBuf, key.boneTex = bones.UniformBuffer(), bones.Texture()
+		if layout = c.textureLayout(dev, shadowCutoutVertexSkinned); layout == nil {
+			return nil
+		}
+	}
 	if g := c.groups[key]; g.Valid() {
 		return g
 	}
 	for k, g := range c.groups {
-		if !k.tex.Valid() || !k.samp.Valid() || !g.Valid() {
+		if !k.tex.Valid() || !k.samp.Valid() || !g.Valid() || (k.boneTex != nil && (!k.boneTex.Valid() || !k.boneBuf.Valid())) {
 			_ = g.Close()
 			delete(c.groups, k)
 		}
 	}
-	g, err := dev.CreateBindGroupDesc(c.cx, gpu.BindGroupDesc{
-		Label:  c.label + " texture group",
-		Layout: c.texLayout,
-		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Texture: key.tex},
-			{Binding: 1, Sampler: key.samp},
-		},
-	})
+	entries := []gpu.BindGroupEntry{
+		{Binding: 0, Texture: key.tex},
+		{Binding: 1, Sampler: key.samp},
+	}
+	if bones != nil {
+		entries = append(entries, gpu.BindGroupEntry{Binding: 2, Buffer: key.boneBuf, Size: BoneTextureUniformSize}, gpu.BindGroupEntry{Binding: 3, Texture: key.boneTex})
+	}
+	g, err := dev.CreateBindGroupDesc(c.cx, gpu.BindGroupDesc{Label: c.label + " texture group", Layout: layout, Entries: entries})
 	if err != nil {
 		return nil
 	}
@@ -370,7 +466,8 @@ func (c *shadowCutoutCasters) bind(dev *gpu.Device, pass *gpu.RenderPass, cur **
 	if !c.prepare(dev) {
 		return false
 	}
-	texGroup := c.textureGroup(dev, cut)
+	bones, vertex := mesh.shadowCutoutBones(), shadowCutoutVertexOf(mesh)
+	texGroup := c.textureGroup(dev, cut, bones)
 	if texGroup == nil {
 		return false
 	}
@@ -380,7 +477,7 @@ func (c *shadowCutoutCasters) bind(dev *gpu.Device, pass *gpu.RenderPass, cur **
 		if !ok {
 			return false
 		}
-		pipe := c.clip.pipeline(c.cx, dev, c.label, c.base, c.pre, c.casterLayout, c.texLayout, mesh.shadowCutoutColored(), mode, mirrored)
+		pipe := c.clip.pipeline(c.cx, dev, c.label, c.base, c.pre, c.casterLayout, c.textureLayout(dev, vertex), vertex, mode, mirrored)
 		if pipe == nil {
 			return false
 		}
@@ -389,11 +486,11 @@ func (c *shadowCutoutCasters) bind(dev *gpu.Device, pass *gpu.RenderPass, cur **
 			*cur = pipe
 		}
 		pass.SetBindGroup(slot, c.casterGroup, casterOffset)
-		pass.SetBindGroup(slot+1, texGroup)
+		bindShadowCutoutTextures(pass, slot+1, texGroup, bones)
 		pass.SetBindGroup(slot+2, c.clip.group, clipOff)
 		return true
 	}
-	pipe := c.pipeline(dev, mesh.shadowCutoutColored(), mode, mirrored)
+	pipe := c.pipeline(dev, vertex, mode, mirrored)
 	if pipe == nil {
 		return false
 	}
@@ -402,8 +499,18 @@ func (c *shadowCutoutCasters) bind(dev *gpu.Device, pass *gpu.RenderPass, cur **
 		*cur = pipe
 	}
 	pass.SetBindGroup(slot, c.casterGroup, casterOffset)
-	pass.SetBindGroup(slot+1, texGroup)
+	bindShadowCutoutTextures(pass, slot+1, texGroup, bones)
 	return true
+}
+
+// bindShadowCutoutTextures sets the group textureGroup returned for bones at slot.
+func bindShadowCutoutTextures(pass *gpu.RenderPass, slot uint32, group *gpu.BindGroup, bones *GPUBoneTexture) {
+	if bones == nil {
+		pass.SetBindGroup(slot, group)
+		return
+	}
+	bones.MarkBound()
+	pass.SetBindGroup(slot, group, bones.DynamicOffset())
 }
 
 func (c *shadowCutoutCasters) resetClipSlots() {
@@ -456,13 +563,16 @@ func (c *shadowCutoutCasters) close() error {
 	if c.texLayout != nil {
 		err = errors.Join(err, c.texLayout.Close())
 	}
+	if c.skinTexLayout != nil {
+		err = errors.Join(err, c.skinTexLayout.Close())
+	}
 	if c.white != nil {
 		err = errors.Join(err, c.white.Close())
 	}
 	if c.whiteSampler != nil {
 		err = errors.Join(err, c.whiteSampler.Close())
 	}
-	c.casterGroup, c.casterLayout, c.texLayout, c.white, c.whiteSampler = nil, nil, nil, nil, nil
+	c.casterGroup, c.casterLayout, c.texLayout, c.skinTexLayout, c.white, c.whiteSampler = nil, nil, nil, nil, nil, nil
 	c.ready = false
 	return err
 }

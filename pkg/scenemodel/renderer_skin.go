@@ -69,6 +69,8 @@ type partSkinState struct {
 	culled  bool
 	reach   math3d.AABB
 	reachOK bool
+	// byReach reports that the GPU skinned the part and nothing measured its vertices, so bounds is stale and reach stands for it.
+	byReach bool
 	// jointRest holds, per joint index, the box of the rest positions the joint moves with a non-zero weight, empty for a joint that moves none; restSrc and restLen identify the positions it was measured from, and restReach reports that every weight is non-negative, without which a skinned vertex can leave its joints' boxes.
 	jointRest []math3d.AABB
 	restSrc   *math3d.Vec3
@@ -82,14 +84,26 @@ type partSkinState struct {
 	// skinDraw holds 2 cached bind-group slots (0: primary, 1: Bayer LOD cross-fade)
 	// so cross-fading parts allocate zero bind groups per frame in steady state.
 	gpuMode bool
-	// bonesPosed reports that boneTex holds the joint matrices in posed. The CPU path poses a part without uploading them, so a part that moves to the GPU path (canGPUSkinPart reads runtime state) uploads its joints even when they did not move.
-	bonesPosed        bool
-	gpuMesh           *render3d.GPUFullSkinnedMesh
-	lodGPUMeshes      []*render3d.GPUFullSkinnedMesh
+	// bonesPosed reports that boneTex holds the joint matrices in posed. The CPU path poses a part without uploading them, so a part that moves to the GPU path (cpuSkinReason reads runtime state) uploads its joints even when they did not move.
+	bonesPosed   bool
+	gpuMesh      *render3d.GPUFullSkinnedMesh
+	lodGPUMeshes []*render3d.GPUFullSkinnedMesh
+	// outlines are the meshes of the inverted-hull outline by LOD level, with smoothed rest normals.
+	outlines []gpuSkinOutline
+	// cutMesh is what a masked or clipped part casts its shadow with, kept here so that a shadow pass allocates none.
+	cutMesh           render3d.SkinnedShadowCutoutMesh
 	boneTex           *render3d.GPUBoneTexture
 	skinDraw          [2]gpuSkinDrawCache
 	retiredDrawGroups []*gpu.BindGroup
 	lastSeenGen       uint64
+	// cpuCountedGen is the frame (gpuSkinRendererState.sweepGen) FramePrepStats last counted this level record in, which each eye's plan may draw.
+	cpuCountedGen uint64
+}
+
+// gpuSkinOutline is the outline mesh of one level of a GPU-skinned part and the shared outline mesh whose width weights it was made with.
+type gpuSkinOutline struct {
+	mesh *render3d.GPUFullSkinnedMesh
+	src  *render3d.GPUMesh
 }
 
 type gpuSkinDrawCache struct {
@@ -119,6 +133,7 @@ func (r *Renderer) poseSkinnedLOD(pr *partRecord, li int, writeGPU bool) {
 	if pr.skin.gpuActive() {
 		if writeGPU {
 			_ = r.ensureGPUSkinnedLODMesh(pr, li)
+			_ = r.ensureGPUSkinOutline(pr, li)
 		}
 		return
 	}
@@ -156,6 +171,10 @@ func (r *Renderer) poseSkinnedLODs(writeGPU bool) {
 // poseSkinnedLevelRecord skins the mesh of pr, the record of a coarser level with its own material, with the joint matrices poseSkinnedParts computed for the frame and writes it to the record's mesh slot when writeGPU is set. poseSkinnedParts does not skin such a record, so, as for a skinned part's other coarser levels, only the level the plan draws costs skinning.
 func (r *Renderer) poseSkinnedLevelRecord(pr *partRecord, writeGPU bool) {
 	s, d, p := pr.skin, pr.drawable, pr.part
+	if s.cpuCountedGen != r.gpuSkin.sweepGen {
+		s.cpuCountedGen = r.gpuSkin.sweepGen
+		r.countCPUSkinned(CPUSkinLODMaterial)
+	}
 	r.poseSkinnedMesh(s, d, &p.Material, &p.Mesh, p.Skin, p.VertexColors, partMorphCached(p, &s.morphBase), pr.meshSlot, writeGPU)
 }
 
@@ -352,7 +371,7 @@ func (r *Renderer) writeSkinnedMesh(s *partSkinState, mesh *render3d.Mesh, color
 // skinParallelMinVertices is how many vertices the parts skinned in one frame must hold together before poseSkinnedParts spreads them over goroutines; below it starting them costs more than it saves.
 var skinParallelMinVertices = 4096
 
-// skinJob is a part poseSkinnedParts skins in a frame, with the morph mesh blended into it first, or nil, and the encoding of its vertices for the GPU when encode is set. When gpu is set the GPU skins the part's vertices, and the job only measures their bounds.
+// skinJob is a part poseSkinnedParts skins in a frame, with the morph mesh blended into it first, or nil, and the encoding of its vertices for the GPU when encode is set. When gpu is set the GPU skins the part's vertices, and the job only measures their bounds, which poseSkinnedParts asks for when the drawable's node takes them (Skin.WorldSpace) or the joints give no box (skinReach).
 type skinJob struct {
 	pr     *partRecord
 	mm     *render3d.MorphMesh
@@ -371,6 +390,7 @@ type skinRun struct {
 func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 	r.skinPasses++
 	r.skinnedParts, r.skinCulledParts = 0, 0
+	r.cpuSkinnedParts, r.cpuSkinnedBy = 0, [CPUSkinReasonCount]int{}
 	r.gpuSkin.sweepGen++
 	if writeGPU {
 		for s := range r.gpuSkin.states {
@@ -436,7 +456,7 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 		}
 		r.skinBoundsReach = false
 	}
-	kept, vertices := 0, 0
+	kept, vertices, reached := 0, 0, 0
 	for _, run := range runs {
 		seen := run.always
 		for _, j := range jobs[run.lo:run.hi] {
@@ -452,7 +472,8 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				r.skinCulledParts++
 				continue
 			}
-			if r.canGPUSkinPart(j.pr) {
+			reason := r.cpuSkinReason(j.pr)
+			if reason == cpuSkinNone {
 				gpuPosed, onGPU := false, false
 				if writeGPU {
 					if err := r.ensurePartGPUSkin(j.pr); err == nil {
@@ -461,8 +482,12 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				} else if s.gpuActive() {
 					gpuPosed, onGPU = r.updatePartGPUSkinStateOnly(j.pr), true
 				}
-				if gpuPosed {
-					// Its bounds are skinned with the other jobs, so the renderer's bounds stay those Built.WorldBounds reports.
+				if onGPU {
+					s.byReach = s.reachOK && !run.d.Skin.WorldSpace
+				}
+				if gpuPosed && s.byReach {
+					reached++
+				} else if gpuPosed {
 					j.gpu = true
 					jobs[kept] = j
 					kept++
@@ -471,11 +496,14 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				if onGPU {
 					continue
 				}
+				reason = CPUSkinDevice
 			}
+			r.countCPUSkinned(reason)
 			if s.gpuMode {
 				s.gpuMode = false
 				s.valid = false
 			}
+			s.byReach = false
 			if !skinNeeded(s, run.d, j.mm, len(j.pr.part.Mesh.Positions)) {
 				s.changed = false
 				continue
@@ -490,7 +518,7 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 	}
 	clear(jobs[kept:])
 	jobs = jobs[:kept]
-	r.skinnedParts = len(jobs)
+	r.skinnedParts = len(jobs) + reached
 	if workers := min(runtime.GOMAXPROCS(0), len(jobs)); workers > 1 && vertices >= skinParallelMinVertices {
 		runSkinJobs(jobs, workers)
 	} else {
@@ -1346,6 +1374,13 @@ func (s *partSkinState) closeGPU() error {
 		}
 	}
 	s.lodGPUMeshes = nil
+	for _, o := range s.outlines {
+		if o.mesh != nil {
+			err = errors.Join(err, o.mesh.Close())
+		}
+	}
+	s.outlines = nil
+	s.cutMesh = render3d.SkinnedShadowCutoutMesh{}
 	if s.gpuMesh != nil {
 		err = errors.Join(err, s.gpuMesh.Close())
 		s.gpuMesh = nil
@@ -1443,45 +1478,6 @@ func hasNodeMeshCollider(n *scene3d.Node) bool {
 	return ok
 }
 
-// canGPUSkinPart reports whether pr can be skinned on the GPU via render3d.GPUBoneTexture and render3d.GPUFullSkinnedMesh with zero per-frame vertex-buffer re-uploads.
-func (r *Renderer) canGPUSkinPart(pr *partRecord) bool {
-	if r == nil || r.opts.DisableGPUSkinning || r.dev == nil || !r.dev.SupportsFormat(gpu.FormatRGBA32Float) {
-		return false
-	}
-	if pr == nil || pr.part == nil || pr.part.Skin == nil || pr.drawable == nil || pr.drawable.Skin == nil {
-		return false
-	}
-	if len(pr.drawable.Skin.Joints) == 0 || len(pr.drawable.Skin.Joints) > render3d.MaxBoneTextureJoints {
-		return false
-	}
-	if pr.hasOutline || pr.trans || pr.draw.lm != nil || pr.cloth != nil {
-		return false
-	}
-	if partMorph(pr.part) != nil || partHasLODMorph(pr.part) {
-		return false
-	}
-	// Preserve exact CPU MeshCollider triangle sync when a collider is attached.
-	if hasNodeMeshCollider(pr.drawable.Node) || hasNodeMeshCollider(pr.drawable.Skin.Node) {
-		return false
-	}
-	if int(pr.matSlot) < len(r.materials) {
-		if mat := r.materials[pr.matSlot]; mat != nil && mat.custom != nil {
-			return false
-		}
-	}
-	m := &pr.part.Material
-	if drawsToon(m) || drawsFeatures(m) || drawsClearcoatMaps(m) || hasPerMaterialShading(m) {
-		return false
-	}
-	if drawBlendMode(*m) == render3d.BlendAlphaMask && (r.dirShadow != nil || r.csm != nil || r.spotShadow != nil || r.pointShadow != nil) {
-		return false
-	}
-	if r.HasSSR() || (r.built != nil && r.built.Environment.HasSSAO) {
-		return false
-	}
-	return true
-}
-
 func partToFullSkinnedMesh(mesh *render3d.Mesh, ps *PartSkin, vertexColors []math3d.Vec4, jointCount int) render3d.SkinnedMesh {
 	sm := render3d.SkinnedMesh{
 		Positions:    mesh.Positions,
@@ -1507,6 +1503,9 @@ func partToFullSkinnedMesh(mesh *render3d.Mesh, ps *PartSkin, vertexColors []mat
 func (r *Renderer) ensurePartGPUSkin(pr *partRecord) error {
 	s := pr.skin
 	if s.gpuMesh != nil && s.gpuMesh.Valid() && s.boneTex != nil && s.boneTex.Valid() {
+		if err := r.ensureGPUSkinOutline(pr, 0); err != nil {
+			return err
+		}
 		s.gpuMode = true
 		return nil
 	}
@@ -1547,6 +1546,9 @@ func (r *Renderer) ensurePartGPUSkin(pr *partRecord) error {
 		s.bonesPosed = false
 	}
 	r.gpuSkin.states[s] = struct{}{}
+	if err := r.ensureGPUSkinOutline(pr, 0); err != nil {
+		return err
+	}
 	s.gpuMode = true
 	return nil
 }
@@ -1674,13 +1676,11 @@ func (r *Renderer) ensurePartGPUSkinDrawGroupWithClip(s *partSkinState, pd *part
 		slot = 0
 	}
 	drawBuf := pd.drawBuf
-	drawSize := uint64(sceneDrawUniformSize)
 	if clip {
 		if pd.clip == nil || pd.clip.drawBuf == nil {
 			return nil, errors.New("scenemodel: missing clip draw uniform buffer for skinned part")
 		}
 		drawBuf = pd.clip.drawBuf
-		drawSize = sceneClipDrawUniformSize
 	}
 	c := &s.skinDraw[slot]
 	gen := s.boneTex.TextureGeneration()
@@ -1701,7 +1701,8 @@ func (r *Renderer) ensurePartGPUSkinDrawGroupWithClip(s *partSkinState, pd *part
 		Label:  r.label + ".skin_draw.bg",
 		Layout: layout,
 		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: drawBuf, Size: drawSize},
+			// The whole buffer: a cel-shaded part's shader reads the fields after the ones every part has.
+			{Binding: 0, Buffer: drawBuf, Size: drawBuf.Size()},
 			{Binding: 1, Buffer: pd.probeBuf, Size: render3d.ProbeIBLUniformSize},
 			{Binding: 2, Texture: pd.tex0},
 			{Binding: 3, Texture: pd.tex1},
@@ -1922,10 +1923,7 @@ func (r *Renderer) ensureGPUSkinPipeline(s Shading, id uint32, colored, normalMa
 
 func (r *Renderer) drawGPUSkinnedResolved(pass *gpu.RenderPass, st *drawState, pr *partRecord, pd *partDraw, mat *sharedMaterial, rd render3d.ResolvedDraw) {
 	s := pr.skin
-	mesh := s.gpuMesh
-	if rd.LODIndex > 0 && rd.LODIndex < len(s.lodGPUMeshes) && s.lodGPUMeshes[rd.LODIndex] != nil && s.lodGPUMeshes[rd.LODIndex].Valid() {
-		mesh = s.lodGPUMeshes[rd.LODIndex]
-	}
+	mesh := s.meshFor(rd.LODIndex)
 	if mesh == nil || !mesh.Valid() || s.boneTex == nil || !s.boneTex.Valid() {
 		return
 	}
@@ -1934,6 +1932,26 @@ func (r *Renderer) drawGPUSkinnedResolved(pass *gpu.RenderPass, st *drawState, p
 	id := rd.PipelineID &^ (normalMapPipelineBit | coloredPipelineBit | toonPipelineBit | featurePipelineBit)
 	if id&unlitPipeline != 0 {
 		isNormal = false
+	}
+	matGroup := mat.group
+	if rd.PipelineID&toonPipelineBit != 0 && r.shading == ShadingLit && !isNormal {
+		if toon, group := r.toonPartPipeline(pr, isColored, id); toon != nil {
+			if group != nil {
+				matGroup = group
+			}
+			drawPipe, drawBG := r.skinnedPassDraw(pr, pd, rd, toon)
+			if drawPipe == nil || drawBG == nil {
+				return
+			}
+			st.setLightGroup(pass, r.sceneGroup)
+			if !st.setPartPipeline(pass, drawPipe, &pr.part.Material) {
+				return
+			}
+			s.bindDraw(pass, render3d.PBRDrawGroup, drawBG)
+			pass.SetBindGroup(BaseColorGroup, matGroup)
+			mesh.Draw(pass)
+			return
+		}
 	}
 	pipe, err := r.ensureGPUSkinPipeline(r.shading, id, isColored, isNormal)
 	if err != nil || pipe == nil {
@@ -1948,7 +1966,6 @@ func (r *Renderer) drawGPUSkinnedResolved(pass *gpu.RenderPass, st *drawState, p
 	if err != nil || drawBG == nil {
 		return
 	}
-	matGroup := mat.group
 	if isNormal {
 		matGroup = mat.normal.group
 	}
@@ -1963,8 +1980,7 @@ func (r *Renderer) drawGPUSkinnedResolved(pass *gpu.RenderPass, st *drawState, p
 	if !st.setPartPipeline(pass, drawPipe, &pr.part.Material) {
 		return
 	}
-	s.boneTex.MarkBound()
-	pass.SetBindGroup(render3d.PBRDrawGroup, drawBG, s.boneTex.DynamicOffset())
+	s.bindDraw(pass, render3d.PBRDrawGroup, drawBG)
 	pass.SetBindGroup(BaseColorGroup, matGroup)
 	mesh.Draw(pass)
 }
