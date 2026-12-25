@@ -235,7 +235,7 @@ func (m *Model) cameraPointerState(ps *modelPointerState, camIdx int) *modelCame
 	return st
 }
 
-// ApplyPointers applies evaluated KHR_animation_pointer samples onto the live materials (factors, emissive strength, normal scale, occlusion strength, alpha cutoff, clearcoat/transmission/IOR, the sheen, specular, anisotropy and iridescence factors, and KHR_texture_transform UV offset/scale/rotation), lights, cameras, and nodes built for m without mutating m.Doc.
+// ApplyPointers applies evaluated KHR_animation_pointer samples onto the live materials (factors, emissive strength, normal scale, occlusion strength, alpha cutoff, clearcoat/transmission/IOR, the sheen, specular, anisotropy and iridescence factors, and KHR_texture_transform UV offset/scale/rotation), lights, cameras, and nodes built for m (translation, rotation, scale, morph weights, and KHR_node_visibility visible, which shows or hides the built node as Build does from the node's loaded visibility) without mutating m.Doc.
 //
 // It returns the number of samples applied to at least one live target. Unknown pointers, out-of-range indices, mismatched value counts, and samples holding a NaN or infinite value are ignored, so the target keeps its previous value. glTF loading does not refuse non-finite keyframes and interpolation can overflow, so this is where the per-property appliers are guarded: they clamp with max and min, which pass NaN through, and rely on every value they receive being finite.
 func (m *Model) ApplyPointers(samples []gltf.PointerSample) int {
@@ -314,14 +314,20 @@ func (m *Model) ApplyPointers(samples []gltf.PointerSample) int {
 				}
 			}
 		case "nodes":
-			if len(seg) != 3 {
-				continue
-			}
 			idx, ok := parsePointerIndex(seg[1])
 			if !ok {
 				continue
 			}
-			if m.applyNodePointer(idx, seg[2], s.Values) {
+			prop := ""
+			switch {
+			case len(seg) == 3:
+				prop = seg[2]
+			case gltf.IsNodeVisibilityPointer(s.Pointer):
+				prop = nodeVisibilityProp
+			default:
+				continue
+			}
+			if m.applyNodePointer(idx, prop, s.Values) {
 				applied++
 			}
 		}
@@ -738,6 +744,9 @@ func (m *Model) applyCameraPointer(ps *modelPointerState, camIdx int, projection
 	return 0, false
 }
 
+// nodeVisibilityProp is the property applyNodePointer takes for a node's KHR_node_visibility visible pointer.
+const nodeVisibilityProp = "extensions/KHR_node_visibility/visible"
+
 func (m *Model) applyNodePointer(nodeIdx int, prop string, v []float32) bool {
 	if nodeIdx < 0 || nodeIdx >= len(m.Nodes) || m.Nodes[nodeIdx] == nil {
 		return false
@@ -758,6 +767,10 @@ func (m *Model) applyNodePointer(nodeIdx int, prop string, v []float32) bool {
 		tr := n.Local
 		tr.Scale = math3d.Vec3{X: v[0], Y: v[1], Z: v[2]}
 		n.SetLocal(tr)
+		return true
+	case prop == nodeVisibilityProp && len(v) == 1:
+		// KHR_animation_pointer reads 0 as false and any other value as true.
+		n.SetVisible(v[0] != 0)
 		return true
 	case prop == "weights" && len(v) > 0:
 		if d, ok := scene3d.AttachmentAs[*Drawable](n, AttachmentKey); ok && d != nil {

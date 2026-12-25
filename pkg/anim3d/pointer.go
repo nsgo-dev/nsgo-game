@@ -128,6 +128,9 @@ func defaultRestForPointer(pointer string, stride int) []float32 {
 		out[0], out[1], out[2] = 1, 1, 1
 	case stride == 2 && strings.HasSuffix(pointer, "/extensions/KHR_texture_transform/scale"):
 		out[0], out[1] = 1, 1
+	case stride == 1 && gltf.IsNodeVisibilityPointer(pointer):
+		// KHR_node_visibility visible defaults to true.
+		out[0] = 1
 	}
 	return out
 }
@@ -146,6 +149,12 @@ func readDocumentPointer(doc *gltf.Document, pointer string, stride int) []float
 	switch seg[0] {
 	case "nodes":
 		i, ok := pointerIndex(seg[1], len(doc.Nodes))
+		if ok && stride == 1 && gltf.IsNodeVisibilityPointer(pointer) {
+			if doc.Nodes[i].Hidden {
+				return []float32{0}
+			}
+			return []float32{1}
+		}
 		if !ok || len(seg) != 3 {
 			break
 		}
@@ -409,7 +418,8 @@ func samplePointerChannelInto(ch *gltf.PointerChannel, tSec float64, cursor *int
 
 	i := findKeyframeIndex(ch.Times, tSec, cursor)
 
-	if ch.Interpolation == gltf.InterpolationStep {
+	// A bool such as a node's KHR_node_visibility visible steps whatever the sampler says, as KHR_animation_pointer requires.
+	if ch.Interpolation == gltf.InterpolationStep || !isCubic && gltf.IsNodeVisibilityPointer(ch.Pointer) {
 		off := keyValOffset(i, stride, isCubic)
 		return writeRaw(ch.Values[off : off+stride])
 	}

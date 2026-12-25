@@ -3,6 +3,7 @@ package gltf
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -29,7 +30,7 @@ type PointerSample struct {
 	Values  []float32
 }
 
-// Sample evaluates the channel at time t (in seconds), clamping to the first and last keyframes outside the channel's time range, and returns Stride values. A pointer to a node's rotation is interpolated as a unit quaternion (slerp), any other property component by component. It returns nil when the channel holds no complete keyframe.
+// Sample evaluates the channel at time t (in seconds), clamping to the first and last keyframes outside the channel's time range, and returns Stride values. A pointer to a node's rotation is interpolated as a unit quaternion (slerp), a node's KHR_node_visibility visible, a bool, steps whatever Interpolation says, as KHR_animation_pointer requires STEP for bool properties, and any other property is interpolated component by component. It returns nil when the channel holds no complete keyframe.
 func (p *PointerChannel) Sample(t float32) []float32 {
 	ch := AnimationChannel{
 		TargetNode:    -1,
@@ -38,6 +39,9 @@ func (p *PointerChannel) Sample(t float32) []float32 {
 		Times:         p.Times,
 		Values:        p.Values,
 		Stride:        p.Stride,
+	}
+	if p.Interpolation != InterpolationCubicSpline && IsNodeVisibilityPointer(p.Pointer) {
+		ch.Interpolation = InterpolationStep
 	}
 	if p.Stride == 4 && isNodeRotationPointer(p.Pointer) {
 		ch.Path = PathRotation
@@ -61,6 +65,17 @@ func (a *Animation) SamplePointers(t float32) []PointerSample {
 		out[i] = PointerSample{Pointer: a.Pointers[i].Pointer, Values: a.Pointers[i].Sample(t)}
 	}
 	return out
+}
+
+// IsNodeVisibilityPointer reports whether pointer names a node's KHR_node_visibility visible property, a bool that KHR_animation_pointer keys as unsigned bytes, 0 for false and any other value for true, and samples with STEP.
+// It does not allocate, so samplers may call it every frame; whether the node index exists is left to the caller.
+func IsNodeVisibilityPointer(pointer string) bool {
+	rest, ok := strings.CutSuffix(pointer, "/extensions/"+ExtNodeVisibility+"/visible")
+	if !ok {
+		return false
+	}
+	idx, ok := strings.CutPrefix(rest, "/nodes/")
+	return ok && idx != "" && !strings.ContainsAny(idx, "/~")
 }
 
 func isNodeRotationPointer(pointer string) bool {
@@ -97,7 +112,7 @@ func pointerIndex(s string, n int) (int, bool) {
 	return i, true
 }
 
-// SetPointer writes values to the property the KHR_animation_pointer JSON pointer names and reports whether it did. It knows node translation, rotation, scale and weights; material baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor, alphaCutoff, normalTexture scale, occlusionTexture strength, KHR_materials_emissive_strength and the KHR_texture_transform offset, scale and rotation of each core texture slot the material has; KHR_lights_punctual color, intensity, range and spot cone angles; and perspective camera yfov, aspectRatio, znear and zfar and orthographic camera xmag, ymag, znear and zfar. It leaves the document unchanged and returns false for any other property, an index out of range, or a value count that does not match the property.
+// SetPointer writes values to the property the KHR_animation_pointer JSON pointer names and reports whether it did. It knows node translation, rotation, scale, weights and KHR_node_visibility visible, which sets Node.Hidden when its single value is 0; material baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor, alphaCutoff, normalTexture scale, occlusionTexture strength, KHR_materials_emissive_strength and the KHR_texture_transform offset, scale and rotation of each core texture slot the material has; KHR_lights_punctual color, intensity, range and spot cone angles; and perspective camera yfov, aspectRatio, znear and zfar and orthographic camera xmag, ymag, znear and zfar. It leaves the document unchanged and returns false for any other property, an index out of range, or a value count that does not match the property.
 func (d *Document) SetPointer(pointer string, values []float32) bool {
 	seg, err := splitPointer(pointer)
 	if err != nil || len(seg) < 3 {
@@ -106,7 +121,17 @@ func (d *Document) SetPointer(pointer string, values []float32) bool {
 	switch seg[0] {
 	case "nodes":
 		i, ok := pointerIndex(seg[1], len(d.Nodes))
-		if !ok || len(seg) != 3 {
+		if !ok {
+			return false
+		}
+		if len(seg) == 5 && seg[2] == "extensions" && seg[3] == ExtNodeVisibility && seg[4] == "visible" {
+			if len(values) != 1 || math.IsNaN(float64(values[0])) || math.IsInf(float64(values[0]), 0) {
+				return false
+			}
+			d.Nodes[i].Hidden = values[0] == 0
+			return true
+		}
+		if len(seg) != 3 {
 			return false
 		}
 		return setNodePointer(&d.Nodes[i], seg[2], values)
