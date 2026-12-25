@@ -354,13 +354,18 @@ func (a *app) node() core.Node {
 			a.size = b.Size
 			a.touch.Resize(b.Size, a.env.SafeArea())
 		},
-		// A tap or click picks a conversation's option or moves the conversation on.
-		OnPressDown: func(ev core.PressEvent) {
-			if a.g.mode != modeTalk {
+		// A tap or click picks a conversation's option or moves the conversation on. It is read from the finger, which the mouse is too, as the touch controls claim the ones in their frames even while a conversation hides them, which cancels the stage's press.
+		OnTouch: func(ev core.TouchEvent) {
+			if ev.Phase != core.TouchStart || a.g.mode != modeTalk {
 				return
 			}
-			if p, ok := a.viewport.ViewToGame(a.size, ev.Position); ok {
-				a.tap = &p
+			for _, t := range ev.Touches {
+				if !t.Changed {
+					continue
+				}
+				if p, ok := a.viewport.ViewToGame(a.size, t.Position); ok {
+					a.tap = &p
+				}
 			}
 		},
 		Style: cover(),
