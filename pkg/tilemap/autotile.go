@@ -557,6 +557,65 @@ func (m *Tilemap) ApplyAutotileRect(layerIndex, col, row, w, h int, set Autotile
 	}
 }
 
+// ApplyCornerAutotile paints the cells of the rectangle [col, col+w) × [row, row+h) in layerIndex from terrain that lies on the corners between cells, as Tiled's corner Wang brush does, where ApplyAutotile derives the corners from the cells that hold terrain tiles. It can therefore draw what cells cannot express, such as a single terrain corner or a line one corner thick.
+//
+// corner reports whether the top-left corner of cell (col, row) holds the terrain: the top corner of the cell on isometric and staggered maps, and the one between its upper neighbors on hexagonal maps. It is also asked for the corners past the last column and row, and for negative ones on staggered and hexagonal maps; set.Edge is not used. It may read the layer, whose tiles change only after the last call.
+//
+// A cell with any terrain corner takes set's tile for its corners, replacing whatever it held. A cell with none is cleared when terrainID reports its tile as the terrain's (nil treats any non-zero GID as terrain), and is left alone otherwise. Cells beyond a bounded layer are skipped. It does nothing when set.Mode is not AutotileCorner.
+func (m *Tilemap) ApplyCornerAutotile(layerIndex, col, row, w, h int, set AutotileSet, corner func(col, row int) bool, terrainID func(gid uint32) bool) {
+	if m == nil || layerIndex < 0 || layerIndex >= len(m.Layers) || set.Mode != AutotileCorner || corner == nil {
+		return
+	}
+	if terrainID == nil {
+		terrainID = func(gid uint32) bool { return gid != 0 }
+	}
+	l := &m.Layers[layerIndex]
+	x0, y0, x1, y1 := col, row, col+w, row+h
+	if !l.IsChunked() {
+		lw, lh := m.layerSize(l)
+		x0, y0, x1, y1 = max(0, x0), max(0, y0), min(lw, x1), min(lh, y1)
+	}
+	if x0 >= x1 || y0 >= y1 {
+		return
+	}
+	// Compute every mask before writing, so corner can read the corners the layer's tiles hold.
+	masks := make([]uint8, 0, (x1-x0)*(y1-y0))
+	for r := y0; r < y1; r++ {
+		for c := x0; c < x1; c++ {
+			near := m.AutotileNeighbors(c, r)
+			var mask uint8
+			if corner(c, r) {
+				mask |= MaskNorthWest
+			}
+			// The cell's other corners are the top-left ones of its east, southeast and south neighbors.
+			if corner(near[2][0], near[2][1]) {
+				mask |= MaskNorthEast
+			}
+			if corner(near[3][0], near[3][1]) {
+				mask |= MaskSouthEast
+			}
+			if corner(near[4][0], near[4][1]) {
+				mask |= MaskSouthWest
+			}
+			masks = append(masks, mask)
+		}
+	}
+	for r := y0; r < y1; r++ {
+		for c := x0; c < x1; c++ {
+			mask, gid := masks[(r-y0)*(x1-x0)+c-x0], m.TileAt(layerIndex, c, r)
+			var next uint32
+			if mask != 0 {
+				next = set.Tile(mask)
+			} else if !terrainID(gid) {
+				continue
+			}
+			if next != gid {
+				m.SetTile(layerIndex, c, r, next)
+			}
+		}
+	}
+}
+
 // ReconcileChunkAutotile stitches autotile seams around coord in O(chunkSize) work on a chunked layer.
 //
 // It updates only:
