@@ -16486,6 +16486,7 @@
 		"NavObstacle2DDebug.Obstacle": "Obstacle is the world-space pathfind.NavObstacle ready for TiledNavMesh.AddObstacle or UpdateObstacle.",
 		"NavObstacle2DDebug.ValidObstacle": "ValidObstacle reports whether Obstacle has non-degenerate world geometry under the object's transform.",
 		"NavRegion2DDebug": "NavRegion2DDebug describes a resolved navregion2d component in local and world space for editor overlays and polygon handles.",
+		"NavRegion2DDebug.PhysicsLayer": "PhysicsLayer names the tileset physics layer whose collision shapes are subtracted; empty uses the default collision shapes.",
 		"NavRegion2DDebug.WorldVertices": "WorldVertices are the transformed closed polygon vertices in world space.",
 		"NodeMasksDoc": "NodeMasksDoc overrides the 3D light and shadow render-layer bitmasks for a glTF node (and its descendants) of a model object (ObjectDoc.NodeMasks). Version 4.",
 		"NodeMasksDoc.LightMask": "LightMask overrides the 32-bit 3D render-layer bitmask matched against lights' LightMask for this node and its descendants; nil inherits the nearest ancestor's LightMask (falling back to the object's Layers, or layer 1 when 0). Must be non-zero when set.",
