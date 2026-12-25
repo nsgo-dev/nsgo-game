@@ -801,6 +801,7 @@ const (
 	layerKindTile layerKind = iota
 	layerKindImage
 	layerKindObject
+	layerKindIntGrid
 )
 
 type layerRef struct {
@@ -1174,6 +1175,12 @@ func (m *Tilemap) addObjectLayer(l ObjectLayer) {
 	idx := len(m.Objects)
 	m.Objects = append(m.Objects, l)
 	m.layerOrder = append(m.layerOrder, layerRef{kind: layerKindObject, index: idx})
+}
+
+func (m *Tilemap) addIntGridLayer(l IntGridLayer) {
+	idx := len(m.IntGrids)
+	m.IntGrids = append(m.IntGrids, l)
+	m.layerOrder = append(m.layerOrder, layerRef{kind: layerKindIntGrid, index: idx})
 }
 
 func (m *Tilemap) nextFirstGID() (uint32, bool) {
