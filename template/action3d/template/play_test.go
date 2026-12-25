@@ -267,6 +267,34 @@ func TestTouchControlsShowFromFirstFrameOnPhonesAndRespectSafeArea(t *testing.T)
 	}
 }
 
+// TestMenuButtonsTakeTapsInsideTheUndrawnLookStick taps the pause menu's Restart and the end banner's Play again on a phone, whose centers lie in the floating look stick's frame.
+func TestMenuButtonsTakeTapsInsideTheUndrawnLookStick(t *testing.T) {
+	app, p := startPlay(t, nsgotest.Size(844, 390), nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}))
+	tap := func(selector string) {
+		t.Helper()
+		f := app.Find(selector).Frame
+		app.Touch(selector, core.Point{X: f.Size.Width / 2, Y: f.Size.Height / 2}).Lift()
+		app.Advance(2 * step)
+	}
+	app.Advance(time.Second)
+	tap("id:pause-button")
+	app.Find("id:pause-menu")
+	before := p.g.elapsed
+	tap("id:restart")
+	if app.Exists("id:pause-menu") || !(p.g.elapsed < before) {
+		t.Fatalf("tapping Restart left the run at %v, was %v, paused %v", p.g.elapsed, before, p.paused.Get())
+	}
+
+	p.g.phase = phaseLost
+	p.hud.Set(p.g.hud())
+	app.Advance(step)
+	app.Find("text:Defeated")
+	tap("role:button Play again")
+	if p.g.phase != phasePlaying || app.Exists("id:banner") {
+		t.Fatalf("tapping Play again left the phase at %v", p.g.phase)
+	}
+}
+
 // TestGamepadTurnsTheCameraWithTheRightStickAndShoulders turns the camera with the right stick and the shoulder buttons.
 func TestGamepadTurnsTheCameraWithTheRightStickAndShoulders(t *testing.T) {
 	app, p := startPlay(t)

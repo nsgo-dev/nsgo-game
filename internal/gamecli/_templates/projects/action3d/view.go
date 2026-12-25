@@ -340,8 +340,6 @@ func (p *play) view(cx *core.Scope) core.Node {
 					}
 				},
 			}}},
-			p.hudView(),
-			p.pauseView(),
 		},
 	}
 	p.actions.Attach(&root)
@@ -351,6 +349,9 @@ func (p *play) view(cx *core.Scope) core.Node {
 		Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), Background: skyColor, Overflow: core.Hidden},
 		Children: []core.Node{
 			root,
+			// Beside root rather than in it, as root's touch controls claim fingers in their frames even while they are not drawn, which cancels the press of a button inside root.
+			p.hudView(),
+			p.pauseView(),
 			p.captionsView(cx),
 			p.settingsView(),
 			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
