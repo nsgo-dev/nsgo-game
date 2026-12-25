@@ -98,3 +98,41 @@ func TestWorldBoundsHoldsMorphedVertices(t *testing.T) {
 		})
 	}
 }
+
+// TestWorldBoundsHoldsInstancedBuiltShape moves every vertex of an instanced drawable away by a morph target and requires WorldBounds to hold both the shape its Mesh has, which Renderer draws at every instance whatever the weights, and the morphed one PosedMesh returns.
+func TestWorldBoundsHoldsInstancedBuiltShape(t *testing.T) {
+	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{
+		{ID: "ball", Mesh: sceneformat.MeshSphere},
+	}}}}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := built.Drawables[0]
+	d.Instances = &scenemodel.Instances{Transforms: []math3d.Transform{
+		{Rot: math3d.QuatIdentity(), Scale: math3d.Vec3One()},
+		{Pos: math3d.Vec3{Z: -5}, Rot: math3d.QuatIdentity(), Scale: math3d.Vec3One()},
+	}}
+	rest, ok := built.WorldBounds()
+	if !ok {
+		t.Fatal("WorldBounds is empty at rest")
+	}
+	move := make([]math3d.Vec3, len(d.Parts[0].Mesh.Positions))
+	for i := range move {
+		move[i].X = 10
+	}
+	if err := d.SetMorphTargets(0, []scenemodel.MorphTarget{{Name: "away", Positions: move}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []float32{1, -1, 2} {
+		if err := d.SetMorphWeights([]float32{w}); err != nil {
+			t.Fatal(err)
+		}
+		by := math3d.Vec3{X: 10 * w}
+		want := rest.Union(math3d.AABB{Min: rest.Min.Add(by), Max: rest.Max.Add(by)})
+		got, ok := built.WorldBounds()
+		if !ok || got.Min.Dist(want.Min) > 1e-4 || got.Max.Dist(want.Max) > 1e-4 {
+			t.Errorf("weight %v: WorldBounds = %v, %v, want %v", w, got, ok, want)
+		}
+	}
+}
