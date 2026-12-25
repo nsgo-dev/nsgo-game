@@ -1180,11 +1180,11 @@ core.Icon{
 	"ai-logo": {
 		GoCode: `import (
 	"github.com/nsgo-dev/nsgo/core"
-	ailogo "github.com/yldm-tech/ai-logo"
+	ailogo "github.com/yldm-ai/ai-logo/nsgo"
 )
 
 core.Icon{
-	SVG:   ailogo.OpenAI(),
+	SVG:   ailogo.MustParse("openai", ailogo.Mono),
 	Style: core.Style{Width: core.Pt(24), Height: core.Pt(24)},
 }`,
 		Features: []string{"收录主流大模型、AI 厂商与开发工具矢量品牌 Logo", "适合 AI 客户端模型选择器、对话消息头像与供应商配置页"},
