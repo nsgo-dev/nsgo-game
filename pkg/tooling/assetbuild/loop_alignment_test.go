@@ -201,7 +201,7 @@ func TestCompressedLoopsLandWhereAuthored(t *testing.T) {
 						lag := sig.lag(decoded, decRate, int(math.Round(at)), 4096)
 						miss := at - lag - float64(p.authored)/float64(c.srcRate)*float64(decRate)
 						t.Logf("loop %s: recorded at frame %.2f of %d decoded at %d Hz; decoding trails the source by %.2f frames; the loop misses by %.2f frames", p.name, at, len(decoded), decRate, lag, miss)
-						if math.Abs(miss) > 2 {
+						if !(math.Abs(miss) <= 2) {
 							t.Errorf("the loop %s lands %.2f frames from the audio authored there (decoding trails the source by %.2f frames)", p.name, miss, lag)
 						}
 					}
