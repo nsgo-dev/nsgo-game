@@ -340,7 +340,7 @@ func solidNRGBAImage(w, h int, c color.NRGBA) *image.NRGBA {
 
 // TestExportGLBClearcoatMapsBasisUAndTextureTransformRoundTrip verifies that ExportGLB
 // round-trips all three KHR_materials_clearcoat textures (plus ClearcoatNormalScale),
-// KHR_texture_basisu KTX2 textures, and KHR_texture_transform rotation and texCoord.
+// KHR_texture_basisu KTX2 textures, texCoord and KHR_texture_transform rotation.
 func TestExportGLBClearcoatMapsBasisUAndTextureTransformRoundTrip(t *testing.T) {
 	ccFactorColor := color.NRGBA{R: 180, G: 20, B: 30, A: 255}
 	ccRoughColor := color.NRGBA{R: 10, G: 95, B: 40, A: 255}
@@ -421,8 +421,8 @@ func TestExportGLBClearcoatMapsBasisUAndTextureTransformRoundTrip(t *testing.T) 
 		if !(math.Abs(float64(ref.Transform.Rotation-rot)) <= 1e-5) {
 			t.Fatalf("%s rotation = %v, want %v", label, ref.Transform.Rotation, rot)
 		}
-		if ref.Transform.TexCoord == nil || *ref.Transform.TexCoord != 1 {
-			t.Fatalf("%s texCoord = %v, want 1", label, ref.Transform.TexCoord)
+		if ref.TexCoord != 1 || ref.Transform.TexCoord != nil {
+			t.Fatalf("%s texCoord = %d, overridden by %v, want 1 without an override", label, ref.TexCoord, ref.Transform.TexCoord)
 		}
 	}
 	checkTransform("baseColor", gm.BaseColorTexture)
