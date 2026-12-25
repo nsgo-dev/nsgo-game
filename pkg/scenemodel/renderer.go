@@ -1361,6 +1361,9 @@ type Renderer struct {
 	skinRuns        []skinRun
 	skinBoundsReach bool
 	skinnedParts    int
+	// cpuSkinnedParts and cpuSkinnedBy are FramePrepStats' counts of the parts the frame skinned on the CPU.
+	cpuSkinnedParts int
+	cpuSkinnedBy    [CPUSkinReasonCount]int
 	skinCulledParts int
 	gpuSkin         gpuSkinRendererState
 
@@ -2535,7 +2538,7 @@ func (r *Renderer) dirShadowRegion(eye math3d.Vec3, maxDistance float32) (region
 	return DirectionalShadowRegion(bounds, eye, maxDistance)
 }
 
-// DirectionalShadowRegion returns the world-space box a Renderer fits its directional shadow map to, and the caster padding the fit needs, given bounds (the visible scene, such as Built.WorldBounds), the camera position eye and the shadow-casting directional light's LightDoc.Shadow.MaxDistance. It is pure: it needs no gpu.Device and no Prepare call, so a headless tool can compute the region, and through render3d.DirectionalShadowConfig.FitExtent the map's width and texel size, that Renderer.ShadowInfo reports after a frame.
+// DirectionalShadowRegion returns the world-space box a Renderer fits its directional shadow map to, and the caster padding the fit needs, given bounds (the visible scene, such as Built.WorldBounds), the camera position eye and the shadow-casting directional light's LightDoc.Shadow.MaxDistance. It is pure: it needs no gpu.Device and no Prepare call, so a headless tool can compute the region, and through render3d.DirectionalShadowConfig.FitExtent the map's width and texel size, that Renderer.ShadowInfo reports after a frame. A Renderer that skins a glTF part on the GPU fits the box the part's joints allow, which holds the exact posed one, so its map can be slightly wider than Built.WorldBounds gives.
 //
 // With maxDistance <= 0 the region is bounds and the padding is 0. Otherwise the region is bounds clipped to the cube around eye that holds every point within maxDistance of it, so the map's texels are spent near the camera, and the padding is the diagonal of bounds, so occluders between the clipped box and the light still cast into it; set it as render3d.DirectionalShadowConfig.CasterPadding. ok is false when bounds is empty or nothing in it lies within maxDistance of eye; the renderer then casts no directional shadow that frame.
 func DirectionalShadowRegion(bounds math3d.AABB, eye math3d.Vec3, maxDistance float32) (region math3d.AABB, padding float32, ok bool) {
@@ -5944,10 +5947,15 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					if !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
 						continue
 					}
-					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], "shadow.directional", false)) {
+					cutMesh, cut := r.gpuSkinCutout(i, skin)
+					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], "shadow.directional", cutMesh != nil)) {
 						continue
 					}
 					it := &r.items[i]
+					if cutMesh != nil {
+						r.dirShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0, cut)
+						continue
+					}
 					r.drawGPUSkinnedDirShadow(pass, skin, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0)
 					continue
 				}
@@ -6014,7 +6022,12 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					if !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
 						continue
 					}
-					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.cascade%d", cascade), false)) {
+					cutMesh, cut := r.gpuSkinCutout(i, skin)
+					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.cascade%d", cascade), cutMesh != nil)) {
+						continue
+					}
+					if cutMesh != nil {
+						r.csm.DrawCutoutCaster(pass, cutMesh, r.items[i].Transform, cut)
 						continue
 					}
 					r.drawGPUSkinnedCSMShadow(pass, skin, r.items[i].Transform)
@@ -6075,10 +6088,15 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 						if !render3d.ShouldCastShadow(r.items[i], r.spotShadowMasks[tile]) {
 							continue
 						}
-						if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.spot.tile%d", tile), false)) {
+						cutMesh, cut := r.gpuSkinCutout(i, skin)
+						if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.spot.tile%d", tile), cutMesh != nil)) {
 							continue
 						}
 						it := &r.items[i]
+						if cutMesh != nil {
+							r.spotShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0, cut)
+							continue
+						}
 						r.drawGPUSkinnedSpotShadow(pass, skin, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0)
 						continue
 					}
@@ -6138,10 +6156,15 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 							if !render3d.ShouldCastShadow(r.items[i], mask) {
 								continue
 							}
-							if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.point.t%d.face%d", tile, face), false)) {
+							cutMesh, cut := r.gpuSkinCutout(i, skin)
+							if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.point.t%d.face%d", tile, face), cutMesh != nil)) {
 								continue
 							}
 							it := &r.items[i]
+							if cutMesh != nil {
+								r.pointShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0, cut)
+								continue
+							}
 							r.drawGPUSkinnedPointShadow(pass, skin, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0)
 							continue
 						}
@@ -6615,13 +6638,11 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		pipe := r.coloredPipes[r.shading][id]
 		matGroup := mat.group
 		if isToon {
-			if mp := r.mtoonPartFor(pr.part); mp != nil && drawsMToonExtended(&pr.part.Material) {
-				if mpPipe := r.mtoonPipes[toonPipeIndex(true)][litPipeIndex(id)]; mpPipe != nil {
-					pipe = mpPipe
-					matGroup = mp.group
-				}
-			} else if toon := r.toonPipes[toonPipeIndex(true)][litPipeIndex(id)]; toon != nil {
+			if toon, group := r.toonPartPipeline(pr, true, id); toon != nil {
 				pipe = toon
+				if group != nil {
+					matGroup = group
+				}
 			}
 		}
 		if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {
@@ -6701,13 +6722,11 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	pipe := r.pipes[r.shading][id]
 	matGroup := mat.group
 	if isToon {
-		if mp := r.mtoonPartFor(pr.part); mp != nil && drawsMToonExtended(&pr.part.Material) {
-			if mpPipe := r.mtoonPipes[toonPipeIndex(false)][litPipeIndex(id)]; mpPipe != nil {
-				pipe = mpPipe
-				matGroup = mp.group
-			}
-		} else if toon := r.toonPipes[toonPipeIndex(false)][litPipeIndex(id)]; toon != nil {
+		if toon, group := r.toonPartPipeline(pr, false, id); toon != nil {
 			pipe = toon
+			if group != nil {
+				matGroup = group
+			}
 		}
 	}
 	if drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe); drawPipe != nil && drawBG != nil {

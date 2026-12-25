@@ -98,9 +98,12 @@ func TestWorldBoundsFollowsPosedSkinsAndMatchesRenderer(t *testing.T) {
 		name  string
 		build func(t *testing.T) *Built
 		pose  func(t *testing.T, b *Built)
+		// byReach: the renderer's bounds come from the joints when the GPU skins the part, since no node takes the exact ones (Skin.WorldSpace).
+		byReach bool
 	}{
 		{
-			name: "gltf",
+			name:    "gltf",
+			byReach: true,
 			build: func(t *testing.T) *Built {
 				b, err := Build(riggedSimpleBoundsDoc(), scene3d.NewNode("root"), NewAssets(os.DirFS(riggedSimpleTestDir)))
 				if err != nil {
@@ -175,7 +178,7 @@ func TestWorldBoundsFollowsPosedSkinsAndMatchesRenderer(t *testing.T) {
 			if !ok {
 				t.Fatal("no active camera")
 			}
-			// Both skinning paths keep the renderer's bounds those of Built.WorldBounds; the CPU one is checked first and the GPU one, the default, last.
+			// The CPU path keeps the renderer's bounds those of Built.WorldBounds, as the GPU one does for a WorldSpace skin; the CPU one is checked first and the GPU one, the default, last.
 			var r *Renderer
 			for _, disableGPU := range []bool{true, false} {
 				sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
@@ -199,7 +202,14 @@ func TestWorldBoundsFollowsPosedSkinsAndMatchesRenderer(t *testing.T) {
 				if onGPU == disableGPU {
 					t.Fatalf("DisableGPUSkinning %v: a part skinned on the GPU: %v", disableGPU, onGPU)
 				}
-				if rb, _ := r.worldBounds(); rb != bounds {
+				rb, _ := r.worldBounds()
+				if tc.byReach && !disableGPU {
+					// The GPU path takes the box the joints allow, which holds the exact one.
+					if !boxContains(rb, bounds.Min, 1e-4) || !boxContains(rb, bounds.Max, 1e-4) {
+						t.Fatalf("GPU-skinned bounds %+v do not hold Built.WorldBounds %+v", rb, bounds)
+					}
+					bounds = rb
+				} else if rb != bounds {
 					t.Fatalf("DisableGPUSkinning %v: Built.WorldBounds %+v, renderer's posed part bounds %+v", disableGPU, bounds, rb)
 				}
 			}

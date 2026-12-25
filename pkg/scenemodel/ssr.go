@@ -674,6 +674,10 @@ func (r *Renderer) recordSSRNormalRoughnessPass(target render3d.ShadowPassTarget
 		}
 		pipe := s.normalPipes[ssrNormalPipeIndex(rd.PipelineID)]
 		drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe)
+		skinned := pr.gpuSkinned(rd.LODIndex)
+		if skinned {
+			drawPipe, drawBG = r.skinnedPassDraw(pr, pd, rd, pipe)
+		}
 		if drawPipe == nil || drawBG == nil {
 			continue
 		}
@@ -681,9 +685,14 @@ func (r *Renderer) recordSSRNormalRoughnessPass(target render3d.ShadowPassTarget
 			pass.SetPipeline(drawPipe)
 			lastPipe = drawPipe
 		}
-		pass.SetBindGroup(1, drawBG)
 		pass.SetBindGroup(2, mat.group)
 		pass.SetBindGroup(3, roughGroup)
+		if skinned {
+			pr.skin.bindDraw(pass, 1, drawBG)
+			pr.skin.meshFor(rd.LODIndex).Draw(pass)
+			continue
+		}
+		pass.SetBindGroup(1, drawBG)
 		mesh.gpu.Draw(pass)
 	}
 }

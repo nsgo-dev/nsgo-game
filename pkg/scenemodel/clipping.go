@@ -59,6 +59,8 @@ type sceneClipState struct {
 	retiredBufs    []*gpu.Buffer
 	frameStarted   bool
 	scratch        [sceneClipTransDrawUniformSize]byte
+	// skinned holds, by the pipeline it was derived from (clipped or not), each variant that skins its vertices on the GPU (Renderer.skinnedPipeline).
+	skinned map[*gpu.Pipeline]*gpu.Pipeline
 }
 
 // SetClipPlanes sets the renderer's global world-space clipping planes.
@@ -108,9 +110,20 @@ func (s *sceneClipState) prune(base *gpu.Pipeline) {
 		return
 	}
 	delete(s.descs, base)
+	s.pruneSkinned(base)
 	if cp := s.pipes[base]; cp != nil {
+		delete(s.descs, cp)
+		s.pruneSkinned(cp)
 		_ = cp.Close()
 		delete(s.pipes, base)
+	}
+}
+
+// pruneSkinned closes the GPU-skinned variant of base, if it was made.
+func (s *sceneClipState) pruneSkinned(base *gpu.Pipeline) {
+	if p := s.skinned[base]; p != nil {
+		_ = p.Close()
+		delete(s.skinned, base)
 	}
 }
 
@@ -267,6 +280,10 @@ func (r *Renderer) closeClip() error {
 		delete(r.clip.pipes, k)
 	}
 	r.clip.pipes = nil
+	for _, p := range r.clip.skinned {
+		err = errors.Join(err, p.Close())
+	}
+	r.clip.skinned = nil
 	r.clip.descs = nil
 	err = errors.Join(err, r.flushRetiredClipResources())
 	r.clip.retiredGroups = nil
@@ -632,6 +649,7 @@ func (r *Renderer) clippedPipeline(base *gpu.Pipeline) *gpu.Pipeline {
 		r.clip.pipes = make(map[*gpu.Pipeline]*gpu.Pipeline)
 	}
 	r.clip.pipes[base] = p
+	r.clip.recordDesc(p, desc)
 	return p
 }
 

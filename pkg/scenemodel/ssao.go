@@ -680,6 +680,10 @@ func (r *Renderer) drawOpaqueDepth(pass *gpu.RenderPass) {
 			matGroup = r.materials[pr.matSlot].group
 		}
 		drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe)
+		skinned := pr.gpuSkinned(rd.LODIndex)
+		if skinned {
+			drawPipe, drawBG = r.skinnedPassDraw(pr, pd, rd, pipe)
+		}
 		if drawPipe == nil || drawBG == nil {
 			continue
 		}
@@ -687,10 +691,17 @@ func (r *Renderer) drawOpaqueDepth(pass *gpu.RenderPass) {
 			curPipe = drawPipe
 			pass.SetPipeline(drawPipe)
 		}
-		pass.SetBindGroup(1, drawBG)
 		if masked {
 			pass.SetBindGroup(2, matGroup)
 		}
+		if skinned {
+			sm := pr.skin.meshFor(rd.LODIndex)
+			pr.skin.bindDraw(pass, 1, drawBG)
+			sm.Draw(pass)
+			r.countDepthPrepass(uint64(skinnedMeshTriangles(sm)), uint64(sm.VertexCount()))
+			continue
+		}
+		pass.SetBindGroup(1, drawBG)
 		if colored {
 			mesh.colored.Draw(pass)
 			r.countDepthPrepass(uint64(mesh.colored.Triangles()), uint64(mesh.colored.VertexCount()))

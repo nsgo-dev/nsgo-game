@@ -519,10 +519,10 @@ func TestGPUSkinCrossFadeDrawGroupCacheClothAndLODGuards(t *testing.T) {
 		t.Fatalf("cross-fade steady state retired %d bind groups, want 0", len(skinPR.skin.retiredDrawGroups))
 	}
 
-	// 2. Cloth guard: canGPUSkinPart must return false when pr.cloth != nil.
+	// 2. Cloth guard: the part must stay on the CPU when pr.cloth != nil.
 	skinPR.cloth = &Cloth{}
-	if r.canGPUSkinPart(skinPR) {
-		t.Fatalf("canGPUSkinPart returned true with pr.cloth != nil")
+	if got := r.cpuSkinReason(skinPR); got != CPUSkinCloth {
+		t.Fatalf("cpuSkinReason = %v with pr.cloth != nil, want %v", got, CPUSkinCloth)
 	}
 	skinPR.cloth = nil
 
@@ -536,8 +536,8 @@ func TestGPUSkinCrossFadeDrawGroupCacheClothAndLODGuards(t *testing.T) {
 		t.Fatalf("isUnskinnedLOD(1)=%v isUnskinnedLOD(0)=%v, want true/false", skinPR.isUnskinnedLOD(1), skinPR.isUnskinnedLOD(0))
 	}
 	skinPR.part.LODs[1].morph = &render3d.MorphMesh{}
-	if r.canGPUSkinPart(skinPR) {
-		t.Fatalf("canGPUSkinPart returned true with LOD morph present")
+	if got := r.cpuSkinReason(skinPR); got != CPUSkinMorph {
+		t.Fatalf("cpuSkinReason = %v with LOD morph present, want %v", got, CPUSkinMorph)
 	}
 	skinPR.part.LODs = origLODs
 }

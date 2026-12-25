@@ -191,7 +191,7 @@ func (r *Renderer) captureCompiledVariants() {
 						ff = "cw"
 					}
 					dw := true
-					r.addRecordedVariant(render3d.PipelineVariant{
+					v := render3d.PipelineVariant{
 						Kind:         render3d.PipelineKindOutline,
 						Shading:      shadingManifestName(s),
 						Blend:        "opaque",
@@ -203,7 +203,12 @@ func (r *Renderer) captureCompiledVariants() {
 						ColorFormat:  render3d.PipelineColorFormatName(r.effectiveColorFormat()),
 						DepthFormat:  depthFmt,
 						LinearOutput: r.opts.LinearOutput && s == ShadingLit,
-					})
+					}
+					r.addRecordedVariant(v)
+					if r.clip.skinned[r.outlinePipes[s][variant]] != nil {
+						v.VertexAttributes = []string{"skinned"}
+						r.addRecordedVariant(v)
+					}
 				}
 			}
 		}
@@ -260,10 +265,22 @@ func (r *Renderer) captureCompiledVariants() {
 		for c := range 2 {
 			colored := c == 1
 			if p := r.toonPipes[c][idx]; p != nil {
-				addBase(p, makePartVariant(render3d.PipelineKindToon, ShadingLit, id, colored, false))
+				v := makePartVariant(render3d.PipelineKindToon, ShadingLit, id, colored, false)
+				addBase(p, v)
+				if sp := r.clip.skinned[p]; sp != nil {
+					v = v.Clone()
+					v.VertexAttributes = append(v.VertexAttributes, "skinned")
+					addBase(sp, v)
+				}
 			}
 			if p := r.mtoonPipes[c][idx]; p != nil {
-				addBase(p, makePartVariant(render3d.PipelineKindToon, ShadingLit, id, colored, false, "mtoon"))
+				v := makePartVariant(render3d.PipelineKindToon, ShadingLit, id, colored, false, "mtoon")
+				addBase(p, v)
+				if sp := r.clip.skinned[p]; sp != nil {
+					v = v.Clone()
+					v.VertexAttributes = append(v.VertexAttributes, "skinned")
+					addBase(sp, v)
+				}
 			}
 		}
 	}
@@ -580,14 +597,17 @@ func DerivePipelineManifest(scenes, prefabs []*sceneformat.SceneDoc, materials [
 			var attrs []string
 			var feats []string
 			switch {
-			case skinned:
-				kind = render3d.PipelineKindSkinned
-				attrs = append(attrs, "skinned")
 			case drawsToon(&mat) && s == ShadingLit:
 				kind = render3d.PipelineKindToon
+				if skinned {
+					attrs = append(attrs, "skinned")
+				}
 				if drawsMToonExtended(&mat) {
 					feats = append(feats, "mtoon")
 				}
+			case skinned:
+				kind = render3d.PipelineKindSkinned
+				attrs = append(attrs, "skinned")
 			default:
 				kind = render3d.PipelineKindMesh
 			}
@@ -671,23 +691,31 @@ func DerivePipelineManifest(scenes, prefabs []*sceneformat.SceneDoc, materials [
 			if kind == render3d.PipelineKindToon {
 				base := v.Clone()
 				base.Kind = render3d.PipelineKindMesh
+				if skinned {
+					base.Kind = render3d.PipelineKindSkinned
+				}
 				base.MaterialFeatures = removeFeature(base.MaterialFeatures, "mtoon")
 				m.Add(base)
 			}
 			if mat.HasOutline() && !s.auxiliary() {
 				odw := true
+				var outlineAttrs []string
+				if skinned {
+					outlineAttrs = []string{"skinned"}
+				}
 				m.Add(render3d.PipelineVariant{
-					Kind:         render3d.PipelineKindOutline,
-					Shading:      shadingManifestName(s),
-					Blend:        "opaque",
-					Cull:         "front",
-					FrontFace:    ff,
-					DepthWrite:   &odw,
-					DepthCompare: "less_equal",
-					SampleCount:  sampleCount,
-					ColorFormat:  colorFmt,
-					DepthFormat:  depthFmt,
-					LinearOutput: linearOutput && s == ShadingLit,
+					Kind:             render3d.PipelineKindOutline,
+					Shading:          shadingManifestName(s),
+					VertexAttributes: outlineAttrs,
+					Blend:            "opaque",
+					Cull:             "front",
+					FrontFace:        ff,
+					DepthWrite:       &odw,
+					DepthCompare:     "less_equal",
+					SampleCount:      sampleCount,
+					ColorFormat:      colorFmt,
+					DepthFormat:      depthFmt,
+					LinearOutput:     linearOutput && s == ShadingLit,
 				})
 			}
 		}
@@ -1200,6 +1228,7 @@ func (r *Renderer) prewarmVariant(v render3d.PipelineVariant) error {
 	colored := slices.Contains(v.VertexAttributes, "colored")
 	normalMapped := slices.Contains(v.VertexAttributes, "tangents")
 	instanced := slices.Contains(v.VertexAttributes, "instanced")
+	skinned := slices.Contains(v.VertexAttributes, "skinned")
 	lightmap := slices.Contains(v.MaterialFeatures, "lightmap")
 	unlitMat := slices.Contains(v.MaterialFeatures, "unlit_material")
 	specularLayer := slices.Contains(v.MaterialFeatures, "specular") || slices.Contains(v.MaterialFeatures, "iridescence")
@@ -1348,12 +1377,21 @@ func (r *Renderer) prewarmVariant(v render3d.PipelineVariant) error {
 			basePipe = r.toonPipes[c][litIdx]
 		}
 		if matBlend != MaterialBlendNormal && basePipe != nil {
-			r.blendPipeline(basePipe, matBlend)
+			basePipe = r.blendPipeline(basePipe, matBlend)
+		}
+		if skinned {
+			return r.prewarmSkinned(basePipe)
 		}
 		return nil
 
 	case render3d.PipelineKindOutline:
-		return r.ensureOutlinePipelines(s, v.FrontFace == "cw")
+		if err := r.ensureOutlinePipelines(s, v.FrontFace == "cw"); err != nil || !skinned || s.auxiliary() {
+			return err
+		}
+		if v.FrontFace == "cw" {
+			return r.prewarmSkinned(r.outlinePipes[s][1])
+		}
+		return r.prewarmSkinned(r.outlinePipes[s][0])
 
 	case render3d.PipelineKindTransmission:
 		if err := r.ensureTransmissionPipeline(id); err != nil {
@@ -1472,6 +1510,17 @@ func (r *Renderer) prewarmVariant(v render3d.PipelineVariant) error {
 	default:
 		return fmt.Errorf("unsupported pipeline kind %q", v.Kind)
 	}
+}
+
+// prewarmSkinned makes the GPU-skinned variant of base on a device that skins on the GPU.
+func (r *Renderer) prewarmSkinned(base *gpu.Pipeline) error {
+	if r.opts.DisableGPUSkinning || !r.dev.SupportsFormat(gpu.FormatRGBA32Float) {
+		return nil
+	}
+	if r.skinnedPipeline(base) == nil {
+		return errors.New("scenemodel: cannot make the GPU-skinned variant of a pipeline")
+	}
+	return nil
 }
 
 func (r *Renderer) prewarmSkinnedShadowPipelines(v render3d.PipelineVariant) error {

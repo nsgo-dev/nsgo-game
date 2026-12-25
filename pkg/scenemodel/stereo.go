@@ -46,6 +46,10 @@ type FramePrepStats struct {
 	SkinCulledParts int
 	// MorphedParts is the number of morph-target parts whose weights updated during the most recent frame preparation.
 	MorphedParts int
+	// CPUSkinnedParts is the number of skinned parts the most recent frame preparation kept on the CPU, which skins and uploads every vertex of one whenever its joints move. Culled parts are not counted.
+	CPUSkinnedParts int
+	// CPUSkinnedBy splits CPUSkinnedParts by the reason each part is not skinned on the GPU, indexed by [CPUSkinReason].
+	CPUSkinnedBy [CPUSkinReasonCount]int
 }
 
 // StereoStats holds per-eye render statistics and shared frame preparation counters from [Renderer.PrepareStereo].
@@ -67,6 +71,8 @@ func (r *Renderer) FramePrepStats() FramePrepStats {
 		SkinnedParts:    r.skinnedParts,
 		SkinCulledParts: r.skinCulledParts,
 		MorphedParts:    r.morphedParts,
+		CPUSkinnedParts: r.cpuSkinnedParts,
+		CPUSkinnedBy:    r.cpuSkinnedBy,
 	}
 }
 
