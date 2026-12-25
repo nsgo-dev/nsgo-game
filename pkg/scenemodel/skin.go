@@ -381,6 +381,7 @@ type pendingSkin struct {
 	mesh     int
 }
 
+// skinBindBoundsKey names a skinned glTF node's bind-pose box in builder.skinBindBounds. The node is part of it because its own morph weights shape the parts.
 type skinBindBoundsKey struct {
 	doc  *gltf.Document
 	node int
@@ -388,28 +389,70 @@ type skinBindBoundsKey struct {
 	mesh int
 }
 
+// skinBindBoundsEntry is the box joints pose a skinned node's parts into.
 type skinBindBoundsEntry struct {
 	joints []math3d.Mat4
 	bounds math3d.AABB
+	// reach is the largest absolute coordinate of the skinned parts' rest vertices on each axis.
+	reach math3d.Vec3
 }
 
-func mat4SliceApproxEqual(a, b []math3d.Mat4, eps float32) bool {
-	if len(a) != len(b) {
-		return false
+// skinBindBoundsTolerance is how far, relative to the box's largest side, joint matrices may move a vertex from where the cached ones put it for the cached box to be reused. It covers the float32 rounding that instances of a model at different placements get in inverse(node world) * joint world.
+const skinBindBoundsTolerance = 1e-5
+
+// reuse returns e's box grown by the farthest that joints, instead of e.joints, can move a vertex, or false when that is more than rounding. The distance is measured on the vertices rather than on matrix elements, because the same element difference is nothing for a mesh a meter wide and a visible error for one with coordinates in the thousands.
+func (e *skinBindBoundsEntry) reuse(joints []math3d.Mat4) (math3d.AABB, bool) {
+	if len(joints) != len(e.joints) {
+		return math3d.AABB{}, false
 	}
-	for i := range a {
-		if !a[i].ApproxEqual(b[i], eps) {
-			return false
+	var drift [3]float32
+	for i := range joints {
+		a, b := &e.joints[i], &joints[i]
+		for r := range drift {
+			drift[r] = max(drift[r], abs32(a[r]-b[r])*e.reach.X+abs32(a[4+r]-b[4+r])*e.reach.Y+abs32(a[8+r]-b[8+r])*e.reach.Z+abs32(a[12+r]-b[12+r]))
 		}
 	}
-	return true
+	size := e.bounds.Size()
+	// Negated so that a NaN drift is a miss.
+	if !(max(drift[0], drift[1], drift[2]) <= skinBindBoundsTolerance*max(size.X, size.Y, size.Z)) {
+		return math3d.AABB{}, false
+	}
+	pad := math3d.Vec3{X: drift[0], Y: drift[1], Z: drift[2]}
+	return math3d.AABB{Min: e.bounds.Min.Sub(pad), Max: e.bounds.Max.Add(pad)}, true
+}
+
+// bindBounds returns the box joints pose d's parts into, from b.skinBindBounds when an earlier instance of the model already posed the same node.
+func (b *builder) bindBounds(key skinBindBoundsKey, d *Drawable, joints []math3d.Mat4) math3d.AABB {
+	entry, cached := b.skinBindBounds[key]
+	if cached {
+		if bounds, ok := entry.reuse(joints); ok {
+			return bounds
+		}
+	}
+	bounds := d.skinnedBounds(joints)
+	if cached {
+		return bounds
+	}
+	var reach math3d.Vec3
+	for i := range d.Parts {
+		if d.Parts[i].Skin == nil {
+			continue
+		}
+		for _, p := range d.Parts[i].Mesh.Positions {
+			reach = math3d.Vec3{X: max(reach.X, abs32(p.X)), Y: max(reach.Y, abs32(p.Y)), Z: max(reach.Z, abs32(p.Z))}
+		}
+	}
+	if b.skinBindBounds == nil {
+		b.skinBindBounds = make(map[skinBindBoundsKey]skinBindBoundsEntry)
+	}
+	b.skinBindBounds[key] = skinBindBoundsEntry{joints: slices.Clone(joints), bounds: bounds, reach: reach}
+	return bounds
 }
 
 // bindSkins gives each skinned drawable of the model its Skin once every node is built, and sets its node's LocalBounds to the skinned bind pose. A skin with a joint the object did not build is dropped and the drawable's parts draw rigidly.
 func (g *gltfObject) bindSkins() {
 	skins := make(map[int]*Skin)
 	var jointBuf []math3d.Mat4
-	canCache := len(g.morphWeights) == 0 && g.builder != nil && g.doc != nil
 	for _, ps := range g.skinned {
 		s, ok := skins[ps.skin]
 		if !ok {
@@ -424,29 +467,13 @@ func (g *gltfObject) bindSkins() {
 			continue
 		}
 		d.Skin = s
-		joints := s.JointMatrices(jointBuf[:0], d.Node)
-		jointBuf = joints
-		var bounds math3d.AABB
-		if canCache {
-			key := skinBindBoundsKey{doc: g.doc, node: ps.node, skin: ps.skin, mesh: ps.mesh}
-			if entry, exists := g.skinBindBounds[key]; exists && mat4SliceApproxEqual(entry.joints, joints, 1e-5) {
-				bounds = entry.bounds
-			} else {
-				bounds = d.skinnedBounds(joints)
-				if !exists {
-					if g.skinBindBounds == nil {
-						g.skinBindBounds = make(map[skinBindBoundsKey]skinBindBoundsEntry)
-					}
-					g.skinBindBounds[key] = skinBindBoundsEntry{
-						joints: slices.Clone(joints),
-						bounds: bounds,
-					}
-				}
-			}
-		} else {
-			bounds = d.skinnedBounds(joints)
+		jointBuf = s.JointMatrices(jointBuf, d.Node)
+		if len(g.morphWeights) > 0 {
+			// The object's own morph weights shape its parts, so no other instance shares the box.
+			d.Node.SetLocalBounds(d.skinnedBounds(jointBuf))
+			continue
 		}
-		d.Node.SetLocalBounds(bounds)
+		d.Node.SetLocalBounds(g.bindBounds(skinBindBoundsKey{doc: g.doc, node: ps.node, skin: ps.skin, mesh: ps.mesh}, d, jointBuf))
 	}
 	g.skinned = nil
 }

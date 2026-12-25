@@ -653,40 +653,40 @@ func (n *Node) SetSkipFrustumCull(skip bool) {
 	}
 }
 
-// SetLocal replaces n.Local and marks n and all descendants dirty when the transform changes.
+// SetLocal replaces n.Local and marks n and all descendants dirty. When t equals the transform n already has, the cached world transforms of the subtree stay valid and only n itself is checked again for bounds, Collider and SkipFrustumCull written directly; call MarkDirty to force a recomputation.
 func (n *Node) SetLocal(t math3d.Transform) {
-	if n.Local == t && (!n.initialized || n.dirty || n.Local == n.cachedLocal) {
-		return
-	}
+	// A Local written directly since the last propagation differs from cachedLocal and still has to reach the descendants.
+	unchanged := n.Local == t && (!n.initialized || n.dirty || n.Local == n.cachedLocal)
 	n.Local = t
-	n.MarkDirty()
+	if !unchanged {
+		n.MarkDirty()
+		return
+	}
+	if n.scene != nil {
+		n.scene.syncSkipCull(n)
+		n.scene.queueBVH(n)
+	}
 }
 
-// SetPosition updates n.Local.Pos and marks n and all descendants dirty when the position changes.
+// SetPosition updates n.Local.Pos as [Node.SetLocal] does.
 func (n *Node) SetPosition(pos math3d.Vec3) {
-	if n.Local.Pos == pos && (!n.initialized || n.dirty || n.Local == n.cachedLocal) {
-		return
-	}
-	n.Local.Pos = pos
-	n.MarkDirty()
+	t := n.Local
+	t.Pos = pos
+	n.SetLocal(t)
 }
 
-// SetRotation updates n.Local.Rot and marks n and all descendants dirty when the rotation changes.
+// SetRotation updates n.Local.Rot as [Node.SetLocal] does.
 func (n *Node) SetRotation(rot math3d.Quat) {
-	if n.Local.Rot == rot && (!n.initialized || n.dirty || n.Local == n.cachedLocal) {
-		return
-	}
-	n.Local.Rot = rot
-	n.MarkDirty()
+	t := n.Local
+	t.Rot = rot
+	n.SetLocal(t)
 }
 
-// SetScale updates n.Local.Scale and marks n and all descendants dirty when the scale changes.
+// SetScale updates n.Local.Scale as [Node.SetLocal] does.
 func (n *Node) SetScale(scale math3d.Vec3) {
-	if n.Local.Scale == scale && (!n.initialized || n.dirty || n.Local == n.cachedLocal) {
-		return
-	}
-	n.Local.Scale = scale
-	n.MarkDirty()
+	t := n.Local
+	t.Scale = scale
+	n.SetLocal(t)
 }
 
 // SetLocalBounds updates n.LocalBounds and invalidates n's cached world bounds.
