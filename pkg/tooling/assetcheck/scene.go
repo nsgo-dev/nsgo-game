@@ -1813,33 +1813,13 @@ func (c *checker) checkSkinInfluences(p string, doc *gltf.Document) {
 	}
 }
 
-// checkSkinnedLODs warns about each coarser _LOD<n> sibling or MSFT_lod alternate of a skinned mesh node in the glTF model at p that scenemodel does not draw: one without a skin, or skinned to a joint its finest level's skin does not have, would not follow the skeleton, so the finest level is drawn at every distance.
+// checkSkinnedLODs warns about each coarser _LOD<n> sibling or MSFT_lod alternate of a skinned mesh node in the glTF model at p that scenemodel does not draw (scenemodel.LODSkinProblem), such as one skinned to a joint its finest level's skin does not have, which could not follow the skeleton: the last level before it is drawn at every greater distance. A level without joint influences, such as a far card, is drawn rigidly.
 func (c *checker) checkSkinnedLODs(p string, doc *gltf.Document) {
-	checkChain := func(finest *gltf.Node, coarse []int) {
-		if finest.Skin < 0 || finest.Skin >= len(doc.Skins) {
-			return
-		}
-		joints := make(map[int]bool, len(doc.Skins[finest.Skin].Joints))
-		for _, j := range doc.Skins[finest.Skin].Joints {
-			joints[j] = true
-		}
+	checkChain := func(finest int, coarse []int) {
 		for _, cni := range coarse {
-			if cni < 0 || cni >= len(doc.Nodes) {
-				continue
-			}
-			cn := &doc.Nodes[cni]
-			if cn.Mesh < 0 || cn.Mesh >= len(doc.Meshes) {
-				continue
-			}
-			if cn.Skin < 0 || cn.Skin >= len(doc.Skins) {
-				c.warning(p, 0, "node %q is a coarser LOD of skinned node %q but has no skin, so it would not follow the joints and is not drawn; skin it to %q's joints", cn.Name, finest.Name, finest.Name)
-				continue
-			}
-			for _, j := range doc.Skins[cn.Skin].Joints {
-				if !joints[j] {
-					c.warning(p, 0, "node %q is a coarser LOD of skinned node %q but is skinned to joint node %d, which %q's skin does not have, so it is not drawn; skin it to %q's joints", cn.Name, finest.Name, j, finest.Name, finest.Name)
-					break
-				}
+			if problem := scenemodel.LODSkinProblem(doc, finest, cni); problem != "" {
+				name := doc.Nodes[finest].Name
+				c.warning(p, 0, "node %q is a coarser LOD of skinned node %q but %s, so it is not drawn; skin it to %q's joints in the same bind pose, or remove its joint influences to draw it rigidly", doc.Nodes[cni].Name, name, problem, name)
 			}
 		}
 	}
@@ -1856,7 +1836,7 @@ func (c *checker) checkSkinnedLODs(p string, doc *gltf.Document) {
 			}
 		}
 		if gn.Mesh >= 0 && gn.Mesh < len(doc.Meshes) {
-			checkChain(gn, gn.LODs)
+			checkChain(i, gn.LODs)
 		}
 	}
 
@@ -1908,7 +1888,7 @@ func (c *checker) checkSkinnedLODs(p string, doc *gltf.Document) {
 				}
 				coarse = append(coarse, cd.node)
 			}
-			checkChain(&doc.Nodes[g[0].node], coarse)
+			checkChain(g[0].node, coarse)
 		}
 	}
 	check(roots)

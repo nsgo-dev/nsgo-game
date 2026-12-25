@@ -6,7 +6,7 @@ import (
 	"testing/fstest"
 )
 
-// TestSkinnedLODWithoutSkinWarns checks that game check warns, without failing, about a coarser _LOD1 sibling of a skinned node that has no skin, which scenemodel does not draw, and about one skinned to a joint the finest level's skin lacks, and stays silent for one skinned to the same joints (#3866).
+// TestSkinnedLODWithoutSkinWarns checks that game check warns, without failing, about a coarser _LOD1 sibling of a skinned node whose mesh has joint influences but no skin, which scenemodel does not draw, and about one skinned to a joint the finest level's skin lacks or in another bind pose, and stays silent for one skinned to the same joints (#3866) and for a rigid one (#5159).
 func TestSkinnedLODWithoutSkinWarns(t *testing.T) {
 	scene := "version: 4\nname: Rig\nlayers:\n  - name: main\n    objects:\n      - id: body\n        model: models/rig.gltf\n"
 	base := skinnedSetsGLTF([4]byte{0, 1, 0, 0}, [4]byte{0, 0, 0, 0}, [4]float32{0.5, 0.5, 0, 0}, [4]float32{0, 0, 0, 0})
@@ -15,6 +15,9 @@ func TestSkinnedLODWithoutSkinWarns(t *testing.T) {
 		model := strings.Replace(base, `{"name": "J5"}`, `{"name": "J5"}, `+lodNode+`, {"name": "Extra"}`, 1)
 		model = strings.Replace(model, `"nodes": [0, 1, 2, 3, 4, 5, 6]`, `"nodes": [0, 1, 2, 3, 4, 5, 6, 7, 8]`, 1)
 		model = strings.Replace(model, `"skins": [{"joints": [1, 2, 3, 4, 5, 6]}]`, `"skins": [{"joints": [1, 2, 3, 4, 5, 6]}, `+extraSkin+`]`, 1)
+		// Mesh 1 is mesh 0 without its joint influences, and accessor 5 holds two all-zero matrices.
+		model = strings.Replace(model, `"WEIGHTS_1": 4}}]}]`, `"WEIGHTS_1": 4}}]}, {"primitives": [{"attributes": {"POSITION": 0}}]}]`, 1)
+		model = strings.Replace(model, "\n  ],\n  \"bufferViews\"", ", {\"componentType\": 5126, \"count\": 2, \"type\": \"MAT4\"}\n  ],\n  \"bufferViews\"", 1)
 		fsys := project(t)
 		fsys["scenes/rig.scene.yaml"] = &fstest.MapFile{Data: []byte(scene)}
 		fsys["models/rig.gltf"] = &fstest.MapFile{Data: []byte(model)}
@@ -33,14 +36,21 @@ func TestSkinnedLODWithoutSkinWarns(t *testing.T) {
 
 	got := check(`{"name": "Body_LOD1", "mesh": 0}`, `{"joints": [2, 1]}`)
 	if want := `node "Body_LOD1" is a coarser LOD of skinned node "Body" but has no skin`; len(got) != 1 || !strings.Contains(got[0], want) {
-		t.Errorf("warnings for a rigid LOD = %q, want one containing %q", got, want)
+		t.Errorf("warnings for a LOD with joint influences and no skin = %q, want one containing %q", got, want)
 	}
 	got = check(`{"name": "Body_LOD1", "mesh": 0, "skin": 1}`, `{"joints": [2, 8]}`)
-	if want := `skinned to joint node 8, which "Body"'s skin does not have`; len(got) != 1 || !strings.Contains(got[0], want) {
+	if want := `skinned to joint node 8, which the finest level's skin does not have`; len(got) != 1 || !strings.Contains(got[0], want) {
 		t.Errorf("warnings for a LOD on another joint = %q, want one containing %q", got, want)
 	}
 	if got := check(`{"name": "Body_LOD1", "mesh": 0, "skin": 1}`, `{"joints": [2, 1]}`); len(got) != 0 {
 		t.Errorf("warnings for a LOD on the same joints = %q, want none", got)
+	}
+	got = check(`{"name": "Body_LOD1", "mesh": 0, "skin": 1}`, `{"joints": [2, 1], "inverseBindMatrices": 5}`)
+	if want := `skinned to joint node 2 in another bind pose`; len(got) != 1 || !strings.Contains(got[0], want) {
+		t.Errorf("warnings for a LOD in another bind pose = %q, want one containing %q", got, want)
+	}
+	if got := check(`{"name": "Body_LOD1", "mesh": 1}`, `{"joints": [2, 1]}`); len(got) != 0 {
+		t.Errorf("warnings for a rigid LOD = %q, want none", got)
 	}
 }
 
@@ -71,10 +81,10 @@ func TestSkinnedMSFTLODWarns(t *testing.T) {
 
 	got := check(`{"name": "Body_Low", "mesh": 0}`, `{"joints": [2, 1]}`)
 	if want := `node "Body_Low" is a coarser LOD of skinned node "Body" but has no skin`; len(got) != 1 || !strings.Contains(got[0], want) {
-		t.Errorf("warnings for a rigid MSFT_lod alt = %q, want one containing %q", got, want)
+		t.Errorf("warnings for an MSFT_lod alt with joint influences and no skin = %q, want one containing %q", got, want)
 	}
 	got = check(`{"name": "Body_Low", "mesh": 0, "skin": 1}`, `{"joints": [2, 8]}`)
-	if want := `skinned to joint node 8, which "Body"'s skin does not have`; len(got) != 1 || !strings.Contains(got[0], want) {
+	if want := `skinned to joint node 8, which the finest level's skin does not have`; len(got) != 1 || !strings.Contains(got[0], want) {
 		t.Errorf("warnings for an MSFT_lod alt on another joint = %q, want one containing %q", got, want)
 	}
 	if got := check(`{"name": "Body_Low", "mesh": 0, "skin": 1}`, `{"joints": [2, 1]}`); len(got) != 0 {

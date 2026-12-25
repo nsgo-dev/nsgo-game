@@ -20,7 +20,7 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// skinnedLODGLTF returns a .gltf model whose skinned node "Body", a 4 by 4 quad in the XY plane weighted fully to joint J0, has a coarser sibling "Body_LOD1", one triangle over the same area skinned through a second skin listing the joints in the other order, so its joint indices only match Body's after remapping, and a rigid sibling "Body_LOD2", a smaller triangle with no skin.
+// skinnedLODGLTF returns a .gltf model whose skinned node "Body", a 4 by 4 quad in the XY plane weighted fully to joint J0, has a coarser sibling "Body_LOD1", one triangle over the same area skinned through a second skin listing the joints in the other order, so its joint indices only match Body's after remapping.
 func skinnedLODGLTF(t *testing.T) []byte {
 	t.Helper()
 	return skinnedLODGLTFWithSkin(t, []int{1, 0}, 1)
@@ -65,16 +65,14 @@ func skinnedLODGLTFWithSkin(t *testing.T, lodJoints []int, lodJoint byte) []byte
 			"POSITION": add(floats(pos...), 5126, n, "VEC3", minV, maxV),
 			"NORMAL":   add(floats(nrm...), 5126, n, "VEC3"),
 		}
-		if joint != 255 {
-			var jb []byte
-			var wb []float32
-			for range n {
-				jb = append(jb, joint, 0, 0, 0)
-				wb = append(wb, 1, 0, 0, 0)
-			}
-			attrs["JOINTS_0"] = add(jb, 5121, n, "VEC4")
-			attrs["WEIGHTS_0"] = add(floats(wb...), 5126, n, "VEC4")
+		var jb []byte
+		var wb []float32
+		for range n {
+			jb = append(jb, joint, 0, 0, 0)
+			wb = append(wb, 1, 0, 0, 0)
 		}
+		attrs["JOINTS_0"] = add(jb, 5121, n, "VEC4")
+		attrs["WEIGHTS_0"] = add(floats(wb...), 5126, n, "VEC4")
 		var ib []byte
 		for _, i := range indices {
 			ib = binary.LittleEndian.AppendUint16(ib, i)
@@ -85,7 +83,6 @@ func skinnedLODGLTFWithSkin(t *testing.T, lodJoints []int, lodJoint byte) []byte
 		map[string]any{"name": "Body", "primitives": []any{prim([]float32{-2, -2, 0, 2, -2, 0, 2, 2, 0, -2, 2, 0}, []uint16{0, 1, 2, 0, 2, 3}, 0)}},
 		// Skin 1 lists J1 before J0 in skinnedLODGLTF, so joint index 1 is J0.
 		map[string]any{"name": "Body_LOD1", "primitives": []any{prim([]float32{-2, -2, 0, 2, -2, 0, 0, 2, 0}, []uint16{0, 1, 2}, lodJoint)}},
-		map[string]any{"name": "Body_LOD2", "primitives": []any{prim([]float32{-1, -1, 0, 1, -1, 0, 0, 1, 0}, []uint16{0, 1, 2}, 255)}},
 	}
 	for buf.Len()%4 != 0 {
 		buf.WriteByte(0)
@@ -101,10 +98,9 @@ func skinnedLODGLTFWithSkin(t *testing.T, lodJoints []int, lodJoint byte) []byte
 			map[string]any{"name": "J1"},
 			map[string]any{"name": "Body", "mesh": 0, "skin": 0},
 			map[string]any{"name": "Body_LOD1", "mesh": 1, "skin": 1},
-			map[string]any{"name": "Body_LOD2", "mesh": 2},
 		},
 		"skins":  []any{map[string]any{"joints": []int{0, 1}}, map[string]any{"joints": lodJoints}},
-		"scenes": []any{map[string]any{"nodes": []int{0, 1, 2, 3, 4}}},
+		"scenes": []any{map[string]any{"nodes": []int{0, 1, 2, 3}}},
 	}
 	out, err := json.Marshal(doc)
 	if err != nil {
@@ -131,13 +127,13 @@ func skinnedLODBody(t *testing.T, built *scenemodel.Built) *scenemodel.Drawable 
 	return body
 }
 
-// TestSkinnedLODSiblingsAttach checks that Build gives a skinned part the coarser _LOD1 sibling skinned to the same joints, with its joint indices remapped to the part's skin, leaves the rigid _LOD2 sibling out and undrawn, and hands renderers using AppendDrawItems no LOD levels for the part, since they would draw the level unskinned (#3866).
+// TestSkinnedLODSiblingsAttach checks that Build gives a skinned part the coarser _LOD1 sibling skinned to the same joints, with its joint indices remapped to the part's skin, and hands renderers using AppendDrawItems no LOD levels for the part, since they would draw the level unskinned (#3866).
 func TestSkinnedLODSiblingsAttach(t *testing.T) {
 	built := buildSkinSetsModel(t, skinnedLODGLTF(t))
 	body := skinnedLODBody(t, built)
 	p := body.Parts[0]
 	if len(p.LODs) != 2 {
-		t.Fatalf("Body has %d LOD levels, want 2 (the rigid LOD2 left out)", len(p.LODs))
+		t.Fatalf("Body has %d LOD levels, want 2", len(p.LODs))
 	}
 	lv := p.LODs[1]
 	if lv.Skin == nil || len(lv.Skin.Joints) != 3 || len(lv.Mesh.Positions) != 3 {
