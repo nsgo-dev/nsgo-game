@@ -746,7 +746,7 @@ func (d *viewport3DDiagRenderer) syncScene(built *scenemodel.Built, gen uint64, 
 	if rebuildDrawables {
 		d.retireDrawableMeshes()
 		for _, dr := range built.Drawables {
-			if dr == nil || dr.Node == nil {
+			if dr == nil || dr.Node == nil || dr.LODLevel() > 0 {
 				continue
 			}
 			for i := range dr.Parts {

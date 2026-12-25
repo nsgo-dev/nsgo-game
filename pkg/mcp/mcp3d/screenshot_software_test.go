@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"math"
 	"testing"
+	"testing/fstest"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/mcp"
@@ -216,5 +217,43 @@ func TestScreenshotSoftwarePreviewShowsThroughGlass(t *testing.T) {
 	_, img := softwareShot(t, b, `{"width":48,"height":48,"wireframe":false}`)
 	if c := img.RGBAAt(24, 24); c.R < 90 || int(c.R) < 2*int(c.G)+10 || int(c.R) < 2*int(c.B)+10 {
 		t.Fatalf("centre pixel = %v, want the red backdrop seen through the glass", c)
+	}
+}
+
+// lodAlternateGLTF is a model of one triangle whose node Body has an MSFT_lod alternate with a child, Decals_LOD1, 50 to the right, which is drawn at level 1 only.
+const lodAlternateGLTF = `{
+  "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "extensionsUsed": ["MSFT_lod"],
+  "nodes": [
+    {"name": "Body", "mesh": 0, "extensions": {"MSFT_lod": {"ids": [1]}}},
+    {"name": "Body_LOD1", "mesh": 0, "children": [2]},
+    {"name": "Decals_LOD1", "mesh": 0, "translation": [50, 0, 0]}
+  ],
+  "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+  "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}],
+  "bufferViews": [{"buffer": 0, "byteLength": 36}],
+  "buffers": [{"byteLength": 36, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}]
+}`
+
+// TestScreenshotWireframeLeavesOutCoarserLODNodes checks that the wireframe overlay, which draws the finest level, has no edges of a node drawn only at a coarser one (#5160).
+func TestScreenshotWireframeLeavesOutCoarserLODNodes(t *testing.T) {
+	sc := scene3d.NewScene()
+	built, err := scenemodel.Build(&sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers:  []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{ID: "body", Model: "body.gltf"}}}},
+	}, sc.Root(), scenemodel.NewAssets(fstest.MapFS{"body.gltf": {Data: []byte(lodAlternateGLTF)}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(built.Drawables) != 2 {
+		t.Fatalf("%d drawables, want Body and Decals_LOD1", len(built.Drawables))
+	}
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 4}, math3d.DegToRad(45), 4.0/3.0, 0.1, 50)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	b := mcp.New(mcp.Config{})
+	if err := mcp3d.Attach(b, mcp3d.Config{Scene: sc, Built: built, Camera: cam}); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := softwareShot(t, b, `{"width":96,"height":72,"wireframe":true}`); res.OverlaysDrawn.Meshes != 1 {
+		t.Fatalf("the wireframe has %d meshes, want Body's", res.OverlaysDrawn.Meshes)
 	}
 }

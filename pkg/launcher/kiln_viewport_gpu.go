@@ -353,6 +353,9 @@ func loadKilnScene3D(scenePath string, gen uint64) (*kilnScene3D, error) {
 	}
 
 	for _, d := range built.Drawables {
+		if d.LODLevel() > 0 {
+			continue
+		}
 		for _, p := range d.Parts {
 			s3d.meshCount++
 			if len(p.Mesh.Indices) > 0 {
@@ -996,7 +999,7 @@ func kilnGPUViewport(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core
 					selNode = s3d.built.Objects[selID]
 				}
 				for _, dr := range s3d.built.Drawables {
-					if dr == nil || dr.Node == nil || !dr.Node.Visible {
+					if dr == nil || dr.Node == nil || !dr.Node.Visible || dr.LODLevel() > 0 {
 						continue
 					}
 					wm := dr.Node.WorldMatrix()
