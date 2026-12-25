@@ -457,3 +457,107 @@ func TestBindSkinsRepeatedInstancesMatchSingleBuild(t *testing.T) {
 		t.Fatalf("found %d skinned drawables, want 3", count)
 	}
 }
+
+// Instances of a model at ordinary placements reuse the cached bind-pose box, and the box they get holds every vertex their own joint matrices pose.
+func TestBindBoundsReusedAcrossPlacements(t *testing.T) {
+	two := float32(2)
+	built, err := Build(&sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "placements",
+		Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{
+			{ID: "a", Model: "RiggedSimple.gltf"},
+			{ID: "b", X: 45, PosZ: -12, RotY: 2.8, Model: "RiggedSimple.gltf"},
+			{ID: "c", X: 5, RotX: 0.5, ScaleX: &two, ScaleY: &two, ScaleZ: &two, Model: "RiggedSimple.gltf"},
+		}}},
+	}, scene3d.NewNode("root"), NewAssets(os.DirFS(riggedSimpleTestDir)))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	b := &builder{}
+	seen := 0
+	for _, d := range built.Drawables {
+		if d.Skin == nil {
+			continue
+		}
+		seen++
+		joints := d.Skin.JointMatrices(nil, d.Node)
+		got := b.bindBounds(skinBindBoundsKey{}, d, joints)
+		requireBoundsHold(t, d.Object, got, d.skinnedBounds(joints))
+		entry := b.skinBindBounds[skinBindBoundsKey{}]
+		if _, ok := entry.reuse(joints); !ok {
+			t.Errorf("%s: the cached box is not reused", d.Object)
+		}
+	}
+	if seen != 3 {
+		t.Fatalf("found %d skinned drawables, want 3", seen)
+	}
+}
+
+// The cached box is compared by how far vertices move, not by matrix elements: with coordinates in the tens of thousands, elements 9e-6 apart move vertices by a visible distance.
+func TestBindBoundsLargeModelDrift(t *testing.T) {
+	const reach = 50000
+	d := &Drawable{Parts: []Part{{
+		Mesh: render3d.Mesh{Positions: []math3d.Vec3{{X: -reach}, {X: reach}, {Y: reach}, {Z: reach}}},
+		Skin: &PartSkin{Joints: make([][4]uint16, 4), Weights: []math3d.Vec4{{X: 1}, {X: 1}, {X: 1}, {X: 1}}},
+	}}}
+	// A quantized mesh: raw integer coordinates that the inverse bind matrix scales down.
+	scaled := func(s, x float32) []math3d.Mat4 {
+		return []math3d.Mat4{{s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, x, 0, 0, 1}}
+	}
+	for _, tc := range []struct {
+		name   string
+		joints []math3d.Mat4
+		reused bool
+	}{
+		{"same", scaled(1e-4, 0), true},
+		{"rounding", scaled(1e-4+5e-10, 1e-5), true},
+		{"nine percent larger", scaled(1.09e-4, 0), false},
+		{"moved", scaled(1e-4, 0.01), false},
+		{"nan", scaled(float32(math.NaN()), 0), false},
+		{"another joint count", append(scaled(1e-4, 0), math3d.Mat4Identity()), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &builder{}
+			first := scaled(1e-4, 0)
+			b.bindBounds(skinBindBoundsKey{}, d, first)
+			// The cache must not follow the caller's scratch slice.
+			first[0] = math3d.Mat4{}
+			entry := b.skinBindBounds[skinBindBoundsKey{}]
+			if _, ok := entry.reuse(tc.joints); ok != tc.reused {
+				t.Fatalf("reused = %v, want %v", ok, tc.reused)
+			}
+			if tc.name != "nan" {
+				requireBoundsHold(t, tc.name, b.bindBounds(skinBindBoundsKey{}, d, tc.joints), d.skinnedBounds(tc.joints))
+			}
+		})
+	}
+}
+
+// requireBoundsHold fails unless got holds want up to float32 rounding and is only the reuse tolerance larger.
+func requireBoundsHold(t *testing.T, name string, got, want math3d.AABB) {
+	t.Helper()
+	size := want.Size()
+	side := max(size.X, size.Y, size.Z)
+	for i, d := range [6]float32{
+		want.Min.X - got.Min.X, want.Min.Y - got.Min.Y, want.Min.Z - got.Min.Z,
+		got.Max.X - want.Max.X, got.Max.Y - want.Max.Y, got.Max.Z - want.Max.Z,
+	} {
+		if !(d >= -1e-6*side && d <= 3*skinBindBoundsTolerance*side) {
+			t.Errorf("%s: side %d of the box is %g past the posed vertices (box %+v, posed %+v)", name, i, d, got, want)
+		}
+	}
+}
+
+// All-zero, partial, not-finite and out-of-range influences give the same box as skinMesh, which draws them.
+func TestSkinnedBoundsDegenerateWeights(t *testing.T) {
+	joints := []math3d.Mat4{math3d.Translate(math3d.Vec3{X: 3}), math3d.Translate(math3d.Vec3{Y: -7})}
+	for _, w := range []math3d.Vec4{{}, {X: 0.2, Y: 0.2}, {X: 3, Y: 1}, {Y: 1}, {X: float32(math.NaN()), Y: 1}, {Z: 1}} {
+		m := &render3d.Mesh{Positions: []math3d.Vec3{{X: 1, Y: 2, Z: 3}}}
+		ps := &PartSkin{Joints: [][4]uint16{{0, 1, 9, 0}}, Weights: []math3d.Vec4{w}}
+		_, _, want := skinMesh(nil, nil, m, ps, joints)
+		got := skinnedBounds(m, ps, joints)
+		if !got.Min.ApproxEqual(want.Min, 1e-5) || !got.Max.ApproxEqual(want.Max, 1e-5) {
+			t.Errorf("weights %+v: skinnedBounds = %+v, skinMesh = %+v", w, got, want)
+		}
+	}
+}

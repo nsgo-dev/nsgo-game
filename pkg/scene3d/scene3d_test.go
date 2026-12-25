@@ -2,6 +2,7 @@ package scene3d_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -906,6 +907,42 @@ func TestSetTransformUnchangedSkipsDirty(t *testing.T) {
 	}
 	if got := child.WorldTransform().Pos.X; got != 9 {
 		t.Fatalf("child world X = %v, want 9", got)
+	}
+}
+
+// A setter that repeats the node's position still registers LocalBounds, a Collider and SkipFrustumCull written directly since the last sync.
+func TestSetPositionUnchangedRegistersDirectFieldWrites(t *testing.T) {
+	scene := scene3d.NewScene()
+	n := scene3d.NewNode("n")
+	if err := scene.Root().AddChild(n); err != nil {
+		t.Fatal(err)
+	}
+	scene.UpdateTransforms()
+	scene.SyncBVH()
+	box := func(c, h float32) math3d.AABB {
+		return math3d.AABB{Min: math3d.Vec3{X: c - h, Y: -h, Z: -h}, Max: math3d.Vec3{X: c + h, Y: h, Z: h}}
+	}
+	found := func(at float32) bool { return slices.Contains(scene.QueryAABB(box(at, 0.1)), n) }
+
+	n.LocalBounds = box(0, 1)
+	n.SetPosition(math3d.Vec3{})
+	if !found(0) {
+		t.Fatal("bounds written before the first unchanged SetPosition are not in the BVH")
+	}
+	n.LocalBounds = box(5, 1)
+	n.SetPosition(math3d.Vec3{})
+	if !found(5) || found(0) {
+		t.Fatalf("after moving LocalBounds: found at 5 = %v, at 0 = %v, want true, false", found(5), found(0))
+	}
+	n.LocalBounds = math3d.AABBEmpty()
+	n.SetPosition(math3d.Vec3{})
+	if found(5) {
+		t.Fatal("emptied bounds are still in the BVH")
+	}
+	n.Collider = &scene3d.MeshCollider{Triangles: []math3d.Vec3{{X: 9}, {X: 10}, {X: 9, Y: 1}}}
+	n.SetPosition(math3d.Vec3{})
+	if !found(9.5) {
+		t.Fatal("a Collider written directly is not in the BVH")
 	}
 }
 
