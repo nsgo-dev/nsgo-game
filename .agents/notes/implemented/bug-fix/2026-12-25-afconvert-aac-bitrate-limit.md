@@ -23,6 +23,8 @@ Limits measured with macOS 26's `afconvert`, in kbps:
 
 It resamples other rates to a near one of these. The limits never fall as the rate rises, so the limit of the listed rate below is always accepted.
 
+Only `ConvertToAAC` and `ConvertBuffer` called directly can meet more than two channels; `afconvert` allows those more than stereo, so their bitrate is not lowered.
+
 ## Alternatives considered
 
 - **`afconvert -s 3`**: accepts any `-b`, but it is the variable bitrate strategy, which does not follow the bitrate.

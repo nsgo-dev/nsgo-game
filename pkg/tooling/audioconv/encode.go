@@ -98,7 +98,7 @@ func ConvertFile(ctx context.Context, inPath, outPath string, format Format, opt
 	return defaultEncoder.ConvertFile(ctx, inPath, outPath, format, opts)
 }
 
-// ConvertToAAC converts the WAV file at wavPath to AAC at outPath using ffmpeg, falling back to afconvert on macOS. A bitrate above the highest the encoder allows for the file's sample rate and channel count is lowered to it: ffmpeg does so itself, and afconvert, which would refuse it, is given the lower one.
+// ConvertToAAC converts the WAV file at wavPath to AAC at outPath using ffmpeg, falling back to afconvert on macOS. For a mono or stereo file, a bitrate above the highest the encoder allows for the file's sample rate and channel count is lowered to it: ffmpeg does so itself, and afconvert, which would refuse it, is given the lower one.
 func (e *Encoder) ConvertToAAC(ctx context.Context, wavPath, outPath string, bitrateKbps int) error {
 	return e.convertToAAC(ctx, wavPath, outPath, bitrateKbps, nil)
 }
@@ -118,7 +118,8 @@ func (e *Encoder) convertToAAC(ctx context.Context, wavPath, outPath string, bit
 			// afconvert reads WAV files this package does not and reports those neither can, so a failure here only leaves the bitrate as it is.
 			buf, _ = ReadWAVFile(wavPath)
 		}
-		if buf != nil {
+		// More channels have higher limits, which are not in the table, so their bitrate stays as asked for.
+		if buf != nil && buf.Channels <= 2 {
 			bitrateKbps = min(bitrateKbps, afconvertMaxAACBitrate(buf.SampleRate, buf.Channels))
 		}
 		args = []string{"-f", "m4af", "-d", "aac", "-b", strconv.Itoa(bitrateKbps * 1000), wavPath, outPath}

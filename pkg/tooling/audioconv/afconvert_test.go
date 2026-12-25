@@ -14,7 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/audioconv"
 )
 
-// TestAfconvertBitrateLimit checks the bitrate afconvert is asked for: the requested one, or the highest AAC allows for the sample rate and channel count when that is lower.
+// TestAfconvertBitrateLimit checks the bitrate afconvert is asked for: the requested one, or the highest AAC allows for the sample rate and channel count when that is lower. More than two channels keep the requested one, which may be above the stereo limit.
 func TestAfconvertBitrateLimit(t *testing.T) {
 	for _, c := range []struct{ rate, channels, bitrate, want int }{
 		{8000, 1, 0, 24},
@@ -37,6 +37,8 @@ func TestAfconvertBitrateLimit(t *testing.T) {
 		{44100, 2, 192, 192},
 		{48000, 2, 512, 320},
 		{96000, 2, 512, 320},
+		{11000, 6, 0, 128},
+		{44100, 6, 512, 512},
 	} {
 		t.Run(fmt.Sprintf("%d Hz %d ch %d kbps", c.rate, c.channels, c.bitrate), func(t *testing.T) {
 			r := &fakeRunner{bins: map[string]string{"afconvert": "/usr/bin/afconvert"}}
