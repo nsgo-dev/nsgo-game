@@ -418,8 +418,8 @@ func samplePointerChannelInto(ch *gltf.PointerChannel, tSec float64, cursor *int
 
 	i := findKeyframeIndex(ch.Times, tSec, cursor)
 
-	// A bool such as a node's KHR_node_visibility visible steps whatever the sampler says, as KHR_animation_pointer requires.
-	if ch.Interpolation == gltf.InterpolationStep || !isCubic && gltf.IsNodeVisibilityPointer(ch.Pointer) {
+	// A bool such as a node's KHR_node_visibility visible steps whatever the sampler says, as KHR_animation_pointer requires; keyValOffset skips a CUBICSPLINE key's in-tangent.
+	if ch.Interpolation == gltf.InterpolationStep || gltf.IsNodeVisibilityPointer(ch.Pointer) {
 		off := keyValOffset(i, stride, isCubic)
 		return writeRaw(ch.Values[off : off+stride])
 	}
