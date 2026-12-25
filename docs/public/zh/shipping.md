@@ -305,7 +305,7 @@ GitHub Releases 不附带 iOS `.ipa` 构建，因为 iOS 分发需要通过 Test
 go tool nsgo build -target macos
 ```
 
-- **代码签名**：未设置签名身份时使用临时签名（ad hoc，仅适合本机测试，下载后会被 Gatekeeper 拦截）。直接分发请通过 `sign.identity` 或 `-sign` 指定 Developer ID Application 证书：
+- **代码签名**：未设置签名身份时，macOS 应用包不签名，声明的权限（entitlements）会写到 `.app` 旁边的 `<App>.entitlements`，供自行签名使用。`-sign -` 使用临时签名（ad hoc），仅适合本机测试，下载后会被 Gatekeeper 拦截。直接分发请通过 `sign.identity` 或 `-sign` 指定 Developer ID Application 证书：
   ```sh
   go tool nsgo build -target macos -sign "Developer ID Application: Example Studio (TEAMID)"
   ```

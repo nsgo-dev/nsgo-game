@@ -305,7 +305,7 @@ Build Apple Silicon, Intel, or both:
 go tool nsgo build -target macos
 ```
 
-- **Code signing**: without an identity, macOS apps are signed ad hoc (fine for local testing, rejected by Gatekeeper when downloaded). For direct distribution, pass a Developer ID Application certificate via `sign.identity` or `-sign`:
+- **Code signing**: without an identity, the macOS app bundle is left unsigned, and any entitlements it declares are written to `<App>.entitlements` beside the `.app` for signing it yourself. `-sign -` signs it ad hoc, which suits local testing only: Gatekeeper rejects it when downloaded. For direct distribution, pass a Developer ID Application certificate via `sign.identity` or `-sign`:
   ```sh
   go tool nsgo build -target macos -sign "Developer ID Application: Example Studio (TEAMID)"
   ```
