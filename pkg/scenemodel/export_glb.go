@@ -74,6 +74,8 @@ type ExportOptions struct {
 	KeepNodes func(*scene3d.Node) bool
 	// KeepSkeleton exports every node of each exported skin's skeleton as KeepNodes exports a kept node, not only its joints, so a skin listing a subset of a skeleton's joints (a skeleton LOD that drops finger, face or twist joints) writes the same hierarchy as the full skin while the glTF skin still lists only the subset. The skeleton is the nearest common ancestor of the skin's joints and every node under it; when that ancestor is a Built.Layers node, the parent of an export root, or above either, it is each joint and every node under it instead. Hidden skeleton nodes are kept only with IncludeHidden or NodeVisibility, and disabled ones only with IncludeHidden, while the joints themselves are always exported.
 	KeepSkeleton bool
+	// Skins lists skins to write after those of the exported drawables, for an armature no mesh deforms, such as one that is only animated, only carries attachments, or whose meshes are in another file. Each is written as a drawable's skin is, with its joint nodes, skeleton root and inverse bind matrices, so a loader or retargeting tool finds the skeleton. One listed twice or also used by an exported drawable is written once. A nil skin, or one without joints or with a nil joint, is an error.
+	Skins []*Skin
 	// Physics writes KHR_physics_rigid_bodies and KHR_implicit_shapes for the scene's 3D physics components (body3d, collider3d, trigger3d, and joint3d) on their nodes, exporting those nodes and their ancestors. Physics features the extensions cannot express are recorded in Report.Skipped. Without it, physics components are not exported and output is unchanged.
 	Physics bool
 	// KeepSkinnedInPlace writes each skinned mesh node at its place in the hierarchy, under its own name and with its own transform, children, camera, light and animation channels, carrying its mesh and skin, as glTF 2.0 permits because it ignores a skinned mesh node's transform. No "_mesh" or "_transform" node is split off, so a converter reproducing another tool's node tree, such as Blender's glTF exporter, keeps its names and parents. Viewers that wrongly apply a skinned mesh node's transform draw the mesh moved by it, and the Khronos validator warns with NODE_SKINNED_MESH_NON_ROOT (or NODE_SKINNED_MESH_LOCAL_TRANSFORMS for a root) and, for a channel on the node, ANIMATION_CHANNEL_TARGET_NODE_SKIN. It cannot be combined with Flatten, which writes no hierarchy.
@@ -130,7 +132,7 @@ type ExportSkipped struct {
 //
 // Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), KHR_materials_ior when the effective IOR is not glTF's default 1.5, KHR_materials_specular (specularFactor, specularColorFactor and their textures) when Specular.Enabled is set, KHR_materials_anisotropy (anisotropyStrength, anisotropyRotation and anisotropyTexture, a negative Strength written as the tangent turned a quarter turn, and TANGENT derived for its primitives that have normals but no tangents) when Anisotropy.Strength is not 0 or AnisotropyTexture is set, KHR_materials_iridescence (its factor, IOR, thickness range and textures) when Iridescence or one of its textures is set, and KHR_materials_dispersion when Dispersion is above 0. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface, thickness, specular, anisotropy and iridescence textures of the extensions it writes are embedded as deduplicated images with their glTF samplers and optional KHR_texture_transform for Material.UVTransform, Material.UVRotation, and Material.UVTexCoord: textures with Texture.KTX2 write KTX2 containers via KHR_texture_basisu, textures whose unmodified Texture.Encoded carries PNG, JPEG, or WebP write their original bytes unchanged (WebP via EXT_texture_webp), and modified, procedural, or other textures are encoded as PNG. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. A part's Variants are written as its primitive's KHR_materials_variants mappings, their materials exported and shared as the parts' own are, and Built.Variants as the root variants list when any exported primitive has mappings, so a file without them is unchanged. A variant Build left out of Part.Variants because its material reads other UVs than the part's mesh carries is recorded as "material_variant". Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
-// opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras, opts.Lights adds its lights, and opts.KeepNodes and opts.KeepSkeleton keep nodes that would otherwise be pruned, such as sockets and the skeleton joints a coarser skin dropped; with all of them unset the output is the same as without them. opts.NodeVisibility writes hidden nodes marked hidden with KHR_node_visibility and opts.NodeExtras writes each node's ExtrasAttachmentKey attachment as its extras, so a hidden part and node metadata survive export and load; with both unset the output is the same as without them. opts.ResourceExtras writes the extras of materials, meshes, cameras, lights and skins, each GLBAnimation's Extras become its animation's, and opts.Scenes writes several glTF scenes sharing one set of meshes, materials and accessors; with ResourceExtras and Scenes unset and no animation Extras the output is the same as without them.
+// opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras, opts.Lights adds its lights, and opts.KeepNodes and opts.KeepSkeleton keep nodes that would otherwise be pruned, such as sockets and the skeleton joints a coarser skin dropped, and opts.Skins adds skins no drawable uses; with all of them unset the output is the same as without them. opts.NodeVisibility writes hidden nodes marked hidden with KHR_node_visibility and opts.NodeExtras writes each node's ExtrasAttachmentKey attachment as its extras, so a hidden part and node metadata survive export and load; with both unset the output is the same as without them. opts.ResourceExtras writes the extras of materials, meshes, cameras, lights and skins, each GLBAnimation's Extras become its animation's, and opts.Scenes writes several glTF scenes sharing one set of meshes, materials and accessors; with ResourceExtras and Scenes unset and no animation Extras the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
 	if b == nil {
 		return errors.New("scenemodel: nil Built")
@@ -1149,6 +1151,19 @@ func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.No
 			return nil, err
 		}
 	}
+	for i, s := range e.opts.Skins {
+		label := fmt.Sprintf("ExportOptions.Skins[%d]", i)
+		if s == nil {
+			return nil, fmt.Errorf("scenemodel: %s is nil", label)
+		}
+		if err := validateExportSkinJoints(s, label); err != nil {
+			return nil, err
+		}
+		if !seenSkins[s] {
+			seenSkins[s] = true
+			e.exportedSkins = append(e.exportedSkins, s)
+		}
+	}
 	var required []*scene3d.Node
 	for _, s := range e.exportedSkins {
 		for _, jn := range s.Joints {
@@ -1360,23 +1375,31 @@ func jointsCommonAncestor(joints []*scene3d.Node) *scene3d.Node {
 	return chain[0]
 }
 
-func validateExportSkin(d *Drawable) error {
-	s := d.Skin
+// validateExportSkinJoints reports why s, which label locates in errors, cannot be written as a glTF skin: no joints, a joint without a node, or an inverse bind matrix that is not finite.
+func validateExportSkinJoints(s *Skin, label string) error {
 	if len(s.Joints) == 0 {
-		return fmt.Errorf("scenemodel: object %q skin %q has no joints", d.Object, s.Name)
+		return fmt.Errorf("scenemodel: %s skin %q has no joints", label, s.Name)
 	}
 	for i, jn := range s.Joints {
 		if jn == nil {
-			return fmt.Errorf("scenemodel: object %q skin %q joint %d has no node", d.Object, s.Name, i)
+			return fmt.Errorf("scenemodel: %s skin %q joint %d has no node", label, s.Name, i)
 		}
 	}
 	limit := min(len(s.InverseBind), len(s.Joints))
 	for i := range limit {
 		for k, v := range s.InverseBind[i] {
 			if !isFinite(v) {
-				return fmt.Errorf("scenemodel: object %q skin %q inverseBindMatrices[%d][%d] is not finite", d.Object, s.Name, i, k)
+				return fmt.Errorf("scenemodel: %s skin %q inverseBindMatrices[%d][%d] is not finite", label, s.Name, i, k)
 			}
 		}
+	}
+	return nil
+}
+
+func validateExportSkin(d *Drawable) error {
+	s := d.Skin
+	if err := validateExportSkinJoints(s, fmt.Sprintf("object %q", d.Object)); err != nil {
+		return err
 	}
 	for pi := range d.Parts {
 		p := &d.Parts[pi]
