@@ -144,7 +144,10 @@ func TestExportGLBMSFTLODRoundTrip(t *testing.T) {
 		{name: "skinned child", doc: msftLODChildDoc(true, false, nil)},
 		{name: "skinned child with morph targets", doc: msftLODChildDoc(true, true, nil)},
 		{name: "child of the finest node", doc: msftLODChildDoc(false, false, func(doc *gltf.Document) { addLODChild(doc, "Hat", 0, 2) })},
-		{name: "skinned child of the finest node", doc: msftLODChildDoc(true, false, func(doc *gltf.Document) { doc.Nodes[addLODChild(doc, "Hat", 0, 2)].Skin = 0 })},
+		{name: "skinned child of the finest node", doc: msftLODChildDoc(true, false, func(doc *gltf.Document) {
+			hat := addLODChild(doc, "Hat", 0, 2)
+			doc.Nodes[hat].Skin = 0
+		})},
 		{name: "grandchild of the alternate", doc: msftLODChildDoc(false, false, func(doc *gltf.Document) { addLODChild(doc, "Badge", 2, 4) })},
 		{name: "finest node without a mesh", doc: msftLODChildDoc(false, false, func(doc *gltf.Document) { doc.Nodes[2].Mesh = -1; addLODChild(doc, "Hat", 0, 2) })},
 		{name: "alternate without a mesh", doc: msftLODChildDoc(false, false, func(doc *gltf.Document) { doc.Nodes[3].Mesh = -1 })},
