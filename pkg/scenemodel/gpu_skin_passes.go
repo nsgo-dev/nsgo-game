@@ -130,7 +130,7 @@ func skinnedMeshTriangles(m *render3d.GPUFullSkinnedMesh) uint32 {
 	return m.VertexCount() / 3
 }
 
-// ensureGPUSkinOutline makes the outline mesh of level li of an outlined part, once its shared outline mesh is ready and again when that one is replaced. The CPU path smooths the posed normals; here the rest normals are smoothed and then skinned, which gives the same normals wherever the vertices sharing a position share their joints and weights.
+// ensureGPUSkinOutline makes the outline mesh of level li of an outlined part, once its shared outline mesh is ready and again when that one is replaced. The CPU path smooths the posed normals; here the rest normals are smoothed and then skinned, which gives the same normals where the pose is rigid: smoothing weights a face's normal by its corner angle, which a bend or stretch between joints changes, and vertices sharing a position may have different weights.
 func (r *Renderer) ensureGPUSkinOutline(pr *partRecord, li int) error {
 	if !pr.hasOutline || pr.isUnskinnedLOD(li) {
 		return nil

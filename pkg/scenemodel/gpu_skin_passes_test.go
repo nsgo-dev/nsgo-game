@@ -93,6 +93,13 @@ func skinPassFrame(t *testing.T, disableGPU bool, opts scenemodel.RendererOption
 	return out, r
 }
 
+// skinPassRigid binds every vertex of d to the moved joint. The renderer smooths outline normals by the triangles' corner angles, on the GPU path those of the rest pose, so the two paths outline a bent or stretched mesh slightly differently and the parity tests outline a rigid one.
+func skinPassRigid(d *scenemodel.Drawable) {
+	for i := range d.Parts[0].Skin.Joints {
+		d.Parts[0].Skin.Joints[i][0] = 255
+	}
+}
+
 func skinPassHoles() *scenemodel.Texture {
 	img := image.NewNRGBA(image.Rect(0, 0, 4, 4))
 	for y := range 4 {
@@ -109,7 +116,9 @@ func skinPassHoles() *scenemodel.Texture {
 
 // TestGPUSkinnedPassesMatchCPU draws the same moving character skinned on the GPU and on the CPU through each pass that used to force the CPU path, and requires the same picture with no vertex upload.
 func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
-	outline := func(m *scenemodel.Material) {
+	outline := func(d *scenemodel.Drawable) {
+		skinPassRigid(d)
+		m := &d.Parts[0].Material
 		m.OutlineColor, m.OutlineWidth, m.OutlineScreen = math3d.Vec4{Y: 1, W: 1}, 3, true
 	}
 	mask := func(m *scenemodel.Material) {
@@ -134,12 +143,12 @@ func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
 		{name: "toon outline ssao", setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
 			m := &d.Parts[0].Material
 			m.Shading, m.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3, Rim: 0.5}
-			outline(m)
+			outline(d)
 			ssao(b)
 		}},
 		{name: "world outline clipped", prepare: clip, setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
 			m := &d.Parts[0].Material
-			outline(m)
+			outline(d)
 			m.OutlineScreen, m.OutlineWidth = false, 0.12
 		}},
 		{name: "toon clipped", prepare: clip, setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
@@ -153,7 +162,7 @@ func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
 		{name: "mtoon outline ssao", setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
 			m := &d.Parts[0].Material
 			m.Shading, m.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3, ShadeColor: math3d.Vec3{X: 0.2, Y: 0.1, Z: 0.6}, RimColor: math3d.Vec3{Z: 1}}
-			outline(m)
+			outline(d)
 			ssao(b)
 		}},
 		{name: "mtoon uncolored clipped", prepare: clip, setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
@@ -164,12 +173,12 @@ func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
 		{name: "toon added double-sided", setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
 			m := &d.Parts[0].Material
 			m.Shading, m.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3}
-			m.AlphaMode, m.BaseColor.W, m.Blend, m.DoubleSided = render3d.AlphaBlend, 0.6, scenemodel.MaterialBlendAdd, true
+			// Low alpha, or adding to the wall would saturate both shadings to white.
+			m.AlphaMode, m.BaseColor.W, m.Blend, m.DoubleSided = render3d.AlphaBlend, 0.2, scenemodel.MaterialBlendAdd, true
 		}},
-		{name: "toon outline ssao on a stretched joint", setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
+		{name: "toon ssao on a stretched joint", setup: func(b *scenemodel.Built, d *scenemodel.Drawable) {
 			m := &d.Parts[0].Material
 			m.Shading, m.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3, Rim: 0.5}
-			outline(m)
 			ssao(b)
 			d.Skin.Joints[255].SetScale(math3d.Vec3{X: 1.4, Y: 0.7, Z: 0.5})
 		}},
@@ -177,7 +186,7 @@ func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
 			m := &d.Parts[0].Material
 			m.Shading, m.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3, Rim: 0.5}
 			m.Roughness = 0.1
-			outline(m)
+			outline(d)
 			b.Environment.HasSSR, b.Environment.SSR = true, render3d.DefaultSSRConfig()
 			d.Skin.Joints[0].SetScale(math3d.Vec3{X: -1, Y: 1, Z: 1})
 			d.Skin.Joints[255].SetScale(math3d.Vec3{X: -1, Y: 1, Z: 1})
@@ -267,12 +276,13 @@ func TestGPUSkinnedClippedShadowsMatchCPU(t *testing.T) {
 				frame := func(disableGPU, clipShadows bool) (*image.RGBA, *scenemodel.Renderer) {
 					return skinPassFrame(t, disableGPU, scenemodel.RendererOptions{}, func(b *scenemodel.Built, d *scenemodel.Drawable) {
 						tc.setup(b)
-						if m := &d.Parts[0].Material; masked {
+						m := &d.Parts[0].Material
+						if masked {
 							m.BaseColorTexture, m.AlphaMode, m.AlphaCutoff = skinPassHoles(), render3d.AlphaMask, 0.5
 						}
-					}, func(r *scenemodel.Renderer) {
-						r.SetClipPlanes(render3d.ClipPlanes{Planes: []render3d.ClipPlane{{Normal: math3d.Vec3{Y: -1}, Distance: 0.1}}, ClipShadows: clipShadows})
-					})
+						// The character's own plane: one of the renderer's would also clip the wall its shadow falls on.
+						m.ClipPlanes = &render3d.ClipPlanes{Planes: []render3d.ClipPlane{{Normal: math3d.Vec3{Y: -1}, Distance: 0.1}}, ClipShadows: clipShadows}
+					}, nil)
 				}
 				gpuImg, gr := frame(false, true)
 				cpuImg, _ := frame(true, true)
@@ -293,16 +303,19 @@ func TestGPUSkinnedClippedShadowsMatchCPU(t *testing.T) {
 
 // TestGPUSkinnedPassesMatchCPUAtCoarserLOD requires a character drawn at a coarser level with a subset of the joints to be the same picture on both skinning paths in the cel-shaded, outline, depth prepass, SSR and masked shadow passes.
 func TestGPUSkinnedPassesMatchCPUAtCoarserLOD(t *testing.T) {
-	setup := func(lod bool) func(*scenemodel.Built, *scenemodel.Drawable) {
+	setup := func(outlined, lod bool) func(*scenemodel.Built, *scenemodel.Drawable) {
 		return func(b *scenemodel.Built, d *scenemodel.Drawable) {
 			p := &d.Parts[0]
 			m := &p.Material
 			m.Shading, m.Toon = scenemodel.MaterialToon, scenemodel.ToonShading{Bands: 3, Rim: 0.5}
-			m.OutlineColor, m.OutlineWidth, m.OutlineScreen = math3d.Vec4{Y: 1, W: 1}, 3, true
 			m.BaseColorTexture, m.AlphaMode, m.AlphaCutoff = skinPassHoles(), render3d.AlphaMask, 0.5
 			m.Roughness = 0.1
 			b.Environment.HasSSAO, b.Environment.SSAO = true, render3d.DefaultSSAOConfig()
 			b.Environment.HasSSR, b.Environment.SSR = true, render3d.DefaultSSRConfig()
+			if outlined {
+				skinPassRigid(d)
+				m.OutlineColor, m.OutlineWidth, m.OutlineScreen = math3d.Vec4{Y: 1, W: 1}, 3, true
+			}
 			if !lod {
 				return
 			}
@@ -311,20 +324,27 @@ func TestGPUSkinnedPassesMatchCPUAtCoarserLOD(t *testing.T) {
 			p.LODs = []scenemodel.PartLOD{{Mesh: p.Mesh, VertexColors: p.VertexColors, Skin: p.Skin, MaxDistance: 0.1}, level}
 		}
 	}
-	gpuImg, gr := skinPassFrame(t, false, scenemodel.RendererOptions{}, setup(true), nil)
-	cpuImg, _ := skinPassFrame(t, true, scenemodel.RendererOptions{}, setup(true), nil)
-	if n := gr.SkinVertexUploadCount(); n != 0 {
-		t.Errorf("GPU skinning uploaded vertices %d times", n)
-	}
-	if s := gr.FramePrepStats(); s.CPUSkinnedParts != 0 {
-		t.Errorf("CPU-skinned parts %d by reason %v, want none", s.CPUSkinnedParts, s.CPUSkinnedBy)
-	}
-	if n := pixelsDiffer(gpuImg, cpuImg, 8); n > 12 {
-		t.Errorf("%d pixels differ between GPU and CPU skinning", n)
-	}
-	finest, _ := skinPassFrame(t, true, scenemodel.RendererOptions{}, setup(false), nil)
-	if n := pixelsDiffer(cpuImg, finest, 8); n < 100 {
-		t.Errorf("only %d pixels differ from the finest level, want the coarser one drawn", n)
+	for _, tc := range []struct {
+		name     string
+		outlined bool
+	}{{"bent", false}, {"outlined", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			gpuImg, gr := skinPassFrame(t, false, scenemodel.RendererOptions{}, setup(tc.outlined, true), nil)
+			cpuImg, _ := skinPassFrame(t, true, scenemodel.RendererOptions{}, setup(tc.outlined, true), nil)
+			if n := gr.SkinVertexUploadCount(); n != 0 {
+				t.Errorf("GPU skinning uploaded vertices %d times", n)
+			}
+			if s := gr.FramePrepStats(); s.CPUSkinnedParts != 0 {
+				t.Errorf("CPU-skinned parts %d by reason %v, want none", s.CPUSkinnedParts, s.CPUSkinnedBy)
+			}
+			if n := pixelsDiffer(gpuImg, cpuImg, 8); n > 12 {
+				t.Errorf("%d pixels differ between GPU and CPU skinning", n)
+			}
+			finest, _ := skinPassFrame(t, true, scenemodel.RendererOptions{}, setup(tc.outlined, false), nil)
+			if n := pixelsDiffer(cpuImg, finest, 8); n < 100 {
+				t.Errorf("only %d pixels differ from the finest level, want the coarser one drawn", n)
+			}
+		})
 	}
 }
 
