@@ -1772,7 +1772,6 @@ type gltfPrimMeshKey struct {
 
 type cachedGLTFPrimMesh struct {
 	mesh        render3d.Mesh
-	colors      []math3d.Vec4
 	hasTangents bool
 }
 
@@ -1949,7 +1948,7 @@ type builder struct {
 	gltfLightmaps    map[gltfLightmapKey]*LightmapTexture
 	simplifiedMeshes map[meshKey]render3d.Mesh
 	// gltfPrimMeshes, gltfPrimSkins, and gltfSkinLoss cache built non-morph primitive meshes
-	// (including their tangent variants), immutable PartSkin slices, and per-primitive
+	// (including their tangent variants), PartSkin influences, and per-primitive
 	// skin influence loss across instances of the same glTF model within one Build.
 	gltfPrimMeshes map[gltfPrimMeshKey]cachedGLTFPrimMesh
 	gltfPrimSkins  map[gltfPrimSkinKey]*PartSkin
@@ -3400,6 +3399,8 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 // cachedPrimitiveMesh returns the built mesh, linear vertex colors, and tangent presence
 // for a non-morph glTF primitive, reusing both the base primitive geometry and the
 // tangent-augmented result across instances within the same Build.
+//
+// The part the mesh is built for keeps it, and every later one gets the copy ownPrimitiveMesh makes, because Part's fields are the caller's to edit in place before Built.GeometryChanged: tinting one instance's VertexColors must not tint the others.
 func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf.Primitive, uvRef *gltf.TextureRef, lmRef *gltf.LightmapRef, uvFrom int, mat *Material) (render3d.Mesh, []math3d.Vec4, bool, error) {
 	pmKey := gltfPrimMeshKey{
 		doc:          g.doc,
@@ -3411,7 +3412,8 @@ func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf
 	}
 	pmKey.secondUVTangents = pmKey.needTangents && tangentUVSet(mat) == 1
 	if c, ok := g.gltfPrimMeshes[pmKey]; ok {
-		return c.mesh, c.colors, c.hasTangents, nil
+		mesh := ownPrimitiveMesh(c.mesh, prim, uvRef != nil)
+		return mesh, mesh.LinearColors, c.hasTangents, nil
 	}
 	var (
 		mesh   render3d.Mesh
@@ -3423,7 +3425,8 @@ func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf
 	if alt, ok := g.gltfPrimMeshes[altKey]; ok {
 		mesh = alt.mesh
 		mesh.Tangents = nil
-		colors = alt.colors
+		mesh = ownPrimitiveMesh(mesh, prim, uvRef != nil)
+		colors = mesh.LinearColors
 	} else {
 		g.primMeshBuilds++
 		mesh, colors, err = g.primitiveMesh(prim, uvRef, lmRef)
@@ -3443,12 +3446,43 @@ func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf
 	if g.gltfPrimMeshes == nil {
 		g.gltfPrimMeshes = make(map[gltfPrimMeshKey]cachedGLTFPrimMesh)
 	}
-	g.gltfPrimMeshes[pmKey] = cachedGLTFPrimMesh{mesh: mesh, colors: colors, hasTangents: hasTangents}
+	g.gltfPrimMeshes[pmKey] = cachedGLTFPrimMesh{mesh: mesh, hasTangents: hasTangents}
 	return mesh, colors, hasTangents, nil
 }
 
-// cachedPrimitiveSkin returns the immutable PartSkin for (doc, mi, pi, skin, count),
-// computing primitiveSkin at most once per unique key during a Build.
+// ownPrimitiveMesh returns the cached mesh m of prim with its own copy of every slice primitiveMesh and withPrimitiveTangents allocate, sharing with other parts only the slices of the glTF document that a part built from scratch shares too. bakedUVs tells that m's UVs come from a texture reference's UV set and transform rather than from the document's TEXCOORD_0.
+func ownPrimitiveMesh(m render3d.Mesh, prim *gltf.Primitive, bakedUVs bool) render3d.Mesh {
+	m.LinearColors = slices.Clone(m.LinearColors)
+	m.Tangents = slices.Clone(m.Tangents)
+	// Without normals flatShaded expanded every attribute.
+	if len(prim.Normals) == 0 {
+		m.Positions = slices.Clone(m.Positions)
+		m.Normals = slices.Clone(m.Normals)
+		m.UVs = slices.Clone(m.UVs)
+		m.UV2s = slices.Clone(m.UV2s)
+		m.Indices = slices.Clone(m.Indices)
+		m.ExtraUVs = slices.Clone(m.ExtraUVs)
+		for i, uvs := range m.ExtraUVs {
+			m.ExtraUVs[i] = slices.Clone(uvs)
+		}
+		m.ExtraColors = slices.Clone(m.ExtraColors)
+		for i, colors := range m.ExtraColors {
+			m.ExtraColors[i] = slices.Clone(colors)
+		}
+		m.Custom = cloneCustom(m.Custom)
+		return m
+	}
+	if bakedUVs {
+		m.UVs = slices.Clone(m.UVs)
+	}
+	if prim.Mode != gltf.ModeTriangles {
+		m.Indices = slices.Clone(m.Indices)
+	}
+	m.Custom = maps.Clone(m.Custom)
+	return m
+}
+
+// cachedPrimitiveSkin returns the PartSkin for (doc, mi, pi, skin, count), computing primitiveSkin at most once per unique key during a Build. As with cachedPrimitiveMesh, the first part keeps the computed one and every later part gets its own copy.
 func (g *gltfObject) cachedPrimitiveSkin(mi, pi int, prim *gltf.Primitive, skin *gltf.Skin, count int) (*PartSkin, error) {
 	skKey := gltfPrimSkinKey{
 		doc:   g.doc,
@@ -3458,7 +3492,10 @@ func (g *gltfObject) cachedPrimitiveSkin(mi, pi int, prim *gltf.Primitive, skin 
 		count: count,
 	}
 	if ps, ok := g.gltfPrimSkins[skKey]; ok {
-		return ps, nil
+		if ps == nil {
+			return nil, nil
+		}
+		return &PartSkin{Joints: slices.Clone(ps.Joints), Weights: slices.Clone(ps.Weights)}, nil
 	}
 	g.primSkinBuilds++
 	ps, err := primitiveSkin(prim, skin, count)
