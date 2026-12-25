@@ -422,8 +422,10 @@ export:
 		if !reflect.DeepEqual(*calls, want) {
 			t.Fatalf("ran %q, want %q", *calls, want)
 		}
-		if !strings.Contains(stderr.String(), "game release: note: ios is unsigned") {
-			t.Fatalf("stderr = %q, want unsigned ios note", stderr)
+		for _, target := range []string{"macos_arm64", "ios"} {
+			if !strings.Contains(stderr.String(), "game release: note: "+target+" is unsigned") {
+				t.Fatalf("stderr = %q, want unsigned %s note", stderr, target)
+			}
 		}
 
 		// With sign.profile configured in nsgo.yaml, no unsigned note is printed.
