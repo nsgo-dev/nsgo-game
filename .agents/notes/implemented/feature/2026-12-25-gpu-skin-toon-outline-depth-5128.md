@@ -23,6 +23,6 @@ Status: implemented
 ## Consequences
 
 - The directional shadow of a scene with GPU-skinned glTF parts is fitted to a looser box than `Built.WorldBounds`, so its texels are slightly larger, in exchange for no per-vertex work on the CPU.
-- Outline normals are smoothed before skinning, which differs from the CPU path where vertices at one position have different weights.
+- Outline normals are smoothed before skinning, so they differ slightly from the CPU path where the pose bends or stretches the mesh, which changes the corner angles smoothing weighs normals by, and where vertices at one position have different weights.
 - `SkinVertexStageWGSL` depends on the shape of the renderer's vertex entries, one struct parameter named `in`; it returns an error for any other, and the part is then not drawn in that pass, which the parity tests catch.
 - `pkg/scenemodel/gpu_skin_passes_test.go` compares both paths for each pass and requires no vertex upload.
