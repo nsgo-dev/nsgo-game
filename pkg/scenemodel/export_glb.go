@@ -57,7 +57,7 @@ type ExportOptions struct {
 	Lights bool
 	// LightIntensityScale multiplies the intensity of each light Lights writes; 0 means 1. A scene light's intensity is a unitless scale, which the model-light import reads back unchanged at 1, while KHR_lights_punctual specifies lux for directional and candela for point and spot lights, so a caller handing the file to an engine sets the factor that maps its scene's brightness to those units. It must be finite and non-negative.
 	LightIntensityScale float32
-	// LODs writes each coarser LOD level of a drawable (Part.LODs) as a sibling of the node carrying its mesh, named after that node with an "_LOD<n>" suffix and holding the same transform and skin, so Build reads the chain back with its default thresholds. A level's mesh has a primitive for each part drawn at it, with the level's own material when it has one (PartLOD.Material); a part hidden at the level has none. Viewers that do not know the convention draw every level, so without it only level 0 is written and coarser levels are recorded as "lod".
+	// LODs writes each coarser LOD level of a drawable (Part.LODs) as a sibling of the node carrying its mesh, named after that node with an "_LOD<n>" suffix and holding the same transform and, unless the level is rigid (PartLOD.Skin), skin, so Build reads the chain back with its default thresholds. A level's mesh has a primitive for each part drawn at it, with the level's own material when it has one (PartLOD.Material); a part hidden at the level has none. The node of a skinned mesh with a rigid level stays at its place in the hierarchy as with KeepSkinnedInPlace, or with Flatten keeps its world transform, since the rigid level is drawn with it. Viewers that do not know the convention draw every level, so without it only level 0 is written and coarser levels are recorded as "lod".
 	LODs bool
 	// Meshopt, when non-nil, compresses the GLB with gltf.CompressGLB and these options, so viewers need EXT_meshopt_compression (or KHR_meshopt_compression) support to read it.
 	Meshopt *gltf.MeshoptOptions
@@ -2154,9 +2154,21 @@ func (e *glbExporter) drawsGLTFSkin(n *scene3d.Node) bool {
 	return d != nil && len(d.Parts) > 0 && drawableHasSkin(d) && !d.Skin.WorldSpace
 }
 
-// gltfSkinOnRoot reports that n draws a glTF-sourced skin and has nothing else to export: no exported children, camera, animation channel other than weights, joint or ancestor role, and no place in a kept layer tree. Such a node leaves the hierarchy, and exportGLTFSkinRoots writes it as a root with no transform under its own name, which glTF 2.0 evaluates the same since it ignores a skinned mesh node's transform; its weights channels animate the mesh it carries. It is always false with opts.KeepSkinnedInPlace.
+// keepsSkinInPlace reports that the skinned drawable d is written at its place in the hierarchy with its transform: with opts.KeepSkinnedInPlace, and when opts.LODs writes a rigid level of a glTF-sourced skin, which unlike the skinned mesh moves with the node. A rigid level of a WorldSpace skin is in world space, so the identity node its mesh goes on places it.
+func (e *glbExporter) keepsSkinInPlace(d *Drawable) bool {
+	return e.opts.KeepSkinnedInPlace || e.opts.LODs && !d.Skin.WorldSpace && slices.ContainsFunc(d.Parts, func(p Part) bool {
+		for k := 1; k < len(p.LODs); k++ {
+			if p.rigidLOD(k) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// gltfSkinOnRoot reports that n draws a glTF-sourced skin and has nothing else to export: no exported children, camera, animation channel other than weights, joint or ancestor role, and no place in a kept layer tree. Such a node leaves the hierarchy, and exportGLTFSkinRoots writes it as a root with no transform under its own name, which glTF 2.0 evaluates the same since it ignores a skinned mesh node's transform; its weights channels animate the mesh it carries. It is always false for a node keepsSkinInPlace holds for.
 func (e *glbExporter) gltfSkinOnRoot(n *scene3d.Node) bool {
-	if e.opts.KeepSkinnedInPlace || !e.nodeIncluded(n) || !e.drawsGLTFSkin(n) {
+	if !e.nodeIncluded(n) || !e.drawsGLTFSkin(n) || e.keepsSkinInPlace(e.drawableByNode[n]) {
 		return false
 	}
 	if _, kept := e.layerTree[n]; kept {
@@ -2229,7 +2241,7 @@ func (e *glbExporter) subtreeNeeded(n *scene3d.Node) bool {
 //
 // A glTF-sourced skin evaluates the same wherever its mesh node sits, since its joint matrices undo the node's world transform at run time. A glTF-sourced skinned node with nothing else to export leaves the hierarchy (see gltfSkinOnRoot); one with exported children, a camera, animation channels other than weights or a joint role is visited here and split the other way round: the mesh and skin go on a new identity root node under the source name, which name lookups and re-import expect, and the node keeping the transform, children, camera and channels is renamed with a "_transform" suffix.
 //
-// With opts.KeepSkinnedInPlace neither split happens: every skinned node is written here with its own name and local transform, carrying its mesh and skin, and any point or line primitives go on a child node, so the skinned mesh's primitives all carry JOINTS_0 and WEIGHTS_0.
+// With opts.KeepSkinnedInPlace, and for a skinned node with a rigid LOD level to write (keepsSkinInPlace), neither split happens: the skinned node is written here with its own name and local transform, carrying its mesh and skin, and any point or line primitives go on a child node, so the skinned mesh's primitives all carry JOINTS_0 and WEIGHTS_0.
 func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, error) {
 	if !e.subtreeNeeded(n) {
 		return -1, false, nil
@@ -2260,7 +2272,7 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 	nodeName := e.exportNodeName(n)
 	meshName := nodeName
 	switch {
-	case hasSkin && e.opts.KeepSkinnedInPlace:
+	case hasSkin && e.keepsSkinInPlace(drawable):
 	case hasSkin && drawable.Skin.WorldSpace:
 		if root && !hasExportedChild && !hasExtraPrims && !e.requiredJoints[n] && !e.carriesCameraOrLight(n) && !e.nodeAnimated(n) {
 			localTransform = math3d.TransformIdentity()
@@ -2429,7 +2441,7 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 	hasSkin := drawableHasSkin(drawable)
 	hasExtraPrims := len(pointClouds) > 0 || len(lines) > 0
 	if drawable != nil || hasExtraPrims || e.requiredJoints[n] || e.carriesCameraOrLight(n) || e.requiredNodes[n] {
-		identitySkin := hasSkin && !e.requiredJoints[n]
+		identitySkin := hasSkin && !e.requiredJoints[n] && !e.keepsSkinInPlace(drawable)
 		// A skinned mesh node sits at the identity, so a camera, light, or unskinned point/line primitive on the same node keeps the world transform on its own node, named as visitHierarchical names the split.
 		splitMesh := identitySkin && (e.carriesCameraOrLight(n) || hasExtraPrims)
 		nodeName, meshName := n.Name, n.Name
@@ -2742,7 +2754,7 @@ func drawableLODCount(d *Drawable) int {
 	return n
 }
 
-// exportLODNodes writes, with ExportOptions.LODs, a node for each coarser LOD level of d, named name (or d.Object when name is empty) with an "_LOD<n>" suffix, holding transform t, the level's mesh and, when skin is not nil, skin, and returns their indices. root reports that the nodes are scene roots, for the visibility marker they share with the node carrying level 0.
+// exportLODNodes writes, with ExportOptions.LODs, a node for each coarser LOD level of d, named name (or d.Object when name is empty) with an "_LOD<n>" suffix, holding transform t, the level's mesh and, when skin is not nil and the level is not rigid, skin, and returns their indices. root reports that the nodes are scene roots, for the visibility marker they share with the node carrying level 0.
 func (e *glbExporter) exportLODNodes(d *Drawable, name string, t math3d.Transform, skin *Skin, root bool) ([]int, error) {
 	count := drawableLODCount(d)
 	if !e.opts.LODs || count < 2 {
@@ -2775,7 +2787,9 @@ func (e *glbExporter) exportLODNodes(d *Drawable, name string, t math3d.Transfor
 			if err != nil {
 				return nil, err
 			}
-			e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: idx, skin: levelSkin})
+			if levelSkin != nil {
+				e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: idx, skin: levelSkin})
+			}
 		}
 		out = append(out, idx)
 	}
@@ -2825,8 +2839,11 @@ func lodLevelParts(d *Drawable, level int) []Part {
 	return out
 }
 
-// lodLevelSkin returns the skin LOD level level of d, whose parts lodLevelParts gives, is written with: skin itself, or a skin of only the joints the level's parts list (PartLOD.SkinJoints) when each of them lists some.
+// lodLevelSkin returns the skin LOD level level of d, whose parts lodLevelParts gives, is written with: skin itself, or a skin of only the joints the level's parts list (PartLOD.SkinJoints) when each of them lists some, or nil when none of them is skinned.
 func (e *glbExporter) lodLevelSkin(d *Drawable, skin *Skin, level int, parts []Part) (*Skin, error) {
+	if !slices.ContainsFunc(parts, func(p Part) bool { return p.Skin != nil }) {
+		return nil, nil
+	}
 	var joints []int
 	for i := range parts {
 		p := &parts[i]
@@ -2912,10 +2929,10 @@ func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, 
 			if err != nil {
 				return -1, err
 			}
-			if levelSkin != skin {
+			if levelSkin != nil && levelSkin != skin {
 				remapPartSkins(parts, skin, levelSkin)
-				skin = levelSkin
 			}
+			skin = levelSkin
 		}
 		morph = e.lodMorphExportable(d, parts, level)
 		// A LOD level the caller built without a custom attribute its level 0 has cannot write it; generated levels (render3d.SimplifyMesh) carry every one.

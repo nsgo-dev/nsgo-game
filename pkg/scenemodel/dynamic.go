@@ -444,9 +444,9 @@ type partRecord struct {
 	// faceNode is the node whose axes the part's toon face shadow reads its head axes from (toonFaceNode), resolved for faceName, the face shadow's Node it was resolved for.
 	faceNode *scene3d.Node
 	faceName string
-	// lodSync reports that a part of the record's drawable is hidden at some LOD level, because a coarser level has fewer parts or draws with its own material as a record of its own: every record of the drawable then takes the box around all of them as its draw item's WorldBounds, so render3d.Queue culls them together and selects the same level for all of them.
+	// lodSync reports that a part of the record's drawable is hidden at some LOD level, because a coarser level has fewer parts or is drawn as a record of its own: every record of the drawable then takes the box around all of them as its draw item's WorldBounds, so render3d.Queue culls them together and selects the same level for all of them.
 	lodSync bool
-	// lodSrc, for the record of coarser level lodLevel of a part with a material of its own (lodItemPart), is that part: Prepare copies the level's Material into the record's part each frame, so edits to PartLOD.Material, such as cutscene material tracks, reach it as edits to Part.Material reach a part's record.
+	// lodSrc, for the record of coarser level lodLevel drawn as an item of its own (Part.ownLODItems, lodItemPart), is the part it is a level of: Prepare copies the level's Material into the record's part each frame, so edits to PartLOD.Material, such as cutscene material tracks, reach it as edits to Part.Material reach a part's record.
 	lodSrc   *Part
 	lodLevel int
 	// lodItem is the item of lodLevel the record draws (Part.lodItem): 0 for the level itself, 1 or more for one of its Extra parts.
@@ -721,7 +721,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 		}
 		objIdx := r.internObjectName(d.Object)
 		firstRecord := len(r.handles[slot].parts)
-		// A part registers one record for its own material and one for each coarser level with a material of its own (lodItemPart), each drawing its levels and hidden at the others.
+		// A part registers one record for its own material and one for each coarser level with a material of its own or, on a skinned part, without a skin (lodItemPart), each drawing its levels and hidden at the others.
 		for _, pl := range partRecordLevels(d) {
 			pi, level, item := pl[0], pl[1], pl[2]
 			p := &d.Parts[pi]
@@ -734,7 +734,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				if level > 0 {
 					return li == level
 				}
-				return li == 0 || !p.LODs[li].hidden() && p.LODs[li].Material == nil
+				return p.drawsLOD(li)
 			}
 			if !p.meshKey.valid && b.Meshes > 0 && int(p.MeshID) >= b.Meshes {
 				return rollback(fmt.Errorf("scenemodel: object %q mesh ID %d is out of range for %d meshes", d.Object, p.MeshID, b.Meshes))
@@ -2856,7 +2856,7 @@ func (r *Renderer) failHandleWaiter(w handleRef, err error) {
 	}
 }
 
-// partRecordLevels returns, as [part index, LOD level, level item] triples in order, the records Renderer registers for the parts of d: level 0 for each part, drawing it with its own material, and each coarser level with a material of its own (PartLOD.Material) right after its part.
+// partRecordLevels returns, as [part index, LOD level, level item] triples in order, the records Renderer registers for the parts of d: level 0 for each part, drawing it with its own material, and each coarser level drawn as an item of its own (Part.ownLODItems) right after its part.
 func partRecordLevels(d *Drawable) [][3]int {
 	out := make([][3]int, 0, len(d.Parts))
 	for pi := range d.Parts {

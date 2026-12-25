@@ -382,11 +382,13 @@ type skinJob struct {
 	gpu    bool
 }
 
-// skinRun is the jobs[lo:hi] of one drawable's visible skinned parts, which poseSkinnedParts poses or culls together; always reports that the run is posed whatever the view.
+// skinRun is the jobs[lo:hi] of one drawable's visible skinned parts, which poseSkinnedParts poses or culls together; always reports that the run is posed whatever the view. synced reports that the drawable's records are culled by one box around them all (partRecord.lodSync), and box is that box, in the drawable's draw space: a part is then drawn when any of the box is in view, such as the corner of a rigid far card, so the box decides whether the parts are posed.
 type skinRun struct {
 	lo, hi int
 	d      *Drawable
 	always bool
+	synced bool
+	box    math3d.AABB
 }
 
 // poseSkinnedParts poses, before anything reads their bounds, every visible skinned part that c says the frame can see, so the directional shadow fit, culling and probe sampling all see the pose. Parts of one drawable are posed or culled together, and a culled part keeps its last pose and reports its skinReach box as its bounds. A WorldSpace skin (ObjectDoc.Skin) is never culled: the renderer keeps its node's LocalBounds and any attached *scene3d.MeshCollider at the pose every frame wherever the camera looks, so gameplay raycasts against it follow the pose. The parts whose joints or morph weights moved are skinned, and their vertices encoded for the GPU, in parallel, each writing only its own partSkinState; the GPU writes and, for WorldSpace skins, the refresh of the skinned node's LocalBounds and collider when the pose or node transform changed stay on the calling goroutine.
@@ -413,11 +415,15 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 			start = end
 			n := d.Node
 			visible := n != nil && n.EffectiveVisible() && n.EffectiveEnabled()
-			run := skinRun{lo: len(jobs), d: d, always: d.Skin != nil && d.Skin.WorldSpace}
+			run := skinRun{lo: len(jobs), d: d, always: d.Skin != nil && d.Skin.WorldSpace, box: math3d.AABBEmpty()}
 			for i := range parts {
 				pr := &parts[i]
 				s := pr.skin
+				run.synced = run.synced || pr.lodSync
 				if s == nil {
+					if pr.lodSync && visible {
+						run.box = run.box.Union(r.partBounds(pr))
+					}
 					continue
 				}
 				s.lastSeenGen = r.gpuSkin.sweepGen
@@ -442,6 +448,7 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				jobs = append(jobs, skinJob{pr: pr, mm: mm})
 				s.reach, s.reachOK = skinReach(s, pr.part, mm, d.morphWeights)
 				run.always = run.always || !s.reachOK
+				run.box = run.box.Union(s.reach)
 			}
 			if run.hi = len(jobs); run.hi > run.lo {
 				runs = append(runs, run)
@@ -461,7 +468,7 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 	}
 	kept, vertices, reached := 0, 0, 0
 	for _, run := range runs {
-		seen := run.always
+		seen := run.always || run.synced && c.sees(run.box.Transform(drawableWorldMatrix(run.d)), run.d)
 		for _, j := range jobs[run.lo:run.hi] {
 			if seen {
 				break
@@ -1562,7 +1569,8 @@ func partHasLODMorph(p *Part) bool {
 		return false
 	}
 	for i := range p.LODs {
-		if p.LODs[i].morph != nil {
+		// A rigid level is drawn by a record of its own, whose targets do not involve the skinned one.
+		if p.LODs[i].morph != nil && p.LODs[i].Skin != nil {
 			return true
 		}
 	}
