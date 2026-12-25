@@ -708,6 +708,8 @@ type Part struct {
 	materialKey   materialKey
 	morph         *render3d.MorphMesh
 	morphRawNames []string
+	// morphBounds caches the bounds of Mesh at the drawable's morph weights for AppendDrawItems.
+	morphBounds morphBoundsCache
 	// materialName is the source glTF material's name, which ExportGLB writes and SourceMaterialName returns; it is empty for unnamed and default glTF materials and for material files.
 	materialName string
 	// gltfMatIndexPlus1 stores prim.Material+1 for parts built directly from a glTF material (0 for default/non-glTF/overridden materials), so Model.ApplyPointers can target live parts by glTF material index without mutating *gltf.Document.
@@ -5172,7 +5174,7 @@ func srgbToLinear(c float64) float32 {
 	return render3d.SRGBToLinearChannel(float32(c))
 }
 
-// AppendDrawItems appends a render3d.DrawItem for every part of every drawable whose node is visible and enabled, in Drawables order, and returns the extended slice for render3d.Queue.Build. An item's ID holds the drawable's index in Drawables plus one in its high 32 bits and the part's index in its low 32 bits (DrawItemID), so no item's ID is 0, which render3d.Queue reads as no ID; its PipelineID is DrawPipeline of the part's material; its Transform is the node's world matrix and WorldBounds the part's bounds under it, for a skinned part a conservative box around its vertices at the joints' current pose (render3d.SkinnedBounds), so a posed character is not culled by its bind pose. A rigid part's coarser LOD level with its own material (PartLOD.Material) gets an item of its own right after the part's, with the part's ID, the level's MeshID, MaterialID and pipeline, and LODs hidden at every other level, which the part's item hides in turn, so ResolvedDraw.LODIndex and Part.LODMaterial name what a drawn item shows. A drawable with Instances has no items, since a render3d.DrawItem draws one copy; Renderer draws its parts instanced. When a part of a drawable is hidden at some level, every item of the drawable takes the box around all of its parts and such levels as WorldBounds, so they are culled together and switch level together.
+// AppendDrawItems appends a render3d.DrawItem for every part of every drawable whose node is visible and enabled, in Drawables order, and returns the extended slice for render3d.Queue.Build. An item's ID holds the drawable's index in Drawables plus one in its high 32 bits and the part's index in its low 32 bits (DrawItemID), so no item's ID is 0, which render3d.Queue reads as no ID; its PipelineID is DrawPipeline of the part's material; its Transform is the node's world matrix and WorldBounds the part's bounds under it, at the drawable's current morph weights when no skin moves the part, and for a skinned part a conservative box around its vertices at the joints' current pose (render3d.SkinnedBounds), so a posed character is not culled by its bind pose. A rigid part's coarser LOD level with its own material (PartLOD.Material) gets an item of its own right after the part's, with the part's ID, the level's MeshID, MaterialID and pipeline, and LODs hidden at every other level, which the part's item hides in turn, so ResolvedDraw.LODIndex and Part.LODMaterial name what a drawn item shows. A drawable with Instances has no items, since a render3d.DrawItem draws one copy; Renderer draws its parts instanced. When a part of a drawable is hidden at some level, every item of the drawable takes the box around all of its parts and such levels as WorldBounds, so they are culled together and switch level together.
 func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 	if b == nil {
 		return dst
@@ -5204,7 +5206,7 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 			case gltfSkin && p.Skin != nil:
 				return render3d.SkinnedBounds(p.Mesh.Bounds(), jointMats).Transform(world)
 			default:
-				return p.Mesh.Bounds().Transform(world)
+				return d.drawnBounds(&p.Mesh, p.morph, &p.morphBounds).Transform(world)
 			}
 		}
 		// The items of a drawable whose parts are hidden at some level share one box, around every part and every level drawn as an item of its own, so render3d.Queue culls them together and selects the same level for all of them.
@@ -5216,7 +5218,7 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 				syncedBounds = syncedBounds.Union(partBounds(pi))
 				d.Parts[pi].ownLODItems(func(_, _ int, lv *PartLOD) {
 					if lv.drawLevels != nil {
-						syncedBounds = syncedBounds.Union(lv.Mesh.Bounds().Transform(world))
+						syncedBounds = syncedBounds.Union(d.drawnBounds(&lv.Mesh, lv.morph, &lv.morphBounds).Transform(world))
 					}
 				})
 			}
@@ -5282,6 +5284,29 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 		}
 	}
 	return dst
+}
+
+// morphBoundsCache holds the bounds drawnBounds measured for a mesh: src and gen are the targets and the drawable's morphGen it measured them at, src nil before the first time.
+type morphBoundsCache struct {
+	src    *render3d.MorphMesh
+	gen    uint64
+	bounds math3d.AABB
+}
+
+// drawnBounds returns the bounds of mesh, the geometry of a part of d or of one of its LOD levels that no skin moves, with its morph targets mm (nil for none) at d's weights, the box Renderer culls it with, in the space of d's node. It blends the vertices again only after the weights or the targets change, or refreshPartGeometry clears c.
+func (d *Drawable) drawnBounds(mesh *render3d.Mesh, mm *render3d.MorphMesh, c *morphBoundsCache) math3d.AABB {
+	// mesh holds the shape at the weights it was built at, so zero weights still need a blend when those are not zero.
+	if mm == nil || len(mm.Targets) != len(d.morphWeights) || !anyNonZero(d.morphWeights) && !anyNonZero(mm.Weights) {
+		return mesh.Bounds()
+	}
+	if c.src != mm || c.gen != d.morphGen {
+		pos, _ := evalMorphMeshCPU(partMorph(&Part{Mesh: *mesh, morph: mm}), d.morphWeights, nil, nil)
+		if len(pos) != len(mesh.Positions) {
+			return mesh.Bounds()
+		}
+		*c = morphBoundsCache{src: mm, gen: d.morphGen, bounds: render3d.Mesh{Positions: pos}.Bounds()}
+	}
+	return c.bounds
 }
 
 // lodSynced reports whether the parts of d switch LOD level together because one of them is hidden at some level: a coarser level has fewer or more parts than d, or one of its levels draws with its own material as an item of its own (setPartLODLevels).

@@ -42,6 +42,8 @@ type PartLOD struct {
 	meshKey meshKey
 	// morph carries the base mesh and morph targets when this LOD level has morph targets, from the model, from SetMorphTargets on level 0 or from Drawable.SetLODMorphTargets on a coarser level.
 	morph *render3d.MorphMesh
+	// morphBounds caches the bounds of Mesh at the drawable's morph weights for AppendDrawItems.
+	morphBounds morphBoundsCache
 	// materialKey and materialName are Material's resource key and source glTF material name, and gltfMatIndexPlus1 its glTF material index plus 1, as Part's are.
 	materialKey       materialKey
 	materialName      string
@@ -241,10 +243,11 @@ func (b *Built) GeometryChanged(d *Drawable) {
 	}
 }
 
-// refreshPartGeometry gives p and its LODs the MeshIDs newID returns for their current IDs and mesh keys, drops their shared mesh keys, syncs level 0 with p, recounts each level and rebuilds the level chains of a rigid part (setPartLODLevels).
+// refreshPartGeometry gives p and its LODs the MeshIDs newID returns for their current IDs and mesh keys, drops their shared mesh keys, syncs level 0 with p, recounts each level, clears the cached morphed bounds and rebuilds the level chains of a rigid part (setPartLODLevels).
 func refreshPartGeometry(p *Part, newID func(id uint32, key meshKey) uint32) {
 	p.MeshID = newID(p.MeshID, p.meshKey)
 	p.meshKey = meshKey{}
+	p.morphBounds = morphBoundsCache{}
 	for k := range p.LODs {
 		lv := &p.LODs[k]
 		if k == 0 {
@@ -253,11 +256,13 @@ func refreshPartGeometry(p *Part, newID func(id uint32, key meshKey) uint32) {
 			lv.MeshID = newID(lv.MeshID, lv.meshKey)
 		}
 		lv.meshKey = meshKey{}
+		lv.morphBounds = morphBoundsCache{}
 		lv.Triangles, lv.Vertices = meshTriCount(lv.Mesh), uint32(len(lv.Mesh.Positions))
 		for x := range lv.Extra {
 			ex := &lv.Extra[x]
 			ex.MeshID = newID(ex.MeshID, ex.meshKey)
 			ex.meshKey = meshKey{}
+			ex.morphBounds = morphBoundsCache{}
 			ex.Triangles, ex.Vertices = meshTriCount(ex.Mesh), uint32(len(ex.Mesh.Positions))
 		}
 	}
