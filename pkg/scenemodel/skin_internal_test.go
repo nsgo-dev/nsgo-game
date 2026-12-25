@@ -535,7 +535,12 @@ func TestGPUSkinCrossFadeDrawGroupCacheClothAndLODGuards(t *testing.T) {
 	if !skinPR.isUnskinnedLOD(1) || skinPR.isUnskinnedLOD(0) {
 		t.Fatalf("isUnskinnedLOD(1)=%v isUnskinnedLOD(0)=%v, want true/false", skinPR.isUnskinnedLOD(1), skinPR.isUnskinnedLOD(0))
 	}
+	// A rigid level is drawn by a record of its own, so its targets leave the skinned one on the GPU; a skinned level's do not.
 	skinPR.part.LODs[1].morph = &render3d.MorphMesh{}
+	if got := r.cpuSkinReason(skinPR); got == CPUSkinMorph {
+		t.Fatalf("cpuSkinReason = %v with targets on a rigid level only", got)
+	}
+	skinPR.part.LODs[1].Skin = skinPR.part.Skin
 	if got := r.cpuSkinReason(skinPR); got != CPUSkinMorph {
 		t.Fatalf("cpuSkinReason = %v with LOD morph present, want %v", got, CPUSkinMorph)
 	}
