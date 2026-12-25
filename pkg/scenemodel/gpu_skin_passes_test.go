@@ -242,7 +242,7 @@ func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
 	}
 }
 
-// TestGPUSkinnedPassesMatchCPUAtCoarserLOD requires a character drawn at a coarser level to be the same picture on both skinning paths in the cel-shaded, outline, depth prepass, SSR and masked shadow passes.
+// TestGPUSkinnedPassesMatchCPUAtCoarserLOD requires a character drawn at a coarser level with a subset of the joints to be the same picture on both skinning paths in the cel-shaded, outline, depth prepass, SSR and masked shadow passes.
 func TestGPUSkinnedPassesMatchCPUAtCoarserLOD(t *testing.T) {
 	setup := func(lod bool) func(*scenemodel.Built, *scenemodel.Drawable) {
 		return func(b *scenemodel.Built, d *scenemodel.Drawable) {
@@ -257,8 +257,8 @@ func TestGPUSkinnedPassesMatchCPUAtCoarserLOD(t *testing.T) {
 			if !lod {
 				return
 			}
-			// The coarser level is narrower, and the camera is past the distance the finest one is drawn to.
-			level := scenemodel.PartLOD{Mesh: clipBoxMesh(0.9, 1.4, 0.6), VertexColors: p.VertexColors, Skin: p.Skin}
+			// The coarser level is narrower and bound to two of the 256 joints, and the camera is past the distance the finest one is drawn to.
+			level := scenemodel.PartLOD{Mesh: clipBoxMesh(0.9, 1.4, 0.6), VertexColors: p.VertexColors, Skin: p.Skin, SkinJoints: []int{0, 255}}
 			p.LODs = []scenemodel.PartLOD{{Mesh: p.Mesh, VertexColors: p.VertexColors, Skin: p.Skin, MaxDistance: 0.1}, level}
 		}
 	}
