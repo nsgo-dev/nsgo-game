@@ -1183,7 +1183,7 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLig
 	return dir, hasDir, points, ptCount, spots, spotCount, settings
 }
 
-// WorldBounds returns the union of the world-space AABBs of every visible, enabled drawable and terrain in b, or false when b has none. A skinned drawable, whether its Skin comes from a glTF skin or from ObjectDoc.Skin, contributes the bounds of its vertices skinned by the joints' current pose (after its morph targets), computed as Renderer poses them, and an instanced drawable (Drawable.Instances) contributes its parts at every instance, so the result is the box Renderer culls with and fits the directional shadow to (DirectionalShadowRegion) for the same pose. Posing skinned drawables on the CPU costs time in proportion to their vertex count.
+// WorldBounds returns the union of the world-space AABBs of every visible, enabled drawable and terrain in b, or false when b has none. A skinned drawable, whether its Skin comes from a glTF skin or from ObjectDoc.Skin, contributes the bounds of its vertices skinned by the joints' current pose (after its morph targets), computed as Renderer poses them, and an instanced drawable (Drawable.Instances) contributes its parts at every instance, each part in the shape its morph weights give it, so the result is the box Renderer culls with and fits the directional shadow to (DirectionalShadowRegion) for the same pose. Posing skinned and morphed drawables on the CPU costs time in proportion to their vertex count.
 func (b *Built) WorldBounds() (math3d.AABB, bool) {
 	if b == nil {
 		return math3d.AABB{}, false
@@ -1201,6 +1201,9 @@ func (b *Built) WorldBounds() (math3d.AABB, bool) {
 			world := drawableWorldMatrix(d)
 			for pi := range d.Parts {
 				_, pb := d.posePart(pi, jointMats, &scratch)
+				if p := &d.Parts[pi]; p.Skin == nil || len(p.Skin.Joints) != len(p.Mesh.Positions) || len(p.Skin.Weights) != len(p.Mesh.Positions) {
+					pb = d.morphedPartBounds(pi, &scratch)
+				}
 				if pb.Empty() {
 					continue
 				}
@@ -1213,7 +1216,7 @@ func (b *Built) WorldBounds() (math3d.AABB, bool) {
 		if d.Instances != nil {
 			local := math3d.AABBEmpty()
 			for pi := range d.Parts {
-				local = local.Union(d.Parts[pi].Mesh.Bounds())
+				local = local.Union(d.morphedPartBounds(pi, &scratch))
 			}
 			if ib := d.Instances.bounds(local); !ib.Empty() {
 				bounds = bounds.Union(ib.Transform(world))
@@ -1222,7 +1225,7 @@ func (b *Built) WorldBounds() (math3d.AABB, bool) {
 			continue
 		}
 		for pi := range d.Parts {
-			bounds = bounds.Union(d.Parts[pi].Mesh.Bounds().Transform(world))
+			bounds = bounds.Union(d.morphedPartBounds(pi, &scratch).Transform(world))
 			any = true
 		}
 	}
@@ -1236,6 +1239,19 @@ func (b *Built) WorldBounds() (math3d.AABB, bool) {
 		}
 	}
 	return bounds, any
+}
+
+// morphedPartBounds returns the bounds of part pi's vertices at d's morph weights, before any skinning, in the space of its node. A part that draws its Mesh unchanged costs no blend.
+func (d *Drawable) morphedPartBounds(pi int, sc *skinScratch) math3d.AABB {
+	p := &d.Parts[pi]
+	// As in PosedMesh, Mesh holds the shape at the weights the part was built at, so zero weights still need a blend when those are not zero.
+	if p.morph != nil && (anyNonZero(d.morphWeights) || anyNonZero(p.morph.Weights)) {
+		sc.morphPos, sc.morphNrm = evalMorphMeshCPU(partMorph(p), d.morphWeights, sc.morphPos, sc.morphNrm)
+		if len(sc.morphPos) == len(p.Mesh.Positions) {
+			return render3d.Mesh{Positions: sc.morphPos}.Bounds()
+		}
+	}
+	return p.Mesh.Bounds()
 }
 
 var (
