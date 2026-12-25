@@ -52,6 +52,13 @@ func msftLODChildDoc(skinned, morph bool, setup func(doc *gltf.Document)) *gltf.
 	return doc
 }
 
+// addLODChildAtLevel2 gives Body in lodChildDoc's model a second alternate, Body_LOD2, with a child of its own, Decals_LOD2.
+func addLODChildAtLevel2(doc *gltf.Document) {
+	doc.Nodes = append(doc.Nodes, lodMaterialNode("Body_LOD2", 2))
+	doc.Nodes[2].LODs, doc.Nodes[2].LODScreenCoverage = []int{3, 5}, []float32{0.4, 0.2, 0.05}
+	addLODChild(doc, "Decals_LOD2", 0, 5)
+}
+
 // checkSameLODModel checks that got draws what want does: the same drawables in the same places, with the same skins, morph targets and materials at the same levels and thresholds.
 func checkSameLODModel(t *testing.T, want, got *scenemodel.Built) {
 	t.Helper()
@@ -151,11 +158,7 @@ func TestExportGLBMSFTLODRoundTrip(t *testing.T) {
 		{name: "grandchild of the alternate", doc: msftLODChildDoc(false, false, func(doc *gltf.Document) { addLODChild(doc, "Badge", 2, 4) })},
 		{name: "finest node without a mesh", doc: msftLODChildDoc(false, false, func(doc *gltf.Document) { doc.Nodes[2].Mesh = -1; addLODChild(doc, "Hat", 0, 2) })},
 		{name: "alternate without a mesh", doc: msftLODChildDoc(false, false, func(doc *gltf.Document) { doc.Nodes[3].Mesh = -1 })},
-		{name: "children at two levels", doc: msftLODChildDoc(false, false, func(doc *gltf.Document) {
-			doc.Nodes = append(doc.Nodes, lodMaterialNode("Body_LOD2", 2))
-			doc.Nodes[2].LODs, doc.Nodes[2].LODScreenCoverage = []int{3, 5}, []float32{0.4, 0.2, 0.05}
-			addLODChild(doc, "Decals_LOD2", 0, 5)
-		})},
+		{name: "children at two levels", doc: msftLODChildDoc(false, false, addLODChildAtLevel2)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			built := buildTreeModel(t, tc.doc)
@@ -197,6 +200,13 @@ func TestExportGLBMSFTLODRoundTrip(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestExportGLBLODGoldens pins the bytes of both forms of coarser LOD levels in files the Khronos glTF-Validator accepts (checkAnimGolden): MSFT_lod alternates with morph targets, their thresholds and children at two levels, and the _LOD<n> siblings of a skinned character with morph targets and an extra part, which ExportGLB wrote before it could write alternates and must keep writing by default (#5166).
+func TestExportGLBLODGoldens(t *testing.T) {
+	alternates := buildTreeModel(t, msftLODChildDoc(false, true, addLODChildAtLevel2))
+	checkAnimGolden(t, "lod_msft.glb", exportBytes(t, alternates, scenemodel.ExportOptions{LODs: true, LODFormat: scenemodel.LODFormatMSFT}))
+	checkAnimGolden(t, "lod_siblings.glb", exportBytes(t, buildTreeModel(t, msftLODHeroDoc()), scenemodel.ExportOptions{LODs: true}))
 }
 
 // TestExportGLBMSFTLODExtras checks that the thresholds a caller set are written beside the extras of NodeExtras, replacing the ones the node was loaded with, and that without LODs the format changes nothing (#5166).
