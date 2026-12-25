@@ -256,6 +256,55 @@ func TestEvaluateReadinessIOSEmptyProjectNamesNSGoYAMLKeys(t *testing.T) {
 	}
 }
 
+// TestEvaluateReadinessIOSSVGIcon follows the order NSGo's resolveIconSet picks an icon in.
+func TestEvaluateReadinessIOSSVGIcon(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		icon   string
+		png    bool
+		svgs   []string
+		status ReadinessStatus
+		detail string
+	}{
+		{name: "default", svgs: []string{"assets/Icon.svg"}, status: ReadinessOK, detail: "assets/Icon.svg"},
+		{name: "default in the wrong case", svgs: []string{"assets/icon.svg"}, status: ReadinessWarn, detail: "assets/Icon.svg"},
+		{name: "default PNG before default SVG", png: true, svgs: []string{"assets/Icon.svg"}, status: ReadinessOK, detail: "assets/Icon.png"},
+		{name: "icon.svg before default PNG", icon: "  svg: art/Logo.SVG\n", png: true, svgs: []string{"art/Logo.SVG"}, status: ReadinessOK, detail: "art/Logo.SVG"},
+		{name: "icon.apple for macOS only", icon: "  apple: assets/App.icns\n", svgs: []string{"assets/App.icns", "assets/Icon.svg"}, status: ReadinessOK, detail: "assets/Icon.svg"},
+		{name: "missing icon.svg", icon: "  svg: art/logo.svg\n", png: true, status: ReadinessFail, detail: "not found"},
+		{name: "icon.svg that is no SVG", icon: "  svg: assets/Icon.png\n", png: true, status: ReadinessFail, detail: "must be an .svg"},
+		{name: "icon.svg and icon.png", icon: "  png: assets/Icon.png\n  svg: assets/Icon.svg\n", png: true, svgs: []string{"assets/Icon.svg"}, status: ReadinessFail, detail: "only one"},
+		{name: "icon.svg and icon.png beside an .icon", icon: "  apple: assets/AppIcon.icon\n  png: assets/Icon.png\n  svg: assets/Icon.svg\n", png: true, svgs: []string{"assets/AppIcon.icon", "assets/Icon.svg"}, status: ReadinessFail, detail: "only one"},
+		{name: "missing icon.svg beside a default .icon", icon: "  svg: art/logo.svg\n", svgs: []string{"assets/AppIcon.icon"}, status: ReadinessFail, detail: "not found"},
+		{name: "icon.svg beside an .icon", icon: "  svg: assets/Icon.svg\n", svgs: []string{"assets/AppIcon.icon", "assets/Icon.svg"}, status: ReadinessOK, detail: "assets/AppIcon.icon"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.png {
+				writeTestPNG(t, filepath.Join(dir, "assets", "Icon.png"), 64, 64)
+			}
+			for _, name := range tc.svgs {
+				path := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>`), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.icon != "" {
+				if err := os.WriteFile(filepath.Join(dir, project.NSGoFileName), []byte("name: A\nid: com.example.a\nicon:\n"+tc.icon), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			it := itemByID(t, EvaluateReadiness("ios", dir, &project.File{ID: "com.example.a"}), "app_icon")
+			if it.Status != tc.status || !strings.Contains(it.Detail, tc.detail) {
+				t.Fatalf("app_icon = %+v, want status %v naming %q", it, tc.status, tc.detail)
+			}
+		})
+	}
+}
+
 func TestEvaluateReadinessIOSIconsCaseSensitivityAndAppleIcon(t *testing.T) {
 	// Default assets/Icon.png (exact case) passes; lowercase assets/icon.png does not.
 	dirLower := t.TempDir()

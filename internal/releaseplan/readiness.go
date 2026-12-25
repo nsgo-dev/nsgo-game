@@ -85,7 +85,7 @@ func evaluateIOSReadiness(dir string, f *project.File) []ReadinessItem {
 	bundleItem, bundleID := inspectIOSBundleID(dir, f, nsgo, nsgoPresent, nsgoErr)
 	items = append(items, bundleItem)
 
-	// 2. App icon (nsgo.yaml icon.apple / icon.png, or defaults assets/AppIcon.icon / assets/Icon.png).
+	// 2. App icon (nsgo.yaml icon.apple / icon.png / icon.svg, or defaults assets/AppIcon.icon / assets/Icon.png / assets/Icon.svg).
 	items = append(items, inspectIOSAppIcon(dir, nsgo, nsgoErr))
 
 	// 3. Provisioning profile (nsgo.yaml sign.profile). Evaluate before distribution cert so cert can reflect profile auto-selection.
@@ -187,7 +187,7 @@ func inspectIOSAppIcon(dir string, nsgo NSGoSettings, nsgoErr error) ReadinessIt
 		return ReadinessItem{
 			ID:             "app_icon",
 			Label:          "App icon",
-			Detail:         "fix nsgo.yaml to inspect icon.apple and icon.png",
+			Detail:         "fix nsgo.yaml to inspect icon.apple, icon.png and icon.svg",
 			Status:         ReadinessWarn,
 			ActionLabel:    "Check icon…",
 			RequiresPerson: true,
@@ -197,10 +197,19 @@ func inspectIOSAppIcon(dir string, nsgo NSGoSettings, nsgoErr error) ReadinessIt
 		return ReadinessItem{
 			ID:             "app_icon",
 			Label:          "App icon",
-			Detail:         "set icon.apple or icon.png in nsgo.yaml, or add assets/AppIcon.icon or assets/Icon.png",
+			Detail:         "set icon.apple, icon.png or icon.svg in nsgo.yaml, or add assets/AppIcon.icon, assets/Icon.png or assets/Icon.svg",
 			Status:         ReadinessWarn,
 			ActionLabel:    "Check icon…",
 			RequiresPerson: true,
+		}
+	}
+
+	// nsgo build refuses a bad icon.svg even when an .icon supplies the iOS icon.
+	pngRaw, svgRaw := strings.TrimSpace(nsgo.Icon.PNG), strings.TrimSpace(nsgo.Icon.SVG)
+	var svgIcon ReadinessItem
+	if svgRaw != "" {
+		if svgIcon = inspectExplicitSVGIcon(dir, svgRaw, pngRaw != ""); svgIcon.Status == ReadinessFail {
+			return svgIcon
 		}
 	}
 
@@ -228,7 +237,7 @@ func inspectIOSAppIcon(dir string, nsgo NSGoSettings, nsgoErr error) ReadinessIt
 				Status: ReadinessOK,
 			}
 		case ".icns":
-			// .icns is macOS-only; iOS falls back to icon.png / assets/Icon.png.
+			// .icns is macOS-only; iOS falls back to the PNG or SVG icon.
 			icnsOnlyNote = fmt.Sprintf("icon.apple (%s) is macOS-only (.icns); ", appleRaw)
 		default:
 			return ReadinessItem{
@@ -249,24 +258,63 @@ func inspectIOSAppIcon(dir string, nsgo NSGoSettings, nsgoErr error) ReadinessIt
 		}
 	}
 
-	// 2. Explicit icon.png in nsgo.yaml.
-	if pngRaw := strings.TrimSpace(nsgo.Icon.PNG); pngRaw != "" {
+	// 2. Explicit icon.svg or icon.png in nsgo.yaml, either of which beats both default files.
+	if svgRaw != "" {
+		return svgIcon
+	}
+	if pngRaw != "" {
 		abs := resolveNSGoPath(dir, pngRaw)
 		return inspectSquarePNGIcon(abs, pngRaw, "from nsgo.yaml icon.png", true)
 	}
 
-	// 3. Default assets/Icon.png (case-sensitive check so Linux and macOS agree).
+	// 3. Default assets/Icon.png, then assets/Icon.svg (case-sensitive checks so Linux and macOS agree).
 	if abs, ok := exactRelativePath(dir, "assets/Icon.png"); ok {
 		return inspectSquarePNGIcon(abs, "assets/Icon.png", "", false)
+	}
+	if _, ok := exactRelativePath(dir, "assets/Icon.svg"); ok {
+		return ReadinessItem{
+			ID:     "app_icon",
+			Label:  "App icon",
+			Detail: "assets/Icon.svg (default icon.svg)",
+			Status: ReadinessOK,
+		}
 	}
 
 	return ReadinessItem{
 		ID:             "app_icon",
 		Label:          "App icon",
-		Detail:         icnsOnlyNote + "set icon.apple or icon.png in nsgo.yaml, or add assets/AppIcon.icon or assets/Icon.png (1024 × 1024 square PNG)",
+		Detail:         icnsOnlyNote + "set icon.apple, icon.png or icon.svg in nsgo.yaml, or add assets/AppIcon.icon, assets/Icon.png (1024 × 1024 square PNG) or assets/Icon.svg",
 		Status:         ReadinessWarn,
 		ActionLabel:    "Check icon…",
 		RequiresPerson: true,
+	}
+}
+
+// inspectExplicitSVGIcon applies the rules nsgo build has for icon.svg. It needs no square check, since NSGo centers the drawing on a square canvas.
+func inspectExplicitSVGIcon(dir, svgRaw string, pngSet bool) ReadinessItem {
+	detail := ""
+	if pngSet {
+		detail = "nsgo.yaml sets both icon.png and icon.svg; set only one"
+	} else if _, err := os.Stat(resolveNSGoPath(dir, svgRaw)); err != nil {
+		detail = fmt.Sprintf("icon.svg (%s) in nsgo.yaml not found", svgRaw)
+	} else if !strings.EqualFold(filepath.Ext(svgRaw), ".svg") {
+		detail = fmt.Sprintf("icon.svg (%s) in nsgo.yaml must be an .svg", svgRaw)
+	}
+	if detail != "" {
+		return ReadinessItem{
+			ID:             "app_icon",
+			Label:          "App icon",
+			Detail:         detail,
+			Status:         ReadinessFail,
+			ActionLabel:    "Check icon…",
+			RequiresPerson: true,
+		}
+	}
+	return ReadinessItem{
+		ID:     "app_icon",
+		Label:  "App icon",
+		Detail: fmt.Sprintf("%s (from nsgo.yaml icon.svg)", svgRaw),
+		Status: ReadinessOK,
 	}
 }
 
