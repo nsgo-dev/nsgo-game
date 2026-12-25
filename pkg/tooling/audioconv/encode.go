@@ -98,8 +98,13 @@ func ConvertFile(ctx context.Context, inPath, outPath string, format Format, opt
 	return defaultEncoder.ConvertFile(ctx, inPath, outPath, format, opts)
 }
 
-// ConvertToAAC converts the WAV file at wavPath to AAC at outPath using ffmpeg, falling back to afconvert on macOS.
+// ConvertToAAC converts the WAV file at wavPath to AAC at outPath using ffmpeg, falling back to afconvert on macOS. A bitrate above the highest the encoder allows for the file's sample rate and channel count is lowered to it: ffmpeg does so itself, and afconvert, which would refuse it, is given the lower one.
 func (e *Encoder) ConvertToAAC(ctx context.Context, wavPath, outPath string, bitrateKbps int) error {
+	return e.convertToAAC(ctx, wavPath, outPath, bitrateKbps, nil)
+}
+
+// convertToAAC is ConvertToAAC for a file holding buf, or nil to read the file's format when afconvert needs it.
+func (e *Encoder) convertToAAC(ctx context.Context, wavPath, outPath string, bitrateKbps int, buf *Buffer) error {
 	if bitrateKbps <= 0 {
 		bitrateKbps = 128
 	}
@@ -109,12 +114,42 @@ func (e *Encoder) ConvertToAAC(ctx context.Context, wavPath, outPath string, bit
 	}
 	args := []string{"-y", "-i", wavPath, "-c:a", "aac", "-b:a", strconv.Itoa(bitrateKbps) + "k", outPath}
 	if name == "afconvert" {
+		if buf == nil {
+			// afconvert reads WAV files this package does not and reports those neither can, so a failure here only leaves the bitrate as it is.
+			buf, _ = ReadWAVFile(wavPath)
+		}
+		if buf != nil {
+			bitrateKbps = min(bitrateKbps, afconvertMaxAACBitrate(buf.SampleRate, buf.Channels))
+		}
 		args = []string{"-f", "m4af", "-d", "aac", "-b", strconv.Itoa(bitrateKbps * 1000), wavPath, outPath}
 	}
 	if out, err := e.runner().Run(ctx, bin, args...); err != nil {
-		return fmt.Errorf("audioconv: %s aac: %w (%s)", name, err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("audioconv: %s aac at %d kbps: %w (%s)", name, bitrateKbps, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// afconvertMaxAACBitrate is the highest bitrate in kbps afconvert encodes AAC-LC at for sampleRate and channels, mono or stereo, as measured on macOS 26. It resamples a rate AAC lacks to a near one, and the limits never fall as the rate rises, so the limit of the AAC rate below holds for a rate in between.
+func afconvertMaxAACBitrate(sampleRate, channels int) int {
+	var mono int
+	switch {
+	case sampleRate < 11025:
+		mono = 24
+	case sampleRate < 16000:
+		mono = 32
+	case sampleRate < 22050:
+		mono = 48
+	case sampleRate < 32000:
+		mono = 64
+	case sampleRate < 44100:
+		mono = 96
+	default:
+		mono = 256
+	}
+	if channels == 1 {
+		return mono
+	}
+	return min(2*mono, 320)
 }
 
 // tool returns the name and path of the external encoder ConvertBuffer runs for format, an AAC or MP3 format: ffmpeg when it is on PATH, otherwise afconvert for AAC on macOS. It returns an error wrapping ErrEncoderNotFound when neither is available.
@@ -199,7 +234,7 @@ func (e *Encoder) ConvertBuffer(ctx context.Context, buf *Buffer, outPath string
 			return err
 		}
 		if format == FormatAAC {
-			return e.ConvertToAAC(ctx, tmpPath, outPath, opts.Bitrate)
+			return e.convertToAAC(ctx, tmpPath, outPath, opts.Bitrate, processed)
 		}
 		return e.ConvertToMP3(ctx, tmpPath, outPath, opts.Bitrate)
 	default:

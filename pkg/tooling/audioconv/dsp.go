@@ -16,7 +16,7 @@ type Options struct {
 	PeakDBFS *float64
 	// RMSDBFS normalizes RMS loudness to this level in dBFS when non-nil (for example -14.0), applying a soft-knee limiter when peaks would exceed 0 dBFS.
 	RMSDBFS *float64
-	// Bitrate sets the target bitrate in kbps for lossy output formats (AAC and MP3), defaulting to 128 when <= 0.
+	// Bitrate sets the target bitrate in kbps for lossy output formats (AAC and MP3), defaulting to 128 when <= 0. AAC lowers one above the highest its encoder allows for the output's sample rate and channel count, such as 64 kbps for mono at 22050 Hz with afconvert.
 	Bitrate int
 }
 

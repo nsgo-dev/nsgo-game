@@ -105,7 +105,7 @@ go tool game audio -in sfx/jump.wav -out assets/jump.wav -rate 22050 -channels 1
 go tool game audio -in music/theme.wav -out assets/theme.m4a -format aac -rms-db -14 -bitrate 192
 ```
 
-读取 WAV 或 Ogg Vorbis 文件，重采样到 `-rate`，混合为 `-channels` 个声道，并按峰值（`-peak-db`）或响度（`-rms-db`，带软削波）归一化，两者只能选一，同时指定属于调用方式有误。输入最多可有 64 个声道，但游戏只播放单声道或立体声，所以多于两个声道的文件必须用 `-channels` 指定 1 或 2，否则会被拒绝：`WAVE_FORMAT_EXTENSIBLE` 声道掩码标明扬声器的 5.1 或 7.1 文件按 ITU-R BS.775 系数缩混为单声道或立体声，并舍弃 LFE 声道，其他多于两个声道的文件只能取各声道均值缩混为单声道。WAV 输出精确保留 16 位采样，未做任何改动的 16 位文件转换后采样不变。WAV 输出由 Go 编写；MP3 需要 `PATH` 上有 `ffmpeg`，AAC 使用 `ffmpeg`，在 macOS 上缺少 `ffmpeg` 时改用 `afconvert`；都没有时报错并指出缺少的编码器。
+读取 WAV 或 Ogg Vorbis 文件，重采样到 `-rate`，混合为 `-channels` 个声道，并按峰值（`-peak-db`）或响度（`-rms-db`，带软削波）归一化，两者只能选一，同时指定属于调用方式有误。输入最多可有 64 个声道，但游戏只播放单声道或立体声，所以多于两个声道的文件必须用 `-channels` 指定 1 或 2，否则会被拒绝：`WAVE_FORMAT_EXTENSIBLE` 声道掩码标明扬声器的 5.1 或 7.1 文件按 ITU-R BS.775 系数缩混为单声道或立体声，并舍弃 LFE 声道，其他多于两个声道的文件只能取各声道均值缩混为单声道。WAV 输出精确保留 16 位采样，未做任何改动的 16 位文件转换后采样不变。WAV 输出由 Go 编写；MP3 需要 `PATH` 上有 `ffmpeg`，AAC 使用 `ffmpeg`，在 macOS 上缺少 `ffmpeg` 时改用 `afconvert`；都没有时报错并指出缺少的编码器。AAC 的 `-bitrate` 超过编码器对该采样率和声道数允许的上限时，会降到上限：使用 `afconvert` 时，22050 Hz 单声道的上限是 64 kbps。
 
 输入旁边有[导入设置附属文件](#资源旁的导入设置)时（例如 `sfx/jump.wav.import.yaml`），它的 `audio` 设置与在 `assets` 中一样生效，包括循环点；命令行上给出的参数优先于附属文件中的同名设置：`-peak-db` 或 `-rms-db` 会替换附属文件中的电平，不论它是哪一种。循环需要 `wav` 输出，附属文件含有其他种类资源的设置时会被拒绝。
 
