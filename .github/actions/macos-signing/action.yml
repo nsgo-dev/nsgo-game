@@ -60,7 +60,7 @@ runs:
               echo "::error::$name is not set, so the macOS packages cannot be signed and notarized."
               exit 1
             fi
-            echo "::warning::$name is not set; the macOS packages will be signed ad hoc."
+            echo "::warning::$name is not set; the macOS packages will be left unsigned."
             exit 0
           fi
         done
