@@ -7,3 +7,7 @@ web:
   base: /admin/
   # The console's handler sends the module gzip-encoded itself, so the build needs no client-decoded copy.
   compress: off
+
+wasm:
+  # The console ships no WOFF font, so splitting out the decoder would only embed a second module that nothing loads.
+  split: off
