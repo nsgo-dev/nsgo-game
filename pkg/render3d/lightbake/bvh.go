@@ -44,6 +44,8 @@ type bvhTriangle struct {
 	area        float32
 	matIdx      int
 	doubleSided bool
+	// unculled marks a double-sided triangle whose material was authored single-sided (see Material.unculled).
+	unculled bool
 	// alphaTested marks a triangle whose material is alpha masked or blended, which rays pass through where BVH.alpha says so.
 	alphaTested bool
 	// effect marks a triangle whose material blends with a lighter, multiply or screen mode: like the rasterizer's blended parts it casts no shadow, RenderCamera composites it over what lies behind it, and bakes see through it.

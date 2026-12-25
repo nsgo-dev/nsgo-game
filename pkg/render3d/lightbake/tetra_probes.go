@@ -94,7 +94,7 @@ func buildSceneBVH(scene *Scene) (*BVH, []Material, error) {
 		mirrored := world.Mat3().Det() < 0
 		forEachWorldTriangle(sm.Mesh, world, mirrored, func(_ int, idx [3]uint32, tri bvhTriangle) {
 			tri.matIdx = i
-			tri.doubleSided = sm.Material.DoubleSided
+			tri.doubleSided, tri.unculled = sm.Material.DoubleSided, sm.Material.unculled
 			tri.alphaTested = ma.alphaTested()
 			tri.effect = sm.Material.isEffect()
 			tri.origIdx = len(tris)
@@ -140,6 +140,9 @@ func BakeTetrahedralProbes(bvh *BVH, scene *Scene, positions []math3d.Vec3, opts
 		return render3d.BuildTetrahedralProbeVolume(nil, opts.FallbackSH)
 	}
 
+	if opts.Options.IgnoreCulling {
+		scene = scene.ignoringCulling(false)
+	}
 	var materials []Material
 	if bvh == nil && len(scene.Meshes) > 0 {
 		bvh, materials, err = buildSceneBVH(scene)
@@ -479,7 +482,8 @@ func (rt *rayTracer) probeValidityCPU(positions []math3d.Vec3, nRays int, wallNo
 }
 
 // intersectDoubleSidedClosest finds the closest non-effect, non-shadowOnly triangle hit along ray
-// testing both faces regardless of doubleSided, reporting whether the hit was a backface (det < 0).
+// testing both faces regardless of doubleSided, reporting whether the hit was a backface (det < 0)
+// and whether its material was authored double-sided.
 func (b *BVH) intersectDoubleSidedClosest(ray Ray, tMin, tMax float32) (bestT float32, faceN math3d.Vec3, doubleSided, backFace, ok bool) {
 	if b == nil || len(b.nodes) == 0 {
 		return 0, math3d.Vec3{}, false, false, false
@@ -544,7 +548,7 @@ func (b *BVH) intersectDoubleSidedClosest(ray Ray, tMin, tMax float32) (bestT fl
 		return 0, math3d.Vec3{}, false, false, false
 	}
 	lt := &b.leafTris[bestTri]
-	return bestT, lt.faceNormal, lt.doubleSided, bestBack, true
+	return bestT, lt.faceNormal, lt.doubleSided && !lt.unculled, bestBack, true
 }
 
 // crossedFrontFace reports whether the segment from -> to intersects a front-facing (or double-sided)

@@ -106,6 +106,8 @@ type CameraRenderOptions struct {
 	Shutter *CameraShutter
 	// EnvironmentSampling also samples the sky as a light: at every surface a path goes on from, one more shadow ray looks for the brighter parts of the sky, weighted against the directions sampled from the surface by the power heuristic. A sky with a small bright sun then lights with far less noise, at the cost of the extra ray; the light itself does not change, except that the clamp on light gathered after a diffuse bounce, which darkens a strong sun without this option, no longer applies to what the first surface receives straight from the sky and takes less from what later ones do. A sky as bright in every direction gains nothing and renders as without it, unless the scene has portals (see [StaticLight].Portal). It works with every other option, the Hardware ones included; HardwareShading leaves the sky's shading to the CPU. Refracted rays still find the sky by chance, so its caustics stay noisy.
 	EnvironmentSampling bool
+	// IgnoreCulling traces single-sided materials from both sides, as Cycles does with Blender's Backface Culling, which only its rasterizers follow; the rasterizer here still culls them. Emissive ones then light both sides. Glass and random-walk subsurface scattering still take their meshes for closed solids.
+	IgnoreCulling bool
 }
 
 func (o CameraRenderOptions) normalized() (CameraRenderOptions, error) {
@@ -437,6 +439,9 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	if opts.Panorama.Kind != PanoramaNone {
 		pano = newPanoramaCamera(cam, opts)
 	}
+	if opts.IgnoreCulling {
+		scene = scene.ignoringCulling(true)
+	}
 	motion := scene.motion
 	scene, displacement, err := displaceScene(scene, cam, pano, opts.Width, opts.Height, opts.Displacement)
 	if err != nil {
@@ -498,6 +503,7 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 			// A transmissive mesh bounds a solid, so rays inside it must hit its back faces to leave.
 			// Random-walk subsurface walks query back faces directly via BVH.intersectMat without altering external single-sided culling, shadows, or emissive MIS.
 			tri.doubleSided = mesh.Material.DoubleSided || (mesh.Material.Transmission > 0 && !mesh.Material.Unlit)
+			tri.unculled = mesh.Material.unculled
 			tri.alphaTested = ma.alphaTested()
 			tri.effect = mesh.Material.isEffect()
 			tri.noShadow = !mesh.Material.shadow.CastsShadow()
@@ -1207,7 +1213,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			}
 		}
 		useRandomWalk := false
-		if rt.randomWalkSubsurface != nil {
+		if rt.randomWalkSubsurface != nil && !(backFace && mat.unculled) {
 			_, useRandomWalk = subsurfaceMFP(sm, &sp)
 		}
 		s := newSurfaceWithSubsurface(sm, sp.base, dotRounded(n, v), useRandomWalk)
