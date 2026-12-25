@@ -700,7 +700,9 @@ type Part struct {
 	// meshKey and materialKey carry the canonical resource keys assigned by
 	// Build/BuildObject/BuildPrefab so Renderer shares GPU meshes and materials
 	// across dynamically added Built instances.
-	meshKey       meshKey
+	meshKey meshKey
+	// meshName is the name of the glTF mesh the part comes from, or "".
+	meshName      string
 	materialKey   materialKey
 	morph         *render3d.MorphMesh
 	morphRawNames []string
@@ -760,6 +762,8 @@ type Drawable struct {
 	Instances *Instances
 	// MeshExtras, when not empty, is the JSON ExportGLB with ExportOptions.ResourceExtras writes as the extras of the glTF mesh of the drawable's LOD level 0, which gltf.Load reads into gltf.Mesh.Extras; Build leaves it empty. Node extras are the ExtrasAttachmentKey attachment of Node instead.
 	MeshExtras json.RawMessage
+	// MeshName, when not empty, is the name ExportGLB gives the glTF mesh of the drawable; a coarser LOD level's mesh gets it with an _LOD<n> suffix. Build sets it to the name of the glTF mesh the parts come from. Empty names the mesh after Node, or after Object when Node has no name.
+	MeshName string
 
 	// visObject is the drawable's object when it takes part in an HLOD hand-off, and visParent the HLOD parent the object names; both nil otherwise (#4086).
 	visObject, visParent *visibilityObject
@@ -2393,7 +2397,7 @@ func (b *builder) attach(id string, n *scene3d.Node, parts []Part) *Drawable {
 			copy(morphWeights, parts[i].morph.Weights)
 		}
 	}
-	d := &Drawable{Node: n, Object: id, Parts: parts}
+	d := &Drawable{Node: n, Object: id, Parts: parts, MeshName: parts[0].meshName}
 	if len(morphRawNames) > 0 {
 		d.morphRawNames = morphRawNames
 		d.morphWeights = morphWeights
@@ -3288,6 +3292,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 				materialKey:       matKey,
 				materialName:      matName,
 				gltfMatIndexPlus1: gltfMatIdxPlus1,
+				meshName:          gm.Name,
 				morph:             mm,
 				morphRawNames:     rawNames,
 			}
@@ -3315,7 +3320,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		if mesh, key.tangents, err = withPrimitiveTangents(mesh, &mat, written); err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, gm.Name, pi, err)
 		}
-		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Variants: variants, droppedVariants: droppedVariants, Lightmap: plm, meshKey: key, materialKey: matKey, materialName: matName, gltfMatIndexPlus1: gltfMatIdxPlus1}
+		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Variants: variants, droppedVariants: droppedVariants, Lightmap: plm, meshKey: key, materialKey: matKey, materialName: matName, gltfMatIndexPlus1: gltfMatIdxPlus1, meshName: gm.Name}
 		if skin != nil {
 			if part.Skin, err = primitiveSkin(prim, skin, len(mesh.Positions)); err != nil {
 				return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
