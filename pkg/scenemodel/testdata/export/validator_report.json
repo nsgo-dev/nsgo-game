@@ -90,6 +90,18 @@
       "byteLength": 12404,
       "numErrors": 0,
       "numWarnings": 0
+    },
+    "lod_msft.glb": {
+      "sha256": "71b95946de3c812fb3e98336cab0f8e2165b3f2d814b067e1bd7d1aa16a15d54",
+      "byteLength": 3104,
+      "numErrors": 0,
+      "numWarnings": 0
+    },
+    "lod_siblings.glb": {
+      "sha256": "549bb5df159c8949c1972a59da1cf5d56d575df2fe7cbc6153018968dcf4895c",
+      "byteLength": 4640,
+      "numErrors": 0,
+      "numWarnings": 0
     }
   }
 }
