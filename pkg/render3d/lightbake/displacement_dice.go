@@ -151,10 +151,10 @@ func (t *diceTarget) longestEdge(ratio float32) float32 {
 // dicedMesh is a mesh being diced. Its vertices carry the attributes and its points the positions: vertices that differ only in attributes, along a UV seam or a hard edge, share a point, which is what keeps the surface closed when it is split and displaced.
 type dicedMesh struct {
 	// normals are unit base normals, one per vertex; the other attributes are nil when the mesh has none.
-	normals  []math3d.Vec3
-	uvs      []math3d.Vec2
-	tangents []math3d.Vec4
-	colors   []math3d.Vec4
+	normals   []math3d.Vec3
+	uvs, uv2s []math3d.Vec2
+	tangents  []math3d.Vec4
+	colors    []math3d.Vec4
 	// point is each vertex's point.
 	point []uint32
 	// pos and world are the points' object-space and world-space positions, before displacement until displace moves pos.
@@ -206,6 +206,9 @@ func newDicedMesh(m *render3d.Mesh, world math3d.Mat4, mirrored bool) *dicedMesh
 		d.normals = append(d.normals, normal)
 		if len(m.UVs) > 0 {
 			d.uvs = append(d.uvs, m.UVs[i])
+		}
+		if len(m.UV2s) > 0 {
+			d.uv2s = append(d.uv2s, m.UV2s[i])
 		}
 		if len(m.Tangents) > 0 {
 			d.tangents = append(d.tangents, m.Tangents[i])
@@ -470,6 +473,9 @@ func (d *dicedMesh) addMidpoint(point, a, b uint32) uint32 {
 	if d.uvs != nil {
 		d.uvs = append(d.uvs, d.uvs[a].Add(d.uvs[b]).Scale(0.5))
 	}
+	if d.uv2s != nil {
+		d.uv2s = append(d.uv2s, d.uv2s[a].Add(d.uv2s[b]).Scale(0.5))
+	}
 	if d.tangents != nil {
 		ta, tb := d.tangents[a], d.tangents[b]
 		d.tangents = append(d.tangents, math3d.Vec4{X: (ta.X + tb.X) / 2, Y: (ta.Y + tb.Y) / 2, Z: (ta.Z + tb.Z) / 2, W: ta.W})
@@ -517,14 +523,17 @@ func (d *dicedMesh) displace(m *Material, tex *cameraTex) {
 		case m.Triplanar:
 			tc = cm.triplanarCoord(d.pos[d.point[v]], n)
 		default:
-			tc = texCoord{uv: cm.texUV(d.uvs[v])}
+			tc = texCoord{uv0: d.uvs[v], uv1: d.uvs[v]}
+			if d.uv2s != nil {
+				tc.uv1 = d.uv2s[v]
+			}
 		}
 		s := tc.sample(tex)
 		scale, mid := m.Displacement.Scale, m.Displacement.Midlevel
 		if !m.Displacement.Vector {
 			return n.Scale((s.X - mid) * scale)
 		}
-		t, b := tangentFrame(n, d.tangents[v], cm.uv.Scale[0] < 0, cm.uv.Scale[1] < 0)
+		t, b := tangentFrame(n, d.tangents[v], tex.uv.scale[0] < 0, tex.uv.scale[1] < 0)
 		return t.Scale((s.X - mid) * scale).Add(b.Scale((s.Y - mid) * scale)).Add(n.Scale((s.Z - mid) * scale))
 	}
 	moves := make([]math3d.Vec3, len(d.pos))
@@ -644,6 +653,7 @@ func (d *dicedMesh) mesh() render3d.Mesh {
 		Positions:    make([]math3d.Vec3, len(d.point)),
 		Normals:      d.normals,
 		UVs:          d.uvs,
+		UV2s:         d.uv2s,
 		Tangents:     d.tangents,
 		LinearColors: d.colors,
 		Indices:      make([]uint32, 0, 3*len(d.tris)),

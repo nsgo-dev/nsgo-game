@@ -1766,6 +1766,8 @@ type gltfPrimMeshKey struct {
 	uvFrom       int
 	hasLightmap  bool
 	needTangents bool
+	// secondUVTangents is meshKey.secondUVTangents.
+	secondUVTangents bool
 }
 
 type cachedGLTFPrimMesh struct {
@@ -1811,6 +1813,8 @@ type meshKey struct {
 	csgHash [32]byte
 	// tangents marks geometry that carries tangents: those a normal-mapped material needs (#3213), or a glTF primitive's TANGENT kept for a material without one (#4101).
 	tangents bool
+	// secondUVTangents marks tangents for the second UV set (see tangentUVSet), which materials that read their normal map from different sets do not share.
+	secondUVTangents bool
 	// colors marks a CSG submesh that keeps its vertex colors because its material sets VertexColors (#3705).
 	colors bool
 	// cloth uniquely identifies one deforming cloth3d mesh so Renderer never shares its GPU buffer across cloths.
@@ -3278,7 +3282,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		// When an animation drives KHR_texture_transform pointers on this material, seed Material.UVTransform / Material.UVRotation and clear SlotUVs.BaseColor so runtime pointer updates never double-apply the initial transform.
 		var uvRef *gltf.TextureRef
 		var variantUVRef *gltf.TextureRef
-		uvFrom := -1
+		uvFrom, bakedUVs := -1, false
 		mapped, err := g.sidecarMaterial(prim.Material)
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
@@ -3310,8 +3314,8 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 					skin != nil ||
 					((drawsTransmission(&mat) || plm != nil || drawsToon(&mat)) && (ref.EffectiveTexCoord() != 0 || drawsSurfaceMaps(&mat)))
 				if needsFallbackBake {
-					uvRef, uvFrom = ref, prim.Material
-					mat.SlotUVs.BaseColor = render3d.TextureUV{}
+					uvRef, uvFrom, bakedUVs = ref, prim.Material, true
+					clearBakedSlotUVs(&mat)
 					if skin != nil || ref.EffectiveTexCoord() >= 2 {
 						mat.UVTransform = render3d.UVTransform{}
 						mat.UVRotation = 0
@@ -3322,6 +3326,11 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		variants, droppedVariants, err := g.partVariants(prim, variantUVRef)
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
+		}
+		if bakedUVs {
+			for i := range variants {
+				clearBakedSlotUVs(&variants[i].Material)
+			}
 		}
 		if len(prim.Targets) > 0 {
 			primWeights := make([]float32, len(prim.Targets))
@@ -3373,6 +3382,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 			return nil, err
 		}
 		key.tangents = hasTangents
+		key.secondUVTangents = hasTangents && tangentUVSet(&mat) == 1
 		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Variants: variants, droppedVariants: droppedVariants, Lightmap: plm, meshKey: key, materialKey: matKey, materialName: matName, gltfMatIndexPlus1: gltfMatIdxPlus1, meshName: gm.Name}
 		if skin != nil {
 			if part.Skin, err = g.cachedPrimitiveSkin(mi, pi, prim, skin, len(mesh.Positions)); err != nil {
@@ -3399,6 +3409,7 @@ func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf
 		hasLightmap:  lmRef != nil,
 		needTangents: needsTangents(mat),
 	}
+	pmKey.secondUVTangents = pmKey.needTangents && tangentUVSet(mat) == 1
 	if c, ok := g.gltfPrimMeshes[pmKey]; ok {
 		return c.mesh, c.colors, c.hasTangents, nil
 	}
@@ -3408,7 +3419,7 @@ func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf
 		err    error
 	)
 	altKey := pmKey
-	altKey.needTangents = !pmKey.needTangents
+	altKey.needTangents, altKey.secondUVTangents = !pmKey.needTangents, false
 	if alt, ok := g.gltfPrimMeshes[altKey]; ok {
 		mesh = alt.mesh
 		mesh.Tangents = nil
@@ -3490,6 +3501,17 @@ func (g *gltfObject) partVariants(prim *gltf.Primitive, uvRef *gltf.TextureRef) 
 	}
 	slices.SortFunc(out, func(a, b PartVariant) int { return cmp.Compare(a.Variant, b.Variant) })
 	return out, dropped, nil
+}
+
+// clearBakedSlotUVs drops the base color's UV set and transform from m, whose mesh UVs already went through them, and from the maps that share them, which read the same UVs.
+func clearBakedSlotUVs(m *Material) {
+	base := m.SlotUVs.BaseColor
+	for _, s := range [...]*render3d.TextureUV{&m.SlotUVs.MetallicRoughness, &m.SlotUVs.Normal, &m.SlotUVs.Occlusion, &m.SlotUVs.Emissive} {
+		if textureUVEqual(*s, base) {
+			*s = render3d.TextureUV{}
+		}
+	}
+	m.SlotUVs.BaseColor = render3d.TextureUV{}
 }
 
 // sameUVSource reports whether a texture read through ref samples the UVs a mesh built for uvRef carries: the same UV set through the same KHR_texture_transform, a nil uvRef standing for TEXCOORD_0 untransformed.

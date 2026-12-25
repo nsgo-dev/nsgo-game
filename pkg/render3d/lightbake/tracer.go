@@ -59,7 +59,7 @@ type Material struct {
 	AOColor              math3d.Vec3
 	// Emissive is the linear RGB emitted radiance of the surface.
 	Emissive math3d.Vec3
-	// BaseColorTexture is an optional sRGB albedo image sampled at UV0.
+	// BaseColorTexture is an optional sRGB albedo image.
 	BaseColorTexture image.Image
 	// DoubleSided allows rays to intersect both sides of triangles with this material.
 	DoubleSided bool
@@ -78,8 +78,12 @@ type Material struct {
 	AlphaMode   render3d.AlphaMode
 	Alpha       float32
 	AlphaCutoff float32
-	// UVTransform scales and offsets UV0 before every texture lookup, as the rasterizer applies a material's uv block; the zero value is the identity.
+	// UVTransform scales, turns and offsets the UVs before every texture lookup, as the rasterizer applies a material's uv block; the zero value is the identity.
 	UVTransform render3d.UVTransform
+	// UVSet is the UV set every texture is read from: 0 for the mesh's UVs, 1 for its UV2s, which a mesh without them replaces by its UVs.
+	UVSet uint8
+	// SlotUVs gives the base color, metallic-roughness, normal, occlusion, emissive and displacement textures a UV set and transform of their own, merged with UVSet and UVTransform as scenemodel.Material's are: a transform that changes nothing takes UVTransform, and set 0 takes UVSet. A normal map's Tangents belong to the UV set it is read from. Triplanar materials ignore it, and the other slots.
+	SlotUVs render3d.MaterialSlotUVs
 	// Samplers are how each texture is filtered and wrapped.
 	Samplers TextureSamplers
 	// Unlit shows the surface at BaseColor times its texture and vertex color, plus emission, whatever lights it: a ray that hits it ends there, it still blocks shadow rays, and it lights nothing, as the rasterizer draws an unlit material. RenderCamera only.
@@ -96,7 +100,7 @@ type Material struct {
 	ThicknessTexture image.Image
 	// Blend is how a blended surface (AlphaMode render3d.AlphaBlend) mixes with what lies behind it, as the rasterizer draws a material's blend: scenemodel.MaterialBlendNormal (the zero value) by its alpha as above; MaterialBlendAdd adds the surface's color times its alpha, MaterialBlendMultiply multiplies what lies behind by its color, and MaterialBlendScreen lightens what lies behind by it. RenderCamera composites the three over what the ray reaches beyond the surface; like the rasterizer's blended parts they cast no shadow, and bakes see through them.
 	Blend scenemodel.MaterialBlend
-	// DisplacementTexture is an optional linear map RenderCamera moves the mesh's surface by, as Displacement says, after dicing the mesh finely (see CameraRenderOptions.Displacement), so silhouettes, shadows, reflections and shading normals follow the relief. It is read once per diced vertex at full precision, through UVTransform or the triplanar projection. The other maps, a normal map included, apply on top of the displaced surface; decals and fur stay placed by the undisplaced mesh. A mesh without UVs needs Triplanar, and a vector map needs Tangents. RenderCamera only.
+	// DisplacementTexture is an optional linear map RenderCamera moves the mesh's surface by, as Displacement says, after dicing the mesh finely (see CameraRenderOptions.Displacement), so silhouettes, shadows, reflections and shading normals follow the relief. It is read once per diced vertex at full precision, through its UVs or the triplanar projection. The other maps, a normal map included, apply on top of the displaced surface; decals and fur stay placed by the undisplaced mesh. A mesh without UVs needs Triplanar, and a vector map needs Tangents. RenderCamera only.
 	DisplacementTexture image.Image
 	// Displacement is how far, in mesh units, and which way DisplacementTexture moves the surface; a zero Scale disables it. RenderCamera only.
 	Displacement render3d.DisplacementFeature
@@ -110,7 +114,7 @@ type Material struct {
 	unculled bool
 	// shadow is how the mesh takes part in shadows, as the rasterizer's ShadowMode says (RenderCamera only): render3d.ShadowOff casts none, and render3d.ShadowOnly is seen by shadow rays alone, as the rasterizer draws it into its shadow passes and not its main pass. Only fur sets it.
 	shadow render3d.ShadowMode
-	// Triplanar reads every texture by box projection along the mesh's own axes, blended by its normal, instead of at UV0, with UVTransform as repeats per object-space meter and post-scale offset, as the rasterizer's triplanar materials do.
+	// Triplanar reads every texture by box projection along the mesh's own axes, blended by its normal, instead of at its UVs, with UVTransform as repeats per object-space meter and post-scale offset, as the rasterizer's triplanar materials do.
 	Triplanar bool
 	// ShaderGraph is an optional compiled CPU evaluator for a declarative render3d.ShaderGraph material (populated by RenderCamera from scenemodel.Material.ShaderGraph). When non-nil, RenderCamera evaluates the graph at each hit to produce albedo, metallic, roughness, clearcoat, AO, emissive, opacity, and optional world-space normal perturbation. RenderCamera only.
 	ShaderGraph *render3d.ShaderGraphEvaluator
