@@ -902,6 +902,9 @@ func NewDynamicResolutionTarget(cx *core.Scope, dev *gpu.Device, opts DynamicRes
 	if colorFmt == gpu.FormatUndefined {
 		colorFmt = gpu.FormatRGBA8Unorm
 	}
+	if !samplerReadsFormat(dev, colorFmt) {
+		return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: samplers on this device cannot read dynamic resolution color format %s", colorFmt)}
+	}
 	depthFmt := opts.DepthFormat
 	if opts.DisableDepth {
 		depthFmt = gpu.FormatUndefined

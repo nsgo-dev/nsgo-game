@@ -130,12 +130,7 @@ const (
 	// GPGPUBindSampledTexture binds a GPGPUVarTexture2D (current slot) or
 	// GPGPUVarTexture3D (synced Dim3D texture) as gpu.BindingTexture.
 	GPGPUBindSampledTexture
-	// GPGPUBindSampler binds a gpu.BindingSampler. When Name refers to a texture
-	// variable, that variable's sampler is bound (defaulting to
-	// SamplerNearestClamp for unfilterable float32 formats and
-	// SamplerLinearClamp for filterable formats). When Name is empty, the runner
-	// selects SamplerNearestClamp if the pass samples an unfilterable float32
-	// texture and SamplerLinearClamp otherwise.
+	// GPGPUBindSampler binds a gpu.BindingSampler. When Name refers to a texture variable, that variable's sampler is bound (defaulting to SamplerNearestClamp for float32 formats and SamplerLinearClamp for the others). When Name is empty, the runner selects SamplerNearestClamp if the pass reads a float32 texture and SamplerLinearClamp otherwise. A pass that binds a sampler and a float32 texture returns gpu.ErrUnsupported on devices whose samplers cannot read the format; read it with textureLoad in a pass without a sampler, or use FormatRGBA16Float.
 	GPGPUBindSampler
 )
 
@@ -193,13 +188,7 @@ type GPGPUVariableDesc struct {
 	// FormatUndefined), FormatRGBA32Float, FormatR32Float, and FormatRGBA8Unorm.
 	Format gpu.TextureFormat
 
-	// Sampler configures an optional GPUSampler associated with a texture
-	// variable when referenced by GPGPUBindSampler. Nil defaults to
-	// SamplerNearestClamp() for unfilterable float32 formats (FormatR32Float,
-	// FormatRGBA32Float) so WebGL 2 and WebGPU sampling never fails or returns
-	// incomplete black texels, and SamplerLinearClamp() for filterable formats
-	// (FormatRGBA16Float, FormatRGBA8Unorm). Providing FilterLinear for
-	// FormatR32Float or FormatRGBA32Float is rejected with ErrInvalidGPGPU.
+	// Sampler configures an optional GPUSampler associated with a texture variable when referenced by GPGPUBindSampler. Nil defaults to SamplerNearestClamp() for float32 formats (FormatR32Float, FormatRGBA32Float) and SamplerLinearClamp() for FormatRGBA16Float and FormatRGBA8Unorm. Providing FilterLinear for FormatR32Float or FormatRGBA32Float is rejected with ErrInvalidGPGPU.
 	Sampler *SamplerOptions
 
 	// SingleBuffered allocates one buffer or texture instead of a double-buffered
@@ -1178,6 +1167,9 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 	readSet := make(map[*gpgpuVariable]struct{})
 	sampledSet := make(map[*gpgpuVariable]struct{})
 
+	bindsSampler := false
+	var unsampleable *gpgpuVariable // a texture the pass reads that no sampler can read
+
 	storageBufCount := 0
 	storageTexCount := 0
 	rwStorageBufCount := 0
@@ -1224,6 +1216,7 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 			groupBindings = append(groupBindings, b)
 
 		case GPGPUBindSampler:
+			bindsSampler = true
 			if b.Name != "" {
 				v, ok := r.varByName[b.Name]
 				if !ok {
@@ -1264,6 +1257,9 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 				if isUnfilterableFloat32Format(v.format) {
 					p.samplesFloat32 = true
 				}
+				if !samplerReadsFormat(r.dev, v.format) {
+					unsampleable = v
+				}
 				vis := gpu.StageCompute
 				if r.fragmentMode {
 					vis = gpu.StageFragment
@@ -1286,6 +1282,9 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 			}
 			if isUnfilterableFloat32Format(v.format) {
 				p.samplesFloat32 = true
+			}
+			if !samplerReadsFormat(r.dev, v.format) {
+				unsampleable = v
 			}
 			sampledSet[v] = struct{}{}
 			vis := gpu.StageCompute
@@ -1372,6 +1371,13 @@ func (r *GPGPURunner) buildPass(pd ComputePassDesc) (*ComputePass, error) {
 				Type:       gpu.BindingStorage,
 			})
 			groupBindings = append(groupBindings, b)
+		}
+	}
+
+	if bindsSampler && unsampleable != nil {
+		return nil, gpu.Error{
+			Code:    gpu.ErrUnsupported,
+			Message: fmt.Sprintf("render3d: pass %q binds a sampler, but samplers cannot read variable %q format %s on this device", pd.Name, unsampleable.name, unsampleable.format),
 		}
 	}
 

@@ -124,9 +124,7 @@ type GPUTexture3D struct {
 	closed    bool
 }
 
-// UploadTexture3D validates desc and allocates a [gpu.Dim3D] volume texture on dev,
-// uploading any supplied base or mipmap voxel data and recording its exact VRAM footprint
-// in [Resources].
+// UploadTexture3D validates desc and allocates a [gpu.Dim3D] volume texture on dev, uploading any supplied base or mipmap voxel data and recording its exact VRAM footprint in [Resources]. It returns [gpu.ErrUnsupported] when dev has no 3D textures or its samplers cannot read desc.Format.
 func UploadTexture3D(cx *core.Scope, dev *gpu.Device, desc Texture3DDesc) (*GPUTexture3D, error) {
 	if err := desc.Validate(); err != nil {
 		return nil, err
@@ -145,8 +143,8 @@ func UploadTexture3D(cx *core.Scope, dev *gpu.Device, desc Texture3DDesc) (*GPUT
 		return nil, fmt.Errorf("%w: 3D texture dimensions %dx%dx%d exceed MaxTextureDimension3D %d", ErrInvalidTexture, desc.Width, desc.Height, desc.Depth, maxDim)
 	}
 	format := desc.effectiveFormat()
-	if !dev.SupportsFormat(format) {
-		return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: 3D texture format %s is not supported on this device", format)}
+	if !samplerReadsFormat(dev, format) {
+		return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: samplers cannot read 3D texture format %s on this device", format)}
 	}
 	mipLevels := desc.effectiveMipLevels()
 	label := desc.Label
@@ -625,9 +623,7 @@ type GPUTexture2DArray struct {
 	closed    bool
 }
 
-// UploadTexture2DArray validates desc and allocates a [gpu.Dim2DArray] texture on dev,
-// uploading any supplied per-layer or mip-chain payloads and recording its exact VRAM
-// footprint in [Resources].
+// UploadTexture2DArray validates desc and allocates a [gpu.Dim2DArray] texture on dev, uploading any supplied per-layer or mip-chain payloads and recording its exact VRAM footprint in [Resources]. It returns [gpu.ErrUnsupported] when dev's samplers cannot read desc.Format.
 func UploadTexture2DArray(cx *core.Scope, dev *gpu.Device, desc Texture2DArrayDesc) (*GPUTexture2DArray, error) {
 	if err := desc.Validate(); err != nil {
 		return nil, err
@@ -650,8 +646,8 @@ func UploadTexture2DArray(cx *core.Scope, dev *gpu.Device, desc Texture2DArrayDe
 		if !dev.SupportsCompressedFormat(format) {
 			return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: compressed format %s is not supported on this device", format)}
 		}
-	} else if !dev.SupportsFormat(format) {
-		return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: 2D array texture format %s is not supported on this device", format)}
+	} else if !samplerReadsFormat(dev, format) {
+		return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: samplers cannot read 2D array texture format %s on this device", format)}
 	}
 	mipLevels := desc.effectiveMipLevels()
 	label := desc.Label

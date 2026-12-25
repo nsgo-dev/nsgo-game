@@ -782,8 +782,7 @@ type ProgressiveLightMap struct {
 	outputLabel string
 }
 
-// NewProgressiveLightMap creates a scope-owned [ProgressiveLightMap] on dev with
-// [DefaultProgressiveLightConfig] initial lighting.
+// NewProgressiveLightMap creates a scope-owned [ProgressiveLightMap] on dev with [DefaultProgressiveLightConfig] initial lighting. It returns [gpu.ErrUnsupported] when dev's samplers cannot read opts.Format.
 func NewProgressiveLightMap(cx *core.Scope, dev *gpu.Device, opts ProgressiveLightMapOptions) (*ProgressiveLightMap, error) {
 	if err := opts.Validate(); err != nil {
 		return nil, err
@@ -800,6 +799,9 @@ func NewProgressiveLightMap(cx *core.Scope, dev *gpu.Device, opts ProgressiveLig
 	}
 
 	opts = opts.normalized()
+	if !samplerReadsFormat(dev, opts.Format) {
+		return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: samplers cannot read progressive lightmap format %s on this device", opts.Format)}
+	}
 	align := uint64(dev.Limits().MinUniformBufferAlignment)
 	if align < 256 {
 		align = 256

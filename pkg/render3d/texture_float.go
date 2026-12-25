@@ -212,9 +212,14 @@ func isFloatPixelFormat(format gpu.TextureFormat) bool {
 	return false
 }
 
-// deviceTextureFormat returns the format dev stores requested in: requested itself when a sampler can read it on dev or it is an 8-bit format, otherwise RGBA16Float, otherwise RGBA8Unorm. A device that only reads 32-bit float texels with textureLoad cannot draw a material's map from them.
+// samplerReadsFormat reports whether shaders on dev can read textures of format through a sampler, even a nearest one. [gpu.Device.SupportsFormat] is not enough: it is also true for 32-bit float formats that dev only reads with textureLoad.
+func samplerReadsFormat(dev *gpu.Device, format gpu.TextureFormat) bool {
+	return dev.SupportsFormatUsage(format, gpu.FormatUsageSampled|gpu.FormatUsageFilterable)
+}
+
+// deviceTextureFormat returns the format dev stores requested in: requested itself when a sampler can read it on dev or it is an 8-bit format, otherwise RGBA16Float, otherwise RGBA8Unorm.
 func deviceTextureFormat(dev *gpu.Device, requested gpu.TextureFormat) gpu.TextureFormat {
-	if !isFloatPixelFormat(requested) || dev.SupportsFormatUsage(requested, gpu.FormatUsageSampled|gpu.FormatUsageFilterable) {
+	if !isFloatPixelFormat(requested) || samplerReadsFormat(dev, requested) {
 		return requested
 	}
 	if dev.SupportsFormat(gpu.FormatRGBA16Float) {
