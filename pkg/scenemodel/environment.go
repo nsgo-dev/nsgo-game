@@ -1201,9 +1201,6 @@ func (b *Built) WorldBounds() (math3d.AABB, bool) {
 			world := drawableWorldMatrix(d)
 			for pi := range d.Parts {
 				_, pb := d.posePart(pi, jointMats, &scratch)
-				if p := &d.Parts[pi]; p.Skin == nil || len(p.Skin.Joints) != len(p.Mesh.Positions) || len(p.Skin.Weights) != len(p.Mesh.Positions) {
-					pb = d.morphedPartBounds(pi, &scratch)
-				}
 				if pb.Empty() {
 					continue
 				}
@@ -1241,17 +1238,22 @@ func (b *Built) WorldBounds() (math3d.AABB, bool) {
 	return bounds, any
 }
 
-// morphedPartBounds returns the bounds of part pi's vertices at d's morph weights, before any skinning, in the space of its node. A part that draws its Mesh unchanged costs no blend.
+// morphedPartBounds returns the bounds of part pi's vertices at d's morph weights, before any skinning, in the space of its node.
 func (d *Drawable) morphedPartBounds(pi int, sc *skinScratch) math3d.AABB {
+	return render3d.Mesh{Positions: d.morphedPartPositions(pi, sc)}.Bounds()
+}
+
+// morphedPartPositions returns part pi's vertices at d's morph weights, before any skinning, in the space of its node. They live in sc until the next call, or are the Mesh's own when it draws unchanged, which costs no blend.
+func (d *Drawable) morphedPartPositions(pi int, sc *skinScratch) []math3d.Vec3 {
 	p := &d.Parts[pi]
 	// As in PosedMesh, Mesh holds the shape at the weights the part was built at, so zero weights still need a blend when those are not zero.
 	if p.morph != nil && (anyNonZero(d.morphWeights) || anyNonZero(p.morph.Weights)) {
 		sc.morphPos, sc.morphNrm = evalMorphMeshCPU(partMorph(p), d.morphWeights, sc.morphPos, sc.morphNrm)
 		if len(sc.morphPos) == len(p.Mesh.Positions) {
-			return render3d.Mesh{Positions: sc.morphPos}.Bounds()
+			return sc.morphPos
 		}
 	}
-	return p.Mesh.Bounds()
+	return p.Mesh.Positions
 }
 
 var (
