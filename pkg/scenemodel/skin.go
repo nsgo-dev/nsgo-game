@@ -376,12 +376,40 @@ func checkPartSkin(s *Skin, p *Part) error {
 // pendingSkin is a drawable of a skinned glTF node waiting for bindSkins.
 type pendingSkin struct {
 	drawable *Drawable
+	node     int
 	skin     int
+	mesh     int
+}
+
+type skinBindBoundsKey struct {
+	doc  *gltf.Document
+	node int
+	skin int
+	mesh int
+}
+
+type skinBindBoundsEntry struct {
+	joints []math3d.Mat4
+	bounds math3d.AABB
+}
+
+func mat4SliceApproxEqual(a, b []math3d.Mat4, eps float32) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !a[i].ApproxEqual(b[i], eps) {
+			return false
+		}
+	}
+	return true
 }
 
 // bindSkins gives each skinned drawable of the model its Skin once every node is built, and sets its node's LocalBounds to the skinned bind pose. A skin with a joint the object did not build is dropped and the drawable's parts draw rigidly.
 func (g *gltfObject) bindSkins() {
 	skins := make(map[int]*Skin)
+	var jointBuf []math3d.Mat4
+	canCache := len(g.morphWeights) == 0 && g.builder != nil && g.doc != nil
 	for _, ps := range g.skinned {
 		s, ok := skins[ps.skin]
 		if !ok {
@@ -396,7 +424,29 @@ func (g *gltfObject) bindSkins() {
 			continue
 		}
 		d.Skin = s
-		d.Node.SetLocalBounds(d.skinnedBounds(s.JointMatrices(nil, d.Node), nil, nil))
+		joints := s.JointMatrices(jointBuf[:0], d.Node)
+		jointBuf = joints
+		var bounds math3d.AABB
+		if canCache {
+			key := skinBindBoundsKey{doc: g.doc, node: ps.node, skin: ps.skin, mesh: ps.mesh}
+			if entry, exists := g.skinBindBounds[key]; exists && mat4SliceApproxEqual(entry.joints, joints, 1e-5) {
+				bounds = entry.bounds
+			} else {
+				bounds = d.skinnedBounds(joints)
+				if !exists {
+					if g.skinBindBounds == nil {
+						g.skinBindBounds = make(map[skinBindBoundsKey]skinBindBoundsEntry)
+					}
+					g.skinBindBounds[key] = skinBindBoundsEntry{
+						joints: slices.Clone(joints),
+						bounds: bounds,
+					}
+				}
+			}
+		} else {
+			bounds = d.skinnedBounds(joints)
+		}
+		d.Node.SetLocalBounds(bounds)
 	}
 	g.skinned = nil
 }
@@ -419,8 +469,8 @@ func (g *gltfObject) skin(si int) *Skin {
 	return s
 }
 
-// skinnedBounds returns the bounds of d's parts in its node's space with the parts that have a PartSkin skinned by joints, reusing pos and nrm as scratch.
-func (d *Drawable) skinnedBounds(joints []math3d.Mat4, pos, nrm []math3d.Vec3) math3d.AABB {
+// skinnedBounds returns the bounds of d's parts in its node's space with the parts that have a PartSkin skinned by joints.
+func (d *Drawable) skinnedBounds(joints []math3d.Mat4) math3d.AABB {
 	bounds := math3d.AABBEmpty()
 	for i := range d.Parts {
 		p := &d.Parts[i]
@@ -428,9 +478,7 @@ func (d *Drawable) skinnedBounds(joints []math3d.Mat4, pos, nrm []math3d.Vec3) m
 			bounds = bounds.Union(p.Mesh.Bounds())
 			continue
 		}
-		var b math3d.AABB
-		pos, nrm, b = skinMesh(pos, nrm, &p.Mesh, p.Skin, joints)
-		bounds = bounds.Union(b)
+		bounds = bounds.Union(skinnedBounds(&p.Mesh, p.Skin, joints))
 	}
 	return bounds
 }
@@ -480,9 +528,25 @@ func skinnedBounds(m *render3d.Mesh, ps *PartSkin, joints []math3d.Mat4) math3d.
 		}
 		return bounds
 	}
+	ident := math3d.Mat4Identity()
 	for i, p := range m.Positions {
-		sp, _ := render3d.SkinVertex(p, math3d.Vec3{}, ps.Joints[i], ps.Weights[i], joints)
-		bounds = bounds.ExpandPoint(sp)
+		w := render3d.NormalizeSkinWeights(ps.Weights[i])
+		ws := [4]float32{w.X, w.Y, w.Z, w.W}
+		js := ps.Joints[i]
+		var x, y, z float32
+		for k, wk := range ws {
+			if wk == 0 {
+				continue
+			}
+			jm := &ident
+			if idx := int(js[k]); idx < len(joints) {
+				jm = &joints[idx]
+			}
+			x += (jm[0]*p.X + jm[4]*p.Y + jm[8]*p.Z + jm[12]) * wk
+			y += (jm[1]*p.X + jm[5]*p.Y + jm[9]*p.Z + jm[13]) * wk
+			z += (jm[2]*p.X + jm[6]*p.Y + jm[10]*p.Z + jm[14]) * wk
+		}
+		bounds = bounds.ExpandPoint(math3d.Vec3{X: x, Y: y, Z: z})
 	}
 	return bounds
 }
