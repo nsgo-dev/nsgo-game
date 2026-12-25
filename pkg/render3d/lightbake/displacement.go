@@ -149,7 +149,13 @@ func displaceScene(scene *Scene, cam *scene3d.Camera, pano *panoramaCamera, widt
 			}
 			if len(mesh.Tangents) > 0 {
 				// Subdivide's tangents have the opposite handedness of the glTF ones maps are read with.
-				if err := mesh.GenerateMikkTSpaceTangents(); err != nil {
+				uvs := mesh.UVs
+				if sm.Material.tangentUV().UVSet == 1 && len(mesh.UV2s) == len(mesh.Positions) {
+					mesh.UVs = mesh.UV2s
+				}
+				err := mesh.GenerateMikkTSpaceTangents()
+				mesh.UVs = uvs
+				if err != nil {
 					return nil, stats, fmt.Errorf("lightbake: object %q part %d: %w", sm.Object, sm.Part, err)
 				}
 			}
@@ -184,7 +190,9 @@ func displaceScene(scene *Scene, cam *scene3d.Camera, pano *panoramaCamera, widt
 			}
 			textures[img] = tex
 		}
-		diced[k].displace(&sm.Material, newCameraTex(tex, sm.Material.Samplers.Displacement))
+		ct := newCameraTex(tex, sm.Material.Samplers.Displacement)
+		ct.uv = newMapUV(sm.Material.textureUV(sm.Material.SlotUVs.Displacement))
+		diced[k].displace(&sm.Material, ct)
 		sm.Mesh = diced[k].mesh()
 		stats.Triangles += len(diced[k].tris)
 		diced[k] = nil

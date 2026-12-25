@@ -172,6 +172,9 @@ func (rt *rayTracer) rayQueryFallbackReason() string {
 		if m.AlphaMode == render3d.AlphaBlend && !m.isEffect() {
 			return fmt.Sprintf("material %d: alpha blend", i)
 		}
+		if _, ok := rt.mapsFor(i).rayQueryUV(rqSceneBake); !ok {
+			return fmt.Sprintf("material %d: %s", i, rqMixedUVs)
+		}
 		if !countImg(m.BaseColorTexture) || !countImg(m.EmissiveTexture) {
 			return fmt.Sprintf("material %d: textures exceed GPU RayQuery storage budget", i)
 		}
@@ -192,6 +195,45 @@ func (rt *rayTracer) rayQueryFallbackReason() string {
 		}
 	}
 	return ""
+}
+
+// rqMixedUVs is why the RayQuery shader, which reads every map of a triangle at one pair of UVs, cannot run.
+const rqMixedUVs = "maps read at different UVs"
+
+// rayQueryUV returns where the maps of cm that the shader reads in mode take their UVs, and false when they differ.
+func (cm *cameraMaps) rayQueryUV(mode rqSceneMode) (mapUV, bool) {
+	if cm == nil {
+		return mapUV{scale: [2]float32{1, 1}}, true
+	}
+	if cm.triplanar {
+		return mapUV{scale: cm.uv.Scale, offset: cm.uv.Offset}, true
+	}
+	maps := []*cameraTex{cm.base, cm.emissive, cm.mr, cm.occl}
+	switch mode {
+	case rqSceneBake:
+		maps = maps[:2]
+	case rqSceneCameraWavefront:
+		maps = maps[:1]
+	}
+	var shared *mapUV
+	for _, t := range maps {
+		switch {
+		case t == nil:
+		case shared == nil:
+			shared = &t.uv
+		case *shared != t.uv:
+			return mapUV{}, false
+		}
+	}
+	if shared == nil {
+		return mapUV{scale: [2]float32{1, 1}}, true
+	}
+	return *shared, true
+}
+
+// plain reports whether the shader's scale and offset of the first UV set express m.
+func (m *mapUV) plain() bool {
+	return !m.second && !m.affine
 }
 
 // canUseFullRayQueryCamera reports whether RenderCamera can execute the entire per-pixel
@@ -311,6 +353,9 @@ func (rt *rayTracer) rayQueryCameraFallbackReason(opts CameraRenderOptions, lens
 		}
 		if cm := rt.mapsFor(i); cm != nil && (cm.terrain != nil || len(cm.decals) > 0) {
 			return fmt.Sprintf("material %d: terrain or decals", i)
+		}
+		if _, ok := rt.mapsFor(i).rayQueryUV(rqSceneCameraFull); !ok {
+			return fmt.Sprintf("material %d: %s", i, rqMixedUVs)
 		}
 		if !countImg(m.BaseColorTexture) || !countImg(m.EmissiveTexture) ||
 			!countImg(m.MetallicRoughnessTexture) || !countImg(m.OcclusionTexture) {
@@ -609,6 +654,7 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 	occTexIdx := make([]int32, len(rt.materials))
 	matHasVColor := make([]bool, len(rt.materials))
 	matHasTriplanar := make([]bool, len(rt.materials))
+	matUV := make([]mapUV, len(rt.materials))
 	matAuxBytes := make([]byte, 0, max(len(rt.materials), 1)*rqMatAuxVec4s*16)
 
 	appendF32 := func(dst []byte, vals ...float32) []byte {
@@ -691,7 +737,19 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 			Y: baseCol.Y * kd,
 			Z: baseCol.Z * kd,
 		}
-		uv := m.UVTransform.Normalized()
+		uv, ok := cm.rayQueryUV(mode)
+		if !ok {
+			sc.Close()
+			return nil, fmt.Errorf("lightbake: rayquery material %d: %s", mi, rqMixedUVs)
+		}
+		if cm == nil {
+			uv = newMapUV(m.textureUV(m.SlotUVs.BaseColor))
+		}
+		matUV[mi] = uv
+		if !uv.plain() {
+			// The triangles carry the mapped UVs.
+			uv = mapUV{scale: [2]float32{1, 1}}
+		}
 		baseU32 := rqNoneU32
 		if baseTexIdx[mi] >= 0 {
 			baseU32 = uint32(baseTexIdx[mi])
@@ -728,7 +786,7 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 		matAuxBytes = appendF32(matAuxBytes,
 			albedo.X, albedo.Y, albedo.Z, m.Alpha,
 			m.Emissive.X, m.Emissive.Y, m.Emissive.Z, m.AlphaCutoff,
-			uv.Scale[0], uv.Scale[1], uv.Offset[0], uv.Offset[1],
+			uv.scale[0], uv.scale[1], uv.offset[0], uv.offset[1],
 		)
 		matAuxBytes = appendU32(matAuxBytes, baseU32, emU32, samplerBits, matFlags)
 		matAuxBytes = appendF32(matAuxBytes, baseCol.X, baseCol.Y, baseCol.Z, metallicRaw)
@@ -853,8 +911,17 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 			matIdxU32 := rqNoneU32
 			vcOff := rqNoneU32
 			locOff := rqNoneU32
+			uvs := [3]math3d.Vec2{t.uv0, t.uv1, t.uv2}
 			if t.matIdx >= 0 && t.matIdx < len(rt.materials) {
 				matIdxU32 = uint32(t.matIdx)
+				if m := &matUV[t.matIdx]; !m.plain() {
+					if m.second && t.origIdx >= 0 && t.origIdx < len(rt.triData.secondUVs) {
+						uvs = rt.triData.secondUVs[t.origIdx]
+					}
+					for i := range uvs {
+						uvs[i] = m.apply(uvs[i])
+					}
+				}
 				if matHasVColor[t.matIdx] && t.origIdx >= 0 && t.origIdx < len(rt.triData.colors) {
 					vcOff = uint32(len(matAuxBytes) / 16)
 					c := &rt.triData.colors[t.origIdx]
@@ -888,13 +955,13 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 				sc.hasAlphaMasks = true
 			}
 			triBytes = appendF32(triBytes,
-				t.v0.X, t.v0.Y, t.v0.Z, t.uv0.X,
-				t.e1.X, t.e1.Y, t.e1.Z, t.uv0.Y,
+				t.v0.X, t.v0.Y, t.v0.Z, uvs[0].X,
+				t.e1.X, t.e1.Y, t.e1.Z, uvs[0].Y,
 				t.e2.X, t.e2.Y, t.e2.Z, t.area,
-				t.n0.X, t.n0.Y, t.n0.Z, t.uv1.X,
-				t.n1.X, t.n1.Y, t.n1.Z, t.uv1.Y,
-				t.n2.X, t.n2.Y, t.n2.Z, t.uv2.X,
-				t.faceNormal.X, t.faceNormal.Y, t.faceNormal.Z, t.uv2.Y,
+				t.n0.X, t.n0.Y, t.n0.Z, uvs[1].X,
+				t.n1.X, t.n1.Y, t.n1.Z, uvs[1].Y,
+				t.n2.X, t.n2.Y, t.n2.Z, uvs[2].X,
+				t.faceNormal.X, t.faceNormal.Y, t.faceNormal.Z, uvs[2].Y,
 			)
 			triBytes = appendU32(triBytes, triFlags, matIdxU32, vcOff, locOff)
 		}

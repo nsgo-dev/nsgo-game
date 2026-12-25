@@ -99,12 +99,20 @@ func (m *gpuMasks) record(at *alphaTester, t *bvhTriangle) int {
 		return idx
 	}
 	corner := func(uv math3d.Vec2, w, u, v, extra float32) {
-		p := cm.texUV(uv)
-		m.put(p.X, p.Y, cm.vertexColor(at.tris, t.origIdx, w, u, v).W, extra)
+		m.put(uv.X, uv.Y, cm.vertexColor(at.tris, t.origIdx, w, u, v).W, extra)
 	}
-	corner(t.uv0, 1, 0, 0, cm.alpha)
-	corner(t.uv1, 0, 1, 0, threshold)
-	corner(t.uv2, 0, 0, 1, float32(offset))
+	uvs := [3]math3d.Vec2{t.uv0, t.uv1, t.uv2}
+	if tex != nil {
+		if tex.uv.second && t.origIdx < len(at.tris.secondUVs) {
+			uvs = at.tris.secondUVs[t.origIdx]
+		}
+		for i := range uvs {
+			uvs[i] = tex.uv.apply(uvs[i])
+		}
+	}
+	corner(uvs[0], 1, 0, 0, cm.alpha)
+	corner(uvs[1], 0, 1, 0, threshold)
+	corner(uvs[2], 0, 0, 1, float32(offset))
 	m.put(width, height, wu, wv)
 	return idx
 }

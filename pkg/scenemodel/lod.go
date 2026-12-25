@@ -620,7 +620,7 @@ func (g *gltfObject) simplifyParts(srcParts []Part, ratio, maxError float32) ([]
 			}
 			// SimplifyMesh regenerates a simplified mesh's tangents with GenerateTangents, whose handedness is the opposite of glTF's, so a normal-mapped level gets MikkTSpace tangents as its source part does and its normal map shades the same across the LOD switch (#4047). A level SimplifyMesh left unchanged keeps the source tangents, authored ones included.
 			if len(simplified.Tangents) > 0 && len(simplified.Tangents) == len(simplified.Positions) && len(simplified.UVs) == len(simplified.Positions) && !slices.Equal(simplified.Tangents, src.Tangents) {
-				if err := simplified.GenerateMikkTSpaceTangents(); err != nil {
+				if err := generateTangents(&simplified, tangentUVSet(&p.Material)); err != nil {
 					return render3d.Mesh{}, err
 				}
 			}

@@ -400,6 +400,13 @@ func partMaterial(p *scenemodel.Part) Material {
 	mat.Alpha = p.Material.BaseColor.W
 	mat.AlphaCutoff = p.Material.AlphaCutoff
 	mat.UVTransform = p.Material.UVTransform
+	if r := p.Material.UVRotation; mat.UVTransform.Rotation == 0 && isFinite32(r) {
+		mat.UVTransform.Rotation = r
+	}
+	if p.Material.UVTexCoord == 1 {
+		mat.UVSet = 1
+	}
+	mat.SlotUVs = p.Material.SlotUVs
 	mat.Unlit = p.Material.Unlit
 	if t := p.Material.TransmissionTexture; t != nil {
 		mat.TransmissionTexture = t.Image

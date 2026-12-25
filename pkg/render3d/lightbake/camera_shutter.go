@@ -377,7 +377,7 @@ func sameTopology(a, b *StaticMesh) bool {
 	if a.skinMirrored != b.skinMirrored || (a.World.Mat3().Det() < 0) != (b.World.Mat3().Det() < 0) {
 		return false
 	}
-	if !sameSlice(a.Mesh.Indices, b.Mesh.Indices) || !sameSlice(a.Mesh.UVs, b.Mesh.UVs) {
+	if !sameSlice(a.Mesh.Indices, b.Mesh.Indices) || !sameSlice(a.Mesh.UVs, b.Mesh.UVs) || !sameSlice(a.Mesh.UV2s, b.Mesh.UV2s) {
 		return false
 	}
 	// A label or sprite shows another text or frame through its image.

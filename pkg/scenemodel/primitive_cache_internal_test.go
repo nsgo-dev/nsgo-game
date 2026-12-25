@@ -365,6 +365,38 @@ func TestGLTFPrimitiveCacheTangentAndNonTangentVariants(t *testing.T) {
 	assertPartsBitIdentical(t, "plain_1", pPlain1, pPlain0)
 }
 
+// TestGLTFPrimitiveCacheKeepsTangentsPerUVSet reads one primitive through materials whose normal maps read different UV sets, which must not share tangents.
+func TestGLTFPrimitiveCacheKeepsTangentsPerUVSet(t *testing.T) {
+	n := math3d.Vec3{Z: 1}
+	prim := &gltf.Primitive{
+		Mode:       gltf.ModeTriangles,
+		Positions:  []math3d.Vec3{{X: -1, Y: -1}, {X: 1, Y: -1}, {X: 1, Y: 1}},
+		Normals:    []math3d.Vec3{n, n, n},
+		TexCoords0: []math3d.Vec2{{X: 0, Y: 1}, {X: 1, Y: 1}, {X: 1, Y: 0}},
+		TexCoords1: []math3d.Vec2{{X: 0, Y: 0}, {X: 0, Y: 1}, {X: 1, Y: 1}},
+		Indices:    []uint32{0, 1, 2},
+	}
+	g := &gltfObject{builder: newBuilder(&Built{}, nil), doc: &gltf.Document{}}
+	first, second := Material{NormalTexture: &Texture{}}, Material{NormalTexture: &Texture{}}
+	second.SlotUVs.Normal.UVSet = 1
+	for i, mat := range []*Material{&first, &second, {}, &second, &first} {
+		mesh, _, ok, err := g.cachedPrimitiveMesh(0, 0, "tri", prim, nil, nil, -1, mat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := mesh
+		want.Tangents = nil
+		if needsTangents(mat) {
+			if err := generateTangents(&want, tangentUVSet(mat)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if ok != needsTangents(mat) || !slices.Equal(mesh.Tangents, want.Tangents) {
+			t.Errorf("read %d: tangents %v, want %v", i, mesh.Tangents, want.Tangents)
+		}
+	}
+}
+
 func TestGLTFPrimitiveCacheFlatShadedAndMorphSkin(t *testing.T) {
 	// Flat-shaded (no authored normals) skinned primitive repeated 4 times.
 	flatDoc := makeNormalMappedSkinnedDoc(t, 8, 6)

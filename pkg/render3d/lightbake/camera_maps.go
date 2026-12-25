@@ -55,6 +55,53 @@ type cameraTex struct {
 	*rgbaTexture
 	nearest      bool
 	wrapU, wrapV gpu.AddressMode
+	// uv is where texCoord.sample reads the texture without triplanar projection.
+	uv mapUV
+}
+
+// mapUV is how a texture reads a mesh's coordinates: from its first or second UV set, scaled and offset, or through rows when a rotation or a center makes that not enough.
+type mapUV struct {
+	second, affine bool
+	scale, offset  [2]float32
+	rows           [6]float32
+}
+
+func newMapUV(t render3d.TextureUV) mapUV {
+	n := t.Transform.Normalized()
+	m := mapUV{second: t.UVSet == 1, scale: n.Scale, offset: n.Offset}
+	if n.Rotation != 0 || n.Center != (math3d.Vec2{}) {
+		m.affine, m.rows = true, n.Affine2x3()
+	}
+	return m
+}
+
+// apply returns the coordinates the texture is read at where its UV set holds uv.
+func (m *mapUV) apply(uv math3d.Vec2) math3d.Vec2 {
+	if m.affine {
+		r := &m.rows
+		return math3d.Vec2{X: r[0]*uv.X + r[1]*uv.Y + r[2], Y: r[3]*uv.X + r[4]*uv.Y + r[5]}
+	}
+	return math3d.Vec2{X: uv.X*m.scale[0] + m.offset[0], Y: uv.Y*m.scale[1] + m.offset[1]}
+}
+
+// textureUV returns the UV set and transform of the map of m whose own ones are slot, as the rasterizer merges them: a slot that changes nothing takes UVTransform, and one on the first set takes UVSet.
+func (m *Material) textureUV(slot render3d.TextureUV) render3d.TextureUV {
+	slot = slot.Sanitized()
+	if slot.Transform.IsIdentity() {
+		slot.Transform = m.UVTransform.Normalized()
+	}
+	if slot.UVSet == 0 {
+		slot.UVSet = min(m.UVSet, 1)
+	}
+	return slot
+}
+
+// tangentUV returns the UV set and transform of the map m's tangents are for: its normal map, or without one a vector displacement map.
+func (m *Material) tangentUV() render3d.TextureUV {
+	if m.NormalTexture == nil && m.DisplacementTexture != nil && m.Displacement.Vector {
+		return m.textureUV(m.SlotUVs.Displacement)
+	}
+	return m.textureUV(m.SlotUVs.Normal)
 }
 
 // newCameraTex pairs t with the sampler s describes; a nil s samples bilinearly with repeat, as the rasterizer's default material sampler does.
@@ -62,7 +109,7 @@ func newCameraTex(t *rgbaTexture, s *render3d.SamplerOptions) *cameraTex {
 	if t == nil {
 		return nil
 	}
-	ct := &cameraTex{rgbaTexture: t, wrapU: gpu.AddressRepeat, wrapV: gpu.AddressRepeat}
+	ct := &cameraTex{rgbaTexture: t, wrapU: gpu.AddressRepeat, wrapV: gpu.AddressRepeat, uv: mapUV{scale: [2]float32{1, 1}}}
 	if s != nil {
 		ct.nearest = s.MagFilter == gpu.FilterNearest
 		ct.wrapU, ct.wrapV = s.AddressU, s.AddressV
@@ -122,6 +169,7 @@ func (t *cameraTex) sample(uv math3d.Vec2) math3d.Vec4 {
 
 // cameraMaps are a material's textures beyond the base color as RenderCamera samples them, its alpha handling, and the per-vertex inputs it reads.
 type cameraMaps struct {
+	// uv is the material's own transform, which every map without one of its own reads UV0 through and triplanar projection scales and offsets by.
 	uv                                         render3d.UVTransform
 	base, mr, normal, emissive, occl, transmit *cameraTex
 	// sheenColor, sheenRough, ssAmount, ssColor and thickness scale the sheen and subsurface lobes (see Material.SheenColorTexture and the textures after it).
@@ -134,6 +182,8 @@ type cameraMaps struct {
 	alphaMode                             render3d.AlphaMode
 	alpha, alphaCutoff                    float32
 	hasTextures, hasAlpha, flipsU, flipsV bool
+	// secondUV is set when some map reads the mesh's second UV set.
+	secondUV bool
 	// effect is set for a lighter, multiply or screen blend (see Material.Blend).
 	effect bool
 	// vertexColors multiplies the base color and alpha by the mesh's interpolated LinearColors.
@@ -155,7 +205,8 @@ type cameraMaps struct {
 
 // newCameraMaps decodes m's textures, sharing decoded images through cache, for a mesh drawn with world whose LinearColors the material multiplies in when vertexColors is set. It reports nil when m has neither textures beyond the base color, a UV transform, alpha, vertex colors nor triplanar projection, so such a material renders as it did before they were modeled.
 func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[cameraTexKey]*rgbaTexture) *cameraMaps {
-	decode := func(img image.Image, srgb bool, s *render3d.SamplerOptions) *cameraTex {
+	secondUV := false
+	decodeAt := func(img image.Image, srgb bool, s *render3d.SamplerOptions, slot render3d.TextureUV) *cameraTex {
 		if img == nil {
 			return nil
 		}
@@ -165,27 +216,39 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 			t = decodeRGBATexture(img, srgb)
 			cache[k] = t
 		}
-		return newCameraTex(t, s)
+		ct := newCameraTex(t, s)
+		if ct != nil {
+			ct.uv = newMapUV(m.textureUV(slot))
+			secondUV = secondUV || ct.uv.second
+		}
+		return ct
+	}
+	decode := func(img image.Image, srgb bool, s *render3d.SamplerOptions) *cameraTex {
+		return decodeAt(img, srgb, s, render3d.TextureUV{})
 	}
 	uv := m.UVTransform.Normalized()
+	tangentScale := uv.Scale
+	if !m.Triplanar {
+		tangentScale = m.tangentUV().Transform.Scale
+	}
 	cm := &cameraMaps{
 		uv:                uv,
-		base:              decode(m.BaseColorTexture, true, m.Samplers.BaseColor),
-		mr:                decode(m.MetallicRoughnessTexture, false, m.Samplers.MetallicRoughness),
-		emissive:          decode(m.EmissiveTexture, true, m.Samplers.Emissive),
+		base:              decodeAt(m.BaseColorTexture, true, m.Samplers.BaseColor, m.SlotUVs.BaseColor),
+		mr:                decodeAt(m.MetallicRoughnessTexture, false, m.Samplers.MetallicRoughness, m.SlotUVs.MetallicRoughness),
+		emissive:          decodeAt(m.EmissiveTexture, true, m.Samplers.Emissive, m.SlotUVs.Emissive),
 		alphaMode:         m.AlphaMode,
 		alpha:             m.Alpha,
 		alphaCutoff:       m.AlphaCutoff,
 		normalScale:       m.NormalScale,
 		occlusionStrength: math3d.Clamp(m.OcclusionStrength, 0, 1),
-		flipsU:            uv.Scale[0] < 0,
-		flipsV:            uv.Scale[1] < 0,
+		flipsU:            tangentScale[0] < 0,
+		flipsV:            tangentScale[1] < 0,
 	}
 	if m.NormalScale != 0 && isFinite32(m.NormalScale) {
-		cm.normal = decode(m.NormalTexture, false, m.Samplers.Normal)
+		cm.normal = decodeAt(m.NormalTexture, false, m.Samplers.Normal, m.SlotUVs.Normal)
 	}
 	if cm.occlusionStrength > 0 {
-		cm.occl = decode(m.OcclusionTexture, false, m.Samplers.Occlusion)
+		cm.occl = decodeAt(m.OcclusionTexture, false, m.Samplers.Occlusion, m.SlotUVs.Occlusion)
 	}
 	if m.Transmission > 0 && !m.Unlit {
 		cm.transmit = decode(m.TransmissionTexture, false, m.Samplers.Transmission)
@@ -212,6 +275,7 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 	lobeMaps := cm.film != nil || cm.filmThickness != nil || cm.specular != nil || cm.specularColor != nil || cm.sheenColor != nil || cm.sheenRough != nil || cm.ssAmount != nil || cm.ssColor != nil || cm.thickness != nil
 	cm.vertexColors = vertexColors
 	cm.triplanar = m.Triplanar
+	cm.secondUV = secondUV && !cm.triplanar
 	if cm.triplanar {
 		if nm, ok := math3d.NormalMatrix(world); ok {
 			cm.normalMatrix = nm
@@ -244,7 +308,7 @@ type cameraTexKey struct {
 	srgb bool
 }
 
-// texUV returns uv0 after the material's UV transform.
+// texUV returns a triplanar projection's coordinates uv0 scaled and offset by the material's UV transform, whose rotation the rasterizer leaves out too.
 func (cm *cameraMaps) texUV(uv0 math3d.Vec2) math3d.Vec2 {
 	return math3d.Vec2{X: uv0.X*cm.uv.Scale[0] + cm.uv.Offset[0], Y: uv0.Y*cm.uv.Scale[1] + cm.uv.Offset[1]}
 }
@@ -258,6 +322,8 @@ type localCorner struct {
 type cameraTriData struct {
 	// tangents are the corners' world tangents of normal-mapped triangles.
 	tangents [][3]math3d.Vec4
+	// secondUVs are the corners' second UVs of triangles with a map that reads them, or their first ones where the mesh has no second set.
+	secondUVs [][3]math3d.Vec2
 	// colors are the corners' linear RGBA vertex colors of triangles whose material multiplies them in.
 	colors [][3]math3d.Vec4
 	// locals are the corners' object-space positions and normals of triplanar or ShaderGraph triangles.
@@ -300,6 +366,7 @@ type meshAttrs struct {
 	world                                     math3d.Mat4
 	colored, normalMapped, triplanar, normals bool
 	needLocals                                bool
+	secondUVs                                 []math3d.Vec2
 	sgAttrs                                   []string
 }
 
@@ -337,6 +404,15 @@ func (s *surfaceMaps) addMesh(i int, sm *StaticMesh, world math3d.Mat4) meshAttr
 			needLocals = true
 		}
 	}
+	var secondUVs []math3d.Vec2
+	if cm != nil && cm.secondUV {
+		for _, uvs := range [2][]math3d.Vec2{sm.Mesh.UV2s, sm.Mesh.UVs} {
+			if len(uvs) == len(sm.Mesh.Positions) {
+				secondUVs = uvs
+				break
+			}
+		}
+	}
 	return meshAttrs{
 		cm:           cm,
 		mesh:         &sm.Mesh,
@@ -346,6 +422,7 @@ func (s *surfaceMaps) addMesh(i int, sm *StaticMesh, world math3d.Mat4) meshAttr
 		triplanar:    cm != nil && cm.triplanar,
 		normals:      len(sm.Mesh.Normals) == len(sm.Mesh.Positions),
 		needLocals:   needLocals,
+		secondUVs:    secondUVs,
 		sgAttrs:      sgAttrs,
 	}
 }
@@ -358,6 +435,11 @@ func (s *surfaceMaps) addTri(ma *meshAttrs, n int, idx [3]uint32) {
 		tan = worldTangents(m, ma.world, ma.cm.flipsU, ma.cm.flipsV, idx)
 	}
 	s.td.tangents = appendTriAttr(s.td.tangents, n, tan, ma.normalMapped)
+	var second [3]math3d.Vec2
+	if ma.secondUVs != nil {
+		second = [3]math3d.Vec2{ma.secondUVs[idx[0]], ma.secondUVs[idx[1]], ma.secondUVs[idx[2]]}
+	}
+	s.td.secondUVs = appendTriAttr(s.td.secondUVs, n, second, ma.secondUVs != nil)
 	var col [3]math3d.Vec4
 	if ma.colored {
 		col = [3]math3d.Vec4{m.LinearColors[idx[0]], m.LinearColors[idx[1]], m.LinearColors[idx[2]]}
@@ -403,9 +485,9 @@ func (s *surfaceMaps) attach(b *BVH) {
 	}
 }
 
-// texCoord is where a hit reads its material's maps: UV0 through the UV transform, or the rasterizer's three object-space box projections and their blend weights.
+// texCoord is where a hit reads its material's maps: the mesh's two UV sets, which each map takes its own coordinates from, or the rasterizer's three object-space box projections and their blend weights.
 type texCoord struct {
-	uv            math3d.Vec2
+	uv0, uv1      math3d.Vec2
 	triplanar     bool
 	uvX, uvY, uvZ math3d.Vec2
 	weights       math3d.Vec3
@@ -415,7 +497,11 @@ type texCoord struct {
 // sample reads t at tc, blending the three projections for triplanar.
 func (tc *texCoord) sample(t *cameraTex) math3d.Vec4 {
 	if !tc.triplanar {
-		return t.sample(tc.uv)
+		uv := tc.uv0
+		if t.uv.second {
+			uv = tc.uv1
+		}
+		return t.sample(t.uv.apply(uv))
 	}
 	x, y, z := t.sample(tc.uvX), t.sample(tc.uvY), t.sample(tc.uvZ)
 	w := tc.weights
@@ -430,7 +516,12 @@ func (tc *texCoord) sample(t *cameraTex) math3d.Vec4 {
 // texCoordAt returns where triangle tri, at barycentrics (w, u, v) and interpolated UV0 uv0, reads cm's maps.
 func (cm *cameraMaps) texCoordAt(td *cameraTriData, tri int, w, u, v float32, uv0 math3d.Vec2) texCoord {
 	if !cm.triplanar || tri >= len(td.locals) {
-		return texCoord{uv: cm.texUV(uv0)}
+		tc := texCoord{uv0: uv0, uv1: uv0}
+		if cm.secondUV && tri < len(td.secondUVs) {
+			c := &td.secondUVs[tri]
+			tc.uv1 = math3d.Vec2{X: c[0].X*w + c[1].X*u + c[2].X*v, Y: c[0].Y*w + c[1].Y*u + c[2].Y*v}
+		}
+		return tc
 	}
 	lc := &td.locals[tri]
 	p := lc[0].pos.Scale(w).Add(lc[1].pos.Scale(u)).Add(lc[2].pos.Scale(v))
