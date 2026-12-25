@@ -1691,19 +1691,26 @@ func (e *glbExporter) exportAnimations() error {
 					Extensions: map[string]any{gltf.ExtAnimationPointer: exportGLTFAnimPointer{Pointer: p.Pointer}},
 				},
 			})
-			vals := make([]float32, len(p.Values))
-			for i, v := range p.Values {
-				vals[i] = cleanFloat32(v)
-			}
-			typ, count := gltf.AccessorScalar, len(vals)
-			if !isWeightsPointer(p.Pointer) {
-				typ, count = pointerAccessorTypes[stride], keys
-			}
 			input := inputFor(times)
+			var output int
+			if isVisibilityPointer(p.Pointer) {
+				// KHR_animation_pointer stores a bool as an unsigned byte, 0 for false and 1 here for true.
+				output = e.addBoolAccessor(p.Values)
+			} else {
+				vals := make([]float32, len(p.Values))
+				for i, v := range p.Values {
+					vals[i] = cleanFloat32(v)
+				}
+				typ, count := gltf.AccessorScalar, len(vals)
+				if !isWeightsPointer(p.Pointer) {
+					typ, count = pointerAccessorTypes[stride], keys
+				}
+				output = e.addFloatAccessor(vals, count, typ, nil, nil)
+			}
 			ga.Samplers = append(ga.Samplers, exportGLTFAnimSampler{
 				Input:         input,
 				Interpolation: glbSamplerInterpolation(p.Interpolation),
-				Output:        e.addFloatAccessor(vals, count, typ, nil, nil),
+				Output:        output,
 			})
 			e.extUsed[gltf.ExtAnimationPointer] = true
 		}
@@ -1714,6 +1721,16 @@ func (e *glbExporter) exportAnimations() error {
 
 // pointerAccessorTypes maps a pointer track's components per key to its output accessor type.
 var pointerAccessorTypes = [5]gltf.AccessorType{1: gltf.AccessorScalar, 2: gltf.AccessorVec2, 3: gltf.AccessorVec3, 4: gltf.AccessorVec4}
+
+// isVisibilityPointer reports whether pointer names a node's KHR_node_visibility visible property, a bool that KHR_animation_pointer keys as an unsigned byte SCALAR output sampled with STEP.
+func isVisibilityPointer(pointer string) bool {
+	rest, ok := strings.CutPrefix(pointer, "/nodes/")
+	if !ok {
+		return false
+	}
+	_, prop, _ := strings.Cut(rest, "/")
+	return prop == nodeVisibilityPath
+}
 
 // isWeightsPointer reports whether pointer names a morph weights array, which KHR_animation_pointer keys as a SCALAR output holding the whole array per key, so it may have any number of values per key.
 func isWeightsPointer(pointer string) bool {
@@ -1768,6 +1785,14 @@ func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPoint
 				return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q value %d is not finite", ai, anim.Name, label, k)
 			}
 		}
+		// KHR_animation_pointer keys a bool such as KHR_node_visibility's visible with STEP. A LINEAR track is written as STEP with the same keys, which is how readers, gltf.PointerChannel.Sample and anim3d play it, but a CUBICSPLINE curve has no STEP equivalent.
+		visibility := isVisibilityPointer(pointer) || p.Target != nil && p.Target.Node != nil && p.Target.Path == nodeVisibilityPath
+		if visibility && p.Interpolation == gltf.InterpolationCubicSpline {
+			return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q animates a KHR_node_visibility bool, which needs STEP or LINEAR, not CUBICSPLINE", ai, anim.Name, label)
+		}
+		if visibility && stride != 1 {
+			return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q has %d values for %d times, want one value per key for a KHR_node_visibility bool", ai, anim.Name, label, len(p.Values), len(times))
+		}
 		if pointer == "" {
 			e.addSkip("animation_channel", target, fmt.Sprintf("animation %q pointer %s targets an object the GLB does not hold", anim.Name, p.Target.Path))
 			continue
@@ -1781,6 +1806,11 @@ func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPoint
 		if i, err := strconv.Atoi(index); err != nil || i < 0 || i >= count || strconv.Itoa(i) != index {
 			e.addSkip("animation_channel", pointer, fmt.Sprintf("animation %q pointer targets nothing in the exported GLB", anim.Name))
 			continue
+		}
+		if visibility && p.Interpolation != gltf.InterpolationStep {
+			stepped := *p
+			stepped.Interpolation = gltf.InterpolationStep
+			p = &stepped
 		}
 		var mirrors []int
 		if t := p.Target; t != nil {
@@ -1803,7 +1833,7 @@ func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPoint
 	if !mirrored {
 		return out, nil
 	}
-	return combineVisibilityPointers(ai, anim, out)
+	return combineVisibilityPointers(anim, out), nil
 }
 
 // nodeVisibilityPath is the GLBPointerTarget Path of a node's KHR_node_visibility visible property.
@@ -1859,14 +1889,14 @@ func (e *glbExporter) geometryNodesOutside(n *scene3d.Node) []int {
 	return out
 }
 
-// combineVisibilityPointers replaces the tracks of out writing the same pointer, which happens only when geometryNodesOutside copies a visibility track onto a node that another target's copy or the node's own visibility track also animates, with one track at the first one's place that is visible only while every one of them is, as KHR_node_visibility shows a node only while it and all its ancestors are visible. The combined track is keyed at every key time of the tracks it replaces, which must each be STEP with one value per key, as a bool property's tracks are.
-func combineVisibilityPointers(ai int, anim *GLBAnimation, out []*GLBPointerChannel) ([]*GLBPointerChannel, error) {
+// combineVisibilityPointers replaces the tracks of out writing the same pointer, which happens only when geometryNodesOutside copies a visibility track onto a node that another target's copy or the node's own visibility track also animates, with one track at the first one's place that is visible only while every one of them is, as KHR_node_visibility shows a node only while it and all its ancestors are visible. The combined track is keyed at every key time of the tracks it replaces, which animationPointers has made STEP with one value per key.
+func combineVisibilityPointers(anim *GLBAnimation, out []*GLBPointerChannel) []*GLBPointerChannel {
 	byPointer := make(map[string][]*GLBPointerChannel, len(out))
 	for _, p := range out {
 		byPointer[p.Pointer] = append(byPointer[p.Pointer], p)
 	}
 	if len(byPointer) == len(out) {
-		return out, nil
+		return out
 	}
 	combined := make([]*GLBPointerChannel, 0, len(byPointer))
 	for _, p := range out {
@@ -1877,11 +1907,7 @@ func combineVisibilityPointers(ai int, anim *GLBAnimation, out []*GLBPointerChan
 		case tracks[0] == p:
 			var times []float32
 			for _, tr := range tracks {
-				own := glbKeyTimes(anim, tr.Times)
-				if tr.Interpolation != gltf.InterpolationStep || len(tr.Values) != len(own) {
-					return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q is written by %d visibility tracks (a node's own and its ancestors'), which can only be combined when each is STEP with one value per key", ai, anim.Name, p.Pointer, len(tracks))
-				}
-				times = append(times, own...)
+				times = append(times, glbKeyTimes(anim, tr.Times)...)
 			}
 			slices.Sort(times)
 			times = slices.Compact(times)
@@ -1903,7 +1929,7 @@ func combineVisibilityPointers(ai int, anim *GLBAnimation, out []*GLBPointerChan
 			combined = append(combined, &GLBPointerChannel{Pointer: p.Pointer, Values: values, Times: times, Interpolation: gltf.InterpolationStep})
 		}
 	}
-	return combined, nil
+	return combined
 }
 
 // resolvePointerTarget returns the JSON pointer t names in the GLB being written, or "" when the GLB does not hold its object, and the object's name for ExportReport.Skipped.
@@ -2054,6 +2080,22 @@ func (e *glbExporter) addFloatAccessor(vals []float32, count int, typ gltf.Acces
 		Type:          string(typ),
 		Min:           minV,
 		Max:           maxV,
+	})
+}
+
+// addBoolAccessor writes vals as an unsigned byte SCALAR accessor holding 0 for each zero value and 1 for any other, the encoding KHR_animation_pointer gives a bool property's output.
+func (e *glbExporter) addBoolAccessor(vals []float32) int {
+	buf := make([]byte, len(vals))
+	for i, v := range vals {
+		if v != 0 {
+			buf[i] = 1
+		}
+	}
+	return e.addAccessor(exportGLTFAccessor{
+		BufferView:    e.addBufferView(buf, 0),
+		ComponentType: int(gltf.ComponentUnsignedByte),
+		Count:         len(vals),
+		Type:          string(gltf.AccessorScalar),
 	})
 }
 
