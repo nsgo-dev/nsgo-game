@@ -135,3 +135,94 @@ layers:
 		}
 	}
 }
+
+// TestNavRegion2DPhysicsLayerFlippedTiles checks that a tile whose shape is only on a named physics layer carves it as the cell flips and rotates it, for a polygon and for a rectangle, which are read separately.
+func TestNavRegion2DPhysicsLayerFlippedTiles(t *testing.T) {
+	const tileset = `version: 2
+name: world
+tileWidth: 16
+tileHeight: 16
+image: tiles.png
+columns: 2
+tileCount: 2
+physicsLayers:
+  - name: collision
+tiles:
+  - id: 0
+    physics:
+      collision:
+        shapes:
+          - kind: polygon
+            points: [[0, 0], [16, 0], [16, 16]]
+  - id: 1
+    physics:
+      collision:
+        shapes:
+          - kind: rect
+            width: 16
+            height: 8
+`
+	// The diagonal flip, which swaps x and y, comes before the others. The point opposite a solid one through the tile's centre is open.
+	cells := []struct {
+		flips           string
+		triangle, upper core.Point // solid points of tiles 0 and 1
+	}{
+		{"", core.Point{X: 12, Y: 4}, core.Point{X: 8, Y: 4}},
+		{"h", core.Point{X: 4, Y: 4}, core.Point{X: 8, Y: 4}},
+		{"v", core.Point{X: 12, Y: 12}, core.Point{X: 8, Y: 12}},
+		{"hv", core.Point{X: 4, Y: 12}, core.Point{X: 8, Y: 12}},
+		{"d", core.Point{X: 4, Y: 12}, core.Point{X: 4, Y: 8}},
+		{"hd", core.Point{X: 12, Y: 12}, core.Point{X: 12, Y: 8}},
+		{"vd", core.Point{X: 4, Y: 4}, core.Point{X: 4, Y: 8}},
+		{"hvd", core.Point{X: 12, Y: 4}, core.Point{X: 12, Y: 8}},
+	}
+	var rows [2]string
+	for i, c := range cells {
+		if i > 0 {
+			rows[0], rows[1] = rows[0]+" . ", rows[1]+" . "
+		}
+		rows[0] += "0" + c.flips
+		rows[1] += "1" + c.flips
+	}
+	doc, err := sceneformat.ParseWith([]byte(`version: 4
+layers:
+  - name: world
+    tilemap:
+      tilesetFile: tiles/world.tileset.yaml
+      width: 15
+      height: 3
+      tileWidth: 16
+      tileHeight: 16
+      tileLayers:
+        - name: walls
+          rows:
+            - `+rows[0]+`
+            - `+strings.TrimSpace(strings.Repeat(". ", 15))+`
+            - `+rows[1]+`
+    objects:
+      - id: arena
+        components:
+          navregion2d:
+            points: [[-16, -16], [256, -16], [256, 64], [-16, 64]]
+            subtractTileCollision: true
+            physicsLayer: collision
+`), sceneformat.ParseOptions{Components: sceneformat.NavRegion2DComponentRegistry()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := sceneformat.Build(doc, navTileAssets{files: map[string][]byte{"tiles/world.tileset.yaml": []byte(tileset)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range cells {
+		for row, solid := range []core.Point{c.triangle, c.upper} {
+			x, y := core.Points(i*32), core.Points(row*32)
+			if p := (core.Point{X: x + solid.X, Y: y + solid.Y}); built.NavMesh2D.Contains(p) {
+				t.Errorf("tile %d%s: solid point %v is walkable", row, c.flips, p)
+			}
+			if p := (core.Point{X: x + 16 - solid.X, Y: y + 16 - solid.Y}); !built.NavMesh2D.Contains(p) {
+				t.Errorf("tile %d%s: open point %v is not walkable", row, c.flips, p)
+			}
+		}
+	}
+}

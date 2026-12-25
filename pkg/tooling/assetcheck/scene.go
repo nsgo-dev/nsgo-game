@@ -213,6 +213,7 @@ func (c *checker) checkScene(p string) {
 		s.sceneRefs(doc, registry, varsDoc, ownLocalWarn, ownDirWarn, ownSpotShadowWarn, ownDecalWarn)
 	} else {
 		s.checkSceneLightmapSidecar(doc)
+		s.checkTilePhysicsLayers(doc, doc, nil)
 	}
 	if !doc.RefersToScenes() && doc.Partition != nil {
 		s.checkPartition(doc, 0)
@@ -771,6 +772,7 @@ func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.Compo
 		s.checkResolvedSceneDecals(doc, resolved)
 	}
 	s.checkSceneLightmapSidecar(resolved)
+	s.checkTilePhysicsLayers(doc, resolved, files)
 	missing := false
 	for i, c := range conns {
 		for _, end := range []struct{ field, id, other string }{{"from", c.From, c.To}, {"to", c.To, c.From}} {

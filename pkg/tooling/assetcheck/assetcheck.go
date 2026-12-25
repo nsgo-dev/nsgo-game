@@ -4,7 +4,7 @@
 //
 // Check walks a directory and reads:
 //
-//   - scenes, files named *.scene.yaml or *.scene.yml and prefab files (*.prefab.yaml or *.prefab.yml) shaped like a scene (refs.File.SceneShaped), parsed and validated by sceneformat, whose tilemap sources (Tiled .tmj and .tmx maps and LDtk .ldtk projects, with the level they name), YAML tilesets, the chunk files of streamed tilemaps (sceneformat.TilemapDoc.Chunks), sprite and tileset atlases and materials must exist and load, whose models (.gltf, .glb, .obj or .stl) must exist and load with gltf.LoadModelFS and hold the node or mesh an object names (with a warning for a skinned model whose vertices have more than four joint influences across JOINTS_n / WEIGHTS_n, which keep only their four largest, and for a coarser _LOD<n> sibling of a skinned node that is rigid or skinned to a joint the finest level's skin lacks, which scenemodel does not draw), whose sprite frames and tile IDs must be in their atlases and tilesets, which must resolve with sceneformat.Resolve when they instance or inherit other scenes, and whose connections must name objects of the scene, counting the objects the scenes it instances and inherits bring, and, given the game's component types (Options.Components), events and handlers those objects' components declare;
+//   - scenes, files named *.scene.yaml or *.scene.yml and prefab files (*.prefab.yaml or *.prefab.yml) shaped like a scene (refs.File.SceneShaped), parsed and validated by sceneformat, whose tilemap sources (Tiled .tmj and .tmx maps and LDtk .ldtk projects, with the level they name), YAML tilesets, the chunk files of streamed tilemaps (sceneformat.TilemapDoc.Chunks), sprite and tileset atlases and materials must exist and load, whose models (.gltf, .glb, .obj or .stl) must exist and load with gltf.LoadModelFS and hold the node or mesh an object names (with a warning for a skinned model whose vertices have more than four joint influences across JOINTS_n / WEIGHTS_n, which keep only their four largest, and for a coarser _LOD<n> sibling of a skinned node that is rigid or skinned to a joint the finest level's skin lacks, which scenemodel does not draw), whose sprite frames and tile IDs must be in their atlases and tilesets, which must resolve with sceneformat.Resolve when they instance or inherit other scenes, whose occluder2d and navregion2d components should name a physicsLayer that a tileset of the tilemaps they read has (a warning), and whose connections must name objects of the scene, counting the objects the scenes it instances and inherits bring, and, given the game's component types (Options.Components), events and handlers those objects' components declare;
 //   - YAML tilesets, files named *.tileset.yaml or *.tileset.yml, parsed and validated by tilemap.ParseTileset, whose grid image must exist and be large enough for their columns and tile count, or whose atlas must exist and hold their frames;
 //   - cutscenes, files named *.cutscene.yaml or *.cutscene.yml, parsed and validated by cutscene, whose video or timeline audio sources and scene file must exist, whose actor and camera target object IDs must exist in the referenced scene, and whose dialogue line IDs must exist in the project's localization YAML string tables;
 //   - 3D animation graphs, files named *.animgraph.yaml or *.animgraph.yml, parsed and validated by resource and anim3d, whose referenced glTF/GLB model must exist and load, whose clip names must exist in the model, whose bone masks must name bones in the model's skin (or node hierarchy when unskinned), and whose transition conditions must compile against declared parameters;
@@ -179,6 +179,7 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 		meshLibs:        make(map[string]*meshLibInfo),
 		models:          make(map[string]*gltf.Document),
 		tilesetDocs:     make(map[string]*tilemap.TilesetDoc),
+		mapPhysics:      make(map[string]mapPhysicsLayers),
 		roots:           make(map[string]string),
 		sceneInfo:       make(map[string]*sceneCutsceneInfo),
 		l10nByRoot:      make(map[string]*l10nIndex),
@@ -460,6 +461,8 @@ type checker struct {
 	models map[string]*gltf.Document
 	// tilesetDocs caches each YAML tileset checked, nil for one that does not parse.
 	tilesetDocs map[string]*tilemap.TilesetDoc
+	// mapPhysics caches the physics layers of the tilesets of each map and YAML tileset that checkTilePhysicsLayers has read, keyed by path and LDtk level.
+	mapPhysics map[string]mapPhysicsLayers
 	// roots caches the project root of each directory.
 	roots map[string]string
 	// refs is what refs.Scan found: every reference between the files, and the project indexes that say where a moved file went.
