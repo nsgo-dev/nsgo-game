@@ -1751,7 +1751,44 @@ func newBuilder(built *Built, models ModelResolver) *builder {
 		fileTexts:        make(map[fileTexKey]*Texture),
 		gltfLightmaps:    make(map[gltfLightmapKey]*LightmapTexture),
 		simplifiedMeshes: make(map[meshKey]render3d.Mesh),
+		gltfPrimMeshes:   make(map[gltfPrimMeshKey]cachedGLTFPrimMesh),
+		gltfPrimSkins:    make(map[gltfPrimSkinKey]*PartSkin),
+		gltfSkinLoss:     make(map[gltfPrimKey]render3d.SkinInfluenceLoss),
 	}
+}
+
+// gltfPrimMeshKey identifies a built non-morph glTF primitive mesh together with
+// whether its material requires tangent-space tangents.
+type gltfPrimMeshKey struct {
+	doc          *gltf.Document
+	mesh         int
+	prim         int
+	uvFrom       int
+	hasLightmap  bool
+	needTangents bool
+}
+
+type cachedGLTFPrimMesh struct {
+	mesh        render3d.Mesh
+	colors      []math3d.Vec4
+	hasTangents bool
+}
+
+// gltfPrimSkinKey identifies a primitive's computed PartSkin for a given glTF skin
+// and mesh vertex count (distinguishing flat-shaded expanded primitives).
+type gltfPrimSkinKey struct {
+	doc   *gltf.Document
+	mesh  int
+	prim  int
+	skin  *gltf.Skin
+	count int
+}
+
+// gltfPrimKey identifies a single primitive within a glTF document.
+type gltfPrimKey struct {
+	doc  *gltf.Document
+	mesh int
+	prim int
 }
 
 // meshKey identifies a mesh's geometry: a primitive shape by name, or a glTF primitive by its model path (or document when path is empty), mesh and primitive index, morph weights, the UV set its base color texture reads, and optional LOD simplification parameters.
@@ -1907,6 +1944,14 @@ type builder struct {
 	fileTexts        map[fileTexKey]*Texture
 	gltfLightmaps    map[gltfLightmapKey]*LightmapTexture
 	simplifiedMeshes map[meshKey]render3d.Mesh
+	// gltfPrimMeshes, gltfPrimSkins, and gltfSkinLoss cache built non-morph primitive meshes
+	// (including their tangent variants), immutable PartSkin slices, and per-primitive
+	// skin influence loss across instances of the same glTF model within one Build.
+	gltfPrimMeshes map[gltfPrimMeshKey]cachedGLTFPrimMesh
+	gltfPrimSkins  map[gltfPrimSkinKey]*PartSkin
+	gltfSkinLoss   map[gltfPrimKey]render3d.SkinInfluenceLoss
+	primMeshBuilds uint64
+	primSkinBuilds uint64
 	// skinBindBounds caches bind-pose local AABBs per (doc, node, skin, mesh) across repeated glTF instances in one Build.
 	skinBindBounds map[skinBindBoundsKey]skinBindBoundsEntry
 	// materialVariants is BuildOptions.MaterialVariants: keep KHR_materials_variants mappings on Part.Variants.
@@ -2856,7 +2901,16 @@ func (g *gltfObject) noteSkinLoss(mi, pi int, prim *gltf.Primitive) {
 		g.skinLossSeen = make(map[[2]int]bool)
 	}
 	g.skinLossSeen[key] = true
-	g.skinLoss.Merge(render3d.GLTFSkinInfluenceLoss(prim))
+	pk := gltfPrimKey{doc: g.doc, mesh: mi, prim: pi}
+	loss, ok := g.gltfSkinLoss[pk]
+	if !ok {
+		loss = render3d.GLTFSkinInfluenceLoss(prim)
+		if g.gltfSkinLoss == nil {
+			g.gltfSkinLoss = make(map[gltfPrimKey]render3d.SkinInfluenceLoss)
+		}
+		g.gltfSkinLoss[pk] = loss
+	}
+	g.skinLoss.Merge(loss)
 }
 
 // modelCameraID returns the object ID of the camera on glTF node ni: "<object>/<name>" when ni's trimmed name is not empty, does not start with '#', contains no '/' and is unique among the model's camera nodes, and "<object>/#<ni>" otherwise. A kept name never has the index form and two camera nodes never share a name, so no two camera nodes of one model share an ID, and no ID reads as a child path.
@@ -3303,7 +3357,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 				morphRawNames:     rawNames,
 			}
 			if skin != nil {
-				if part.Skin, err = primitiveSkin(prim, skin, len(mesh.Positions)); err != nil {
+				if part.Skin, err = g.cachedPrimitiveSkin(mi, pi, prim, skin, len(mesh.Positions)); err != nil {
 					return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
 				}
 				if part.Skin != nil {
@@ -3314,21 +3368,14 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 			continue
 		}
 		key := makeGLTFMeshKey(g.modelPath, g.doc, mi, pi, uvFrom, "")
-		mesh, colors, err := g.primitiveMesh(prim, uvRef, lmRef)
+		mesh, colors, hasTangents, err := g.cachedPrimitiveMesh(mi, pi, gm.Name, prim, uvRef, lmRef, uvFrom, &mat)
 		if err != nil {
-			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
+			return nil, err
 		}
-		// A written TANGENT follows TEXCOORD_0 and the authored normals; generate tangents when the base color's UV set or transform replaced the UVs or when normals were flat-shaded.
-		written := prim.Tangents
-		if uvFrom != -1 || len(prim.Normals) == 0 {
-			written = nil
-		}
-		if mesh, key.tangents, err = withPrimitiveTangents(mesh, &mat, written); err != nil {
-			return nil, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, gm.Name, pi, err)
-		}
+		key.tangents = hasTangents
 		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Variants: variants, droppedVariants: droppedVariants, Lightmap: plm, meshKey: key, materialKey: matKey, materialName: matName, gltfMatIndexPlus1: gltfMatIdxPlus1, meshName: gm.Name}
 		if skin != nil {
-			if part.Skin, err = primitiveSkin(prim, skin, len(mesh.Positions)); err != nil {
+			if part.Skin, err = g.cachedPrimitiveSkin(mi, pi, prim, skin, len(mesh.Positions)); err != nil {
 				return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
 			}
 			if part.Skin != nil {
@@ -3338,6 +3385,80 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		parts = append(parts, part)
 	}
 	return parts, nil
+}
+
+// cachedPrimitiveMesh returns the built mesh, linear vertex colors, and tangent presence
+// for a non-morph glTF primitive, reusing both the base primitive geometry and the
+// tangent-augmented result across instances within the same Build.
+func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf.Primitive, uvRef *gltf.TextureRef, lmRef *gltf.LightmapRef, uvFrom int, mat *Material) (render3d.Mesh, []math3d.Vec4, bool, error) {
+	pmKey := gltfPrimMeshKey{
+		doc:          g.doc,
+		mesh:         mi,
+		prim:         pi,
+		uvFrom:       uvFrom,
+		hasLightmap:  lmRef != nil,
+		needTangents: needsTangents(mat),
+	}
+	if c, ok := g.gltfPrimMeshes[pmKey]; ok {
+		return c.mesh, c.colors, c.hasTangents, nil
+	}
+	var (
+		mesh   render3d.Mesh
+		colors []math3d.Vec4
+		err    error
+	)
+	altKey := pmKey
+	altKey.needTangents = !pmKey.needTangents
+	if alt, ok := g.gltfPrimMeshes[altKey]; ok {
+		mesh = alt.mesh
+		mesh.Tangents = nil
+		colors = alt.colors
+	} else {
+		g.primMeshBuilds++
+		mesh, colors, err = g.primitiveMesh(prim, uvRef, lmRef)
+		if err != nil {
+			return render3d.Mesh{}, nil, false, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, meshName, pi, err)
+		}
+	}
+	// A written TANGENT follows TEXCOORD_0 and the authored normals; generate tangents when the base color's UV set or transform replaced the UVs or when normals were flat-shaded.
+	written := prim.Tangents
+	if uvFrom != -1 || len(prim.Normals) == 0 {
+		written = nil
+	}
+	var hasTangents bool
+	if mesh, hasTangents, err = withPrimitiveTangents(mesh, mat, written); err != nil {
+		return render3d.Mesh{}, nil, false, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, meshName, pi, err)
+	}
+	if g.gltfPrimMeshes == nil {
+		g.gltfPrimMeshes = make(map[gltfPrimMeshKey]cachedGLTFPrimMesh)
+	}
+	g.gltfPrimMeshes[pmKey] = cachedGLTFPrimMesh{mesh: mesh, colors: colors, hasTangents: hasTangents}
+	return mesh, colors, hasTangents, nil
+}
+
+// cachedPrimitiveSkin returns the immutable PartSkin for (doc, mi, pi, skin, count),
+// computing primitiveSkin at most once per unique key during a Build.
+func (g *gltfObject) cachedPrimitiveSkin(mi, pi int, prim *gltf.Primitive, skin *gltf.Skin, count int) (*PartSkin, error) {
+	skKey := gltfPrimSkinKey{
+		doc:   g.doc,
+		mesh:  mi,
+		prim:  pi,
+		skin:  skin,
+		count: count,
+	}
+	if ps, ok := g.gltfPrimSkins[skKey]; ok {
+		return ps, nil
+	}
+	g.primSkinBuilds++
+	ps, err := primitiveSkin(prim, skin, count)
+	if err != nil {
+		return nil, err
+	}
+	if g.gltfPrimSkins == nil {
+		g.gltfPrimSkins = make(map[gltfPrimSkinKey]*PartSkin)
+	}
+	g.gltfPrimSkins[skKey] = ps
+	return ps, nil
 }
 
 // partVariants returns the materials prim draws with under the KHR_materials_variants variants it maps, ordered by their Built.Variants index, with the object's overlaid shading as its default material has. It returns nil when BuildOptions.MaterialVariants is off, when prim maps none and when a material file replaces the model's materials, since the variants would draw that file too.
