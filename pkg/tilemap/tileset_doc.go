@@ -389,7 +389,7 @@ func (m *Tilemap) ApplyTerrainCorners(layerIndex, col, row, w, h int, terrainNam
 	return true
 }
 
-// TerrainCorner reports whether the top-left corner of cell (col, row) holds the named corner-mode terrain, as ApplyCornerAutotile numbers corners, read from the tiles painted in the cells that share it. It is false when no tileset of m defines the terrain or its mode is not AutotileCorner.
+// TerrainCorner reports whether the top-left corner of cell (col, row) holds the named corner-mode terrain, as ApplyCornerAutotile numbers corners, read from the tiles painted in the cells that share it, flipped tiles included; when those disagree, one that holds the terrain there is enough. It is false when no tileset of m defines the terrain or its mode is not AutotileCorner.
 func (m *Tilemap) TerrainCorner(layerIndex, col, row int, terrainName string) bool {
 	if m == nil || layerIndex < 0 || layerIndex >= len(m.Layers) {
 		return false
@@ -403,17 +403,44 @@ func (m *Tilemap) TerrainCorner(layerIndex, col, row int, terrainName string) bo
 		cell [2]int
 		bit  uint8
 	}{{[2]int{col, row}, MaskNorthWest}, {near[0], MaskSouthWest}, {near[6], MaskNorthEast}, {near[7], MaskSouthEast}} {
-		gid := m.TileAt(layerIndex, c.cell[0], c.cell[1])
-		if gid == 0 {
-			continue
-		}
-		for mask, g := range t.Autotile.Tiles {
-			if g == gid && mask&c.bit != 0 {
-				return true
-			}
+		if t.cornersOf(m.TileAt(layerIndex, c.cell[0], c.cell[1]))&c.bit != 0 {
+			return true
 		}
 	}
 	return false
+}
+
+// cornersOf returns the corner mask of the terrain that a cell holding gid shows, or 0 when gid is not one of the tiles mapped to a mask. A tile flipped otherwise than its entry in Tiles shows its corners flipped, as WangSet brushes read it.
+func (t *Terrain) cornersOf(gid uint32) uint8 {
+	if gid&TileIDMask == 0 {
+		return 0
+	}
+	corners := [4]struct {
+		bit  uint8
+		slot int
+	}{{MaskNorthEast, WangTopRight}, {MaskSouthEast, WangBottomRight}, {MaskSouthWest, WangBottomLeft}, {MaskNorthWest, WangTopLeft}}
+	var out uint8
+	for mask, g := range t.Autotile.Tiles {
+		if g&TileIDMask != gid&TileIDMask {
+			continue
+		}
+		var wid WangID
+		for _, c := range corners {
+			if mask&c.bit != 0 {
+				wid[c.slot] = 1
+			}
+		}
+		// Undo the flips of the entry in reverse order, then apply those of the cell.
+		wid = transformWangID(wid, g&(FlipHorizontal|FlipVertical))
+		wid = transformWangID(wid, g&FlipDiagonal)
+		wid = transformWangID(wid, gid&FlipMask)
+		for _, c := range corners {
+			if wid[c.slot] != 0 {
+				out |= c.bit
+			}
+		}
+	}
+	return out
 }
 
 // ReconcileChunkTerrain stitches autotile seams around coord for the named terrain in layerIndex using ReconcileChunkAutotile, returning false when the terrain is not defined on any tileset of m or layerIndex is out of range.
