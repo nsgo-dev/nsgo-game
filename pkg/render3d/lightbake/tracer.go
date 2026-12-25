@@ -106,6 +106,8 @@ type Material struct {
 	overlay bool
 	// strand marks fur ribbons, whose normals are their strands' root normals: RenderCamera shades and lights them through that normal whichever side a ray reaches them from and whichever way it faces, never through the ribbon's own face, as the rasterizer draws fur without flipping or replacing the root normal.
 	strand bool
+	// unculled marks a single-sided material that IgnoreCulling made double-sided: rays hit and light both of its sides, but its mesh still bounds a solid.
+	unculled bool
 	// shadow is how the mesh takes part in shadows, as the rasterizer's ShadowMode says (RenderCamera only): render3d.ShadowOff casts none, and render3d.ShadowOnly is seen by shadow rays alone, as the rasterizer draws it into its shadow passes and not its main pass. Only fur sets it.
 	shadow render3d.ShadowMode
 	// Triplanar reads every texture by box projection along the mesh's own axes, blended by its normal, instead of at UV0, with UVTransform as repeats per object-space meter and post-scale offset, as the rasterizer's triplanar materials do.
@@ -452,6 +454,9 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 	if err := validateLights(scene.Lights); err != nil {
 		return nil, err
 	}
+	if opts.IgnoreCulling {
+		scene = scene.ignoringCulling(false)
+	}
 	if len(scene.Meshes) == 0 {
 		return &LowLevelBakeResult{Stats: Stats{Device: "cpu"}}, nil
 	}
@@ -591,7 +596,7 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 				}
 			}
 			tri.matIdx = i
-			tri.doubleSided = sm.Material.DoubleSided
+			tri.doubleSided, tri.unculled = sm.Material.DoubleSided, sm.Material.unculled
 			tri.alphaTested = ma.alphaTested()
 			tri.effect = sm.Material.isEffect()
 			tri.origIdx = len(bvhTris)

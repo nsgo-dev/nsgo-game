@@ -81,10 +81,10 @@ func materialHasExplicitSubsurfaceRadius(m *Material) bool {
 }
 
 // materialHasRandomWalkSubsurface reports whether m can enter volumetric random-walk subsurface
-// scattering when RandomWalkSubsurface is enabled: a non-unlit, closed solid (!DoubleSided)
+// scattering when RandomWalkSubsurface is enabled: a non-unlit, closed solid (single-sided)
 // with positive Subsurface.Amount and at least one positive mean-free-path channel.
 func materialHasRandomWalkSubsurface(m *Material) bool {
-	if m.Unlit || m.DoubleSided || !(unitOrZero(m.Subsurface.Amount) > 0) {
+	if m.Unlit || !m.closed() || !(unitOrZero(m.Subsurface.Amount) > 0) {
 		return false
 	}
 	if materialHasExplicitSubsurfaceRadius(m) {
@@ -102,7 +102,7 @@ func materialHasRandomWalkSubsurface(m *Material) bool {
 // both respect ThicknessTexture scaling. It reports false when no channel has positive MFP or
 // when subsurface contribution is zero.
 func subsurfaceMFP(mat *Material, sp *shadingPoint) (math3d.Vec3, bool) {
-	if mat.Unlit || mat.DoubleSided {
+	if mat.Unlit || !mat.closed() {
 		return math3d.Vec3{}, false
 	}
 	a := unitOrZero(sp.subsurface.Amount)

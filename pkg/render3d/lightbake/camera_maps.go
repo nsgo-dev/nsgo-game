@@ -520,7 +520,7 @@ func (at *alphaTester) passes(t *bvhTriangle, ray Ray, u, v float32) bool {
 		} else {
 			worldNorm = t.faceNormal
 		}
-		if cm.shaderGraph.DoubleSided() && t.faceNormal.Dot(ray.Dir) > 0 {
+		if (cm.shaderGraph.DoubleSided() || t.unculled) && t.faceNormal.Dot(ray.Dir) > 0 {
 			worldNorm = worldNorm.Scale(-1)
 		}
 		res := evalShaderGraphAtBary(cm, at.tris, t, ray, u, v, worldPos, worldNorm, at.camPos, at.viewMat, at.hasViewMat)

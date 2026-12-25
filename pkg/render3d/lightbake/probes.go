@@ -30,6 +30,9 @@ func BakeLightProbeGrid(bvh *BVH, scene *Scene, bounds math3d.AABB, counts [3]in
 	if err != nil {
 		return nil, fmt.Errorf("lightbake: probe grid: %w", err)
 	}
+	if opts.IgnoreCulling {
+		scene = scene.ignoringCulling(false)
+	}
 	materials := make([]Material, len(scene.Meshes))
 	for i := range scene.Meshes {
 		materials[i] = scene.Meshes[i].Material

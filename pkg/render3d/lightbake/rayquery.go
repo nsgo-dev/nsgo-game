@@ -881,6 +881,9 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 			if t.doubleSided {
 				triFlags |= 1
 			}
+			if t.unculled {
+				triFlags |= 2
+			}
 			if !key.opaque {
 				sc.hasAlphaMasks = true
 			}
@@ -1397,7 +1400,7 @@ struct RQTri {
 	n1_v1: vec4<f32>,   // n1.xyz, uv1.y
 	n2_u2: vec4<f32>,   // n2.xyz, uv2.x
 	fn_v2: vec4<f32>,   // fn.xyz, uv2.y
-	meta: vec4<u32>,    // flags (bit0=doubleSided), mat_idx, vcolor_off, local_off (0xffffffff=none)
+	meta: vec4<u32>,    // flags (bit0=doubleSided, bit1=unculled), mat_idx, vcolor_off, local_off (0xffffffff=none)
 }
 
 struct RQLight {
@@ -2615,7 +2618,7 @@ fn probe_validity(@builtin(global_invocation_id) gid: vec3<u32>) {
 			continue;
 		}
 		let tri = tris[h.instance_custom_data + h.primitive_index];
-		let dbl = (tri.meta.x & 1u) != 0u;
+		let dbl = (tri.meta.x & 3u) == 1u;
 		if (!dbl && !h.front_face) {
 			backface_hits = backface_hits + 1u;
 			let w = 1.0 / max(h.t, 0.05);

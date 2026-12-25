@@ -52,6 +52,9 @@ func BakeShadowmask(scene *Scene, mixedLights []ShadowmaskLight, opts Options) (
 	if err != nil {
 		return nil, nil, err
 	}
+	if opts.IgnoreCulling {
+		scene = scene.ignoringCulling(false)
+	}
 	if len(scene.Meshes) == 0 {
 		return &LowLevelBakeResult{}, nil, nil
 	}
@@ -189,7 +192,7 @@ func BakeShadowmask(scene *Scene, mixedLights []ShadowmaskLight, opts Options) (
 				}
 			}
 			tri.matIdx = i
-			tri.doubleSided = sm.Material.DoubleSided
+			tri.doubleSided, tri.unculled = sm.Material.DoubleSided, sm.Material.unculled
 			tri.alphaTested = ma.alphaTested()
 			tri.effect = sm.Material.isEffect()
 			tri.origIdx = len(bvhTris)

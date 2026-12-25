@@ -79,6 +79,10 @@ type Options struct {
 	Workers int
 	// ForceUnwrap regenerates UV2 charts even for meshes that already carry TEXCOORD_1.
 	ForceUnwrap bool
+	// IgnoreCulling traces single-sided materials from both sides: their back faces block, reflect and emit light, although the rasterizer culls them. Lightmap texels still cover front faces only, and tetrahedral probes still count the back faces as the inside of a wall.
+	//
+	// A BVH passed to BakeLightProbeGrid or BakeTetrahedralProbes must come from a bake with the same setting.
+	IgnoreCulling bool
 	// GenerateProbeGrid bakes a LightProbeGrid covering static scene bounds for dynamic objects when true (default true in DefaultOptions).
 	GenerateProbeGrid bool
 	// ProbeCounts sets the [nx, ny, nz] lattice dimensions of an auto-generated LightProbeGrid (default [4, 2, 4]).
