@@ -173,3 +173,71 @@ func TestApplyTerrainCornersRefusals(t *testing.T) {
 		t.Errorf("a refused call painted %v", got)
 	}
 }
+
+// TestApplyTerrainCornersSharesCornersOffOrigin checks both stagger indices with negative columns and rows, on layers without bounds.
+func TestApplyTerrainCornersSharesCornersOffOrigin(t *testing.T) {
+	for _, orient := range []tilemap.Orientation{tilemap.OrientationOrthogonal, tilemap.OrientationIsometric, tilemap.OrientationStaggered, tilemap.OrientationHexagonal} {
+		for _, axis := range []tilemap.StaggerAxis{tilemap.StaggerY, tilemap.StaggerX} {
+			for _, index := range []tilemap.StaggerIndex{tilemap.StaggerOdd, tilemap.StaggerEven} {
+				for _, at := range [][2]int{{0, 0}, {-1, -1}, {-2, -3}, {-3, -2}, {1, -1}} {
+					m := cornerTerrainMap(t, "", ".")
+					m.Orientation, m.StaggerAxis, m.StaggerIndex = orient, axis, index
+					m.Layers[0] = tilemap.NewChunkedTileLayer("ground", 16)
+					m.ApplyTerrainCorners(0, -8, -8, 16, 16, "cliff", func(col, row int) bool { return col == at[0] && row == at[1] })
+					var gids []uint32
+					for row := -8; row < 8; row++ {
+						for col := -8; col < 8; col++ {
+							if gid := m.TileAt(0, col, row); gid != 0 {
+								gids = append(gids, gid)
+							}
+							if got, want := m.TerrainCorner(0, col, row, "cliff"), col == at[0] && row == at[1]; got != want {
+								t.Errorf("orientation %v axis %v index %v: TerrainCorner(%d, %d) = %v, want %v", orient, axis, index, col, row, got, want)
+							}
+						}
+					}
+					slices.Sort(gids)
+					if want := []uint32{1 + 1, 1 + 2, 1 + 4, 1 + 8}; !slices.Equal(gids, want) {
+						t.Errorf("orientation %v axis %v index %v: corner %v is drawn by tiles %v, want %v", orient, axis, index, at, gids, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestTerrainCornerReadsFlippedTiles reads tiles that a flipped or rotated TilePattern leaves, and checks that repainting beside them keeps their terrain.
+func TestTerrainCornerReadsFlippedTiles(t *testing.T) {
+	const northeast = 1 + 1
+	for _, tc := range []struct {
+		name  string
+		gid   uint32
+		entry uint32 // the tile the terrain maps to the northeast corner
+		want  [2]int // the one terrain corner of cell (1, 1)
+	}{
+		{"plain", northeast, northeast, [2]int{2, 1}},
+		{"horizontal", northeast | tilemap.FlipHorizontal, northeast, [2]int{1, 1}},
+		{"vertical", northeast | tilemap.FlipVertical, northeast, [2]int{2, 2}},
+		{"diagonal", northeast | tilemap.FlipDiagonal, northeast, [2]int{1, 2}},
+		{"rotated clockwise", northeast | tilemap.FlipDiagonal | tilemap.FlipHorizontal, northeast, [2]int{2, 2}},
+		{"entry flipped too", northeast | tilemap.FlipHorizontal, northeast | tilemap.FlipHorizontal, [2]int{2, 1}},
+		{"entry rotated", northeast, northeast | tilemap.FlipDiagonal | tilemap.FlipHorizontal, [2]int{1, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := cornerTerrainMap(t, "", "...", "...", "...")
+			m.Terrain("cliff").Autotile.Tiles[tilemap.MaskNorthEast] = tc.entry
+			m.SetTile(0, 1, 1, tc.gid)
+			read := func(col, row int) bool { return m.TerrainCorner(0, col, row, "cliff") }
+			for row := range 4 {
+				for col := range 4 {
+					if got, want := read(col, row), [2]int{col, row} == tc.want; got != want {
+						t.Errorf("TerrainCorner(%d, %d) = %v, want %v", col, row, got, want)
+					}
+				}
+			}
+			m.ApplyTerrainCorners(0, 0, 0, 3, 3, "cliff", read)
+			if m.TileAt(0, 1, 1) == 0 || !read(tc.want[0], tc.want[1]) {
+				t.Errorf("repainting cleared the flipped tile's terrain: %v", m.Layers[0].Data)
+			}
+		})
+	}
+}
