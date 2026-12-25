@@ -1907,6 +1907,8 @@ type builder struct {
 	fileTexts        map[fileTexKey]*Texture
 	gltfLightmaps    map[gltfLightmapKey]*LightmapTexture
 	simplifiedMeshes map[meshKey]render3d.Mesh
+	// skinBindBounds caches bind-pose local AABBs per (doc, node, skin, mesh) across repeated glTF instances in one Build.
+	skinBindBounds map[skinBindBoundsKey]skinBindBoundsEntry
 	// materialVariants is BuildOptions.MaterialVariants: keep KHR_materials_variants mappings on Part.Variants.
 	materialVariants bool
 	// worldGravity3D is the project 3D gravity passed to built 3D particle emitters.
@@ -3061,7 +3063,7 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 		if d := g.attachDrawable(g.object, at, parts); d != nil {
 			d.LightMask = lightMask
 			d.ShadowMask = shadowMask
-			g.skinned = append(g.skinned, pendingSkin{drawable: d, skin: gn.Skin})
+			g.skinned = append(g.skinned, pendingSkin{drawable: d, node: ni, skin: gn.Skin, mesh: gn.Mesh})
 		}
 		if err := g.appendMeshLines(g.object, at, gn.Mesh); err != nil {
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)

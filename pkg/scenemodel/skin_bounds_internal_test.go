@@ -312,3 +312,148 @@ func TestUpdateSkinBoundsPicksPosedGLTFLimb(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkBindSkinsRepeatedModel(b *testing.B) {
+	objects := make([]sceneformat.ObjectDoc, 16)
+	for i := range objects {
+		objects[i] = sceneformat.ObjectDoc{
+			ID:    "man_" + string(rune('a'+i)),
+			X:     float32(i) * 3,
+			RotY:  float32(i) * 0.2,
+			Model: "RiggedSimple.gltf",
+		}
+	}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "benchBindSkins",
+		Layers:  []sceneformat.LayerDoc{{Name: "world", Objects: objects}},
+	}
+	assets := NewAssets(os.DirFS(riggedSimpleTestDir))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := Build(doc, scene3d.NewNode("root"), assets); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkBindSkinsDirect(b *testing.B) {
+	const numVerts = 5000
+	positions := make([]math3d.Vec3, numVerts)
+	normals := make([]math3d.Vec3, numVerts)
+	joints := make([][4]uint16, numVerts)
+	weights := make([]math3d.Vec4, numVerts)
+	for i := range numVerts {
+		positions[i] = math3d.Vec3{X: float32(i%50) * 0.1, Y: float32(i/50) * 0.1, Z: 0}
+		normals[i] = math3d.Vec3{Y: 1}
+		joints[i] = [4]uint16{uint16(i % 2), uint16((i + 1) % 2), 0, 0}
+		weights[i] = math3d.Vec4{X: 0.7, Y: 0.3}
+	}
+	part := Part{
+		Mesh: render3d.Mesh{Positions: positions, Normals: normals},
+		Skin: &PartSkin{Joints: joints, Weights: weights},
+	}
+	root := scene3d.NewNode("root")
+	j0 := scene3d.NewNode("j0")
+	j1 := scene3d.NewNode("j1")
+	j1.SetPosition(math3d.Vec3{Y: 1})
+	j1.SetRotation(math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 0.5))
+	_ = root.AddChild(j0)
+	_ = j0.AddChild(j1)
+	meshNode := scene3d.NewNode("mesh")
+	_ = root.AddChild(meshNode)
+	s := &Skin{
+		Name:        "bench",
+		Joints:      []*scene3d.Node{j0, j1},
+		InverseBind: []math3d.Mat4{math3d.Mat4Identity(), math3d.Mat4Identity()},
+	}
+	d := &Drawable{Node: meshNode, Skin: s, Parts: []Part{part}}
+	mats := s.JointMatrices(nil, d.Node)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = d.skinnedBounds(mats)
+	}
+}
+
+func TestDrawableSkinnedBoundsZeroAllocAndMatchesSkinMesh(t *testing.T) {
+	positions := []math3d.Vec3{
+		{X: -1, Y: 0, Z: 0},
+		{X: 1, Y: 2, Z: -0.5},
+		{X: 0.25, Y: 1.5, Z: 0.75},
+		{X: -0.5, Y: 3, Z: 1},
+	}
+	normals := []math3d.Vec3{
+		{Y: 1}, {Y: 1}, {Z: 1}, {X: 1},
+	}
+	ps := &PartSkin{
+		Joints:  [][4]uint16{{0, 1, 0, 0}, {1, 0, 0, 0}, {0, 1, 2, 0}, {1, 0, 0, 0}},
+		Weights: []math3d.Vec4{{X: 1}, {X: 0.6, Y: 0.4}, {X: 0.5, Y: 0.3, Z: 0.2}, {X: 0.25, Y: 0.75}},
+	}
+	d := &Drawable{
+		Parts: []Part{{
+			Mesh: render3d.Mesh{Positions: positions, Normals: normals},
+			Skin: ps,
+		}},
+	}
+	joints := []math3d.Mat4{
+		math3d.Mat4Identity(),
+		(math3d.Transform{
+			Pos:   math3d.Vec3{X: 2, Y: -1, Z: 0.5},
+			Rot:   math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 0.7),
+			Scale: math3d.Vec3One(),
+		}).ToMat4(),
+	}
+	_, _, want := skinMesh(nil, nil, &d.Parts[0].Mesh, ps, joints)
+	got := d.skinnedBounds(joints)
+	if !got.Min.ApproxEqual(want.Min, 1e-5) || !got.Max.ApproxEqual(want.Max, 1e-5) {
+		t.Fatalf("skinnedBounds = %+v, skinMesh = %+v", got, want)
+	}
+	if allocs := testing.AllocsPerRun(50, func() { _ = d.skinnedBounds(joints) }); allocs != 0 {
+		t.Fatalf("(*Drawable).skinnedBounds allocated %.1f allocs/run, want 0", allocs)
+	}
+}
+
+func TestBindSkinsRepeatedInstancesMatchSingleBuild(t *testing.T) {
+	assets := NewAssets(os.DirFS(riggedSimpleTestDir))
+	single, err := Build(&sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "single",
+		Layers:  []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{ID: "m0", Model: "RiggedSimple.gltf"}}}},
+	}, scene3d.NewNode("root"), assets)
+	if err != nil {
+		t.Fatalf("single Build: %v", err)
+	}
+	scaleTwo := float32(2)
+	multi, err := Build(&sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "multi",
+		Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{
+			{ID: "m0", Model: "RiggedSimple.gltf"},
+			{ID: "m1", X: 5, PosZ: -3, RotY: 1.2, ScaleX: &scaleTwo, ScaleY: &scaleTwo, ScaleZ: &scaleTwo, Model: "RiggedSimple.gltf"},
+			{ID: "m2", X: -4, Y: 2, RotX: 0.5, Model: "RiggedSimple.gltf"},
+		}}},
+	}, scene3d.NewNode("root"), assets)
+	if err != nil {
+		t.Fatalf("multi Build: %v", err)
+	}
+	var want math3d.AABB
+	for _, d := range single.Drawables {
+		if d.Skin != nil {
+			want = d.Node.LocalBounds
+		}
+	}
+	count := 0
+	for _, d := range multi.Drawables {
+		if d.Skin != nil {
+			count++
+			if !d.Node.LocalBounds.Min.ApproxEqual(want.Min, 1e-4) || !d.Node.LocalBounds.Max.ApproxEqual(want.Max, 1e-4) {
+				t.Fatalf("instance %d LocalBounds = %+v, want %+v", count, d.Node.LocalBounds, want)
+			}
+		}
+	}
+	if count != 3 {
+		t.Fatalf("found %d skinned drawables, want 3", count)
+	}
+}
