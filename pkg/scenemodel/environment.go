@@ -1183,7 +1183,7 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLig
 	return dir, hasDir, points, ptCount, spots, spotCount, settings
 }
 
-// WorldBounds returns the union of the world-space AABBs of every visible, enabled drawable and terrain in b, or false when b has none. A skinned drawable, whether its Skin comes from a glTF skin or from ObjectDoc.Skin, contributes the bounds of its vertices skinned by the joints' current pose (after its morph targets), computed as Renderer poses them, and an instanced drawable (Drawable.Instances) contributes its parts at every instance, so the result is the box Renderer culls with and fits the directional shadow to (DirectionalShadowRegion) for the same pose. The box of an instanced drawable with morph targets can be larger than Renderer's: it holds both the shape Renderer draws, which its morph weights do not change, and the morphed one PosedMesh returns. Posing skinned and morphed drawables on the CPU costs time in proportion to their vertex count.
+// WorldBounds returns the union of the world-space AABBs of every visible, enabled drawable and terrain in b, or false when b has none. A skinned drawable, whether its Skin comes from a glTF skin or from ObjectDoc.Skin, contributes the bounds of its vertices skinned by the joints' current pose (after its morph targets), computed as Renderer poses them, and an instanced drawable (Drawable.Instances) contributes its morphed parts at every instance, so the result is the box Renderer culls with and fits the directional shadow to (DirectionalShadowRegion) for the same pose. Posing skinned and morphed drawables on the CPU costs time in proportion to their vertex count.
 func (b *Built) WorldBounds() (math3d.AABB, bool) {
 	if b == nil {
 		return math3d.AABB{}, false
@@ -1217,10 +1217,6 @@ func (b *Built) WorldBounds() (math3d.AABB, bool) {
 			local := math3d.AABBEmpty()
 			for pi := range d.Parts {
 				local = local.Union(d.morphedPartBounds(pi, &scratch))
-				// Renderer draws instances at the shape Mesh holds, while PosedMesh returns the morphed one; the box holds both.
-				if d.Parts[pi].morph != nil {
-					local = local.Union(d.Parts[pi].Mesh.Bounds())
-				}
 			}
 			if ib := d.Instances.bounds(local); !ib.Empty() {
 				bounds = bounds.Union(ib.Transform(world))

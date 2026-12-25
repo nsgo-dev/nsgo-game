@@ -2999,6 +2999,7 @@ func (r *Renderer) syncMorphMeshes(writeGPU bool) {
 				}
 			}
 		}
+		r.syncInstancedMorphs(he, writeGPU)
 	}
 }
 
