@@ -297,3 +297,53 @@ func drawnBox(sr *gpu.SoftwareRenderer) image.Rectangle {
 	}
 	return box
 }
+
+// TestWireframeLODMorphTargetCountMismatch checks that a coarser level in its part's material with another number of morph targets than level 0 has the same outline as a Material.Wireframe drawing as it has drawn solid, whatever the drawable's weights are (#5164).
+func TestWireframeLODMorphTargetCountMismatch(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		skinned bool
+		counts  [3]int
+	}{
+		{name: "rigid, 1 and 2 targets", counts: [3]int{1, 2, 2}},
+		{name: "rigid, 2 and 1 targets", counts: [3]int{2, 1, 1}},
+		{name: "skinned, 1 and 2 targets", skinned: true, counts: [3]int{1, 2, 0}},
+		{name: "skinned, 2 and 1 targets", skinned: true, counts: [3]int{2, 1, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// frames returns the drawn box of level 1 at the weights 0 and 1.
+			frames := func(wireframe bool) (boxes [2]image.Rectangle) {
+				doc := countMismatchDoc(tc.skinned, tc.counts)
+				for mi := range doc.Meshes {
+					doc.Meshes[mi].Primitives[0].Material = 0
+				}
+				built := buildTreeModel(t, doc)
+				d := built.Drawables[0]
+				p := &d.Parts[0]
+				if len(p.LODs) != 3 || p.LODs[1].Material != nil {
+					t.Fatalf("levels = %+v, want 3 with level 1 in the part's material", p.LODs)
+				}
+				p.Material.Wireframe = wireframe
+				sr, r := newLODColorRenderer(t, built)
+				for i := range boxes {
+					if err := d.SetMorphWeights([]float32{float32(i)}); err != nil {
+						t.Fatal(err)
+					}
+					lodFrameColorCounts(t, sr, r, heroMidZ)
+					boxes[i] = drawnBox(sr)
+					if draws := r.Plan().Opaque; len(draws) != 1 || draws[0].LODIndex != 1 {
+						t.Fatalf("drew %+v, want level 1 alone", draws)
+					}
+				}
+				return boxes
+			}
+			solid, wire := frames(false), frames(true)
+			for i := range solid {
+				// An edge is drawn centered on the outline, so it can reach 2 pixels past it.
+				if solid[i].Dx() < 6 || solid[i].Dy() < 6 || !wire[i].In(solid[i].Inset(-2)) || !solid[i].Inset(2).In(wire[i]) {
+					t.Errorf("weight %d: the wireframe covers %v, want the solid level's %v", i, wire[i], solid[i])
+				}
+			}
+		})
+	}
+}
