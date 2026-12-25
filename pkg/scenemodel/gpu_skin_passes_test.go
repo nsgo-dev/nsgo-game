@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
@@ -15,12 +16,34 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	_ "github.com/nsgo-dev/nsgo/gpu/headless"
 )
 
+const skinPassSize = 64
+
+// skinPassTarget is a device to draw on and the means to read its frames back: the software renderer or the host's GPU.
+type skinPassTarget struct {
+	dev   *gpu.Device
+	wait  func()
+	err   func() error
+	image func() (*image.RGBA, error)
+}
+
+func softwareSkinPassTarget(t *testing.T) skinPassTarget {
+	sr := gpu.NewSoftwareRendererWithConfig(skinPassSize, skinPassSize, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	t.Cleanup(sr.Close)
+	return skinPassTarget{dev: sr.Device(), wait: sr.WaitIdle, err: sr.LastError, image: func() (*image.RGBA, error) { return sr.Image(), nil }}
+}
+
+func hardwareSkinPassTarget(t *testing.T) skinPassTarget {
+	hr := gametest.OpenHardwareRenderer(t, skinPassSize, skinPassSize, gpu.FormatDepth32Float)
+	return skinPassTarget{dev: hr.Device(), wait: hr.WaitIdle, err: hr.LastError, image: hr.Image}
+}
+
 // skinPassFrame draws one frame of the 256-joint scene through every pass its environment and lights ask for: shadows, depth prepass, SSAO, color and SSR.
-func skinPassFrame(t *testing.T, disableGPU bool, opts scenemodel.RendererOptions, setup func(*scenemodel.Built, *scenemodel.Drawable), prepare func(*scenemodel.Renderer)) (*image.RGBA, *scenemodel.Renderer) {
+func skinPassFrame(t *testing.T, target skinPassTarget, disableGPU bool, opts scenemodel.RendererOptions, setup func(*scenemodel.Built, *scenemodel.Drawable), prepare func(*scenemodel.Renderer)) (*image.RGBA, *scenemodel.Renderer) {
 	t.Helper()
-	const size = 64
+	const size = skinPassSize
 	built, bone, char, cam := build256JointSkinnedScene(t)
 	// A bent box: its top follows the moved joint and its bottom stays with joint 0, and it has a silhouette for an outline.
 	p := &char.Parts[0]
@@ -43,12 +66,10 @@ func skinPassFrame(t *testing.T, disableGPU bool, opts scenemodel.RendererOption
 	built.Environment.HasFog = false
 	setup(built, char)
 
-	sr := gpu.NewSoftwareRendererWithConfig(size, size, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
-	t.Cleanup(sr.Close)
 	opts.ColorFormat, opts.DepthFormat = gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float
 	opts.ShadowResolution, opts.PointShadowResolution = 128, 128
 	opts.DisableGPUSkinning = disableGPU
-	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, opts)
+	r, err := scenemodel.NewRenderer(nil, target.dev, built, opts)
 	if err != nil {
 		t.Fatalf("NewRenderer: %v", err)
 	}
@@ -57,7 +78,7 @@ func skinPassFrame(t *testing.T, disableGPU bool, opts scenemodel.RendererOption
 	if prepare != nil {
 		prepare(r)
 	}
-	rt, err := sr.Device().CreateRenderTarget(nil, gpu.RenderTargetDesc{Label: "skin.passes", Width: size, Height: size, ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
+	rt, err := target.dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{Label: "skin.passes", Width: size, Height: size, ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	if err != nil {
 		t.Fatalf("CreateRenderTarget: %v", err)
 	}
@@ -72,7 +93,7 @@ func skinPassFrame(t *testing.T, disableGPU bool, opts scenemodel.RendererOption
 		if _, err := r.PrepareScene(cam); err != nil {
 			t.Fatalf("PrepareScene: %v", err)
 		}
-		enc := sr.Device().BeginEncoder()
+		enc := target.dev.BeginEncoder()
 		r.RecordShadows(enc)
 		r.RecordScene(enc, gpu.RenderPassDesc{
 			ColorAttachments: []gpu.ColorAttachment{{Texture: rt.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0)}},
@@ -81,12 +102,15 @@ func skinPassFrame(t *testing.T, disableGPU bool, opts scenemodel.RendererOption
 		if err := r.RecordPost(enc, rt.Color, rt.Depth, nil); err != nil {
 			t.Fatalf("RecordPost: %v", err)
 		}
-		sr.Device().Submit(enc.Finish())
-		sr.WaitIdle()
-		if err := sr.LastError(); err != nil {
+		target.dev.Submit(enc.Finish())
+		target.wait()
+		if err := target.err(); err != nil {
 			t.Fatalf("frame %d: %v", frame, err)
 		}
-		src := sr.Image()
+		src, err := target.image()
+		if err != nil {
+			t.Fatalf("read frame %d: %v", frame, err)
+		}
 		out = image.NewRGBA(src.Bounds())
 		copy(out.Pix, src.Pix)
 	}
@@ -114,8 +138,17 @@ func skinPassHoles() *scenemodel.Texture {
 	return &scenemodel.Texture{Image: img}
 }
 
-// TestGPUSkinnedPassesMatchCPU draws the same moving character skinned on the GPU and on the CPU through each pass that used to force the CPU path, and requires the same picture with no vertex upload.
 func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
+	testGPUSkinnedPasses(t, softwareSkinPassTarget)
+}
+
+// TestGPUSkinnedPassesMatchCPUOnHardware runs the same passes on the host's GPU, where skinning needs a bone texture in FormatRGBA32Float. The test requires that no part falls back to the CPU, which would draw the same picture. Without a GPU it is skipped, or fails when gametest.EnvRequireHardwareGPU is set.
+func TestGPUSkinnedPassesMatchCPUOnHardware(t *testing.T) {
+	testGPUSkinnedPasses(t, hardwareSkinPassTarget)
+}
+
+// testGPUSkinnedPasses draws the same moving character skinned on the GPU and on the CPU through each pass that used to force the CPU path, and requires the same picture with no vertex upload.
+func testGPUSkinnedPasses(t *testing.T, open func(*testing.T) skinPassTarget) {
 	outline := func(d *scenemodel.Drawable) {
 		skinPassRigid(d)
 		m := &d.Parts[0].Material
@@ -214,8 +247,9 @@ func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			gpuImg, gr := skinPassFrame(t, false, scenemodel.RendererOptions{}, tc.setup, tc.prepare)
-			cpuImg, cr := skinPassFrame(t, true, scenemodel.RendererOptions{}, tc.setup, tc.prepare)
+			target := open(t)
+			gpuImg, gr := skinPassFrame(t, target, false, scenemodel.RendererOptions{}, tc.setup, tc.prepare)
+			cpuImg, cr := skinPassFrame(t, target, true, scenemodel.RendererOptions{}, tc.setup, tc.prepare)
 			if n := gr.SkinVertexUploadCount(); n != 0 {
 				t.Errorf("GPU skinning uploaded vertices %d times", n)
 			}
@@ -231,7 +265,7 @@ func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
 			}
 			// A cel-shaded case must draw with cel shading on the GPU path, not with the PBR pipelines it had before.
 			if strings.Contains(tc.name, "toon") {
-				pbr, _ := skinPassFrame(t, false, scenemodel.RendererOptions{}, func(b *scenemodel.Built, d *scenemodel.Drawable) {
+				pbr, _ := skinPassFrame(t, target, false, scenemodel.RendererOptions{}, func(b *scenemodel.Built, d *scenemodel.Drawable) {
 					tc.setup(b, d)
 					d.Parts[0].Material.Shading = scenemodel.MaterialPBR
 				}, tc.prepare)
@@ -240,7 +274,7 @@ func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
 				}
 			}
 			// The passes under test must show: without the character the picture is another one.
-			empty, _ := skinPassFrame(t, true, scenemodel.RendererOptions{}, func(b *scenemodel.Built, d *scenemodel.Drawable) {
+			empty, _ := skinPassFrame(t, target, true, scenemodel.RendererOptions{}, func(b *scenemodel.Built, d *scenemodel.Drawable) {
 				tc.setup(b, d)
 				b.Drawables = slices.DeleteFunc(b.Drawables, func(o *scenemodel.Drawable) bool { return o == d })
 			}, tc.prepare)
@@ -251,8 +285,16 @@ func TestGPUSkinnedPassesMatchCPU(t *testing.T) {
 	}
 }
 
-// TestGPUSkinnedClippedShadowsMatchCPU requires clipping planes with ClipShadows to cut a GPU-skinned character's shadow as they cut a CPU-skinned one's in each shadow map, for an opaque caster, which casts through the cutout pipelines only because it is clipped, and for a masked one.
 func TestGPUSkinnedClippedShadowsMatchCPU(t *testing.T) {
+	testGPUSkinnedClippedShadows(t, softwareSkinPassTarget)
+}
+
+func TestGPUSkinnedClippedShadowsMatchCPUOnHardware(t *testing.T) {
+	testGPUSkinnedClippedShadows(t, hardwareSkinPassTarget)
+}
+
+// testGPUSkinnedClippedShadows requires clipping planes with ClipShadows to cut a GPU-skinned character's shadow as they cut a CPU-skinned one's in each shadow map, for an opaque caster, which casts through the cutout pipelines only because it is clipped, and for a masked one.
+func testGPUSkinnedClippedShadows(t *testing.T, open func(*testing.T) skinPassTarget) {
 	light := func(b *scenemodel.Built, kind sceneformat.LightKind, pos math3d.Vec3) {
 		b.Lights[0].Doc = sceneformat.LightDoc{Kind: kind, Intensity: sceneformat.Float32(40), Range: 20, Shadows: true}
 		b.Lights[0].Node.SetPosition(pos)
@@ -273,8 +315,9 @@ func TestGPUSkinnedClippedShadowsMatchCPU(t *testing.T) {
 				name += " masked"
 			}
 			t.Run(name, func(t *testing.T) {
+				target := open(t)
 				frame := func(disableGPU, clipShadows bool) (*image.RGBA, *scenemodel.Renderer) {
-					return skinPassFrame(t, disableGPU, scenemodel.RendererOptions{}, func(b *scenemodel.Built, d *scenemodel.Drawable) {
+					return skinPassFrame(t, target, disableGPU, scenemodel.RendererOptions{}, func(b *scenemodel.Built, d *scenemodel.Drawable) {
 						tc.setup(b)
 						m := &d.Parts[0].Material
 						if masked {
@@ -301,8 +344,16 @@ func TestGPUSkinnedClippedShadowsMatchCPU(t *testing.T) {
 	}
 }
 
-// TestGPUSkinnedPassesMatchCPUAtCoarserLOD requires a character drawn at a coarser level with a subset of the joints to be the same picture on both skinning paths in the cel-shaded, outline, depth prepass, SSR and masked shadow passes.
 func TestGPUSkinnedPassesMatchCPUAtCoarserLOD(t *testing.T) {
+	testGPUSkinnedCoarserLOD(t, softwareSkinPassTarget)
+}
+
+func TestGPUSkinnedPassesMatchCPUAtCoarserLODOnHardware(t *testing.T) {
+	testGPUSkinnedCoarserLOD(t, hardwareSkinPassTarget)
+}
+
+// testGPUSkinnedCoarserLOD requires a character drawn at a coarser level with a subset of the joints to be the same picture on both skinning paths in the cel-shaded, outline, depth prepass, SSR and masked shadow passes.
+func testGPUSkinnedCoarserLOD(t *testing.T, open func(*testing.T) skinPassTarget) {
 	setup := func(outlined, lod bool) func(*scenemodel.Built, *scenemodel.Drawable) {
 		return func(b *scenemodel.Built, d *scenemodel.Drawable) {
 			p := &d.Parts[0]
@@ -329,8 +380,9 @@ func TestGPUSkinnedPassesMatchCPUAtCoarserLOD(t *testing.T) {
 		outlined bool
 	}{{"bent", false}, {"outlined", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			gpuImg, gr := skinPassFrame(t, false, scenemodel.RendererOptions{}, setup(tc.outlined, true), nil)
-			cpuImg, _ := skinPassFrame(t, true, scenemodel.RendererOptions{}, setup(tc.outlined, true), nil)
+			target := open(t)
+			gpuImg, gr := skinPassFrame(t, target, false, scenemodel.RendererOptions{}, setup(tc.outlined, true), nil)
+			cpuImg, _ := skinPassFrame(t, target, true, scenemodel.RendererOptions{}, setup(tc.outlined, true), nil)
 			if n := gr.SkinVertexUploadCount(); n != 0 {
 				t.Errorf("GPU skinning uploaded vertices %d times", n)
 			}
@@ -340,7 +392,7 @@ func TestGPUSkinnedPassesMatchCPUAtCoarserLOD(t *testing.T) {
 			if n := pixelsDiffer(gpuImg, cpuImg, 8); n > 12 {
 				t.Errorf("%d pixels differ between GPU and CPU skinning", n)
 			}
-			finest, _ := skinPassFrame(t, true, scenemodel.RendererOptions{}, setup(tc.outlined, false), nil)
+			finest, _ := skinPassFrame(t, target, true, scenemodel.RendererOptions{}, setup(tc.outlined, false), nil)
 			if n := pixelsDiffer(cpuImg, finest, 8); n < 100 {
 				t.Errorf("only %d pixels differ from the finest level, want the coarser one drawn", n)
 			}
@@ -352,7 +404,7 @@ func TestGPUSkinnedPassesMatchCPUAtCoarserLOD(t *testing.T) {
 func TestGPUSkinnedOutlineDraws(t *testing.T) {
 	for _, disableGPU := range []bool{false, true} {
 		frame := func(width float32) *image.RGBA {
-			img, _ := skinPassFrame(t, disableGPU, scenemodel.RendererOptions{}, func(b *scenemodel.Built, d *scenemodel.Drawable) {
+			img, _ := skinPassFrame(t, softwareSkinPassTarget(t), disableGPU, scenemodel.RendererOptions{}, func(b *scenemodel.Built, d *scenemodel.Drawable) {
 				m := &d.Parts[0].Material
 				m.OutlineColor, m.OutlineWidth, m.OutlineScreen = math3d.Vec4{Y: 1, W: 1}, width, true
 			}, nil)
@@ -403,7 +455,7 @@ func TestCPUSkinnedReasons(t *testing.T) {
 			if setup == nil {
 				setup = func(*scenemodel.Built, *scenemodel.Drawable) {}
 			}
-			_, r := skinPassFrame(t, tc.disable, scenemodel.RendererOptions{}, setup, tc.prepare)
+			_, r := skinPassFrame(t, softwareSkinPassTarget(t), tc.disable, scenemodel.RendererOptions{}, setup, tc.prepare)
 			s := r.FramePrepStats()
 			if s.CPUSkinnedParts != 1 || s.CPUSkinnedBy[tc.want] != 1 {
 				t.Fatalf("CPU-skinned parts %d by reason %v, want one for %v", s.CPUSkinnedParts, s.CPUSkinnedBy, tc.want)
@@ -418,7 +470,7 @@ func TestCPUSkinnedReasons(t *testing.T) {
 // TestVSMShadowOfSkinnedCharacter requires a variance shadow map to hold a skinned character's shadow, which a GPU-skinned part left out.
 func TestVSMShadowOfSkinnedCharacter(t *testing.T) {
 	frame := func(shadow render3d.ShadowMode) *image.RGBA {
-		img, _ := skinPassFrame(t, false, scenemodel.RendererOptions{}, func(b *scenemodel.Built, d *scenemodel.Drawable) {
+		img, _ := skinPassFrame(t, softwareSkinPassTarget(t), false, scenemodel.RendererOptions{}, func(b *scenemodel.Built, d *scenemodel.Drawable) {
 			b.Lights[0].Doc.Shadow.Filter = sceneformat.ShadowFilterVSM
 			b.Lights[0].Node.SetRotation(math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, math.Pi/4))
 			d.Shadow = shadow
