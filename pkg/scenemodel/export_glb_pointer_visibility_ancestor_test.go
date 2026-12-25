@@ -211,7 +211,7 @@ func TestExportGLBVisibilityPointerOnAncestorHidesMovedGeometry(t *testing.T) {
 	}
 }
 
-// TestExportGLBVisibilityPointersOnNodeAndAncestorsCombine checks that when a node's geometry is reached by its own visibility track and by its ancestors', ExportGLB writes one STEP track on it, keyed at every key time of those tracks, that is visible only while all of them are, whatever order the tracks come in, and refuses to combine a track that is not STEP.
+// TestExportGLBVisibilityPointersOnNodeAndAncestorsCombine checks that when a node's geometry is reached by its own visibility track and by its ancestors', ExportGLB writes one STEP track on it, keyed at every key time of those tracks, that is visible only while all of them are, whatever order the tracks come in.
 func TestExportGLBVisibilityPointersOnNodeAndAncestorsCombine(t *testing.T) {
 	built := buildSkinned(t)
 	man := built.Objects["man"]
@@ -267,11 +267,4 @@ func TestExportGLBVisibilityPointersOnNodeAndAncestorsCombine(t *testing.T) {
 		})
 	}
 
-	linear := tracks[0]
-	linear.Interpolation = gltf.InterpolationLinear
-	anim := scenemodel.GLBAnimation{Name: "hide", Times: []float32{0, 1, 2}, Pointers: []scenemodel.GLBPointerChannel{linear, tracks[2]}}
-	err := scenemodel.ExportGLB(built, &bytes.Buffer{}, scenemodel.ExportOptions{Animations: []scenemodel.GLBAnimation{anim}})
-	if err == nil || !strings.Contains(err.Error(), "STEP") {
-		t.Fatalf("ExportGLB with a LINEAR ancestor track and the node's own track = %v, want an error asking for STEP", err)
-	}
 }

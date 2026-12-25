@@ -181,3 +181,16 @@ func TestExportGLBVisibilityPointerRefusesCubicSplineAndVectors(t *testing.T) {
 		})
 	}
 }
+
+// TestExportGLBVisibilityPointerGolden pins an export holding a visibility track on RiggedSimple's object, its copy on the Cylinder mesh root combined with the Cylinder's own LINEAR track, and a material track, which Khronos glTF-Validator reports without errors or warnings.
+func TestExportGLBVisibilityPointerGolden(t *testing.T) {
+	built := buildSkinned(t)
+	man := built.Objects["man"]
+	cyl := findNode(t, man, "Cylinder")
+	anim := scenemodel.GLBAnimation{Name: "hide", Times: []float32{0, 1, 2}, Pointers: []scenemodel.GLBPointerChannel{
+		{Target: &scenemodel.GLBPointerTarget{Node: man, Path: "extensions/KHR_node_visibility/visible"}, Values: []float32{1, 0, 1}, Interpolation: gltf.InterpolationStep},
+		{Target: &scenemodel.GLBPointerTarget{Node: cyl, Path: "extensions/KHR_node_visibility/visible"}, Times: []float32{0, 0.5}, Values: []float32{0, 1}, Interpolation: gltf.InterpolationLinear},
+		{Pointer: roughnessPointer, Values: []float32{1, 0.5, 0}},
+	}}
+	checkAnimGolden(t, "anim_visibility.glb", exportBytes(t, built, scenemodel.ExportOptions{Animations: []scenemodel.GLBAnimation{anim}}))
+}
