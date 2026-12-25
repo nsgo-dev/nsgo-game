@@ -30,4 +30,4 @@ The geometry would still be missing.
 
 - `Part.LODMaterial` names only the level's paired part; code that maps an `AppendDrawItems` item back to its geometry matches `MeshID` to find an extra part.
 - `SetLODMorphTargets` cannot give an extra part targets; those it loads from glTF work.
-- Occluders use the paired part only, which hides less, never more.
+- A `model` occluder takes the coarsest level's extra parts as well as its paired part, each as an occluder of its own.
