@@ -309,7 +309,7 @@ func (r *Renderer) prepareOverrideMaterial() error {
 				err error
 			)
 			runInScopeScenemodel(r.cx, func() {
-				gm, err = render3d.UploadMesh(nil, r.dev, *srcMesh, render3d.MeshUpload{
+				gm, err = render3d.UploadMesh(nil, r.dev, withVertexUVs(*srcMesh, pr.uvSet), render3d.MeshUpload{
 					Label:    fmt.Sprintf("%s.mesh.%d.override", r.label, sm.slot),
 					Retained: r.opts.Retained,
 				})

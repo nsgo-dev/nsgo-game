@@ -191,7 +191,7 @@ layers:
 	}
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 2, Z: 5}, math3d.DegToRad(60), 1, 0.1, 100)
 	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
-	// render builds the boxes, with the sidecar when scenePath names it, gives both a material reading UV set 1, and prepares a frame; it returns the renderer and the boxes' part records.
+	// render builds the boxes, with the sidecar when scenePath names it, gives both a material whose maps read UV set 1 at two transforms, and prepares a frame; it returns the renderer and the boxes' part records.
 	render := func(scenePath string) (*Renderer, []*partRecord) {
 		t.Helper()
 		built, err := BuildWith(doc, scene3d.NewNode("root"), NewAssets(fsys), BuildOptions{ScenePath: scenePath})
@@ -199,9 +199,12 @@ layers:
 			t.Fatal(err)
 		}
 		for _, d := range built.Drawables {
+			// Maps at two transforms keep the material on the surface-map pipeline.
 			d.Parts[0].Material.UVTexCoord = 1
+			d.Parts[0].Material.SlotUVs.Normal.Transform.Offset[0] = 0.25
+			d.Parts[0].Material.SlotUVs.Occlusion.Transform.Offset[0] = 0.5
 			if !drawsSurfaceMaps(&d.Parts[0].Material) {
-				t.Fatal("a material reading UV set 1 does not draw surface maps")
+				t.Fatal("a material reading UV set 1 at two transforms does not draw surface maps")
 			}
 		}
 		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)

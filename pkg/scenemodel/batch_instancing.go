@@ -407,7 +407,7 @@ func (r *Renderer) batchCompatKeyFor(rd render3d.ResolvedDraw) (batchInstCompatK
 	if !r.shading.auxiliary() && hasPerMaterialShading(&pr.part.Material) {
 		return batchInstCompatKey{}, nil, nil, nil, nil, false
 	}
-	if drawsSurfaceMaps(&pr.part.Material) {
+	if pr.drawsSurfaceMaps() {
 		return batchInstCompatKey{}, nil, nil, nil, nil, false
 	}
 	if pr.draw.lm != nil && r.shading == ShadingLit && !pr.part.Material.Unlit {
@@ -448,13 +448,7 @@ func (r *Renderer) batchCompatKeyFor(rd render3d.ResolvedDraw) (batchInstCompatK
 	if m.OcclusionTexture != nil && !math.IsNaN(float64(m.OcclusionStrength)) {
 		occStrength = min(max(m.OcclusionStrength, 0), 1)
 	}
-	uvT := sanitizeUVTransform(m.UVTransform)
-	var uvRot float32
-	if isFinite32(m.UVRotation) && m.UVRotation != 0 {
-		uvRot = m.UVRotation
-	} else if isFinite32(m.UVTransform.Rotation) {
-		uvRot = m.UVTransform.Rotation
-	}
+	uvT, uvRot := materialUVTransform(m)
 	var decalOwner uint32
 	if r.litDecals && r.decalOwners != nil {
 		hSlot, _ := splitDrawItemID(rd.ID)

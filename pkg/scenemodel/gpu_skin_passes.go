@@ -86,7 +86,7 @@ func (r *Renderer) cpuSkinReason(pr *partRecord) CPUSkinReason {
 		}
 	}
 	m := &pr.part.Material
-	if drawsFeatures(m) || drawsClearcoatMaps(m) || hasPerMaterialShading(m) || (drawsSurfaceMaps(m) && !drawsToon(m)) {
+	if drawsFeatures(m) || drawsClearcoatMaps(m) || hasPerMaterialShading(m) || (pr.drawsSurfaceMaps() && !drawsToon(m)) {
 		return CPUSkinMaterial
 	}
 	if r.vsmShadow != nil || r.hasContactShadows() || (r.transShadow != nil && isColoredShadowCaster(m)) {
@@ -149,9 +149,10 @@ func (r *Renderer) ensureGPUSkinOutline(pr *partRecord, li int) error {
 	if li < len(s.outlines) && s.outlines[li].src == sm.outlineGPU && s.outlines[li].mesh.Valid() {
 		return nil
 	}
-	smoothed, err := smoothOutlineMesh(*mesh, sm.outlineWeights)
+	rest := withVertexUVs(*mesh, s.uvSet)
+	smoothed, err := smoothOutlineMesh(rest, sm.outlineWeights)
 	if err != nil {
-		smoothed = *mesh
+		smoothed = rest
 	}
 	gm, err := render3d.UploadFullSkinnedMesh(nil, r.dev, partToFullSkinnedMesh(&smoothed, ps, nil, len(pr.drawable.Skin.Joints)), render3d.MeshUpload{
 		Label:    fmt.Sprintf("%s.gpu_skin.%s.outline%d", r.label, pr.drawable.Object, li),

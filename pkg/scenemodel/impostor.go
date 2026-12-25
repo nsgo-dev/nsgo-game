@@ -25,7 +25,7 @@ func (fl *TerrainFoliage) BakeImpostor(opts render3d.ImpostorBakeOptions) (*rend
 	parts := make([]render3d.ImpostorBakePart, 0, len(fl.Parts))
 	for _, fp := range fl.Parts {
 		m := fp.Material
-		mesh := fp.Mesh
+		mesh := withVertexUVs(fp.Mesh, vertexUVSet(&fp.Material))
 		if len(fp.VertexColors) == len(mesh.Positions) && len(mesh.LinearColors) == 0 {
 			mesh.LinearColors = fp.VertexColors
 		}

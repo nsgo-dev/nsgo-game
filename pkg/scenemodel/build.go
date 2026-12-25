@@ -3277,7 +3277,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		}
 		// Per-slot UV transforms and UV channels (TEXCOORD_0 / TEXCOORD_1) are preserved directly on Material.SlotUVs without mutating Mesh.UVs.
 		// Only TEXCOORD_2+, skinned primitives (whose GPU skinning shader does not apply UV transforms), animated KHR_texture_transform TEXCOORD overrides,
-		// and paths excluded from the surface-map pipeline (transmissive, lightmapped, toon) when they require TEXCOORD_1 or per-slot transforms fall back to baking into Mesh.UVs.
+		// and paths excluded from the surface-map pipeline (transmissive, lightmapped, toon) when they require TEXCOORD_1 or per-slot transforms fall back to baking into Mesh.UVs. They bake the coordinates the base color texture reads, or without one those every other map shares.
 		// When an animation drives KHR_texture_transform pointers on this material, seed Material.UVTransform / Material.UVRotation and clear SlotUVs.BaseColor so runtime pointer updates never double-apply the initial transform.
 		var uvRef *gltf.TextureRef
 		var variantUVRef *gltf.TextureRef
@@ -3289,7 +3289,8 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		gltfMatIdxPlus1 := 0
 		if (g.override == "" || g.overlay) && mapped == "" && prim.Material >= 0 && prim.Material < len(g.doc.Materials) {
 			gltfMatIdxPlus1 = prim.Material + 1
-			ref := g.doc.Materials[prim.Material].BaseColorTexture
+			gltfMat := &g.doc.Materials[prim.Material]
+			ref := gltfMat.BaseColorTexture
 			if hasAnimatedTextureTransform(g.doc, prim.Material) || hasVRMTextureTransformBind(g.doc, prim.Material) {
 				tf := initialAnimatedTextureTransform(g.doc, prim.Material)
 				if tf == nil && ref != nil {
@@ -3307,14 +3308,14 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 					uvRef, uvFrom = &noTransform, prim.Material
 				}
 				variantUVRef = uvRef
-			} else if ref != nil && (ref.EffectiveTexCoord() != 0 || ref.Transform != nil) {
-				variantUVRef = ref
+			} else if src := cmp.Or(ref, g.bakedMapRef(prim)); src != nil && (src.EffectiveTexCoord() != 0 || src.Transform != nil) {
+				variantUVRef, ref = ref, src
 				needsFallbackBake := ref.EffectiveTexCoord() >= 2 ||
 					skin != nil ||
 					((drawsTransmission(&mat) || plm != nil || drawsToon(&mat)) && (ref.EffectiveTexCoord() != 0 || drawsSurfaceMaps(&mat)))
 				if needsFallbackBake {
-					uvRef, uvFrom, bakedUVs = ref, prim.Material, true
-					clearBakedSlotUVs(&mat)
+					uvRef, variantUVRef, uvFrom, bakedUVs = ref, ref, prim.Material, true
+					clearBakedSlotUVs(&mat, ref)
 					if skin != nil || ref.EffectiveTexCoord() >= 2 {
 						mat.UVTransform = render3d.UVTransform{}
 						mat.UVRotation = 0
@@ -3328,7 +3329,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		}
 		if bakedUVs {
 			for i := range variants {
-				clearBakedSlotUVs(&variants[i].Material)
+				clearBakedSlotUVs(&variants[i].Material, uvRef)
 			}
 		}
 		if len(prim.Targets) > 0 {
@@ -3540,15 +3541,67 @@ func (g *gltfObject) partVariants(prim *gltf.Primitive, uvRef *gltf.TextureRef) 
 	return out, dropped, nil
 }
 
-// clearBakedSlotUVs drops the base color's UV set and transform from m, whose mesh UVs already went through them, and from the maps that share them, which read the same UVs.
-func clearBakedSlotUVs(m *Material) {
-	base := m.SlotUVs.BaseColor
-	for _, s := range [...]*render3d.TextureUV{&m.SlotUVs.MetallicRoughness, &m.SlotUVs.Normal, &m.SlotUVs.Occlusion, &m.SlotUVs.Emissive} {
-		if textureUVEqual(*s, base) {
+// clearBakedSlotUVs drops the UV set and transform of ref from m's maps that read them, since the mesh UVs already went through them.
+func clearBakedSlotUVs(m *Material, ref *gltf.TextureRef) {
+	baked := gltfTextureUV(ref)
+	for _, s := range [...]*render3d.TextureUV{&m.SlotUVs.BaseColor, &m.SlotUVs.MetallicRoughness, &m.SlotUVs.Normal, &m.SlotUVs.Occlusion, &m.SlotUVs.Emissive} {
+		if textureUVEqual(*s, baked) {
 			*s = render3d.TextureUV{}
 		}
 	}
-	m.SlotUVs.BaseColor = render3d.TextureUV{}
+}
+
+// sharedMapRef returns the first of gm's maps, the base color texture aside, when every one of them samples the same UV set other than 0 through the same transform, and nil otherwise.
+func sharedMapRef(gm *gltf.Material) *gltf.TextureRef {
+	var first *gltf.TextureRef
+	for _, ref := range [...]*gltf.TextureRef{gm.MetallicRoughnessTexture, gm.NormalTexture, gm.OcclusionTexture, gm.EmissiveTexture} {
+		switch {
+		case ref == nil:
+		case first == nil:
+			first = ref
+		case !sameUVSource(ref, first):
+			return nil
+		}
+	}
+	if first == nil || first.EffectiveTexCoord() == 0 {
+		return nil
+	}
+	return first
+}
+
+// bakedMapRef returns the reference whose UV set and transform prim's mesh UVs can take when its material has no base color texture: sharedMapRef's, or nil when a KHR_materials_variants variant the part keeps has a map reading other UVs, which switching to it would then draw at the wrong coordinates.
+func (g *gltfObject) bakedMapRef(prim *gltf.Primitive) *gltf.TextureRef {
+	shared := sharedMapRef(&g.doc.Materials[prim.Material])
+	if shared == nil || !g.materialVariants {
+		return shared
+	}
+	for _, mi := range prim.VariantMappings {
+		if mi < 0 || mi >= len(g.doc.Materials) {
+			continue
+		}
+		gm := &g.doc.Materials[mi]
+		for _, ref := range [...]*gltf.TextureRef{gm.BaseColorTexture, gm.MetallicRoughnessTexture, gm.NormalTexture, gm.OcclusionTexture, gm.EmissiveTexture} {
+			if ref != nil && !sameUVSource(ref, shared) {
+				return nil
+			}
+		}
+	}
+	return shared
+}
+
+// gltfTextureUV returns the UV set and transform ref reads for a [render3d.MaterialSlotUVs] slot, which numbers only sets 0 and 1: a higher one becomes 0.
+func gltfTextureUV(ref *gltf.TextureRef) render3d.TextureUV {
+	if ref == nil {
+		return render3d.TextureUV{}
+	}
+	var uvSet uint8
+	if tc := ref.EffectiveTexCoord(); tc == 1 {
+		uvSet = 1
+	}
+	return render3d.TextureUV{
+		Transform: render3d.UVTransformFromGLTF(ref.Transform),
+		UVSet:     uvSet,
+	}
 }
 
 // sameUVSource reports whether a texture read through ref samples the UVs a mesh built for uvRef carries: the same UV set through the same KHR_texture_transform, a nil uvRef standing for TEXCOORD_0 untransformed.
@@ -4282,22 +4335,9 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				}
 			}
 		}
-		gltfSlotUV := func(ref *gltf.TextureRef) render3d.TextureUV {
-			if ref == nil {
-				return render3d.TextureUV{}
-			}
-			var uvSet uint8
-			if tc := ref.EffectiveTexCoord(); tc == 1 {
-				uvSet = 1
-			}
-			return render3d.TextureUV{
-				Transform: render3d.UVTransformFromGLTF(ref.Transform),
-				UVSet:     uvSet,
-			}
-		}
 		var activeSlotUVs []render3d.TextureUV
 		recordSlotUV := func(ref *gltf.TextureRef) render3d.TextureUV {
-			s := gltfSlotUV(ref)
+			s := gltfTextureUV(ref)
 			activeSlotUVs = append(activeSlotUVs, s)
 			return s
 		}

@@ -20,6 +20,8 @@ import (
 
 // partSkinState is what Renderer keeps to pose one skinned part. The part owns its mesh slot (meshResKey.skinned), whose vertex buffers (sm.gpu, sm.colored, sm.outlineGPU and the normal map's sm.tangents when present) poseSkinnedPart rewrites with the skinned vertices whenever the joint matrices change, so every pass that draws the mesh, the shadow, SSR and vertex-colored passes included, draws the pose.
 type partSkinState struct {
+	// uvSet is the UV set the part's vertex UVs hold (vertexUVSet).
+	uvSet uint8
 	// joints is the scratch the frame's joint matrices are computed into.
 	joints []math3d.Mat4
 	// posed holds the joint matrices pos, nrm and bounds were skinned with; valid reports whether they were.
@@ -116,12 +118,12 @@ type gpuSkinDrawCache struct {
 	boneGen  uint64
 }
 
-// newPartSkinState returns the posing state of a part, or nil when it is not skinned.
-func newPartSkinState(skinned bool) *partSkinState {
+// newPartSkinState returns the posing state of a part whose vertex UVs hold UV set uvSet, or nil when it is not skinned.
+func newPartSkinState(skinned bool, uvSet uint8) *partSkinState {
 	if !skinned {
 		return nil
 	}
-	return &partSkinState{}
+	return &partSkinState{uvSet: uvSet}
 }
 
 // poseSkinnedLOD skins coarser level li of pr's part with the joint matrices poseSkinnedPart computed for the frame and writes it to the level's mesh when writeGPU is set. Only the level the plan draws is posed, so a far character costs the skinning of its base, which bounds and shadows use, and of the level it is drawn with.
@@ -205,9 +207,10 @@ func skinMeshCPU(s *partSkinState, d *Drawable, mat *Material, mesh *render3d.Me
 		}
 		uv, col := s.morphUV[:0], s.morphCol[:0]
 		s.morphUV, s.morphCol = nil, nil
-		if hasUVDeltas(mm, 0) && len(mm.Base.UVs) == len(mesh.UVs) {
-			s.morphUV = render3d.MorphTexCoords(uv, mm.Base.UVs, 0, mm.Targets, d.morphWeights)
-			morphed.UVs = s.morphUV
+		set := drawnUVSet(mesh, s.uvSet)
+		if base := meshUVSet(&mm.Base, set); hasUVDeltas(mm, set) && len(base) == len(meshUVSet(mesh, set)) {
+			s.morphUV = render3d.MorphTexCoords(uv, base, set, mm.Targets, d.morphWeights)
+			setMeshUVSet(&morphed, set, s.morphUV)
 		}
 		if hasColorDeltas(mm, 0) && len(mm.Base.LinearColors) == len(mesh.Positions) {
 			s.morphCol = render3d.MorphColors(col, mm.Base.LinearColors, 0, mm.Targets, d.morphWeights)
@@ -279,7 +282,7 @@ func selectSkinWrites(s *partSkinState, sm *sharedMesh, posed bool) skinWrites {
 // encodeSkinWrites encodes s's skinned vertices for every buffer in s.writes into that buffer's scratch, dropping the tangent buffer when the part has no tangent per position. It touches only s and reads no GPU object, so parts are encoded in parallel.
 func encodeSkinWrites(s *partSkinState, mesh *render3d.Mesh, colors []math3d.Vec4) {
 	w := &s.writes
-	uvs := mesh.UVs
+	uvs := vertexUVs(mesh, s.uvSet)
 	if len(s.morphUV) == len(uvs) && s.morphUV != nil {
 		uvs = s.morphUV
 	}
@@ -1517,7 +1520,8 @@ func (r *Renderer) ensurePartGPUSkin(pr *partRecord) error {
 			_ = s.gpuMesh.Close()
 			s.gpuMesh = nil
 		}
-		sm := partToFullSkinnedMesh(&pr.part.Mesh, pr.part.Skin, pr.part.VertexColors, len(pr.drawable.Skin.Joints))
+		mesh := withVertexUVs(pr.part.Mesh, s.uvSet)
+		sm := partToFullSkinnedMesh(&mesh, pr.part.Skin, pr.part.VertexColors, len(pr.drawable.Skin.Joints))
 		gm, err := render3d.UploadFullSkinnedMesh(nil, r.dev, sm, render3d.MeshUpload{
 			Label:    fmt.Sprintf("%s.gpu_skin.%s", r.label, pr.drawable.Object),
 			Retained: r.opts.Retained,
@@ -1586,7 +1590,8 @@ func (r *Renderer) ensureGPUSkinnedLODMesh(pr *partRecord, li int) error {
 	if s.lodGPUMeshes[li] != nil && s.lodGPUMeshes[li].Valid() {
 		return nil
 	}
-	sm := partToFullSkinnedMesh(&lv.Mesh, lv.Skin, lv.VertexColors, len(pr.drawable.Skin.Joints))
+	mesh := withVertexUVs(lv.Mesh, s.uvSet)
+	sm := partToFullSkinnedMesh(&mesh, lv.Skin, lv.VertexColors, len(pr.drawable.Skin.Joints))
 	gm, err := render3d.UploadFullSkinnedMesh(nil, r.dev, sm, render3d.MeshUpload{
 		Label:    fmt.Sprintf("%s.gpu_skin.%s.lod%d", r.label, pr.drawable.Object, li),
 		Retained: r.opts.Retained,

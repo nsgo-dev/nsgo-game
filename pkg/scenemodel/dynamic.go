@@ -82,6 +82,24 @@ type meshResKey struct {
 	colored bool
 	// outlineChannel is the vertex color channel the slot's outline mesh carries as outline width weights (OutlineWidthSource.VertexChannel), so parts weighting their outlines by different channels, or not at all, do not share one.
 	outlineChannel ColorChannel
+	// uvSet is the UV set the slot's vertex UVs hold (vertexUVSet).
+	uvSet uint8
+	// uvPart is the part the mesh belongs to when uvSet is not 0 and the part has a lightmap, whose UV set 1 may be its own though it shares its other attributes with other parts (applyLightmapSidecar).
+	uvPart *Part
+}
+
+// withVertexUVSet returns k for the mesh of a part or one of its levels when their vertex UVs hold the set p's maps share (vertexUVSet).
+func (k meshResKey) withVertexUVSet(p *Part) meshResKey {
+	return k.withUVSet(vertexUVSet(&p.Material), p)
+}
+
+// withUVSet returns k for the mesh of p or one of its levels when their vertex UVs hold set.
+func (k meshResKey) withUVSet(set uint8, p *Part) meshResKey {
+	k.uvSet, k.uvPart = set, nil
+	if set != 0 && p.Lightmap != nil && k.skinned == nil {
+		k.uvPart = p
+	}
+	return k
 }
 
 type materialResKey struct {
@@ -387,8 +405,10 @@ type sharedMaterialMap struct {
 }
 
 type partRecord struct {
-	drawable        *Drawable
-	part            *Part
+	drawable *Drawable
+	part     *Part
+	// uvSet is the UV set the part's meshes hold as their vertex UVs: the one the maps of its material share (vertexUVSet), which syncVertexUVSets keeps in step with a live material.
+	uvSet           uint8
 	objIdx          uint64
 	meshSlot        uint32
 	matSlot         uint32
@@ -454,7 +474,7 @@ type handleEntry struct {
 	parts         []partRecord
 	occluders     []Occluder
 	// lmMeshes, lmMaterials, lmTextures and lmSamplers are the GPU resources setupHandleLightmaps made for the handle's baked lightmap parts.
-	lmMeshes    []*render3d.GPULightmapMesh
+	lmMeshes    map[lmMeshKey]*render3d.GPULightmapMesh
 	lmMaterials []*render3d.GPUMaterial
 	lmTextures  []*render3d.GPUTexture
 	lmSamplers  []*render3d.GPUSampler
@@ -733,6 +753,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 
 			skinned := p.Skin != nil && d.Skin != nil
 			partColored := drawsVertexColors(p)
+			uvSet := vertexUVSet(&p.Material)
 			var (
 				meshSlot    uint32
 				meshPending int
@@ -749,12 +770,12 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 						return rollback(fmt.Errorf("scenemodel: object %q drawable %d part %d LOD %d: %w", d.Object, di, pi, level, err))
 					}
 				}
-				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshResKey{skinned: p, outlineChannel: outCh}, p.Mesh, p.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync && p.cloth == nil && p.softBody == nil)
+				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshResKey{skinned: p, outlineChannel: outCh, uvSet: uvSet}, p.Mesh, p.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync && p.cloth == nil && p.softBody == nil)
 			} else if p.morph != nil {
 				partMM = partMorph(p)
-				meshSlot, err = r.acquireMorphMesh(d.Object, *partMM, d.morphWeights, p.Mesh, p.VertexColors, partColored, hasOutline, &p.Material)
+				meshSlot, err = r.acquireMorphMesh(d.Object, *partMM, d.morphWeights, p.Mesh, p.VertexColors, partColored, hasOutline, &p.Material, uvSet)
 			} else {
-				meshKeyVal := makeMeshResKey(b, p.meshKey, p.MeshID, partColored)
+				meshKeyVal := makeMeshResKey(b, p.meshKey, p.MeshID, partColored).withVertexUVSet(p)
 				meshKeyVal.outlineChannel = outCh
 				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshKeyVal, p.Mesh, p.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync && p.cloth == nil && p.softBody == nil)
 			}
@@ -793,8 +814,8 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 							lErr = fmt.Errorf("scenemodel: object %q drawable %d part %d LOD %d: %w", d.Object, di, pi, li, err)
 							break
 						}
-						lSlot, lPending, lErr = r.acquireMesh(d.Object, meshResKey{skinned: p, skinnedLOD: li, outlineChannel: outCh}, lv.Mesh, lv.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync)
-						lodSkins[li] = &partSkinState{}
+						lSlot, lPending, lErr = r.acquireMesh(d.Object, meshResKey{skinned: p, skinnedLOD: li, outlineChannel: outCh, uvSet: uvSet}, lv.Mesh, lv.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync)
+						lodSkins[li] = newPartSkinState(true, uvSet)
 					}
 					if lErr != nil {
 						for _, ls := range lodSlots {
@@ -855,10 +876,10 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 							if len(lv.morph.Targets) == len(d.morphWeights) {
 								w = d.morphWeights
 							}
-							lSlot, lErr = r.acquireMorphMesh(d.Object, *lv.morph, w, lv.Mesh, lv.VertexColors, partColored, hasOutline, &p.Material)
+							lSlot, lErr = r.acquireMorphMesh(d.Object, *lv.morph, w, lv.Mesh, lv.VertexColors, partColored, hasOutline, &p.Material, uvSet)
 						}
 					} else {
-						lk := makeMeshResKey(b, lv.meshKey, lv.MeshID, partColored)
+						lk := makeMeshResKey(b, lv.meshKey, lv.MeshID, partColored).withVertexUVSet(p)
 						lk.outlineChannel = outCh
 						lSlot, lPending, lErr = r.acquireMesh(d.Object, lk, lv.Mesh, lv.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync)
 					}
@@ -968,6 +989,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			r.handles[slot].parts = append(r.handles[slot].parts, partRecord{
 				drawable:   d,
 				part:       p,
+				uvSet:      uvSet,
 				objIdx:     objIdx,
 				meshSlot:   meshSlot,
 				matSlot:    matSlot,
@@ -979,7 +1001,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				morphGen:   d.morphGen,
 				morph:      partMM,
 				draw:       pd,
-				skin:       newPartSkinState(skinned),
+				skin:       newPartSkinState(skinned, uvSet),
 				lodSkins:   lodSkins,
 				cloth:      p.cloth,
 				clothRev:   clothRev,
@@ -1147,7 +1169,8 @@ func (r *Renderer) needsUncoloredGeometry() bool {
 	return r.dirShadow != nil || r.csm != nil || r.vsmShadow != nil || r.spotShadow != nil || r.pointShadow != nil || (r.built != nil && r.built.Environment.HasSSR)
 }
 
-func (r *Renderer) acquireMorphMesh(obj string, mm render3d.MorphMesh, weights []float32, evalMesh render3d.Mesh, colors []math3d.Vec4, colored, needOutline bool, mat *Material) (uint32, error) {
+func (r *Renderer) acquireMorphMesh(obj string, mm render3d.MorphMesh, weights []float32, evalMesh render3d.Mesh, colors []math3d.Vec4, colored, needOutline bool, mat *Material, uvSet uint8) (uint32, error) {
+	mm, evalMesh = morphWithVertexUVs(mm, uvSet), withVertexUVs(evalMesh, uvSet)
 	slot := r.allocMeshSlot()
 	origWeights := mm.Weights
 	mm.Weights = slices.Clone(weights)
@@ -1221,6 +1244,7 @@ func (r *Renderer) acquireMorphMesh(obj string, mm render3d.MorphMesh, weights [
 }
 
 func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, colors []math3d.Vec4, colored, needOutline, tangents bool, waiter handleRef, allowAsync bool) (slot uint32, pending int, err error) {
+	mesh = withVertexUVs(mesh, key.uvSet)
 	if existingSlot, ok := r.meshByKey[key]; ok {
 		sm := r.meshes[existingSlot]
 		if sm != nil && sm.state != resFailed {
@@ -2881,10 +2905,12 @@ func (r *Renderer) partBounds(pr *partRecord) math3d.AABB {
 	return pr.part.Mesh.Bounds()
 }
 
-func (r *Renderer) updateMorphAuxBuffers(sm *sharedMesh, mm *render3d.MorphMesh, weights []float32, colors []math3d.Vec4, mat *Material) {
+func (r *Renderer) updateMorphAuxBuffers(sm *sharedMesh, mm *render3d.MorphMesh, weights []float32, colors []math3d.Vec4, mat *Material, uvSet uint8) {
 	if sm == nil || mm == nil || (sm.colored == nil && sm.outlineGPU == nil && sm.tangents == nil) {
 		return
 	}
+	drawn := morphWithVertexUVs(*mm, uvSet)
+	mm = &drawn
 	pos, norm := evalMorphMeshCPU(mm, weights, nil, nil)
 	m := render3d.Mesh{
 		Positions: pos,
@@ -2985,14 +3011,14 @@ func (r *Renderer) syncMorphMeshes(writeGPU bool) {
 					}
 				}
 				if pr.morphExtraDirty && d != nil {
-					r.updateMorphAuxBuffers(sm, pr.morph, d.morphWeights, pr.part.VertexColors, &pr.part.Material)
+					r.updateMorphAuxBuffers(sm, pr.morph, d.morphWeights, pr.part.VertexColors, &pr.part.Material, pr.uvSet)
 					for li, ls := range pr.lodSlots {
 						if ls == pr.meshSlot || int(ls) >= len(r.meshes) || li >= len(pr.part.LODs) {
 							continue
 						}
 						if lsm := r.meshes[ls]; lsm != nil && lsm.morph != nil && lsm.morph.TargetCount() == len(d.morphWeights) {
 							lv := &pr.part.LODs[li]
-							r.updateMorphAuxBuffers(lsm, lv.morph, d.morphWeights, lv.VertexColors, &pr.part.Material)
+							r.updateMorphAuxBuffers(lsm, lv.morph, d.morphWeights, lv.VertexColors, &pr.part.Material, pr.uvSet)
 						}
 					}
 					pr.morphExtraDirty = false
