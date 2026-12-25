@@ -42,6 +42,7 @@ func NavRegion2DComponent() ComponentType {
 			{Name: "subtractTileCollision", Kind: FieldBool, Default: false, Doc: "When true, subtracts solid tile collision geometry from the scene's tilemaps when baking the 2D navigation mesh."},
 			{Name: "tileLayer", Kind: FieldString, Default: "", Doc: "Scene layer whose tilemap provides subtracted collision (empty uses this object's layer or all visible world-space tilemap layers)."},
 			{Name: "tileLayers", Kind: FieldStringList, Doc: "Optional tile layer names inside the tilemap whose solid collision is subtracted (empty uses all tile layers)."},
+			{Name: "physicsLayer", Kind: FieldString, Default: "", Doc: "Tileset physics layer whose collision shapes are subtracted (empty uses the default collision shapes and solid flags)."},
 			{Name: "agentRadius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Agent clearance radius in world units (>= 0) used to shrink walkable edges and inflate obstacles during baking."},
 			{Name: "area", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(255), Step: 1, Doc: "Navigation area ID (pathfind.NavArea, 0..255) assigned to walkable polygons baked from this region."},
 			{Name: "flags", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(math.MaxUint32), Step: 1, Doc: "Optional runtime traversal flag bitmask (pathfind.NavFlags, 0 defaults to NavFlagWalk) assigned to walkable polygons baked from this region."},
@@ -98,11 +99,13 @@ type NavRegion2DDebug struct {
 	SubtractTileCollision bool
 	TileLayer             string
 	TileLayers            []string
-	AgentRadius           float32
-	Area                  pathfind.NavArea
-	Flags                 pathfind.NavFlags
-	TileSize              float32
-	Enabled               bool
+	// PhysicsLayer names the tileset physics layer whose collision shapes are subtracted; empty uses the default collision shapes.
+	PhysicsLayer string
+	AgentRadius  float32
+	Area         pathfind.NavArea
+	Flags        pathfind.NavFlags
+	TileSize     float32
+	Enabled      bool
 	// WorldVertices are the transformed closed polygon vertices in world space.
 	WorldVertices []core.Point
 }
@@ -154,6 +157,7 @@ func ExtractNavRegion2D(o *ObjectDoc, world *math2d.Affine) (NavRegion2DDebug, b
 		SubtractTileCollision: subtract,
 		TileLayer:             tileLayer,
 		TileLayers:            slices.Clone(tileLayers),
+		PhysicsLayer:          res["physicsLayer"].(string),
 		AgentRadius:           agentRadius,
 		Area:                  area,
 		Flags:                 flags,
@@ -201,8 +205,9 @@ func buildNav2D(scene *BuiltScene, buildTiled bool) (*navbake.Mesh, *pathfind.Na
 	hasAnyObstacle := false
 
 	type tileSubKey struct {
-		layer      *BuiltLayer
-		tileLayers string
+		layer        *BuiltLayer
+		tileLayers   string
+		physicsLayer string
 	}
 	seenTileSubs := make(map[tileSubKey]bool)
 	type pendingLink struct {
@@ -256,12 +261,12 @@ func buildNav2D(scene *BuiltScene, buildTiled bool) (*navbake.Mesh, *pathfind.Na
 							slices.Sort(sortedNames)
 							keyNames := strings.Join(sortedNames, "\x00")
 							for _, target := range targets {
-								k := tileSubKey{layer: target, tileLayers: keyNames}
+								k := tileSubKey{layer: target, tileLayers: keyNames, physicsLayer: reg.PhysicsLayer}
 								if seenTileSubs[k] {
 									continue
 								}
 								seenTileSubs[k] = true
-								src.Obstacles = appendTilemapNavObstacles(src.Obstacles, target.Map, reg.TileLayers)
+								src.Obstacles = appendTilemapNavObstacles(src.Obstacles, target.Map, reg.TileLayers, reg.PhysicsLayer)
 							}
 						}
 					}
@@ -433,12 +438,12 @@ func resolveTilemapTargets(scene *BuiltScene, currentLayer *BuiltLayer, layerNam
 	return out
 }
 
-func appendTilemapNavObstacles(dst [][]core.Point, m *tilemap.Tilemap, tileLayers []string) [][]core.Point {
+func appendTilemapNavObstacles(dst [][]core.Point, m *tilemap.Tilemap, tileLayers []string, physicsLayer string) [][]core.Point {
 	if m == nil || m.Width <= 0 || m.Height <= 0 || !(m.TileWidth > 0) || !(m.TileHeight > 0) {
 		return dst
 	}
 	if m.Orientation == tilemap.OrientationOrthogonal {
-		v := tileshape.New(m, tileshape.Options{LayerNames: tileLayers})
+		v := tileshape.New(m, tileshape.Options{LayerNames: tileLayers, PhysicsLayer: physicsLayer})
 		for _, box := range v.Boxes() {
 			if box.W <= 0 || box.H <= 0 {
 				continue
@@ -453,8 +458,8 @@ func appendTilemapNavObstacles(dst [][]core.Point, m *tilemap.Tilemap, tileLayer
 			})
 		}
 		// Append any non-rectangular closed solid tile shapes (such as slope triangles or custom polygons).
-		if tilemapHasShapes(m) {
-			dst = appendNonRectTileShapes(dst, m, tileLayers)
+		if physicsLayer != "" || tilemapHasShapes(m) {
+			dst = appendNonRectTileShapes(dst, m, tileLayers, physicsLayer)
 		}
 		return dst
 	}
@@ -463,7 +468,7 @@ func appendTilemapNavObstacles(dst [][]core.Point, m *tilemap.Tilemap, tileLayer
 	layerIndices := selectedTileLayerIndices(m, tileLayers)
 	for row := range m.Height {
 		for col := range m.Width {
-			if !cellIsSolidInLayers(m, layerIndices, col, row) {
+			if !cellIsSolidInLayers(m, layerIndices, physicsLayer, col, row) {
 				continue
 			}
 			if poly := normalizeNavPolyWinding(tileCellPolygon(m, col, row)); len(poly) >= 3 {
@@ -504,7 +509,16 @@ func selectedTileLayerIndices(m *tilemap.Tilemap, tileLayers []string) []int {
 	return out
 }
 
-func cellIsSolidInLayers(m *tilemap.Tilemap, layerIndices []int, col, row int) bool {
+func cellIsSolidInLayers(m *tilemap.Tilemap, layerIndices []int, physicsLayer string, col, row int) bool {
+	if physicsLayer != "" {
+		// Cell flag overrides belong to the default collision layer, as in tileshape.
+		for _, li := range layerIndices {
+			if tp, ok := m.TileCellPhysics(m.TileCellAt(li, col, row), physicsLayer); ok && !tp.OneWay && len(tp.Shapes) == 0 {
+				return true
+			}
+		}
+		return false
+	}
 	if f, ok := m.CellFlags(col, row); ok {
 		return f&tilemap.TileSolid != 0
 	}
@@ -520,28 +534,36 @@ func cellIsSolidInLayers(m *tilemap.Tilemap, layerIndices []int, col, row int) b
 	return false
 }
 
-func appendNonRectTileShapes(dst [][]core.Point, m *tilemap.Tilemap, tileLayers []string) [][]core.Point {
+func appendNonRectTileShapes(dst [][]core.Point, m *tilemap.Tilemap, tileLayers []string, physicsLayer string) [][]core.Point {
 	layerIndices := selectedTileLayerIndices(m, tileLayers)
 	tw, th := float64(m.TileWidth), float64(m.TileHeight)
 	ox, oy := float64(m.Origin.X), float64(m.Origin.Y)
 	for row := range m.Height {
 		for col := range m.Width {
-			if f, ok := m.CellFlags(col, row); ok {
-				if f&tilemap.TileSolid != 0 {
-					continue // already included in v.Boxes()
+			if physicsLayer == "" {
+				if _, ok := m.CellFlags(col, row); ok {
+					continue // v.Boxes() includes the cell when the override makes it solid
 				}
-				continue
 			}
 			for _, li := range layerIndices {
 				gid := m.TileAt(li, col, row)
 				if gid&tilemap.TileIDMask == 0 {
 					continue
 				}
-				f := m.Flags(gid)
-				if f&tilemap.TileOneWay != 0 && f&tilemap.TileSolid == 0 {
-					continue
+				var shapes []tilemap.TileShape
+				if physicsLayer != "" {
+					tp, ok := m.TileCellPhysics(m.TileCellAt(li, col, row), physicsLayer)
+					if !ok || tp.OneWay {
+						continue
+					}
+					shapes = tp.Shapes
+				} else {
+					f := m.Flags(gid)
+					if f&tilemap.TileOneWay != 0 && f&tilemap.TileSolid == 0 {
+						continue
+					}
+					shapes = m.TileShapes(gid)
 				}
-				shapes := m.TileShapes(gid)
 				if len(shapes) == 0 {
 					continue
 				}

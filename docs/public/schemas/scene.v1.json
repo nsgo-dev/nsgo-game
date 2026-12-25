@@ -4358,6 +4358,11 @@
             "type": "string"
           }
         },
+        "physicsLayer": {
+          "description": "Tileset physics layer whose collision shapes are subtracted (empty uses the default collision shapes and solid flags).",
+          "type": "string",
+          "default": ""
+        },
         "agentRadius": {
           "description": "Agent clearance radius in world units (>= 0) used to shrink walkable edges and inflate obstacles during baking.",
           "type": "number",
