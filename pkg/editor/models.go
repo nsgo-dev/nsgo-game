@@ -721,7 +721,7 @@ func (e *Editor) objectDrawableStats3D(id string) (tris, matCount int, found boo
 func drawablesStats3D(drawables []*scenemodel.Drawable, objectID string) (tris, matCount int) {
 	mats := make(map[uint32]struct{})
 	for _, d := range drawables {
-		if objectID != "" && d.Object != objectID {
+		if objectID != "" && d.Object != objectID || d.LODLevel() > 0 {
 			continue
 		}
 		for _, part := range d.Parts {

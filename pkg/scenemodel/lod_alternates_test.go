@@ -384,3 +384,32 @@ func TestMSFTLODAlternateChildIsNotScenery(t *testing.T) {
 		t.Errorf("skipped %+v, want %+v among them", report.Skipped, want)
 	}
 }
+
+// TestMSFTLODAlternateSoftBodyLevels turns the finest level's drawable of a chain into a soft body, which gives it a mesh of its own, and checks that its draw item keeps switching level with the chain, with that mesh (#5160).
+func TestMSFTLODAlternateSoftBodyLevels(t *testing.T) {
+	doc := lodChildDoc(false, false)
+	doc.Nodes[2].Mesh = -1
+	addLODChild(doc, "Hat", 0, 2)
+	built, err := scenemodel.Build(&sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers:  []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "tree", Model: "models/tree.glb", SoftBody3D: &sceneformat.SoftBody3DDoc{Mode: sceneformat.SoftBody3DShapeMatching}}}}},
+	}, scene3d.NewScene().Root(), docMapResolver{"models/tree.glb": doc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scenemodel.BuildSoftBodies(built, nil); err != nil {
+		t.Fatal(err)
+	}
+	hat := drawableByName(t, built, "Hat")
+	id := scenemodel.DrawItemID(slices.Index(built.Drawables, hat), 0)
+	for _, it := range built.AppendDrawItems(nil) {
+		if it.ID != id {
+			continue
+		}
+		if len(it.LODs) != 2 || it.LODs[0].Hidden || !it.LODs[1].Hidden || it.LODs[0].MeshID != hat.Parts[0].MeshID {
+			t.Fatalf("Hat's item has levels %+v, want its mesh %d at level 0 and nothing at level 1", it.LODs, hat.Parts[0].MeshID)
+		}
+		return
+	}
+	t.Fatal("Hat has no draw item")
+}

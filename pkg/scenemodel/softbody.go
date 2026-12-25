@@ -259,8 +259,8 @@ func detachSoftBodyPartMesh(part *Part, uniqueMeshID uint32, sb *SoftBody) {
 	part.Mesh.LinearColors = slices.Clone(part.Mesh.LinearColors)
 	part.Mesh.Tangents = slices.Clone(part.Mesh.Tangents)
 	part.LODs = nil
-	part.lodLevels = nil
 	part.MeshID = uniqueMeshID
+	setPartLODLevels(part)
 	// A valid key unique to sb keeps Renderer from range-checking MeshID against Built.Meshes and from sharing the GPU mesh with any other part.
 	part.meshKey = meshKey{softBody: sb, valid: true}
 	part.softBody = sb

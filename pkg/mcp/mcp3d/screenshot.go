@@ -421,7 +421,7 @@ func appendWireframeMeshes(dd *render3d.DebugDraw, sc *scene3d.Scene, built *sce
 	drawn := 0
 	edgesBudget := maxWireframeMeshEdges
 	drawDrawable := func(d *scenemodel.Drawable) {
-		if d == nil || d.Node == nil || !d.Node.Visible || !d.Node.Enabled || edgesBudget <= 0 {
+		if d == nil || d.Node == nil || !d.Node.Visible || !d.Node.Enabled || d.LODLevel() > 0 || edgesBudget <= 0 {
 			return
 		}
 		worldMat := d.Node.WorldMatrix()

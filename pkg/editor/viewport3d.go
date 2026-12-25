@@ -2494,7 +2494,7 @@ func (e *Editor) background3D() core.Color {
 // maxWireframeEdges3D caps the triangle edges the wireframe overlay draws in one frame, so a dense model cannot stall the canvas.
 const maxWireframeEdges3D = 1 << 18
 
-// drawWireframe3D strokes the edges of the triangles of every visible part of the 3D build, at the posed nodes' transforms.
+// drawWireframe3D strokes the edges of the triangles of every visible part of the 3D build at its finest level, at the posed nodes' transforms.
 func (e *Editor) drawWireframe3D(d *core.Drawing, s *scene3DState, w, h float32) {
 	if s.built == nil {
 		return
@@ -2504,7 +2504,7 @@ func (e *Editor) drawWireframe3D(d *core.Drawing, s *scene3DState, w, h float32)
 	drawn := 0
 	var world [][3]float32
 	for _, dr := range s.built.Drawables {
-		if !dr.Node.EffectiveVisible() {
+		if !dr.Node.EffectiveVisible() || dr.LODLevel() > 0 {
 			continue
 		}
 		m := dr.Node.WorldMatrix()

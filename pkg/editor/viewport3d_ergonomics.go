@@ -1483,7 +1483,7 @@ func (e *Editor) indexDrawablesByObject3D(s3 *scene3DState) map[string][]*scenem
 	}
 	byObj := make(map[string][]*scenemodel.Drawable, len(s3.built.Drawables))
 	for _, dr := range s3.built.Drawables {
-		if dr == nil || dr.Node == nil {
+		if dr == nil || dr.Node == nil || dr.LODLevel() > 0 {
 			continue
 		}
 		owner := e.docObjectFor(dr.Object)
@@ -1539,7 +1539,7 @@ func (e *Editor) ObjectWorldVertices3D(id string) [][3]float32 {
 	if s3 != nil && s3.built != nil {
 		var drawables []*scenemodel.Drawable
 		for _, dr := range s3.built.Drawables {
-			if dr != nil && dr.Node != nil && e.docObjectFor(dr.Object) == id {
+			if dr != nil && dr.Node != nil && dr.LODLevel() == 0 && e.docObjectFor(dr.Object) == id {
 				drawables = append(drawables, dr)
 			}
 		}

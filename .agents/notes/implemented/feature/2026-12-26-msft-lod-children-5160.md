@@ -14,7 +14,7 @@ All of a group is culled and LOD-selected by one world box, measured per frame i
 
 Children of an alternate are built under the finest node's `scene3d` node, as the alternate's own mesh already is, so they follow the game's edits to that node, and `Model.Nodes` and cutscene paths reach them. The alternate's own transform stays unused.
 
-A skinned drawable of a coarser level is posed only when the plan draws it, on the CPU like a level with its own material, and casts no shadow. Code that takes a scene's geometry once (light and HLOD bakes, picking, exports, fur, ray tracing) skips it through `Drawable.LODLevel`; the exporters report it.
+A skinned drawable of a coarser level is posed only when the plan draws it, on the CPU like a level with its own material, and casts no shadow. Code that takes a scene's geometry once (light and HLOD bakes, picking, exports, fur, ray tracing, and the wireframes, triangle counts and vertex snapping of the editor, the Kiln viewport and the `game3d_screenshot` tool) skips it through `Drawable.LODLevel`; the exporters report it.
 
 A skinned finest drawable gets no levels from `AppendDrawItems`, so its group stays at level 0 there and the coarser drawables have no items.
 
@@ -41,5 +41,6 @@ Each plan of a frame, such as an eye's, selects its own level, and a node has on
 - Sockets below an alternate are skipped without a report, since the finest node's are used at every level.
 - `_LOD<n>` siblings that have children still lose them.
 - `ExportGLB` does not write drawables of a coarser level: a `_LOD<n>` sibling cannot carry them.
-- Tests: `lod_alternates_test.go` in `pkg/scenemodel` and `pkg/render3d/lightbake`, `TestLODAlternateChildrenWarn` and `TestCheckCutsceneNodePathBelowLODAlternate` in `pkg/tooling/assetcheck`.
+- A soft body on a limited drawable keeps the level chain with the mesh of its own that `BuildSoftBodies` gives it; one on the finest node's own drawable loses its levels, as every soft body does, and is drawn at each of them.
+- Tests: `lod_alternates_test.go` in `pkg/scenemodel` and `pkg/render3d/lightbake`, `TestModelGeometryLeavesOutCoarserLODNodes` in `pkg/editor`, `TestKilnSceneCountsLeaveOutCoarserLODNodes` in `pkg/launcher`, `TestScreenshotWireframeLeavesOutCoarserLODNodes` in `pkg/mcp/mcp3d`, `TestLODAlternateChildrenWarn` and `TestCheckCutsceneNodePathBelowLODAlternate` in `pkg/tooling/assetcheck`.
 - Related notes: [`MSFT_lod` chains](2026-12-14-scenemodel-msft-lod-3918.md), [rigid levels of skinned drawables](2026-12-26-rigid-lod-on-skinned-5159.md), [level materials](2026-12-21-lod-level-materials-4076.md).

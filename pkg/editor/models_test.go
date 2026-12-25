@@ -889,3 +889,35 @@ func TestModels3DLifecycleResetsPlayGuardAndFieldFilter(t *testing.T) {
 		t.Fatal("OpenDemo did not clear LastViewport3DAgentRequest")
 	}
 }
+
+// lodAlternateGLTF is a model of one triangle whose node Body has an MSFT_lod alternate with a child, Decals_LOD1, 50 to the right, which is drawn at level 1 only.
+const lodAlternateGLTF = `{
+  "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "extensionsUsed": ["MSFT_lod"],
+  "nodes": [
+    {"name": "Body", "mesh": 0, "extensions": {"MSFT_lod": {"ids": [1]}}},
+    {"name": "Body_LOD1", "mesh": 0, "children": [2]},
+    {"name": "Decals_LOD1", "mesh": 0, "translation": [50, 0, 0]}
+  ],
+  "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+  "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}],
+  "bufferViews": [{"buffer": 0, "byteLength": 36}],
+  "buffers": [{"byteLength": 36, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}]
+}`
+
+// What the editor measures and draws of a model at its finest level leaves out a node drawn only at a coarser one: the triangle count, the vertices to snap to and the wireframe (#5160).
+func TestModelGeometryLeavesOutCoarserLODNodes(t *testing.T) {
+	ed := editor.OpenCourtyard(t)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(ed.ProjectPath), "models", "body.gltf"), []byte(lodAlternateGLTF), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ed.PlaceObject("level", sceneformat.ObjectDoc{ID: "body", Model: "models/body.gltf"}); err != nil {
+		t.Fatal(err)
+	}
+	if ms, ok := ed.ObjectModelSummary3D("body"); !ok || ms.Triangles != 1 {
+		t.Errorf("ObjectModelSummary3D = %+v, %v, want the one triangle of Body", ms, ok)
+	}
+	verts := ed.ObjectWorldVertices3D("body")
+	if len(verts) != 3 || slices.ContainsFunc(verts, func(v [3]float32) bool { return v[0] > 40 }) {
+		t.Errorf("ObjectWorldVertices3D = %v, want Body's three", verts)
+	}
+}

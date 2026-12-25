@@ -276,3 +276,40 @@ func TestClassifyVersionChannel(t *testing.T) {
 		}
 	}
 }
+
+// lodAlternateGLTF is a model of one triangle whose node Body has an MSFT_lod alternate with a child, Decals_LOD1, 50 to the right, which is drawn at level 1 only.
+const lodAlternateGLTF = `{
+  "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "extensionsUsed": ["MSFT_lod"],
+  "nodes": [
+    {"name": "Body", "mesh": 0, "extensions": {"MSFT_lod": {"ids": [1]}}},
+    {"name": "Body_LOD1", "mesh": 0, "children": [2]},
+    {"name": "Decals_LOD1", "mesh": 0, "translation": [50, 0, 0]}
+  ],
+  "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+  "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}],
+  "bufferViews": [{"buffer": 0, "byteLength": 36}],
+  "buffers": [{"byteLength": 36, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}]
+}`
+
+func TestKilnSceneCountsLeaveOutCoarserLODNodes(t *testing.T) {
+	dir := t.TempDir()
+	for name, data := range map[string]string{
+		"models/body.gltf": lodAlternateGLTF,
+		"body.scene.yaml":  "version: 4\nname: Body\nlayers:\n  - name: main\n    objects:\n      - id: body\n        model: models/body.gltf\n",
+	} {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s3d, err := loadKilnScene3D(filepath.Join(dir, "body.scene.yaml"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(s3d.built.Drawables); n != 2 || s3d.meshCount != 1 || s3d.triCount != 1 {
+		t.Fatalf("%d drawables counted as %d meshes with %d triangles, want 2 with the finest level's one mesh and triangle", n, s3d.meshCount, s3d.triCount)
+	}
+}
