@@ -1693,7 +1693,7 @@ func (e *glbExporter) exportAnimations() error {
 			})
 			input := inputFor(times)
 			var output int
-			if isVisibilityPointer(p.Pointer) {
+			if gltf.IsNodeVisibilityPointer(p.Pointer) {
 				// KHR_animation_pointer stores a bool as an unsigned byte, 0 for false and 1 here for true.
 				output = e.addBoolAccessor(p.Values)
 			} else {
@@ -1721,16 +1721,6 @@ func (e *glbExporter) exportAnimations() error {
 
 // pointerAccessorTypes maps a pointer track's components per key to its output accessor type.
 var pointerAccessorTypes = [5]gltf.AccessorType{1: gltf.AccessorScalar, 2: gltf.AccessorVec2, 3: gltf.AccessorVec3, 4: gltf.AccessorVec4}
-
-// isVisibilityPointer reports whether pointer names a node's KHR_node_visibility visible property, a bool that KHR_animation_pointer keys as an unsigned byte SCALAR output sampled with STEP.
-func isVisibilityPointer(pointer string) bool {
-	rest, ok := strings.CutPrefix(pointer, "/nodes/")
-	if !ok {
-		return false
-	}
-	_, prop, _ := strings.Cut(rest, "/")
-	return prop == nodeVisibilityPath
-}
 
 // isWeightsPointer reports whether pointer names a morph weights array, which KHR_animation_pointer keys as a SCALAR output holding the whole array per key, so it may have any number of values per key.
 func isWeightsPointer(pointer string) bool {
@@ -1785,8 +1775,8 @@ func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPoint
 				return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q value %d is not finite", ai, anim.Name, label, k)
 			}
 		}
-		// KHR_animation_pointer keys a bool such as KHR_node_visibility's visible with STEP. A LINEAR track is written as STEP with the same keys, which is how readers, gltf.PointerChannel.Sample and anim3d play it, but a CUBICSPLINE curve has no STEP equivalent.
-		visibility := isVisibilityPointer(pointer) || p.Target != nil && p.Target.Node != nil && p.Target.Path == nodeVisibilityPath
+		// KHR_animation_pointer keys a bool such as KHR_node_visibility's visible with STEP. A LINEAR track is written as STEP with the same keys, so it shows and hides the node when gltf.PointerChannel.Sample and anim3d do: they step a visibility track between keys whatever its interpolation. They step a CUBICSPLINE one from another tool through its key values too, but the extension forbids that sampler, so a caller asking for one gets an error rather than a track without its tangents.
+		visibility := gltf.IsNodeVisibilityPointer(pointer) || p.Target != nil && p.Target.Node != nil && p.Target.Path == nodeVisibilityPath
 		if visibility && p.Interpolation == gltf.InterpolationCubicSpline {
 			return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q animates a KHR_node_visibility bool, which needs STEP or LINEAR, not CUBICSPLINE", ai, anim.Name, label)
 		}
