@@ -1078,6 +1078,14 @@ func (t audioTarget) manifestLoop(data []byte) (*manifest.Loop, error) {
 	return &manifest.Loop{Start: frameTime(l.Start, rate), End: frameTime(l.End, rate)}, nil
 }
 
+// loopContainerError returns an error when the target's output, which has a loop for the manifest to record, is a raw AAC stream. ffmpeg writes a .aac output as ADTS, which cannot record the encoder's priming samples, so players decode them as audio and every loop time would land early by that much; an .m4a or .mp4 output records them in its edit list, and an MP3 in its LAME header, which players trim.
+func (t audioTarget) loopContainerError() error {
+	if ext := strings.ToLower(path.Ext(t.Out)); t.format != audioconv.FormatAAC || ext == ".m4a" || ext == ".mp4" {
+		return nil
+	}
+	return fmt.Errorf("%s: a looping sound converted to aac needs an .m4a output, but %s is a raw AAC stream, which does not record the encoder's priming samples, so the loop would play shifted by them; name the output .m4a, or set format: wav in %s", t.In, t.Out, importsettings.Path(t.In))
+}
+
 // frameTime returns when frame starts in audio at rate frames a second, rounded up to the nanosecond as sound.WAVLoop rounds it.
 func frameTime(frame, rate int) time.Duration {
 	n, r := int64(frame)*int64(time.Second), int64(rate)
@@ -1126,6 +1134,9 @@ func (b *Builder) ManifestLoops(a *project.Assets, keep func(relPath string) boo
 			return nil, err
 		}
 		if l != nil {
+			if err := t.loopContainerError(); err != nil {
+				return nil, err
+			}
 			if loops == nil {
 				loops = map[string]manifest.Loop{}
 			}
@@ -1178,6 +1189,9 @@ func (b *Builder) audio(ctx context.Context, target project.AudioTarget, m *proj
 				from = au.In + ": its smpl loop needs"
 			}
 			return prepared{}, fmt.Errorf("%s wav output or a manifest that lists %s, but %s converts it to %s, which carries none; set format: wav in %s, or cover the output with assets.manifest in %s", from, au.Out, au.Out, format, importsettings.Path(au.In), project.FileName)
+		}
+		if err := au.loopContainerError(); err != nil {
+			return prepared{}, err
 		}
 	}
 	p := prepared{key: k.key(), loop: loop, build: func(root string) ([]string, []string, error) {
