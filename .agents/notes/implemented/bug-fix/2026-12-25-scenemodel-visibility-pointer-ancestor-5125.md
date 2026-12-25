@@ -10,8 +10,8 @@ Status: implemented
 
 - `geometryNodesOutside(n)` walks n's source subtree and, for each exported node, collects its exported node, split mesh root, that mesh's LOD roots and its LOD siblings, keeping those that are not in the glTF subtree of n's exported node. Order is source pre-order, so the target's own nodes come first in the order #5122 wrote them; a set drops repeats.
 - With `NodeVisibility`, it skips a descendant hidden or disabled (and its subtree), and returns nothing when an ancestor of the target is, mirroring `decorateNode`: those roots are written `visible: false`, and a copied track would show them. The target's own flag is ignored, since its track replaces it.
-- Copies no longer join the duplicate-pointer check. When a copy writes the same pointer as another copy or as an explicit track, `combineVisibilityPointers` writes one track at the first one's place, keyed at the union of their times, with value 1 only while every track's STEP value is non-zero. Each must be STEP with one value per key; otherwise the export fails. Explicit duplicates still fail as before.
-- `TestExportGLBVisibilityPointerOnAncestorHidesMovedGeometry` covers RiggedSimple's object and `Z_UP` above a moved or split Cylinder, a group and a grandparent above the #3722 envelope leg, the skinned LOD model alone and split, rigid LOD siblings under the target, and both `NodeVisibility` skips. It checks the copied nodes, that every mesh node named after a source descendant is covered, and that the written pointers fed back as strings export the same bytes. `TestExportGLBVisibilityPointersOnNodeAndAncestorsCombine` checks the combined Cylinder track in three track orders and the error for a LINEAR track.
+- Copies no longer join the duplicate-pointer check. When a copy writes the same pointer as another copy or as an explicit track, `combineVisibilityPointers` writes one track at the first one's place, keyed at the union of their times, with value 1 only while every track's STEP value is non-zero. Each is STEP with one value per key by then: `animationPointers` writes LINEAR visibility tracks as STEP and refuses the rest (#5139). Explicit duplicates still fail as before.
+- `TestExportGLBVisibilityPointerOnAncestorHidesMovedGeometry` covers RiggedSimple's object and `Z_UP` above a moved or split Cylinder, a group and a grandparent above the #3722 envelope leg, the skinned LOD model alone and split, rigid LOD siblings under the target, and both `NodeVisibility` skips. It checks the copied nodes, that every mesh node named after a source descendant is covered, and that the written pointers fed back as strings export the same bytes. `TestExportGLBVisibilityPointersOnNodeAndAncestorsCombine` checks the combined Cylinder track in three track orders.
 
 ## Alternatives considered
 
@@ -22,6 +22,6 @@ Status: implemented
 ## Consequences
 
 - A visibility Target track on an ancestor of moved skinned geometry writes one more pointer channel, sampler and output accessor per extra node.
-- An export with a visibility track on a node and on its ancestor writes a combined track on the moved mesh root with values 0 and 1, and fails if one of those tracks is not STEP.
+- An export with a visibility track on a node and on its ancestor writes a combined track on the moved mesh root with values 0 and 1.
 - With `NodeVisibility`, a visibility Target track under a statically hidden ancestor no longer writes a copy onto its mesh root, which #5122 did and which showed the mesh.
 - Exports without visibility Target tracks are byte-identical.

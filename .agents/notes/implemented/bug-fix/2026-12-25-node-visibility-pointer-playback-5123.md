@@ -21,10 +21,10 @@ KHR_animation_pointer types `visible` as `bool`: the output accessor must be uns
 
 - **Copy the pointer check into each package**, as `isNodeRotationPointer` is: three copies of the extension name and token layout; one exported helper keeps them the same.
 - **Threshold blended values in `anim3d`**: a crossfade between a visible and a hidden pose lerps to a value between 0 and 1, which every consumer reads as visible until the blend ends. That matches the bool conversion and needs no special blending rule, so blending is unchanged.
-- **Fix the exporter's encoding here**: `ExportGLB` still writes the output as FLOAT and accepts any interpolation. That code sits next to the visibility-track emission another change is reworking, so it is left for a separate change (#5139); the playback side reads FLOAT and unsigned byte outputs alike.
+- **Fix the exporter's encoding here**: `ExportGLB` wrote the output as FLOAT with any interpolation; #5139 changed it to unsigned byte `STEP` separately. The playback side reads FLOAT and unsigned byte outputs alike.
 
 ## Consequences
 
 - A node hidden by a played track stays hidden until a later sample or rest restore shows it; `ApplyPointers` does not remember the built node's original visibility.
 - `gltf.IsNodeVisibilityPointer` is new exported API.
-- Exported visibility tracks are not yet conformant (FLOAT output); validators may flag them until the exporter change lands.
+- GLBs exported before #5139 hold FLOAT visibility outputs, which still play.
