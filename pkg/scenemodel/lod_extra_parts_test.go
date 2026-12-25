@@ -7,6 +7,8 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
@@ -110,5 +112,48 @@ func TestCoarserLODLevelKeepsPartsBeyondTheBase(t *testing.T) {
 	built.GeometryChanged(built.Drawables[0])
 	if ex.MeshID == id || ex.Triangles != 1 {
 		t.Errorf("after GeometryChanged the extra part has mesh ID %d (was %d) and %d triangles, want a fresh ID and 1", ex.MeshID, id, ex.Triangles)
+	}
+}
+
+// TestModelOccluderUsesExtraParts checks that a "model" occluder covers everything the coarsest level draws, its extra parts included, except the alpha blended ones (#5097).
+func TestModelOccluderUsesExtraParts(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		blend bool
+		want  int
+		maxX  float32
+	}{
+		{"opaque", false, 3, 1.5},
+		{"blended extra part", true, 2, 0.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := splitLODModelDoc()
+			if tc.blend {
+				model.Materials[2].AlphaMode = gltf.AlphaBlend
+			}
+			scene := &sceneformat.SceneDoc{
+				Version: sceneformat.CurrentVersion,
+				Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{
+					{ID: "card", Model: "models/card.glb", Occluder: &sceneformat.OccluderDoc{Mode: sceneformat.OccluderModel}},
+				}}},
+			}
+			built, err := scenemodel.Build(scene, scene3d.NewScene().Root(), &mapModelResolver{models: map[string]*gltf.Document{"models/card.glb": model}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(built.Occluders) != tc.want {
+				t.Fatalf("%d occluders, want %d", len(built.Occluders), tc.want)
+			}
+			bounds := math3d.AABBEmpty()
+			for _, o := range built.Occluders {
+				if n := len(o.RenderOccluder().Indices) / 3; n != 2 {
+					t.Fatalf("occluder has %d triangles, want a card's 2", n)
+				}
+				bounds = bounds.Union(o.LocalBounds)
+			}
+			if bounds.Min.X != -1.5 || bounds.Max.X != tc.maxX {
+				t.Fatalf("occluders span x %v to %v, want -1.5 to %v", bounds.Min.X, bounds.Max.X, tc.maxX)
+			}
+		})
 	}
 }

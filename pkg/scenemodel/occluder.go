@@ -74,26 +74,20 @@ func (b *builder) buildObjectOccluders(o *sceneformat.ObjectDoc, n *scene3d.Node
 				p := &d.Parts[pi]
 				// The coarsest level stands for the part, with the material it draws with there; a part hidden at it, which its drawable's coarsest level replaces, adds no geometry.
 				level := max(len(p.LODs)-1, 0)
-				if mat, _ := p.LODMaterial(level); mat.AlphaMode == render3d.AlphaBlend {
-					continue
-				}
-				mesh := p.Mesh
+				mat, _ := p.LODMaterial(level)
+				mesh := &p.Mesh
 				if len(p.LODs) > 0 {
-					mesh = p.LODs[level].Mesh
+					mesh = &p.LODs[level].Mesh
 				}
-				base := render3d.OccluderFromMesh(mesh.Positions, mesh.Indices, math3d.Mat4Identity())
-				if len(base.Indices) < 3 {
-					continue
+				b.addModelOccluder(o, d.Node, mesh, mat)
+				// So do the parts the coarsest level draws beyond the drawable's own (PartLOD.Extra).
+				for x := 1; ; x++ {
+					lv := p.lodItem(level, x)
+					if lv == nil {
+						break
+					}
+					b.addModelOccluder(o, d.Node, &lv.Mesh, lv.Material)
 				}
-				base.DoubleSided = o.Occluder.DoubleSided
-				b.built.Occluders = append(b.built.Occluders, Occluder{
-					Node:        d.Node,
-					Object:      o.ID,
-					Mode:        sceneformat.OccluderModel,
-					LocalBounds: mesh.Bounds(),
-					DoubleSided: o.Occluder.DoubleSided,
-					base:        base,
-				})
 			}
 		}
 	case sceneformat.OccluderMesh:
@@ -122,6 +116,26 @@ func (b *builder) buildObjectOccluders(o *sceneformat.ObjectDoc, n *scene3d.Node
 		}
 	}
 	return nil
+}
+
+// addModelOccluder adds a "model" occluder for o that follows n and has mesh's triangles, unless mesh has none or mat, the material it is drawn with, is alpha blended and so hides nothing.
+func (b *builder) addModelOccluder(o *sceneformat.ObjectDoc, n *scene3d.Node, mesh *render3d.Mesh, mat *Material) {
+	if mat.AlphaMode == render3d.AlphaBlend {
+		return
+	}
+	base := render3d.OccluderFromMesh(mesh.Positions, mesh.Indices, math3d.Mat4Identity())
+	if len(base.Indices) < 3 {
+		return
+	}
+	base.DoubleSided = o.Occluder.DoubleSided
+	b.built.Occluders = append(b.built.Occluders, Occluder{
+		Node:        n,
+		Object:      o.ID,
+		Mode:        sceneformat.OccluderModel,
+		LocalBounds: mesh.Bounds(),
+		DoubleSided: o.Occluder.DoubleSided,
+		base:        base,
+	})
 }
 
 // ownOccluderNode returns the glTF node of doc, the model o draws, whose subtree o's "mesh" occluder takes from that same model, so Build neither builds nor draws it, and whether o has one. It refuses a node doc does not have, one that is or contains the node o draws with ModelNode, and a level of detail of another node (an MSFT_lod alternate, a _LOD<n> sibling or a node the sidecar's lods name), which Build draws as that node's level.
