@@ -920,6 +920,14 @@ jobs:
             sox -D "$dir/$name.ogg" -t raw -e signed-integer -b 16 -L "$dir/$name.pcm"
           done
           OGGVORBIS_VECTORS="$dir" go tool nsgo test ./internal/oggvorbis -- -run='^TestExternalVectors$'
+      - name: Check the loops game assets records for AAC and MP3 against ffmpeg
+        if: matrix.leg == '3/4'
+        # The test skips without an encoder; with ffmpeg it encodes as game assets does and checks that each recorded loop lands within two samples in ffmpeg's decoding, which trims the encoder's priming and padding.
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          go tool nsgo test ./pkg/tooling/assetbuild -- -run='^TestCompressedLoopsLandWhereAuthored$' -v
 
   mobile-smoke-ios:
     name: Smoke-run examples (iOS simulator)
