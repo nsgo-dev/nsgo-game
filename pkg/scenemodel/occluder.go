@@ -72,6 +72,9 @@ func (b *builder) buildObjectOccluders(o *sceneformat.ObjectDoc, n *scene3d.Node
 			}
 			for pi := range d.Parts {
 				p := &d.Parts[pi]
+				if p.lodGate != nil && p.lodGate.level != len(p.lodGate.group.ratios)-1 {
+					continue
+				}
 				// The coarsest level stands for the part, with the material it draws with there; a part hidden at it, which its drawable's coarsest level replaces, adds no geometry.
 				level := max(len(p.LODs)-1, 0)
 				mat, _ := p.LODMaterial(level)

@@ -61,7 +61,7 @@ func BakeScene(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver, sce
 	ktx2Cache := make(map[*scenemodel.Texture]image.Image)
 
 	for _, d := range built.Drawables {
-		if d == nil || d.Node == nil || !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
+		if d == nil || d.Node == nil || !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() || d.LODLevel() > 0 {
 			continue
 		}
 		lmDoc, isStatic := staticSettings[d.Object]

@@ -284,9 +284,13 @@ func refreshPartGeometry(p *Part, newID func(id uint32, key meshKey) uint32) {
 	setPartLODLevels(p)
 }
 
-// setPartLODLevels rebuilds the render3d.LODLevel chains AppendDrawItems hands out for rigid part p: p.lodLevels draws level 0 and the coarser levels drawn with p's Material and hides the others, and each coarser level with its own Material, and each Extra part, gets drawLevels that draw only that level, so the items of one part switch level together. A skinned part, whose levels only Renderer skins, keeps none.
+// setPartLODLevels rebuilds the render3d.LODLevel chains AppendDrawItems hands out for rigid part p: p.lodLevels draws level 0 and the coarser levels drawn with p's Material and hides the others, and each coarser level with its own Material, and each Extra part, gets drawLevels that draw only that level, so the items of one part switch level together. A skinned part, whose levels only Renderer skins, keeps none. A part limited to one level (Part.lodGate) gets a chain that draws its Mesh at that level only, skinned or not.
 func setPartLODLevels(p *Part) {
 	p.lodLevels = nil
+	if p.lodGate != nil {
+		p.lodLevels = p.lodGate.levels(p.MeshID)
+		return
+	}
 	for k := range p.LODs {
 		p.LODs[k].drawLevels = nil
 		for x := range p.LODs[k].Extra {
@@ -319,7 +323,7 @@ func lodLevelChain(lods []PartLOD, draws func(k int) bool) []render3d.LODLevel {
 	return levels
 }
 
-// attachPartLODs gives each of baseParts, the parts of one drawable, its LOD chain from coarseParts, the parts of each coarser level in order. Levels pair with the drawable rather than with each part on its own: coarser part i becomes level k of base part i, drawn with its own material when that differs from the base part's (PartLOD.Material), and a level with fewer parts than the base, such as one billboard card replacing a trunk and a canopy, hides the base parts beyond them there. The parts of a level beyond the base's count go to PartLOD.Extra of base part 0. A level with no parts is left out.
+// attachPartLODs gives each of baseParts, the parts of one drawable, its LOD chain from coarseParts, the parts of each coarser level in order. Levels pair with the drawable rather than with each part on its own: coarser part i becomes level k of base part i, drawn with its own material when that differs from the base part's (PartLOD.Material), and a level with fewer parts than the base, such as one billboard card replacing a trunk and a canopy, hides the base parts beyond them there. The parts of a level beyond the base's count go to PartLOD.Extra of base part 0. A level with nil parts is left out, and one with an empty slice hides every base part.
 func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, dists []float32) {
 	if len(baseParts) == 0 || len(coarseParts) == 0 {
 		return
@@ -346,7 +350,7 @@ func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, di
 		}
 		for k, cparts := range coarseParts {
 			// A level with fewer parts hides base parts beyond them only when it is a level of the drawable at all: a skinned drawable leaves out a level that matchLODSkins could not bind, rather than hiding some of its parts there.
-			if pi >= len(cparts) && len(cparts) > 0 && levelUsable(cparts) {
+			if pi >= len(cparts) && cparts != nil && levelUsable(cparts) {
 				lods = append(lods, PartLOD{MinScreenRatio: ratios[k+1], MaxDistance: dists[k+1]})
 				continue
 			}

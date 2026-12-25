@@ -395,7 +395,7 @@ func scatterFurStrands(drawables []*Drawable, rootNode *scene3d.Node, doc *scene
 	}
 
 	for _, d := range drawables {
-		if d == nil {
+		if d == nil || d.LODLevel() > 0 {
 			continue
 		}
 		rel, hasRel := relativeLocalMatrix(d.Node, rootNode)

@@ -21,7 +21,8 @@ func attachMeshColliders(drawables []*Drawable) {
 	var matBuf [render3d.MaxSkinJoints]math3d.Mat4
 	var scratch skinScratch
 	for _, d := range drawables {
-		if d == nil || d.Node == nil || len(d.Parts) == 0 {
+		// Rays pass through a drawable of a coarser level (noPickCollider).
+		if d == nil || d.Node == nil || len(d.Parts) == 0 || d.LODLevel() > 0 {
 			continue
 		}
 		if d.Skin != nil {

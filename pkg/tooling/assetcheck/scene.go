@@ -1789,6 +1789,9 @@ func (c *checker) loadModel(p string) *gltf.Document {
 	if doc != nil {
 		c.checkSkinInfluences(p, doc)
 		c.checkSkinnedLODs(p, doc)
+		for _, problem := range scenemodel.LODAlternateProblems(doc) {
+			c.warning(p, 0, "%s", problem)
+		}
 	}
 	c.models[p] = doc
 	return doc

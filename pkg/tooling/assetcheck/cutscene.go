@@ -21,6 +21,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -419,6 +420,21 @@ func buildModelNodeIndex(model *gltf.Document, modelNode string) *modelNodeIndex
 			}
 		}
 	}
+	emit := func(ni, parent int, hasCamera bool) {
+		gn := &model.Nodes[ni]
+		tr := gn.Transform()
+		name := strings.TrimSpace(gn.Name)
+		idx.nodes[ni] = &modelNodeInfo{
+			index:     ni,
+			name:      name,
+			parent:    parent,
+			scale:     [3]float32{tr.Scale.X, tr.Scale.Y, tr.Scale.Z},
+			hasCamera: hasCamera,
+		}
+		if name != "" {
+			idx.byName[name] = append(idx.byName[name], ni)
+		}
+	}
 	seen := make(map[int]bool)
 	var walk func(ni, parent int, emitSelf bool)
 	walk = func(ni, parent int, emitSelf bool) {
@@ -429,18 +445,7 @@ func buildModelNodeIndex(model *gltf.Document, modelNode string) *modelNodeIndex
 		gn := &model.Nodes[ni]
 		nextParent := parent
 		if emitSelf {
-			tr := gn.Transform()
-			name := strings.TrimSpace(gn.Name)
-			idx.nodes[ni] = &modelNodeInfo{
-				index:     ni,
-				name:      name,
-				parent:    parent,
-				scale:     [3]float32{tr.Scale.X, tr.Scale.Y, tr.Scale.Z},
-				hasCamera: gn.Camera >= 0 && gn.Camera < len(model.Cameras),
-			}
-			if name != "" {
-				idx.byName[name] = append(idx.byName[name], ni)
-			}
+			emit(ni, parent, gn.Camera >= 0 && gn.Camera < len(model.Cameras))
 			nextParent = ni
 		}
 		childConsumed := gltfConsumedLODSiblings(model, gn.Children, msftConsumed)
@@ -449,6 +454,17 @@ func buildModelNodeIndex(model *gltf.Document, modelNode string) *modelNodeIndex
 				continue
 			}
 			walk(ch, nextParent, true)
+		}
+		// The nodes below the MSFT_lod alternates of ni go under it, without their cameras.
+		if len(gn.LODs) > 0 {
+			below := scenemodel.LODAlternateNodes(model, ni)
+			for _, ch := range slices.Sorted(maps.Keys(below)) {
+				p := below[ch]
+				if p == ni {
+					p = nextParent
+				}
+				emit(ch, p, false)
+			}
 		}
 	}
 	if modelNode != "" {

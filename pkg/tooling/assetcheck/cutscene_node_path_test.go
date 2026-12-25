@@ -268,3 +268,38 @@ tracks:
 		t.Fatalf("problems:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// TestCheckCutsceneNodePathBelowLODAlternate checks that a cutscene can target a node below an MSFT_lod alternate, which scenemodel builds under the node the alternate stands for, and not the alternate itself, which it does not build (#5160).
+func TestCheckCutsceneNodePathBelowLODAlternate(t *testing.T) {
+	const cs = `version: 2
+kind: timeline
+scene: scenes/rig.scene.yaml
+length: 2s
+tracks:
+  - kind: aim
+    target: hero/Decals
+    clips:
+      - {start: 0s, duration: 2s, target: pedal}
+  - kind: aim
+    target: hero/Far
+    clips:
+      - {start: 0s, duration: 2s, target: pedal}
+`
+	// Node 11 is an alternate of Head and has node 12 below it, whose mesh is one triangle at the origin.
+	model := strings.Replace(testNodePathRigGLTF, `{"name": "Head",`, `{"name": "Head", "extensions": {"MSFT_lod": {"ids": [11]}},`, 1)
+	model = strings.Replace(model, "{\"name\": \"SkewEnd\"}\n  ]", `{"name": "SkewEnd"}, {"name": "Far", "children": [12]}, {"name": "Decals", "mesh": 0}],
+  "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+  "accessors": [{"componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [0, 0, 0]}]`, 1)
+	rep, err := assetcheck.Check(fstest.MapFS{
+		"nsgo.yaml":                    {Data: []byte("name: test\n")},
+		"models/rig.gltf":              {Data: []byte(model)},
+		"scenes/rig.scene.yaml":        {Data: []byte(testNodePathScene)},
+		"cutscenes/lods.cutscene.yaml": {Data: []byte(cs)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Problems) != 1 || !strings.Contains(rep.Problems[0].String(), `cutscene aim target "hero/Far": model of "hero" in scene "scenes/rig.scene.yaml" has no node "Far"`) {
+		t.Fatalf("problems:\n%v\nwant one, about hero/Far", rep.Problems)
+	}
+}

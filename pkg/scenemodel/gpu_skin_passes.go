@@ -31,7 +31,7 @@ const (
 	CPUSkinMaterial
 	// CPUSkinShadow: a variance, contact or colored shadow is on, whose passes have no skinned caster.
 	CPUSkinShadow
-	// CPUSkinLODMaterial: a coarser LOD level that has its own material is drawn.
+	// CPUSkinLODMaterial: a coarser LOD level that has its own material, or a drawable of a coarser level only (Drawable.LODLevel), is drawn.
 	CPUSkinLODMaterial
 	// CPUSkinReasonCount is the number of reasons.
 	CPUSkinReasonCount
